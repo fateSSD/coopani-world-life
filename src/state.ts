@@ -4110,7 +4110,24 @@ export function jobGate(
     if (def.cities && def.cities.length > 0) {
       return `「${def.name}」仅限${def.cities.join('/')}本地接单，你眼下不在那座城。`;
     }
-    return `你现在不在常驻家里（${normalizeCityName(currentCity)}外或旅途中），「${def.name}」只能在家那头接。`;
+    /*
+     * ## 剩下这两种要分开说（2026-11-29 读者来信）
+     *
+     * 来信原话：「life_status 显示在家（兰州），life_work 却说『你现在不在常驻家里』——
+     * 两个模块对在不在家判断打架」。查下来**状态没有打架**，是这句文案说反了：
+     *
+     * 「发传单」是 `place: 'destination'`，也就是**外地的短活** —— 在家接不到是设计，
+     * 但它被归进了「你不在家」那一类理由里。说反话比直接拒绝更贵：
+     * 那位读者照着这句话去查存档、清 `lodging`、改城市 id、全文检索文案，全白费。
+     *
+     * 判据：**拒绝理由要指向「哪一条不满足」，不是「你不符合」这个笼统结论。**
+     * 这种「几个条件共用一个出口」的写法，一旦条件语义不同，就会把 A 的原因安到 B 头上。
+     */
+    if (phase === 'home') {
+      return `「${def.name}」是外地的短活 —— 得等出门到了别的城才接得到，家里这边没有这一档。`
+        + '眼下在家能接哪些活，不填 what 调一次 `life_work` 就列出来了。';
+    }
+    return `「${def.name}」只能在家那头接，你眼下在外面 —— 回去再说。`;
   }
   if (state.conditions.some((c) => c.id === 'injury') && (def.tier === 'odd' || def.tier === 'skilled')) {
     return `身上还挂着扭伤，像「${def.name}」这种体力活暂时接不了，先歇一两天或干点轻省的。`;

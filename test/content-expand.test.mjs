@@ -588,7 +588,7 @@ test('复核 11 项问题全量回归（P0 #1-3 / P1 #4-8 / P2 #9-11）', async 
       getElementById(id) { return findAll(this.head, (x) => x.id === id)[0] || findAll(this.body, (x) => x.id === id)[0] || null; },
     };
     globalThis.document = fakeDoc;
-    const panelMod = await import(`../web/panel-1.8.0.js?p12=${Date.now()}`);
+    const panelMod = await import(`../web/panel-1.8.1.js?p12=${Date.now()}`);
     const careerSnap = await world.panelInvoke('career', 'snapshot', []);
     const careerRoot = fakeDoc.createElement('div');
     await panelMod.default.panels.career.mount({ root: careerRoot, language: 'zh', invoke: async () => careerSnap, timeout: () => 0 });
@@ -678,7 +678,7 @@ test('主面板 now 支付宝资助二维码默认收起且展开时按需加载
     globalThis.document = fakeDoc;
 
     const called = [];
-    const panelMod = await import(`../web/panel-1.8.0.js?sponsor=${Date.now()}`);
+    const panelMod = await import(`../web/panel-1.8.1.js?sponsor=${Date.now()}`);
     const nowRoot = fakeDoc.createElement('div');
     await panelMod.default.panels.now.mount({
       root: nowRoot,

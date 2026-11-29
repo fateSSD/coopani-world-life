@@ -1,6 +1,6 @@
 {
   "name": "coopani-world-life",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "type": "module",
   "description": "模拟鱼生 · 69职业含双城限定与四维成本、35农植、20养殖、45三档菜谱、20工作台、14城市特产。（需 Coopani 0.2.22+｜QQ 群 284525159）",
   "author": {
@@ -38,7 +38,7 @@
     "api": 6,
     "displayName": "模拟鱼生",
     "describe": "describe.json",
-    "webUiClient": "web/panel-1.8.0.js",
+    "webUiClient": "web/panel-1.8.1.js",
     "tags": [
       "companion",
       "internal-state"

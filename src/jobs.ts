@@ -140,7 +140,7 @@ export const JOBS: readonly JobDef[] = [
   def('shopkeeper', '看店', 'odd', 105, 'social', { place: 'home', minutes: 240, streakTag: 'social' }),
   def('waiter', '端盘子', 'odd', 110, 'social', { place: 'destination', minutes: 240, streakTag: 'social' }),
   def('delivery', '送外卖', 'odd', 120, 'driving', { place: 'home', materialCost: 8, minutes: 210, streakTag: 'labor' }),
-  def('flyer', '发传单', 'odd', 100, 'labor', { place: 'destination', minutes: 180, streakTag: 'labor' }),
+  def('flyer', '发传单', 'odd', 100, 'labor', { place: 'home', minutes: 180, streakTag: 'labor' }),
   def('street_photo', '街拍明信片', 'odd', 115, 'photo', { place: 'anywhere', materialCost: 8, minutes: 210, hasVariance: true, streakTag: 'focus' }),
   def('menu_copy', '小店菜单手抄', 'odd', 108, 'writing', { place: 'home', materialCost: 4, minutes: 210, streakTag: 'focus' }),
   def('book_sorter', '图书馆理书员', 'odd', 106, 'admin', { place: 'anywhere', minutes: 210, streakTag: 'focus' }),

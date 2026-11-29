@@ -2779,7 +2779,7 @@ test('她惦记的自动记账（买家伙/考证/搬家遇阻写入与办成消
     fakeDoc.head.ownerDocument = fakeDoc;
     fakeDoc.body.ownerDocument = fakeDoc;
     globalThis.document = fakeDoc;
-    const panelMod = await import(`../web/panel-1.8.0.js?mood=${Date.now()}`);
+    const panelMod = await import(`../web/panel-1.8.1.js?mood=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const nowRoot = fakeDoc.createElement('div');
@@ -2975,7 +2975,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     fakeDoc.body.ownerDocument = fakeDoc;
     globalThis.document = fakeDoc;
 
-    const panelMod = await import(`../web/panel-1.8.0.js?stage24=${Date.now()}`);
+    const panelMod = await import(`../web/panel-1.8.1.js?stage24=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const nowSnap = await world.panelInvoke('now', 'snapshot', []);
@@ -3188,7 +3188,7 @@ test('复审 P0/P1/P2 全项回归：照料点击不报错、混合心情对齐�
     fakeDoc.body.ownerDocument = fakeDoc;
     globalThis.document = fakeDoc;
 
-    const panelMod = await import(`../web/panel-1.8.0.js?careclick=${Date.now()}`);
+    const panelMod = await import(`../web/panel-1.8.1.js?careclick=${Date.now()}`);
     const nowRoot = fakeDoc.createElement('div');
     await panelMod.default.panels.now.mount({
       root: nowRoot,
@@ -3373,7 +3373,7 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
       getElementById(id) { return findAll(this.head, (x) => x.id === id)[0] || findAll(this.body, (x) => x.id === id)[0] || null; },
     };
     globalThis.document = fakeDoc;
-    const panelMod = await import(`../web/panel-1.8.0.js?hubbtn=${Date.now()}`);
+    const panelMod = await import(`../web/panel-1.8.1.js?hubbtn=${Date.now()}`);
     const nowRoot = fakeDoc.createElement('div');
     await panelMod.default.panels.now.mount({
       root: nowRoot,

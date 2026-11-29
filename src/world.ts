@@ -3383,8 +3383,18 @@ export class LifeWorld implements World {
         if (!what && !this.state.job.what) {
           const avail = JOBS.filter((job) => jobAllowedAt(job, phase, city) && jobGate(this.state, job, phase, city) === null).slice(0, 5);
           const fallback = avail.length ? avail : JOBS.filter((job) => jobAllowedAt(job, phase, city)).slice(0, 5);
+          /*
+           * 在家时把「外地短活」单独交代一句（2026-11-29）。
+           *
+           * 那 17 项（发传单、端盘子这类）在家永远不出现在这个列表里 ——
+           * 不说一句的话，他会以为这些活不存在，或者以为列表坏了。
+           */
+          const outOfTown = phase === 'home'
+            ? JOBS.filter((job) => job.place === 'destination' && !job.cities?.length).length
+            : 0;
           return {
-            text: `现在${phase === 'traveling' ? '在路上' : `在${city}`}可接的活（挑一个填进 what）：${fallback.map((a) => `${a.name}（${a.pay}元/${a.minutes}分钟${a.materialCost ? `·垫${a.materialCost}元` : ''}${a.equip ? '·自备家伙' : ''}）`).join('、')}。`,
+            text: `现在${phase === 'traveling' ? '在路上' : `在${city}`}可接的活（挑一个填进 what）：${fallback.map((a) => `${a.name}（${a.pay}元/${a.minutes}分钟${a.materialCost ? `·垫${a.materialCost}元` : ''}${a.equip ? '·自备家伙' : ''}）`).join('、')}。`
+              + (outOfTown ? `另有 ${outOfTown} 项外地短活（发传单、端盘子这类），得等出门到了别的城才接得到。` : ''),
           };
         }
         const r = applyWork(this.state, what, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city);
