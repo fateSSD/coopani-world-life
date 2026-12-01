@@ -383,4 +383,74 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('GPT 图像模型（gpt-image-1）带参考图时走 /images/edits FormData，并在中转站不支持时优雅回退', async () => {
+    const { shootLifePhotoCloud, isNoWatermarkLifeBackend } = await import('../src/photo-gen.ts');
+    assert.equal(isNoWatermarkLifeBackend({ api: 'https://api.openai.com/v1', model: 'gpt-image-1', protocol: 'openai' }, 'openai'), true);
+
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const dataRef = `data:image/png;base64,${pngBase64}`;
+    const calls = [];
+    const origFetch = globalThis.fetch;
+    try {
+      // 1) 单张参考图 -> 字段名 image，不带 response_format / watermark
+      globalThis.fetch = async (url, init) => {
+        calls.push({ url: String(url), body: init.body });
+        return new Response(JSON.stringify({ data: [{ b64_json: pngBase64 }] }), { status: 200 });
+      };
+      const one = await shootLifePhotoCloud({
+        protocol: 'openai',
+        api: 'https://api.openai.com/v1',
+        key: 'sk-test',
+        model: 'gpt-image-1',
+        prompt: 'warm morning kitchen',
+        size: '1024x1024',
+        refs: [dataRef],
+      });
+      assert.equal(one.mime, 'image/png');
+      assert.equal(one.refsDropped, undefined);
+      assert.equal(calls[0].url, 'https://api.openai.com/v1/images/edits');
+      assert.ok(calls[0].body instanceof FormData);
+      assert.equal(calls[0].body.getAll('image').length, 1);
+      assert.equal(calls[0].body.get('response_format'), null);
+      assert.equal(calls[0].body.get('watermark'), null);
+
+      // 2) 多张参考图 -> 字段名 image[]
+      const two = await shootLifePhotoCloud({
+        protocol: 'openai',
+        api: 'https://api.openai.com/v1',
+        key: 'sk-test',
+        model: 'chatgpt-image-latest',
+        prompt: 'sunset walk',
+        size: '1024x1024',
+        refs: [dataRef, dataRef],
+      });
+      assert.equal(two.mime, 'image/png');
+      assert.equal(calls[1].url, 'https://api.openai.com/v1/images/edits');
+      assert.equal(calls[1].body.getAll('image[]').length, 2);
+
+      // 3) 中转站不支持 /images/edits（404）-> 回退 /images/generations 并标记 refsDropped
+      let seq = 0;
+      globalThis.fetch = async (url, init) => {
+        seq += 1;
+        calls.push({ url: String(url), body: init.body });
+        if (seq === 1) return new Response('Not Found', { status: 404 });
+        return new Response(JSON.stringify({ data: [{ b64_json: pngBase64 }] }), { status: 200 });
+      };
+      const fb = await shootLifePhotoCloud({
+        protocol: 'openai',
+        api: 'https://proxy.example.com/v1',
+        key: 'sk-test',
+        model: 'gpt-image-1',
+        prompt: 'fallback portrait',
+        size: '1024x1024',
+        refs: [dataRef],
+      });
+      assert.equal(fb.refsDropped, true);
+      assert.equal(calls[2].url, 'https://proxy.example.com/v1/images/edits');
+      assert.equal(calls[3].url, 'https://proxy.example.com/v1/images/generations');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

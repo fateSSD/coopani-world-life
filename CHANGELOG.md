@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2.1.1 — 2026-12-02（修复住处搬迁按钮误锁、意向对象 `[object Object]`、主城与旅行出发地混显、GPT 参考图上传）
+
+- **修复住处搬迁按钮误显「自有资金不足」**（`src/world.ts`、`web/panel-2.1.1.js`）：`moveQuotes` 从 `quoteMove()` 读取的是 `ok` 而面板读取了 `q.canAfford`，导致自有资金充足时按钮依然灰显「自有资金不足」；现已补齐 `canAfford: q.ok` 并在面板双向兼容 `canAfford ?? ok`。
+- **修复「她的意向与软节律」渲染 `[object Object]`**（`web/panel-2.1.1.js`）：`habits` / `watches` / `wants` 为对象数组，现统一提取 `what`（含 `habit` 时段与 `want` 长期标识）后再渲染胶囊。
+- **修复「生活 × 旅行与近况」常驻主城串成上次旅行城**（`web/panel-2.1.1.js`）：`常驻主城` 严格以 `d.town.name` 为准不再被环游 `j.homeName` 覆盖；二者不一致时单独提示 `环游出发地：...（与主城不一致，可在环游设置 homeCity 同步）`。
+- **支持 OpenAI / GPT 图像模型（`gpt-image-*` / `chatgpt-image-*`）带参考图生图**（`src/photo-gen.ts`）：有参考图时改走 `POST /images/edits` 发送 `multipart/form-data`（单图 `image` / 多图 `image[]`，不传不兼容的 `response_format` 与 `watermark`）；若中转站不支持 `edits` 返回 400/404 则优雅退回 `/images/generations` 并标记 `refsDropped`。
+
 ## 2.1.0 — 2026-12-01（文化艺术系与 7 座工坊 56 项产出 + 统一 Buff/心情引擎 + 原生生活生图与模块化提示词 + 芦苇色 6 主导航 UI V2）
 
 - **芦苇色 6 主导航可扩展界面重构（`src/ui-v2.ts`、`src/world.ts`、`web/panel-2.1.0.js`）**：

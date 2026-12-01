@@ -1577,11 +1577,21 @@ const panels = {
           // 3) 意向与软节律卡（严禁任何时间表 / 打卡框 / 排班输入）
           rhythmCard.innerHTML = '';
           rhythmCard.append(el('h3', null, '她的意向与软节律（只读）'));
+          const WHEN_LABEL = { morning: '早上', noon: '中午', afternoon: '下午', evening: '傍晚', night: '夜里' };
+          const intentText = (item) => {
+            if (typeof item === 'string') return item.trim();
+            if (!item || typeof item !== 'object') return '';
+            const raw = String(item.what ?? item.text ?? item.label ?? '').trim();
+            if (!raw) return '';
+            const whenTxt = typeof item.when === 'string' && WHEN_LABEL[item.when] ? `${WHEN_LABEL[item.when]} · ` : '';
+            const scaleTxt = item.scale === 'big' ? '（长期）' : '';
+            return `${whenTxt}${raw}${scaleTxt}`;
+          };
           const wishes = (d.journey && Array.isArray(d.journey.wishes) ? d.journey.wishes : []).map((w) => `${w}（环游心愿）`);
-          const combinedWants = [...(d.wants || []), ...wishes];
+          const combinedWants = [...(d.wants || []).map(intentText).filter(Boolean), ...wishes];
           const intentRows = [
-            ['常态 habit', d.habits || []],
-            ['在留意 watch', d.watches || []],
+            ['常态 habit', (d.habits || []).map(intentText).filter(Boolean)],
+            ['在留意 watch', (d.watches || []).map(intentText).filter(Boolean)],
             ['想要/想去 want', combinedWants],
           ];
           for (const [lab, arr] of intentRows) {
@@ -1926,18 +1936,21 @@ const panels = {
             }).finally(() => { moveBusy = false; });
           };
           for (const q of (d.moveQuotes || [])) {
+            const affordable = q.canAfford !== undefined
+              ? Boolean(q.canAfford)
+              : (q.ok !== undefined ? Boolean(q.ok) : !(q.short > 0));
             const row = el('div', 'lf-move');
             row.append(el('span', 'nm', q.label));
             const c = el('span', 'cost');
             c.append(document.createTextNode(`月租 ¥${q.monthly} · 押二付一需 ¥${q.deposit}`));
-            if (!q.current && !q.canAfford && q.short > 0) c.append(el('span', 'lf-chip bad', ` 差 ¥${q.short}`));
+            if (!q.current && !affordable && q.short > 0) c.append(el('span', 'lf-chip bad', ` 差 ¥${q.short}`));
             row.append(c);
             if (q.current) {
               row.append(el('span', 'lf-chip good', t(lang, 'livingHere')));
             } else {
-              const mb = el('button', 'lf-btn sm farm-act', q.canAfford ? t(lang, 'moveTo') : t(lang, 'cantMove'));
+              const mb = el('button', 'lf-btn sm farm-act', affordable ? t(lang, 'moveTo') : t(lang, 'cantMove'));
               mb.type = 'button';
-              mb.disabled = moveBusy || !q.canAfford;
+              mb.disabled = moveBusy || !affordable;
               mb.addEventListener('click', () => runMove(q.tier, '', ''));
               row.append(mb);
             }
@@ -3176,9 +3189,14 @@ const panels = {
               : j.phase === 'staying'
                 ? `🧳 外地旅居（${j.city || '外地'}）`
                 : `📍 在主城居家${d.street ? `（${d.street}）` : ''}`;
+            const lifeHomeName = d.town?.name || '兰州';
+            const journeyHomeMismatch = j.homeName && j.homeName !== lifeHomeName
+              ? `环游出发地：${j.homeName}（与主城不一致，可在环游设置 homeCity 同步）`
+              : '';
             for (const rowTxt of [
               `此刻所在：${hereLabel}`,
-              `常驻主城：${j.homeName || d.town?.name || '芦花塘'}${d.home?.tierLabel ? ` · ${d.home.tierLabel}` : ''}`,
+              `常驻主城：${lifeHomeName}${d.home?.tierLabel ? ` · ${d.home.tierLabel}` : ''}`,
+              journeyHomeMismatch,
               j.seat ? `舱位：${j.seat}${j.seatMult && j.seatMult !== 1 ? `（×${j.seatMult}）` : ''}${j.transportMode ? ` · ${j.transportMode}` : ''}` : (j.transportMode ? `方式：${j.transportMode}` : ''),
               geoTags.length ? `地貌气候：${geoTags.join(' · ')}` : '',
               typeof j.upcomingTripDays === 'number' ? (j.upcomingTripDays <= 0 ? '启程倒计时：今日出发' : `启程倒计时：还有 ${j.upcomingTripDays} 天`) : '',

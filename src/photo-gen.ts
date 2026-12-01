@@ -7,7 +7,28 @@ import { deflateSync, inflateSync } from 'node:zlib';
 export const WATERMARK_CROP_RATIO = 0.08;
 const QWEN_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
 
-/** 判断后端是否会显式尊重 `watermark: false` 或原生无水印（如千问 / 豆包方舟系）。 */
+export function isGptImageModel(model: string): boolean {
+  return /^(gpt-image|chatgpt-image)/i.test(String(model ?? '').trim());
+}
+
+export function isOpenAiEditsBackend(api: string, model: string, isQwen = false): boolean {
+  if (isQwen) return false;
+  const host = String(api ?? '').toLowerCase();
+  const mdl = String(model ?? '').trim();
+  if (/volces\.com|ark\.cn-beijing/.test(host) || /doubao-seedream|seedream/i.test(mdl)) return false;
+  return isGptImageModel(mdl) || (/api\.openai\.com/i.test(host) && !/dall-e/i.test(mdl));
+}
+
+function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: string } | null {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUri);
+  if (!m) return null;
+  const mime = m[1].toLowerCase();
+  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
+  const buf = Buffer.from(m[2], 'base64');
+  return { blob: new Blob([buf], { type: mime }), filename: `ref-${idx + 1}.${ext}` };
+}
+
+/** 判断后端是否会显式尊重 `watermark: false` 或原生无水印（如千问 / 豆包方舟 / OpenAI GPT 图像模型）。 */
 export function isNoWatermarkLifeBackend(
   backend: { api?: string; model?: string; protocol?: string },
   preset?: string,
@@ -16,6 +37,7 @@ export function isNoWatermarkLifeBackend(
   if (String(preset ?? '').trim() === 'doubao') return true;
   const host = String(backend.api ?? '').toLowerCase();
   const model = String(backend.model ?? '').toLowerCase();
+  if (isGptImageModel(model)) return true;
   return /volces\.com|ark\.cn-beijing/.test(host) || /doubao-seedream|seedream/.test(model);
 }
 
@@ -110,6 +132,9 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
 
   const timeout = req.timeoutMs ?? 90_000;
   const refs = (req.refs ?? []).filter((u) => typeof u === 'string' && u.startsWith('data:image/'));
+  const explicitModel = req.model.trim();
+  const modelName = explicitModel || (isQwen ? 'qwen-image-3.0-pro' : 'gpt-image-1');
+  const useOpenAiEdits = refs.length > 0 && isOpenAiEditsBackend(base, explicitModel, isQwen);
   let withRefs = refs.length > 0;
   let sizeField: 'size' | 'image_size' | null = 'size';
   let withFormat = true;
@@ -118,8 +143,9 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
   let withQwenSize = true;
   const sizeValue = req.size.trim() || (isQwen ? '1024x1024' : '2048x2048');
 
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (req.key.trim()) headers.authorization = `Bearer ${req.key.trim()}`;
+  const authHeaders: Record<string, string> = {};
+  if (req.key.trim()) authHeaders.authorization = `Bearer ${req.key.trim()}`;
+  const headers: Record<string, string> = { 'content-type': 'application/json', ...authHeaders };
 
   const buildPayload = (): Record<string, unknown> => {
     if (isQwen) {
@@ -129,14 +155,14 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
         ? [...refs.slice(0, 3).map((u) => ({ image: u })), { text: req.prompt }]
         : [{ text: req.prompt }];
       const payload: Record<string, unknown> = {
-        model: req.model.trim() || 'qwen-image-3.0-pro',
+        model: modelName,
         input: { messages: [{ role: 'user', content }] },
       };
       if (Object.keys(parameters).length) payload.parameters = parameters;
       return payload;
     }
     const payload: Record<string, unknown> = {
-      model: req.model.trim() || 'gpt-image-1',
+      model: modelName,
       prompt: req.prompt,
       ...(withFormat ? { response_format: 'b64_json' } : {}),
       ...(withN ? { n: 1 } : {}),
@@ -154,28 +180,74 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
     signal: combineSignal(timeout, req.signal),
   });
 
-  let res = await post(buildPayload());
-  for (let i = 0; i < 3 && res.status === 400; i += 1) {
-    const peek = (await res.clone().text()).slice(0, 400);
-    const snap = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}`;
-    if (isQwen) {
-      if (withQwenSize && /size|尺寸|分辨率|像素|resolution/i.test(peek)) withQwenSize = false;
-      else if (withRefs && /image|refer|multimodal|编辑|图片|参考/i.test(peek)) withRefs = false;
-    } else if (/image_size/i.test(peek) && sizeField !== 'image_size') {
-      sizeField = 'image_size';
-    } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
-      withN = false;
-    } else if (/response_format/i.test(peek) && withFormat) {
-      withFormat = false;
-    } else if (withRefs && /image/i.test(peek) && /(too many|invalid|unsupported|not support|exceed|超出|不支持|无效)/i.test(peek)) {
-      withRefs = false;
-    } else if (/watermark|水印/i.test(peek) && withWatermark) {
-      withWatermark = false;
-    } else if (/size|尺寸|分辨率/i.test(peek) && sizeField !== null) {
-      sizeField = null;
+  const postOpenAiEdits = (): Promise<Response> => {
+    const editsBase = base.replace(/\/images\/(generations|edits)$/i, '');
+    const editsUrl = `${editsBase}/images/edits`;
+    const fd = new FormData();
+    fd.append('model', modelName);
+    fd.append('prompt', req.prompt);
+    if (withN) fd.append('n', '1');
+    if (sizeField) fd.append('size', sizeValue);
+    const blobs = refs.slice(0, 4)
+      .map((u, i) => dataUriToBlob(u, i))
+      .filter((x): x is { blob: Blob; filename: string } => x !== null);
+    if (blobs.length === 1) {
+      fd.append('image', blobs[0].blob, blobs[0].filename);
+    } else {
+      for (const b of blobs) fd.append('image[]', b.blob, b.filename);
     }
-    if (snap === `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}`) break;
+    return fetch(editsUrl, {
+      method: 'POST',
+      headers: authHeaders,
+      body: fd,
+      signal: combineSignal(timeout, req.signal),
+    });
+  };
+
+  let res: Response | null = null;
+  if (useOpenAiEdits) {
+    res = await postOpenAiEdits();
+    for (let i = 0; i < 2 && res.status === 400; i += 1) {
+      const peek = (await res.clone().text()).slice(0, 400);
+      const snap = `${sizeField}|${withN}`;
+      if (sizeField !== null && /(^|[^a-z])size([^a-z]|$)|尺寸|分辨率/i.test(peek)) sizeField = null;
+      else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) withN = false;
+      if (snap === `${sizeField}|${withN}`) break;
+      res = await postOpenAiEdits();
+    }
+    // 部分中转站只提供 /images/generations 而不支持 /images/edits，退回纯文生图并标出 refsDropped
+    if (!res.ok && (res.status === 400 || res.status === 404)) {
+      withRefs = false;
+      sizeField = 'size';
+      withN = true;
+      res = null;
+    }
+  }
+
+  if (!res) {
     res = await post(buildPayload());
+    for (let i = 0; i < 3 && res.status === 400; i += 1) {
+      const peek = (await res.clone().text()).slice(0, 400);
+      const snap = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}`;
+      if (isQwen) {
+        if (withQwenSize && /size|尺寸|分辨率|像素|resolution/i.test(peek)) withQwenSize = false;
+        else if (withRefs && /image|refer|multimodal|编辑|图片|参考/i.test(peek)) withRefs = false;
+      } else if (/image_size/i.test(peek) && sizeField !== 'image_size') {
+        sizeField = 'image_size';
+      } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
+        withN = false;
+      } else if (/response_format/i.test(peek) && withFormat) {
+        withFormat = false;
+      } else if (withRefs && /image/i.test(peek) && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)) {
+        withRefs = false;
+      } else if (/watermark|水印/i.test(peek) && withWatermark) {
+        withWatermark = false;
+      } else if (/size|尺寸|分辨率/i.test(peek) && sizeField !== null) {
+        sizeField = null;
+      }
+      if (snap === `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}`) break;
+      res = await post(buildPayload());
+    }
   }
 
   if (!res.ok) {

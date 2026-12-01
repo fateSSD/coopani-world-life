@@ -9906,7 +9906,7 @@ export class LifeWorld implements World {
           const rentMult = this.currentRentMult();
           return (['urban-village', 'old', 'new', 'villa'] as HomeTier[]).map((t) => {
             const q = quoteMove(this.state, t, rentMult);
-            return { ...q, current: t === this.state.home.tier };
+            return { ...q, canAfford: q.ok, current: t === this.state.home.tier };
           });
         })(),
         uiV2: buildUiSnapshotV2({

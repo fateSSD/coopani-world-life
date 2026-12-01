@@ -823,8 +823,9 @@ console.log('\n[35] 工具入口先推进时间：掉过线的提醒不能被吞
    */
   const dir = mkdtempSync(join(tmpdir(), 'life-settle-'));
   const pushed = [];
+  const curNow = new Date('2026-11-28T15:00:00+08:00');
   const cfg = { ...LIFE_DEFAULTS(), enabled: true, homeCity: '成都', notify: 'once' };
-  const w = new LifeWorld({ cfg, dataDir: dir, botName: '大肥鱼' });
+  const w = new LifeWorld({ cfg, dataDir: dir, botName: '大肥鱼', now: () => curNow });
   await w.start({
     log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
     pushEvent: async (e) => { pushed.push(e); return { ...e, blobs: [] }; },
@@ -832,7 +833,7 @@ console.log('\n[35] 工具入口先推进时间：掉过线的提醒不能被吞
   pushed.length = 0;
 
   /* 六小时前饱腹 35 —— 这会儿已经掉到 30 以下，但她第一件事是去吃饭。 */
-  const sixHoursAgo = new Date(Date.now() - 6 * 3_600_000);
+  const sixHoursAgo = new Date(curNow.getTime() - 6 * 3_600_000);
   w.state.vitals.food = 35;
   w.state.updatedAt = sixHoursAgo.toISOString();
 
@@ -843,7 +844,7 @@ console.log('\n[35] 工具入口先推进时间：掉过线的提醒不能被吞
   ok(low.length > 0, '工具推进时把掉过线的说了', low.map((x) => x.text).join(' | '));
   ok(low.some((x) => /饱腹/.test(x.text)), '说的是饱腹那条', low.map((x) => x.text).join(' | '));
   /* 时间段制下：推进 40 分钟吃完，饱腹才回来 */
-  advance(w.state, new Date(Date.now() + ACTS.eat.minutes * 60_000));
+  advance(w.state, new Date(curNow.getTime() + ACTS.eat.minutes * 60_000));
   ok(w.state.vitals.food > 30, '吃完 40 分钟后饱腹回来了', String(w.state.vitals.food));
   await w.stop();
 }

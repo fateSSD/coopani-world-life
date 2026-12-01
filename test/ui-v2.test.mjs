@@ -141,7 +141,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       globalThis.document = doc;
       globalThis.window = { document: doc };
 
-      const panelMod = await import(`../web/panel-2.1.0.js?uiv2=${Date.now()}`);
+      const panelMod = await import(`../web/panel-2.1.1.js?uiv2=${Date.now()}`);
       const panels = panelMod.default.panels;
 
       // 1) 验证 Design Tokens 与响应式 CSS 注入
@@ -465,6 +465,43 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       });
       assert.match(mailRoot.textContent, /Hub 同城街坊与鱼间信箱/);
       assert.match(mailRoot.textContent, /推荐总服地址/);
+
+      // 10) 2.1.1 回归：自有资金够时搬家可点；意向对象不显 [object Object]；常驻主城不被 j.homeName 覆盖
+      const bugFixSnap = structuredClone(snapNow);
+      bugFixSnap.town = { ...(bugFixSnap.town || {}), name: '兰州' };
+      bugFixSnap.home = { ...(bugFixSnap.home || {}), tier: 'urban-village', tierLabel: '城中村' };
+      bugFixSnap.habits = [{ id: 'h1', what: '早上先喝杯温水', when: 'morning', at: now.toISOString() }];
+      bugFixSnap.watches = [{ id: 'w1', what: '留意面粉特价', since: now.toISOString() }];
+      bugFixSnap.wants = [{ id: 'wt1', what: '攒钱换老小区', scale: 'big', kind: 'thing', since: now.toISOString(), note: '' }];
+      bugFixSnap.journey = { ...(bugFixSnap.journey || {}), installed: true, phase: 'staying', city: '伦敦', homeName: '德累斯顿' };
+      bugFixSnap.moveQuotes = [
+        { tier: 'urban-village', label: '城中村', monthly: 450, deposit: 900, ok: true, short: 0, current: true },
+        { tier: 'old', label: '老小区', monthly: 1200, deposit: 2400, ok: true, short: 0, current: false },
+      ];
+      const bugNowRoot = doc.createElement('div');
+      await panels.now.mount({ root: bugNowRoot, language: 'zh', invoke: async () => bugFixSnap, timeout: () => 0 });
+      assert.doesNotMatch(bugNowRoot.textContent, /\[object Object\]/);
+      assert.match(bugNowRoot.textContent, /早上 · 早上先喝杯温水/);
+      assert.match(bugNowRoot.textContent, /留意面粉特价/);
+      assert.match(bugNowRoot.textContent, /攒钱换老小区（长期）/);
+
+      const bugHomeRoot = doc.createElement('div');
+      await panels.home.mount({ root: bugHomeRoot, language: 'zh', invoke: async () => bugFixSnap, timeout: () => 0 });
+      assert.match(bugHomeRoot.textContent, /搬过去/);
+      assert.doesNotMatch(bugHomeRoot.textContent, /自有资金不足/);
+
+      const bugGrowthRoot = doc.createElement('div');
+      await panels.growth.mount({ root: bugGrowthRoot, language: 'zh', invoke: async () => bugFixSnap, timeout: () => 0 });
+      assert.match(bugGrowthRoot.textContent, /常驻主城：兰州/);
+      assert.match(bugGrowthRoot.textContent, /环游出发地：德累斯顿/);
+
+      // 验证真实 panelInvoke('home') 返回的 moveQuotes 自带 canAfford === ok
+      world.state.money.cash = 10_445;
+      world.state.money.ownCash = 10_445;
+      const realHomeSnap = await ui.invoke('home', 'snapshot');
+      const oldQuote = realHomeSnap.moveQuotes.find((q) => q.tier === 'old');
+      assert.equal(oldQuote?.ok, true);
+      assert.equal(oldQuote?.canAfford, true);
 
       await world.stop();
     } finally {
