@@ -52,10 +52,10 @@ test('二期收尾：journey-public.json 四格对齐与 day/wants/relation 三�
     const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
     await world.start(silentHost);
     const ui = world.webUi();
-    assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'career', 'wants', 'relation', 'market', 'diary', 'library']);
+    assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
 
     const careerSnap = await ui.invoke('career', 'snapshot');
-    assert.equal(careerSnap.career.certs.length, 14);
+    assert.equal(careerSnap.career.certs.length, 16);
     assert.ok(careerSnap.career.recipes.some((r) => r.id === 'roast_sweet_potato' && r.unlocked === true));
     assert.ok(careerSnap.career.recipes.some((r) => r.id === 'tomato_beef_stew' && r.unlocked === false));
 
@@ -651,11 +651,11 @@ test('recentVisits 连续 8 天只计数近 7 天，relation 面板修复 [objec
   const panelCode = readFileSync(new URL(`../${pkg.cortico.webUiClient}`, import.meta.url), 'utf8');
   assert.doesNotMatch(panelCode, /el\(\s*['"]span['"]\s*,\s*['"]lf-chip['"]\s*,\s*day\s*\)/, '禁止再把 day 对象直接传进 .lf-chip');
   assert.match(panelCode, /day\?\.date|day\.date/, '胶囊应提取 day.date');
-  assert.match(panelCode, /d\.otherStalls/, 'market 面板应展示鱼市街街坊在售摊位');
+  assert.match(panelCode, /d\.otherStalls/, 'career 面板应展示鱼市街街坊在售摊位');
   assert.match(panelCode, /resolveStallEffects/, '面板应按摊位价格动态推导默认属性');
-  const relBlock = panelCode.slice(panelCode.indexOf('relation: {'), panelCode.indexOf('market: {'));
-  assert.ok(relBlock.length > 0, '应定位到 relation 面板块');
-  assert.doesNotMatch(relBlock, /marketCard|d\.otherStalls|《街口黑板报》/, '「你和它」页签不再重复渲染鱼市街卡片');
+  const relBlock = panelCode.slice(panelCode.indexOf('growth: {'), panelCode.indexOf('extensions: {'));
+  assert.ok(relBlock.length > 0, '应定位到 growth 面板块');
+  assert.doesNotMatch(relBlock, /marketCard|d\.otherStalls|《街口黑板报》/, '「成长」页签不再重复渲染鱼市街卡片');
 });
 
 test('鱼市街摆摊自定义 effects 与买摊叠加五维/见识/体质/邻里社交及好心情 + 状态/黑板报直接曝光摊位', async () => {
@@ -1336,15 +1336,17 @@ test('经济闭环与 UI（P2.5）：种菜进储物篮 → 五赛道扣本摆�
     const mktSnap = await wSeller.webUi().invoke('market', 'snapshot');
     assert.equal(mktSnap.seeds.length, 35);
     assert.equal(mktSnap.animals.length, 20);
-    assert.equal(mktSnap.stallRules.length, 5);
+    assert.equal(mktSnap.stallRules.length, 7);
     assert.equal(mktSnap.deals.some((d) => d.income === 30), true);
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     const panelSrc = readFileSync(new URL(`../${pkg.cortico.webUiClient}`, import.meta.url), 'utf8');
+    assert.match(panelSrc, /now:\s*\{/, '面板必须包含 now 页签');
+    assert.match(panelSrc, /home:\s*\{/, '面板必须包含 home 页签');
     assert.match(panelSrc, /career:\s*\{/, '面板必须包含 career 页签');
-    assert.match(panelSrc, /market:\s*\{/, '面板必须包含 market 页签');
-    assert.match(panelSrc, /diary:\s*\{/, '面板必须包含合并后的 diary 页签');
+    assert.match(panelSrc, /growth:\s*\{/, '面板必须包含 growth 页签');
+    assert.match(panelSrc, /extensions:\s*\{/, '面板必须包含 extensions 页签');
     assert.match(panelSrc, /农牧场（支持下方直接点击种菜与养殖）/);
-    assert.match(panelSrc, /五大赛道门槛、本钱明细与常用对话示范/);
+    assert.match(panelSrc, /七大赛道门槛、本钱明细与常用对话示范/);
     assert.doesNotMatch(panelSrc, /\.slice\(11,\s*16\)|\.slice\(0,\s*16\)/);
     assert.doesNotMatch(panelSrc, /createElement\([^)]*,/, '不得把 className 作为第二参数误传给 document.createElement');
 
@@ -1740,10 +1742,12 @@ test('1.4.2 面板自动化回归：无头 DOM 桩挂载全部 7 个页签无异
     await world.start(silentHost);
     const ui = world.webUi();
 
-    const tabNames = ['now', 'career', 'wants', 'relation', 'market', 'diary', 'library'];
-    assert.deepEqual(Object.keys(panels), tabNames);
+    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions'];
+    const legacyAliases = ['wants', 'relation', 'market', 'diary', 'library'];
+    assert.deepEqual(ui.panels.map((p) => p.id), tabNames);
+    assert.deepEqual(new Set(Object.keys(panels)), new Set([...tabNames, ...legacyAliases]));
 
-    for (const tab of tabNames) {
+    for (const tab of [...tabNames, ...legacyAliases]) {
       const root = new FakeNode(1, 'div');
       root.ownerDocument = fakeDoc;
       fakeDoc.body.append(root);
@@ -1871,33 +1875,18 @@ test('面板折叠栏在刷新重绘后保持展开状态并同步提示文案',
     assert.equal(careerFold1.open, true, 'career 折叠栏刷新后必须保持展开');
     assert.ok(careerFold1.textContent.includes('点击收起岗位表'));
 
-    // 2) market 页签：4 个折叠栏（攻略、规则表、种子、养殖）
-    const marketRoot = new FakeNode(1, 'div');
-    marketRoot.ownerDocument = fakeDoc;
-    fakeDoc.body.append(marketRoot);
-    await panels.market.mount({
-      root: marketRoot,
-      language: 'zh',
-      invoke: (method, args) => ui.invoke('market', method, ...(args ?? [])),
-      timeout: () => 0,
-    });
-    const marketFolds0 = findAll(marketRoot, (n) => n.tagName === 'details');
-    assert.equal(marketFolds0.length, 4);
-    for (const f of [marketFolds0[0], marketFolds0[2]]) {
-      f.open = true;
-      for (const fn of f.listeners.toggle || []) fn();
-    }
-    const reloadMarketBtn = findAll(marketRoot, (n) => n.tagName === 'button' && n.textContent === '刷新')[0];
-    assert.ok(reloadMarketBtn);
-    for (const fn of reloadMarketBtn.listeners.click || []) await fn();
+    // 2) career 中的赛道规则表折叠栏刷新后保持状态
+    const careerFolds1All = findAll(careerRoot, (n) => n.tagName === 'details');
+    assert.ok(careerFolds1All.length >= 2, 'career 应含暂不可接与摆摊赛道两处折叠栏');
+    assert.equal(careerFolds1All[0].open, true, 'career 第一个折叠栏刷新后保持展开');
+    assert.equal(careerFolds1All[1].open, false, 'career 未展开的规则表保持收起');
+    careerFolds1All[1].open = true;
+    for (const fn of careerFolds1All[1].listeners.toggle || []) fn();
+    for (const fn of reloadCareerBtn.listeners.click || []) await fn();
     await new Promise((r) => setTimeout(r, 20));
-    const marketFolds1 = findAll(marketRoot, (n) => n.tagName === 'details');
-    assert.equal(marketFolds1[0].open, true, 'market 攻略折叠栏刷新后必须保持展开');
-    assert.equal(marketFolds1[1].open, false, 'market 未点开的折叠栏保持收起');
-    assert.equal(marketFolds1[2].open, true, 'market 种子目录折叠栏刷新后必须保持展开');
-    assert.equal(marketFolds1[3].open, false);
-    assert.ok(marketFolds1[0].textContent.includes('点击收起规则与攻略'));
-    assert.ok(marketFolds1[2].textContent.includes('点击收起'));
+    const careerFolds2All = findAll(careerRoot, (n) => n.tagName === 'details');
+    assert.equal(careerFolds2All[1].open, true, '规则表折叠栏刷新后保持展开');
+    assert.ok(careerFolds2All[1].textContent.includes('点击收起规则表'));
 
     await world.stop();
   } finally {
@@ -2497,7 +2486,7 @@ test('1.4.5 在家醒着产蛋/熟货主动提醒（life.farm + life.who）、�
         ],
       },
     };
-    await panelMod.default.panels.market.mount({
+    await panelMod.default.panels.career.mount({
       root,
       language: 'zh',
       invoke: async () => mockSnap,
@@ -2779,19 +2768,16 @@ test('她惦记的自动记账（买家伙/考证/搬家遇阻写入与办成消
     fakeDoc.head.ownerDocument = fakeDoc;
     fakeDoc.body.ownerDocument = fakeDoc;
     globalThis.document = fakeDoc;
-    const panelMod = await import(`../web/panel-1.8.1.js?mood=${Date.now()}`);
+    const panelPath = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).cortico.webUiClient;
+    const panelMod = await import(`../${panelPath}?mood=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const nowRoot = fakeDoc.createElement('div');
     fakeDoc.body.append(nowRoot);
     await panels.now.mount({ root: nowRoot, language: 'zh', invoke: async () => snap, timeout: () => 0 });
     assert.match(nowRoot.textContent, /好心情加持：/);
-
-    const wantsRoot = fakeDoc.createElement('div');
-    fakeDoc.body.append(wantsRoot);
-    await panels.wants.mount({ root: wantsRoot, language: 'zh', invoke: async () => snap, timeout: () => 0 });
-    assert.match(wantsRoot.textContent, /舟山（环游心愿）/);
-    assert.match(wantsRoot.textContent, /大理（环游心愿）/);
+    assert.match(nowRoot.textContent, /舟山（环游心愿）/);
+    assert.match(nowRoot.textContent, /大理（环游心愿）/);
 
     await world.stop();
   } finally {
@@ -2815,8 +2801,8 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
 
-  // 1) 69 个职业与零鱼肉忌讳校验
-  assert.equal(JOBS.length, 69, 'JOBS 应扩充到 69 项');
+  // 1) 101 个职业与零鱼肉忌讳校验
+  assert.equal(JOBS.length, 101, 'JOBS 应扩充到 101 项');
   for (const jb of JOBS) {
     assert.doesNotMatch(jb.name, /鱼肉|生鱼|鱼排|鱼丸|烤鱼|鱼汤|水煮鱼|刺身/);
     assert.ok(jb.pay > 0 && jb.minutes > 0);
@@ -2858,7 +2844,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
   assert.equal(sHigh.cookedDishes[0].qualityLabel, '臻品');
 
   const overview = buildCareerOverview(sHigh);
-  assert.equal(overview.jobs.length, 69);
+  assert.equal(overview.jobs.length, 101);
   assert.equal(overview.workOutputs.length, 1);
 
   // 3) 过劳生病门禁（禁外出打工/逛街，放行在家休息与农牧照料）+ 每日照料与 World 广播
@@ -2975,7 +2961,8 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     fakeDoc.body.ownerDocument = fakeDoc;
     globalThis.document = fakeDoc;
 
-    const panelMod = await import(`../web/panel-1.8.1.js?stage24=${Date.now()}`);
+    const panelPath = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).cortico.webUiClient;
+    const panelMod = await import(`../${panelPath}?stage24=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const nowSnap = await world.panelInvoke('now', 'snapshot', []);
@@ -2988,8 +2975,8 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     const careerSnap = await world.panelInvoke('career', 'snapshot', []);
     const careerRoot = fakeDoc.createElement('div');
     await panels.career.mount({ root: careerRoot, language: 'zh', invoke: async () => careerSnap, timeout: () => 0 });
-    assert.match(careerRoot.textContent, /五大职业特色工作台/);
-    assert.match(careerRoot.textContent, /69 项/);
+    assert.match(careerRoot.textContent, /七大职业工坊与特色工作台/);
+    assert.match(careerRoot.textContent, /101 项/);
     for (const [sid, expectWord] of [
       ['photo', '暗房胶片冲印'],
       ['craft', '亚麻刺绣手作'],
@@ -3188,7 +3175,8 @@ test('复审 P0/P1/P2 全项回归：照料点击不报错、混合心情对齐�
     fakeDoc.body.ownerDocument = fakeDoc;
     globalThis.document = fakeDoc;
 
-    const panelMod = await import(`../web/panel-1.8.1.js?careclick=${Date.now()}`);
+    const panelPath = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).cortico.webUiClient;
+    const panelMod = await import(`../${panelPath}?careclick=${Date.now()}`);
     const nowRoot = fakeDoc.createElement('div');
     await panelMod.default.panels.now.mount({
       root: nowRoot,
@@ -3224,8 +3212,8 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
 
-  assert.equal(JOBS.length, 69);
-  assert.equal(CERTS.length, 14);
+  assert.equal(JOBS.length, 101);
+  assert.equal(CERTS.length, 16);
   for (const id of ['pharmacy_clerk', 'clinic_assistant', 'rehab_therapist', 'community_doctor']) {
     assert.ok(JOBS.some((j) => j.id === id), `缺少医疗岗位 ${id}`);
   }
@@ -3373,7 +3361,8 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
       getElementById(id) { return findAll(this.head, (x) => x.id === id)[0] || findAll(this.body, (x) => x.id === id)[0] || null; },
     };
     globalThis.document = fakeDoc;
-    const panelMod = await import(`../web/panel-1.8.1.js?hubbtn=${Date.now()}`);
+    const panelPath = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).cortico.webUiClient;
+    const panelMod = await import(`../${panelPath}?hubbtn=${Date.now()}`);
     const nowRoot = fakeDoc.createElement('div');
     await panelMod.default.panels.now.mount({
       root: nowRoot,
@@ -3391,12 +3380,12 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
     assert.equal(setConfigCalls[0].grp, 'life.main');
     assert.equal(setConfigCalls[0].vals['worlds.life.hubUrl'], 'https://hub.cooppetsjourney.top');
 
-    // 验证 relation 面板未配置时也带有一键填入按钮
+    // 验证 mail 面板未配置时也带有一键填入按钮
     const relRoot = fakeDoc.createElement('div');
-    await panelMod.default.panels.relation.mount({
+    await panelMod.default.panels.mail.mount({
       root: relRoot,
       language: 'zh',
-      invoke: () => world.panelInvoke('relation', 'snapshot'),
+      invoke: () => world.panelInvoke('mail', 'snapshot'),
       setConfig: async (grp, vals) => { setConfigCalls.push({ grp, vals }); return { ok: true }; },
       timeout: () => 0,
     });

@@ -6,6 +6,34 @@
  */
 
 import { applyYieldBonus } from './town-life.ts';
+import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
+
+export const MAX_GROWTH_REDUCTION = 0.25;
+
+export interface FertilizerDef {
+  id: 'fert_compost' | 'fert_bone_mineral' | 'fert_bloom_premium';
+  name: string;
+  price: number;
+  growReduction: number;
+  extraYield: number;
+  qualityBonus: number;
+  note: string;
+}
+
+export const FERTILIZER_CATALOG: readonly FertilizerDef[] = [
+  { id: 'fert_compost', name: '农家有机堆肥', price: 8, growReduction: 0.15, extraYield: 0, qualityBonus: 0, note: '生长耗时 -15%（受全局加速上限 -25% 封顶），也可工作台自制。' },
+  { id: 'fert_bone_mineral', name: '草木灰复合肥', price: 16, growReduction: 0, extraYield: 1, qualityBonus: 0, note: '成熟收获主产物产量 +1 份。' },
+  { id: 'fert_bloom_premium', name: '精制酵素营养液', price: 24, growReduction: 0.10, extraYield: 0, qualityBonus: 0.20, note: '生长耗时 -10% + 收获精选/高品概率 +20%。' },
+];
+
+export function findFertilizer(q: string): FertilizerDef | null {
+  const s = String(q || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === '芦塘有机堆肥' || s === '自制芦塘有机堆肥包' || s === '有机堆肥') {
+    return FERTILIZER_CATALOG[0] ?? null;
+  }
+  return FERTILIZER_CATALOG.find((f) => f.id.toLowerCase() === s || f.name.toLowerCase() === s || f.name.toLowerCase().includes(s)) ?? null;
+}
 
 export type FarmHomeTier = 'urban-village' | 'old' | 'new' | 'villa';
 
@@ -481,6 +509,8 @@ export interface FarmPlot {
   baseYield: number;
   solarBonus: boolean;
   source: 'home' | 'leased';
+  /** 本季已施用的专用肥料（每季限施 1 次）。 */
+  fertilizer?: { id: string; appliedAtMs: number };
 }
 
 export interface FarmState {
@@ -501,6 +531,8 @@ export interface PantryItem {
   unitCost: number;
   fromSeller?: string;
   acquiredAt: string;
+  /** 动用零花钱小额手信额度购入的特产包严禁转卖。 */
+  nonResellable?: boolean;
 }
 
 export interface CookedDishItem {
@@ -519,7 +551,7 @@ export interface CookedDishItem {
   cookedAt: string;
 }
 
-export type StallCategory = 'produce' | 'food' | 'craft' | 'writing' | 'photo';
+export type StallCategory = 'produce' | 'food' | 'craft' | 'writing' | 'photo' | 'music_media' | 'art_print';
 
 export const STALL_CATEGORY_LABEL: Record<StallCategory, string> = {
   produce: '鲜蔬农产',
@@ -527,6 +559,8 @@ export const STALL_CATEGORY_LABEL: Record<StallCategory, string> = {
   craft: '手作文创',
   writing: '写作出版',
   photo: '影像周边',
+  music_media: '音像曲谱',
+  art_print: '画作印品',
 };
 
 export interface StallRecord {
@@ -540,6 +574,12 @@ export interface StallRecord {
   usedPantry: number;
   postedAt: string;
   expiresAt: string;
+  /** 上架时间戳（毫秒）；老存档由 normStallRecords 兜底为 nowMs 防升级瞬间误清仓。 */
+  listedAtMs?: number;
+  /** 滞销自动收购小时数，默认 72。 */
+  autoBuybackHours?: number;
+  /** 动用过零花钱手信额度等禁止摆摊转卖的标记。 */
+  nonResellable?: boolean;
 }
 
 export interface StallRuleGuide {
@@ -592,12 +632,28 @@ export const STALL_RULES_GUIDE: readonly StallRuleGuide[] = [
     energyNote: '扣 4–16 精力',
     examples: '胶片明信片、旅途风光画册、拍立得照片',
   },
+  {
+    category: 'music_media',
+    label: '音像曲谱',
+    requirement: '≤25 元乐谱小样不限（或有作品仓成品）；>25 元现制需「艺术熟练度 ≥ 5 / 任一音乐装备」其一',
+    costFormula: '优先消耗声乐录编台/出工作品仓成品（仅 2 元包装费）；无囤货按定价 32%/份耗材母带费',
+    energyNote: '扣 5–18 精力',
+    examples: '民谣小样磁带、独奏谱集、黑胶典藏唱片、原声套盒',
+  },
+  {
+    category: 'art_print',
+    label: '画作印品',
+    requirement: '≤25 元手绘明信片贴纸不限（或有作品仓成品）；>25 元现制需「艺术熟练度 ≥ 5 / 任一美术装备」其一',
+    costFormula: '优先消耗丹青画案/出工作品仓成品（仅 2 元装裱袋费）；无囤货按定价 32%/份画材微喷费',
+    energyNote: '扣 5–18 精力',
+    examples: '手绘明信片、真丝团扇、插画志、框装主题油画、设定画集',
+  },
 ];
 
 export interface FarmHostState {
   home: { tier: FarmHomeTier };
   job: { certs: string[] };
-  money: { cash: number; spent: number };
+  money: MoneyState;
   vitals: { energy: number };
   knowledge: number;
   fitness: number;
@@ -607,8 +663,8 @@ export interface FarmHostState {
   farm: FarmState;
   pantry: PantryItem[];
   cookedDishes?: CookedDishItem[];
-  workOutputs?: { id: string; name: string; count: number; value: number }[];
-  specialties?: { id: string; name: string; city: string; category: string; charges: number }[];
+  workOutputs?: { id: string; name: string; count: number; value: number; nonResellable?: boolean; lockedInCabinet?: boolean }[];
+  specialties?: { id: string; name: string; city: string; category: string; charges: number; nonResellable?: boolean }[];
   tellable: { id: string; text: string; at: string; said: boolean }[];
   moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
   updatedAt: string;
@@ -699,19 +755,25 @@ export function normFarm(raw: unknown): FarmState {
   const plots = Array.isArray(o.plots)
     ? o.plots
       .filter((p): p is FarmPlot => Boolean(p && typeof p === 'object' && typeof p.id === 'string' && typeof p.seedId === 'string'))
-      .map((p) => ({
-        id: p.id,
-        seedId: p.seedId,
-        name: String(p.name ?? p.seedId),
-        plantedAt: typeof p.plantedAt === 'string' ? p.plantedAt : '',
-        matureAt: typeof p.matureAt === 'string' ? p.matureAt : '',
-        wateredAt: typeof p.wateredAt === 'string' ? p.wateredAt : '',
-        wateredDay: typeof p.wateredDay === 'string' ? p.wateredDay : '',
-        waterCount: Math.max(0, Math.round(Number(p.waterCount) || 0)),
-        baseYield: Math.max(1, Math.round(Number(p.baseYield) || 2)),
-        solarBonus: Boolean(p.solarBonus),
-        source: p.source === 'leased' ? 'leased' : 'home',
-      }))
+      .map((p) => {
+        const fert = p.fertilizer && typeof p.fertilizer === 'object' && typeof p.fertilizer.id === 'string' && Number.isFinite(Number(p.fertilizer.appliedAtMs))
+          ? { id: p.fertilizer.id, appliedAtMs: Number(p.fertilizer.appliedAtMs) }
+          : undefined;
+        return {
+          id: p.id,
+          seedId: p.seedId,
+          name: String(p.name ?? p.seedId),
+          plantedAt: typeof p.plantedAt === 'string' ? p.plantedAt : '',
+          matureAt: typeof p.matureAt === 'string' ? p.matureAt : '',
+          wateredAt: typeof p.wateredAt === 'string' ? p.wateredAt : '',
+          wateredDay: typeof p.wateredDay === 'string' ? p.wateredDay : '',
+          waterCount: Math.max(0, Math.round(Number(p.waterCount) || 0)),
+          baseYield: Math.max(1, Math.round(Number(p.baseYield) || 2)),
+          solarBonus: Boolean(p.solarBonus),
+          source: p.source === 'leased' ? 'leased' : 'home',
+          ...(fert ? { fertilizer: fert } : {}),
+        };
+      })
     : [];
   return {
     leased: Boolean(o.leased),
@@ -749,6 +811,7 @@ export function normPantry(raw: unknown): PantryItem[] {
       unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
       ...(typeof o.fromSeller === 'string' && o.fromSeller ? { fromSeller: o.fromSeller } : {}),
       acquiredAt: typeof o.acquiredAt === 'string' ? o.acquiredAt : '',
+      ...(o.nonResellable ? { nonResellable: true } : {}),
     });
   }
   return out.slice(-50);
@@ -859,26 +922,35 @@ export function consumeCookedDish(
   return { consumed, sources, totalUnitCost };
 }
 
-export function normStallRecords(raw: unknown): StallRecord[] {
+export function normStallRecords(raw: unknown, nowMs = Date.now()): StallRecord[] {
   if (!Array.isArray(raw)) return [];
-  const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo']);
+  const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
   const out: StallRecord[] = [];
   for (const x of raw) {
     if (!x || typeof x !== 'object') continue;
     const o = x as Partial<StallRecord>;
     if (typeof o.id !== 'string' || !o.id || typeof o.item !== 'string' || !o.item) continue;
     const cat = validCats.has(o.category as StallCategory) ? (o.category as StallCategory) : 'food';
+    const listedAtMs = typeof o.listedAtMs === 'number' && Number.isFinite(o.listedAtMs) && o.listedAtMs > 0
+      ? o.listedAtMs
+      : nowMs;
+    const autoBuybackHours = typeof o.autoBuybackHours === 'number' && Number.isFinite(o.autoBuybackHours) && o.autoBuybackHours > 0
+      ? o.autoBuybackHours
+      : 72;
     out.push({
       id: o.id,
       item: o.item,
       category: cat,
       unitPrice: Math.max(1, Math.round(Number(o.unitPrice) || 1)),
-      stock: Math.max(1, Math.round(Number(o.stock) || 1)),
+      stock: Math.max(0, Math.round(Number(o.stock ?? 1))),
       unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
       totalCost: Math.max(0, Math.round(Number(o.totalCost) || 0)),
       usedPantry: Math.max(0, Math.round(Number(o.usedPantry) || 0)),
       postedAt: typeof o.postedAt === 'string' ? o.postedAt : '',
       expiresAt: typeof o.expiresAt === 'string' ? o.expiresAt : '',
+      listedAtMs,
+      autoBuybackHours,
+      ...(o.nonResellable ? { nonResellable: true } : {}),
     });
   }
   return out.slice(-60);
@@ -947,7 +1019,8 @@ export function farmPlotView(plot: FarmPlot, now: Date): FarmPlotView {
   const ready = Number.isFinite(endMs) && nowMs >= endMs;
   const today = fmtLocalDay(now);
   const wateredToday = plot.wateredDay === today;
-  const expectedYield = plot.baseYield + (plot.waterCount >= 2 ? 1 : 0) + (plot.solarBonus ? 1 : 0);
+  const fert = plot.fertilizer ? findFertilizer(plot.fertilizer.id) : null;
+  const expectedYield = plot.baseYield + (plot.waterCount >= 2 ? 1 : 0) + (plot.solarBonus ? 1 : 0) + (fert?.extraYield ?? 0);
   return { ...plot, progress, hoursLeft, daysLeft, ready, wateredToday, expectedYield };
 }
 
@@ -1112,10 +1185,11 @@ export function applyPlant(
       cash: state.money.cash,
     };
   }
-  if (state.money.cash < seed.price) {
+  reconcileExternalCashMutation(state.money);
+  if ((state.money.ownCash ?? state.money.cash) < seed.price) {
     return {
       ok: false,
-      reason: `「${seed.name}」种子要 ${seed.price} 元，手上只有 ${Math.round(state.money.cash)} 元。`,
+      reason: `「${seed.name}」种子要 ${seed.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -1149,8 +1223,10 @@ export function applyPlant(
     solarBonus,
     source,
   };
-  state.money.cash -= seed.price;
-  state.money.spent += seed.price;
+  const deb = debitWallet(state, { amount: seed.price, scope: 'own_only' });
+  if (!deb.ok) {
+    return { ok: false, reason: `「${seed.name}」种子要 ${seed.price} 元，自有资金不足。`, paid: 0, cash: state.money.cash };
+  }
   state.farm.plots.push(plot);
   const days = Math.round(seed.growHours / 24);
   const who = opts.byUser ? '你在面板上帮我' : '';
@@ -1328,6 +1404,80 @@ export function applyHarvest(
   return { ok: true, harvested, totalQty };
 }
 
+export function applyFertilizePlot(
+  state: FarmHostState,
+  plotId: string,
+  fertQuery: string,
+  now: Date,
+  opts: { byUser?: boolean } = {},
+): { ok: boolean; reason?: string; plot?: FarmPlot; fert?: FertilizerDef; paid: number; usedPantry: boolean; cash: number } {
+  const fert = findFertilizer(fertQuery || 'fert_compost');
+  if (!fert) {
+    const names = FERTILIZER_CATALOG.map((f) => `${f.name}(${f.id}, ${f.price}元)`).join('、');
+    return { ok: false, reason: `没认出肥料「${fertQuery}」，可选：${names}。`, paid: 0, usedPantry: false, cash: state.money.cash };
+  }
+  const nowMs = now.getTime();
+  const target = plotId
+    ? state.farm.plots.find((p) => p.id === plotId)
+    : state.farm.plots.find((p) => !p.fertilizer && Date.parse(p.matureAt) > nowMs);
+  if (!target) {
+    return {
+      ok: false,
+      reason: plotId ? `没找到 id 为「${plotId}」的种植槽。` : '当前没有可施肥的在种未熟菜地（每季限施 1 次）。',
+      paid: 0,
+      usedPantry: false,
+      cash: state.money.cash,
+    };
+  }
+  if (Date.parse(target.matureAt) <= nowMs) {
+    return { ok: false, reason: `「${target.name}」已经成熟了，直接收成即可，不用再施肥。`, paid: 0, usedPantry: false, cash: state.money.cash };
+  }
+  if (target.fertilizer) {
+    return { ok: false, reason: `「${target.name}」本季已经施过肥了，每季每块地限施 1 次。`, paid: 0, usedPantry: false, cash: state.money.cash };
+  }
+
+  reconcileExternalCashMutation(state.money);
+  const hasStock = pantryCountByIds(state.pantry, [fert.id]) > 0;
+  let paid = 0;
+  let usedPantry = false;
+  if (hasStock) {
+    const used = consumePantryByIngredient(state.pantry, [fert.id], 1);
+    usedPantry = used.consumed > 0;
+  }
+  if (!usedPantry) {
+    const deb = debitWallet(state, { amount: fert.price, scope: 'own_only' });
+    if (!deb.ok) {
+      return {
+        ok: false,
+        reason: `购买「${fert.name}」需要 ${fert.price} 元自有资金（ownCash），当前自有资金不足。`,
+        paid: 0,
+        usedPantry: false,
+        cash: state.money.cash,
+      };
+    }
+    paid = fert.price;
+  }
+
+  if (fert.growReduction > 0) {
+    const plantedMs = Date.parse(target.plantedAt);
+    const matureMs = Date.parse(target.matureAt);
+    const seed = findSeed(target.seedId);
+    const baseSpanMs = seed ? seed.growHours * 3_600_000 : Math.max(3_600_000, matureMs - plantedMs);
+    const minAllowedMatureMs = (Number.isFinite(plantedMs) ? plantedMs : nowMs) + Math.round(baseSpanMs * (1 - MAX_GROWTH_REDUCTION));
+    const remMs = Math.max(60_000, matureMs - nowMs);
+    const nextMatureMs = Math.max(minAllowedMatureMs, nowMs + Math.round(remMs * (1 - fert.growReduction)));
+    target.matureAt = new Date(nextMatureMs).toISOString();
+  }
+  target.fertilizer = { id: fert.id, appliedAtMs: nowMs };
+  pushMemory(
+    state,
+    `${opts.byUser ? '你在面板上帮菜地里的' : '给菜地里的'}「${target.name}」施用了「${fert.name}」（${usedPantry ? '消耗库存' : `自有资金 ${paid} 元`}，${fert.note}）。`,
+    now,
+  );
+  state.updatedAt = now.toISOString();
+  return { ok: true, plot: target, fert, paid, usedPantry, cash: state.money.cash };
+}
+
 export function applyRentFarm(
   state: FarmHostState,
   now: Date,
@@ -1336,16 +1486,16 @@ export function applyRentFarm(
   if (state.farm.leased) {
     return { ok: false, reason: '你已经租着一块城郊菜地了（4 槽，月租 150 元）。', paid: 0, cash: state.money.cash };
   }
-  if (state.money.cash < LEASE_SIGNUP_FEE) {
+  reconcileExternalCashMutation(state.money);
+  const deb = debitWallet(state, { amount: LEASE_SIGNUP_FEE, scope: 'own_only' });
+  if (!deb.ok) {
     return {
       ok: false,
-      reason: `签下城郊菜地需要先交 ${LEASE_SIGNUP_FEE} 元起租费（之后月租 ${LEASE_MONTHLY_RENT} 元，按天扣 5 元），手上只有 ${Math.round(state.money.cash)} 元。`,
+      reason: `签下城郊菜地需要先交 ${LEASE_SIGNUP_FEE} 元起租费（仅限自有资金 ownCash，之后月租 ${LEASE_MONTHLY_RENT} 元），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
   }
-  state.money.cash -= LEASE_SIGNUP_FEE;
-  state.money.spent += LEASE_SIGNUP_FEE;
   state.farm.leased = true;
   state.farm.leasedSince = now.toISOString();
   state.farm.leasedMonthly = LEASE_MONTHLY_RENT;
@@ -1382,12 +1532,14 @@ export function applyUnrentFarm(
 }
 
 export function inferStallCategory(item: string, freshVeg: boolean, explicit?: unknown): StallCategory {
-  const valid = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo']);
+  const valid = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
   if (typeof explicit === 'string' && valid.has(explicit as StallCategory)) {
     return explicit as StallCategory;
   }
   if (freshVeg) return 'produce';
   const s = String(item || '').trim();
+  if (/磁带|八音盒|谱集|弹唱|EP|母带|黑胶|唱片|原声/.test(s)) return 'music_media';
+  if (/贴纸|团扇|书签礼盒|漫画|插画志|水墨|横披|册页|油画|立轴|画集|手绘明信片|微喷版画/.test(s)) return 'art_print';
   if (/书|册|诗|随笔|攻略|故事|手抄|文集|杂志|小报|手账本|日记本|散文|小说|签/.test(s)) return 'writing';
   if (/摄影|胶片|明信片|画册|照片|拍立得|贴纸|风景照/.test(s)) return 'photo';
   if (/面|饭|菜|糕|饼|汤|茶|酱|卤|粥|包|饺|点心|甜|薯|栗|糖|饮|便当|烤|锅|炒|拌|奶茶|咖啡|汁|馍|粉|酿/.test(s)) return 'food';
@@ -1415,17 +1567,45 @@ export interface StallPlanResult {
 function countMatchingFinishedGoods(
   state: FarmHostState,
   itemName: string,
-): { workOutAvail: number; specAvail: number } {
+): { workOutAvail: number; specAvail: number; blockedReason?: string } {
   const q = String(itemName || '').trim();
   if (!q) return { workOutAvail: 0, specAvail: 0 };
   const matchName = (name: string) => name === q || name.includes(q) || q.includes(name);
   let workOutAvail = 0;
+  let lockedMatch = false;
+  let nonResellMatch = false;
   for (const w of state.workOutputs ?? []) {
-    if ((w.count ?? 0) > 0 && matchName(w.name)) workOutAvail += w.count;
+    if ((w.count ?? 0) > 0 && matchName(w.name)) {
+      if (w.lockedInCabinet) { lockedMatch = true; continue; }
+      if (w.nonResellable) { nonResellMatch = true; continue; }
+      workOutAvail += w.count;
+    }
   }
   let specAvail = 0;
   for (const sp of state.specialties ?? []) {
-    if ((sp.charges ?? 0) > 0 && matchName(sp.name)) specAvail += sp.charges;
+    if ((sp.charges ?? 0) > 0 && matchName(sp.name)) {
+      if (sp.nonResellable) { nonResellMatch = true; continue; }
+      specAvail += sp.charges;
+    }
+  }
+  for (const pan of state.pantry ?? []) {
+    if (pan.qty > 0 && matchName(pan.name) && pan.nonResellable) {
+      nonResellMatch = true;
+    }
+  }
+  if (workOutAvail === 0 && specAvail === 0 && nonResellMatch) {
+    return {
+      workOutAvail: 0,
+      specAvail: 0,
+      blockedReason: `「${q}」是动用过零花钱额度购入的旅途小额手信（已标记 nonResellable），仅供自用或摆入荣誉展示柜，严禁上架鱼市街摆摊转卖。`,
+    };
+  }
+  if (workOutAvail === 0 && specAvail === 0 && lockedMatch) {
+    return {
+      workOutAvail: 0,
+      specAvail: 0,
+      blockedReason: `「${q}」已陈列在客厅荣誉展示柜（lockedInCabinet），请先从展柜取下后再考虑处置。`,
+    };
   }
   return { workOutAvail, specAvail };
 }
@@ -1441,7 +1621,7 @@ export function evaluateStallPlan(
     usePantry?: boolean;
   },
 ): StallPlanResult {
-  const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo']);
+  const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
   const explicitCategory = typeof opts.category === 'string' && validCats.has(opts.category as StallCategory);
   const category = inferStallCategory(opts.item, opts.freshVeg, opts.category);
   const freshVeg = opts.freshVeg || category === 'produce';
@@ -1480,6 +1660,13 @@ export function evaluateStallPlan(
   let breakdown = '';
 
   const invCounts = usePantry ? countMatchingFinishedGoods(state, opts.item) : { workOutAvail: 0, specAvail: 0 };
+  if (invCounts.blockedReason) {
+    return fail(invCounts.blockedReason, 0);
+  }
+  const checkNonResell = countMatchingFinishedGoods(state, opts.item);
+  if (checkNonResell.blockedReason) {
+    return fail(checkNonResell.blockedReason, 0);
+  }
   const takeFinished = (needed: number): number => {
     if (needed <= 0) return 0;
     const takeW = Math.min(needed, invCounts.workOutAvail);
@@ -1604,6 +1791,48 @@ export function evaluateStallPlan(
       cashCost = invFee + rem * matPer;
       breakdown = [...invSegText(), `手作耗材 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
     }
+  } else if (category === 'music_media') {
+    energyCost = Math.min(18, 5 + stock * 2);
+    const finishedUsed = takeFinished(stock);
+    const rem = stock - finishedUsed;
+    const artsExp = Number(skills.arts ?? 0);
+    const hasMusicGear = ['vocal_rig', 'piano_stage', 'guitar_amp', 'percussion_strings'].some((g) => gear.includes(g));
+    if (rem > 0 && price > 25 && artsExp < 5 && !hasMusicGear) {
+      return fail(
+        `定价超过 25 元的音像曲谱现制需要「文化艺术熟练度 ≥ 5」或自备任一音乐装备（或在声乐录编台做好成品再摆摊）。`,
+        energyCost,
+      );
+    }
+    if (rem === 0) {
+      cashCost = 2;
+      breakdown = `${invSegText().join(' + ')}（音像封套包装费 2 元）`;
+    } else {
+      const invFee = finishedUsed > 0 ? 2 : 0;
+      const matPer = Math.max(1, Math.ceil(price * (artsExp >= 20 || hasMusicGear ? 0.28 : 0.34)));
+      cashCost = invFee + rem * matPer;
+      breakdown = [...invSegText(), `母带压盘纸墨 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
+    }
+  } else if (category === 'art_print') {
+    energyCost = Math.min(18, 5 + stock * 2);
+    const finishedUsed = takeFinished(stock);
+    const rem = stock - finishedUsed;
+    const artsExp = Number(skills.arts ?? 0);
+    const hasArtGear = ['drawing_tablet', 'easel_oil', 'calligraphy_desk', 'computer'].some((g) => gear.includes(g));
+    if (rem > 0 && price > 25 && artsExp < 5 && !hasArtGear) {
+      return fail(
+        `定价超过 25 元的画作印品现制需要「文化艺术熟练度 ≥ 5」或自备任一美术装备（或在丹青画案做好成品再摆摊）。`,
+        energyCost,
+      );
+    }
+    if (rem === 0) {
+      cashCost = 2;
+      breakdown = `${invSegText().join(' + ')}（装裱袋包装费 2 元）`;
+    } else {
+      const invFee = finishedUsed > 0 ? 2 : 0;
+      const matPer = Math.max(1, Math.ceil(price * (artsExp >= 20 || hasArtGear ? 0.28 : 0.34)));
+      cashCost = invFee + rem * matPer;
+      breakdown = [...invSegText(), `纸墨装裱耗材 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
+    }
   } else {
     energyCost = Math.min(16, 4 + stock);
     const finishedUsed = takeFinished(stock);
@@ -1628,9 +1857,11 @@ export function evaluateStallPlan(
     }
   }
 
-  if (state.money.cash < cashCost) {
+  reconcileExternalCashMutation(state.money);
+  const availOwn = state.money.ownCash ?? state.money.cash;
+  if (availOwn < cashCost) {
     return fail(
-      `摆摊备货需要 ${cashCost} 元本钱（${breakdown}），手上只有 ${Math.round(state.money.cash)} 元，还差 ${cashCost - Math.round(state.money.cash)} 元。`,
+      `摆摊备货需要 ${cashCost} 元本钱（${breakdown}，仅限自有资金 ownCash），当前自有资金只有 ${Math.round(availOwn)} 元，还差 ${cashCost - Math.round(availOwn)} 元。`,
       energyCost,
     );
   }

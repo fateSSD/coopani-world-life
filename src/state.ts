@@ -80,10 +80,11 @@ import {
   rollWorkGrade, solarTermOf, streetWindowOf, marketCatalogOf, isLateNightQuiet, buildDreamSlice,
   applyYieldBonus, normalizeMoodBonus,
   OUTPUT_QUALITY_META, jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier,
-  type EquipMaintainRule, type SpecialtyDef,
+  type CitySceneContext, type CitySceneOptions, type EquipMaintainRule, type JobDomain, type SpecialtyDef,
   type OutputQualityId, type SkillDomain, type SolarTermInfo, type StreetWindow, type MarketItem, type WorkOutputItem,
 } from './town-life.ts';
 import {
+  FERTILIZER_CATALOG, findFertilizer, applyFertilizePlot,
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_SIGNUP_FEE, LEASE_MONTHLY_RENT,
   SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
   freshFarm, normFarm, normPantry, normCookedDishes, addCookedDish, cookedDishCount, consumeCookedDish,
@@ -92,10 +93,11 @@ import {
   consumePantry, consumePantryByIngredient, inferIngredientId,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   inferStallCategory, evaluateStallPlan,
-  type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
+  type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
 } from './farm.ts';
 import {
+  FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
   ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
   freshRanch, normRanch, findAnimal, homeRanchSlots, totalRanchSlots, ranchPenView,
@@ -104,7 +106,7 @@ import {
   freshFarmHelper, normFarmHelper, countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes,
   recordPostedNeighborErrand, applyNeighborErrandCompleted, refundExpiredErrand,
   runFarmHelperCatchup, applyHireHelper, applyUnhireHelper,
-  type AnimalGroup, type AnimalDef, type RanchPen, type RanchState, type RanchPenView,
+  type SpecialFeedDef, type AnimalGroup, type AnimalDef, type RanchPen, type RanchState, type RanchPenView,
   type HelperMode, type FarmHelperState, type HelperRunSummary,
   type PendingFarmErrand, type NeighborErrandQuote, type PendingFarmWork,
 } from './ranch.ts';
@@ -112,21 +114,68 @@ import {
   RECIPES, WORKBENCH_RECIPES,
   findRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish,
   findWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
+  applyUseWorkOutput, resolveWorkOutputEffect, WORKBENCH_STATION_LABEL,
   buildCareerOverview,
   type RecipeDef, type RecipeIngredientReq, type RecipeEvalResult, type CareerOverview,
-  type WorkbenchStation, type WorkbenchRecipeDef, type WorkbenchEvalResult,
+  type WorkbenchStation, type WorkbenchRecipeDef, type WorkbenchEvalResult, type ItemUseMode,
 } from './recipes.ts';
+import {
+  ITEM_BUFF_SLOT_LABEL, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
+  applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, normActiveItemBuffs,
+  pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveJobOutputEffect, scaleItemMoodDelta,
+  type ActiveItemBuff, type ComputedEffectivePassives, type ItemBuffSlot, type WorkbenchItemEffect,
+} from './item-effects.ts';
+import {
+  creditWallet, debitWallet, migrateWallet, reconcileExternalCashMutation, resolveWalletDebit,
+  round2, syncCashMirror,
+  type MoneyState, type PendingPaymentRecord,
+} from './wallet.ts';
+import { normNoticeBoard, pushNotice, type NoticeBoardItem, type NoticeCategory } from './notice-board.ts';
+import { appendLedgerV2, readLedgerV2, type LedgerRecordV2 } from './ledger.ts';
+import {
+  KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, COURSE_CATALOG,
+  addKnowledgeProgress, allocateKnowledgePoints, canEnrollCourse, decayKnowledge,
+  extendPracticalCoursesOnTrip, findCourseDef, normKnowledgeSystem, pruneExpiredCourses,
+  refreshKnowledgeDomainActivity,
+  type CourseDef, type CourseTier, type KnowledgeDomain, type KnowledgeSystemState,
+} from './knowledge.ts';
+import {
+  applyMoodFacetDelta, applyTravelMoodDelta, computeTotalMood, defaultMoodFacets,
+  moodFacetModifiers, normMoodFacets, regressMoodFacets,
+  type MoodFacets,
+} from './mood-facets.ts';
+import {
+  applyRhythmPreferenceUpdate, normRhythmPrefs,
+  type ActivityBiasTag, type RhythmMode, type RhythmPrefs,
+} from './rhythm.ts';
+import {
+  HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, HOME_ROOM_LABEL, HOME_SLOT_LABEL,
+  computeHomePassiveBonuses, findHomeDecorItem, freshHomeDecor, normHomeDecor, placeHomeItem,
+  type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry,
+} from './home-decor.ts';
+import {
+  evaluateJobEligibility, formatJobEligibilityList, jobCycleSpecOf, partitionAndSortJobs,
+  type JobCycleBonusSpec, type JobEligibilityItem, type JobEligibilityPartition,
+} from './jobs.ts';
+import type { CityArchetype, JourneyTransportMode, SeasonTag, WeatherCode } from './bridge.ts';
 
 export type {
-  SkillDomain, SolarTermInfo, StreetWindow, MarketItem, OutputQualityId, WorkOutputItem,
+  SkillDomain, JobDomain, CitySceneContext, CitySceneOptions,
+  SolarTermInfo, StreetWindow, MarketItem, OutputQualityId, WorkOutputItem,
   EquipMaintainRule, SpecialtyDef,
-  FarmState, FarmPlot, FarmPlotView, PantryItem, CookedDishItem, IngredientKind,
+  FertilizerDef, FarmState, FarmPlot, FarmPlotView, PantryItem, CookedDishItem, IngredientKind,
   StallCategory, StallRecord, StallPlanResult, SeedDef,
-  AnimalGroup, AnimalDef, RanchPen, RanchState, RanchPenView,
+  SpecialFeedDef, AnimalGroup, AnimalDef, RanchPen, RanchState, RanchPenView,
   HelperMode, FarmHelperState, HelperRunSummary,
   PendingFarmErrand, NeighborErrandQuote, PendingFarmWork,
   RecipeDef, RecipeIngredientReq, RecipeEvalResult, CareerOverview,
-  WorkbenchStation, WorkbenchRecipeDef, WorkbenchEvalResult,
+  WorkbenchStation, WorkbenchRecipeDef, WorkbenchEvalResult, ItemUseMode,
+  ActiveItemBuff, ComputedEffectivePassives, ItemBuffSlot, WorkbenchItemEffect,
+  MoneyState, PendingPaymentRecord, NoticeBoardItem, NoticeCategory, LedgerRecordV2,
+  CourseDef, CourseTier, KnowledgeDomain, KnowledgeSystemState,
+  MoodFacets, ActivityBiasTag, RhythmMode, RhythmPrefs,
+  HomeDecorItemDef, HomeDecorState, HonorCabinetEntry,
+  JobCycleBonusSpec, JobEligibilityItem, JobEligibilityPartition,
 };
 export {
   SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG, EQUIP_MAINTAIN, equipMaintainName, jobMaintainKey,
@@ -134,12 +183,14 @@ export {
   solarTermOf, streetWindowOf, rollWorkGrade,
   OUTPUT_QUALITY_META, jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier,
   applyYieldBonus, normalizeMoodBonus,
+  FERTILIZER_CATALOG, findFertilizer, applyFertilizePlot,
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_SIGNUP_FEE, LEASE_MONTHLY_RENT,
   SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
   consumePantry, consumePantryByIngredient, inferIngredientId, addCookedDish, cookedDishCount, consumeCookedDish,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   inferStallCategory, evaluateStallPlan,
+  FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
   ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
   freshRanch, normRanch, findAnimal, homeRanchSlots, totalRanchSlots, ranchPenView,
@@ -148,10 +199,17 @@ export {
   freshFarmHelper, normFarmHelper, countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes,
   recordPostedNeighborErrand, applyNeighborErrandCompleted, refundExpiredErrand,
   runFarmHelperCatchup, applyHireHelper, applyUnhireHelper,
-  RECIPES, WORKBENCH_RECIPES,
+  RECIPES, WORKBENCH_RECIPES, WORKBENCH_STATION_LABEL,
   findRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish,
   findWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
+  applyUseWorkOutput, resolveWorkOutputEffect,
   buildCareerOverview,
+  ITEM_BUFF_SLOT_LABEL, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
+  applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, normActiveItemBuffs,
+  pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveJobOutputEffect, scaleItemMoodDelta,
+  evaluateJobEligibility, partitionAndSortJobs, formatJobEligibilityList, jobCycleSpecOf,
+  HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
+  COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL,
 };
 
 /* ------------------------------------------------------------------ */
@@ -453,11 +511,14 @@ export interface Job {
  * **只记现金，不记房产。** 房子是「她住在哪儿」，不是「她能花多少」——
  * 把房子折进余额，她就永远有一大笔动不了的钱，而「攒够没有」这件事会变得说不清。
  */
-export interface Money {
+export interface Money extends MoneyState {
   cash: number;
   /** 进账合计（自己挣的，不含贷款与用户零花钱，从 `since` 起累加）。 */
   earned: number;
   spent: number;
+  walletVersion?: number;
+  ownCash?: number;
+  allowanceCash?: number;
   /** 用户赠与零花钱累计（不混入 `earned`）。 */
   giftedTotal?: number;
   since: string;
@@ -742,6 +803,32 @@ export interface LifeState {
   specialties?: SpecialtyBagItem[];
   /** 已打卡收集过的城市特产 id 列表。 */
   specialtyCollected?: string[];
+  /** 首页只读公告栏（v1.8.x）。 */
+  noticeBoard?: NoticeBoardItem[];
+  /** 摆摊 72h 自动收购幂等去重表。 */
+  stallBuybackSettled?: string[];
+  /** 在途到期未处理而暂缓续期的证书记录（绝不作废）。 */
+  certExpiredPendingRenew?: Record<string, { expiredAt: string; fee: number }>;
+  /** 每趟旅途已用零花钱买小额手信的累计额度（上限 150 元）。 */
+  tripSouvenirAllowanceUsed?: Record<string, number>;
+  /** 旅途条子实付构成台账（按 pendingId 记，用于原路退费防洗白）。 */
+  pendingPayments?: Record<string, PendingPaymentRecord>;
+  /** 六大学识领域点数制与报班学习状态（v2.0）。 */
+  knowledgeSystem?: KnowledgeSystemState;
+  /** 五维心情分类细化（v2.0）。 */
+  moodFacets?: MoodFacets;
+  /** 兼容标量总心情（0-100）。 */
+  mood?: number;
+  /** 自主时段节律倾向与自然随机节律配置（v2.0）。 */
+  rhythmPrefs?: RhythmPrefs;
+  /** 五分区家园与 45 件家具家电装饰（v2.1）。 */
+  homeDecor?: HomeDecorState;
+  /** 差异化工作周期结算奖金进度（v2.1）。 */
+  jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
+  /** 工坊/出工制品触发的临时生活 Buff（四槽位不叠加，最多同时生效 2 个）。 */
+  activeItemBuffs?: ActiveItemBuff[];
+  /** 工坊外部扩展状态隔离存储（v2.0）。 */
+  modData?: Record<string, unknown>;
 }
 
 export interface SpecialtyBagItem {
@@ -750,6 +837,7 @@ export interface SpecialtyBagItem {
   city: string;
   category: SpecialtyDef['category'];
   charges: number;
+  nonResellable?: boolean;
 }
 
 export const CERT_AUDIT_DAYS = 30;
@@ -1009,13 +1097,19 @@ export const PHYSICAL_JOB_IDS = new Set([
 
 export interface AdvanceExt {
   phase?: '' | 'home' | 'staying' | 'traveling';
+  inTrip?: boolean;
   hotelTier?: '' | 'budget' | 'comfort' | 'view' | 'luxury';
   modeId?: string;
+  transportMode?: JourneyTransportMode | null;
   seatId?: string;
   seat?: string;
   journeyCity?: string;
   /** 当前常驻/驻留结算城市（仅 home / staying 有值，traveling 时留空防泄漏目的地限定活）。 */
   currentCity?: string;
+  cityArchetype?: CityArchetype;
+  seasonTag?: SeasonTag;
+  weatherCode?: WeatherCode;
+  badWeather?: boolean;
   gradeRoll?: number;
   qualityRoll?: number;
   dreamRoll?: number;
@@ -1128,6 +1222,8 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       value: Math.max(1, Math.round(Number(o.value) || 10)),
       count: Math.max(1, Math.round(Number(o.count) || 1)),
       createdAt: typeof o.createdAt === 'string' ? o.createdAt : '',
+      ...(o.lockedInCabinet === true ? { lockedInCabinet: true } : {}),
+      ...(o.nonResellable === true ? { nonResellable: true } : {}),
     });
   }
   return out.slice(-40);
@@ -1445,7 +1541,7 @@ export function freshState(now: Date = new Date()): LifeState {
      * 3000 大约是**城中村两个月的总开销**：够她把日子过起来，不够她躺平。
      * 给多了「挣钱」不要紧，给少了第一周就得靠「将就吃一口」活着。
      */
-    money: { cash: 3000, earned: 0, spent: 0, giftedTotal: 0, since: now.toISOString() },
+    money: { cash: 3000, ownCash: 3000, allowanceCash: 0, walletVersion: 2, earned: 0, spent: 0, giftedTotal: 0, since: now.toISOString() },
     /*
      * 初始目标。
      *
@@ -1498,6 +1594,19 @@ export function freshState(now: Date = new Date()): LifeState {
     equipPendingMaintain: [],
     specialties: [],
     specialtyCollected: [],
+    noticeBoard: [],
+    stallBuybackSettled: [],
+    certExpiredPendingRenew: {},
+    tripSouvenirAllowanceUsed: {},
+    pendingPayments: {},
+    knowledgeSystem: normKnowledgeSystem(undefined, 0, {}, now.getTime()),
+    moodFacets: defaultMoodFacets(),
+    mood: computeTotalMood(defaultMoodFacets()),
+    rhythmPrefs: { mode: 'off' },
+    homeDecor: freshHomeDecor(),
+    jobCycleProgress: {},
+    activeItemBuffs: [],
+    modData: {},
   };
 }
 
@@ -1674,6 +1783,67 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       since: now.toISOString(),
     }];
   };
+  const knowledge = Number.isFinite(Number(s.knowledge)) ? clamp100(Number(s.knowledge)) : 0;
+  const skills = normSkillMap(s.skills);
+  const gear = arr<unknown>(s.gear).filter((x): x is string => typeof x === 'string' && x.length > 0);
+  const homeDecor = normHomeDecor(s.homeDecor, gear);
+  const homeBonuses = computeHomePassiveBonuses(homeDecor);
+  const moodFacets = normMoodFacets(s.moodFacets);
+  const mood = Number.isFinite(Number(s.mood))
+    ? clamp100(Number(s.mood))
+    : computeTotalMood(moodFacets, {
+      comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
+      cabinetBonus: homeBonuses.cabinetMoodBonus,
+    });
+  const certExpiredPendingRenew: Record<string, { expiredAt: string; fee: number }> = {};
+  if (s.certExpiredPendingRenew && typeof s.certExpiredPendingRenew === 'object' && !Array.isArray(s.certExpiredPendingRenew)) {
+    for (const [k, v] of Object.entries(s.certExpiredPendingRenew as Record<string, unknown>)) {
+      const o = v as { expiredAt?: unknown; fee?: unknown } | null;
+      if (k && o && typeof o === 'object' && typeof o.expiredAt === 'string') {
+        certExpiredPendingRenew[k] = {
+          expiredAt: o.expiredAt,
+          fee: Math.max(0, Math.round(Number(o.fee) || 0)),
+        };
+      }
+    }
+  }
+  const tripSouvenirAllowanceUsed: Record<string, number> = {};
+  if (s.tripSouvenirAllowanceUsed && typeof s.tripSouvenirAllowanceUsed === 'object' && !Array.isArray(s.tripSouvenirAllowanceUsed)) {
+    for (const [k, v] of Object.entries(s.tripSouvenirAllowanceUsed as Record<string, unknown>)) {
+      const n = Number(v);
+      if (k && Number.isFinite(n) && n >= 0) tripSouvenirAllowanceUsed[k] = round2(n);
+    }
+  }
+  const pendingPayments: Record<string, PendingPaymentRecord> = {};
+  if (s.pendingPayments && typeof s.pendingPayments === 'object' && !Array.isArray(s.pendingPayments)) {
+    for (const [k, v] of Object.entries(s.pendingPayments as Record<string, unknown>)) {
+      const o = v as Partial<PendingPaymentRecord> | null;
+      if (k && o && typeof o === 'object' && typeof o.scope === 'string') {
+        pendingPayments[k] = {
+          scope: o.scope as PendingPaymentRecord['scope'],
+          ownPaid: Math.max(0, round2(Number(o.ownPaid) || 0)),
+          allowancePaid: Math.max(0, round2(Number(o.allowancePaid) || 0)),
+          ...(typeof o.tripId === 'string' && o.tripId ? { tripId: o.tripId } : {}),
+          ...(typeof o.unitPrice === 'number' && Number.isFinite(o.unitPrice) ? { unitPrice: round2(o.unitPrice) } : {}),
+        };
+      }
+    }
+  }
+  const jobCycleProgress: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }> = {};
+  if (s.jobCycleProgress && typeof s.jobCycleProgress === 'object' && !Array.isArray(s.jobCycleProgress)) {
+    for (const [k, v] of Object.entries(s.jobCycleProgress as Record<string, unknown>)) {
+      const o = v as { shiftsDone?: unknown; startedAtMs?: unknown; expiresAtMs?: unknown } | null;
+      if (k && o && typeof o === 'object') {
+        const shiftsDone = Math.max(0, Math.round(Number(o.shiftsDone) || 0));
+        const startedAtMs = Number(o.startedAtMs);
+        const expiresAtMs = Number(o.expiresAtMs);
+        if (shiftsDone > 0 && Number.isFinite(startedAtMs) && Number.isFinite(expiresAtMs)) {
+          jobCycleProgress[k] = { shiftsDone, startedAtMs, expiresAtMs };
+        }
+      }
+    }
+  }
+
   return {
     version: STATE_VERSION,
     updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : now.toISOString(),
@@ -1722,21 +1892,21 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         && (o.trigger === 'flush' || o.trigger === 'debounce')
       );
     }),
-    knowledge: Number.isFinite(Number(s.knowledge)) ? clamp100(Number(s.knowledge)) : 0,
+    knowledge,
     fitness: Number.isFinite(Number(s.fitness)) ? Math.max(FITNESS_MIN, clamp100(Number(s.fitness))) : FITNESS_INITIAL,
     certLast: (s.certLast && typeof s.certLast === 'object' && !Array.isArray(s.certLast))
       ? Object.fromEntries(
         Object.entries(s.certLast as Record<string, unknown>)
-          .filter(([, v]) => typeof v === 'string')
-          .map(([k, v]) => [k, v as string]),
+          .filter(([, val]) => typeof val === 'string')
+          .map(([k, val]) => [k, val as string]),
       )
       : {},
     asleepFrom: normAsleepFrom(s, now),
     asleepUntil: normAsleepUntil(s, now),
     activity: normActivity(s.activity, now),
-    skills: normSkillMap(s.skills),
+    skills,
     trained: normIntMap(s.trained),
-    gear: arr<unknown>(s.gear).filter((x): x is string => typeof x === 'string' && x.length > 0),
+    gear,
     shift: normShift(s.shift),
     freshVegUntil: typeof s.freshVegUntil === 'string' ? s.freshVegUntil : '',
     lastJoinedTownAt: typeof s.lastJoinedTownAt === 'string' ? s.lastJoinedTownAt : '',
@@ -1747,7 +1917,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     farmHelper: normFarmHelper(s.farmHelper),
     pantry: normPantry(s.pantry),
     cookedDishes: normCookedDishes(s.cookedDishes),
-    stallRecords: normStallRecords(s.stallRecords),
+    stallRecords: normStallRecords(s.stallRecords, now.getTime()),
     settledDeals: normSettledDeals(s.settledDeals),
     loans: normLoans(s.loans, now),
     giftCash: normGiftCash(s.giftCash, now),
@@ -1761,22 +1931,22 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       const owned = Array.isArray((s.job as any)?.certs) ? (s.job as any).certs.filter((x: unknown): x is string => typeof x === 'string') : [];
       const nowIso = now.toISOString();
       for (const name of owned) {
-        const v = rawMap[name];
-        out[name] = typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : nowIso;
+        const val = rawMap[name];
+        out[name] = typeof val === 'string' && Number.isFinite(Date.parse(val)) ? val : nowIso;
       }
       return out;
     })(),
     certWarnedCycle: (s.certWarnedCycle && typeof s.certWarnedCycle === 'object' && !Array.isArray(s.certWarnedCycle))
       ? Object.fromEntries(
-        Object.entries(s.certWarnedCycle as Record<string, unknown>).filter(([, v]) => typeof v === 'string'),
+        Object.entries(s.certWarnedCycle as Record<string, unknown>).filter(([, val]) => typeof val === 'string'),
       ) as Record<string, string>
       : {},
     clinicLastDay: typeof s.clinicLastDay === 'string' ? s.clinicLastDay : '',
     equipUsage: (() => {
       if (!s.equipUsage || typeof s.equipUsage !== 'object' || Array.isArray(s.equipUsage)) return {};
       const out: Record<string, number> = {};
-      for (const [k, v] of Object.entries(s.equipUsage as Record<string, unknown>)) {
-        const n = Math.round(Number(v));
+      for (const [k, val] of Object.entries(s.equipUsage as Record<string, unknown>)) {
+        const n = Math.round(Number(val));
         if (k && Number.isFinite(n) && n >= 0) out[k] = n;
       }
       return out;
@@ -1808,10 +1978,24 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
           city: typeof o.city === 'string' && o.city ? o.city : '兰州',
           category: validCat,
           charges,
+          ...(o.nonResellable === true ? { nonResellable: true } : {}),
         };
       })
       .filter((x): x is SpecialtyBagItem => Boolean(x)),
     specialtyCollected: [...new Set(arr<unknown>(s.specialtyCollected).filter((x): x is string => typeof x === 'string' && x.length > 0))],
+    noticeBoard: normNoticeBoard(s.noticeBoard, now.getTime()),
+    stallBuybackSettled: arr<unknown>(s.stallBuybackSettled).filter((x): x is string => typeof x === 'string' && x.length > 0).slice(-200),
+    certExpiredPendingRenew,
+    tripSouvenirAllowanceUsed,
+    pendingPayments,
+    knowledgeSystem: normKnowledgeSystem(s.knowledgeSystem, knowledge, skills, now.getTime()),
+    moodFacets,
+    mood,
+    rhythmPrefs: normRhythmPrefs(s.rhythmPrefs),
+    homeDecor,
+    jobCycleProgress,
+    activeItemBuffs: normActiveItemBuffs(s.activeItemBuffs, now.getTime()),
+    modData: (s.modData && typeof s.modData === 'object' && !Array.isArray(s.modData)) ? { ...(s.modData as Record<string, unknown>) } : {},
   };
 }
 
@@ -1961,13 +2145,42 @@ function normJob(v: unknown): Job {
 }
 
 function normMoney(v: unknown, now: Date): Money {
-  const o = (v ?? {}) as Partial<Money>;
-  const n = (x: unknown, d: number) => (Number.isFinite(Number(x)) ? Number(x) : d);
+  if (!v || typeof v !== 'object') {
+    return {
+      cash: 3000,
+      ownCash: 3000,
+      allowanceCash: 0,
+      walletVersion: 2,
+      earned: 0,
+      spent: 0,
+      giftedTotal: 0,
+      since: now.toISOString(),
+    };
+  }
+  const o = v as Partial<Money>;
+  const hasExplicit = Number.isFinite(Number(o.cash))
+    || Number.isFinite(Number(o.ownCash))
+    || Number.isFinite(Number(o.allowanceCash));
+  if (!hasExplicit) {
+    return {
+      cash: 3000,
+      ownCash: 3000,
+      allowanceCash: 0,
+      walletVersion: 2,
+      earned: Math.max(0, round2(Number(o.earned) || 0)),
+      spent: Math.max(0, round2(Number(o.spent) || 0)),
+      giftedTotal: Math.max(0, Number.isFinite(Number(o.giftedTotal)) ? Number(o.giftedTotal) : 0),
+      since: typeof o.since === 'string' ? o.since : now.toISOString(),
+    };
+  }
+  const migrated = migrateWallet(o);
+  if (typeof o.cash === 'number' && Number.isFinite(o.cash)) {
+    migrated.cash = Math.max(0, round2(o.cash));
+    reconcileExternalCashMutation(migrated);
+  }
   return {
-    cash: Math.max(0, n(o.cash, 3000)),
-    earned: Math.max(0, n(o.earned, 0)),
-    spent: Math.max(0, n(o.spent, 0)),
-    giftedTotal: Math.max(0, n(o.giftedTotal, 0)),
+    ...migrated,
+    giftedTotal: Math.max(0, Number.isFinite(Number(o.giftedTotal)) ? Number(o.giftedTotal) : 0),
     since: typeof o.since === 'string' ? o.since : now.toISOString(),
   };
 }
@@ -2033,6 +2246,53 @@ export interface AdvanceResult {
   certRenewFees?: { cert: string; fee: number }[];
   /** 本次推进 30 天复核通过但手头现金不足暂缓扣费的证书。 */
   certRenewDeferred?: { cert: string; fee: number }[];
+  /** 本次推进触发的 72h 摊位自动统购回收。 */
+  stallBuybacks?: { stallId: string; itemName: string; qty: number; unitPrice: number; total: number }[];
+  /** 本次推进达标的差异化工作周期结算奖金。 */
+  cycleBonuses?: { groupKey: string; bonus: number; shiftsDone: number; windowDays: number }[];
+  /** 本次推进触发 60h 预警的学识领域。 */
+  knowledgeWarnings?: KnowledgeDomain[];
+  /** 本次推进到期的报班课程名。 */
+  coursesExpired?: string[];
+}
+
+export function settleStallAutoBuybacks(
+  state: LifeState,
+  nowMs: number,
+): { stallId: string; itemName: string; qty: number; unitPrice: number; total: number }[] {
+  const results: { stallId: string; itemName: string; qty: number; unitPrice: number; total: number }[] = [];
+  state.stallBuybackSettled = state.stallBuybackSettled ?? [];
+  const settledSet = new Set(state.stallBuybackSettled);
+  state.noticeBoard = normNoticeBoard(state.noticeBoard, nowMs);
+
+  for (const rec of state.stallRecords) {
+    if (!rec || rec.stock <= 0 || rec.nonResellable) continue;
+    const listedAtMs = rec.listedAtMs ?? (Date.parse(rec.postedAt) || nowMs);
+    const limitHours = rec.autoBuybackHours ?? 72;
+    if (nowMs - listedAtMs < limitHours * 3_600_000) continue;
+    if (settledSet.has(rec.id)) {
+      rec.stock = 0;
+      continue;
+    }
+    const unitPrice = Math.max(1, Math.round(rec.unitPrice) - 1);
+    const qty = rec.stock;
+    const total = round2(unitPrice * qty);
+    creditWallet(state, total, 'own', { countAsEarned: true });
+    rec.stock = 0;
+    settledSet.add(rec.id);
+    state.stallBuybackSettled.push(rec.id);
+    results.push({ stallId: rec.id, itemName: rec.item, qty, unitPrice, total });
+    state.noticeBoard = pushNotice(state.noticeBoard, {
+      category: 'market',
+      title: `集市统购回款：${rec.item}`,
+      body: `「${rec.item}」×${qty} 挂摊满 ${limitHours}h 未成交，集市按每份 ${unitPrice} 元（原挂价减 1 元，最低 1 元）统一收购，自有资金入账 ${total} 元。`,
+      createdAtMs: nowMs,
+      dedupeKey: `stall-buyback-${rec.id}`,
+    }, nowMs);
+    remember(state, `摊上的「${rec.item}」×${qty} 挂满 ${limitHours} 小时由集市按 ${unitPrice} 元/份统一收购，进账 ${total} 元。`, new Date(nowMs));
+  }
+  state.stallBuybackSettled = state.stallBuybackSettled.slice(-200);
+  return results;
 }
 
 function clampBuffMult(raw: unknown, lo = 0.5, hi = 2.0): number {
@@ -2082,6 +2342,17 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       rentMissed: false, rent: 0, woke: null, sleptHours: 0, completed: [],
     };
   }
+
+  reconcileExternalCashMutation(state.money);
+  state.noticeBoard = normNoticeBoard(state.noticeBoard, to);
+  state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, to);
+  state.moodFacets = normMoodFacets(state.moodFacets);
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
+  state.activeItemBuffs = pruneExpiredItemBuffs(state.activeItemBuffs, to);
+  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, to);
+  const inTripNow = ext?.phase === 'traveling' || ext?.phase === 'staying' || Boolean(ext?.inTrip);
+  const mfMods = moodFacetModifiers(state.moodFacets);
+  const cycleBonuses: { groupKey: string; bonus: number; shiftsDone: number; windowDays: number }[] = [];
 
   const hours = Math.min(rawHours, MAX_CATCHUP_HOURS);
   /** 真正的结算起点。超长离线被 7 天封顶时，它晚于 `updatedAt`。 */
@@ -2191,11 +2462,17 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         }
       }
 
-      if (actTask.knowPerMin && actTask.knowPerMin > 0 && state.knowledge < KNOWLEDGE_MAX) {
-        state.knowledge = Math.min(
-          KNOWLEDGE_MAX,
-          state.knowledge + actTask.knowPerMin * actualMins * streetGainFactor(sMods, 'know') * activeMood.studyMult * studyKnowMult,
-        );
+      if (actTask.knowPerMin && actTask.knowPerMin > 0) {
+        const gainKnow = actTask.knowPerMin * actualMins * streetGainFactor(sMods, 'know') * activeMood.studyMult * studyKnowMult;
+        if (state.knowledge < KNOWLEDGE_MAX) {
+          state.knowledge = Math.min(KNOWLEDGE_MAX, state.knowledge + gainKnow);
+        }
+        if (state.knowledgeSystem) {
+          addKnowledgeProgress(state.knowledgeSystem, gainKnow * 0.12, 'general', hi, {
+            homeEfficiencyBonus: homeBonuses.knowledgeEfficiency,
+            focusBonus: mfMods.knowledgeBonus,
+          });
+        }
       }
 
       /* 按流逝分钟扣钱（整数元累进，不留浮点尾巴）。 */
@@ -2206,10 +2483,13 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         const paidSoFar = actTask.costPaid ?? 0;
         const targetInt = hi >= aUntil ? Math.round(nextAcc) : Math.floor(nextAcc + 1e-9);
         const needInt = Math.max(0, targetInt - paidSoFar);
-        const take = Math.min(state.money.cash, needInt);
+        reconcileExternalCashMutation(state.money);
+        const availCash = actTask.kind === 'work'
+          ? Math.floor(state.money.ownCash ?? 0)
+          : Math.floor((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
+        const take = Math.min(Math.max(0, availCash), needInt);
         if (take > 0) {
-          state.money.cash -= take;
-          state.money.spent += take;
+          debitWallet(state, { amount: take, scope: actTask.kind === 'work' ? 'own_only' : 'basic_living' });
         }
         actTask.costAcc = nextAcc;
         actTask.costPaid = paidSoFar + take;
@@ -2264,8 +2544,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
           let loanGarnished: LoanGarnishResult | undefined;
           if (earned > 0) {
-            state.money.cash += earned;
-            state.money.earned += earned;
+            creditWallet(state, earned, 'own', { countAsEarned: true });
             if (hasOverdueLoan(state)) {
               const g = garnishOverdueFromIncome(state, earned, endAt);
               if (g.deductedTotal > 0) loanGarnished = g;
@@ -2315,9 +2594,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               const nextCount = (state.equipUsage[mKey] ?? 0) + 1;
               const mName = equipMaintainName(mKey);
               if (nextCount >= rule.every) {
-                if (state.money.cash >= rule.cost) {
-                  state.money.cash -= rule.cost;
-                  state.money.spent += rule.cost;
+                reconcileExternalCashMutation(state.money);
+                if ((state.money.ownCash ?? 0) >= rule.cost) {
+                  debitWallet(state, { amount: rule.cost, scope: 'own_only' });
                   state.equipUsage[mKey] = 0;
                   state.equipPendingMaintain = (state.equipPendingMaintain ?? []).filter((x) => x !== mKey);
                   maintainPaid = rule.cost;
@@ -2330,7 +2609,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                   if (!state.equipPendingMaintain.includes(mKey)) state.equipPendingMaintain.push(mKey);
                   maintainKey = mKey;
                   maintainLabel = mName;
-                  maintainNotice = `「${mName}」累计用了 ${nextCount} 次已达保养周期，但现金不足 ${rule.cost} 元，已记为待保养（修好前暂停接对应活）。`;
+                  maintainNotice = `「${mName}」累计用了 ${nextCount} 次已达保养周期，但自有资金不足 ${rule.cost} 元，已记为待保养（修好前暂停接对应活）。`;
                 }
                 remember(state, maintainNotice, endAt);
               } else {
@@ -2369,7 +2648,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             const q = rollWorkQuality(exp, {
               trainedCount: trainedCnt,
               moodPolarity: workMood.polarity,
-              luckBonus: qualityLuckBonus,
+              luckBonus: qualityLuckBonus + homeBonuses.craftQualityBonus + mfMods.workHighQualityPenalty,
               roll: ext?.qualityRoll ?? ext?.gradeRoll,
             });
             state.workOutputs = state.workOutputs ?? [];
@@ -2383,6 +2662,63 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               value: Math.max(1, Math.round(outSpec.basePrice * q.valueMult)),
               createdAt: endAt.toISOString(),
             });
+            if (
+              def.domain === 'arts'
+              && (def.tier === 'skilled' || def.tier === 'certified' || def.tier === 'professional')
+              && (q.id === 'fine' || q.id === 'exquisite')
+              && state.homeDecor
+            ) {
+              const cab = state.homeDecor.honorCabinet;
+              if (cab.length < 6 && !cab.some((x) => x.id === outputItem!.id)) {
+                cab.push({
+                  id: outputItem.id,
+                  kind: 'work_output',
+                  title: `【${q.label}】${outputItem.name}`,
+                  note: `${actTask.label}创作留存`,
+                });
+              }
+            }
+          }
+          if (!outOfCash && state.moodFacets) {
+            const rawFatigue = Math.max(1, Math.round(2 * (1 - homeBonuses.loadRelief)));
+            state.moodFacets = applyMoodFacetDelta(state.moodFacets, gradeKind === 'brilliant'
+              ? { pride: 6, fatigue: rawFatigue }
+              : gradeKind === 'good'
+                ? { pride: 3, fatigue: rawFatigue }
+                : gradeKind === 'smash'
+                  ? { gloom: 4, fatigue: rawFatigue + 1 }
+                  : { pride: 1, fatigue: rawFatigue });
+          }
+          if (!outOfCash && def && !inTripNow) {
+            const spec = jobCycleSpecOf(def);
+            if (spec) {
+              state.jobCycleProgress = state.jobCycleProgress ?? {};
+              const endMs = endAt.getTime();
+              const prevCycle = state.jobCycleProgress[spec.groupKey];
+              const activeCycle = !prevCycle || prevCycle.expiresAtMs <= endMs
+                ? { shiftsDone: 1, startedAtMs: endMs, expiresAtMs: endMs + spec.windowDays * 86_400_000 }
+                : { ...prevCycle, shiftsDone: prevCycle.shiftsDone + 1 };
+              if (activeCycle.shiftsDone >= spec.cycleShifts) {
+                creditWallet(state, spec.bonusAmount, 'own', { countAsEarned: true });
+                cycleBonuses.push({
+                  groupKey: spec.groupKey,
+                  bonus: spec.bonusAmount,
+                  shiftsDone: activeCycle.shiftsDone,
+                  windowDays: spec.windowDays,
+                });
+                state.noticeBoard = pushNotice(state.noticeBoard ?? [], {
+                  category: 'system',
+                  title: `周期出工达标奖 +${spec.bonusAmount} 元`,
+                  body: `${spec.windowDays} 天内完成 ${activeCycle.shiftsDone} 班对应职业（${actTask.label}），周期绩效奖金 ${spec.bonusAmount} 元已入自有资金。`,
+                  createdAtMs: endMs,
+                  dedupeKey: `cycle-${spec.groupKey}-${Math.floor(endMs / 86_400_000)}`,
+                }, endMs);
+                remember(state, `${spec.windowDays} 天内干满 ${activeCycle.shiftsDone} 班${actTask.label}同类活，领到了 ${spec.bonusAmount} 元周期奖金。`, endAt);
+                delete state.jobCycleProgress[spec.groupKey];
+              } else {
+                state.jobCycleProgress[spec.groupKey] = activeCycle;
+              }
+            }
           }
 
           if (!outOfCash && state.vitals.energy <= CRITICAL && !state.conditions.some((c) => c.id === 'overwork')) {
@@ -2449,8 +2785,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           let errandEarned = 0;
           if (!outOfCash && actTask.errandPay && actTask.errandPay > 0) {
             errandEarned = Math.round(actTask.errandPay);
-            state.money.cash += errandEarned;
-            state.money.earned += errandEarned;
+            creditWallet(state, errandEarned, 'own', { countAsEarned: true });
             state.fitness = Math.min(FITNESS_MAX, state.fitness + 0.3 * streetGainFactor(sMods, 'fit') * activeMood.fitMult * fitGainMult);
             remember(
               state,
@@ -2552,6 +2887,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       ? SLEEP_ENERGY_PER_HOUR * energyRegenMult
       : -SLEEP_DECAY_PER_HOUR[key];
     const relief = reliefOf(key);
+    const homeAwakeMult = atHomeTown
+      ? Math.max(0.5, 1 - homeBonuses.decayRelief)
+      : Math.max(0.65, 1 - homeBonuses.rawItemDecayRelief);
+    const homeNightMult = sleepDelta < 0
+      ? (atHomeTown
+        ? Math.max(0.5, 1 - homeBonuses.nightDecayRelief)
+        : Math.max(0.65, 1 - homeBonuses.rawItemNightDecayRelief))
+      : 1;
     const modeFactor = key === 'energy'
       ? (travelMult?.energy ?? 1) * energyDecayMult
       : (key === 'food' ? (travelMult?.food ?? 1) : 1);
@@ -2562,8 +2905,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     const awakeUsed = key === 'energy' ? awakeHours : effectiveAwakeHours;
     const sleepUsed = key === 'energy' ? sleepHours : (sleepHours + nightSlept);
     const v = state.vitals[key]
-      - DECAY_PER_HOUR[key] * relief * modeFactor * streetDecay * moodDecay * awakeUsed
-      + sleepDelta * relief * sleepStreet * sleepUsed;
+      - DECAY_PER_HOUR[key] * relief * homeAwakeMult * modeFactor * streetDecay * moodDecay * awakeUsed
+      + sleepDelta * relief * homeNightMult * sleepStreet * sleepUsed;
     state.vitals[key] = clamp100(v);
   }
 
@@ -2578,6 +2921,15 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   if (state.knowledge > 0) {
     state.knowledge = Math.max(0, state.knowledge - KNOWLEDGE_DECAY_PER_HOUR * hours);
   }
+  const knowDecayRes = state.knowledgeSystem
+    ? decayKnowledge(state.knowledgeSystem, to, inTripNow, homeBonuses.graceBonusHours)
+    : { warnings: [], decayed: {} };
+  if (inTripNow && state.knowledgeSystem) {
+    extendPracticalCoursesOnTrip(state.knowledgeSystem, hours * 3_600_000);
+  }
+  const expiredCoursesList = state.knowledgeSystem
+    ? pruneExpiredCourses(state.knowledgeSystem, to).map((c) => c.name)
+    : [];
   if (state.fitness > FITNESS_MIN) {
     state.fitness = Math.max(FITNESS_MIN, state.fitness - FITNESS_DECAY_PER_HOUR * hours * streetDecayFactor(sMods, 'fit'));
   }
@@ -2626,10 +2978,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const rent = Math.round(perDay * hours / 24);
   let rentMissed = false;
   if (rent > 0) {
-    const paid = Math.min(rent, state.money.cash);
-    state.money.cash -= paid;
-    state.money.spent += paid;
-    rentMissed = paid < rent;
+    reconcileExternalCashMutation(state.money);
+    const totalAvail = round2((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
+    const paid = Math.min(rent, totalAvail);
+    if (paid > 0) debitWallet(state, { amount: paid, scope: 'basic_living' });
+    rentMissed = paid + 1e-9 < rent;
     if (rentMissed) {
       remember(state, '这个月的房租没凑够。', now);
     }
@@ -2637,10 +2990,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   if (state.farm.leased && state.farm.leasedMonthly > 0) {
     const farmRent = Math.round((state.farm.leasedMonthly / 30) * hours / 24);
     if (farmRent > 0) {
-      const paidFarm = Math.min(farmRent, state.money.cash);
-      state.money.cash -= paidFarm;
-      state.money.spent += paidFarm;
-      if (paidFarm < farmRent) {
+      reconcileExternalCashMutation(state.money);
+      const ownAvail = round2(state.money.ownCash ?? 0);
+      const paidFarm = Math.min(farmRent, ownAvail);
+      if (paidFarm > 0) debitWallet(state, { amount: paidFarm, scope: 'own_only' });
+      if (paidFarm + 1e-9 < farmRent) {
         remember(state, '城郊菜地的月租没凑够。', now);
       }
     }
@@ -2648,10 +3002,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   if (state.ranch.leased && state.ranch.leasedMonthly > 0) {
     const ranchRent = Math.round((state.ranch.leasedMonthly / 30) * hours / 24);
     if (ranchRent > 0) {
-      const paidRanch = Math.min(ranchRent, state.money.cash);
-      state.money.cash -= paidRanch;
-      state.money.spent += paidRanch;
-      if (paidRanch < ranchRent) {
+      reconcileExternalCashMutation(state.money);
+      const ownAvail = round2(state.money.ownCash ?? 0);
+      const paidRanch = Math.min(ranchRent, ownAvail);
+      if (paidRanch > 0) debitWallet(state, { amount: paidRanch, scope: 'own_only' });
+      if (paidRanch + 1e-9 < ranchRent) {
         remember(state, '城郊农牧场的月租没凑够。', now);
       }
     }
@@ -2710,6 +3065,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           recentTexts: state.tellable.slice(-6).map((t) => t.text),
           journeyCity: ext?.journeyCity,
           city: ext?.currentCity,
+          phase: ext?.phase,
+          transportMode: ext?.transportMode,
+          cityArchetype: ext?.cityArchetype,
+          seasonTag: ext?.seasonTag,
+          weatherCode: ext?.weatherCode,
           lowEnergy: before.energy < 25,
           roll: ext?.dreamRoll,
         });
@@ -2823,23 +3183,35 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       const elapsedDays = (to - Date.parse(verifiedIso)) / 86_400_000;
       const curKnow = Math.round(state.knowledge * 10) / 10;
       if (elapsedDays >= CERT_AUDIT_DAYS) {
+        const renewFee = Math.min(60, Math.round(cDef.price * 0.1));
         if (curKnow >= cDef.need) {
           state.certVerifiedAt[certName] = iso;
           delete state.certWarnedCycle[certName];
+          if (state.certExpiredPendingRenew) delete state.certExpiredPendingRenew[certName];
           certRenewed.push(certName);
           keptCerts.push(certName);
-          const renewFee = Math.min(60, Math.round(cDef.price * 0.1));
           if (renewFee > 0) {
-            if (state.money.cash >= renewFee) {
-              state.money.cash -= renewFee;
-              state.money.spent += renewFee;
+            reconcileExternalCashMutation(state.money);
+            if ((state.money.ownCash ?? 0) >= renewFee) {
+              debitWallet(state, { amount: renewFee, scope: 'own_only' });
               certRenewFees.push({ cert: certName, fee: renewFee });
               remember(state, `「${certName}」满一个月月度复核通过，扣了 ${renewFee} 元轻续期费。`, now);
             } else {
               certRenewDeferred.push({ cert: certName, fee: renewFee });
-              remember(state, `「${certName}」满一个月月度复核通过了（应缴续期费 ${renewFee} 元，手头钱不够暂记账缓缴，证书照旧有效）。`, now);
+              remember(state, `「${certName}」满一个月月度复核通过了（应缴续期费 ${renewFee} 元，自有资金不够暂记账缓缴，证书照旧有效）。`, now);
             }
           }
+        } else if (inTripNow) {
+          keptCerts.push(certName);
+          state.certExpiredPendingRenew = state.certExpiredPendingRenew ?? {};
+          state.certExpiredPendingRenew[certName] = { expiredAt: iso, fee: renewFee };
+          state.noticeBoard = pushNotice(state.noticeBoard ?? [], {
+            category: 'maintenance',
+            title: `持证待续期保留：${certName}`,
+            body: `「${certName}」在途期间满 30 天核验期，在途不吊销已暂留为待续期状态（可随时用自有资金线上续期）。`,
+            createdAtMs: to,
+            dedupeKey: `cert-pending-${certName}-${iso.slice(0, 10)}`,
+          }, to);
         } else if (state.certWarnedCycle[certName] !== verifiedIso) {
           // 大离线跨过第 25–30 天且尚未收到预警时，先给 5 天补救宽限期再行吊销
           const graceIso = new Date(to - CERT_WARN_DAYS * 86_400_000).toISOString();
@@ -2855,6 +3227,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         } else {
           delete state.certVerifiedAt[certName];
           delete state.certWarnedCycle[certName];
+          if (state.certExpiredPendingRenew) delete state.certExpiredPendingRenew[certName];
           const curDef = (state.job.id ? findJob(state.job.id) : null)
             ?? (state.job.what ? findJob(state.job.what) : null);
           if (curDef?.cert === certName) {
@@ -2889,16 +3262,26 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     state.job.certs = keptCerts;
   }
 
-  /*
-   * 哪几条在这一段里掉过了线。
-   *
-   * 判据是「上一次在线上、这一次在线下」—— **不是「现在低」**。
-   * 只判「现在低」的话，她饿着的那十几个小时里每一跳都会报一次，
-   * 一天报上百次，那是刷屏不是提醒。
-   *
-   * ⚠ 睡着时掉过线也照记，但 `world.ts` 不推 —— 半夜被自己的饥饿叫醒很怪，
-   * 醒来仍低再说。**记录和推送是两件事**，别在记录这一层替她决定要不要说。
-   */
+  /* 旅途期间对已过期的工作周期奖金做温柔清零（零扣分惩罚）。 */
+  if (inTripNow && state.jobCycleProgress) {
+    for (const [gKey, entry] of Object.entries(state.jobCycleProgress)) {
+      if (entry.expiresAtMs <= to) delete state.jobCycleProgress[gKey];
+    }
+  }
+
+  /* 五维心情 6h 自然回归与总心情同步。 */
+  state.moodFacets = regressMoodFacets(state.moodFacets ?? defaultMoodFacets(), hours, {
+    inTrip: inTripNow,
+    badWeather: ext?.badWeather,
+  });
+  state.mood = computeTotalMood(state.moodFacets, {
+    comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
+    cabinetBonus: homeBonuses.cabinetMoodBonus,
+  });
+
+  /* 72h 摊位统购自动结算。 */
+  const stallBuybacks = settleStallAutoBuybacks(state, to);
+
   const crossed: VitalKey[] = [];
   const critical: VitalKey[] = [];
   const bottomed: VitalKey[] = [];
@@ -2917,6 +3300,10 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     ...(certRenewed.length ? { certRenewed } : {}),
     ...(certRenewFees.length ? { certRenewFees } : {}),
     ...(certRenewDeferred.length ? { certRenewDeferred } : {}),
+    ...(stallBuybacks.length ? { stallBuybacks } : {}),
+    ...(cycleBonuses.length ? { cycleBonuses } : {}),
+    ...(knowDecayRes.warnings.length ? { knowledgeWarnings: knowDecayRes.warnings } : {}),
+    ...(expiredCoursesList.length ? { coursesExpired: expiredCoursesList } : {}),
   };
 }
 
@@ -3350,8 +3737,7 @@ export function applyAct(
         const ratio = Math.min(1, doneMins / Math.max(1, cur.minutes));
         workEarned = Math.round((cur.workPay ?? 0) * ratio * 0.6);
         if (workEarned > 0) {
-          state.money.cash += workEarned;
-          state.money.earned += workEarned;
+          creditWallet(state, workEarned, 'own', { countAsEarned: true });
           if (hasOverdueLoan(state)) {
             const g = garnishOverdueFromIncome(state, workEarned, now);
             if (g.deductedTotal > 0) loanGarnished = g;
@@ -3548,17 +3934,19 @@ export function applyAct(
    * 只说「钱不够」她会愣在那儿，下次再试一次，还是不行。
    * 说「钱不够，只能将就吃一口」，她才知道路在哪儿。
    */
+  reconcileExternalCashMutation(state.money);
+  const availBasicCash = round2((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
   const baseCost = actEffectiveCost(act, journey, state.job.certs);
   const canUsePantryForCook = act.id === 'cook' && pantryCount(state.pantry, { edibleOnly: true }) > 0;
   const effectiveCost = canUsePantryForCook ? Math.min(baseCost, 3) : baseCost;
-  if (effectiveCost > state.money.cash) {
-    const alt = Object.values(ACTS).filter((a) => actEffectiveCost(a, journey, state.job.certs) <= state.money.cash);
+  if (effectiveCost > availBasicCash) {
+    const alt = Object.values(ACTS).filter((a) => actEffectiveCost(a, journey, state.job.certs) <= availBasicCash);
     const altText = alt.length
       ? `现在还能做：${alt.map((a) => `${a.label}（${a.id}）`).join('　')}。`
       : '现在什么都做不了 —— 一分钱都没有了。';
     return {
       ok: false,
-      reason: `「${act.label}」要 ${effectiveCost} 元，你手上只有 ${state.money.cash} 元。${altText}`,
+      reason: `「${act.label}」要 ${effectiveCost} 元，你手上只有 ${availBasicCash} 元。${altText}`,
       vitals: state.vitals,
       mood: null,
       cost: 0,
@@ -3882,13 +4270,14 @@ export function applyWork(
   let minutes: number;
   let mat = 0;
 
+  reconcileExternalCashMutation(state.money);
   if (def) {
     const gate = jobGate(state, def, phase, currentCity);
     if (gate) {
       if (def.cert && !state.job.certs.includes(def.cert)) {
         const cObj = certOf(def.cert);
         const cPrice = cObj?.price ?? 0;
-        const blocked: PendingBlock = state.money.cash < cPrice
+        const blocked: PendingBlock = (state.money.ownCash ?? 0) < cPrice
           ? 'money'
           : (cObj && state.knowledge < cObj.need ? 'time' : 'doubt');
         noteAutoPending(state, { what: `考${def.cert}（接「${def.name}」用）`, blocked, cost: blocked === 'money' ? cPrice : 0 }, now, def.cert);
@@ -3901,10 +4290,10 @@ export function applyWork(
       return { ok: false, reason: gate, earned: 0, cash: state.money.cash, vitals: state.vitals };
     }
     mat = def.materialCost ?? 0;
-    if (mat > 0 && state.money.cash < mat) {
+    if (mat > 0 && (state.money.ownCash ?? 0) < mat) {
       return {
         ok: false,
-        reason: `「${def.name}」需要先垫付 ${mat} 元成本（材料/油电），你手上只有 ${state.money.cash} 元。`,
+        reason: `「${def.name}」需要先垫付 ${mat} 元成本（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
         earned: 0,
         cash: state.money.cash,
         vitals: state.vitals,
@@ -3918,8 +4307,7 @@ export function applyWork(
     minutes = def.minutes;
     state.job.id = def.id;
     if (mat > 0) {
-      state.money.cash -= mat;
-      state.money.spent += mat;
+      debitWallet(state, { amount: mat, scope: 'own_only' });
     }
   } else {
     label = told || state.job.what || '打零工';
@@ -4137,6 +4525,9 @@ export function jobGate(
     return `「${def.name}」要${def.cert}，你手上没有。`
       + (c ? `考一张 ${c.price} 元，用 \`life_cert\`。` : '');
   }
+  if (def.cert && state.certExpiredPendingRenew?.[def.cert]) {
+    return `你的「${def.cert}」在途期间已到期、目前处于待续期状态，先用 \`life_cert\`（action: renew）线上续期才能接「${def.name}」。`;
+  }
   if (def.equip && !state.gear.includes(def.equip)) {
     const eq = findEquip(def.equip);
     return `「${def.name}」需要自备${eq ? eq.name : def.equip}`
@@ -4297,11 +4688,12 @@ export function applyCert(
       cash: state.money.cash,
     };
   }
-  if (state.money.cash < c.price) {
+  reconcileExternalCashMutation(state.money);
+  if ((state.money.ownCash ?? 0) < c.price) {
     noteAutoPending(state, { what: `考${c.name}`, blocked: 'money', cost: c.price }, now, c.name);
     return {
       ok: false,
-      reason: `${c.name}要 ${c.price} 元，你手上只有 ${Math.round(state.money.cash)} 元。`,
+      reason: `${c.name}报考费 ${c.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -4316,8 +4708,7 @@ export function applyCert(
       ? '坏心情拖累 -8%'
       : undefined;
   /* 先扣钱再掷骰子 —— 报名费是去考之前就交的，不是考过才交。 */
-  state.money.cash -= c.price;
-  state.money.spent += c.price;
+  debitWallet(state, { amount: c.price, scope: 'own_only' });
   state.vitals.energy = clamp100(state.vitals.energy - 20);
   state.certLast = { ...(state.certLast ?? {}), [c.name]: day };
 
@@ -4328,6 +4719,7 @@ export function applyCert(
     state.job.certs.push(c.name);
     state.certVerifiedAt = { ...(state.certVerifiedAt ?? {}), [c.name]: now.toISOString() };
     if (state.certWarnedCycle) delete state.certWarnedCycle[c.name];
+    if (state.certExpiredPendingRenew) delete state.certExpiredPendingRenew[c.name];
     clearMatchingWantAndPending(state, [c.name]);
     remember(state, `考下了${c.name}，花了 ${c.price} 元。`, now);
     state.updatedAt = now.toISOString();
@@ -4355,6 +4747,44 @@ export function applyCert(
   remember(state, `${c.name}没考过，${c.price} 元的报名费也没了。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, passed: false, chance, cert: c.name, paid: c.price, cash: state.money.cash, ...(moodNote ? { moodNote } : {}) };
+}
+
+/** 线上/居家续期满月证书（在途亦可直接办理，不要求必须回家）。 */
+export function applyRenewCert(
+  state: LifeState,
+  name: string,
+  now: Date,
+): CertResult {
+  reconcileExternalCashMutation(state.money);
+  if (isBusy(state, now)) {
+    return { ok: false, reason: busyRefusal(state, now, '续期证书'), paid: 0, cash: state.money.cash };
+  }
+  const c = certOf(name);
+  if (!c) {
+    return { ok: false, reason: `未找到证书「${name}」。`, paid: 0, cash: state.money.cash };
+  }
+  if (!state.job.certs.includes(c.name)) {
+    return { ok: false, reason: `你当前未持有「${c.name}」，请先考取该证书。`, paid: 0, cash: state.money.cash };
+  }
+  const pending = state.certExpiredPendingRenew?.[c.name];
+  const fee = pending?.fee ?? Math.min(60, Math.round(c.price * 0.1));
+  if (fee > 0) {
+    const deb = debitWallet(state, { amount: fee, scope: 'own_only' });
+    if (!deb.ok) {
+      return {
+        ok: false,
+        reason: `续期「${c.name}」需自有资金 ${fee} 元（当前自有资金 ${Math.round(state.money.ownCash ?? 0)} 元）。`,
+        paid: 0,
+        cash: state.money.cash,
+      };
+    }
+  }
+  state.certVerifiedAt = { ...(state.certVerifiedAt ?? {}), [c.name]: now.toISOString() };
+  if (state.certWarnedCycle) delete state.certWarnedCycle[c.name];
+  if (state.certExpiredPendingRenew) delete state.certExpiredPendingRenew[c.name];
+  remember(state, `线上完成了「${c.name}」月度续期复核（实付 ${fee} 元），持证状态恢复正常。`, now);
+  state.updatedAt = now.toISOString();
+  return { ok: true, passed: true, cert: c.name, paid: fee, cash: state.money.cash };
 }
 
 /** 报名培训课或购置生活/跑单装备、轻载具的结果。 */
@@ -4385,6 +4815,7 @@ export function applyLearn(
   if (sickR) {
     return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
   }
+  reconcileExternalCashMutation(state.money);
   const q = String(what || '').trim();
   const equipMult = clampBuffMult(opts?.equipPriceMult, 0.5, 2.0);
   const eq = q ? findEquip(q) : null;
@@ -4393,17 +4824,16 @@ export function applyLearn(
       return { ok: false, reason: `「${eq.name}」你已经有了，不用重复买。`, paid: 0, cash: state.money.cash };
     }
     const eqPrice = Math.max(1, Math.round(eq.price * equipMult));
-    if (state.money.cash < eqPrice) {
+    if ((state.money.ownCash ?? 0) < eqPrice) {
       noteAutoWant(
         state,
         { what: `买「${eq.name}」（¥${eqPrice}）`, kind: 'thing', scale: eqPrice >= 300 ? 'big' : 'small', note: '差钱没买成' },
         now,
         eq.name,
       );
-      return { ok: false, reason: `「${eq.name}」要 ${eqPrice} 元，你手上只有 ${Math.round(state.money.cash)} 元。`, paid: 0, cash: state.money.cash };
+      return { ok: false, reason: `「${eq.name}」要 ${eqPrice} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`, paid: 0, cash: state.money.cash };
     }
-    state.money.cash -= eqPrice;
-    state.money.spent += eqPrice;
+    debitWallet(state, { amount: eqPrice, scope: 'own_only' });
     state.gear.push(eq.id);
     clearMatchingWantAndPending(state, [eq.name]);
     remember(state, `添置了「${eq.name}」，花了 ${eqPrice} 元。`, now);
@@ -4421,7 +4851,7 @@ export function applyLearn(
         cash: state.money.cash,
       };
     }
-    if (state.money.cash < course.price) {
+    if ((state.money.ownCash ?? 0) < course.price) {
       noteAutoWant(
         state,
         { what: `上「${course.name}」（¥${course.price}）`, kind: 'thing', scale: course.price >= 200 ? 'big' : 'small', note: '差学费没报成' },
@@ -4430,13 +4860,12 @@ export function applyLearn(
       );
       return {
         ok: false,
-        reason: `「${course.name}」学费 ${course.price} 元，你手上只有 ${Math.round(state.money.cash)} 元。`,
+        reason: `「${course.name}」学费 ${course.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
         paid: 0,
         cash: state.money.cash,
       };
     }
-    state.money.cash -= course.price;
-    state.money.spent += course.price;
+    debitWallet(state, { amount: course.price, scope: 'own_only' });
     state.vitals.energy = clamp100(state.vitals.energy - course.energyCost);
     const studyMult = clampBuffMult(opts?.studyKnowMult, 0.5, 2.5);
     const trainMult = clampBuffMult(opts?.trainExpMult, 0.5, 2.5);
@@ -4446,6 +4875,26 @@ export function applyLearn(
     const nextExp = clamp100((state.skills[course.domain] ?? 0) + expGain);
     state.skills[course.domain] = nextExp;
     state.trained[course.domain] = (state.trained[course.domain] ?? 0) + 1;
+    if (state.knowledgeSystem) {
+      const kdMap: Record<SkillDomain, KnowledgeDomain> = {
+        cooking: 'cooking',
+        craft: 'craft',
+        photo: 'art',
+        arts: 'music',
+        agri: 'agri',
+        care: 'general',
+        writing: 'general',
+        tech: 'general',
+        service: 'general',
+        driving: 'general',
+      };
+      const kd = kdMap[course.domain] ?? 'general';
+      const effP = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime());
+      const domainAdd = effP.domainKnowledgeBonus[kd] ?? 0;
+      addKnowledgeProgress(state.knowledgeSystem, knowGain * 0.25, kd, now.getTime(), {
+        homeEfficiencyBonus: Math.min(effP.caps.knowledgeEfficiency, effP.knowledgeEfficiency + domainAdd),
+      });
+    }
     clearMatchingWantAndPending(state, [course.name]);
     remember(state, `去上了「${course.name}」，花了 ${course.price} 元，${SKILL_DOMAIN_LABEL[course.domain]}熟练度到了 ${Math.round(nextExp)}。`, now);
     state.updatedAt = now.toISOString();
@@ -4541,17 +4990,18 @@ export function applyMaintainEquip(
     keys = [k];
   }
 
+  reconcileExternalCashMutation(state.money);
   const repaired: { key: string; name: string; cost: number }[] = [];
   let paid = 0;
   for (const k of keys) {
     const rule = EQUIP_MAINTAIN[k];
     if (!rule) continue;
     const mName = equipMaintainName(k);
-    if (state.money.cash < rule.cost) {
+    if ((state.money.ownCash ?? 0) < rule.cost) {
       if (repaired.length === 0) {
         return {
           ok: false,
-          reason: `保养「${mName}」需要 ${rule.cost} 元，你手上只有 ${Math.round(state.money.cash)} 元。`,
+          reason: `保养「${mName}」需要 ${rule.cost} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
           repaired: [],
           paid: 0,
           cash: state.money.cash,
@@ -4559,8 +5009,7 @@ export function applyMaintainEquip(
       }
       break;
     }
-    state.money.cash -= rule.cost;
-    state.money.spent += rule.cost;
+    debitWallet(state, { amount: rule.cost, scope: 'own_only' });
     paid += rule.cost;
     state.equipUsage = state.equipUsage ?? {};
     state.equipUsage[k] = 0;
@@ -4620,18 +5069,18 @@ export function applyBuySpecialty(
       cash: state.money.cash,
     };
   }
-  if (state.money.cash < spec.price) {
+  reconcileExternalCashMutation(state.money);
+  if ((state.money.ownCash ?? 0) < spec.price) {
     return {
       ok: false,
-      reason: `「${spec.name}」要 ${spec.price} 元，你手上只有 ${Math.round(state.money.cash)} 元。`,
+      reason: `「${spec.name}」要 ${spec.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
   }
 
   const charges = Math.max(1, spec.charges ?? 1);
-  state.money.cash -= spec.price;
-  state.money.spent += spec.price;
+  debitWallet(state, { amount: spec.price, scope: 'own_only' });
   state.specialtyCollected = state.specialtyCollected ?? [];
   const isFirst = !state.specialtyCollected.includes(spec.id);
   if (isFirst) state.specialtyCollected.push(spec.id);
@@ -4829,7 +5278,9 @@ export function applySpend(
       changed = true;
       continue;
     }
-    const pay = amount > 0 ? Math.min(amount, Math.max(0, Math.round(state.money.cash))) : 0;
+    reconcileExternalCashMutation(state.money);
+    const totalAvail = round2((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
+    const pay = amount > 0 ? Math.min(amount, Math.max(0, Math.round(totalAvail))) : 0;
     if (r?.vitalsDelta) {
       for (const k of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
         const d = Number(r.vitalsDelta[k]);
@@ -4865,8 +5316,9 @@ export function applySpend(
         expiresAt: new Date(now.getTime() + hrs * 3_600_000).toISOString(),
       });
     }
-    state.money.cash -= pay;
-    state.money.spent += pay;
+    if (pay > 0) {
+      debitWallet(state, { amount: pay, scope: 'basic_living' });
+    }
     state.spendApplied.push(id);
     settled.push({ id, status: 'applied' });
     changed = true;
@@ -4990,11 +5442,13 @@ export interface MoveQuote {
  * 「钱不够」，比在旁边写着「还差 1800」难受得多。
  */
 export function quoteMove(state: LifeState, tier: HomeTier, rentMult = 1): MoveQuote {
+  reconcileExternalCashMutation(state.money);
   const m = clampRentMult(rentMult);
   const baseMonthly = HOME_TIER_COST[tier];
   const monthly = effectiveHomeMonthly(tier, m);
   const deposit = monthly * MOVING_DEPOSIT_MONTHS;
-  const short = Math.max(0, deposit - state.money.cash);
+  const ownAvail = state.money.ownCash ?? state.money.cash;
+  const short = Math.max(0, deposit - ownAvail);
   return {
     tier,
     label: HOME_TIER_LABEL[tier],
@@ -5037,6 +5491,7 @@ export interface MoveResult {
  * 半做的话会出现「她买了房，但我们没算过房价和月供」这种半截状态。
  */
 export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult = 1): MoveResult {
+  reconcileExternalCashMutation(state.money);
   if (isBusy(state, now)) {
     return {
       ok: false,
@@ -5069,13 +5524,12 @@ export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult 
     }
     return {
       ok: false,
-      reason: `搬去${q.label}要押两个月 ${q.deposit} 元，你手上只有 ${state.money.cash} 元，还差 ${q.short} 元。`,
+      reason: `搬去${q.label}要押两个月 ${q.deposit} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元，还差 ${q.short} 元。`,
       from, to: tier, deposit: q.deposit, cash: state.money.cash,
     };
   }
 
-  state.money.cash -= q.deposit;
-  state.money.spent += q.deposit;
+  debitWallet(state, { amount: q.deposit, scope: 'own_only' });
   state.home.tier = tier;
   state.home.monthly = q.monthly;
   state.home.since = now.toISOString();
@@ -5176,7 +5630,14 @@ export interface Snapshot {
   /** 她在睡的话，这里给出「还有多久」和「醒来精力大约多少」。
    * 醒着是 null —— **不写 `{ asleep: false }`**：面板里一个恒为真的字段容易被当成开关。
    */
-  asleep: { hoursLeft: number; energyAtWake: number } | null;
+  asleep: {
+    hoursLeft: number;
+    minutesLeft?: number;
+    totalHours?: number;
+    progress?: number;
+    until?: string;
+    energyAtWake: number;
+  } | null;
   /** 正在进行的动作或上班（非睡眠时也有）。 */
   activity: {
     kind: 'act' | 'work';
@@ -5253,6 +5714,34 @@ export interface Snapshot {
   equipPendingMaintain: string[];
   /** 随身城市特产背包。 */
   specialties: SpecialtyBagItem[];
+  /** 首页只读公告栏（v1.8.x）。 */
+  noticeBoard: NoticeBoardItem[];
+  /** 在途待续期证书。 */
+  certExpiredPendingRenew: Record<string, { expiredAt: string; fee: number }>;
+  /** 旅途小额手信零花钱累计额度。 */
+  tripSouvenirAllowanceUsed: Record<string, number>;
+  /** 六大学识点数系统。 */
+  knowledgeSystem: KnowledgeSystemState;
+  /** 五维细分心情。 */
+  moodFacets: MoodFacets;
+  /** 兼容标量总心情。 */
+  mood: number;
+  /** 作息软节律配置。 */
+  rhythmPrefs: RhythmPrefs;
+  /** 五分区家居装饰状态。 */
+  homeDecor: HomeDecorState;
+  /** 差异化工作周期进度。 */
+  jobCycleProgress: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
+  /** 当前生效的工坊制品 Buff。 */
+  activeItemBuffs: Array<ActiveItemBuff & { remainingHours: number }>;
+  /** 合并后受硬上限钳制的被动加成。 */
+  effectivePassives: {
+    decayRelief: number;
+    loadRelief: number;
+    knowledgeEfficiency: number;
+    craftQualityBonus: number;
+    caps: { decayRelief: number; loadRelief: number; knowledgeEfficiency: number; craftQualityBonus: number };
+  };
 }
 
 export interface WeatherInfo {
@@ -5333,50 +5822,41 @@ export function applyGift(state: LifeState, what: string, from: string, now: Dat
   return { ok: true, gift };
 }
 
-/** 原子追加一笔账本流水到 life-ledger.jsonl（按 id 去重）。 */
+/** 原子追加一笔账本流水到 life-ledger.jsonl（v2 委托，按 id 去重）。 */
 export function appendLedger(dataDir: string, entry: LedgerEntry): boolean {
-  if (!dataDir || !entry.id || !(entry.amount > 0)) return false;
-  const file = join(dataDir, 'life-ledger.jsonl');
-  try {
-    mkdirSync(dirname(file), { recursive: true });
-    if (existsSync(file)) {
-      const existing = readFileSync(file, 'utf8');
-      if (existing.includes(`"id":"${entry.id}"`)) return false;
-    }
-    appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
+  return appendLedgerV2(dataDir, {
+    id: entry.id,
+    ts: entry.ts,
+    kind: entry.kind,
+    amount: entry.amount,
+    source: entry.source,
+    payee: entry.payee,
+    note: entry.note,
+    account: 'own',
+  });
 }
 
 /** 读取最近 N 笔流水（倒序，最新的在前）。 */
 export function readLedger(dataDir: string, limit = 30): LedgerEntry[] {
-  const file = join(dataDir, 'life-ledger.jsonl');
-  try {
-    if (!existsSync(file)) return [];
-    const lines = readFileSync(file, 'utf8').trim().split('\n').filter(Boolean);
-    const out: LedgerEntry[] = [];
-    for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
-      try {
-        const obj = JSON.parse(lines[i]);
-        if (obj && typeof obj.id === 'string') out.push(obj as LedgerEntry);
-      } catch { /* 跳过坏行 */ }
-    }
-    return out;
-  } catch {
-    return [];
-  }
+  return readLedgerV2(dataDir, limit).map((r) => ({
+    id: r.id,
+    ts: r.ts,
+    kind: r.kind,
+    amount: r.amount,
+    source: r.source,
+    ...(r.payee ? { payee: r.payee } : {}),
+    ...(r.note ? { note: r.note } : {}),
+  }));
 }
 
-/** 本地街巷当日确定性物价表前 3 项（含早晚市折扣，兼顾老测试 3 项约定）。 */
-export function marketPrices(now: Date, city?: string): MarketItem[] {
-  return marketCatalogOf(now, localDateKey(now), city).slice(0, 3);
+/** 本地街巷当日确定性物价表前 3 项（含早晚市折扣与四级城景路由）。 */
+export function marketPrices(now: Date, city?: CitySceneContext, opts?: CitySceneOptions): MarketItem[] {
+  return marketCatalogOf(now, localDateKey(now), city, opts).slice(0, 3);
 }
 
-/** 完整街巷市集目录（含二十四节气时令货、张掖路尾货与雁滩路周末集 / 北京对应集市）。 */
-export function fullMarketPrices(now: Date, city?: string): MarketItem[] {
-  return marketCatalogOf(now, localDateKey(now), city);
+/** 完整街巷市集目录（含四级城景路由、节气时令货与当地特产）。 */
+export function fullMarketPrices(now: Date, city?: CitySceneContext, opts?: CitySceneOptions): MarketItem[] {
+  return marketCatalogOf(now, localDateKey(now), city, opts);
 }
 
 export const VITAL_LABEL: Record<VitalKey, string> = {
@@ -5391,7 +5871,8 @@ export function snapshot(
   state: LifeState,
   now: Date,
   weatherOverride?: ExternalWeatherOverride | null,
-  city?: string,
+  city?: CitySceneContext,
+  opts?: { sceneOpts?: CitySceneOptions },
 ): Snapshot {
   const low = (Object.keys(state.vitals) as VitalKey[])
     .filter((k) => state.vitals[k] < LOW)
@@ -5410,9 +5891,18 @@ export function snapshot(
   let asleep: Snapshot['asleep'] = null;
   if (isAsleep(state, now)) {
     const until = Date.parse(state.asleepUntil);
-    const left = Math.max(0, (until - now.getTime()) / 3_600_000);
+    const fromStr = normAsleepFrom(state, now);
+    const fromMs = fromStr ? Date.parse(fromStr) : NaN;
+    const totalMs = Number.isFinite(fromMs) && until > fromMs ? (until - fromMs) : 8 * 3_600_000;
+    const remMs = Math.max(0, until - now.getTime());
+    const left = remMs / 3_600_000;
+    const progress = Math.max(0, Math.min(1, 1 - remMs / Math.max(1, totalMs)));
     asleep = {
       hoursLeft: Math.round(left * 10) / 10,
+      minutesLeft: Math.max(0, Math.round(remMs / 60_000)),
+      totalHours: Math.round((totalMs / 3_600_000) * 10) / 10,
+      progress: Math.round(progress * 1000) / 1000,
+      until: state.asleepUntil,
       energyAtWake: Math.round(clamp100(state.vitals.energy + SLEEP_ENERGY_PER_HOUR * left)),
     };
   }
@@ -5479,7 +5969,7 @@ export function snapshot(
     gear: state.gear,
     shift: state.shift,
     solarTerm: solarTermOf(now),
-    streetWindow: streetWindowOf(now, city),
+    streetWindow: streetWindowOf(now, city, opts?.sceneOpts),
     freshVeg: Boolean(state.freshVegUntil && Date.parse(state.freshVegUntil) > now.getTime()),
     farm: {
       homeSlots,
@@ -5532,5 +6022,248 @@ export function snapshot(
     equipUsage: state.equipUsage ?? {},
     equipPendingMaintain: state.equipPendingMaintain ?? [],
     specialties: state.specialties ?? [],
+    noticeBoard: normNoticeBoard(state.noticeBoard, now.getTime()),
+    certExpiredPendingRenew: state.certExpiredPendingRenew ?? {},
+    tripSouvenirAllowanceUsed: state.tripSouvenirAllowanceUsed ?? {},
+    knowledgeSystem: normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, now.getTime()),
+    moodFacets: normMoodFacets(state.moodFacets),
+    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets)),
+    rhythmPrefs: normRhythmPrefs(state.rhythmPrefs),
+    homeDecor: normHomeDecor(state.homeDecor, state.gear ?? []),
+    jobCycleProgress: state.jobCycleProgress ?? {},
+    activeItemBuffs: computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime()).activeBuffs.map((b) => ({
+      ...b,
+      remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - now.getTime()) / 3_600_000) * 10) / 10),
+    })),
+    effectivePassives: (() => {
+      const ep = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime());
+      return {
+        decayRelief: ep.decayRelief,
+        loadRelief: ep.loadRelief,
+        knowledgeEfficiency: ep.knowledgeEfficiency,
+        craftQualityBonus: ep.craftQualityBonus,
+        caps: {
+          decayRelief: ep.caps.decayRelief,
+          loadRelief: ep.caps.loadRelief,
+          knowledgeEfficiency: ep.caps.knowledgeEfficiency,
+          craftQualityBonus: ep.caps.craftQualityBonus,
+        },
+      };
+    })(),
   };
+}
+
+export function applyBuyHomeItem(
+  state: LifeState,
+  itemIdOrName: string,
+  now: Date,
+): { ok: boolean; reason?: string; item?: HomeDecorItemDef; placed?: boolean; paid: number; cash: number } {
+  reconcileExternalCashMutation(state.money);
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
+  const item = findHomeDecorItem(itemIdOrName);
+  if (!item) {
+    return { ok: false, reason: `未找到家居物品「${itemIdOrName}」。`, paid: 0, cash: state.money.cash };
+  }
+  if (state.homeDecor.ownedIds.includes(item.id)) {
+    return { ok: false, reason: `你已经买过「${item.name}」了。`, paid: 0, cash: state.money.cash };
+  }
+  const deb = debitWallet(state, { amount: item.price, scope: 'own_only' });
+  if (!deb.ok) {
+    return {
+      ok: false,
+      reason: `置办「${item.name}」需要 ${item.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  state.homeDecor.ownedIds.push(item.id);
+  const slotKey = `${item.room}.${item.slot}` as const;
+  let placed = false;
+  if (!state.homeDecor.placed[slotKey]) {
+    state.homeDecor.placed[slotKey] = item.id;
+    placed = true;
+  }
+  const hb = computeHomePassiveBonuses(state.homeDecor);
+  state.mood = computeTotalMood(state.moodFacets ?? defaultMoodFacets(), {
+    comfortTitleBonus: hb.comfortTitleMoodBonus,
+    cabinetBonus: hb.cabinetMoodBonus,
+  });
+  remember(state, `给家里添置了「${item.name}」（${item.price} 元，${placed ? '已摆到对应位置' : '收在置物架里'}）。`, now);
+  state.updatedAt = now.toISOString();
+  return { ok: true, item, placed, paid: item.price, cash: state.money.cash };
+}
+
+export function applyPlaceHomeItem(
+  state: LifeState,
+  itemIdOrName: string,
+  now: Date,
+): { ok: boolean; reason?: string; item?: HomeDecorItemDef } {
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
+  const res = placeHomeItem(state.homeDecor, itemIdOrName);
+  if (!res.ok) return res;
+  const hb = computeHomePassiveBonuses(state.homeDecor);
+  state.mood = computeTotalMood(state.moodFacets ?? defaultMoodFacets(), {
+    comfortTitleBonus: hb.comfortTitleMoodBonus,
+    cabinetBonus: hb.cabinetMoodBonus,
+  });
+  remember(state, `把「${res.item!.name}」摆到了家里。`, now);
+  state.updatedAt = now.toISOString();
+  return res;
+}
+
+export function applyEnrollCourse(
+  state: LifeState,
+  domain: KnowledgeDomain,
+  tier: CourseTier,
+  now: Date,
+): { ok: boolean; reason?: string; course?: CourseDef; paid: number; cash: number } {
+  reconcileExternalCashMutation(state.money);
+  const nowMs = now.getTime();
+  state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
+  const course = findCourseDef(domain, tier);
+  if (!course) {
+    return { ok: false, reason: `未找到「${domain}/${tier}」对应课程。`, paid: 0, cash: state.money.cash };
+  }
+  const chk = canEnrollCourse(state.knowledgeSystem, course, state.money.ownCash ?? 0, nowMs);
+  if (!chk.ok) return { ok: false, reason: chk.reason, paid: 0, cash: state.money.cash };
+  const deb = debitWallet(state, { amount: course.tuition, scope: 'own_only' });
+  if (!deb.ok) {
+    return { ok: false, reason: `学费 ${course.tuition} 元（仅限自有资金 ownCash）不足。`, paid: 0, cash: state.money.cash };
+  }
+  state.knowledgeSystem.activeCourses.push({
+    courseId: course.id,
+    domain: course.domain,
+    tier: course.tier,
+    name: course.name,
+    sessionsTotal: course.sessions,
+    sessionsLeft: course.sessions,
+    enrolledAtMs: nowMs,
+    expiresAtMs: nowMs + course.validDays * 86_400_000,
+  });
+  remember(state, `报了「${course.name}」（${course.tuition} 元，共 ${course.sessions} 课时，有效期 ${course.validDays} 天）。`, now);
+  state.updatedAt = now.toISOString();
+  return { ok: true, course, paid: course.tuition, cash: state.money.cash };
+}
+
+export function applyAttendCourse(
+  state: LifeState,
+  courseIdOrDomain: string,
+  now: Date,
+  opts?: { inTrip?: boolean },
+): {
+  ok: boolean;
+  reason?: string;
+  courseName?: string;
+  completed?: boolean;
+  sessionsLeft?: number;
+  pointsGained?: number;
+} {
+  const nowMs = now.getTime();
+  state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
+  pruneExpiredCourses(state.knowledgeSystem, nowMs);
+  const today = localDateKey(now);
+  if (state.knowledgeSystem.lastCourseAttendDate === today) {
+    return { ok: false, reason: '今天已经上过一节报班课了，每日最多上 1 课时，消化一下明天再学。' };
+  }
+  const q = String(courseIdOrDomain || '').trim();
+  const enrolled = state.knowledgeSystem.activeCourses.find(
+    (c) => c.courseId === q || c.domain === q || c.name.includes(q),
+  ) ?? (!q ? state.knowledgeSystem.activeCourses[0] : undefined);
+  if (!enrolled) {
+    return { ok: false, reason: '当前没有在读的对应课程（先用 life_course_enroll 报班）。' };
+  }
+  const def = findCourseDef(enrolled.domain, enrolled.tier);
+  if (opts?.inTrip && def && !def.onlineAllowedInTrip) {
+    return { ok: false, reason: `「${enrolled.name}」是实操课，出门在途没法做（已自动顺延有效期，回芦花塘再上即可）。` };
+  }
+  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs);
+  const mfMods = moodFacetModifiers(state.moodFacets ?? defaultMoodFacets());
+  let prog = def?.progressPerSession ?? 1.25;
+  enrolled.sessionsLeft = Math.max(0, enrolled.sessionsLeft - 1);
+  const completed = enrolled.sessionsLeft <= 0;
+  if (completed) {
+    prog += def?.completionBonusProgress ?? 0.5;
+  }
+  const domainAdd = homeBonuses.domainKnowledgeBonus[enrolled.domain] ?? 0;
+  const res = addKnowledgeProgress(state.knowledgeSystem, prog, enrolled.domain, nowMs, {
+    homeEfficiencyBonus: Math.min(homeBonuses.caps.knowledgeEfficiency, homeBonuses.knowledgeEfficiency + domainAdd),
+    focusBonus: mfMods.knowledgeBonus,
+  });
+  state.knowledgeSystem.lastCourseAttendDate = today;
+  refreshKnowledgeDomainActivity(state.knowledgeSystem, enrolled.domain, nowMs);
+  state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), {
+    focus: def?.focusPerSession ?? 2,
+    ...(completed ? { pride: 6 } : { pride: 2 }),
+  });
+  state.mood = computeTotalMood(state.moodFacets, {
+    comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
+    cabinetBonus: homeBonuses.cabinetMoodBonus,
+  });
+  if (completed) {
+    state.knowledgeSystem.activeCourses = state.knowledgeSystem.activeCourses.filter((c) => c.courseId !== enrolled.courseId);
+    state.knowledgeSystem.completedCourses.push({
+      courseId: enrolled.courseId,
+      name: enrolled.name,
+      domain: enrolled.domain,
+      tier: enrolled.tier,
+      completedAtMs: nowMs,
+      certificateNote: `${enrolled.name}结业纪念`,
+    });
+    if (state.homeDecor && state.homeDecor.honorCabinet.length < 6) {
+      state.homeDecor.honorCabinet.push({
+        id: `cert-${enrolled.courseId}-${nowMs.toString(36)}`,
+        kind: 'certificate',
+        title: `${enrolled.name}结业证书`,
+      });
+    }
+    remember(state, `把「${enrolled.name}」的课全部上完结业了，获得 ${res.pointsGained} 点待分配学识点数。`, now);
+  } else {
+    remember(state, `上了一节「${enrolled.name}」（还剩 ${enrolled.sessionsLeft} 课时）。`, now);
+  }
+  state.updatedAt = now.toISOString();
+  return {
+    ok: true,
+    courseName: enrolled.name,
+    completed,
+    sessionsLeft: enrolled.sessionsLeft,
+    pointsGained: res.pointsGained,
+  };
+}
+
+export function applyAllocateKnowledge(
+  state: LifeState,
+  domain: KnowledgeDomain,
+  points: number,
+  now: Date,
+): { ok: boolean; reason?: string; allocatedNow: number; unspentLeft: number } {
+  const nowMs = now.getTime();
+  state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
+  const res = allocateKnowledgePoints(state.knowledgeSystem, domain, points);
+  if (!res.ok) return res;
+  refreshKnowledgeDomainActivity(state.knowledgeSystem, domain, nowMs);
+  remember(state, `把 ${Math.round(points)} 点学识分到了「${KNOWLEDGE_DOMAIN_LABEL[domain]}」（当前 ${res.allocatedNow} 点）。`, now);
+  state.updatedAt = now.toISOString();
+  return res;
+}
+
+export function applyRhythmPrefer(
+  state: LifeState,
+  update: {
+    mode?: RhythmMode;
+    morningBias?: ActivityBiasTag | null;
+    afternoonBias?: ActivityBiasTag | null;
+    eveningBias?: ActivityBiasTag | null;
+    preferredBedHour?: number | null;
+  },
+  now: Date,
+  saveSalt?: string,
+): { ok: boolean; reason?: string; prefs: RhythmPrefs } {
+  const res = applyRhythmPreferenceUpdate(state.rhythmPrefs, update, localDateKey(now), saveSalt);
+  if (!res.ok) {
+    return { ok: false, reason: res.reason, prefs: state.rhythmPrefs ?? { mode: 'off' } };
+  }
+  state.rhythmPrefs = res.next;
+  remember(state, `记下了作息节律偏好（模式：${state.rhythmPrefs.mode}）。`, now);
+  state.updatedAt = now.toISOString();
+  return { ok: true, prefs: state.rhythmPrefs };
 }

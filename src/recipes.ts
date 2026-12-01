@@ -18,6 +18,7 @@ import {
   type FarmPlot,
   type PantryItem,
 } from './farm.ts';
+import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 import { CERTS, JOBS, TIER_LABEL, certOf, normalizeCityName, jobAllowedAt, type JobTier } from './jobs.ts';
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
@@ -25,6 +26,22 @@ import {
   jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier,
   type OutputQualityId, type SkillDomain, type WorkOutputItem,
 } from './town-life.ts';
+import type { KnowledgeDomain, KnowledgeSystemState } from './knowledge.ts';
+import type { HomeDecorState } from './home-decor.ts';
+import {
+  applyActiveItemBuff,
+  computeEffectivePassives,
+  formatEffectSummary,
+  normActiveItemBuffs,
+  pruneExpiredItemBuffs,
+  resolveItemBuffDurationHours,
+  resolveJobOutputEffect,
+  scaleItemMoodDelta,
+  type ActiveItemBuff,
+  type ItemBuffSlot,
+  type WorkbenchItemEffect,
+} from './item-effects.ts';
+import { applyMoodFacetDelta, defaultMoodFacets, type MoodFacets } from './mood-facets.ts';
 
 export interface RecipeIngredientReq {
   label: string;
@@ -397,7 +414,7 @@ export const RECIPES: readonly RecipeDef[] = [
 export interface RecipeHostState {
   home: { tier: FarmHomeTier };
   job: { what: string; id: string; daily: number; certs: string[]; lastAt: string; days: number };
-  money: { cash: number; spent: number };
+  money: MoneyState;
   vitals: { food: number; energy: number; clean: number; fun: number; social: number };
   knowledge: number;
   fitness: number;
@@ -444,10 +461,10 @@ export interface RecipeEvalResult {
   missingLabels: string[];
 }
 
-export function findRecipe(q: string): RecipeDef | null {
+export function findRecipe(q: string, list: readonly RecipeDef[] = RECIPES): RecipeDef | null {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
-  return RECIPES.find((r) =>
+  return list.find((r) =>
     r.id.toLowerCase() === s
     || r.name.toLowerCase() === s
     || r.name.toLowerCase().includes(s)
@@ -504,8 +521,9 @@ export function evaluateRecipe(
 
 export function evaluateAllRecipes(
   state: { job: { certs: string[] }; skills?: Partial<Record<SkillDomain, number>>; gear?: string[]; pantry: PantryItem[] },
+  list: readonly RecipeDef[] = RECIPES,
 ): RecipeEvalResult[] {
-  return RECIPES.map((r) => evaluateRecipe(state, r));
+  return list.map((r) => evaluateRecipe(state, r));
 }
 
 function pushMemory(state: { tellable: { id: string; text: string; at: string; said: boolean }[] }, text: string, now: Date): void {
@@ -529,7 +547,7 @@ export function applyCookRecipe(
   recipeQuery: string,
   mode: 'eat' | 'store',
   now: Date,
-  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number } = {},
+  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[] } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -544,10 +562,11 @@ export function applyCookRecipe(
   quality?: OutputQualityId;
   qualityLabel?: string;
 } {
-  const recipe = findRecipe(recipeQuery);
+  const pool = opts.customRecipes ?? RECIPES;
+  const recipe = findRecipe(recipeQuery, pool);
   if (!recipe) {
-    const sample = RECIPES.slice(0, 6).map((r) => r.name).join('、');
-    return { ok: false, reason: `没找到叫「${recipeQuery || '空白'}」的菜谱。可以试试：${sample} 等（调 action=menu 看全部 ${RECIPES.length} 道菜谱）。`, paid: 0, cash: state.money.cash, usedSources: [] };
+    const sample = pool.slice(0, 6).map((r) => r.name).join('、');
+    return { ok: false, reason: `没找到叫「${recipeQuery || '空白'}」的菜谱。可以试试：${sample} 等（调 action=menu 看全部 ${pool.length} 道菜谱）。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
 
   const busyUntil = Math.max(
@@ -612,9 +631,12 @@ export function applyCookRecipe(
   const craftMoodDelta = normalizeMoodBonus(opts.craftMoodBonus);
 
   if (mode === 'store') {
+    reconcileExternalCashMutation(state.money);
+    const debFuel = debitWallet(state, { amount: recipe.fuelCost, scope: 'own_only' });
+    if (!debFuel.ok) {
+      return { ok: false, reason: `打包存储「${recipe.name}」需 ${recipe.fuelCost} 元自有资金炭火打包费，自有资金不足。`, paid: 0, cash: state.money.cash, usedSources: [] };
+    }
     const yieldQty = noodleActive ? applyYieldBonus(2, noodleRaw) : 2;
-    state.money.cash -= recipe.fuelCost;
-    state.money.spent += recipe.fuelCost;
     state.vitals.energy = Math.max(0, state.vitals.energy - 6);
     if (craftMoodDelta !== 0) {
       state.vitals.fun = Math.max(0, Math.min(100, (state.vitals.fun ?? 50) + craftMoodDelta));
@@ -761,7 +783,26 @@ function addWorkOutputEntry(
   return row;
 }
 
-export type WorkbenchStation = 'tea' | 'weave' | 'photo' | 'book' | 'agro';
+export type WorkbenchStation = 'tea' | 'weave' | 'photo' | 'book' | 'agro' | 'music_studio' | 'art_atelier';
+
+export const WORKBENCH_STATION_LABEL: Record<WorkbenchStation, string> = {
+  tea: '茶饮焙香台',
+  weave: '织造手作台',
+  photo: '暗房影像台',
+  book: '书案装帧台',
+  agro: '农牧自制台',
+  music_studio: '声乐录编台',
+  art_atelier: '丹青画案',
+};
+
+export interface WorkbenchUnlockCond {
+  cert?: string;
+  equip?: string;
+  equipAll?: readonly string[];
+  minExp?: number;
+  knowledgeDomain?: KnowledgeDomain;
+  minKnowledge?: number;
+}
 
 export interface WorkbenchRecipeDef {
   id: string;
@@ -770,13 +811,14 @@ export interface WorkbenchRecipeDef {
   domain: SkillDomain;
   name: string;
   aliases: readonly string[];
-  unlockAny: readonly { cert?: string; equip?: string; minExp?: number }[];
+  unlockAny: readonly WorkbenchUnlockCond[];
   ingredients: readonly RecipeIngredientReq[];
   materialCost: number;
   minutes: number;
   energyCost: number;
   suggestedPrice: number;
-  stallCategory: 'produce' | 'food' | 'craft' | 'writing' | 'photo';
+  stallCategory: 'produce' | 'food' | 'craft' | 'writing' | 'photo' | 'music_media' | 'art_print';
+  effect?: WorkbenchItemEffect;
   selfUse?: {
     foodGain?: number;
     funGain?: number;
@@ -784,36 +826,774 @@ export interface WorkbenchRecipeDef {
     knowGain?: number;
     moodText?: string;
     moodHours?: number;
-    farmBoost?: 'fertilizer' | 'fish_bait';
+    farmBoost?: 'fertilizer' | 'fish_bait' | 'fert_compost' | 'feed_grain_mix';
   };
   note: string;
 }
 
 export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
-  { id: 'wb_calm_tea', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking', name: '薄荷洋甘菊安神茶包', aliases: ['安神茶包', '洋甘菊茶'], unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }], ingredients: [{ label: '清凉薄荷', anyOf: ['mint'], qty: 1 }, { label: '洋甘菊与桂花', anyOf: ['chamomile'], qty: 1 }], materialCost: 3, minutes: 30, energyCost: 5, suggestedPrice: 34, stallCategory: 'food', selfUse: { funGain: 12, energyGain: 6, moodText: '冲一杯清雅安神花茶，紧绷的神经松快了不少', moodHours: 4 }, note: '自饮缓疲劳或摆摊。' },
-  { id: 'wb_fruit_coldbrew', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking', name: '蜜桃蓝莓冷萃果茶', aliases: ['冷萃果茶', '蜜桃果茶'], unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }], ingredients: [{ label: '粉嫩水蜜桃', anyOf: ['peach'], qty: 1 }, { label: '爆浆蓝莓', anyOf: ['blueberry'], qty: 1 }], materialCost: 4, minutes: 25, energyCost: 4, suggestedPrice: 38, stallCategory: 'food', selfUse: { foodGain: 16, funGain: 14, moodText: '冰沁果茶满口桃香蓝莓甜，神清气爽', moodHours: 4 }, note: '快周转高颜值冷饮。' },
-  { id: 'wb_loquat_paste', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking', name: '枇杷金桔润喉膏', aliases: ['枇杷膏', '润喉膏'], unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }], ingredients: [{ label: '黄金枇杷或兰州甜百合干', anyOf: ['loquat', 'lily_dry'], qty: 1 }, { label: '蜜香小金桔', anyOf: ['kumquat'], qty: 1 }, { label: '百花蜜', anyOf: ['honey'], qty: 1 }], materialCost: 6, minutes: 50, energyCost: 7, suggestedPrice: 62, stallCategory: 'food', selfUse: { funGain: 15, energyGain: 8, moodText: '温水化开一勺自熬枇杷金桔膏，喉咙温润舒服', moodHours: 5 }, note: '高毛利养生手作。' },
-  { id: 'wb_fruit_vinegar', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking', name: '杨梅紫葡萄手工果醋', aliases: ['手工果醋', '杨梅果醋'], unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }], ingredients: [{ label: '紫红杨梅或巨峰葡萄', anyOf: ['yangmei', 'grape'], qty: 2 }], materialCost: 5, minutes: 40, energyCost: 6, suggestedPrice: 54, stallCategory: 'food', selfUse: { foodGain: 14, funGain: 12, moodText: '酸甜柔和的手工果醋格外开胃', moodHours: 4 }, note: '消化高产水果。' },
-  { id: 'wb_beeswax_candle', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking', name: '芦花蜂蜡香薰蜡烛', aliases: ['香薰蜡烛', '蜂蜡蜡烛'], unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }], ingredients: [{ label: '天然蜂蜡', anyOf: ['beeswax'], qty: 1 }, { label: '洋甘菊桂花或金桔', anyOf: ['chamomile', 'kumquat'], qty: 1 }], materialCost: 6, minutes: 40, energyCost: 6, suggestedPrice: 56, stallCategory: 'craft', selfUse: { funGain: 16, moodText: '点亮手作蜂蜡蜡烛，暖黄烛光里浮着淡淡花果甜香', moodHours: 6 }, note: '自用得 6 小时舒心状态或挂手作摊。' },
+  /* ============ 工坊一：茶饮焙香台 tea (8 项) ============ */
+  {
+    id: 'wb_calm_tea', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking',
+    name: '薄荷洋甘菊安神茶包', aliases: ['安神茶包', '洋甘菊茶'],
+    unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }],
+    ingredients: [{ label: '清凉薄荷', anyOf: ['mint'], qty: 1 }, { label: '洋甘菊与桂花', anyOf: ['chamomile'], qty: 1 }],
+    materialCost: 3, minutes: 30, energyCost: 5, suggestedPrice: 34, stallCategory: 'food',
+    effect: {
+      moodDelta: { cozy: 4, fatigue: -3 },
+      buff: { buffId: 'wb_calm_tea', slot: 'aroma_drink', durationHours: 24, summary: '夜间入睡基础消耗 -5%，居家衰减 -4%', modifiers: { nightDecayRelief: 0.05, decayRelief: 0.04 } },
+      portable: true, displayableInCabinet: false,
+    },
+    selfUse: { funGain: 10, moodText: '冲一杯清雅安神花茶，紧绷的神经松快了不少', moodHours: 4 },
+    note: '自饮缓疲劳或摆摊。',
+  },
+  {
+    id: 'wb_fruit_coldbrew', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking',
+    name: '蜜桃蓝莓冷萃果茶', aliases: ['冷萃果茶', '蜜桃果茶', 'wb_tea_reed_mist_coldbrew', '芦花冷萃青柑冰茶'],
+    unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }],
+    ingredients: [{ label: '粉嫩水蜜桃', anyOf: ['peach'], qty: 1 }, { label: '爆浆蓝莓', anyOf: ['blueberry'], qty: 1 }],
+    materialCost: 4, minutes: 25, energyCost: 4, suggestedPrice: 38, stallCategory: 'food',
+    effect: {
+      moodDelta: { cozy: 3, fatigue: -4 },
+      buff: { buffId: 'wb_fruit_coldbrew', slot: 'aroma_drink', durationHours: 24, summary: '白昼外出/酷暑基础衰减 -10%', modifiers: { heatDecayRelief: 0.10, decayRelief: 0.04 } },
+      portable: true, displayableInCabinet: false, foodGain: 16,
+    },
+    selfUse: { foodGain: 16, funGain: 10, moodText: '冰沁冷萃果茶清爽解暑，满口果香', moodHours: 4 },
+    note: '便携冷饮，夏日解暑。',
+  },
+  {
+    id: 'wb_loquat_paste', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking',
+    name: '枇杷金桔润喉膏', aliases: ['枇杷膏', '润喉膏'],
+    unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }],
+    ingredients: [{ label: '黄金枇杷或兰州甜百合干', anyOf: ['loquat', 'lily_dry'], qty: 1 }, { label: '蜜香小金桔', anyOf: ['kumquat'], qty: 1 }, { label: '百花蜜', anyOf: ['honey'], qty: 1 }],
+    materialCost: 6, minutes: 50, energyCost: 7, suggestedPrice: 62, stallCategory: 'food',
+    effect: {
+      moodDelta: { cozy: 4, focus: 3, fatigue: -3 },
+      buff: { buffId: 'wb_loquat_paste', slot: 'aroma_drink', durationHours: 24, summary: '演出/说话类负荷 -8%，整体负荷 -4%', modifiers: { streakSocialRelief: 0.08, loadRelief: 0.04 } },
+      portable: true, displayableInCabinet: false,
+    },
+    selfUse: { funGain: 10, moodText: '温水化开一勺自熬枇杷金桔膏，喉咙温润舒服', moodHours: 5 },
+    note: '高毛利润喉养生手作。',
+  },
+  {
+    id: 'wb_fruit_vinegar', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking',
+    name: '杨梅紫葡萄手工果醋', aliases: ['手工果醋', '杨梅果醋'],
+    unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }],
+    ingredients: [{ label: '紫红杨梅或巨峰葡萄', anyOf: ['yangmei', 'grape'], qty: 2 }],
+    materialCost: 5, minutes: 40, energyCost: 6, suggestedPrice: 54, stallCategory: 'food',
+    effect: {
+      moodDelta: { cozy: 3, focus: 2 },
+      buff: { buffId: 'wb_fruit_vinegar', slot: 'aroma_drink', durationHours: 24, summary: '日常基础衰减 -5%', modifiers: { decayRelief: 0.05 } },
+      portable: true, displayableInCabinet: false, foodGain: 14,
+    },
+    selfUse: { foodGain: 14, funGain: 8, moodText: '酸甜柔和的手工果醋格外开胃', moodHours: 4 },
+    note: '消化高产水果。',
+  },
+  {
+    id: 'wb_beeswax_candle', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking',
+    name: '苦水玫瑰蜂蜡香薰蜡烛', aliases: ['香薰蜡烛', '蜂蜡蜡烛', '芦花蜂蜡香薰蜡烛'],
+    unlockAny: [{ cert: '茶艺咖啡证' }, { equip: 'coffee_kit' }, { minExp: 15 }],
+    ingredients: [{ label: '天然蜂蜡', anyOf: ['beeswax'], qty: 1 }, { label: '洋甘菊桂花或金桔', anyOf: ['chamomile', 'kumquat'], qty: 1 }],
+    materialCost: 6, minutes: 40, energyCost: 6, suggestedPrice: 56, stallCategory: 'craft',
+    effect: {
+      moodDelta: { cozy: 5, gloom: -4 },
+      buff: { buffId: 'wb_beeswax_candle', slot: 'aroma_drink', durationHours: 36, summary: '居家自然衰减 -6%，心情恢复加速', modifiers: { decayRelief: 0.06 } },
+      portable: false, displayableInCabinet: true,
+    },
+    selfUse: { funGain: 12, moodText: '点亮手作蜂蜡蜡烛，暖黄烛光里浮着淡淡花果甜香', moodHours: 6 },
+    note: '自用舒心熏香或挂手作摊。',
+  },
+  {
+    id: 'wb_tea_spiced_oat_latte', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking',
+    name: '肉桂焙香燕麦暖拿铁', aliases: ['燕麦暖拿铁', '肉桂拿铁'],
+    unlockAny: [{ equip: 'coffee_kit', knowledgeDomain: 'cooking', minKnowledge: 15 }, { cert: '茶艺咖啡证' }, { equip: 'coffee_kit', minExp: 15 }],
+    ingredients: [{ label: '鲜牛奶或金粒黄豆', anyOf: ['milk', 'soybean'], qty: 1 }],
+    materialCost: 16, minutes: 30, energyCost: 6, suggestedPrice: 64, stallCategory: 'food',
+    effect: {
+      moodDelta: { gloom: -5, cozy: 4 },
+      buff: { buffId: 'wb_tea_spiced_oat_latte', slot: 'aroma_drink', durationHours: 24, summary: '雨雪/寒天 gloom 抗性 +30%，防寒减耗', modifiers: { gloomResist: 0.30, coldNegativeResist: 0.25 } },
+      portable: true, displayableInCabinet: false,
+    },
+    selfUse: { funGain: 10, moodText: '捧着热腾腾的肉桂焙香暖拿铁，阴冷寒意一扫而空', moodHours: 5 },
+    note: '便携雨冬暖饮。',
+  },
+  {
+    id: 'wb_tea_osmanthus_cookie_tin', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking',
+    name: '炭焙桂花黄油曲奇铁盒', aliases: ['桂花曲奇', '曲奇铁盒'],
+    unlockAny: [{ equip: 'oven', knowledgeDomain: 'cooking', minKnowledge: 30 }, { equip: 'oven', minExp: 30 }, { cert: '厨师证', equip: 'oven' }],
+    ingredients: [{ label: '洋甘菊与桂花或百花蜜', anyOf: ['chamomile', 'honey'], qty: 1 }, { label: '冬麦或甜玉米', anyOf: ['wheat', 'corn'], qty: 1 }],
+    materialCost: 28, minutes: 50, energyCost: 8, suggestedPrice: 108, stallCategory: 'food',
+    effect: {
+      moodDelta: { cozy: 5, pride: 3 },
+      buff: { buffId: 'wb_tea_osmanthus_cookie_tin', slot: 'aroma_drink', durationHours: 48, summary: '附带饱腹+15；居家与在途心情衰减 -8%', modifiers: { decayRelief: 0.08 } },
+      portable: true, displayableInCabinet: false, foodGain: 15,
+    },
+    selfUse: { foodGain: 15, funGain: 10, moodText: '打开铁盒咬一口酥松的桂花黄油曲奇，满屋甜香', moodHours: 6 },
+    note: '便携干粮伴侣，兼顾饱腹与舒心。',
+  },
+  {
+    id: 'wb_tea_grand_tasting_box', station: 'tea', stationLabel: '茶饮焙香台', domain: 'cooking',
+    name: '节气手冲单品拼配礼盒', aliases: ['节气手冲礼盒', '单品拼配礼盒'],
+    unlockAny: [{ cert: '厨师证', equip: 'coffee_kit', knowledgeDomain: 'cooking', minKnowledge: 50 }, { cert: '厨师证', equip: 'coffee_kit', minExp: 50 }, { cert: '茶艺咖啡证', minExp: 50 }],
+    ingredients: [],
+    materialCost: 56, minutes: 65, energyCost: 10, suggestedPrice: 205, stallCategory: 'food',
+    effect: {
+      moodDelta: { focus: 6, pride: 4 },
+      buff: { buffId: 'wb_tea_grand_tasting_box', slot: 'aroma_drink', durationHours: 48, summary: '全领域学识进度 +10%，品质出率 +3%', modifiers: { knowledgeEfficiency: 0.10, craftQualityBonus: 0.03 } },
+      portable: false, displayableInCabinet: true,
+    },
+    selfUse: { funGain: 12, moodText: '按节气细品手冲拼配茶咖，思路清明透亮', moodHours: 6 },
+    note: '大师级茶饮礼盒，精良/传世可入客厅荣誉展示柜。',
+  },
 
-  { id: 'wb_wool_coaster', station: 'weave', stationLabel: '织造手作台', domain: 'craft', name: '软羊毛针织杯垫', aliases: ['羊毛杯垫', '针织杯垫'], unlockAny: [{ equip: 'sewing' }, { minExp: 10 }], ingredients: [{ label: '软绵羊毛', anyOf: ['wool'], qty: 1 }], materialCost: 3, minutes: 35, energyCost: 6, suggestedPrice: 38, stallCategory: 'craft', note: '轻门槛稳定羊毛手作。' },
-  { id: 'wb_rabbit_scarf', station: 'weave', stationLabel: '织造手作台', domain: 'craft', name: '安哥拉兔绒软围巾', aliases: ['兔绒围巾', '软围巾'], unlockAny: [{ equip: 'sewing' }, { minExp: 10 }], ingredients: [{ label: '细软兔绒', anyOf: ['rabbit_fur'], qty: 2 }], materialCost: 6, minutes: 55, energyCost: 9, suggestedPrice: 76, stallCategory: 'craft', note: '高毛利暖冬织造爆品。' },
-  { id: 'wb_goose_pillow', station: 'weave', stationLabel: '织造手作台', domain: 'craft', name: '鹅绒绵软小抱枕', aliases: ['鹅绒抱枕', '小抱枕'], unlockAny: [{ equip: 'sewing' }, { minExp: 10 }], ingredients: [{ label: '蓬松落羽绒', anyOf: ['goose_down'], qty: 2 }], materialCost: 8, minutes: 50, energyCost: 8, suggestedPrice: 72, stallCategory: 'craft', selfUse: { funGain: 14, energyGain: 6, moodText: '抱着亲手缝的蓬松鹅绒抱枕歇了会儿，格外解乏', moodHours: 5 }, note: '消化落羽绒，可自用可摆摊。' },
-  { id: 'wb_pearl_bookmark', station: 'weave', stationLabel: '织造手作台', domain: 'craft', name: '蚕丝淡珠手工书签', aliases: ['珍珠书签', '蚕丝书签'], unlockAny: [{ equip: 'sewing' }, { minExp: 10 }], ingredients: [{ label: '淡水小珍珠', anyOf: ['pearl'], qty: 1 }, { label: '羽化空蚕茧', anyOf: ['silk_cocoon'], qty: 1 }], materialCost: 5, minutes: 35, energyCost: 6, suggestedPrice: 68, stallCategory: 'craft', note: '河蚌珍珠与蚕茧的核心高溢价消化口。' },
-  { id: 'wb_lz_painted_gourd', station: 'weave', stationLabel: '织造手作台', domain: 'craft', name: '彩绘刻花小葫芦', aliases: ['刻葫芦', '彩绘葫芦'], unlockAny: [{ equip: 'sewing' }, { minExp: 10 }], ingredients: [{ label: '素面小葫芦坯', anyOf: ['lz_gourd_blank'], qty: 1 }], materialCost: 6, minutes: 45, energyCost: 7, suggestedPrice: 64, stallCategory: 'craft', selfUse: { knowGain: 1, funGain: 10 }, note: '兰州非遗特产深加工摆件。' },
-  { id: 'wb_bj_painted_tuer', station: 'weave', stationLabel: '织造手作台', domain: 'craft', name: '手绘金线兔儿爷摆件', aliases: ['彩绘兔儿爷', '兔儿爷摆件'], unlockAny: [{ equip: 'sewing' }, { minExp: 10 }], ingredients: [{ label: '素坯兔儿爷彩绘套', anyOf: ['bj_tuer_blank'], qty: 1 }], materialCost: 6, minutes: 50, energyCost: 8, suggestedPrice: 74, stallCategory: 'craft', selfUse: { knowGain: 1, funGain: 12 }, note: '北京非遗特产深加工摆件。' },
+  /* ============ 工坊二：织造手作台 weave (8 项) ============ */
+  {
+    id: 'wb_wool_coaster', station: 'weave', stationLabel: '织造手作台', domain: 'craft',
+    name: '软羊毛针织杯垫', aliases: ['羊毛杯垫', '针织杯垫'],
+    unlockAny: [{ equip: 'sewing' }, { minExp: 10 }],
+    ingredients: [{ label: '软绵羊毛', anyOf: ['wool'], qty: 1 }],
+    materialCost: 3, minutes: 35, energyCost: 6, suggestedPrice: 38, stallCategory: 'craft',
+    effect: {
+      moodDelta: { cozy: 3, pride: 2 },
+      buff: { buffId: 'wb_wool_coaster', slot: 'wear_carry', durationHours: 24, summary: '日常居家基础衰减 -4%', modifiers: { decayRelief: 0.04 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '轻门槛稳定羊毛手作。',
+  },
+  {
+    id: 'wb_rabbit_scarf', station: 'weave', stationLabel: '织造手作台', domain: 'craft',
+    name: '安哥拉兔绒软围巾', aliases: ['兔绒围巾', '软围巾', 'wb_weave_wool_shawl', '手织燕麦色羊绒披肩'],
+    unlockAny: [{ equip: 'sewing' }, { minExp: 10 }],
+    ingredients: [{ label: '细软兔绒或软绵羊毛', anyOf: ['rabbit_fur', 'wool'], qty: 2 }],
+    materialCost: 6, minutes: 55, energyCost: 9, suggestedPrice: 76, stallCategory: 'craft',
+    effect: {
+      moodDelta: { cozy: 5, gloom: -4 },
+      buff: { buffId: 'wb_rabbit_scarf', slot: 'wear_carry', durationHours: 72, summary: '寒冬/夜班车厢负面触发率 -35%，衰减 -5%', modifiers: { coldNegativeResist: 0.35, gloomResist: 0.25, decayRelief: 0.05 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '高毛利暖冬织造爆品，便携防寒。',
+  },
+  {
+    id: 'wb_goose_pillow', station: 'weave', stationLabel: '织造手作台', domain: 'craft',
+    name: '鹅绒绵软小抱枕', aliases: ['鹅绒抱枕', '小抱枕', 'wb_weave_herbal_sachet', '艾草芦花安神香囊'],
+    unlockAny: [{ equip: 'sewing' }, { minExp: 10 }],
+    ingredients: [{ label: '蓬松落羽绒或薄荷草本', anyOf: ['goose_down', 'mint', 'chamomile'], qty: 2 }],
+    materialCost: 8, minutes: 50, energyCost: 8, suggestedPrice: 72, stallCategory: 'craft',
+    effect: {
+      moodDelta: { cozy: 4, fatigue: -4 },
+      buff: { buffId: 'wb_goose_pillow', slot: 'aroma_drink', durationHours: 48, summary: '夜间睡眠消耗 -8%，醒来惬意+2', modifiers: { nightDecayRelief: 0.08, wakeCozyBonus: 2 } },
+      portable: true, displayableInCabinet: false,
+    },
+    selfUse: { funGain: 10, moodText: '抱着亲手缝的蓬松鹅绒抱枕歇了会儿，格外解乏', moodHours: 5 },
+    note: '消化落羽绒，可旅途客栈床头自用或摆摊。',
+  },
+  {
+    id: 'wb_pearl_bookmark', station: 'weave', stationLabel: '织造手作台', domain: 'craft',
+    name: '蚕丝淡珠手工书签', aliases: ['珍珠书签', '蚕丝书签'],
+    unlockAny: [{ equip: 'sewing' }, { minExp: 10 }],
+    ingredients: [{ label: '淡水小珍珠', anyOf: ['pearl'], qty: 1 }, { label: '羽化空蚕茧', anyOf: ['silk_cocoon'], qty: 1 }],
+    materialCost: 5, minutes: 35, energyCost: 6, suggestedPrice: 68, stallCategory: 'craft',
+    effect: {
+      moodDelta: { focus: 4, pride: 3 },
+      buff: { buffId: 'wb_pearl_bookmark', slot: 'media_read', durationHours: 48, summary: '阅读与手作学识进度 +6%', modifiers: { knowledgeEfficiency: 0.06 } },
+      portable: true, displayableInCabinet: true,
+    },
+    note: '珍珠与蚕茧的核心高溢价消化口。',
+  },
+  {
+    id: 'wb_lz_painted_gourd', station: 'weave', stationLabel: '织造手作台', domain: 'craft',
+    name: '彩绘刻花小葫芦', aliases: ['刻葫芦', '彩绘葫芦'],
+    unlockAny: [{ equip: 'sewing' }, { minExp: 10 }],
+    ingredients: [{ label: '素面小葫芦坯', anyOf: ['lz_gourd_blank'], qty: 1 }],
+    materialCost: 6, minutes: 45, energyCost: 7, suggestedPrice: 64, stallCategory: 'craft',
+    effect: {
+      moodDelta: { pride: 4, cozy: 3 },
+      buff: { buffId: 'wb_lz_painted_gourd', slot: 'wear_carry', durationHours: 36, summary: '非遗创作专注 +6%，品质出率 +4%', modifiers: { know_craft: 0.06, craftQualityBonus: 0.04 } },
+      portable: false, displayableInCabinet: true,
+    },
+    selfUse: { knowGain: 1, funGain: 10 },
+    note: '兰州非遗特产深加工摆件。',
+  },
+  {
+    id: 'wb_bj_painted_tuer', station: 'weave', stationLabel: '织造手作台', domain: 'craft',
+    name: '手绘金线兔儿爷摆件', aliases: ['彩绘兔儿爷', '兔儿爷摆件'],
+    unlockAny: [{ equip: 'sewing' }, { minExp: 10 }],
+    ingredients: [{ label: '素坯兔儿爷彩绘套', anyOf: ['bj_tuer_blank'], qty: 1 }],
+    materialCost: 6, minutes: 50, energyCost: 8, suggestedPrice: 74, stallCategory: 'craft',
+    effect: {
+      moodDelta: { pride: 5, cozy: 3 },
+      buff: { buffId: 'wb_bj_painted_tuer', slot: 'wear_carry', durationHours: 36, summary: '手作学识进度 +6%，手艺优质率 +4%', modifiers: { know_craft: 0.06, craftQualityBonus: 0.04 } },
+      portable: false, displayableInCabinet: true,
+    },
+    selfUse: { knowGain: 1, funGain: 12 },
+    note: '北京非遗特产深加工摆件。',
+  },
+  {
+    id: 'wb_weave_linen_apron', station: 'weave', stationLabel: '织造手作台', domain: 'craft',
+    name: '多口袋粗布手艺围裙', aliases: ['粗布围裙', '手艺围裙'],
+    unlockAny: [{ equip: 'sewing', minExp: 18 }, { equip: 'sewing', knowledgeDomain: 'craft', minKnowledge: 18 }],
+    ingredients: [{ label: '软绵羊毛或羽化空蚕茧', anyOf: ['wool', 'silk_cocoon'], qty: 1 }],
+    materialCost: 22, minutes: 55, energyCost: 8, suggestedPrice: 84, stallCategory: 'craft',
+    effect: {
+      moodDelta: { focus: 4, pride: 3 },
+      buff: { buffId: 'wb_weave_linen_apron', slot: 'wear_carry', durationHours: 48, summary: '下厨与七大工作台制作负荷 -10%', modifiers: { loadRelief: 0.10 } },
+      portable: false, displayableInCabinet: false,
+    },
+    note: '居家干活减负主力穿戴。',
+  },
+  {
+    id: 'wb_weave_reed_tapestry', station: 'weave', stationLabel: '织造手作台', domain: 'craft',
+    name: '非遗草木染黄河纹挂毯', aliases: ['草木染挂毯', '芦花挂毯', '非遗草木染芦花挂毯'],
+    unlockAny: [{ equip: 'sewing', minExp: 55 }, { equip: 'sewing', knowledgeDomain: 'craft', minKnowledge: 55 }],
+    ingredients: [{ label: '素坯非遗料或羊毛兔绒', anyOf: ['lz_gourd_blank', 'bj_tuer_blank', 'wool', 'rabbit_fur'], qty: 1 }],
+    materialCost: 64, minutes: 80, energyCost: 12, suggestedPrice: 228, stallCategory: 'craft',
+    effect: {
+      moodDelta: { pride: 7, cozy: 3 },
+      buff: { buffId: 'wb_weave_reed_tapestry', slot: 'wear_carry', durationHours: 72, summary: '手作/工艺赛基础印象分 +5%，品质出率 +5%', modifiers: { competitionBonus: 0.05, craftQualityBonus: 0.05 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '大师级织造挂毯，可入客厅荣誉展示柜。',
+  },
 
-  { id: 'wb_cyanotype_art', station: 'photo', stationLabel: '暗房影像台', domain: 'photo', name: '水乡植物手工蓝晒画', aliases: ['蓝晒画', '植物蓝晒'], unlockAny: [{ equip: 'camera' }, { cert: '摄影证' }, { minExp: 10 }], ingredients: [{ label: '薄荷、桂花或菱角', anyOf: ['mint', 'chamomile', 'water_caltrop'], qty: 1 }], materialCost: 10, minutes: 45, energyCost: 7, suggestedPrice: 58, stallCategory: 'photo', note: '农植与影像跨界的高颜值作品。' },
-  { id: 'wb_film_postcards', station: 'photo', stationLabel: '暗房影像台', domain: 'photo', name: '芦花四季胶片明信片套', aliases: ['胶片明信片', '四季明信片'], unlockAny: [{ equip: 'camera' }, { cert: '摄影证' }, { minExp: 10 }], ingredients: [], materialCost: 12, minutes: 40, energyCost: 7, suggestedPrice: 48, stallCategory: 'photo', note: '无需农产，纯相纸冲扫手作。' },
-  { id: 'wb_polaroid_frame', station: 'photo', stationLabel: '暗房影像台', domain: 'photo', name: '拍立得木框风光摆件', aliases: ['木框摆件', '风光相框'], unlockAny: [{ equip: 'camera' }, { cert: '摄影证' }, { minExp: 10 }], ingredients: [], materialCost: 16, minutes: 50, energyCost: 8, suggestedPrice: 66, stallCategory: 'photo', selfUse: { knowGain: 1 }, note: '高品质摆摊溢价高，制作顺带涨见识。' },
+  /* ============ 工坊三：暗房影像台 photo (8 项) ============ */
+  {
+    id: 'wb_cyanotype_art', station: 'photo', stationLabel: '暗房影像台', domain: 'photo',
+    name: '水乡植物手工蓝晒画', aliases: ['蓝晒画', '植物蓝晒', 'wb_photo_cyanotype_card', '日光蓝晒植物标本明信片'],
+    unlockAny: [{ equip: 'camera' }, { cert: '摄影证' }, { minExp: 5 }],
+    ingredients: [{ label: '薄荷、桂花或菱角', anyOf: ['mint', 'chamomile', 'water_caltrop'], qty: 1 }],
+    materialCost: 10, minutes: 45, energyCost: 7, suggestedPrice: 58, stallCategory: 'photo',
+    effect: {
+      moodDelta: { cozy: 4, gloom: -4 },
+      buff: { buffId: 'wb_cyanotype_art', slot: 'media_read', durationHours: 24, summary: '刷新 craft 与 art 学识活跃计时，创作灵感 +5%', modifiers: { know_craft: 0.04, know_art: 0.04, inspirationBonus: 0.05 } },
+      portable: true, displayableInCabinet: true,
+    },
+    note: '农植与影像跨界的高颜值作品，兼具双领域保鲜。',
+  },
+  {
+    id: 'wb_film_postcards', station: 'photo', stationLabel: '暗房影像台', domain: 'photo',
+    name: '黄河四季胶片明信片套', aliases: ['胶片明信片', '四季明信片', '芦花四季胶片明信片套'],
+    unlockAny: [{ equip: 'camera' }, { cert: '摄影证' }, { minExp: 10 }],
+    ingredients: [],
+    materialCost: 12, minutes: 40, energyCost: 7, suggestedPrice: 48, stallCategory: 'photo',
+    effect: {
+      moodDelta: { cozy: 3, focus: 3 },
+      buff: { buffId: 'wb_film_postcards', slot: 'media_read', durationHours: 24, summary: '外出散步/旅途打卡 cozy 增量 +2', modifiers: { walkCozyBonus: 2 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '无需农产，纯相纸冲扫手作。',
+  },
+  {
+    id: 'wb_polaroid_frame', station: 'photo', stationLabel: '暗房影像台', domain: 'photo',
+    name: '拍立得木框风光摆件', aliases: ['木框摆件', '风光相框'],
+    unlockAny: [{ equip: 'camera' }, { cert: '摄影证' }, { minExp: 10 }],
+    ingredients: [],
+    materialCost: 16, minutes: 50, energyCost: 8, suggestedPrice: 66, stallCategory: 'photo',
+    effect: {
+      moodDelta: { pride: 4, cozy: 3 },
+      buff: { buffId: 'wb_polaroid_frame', slot: 'media_read', durationHours: 36, summary: '学识效率 +5%，日常衰减 -4%', modifiers: { knowledgeEfficiency: 0.05, decayRelief: 0.04 } },
+      portable: false, displayableInCabinet: true,
+    },
+    selfUse: { knowGain: 1 },
+    note: '高品质摆摊溢价高，制作顺带涨见识。',
+  },
+  {
+    id: 'wb_photo_polaroid_journal', station: 'photo', stationLabel: '暗房影像台', domain: 'photo',
+    name: '拍立得四季折页影集', aliases: ['四季折页影集', '拍立得影集'],
+    unlockAny: [{ equip: 'camera', minExp: 18 }, { cert: '摄影证' }],
+    ingredients: [],
+    materialCost: 24, minutes: 50, energyCost: 7, suggestedPrice: 88, stallCategory: 'photo',
+    effect: {
+      moodDelta: { cozy: 5, fatigue: -3 },
+      buff: { buffId: 'wb_photo_polaroid_journal', slot: 'media_read', durationHours: 48, summary: '旅途长途奔波(>=4h)疲劳触发 -20%', modifiers: { travelFatigueRelief: 0.20, decayRelief: 0.04 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '便携旅途翻阅解乏影集。',
+  },
+  {
+    id: 'wb_photo_silver_gelatin', station: 'photo', stationLabel: '暗房影像台', domain: 'photo',
+    name: '手工银盐黑白街景印相', aliases: ['银盐印相', '黑白街景'],
+    unlockAny: [{ equip: 'camera', minExp: 35 }, { equip: 'camera', knowledgeDomain: 'craft', minKnowledge: 35 }],
+    ingredients: [],
+    materialCost: 40, minutes: 65, energyCost: 9, suggestedPrice: 146, stallCategory: 'photo',
+    effect: {
+      moodDelta: { focus: 5, pride: 5 },
+      buff: { buffId: 'wb_photo_silver_gelatin', slot: 'media_read', durationHours: 48, summary: '暗房与艺术创作高品质出率 +8%', modifiers: { craftQualityBonus: 0.08 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '专精暗房手作印相，可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_photo_city_photobook', station: 'photo', stationLabel: '暗房影像台', domain: 'photo',
+    name: '精装双城风物摄影画册', aliases: ['双城摄影画册', '风物摄影集'],
+    unlockAny: [{ equip: 'camera', minExp: 55 }, { equip: 'camera', knowledgeDomain: 'art', minKnowledge: 55 }],
+    ingredients: [],
+    materialCost: 62, minutes: 80, energyCost: 11, suggestedPrice: 224, stallCategory: 'photo',
+    effect: {
+      moodDelta: { pride: 6, focus: 4 },
+      buff: { buffId: 'wb_photo_city_photobook', slot: 'media_read', durationHours: 72, summary: '日常郁闷恢复加速 +20%，通识学识 +8%', modifiers: { gloomResist: 0.20, know_general: 0.08 } },
+      portable: false, displayableInCabinet: true,
+    },
+    selfUse: { knowGain: 1 },
+    note: '大师级双城画册，可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_photo_contact_sheet', station: 'photo', stationLabel: '暗房影像台', domain: 'photo',
+    name: '暗房底片小样索引夹', aliases: ['底片索引夹', '暗房小样'],
+    unlockAny: [{ equip: 'camera' }, { minExp: 12 }],
+    ingredients: [],
+    materialCost: 14, minutes: 35, energyCost: 6, suggestedPrice: 54, stallCategory: 'photo',
+    effect: {
+      moodDelta: { focus: 4, cozy: 2 },
+      buff: { buffId: 'wb_photo_contact_sheet', slot: 'media_read', durationHours: 36, summary: '伏案整理与选片负荷 -8%', modifiers: { loadRelief: 0.08, streakFocusRelief: 0.08 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '便携选片底样夹，适合写图文随笔前理思路。',
+  },
+  {
+    id: 'wb_photo_lantern_slide', station: 'photo', stationLabel: '暗房影像台', domain: 'photo',
+    name: '手作河畔窗景幻灯片盒', aliases: ['幻灯片盒', '窗景幻灯', '手作芦花窗景幻灯片盒'],
+    unlockAny: [{ equip: 'camera', minExp: 25 }, { cert: '摄影证' }],
+    ingredients: [{ label: '天然蜂蜡或莲藕花材', anyOf: ['beeswax', 'chamomile', 'lotus'], qty: 1 }],
+    materialCost: 26, minutes: 55, energyCost: 8, suggestedPrice: 96, stallCategory: 'photo',
+    effect: {
+      moodDelta: { cozy: 5, pride: 3 },
+      buff: { buffId: 'wb_photo_lantern_slide', slot: 'media_read', durationHours: 48, summary: '夜间休闲衰减 -7%，激发创作灵感 +8%', modifiers: { nightDecayRelief: 0.07, inspirationBonus: 0.08 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '暖光灯下可欣赏的胶片正片盒。',
+  },
 
-  { id: 'wb_silk_journal', station: 'book', stationLabel: '书案装帧台', domain: 'writing', name: '蚕丝线装精裱手账本', aliases: ['线装手账', '蚕丝手账本'], unlockAny: [{ equip: 'computer' }, { minExp: 10 }], ingredients: [{ label: '羽化空蚕茧', anyOf: ['silk_cocoon'], qty: 1 }], materialCost: 10, minutes: 45, energyCost: 7, suggestedPrice: 58, stallCategory: 'writing', note: '消化空蚕茧的常青文创。' },
-  { id: 'wb_wax_book_sample', station: 'book', stationLabel: '书案装帧台', domain: 'writing', name: '蜂蜡护封旧书修补样册', aliases: ['旧书样册', '蜂蜡护封册'], unlockAny: [{ equip: 'computer' }, { minExp: 10 }], ingredients: [{ label: '天然蜂蜡', anyOf: ['beeswax'], qty: 1 }], materialCost: 8, minutes: 45, energyCost: 7, suggestedPrice: 54, stallCategory: 'writing', selfUse: { knowGain: 1.5 }, note: '修书静心活，顺带涨见识。' },
-  { id: 'wb_solar_zine', station: 'book', stationLabel: '书案装帧台', domain: 'writing', name: '芦花节气风物手抄小志', aliases: ['手抄小志', '节气小志'], unlockAny: [{ equip: 'computer' }, { minExp: 10 }], ingredients: [], materialCost: 10, minutes: 50, energyCost: 8, suggestedPrice: 52, stallCategory: 'writing', note: '随时随地可做，适合旅途前后整理随笔。' },
+  /* ============ 工坊四：书案装帧台 book (8 项) ============ */
+  {
+    id: 'wb_silk_journal', station: 'book', stationLabel: '书案装帧台', domain: 'writing',
+    name: '蚕丝线装精裱手账本', aliases: ['线装手账', '蚕丝手账本'],
+    unlockAny: [{ equip: 'computer' }, { minExp: 10 }],
+    ingredients: [{ label: '羽化空蚕茧', anyOf: ['silk_cocoon'], qty: 1 }],
+    materialCost: 10, minutes: 45, energyCost: 7, suggestedPrice: 58, stallCategory: 'writing',
+    effect: {
+      moodDelta: { focus: 4, pride: 3 },
+      buff: { buffId: 'wb_silk_journal', slot: 'media_read', durationHours: 36, summary: '写字与阅读通识学识 +6%', modifiers: { know_general: 0.06 } },
+      portable: true, displayableInCabinet: true,
+    },
+    note: '消化空蚕茧的常青文创。',
+  },
+  {
+    id: 'wb_wax_book_sample', station: 'book', stationLabel: '书案装帧台', domain: 'writing',
+    name: '蜂蜡护封旧书修补样册', aliases: ['旧书样册', '蜂蜡护封册'],
+    unlockAny: [{ equip: 'computer' }, { minExp: 10 }],
+    ingredients: [{ label: '天然蜂蜡', anyOf: ['beeswax'], qty: 1 }],
+    materialCost: 8, minutes: 45, energyCost: 7, suggestedPrice: 54, stallCategory: 'writing',
+    effect: {
+      moodDelta: { focus: 5, cozy: 3 },
+      buff: { buffId: 'wb_wax_book_sample', slot: 'media_read', durationHours: 36, summary: '阅读学识进度 +6%，伏案负荷 -6%', modifiers: { knowledgeEfficiency: 0.06, loadRelief: 0.06 } },
+      portable: false, displayableInCabinet: true,
+    },
+    selfUse: { knowGain: 1.5 },
+    note: '修书静心活，顺带涨见识。',
+  },
+  {
+    id: 'wb_solar_zine', station: 'book', stationLabel: '书案装帧台', domain: 'writing',
+    name: '金城节气风物手抄小志', aliases: ['手抄小志', '节气小志', '芦花节气风物手抄小志'],
+    unlockAny: [{ equip: 'computer' }, { minExp: 10 }],
+    ingredients: [],
+    materialCost: 10, minutes: 50, energyCost: 8, suggestedPrice: 52, stallCategory: 'writing',
+    effect: {
+      moodDelta: { cozy: 4, pride: 3 },
+      buff: { buffId: 'wb_solar_zine', slot: 'media_read', durationHours: 24, summary: '记手账/写日记 cozy +1，灵感触发 +6%', modifiers: { writingCozyBonus: 1, inspirationBonus: 0.06 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '随时随地可做，适合旅途前后整理随笔。',
+  },
+  {
+    id: 'wb_desk_wax_seal_letter', station: 'book', stationLabel: '书案装帧台', domain: 'writing',
+    name: '火漆印风物书签与信笺组', aliases: ['火漆信笺', '风物信笺组'],
+    unlockAny: [{ knowledgeDomain: 'general', minKnowledge: 5 }, { minExp: 5 }, { equip: 'computer' }],
+    ingredients: [],
+    materialCost: 8, minutes: 25, energyCost: 5, suggestedPrice: 38, stallCategory: 'writing',
+    effect: {
+      moodDelta: { cozy: 4, gloom: -3 },
+      buff: { buffId: 'wb_desk_wax_seal_letter', slot: 'wear_carry', durationHours: 24, summary: '书案/写日记触发 cozy 额外 +2', modifiers: { writingCozyBonus: 2 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '零装备轻手作，便携好用。',
+  },
+  {
+    id: 'wb_desk_travel_notebook', station: 'book', stationLabel: '书案装帧台', domain: 'writing',
+    name: '线装牛皮纸巡游手账本', aliases: ['巡游手账本', '牛皮手账本'],
+    unlockAny: [{ knowledgeDomain: 'general', minKnowledge: 18 }, { minExp: 18 }],
+    ingredients: [],
+    materialCost: 20, minutes: 45, energyCost: 7, suggestedPrice: 78, stallCategory: 'writing',
+    effect: {
+      moodDelta: { focus: 4, cozy: 3 },
+      buff: { buffId: 'wb_desk_travel_notebook', slot: 'wear_carry', durationHours: 72, summary: '旅途灵感触发 +12%，刷新通识活跃计时', modifiers: { inspirationBonus: 0.12, know_general: 0.05 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '巡游出行便携标配手账。',
+  },
+  {
+    id: 'wb_desk_essay_chapbook', station: 'book', stationLabel: '书案装帧台', domain: 'writing',
+    name: '手工锁线河岸散文小志', aliases: ['芦花散文小志', '锁线小志', '手工锁线芦花散文小志'],
+    unlockAny: [{ equip: 'computer', minExp: 35 }, { equip: 'computer', knowledgeDomain: 'general', minKnowledge: 35 }],
+    ingredients: [],
+    materialCost: 34, minutes: 60, energyCost: 9, suggestedPrice: 128, stallCategory: 'writing',
+    effect: {
+      moodDelta: { focus: 6, pride: 4 },
+      buff: { buffId: 'wb_desk_essay_chapbook', slot: 'media_read', durationHours: 48, summary: '报班与自学全领域学识进度 +8%', modifiers: { knowledgeEfficiency: 0.08 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '专精纸质出版物，精良/传世可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_desk_gilded_anthology', station: 'book', stationLabel: '书案装帧台', domain: 'writing',
+    name: '烫金布面精装金城年鉴', aliases: ['芦花塘年鉴', '精装年鉴', '烫金布面精装芦花塘年鉴'],
+    unlockAny: [{ equip: 'computer', minExp: 55 }, { equip: 'computer', knowledgeDomain: 'general', minKnowledge: 55 }],
+    ingredients: [{ label: '羽化空蚕茧或非遗素坯', anyOf: ['silk_cocoon', 'lz_gourd_blank', 'bj_tuer_blank'], qty: 1 }],
+    materialCost: 58, minutes: 80, energyCost: 11, suggestedPrice: 215, stallCategory: 'writing',
+    effect: {
+      moodDelta: { pride: 7, focus: 3 },
+      buff: { buffId: 'wb_desk_gilded_anthology', slot: 'media_read', durationHours: 72, summary: '六大学识荒废宽限期延长 +24h，学识 +5%', modifiers: { graceBonusHours: 24, knowledgeEfficiency: 0.05 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '大师级典藏年鉴，可入荣誉展示柜延缓生疏。',
+  },
+  {
+    id: 'wb_desk_herbarium_folio', station: 'book', stationLabel: '书案装帧台', domain: 'writing',
+    name: '干花腊叶压花图谱册', aliases: ['压花图谱', '干花图谱册'],
+    unlockAny: [{ knowledgeDomain: 'general', minKnowledge: 12 }, { minExp: 12 }],
+    ingredients: [{ label: '薄荷或洋甘菊桂花', anyOf: ['mint', 'chamomile', 'lotus'], qty: 1 }],
+    materialCost: 12, minutes: 40, energyCost: 6, suggestedPrice: 48, stallCategory: 'writing',
+    effect: {
+      moodDelta: { cozy: 4, focus: 2 },
+      buff: { buffId: 'wb_desk_herbarium_folio', slot: 'media_read', durationHours: 36, summary: '农艺与通识学识进度 +6%', modifiers: { know_agri: 0.06, know_general: 0.04 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '把阳台园艺叶片做成标本小书。',
+  },
 
-  { id: 'wb_organic_fertilizer', station: 'agro', stationLabel: '农牧自制台', domain: 'labor', name: '豆渣果皮有机花肥', aliases: ['有机花肥', '自制花肥'], unlockAny: [], ingredients: [{ label: '黄豆或任意瓜果', anyOf: ['soybean', 'melon', 'watermelon', 'pear', 'peach', 'persimmon'], qty: 1 }], materialCost: 2, minutes: 25, energyCost: 5, suggestedPrice: 22, stallCategory: 'produce', selfUse: { farmBoost: 'fertilizer' }, note: '零门槛自制，给菜地施用缩短 15% 熟期或外售。' },
-  { id: 'wb_fish_bait', station: 'agro', stationLabel: '农牧自制台', domain: 'labor', name: '玉米豆香复合鱼饵', aliases: ['复合鱼饵', '自制鱼饵'], unlockAny: [], ingredients: [{ label: '水果甜玉米', anyOf: ['corn'], qty: 1 }, { label: '金粒黄豆', anyOf: ['soybean'], qty: 1 }], materialCost: 1, minutes: 25, energyCost: 5, suggestedPrice: 24, stallCategory: 'produce', selfUse: { farmBoost: 'fish_bait' }, note: '零门槛自制，可抵扣鱼塘/禽舍喂食现金支出。' },
-  { id: 'wb_cured_delicacy', station: 'agro', stationLabel: '农牧自制台', domain: 'labor', name: '风干青鱼干与慢晒柿饼', aliases: ['青鱼干', '甜柿饼', '慢晒柿饼'], unlockAny: [], ingredients: [{ label: '肥青鱼或红灯甜柿子', anyOf: ['black_carp', 'persimmon'], qty: 1 }], materialCost: 4, minutes: 40, energyCost: 6, suggestedPrice: 60, stallCategory: 'food', note: '零门槛深加工，把长周期产物转为高溢价干货。' },
+  /* ============ 工坊五：农牧自制台 agro (8 项，严守零水产植物字面红线) ============ */
+  {
+    id: 'wb_organic_fertilizer', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
+    name: '豆渣果皮有机花肥', aliases: ['有机花肥', '自制花肥'],
+    unlockAny: [],
+    ingredients: [{ label: '黄豆或任意瓜果', anyOf: ['soybean', 'melon', 'watermelon', 'pear', 'peach', 'persimmon'], qty: 1 }],
+    materialCost: 2, minutes: 25, energyCost: 5, suggestedPrice: 22, stallCategory: 'produce',
+    effect: {
+      moodDelta: { pride: 2, cozy: 2 },
+      buff: { buffId: 'wb_organic_fertilizer', slot: 'care_agri', durationHours: 24, summary: '田园照料手感顺畅，农牧负荷 -6%', modifiers: { loadRelief: 0.06 } },
+      portable: false, displayableInCabinet: false,
+    },
+    selfUse: { farmBoost: 'fertilizer' },
+    note: '零门槛自制，给菜地施用缩短 15% 熟期或外售。',
+  },
+  {
+    id: 'wb_fish_bait', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
+    name: '玉米豆香复合鱼饵', aliases: ['复合鱼饵', '自制鱼饵'],
+    unlockAny: [],
+    ingredients: [{ label: '水果甜玉米', anyOf: ['corn'], qty: 1 }, { label: '金粒黄豆', anyOf: ['soybean'], qty: 1 }],
+    materialCost: 1, minutes: 25, energyCost: 5, suggestedPrice: 24, stallCategory: 'produce',
+    effect: {
+      moodDelta: { cozy: 2, pride: 2 },
+      buff: { buffId: 'wb_fish_bait', slot: 'care_agri', durationHours: 24, summary: '农牧喂食省料趁手，农牧学识 +5%', modifiers: { know_agri: 0.05 } },
+      portable: false, displayableInCabinet: false,
+    },
+    selfUse: { farmBoost: 'fish_bait' },
+    note: '零门槛自制，可抵扣养殖喂食现金支出。',
+  },
+  {
+    id: 'wb_cured_delicacy', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
+    name: '风干青鱼干与慢晒柿饼', aliases: ['青鱼干', '甜柿饼', '慢晒柿饼'],
+    unlockAny: [],
+    ingredients: [{ label: '肥青鱼或红灯甜柿子', anyOf: ['black_carp', 'persimmon'], qty: 1 }],
+    materialCost: 4, minutes: 40, energyCost: 6, suggestedPrice: 60, stallCategory: 'food',
+    effect: {
+      moodDelta: { cozy: 4, pride: 3 },
+      buff: { buffId: 'wb_cured_delicacy', slot: 'aroma_drink', durationHours: 36, summary: '日常消耗减缓 -5%，附带饱腹+12', modifiers: { decayRelief: 0.05 } },
+      portable: true, displayableInCabinet: false, foodGain: 12,
+    },
+    selfUse: { foodGain: 12, moodText: '嚼着慢晒甜糯柿饼与风干鱼干，烟火气十足', moodHours: 4 },
+    note: '零门槛深加工，把长周期产物转为高溢价干货。',
+  },
+  {
+    id: 'wb_fert_compost', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
+    name: '农家有机堆肥', aliases: ['堆肥', '有机堆肥', '芦塘有机堆肥', 'wb_agri_home_compost', '自制芦塘有机堆肥包'],
+    unlockAny: [{ equip: 'garden_kit' }, { minExp: 0 }],
+    ingredients: [{ label: '黄豆或青菜/红薯', anyOf: ['soybean', 'bokchoy', 'sweet_potato', 'cabbage'], qty: 1 }],
+    materialCost: 2, minutes: 20, energyCost: 4, suggestedPrice: 12, stallCategory: 'produce',
+    effect: {
+      moodDelta: { pride: 2, cozy: 2 },
+      buff: { buffId: 'wb_fert_compost', slot: 'care_agri', durationHours: 24, summary: '产出 fert_compost 堆肥包：农田单季熟期 -15%', modifiers: { know_agri: 0.04 } },
+      portable: false, displayableInCabinet: false,
+    },
+    selfUse: { farmBoost: 'fert_compost' },
+    note: '农牧工作台低成本自制基础堆肥（入库 fert_compost，单季缩短生长耗时 15%）。',
+  },
+  {
+    id: 'wb_feed_grain_mix', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
+    name: '五谷精拌料', aliases: ['五谷拌料', '精拌料', 'wb_agri_grain_feed', '自制五谷精拌饲料包'],
+    unlockAny: [{ equip: 'garden_kit' }, { minExp: 0 }],
+    ingredients: [{ label: '水果甜玉米或黄豆', anyOf: ['corn', 'soybean', 'rice_grain'], qty: 1 }],
+    materialCost: 3, minutes: 20, energyCost: 4, suggestedPrice: 15, stallCategory: 'produce',
+    effect: {
+      moodDelta: { cozy: 3, pride: 2 },
+      buff: { buffId: 'wb_feed_grain_mix', slot: 'care_agri', durationHours: 24, summary: '产出 feed_grain_mix：禽舍/畜棚 48h 提速 +15%', modifiers: { know_agri: 0.05 } },
+      portable: false, displayableInCabinet: false,
+    },
+    selfUse: { farmBoost: 'feed_grain_mix' },
+    note: '农牧工作台低成本自制五谷精拌料（入库 feed_grain_mix，禽舍/畜棚 48h 提速 15%）。',
+  },
+  {
+    id: 'wb_agri_dried_fruit_jar', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
+    name: '阳光慢烘果干蜜饯罐', aliases: ['果干蜜饯罐', '慢烘果干'],
+    unlockAny: [{ equip: 'oven', knowledgeDomain: 'agri', minKnowledge: 20 }, { equip: 'oven', minExp: 20 }, { equip: 'garden_kit', minExp: 20 }],
+    ingredients: [{ label: '桃李瓜果任选', anyOf: ['peach', 'pear', 'strawberry', 'blueberry', 'melon', 'watermelon', 'fig', 'grape', 'loquat', 'yangmei', 'kumquat', 'persimmon'], qty: 2 }],
+    materialCost: 16, minutes: 55, energyCost: 7, suggestedPrice: 68, stallCategory: 'food',
+    effect: {
+      moodDelta: { fatigue: -5, cozy: 4 },
+      buff: { buffId: 'wb_agri_dried_fruit_jar', slot: 'aroma_drink', durationHours: 48, summary: '附带饱腹+12；农牧与体力类负荷 -10%', modifiers: { loadRelief: 0.10, streakPhysicalRelief: 0.10 } },
+      portable: true, displayableInCabinet: false, foodGain: 12,
+    },
+    selfUse: { foodGain: 12, funGain: 10, moodText: '吃几片阳光慢烘的无添加甜果干，劳作疲惫舒缓不少', moodHours: 5 },
+    note: '消化果园丰产，便携抗疲劳干果罐。',
+  },
+  {
+    id: 'wb_agri_pearl_herb_balm', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
+    name: '淡水珍珠草本护手润膏', aliases: ['珍珠护手膏', '草本润膏'],
+    unlockAny: [{ equip: 'garden_kit', knowledgeDomain: 'agri', minKnowledge: 35 }, { equip: 'garden_kit', minExp: 35 }],
+    ingredients: [{ label: '淡水小珍珠', anyOf: ['pearl'], qty: 1 }, { label: '清凉薄荷或洋甘菊', anyOf: ['mint', 'chamomile'], qty: 1 }],
+    materialCost: 32, minutes: 55, energyCost: 8, suggestedPrice: 124, stallCategory: 'craft',
+    effect: {
+      moodDelta: { fatigue: -6, cozy: 4 },
+      buff: { buffId: 'wb_agri_pearl_herb_balm', slot: 'care_agri', durationHours: 48, summary: '手腕/指尖/伏案类连班负荷 -12%', modifiers: { loadRelief: 0.08, streakWristRelief: 0.12 } },
+      portable: true, displayableInCabinet: false,
+    },
+    selfUse: { funGain: 10, moodText: '抹一点珍珠草本护手润膏，练琴作画后酸胀的手腕放松了许多', moodHours: 6 },
+    note: '打通池塘产珠副产与艺术/手作护手跨界闭环。',
+  },
+  {
+    id: 'wb_agri_seed_satchel', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
+    name: '精筛防潮田园种籽收纳盒', aliases: ['种籽收纳盒', '精筛籽盒'],
+    unlockAny: [{ equip: 'garden_kit' }, { minExp: 10 }],
+    ingredients: [{ label: '稻谷穗或冬麦', anyOf: ['rice', 'wheat', 'soybean'], qty: 1 }],
+    materialCost: 8, minutes: 30, energyCost: 5, suggestedPrice: 36, stallCategory: 'produce',
+    effect: {
+      moodDelta: { focus: 3, pride: 3 },
+      buff: { buffId: 'wb_agri_seed_satchel', slot: 'care_agri', durationHours: 48, summary: '农牧学识效率 +8%，打理农牧减耗 -5%', modifiers: { know_agri: 0.08, loadRelief: 0.05 } },
+      portable: false, displayableInCabinet: false,
+    },
+    note: '分格晾晒种籽的工具收纳盒。',
+  },
+
+  /* ============ 工坊六：声乐录编台 music_studio (8 项) ============ */
+  {
+    id: 'wb_music_lullaby_tape', station: 'music_studio', stationLabel: '声乐录编台', domain: 'arts',
+    name: '黄河晚风民谣小样磁带', aliases: ['晚风民谣磁带', '民谣小样磁带', '芦花晚风民谣小样磁带'],
+    unlockAny: [{ equip: 'vocal_rig' }, { equip: 'piano_stage' }, { equip: 'guitar_amp' }, { equip: 'percussion_strings' }],
+    ingredients: [],
+    materialCost: 12, minutes: 35, energyCost: 6, suggestedPrice: 48, stallCategory: 'music_media',
+    effect: {
+      moodDelta: { cozy: 4, fatigue: -3 },
+      buff: { buffId: 'wb_music_lullaby_tape', slot: 'media_read', durationHours: 24, summary: '夜间入睡基础消耗 -6%', modifiers: { nightDecayRelief: 0.06 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '便携小样磁带，睡前听一会安神降夜耗。',
+  },
+  {
+    id: 'wb_music_rain_piano_box', station: 'music_studio', stationLabel: '声乐录编台', domain: 'arts',
+    name: '听雨轻钢琴八音盒小样', aliases: ['听雨八音盒', '轻钢琴小样'],
+    unlockAny: [{ equip: 'piano_stage', minExp: 5 }, { equip: 'vocal_rig', minExp: 5 }, { equip: 'piano_stage', knowledgeDomain: 'music', minKnowledge: 5 }, { equip: 'vocal_rig', knowledgeDomain: 'music', minKnowledge: 5 }],
+    ingredients: [],
+    materialCost: 14, minutes: 40, energyCost: 6, suggestedPrice: 52, stallCategory: 'music_media',
+    effect: {
+      moodDelta: { gloom: -5, cozy: 3 },
+      buff: { buffId: 'wb_music_rain_piano_box', slot: 'media_read', durationHours: 24, summary: '阴雨/梅雨天 gloom 触发率 -25%', modifiers: { gloomResist: 0.25 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '便携雨天安抚神器。',
+  },
+  {
+    id: 'wb_music_score_booklet', station: 'music_studio', stationLabel: '声乐录编台', domain: 'arts',
+    name: '手抄装帧器乐独奏谱集', aliases: ['器乐独奏谱集', '手抄独奏谱'],
+    unlockAny: [{ equip: 'piano_stage', minExp: 15 }, { equip: 'guitar_amp', minExp: 15 }, { equip: 'percussion_strings', minExp: 15 }, { equip: 'piano_stage', knowledgeDomain: 'music', minKnowledge: 15 }, { equip: 'guitar_amp', knowledgeDomain: 'music', minKnowledge: 15 }, { equip: 'percussion_strings', knowledgeDomain: 'music', minKnowledge: 15 }],
+    ingredients: [],
+    materialCost: 22, minutes: 50, energyCost: 8, suggestedPrice: 82, stallCategory: 'music_media',
+    effect: {
+      moodDelta: { focus: 5, pride: 2 },
+      buff: { buffId: 'wb_music_score_booklet', slot: 'media_read', durationHours: 48, summary: 'music 领域学识进度 +8%', modifiers: { know_music: 0.08 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '装帧工整的器乐独奏谱集，可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_music_folk_chord_book', station: 'music_studio', stationLabel: '声乐录编台', domain: 'arts',
+    name: '河岸民谣弹唱手账谱', aliases: ['民谣弹唱谱', '芦塘弹唱手账', '芦塘民谣弹唱手账谱'],
+    unlockAny: [{ equip: 'guitar_amp', minExp: 15 }, { equip: 'vocal_rig', minExp: 15 }, { equip: 'guitar_amp', knowledgeDomain: 'music', minKnowledge: 15 }, { equip: 'vocal_rig', knowledgeDomain: 'music', minKnowledge: 15 }],
+    ingredients: [],
+    materialCost: 20, minutes: 45, energyCost: 7, suggestedPrice: 78, stallCategory: 'music_media',
+    effect: {
+      moodDelta: { cozy: 4, pride: 3 },
+      buff: { buffId: 'wb_music_folk_chord_book', slot: 'wear_carry', durationHours: 48, summary: '鱼市街摆摊成交速率小幅上浮 +8%', modifiers: { stallSpeedBonus: 0.08 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '便携弹唱和弦谱，摆摊或旅途青旅弹唱都合用。',
+  },
+  {
+    id: 'wb_music_acoustic_ep', station: 'music_studio', stationLabel: '声乐录编台', domain: 'arts',
+    name: '独立原创木吉他/钢琴概念 EP 碟', aliases: ['原创概念EP', '木吉他钢琴EP'],
+    unlockAny: [{ equip: 'vocal_rig', equipAll: ['vocal_rig', 'piano_stage'], minExp: 35 }, { equip: 'vocal_rig', equipAll: ['vocal_rig', 'guitar_amp'], minExp: 35 }, { equip: 'vocal_rig', equipAll: ['vocal_rig', 'percussion_strings'], minExp: 35 }, { equipAll: ['vocal_rig', 'piano_stage'], knowledgeDomain: 'music', minKnowledge: 35 }, { equipAll: ['vocal_rig', 'guitar_amp'], knowledgeDomain: 'music', minKnowledge: 35 }],
+    ingredients: [],
+    materialCost: 38, minutes: 65, energyCost: 10, suggestedPrice: 135, stallCategory: 'music_media',
+    effect: {
+      moodDelta: { pride: 6, focus: 4 },
+      buff: { buffId: 'wb_music_acoustic_ep', slot: 'media_read', durationHours: 48, summary: '全艺术/手作工作台品质出率 +6%', modifiers: { craftQualityBonus: 0.06 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '专精原创 EP 实体碟，精良/传世可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_music_percussion_live', station: 'music_studio', stationLabel: '声乐录编台', domain: 'arts',
+    name: '江岸打击乐与弦乐室内现场母带', aliases: ['室内现场母带', '打击弦乐母带'],
+    unlockAny: [{ equip: 'percussion_strings', minExp: 35 }, { equip: 'percussion_strings', knowledgeDomain: 'music', minKnowledge: 35 }],
+    ingredients: [],
+    materialCost: 40, minutes: 70, energyCost: 10, suggestedPrice: 142, stallCategory: 'music_media',
+    effect: {
+      moodDelta: { fatigue: -5, pride: 5 },
+      buff: { buffId: 'wb_music_percussion_live', slot: 'media_read', durationHours: 48, summary: '体力/演出类连班负荷 -10%', modifiers: { streakPhysicalRelief: 0.10, streakSocialRelief: 0.10, loadRelief: 0.05 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '专精室内现场合奏母带，可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_music_city_symphony', station: 'music_studio', stationLabel: '声乐录编台', domain: 'arts',
+    name: '风物采风跨界黑胶典藏唱片', aliases: ['跨界黑胶唱片', '黑胶典藏唱片'],
+    unlockAny: [{ cert: '音乐执业证', equipAll: ['vocal_rig', 'piano_stage'], minExp: 60 }, { cert: '音乐执业证', equipAll: ['vocal_rig', 'guitar_amp'], minExp: 60 }, { cert: '音乐执业证', equipAll: ['vocal_rig', 'percussion_strings'], minExp: 60 }, { cert: '音乐执业证', equipAll: ['vocal_rig', 'piano_stage'], knowledgeDomain: 'music', minKnowledge: 60 }],
+    ingredients: [],
+    materialCost: 65, minutes: 90, energyCost: 13, suggestedPrice: 228, stallCategory: 'music_media',
+    effect: {
+      moodDelta: { cozy: 5, pride: 5 },
+      buff: { buffId: 'wb_music_city_symphony', slot: 'media_read', durationHours: 72, summary: '居家休闲衰减 -12%（配客厅黑胶音响 cozy 额外 +2）', modifiers: { decayRelief: 0.12 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '大师级黑胶唱片，配合客厅复古黑胶音响赏玩更惬意。',
+  },
+  {
+    id: 'wb_music_theater_ost', station: 'music_studio', stationLabel: '声乐录编台', domain: 'arts',
+    name: '金城四季剧场原声精选套盒', aliases: ['四季剧场原声盒', '剧场原声套盒', '芦花塘四季剧场原声精选套盒'],
+    unlockAny: [{ cert: '音乐执业证', equipAll: ['vocal_rig', 'piano_stage'], minExp: 60 }, { cert: '音乐执业证', equipAll: ['piano_stage', 'guitar_amp'], minExp: 60 }, { cert: '音乐执业证', equipAll: ['guitar_amp', 'percussion_strings'], minExp: 60 }, { cert: '音乐执业证', equipAll: ['vocal_rig', 'percussion_strings'], minExp: 60 }, { cert: '音乐执业证', equipAll: ['vocal_rig', 'piano_stage'], knowledgeDomain: 'music', minKnowledge: 60 }],
+    ingredients: [],
+    materialCost: 70, minutes: 95, energyCost: 14, suggestedPrice: 245, stallCategory: 'music_media',
+    effect: {
+      moodDelta: { focus: 5, pride: 5 },
+      buff: { buffId: 'wb_music_theater_ost', slot: 'media_read', durationHours: 72, summary: '参加音乐/文化类比赛印象分 +5%，专注聚焦', modifiers: { competitionBonus: 0.05, know_music: 0.06 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '大师级剧场原声套盒，可入荣誉展示柜或摆高价摊。',
+  },
+
+  /* ============ 工坊七：丹青画案 art_atelier (8 项) ============ */
+  {
+    id: 'wb_art_postcard_set', station: 'art_atelier', stationLabel: '丹青画案', domain: 'arts',
+    name: '黄河风情手绘明信片套组', aliases: ['手绘明信片套组', '手绘明信片', '芦花塘手绘明信片套组'],
+    unlockAny: [{ equip: 'drawing_tablet' }, { equip: 'easel_oil' }, { equip: 'calligraphy_desk' }, { equip: 'computer' }],
+    ingredients: [],
+    materialCost: 10, minutes: 35, energyCost: 6, suggestedPrice: 42, stallCategory: 'art_print',
+    effect: {
+      moodDelta: { cozy: 4, gloom: -3 },
+      buff: { buffId: 'wb_art_postcard_set', slot: 'wear_carry', durationHours: 24, summary: '外出散步/旅途打卡 cozy 增量 +2', modifiers: { walkCozyBonus: 2 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '轻门槛手绘明信片，便携旅途可用。',
+  },
+  {
+    id: 'wb_art_emote_sticker', station: 'art_atelier', stationLabel: '丹青画案', domain: 'arts',
+    name: '胖鲸鱼日常 Q 版手绘贴纸包', aliases: ['胖鲸鱼贴纸包', '手绘贴纸包'],
+    unlockAny: [{ equip: 'computer', minExp: 5 }, { equip: 'drawing_tablet', minExp: 5 }, { equip: 'computer', knowledgeDomain: 'art', minKnowledge: 5 }, { equip: 'drawing_tablet', knowledgeDomain: 'art', minKnowledge: 5 }],
+    ingredients: [],
+    materialCost: 12, minutes: 40, energyCost: 6, suggestedPrice: 46, stallCategory: 'art_print',
+    effect: {
+      moodDelta: { gloom: -5, cozy: 3 },
+      buff: { buffId: 'wb_art_emote_sticker', slot: 'wear_carry', durationHours: 24, summary: '日常轻度挫败(如滞销) gloom 减半抗性 +50%', modifiers: { gloomResist: 0.50 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '便携萌系减压贴纸。',
+  },
+  {
+    id: 'wb_art_silk_fan', station: 'art_atelier', stationLabel: '丹青画案', domain: 'arts',
+    name: '手绘真丝团扇 / 折扇', aliases: ['真丝团扇', '手绘折扇', '手绘真丝团扇'],
+    unlockAny: [{ equip: 'calligraphy_desk', minExp: 15 }, { equip: 'easel_oil', minExp: 15 }, { equip: 'calligraphy_desk', knowledgeDomain: 'art', minKnowledge: 15 }, { equip: 'easel_oil', knowledgeDomain: 'art', minKnowledge: 15 }],
+    ingredients: [{ label: '羽化空蚕茧', anyOf: ['silk_cocoon'], qty: 1 }],
+    materialCost: 24, minutes: 55, energyCost: 8, suggestedPrice: 92, stallCategory: 'art_print',
+    effect: {
+      moodDelta: { cozy: 4, focus: 3 },
+      buff: { buffId: 'wb_art_silk_fan', slot: 'wear_carry', durationHours: 48, summary: '酷暑/闷热基础衰减 -12%，非遗雅致增效', modifiers: { heatDecayRelief: 0.12, decayRelief: 0.08 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '进阶真丝绘扇，精良/传世可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_art_oil_bookmark', station: 'art_atelier', stationLabel: '丹青画案', domain: 'arts',
+    name: '亚麻油画风四季书签礼盒', aliases: ['油画四季书签', '亚麻油画书签'],
+    unlockAny: [{ equip: 'easel_oil', minExp: 15 }, { equip: 'easel_oil', knowledgeDomain: 'art', minKnowledge: 15 }],
+    ingredients: [],
+    materialCost: 22, minutes: 50, energyCost: 7, suggestedPrice: 84, stallCategory: 'art_print',
+    effect: {
+      moodDelta: { focus: 6, cozy: 2 },
+      buff: { buffId: 'wb_art_oil_bookmark', slot: 'media_read', durationHours: 48, summary: '阅读与全领域自学进度 +8%', modifiers: { knowledgeEfficiency: 0.08 } },
+      portable: true, displayableInCabinet: false,
+    },
+    note: '便携四季小幅手绘油画书签。',
+  },
+  {
+    id: 'wb_art_doujin_zine', station: 'art_atelier', stationLabel: '丹青画案', domain: 'arts',
+    name: '限量签绘短篇漫画 / 插画志', aliases: ['限量插画志', '签绘短篇漫画'],
+    unlockAny: [{ equip: 'drawing_tablet', minExp: 35 }, { equip: 'computer', minExp: 40 }, { equip: 'drawing_tablet', knowledgeDomain: 'art', minKnowledge: 35 }, { equip: 'computer', knowledgeDomain: 'art', minKnowledge: 40 }],
+    ingredients: [],
+    materialCost: 40, minutes: 65, energyCost: 10, suggestedPrice: 142, stallCategory: 'art_print',
+    effect: {
+      moodDelta: { pride: 5, gloom: -5 },
+      buff: { buffId: 'wb_art_doujin_zine', slot: 'media_read', durationHours: 48, summary: '创作灵感触发率 +10%（利于研创定制配方）', modifiers: { inspirationBonus: 0.10 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '专精条漫与插画同人志，可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_art_ink_scroll_mini', station: 'art_atelier', stationLabel: '丹青画案', domain: 'arts',
+    name: '水墨河山小品横披 / 宣纸册页', aliases: ['水墨小品横披', '宣纸册页', '水墨芦花小品横披 / 宣纸册页'],
+    unlockAny: [{ equip: 'calligraphy_desk', minExp: 35 }, { equip: 'calligraphy_desk', knowledgeDomain: 'art', minKnowledge: 35 }],
+    ingredients: [],
+    materialCost: 38, minutes: 65, energyCost: 9, suggestedPrice: 138, stallCategory: 'art_print',
+    effect: {
+      moodDelta: { focus: 6, fatigue: -4 },
+      buff: { buffId: 'wb_art_ink_scroll_mini', slot: 'media_read', durationHours: 48, summary: '伏案/绘画颈肩腕类连班负荷 -10%', modifiers: { streakWristRelief: 0.10, streakFocusRelief: 0.10, loadRelief: 0.05 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '专精水墨册页与横披，可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_art_gallery_canvas', station: 'art_atelier', stationLabel: '丹青画案', domain: 'arts',
+    name: '装框主题油画 / 绫锦水墨立轴', aliases: ['装框主题油画', '绫锦水墨立轴'],
+    unlockAny: [{ cert: '美术执业证', equip: 'easel_oil', minExp: 60 }, { cert: '美术执业证', equip: 'calligraphy_desk', minExp: 60 }, { cert: '美术执业证', equip: 'drawing_tablet', minExp: 60 }, { cert: '美术执业证', equip: 'easel_oil', knowledgeDomain: 'art', minKnowledge: 60 }],
+    ingredients: [],
+    materialCost: 68, minutes: 90, energyCost: 13, suggestedPrice: 238, stallCategory: 'art_print',
+    effect: {
+      moodDelta: { pride: 7, cozy: 3 },
+      buff: { buffId: 'wb_art_gallery_canvas', slot: 'media_read', durationHours: 72, summary: '美术展赛基础印象分 +5%，全品出率 +4%', modifiers: { competitionBonus: 0.05, craftQualityBonus: 0.04 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '大师级画廊馆藏级作品，可入荣誉展示柜。',
+  },
+  {
+    id: 'wb_art_concept_artbook', station: 'art_atelier', stationLabel: '丹青画案', domain: 'arts',
+    name: '精装个人世界观概念设定画集', aliases: ['世界观设定画集', '概念设定画集'],
+    unlockAny: [{ cert: '美术执业证', equip: 'drawing_tablet', minExp: 60 }, { cert: '美术执业证', equip: 'drawing_tablet', knowledgeDomain: 'art', minKnowledge: 60 }],
+    ingredients: [],
+    materialCost: 66, minutes: 90, energyCost: 13, suggestedPrice: 232, stallCategory: 'art_print',
+    effect: {
+      moodDelta: { focus: 5, pride: 5 },
+      buff: { buffId: 'wb_art_concept_artbook', slot: 'media_read', durationHours: 72, summary: 'art 与 craft 领域学识进度 +10%', modifiers: { know_art: 0.10, know_craft: 0.10 } },
+      portable: false, displayableInCabinet: true,
+    },
+    note: '大师级精装画集，精良/传世可入荣誉展示柜。',
+  },
 ];
 
 export interface WorkbenchEvalResult {
@@ -825,10 +1605,10 @@ export interface WorkbenchEvalResult {
   missingLabels: string[];
 }
 
-export function findWorkbenchRecipe(q: string): WorkbenchRecipeDef | null {
+export function findWorkbenchRecipe(q: string, list: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES): WorkbenchRecipeDef | null {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
-  return WORKBENCH_RECIPES.find((r) =>
+  return list.find((r) =>
     r.id.toLowerCase() === s
     || r.name.toLowerCase() === s
     || r.name.toLowerCase().includes(s)
@@ -837,28 +1617,47 @@ export function findWorkbenchRecipe(q: string): WorkbenchRecipeDef | null {
 }
 
 export function evaluateWorkbenchRecipe(
-  state: { job: { certs: string[] }; skills?: Partial<Record<SkillDomain, number>>; gear?: string[]; pantry: PantryItem[] },
+  state: {
+    job: { certs: string[] };
+    skills?: Partial<Record<SkillDomain, number>>;
+    gear?: string[];
+    pantry: PantryItem[];
+    knowledgeSystem?: Pick<KnowledgeSystemState, 'allocated'>;
+  },
   wb: WorkbenchRecipeDef,
 ): WorkbenchEvalResult {
   const certs = state.job?.certs ?? [];
   const gear = Array.isArray(state.gear) ? state.gear : [];
   const exp = Number(state.skills?.[wb.domain] ?? 0);
+  const knowLevelOf = (kd: KnowledgeDomain): number => {
+    const alloc = Number(state.knowledgeSystem?.allocated?.[kd] ?? 0);
+    const domainCompat = (kd === 'music' || kd === 'art') ? Number(state.skills?.arts ?? 0) : 0;
+    return Math.max(alloc, domainCompat);
+  };
 
   let unlocked = wb.unlockAny.length === 0;
   if (!unlocked) {
     unlocked = wb.unlockAny.some((cond) => {
       if (cond.cert && !certs.includes(cond.cert)) return false;
       if (cond.equip && !gear.includes(cond.equip)) return false;
+      if (cond.equipAll?.length && !cond.equipAll.every((e) => gear.includes(e))) return false;
       if (cond.minExp !== undefined && exp < cond.minExp) return false;
+      if (cond.knowledgeDomain && cond.minKnowledge !== undefined) {
+        if (knowLevelOf(cond.knowledgeDomain) < cond.minKnowledge) return false;
+      }
       return true;
     });
   }
   const lockReason = unlocked
     ? ''
-    : `满足任一即可：${wb.unlockAny.map((cond) => {
-      if (cond.cert) return `持「${cond.cert}」`;
-      if (cond.equip) return `有「${findEquip(cond.equip)?.name ?? cond.equip}」`;
-      return `${SKILL_DOMAIN_LABEL[wb.domain]}熟练度 ≥ ${cond.minExp}`;
+    : `满足任一即可：${wb.unlockAny.slice(0, 3).map((cond) => {
+      const bits: string[] = [];
+      if (cond.cert) bits.push(`持「${cond.cert}」`);
+      if (cond.equip) bits.push(`有「${findEquip(cond.equip)?.name ?? cond.equip}」`);
+      if (cond.equipAll?.length) bits.push(`配齐「${cond.equipAll.map((e) => findEquip(e)?.name ?? e).join(' + ')}」`);
+      if (cond.minExp !== undefined) bits.push(`${SKILL_DOMAIN_LABEL[wb.domain]}熟练度 ≥ ${cond.minExp}`);
+      if (cond.knowledgeDomain && cond.minKnowledge !== undefined) bits.push(`${cond.knowledgeDomain} 学识/熟练度 ≥ ${cond.minKnowledge}`);
+      return bits.join(' + ');
     }).join(' / ')}`;
 
   const ingredients = wb.ingredients.map((req) => {
@@ -877,17 +1676,106 @@ export function evaluateWorkbenchRecipe(
 }
 
 export function evaluateAllWorkbenchRecipes(
-  state: { job: { certs: string[] }; skills?: Partial<Record<SkillDomain, number>>; gear?: string[]; pantry: PantryItem[] },
+  state: {
+    job: { certs: string[] };
+    skills?: Partial<Record<SkillDomain, number>>;
+    gear?: string[];
+    pantry: PantryItem[];
+    knowledgeSystem?: Pick<KnowledgeSystemState, 'allocated'>;
+  },
+  list: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES,
 ): WorkbenchEvalResult[] {
-  return WORKBENCH_RECIPES.map((wb) => evaluateWorkbenchRecipe(state, wb));
+  return list.map((wb) => evaluateWorkbenchRecipe(state, wb));
+}
+
+export function resolveWorkOutputEffect(
+  item: Pick<WorkOutputItem, 'jobId' | 'domain' | 'name'>,
+  customWorkbenches: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES,
+): WorkbenchItemEffect {
+  const wb = customWorkbenches.find((r) => r.id === item.jobId)
+    ?? WORKBENCH_RECIPES.find((r) => r.id === item.jobId)
+    ?? WORKBENCH_RECIPES.find((r) => r.name === item.name);
+  if (wb?.effect) return wb.effect;
+  return resolveJobOutputEffect(item.jobId, item.domain, item.name);
+}
+
+function applyWorkbenchItemEffectToState(
+  state: RecipeHostState & {
+    moodFacets?: MoodFacets;
+    activeItemBuffs?: ActiveItemBuff[];
+    homeDecor?: HomeDecorState;
+    knowledgeSystem?: KnowledgeSystemState;
+  },
+  itemId: string,
+  itemName: string,
+  effect: WorkbenchItemEffect,
+  quality: OutputQualityId,
+  now: Date,
+): { moodNotes: string[]; buffNote: string; foodGain: number } {
+  const nowMs = now.getTime();
+  const placedIds = Object.values(state.homeDecor?.placed ?? {});
+  const extraCozy = itemId === 'wb_music_city_symphony' && placedIds.includes('lr_speaker_vinyl') ? 2 : 0;
+  const scaledDelta = scaleItemMoodDelta(effect.moodDelta, quality, extraCozy);
+
+  state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), scaledDelta);
+  const moodNotes: string[] = [];
+  if (scaledDelta.cozy) moodNotes.push(`惬意+${scaledDelta.cozy}`);
+  if (scaledDelta.focus) moodNotes.push(`专注+${scaledDelta.focus}`);
+  if (scaledDelta.pride) moodNotes.push(`自豪+${scaledDelta.pride}`);
+  if (scaledDelta.fatigue) moodNotes.push(`疲惫${scaledDelta.fatigue}`);
+  if (scaledDelta.gloom) moodNotes.push(`郁闷${scaledDelta.gloom}`);
+  if (extraCozy > 0) moodNotes.push('黑胶音响共鸣');
+
+  const foodGain = effect.foodGain ? Math.max(0, Math.round(effect.foodGain)) : 0;
+  if (foodGain > 0) {
+    state.vitals.food = Math.min(100, state.vitals.food + foodGain);
+  }
+
+  let buffNote = '';
+  if (effect.buff) {
+    const durH = resolveItemBuffDurationHours(effect.buff.durationHours, quality);
+    const nextBuff: ActiveItemBuff = {
+      buffId: effect.buff.buffId,
+      itemId,
+      itemName,
+      slot: effect.buff.slot,
+      quality,
+      appliedAtMs: nowMs,
+      expiresAtMs: nowMs + durH * 3_600_000,
+      modifiers: { ...effect.buff.modifiers },
+      summary: effect.buff.summary,
+    };
+    const res = applyActiveItemBuff(state.activeItemBuffs, nextBuff, nowMs);
+    state.activeItemBuffs = res.nextBuffs;
+    buffNote = `[${durH}h 生效] ${effect.buff.summary}${res.replaced ? `（已替换旧状态「${res.replaced.itemName}」）` : ''}`;
+
+    if (state.knowledgeSystem?.lastActiveAtMs) {
+      for (const dom of ['cooking', 'agri', 'craft', 'music', 'art', 'general'] as const) {
+        if ((effect.buff.modifiers[`know_${dom}`] ?? 0) > 0) {
+          state.knowledgeSystem.lastActiveAtMs[dom] = nowMs;
+          if (state.knowledgeSystem.decayWarnedDomains) {
+            delete state.knowledgeSystem.decayWarnedDomains[dom];
+          }
+        }
+      }
+    }
+  }
+  return { moodNotes, buffNote, foodGain };
 }
 
 export function applyWorkbenchCraft(
-  state: RecipeHostState & { farm?: { plots: FarmPlot[] }; knowledge: number },
+  state: RecipeHostState & {
+    farm?: { plots: FarmPlot[] };
+    knowledge: number;
+    knowledgeSystem?: KnowledgeSystemState;
+    moodFacets?: MoodFacets;
+    activeItemBuffs?: ActiveItemBuff[];
+    homeDecor?: HomeDecorState;
+  },
   query: string,
   mode: 'store' | 'use',
   now: Date,
-  opts: { luckBonus?: number; craftMoodBonus?: number; roll?: number } = {},
+  opts: { luckBonus?: number; craftMoodBonus?: number; roll?: number; customWorkbench?: readonly WorkbenchRecipeDef[] } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -900,16 +1788,18 @@ export function applyWorkbenchCraft(
   outputItem?: WorkOutputItem;
   effectText?: string;
 } {
-  const wb = findWorkbenchRecipe(query);
+  const pool = opts.customWorkbench ?? WORKBENCH_RECIPES;
+  const wb = findWorkbenchRecipe(query, pool);
   if (!wb) {
-    const sample = WORKBENCH_RECIPES.slice(0, 6).map((x) => x.name).join('、');
-    return { ok: false, reason: `没找到工作台配方「${query || '空白'}」。可以试试：${sample} 等（共 ${WORKBENCH_RECIPES.length} 项）。`, paid: 0, cash: state.money.cash, usedSources: [] };
+    const sample = pool.slice(0, 6).map((x) => x.name).join('、');
+    return { ok: false, reason: `没找到工作台配方「${query || '空白'}」。可以试试：${sample} 等（共 ${pool.length} 项）。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
+  const nowMs = now.getTime();
   const busyUntil = Math.max(
     state.asleepUntil ? Date.parse(state.asleepUntil) : 0,
     state.activity ? Date.parse(state.activity.until) : 0,
   );
-  if (Number.isFinite(busyUntil) && busyUntil > now.getTime()) {
+  if (Number.isFinite(busyUntil) && busyUntil > nowMs) {
     return { ok: false, reason: `你这会儿正忙着「${state.activity?.label ?? '休息'}」，腾出手再在工作台动手。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
   const ev = evaluateWorkbenchRecipe(state, wb);
@@ -919,11 +1809,14 @@ export function applyWorkbenchCraft(
   if (ev.missingLabels.length > 0) {
     return { ok: false, reason: `在${wb.stationLabel}做「${wb.name}」还缺材料：${ev.missingLabels.join('、')}。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
-  if (state.money.cash < wb.materialCost) {
-    return { ok: false, reason: `制作「${wb.name}」需要 ${wb.materialCost} 元辅料费，手上现金不够。`, paid: 0, cash: state.money.cash, usedSources: [] };
+  const passives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs);
+  const effEnergyCost = Math.max(1, Math.round(wb.energyCost * (1 - passives.loadRelief)));
+  reconcileExternalCashMutation(state.money);
+  if ((state.money.ownCash ?? state.money.cash) < wb.materialCost) {
+    return { ok: false, reason: `制作「${wb.name}」需要 ${wb.materialCost} 元自有资金辅料费（ownCash），当前自有资金不够。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
-  if (state.vitals.energy < wb.energyCost) {
-    return { ok: false, reason: `精力只剩 ${Math.round(state.vitals.energy)} 点，做「${wb.name}」要 ${wb.energyCost} 点精力，先歇会儿。`, paid: 0, cash: state.money.cash, usedSources: [] };
+  if (state.vitals.energy < effEnergyCost) {
+    return { ok: false, reason: `精力只剩 ${Math.round(state.vitals.energy)} 点，做「${wb.name}」要 ${effEnergyCost} 点精力，先歇会儿。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
 
   const usedSources: string[] = [];
@@ -931,11 +1824,9 @@ export function applyWorkbenchCraft(
     const res = consumePantryByIngredient(state.pantry, req.anyOf, req.qty);
     usedSources.push(...res.sources);
   }
-  state.money.cash -= wb.materialCost;
-  state.money.spent += wb.materialCost;
-  state.vitals.energy = Math.max(0, state.vitals.energy - wb.energyCost);
+  debitWallet(state, { amount: wb.materialCost, scope: 'own_only' });
+  state.vitals.energy = Math.max(0, state.vitals.energy - effEnergyCost);
 
-  const nowMs = now.getTime();
   const activeMoods = state.moodlets.filter((m) => Date.parse(m.expiresAt) > nowMs);
   const goodCnt = activeMoods.filter((m) => m.kind === 'good').length;
   const badCnt = activeMoods.filter((m) => m.kind === 'bad').length;
@@ -945,17 +1836,22 @@ export function applyWorkbenchCraft(
   const q = rollWorkQuality(curExp, {
     trainedCount: Number(state.trained?.[wb.domain] ?? 0),
     moodPolarity,
-    luckBonus: opts.luckBonus,
+    luckBonus: (opts.luckBonus ?? 0) + passives.craftQualityBonus,
     roll: opts.roll,
   });
   state.skills = state.skills ?? {};
   state.skills[wb.domain] = Math.min(100, curExp + 1.2);
   const craftMoodDelta = wb.domain === 'craft' ? normalizeMoodBonus(opts.craftMoodBonus) : 0;
 
-  if (mode === 'use' && wb.selfUse) {
-    const su = wb.selfUse;
+  if (mode === 'use' && (wb.selfUse || wb.effect)) {
+    const su = wb.selfUse ?? {};
     const notes: string[] = [];
-    if (su.foodGain) {
+    if (wb.effect) {
+      const fx = applyWorkbenchItemEffectToState(state, wb.id, wb.name, wb.effect, q.id, now);
+      if (fx.foodGain > 0) notes.push(`饱腹+${fx.foodGain}`);
+      if (fx.moodNotes.length) notes.push(fx.moodNotes.join(' '));
+      if (fx.buffNote) notes.push(fx.buffNote);
+    } else if (su.foodGain) {
       state.vitals.food = Math.min(100, state.vitals.food + su.foodGain);
       notes.push(`饱腹+${su.foodGain}`);
     }
@@ -963,10 +1859,6 @@ export function applyWorkbenchCraft(
       const df = Math.max(0, (su.funGain ?? 0) + craftMoodDelta);
       state.vitals.fun = Math.min(100, state.vitals.fun + df);
       if (df > 0) notes.push(`娱乐+${df}`);
-    }
-    if (su.energyGain) {
-      state.vitals.energy = Math.min(100, state.vitals.energy + su.energyGain);
-      notes.push(`精力+${su.energyGain}`);
     }
     if (su.knowGain) {
       state.knowledge = Math.min(100, state.knowledge + su.knowGain);
@@ -1019,6 +1911,30 @@ export function applyWorkbenchCraft(
         acquiredAt: now.toISOString(),
       });
       notes.push('制出 2 份复合鱼饵入储物篮，喂养鱼塘或禽舍可免现金饲料费');
+    } else if (su.farmBoost === 'fert_compost') {
+      addPantryItem(state.pantry, {
+        itemId: 'fert_compost',
+        kind: 'craft_mat',
+        name: '农家有机堆肥',
+        qty: 1,
+        freshVeg: false,
+        origin: 'home-grown',
+        unitCost: Math.max(1, wb.materialCost),
+        acquiredAt: now.toISOString(),
+      });
+      notes.push('制出 1 袋农家有机堆肥（fert_compost）存入储物篮，可直接用于菜地施肥');
+    } else if (su.farmBoost === 'feed_grain_mix') {
+      addPantryItem(state.pantry, {
+        itemId: 'feed_grain_mix',
+        kind: 'craft_mat',
+        name: '五谷精拌料',
+        qty: 1,
+        freshVeg: false,
+        origin: 'home-grown',
+        unitCost: Math.max(1, wb.materialCost),
+        acquiredAt: now.toISOString(),
+      });
+      notes.push('制出 1 袋五谷精拌料（feed_grain_mix）存入储物篮，可直接投喂禽舍/畜棚');
     }
     const effectText = notes.join('，') || '自用完成';
     pushMemory(state, `在${wb.stationLabel}亲手做了【${q.label}】「${wb.name}」（${effectText}）。`, now);
@@ -1038,9 +1954,125 @@ export function applyWorkbenchCraft(
     value: val,
     createdAt: now.toISOString(),
   });
-  pushMemory(state, `在${wb.stationLabel}做出【${q.label}】「${wb.name}」（估值 ¥${val}，可拿去鱼市街摆摊）。`, now);
+  pushMemory(state, `在${wb.stationLabel}做出【${q.label}】「${wb.name}」（估值 ¥${val}，可自用享 Buff / 旅途携带 / 摆摊赚自有资金 / 入荣誉展示柜）。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, recipe: wb, mode: 'store', paid: wb.materialCost, cash: state.money.cash, usedSources, qualityLabel: q.label, outputItem: outItem };
+}
+
+export type ItemUseMode = 'consume' | 'enjoy' | 'equip_buff' | 'cabinet';
+
+export function applyUseWorkOutput(
+  state: RecipeHostState & {
+    moodFacets?: MoodFacets;
+    activeItemBuffs?: ActiveItemBuff[];
+    homeDecor?: HomeDecorState;
+    knowledgeSystem?: KnowledgeSystemState;
+  },
+  query: string,
+  mode: ItemUseMode,
+  now: Date,
+  opts: { inTrip?: boolean; customWorkbench?: readonly WorkbenchRecipeDef[] } = {},
+): {
+  ok: boolean;
+  reason?: string;
+  item?: WorkOutputItem;
+  mode: ItemUseMode;
+  effectText?: string;
+} {
+  const q = String(query || '').trim().toLowerCase();
+  const list = state.workOutputs ?? [];
+  const match = (w: WorkOutputItem) => (
+    w.count > 0
+    && !w.lockedInCabinet
+    && (!q || w.id.toLowerCase() === q || w.jobId.toLowerCase() === q || w.name.toLowerCase().includes(q))
+  );
+  const wo = list.find(match);
+  if (!wo) {
+    return {
+      ok: false,
+      mode,
+      reason: q
+        ? `作品仓里没找到可动用的「${query}」（请确认未被锁入展示柜且余量 > 0）。`
+        : '作品仓眼下空着，先做点工坊成品或打一份精作工再来自用/入柜吧。',
+    };
+  }
+
+  const eff = resolveWorkOutputEffect(wo, opts.customWorkbench);
+
+  if (mode === 'cabinet') {
+    if (opts.inTrip) {
+      return { ok: false, mode, reason: '人在旅途中没法往家里客厅荣誉展示柜放摆件，回家后再安放。' };
+    }
+    if (!eff.displayableInCabinet) {
+      return { ok: false, mode, reason: `「${wo.name}」属于消耗/日常随身品，不适合放入客厅荣誉展示柜。` };
+    }
+    if (wo.quality !== 'fine' && wo.quality !== 'exquisite') {
+      return { ok: false, mode, reason: `只有【精品】或【臻品】品质才能摆进客厅荣誉展示柜（当前为【${wo.qualityLabel}】）。` };
+    }
+    const decor = (state.homeDecor = state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] });
+    const hasCabinet = Object.values(decor.placed ?? {}).includes('lr_cabinet_honor') || (decor.ownedIds ?? []).includes('lr_cabinet_honor');
+    if (!hasCabinet) {
+      return { ok: false, mode, reason: '家里客厅还没添置「榉木玻璃荣誉展示柜」（lr_cabinet_honor），先置办后再来陈列。' };
+    }
+    const cap = 6;
+    if ((decor.honorCabinet?.length ?? 0) >= cap) {
+      return { ok: false, mode, reason: `客厅荣誉展示柜已放满 ${cap}/${cap} 格，无法继续新增。` };
+    }
+
+    if (wo.count > 1) {
+      wo.count -= 1;
+      const cabEntry: WorkOutputItem = {
+        ...wo,
+        id: `${wo.id}-cab-${now.getTime().toString(36)}`,
+        count: 1,
+        lockedInCabinet: true,
+      };
+      state.workOutputs!.push(cabEntry);
+      decor.honorCabinet.push({
+        id: cabEntry.id,
+        kind: 'work_output',
+        title: `【${wo.qualityLabel}】${wo.name}`,
+        note: `${wo.jobName}入柜典藏（基线+1）`,
+      });
+    } else {
+      wo.lockedInCabinet = true;
+      decor.honorCabinet.push({
+        id: wo.id,
+        kind: 'work_output',
+        title: `【${wo.qualityLabel}】${wo.name}`,
+        note: `${wo.jobName}入柜典藏（基线+1）`,
+      });
+    }
+    pushMemory(state, `把【${wo.qualityLabel}】「${wo.name}」放进客厅荣誉展示柜，日常心情基线又稳了一格。`, now);
+    state.updatedAt = now.toISOString();
+    return {
+      ok: true,
+      mode,
+      item: wo,
+      effectText: `已将【${wo.qualityLabel}】「${wo.name}」纳入客厅荣誉展示柜（当前 ${decor.honorCabinet.length}/6 格，禁止摆摊转卖）。`,
+    };
+  }
+
+  if (opts.inTrip && !eff.portable) {
+    return {
+      ok: false,
+      mode,
+      reason: `「${wo.name}」未带便携标记（portable: false），旅途在途仅能享用自带的便携成品。`,
+    };
+  }
+
+  const fx = applyWorkbenchItemEffectToState(state, wo.jobId, wo.name, eff, wo.quality, now);
+  wo.count -= 1;
+  state.workOutputs = state.workOutputs!.filter((w) => w.count > 0 || w.lockedInCabinet);
+
+  const notes: string[] = [];
+  if (fx.foodGain > 0) notes.push(`饱腹+${fx.foodGain}`);
+  if (fx.moodNotes.length) notes.push(fx.moodNotes.join(' '));
+  if (fx.buffNote) notes.push(fx.buffNote);
+  const effectText = notes.join('，') || '已完成自用赏玩';
+  pushMemory(state, `取用作品仓里的【${wo.qualityLabel}】「${wo.name}」（${effectText}）。`, now);
+  state.updatedAt = now.toISOString();
+  return { ok: true, mode, item: wo, effectText };
 }
 
 function calcCertChance(knowledge: number, need: number, moodDelta = 0): number {
@@ -1142,13 +2174,26 @@ export interface CareerOverview {
     suggestedPrice: number;
     stallCategory: string;
     hasSelfUse: boolean;
+    portable: boolean;
+    displayableInCabinet: boolean;
+    effectSummary: string;
+    moodDelta?: Partial<Record<'cozy' | 'focus' | 'pride' | 'fatigue' | 'gloom', number>>;
+    buff?: { slot: ItemBuffSlot; durationHours: number; summary: string };
     ingredients: RecipeEvalResult['ingredients'];
     missingLabels: string[];
     note: string;
   }[];
   pantrySummary: { itemId: string; name: string; qty: number; kind: string }[];
   cookedDishes: CookedDishItem[];
-  workOutputs: WorkOutputItem[];
+  workOutputs: Array<WorkOutputItem & { effectSummary?: string; portable?: boolean; displayableInCabinet?: boolean }>;
+  activeItemBuffs: Array<ActiveItemBuff & { remainingHours: number }>;
+  effectivePassives: {
+    decayRelief: number;
+    loadRelief: number;
+    knowledgeEfficiency: number;
+    craftQualityBonus: number;
+    caps: { decayRelief: number; loadRelief: number; knowledgeEfficiency: number; craftQualityBonus: number };
+  };
   specialties: { id: string; name: string; city: string; category: string; charges: number }[];
   hasLicense: boolean;
 }
@@ -1157,6 +2202,9 @@ export function buildCareerOverview(
   state: {
     job: { what: string; id: string; daily: number; certs: string[]; days: number };
     knowledge: number;
+    knowledgeSystem?: Pick<KnowledgeSystemState, 'allocated'>;
+    homeDecor?: HomeDecorState;
+    activeItemBuffs?: ActiveItemBuff[];
     certVerifiedAt?: Record<string, string>;
     skills?: Partial<Record<SkillDomain, number>>;
     trained?: Partial<Record<SkillDomain, number>>;
@@ -1315,24 +2363,38 @@ export function buildCareerOverview(
     note: ev.recipe.note,
   }));
 
-  const workbench = evaluateAllWorkbenchRecipes(state).map((ev) => ({
-    id: ev.recipe.id,
-    station: ev.recipe.station,
-    stationLabel: ev.recipe.stationLabel,
-    domain: ev.recipe.domain,
-    name: ev.recipe.name,
-    unlocked: ev.unlocked,
-    lockReason: ev.lockReason,
-    canCraft: ev.canCraft,
-    materialCost: ev.recipe.materialCost,
-    energyCost: ev.recipe.energyCost,
-    minutes: ev.recipe.minutes,
-    suggestedPrice: ev.recipe.suggestedPrice,
-    stallCategory: ev.recipe.stallCategory,
-    hasSelfUse: Boolean(ev.recipe.selfUse),
-    ingredients: ev.ingredients,
-    missingLabels: ev.missingLabels,
-    note: ev.recipe.note,
+  const workbench = evaluateAllWorkbenchRecipes(state).map((ev) => {
+    const eff = ev.recipe.effect;
+    return {
+      id: ev.recipe.id,
+      station: ev.recipe.station,
+      stationLabel: ev.recipe.stationLabel,
+      domain: ev.recipe.domain,
+      name: ev.recipe.name,
+      unlocked: ev.unlocked,
+      lockReason: ev.lockReason,
+      canCraft: ev.canCraft,
+      materialCost: ev.recipe.materialCost,
+      energyCost: ev.recipe.energyCost,
+      minutes: ev.recipe.minutes,
+      suggestedPrice: ev.recipe.suggestedPrice,
+      stallCategory: ev.recipe.stallCategory,
+      hasSelfUse: Boolean(ev.recipe.selfUse || eff),
+      portable: Boolean(eff?.portable),
+      displayableInCabinet: Boolean(eff?.displayableInCabinet),
+      effectSummary: eff ? formatEffectSummary(eff) : '',
+      ...(eff ? { moodDelta: eff.moodDelta } : {}),
+      ...(eff?.buff ? { buff: { slot: eff.buff.slot, durationHours: eff.buff.durationHours, summary: eff.buff.summary } } : {}),
+      ingredients: ev.ingredients,
+      missingLabels: ev.missingLabels,
+      note: ev.recipe.note,
+    };
+  });
+
+  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs);
+  const activeItemBuffs = effPassives.activeBuffs.map((b) => ({
+    ...b,
+    remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - nowMs) / 3_600_000) * 10) / 10),
   }));
 
   const pantryMap = new Map<string, { itemId: string; name: string; qty: number; kind: string }>();
@@ -1361,7 +2423,28 @@ export function buildCareerOverview(
     recipes,
     pantrySummary: [...pantryMap.values()],
     cookedDishes: [...(state.cookedDishes ?? [])],
-    workOutputs: [...(state.workOutputs ?? [])].slice(-40).reverse(),
+    workOutputs: [...(state.workOutputs ?? [])].slice(-40).reverse().map((wo) => {
+      const eff = resolveWorkOutputEffect(wo);
+      return {
+        ...wo,
+        effectSummary: formatEffectSummary(eff),
+        portable: eff.portable,
+        displayableInCabinet: eff.displayableInCabinet,
+      };
+    }),
+    activeItemBuffs,
+    effectivePassives: {
+      decayRelief: effPassives.decayRelief,
+      loadRelief: effPassives.loadRelief,
+      knowledgeEfficiency: effPassives.knowledgeEfficiency,
+      craftQualityBonus: effPassives.craftQualityBonus,
+      caps: {
+        decayRelief: effPassives.caps.decayRelief,
+        loadRelief: effPassives.caps.loadRelief,
+        knowledgeEfficiency: effPassives.caps.knowledgeEfficiency,
+        craftQualityBonus: effPassives.caps.craftQualityBonus,
+      },
+    },
     hasLicense: ownedCerts.has('驾照'),
     workbench,
     specialties: [...(state.specialties ?? [])].map((x) => ({

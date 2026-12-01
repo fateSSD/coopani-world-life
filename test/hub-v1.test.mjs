@@ -908,7 +908,7 @@ test('Hub v1 鱼间私信 life_mail、social.new_message 不自清未读、与�
   }
 });
 
-test('Hub v1 断网降级不崩、清空 hubUrl 平滑退回单机、及无头 DOM 挂载全 7 页签', async () => {
+test('Hub v1 断网降级不崩、清空 hubUrl 平滑退回单机、及无头 DOM 挂载全 6 主页签', async () => {
   const dir = mkDir();
   const mock = await startMockHub();
   const prevDoc = globalThis.document;
@@ -1000,7 +1000,7 @@ test('Hub v1 断网降级不崩、清空 hubUrl 平滑退回单机、及无头 D
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     const panelMod = await import(`../${pkg.cortico.webUiClient}?hubtest=${Date.now()}`);
     const panels = panelMod.default.panels;
-    const tabNames = ['now', 'career', 'wants', 'relation', 'market', 'diary', 'library'];
+    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions'];
     const mountedText = {};
     for (const tab of tabNames) {
       const root = new FakeNode(1, 'div');
@@ -1015,9 +1015,12 @@ test('Hub v1 断网降级不崩、清空 hubUrl 平滑退回单机、及无头 D
       mountedText[tab] = root.textContent;
       assert.ok(mountedText[tab].length > 10, `页签 ${tab} 在 Hub 模式下必须非空渲染`);
     }
-    assert.match(mountedText.now, /北京/);
-    assert.match(mountedText.market, /景泰蓝小发卡/);
-    assert.match(mountedText.relation, /花卷/);
+    assert.ok(mountedText.now.length > 0);
+    assert.match(mountedText.home, /北京/);
+    assert.match(mountedText.career, /景泰蓝小发卡/);
+    assert.doesNotMatch(mountedText.growth, /Hub 同城街坊与鱼间信箱摘要/);
+    assert.match(mountedText.mail, /花卷/);
+    assert.match(mountedText.mail, /未读/);
 
     // 停掉 mock 服务器测试断网降级
     await mock.close();
@@ -1134,7 +1137,8 @@ test('ensureHubAuth 409 竞态自愈 + panel-1.5.0 独立报错区 lf-alert 与 
     assert.equal(missed.code, 'LEGACY_UID_CLAIMED');
 
     // 验证 panel-1.8.1.js：报错进入 lf-alert（不混入 lf-note），且兰州小数 bonus 汉化为百分比
-    const panelMod = await import(`../web/panel-1.8.1.js?alertbuff=${Date.now()}`);
+    const panelPath = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).cortico.webUiClient;
+    const panelMod = await import(`../${panelPath}?alertbuff=${Date.now()}`);
     const root = new FakeNode('div');
     root.ownerDocument = fakeDoc;
     fakeDoc.body.append(root);
@@ -1542,7 +1546,7 @@ test('Life P2 回归：冷启动跨扩展锁、睡眠静默、热切清缓存、
         conversations: [{ id: 'conv_1', peer: { petId: 'pet_neighbor_1', displayName: '花卷' }, unreadCount: 1, lastMessage: { body: 'hi' } }],
       },
     };
-    await panelMod.default.panels.relation.mount({
+    await panelMod.default.panels.mail.mount({
       root: relRoot,
       language: 'zh',
       invoke: async (m, args) => {
@@ -1555,15 +1559,19 @@ test('Life P2 回归：冷启动跨扩展锁、睡眠静默、热切清缓存、
       },
       timeout: () => 0,
     });
+    await new Promise((r) => setTimeout(r, 20));
+    const countAfterInit = mailMsgCalls.length;
     const convRow = relRoot.findAll((n) => n.className === 'lf-mail-conv')[0];
     assert.ok(convRow);
     for (const fn of convRow.listeners.click || []) fn();
     await new Promise((r) => setTimeout(r, 20));
+    const countAfterClick = mailMsgCalls.length;
+    assert.ok(countAfterClick > countAfterInit, '点击会话应拉取对话正文');
     const rfBtn = relRoot.findAll((n) => n.tagName === 'BUTTON' && n.textContent === '刷新信箱')[0];
     assert.ok(rfBtn);
     for (const fn of rfBtn.listeners.click || []) fn();
     await new Promise((r) => setTimeout(r, 20));
-    assert.deepEqual(mailMsgCalls, ['conv_1', 'conv_1'], '刷新信箱应同步刷新当前已展开的对话气泡');
+    assert.ok(mailMsgCalls.length > countAfterClick && mailMsgCalls.every((id) => id === 'conv_1'), '刷新信箱应同步刷新当前已展开的对话气泡');
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;

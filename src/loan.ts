@@ -8,6 +8,8 @@
  * 3. `giftedTotal` 单独记账，不混入 `earned`（自己挣的）；贷款放款不计 `earned`、还本不计 `spent`（仅利息计入 `spent`）。
  */
 
+import { creditWallet, debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
+
 export type LoanProductId = 'emergency' | 'growth' | 'housing';
 export type LoanStatus = 'active' | 'overdue' | 'paid';
 
@@ -311,9 +313,13 @@ function applyRepayChunkToLoan(
   // 先息后本
   const payInterest = Math.min(rem.interest, payTotal);
   const payPrincipal = Math.min(rem.principal, payTotal - payInterest);
+  reconcileExternalCashMutation(state.money as MoneyState);
+  const deb = debitWallet(state as { money: MoneyState }, { amount: payTotal, scope: 'own_only', countAsSpent: false });
+  if (!deb.ok) {
+    return { total: 0, principal: 0, interest: 0, paidOff: false };
+  }
   loan.repaidInterest += payInterest;
   loan.repaidPrincipal += payPrincipal;
-  state.money.cash = Math.max(0, state.money.cash - payTotal);
   // 只把利息算进消费支出（避免借还本金虚增 spent）
   if (payInterest > 0) state.money.spent += payInterest;
   const after = loanRemaining(loan);
@@ -390,7 +396,7 @@ export function applyBorrowLoan(
     status: 'active',
   };
   state.loans = [...(state.loans ?? []), loan];
-  state.money.cash += amount;
+  creditWallet(state as { money: MoneyState }, amount, 'own', { countAsEarned: false });
   // 贷款不是收入，不加 money.earned
   state.updatedAt = now.toISOString();
   addTellable(state, `在芦花塘信用社办了一笔「${product.name}」${amount} 元（${product.termDays} 天期，用于${purpose}）。`, now);
@@ -768,8 +774,8 @@ export function applyUserCashGift(
     note,
   };
 
-  state.money.cash += amt;
-  state.money.giftedTotal = (state.money.giftedTotal ?? 0) + amt;
+  creditWallet(state as { money: MoneyState }, amt, 'allowance', { countAsEarned: false });
+  (state.money as MoneyState & { giftedTotal?: number }).giftedTotal = ((state.money as MoneyState & { giftedTotal?: number }).giftedTotal ?? 0) + amt;
   giftState.todayTotal += amt;
   giftState.recent = [...giftState.recent, rec].slice(-20);
   state.updatedAt = now.toISOString();

@@ -6,10 +6,35 @@
  */
 
 import {
-  addPantryItem, farmPlotView, findSeed,
+  addPantryItem, consumePantryByIngredient, farmPlotView, findSeed, pantryCountByIds,
   type FarmHomeTier, type FarmState, type IngredientKind, type PantryItem,
 } from './farm.ts';
 import { applyYieldBonus } from './town-life.ts';
+import { creditWallet, debitWallet, reconcileExternalCashMutation, syncCashMirror, type MoneyState } from './wallet.ts';
+
+export interface SpecialFeedDef {
+  id: 'feed_grain_mix' | 'feed_herbal_care' | 'feed_pond_pellet';
+  name: string;
+  price: number;
+  groups: readonly AnimalGroup[];
+  durationHours: number;
+  speedBoost: number;
+  extraByproduct: number;
+  qualityBonus: number;
+  note: string;
+}
+
+export const FEED_CATALOG: readonly SpecialFeedDef[] = [
+  { id: 'feed_grain_mix', name: '五谷精拌料', price: 10, groups: ['chicken', 'cow'], durationHours: 48, speedBoost: 0.15, extraByproduct: 0, qualityBonus: 0, note: '禽舍/畜棚持续 48h，产蛋奶周期或育肥成长速度提升 15%，也可工作台自制。' },
+  { id: 'feed_herbal_care', name: '生态草本营养料', price: 18, groups: ['chicken', 'cow'], durationHours: 48, speedBoost: 0, extraByproduct: 1, qualityBonus: 0.20, note: '禽舍/畜棚持续 48h，产出副产 +1 份或高品质出率 +20%。' },
+  { id: 'feed_pond_pellet', name: '淡水生态沉性饵料', price: 12, groups: ['fish'], durationHours: 48, speedBoost: 0.15, extraByproduct: 0, qualityBonus: 0.20, note: '鱼塘持续 48h，育肥提速 15%；育珠蚌产珠精良率 +20%。' },
+];
+
+export function findSpecialFeed(q: string): SpecialFeedDef | null {
+  const s = String(q || '').trim().toLowerCase();
+  if (!s) return null;
+  return FEED_CATALOG.find((f) => f.id.toLowerCase() === s || f.name.toLowerCase() === s || f.name.toLowerCase().includes(s)) ?? null;
+}
 
 export type AnimalGroup = 'chicken' | 'cow' | 'fish';
 
@@ -447,6 +472,8 @@ export interface RanchPen {
   feedCount: number;
   /** 本产蛋/奶周期内是否已喂过（收完蛋奶后归 false，防一次喂食永久白嫖）。 */
   fedCycleBonus?: boolean;
+  /** 特种饲料生效记录（48h 有效期）。 */
+  feed?: { id: string; appliedAtMs: number; expiresAtMs: number };
   source: 'home' | 'leased';
 }
 
@@ -465,6 +492,7 @@ export interface RanchPenView extends RanchPen {
   fedToday: boolean;
   collectableCycles: number;
   collectableQty: number;
+  nextCycleHours: number;
   collectProductName: string;
   harvestYield: number;
   harvestProductName: string;
@@ -473,7 +501,7 @@ export interface RanchPenView extends RanchPen {
 
 export interface RanchHostState {
   home: { tier: FarmHomeTier };
-  money: { cash: number; spent: number };
+  money: MoneyState;
   vitals: { energy: number };
   fitness: number;
   ranch: RanchState;
@@ -536,6 +564,9 @@ export function normRanch(raw: unknown): RanchState {
           fedDay: typeof p.fedDay === 'string' ? p.fedDay : '',
           feedCount: Math.max(0, Math.round(Number(p.feedCount) || 0)),
           ...(typeof p.fedCycleBonus === 'boolean' ? { fedCycleBonus: p.fedCycleBonus } : {}),
+          ...(p.feed && typeof p.feed === 'object' && typeof p.feed.id === 'string' && Number.isFinite(Number(p.feed.expiresAtMs))
+            ? { feed: { id: p.feed.id, appliedAtMs: Number(p.feed.appliedAtMs) || 0, expiresAtMs: Number(p.feed.expiresAtMs) } }
+            : {}),
           source: p.source === 'leased' ? 'leased' : 'home',
         };
       })
@@ -605,14 +636,20 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
 
   let collectableCycles = 0;
   let collectableQty = 0;
+  let nextCycleHours = 0;
   if (def.cycleHours > 0) {
     const lastMs = Date.parse(pen.lastCollectedAt || pen.startedAt);
     if (Number.isFinite(lastMs)) {
-      const cycleMs = def.cycleHours * 3_600_000;
+      const activeFeed = pen.feed && pen.feed.expiresAtMs > nowMs ? findSpecialFeed(pen.feed.id) : null;
+      const speedFactor = activeFeed?.speedBoost ? (1 + activeFeed.speedBoost) : 1;
+      const cycleMs = Math.round((def.cycleHours * 3_600_000) / speedFactor);
       collectableCycles = Math.min(3, Math.max(0, Math.floor((nowMs - lastMs) / cycleMs)));
       if (collectableCycles > 0) {
-        const bonus = isPenFedThisCycle(pen) ? 1 : 0;
+        const bonus = (isPenFedThisCycle(pen) ? 1 : 0) + (activeFeed?.extraByproduct ?? 0);
         collectableQty = collectableCycles * def.cycleYield + bonus;
+      } else {
+        const remCycleMs = Math.max(0, (lastMs + cycleMs) - nowMs);
+        nextCycleHours = Math.max(0.1, Math.round((remCycleMs / 3_600_000) * 10) / 10);
       }
     }
   }
@@ -627,6 +664,7 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
     fedToday,
     collectableCycles,
     collectableQty,
+    nextCycleHours,
     collectProductName: def.cycleProductName ?? '',
     harvestYield,
     harvestProductName: def.harvestProductName,
@@ -642,16 +680,16 @@ export function applyRentRanch(
   if (state.ranch.leased) {
     return { ok: false, reason: '已经签约了城郊农牧场（+3禽/+3畜/+3鱼，月租 240 元）。', paid: 0, cash: state.money.cash };
   }
-  if (state.money.cash < RANCH_SIGNUP_FEE) {
+  reconcileExternalCashMutation(state.money);
+  const deb = debitWallet(state, { amount: RANCH_SIGNUP_FEE, scope: 'own_only' });
+  if (!deb.ok) {
     return {
       ok: false,
-      reason: `签约城郊农牧场需要 ${RANCH_SIGNUP_FEE} 元起租费（之后月租 ${RANCH_MONTHLY_RENT} 元，按天扣 8 元），手上只有 ${Math.round(state.money.cash)} 元。`,
+      reason: `签约城郊农牧场需要 ${RANCH_SIGNUP_FEE} 元起租费（仅限自有资金 ownCash，之后月租 ${RANCH_MONTHLY_RENT} 元），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
   }
-  state.money.cash -= RANCH_SIGNUP_FEE;
-  state.money.spent += RANCH_SIGNUP_FEE;
   state.ranch.leased = true;
   state.ranch.leasedSince = now.toISOString();
   state.ranch.leasedMonthly = RANCH_MONTHLY_RENT;
@@ -721,10 +759,12 @@ export function applyBuyAnimal(
       cash: state.money.cash,
     };
   }
-  if (state.money.cash < def.price) {
+  reconcileExternalCashMutation(state.money);
+  const deb = debitWallet(state, { amount: def.price, scope: 'own_only' });
+  if (!deb.ok) {
     return {
       ok: false,
-      reason: `放养「${def.name}」要 ${def.price} 元，手上只有 ${Math.round(state.money.cash)} 元。`,
+      reason: `放养「${def.name}」要 ${def.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -745,8 +785,6 @@ export function applyBuyAnimal(
     feedCount: 0,
     source,
   };
-  state.money.cash -= def.price;
-  state.money.spent += def.price;
   state.ranch.pens.push(pen);
   const days = Math.round(def.matureHours / 24);
   const placeTxt = source === 'leased' ? '城郊农牧场' : `家里${ANIMAL_GROUP_LABEL[def.group]}`;
@@ -781,6 +819,7 @@ export function applyFeedAnimal(
     return { ok: false, reason: `「${pickOne.name}」今天已经喂过食了，每天一次就够。`, fed: 0, paid: 0, cash: state.money.cash, energy: state.vitals.energy };
   }
 
+  reconcileExternalCashMutation(state.money);
   const doneNames: string[] = [];
   let totalPaid = 0;
   let stopReason = '';
@@ -790,8 +829,8 @@ export function applyFeedAnimal(
       ? state.pantry.findIndex((p) => p.itemId === 'fish_bait' && p.qty >= 1)
       : -1;
     const useBait = baitIdx >= 0;
-    if (!useBait && state.money.cash < def.feedCost) {
-      stopReason = `给「${target.name}」买饲料要 ${def.feedCost} 元，手上现金不够了。`;
+    if (!useBait && (state.money.ownCash ?? state.money.cash) < def.feedCost) {
+      stopReason = `给「${target.name}」买饲料要 ${def.feedCost} 元（仅限自有资金 ownCash），当前自有资金不够了。`;
       break;
     }
     if (!opts.byUser && state.vitals.energy < 5) {
@@ -803,8 +842,7 @@ export function applyFeedAnimal(
       bait.qty -= 1;
       if (bait.qty <= 0) state.pantry.splice(baitIdx, 1);
     } else {
-      state.money.cash -= def.feedCost;
-      state.money.spent += def.feedCost;
+      debitWallet(state, { amount: def.feedCost, scope: 'own_only' });
       totalPaid += def.feedCost;
     }
     if (!opts.byUser) state.vitals.energy = Math.max(0, state.vitals.energy - 3);
@@ -836,6 +874,83 @@ export function applyFeedAnimal(
     cash: state.money.cash,
     energy: state.vitals.energy,
   };
+}
+
+export function applySpecialFeedPen(
+  state: RanchHostState,
+  penId: string,
+  feedQuery: string,
+  now: Date,
+  opts: { byUser?: boolean } = {},
+): { ok: boolean; reason?: string; pen?: RanchPen; feed?: SpecialFeedDef; paid: number; usedPantry: boolean; cash: number } {
+  const feed = findSpecialFeed(feedQuery);
+  if (!feed) {
+    const names = FEED_CATALOG.map((f) => `${f.name}(${f.id}, ${f.price}元)`).join('、');
+    return { ok: false, reason: `没认出特种饲料「${feedQuery}」，可选：${names}。`, paid: 0, usedPantry: false, cash: state.money.cash };
+  }
+  const nowMs = now.getTime();
+  const target = penId
+    ? state.ranch.pens.find((p) => p.id === penId)
+    : state.ranch.pens.find((p) => feed.groups.includes(p.group) && (!p.feed || p.feed.expiresAtMs <= nowMs));
+  if (!target) {
+    return {
+      ok: false,
+      reason: penId ? `没找到 id 为「${penId}」的养殖栏位。` : `没有适合投喂「${feed.name}」的栏位（适用：${feed.groups.map((g) => ANIMAL_GROUP_LABEL[g]).join('/')}）。`,
+      paid: 0,
+      usedPantry: false,
+      cash: state.money.cash,
+    };
+  }
+  if (!feed.groups.includes(target.group)) {
+    return {
+      ok: false,
+      reason: `「${feed.name}」只适用于${feed.groups.map((g) => ANIMAL_GROUP_LABEL[g]).join('/')}，不能喂给${ANIMAL_GROUP_LABEL[target.group]}「${target.name}」。`,
+      paid: 0,
+      usedPantry: false,
+      cash: state.money.cash,
+    };
+  }
+
+  reconcileExternalCashMutation(state.money);
+  const hasStock = pantryCountByIds(state.pantry, [feed.id]) > 0;
+  let paid = 0;
+  let usedPantry = false;
+  if (hasStock) {
+    const used = consumePantryByIngredient(state.pantry, [feed.id], 1);
+    usedPantry = used.consumed > 0;
+  }
+  if (!usedPantry) {
+    const deb = debitWallet(state, { amount: feed.price, scope: 'own_only' });
+    if (!deb.ok) {
+      return {
+        ok: false,
+        reason: `购买「${feed.name}」需要 ${feed.price} 元自有资金（ownCash），当前自有资金不足。`,
+        paid: 0,
+        usedPantry: false,
+        cash: state.money.cash,
+      };
+    }
+    paid = feed.price;
+  }
+
+  const matureMs = Date.parse(target.matureAt);
+  if (feed.speedBoost > 0 && Number.isFinite(matureMs) && matureMs > nowMs) {
+    const remMs = Math.max(60_000, matureMs - nowMs);
+    target.matureAt = new Date(nowMs + Math.round(remMs * (1 - feed.speedBoost))).toISOString();
+  }
+  target.feed = {
+    id: feed.id,
+    appliedAtMs: nowMs,
+    expiresAtMs: nowMs + feed.durationHours * 3_600_000,
+  };
+  target.fedCycleBonus = true;
+  pushMemory(
+    state,
+    `${opts.byUser ? '你在面板上给' : '给'}「${target.name}」投喂了「${feed.name}」（${usedPantry ? '消耗库存' : `自有资金 ${paid} 元`}，${feed.note}）。`,
+    now,
+  );
+  state.updatedAt = now.toISOString();
+  return { ok: true, pen: target, feed, paid, usedPantry, cash: state.money.cash };
 }
 
 export function applyCollectRanch(
@@ -1288,7 +1403,9 @@ function runHelperTasksForDate(
   let wagePaid = 0;
   const wageNeed = HELPER_PLANS[mode].dailyWage;
   if (!opts.skipWage) {
-    if (state.money.cash < wageNeed) {
+    reconcileExternalCashMutation(state.money);
+    const debWage = debitWallet(state, { amount: wageNeed, scope: 'own_only' });
+    if (!debWage.ok) {
       state.farmHelper.mode = 'off';
       state.farmHelper.dailyWage = 0;
       state.farmHelper.lastRunDay = dayKey;
@@ -1303,8 +1420,6 @@ function runHelperTasksForDate(
         pausedByLowCash: true,
       };
     }
-    state.money.cash -= wageNeed;
-    state.money.spent += wageNeed;
     wagePaid = wageNeed;
   }
 
@@ -1322,12 +1437,12 @@ function runHelperTasksForDate(
   // 2) 给当天未喂食的鸡/牛/鱼喂食（实扣对应饲料费，钱不够时跳过喂食）
   let fed = 0;
   let feedPaid = 0;
+  reconcileExternalCashMutation(state.money);
   for (const pen of state.ranch.pens) {
     if (pen.fedDay === dayKey) continue;
     const def = findAnimal(pen.animalId) ?? ANIMALS[0];
-    if (state.money.cash < def.feedCost) continue;
-    state.money.cash -= def.feedCost;
-    state.money.spent += def.feedCost;
+    const debFeed = debitWallet(state, { amount: def.feedCost, scope: 'own_only' });
+    if (!debFeed.ok) continue;
     feedPaid += def.feedCost;
     pen.feedCount += 1;
     pen.fedAt = dayDate.toISOString();
@@ -1501,11 +1616,11 @@ export function recordPostedNeighborErrand(
   if (!stallId || !(wage > 0)) {
     return { ok: false, reason: '委托编号或工钱无效。' };
   }
-  if (state.money.cash < wage) {
-    return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${wage} 工钱，手上只有 ${Math.round(state.money.cash)} 元。` };
+  reconcileExternalCashMutation(state.money);
+  const deb = debitWallet(state, { amount: wage, scope: 'own_only' });
+  if (!deb.ok) {
+    return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${wage} 工钱（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。` };
   }
-  state.money.cash -= wage;
-  state.money.spent += wage;
   const errand: PendingFarmErrand = {
     stallId,
     day: fmtLocalDay(opts.now),
@@ -1578,7 +1693,7 @@ export function refundExpiredErrand(
   const expired = (Number.isFinite(expMs) && now.getTime() >= expMs) || pe.day !== todayKey;
   if (!opts.force && !expired) return null;
 
-  state.money.cash += pe.wage;
+  creditWallet(state, pe.wage, 'own', { countAsEarned: false });
   state.money.spent = Math.max(0, state.money.spent - pe.wage);
   state.farmHelper.pendingErrand = null;
   state.farmHelper.lastSummary = opts.reason
@@ -1838,9 +1953,9 @@ export function applyHireHelper(
   let summary = '';
 
   if (pending.total > 0) {
+    reconcileExternalCashMutation(state.money);
     if (prevWagePaidToday > 0 && needToday > 0) {
-      state.money.cash -= needToday;
-      state.money.spent += needToday;
+      debitWallet(state, { amount: needToday, scope: 'own_only' });
       paid += needToday;
     }
     const step = runHelperTasksForDate(state, mode, now, { skipWage: prevWagePaidToday > 0 });

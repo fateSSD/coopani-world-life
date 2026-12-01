@@ -1,0 +1,331 @@
+/**
+ * 五分区家园（「你与她的家」）45 件家具 / 家电 / 装饰系统（v2.1 · 3.1 节）。
+ *
+ * 硬规则：
+ *   - 5 房间（living_room / kitchen / bathroom / bedroom / balcony）× 3 槽（furniture / appliance / decor）× 3 档；
+ *   - 全入门 5,660 元 / 全进阶 16,530 元 / 全典藏 41,380 元；
+ *   - 全数只扣 ownCash，绝不扣 allowanceCash；
+ *   - 老存档 oven / coffee_kit 自动免费迁入厨房兼容记录；
+ *   - 已购入 homeDecor.ownedIds 仓库，自由切换不销毁旧件、不开放二手倒卖，仅当前摆放（placed）生效；
+ *   - 绝不直接无脑回精力，四大全局硬上限：基础/夜间衰减减免 <=25%、身心负荷减免 <=25%、学识效率 <=+20%、制作高品率 <=+18%。
+ */
+
+export type HomeRoomId = 'living_room' | 'kitchen' | 'bathroom' | 'bedroom' | 'balcony';
+export type HomeSlotId = 'furniture' | 'appliance' | 'decor';
+export type HomeItemTier = 'starter' | 'advanced' | 'collector';
+
+export const HOME_ROOM_LABEL: Record<HomeRoomId, string> = {
+  living_room: '客厅',
+  kitchen: '厨房',
+  bathroom: '盥洗间',
+  bedroom: '卧室',
+  balcony: '阳台',
+};
+
+export const HOME_SLOT_LABEL: Record<HomeSlotId, string> = {
+  furniture: '家具',
+  appliance: '家电',
+  decor: '装饰',
+};
+
+export const HOME_ITEM_TIER_LABEL: Record<HomeItemTier, string> = {
+  starter: '入门',
+  advanced: '进阶',
+  collector: '典藏',
+};
+
+export interface HomeItemBonuses {
+  /** 基础/夜间衰减减免（0-0.25 累计，全局封顶 0.25）。 */
+  decayRelief?: number;
+  /** 夜间/睡眠衰减减免（归入总衰减减免封顶 0.25）。 */
+  nightDecayRelief?: number;
+  /** 身心负荷减免（累计封顶 0.25）。 */
+  loadRelief?: number;
+  /** 学识效率加成（累计封顶 +0.20）。 */
+  knowledgeEfficiency?: number;
+  /** 制作/烹饪/手艺高品质出率加成（累计封顶 +0.18）。 */
+  craftQualityBonus?: number;
+  /** 居家心情恢复加速（仅用于心情恢复速率）。 */
+  moodRecoveryBonus?: number;
+  /** 自炊/餐食饱腹转化加成。 */
+  foodEfficiencyBonus?: number;
+  /** 烹饪耗时减免。 */
+  cookTimeRelief?: number;
+  /** 摆摊售价加成（feast/复刻菜）。 */
+  feastPriceBonus?: number;
+  /** 生鲜保鲜延长时间倍率。 */
+  pantryFreshnessBonus?: number;
+  /** 荣誉展柜陈列位。 */
+  honorSlots?: number;
+  /** 照片墙挂位。 */
+  photoWallSlots?: number;
+  /** 阳台盆栽位。 */
+  balconyPlantSlots?: number;
+  /** 宠物位增量（五期预留）。 */
+  petSlots?: number;
+}
+
+export interface HomeDecorItemDef {
+  id: string;
+  room: HomeRoomId;
+  slot: HomeSlotId;
+  name: string;
+  tier: HomeItemTier;
+  price: number;
+  comfort: number;
+  effectText: string;
+  bonuses: HomeItemBonuses;
+}
+
+export const HOME_DECOR_CATALOG: readonly HomeDecorItemDef[] = [
+  // 客厅 living_room
+  { id: 'lr_sofa_fabric', room: 'living_room', slot: 'furniture', name: '芦花棉麻双人沙发', tier: 'starter', price: 580, comfort: 8, effectText: '居家闲暇心情自然衰减 -5%', bonuses: { decayRelief: 0.05 } },
+  { id: 'lr_bookshelf_oak', room: 'living_room', slot: 'furniture', name: '橡木落地书架', tier: 'advanced', price: 1480, comfort: 15, effectText: '阅读与自主学习学识效率 +8%', bonuses: { knowledgeEfficiency: 0.08 } },
+  { id: 'lr_cabinet_honor', room: 'living_room', slot: 'furniture', name: '榉木玻璃荣誉展示柜', tier: 'collector', price: 3200, comfort: 25, effectText: '解锁 6 格荣誉陈列位；每格日常心情基线 +1（封顶 +5）', bonuses: { honorSlots: 6 } },
+  { id: 'lr_lamp_floor', room: 'living_room', slot: 'appliance', name: '暖光落地阅读灯', tier: 'starter', price: 320, comfort: 5, effectText: '夜间阅读或书案手作负荷 -5%', bonuses: { loadRelief: 0.05 } },
+  { id: 'lr_speaker_vinyl', room: 'living_room', slot: 'appliance', name: '复古黑胶蓝牙音响', tier: 'advanced', price: 1680, comfort: 16, effectText: '居家休息或音乐练习「惬意/专注」增量 +12%', bonuses: { moodRecoveryBonus: 0.12 } },
+  { id: 'lr_ac_living', room: 'living_room', slot: 'appliance', name: '一级静音变频立式空调', tier: 'collector', price: 3800, comfort: 28, effectText: '酷暑/严寒天气全屋基础衰减额外 -12%', bonuses: { decayRelief: 0.12 } },
+  { id: 'lr_photo_wall', room: 'living_room', slot: 'decor', name: '芦花塘软木照片墙', tier: 'starter', price: 240, comfort: 6, effectText: '挂载工坊与真实照片块（上限 6 张），每日首看 cozy +2', bonuses: { photoWallSlots: 6 } },
+  { id: 'lr_rug_woven', room: 'living_room', slot: 'decor', name: '手工芦苇编织地毯', tier: 'advanced', price: 760, comfort: 10, effectText: '客厅居家休闲心情恢复速率 +6%', bonuses: { moodRecoveryBonus: 0.06 } },
+  { id: 'lr_easel_display', room: 'living_room', slot: 'decor', name: '实木画架与琴谱陈列架', tier: 'collector', price: 2200, comfort: 20, effectText: '文化艺术职业与爱好练习学识转化率 +10%', bonuses: { knowledgeEfficiency: 0.10 } },
+
+  // 厨房 kitchen
+  { id: 'kt_rack_spice', room: 'kitchen', slot: 'furniture', name: '原木多层调料与干货架', tier: 'starter', price: 280, comfort: 5, effectText: 'simple 菜肴辅料消耗 -5%', bonuses: { loadRelief: 0.03 } },
+  { id: 'kt_island_prep', room: 'kitchen', slot: 'furniture', name: '岩板中岛备餐台', tier: 'advanced', price: 1350, comfort: 14, effectText: '烹饪烘焙耗时 -10%，chef 高品质出率 +8%', bonuses: { cookTimeRelief: 0.10, craftQualityBonus: 0.08 } },
+  { id: 'kt_cupboard_walnut', room: 'kitchen', slot: 'furniture', name: '黑胡桃餐边碗柜', tier: 'collector', price: 2900, comfort: 22, effectText: 'feast 与城市复刻菜摆摊售价 +8%', bonuses: { feastPriceBonus: 0.08 } },
+  { id: 'kt_rice_cooker', room: 'kitchen', slot: 'appliance', name: '智能微压电饭煲', tier: 'starter', price: 420, comfort: 6, effectText: '自炊用餐饱腹转化效率 +8%', bonuses: { foodEfficiencyBonus: 0.08 } },
+  { id: 'kt_fridge_double', room: 'kitchen', slot: 'appliance', name: '双门风冷保鲜冰箱', tier: 'advanced', price: 1880, comfort: 18, effectText: 'pantry 生鲜食材保鲜时长 +50%', bonuses: { pantryFreshnessBonus: 0.50 } },
+  { id: 'kt_range_hood_pro', room: 'kitchen', slot: 'appliance', name: '静音大吸力集成灶具', tier: 'collector', price: 3600, comfort: 26, effectText: '烹饪烘焙负荷 -15%，全档高品质出率 +10%', bonuses: { loadRelief: 0.15, craftQualityBonus: 0.10 } },
+  { id: 'kt_herbs_window', room: 'kitchen', slot: 'decor', name: '窗台香草盆栽组', tier: 'starter', price: 180, comfort: 4, effectText: '食用自炊家常菜额外 cozy +2', bonuses: { moodRecoveryBonus: 0.02 } },
+  { id: 'kt_ceramic_set', room: 'kitchen', slot: 'decor', name: '手绘青花瓷餐具组', tier: 'advanced', price: 880, comfort: 12, effectText: '在家用餐心情总增益 +10%', bonuses: { moodRecoveryBonus: 0.10 } },
+  { id: 'kt_copper_pans', room: 'kitchen', slot: 'decor', name: '墙挂红铜锅具组', tier: 'collector', price: 1950, comfort: 18, effectText: '厨艺类比赛基础印象分 +6%', bonuses: { craftQualityBonus: 0.04 } },
+
+  // 盥洗间 bathroom
+  { id: 'bt_vanity_wood', room: 'bathroom', slot: 'furniture', name: '防潮实木洗漱镜柜', tier: 'starter', price: 460, comfort: 6, effectText: '晨间洗漱后 focus +3', bonuses: { knowledgeEfficiency: 0.02 } },
+  { id: 'bt_hamper_rattan', room: 'bathroom', slot: 'furniture', name: '藤编脏衣篮与胡桃毛巾架', tier: 'advanced', price: 680, comfort: 9, effectText: '日常清洁整洁度自然衰减 -8%', bonuses: { decayRelief: 0.08 } },
+  { id: 'bt_tub_ceramic', room: 'bathroom', slot: 'furniture', name: '恒温深泡陶瓷浴缸', tier: 'collector', price: 3400, comfort: 26, effectText: '睡前泡澡额外消解当日工作负荷 -20%', bonuses: { loadRelief: 0.20 } },
+  { id: 'bt_heater_instant', room: 'bathroom', slot: 'appliance', name: '恒温燃气热水器', tier: 'starter', price: 650, comfort: 8, effectText: '洗浴心情恢复 +10%，冬季寒冷负面触发 -50%', bonuses: { moodRecoveryBonus: 0.10 } },
+  { id: 'bt_washer_drum', room: 'bathroom', slot: 'appliance', name: '静音洗烘一体滚筒机', tier: 'advanced', price: 2100, comfort: 18, effectText: '职业装/演出服打理耗时 -15%，洁净心情 +5%', bonuses: { loadRelief: 0.06 } },
+  { id: 'bt_towel_warmer', room: 'bathroom', slot: 'appliance', name: '智能电热毛巾架与新风除湿', tier: 'collector', price: 2600, comfort: 20, effectText: '梅雨/阴雨天气 gloom 触发率 -25%', bonuses: { decayRelief: 0.06 } },
+  { id: 'bt_diffuser_reed', room: 'bathroom', slot: 'decor', name: '芦花清露无火香薰', tier: 'starter', price: 220, comfort: 5, effectText: '洗漱后 fatigue -3', bonuses: { loadRelief: 0.02 } },
+  { id: 'bt_mat_diatom', room: 'bathroom', slot: 'decor', name: '硅藻泥吸水防滑地垫', tier: 'advanced', price: 380, comfort: 7, effectText: '洗浴后清洁度维持时长 +10%', bonuses: { decayRelief: 0.04 } },
+  { id: 'bt_mirror_led', room: 'bathroom', slot: 'decor', name: '环形柔光化妆镜', tier: 'collector', price: 1280, comfort: 14, effectText: '舞台演出/接稿/参赛 pride +8% 及参赛微调分', bonuses: { craftQualityBonus: 0.05 } },
+
+  // 卧室 bedroom
+  { id: 'bd_bed_single', room: 'bedroom', slot: 'furniture', name: '原木单人床与棉被套组', tier: 'starter', price: 680, comfort: 10, effectText: '夜间基础消耗 -5%；解锁桌宠基础「上床睡觉」图层', bonuses: { nightDecayRelief: 0.05 } },
+  { id: 'bd_wardrobe_sliding', room: 'bedroom', slot: 'furniture', name: '推拉门大衣柜与穿衣镜', tier: 'advanced', price: 1580, comfort: 15, effectText: '收纳服饰，日常心情自然衰减 -5%', bonuses: { decayRelief: 0.05 } },
+  { id: 'bd_bed_whale', room: 'bedroom', slot: 'furniture', name: '芦花塘定制鲸鱼抱枕双人床', tier: 'collector', price: 4500, comfort: 32, effectText: '夜间基础消耗 -12%，醒来 cozy +5；解锁桌宠鲸鱼床图层', bonuses: { nightDecayRelief: 0.12 } },
+  { id: 'bd_lamp_night', room: 'bedroom', slot: 'appliance', name: '鲸鱼造型柔光床头夜灯', tier: 'starter', price: 260, comfort: 5, effectText: '晚归入睡次日残余 fatigue -6%；开启桌宠暖光叠加', bonuses: { loadRelief: 0.06 } },
+  { id: 'bd_humidifier', room: 'bedroom', slot: 'appliance', name: '静音超声波加湿器', tier: 'advanced', price: 820, comfort: 11, effectText: '干燥季睡眠舒适度 +10%，夜间异常衰减 -6%', bonuses: { nightDecayRelief: 0.06 } },
+  { id: 'bd_ac_sleep', room: 'bedroom', slot: 'appliance', name: '睡眠温控静音壁挂空调', tier: 'collector', price: 3200, comfort: 24, effectText: '睡眠期间全属性基础衰减 -15%，醒来情绪稳定 +10%', bonuses: { nightDecayRelief: 0.15 } },
+  { id: 'bd_curtain_blackout', room: 'bedroom', slot: 'decor', name: '亚麻全遮光隔音窗帘', tier: 'starter', price: 360, comfort: 7, effectText: '完整睡眠达标率 +10%；开启桌宠暗角滤镜', bonuses: { nightDecayRelief: 0.04 } },
+  { id: 'bd_plush_trio', room: 'bedroom', slot: 'decor', name: '芦花塘水鸟与鲸鱼毛绒摆件', tier: 'advanced', price: 520, comfort: 9, effectText: '睡前心情 +2；五期居家宠物同睡亲密度 +5%', bonuses: { moodRecoveryBonus: 0.04 } },
+  { id: 'bd_dreamcatcher', room: 'bedroom', slot: 'decor', name: '手工贝壳风铃与星空挂毯', tier: 'collector', price: 1450, comfort: 16, effectText: '环游归来首夜心情恢复翻倍，创作灵感触发 +8%', bonuses: { knowledgeEfficiency: 0.06 } },
+
+  // 阳台 balcony
+  { id: 'bl_rack_plants', room: 'balcony', slot: 'furniture', name: '阶梯防腐木花架', tier: 'starter', price: 340, comfort: 6, effectText: '2 个阳台盆栽位，居家心情自然恢复 +4%', bonuses: { balconyPlantSlots: 2, moodRecoveryBonus: 0.04 } },
+  { id: 'bl_chair_rattan', room: 'balcony', slot: 'furniture', name: '藤编摇椅与小圆茶几', tier: 'advanced', price: 1180, comfort: 14, effectText: '阳台小憩 cozy 恢复速率 +15%', bonuses: { moodRecoveryBonus: 0.15 } },
+  { id: 'bl_corner_pet', room: 'balcony', slot: 'furniture', name: '阳光木屋休闲角', tier: 'collector', price: 2800, comfort: 24, effectText: '居家心情衰减 -10%；五期解锁第 2 宠物位且互动 +15%', bonuses: { decayRelief: 0.10, petSlots: 1 } },
+  { id: 'bl_dryer_auto', room: 'balcony', slot: 'appliance', name: '遥控升降自动晾衣架', tier: 'starter', price: 480, comfort: 7, effectText: '日常家务杂事耗时 -8%', bonuses: { loadRelief: 0.08 } },
+  { id: 'bl_water_sprayer', room: 'balcony', slot: 'appliance', name: '定时微雾自动浇花器', tier: 'advanced', price: 790, comfort: 10, effectText: '阳台盆栽离线/在途自动保活，绿植加成常驻生效', bonuses: { balconyPlantSlots: 1 } },
+  { id: 'bl_tea_bar', room: 'balcony', slot: 'appliance', name: '户外迷你煮茶吧台', tier: 'collector', price: 2100, comfort: 18, effectText: '冲泡地方茶饮（含旅途带回茶包）情绪与专注增益 +15%', bonuses: { moodRecoveryBonus: 0.15, knowledgeEfficiency: 0.04 } },
+  { id: 'bl_windchime', room: 'balcony', slot: 'decor', name: '铸铁芦花风铃', tier: 'starter', price: 190, comfort: 4, effectText: '微风居家自动触发 cozy +2', bonuses: { moodRecoveryBonus: 0.02 } },
+  { id: 'bl_lights_string', room: 'balcony', slot: 'decor', name: '暖黄防水星星灯串', tier: 'advanced', price: 450, comfort: 8, effectText: '傍晚与夜间阳台休息心情额外 +3', bonuses: { moodRecoveryBonus: 0.05 } },
+  { id: 'bl_telescope', room: 'balcony', slot: 'decor', name: '黄铜观星观鸟单筒望远镜', tier: 'collector', price: 2400, comfort: 20, effectText: '闲暇观星/观鸟有概率得见识 +1（每 72h 上限 1 次）', bonuses: { knowledgeEfficiency: 0.05 } },
+];
+
+export const HOME_GLOBAL_CAPS = {
+  decayRelief: 0.25,
+  loadRelief: 0.25,
+  knowledgeEfficiency: 0.20,
+  craftQualityBonus: 0.18,
+} as const;
+
+export interface HonorCabinetEntry {
+  id: string;
+  kind: 'trophy' | 'work_output' | 'certificate' | 'souvenir' | 'artifact';
+  title: string;
+  note?: string;
+  archived?: boolean;
+}
+
+export interface HomeDecorState {
+  ownedIds: string[];
+  placed: Partial<Record<`${HomeRoomId}.${HomeSlotId}`, string>>;
+  honorCabinet: HonorCabinetEntry[];
+  photoWallIds: string[];
+  legacyKitchenSlots?: string[];
+}
+
+export function freshHomeDecor(): HomeDecorState {
+  return {
+    ownedIds: [],
+    placed: {},
+    honorCabinet: [],
+    photoWallIds: [],
+    legacyKitchenSlots: [],
+  };
+}
+
+export function normHomeDecor(raw: unknown, legacyGear: readonly string[] = []): HomeDecorState {
+  const validIds = new Set(HOME_DECOR_CATALOG.map((x) => x.id));
+  const o = (raw && typeof raw === 'object') ? (raw as Partial<HomeDecorState>) : {};
+  const ownedIds = Array.isArray(o.ownedIds)
+    ? [...new Set(o.ownedIds.filter((id): id is string => typeof id === 'string' && validIds.has(id)))]
+    : [];
+  const ownedSet = new Set(ownedIds);
+  const placed: Partial<Record<`${HomeRoomId}.${HomeSlotId}`, string>> = {};
+  if (o.placed && typeof o.placed === 'object') {
+    for (const [k, v] of Object.entries(o.placed)) {
+      if (typeof v === 'string' && ownedSet.has(v)) {
+        placed[k as `${HomeRoomId}.${HomeSlotId}`] = v;
+      }
+    }
+  }
+  const legacyKitchenSlots = new Set<string>(
+    Array.isArray(o.legacyKitchenSlots) ? o.legacyKitchenSlots.filter((x): x is string => typeof x === 'string') : [],
+  );
+  // 老存档 oven / coffee_kit 自动免费入驻厨房兼容槽位
+  if (legacyGear.includes('oven')) legacyKitchenSlots.add('oven');
+  if (legacyGear.includes('coffee_kit')) legacyKitchenSlots.add('coffee_kit');
+
+  const honorCabinet = Array.isArray(o.honorCabinet) ? o.honorCabinet.slice(0, 6) : [];
+  const photoWallIds = Array.isArray(o.photoWallIds)
+    ? o.photoWallIds.filter((x): x is string => typeof x === 'string').slice(0, 6)
+    : [];
+
+  return {
+    ownedIds,
+    placed,
+    honorCabinet,
+    photoWallIds,
+    legacyKitchenSlots: [...legacyKitchenSlots],
+  };
+}
+
+export function findHomeDecorItem(query: string): HomeDecorItemDef | null {
+  const q = String(query ?? '').trim().toLowerCase();
+  if (!q) return null;
+  return HOME_DECOR_CATALOG.find((x) => x.id.toLowerCase() === q || x.name.toLowerCase() === q)
+    ?? HOME_DECOR_CATALOG.find((x) => x.name.toLowerCase().includes(q))
+    ?? null;
+}
+
+export interface ComputedHomePassives {
+  comfortScore: number;
+  comfortTitle: '温馨小窝' | '雅致居所' | '芦花塘梦想之家' | '';
+  comfortTitleMoodBonus: number;
+  cabinetMoodBonus: number;
+  decayRelief: number;
+  nightDecayRelief: number;
+  loadRelief: number;
+  knowledgeEfficiency: number;
+  craftQualityBonus: number;
+  moodRecoveryBonus: number;
+  foodEfficiencyBonus: number;
+  cookTimeRelief: number;
+  feastPriceBonus: number;
+  pantryFreshnessBonus: number;
+  honorSlotsUnlocked: number;
+  photoWallSlotsUnlocked: number;
+  petSlotsBonus: number;
+  placedItems: HomeDecorItemDef[];
+}
+
+export function computeHomePassiveBonuses(decor: HomeDecorState | undefined): ComputedHomePassives {
+  const safe = decor ?? freshHomeDecor();
+  const byId = new Map(HOME_DECOR_CATALOG.map((x) => [x.id, x]));
+  const placedItems: HomeDecorItemDef[] = [];
+  for (const id of Object.values(safe.placed)) {
+    if (id && byId.has(id)) placedItems.push(byId.get(id)!);
+  }
+
+  let comfortScore = 0;
+  let decayRelief = 0;
+  let nightDecayRelief = 0;
+  let loadRelief = 0;
+  let knowledgeEfficiency = 0;
+  let craftQualityBonus = 0;
+  let moodRecoveryBonus = 0;
+  let foodEfficiencyBonus = 0;
+  let cookTimeRelief = 0;
+  let feastPriceBonus = 0;
+  let pantryFreshnessBonus = 0;
+  let honorSlotsUnlocked = 0;
+  let photoWallSlotsUnlocked = 0;
+  let petSlotsBonus = 0;
+
+  for (const item of placedItems) {
+    comfortScore += item.comfort;
+    const b = item.bonuses;
+    decayRelief += b.decayRelief ?? 0;
+    nightDecayRelief += b.nightDecayRelief ?? 0;
+    loadRelief += b.loadRelief ?? 0;
+    knowledgeEfficiency += b.knowledgeEfficiency ?? 0;
+    craftQualityBonus += b.craftQualityBonus ?? 0;
+    moodRecoveryBonus += b.moodRecoveryBonus ?? 0;
+    foodEfficiencyBonus += b.foodEfficiencyBonus ?? 0;
+    cookTimeRelief += b.cookTimeRelief ?? 0;
+    feastPriceBonus += b.feastPriceBonus ?? 0;
+    pantryFreshnessBonus += b.pantryFreshnessBonus ?? 0;
+    honorSlotsUnlocked = Math.max(honorSlotsUnlocked, b.honorSlots ?? 0);
+    photoWallSlotsUnlocked = Math.max(photoWallSlotsUnlocked, b.photoWallSlots ?? 0);
+    petSlotsBonus += b.petSlots ?? 0;
+  }
+
+  // 全局硬上限截断（红线 7 & 3.1 节）
+  decayRelief = Math.min(HOME_GLOBAL_CAPS.decayRelief, Math.round(decayRelief * 1000) / 1000);
+  nightDecayRelief = Math.min(HOME_GLOBAL_CAPS.decayRelief, Math.round((decayRelief + nightDecayRelief) * 1000) / 1000);
+  loadRelief = Math.min(HOME_GLOBAL_CAPS.loadRelief, Math.round(loadRelief * 1000) / 1000);
+  knowledgeEfficiency = Math.min(HOME_GLOBAL_CAPS.knowledgeEfficiency, Math.round(knowledgeEfficiency * 1000) / 1000);
+  craftQualityBonus = Math.min(HOME_GLOBAL_CAPS.craftQualityBonus, Math.round(craftQualityBonus * 1000) / 1000);
+
+  let comfortTitle: ComputedHomePassives['comfortTitle'] = '';
+  let comfortTitleMoodBonus = 0;
+  if (comfortScore >= 320) {
+    comfortTitle = '芦花塘梦想之家';
+    comfortTitleMoodBonus = 3;
+  } else if (comfortScore >= 180) {
+    comfortTitle = '雅致居所';
+    comfortTitleMoodBonus = 2;
+  } else if (comfortScore >= 80) {
+    comfortTitle = '温馨小窝';
+    comfortTitleMoodBonus = 1;
+  }
+
+  const cabinetMoodBonus = honorSlotsUnlocked > 0
+    ? Math.min(5, safe.honorCabinet.length)
+    : 0;
+
+  return {
+    comfortScore,
+    comfortTitle,
+    comfortTitleMoodBonus,
+    cabinetMoodBonus,
+    decayRelief,
+    nightDecayRelief,
+    loadRelief,
+    knowledgeEfficiency,
+    craftQualityBonus,
+    moodRecoveryBonus: Math.round(moodRecoveryBonus * 1000) / 1000,
+    foodEfficiencyBonus: Math.round(foodEfficiencyBonus * 1000) / 1000,
+    cookTimeRelief: Math.round(cookTimeRelief * 1000) / 1000,
+    feastPriceBonus: Math.round(feastPriceBonus * 1000) / 1000,
+    pantryFreshnessBonus: Math.round(pantryFreshnessBonus * 1000) / 1000,
+    honorSlotsUnlocked,
+    photoWallSlotsUnlocked,
+    petSlotsBonus,
+    placedItems,
+  };
+}
+
+export function placeHomeItem(decor: HomeDecorState, itemId: string): { ok: boolean; reason?: string; item?: HomeDecorItemDef } {
+  const item = findHomeDecorItem(itemId);
+  if (!item) return { ok: false, reason: `未找到家居物品「${itemId}」。` };
+  if (!decor.ownedIds.includes(item.id)) {
+    return { ok: false, reason: `仓库里还没有「${item.name}」，需要先用自有资金置办。` };
+  }
+  const slotKey: `${HomeRoomId}.${HomeSlotId}` = `${item.room}.${item.slot}`;
+  decor.placed[slotKey] = item.id;
+  return { ok: true, item };
+}

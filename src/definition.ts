@@ -12,6 +12,11 @@ export const LIFE: WorldDefinition<LifeConfigSection> = {
     dataDir: ctx.dataDir,
     botName: ctx.botName,
     secret: (name) => ctx.secret?.(name),
+    keys: {
+      read: (name) => ctx.secret?.(name) ?? '',
+      write: (name, value) => ctx.storeSecret?.(name, value),
+    },
+    persist: (patch) => ctx.persist?.(patch),
   }),
   describe: LIFE_DESCRIBE,
 };

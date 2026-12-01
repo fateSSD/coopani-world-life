@@ -1,0 +1,540 @@
+/**
+ * 七座职业工坊 & 出工副产统一「五维心情 + 时效生活 Buff + 四选一」结算引擎。
+ *
+ * 硬约束：
+ *   1. 四大 Buff 槽位（aroma_drink / wear_carry / media_read / care_agri），同槽覆盖刷新不叠加；
+ *   2. 全角色同时最多生效 2 个工坊制品临时 Buff（超出时淘汰最早生效的旧 Buff）；
+ *   3. 严禁无脑回精力，严禁生成每日打卡日程；
+ *   4. 单次自用正面心情（cozy + focus + pride 正增量之和）<= +10；
+ *   5. 与五房间家具共享全局合并上限：decayRelief <= 30%、loadRelief <= 30%、
+ *      knowledgeEfficiency <= +25%、craftQualityBonus <= +22%。
+ */
+
+import { computeHomePassiveBonuses, type ComputedHomePassives, type HomeDecorState } from './home-decor.ts';
+import type { KnowledgeDomain } from './knowledge.ts';
+import type { OutputQualityId, SkillDomain } from './town-life.ts';
+
+export type ItemBuffSlot = 'aroma_drink' | 'wear_carry' | 'media_read' | 'care_agri';
+
+export const ITEM_BUFF_SLOT_LABEL: Record<ItemBuffSlot, string> = {
+  aroma_drink: '饮品熏香',
+  wear_carry: '穿戴随身',
+  media_read: '视听阅览',
+  care_agri: '护具农牧',
+};
+
+export interface WorkbenchItemBuffSpec {
+  buffId: string;
+  slot: ItemBuffSlot;
+  /** 基础持续小时（24 / 48 / 72），按真实时间离线推演。 */
+  durationHours: number;
+  summary: string;
+  /** 数值修饰表（例如 decayRelief / loadRelief / knowledgeEfficiency / craftQualityBonus / gloomResist 等）。 */
+  modifiers: Record<string, number>;
+}
+
+export interface WorkbenchItemEffect {
+  /** 自用/赏玩时的瞬时五维心情变化（fatigue / gloom 负值为缓解；正面之和 <= +10）。 */
+  moodDelta: Partial<Record<'cozy' | 'focus' | 'pride' | 'fatigue' | 'gloom', number>>;
+  /** 可选：自用时给予的临时状态 Buff（纯消耗或仅农牧入库品可省略）。 */
+  buff?: WorkbenchItemBuffSpec;
+  /** 是否允许装入行囊在 journey 旅途中自用。 */
+  portable: boolean;
+  /** 精良 / 传世是否可放入客厅荣誉展示柜（lr_cabinet_honor）。 */
+  displayableInCabinet: boolean;
+  /** 仅点心/果干类可选附带轻度饱腹；严禁直接加精力。 */
+  foodGain?: number;
+}
+
+export interface ActiveItemBuff {
+  buffId: string;
+  itemId: string;
+  itemName: string;
+  slot: ItemBuffSlot;
+  quality: OutputQualityId;
+  appliedAtMs: number;
+  expiresAtMs: number;
+  modifiers: Record<string, number>;
+  summary: string;
+}
+
+export const MAX_ACTIVE_ITEM_BUFFS = 2;
+
+export const MERGED_GLOBAL_CAPS = {
+  moodPositivePerUse: 10,
+  decayRelief: 0.30,
+  loadRelief: 0.30,
+  knowledgeEfficiency: 0.25,
+  craftQualityBonus: 0.22,
+} as const;
+
+const VALID_SLOTS = new Set<ItemBuffSlot>(['aroma_drink', 'wear_carry', 'media_read', 'care_agri']);
+
+/** 清理过期 Buff，并确保同槽不重复、总数量不超过 MAX_ACTIVE_ITEM_BUFFS。 */
+export function pruneExpiredItemBuffs(buffs: readonly ActiveItemBuff[] | undefined, nowMs: number): ActiveItemBuff[] {
+  if (!Array.isArray(buffs) || !buffs.length) return [];
+  const alive = buffs.filter((b) => (
+    b
+    && typeof b === 'object'
+    && VALID_SLOTS.has(b.slot)
+    && Number.isFinite(b.expiresAtMs)
+    && b.expiresAtMs > nowMs
+  ));
+  // 若异常出现同槽多条，保留 appliedAtMs / expiresAtMs 较新者
+  const bySlot = new Map<ItemBuffSlot, ActiveItemBuff>();
+  for (const b of alive) {
+    const prev = bySlot.get(b.slot);
+    if (!prev || b.appliedAtMs >= prev.appliedAtMs) {
+      bySlot.set(b.slot, b);
+    }
+  }
+  const deduped = [...bySlot.values()].sort((a, b) => a.appliedAtMs - b.appliedAtMs);
+  return deduped.length > MAX_ACTIVE_ITEM_BUFFS
+    ? deduped.slice(deduped.length - MAX_ACTIVE_ITEM_BUFFS)
+    : deduped;
+}
+
+/** 存档容错归一化（老存档无此字段时平稳返回空数组）。 */
+export function normActiveItemBuffs(raw: unknown, nowMs?: number): ActiveItemBuff[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ActiveItemBuff[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const o = x as Record<string, unknown>;
+    const slot = VALID_SLOTS.has(o.slot as ItemBuffSlot) ? (o.slot as ItemBuffSlot) : null;
+    const buffId = typeof o.buffId === 'string' ? o.buffId.trim() : '';
+    const appliedAtMs = Number(o.appliedAtMs);
+    const expiresAtMs = Number(o.expiresAtMs);
+    if (!slot || !buffId || !Number.isFinite(appliedAtMs) || !Number.isFinite(expiresAtMs)) continue;
+    if (nowMs !== undefined && expiresAtMs <= nowMs) continue;
+    const mods: Record<string, number> = {};
+    if (o.modifiers && typeof o.modifiers === 'object') {
+      for (const [k, v] of Object.entries(o.modifiers as Record<string, unknown>)) {
+        const n = Number(v);
+        if (Number.isFinite(n)) mods[k] = n;
+      }
+    }
+    const qRaw = String(o.quality || 'common');
+    const quality: OutputQualityId = qRaw === 'good' || qRaw === 'fine' || qRaw === 'exquisite' ? qRaw : 'common';
+    out.push({
+      buffId,
+      itemId: typeof o.itemId === 'string' ? o.itemId : buffId,
+      itemName: typeof o.itemName === 'string' ? o.itemName : buffId,
+      slot,
+      quality,
+      appliedAtMs,
+      expiresAtMs,
+      modifiers: mods,
+      summary: typeof o.summary === 'string' ? o.summary : '',
+    });
+  }
+  const tCheck = nowMs ?? 0;
+  return nowMs !== undefined ? pruneExpiredItemBuffs(out, tCheck) : out.slice(-MAX_ACTIVE_ITEM_BUFFS);
+}
+
+/** 四档品质时效系数：精良(fine) / 传世(exquisite) 延长 +50%。 */
+export function resolveItemBuffDurationHours(baseHours: number, quality: OutputQualityId): number {
+  const b = Math.max(1, Number.isFinite(baseHours) ? baseHours : 24);
+  if (quality === 'fine' || quality === 'exquisite') {
+    return Math.round(b * 1.5);
+  }
+  return Math.round(b);
+}
+
+/**
+ * 结算四档品质对瞬时五维心情的加成，并强制钳制单次正面总和 <= +10：
+ * - 普通/良品：1.0x 基础效果；
+ * - 精良(fine)：主正面心情额外 +1；
+ * - 传世(exquisite)：精良基础上额外 pride +2。
+ */
+export function scaleItemMoodDelta(
+  delta: WorkbenchItemEffect['moodDelta'],
+  quality: OutputQualityId,
+  extraCozy = 0,
+): { cozy?: number; focus?: number; pride?: number; fatigue?: number; gloom?: number } {
+  let cozy = Math.max(0, Math.round(Number(delta.cozy) || 0)) + Math.max(0, Math.round(extraCozy));
+  let focus = Math.max(0, Math.round(Number(delta.focus) || 0));
+  let pride = Math.max(0, Math.round(Number(delta.pride) || 0));
+  const fatigue = Math.min(0, Math.round(Number(delta.fatigue) || 0));
+  const gloom = Math.min(0, Math.round(Number(delta.gloom) || 0));
+
+  if (quality === 'fine' || quality === 'exquisite') {
+    // 挑选原本数值最高的主正面维度 +1
+    if (pride >= cozy && pride >= focus && pride > 0) pride += 1;
+    else if (focus >= cozy && focus >= pride && focus > 0) focus += 1;
+    else cozy += 1;
+  }
+  if (quality === 'exquisite') {
+    pride += 2;
+  }
+
+  // 单次正面总增（cozy + focus + pride）严格 <= +10
+  let totalPos = cozy + focus + pride;
+  if (totalPos > MERGED_GLOBAL_CAPS.moodPositivePerUse) {
+    let excess = totalPos - MERGED_GLOBAL_CAPS.moodPositivePerUse;
+    // 优先从溢出项削减，确保总数严格落在 10 以内
+    const decCozy = Math.min(cozy, Math.ceil(excess / 3));
+    cozy -= decCozy;
+    excess -= decCozy;
+    if (excess > 0) {
+      const decFocus = Math.min(focus, Math.ceil(excess / 2));
+      focus -= decFocus;
+      excess -= decFocus;
+    }
+    if (excess > 0) {
+      const decPride = Math.min(pride, excess);
+      pride -= decPride;
+      excess -= decPride;
+    }
+    if (excess > 0) {
+      const decCozy2 = Math.min(cozy, excess);
+      cozy -= decCozy2;
+      excess -= decCozy2;
+    }
+    totalPos = cozy + focus + pride;
+    if (totalPos > MERGED_GLOBAL_CAPS.moodPositivePerUse) {
+      focus = Math.max(0, focus - (totalPos - MERGED_GLOBAL_CAPS.moodPositivePerUse));
+    }
+  }
+
+  return {
+    ...(cozy > 0 ? { cozy } : {}),
+    ...(focus > 0 ? { focus } : {}),
+    ...(pride > 0 ? { pride } : {}),
+    ...(fatigue < 0 ? { fatigue } : {}),
+    ...(gloom < 0 ? { gloom } : {}),
+  };
+}
+
+/** 写入一条临时制品 Buff：同槽位覆盖刷新不叠加；超 2 条淘汰最早生效条。 */
+export function applyActiveItemBuff(
+  buffs: readonly ActiveItemBuff[] | undefined,
+  next: ActiveItemBuff,
+  nowMs: number,
+): { nextBuffs: ActiveItemBuff[]; replaced?: ActiveItemBuff } {
+  const alive = pruneExpiredItemBuffs(buffs, nowMs);
+  const sameSlot = alive.find((b) => b.slot === next.slot);
+  const filtered = alive.filter((b) => b.slot !== next.slot);
+  let replaced: ActiveItemBuff | undefined = sameSlot;
+  if (!sameSlot && filtered.length >= MAX_ACTIVE_ITEM_BUFFS) {
+    filtered.sort((a, b) => a.appliedAtMs - b.appliedAtMs);
+    replaced = filtered.shift();
+  }
+  filtered.push(next);
+  filtered.sort((a, b) => a.appliedAtMs - b.appliedAtMs);
+  return { nextBuffs: filtered, replaced };
+}
+
+export interface ComputedEffectivePassives extends ComputedHomePassives {
+  activeBuffs: ActiveItemBuff[];
+  activeBuffCount: number;
+  rawItemDecayRelief: number;
+  rawItemNightDecayRelief: number;
+  rawItemLoadRelief: number;
+  rawItemKnowledgeEfficiency: number;
+  rawItemCraftQualityBonus: number;
+  domainKnowledgeBonus: Partial<Record<KnowledgeDomain, number>>;
+  gloomResist: number;
+  heatDecayRelief: number;
+  coldNegativeResist: number;
+  stallSpeedBonus: number;
+  competitionBonus: number;
+  inspirationBonus: number;
+  graceBonusHours: number;
+  travelFatigueRelief: number;
+  streakLoadRelief: Partial<Record<'focus' | 'social' | 'physical' | 'wrist', number>>;
+  writingCozyBonus: number;
+  walkCozyBonus: number;
+  wakeCozyBonus: number;
+  freshDomainMarks: KnowledgeDomain[];
+  caps: typeof MERGED_GLOBAL_CAPS;
+}
+
+/**
+ * 合并计算「五房间家具加成 + 有效工坊制品 Buff」，并在 MERGED_GLOBAL_CAPS 处硬封顶：
+ * - decayRelief / nightDecayRelief <= 0.30
+ * - loadRelief <= 0.30
+ * - knowledgeEfficiency <= 0.25
+ * - craftQualityBonus <= 0.22
+ */
+export function computeEffectivePassives(
+  decor: HomeDecorState | undefined,
+  activeItemBuffs: readonly ActiveItemBuff[] | undefined,
+  nowMs: number,
+): ComputedEffectivePassives {
+  const base = computeHomePassiveBonuses(decor);
+  const buffs = pruneExpiredItemBuffs(activeItemBuffs, nowMs);
+
+  let itemDecay = 0;
+  let itemNightDecay = 0;
+  let itemLoad = 0;
+  let itemKnow = 0;
+  let itemQual = 0;
+  let gloomResist = 0;
+  let heatDecayRelief = 0;
+  let coldNegativeResist = 0;
+  let stallSpeedBonus = 0;
+  let competitionBonus = 0;
+  let inspirationBonus = 0;
+  let graceBonusHours = 0;
+  let travelFatigueRelief = 0;
+  let writingCozyBonus = 0;
+  let walkCozyBonus = 0;
+  let wakeCozyBonus = 0;
+  const domainKnowledgeBonus: Partial<Record<KnowledgeDomain, number>> = {};
+  const streakLoadRelief: Partial<Record<'focus' | 'social' | 'physical' | 'wrist', number>> = {};
+
+  for (const b of buffs) {
+    const m = b.modifiers || {};
+    itemDecay += Number(m.decayRelief) || 0;
+    itemNightDecay += Number(m.nightDecayRelief) || 0;
+    itemLoad += Number(m.loadRelief) || 0;
+    itemKnow += Number(m.knowledgeEfficiency) || 0;
+    itemQual += Number(m.craftQualityBonus) || 0;
+    gloomResist = Math.max(gloomResist, Math.min(0.6, Number(m.gloomResist) || 0));
+    heatDecayRelief += Number(m.heatDecayRelief) || 0;
+    coldNegativeResist = Math.max(coldNegativeResist, Math.min(0.6, Number(m.coldNegativeResist) || 0));
+    stallSpeedBonus += Number(m.stallSpeedBonus) || 0;
+    competitionBonus += Number(m.competitionBonus) || 0;
+    inspirationBonus += Number(m.inspirationBonus) || 0;
+    graceBonusHours = Math.max(graceBonusHours, Math.round(Number(m.graceBonusHours) || 0));
+    travelFatigueRelief = Math.max(travelFatigueRelief, Math.min(0.4, Number(m.travelFatigueRelief) || 0));
+    writingCozyBonus += Number(m.writingCozyBonus) || 0;
+    walkCozyBonus += Number(m.walkCozyBonus) || 0;
+    wakeCozyBonus += Number(m.wakeCozyBonus) || 0;
+
+    for (const dom of ['cooking', 'agri', 'craft', 'music', 'art', 'general'] as const) {
+      const k = `know_${dom}`;
+      if (Number(m[k]) > 0) {
+        domainKnowledgeBonus[dom] = Math.min(0.25, (domainKnowledgeBonus[dom] ?? 0) + Number(m[k]));
+      }
+    }
+    if (Number(m.streakFocusRelief) > 0) streakLoadRelief.focus = Math.min(0.25, (streakLoadRelief.focus ?? 0) + Number(m.streakFocusRelief));
+    if (Number(m.streakSocialRelief) > 0) streakLoadRelief.social = Math.min(0.25, (streakLoadRelief.social ?? 0) + Number(m.streakSocialRelief));
+    if (Number(m.streakPhysicalRelief) > 0) streakLoadRelief.physical = Math.min(0.25, (streakLoadRelief.physical ?? 0) + Number(m.streakPhysicalRelief));
+    if (Number(m.streakWristRelief) > 0) streakLoadRelief.wrist = Math.min(0.25, (streakLoadRelief.wrist ?? 0) + Number(m.streakWristRelief));
+  }
+
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  const decayRelief = Math.min(MERGED_GLOBAL_CAPS.decayRelief, r3(base.decayRelief + itemDecay));
+  const nightDecayRelief = Math.min(MERGED_GLOBAL_CAPS.decayRelief, r3(Math.max(base.nightDecayRelief, base.decayRelief) + itemDecay + itemNightDecay));
+  const loadRelief = Math.min(MERGED_GLOBAL_CAPS.loadRelief, r3(base.loadRelief + itemLoad));
+  const knowledgeEfficiency = Math.min(MERGED_GLOBAL_CAPS.knowledgeEfficiency, r3(base.knowledgeEfficiency + itemKnow));
+  const craftQualityBonus = Math.min(MERGED_GLOBAL_CAPS.craftQualityBonus, r3(base.craftQualityBonus + itemQual));
+
+  return {
+    ...base,
+    decayRelief,
+    nightDecayRelief,
+    loadRelief,
+    knowledgeEfficiency,
+    craftQualityBonus,
+    activeBuffs: buffs,
+    activeBuffCount: buffs.length,
+    rawItemDecayRelief: r3(itemDecay),
+    rawItemNightDecayRelief: r3(itemNightDecay),
+    rawItemLoadRelief: r3(itemLoad),
+    rawItemKnowledgeEfficiency: r3(itemKnow),
+    rawItemCraftQualityBonus: r3(itemQual),
+    domainKnowledgeBonus,
+    gloomResist: r3(gloomResist),
+    heatDecayRelief: Math.min(0.25, r3(heatDecayRelief)),
+    coldNegativeResist: r3(coldNegativeResist),
+    stallSpeedBonus: Math.min(0.25, r3(stallSpeedBonus)),
+    competitionBonus: Math.min(0.15, r3(competitionBonus)),
+    inspirationBonus: Math.min(0.25, r3(inspirationBonus)),
+    graceBonusHours,
+    travelFatigueRelief: r3(travelFatigueRelief),
+    streakLoadRelief,
+    writingCozyBonus,
+    walkCozyBonus,
+    wakeCozyBonus,
+    freshDomainMarks: [],
+    caps: MERGED_GLOBAL_CAPS,
+  };
+}
+
+/** 格式化单件工坊效应摘要，供职业工坊面板与工具输出复用。 */
+export function formatEffectSummary(eff: WorkbenchItemEffect): string {
+  const moodParts: string[] = [];
+  if (eff.moodDelta.cozy) moodParts.push(`惬意${eff.moodDelta.cozy > 0 ? `+${eff.moodDelta.cozy}` : eff.moodDelta.cozy}`);
+  if (eff.moodDelta.focus) moodParts.push(`专注${eff.moodDelta.focus > 0 ? `+${eff.moodDelta.focus}` : eff.moodDelta.focus}`);
+  if (eff.moodDelta.pride) moodParts.push(`自豪${eff.moodDelta.pride > 0 ? `+${eff.moodDelta.pride}` : eff.moodDelta.pride}`);
+  if (eff.moodDelta.fatigue) moodParts.push(`疲惫${eff.moodDelta.fatigue}`);
+  if (eff.moodDelta.gloom) moodParts.push(`郁闷${eff.moodDelta.gloom}`);
+  const bits: string[] = [];
+  if (moodParts.length) bits.push(moodParts.join(' '));
+  if (eff.foodGain) bits.push(`饱腹+${eff.foodGain}`);
+  if (eff.buff) bits.push(`[${ITEM_BUFF_SLOT_LABEL[eff.buff.slot]} ${eff.buff.durationHours}h] ${eff.buff.summary}`);
+  if (eff.portable) bits.push('旅途便携');
+  if (eff.displayableInCabinet) bits.push('可入展柜');
+  return bits.join(' · ') || '普通日用制品';
+}
+
+/**
+ * 为商业/艺术职业精良/传世出工副产（JOB_OUTPUT_CATALOG / ARTS_OUTPUT_TYPES）
+ * 统一映射 WorkbenchItemEffect，消除工坊制品与打工副产的制度割裂。
+ */
+export function resolveJobOutputEffect(
+  jobId: string,
+  domain: SkillDomain | string,
+  name: string,
+): WorkbenchItemEffect {
+  // 文化艺术 6 类代表副产（arts_*）
+  if (jobId.startsWith('arts_singer_') || jobId.startsWith('arts_guitar_')) {
+    return {
+      moodDelta: { cozy: 4, pride: 4 },
+      buff: {
+        buffId: `job_out:${jobId}`,
+        slot: 'media_read',
+        durationHours: 36,
+        summary: '听一听录好的弹唱小样：music 学识 +6%，夜间衰减 -5%',
+        modifiers: { know_music: 0.06, nightDecayRelief: 0.05 },
+      },
+      portable: true,
+      displayableInCabinet: true,
+    };
+  }
+  if (jobId.startsWith('arts_piano_') || jobId.startsWith('arts_percussion_')) {
+    return {
+      moodDelta: { focus: 5, pride: 4 },
+      buff: {
+        buffId: `job_out:${jobId}`,
+        slot: 'media_read',
+        durationHours: 48,
+        summary: '重温排练编曲手稿：music 学识 +8%，艺术/手作优质率 +4%',
+        modifiers: { know_music: 0.08, craftQualityBonus: 0.04 },
+      },
+      portable: false,
+      displayableInCabinet: true,
+    };
+  }
+  if (jobId.startsWith('arts_comic_') || jobId.startsWith('arts_digital_')) {
+    return {
+      moodDelta: { pride: 5, gloom: -4 },
+      buff: {
+        buffId: `job_out:${jobId}`,
+        slot: 'media_read',
+        durationHours: 48,
+        summary: '翻看定稿画册与分镜：art 学识 +7%，创作灵感 +8%',
+        modifiers: { know_art: 0.07, inspirationBonus: 0.08 },
+      },
+      portable: true,
+      displayableInCabinet: true,
+    };
+  }
+  if (jobId.startsWith('arts_oil_') || jobId.startsWith('arts_ink_')) {
+    return {
+      moodDelta: { focus: 4, pride: 5 },
+      buff: {
+        buffId: `job_out:${jobId}`,
+        slot: 'wear_carry',
+        durationHours: 48,
+        summary: '细赏装裱成品画作：美术参赛印象分 +4%，基础衰减 -5%',
+        modifiers: { competitionBonus: 0.04, decayRelief: 0.05 },
+      },
+      portable: false,
+      displayableInCabinet: true,
+    };
+  }
+
+  // 其他商业工种按领域匹配差异化效果
+  if (domain === 'cooking' || /茶|点心|酥|菜|面|蜜|果/.test(name)) {
+    return {
+      moodDelta: { cozy: 4, fatigue: -3 },
+      buff: {
+        buffId: `job_out:${jobId || domain}`,
+        slot: 'aroma_drink',
+        durationHours: 24,
+        summary: '品尝顺手留下的风味试吃份：cooking 学识 +5%，居家与在途衰减 -5%',
+        modifiers: { know_cooking: 0.05, decayRelief: 0.05 },
+      },
+      portable: true,
+      displayableInCabinet: false,
+      foodGain: 12,
+    };
+  }
+  if (domain === 'photo') {
+    return {
+      moodDelta: { cozy: 4, pride: 3 },
+      buff: {
+        buffId: `job_out:${jobId || domain}`,
+        slot: 'media_read',
+        durationHours: 36,
+        summary: '翻看样片与胶片底样：art/craft 灵感 +6%，奔波疲惫 -10%',
+        modifiers: { inspirationBonus: 0.06, travelFatigueRelief: 0.10 },
+      },
+      portable: true,
+      displayableInCabinet: true,
+    };
+  }
+  if (domain === 'writing') {
+    return {
+      moodDelta: { focus: 4, pride: 3 },
+      buff: {
+        buffId: `job_out:${jobId || domain}`,
+        slot: 'media_read',
+        durationHours: 36,
+        summary: '重读存底手记样刊：general 通识学识 +6%，书案记录惬意 +1',
+        modifiers: { know_general: 0.06, writingCozyBonus: 1 },
+      },
+      portable: true,
+      displayableInCabinet: true,
+    };
+  }
+  if (domain === 'craft') {
+    return {
+      moodDelta: { pride: 4, cozy: 3 },
+      buff: {
+        buffId: `job_out:${jobId || domain}`,
+        slot: 'wear_carry',
+        durationHours: 36,
+        summary: '佩戴或摆出精作样件：craft 学识 +6%，手作负荷 -6%',
+        modifiers: { know_craft: 0.06, loadRelief: 0.06 },
+      },
+      portable: true,
+      displayableInCabinet: true,
+    };
+  }
+  if (domain === 'labor') {
+    return {
+      moodDelta: { cozy: 3, fatigue: -4 },
+      buff: {
+        buffId: `job_out:${jobId || domain}`,
+        slot: 'care_agri',
+        durationHours: 36,
+        summary: '顺手整理的农牧实操笔记：agri 学识 +6%，体力工作负荷 -6%',
+        modifiers: { know_agri: 0.06, loadRelief: 0.06 },
+      },
+      portable: false,
+      displayableInCabinet: false,
+    };
+  }
+  if (domain === 'driving') {
+    return {
+      moodDelta: { focus: 3, fatigue: -3 },
+      buff: {
+        buffId: `job_out:${jobId || domain}`,
+        slot: 'wear_carry',
+        durationHours: 24,
+        summary: '翻看路况与行车手账：在途长途疲惫 -12%',
+        modifiers: { travelFatigueRelief: 0.12 },
+      },
+      portable: true,
+      displayableInCabinet: false,
+    };
+  }
+
+  return {
+    moodDelta: { cozy: 3, pride: 2 },
+    buff: {
+      buffId: `job_out:${jobId || domain}`,
+      slot: 'wear_carry',
+      durationHours: 24,
+      summary: '收存随行心得手札：通识与日常心情衰减 -5%',
+      modifiers: { know_general: 0.04, decayRelief: 0.05 },
+    },
+    portable: true,
+    displayableInCabinet: true,
+  };
+}

@@ -5,7 +5,7 @@
  * 生活层是读者不是作者。这个约束不是洁癖 —— 一旦这边也开始写位置，
  * 两个扩展就会各说一套，而她到底是「在佛山」还是「在家」会变成一个谜。
  */
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { clampWeatherTimeoutMs, normWeatherUrl, parseTownUrls, skyFromExternal, type WeatherSky } from './config.ts';
@@ -16,6 +16,27 @@ export { STALL_CATEGORY_LABEL, type StallCategory };
 /* ------------------------------------------------------------------ */
 /* journey：她在哪、那边几点                                            */
 /* ------------------------------------------------------------------ */
+
+export type CityArchetype = 'coastal' | 'watertown' | 'historic' | 'mountain' | 'plateau' | 'metropolis' | 'town';
+export type ClimateBand = 'humid_south' | 'dry_north' | 'highland' | 'subtropical' | 'temperate';
+export type SeasonTag = 'spring' | 'summer' | 'autumn' | 'winter';
+export type WeatherCode = 'clear' | 'rain' | 'snow' | 'wind' | 'hot' | 'cold';
+export type JourneyTransportMode = 'train' | 'hsr' | 'flight' | 'bus' | 'ship' | 'drive';
+
+/** 规格书 1.1：journey 在只读状态快照中透传的结构化城市与在途画像。 */
+export interface JourneyLocationReadonly {
+  inTrip: boolean;
+  phase: 'idle' | 'traveling' | 'staying';
+  /** traveling 时为出发地，严禁解锁该城职业或外食。 */
+  city?: string;
+  destinationCity?: string | null;
+  transportMode?: JourneyTransportMode | null;
+  cityArchetype?: CityArchetype;
+  climateBand?: ClimateBand;
+  seasonTag?: SeasonTag;
+  weatherCode?: WeatherCode;
+  upcomingTripDays?: number | null;
+}
 
 /** journey 广播出来的那一份。这里只声明要读的几格，别的一概不碰。 */
 export interface JourneyView {
@@ -67,6 +88,14 @@ export interface JourneyView {
   atSpot: { name: string; until: string } | null;
   /** journey 那边记下的「想去还没去的城市名」列表。 */
   wishes: string[];
+  /** 以下为 1.1 新增结构化画像字段（可选）。 */
+  destinationCity?: string | null;
+  transportMode?: JourneyTransportMode | null;
+  cityArchetype?: CityArchetype;
+  climateBand?: ClimateBand;
+  seasonTag?: SeasonTag;
+  weatherCode?: WeatherCode;
+  upcomingTripDays?: number | null;
 }
 
 const EMPTY_JOURNEY: JourneyView = {
@@ -94,6 +123,9 @@ const EMPTY_JOURNEY: JourneyView = {
   onWay: null,
   atSpot: null,
   wishes: [],
+  destinationCity: null,
+  transportMode: null,
+  upcomingTripDays: null,
 };
 
 /**
@@ -175,6 +207,32 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     ? raw.wishes.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim()).slice(0, 12)
     : [];
 
+  const validArch = new Set(['coastal', 'watertown', 'historic', 'mountain', 'plateau', 'metropolis', 'town']);
+  const validBand = new Set(['humid_south', 'dry_north', 'highland', 'subtropical', 'temperate']);
+  const validSeason = new Set(['spring', 'summer', 'autumn', 'winter']);
+  const validWeather = new Set(['clear', 'rain', 'snow', 'wind', 'hot', 'cold']);
+  const validMode = new Set(['train', 'hsr', 'flight', 'bus', 'ship', 'drive']);
+
+  const cityArchetype = validArch.has(raw.cityArchetype) ? (raw.cityArchetype as CityArchetype) : undefined;
+  const climateBand = validBand.has(raw.climateBand) ? (raw.climateBand as ClimateBand) : undefined;
+  const seasonTag = validSeason.has(raw.seasonTag) ? (raw.seasonTag as SeasonTag) : undefined;
+  const weatherCode = validWeather.has(raw.weatherCode) ? (raw.weatherCode as WeatherCode) : undefined;
+  let transportMode: JourneyTransportMode | null = validMode.has(raw.transportMode)
+    ? (raw.transportMode as JourneyTransportMode)
+    : null;
+  if (!transportMode && modeId) {
+    if (modeId === 'plane') transportMode = 'flight';
+    else if (modeId === 'car') transportMode = 'drive';
+    else if (modeId === 'train') transportMode = (seatId.includes('hsr') || /高铁|动车/.test(seat)) ? 'hsr' : 'train';
+    else if (modeId === 'bus' || modeId === 'ship') transportMode = modeId;
+  }
+  const destinationCity = typeof raw.destinationCity === 'string' && raw.destinationCity.trim()
+    ? raw.destinationCity.trim()
+    : (toName || null);
+  const upcomingTripDays = typeof raw.upcomingTripDays === 'number' && Number.isFinite(raw.upcomingTripDays)
+    ? Math.max(0, Math.round(raw.upcomingTripDays))
+    : null;
+
   return {
     installed: true, phase, cityId, cityName, worldNow, speed, toName, staleSec,
     moneyOn: raw.money?.enabled === true,
@@ -193,6 +251,34 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     onWay,
     atSpot,
     wishes,
+    destinationCity,
+    transportMode,
+    cityArchetype,
+    climateBand,
+    seasonTag,
+    weatherCode,
+    upcomingTripDays,
+  };
+}
+
+/** 将 JourneyView 转为 1.1 规范的只读画像快照。 */
+export function toJourneyLocationReadonly(j: JourneyView, fallbackCity?: string): JourneyLocationReadonly {
+  const phase: JourneyLocationReadonly['phase'] = j.phase === 'traveling'
+    ? 'traveling'
+    : j.phase === 'staying'
+      ? 'staying'
+      : 'idle';
+  return {
+    inTrip: j.installed && (j.phase === 'traveling' || j.phase === 'staying'),
+    phase,
+    city: (j.installed && j.cityName) ? j.cityName : (fallbackCity || undefined),
+    destinationCity: j.destinationCity ?? (j.toName || null),
+    transportMode: j.transportMode ?? null,
+    cityArchetype: j.cityArchetype,
+    climateBand: j.climateBand,
+    seasonTag: j.seasonTag,
+    weatherCode: j.weatherCode,
+    upcomingTripDays: j.upcomingTripDays ?? null,
   };
 }
 
@@ -677,6 +763,14 @@ export interface PendingRequest {
   file: string;
   source: string;
   kind: string;
+  scope?: 'basic_living' | 'travel_souvenir_small' | 'own_only' | 'refund_revert';
+  tripId?: string;
+  unitPrice?: number;
+  refPendingId?: string;
+  refundId?: string;
+  itemName?: string;
+  rollbackRoomTypeId?: string;
+  paymentRefs?: { ownPaid: number; allowancePaid: number; ownRefunded?: number; allowanceRefunded?: number }[];
   amount: number;
   earned: number;
   worldHours: number;
@@ -703,18 +797,31 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
     try {
       const raw = JSON.parse(readFileSync(join(dir, name), 'utf8'));
       const id = typeof raw?.id === 'string' && raw.id.trim() ? raw.id.trim() : fallbackId;
-      const amount = Math.round(Number(raw?.amount ?? 0));
-      const earned = Math.round(Number(raw?.earned ?? 0));
+      const amount = Math.round(Number(raw?.amount ?? 0) * 100) / 100;
+      const earned = Math.round(Number(raw?.earned ?? 0) * 100) / 100;
       const worldHours = Math.max(0, Number(raw?.worldHours ?? 0));
-      if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(earned) || earned < 0 || (amount === 0 && earned === 0)) {
+      const kind = typeof raw?.kind === 'string' && raw.kind ? raw.kind : 'travel_basic';
+      const isRefund = kind === 'travel_refund';
+      if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(earned) || earned < 0 || (!isRefund && amount === 0 && earned === 0) || (isRefund && amount <= 0)) {
         out.push({ id, file: name, source: 'unknown', kind: 'invalid', amount: 0, earned: 0, worldHours: 0, payee: '', note: '数不对', invalid: true });
         continue;
       }
+      const validScope = raw?.scope === 'basic_living' || raw?.scope === 'travel_souvenir_small' || raw?.scope === 'own_only' || raw?.scope === 'refund_revert'
+        ? raw.scope
+        : undefined;
       out.push({
         id,
         file: name,
         source: typeof raw?.source === 'string' && raw.source ? raw.source : 'external',
-        kind: typeof raw?.kind === 'string' && raw.kind ? raw.kind : 'spend',
+        kind,
+        ...(validScope ? { scope: validScope } : {}),
+        ...(typeof raw?.tripId === 'string' && raw.tripId ? { tripId: raw.tripId } : {}),
+        ...(Number.isFinite(Number(raw?.unitPrice)) ? { unitPrice: Math.round(Number(raw.unitPrice) * 100) / 100 } : {}),
+        ...(typeof raw?.refPendingId === 'string' && raw.refPendingId ? { refPendingId: raw.refPendingId } : {}),
+        ...(typeof raw?.refundId === 'string' && raw.refundId ? { refundId: raw.refundId } : {}),
+        ...(typeof raw?.itemName === 'string' && raw.itemName ? { itemName: raw.itemName } : {}),
+        ...(typeof raw?.rollbackRoomTypeId === 'string' && raw.rollbackRoomTypeId ? { rollbackRoomTypeId: raw.rollbackRoomTypeId } : {}),
+        ...(Array.isArray(raw?.paymentRefs) ? { paymentRefs: raw.paymentRefs } : {}),
         amount,
         earned,
         worldHours: Number.isFinite(worldHours) ? worldHours : 0,
@@ -728,19 +835,6 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
   return out;
 }
 
-/**
- * 结算完把条子从 `life-pending/` 挪进 `life-pending/done/`。
- *
- * ## 为什么不能只靠 `spendApplied` 判重
- *
- * 那张表只留 120 条，广播给对面删文件用的回执只留 40 条 —— 两个窗口都会截断。
- * 对面扩展停一阵再回来，老条子它不知道该不该删，文件就长期留在目录里；
- * 等结算次数超过 120，最早的 id 被挤出判重表，**同一张条子会被再扣一次钱**，
- * 而且 `appendLedger` 判重拦的是记账、拦不住扣款，流水里还看不出来（2026-11-16 审查）。
- *
- * 归档之后 `readPendingRequests` 只读 `.json`，已结算的条子**根本读不到**，
- * 判重表截不截断都无所谓。文件本身留在 `done/` 里，还能查账。
- */
 export function archivePendingRequest(dataDir: string, file: string): void {
   if (!file || file.includes('/') || file.includes('\\')) return;
   try {
@@ -748,6 +842,28 @@ export function archivePendingRequest(dataDir: string, file: string): void {
     mkdirSync(join(dir, 'done'), { recursive: true });
     renameSync(join(dir, file), join(dir, 'done', file));
   } catch { /* 归档失败不挡这一跳：判重表还在，下次再试 */ }
+}
+
+/** 结算失败（如余额不足、非法退款）把条子挪进 `life-pending/failed/` 并写入失败原因供发送方回滚。 */
+export function archivePendingFailed(
+  dataDir: string,
+  file: string,
+  reason: string,
+  meta?: Record<string, unknown>,
+): void {
+  if (!file || file.includes('/') || file.includes('\\')) return;
+  try {
+    const dir = join(dataDir, PENDING_DIR);
+    const failedDir = join(dir, 'failed');
+    mkdirSync(failedDir, { recursive: true });
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+    } catch { payload = { id: file.replace(/\.json$/, '') }; }
+    const next = { ...payload, ...(meta ?? {}), failedReason: reason, failedAt: new Date().toISOString() };
+    writeFileSync(join(failedDir, file), `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    unlinkSync(join(dir, file));
+  } catch { /* ignore */ }
 }
 
 /* ------------------------------------------------------------------ */

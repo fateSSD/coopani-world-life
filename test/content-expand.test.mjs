@@ -103,9 +103,9 @@ test('植物与动物扩充：35 种无鱼字种子、20 种养殖温和收成�
 
 test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作闭环与 CareerOverview 透出', () => {
   assert.equal(RECIPES.length, 45, 'RECIPES 应扩充至 45 道');
-  assert.equal(WORKBENCH_RECIPES.length, 20, 'WORKBENCH_RECIPES 应包含 20 项');
+  assert.equal(WORKBENCH_RECIPES.length, 56, 'WORKBENCH_RECIPES 应包含 7 座工坊 × 8 项 = 56 项产出');
   const stations = new Set(WORKBENCH_RECIPES.map((w) => w.station));
-  assert.deepEqual([...stations].sort(), ['agro', 'book', 'photo', 'tea', 'weave']);
+  assert.deepEqual([...stations].sort(), ['agro', 'art_atelier', 'book', 'music_studio', 'photo', 'tea', 'weave']);
 
   const t0 = new Date('2026-11-28T10:00:00+08:00');
   const s = freshState(t0);
@@ -135,7 +135,7 @@ test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作
 
   // 工作台：wb_calm_tea (store) 与 wb_fish_bait (use -> 自制复合鱼饵进储物篮)
   const wbEvalBefore = evaluateAllWorkbenchRecipes(s);
-  assert.equal(wbEvalBefore.length, 20);
+  assert.equal(wbEvalBefore.length, 56);
   s.skills.cooking = 20;
   s.vitals.energy = 80;
   const craftTea = applyWorkbenchCraft(s, 'wb_calm_tea', 'store', t0);
@@ -147,12 +147,12 @@ test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作
   assert.ok(s.pantry.some((p) => p.itemId === 'fish_bait'), '农牧自制台 use 模式制作复合鱼饵应写入储物篮');
 
   const ov = buildCareerOverview(s, t0, { currentCity: '兰州' });
-  assert.equal(ov.workbench.length, 20);
+  assert.equal(ov.workbench.length, 56);
   assert.equal(ov.recipes.length, 45);
 });
 
-test('69 项职业城市限定 + 四维工作成本 + 30 天证书轻续期费', () => {
-  assert.equal(JOBS.length, 69, 'JOBS 应扩充至 69 项');
+test('101 项职业城市限定 + 四维工作成本 + 30 天证书轻续期费', () => {
+  assert.equal(JOBS.length, 101, 'JOBS 应扩充至 101 项（含 32 项艺术岗位）');
 
   const lzJob = findJob('lz_noodle_puller');
   const bjJob = findJob('bj_hutong_walk');
@@ -377,10 +377,10 @@ test('双城街市/特产总表（14 项）与 LifeWorld 工具/账本/防在途
     const maintOut = await learnTool.handler({ action: 'maintain', what: 'camera' });
     assert.match(maintOut.text, /检修保养好了/);
 
-    // 验证 career 面板返回 workbench(20) 与 market 面板返回 3/3/3 & 14 特产 & 35 种子 & 20 动物
+    // 验证 career 面板返回 workbench(56) 与 market 面板返回 3/3/3 & 14 特产 & 35 种子 & 20 动物
     const careerSnap = await world.panelInvoke('career', 'snapshot', []);
-    assert.equal(careerSnap.career.workbench.length, 20);
-    assert.equal(careerSnap.career.jobs.length, 69);
+    assert.equal(careerSnap.career.workbench.length, 56);
+    assert.equal(careerSnap.career.jobs.length, 101);
     const marketSnap = await world.panelInvoke('market', 'snapshot', []);
     assert.equal(marketSnap.seeds.length, 35);
     assert.equal(marketSnap.animals.length, 20);
@@ -530,7 +530,7 @@ test('复核 11 项问题全量回归（P0 #1-3 / P1 #4-8 / P2 #9-11）', async 
     // workOutputs 进 stall 计划（含 wb_solar_zine / wb_calm_tea 与 collect_or_stall 特产）
     world.state.skills.writing = 15;
     await cookTool.handler({ action: 'workbench', recipe: 'wb_solar_zine', mode: 'store' });
-    const woPlan = evaluateStallPlan(world.state, { item: '芦花节气风物手抄小志', price: 52, stock: 1, freshVeg: false, category: 'writing' });
+    const woPlan = evaluateStallPlan(world.state, { item: '金城节气风物手抄小志', price: 52, stock: 1, freshVeg: false, category: 'writing' });
     assert.equal(woPlan.ok && woPlan.workOutputUsed === 1 && woPlan.cashCost === 2, true);
 
     world.state.specialties = [{ id: 'lz_bridge_mark', name: '黄河铁桥木刻书签', city: '兰州', category: 'souvenir', charges: 1 }];
@@ -588,7 +588,8 @@ test('复核 11 项问题全量回归（P0 #1-3 / P1 #4-8 / P2 #9-11）', async 
       getElementById(id) { return findAll(this.head, (x) => x.id === id)[0] || findAll(this.body, (x) => x.id === id)[0] || null; },
     };
     globalThis.document = fakeDoc;
-    const panelMod = await import(`../web/panel-1.8.1.js?p12=${Date.now()}`);
+    const panelPath = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).cortico.webUiClient;
+    const panelMod = await import(`../${panelPath}?p12=${Date.now()}`);
     const careerSnap = await world.panelInvoke('career', 'snapshot', []);
     const careerRoot = fakeDoc.createElement('div');
     await panelMod.default.panels.career.mount({ root: careerRoot, language: 'zh', invoke: async () => careerSnap, timeout: () => 0 });
@@ -678,7 +679,8 @@ test('主面板 now 支付宝资助二维码默认收起且展开时按需加载
     globalThis.document = fakeDoc;
 
     const called = [];
-    const panelMod = await import(`../web/panel-1.8.1.js?sponsor=${Date.now()}`);
+    const panelPath = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).cortico.webUiClient;
+    const panelMod = await import(`../${panelPath}?sponsor=${Date.now()}`);
     const nowRoot = fakeDoc.createElement('div');
     await panelMod.default.panels.now.mount({
       root: nowRoot,

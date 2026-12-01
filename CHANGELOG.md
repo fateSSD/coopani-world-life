@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2.1.0 — 2026-12-01（文化艺术系与 7 座工坊 56 项产出 + 统一 Buff/心情引擎 + 原生生活生图与模块化提示词 + 芦苇色 6 主导航 UI V2）
+
+- **芦苇色 6 主导航可扩展界面重构（`src/ui-v2.ts`、`src/world.ts`、`web/panel-2.1.0.js`）**：
+  - 按芦苇色系 Design Tokens（`#F4F6F1` 浅苇底色、`#FCFDFB` 卡片、`#56755B` 苇绿主色、`#9A7434` 琥珀金自有资金、`#3D757D` 青蓝零花钱、`14px` 基准字号与等宽数字）重构为「此刻 / 家园 / 生计 / 成长 / 信箱（独立双栏）/ 扩展」6 大主导航，保留 5 个旧版 `panelId` 升级兼容别名（`wants` / `relation` / `market` / `diary` / `library`）与 `panelNorm` 归一化。
+  - 三区吸顶顶栏分离「此刻所在（`currentPlaceLabel`）」与「常驻主城（`homeTownLabel`）」，补齐睡眠与活动全宽倒计时进度条、通用阅览弹窗（`ArtifactViewerModal`）及 4/5 期声明式只读插槽（`overview_widgets` / `home_room_extra` / `ledger_asset_extra` / `extensions_official`，无任何 `ENV_PROMPT.md` 污染）。
+  - 诚实明确面板操作边界：日常工作/作息/考证/进修全只读，允许用户手点搬家与跨城迁居、农牧场代劳打理、发零花钱、生病每日照料、相册与照片墙管理、素材库管理、提示词模块草稿审阅与信箱已读/刷新。
+  - 实机交互与本地化修缮：置顶「本城特色职业与城市限定特产」高亮专区及 `城市特色职业` 筛选、资质/九大手艺网格/折叠装备三分区重整、删除「成长→社交」重复信箱摘要、恢复农牧科普说明与真实天数（`growHours/24`、`matureHours/24`）、12 项原「芦花塘」工坊产出与堆肥更名为兰州/黄河/金城特色名称（旧名全部保留在 `aliases` 兼容老档），并修复菜地已施肥状态（`p.fertilizer`）、鱼塘精料 ID（`feed_pond_pellet`）、16 证持有计数与 `.lf-mkt-head` 布局。
+- **原生生活留影、独立相册与模块化提示词系统（整合 `frost77r` 1.3.4 思路）**（`src/photo-gen.ts`、`src/photo-book.ts`、`src/prompt-modules.ts`、`src/image-backend.ts`、`src/world.ts`、`web/panel-2.1.0.js`）：
+  - 新增 `life_photo`、`life_prompt_modules` 工具与 `dataDir/life-photos` 独立相册；支持参考图按主题过滤（仅人物面部参考，防服饰参考串穿）、客厅照片墙联动与旅途自动让位（默认 `imageEnabled: false` 不偷扣费）。
+  - 水印裁切对齐环游世界「按能力判」口径：抽出 `isNoWatermarkLifeBackend` / `shouldCropLifeWatermark`，豆包方舟与千问在 `imageWatermark: 'auto'` 下不再白裁底部 8% 画面。
+  - `bridge.ts` / `world.ts` / `web/panel-2.1.0.js` 完整消费环游广播的 `destinationCity`、`transportMode`、`cityArchetype`、`climateBand`、`seasonTag`、`weatherCode`、`upcomingTripDays` 等上下文语义。
+- **7 座职业工坊 × 8 项 = 56 项产出与统一 Buff / 五维心情引擎**（`src/item-effects.ts`、`src/recipes.ts`、`src/farm.ts`、`src/workshop.ts`、`src/knowledge.ts`、`src/state.ts`、`life_item_use`）：
+  - 新增 `music_studio`（声乐录编台）与 `art_atelier`（丹青画案）并将既有 5 座工坊扩编至每座 8 项；落地四大 Buff 槽位同槽覆盖、最多同时生效 2 个临时 Buff、与家居合并全球硬上限、四档品质联动、`portable` 旅途携用及 `lr_cabinet_honor` 展柜锁定。
+  - 摆摊扩充至 7 大赛道（新增 `music_media` 音像曲谱与 `art_print` 画作印品）；出工副产直接对接统一使用、Buff 与展柜体系。
+- **101 项职业 × 16 证 × 六大学识 × 12 研修班 × 45 件全屋家具与双钱包**（`src/jobs.ts`、`src/home-decor.ts`、`src/wallet.ts`、`src/ranch.ts`）：
+  - 完成方案 1–3 期全量拓展（`ownCash` 与赞助钱包隔离、`ranchPenView.nextCycleHours` 标注已育成禽畜持续产蛋产奶倒计时）。
+  - 面板严格同步至 `2.1.0` + `web/panel-2.1.0.js`（补齐 `now` / `career` / `library` 新功能引导区与 `market` 七大赛道）。
+
 ## 1.8.1 — 2026-11-29（修：在家接不到活，还被告知「你不在常驻家里」）
 
 > 读者来信：「回到常驻城市后 `life_work` 一直提示『你现在不在常驻家里』，

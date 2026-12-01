@@ -96,6 +96,40 @@ export interface LifeConfigSection extends WorldSection {
   libraryDir: string;
   /** 面板每日零花钱赠与软上限（元/天；0 = 不限，默认 500）。 */
   dailyGiftCap: number;
+  /** 生活生图开关（默认关；可在「素材与留影」面板开启并配置后端）。 */
+  imageEnabled: boolean;
+  /** 生图协议：openai / comfyui。 */
+  imageProtocol: string;
+  /** 云端预设：doubao / openai / qwen / custom。 */
+  imagePreset: string;
+  /** 云端或本地 ComfyUI 接口地址（留空使用预设）。 */
+  imageApi: string;
+  /** 生图模型名（留空使用预设）。 */
+  imageModel: string;
+  /** 生图密钥（推荐留空并通过密钥文件或共用 JOURNEY_IMAGE_KEY）。 */
+  imageKey: string;
+  /** 出图尺寸（例如 2048x2048，留空用预设）。 */
+  imageSize: string;
+  /** 经典模式默认画风。 */
+  imageStyle: string;
+  /** 经典模式出镜角色描述。 */
+  imageCast: string;
+  /** 经典模式有角色出镜专属画风（留空回退 imageStyle）。 */
+  imageStyleCast: string;
+  /** 出镜概率（0–1，默认 1）。 */
+  imageCastChance: number;
+  /** 是否使用四分类参考图库图片作为生图参考（默认开）。 */
+  imageUseRefs: boolean;
+  /** 水印裁切策略：auto / off / crop。 */
+  imageWatermark: 'auto' | 'off' | 'crop';
+  /** 本地 ComfyUI API Format workflow JSON。 */
+  imageWorkflow: string;
+  /** ComfyUI 正向提示词节点 ID（留空自动定位）。 */
+  imagePromptNode: string;
+  /** 生图超时时间（秒，默认 90）。 */
+  imageTimeoutSec: number;
+  /** 生活相册保存目录。留空 = dataDir/life-photos；填了可指到同步盘。 */
+  photoDir: string;
 }
 
 export function parseTownUrls(raw: string | readonly string[] | undefined | null): string[] {
@@ -130,6 +164,23 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   diaryDir: '',
   libraryDir: '',
   dailyGiftCap: 500,
+  imageEnabled: false,
+  imageProtocol: 'openai',
+  imagePreset: 'doubao',
+  imageApi: '',
+  imageModel: '',
+  imageKey: '',
+  imageSize: '',
+  imageStyle: '',
+  imageCast: '',
+  imageStyleCast: '',
+  imageCastChance: 1,
+  imageUseRefs: true,
+  imageWatermark: 'auto',
+  imageWorkflow: '',
+  imagePromptNode: '',
+  imageTimeoutSec: 90,
+  photoDir: '',
 });
 
 export function lifeConfigGroups(): ConfigGroup[] {

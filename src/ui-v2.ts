@@ -1,0 +1,363 @@
+/**
+ * 模拟鱼生 —— UI 重构强类型渐进式快照（UiSnapshotV2）与 4/5 期插件插槽契约。
+ *
+ * 严格约束：
+ *   - 仅供给前端面板渲染（uiSnapshot），严禁拼入静态 ENV_PROMPT.md；
+ *   - 所有 4/5 期可选字段未解锁或未开启时不填充或标注 unlocked=false，确保零空白占位；
+ *   - 所有 modSlotCards 声明 readOnly: true + 结构化 blocks，不传递原始 HTML 或玩法控制动作。
+ */
+
+import { join } from 'node:path';
+import {
+  HOME_DECOR_CATALOG,
+  HOME_ITEM_TIER_LABEL,
+  HOME_ROOM_LABEL,
+  HOME_SLOT_LABEL,
+  computeHomePassiveBonuses,
+  type HomeDecorState,
+  type HomeRoomId,
+  type HomeSlotId,
+} from './home-decor.ts';
+import { MERGED_GLOBAL_CAPS, type ActiveItemBuff } from './item-effects.ts';
+import type { LifePhotoRecord } from './photo-book.ts';
+
+export type UiTabId = 'now' | 'home' | 'career' | 'growth' | 'mail' | 'extensions';
+
+export type UiModSlotPoint =
+  | 'overview_widgets'
+  | 'home_room_extra'
+  | 'extensions_official'
+  | 'ledger_asset_extra';
+
+export type UiSlotTone = 'default' | 'ok' | 'warn' | 'danger' | 'own' | 'allow';
+
+export type UiSlotBlock =
+  | { type: 'kv'; items: Array<{ label: string; value: string; tone?: UiSlotTone }> }
+  | { type: 'progress'; label: string; current: number; max: number; hint?: string }
+  | { type: 'sparkline'; label: string; points: number[]; deltaPct: number }
+  | { type: 'note'; text: string; tone?: 'info' | 'warn' };
+
+export interface UiSlotCardPayload {
+  modId: string;
+  slot: UiModSlotPoint;
+  order: number;
+  title: string;
+  badgeText?: string;
+  /** 严格只读标记：渲染器拒绝渲染任何未在白名单内的玩法执行按钮 */
+  readOnly: true;
+  blocks: UiSlotBlock[];
+}
+
+export interface UiHomeRoomSlotView {
+  slot: HomeSlotId;
+  slotLabel: string;
+  itemId: string | null;
+  itemName: string;
+  tierLabel: string;
+  comfort: number;
+  effectText: string;
+}
+
+export interface UiHomeRoomView {
+  id: HomeRoomId;
+  label: string;
+  sleepLinkUnlocked: boolean;
+  slots: UiHomeRoomSlotView[];
+}
+
+export interface UiSnapshotV2 {
+  schemaVersion: 2;
+  generatedAtMs: number;
+  header: {
+    locationLabel: string;
+    currentPlaceLabel: string;
+    homeTownLabel: string;
+    inTrip: boolean;
+    roomTypeLabel?: string;
+    isSleeping: boolean;
+    activeBuffs?: Array<{ buffId: string; label: string; slot: string; remainingHours: number; summary: string }>;
+    ownCash: number;
+    allowanceCash: number;
+    totalCashMirror: number;
+  };
+  noticeBoard: Array<{ id: string; category: string; title: string; summary: string; createdAtMs: number }>;
+  rhythm?: { mode: 'off' | 'random_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string; readOnly: true };
+  ledgerView?: unknown;
+  courses?: unknown[];
+  souvenirAllowance?: { used: number; limit: number; remaining: number };
+  workshopDir?: string;
+  homeRooms?: {
+    comfortScore: number;
+    comfortTitle: string;
+    sleepLinkUnlocked: boolean;
+    ownedIds: string[];
+    ownedCount: number;
+    legacyKitchenSlots: string[];
+    mergedCaps: {
+      decayRelief: { current: number; max: number };
+      loadRelief: { current: number; max: number };
+      knowledgeEfficiency: { current: number; max: number };
+      craftQualityBonus: { current: number; max: number };
+    };
+    rooms: UiHomeRoomView[];
+  };
+  workbenchCatalog?: {
+    total: number;
+    stations: string[];
+  };
+  honorCabinet?: {
+    owned: boolean;
+    price: number;
+    baselineBonus: number;
+    baselineCap: number;
+    setBonusReady: boolean;
+    slots: Array<{
+      index: number;
+      empty: boolean;
+      id?: string;
+      kind?: string;
+      title?: string;
+      note?: string;
+      lockedInCabinet?: boolean;
+    }>;
+  };
+  photoWall?: {
+    owned: boolean;
+    price: number;
+    items: Array<{
+      id: string;
+      handle: string;
+      title: string;
+      caption: string;
+      storyText: string;
+      dateKey: string;
+      city: string;
+      previewUrl: string;
+    }>;
+  };
+  artifactsGallery?: {
+    articles: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>;
+    photos: Array<LifePhotoRecord & { previewUrl: string }>;
+  };
+  hobbiesAndCompetition?: unknown;
+  modSlotCards?: UiSlotCardPayload[];
+}
+
+export interface BuildUiV2Input {
+  now: Date;
+  dataDir: string;
+  townName: string;
+  streetName?: string;
+  homeTierLabel: string;
+  inTrip: boolean;
+  journeyPhase: string;
+  journeyCity: string;
+  destinationCity?: string | null;
+  roomTypeLabel?: string;
+  isSleeping: boolean;
+  activeItemBuffs: ActiveItemBuff[];
+  effectivePassives: {
+    decayRelief: number;
+    loadRelief: number;
+    knowledgeEfficiency: number;
+    craftQualityBonus: number;
+  };
+  ownCash: number;
+  allowanceCash: number;
+  totalCash: number;
+  souvenirRemaining?: number;
+  noticeBoard: Array<{ id: string; category: string; title?: string; message?: string; ts?: string; createdAtMs?: number }>;
+  rhythm?: { mode: 'off' | 'random_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string };
+  ledgerView?: unknown;
+  courses?: unknown[];
+  homeDecor?: HomeDecorState;
+  workOutputs?: Array<{
+    id: string;
+    name: string;
+    qualityLabel?: string;
+    station?: string;
+    lockedInCabinet?: boolean;
+  }>;
+  photos?: Array<LifePhotoRecord & { previewUrl: string }>;
+  modSlotCards?: UiSlotCardPayload[];
+}
+
+const ROOM_ORDER: HomeRoomId[] = ['living_room', 'kitchen', 'bathroom', 'bedroom', 'balcony'];
+const SLOT_ORDER: HomeSlotId[] = ['furniture', 'appliance', 'decor'];
+
+export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
+  const nowMs = input.now.getTime();
+  const dest = input.destinationCity || input.journeyCity || '下一站';
+  const locationLabel = input.journeyPhase === 'traveling'
+    ? `🚄 前往${dest}途中`
+    : input.journeyPhase === 'staying'
+      ? `🧳 ${input.journeyCity || '外地'}`
+      : `🏡 ${input.townName || '芦花塘'} · ${input.homeTierLabel}`;
+  const currentPlaceLabel = input.journeyPhase === 'traveling'
+    ? `🚄 在途 · 前往${dest}`
+    : input.journeyPhase === 'staying'
+      ? `🧳 外地旅居 · ${input.journeyCity || '外地'}`
+      : `📍 在主城居家${input.streetName ? ` · ${input.streetName}` : ''}`;
+  const homeTownLabel = `🏡 主城：${input.townName || '芦花塘'}${input.homeTierLabel ? `（${input.homeTierLabel}）` : ''}`;
+
+  const activeBuffs = (input.activeItemBuffs || []).slice(0, 2).map((b) => ({
+    buffId: b.buffId,
+    label: b.itemName,
+    slot: b.slot,
+    remainingHours: Math.max(0.5, Math.round(((b.expiresAtMs - nowMs) / 3_600_000) * 10) / 10),
+    summary: b.summary,
+  }));
+
+  const noticeBoard = (input.noticeBoard || [])
+    .slice(0, 10)
+    .map((n) => ({
+      id: n.id,
+      category: n.category || 'system',
+      title: n.title || n.message || '',
+      summary: n.message || n.title || '',
+      createdAtMs: n.createdAtMs ?? (n.ts ? Date.parse(n.ts) : nowMs),
+    }));
+
+  const decor = input.homeDecor;
+  const byId = new Map(HOME_DECOR_CATALOG.map((x) => [x.id, x]));
+  const homePassives = computeHomePassiveBonuses(decor);
+  const bedPlaced = decor?.placed?.['bedroom.furniture'];
+  const sleepLinkUnlocked = bedPlaced === 'bd_bed_single' || bedPlaced === 'bd_bed_whale';
+
+  const rooms: UiHomeRoomView[] = ROOM_ORDER.map((rid) => ({
+    id: rid,
+    label: HOME_ROOM_LABEL[rid],
+    sleepLinkUnlocked: rid === 'bedroom' ? sleepLinkUnlocked : false,
+    slots: SLOT_ORDER.map((sid) => {
+      const itemId = decor?.placed?.[`${rid}.${sid}`] ?? null;
+      const item = itemId ? byId.get(itemId) : undefined;
+      return {
+        slot: sid,
+        slotLabel: HOME_SLOT_LABEL[sid],
+        itemId: item?.id ?? null,
+        itemName: item?.name ?? '空槽位',
+        tierLabel: item ? HOME_ITEM_TIER_LABEL[item.tier] : '',
+        comfort: item?.comfort ?? 0,
+        effectText: item?.effectText ?? '尚未摆放家居（由她积攒自有资金购置）',
+      };
+    }),
+  }));
+
+  const ownedSet = new Set(decor?.ownedIds ?? []);
+  const cabinetOwned = ownedSet.has('lr_cabinet_honor') || Boolean(decor?.honorCabinet?.length);
+  const lockedOutputs = (input.workOutputs || []).filter((w) => w.lockedInCabinet);
+  const cabinetRaw = decor?.honorCabinet ?? [];
+  const cabinetSlots: NonNullable<UiSnapshotV2['honorCabinet']>['slots'] = [];
+  if (cabinetOwned) {
+    for (let i = 0; i < 6; i += 1) {
+      const entry = cabinetRaw[i];
+      const work = !entry && lockedOutputs[i] ? lockedOutputs[i] : null;
+      if (entry) {
+        cabinetSlots.push({
+          index: i,
+          empty: false,
+          id: entry.id,
+          kind: entry.kind,
+          title: entry.title,
+          note: entry.note,
+          lockedInCabinet: true,
+        });
+      } else if (work) {
+        cabinetSlots.push({
+          index: i,
+          empty: false,
+          id: work.id,
+          kind: 'work_output',
+          title: work.name,
+          note: work.qualityLabel || '',
+          lockedInCabinet: true,
+        });
+      } else {
+        cabinetSlots.push({ index: i, empty: true });
+      }
+    }
+  }
+  const filledCabinet = cabinetSlots.filter((s) => !s.empty);
+  const baselineBonus = Math.min(5, filledCabinet.length);
+  const kindsSet = new Set(filledCabinet.map((s) => s.kind).filter(Boolean));
+  const setBonusReady = kindsSet.has('trophy') && kindsSet.has('work_output') && kindsSet.has('souvenir');
+
+  const wallOwned = ownedSet.has('lr_photo_wall') || Boolean((input.photos || []).some((p) => p.pinnedToWall));
+  const wallPhotos = (input.photos || []).filter((p) => p.pinnedToWall).slice(0, 6).map((p) => ({
+    id: p.id,
+    handle: p.handle,
+    title: p.title,
+    caption: p.caption,
+    storyText: p.storyText,
+    dateKey: p.dateKey,
+    city: p.city,
+    previewUrl: p.previewUrl,
+  }));
+
+  const souvenirRem = Math.max(0, Math.round(input.souvenirRemaining ?? 150));
+
+  return {
+    schemaVersion: 2,
+    generatedAtMs: nowMs,
+    header: {
+      locationLabel,
+      currentPlaceLabel,
+      homeTownLabel,
+      inTrip: input.inTrip,
+      ...(input.roomTypeLabel ? { roomTypeLabel: input.roomTypeLabel } : {}),
+      isSleeping: input.isSleeping,
+      activeBuffs,
+      ownCash: input.ownCash,
+      allowanceCash: input.allowanceCash,
+      totalCashMirror: input.totalCash,
+    },
+    noticeBoard,
+    ...(input.rhythm ? { rhythm: { ...input.rhythm, readOnly: true as const } } : {}),
+    ledgerView: input.ledgerView,
+    courses: input.courses,
+    souvenirAllowance: {
+      used: Math.max(0, 150 - souvenirRem),
+      limit: 150,
+      remaining: souvenirRem,
+    },
+    workshopDir: join(input.dataDir, 'mods'),
+    homeRooms: {
+      comfortScore: homePassives.comfortScore,
+      comfortTitle: homePassives.comfortTitle || '朴素小家',
+      sleepLinkUnlocked,
+      ownedIds: [...(decor?.ownedIds ?? [])],
+      ownedCount: (decor?.ownedIds ?? []).length,
+      legacyKitchenSlots: [...(decor?.legacyKitchenSlots ?? [])],
+      mergedCaps: {
+        decayRelief: { current: input.effectivePassives.decayRelief, max: MERGED_GLOBAL_CAPS.decayRelief },
+        loadRelief: { current: input.effectivePassives.loadRelief, max: MERGED_GLOBAL_CAPS.loadRelief },
+        knowledgeEfficiency: { current: input.effectivePassives.knowledgeEfficiency, max: MERGED_GLOBAL_CAPS.knowledgeEfficiency },
+        craftQualityBonus: { current: input.effectivePassives.craftQualityBonus, max: MERGED_GLOBAL_CAPS.craftQualityBonus },
+      },
+      rooms,
+    },
+    workbenchCatalog: {
+      total: 56,
+      stations: ['tea', 'weave', 'photo', 'book', 'agro', 'music_studio', 'art_atelier'],
+    },
+    honorCabinet: {
+      owned: cabinetOwned,
+      price: 3200,
+      baselineBonus,
+      baselineCap: 5,
+      setBonusReady,
+      slots: cabinetSlots,
+    },
+    photoWall: {
+      owned: wallOwned,
+      price: 240,
+      items: wallPhotos,
+    },
+    artifactsGallery: {
+      articles: [],
+      photos: input.photos || [],
+    },
+    hobbiesAndCompetition: undefined,
+    modSlotCards: input.modSlotCards ?? [],
+  };
+}

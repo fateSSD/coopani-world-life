@@ -113,11 +113,11 @@ test('芦花塘信用社：动态额度、微息提前还款与 journey 防套�
     const b1 = await loanTool.handler({ action: 'borrow', amount: 1000, term_days: 14, purpose: '备战考厨师证' });
     assert.match(b1.text, /借了 1000 元/);
 
-    // 检查 life-public.json：cash=2000，但 unpaidDebt=1000 => freeCash=1000 => travelAllowance=700
+    // 检查 life-public.json：cash=2000，unpaidDebt=1000 => travelAllowance = round2(2000 - 1000) = 1000（v2 双账户直扣，取消 0.7 乘数）
     const pub1 = JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8'));
     assert.equal(pub1.ledger.cash, 2000);
     assert.equal(pub1.ledger.unpaidDebt, 1000);
-    assert.equal(pub1.ledger.travelAllowance, 700);
+    assert.equal(pub1.ledger.travelAllowance, 1000);
     assert.equal(pub1.ledger.hasOverdueLoan, false);
 
     // 再借第 2 笔 600 元（凑满 1600 额度）

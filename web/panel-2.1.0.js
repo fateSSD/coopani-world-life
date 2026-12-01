@@ -1,0 +1,3806 @@
+/*
+ * 模拟鱼生面板（2.1.0 · 芦花塘手账风 5 主导航可扩展界面，原生 ES module 零打包直跑）。
+ *
+ * 架构红线：
+ *   - 固定 5 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ extensions（扩展）；
+ *   - 二级胶囊 + 通用抽屉/模态阅览器（ArtifactViewerModal）+ 4/5 期声明式只读插件插槽（renderModSlots）；
+ *   - 绝对只读区 vs 唯二允许用户手点的玩法交互（住处搬迁 move / 农牧场打理 farm）；
+ *   - 全站点日期时间一律经 fmtLocal（Asia/Shanghai）格式化，禁止裸截 ISO 字符串；禁止双参 createElement；所有 ctx.invoke 传数组。
+ */
+
+const QQ_GROUP = '284525159';
+
+const TEXT = {
+  zh: {
+    loading: '正在翻开她的手账…',
+    empty: '暂无记录。',
+    helpTitle: '状态灯说明',
+    helpOn: '绿',
+    helpOnDesc: '运行正常。',
+    helpOff: '灰',
+    helpOffDesc: '未启用（如未装旅行或未配城服），属于正常。',
+    helpErr: '红',
+    helpErrDesc: '已配置但异常，悬停看原因。',
+    helpHint: '四盏灯依次代表：过日子 · 本城/Hub · 旅行同步 · 外部天气。',
+    fbLead: '问题反馈与建议',
+    fbBug: '复制诊断',
+    fbWant: '复制建议模板',
+    fbOpenBug: '报 bug ↗',
+    fbOpenWant: '提需求 ↗',
+    fbCopied: '已复制 ✓',
+    fbAddr: '仓库：',
+    fbGroupLead: 'QQ 群：',
+    fbWhy: '仅复制脱敏版本号与当前状态，点右侧链接可粘贴至 Issue。',
+    sponsorTitle: '支持作者（支付宝资助）',
+    sponsorLoading: '正在加载收款码…',
+    sponsorFail: '收款码加载失败，可收起后重试。',
+    sponsorCaption: '打开支付宝扫一扫，纯自愿随缘支持，感谢喜欢模拟鱼生。',
+    who: '此刻概览',
+    visits: '陪伴天数',
+    visitDays: '近 7 天 {n} 天',
+    noVisit: '近 7 天暂无',
+    visitsHint: '含今日以内',
+    job: '当前营生',
+    certs: '证书',
+    knowledge: '见识',
+    knowledgeHint: '影响考证胜算与写作摆摊门槛，读书或高阶工作涨',
+    fitness: '体质',
+    fitnessHint: '运动/体力活/收菜涨，加快睡眠回精',
+    verSelf: 'v{v}',
+    verNew: 'v{v} → v{new}',
+    verHint: '新版本 {new} 已在市场上',
+    noJob: '暂无营生',
+    home: '住处',
+    rent: '租',
+    own: '自有',
+    money: '现金',
+    goals: '目标',
+    moves: '住处、换街与多城迁居',
+    streetsTitle: '本城街道（换街不收押金）',
+    townsTitle: 'Hub 多城迁居（开放城市免押金切换）',
+    moveTownTo: '迁居此城',
+    townMoveNote: '迁城免押金并自动切换本城风貌、行业加成、同城委托与免邮鱼市街；与 life_move 共用同一本账。',
+    moveStreetTo: '搬去这里',
+    streetMoveNote: '换街免押金，仅在本城生效；与 life_move 共用同一本账。',
+    livingHere: '现居',
+    moveTo: '搬过去',
+    cantMove: '自有资金不足',
+    moving: '办理中…',
+    moveNote: '换房押二付一（扣自有资金，老房子押金不退）；住得越好日常损耗越慢，种植槽与鸡舍/鱼池也越多。',
+    noGoal: '暂未定目标。',
+    left: '还差 ¥{n}',
+    canNow: '攒够了，可以办了',
+    achieved: '已达成',
+    vitals: '五条需求',
+    asleep: '正在安睡',
+    asleepLeft: '还剩 {h} 小时（醒来精力约 {e}）',
+    acting: '正在做：{label}',
+    actingLeft: '还剩 {m} 分钟（{p}%）',
+    mindBody: '身心与挂念',
+    calm: '身心平稳，暂无待催事项。',
+    none: '—',
+    town: '住',
+    hubMode: 'Hub v1 多城',
+    server: '读服务器',
+    townOwn: '自定义',
+    builtin: '内置',
+    noJourney: '未装旅行扩展（仅本地过日子）',
+    onRoad: '在路上 → {to}（出发地 {from}）',
+    reload: '重读城设定',
+    recoveredBak: '主档损坏，已从备份恢复。',
+    recoveredFresh: '新档案启动（已读取服务器设定）。',
+  },
+  en: {
+    loading: 'Opening her journal…',
+    empty: 'Nothing yet.',
+    helpTitle: 'Status lamps',
+    helpOn: 'Green',
+    helpOnDesc: 'healthy.',
+    helpOff: 'Grey',
+    helpOffDesc: 'disabled (normal).',
+    helpErr: 'Red',
+    helpErrDesc: 'configured but failing; hover dot for details.',
+    helpHint: 'Daily life · Town/Hub · Journey · Weather.',
+    fbLead: 'Feedback & Issues',
+    fbBug: 'Copy diagnostics',
+    fbWant: 'Copy state',
+    fbOpenBug: 'Report bug ↗',
+    fbOpenWant: 'Request feature ↗',
+    fbCopied: 'Copied ✓',
+    fbAddr: 'Repo: ',
+    fbGroupLead: 'QQ group: ',
+    fbWhy: 'Copies sanitized version & state, then paste into GitHub Issue.',
+    sponsorTitle: 'Support the author (Alipay)',
+    sponsorLoading: 'Loading QR code…',
+    sponsorFail: 'Failed to load QR code. Collapse and reopen to retry.',
+    sponsorCaption: 'Scan with Alipay — purely voluntary support. Thank you!',
+    who: 'Overview',
+    visits: 'Visits',
+    visitDays: '{n}d / 7d',
+    noVisit: '0d / 7d',
+    visitsHint: 'recent 7 days',
+    job: 'Doing',
+    certs: 'Certs',
+    knowledge: 'Knowledge',
+    knowledgeHint: 'decides exam pass chance and writing stall threshold',
+    fitness: 'Fitness',
+    fitnessHint: 'speeds up sleep recovery',
+    verSelf: 'v{v}',
+    verNew: 'v{v} → v{new}',
+    verHint: 'Version {new} is out',
+    noJob: 'idle',
+    home: 'Home',
+    rent: 'rent',
+    own: 'owned',
+    money: 'Cash',
+    goals: 'Goals',
+    moves: 'Housing, Streets & Hub Migration',
+    streetsTitle: 'Streets in town (no deposit)',
+    townsTitle: 'Hub Towns (free relocation)',
+    moveTownTo: 'Relocate here',
+    townMoveNote: 'Switching town on Hub costs no deposit and updates town buffs & local errands.',
+    moveStreetTo: 'Move here',
+    streetMoveNote: 'Changing streets costs no deposit; same books as life_move.',
+    livingHere: 'here',
+    moveTo: 'Move',
+    cantMove: 'short',
+    moving: 'moving…',
+    moveNote: 'Two months deposit upfront from ownCash; better housing gives more garden slots & ranch pens.',
+    noGoal: 'No goal set.',
+    left: '¥{n} left',
+    canNow: 'ready',
+    achieved: 'done',
+    vitals: 'Needs',
+    asleep: 'Sleeping',
+    asleepLeft: '{h}h left (~{e} energy on wake)',
+    acting: 'Doing: {label}',
+    actingLeft: '{m}m left ({p}%)',
+    mindBody: 'Mood, Rhythm & Alerts',
+    calm: 'All steady.',
+    none: '—',
+    town: 'Lives in',
+    hubMode: 'Hub v1',
+    server: 'server',
+    townOwn: 'custom',
+    builtin: 'built-in',
+    noJourney: 'Journey not installed.',
+    onRoad: 'Traveling to {to} (from {from})',
+    reload: 'Reload town',
+    recoveredBak: 'Recovered from backup.',
+    recoveredFresh: 'Fresh save initialized.',
+  },
+};
+
+const t = (lang, key, vars) => {
+  const dict = TEXT[lang] || TEXT.zh;
+  let s = dict[key] != null ? dict[key] : (TEXT.zh[key] || key);
+  if (vars) for (const k of Object.keys(vars)) s = s.replace(`{${k}}`, vars[k]);
+  return s;
+};
+
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+
+function fmtLocal(iso, mode = 'mdhm') {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return String(iso);
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (k) => parts.find((p) => p.type === k)?.value || '';
+  const mmdd = `${get('month')}-${get('day')}`;
+  const hh = get('hour') === '24' ? '00' : get('hour');
+  const hm = `${hh}:${get('minute')}`;
+  if (mode === 'hm') return hm;
+  if (mode === 'md') return mmdd;
+  if (mode === 'full') return `${get('year')}-${mmdd} ${hm}`;
+  return `${mmdd} ${hm}`;
+}
+
+const EFFECT_RULE = {
+  food: { label: '饱腹', short: '饱', max: 80, weight: 1, step: 1 },
+  energy: { label: '精力', short: '精', max: 80, weight: 1, step: 1 },
+  clean: { label: '清洁', short: '洁', max: 80, weight: 1, step: 1 },
+  fun: { label: '娱乐', short: '娱', max: 80, weight: 1, step: 1 },
+  social: { label: '社交', short: '社', max: 80, weight: 1, step: 1 },
+  knowledge: { label: '见识', short: '识', max: 10, weight: 20, step: 0.1 },
+  fitness: { label: '体质', short: '体', max: 5, weight: 40, step: 0.05 },
+};
+
+const CAT_LABEL = {
+  produce: '鲜蔬农产',
+  food: '料理熟食',
+  craft: '手作文创',
+  writing: '写作出版',
+  photo: '影像周边',
+  music_media: '音像曲谱',
+  art_print: '画作印品',
+};
+
+const ORIGIN_LABEL = {
+  'home-grown': '自种',
+  ranch: '自家牧场',
+  'town-buy': '街坊',
+  market: '早市',
+};
+
+const KIND_LABEL = {
+  veg: '蔬菜',
+  starch: '粮薯',
+  fruit: '鲜果',
+  herb: '香草',
+  egg_dairy: '蛋奶',
+  meat: '肉类',
+  fish: '鲜鱼',
+  craft_mat: '手作材料',
+};
+
+const DEFAULT_STALL_RULES = [
+  {
+    category: 'produce',
+    label: '鲜蔬农产',
+    requirement: '自家种植收成或养殖产出的肉蛋奶鱼入储物篮；未种养时 ≤20 元可按早市现批转卖（利润薄），>20 元或指定鲜蔬摊需自产农牧货',
+    costFormula: '用自产蔬果肉蛋奶鱼仅扣 3 元/批打包保鲜费；现批进货另扣约定价 60%/份',
+    energyNote: '扣 3–12 精力',
+    examples: '香葱、蜜薯红薯、鲜鸡蛋、鲜牛奶、塘养鲜鱼',
+  },
+  {
+    category: 'food',
+    label: '料理熟食',
+    requirement: '≤25 元家常小吃或使用已做好的「成品菜格」不限；>25 元现做需「厨师证 / 烹饪≥10 / 小烤箱 / 老小区及以上厨房」其一',
+    costFormula: '先消耗成品菜格（整批仅 2 元打包保鲜费）；再耗储物篮原料（3 元/份油盐费）；无囤货早市现买原料（定价 38%/份，持厨师证 28%）',
+    energyNote: '扣 4–18 精力',
+    examples: '炭烤红薯、番茄鸡蛋汤、西红柿炖牛腩、鲜香菇滑鸡煲',
+  },
+  {
+    category: 'writing',
+    label: '写作出版',
+    requirement: '≤25 元小书签/手抄单不限；>25 元需「见识≥15 / 文字≥10 / 二手笔记本电脑」其一',
+    costFormula: '纸笔排版底费 8 元/批（有电脑降为 3 元，10 元以内小件 3 元）+ 印刷装帧费 25%–30%/份',
+    energyNote: '耗心神：扣 6–22 精力',
+    examples: '城市随笔集、手绘攻略册、手写诗签本',
+  },
+  {
+    category: 'craft',
+    label: '手作文创',
+    requirement: '≤25 元小物不限；>25 元需「手作≥5 / 老式缝纫机」其一',
+    costFormula: '毛线/陶土/布料/包装耗材费按定价 38%/份（手作≥20 或有缝纫机降至 30%）',
+    energyNote: '扣 5–20 精力',
+    examples: '陶土小摆件、拼微缩书屋、刺绣茶垫',
+  },
+  {
+    category: 'photo',
+    label: '影像周边',
+    requirement: '≤15 元小贴纸/照片卡不限；>15 元需「二手胶片微单 / 影像≥10」其一',
+    costFormula: '冲扫底费 6 元/批（10 元以内 3 元）+ 相纸冲印费 30%/份',
+    energyNote: '扣 4–16 精力',
+    examples: '胶片明信片、旅途风光画册、拍立得照片',
+  },
+  {
+    category: 'music_media',
+    label: '音像曲谱',
+    requirement: '≤25 元乐谱小样不限（或有作品仓成品）；>25 元现制需「艺术熟练度 ≥ 5 / 任一音乐装备」其一',
+    costFormula: '优先消耗声乐录编台/出工作品仓成品（仅 2 元包装费）；无囤货按定价 32%/份耗材母带费',
+    energyNote: '扣 5–18 精力',
+    examples: '民谣小样磁带、独奏谱集、黑胶典藏唱片、原声套盒',
+  },
+  {
+    category: 'art_print',
+    label: '画作印品',
+    requirement: '≤25 元手绘明信片贴纸不限（或有作品仓成品）；>25 元现制需「艺术熟练度 ≥ 5 / 任一美术装备」其一',
+    costFormula: '优先消耗丹青画案/出工作品仓成品（仅 2 元装裱袋费）；无囤货按定价 32%/份画材微喷费',
+    energyNote: '扣 5–18 精力',
+    examples: '手绘明信片、真丝团扇、插画志、框装主题油画、设定画集',
+  },
+];
+
+function budgetOfPrice(price) {
+  const p = Math.max(1, Math.min(999, Math.round(Number(price) || 1)));
+  return p <= 150 ? p * 2 : Math.min(450, 300 + Math.round(Math.sqrt(p - 150) * 10));
+}
+
+function quantEffect(val, step, mode) {
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  const u = mode === 'floor' ? Math.floor((val + 1e-9) / step) : Math.round(val / step);
+  return Math.round(u * step * 100) / 100;
+}
+
+function defaultEffects(price) {
+  const p = Math.max(1, Math.min(999, Math.round(Number(price) || 1)));
+  if (p <= 3) return { food: 3 };
+  const food = Math.min(80, Math.max(4, Math.round(p * 0.9)));
+  const fun = Math.min(40, Math.max(0, Math.round(p * 0.35)));
+  const out = { food };
+  if (fun >= 2) out.fun = fun;
+  return out;
+}
+
+function resolveStallEffects(effects, price) {
+  if (!effects || typeof effects !== 'object') return defaultEffects(price);
+  const picked = {};
+  const origCost = {};
+  let total = 0;
+  for (const [k, r] of Object.entries(EFFECT_RULE)) {
+    const raw = Number(effects[k]);
+    if (!Number.isFinite(raw) || raw <= 0) continue;
+    const v = Math.min(r.max, quantEffect(raw, r.step, 'round'));
+    if (v <= 0) continue;
+    picked[k] = v;
+    origCost[k] = v * r.weight;
+    total += origCost[k];
+  }
+  const keys = Object.keys(picked);
+  if (!keys.length) return defaultEffects(price);
+  const b = budgetOfPrice(price);
+  if (total > b + 1e-6) {
+    const ratio = b / total;
+    let remain = b;
+    for (const k of keys) {
+      const r = EFFECT_RULE[k];
+      const sc = Math.min(r.max, quantEffect(picked[k] * ratio, r.step, 'floor'));
+      const af = quantEffect((remain + 1e-9) / r.weight, r.step, 'floor');
+      const v = Math.max(0, Math.min(sc, af));
+      if (v > 0) {
+        picked[k] = v;
+        remain = Math.max(0, Math.round((remain - v * r.weight) * 100) / 100);
+      } else delete picked[k];
+    }
+    if (!Object.keys(picked).length && remain > 0) {
+      const byPrio = [...keys].sort((a, z) => (origCost[z] || 0) - (origCost[a] || 0));
+      for (const k of byPrio) {
+        const r = EFFECT_RULE[k];
+        if (remain + 1e-9 >= r.step * r.weight) {
+          const v = Math.min(r.max, quantEffect((remain + 1e-9) / r.weight, r.step, 'floor'));
+          if (v > 0) { picked[k] = v; break; }
+        }
+      }
+    }
+  }
+  return Object.keys(picked).length ? picked : defaultEffects(price);
+}
+
+function fmtEffectsText(fx, compact = false) {
+  if (!fx) return '';
+  const parts = [];
+  for (const [k, r] of Object.entries(EFFECT_RULE)) {
+    const v = Number(Number(fx[k] || 0).toFixed(2));
+    if (v > 0) parts.push(`${compact ? r.short : r.label}+${v}`);
+  }
+  return parts.join(compact ? ' ' : ' / ');
+}
+
+const STYLE_ID = 'life-panel-style-v210-reed';
+function ensureStyle(root) {
+  const doc = root.ownerDocument || document;
+  if (doc.getElementById(STYLE_ID)) return;
+  const s = doc.createElement('style');
+  s.id = STYLE_ID;
+  s.textContent = `
+:root {
+  --bg-canvas: #F4F6F1;
+  --bg-card: #FCFDFB;
+  --bg-subtle: #E9EFE5;
+  --border-soft: #D3DEC9;
+  --shadow-card: 0 2px 10px rgba(45, 62, 49, 0.06);
+
+  --reed-primary: #56755B;
+  --reed-soft: #E4EDE3;
+  --reed-border: #B8CBB6;
+  --reed-gold: #9A7434;
+  --reed-gold-bg: #F7F1E1;
+  --reed-gold-border: #DEC896;
+
+  --text-primary: #27332A;
+  --text-secondary: #546458;
+  --text-muted: #7B8B7E;
+
+  --cash-own: #9A7434;
+  --cash-own-bg: #F7F1E1;
+  --cash-allow: #3D757D;
+  --cash-allow-bg: #E7F2F3;
+
+  --action-farm: #4B7F5C;
+  --state-ok: #4F8260;
+  --state-warn: #C57B3E;
+  --state-danger: #B95454;
+
+  --mood-cozy: #D88A4C;
+  --mood-focus: #4B749F;
+  --mood-pride: #B88B2B;
+  --mood-fatigue: #84779C;
+  --mood-gloom: #627B8E;
+}
+
+.lf {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  padding: 10px 12px;
+  border-radius: 14px;
+  position: relative;
+}
+.lf * { box-sizing: border-box; }
+.lf [hidden], .lf-subpanel[hidden] { display: none !important; }
+.lf .num, .lf-num { font-variant-numeric: tabular-nums; }
+
+/* 吸顶芦苇色全局顶栏（左位置·中双账·右时段与状态） */
+.lf-sticky-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: linear-gradient(180deg, rgba(248, 250, 246, 0.98) 0%, rgba(235, 241, 232, 0.96) 100%);
+  border: 1px solid var(--reed-border);
+  border-left: 3.5px solid var(--reed-primary);
+  border-radius: 13px;
+  padding: 11px 14px;
+  margin-bottom: 11px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lf-sticky-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  align-items: center;
+}
+@media (min-width: 620px) {
+  .lf-sticky-grid {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 14px;
+  }
+}
+.lf-head-loc {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+.lf-sticky-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--reed-border);
+}
+.lf-loc-pill {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border: 1px solid var(--reed-border);
+  border-radius: 999px;
+  padding: 4px 12px;
+  white-space: nowrap;
+}
+.lf-home-pill {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--reed-gold);
+  background: var(--reed-gold-bg);
+  border: 1px solid var(--reed-gold-border);
+  border-radius: 999px;
+  padding: 4px 12px;
+  white-space: nowrap;
+}
+.lf-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.lf-time-badge {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--reed-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lf-sleep-pill {
+  font-size: 12px;
+  font-weight: 650;
+  color: #4c3b6e;
+  background: #ede9fe;
+  border: 1px solid #d8cff7;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.lf-sleep-bar, .lf-act-bar {
+  flex: 1 1 280px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.lf-sleep-bar { background: #f3effc; border: 1px solid #d8cff7; color: #4c3b6e; }
+.lf-act-bar { background: var(--reed-soft); border: 1px solid var(--reed-border); color: var(--reed-primary); }
+.lf-sleep-track { flex: 1 1 90px; min-width: 72px; height: 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.85); border: 1px solid rgba(0, 0, 0, 0.06); overflow: hidden; }
+.lf-sleep-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7c68b8, #5b4b8a); transition: width .3s ease; }
+.lf-act-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--reed-primary), var(--action-farm)); transition: width .3s ease; }
+.lf-buff-pill {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--reed-gold-bg);
+  border: 1px solid var(--reed-gold-border);
+  color: var(--reed-gold);
+  cursor: pointer;
+}
+.lf-cash-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lf-cash-pill {
+  font-size: 13.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 5px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lf-cash-pill.own { color: var(--cash-own); background: var(--cash-own-bg); border: 1px solid var(--reed-gold-border); }
+.lf-cash-pill.allow { color: var(--cash-allow); background: var(--cash-allow-bg); border: 1px solid #b5d2d6; }
+.lf-buff-pop {
+  background: var(--bg-card);
+  border: 1px solid var(--reed-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-card);
+}
+
+/* 二级胶囊栏 */
+.lf-subcaps {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 3px 2px 9px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+  scrollbar-width: thin;
+}
+.lf-subcap {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lf-subcap[data-on="1"] {
+  background: var(--reed-primary);
+  color: #FCFDFB;
+  border-color: var(--reed-primary);
+  font-weight: 650;
+}
+.lf-subcap.action-cap[data-on="1"] {
+  background: var(--action-farm);
+  border-color: var(--action-farm);
+  color: #fff;
+}
+
+.lf-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-soft);
+  border-radius: 13px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-card);
+}
+.lf-card.action-zone {
+  border-color: rgba(75, 127, 92, 0.45);
+  border-left: 3.5px solid var(--action-farm);
+}
+.lf-card h3 { font-size: 14.5px; font-weight: 700; color: var(--text-primary); margin: 0 0 9px; }
+.lf-muted { color: var(--text-muted); font-size: 12.5px; margin: 0; }
+.lf-sec { color: var(--text-secondary); font-size: 12.5px; margin: 0; line-height: 1.55; }
+.lf-sub { color: var(--text-secondary); font-size: 13px; margin: 0 0 10px; line-height: 1.55; }
+.lf-subh { font-size: 12.5px; font-weight: 650; color: var(--text-primary); margin: 9px 0 6px; }
+.lf-note-line { margin: 9px 0 0; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+.lf-hero-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; }
+.lf-ver { font-size: 11.5px; color: var(--text-muted); }
+.lf-ver[data-new="1"] { padding: 2px 8px; border-radius: 999px; background: #fdf0f0; color: var(--state-danger); border: 1px solid #f2bcbc; font-weight: 650; }
+.lf-tag { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border-soft); }
+.lf-tag.hub { background: var(--cash-allow-bg); color: var(--cash-allow); border-color: #b5d2d6; font-weight: 650; }
+
+.lf-grid2 { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 12px; }
+.lf-grid3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 9px; }
+.lf-cabinet-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+@media (min-width: 560px) {
+  .lf-grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lf-cabinet-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+.lf-note { margin: 0 0 10px; padding: 9px 13px; border-radius: 10px; background: var(--reed-gold-bg); border: 1px solid var(--reed-gold-border); color: var(--reed-gold); font-size: 12.5px; line-height: 1.55; }
+.lf-alert { margin: 0 0 10px; padding: 10px 13px; border-radius: 10px; background: #fdf0f0; border: 1px solid #f2bcbc; border-left: 3.5px solid var(--state-danger); color: #8c2f2f; font-size: 12.5px; line-height: 1.55; }
+.lf-alert .t { font-weight: 700; margin-bottom: 2px; font-size: 12px; }
+.lf-action-banner {
+  background: var(--reed-soft);
+  border: 1px solid var(--reed-border);
+  border-left: 3.5px solid var(--action-farm);
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  color: #2b593a;
+  font-weight: 600;
+}
+.lf-guide-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.lf-guide-box ul { margin: 5px 0 0 18px; padding: 0; }
+
+/* 城市特色突出高亮样式 */
+.lf-city-featured-box {
+  background: linear-gradient(135deg, #FCFDFB 0%, var(--reed-gold-bg) 100%);
+  border: 1px solid var(--reed-gold-border);
+  border-left: 4px solid var(--reed-gold);
+}
+.lf-job-card.city-featured,
+.lf-studio-card.city-featured {
+  border: 1.5px solid var(--reed-gold-border);
+  border-left: 3.5px solid var(--reed-gold);
+  background: linear-gradient(180deg, #FCFDFB 0%, #FAF5E8 100%);
+}
+.lf-chip.city {
+  background: var(--reed-gold-bg);
+  border-color: var(--reed-gold-border);
+  color: var(--reed-gold);
+  font-weight: 700;
+}
+
+/* 进度条与五条/五维 */
+.lf-vital { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.lf-vital:last-child { margin-bottom: 0; }
+.lf-vital .k { flex: 0 0 46px; font-size: 12.5px; color: var(--text-primary); font-weight: 600; }
+.lf-vital .track { flex: 1 1 auto; height: 9px; border-radius: 999px; background: var(--bg-subtle); overflow: hidden; }
+.lf-vital .fill { height: 100%; border-radius: 999px; transition: width .3s ease; }
+.lf-vital .n { flex: 0 0 36px; text-align: right; font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.lf-vital.low .k, .lf-vital.low .n { color: var(--state-danger); font-weight: 700; }
+
+.lf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.lf-chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--bg-subtle); border: 1px solid var(--border-soft); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.lf-chip.good { background: var(--reed-soft); border-color: var(--reed-border); color: var(--state-ok); }
+.lf-chip.warn { background: #fdf3ea; border-color: #f0cca8; color: var(--state-warn); }
+.lf-chip.bad { background: #fdf0f0; border-color: #f2bcbc; color: var(--state-danger); }
+.lf-chip.info { background: var(--cash-allow-bg); border-color: #b5d2d6; color: var(--cash-allow); }
+.lf-chip.own { background: var(--cash-own-bg); border-color: var(--reed-gold-border); color: var(--cash-own); }
+
+.lf-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 9px; }
+.lf-stat { padding: 9px 11px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--bg-canvas); }
+.lf-stat .lab { font-size: 11.5px; color: var(--text-muted); display: block; margin-bottom: 3px; }
+.lf-stat .val { font-size: 15px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.lf-stat .sub2 { font-size: 11.5px; color: var(--text-secondary); margin-top: 3px; }
+.lf-stat.own .val { color: var(--cash-own); }
+.lf-stat.allow .val { color: var(--cash-allow); }
+
+details.lf-fold summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; color: var(--text-primary); }
+details.lf-fold summary::-webkit-details-marker { display: none; }
+details.lf-fold summary .hint { font-size: 12px; font-weight: 400; color: var(--text-muted); }
+details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px dashed var(--border-soft); }
+
+/* 按钮分级：普通查看 vs --action-farm 唯二玩法按钮 */
+.lf-btn { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 8px; border: 1px solid var(--border-soft); background: var(--bg-card); color: var(--text-primary); cursor: pointer; text-decoration: none; display: inline-block; }
+.lf-btn:hover:not(:disabled) { background: var(--bg-subtle); }
+.lf-btn:disabled { opacity: .52; cursor: not-allowed; }
+.lf-btn.sm { font-size: 12px; padding: 4px 10px; }
+.lf-btn.primary { border-color: #b5d2d6; background: var(--cash-allow-bg); color: var(--cash-allow); font-weight: 650; }
+.lf-btn.farm-act { border-color: var(--action-farm); background: var(--action-farm); color: #fff; font-weight: 650; }
+.lf-btn.farm-act:hover:not(:disabled) { background: #3b684a; }
+.lf-btn.danger { border-color: #f2bcbc; background: #fdf0f0; color: var(--state-danger); }
+
+.lf-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; }
+.lf-tab[data-on="1"] { border-color: var(--reed-primary); background: var(--reed-primary); color: #FCFDFB; font-weight: 650; }
+.lf-mkt-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.lf-mkt-head h3 { margin: 0; }
+.lf-subsec { margin-top: 11px; padding-top: 10px; border-top: 1px dashed var(--border-soft); }
+.lf-skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 7px; margin-top: 6px; }
+.lf-skill-cell { padding: 6px 10px; border-radius: 9px; border: 1px solid var(--border-soft); background: var(--bg-canvas); display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.lf-skill-cell.active { border-color: var(--reed-border); background: var(--reed-soft); color: var(--reed-primary); font-weight: 650; }
+
+/* 公告条、职业/工坊/农牧卡 */
+.lf-notice-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--bg-card); margin-bottom: 9px; font-size: 12px; }
+.lf-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.lf-mood-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; margin-top: 5px; }
+.lf-mood-row .mk { flex: 0 0 54px; color: var(--text-secondary); }
+.lf-mood-row .mt { flex: 1 1 auto; height: 6px; background: var(--bg-subtle); border-radius: 999px; overflow: hidden; }
+.lf-mood-row .mf { height: 100%; border-radius: 999px; }
+
+.lf-job-card { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 4px; }
+.lf-job-card.blocked { opacity: .82; }
+.lf-studio-card { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 4px; }
+.lf-studio-card.ready { border-color: #bfe0cb; background: #f4faf6; }
+.lf-buff-bar { background: var(--cash-own-bg); border: 1px solid #eed6a5; border-radius: 8px; padding: 7px 10px; margin-bottom: 8px; font-size: 12px; color: #7e5214; }
+.lf-eff-line { font-size: 11px; color: #2b593a; background: #edf6f0; border: 1px solid #bfe0cb; border-radius: 5px; padding: 3px 6px; margin-top: 2px; }
+
+.lf-room-slot { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 3px; }
+.lf-cabinet-cell { border: 1px solid var(--border-soft); border-radius: 10px; padding: 8px; background: var(--bg-canvas); min-height: 74px; display: flex; flex-direction: column; justify-content: space-between; font-size: 12px; }
+.lf-cabinet-cell.empty { border-style: dashed; color: var(--text-muted); align-items: center; justify-content: center; }
+
+.lf-plots { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.lf-plot { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 5px; }
+.lf-plot.ready { border-color: #bfe0cb; background: #edf6f0; }
+.lf-plot.empty { border-style: dashed; min-height: 82px; justify-content: space-between; }
+.lf-plot .ptop { display: flex; justify-content: space-between; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 650; }
+.lf-plot .ptag { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--bg-subtle); color: var(--text-secondary); }
+.lf-plot .pmeta { font-size: 11px; color: var(--text-secondary); display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+.lf-plot .ptrack { height: 6px; border-radius: 999px; background: var(--bg-subtle); overflow: hidden; }
+.lf-plot .pfill { height: 100%; border-radius: 999px; background: var(--cash-allow); }
+.lf-plot.ready .pfill { background: var(--action-farm); }
+.lf-plot .pact { display: flex; gap: 5px; flex-wrap: wrap; margin-top: auto; padding-top: 3px; }
+
+/* 表格、市集与搬家 */
+.lf-table-wrap { overflow-x: auto; width: 100%; margin-top: 6px; border: 1px solid var(--border-soft); border-radius: 9px; }
+.lf-table { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 11.5px; }
+.lf-table thead th { background: var(--bg-subtle); color: var(--text-primary); font-weight: 650; text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border-soft); white-space: nowrap; }
+.lf-table tbody td { padding: 7px 9px; border-bottom: 1px dashed var(--border-soft); color: var(--text-secondary); vertical-align: top; }
+.lf-stall { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--border-soft); }
+.lf-stall:last-child { border-bottom: 0; }
+.lf-stall-l { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.lf-stall-r { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.lf-cat-pill, .lf-fx-pill, .lf-cost-pill, .lf-ship-pill, .lf-income-pill, .lf-spec-pill, .lf-veg-pill {
+  font-size: 11px; padding: 1px 6px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-secondary); white-space: nowrap;
+}
+.lf-income-pill { background: #edf6f0; color: var(--state-ok); font-weight: 650; }
+.lf-move { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--border-soft); }
+.lf-move .nm { flex: 0 0 74px; font-weight: 650; }
+.lf-move .cost { flex: 1 1 auto; font-size: 11.5px; color: var(--text-secondary); }
+.lf-list { margin: 0; padding: 0; list-style: none; }
+.lf-list li { font-size: 12.5px; padding: 5px 0; border-bottom: 1px dashed var(--border-soft); }
+.lf-list li:last-child { border-bottom: 0; }
+
+/* 日记、图库、账本、模态阅览弹窗与抽屉 */
+.lf-diary-wrap { display: flex; flex-wrap: wrap; gap: 10px; }
+.lf-dlist { flex: 0 0 155px; display: flex; flex-direction: column; gap: 5px; }
+.lf-ditem { text-align: left; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--border-soft); background: var(--bg-canvas); cursor: pointer; font: inherit; color: var(--text-primary); }
+.lf-ditem[data-on="1"] { border-color: var(--reed-primary); background: var(--reed-soft); color: var(--reed-primary); font-weight: 650; }
+.lf-dview { flex: 1 1 250px; background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 10px; padding: 12px; }
+.lf-dp { margin: 0 0 8px; font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+.lf-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 9px; margin-top: 8px; }
+.lf-photo-card { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.lf-photo-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; cursor: pointer; background: var(--bg-subtle); }
+.lf-photo-body { padding: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.lf-lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.lf-lib-card { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px; display: flex; flex-direction: column; gap: 5px; }
+.lf-lib-thumbs { display: flex; gap: 5px; flex-wrap: wrap; }
+.lf-lib-thumbs img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border-soft); }
+.lf-form-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+.lf-input, .lf-textarea, .lf-select { font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--bg-card); color: var(--text-primary); }
+.lf-input { flex: 1 1 140px; }
+.lf-textarea { width: 100%; min-height: 54px; resize: vertical; margin-bottom: 6px; }
+.lf-drop { border: 1.5px dashed var(--border-soft); border-radius: 9px; padding: 8px; font-size: 11.5px; color: var(--text-secondary); text-align: center; cursor: pointer; margin-bottom: 6px; background: var(--bg-canvas); }
+.lf-mod-card { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px; margin-bottom: 6px; }
+.lf-diff-box { background: var(--cash-own-bg); border: 1px solid #eed6a5; border-radius: 8px; padding: 8px; margin: 6px 0; font-size: 12px; }
+.lf-preview-pre { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 7px; padding: 8px; font-size: 11.5px; white-space: pre-wrap; max-height: 170px; overflow-y: auto; margin: 6px 0; }
+.lf-feedback { margin: 6px 0; padding: 7px 10px; border-radius: 8px; font-size: 12px; }
+.lf-feedback.ok { background: #edf6f0; border: 1px solid #bfe0cb; color: #2b593a; }
+.lf-feedback.err { background: #fdf0f0; border: 1px solid #f2bcbc; color: var(--state-danger); }
+.lf-sponsor-box { margin-top: 8px; padding: 10px; border-radius: 10px; border: 1px solid var(--border-soft); background: var(--bg-card); display: inline-flex; flex-direction: column; align-items: center; gap: 6px; }
+.lf-sponsor-qr { width: 210px; max-width: 100%; border-radius: 8px; }
+.lf-mail-conv { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 9px; margin-bottom: 6px; cursor: pointer; background: var(--bg-canvas); }
+.lf-mail-conv:hover { background: var(--bg-subtle); }
+.lf-mail-conv[data-on="1"] { border-color: var(--cash-allow); background: var(--cash-allow-bg); }
+.lf-mail-layout { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 8px; }
+@media (min-width: 640px) { .lf-mail-layout { grid-template-columns: minmax(210px, 38%) 1fr; } }
+.lf-mail-list { display: flex; flex-direction: column; }
+.lf-mail-thread { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-soft); background: var(--bg-canvas); display: flex; flex-direction: column; gap: 6px; min-height: 180px; }
+.lf-bubble { padding: 7px 10px; border-radius: 9px; font-size: 12px; max-width: 88%; line-height: 1.5; margin-bottom: 4px; }
+.lf-bubble.peer { background: var(--bg-card); border: 1px solid var(--border-soft); align-self: flex-start; }
+.lf-bubble.mine { background: var(--cash-allow-bg); border: 1px solid #bfddec; align-self: flex-end; }
+.lf-bubble .bmeta { font-size: 10.5px; color: var(--text-muted); margin-top: 3px; }
+.lf-cert-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 7px; margin-top: 6px; }
+.lf-cert { border: 1px solid var(--border-soft); border-radius: 9px; padding: 7px 9px; background: var(--bg-canvas); font-size: 11.5px; display: flex; flex-direction: column; gap: 3px; }
+.lf-cert.ok { border-color: #bfe0cb; background: #edf6f0; }
+.lf-care-box { margin-bottom: 9px; padding: 9px 11px; border-radius: 10px; border: 1px solid #f2bcbc; background: #fdf3ea; display: flex; flex-direction: column; gap: 6px; }
+.lf-care-head { font-weight: 700; color: var(--state-danger); font-size: 12.5px; }
+.lf-care-sub { font-size: 11.5px; color: var(--text-secondary); }
+.lf-care-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.lf-help { font-size: 12px; color: var(--text-secondary); }
+.lf-help ul { margin: 5px 0 0 16px; padding: 0; }
+.lf-help .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
+.lf-modal-backdrop { position: fixed; inset: 0; background: rgba(61, 52, 43, 0.45); z-index: 99; display: flex; align-items: center; justify-content: center; padding: 14px; }
+.lf-modal-sheet { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 14px; width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; padding: 14px 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.18); }
+.lf-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--border-soft); }
+`;
+  doc.head.append(s);
+}
+
+function colorOf(v) {
+  if (v < 30) return 'var(--state-danger)';
+  if (v < 60) return 'var(--state-warn)';
+  return 'var(--state-ok)';
+}
+
+function bindFoldState(fold, store, key, hintEl, closedText, openText) {
+  const sync = () => {
+    const opened = Boolean(fold.open);
+    store[key] = opened;
+    if (hintEl && closedText !== undefined && openText !== undefined) {
+      hintEl.textContent = opened ? openText : closedText;
+    }
+  };
+  fold.open = Boolean(store[key]);
+  if (hintEl && closedText !== undefined && openText !== undefined) {
+    hintEl.textContent = fold.open ? openText : closedText;
+  }
+  fold.addEventListener('toggle', sync);
+  return fold;
+}
+
+const copyText = (str) => {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(str).catch(() => {});
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  } catch { /* ignore */ }
+  return Promise.resolve();
+};
+
+function formatCash(n) {
+  const v = Number(n || 0);
+  return Number.isInteger(v) ? `¥${v}` : `¥${v.toFixed(2)}`;
+}
+
+/* ---------------- 通用组件 1：吸顶双账户全局顶栏 (区分此刻位置与常驻主城) ---------------- */
+function renderStickyHeader(wrap, d, lang, onBuffClick) {
+  const u2 = d.uiV2 || {};
+  const townName = (d.town && d.town.name) || '芦花塘';
+  const streetName = d.street || '';
+  const tierLab = (d.home && d.home.tierLabel) || '';
+  const jPhase = d.journey?.phase || 'home';
+  const jDest = d.journey?.destinationCity || d.journey?.to || '下一站';
+  const fallbackPlace = jPhase === 'traveling'
+    ? `🚄 在途 · 前往${jDest}`
+    : jPhase === 'staying'
+      ? `🧳 外地旅居 · ${d.journey?.city || '外地'}`
+      : `📍 在主城居家${streetName ? ` · ${streetName}` : ''}`;
+  const fallbackHome = `🏡 主城：${townName}${tierLab ? `（${tierLab}）` : ''}`;
+  const hd = u2.header || {
+    locationLabel: jPhase === 'traveling'
+      ? `🚄 前往${jDest}途中`
+      : jPhase === 'staying'
+        ? `🧳 ${d.journey?.city || '外地'}`
+        : `🏡 ${townName} · ${tierLab}`,
+    currentPlaceLabel: fallbackPlace,
+    homeTownLabel: fallbackHome,
+    inTrip: jPhase === 'traveling' || jPhase === 'staying',
+    isSleeping: Boolean(d.asleep),
+    activeBuffs: (d.activeItemBuffs || []).slice(0, 2).map((b) => ({
+      buffId: b.buffId, label: b.itemName, remainingHours: b.remainingHours, summary: b.summary,
+    })),
+    ownCash: d.money?.ownCash ?? d.money?.cash ?? 0,
+    allowanceCash: d.money?.allowanceCash ?? 0,
+  };
+  const placeTxt = hd.currentPlaceLabel || hd.locationLabel || fallbackPlace;
+  const homeTxt = hd.homeTownLabel || fallbackHome;
+
+  const bar = el('div', 'lf-sticky-bar');
+  const grid = el('div', 'lf-sticky-grid');
+
+  const locBox = el('div', 'lf-head-loc');
+  const locPill = el('span', 'lf-loc-pill', placeTxt);
+  locPill.title = '她此刻实际身处的位置（与旅行扩展同步）';
+  const homePill = el('span', 'lf-home-pill', homeTxt);
+  homePill.title = '她的常驻主城与住处（农牧场、居家陈设与本地打工归属地）';
+  locBox.append(locPill, homePill);
+
+  const cashRow = el('div', 'lf-cash-group');
+  const ownPill = el('span', 'lf-cash-pill own', `💰 自有 ${formatCash(hd.ownCash)}`);
+  ownPill.title = '自有资金：用于出工垫资、买房租房、考证、装房与农牧投入';
+  const allowPill = el('span', 'lf-cash-pill allow', `🫧 零花 ${formatCash(hd.allowanceCash)}`);
+  allowPill.title = '零花钱：仅限饮食、旅途基础与小额手信';
+  cashRow.append(ownPill, allowPill);
+
+  const metaCol = el('div', 'lf-head-meta');
+  const timeTxt = `${d.dayPart || ''} ${d.clock || ''}`.trim();
+  if (timeTxt) metaCol.append(el('span', 'lf-time-badge', timeTxt));
+  const hasNew = Boolean(d.versionOutdated && d.latestVersion);
+  const verSpan = el('span', 'lf-ver', hasNew ? t(lang, 'verNew', { v: d.version || '', new: d.latestVersion }) : t(lang, 'verSelf', { v: d.version || '' }));
+  if (hasNew) verSpan.setAttribute('data-new', '1');
+  metaCol.append(verSpan);
+
+  grid.append(locBox, cashRow, metaCol);
+  bar.append(grid);
+
+  const asleepInfo = d.asleep || null;
+  const actInfo = d.activity || null;
+  const hasStatusExtras = Boolean(hd.roomTypeLabel || hd.isSleeping || asleepInfo || actInfo || (hd.activeBuffs && hd.activeBuffs.length));
+  if (hasStatusExtras) {
+    const statusRow = el('div', 'lf-sticky-status');
+    if (hd.roomTypeLabel) statusRow.append(el('span', 'lf-chip info', hd.roomTypeLabel));
+    if (hd.isSleeping || asleepInfo) {
+      const sBar = el('div', 'lf-sleep-bar');
+      const pct = asleepInfo && typeof asleepInfo.progress === 'number'
+        ? Math.max(4, Math.min(100, Math.round(asleepInfo.progress * 100)))
+        : 45;
+      sBar.append(el('strong', null, '🌙 正在安睡'));
+      const trk = el('div', 'lf-sleep-track');
+      const fl = el('div', 'lf-sleep-fill');
+      fl.style.width = `${pct}%`;
+      trk.append(fl);
+      sBar.append(trk);
+      let infoTxt = '休息回精中';
+      if (asleepInfo) {
+        const leftTxt = typeof asleepInfo.hoursLeft === 'number' ? `还剩 ${asleepInfo.hoursLeft}h` : '安睡中';
+        const wakeStr = asleepInfo.until ? ` · 约 ${fmtLocal(asleepInfo.until, 'hm')} 醒` : '';
+        const energyTxt = typeof asleepInfo.energyAtWake === 'number' ? ` · 精力约 ${asleepInfo.energyAtWake}` : '';
+        const pctStr = typeof asleepInfo.progress === 'number' ? ` · ${Math.round(asleepInfo.progress * 100)}%` : '';
+        infoTxt = `${leftTxt}${wakeStr}${energyTxt}${pctStr}`;
+      }
+      sBar.append(el('span', null, infoTxt));
+      statusRow.append(sBar);
+    } else if (actInfo) {
+      const aBar = el('div', 'lf-act-bar');
+      const actPct = typeof actInfo.progress === 'number'
+        ? Math.max(4, Math.min(100, Math.round(actInfo.progress * 100)))
+        : 50;
+      aBar.append(el('strong', null, `⏱️ 正在：${actInfo.label || actInfo.id || '忙碌中'}`));
+      const trk = el('div', 'lf-sleep-track');
+      const fl = el('div', 'lf-act-fill');
+      fl.style.width = `${actPct}%`;
+      trk.append(fl);
+      aBar.append(trk, el('span', null, `还剩 ${actInfo.minutesLeft ?? 0} 分钟 · ${Math.round((actInfo.progress || 0) * 100)}%`));
+      statusRow.append(aBar);
+    }
+    for (const bf of (hd.activeBuffs || []).slice(0, 2)) {
+      const bp = el('button', 'lf-buff-pill lf-num', `✨ ${bf.label} ${bf.remainingHours}h`);
+      bp.type = 'button';
+      bp.title = bf.summary || '';
+      if (onBuffClick) bp.addEventListener('click', () => onBuffClick(bf));
+      statusRow.append(bp);
+    }
+    bar.append(statusRow);
+  }
+  wrap.append(bar);
+}
+
+/* ---------------- 城市特色识别辅助 ---------------- */
+function normCityKey(s) {
+  const c = String(s || '').trim().replace(/[市省区县]$/, '');
+  if (!c || c === '芦花塘') return '兰州';
+  return c;
+}
+
+function detectCityFeature(name, ingredients, note) {
+  const txt = `${name || ''} ${note || ''}`;
+  const ingStr = Array.isArray(ingredients)
+    ? ingredients.map((x) => (typeof x === 'string' ? x : `${x?.label || ''} ${(x?.anyOf || []).join(' ')}`)).join(' ')
+    : '';
+  const all = `${txt} ${ingStr}`;
+  if (/lz_gourd_blank|lily_dry|刻花小葫芦|刻葫芦|兰州|百合|三泡台|苦水玫瑰|黄河|金城/.test(all)) return '兰州';
+  if (/bj_tuer_blank|sweet_sauce|兔儿爷|京八件|京式|中轴线|怀柔|北京/.test(all)) return '北京';
+  return '';
+}
+
+/* ---------------- 通用组件 2：二级横向胶囊栏 ---------------- */
+function createSubCapsules(tabs, activeId, onChange) {
+  const bar = el('div', 'lf-subcaps');
+  for (const tb of tabs) {
+    if (tb.visible === false) continue;
+    const b = el('button', 'lf-subcap' + (tb.isAction ? ' action-cap' : ''), tb.label);
+    b.type = 'button';
+    b.setAttribute('data-sub-tab', tb.id);
+    if (activeId === tb.id) b.setAttribute('data-on', '1');
+    b.addEventListener('click', () => onChange(tb.id));
+    bar.append(b);
+  }
+  return bar;
+}
+
+const TOWN_BUFF_LABEL = {
+  rent_mult: '房价倍率',
+  food_cost_mult: '餐费',
+  travel_fare_mult: '出行路费',
+  equip_price_mult: '装备售价',
+  stall_price_mult: '摆摊定价',
+  study_know_mult: '读书见识',
+  train_exp_mult: '培训熟练',
+  crop_grow_mult: '作物长速',
+  energy_decay_mult: '精力消耗',
+  sick_recovery_mult: '病愈速度',
+  fit_gain_mult: '锻炼体质',
+  loan_rate_mult: '借款利息',
+  labor_pay_mult: '体力薪酬',
+  social_pay_mult: '交际薪酬',
+  admin_pay_mult: '文书薪酬',
+  driving_pay_mult: '驾驶薪酬',
+  photo_pay_mult: '影像薪酬',
+  cooking_pay_mult: '烹饪薪酬',
+  writing_pay_mult: '写作薪酬',
+  craft_pay_mult: '手作薪酬',
+  arts_pay_mult: '艺术薪酬',
+  crop_yield_bonus: '农作收成',
+  ranch_yield_bonus: '蛋奶产出',
+  fish_yield_bonus: '鱼塘产量',
+  noodle_craft_bonus: '面食手作',
+  cert_pass_bonus: '考证胜算',
+  quality_luck_bonus: '出工品质',
+  craft_mood_bonus: '手作心情加成',
+  food_mood_bonus: '饮食心情',
+  writing_mood_bonus: '写作心情',
+  social_mood_bonus: '社交心情',
+  photo_mood_bonus: '拍照心情',
+};
+
+function fmtTownBuffs(buffs) {
+  if (!buffs || typeof buffs !== 'object') return [];
+  const out = [];
+  for (const [k, v] of Object.entries(buffs)) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) continue;
+    const lab = TOWN_BUFF_LABEL[k];
+    if (!lab) continue;
+    if (k.endsWith('_mult')) {
+      const pct = Math.round((n - 1) * 100);
+      if (pct !== 0) out.push(`${lab} ${pct > 0 ? `+${pct}%` : `${pct}%`}`);
+    } else if (k.includes('mood_bonus')) {
+      if (n !== 0) out.push(`${lab} ${n > 0 ? `+${n}` : `${n}`}`);
+    } else if (Math.abs(n) > 0 && Math.abs(n) < 1 && !k.includes('fish_yield')) {
+      const pct = Math.round(n * 100);
+      out.push(`${lab} ${pct > 0 ? `+${pct}%` : `${pct}%`}`);
+    } else if (n !== 0) {
+      out.push(`${lab} ${n > 0 ? `+${n}` : `${n}`}`);
+    }
+  }
+  return out;
+}
+
+/* ---------------- 通用组件 3：统一抽屉 / 模态阅览弹窗 (ArtifactViewerModal) ---------------- */
+function createViewerModal(hostWrap) {
+  const bd = el('div', 'lf-modal-backdrop');
+  bd.setAttribute('data-modal-viewer', '1');
+  bd.hidden = true;
+  const sheet = el('div', 'lf-modal-sheet');
+  const head = el('div', 'lf-modal-head');
+  const titleEl = el('strong', null, '');
+  const closeBtn = el('button', 'lf-btn sm', '关闭 ✕');
+  closeBtn.type = 'button';
+  const body = el('div', null);
+  head.append(titleEl, closeBtn);
+  sheet.append(head, body);
+  bd.append(sheet);
+  const close = () => { bd.hidden = true; body.innerHTML = ''; };
+  closeBtn.addEventListener('click', close);
+  bd.addEventListener('click', (e) => { if (e && e.target === bd) close(); });
+  hostWrap.append(bd);
+
+  const openShell = (title, buildBody) => {
+    titleEl.textContent = title || '';
+    body.innerHTML = '';
+    buildBody(body);
+    bd.hidden = false;
+  };
+
+  return {
+    close,
+    openDrawerList(title, rows) {
+      openShell(title, (body) => {
+        if (!rows || !rows.length) { body.append(el('p', 'lf-muted', '暂无条目。')); return; }
+        const ul = el('ul', 'lf-list');
+        for (const r of rows) {
+          const li = el('li');
+          li.append(el('strong', null, r.title || r.label || ''));
+          if (r.badge) {
+            const b = el('span', 'lf-chip', r.badge);
+            b.style.marginLeft = '6px';
+            li.append(b);
+          }
+          if (r.sub) li.append(el('div', 'lf-sec', r.sub));
+          ul.append(li);
+        }
+        body.append(ul);
+      });
+    },
+    openMarkdown(title, meta, textBody) {
+      openShell(title, (body) => {
+        if (meta) body.append(el('p', 'lf-muted', meta));
+        for (const para of String(textBody || '').split(/\n{2,}/)) {
+          body.append(el('p', 'lf-dp', para));
+        }
+      });
+    },
+    openImageLightbox(photo) {
+      openShell(photo.title || '照片详情', (body) => {
+        const meta = [photo.dateKey, photo.city, photo.place].filter(Boolean).join(' · ');
+        if (meta) body.append(el('p', 'lf-muted', meta));
+        if (photo.previewUrl) {
+          const img = document.createElement('img');
+          img.src = photo.previewUrl;
+          img.alt = photo.title || 'life photo';
+          img.style.width = '100%';
+          img.style.borderRadius = '10px';
+          img.style.marginBottom = '8px';
+          body.append(img);
+        } else {
+          const fb = el('div', 'lf-guide-box', `🖼️ 纪念文本卡（本地图片未就绪）：${photo.title || '日常留影'}`);
+          body.append(fb);
+        }
+        if (photo.caption) body.append(el('p', 'lf-sec', `图注：${photo.caption}`));
+        if (photo.storyText) body.append(el('p', 'lf-dp', photo.storyText));
+        body.append(el('p', 'lf-muted', '提示：图片仅供查阅，大肥鱼仅依据文字摘要感知。'));
+      });
+    },
+  };
+}
+
+/* ---------------- 通用组件 4：4/5 期声明式只读插件插槽渲染器 ---------------- */
+function renderModSlots(container, cards, slotPoint) {
+  container.innerHTML = '';
+  const list = (Array.isArray(cards) ? cards : [])
+    .filter((c) => c && c.slot === slotPoint && c.readOnly === true)
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+  container.hidden = list.length === 0;
+  if (!list.length) return;
+
+  for (const cardDef of list) {
+    const card = el('div', 'lf-card');
+    card.setAttribute('data-mod-slot', slotPoint);
+    const hd = el('div', 'lf-mkt-head');
+    hd.append(el('h3', null, cardDef.title || cardDef.modId));
+    if (cardDef.badgeText) hd.append(el('span', 'lf-chip info', cardDef.badgeText));
+    card.append(hd);
+
+    for (const blk of (cardDef.blocks || [])) {
+      if (blk.type === 'kv' && Array.isArray(blk.items)) {
+        const row = el('div', 'lf-chips');
+        row.style.marginBottom = '6px';
+        for (const it of blk.items) {
+          const toneCls = it.tone === 'ok' ? 'good' : (it.tone === 'warn' || it.tone === 'danger' || it.tone === 'own' || it.tone === 'info' ? it.tone : '');
+          const mapTone = toneCls === 'danger' ? 'bad' : toneCls;
+          row.append(el('span', `lf-chip ${mapTone}`.trim(), `${it.label}：${it.value}`));
+        }
+        card.append(row);
+      } else if (blk.type === 'progress') {
+        const pWrap = el('div', 'lf-vital');
+        pWrap.append(el('span', 'k', blk.label || ''));
+        const trk = el('div', 'track');
+        const fl = el('div', 'fill');
+        const pct = blk.max > 0 ? Math.max(0, Math.min(100, Math.round((blk.current / blk.max) * 100))) : 0;
+        fl.style.width = `${pct}%`;
+        fl.style.background = 'var(--cash-allow)';
+        trk.append(fl);
+        pWrap.append(trk, el('span', 'n', `${blk.current}/${blk.max}`));
+        card.append(pWrap);
+        if (blk.hint) card.append(el('p', 'lf-muted', blk.hint));
+      } else if (blk.type === 'sparkline' && Array.isArray(blk.points)) {
+        const min = Math.min(...blk.points);
+        const max = Math.max(...blk.points);
+        const span = Math.max(1, max - min);
+        const pts = blk.points.map((v, idx) => {
+          const x = blk.points.length > 1 ? Math.round((idx / (blk.points.length - 1)) * 100) : 50;
+          const y = Math.round(24 - ((v - min) / span) * 20);
+          return `${x},${y}`;
+        }).join(' ');
+        const deltaStr = `${blk.deltaPct >= 0 ? '+' : ''}${blk.deltaPct}%`;
+        card.append(el('div', 'lf-sec lf-num', `${blk.label || '走势'}：${deltaStr}（采样 ${pts.split(' ').length} 点）`));
+      } else if (blk.type === 'note') {
+        card.append(el('p', blk.tone === 'warn' ? 'lf-note' : 'lf-sec', blk.text || ''));
+      }
+    }
+    container.append(card);
+  }
+}
+
+function renderStallRow(st, showSeller, recordMap, onCancel) {
+  const row = el('div', 'lf-stall');
+  if (st.note) row.title = `说明：${st.note}`;
+  const left = el('div', 'lf-stall-l');
+  if (st.kind === 'errand') {
+    left.append(el('span', 'lf-cat-pill', '邻里代管委托'));
+    left.append(el('strong', null, st.item));
+    if (showSeller && st.seller) left.append(el('span', 'lf-muted', `雇主：${st.seller}`));
+    const mMatch = /(\d+)\s*分/.exec(String(st.item || ''));
+    const mins = st.estMinutes || (mMatch ? Number(mMatch[1]) : 25);
+    left.append(el('span', 'lf-fx-pill', `忙活约 ${mins} 分 · 社交+10`));
+    const right = el('div', 'lf-stall-r');
+    right.append(el('b', null, `挣+¥${st.price}`), document.createTextNode(`×${st.stock}`));
+    row.append(left, right);
+    return row;
+  }
+  if (st.category && CAT_LABEL[st.category]) {
+    left.append(el('span', 'lf-cat-pill', CAT_LABEL[st.category]));
+  }
+  if (st.isSpecialty) left.append(el('span', 'lf-spec-pill', '特产'));
+  left.append(el('strong', null, st.item));
+  if (showSeller && st.seller) left.append(el('span', 'lf-muted', st.seller));
+  if (showSeller && st.townName) {
+    const fee = Number(st.estimatedShippingFee || 0);
+    left.append(el('span', 'lf-ship-pill', st.isCrossTown ? `${st.townName} · 快递+¥${fee}` : `${st.townName} · 免邮`));
+  }
+  if (st.freshVeg) left.append(el('span', 'lf-veg-pill', '鲜蔬'));
+  const rec = recordMap && st.id ? recordMap.get(st.id) : null;
+  if (!showSeller && rec && rec.totalCost > 0) {
+    left.append(el('span', 'lf-cost-pill', `本钱 ¥${rec.totalCost}`));
+  }
+  if (!showSeller && st.createdAt) {
+    const ageH = Math.max(0, (Date.now() - Date.parse(st.createdAt)) / 3_600_000);
+    const remH = Math.max(0, Math.round(72 - ageH));
+    left.append(el('span', 'lf-chip warn', `距72h保底收购(原价-1)余${remH}h`));
+  }
+  const fx = resolveStallEffects(st.effects, st.price);
+  left.append(el('span', 'lf-fx-pill', fmtEffectsText(fx, true)));
+
+  const right = el('div', 'lf-stall-r');
+  right.append(el('b', null, `¥${st.price}`), document.createTextNode(`×${st.stock}`));
+  if (!showSeller && onCancel && st.id) {
+    const cb = el('button', 'lf-btn sm danger', '下架');
+    cb.type = 'button';
+    cb.addEventListener('click', () => { cb.disabled = true; onCancel(st.id); });
+    right.append(cb);
+  }
+  row.append(left, right);
+  return row;
+}
+
+function renderDealsList(ds) {
+  if (!ds || !ds.length) return el('p', 'lf-muted', '最近没有成交回执。');
+  const ul = el('ul', 'lf-list');
+  for (const dl of ds) {
+    const li = el('li');
+    if (dl.isErrand) {
+      li.append(document.createTextNode(`${dl.seen ? '' : '[新] '}${dl.buyerPet} 接下「${dl.item}」帮忙照料`));
+      li.append(el('span', 'lf-chip good', '已代管完成'));
+    } else {
+      li.append(document.createTextNode(`${dl.seen ? '' : '[新] '}${dl.buyerPet} 买走 ${dl.qty} 份「${dl.item}」`));
+      if (dl.isCrossTown) li.append(el('span', 'lf-ship-pill', '跨城单'));
+      if (dl.income > 0) li.append(el('span', 'lf-income-pill', `+¥${dl.income}`));
+    }
+    if (dl.at) li.append(el('span', 'lf-muted', ` · ${fmtLocal(dl.at, 'mdhm')}`));
+    ul.append(li);
+  }
+  return ul;
+}
+
+const panels = {
+    /* ==================================================================
+     * 1. 此刻（now）—— 4 组轻量只读卡片 + 动态插件插槽
+     * ================================================================== */
+    now: {
+      async mount(ctx) {
+        const lang = ctx.language === 'en' ? 'en' : 'zh';
+        const wrap = el('div', 'lf');
+        const msg = el('p', 'lf-muted', t(lang, 'loading'));
+        wrap.append(msg);
+        ctx.root.innerHTML = '';
+        ctx.root.append(wrap);
+        ensureStyle(ctx.root);
+
+        const modal = createViewerModal(wrap);
+        let buffDetail = null;
+        let lastSnap = null;
+        let careMsg = '';
+        let hubSetupMsg = '';
+        let sponsorUrl = '';
+        let sponsorLoaded = false;
+        let sponsorErr = '';
+        const foldOpen = { help: false, sponsor: false, moodDetail: false, guide: false };
+
+        const headerSlot = el('div', null);
+        const subLine = el('p', 'lf-sub', '实时观察她的需求、五维心情、意向与软节律；日常作息与去向完全由她自己拿主意。');
+        const heroChipsBox = el('div', 'lf-hero-chips');
+        heroChipsBox.hidden = true;
+        const buffPopBox = el('div', 'lf-buff-pop');
+        buffPopBox.hidden = true;
+        const alertBox = el('div', 'lf-alert');
+        alertBox.hidden = true;
+        const hubBanner = el('div', 'lf-guide-box');
+        hubBanner.hidden = true;
+        const noticeStrip = el('div', 'lf-notice-row');
+        const careBanner = el('div', 'lf-care-box');
+        careBanner.hidden = true;
+        const note = el('p', 'lf-note');
+        note.hidden = true;
+
+        const whoCard = el('div', 'lf-card');
+        const bodyGrid = el('div', 'lf-grid2');
+        const vitalsMoodCard = el('div', 'lf-card');
+        const rhythmCard = el('div', 'lf-card');
+        const slotWidgetsBox = el('div', null);
+        const guideCard = el('div', 'lf-card');
+        const footFoldCard = el('div', 'lf-card');
+        bodyGrid.append(vitalsMoodCard, rhythmCard);
+        wrap.append(headerSlot, subLine, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, careBanner, note, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
+
+        const drawBuffPopover = () => {
+          buffPopBox.innerHTML = '';
+          buffPopBox.hidden = !buffDetail;
+          if (!buffDetail) return;
+          buffPopBox.append(el('strong', null, `✨ ${buffDetail.label}（余 ${buffDetail.remainingHours}h）`));
+          buffPopBox.append(el('div', null, buffDetail.summary || '生活增益持续中'));
+        };
+
+        const render = (d) => {
+          lastSnap = d;
+          msg.hidden = true; msg.textContent = '';
+          note.hidden = true; note.textContent = '';
+
+          headerSlot.innerHTML = '';
+          renderStickyHeader(headerSlot, d, lang, (bf) => {
+            buffDetail = buffDetail && buffDetail.buffId === bf.buffId ? null : bf;
+            drawBuffPopover();
+          });
+
+          const buffTexts = fmtTownBuffs(d.town && d.town.buffs);
+          heroChipsBox.innerHTML = '';
+          heroChipsBox.hidden = buffTexts.length === 0;
+          for (const bt of buffTexts) heroChipsBox.append(el('span', 'lf-chip info', bt));
+
+          // 独立报错区（lf-alert，不混入 lf-note）
+          alertBox.innerHTML = '';
+          const errMsg = d.hub && d.hub.authError ? d.hub.authError : '';
+          alertBox.hidden = !errMsg;
+          if (errMsg) {
+            alertBox.append(el('div', 't', '总服连接报错（未动你原本的城镇设定）'), el('div', null, errMsg));
+          }
+
+          // 未配总服快速填入横幅（https://hub.cooppetsjourney.top）
+          hubBanner.innerHTML = '';
+          const recUrl = d.hubRecommendedUrl || (d.hub && d.hub.recommendedUrl) || '';
+          const needHubFill = Boolean(recUrl && !d.hubConfigured && !(d.hub && d.hub.configured));
+          hubBanner.hidden = !needHubFill;
+          if (needHubFill) {
+            hubBanner.append(el('span', null, `推荐联机总服：${recUrl} `));
+            const fillBtn = el('button', 'lf-btn sm primary', '一键填入总服');
+            fillBtn.type = 'button';
+            fillBtn.addEventListener('click', () => {
+              if (!ctx.setConfig) return;
+              fillBtn.disabled = true;
+              ctx.setConfig('life.main', { 'worlds.life.hubUrl': recUrl })
+                .then(() => ctx.invoke('reloadTown'))
+                .then(() => { hubSetupMsg = '已填入总服地址 ✓'; render(lastSnap); })
+                .catch(() => { fillBtn.disabled = false; });
+            });
+            hubBanner.append(fillBtn);
+            if (hubSetupMsg) hubBanner.append(el('span', 'lf-muted', ` ${hubSetupMsg}`));
+          }
+
+          // 1) 首页只读公告栏（默认 1 条 + 抽屉展开最多 10 条）
+          const nb = (d.uiV2 && d.uiV2.noticeBoard) || d.noticeBoard || [];
+          noticeStrip.innerHTML = '';
+          noticeStrip.hidden = nb.length === 0;
+          if (nb.length) {
+            const latest = nb[0];
+            const left = el('div', null);
+            const dot = el('span', 'lf-dot');
+            dot.style.background = latest.category === 'market' ? 'var(--cash-own)' : latest.category === 'ledger' ? 'var(--cash-allow)' : 'var(--action-farm)';
+            left.append(dot, document.createTextNode(`${latest.title || latest.summary || ''}`));
+            const moreBtn = el('button', 'lf-btn sm', `共 ${nb.length} 条 ▾`);
+            moreBtn.type = 'button';
+            moreBtn.addEventListener('click', () => {
+              modal.openDrawerList('首页只读公告栏（近 7 天，最多 10 条）', nb.map((x) => ({
+                title: x.title || x.summary,
+                badge: x.category || 'system',
+                sub: x.createdAtMs ? fmtLocal(new Date(x.createdAtMs).toISOString(), 'mdhm') : '',
+              })));
+            });
+            noticeStrip.append(left, moreBtn);
+          }
+
+          // 生病静养横幅（保留 data-care 与每日照料回执）
+          careBanner.innerHTML = '';
+          if (d.houseboundSick && (d.houseboundSick.sick !== false)) {
+            careBanner.hidden = false;
+            const sk = d.houseboundSick;
+            const sc = d.sickCare || {};
+            const usedCnt = Number(sc.todayCount ?? sc.usedToday ?? 0);
+            const capCnt = Number(sc.dailyCap ?? 1);
+            careBanner.append(el('div', 'lf-care-head', `🤒 生病闭门静养中（${sk.text || sk.label || '身体不适'} · 还剩约 ${sk.hoursLeft} 小时痊愈）`));
+            careBanner.append(el('div', 'lf-care-sub', `可点击下方帮她缓解（每日至多 ${capCnt} 次，今日已用 ${usedCnt} 次）：`));
+            const row = el('div', 'lf-care-row');
+            for (const opt of (sc.options || [
+              { id: 'medicine', label: '买药送来', hoursCut: 4 },
+              { id: 'soup', label: '熬热姜枣粥', hoursCut: 3 },
+            ])) {
+              const cutH = opt.hoursCut ?? opt.cutHours ?? 3;
+              const b = el('button', 'lf-btn sm primary', `${opt.label}（缩短 ${cutH}h）`);
+              b.type = 'button';
+              b.setAttribute('data-care', opt.id);
+              b.disabled = usedCnt >= capCnt;
+              b.addEventListener('click', () => {
+                b.disabled = true;
+                ctx.invoke('care', [{ kind: opt.id }]).then((res) => {
+                  careMsg = (res && res.message) || '今日已照料 ✓';
+                  render(res || lastSnap);
+                }).catch(() => { b.disabled = false; });
+              });
+              row.append(b);
+            }
+            careBanner.append(row);
+            if (careMsg || usedCnt > 0) {
+              careBanner.append(el('div', 'lf-sec', `${usedCnt > 0 ? '今日已照料 ✓ · ' : ''}${careMsg ? `${careMsg} · ` : ''}还剩约 ${sk.hoursLeft} 小时`));
+            }
+          } else {
+            careBanner.hidden = true;
+          }
+
+          // 旅行 / 城门 / 节气 / 城镇Buff 轻量提示条（严分「此刻在哪」与「常驻主城」）
+          const notes = [];
+          const placeNowTxt = d.journey?.installed
+            ? (d.journey.phase === 'traveling'
+              ? `前往${d.journey.destinationCity || d.journey.to || '?'}途中`
+              : d.journey.phase === 'staying'
+                ? `${d.journey.city || '外地'}旅居中`
+                : `常驻居家${d.street ? `·${d.street}` : ''}`)
+            : `居家${d.street ? `·${d.street}` : ''}`;
+          notes.push(`此刻在：${placeNowTxt}`);
+          if (d.town && d.town.name) notes.push(`主城：${d.town.name}`);
+          if (d.town && d.town.notice) notes.push(`城门公告：${d.town.notice}`);
+          if (d.solarTerm && d.solarTerm.name) notes.push(`节气·${d.solarTerm.name}`);
+          if (buffTexts.length) notes.push(`城邦加成：${buffTexts.join(' · ')}`);
+          if (d.journey) {
+            if (!d.journey.installed) notes.push(t(lang, 'noJourney'));
+            else if (d.journey.phase === 'traveling') {
+              notes.push(t(lang, 'onRoad', { to: d.journey.destinationCity || d.journey.to || '?', from: d.journey.city || '?' }) + (d.journey.seat ? `（${d.journey.seat}）` : ''));
+            } else if (d.journey.tripWork && d.journey.tripWork.gig) notes.push(`旅途打工：${d.journey.tripWork.gig}`);
+            else if (d.journey.restUntil) notes.push(`休整至 ${fmtLocal(d.journey.restUntil, 'mdhm')}`);
+            if (d.journey.installed && typeof d.journey.upcomingTripDays === 'number' && d.journey.phase !== 'traveling') {
+              notes.push(d.journey.upcomingTripDays <= 0 ? '计划今日启程' : `距下次启程 ${d.journey.upcomingTripDays} 天`);
+            }
+          }
+          if (d.activity && d.activity.label) notes.push(`正在：${d.activity.label}`);
+          if (notes.length) {
+            note.hidden = false;
+            note.textContent = notes.join(' · ');
+          }
+
+          // 此刻概览卡（补回见识/体质悬停解释、陪伴天数、已持证书与未读私信摘要）
+          whoCard.innerHTML = '';
+          whoCard.append(el('h3', null, t(lang, 'who')));
+          const jbNow = d.job || {};
+          const homeNow = d.home || {};
+          const whoStats = el('div', 'lf-stats');
+          const ws1 = el('div', 'lf-stat');
+          ws1.append(el('span', 'lab', t(lang, 'job')), el('div', 'val', jbNow.what || t(lang, 'noJob')), el('div', 'sub2', `工龄 ${jbNow.days || 0} 天${jbNow.daily ? ` · ¥${jbNow.daily}/天` : ''}`));
+          const ws2 = el('div', 'lf-stat');
+          ws2.append(el('span', 'lab', t(lang, 'home')), el('div', 'val', `${homeNow.tierLabel || '—'} · ${homeNow.tenure === 'own' ? t(lang, 'own') : t(lang, 'rent')}`), el('div', 'sub2', d.street ? `${d.town?.name || '芦花塘'} · ${d.street}` : (d.town?.name || '芦花塘')));
+          const ws3 = el('div', 'lf-stat');
+          ws3.append(el('span', 'lab', t(lang, 'visits')), el('div', 'val', d.visitedDays > 0 ? t(lang, 'visitDays', { n: d.visitedDays }) : t(lang, 'noVisit')), el('div', 'sub2', t(lang, 'visitsHint')));
+          const ws4 = el('div', 'lf-stat');
+          const goalDone = Array.isArray(d.goals) ? d.goals.filter((g) => g.done).length : 0;
+          ws4.append(el('span', 'lab', '见识与体质'), el('div', 'val lf-num', `${d.knowledge ?? 0} / ${Math.round((d.fitness ?? 25) * 10) / 10}`), el('div', 'sub2', (d.goals && d.goals.length) ? `目标已成 ${goalDone}/${d.goals.length}` : t(lang, 'noGoal')));
+          ws4.title = `${t(lang, 'knowledgeHint')}；${t(lang, 'fitnessHint')}`;
+          whoStats.append(ws1, ws2, ws3, ws4);
+          whoCard.append(whoStats);
+          const whoSubChips = el('div', 'lf-chips');
+          whoSubChips.style.marginTop = '8px';
+          const knChip = el('span', 'lf-chip', `${t(lang, 'knowledge')} ${typeof d.knowledge === 'number' ? d.knowledge : 0}`);
+          knChip.title = t(lang, 'knowledgeHint');
+          const ftChip = el('span', 'lf-chip', `${t(lang, 'fitness')} ${typeof d.fitness === 'number' ? Math.round(d.fitness * 10) / 10 : 25}`);
+          ftChip.title = t(lang, 'fitnessHint');
+          whoSubChips.append(knChip, ftChip);
+          const heldCertNames = Array.isArray(jbNow.certs) ? jbNow.certs : [];
+          if (heldCertNames.length) {
+            whoSubChips.append(el('span', 'lf-chip good', `${t(lang, 'certs')} (${heldCertNames.length})：${heldCertNames.join('、')}`));
+          } else {
+            whoSubChips.append(el('span', 'lf-chip', `${t(lang, 'certs')}：暂未考证`));
+          }
+          if (d.hub?.enabled && d.hub.unreadMail > 0) {
+            whoSubChips.append(el('span', 'lf-chip warn', `未读私信 ${d.hub.unreadMail}（去「信箱」查看）`));
+          }
+          if (Array.isArray(d.ownedSpecialties) && d.ownedSpecialties.length) {
+            for (const sp of d.ownedSpecialties) {
+              whoSubChips.append(el('span', 'lf-chip city', `🎁 ${sp.city ? `${sp.city}特产·` : ''}${sp.name}${sp.charges > 1 ? `×${sp.charges}` : ''}`));
+            }
+          }
+          whoCard.append(whoSubChips);
+
+          // 2) 基础需求与五维心情双联卡（只读）
+          vitalsMoodCard.innerHTML = '';
+          vitalsMoodCard.append(el('h3', null, '五条需求与五维心情（只读）'));
+          for (const v of Object.values(d.vitals || {})) {
+            const row = el('div', v.value < 30 ? 'lf-vital low' : 'lf-vital');
+            row.append(el('span', 'k', v.label));
+            const trk = el('div', 'track');
+            const fl = el('div', 'fill');
+            fl.style.width = `${Math.max(0, Math.min(100, v.value))}%`;
+            fl.style.background = colorOf(v.value);
+            trk.append(fl);
+            row.append(trk, el('span', 'n', String(v.value)));
+            vitalsMoodCard.append(row);
+          }
+          const moodVal = Math.round(Number(d.mood || 60));
+          const mf = d.moodFacets || {};
+          const moodBox = el('div', null);
+          moodBox.style.marginTop = '10px';
+          moodBox.style.paddingTop = '8px';
+          moodBox.style.borderTop = '1px dashed var(--border-soft)';
+          const mTop = el('div', 'lf-mkt-head');
+          mTop.append(el('strong', 'lf-num', `综合心情 ${moodVal}/100`), el('span', 'lf-chip', mf.dominantLabel || '安稳平静'));
+          const mBtn = el('button', 'lf-btn sm', foldOpen.moodDetail ? '收起五维 ▴' : '展开五维 ▾');
+          mBtn.type = 'button';
+          mBtn.addEventListener('click', () => { foldOpen.moodDetail = !foldOpen.moodDetail; render(lastSnap); });
+          mTop.append(mBtn);
+          moodBox.append(mTop);
+          if (d.moodEffect && (d.moodEffect.effectsText || d.moodEffect.summary)) {
+            const prefix = d.moodEffect.kind === 'bad' ? '低落影响：' : '好心情加持：';
+            moodBox.append(el('p', 'lf-sec', `${prefix}${d.moodEffect.effectsText || d.moodEffect.summary}`));
+          }
+          if (foldOpen.moodDetail) {
+            const axes = [
+              ['惬意 cozy', mf.cozy ?? 50, 'var(--mood-cozy)'],
+              ['专注 focus', mf.focus ?? 50, 'var(--mood-focus)'],
+              ['成就感 pride', mf.pride ?? 50, 'var(--mood-pride)'],
+              ['疲惫 fatigue', mf.fatigue ?? 20, 'var(--mood-fatigue)'],
+              ['郁闷 gloom', mf.gloom ?? 15, 'var(--mood-gloom)'],
+            ];
+            for (const [label, val, col] of axes) {
+              const mr = el('div', 'lf-mood-row');
+              mr.append(el('span', 'mk', label));
+              const mt = el('div', 'mt');
+              const fl = el('div', 'mf');
+              fl.style.width = `${Math.max(0, Math.min(100, Math.round(val)))}%`;
+              fl.style.background = col;
+              mt.append(fl);
+              mr.append(mt, el('span', 'lf-num', String(Math.round(val))));
+              moodBox.append(mr);
+            }
+          }
+          vitalsMoodCard.append(moodBox);
+
+          // 3) 意向与软节律卡（严禁任何时间表 / 打卡框 / 排班输入）
+          rhythmCard.innerHTML = '';
+          rhythmCard.append(el('h3', null, '她的意向与软节律（只读）'));
+          const wishes = (d.journey && Array.isArray(d.journey.wishes) ? d.journey.wishes : []).map((w) => `${w}（环游心愿）`);
+          const combinedWants = [...(d.wants || []), ...wishes];
+          const intentRows = [
+            ['常态 habit', d.habits || []],
+            ['在留意 watch', d.watches || []],
+            ['想要/想去 want', combinedWants],
+          ];
+          for (const [lab, arr] of intentRows) {
+            const line = el('div', 'lf-form-row');
+            line.append(el('span', 'lf-muted', `${lab}：`));
+            if (!arr.length) {
+              line.append(el('span', 'lf-muted', '暂无'));
+            } else {
+              for (const txt of arr.slice(0, 6)) line.append(el('span', 'lf-chip', String(txt)));
+            }
+            rhythmCard.append(line);
+          }
+          if ((d.pending && d.pending.length) || (d.pledges && d.pledges.length) || (d.overdue && d.overdue.length)) {
+            const pChips = el('div', 'lf-chips');
+            for (const x of (d.pending || [])) pChips.append(el('span', 'lf-chip warn', `悬着：${x.what}（${x.blockedLabel || ''}）`));
+            for (const x of (d.overdue || [])) pChips.append(el('span', 'lf-chip bad', `到期未做：${x.what}`));
+            for (const x of (d.pledges || [])) pChips.append(el('span', 'lf-chip info', `说好了：${x.what}`));
+            rhythmCard.append(pChips);
+          }
+          if (d.rhythm && d.rhythm.mode !== 'off' && d.rhythm.summaryText) {
+            const rSoft = el('p', 'lf-muted', `🍃 今日体感倾向：${d.rhythm.summaryText}（仅供参考）`);
+            rSoft.style.marginTop = '8px';
+            rhythmCard.append(rSoft);
+          }
+
+          // 4) 4/5 期插件插槽：overview_widgets
+          renderModSlots(slotWidgetsBox, d.uiV2 && d.uiV2.modSlotCards, 'overview_widgets');
+
+          // 新功能速览与生效 Buff 说明
+          guideCard.innerHTML = '';
+          const guideFold = el('details', 'lf-fold');
+          const guideSum = el('summary', null, '新功能速览与上手提示（只读向导）');
+          const guideHint = el('span', 'hint');
+          guideSum.append(guideHint);
+          const guideBody = el('div', 'lf-guide-box');
+          const ab = d.activeItemBuffs || [];
+          const ep = d.effectivePassives;
+          const activeTxt = ab.length
+            ? `生效中制品 Buff（${ab.length}/2）：${ab.map((b) => `「${b.itemName}」余${b.remainingHours}h`).join('；')}`
+            : '制品 Buff 槽空余（最多 2 槽）。';
+          const capTxt = ep
+            ? `合并上限：衰减-${Math.round((ep.decayRelief || 0) * 100)}%/30% · 负荷-${Math.round((ep.loadRelief || 0) * 100)}%/30% · 学识+${Math.round((ep.knowledgeEfficiency || 0) * 100)}%/25% · 品质+${Math.round((ep.craftQualityBonus || 0) * 100)}%/22%`
+            : '';
+          guideBody.append(el('div', 'lf-num', `${activeTxt}${capTxt ? ` ｜ ${capTxt}` : ''}`));
+          const ulG = el('ul');
+          ulG.append(
+            el('li', null, '6 主导航收纳：此刻（态势）/ 家园（5房间·搬迁）/ 生计（101职业·7工坊·7赛道·农牧）/ 成长（学识·账本·日记·旅行）/ 信箱（Hub街坊与私信）/ 扩展（创意工坊·生图·提示词）。'),
+            el('li', null, '资金强双账与操作边界：顶栏常驻「自有资金」与「零花钱」；日常作息与职业走向保持只读，面板操作仅限搬家/迁居、农牧场代劳、发零花钱、生病照料、标记私信已读与相册/素材/提示词管理。'),
+          );
+          guideBody.append(ulG);
+          guideFold.append(guideSum, guideBody);
+          bindFoldState(guideFold, foldOpen, 'guide', guideHint, '点击展开指引', '点击收起');
+          guideCard.append(guideFold);
+
+          // 底部：状态灯（绿/灰/红详解） + 反馈 + 按需支付宝资助（保留 .lf-sponsor / sponsorQr 测试契约）
+          footFoldCard.innerHTML = '';
+          const helpFold = el('details', 'lf-fold');
+          const helpSum = el('summary', null, `${t(lang, 'helpTitle')} · ${t(lang, 'fbLead')}`);
+          const helpHint = el('span', 'hint');
+          helpSum.append(helpHint);
+          const helpBody = el('div', 'lf-help');
+          const helpUl = el('ul');
+          for (const [key, desc, dotCol] of [
+            ['helpOn', 'helpOnDesc', '#22c55e'],
+            ['helpOff', 'helpOffDesc', '#94a3b8'],
+            ['helpErr', 'helpErrDesc', '#ef4444'],
+          ]) {
+            const li = el('li');
+            const dot = el('span', 'dot');
+            dot.style.background = dotCol;
+            li.append(dot, el('strong', null, t(lang, key)), document.createTextNode(`：${t(lang, desc)}`));
+            helpUl.append(li);
+          }
+          helpBody.append(helpUl, el('p', 'lf-note-line', t(lang, 'helpHint')));
+          const fbRow = el('div', 'lf-form-row');
+          fbRow.style.marginTop = '8px';
+          const bugBtn = el('button', 'lf-btn sm', t(lang, 'fbBug'));
+          bugBtn.type = 'button';
+          bugBtn.addEventListener('click', () => {
+            copyText(d.feedback?.digest || '').then(() => { bugBtn.textContent = t(lang, 'fbCopied'); });
+          });
+          const reloadBtn = el('button', 'lf-btn sm', t(lang, 'reload'));
+          reloadBtn.type = 'button';
+          reloadBtn.addEventListener('click', () => {
+            reloadBtn.disabled = true;
+            ctx.invoke('reloadTown').finally(() => { reloadBtn.disabled = false; });
+          });
+          fbRow.append(bugBtn, reloadBtn, el('span', 'lf-muted', `QQ 群：${QQ_GROUP}`));
+          helpBody.append(fbRow, el('p', 'lf-note-line', t(lang, 'fbWhy')));
+          helpFold.append(helpSum, helpBody);
+          bindFoldState(helpFold, foldOpen, 'help', helpHint, '展开诊断', '收起');
+
+          const spFold = el('details', 'lf-fold lf-sponsor');
+          spFold.style.marginTop = '8px';
+          const spSum = el('summary', null, t(lang, 'sponsorTitle'));
+          const spHint = el('span', 'hint');
+          spSum.append(spHint);
+          const spBody = el('div', null);
+          const drawSponsor = () => {
+            spBody.innerHTML = '';
+            if (sponsorUrl) {
+              const box = el('div', 'lf-sponsor-box');
+              const img = document.createElement('img');
+              img.className = 'lf-sponsor-qr';
+              img.src = sponsorUrl;
+              img.alt = t(lang, 'sponsorTitle');
+              box.append(img, el('p', 'lf-muted', t(lang, 'sponsorCaption')));
+              spBody.append(box);
+            } else if (sponsorErr) {
+              spBody.append(el('p', 'lf-muted', sponsorErr));
+            } else if (spFold.open) {
+              spBody.append(el('p', 'lf-muted', t(lang, 'sponsorLoading')));
+            }
+          };
+          spFold.addEventListener('toggle', () => {
+            foldOpen.sponsor = Boolean(spFold.open);
+            spHint.textContent = spFold.open ? '收起' : '点击按需加载';
+            if (spFold.open && !sponsorLoaded) {
+              sponsorLoaded = true;
+              drawSponsor();
+              ctx.invoke('sponsorQr').then((res) => {
+                if (res && res.ok && res.dataUrl) sponsorUrl = res.dataUrl;
+                else sponsorErr = (res && res.reason) || t(lang, 'sponsorFail');
+                drawSponsor();
+              }).catch(() => {
+                sponsorErr = t(lang, 'sponsorFail');
+                drawSponsor();
+              });
+            } else {
+              drawSponsor();
+            }
+          });
+          spFold.append(spSum, spBody);
+          spFold.open = Boolean(foldOpen.sponsor);
+          spHint.textContent = spFold.open ? '收起' : '点击按需加载';
+          footFoldCard.append(helpFold, spFold);
+        };
+
+        await ctx.invoke('snapshot').then(render).catch((e) => {
+          msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
+        });
+      },
+    },
+
+    /* ==================================================================
+     * 2. 家园（home）—— 五分区房间 | 陈列与相册 | 住处搬迁(①可手点)
+     * ================================================================== */
+    home: {
+      async mount(ctx) {
+        const lang = ctx.language === 'en' ? 'en' : 'zh';
+        const wrap = el('div', 'lf');
+        const msg = el('p', 'lf-muted', t(lang, 'loading'));
+        wrap.append(msg);
+        ctx.root.innerHTML = '';
+        ctx.root.append(wrap);
+        ensureStyle(ctx.root);
+
+        const modal = createViewerModal(wrap);
+        let subTab = 'rooms';
+        let roomTab = 'living_room';
+        let capsOpen = false;
+        let lastSnap = null;
+        let moveBusy = false;
+        let moveMsg = '';
+
+        const headerSlot = el('div', null);
+        const homeSub = el('p', 'lf-sub', '观察五分区陈设、荣誉展柜与软木照片墙（全只读）；仅「住处搬迁」可替她办理换房、本城换街与多城迁居。');
+        const subCapSlot = el('div', null);
+        const roomsSec = el('div', 'lf-subpanel');
+        const displaySec = el('div', 'lf-subpanel');
+        const moveSec = el('div', 'lf-subpanel');
+        wrap.append(headerSlot, homeSub, subCapSlot, roomsSec, displaySec, moveSec);
+
+        const render = (d) => {
+          lastSnap = d;
+          msg.hidden = true; msg.textContent = '';
+          headerSlot.innerHTML = '';
+          renderStickyHeader(headerSlot, d, lang);
+
+          const u2 = d.uiV2 || {};
+          subCapSlot.innerHTML = '';
+          subCapSlot.append(createSubCapsules([
+            { id: 'rooms', label: '🏠 五分区房间（只读）' },
+            { id: 'display', label: '🖼️ 陈列与相册' },
+            { id: 'move', label: '🚚 住处搬迁（可手点）', isAction: true },
+          ], subTab, (next) => { subTab = next; render(lastSnap); }));
+
+          roomsSec.hidden = subTab !== 'rooms';
+          displaySec.hidden = subTab !== 'display';
+          moveSec.hidden = subTab !== 'move';
+
+          // --- 子区 1：五分区房间 ---
+          roomsSec.innerHTML = '';
+          const hr = u2.homeRooms || { comfortScore: 0, comfortTitle: '朴素小家', ownedIds: [], legacyKitchenSlots: [], mergedCaps: {}, rooms: [] };
+          const sumCard = el('div', 'lf-card');
+          const sumTop = el('div', 'lf-mkt-head');
+          sumTop.append(
+            el('h3', null, `🏡 家园总览：${hr.comfortTitle || '朴素小家'}（舒适度 ${hr.comfortScore || 0}）`),
+            el('div', 'lf-chips', ''),
+          );
+          const rightBtns = el('div', 'lf-chips');
+          if (hr.sleepLinkUnlocked) rightBtns.append(el('span', 'lf-chip good', '🛏️ 桌宠睡眠联动已解锁'));
+          const capsBtn = el('button', 'lf-btn sm', capsOpen ? '收起合并上限 ▴' : '展开合并上限 ▾');
+          capsBtn.type = 'button';
+          capsBtn.addEventListener('click', () => { capsOpen = !capsOpen; render(lastSnap); });
+          const ownedBtn = el('button', 'lf-btn sm primary', `查看已购仓库 (${(hr.ownedIds || []).length})`);
+          ownedBtn.type = 'button';
+          ownedBtn.addEventListener('click', () => {
+            const catMap = new Map(((d.homeDecor && d.homeDecor.catalog) || []).map((x) => [x.id, x]));
+            const rows = (hr.ownedIds || []).map((id) => {
+              const it = catMap.get(id);
+              return { title: it ? it.name : id, badge: it ? `舒适+${it.comfort}` : '', sub: it ? it.effectText : '' };
+            });
+            for (const lg of (hr.legacyKitchenSlots || [])) {
+              rows.push({ title: `老档免费兼容厨具：${lg}`, badge: '继承', sub: '已入驻厨房兼容位' });
+            }
+            modal.openDrawerList('已购家具与继承兼容仓库（只读）', rows);
+          });
+          rightBtns.append(capsBtn, ownedBtn);
+          sumCard.append(sumTop, rightBtns);
+          if (capsOpen && hr.mergedCaps) {
+            const mc = hr.mergedCaps;
+            const cRow = el('div', 'lf-chips');
+            cRow.style.marginTop = '8px';
+            cRow.append(
+              el('span', 'lf-chip info', `衰减-${Math.round((mc.decayRelief?.current || 0) * 100)}%/30%`),
+              el('span', 'lf-chip info', `负荷-${Math.round((mc.loadRelief?.current || 0) * 100)}%/30%`),
+              el('span', 'lf-chip info', `学识+${Math.round((mc.knowledgeEfficiency?.current || 0) * 100)}%/25%`),
+              el('span', 'lf-chip info', `品质+${Math.round((mc.craftQualityBonus?.current || 0) * 100)}%/22%`),
+            );
+            sumCard.append(cRow);
+          }
+          roomsSec.append(sumCard);
+
+          const roomCard = el('div', 'lf-card');
+          const rTabs = el('div', 'lf-tabs');
+          const roomList = hr.rooms || [];
+          for (const rm of roomList) {
+            const b = el('button', 'lf-btn sm lf-tab', rm.label);
+            b.type = 'button';
+            if (rm.id === roomTab) b.setAttribute('data-on', '1');
+            b.addEventListener('click', () => { roomTab = rm.id; render(lastSnap); });
+            rTabs.append(b);
+          }
+          roomCard.append(rTabs);
+          const curRoom = roomList.find((x) => x.id === roomTab) || roomList[0];
+          if (curRoom) {
+            if (curRoom.id === 'bedroom' && curRoom.sleepLinkUnlocked) {
+              roomCard.append(el('div', 'lf-chips', ''));
+              roomCard.lastChild.append(el('span', 'lf-chip good', '🛏️ 桌宠睡眠联动已解锁'));
+            }
+            const slotsGrid = el('div', 'lf-grid3');
+            slotsGrid.style.marginTop = '8px';
+            for (const sl of (curRoom.slots || [])) {
+              const sc = el('div', 'lf-room-slot');
+              sc.append(el('strong', null, `${sl.slotLabel}槽：${sl.itemName}`));
+              if (sl.tierLabel) sc.append(el('span', 'lf-chip own', `${sl.tierLabel} · 舒适+${sl.comfort}`));
+              sc.append(el('p', 'lf-sec', sl.effectText || ''));
+              slotsGrid.append(sc);
+            }
+            roomCard.append(slotsGrid);
+          }
+          roomsSec.append(roomCard);
+          const extraSlot = el('div', null);
+          renderModSlots(extraSlot, u2.modSlotCards, 'home_room_extra');
+          roomsSec.append(extraSlot);
+
+          // --- 子区 2：陈列与相册 ---
+          displaySec.innerHTML = '';
+          const cab = u2.honorCabinet || { owned: false, price: 3200, baselineBonus: 0, baselineCap: 5, slots: [] };
+          const cabCard = el('div', 'lf-card');
+          cabCard.append(el('h3', null, `🏆 客厅荣誉展示柜（基线 +${cab.baselineBonus || 0}/+${cab.baselineCap || 5}${cab.setBonusReady ? ' · 满柜烟火与远方已激活' : ''}）`));
+          if (!cab.owned) {
+            cabCard.append(el('p', 'lf-sec', `尚未购置「榉木玻璃荣誉展示柜」（需 ${formatCash(cab.price || 3200)} 自有资金，购置后解锁 6 格 3×2 展柜、展柜防误卖锁与弹窗阅览）。`));
+          } else {
+            const cGrid = el('div', 'lf-cabinet-grid');
+            for (const sl of (cab.slots || [])) {
+              const cell = el('div', 'lf-cabinet-cell' + (sl.empty ? ' empty' : ''));
+              if (sl.empty) {
+                cell.textContent = `展位 #${sl.index + 1} · 空置`;
+              } else {
+                cell.append(el('strong', null, sl.title || '藏品'));
+                if (sl.note) cell.append(el('span', 'lf-muted', sl.note));
+                if (sl.lockedInCabinet) cell.append(el('span', 'lf-chip warn', '🔒 展柜锁定（禁摆摊）'));
+              }
+              cGrid.append(cell);
+            }
+            cabCard.append(cGrid);
+          }
+          displaySec.append(cabCard);
+
+          const wall = u2.photoWall || { owned: false, price: 240, items: [] };
+          const wallCard = el('div', 'lf-card');
+          wallCard.append(el('h3', null, `📌 客厅软木照片墙（已挂 ${(wall.items || []).length}/6）`));
+          if (!wall.owned) {
+            wallCard.append(el('p', 'lf-muted', `尚未置办软木照片墙（¥${wall.price || 240}），购置或将生活照钉上墙后在此展示。`));
+          } else if (!(wall.items || []).length) {
+            wallCard.append(el('p', 'lf-muted', '照片墙还空着，可在「扩展 → 生图与素材」将照片钉上照片墙。'));
+          } else {
+            const wGrid = el('div', 'lf-photo-grid');
+            for (const p of wall.items) {
+              const card = el('div', 'lf-photo-card');
+              if (p.previewUrl) {
+                const img = document.createElement('img');
+                img.src = p.previewUrl;
+                img.alt = p.title || p.id;
+                img.addEventListener('click', () => modal.openImageLightbox(p));
+                card.append(img);
+              }
+              const pb = el('div', 'lf-photo-body');
+              pb.append(el('strong', null, p.title || '留影'), el('div', 'lf-sec', p.caption || p.storyText || '手账留念'));
+              const vBtn = el('button', 'lf-btn sm', '打开阅览');
+              vBtn.type = 'button';
+              vBtn.addEventListener('click', () => modal.openImageLightbox(p));
+              pb.append(vBtn);
+              card.append(pb);
+              wGrid.append(card);
+            }
+            wallCard.append(wGrid);
+          }
+          displaySec.append(wallCard);
+
+          // --- 子区 3：住处搬迁 (搬家/迁居操作区) ---
+          moveSec.innerHTML = '';
+          moveSec.append(el('div', 'lf-action-banner', '🚚 住处与迁居操作区：此处可替她办理换房（扣自有资金）、本城免费换街或 Hub 多城免押迁居。'));
+          const mvCard = el('div', 'lf-card action-zone');
+          mvCard.append(el('h3', null, t(lang, 'moves')));
+          const runMove = (tier, street, townId) => {
+            if (moveBusy) return;
+            moveBusy = true;
+            moveMsg = t(lang, 'moving');
+            render(lastSnap);
+            const p = townId
+              ? ctx.invoke('moveTown', [{ townId }])
+              : ctx.invoke('move', [street ? { street } : { tier }]);
+            p.then((res) => {
+              moveMsg = res && res.reason ? res.reason : '办理完成 ✓';
+              render(res || lastSnap);
+            }).catch((e) => {
+              moveMsg = (e && e.message) || '操作失败';
+              render(lastSnap);
+            }).finally(() => { moveBusy = false; });
+          };
+          for (const q of (d.moveQuotes || [])) {
+            const row = el('div', 'lf-move');
+            row.append(el('span', 'nm', q.label));
+            const c = el('span', 'cost');
+            c.append(document.createTextNode(`月租 ¥${q.monthly} · 押二付一需 ¥${q.deposit}`));
+            if (!q.current && !q.canAfford && q.short > 0) c.append(el('span', 'lf-chip bad', ` 差 ¥${q.short}`));
+            row.append(c);
+            if (q.current) {
+              row.append(el('span', 'lf-chip good', t(lang, 'livingHere')));
+            } else {
+              const mb = el('button', 'lf-btn sm farm-act', q.canAfford ? t(lang, 'moveTo') : t(lang, 'cantMove'));
+              mb.type = 'button';
+              mb.disabled = moveBusy || !q.canAfford;
+              mb.addEventListener('click', () => runMove(q.tier, '', ''));
+              row.append(mb);
+            }
+            mvCard.append(row);
+          }
+          if (moveMsg) mvCard.append(el('p', 'lf-sec', moveMsg));
+          mvCard.append(el('p', 'lf-note-line', t(lang, 'moveNote')));
+
+          const stQuotes = d.streetQuotes || [];
+          if (stQuotes.length) {
+            mvCard.append(el('h3', null, t(lang, 'streetsTitle')));
+            for (const sq of stQuotes) {
+              const row = el('div', 'lf-move');
+              row.append(el('span', 'nm', sq.name));
+              row.append(el('span', 'cost', `${sq.desc || ''}${sq.modsText ? `（${sq.modsText}）` : ''}`));
+              if (sq.current) row.append(el('span', 'lf-chip good', t(lang, 'livingHere')));
+              else {
+                const sb = el('button', 'lf-btn sm farm-act', t(lang, 'moveStreetTo'));
+                sb.type = 'button';
+                sb.disabled = moveBusy;
+                sb.addEventListener('click', () => runMove('', sq.name, ''));
+                row.append(sb);
+              }
+              mvCard.append(row);
+            }
+            mvCard.append(el('p', 'lf-note-line', t(lang, 'streetMoveNote')));
+          }
+          if (d.hub && d.hub.enabled && Array.isArray(d.hub.towns) && d.hub.towns.length) {
+            mvCard.append(el('h3', null, t(lang, 'townsTitle')));
+            for (const tw of d.hub.towns) {
+              const row = el('div', 'lf-move');
+              row.append(el('span', 'nm', tw.name));
+              row.append(el('span', 'cost', tw.notice || `${tw.residentCount || 0} 位居民`));
+              if (tw.id === d.town?.id) row.append(el('span', 'lf-chip good', t(lang, 'livingHere')));
+              else {
+                const tb = el('button', 'lf-btn sm farm-act', t(lang, 'moveTownTo'));
+                tb.type = 'button';
+                tb.disabled = moveBusy;
+                tb.addEventListener('click', () => runMove('', '', tw.id));
+                row.append(tb);
+              }
+              mvCard.append(row);
+            }
+            mvCard.append(el('p', 'lf-note-line', t(lang, 'townMoveNote')));
+          }
+          moveSec.append(mvCard);
+        };
+
+        await ctx.invoke('snapshot').then(render).catch((e) => {
+          msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
+        });
+      },
+    },
+
+    /* ==================================================================
+     * 3. 生计（career）—— 职业与周期 | 七大工坊 | 鱼市街摆摊 | 农牧场(②可手点)
+     * ================================================================== */
+    career: {
+      async mount(ctx) {
+        const lang = ctx.language === 'en' ? 'en' : 'zh';
+        const wrap = el('div', 'lf');
+        const msg = el('p', 'lf-muted', t(lang, 'loading'));
+        wrap.append(msg);
+        ctx.root.innerHTML = '';
+        ctx.root.append(wrap);
+        ensureStyle(ctx.root);
+
+        let subTab = (ctx && ctx.initialSubTab) || 'jobs';
+        let jobFilter = 'all';
+        let onlyCycle = false;
+        let blockedOpen = false;
+        let studioTab = 'cooking';
+        let stallTrackFilter = 'all';
+        let lastSnap = null;
+        let opMsg = '';
+        let opErr = false;
+        let confirmUnrentFarm = false;
+        let confirmUnrentRanch = false;
+        let confirmHarvestId = '';
+        const foldOpen = { blocked: false, certs: false, gear: false, specialties: false, rules: false, guide: false, seeds: false, animals: false };
+
+        const headerSlot = el('div', null);
+        const careerSub = el('p', 'lf-sub', '读取中…');
+        const careerBuffRow = el('div', 'lf-hero-chips');
+        careerBuffRow.hidden = true;
+        const subCapSlot = el('div', null);
+        const jobsSec = el('div', 'lf-subpanel');
+        const studioSec = el('div', 'lf-subpanel');
+        const stallSec = el('div', 'lf-subpanel');
+        const farmSec = el('div', 'lf-subpanel');
+        wrap.append(headerSlot, careerSub, careerBuffRow, subCapSlot, jobsSec, studioSec, stallSec, farmSec);
+
+        const runOp = (method, payload) => {
+          opMsg = '';
+          opErr = false;
+          ctx.invoke(method, payload !== undefined ? [payload] : undefined).then((res) => {
+            if (res && res.ok === false) {
+              opErr = true;
+              opMsg = res.reason || '操作未成功。';
+            } else if (res && res.message) {
+              opErr = false;
+              opMsg = res.message;
+            }
+            if (res && (res.farm || res.career || res.uiV2)) render(res);
+          }).catch((e) => {
+            opErr = true;
+            opMsg = (e && e.message) || '操作失败';
+            if (lastSnap) render(lastSnap);
+          });
+        };
+
+        const render = (d) => {
+          lastSnap = d;
+          msg.hidden = true; msg.textContent = '';
+          headerSlot.innerHTML = '';
+          renderStickyHeader(headerSlot, d, lang);
+
+          subCapSlot.innerHTML = '';
+          subCapSlot.append(createSubCapsules([
+            { id: 'jobs', label: '💼 职业与周期（只读）' },
+            { id: 'workbenches', label: '🛠️ 七大工坊（56产出）' },
+            { id: 'stalls', label: '🧺 鱼市街摆摊（7赛道）' },
+            { id: 'farm', label: '🌱 农牧场（用户可代劳）', isAction: true },
+          ], subTab, (next) => { subTab = next; render(lastSnap); }));
+
+          jobsSec.hidden = subTab !== 'jobs';
+          studioSec.hidden = subTab !== 'workbenches';
+          stallSec.hidden = subTab !== 'stalls';
+          farmSec.hidden = subTab !== 'farm';
+
+          const c = d.career || {};
+          const jbNow = c.currentJob || d.job || {};
+          const allCerts = Array.isArray(c.certs) ? c.certs : [];
+          const ownedCerts = allCerts.length
+            ? allCerts.filter((ct) => ct && ct.owned)
+            : ((jbNow.certs || []).map((name) => ({ name, owned: true })));
+          const totalCerts = allCerts.length || 16;
+          careerSub.textContent = `${jbNow.what ? `当前营生：${jbNow.what}（¥${jbNow.daily || 0}/天）` : '暂无固定营生'} · 工龄 ${jbNow.days || 0} 天 · 见识 ${c.knowledge ?? d.knowledge ?? 0} · 已考取 ${ownedCerts.length}/${totalCerts} 证`;
+          const cBuffTexts = fmtTownBuffs(d.town && d.town.buffs);
+          careerBuffRow.innerHTML = '';
+          careerBuffRow.hidden = cBuffTexts.length === 0;
+          for (const bt of cBuffTexts) careerBuffRow.append(el('span', 'lf-chip info', `${d.town?.name || '本城'} · ${bt}`));
+
+          const jList = c.jobs || (d.jobsSummary && [...(d.jobsSummary.available || []), ...(d.jobsSummary.blocked || [])]) || [];
+
+          // --- 子区 1：职业与周期（资质/手艺/装备分块重整 + 城市特色专区） ---
+          jobsSec.innerHTML = '';
+          const warnCard = el('div', 'lf-card');
+          const warnHd = el('div', 'lf-mkt-head');
+          warnHd.append(el('h3', null, `资质、手艺、装备保养与周期进度（总 ${jList.length || 101} 项职业，全只读）`));
+          const rfCareerBtn = el('button', 'lf-btn sm', '刷新');
+          rfCareerBtn.type = 'button';
+          rfCareerBtn.addEventListener('click', () => {
+            rfCareerBtn.disabled = true;
+            ctx.invoke('snapshot').then(render).finally(() => { rfCareerBtn.disabled = false; });
+          });
+          warnHd.append(rfCareerBtn);
+          warnCard.append(warnHd);
+
+          const wChips = el('div', 'lf-chips');
+          wChips.append(el('span', ownedCerts.length > 0 ? 'lf-chip info' : 'lf-chip', `已持 ${ownedCerts.length}/${totalCerts} 证`));
+          for (const ct of ownedCerts) wChips.append(el('span', 'lf-chip good', `✓ ${ct.name}`));
+          for (const expId of (Array.isArray(d.certExpiredPendingRenew) ? d.certExpiredPendingRenew : Object.keys(d.certExpiredPendingRenew || {}))) {
+            wChips.append(el('span', 'lf-chip warn', `待续期：${expId}`));
+          }
+          for (const eq of (d.equipPendingMaintain || [])) {
+            wChips.append(el('span', 'lf-chip bad', eq === 'vehicle_car' ? '运营车辆·需保养' : `挂账待保养：${eq}`));
+          }
+          const usage = d.equipUsage || {};
+          for (const r of Object.values(d.equipMaintainRules || {})) {
+            const cnt = Number(usage[r.equipId] || 0);
+            if (cnt >= (r.maxUses || r.triggerShifts || 5) - 1) {
+              wChips.append(el('span', 'lf-chip warn', `${r.name || r.equipId}·需保养`));
+            }
+          }
+          if (d.ownedSpecialties && d.ownedSpecialties.length) {
+            wChips.append(el('span', 'lf-chip city', `随身特产 ${d.ownedSpecialties.length} 件`));
+          }
+          const jp = d.jobCycleProgress || c.jobCycleProgress;
+          if (jp && jp.jobId) {
+            wChips.append(el('span', 'lf-chip good', `当前周期：${jp.jobLabel || jp.jobId} · ${jp.shiftsDone || 0}/${jp.requiredShifts || 3} 班（奖 ¥${jp.bonusAmount || 0}）`));
+          }
+          warnCard.append(wChips);
+
+          if (c.skills && c.skills.length) {
+            const skSec = el('div', 'lf-subsec');
+            skSec.append(el('div', 'lf-subh', '九大手艺熟练度（悬停查看四档品质出率）'));
+            const skGrid = el('div', 'lf-skill-grid');
+            for (const sk of c.skills) {
+              const cell = el('div', 'lf-skill-cell' + (sk.exp > 0 ? ' active' : ''));
+              const rightTxt = `${sk.exp}${sk.payBonusPct > 0 ? ` · +${sk.payBonusPct}%` : ''}${sk.trained > 0 ? ` (${sk.trained}课)` : ''}`;
+              cell.append(el('span', null, sk.label), el('span', null, rightTxt));
+              cell.title = `品质概率：普通${sk.odds?.common ?? 76}% / 良品${sk.odds?.good ?? 18}% / 精品${sk.odds?.fine ?? 5}% / 臻品${sk.odds?.exquisite ?? 1}%`;
+              skGrid.append(cell);
+            }
+            skSec.append(skGrid);
+            warnCard.append(skSec);
+          }
+
+          if (c.gear && c.gear.length) {
+            const gearList = c.gear;
+            const ownedGear = gearList.filter((eq) => eq.owned || (d.equipPendingMaintain || []).includes(eq.id));
+            const gearSec = el('div', 'lf-subsec');
+            const gHd = el('div', 'lf-mkt-head');
+            gHd.append(el('div', 'lf-subh', `工具与专业装备（已购 ${ownedGear.length}/${gearList.length} 件）`));
+            const gBtn = el('button', 'lf-btn sm', foldOpen.gear ? '收起装备清单 ▴' : `展开全部装备 (${gearList.length}) ▾`);
+            gBtn.type = 'button';
+            gBtn.addEventListener('click', () => { foldOpen.gear = !foldOpen.gear; render(lastSnap); });
+            gHd.append(gBtn);
+            gearSec.append(gHd);
+            const showGear = foldOpen.gear ? gearList : ownedGear;
+            if (!showGear.length) {
+              gearSec.append(el('p', 'lf-muted', '暂未购置专业装备；展开右侧清单可查看各项工具的价格与用途。'));
+            } else {
+              const gChips = el('div', 'lf-chips');
+              for (const eq of showGear) {
+                const pend = (d.equipPendingMaintain || []).includes(eq.id);
+                const ch = el('span', pend ? 'lf-chip bad' : (eq.owned ? 'lf-chip good' : 'lf-chip'), `${eq.owned ? '✓ ' : ''}${eq.name}${pend ? '·需保养' : (!eq.owned ? ` ¥${eq.price}` : '')}`);
+                ch.title = `${eq.owned ? '已购置' : `未买 · ¥${eq.price}`}：${eq.note || ''}`;
+                gChips.append(ch);
+              }
+              gearSec.append(gChips);
+            }
+            warnCard.append(gearSec);
+          }
+
+          if (allCerts.length) {
+            const certSec = el('div', 'lf-subsec');
+            const certHd = el('div', 'lf-mkt-head');
+            certHd.append(el('div', 'lf-subh', `考证进度与实时通过率（${ownedCerts.length}/${totalCerts} · 随当前见识动态计算）`));
+            const certBtn = el('button', 'lf-btn sm', foldOpen.certs ? '收起 16 证详情 ▴' : '展开 16 证详情 ▾');
+            certBtn.type = 'button';
+            certBtn.addEventListener('click', () => { foldOpen.certs = !foldOpen.certs; render(lastSnap); });
+            certHd.append(certBtn);
+            certSec.append(certHd);
+            if (foldOpen.certs) {
+              const cGrid = el('div', 'lf-cert-grid');
+              for (const ct of allCerts) {
+                const box = el('div', 'lf-cert' + (ct.owned ? ' ok' : ''));
+                const topC = el('div', 'lf-mkt-head');
+                topC.append(el('strong', null, `${ct.owned ? '✓ ' : ''}${ct.name}`), el('span', ct.owned ? 'lf-chip good' : 'lf-chip', ct.owned ? (typeof ct.daysLeft === 'number' ? `复审剩${ct.daysLeft}天` : '已持') : `过率 ${ct.chancePct || 0}%`));
+                box.append(topC);
+                box.append(el('span', 'lf-muted', `报名 ¥${ct.price} · 需见识 ${ct.need}${ct.unlockJobs && ct.unlockJobs.length ? ` · 解锁 ${ct.unlockJobs.slice(0, 2).join('、')}` : ''}`));
+                cGrid.append(box);
+              }
+              certSec.append(cGrid);
+            }
+            warnCard.append(certSec);
+          }
+          warnCard.append(el('p', 'lf-note-line', '在对话里对她说「去考XX证」「去接活打工」「找老师上培训课」即可由她自己安排，面板仅只读观察。'));
+          jobsSec.append(warnCard);
+
+          const curCityKey = normCityKey(d.currentCity || (d.town && d.town.name) || '兰州');
+          const allSpecs = Array.isArray(d.citySpecialties) ? d.citySpecialties : [];
+          const ownedSpecMap = new Map((Array.isArray(d.ownedSpecialties) ? d.ownedSpecialties : []).map((x) => [x.id, x]));
+          const localSpecs = allSpecs.filter((sp) => normCityKey(sp.city) === curCityKey);
+          const cityJobsAll = jList.filter((jb) => Array.isArray(jb.cities) && jb.cities.length > 0);
+          const localCityJobs = cityJobsAll.filter((jb) => jb.cities.some((ct) => normCityKey(ct) === curCityKey));
+
+          const cityFeatCard = el('div', 'lf-card lf-city-featured-box');
+          const cfHead = el('div', 'lf-mkt-head');
+          cfHead.append(el('h3', null, `🏙️ ${curCityKey} · 本城特色职业与城市限定特产`));
+          if (allSpecs.length) {
+            const spToggleBtn = el('button', 'lf-btn sm', foldOpen.specialties ? '收起跨城特产总录 ▴' : `展开跨城特产总录 (${allSpecs.length}) ▾`);
+            spToggleBtn.type = 'button';
+            spToggleBtn.addEventListener('click', () => { foldOpen.specialties = !foldOpen.specialties; render(lastSnap); });
+            cfHead.append(spToggleBtn);
+          }
+          cityFeatCard.append(cfHead);
+          cityFeatCard.append(el('p', 'lf-sec', `到特定城市才会开放的城市限定营生（共 ${cityJobsAll.length} 项）与城市特色特产/非遗坯料（共 ${allSpecs.length} 项），下面优先高亮当前所在「${curCityKey}」：`));
+
+          if (localCityJobs.length) {
+            cityFeatCard.append(el('div', 'lf-subh', `📌 ${curCityKey}特色职业 (${localCityJobs.length})`));
+            const cjChips = el('div', 'lf-chips');
+            for (const jb of localCityJobs) {
+              const openOk = typeof jb.qualified === 'boolean' ? jb.qualified : jb.canDo !== false;
+              const ch = el('span', openOk ? 'lf-chip city' : 'lf-chip warn', `🏙️ ${jb.name || jb.label} · ¥${jb.pay ?? jb.daily ?? 0}/天${openOk ? '（可接）' : ''}`);
+              ch.title = (jb.missing && jb.missing.length) ? `还差：${jb.missing.join('；')}` : '当前符合条件，可直接出工';
+              cjChips.append(ch);
+            }
+            cityFeatCard.append(cjChips);
+          }
+          if (localSpecs.length) {
+            cityFeatCard.append(el('div', 'lf-subh', `🎁 ${curCityKey}特色特产与风物 (${localSpecs.length})`));
+            const spGrid = el('div', 'lf-grid2');
+            for (const sp of localSpecs) {
+              const sc = el('div', 'lf-studio-card city-featured');
+              const sTop = el('div', 'lf-mkt-head');
+              const held = ownedSpecMap.get(sp.id);
+              sTop.append(
+                el('strong', null, sp.name),
+                el('span', held ? 'lf-chip good' : 'lf-chip city', held ? `✓ 已持有 ×${held.charges || 1}` : `${sp.city === '通用' ? '通用风物' : `${sp.city}特产`} · ¥${sp.price}`),
+              );
+              sc.append(sTop);
+              if (sp.note) sc.append(el('div', 'lf-sec', sp.note));
+              spGrid.append(sc);
+            }
+            cityFeatCard.append(spGrid);
+          }
+          if (foldOpen.specialties && allSpecs.length) {
+            cityFeatCard.append(el('div', 'lf-subh', `全部城市特产总录 (${allSpecs.length})`));
+            const allSpGrid = el('div', 'lf-grid2');
+            for (const sp of allSpecs) {
+              const sc = el('div', 'lf-studio-card' + (sp.city !== '通用' ? ' city-featured' : ''));
+              const sTop = el('div', 'lf-mkt-head');
+              const held = ownedSpecMap.get(sp.id);
+              sTop.append(
+                el('strong', null, sp.name),
+                el('span', sp.city === '通用' ? 'lf-chip' : 'lf-chip city', `${sp.city} · ¥${sp.price}${held ? ` · 已持×${held.charges || 1}` : ''}`),
+              );
+              sc.append(sTop);
+              if (sp.note) sc.append(el('div', 'lf-sec', sp.note));
+              allSpGrid.append(sc);
+            }
+            cityFeatCard.append(allSpGrid);
+          }
+          jobsSec.append(cityFeatCard);
+
+          const filterCard = el('div', 'lf-card');
+          const fRow = el('div', 'lf-tabs');
+          for (const [fk, fl] of [['all', '全部领域'], ['city', '🏙️ 城市特色职业'], ['base', '原八大域'], ['arts', '文化艺术（music/art）']]) {
+            const b = el('button', 'lf-btn sm lf-tab', fl);
+            b.type = 'button';
+            if (jobFilter === fk) b.setAttribute('data-on', '1');
+            b.addEventListener('click', () => { jobFilter = fk; render(lastSnap); });
+            fRow.append(b);
+          }
+          const cycBtn = el('button', 'lf-btn sm lf-tab', onlyCycle ? '✓ 仅看带周期奖金' : '筛选带周期奖金');
+          cycBtn.type = 'button';
+          if (onlyCycle) cycBtn.setAttribute('data-on', '1');
+          cycBtn.addEventListener('click', () => { onlyCycle = !onlyCycle; render(lastSnap); });
+          fRow.append(cycBtn);
+          filterCard.append(fRow);
+
+          const getJobName = (jb) => jb.name || jb.label || jb.id;
+          const getJobPay = (jb) => Number(jb.pay ?? jb.daily ?? 0);
+          const isJobOpen = (jb) => (typeof jb.qualified === 'boolean' ? jb.qualified : jb.canDo !== false);
+          const getJobMissing = (jb) => jb.missing || jb.blockReasons || jb.reasons || ['条件未达'];
+
+          const filtered = jList.filter((jb) => {
+            if (jobFilter === 'city' && !(Array.isArray(jb.cities) && jb.cities.length)) return false;
+            if (jobFilter === 'arts' && jb.domain !== 'arts') return false;
+            if (jobFilter === 'base' && jb.domain === 'arts') return false;
+            if (onlyCycle && !jb.cycleBonus) return false;
+            return true;
+          });
+          const canDo = filtered.filter((jb) => isJobOpen(jb)).sort((a, b) => getJobPay(b) - getJobPay(a));
+          const blocked = filtered.filter((jb) => !isJobOpen(jb)).sort((a, b) => getJobPay(b) - getJobPay(a));
+
+          const cityLockOf = (jb) => (Array.isArray(jb.cities) && jb.cities.length ? jb.cities.join('/') : (jb.cityLock || ''));
+          const isLocalCityJob = (jb) => Array.isArray(jb.cities) && jb.cities.some((ct) => normCityKey(ct) === curCityKey);
+
+          filterCard.append(el('h3', null, `当前可接（共 ${canDo.length} 项 · 按日薪降序）`));
+          const canGrid = el('div', 'lf-grid2');
+          for (const jb of canDo.slice(0, 60)) {
+            const cLock = cityLockOf(jb);
+            const jc = el('div', 'lf-job-card' + (cLock ? ' city-featured' : ''));
+            const jTop = el('div', 'lf-mkt-head');
+            jTop.append(el('strong', null, `${getJobName(jb)} · ¥${getJobPay(jb)}/天`));
+            if (cLock) jTop.append(el('span', 'lf-chip city', isLocalCityJob(jb) ? `🏙️ 本城特色·${cLock}` : `🏙️ 异城特色·${cLock}`));
+            jc.append(jTop);
+            const mat = Number(jb.materialCost ?? jb.matCost ?? 0);
+            const meta = [jb.domainLabel || jb.domain, mat ? `垫资¥${mat}` : ''].filter(Boolean).join(' · ');
+            if (meta) jc.append(el('div', 'lf-sec', meta));
+            if (jb.cycleBonus) jc.append(el('span', 'lf-chip good', `周期 ${jb.cycleBonus.shifts}班/+¥${jb.cycleBonus.bonus}`));
+            canGrid.append(jc);
+          }
+          filterCard.append(canGrid);
+
+          const blkFold = el('details', 'lf-fold');
+          blkFold.style.marginTop = '9px';
+          const blkSum = el('summary', null, `暂不可接（共 ${blocked.length} 项 · 按日薪降序）`);
+          const blkHint = el('span', 'hint');
+          blkSum.append(blkHint);
+          const bGrid = el('div', 'lf-grid2');
+          bGrid.style.marginTop = '8px';
+          for (const jb of blocked) {
+            const cLock = cityLockOf(jb);
+            const jc = el('div', 'lf-job-card blocked' + (cLock ? ' city-featured' : ''));
+            const jTop = el('div', 'lf-mkt-head');
+            jTop.append(el('strong', null, `${getJobName(jb)} · ¥${getJobPay(jb)}/天`));
+            if (cLock) jTop.append(el('span', 'lf-chip city', isLocalCityJob(jb) ? `🏙️ 本城特色·${cLock}` : `🏙️ 异城特色·${cLock}`));
+            jc.append(jTop);
+            const rs = el('div', 'lf-chips');
+            for (const reason of getJobMissing(jb)) rs.append(el('span', 'lf-chip bad', reason));
+            jc.append(rs);
+            bGrid.append(jc);
+          }
+          blkFold.append(blkSum, bGrid);
+          bindFoldState(blkFold, foldOpen, 'blocked', blkHint, '点击展开岗位表', '点击收起岗位表');
+          filterCard.append(blkFold);
+          jobsSec.append(filterCard);
+
+          // --- 子区 2：七大工坊 56 产出（只读） ---
+          studioSec.innerHTML = '';
+          const studioCard = el('div', 'lf-card');
+          studioCard.append(el('h3', null, '七大职业工坊与特色工作台（56 项产出 · 心情与 Buff 四选一）'));
+          if (d.journey && (d.journey.phase === 'traveling' || d.journey.phase === 'staying')) {
+            const homeLabel = (d.town && d.town.name) || '主城';
+            studioCard.append(el('p', 'lf-note', `当前不在${homeLabel}，暂不可使用居家实体工坊；已带在行囊的便携成品可随时自用。`));
+          }
+          const STUDIO_TABS = [
+            ['cooking', '🍳 茶饮·菜谱'],
+            ['music_studio', '🎵 声乐·录编台'],
+            ['art_atelier', '🎨 丹青·画案'],
+            ['photo', '📷 影像·暗房台'],
+            ['craft', '🧵 织造·手作台'],
+            ['writing', '✒️ 书案·装帧台'],
+            ['labor', '🌾 农牧·自制台'],
+            ['driving', '🚗 驾驶·调度台'],
+          ];
+          const sTabBar = el('div', 'lf-tabs');
+          for (const [sid, slab] of STUDIO_TABS) {
+            const tb = el('button', 'lf-btn sm lf-tab', slab);
+            tb.type = 'button';
+            tb.setAttribute('data-studio-tab', sid);
+            if (studioTab === sid) tb.setAttribute('data-on', '1');
+            tb.addEventListener('click', () => {
+              studioTab = sid;
+              subTab = 'workbenches';
+              render(lastSnap);
+            });
+            sTabBar.append(tb);
+          }
+          studioCard.append(sTabBar);
+
+          const activeBuffs = c.activeItemBuffs || d.activeItemBuffs || [];
+          const effPass = c.effectivePassives || d.effectivePassives;
+          if (activeBuffs.length || effPass) {
+            const bLine = activeBuffs.length
+              ? `生效中 Buff（${activeBuffs.length}/2 槽）：${activeBuffs.map((b) => `「${b.itemName}」余${b.remainingHours}h·${b.summary}`).join('；')}`
+              : '生效中制品 Buff（0/2 槽）：做成成品或打工副产后可用 life_item_use 自用激活 24–72h Buff。';
+            const cCap = effPass
+              ? ` ｜ 合并总上限：衰减-${Math.round((effPass.decayRelief || 0) * 100)}%/30% · 负荷-${Math.round((effPass.loadRelief || 0) * 100)}%/30% · 学识+${Math.round((effPass.knowledgeEfficiency || 0) * 100)}%/25% · 品质+${Math.round((effPass.craftQualityBonus || 0) * 100)}%/22%`
+              : '';
+            studioCard.append(el('div', 'lf-buff-bar lf-num', `${bLine}${cCap}`));
+          }
+
+          const wbMap = {
+            cooking: 'tea', music_studio: 'music_studio', art_atelier: 'art_atelier',
+            photo: 'photo', craft: 'weave', writing: 'book', labor: 'agro',
+          };
+          if (studioTab === 'driving') {
+            const drList = jList.filter((jb) => jb.domain === 'driving');
+            const g = el('div', 'lf-grid2');
+            for (const jb of drList) {
+              const card = el('div', 'lf-studio-card');
+              card.append(el('strong', null, `${getJobName(jb)} · ¥${getJobPay(jb)}/天`));
+              card.append(el('span', 'lf-sec', isJobOpen(jb) ? '可出车' : getJobMissing(jb).join('；')));
+              g.append(card);
+            }
+            studioCard.append(g);
+          } else {
+            const wbs = (c.workbench || []).filter((w) => w.station === wbMap[studioTab]);
+            const wGrid = el('div', 'lf-grid2');
+            for (const w of wbs) {
+              const cityFeat = detectCityFeature(w.name, w.ingredients, w.note);
+              const wc = el('div', 'lf-studio-card' + (cityFeat ? ' city-featured' : (w.canCraft ? ' ready' : '')));
+              const top = el('div', 'lf-mkt-head');
+              top.append(el('strong', null, w.name), el('span', 'lf-chip', w.tierLabel || ''));
+              wc.append(top);
+              wc.append(el('div', 'lf-sec lf-num', `垫资 ¥${w.matCost || 0}（ownCash）· 摆摊基价 ¥${w.basePrice || w.suggestedPrice || 0}`));
+              if (w.effectSummary) wc.append(el('div', 'lf-eff-line', w.effectSummary));
+              const badges = el('div', 'lf-chips');
+              if (cityFeat) badges.append(el('span', 'lf-chip city', `🏙️ ${cityFeat}特色工艺/原料`));
+              if (w.effect && w.effect.portable) badges.append(el('span', 'lf-chip info', '🎒 便携'));
+              if (w.effect && w.effect.displayableInCabinet) badges.append(el('span', 'lf-chip own', '🖼️ 可入展柜'));
+              if (w.source && String(w.source).startsWith('mod:')) badges.append(el('span', 'lf-chip warn', `✨ ${w.source}`));
+              if (badges.children.length) wc.append(badges);
+              wGrid.append(wc);
+            }
+            studioCard.append(wGrid);
+            const domKey = (studioTab === 'music_studio' || studioTab === 'art_atelier') ? 'arts' : studioTab;
+            const domJobs = jList.filter((jb) => jb.domain === domKey);
+            if (domJobs.length) {
+              studioCard.append(el('h3', null, `对应职业接活 (${domJobs.length})`));
+              const jChips = el('div', 'lf-chips');
+              for (const jb of domJobs.slice(0, 12)) {
+                jChips.append(el('span', isJobOpen(jb) ? 'lf-chip good' : 'lf-chip', `${getJobName(jb)} ¥${getJobPay(jb)}`));
+              }
+              studioCard.append(jChips);
+            }
+          }
+          studioCard.append(el('p', 'lf-note-line', '工坊产出四选一取舍：自用触发临时 Buff（同槽覆盖、最多挂 2 槽）、旅途随身带便携款、摆摊换自有资金，或传世品质入客厅展柜加基线。对话示例：「去拍照接单」「写一篇随笔」「缝亚麻茶垫」「做份安神茶包」「去烤个红薯」。'));
+          studioSec.append(studioCard);
+
+          // --- 子区 3：鱼市街摆摊（7 赛道 + 72h 收购 + 禁售标识） ---
+          stallSec.innerHTML = '';
+          const stallCard = el('div', 'lf-card');
+          stallCard.append(el('h3', null, '鱼市街七大赛道摆摊与货品明细（只读）'));
+          const stTabs = el('div', 'lf-tabs');
+          for (const [ck, cl] of [['all', '全部赛道'], ...Object.entries(CAT_LABEL)]) {
+            const b = el('button', 'lf-btn sm lf-tab', cl);
+            b.type = 'button';
+            if (stallTrackFilter === ck) b.setAttribute('data-on', '1');
+            b.addEventListener('click', () => { stallTrackFilter = ck; render(lastSnap); });
+            stTabs.append(b);
+          }
+          stallCard.append(stTabs);
+
+          const rulesFold = el('details', 'lf-fold');
+          const rulesSum = el('summary', null, '七大赛道门槛、本钱明细与常用对话示范');
+          const rulesHint = el('span', 'hint');
+          rulesSum.append(rulesHint);
+          const rulesBody = el('div', null);
+          const wrapT = el('div', 'lf-table-wrap');
+          const table = el('table', 'lf-table');
+          const thead = document.createElement('thead');
+          const thr = document.createElement('tr');
+          for (const hTxt of ['赛道品类', '准入门槛', '真实本钱结算', '精力消耗', '代表商品']) thr.append(el('th', null, hTxt));
+          thead.append(thr);
+          const tbody = document.createElement('tbody');
+          for (const r of (d.stallRules || DEFAULT_STALL_RULES)) {
+            const tr = document.createElement('tr');
+            tr.append(el('td', null, r.label), el('td', null, r.requirement), el('td', null, r.costFormula), el('td', null, r.energyNote), el('td', null, r.examples));
+            tbody.append(tr);
+          }
+          table.append(thead, tbody);
+          wrapT.append(table);
+          rulesBody.append(wrapT);
+          rulesBody.append(el('div', 'lf-subh', '常用对话示范（下厨、制作与摆摊在聊天里对她说即可）'));
+          rulesBody.append(el('p', 'lf-note-line', '「做道番茄牛腩」「用现采黄瓜去鱼市街摆摊 12 元」「摆摊卖自制茶包 20 元」「看看鱼市街谁摆了摊」——由她自己结算本钱、精力与库存。'));
+          rulesFold.append(rulesSum, rulesBody);
+          bindFoldState(rulesFold, foldOpen, 'rules', rulesHint, '点击展开规则表', '点击收起规则表');
+          stallCard.append(rulesFold);
+
+          const pantryList = d.pantry || [];
+          const dishList = d.cookedDishes || [];
+          if (pantryList.length || dishList.length) {
+            const invGrid = el('div', 'lf-grid2');
+            invGrid.style.marginTop = '8px';
+            const panCol = el('div', null);
+            panCol.append(el('div', 'lf-subh', `储物篮原料 (${pantryList.length})`));
+            if (!pantryList.length) panCol.append(el('p', 'lf-muted', '暂无原料（种菜、牧场或早市买菜后会收进这里）。'));
+            else {
+              const pChips = el('div', 'lf-chips');
+              for (const pi of pantryList.slice(0, 14)) {
+                const piCity = detectCityFeature(pi.name, null, pi.itemId);
+                pChips.append(el('span', piCity ? 'lf-chip city' : 'lf-chip', `${piCity ? `🎁${piCity}·` : ''}${pi.name}×${pi.qty} (${ORIGIN_LABEL[pi.origin] || pi.origin || ''}${KIND_LABEL[pi.kind] ? `·${KIND_LABEL[pi.kind]}` : ''})`));
+              }
+              panCol.append(pChips);
+            }
+            const dishCol = el('div', null);
+            dishCol.append(el('div', 'lf-subh', `成品菜格 (${dishList.length})`));
+            if (!dishList.length) dishCol.append(el('p', 'lf-muted', '暂无成品菜（可让她热吃或直挂料理摊）。'));
+            else {
+              const dChips = el('div', 'lf-chips');
+              for (const ds of dishList.slice(0, 12)) dChips.append(el('span', 'lf-chip good', `${ds.name}×${ds.qty}`));
+              dishCol.append(dChips);
+            }
+            invGrid.append(panCol, dishCol);
+            stallCard.append(invGrid);
+          }
+
+          const recMap = new Map((d.stallRecords || []).map((r) => [r.stallId, r]));
+          const myStalls = (d.myStalls || []).filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);
+          stallCard.append(el('h3', null, `我的在售摊位 (${myStalls.length})`));
+          if (!myStalls.length) stallCard.append(el('p', 'lf-muted', '该赛道暂无在售摊位。'));
+          for (const st of myStalls) stallCard.append(renderStallRow(st, false, recMap, null));
+
+          const woList = (d.workOutputs || []);
+          if (woList.length) {
+            stallCard.append(el('h3', null, `作品仓成品 (${woList.length})`));
+            const woChips = el('div', 'lf-chips');
+            for (const wo of woList) {
+              const woCity = detectCityFeature(wo.name, null, wo.note);
+              const lockTag = wo.lockedInCabinet ? ' · 🔒展柜锁定' : '';
+              const resTag = wo.nonResellable ? ' · 🚫零花手信禁摆摊' : '';
+              const cls = wo.lockedInCabinet || wo.nonResellable ? 'lf-chip warn' : (woCity ? 'lf-chip city' : 'lf-chip good');
+              woChips.append(el('span', cls, `${woCity ? `🏙️${woCity}·` : ''}${wo.name}×${wo.qty || 1}${lockTag}${resTag}`));
+            }
+            stallCard.append(woChips);
+          }
+          stallCard.append(el('h3', null, '最近成交回执'));
+          stallCard.append(renderDealsList(d.deals || []));
+          const otherStalls = (d.otherStalls || []).filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);
+          stallCard.append(el('h3', null, `鱼市街街坊在售摊位 (${otherStalls.length})`));
+          if (!otherStalls.length) stallCard.append(el('p', 'lf-muted', '街坊摊位眼下空着。'));
+          for (const st of otherStalls) stallCard.append(renderStallRow(st, true, null, null));
+          stallCard.append(el('p', 'lf-note-line', '在对话里对她说「逛逛鱼市街谁摆了摊」「接一份鱼市街农牧委托」「把货上架去鱼市街」即可由她自主认领或上下架；面板仅只读查看。'));
+          stallSec.append(stallCard);
+
+          // --- 子区 4：农牧场（用户可代劳） ---
+          farmSec.innerHTML = '';
+          farmSec.append(el('div', 'lf-action-banner', '🌱 农牧场（支持下方直接点击种菜与养殖）：用户可代劳 — 在此播种、浇水、收获、施肥与投料不消耗大肥鱼精力（采购耗材走自有资金）。'));
+          if (opMsg) farmSec.append(el('div', `lf-feedback ${opErr ? 'err' : 'ok'}`, opMsg));
+
+          const farm = d.farm || { plots: [], leased: false };
+          const farmCard = el('div', 'lf-card action-zone');
+          const fHead = el('div', 'lf-mkt-head');
+          fHead.append(el('h3', null, `菜地地块（在种 ${(farm.plots || []).length} 块）`));
+          const fBtns = el('div', 'lf-chips');
+          if ((farm.plots || []).some((p) => !p.wateredToday && !p.ready)) {
+            const wb = el('button', 'lf-btn sm farm-act', '全田浇水');
+            wb.type = 'button';
+            wb.addEventListener('click', () => runOp('water', {}));
+            fBtns.append(wb);
+          }
+          if ((farm.plots || []).some((p) => p.ready)) {
+            const hb = el('button', 'lf-btn sm farm-act', '收获熟菜');
+            hb.type = 'button';
+            hb.addEventListener('click', () => runOp('harvest', {}));
+            fBtns.append(hb);
+          }
+          if (!farm.leased) {
+            const rb = el('button', 'lf-btn sm farm-act', `签城郊菜地 ¥${(d.leaseConfig && d.leaseConfig.signupFee) || 120}`);
+            rb.type = 'button';
+            rb.addEventListener('click', () => runOp('rentFarm', {}));
+            fBtns.append(rb);
+          } else {
+            const ub = el('button', 'lf-btn sm danger', confirmUnrentFarm ? '确认放弃退租' : '退租菜地');
+            ub.type = 'button';
+            ub.addEventListener('click', () => {
+              if (!confirmUnrentFarm && (farm.plots || []).some((p) => p.source === 'leased')) {
+                confirmUnrentFarm = true;
+                render(lastSnap);
+                return;
+              }
+              confirmUnrentFarm = false;
+              runOp('unrentFarm', { force: true });
+            });
+            fBtns.append(ub);
+          }
+          fHead.append(fBtns);
+          farmCard.append(fHead);
+
+          const pGrid = el('div', 'lf-plots');
+          const fertCatalog = Array.isArray(d.fertilizers) && d.fertilizers.length
+            ? d.fertilizers
+            : [{ id: 'fert_compost', name: '有机堆肥', price: 8, note: '熟期缩短 15%' }];
+          for (const p of (farm.plots || [])) {
+            const pc = el('div', 'lf-plot' + (p.ready ? ' ready' : ''));
+            const top = el('div', 'ptop');
+            top.append(el('span', null, p.name), el('span', 'ptag', p.ready ? '可收割' : `余 ${p.hoursLeft || 0}h`));
+            const meta = el('div', 'pmeta');
+            const wc = Number(p.waterCount || 0);
+            const fertObj = p.fertilizer || null;
+            const isFert = Boolean(fertObj || p.fertilized);
+            const fertDef = fertObj ? fertCatalog.find((f) => f.id === fertObj.id) : null;
+            const fertText = isFert ? `★已施肥（${fertDef ? fertDef.name : '单季'}）` : '未施肥';
+            const waterDesc = `累计浇 ${wc >= 2 ? `${wc}次(已+1产)` : `${wc}/2(满2+1产)`} · ${p.wateredToday ? '今日✓' : '今日待浇'}`;
+            meta.append(el('span', null, waterDesc), el('span', null, fertText));
+            const pact = el('div', 'pact');
+            if (!p.ready) {
+              const wb = el('button', 'lf-btn sm farm-act', '浇水');
+              wb.type = 'button';
+              wb.disabled = Boolean(p.wateredToday);
+              wb.addEventListener('click', () => runOp('water', { plotId: p.id }));
+              pact.append(wb);
+              if (isFert) {
+                const fDone = el('button', 'lf-btn sm', '已施肥');
+                fDone.type = 'button';
+                fDone.disabled = true;
+                fDone.title = '每季每块地限施 1 次肥料';
+                pact.append(fDone);
+              } else {
+                const fSel = document.createElement('select');
+                fSel.className = 'lf-select';
+                for (const ft of fertCatalog) {
+                  const fo = document.createElement('option');
+                  fo.value = ft.id;
+                  fo.textContent = `${ft.name} ¥${ft.price}`;
+                  fo.title = ft.note || '';
+                  fSel.append(fo);
+                }
+                const fb = el('button', 'lf-btn sm farm-act', '施肥');
+                fb.type = 'button';
+                fb.title = '每季限施 1 次（加速成熟或增产）';
+                fb.addEventListener('click', () => runOp('fertilize', { plotId: p.id, fertilizer: fSel.value || 'fert_compost' }));
+                pact.append(fSel, fb);
+              }
+            } else {
+              const hb = el('button', 'lf-btn sm farm-act', '收菜');
+              hb.type = 'button';
+              hb.addEventListener('click', () => runOp('harvest', { plotId: p.id }));
+              pact.append(hb);
+            }
+            pc.append(top, meta, pact);
+            pGrid.append(pc);
+          }
+          const seeds = d.seeds || [];
+          const homeTier = (d.home && d.home.tier) || 'urban-village';
+          const homePlotMax = Number((d.homeSlotsMap && d.homeSlotsMap[homeTier]) || 1);
+          const totalPlotMax = homePlotMax + (farm.leased ? Number((d.leaseConfig && d.leaseConfig.slots) || 3) : 0);
+          const freePlots = Math.max(0, totalPlotMax - (farm.plots || []).length);
+          if (freePlots > 0 && seeds.length) {
+            const ec = el('div', 'lf-plot empty');
+            ec.append(el('strong', null, `空闲菜槽 (${freePlots} 个可用)`));
+            const pact = el('div', 'pact');
+            const sel = document.createElement('select');
+            sel.className = 'lf-select';
+            for (const sd of seeds) {
+              const opt = document.createElement('option');
+              opt.value = sd.id;
+              opt.textContent = `${sd.name} ¥${sd.price}`;
+              sel.append(opt);
+            }
+            const pb = el('button', 'lf-btn sm farm-act', '种下');
+            pb.type = 'button';
+            pb.addEventListener('click', () => runOp('plant', { seed: sel.value }));
+            pact.append(sel, pb);
+            ec.append(pact);
+            pGrid.append(ec);
+          }
+          farmCard.append(pGrid);
+          farmSec.append(farmCard);
+
+          // 禽舍 / 畜棚 / 鱼塘（保留育珠蚌保护与已育成续产提示）
+          const rn = d.ranch || { pens: [], leased: false };
+          const ranchCard = el('div', 'lf-card action-zone');
+          const rHead = el('div', 'lf-mkt-head');
+          const rLease = (d.ranchLeaseConfig && d.ranchLeaseConfig.slots) || { chicken: 3, cow: 3, fish: 3 };
+          rHead.append(el('h3', null, `禽舍 / 畜棚 / 鱼塘（城郊租位 +${rLease.chicken}/${rLease.cow}/${rLease.fish}）`));
+          const rActs = el('div', 'lf-chips');
+          if (!rn.leased) {
+            const rrb = el('button', 'lf-btn sm farm-act', `签城郊农牧场 ¥${(d.ranchLeaseConfig && d.ranchLeaseConfig.signupFee) || 180}`);
+            rrb.type = 'button';
+            rrb.addEventListener('click', () => runOp('rentRanch', {}));
+            rActs.append(rrb);
+          } else {
+            const rub = el('button', 'lf-btn sm danger', confirmUnrentRanch ? '确认止损退牧场' : '退租牧场');
+            rub.type = 'button';
+            rub.addEventListener('click', () => {
+              if (!confirmUnrentRanch && (rn.pens || []).some((p) => p.source === 'leased')) {
+                confirmUnrentRanch = true;
+                render(lastSnap);
+                return;
+              }
+              confirmUnrentRanch = false;
+              runOp('unrentRanch', { force: true });
+            });
+            rActs.append(rub);
+          }
+          rHead.append(rActs);
+          ranchCard.append(rHead);
+
+          const penGrid = el('div', 'lf-plots');
+          for (const pen of (rn.pens || [])) {
+            const pc = el('div', 'lf-plot' + ((pen.collectableQty > 0 || pen.mature) ? ' ready' : ''));
+            const top = el('div', 'ptop');
+            const grpMap = { chicken: '禽舍', cow: '畜棚', fish: '鱼塘' };
+            top.append(el('span', null, `${pen.name} (${grpMap[pen.group] || pen.group})`), el('span', 'ptag', pen.mature ? (pen.collectProductName ? '已育成·续产中' : '已育成') : `剩 ${pen.daysLeft || 0}天`));
+            const prodTxt = pen.collectableQty > 0
+              ? `可收 ${pen.collectProductName}×${pen.collectableQty}`
+              : pen.collectProductName
+                ? `持续产${pen.collectProductName}（约 ${pen.nextCycleHours || 24}h 后）· 可选换购${pen.harvestProductName}×${pen.harvestYield}`
+                : `出栏/起塘：${pen.harvestProductName}×${pen.harvestYield}`;
+            const meta = el('div', 'pmeta');
+            meta.append(el('span', null, `${pen.fedToday ? '今日已喂✓' : '今日待喂'} · 累计 ${pen.feedCount || 0}次`), el('span', null, prodTxt));
+            if (pen.animalId === 'pond_mussel') pc.append(top, el('span', 'lf-chip info', '🐚 持续产珠 · 自动起塘已保护'), meta);
+            else pc.append(top, meta);
+            if (pen.feed && pen.feed.expiresAtMs > Date.now()) {
+              const remFh = Math.max(1, Math.round((pen.feed.expiresAtMs - Date.now()) / 3_600_000));
+              pc.append(el('span', 'lf-chip good', `精料生效中 余${remFh}h`));
+            }
+            const pact = el('div', 'pact');
+            const fb = el('button', 'lf-btn sm farm-act', pen.fedToday ? '今日已喂' : `喂食 ¥${pen.feedCost || 2}`);
+            fb.type = 'button';
+            fb.disabled = Boolean(pen.fedToday);
+            fb.addEventListener('click', () => runOp('ranchFeed', { penId: pen.id }));
+            pact.append(fb);
+            const feedOpts = (Array.isArray(d.feeds) ? d.feeds : []).filter((f) => Array.isArray(f.groups) && f.groups.includes(pen.group));
+            const feedActive = Boolean(pen.feed && pen.feed.expiresAtMs > Date.now());
+            const defaultFeedId = pen.group === 'fish' ? 'feed_pond_pellet' : 'feed_grain_mix';
+            if (feedActive) {
+              const sfb = el('button', 'lf-btn sm', '精料生效中');
+              sfb.type = 'button';
+              sfb.disabled = true;
+              pact.append(sfb);
+            } else if (feedOpts.length > 1) {
+              const sfSel = document.createElement('select');
+              sfSel.className = 'lf-select';
+              for (const fd of feedOpts) {
+                const fo = document.createElement('option');
+                fo.value = fd.id;
+                fo.textContent = `${fd.name} ¥${fd.price}`;
+                fo.title = fd.note || '';
+                sfSel.append(fo);
+              }
+              const sfb = el('button', 'lf-btn sm farm-act', '投精料');
+              sfb.type = 'button';
+              sfb.addEventListener('click', () => runOp('specialFeed', { penId: pen.id, feedKind: sfSel.value || defaultFeedId }));
+              pact.append(sfSel, sfb);
+            } else {
+              const sfb = el('button', 'lf-btn sm farm-act', pen.group === 'fish' ? '投沉性饵料' : '投精料');
+              sfb.type = 'button';
+              sfb.title = (feedOpts[0] && feedOpts[0].note) || '';
+              sfb.addEventListener('click', () => runOp('specialFeed', { penId: pen.id, feedKind: (feedOpts[0] && feedOpts[0].id) || defaultFeedId }));
+              pact.append(sfb);
+            }
+            if (pen.collectableQty > 0) {
+              const cb = el('button', 'lf-btn sm farm-act', `收${pen.collectProductName}×${pen.collectableQty}`);
+              cb.type = 'button';
+              cb.addEventListener('click', () => runOp('ranchCollect', { penId: pen.id }));
+              pact.append(cb);
+            }
+            if (pen.mature) {
+              const isPond = pen.group === 'fish';
+              const needConf = !isPond && confirmHarvestId !== pen.id;
+              const hb = el('button', 'lf-btn sm farm-act', isPond ? `起塘收${pen.harvestProductName}` : (needConf ? `换购收${pen.harvestProductName}` : '确认合作社换购'));
+              hb.type = 'button';
+              hb.addEventListener('click', () => {
+                if (needConf) { confirmHarvestId = pen.id; render(lastSnap); return; }
+                confirmHarvestId = '';
+                runOp('ranchHarvest', { penId: pen.id });
+              });
+              pact.append(hb);
+            }
+            pc.append(pact);
+            penGrid.append(pc);
+          }
+          const animals = d.animals || [];
+          const emptyByGrp = { chicken: [], cow: [], fish: [] };
+          for (const a of animals) if (emptyByGrp[a.group]) emptyByGrp[a.group].push(a);
+          const baseSlots = (d.homeRanchSlotsMap && d.homeRanchSlotsMap[homeTier]) || { chicken: 0, cow: 0, fish: 0 };
+          for (const grp of ['chicken', 'cow', 'fish']) {
+            const cap = (baseSlots[grp] || 0) + (rn.leased ? (rLease[grp] || 0) : 0);
+            const used = (rn.pens || []).filter((p) => p.group === grp).length;
+            if (cap - used > 0 && emptyByGrp[grp].length) {
+              const ec = el('div', 'lf-plot empty');
+              const grpTxt = grp === 'chicken' ? '禽舍' : grp === 'cow' ? '畜棚' : '鱼塘';
+              ec.append(el('strong', null, `空闲${grpTxt} (${cap - used} 栏)`));
+              const pact = el('div', 'pact');
+              const sel = document.createElement('select');
+              sel.className = 'lf-select';
+              for (const a of emptyByGrp[grp]) {
+                const o = document.createElement('option');
+                o.value = a.id; o.textContent = `${a.name} ¥${a.price}`; sel.append(o);
+              }
+              const ab = el('button', 'lf-btn sm farm-act', '放养');
+              ab.type = 'button';
+              ab.addEventListener('click', () => runOp('ranchBuy', { animal: sel.value }));
+              pact.append(sel, ab);
+              ec.append(pact);
+              penGrid.append(ec);
+            }
+          }
+          ranchCard.append(penGrid);
+          farmSec.append(ranchCard);
+
+          // 农牧帮手 / 邻里代管
+          const helperCard = el('div', 'lf-card action-zone');
+          const fh = d.farmHelper || { mode: 'off', preferNeighbor: true };
+          helperCard.append(el('h3', null, `农牧代管帮手（当前：${fh.mode === 'off' ? '未雇用' : fh.mode === 'full' ? '全托管' : '日常照料'}）`));
+          const hRow = el('div', 'lf-chips');
+          const hc = el('button', 'lf-btn sm farm-act', '雇日常照料(¥12/天)');
+          hc.title = '每日自动浇水、喂食（实扣饲料）并收鸡蛋/牛奶入储物篮；当日活干完 0 元免扣。';
+          hc.type = 'button'; hc.addEventListener('click', () => runOp('hireHelper', { mode: 'care' }));
+          const hf = el('button', 'lf-btn sm farm-act', '雇农牧全托管(¥20/天)');
+          hf.title = '含照料全部内容，外加自动收割成熟蔬菜与起塘鱼塘（不出栏鸡牛）；当日活干完 0 元免扣。';
+          hf.type = 'button'; hf.addEventListener('click', () => runOp('hireHelper', { mode: 'full' }));
+          hRow.append(hc, hf);
+          if (fh.mode !== 'off') {
+            const hu = el('button', 'lf-btn sm danger', '停雇');
+            hu.type = 'button'; hu.addEventListener('click', () => runOp('unhireHelper', {}));
+            hRow.append(hu);
+          }
+          helperCard.append(hRow);
+          helperCard.append(el('p', 'lf-note-line', 'Hub 模式下优先找同城街坊代管（未成才走系统自动兜底，最多追补 7 天）；现金不够工钱自动暂停绝不倒欠；绝不擅自出栏产蛋产奶的鸡牛。'));
+          farmSec.append(helperCard);
+
+          // 农牧规则攻略与 35 种子 / 20 养殖图鉴（默认收起）
+          const farmGuideCard = el('div', 'lf-card');
+          const gFold = el('details', 'lf-fold');
+          const gSum = el('summary', null, '农牧场规则与收益攻略');
+          const gHint = el('span', 'hint');
+          gSum.append(gHint);
+          const gBody = el('div', null);
+          gBody.append(
+            el('p', 'lf-sec', '1. 蔬菜需每日浇水且可每季施 1 次肥：累计浇水 ≥2 次产量 +1，应季节气再 +1，有机堆肥/钾肥/营养液各自提速或增产。'),
+            el('p', 'lf-sec', '2. 鸡牛育成后持续产蛋奶（留栏越久越划算）；育珠蚌持续产珠受自动保护；城郊菜地月租 ¥100、农牧场月租 ¥180。'),
+          );
+          gFold.append(gSum, gBody);
+          bindFoldState(gFold, foldOpen, 'guide', gHint, '点击展开攻略', '点击收起');
+          farmGuideCard.append(gFold);
+
+          const seedsFold = el('details', 'lf-fold');
+          seedsFold.style.marginTop = '8px';
+          const seedsSum = el('summary', null, `全部种子图鉴 (${seeds.length} 种)`);
+          const seedsHint = el('span', 'hint');
+          seedsSum.append(seedsHint);
+          const sWrap = el('div', 'lf-table-wrap');
+          const sTab = el('table', 'lf-table');
+          const sHead = document.createElement('thead');
+          const sHr = document.createElement('tr');
+          for (const tCol of ['作物', '售价', '天数', '产量', '宜季/提示']) sHr.append(el('th', null, tCol));
+          sHead.append(sHr);
+          const sBody = document.createElement('tbody');
+          for (const sd of seeds) {
+            const tr = document.createElement('tr');
+            const sDays = sd.growHours ? Math.max(1, Math.round(sd.growHours / 24)) : (sd.days || '?');
+            tr.append(el('td', null, sd.name), el('td', null, `¥${sd.price}`), el('td', null, `${sDays}天`), el('td', null, `${sd.baseYield}份`), el('td', null, sd.note || '—'));
+            sBody.append(tr);
+          }
+          sTab.append(sHead, sBody);
+          sWrap.append(sTab);
+          seedsFold.append(seedsSum, sWrap);
+          bindFoldState(seedsFold, foldOpen, 'seeds', seedsHint, `共 ${seeds.length} 种 · 点击展开`, '点击收起');
+          farmGuideCard.append(seedsFold);
+
+          const animalsFold = el('details', 'lf-fold');
+          animalsFold.style.marginTop = '8px';
+          const animalsSum = el('summary', null, `全部养殖图鉴 (${animals.length} 种)`);
+          const animalsHint = el('span', 'hint');
+          animalsSum.append(animalsHint);
+          const aWrap = el('div', 'lf-table-wrap');
+          const aTab = el('table', 'lf-table');
+          const aHead = document.createElement('thead');
+          const aHr = document.createElement('tr');
+          for (const tCol of ['品种', '购价', '喂费', '育成', '副产/出栏说明']) aHr.append(el('th', null, tCol));
+          aHead.append(aHr);
+          const aBody = document.createElement('tbody');
+          for (const an of animals) {
+            const tr = document.createElement('tr');
+            const aDays = an.matureHours ? Math.max(1, Math.round(an.matureHours / 24)) : (an.days || '?');
+            tr.append(el('td', null, an.name), el('td', null, `¥${an.price}`), el('td', null, `¥${an.feedCost}/次`), el('td', null, `${aDays}天`), el('td', null, an.note || '—'));
+            aBody.append(tr);
+          }
+          aTab.append(aHead, aBody);
+          aWrap.append(aTab);
+          animalsFold.append(animalsSum, aWrap);
+          bindFoldState(animalsFold, foldOpen, 'animals', animalsHint, `共 ${animals.length} 种 · 点击展开`, '点击收起');
+          farmGuideCard.append(animalsFold);
+          farmSec.append(farmGuideCard);
+        };
+
+        await ctx.invoke('snapshot').then(render).catch((e) => {
+          msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
+        });
+      },
+    },
+
+    /* ==================================================================
+     * 4. 成长（growth）—— 学识与报班 | 家庭账本 | 手账与作品 | 社交与旅行 | [爱好与赛事]
+     * ================================================================== */
+    growth: {
+      async mount(ctx) {
+        const lang = ctx.language === 'en' ? 'en' : 'zh';
+        const wrap = el('div', 'lf');
+        const msg = el('p', 'lf-muted', t(lang, 'loading'));
+        wrap.append(msg);
+        ctx.root.innerHTML = '';
+        ctx.root.append(wrap);
+        ensureStyle(ctx.root);
+
+        const modal = createViewerModal(wrap);
+        let subTab = (ctx && ctx.initialSubTab) || 'knowledge';
+        let ledgerRange = 'all';
+        let diaryScope = 'all';
+        let activeDate = '';
+        let lastSnap = null;
+        let giftMsg = '';
+
+        const headerSlot = el('div', null);
+        const growthSub = el('p', 'lf-sub', '六大学识与报班、双账户家庭账本、第一人称手账、陪伴来访与旅行近况（只读观察，可发零花钱）；完整信箱请切到顶部「信箱」页签。');
+        const subCapSlot = el('div', null);
+        const knowSec = el('div', 'lf-subpanel');
+        const ledgerSec = el('div', 'lf-subpanel');
+        const journalSec = el('div', 'lf-subpanel');
+        const socialSec = el('div', 'lf-subpanel');
+        const hobbySec = el('div', 'lf-subpanel');
+        wrap.append(headerSlot, growthSub, subCapSlot, knowSec, ledgerSec, journalSec, socialSec, hobbySec);
+
+        const render = (d) => {
+          lastSnap = d;
+          msg.hidden = true; msg.textContent = '';
+          headerSlot.innerHTML = '';
+          renderStickyHeader(headerSlot, d, lang);
+
+          const u2 = d.uiV2 || {};
+          const hasHobbies = Boolean(u2.hobbiesAndCompetition);
+          subCapSlot.innerHTML = '';
+          subCapSlot.append(createSubCapsules([
+            { id: 'knowledge', label: '📚 学识与报班' },
+            { id: 'ledger', label: '📒 家庭账本' },
+            { id: 'journal', label: '✍️ 手账与作品' },
+            { id: 'social', label: '🧭 社交与旅行' },
+            { id: 'hobby', label: '🎨 爱好与赛事', visible: hasHobbies },
+          ], subTab, (next) => { subTab = next; render(lastSnap); }));
+
+          knowSec.hidden = subTab !== 'knowledge';
+          ledgerSec.hidden = subTab !== 'ledger';
+          journalSec.hidden = subTab !== 'journal';
+          socialSec.hidden = subTab !== 'social';
+          hobbySec.hidden = subTab !== 'hobby' || !hasHobbies;
+
+          // --- 子区 1：学识与报班 ---
+          knowSec.innerHTML = '';
+          const ks = d.knowledgeSystem || { poolPoints: 0, poolProgress: 0, domains: {}, lastActiveAtMs: {}, courses: [] };
+          const kdLabels = d.knowledgeDomainLabels || { cooking: '烹饪', farming: '农牧', craft: '手作', music: '音乐', art: '美术', general: '通识' };
+          const kTop = el('div', 'lf-card');
+          kTop.append(el('h3', null, '六大学识与生疏状态（只读）'));
+          const kStats = el('div', 'lf-stats');
+          const prog = Number(ks.poolProgress || 0).toFixed(2);
+          kStats.append(
+            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '未分配学识点'), el('span', 'val', String(ks.poolPoints || 0))); return s; })(),
+            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '当前积累进度 poolProgress'), el('span', 'val', prog)); return s; })(),
+            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '独立见识 insight'), el('span', 'val', String(d.knowledge || 0))); return s; })(),
+          );
+          kTop.append(kStats);
+          const nowMs = Date.now();
+          const inTrip = Boolean(d.journey && (d.journey.phase === 'traveling' || d.journey.phase === 'staying'));
+          for (const [dom, label] of Object.entries(kdLabels)) {
+            const val = Number((ks.domains && ks.domains[dom]) || 0);
+            const lastAt = Number((ks.lastActiveAtMs && ks.lastActiveAtMs[dom]) || nowMs);
+            const idleH = Math.max(0, (nowMs - lastAt) / 3_600_000);
+            const row = el('div', 'lf-vital');
+            row.style.marginTop = '8px';
+            row.append(el('span', 'k', label));
+            const trk = el('div', 'track');
+            const fl = el('div', 'fill');
+            fl.style.width = `${Math.max(0, Math.min(100, val))}%`;
+            fl.style.background = 'var(--cash-allow)';
+            trk.append(fl);
+            const statusText = inTrip && idleH >= 60 ? '旅途缓释 96h/点' : idleH >= 72 ? '每48h扣1' : idleH >= 60 ? '即将生疏' : '活跃';
+            const statusCls = inTrip && idleH >= 60 ? 'info' : idleH >= 72 ? 'bad' : idleH >= 60 ? 'warn' : 'good';
+            row.append(trk, el('span', 'n', String(Math.round(val))), el('span', `lf-chip ${statusCls}`, statusText));
+            kTop.append(row);
+          }
+          knowSec.append(kTop);
+
+          const cCard = el('div', 'lf-card');
+          cCard.append(el('h3', null, `在读研修班（至多 2 个，当前 ${(ks.courses || []).length}）`));
+          if (!(ks.courses || []).length) {
+            cCard.append(el('p', 'lf-muted', '暂无在读研修班（由她根据意愿自主报班）。'));
+          } else {
+            for (const co of ks.courses) {
+              const row = el('div', 'lf-move');
+              row.append(el('span', 'nm', co.title || co.courseId));
+              row.append(el('span', 'cost', `${co.tier || ''} · 余 ${co.sessionsLeft || 0}/${co.totalSessions || 0} 课时${inTrip ? ' · ⏸️ 旅途自动顺延中' : ''}`));
+              cCard.append(row);
+            }
+          }
+          knowSec.append(cCard);
+
+          // --- 子区 2：家庭账本（只读） ---
+          ledgerSec.innerHTML = '';
+          const lv = d.ledgerView || u2.ledgerView || {};
+          const sv = u2.souvenirAllowance || { used: 0, limit: 150, remaining: 150 };
+          const assetCard = el('div', 'lf-card');
+          assetCard.append(el('h3', null, '双账户资产总览与当趟手信额度（只读）'));
+          const lStats = el('div', 'lf-stats');
+          lStats.append(
+            (() => { const s = el('div', 'lf-stat own'); s.append(el('span', 'lab', '自有资金 ownCash'), el('span', 'val', formatCash(d.money?.ownCash ?? d.money?.cash))); return s; })(),
+            (() => { const s = el('div', 'lf-stat allow'); s.append(el('span', 'lab', '零花钱 allowanceCash'), el('span', 'val', formatCash(d.money?.allowanceCash ?? 0))); return s; })(),
+            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '总计镜像 cash'), el('span', 'val', formatCash(d.money?.cash))); return s; })(),
+            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '当趟手信零花额度'), el('span', 'val', `${sv.used}/${sv.limit} 元`)); return s; })(),
+          );
+          assetCard.append(lStats);
+          const ledgerExtraSlot = el('div', null);
+          renderModSlots(ledgerExtraSlot, u2.modSlotCards, 'ledger_asset_extra');
+          assetCard.append(ledgerExtraSlot);
+          ledgerSec.append(assetCard);
+
+          const flowCard = el('div', 'lf-card');
+          const fHead = el('div', 'lf-mkt-head');
+          fHead.append(el('h3', null, '收支流水与分类明细'));
+          const pTabs = el('div', 'lf-tabs');
+          for (const [rk, rl] of [['all', '全部/近期'], ['today', '今日'], ['week', '近 7 天'], ['month', '本月'], ['trip', '当趟旅途']]) {
+            const b = el('button', 'lf-btn sm lf-tab', rl);
+            b.type = 'button';
+            if (ledgerRange === rk) b.setAttribute('data-on', '1');
+            b.addEventListener('click', () => { ledgerRange = rk; render(lastSnap); });
+            pTabs.append(b);
+          }
+          fHead.append(pTabs);
+          flowCard.append(fHead);
+
+          const allEntries = (lv.recent && Array.isArray(lv.recent) ? lv.recent : null) || d.ledger || [];
+          const tripIdNow = d.journey && (d.journey.cityId || d.journey.cityName);
+          const nowT = Date.now();
+          const filteredRows = allEntries.filter((e) => {
+            const ts = Date.parse(e.ts || '');
+            if (ledgerRange === 'today') return fmtLocal(e.ts, 'md') === fmtLocal(new Date().toISOString(), 'md');
+            if (ledgerRange === 'week') return Number.isFinite(ts) && nowT - ts <= 7 * 86_400_000;
+            if (ledgerRange === 'month') return Number.isFinite(ts) && nowT - ts <= 30 * 86_400_000;
+            if (ledgerRange === 'trip') return !tripIdNow || e.tripId === tripIdNow;
+            return true;
+          });
+          let inSum = 0; let outSum = 0;
+          for (const r of filteredRows) {
+            if (r.kind === 'income') inSum += Number(r.amount || 0);
+            else outSum += Number(r.amount || 0);
+          }
+          flowCard.append(el('div', 'lf-sec lf-num', `筛选区间：收入 +¥${Math.round(inSum)} · 支出 -¥${Math.round(outSum)} · 净结余 ${inSum - outSum >= 0 ? '+' : ''}¥${Math.round(inSum - outSum)}`));
+          const fullBtn = el('button', 'lf-btn sm primary', `在抽屉查看全部 (${filteredRows.length} 条)`);
+          fullBtn.type = 'button';
+          fullBtn.style.margin = '6px 0';
+          fullBtn.addEventListener('click', () => {
+            modal.openDrawerList('家庭账本流水明细（只读）', filteredRows.map((e) => ({
+              title: `${e.kind === 'income' ? '+' : '-'}¥${e.amount} · ${e.note || e.payee || e.source}`,
+              badge: e.account === 'allowance' ? '零花' : e.account === 'mixed' ? '混合' : '自有',
+              sub: `${fmtLocal(e.ts, 'mdhm')}${e.purpose ? ` · ${e.purpose}` : ''}`,
+            })));
+          });
+          flowCard.append(fullBtn);
+          const ulL = el('ul', 'lf-list');
+          for (const e of filteredRows.slice(0, 12)) {
+            const li = el('li');
+            li.append(el('span', `lf-chip ${e.account === 'allowance' ? 'info' : 'own'}`, e.account === 'allowance' ? '零花' : '自有'));
+            li.append(document.createTextNode(` ${e.kind === 'income' ? '+' : '-'}¥${e.amount} · ${e.note || e.payee || e.source} `));
+            if (e.nonResellable) li.append(el('span', 'lf-chip warn', '禁转卖'));
+            li.append(el('span', 'lf-muted', fmtLocal(e.ts, 'mdhm')));
+            ulL.append(li);
+          }
+          if (!filteredRows.length) flowCard.append(el('p', 'lf-muted', '该时间范围暂无流水。'));
+          else flowCard.append(ulL);
+          ledgerSec.append(flowCard);
+
+          // 信用借款只读卡（保留 1.8.1 规则说明）
+          const loan = d.loan || {};
+          const loanCard = el('div', 'lf-card');
+          loanCard.append(el('h3', null, `信用借款与应急周转（只读 · 授信额度 ¥${loan.creditLimit ?? 0} / 可用 ¥${loan.availableCredit ?? 0}）`));
+          if (Array.isArray(loan.active) && loan.active.length) {
+            const lUl = el('ul', 'lf-list');
+            for (const ln of loan.active) {
+              lUl.append(el('li', null, `${ln.label || ln.productId || '信用借'} · 待还 ¥${ln.remainingTotal ?? ln.principal ?? 0}${ln.dueDay ? ` · 到期日 ${ln.dueDay}` : ''}${ln.overdue ? '（已逾期）' : ''}`));
+            }
+            loanCard.append(lUl);
+          } else {
+            loanCard.append(el('p', 'lf-muted', '名下暂无未结清借款。手头急需周转、考证或凑搬家押金时，她会自己决定要不要借。'));
+          }
+          loanCard.append(el('p', 'lf-note-line', '借不借、借多少、什么时候提前还清全部由她自己拍板，面板仅作只读展示（保底留 ¥80 过日子，逾期进账自动抵一半）。'));
+          ledgerSec.append(loanCard);
+
+          // --- 子区 3：手账与作品 ---
+          journalSec.innerHTML = '';
+          const diaryCard = el('div', 'lf-card');
+          const dHead = el('div', 'lf-mkt-head');
+          dHead.append(el('h3', null, '第一人称手账日记'));
+          const scTabs = el('div', 'lf-tabs');
+          const townLabelG = (d.town && d.town.name) || '本城';
+          for (const [sk, sl] of [['all', '全部'], ['life', `${townLabelG}日常`], ['trip', '巡游手记']]) {
+            const b = el('button', 'lf-btn sm lf-tab', sl);
+            b.type = 'button';
+            if (diaryScope === sk) b.setAttribute('data-on', '1');
+            b.addEventListener('click', () => { diaryScope = sk; render(lastSnap); });
+            scTabs.append(b);
+          }
+          dHead.append(scTabs);
+          diaryCard.append(dHead);
+          const daysList = (d.days || []).filter((x) => {
+            if (diaryScope === 'life') return !x.town || x.town === (d.town && d.town.name);
+            if (diaryScope === 'trip') return x.town && d.town && x.town !== d.town.name;
+            return true;
+          });
+          if (!daysList.length) {
+            diaryCard.append(el('p', 'lf-muted', '还没有写下生活日记。'));
+          } else {
+            if (!activeDate || !daysList.some((x) => x.dateKey === activeDate)) activeDate = daysList[0].dateKey;
+            const dWrap = el('div', 'lf-diary-wrap');
+            const dl = el('div', 'lf-dlist');
+            for (const dayItem of daysList.slice(0, 14)) {
+              const db = el('button', 'lf-ditem', `${dayItem.dateKey} · ${dayItem.town || '芦花塘'}`);
+              db.type = 'button';
+              if (dayItem.dateKey === activeDate) db.setAttribute('data-on', '1');
+              db.addEventListener('click', () => { activeDate = dayItem.dateKey; render(lastSnap); });
+              dl.append(db);
+            }
+            const curD = daysList.find((x) => x.dateKey === activeDate) || daysList[0];
+            const dv = el('div', 'lf-dview');
+            dv.append(el('h3', null, `${curD.dateKey} · ${curD.town || '芦花塘'}${curD.street ? ` · ${curD.street}` : ''}`));
+            dv.append(el('p', 'lf-dp', curD.body || curD.summary || '（无正文）'));
+            const openMdBtn = el('button', 'lf-btn sm primary', '在 Markdown 弹窗阅读全文');
+            openMdBtn.type = 'button';
+            openMdBtn.addEventListener('click', () => modal.openMarkdown(`${curD.dateKey} 手账全文`, `${curD.town || ''} · ${curD.weather || ''}`, curD.body || curD.summary));
+            dv.append(openMdBtn);
+            dWrap.append(dl, dv);
+            diaryCard.append(dWrap);
+          }
+          journalSec.append(diaryCard);
+
+          const artCard = el('div', 'lf-card');
+          const artGal = u2.artifactsGallery || { articles: [], photos: d.photos || [] };
+          artCard.append(el('h3', null, `真实作品集与独立相册（照片 ${(artGal.photos || []).length} 张）`));
+          if (!(artGal.photos || []).length && !(artGal.articles || []).length) {
+            artCard.append(el('p', 'lf-muted', '暂无落盘照片或作品集。可在「扩展 → 生图与素材」试拍留影。'));
+          } else {
+            const pGrid = el('div', 'lf-photo-grid');
+            for (const p of (artGal.photos || [])) {
+              const pc = el('div', 'lf-photo-card');
+              if (p.previewUrl) {
+                const img = document.createElement('img');
+                img.src = p.previewUrl; img.alt = p.title || p.id;
+                img.addEventListener('click', () => modal.openImageLightbox(p));
+                pc.append(img);
+              }
+              const pb = el('div', 'lf-photo-body');
+              pb.append(el('strong', null, p.title || '留影'), el('span', 'lf-muted', p.caption || p.dateKey || ''));
+              const lb = el('button', 'lf-btn sm', '高清阅览');
+              lb.type = 'button'; lb.addEventListener('click', () => modal.openImageLightbox(p));
+              pb.append(lb);
+              pc.append(pb);
+              pGrid.append(pc);
+            }
+            artCard.append(pGrid);
+          }
+          journalSec.append(artCard);
+
+          // --- 子区 4：社交与旅行 ---
+          socialSec.innerHTML = '';
+          const visCard = el('div', 'lf-card');
+          visCard.append(el('h3', null, `陪伴天数（近 7 天 ${d.visitedDays || 0} 天）`));
+          const pres = Array.isArray(d.presence) ? d.presence.slice(-7) : [];
+          if (!pres.length) {
+            visCard.append(el('p', 'lf-muted', '近 7 天暂无来访记录。'));
+          } else {
+            const pChips = el('div', 'lf-chips');
+            for (const day of pres) {
+              const dTxt = typeof day === 'string' ? day : (day?.date || '');
+              if (dTxt) pChips.append(el('span', 'lf-chip', dTxt));
+            }
+            visCard.append(pChips);
+          }
+          socialSec.append(visCard);
+
+          const jCard = el('div', 'lf-card');
+          jCard.append(el('h3', null, '生活 × 旅行与近况'));
+          const j = d.journey || {};
+          if (!j.installed) {
+            jCard.append(el('p', 'lf-muted', '未安装旅行扩展。'));
+          } else {
+            const archMap = { coastal: '海滨', watertown: '水乡', historic: '历史古城', mountain: '山城', plateau: '高原', metropolis: '都会', town: '小城' };
+            const bandMap = { humid_south: '湿润南疆', dry_north: '干爽北方', highland: '高寒高原', subtropical: '亚热带', temperate: '温带四季' };
+            const seasonMap = { spring: '春', summer: '夏', autumn: '秋', winter: '冬' };
+            const wCodeMap = { clear: '晴', rain: '雨', snow: '雪', wind: '风', hot: '炎热', cold: '寒冷' };
+            const geoTags = [
+              j.cityArchetype ? (archMap[j.cityArchetype] || j.cityArchetype) : '',
+              j.climateBand ? (bandMap[j.climateBand] || j.climateBand) : '',
+              j.seasonTag ? `${seasonMap[j.seasonTag] || j.seasonTag}季` : '',
+              j.weatherCode ? `气象:${wCodeMap[j.weatherCode] || j.weatherCode}` : '',
+            ].filter(Boolean);
+            const ul = el('ul', 'lf-list');
+            const hereLabel = j.phase === 'traveling'
+              ? `🚄 在途（${j.city || '?'} → ${j.destinationCity || j.to || '下一站'}）`
+              : j.phase === 'staying'
+                ? `🧳 外地旅居（${j.city || '外地'}）`
+                : `📍 在主城居家${d.street ? `（${d.street}）` : ''}`;
+            for (const rowTxt of [
+              `此刻所在：${hereLabel}`,
+              `常驻主城：${j.homeName || d.town?.name || '芦花塘'}${d.home?.tierLabel ? ` · ${d.home.tierLabel}` : ''}`,
+              j.seat ? `舱位：${j.seat}${j.seatMult && j.seatMult !== 1 ? `（×${j.seatMult}）` : ''}${j.transportMode ? ` · ${j.transportMode}` : ''}` : (j.transportMode ? `方式：${j.transportMode}` : ''),
+              geoTags.length ? `地貌气候：${geoTags.join(' · ')}` : '',
+              typeof j.upcomingTripDays === 'number' ? (j.upcomingTripDays <= 0 ? '启程倒计时：今日出发' : `启程倒计时：还有 ${j.upcomingTripDays} 天`) : '',
+              j.tripWork ? `打工：${j.tripWork.gig}` : '',
+              j.restUntil ? `休整至：${fmtLocal(j.restUntil, 'mdhm')}` : '',
+              (j.partyWith && j.partyWith.length) ? `结伴（${j.partyDays || 0}天）：${j.partyWith.join('、')}` : '',
+            ].filter(Boolean)) ul.append(el('li', null, rowTxt));
+            jCard.append(ul);
+          }
+          socialSec.append(jCard);
+
+          const gCard = el('div', 'lf-card');
+          gCard.append(el('h3', null, '给她发零花钱（转入零花钱 allowanceCash，怎么花由她自己定）'));
+          const gc = d.giftCash || { todayTotal: 0, dailyCap: 500 };
+          gCard.append(el('p', 'lf-sec lf-num', `今日已转 ¥${gc.todayTotal || 0}${gc.dailyCap ? ` / 上限 ¥${gc.dailyCap}` : ''}`));
+          const gRow = el('div', 'lf-form-row');
+          const amtIn = document.createElement('input'); amtIn.type = 'number'; amtIn.className = 'lf-input'; amtIn.placeholder = '金额(元)'; amtIn.value = '50';
+          const noteIn = document.createElement('input'); noteIn.className = 'lf-input'; noteIn.placeholder = '附言（如：拿去吃顿好的、添点手信）';
+          const gBtn = el('button', 'lf-btn sm primary', '转入零花钱'); gBtn.type = 'button';
+          gBtn.addEventListener('click', () => {
+            ctx.invoke('giftCash', [{ amount: Number(amtIn.value), note: noteIn.value.trim() }]).then((res) => {
+              giftMsg = res && (res.message || res.reason) || '';
+              render(res || lastSnap);
+            }).catch((e) => { giftMsg = (e && e.message) || '发送失败'; render(lastSnap); });
+          });
+          gRow.append(amtIn, noteIn, gBtn);
+          gCard.append(gRow);
+          if (giftMsg) gCard.append(el('p', 'lf-sec', giftMsg));
+          gCard.append(el('p', 'lf-note-line', '零花钱仅用于饮食、旅途基础开销与小额手信，不影响自有资金账目；附言只递给她的对话记忆，消费全凭她决定。'));
+          socialSec.append(gCard);
+
+          // --- 子区 5：爱好与赛事（4 期解锁才挂载） ---
+          hobbySec.innerHTML = '';
+          if (hasHobbies) {
+            const hbCard = el('div', 'lf-card');
+            hbCard.append(el('h3', null, '爱好亲和度与 14 天周期赛事'));
+            hbCard.append(el('pre', 'lf-preview-pre', JSON.stringify(u2.hobbiesAndCompetition, null, 2)));
+            hobbySec.append(hbCard);
+          }
+        };
+
+        await ctx.invoke('snapshot').then(render).catch((e) => {
+          msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
+        });
+      },
+    },
+
+    /* ==================================================================
+     * 5. 扩展（extensions）—— 创意工坊 | 生图与素材 | 官方生态包 | 创作与偏好
+     * ================================================================== */
+    extensions: {
+      async mount(ctx) {
+        const lang = ctx.language === 'en' ? 'en' : 'zh';
+        const wrap = el('div', 'lf');
+        const msg = el('p', 'lf-muted', t(lang, 'loading'));
+        wrap.append(msg);
+        ctx.root.innerHTML = '';
+        ctx.root.append(wrap);
+        ensureStyle(ctx.root);
+
+        const modal = createViewerModal(wrap);
+        let subTab = (ctx && ctx.initialSubTab) || 'library';
+        let curCat = 'characters';
+        let editingId = '';
+        let pendingDataUrls = [];
+        let lastState = null;
+        let modState = null;
+        let modDraftDoc = null;
+        let modCurCat = 'identity';
+        let modCaptureKey = '';
+        let modTestConfirmUntil = 0;
+
+        const headerSlot = el('div', null);
+        const subCapSlot = el('div', null);
+        const workshopSec = el('div', 'lf-subpanel');
+        const libSec = el('div', 'lf-subpanel');
+        const officialSec = el('div', 'lf-subpanel');
+        const prefsSec = el('div', 'lf-subpanel');
+        wrap.append(headerSlot, subCapSlot, workshopSec, libSec, officialSec, prefsSec);
+
+        const CAT_LABELS = { characters: '人物', props: '物品', outfits: '服饰', backgrounds: '背景' };
+
+        // --- 生图与素材 + frost77r 模块化提示词控件（保持全部交互） ---
+        const guideCard = el('div', 'lf-guide-box');
+        guideCard.innerHTML = '<strong>生活生图与模块化提示词上手 3 步</strong>';
+        const guideUl = el('ul');
+        guideUl.append(
+          el('li', null, '① 在「生图后端与相册设置」启用并填好 Key（留空自动沿用环游 `JOURNEY_IMAGE_KEY`），豆包/千问选 auto 不会误裁。'),
+          el('li', null, '② 在「参考素材库」录入角色与服饰参考，开启模块化提示词时仅发送人物面部参考。'),
+          el('li', null, '③ 在下方「模块化生图提示词」微调后，先实时预览，再二次点击「实拍验证样张」写入独立生活相册。'),
+        );
+        guideCard.append(guideUl);
+
+        const imgCard = el('div', 'lf-card');
+        imgCard.append(el('h3', null, '生图后端、相册与水印设置'));
+        const icEnabledChk = document.createElement('input'); icEnabledChk.type = 'checkbox';
+        const icUseRefsChk = document.createElement('input'); icUseRefsChk.type = 'checkbox';
+        const icProto = document.createElement('select'); icProto.className = 'lf-select';
+        for (const [v, lab] of [['openai', 'OpenAI 兼容'], ['qwen', '阿里云千问'], ['comfyui', '本地 ComfyUI']]) {
+          const o = document.createElement('option'); o.value = v; o.textContent = lab; icProto.append(o);
+        }
+        const icPreset = document.createElement('select'); icPreset.className = 'lf-select';
+        for (const [v, lab] of [['doubao', 'Doubao / 方舟'], ['openai', 'OpenAI 官方'], ['qwen', '千问'], ['custom', '自定义']]) {
+          const o = document.createElement('option'); o.value = v; o.textContent = lab; icPreset.append(o);
+        }
+        const icWatermark = document.createElement('select'); icWatermark.className = 'lf-select';
+        for (const [v, lab] of [['auto', '水印:auto(方舟千问不裁)'], ['crop', '水印:强制裁8%'], ['off', '水印:off']]) {
+          const o = document.createElement('option'); o.value = v; o.textContent = lab; icWatermark.append(o);
+        }
+        const icApi = document.createElement('input'); icApi.className = 'lf-input'; icApi.placeholder = '接口 URL';
+        const icModel = document.createElement('input'); icModel.className = 'lf-input'; icModel.placeholder = '模型名';
+        const icSize = document.createElement('input'); icSize.className = 'lf-input'; icSize.placeholder = '尺寸';
+        const icKey = document.createElement('input'); icKey.className = 'lf-input'; icKey.type = 'password'; icKey.placeholder = '生图密钥（留空保留）';
+        const icPhotoDir = document.createElement('input'); icPhotoDir.className = 'lf-input'; icPhotoDir.placeholder = '独立相册路径（默认 <dataDir>/life-photos）';
+        const icSaveBtn = el('button', 'lf-btn sm primary', '保存生图设置'); icSaveBtn.type = 'button';
+        const icMsg = el('span', 'lf-muted', '');
+        const icR1 = el('div', 'lf-form-row');
+        icR1.append(icEnabledChk, el('span', null, '开启生活留影'), icUseRefsChk, el('span', null, '携带面部参考图'), icProto, icPreset, icWatermark);
+        const icR2 = el('div', 'lf-form-row'); icR2.append(icApi, icModel, icSize);
+        const icR3 = el('div', 'lf-form-row'); icR3.append(icKey, icPhotoDir, icSaveBtn, icMsg);
+        imgCard.append(icR1, icR2, icR3);
+
+        const modCard = el('div', 'lf-card');
+        modCard.append(el('h3', null, '模块化生图提示词（原作者 frost77r · AI 草稿审核）'));
+        const modEnabled = document.createElement('input'); modEnabled.type = 'checkbox';
+        const modStrat = document.createElement('select'); modStrat.className = 'lf-select';
+        for (const [v, lab] of [['modules', '模块化'], ['legacy', '旧版文本']]) {
+          const o = document.createElement('option'); o.value = v; o.textContent = lab; modStrat.append(o);
+        }
+        const modImportBtn = el('button', 'lf-btn sm', '从环游世界导入身份模块'); modImportBtn.type = 'button';
+        const modTopRow = el('div', 'lf-form-row');
+        modTopRow.append(modEnabled, el('span', null, '启用模块化'), modStrat, modImportBtn);
+        const modDraftBox = el('div', 'lf-diff-box'); modDraftBox.hidden = true;
+        const modCatBar = el('div', 'lf-tabs');
+        const modListBox = el('div', null);
+        const modDirIn = document.createElement('input'); modDirIn.className = 'lf-input'; modDirIn.placeholder = '预览场景补充描述';
+        const modPreviewBtn = el('button', 'lf-btn sm', '实时预览生活场景提示词'); modPreviewBtn.type = 'button';
+        const modTestBtn = el('button', 'lf-btn sm', '实拍验证样张'); modTestBtn.type = 'button';
+        const modSaveBtn = el('button', 'lf-btn sm primary', '保存提示词模块'); modSaveBtn.type = 'button';
+        const modResetBtn = el('button', 'lf-btn sm', '恢复默认'); modResetBtn.type = 'button';
+        const modMsg = el('span', 'lf-muted', '');
+        const modPre = el('pre', 'lf-preview-pre'); modPre.hidden = true;
+        const modActRow = el('div', 'lf-form-row');
+        modActRow.append(modDirIn, modPreviewBtn, modTestBtn, modSaveBtn, modResetBtn, modMsg);
+        modCard.append(modTopRow, modDraftBox, modCatBar, modListBox, modActRow, modPre);
+
+        const albumCard = el('div', 'lf-card');
+        albumCard.append(el('h3', null, '独立生活相册与手动拍照'));
+        const shTitle = document.createElement('input'); shTitle.className = 'lf-input'; shTitle.placeholder = '标题';
+        const shSubj = document.createElement('select'); shSubj.className = 'lf-select';
+        for (const [v, lab] of [['home', '居家日常'], ['cooking', '下厨时光'], ['work', '忙碌身影'], ['hobby', '读书手作'], ['milestone', '阶段纪念']]) {
+          const o = document.createElement('option'); o.value = v; o.textContent = lab; shSubj.append(o);
+        }
+        const shPinChk = document.createElement('input'); shPinChk.type = 'checkbox';
+        const shBtn = el('button', 'lf-btn sm primary', '立即拍一张'); shBtn.type = 'button';
+        const shMsg = el('span', 'lf-muted', '');
+        const shRow = el('div', 'lf-form-row');
+        shRow.append(shTitle, shSubj, shPinChk, el('span', null, '同步挂客厅照片墙'), shBtn, shMsg);
+        const albumMeta = el('p', 'lf-muted', '');
+        const albumGrid = el('div', 'lf-photo-grid');
+        albumCard.append(shRow, albumMeta, albumGrid);
+
+        const refCard = el('div', 'lf-card');
+        refCard.append(el('h3', null, '四分类参考素材库'));
+        const tabsBar = el('div', 'lf-tabs');
+        const refGrid = el('div', 'lf-lib-grid');
+        const formFold = el('details', 'lf-fold');
+        const formTitle = el('span', null, '新增参考素材');
+        const formSum = el('summary', null); formSum.append(formTitle, el('span', 'hint', '点击展开'));
+        const nameIn = document.createElement('input'); nameIn.className = 'lf-input'; nameIn.placeholder = '名称（如 克罗艾）';
+        const appIn = document.createElement('textarea'); appIn.className = 'lf-textarea'; appIn.placeholder = '画面外观描述';
+        const saveRefBtn = el('button', 'lf-btn sm primary', '保存素材'); saveRefBtn.type = 'button';
+        const refMsg = el('span', 'lf-muted', '');
+        const formBody = el('div', null);
+        const nameRow = el('div', 'lf-form-row');
+        nameRow.append(nameIn);
+        formBody.append(nameRow, appIn, saveRefBtn, refMsg);
+        formFold.append(formSum, formBody);
+        refCard.append(tabsBar, refGrid, formFold);
+        libSec.append(guideCard, imgCard, modCard, albumCard, refCard);
+
+        const renderModules = () => {
+          if (!modState) return;
+          if (!modDraftDoc) modDraftDoc = JSON.parse(JSON.stringify(modState.document));
+          modEnabled.checked = Boolean(modDraftDoc.enabled);
+          modStrat.value = modDraftDoc.strategy || 'modules';
+          modImportBtn.disabled = !modState.hasJourneyModules;
+          const MOD_CATS = { identity: '核心身份', variation: '场景变化', presentation: '画面构图', quality: '画质细节' };
+          modDraftBox.innerHTML = '';
+          const pend = modState.pending && modState.pending.base === modState.reviewRevision ? modState.pending : null;
+          modDraftBox.hidden = !pend;
+          if (pend) {
+            modDraftBox.append(el('div', null, '检测到待审 AI 模块草稿（仅需确认后才生效）：'));
+            const acc = el('button', 'lf-btn sm primary', '采纳草稿'); acc.type = 'button';
+            acc.addEventListener('click', () => {
+              ctx.invoke('moduleSave', [{ document: pend.document, revision: modState.revision, pendingRevision: pend.revision }])
+                .then((nr) => { modState = nr; modDraftDoc = null; modMsg.textContent = '已采纳 ✓'; renderModules(); });
+            });
+            const dis = el('button', 'lf-btn sm', '丢弃'); dis.type = 'button';
+            dis.addEventListener('click', () => {
+              ctx.invoke('moduleDiscardPending', [{ revision: pend.revision }]).then((nr) => { modState = nr; renderModules(); });
+            });
+            modDraftBox.append(acc, dis);
+          }
+          modCatBar.innerHTML = '';
+          for (const [ck, cl] of Object.entries(MOD_CATS)) {
+            const cnt = (modDraftDoc.modules || []).filter((m) => m.category === ck).length;
+            const b = el('button', 'lf-btn sm lf-tab', `${cl} (${cnt})`); b.type = 'button';
+            if (ck === modCurCat) b.setAttribute('data-on', '1');
+            b.addEventListener('click', () => { modCurCat = ck; renderModules(); });
+            modCatBar.append(b);
+          }
+          modListBox.innerHTML = '';
+          for (const m of (modDraftDoc.modules || []).filter((x) => x.category === modCurCat)) {
+            const mc = el('div', 'lf-mod-card');
+            const top = el('div', 'lf-form-row');
+            const chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = Boolean(m.enabled);
+            chk.addEventListener('change', () => { m.enabled = chk.checked; modCaptureKey = ''; });
+            const ta = document.createElement('textarea'); ta.className = 'lf-textarea'; ta.value = m.prompt || '';
+            ta.addEventListener('input', () => { m.prompt = ta.value; modCaptureKey = ''; });
+            top.append(chk, el('strong', null, m.name), el('span', 'lf-muted', `${m.mode} · ${m.id}`));
+            mc.append(top, ta);
+            modListBox.append(mc);
+          }
+        };
+
+        const renderAlbum = (photos, wallIds, photoDir) => {
+          const list = Array.isArray(photos) ? photos : [];
+          albumMeta.textContent = `共 ${list.length} 张生活照 · 照片墙已挂 ${(wallIds || []).length} 张${photoDir ? ` · 目录：${photoDir}` : ''}`;
+          albumGrid.innerHTML = '';
+          if (!list.length) { albumGrid.append(el('p', 'lf-muted', '暂无生活照片。')); return; }
+          for (const p of list) {
+            const pc = el('div', 'lf-photo-card');
+            if (p.previewUrl) {
+              const img = document.createElement('img'); img.src = p.previewUrl; img.alt = p.title || p.id;
+              img.addEventListener('click', () => modal.openImageLightbox(p));
+              pc.append(img);
+            }
+            const pb = el('div', 'lf-photo-body');
+            pb.append(el('strong', null, `${p.title || '生活照'}${p.pinnedToWall ? ' 📌墙' : ''}`), el('span', 'lf-muted', `${p.dateKey || ''} · ${p.city || ''}`));
+            const row = el('div', 'lf-form-row');
+            const pinB = el('button', 'lf-btn sm', p.pinnedToWall ? '撤墙' : '上墙'); pinB.type = 'button';
+            pinB.addEventListener('click', () => ctx.invoke('photoPin', [{ id: p.id, pinned: !p.pinnedToWall }]).then((nr) => renderAlbum(nr.photos, nr.photoWallIds, lastState.photoDir)));
+            const delB = el('button', 'lf-btn sm danger', '删除'); delB.type = 'button';
+            delB.addEventListener('click', () => ctx.invoke('photoDelete', [{ id: p.id }]).then((nr) => renderAlbum(nr.photos, nr.photoWallIds, lastState.photoDir)));
+            row.append(pinB, delB);
+            pb.append(row);
+            pc.append(pb);
+            albumGrid.append(pc);
+          }
+        };
+
+        const render = (st) => {
+          lastState = st;
+          msg.hidden = true; msg.textContent = '';
+          headerSlot.innerHTML = '';
+          renderStickyHeader(headerSlot, st, lang);
+
+          const u2 = st.uiV2 || {};
+          subCapSlot.innerHTML = '';
+          subCapSlot.append(createSubCapsules([
+            { id: 'library', label: '📷 生图与素材' },
+            { id: 'workshop', label: '🧩 创意工坊' },
+            { id: 'official', label: '📦 官方生态包' },
+            { id: 'prefs', label: '🎛️ 创作与偏好' },
+          ], subTab, (next) => { subTab = next; render(lastState); }));
+
+          libSec.hidden = subTab !== 'library';
+          workshopSec.hidden = subTab !== 'workshop';
+          officialSec.hidden = subTab !== 'official';
+          prefsSec.hidden = subTab !== 'prefs';
+
+          // 同步生图与素材
+          if (st.imageConfig) {
+            icEnabledChk.checked = Boolean(st.imageConfig.enabled);
+            icUseRefsChk.checked = st.imageConfig.useRefs !== false;
+            icProto.value = st.imageConfig.protocol || 'openai';
+            icPreset.value = st.imageConfig.preset || 'doubao';
+            icWatermark.value = st.imageConfig.watermark || 'auto';
+            icApi.value = st.imageConfig.api || '';
+            icModel.value = st.imageConfig.model || '';
+            icSize.value = st.imageConfig.size || '';
+            icPhotoDir.value = st.imageConfig.photoDir || '';
+          }
+          if (st.modules) { modState = st.modules; renderModules(); }
+          renderAlbum(st.photos || [], st.photoWallIds || [], st.photoDir || '');
+
+          tabsBar.innerHTML = '';
+          const entries = st.entries || [];
+          for (const [ck, cl] of Object.entries(CAT_LABELS)) {
+            const cnt = entries.filter((x) => x.category === ck).length;
+            const b = el('button', 'lf-btn sm lf-tab', `${cl} (${cnt})`); b.type = 'button';
+            if (curCat === ck) b.setAttribute('data-on', '1');
+            b.addEventListener('click', () => { curCat = ck; render(lastState); });
+            tabsBar.append(b);
+          }
+          refGrid.innerHTML = '';
+          for (const it of entries.filter((x) => x.category === curCat)) {
+            const card = el('div', 'lf-lib-card');
+            card.append(el('strong', null, it.name || it.id), el('p', 'lf-sec', it.appearance || '暂无画面描述'));
+            const db = el('button', 'lf-btn sm danger', '删除'); db.type = 'button';
+            db.addEventListener('click', () => ctx.invoke('delete', [{ category: curCat, id: it.id }]).then(render));
+            card.append(db);
+            refGrid.append(card);
+          }
+
+          // --- 子区：创意工坊 ---
+          workshopSec.innerHTML = '';
+          const ws = st.workshop || { loadedMods: [], invalidWarnings: [], notebook: [] };
+          const wsCard = el('div', 'lf-card');
+          wsCard.append(el('h3', null, `创意工坊（已挂载 ${(ws.loadedMods || []).length} 个风物包 · 个人笔记本 ${(ws.notebook || []).length}/40）`));
+          const modDir = st.workshopDir || u2.workshopDir || '{dataDir}/mods';
+          const dirRow = el('div', 'lf-form-row');
+          dirRow.append(el('span', 'lf-muted', `工坊目录（只读）：${modDir}`));
+          const cpDir = el('button', 'lf-btn sm primary', '一键复制目录路径'); cpDir.type = 'button';
+          cpDir.addEventListener('click', () => copyText(modDir).then(() => { cpDir.textContent = '已复制路径 ✓'; }));
+          dirRow.append(cpDir);
+          wsCard.append(dirRow);
+          if ((ws.invalidWarnings || []).length) {
+            const warnBox = el('div', 'lf-alert', `校验告警：${ws.invalidWarnings.join('；')}`);
+            wsCard.append(warnBox);
+          }
+          if (!(ws.loadedMods || []).length) {
+            wsCard.append(el('p', 'lf-muted', '暂无已挂载的第三方风物包。将扩展包放入上述 mods 目录后重启生效。'));
+          } else {
+            const ulW = el('ul', 'lf-list');
+            for (const m of ws.loadedMods) ulW.append(el('li', null, `${m.name || m.id} v${m.version || '1.0'} · 配方 ${(m.recipes || []).length} 项`));
+            wsCard.append(ulW);
+          }
+          workshopSec.append(wsCard);
+
+          // --- 子区：官方生态包（5 期插槽，关闭或未载入时不留死框） ---
+          officialSec.innerHTML = '';
+          const offSlot = el('div', null);
+          renderModSlots(offSlot, u2.modSlotCards, 'extensions_official');
+          if (offSlot.hidden) {
+            const empCard = el('div', 'lf-card');
+            empCard.append(el('h3', null, '官方生态扩展包插槽（5 期就绪）'));
+            empCard.append(el('p', 'lf-muted', '当前尚未挂载 5 期官方扩展包（居家小宠 / 芦花塘轻量股市）；启用对应扩展后将自动在此处挂载只读详情页，绝不产生空占位。'));
+            officialSec.append(empCard);
+          } else {
+            officialSec.append(offSlot);
+          }
+
+          // --- 子区：创作与偏好（仅只读与配置说明，绝无手动排班表） ---
+          prefsSec.innerHTML = '';
+          const pCard = el('div', 'lf-card');
+          pCard.append(el('h3', null, '日常节律模式（只读）与创作配置'));
+          const ry = st.rhythm || u2.rhythm || { mode: 'off', modeLabel: '自然随缘', summaryText: '' };
+          pCard.append(el('p', 'lf-sec', `当前节律模式：${ry.modeLabel || ry.mode}${ry.summaryText ? ` — ${ry.summaryText}` : '（完全由她自己决定今日做什么，绝不生成打卡日历表）'}`));
+          pCard.append(el('p', 'lf-muted', '4 期真实文章/成品图生成配额将在第 4 期合入后自动激活。'));
+          prefsSec.append(pCard);
+        };
+
+        icSaveBtn.addEventListener('click', () => {
+          icMsg.textContent = '保存中…';
+          ctx.invoke('saveImageConfig', [{
+            enabled: icEnabledChk.checked,
+            useRefs: icUseRefsChk.checked,
+            protocol: icProto.value,
+            preset: icPreset.value,
+            watermark: icWatermark.value,
+            api: icApi.value,
+            model: icModel.value,
+            size: icSize.value,
+            imageKey: icKey.value,
+            photoDir: icPhotoDir.value,
+          }]).then((nr) => { icKey.value = ''; icMsg.textContent = '已保存 ✓'; render(nr); });
+        });
+        modEnabled.addEventListener('change', () => { if (modDraftDoc) modDraftDoc.enabled = modEnabled.checked; modCaptureKey = ''; });
+        modStrat.addEventListener('change', () => { if (modDraftDoc) modDraftDoc.strategy = modStrat.value; modCaptureKey = ''; });
+        modImportBtn.addEventListener('click', () => ctx.invoke('moduleImportIdentity', [{ apply: true }]).then((nr) => { modState = nr; modDraftDoc = null; modMsg.textContent = '已导入 ✓'; renderModules(); }));
+        modSaveBtn.addEventListener('click', () => ctx.invoke('moduleSave', [{ document: modDraftDoc, revision: modState.revision }]).then((nr) => { modState = nr; modDraftDoc = null; modMsg.textContent = '已保存 ✓'; renderModules(); }));
+        modResetBtn.addEventListener('click', () => ctx.invoke('moduleDefaults').then((res) => { modDraftDoc = res.document; modCaptureKey = ''; renderModules(); }));
+        modPreviewBtn.addEventListener('click', () => ctx.invoke('modulePreview', [{ document: modDraftDoc, direction: modDirIn.value }]).then((res) => {
+          modCaptureKey = res.captureKey || '';
+          modPre.hidden = false;
+          modPre.textContent = res.prompt || '';
+        }));
+        modTestBtn.addEventListener('click', () => {
+          if (!modCaptureKey) { modMsg.textContent = '请先实时预览提示词'; return; }
+          const nowTs = Date.now();
+          if (nowTs > modTestConfirmUntil) {
+            modTestConfirmUntil = nowTs + 15_000;
+            modMsg.textContent = '再次点击「实拍验证样张」确认发起生图';
+            return;
+          }
+          modTestConfirmUntil = 0;
+          ctx.invoke('moduleTest', [{ document: modDraftDoc, direction: modDirIn.value, captureKey: modCaptureKey }]).then((res) => {
+            if (res.photos) renderAlbum(res.photos, res.photoWallIds, lastState.photoDir);
+            modMsg.textContent = res.ok ? '样张完成 ✓' : (res.reason || '失败');
+          });
+        });
+        shBtn.addEventListener('click', () => ctx.invoke('photoShoot', [{
+          title: shTitle.value.trim() || undefined,
+          subject: shSubj.value,
+          pinToWall: shPinChk.checked,
+        }]).then((res) => {
+          shMsg.textContent = res.ok ? '已写入相册 ✓' : (res.reason || '没拍成');
+          if (res.photos) renderAlbum(res.photos, res.photoWallIds, lastState.photoDir);
+        }));
+        saveRefBtn.addEventListener('click', () => ctx.invoke('upsert', [{
+          id: editingId || undefined,
+          category: curCat,
+          name: nameIn.value.trim(),
+          appearance: appIn.value,
+          imageDataUrls: pendingDataUrls.length ? pendingDataUrls : undefined,
+        }]).then((nr) => { refMsg.textContent = '已保存 ✓'; formFold.open = false; render(nr); }));
+
+        await ctx.invoke('snapshot').then(render).catch((e) => {
+          msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
+        });
+      },
+    },
+
+    /* ==================================================================
+     * 6. 独立信箱（mail）—— Hub 同城街坊名录、双栏收件箱与通信正文
+     * ================================================================== */
+    mail: {
+      async mount(ctx) {
+        const lang = ctx.language === 'en' ? 'en' : 'zh';
+        const wrap = el('div', 'lf');
+        const msg = el('p', 'lf-muted', t(lang, 'loading'));
+        wrap.append(msg);
+        ctx.root.innerHTML = '';
+        ctx.root.append(wrap);
+        ensureStyle(ctx.root);
+
+        let lastSnap = null;
+        let selectedConvId = '';
+        let loadedMessages = [];
+        let mailBusy = false;
+
+        const headerSlot = el('div', null);
+        const mailSub = el('p', 'lf-sub', '查看 Hub 同城街坊名录与鱼间往来私信（支持查看全文与标记已读；写信、回信或拉黑请在聊天里对她说，由她自主联络）。');
+        const mailCard = el('div', 'lf-card');
+        wrap.append(headerSlot, mailSub, mailCard);
+
+        const openConv = (cid) => {
+          if (!cid) return;
+          selectedConvId = cid;
+          render(lastSnap);
+          ctx.invoke('mailMessages', [{ conversationId: cid }]).then((res) => {
+            if (selectedConvId !== cid) return;
+            loadedMessages = (res && Array.isArray(res.messages)) ? res.messages : [];
+            render(lastSnap);
+          }).catch(() => {});
+        };
+
+        const render = (d) => {
+          if (!d) return;
+          lastSnap = d;
+          msg.hidden = true; msg.textContent = '';
+          headerSlot.innerHTML = '';
+          renderStickyHeader(headerSlot, d, lang);
+
+          mailCard.innerHTML = '';
+          const mHead = el('div', 'lf-mkt-head');
+          const hub = d.hub || {};
+          const convs = Array.isArray(hub.conversations) ? hub.conversations : [];
+          const unreadCnt = Number(hub.unreadMail || 0);
+          mHead.append(el('h3', null, `📬 Hub 同城街坊与鱼间信箱${unreadCnt > 0 ? `（未读 ${unreadCnt}）` : ''}`));
+          if (hub.enabled) {
+            const rfBtn = el('button', 'lf-btn sm', mailBusy ? '刷新中…' : '刷新信箱');
+            rfBtn.type = 'button';
+            rfBtn.disabled = mailBusy;
+            rfBtn.addEventListener('click', () => {
+              mailBusy = true;
+              render(lastSnap);
+              ctx.invoke('mailRefresh').then((nextData) => {
+                render(nextData);
+                if (selectedConvId) openConv(selectedConvId);
+              }).catch(() => {}).finally(() => { mailBusy = false; render(lastSnap); });
+            });
+            mHead.append(rfBtn);
+          }
+          mailCard.append(mHead);
+
+          if (!hub.enabled) {
+            const hubUrl = d.hubRecommendedUrl || hub.recommendedUrl || 'https://hub.cooppetsjourney.top';
+            mailCard.append(el('p', 'lf-sec', `尚未接入 Hub 多城总服。配置 worlds.life.hubUrl 后可开启同城街坊名录、鱼间私信与邻里代管；推荐总服地址：${hubUrl}`));
+            const actRow = el('div', 'lf-form-row');
+            actRow.style.marginTop = '8px';
+            const cpBtn = el('button', 'lf-btn sm', '复制总服地址');
+            cpBtn.type = 'button';
+            cpBtn.addEventListener('click', () => copyText(hubUrl).then(() => { cpBtn.textContent = '已复制 ✓'; }));
+            const fillBtn = el('button', 'lf-btn sm primary', '一键填入总服');
+            fillBtn.type = 'button';
+            const fbSpan = el('span', 'lf-muted', '');
+            fillBtn.addEventListener('click', () => {
+              if (!ctx.setConfig) {
+                fbSpan.textContent = '请复制地址后到设置页 worlds.life.hubUrl 填入';
+                return;
+              }
+              fillBtn.disabled = true;
+              ctx.setConfig('life.main', { 'worlds.life.hubUrl': hubUrl })
+                .then(() => ctx.invoke('mailRefresh'))
+                .then(render)
+                .catch((e) => { fillBtn.disabled = false; fbSpan.textContent = (e && e.message) || '写入失败'; });
+            });
+            actRow.append(cpBtn, fillBtn, fbSpan);
+            mailCard.append(actRow);
+            return;
+          }
+
+          const myPetId = hub.petId || '';
+          const resList = (hub.residents || []).filter((r) => r.petId !== myPetId);
+          if (resList.length) {
+            const resBox = el('div', 'lf-chips');
+            resBox.style.marginBottom = '8px';
+            for (const r of resList.slice(0, 14)) {
+              resBox.append(el('span', 'lf-chip info', `${r.displayName} · ${r.street || '本城'}`));
+            }
+            mailCard.append(resBox);
+          }
+
+          if (!convs.length) {
+            mailCard.append(el('p', 'lf-muted', '鱼间信箱里暂时还没有对话。在聊天里对她说「看看城里有哪些街坊 / 给 XX 寄封信」即可由她主动联络。'));
+            mailCard.append(el('p', 'lf-note-line', '只读信箱：写信、回信或拉黑请在聊天里对她说，由她自主判断联络。'));
+            return;
+          }
+
+          if (!selectedConvId || !convs.some((c) => (c.id || c.conversationId) === selectedConvId)) {
+            const firstCid = convs[0].id || convs[0].conversationId;
+            if (firstCid && selectedConvId !== firstCid) {
+              selectedConvId = firstCid;
+              ctx.invoke('mailMessages', [{ conversationId: firstCid }]).then((res) => {
+                if (selectedConvId === firstCid) {
+                  loadedMessages = (res && Array.isArray(res.messages)) ? res.messages : [];
+                  render(lastSnap);
+                }
+              }).catch(() => {});
+            }
+          }
+
+          const layout = el('div', 'lf-mail-layout');
+          const listCol = el('div', 'lf-mail-list');
+          for (const cv of convs) {
+            const cid = cv.id || cv.conversationId;
+            const cRow = el('div', 'lf-mail-conv');
+            if (cid === selectedConvId) cRow.setAttribute('data-on', '1');
+            const cLeft = el('div', null);
+            cLeft.append(el('strong', null, (cv.peer && cv.peer.displayName) || cv.peerName || cv.title || cid));
+            if (cv.lastMessage && cv.lastMessage.body) {
+              cLeft.append(el('div', 'lf-muted', cv.lastMessage.body));
+            }
+            const cRight = el('div', 'lf-chips');
+            if (cv.unreadCount > 0) cRight.append(el('span', 'lf-chip warn', `未读 ${cv.unreadCount}`));
+            cRight.append(el('span', 'lf-btn sm', cid === selectedConvId ? '已展开' : '看信'));
+            cRow.append(cLeft, cRight);
+            cRow.addEventListener('click', () => openConv(cid));
+            listCol.append(cRow);
+          }
+
+          const threadCol = el('div', 'lf-mail-thread');
+          const activeConv = convs.find((c) => (c.id || c.conversationId) === selectedConvId);
+          const tTop = el('div', 'lf-mkt-head');
+          tTop.append(el('span', 'lf-subh', `与 ${(activeConv && activeConv.peer && activeConv.peer.displayName) || (activeConv && activeConv.peerName) || '街坊'} 的通信记录（只读）`));
+          if (activeConv && activeConv.unreadCount > 0) {
+            const mkBtn = el('button', 'lf-btn sm primary', '标记已读');
+            mkBtn.type = 'button';
+            mkBtn.addEventListener('click', () => {
+              mkBtn.disabled = true;
+              ctx.invoke('mailMarkRead', [{ conversationId: selectedConvId }]).then(render).catch(() => {}).finally(() => { mkBtn.disabled = false; });
+            });
+            tTop.append(mkBtn);
+          }
+          threadCol.append(tTop);
+          if (!loadedMessages.length) {
+            threadCol.append(el('p', 'lf-muted', selectedConvId ? '正在读取消息或暂无更多往来信件。' : '请从左侧选择一位街坊查看通信记录。'));
+          } else {
+            for (const m of loadedMessages) {
+              const mine = myPetId && m.senderPetId === myPetId;
+              const bub = el('div', `lf-bubble ${mine ? 'mine' : 'peer'}`);
+              bub.append(el('div', null, m.body || m.text || ''));
+              if (m.createdAt) bub.append(el('div', 'bmeta', fmtLocal(m.createdAt, 'mdhm')));
+              threadCol.append(bub);
+            }
+          }
+          layout.append(listCol, threadCol);
+          mailCard.append(layout);
+          mailCard.append(el('p', 'lf-note-line', '只读信箱：写信、回信或拉黑请在聊天里对她说，由她自主判断联络。'));
+        };
+
+        await ctx.invoke('snapshot').then(render).catch((e) => {
+          msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
+        });
+        if (typeof ctx.timeout === 'function') {
+          const loop = () => ctx.timeout(() => ctx.invoke('snapshot').then(render).catch(() => {}).finally(loop), 30_000);
+          loop();
+        }
+      },
+    },
+
+    /* ==================================================================
+     * 升级兼容别名（旧版 panelId 路由无缝落入主导航对应子区）
+     * ================================================================== */
+    wants: {
+      async mount(ctx) {
+        return panels.now.mount(ctx);
+      },
+    },
+    relation: {
+      async mount(ctx) {
+        return panels.growth.mount({ ...ctx, initialSubTab: 'social' });
+      },
+    },
+    market: {
+      async mount(ctx) {
+        return panels.career.mount({ ...ctx, initialSubTab: 'farm' });
+      },
+    },
+    diary: {
+      async mount(ctx) {
+        return panels.growth.mount({ ...ctx, initialSubTab: 'journal' });
+      },
+    },
+    library: {
+      async mount(ctx) {
+        return panels.extensions.mount({ ...ctx, initialSubTab: 'library' });
+      },
+    },
+};
+
+export default { panels };
