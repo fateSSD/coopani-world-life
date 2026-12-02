@@ -14,6 +14,7 @@ const {
   hubGetTown,
   hubListTowns,
   hubGetCatalogSnapshot,
+  hubGetMessages,
 } = await import('../src/hub-client.ts');
 const { freshState, StateStore, readLedger } = await import('../src/state.ts');
 
@@ -1934,5 +1935,37 @@ test('normHubUrl 多格式归一与 ensureHubAuth 首注超时丢包后复用 co
   } finally {
     await mock.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hubGetMessages 收到 Hub 乱序返回时按 (createdAt, id) 升序兜底重排', async () => {
+  const mock = await startMockHub({
+    custom: ({ method, path, send }) => {
+      if (path.startsWith('/v1/social/conversations/cnv_sort/messages') && method === 'GET') {
+        // 故意模拟旧版服务端 SQL ORDER BY id::TEXT DESC + reverse() 产生的错序：[18, 196, 392, 449, 455, 5]
+        send(200, {
+          ok: true,
+          data: {
+            conversationId: 'cnv_sort',
+            lastReadMsgId: 455,
+            messages: [
+              { id: 392, senderPetId: 'pet_b', msgType: 'text', body: 'msg-392', createdAt: '2026-12-01T00:22:26.934Z' },
+              { id: 449, senderPetId: 'pet_a', msgType: 'text', body: 'msg-449', createdAt: '2026-12-01T06:06:06.246Z' },
+              { id: 455, senderPetId: 'pet_b', msgType: 'text', body: 'msg-455', createdAt: '2026-12-01T06:25:29.819Z' },
+              { id: 5, senderPetId: 'pet_a', msgType: 'text', body: 'msg-5', createdAt: '2026-11-27T07:19:37.209Z' },
+            ],
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  try {
+    const res = await hubGetMessages(mock.url, 'tok_test', 'cnv_sort', { limit: 30 });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.messages.map((m) => m.id), [5, 392, 449, 455]);
+  } finally {
+    await mock.close();
   }
 });

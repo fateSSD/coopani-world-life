@@ -5331,7 +5331,9 @@ export function applySpend(
   }
 
   state.spendApplied = state.spendApplied.slice(-120);
-  if (changed) state.updatedAt = now.toISOString();
+  if (changed && !Number.isFinite(Date.parse(state.updatedAt))) {
+    state.updatedAt = now.toISOString();
+  }
   return { settled, changed };
 }
 
@@ -5429,6 +5431,7 @@ export interface MoveQuote {
   /** 一次性押金。老房子的押金**不退**，所以实际要准备的是这个数。 */
   deposit: number;
   ok: boolean;
+  canAfford: boolean;
   /** 还差多少。够了是 0。 */
   short: number;
   /** 这一档住处自带几个种植槽。 */
@@ -5457,6 +5460,7 @@ export function quoteMove(state: LifeState, tier: HomeTier, rentMult = 1): MoveQ
     rentMult: m,
     deposit,
     ok: short === 0,
+    canAfford: short === 0,
     short,
     farmSlots: homeFarmSlots(tier),
   };

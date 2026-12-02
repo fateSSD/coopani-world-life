@@ -1274,6 +1274,21 @@ export async function hubListConversations(
   return { ok: true, conversations: Array.isArray(res.data.conversations) ? res.data.conversations : [] };
 }
 
+function sortHubMessagesChronologically(msgs: HubMessage[]): HubMessage[] {
+  return [...msgs].sort((a, b) => {
+    const ta = a?.createdAt ? Date.parse(a.createdAt) : NaN;
+    const tb = b?.createdAt ? Date.parse(b.createdAt) : NaN;
+    const fa = Number.isFinite(ta);
+    const fb = Number.isFinite(tb);
+    if (fa && fb && ta !== tb) return ta - tb;
+    if (fa !== fb) return fa ? -1 : 1;
+    const ia = Number(a?.id ?? 0);
+    const ib = Number(b?.id ?? 0);
+    if (Number.isFinite(ia) && Number.isFinite(ib) && ia !== ib) return ia - ib;
+    return 0;
+  });
+}
+
 export async function hubGetMessages(
   hubUrl: string,
   token: string,
@@ -1295,7 +1310,7 @@ export async function hubGetMessages(
   return {
     ok: true,
     lastReadMsgId: Number(res.data.lastReadMsgId ?? 0),
-    messages: Array.isArray(res.data.messages) ? res.data.messages : [],
+    messages: sortHubMessagesChronologically(Array.isArray(res.data.messages) ? res.data.messages : []),
   };
 }
 

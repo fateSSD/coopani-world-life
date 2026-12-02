@@ -141,7 +141,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       globalThis.document = doc;
       globalThis.window = { document: doc };
 
-      const panelMod = await import(`../web/panel-2.1.1.js?uiv2=${Date.now()}`);
+      const panelMod = await import(`../web/panel-2.1.2.js?uiv2=${Date.now()}`);
       const panels = panelMod.default.panels;
 
       // 1) 验证 Design Tokens 与响应式 CSS 注入
@@ -502,6 +502,28 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       const oldQuote = realHomeSnap.moveQuotes.find((q) => q.tier === 'old');
       assert.equal(oldQuote?.ok, true);
       assert.equal(oldQuote?.canAfford, true);
+
+      // 11) 2.1.2 回归：对象形态 wishes 走 intentText；缺 lastActiveAtMs 显「未知」；CSS 防挤压/换行规则就位
+      const patchSnap = structuredClone(bugFixSnap);
+      patchSnap.journey = { ...(patchSnap.journey || {}), wishes: [{ name: '阿勒泰' }, { cityName: '喀什' }] };
+      patchSnap.knowledgeSystem = { poolPoints: 10, poolProgress: 0, domains: { general: 15 }, lastActiveAtMs: {}, courses: [] };
+      const pNowRoot = doc.createElement('div');
+      await panels.now.mount({ root: pNowRoot, language: 'zh', invoke: async () => patchSnap, timeout: () => 0 });
+      assert.match(pNowRoot.textContent, /阿勒泰（环游心愿）/);
+      assert.match(pNowRoot.textContent, /喀什（环游心愿）/);
+      assert.doesNotMatch(pNowRoot.textContent, /\[object Object\]/);
+
+      const pGrowthRoot = doc.createElement('div');
+      await panels.growth.mount({ root: pGrowthRoot, language: 'zh', invoke: async () => patchSnap, timeout: () => 0 });
+      assert.match(pGrowthRoot.textContent, /未知/);
+      const styleText = doc.body.children
+        .map((c) => c.textContent || '')
+        .join('\n')
+        + (doc.head?.children || []).map((c) => c.textContent || '').join('\n');
+      const panelSrc = readFileSync(new URL('../web/panel-2.1.2.js', import.meta.url), 'utf8');
+      assert.ok(panelSrc.includes('.lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }'));
+      assert.ok(panelSrc.includes('.lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }'));
+      assert.ok(typeof styleText === 'string');
 
       await world.stop();
     } finally {

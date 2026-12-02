@@ -689,6 +689,8 @@ function ensureStyle(root) {
 
 .lf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .lf-chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--bg-subtle); border: 1px solid var(--border-soft); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }
 .lf-chip.good { background: var(--reed-soft); border-color: var(--reed-border); color: var(--state-ok); }
 .lf-chip.warn { background: #fdf3ea; border-color: #f0cca8; color: var(--state-warn); }
 .lf-chip.bad { background: #fdf0f0; border-color: #f2bcbc; color: var(--state-danger); }
@@ -1581,13 +1583,14 @@ const panels = {
           const intentText = (item) => {
             if (typeof item === 'string') return item.trim();
             if (!item || typeof item !== 'object') return '';
-            const raw = String(item.what ?? item.text ?? item.label ?? '').trim();
+            const raw = String(item.what ?? item.text ?? item.label ?? item.name ?? item.cityName ?? '').trim();
             if (!raw) return '';
             const whenTxt = typeof item.when === 'string' && WHEN_LABEL[item.when] ? `${WHEN_LABEL[item.when]} · ` : '';
             const scaleTxt = item.scale === 'big' ? '（长期）' : '';
             return `${whenTxt}${raw}${scaleTxt}`;
           };
-          const wishes = (d.journey && Array.isArray(d.journey.wishes) ? d.journey.wishes : []).map((w) => `${w}（环游心愿）`);
+          const wishes = (d.journey && Array.isArray(d.journey.wishes) ? d.journey.wishes : [])
+            .map(intentText).filter(Boolean).map((w) => `${w}（环游心愿）`);
           const combinedWants = [...(d.wants || []).map(intentText).filter(Boolean), ...wishes];
           const intentRows = [
             ['常态 habit', (d.habits || []).map(intentText).filter(Boolean)],
@@ -2955,8 +2958,9 @@ const panels = {
           const inTrip = Boolean(d.journey && (d.journey.phase === 'traveling' || d.journey.phase === 'staying'));
           for (const [dom, label] of Object.entries(kdLabels)) {
             const val = Number((ks.domains && ks.domains[dom]) || 0);
-            const lastAt = Number((ks.lastActiveAtMs && ks.lastActiveAtMs[dom]) || nowMs);
-            const idleH = Math.max(0, (nowMs - lastAt) / 3_600_000);
+            const rawLastAt = ks.lastActiveAtMs ? Number(ks.lastActiveAtMs[dom]) : NaN;
+            const hasLastAt = Number.isFinite(rawLastAt) && rawLastAt > 0;
+            const idleH = hasLastAt ? Math.max(0, (nowMs - rawLastAt) / 3_600_000) : NaN;
             const row = el('div', 'lf-vital');
             row.style.marginTop = '8px';
             row.append(el('span', 'k', label));
@@ -2965,9 +2969,9 @@ const panels = {
             fl.style.width = `${Math.max(0, Math.min(100, val))}%`;
             fl.style.background = 'var(--cash-allow)';
             trk.append(fl);
-            const statusText = inTrip && idleH >= 60 ? '旅途缓释 96h/点' : idleH >= 72 ? '每48h扣1' : idleH >= 60 ? '即将生疏' : '活跃';
-            const statusCls = inTrip && idleH >= 60 ? 'info' : idleH >= 72 ? 'bad' : idleH >= 60 ? 'warn' : 'good';
-            row.append(trk, el('span', 'n', String(Math.round(val))), el('span', `lf-chip ${statusCls}`, statusText));
+            const statusText = !hasLastAt ? '未知' : (inTrip && idleH >= 60 ? '旅途缓释 96h/点' : idleH >= 72 ? '每48h扣1' : idleH >= 60 ? '即将生疏' : '活跃');
+            const statusCls = !hasLastAt ? '' : (inTrip && idleH >= 60 ? 'info' : idleH >= 72 ? 'bad' : idleH >= 60 ? 'warn' : 'good');
+            row.append(trk, el('span', 'n', String(Math.round(val))), el('span', statusCls ? `lf-chip ${statusCls}` : 'lf-chip', statusText));
             kTop.append(row);
           }
           knowSec.append(kTop);
@@ -3635,13 +3639,29 @@ const panels = {
         const mailCard = el('div', 'lf-card');
         wrap.append(headerSlot, mailSub, mailCard);
 
+        const sortMailMessages = (list) => {
+          if (!Array.isArray(list)) return [];
+          return [...list].sort((a, b) => {
+            const ta = a && a.createdAt ? Date.parse(a.createdAt) : NaN;
+            const tb = b && b.createdAt ? Date.parse(b.createdAt) : NaN;
+            const fa = Number.isFinite(ta);
+            const fb = Number.isFinite(tb);
+            if (fa && fb && ta !== tb) return ta - tb;
+            if (fa !== fb) return fa ? -1 : 1;
+            const ia = Number(a && a.id ? a.id : 0);
+            const ib = Number(b && b.id ? b.id : 0);
+            if (Number.isFinite(ia) && Number.isFinite(ib) && ia !== ib) return ia - ib;
+            return 0;
+          });
+        };
+
         const openConv = (cid) => {
           if (!cid) return;
           selectedConvId = cid;
           render(lastSnap);
           ctx.invoke('mailMessages', [{ conversationId: cid }]).then((res) => {
             if (selectedConvId !== cid) return;
-            loadedMessages = (res && Array.isArray(res.messages)) ? res.messages : [];
+            loadedMessages = (res && Array.isArray(res.messages)) ? sortMailMessages(res.messages) : [];
             render(lastSnap);
           }).catch(() => {});
         };
@@ -3725,7 +3745,7 @@ const panels = {
               selectedConvId = firstCid;
               ctx.invoke('mailMessages', [{ conversationId: firstCid }]).then((res) => {
                 if (selectedConvId === firstCid) {
-                  loadedMessages = (res && Array.isArray(res.messages)) ? res.messages : [];
+                  loadedMessages = (res && Array.isArray(res.messages)) ? sortMailMessages(res.messages) : [];
                   render(lastSnap);
                 }
               }).catch(() => {});

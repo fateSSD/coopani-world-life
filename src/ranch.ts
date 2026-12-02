@@ -1608,6 +1608,7 @@ export function recordPostedNeighborErrand(
     wage: number;
     minutes: number;
     now: Date;
+    touchUpdatedAt?: boolean;
   },
 ): { ok: boolean; reason?: string; errand?: PendingFarmErrand } {
   const wage = Math.round(Number(opts.wage));
@@ -1636,7 +1637,7 @@ export function recordPostedNeighborErrand(
   if (ids.length > 100) state.farmHelper.errandStallIds = ids.slice(-100);
   state.farmHelper.lastSummary = `已发鱼市街邻里代管委托（预扣 ¥${wage} · 约 ${errand.minutes} 分钟），等待街坊接单；${NEIGHBOR_ERRAND_TTL_HOURS} 小时无人接自动退回。`;
   pushMemory(state, state.farmHelper.lastSummary, opts.now);
-  state.updatedAt = opts.now.toISOString();
+  if (opts.touchUpdatedAt !== false) state.updatedAt = opts.now.toISOString();
   return { ok: true, errand };
 }
 
@@ -1684,7 +1685,7 @@ export function applyNeighborErrandCompleted(
 export function refundExpiredErrand(
   state: HelperHostState,
   now: Date,
-  opts: { force?: boolean; reason?: string } = {},
+  opts: { force?: boolean; reason?: string; touchUpdatedAt?: boolean } = {},
 ): { refunded: number; day: string; mode: Exclude<HelperMode, 'off'> } | null {
   const pe = state.farmHelper.pendingErrand;
   if (!pe) return null;
@@ -1699,7 +1700,7 @@ export function refundExpiredErrand(
   state.farmHelper.lastSummary = opts.reason
     || `鱼市街农牧代管委托无人接单已到期，预扣 ¥${pe.wage} 原路退回${state.farmHelper.mode !== 'off' ? '，已转系统自动照料兜底' : ''}。`;
   pushMemory(state, state.farmHelper.lastSummary, now);
-  state.updatedAt = now.toISOString();
+  if (opts.touchUpdatedAt !== false) state.updatedAt = now.toISOString();
   return { refunded: pe.wage, day: pe.day, mode: pe.mode };
 }
 

@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2.1.2 — 2026-12-02（修复跨夜睡眠被前置扣费覆盖、鱼间信箱时间序兜底及 5 项 UI/报价小修）
+
+- **修复跨夜睡眠恢复被旅途扣费/委托退费提前吞掉**（`src/world.ts`、`src/state.ts`、`src/ranch.ts`）：`tick()` 与 `settleBeforeToolInner()` 改为先执行 `advance()` 推进时间与睡眠结算，再执行 `settleSpendRequests()` 与 `broadcastLife()`；`settleSpendRequests()`、`applySpend()` 与 `tick()` 前置呼出的 `refundExpiredErrand` / `postNeighborFarmErrand(..., { touchUpdatedAt: false })` 不再在 `advance()` 之前将 `updatedAt` 强推到 `now`，彻底杜绝重启瞬间因先结算旅途住宿条子而吞掉整夜精力恢复的问题。
+- **修复 Hub 鱼间信箱客户端消息顺序兜底**（`src/hub-client.ts`、`web/panel-2.1.2.js`）：`hubGetMessages()` 与信箱面板在收到服务端消息列表后按 `createdAt` 升序（无效时退回 `Number(id)` 升序）兜底重排，兼容未同步热更的旧版总服返回。
+- **合并 5 项界面与报价细节优化**（`src/state.ts`、`web/panel-2.1.2.js`）：
+  - `MoveQuote` 与 `quoteMove()` 源头补齐 `canAfford: short === 0`；
+  - `d.journey.wishes` 统一经过 `intentText()` 提取文本（兼容 `{ name }` / `{ cityName }` 对象），防止渲染报错或 `[object Object]`；
+  - CSS `.lf-move .lf-chip, .lf-vital .lf-chip` 锁定 `white-space: nowrap; flex: 0 0 auto;`，避免「现居」等状态胶囊被挤成圆块；
+  - CSS `.lf-chips .lf-chip, .lf-form-row .lf-chip` 限制 `max-width: 100%` 并允许长句换行，防止「说好了」等长承诺胶囊溢出卡片；
+  - 成长页六大学识卡缺省 `lastActiveAtMs` 时诚实显示「未知」，不再假装「活跃」。
+
 ## 2.1.1 — 2026-12-02（修复住处搬迁按钮误锁、意向对象 `[object Object]`、主城与旅行出发地混显、GPT 参考图上传）
 
 - **修复住处搬迁按钮误显「自有资金不足」**（`src/world.ts`、`web/panel-2.1.1.js`）：`moveQuotes` 从 `quoteMove()` 读取的是 `ok` 而面板读取了 `q.canAfford`，导致自有资金充足时按钮依然灰显「自有资金不足」；现已补齐 `canAfford: q.ok` 并在面板双向兼容 `canAfford ?? ok`。

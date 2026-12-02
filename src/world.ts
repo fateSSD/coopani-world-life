@@ -1548,6 +1548,7 @@ export class LifeWorld implements World {
     now: Date,
     mode: Exclude<HelperMode, 'off'>,
     generation: number,
+    opts?: { touchUpdatedAt?: boolean },
   ): Promise<{ ok: boolean; noWork?: boolean; reason?: string; stallId?: string; wage?: number; minutes?: number; itemLabel?: string }> {
     const pending = countPendingFarmWork(this.state, mode, now);
     if (pending.total === 0) {
@@ -1610,6 +1611,7 @@ export class LifeWorld implements World {
       wage: quote.wage,
       minutes: quote.minutes,
       now,
+      ...(opts?.touchUpdatedAt !== undefined ? { touchUpdatedAt: opts.touchUpdatedAt } : {}),
     });
     if (!rec.ok) return { ok: false, reason: rec.reason };
     appendLedger(this.opts.dataDir, {
@@ -2022,15 +2024,11 @@ export class LifeWorld implements World {
     /* presence 要在 advance 之前记 —— 它是「今天」的事，跟衰减无关。 */
     this.checkPresence(now);
     /*
-     * 收旅行扩展递过来的花销条子。
-     *
-     * 放在 `advance` 之前、并且**不跟着 `r.hours` 走** —— 她欠的那笔钱跟她这一小时
-     * 过没过没有关系，不能因为「这一跳没走时间」就把条子留着不发。
-     */
-    /*
      * 跨新日且开了农牧帮手（默认优先找邻里真鱼代管）：
      * 若今天有待干活、连着城服务器且还没挂出今日邻里单，先发委托等 6h；
      * 若发单失败或断网，则直接落入接下来的 advance() 自动照料兜底。
+     * 注意传 touchUpdatedAt: false，绝不能在 advance() 之前把 updatedAt 提前刷成 now，
+     * 否则跨夜睡眠恢复与离线时间差会被算成 0 小时直接吞掉。
      */
     const tickToday = localDateKey(now);
     if (
@@ -2043,7 +2041,7 @@ export class LifeWorld implements World {
     ) {
       const oldPe = this.state.farmHelper.pendingErrand;
       if (oldPe && (oldPe.day !== tickToday || Date.parse(oldPe.expiresAt) <= now.getTime())) {
-        const ref = refundExpiredErrand(this.state, now);
+        const ref = refundExpiredErrand(this.state, now, { touchUpdatedAt: false });
         if (ref && ref.refunded > 0) {
           appendLedger(this.opts.dataDir, {
             id: `errand-refund-${now.getTime().toString(36)}`,
@@ -2065,13 +2063,11 @@ export class LifeWorld implements World {
       if (!hasValidTodayErrand && countPendingFarmWork(this.state, this.state.farmHelper.mode, now).total > 0) {
         this.lastErrandPostAttemptDay = tickToday;
         try {
-          await this.postNeighborFarmErrand(now, this.state.farmHelper.mode, generation);
+          await this.postNeighborFarmErrand(now, this.state.farmHelper.mode, generation, { touchUpdatedAt: false });
           if (generation !== this.stateGeneration) return;
         } catch { /* 网络失败则自动落入下面 advance 兜底 */ }
       }
     }
-    this.settleSpendRequests(now);
-    this.broadcastLife(now);
     const r = advance(this.state, now, {
       phase: this.journey.phase,
       inTrip: this.inJourneyTrip(this.journey),
@@ -2088,6 +2084,14 @@ export class LifeWorld implements World {
       streetMods: this.currentStreetMods(),
       townBuffs: this.currentTownBuffs(),
     });
+    /*
+     * 收旅行扩展递过来的花销条子必须放在 advance() 之后、r.hours <= 0 判退之前：
+     * 1) 先让 advance() 按真实旧 updatedAt 结算完跨夜睡眠与时间流逝，再收花销；
+     * 2) 即使这一跳时间没走（r.hours <= 0），也要立刻收条子并更新广播，不把欠账留在队列里。
+     */
+    const spentSettled = this.settleSpendRequests(now);
+    if (spentSettled) this.stateSaveDirty = true;
+    this.broadcastLife(now);
     if (r.hours <= 0) {
       const hasRetriable = !this.stateCleared && (
         (this.state.pendingNotices?.length ?? 0) > 0
@@ -2797,8 +2801,6 @@ export class LifeWorld implements World {
   }
 
   private async settleBeforeToolInner(now: Date, generation: number): Promise<void> {
-    const spentSettled = this.settleSpendRequests(now);
-    if (spentSettled) this.stateSaveDirty = true;
     const r = advance(this.state, now, {
       phase: this.journey.phase,
       inTrip: this.inJourneyTrip(this.journey),
@@ -2815,6 +2817,8 @@ export class LifeWorld implements World {
       streetMods: this.currentStreetMods(),
       townBuffs: this.currentTownBuffs(),
     });
+    const spentSettled = this.settleSpendRequests(now);
+    if (spentSettled) this.stateSaveDirty = true;
     if (r.hours <= 0) {
       const hasRetriable = !this.stateCleared && (
         (this.state.pendingNotices?.length ?? 0) > 0
@@ -3749,7 +3753,9 @@ export class LifeWorld implements World {
     }
 
     if (anyChanged) {
-      this.state.updatedAt = now.toISOString();
+      if (!Number.isFinite(Date.parse(this.state.updatedAt))) {
+        this.state.updatedAt = now.toISOString();
+      }
       try { this.store.save(this.state); } catch { /* 下一跳再存 */ }
     }
     if (allSettled.length) {

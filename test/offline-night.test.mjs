@@ -27,8 +27,13 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-const { advance, applyAct, freshState, offlineNightHours, DECAY_PER_HOUR, SLEEP_ENERGY_PER_HOUR, OFFLINE_VITAL_FLOOR } = await import('../src/state.ts');
+const { LIFE_DEFAULTS } = await import('../src/config.ts');
+const { advance, applyAct, freshState, offlineNightHours, StateStore, DECAY_PER_HOUR, SLEEP_ENERGY_PER_HOUR, OFFLINE_VITAL_FLOOR } = await import('../src/state.ts');
+const { LifeWorld } = await import('../src/world.ts');
 
 /** 本地时刻。月份从 1 数，省得每次减一。 */
 const L = (y, mo, d, h, mi = 0) => new Date(y, mo - 1, d, h, mi, 0, 0);
@@ -230,4 +235,131 @@ test('坐公交通勤中拦住洗澡、放行闲聊；住店洗澡记成酒店�
   const okWash = applyAct(s2, 'wash', now, { phase: 'staying' });
   assert.equal(okWash.ok, true);
   assert.equal(s2.activity?.scene, '酒店浴室', '外地住店洗澡应写酒店浴室');
+});
+
+test('跨夜睡眠 + 晨起先收到旅途花销条子：life_status 与 tick() 都不得吞掉整夜睡眠回精', async () => {
+  // 复现 2026-12-01 22:41 睡下、23:28 存档、次晨 07:11 旅途先递交房费条子的实机链路
+  for (const triggerMode of ['life_status', 'tick']) {
+    const dir = mkdtempSync(join(tmpdir(), `life-sleep-spend-${triggerMode}-`));
+    try {
+      const sleepAt = L(2026, 12, 1, 22, 41);
+      const saveAt = L(2026, 12, 1, 23, 28);
+      const wakeCheckAt = L(2026, 12, 2, 7, 11);
+
+      const st = freshState(sleepAt);
+      st.vitals = { food: 94, energy: 20, clean: 96, fun: 92, social: 40 };
+      st.money.ownCash = 1200;
+      st.money.cash = 1200;
+      st.nagged.energy = '2026-12-01';
+      assert.equal(applyAct(st, 'sleep', sleepAt).ok, true);
+      advance(st, saveAt); // 睡着推进到 23:28，精力约 28
+      assert.ok(st.vitals.energy < 35, `存档时精力约 28，实际 ${st.vitals.energy}`);
+      new StateStore(dir).save(st);
+
+      // 旅途扩展次晨重启后先写出 life-spend 与 life-pending 花销条子
+      mkdirSync(join(dir, 'life-spend'), { recursive: true });
+      writeFileSync(join(dir, 'life-spend', 'sp-night-stay.json'), JSON.stringify({
+        id: 'sp-night-stay',
+        at: wakeCheckAt.toISOString(),
+        amount: 242,
+        note: '住宿和三餐',
+      }), 'utf8');
+      mkdirSync(join(dir, 'life-pending'), { recursive: true });
+      writeFileSync(join(dir, 'life-pending', 'pend-snack.json'), JSON.stringify({
+        schema: 1,
+        id: 'pend-snack',
+        source: 'journey',
+        kind: 'travel_basic',
+        scope: 'basic_living',
+        amount: 20,
+        payee: '驿站',
+        note: '早点',
+      }), 'utf8');
+
+      let clock = wakeCheckAt;
+      const w = new LifeWorld({
+        cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: '' },
+        dataDir: dir,
+        botName: '大肥鱼',
+        now: () => clock,
+      });
+      await w.start({
+        log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+        pushEvent: async (e) => ({ ...e, blobs: [] }),
+      });
+
+      if (triggerMode === 'life_status') {
+        await w.tools().find((x) => x.name === 'life_status').handler({});
+      } else {
+        await w.tick();
+      }
+
+      assert.ok(w.state.vitals.energy >= 90, `${triggerMode}: 整夜 8h 睡眠应回满精力 (>=90)，实际 ${w.state.vitals.energy}`);
+      assert.equal(w.state.asleepFrom, '', `${triggerMode}: 醒后 asleepFrom 应清空`);
+      assert.equal(w.state.asleepUntil, '', `${triggerMode}: 醒后 asleepUntil 应清空`);
+      assert.equal(w.state.nagged.energy, undefined, `${triggerMode}: 精力恢复后 nagged.energy 应清除`);
+      assert.ok(w.state.tellable.some((t) => /睡了一觉，8 小时/.test(t.text)), `${triggerMode}: 应记下「睡了一觉，8 小时。」`);
+      // 7.7h 跨夜正常结算房租 Math.round(450 / 30 * (7.7167 / 24)) = 5 元 + 旅途扣款 242 + 20 元
+      assert.equal(w.state.money.cash, 1200 - 242 - 20 - 5, `${triggerMode}: 旅途条子与跨夜房租应正常结算且不重复扣款`);
+
+      const settledRaw = JSON.parse(readFileSync(join(dir, 'life-spend-settled.json'), 'utf8'));
+      const hit = (settledRaw?.settled || []).find((x) => x.id === 'sp-night-stay');
+      assert.equal(hit?.status, 'applied');
+
+      // 再次触发不得重复扣款或回退
+      await w.tick();
+      assert.equal(w.state.money.cash, 1200 - 242 - 20 - 5);
+      await w.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('tick() 跨夜同时触发过期邻里农牧委托退费：不得吞掉整夜睡眠回精', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-sleep-errand-'));
+  try {
+    const sleepAt = L(2026, 12, 1, 22, 41);
+    const saveAt = L(2026, 12, 1, 23, 28);
+    const wakeAt = L(2026, 12, 2, 7, 11);
+
+    const st = freshState(sleepAt);
+    st.vitals = { food: 94, energy: 20, clean: 96, fun: 92, social: 40 };
+    st.money.ownCash = 1000;
+    st.money.cash = 1000;
+    st.farmHelper.mode = 'care';
+    st.farmHelper.preferNeighbor = true;
+    st.farmHelper.pendingErrand = {
+      stallId: 'err-prev-day',
+      day: '2026-12-01',
+      mode: 'care',
+      wage: 12,
+      minutes: 20,
+      postedAt: L(2026, 12, 1, 10, 0).toISOString(),
+      expiresAt: L(2026, 12, 1, 16, 0).toISOString(),
+    };
+    st.money.spent = 12;
+    assert.equal(applyAct(st, 'sleep', sleepAt).ok, true);
+    advance(st, saveAt);
+    new StateStore(dir).save(st);
+
+    const w = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: 'http://127.0.0.1:1' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => wakeAt,
+    });
+    await w.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => ({ ...e, blobs: [] }),
+    });
+    await w.tick();
+
+    assert.ok(w.state.vitals.energy >= 90, `委托退费不得吞掉整夜睡眠恢复，实际精力 ${w.state.vitals.energy}`);
+    assert.equal(w.state.farmHelper.pendingErrand, null, '过期邻里委托应被清退');
+    assert.equal(w.state.money.cash, 1000 + 12 - 5, '预扣工钱应原路退回（并正常扣减跨夜房租 5 元）');
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
