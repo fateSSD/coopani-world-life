@@ -268,6 +268,7 @@ export function summarizeLedger(
 
 export interface LedgerViewSnapshot {
   readOnly: true;
+  recent: LedgerRecordV2[];
   overview: {
     ownCash: number;
     allowanceCash: number;
@@ -296,6 +297,7 @@ export function buildLedgerView(
 
   return {
     readOnly: true,
+    recent: [...records].reverse(),
     overview: {
       ownCash,
       allowanceCash,

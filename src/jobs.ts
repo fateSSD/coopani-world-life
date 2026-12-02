@@ -260,7 +260,7 @@ export function normalizeCityName(city?: string): string {
   return String(city ?? '').trim().replace(/[市省区县]$/, '');
 }
 
-/** 判断某份活在当前位置阶段与所属城能否接：在路上严禁解锁城市限定职业；停驻/居家核验城市归一化。 */
+/** 判断某份活在当前位置阶段与所属城能否接：在路上严禁解锁城市限定职业；外地停留严禁接仅限常驻家的本地活；停驻/居家核验城市归一化。 */
 export function jobAllowedAt(
   job: JobDef,
   phase: 'home' | 'staying' | 'traveling',
@@ -271,7 +271,7 @@ export function jobAllowedAt(
   }
   const cityOk = !job.cities?.length || job.cities.includes(normalizeCityName(currentCity));
   if (!cityOk) return false;
-  if (phase === 'staying') return job.place === 'anywhere' || job.place === 'destination' || Boolean(job.cities?.length);
+  if (phase === 'staying') return job.place === 'anywhere' || job.place === 'destination';
   return job.place === 'home' || job.place === 'anywhere' || Boolean(job.cities?.length);
 }
 
@@ -295,23 +295,23 @@ export function jobAllowedAt(
  * `need` 按「这张证有多难」定，不是按价格：驾照 600 只要 30（技术活，练就会），
  * 社工证 550 要 45（要读的东西比驾照厚）。**价格是培训费，见识是门槛，两回事。**
  */
-export const CERTS: readonly { name: string; price: number; days: number; need: number }[] = [
-  { name: '健康证', price: 80, days: 1, need: 10 },
-  { name: '护工证', price: 400, days: 1, need: 20 },
-  { name: '摄影证', price: 380, days: 1, need: 25 },
-  { name: '茶艺咖啡证', price: 350, days: 1, need: 25 },
-  { name: '园艺花艺证', price: 420, days: 1, need: 30 },
-  { name: '电工证', price: 450, days: 1, need: 30 },
-  { name: '驾照', price: 600, days: 1, need: 30 },
-  { name: '导游证', price: 520, days: 1, need: 40 },
-  { name: '厨师证', price: 500, days: 1, need: 40 },
-  { name: '社工证', price: 550, days: 1, need: 45 },
-  { name: '教师资格证', price: 700, days: 1, need: 55 },
-  { name: '护士执业证', price: 800, days: 1, need: 60 },
-  { name: '会计证', price: 750, days: 1, need: 65 },
-  { name: '执业医师证', price: 900, days: 1, need: 72 },
-  { name: '音乐执业证', price: 380, days: 1, need: 45 },
-  { name: '美术执业证', price: 380, days: 1, need: 45 },
+export const CERTS: readonly { name: string; price: number; days: number; need: number; minutes: number }[] = [
+  { name: '健康证', price: 80, days: 1, need: 10, minutes: 45 },
+  { name: '护工证', price: 400, days: 1, need: 20, minutes: 90 },
+  { name: '摄影证', price: 380, days: 1, need: 25, minutes: 90 },
+  { name: '茶艺咖啡证', price: 350, days: 1, need: 25, minutes: 90 },
+  { name: '园艺花艺证', price: 420, days: 1, need: 30, minutes: 105 },
+  { name: '电工证', price: 450, days: 1, need: 30, minutes: 120 },
+  { name: '驾照', price: 600, days: 1, need: 30, minutes: 150 },
+  { name: '导游证', price: 520, days: 1, need: 40, minutes: 120 },
+  { name: '厨师证', price: 500, days: 1, need: 40, minutes: 120 },
+  { name: '社工证', price: 550, days: 1, need: 45, minutes: 120 },
+  { name: '教师资格证', price: 700, days: 1, need: 55, minutes: 150 },
+  { name: '护士执业证', price: 800, days: 1, need: 60, minutes: 180 },
+  { name: '会计证', price: 750, days: 1, need: 65, minutes: 180 },
+  { name: '执业医师证', price: 900, days: 1, need: 72, minutes: 240 },
+  { name: '音乐执业证', price: 380, days: 1, need: 45, minutes: 120 },
+  { name: '美术执业证', price: 380, days: 1, need: 45, minutes: 120 },
 ];
 
 export function certOf(name: string) {
@@ -319,11 +319,19 @@ export function certOf(name: string) {
   return CERTS.find((c) => c.name === key) ?? null;
 }
 
-/** 按 id 或名字找职业 —— 她说话不会用 id。 */
+/** 按 id 或名字找职业 —— 她说话不会用 id，末尾带「赚钱/打工」或整句以职业名结尾时一并识别，防绕过门禁。 */
 export function findJob(key: string): JobDef | null {
   const s = String(key ?? '').trim();
   if (!s) return null;
-  return JOBS.find((j) => j.id === s) ?? JOBS.find((j) => j.name === s) ?? null;
+  const exact = JOBS.find((j) => j.id === s) ?? JOBS.find((j) => j.name === s);
+  if (exact) return exact;
+  const stripped = s.replace(/(?:赚钱|打工|干活|出工|兼职|活儿|工作)+$/g, '').trim();
+  if (stripped && stripped !== s) {
+    const hit = JOBS.find((j) => j.id === stripped) ?? JOBS.find((j) => j.name === stripped);
+    if (hit) return hit;
+  }
+  const byLongest = [...JOBS].sort((a, b) => b.name.length - a.name.length);
+  return byLongest.find((j) => (stripped && stripped.endsWith(j.name)) || s.endsWith(j.name)) ?? null;
 }
 
 /** 这一档里最便宜的一个，用作「没有指定干什么」时的兜底。 */

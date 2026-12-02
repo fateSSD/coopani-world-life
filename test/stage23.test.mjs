@@ -105,24 +105,27 @@ test('三期成长与 G 类轻载具闭环：life_learn 培训/购车、装备�
   assert.equal(gateNoCert.ok, false);
   assert.match(gateNoCert.reason ?? '', /健康证/);
 
-  // 考健康证（roll: 0.05 必过）
+  // 考健康证（roll: 0.05 必过，到点发证）
   const certRes = applyCert(s, '健康证', t, 0.05);
   assert.equal(certRes.ok, true);
   assert.equal(certRes.passed, true);
+  const tAfterCert = new Date(t.getTime() + ((certRes.minutes ?? 45) + 5) * 60_000);
+  advance(s, tAfterCert);
+  assert.ok(s.job.certs.includes('健康证'));
 
   // 有证没车仍被装备门槛拦下
-  const gateNoBike = applyWork(s, '跑平台送外卖', t, 'home');
+  const gateNoBike = applyWork(s, '跑平台送外卖', tAfterCert, 'home');
   assert.equal(gateNoBike.ok, false);
   assert.match(gateNoBike.reason ?? '', /二手电动车/);
 
   // 参加培训班 + 买电动车
-  const course = applyLearn(s, '安全路况与跑单课', t);
+  const course = applyLearn(s, '安全路况与跑单课', tAfterCert);
   assert.equal(course.ok, true);
   assert.equal(course.kind, 'course');
   assert.equal(s.skills.driving, 12);
   assert.equal(s.trained.driving, 1);
 
-  const buyBike = applyLearn(s, '二手电动车', t);
+  const buyBike = applyLearn(s, '二手电动车', tAfterCert);
   assert.equal(buyBike.ok, true);
   assert.equal(buyBike.kind, 'equip');
   assert.ok(s.gear.includes('ebike'));
@@ -134,18 +137,18 @@ test('三期成长与 G 类轻载具闭环：life_learn 培训/购车、装备�
     source: 'act',
     text: '精神饱满',
     kind: 'good',
-    expiresAt: new Date(t.getTime() + 8 * 3_600_000).toISOString(),
+    expiresAt: new Date(tAfterCert.getTime() + 8 * 3_600_000).toISOString(),
   });
 
   // 正式开工：初始化 shift 状态，收工（gradeRoll=0.99 漂亮）拿 1.6× 报酬并结算 shiftSummary
-  const workStart = applyWork(s, '跑平台送外卖', t, 'home');
+  const workStart = applyWork(s, '跑平台送外卖', tAfterCert, 'home');
   assert.equal(workStart.ok, true);
   assert.equal(workStart.materialPaid, 8);
   assert.equal(s.shift?.jobId, 'rider_delivery');
   assert.equal(s.shift?.vehicleId, 'ebike');
 
   const cashBeforeDone = s.money.cash;
-  const end = new Date(t.getTime() + 240 * 60_000);
+  const end = new Date(tAfterCert.getTime() + 240 * 60_000);
   const res = advance(s, end, { gradeRoll: 0.99 });
   assert.equal(res.completed.length, 1);
   assert.equal(res.completed[0].gradeLabel, '漂亮');
@@ -2679,15 +2682,18 @@ test('她惦记的自动记账（买家伙/考证/搬家遇阻写入与办成消
     assert.equal(applyCert(st, '护工证', t0).ok, false);
     assert.ok(st.pending.some((p) => p.what.includes('护工证') && p.blocked === 'money'));
     st.money.cash = 1000;
-    assert.equal(applyCert(st, '护工证', t0, 0).passed, true);
+    const certCare = applyCert(st, '护工证', t0, 0);
+    assert.equal(certCare.passed, true);
+    const tAfterCare = new Date(t0.getTime() + ((certCare.minutes ?? 90) + 5) * 60_000);
+    advance(st, tAfterCare);
     assert.equal(st.pending.some((p) => p.what.includes('护工证')), false);
 
     // 3) 搬新小区差押金 -> 记进 wants；接门槛高岗位缺证 -> 记进 pending 且不超过 MAX_PENDING
     st.money.cash = 500;
-    assert.equal(applyMove(st, 'new', t0).ok, false);
+    assert.equal(applyMove(st, 'new', tAfterCare).ok, false);
     assert.ok(st.wants.some((w) => w.what.includes('新小区')));
     for (const jobName of ['电工', '大厨', '社区护士', '会计助理']) {
-      applyWork(st, jobName, t0, 'home');
+      applyWork(st, jobName, tAfterCare, 'home');
     }
     assert.ok(st.pending.length <= MAX_PENDING, `自动记录绝不挤爆 MAX_PENDING(${MAX_PENDING})`);
 
@@ -3253,7 +3259,8 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
   const sAudit = freshState(t0);
   sAudit.knowledge = 15;
   sAudit.home.monthly = 0;
-  applyCert(sAudit, '健康证', t0, 0.01);
+  const cAudit = applyCert(sAudit, '健康证', t0, 0.01);
+  advance(sAudit, new Date(t0.getTime() + (cAudit.minutes ?? 45) * 60_000));
   assert.ok(sAudit.job.certs.includes('健康证'));
   sAudit.knowledge = 5; // 低于 健康证 need=10
   const t26 = new Date(t0.getTime() + 26 * 86_400_000);
@@ -3280,6 +3287,8 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
   assert.ok(sBuff.knowledge > 4);
   const cBonus = applyCert(sBuff, '健康证', t0, 0.5, { passBonus: 0.25 });
   assert.equal(cBonus.ok, true);
+  advance(sBuff, new Date(t0.getTime() + (cBonus.minutes ?? 45) * 60_000));
+  assert.ok(sBuff.job.certs.includes('健康证'));
 
   // 4) 生病事件防指代混淆 + life_public.townBuffs.travelFareMult + JOURNEY_AMAP_KEY 高德直连 + 一键填入总服
   const dir = mkdtempSync(join(tmpdir(), 'life-v170-'));

@@ -100,7 +100,9 @@ test('TC-P1-06~07：在途 30 天持证绝不吊销（转入待续期）+ 在途
   s.knowledge = 15;
   const exam = applyCert(s, '健康证', t0, 0.05);
   assert.equal(exam.ok, true);
+  assert.equal(exam.started, true);
   assert.equal(exam.passed, true);
+  advance(s, new Date(t0.getTime() + (exam.minutes ?? 45) * 60_000));
   assert.ok(s.job.certs.includes('健康证'));
 
   // 推进 31 天但正处于旅途中，且见识掉到低于 10

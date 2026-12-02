@@ -11,6 +11,7 @@ const {
   ensureHubAuth,
   readHubAuth,
   writeHubAuthAtomic,
+  syncHubDisplayName,
   hubGetTown,
   hubListTowns,
   hubGetCatalogSnapshot,
@@ -1967,5 +1968,80 @@ test('hubGetMessages 收到 Hub 乱序返回时按 (createdAt, id) 升序兜底�
     assert.deepEqual(res.messages.map((m) => m.id), [5, 392, 449, 455]);
   } finally {
     await mock.close();
+  }
+});
+
+test('改名后本地已有 coopanion-hub-auth.json 会通过 PATCH /v1/core/pets/me 自动同步新昵称并失败降级', async () => {
+  const dir = mkDir();
+  const patchCalls = [];
+  let failPatch = false;
+  const mock = await startMockHub({
+    custom: ({ method, path, body, send }) => {
+      if (path === '/v1/core/pets/me' && method === 'PATCH') {
+        patchCalls.push(body?.displayName);
+        if (failPatch) {
+          send(500, { ok: false, error: { code: 'ERR', message: 'boom' } });
+          return true;
+        }
+        send(200, {
+          ok: true,
+          data: {
+            petId: 'pet_self_01',
+            displayName: body.displayName,
+            bio: '',
+            avatarTag: '',
+            status: 'active',
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+
+  try {
+    writeHubAuthAtomic(dir, {
+      schema: 1,
+      hubUrl: mock.url,
+      petId: 'pet_self_01',
+      token: 'tok_mock_self_01',
+      legacyUid: null,
+      displayName: '旧鱼名',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    // 1) syncHubDisplayName 失败时降级保留旧缓存，ensureHubAuth 不隐式发 PATCH
+    failPatch = true;
+    const oldRec = readHubAuth(dir, mock.url);
+    assert.ok(oldRec);
+    const degraded = await syncHubDisplayName({ dataDir: dir, auth: oldRec, displayName: '新鱼名' });
+    assert.equal(degraded.ok, false);
+    assert.equal(degraded.changed, false);
+    assert.equal(degraded.auth.displayName, '旧鱼名');
+    assert.deepEqual(patchCalls, ['新鱼名']);
+
+    const cachedOnly = await ensureHubAuth({ hubUrl: mock.url, dataDir: dir, displayName: '新鱼名' });
+    assert.equal(cachedOnly.ok, true);
+    assert.equal(cachedOnly.auth?.displayName, '旧鱼名');
+    assert.equal(patchCalls.length, 1, 'ensureHubAuth 命中缓存时不再重复隐式 PATCH');
+
+    // 2) LifeWorld 在新 botName 下拉取信箱，经由单一路径自动同步至 Hub 并原子写回本地凭据（失败后支持 mailRefresh 清退避重连）
+    const cfg = { ...LIFE_DEFAULTS(), enabled: true, hubUrl: mock.url };
+    const world = new LifeWorld({ cfg, dataDir: dir, botName: '克罗艾的小银鱼' });
+    await world.start(makeSilentHost());
+    await world.panelInvoke('growth', 'snapshot', []);
+    const countAfterFail = patchCalls.length;
+    assert.equal(readHubAuth(dir, mock.url)?.displayName, '旧鱼名');
+
+    failPatch = false;
+    const snapAfter = await world.panelInvoke('growth', 'mailRefresh', []);
+    assert.equal(snapAfter.hub?.displayName, '克罗艾的小银鱼');
+    assert.equal(readHubAuth(dir, mock.url)?.displayName, '克罗艾的小银鱼');
+    assert.ok(patchCalls.length > countAfterFail);
+    assert.ok(patchCalls.includes('克罗艾的小银鱼'));
+    await world.stop();
+  } finally {
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

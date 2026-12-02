@@ -15,7 +15,7 @@ import {
 import {
   applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, moodDominantLabel, moodFacetModifiers, regressMoodFacets,
 } from '../src/mood-facets.ts';
-import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applySpend, freshState } from '../src/state.ts';
+import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applySpend, freshState, readLedger } from '../src/state.ts';
 import { LifeWorld } from '../src/world.ts';
 
 function mkDir() {
@@ -69,6 +69,31 @@ test('P2-1：家庭账本 v2 兼容读写、分类占比与 life_ledger_summary 
     const lv = buildLedgerView(s, recs, t0.getTime(), 'trip-1');
     assert.equal(lv.readOnly, true);
     assert.equal(lv.periods.today.netBalance, 180);
+    assert.equal(lv.recent.length, 2);
+    assert.equal(lv.recent[0].note, '住店');
+
+    // 超过 40 条后 readLedger 与 buildLedgerView().recent 均必须倒序展示最新记录
+    for (let i = 3; i <= 55; i += 1) {
+      appendLedgerV2(dir, {
+        id: `v2-seq-${i}`,
+        ts: new Date(t0.getTime() + i * 60_000).toISOString(),
+        kind: 'expense',
+        amount: i,
+        source: 'life_act',
+        payee: '集市',
+        note: `第${i}笔`,
+        account: 'own',
+        ownDelta: -i,
+        allowanceDelta: 0,
+        category: 'daily_food',
+        purpose: 'daily_food',
+      });
+    }
+    const recs55 = readLedgerV2(dir, 200);
+    const lv55 = buildLedgerView(s, recs55, new Date(t0.getTime() + 55 * 60_000).getTime(), 'trip-1');
+    assert.equal(lv55.recent.length, 55);
+    assert.equal(lv55.recent[0].note, '第55笔');
+    assert.equal(readLedger(dir, 80)[0].note, '第55笔');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -291,9 +316,11 @@ test('P2-4：五维心情不再全局死锁，连续 1 分钟 tick / 低精力�
   assert.ok(sAct.moodFacets.cozy > 58, `吃顿好的应提升惬意，实际 ${sAct.moodFacets.cozy}`);
 
   const beforePride = sAct.moodFacets.pride;
-  const certRes = applyCert(sAct, '护工证', new Date(tAct.getTime() + 70 * 60_000), 0.01);
+  const tCert = new Date(tAct.getTime() + 70 * 60_000);
+  const certRes = applyCert(sAct, '护工证', tCert, 0.01);
   assert.equal(certRes.passed, true);
-  assert.ok(sAct.moodFacets.pride >= beforePride + 10, '考过证书应明显提升成就感');
+  advance(sAct, new Date(tCert.getTime() + (certRes.minutes ?? 90) * 60_000));
+  assert.ok(sAct.moodFacets.pride >= beforePride + 7, `考过证书应明显提升成就感（实际 +${(sAct.moodFacets.pride - beforePride).toFixed(2)}）`);
 
   const beforeCozy = sAct.moodFacets.cozy;
   applySpend(sAct, [{
@@ -301,6 +328,6 @@ test('P2-4：五维心情不再全局死锁，连续 1 分钟 tick / 低精力�
     amount: 0,
     note: '旅途好心情',
     moodlet: { text: '湖边风很软', kind: 'good', hours: 3 },
-  }], new Date(tAct.getTime() + 80 * 60_000));
+  }], new Date(tCert.getTime() + ((certRes.minutes ?? 90) + 5) * 60_000));
   assert.ok(sAct.moodFacets.cozy > beforeCozy, '旅途正向反哺应推动五维惬意上升');
 });

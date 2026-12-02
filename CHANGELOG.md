@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2.1.5 — 2026-12-02（线下限时考证、出工取消三档规则、服饰多部位混搭与上传恢复、学识/账本/Hub 改名修复）
+
+- **考证改线下限时考、旅途停接本地零工 & `life_work`/`findJob` 收紧**（`src/jobs.ts`、`src/recipes.ts`、`src/state.ts`、`src/world.ts`、`describe.json`、`ENV_PROMPT.md`）：
+  - 16 项证书补齐真实考试时长（`45–240` 分钟），新考证仅限常驻家本地线下报考且精力 `>= 15`，开考进 `activity` 后由 `advance()` 到点结算结果、推送 `life.cert_result` 通知与回忆/五维心情；在途/旅居仅支持 `action="renew"` 线上续期，移除 `toolCert` 不可达分支，并在 `describe.json` / `ENV_PROMPT.md` 同步修正规则描述；
+  - 收紧 `jobAllowedAt` 在 `staying` 阶段仅允许 `anywhere || destination` 并拦截外地期间未收录的本地零工；修复 `life_work` 在外地或上份活不适用于当前地点时不填 `what` 引发拒绝死循环；`findJob` 子串兜底改为结尾匹配，避免把「电工师傅来修灯」「看店里新到的书」误判成职业；
+  - `applyAct('cancel')` 调整出工取消三档规则：不满 5 分钟误接全额退回垫资并释放当天名额、无惩罚心情；5–29 分钟不发工钱但释放当天名额；满 30 分钟按 60% 结算并锁定当日出工名额。
+- **恢复鱼市街 8 类彩色标签、穿搭自由搭配（多部位）与参考图上传**（`src/library.ts`、`src/world.ts`、`describe.json`、`web/panel-2.1.5.js`）：
+  - 面板文件升级为 `web/panel-2.1.5.js`（绕开浏览器 1 年 `immutable` 资源缓存），恢复 `.lf-cat-pill[data-cat="..."]` 8 类分色标签并更新顶部架构注释；
+  - `outfits` 参考库升级为 10 个服饰部位（`set` 整套与 `top`/`bottom`/`outerwear`/`shoes`/`socks`/`scarf`/`headwear`/`bag`/`accessory`），参考图上限提升至 4 张；修复 `CAT_LABELS.scenes` 错写成 `backgrounds` 的计数 bug，恢复 1–4 张参考图拖拽/文件选择上传、缩略图预览、条目编辑与 `clearImages`；
+  - `composeVisualPrompt` 在部分单品命中参考库时，追加保留未入库单品（如鞋子/耳饰），避免静默消失。
+- **修复学识 UI 零值、Hub 改名同步、自身名片与账本 40 条截断**（`src/hub-client.ts`、`src/ledger.ts`、`src/state.ts`、`src/world.ts`、`web/panel-2.1.5.js`）：
+  - 面板学识卡对齐后端真实字段 `unspentPoints`、`allocated`、`activeCourses`（`name`/`sessionsTotal`），并在 `uiV2.courses` 改读 `activeCourses`；
+  - 新增 `hubPatchMe` 与单一同步路径 `syncHubDisplayName`（`maybeSyncHubDisplayName` 带 5 分钟退避与 `generation` 校验，信箱刷新即时重试），并在信箱页展示当前宠物的 `我的 Hub 名片`、ID 复制按钮与错误告警；
+  - `readLedger()` 补齐 `.reverse()`、`buildLedgerView()` 返回倒序 `recent`（最新 200 条），面板流水同步展示最新账目与 `mixed` 混合账户标签。
+
 ## 2.1.4 — 2026-12-02（完整还原厨师 45 道菜谱与 56 项工坊真实原料/辅料费展示）
 
 - **完整还原厨师做菜系统面板（`web/panel-2.1.4.js`）**：

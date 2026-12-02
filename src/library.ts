@@ -35,9 +35,64 @@ export const LIBRARY_CATEGORY_LABEL: Record<LibraryCategory, string> = {
   props: '道具',
 };
 
+function splitOutfitTokens(raw: string): string[] {
+  return raw
+    .split(/[,，、;；/|+\s]+|(?:搭配|配|搭|和|加)/g)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function outfitTokenCovered(token: string, matched: readonly LibraryEntry[]): boolean {
+  const tl = token.toLowerCase();
+  if (!tl) return true;
+  for (const e of matched) {
+    const keys = [e.name, ...e.aliases, ...e.tags].filter(Boolean).map((k) => k.toLowerCase());
+    if (keys.some((k) => k === tl || (k.length >= 2 && (tl.includes(k) || (tl.length >= 2 && k.includes(tl)))))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export type OutfitSlot =
+  | 'set'
+  | 'top'
+  | 'bottom'
+  | 'outerwear'
+  | 'shoes'
+  | 'socks'
+  | 'scarf'
+  | 'headwear'
+  | 'bag'
+  | 'accessory';
+
+export const OUTFIT_SLOTS: readonly OutfitSlot[] = [
+  'set', 'top', 'bottom', 'outerwear', 'shoes', 'socks', 'scarf', 'headwear', 'bag', 'accessory',
+];
+
+export const OUTFIT_SLOT_LABEL: Record<OutfitSlot, string> = {
+  set: '整套穿搭',
+  top: '上衣',
+  bottom: '裤子/裙子',
+  outerwear: '外套',
+  shoes: '鞋子',
+  socks: '袜子',
+  scarf: '围巾/披肩',
+  headwear: '发饰/帽子',
+  bag: '包包',
+  accessory: '其他配饰',
+};
+
+export function normalizeOutfitSlot(raw: unknown): OutfitSlot | undefined {
+  const s = String(raw ?? '').trim() as OutfitSlot;
+  return OUTFIT_SLOTS.includes(s) ? s : undefined;
+}
+
 export interface LibraryEntry {
   id: string;
   category: LibraryCategory;
+  /** 仅 category === 'outfits' 时区分穿搭部位，便于多单品自由拼搭；缺省视作整套 'set'。 */
+  slot?: OutfitSlot;
   name: string;
   aliases: string[];
   tags: string[];
@@ -300,9 +355,11 @@ export class ImageLibrary {
       const images: string[] = Array.isArray(raw.images)
         ? raw.images.filter((x: unknown) => typeof x === 'string' && !x.includes('..') && existsSync(join(dir, x)))
         : [];
+      const slot = category === 'outfits' ? normalizeOutfitSlot(raw.slot) : undefined;
       const entry: LibraryEntry = {
         id: String(raw.id || id),
         category,
+        ...(slot ? { slot } : {}),
         name: String(raw.name || id),
         aliases: Array.isArray(raw.aliases) ? raw.aliases.map(String) : [],
         tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
@@ -374,6 +431,61 @@ export class ImageLibrary {
       || e.aliases.some((a) => a.toLowerCase().includes(hl) || hl.includes(a.toLowerCase()))) ?? null;
   }
 
+  /**
+   * 自由搭配匹配服饰条目：从 `hint` 拆出的片段或整句同时匹配多部位单品（上衣/下装/外套/鞋子/袜子/围巾/配饰），
+   * 每个非 `set` 部位至多挑 1 件，按部位顺序返回；若命中整套搭配 + 散件配饰/鞋袜，也可叠搭返回。
+   */
+  matchOutfitEntries(hint?: string | null): LibraryEntry[] {
+    const raw = String(hint || '').trim();
+    if (!raw) return [];
+    const outfits = this.list('outfits', false);
+    if (!outfits.length) return [];
+
+    const tokens = [
+      raw,
+      ...splitOutfitTokens(raw),
+    ];
+    const uniqTokens = [...new Set(tokens)];
+    const rawLow = raw.toLowerCase();
+
+    const scored: Array<{ entry: LibraryEntry; score: number }> = [];
+    for (const e of outfits) {
+      let best = 0;
+      const nmLow = e.name.toLowerCase();
+      for (const tok of uniqTokens) {
+        const tl = tok.toLowerCase();
+        if (e.name === tok || e.aliases.includes(tok)) best = Math.max(best, 100);
+        else if (nmLow === tl || e.aliases.some((a) => a.toLowerCase() === tl)) best = Math.max(best, 90);
+        else if (e.tags.some((t) => t.toLowerCase() === tl)) best = Math.max(best, 70);
+        else if (nmLow.length >= 2 && (rawLow.includes(nmLow) || tl.includes(nmLow))) best = Math.max(best, 60 + Math.min(20, nmLow.length));
+        else {
+          for (const a of e.aliases) {
+            const al = a.toLowerCase();
+            if (al.length >= 2 && (rawLow.includes(al) || tl.includes(al))) {
+              best = Math.max(best, 55 + Math.min(20, al.length));
+            }
+          }
+        }
+      }
+      if (best > 0) scored.push({ entry: e, score: best });
+    }
+    if (!scored.length) return [];
+    scored.sort((a, b) => b.score - a.score);
+
+    const bySlot = new Map<OutfitSlot, LibraryEntry>();
+    for (const { entry } of scored) {
+      const slot: OutfitSlot = entry.slot ?? 'set';
+      if (!bySlot.has(slot)) bySlot.set(slot, entry);
+    }
+
+    const picked: LibraryEntry[] = [];
+    for (const slot of OUTFIT_SLOTS) {
+      const hit = bySlot.get(slot);
+      if (hit) picked.push(hit);
+    }
+    return picked;
+  }
+
   composeVisualPrompt(act: {
     label: string;
     scene?: string | null;
@@ -386,8 +498,20 @@ export class ImageLibrary {
       parts.push(m?.appearance ? `场景：${act.scene}（${m.appearance}）` : `场景：${act.scene}`);
     }
     if (act.outfitHint) {
-      const m = this.matchByHint('outfits', act.outfitHint);
-      parts.push(m?.appearance ? `穿着：${act.outfitHint}（${m.appearance}）` : `穿着：${act.outfitHint}`);
+      const outfits = this.matchOutfitEntries(act.outfitHint);
+      if (outfits.length > 0) {
+        const pieces = outfits.map((o) => (o.appearance ? `${o.name}（${o.appearance}）` : o.name));
+        const seenExtra = new Set<string>();
+        for (const tok of splitOutfitTokens(act.outfitHint)) {
+          if (!seenExtra.has(tok) && !outfitTokenCovered(tok, outfits)) {
+            seenExtra.add(tok);
+            pieces.push(tok);
+          }
+        }
+        parts.push(`穿着：${pieces.join('＋')}`);
+      } else {
+        parts.push(`穿着：${act.outfitHint}`);
+      }
     }
     if (act.props) {
       const m = this.matchByHint('props', act.props);
@@ -402,11 +526,13 @@ export class ImageLibrary {
   upsert(input: {
     id?: string;
     category: LibraryCategory;
+    slot?: OutfitSlot;
     name: string;
     aliases?: string[] | string;
     tags?: string[] | string;
     appearance: string;
     imageDataUrls?: string[];
+    clearImages?: boolean;
   }): LibraryEntry {
     const cat = LIBRARY_CATEGORIES.includes(input.category) ? input.category : 'props';
     const name = String(input.name || '').trim() || '未命名条目';
@@ -418,6 +544,12 @@ export class ImageLibrary {
 
     const existing = this.readEntry(cat, safeId, false);
     const savedImages: string[] = existing ? [...existing.images] : [];
+    if (input.clearImages) {
+      for (const oldImg of savedImages) {
+        try { rmSync(join(dir, oldImg), { force: true }); } catch { /* ignore */ }
+      }
+      savedImages.length = 0;
+    }
 
     if (Array.isArray(input.imageDataUrls) && input.imageDataUrls.length) {
       const urls = input.imageDataUrls.slice(0, 4);
@@ -437,13 +569,20 @@ export class ImageLibrary {
         }
       }
       if (nextImages.length) {
+        for (const oldImg of savedImages) {
+          if (!nextImages.includes(oldImg)) {
+            try { rmSync(join(dir, oldImg), { force: true }); } catch { /* ignore */ }
+          }
+        }
         savedImages.splice(0, savedImages.length, ...nextImages);
       }
     }
 
+    const slot = cat === 'outfits' ? normalizeOutfitSlot(input.slot) : undefined;
     const entry: LibraryEntry = {
       id: safeId,
       category: cat,
+      ...(slot ? { slot } : {}),
       name,
       aliases: normList(input.aliases),
       tags: normList(input.tags),

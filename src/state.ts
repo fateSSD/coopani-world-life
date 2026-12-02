@@ -626,10 +626,14 @@ export interface ActiveTask {
   costPerMin?: number;
   costAcc?: number;
   costPaid?: number;
-  /** 仅 work 用：干满应得工资与档位，以及开工时本城街道加成快照（防收工前切街套利）。 */
+  /** 仅 work 用：干满应得工资与档位，开工前 lastAt 与垫资（用于不满 30 分钟取消释放名额与 5 分钟内误接退费），以及开工时本城街道加成快照（防收工前切街套利）。 */
   workPay?: number;
   workTier?: 'odd' | 'skilled' | 'certified' | 'professional';
+  workPrevLastAt?: string;
+  workMaterialPaid?: number;
   workStreetMods?: StreetMods;
+  /** 仅考证进行中用：到点结算才发证或落榜。 */
+  certExam?: { cert: string; price: number; chance: number; passed: boolean; moodNote?: string };
   /** 仅接单真鱼邻里代管用：完工零花钱与雇主名字（不占当日正式打工额度）。 */
   errandPay?: number;
   errandEmployer?: string;
@@ -2058,7 +2062,22 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     costPaid: Number.isFinite(Number(o.costPaid)) ? Number(o.costPaid) : 0,
     workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0,
     workTier: o.workTier,
+    ...(typeof o.workPrevLastAt === 'string' ? { workPrevLastAt: o.workPrevLastAt } : {}),
+    ...(Number.isFinite(Number(o.workMaterialPaid)) && Number(o.workMaterialPaid) > 0
+      ? { workMaterialPaid: Math.round(Number(o.workMaterialPaid)) }
+      : {}),
     ...(workStreetMods && Object.keys(workStreetMods).length > 0 ? { workStreetMods } : {}),
+    ...(o.certExam && typeof o.certExam === 'object' && typeof o.certExam.cert === 'string' && o.certExam.cert
+      ? {
+          certExam: {
+            cert: String(o.certExam.cert),
+            price: Number(o.certExam.price) || 0,
+            chance: Number(o.certExam.chance) || 0,
+            passed: Boolean(o.certExam.passed),
+            ...(typeof o.certExam.moodNote === 'string' && o.certExam.moodNote ? { moodNote: o.certExam.moodNote } : {}),
+          },
+        }
+      : {}),
     ...(Number.isFinite(Number(o.errandPay)) && Number(o.errandPay) > 0
       ? { errandPay: Math.round(Number(o.errandPay)) }
       : {}),
@@ -2208,6 +2227,7 @@ export interface CompletedTask {
   maintainLabel?: string;
   maintainNotice?: string;
   streakNotice?: string;
+  certResult?: { cert: string; price: number; chance: number; passed: boolean; moodNote?: string };
 }
 
 export interface AdvanceResult {
@@ -2789,7 +2809,48 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             remember(state, '去社区诊所看了医生、领了退热感冒药，恢复提前了一大截。', endAt);
           }
           let errandEarned = 0;
-          if (!outOfCash && actTask.errandPay && actTask.errandPay > 0) {
+          let certResult: ActiveTask['certExam'] | undefined;
+          if (!outOfCash && actTask.certExam) {
+            const ce = actTask.certExam;
+            certResult = ce;
+            if (ce.passed) {
+              if (!state.job.certs.includes(ce.cert)) state.job.certs.push(ce.cert);
+              state.certVerifiedAt = { ...(state.certVerifiedAt ?? {}), [ce.cert]: endAt.toISOString() };
+              if (state.certWarnedCycle) delete state.certWarnedCycle[ce.cert];
+              if (state.certExpiredPendingRenew) delete state.certExpiredPendingRenew[ce.cert];
+              clearMatchingWantAndPending(state, [ce.cert]);
+              state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { pride: 12, focus: 4, gloom: -6 });
+              remember(state, `考下了${ce.cert}，花了 ${ce.price} 元。`, endAt);
+            } else {
+              const cDef = certOf(ce.cert);
+              state.moodlets = state.moodlets.filter((m) => m.source !== 'cert-fail');
+              state.moodlets.push({
+                id: `m-cert-${endAt.getTime().toString(36)}`,
+                source: 'cert-fail',
+                text: `${ce.cert}没考过，白花了 ${ce.price} 块`,
+                kind: 'bad',
+                expiresAt: new Date(endAt.getTime() + 6 * 3_600_000).toISOString(),
+              });
+              state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { gloom: 6, fatigue: 4, pride: -3 });
+              noteAutoPending(
+                state,
+                {
+                  what: `重考${ce.cert}（见识需 ${cDef?.need ?? 0}）`,
+                  blocked: cDef && state.knowledge < cDef.need ? 'doubt' : 'money',
+                  cost: ce.price,
+                },
+                endAt,
+                ce.cert,
+              );
+              remember(state, `考${ce.cert}没过，${ce.price} 元报名费打了水漂。`, endAt);
+            }
+            if (state.moodFacets) {
+              state.mood = computeTotalMood(state.moodFacets, {
+                comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
+                cabinetBonus: homeBonuses.cabinetMoodBonus,
+              });
+            }
+          } else if (!outOfCash && actTask.errandPay && actTask.errandPay > 0) {
             errandEarned = Math.round(actTask.errandPay);
             creditWallet(state, errandEarned, 'own', { countAsEarned: true });
             state.fitness = Math.min(FITNESS_MAX, state.fitness + 0.3 * streetGainFactor(sMods, 'fit') * activeMood.fitMult * fitGainMult);
@@ -2830,6 +2891,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             costPaid: totalPaid,
             workEarned: errandEarned,
             ...(actTask.errandEmployer ? { errandEmployer: actTask.errandEmployer } : {}),
+            ...(certResult ? { certResult } : {}),
             stoppedEarly: outOfCash,
             reason: outOfCash ? '钱花光了' : undefined,
           });
@@ -3370,6 +3432,10 @@ export interface ActResult {
   advanced?: AdvanceResult;
   /** cancel 早退结算工钱时被逾期贷款自动划扣的部分。 */
   loanGarnished?: LoanGarnishResult;
+  /** cancel 不满 30 分钟停工/误接时是否已释放今日出工名额。 */
+  releasedWorkSlot?: boolean;
+  /** cancel 不满 5 分钟误接停工时退还的垫资成本。 */
+  workRefunded?: number;
 }
 
 export function isAsleep(state: LifeState, now: Date): boolean {
@@ -3765,10 +3831,12 @@ export function applyAct(
     const doneMins = Math.max(0, Math.round((now.getTime() - Date.parse(cur.from)) / 60_000));
     const paid = cur.costPaid ?? 0;
     let workEarned = 0;
+    let workRefunded = 0;
+    let releasedWorkSlot = false;
     let loanGarnished: LoanGarnishResult | undefined;
-    let mood: Moodlet;
+    let mood: Moodlet | null = null;
     if (cur.kind === 'work') {
-      /* 上班早退：不满 30 分钟白干，满 30 分钟按完成比例打六折；不计工龄天数。 */
+      /* 上班早退/误接取消：不满 30 分钟白干但不锁当天出工名额（5 分钟内还退垫资）；满 30 分钟按完成比例打六折并占今日额度、不计工龄天数。 */
       if (doneMins >= 30) {
         const ratio = Math.min(1, doneMins / Math.max(1, cur.minutes));
         workEarned = Math.round((cur.workPay ?? 0) * ratio * 0.6);
@@ -3779,16 +3847,50 @@ export function applyAct(
             if (g.deductedTotal > 0) loanGarnished = g;
           }
         }
+        mood = {
+          id: `m-int-${now.getTime().toString(36)}`,
+          source: 'interrupt',
+          text: '半途早退溜号，心里不太踏实',
+          kind: 'bad',
+          expiresAt: new Date(now.getTime() + 3 * 3_600_000).toISOString(),
+        };
+        remember(state, `「${cur.label}」干了 ${doneMins} 分钟就早退了，只拿到 ${workEarned} 元。`, now);
+      } else {
+        state.job.lastAt = cur.workPrevLastAt ?? '';
+        releasedWorkSlot = true;
+        if (doneMins < 5 && (cur.workMaterialPaid ?? 0) > 0) {
+          workRefunded = Math.round(cur.workMaterialPaid ?? 0);
+          creditWallet(state, workRefunded, 'own');
+        }
+        if (doneMins < 5) {
+          remember(
+            state,
+            workRefunded > 0
+              ? `刚接了「${cur.label}」就临时取消了，今日出工名额已释放（垫付的 ${workRefunded} 元成本已退回）。`
+              : `刚接了「${cur.label}」就临时取消了，今日出工名额已释放。`,
+            now,
+          );
+        } else {
+          mood = {
+            id: `m-int-${now.getTime().toString(36)}`,
+            source: 'interrupt',
+            text: '做了一小会儿中途停工，稍微有点扫兴',
+            kind: 'bad',
+            expiresAt: new Date(now.getTime() + 1.5 * 3_600_000).toISOString(),
+          };
+          remember(state, `「${cur.label}」干了 ${doneMins} 分钟就取消了，不满 30 分钟未计工钱，今日出工名额已释放，还可改接别的活。`, now);
+        }
       }
+      if (state.shift?.jobId === cur.id) state.shift = null;
+    } else if (cur.certExam) {
       mood = {
         id: `m-int-${now.getTime().toString(36)}`,
         source: 'interrupt',
-        text: '半途早退溜号，心里不太踏实',
+        text: '考证考到一半提前交卷放弃，心里有点懊恼',
         kind: 'bad',
-        expiresAt: new Date(now.getTime() + 3 * 3_600_000).toISOString(),
+        expiresAt: new Date(now.getTime() + 2 * 3_600_000).toISOString(),
       };
-      remember(state, `「${cur.label}」干了 ${doneMins} 分钟就早退了，只拿到 ${workEarned} 元。`, now);
-      if (state.shift?.jobId === cur.id) state.shift = null;
+      remember(state, `考「${cur.certExam.cert}」考到一半中途放弃了，报名费打了水漂。`, now);
     } else {
       mood = {
         id: `m-int-${now.getTime().toString(36)}`,
@@ -3800,7 +3902,7 @@ export function applyAct(
       remember(state, `「${cur.label}」做到一半停了下来。`, now);
     }
     state.moodlets = state.moodlets.filter((m) => m.source !== 'interrupt');
-    state.moodlets.push(mood);
+    if (mood) state.moodlets.push(mood);
     state.activity = null;
     state.updatedAt = now.toISOString();
     return {
@@ -3813,6 +3915,8 @@ export function applyAct(
       interruptedLabel: cur.label,
       advanced: adv,
       ...(loanGarnished ? { loanGarnished } : {}),
+      ...(releasedWorkSlot ? { releasedWorkSlot } : {}),
+      ...(workRefunded > 0 ? { workRefunded } : {}),
     };
   }
 
@@ -4346,6 +4450,15 @@ export function applyWork(
       debitWallet(state, { amount: mat, scope: 'own_only' });
     }
   } else {
+    if (phase !== 'home') {
+      return {
+        ok: false,
+        reason: `眼下在外面${phase === 'traveling' ? '赶路' : `停驻在${currentCity}`}，没法随便接未知零工；不填 what 调一次 \`life_work\` 看看当前能接的远程或外地短活。`,
+        earned: 0,
+        cash: state.money.cash,
+        vitals: state.vitals,
+      };
+    }
     label = told || state.job.what || '打零工';
     pay = state.job.daily > 0 ? state.job.daily : defaultJob().pay;
     load = { energy: 34, clean: 17, fun: 5, social: 0, food: 19, know: 0 };
@@ -4353,6 +4466,7 @@ export function applyWork(
     state.job.id = '';
   }
 
+  const prevLastAt = state.job.lastAt;
   state.job.what = label;
   state.job.daily = pay;
   state.job.lastAt = day;
@@ -4402,6 +4516,8 @@ export function applyWork(
     knowPerMin: load.know > 0 ? load.know / m : 0,
     workPay: pay,
     workTier: tier,
+    workPrevLastAt: prevLastAt,
+    ...(mat > 0 ? { workMaterialPaid: mat } : {}),
     ...(workStreetMods && Object.keys(workStreetMods).length > 0 ? { workStreetMods } : {}),
   };
 
@@ -4594,6 +4710,10 @@ export interface CertResult {
   chance?: number;
   /** 好坏心情对本次考证概率的加减标注（平静时省略）。 */
   moodNote?: string;
+  /** 是否刚进入考场开始耗时考试。 */
+  started?: boolean;
+  /** 考试时长（分钟）。 */
+  minutes?: number;
 }
 
 /**
@@ -4693,7 +4813,7 @@ export function applyCert(
   name: string,
   now: Date,
   roll?: number,
-  opts?: { passBonus?: number },
+  opts?: { passBonus?: number; phase?: 'home' | 'staying' | 'traveling' },
 ): CertResult {
   if (isBusy(state, now)) {
     return {
@@ -4709,8 +4829,24 @@ export function applyCert(
   }
   const c = certOf(name);
   if (!c) {
-    const list = CERTS.map((x) => `${x.name}（${x.price} 元，要见识 ${x.need}）`).join('、');
+    const list = CERTS.map((x) => `${x.name}（${x.price} 元，考 ${x.minutes} 分，要见识 ${x.need}）`).join('、');
     return { ok: false, reason: `没有这张证可考。能考的：${list}。`, paid: 0, cash: state.money.cash };
+  }
+  if (opts?.phase === 'staying' || opts?.phase === 'traveling') {
+    return {
+      ok: false,
+      reason: `考取「${c.name}」必须回常驻主城线下参加考试，眼下在外头旅居/在途考不了（已持证到期可用 action="renew" 线上续期）。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  if (state.vitals.energy < 15) {
+    return {
+      ok: false,
+      reason: `精力只剩 ${Math.round(state.vitals.energy)} 点，进不了考场。先歇会补点精力再考「${c.name}」。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
   }
   if (state.job.certs.includes(c.name)) {
     return { ok: false, reason: `你已经考过${c.name}了。`, paid: 0, cash: state.money.cash };
@@ -4743,58 +4879,43 @@ export function applyCert(
     : mood.polarity === 'bad'
       ? '坏心情拖累 -8%'
       : undefined;
-  /* 先扣钱再掷骰子 —— 报名费是去考之前就交的，不是考过才交。 */
+  /* 先扣钱再进考场掷骰子 —— 报名费交完进考场耗时，到点由 advance() 出成绩。 */
   debitWallet(state, { amount: c.price, scope: 'own_only' });
-  state.vitals.energy = clamp100(state.vitals.energy - 20);
   state.certLast = { ...(state.certLast ?? {}), [c.name]: day };
 
   const dice = typeof roll === 'number' && Number.isFinite(roll) ? roll : Math.random();
   const passed = dice < chance;
-
-  if (passed) {
-    state.job.certs.push(c.name);
-    state.certVerifiedAt = { ...(state.certVerifiedAt ?? {}), [c.name]: now.toISOString() };
-    if (state.certWarnedCycle) delete state.certWarnedCycle[c.name];
-    if (state.certExpiredPendingRenew) delete state.certExpiredPendingRenew[c.name];
-    clearMatchingWantAndPending(state, [c.name]);
-    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { pride: 12, focus: 4, gloom: -6 });
-    const hb = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor) : null;
-    state.mood = computeTotalMood(state.moodFacets, {
-      comfortTitleBonus: hb?.comfortTitleMoodBonus ?? 0,
-      cabinetBonus: hb?.cabinetMoodBonus ?? 0,
-    });
-    remember(state, `考下了${c.name}，花了 ${c.price} 元。`, now);
-    state.updatedAt = now.toISOString();
-    return { ok: true, passed: true, chance, cert: c.name, paid: c.price, cash: state.money.cash, ...(moodNote ? { moodNote } : {}) };
-  }
-
-  state.moodlets = state.moodlets.filter((m) => m.source !== 'cert-fail');
-  state.moodlets.push({
-    id: `m-cert-${now.getTime().toString(36)}`,
-    source: 'cert-fail',
-    text: `${c.name}没考过，白花了 ${c.price} 块`,
-    kind: 'bad',
-    expiresAt: new Date(now.getTime() + 6 * 3_600_000).toISOString(),
-  });
-  state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { gloom: 10, pride: -5, fatigue: 4 });
-  const hbFail = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor) : null;
-  state.mood = computeTotalMood(state.moodFacets, {
-    comfortTitleBonus: hbFail?.comfortTitleMoodBonus ?? 0,
-    cabinetBonus: hbFail?.cabinetMoodBonus ?? 0,
-  });
-  noteAutoPending(
-    state,
-    {
-      what: `重考${c.name}（见识需 ${c.need}）`,
-      blocked: state.knowledge < c.need ? 'doubt' : 'money',
-      cost: c.price,
+  const mins = Math.max(15, c.minutes);
+  const untilIso = new Date(now.getTime() + mins * 60_000).toISOString();
+  state.activity = {
+    kind: 'act',
+    id: 'cert_exam',
+    label: `考取${c.name}`,
+    from: now.toISOString(),
+    until: untilIso,
+    minutes: mins,
+    perMin: { energy: -20 / mins, food: -10 / mins, fun: -4 / mins },
+    scene: `考证中心（${c.name}考场）`,
+    certExam: {
+      cert: c.name,
+      price: c.price,
+      chance,
+      passed,
+      ...(moodNote ? { moodNote } : {}),
     },
-    now,
-    c.name,
-  );
-  remember(state, `${c.name}没考过，${c.price} 元的报名费也没了。`, now);
+  };
   state.updatedAt = now.toISOString();
-  return { ok: true, passed: false, chance, cert: c.name, paid: c.price, cash: state.money.cash, ...(moodNote ? { moodNote } : {}) };
+  return {
+    ok: true,
+    started: true,
+    minutes: mins,
+    passed,
+    chance,
+    cert: c.name,
+    paid: c.price,
+    cash: state.money.cash,
+    ...(moodNote ? { moodNote } : {}),
+  };
 }
 
 /** 线上/居家续期满月证书（在途亦可直接办理，不要求必须回家）。 */
@@ -5905,7 +6026,7 @@ export function appendLedger(dataDir: string, entry: LedgerEntry): boolean {
 
 /** 读取最近 N 笔流水（倒序，最新的在前）。 */
 export function readLedger(dataDir: string, limit = 30): LedgerEntry[] {
-  return readLedgerV2(dataDir, limit).map((r) => ({
+  return readLedgerV2(dataDir, limit).reverse().map((r) => ({
     id: r.id,
     ts: r.ts,
     kind: r.kind,

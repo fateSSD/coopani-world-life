@@ -4,7 +4,11 @@ import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VersionCheck } from './version-check.ts';
 import { LifeDiaryStore } from './diary.ts';
-import { ImageLibrary, LIBRARY_CATEGORIES, LIBRARY_CATEGORY_LABEL, type LibraryCategory, type LibrarySettings } from './library.ts';
+import {
+  ImageLibrary, LIBRARY_CATEGORIES, LIBRARY_CATEGORY_LABEL,
+  OUTFIT_SLOTS, OUTFIT_SLOT_LABEL, normalizeOutfitSlot,
+  type LibraryCategory, type LibrarySettings,
+} from './library.ts';
 import {
   adoptLifeImageKey, presetDefaults, resolveImageBackend, resolveLifeImageKey,
   type LifeImageBackend, type SecretPorts,
@@ -76,7 +80,7 @@ import { moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL } from './home-decor.ts';
 import { pushNotice } from './notice-board.ts';
 import {
-  ensureHubAuth, readHubAuth, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
+  ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
   hubGetCatalogSnapshot, hubListListings, hubCreateListing, hubCancelListing, hubTradeListing,
   hubListOrders, hubSettleOrders, hubListErrands, hubCreateErrand, hubClaimErrand, hubCancelErrand,
   hubSyncInbox, hubAckInbox, hubListRelations, hubSetRelation, hubOpenDirectConversation,
@@ -521,6 +525,9 @@ export class LifeWorld implements World {
   private hubAuthErrorToken = '';
   private unsubHubAuthFailure: (() => void) | null = null;
   private hubAuthInFlight: { hubUrl: string; promise: Promise<HubAuthRecord | null> } | null = null;
+  private hubNameSyncInFlight: { key: string; promise: Promise<HubAuthRecord> } | null = null;
+  private hubNameSyncFailedKey = '';
+  private hubNameSyncRetryAfterMs = 0;
   private hubAuthFailedUrl = '';
   private hubAuthRetryAfterMs = 0;
   private hubAuthFailStep = 0;
@@ -592,10 +599,53 @@ export class LifeWorld implements World {
     }
   }
 
+  private async maybeSyncHubDisplayName(auth: HubAuthRecord, generation: number): Promise<HubAuthRecord> {
+    const desired = String(this.opts.botName || '').trim().slice(0, 32);
+    if (!desired || desired === auth.displayName) return auth;
+    const key = `${auth.hubUrl}|${auth.petId}|${desired}`;
+    if (this.hubNameSyncFailedKey === key && Date.now() < this.hubNameSyncRetryAfterMs) {
+      return auth;
+    }
+    if (this.hubNameSyncInFlight && this.hubNameSyncInFlight.key === key) {
+      return this.hubNameSyncInFlight.promise;
+    }
+    const promise = (async (): Promise<HubAuthRecord> => {
+      try {
+        const res = await syncHubDisplayName({
+          dataDir: this.opts.dataDir,
+          auth,
+          displayName: desired,
+        });
+        if (generation !== this.stateGeneration) return auth;
+        if (res.ok) {
+          this.hubAuth = res.auth;
+          this.hubNameSyncFailedKey = '';
+          this.hubNameSyncRetryAfterMs = 0;
+          return res.auth;
+        }
+        this.hubNameSyncFailedKey = key;
+        this.hubNameSyncRetryAfterMs = Date.now() + 5 * 60_000;
+        return auth;
+      } catch {
+        this.hubNameSyncFailedKey = key;
+        this.hubNameSyncRetryAfterMs = Date.now() + 5 * 60_000;
+        return auth;
+      } finally {
+        if (this.hubNameSyncInFlight?.promise === promise) {
+          this.hubNameSyncInFlight = null;
+        }
+      }
+    })();
+    this.hubNameSyncInFlight = { key, promise };
+    return promise;
+  }
+
   private async ensureHubReady(generation: number): Promise<HubAuthRecord | null> {
     const hubUrl = this.activeHubUrl();
     if (!hubUrl) return null;
-    if (this.hubAuth && this.hubAuth.hubUrl === hubUrl) return this.hubAuth;
+    if (this.hubAuth && this.hubAuth.hubUrl === hubUrl) {
+      return this.maybeSyncHubDisplayName(this.hubAuth, generation);
+    }
     const local = readHubAuth(this.opts.dataDir, hubUrl);
     const localChanged = !this.hubAuthErrorToken || (local?.token ?? '') !== this.hubAuthErrorToken;
     if (local && local.hubUrl === hubUrl && localChanged) {
@@ -605,7 +655,7 @@ export class LifeWorld implements World {
       this.hubAuthFailedUrl = '';
       this.hubAuthRetryAfterMs = 0;
       this.hubAuthFailStep = 0;
-      return local;
+      return this.maybeSyncHubDisplayName(local, generation);
     }
     if (this.hubAuthFailedUrl === hubUrl && Date.now() < this.hubAuthRetryAfterMs) {
       return null;
@@ -631,7 +681,7 @@ export class LifeWorld implements World {
           this.hubAuthFailedUrl = '';
           this.hubAuthRetryAfterMs = 0;
           this.hubAuthFailStep = 0;
-          return res.auth;
+          return this.maybeSyncHubDisplayName(res.auth, generation);
         }
         this.hubAuthError = res.reason || 'Hub 身份认证失败';
         this.hubAuthFailedUrl = hubUrl;
@@ -1743,6 +1793,9 @@ export class LifeWorld implements World {
     }
     this.unsubHubAuthFailure?.();
     this.unsubHubAuthFailure = null;
+    this.hubNameSyncInFlight = null;
+    this.hubNameSyncFailedKey = '';
+    this.hubNameSyncRetryAfterMs = 0;
     this.host = null;
     this.log = null;
   }
@@ -1994,6 +2047,9 @@ export class LifeWorld implements World {
           this.hubAuthFailedUrl = '';
           this.hubAuthRetryAfterMs = 0;
           this.hubAuthFailStep = 0;
+          this.hubNameSyncInFlight = null;
+          this.hubNameSyncFailedKey = '';
+          this.hubNameSyncRetryAfterMs = 0;
         }
       }
       if (this.isHubMode()) {
@@ -2414,6 +2470,32 @@ export class LifeWorld implements World {
             source: 'life_loan_repay',
             payee: '芦花塘信用社',
             note: `逾期自动抵债（${c.label}工钱 50% 划扣：本 ${c.loanGarnished.deductedPrincipal} + 息 ${c.loanGarnished.deductedInterest}）`,
+          });
+        }
+      } else if (c.kind === 'act' && c.certResult) {
+        const cr = c.certResult;
+        const moodBit = cr.moodNote ? `（${cr.moodNote}）` : '';
+        const pct = Math.round(cr.chance * 100);
+        if (cr.passed) {
+          this.enqueueNotice({
+            id: `certres:${cr.cert}:${Math.round(now.getTime() / 1000)}`,
+            type: 'life.cert_result',
+            text: `考场出成绩了！恭喜考下「${cr.cert}」${moodBit}。`,
+            trigger: 'flush',
+          });
+          this.maybeAutoLifePhoto({
+            title: `考下「${cr.cert}」`,
+            subject: 'work',
+            direction: `happy celebratory everyday moment holding newly earned certificate "${cr.cert}"`,
+            activity: `考证通过：${cr.cert}`,
+            now,
+          });
+        } else {
+          this.enqueueNotice({
+            id: `certres:${cr.cert}:${Math.round(now.getTime() / 1000)}`,
+            type: 'life.cert_result',
+            text: `考场出成绩了：这次「${cr.cert}」没考过${moodBit}（当时把握 ${pct}%），当前见识 ${Math.round(this.state.knowledge)}（需要 ${certOf(cr.cert)?.need ?? 0}）。报名费 ${cr.price} 元不退，先多看书涨点见识明天再战。`,
+            trigger: 'flush',
           });
         }
       } else if (c.kind === 'act' && c.workEarned > 0) {
@@ -3081,12 +3163,16 @@ export class LifeWorld implements World {
     castOn: boolean;
     scene: LifeModuleSceneContext;
     skipOutfit: boolean;
+    outfitHint?: string;
     propsHint?: string;
   }): string {
+    const outfitText = opts.skipOutfit
+      ? ''
+      : (opts.castOn ? (opts.outfitHint?.trim() || this.cfg.imageCast?.trim() || '日常家居便服') : '');
     return this.library.composeVisualPrompt({
       label: opts.scene.activity || '日常生活',
       scene: opts.scene.place || '',
-      outfitHint: opts.skipOutfit ? '' : (opts.castOn ? (this.cfg.imageCast?.trim() || '日常家居便服') : ''),
+      outfitHint: outfitText,
       props: opts.propsHint || '',
     });
   }
@@ -3096,6 +3182,7 @@ export class LifeWorld implements World {
     castOn: boolean;
     sceneText: string;
     propsText: string;
+    outfitHint?: string;
   }): { refs: string[]; refLabels: string[]; hasCharacterRef: boolean } {
     if (this.cfg.imageUseRefs === false) return { refs: [], refLabels: [], hasCharacterRef: false };
     const picked: Array<{ path: string; label: string; isChar: boolean }> = [];
@@ -3123,9 +3210,12 @@ export class LifeWorld implements World {
     if (!opts.facialRefsOnly) {
       if (opts.sceneText) pushEntry(this.library.matchByHint('scenes', opts.sceneText), 1, false);
       if (opts.propsText) pushEntry(this.library.matchByHint('props', opts.propsText), 1, false);
-      if (opts.castOn && picked.length < 3) {
-        const outfit = this.library.matchByHint('outfits', this.cfg.imageCast || opts.sceneText);
-        pushEntry(outfit, 1, false);
+      if (opts.castOn) {
+        const outfits = this.library.matchOutfitEntries(opts.outfitHint || this.cfg.imageCast || opts.sceneText);
+        for (const o of outfits) {
+          if (picked.length >= 4) break;
+          pushEntry(o, 1, false);
+        }
       }
     }
 
@@ -3133,7 +3223,7 @@ export class LifeWorld implements World {
     const refLabels: string[] = [];
     let totalBytes = 0;
     let hasCharacterRef = false;
-    for (const item of picked.slice(0, 3)) {
+    for (const item of picked.slice(0, 4)) {
       try {
         const buf = readFileSync(item.path);
         if (totalBytes + buf.length > 1_572_864) continue;
@@ -3228,6 +3318,7 @@ export class LifeWorld implements World {
     place?: string;
     activity?: string;
     props?: string;
+    outfit?: string;
     cast?: boolean;
     pinToWall?: boolean;
     auto?: boolean;
@@ -3271,11 +3362,13 @@ export class LifeWorld implements World {
       castOn,
       sceneText: `${scene.place} ${scene.room}`,
       propsText: opts.props || scene.decor || '',
+      outfitHint: opts.outfit,
     });
     const libraryHint = this.readLifeVisualHint({
       castOn,
       scene,
       skipOutfit: facialRefsOnly,
+      outfitHint: opts.outfit,
       propsHint: opts.props,
     });
     const compiled = compileLifePhotoPrompt({
@@ -4167,6 +4260,17 @@ export class LifeWorld implements World {
             });
           }
         }
+        if (r.workRefunded && r.workRefunded > 0) {
+          appendLedger(this.opts.dataDir, {
+            id: `work-mat-refund-${now.getTime().toString(36)}`,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: r.workRefunded,
+            source: 'life_work',
+            payee: '误接退回',
+            note: `${r.interruptedLabel ?? '出工'}5分钟内取消退回垫资`,
+          });
+        }
         try { this.store.save(this.state); } catch { /* 下一跳会再存 */ }
         this.broadcastLife(now);
 
@@ -4185,8 +4289,13 @@ export class LifeWorld implements World {
 
         if (kindId === 'cancel') {
           const earnTxt = r.workEarned && r.workEarned > 0 ? `早退折算拿到 ${r.workEarned} 元。` : '';
+          const releaseTxt = r.releasedWorkSlot
+            ? (r.workRefunded && r.workRefunded > 0
+              ? `今日出工名额已释放，误接垫付的 ${r.workRefunded} 元成本已退回，还可改接别的活。`
+              : '干了不到 30 分钟，今日出工名额已释放，还可改接别的活。')
+            : '';
           return {
-            text: `把「${r.interruptedLabel ?? '手头的事'}」停下了。${earnTxt}`
+            text: `把「${r.interruptedLabel ?? '手头的事'}」停下了。${earnTxt}${releaseTxt}`
               + (r.mood ? `眼下心里：${r.mood.text}。` : '')
               + `现在五条：${this.vitalsLine(r.vitals)}`,
           };
@@ -4234,7 +4343,7 @@ export class LifeWorld implements World {
         + '对应领域熟练度越高日薪加成越高（最高 +50%），且摄影/手艺/写作/烹饪/跑单/艺术类活在熟练度、心情加持下可产出四档品质作品（普通/良品/精品/臻品），同系列按 3/5/7 班周期出工达标还可领绩效奖金；'
         + '部分工种开工前须先垫付少量耗材或油电成本（仅扣自有资金），常用装备到次数周期会触发保养检修（缺钱拖欠保养会暂锁对应装备）；干活期间社交不会掉（外向导览/交际类反而不掉或微涨），精力、清爽、饱腹按岗位耗损且重体力/农艺活收工涨体质，干完收工才发全薪。'
         + '感冒或过劳静养期间出不了家门干活。'
-        + '中途可用 `life_act` 的 `cancel` 早退：干满 30 分钟按比例打六折、不满 30 分钟白干，都不涨工龄且当天不能重接。'
+        + '中途可用 `life_act` 的 `cancel` 早退或撤回误接：干满 30 分钟按比例打六折、不涨工龄且占今日名额；不满 30 分钟白干但不锁当天出工名额（5 分钟内误接取消还会退还垫资）。'
         + '精力低于 20 或正在做别的事时去不了。',
       parameters: {
         type: 'object',
@@ -4255,7 +4364,11 @@ export class LifeWorld implements World {
         const phase = j.installed && (j.phase === 'staying' || j.phase === 'traveling') ? j.phase : 'home';
         const city = this.settledCityName(j);
         const what = String(args?.what ?? '').trim();
-        if (!what && !this.state.job.what) {
+        const savedDef = this.state.job.id
+          ? findJob(this.state.job.id)
+          : (this.state.job.what ? findJob(this.state.job.what) : null);
+        const savedUsableHere = Boolean(this.state.job.what && (savedDef ? jobAllowedAt(savedDef, phase, city) : phase === 'home'));
+        if (!what && (phase !== 'home' || !savedUsableHere)) {
           const part = partitionAndSortJobs(
             this.state,
             { phase, city, settledCity: city, cityName: city },
@@ -4325,7 +4438,7 @@ export class LifeWorld implements World {
           return {
             text: `去上「${this.state.job.what}」了，工时 ${r.minutes ?? 240} 分钟（预计 ${hh}:${mm} 收工），`
               + `预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${matTxt}`
-              + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干、满 30 分钟按比例打六折。',
+              + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干但释放今日名额（5 分钟内撤回退垫资），满 30 分钟按比例打六折。',
           };
         }
 
@@ -4350,13 +4463,13 @@ export class LifeWorld implements World {
     return {
       name: 'life_cert',
       description:
-        '去考一张证，或对到期持证做线上续期（仅扣自有资金）。花钱、花精力，**考不考得过看你见识够不够**。'
-        + '健康证 80（要见识 10）/ 护工证 400（20）/ 摄影证 380（25）/ 茶艺咖啡证 350（25）/ 园艺花艺证 420（30）/ 电工证 450（30）/ 驾照 600（30）/ 导游证 520（40）/ 厨师证 500（40）/ '
-        + '社工证 550（45）/ 音乐执业证 680（45）/ 美术执业证 680（45）/ 教师资格证 700（55）/ 护士执业证 800（60）/ 会计证 750（65）/ 执业医师证 900（72）。'
+        '去考一张证，或对到期持证做线上续期（仅扣自有资金）。新考证仅限常驻家本地线下报考，且按证书难度耗时 45–240 分钟（考完出成绩），花钱、花精力，**考不考得过看你见识够不够**。'
+        + '健康证 80（考45分/要见识 10）/ 护工证 400（90分/20）/ 摄影证 380（90分/25）/ 茶艺咖啡证 350（90分/25）/ 园艺花艺证 420（105分/30）/ 电工证 450（120分/30）/ 驾照 600（150分/30）/ 导游证 520（120分/40）/ 厨师证 500（120分/40）/ '
+        + '社工证 550（120分/45）/ 音乐执业证 380（120分/45）/ 美术执业证 380（120分/45）/ 教师资格证 700（150分/55）/ 护士执业证 800（180分/60）/ 会计证 750（180分/65）/ 执业医师证 900（240分/72）。'
         + '**报名费先交，考不过不退**；见识越高，过的概率越大（见识 0 时只有一成半，够了就到九成）。'
         + '见识靠两样涨：`life_act` 的 study（看书，一次 6 点）、报班学习（`life_course_enroll`/`life_course_attend`）和出工（越高级的活长得越多）；'
         + '**不学不看会退**；所有已持证书每满 30 天会做一次月度核验（在途期间绝不作废，暂留待续期状态，传 action="renew" 可随时线上续期，居家到期未达标有 5 天补救宽限期）。'
-        + '钱不够就考不了，先攒。同一张证不用考两遍，一天也只考一次。',
+        + '钱不够就考不了，先攒。同一张证不用考两遍，每张证一天最多考一次。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -4404,8 +4517,12 @@ export class LifeWorld implements World {
           this.broadcastLife(now);
           return { text: `线上续期「${rr.cert}」成功，扣自有资金 ${rr.paid} 元，手上剩 ${Math.round(rr.cash)} 元。` };
         }
+        const j = readJourney(this.opts.dataDir, now);
+        this.journey = j;
+        const phase = j.installed && (j.phase === 'staying' || j.phase === 'traveling') ? j.phase : 'home';
         const r = applyCert(this.state, String(args?.cert ?? ''), now, undefined, {
           passBonus: Number(this.currentTownBuffs().cert_pass_bonus) || 0,
+          phase,
         });
         if (!r.ok) {
           try { this.store.save(this.state); } catch { /* ignore */ }
@@ -4423,24 +4540,18 @@ export class LifeWorld implements World {
           });
         }
         try { this.store.save(this.state); } catch { /* 下一跳会再存 */ }
+        this.broadcastLife(now);
         const moodBit = r.moodNote ? `（${r.moodNote}）` : '';
-        if (r.passed) {
-          this.maybeAutoLifePhoto({
-            title: `考下「${r.cert}」`,
-            subject: 'work',
-            direction: `happy celebratory everyday moment holding newly earned certificate "${r.cert}"`,
-            activity: `考证通过：${r.cert}`,
-            now,
-          });
-          return { text: `考下了${r.cert}，花了 ${r.paid} 元${moodBit}。手上还剩 ${r.cash} 元。` };
+        if (r.started && this.state.activity) {
+          const at = new Date(Date.parse(this.state.activity.until));
+          const hh = String(at.getHours()).padStart(2, '0');
+          const mm = String(at.getMinutes()).padStart(2, '0');
+          return {
+            text: `交了 ${r.paid} 元报考费，进考场考「${r.cert}」了（预计耗时 ${r.minutes ?? 90} 分钟，大约 ${hh}:${mm} 出成绩）${moodBit}。`
+              + `考试期间会消耗少量精力和饱腹，手上还剩 ${r.cash} 元。`,
+          };
         }
-        const pct = Math.round((r.chance ?? 0) * 100);
-        return {
-          text: `没考过${r.cert}。报名费 ${r.paid} 元不退，手上还剩 ${r.cash} 元。`
-            + `这一次的把握本来就只有 ${pct}%${moodBit} —— 见识 ${Math.round(this.state.knowledge)}，`
-            + `这张证要 ${certOf(String(r.cert))?.need ?? 0}。`
-            + '想把胜算提上去，先读几天书（`life_act` 的 `study`，一次涨 6 点见识），明天再来考。',
-        };
+        return { text: `没能顺利进入「${r.cert}」考场，请稍后再试。` };
       },
     };
   }
@@ -7311,7 +7422,7 @@ export class LifeWorld implements World {
   private toolLibrary(): ToolDef {
     return {
       name: 'life_library',
-      description: '查阅或维护四分类参考素材库（characters 人物 / outfits 服饰 / scenes 场景 / props 道具），或调整留影策略与冷却（action: list/search/upsert/delete/policy）。',
+      description: '查阅或维护四分类参考素材库（characters 人物 / outfits 服饰单品与套装 / scenes 场景 / props 道具），或调整留影策略与冷却（action: list/search/upsert/delete/policy）。服饰条目可按 slot 指定部位以自由搭配。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -7319,12 +7430,18 @@ export class LifeWorld implements World {
         properties: {
           action: { type: 'string', enum: ['list', 'search', 'upsert', 'delete', 'policy'], description: '操作类型' },
           category: { type: 'string', enum: ['characters', 'outfits', 'scenes', 'props'], description: '素材分类（可选）' },
+          slot: {
+            type: 'string',
+            enum: [...OUTFIT_SLOTS],
+            description: '仅 category="outfits" 时生效：服饰部位（set 整套 / top 上衣 / bottom 裤子或裙子 / outerwear 外套 / shoes 鞋子 / socks 袜子 / scarf 围巾披肩 / headwear 发饰帽子 / bag 包包 / accessory 配饰）。',
+          },
           query: { type: 'string', description: 'search 时的关键词' },
           id: { type: 'string', description: '条目 id（delete 必填，upsert 可选）' },
           name: { type: 'string', description: '条目名称（upsert 必填）' },
           aliases: { type: 'string', description: '别名，逗号分隔' },
           tags: { type: 'string', description: '标签，逗号分隔' },
           appearance: { type: 'string', description: '外观/场景/物品画面描述' },
+          clearImages: { type: 'boolean', description: 'upsert 编辑时是否清空旧参考图' },
           policy: { type: 'string', enum: ['off', 'milestone', 'active'], description: '留影策略：off 静默 / milestone 重要时刻 / active 积极留影' },
           cooldownMin: { type: 'integer', description: '主动留影冷却分钟数（0-1440）' },
         },
@@ -7334,20 +7451,21 @@ export class LifeWorld implements World {
         const action = String(args?.action ?? '').trim();
         const rawCat = String(args?.category ?? '').trim();
         const cat = LIBRARY_CATEGORIES.includes(rawCat as LibraryCategory) ? (rawCat as LibraryCategory) : undefined;
+        const fmtEntry = (e: ReturnType<ImageLibrary['list']>[number]) => {
+          const slotTxt = e.category === 'outfits' ? `·${OUTFIT_SLOT_LABEL[e.slot ?? 'set']}` : '';
+          const imgTxt = e.images.length ? `·参考图${e.images.length}张` : '';
+          return `[${LIBRARY_CATEGORY_LABEL[e.category]}${slotTxt}] ${e.name}（id:${e.id}${e.aliases.length ? `，别名:${e.aliases.join('/')}` : ''}${imgTxt}）：${e.appearance || '无外观描述'}`;
+        };
         if (action === 'list') {
           const items = this.library.list(cat, false);
           if (!items.length) return { text: '素材库该分类下暂无条目。' };
-          return {
-            text: items.map((e) => `[${LIBRARY_CATEGORY_LABEL[e.category]}] ${e.name}（id:${e.id}${e.aliases.length ? `，别名:${e.aliases.join('/')}` : ''}）：${e.appearance || '无外观描述'}`).join('\n'),
-          };
+          return { text: items.map(fmtEntry).join('\n') };
         }
         if (action === 'search') {
           const q = String(args?.query ?? '').trim();
           const items = this.library.search(q, cat);
           if (!items.length) return { text: `没有找到包含「${q}」的素材条目。` };
-          return {
-            text: items.map((e) => `[${LIBRARY_CATEGORY_LABEL[e.category]}] ${e.name}（id:${e.id}）：${e.appearance || '无外观描述'}`).join('\n'),
-          };
+          return { text: items.map(fmtEntry).join('\n') };
         }
         if (action === 'upsert') {
           const useCat: LibraryCategory = cat ?? 'props';
@@ -7356,12 +7474,15 @@ export class LifeWorld implements World {
           const entry = this.library.upsert({
             id: args?.id ? String(args.id) : undefined,
             category: useCat,
+            slot: useCat === 'outfits' ? normalizeOutfitSlot(args?.slot) : undefined,
             name,
             aliases: args?.aliases,
             tags: args?.tags,
             appearance: String(args?.appearance ?? ''),
+            clearImages: Boolean(args?.clearImages),
           });
-          return { text: `已保存 [${LIBRARY_CATEGORY_LABEL[entry.category]}] ${entry.name}（id:${entry.id}）。` };
+          const slotBit = entry.category === 'outfits' ? `(${OUTFIT_SLOT_LABEL[entry.slot ?? 'set']})` : '';
+          return { text: `已保存 [${LIBRARY_CATEGORY_LABEL[entry.category]}${slotBit}] ${entry.name}（id:${entry.id}）。` };
         }
         if (action === 'delete') {
           if (!cat || !args?.id) return { text: '删除素材需要指定 category 和 id。' };
@@ -7982,6 +8103,7 @@ export class LifeWorld implements World {
           caption: { type: 'string', description: '相册列表展示用一句话短记。' },
           story_text: { type: 'string', description: '详情手记正文（可选）。' },
           props: { type: 'string', description: '画面中出现的手边物品名（会自动匹配参考素材库）。' },
+          outfit: { type: 'string', description: '可选穿搭指定（支持自由搭配多件单品，如「米白毛衣、百褶裙、短袜、乐福鞋、羊绒围巾」）。' },
           cast: { type: 'boolean', description: '是否入画（不填则按配置 imageCastChance 自动判定）。' },
           pin_to_wall: { type: 'boolean', description: '拍好后是否直接挂进客厅照片墙（默认 false）。' },
           photo_id: { type: 'string', description: 'action=pin_wall 时填入生活相册照片 ID。' },
@@ -8012,6 +8134,7 @@ export class LifeWorld implements World {
             subject: args?.subject,
             direction: args?.direction,
             props: args?.props,
+            outfit: args?.outfit,
             cast: typeof args?.cast === 'boolean' ? args.cast : undefined,
             previewing: true,
           });
@@ -8029,6 +8152,7 @@ export class LifeWorld implements World {
           caption: args?.caption,
           storyText: args?.story_text,
           props: args?.props,
+          outfit: args?.outfit,
           cast: typeof args?.cast === 'boolean' ? args.cast : undefined,
           pinToWall: Boolean(args?.pin_to_wall),
         });
@@ -8770,6 +8894,7 @@ export class LifeWorld implements World {
       const libraryPayload = () => ({
         entries: this.library.list(undefined, true),
         settings: this.library.getSettings(),
+        outfitSlots: OUTFIT_SLOT_LABEL,
         dir: this.library.rootDir,
         photoDir: this.photoBook.rootDir,
         workshopDir: join(this.opts.dataDir, 'mods'),
@@ -8787,11 +8912,13 @@ export class LifeWorld implements World {
         const entry = this.library.upsert({
           id: raw?.id,
           category: cat,
+          slot: cat === 'outfits' ? normalizeOutfitSlot(raw?.slot) : undefined,
           name: String(raw?.name ?? ''),
           aliases: raw?.aliases,
           tags: raw?.tags,
           appearance: String(raw?.appearance ?? ''),
           imageDataUrls: Array.isArray(raw?.imageDataUrls) ? raw.imageDataUrls : undefined,
+          clearImages: Boolean(raw?.clearImages),
         });
         this.broadcastLife(now);
         return { ok: true, entry, ...libraryPayload() };
@@ -8976,7 +9103,7 @@ export class LifeWorld implements World {
       const diaryListPayload = () => {
         const snap = this.panelSnapshot(now);
         const today = localDateKey(now);
-        const allLedger = readLedger(this.opts.dataDir, 80);
+        const allLedger = readLedger(this.opts.dataDir, 200);
         const todayLedger = allLedger.filter((e) => localDateKey(new Date(e.ts)) === today);
         const todayTellable = [...this.state.tellable]
           .filter((t) => localDateKey(new Date(t.at)) === today)
@@ -8996,7 +9123,7 @@ export class LifeWorld implements World {
           dir: this.diary.current.dir,
           problem: this.diary.current.problem,
           inTrip: this.inJourneyTrip(j),
-          ledger: allLedger.slice(0, 40),
+          ledger: allLedger.slice(0, 100),
           tellable: recentTellable,
           today,
           todayLedger,
@@ -9033,6 +9160,8 @@ export class LifeWorld implements World {
       }
       if (method === 'mailRefresh') {
         if (this.isHubMode()) {
+          this.hubNameSyncFailedKey = '';
+          this.hubNameSyncRetryAfterMs = 0;
           await this.refreshTownMarket(this.stateGeneration);
         }
         return { ok: true, ...diaryListPayload() };
@@ -9986,7 +10115,7 @@ export class LifeWorld implements World {
             saveSalt: this.opts.botName,
           }),
           ledgerView,
-          courses: s.knowledgeSystem?.courses ?? [],
+          courses: s.knowledgeSystem?.activeCourses ?? [],
           homeDecor: s.homeDecor,
           workOutputs: s.workOutputs,
           photos: this.albumSnapshot(),

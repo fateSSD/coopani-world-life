@@ -1,10 +1,10 @@
 /*
- * 模拟鱼生面板（2.1.0 · 芦花塘手账风 5 主导航可扩展界面，原生 ES module 零打包直跑）。
+ * 模拟鱼生面板（2.1.5 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
  *
  * 架构红线：
- *   - 固定 5 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ extensions（扩展）；
+ *   - 固定 6 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ mail（信箱）/ extensions（扩展），兼容 5 条旧路由别名；
  *   - 二级胶囊 + 通用抽屉/模态阅览器（ArtifactViewerModal）+ 4/5 期声明式只读插件插槽（renderModSlots）；
- *   - 绝对只读区 vs 唯二允许用户手点的玩法交互（住处搬迁 move / 农牧场打理 farm）；
+ *   - 绝对只读区 vs 明确授权的用户管理交互（住处搬迁 / 农牧打理 / 发零花钱 / 生图与提示词配置 / 参考图库 / 照片墙 / 信箱刷新已读）；
  *   - 全站点日期时间一律经 fmtLocal（Asia/Shanghai）格式化，禁止裸截 ISO 字符串；禁止双参 createElement；所有 ctx.invoke 传数组。
  */
 
@@ -781,6 +781,15 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-cat-pill, .lf-fx-pill, .lf-cost-pill, .lf-ship-pill, .lf-income-pill, .lf-spec-pill, .lf-veg-pill {
   font-size: 11px; padding: 1px 6px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-secondary); white-space: nowrap;
 }
+.lf-cat-pill { font-weight: 500; }
+.lf-cat-pill[data-cat="errand"] { background: #ccfbf1; color: #0f766e; }
+.lf-cat-pill[data-cat="produce"] { background: #ecfdf5; color: #047857; }
+.lf-cat-pill[data-cat="food"] { background: #fef3c7; color: #92400e; }
+.lf-cat-pill[data-cat="craft"] { background: #f3e8ff; color: #6b21a8; }
+.lf-cat-pill[data-cat="writing"] { background: #e0f2fe; color: #0369a1; }
+.lf-cat-pill[data-cat="photo"] { background: #fce7f3; color: #9d174d; }
+.lf-cat-pill[data-cat="music_media"] { background: #eef2ff; color: #4338ca; }
+.lf-cat-pill[data-cat="art_print"] { background: #fff1f2; color: #be123c; }
 .lf-income-pill { background: #edf6f0; color: var(--state-ok); font-weight: 650; }
 .lf-move { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--border-soft); }
 .lf-move .nm { flex: 0 0 74px; font-weight: 650; }
@@ -1234,7 +1243,9 @@ function renderStallRow(st, showSeller, recordMap, onCancel) {
   if (st.note) row.title = `说明：${st.note}`;
   const left = el('div', 'lf-stall-l');
   if (st.kind === 'errand') {
-    left.append(el('span', 'lf-cat-pill', '邻里代管委托'));
+    const ePill = el('span', 'lf-cat-pill', '邻里代管委托');
+    ePill.setAttribute('data-cat', 'errand');
+    left.append(ePill);
     left.append(el('strong', null, st.item));
     if (showSeller && st.seller) left.append(el('span', 'lf-muted', `雇主：${st.seller}`));
     const mMatch = /(\d+)\s*分/.exec(String(st.item || ''));
@@ -1245,8 +1256,14 @@ function renderStallRow(st, showSeller, recordMap, onCancel) {
     row.append(left, right);
     return row;
   }
-  if (st.category && CAT_LABEL[st.category]) {
-    left.append(el('span', 'lf-cat-pill', CAT_LABEL[st.category]));
+  const rec = recordMap && st.id ? recordMap.get(st.id) : null;
+  const catKey = (st.category && CAT_LABEL[st.category])
+    ? st.category
+    : (rec && rec.category && CAT_LABEL[rec.category] ? rec.category : '');
+  if (catKey) {
+    const cPill = el('span', 'lf-cat-pill', CAT_LABEL[catKey]);
+    cPill.setAttribute('data-cat', catKey);
+    left.append(cPill);
   }
   if (st.isSpecialty) left.append(el('span', 'lf-spec-pill', '特产'));
   left.append(el('strong', null, st.item));
@@ -1256,7 +1273,6 @@ function renderStallRow(st, showSeller, recordMap, onCancel) {
     left.append(el('span', 'lf-ship-pill', st.isCrossTown ? `${st.townName} · 快递+¥${fee}` : `${st.townName} · 免邮`));
   }
   if (st.freshVeg) left.append(el('span', 'lf-veg-pill', '鲜蔬'));
-  const rec = recordMap && st.id ? recordMap.get(st.id) : null;
   if (!showSeller && rec && rec.totalCost > 0) {
     left.append(el('span', 'lf-cost-pill', `本钱 ¥${rec.totalCost}`));
   }
@@ -2219,7 +2235,7 @@ const panels = {
                 const topC = el('div', 'lf-mkt-head');
                 topC.append(el('strong', null, `${ct.owned ? '✓ ' : ''}${ct.name}`), el('span', ct.owned ? 'lf-chip good' : 'lf-chip', ct.owned ? (typeof ct.daysLeft === 'number' ? `复审剩${ct.daysLeft}天` : '已持') : `过率 ${ct.chancePct || 0}%`));
                 box.append(topC);
-                box.append(el('span', 'lf-muted', `报名 ¥${ct.price} · 需见识 ${ct.need}${ct.unlockJobs && ct.unlockJobs.length ? ` · 解锁 ${ct.unlockJobs.slice(0, 2).join('、')}` : ''}`));
+                box.append(el('span', 'lf-muted', `报名 ¥${ct.price}${ct.minutes ? ` · 考${ct.minutes}分` : ''} · 需见识 ${ct.need}${ct.unlockJobs && ct.unlockJobs.length ? ` · 解锁 ${ct.unlockJobs.slice(0, 2).join('、')}` : ''}`));
                 cGrid.append(box);
               }
               certSec.append(cGrid);
@@ -2613,7 +2629,12 @@ const panels = {
           const tbody = document.createElement('tbody');
           for (const r of (d.stallRules || DEFAULT_STALL_RULES)) {
             const tr = document.createElement('tr');
-            tr.append(el('td', null, r.label), el('td', null, r.requirement), el('td', null, r.costFormula), el('td', null, r.energyNote), el('td', null, r.examples));
+            const catTd = el('td', null);
+            const rPill = el('span', 'lf-cat-pill', r.label);
+            const rCat = r.category || Object.keys(CAT_LABEL).find((k) => CAT_LABEL[k] === r.label);
+            if (rCat) rPill.setAttribute('data-cat', rCat);
+            catTd.append(rPill);
+            tr.append(catTd, el('td', null, r.requirement), el('td', null, r.costFormula), el('td', null, r.energyNote), el('td', null, r.examples));
             tbody.append(tr);
           }
           table.append(thead, tbody);
@@ -3087,22 +3108,25 @@ const panels = {
 
           // --- 子区 1：学识与报班 ---
           knowSec.innerHTML = '';
-          const ks = d.knowledgeSystem || { poolPoints: 0, poolProgress: 0, domains: {}, lastActiveAtMs: {}, courses: [] };
-          const kdLabels = d.knowledgeDomainLabels || { cooking: '烹饪', farming: '农牧', craft: '手作', music: '音乐', art: '美术', general: '通识' };
+          const ks = d.knowledgeSystem || { unspentPoints: 0, poolProgress: 0, allocated: {}, lastActiveAtMs: {}, activeCourses: [] };
+          const kdLabels = d.knowledgeDomainLabels || { cooking: '厨艺', agri: '农牧', craft: '手作', music: '音乐', art: '艺术', general: '通识' };
           const kTop = el('div', 'lf-card');
           kTop.append(el('h3', null, '六大学识与生疏状态（只读）'));
           const kStats = el('div', 'lf-stats');
           const prog = Number(ks.poolProgress || 0).toFixed(2);
+          const unspent = Number(ks.unspentPoints ?? ks.poolPoints ?? 0);
+          const insightVal = d.knowledge ?? ks.insight ?? 0;
           kStats.append(
-            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '未分配学识点'), el('span', 'val', String(ks.poolPoints || 0))); return s; })(),
+            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '未分配学识点'), el('span', 'val', String(unspent))); return s; })(),
             (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '当前积累进度 poolProgress'), el('span', 'val', prog)); return s; })(),
-            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '独立见识 insight'), el('span', 'val', String(d.knowledge || 0))); return s; })(),
+            (() => { const s = el('div', 'lf-stat'); s.append(el('span', 'lab', '独立见识 insight'), el('span', 'val', String(insightVal))); return s; })(),
           );
           kTop.append(kStats);
           const nowMs = Date.now();
           const inTrip = Boolean(d.journey && (d.journey.phase === 'traveling' || d.journey.phase === 'staying'));
+          const allocMap = ks.allocated || ks.domains || {};
           for (const [dom, label] of Object.entries(kdLabels)) {
-            const val = Number((ks.domains && ks.domains[dom]) || 0);
+            const val = Number(allocMap[dom] || 0);
             const rawLastAt = ks.lastActiveAtMs ? Number(ks.lastActiveAtMs[dom]) : NaN;
             const hasLastAt = Number.isFinite(rawLastAt) && rawLastAt > 0;
             const idleH = hasLastAt ? Math.max(0, (nowMs - rawLastAt) / 3_600_000) : NaN;
@@ -3121,15 +3145,21 @@ const panels = {
           }
           knowSec.append(kTop);
 
+          const activeCourses = Array.isArray(ks.activeCourses)
+            ? ks.activeCourses
+            : (Array.isArray(ks.courses) ? ks.courses : []);
           const cCard = el('div', 'lf-card');
-          cCard.append(el('h3', null, `在读研修班（至多 2 个，当前 ${(ks.courses || []).length}）`));
-          if (!(ks.courses || []).length) {
+          cCard.append(el('h3', null, `在读研修班（至多 2 个，当前 ${activeCourses.length}）`));
+          if (!activeCourses.length) {
             cCard.append(el('p', 'lf-muted', '暂无在读研修班（由她根据意愿自主报班）。'));
           } else {
-            for (const co of ks.courses) {
+            for (const co of activeCourses) {
               const row = el('div', 'lf-move');
-              row.append(el('span', 'nm', co.title || co.courseId));
-              row.append(el('span', 'cost', `${co.tier || ''} · 余 ${co.sessionsLeft || 0}/${co.totalSessions || 0} 课时${inTrip ? ' · ⏸️ 旅途自动顺延中' : ''}`));
+              row.append(el('span', 'nm', co.name || co.title || co.courseId));
+              const totalSessions = co.sessionsTotal ?? co.totalSessions ?? 0;
+              const isPractical = co.domain === 'cooking' || co.domain === 'agri' || co.domain === 'craft';
+              const tripHint = inTrip ? (isPractical ? ' · ⏸️ 旅途自动顺延中' : ' · 🌐 旅途可线上听课') : '';
+              row.append(el('span', 'cost', `${co.tier || ''} · 余 ${co.sessionsLeft ?? 0}/${totalSessions} 课时${tripHint}`));
               cCard.append(row);
             }
           }
@@ -3199,7 +3229,9 @@ const panels = {
           const ulL = el('ul', 'lf-list');
           for (const e of filteredRows.slice(0, 12)) {
             const li = el('li');
-            li.append(el('span', `lf-chip ${e.account === 'allowance' ? 'info' : 'own'}`, e.account === 'allowance' ? '零花' : '自有'));
+            const accCls = e.account === 'allowance' ? 'info' : e.account === 'mixed' ? 'warn' : 'own';
+            const accLabel = e.account === 'allowance' ? '零花' : e.account === 'mixed' ? '混合' : '自有';
+            li.append(el('span', `lf-chip ${accCls}`, accLabel));
             li.append(document.createTextNode(` ${e.kind === 'income' ? '+' : '-'}¥${e.amount} · ${e.note || e.payee || e.source} `));
             if (e.nonResellable) li.append(el('span', 'lf-chip warn', '禁转卖'));
             li.append(el('span', 'lf-muted', fmtLocal(e.ts, 'mdhm')));
@@ -3409,7 +3441,9 @@ const panels = {
         const modal = createViewerModal(wrap);
         let subTab = (ctx && ctx.initialSubTab) || 'library';
         let curCat = 'characters';
+        let curOutfitSlot = 'all';
         let editingId = '';
+        let editingHasImgs = false;
         let pendingDataUrls = [];
         let lastState = null;
         let modState = null;
@@ -3426,7 +3460,19 @@ const panels = {
         const prefsSec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, subCapSlot, workshopSec, libSec, officialSec, prefsSec);
 
-        const CAT_LABELS = { characters: '人物', props: '物品', outfits: '服饰', backgrounds: '背景' };
+        const CAT_LABELS = { characters: '人物', outfits: '服饰', scenes: '场景', props: '道具' };
+        const DEFAULT_OUTFIT_SLOTS = {
+          set: '整套穿搭',
+          top: '上衣',
+          bottom: '裤子/裙子',
+          outerwear: '外套',
+          shoes: '鞋子',
+          socks: '袜子',
+          scarf: '围巾/披肩',
+          headwear: '发饰/帽子',
+          bag: '包包',
+          accessory: '其他配饰',
+        };
 
         // --- 生图与素材 + frost77r 模块化提示词控件（保持全部交互） ---
         const guideCard = el('div', 'lf-guide-box');
@@ -3434,7 +3480,7 @@ const panels = {
         const guideUl = el('ul');
         guideUl.append(
           el('li', null, '① 在「生图后端与相册设置」启用并填好 Key（留空自动沿用环游 `JOURNEY_IMAGE_KEY`），豆包/千问选 auto 不会误裁。'),
-          el('li', null, '② 在「参考素材库」录入角色与服饰参考，开启模块化提示词时仅发送人物面部参考。'),
+          el('li', null, '② 在「参考素材库」录入角色与服饰单品（上衣、裤裙、鞋袜、围巾等可自由搭配），并上传 1–4 张参考图；开启模块化提示词时仅发面部参考。'),
           el('li', null, '③ 在下方「模块化生图提示词」微调后，先实时预览，再二次点击「实拍验证样张」写入独立生活相册。'),
         );
         guideCard.append(guideUl);
@@ -3509,23 +3555,98 @@ const panels = {
         albumCard.append(shRow, albumMeta, albumGrid);
 
         const refCard = el('div', 'lf-card');
-        refCard.append(el('h3', null, '四分类参考素材库'));
+        refCard.append(el('h3', null, '四分类参考素材库（服饰支持分部位自由搭配 · 可上传参考图）'));
         const tabsBar = el('div', 'lf-tabs');
+        const slotBar = el('div', 'lf-tabs');
+        slotBar.hidden = true;
         const refGrid = el('div', 'lf-lib-grid');
         const formFold = el('details', 'lf-fold');
         const formTitle = el('span', null, '新增参考素材');
         const formSum = el('summary', null); formSum.append(formTitle, el('span', 'hint', '点击展开'));
-        const nameIn = document.createElement('input'); nameIn.className = 'lf-input'; nameIn.placeholder = '名称（如 克罗艾）';
-        const appIn = document.createElement('textarea'); appIn.className = 'lf-textarea'; appIn.placeholder = '画面外观描述';
+        const nameIn = document.createElement('input'); nameIn.className = 'lf-input'; nameIn.placeholder = '名称（如 格纹百褶裙 / 克罗艾）';
+        const aliasIn = document.createElement('input'); aliasIn.className = 'lf-input'; aliasIn.placeholder = '别名，逗号分隔（可选）';
+        const tagIn = document.createElement('input'); tagIn.className = 'lf-input'; tagIn.placeholder = '标签，逗号分隔（可选）';
+        const slotSel = document.createElement('select'); slotSel.className = 'lf-select';
+        for (const [sk, sl] of Object.entries(DEFAULT_OUTFIT_SLOTS)) {
+          const op = document.createElement('option'); op.value = sk; op.textContent = sl; slotSel.append(op);
+        }
+        slotSel.hidden = true;
+        const appIn = document.createElement('textarea'); appIn.className = 'lf-textarea'; appIn.placeholder = '画面外观描述（会拼进生图提示词）';
+        const dropZone = el('div', 'lf-drop', '点击选择或拖入 1–4 张参考图（可选；编辑时留空保留原图）');
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.accept = 'image/*';
+        fileInput.multiple = true;
+        fileInput.hidden = true;
+        const previewBox = el('div', 'lf-lib-thumbs');
+        previewBox.style.marginBottom = '6px';
+        const clearImgRow = el('div', 'lf-form-row');
+        clearImgRow.hidden = true;
+        const clearImgChk = document.createElement('input'); clearImgChk.type = 'checkbox';
+        clearImgRow.append(clearImgChk, el('span', 'lf-muted', '清空这条素材原有的参考图'));
         const saveRefBtn = el('button', 'lf-btn sm primary', '保存素材'); saveRefBtn.type = 'button';
+        const cancelEditBtn = el('button', 'lf-btn sm', '清空 / 取消编辑'); cancelEditBtn.type = 'button';
+        cancelEditBtn.hidden = true;
         const refMsg = el('span', 'lf-muted', '');
         const formBody = el('div', null);
         const nameRow = el('div', 'lf-form-row');
-        nameRow.append(nameIn);
-        formBody.append(nameRow, appIn, saveRefBtn, refMsg);
+        nameRow.append(nameIn, aliasIn, tagIn, slotSel);
+        const refBtnRow = el('div', 'lf-form-row');
+        refBtnRow.append(saveRefBtn, cancelEditBtn, refMsg);
+        formBody.append(nameRow, appIn, dropZone, fileInput, previewBox, clearImgRow, refBtnRow);
         formFold.append(formSum, formBody);
-        refCard.append(tabsBar, refGrid, formFold);
+        refCard.append(tabsBar, slotBar, refGrid, formFold);
         libSec.append(guideCard, imgCard, modCard, albumCard, refCard);
+
+        const renderPreviewUrls = (urls) => {
+          previewBox.innerHTML = '';
+          for (const u of (urls || [])) {
+            const img = document.createElement('img');
+            img.src = u;
+            previewBox.append(img);
+          }
+        };
+
+        const readRefImages = (files) => {
+          if (typeof FileReader !== 'function') return;
+          const picked = Array.from(files || []).filter((f) => /^image\//.test(f.type || '')).slice(0, 4);
+          if (!picked.length) return;
+          Promise.all(picked.map((f) => new Promise((res) => {
+            const fr = new FileReader();
+            fr.onload = () => res(typeof fr.result === 'string' ? fr.result : '');
+            fr.onerror = () => res('');
+            fr.readAsDataURL(f);
+          }))).then((urls) => {
+            pendingDataUrls = urls.filter(Boolean);
+            if (pendingDataUrls.length) clearImgChk.checked = false;
+            renderPreviewUrls(pendingDataUrls);
+          });
+        };
+        dropZone.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', () => readRefImages(fileInput.files));
+        dropZone.addEventListener('dragover', (e) => { if (e && e.preventDefault) e.preventDefault(); });
+        dropZone.addEventListener('drop', (e) => {
+          if (e && e.preventDefault) e.preventDefault();
+          readRefImages(e && e.dataTransfer && e.dataTransfer.files);
+        });
+
+        const resetRefForm = () => {
+          editingId = '';
+          editingHasImgs = false;
+          nameIn.value = '';
+          aliasIn.value = '';
+          tagIn.value = '';
+          slotSel.value = 'set';
+          appIn.value = '';
+          pendingDataUrls = [];
+          clearImgChk.checked = false;
+          clearImgRow.hidden = true;
+          cancelEditBtn.hidden = true;
+          previewBox.innerHTML = '';
+          slotSel.hidden = curCat !== 'outfits';
+          formTitle.textContent = `+ 在「${CAT_LABELS[curCat] || curCat}」新增参考素材`;
+        };
+        cancelEditBtn.addEventListener('click', () => { resetRefForm(); refMsg.textContent = ''; });
 
         const renderModules = () => {
           if (!modState) return;
@@ -3635,20 +3756,93 @@ const panels = {
 
           tabsBar.innerHTML = '';
           const entries = st.entries || [];
+          const slotMap = st.outfitSlots || DEFAULT_OUTFIT_SLOTS;
           for (const [ck, cl] of Object.entries(CAT_LABELS)) {
             const cnt = entries.filter((x) => x.category === ck).length;
             const b = el('button', 'lf-btn sm lf-tab', `${cl} (${cnt})`); b.type = 'button';
+            b.setAttribute('data-lib-cat', ck);
             if (curCat === ck) b.setAttribute('data-on', '1');
-            b.addEventListener('click', () => { curCat = ck; render(lastState); });
+            b.addEventListener('click', () => { curCat = ck; curOutfitSlot = 'all'; resetRefForm(); render(lastState); });
             tabsBar.append(b);
           }
+          slotSel.hidden = curCat !== 'outfits';
+          slotBar.innerHTML = '';
+          slotBar.hidden = curCat !== 'outfits';
+          const catEntries = entries.filter((x) => x.category === curCat);
+          if (curCat === 'outfits') {
+            const allBtn = el('button', 'lf-btn sm lf-tab', `全部部位 (${catEntries.length})`);
+            allBtn.type = 'button';
+            if (curOutfitSlot === 'all') allBtn.setAttribute('data-on', '1');
+            allBtn.addEventListener('click', () => { curOutfitSlot = 'all'; render(lastState); });
+            slotBar.append(allBtn);
+            for (const [sk, sl] of Object.entries(slotMap)) {
+              const sCnt = catEntries.filter((x) => (x.slot || 'set') === sk).length;
+              const sb = el('button', 'lf-btn sm lf-tab', sCnt > 0 ? `${sl} (${sCnt})` : sl);
+              sb.type = 'button';
+              sb.setAttribute('data-outfit-slot', sk);
+              if (curOutfitSlot === sk) sb.setAttribute('data-on', '1');
+              sb.addEventListener('click', () => { curOutfitSlot = sk; render(lastState); });
+              slotBar.append(sb);
+            }
+          }
+          const shownEntries = curCat === 'outfits' && curOutfitSlot !== 'all'
+            ? catEntries.filter((x) => (x.slot || 'set') === curOutfitSlot)
+            : catEntries;
           refGrid.innerHTML = '';
-          for (const it of entries.filter((x) => x.category === curCat)) {
+          if (!shownEntries.length) {
+            refGrid.append(el('p', 'lf-muted', '当前分类下暂无参考素材，可点下方「新增参考素材」添加并上传图片。'));
+          }
+          for (const it of shownEntries) {
             const card = el('div', 'lf-lib-card');
-            card.append(el('strong', null, it.name || it.id), el('p', 'lf-sec', it.appearance || '暂无画面描述'));
+            const cHead = el('div', 'lf-mkt-head');
+            cHead.append(el('strong', null, it.name || it.id));
+            if (it.category === 'outfits') {
+              const sk = it.slot || 'set';
+              cHead.append(el('span', 'lf-chip info', slotMap[sk] || DEFAULT_OUTFIT_SLOTS[sk] || '整套穿搭'));
+            }
+            card.append(cHead);
+            const previews = Array.isArray(it.imagePreviews) ? it.imagePreviews : [];
+            if (previews.length) {
+              const th = el('div', 'lf-lib-thumbs');
+              for (const pu of previews) {
+                const im = document.createElement('img');
+                im.src = pu;
+                im.alt = it.name || it.id;
+                th.append(im);
+              }
+              card.append(th);
+            } else if (Array.isArray(it.images) && it.images.length) {
+              card.append(el('span', 'lf-muted', `已上传参考图 ${it.images.length} 张`));
+            }
+            const metaBits = [
+              (it.aliases && it.aliases.length) ? `别名：${it.aliases.join('、')}` : '',
+              (it.tags && it.tags.length) ? `标签：${it.tags.join('、')}` : '',
+            ].filter(Boolean);
+            if (metaBits.length) card.append(el('span', 'lf-muted', metaBits.join(' ｜ ')));
+            card.append(el('p', 'lf-sec', it.appearance || '暂无画面描述'));
+            const actRow = el('div', 'lf-form-row');
+            const eb = el('button', 'lf-btn sm', '编辑'); eb.type = 'button';
+            eb.addEventListener('click', () => {
+              editingId = it.id;
+              editingHasImgs = Boolean((it.images && it.images.length) || previews.length);
+              nameIn.value = it.name || '';
+              aliasIn.value = (it.aliases || []).join(', ');
+              tagIn.value = (it.tags || []).join(', ');
+              slotSel.value = it.slot || 'set';
+              slotSel.hidden = curCat !== 'outfits';
+              appIn.value = it.appearance || '';
+              pendingDataUrls = [];
+              clearImgChk.checked = false;
+              clearImgRow.hidden = !editingHasImgs;
+              cancelEditBtn.hidden = false;
+              renderPreviewUrls(previews);
+              formTitle.textContent = `编辑「${CAT_LABELS[curCat] || curCat}」：${it.name || it.id}`;
+              formFold.open = true;
+            });
             const db = el('button', 'lf-btn sm danger', '删除'); db.type = 'button';
             db.addEventListener('click', () => ctx.invoke('delete', [{ category: curCat, id: it.id }]).then(render));
-            card.append(db);
+            actRow.append(eb, db);
+            card.append(actRow);
             refGrid.append(card);
           }
 
@@ -3750,10 +3944,14 @@ const panels = {
         saveRefBtn.addEventListener('click', () => ctx.invoke('upsert', [{
           id: editingId || undefined,
           category: curCat,
+          slot: curCat === 'outfits' ? slotSel.value : undefined,
           name: nameIn.value.trim(),
+          aliases: aliasIn.value.trim() || undefined,
+          tags: tagIn.value.trim() || undefined,
           appearance: appIn.value,
           imageDataUrls: pendingDataUrls.length ? pendingDataUrls : undefined,
-        }]).then((nr) => { refMsg.textContent = '已保存 ✓'; formFold.open = false; render(nr); }));
+          clearImages: clearImgChk.checked || undefined,
+        }]).then((nr) => { refMsg.textContent = '已保存 ✓'; resetRefForm(); formFold.open = false; render(nr); }));
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
@@ -3868,6 +4066,24 @@ const panels = {
           }
 
           const myPetId = hub.petId || '';
+          const myCard = el('div', 'lf-form-row');
+          myCard.style.cssText = 'margin:0 0 8px;padding:7px 10px;border-radius:8px;background:var(--bg-soft, #f7f4ec);border:1px solid var(--border-subtle, #e4dfd3);display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+          myCard.append(el('span', 'lf-chip info', `我的 Hub 名片：${hub.displayName || '未命名'}`));
+          myCard.append(el('span', 'lf-muted', `ID：${myPetId || '注册中…'}`));
+          if (myPetId) {
+            const cpIdBtn = el('button', 'lf-btn sm', '复制 ID');
+            cpIdBtn.type = 'button';
+            cpIdBtn.addEventListener('click', () => copyText(myPetId).then(() => { cpIdBtn.textContent = '已复制 ✓'; }));
+            myCard.append(cpIdBtn);
+          }
+          mailCard.append(myCard);
+          if (hub.authError) {
+            const errBox = el('div', 'lf-alert');
+            errBox.append(el('div', 't', 'Hub 连接异常'));
+            errBox.append(el('div', null, hub.authError));
+            mailCard.append(errBox);
+          }
+
           const resList = (hub.residents || []).filter((r) => r.petId !== myPetId);
           if (resList.length) {
             const resBox = el('div', 'lf-chips');

@@ -315,9 +315,9 @@ console.log('\n[15] 出工：一天一次（干满工时进账）');
   const s = freshState(t0);
   s.home.monthly = 0;
   const before = s.money.cash;
-  const r = applyWork(s, '菜市场搬货', t0);
+  const r = applyWork(s, '街头折纸卖', t0);
   ok(r.ok && r.started, '开工了');
-  ok(s.job.what === '菜市场搬货', '记住了干什么');
+  ok(s.job.what === '街头折纸卖', '记住了干什么');
   advance(s, new Date(t0.getTime() + (r.minutes || 240) * 60_000));
   ok(s.money.cash === before + 90, '干满工时挣了 90 到账了', String(s.money.cash));
   ok(s.job.days === 1, '计了一天工', String(s.job.days));
@@ -327,7 +327,7 @@ console.log('\n[15] 出工：一天一次（干满工时进账）');
   s.vitals.energy = 80;
   const next = applyWork(s, '', tomorrow);
   ok(next.ok, '第二天能去了', next.reason);
-  ok(s.job.what === '菜市场搬货', '不填就沿用上次那个');
+  ok(s.job.what === '街头折纸卖', '不填就沿用上次那个');
 }
 
 console.log('\n[16] 出工：精力太低去不了');
@@ -539,11 +539,12 @@ console.log('\n[28] 职业：门槛决定工资（2026-11-15）');
   ok(/护工证/.test(String(noCert.reason)) && /400/.test(String(noCert.reason)),
     '拒绝时说了缺哪张证、多少钱', String(noCert.reason));
 
-  /* 考下来就能接，价钱按表。2026-11-17 起考证有概率 —— 这里给足见识 + 固定骰子 */
+  /* 考下来就能接，价钱按表。2026-11-17 起考证有概率且按证耗时 —— 这里给足见识 + 固定骰子，并推进考场时长 */
   s.knowledge = 40;
   const c = applyCert(s, '护工证', t1, 0);
-  ok(c.ok && c.passed === true && c.paid === 400, '考护工证花 400 且考过了', String(c.paid));
-  ok(s.job.certs.includes('护工证'), '证记在她身上');
+  ok(c.ok && c.started && c.passed === true && c.paid === 400 && (c.minutes ?? 0) === 90, '考护工证花 400 且进 90 分考场', String(c.paid));
+  advance(s, new Date(t1.getTime() + (c.minutes || 90) * 60_000));
+  ok(s.job.certs.includes('护工证'), '到点出成绩后证记在她身上');
   const t2 = new Date(t0.getTime() + 2 * 86_400_000);
   s.vitals.energy = 90;
   const cashBeforeCare = s.money.cash;
@@ -1120,20 +1121,23 @@ console.log('\n[44] 读书涨见识，见识决定考证的胜算（2026-11-17�
   ok(near(certChance(need, need), 0.9, 0.001), '见识够了 → 90%', String(certChance(need, need)));
   ok(near(certChance(100, need), 0.9, 0.001), '再高也不到 100%', String(certChance(100, need)));
 
-  /* 考砸：钱照扣、证没到手、情绪是坏的、当天不能再考 */
+  /* 考砸：钱照扣、证没到手、到点后情绪是坏的、当天不能再考 */
   const s2 = freshState(t0);
   s2.knowledge = 0;
   s2.money.cash = 3000;
   const fail = applyCert(s2, '厨师证', t0, 0.99);
-  ok(fail.ok && fail.passed === false, '考砸了也是一件「做过的事」', String(fail.passed));
+  ok(fail.ok && fail.started && fail.passed === false, '考砸了也是进考场走完的一次考试', String(fail.passed));
   ok(s2.money.cash === 2500, '报名费 500 照扣、不退', String(s2.money.cash));
+  advance(s2, new Date(t0.getTime() + (fail.minutes || 120) * 60_000));
   ok(!s2.job.certs.includes('厨师证'), '没考过就没有证');
-  ok(s2.moodlets.some((m) => m.source === 'cert-fail' && m.kind === 'bad'), '考砸了要有坏情绪');
-  const sameDay = applyCert(s2, '厨师证', t0, 0);
+  ok(s2.moodlets.some((m) => m.source === 'cert-fail' && m.kind === 'bad'), '考砸到点后要有坏情绪');
+  const sameDay = applyCert(s2, '厨师证', new Date(t0.getTime() + (fail.minutes || 120) * 60_000 + 60_000), 0);
   ok(!sameDay.ok, '一天一张只考一次');
   /* 第二天再来，这次骰子好 */
-  const nextDay = applyCert(s2, '厨师证', new Date(t0.getTime() + 86_400_000), 0);
-  ok(nextDay.ok && nextDay.passed === true, '第二天考过了');
+  const tNext = new Date(t0.getTime() + 86_400_000);
+  const nextDay = applyCert(s2, '厨师证', tNext, 0);
+  advance(s2, new Date(tNext.getTime() + (nextDay.minutes || 120) * 60_000));
+  ok(nextDay.ok && nextDay.passed === true && s2.job.certs.includes('厨师证'), '第二天考过了');
 }
 
 console.log('\n[45] 跨关机睡眠结算：睡醒过点重启后不能抹掉整晚睡眠');
@@ -1241,7 +1245,7 @@ console.log('\n[48] 时间段制动作、新复合动作、打断惩罚与上班
   ok(!s2.activity, '打断后活动清空');
   ok(s2.money.cash < 3000 && cancelRes.mood?.kind === 'bad', '已花的钱不退且挂扫兴坏情绪', String(s2.money.cash));
 
-  /* 3. 上班早退：不满 30 分钟白干，满 30 分钟打 6 折，不涨 job.days 且当天不能重接 */
+  /* 3. 上班早退/误接：不满 30 分钟白干且释放今日出工名额（5 分钟内还退垫资），满 30 分钟打 6 折且占当天名额 */
   const s3 = freshState(t0);
   s3.home.monthly = 0;
   const wShort = applyWork(s3, '搬货', t0, 'home');
@@ -1249,9 +1253,9 @@ console.log('\n[48] 时间段制动作、新复合动作、打断惩罚与上班
   const t15 = new Date(t0.getTime() + 15 * 60_000);
   advance(s3, t15);
   const cShort = applyAct(s3, 'cancel', t15);
-  ok(cShort.ok && (cShort.workEarned ?? 0) === 0, '不满 30 分钟早退白干', String(cShort.workEarned));
+  ok(cShort.ok && (cShort.workEarned ?? 0) === 0 && cShort.releasedWorkSlot === true, '不满 30 分钟早退白干且释放今日名额', String(cShort.workEarned));
   ok(s3.job.days === 0, '早退不涨工龄');
-  ok(!applyWork(s3, '搬货', new Date(t15.getTime() + 60_000), 'home').ok, '早退后当天不能重接');
+  ok(applyWork(s3, '搬货', new Date(t15.getTime() + 60_000), 'home').ok, '不满 30 分钟取消后当天可改接其他活');
 
   const s4 = freshState(t0);
   s4.home.monthly = 0;
@@ -1261,6 +1265,7 @@ console.log('\n[48] 时间段制动作、新复合动作、打断惩罚与上班
   const cHalf = applyAct(s4, 'cancel', tHalf);
   ok(cHalf.ok && cHalf.workEarned === 34, '干满一半早退按 6 折结算 (112 * 0.5 * 0.6 = 34)', String(cHalf.workEarned));
   ok(s4.job.days === 0 && s4.money.cash === 3034, '不涨工龄且早退钱到账');
+  ok(!applyWork(s4, '搬货', new Date(tHalf.getTime() + 60_000), 'home').ok, '满 30 分钟领了折算工钱后当天不可重接');
 
   /* 4. 面板搬家：忙时返回明确原因，闲时搬成记流水并推 life.moved 通知肥鱼 */
   const moveDir = mkdtempSync(join(tmpdir(), 'life-move-panel-'));

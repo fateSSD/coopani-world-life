@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { buildUiSnapshotV2 } from '../src/ui-v2.ts';
-import { applyBuyHomeItem, applyEnrollCourse } from '../src/state.ts';
+import { advance, applyAct, applyBuyHomeItem, applyCert, applyEnrollCourse, applyWork, freshState } from '../src/state.ts';
+import { CERTS, findJob } from '../src/jobs.ts';
+import { buildCareerOverview } from '../src/recipes.ts';
+import { ImageLibrary } from '../src/library.ts';
 import { buildRhythmUiSnapshot } from '../src/rhythm.ts';
 import { LifeWorld } from '../src/world.ts';
 
@@ -143,7 +146,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       globalThis.document = doc;
       globalThis.window = { document: doc };
 
-      const panelMod = await import(`../web/panel-2.1.4.js?uiv2=${Date.now()}`);
+      const panelMod = await import(`../web/panel-2.1.5.js?uiv2=${Date.now()}`);
       const panels = panelMod.default.panels;
 
       // 1) 验证 Design Tokens 与响应式 CSS 注入
@@ -522,7 +525,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
         .map((c) => c.textContent || '')
         .join('\n')
         + (doc.head?.children || []).map((c) => c.textContent || '').join('\n');
-      const panelSrc = readFileSync(new URL('../web/panel-2.1.4.js', import.meta.url), 'utf8');
+      const panelSrc = readFileSync(new URL('../web/panel-2.1.5.js', import.meta.url), 'utf8');
       assert.ok(panelSrc.includes('.lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }'));
       assert.ok(panelSrc.includes('.lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }'));
       assert.ok(typeof styleText === 'string');
@@ -614,6 +617,237 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       assert.match(teaTxt, /🎒 便携/);
       assert.match(teaTxt, /🖼️ 可入展柜/);
       assert.match(teaTxt, /厨艺学识 ≥ 15/);
+
+      // 14) 五项修复全覆盖：居家耗时考证/外地禁接本地活/8色分类标签/素材库单品自由搭配与传图编辑/不满30m取消释放名额与5m内退垫资
+      const tExam = new Date('2026-12-02T10:00:00+08:00');
+      const sCert = freshState(tExam);
+      sCert.home.monthly = 0;
+      sCert.knowledge = 50;
+      sCert.money.ownCash = 3000;
+      sCert.money.cash = 3000;
+      assert.notEqual(CERTS.find((c) => c.name === '健康证')?.minutes, CERTS.find((c) => c.name === '执业医师证')?.minutes);
+      assert.equal(applyCert(sCert, '健康证', tExam, 0.01, { phase: 'staying' }).ok, false, '外地旅居不能考证');
+      assert.equal(applyCert(sCert, '健康证', tExam, 0.01, { phase: 'traveling' }).ok, false, '在途不能考证');
+
+      const examGo = applyCert(sCert, '厨师证', tExam, 0.01, { phase: 'home' });
+      assert.equal(examGo.ok, true);
+      assert.equal(examGo.started, true);
+      assert.equal(examGo.minutes, 120);
+      assert.equal(sCert.job.certs.includes('厨师证'), false, '刚进考场尚未到点发证');
+      advance(sCert, new Date(tExam.getTime() + 120 * 60_000));
+      assert.equal(sCert.job.certs.includes('厨师证'), true, '考完 120 分钟到点发证');
+
+      const examCancel = applyCert(sCert, '健康证', new Date(tExam.getTime() + 130 * 60_000), 0.01, { phase: 'home' });
+      assert.equal(examCancel.ok, true);
+      const quitRes = applyAct(sCert, 'cancel', new Date(tExam.getTime() + 140 * 60_000));
+      assert.equal(quitRes.ok, true);
+      assert.equal(sCert.job.certs.includes('健康证'), false, '中途弃考不得拿证');
+
+      // 旅游阶段禁接 place=home 本地活与未知自由零工；"端盘子赚钱" 命中 waiter
+      assert.equal(findJob('端盘子赚钱')?.id, 'waiter');
+      const sStay = freshState(tExam);
+      sStay.vitals.energy = 90;
+      sStay.money.ownCash = 1000;
+      sStay.money.cash = 1000;
+      assert.equal(applyWork(sStay, '看店', tExam, 'staying', undefined, '新加坡').ok, false);
+      assert.equal(applyWork(sStay, '随便干点不知名的活', tExam, 'staying', undefined, '新加坡').ok, false);
+      const stayOv = buildCareerOverview(sStay, tExam, { phase: 'staying', currentCity: '新加坡' });
+      const homeShop = stayOv.jobs.find((j) => j.id === 'shopkeeper');
+      assert.equal(homeShop?.qualified, false);
+      assert.ok(homeShop?.missing.some((m) => m.includes('常驻家')));
+
+      // 出工 <5 分钟退垫资且释放 lastAt 可改接 310 元厨师；5~30m 也释放 lastAt；>=30m 拿6折仍锁名额
+      const sWorkRule = freshState(tExam);
+      sWorkRule.home.monthly = 0;
+      sWorkRule.vitals.energy = 90;
+      sWorkRule.job.certs = ['厨师证'];
+      sWorkRule.money.ownCash = 500;
+      sWorkRule.money.cash = 500;
+      const wMat = applyWork(sWorkRule, '跑腿代办', new Date(tExam.getTime()), 'home');
+      // 跑腿代办要 30 天工龄，换不需要工龄但有垫资的送外卖(mat=8)
+      assert.equal(wMat.ok, false);
+      const wDeliv = applyWork(sWorkRule, '送外卖', tExam, 'home');
+      assert.equal(wDeliv.ok, true);
+      assert.equal(sWorkRule.money.ownCash, 492);
+      const t2m = new Date(tExam.getTime() + 2 * 60_000);
+      advance(sWorkRule, t2m);
+      const c2m = applyAct(sWorkRule, 'cancel', t2m);
+      assert.equal(c2m.ok, true);
+      assert.equal(c2m.releasedWorkSlot, true);
+      assert.equal(c2m.workRefunded, 8);
+      assert.equal(sWorkRule.money.ownCash, 500, '5分钟内误接撤回全额退还垫资');
+      const wWaiter = applyWork(sWorkRule, '端盘子赚钱', new Date(t2m.getTime() + 60_000), 'staying', undefined, '新加坡');
+      assert.equal(wWaiter.ok, true);
+      const t18m = new Date(t2m.getTime() + 19 * 60_000);
+      advance(sWorkRule, t18m);
+      const c18m = applyAct(sWorkRule, 'cancel', t18m);
+      assert.equal(c18m.releasedWorkSlot, true);
+      assert.equal(c18m.workEarned, 0);
+      const wCook = applyWork(sWorkRule, '厨师', new Date(t18m.getTime() + 60_000), 'staying', undefined, '新加坡');
+      assert.equal(wCook.ok, true, '18分钟取消不锁名额，下午照常接 310 元厨师');
+
+      // 鱼市街 8 色标签（CSS + data-cat）
+      const pSrc14 = readFileSync(new URL('../web/panel-2.1.5.js', import.meta.url), 'utf8');
+      for (const catKey of ['errand', 'produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']) {
+        assert.ok(pSrc14.includes(`.lf-cat-pill[data-cat="${catKey}"]`), `缺少分类彩色样式: ${catKey}`);
+      }
+      const stallSnap = structuredClone(careerSnap13);
+      stallSnap.myStalls = [
+        { id: 'st-1', category: 'food', item: '炭烤红薯', price: 12, stock: 2 },
+        { id: 'st-2', category: 'craft', item: '手工蜡烛', price: 40, stock: 1 },
+      ];
+      stallSnap.otherStalls = [
+        { id: 'st-3', kind: 'errand', item: '农牧代管·全托(8菜1禽)', seller: '邻鱼', price: 18, stock: 1 },
+      ];
+      const stallRoot14 = doc.createElement('div');
+      await panels.career.mount({ root: stallRoot14, language: 'zh', invoke: async () => stallSnap, timeout: () => 0 });
+      const catPills = findAll(stallRoot14, (n) => typeof n.className === 'string' && n.className.includes('lf-cat-pill') && Boolean(n.attrs?.['data-cat']));
+      assert.ok(catPills.some((n) => n.attrs['data-cat'] === 'food'));
+      assert.ok(catPills.some((n) => n.attrs['data-cat'] === 'craft'));
+      assert.ok(catPills.some((n) => n.attrs['data-cat'] === 'errand'));
+
+      // 参考素材库：场景 key 修复、上传/清空图片 + 单品多部位自由搭配
+      const libDir = mkdtempSync(join(tmpdir(), 'life-lib-mix-'));
+      try {
+        const lib = new ImageLibrary(libDir);
+        assert.ok(lib.list('scenes', false).length >= 3, '默认场景条目应有 3 条');
+        const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+        lib.upsert({ id: 'top_shirt', category: 'outfits', slot: 'top', name: '白衬衫', appearance: '挺括纯棉白衬衫', imageDataUrls: [tinyPng] });
+        lib.upsert({ id: 'bot_skirt', category: 'outfits', slot: 'bottom', name: '深蓝百褶裙', appearance: '及膝深蓝羊毛百褶裙', imageDataUrls: [tinyPng] });
+        lib.upsert({ id: 'sho_loafers', category: 'outfits', slot: 'shoes', name: '棕色乐福鞋', appearance: '复古低跟棕皮乐福鞋', imageDataUrls: [tinyPng] });
+        lib.upsert({ id: 'sck_white', category: 'outfits', slot: 'socks', name: '白色堆堆袜', appearance: '柔软棉质白色中筒堆堆袜' });
+        lib.upsert({ id: 'scf_red', category: 'outfits', slot: 'scarf', name: '酒红羊绒围巾', appearance: '宽松蓬松酒红色羊绒围巾' });
+        const promptOut = lib.composeVisualPrompt({
+          label: '散步',
+          scene: '滨河木栈道',
+          outfitHint: '白衬衫配深蓝百褶裙，白色堆堆袜，棕色乐福鞋，酒红羊绒围巾',
+        });
+        assert.match(promptOut, /挺括纯棉白衬衫/);
+        assert.match(promptOut, /及膝深蓝羊毛百褶裙/);
+        assert.match(promptOut, /复古低跟棕皮乐福鞋/);
+        assert.match(promptOut, /柔软棉质白色中筒堆堆袜/);
+        assert.match(promptOut, /宽松蓬松酒红色羊绒围巾/);
+        const cleared = lib.upsert({ id: 'top_shirt', category: 'outfits', slot: 'top', name: '白衬衫', appearance: '挺括纯棉白衬衫', clearImages: true });
+        assert.equal(cleared.images.length, 0, 'clearImages 应清空原有参考图');
+
+        // 验证 extensions 面板「场景」计数不为 0 且存在参考图上传控件
+        const extSnap14 = await world.panelInvoke('extensions', 'snapshot', []);
+        const extRoot14 = doc.createElement('div');
+        await panels.extensions.mount({ root: extRoot14, language: 'zh', invoke: async () => extSnap14, timeout: () => 0 });
+        assert.match(extRoot14.textContent, /场景 \(3\)/);
+        assert.match(extRoot14.textContent, /点击选择或拖入/);
+        const outfitsCatBtn = findAll(extRoot14, (n) => n.attrs?.['data-lib-cat'] === 'outfits')[0];
+        assert.ok(outfitsCatBtn);
+        outfitsCatBtn.click();
+        assert.ok(findAll(extRoot14, (n) => n.attrs?.['data-outfit-slot'] === 'scarf').length === 1);
+      } finally {
+        rmSync(libDir, { recursive: true, force: true });
+      }
+
+      // 15) 真实 KnowledgeSystemState（unspentPoints / allocated / activeCourses）展示与 Hub 自身名片展示
+      const realKnowSnap = structuredClone(bugFixSnap);
+      realKnowSnap.knowledge = 22.7;
+      realKnowSnap.knowledgeSystem = {
+        version: 2,
+        allocated: { cooking: 5, agri: 4, craft: 3, music: 5, art: 0, general: 0 },
+        unspentPoints: 2,
+        poolProgress: 0.35,
+        insight: 22.7,
+        lastActiveAtMs: {
+          cooking: Date.now(),
+          agri: Date.now(),
+          craft: Date.now(),
+          music: Date.now(),
+          art: Date.now(),
+          general: Date.now(),
+        },
+        activeCourses: [
+          {
+            courseId: 'course_music_basic',
+            domain: 'music',
+            tier: 'basic',
+            name: '声乐乐理入门基础班',
+            sessionsTotal: 3,
+            sessionsLeft: 2,
+            enrolledAtMs: Date.now(),
+            expiresAtMs: Date.now() + 14 * 86_400_000,
+          },
+        ],
+        completedCourses: [],
+        inspirationNotes: [],
+      };
+      const realKnowRoot = doc.createElement('div');
+      await panels.growth.mount({ root: realKnowRoot, language: 'zh', invoke: async () => realKnowSnap, timeout: () => 0 });
+      assert.match(realKnowRoot.textContent, /未分配学识点.*2/);
+      assert.match(realKnowRoot.textContent, /音乐.*5/);
+      assert.match(realKnowRoot.textContent, /厨艺.*5/);
+      assert.match(realKnowRoot.textContent, /农牧.*4/);
+      assert.match(realKnowRoot.textContent, /手作.*3/);
+      assert.match(realKnowRoot.textContent, /在读研修班（至多 2 个，当前 1）/);
+      assert.match(realKnowRoot.textContent, /声乐乐理入门基础班/);
+      assert.match(realKnowRoot.textContent, /余 2\/3 课时/);
+
+      const mailSnap15 = structuredClone(bugFixSnap);
+      mailSnap15.hub = {
+        enabled: true,
+        configured: true,
+        url: 'https://hub.example.test',
+        petId: 'pet_self_88',
+        displayName: '克罗艾的小银鱼',
+        authError: '',
+        residents: [],
+        conversations: [],
+        unreadMail: 0,
+      };
+      const mailRoot15 = doc.createElement('div');
+      await panels.mail.mount({ root: mailRoot15, language: 'zh', invoke: async () => mailSnap15, timeout: () => 0 });
+      assert.match(mailRoot15.textContent, /我的 Hub 名片：克罗艾的小银鱼/);
+      assert.match(mailRoot15.textContent, /ID：pet_self_88/);
+      assert.match(mailRoot15.textContent, /复制 ID/);
+
+      // 16) 2.1.5 审查修复回归：外地不填 what 调 life_work 不死循环 / findJob 结尾匹配防误判 / 穿搭部分命中不丢单品
+      assert.equal(findJob('端盘子赚钱')?.id, 'waiter');
+      assert.equal(findJob('菜市场搬货')?.id, 'porter');
+      assert.equal(findJob('去街上发传单打工')?.id, 'flyer');
+      assert.equal(findJob('电工师傅来修灯'), null);
+      assert.equal(findJob('听厨师讲做菜'), null);
+      assert.equal(findJob('看店里新到的书'), null);
+
+      const libPartialDir = mkdtempSync(join(tmpdir(), 'life-lib-partial-'));
+      const stayWorkDir = mkdtempSync(join(tmpdir(), 'life-stay-work-'));
+      try {
+        const libP = new ImageLibrary(libPartialDir);
+        libP.upsert({ id: 'top_sw', category: 'outfits', slot: 'top', name: '米白毛衣', appearance: '蓬松米白色麻花毛衣' });
+        libP.upsert({ id: 'bot_pl', category: 'outfits', slot: 'bottom', name: '百褶裙', appearance: '深咖色中长百褶裙' });
+        const partialPrompt = libP.composeVisualPrompt({
+          label: '散步',
+          outfitHint: '米白毛衣、百褶裙、乐福鞋、珍珠耳钉',
+        });
+        assert.match(partialPrompt, /蓬松米白色麻花毛衣/);
+        assert.match(partialPrompt, /深咖色中长百褶裙/);
+        assert.match(partialPrompt, /乐福鞋/);
+        assert.match(partialPrompt, /珍珠耳钉/);
+
+        writeFileSync(join(stayWorkDir, 'journey-public.json'), JSON.stringify({
+          schema: 1,
+          phase: 'staying',
+          cityId: 'singapore',
+          cityName: '新加坡',
+          homeName: '兰州',
+        }));
+        const wStay = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: stayWorkDir, botName: '大肥鱼' });
+        await wStay.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, blobs: [] }) });
+        wStay.state.job.id = 'book';
+        wStay.state.job.what = '看店';
+        const workTool = wStay.tools().find((t) => t.name === 'life_work');
+        const listRes = await workTool.handler({});
+        assert.match(listRes.text, /当前可接/);
+        assert.doesNotMatch(listRes.text, /不填 what 调一次 life_work/);
+        await wStay.stop();
+      } finally {
+        rmSync(libPartialDir, { recursive: true, force: true });
+        rmSync(stayWorkDir, { recursive: true, force: true });
+      }
 
       await world.stop();
     } finally {

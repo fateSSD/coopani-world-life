@@ -19,7 +19,7 @@ import {
   type PantryItem,
 } from './farm.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
-import { CERTS, JOBS, TIER_LABEL, certOf, normalizeCityName, jobAllowedAt, type JobTier } from './jobs.ts';
+import { CERTS, JOBS, TIER_LABEL, certOf, jobAllowedAt, normalizeCityName, type JobTier } from './jobs.ts';
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
   jobMaintainKey, equipMaintainName,
@@ -2095,6 +2095,7 @@ export interface CareerOverview {
     owned: boolean;
     price: number;
     need: number;
+    minutes: number;
     chancePct: number;
     unlockJobs: string[];
     verifiedAt?: string;
@@ -2254,6 +2255,7 @@ export function buildCareerOverview(
       owned,
       price: c.price,
       need: c.need,
+      minutes: c.minutes,
       chancePct: Math.round(calcCertChance(know, c.need, certMoodDelta) * 100),
       unlockJobs: JOBS.filter((j) => j.cert === c.name).map((j) => j.name),
       ...(owned && verifiedIso ? { verifiedAt: verifiedIso } : {}),
@@ -2299,12 +2301,24 @@ export function buildCareerOverview(
     };
   });
 
+  const phaseNow: 'home' | 'staying' | 'traveling' = buffs.phase === 'traveling'
+    ? 'traveling'
+    : buffs.phase === 'staying'
+      ? 'staying'
+      : 'home';
+  const curCityNow = buffs.currentCity || '兰州';
   const jobs = JOBS.map((j) => {
     const missing: string[] = [];
-    if (buffs.phase === 'traveling' && !jobAllowedAt(j, 'traveling', buffs.currentCity)) {
-      missing.push('在途暂不可接');
-    } else if (buffs.currentCity && j.cities?.length && !j.cities.includes(normalizeCityName(buffs.currentCity))) {
-      missing.push(`限${j.cities.join('/')}本地`);
+    if (!jobAllowedAt(j, phaseNow, curCityNow)) {
+      if (phaseNow === 'traveling') {
+        missing.push('在途暂不可接');
+      } else if (j.cities?.length && !j.cities.includes(normalizeCityName(curCityNow))) {
+        missing.push(`限${j.cities.join('/')}本地`);
+      } else if (phaseNow === 'home') {
+        missing.push('外地短活(出门可接)');
+      } else {
+        missing.push('仅限常驻家本地');
+      }
     }
     if (j.cert && !ownedCerts.has(j.cert)) {
       const c = certOf(j.cert);

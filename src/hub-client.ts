@@ -470,6 +470,32 @@ async function withHubAuthLock<T>(dataDir: string, fn: () => Promise<T>): Promis
   }
 }
 
+/** 将变更后的 `displayName` 同步至 Hub 并原子写回本地凭据缓存；失败时保留原记录，绝不阻断主流程。 */
+export async function syncHubDisplayName(opts: {
+  dataDir: string;
+  auth: HubAuthRecord;
+  displayName: string;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; auth: HubAuthRecord; changed: boolean }> {
+  const desired = String(opts.displayName || '').trim().slice(0, 32);
+  if (!desired || desired === opts.auth.displayName) {
+    return { ok: true, auth: opts.auth, changed: false };
+  }
+  const patched = await hubPatchMe(opts.auth.hubUrl, opts.auth.token, { displayName: desired }, opts.timeoutMs ?? 6000);
+  if (!patched.ok) {
+    return { ok: false, auth: opts.auth, changed: false };
+  }
+  const next: HubAuthRecord = {
+    ...opts.auth,
+    displayName: patched.displayName || desired,
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    writeHubAuthAtomic(opts.dataDir, next);
+  } catch { /* 本地缓存写回失败不影响本次内存态与远端已更新结果 */ }
+  return { ok: true, auth: next, changed: true };
+}
+
 /**
  * 保证本机持有一份针对 `hubUrl` 的有效身份凭据。
  * - 若 `<dataDir>/coopanion-hub-auth.json` 已存在且匹配同一 `hubUrl`，直接复用；
@@ -1368,18 +1394,63 @@ export async function hubGetMe(
 ): Promise<{
   ok: boolean;
   petId?: string;
+  displayName?: string;
   residency?: { townId: string; townName: string; street: string } | null;
   reason?: string;
 }> {
   const res = await hubRequest<{
     petId: string;
+    displayName?: string;
     residency: { townId: string; townName: string; street: string } | null;
   }>(hubUrl, '/v1/core/pets/me', { token, timeoutMs });
   if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
   return {
     ok: true,
     petId: res.data.petId,
+    ...(typeof res.data.displayName === 'string' && res.data.displayName ? { displayName: res.data.displayName } : {}),
     residency: res.data.residency ?? null,
+  };
+}
+
+export async function hubPatchMe(
+  hubUrl: string,
+  token: string,
+  patch: { displayName?: string; bio?: string; avatarTag?: string },
+  timeoutMs = 4000,
+): Promise<{
+  ok: boolean;
+  petId?: string;
+  displayName?: string;
+  status?: string;
+  code?: string;
+  reason?: string;
+}> {
+  const body: Record<string, string> = {};
+  if (patch.displayName !== undefined) {
+    const clean = String(patch.displayName).trim().slice(0, 32);
+    if (clean) body.displayName = clean;
+  }
+  if (patch.bio !== undefined) body.bio = String(patch.bio).slice(0, 300);
+  if (patch.avatarTag !== undefined) body.avatarTag = String(patch.avatarTag).slice(0, 64);
+  if (!Object.keys(body).length) return { ok: false, code: 'EMPTY_PATCH', reason: '没有要更新的字段' };
+  const res = await hubRequest<{
+    petId: string;
+    displayName: string;
+    status?: string;
+  }>(hubUrl, '/v1/core/pets/me', {
+    method: 'PATCH',
+    token,
+    body,
+    timeoutMs,
+  });
+  if (!res.ok || !res.data) {
+    return { ok: false, code: res.errorCode, reason: res.errorMessage };
+  }
+  return {
+    ok: true,
+    petId: res.data.petId,
+    displayName: res.data.displayName,
+    status: res.data.status,
   };
 }
 
