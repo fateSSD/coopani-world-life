@@ -72,6 +72,7 @@ import {
 import { appendLedgerV2, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange } from './ledger.ts';
 import { archiveMissingModReferences, getMergedRecipes, loadWorkshopCatalog, savePersonalNotebookRecipe, type ModCustomRecipeRaw, type WorkshopCatalog } from './workshop.ts';
 import { ACTIVITY_BIAS_TAGS, buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './rhythm.ts';
+import { moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL } from './home-decor.ts';
 import { pushNotice } from './notice-board.ts';
 import {
@@ -2193,8 +2194,9 @@ export class LifeWorld implements World {
           ? ` 鱼市街这会儿还有街坊摆着摊：${this.marketShowcaseLine(2)}，去逛逛买一份既顶用又攒好心情；手头有巧思也能上鱼市街摆一摊。`
           : '';
         const farmHint = !this.inJourneyTrip(curJ) ? this.buildDayFarmSummary(cur) : '';
-        const noteHint = (this.state.habits.length === 0 && this.state.wants.length === 0 && this.state.watches.length === 0)
-          ? ' 要是心里惦记着什么想买的家伙、想去的地方或固定作息，也可以随手记进账本（life_want / life_habit / life_watch）。'
+        const hasNonPlaceWant = this.state.wants.some((w) => w.kind !== 'place');
+        const noteHint = (this.state.habits.length === 0 || this.state.watches.length === 0 || !hasNonPlaceWant)
+          ? ' 要是心里惦记着什么想买的家伙、想养的规律或一直留意的事，也可以随手记进账本（life_want / life_habit / life_watch / life_rhythm_prefer）。'
           : '';
         return `现在是白天（${DAYPART_LABEL[dayPart(curAt)]}），精力 ${Math.round(this.state.vitals.energy)}，今天还没出过工。`
           + `${jobHint}；手上 ${cash} 元`
@@ -8267,11 +8269,42 @@ export class LifeWorld implements World {
         s.moodlets.map((m) => m.text).join('；'),
         s.moodEffect.effectsText ? `[${s.moodEffect.label}：${s.moodEffect.effectsText}]` : '',
       ].filter(Boolean).join('　·　') || '没什么特别的',
-      'life.has': [
-        s.habits.length ? `常态 ${s.habits.length} 条` : '',
-        s.watches.length ? `在留意 ${s.watches.length} 件` : '',
-        s.wants.length ? `想要 ${s.wants.length} 件` : '',
-      ].filter(Boolean).join('　·　') || '还没有给自己定过什么',
+      'life.has': (() => {
+        const slotName: Record<string, string> = {
+          morning: '早', noon: '午', afternoon: '下午', evening: '傍晚', night: '夜里',
+        };
+        const items: string[] = [];
+        if (s.habits.length) {
+          items.push(`常态 ${s.habits.length} 条（${s.habits.slice(0, 3).map((h) => `${slotName[h.when] || ''}${h.what}`).join('；')}）`);
+        }
+        if (s.watches.length) {
+          items.push(`在留意 ${s.watches.length} 件（${s.watches.slice(0, 3).map((w) => w.what).join('；')}）`);
+        }
+        if (s.wants.length) {
+          items.push(`想要 ${s.wants.length} 件（${s.wants.slice(0, 3).map((w) => w.what).join('；')}）`);
+        }
+        const rhythmNow = buildRhythmUiSnapshot(s.rhythmPrefs, {
+          localHour: herNow(j, now).getHours(),
+          dateKey: localDateKey(herNow(j, now)),
+          saveSalt: this.opts.botName,
+        });
+        if (rhythmNow.mode !== 'off') {
+          items.push(`软节律（${rhythmNow.summary}）`);
+        }
+        if (!s.habits.length || !s.watches.length) {
+          const repeatedKws = !s.habits.length && this.state.tellable.length >= 3
+            ? ['读书', '跑步', '做饭', '洗澡', '逛街', '画画', '拼微缩', '露营']
+              .filter((kw) => this.state.tellable.filter((t) => t.text.includes(kw)).length >= 3)
+              .slice(0, 2)
+            : [];
+          const sprout = repeatedKws.length ? `（近期常做「${repeatedKws.join('、')}」，若成了习惯可用 life_habit 记下）` : '';
+          if (!items.length) {
+            return `生活意向账本暂时空着 —— 有自己的固定作息偏好、正在留心的事或想买的东西，记得随时记进 life_habit / life_watch / life_want / life_rhythm_prefer${sprout}`;
+          }
+          items.push(`另：常态/留意账本还空着，有固定作息或留意的事可记入 life_habit / life_watch / life_rhythm_prefer${sprout}`);
+        }
+        return items.join('　·　');
+      })(),
       'life.pending': s.pending.length
         ? s.pending.map((x) => `- ${x.what}（卡在${PENDING_BLOCK_LABEL[x.blocked]}）`).join('\n')
         : '（没有悬着的事）',
@@ -9761,7 +9794,10 @@ export class LifeWorld implements World {
         knowledgeSystem: s.knowledgeSystem,
         courseCatalog: COURSE_CATALOG,
         knowledgeDomainLabels: KNOWLEDGE_DOMAIN_LABEL,
-        moodFacets: s.moodFacets,
+        moodFacets: (() => {
+          const dom = moodDominantLabel(s.moodFacets, s.mood);
+          return { ...s.moodFacets, dominantLabel: dom.label, dominantTone: dom.tone };
+        })(),
         mood: s.mood,
         rhythm: buildRhythmUiSnapshot(s.rhythmPrefs, {
           localHour: at.getHours(),

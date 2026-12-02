@@ -1544,7 +1544,8 @@ const panels = {
           moodBox.style.paddingTop = '8px';
           moodBox.style.borderTop = '1px dashed var(--border-soft)';
           const mTop = el('div', 'lf-mkt-head');
-          mTop.append(el('strong', 'lf-num', `综合心情 ${moodVal}/100`), el('span', 'lf-chip', mf.dominantLabel || '安稳平静'));
+          const domToneCls = mf.dominantTone ? `lf-chip ${mf.dominantTone}` : 'lf-chip';
+          mTop.append(el('strong', 'lf-num', `综合心情 ${moodVal}/100`), el('span', domToneCls, mf.dominantLabel || '安稳平静'));
           const mBtn = el('button', 'lf-btn sm', foldOpen.moodDetail ? '收起五维 ▴' : '展开五维 ▾');
           mBtn.type = 'button';
           mBtn.addEventListener('click', () => { foldOpen.moodDetail = !foldOpen.moodDetail; render(lastSnap); });
@@ -1589,21 +1590,28 @@ const panels = {
             const scaleTxt = item.scale === 'big' ? '（长期）' : '';
             return `${whenTxt}${raw}${scaleTxt}`;
           };
+          const goalChips = (d.goals || []).map((g) => {
+            if (g.done) return `${g.what}（已达成 ✓）`;
+            if (g.need > 0) return `${g.what}（${Math.round((d.money && d.money.cash) || 0)}/${g.need}）`;
+            return String(g.what || '').trim();
+          }).filter(Boolean);
+          const ownWants = (d.wants || []).map(intentText).filter(Boolean);
           const wishes = (d.journey && Array.isArray(d.journey.wishes) ? d.journey.wishes : [])
             .map(intentText).filter(Boolean).map((w) => `${w}（环游心愿）`);
-          const combinedWants = [...(d.wants || []).map(intentText).filter(Boolean), ...wishes];
           const intentRows = [
-            ['常态 habit', (d.habits || []).map(intentText).filter(Boolean)],
-            ['在留意 watch', (d.watches || []).map(intentText).filter(Boolean)],
-            ['想要/想去 want', combinedWants],
+            ['长期目标 goal', goalChips, 4],
+            ['常态 habit', (d.habits || []).map(intentText).filter(Boolean), 6],
+            ['在留意 watch', (d.watches || []).map(intentText).filter(Boolean), 6],
+            ['生活想头 want', ownWants, 6],
+            ...(wishes.length ? [['环游心愿', wishes, 6]] : []),
           ];
-          for (const [lab, arr] of intentRows) {
+          for (const [lab, arr, limit] of intentRows) {
             const line = el('div', 'lf-form-row');
             line.append(el('span', 'lf-muted', `${lab}：`));
             if (!arr.length) {
               line.append(el('span', 'lf-muted', '暂无'));
             } else {
-              for (const txt of arr.slice(0, 6)) line.append(el('span', 'lf-chip', String(txt)));
+              for (const txt of arr.slice(0, limit)) line.append(el('span', 'lf-chip', String(txt)));
             }
             rhythmCard.append(line);
           }
@@ -1614,10 +1622,15 @@ const panels = {
             for (const x of (d.pledges || [])) pChips.append(el('span', 'lf-chip info', `说好了：${x.what}`));
             rhythmCard.append(pChips);
           }
-          if (d.rhythm && d.rhythm.mode !== 'off' && d.rhythm.summaryText) {
-            const rSoft = el('p', 'lf-muted', `🍃 今日体感倾向：${d.rhythm.summaryText}（仅供参考）`);
+          const rhythmTxt = d.rhythm && (d.rhythm.summaryText || d.rhythm.summary);
+          if (d.rhythm && d.rhythm.mode !== 'off' && rhythmTxt) {
+            const rSoft = el('p', 'lf-muted', `🍃 今日体感倾向：${rhythmTxt}（仅供参考）`);
             rSoft.style.marginTop = '8px';
             rhythmCard.append(rSoft);
+          } else {
+            const rOff = el('p', 'lf-muted', '🍃 软节律：自然随缘（未开启；聊天里聊起作息偏好时可由她自主开启）');
+            rOff.style.marginTop = '8px';
+            rhythmCard.append(rOff);
           }
 
           // 4) 4/5 期插件插槽：overview_widgets

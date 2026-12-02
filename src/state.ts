@@ -140,8 +140,8 @@ import {
   type CourseDef, type CourseTier, type KnowledgeDomain, type KnowledgeSystemState,
 } from './knowledge.ts';
 import {
-  applyMoodFacetDelta, applyTravelMoodDelta, computeTotalMood, defaultMoodFacets,
-  moodFacetModifiers, normMoodFacets, regressMoodFacets,
+  actMoodFacetDelta, applyMoodFacetDelta, applyTravelMoodDelta, computeTotalMood, defaultMoodFacets,
+  driftMoodFacetsFromBody, moodDominantLabel, moodFacetModifiers, normMoodFacets, regressMoodFacets,
   type MoodFacets,
 } from './mood-facets.ts';
 import {
@@ -2761,6 +2761,12 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             ...(streakNotice ? { streakNotice } : {}),
           });
         } else {
+          if (!outOfCash && state.moodFacets) {
+            const actDelta = actMoodFacetDelta(actTask.id);
+            if (Object.keys(actDelta).length > 0) {
+              state.moodFacets = applyMoodFacetDelta(state.moodFacets, actDelta);
+            }
+          }
           if (actTask.mood && !outOfCash) {
             const extraSocialHrs = socialMoodBonus > 0 && ['meet', 'chat', 'mall', 'karaoke', 'picnic', 'live_show'].includes(actTask.id)
               ? Math.min(3, socialMoodBonus * 0.5)
@@ -3047,6 +3053,16 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       kind: mood.kind,
       expiresAt: new Date(now.getTime() + (mood.kind === 'good' ? 4 : 2) * 3_600_000).toISOString(),
     });
+    if (state.moodFacets) {
+      state.moodFacets = applyMoodFacetDelta(
+        state.moodFacets,
+        w.reason === 'enough'
+          ? { fatigue: -18, cozy: 8, focus: 8, gloom: -6 }
+          : w.reason === 'hungry'
+            ? { gloom: 10, fatigue: 6, cozy: -6 }
+            : { fatigue: 6, gloom: 4, focus: -5 },
+      );
+    }
     remember(
       state,
       w.reason === 'hungry'
@@ -3269,10 +3285,30 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     }
   }
 
-  /* 五维心情 6h 自然回归与总心情同步。 */
-  state.moodFacets = regressMoodFacets(state.moodFacets ?? defaultMoodFacets(), hours, {
+  /* 五维心情 6h 自然回归 + 实时身体/作息驱动与总心情同步。 */
+  const regressedMood = regressMoodFacets(state.moodFacets ?? defaultMoodFacets(), hours, {
     inTrip: inTripNow,
     badWeather: ext?.badWeather,
+  });
+  const activeGoodMoods = state.moodlets.filter((m) => m.kind === 'good' && Date.parse(m.expiresAt) > to).length;
+  const activeBadMoods = state.moodlets.filter((m) => m.kind === 'bad' && Date.parse(m.expiresAt) > to).length;
+  const homeTierMoodBonus = state.home.tier === 'villa' ? 9 : state.home.tier === 'new' ? 6 : state.home.tier === 'old' ? 3 : 0;
+  state.moodFacets = driftMoodFacetsFromBody(regressedMood, hours, {
+    vitals: state.vitals,
+    homeTierBonus: homeTierMoodBonus,
+    goodMoodlets: activeGoodMoods,
+    badMoodlets: activeBadMoods,
+    conditionsCount: state.conditions.length,
+    hasOverwork: state.conditions.some((c) => c.id === 'overwork'),
+    hasCold: state.conditions.some((c) => c.id === 'cold'),
+    hasHangover: state.conditions.some((c) => c.id === 'hangover'),
+    hasInjury: state.conditions.some((c) => c.id === 'injury'),
+    workedToday: state.job.lastAt === localDateKey(now),
+    certsCount: state.job.certs.length,
+    inTrip: inTripNow,
+    traveling: ext?.phase === 'traveling',
+    softTransit: themeCruise || riverCruise || regularCruise || scenicTrain || campervan,
+    sleepHours: sleepHours + nightSlept,
   });
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
@@ -4721,6 +4757,12 @@ export function applyCert(
     if (state.certWarnedCycle) delete state.certWarnedCycle[c.name];
     if (state.certExpiredPendingRenew) delete state.certExpiredPendingRenew[c.name];
     clearMatchingWantAndPending(state, [c.name]);
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { pride: 12, focus: 4, gloom: -6 });
+    const hb = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor) : null;
+    state.mood = computeTotalMood(state.moodFacets, {
+      comfortTitleBonus: hb?.comfortTitleMoodBonus ?? 0,
+      cabinetBonus: hb?.cabinetMoodBonus ?? 0,
+    });
     remember(state, `考下了${c.name}，花了 ${c.price} 元。`, now);
     state.updatedAt = now.toISOString();
     return { ok: true, passed: true, chance, cert: c.name, paid: c.price, cash: state.money.cash, ...(moodNote ? { moodNote } : {}) };
@@ -4733,6 +4775,12 @@ export function applyCert(
     text: `${c.name}没考过，白花了 ${c.price} 块`,
     kind: 'bad',
     expiresAt: new Date(now.getTime() + 6 * 3_600_000).toISOString(),
+  });
+  state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { gloom: 10, pride: -5, fatigue: 4 });
+  const hbFail = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor) : null;
+  state.mood = computeTotalMood(state.moodFacets, {
+    comfortTitleBonus: hbFail?.comfortTitleMoodBonus ?? 0,
+    cabinetBonus: hbFail?.cabinetMoodBonus ?? 0,
   });
   noteAutoPending(
     state,
@@ -5315,6 +5363,14 @@ export function applySpend(
         kind,
         expiresAt: new Date(now.getTime() + hrs * 3_600_000).toISOString(),
       });
+      state.moodFacets = applyMoodFacetDelta(
+        state.moodFacets ?? defaultMoodFacets(),
+        kind === 'good' ? { cozy: 4, gloom: -3, pride: 2 } : { gloom: 5, fatigue: 3 },
+      );
+      state.mood = computeTotalMood(state.moodFacets, {
+        comfortTitleBonus: state.homeDecor ? computeHomePassiveBonuses(state.homeDecor).comfortTitleMoodBonus : 0,
+        cabinetBonus: state.homeDecor ? computeHomePassiveBonuses(state.homeDecor).cabinetMoodBonus : 0,
+      });
     }
     if (pay > 0) {
       debitWallet(state, { amount: pay, scope: 'basic_living' });
@@ -5551,6 +5607,13 @@ export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult 
       remember(state, `目标达成了：${g.what}。`, now);
     }
   }
+
+  state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { pride: 10, cozy: 8, gloom: -6 });
+  const hbMove = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor) : null;
+  state.mood = computeTotalMood(state.moodFacets, {
+    comfortTitleBonus: hbMove?.comfortTitleMoodBonus ?? 0,
+    cabinetBonus: hbMove?.cabinetMoodBonus ?? 0,
+  });
 
   remember(state, `搬到${q.label}了。`, now);
   state.updatedAt = now.toISOString();
@@ -6073,6 +6136,12 @@ export function applyBuyHomeItem(
   }
   const deb = debitWallet(state, { amount: item.price, scope: 'own_only' });
   if (!deb.ok) {
+    noteAutoWant(
+      state,
+      { what: `置办「${item.name}」（¥${item.price}）`, kind: 'thing', scale: item.price >= 300 ? 'big' : 'small', note: '差钱没买成' },
+      now,
+      item.name,
+    );
     return {
       ok: false,
       reason: `置办「${item.name}」需要 ${item.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
@@ -6087,8 +6156,10 @@ export function applyBuyHomeItem(
     state.homeDecor.placed[slotKey] = item.id;
     placed = true;
   }
+  clearMatchingWantAndPending(state, [item.name]);
+  state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { cozy: 5, pride: 3 });
   const hb = computeHomePassiveBonuses(state.homeDecor);
-  state.mood = computeTotalMood(state.moodFacets ?? defaultMoodFacets(), {
+  state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
   });
@@ -6128,12 +6199,23 @@ export function applyEnrollCourse(
   if (!course) {
     return { ok: false, reason: `未找到「${domain}/${tier}」对应课程。`, paid: 0, cash: state.money.cash };
   }
+  const recordEnrollWant = () => noteAutoWant(
+    state,
+    { what: `报名「${course.name}」（¥${course.tuition}）`, kind: 'thing', scale: course.tuition >= 200 ? 'big' : 'small', note: '差学费没报成' },
+    now,
+    course.name,
+  );
   const chk = canEnrollCourse(state.knowledgeSystem, course, state.money.ownCash ?? 0, nowMs);
-  if (!chk.ok) return { ok: false, reason: chk.reason, paid: 0, cash: state.money.cash };
+  if (!chk.ok) {
+    if (chk.reason?.includes('学费')) recordEnrollWant();
+    return { ok: false, reason: chk.reason, paid: 0, cash: state.money.cash };
+  }
   const deb = debitWallet(state, { amount: course.tuition, scope: 'own_only' });
   if (!deb.ok) {
+    recordEnrollWant();
     return { ok: false, reason: `学费 ${course.tuition} 元（仅限自有资金 ownCash）不足。`, paid: 0, cash: state.money.cash };
   }
+  clearMatchingWantAndPending(state, [course.name]);
   state.knowledgeSystem.activeCourses.push({
     courseId: course.id,
     domain: course.domain,

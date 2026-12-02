@@ -13,9 +13,9 @@ import {
   addKnowledgeProgress, allocateKnowledgePoints, decayKnowledge, normKnowledgeSystem,
 } from '../src/knowledge.ts';
 import {
-  applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, moodFacetModifiers, regressMoodFacets,
+  applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, moodDominantLabel, moodFacetModifiers, regressMoodFacets,
 } from '../src/mood-facets.ts';
-import { advance, applyAttendCourse, applyEnrollCourse, freshState } from '../src/state.ts';
+import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applySpend, freshState } from '../src/state.ts';
 import { LifeWorld } from '../src/world.ts';
 
 function mkDir() {
@@ -241,4 +241,66 @@ test('P2-4：3 种肥料 + 3 种特种饲料 + 2 项工作台无鱼配方 + 五�
   assert.equal(mf0.fatigue - regHome.fatigue, 3);
   assert.equal(mf0.fatigue - regTrip.fatigue, 1.5);
   assert.ok(computeTotalMood(mf0) >= 0 && computeTotalMood(mf0) <= 100);
+});
+
+test('P2-4：五维心情不再全局死锁，连续 1 分钟 tick / 低精力过劳 / 睡饱醒来 / 活动考证 / 旅途反哺均实时驱动变化', () => {
+  // 1) 连续 60 次 1 分钟 tick：高精度下不再被 0.1 量化冻死，且过劳+低精力会显著抬高疲惫与郁闷
+  const t0 = new Date('2026-12-02T09:00:00+08:00');
+  const s = freshState(t0);
+  s.vitals = { food: 90, energy: 15, clean: 34, fun: 40, social: 32 };
+  s.conditions.push({
+    id: 'overwork',
+    since: t0.toISOString(),
+    until: new Date(t0.getTime() + 24 * 3_600_000).toISOString(),
+    text: '过劳静养中',
+  });
+  let cur = t0;
+  for (let i = 0; i < 60; i++) {
+    cur = new Date(cur.getTime() + 60_000);
+    advance(s, cur);
+  }
+  assert.ok(s.moodFacets.fatigue > 35, `连续 1 分钟 tick 后疲惫应上升 (>35)，实际 ${s.moodFacets.fatigue}`);
+  assert.ok(s.moodFacets.gloom > 18, `过劳与偏低需求下郁闷应上升 (>18)，实际 ${s.moodFacets.gloom}`);
+  assert.ok(s.moodFacets.focus < 50, `低精力+过劳下专注应下降 (<50)，实际 ${s.moodFacets.focus}`);
+
+  // 再推 2 小时达到显著疲惫并切出「有些疲惫」标签
+  advance(s, new Date(cur.getTime() + 2 * 3_600_000));
+  assert.ok(s.moodFacets.fatigue >= 65, `持续过劳疲惫应 >=65，实际 ${s.moodFacets.fatigue}`);
+  const domTired = moodDominantLabel(s.moodFacets, s.mood);
+  assert.equal(domTired.label, '有些疲惫');
+  assert.ok((s.mood ?? 58) < 55, `综合心情应随疲惫郁闷下降，实际 ${s.mood}`);
+
+  // 2) 睡满 8 小时醒来后疲惫回落、惬意与专注上升
+  const sleepStart = new Date('2026-12-02T22:00:00+08:00');
+  const sSleep = freshState(sleepStart);
+  sSleep.vitals = { food: 90, energy: 25, clean: 90, fun: 80, social: 80 };
+  sSleep.moodFacets = { cozy: 48, focus: 40, pride: 50, fatigue: 72, gloom: 35 };
+  assert.equal(applyAct(sSleep, 'sleep', sleepStart).ok, true);
+  const wakeRes = advance(sSleep, new Date(sleepStart.getTime() + 8 * 3_600_000));
+  assert.equal(wakeRes.woke?.reason, 'enough');
+  assert.ok(sSleep.moodFacets.fatigue < 35, `睡饱 8h 后疲惫应明显回落，实际 ${sSleep.moodFacets.fatigue}`);
+  assert.ok(sSleep.moodFacets.cozy > 55 && sSleep.moodFacets.focus > 50);
+
+  // 3) 日常活动（feast）、考证、旅途反哺（applySpend）均可推高五维心情
+  const tAct = new Date('2026-12-02T12:00:00+08:00');
+  const sAct = freshState(tAct);
+  sAct.money.ownCash = 1000;
+  sAct.money.cash = 1000;
+  assert.equal(applyAct(sAct, 'feast', tAct).ok, true);
+  advance(sAct, new Date(tAct.getTime() + 65 * 60_000));
+  assert.ok(sAct.moodFacets.cozy > 58, `吃顿好的应提升惬意，实际 ${sAct.moodFacets.cozy}`);
+
+  const beforePride = sAct.moodFacets.pride;
+  const certRes = applyCert(sAct, '护工证', new Date(tAct.getTime() + 70 * 60_000), 0.01);
+  assert.equal(certRes.passed, true);
+  assert.ok(sAct.moodFacets.pride >= beforePride + 10, '考过证书应明显提升成就感');
+
+  const beforeCozy = sAct.moodFacets.cozy;
+  applySpend(sAct, [{
+    id: 'sp-mood-test',
+    amount: 0,
+    note: '旅途好心情',
+    moodlet: { text: '湖边风很软', kind: 'good', hours: 3 },
+  }], new Date(tAct.getTime() + 80 * 60_000));
+  assert.ok(sAct.moodFacets.cozy > beforeCozy, '旅途正向反哺应推动五维惬意上升');
 });

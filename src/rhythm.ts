@@ -326,6 +326,7 @@ export function buildRhythmUiSnapshot(
 ): {
   readOnly: true;
   mode: RhythmMode;
+  modeLabel: string;
   timeBlock: TimeBlock;
   archetypeLabel?: string;
   morningBias?: string;
@@ -333,30 +334,38 @@ export function buildRhythmUiSnapshot(
   eveningBias?: string;
   preferredBedHour?: number;
   summary: string;
+  summaryText: string;
 } {
   const norm = normRhythmPrefs(prefs);
   const timeBlock = resolveTimeBlock(ctx.localHour);
   if (norm.mode === 'off') {
-    return { readOnly: true, mode: 'off', timeBlock, summary: '未开启时段节律倾向' };
+    const summary = '未开启时段节律倾向';
+    return { readOnly: true, mode: 'off', modeLabel: '自然随缘', timeBlock, summary, summaryText: summary };
   }
   if (norm.mode === 'random_rhythm') {
     const { archetype } = resolveDailyArchetype(ctx.dateKey, ctx.saveSalt);
+    const summary = `自然节律 · ${ARCHETYPE_LABEL[archetype]}（软参考，非日程表）`;
     return {
       readOnly: true,
       mode: 'random_rhythm',
+      modeLabel: '自然随机节律',
       timeBlock,
       archetypeLabel: ARCHETYPE_LABEL[archetype],
-      summary: `自然节律 · ${ARCHETYPE_LABEL[archetype]}（软参考，非日程表）`,
+      summary,
+      summaryText: summary,
     };
   }
+  const summary = formatRhythmDeferredSnapshot(norm, { ...ctx, bypassSoftRhythm: false }) || '自主时段偏好';
   return {
     readOnly: true,
     mode: 'self_rhythm',
+    modeLabel: '自主时段偏好',
     timeBlock,
     ...(norm.morningBias ? { morningBias: BIAS_TAG_LABEL[norm.morningBias] } : {}),
     ...(norm.afternoonBias ? { afternoonBias: BIAS_TAG_LABEL[norm.afternoonBias] } : {}),
     ...(norm.eveningBias ? { eveningBias: BIAS_TAG_LABEL[norm.eveningBias] } : {}),
     ...(norm.preferredBedHour !== undefined ? { preferredBedHour: norm.preferredBedHour } : {}),
-    summary: formatRhythmDeferredSnapshot(norm, { ...ctx, bypassSoftRhythm: false }) || '自主时段偏好',
+    summary,
+    summaryText: summary,
   };
 }

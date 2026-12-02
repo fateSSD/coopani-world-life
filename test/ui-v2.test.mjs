@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { buildUiSnapshotV2 } from '../src/ui-v2.ts';
+import { applyBuyHomeItem, applyEnrollCourse } from '../src/state.ts';
+import { buildRhythmUiSnapshot } from '../src/rhythm.ts';
 import { LifeWorld } from '../src/world.ts';
 
 function makeDom() {
@@ -141,7 +143,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       globalThis.document = doc;
       globalThis.window = { document: doc };
 
-      const panelMod = await import(`../web/panel-2.1.2.js?uiv2=${Date.now()}`);
+      const panelMod = await import(`../web/panel-2.1.3.js?uiv2=${Date.now()}`);
       const panels = panelMod.default.panels;
 
       // 1) 验证 Design Tokens 与响应式 CSS 注入
@@ -520,10 +522,61 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
         .map((c) => c.textContent || '')
         .join('\n')
         + (doc.head?.children || []).map((c) => c.textContent || '').join('\n');
-      const panelSrc = readFileSync(new URL('../web/panel-2.1.2.js', import.meta.url), 'utf8');
+      const panelSrc = readFileSync(new URL('../web/panel-2.1.3.js', import.meta.url), 'utf8');
       assert.ok(panelSrc.includes('.lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }'));
       assert.ok(panelSrc.includes('.lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }'));
       assert.ok(typeof styleText === 'string');
+
+      // 12) 五维心情标签、长期目标 goal、生活想头不被环游心愿挤丢、软节律 summaryText 对齐、差钱自动写 want 与 life.has 内容透出
+      const rhySnap = buildRhythmUiSnapshot({ mode: 'self_rhythm', morningBias: 'study_learn', preferredBedHour: 23 }, { localHour: 9, dateKey: '2026-12-02', saveSalt: 'fish' });
+      assert.equal(rhySnap.summaryText, rhySnap.summary);
+      assert.equal(rhySnap.modeLabel, '自主时段偏好');
+
+      patchSnap.goals = [{ id: 'g-home-new', what: '攒够 5200，搬到新小区', need: 5200, done: false }];
+      patchSnap.wants = [{ id: 'w-life-1', what: '买一把机械键盘', scale: 'big', kind: 'thing', since: now.toISOString(), note: '' }];
+      patchSnap.journey = { ...(patchSnap.journey || {}), wishes: ['1', '2', '3', '4', '5', '6', '7'].map((n) => `城市${n}`) };
+      patchSnap.rhythm = rhySnap;
+      patchSnap.moodFacets = { cozy: 50, focus: 45, pride: 50, fatigue: 72, gloom: 25, dominantLabel: '有些疲惫', dominantTone: 'warn' };
+      const pRhythmRoot = doc.createElement('div');
+      await panels.now.mount({ root: pRhythmRoot, language: 'zh', invoke: async () => patchSnap, timeout: () => 0 });
+      assert.match(pRhythmRoot.textContent, /有些疲惫/);
+      assert.match(pRhythmRoot.textContent, /长期目标 goal/);
+      assert.match(pRhythmRoot.textContent, /攒够 5200，搬到新小区（3000\/5200）/);
+      assert.match(pRhythmRoot.textContent, /生活想头 want/);
+      assert.match(pRhythmRoot.textContent, /买一把机械键盘（长期）/);
+      assert.match(pRhythmRoot.textContent, /环游心愿/);
+      assert.match(pRhythmRoot.textContent, /今日体感倾向：/);
+      assert.match(pRhythmRoot.textContent, /看书进修/);
+
+      // 关闭软节律时也显式告知「自然随缘」
+      const pOffSnap = structuredClone(patchSnap);
+      pOffSnap.rhythm = buildRhythmUiSnapshot({ mode: 'off' }, { localHour: 9, dateKey: '2026-12-02', saveSalt: 'fish' });
+      const pOffRoot = doc.createElement('div');
+      await panels.now.mount({ root: pOffRoot, language: 'zh', invoke: async () => pOffSnap, timeout: () => 0 });
+      assert.match(pOffRoot.textContent, /软节律：自然随缘/);
+
+      // 买家具/报班差钱自动写 want 并在 envPromptVars()['life.has'] 透出真实内容
+      world.state.money.allowanceCash = 0;
+      world.state.money.ownCash = 10;
+      world.state.money.cash = 10;
+      const buyFail = applyBuyHomeItem(world.state, 'lr_sofa_fabric', now);
+      assert.equal(buyFail.ok, false);
+      assert.ok(world.state.wants.some((w) => w.what.includes('置办')), '买家具差钱应自动记入 wants');
+      const enrollFail = applyEnrollCourse(world.state, 'cooking', 'basic', now);
+      assert.equal(enrollFail.ok, false);
+      assert.ok(world.state.wants.some((w) => w.what.includes('报名')), '报班差钱应自动记入 wants');
+
+      const vars = world.envPromptVars();
+      assert.match(String(vars['life.has']), /想要/);
+      assert.match(String(vars['life.has']), /置办/);
+      assert.match(String(vars['life.has']), /常态\/留意账本还空着/);
+
+      // 补足资金买下家具后，自动消除对应 w-auto want
+      world.state.money.ownCash = 5000;
+      world.state.money.cash = 5000;
+      const buyOk = applyBuyHomeItem(world.state, 'lr_sofa_fabric', now);
+      assert.equal(buyOk.ok, true);
+      assert.equal(world.state.wants.some((w) => w.id.startsWith('w-auto-') && w.what.includes(buyOk.item.name)), false);
 
       await world.stop();
     } finally {

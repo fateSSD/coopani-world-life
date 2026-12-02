@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2.1.3 — 2026-12-02（五维心情动态联动、意向与软节律显化、未遂想头自记）
+
+- **五维心情动态演化与主导情绪词（`src/mood-facets.ts`、`src/state.ts`、`src/world.ts`、`web/panel-2.1.3.js`）**：
+  - `clampMoodVal` 精度由 `0.1` 提升至 `0.0001`，避免 1 分钟级时间推进的微幅漂移与自然回落被吞掉；
+  - 新增 `driftMoodFacetsFromBody` 与 `actMoodFacetDelta`，随饱腹/精力/清爽/社交、忙碌状态、睡眠唤醒原因、考证（`applyCert`）、消费（`applySpend`）、搬家与活动收尾动态联动；
+  - `panelSnapshot().moodFacets` 新增 `dominantLabel` 与 `dominantTone`，面板标签随真实主导维与色调切换。
+- **意向与软节律卡显化修复（`src/rhythm.ts`、`src/world.ts`、`src/state.ts`、`web/panel-2.1.3.js`）**：
+  - `buildRhythmUiSnapshot` 同时返回 `summary` 与 `summaryText`，并在 `mode === 'off'` 时展示 `🍃 软节律：自然随缘...`；
+  - 面板拆开「长期目标 goal」「生活想头 want」「环游心愿」展示，避免 `journey.wishes` 挤占生活想头；
+  - `envPromptVars()['life.has']` 列出具体意向与节律微催促，`day:work` 判定补全 `!hasNonPlaceWant`，`applyBuyHomeItem` 与 `applyEnrollCourse` 在自有资金不足时自动记入 `w-auto-*` 想头。
+
 ## 2.1.2 — 2026-12-02（修复跨夜睡眠被前置扣费覆盖、鱼间信箱时间序兜底及 5 项 UI/报价小修）
 
 - **修复跨夜睡眠恢复被旅途扣费/委托退费提前吞掉**（`src/world.ts`、`src/state.ts`、`src/ranch.ts`）：`tick()` 与 `settleBeforeToolInner()` 改为先执行 `advance()` 推进时间与睡眠结算，再执行 `settleSpendRequests()` 与 `broadcastLife()`；`settleSpendRequests()`、`applySpend()` 与 `tick()` 前置呼出的 `refundExpiredErrand` / `postNeighborFarmErrand(..., { touchUpdatedAt: false })` 不再在 `advance()` 之前将 `updatedAt` 强推到 `now`，彻底杜绝重启瞬间因先结算旅途住宿条子而吞掉整夜精力恢复的问题。
