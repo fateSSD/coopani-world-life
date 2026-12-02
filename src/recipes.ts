@@ -26,7 +26,7 @@ import {
   jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier,
   type OutputQualityId, type SkillDomain, type WorkOutputItem,
 } from './town-life.ts';
-import type { KnowledgeDomain, KnowledgeSystemState } from './knowledge.ts';
+import { KNOWLEDGE_DOMAIN_LABEL, type KnowledgeDomain, type KnowledgeSystemState } from './knowledge.ts';
 import type { HomeDecorState } from './home-decor.ts';
 import {
   applyActiveItemBuff,
@@ -1656,7 +1656,7 @@ export function evaluateWorkbenchRecipe(
       if (cond.equip) bits.push(`有「${findEquip(cond.equip)?.name ?? cond.equip}」`);
       if (cond.equipAll?.length) bits.push(`配齐「${cond.equipAll.map((e) => findEquip(e)?.name ?? e).join(' + ')}」`);
       if (cond.minExp !== undefined) bits.push(`${SKILL_DOMAIN_LABEL[wb.domain]}熟练度 ≥ ${cond.minExp}`);
-      if (cond.knowledgeDomain && cond.minKnowledge !== undefined) bits.push(`${cond.knowledgeDomain} 学识/熟练度 ≥ ${cond.minKnowledge}`);
+      if (cond.knowledgeDomain && cond.minKnowledge !== undefined) bits.push(`${KNOWLEDGE_DOMAIN_LABEL[cond.knowledgeDomain] ?? cond.knowledgeDomain}学识 ≥ ${cond.minKnowledge}`);
       return bits.join(' + ');
     }).join(' / ')}`;
 
@@ -2158,6 +2158,7 @@ export interface CareerOverview {
     ingredients: RecipeEvalResult['ingredients'];
     missingLabels: string[];
     note: string;
+    source?: string;
   }[];
   workbench: {
     id: string;
@@ -2182,6 +2183,7 @@ export interface CareerOverview {
     ingredients: RecipeEvalResult['ingredients'];
     missingLabels: string[];
     note: string;
+    source?: string;
   }[];
   pantrySummary: { itemId: string; name: string; qty: number; kind: string }[];
   cookedDishes: CookedDishItem[];
@@ -2224,6 +2226,8 @@ export function buildCareerOverview(
     equipPriceMult?: number;
     currentCity?: string;
     phase?: 'home' | 'staying' | 'traveling';
+    recipes?: readonly (RecipeDef & { modId?: string; nsId?: string })[];
+    workbench?: readonly (WorkbenchRecipeDef & { modId?: string; nsId?: string })[];
   } = {},
 ): CareerOverview {
   const ownedCerts = new Set(state.job?.certs ?? []);
@@ -2344,27 +2348,32 @@ export function buildCareerOverview(
     };
   });
 
-  const recipes = evaluateAllRecipes(state).map((ev) => ({
-    id: ev.recipe.id,
-    name: ev.recipe.name,
-    tier: ev.recipe.tier,
-    ...(ev.recipe.cityTag ? { cityTag: ev.recipe.cityTag } : {}),
-    unlocked: ev.unlocked,
-    lockReason: ev.lockReason,
-    canCook: ev.canCook,
-    foodGain: ev.recipe.foodGain,
-    funGain: ev.recipe.funGain,
-    energyGain: ev.recipe.energyGain ?? 0,
-    fuelCost: ev.recipe.fuelCost,
-    minutes: ev.recipe.minutes,
-    suggestedPrice: ev.recipe.suggestedPrice,
-    ingredients: ev.ingredients,
-    missingLabels: ev.missingLabels,
-    note: ev.recipe.note,
-  }));
+  const recipes = evaluateAllRecipes(state, buffs.recipes ?? RECIPES).map((ev) => {
+    const modId = (ev.recipe as { modId?: string }).modId;
+    return {
+      id: ev.recipe.id,
+      name: ev.recipe.name,
+      tier: ev.recipe.tier,
+      ...(ev.recipe.cityTag ? { cityTag: ev.recipe.cityTag } : {}),
+      unlocked: ev.unlocked,
+      lockReason: ev.lockReason,
+      canCook: ev.canCook,
+      foodGain: ev.recipe.foodGain,
+      funGain: ev.recipe.funGain,
+      energyGain: ev.recipe.energyGain ?? 0,
+      fuelCost: ev.recipe.fuelCost,
+      minutes: ev.recipe.minutes,
+      suggestedPrice: ev.recipe.suggestedPrice,
+      ingredients: ev.ingredients,
+      missingLabels: ev.missingLabels,
+      note: ev.recipe.note,
+      ...(modId ? { source: `mod:${modId}` } : {}),
+    };
+  });
 
-  const workbench = evaluateAllWorkbenchRecipes(state).map((ev) => {
+  const workbench = evaluateAllWorkbenchRecipes(state, buffs.workbench ?? WORKBENCH_RECIPES).map((ev) => {
     const eff = ev.recipe.effect;
+    const modId = (ev.recipe as { modId?: string }).modId;
     return {
       id: ev.recipe.id,
       station: ev.recipe.station,
@@ -2388,6 +2397,7 @@ export function buildCareerOverview(
       ingredients: ev.ingredients,
       missingLabels: ev.missingLabels,
       note: ev.recipe.note,
+      ...(modId ? { source: `mod:${modId}` } : {}),
     };
   });
 

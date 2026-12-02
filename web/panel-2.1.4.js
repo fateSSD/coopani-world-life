@@ -743,6 +743,15 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-studio-card.ready { border-color: #bfe0cb; background: #f4faf6; }
 .lf-buff-bar { background: var(--cash-own-bg); border: 1px solid #eed6a5; border-radius: 8px; padding: 7px 10px; margin-bottom: 8px; font-size: 12px; color: #7e5214; }
 .lf-eff-line { font-size: 11px; color: #2b593a; background: #edf6f0; border: 1px solid #bfe0cb; border-radius: 5px; padding: 3px 6px; margin-top: 2px; }
+.lf-studio-card.locked { opacity: .82; background: var(--bg-subtle); }
+.lf-lock-line { font-size: 11px; color: var(--state-warn); }
+.lf-ing { display: inline-flex; align-items: center; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-soft); font-variant-numeric: tabular-nums; }
+.lf-ing.ok { background: #edf6f0; border-color: #bfe0cb; color: #2b593a; }
+.lf-ing.miss { background: #fdf0f0; border-color: #f2bcbc; color: var(--state-danger); }
+.lf-q-badge { display: inline-flex; align-items: center; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border-soft); background: var(--bg-subtle); color: var(--text-primary); }
+.lf-q-badge.good { background: #edf6f0; border-color: #bfe0cb; color: #2b593a; }
+.lf-q-badge.fine { background: #eef4fb; border-color: #bfd4ee; color: #25548b; }
+.lf-q-badge.exquisite { background: #fdf3ea; border-color: #e9c28c; color: #8c4d10; font-weight: 650; }
 
 .lf-room-slot { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 3px; }
 .lf-cabinet-cell { border: 1px solid var(--border-soft); border-radius: 10px; padding: 8px; background: var(--bg-canvas); min-height: 74px; display: flex; flex-direction: column; justify-content: space-between; font-size: 12px; }
@@ -2039,6 +2048,7 @@ const panels = {
         let onlyCycle = false;
         let blockedOpen = false;
         let studioTab = 'cooking';
+        let recipeTab = 'all';
         let stallTrackFilter = 'all';
         let lastSnap = null;
         let opMsg = '';
@@ -2087,7 +2097,7 @@ const panels = {
           subCapSlot.innerHTML = '';
           subCapSlot.append(createSubCapsules([
             { id: 'jobs', label: '💼 职业与周期（只读）' },
-            { id: 'workbenches', label: '🛠️ 七大工坊（56产出）' },
+            { id: 'workbenches', label: '🛠️ 厨房菜谱与七大工坊' },
             { id: 'stalls', label: '🧺 鱼市街摆摊（7赛道）' },
             { id: 'farm', label: '🌱 农牧场（用户可代劳）', isAction: true },
           ], subTab, (next) => { subTab = next; render(lastSnap); }));
@@ -2369,7 +2379,7 @@ const panels = {
             studioCard.append(el('p', 'lf-note', `当前不在${homeLabel}，暂不可使用居家实体工坊；已带在行囊的便携成品可随时自用。`));
           }
           const STUDIO_TABS = [
-            ['cooking', '🍳 茶饮·菜谱'],
+            ['cooking', '🍳 厨房·菜谱与茶饮'],
             ['music_studio', '🎵 声乐·录编台'],
             ['art_atelier', '🎨 丹青·画案'],
             ['photo', '📷 影像·暗房台'],
@@ -2405,6 +2415,16 @@ const panels = {
             studioCard.append(el('div', 'lf-buff-bar lf-num', `${bLine}${cCap}`));
           }
 
+          const renderIngRow = (ingredients, emptyMsg) => {
+            const list = Array.isArray(ingredients) ? ingredients : [];
+            if (!list.length) return emptyMsg ? el('div', 'lf-muted', emptyMsg) : null;
+            const ingRow = el('div', 'lf-chips');
+            for (const ing of list) {
+              ingRow.append(el('span', 'lf-ing ' + (ing.ok ? 'ok' : 'miss'), `${ing.label} ${ing.have}/${ing.need}`));
+            }
+            return ingRow;
+          };
+
           const wbMap = {
             cooking: 'tea', music_studio: 'music_studio', art_atelier: 'art_atelier',
             photo: 'photo', craft: 'weave', writing: 'book', labor: 'agro',
@@ -2420,25 +2440,137 @@ const panels = {
             }
             studioCard.append(g);
           } else {
+            if (studioTab === 'cooking') {
+              const cookSec = el('div', 'lf-subsec');
+              const allRecipes = Array.isArray(c.recipes) ? c.recipes : [];
+              const readyRecipes = allRecipes.filter((r) => r.canCook);
+              cookSec.append(el('div', 'lf-subh', `🍳 厨师下厨菜谱（共 ${allRecipes.length} 道 · 材料齐可做 ${readyRecipes.length} 道）`));
+
+              const cookGateChips = el('div', 'lf-chips');
+              cookGateChips.style.marginBottom = '8px';
+              for (const cname of ['厨师证', '健康证', '茶艺咖啡证']) {
+                const ct = allCerts.find((x) => x.name === cname);
+                if (ct) cookGateChips.append(el('span', 'lf-chip ' + (ct.owned ? 'good' : ''), `${ct.owned ? '✓ ' : ''}${ct.name} (${ct.owned ? '已持证' : `过考率 ${ct.chancePct || 0}%`})`));
+              }
+              const gearListCook = Array.isArray(c.gear) ? c.gear : [];
+              for (const gid of ['oven', 'coffee_kit']) {
+                const eq = gearListCook.find((x) => x.id === gid);
+                if (eq) cookGateChips.append(el('span', 'lf-chip ' + (eq.owned ? 'good' : ''), `${eq.owned ? '✓ ' : ''}${eq.name}${eq.owned ? '' : ` (¥${eq.price})`}`));
+              }
+              if (cookGateChips.children.length) cookSec.append(cookGateChips);
+
+              const panSum = Array.isArray(c.pantrySummary) ? c.pantrySummary : [];
+              const panChips = el('div', 'lf-chips');
+              panChips.style.marginBottom = '8px';
+              if (!panSum.length) {
+                panChips.append(el('span', 'lf-chip warn', '储物篮目前空着，去「农牧场」种菜养殖或早市买菜就能按菜谱下厨'));
+              } else {
+                for (const p of panSum) panChips.append(el('span', 'lf-chip good', `${p.name} ×${p.qty}`));
+              }
+              cookSec.append(panChips);
+
+              const dishes = Array.isArray(c.cookedDishes) ? c.cookedDishes : [];
+              if (dishes.length) {
+                const dishRow = el('div', 'lf-chips');
+                dishRow.style.marginBottom = '8px';
+                for (const ds of dishes) {
+                  const qCls = ds.quality === 'exquisite' ? 'exquisite' : (ds.quality === 'fine' ? 'fine' : (ds.quality === 'good' ? 'good' : ''));
+                  const qTxt = ds.qualityLabel ? `【${ds.qualityLabel}】` : '';
+                  dishRow.append(el('span', 'lf-q-badge ' + qCls, `${qTxt}${ds.name} ×${ds.qty}`));
+                }
+                cookSec.append(dishRow);
+              }
+
+              const fTabs = el('div', 'lf-tabs');
+              for (const [tid, tlab] of [
+                ['all', `全部菜谱 (${allRecipes.length})`],
+                ['ready', `材料齐可做 (${readyRecipes.length})`],
+                ['simple', '零门槛简食'],
+                ['chef', '厨师招牌菜'],
+                ['feast', '宴席硬菜'],
+              ]) {
+                const tb = el('button', 'lf-btn sm lf-tab', tlab);
+                tb.type = 'button';
+                tb.setAttribute('data-recipe-tab', tid);
+                if (recipeTab === tid) tb.setAttribute('data-on', '1');
+                tb.addEventListener('click', () => { recipeTab = tid; render(lastSnap); });
+                fTabs.append(tb);
+              }
+              cookSec.append(fTabs);
+
+              const rList = allRecipes.filter((r) => {
+                if (recipeTab === 'ready') return r.canCook;
+                if (recipeTab === 'simple') return r.tier === 'simple';
+                if (recipeTab === 'chef') return r.tier === 'chef';
+                if (recipeTab === 'feast') return r.tier === 'feast';
+                return true;
+              });
+              if (!rList.length) {
+                cookSec.append(el('p', 'lf-muted', '当前筛选下暂无菜谱。'));
+              } else {
+                const rGrid = el('div', 'lf-grid2');
+                for (const rc of rList) {
+                  const cityFeat = detectCityFeature(rc.name, rc.ingredients, rc.note);
+                  const card = el('div', 'lf-studio-card' + (rc.canCook ? ' ready' : (!rc.unlocked ? ' locked' : (cityFeat ? ' city-featured' : ''))));
+                  const top = el('div', 'lf-mkt-head');
+                  top.append(
+                    el('strong', null, `${rc.name}${rc.cityTag ? ` · ${rc.cityTag}` : ''}`),
+                    el('span', 'lf-chip ' + (!rc.unlocked ? '' : (rc.canCook ? 'good' : 'warn')), !rc.unlocked ? '未解锁' : (rc.canCook ? '材料齐 · 可做' : '缺原料')),
+                  );
+                  card.append(top);
+                  const tierTxt = rc.tier === 'feast' ? '宴席硬菜' : (rc.tier === 'simple' ? '零门槛简食' : '厨师招牌菜');
+                  card.append(el('div', 'lf-sec lf-num', `${tierTxt} · 油盐费 ¥${rc.fuelCost ?? 0} · 耗时 ${rc.minutes ?? 0}分 · 建议摊价 ¥${rc.suggestedPrice ?? 0}`));
+                  card.append(el('div', 'lf-sec lf-num', `饱腹+${rc.foodGain ?? 0} · 娱乐+${rc.funGain ?? 0}${rc.energyGain ? ` · 精力+${rc.energyGain}` : ''}`));
+                  if (!rc.unlocked && rc.lockReason) card.append(el('div', 'lf-lock-line', `门槛：${rc.lockReason}`));
+                  const ingRow = renderIngRow(rc.ingredients);
+                  if (ingRow) card.append(ingRow);
+                  const rcBadges = el('div', 'lf-chips');
+                  if (rc.cityTag) rcBadges.append(el('span', 'lf-chip city', `🏙️ ${rc.cityTag}风味`));
+                  if (rc.source && String(rc.source).startsWith('mod:')) rcBadges.append(el('span', 'lf-chip warn', `✨ ${rc.source}`));
+                  if (rcBadges.children.length) card.append(rcBadges);
+                  if (rc.note) card.append(el('div', 'lf-muted', rc.note));
+                  rGrid.append(card);
+                }
+                cookSec.append(rGrid);
+              }
+              studioCard.append(cookSec);
+            }
+
             const wbs = (c.workbench || []).filter((w) => w.station === wbMap[studioTab]);
+            const wbSec = studioTab === 'cooking' ? el('div', 'lf-subsec') : null;
+            if (wbSec) wbSec.append(el('div', 'lf-subh', `🫖 工坊台 · 茶饮焙香台（${wbs.length} 项）`));
             const wGrid = el('div', 'lf-grid2');
             for (const w of wbs) {
               const cityFeat = detectCityFeature(w.name, w.ingredients, w.note);
-              const wc = el('div', 'lf-studio-card' + (cityFeat ? ' city-featured' : (w.canCraft ? ' ready' : '')));
+              const wc = el('div', 'lf-studio-card' + (cityFeat ? ' city-featured' : (w.canCraft ? ' ready' : (!w.unlocked ? ' locked' : ''))));
               const top = el('div', 'lf-mkt-head');
-              top.append(el('strong', null, w.name), el('span', 'lf-chip', w.tierLabel || ''));
+              const wbBadgeTxt = !w.unlocked ? '未解锁' : (w.canCraft ? '材料齐 · 可制作' : '缺原料');
+              const wbBadgeCls = !w.unlocked ? '' : (w.canCraft ? 'good' : 'warn');
+              top.append(el('strong', null, w.name), el('span', 'lf-chip ' + wbBadgeCls, wbBadgeTxt));
               wc.append(top);
-              wc.append(el('div', 'lf-sec lf-num', `垫资 ¥${w.matCost || 0}（ownCash）· 摆摊基价 ¥${w.basePrice || w.suggestedPrice || 0}`));
+              const matCost = Number(w.materialCost ?? w.matCost ?? 0);
+              wc.append(el('div', 'lf-sec lf-num', `辅料费 ¥${matCost}（自有）· 精-${w.energyCost ?? 0} · ${w.minutes ?? 0}分 · 建议摊价 ¥${w.suggestedPrice ?? w.basePrice ?? 0}`));
+              if (!w.unlocked && w.lockReason) wc.append(el('div', 'lf-lock-line', `门槛：${w.lockReason}`));
+              const ingRow = renderIngRow(w.ingredients, '无需储物篮原料（仅耗辅料费与精力）');
+              if (ingRow) wc.append(ingRow);
               if (w.effectSummary) wc.append(el('div', 'lf-eff-line', w.effectSummary));
               const badges = el('div', 'lf-chips');
               if (cityFeat) badges.append(el('span', 'lf-chip city', `🏙️ ${cityFeat}特色工艺/原料`));
-              if (w.effect && w.effect.portable) badges.append(el('span', 'lf-chip info', '🎒 便携'));
-              if (w.effect && w.effect.displayableInCabinet) badges.append(el('span', 'lf-chip own', '🖼️ 可入展柜'));
+              const isPortable = Boolean(w.portable ?? (w.effect && w.effect.portable));
+              const isDisplayable = Boolean(w.displayableInCabinet ?? (w.effect && w.effect.displayableInCabinet));
+              if (isPortable) badges.append(el('span', 'lf-chip info', '🎒 便携'));
+              if (isDisplayable) badges.append(el('span', 'lf-chip own', '🖼️ 可入展柜'));
               if (w.source && String(w.source).startsWith('mod:')) badges.append(el('span', 'lf-chip warn', `✨ ${w.source}`));
               if (badges.children.length) wc.append(badges);
+              if (w.note) wc.append(el('div', 'lf-muted', w.note));
               wGrid.append(wc);
             }
-            studioCard.append(wGrid);
+            if (wbSec) {
+              wbSec.append(wGrid);
+              studioCard.append(wbSec);
+            } else {
+              studioCard.append(wGrid);
+            }
             const domKey = (studioTab === 'music_studio' || studioTab === 'art_atelier') ? 'arts' : studioTab;
             const domJobs = jList.filter((jb) => jb.domain === domKey);
             if (domJobs.length) {

@@ -9087,12 +9087,15 @@ export class LifeWorld implements World {
         const cPhase = this.journey?.installed && (this.journey.phase === 'staying' || this.journey.phase === 'traveling')
           ? this.journey.phase
           : 'home';
+        const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
         return buildCareerOverview(this.state, now, {
           certPassBonus: Number(tb.cert_pass_bonus) || 0,
           qualityLuckBonus: Number(tb.quality_luck_bonus) || 0,
           equipPriceMult: Number(tb.equip_price_mult) || 1,
           currentCity: cCity,
           phase: cPhase,
+          recipes: merged.dishes,
+          workbench: merged.workbenches,
         });
       };
       const marketPayload = () => {

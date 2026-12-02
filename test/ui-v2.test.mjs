@@ -143,7 +143,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       globalThis.document = doc;
       globalThis.window = { document: doc };
 
-      const panelMod = await import(`../web/panel-2.1.3.js?uiv2=${Date.now()}`);
+      const panelMod = await import(`../web/panel-2.1.4.js?uiv2=${Date.now()}`);
       const panels = panelMod.default.panels;
 
       // 1) 验证 Design Tokens 与响应式 CSS 注入
@@ -522,7 +522,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
         .map((c) => c.textContent || '')
         .join('\n')
         + (doc.head?.children || []).map((c) => c.textContent || '').join('\n');
-      const panelSrc = readFileSync(new URL('../web/panel-2.1.3.js', import.meta.url), 'utf8');
+      const panelSrc = readFileSync(new URL('../web/panel-2.1.4.js', import.meta.url), 'utf8');
       assert.ok(panelSrc.includes('.lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }'));
       assert.ok(panelSrc.includes('.lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }'));
       assert.ok(typeof styleText === 'string');
@@ -577,6 +577,43 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       const buyOk = applyBuyHomeItem(world.state, 'lr_sofa_fabric', now);
       assert.equal(buyOk.ok, true);
       assert.equal(world.state.wants.some((w) => w.id.startsWith('w-auto-') && w.what.includes(buyOk.item.name)), false);
+
+      // 13) 2.1.3+ 还原厨师做菜系统与 56 项工坊真实原料/成本展示
+      const careerSnap13 = await world.panelInvoke('career', 'snapshot', []);
+      assert.equal(careerSnap13.career.recipes.length, 45);
+      const careerRoot13 = doc.createElement('div');
+      await panels.career.mount({ root: careerRoot13, language: 'zh', invoke: async () => careerSnap13, timeout: () => 0 });
+      assert.doesNotMatch(careerRoot13.textContent, /垫资\s*¥0（ownCash）/);
+      const recipeBtns = findAll(careerRoot13, (n) => Boolean(n.attrs?.['data-recipe-tab']));
+      assert.equal(recipeBtns.length, 5);
+      const recipeCardsBefore = findAll(careerRoot13, (n) => typeof n.className === 'string' && n.className.includes('lf-studio-card') && n.textContent.includes('油盐费 ¥'));
+      assert.equal(recipeCardsBefore.length, 45);
+      const allRecipeTxt = recipeCardsBefore.map((n) => n.textContent).join('\n');
+      assert.match(allRecipeTxt, /炭烤红薯/);
+      assert.match(allRecipeTxt, /西红柿炖牛腩/);
+      assert.match(allRecipeTxt, /一清二白牛肉面/);
+
+      // 切换宴席硬菜筛选只显示 feast 级菜谱
+      const feastBtn = recipeBtns.find((b) => b.attrs['data-recipe-tab'] === 'feast');
+      assert.ok(feastBtn);
+      feastBtn.click();
+      const feastCards = findAll(careerRoot13, (n) => typeof n.className === 'string' && n.className.includes('lf-studio-card') && n.textContent.includes('油盐费 ¥'));
+      assert.ok(feastCards.length > 0 && feastCards.length < 45);
+      assert.ok(feastCards.every((c) => c.textContent.includes('宴席硬菜')));
+      assert.ok(!feastCards.some((c) => c.textContent.includes('炭烤红薯')));
+
+      // 茶饮等工坊真实展示辅料费、精力/耗时、建议摊价、原料 have/need、门槛与便携/展柜
+      const teaCards = findAll(careerRoot13, (n) => typeof n.className === 'string' && n.className.includes('lf-studio-card') && n.textContent.includes('辅料费 ¥'));
+      assert.equal(teaCards.length, 8);
+      const teaTxt = teaCards.map((n) => n.textContent).join('\n');
+      assert.match(teaTxt, /辅料费 ¥3（自有）· 精-5 · 30分 · 建议摊价 ¥34/);
+      assert.match(teaTxt, /辅料费 ¥16（自有）/);
+      assert.match(teaTxt, /清凉薄荷 0\/1/);
+      assert.match(teaTxt, /洋甘菊与桂花 0\/1/);
+      assert.match(teaTxt, /门槛：/);
+      assert.match(teaTxt, /🎒 便携/);
+      assert.match(teaTxt, /🖼️ 可入展柜/);
+      assert.match(teaTxt, /厨艺学识 ≥ 15/);
 
       await world.stop();
     } finally {
