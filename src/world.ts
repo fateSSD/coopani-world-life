@@ -63,7 +63,7 @@ import {
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL,
   type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type WeatherInfo,
 } from './state.ts';
-import { JOBS, certOf, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
+import { JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
   BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, herNow, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
@@ -72,6 +72,7 @@ import {
 } from './bridge.ts';
 import {
   creditWallet, debitWallet, reconcileExternalCashMutation, resolveStayRefundSplit, resolveWalletRefund, round2, souvenirTripAllowanceRemaining,
+  type WalletAccount,
 } from './wallet.ts';
 import { appendLedgerV2, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange } from './ledger.ts';
 import { archiveMissingModReferences, getMergedRecipes, loadWorkshopCatalog, savePersonalNotebookRecipe, type ModCustomRecipeRaw, type WorkshopCatalog } from './workshop.ts';
@@ -111,6 +112,22 @@ function readSponsorQrDataUrl(): string | null {
   } catch {
     return null;
   }
+}
+
+function splitExpenseLedgerFields(
+  total: number,
+  ownPaid?: number,
+  allowancePaid?: number,
+): { account: WalletAccount; ownDelta: number; allowanceDelta: number } {
+  const own = Math.max(0, round2(Number(ownPaid) || 0));
+  const allow = Math.max(0, round2(Number(allowancePaid) || 0));
+  if (own > 0 && allow > 0) {
+    return { account: 'mixed', ownDelta: -own, allowanceDelta: -allow };
+  }
+  if (allow > 0) {
+    return { account: 'allowance', ownDelta: 0, allowanceDelta: -allow };
+  }
+  return { account: 'own', ownDelta: -round2(total), allowanceDelta: 0 };
 }
 
 export interface LifeWorldOptions {
@@ -2491,10 +2508,14 @@ export class LifeWorld implements World {
             now,
           });
         } else {
+          const cDef = certOf(cr.cert);
+          const domKnow = cDef ? Math.max(0, Math.round(Number(this.state.knowledgeSystem?.allocated?.[cDef.domain] ?? 0))) : 0;
+          const domLabel = cDef ? KNOWLEDGE_DOMAIN_LABEL[cDef.domain] : '通识';
+          const prep = certPrepScore(this.state.knowledge, domKnow);
           this.enqueueNotice({
             id: `certres:${cr.cert}:${Math.round(now.getTime() / 1000)}`,
             type: 'life.cert_result',
-            text: `考场出成绩了：这次「${cr.cert}」没考过${moodBit}（当时把握 ${pct}%），当前见识 ${Math.round(this.state.knowledge)}（需要 ${certOf(cr.cert)?.need ?? 0}）。报名费 ${cr.price} 元不退，先多看书涨点见识明天再战。`,
+            text: `考场出成绩了：这次「${cr.cert}」没考过${moodBit}（当时把握 ${pct}%），${domLabel}学识 ${domKnow}×2 + 见识 ${Math.round(this.state.knowledge)} = 备考分 ${prep}（需要 ${cDef?.need ?? 0}）。报名费 ${cr.price} 元不退，先多读书配点${domLabel}学识明天再战。`,
             trigger: 'flush',
           });
         }
@@ -2509,7 +2530,7 @@ export class LifeWorld implements World {
           note: `${c.label}（邻里代管工钱）`,
         });
       } else if (c.kind === 'act' && c.costPaid > 0) {
-        appendLedger(this.opts.dataDir, {
+        appendLedgerV2(this.opts.dataDir, {
           id: `act-done-${c.id}-${now.getTime().toString(36)}`,
           ts: now.toISOString(),
           kind: 'expense',
@@ -2517,6 +2538,9 @@ export class LifeWorld implements World {
           source: 'life_act',
           payee: c.label,
           note: c.label,
+          ...splitExpenseLedgerFields(c.costPaid, c.costPaidOwn, c.costPaidAllowance),
+          ownAfter: this.state.money.ownCash,
+          allowanceAfter: this.state.money.allowanceCash,
         });
       }
     }
@@ -2594,18 +2618,20 @@ export class LifeWorld implements World {
       });
     }
     for (const w of r.certWarnings ?? []) {
+      const domBit = w.domainLabel ? `（${w.domainLabel}学识 ${w.domainKnowledge ?? 0}×2+见识）` : '';
       this.enqueueNotice({
         id: `certwarn:${w.cert}:${Math.round(now.getTime() / 1000)}`,
         type: 'life.cert_warn',
-        text: `你的「${w.cert}」还有 ${w.daysLeft} 天到月度核验，当前见识 ${w.knowledge} 低于门槛 ${w.need}，请尽快读书或上课补足见识，否则到期会被吊销重考。`,
+        text: `你的「${w.cert}」还有 ${w.daysLeft} 天到月度核验，当前备考分${domBit} ${w.knowledge} 低于门槛 ${w.need}，请尽快读书或给对应学识配点，否则到期会被吊销重考。`,
         trigger: 'flush',
       });
     }
     for (const rv of r.certRevoked ?? []) {
+      const domBit = rv.domainLabel ? `（${rv.domainLabel}学识 ${rv.domainKnowledge ?? 0}×2+见识）` : '';
       this.enqueueNotice({
         id: `certrev:${rv.cert}:${Math.round(now.getTime() / 1000)}`,
         type: 'life.cert_revoked',
-        text: `你的「${rv.cert}」满一个月月度核验时见识只有 ${rv.knowledge}（需 ${rv.need}），证书已被吊销，请重新看书攒够见识再考。`,
+        text: `你的「${rv.cert}」满一个月月度核验时备考分${domBit}只有 ${rv.knowledge}（需 ${rv.need}），证书已被吊销，请重新读书配点再考。`,
         trigger: 'flush',
       });
     }
@@ -3650,19 +3676,30 @@ export class LifeWorld implements World {
     if (legacy.length) {
       const { settled, changed } = applySpend(this.state, legacy, now);
       if (changed) anyChanged = true;
+      const jLegacy = readJourney(this.opts.dataDir, now);
+      const legacyTripId = jLegacy.installed && (jLegacy.phase === 'staying' || jLegacy.phase === 'traveling')
+        ? (jLegacy.cityId || jLegacy.cityName || jLegacy.toName || '')
+        : '';
       for (const s of settled) {
         allSettled.push(s);
         if (s.status === 'applied') {
           const req = legacy.find((x) => x.id === s.id);
-          if (req && req.amount > 0) {
-            appendLedger(this.opts.dataDir, {
+          const paidAmt = s.paid ?? 0;
+          if (req && paidAmt > 0) {
+            appendLedgerV2(this.opts.dataDir, {
               id: `spend-${s.id}`,
               ts: now.toISOString(),
               kind: 'expense',
-              amount: req.amount,
+              amount: paidAmt,
               source: 'journey',
               payee: '途中花费',
               note: req.note || '出行花销',
+              ...splitExpenseLedgerFields(paidAmt, s.ownPaid, s.allowancePaid),
+              ...(typeof s.ownAfter === 'number' ? { ownAfter: s.ownAfter } : {}),
+              ...(typeof s.allowanceAfter === 'number' ? { allowanceAfter: s.allowanceAfter } : {}),
+              ...(legacyTripId ? { tripId: legacyTripId } : {}),
+              category: 'travel_basic',
+              purpose: 'travel_basic',
             });
           }
         }
@@ -4228,7 +4265,7 @@ export class LifeWorld implements World {
           }
         }
         if (r.cost > 0) {
-          appendLedger(this.opts.dataDir, {
+          appendLedgerV2(this.opts.dataDir, {
             id: `act-${kindId}-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
             kind: 'expense',
@@ -4236,6 +4273,9 @@ export class LifeWorld implements World {
             source: 'life_act',
             payee: r.interruptedLabel ?? (ACTS[kindId]?.label ?? kindId),
             note: kindId === 'cancel' ? `中途停下「${r.interruptedLabel ?? '活动'}」` : (ACTS[kindId]?.label ?? kindId),
+            ...splitExpenseLedgerFields(r.cost, r.costPaidOwn, r.costPaidAllowance),
+            ownAfter: this.state.money.ownCash,
+            allowanceAfter: this.state.money.allowanceCash,
           });
         }
         if (r.workEarned && r.workEarned > 0) {
@@ -5683,7 +5723,7 @@ export class LifeWorld implements World {
           : (localTag ? `在${localTag}的摊子上` : '在早市');
         const shipDetail = shippingFee > 0 ? `（含货款 ${itemSubtotal} 元 + 跨城快递费 ${shippingFee} 元）` : '';
         remember(this.state, `${placePhrase}买了${item}（${price} 元${shippingFee > 0 ? `，含快递 ${shippingFee} 元` : ''}）。`, now);
-        appendLedger(this.opts.dataDir, {
+        appendLedgerV2(this.opts.dataDir, {
           id: `buy-${now.getTime().toString(36)}`,
           ts: now.toISOString(),
           kind: 'expense',
@@ -5691,6 +5731,11 @@ export class LifeWorld implements World {
           source: 'life_buy',
           payee: isRemote ? seller : '早市摊主',
           note: `买菜：${item}${shipDetail}`,
+          account: buyDeb.account,
+          ownDelta: buyDeb.ownDelta,
+          allowanceDelta: buyDeb.allowanceDelta,
+          ownAfter: buyDeb.ownAfter,
+          allowanceAfter: buyDeb.allowanceAfter,
         });
         try { this.store.save(this.state); } catch { /* 下一跳会再存 */ }
         this.broadcastLife(now);
@@ -7166,8 +7211,7 @@ export class LifeWorld implements World {
       equipPriceMult: Number(statusTb.equip_price_mult) || 1,
     }).certs.filter((c) => c.owned && c.warnNeedKnow && (c.daysLeft ?? 30) <= 5);
     if (certWarnList.length) {
-      const dispKnow = Math.round(this.state.knowledge * 10) / 10;
-      parts.push(`证书复核预警：${certWarnList.map((c) => `「${c.name}」还剩 ${c.daysLeft} 天到期核验（当前见识 ${dispKnow}，需 ${c.need}）`).join('；')}`);
+      parts.push(`证书复核预警：${certWarnList.map((c) => `「${c.name}」还剩 ${c.daysLeft} 天到期核验（${c.domainLabel}备考分 ${c.prepScore}，需 ${c.need}）`).join('；')}`);
     }
     if (s.moodlets.length || s.moodEffect.effectsText) {
       const mText = s.moodlets.map((m) => m.text).join('；');
@@ -9621,7 +9665,7 @@ export class LifeWorld implements World {
       if (!res.ok) {
         return { ok: false, reason: res.reason || '这笔零花钱没转进去。', ...this.panelSnapshot(now) };
       }
-      appendLedger(this.opts.dataDir, {
+      appendLedgerV2(this.opts.dataDir, {
         id: res.record?.id || `gift-${now.getTime().toString(36)}`,
         ts: now.toISOString(),
         kind: 'income',
@@ -9629,6 +9673,13 @@ export class LifeWorld implements World {
         source: 'user_gift',
         payee: '你的零花钱',
         note: res.note ? `零花钱：「${res.note}」` : '零花钱',
+        account: 'allowance',
+        ownDelta: 0,
+        allowanceDelta: res.amount,
+        ownAfter: this.state.money.ownCash,
+        allowanceAfter: this.state.money.allowanceCash,
+        category: 'loan_gift',
+        purpose: 'user_gift',
       });
       this.saveDeliveredState();
       this.broadcastLife(now);
@@ -9812,6 +9863,7 @@ export class LifeWorld implements World {
         journey: {
           installed: j.installed,
           phase: j.phase,
+          cityId: j.cityId,
           city: j.cityName,
           to: j.toName,
           destinationCity: j.destinationCity,

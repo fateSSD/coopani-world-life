@@ -19,7 +19,7 @@ import {
   type PantryItem,
 } from './farm.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
-import { CERTS, JOBS, TIER_LABEL, certOf, jobAllowedAt, normalizeCityName, type JobTier } from './jobs.ts';
+import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, normalizeCityName, type JobTier } from './jobs.ts';
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
   jobMaintainKey, equipMaintainName,
@@ -2092,6 +2092,10 @@ export interface CareerOverview {
   knowledge: number;
   certs: {
     name: string;
+    domain: KnowledgeDomain;
+    domainLabel: string;
+    domainKnowledge: number;
+    prepScore: number;
     owned: boolean;
     price: number;
     need: number;
@@ -2250,16 +2254,22 @@ export function buildCareerOverview(
     const daysLeft = owned && Number.isFinite(vMs)
       ? Math.max(0, Math.ceil((vMs + 30 * 86_400_000 - nowMs) / 86_400_000))
       : (owned ? 30 : undefined);
+    const domKnow = Math.max(0, Math.round(Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0)));
+    const prepScore = certPrepScore(know, domKnow);
     return {
       name: c.name,
+      domain: c.domain,
+      domainLabel: KNOWLEDGE_DOMAIN_LABEL[c.domain],
+      domainKnowledge: domKnow,
+      prepScore,
       owned,
       price: c.price,
       need: c.need,
       minutes: c.minutes,
-      chancePct: Math.round(calcCertChance(know, c.need, certMoodDelta) * 100),
+      chancePct: Math.round(calcCertChance(prepScore, c.need, certMoodDelta) * 100),
       unlockJobs: JOBS.filter((j) => j.cert === c.name).map((j) => j.name),
       ...(owned && verifiedIso ? { verifiedAt: verifiedIso } : {}),
-      ...(owned && daysLeft !== undefined ? { daysLeft, warnNeedKnow: know < c.need } : {}),
+      ...(owned && daysLeft !== undefined ? { daysLeft, warnNeedKnow: prepScore < c.need } : {}),
     };
   });
 

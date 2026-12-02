@@ -31,6 +31,7 @@
  */
 
 import type { JobDomain, SkillDomain } from './town-life.ts';
+import type { KnowledgeDomain } from './knowledge.ts';
 export type { JobDomain, SkillDomain };
 
 /** 一档比一档贵，也一档比一档累。 */
@@ -295,28 +296,35 @@ export function jobAllowedAt(
  * `need` 按「这张证有多难」定，不是按价格：驾照 600 只要 30（技术活，练就会），
  * 社工证 550 要 45（要读的东西比驾照厚）。**价格是培训费，见识是门槛，两回事。**
  */
-export const CERTS: readonly { name: string; price: number; days: number; need: number; minutes: number }[] = [
-  { name: '健康证', price: 80, days: 1, need: 10, minutes: 45 },
-  { name: '护工证', price: 400, days: 1, need: 20, minutes: 90 },
-  { name: '摄影证', price: 380, days: 1, need: 25, minutes: 90 },
-  { name: '茶艺咖啡证', price: 350, days: 1, need: 25, minutes: 90 },
-  { name: '园艺花艺证', price: 420, days: 1, need: 30, minutes: 105 },
-  { name: '电工证', price: 450, days: 1, need: 30, minutes: 120 },
-  { name: '驾照', price: 600, days: 1, need: 30, minutes: 150 },
-  { name: '导游证', price: 520, days: 1, need: 40, minutes: 120 },
-  { name: '厨师证', price: 500, days: 1, need: 40, minutes: 120 },
-  { name: '社工证', price: 550, days: 1, need: 45, minutes: 120 },
-  { name: '教师资格证', price: 700, days: 1, need: 55, minutes: 150 },
-  { name: '护士执业证', price: 800, days: 1, need: 60, minutes: 180 },
-  { name: '会计证', price: 750, days: 1, need: 65, minutes: 180 },
-  { name: '执业医师证', price: 900, days: 1, need: 72, minutes: 240 },
-  { name: '音乐执业证', price: 380, days: 1, need: 45, minutes: 120 },
-  { name: '美术执业证', price: 380, days: 1, need: 45, minutes: 120 },
+export const CERTS: readonly { name: string; domain: KnowledgeDomain; price: number; days: number; need: number; minutes: number }[] = [
+  { name: '健康证', domain: 'general', price: 80, days: 1, need: 10, minutes: 45 },
+  { name: '护工证', domain: 'general', price: 400, days: 1, need: 20, minutes: 90 },
+  { name: '摄影证', domain: 'art', price: 380, days: 1, need: 25, minutes: 90 },
+  { name: '茶艺咖啡证', domain: 'cooking', price: 350, days: 1, need: 25, minutes: 90 },
+  { name: '园艺花艺证', domain: 'agri', price: 420, days: 1, need: 30, minutes: 105 },
+  { name: '电工证', domain: 'craft', price: 450, days: 1, need: 30, minutes: 120 },
+  { name: '驾照', domain: 'general', price: 600, days: 1, need: 30, minutes: 150 },
+  { name: '导游证', domain: 'general', price: 520, days: 1, need: 40, minutes: 120 },
+  { name: '厨师证', domain: 'cooking', price: 500, days: 1, need: 40, minutes: 120 },
+  { name: '社工证', domain: 'general', price: 550, days: 1, need: 45, minutes: 120 },
+  { name: '教师资格证', domain: 'general', price: 700, days: 1, need: 55, minutes: 150 },
+  { name: '护士执业证', domain: 'general', price: 800, days: 1, need: 60, minutes: 180 },
+  { name: '会计证', domain: 'general', price: 750, days: 1, need: 65, minutes: 180 },
+  { name: '执业医师证', domain: 'general', price: 900, days: 1, need: 72, minutes: 240 },
+  { name: '音乐执业证', domain: 'music', price: 380, days: 1, need: 45, minutes: 120 },
+  { name: '美术执业证', domain: 'art', price: 380, days: 1, need: 45, minutes: 120 },
 ];
 
 export function certOf(name: string) {
   const key = String(name ?? '').trim();
   return CERTS.find((c) => c.name === key) ?? null;
+}
+
+/** 考证备考分（方案 A）：主修领域学识×2 + 独立见识，既能靠主修分点拉高通过率，也兼容既有见识基线。 */
+export function certPrepScore(knowledge: number, domainKnowledge = 0): number {
+  const base = Math.max(0, Number(knowledge) || 0);
+  const dom = Math.max(0, Number(domainKnowledge) || 0);
+  return Math.round((base + dom * 2) * 10) / 10;
 }
 
 /** 按 id 或名字找职业 —— 她说话不会用 id，末尾带「赚钱/打工」或整句以职业名结尾时一并识别，防绕过门禁。 */

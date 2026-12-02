@@ -70,15 +70,25 @@ export function normLedgerRecordV2(raw: unknown): LedgerRecordV2 | null {
   const kind: 'income' | 'expense' = o.kind === 'income' ? 'income' : 'expense';
   const source = String(o.source ?? 'unknown');
   const purpose = String(o.purpose ?? source);
-  const account: WalletAccount = o.account === 'allowance' || o.account === 'mixed' || o.account === 'own'
-    ? o.account
-    : 'own';
-  const ownDelta = typeof o.ownDelta === 'number' && Number.isFinite(o.ownDelta)
-    ? round2(o.ownDelta)
-    : (account === 'allowance' ? 0 : (kind === 'income' ? amount : -amount));
-  const allowanceDelta = typeof o.allowanceDelta === 'number' && Number.isFinite(o.allowanceDelta)
-    ? round2(o.allowanceDelta)
-    : (account === 'allowance' ? (kind === 'income' ? amount : -amount) : 0);
+  const isLegacyMislabelledGift = source === 'user_gift'
+    && kind === 'income'
+    && (o.account === undefined || o.account === 'own')
+    && !(typeof o.allowanceDelta === 'number' && Number.isFinite(o.allowanceDelta) && o.allowanceDelta !== 0);
+  const account: WalletAccount = isLegacyMislabelledGift
+    ? 'allowance'
+    : (o.account === 'allowance' || o.account === 'mixed' || o.account === 'own'
+      ? o.account
+      : 'own');
+  const ownDelta = isLegacyMislabelledGift
+    ? 0
+    : (typeof o.ownDelta === 'number' && Number.isFinite(o.ownDelta)
+      ? round2(o.ownDelta)
+      : (account === 'allowance' ? 0 : (kind === 'income' ? amount : -amount)));
+  const allowanceDelta = isLegacyMislabelledGift
+    ? amount
+    : (typeof o.allowanceDelta === 'number' && Number.isFinite(o.allowanceDelta)
+      ? round2(o.allowanceDelta)
+      : (account === 'allowance' ? (kind === 'income' ? amount : -amount) : 0));
   const category = (typeof o.category === 'string' && o.category)
     ? (o.category as LedgerCategory)
     : inferCategoryFromSource(source, purpose);
@@ -183,6 +193,16 @@ function localDayStartMs(ms: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
+export function isTravelLedgerRecord(r: Pick<LedgerRecordV2, 'tripId' | 'category' | 'source' | 'purpose'>): boolean {
+  return Boolean(
+    r.tripId
+    || r.category === 'travel_basic'
+    || r.category === 'travel_souvenir'
+    || r.source === 'journey'
+    || String(r.purpose || '').startsWith('travel_'),
+  );
+}
+
 export function summarizeLedger(
   records: readonly LedgerRecordV2[],
   query: LedgerSummaryQuery,
@@ -199,11 +219,8 @@ export function summarizeLedger(
   const filtered = records.filter((r) => {
     const tsMs = Date.parse(r.ts);
     if (range === 'current_trip') {
-      if (query.tripId) {
-        if (r.tripId !== query.tripId) return false;
-      } else if (!r.tripId && r.category !== 'travel_basic' && r.category !== 'travel_souvenir') {
-        return false;
-      }
+      if (!isTravelLedgerRecord(r)) return false;
+      if (query.tripId && r.tripId && r.tripId !== query.tripId) return false;
     } else if (Number.isFinite(tsMs) && tsMs < cutoffMs) {
       return false;
     }

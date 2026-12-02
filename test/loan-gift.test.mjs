@@ -12,8 +12,8 @@ import { tmpdir } from 'node:os';
 
 const { LifeWorld } = await import('../src/world.ts');
 const { LIFE_DEFAULTS } = await import('../src/config.ts');
-const { freshState, StateStore, readLedger, computeCreditLimit } = await import('../src/state.ts');
-const { advance } = await import('../src/state.ts');
+const { freshState, StateStore, readLedger, computeCreditLimit, applySpend, fullMarketPrices, advance } = await import('../src/state.ts');
+const { normLedgerRecordV2, readLedgerV2 } = await import('../src/ledger.ts');
 
 function mkDir() {
   return mkdtempSync(join(tmpdir(), 'life-loan-gift-'));
@@ -71,9 +71,17 @@ test('用户零花钱赠与：500 元日上限控制、giftedTotal 分账、life
     assert.equal(r2.money.giftedTotal, 500);
     assert.equal(r2.giftCash.remainingToday, 0);
 
-    // 验证 ledger 与事件
+    // 验证 ledger 与事件：零花钱入 allowanceCash 且账本账户标为 allowance
+    assert.equal(r1.money.ownCash, 400);
+    assert.equal(r1.money.allowanceCash, 200);
+    assert.equal(r2.money.ownCash, 400);
+    assert.equal(r2.money.allowanceCash, 500);
     const ledger = readLedger(dir, 20);
     assert.equal(ledger.filter((x) => x.source === 'user_gift').length, 2);
+    const ledgerV2 = readLedgerV2(dir, 20);
+    const giftRowsV2 = ledgerV2.filter((x) => x.source === 'user_gift');
+    assert.equal(giftRowsV2.length, 2);
+    assert.ok(giftRowsV2.every((x) => x.account === 'allowance' && x.ownDelta === 0 && x.allowanceDelta > 0), 'user_gift 流水必须归入 allowance');
     const giftEvents = events.filter((e) => e.type === 'life.gift_cash');
     assert.equal(giftEvents.length, 2);
     assert.equal(giftEvents[0].trigger, 'flush');
@@ -328,4 +336,116 @@ test('账目截断：只留最近 40 笔时，未结清的欠条不能被切掉'
 
   const allPaid = Array.from({ length: 50 }, (_, j) => mk(j, 'paid'));
   assert.equal(normLoans(allPaid, now).length, 40, '全结清时正常按上限裁剪');
+});
+
+test('账本纠偏与基础生活消费拆分：历史 user_gift 自愈为 allowance，applySpend / life_act / life_buy 记真实扣款账户', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  // 1) 历史错标 user_gift 记录读取自动自愈
+  const healed = normLedgerRecordV2({
+    id: 'gift-old-1',
+    ts: '2026-12-02T10:46:00.000Z',
+    kind: 'income',
+    amount: 500,
+    source: 'user_gift',
+    payee: '你的零花钱',
+    note: '零花钱：「好好逛~」',
+    account: 'own',
+    ownDelta: 500,
+    allowanceDelta: 0,
+  });
+  assert.ok(healed);
+  assert.equal(healed.account, 'allowance');
+  assert.equal(healed.ownDelta, 0);
+  assert.equal(healed.allowanceDelta, 500);
+
+  // 2) applySpend / life_act（如 see_doctor/eat）与 life_buy 实际优先花零花钱并记录 mixed / allowance
+  const dir = mkDir();
+  const baseTime = new Date('2026-12-02T08:00:00.000+08:00');
+  try {
+    const st = freshState(baseTime);
+    st.money.ownCash = 100;
+    st.money.allowanceCash = 50;
+    st.money.cash = 150;
+    st.vitals.food = 40;
+    st.vitals.energy = 90;
+    new StateStore(dir).save(st);
+
+    // 2a) applySpend（40 元全走 allowance，随后 30 元走 10 allowance + 20 own => mixed）
+    const sp1 = applySpend(st, [{ id: 'sp-a1', amount: 40, note: '路费' }], baseTime);
+    assert.equal(sp1.settled[0].status, 'applied');
+    assert.equal(sp1.settled[0].account, 'allowance');
+    assert.equal(sp1.settled[0].allowancePaid, 40);
+    assert.equal(sp1.settled[0].ownPaid, 0);
+
+    const sp2 = applySpend(st, [{ id: 'sp-a2', amount: 30, note: '住宿和三餐' }], baseTime);
+    assert.equal(sp2.settled[0].status, 'applied');
+    assert.equal(sp2.settled[0].account, 'mixed');
+    assert.equal(sp2.settled[0].allowancePaid, 10);
+    assert.equal(sp2.settled[0].ownPaid, 20);
+    assert.equal(st.money.allowanceCash, 0);
+    assert.equal(st.money.ownCash, 80);
+
+    // 2b) life_act（eat=18元, 30分钟）在零花钱 10 + 自有 80 下按分钟扣款产生 mixed 记录并由 LifeWorld 落账
+    let now = new Date('2026-12-02T12:00:00.000+08:00');
+    const st2 = freshState(now);
+    st2.money.ownCash = 100;
+    st2.money.allowanceCash = 10;
+    st2.money.cash = 110;
+    st2.vitals.food = 45;
+    st2.vitals.energy = 90;
+    new StateStore(dir).save(st2);
+
+    // 投递 legacy spend-requests 与执行 life_act / life_buy
+    mkdirSync(join(dir, 'life-spend'), { recursive: true });
+    writeFileSync(join(dir, 'life-spend', 'sp-legacy-1.json'), JSON.stringify({ id: 'sp-legacy-1', amount: 6, note: '景区接驳车' }), 'utf8');
+
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => now,
+    });
+    await world.start(makeHost());
+
+    // 启动时会 settle legacy spend-requests：6 元全从 allowanceCash 扣（剩 4）
+    const actTool = world.tools().find((t) => t.name === 'life_act');
+    const actRes = await actTool.handler({ kind: 'eat' });
+    assert.match(actRes.text, /吃一顿/);
+
+    // 推进 45 分钟完成 40 分钟的「吃一顿」（总花费 15：4 元 allowance + 11 元 own => mixed）
+    now = new Date(now.getTime() + 45 * 60_000);
+    const snapAfterAct = await world.webUi().invoke('now', 'snapshot');
+    assert.equal(snapAfterAct.money.allowanceCash, 0);
+    assert.equal(snapAfterAct.money.ownCash, 89);
+
+    // 再发一笔 50 元零花钱并去早市买当地最便宜商品（life_buy）=> 应扣 allowanceCash 并记 account: 'allowance'
+    await world.webUi().invoke('now', 'giftCash', [{ amount: 50, note: '买菜用' }]);
+    const buyTool = world.tools().find((t) => t.name === 'life_buy');
+    const localPick = fullMarketPrices(now).find((m) => m.price <= 50) || fullMarketPrices(now)[0];
+    const buyRes = await buyTool.handler({ stall_id: localPick.item });
+    assert.match(buyRes.text, /买了/);
+
+    const rows = readLedgerV2(dir, 30);
+    const spRow = rows.find((r) => r.id === 'spend-sp-legacy-1');
+    assert.ok(spRow, 'legacy spend 应写出 ledgerV2');
+    assert.equal(spRow.account, 'allowance');
+    assert.equal(spRow.allowanceDelta, -6);
+    assert.equal(spRow.ownDelta, 0);
+
+    const actRow = rows.find((r) => r.id.startsWith('act-done-eat-'));
+    assert.ok(actRow, 'eat 完工应写出 ledgerV2');
+    assert.equal(actRow.account, 'mixed');
+    assert.equal(actRow.allowanceDelta, -4);
+    assert.equal(actRow.ownDelta, -11);
+
+    const buyRow = rows.find((r) => r.source === 'life_buy');
+    assert.ok(buyRow, 'life_buy 应写出 ledgerV2');
+    assert.equal(buyRow.account, 'allowance');
+    assert.equal(buyRow.ownDelta, 0);
+    assert.equal(buyRow.allowanceDelta, -localPick.price);
+
+    await world.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

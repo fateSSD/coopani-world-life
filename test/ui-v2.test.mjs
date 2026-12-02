@@ -146,7 +146,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       globalThis.document = doc;
       globalThis.window = { document: doc };
 
-      const panelMod = await import(`../web/panel-2.1.5.js?uiv2=${Date.now()}`);
+      const panelMod = await import(`../web/panel-2.1.6.js?uiv2=${Date.now()}`);
       const panels = panelMod.default.panels;
 
       // 1) 验证 Design Tokens 与响应式 CSS 注入
@@ -525,7 +525,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
         .map((c) => c.textContent || '')
         .join('\n')
         + (doc.head?.children || []).map((c) => c.textContent || '').join('\n');
-      const panelSrc = readFileSync(new URL('../web/panel-2.1.5.js', import.meta.url), 'utf8');
+      const panelSrc = readFileSync(new URL('../web/panel-2.1.6.js', import.meta.url), 'utf8');
       assert.ok(panelSrc.includes('.lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }'));
       assert.ok(panelSrc.includes('.lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }'));
       assert.ok(typeof styleText === 'string');
@@ -687,7 +687,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       assert.equal(wCook.ok, true, '18分钟取消不锁名额，下午照常接 310 元厨师');
 
       // 鱼市街 8 色标签（CSS + data-cat）
-      const pSrc14 = readFileSync(new URL('../web/panel-2.1.5.js', import.meta.url), 'utf8');
+      const pSrc14 = readFileSync(new URL('../web/panel-2.1.6.js', import.meta.url), 'utf8');
       for (const catKey of ['errand', 'produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']) {
         assert.ok(pSrc14.includes(`.lf-cat-pill[data-cat="${catKey}"]`), `缺少分类彩色样式: ${catKey}`);
       }
@@ -848,6 +848,44 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
         rmSync(libPartialDir, { recursive: true, force: true });
         rmSync(stayWorkDir, { recursive: true, force: true });
       }
+
+      // 17) 2.1.6 回归：深色模式 CSS 双通道变量 + 旅行账本标签过滤 + 装备分组卡片
+      const pSrc16 = readFileSync(new URL('../web/panel-2.1.6.js', import.meta.url), 'utf8');
+      assert.ok(pSrc16.includes('@media (prefers-color-scheme: dark)'), '缺少系统深色模式媒体查询');
+      assert.ok(pSrc16.includes(':root[style*="color-scheme: dark"]'), '缺少宿主深色模式变量覆盖');
+      assert.ok(pSrc16.includes('.lf-hub-self'), '缺少 Hub 自身名片语义类');
+
+      const tripLedgerSnap = structuredClone(bugFixSnap);
+      tripLedgerSnap.journey = { ...(tripLedgerSnap.journey || {}), phase: 'staying', cityId: 'xiamen', city: '厦门' };
+      tripLedgerSnap.ledgerView = {
+        ...(tripLedgerSnap.ledgerView || {}),
+        recent: [
+          { id: 'e-travel', ts: new Date().toISOString(), kind: 'expense', amount: 88, source: 'journey', tripId: 'xiamen', category: 'travel_basic', purpose: 'travel_basic', note: '鼓浪屿渡轮', account: 'allowance' },
+          { id: 'e-local', ts: new Date().toISOString(), kind: 'expense', amount: 15, source: 'life_act', category: 'daily_food', purpose: 'daily_food', note: '在家买菜', account: 'own' },
+        ],
+      };
+      const growthTripRoot = doc.createElement('div');
+      await panels.growth.mount({ root: growthTripRoot, language: 'zh', invoke: async () => tripLedgerSnap, timeout: () => 0 });
+      const ledgerCap = findAll(growthTripRoot, (n) => n.tagName === 'BUTTON' && n.textContent.includes('家庭账本'))[0];
+      assert.ok(ledgerCap);
+      ledgerCap.click();
+      const tripTabBtn = findAll(growthTripRoot, (n) => n.tagName === 'BUTTON' && n.textContent === '旅行账本')[0];
+      assert.ok(tripTabBtn);
+      tripTabBtn.click();
+      assert.match(growthTripRoot.textContent, /鼓浪屿渡轮/);
+      assert.doesNotMatch(growthTripRoot.textContent, /在家买菜/);
+
+      const gearSnap = structuredClone(careerSnap13);
+      const gearRoot = doc.createElement('div');
+      await panels.career.mount({ root: gearRoot, language: 'zh', invoke: async () => gearSnap, timeout: () => 0 });
+      const gearFoldBtn = findAll(gearRoot, (n) => n.tagName === 'BUTTON' && n.textContent.includes('展开全部装备'))[0];
+      assert.ok(gearFoldBtn);
+      gearFoldBtn.click();
+      assert.match(gearRoot.textContent, /生活与通用工具/);
+      assert.match(gearRoot.textContent, /轻载具与代步/);
+      assert.match(gearRoot.textContent, /音乐器材/);
+      assert.match(gearRoot.textContent, /美术画材/);
+      assert.ok(findAll(gearRoot, (n) => typeof n.className === 'string' && n.className.includes('lf-gear-card')).length >= 10);
 
       await world.stop();
     } finally {

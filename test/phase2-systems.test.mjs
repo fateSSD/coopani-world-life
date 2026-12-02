@@ -7,15 +7,16 @@ import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { FEED_CATALOG, applySpecialFeedPen } from '../src/ranch.ts';
 import { FERTILIZER_CATALOG, applyFertilizePlot, applyPlant } from '../src/farm.ts';
-import { WORKBENCH_RECIPES, evaluateWorkbenchRecipe } from '../src/recipes.ts';
+import { WORKBENCH_RECIPES, buildCareerOverview, evaluateWorkbenchRecipe } from '../src/recipes.ts';
+import { CERTS, certPrepScore } from '../src/jobs.ts';
 import { appendLedgerV2, buildLedgerView, readLedgerV2, summarizeLedger } from '../src/ledger.ts';
 import {
-  addKnowledgeProgress, allocateKnowledgePoints, decayKnowledge, normKnowledgeSystem,
+  KNOWLEDGE_DOMAINS, addKnowledgeProgress, allocateKnowledgePoints, decayKnowledge, normKnowledgeSystem,
 } from '../src/knowledge.ts';
 import {
   applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, moodDominantLabel, moodFacetModifiers, regressMoodFacets,
 } from '../src/mood-facets.ts';
-import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applySpend, freshState, readLedger } from '../src/state.ts';
+import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applyLearn, applySpend, freshState, readLedger } from '../src/state.ts';
 import { LifeWorld } from '../src/world.ts';
 
 function mkDir() {
@@ -94,6 +95,43 @@ test('P2-1：家庭账本 v2 兼容读写、分类占比与 life_ledger_summary 
     assert.equal(lv55.recent.length, 55);
     assert.equal(lv55.recent[0].note, '第55笔');
     assert.equal(readLedger(dir, 80)[0].note, '第55笔');
+
+    // 旅行账本筛选：排除日常消费，收录当前 tripId 与旧版无 tripId 的 journey 旅途支出，排除他趟 tripId
+    appendLedgerV2(dir, {
+      id: 'v2-legacy-journey',
+      ts: new Date(t0.getTime() + 56 * 60_000).toISOString(),
+      kind: 'expense',
+      amount: 45,
+      source: 'journey',
+      payee: '途中花费',
+      note: '旧版车票',
+      account: 'own',
+      ownDelta: -45,
+      allowanceDelta: 0,
+      category: 'travel_basic',
+      purpose: 'travel_basic',
+    });
+    appendLedgerV2(dir, {
+      id: 'v2-other-trip',
+      ts: new Date(t0.getTime() + 57 * 60_000).toISOString(),
+      kind: 'expense',
+      amount: 99,
+      source: 'journey',
+      payee: '客栈',
+      note: '上次旅途房费',
+      account: 'own',
+      ownDelta: -99,
+      allowanceDelta: 0,
+      tripId: 'trip-old',
+      category: 'travel_basic',
+      purpose: 'travel_basic',
+    });
+    const recsTrip = readLedgerV2(dir, 200);
+    const tripOnly = summarizeLedger(recsTrip, { range: 'current_trip', tripId: 'trip-1', nowMs: t0.getTime() + 58 * 60_000 });
+    assert.equal(tripOnly.entries.some((e) => e.id === 'v2-travel-1'), true);
+    assert.equal(tripOnly.entries.some((e) => e.id === 'v2-legacy-journey'), true);
+    assert.equal(tripOnly.entries.some((e) => e.id === 'v2-other-trip'), false);
+    assert.equal(tripOnly.entries.some((e) => e.category === 'daily_food'), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -330,4 +368,73 @@ test('P2-4：五维心情不再全局死锁，连续 1 分钟 tick / 低精力�
     moodlet: { text: '湖边风很软', kind: 'good', hours: 3 },
   }], new Date(tCert.getTime() + ((certRes.minutes ?? 90) + 5) * 60_000));
   assert.ok(sAct.moodFacets.cozy > beforeCozy, '旅途正向反哺应推动五维惬意上升');
+});
+
+test('方案 A 考证接入六大学识：主修学识×2+见识提升过率/月度复核，且 applyLearn 九大手艺映射正确', () => {
+  // 1) 16 证全部绑定有效六大学识 domain
+  assert.equal(CERTS.length, 16);
+  for (const c of CERTS) {
+    assert.ok(KNOWLEDGE_DOMAINS.includes(c.domain), `${c.name} 必须绑定有效 KnowledgeDomain，实际 ${c.domain}`);
+  }
+  assert.equal(certPrepScore(12, 0), 12);
+  assert.equal(certPrepScore(12, 10), 32);
+
+  // 2) 给 cooking 分配学识点数，只推高厨师证/茶艺咖啡证的 prepScore 与过率，不影响美术执业证
+  const now = new Date('2026-12-02T14:00:00+08:00');
+  const s = freshState(now);
+  s.knowledge = 10;
+  s.money.ownCash = 3000;
+  s.money.cash = 3000;
+  s.vitals.energy = 90;
+  s.knowledgeSystem = normKnowledgeSystem(undefined, 0, {}, now.getTime());
+  s.knowledgeSystem.unspentPoints = 20;
+
+  const beforeOv = buildCareerOverview(s, now);
+  const chefBefore = beforeOv.certs.find((x) => x.name === '厨师证');
+  const artBefore = beforeOv.certs.find((x) => x.name === '美术执业证');
+  assert.equal(chefBefore?.domain, 'cooking');
+  assert.equal(chefBefore?.domainLabel, '厨艺');
+  assert.equal(chefBefore?.domainKnowledge, 0);
+  assert.equal(chefBefore?.prepScore, 10);
+
+  allocateKnowledgePoints(s.knowledgeSystem, 'cooking', 15);
+  const afterOv = buildCareerOverview(s, now);
+  const chefAfter = afterOv.certs.find((x) => x.name === '厨师证');
+  const artAfter = afterOv.certs.find((x) => x.name === '美术执业证');
+  assert.equal(chefAfter?.domainKnowledge, 15);
+  assert.equal(chefAfter?.prepScore, 40);
+  assert.equal(chefAfter?.chancePct, 90);
+  assert.ok((chefAfter?.chancePct ?? 0) > (chefBefore?.chancePct ?? 0), '厨艺分点后厨师证过率应显著提升');
+  assert.equal(artAfter?.prepScore, artBefore?.prepScore, '未分点的艺术域证书备考分保持不变');
+
+  // applyCert 同样使用 prepScore（40/40 -> base=0.9）
+  const certTry = applyCert(s, '厨师证', now, 0.85);
+  assert.equal(certTry.ok, true);
+  assert.equal(certTry.passed, true, 'prepScore=40 满线，roll=0.85 应顺利通过');
+  advance(s, new Date(now.getTime() + (certTry.minutes ?? 120) * 60_000));
+  assert.ok(s.job.certs.includes('厨师证'));
+
+  // 3) 满 30 天月度复核也认 prepScore（raw knowledge=0，但 cooking=20 -> prep=40 >= 40 顺利续期）
+  s.knowledge = 0;
+  s.knowledgeSystem.allocated.cooking = 20;
+  s.knowledgeSystem.lastActiveAtMs.cooking = now.getTime() + 40 * 86_400_000;
+  s.money.ownCash = 1000;
+  s.money.cash = 1000;
+  const auditAdv = advance(s, new Date(now.getTime() + 31 * 86_400_000));
+  assert.ok(auditAdv.certRenewed?.includes('厨师证'), '厨艺学识 20（备考分 40）应在独立见识归零时仍通过厨师证月度复核');
+  assert.ok(s.job.certs.includes('厨师证'));
+
+  // 4) applyLearn 九大手艺映射到六大学识不再丢失（labor/social/admin -> general, arts -> art）
+  const sLearn = freshState(now);
+  sLearn.money.ownCash = 2000;
+  sLearn.money.cash = 2000;
+  sLearn.vitals.energy = 100;
+  sLearn.knowledgeSystem = normKnowledgeSystem(undefined, 0, {}, now.getTime());
+  const rLabor = applyLearn(sLearn, 'course-labor', now);
+  const rArts = applyLearn(sLearn, 'course-arts', now);
+  assert.equal(rLabor.ok, true);
+  assert.equal(rArts.ok, true);
+  assert.ok((sLearn.knowledgeSystem.unspentPoints + sLearn.knowledgeSystem.poolProgress) > 0);
+  assert.equal(sLearn.skills.labor, 12);
+  assert.equal(sLearn.skills.arts, 12);
 });

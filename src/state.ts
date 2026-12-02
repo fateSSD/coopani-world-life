@@ -34,7 +34,7 @@
 import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
-import { type JobDef, findJob, defaultJob, certOf, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
+import { type JobDef, findJob, defaultJob, certOf, certPrepScore, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
@@ -128,7 +128,7 @@ import {
 import {
   creditWallet, debitWallet, migrateWallet, reconcileExternalCashMutation, resolveWalletDebit,
   round2, syncCashMirror,
-  type MoneyState, type PendingPaymentRecord,
+  type MoneyState, type PendingPaymentRecord, type WalletAccount,
 } from './wallet.ts';
 import { normNoticeBoard, pushNotice, type NoticeBoardItem, type NoticeCategory } from './notice-board.ts';
 import { appendLedgerV2, readLedgerV2, type LedgerRecordV2 } from './ledger.ts';
@@ -178,6 +178,7 @@ export type {
   JobCycleBonusSpec, JobEligibilityItem, JobEligibilityPartition,
 };
 export {
+  certPrepScore,
   SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG, EQUIP_MAINTAIN, equipMaintainName, jobMaintainKey,
   CITY_SPECIALTIES, findSpecialty, specialtiesForCity, normalizeCityName, jobAllowedAt,
   solarTermOf, streetWindowOf, rollWorkGrade,
@@ -626,6 +627,8 @@ export interface ActiveTask {
   costPerMin?: number;
   costAcc?: number;
   costPaid?: number;
+  costPaidOwn?: number;
+  costPaidAllowance?: number;
   /** 仅 work 用：干满应得工资与档位，开工前 lastAt 与垫资（用于不满 30 分钟取消释放名额与 5 分钟内误接退费），以及开工时本城街道加成快照（防收工前切街套利）。 */
   workPay?: number;
   workTier?: 'odd' | 'skilled' | 'certified' | 'professional';
@@ -2060,6 +2063,8 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     costPerMin: Number.isFinite(Number(o.costPerMin)) ? Number(o.costPerMin) : 0,
     costAcc: Number.isFinite(Number(o.costAcc)) ? Number(o.costAcc) : 0,
     costPaid: Number.isFinite(Number(o.costPaid)) ? Number(o.costPaid) : 0,
+    ...(Number.isFinite(Number(o.costPaidOwn)) && Number(o.costPaidOwn) > 0 ? { costPaidOwn: round2(Number(o.costPaidOwn)) } : {}),
+    ...(Number.isFinite(Number(o.costPaidAllowance)) && Number(o.costPaidAllowance) > 0 ? { costPaidAllowance: round2(Number(o.costPaidAllowance)) } : {}),
     workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0,
     workTier: o.workTier,
     ...(typeof o.workPrevLastAt === 'string' ? { workPrevLastAt: o.workPrevLastAt } : {}),
@@ -2213,6 +2218,8 @@ export interface CompletedTask {
   id: string;
   label: string;
   costPaid: number;
+  costPaidOwn?: number;
+  costPaidAllowance?: number;
   workEarned: number;
   stoppedEarly?: boolean;
   reason?: string;
@@ -2256,10 +2263,10 @@ export interface AdvanceResult {
   helperRun?: HelperRunSummary | null;
   /** 贷款按日计息、到期扣款与逾期结算。 */
   loanSettlement?: LoanAdvanceSettlement | null;
-  /** 本次推进期间触发临期预警的持证（距月度核验 <=5 天且见识低于门槛）。 */
-  certWarnings?: { cert: string; daysLeft: number; need: number; knowledge: number }[];
+  /** 本次推进期间触发临期预警的持证（距月度核验 <=5 天且备考分低于门槛）。 */
+  certWarnings?: { cert: string; daysLeft: number; need: number; knowledge: number; domainLabel?: string; domainKnowledge?: number }[];
   /** 本次推进因满 30 天核验未达标被吊销的证书。 */
-  certRevoked?: { cert: string; need: number; knowledge: number }[];
+  certRevoked?: { cert: string; need: number; knowledge: number; domainLabel?: string; domainKnowledge?: number }[];
   /** 本次推进顺利通过 30 天月度复核的证书。 */
   certRenewed?: string[];
   /** 本次推进 30 天月度复核实际扣除的续期费。 */
@@ -2509,7 +2516,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           : Math.floor((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
         const take = Math.min(Math.max(0, availCash), needInt);
         if (take > 0) {
-          debitWallet(state, { amount: take, scope: actTask.kind === 'work' ? 'own_only' : 'basic_living' });
+          const deb = debitWallet(state, { amount: take, scope: actTask.kind === 'work' ? 'own_only' : 'basic_living' });
+          if (deb.ok) {
+            actTask.costPaidOwn = round2((actTask.costPaidOwn ?? 0) + Math.abs(deb.ownDelta));
+            actTask.costPaidAllowance = round2((actTask.costPaidAllowance ?? 0) + Math.abs(deb.allowanceDelta));
+          }
         }
         actTask.costAcc = nextAcc;
         actTask.costPaid = paidSoFar + take;
@@ -2835,8 +2846,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               noteAutoPending(
                 state,
                 {
-                  what: `重考${ce.cert}（见识需 ${cDef?.need ?? 0}）`,
-                  blocked: cDef && state.knowledge < cDef.need ? 'doubt' : 'money',
+                  what: `重考${ce.cert}（${cDef ? KNOWLEDGE_DOMAIN_LABEL[cDef.domain] : ''}备考分需 ${cDef?.need ?? 0}）`,
+                  blocked: cDef && certPrepScore(state.knowledge, state.knowledgeSystem?.allocated?.[cDef.domain] ?? 0) < cDef.need ? 'doubt' : 'money',
                   cost: ce.price,
                 },
                 endAt,
@@ -2889,6 +2900,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             id: actTask.id,
             label: actTask.label,
             costPaid: totalPaid,
+            ...(actTask.costPaidOwn ? { costPaidOwn: actTask.costPaidOwn } : {}),
+            ...(actTask.costPaidAllowance ? { costPaidAllowance: actTask.costPaidAllowance } : {}),
             workEarned: errandEarned,
             ...(actTask.errandEmployer ? { errandEmployer: actTask.errandEmployer } : {}),
             ...(certResult ? { certResult } : {}),
@@ -3259,7 +3272,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         continue;
       }
       const elapsedDays = (to - Date.parse(verifiedIso)) / 86_400_000;
-      const curKnow = Math.round(state.knowledge * 10) / 10;
+      const domKnow = Math.max(0, Math.round(Number(state.knowledgeSystem?.allocated?.[cDef.domain] ?? 0)));
+      const curKnow = certPrepScore(state.knowledge, domKnow);
+      const domLabel = KNOWLEDGE_DOMAIN_LABEL[cDef.domain];
       if (elapsedDays >= CERT_AUDIT_DAYS) {
         const renewFee = Math.min(60, Math.round(cDef.price * 0.1));
         if (curKnow >= cDef.need) {
@@ -3301,6 +3316,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             daysLeft: CERT_AUDIT_DAYS - CERT_WARN_DAYS,
             need: cDef.need,
             knowledge: curKnow,
+            domainLabel: domLabel,
+            domainKnowledge: domKnow,
           });
         } else {
           delete state.certVerifiedAt[certName];
@@ -3313,13 +3330,19 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             state.job.what = '';
             state.job.daily = 0;
           }
-          certRevoked.push({ cert: certName, need: cDef.need, knowledge: curKnow });
-          remember(state, `你的「${certName}」满一个月月度核验时见识只有 ${curKnow}（需 ${cDef.need}），证书被吊销了，得重新看书再考。`, now);
+          certRevoked.push({
+            cert: certName,
+            need: cDef.need,
+            knowledge: curKnow,
+            domainLabel: domLabel,
+            domainKnowledge: domKnow,
+          });
+          remember(state, `你的「${certName}」满一个月月度核验时备考分（${domLabel}学识 ${domKnow}×2 + 见识 ${Math.round(state.knowledge)}）只有 ${curKnow}（需 ${cDef.need}），证书被吊销了，得重新读书配点再考。`, now);
           state.moodlets = state.moodlets.filter((m) => m.source !== 'cert-revoke');
           state.moodlets.push({
             id: `m-crev-${now.getTime().toString(36)}`,
             source: 'cert-revoke',
-            text: `${certName}月度复核没过被吊销了，得重新攒见识补考`,
+            text: `${certName}月度复核没过被吊销了，得重新攒学识补考`,
             kind: 'bad',
             expiresAt: new Date(now.getTime() + 8 * 3_600_000).toISOString(),
           });
@@ -3333,6 +3356,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             daysLeft: Math.max(1, Math.ceil(CERT_AUDIT_DAYS - elapsedDays)),
             need: cDef.need,
             knowledge: curKnow,
+            domainLabel: domLabel,
+            domainKnowledge: domKnow,
           });
         }
       }
@@ -3418,6 +3443,8 @@ export interface ActResult {
   mood: Moodlet | null;
   /** 这件事花了多少（即时或打断累计实扣）。 */
   cost: number;
+  costPaidOwn?: number;
+  costPaidAllowance?: number;
   /** 花完还剩多少。 */
   cash: number;
   /** 是否刚开启一段需要花时间的活动。 */
@@ -3910,6 +3937,8 @@ export function applyAct(
       vitals: state.vitals,
       mood,
       cost: paid,
+      ...(cur.costPaidOwn ? { costPaidOwn: cur.costPaidOwn } : {}),
+      ...(cur.costPaidAllowance ? { costPaidAllowance: cur.costPaidAllowance } : {}),
       cash: state.money.cash,
       workEarned,
       interruptedLabel: cur.label,
@@ -4318,6 +4347,8 @@ export function applyAct(
     costPerMin: effectiveCost > 0 ? effectiveCost / Math.max(1, act.minutes) : 0,
     costAcc: 0,
     costPaid: 0,
+    costPaidOwn: 0,
+    costPaidAllowance: 0,
     mood: act.mood,
     ...(sceneOverride ? { scene: sceneOverride } : {}),
   };
@@ -4419,7 +4450,7 @@ export function applyWork(
         const cPrice = cObj?.price ?? 0;
         const blocked: PendingBlock = (state.money.ownCash ?? 0) < cPrice
           ? 'money'
-          : (cObj && state.knowledge < cObj.need ? 'time' : 'doubt');
+          : (cObj && certPrepScore(state.knowledge, state.knowledgeSystem?.allocated?.[cObj.domain] ?? 0) < cObj.need ? 'time' : 'doubt');
         noteAutoPending(state, { what: `考${def.cert}（接「${def.name}」用）`, blocked, cost: blocked === 'money' ? cPrice : 0 }, now, def.cert);
       } else if (def.equip && !state.gear.includes(def.equip)) {
         const eq = findEquip(def.equip);
@@ -4829,7 +4860,7 @@ export function applyCert(
   }
   const c = certOf(name);
   if (!c) {
-    const list = CERTS.map((x) => `${x.name}（${x.price} 元，考 ${x.minutes} 分，要见识 ${x.need}）`).join('、');
+    const list = CERTS.map((x) => `${x.name}（${x.price} 元，考 ${x.minutes} 分，${KNOWLEDGE_DOMAIN_LABEL[x.domain]}备考分需 ${x.need}）`).join('、');
     return { ok: false, reason: `没有这张证可考。能考的：${list}。`, paid: 0, cash: state.money.cash };
   }
   if (opts?.phase === 'staying' || opts?.phase === 'traveling') {
@@ -4873,7 +4904,9 @@ export function applyCert(
 
   const mood = moodSummary(state, now);
   const passBonus = Math.max(-0.3, Math.min(0.3, Number(opts?.passBonus) || 0));
-  const chance = certChance(state.knowledge, c.need, mood.certDelta + passBonus);
+  const domKnow = Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0);
+  const prep = certPrepScore(state.knowledge, domKnow);
+  const chance = certChance(prep, c.need, mood.certDelta + passBonus);
   const moodNote = mood.polarity === 'good'
     ? '好心情加持 +8%'
     : mood.polarity === 'bad'
@@ -5047,15 +5080,14 @@ export function applyLearn(
     if (state.knowledgeSystem) {
       const kdMap: Record<SkillDomain, KnowledgeDomain> = {
         cooking: 'cooking',
-        craft: 'craft',
         photo: 'art',
-        arts: 'music',
-        agri: 'agri',
-        care: 'general',
         writing: 'general',
-        tech: 'general',
-        service: 'general',
+        craft: 'craft',
+        labor: 'general',
+        social: 'general',
+        admin: 'general',
         driving: 'general',
+        arts: 'art',
       };
       const kd = kdMap[course.domain] ?? 'general';
       const effP = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime());
@@ -5420,6 +5452,12 @@ export function applyUseSpecialty(
 export interface SpendSettle {
   id: string;
   status: 'applied' | 'rejected';
+  paid?: number;
+  account?: WalletAccount;
+  ownPaid?: number;
+  allowancePaid?: number;
+  ownAfter?: number;
+  allowanceAfter?: number;
 }
 
 export function applySpend(
@@ -5493,11 +5531,22 @@ export function applySpend(
         cabinetBonus: state.homeDecor ? computeHomePassiveBonuses(state.homeDecor).cabinetMoodBonus : 0,
       });
     }
-    if (pay > 0) {
-      debitWallet(state, { amount: pay, scope: 'basic_living' });
-    }
+    const deb = pay > 0 ? debitWallet(state, { amount: pay, scope: 'basic_living' }) : null;
     state.spendApplied.push(id);
-    settled.push({ id, status: 'applied' });
+    settled.push({
+      id,
+      status: 'applied',
+      ...(pay > 0 && deb && deb.ok
+        ? {
+            paid: pay,
+            account: deb.account,
+            ownPaid: Math.abs(deb.ownDelta),
+            allowancePaid: Math.abs(deb.allowanceDelta),
+            ownAfter: deb.ownAfter,
+            allowanceAfter: deb.allowanceAfter,
+          }
+        : { paid: 0 }),
+    });
     changed = true;
     const note = String(r?.note ?? '').slice(0, 60);
     if (pay < amount) {

@@ -1,5 +1,22 @@
 # 变更记录
 
+## 2.1.6 — 2026-12-02（全面适配深色模式、修复旅行账本筛选、重构工具与专业装备分组卡片）
+
+- **深色模式全界面兼容（`web/panel-2.1.6.js`）**：
+  - 面板文件升级至 `web/panel-2.1.6.js`（绕开浏览器 1 年 `immutable` 缓存）；
+  - 将吸顶顶栏、睡眠紫条、状态徽章、鱼市街 8 类彩色标签、品质角标、城市特产金卡、双栏信箱及弹窗样式全部提取为语义 CSS 变量，同时响应系统 `@media (prefers-color-scheme: dark)` 与宿主显式暗色标识（`color-scheme: dark` / `data-theme="dark"` / `.dark`），并移除信箱自身名片的浅色内联样式。
+- **修复旅行账本筛选与旧版流水归属（`src/world.ts`、`src/ledger.ts`、`web/panel-2.1.6.js`）**：
+  - `panelSnapshot().journey` 补透 `cityId`；`settleSpendRequests()` 旧版 `life-spend/` 分支改走 `appendLedgerV2` 并补全 `travel_basic` 分类与 `tripId`；
+  - `summarizeLedger(..., { range: 'current_trip' })` 与面板「旅行账本」标签严格过滤非旅途流水，且同时兼容旧版无 `tripId` 的 `journey` / `travel_*` 账目与在家回看旅行账本。
+- **工具与专业装备清单改版（`web/panel-2.1.6.js`）**：
+  - 「生计 → 工具与专业装备」去掉杂乱胶囊堆叠，改用响应式卡片网格与四大分组（`生活与通用工具`、`轻载具与代步`、`音乐器材`、`美术画材`），直接展示装备价格/已购/待保养状态、用途说明及保养进度。
+- **修复零花钱与基础生活消费账本账户错标为「自有」（`src/ledger.ts`、`src/state.ts`、`src/world.ts`）**：
+  - `giftCash` 零花钱赠与流水改用 `appendLedgerV2` 落为 `allowance`（面板标签显示「零花」），并在 `normLedgerRecordV2` 读取历史 `user_gift` 记录时自动纠偏；
+  - `life_act`（看病/饮食等基础生活消费）、`life_buy`（早市买菜）与 `applySpend`（旧版旅途花费）改为按 `debitWallet` 实际扣款拆分记录 `allowance` / `mixed` / `own`。
+- **考证接入六大学识（方案 A）、九大手艺说明澄清与 `applyLearn` 映射修复（`src/jobs.ts`、`src/recipes.ts`、`src/state.ts`、`src/world.ts`、`web/panel-2.1.6.js`）**：
+  - 16 张证书按所属领域绑定六大学识 `domain`，新增 `certPrepScore(knowledge, domainKnowledge) = knowledge + domainKnowledge × 2`，同步打通 `applyCert`、月度复核、`buildCareerOverview()` 与面板考证卡（展示 `主修 <领域>(x) · 备考分/门槛` 与计算公式提示）；
+  - 生计页「九大手艺熟练度」副标题补清定位说明（出工与实操培训积累，提升该领域日薪与四档品质出率）；修复 `applyLearn()` 中 `kdMap` 残留旧键 `agri/care/tech/service` 的映射错位，对齐现行九大手艺键。
+
 ## 2.1.5 — 2026-12-02（线下限时考证、出工取消三档规则、服饰多部位混搭与上传恢复、学识/账本/Hub 改名修复）
 
 - **考证改线下限时考、旅途停接本地零工 & `life_work`/`findJob` 收紧**（`src/jobs.ts`、`src/recipes.ts`、`src/state.ts`、`src/world.ts`、`describe.json`、`ENV_PROMPT.md`）：
