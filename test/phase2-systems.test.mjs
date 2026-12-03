@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ import {
 import {
   applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, moodDominantLabel, moodFacetModifiers, regressMoodFacets,
 } from '../src/mood-facets.ts';
-import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applyLearn, applySpend, asleepRefusal, freshState, readLedger, snapshot, WORKOUT_COOLDOWN_MS } from '../src/state.ts';
+import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applyLearn, applySpend, applyWork, asleepRefusal, freshState, readLedger, snapshot, WORKOUT_COOLDOWN_MS } from '../src/state.ts';
 import { LifeWorld } from '../src/world.ts';
 
 function mkDir() {
@@ -496,13 +497,14 @@ test('2.1.7 跑步锻炼 4h 冷却 + 连续体质进位与 snapshot 速率字段
   // 5) 睡眠状态明确状态前缀：asleepRefusal / life.state / worldLamps / ENV_PROMPT
   const dir = mkDir();
   try {
-    const sSleep = freshState(t0);
-    applyAct(sSleep, 'sleep', t0);
+    const tSleep = new Date();
+    const sSleep = freshState(tSleep);
+    applyAct(sSleep, 'sleep', tSleep);
     new (await import('../src/state.ts')).StateStore(dir).save(sSleep);
-    const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼', now: () => t0 });
+    const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼', now: () => tSleep });
     await w.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async () => ({}), store: {}, drainPendingEvents: async () => [] });
 
-    const refusal = asleepRefusal(sSleep, t0, '出门');
+    const refusal = asleepRefusal(sSleep, tSleep, '出门');
     assert.match(refusal, /\[💤 睡眠中 · 约 \d{2}:\d{2} 醒\]/);
     const vars = w.envPromptVars();
     assert.match(vars['life.state'], /\[💤 睡眠中 · 约 \d{2}:\d{2} 醒\]/);
@@ -601,5 +603,189 @@ test('2.1.7 高频 1 分钟 / 15 秒 tick 在途 walk/bike 不丢精度且不虚
     assert.match(promptRes, /和服.*加绒卫衣.*百搭白T/);
   } finally {
     rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作品仓、茶饮回精与过劳预警、日租流水、模块生图与防溢出 CSS', async () => {
+  const { inferStallCategory, isProduceItemName } = await import('../src/farm.ts');
+  const { defaultStallEffects, resolveStallEffects } = await import('../src/bridge.ts');
+  const { addWorkOutputEntry, applyUseWorkOutput } = await import('../src/recipes.ts');
+  const { normLedgerRecordV2 } = await import('../src/ledger.ts');
+  const { compileLifePhotoPrompt } = await import('../src/prompt-modules.ts');
+
+  // 1) 鲜鸡蛋不再掉入手作文创，且识别番茄鸡蛋汤不误判成生鲜
+  assert.equal(isProduceItemName('鲜鸡蛋'), true);
+  assert.equal(isProduceItemName('番茄鸡蛋汤'), false);
+  assert.equal(inferStallCategory('鲜鸡蛋', false), 'produce');
+  assert.equal(inferStallCategory('番茄鸡蛋汤', false), 'food');
+
+  // 2) 非食用类（如 66 元拍立得木框风光摆件）严禁默认产生饱腹
+  const polaroidDef = defaultStallEffects(66, 'photo');
+  assert.equal(polaroidDef.food, undefined, '非食用类默认效果不得包含 food');
+  assert.ok((polaroidDef.fun ?? 0) > 0);
+  const resDefaultCraft = resolveStallEffects(undefined, 66, 'craft');
+  assert.equal(resDefaultCraft.food, undefined);
+  const resEdible = resolveStallEffects(undefined, 40, 'food');
+  assert.equal(resEdible.food, 56);
+  assert.equal(resEdible.fun, 24);
+
+  // 3) 面板 CSS 防横向溢出断言
+  const panelSrc = readFileSync(new URL('../web/panel-2.1.8.js', import.meta.url), 'utf8');
+  assert.match(panelSrc, /overflow-x:\s*clip/);
+  assert.match(panelSrc, /minmax\(min\(195px,\s*100%\),\s*1fr\)/);
+  assert.match(panelSrc, /minmax\(min\(185px,\s*100%\),\s*1fr\)/);
+  assert.match(panelSrc, /st\.workbenchEffectText/);
+
+  // 4) 茶饮便携饮品途中回精 +15（每班限 1 次 + 4h 冷却） & 开活/开考过劳落点预警
+  const t0 = new Date('2026-12-03T09:00:00+08:00');
+  const sDrink = freshState(t0);
+  sDrink.vitals.energy = 32;
+  sDrink.money.ownCash = 500;
+  sDrink.money.cash = 500;
+  sDrink.job.certs.push('健康证');
+  sDrink.gear.push('ebike');
+  const wWarn = applyWork(sDrink, '跑平台送外卖', t0, 'home');
+  assert.equal(wWarn.ok, true);
+  assert.match(wWarn.energyWarning ?? '', /过劳落点预警/);
+
+  // 存入两份便携冷萃果茶，第一瓶在班途中回精 +15，第二瓶同班不重复回精
+  addWorkOutputEntry(sDrink.workOutputs, {
+    jobId: 'wb_fruit_coldbrew', jobName: '茶饮焙香台', domain: 'cooking',
+    name: '蜜桃蓝莓冷萃果茶', quality: 'good', qualityLabel: '良品', value: 38, createdAt: t0.toISOString(),
+  });
+  addWorkOutputEntry(sDrink.workOutputs, {
+    jobId: 'wb_fruit_coldbrew', jobName: '茶饮焙香台', domain: 'cooking',
+    name: '蜜桃蓝莓冷萃果茶', quality: 'good', qualityLabel: '良品', value: 38, createdAt: t0.toISOString(),
+  });
+  const eBefore = sDrink.vitals.energy;
+  const u1 = applyUseWorkOutput(sDrink, '蜜桃蓝莓冷萃果茶', 'consume', new Date(t0.getTime() + 30 * 60_000), { inTrip: true });
+  assert.equal(u1.ok, true);
+  assert.equal(u1.energyGained, 15);
+  assert.equal(sDrink.vitals.energy, eBefore + 15);
+  const u2 = applyUseWorkOutput(sDrink, '蜜桃蓝莓冷萃果茶', 'consume', new Date(t0.getTime() + 60 * 60_000), { inTrip: true });
+  assert.equal(u2.ok, true);
+  assert.equal(u2.energyGained, undefined);
+  assert.match(u2.effectText ?? '', /本班任务已喝过 1 次/);
+  assert.equal(sDrink.vitals.energy, eBefore + 15);
+
+  // 结束当前班次，1 小时后新开考证且未满 4h 仍走冷却提示
+  advance(sDrink, new Date(t0.getTime() + 300 * 60_000));
+  sDrink.conditions = [];
+  sDrink.vitals.energy = 32;
+  sDrink.knowledge = 20;
+  sDrink.money.ownCash = 1000;
+  sDrink.money.cash = 1000;
+  const cWarn = applyCert(sDrink, '护工证', new Date(t0.getTime() + 301 * 60_000));
+  assert.equal(cWarn.ok, true);
+  assert.match(cWarn.energyWarning ?? '', /过劳落点预警/);
+
+  // 5) 真实 LifeWorld 集成测试：日租流水写入、鱼市街旧摊纠偏+拍立得买回入仓、开启模块化提示词后 outfit 保留 & room 无 undefined
+  const dir = mkDir();
+  const sInit = freshState(t0);
+  sInit.home.tier = 'old';
+  sInit.home.monthly = 1200; // 40 元/天
+  sInit.money.ownCash = 100;
+  sInit.money.allowanceCash = 50;
+  sInit.money.cash = 150;
+  const storePath = join(dir, 'life-state.json');
+  writeFileSync(storePath, JSON.stringify({ ...sInit, updatedAt: new Date(t0.getTime() - 24 * 3_600_000).toISOString() }));
+
+  const stalls = [
+    { id: 'st-egg', seller: '鲸鲸', kind: 'goods', item: '鲜鸡蛋', price: 11, stock: 3, category: 'craft', freshVeg: false },
+    { id: 'st-pol', seller: '大肥鱼', kind: 'goods', item: '拍立得木框风光摆件', price: 66, stock: 2, category: 'photo', freshVeg: false },
+  ];
+  const srv = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const p = body ? JSON.parse(body) : {};
+      if (req.url === '/town/info') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ town: 'lanzhou', name: '兰州', origin: '黄河', streets: ['南滨河路'], rules: [] }));
+        return;
+      }
+      if (req.url === '/town/join') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, town: 'lanzhou', name: '兰州', street: '南滨河路' }));
+        return;
+      }
+      if (req.url?.startsWith('/town/stalls')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, stalls, bulletin: [] }));
+        return;
+      }
+      if (req.url === '/town/buy') {
+        const st = stalls.find((x) => x.id === p.stallId);
+        st.stock -= 1;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, item: st.item, price: st.price, seller: st.seller, category: st.category, freshVeg: st.freshVeg }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, unseen: 0, deals: [] }));
+    });
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  try {
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: `http://127.0.0.1:${port}` },
+      dataDir: dir,
+      botName: '测试鱼',
+      now: () => t0,
+    });
+    await world.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, blobs: [] }) });
+
+    // 每日自动房租记入 ledger（先扣 allowance 30）
+    await world.tools().find((t) => t.name === 'life_status').handler({});
+    const rentRecs = readLedgerV2(dir, 20).map((r) => normLedgerRecordV2(r)).filter((r) => r.source === 'life_rent');
+    assert.ok(rentRecs.length >= 1, '离线满一天自动扣房租应写入 life_rent 流水');
+    assert.equal(rentRecs[0].amount, 40);
+    assert.equal(rentRecs[0].account, 'allowance');
+
+    // 拉取摊位缓存后检查鲜鸡蛋纠偏 & 拍立得真实工坊摘要
+    const buyTool = world.tools().find((t) => t.name === 'life_buy');
+    const listRes = await buyTool.handler({});
+    assert.match(listRes.text, /拍立得木框风光摆件.*学识效率 \+5%/);
+    assert.doesNotMatch(listRes.text, /拍立得木框风光摆件.*饱腹\+/);
+
+    const careerSnap = await world.webUi().invoke('career', 'snapshot');
+    const eggSnap = careerSnap.otherStalls.find((s) => s.item === '鲜鸡蛋');
+    const polSnap = careerSnap.otherStalls.find((s) => s.item === '拍立得木框风光摆件');
+    assert.equal(eggSnap?.category, 'produce');
+    assert.equal(eggSnap?.freshVeg, true);
+    assert.match(polSnap?.workbenchEffectText ?? '', /学识效率 \+5%/);
+
+    // 买入拍立得：不加饱腹，收入 workOutputs
+    const foodBeforeBuy = world.state.vitals.food;
+    const buyPol = await buyTool.handler({ stall_id: 'st-pol' });
+    assert.match(buyPol.text, /已收入作品仓/);
+    assert.equal(Math.round(world.state.vitals.food), Math.round(foodBeforeBuy));
+    assert.ok(world.state.workOutputs.some((w) => w.jobId === 'wb_polaroid_frame' && w.count >= 1));
+
+    // 开启模块化提示词后 life_photo 预览：保留 outfit 且 room 无 undefined
+    const pmState = world.promptModules.loadState();
+    world.promptModules.saveModules({ document: { ...pmState.document, enabled: true }, revision: pmState.revision });
+    const photoTool = world.tools().find((t) => t.name === 'life_photo');
+    const prevRes = await photoTool.handler({ action: 'preview', cast: true, outfit: '冬装短羽绒' });
+    assert.match(prevRes.text, /穿着：冬装短羽绒/);
+    assert.match(prevRes.text, /老小区 · 客厅/);
+    assert.doesNotMatch(prevRes.text, /undefined/);
+
+    // 模块提示词文本也包含穿着优先遵循指引
+    const compiledCheck = compileLifePhotoPrompt({
+      scene: { city: '兰州', place: '家里', weather: '晴 5°C', season: 'winter', activity: '居家', mood: '安稳', date: '2026-12-03', time: '09:00', subject: 'daily', room: '老小区 · 客厅', decor: '书桌' },
+      cast: true,
+      facialReference: true,
+      seed: 's1',
+      legacy: {},
+      libraryHint: '穿着：冬装短羽绒',
+    });
+    assert.match(compiledCheck.prompt, /Library anchors: 穿着：冬装短羽绒/);
+
+    await world.stop();
+  } finally {
+    srv.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

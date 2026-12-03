@@ -1531,6 +1531,30 @@ export function applyUnrentFarm(
   return { ok: true };
 }
 
+const RAW_PRODUCE_EXACT = new Set<string>([
+  '鲜鸡蛋', '鸡蛋', '土鸡蛋', '蛋', '鹌鹑蛋', '青壳鸭蛋', '鸭蛋', '鲜鸽蛋', '鸽蛋', '大鹅蛋', '鹅蛋',
+  '鲜牛奶', '牛奶', '鲜羊奶', '羊奶', '土鸡肉', '鸡肉', '精选牛肉', '牛肉', '冷鲜精选羊肉', '羊肉',
+  '冷鲜五花排骨', '排骨', '五花肉', '冷鲜鸭胸肉', '鸭胸肉', '冷鲜小禽肉', '冷鲜老鸽食材',
+  '塘养鲜鱼', '清江鲜鲈鱼', '鲜鲫鱼', '鲜青虾', '鲜黄颡鱼', '肥青鱼', '肥鳜鱼',
+  '淡水小珍珠', '精品淡水珠', '细软兔绒', '精品兔绒', '软绵羊毛', '精品秋剪羊毛',
+  '百花蜜', '蜂蜜', '天然蜂蜡', '蜂蜡', '羽化空蚕茧', '蓬松落羽绒',
+  ...SEEDS.flatMap((s) => [s.name, ...s.aliases]),
+]);
+
+const COOKED_OR_WORKBENCH_DISH_RE = /汤|煲|锅|炖|炒|拌|烤|煎|炸|蒸|煮|烧|卤|酱|粥|面|粉|饺|包|饼|糕|酥|曲奇|蛋挞|布丁|奶茶|拿铁|果醋|润喉膏|蜡烛|熏香|香薰|便当|饭|披萨|三明治|沙拉|手冲|冷萃|花茶|摆件|明信片|贴纸|书签|画册|影集|手账|胶片|拍立得|磁带|黑胶|唱片/;
+
+/** 识别商品名是否属于农牧生鲜产物，避免未传 fresh_veg 时误落入 craft 手作文创。 */
+export function isProduceItemName(item: string): boolean {
+  const s = String(item || '').trim();
+  if (!s) return false;
+  if (COOKED_OR_WORKBENCH_DISH_RE.test(s)) return false;
+  if (RAW_PRODUCE_EXACT.has(s)) return true;
+  if (/(?:鸡蛋|鸭蛋|鹅蛋|鸽蛋|鹌鹑蛋|牛奶|羊奶|土鸡肉|鲜鱼|鲈鱼|鲫鱼|青虾|黄颡鱼|青鱼|鳜鱼)$/.test(s)) {
+    return true;
+  }
+  return SEEDS.some((sd) => s.includes(sd.name) || sd.aliases.some((al) => al.length >= 2 && s.includes(al)));
+}
+
 export function inferStallCategory(item: string, freshVeg: boolean, explicit?: unknown): StallCategory {
   const valid = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
   if (typeof explicit === 'string' && valid.has(explicit as StallCategory)) {
@@ -1542,6 +1566,7 @@ export function inferStallCategory(item: string, freshVeg: boolean, explicit?: u
   if (/贴纸|团扇|书签礼盒|漫画|插画志|水墨|横披|册页|油画|立轴|画集|手绘明信片|微喷版画/.test(s)) return 'art_print';
   if (/书|册|诗|随笔|攻略|故事|手抄|文集|杂志|小报|手账本|日记本|散文|小说|签/.test(s)) return 'writing';
   if (/摄影|胶片|明信片|画册|照片|拍立得|贴纸|风景照/.test(s)) return 'photo';
+  if (isProduceItemName(s)) return 'produce';
   if (/面|饭|菜|糕|饼|汤|茶|酱|卤|粥|包|饺|点心|甜|薯|栗|糖|饮|便当|烤|锅|炒|拌|奶茶|咖啡|汁|馍|粉|酿/.test(s)) return 'food';
   return 'craft';
 }

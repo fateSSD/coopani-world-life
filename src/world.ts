@@ -50,7 +50,8 @@ import {
   applyNeighborErrandCompleted, refundExpiredErrand, applyHireHelper, applyUnhireHelper,
   findRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, buildCareerOverview,
   findWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
-  applyUseWorkOutput, resolveWorkOutputEffect, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, WORKBENCH_STATION_LABEL,
+  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, WORKBENCH_STATION_LABEL,
+  isProduceItemName,
   clampRentMult, effectiveHomeMonthly, normalizeMoodBonus,
   jobGate, localDateKey, noteVisit, quoteMove, readyGoals,
   isHouseboundSick, sickRefusal, applyUserCare, skillPayMultiplier,
@@ -67,7 +68,7 @@ import { JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJob
 import {
   BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, herNow, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
-  pickTownStreet, postTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, formatStallEffects,
+  pickTownStreet, postTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, defaultStallEffects, isNonEdibleStallCategory, formatStallEffects,
   type JourneyView, type TownView, type TownStall, type TownDeal, type StreetMods, type StallEffects,
 } from './bridge.ts';
 import {
@@ -738,13 +739,38 @@ export class LifeWorld implements World {
     return this.hubTownMeta?.streetNameById[raw] ?? raw;
   }
 
+  private formatStallUiFx(st: TownStall): string {
+    return st.workbenchEffectText || formatStallEffects(resolveStallEffects(st.effects, st.price, st.category));
+  }
+
+  private decorateStallForUi(st: TownStall, workbenches?: readonly WorkbenchRecipeDef[]): TownStall {
+    if (st.kind === 'errand') return st;
+    const wbList = workbenches ?? WORKBENCH_RECIPES;
+    const wb = findWorkbenchRecipe(st.item, wbList);
+    let category = st.category;
+    let freshVeg = st.freshVeg;
+    if ((!category || category === 'craft') && isProduceItemName(st.item)) {
+      category = 'produce';
+      freshVeg = true;
+    } else if (wb && (!category || category === 'craft') && wb.stallCategory && wb.stallCategory !== 'craft') {
+      category = wb.stallCategory;
+    }
+    const workbenchEffectText = wb ? formatEffectSummary(wb.effect) : st.workbenchEffectText;
+    return {
+      ...st,
+      ...(category ? { category } : {}),
+      ...(freshVeg !== undefined ? { freshVeg } : {}),
+      ...(workbenchEffectText ? { workbenchEffectText, isWorkbenchItem: true } : {}),
+    };
+  }
+
   private marketShowcaseLine(limit = 3): string {
     if (!this.otherStallsCache.length) return '';
     return this.otherStallsCache.slice(0, limit).map((st) => {
       if (st.kind === 'errand') {
         return `${st.seller}的「${st.item}」[邻里委托·接单挣+${st.price}元]`;
       }
-      const fx = formatStallEffects(resolveStallEffects(st.effects, st.price));
+      const fx = this.formatStallUiFx(st);
       const shipTxt = st.isCrossTown && (st.estimatedShippingFee ?? 0) > 0
         ? `·${st.townName || '外城'}(邮+${st.estimatedShippingFee})`
         : (st.townName && this.isHubMode() ? `·${st.townName}(免邮)` : '');
@@ -1132,12 +1158,14 @@ export class LifeWorld implements World {
 
   /** 统一切分我的/街坊摊位缓存：委托仅凭本机发单 ID 或 isMine 归属我的、置顶展示且不被普通摊货截丢。 */
   private updateTownStallsCache(stalls: readonly TownStall[], myName: string): void {
+    const mergedWbs = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+    const decorated = stalls.map((st) => this.decorateStallForUi(st, mergedWbs));
     const isMyStall = (st: TownStall): boolean => {
       if (typeof st.isMine === 'boolean') return st.isMine;
       return st.kind === 'errand' ? this.isMyPostedErrandId(st.id) : st.seller === myName;
     };
-    this.myStallsCache = stalls.filter(isMyStall);
-    const others = stalls.filter((st) => !isMyStall(st));
+    this.myStallsCache = decorated.filter(isMyStall);
+    const others = decorated.filter((st) => !isMyStall(st));
     const otherErrands = others.filter((st) => st.kind === 'errand');
     const otherGoods = others.filter((st) => st.kind !== 'errand');
     this.otherStallsCache = [...otherErrands, ...otherGoods.slice(0, this.isHubMode() ? 30 : 12)];
@@ -2551,6 +2579,55 @@ export class LifeWorld implements World {
         });
       }
     }
+    const rentTotal = (r.rentPaidOwn ?? 0) + (r.rentPaidAllowance ?? 0);
+    if (rentTotal > 0) {
+      appendLedgerV2(this.opts.dataDir, {
+        id: `rent-${localDateKey(now)}-${now.getTime().toString(36)}`,
+        ts: now.toISOString(),
+        kind: 'expense',
+        amount: rentTotal,
+        source: 'life_rent',
+        payee: HOME_TIER_LABEL[this.state.home.tier],
+        note: `每日房租：${HOME_TIER_LABEL[this.state.home.tier]}`,
+        ...splitExpenseLedgerFields(rentTotal, r.rentPaidOwn, r.rentPaidAllowance),
+        ownAfter: r.rentOwnAfter ?? this.state.money.ownCash,
+        allowanceAfter: r.rentAllowanceAfter ?? this.state.money.allowanceCash,
+        category: 'living',
+        purpose: 'rent',
+      });
+    }
+    if ((r.farmRentPaid ?? 0) > 0) {
+      appendLedgerV2(this.opts.dataDir, {
+        id: `farm-rent-${localDateKey(now)}-${now.getTime().toString(36)}`,
+        ts: now.toISOString(),
+        kind: 'expense',
+        amount: r.farmRentPaid!,
+        source: 'life_farm',
+        payee: '城郊菜地月租',
+        note: '城郊菜地按日折算租金',
+        account: 'own',
+        ownDelta: -r.farmRentPaid!,
+        allowanceDelta: 0,
+        category: 'farm_ranch',
+        purpose: 'farm_rent',
+      });
+    }
+    if ((r.ranchRentPaid ?? 0) > 0) {
+      appendLedgerV2(this.opts.dataDir, {
+        id: `ranch-rent-${localDateKey(now)}-${now.getTime().toString(36)}`,
+        ts: now.toISOString(),
+        kind: 'expense',
+        amount: r.ranchRentPaid!,
+        source: 'life_ranch',
+        payee: '城郊农牧场月租',
+        note: '城郊农牧场按日折算租金',
+        account: 'own',
+        ownDelta: -r.ranchRentPaid!,
+        allowanceDelta: 0,
+        category: 'farm_ranch',
+        purpose: 'ranch_rent',
+      });
+    }
   }
 
   private enqueueNotice(item: PendingNotice): void {
@@ -3187,7 +3264,7 @@ export class LifeWorld implements World {
       date: String(overrides?.date ?? '').trim() || localDateKey(at),
       time: String(overrides?.time ?? '').trim() || `${String(at.getHours()).padStart(2, '0')}:00（${partLabel}）`,
       subject: String(overrides?.subject ?? '').trim() || 'daily',
-      room: String(overrides?.room ?? '').trim() || `${tierName} · ${HOME_ROOM_LABEL.living}`,
+      room: String(overrides?.room ?? '').trim() || `${tierName} · ${HOME_ROOM_LABEL.living_room}`,
       decor: String(overrides?.decor ?? '').trim() || (decorNames.length ? decorNames.join('、') : '日常温馨居家陈设'),
     };
   }
@@ -3400,7 +3477,7 @@ export class LifeWorld implements World {
     const libraryHint = this.readLifeVisualHint({
       castOn,
       scene,
-      skipOutfit: facialRefsOnly,
+      skipOutfit: false,
       outfitHint: opts.outfit,
       propsHint: opts.props,
     });
@@ -4421,11 +4498,17 @@ export class LifeWorld implements World {
             now.getTime(),
           );
           const listTxt = formatJobEligibilityList(part, 5, 2);
+          const riskyJobs = part.eligible.slice(0, 5)
+            .filter((item) => Math.max(0, Math.round(this.state.vitals.energy - item.job.load.energy)) < 18)
+            .map((item) => `${item.job.name}(⚠收工精力约${Math.max(0, Math.round(this.state.vitals.energy - item.job.load.energy))})`);
+          const riskHint = riskyJobs.length
+            ? `\n⚠ 过劳提示：当前精力 ${Math.round(this.state.vitals.energy)}，若直接接 ${riskyJobs.join('、')}，收工将逼近或跌破 15 过劳线，建议先休息或备便携提神茶饮。`
+            : '';
           const outOfTown = phase === 'home'
             ? JOBS.filter((job) => job.place === 'destination' && !job.cities?.length).length
             : 0;
           return {
-            text: `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（挑一个可接的填进 what）：\n${listTxt}`
+            text: `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（挑一个可接的填进 what）：\n${listTxt}${riskHint}`
               + (outOfTown ? `\n另有 ${outOfTown} 项外地短活（发传单、端盘子这类），得等出门到了别的城才接得到。` : ''),
           };
         }
@@ -4483,7 +4566,8 @@ export class LifeWorld implements World {
           return {
             text: `去上「${this.state.job.what}」了，工时 ${r.minutes ?? 240} 分钟（预计 ${hh}:${mm} 收工），`
               + `预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${matTxt}`
-              + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干但释放今日名额（5 分钟内撤回退垫资），满 30 分钟按比例打六折。',
+              + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干但释放今日名额（5 分钟内撤回退垫资），满 30 分钟按比例打六折。'
+              + (r.energyWarning ? `\n${r.energyWarning}` : ''),
           };
         }
 
@@ -4593,7 +4677,8 @@ export class LifeWorld implements World {
           const mm = String(at.getMinutes()).padStart(2, '0');
           return {
             text: `交了 ${r.paid} 元报考费，进考场考「${r.cert}」了（预计耗时 ${r.minutes ?? 90} 分钟，大约 ${hh}:${mm} 出成绩）${moodBit}。`
-              + `考试期间会消耗少量精力和饱腹，手上还剩 ${r.cash} 元。`,
+              + `考试期间会消耗少量精力和饱腹，手上还剩 ${r.cash} 元。`
+              + (r.energyWarning ? `\n${r.energyWarning}` : ''),
           };
         }
         return { text: `没能顺利进入「${r.cert}」考场，请稍后再试。` };
@@ -5498,7 +5583,7 @@ export class LifeWorld implements World {
                   const noteTxt = st.note ? ` · 「${st.note}」` : '';
                   return `[邻里代管委托·挣钱] ${st.item} 工钱+${st.price}元/约${mins}分（${isHub ? '限同城，' : ''}雇主：${st.seller}，委托编号 ${st.id}${selfTag}${noteTxt}）`;
                 }
-                const fx = formatStallEffects(resolveStallEffects(st.effects, st.price));
+                const fx = this.formatStallUiFx(this.decorateStallForUi(st));
                 const shipTag = isHub
                   ? (st.isCrossTown ? ` · ${st.townName || '外城'}·跨城快递+${st.estimatedShippingFee ?? 0}元` : ` · ${st.townName || '本城'}·免运费`)
                   : '';
@@ -5522,6 +5607,7 @@ export class LifeWorld implements World {
         let localTag = '';
         let isRemote = false;
         let isFreshVeg = false;
+        let purchasedWb: WorkbenchRecipeDef | null = null;
         let vitalDeltas: Partial<Record<VitalKey, number>> = { food: 28, fun: 6 };
         let knowGain = 0;
         let fitGain = 0;
@@ -5549,6 +5635,9 @@ export class LifeWorld implements World {
             return this.acceptTownErrandMatch(match, now, generation);
           }
           if (match) {
+            let boughtRawEffects: StallEffects | undefined = match.effects;
+            let boughtRawCat: StallCategory | undefined = match.category;
+            let boughtFreshFlag = Boolean(match.freshVeg);
             if (isHub) {
               const auth = await this.ensureHubReady(generation);
               if (generation !== this.stateGeneration) return cleared();
@@ -5573,23 +5662,8 @@ export class LifeWorld implements World {
               price = trade.order.buyerTotal;
               seller = match.seller;
               sellerTownName = match.townName || trade.order.sellerTownId;
-              isFreshVeg = Boolean(match.freshVeg || match.category === 'produce');
-              const stallEffects = resolveStallEffects(
-                (Object.keys(trade.order.effectsSnapshot || {}).length ? trade.order.effectsSnapshot : match.effects),
-                trade.order.unitPrice || match.price,
-              );
-              vitalDeltas = {
-                food: stallEffects.food ?? 0,
-                energy: stallEffects.energy ?? 0,
-                clean: stallEffects.clean ?? 0,
-                fun: stallEffects.fun ?? 0,
-                social: Math.min(80, (stallEffects.social ?? 0) + 4),
-              };
-              knowGain = Number((stallEffects.knowledge ?? 0).toFixed(2));
-              fitGain = Number((stallEffects.fitness ?? 0).toFixed(2));
-              this.otherStallsCache = this.otherStallsCache
-                .map((st) => (st.id === match.id ? { ...st, stock: st.stock - 1 } : st))
-                .filter((st) => st.stock > 0);
+              boughtRawEffects = Object.keys(trade.order.effectsSnapshot || {}).length ? trade.order.effectsSnapshot : match.effects;
+              boughtFreshFlag = Boolean(match.freshVeg || match.category === 'produce');
             } else {
               if (this.state.money.cash < match.price) {
                 return { text: `「${match.item}」要 ${match.price} 元，手上只有 ${this.state.money.cash} 元。` };
@@ -5606,8 +5680,22 @@ export class LifeWorld implements World {
               price = bought.price || match.price;
               itemSubtotal = price;
               seller = bought.seller || match.seller;
-              isFreshVeg = Boolean((bought.freshVeg ?? match.freshVeg) || bought.category === 'produce' || match.category === 'produce');
-              const stallEffects = resolveStallEffects(bought.effects ?? match.effects, price || match.price);
+              boughtRawEffects = bought.effects ?? match.effects;
+              boughtRawCat = bought.category ?? match.category;
+              boughtFreshFlag = Boolean(bought.freshVeg ?? match.freshVeg);
+            }
+            const mergedWbs = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+            purchasedWb = findWorkbenchRecipe(item, mergedWbs);
+            const boughtCategory: StallCategory | undefined = (boughtRawCat && boughtRawCat in STALL_CATEGORY_LABEL)
+              ? boughtRawCat
+              : (purchasedWb?.stallCategory ?? (isProduceItemName(item) ? 'produce' : undefined));
+            isFreshVeg = Boolean(!purchasedWb && (boughtFreshFlag || boughtCategory === 'produce' || isProduceItemName(item)));
+            if (purchasedWb) {
+              vitalDeltas = { social: 4 };
+              knowGain = 0;
+              fitGain = 0;
+            } else {
+              const stallEffects = resolveStallEffects(boughtRawEffects, itemSubtotal || price, boughtCategory);
               vitalDeltas = {
                 food: stallEffects.food ?? 0,
                 energy: stallEffects.energy ?? 0,
@@ -5617,10 +5705,10 @@ export class LifeWorld implements World {
               };
               knowGain = Number((stallEffects.knowledge ?? 0).toFixed(2));
               fitGain = Number((stallEffects.fitness ?? 0).toFixed(2));
-              this.otherStallsCache = this.otherStallsCache
-                .map((st) => (st.id === match.id ? { ...st, stock: st.stock - 1 } : st))
-                .filter((st) => st.stock > 0);
             }
+            this.otherStallsCache = this.otherStallsCache
+              .map((st) => (st.id === match.id ? { ...st, stock: st.stock - 1 } : st))
+              .filter((st) => st.stock > 0);
           }
         }
         if (!item && looksLikeRemoteOrErrandPick(pick)) {
@@ -5703,14 +5791,30 @@ export class LifeWorld implements World {
           this.state.moodlets.push({
             id: `m-townbuy-${now.getTime().toString(36)}`,
             source: 'town-buy',
-            text: shippingFee > 0
-              ? `从${sellerTownName || '外城'}的${seller}那儿邮购了「${item}」，拆箱吃得蛮开心`
-              : `在鱼市街跟${seller}买了「${item}」，边逛边聊心情很舒畅`,
+            text: purchasedWb
+              ? (shippingFee > 0
+                ? `从${sellerTownName || '外城'}的${seller}那儿邮购了「${item}」，仔仔细细收进作品仓里`
+                : `在鱼市街跟${seller}买了「${item}」，仔细收进作品仓里`)
+              : (shippingFee > 0
+                ? `从${sellerTownName || '外城'}的${seller}那儿邮购了「${item}」，拆箱吃得蛮开心`
+                : `在鱼市街跟${seller}买了「${item}」，边逛边聊心情很舒畅`),
             kind: 'good',
             expiresAt: new Date(now.getTime() + 3 * 3_600_000).toISOString(),
           });
         }
-        if (isFreshVeg) {
+        if (purchasedWb) {
+          this.state.workOutputs = this.state.workOutputs ?? [];
+          addWorkOutputEntry(this.state.workOutputs, {
+            jobId: purchasedWb.id,
+            jobName: purchasedWb.stationLabel,
+            domain: purchasedWb.domain,
+            name: purchasedWb.name,
+            quality: 'good',
+            qualityLabel: OUTPUT_QUALITY_META.good.label,
+            value: Math.max(1, itemSubtotal || price),
+            createdAt: now.toISOString(),
+          });
+        } else if (isFreshVeg) {
           this.state.freshVegUntil = new Date(now.getTime() + 24 * 3_600_000).toISOString();
           const stockIntoPantry = isRemote ? 2 : 1;
           this.state.pantry = addPantryItem(this.state.pantry, {
@@ -5735,7 +5839,7 @@ export class LifeWorld implements World {
           amount: price,
           source: 'life_buy',
           payee: isRemote ? seller : '早市摊主',
-          note: `买菜：${item}${shipDetail}`,
+          note: `${purchasedWb ? '购置工坊成品' : '买菜'}：${item}${shipDetail}`,
           account: buyDeb.account,
           ownDelta: buyDeb.ownDelta,
           allowanceDelta: buyDeb.allowanceDelta,
@@ -5745,9 +5849,12 @@ export class LifeWorld implements World {
         try { this.store.save(this.state); } catch { /* 下一跳会再存 */ }
         this.broadcastLife(now);
         const gainSummary = gainParts.length ? `（${gainParts.join('、')}${isRemote ? '，带 3 小时好心情' : ''}）` : '';
+        const storageNote = purchasedWb
+          ? `已收入作品仓（【${OUTPUT_QUALITY_META.good.label}】，可用 life_item_use 自用享真实 Buff${purchasedWb.effect.displayableInCabinet ? '或摆入客厅荣誉展示柜' : ''}）。`
+          : (isFreshVeg ? `新鲜水灵，已收入储物篮（+${isRemote ? 2 : 1} 份），下厨或摆料理摊可省下原料钱。` : '');
         return {
           text: `买了${item}，共花了 ${price} 元${shipDetail}（${isRemote ? seller : (localTag || '早市摊主')}）${gainSummary}。`
-            + `${isFreshVeg ? `新鲜水灵，已收入储物篮（+${isRemote ? 2 : 1} 份），下厨或摆料理摊可省下原料钱。` : ''}手上还剩 ${Math.round(this.state.money.cash)} 元。`,
+            + `${storageNote}手上还剩 ${Math.round(this.state.money.cash)} 元。`,
         };
       },
     };
@@ -5829,9 +5936,10 @@ export class LifeWorld implements World {
           if (!mine.length) return { text: `鱼市街上目前还没有你挂着的摊子。${panLine}想摆摊就传 item 和 price。` };
           return {
             text: `鱼市街你现在挂着的摊子：${mine.map((s) => {
-              const fx = formatStallEffects(resolveStallEffects(s.effects, s.price));
-              const catLab = s.category ? `[${STALL_CATEGORY_LABEL[s.category]}]` : '';
-              return `${catLab}${s.item}（${s.price}元，剩${s.stock}份${s.freshVeg ? '·鲜蔬' : ''}，${fx}，id:${s.id}）`;
+              const dec = this.decorateStallForUi(s);
+              const fx = this.formatStallUiFx(dec);
+              const catLab = dec.category ? `[${STALL_CATEGORY_LABEL[dec.category]}]` : '';
+              return `${catLab}${dec.item}（${dec.price}元，剩${dec.stock}份${dec.freshVeg ? '·鲜蔬' : ''}，${fx}，id:${dec.id}）`;
             }).join('；')}。${panLine}`,
           };
         }
@@ -5887,7 +5995,9 @@ export class LifeWorld implements World {
         }
 
         const note = String(args?.note ?? '').trim();
-        const effects = normStallEffects(args?.effects, price);
+        const explicitEffects = normStallEffects(args?.effects, price);
+        const effects = explicitEffects
+          ?? ((matchedWb || isNonEdibleStallCategory(plan.category)) ? defaultStallEffects(price, plan.category) : undefined);
 
         let postedId = '';
         let postedItem = item;
@@ -8277,7 +8387,7 @@ export class LifeWorld implements World {
       description:
         '查看或动用作品仓里的七大工坊成品与出工精作副产（实现「自用享Buff / 旅途携带 / 摆摊赚钱 / 入柜加基线」四选一）：'
         + 'mode=list 列出作品仓余量、便携属性、可入展柜标记与当前生效生活 Buff（最多同时生效 2 个、同槽位覆盖不叠加）；'
-        + 'consume/enjoy/equip_buff 消耗或赏玩/佩戴 1 件成品触发五维心情（单次正面 <= +10）与 24h–72h 时效 Buff（在途仅可使用便携 portable 成品）；'
+        + 'consume/enjoy/equip_buff 消耗或赏玩/佩戴 1 件成品触发五维心情（单次正面 <= +10）与 24h–72h 时效 Buff（在途仅可使用便携 portable 成品；茶饮焙香台 4 款便携饮品如冷萃果茶、燕麦拿铁、润喉膏、果醋可触发每班/4h 限 1 次 +15 提神回精）；'
         + 'cabinet 将精品/臻品陈列品放入客厅玻璃荣誉展示柜（永久锁定不可再摆摊，提供日常心情基线）。',
       parameters: {
         type: 'object',

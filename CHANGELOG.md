@@ -1,5 +1,22 @@
 # 变更记录
 
+## 2.1.8 — 2026-12-03（鱼市街生鲜/工坊摆摊纠偏与买回入仓、茶饮途中限量回精+过劳预警、日租流水与家园排版/生图修复）
+
+- **修复「鲜鸡蛋变手作文创」与旧摊分类展示纠偏（`src/farm.ts`、`src/world.ts`）**：
+  - `src/farm.ts` 新增 `isProduceItemName()` 识别全量 `SEEDS` 与农牧生鲜产出（排除熟食/工坊品名），`inferStallCategory()` 优先将生鲜产物归入 `produce` 而不再落入默认 `craft`；
+  - `LifeWorld.decorateStallForUi()` 同步对远端旧摊位中 `category === 'craft'` 且属农牧生鲜的条目（如 `鲜鸡蛋`）纠偏展示为 `produce` + `鲜蔬`。
+- **修复「拍立得木框风光摆件 `饱+59 娱+23`」与买方入作品仓（`src/bridge.ts`、`src/world.ts`、`web/panel-2.1.8.js`）**：
+  - 前后端统一为单源 `defaultStallEffects(price, category?)` / `resolveStallEffects(..., category?)`：对 `craft`/`photo`/`writing`/`music_media`/`art_print` 五类非食用商品严禁生成 `food`，只按预算生成 `fun`/`social`/`knowledge`；
+  - 挂摊命中 `WORKBENCH_RECIPES` 或非食用分类未传 `effects` 时自动按品类填充合法非食效果，且 `decorateStallForUi()` / `renderStallRow()` 对工坊成品直接透出真实工坊 Buff 摘要；
+  - `life_buy` 从远程鱼市街买到工坊成品时不再当场吃掉加饱腹，改为按【良品】写入 `workOutputs` 作品仓，可通过 `life_item_use` 自用触发真实 Buff 或摆入荣誉展示柜。
+- **茶饮便携饮品限量途中回精 +15 & 开活/开考过劳落点预警（`src/item-effects.ts`、`src/recipes.ts`、`src/state.ts`、`src/world.ts`、`describe.json`、`ENV_PROMPT.md`）**：
+  - 茶饮焙香台 4 款便携饮品（`蜜桃蓝莓冷萃果茶`、`肉桂焙香燕麦暖拿铁`、`枇杷金桔润喉膏`、`杨梅紫葡萄手工果醋`）支持在 `life_item_use` 时触发 `+15` 提神回精，硬锁定「同一班 `activity` 限 1 次 + 4 小时全局冷却」；
+  - `applyWork()` / `applyCert()` 开活/开考前自动按 `perMin.energy × minutes` 预估收工精力，低于 `18`（逼近 `15` 过劳线）时追加过劳预警与应急提示，`life_work({})` 候选列表同步标出高风险项。
+- **修复家园网格溢出、每日房租补记账、生图 `outfit`/`room` 与服务端分类扩展（`web/panel-2.1.8.js`、`src/state.ts`、`src/world.ts`、`src/prompt-modules.ts`）**：
+  - 面板升级为 `web/panel-2.1.8.js`：`.lf` 增加 `overflow-x: clip; max-width: 100%`，`.lf-plots` / `.lf-grid3` 改用 `minmax(min(..., 100%), 1fr)`、`.lf-card`/网格子项设 `min-width: 0`、`.lf-fx-pill` 允许换行；
+  - `advance()` 与 `settleCompleted()` 将每日自动房租（按 `own` / `allowance` 拆分，`source: 'life_rent'`）及菜地/牧场日租补记进 `life-ledger.jsonl`；
+  - 修复 `src/world.ts` `HOME_ROOM_LABEL.living_room` 笔误消除 `room: undefined`，并改 `skipOutfit: false` 保留模块化提示词模式下的文字 `outfit` 注入（`src/prompt-modules.ts` 同步声明穿搭优先级）。
+
 ## 2.1.7 — 2026-12-03（跑步锻炼 4h 冷却与每秒体质进度条、睡眠状态显眼前缀）
 
 - **跑步锻炼 4 小时冷却 & 按分钟/秒连续涨体质与实时进度条（`src/state.ts`、`src/world.ts`、`describe.json`、`web/panel-2.1.7.js`）**：

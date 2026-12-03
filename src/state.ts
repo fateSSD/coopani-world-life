@@ -92,7 +92,7 @@ import {
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
   consumePantry, consumePantryByIngredient, inferIngredientId,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
-  inferStallCategory, evaluateStallPlan,
+  inferStallCategory, isProduceItemName, evaluateStallPlan,
   type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
 } from './farm.ts';
@@ -114,7 +114,7 @@ import {
   RECIPES, WORKBENCH_RECIPES,
   findRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish,
   findWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
-  applyUseWorkOutput, resolveWorkOutputEffect, WORKBENCH_STATION_LABEL,
+  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, WORKBENCH_STATION_LABEL,
   buildCareerOverview,
   type RecipeDef, type RecipeIngredientReq, type RecipeEvalResult, type CareerOverview,
   type WorkbenchStation, type WorkbenchRecipeDef, type WorkbenchEvalResult, type ItemUseMode,
@@ -190,7 +190,7 @@ export {
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
   consumePantry, consumePantryByIngredient, inferIngredientId, addCookedDish, cookedDishCount, consumeCookedDish,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
-  inferStallCategory, evaluateStallPlan,
+  inferStallCategory, isProduceItemName, evaluateStallPlan,
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
   ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
@@ -203,7 +203,7 @@ export {
   RECIPES, WORKBENCH_RECIPES, WORKBENCH_STATION_LABEL,
   findRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish,
   findWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
-  applyUseWorkOutput, resolveWorkOutputEffect,
+  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry,
   buildCareerOverview,
   ITEM_BUFF_SLOT_LABEL, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
   applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, normActiveItemBuffs,
@@ -803,6 +803,10 @@ export interface LifeState {
   clinicLastDay?: string;
   /** 最近一次跑步锻炼结束/有效取消时刻（ISO，用于 4 小时冷却）。 */
   workoutLastAt?: string;
+  /** 最近一次便携茶饮触发途中回精的时刻（ISO，4 小时冷却）。 */
+  drinkEnergyLastAt?: string | null;
+  /** 本次活动中已触发过茶饮回精的键 `${activity.id}:${activity.from}`（每班限 1 次）。 */
+  drinkEnergyActivityKey?: string | null;
   /** 在途步行/骑行已实时计入的体质增量（抵达时防重复扣减）。 */
   travelFit?: { mode: 'walk' | 'bike'; accrued: number; lastAt: string };
   /** 装备/载具使用次数累计（装备 key → 累计出工次数）。 */
@@ -1609,6 +1613,8 @@ export function freshState(now: Date = new Date()): LifeState {
     certWarnedCycle: {},
     clinicLastDay: '',
     workoutLastAt: '',
+    drinkEnergyLastAt: '',
+    drinkEnergyActivityKey: '',
     equipUsage: {},
     equipPendingMaintain: [],
     specialties: [],
@@ -1962,6 +1968,8 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       : {},
     clinicLastDay: typeof s.clinicLastDay === 'string' ? s.clinicLastDay : '',
     workoutLastAt: typeof s.workoutLastAt === 'string' && Number.isFinite(Date.parse(s.workoutLastAt)) ? s.workoutLastAt : '',
+    drinkEnergyLastAt: typeof s.drinkEnergyLastAt === 'string' && Number.isFinite(Date.parse(s.drinkEnergyLastAt)) ? s.drinkEnergyLastAt : '',
+    drinkEnergyActivityKey: typeof s.drinkEnergyActivityKey === 'string' ? s.drinkEnergyActivityKey : '',
     travelFit: (() => {
       const tf = s.travelFit as { mode?: unknown; accrued?: unknown; lastAt?: unknown } | undefined;
       if (!tf || typeof tf !== 'object') return undefined;
@@ -2265,6 +2273,12 @@ export interface AdvanceResult {
   rentMissed: boolean;
   /** 这一次扣掉的住的开销。 */
   rent: number;
+  rentPaidOwn?: number;
+  rentPaidAllowance?: number;
+  rentOwnAfter?: number;
+  rentAllowanceAfter?: number;
+  farmRentPaid?: number;
+  ranchRentPaid?: number;
   /** 这一次推进里，哪几条从「够」掉进了「低」。按需求分，同一条一小时只报一次。 */
   crossed: VitalKey[];
   /** 这一次推进里，哪几条掉进了「很缺」（CRITICAL = 15）。 */
@@ -3120,35 +3134,55 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const perDay = state.home.monthly / 30;
   const rent = Math.round(perDay * hours / 24);
   let rentMissed = false;
+  let rentPaidOwn = 0;
+  let rentPaidAllowance = 0;
+  let rentOwnAfter: number | undefined;
+  let rentAllowanceAfter: number | undefined;
   if (rent > 0) {
     reconcileExternalCashMutation(state.money);
     const totalAvail = round2((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
     const paid = Math.min(rent, totalAvail);
-    if (paid > 0) debitWallet(state, { amount: paid, scope: 'basic_living' });
+    if (paid > 0) {
+      const deb = debitWallet(state, { amount: paid, scope: 'basic_living' });
+      if (deb.ok) {
+        rentPaidOwn = Math.abs(deb.ownDelta);
+        rentPaidAllowance = Math.abs(deb.allowanceDelta);
+        rentOwnAfter = deb.ownAfter;
+        rentAllowanceAfter = deb.allowanceAfter;
+      }
+    }
     rentMissed = paid + 1e-9 < rent;
     if (rentMissed) {
       remember(state, '这个月的房租没凑够。', now);
     }
   }
+  let farmRentPaid = 0;
   if (state.farm.leased && state.farm.leasedMonthly > 0) {
     const farmRent = Math.round((state.farm.leasedMonthly / 30) * hours / 24);
     if (farmRent > 0) {
       reconcileExternalCashMutation(state.money);
       const ownAvail = round2(state.money.ownCash ?? 0);
       const paidFarm = Math.min(farmRent, ownAvail);
-      if (paidFarm > 0) debitWallet(state, { amount: paidFarm, scope: 'own_only' });
+      if (paidFarm > 0) {
+        const debFarm = debitWallet(state, { amount: paidFarm, scope: 'own_only' });
+        if (debFarm.ok) farmRentPaid = Math.abs(debFarm.ownDelta);
+      }
       if (paidFarm + 1e-9 < farmRent) {
         remember(state, '城郊菜地的月租没凑够。', now);
       }
     }
   }
+  let ranchRentPaid = 0;
   if (state.ranch.leased && state.ranch.leasedMonthly > 0) {
     const ranchRent = Math.round((state.ranch.leasedMonthly / 30) * hours / 24);
     if (ranchRent > 0) {
       reconcileExternalCashMutation(state.money);
       const ownAvail = round2(state.money.ownCash ?? 0);
       const paidRanch = Math.min(ranchRent, ownAvail);
-      if (paidRanch > 0) debitWallet(state, { amount: paidRanch, scope: 'own_only' });
+      if (paidRanch > 0) {
+        const debRanch = debitWallet(state, { amount: paidRanch, scope: 'own_only' });
+        if (debRanch.ok) ranchRentPaid = Math.abs(debRanch.ownDelta);
+      }
       if (paidRanch + 1e-9 < ranchRent) {
         remember(state, '城郊农牧场的月租没凑够。', now);
       }
@@ -3479,6 +3513,12 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.updatedAt = iso;
   return {
     hours, crossed, critical, bottomed, recovered, caught, rentMissed, rent,
+    ...(rentPaidOwn > 0 ? { rentPaidOwn } : {}),
+    ...(rentPaidAllowance > 0 ? { rentPaidAllowance } : {}),
+    ...(typeof rentOwnAfter === 'number' ? { rentOwnAfter } : {}),
+    ...(typeof rentAllowanceAfter === 'number' ? { rentAllowanceAfter } : {}),
+    ...(farmRentPaid > 0 ? { farmRentPaid } : {}),
+    ...(ranchRentPaid > 0 ? { ranchRentPaid } : {}),
     woke, sleptHours: sleepHours, completed, helperRun, loanSettlement,
     ...(certWarnings.length ? { certWarnings } : {}),
     ...(certRevoked.length ? { certRevoked } : {}),
@@ -4482,6 +4522,33 @@ export interface WorkResult {
   expectedPay?: number;
   materialPaid?: number;
   skillPayMult?: number;
+  energyWarning?: string;
+}
+
+/** 开工/开考前按预计耗精粗算收工落点，低于 18（逼近 15 过劳线）时返回预警文案。 */
+export function buildOverworkEnergyWarning(
+  state: Pick<LifeState, 'vitals' | 'workOutputs' | 'drinkEnergyLastAt'>,
+  energyCost: number,
+  now?: Date,
+  customWorkbench?: readonly WorkbenchRecipeDef[],
+): string | undefined {
+  const curE = Math.round(Number(state.vitals?.energy ?? 0));
+  const cost = Math.max(0, Math.round(Number(energyCost) || 0));
+  if (cost <= 0) return undefined;
+  const projectedEnd = Math.max(0, curE - cost);
+  if (projectedEnd >= 18) return undefined;
+  const nowMs = (now ?? new Date()).getTime();
+  const drinks = (state.workOutputs ?? []).filter((w) => {
+    if (w.count <= 0 || w.lockedInCabinet) return false;
+    const eff = resolveWorkOutputEffect(w, customWorkbench);
+    return Boolean(eff.portable && eff.energyBoost && eff.energyBoost > 0);
+  });
+  const lastDrinkMs = state.drinkEnergyLastAt ? Date.parse(state.drinkEnergyLastAt) : NaN;
+  const canDrinkNow = !Number.isFinite(lastDrinkMs) || nowMs - lastDrinkMs >= 4 * 3_600_000;
+  const tail = drinks.length > 0 && canDrinkNow
+    ? `行囊里有便携提神茶饮（${drinks.map((d) => d.name).join('、')}），途中撑不住可调 life_item_use 喝 1 份回精 +15。`
+    : '建议先用 life_act(cancel) 在 5 分钟内无损撤回休息补精力，否则收工跌到 15 及以下会触发 36 小时过劳静养。';
+  return `⚠ 过劳落点预警：当前精力 ${curE}，干完这一趟预计耗精 ${cost}（收工精力约 ${projectedEnd}，逼近 ${CRITICAL} 过劳线）。${tail}`;
 }
 
 export function applyWork(
@@ -4654,6 +4721,7 @@ export function applyWork(
     ...(workStreetMods && Object.keys(workStreetMods).length > 0 ? { workStreetMods } : {}),
   };
 
+  const energyWarning = buildOverworkEnergyWarning(state, load.energy, now);
   state.updatedAt = now.toISOString();
   return {
     ok: true,
@@ -4665,6 +4733,7 @@ export function applyWork(
     expectedPay: pay,
     materialPaid: mat,
     skillPayMult: skillMult,
+    ...(energyWarning ? { energyWarning } : {}),
   };
 }
 
@@ -4847,6 +4916,7 @@ export interface CertResult {
   started?: boolean;
   /** 考试时长（分钟）。 */
   minutes?: number;
+  energyWarning?: string;
 }
 
 /**
@@ -5039,6 +5109,7 @@ export function applyCert(
       ...(moodNote ? { moodNote } : {}),
     },
   };
+  const energyWarning = buildOverworkEnergyWarning(state, 20, now);
   state.updatedAt = now.toISOString();
   return {
     ok: true,
@@ -5050,6 +5121,7 @@ export function applyCert(
     paid: c.price,
     cash: state.money.cash,
     ...(moodNote ? { moodNote } : {}),
+    ...(energyWarning ? { energyWarning } : {}),
   };
 }
 

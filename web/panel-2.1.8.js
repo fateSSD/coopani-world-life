@@ -1,5 +1,5 @@
 /*
- * 模拟鱼生面板（2.1.7 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
+ * 模拟鱼生面板（2.1.8 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
  *
  * 架构红线：
  *   - 固定 6 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ mail（信箱）/ extensions（扩展），兼容 5 条旧路由别名；
@@ -316,18 +316,37 @@ function quantEffect(val, step, mode) {
   return Math.round(u * step * 100) / 100;
 }
 
-function defaultEffects(price) {
-  const p = Math.max(1, Math.min(999, Math.round(Number(price) || 1)));
-  if (p <= 3) return { food: 3 };
-  const food = Math.min(80, Math.max(4, Math.round(p * 0.9)));
-  const fun = Math.min(40, Math.max(0, Math.round(p * 0.35)));
+const NON_EDIBLE_STALL_CATEGORIES = new Set(['craft', 'photo', 'writing', 'music_media', 'art_print']);
+
+function defaultEffects(price, category) {
+  const b = budgetOfPrice(price);
+  if (category && NON_EDIBLE_STALL_CATEGORIES.has(category)) {
+    const fun = Math.min(40, Math.max(1, Math.round(b * 0.45)));
+    const rem1 = Math.max(0, b - fun);
+    const social = Math.min(25, rem1);
+    const rem2 = Math.max(0, rem1 - social);
+    const knowledge = Math.min(2, quantEffect(rem2 / 20, 0.1, 'floor'));
+    const out = { fun };
+    if (social > 0) out.social = social;
+    if (knowledge > 0) out.knowledge = knowledge;
+    return out;
+  }
+  const food = Math.min(80, Math.max(1, Math.round(b * 0.7)));
+  const r1 = Math.max(0, b - food);
+  const fun = Math.min(60, r1);
+  const r2 = Math.max(0, r1 - fun);
+  const energy = Math.min(60, r2);
+  const r3 = Math.max(0, r2 - energy);
+  const social = Math.min(60, r3);
   const out = { food };
-  if (fun >= 2) out.fun = fun;
+  if (fun > 0) out.fun = fun;
+  if (energy > 0) out.energy = energy;
+  if (social > 0) out.social = social;
   return out;
 }
 
-function resolveStallEffects(effects, price) {
-  if (!effects || typeof effects !== 'object') return defaultEffects(price);
+function resolveStallEffects(effects, price, category) {
+  if (!effects || typeof effects !== 'object') return defaultEffects(price, category);
   const picked = {};
   const origCost = {};
   let total = 0;
@@ -341,7 +360,7 @@ function resolveStallEffects(effects, price) {
     total += origCost[k];
   }
   const keys = Object.keys(picked);
-  if (!keys.length) return defaultEffects(price);
+  if (!keys.length) return defaultEffects(price, category);
   const b = budgetOfPrice(price);
   if (total > b + 1e-6) {
     const ratio = b / total;
@@ -367,7 +386,7 @@ function resolveStallEffects(effects, price) {
       }
     }
   }
-  return Object.keys(picked).length ? picked : defaultEffects(price);
+  return Object.keys(picked).length ? picked : defaultEffects(price, category);
 }
 
 function fmtEffectsText(fx, compact = false) {
@@ -658,6 +677,8 @@ body.dark,
   padding: 10px 12px;
   border-radius: 14px;
   position: relative;
+  overflow-x: clip;
+  max-width: 100%;
 }
 .lf * { box-sizing: border-box; }
 .lf [hidden], .lf-subpanel[hidden] { display: none !important; }
@@ -837,6 +858,8 @@ body.dark,
   padding: 14px 16px;
   margin-bottom: 12px;
   box-shadow: var(--shadow-card);
+  min-width: 0;
+  max-width: 100%;
 }
 .lf-card.action-zone {
   border-color: var(--action-farm-border);
@@ -856,7 +879,8 @@ body.dark,
 .lf-hub-self { margin: 0 0 8px; padding: 7px 10px; border-radius: 8px; background: var(--bg-canvas); border: 1px solid var(--border-soft); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .lf-grid2 { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 12px; }
-.lf-grid3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 9px; }
+.lf-grid3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(185px, 100%), 1fr)); gap: 9px; }
+.lf-grid2 > *, .lf-grid3 > *, .lf-plots > * { min-width: 0; }
 .lf-cabinet-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 @media (min-width: 560px) {
   .lf-grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -998,7 +1022,7 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-cabinet-cell { border: 1px solid var(--border-soft); border-radius: 10px; padding: 8px; background: var(--bg-canvas); min-height: 74px; display: flex; flex-direction: column; justify-content: space-between; font-size: 12px; }
 .lf-cabinet-cell.empty { border-style: dashed; color: var(--text-muted); align-items: center; justify-content: center; }
 
-.lf-plots { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.lf-plots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(195px, 100%), 1fr)); gap: 8px; margin-bottom: 8px; }
 .lf-plot { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 5px; }
 .lf-plot.ready { border-color: var(--state-ok-border); background: var(--state-ok-bg); }
 .lf-plot.empty { border-style: dashed; min-height: 82px; justify-content: space-between; }
@@ -1015,13 +1039,14 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-table { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 11.5px; }
 .lf-table thead th { background: var(--bg-subtle); color: var(--text-primary); font-weight: 650; text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border-soft); white-space: nowrap; }
 .lf-table tbody td { padding: 7px 9px; border-bottom: 1px dashed var(--border-soft); color: var(--text-secondary); vertical-align: top; }
-.lf-stall { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--border-soft); }
+.lf-stall { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--border-soft); }
 .lf-stall:last-child { border-bottom: 0; }
 .lf-stall-l { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .lf-stall-r { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .lf-cat-pill, .lf-fx-pill, .lf-cost-pill, .lf-ship-pill, .lf-income-pill, .lf-spec-pill, .lf-veg-pill {
   font-size: 11px; padding: 1px 6px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-secondary); white-space: nowrap;
 }
+.lf-fx-pill { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 .lf-cat-pill { font-weight: 500; }
 .lf-cat-pill[data-cat="errand"] { background: var(--cat-errand-bg); color: var(--cat-errand-fg); }
 .lf-cat-pill[data-cat="produce"] { background: var(--cat-produce-bg); color: var(--cat-produce-fg); }
@@ -1690,8 +1715,12 @@ function renderStallRow(st, showSeller, recordMap, onCancel) {
     const remH = Math.max(0, Math.round(72 - ageH));
     left.append(el('span', 'lf-chip warn', `距72h保底收购(原价-1)余${remH}h`));
   }
-  const fx = resolveStallEffects(st.effects, st.price);
-  left.append(el('span', 'lf-fx-pill', fmtEffectsText(fx, true)));
+  if (st.workbenchEffectText) {
+    left.append(el('span', 'lf-fx-pill', st.workbenchEffectText));
+  } else {
+    const fx = resolveStallEffects(st.effects, st.price, catKey);
+    left.append(el('span', 'lf-fx-pill', fmtEffectsText(fx, true)));
+  }
 
   const right = el('div', 'lf-stall-r');
   right.append(el('b', null, `¥${st.price}`), document.createTextNode(`×${st.stock}`));

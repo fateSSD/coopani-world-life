@@ -88,7 +88,12 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
     for (const r of WORKBENCH_RECIPES) {
       byStation.set(r.station, (byStation.get(r.station) ?? 0) + 1);
       assert.ok(r.effect, `${r.id} 必须定义 effect`);
-      assert.equal(r.selfUse?.energyGain, undefined, `${r.id} 严禁直接回精力`);
+      assert.equal(r.selfUse?.energyGain, undefined, `${r.id} 严禁直接通过 selfUse.energyGain 回精力`);
+      if (r.effect.energyBoost !== undefined) {
+        assert.equal(r.station, 'tea', `${r.id} 仅茶饮台允许 energyBoost`);
+        assert.equal(r.effect.portable, true, `${r.id} 仅便携茶饮允许 energyBoost`);
+        assert.ok(r.effect.energyBoost <= 15, `${r.id} energyBoost 不超过 15`);
+      }
       assert.equal(r.effect.foodGain === undefined || r.effect.foodGain <= 20, true);
     }
     assert.deepEqual(
@@ -246,7 +251,7 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       assert.ok(portableOk.text.includes('夜间入睡基础消耗 -6%'));
 
       // 无头 DOM 验证面板 now / career（含 8 页签与 music_studio/art_atelier）/ library 新功能提示
-      const modUrl = new URL(`../web/panel-2.1.7.js?t=${Date.now()}`, import.meta.url).href;
+      const modUrl = new URL(`../web/panel-2.1.8.js?t=${Date.now()}`, import.meta.url).href;
       const g = globalThis;
       const prevWin = g.window;
       const prevDoc = g.document;

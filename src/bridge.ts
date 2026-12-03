@@ -967,8 +967,25 @@ export function normStallEffects(raw: unknown, price = 15): StallEffects | undef
   return Object.keys(picked).length ? picked : undefined;
 }
 
-export function defaultStallEffects(price: number): StallEffects {
+const NON_EDIBLE_STALL_CATEGORIES = new Set<StallCategory>(['craft', 'photo', 'writing', 'music_media', 'art_print']);
+
+export function isNonEdibleStallCategory(category?: StallCategory | null): boolean {
+  return Boolean(category && NON_EDIBLE_STALL_CATEGORIES.has(category));
+}
+
+export function defaultStallEffects(price: number, category?: StallCategory | null): StallEffects {
   const b = stallEffectBudget(price);
+  if (isNonEdibleStallCategory(category)) {
+    const fun = Math.min(40, Math.max(1, Math.round(b * 0.45)));
+    const rem1 = Math.max(0, b - fun);
+    const social = Math.min(25, rem1);
+    const rem2 = Math.max(0, rem1 - social);
+    const knowledge = Math.min(2, quantizeEffect(rem2 / 20, 0.1, 'floor'));
+    const out: StallEffects = { fun };
+    if (social > 0) out.social = social;
+    if (knowledge > 0) out.knowledge = knowledge;
+    return out;
+  }
   const food = Math.min(80, Math.max(1, Math.round(b * 0.7)));
   const r1 = Math.max(0, b - food);
   const fun = Math.min(60, r1);
@@ -983,8 +1000,8 @@ export function defaultStallEffects(price: number): StallEffects {
   return out;
 }
 
-export function resolveStallEffects(effects: StallEffects | undefined | null, price: number): StallEffects {
-  return normStallEffects(effects, price) ?? defaultStallEffects(price);
+export function resolveStallEffects(effects: StallEffects | undefined | null, price: number, category?: StallCategory | null): StallEffects {
+  return normStallEffects(effects, price) ?? defaultStallEffects(price, category);
 }
 
 export function formatStallEffects(effects?: StallEffects | null, opts: { compact?: boolean } = {}): string {
@@ -1023,6 +1040,9 @@ export interface TownStall {
   estMinutes?: number;
   errandKind?: string;
   expiresAt?: string;
+  /** 命中工坊配方时附带的真实 Buff/自用摘要，供面板与提示直接透传。 */
+  workbenchEffectText?: string;
+  isWorkbenchItem?: boolean;
 }
 
 export interface TownDeal {

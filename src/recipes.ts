@@ -443,6 +443,9 @@ export interface RecipeHostState {
   tellable: { id: string; text: string; at: string; said: boolean }[];
   moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
   workOutputs?: WorkOutputItem[];
+  drinkEnergyLastAt?: string | null;
+  drinkEnergyActivityKey?: string | null;
+  nagged?: Record<string, string>;
   updatedAt: string;
 }
 
@@ -762,7 +765,7 @@ export function applyEatCookedDish(
   return { ok: true, dishName: displayName, minutes: m };
 }
 
-function addWorkOutputEntry(
+export function addWorkOutputEntry(
   outputs: WorkOutputItem[],
   item: Omit<WorkOutputItem, 'id' | 'count'>,
 ): WorkOutputItem {
@@ -856,7 +859,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     effect: {
       moodDelta: { cozy: 3, fatigue: -4 },
       buff: { buffId: 'wb_fruit_coldbrew', slot: 'aroma_drink', durationHours: 24, summary: '白昼外出/酷暑基础衰减 -10%', modifiers: { heatDecayRelief: 0.10, decayRelief: 0.04 } },
-      portable: true, displayableInCabinet: false, foodGain: 16,
+      portable: true, displayableInCabinet: false, foodGain: 16, energyBoost: 15,
     },
     selfUse: { foodGain: 16, funGain: 10, moodText: '冰沁冷萃果茶清爽解暑，满口果香', moodHours: 4 },
     note: '便携冷饮，夏日解暑。',
@@ -870,7 +873,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     effect: {
       moodDelta: { cozy: 4, focus: 3, fatigue: -3 },
       buff: { buffId: 'wb_loquat_paste', slot: 'aroma_drink', durationHours: 24, summary: '演出/说话类负荷 -8%，整体负荷 -4%', modifiers: { streakSocialRelief: 0.08, loadRelief: 0.04 } },
-      portable: true, displayableInCabinet: false,
+      portable: true, displayableInCabinet: false, energyBoost: 15,
     },
     selfUse: { funGain: 10, moodText: '温水化开一勺自熬枇杷金桔膏，喉咙温润舒服', moodHours: 5 },
     note: '高毛利润喉养生手作。',
@@ -884,7 +887,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     effect: {
       moodDelta: { cozy: 3, focus: 2 },
       buff: { buffId: 'wb_fruit_vinegar', slot: 'aroma_drink', durationHours: 24, summary: '日常基础衰减 -5%', modifiers: { decayRelief: 0.05 } },
-      portable: true, displayableInCabinet: false, foodGain: 14,
+      portable: true, displayableInCabinet: false, foodGain: 14, energyBoost: 15,
     },
     selfUse: { foodGain: 14, funGain: 8, moodText: '酸甜柔和的手工果醋格外开胃', moodHours: 4 },
     note: '消化高产水果。',
@@ -912,7 +915,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     effect: {
       moodDelta: { gloom: -5, cozy: 4 },
       buff: { buffId: 'wb_tea_spiced_oat_latte', slot: 'aroma_drink', durationHours: 24, summary: '雨雪/寒天 gloom 抗性 +30%，防寒减耗', modifiers: { gloomResist: 0.30, coldNegativeResist: 0.25 } },
-      portable: true, displayableInCabinet: false,
+      portable: true, displayableInCabinet: false, energyBoost: 15,
     },
     selfUse: { funGain: 10, moodText: '捧着热腾腾的肉桂焙香暖拿铁，阴冷寒意一扫而空', moodHours: 5 },
     note: '便携雨冬暖饮。',
@@ -1961,6 +1964,8 @@ export function applyWorkbenchCraft(
 
 export type ItemUseMode = 'consume' | 'enjoy' | 'equip_buff' | 'cabinet';
 
+export const DRINK_ENERGY_COOLDOWN_MS = 4 * 3_600_000;
+
 export function applyUseWorkOutput(
   state: RecipeHostState & {
     moodFacets?: MoodFacets;
@@ -1978,6 +1983,7 @@ export function applyUseWorkOutput(
   item?: WorkOutputItem;
   mode: ItemUseMode;
   effectText?: string;
+  energyGained?: number;
 } {
   const q = String(query || '').trim().toLowerCase();
   const list = state.workOutputs ?? [];
@@ -2062,17 +2068,50 @@ export function applyUseWorkOutput(
   }
 
   const fx = applyWorkbenchItemEffectToState(state, wo.jobId, wo.name, eff, wo.quality, now);
+  const energyBoostAmt = Math.max(0, Math.round(Number(eff.energyBoost) || 0));
+  let energyGained = 0;
+  let energyNote = '';
+  if (energyBoostAmt > 0) {
+    const nowMs = now.getTime();
+    const hasActiveTask = Boolean(state.activity && Date.parse(state.activity.until) > nowMs);
+    const actKey = hasActiveTask && state.activity ? `${state.activity.id}:${state.activity.from}` : '';
+    const usedThisShift = Boolean(actKey && state.drinkEnergyActivityKey === actKey);
+    const lastMs = state.drinkEnergyLastAt ? Date.parse(state.drinkEnergyLastAt) : NaN;
+    const cooldownLeftMs = Number.isFinite(lastMs) ? (lastMs + DRINK_ENERGY_COOLDOWN_MS - nowMs) : 0;
+    if (!usedThisShift && cooldownLeftMs <= 0) {
+      const beforeE = state.vitals.energy;
+      state.vitals.energy = Math.min(100, Math.round((beforeE + energyBoostAmt) * 100) / 100);
+      energyGained = Math.max(0, Math.round((state.vitals.energy - beforeE) * 10) / 10);
+      state.drinkEnergyLastAt = now.toISOString();
+      if (actKey) state.drinkEnergyActivityKey = actKey;
+      if (state.vitals.energy >= 45 && state.nagged) {
+        delete state.nagged.energy;
+        delete state.nagged['crit:energy'];
+        delete state.nagged['zero:energy'];
+      }
+      energyNote = energyGained > 0 ? `精力+${energyGained}（茶饮应急回精）` : '精力已满（本次记入 4h 回精冷却）';
+    } else if (usedThisShift) {
+      energyNote = '本班任务已喝过 1 次提神饮品回精，本次仅享心情与 Buff';
+    } else {
+      const remMins = Math.max(1, Math.ceil(cooldownLeftMs / 60_000));
+      const remTxt = remMins >= 60
+        ? `${Math.floor(remMins / 60)}小时${remMins % 60 ? `${remMins % 60}分钟` : ''}`
+        : `${remMins}分钟`;
+      energyNote = `茶饮提神回精冷却中（还差 ${remTxt}），本次仅享心情与 Buff`;
+    }
+  }
   wo.count -= 1;
   state.workOutputs = state.workOutputs!.filter((w) => w.count > 0 || w.lockedInCabinet);
 
   const notes: string[] = [];
+  if (energyNote) notes.push(energyNote);
   if (fx.foodGain > 0) notes.push(`饱腹+${fx.foodGain}`);
   if (fx.moodNotes.length) notes.push(fx.moodNotes.join(' '));
   if (fx.buffNote) notes.push(fx.buffNote);
   const effectText = notes.join('，') || '已完成自用赏玩';
   pushMemory(state, `取用作品仓里的【${wo.qualityLabel}】「${wo.name}」（${effectText}）。`, now);
   state.updatedAt = now.toISOString();
-  return { ok: true, mode, item: wo, effectText };
+  return { ok: true, mode, item: wo, effectText, ...(energyGained > 0 ? { energyGained } : {}) };
 }
 
 function calcCertChance(knowledge: number, need: number, moodDelta = 0): number {

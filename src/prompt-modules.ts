@@ -125,7 +125,7 @@ const DEFAULT_MODULE_TUPLES: readonly [
   ],
   [
     'outfitSetting', '服装', 'variation', 'scene', 'character', 0,
-    'Let the character naturally wear comfortable, weather-appropriate clothing suited to "{{place}}" ({{room}}, {{decor}}) and "{{activity}}", matching real "{{weather}}" temperatures rather than a single static uniform.',
+    'Let the character naturally wear comfortable, weather-appropriate clothing suited to "{{place}}" ({{room}}, {{decor}}) and "{{activity}}", matching real "{{weather}}" temperatures rather than a single static uniform; if "Visual reference notes:" specifies "穿着：" or "Shot direction:" explicitly requests specific outfits, follow that outfit verbatim.',
   ],
   [
     'sceneSetting', '场景', 'variation', 'scene', 'all', 0,
@@ -177,7 +177,7 @@ const DEFAULT_MODULE_TUPLES: readonly [
   ],
   [
     'directorPriority', '镜头导演指令衔接', 'quality', 'fixed', 'all', -10,
-    'When a "Shot direction:" note appears below, follow its specific activity, prop, food, or craft detail as the primary visual anchor while preserving all fixed art-style and identity rules.',
+    'When a "Shot direction:" note or "Visual reference notes:" outfit line ("穿着：...") appears below, prioritize its specified clothing, activity, prop, food, or craft detail as the primary visual anchor while preserving all fixed art-style and identity rules.',
   ],
 ];
 

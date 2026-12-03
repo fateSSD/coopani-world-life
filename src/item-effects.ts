@@ -42,8 +42,10 @@ export interface WorkbenchItemEffect {
   portable: boolean;
   /** 精良 / 传世是否可放入客厅荣誉展示柜（lr_cabinet_honor）。 */
   displayableInCabinet: boolean;
-  /** 仅点心/果干类可选附带轻度饱腹；严禁直接加精力。 */
+  /** 仅点心/果干类可选附带轻度饱腹。 */
   foodGain?: number;
+  /** 仅茶饮焙香台便携提神饮品可选附带限量回精（受每班/4h限1次硬锁约束）。 */
+  energyBoost?: number;
 }
 
 export interface ActiveItemBuff {
@@ -365,6 +367,7 @@ export function formatEffectSummary(eff: WorkbenchItemEffect): string {
   const bits: string[] = [];
   if (moodParts.length) bits.push(moodParts.join(' '));
   if (eff.foodGain) bits.push(`饱腹+${eff.foodGain}`);
+  if (eff.energyBoost && eff.energyBoost > 0) bits.push(`提神回精+${eff.energyBoost}(每班/4h限1次)`);
   if (eff.buff) bits.push(`[${ITEM_BUFF_SLOT_LABEL[eff.buff.slot]} ${eff.buff.durationHours}h] ${eff.buff.summary}`);
   if (eff.portable) bits.push('旅途便携');
   if (eff.displayableInCabinet) bits.push('可入展柜');
