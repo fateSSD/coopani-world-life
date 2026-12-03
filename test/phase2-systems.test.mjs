@@ -630,7 +630,7 @@ test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作
   assert.equal(resEdible.fun, 24);
 
   // 3) 面板 CSS 防横向溢出断言
-  const panelSrc = readFileSync(new URL('../web/panel-2.1.8.js', import.meta.url), 'utf8');
+  const panelSrc = readFileSync(new URL('../web/panel-2.1.9.js', import.meta.url), 'utf8');
   assert.match(panelSrc, /overflow-x:\s*clip/);
   assert.match(panelSrc, /minmax\(min\(195px,\s*100%\),\s*1fr\)/);
   assert.match(panelSrc, /minmax\(min\(185px,\s*100%\),\s*1fr\)/);
@@ -786,6 +786,51 @@ test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作
     await world.stop();
   } finally {
     srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2.1.9：消费旅行冲热水澡条子实时涨至 100 清爽并入心情，且已结回执按 id 去重不重复写盘', async () => {
+  const dir = mkDir();
+  const t0 = new Date('2026-12-03T20:45:00+08:00');
+  try {
+    const sInit = freshState(t0);
+    sInit.vitals.clean = 56;
+    writeFileSync(join(dir, 'life-state.json'), JSON.stringify(sInit));
+    const spendDir = join(dir, 'life-spend');
+    mkdirSync(spendDir, { recursive: true });
+    writeFileSync(join(spendDir, 'sp-bath-1.json'), JSON.stringify({
+      id: 'sp-bath-1',
+      at: t0.toISOString(),
+      amount: 0,
+      note: '酒店冲热水澡',
+      vitalsDelta: { clean: 50 },
+      moodlet: { text: '在酒店冲了个热水澡，身上清爽了不少', kind: 'good', hours: 3 },
+    }));
+
+    const w = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => new Date(t0.getTime() + 60_000),
+    });
+    await w.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async () => ({}) });
+
+    const statusTool = w.tools().find((t) => t.name === 'life_status');
+    const stRes = await statusTool.handler({});
+    assert.equal(Math.round(w.state.vitals.clean), 100);
+    assert.match(stRes.text, /在酒店冲了个热水澡，身上清爽了不少/);
+    assert.match(w.envPromptVars()['life.state'], /在酒店冲了个热水澡，身上清爽了不少/);
+
+    // 模拟对端尚未删除 life-spend/sp-bath-1.json，连续触发多次 status：回执只保留 1 条 sp-bath-1
+    await statusTool.handler({});
+    await statusTool.handler({});
+    const settledAfter = JSON.parse(readFileSync(join(dir, 'life-spend-settled.json'), 'utf8'));
+    const hits = (settledAfter.settled ?? []).filter((x) => x.id === 'sp-bath-1');
+    assert.equal(hits.length, 1, `回执不应重复堆积同 id，实际：${JSON.stringify(settledAfter.settled)}`);
+
+    await w.stop();
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

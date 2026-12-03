@@ -3995,7 +3995,28 @@ export class LifeWorld implements World {
         const raw = JSON.parse(readFileSync(file, 'utf8'));
         if (Array.isArray(raw?.settled)) prev = raw.settled;
       } catch { /* 第一次写，或者上一份坏了 —— 都当空的 */ }
-      const merged = [...prev, ...list].slice(-200);
+      const mergedMap = new Map<string, { id: string; status: string }>();
+      for (const item of prev) {
+        const id = String(item?.id ?? '').trim();
+        if (!id) continue;
+        mergedMap.set(id, { id, status: String(item.status || 'applied') });
+      }
+      for (const item of list) {
+        const id = String(item?.id ?? '').trim();
+        if (!id) continue;
+        /* 若已在库里且状态未变，仅保留原位避免无意义刷盘；新增或状态变化则落到最新。 */
+        const existing = mergedMap.get(id);
+        if (existing && existing.status === item.status) continue;
+        if (existing) mergedMap.delete(id);
+        mergedMap.set(id, { id, status: item.status });
+      }
+      const merged = Array.from(mergedMap.values()).slice(-200);
+      if (
+        merged.length === prev.length
+        && merged.every((m, idx) => m.id === prev[idx]?.id && m.status === prev[idx]?.status)
+      ) {
+        return;
+      }
       writeFileSync(file, JSON.stringify({ v: 1, at: new Date().toISOString(), settled: merged }, null, 2));
     } catch (e) {
       this.log?.warn(`花销回执没写成：${(e as Error)?.message ?? e}`);
