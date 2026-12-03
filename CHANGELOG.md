@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2.1.10 — 2026-12-03（鱼市街全目录品类精准归类、严禁工坊/菜谱子串误判及历史脏效果纠偏）
+
+- **补齐规范目录摊位分类元数据并禁止错误 `craft` 覆盖（`src/town-life.ts`、`src/farm.ts`、`src/recipes.ts`）**：
+  - `CITY_SPECIALTIES`、`JOB_OUTPUT_CATALOG` 与 `ARTS_OUTPUT_TYPES` 全部条目补齐显式 `stallCategory`（`ARTS_OUTPUT_TYPES` 同步归入 `music_media` / `art_print`）；
+  - `src/recipes.ts` 加载时向 `src/farm.ts` 规范注册表注册全部 `RECIPES`（`food`）与 `WORKBENCH_RECIPES`（对应 `wb.stallCategory`），且跳过原始农牧产物重名；
+  - `isProduceItemName()` 改为优先命中 `RAW_PRODUCE_EXACT`（修复 `粉皮冬瓜`/`粉嫩水蜜桃` 被 `/粉/` 误杀）并核对规范目录；`inferStallCategory()` 改为规范目录精确匹配优先于传入的 `explicit: 'craft'`（保留自由命名商品的显式分类），并扩充烹饪/影像/写作兜底词表。
+- **严谨精确匹配与展示/买卖端脏分类、脏效果修复（`src/recipes.ts`、`src/world.ts`）**：
+  - 新增 `findExactRecipe` / `findExactWorkbenchRecipe` 严格按 id/名/别名精确匹配，根治生鲜 `蓝莓` 被 `蜜桃蓝莓冷萃果茶` 子串误命中而挂上工坊增益；
+  - `LifeWorld.decorateStallForUi()` 与 `life_buy` 结算统一走 `resolveStallCanonical()` + `sanitizeRepairedStallEffects()`：对远端既有的误标 `craft` 菜肴（如 `热牛奶配水煮蛋`）、鲜蔬（如 `鲜鸡蛋`/`蓝莓`）及文创手账自动纠偏品类，并在由非食纠偏回 `food`/`produce` 时清掉错误的无饱腹合成效果（重建 `饱+` 默认收益）。
+- **修复「模块化生图提示词」实时预览与实拍验证样张按钮字段层级读取错位（`web/panel-2.1.10.js`）**：
+  - `modPreviewBtn` 点击回调改为优先读取 `res.preview?.captureKey` / `res.preview?.prompt`（兼容顶层回退），并补齐 `res?.ok === false`、无校验键与网络异常时的明确状态提示，解决预览框空白且实拍按钮必现「请先实时预览提示词」卡死问题。
+- **面板缓存三同步**：`web/panel-2.1.9.js` 同步升级为 `web/panel-2.1.10.js`。
+
 ## 2.1.9 — 2026-12-03（修复跨扩展条子回执去重刷盘与面板版本号同步）
 
 - **按 `id` 去重 `life-spend-settled.json` 回执并避免无变更重复落盘（`src/world.ts`、`test/phase2-systems.test.mjs`）**：

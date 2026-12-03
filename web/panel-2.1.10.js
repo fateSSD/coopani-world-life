@@ -1,5 +1,5 @@
 /*
- * 模拟鱼生面板（2.1.9 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
+ * 模拟鱼生面板（2.1.10 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
  *
  * 架构红线：
  *   - 固定 6 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ mail（信箱）/ extensions（扩展），兼容 5 条旧路由别名；
@@ -4444,11 +4444,26 @@ const panels = {
         modImportBtn.addEventListener('click', () => ctx.invoke('moduleImportIdentity', [{ apply: true }]).then((nr) => { modState = nr; modDraftDoc = null; modMsg.textContent = '已导入 ✓'; renderModules(); }));
         modSaveBtn.addEventListener('click', () => ctx.invoke('moduleSave', [{ document: modDraftDoc, revision: modState.revision }]).then((nr) => { modState = nr; modDraftDoc = null; modMsg.textContent = '已保存 ✓'; renderModules(); }));
         modResetBtn.addEventListener('click', () => ctx.invoke('moduleDefaults').then((res) => { modDraftDoc = res.document; modCaptureKey = ''; renderModules(); }));
-        modPreviewBtn.addEventListener('click', () => ctx.invoke('modulePreview', [{ document: modDraftDoc, direction: modDirIn.value }]).then((res) => {
-          modCaptureKey = res.captureKey || '';
-          modPre.hidden = false;
-          modPre.textContent = res.prompt || '';
-        }));
+        modPreviewBtn.addEventListener('click', () => {
+          modMsg.textContent = '正在生成预览…';
+          ctx.invoke('modulePreview', [{ document: modDraftDoc, direction: modDirIn.value }]).then((res) => {
+            if (res && res.ok === false) {
+              modCaptureKey = '';
+              modMsg.textContent = res.reason || '预览失败';
+              return;
+            }
+            const pv = res?.preview || res || {};
+            modCaptureKey = pv.captureKey || res?.captureKey || '';
+            modPre.hidden = false;
+            modPre.textContent = pv.prompt || res?.prompt || '';
+            modMsg.textContent = modCaptureKey
+              ? '已生成最新预览 ✓'
+              : '预览已完成，但未返回校验键（请检查模块化配置）';
+          }).catch((e) => {
+            modCaptureKey = '';
+            modMsg.textContent = (e && e.message) ? e.message : '预览失败';
+          });
+        });
         modTestBtn.addEventListener('click', () => {
           if (!modCaptureKey) { modMsg.textContent = '请先实时预览提示词'; return; }
           const nowTs = Date.now();
@@ -4458,9 +4473,12 @@ const panels = {
             return;
           }
           modTestConfirmUntil = 0;
+          modMsg.textContent = '正在发起实拍验证样张…';
           ctx.invoke('moduleTest', [{ document: modDraftDoc, direction: modDirIn.value, captureKey: modCaptureKey }]).then((res) => {
             if (res.photos) renderAlbum(res.photos, res.photoWallIds, lastState.photoDir);
             modMsg.textContent = res.ok ? '样张完成 ✓' : (res.reason || '失败');
+          }).catch((e) => {
+            modMsg.textContent = (e && e.message) ? e.message : '实拍验证失败';
           });
         });
         shBtn.addEventListener('click', () => ctx.invoke('photoShoot', [{

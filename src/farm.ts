@@ -5,7 +5,7 @@
  * 种子目录与作物名称不含鱼虾蟹贝海鲜。淡水食用鱼的养殖与烹饪统一在 ranch.ts / recipes.ts 处理。
  */
 
-import { applyYieldBonus } from './town-life.ts';
+import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, applyYieldBonus } from './town-life.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 
 export const MAX_GROWTH_REDUCTION = 0.25;
@@ -1541,14 +1541,50 @@ const RAW_PRODUCE_EXACT = new Set<string>([
   ...SEEDS.flatMap((s) => [s.name, ...s.aliases]),
 ]);
 
-const COOKED_OR_WORKBENCH_DISH_RE = /汤|煲|锅|炖|炒|拌|烤|煎|炸|蒸|煮|烧|卤|酱|粥|面|粉|饺|包|饼|糕|酥|曲奇|蛋挞|布丁|奶茶|拿铁|果醋|润喉膏|蜡烛|熏香|香薰|便当|饭|披萨|三明治|沙拉|手冲|冷萃|花茶|摆件|明信片|贴纸|书签|画册|影集|手账|胶片|拍立得|磁带|黑胶|唱片/;
+const STATIC_CANONICAL_STALL_CATEGORIES = new Map<string, StallCategory>();
+for (const sp of CITY_SPECIALTIES) {
+  if (sp.stallCategory) STATIC_CANONICAL_STALL_CATEGORIES.set(sp.name.trim().toLowerCase(), sp.stallCategory);
+}
+for (const jo of Object.values(JOB_OUTPUT_CATALOG)) {
+  STATIC_CANONICAL_STALL_CATEGORIES.set(jo.name.trim().toLowerCase(), jo.stallCategory);
+}
+for (const ao of Object.values(ARTS_OUTPUT_TYPES)) {
+  STATIC_CANONICAL_STALL_CATEGORIES.set(ao.name.trim().toLowerCase(), ao.stallCategory);
+}
+
+const REGISTERED_STALL_CATEGORY_CATALOG = new Map<string, StallCategory>();
+
+/** 由菜谱/工坊模块在加载时注册规范品名与品类映射（保持 farm -> recipes 无循环依赖）。 */
+export function registerStallCategoryCatalog(entries: Iterable<readonly [string, StallCategory]>): void {
+  for (const [name, cat] of entries) {
+    const raw = String(name || '').trim();
+    const k = raw.toLowerCase();
+    if (k && !RAW_PRODUCE_EXACT.has(raw)) REGISTERED_STALL_CATEGORY_CATALOG.set(k, cat);
+  }
+}
+
+/** 查询精确命中的规范目录品类（原始农牧 > 注册菜谱/工坊 > 特产/职业产出）；未命中返回 null。 */
+export function resolveCanonicalStallCategory(item: string): StallCategory | null {
+  const s = String(item || '').trim();
+  if (!s) return null;
+  if (RAW_PRODUCE_EXACT.has(s)) return 'produce';
+  const k = s.toLowerCase();
+  const reg = REGISTERED_STALL_CATEGORY_CATALOG.get(k);
+  if (reg) return reg;
+  return STATIC_CANONICAL_STALL_CATEGORIES.get(k) ?? null;
+}
+
+const COOKED_OR_WORKBENCH_DISH_RE = /汤|煲|锅|炖|炒|拌|烤|煎|炸|焖|涮|蒸|煮|烧|卤|酱|粥|面|粉|饺|包|饼|糕|酥|曲奇|蛋挞|布丁|奶茶|拿铁|果醋|润喉膏|蜡烛|熏香|香薰|便当|饭|披萨|三明治|沙拉|手冲|冷萃|花茶|摆件|明信片|贴纸|书签|画册|影集|手账|胶片|拍立得|磁带|黑胶|唱片|羹|盅|渍|冰酿|豆浆|醪糟|灰豆子|千层酥|欧包|松饼|肉饼|瓜果盘|年鉴|素坯|葫芦坯|茶罐|试吃罐|拼盘|特调|讲稿|讲义|手册|样卷|样张|随访案|索引|菜单/;
+const NON_FOOD_CRAFT_EXCLUDE_RE = /茶盏|茶杯|茶具|茶席|钱包|背包|帆布包|素坯|葫芦坯|精拌料|堆肥|饲料|菜单|茶单/;
 
 /** 识别商品名是否属于农牧生鲜产物，避免未传 fresh_veg 时误落入 craft 手作文创。 */
 export function isProduceItemName(item: string): boolean {
   const s = String(item || '').trim();
   if (!s) return false;
-  if (COOKED_OR_WORKBENCH_DISH_RE.test(s)) return false;
   if (RAW_PRODUCE_EXACT.has(s)) return true;
+  const canonical = resolveCanonicalStallCategory(s);
+  if (canonical) return canonical === 'produce';
+  if (COOKED_OR_WORKBENCH_DISH_RE.test(s)) return false;
   if (/(?:鸡蛋|鸭蛋|鹅蛋|鸽蛋|鹌鹑蛋|牛奶|羊奶|土鸡肉|鲜鱼|鲈鱼|鲫鱼|青虾|黄颡鱼|青鱼|鳜鱼)$/.test(s)) {
     return true;
   }
@@ -1556,18 +1592,25 @@ export function isProduceItemName(item: string): boolean {
 }
 
 export function inferStallCategory(item: string, freshVeg: boolean, explicit?: unknown): StallCategory {
+  const s = String(item || '').trim();
+  const canonical = resolveCanonicalStallCategory(s);
+  if (canonical) return canonical;
+
   const valid = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
   if (typeof explicit === 'string' && valid.has(explicit as StallCategory)) {
-    return explicit as StallCategory;
+    const expCat = explicit as StallCategory;
+    if (expCat === 'craft' && isProduceItemName(s)) return 'produce';
+    return expCat;
   }
   if (freshVeg) return 'produce';
-  const s = String(item || '').trim();
-  if (/磁带|八音盒|谱集|弹唱|EP|母带|黑胶|唱片|原声/.test(s)) return 'music_media';
-  if (/贴纸|团扇|书签礼盒|漫画|插画志|水墨|横披|册页|油画|立轴|画集|手绘明信片|微喷版画/.test(s)) return 'art_print';
-  if (/书|册|诗|随笔|攻略|故事|手抄|文集|杂志|小报|手账本|日记本|散文|小说|签/.test(s)) return 'writing';
-  if (/摄影|胶片|明信片|画册|照片|拍立得|贴纸|风景照/.test(s)) return 'photo';
+  if (/磁带|八音盒|谱集|弹唱|EP|母带|黑胶|唱片|原声|总谱|精选碟/.test(s)) return 'music_media';
+  if (/贴纸|团扇|折扇|书签礼盒|漫画|插画志|水墨|横披|册页|油画|立轴|画集|手绘明信片|微喷版画/.test(s)) return 'art_print';
+  if (/摄影|胶片|明信片|画册|照片|拍立得|风景照|银盐|冲印|航拍|底片|印样|蓝晒/.test(s)) return 'photo';
+  if (/书|册|诗|随笔|攻略|故事|手抄|文集|杂志|小报|手账|日记本|散文|小说|书签|诗签|年鉴|讲义|讲稿|随访案|教案|卷宗|索引|札记|样卷|样张|规划册|设计单|欢迎手卡|茶单|书样/.test(s)) return 'writing';
   if (isProduceItemName(s)) return 'produce';
-  if (/面|饭|菜|糕|饼|汤|茶|酱|卤|粥|包|饺|点心|甜|薯|栗|糖|饮|便当|烤|锅|炒|拌|奶茶|咖啡|汁|馍|粉|酿/.test(s)) return 'food';
+  if (!NON_FOOD_CRAFT_EXCLUDE_RE.test(s) && /面|饭|菜|糕|饼|汤|茶|酱|卤|粥|包|饺|点心|甜|薯|栗|糖|饮|便当|烤|锅|炒|拌|奶茶|咖啡|汁|馍|粉|酿|煮|炖|蒸|煎|炸|焖|涮|煲|羹|盅|渍|冰酿|蛋|奶|牛腩|牛肉|羊肉|五花|鸡肉|鸭胸|鲜鱼|鳜鱼|菱角|豆浆|醪糟|灰豆子|果醋|润喉膏|拿铁|曲奇|果干|千层酥|酥点|松饼|肉饼|瓜果盘|特调|巢蜜/.test(s)) {
+    return 'food';
+  }
   return 'craft';
 }
 

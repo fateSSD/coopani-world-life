@@ -48,10 +48,10 @@ import {
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, ranchPenView,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
   applyNeighborErrandCompleted, refundExpiredErrand, applyHireHelper, applyUnhireHelper,
-  findRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, buildCareerOverview,
-  findWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
+  findRecipe, findExactRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, buildCareerOverview,
+  findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, WORKBENCH_STATION_LABEL,
-  isProduceItemName,
+  isProduceItemName, resolveCanonicalStallCategory,
   clampRentMult, effectiveHomeMonthly, normalizeMoodBonus,
   jobGate, localDateKey, noteVisit, quoteMove, readyGoals,
   isHouseboundSick, sickRefusal, applyUserCare, skillPayMultiplier,
@@ -62,7 +62,7 @@ import {
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL,
-  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type WeatherInfo,
+  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import { JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
@@ -743,25 +743,75 @@ export class LifeWorld implements World {
     return st.workbenchEffectText || formatStallEffects(resolveStallEffects(st.effects, st.price, st.category));
   }
 
-  private decorateStallForUi(st: TownStall, workbenches?: readonly WorkbenchRecipeDef[]): TownStall {
-    if (st.kind === 'errand') return st;
+  private resolveStallCanonical(
+    item: string,
+    recipes?: readonly RecipeDef[],
+    workbenches?: readonly WorkbenchRecipeDef[],
+  ): { category: StallCategory | null; wb: WorkbenchRecipeDef | null; recipe: RecipeDef | null } {
     const wbList = workbenches ?? WORKBENCH_RECIPES;
-    const wb = findWorkbenchRecipe(st.item, wbList);
-    let category = st.category;
-    let freshVeg = st.freshVeg;
-    if ((!category || category === 'craft') && isProduceItemName(st.item)) {
-      category = 'produce';
-      freshVeg = true;
-    } else if (wb && (!category || category === 'craft') && wb.stallCategory && wb.stallCategory !== 'craft') {
-      category = wb.stallCategory;
+    const recipeList = recipes ?? RECIPES;
+    const wb = findExactWorkbenchRecipe(item, wbList);
+    if (wb) {
+      return { category: wb.stallCategory, wb, recipe: null };
     }
+    const baseCanonical = resolveCanonicalStallCategory(item);
+    if (baseCanonical === 'produce') {
+      return { category: 'produce', wb: null, recipe: null };
+    }
+    const recipe = findExactRecipe(item, recipeList);
+    if (recipe) {
+      return { category: 'food', wb: null, recipe };
+    }
+    if (baseCanonical) {
+      return { category: baseCanonical, wb: null, recipe: null };
+    }
+    if (isProduceItemName(item)) {
+      return { category: 'produce', wb: null, recipe: null };
+    }
+    return { category: null, wb: null, recipe: null };
+  }
+
+  private sanitizeRepairedStallEffects(
+    effects: StallEffects | undefined,
+    oldCat: StallCategory | undefined,
+    newCat: StallCategory | undefined,
+  ): StallEffects | undefined {
+    if (!effects || !newCat || oldCat === newCat) return effects;
+    const hasFood = Number(effects.food ?? 0) > 0;
+    if (!isNonEdibleStallCategory(newCat)) {
+      if (!hasFood) return undefined;
+    } else if (hasFood) {
+      return undefined;
+    }
+    return effects;
+  }
+
+  private decorateStallForUi(
+    st: TownStall,
+    workbenches?: readonly WorkbenchRecipeDef[],
+    recipes?: readonly RecipeDef[],
+  ): TownStall {
+    if (st.kind === 'errand') return st;
+    const { category: canonical, wb } = this.resolveStallCanonical(st.item, recipes, workbenches);
+    const prevCat = st.category;
+    const category = canonical ?? prevCat;
+    let freshVeg = st.freshVeg;
+    if (category === 'produce') {
+      freshVeg = true;
+    } else if (category === 'food') {
+      freshVeg = false;
+    }
+    const effects = this.sanitizeRepairedStallEffects(st.effects, prevCat, category);
     const workbenchEffectText = wb ? formatEffectSummary(wb.effect) : st.workbenchEffectText;
-    return {
+    const out: TownStall = {
       ...st,
       ...(category ? { category } : {}),
       ...(freshVeg !== undefined ? { freshVeg } : {}),
       ...(workbenchEffectText ? { workbenchEffectText, isWorkbenchItem: true } : {}),
     };
+    if (effects) out.effects = effects;
+    else delete out.effects;
+    return out;
   }
 
   private marketShowcaseLine(limit = 3): string {
@@ -1158,8 +1208,8 @@ export class LifeWorld implements World {
 
   /** 统一切分我的/街坊摊位缓存：委托仅凭本机发单 ID 或 isMine 归属我的、置顶展示且不被普通摊货截丢。 */
   private updateTownStallsCache(stalls: readonly TownStall[], myName: string): void {
-    const mergedWbs = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
-    const decorated = stalls.map((st) => this.decorateStallForUi(st, mergedWbs));
+    const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
+    const decorated = stalls.map((st) => this.decorateStallForUi(st, merged.workbenches, merged.recipes));
     const isMyStall = (st: TownStall): boolean => {
       if (typeof st.isMine === 'boolean') return st.isMine;
       return st.kind === 'errand' ? this.isMyPostedErrandId(st.id) : st.seller === myName;
@@ -5592,6 +5642,7 @@ export class LifeWorld implements World {
           const bagHint = (this.state.specialties ?? []).length ? `\n随身特产包：${this.state.specialties!.map((b) => `${b.name}×${b.charges}`).join('、')}。` : '';
           const boardTxt = this.townBulletin.length ? `\n街口黑板报：${this.townBulletin.slice(0, 3).join('；')}` : '';
           if (remote.ok && remote.stalls.length) {
+            const mergedUi = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
             const hasErrands = remote.stalls.some((st) => st.kind === 'errand');
             const errandGuide = hasErrands
               ? '\n（接同城邻里代管委托可把委托编号传给 life_farm/life_ranch 的 action="accept_errand"，或直接传给 life_buy 的 stall_id，不扣钱、干完领工钱。）'
@@ -5604,7 +5655,7 @@ export class LifeWorld implements World {
                   const noteTxt = st.note ? ` · 「${st.note}」` : '';
                   return `[邻里代管委托·挣钱] ${st.item} 工钱+${st.price}元/约${mins}分（${isHub ? '限同城，' : ''}雇主：${st.seller}，委托编号 ${st.id}${selfTag}${noteTxt}）`;
                 }
-                const fx = this.formatStallUiFx(this.decorateStallForUi(st));
+                const fx = this.formatStallUiFx(this.decorateStallForUi(st, mergedUi.workbenches, mergedUi.recipes));
                 const shipTag = isHub
                   ? (st.isCrossTown ? ` · ${st.townName || '外城'}·跨城快递+${st.estimatedShippingFee ?? 0}元` : ` · ${st.townName || '本城'}·免运费`)
                   : '';
@@ -5705,18 +5756,19 @@ export class LifeWorld implements World {
               boughtRawCat = bought.category ?? match.category;
               boughtFreshFlag = Boolean(bought.freshVeg ?? match.freshVeg);
             }
-            const mergedWbs = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
-            purchasedWb = findWorkbenchRecipe(item, mergedWbs);
-            const boughtCategory: StallCategory | undefined = (boughtRawCat && boughtRawCat in STALL_CATEGORY_LABEL)
-              ? boughtRawCat
-              : (purchasedWb?.stallCategory ?? (isProduceItemName(item) ? 'produce' : undefined));
-            isFreshVeg = Boolean(!purchasedWb && (boughtFreshFlag || boughtCategory === 'produce' || isProduceItemName(item)));
+            const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
+            const resolved = this.resolveStallCanonical(item, merged.recipes, merged.workbenches);
+            purchasedWb = resolved.wb;
+            const rawCat = (boughtRawCat && boughtRawCat in STALL_CATEGORY_LABEL) ? boughtRawCat : undefined;
+            const boughtCategory: StallCategory | undefined = resolved.category ?? rawCat;
+            const safeRawEffects = this.sanitizeRepairedStallEffects(boughtRawEffects, rawCat, boughtCategory);
+            isFreshVeg = Boolean(!purchasedWb && (boughtCategory === 'produce' || (!boughtCategory && boughtFreshFlag) || (!resolved.category && isProduceItemName(item))));
             if (purchasedWb) {
               vitalDeltas = { social: 4 };
               knowGain = 0;
               fitGain = 0;
             } else {
-              const stallEffects = resolveStallEffects(boughtRawEffects, itemSubtotal || price, boughtCategory);
+              const stallEffects = resolveStallEffects(safeRawEffects, itemSubtotal || price, boughtCategory);
               vitalDeltas = {
                 food: stallEffects.food ?? 0,
                 energy: stallEffects.energy ?? 0,
@@ -5955,9 +6007,10 @@ export class LifeWorld implements World {
             ? `储物篮备料：${this.state.pantry.map((p) => `${p.name}×${p.qty}(${p.origin === 'home-grown' ? '自种' : p.origin === 'town-buy' ? `购自${p.fromSeller || '街坊'}` : p.origin === 'ranch' ? '自家牧场' : '早市'})`).join('、')}。`
             : '储物篮眼下空着（可用 life_farm 种菜收成或去鱼市街买菜囤鲜蔬）。';
           if (!mine.length) return { text: `鱼市街上目前还没有你挂着的摊子。${panLine}想摆摊就传 item 和 price。` };
+          const mergedStallUi = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
           return {
             text: `鱼市街你现在挂着的摊子：${mine.map((s) => {
-              const dec = this.decorateStallForUi(s);
+              const dec = this.decorateStallForUi(s, mergedStallUi.workbenches, mergedStallUi.recipes);
               const fx = this.formatStallUiFx(dec);
               const catLab = dec.category ? `[${STALL_CATEGORY_LABEL[dec.category]}]` : '';
               return `${catLab}${dec.item}（${dec.price}元，剩${dec.stock}份${dec.freshVeg ? '·鲜蔬' : ''}，${fx}，id:${dec.id}）`;
@@ -5968,13 +6021,19 @@ export class LifeWorld implements World {
         if (isBusy(this.state, now)) return { text: busyRefusal(this.state, now, '去摆摊') };
         const sickR = sickRefusal(this.state, now, '出门摆摊');
         if (sickR) return { text: sickR };
-        const matchedRecipe = findRecipe(item) ?? (() => {
-          const d = (this.state.cookedDishes ?? []).find(
-            (x) => x.name === item || x.name.includes(item) || item.includes(x.name),
-          );
-          return d ? findRecipe(d.recipeId) : null;
-        })();
-        const matchedWb = findWorkbenchRecipe(item);
+        const mergedStall = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
+        const matchedCanonical = this.resolveStallCanonical(item, mergedStall.recipes, mergedStall.workbenches);
+        const matchedWb = matchedCanonical.wb;
+        const matchedRecipe = matchedCanonical.recipe
+          ?? (matchedCanonical.category ? null : findRecipe(item, mergedStall.recipes))
+          ?? (matchedCanonical.category === 'produce'
+            ? null
+            : (() => {
+              const d = (this.state.cookedDishes ?? []).find(
+                (x) => x.name === item || x.name.includes(item) || item.includes(x.name),
+              );
+              return d ? (findExactRecipe(d.recipeId, mergedStall.recipes) ?? findRecipe(d.recipeId, mergedStall.recipes)) : null;
+            })());
         const matchedWorkOut = (this.state.workOutputs ?? []).find(
           (o) => (o.count ?? 0) > 0 && (o.name === item || o.name.includes(item) || item.includes(o.name)),
         );
@@ -6003,12 +6062,18 @@ export class LifeWorld implements World {
         if (!Number.isFinite(stock) || stock < 1 || stock > 99) {
           return { text: '份数得填 1–99 之间的整数。' };
         }
+        const explicitArgCat = typeof args?.category === 'string' && args.category in STALL_CATEGORY_LABEL
+          ? (args.category as StallCategory)
+          : undefined;
+        const planCategory = matchedCanonical.category
+          ? (explicitArgCat || matchedCanonical.category !== 'produce' ? matchedCanonical.category : undefined)
+          : (matchedRecipe ? 'food' : args?.category);
         const plan = evaluateStallPlan(this.state, {
           item,
           price,
           stock,
           freshVeg: Boolean(args?.fresh_veg),
-          category: args?.category,
+          category: planCategory,
           usePantry: args?.use_pantry !== false,
         });
         if (!plan.ok) {

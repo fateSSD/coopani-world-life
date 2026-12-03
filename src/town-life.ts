@@ -143,6 +143,8 @@ export function jobMaintainKey(jobId: string, equip?: string): string | null {
   return null;
 }
 
+export type TownStallCategory = 'produce' | 'food' | 'craft' | 'writing' | 'photo' | 'music_media' | 'art_print';
+
 export interface SpecialtyDef {
   id: string;
   city: '兰州' | '北京' | '通用';
@@ -157,27 +159,27 @@ export interface SpecialtyDef {
   energyGain?: number;
   charges?: number;
   knowFirst?: number;
-  stallCategory?: 'produce' | 'food' | 'craft' | 'writing' | 'photo';
+  stallCategory?: TownStallCategory;
   note: string;
 }
 
 export const CITY_SPECIALTIES: readonly SpecialtyDef[] = [
-  { id: 'lz_lily_dry', city: '兰州', category: 'pantry_dry', name: '兰州真空甜百合干', price: 24, useMode: 'pantry', pantryId: 'lily_dry', pantryKind: 'veg', note: '入炖汤甜品提鲜润口。' },
-  { id: 'lz_pepper', city: '兰州', category: 'pantry_dry', name: '陇南大红袍花椒', price: 18, useMode: 'pantry', pantryId: 'spice_pack', pantryKind: 'herb', note: '炖羊肉与牛肉面提味底料。' },
-  { id: 'lz_sanpaotai', city: '兰州', category: 'tea_drink', name: '盖碗三泡台料包', price: 22, useMode: 'drink', funGain: 14, energyGain: 5, note: '枸杞红枣桂圆冰糖茶包，泡饮解乏。' },
-  { id: 'lz_rose_jam', city: '兰州', category: 'snack', name: '苦水玫瑰花酱', price: 26, useMode: 'snack_or_pantry', pantryId: 'honey', pantryKind: 'herb', foodGain: 24, funGain: 14, note: '可直接抹面包吃，或当花蜜入烘焙。' },
-  { id: 'lz_gourd_blank', city: '兰州', category: 'craft_mat', name: '素面小葫芦坯', price: 20, useMode: 'pantry', pantryId: 'lz_gourd_blank', pantryKind: 'craft_mat', note: '进织造手作台加工为彩绘刻花小葫芦。' },
+  { id: 'lz_lily_dry', city: '兰州', category: 'pantry_dry', name: '兰州真空甜百合干', price: 24, useMode: 'pantry', pantryId: 'lily_dry', pantryKind: 'veg', stallCategory: 'produce', note: '入炖汤甜品提鲜润口。' },
+  { id: 'lz_pepper', city: '兰州', category: 'pantry_dry', name: '陇南大红袍花椒', price: 18, useMode: 'pantry', pantryId: 'spice_pack', pantryKind: 'herb', stallCategory: 'produce', note: '炖羊肉与牛肉面提味底料。' },
+  { id: 'lz_sanpaotai', city: '兰州', category: 'tea_drink', name: '盖碗三泡台料包', price: 22, useMode: 'drink', funGain: 14, energyGain: 5, stallCategory: 'food', note: '枸杞红枣桂圆冰糖茶包，泡饮解乏。' },
+  { id: 'lz_rose_jam', city: '兰州', category: 'snack', name: '苦水玫瑰花酱', price: 26, useMode: 'snack_or_pantry', pantryId: 'honey', pantryKind: 'herb', foodGain: 24, funGain: 14, stallCategory: 'food', note: '可直接抹面包吃，或当花蜜入烘焙。' },
+  { id: 'lz_gourd_blank', city: '兰州', category: 'craft_mat', name: '素面小葫芦坯', price: 20, useMode: 'pantry', pantryId: 'lz_gourd_blank', pantryKind: 'craft_mat', stallCategory: 'craft', note: '进织造手作台加工为彩绘刻花小葫芦。' },
   { id: 'lz_bridge_mark', city: '兰州', category: 'souvenir', name: '黄河铁桥木刻书签', price: 16, useMode: 'collect_or_stall', knowFirst: 1, stallCategory: 'writing', note: '首次获得见识 +1，亦可摆摊转卖。' },
 
-  { id: 'bj_chestnut', city: '北京', category: 'pantry_dry', name: '怀柔去壳熟板栗仁', price: 22, useMode: 'snack_or_pantry', pantryId: 'chestnut', pantryKind: 'starch', foodGain: 26, funGain: 10, note: '便携甜栗，亦可入炖菜。' },
-  { id: 'bj_sweet_sauce', city: '北京', category: 'pantry_dry', name: '京式六味甜面酱', price: 16, useMode: 'pantry', pantryId: 'sweet_sauce', pantryKind: 'herb', note: '复刻炸酱面与烤鸭荷叶卷的增香酱料。' },
-  { id: 'bj_jasmine_tea', city: '北京', category: 'tea_drink', name: '浓香茉莉花茶罐', price: 28, useMode: 'drink', funGain: 15, energyGain: 5, note: '京味花茶，泡饮舒心提神。' },
-  { id: 'bj_pastry_box', city: '北京', category: 'snack', name: '京八件手工糕点盒', price: 34, useMode: 'snack', charges: 2, foodGain: 30, funGain: 14, note: '可分 2 次享用的旅途高情绪点心盒。' },
-  { id: 'bj_tuer_blank', city: '北京', category: 'craft_mat', name: '素坯兔儿爷彩绘套', price: 26, useMode: 'pantry', pantryId: 'bj_tuer_blank', pantryKind: 'craft_mat', note: '进织造手作台加工为手绘金线兔儿爷摆件。' },
+  { id: 'bj_chestnut', city: '北京', category: 'pantry_dry', name: '怀柔去壳熟板栗仁', price: 22, useMode: 'snack_or_pantry', pantryId: 'chestnut', pantryKind: 'starch', foodGain: 26, funGain: 10, stallCategory: 'food', note: '便携甜栗，亦可入炖菜。' },
+  { id: 'bj_sweet_sauce', city: '北京', category: 'pantry_dry', name: '京式六味甜面酱', price: 16, useMode: 'pantry', pantryId: 'sweet_sauce', pantryKind: 'herb', stallCategory: 'food', note: '复刻炸酱面与烤鸭荷叶卷的增香酱料。' },
+  { id: 'bj_jasmine_tea', city: '北京', category: 'tea_drink', name: '浓香茉莉花茶罐', price: 28, useMode: 'drink', funGain: 15, energyGain: 5, stallCategory: 'food', note: '京味花茶，泡饮舒心提神。' },
+  { id: 'bj_pastry_box', city: '北京', category: 'snack', name: '京八件手工糕点盒', price: 34, useMode: 'snack', charges: 2, foodGain: 30, funGain: 14, stallCategory: 'food', note: '可分 2 次享用的旅途高情绪点心盒。' },
+  { id: 'bj_tuer_blank', city: '北京', category: 'craft_mat', name: '素坯兔儿爷彩绘套', price: 26, useMode: 'pantry', pantryId: 'bj_tuer_blank', pantryKind: 'craft_mat', stallCategory: 'craft', note: '进织造手作台加工为手绘金线兔儿爷摆件。' },
   { id: 'bj_axis_cards', city: '北京', category: 'souvenir', name: '中轴线铜版明信片套', price: 20, useMode: 'collect_or_stall', knowFirst: 1, stallCategory: 'photo', note: '首次获得见识 +1，亦可挂影像摊转卖。' },
 
-  { id: 'town_osmanthus', city: '通用', category: 'tea_drink', name: '手筛干金桂花罐', price: 18, useMode: 'pantry', pantryId: 'chamomile', pantryKind: 'herb', note: '居家常备桂花香料，可替代洋甘菊桂花入茶入点心。' },
-  { id: 'town_bamboo_dry', city: '通用', category: 'pantry_dry', name: '水乡手晒春笋干', price: 20, useMode: 'pantry', pantryId: 'wild_rice_stem', pantryKind: 'veg', note: '跨季替代脆茭白入锅，缓解反季缺料。' },
+  { id: 'town_osmanthus', city: '通用', category: 'tea_drink', name: '手筛干金桂花罐', price: 18, useMode: 'pantry', pantryId: 'chamomile', pantryKind: 'herb', stallCategory: 'produce', note: '居家常备桂花香料，可替代洋甘菊桂花入茶入点心。' },
+  { id: 'town_bamboo_dry', city: '通用', category: 'pantry_dry', name: '水乡手晒春笋干', price: 20, useMode: 'pantry', pantryId: 'wild_rice_stem', pantryKind: 'veg', stallCategory: 'produce', note: '跨季替代脆茭白入锅，缓解反季缺料。' },
 ];
 
 export function findSpecialty(q: string, city?: string): SpecialtyDef | null {
@@ -888,75 +890,75 @@ export interface WorkOutputItem {
   nonResellable?: boolean;
 }
 
-export const JOB_OUTPUT_CATALOG: Record<string, { name: string; basePrice: number }> = {
-  kitchen: { name: '切配风味备菜盒', basePrice: 28 },
-  stall: { name: '早市现做点心', basePrice: 32 },
-  cook: { name: '掌勺拿手热菜品鉴份', basePrice: 68 },
-  bakery_assistant: { name: '现烤枣泥核桃酥礼盒', basePrice: 82 },
-  street_photo: { name: '城市街景抓拍明信片', basePrice: 26 },
-  darkroom_print: { name: '手工银盐冲印相片组', basePrice: 54 },
-  arch_photo: { name: '古建风物画册样张', basePrice: 92 },
-  photo_column: { name: '城记纪实摄影专刊样片', basePrice: 145 },
-  renovation: { name: '木石精细修缮样件', basePrice: 44 },
-  electrician: { name: '家居电路改造验收件', basePrice: 72 },
-  linen_embroidery: { name: '手绣亚麻茶席垫', basePrice: 56 },
-  custom_tailor: { name: '手工改衣定制成衣件', basePrice: 95 },
-  menu_copy: { name: '手写体店铺菜单样张', basePrice: 24 },
-  local_notes: { name: '街巷风物随笔稿', basePrice: 50 },
-  magazine_feature: { name: '城市生活特约专栏稿', basePrice: 96 },
-  teacher: { name: '校本教案与练习册', basePrice: 84 },
-  delivery: { name: '同城顺路配送单', basePrice: 20 },
-  rider_delivery: { name: '准点跑单成绩单', basePrice: 36 },
-  courier_ebike: { name: '片区急件妥投记录', basePrice: 42 },
-  driver: { name: '全天安全接送台账', basePrice: 66 },
-  designated_driver: { name: '夜间平安代驾记录', basePrice: 62 },
-  charter_captain: { name: '城际定制路书手册', basePrice: 120 },
-  handbrew_barista: { name: '手冲风味单品特调', basePrice: 78 },
-  pastry_chef: { name: '主厨私房酥点拼盘', basePrice: 118 },
-  gift_wrapper: { name: '手扎四季鲜花礼束', basePrice: 28 },
-  garden_trimmer: { name: '盆景造型修剪成品', basePrice: 74 },
-  landscape_chief: { name: '庭院植物养护设计单', basePrice: 115 },
-  pottery_master: { name: '手工拉坯釉面茶盏', basePrice: 128 },
-  homestay_host: { name: '民宿暖心欢迎手卡', basePrice: 46 },
-  local_guide: { name: '老城风物深度讲义', basePrice: 82 },
-  aerial_landscape: { name: '山河航拍大片底片组', basePrice: 98 },
-  travel_editor: { name: '城际深度特稿样刊', basePrice: 125 },
-  archivist: { name: '分类典藏卷宗索引', basePrice: 68 },
-  greenhouse_helper: { name: '温室时令壮苗礼篮', basePrice: 48 },
-  rehab_therapist: { name: '居家理疗调理随访案', basePrice: 76 },
-  community_doctor: { name: '社区健康随访手册', basePrice: 110 },
-  orchard_picker: { name: '时令鲜果采摘篮', basePrice: 24 },
-  book_restorer: { name: '修旧如旧线装书样', basePrice: 52 },
-  apiary_helper: { name: '封盖巢蜜试吃罐', basePrice: 48 },
-  tea_sommelier: { name: '节气拼配花果茶罐', basePrice: 84 },
-  wool_artisan: { name: '手工纺线绒毛织片', basePrice: 86 },
-  agro_advisor: { name: '农牧生态轮作规划册', basePrice: 122 },
-  lz_teahouse_boy: { name: '黄河岸边盖碗茶单', basePrice: 22 },
-  lz_noodle_puller: { name: '手工拉面二细面坯盒', basePrice: 46 },
-  lz_lily_sorter: { name: '精选特级鲜百合礼盒', basePrice: 48 },
-  lz_gourd_carver: { name: '针刻水墨花鸟小葫芦', basePrice: 90 },
-  lz_river_docent: { name: '黄河铁桥风物手绘讲稿', basePrice: 82 },
-  lz_noodle_master: { name: '秘制牛骨清汤辣子套组', basePrice: 126 },
-  bj_alley_bookstore: { name: '旧书摊寻得毛边诗签', basePrice: 24 },
-  bj_pastry_packer: { name: '红绳纸包传统点心盒', basePrice: 25 },
-  bj_hutong_walk: { name: '胡同门墩漫步手账页', basePrice: 50 },
-  bj_clay_artisan: { name: '手绘金线兔儿爷小像', basePrice: 56 },
-  bj_axis_photo: { name: '红墙银杏中轴线印样', basePrice: 94 },
-  bj_courtyard_docent: { name: '古建彩画与匾额札记', basePrice: 86 },
-  bj_book_conservator: { name: '宣纸托裱古籍修复样卷', basePrice: 134 },
+export const JOB_OUTPUT_CATALOG: Record<string, { name: string; basePrice: number; stallCategory: TownStallCategory }> = {
+  kitchen: { name: '切配风味备菜盒', basePrice: 28, stallCategory: 'food' },
+  stall: { name: '早市现做点心', basePrice: 32, stallCategory: 'food' },
+  cook: { name: '掌勺拿手热菜品鉴份', basePrice: 68, stallCategory: 'food' },
+  bakery_assistant: { name: '现烤枣泥核桃酥礼盒', basePrice: 82, stallCategory: 'food' },
+  street_photo: { name: '城市街景抓拍明信片', basePrice: 26, stallCategory: 'photo' },
+  darkroom_print: { name: '手工银盐冲印相片组', basePrice: 54, stallCategory: 'photo' },
+  arch_photo: { name: '古建风物画册样张', basePrice: 92, stallCategory: 'photo' },
+  photo_column: { name: '城记纪实摄影专刊样片', basePrice: 145, stallCategory: 'photo' },
+  renovation: { name: '木石精细修缮样件', basePrice: 44, stallCategory: 'craft' },
+  electrician: { name: '家居电路改造验收件', basePrice: 72, stallCategory: 'craft' },
+  linen_embroidery: { name: '手绣亚麻茶席垫', basePrice: 56, stallCategory: 'craft' },
+  custom_tailor: { name: '手工改衣定制成衣件', basePrice: 95, stallCategory: 'craft' },
+  menu_copy: { name: '手写体店铺菜单样张', basePrice: 24, stallCategory: 'writing' },
+  local_notes: { name: '街巷风物随笔稿', basePrice: 50, stallCategory: 'writing' },
+  magazine_feature: { name: '城市生活特约专栏稿', basePrice: 96, stallCategory: 'writing' },
+  teacher: { name: '校本教案与练习册', basePrice: 84, stallCategory: 'writing' },
+  delivery: { name: '同城顺路配送单', basePrice: 20, stallCategory: 'craft' },
+  rider_delivery: { name: '准点跑单成绩单', basePrice: 36, stallCategory: 'craft' },
+  courier_ebike: { name: '片区急件妥投记录', basePrice: 42, stallCategory: 'craft' },
+  driver: { name: '全天安全接送台账', basePrice: 66, stallCategory: 'craft' },
+  designated_driver: { name: '夜间平安代驾记录', basePrice: 62, stallCategory: 'craft' },
+  charter_captain: { name: '城际定制路书手册', basePrice: 120, stallCategory: 'writing' },
+  handbrew_barista: { name: '手冲风味单品特调', basePrice: 78, stallCategory: 'food' },
+  pastry_chef: { name: '主厨私房酥点拼盘', basePrice: 118, stallCategory: 'food' },
+  gift_wrapper: { name: '手扎四季鲜花礼束', basePrice: 28, stallCategory: 'craft' },
+  garden_trimmer: { name: '盆景造型修剪成品', basePrice: 74, stallCategory: 'craft' },
+  landscape_chief: { name: '庭院植物养护设计单', basePrice: 115, stallCategory: 'writing' },
+  pottery_master: { name: '手工拉坯釉面茶盏', basePrice: 128, stallCategory: 'craft' },
+  homestay_host: { name: '民宿暖心欢迎手卡', basePrice: 46, stallCategory: 'writing' },
+  local_guide: { name: '老城风物深度讲义', basePrice: 82, stallCategory: 'writing' },
+  aerial_landscape: { name: '山河航拍大片底片组', basePrice: 98, stallCategory: 'photo' },
+  travel_editor: { name: '城际深度特稿样刊', basePrice: 125, stallCategory: 'writing' },
+  archivist: { name: '分类典藏卷宗索引', basePrice: 68, stallCategory: 'writing' },
+  greenhouse_helper: { name: '温室时令壮苗礼篮', basePrice: 48, stallCategory: 'produce' },
+  rehab_therapist: { name: '居家理疗调理随访案', basePrice: 76, stallCategory: 'writing' },
+  community_doctor: { name: '社区健康随访手册', basePrice: 110, stallCategory: 'writing' },
+  orchard_picker: { name: '时令鲜果采摘篮', basePrice: 24, stallCategory: 'produce' },
+  book_restorer: { name: '修旧如旧线装书样', basePrice: 52, stallCategory: 'writing' },
+  apiary_helper: { name: '封盖巢蜜试吃罐', basePrice: 48, stallCategory: 'food' },
+  tea_sommelier: { name: '节气拼配花果茶罐', basePrice: 84, stallCategory: 'food' },
+  wool_artisan: { name: '手工纺线绒毛织片', basePrice: 86, stallCategory: 'craft' },
+  agro_advisor: { name: '农牧生态轮作规划册', basePrice: 122, stallCategory: 'writing' },
+  lz_teahouse_boy: { name: '黄河岸边盖碗茶单', basePrice: 22, stallCategory: 'writing' },
+  lz_noodle_puller: { name: '手工拉面二细面坯盒', basePrice: 46, stallCategory: 'food' },
+  lz_lily_sorter: { name: '精选特级鲜百合礼盒', basePrice: 48, stallCategory: 'produce' },
+  lz_gourd_carver: { name: '针刻水墨花鸟小葫芦', basePrice: 90, stallCategory: 'craft' },
+  lz_river_docent: { name: '黄河铁桥风物手绘讲稿', basePrice: 82, stallCategory: 'writing' },
+  lz_noodle_master: { name: '秘制牛骨清汤辣子套组', basePrice: 126, stallCategory: 'food' },
+  bj_alley_bookstore: { name: '旧书摊寻得毛边诗签', basePrice: 24, stallCategory: 'writing' },
+  bj_pastry_packer: { name: '红绳纸包传统点心盒', basePrice: 25, stallCategory: 'food' },
+  bj_hutong_walk: { name: '胡同门墩漫步手账页', basePrice: 50, stallCategory: 'writing' },
+  bj_clay_artisan: { name: '手绘金线兔儿爷小像', basePrice: 56, stallCategory: 'craft' },
+  bj_axis_photo: { name: '红墙银杏中轴线印样', basePrice: 94, stallCategory: 'photo' },
+  bj_courtyard_docent: { name: '古建彩画与匾额札记', basePrice: 86, stallCategory: 'writing' },
+  bj_book_conservator: { name: '宣纸托裱古籍修复样卷', basePrice: 134, stallCategory: 'writing' },
 };
 
 /** 文化艺术系 2–4 档精良/传世产出 6 类文创（支持鱼市街摆摊或入荣誉展柜）。 */
-export const ARTS_OUTPUT_TYPES: Record<string, { id: string; name: string; basePrice: number; stallCategory: 'craft' | 'writing' | 'photo' }> = {
-  art_out_demo: { id: 'art_out_demo', name: '原创弹唱小样精选碟', basePrice: 108, stallCategory: 'craft' },
-  art_out_score: { id: 'art_out_score', name: '手写签名编曲总谱册', basePrice: 124, stallCategory: 'writing' },
-  art_out_comic: { id: 'art_out_comic', name: '原创短篇漫画同人本', basePrice: 112, stallCategory: 'writing' },
-  art_out_oil: { id: 'art_out_oil', name: '小幅框装布面油画', basePrice: 168, stallCategory: 'craft' },
-  art_out_fan: { id: 'art_out_fan', name: '工笔水墨手绘折扇', basePrice: 136, stallCategory: 'craft' },
-  art_out_print: { id: 'art_out_print', name: '限量签名艺术微喷版画', basePrice: 118, stallCategory: 'photo' },
+export const ARTS_OUTPUT_TYPES: Record<string, { id: string; name: string; basePrice: number; stallCategory: TownStallCategory }> = {
+  art_out_demo: { id: 'art_out_demo', name: '原创弹唱小样精选碟', basePrice: 108, stallCategory: 'music_media' },
+  art_out_score: { id: 'art_out_score', name: '手写签名编曲总谱册', basePrice: 124, stallCategory: 'music_media' },
+  art_out_comic: { id: 'art_out_comic', name: '原创短篇漫画同人本', basePrice: 112, stallCategory: 'art_print' },
+  art_out_oil: { id: 'art_out_oil', name: '小幅框装布面油画', basePrice: 168, stallCategory: 'art_print' },
+  art_out_fan: { id: 'art_out_fan', name: '工笔水墨手绘折扇', basePrice: 136, stallCategory: 'art_print' },
+  art_out_print: { id: 'art_out_print', name: '限量签名艺术微喷版画', basePrice: 118, stallCategory: 'art_print' },
 };
 
-export function jobOutputOf(jobId: string): { id?: string; name: string; basePrice: number; stallCategory?: 'craft' | 'writing' | 'photo' } | null {
+export function jobOutputOf(jobId: string): { id?: string; name: string; basePrice: number; stallCategory?: TownStallCategory } | null {
   if (JOB_OUTPUT_CATALOG[jobId]) return JOB_OUTPUT_CATALOG[jobId];
   if (jobId.startsWith('arts_singer_') || jobId.startsWith('arts_guitar_')) return jobId.endsWith('_1') ? null : ARTS_OUTPUT_TYPES.art_out_demo;
   if (jobId.startsWith('arts_piano_') || jobId.startsWith('arts_percussion_')) return jobId.endsWith('_1') ? null : ARTS_OUTPUT_TYPES.art_out_score;

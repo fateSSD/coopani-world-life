@@ -13,10 +13,12 @@ import {
   consumePantryByIngredient,
   inferIngredientId,
   pantryCountByIds,
+  registerStallCategoryCatalog,
   type CookedDishItem,
   type FarmHomeTier,
   type FarmPlot,
   type PantryItem,
+  type StallCategory,
 } from './farm.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, normalizeCityName, type JobTier } from './jobs.ts';
@@ -462,6 +464,16 @@ export interface RecipeEvalResult {
     ok: boolean;
   }[];
   missingLabels: string[];
+}
+
+export function findExactRecipe(q: string, list: readonly RecipeDef[] = RECIPES): RecipeDef | null {
+  const s = String(q || '').trim().toLowerCase();
+  if (!s) return null;
+  return list.find((r) =>
+    r.id.toLowerCase() === s
+    || r.name.toLowerCase() === s
+    || r.aliases.some((a) => a.toLowerCase() === s),
+  ) ?? null;
 }
 
 export function findRecipe(q: string, list: readonly RecipeDef[] = RECIPES): RecipeDef | null {
@@ -1608,6 +1620,16 @@ export interface WorkbenchEvalResult {
   missingLabels: string[];
 }
 
+export function findExactWorkbenchRecipe(q: string, list: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES): WorkbenchRecipeDef | null {
+  const s = String(q || '').trim().toLowerCase();
+  if (!s) return null;
+  return list.find((r) =>
+    r.id.toLowerCase() === s
+    || r.name.toLowerCase() === s
+    || r.aliases.some((a) => a.toLowerCase() === s),
+  ) ?? null;
+}
+
 export function findWorkbenchRecipe(q: string, list: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES): WorkbenchRecipeDef | null {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
@@ -1618,6 +1640,11 @@ export function findWorkbenchRecipe(q: string, list: readonly WorkbenchRecipeDef
     || r.aliases.some((a) => a.toLowerCase() === s || s.includes(a.toLowerCase())),
   ) ?? null;
 }
+
+registerStallCategoryCatalog([
+  ...RECIPES.flatMap((r) => [[r.name, 'food'] as const, ...r.aliases.map((a) => [a, 'food'] as const)]),
+  ...WORKBENCH_RECIPES.flatMap((wb) => [[wb.name, wb.stallCategory] as const, ...wb.aliases.map((a) => [a, wb.stallCategory] as const)]),
+]);
 
 export function evaluateWorkbenchRecipe(
   state: {

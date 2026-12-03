@@ -630,7 +630,7 @@ test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作
   assert.equal(resEdible.fun, 24);
 
   // 3) 面板 CSS 防横向溢出断言
-  const panelSrc = readFileSync(new URL('../web/panel-2.1.9.js', import.meta.url), 'utf8');
+  const panelSrc = readFileSync(new URL('../web/panel-2.1.10.js', import.meta.url), 'utf8');
   assert.match(panelSrc, /overflow-x:\s*clip/);
   assert.match(panelSrc, /minmax\(min\(195px,\s*100%\),\s*1fr\)/);
   assert.match(panelSrc, /minmax\(min\(185px,\s*100%\),\s*1fr\)/);
@@ -828,6 +828,191 @@ test('2.1.9：消费旅行冲热水澡条子实时涨至 100 清爽并入心情�
     const settledAfter = JSON.parse(readFileSync(join(dir, 'life-spend-settled.json'), 'utf8'));
     const hits = (settledAfter.settled ?? []).filter((x) => x.id === 'sp-bath-1');
     assert.equal(hits.length, 1, `回执不应重复堆积同 id，实际：${JSON.stringify(settledAfter.settled)}`);
+
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2.1.10：全目录摊位品类精准归类、禁错误 craft 覆盖、禁蓝莓子串误匹配及脏效果纠偏与购买结算', async () => {
+  const { SEEDS, inferStallCategory, isProduceItemName } = await import('../src/farm.ts');
+  const { ANIMALS } = await import('../src/ranch.ts');
+  const { RECIPES, WORKBENCH_RECIPES, findExactRecipe, findExactWorkbenchRecipe } = await import('../src/recipes.ts');
+  const { CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, ARTS_OUTPUT_TYPES } = await import('../src/town-life.ts');
+
+  // 1) 全目录逐项断言
+  for (const r of RECIPES) {
+    assert.equal(isProduceItemName(r.name), false, `菜谱不应判成生鲜：${r.name}`);
+    assert.equal(inferStallCategory(r.name, false), 'food', `菜谱应归 food：${r.name}`);
+    assert.equal(inferStallCategory(r.name, false, 'craft'), 'food', `菜谱不应被错误 craft 覆盖：${r.name}`);
+  }
+  for (const sd of SEEDS) {
+    assert.equal(isProduceItemName(sd.name), true, `作物应判为生鲜：${sd.name}`);
+    assert.equal(inferStallCategory(sd.name, false), 'produce', `作物应归 produce：${sd.name}`);
+  }
+  assert.equal(isProduceItemName('粉皮冬瓜'), true);
+  assert.equal(isProduceItemName('粉嫩水蜜桃'), true);
+  for (const an of ANIMALS) {
+    if (an.cycleProductName) {
+      assert.equal(isProduceItemName(an.cycleProductName), true, `动物副产应为生鲜：${an.cycleProductName}`);
+      assert.equal(inferStallCategory(an.cycleProductName, false), 'produce', `动物副产应归 produce：${an.cycleProductName}`);
+    }
+    if (an.harvestProductName) {
+      assert.equal(isProduceItemName(an.harvestProductName), true, `动物出栏应为生鲜：${an.harvestProductName}`);
+      assert.equal(inferStallCategory(an.harvestProductName, false), 'produce', `动物出栏应归 produce：${an.harvestProductName}`);
+    }
+  }
+  for (const wb of WORKBENCH_RECIPES) {
+    assert.equal(inferStallCategory(wb.name, false), wb.stallCategory, `工坊产物品类错位：${wb.name}`);
+    assert.equal(inferStallCategory(wb.name, false, 'craft'), wb.stallCategory, `工坊产物被 craft 覆盖：${wb.name}`);
+  }
+  for (const sp of CITY_SPECIALTIES) {
+    assert.ok(sp.stallCategory, `特产缺少 stallCategory：${sp.name}`);
+    assert.equal(inferStallCategory(sp.name, false), sp.stallCategory, `特产品类错位：${sp.name}`);
+  }
+  for (const jo of Object.values(JOB_OUTPUT_CATALOG)) {
+    assert.ok(jo.stallCategory, `职业产出缺少 stallCategory：${jo.name}`);
+    assert.equal(inferStallCategory(jo.name, false), jo.stallCategory, `职业产出品类错位：${jo.name}`);
+  }
+  for (const ao of Object.values(ARTS_OUTPUT_TYPES)) {
+    assert.equal(inferStallCategory(ao.name, false), ao.stallCategory, `艺术产出品类错位：${ao.name}`);
+  }
+
+  // 2) 自由命名商品显式分类继续保留，且精确匹配不误命中原料子串
+  assert.equal(inferStallCategory('热牛奶配水煮蛋', false, 'craft'), 'food');
+  assert.equal(inferStallCategory('线装牛皮纸巡游手账本', false, 'craft'), 'writing');
+  assert.equal(inferStallCategory('居家理疗调理随访案', false, 'craft'), 'writing');
+  assert.equal(inferStallCategory('鲜鸡蛋', false, 'craft'), 'produce');
+  assert.equal(inferStallCategory('手工布艺零钱包', false, 'craft'), 'craft');
+  assert.equal(inferStallCategory('芦花塘风物手札', false, 'writing'), 'writing');
+  assert.equal(findExactWorkbenchRecipe('蓝莓'), null, '生鲜蓝莓不得子串误命中蜜桃蓝莓冷萃果茶');
+  assert.equal(findExactRecipe('鸡蛋'), null, '生鲜鸡蛋不得子串误命中番茄鸡蛋汤');
+
+  // 3) 真实 LifeWorld 端到端：旧误标挂单展示纠偏 + 脏非食 effects 清理 + 买回入胃/入储物篮
+  const dir = mkDir();
+  const t0 = new Date('2026-12-03T13:00:00+08:00');
+  const sInit = freshState(t0);
+  sInit.vitals.food = 40;
+  sInit.money.ownCash = 300;
+  sInit.money.cash = 300;
+  writeFileSync(join(dir, 'life-state.json'), JSON.stringify(sInit));
+
+  const stalls = [
+    { id: 'st-milk-egg', seller: '肥鸾鱼', kind: 'goods', item: '热牛奶配水煮蛋', price: 16, stock: 2, category: 'craft', freshVeg: false },
+    { id: 'st-milk-dirty', seller: '肥鸾鱼', kind: 'goods', item: '热牛奶配水煮蛋', price: 16, stock: 2, category: 'craft', freshVeg: false, effects: { fun: 14, social: 18 } },
+    { id: 'st-blueberry', seller: '小鲸鲸', kind: 'goods', item: '蓝莓', price: 8, stock: 2, category: 'craft', freshVeg: false },
+    { id: 'st-notebook', seller: '小鲸鲸', kind: 'goods', item: '线装牛皮纸巡游手账本', price: 42, stock: 1, category: 'craft', freshVeg: false },
+  ];
+  const srv = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const p = body ? JSON.parse(body) : {};
+      if (req.url === '/town/info') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ town: 'lanzhou', name: '兰州', origin: '黄河', streets: ['南滨河路'], rules: [] }));
+        return;
+      }
+      if (req.url === '/town/join') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, town: 'lanzhou', name: '兰州', street: '南滨河路' }));
+        return;
+      }
+      if (req.url?.startsWith('/town/stalls')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, stalls, bulletin: [] }));
+        return;
+      }
+      if (req.url === '/town/buy') {
+        const st = stalls.find((x) => x.id === p.stallId);
+        st.stock -= 1;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          item: st.item,
+          price: st.price,
+          seller: st.seller,
+          category: st.category,
+          freshVeg: st.freshVeg,
+          ...(st.effects ? { effects: st.effects } : {}),
+        }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, unseen: 0, deals: [] }));
+    });
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  try {
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: `http://127.0.0.1:${port}` },
+      dataDir: dir,
+      botName: '测试鱼',
+      now: () => t0,
+    });
+    await world.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, blobs: [] }) });
+
+    const buyTool = world.tools().find((t) => t.name === 'life_buy');
+    const listRes = await buyTool.handler({});
+    assert.match(listRes.text, /热牛奶配水煮蛋.*饱腹\+22/);
+    assert.doesNotMatch(listRes.text, /蓝莓.*学识效率/);
+
+    const careerSnap = await world.webUi().invoke('career', 'snapshot');
+    const snapMilk = careerSnap.otherStalls.find((s) => s.id === 'st-milk-egg');
+    const snapMilkDirty = careerSnap.otherStalls.find((s) => s.id === 'st-milk-dirty');
+    const snapBerry = careerSnap.otherStalls.find((s) => s.id === 'st-blueberry');
+    const snapBook = careerSnap.otherStalls.find((s) => s.id === 'st-notebook');
+    assert.equal(snapMilk?.category, 'food');
+    assert.equal(snapMilkDirty?.category, 'food');
+    assert.equal(snapMilkDirty?.effects, undefined, '非食历史脏 effects 纠偏回 food 时必须清理重建饱腹');
+    assert.equal(snapBerry?.category, 'produce');
+    assert.equal(snapBerry?.freshVeg, true);
+    assert.equal(snapBerry?.isWorkbenchItem, undefined);
+    assert.equal(snapBook?.category, 'writing');
+
+    // 购买误标 craft 且含脏 {fun:14, social:18} 的热牛奶配水煮蛋：饱腹应真实 +22
+    const foodBefore = world.state.vitals.food;
+    await buyTool.handler({ stall_id: 'st-milk-dirty' });
+    assert.equal(Math.round(world.state.vitals.food - foodBefore), 22);
+
+    // 购买误标 craft 的鲜蓝莓：进入储物篮 pantry 而非 workOutputs 作品仓
+    const workOutCountBefore = world.state.workOutputs.length;
+    await buyTool.handler({ stall_id: 'st-blueberry' });
+    assert.equal(world.state.workOutputs.length, workOutCountBefore);
+    assert.ok(world.state.pantry.some((p) => p.name === '蓝莓' && p.qty >= 1));
+
+    await world.stop();
+  } finally {
+    srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2.1.10：模块化生图实时预览返回 preview.prompt/captureKey 且面板不再错读顶层字段', async () => {
+  const dir = mkDir();
+  const t0 = new Date('2026-12-03T15:00:00+08:00');
+  try {
+    writeFileSync(join(dir, 'life-state.json'), JSON.stringify(freshState(t0)));
+    const w = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => t0,
+    });
+    await w.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async () => ({}) });
+
+    const prevRes = await w.panelInvoke('extensions', 'modulePreview', [{ direction: '窗边喝茶' }]);
+    assert.equal(prevRes.ok, true);
+    assert.ok(prevRes.preview && typeof prevRes.preview === 'object', 'modulePreview 应返回 preview 对象');
+    assert.ok(String(prevRes.preview.prompt || '').trim().length > 0, 'preview.prompt 不得为空');
+    assert.ok(String(prevRes.preview.captureKey || '').trim().length > 0, 'preview.captureKey 不得为空');
+
+    const panelSrc = readFileSync(new URL('../web/panel-2.1.10.js', import.meta.url), 'utf8');
+    assert.match(panelSrc, /const pv = res\?\.preview \|\| res \|\| \{\};/);
+    assert.match(panelSrc, /modCaptureKey = pv\.captureKey \|\| res\?\.captureKey \|\| '';/);
+    assert.match(panelSrc, /modPre\.textContent = pv\.prompt \|\| res\?\.prompt \|\| '';/);
 
     await w.stop();
   } finally {
