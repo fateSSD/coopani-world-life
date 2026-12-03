@@ -56,7 +56,7 @@ import {
   isHouseboundSick, sickRefusal, applyUserCare, skillPayMultiplier,
   DEFAULT_DAILY_GIFT_CAP, LOAN_PRODUCTS, LOAN_RESERVE_CASH,
   activeLoansTotalDue, applyBorrowLoan, applyRepayLoan, applyUserCashGift,
-  availableCredit, computeCreditLimit, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
+  availableCredit, computeCreditLimit, fmtHmShanghai, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
   recentVisits, remember, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
@@ -112,6 +112,11 @@ function readSponsorQrDataUrl(): string | null {
   } catch {
     return null;
   }
+}
+
+function fmtHm(isoOrMs?: string | number): string {
+  if (isoOrMs === undefined || isoOrMs === null || isoOrMs === '') return '--:--';
+  return fmtHmShanghai(isoOrMs);
 }
 
 function splitExpenseLedgerFields(
@@ -1855,12 +1860,14 @@ export class LifeWorld implements World {
         city: this.settledCityName(j),
         cityArchetype: j.cityArchetype,
         transportMode: j.transportMode,
+        modeId: j.modeId,
       });
       const body = (Object.keys(VITAL_LABEL) as VitalKey[])
         .map((k) => `${VITAL_LABEL[k]} ${Math.round(s.vitals[k])}`)
         .join(' ');
+      const wakeHm = s.asleep?.until ? fmtHm(s.asleep.until) : '--:--';
       const stateDesc = s.asleep
-        ? '在睡'
+        ? `睡眠中（约 ${wakeHm} 醒，回复请带 [💤 睡眠中 · 约 ${wakeHm} 醒] 前缀）`
         : (s.activity ? `正在「${s.activity.label}」` : '空闲');
       const place = j.installed && j.phase === 'staying'
         ? `在${j.cityName}`
@@ -4205,7 +4212,7 @@ export class LifeWorld implements World {
         '开始一项活动（除 wake/cancel 外均按分钟结算五维与花销，进行中不可并发）。'
         + '吃：feast(60m/40元) eat(40m/15元) instant(15m/0元) cook(55m/10元) supper(30m/18元)；'
         + '饮：tea(45m/28元) drink(60m/28元) cafe(60m/30元)；'
-        + '休/护/动：sleep(8h) nap(60m) rest(20m) wash(30m) spa(60m/120元) sunbathe(40m) tidy(45m) workout(45m) swim(60m/35元/涨体质/泳池免费)；'
+        + '休/护/动：sleep(8h) nap(60m) rest(20m) wash(30m) spa(60m/120元) sunbathe(40m) tidy(45m) workout(45m/涨体质/4h冷却) swim(60m/35元/涨体质/泳池免费)；'
         + '闲/学/社：study(60m/涨见识) play(60m/22元) live_show(120m/88元) craft_shop(90m/55元/涨手作) glamping(120m/95元) miniature(75m/25元/涨手作与见识) meet(45m/30元) chat(20m/0元) mall(90m/81元) market(45m) picnic(90m/36元) movie(120m/36元) karaoke(120m/66元) museum(90m/18元) paint(90m) pond(40m)；'
         + '医：see_doctor(45m/45元，持医师或护士证30元，生病静养特许出门，缩短18h病程，每日限1次)；'
         + '控制：wake(睡着时起来) cancel(中途打断或早退，钱不退且有惩罚)。',
@@ -4315,15 +4322,13 @@ export class LifeWorld implements World {
         this.broadcastLife(now);
 
         if (kindId === 'sleep') {
-          const until = Date.parse(this.state.asleepUntil);
-          const at = new Date(until);
-          const hh = String(at.getHours()).padStart(2, '0');
-          const mm = String(at.getMinutes()).padStart(2, '0');
+          const wakeHm = fmtHm(this.state.asleepUntil);
           const willBe = Math.min(100, Math.round(this.state.vitals.energy + SLEEP_ENERGY_PER_HOUR * 8));
           return {
-            text: `睡下了，八小时后醒（大约 ${hh}:${mm}）。这会儿精力 ${Math.round(this.state.vitals.energy)}，`
+            text: `睡下了，八小时后醒（大约 ${wakeHm}）。这会儿精力 ${Math.round(this.state.vitals.energy)}，`
               + `睡满的话醒来大约 ${willBe}。睡着这段时间，除了「起来」（wake），别的事都做不了。`
-              + '要是饱腹掉到 15，会饿醒。',
+              + '要是饱腹掉到 15，会饿醒。'
+              + `睡着期间如果他搭话且你暂不起来，回复最开头请加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀。`,
           };
         }
 
@@ -7181,9 +7186,10 @@ export class LifeWorld implements World {
      * 这是世界里有这个状态、但她读不到；和「说了话世界里没动作」是同一个病。
      */
     if (s.asleep) {
+      const wakeHm = s.asleep.until ? fmtHm(s.asleep.until) : '--:--';
       parts.push(
-        `在睡：还有 ${s.asleep.hoursLeft} 小时（睡满的话醒来精力约 ${s.asleep.energyAtWake}）。`
-        + '除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你。',
+        `在睡【睡眠中 · 约 ${wakeHm} 醒】还有 ${s.asleep.hoursLeft} 小时（睡满的话醒来精力约 ${s.asleep.energyAtWake}）。`
+        + `除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；暂不起来回消息时务必以「[💤 睡眠中 · 约 ${wakeHm} 醒] 」开头。`,
       );
     } else if (s.activity) {
       const pct = Math.round(s.activity.progress * 100);
@@ -8339,6 +8345,7 @@ export class LifeWorld implements World {
       city: this.settledCityName(j),
       cityArchetype: j.cityArchetype,
       transportMode: j.transportMode,
+      modeId: j.modeId,
     });
     const at = herNow(j, now);
 
@@ -8431,7 +8438,10 @@ export class LifeWorld implements World {
       'life.low': lowText,
       'life.state': [
         s.asleep
-          ? `在睡（还有 ${s.asleep.hoursLeft} 小时）`
+          ? (() => {
+            const wakeHm = s.asleep.until ? fmtHm(s.asleep.until) : '--:--';
+            return `**【睡眠中 · 约 ${wakeHm} 醒，还剩 ${s.asleep.hoursLeft} 小时】**（你正在睡觉！回复对方时务必在消息最开头加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉）`;
+          })()
           : (s.activity ? `正在「${s.activity.label}」（还剩 ${s.activity.minutesLeft} 分钟，${Math.round(s.activity.progress * 100)}%）` : ''),
         s.conditions.map((c) => c.text).join('；'),
         s.moodlets.map((m) => m.text).join('；'),
@@ -8535,7 +8545,13 @@ export class LifeWorld implements World {
     const idleMs = Math.max(0, Date.now() - this.lastTickAt);
     const idleLimit = Math.max(3 * tickMs, 180_000);
     const alive: WorldLamp = idleMs <= idleLimit
-      ? { label: '过日子', state: 'online', hint: idleMs < 10_000 ? '刚刚还在动' : `上一次推进在 ${fmtSpan(idleMs)}前` }
+      ? (isAsleep(this.state, now)
+        ? {
+          label: '过日子',
+          state: 'online',
+          hint: `💤 正在安睡（约 ${fmtHm(this.state.asleepUntil)} 醒，还剩 ${Math.max(0.1, Math.round(((Date.parse(this.state.asleepUntil) - now.getTime()) / 3_600_000) * 10) / 10)}h）· 睡着不是故障，可直接对话叫醒`,
+        }
+        : { label: '过日子', state: 'online', hint: idleMs < 10_000 ? '刚刚还在动' : `上一次推进在 ${fmtSpan(idleMs)}前` })
       : {
         label: '过日子',
         state: 'error',
@@ -9835,6 +9851,7 @@ export class LifeWorld implements World {
       city: this.settledCityName(j),
       cityArchetype: j.cityArchetype,
       transportMode: j.transportMode,
+      modeId: j.modeId,
     });
     const workshop = this.getWorkshopCatalog();
     const ledgerRecords = readLedgerV2(this.opts.dataDir, 200);
@@ -9934,6 +9951,9 @@ export class LifeWorld implements World {
         asleep: s.asleep,
         /* 正在进行的非睡眠动作/上班，空闲或睡眠中是 null。 */
         activity: s.activity,
+        workoutCooldownUntil: s.workoutCooldownUntil,
+        workoutCooldownMinutes: s.workoutCooldownMinutes,
+        travelWorkout: s.travelWorkout,
         home: {
           tenure: this.state.home.tenure,
           tier: this.state.home.tier,

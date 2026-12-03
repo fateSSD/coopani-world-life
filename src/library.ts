@@ -35,10 +35,18 @@ export const LIBRARY_CATEGORY_LABEL: Record<LibraryCategory, string> = {
   props: '道具',
 };
 
+const PROTECTED_OUTFIT_COMPOUNDS = /和服|和风|暖和|柔和|温和|加绒|加厚|加长|加大|加肥|加宽|加棉|百搭|混搭|穿搭|内搭|外搭|配饰|配色|配件|配套/g;
+
 function splitOutfitTokens(raw: string): string[] {
-  return raw
-    .split(/[,，、;；/|+\s]+|(?:搭配|配|搭|和|加)/g)
-    .map((x) => x.trim())
+  const masked: string[] = [];
+  const safe = String(raw ?? '').replace(PROTECTED_OUTFIT_COMPOUNDS, (m) => {
+    const idx = masked.length;
+    masked.push(m);
+    return `\u0000${idx}\u0000`;
+  });
+  return safe
+    .split(/[,，、;；/|+\s]+|(?:搭配|配上|加上|配以|以及|与)|(?<=[\p{Unified_Ideograph}a-zA-Z0-9\u0000]{2})(?:配|搭|和|加)(?=[\p{Unified_Ideograph}a-zA-Z0-9\u0000])/gu)
+    .map((x) => x.replace(/\u0000(\d+)\u0000/g, (_, i) => masked[Number(i)] ?? '').trim())
     .filter(Boolean);
 }
 

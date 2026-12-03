@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2.1.7 — 2026-12-03（跑步锻炼 4h 冷却与每秒体质进度条、睡眠状态显眼前缀）
+
+- **跑步锻炼 4 小时冷却 & 按分钟/秒连续涨体质与实时进度条（`src/state.ts`、`src/world.ts`、`describe.json`、`web/panel-2.1.7.js`）**：
+  - `ActiveTask` 新增 `fitPerMin`，`workout`（45m/+3 体质）与 `swim` 改为与 `study` 一致按流逝分钟连续结算收益，中断不再白忙一场；
+  - `workout` 完工（或干满 ≥5 分钟中途取消）记录 4 小时冷却 `workoutLastAt`，冷却期内禁止重复锻炼并提示剩余冷却时间；`snapshot()` 补透 `activity.from/until/fitPerMin/knowPerMin/gainLabel/gainTotal/gainPerSec`、`workoutCooldownMinutes` 与 `travelWorkout`；
+  - 对齐 `journey` 在途步行/骑行：赶路期间停止静态体质衰减，改按 `+0.35/时`（walk 封顶 3）/ `+0.25/时`（bike 封顶 2.5，高频 tick 下保持浮点精度）实时累进并记入 `travelFit`；抵达条子自动扣减在途已得防双倍算账，长途步骑/酒店健身（`fitnessDelta >= 2`）同步触发 4h 冷却；
+  - 面板文件升级为 `web/panel-2.1.7.js`（绕开浏览器 `immutable` 缓存），6 个主面板顶栏均挂载 `bindLiveTicker`（含到点刷新防重复节流）每秒刷新活动/睡眠/在途步骑进度条与「🏃 锻炼冷却」；
+  - 修复 `splitOutfitTokens` 误切「和服」「加绒卫衣」「百搭白T」，并将聊天/状态里的睡眠唤醒钟点统一对齐 `Asia/Shanghai`。
+- **睡眠明确状态提示与聊天前缀规范（`ENV_PROMPT.md`、`src/state.ts`、`src/world.ts`、`web/panel-2.1.7.js`）**：
+  - `ENV_PROMPT.md`、`envPromptVars()['life.state']`、`life_status`、`life_act(sleep)`、`asleepRefusal()` 及交接快照统一要求：只要仍在睡，回复对方时必须在消息最开头带上 `[💤 睡眠中 · 约 HH:mm 醒] ` 状态前缀，避免用户误以为桌宠卡死或坏掉；
+  - 面板状态灯「过日子」在睡眠期间同步显示 `💤 正在安睡（约 HH:mm 醒）· 睡着不是故障，可直接对话叫醒`，吸顶睡眠条标明 `[💤 睡眠中]` 与每秒倒计时。
+
 ## 2.1.6 — 2026-12-02（全面适配深色模式、修复旅行账本筛选、重构工具与专业装备分组卡片）
 
 - **深色模式全界面兼容（`web/panel-2.1.6.js`）**：

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,7 +16,7 @@ import {
 import {
   applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, moodDominantLabel, moodFacetModifiers, regressMoodFacets,
 } from '../src/mood-facets.ts';
-import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applyLearn, applySpend, freshState, readLedger } from '../src/state.ts';
+import { advance, applyAct, applyAttendCourse, applyBuyHomeItem, applyCert, applyEnrollCourse, applyLearn, applySpend, asleepRefusal, freshState, readLedger, snapshot, WORKOUT_COOLDOWN_MS } from '../src/state.ts';
 import { LifeWorld } from '../src/world.ts';
 
 function mkDir() {
@@ -437,4 +437,169 @@ test('方案 A 考证接入六大学识：主修学识×2+见识提升过率/月
   assert.ok((sLearn.knowledgeSystem.unspentPoints + sLearn.knowledgeSystem.poolProgress) > 0);
   assert.equal(sLearn.skills.labor, 12);
   assert.equal(sLearn.skills.arts, 12);
+});
+
+test('2.1.7 跑步锻炼 4h 冷却 + 连续体质进位与 snapshot 速率字段，以及睡眠状态前缀提示', async () => {
+  const t0 = new Date('2026-12-03T08:00:00+08:00');
+  const s = freshState(t0);
+  s.fitness = 25;
+  s.vitals = { food: 90, energy: 90, clean: 90, fun: 90, social: 90 };
+
+  // 1) workout 开始后按分钟流逝实时涨体质，快照透出 gainPerSec / from / until
+  const startW = applyAct(s, 'workout', t0);
+  assert.equal(startW.ok, true);
+  assert.ok((s.activity?.fitPerMin ?? 0) > 0);
+
+  const snapRunning = snapshot(s, new Date(t0.getTime() + 15 * 60_000));
+  assert.equal(snapRunning.activity?.id, 'workout');
+  assert.equal(snapRunning.activity?.gainLabel, '体质');
+  assert.equal(snapRunning.activity?.gainTotal, 3);
+  assert.ok((snapRunning.activity?.gainPerSec ?? 0) > 0);
+  assert.ok(snapRunning.activity?.from && snapRunning.activity?.until);
+
+  const t15 = new Date(t0.getTime() + 15 * 60_000);
+  advance(s, t15);
+  assert.ok(s.fitness > 25.8 && s.fitness < 26.5, `锻炼 15 分钟应已按比例涨体质 ~1.0，实际 ${s.fitness}`);
+
+  // 2) 做满 20 分钟中途取消仍保留部分体质且触发 4h 冷却
+  const t20 = new Date(t0.getTime() + 20 * 60_000);
+  const cancelRes = applyAct(s, 'cancel', t20);
+  assert.equal(cancelRes.ok, true);
+  assert.ok(s.workoutLastAt, '干满 5 分钟以上中途停下也必须写入冷却计时');
+  const retryImmediate = applyAct(s, 'workout', new Date(t20.getTime() + 5 * 60_000));
+  assert.equal(retryImmediate.ok, false);
+  assert.match(String(retryImmediate.reason), /肌肉还得缓一缓/);
+
+  const snapCd = snapshot(s, new Date(t20.getTime() + 5 * 60_000));
+  assert.ok((snapCd.workoutCooldownMinutes ?? 0) > 200);
+  assert.ok(snapCd.workoutCooldownUntil);
+
+  // 3) 4 小时后冷却解除可再锻炼，且完整 45 分钟总收益为 +3
+  const tAfterCd = new Date(t20.getTime() + WORKOUT_COOLDOWN_MS + 60_000);
+  s.vitals = { food: 90, energy: 90, clean: 90, fun: 90, social: 90 };
+  const s2 = freshState(tAfterCd);
+  s2.fitness = 25;
+  s2.vitals = { food: 90, energy: 90, clean: 90, fun: 90, social: 90 };
+  assert.equal(applyAct(s, 'workout', tAfterCd).ok, true);
+  assert.equal(applyAct(s2, 'workout', tAfterCd).ok, true);
+  advance(s2, new Date(tAfterCd.getTime() + 45 * 60_000));
+  assert.ok(Math.abs(s2.fitness - 28) < 0.02, `跑满 45 分钟净涨约 3 点体质，实际 ${s2.fitness}`);
+
+  // 4) study 快照也透出每秒见识进度元数据
+  const sStudy = freshState(t0);
+  applyAct(sStudy, 'study', t0);
+  const snapStudy = snapshot(sStudy, t0);
+  assert.equal(snapStudy.activity?.gainLabel, '见识');
+  assert.equal(snapStudy.activity?.gainTotal, 6);
+  assert.ok((snapStudy.activity?.gainPerSec ?? 0) > 0);
+
+  // 5) 睡眠状态明确状态前缀：asleepRefusal / life.state / worldLamps / ENV_PROMPT
+  const dir = mkDir();
+  try {
+    const sSleep = freshState(t0);
+    applyAct(sSleep, 'sleep', t0);
+    new (await import('../src/state.ts')).StateStore(dir).save(sSleep);
+    const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼', now: () => t0 });
+    await w.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async () => ({}), store: {}, drainPendingEvents: async () => [] });
+
+    const refusal = asleepRefusal(sSleep, t0, '出门');
+    assert.match(refusal, /\[💤 睡眠中 · 约 \d{2}:\d{2} 醒\]/);
+    const vars = w.envPromptVars();
+    assert.match(vars['life.state'], /\[💤 睡眠中 · 约 \d{2}:\d{2} 醒\]/);
+    const lamps = w.worldLamps ? w.worldLamps() : w.webUi().lamps();
+    assert.match(String(lamps.find((l) => l.label === '过日子')?.hint), /正在安睡.*睡着不是故障/);
+    const envPromptTxt = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
+    assert.match(envPromptTxt, /\[💤 睡眠中 · 约 HH:mm 醒\]/);
+
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2.1.7 在途 walk/bike 实时涨体质、抵达防双倍补差，以及酒店健身触发 4h 冷却', () => {
+  const t0 = new Date('2026-12-03T09:00:00+08:00');
+  const s = freshState(t0);
+  s.fitness = 25;
+  s.vitals = { food: 95, energy: 95, clean: 95, fun: 95, social: 95 };
+
+  // 1) 在途步行 4 小时：0.35 * 4 = +1.4（无静态衰减），面板快照透出 travelWorkout
+  const t4 = new Date(t0.getTime() + 4 * 3_600_000);
+  advance(s, t4, { phase: 'traveling', modeId: 'walk' });
+  assert.ok(Math.abs(s.fitness - 26.4) < 0.05, `在途步行 4h 应实时涨约 1.4 体质，实际 ${s.fitness}`);
+  assert.equal(s.travelFit?.mode, 'walk');
+  assert.ok(Math.abs((s.travelFit?.accrued ?? 0) - 1.4) < 0.05);
+
+  const snapWalk = snapshot(s, t4, null, { phase: 'traveling', modeId: 'walk' });
+  assert.equal(snapWalk.travelWorkout?.mode, 'walk');
+  assert.equal(snapWalk.travelWorkout?.ratePerHour, 0.35);
+
+  // 2) 抵达条子报 fitnessDelta: 2：扣除在途已累计的 1.4，只补差额 0.6，最终总计 27.0（防双倍）
+  applySpend(s, [{ id: 'arr-walk-1', amount: 0, note: '抵达（walk）', fitnessDelta: 2 }], t4);
+  assert.ok(Math.abs(s.fitness - 27) < 0.05, `抵达应只补差额 0.6 总计 ~27.0，实际 ${s.fitness}`);
+  assert.equal(s.travelFit, undefined);
+
+  // 抵达高消耗运动同步触发 4h 冷却
+  const tryAfterWalk = applyAct(s, 'workout', new Date(t4.getTime() + 10 * 60_000));
+  assert.equal(tryAfterWalk.ok, false);
+  assert.match(String(tryAfterWalk.reason), /肌肉还得缓一缓/);
+
+  // 3) 酒店健身房反哺 fitnessDelta >= 2 也触发共享 4h 冷却（含历史 at 溯源）；酒店泳池 +1.5 不误锁锻炼
+  const sPool = freshState(t0);
+  sPool.fitness = 25;
+  applySpend(sPool, [{ id: 'pool-1', amount: 0, note: '酒店泳池游泳', fitnessDelta: 1.5 }], t0);
+  assert.equal(sPool.fitness, 26.5);
+  assert.equal(applyAct(sPool, 'workout', new Date(t0.getTime() + 10 * 60_000)).ok, true, '游泳 +1.5 不应锁锻炼冷却');
+
+  const sGym = freshState(t0);
+  sGym.fitness = 25;
+  const pastAt = new Date(t0.getTime() - 2 * 3_600_000).toISOString();
+  applySpend(sGym, [{ id: 'gym-1', at: pastAt, amount: 0, note: '酒店健身房', fitnessDelta: 2 }], t0);
+  assert.equal(sGym.fitness, 27);
+  assert.equal(sGym.workoutLastAt, pastAt, '离线延迟结算条子应按条子自身 at 计冷却');
+  const tryAfterGym = applyAct(sGym, 'workout', new Date(t0.getTime() + 30 * 60_000));
+  assert.equal(tryAfterGym.ok, false);
+});
+
+test('2.1.7 高频 1 分钟 / 15 秒 tick 在途 walk/bike 不丢精度且不虚高，且服饰拆词不撕碎和服/加绒卫衣', async () => {
+  // 1) bike 240×1m tick：实得 ~1.00（不能被 round2 抹成 0）
+  const t0 = new Date('2026-12-03T10:00:00+08:00');
+  const sBike = freshState(t0);
+  sBike.fitness = 25;
+  sBike.vitals = { food: 95, energy: 95, clean: 95, fun: 95, social: 95 };
+  for (let i = 1; i <= 240; i++) {
+    advance(sBike, new Date(t0.getTime() + i * 60_000), { phase: 'traveling', modeId: 'bike' });
+  }
+  assert.ok(Math.abs(sBike.fitness - 26.0) < 0.02, `bike 240×1m 应涨 ~1.00，实际 ${sBike.fitness}`);
+  assert.ok(Math.abs((sBike.travelFit?.accrued ?? 0) - 1.0) < 0.02);
+
+  // 2) walk 240×1m tick 与 960×15s tick：实得 ~1.40（不能虚高到 2.40 或归零）
+  const sWalk1m = freshState(t0);
+  sWalk1m.fitness = 25;
+  sWalk1m.vitals = { food: 95, energy: 95, clean: 95, fun: 95, social: 95 };
+  for (let i = 1; i <= 240; i++) {
+    advance(sWalk1m, new Date(t0.getTime() + i * 60_000), { phase: 'traveling', modeId: 'walk' });
+  }
+  assert.ok(Math.abs(sWalk1m.fitness - 26.4) < 0.02, `walk 240×1m 应涨 ~1.40，实际 ${sWalk1m.fitness}`);
+
+  const sWalk15s = freshState(t0);
+  sWalk15s.fitness = 25;
+  sWalk15s.vitals = { food: 95, energy: 95, clean: 95, fun: 95, social: 95 };
+  for (let i = 1; i <= 960; i++) {
+    advance(sWalk15s, new Date(t0.getTime() + i * 15_000), { phase: 'traveling', modeId: 'walk' });
+  }
+  assert.ok(Math.abs(sWalk15s.fitness - 26.4) < 0.02, `walk 960×15s 应涨 ~1.40，实际 ${sWalk15s.fitness}`);
+
+  // 3) splitOutfitTokens 不撕碎「和服」「加绒卫衣」「百搭白T」
+  const { ImageLibrary } = await import('../src/library.ts');
+  const libDir = mkDir();
+  try {
+    const lib = new ImageLibrary(libDir);
+    lib.upsert({ category: 'outfits', slot: 'set', name: '运动服套装', appearance: '深蓝运动服套装' });
+    const promptRes = lib.composeVisualPrompt({ label: '散步', outfitHint: '和服、加绒卫衣、百搭白T' });
+    assert.doesNotMatch(promptRes, /运动服/, '和服不得拆出单字误匹配运动服套装');
+    assert.match(promptRes, /和服.*加绒卫衣.*百搭白T/);
+  } finally {
+    rmSync(libDir, { recursive: true, force: true });
+  }
 });

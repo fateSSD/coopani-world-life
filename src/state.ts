@@ -624,6 +624,7 @@ export interface ActiveTask {
   /** 活动期间每分钟五维变化率（覆盖日常通用衰减）。 */
   perMin: Partial<Record<VitalKey, number>>;
   knowPerMin?: number;
+  fitPerMin?: number;
   costPerMin?: number;
   costAcc?: number;
   costPaid?: number;
@@ -800,6 +801,10 @@ export interface LifeState {
   certWarnedCycle?: Record<string, string>;
   /** 最近一次去社区诊所看病日期（YYYY-MM-DD，每天限一次）。 */
   clinicLastDay?: string;
+  /** 最近一次跑步锻炼结束/有效取消时刻（ISO，用于 4 小时冷却）。 */
+  workoutLastAt?: string;
+  /** 在途步行/骑行已实时计入的体质增量（抵达时防重复扣减）。 */
+  travelFit?: { mode: 'walk' | 'bike'; accrued: number; lastAt: string };
   /** 装备/载具使用次数累计（装备 key → 累计出工次数）。 */
   equipUsage?: Record<string, number>;
   /** 到保养周期但当时缺钱尚未完成保养的装备 key。 */
@@ -1065,6 +1070,12 @@ export const FITNESS_INITIAL = 25;
 export const FITNESS_MIN = 5;
 export const FITNESS_MAX = 100;
 export const FITNESS_DECAY_PER_HOUR = 0.02;
+export const WORKOUT_COOLDOWN_HOURS = 4;
+export const WORKOUT_COOLDOWN_MS = WORKOUT_COOLDOWN_HOURS * 3_600_000;
+export const TRAVEL_FIT_CONFIG: Record<'walk' | 'bike', { label: string; perHour: number; cap: number }> = {
+  walk: { label: '徒步赶路锻炼中', perHour: 0.35, cap: 3 },
+  bike: { label: '骑行赶路锻炼中', perHour: 0.25, cap: 2.5 },
+};
 
 /** 按体质算睡眠/小憩精力恢复倍率：基准体质(25)及以下为 1.00，练满(100)为 1.30。 */
 export function fitnessEnergyRegenMult(fitness: number): number {
@@ -1597,6 +1608,7 @@ export function freshState(now: Date = new Date()): LifeState {
     certVerifiedAt: {},
     certWarnedCycle: {},
     clinicLastDay: '',
+    workoutLastAt: '',
     equipUsage: {},
     equipPendingMaintain: [],
     specialties: [],
@@ -1949,6 +1961,15 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       ) as Record<string, string>
       : {},
     clinicLastDay: typeof s.clinicLastDay === 'string' ? s.clinicLastDay : '',
+    workoutLastAt: typeof s.workoutLastAt === 'string' && Number.isFinite(Date.parse(s.workoutLastAt)) ? s.workoutLastAt : '',
+    travelFit: (() => {
+      const tf = s.travelFit as { mode?: unknown; accrued?: unknown; lastAt?: unknown } | undefined;
+      if (!tf || typeof tf !== 'object') return undefined;
+      if (tf.mode !== 'walk' && tf.mode !== 'bike') return undefined;
+      const accrued = Math.round(Math.max(0, Number(tf.accrued) || 0) * 1e6) / 1e6;
+      const lastAt = typeof tf.lastAt === 'string' && Number.isFinite(Date.parse(tf.lastAt)) ? tf.lastAt : '';
+      return lastAt ? { mode: tf.mode, accrued, lastAt } : undefined;
+    })(),
     equipUsage: (() => {
       if (!s.equipUsage || typeof s.equipUsage !== 'object' || Array.isArray(s.equipUsage)) return {};
       const out: Record<string, number> = {};
@@ -2060,6 +2081,7 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     minutes: Math.max(1, Number(o.minutes) || Math.round((u - f) / 60_000)),
     perMin: (o.perMin && typeof o.perMin === 'object') ? o.perMin : {},
     knowPerMin: Number.isFinite(Number(o.knowPerMin)) ? Number(o.knowPerMin) : 0,
+    fitPerMin: Number.isFinite(Number(o.fitPerMin)) ? Number(o.fitPerMin) : 0,
     costPerMin: Number.isFinite(Number(o.costPerMin)) ? Number(o.costPerMin) : 0,
     costAcc: Number.isFinite(Number(o.costAcc)) ? Number(o.costAcc) : 0,
     costPaid: Number.isFinite(Number(o.costPaid)) ? Number(o.costPaid) : 0,
@@ -2502,6 +2524,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         }
       }
 
+      if (actTask.fitPerMin && actTask.fitPerMin > 0) {
+        const gainFit = actTask.fitPerMin * actualMins * streetGainFactor(sMods, 'fit') * activeMood.fitMult * fitGainMult;
+        state.fitness = Math.min(FITNESS_MAX, state.fitness + gainFit);
+      }
+
       /* 按流逝分钟扣钱（整数元累进，不留浮点尾巴）。 */
       let outOfCash = false;
       if (actTask.costPerMin && actTask.costPerMin > 0) {
@@ -2873,13 +2900,16 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           } else {
             const actDef = ACTS[actTask.id];
             if (!outOfCash) {
-              const fitGain = actDef?.fit ?? 0;
+              const fitGain = (actTask.fitPerMin && actTask.fitPerMin > 0) ? 0 : (actDef?.fit ?? 0);
               if (fitGain > 0) state.fitness = Math.min(FITNESS_MAX, state.fitness + fitGain * streetGainFactor(sMods, 'fit') * activeMood.fitMult * fitGainMult);
               const craftGain = actDef?.craft ?? 0;
               if (craftGain > 0) {
                 state.skills = state.skills ?? {};
                 state.skills.craft = Math.min(100, (state.skills.craft ?? 0) + craftGain);
               }
+            }
+            if (actTask.id === 'workout' && (!outOfCash || (hi - aFrom) >= 5 * 60_000)) {
+              state.workoutLastAt = endAt.toISOString();
             }
             const fallbackScene = !actTask.scene
               ? resolveActScene(actTask.id, { phase: ext?.phase, modeId: ext?.modeId, cityName: ext?.journeyCity, seatId: ext?.seatId, seat: ext?.seat }, state.street)
@@ -3011,8 +3041,40 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const expiredCoursesList = state.knowledgeSystem
     ? pruneExpiredCourses(state.knowledgeSystem, to).map((c) => c.name)
     : [];
-  if (state.fitness > FITNESS_MIN) {
-    state.fitness = Math.max(FITNESS_MIN, state.fitness - FITNESS_DECAY_PER_HOUR * hours * streetDecayFactor(sMods, 'fit'));
+  const travelFitMode: 'walk' | 'bike' | null = ext?.phase === 'traveling' && (ext.modeId === 'walk' || ext.modeId === 'bike')
+    ? ext.modeId
+    : null;
+  if (travelFitMode && awakeHours > 0) {
+    const tfSpec = TRAVEL_FIT_CONFIG[travelFitMode];
+    const nowIso = now.toISOString();
+    const prevTf = state.travelFit;
+    const sameLeg = prevTf && prevTf.mode === travelFitMode
+      && Number.isFinite(Date.parse(prevTf.lastAt))
+      && (to - Date.parse(prevTf.lastAt)) <= 12 * 3_600_000;
+    const baseAcc = sameLeg ? prevTf.accrued : 0;
+    const capLeft = Math.max(0, tfSpec.cap - baseAcc);
+    const gain = Math.min(
+      capLeft,
+      Math.max(0, tfSpec.perHour * awakeHours * streetGainFactor(sMods, 'fit') * decayMood.fitMult * fitGainMult),
+    );
+    if (gain > 0) {
+      state.fitness = Math.min(FITNESS_MAX, state.fitness + gain);
+    }
+    const nextAcc = Math.min(tfSpec.cap, Math.round((baseAcc + gain) * 1e6) / 1e6);
+    state.travelFit = { mode: travelFitMode, accrued: nextAcc, lastAt: nowIso };
+    if (nextAcc >= 1.0) {
+      state.workoutLastAt = nowIso;
+    }
+  } else {
+    if (state.fitness > FITNESS_MIN) {
+      state.fitness = Math.max(FITNESS_MIN, state.fitness - FITNESS_DECAY_PER_HOUR * hours * streetDecayFactor(sMods, 'fit'));
+    }
+    if (state.travelFit) {
+      const tfMs = Date.parse(state.travelFit.lastAt);
+      if (!Number.isFinite(tfMs) || (to - tfMs) > 2 * 3_600_000) {
+        state.travelFit = undefined;
+      }
+    }
   }
 
   /*
@@ -3487,12 +3549,34 @@ function fmtLeft(uMs: number, nowMs: number): string {
   return h > 0 ? `${h} 小时${m ? ` ${m} 分钟` : ''}` : `${m} 分钟`;
 }
 
+export function fmtHmShanghai(msOrIso: number | string | Date): string {
+  const ms = msOrIso instanceof Date
+    ? msOrIso.getTime()
+    : (typeof msOrIso === 'number' ? msOrIso : Date.parse(String(msOrIso ?? '')));
+  if (!Number.isFinite(ms)) return '--:--';
+  try {
+    const parts = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(ms));
+    const hh = parts.find((p) => p.type === 'hour')?.value ?? '00';
+    const mm = parts.find((p) => p.type === 'minute')?.value ?? '00';
+    return `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`;
+  } catch {
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+}
+
 export function asleepRefusal(state: LifeState, now: Date, what: string): string {
   const u = Date.parse(state.asleepUntil);
   const left = fmtLeft(u, now.getTime());
-  return `你在睡，还有 ${left}。${what}这件事得起来才能做 —— 起得来就用 \`life_act\` 的「起来」（wake）；`
+  const wakeHm = fmtHmShanghai(Number.isFinite(u) ? u : now);
+  return `你在睡（约 ${wakeHm} 醒，还剩 ${left}）。${what}这件事得起来才能做 —— 起得来就用 \`life_act\` 的「起来」（wake）；`
     + '不过提前起，精力只按睡过的钟点算，没睡够的那部分不补。'
-    + '他随口一句不算叫你起来，起不起你自己定。';
+    + `他随口一句不算叫你起来，起不起你自己定；如果暂不起来直接回他消息，务必在回复最开头带上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉。`;
 }
 
 export function busyRefusal(state: LifeState, now: Date, what: string): string {
@@ -3926,6 +4010,9 @@ export function applyAct(
         kind: 'bad',
         expiresAt: new Date(now.getTime() + 2 * 3_600_000).toISOString(),
       };
+      if (cur.id === 'workout' && doneMins >= 5) {
+        state.workoutLastAt = now.toISOString();
+      }
       remember(state, `「${cur.label}」做到一半停了下来。`, now);
     }
     state.moodlets = state.moodlets.filter((m) => m.source !== 'interrupt');
@@ -3991,6 +4078,20 @@ export function applyAct(
       return {
         ok: false,
         reason: '今天已经去社区诊所看过一次病了，药效还在发挥，明天再看或等他在面板上照料。',
+        vitals: state.vitals,
+        mood: null,
+        cost: 0,
+        cash: state.money.cash,
+      };
+    }
+  }
+
+  if (act.id === 'workout' && state.workoutLastAt) {
+    const lastMs = Date.parse(state.workoutLastAt);
+    if (Number.isFinite(lastMs) && now.getTime() - lastMs < WORKOUT_COOLDOWN_MS && now.getTime() >= lastMs) {
+      return {
+        ok: false,
+        reason: `刚锻炼完没多久，肌肉还得缓一缓（还差 ${fmtLeft(lastMs + WORKOUT_COOLDOWN_MS, now.getTime())} 才能再跑步锻炼）。先歇会儿、散散步（pond）或看会儿书。`,
         vitals: state.vitals,
         mood: null,
         cost: 0,
@@ -4344,6 +4445,7 @@ export function applyAct(
     minutes: act.minutes,
     perMin: act.perMin,
     knowPerMin: act.know ? act.know / Math.max(1, act.minutes) : 0,
+    fitPerMin: act.fit ? act.fit / Math.max(1, act.minutes) : 0,
     costPerMin: effectiveCost > 0 ? effectiveCost / Math.max(1, act.minutes) : 0,
     costAcc: 0,
     costPaid: 0,
@@ -5462,7 +5564,7 @@ export interface SpendSettle {
 
 export function applySpend(
   state: LifeState,
-  reqs: readonly { id: string; amount: number; note?: string; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
+  reqs: readonly { id: string; at?: string; amount: number; note?: string; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
   now: Date,
 ): { settled: SpendSettle[]; changed: boolean } {
   const done = new Set(state.spendApplied);
@@ -5505,7 +5607,21 @@ export function applySpend(
       }
     }
     if (typeof r?.fitnessDelta === 'number' && Number.isFinite(r.fitnessDelta) && r.fitnessDelta !== 0) {
-      state.fitness = Math.max(FITNESS_MIN, Math.min(FITNESS_MAX, state.fitness + r.fitnessDelta));
+      let delta = r.fitnessDelta;
+      if (delta > 0 && state.travelFit && /^抵达[（(](walk|bike)[)）]/.test(String(r.note ?? '').trim())) {
+        delta = Math.max(0, Math.round((delta - state.travelFit.accrued) * 100) / 100);
+        state.travelFit = undefined;
+      }
+      if (delta !== 0) {
+        state.fitness = Math.max(FITNESS_MIN, Math.min(FITNESS_MAX, state.fitness + delta));
+      }
+      if (r.fitnessDelta >= 2) {
+        const atMs = typeof r.at === 'string' ? Date.parse(r.at) : NaN;
+        const stampIso = Number.isFinite(atMs) && atMs <= now.getTime()
+          ? new Date(atMs).toISOString()
+          : now.toISOString();
+        state.workoutLastAt = stampIso;
+      }
     }
     if (r?.moodlet && r.moodlet.text) {
       const hrs = Number.isFinite(r.moodlet.hours) && r.moodlet.hours > 0 ? r.moodlet.hours : 3;
@@ -5872,6 +5988,7 @@ export interface Snapshot {
     minutesLeft?: number;
     totalHours?: number;
     progress?: number;
+    from?: string;
     until?: string;
     energyAtWake: number;
   } | null;
@@ -5883,6 +6000,13 @@ export interface Snapshot {
     minutesLeft: number;
     totalMinutes: number;
     progress: number;
+    from?: string;
+    until?: string;
+    knowPerMin?: number;
+    fitPerMin?: number;
+    gainLabel?: string;
+    gainTotal?: number;
+    gainPerSec?: number;
   } | null;
   /** 见识（0–100）。考证的通过率由它决定。**不是第六条需求** —— 它只增不减。 */
   knowledge: number;
@@ -5979,6 +6103,18 @@ export interface Snapshot {
     craftQualityBonus: number;
     caps: { decayRelief: number; loadRelief: number; knowledgeEfficiency: number; craftQualityBonus: number };
   };
+  /** 跑步锻炼冷却截止时间与剩余分钟（4 小时冷却）。 */
+  workoutCooldownUntil?: string;
+  workoutCooldownMinutes?: number;
+  /** 在途步行/骑行实时锻炼提示。 */
+  travelWorkout?: {
+    mode: 'walk' | 'bike';
+    label: string;
+    ratePerHour: number;
+    gainPerSec: number;
+    accrued: number;
+    cap: number;
+  } | null;
 }
 
 export interface WeatherInfo {
@@ -6108,8 +6244,8 @@ export function snapshot(
   state: LifeState,
   now: Date,
   weatherOverride?: ExternalWeatherOverride | null,
-  city?: CitySceneContext,
-  opts?: { sceneOpts?: CitySceneOptions },
+  city?: CitySceneContext & { modeId?: string },
+  opts?: { sceneOpts?: CitySceneOptions; modeId?: string },
 ): Snapshot {
   const low = (Object.keys(state.vitals) as VitalKey[])
     .filter((k) => state.vitals[k] < LOW)
@@ -6139,6 +6275,7 @@ export function snapshot(
       minutesLeft: Math.max(0, Math.round(remMs / 60_000)),
       totalHours: Math.round((totalMs / 3_600_000) * 10) / 10,
       progress: Math.round(progress * 1000) / 1000,
+      ...(fromStr ? { from: fromStr } : {}),
       until: state.asleepUntil,
       energyAtWake: Math.round(clamp100(state.vitals.energy + SLEEP_ENERGY_PER_HOUR * left)),
     };
@@ -6151,6 +6288,23 @@ export function snapshot(
     const total = Math.max(1, state.activity.minutes || Math.round((u - f) / 60_000));
     const left = Math.max(0, Math.round((u - now.getTime()) / 60_000));
     const done = Math.max(0, (now.getTime() - f) / 60_000);
+    const fitRate = Number(state.activity.fitPerMin) || 0;
+    const knowRate = Number(state.activity.knowPerMin) || 0;
+    const gainMeta = fitRate > 0
+      ? {
+          fitPerMin: fitRate,
+          gainLabel: '体质',
+          gainTotal: Math.round(fitRate * total * 100) / 100,
+          gainPerSec: Math.round((fitRate / 60) * 10000) / 10000,
+        }
+      : (knowRate > 0
+          ? {
+              knowPerMin: knowRate,
+              gainLabel: '见识',
+              gainTotal: Math.round(knowRate * total * 100) / 100,
+              gainPerSec: Math.round((knowRate / 60) * 10000) / 10000,
+            }
+          : {});
     activitySnap = {
       kind: state.activity.kind,
       id: state.activity.id,
@@ -6158,6 +6312,9 @@ export function snapshot(
       minutesLeft: left,
       totalMinutes: total,
       progress: Math.max(0, Math.min(1, done / total)),
+      from: state.activity.from,
+      until: state.activity.until,
+      ...gainMeta,
     };
   }
 
@@ -6285,6 +6442,32 @@ export function snapshot(
           knowledgeEfficiency: ep.caps.knowledgeEfficiency,
           craftQualityBonus: ep.caps.craftQualityBonus,
         },
+      };
+    })(),
+    ...(() => {
+      const lastMs = state.workoutLastAt ? Date.parse(state.workoutLastAt) : NaN;
+      if (!Number.isFinite(lastMs) || now.getTime() < lastMs) return {};
+      const endMs = lastMs + WORKOUT_COOLDOWN_MS;
+      const remMs = endMs - now.getTime();
+      if (remMs <= 0) return {};
+      return {
+        workoutCooldownUntil: new Date(endMs).toISOString(),
+        workoutCooldownMinutes: Math.max(1, Math.ceil(remMs / 60_000)),
+      };
+    })(),
+    travelWorkout: (() => {
+      const phase = typeof city === 'object' ? city?.phase : undefined;
+      const modeId = (typeof city === 'object' ? city?.modeId : undefined) ?? opts?.modeId;
+      if (phase !== 'traveling' || (modeId !== 'walk' && modeId !== 'bike')) return null;
+      const spec = TRAVEL_FIT_CONFIG[modeId];
+      const accrued = state.travelFit?.mode === modeId ? state.travelFit.accrued : 0;
+      return {
+        mode: modeId,
+        label: spec.label,
+        ratePerHour: spec.perHour,
+        gainPerSec: Math.round((spec.perHour / 3600) * 100000) / 100000,
+        accrued: round2(accrued),
+        cap: spec.cap,
       };
     })(),
   };

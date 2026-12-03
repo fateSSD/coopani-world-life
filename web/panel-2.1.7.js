@@ -1,5 +1,5 @@
 /*
- * 模拟鱼生面板（2.1.6 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
+ * 模拟鱼生面板（2.1.7 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
  *
  * 架构红线：
  *   - 固定 6 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ mail（信箱）/ extensions（扩展），兼容 5 条旧路由别名；
@@ -1202,43 +1202,98 @@ function renderStickyHeader(wrap, d, lang, onBuffClick) {
 
   const asleepInfo = d.asleep || null;
   const actInfo = d.activity || null;
-  const hasStatusExtras = Boolean(hd.roomTypeLabel || hd.isSleeping || asleepInfo || actInfo || (hd.activeBuffs && hd.activeBuffs.length));
+  const travelWork = d.travelWorkout || null;
+  const workoutCdMins = Number(d.workoutCooldownMinutes || 0);
+  const hasStatusExtras = Boolean(hd.roomTypeLabel || hd.isSleeping || asleepInfo || actInfo || travelWork || workoutCdMins > 0 || (hd.activeBuffs && hd.activeBuffs.length));
   if (hasStatusExtras) {
     const statusRow = el('div', 'lf-sticky-status');
     if (hd.roomTypeLabel) statusRow.append(el('span', 'lf-chip info', hd.roomTypeLabel));
     if (hd.isSleeping || asleepInfo) {
       const sBar = el('div', 'lf-sleep-bar');
+      sBar.setAttribute('data-live-type', 'sleep');
+      if (asleepInfo?.from) sBar.setAttribute('data-live-from', asleepInfo.from);
+      if (asleepInfo?.until) sBar.setAttribute('data-live-until', asleepInfo.until);
+      if (asleepInfo && typeof asleepInfo.energyAtWake === 'number') {
+        sBar.setAttribute('data-live-energy', String(asleepInfo.energyAtWake));
+      }
       const pct = asleepInfo && typeof asleepInfo.progress === 'number'
         ? Math.max(4, Math.min(100, Math.round(asleepInfo.progress * 100)))
         : 45;
-      sBar.append(el('strong', null, '🌙 正在安睡'));
+      sBar.append(el('strong', null, '[💤 睡眠中]'));
       const trk = el('div', 'lf-sleep-track');
       const fl = el('div', 'lf-sleep-fill');
       fl.style.width = `${pct}%`;
       trk.append(fl);
       sBar.append(trk);
-      let infoTxt = '休息回精中';
+      let infoTxt = '休息回精中 · 回复带睡眠前缀';
       if (asleepInfo) {
         const leftTxt = typeof asleepInfo.hoursLeft === 'number' ? `还剩 ${asleepInfo.hoursLeft}h` : '安睡中';
         const wakeStr = asleepInfo.until ? ` · 约 ${fmtLocal(asleepInfo.until, 'hm')} 醒` : '';
         const energyTxt = typeof asleepInfo.energyAtWake === 'number' ? ` · 精力约 ${asleepInfo.energyAtWake}` : '';
         const pctStr = typeof asleepInfo.progress === 'number' ? ` · ${Math.round(asleepInfo.progress * 100)}%` : '';
-        infoTxt = `${leftTxt}${wakeStr}${energyTxt}${pctStr}`;
+        infoTxt = `${leftTxt}${wakeStr}${energyTxt}${pctStr} · 聊天带睡眠前缀`;
       }
-      sBar.append(el('span', null, infoTxt));
+      sBar.append(el('span', 'lf-live-info', infoTxt));
       statusRow.append(sBar);
     } else if (actInfo) {
       const aBar = el('div', 'lf-act-bar');
-      const actPct = typeof actInfo.progress === 'number'
-        ? Math.max(4, Math.min(100, Math.round(actInfo.progress * 100)))
-        : 50;
+      aBar.setAttribute('data-live-type', 'act');
+      if (actInfo.from) aBar.setAttribute('data-live-from', actInfo.from);
+      if (actInfo.until) aBar.setAttribute('data-live-until', actInfo.until);
+      if (actInfo.gainLabel) aBar.setAttribute('data-live-gain-label', actInfo.gainLabel);
+      if (typeof actInfo.gainPerSec === 'number' && actInfo.gainPerSec > 0) {
+        aBar.setAttribute('data-live-gain-rate', String(actInfo.gainPerSec));
+      }
+      if (typeof actInfo.gainTotal === 'number' && actInfo.gainTotal > 0) {
+        aBar.setAttribute('data-live-gain-total', String(actInfo.gainTotal));
+      }
+      const prog = Math.max(0, Math.min(1, Number(actInfo.progress || 0)));
+      const actPct = Math.max(4, Math.min(100, Math.round(prog * 100)));
       aBar.append(el('strong', null, `⏱️ 正在：${actInfo.label || actInfo.id || '忙碌中'}`));
       const trk = el('div', 'lf-sleep-track');
       const fl = el('div', 'lf-act-fill');
       fl.style.width = `${actPct}%`;
       trk.append(fl);
-      aBar.append(trk, el('span', null, `还剩 ${actInfo.minutesLeft ?? 0} 分钟 · ${Math.round((actInfo.progress || 0) * 100)}%`));
+      let actTxt = `还剩 ${actInfo.minutesLeft ?? 0} 分钟 · ${Math.round(prog * 100)}%`;
+      if (actInfo.gainLabel && typeof actInfo.gainTotal === 'number' && actInfo.gainTotal > 0) {
+        const doneVal = Math.round(actInfo.gainTotal * prog * 100) / 100;
+        const rateTxt = typeof actInfo.gainPerSec === 'number' && actInfo.gainPerSec > 0 ? `+${actInfo.gainPerSec}/秒` : '';
+        actTxt += ` · ${actInfo.gainLabel} ${rateTxt}（已 +${doneVal}/${actInfo.gainTotal}）`;
+      }
+      aBar.append(trk, el('span', 'lf-live-info', actTxt));
       statusRow.append(aBar);
+    } else if (travelWork) {
+      const tBar = el('div', 'lf-act-bar');
+      tBar.setAttribute('data-live-type', 'travel-fit');
+      tBar.setAttribute('data-live-base-accrued', String(Number(travelWork.accrued || 0)));
+      tBar.setAttribute('data-live-cap', String(Number(travelWork.cap || 3)));
+      tBar.setAttribute('data-live-rate', String(Number(travelWork.gainPerSec || 0)));
+      tBar.setAttribute('data-live-per-hour', String(Number(travelWork.ratePerHour || 0.35)));
+      tBar.setAttribute('data-live-mounted-at', String(Date.now()));
+      const acc = Number(travelWork.accrued || 0);
+      const cap = Math.max(0.5, Number(travelWork.cap || 3));
+      const tPct = Math.max(4, Math.min(100, Math.round((acc / cap) * 100)));
+      tBar.append(el('strong', null, `${travelWork.mode === 'bike' ? '🚲' : '🚶'} ${travelWork.label}`));
+      const trk = el('div', 'lf-sleep-track');
+      const fl = el('div', 'lf-act-fill');
+      fl.style.width = `${tPct}%`;
+      trk.append(fl);
+      tBar.append(trk, el('span', 'lf-live-info', `体质 +${travelWork.ratePerHour}/时（已 +${acc.toFixed(2)}/${cap}）`));
+      statusRow.append(tBar);
+    }
+    if (workoutCdMins > 0) {
+      const cdH = Math.floor(workoutCdMins / 60);
+      const cdM = workoutCdMins % 60;
+      const cdTxt = cdH > 0 ? `${cdH}h${cdM}m` : `${cdM}m`;
+      const cdChip = el('span', 'lf-chip warn lf-num', `🏃 锻炼冷却 ${cdTxt}`);
+      if (d.workoutCooldownUntil) {
+        cdChip.setAttribute('data-live-type', 'cooldown');
+        cdChip.setAttribute('data-live-until', d.workoutCooldownUntil);
+        cdChip.title = `跑步锻炼后肌肉恢复冷却中，约 ${fmtLocal(d.workoutCooldownUntil, 'hm')} 可再次锻炼`;
+      } else {
+        cdChip.title = '跑步锻炼后肌肉恢复冷却中（4 小时冷却）';
+      }
+      statusRow.append(cdChip);
     }
     for (const bf of (hd.activeBuffs || []).slice(0, 2)) {
       const bp = el('button', 'lf-buff-pill lf-num', `✨ ${bf.label} ${bf.remainingHours}h`);
@@ -1250,6 +1305,119 @@ function renderStickyHeader(wrap, d, lang, onBuffClick) {
     bar.append(statusRow);
   }
   wrap.append(bar);
+}
+
+function fmtSecClock(totalSec) {
+  const s = Math.max(0, Math.floor(totalSec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(sec).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
+  if (!ctx || typeof ctx.timeout !== 'function') return () => {};
+  let armed = false;
+  let lastExpiredKey = '';
+  let lastRefreshAt = 0;
+  const tickDom = () => {
+    if (!headerSlot || typeof headerSlot.querySelectorAll !== 'function') return false;
+    const bars = headerSlot.querySelectorAll('[data-live-type]');
+    if (!bars || !bars.length) return false;
+    const nowMs = Date.now();
+    const expiredKeys = [];
+    for (const bar of bars) {
+      const kind = bar.getAttribute('data-live-type');
+      if (kind === 'travel-fit') {
+        const baseAcc = Number(bar.getAttribute('data-live-base-accrued') || 0);
+        const cap = Math.max(0.5, Number(bar.getAttribute('data-live-cap') || 3));
+        const rate = Math.max(0, Number(bar.getAttribute('data-live-rate') || 0));
+        const perHour = Number(bar.getAttribute('data-live-per-hour') || 0.35);
+        const mountedAt = Number(bar.getAttribute('data-live-mounted-at') || nowMs);
+        const elapsedSec = Math.max(0, (nowMs - mountedAt) / 1000);
+        const accNow = Math.min(cap, baseAcc + rate * elapsedSec);
+        const tPct = Math.max(4, Math.min(100, Math.round((accNow / cap) * 100)));
+        const fillEl = bar.querySelector('.lf-act-fill');
+        if (fillEl) fillEl.style.width = `${tPct}%`;
+        const infoEl = bar.querySelector('.lf-live-info');
+        if (infoEl) infoEl.textContent = `体质 +${perHour}/时（已 +${accNow.toFixed(2)}/${cap}）`;
+        continue;
+      }
+      if (kind === 'cooldown') {
+        const untilIso = bar.getAttribute('data-live-until');
+        if (!untilIso) continue;
+        const untilMs = Date.parse(untilIso);
+        if (!Number.isFinite(untilMs)) continue;
+        const remSec = Math.max(0, Math.ceil((untilMs - nowMs) / 1000));
+        const remM = Math.ceil(remSec / 60);
+        const cdH = Math.floor(remM / 60);
+        const cdM = remM % 60;
+        bar.textContent = remSec <= 0
+          ? '🏃 锻炼冷却已结束'
+          : `🏃 锻炼冷却 ${cdH > 0 ? `${cdH}h${cdM}m` : `${remSec >= 60 ? `${cdM}m` : `${remSec}s`}`}`;
+        if (remSec <= 0) expiredKeys.push(`cooldown:${untilIso}`);
+        continue;
+      }
+      const untilIso = bar.getAttribute('data-live-until');
+      if (!untilIso) continue;
+      const untilMs = Date.parse(untilIso);
+      if (!Number.isFinite(untilMs)) continue;
+      const fromIso = bar.getAttribute('data-live-from');
+      const rawFromMs = fromIso ? Date.parse(fromIso) : NaN;
+      const fallbackSpan = kind === 'sleep' ? 8 * 3_600_000 : 45 * 60_000;
+      const fromMs = Number.isFinite(rawFromMs) && untilMs > rawFromMs ? rawFromMs : (untilMs - fallbackSpan);
+      const totalMs = Math.max(1000, untilMs - fromMs);
+      const remSec = Math.max(0, Math.ceil((untilMs - nowMs) / 1000));
+      const p = Math.max(0, Math.min(1, (nowMs - fromMs) / totalMs));
+      const pct = Math.max(4, Math.min(100, Math.round(p * 100)));
+      const fillEl = bar.querySelector(kind === 'sleep' ? '.lf-sleep-fill' : '.lf-act-fill');
+      if (fillEl) fillEl.style.width = `${pct}%`;
+      const infoEl = bar.querySelector('.lf-live-info');
+      if (infoEl) {
+        if (kind === 'sleep') {
+          const eVal = bar.getAttribute('data-live-energy');
+          const eTxt = eVal ? ` · 精力约 ${eVal}` : '';
+          infoEl.textContent = `还剩 ${fmtSecClock(remSec)} · 约 ${fmtLocal(untilIso, 'hm')} 醒${eTxt} · ${Math.round(p * 100)}% · 聊天带睡眠前缀`;
+        } else {
+          let txt = `还剩 ${fmtSecClock(remSec)} · ${Math.round(p * 100)}%`;
+          const gLabel = bar.getAttribute('data-live-gain-label');
+          const gRate = Number(bar.getAttribute('data-live-gain-rate') || 0);
+          const gTotal = Number(bar.getAttribute('data-live-gain-total') || 0);
+          if (gLabel && gTotal > 0) {
+            const doneVal = (gTotal * p).toFixed(2);
+            txt += ` · ${gLabel}${gRate > 0 ? ` +${gRate}/秒` : ''}（已 +${doneVal}/${gTotal}）`;
+          }
+          infoEl.textContent = txt;
+        }
+      }
+      if (remSec <= 0) expiredKeys.push(`${kind}:${untilIso}`);
+    }
+    const expKey = expiredKeys.join('|');
+    if (expKey && expKey !== lastExpiredKey && (nowMs - lastRefreshAt) >= 3000 && typeof onFinished === 'function') {
+      lastExpiredKey = expKey;
+      lastRefreshAt = nowMs;
+      onFinished();
+    }
+    return true;
+  };
+
+  const ensureLoop = () => {
+    const snap = typeof getSnap === 'function' ? getSnap() : null;
+    if (!snap || (!snap.asleep && !snap.activity && !snap.travelWorkout && !snap.workoutCooldownUntil)) return;
+    tickDom();
+    if (armed) return;
+    armed = true;
+    ctx.timeout(() => {
+      armed = false;
+      if (tickDom()) ensureLoop();
+    }, 1000);
+  };
+
+  return () => {
+    ensureLoop();
+  };
 }
 
 /* ---------------- 城市特色识别辅助 ---------------- */
@@ -1614,6 +1782,7 @@ const panels = {
           buffPopBox.append(el('div', null, buffDetail.summary || '生活增益持续中'));
         };
 
+        let pulseNow = () => {};
         const render = (d) => {
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
@@ -1624,6 +1793,7 @@ const panels = {
             buffDetail = buffDetail && buffDetail.buffId === bf.buffId ? null : bf;
             drawBuffPopover();
           });
+          pulseNow();
 
           const buffTexts = fmtTownBuffs(d.town && d.town.buffs);
           heroChipsBox.innerHTML = '';
@@ -2012,6 +2182,10 @@ const panels = {
           footFoldCard.append(helpFold, spFold);
         };
 
+        pulseNow = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
+          ctx.invoke('snapshot').then(render).catch(() => {});
+        });
+
         await ctx.invoke('snapshot').then(render).catch((e) => {
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
@@ -2047,11 +2221,13 @@ const panels = {
         const moveSec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, homeSub, subCapSlot, roomsSec, displaySec, moveSec);
 
+        let pulseHome = () => {};
         const render = (d) => {
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, lang);
+          pulseHome();
 
           const u2 = d.uiV2 || {};
           subCapSlot.innerHTML = '';
@@ -2281,6 +2457,10 @@ const panels = {
           moveSec.append(mvCard);
         };
 
+        pulseHome = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
+          ctx.invoke('snapshot').then(render).catch(() => {});
+        });
+
         await ctx.invoke('snapshot').then(render).catch((e) => {
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
@@ -2345,11 +2525,13 @@ const panels = {
           });
         };
 
+        let pulseCareer = () => {};
         const render = (d) => {
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, lang);
+          pulseCareer();
 
           subCapSlot.innerHTML = '';
           subCapSlot.append(createSubCapsules([
@@ -3337,6 +3519,10 @@ const panels = {
           farmSec.append(farmGuideCard);
         };
 
+        pulseCareer = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
+          ctx.invoke('snapshot').then(render).catch(() => {});
+        });
+
         await ctx.invoke('snapshot').then(render).catch((e) => {
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
@@ -3374,11 +3560,13 @@ const panels = {
         const hobbySec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, growthSub, subCapSlot, knowSec, ledgerSec, journalSec, socialSec, hobbySec);
 
+        let pulseGrowth = () => {};
         const render = (d) => {
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, lang);
+          pulseGrowth();
 
           const u2 = d.uiV2 || {};
           const hasHobbies = Boolean(u2.hobbiesAndCompetition);
@@ -3726,6 +3914,10 @@ const panels = {
           }
         };
 
+        pulseGrowth = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
+          ctx.invoke('snapshot').then(render).catch(() => {});
+        });
+
         await ctx.invoke('snapshot').then(render).catch((e) => {
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
@@ -4026,11 +4218,13 @@ const panels = {
           }
         };
 
+        let pulseExt = () => {};
         const render = (st) => {
           lastState = st;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, st, lang);
+          pulseExt();
 
           const u2 = st.uiV2 || {};
           subCapSlot.innerHTML = '';
@@ -4260,6 +4454,10 @@ const panels = {
           clearImages: clearImgChk.checked || undefined,
         }]).then((nr) => { refMsg.textContent = '已保存 ✓'; resetRefForm(); formFold.open = false; render(nr); }));
 
+        pulseExt = bindLiveTicker(ctx, headerSlot, () => lastState, () => {
+          ctx.invoke('snapshot').then(render).catch(() => {});
+        });
+
         await ctx.invoke('snapshot').then(render).catch((e) => {
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
@@ -4316,12 +4514,14 @@ const panels = {
           }).catch(() => {});
         };
 
+        let pulseMail = () => {};
         const render = (d) => {
           if (!d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, lang);
+          pulseMail();
 
           mailCard.innerHTML = '';
           const mHead = el('div', 'lf-mkt-head');
@@ -4467,6 +4667,10 @@ const panels = {
           mailCard.append(layout);
           mailCard.append(el('p', 'lf-note-line', '只读信箱：写信、回信或拉黑请在聊天里对她说，由她自主判断联络。'));
         };
+
+        pulseMail = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
+          ctx.invoke('snapshot').then(render).catch(() => {});
+        });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
