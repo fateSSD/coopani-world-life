@@ -1201,7 +1201,7 @@ console.log('\n[47] 生活日记、可改路径与双扩展分流 + diary 面板
   /* 模拟旅行扩展开着且正在外地停留：life_diary_write 提示去写旅行日记 */
   writeFileSync(join(dir, 'journey-public.json'), JSON.stringify({
     phase: 'staying',
-    city: { id: 'chengdu', name: '成都' },
+    city: { id: 'hangzhou', name: '杭州' },
     updatedAt: new Date().toISOString(),
   }));
   const tripBlock = await writeTool.handler({ body: '外地测试', dateKey: '2026-11-18' });

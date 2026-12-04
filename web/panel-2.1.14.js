@@ -1164,13 +1164,33 @@ function formatCash(n) {
   return Number.isInteger(v) ? `¥${v}` : `¥${v.toFixed(2)}`;
 }
 
+function normCityLabel(name) {
+  return String(name || '').trim().replace(/(?:特别行政区|自治州|地区|盟|[市省区县])$/u, '').trim();
+}
+
+function effectivePanelPhase(d, j) {
+  const src = j || d?.journey;
+  if (!src || src.installed === false) return 'home';
+  const rawPhase = src.phase || 'home';
+  const townName = (d?.town && d.town.name) || '';
+  if (rawPhase === 'staying' && normCityLabel(src.city) && normCityLabel(townName) && normCityLabel(src.city) === normCityLabel(townName)) {
+    return 'home';
+  }
+  return rawPhase;
+}
+
+function isPanelInTrip(d) {
+  const p = effectivePanelPhase(d);
+  return p === 'traveling' || p === 'staying';
+}
+
 /* ---------------- 通用组件 1：吸顶双账户全局顶栏 (区分此刻位置与常驻主城) ---------------- */
 function renderStickyHeader(wrap, d, lang, onBuffClick) {
   const u2 = d.uiV2 || {};
   const townName = (d.town && d.town.name) || '芦花塘';
   const streetName = d.street || '';
   const tierLab = (d.home && d.home.tierLabel) || '';
-  const jPhase = d.journey?.phase || 'home';
+  const jPhase = effectivePanelPhase(d);
   const jDest = d.journey?.destinationCity || d.journey?.to || '下一站';
   const fallbackPlace = jPhase === 'traveling'
     ? `🚄 在途 · 前往${jDest}`
@@ -1919,10 +1939,11 @@ const panels = {
 
           // 旅行 / 城门 / 节气 / 城镇Buff 轻量提示条（严分「此刻在哪」与「常驻主城」）
           const notes = [];
+          const effPlacePhase = effectivePanelPhase(d);
           const placeNowTxt = d.journey?.installed
-            ? (d.journey.phase === 'traveling'
+            ? (effPlacePhase === 'traveling'
               ? `前往${d.journey.destinationCity || d.journey.to || '?'}途中`
-              : d.journey.phase === 'staying'
+              : effPlacePhase === 'staying'
                 ? `${d.journey.city || '外地'}旅居中`
                 : `常驻居家${d.street ? `·${d.street}` : ''}`)
             : `居家${d.street ? `·${d.street}` : ''}`;
@@ -1933,16 +1954,16 @@ const panels = {
           if (buffTexts.length) notes.push(`城邦加成：${buffTexts.join(' · ')}`);
           if (d.journey) {
             if (!d.journey.installed) notes.push(t(lang, 'noJourney'));
-            else if (d.journey.phase === 'traveling') {
+            else if (effPlacePhase === 'traveling') {
               notes.push(t(lang, 'onRoad', { to: d.journey.destinationCity || d.journey.to || '?', from: d.journey.city || '?' }) + (d.journey.seat ? `（${d.journey.seat}）` : ''));
-            } else if (d.journey.phase === 'staying' && d.journey.onWay) {
+            } else if (effPlacePhase === 'staying' && d.journey.onWay) {
               const ow = d.journey.onWay;
               const pctBit = typeof ow.progress === 'number' ? ` · ${ow.progress}%` : '';
               const routeBit = (ow.from && ow.to) ? `${ow.from} → ${ow.to}` : ow.what;
               notes.push(`城内出行${ow.mode ? `（${ow.mode}）` : ''}：${routeBit}${pctBit}（约 ${ow.leftMin} 分钟，预计 ${ow.arriveAt || '很快'} 到）`);
             } else if (d.journey.tripWork && d.journey.tripWork.gig) notes.push(`旅途打工：${d.journey.tripWork.gig}`);
             else if (d.journey.restUntil) notes.push(`休整至 ${fmtLocal(d.journey.restUntil, 'mdhm')}`);
-            if (d.journey.installed && typeof d.journey.upcomingTripDays === 'number' && d.journey.phase !== 'traveling') {
+            if (d.journey.installed && typeof d.journey.upcomingTripDays === 'number' && effPlacePhase !== 'traveling') {
               notes.push(d.journey.upcomingTripDays <= 0 ? '计划今日启程' : `距下次启程 ${d.journey.upcomingTripDays} 天`);
             }
           }
@@ -1991,7 +2012,7 @@ const panels = {
               whoSubChips.append(el('span', 'lf-chip city', `🎁 ${sp.city ? `${sp.city}特产·` : ''}${sp.name}${sp.charges > 1 ? `×${sp.charges}` : ''}`));
             }
           }
-          if (d.journey?.installed && d.journey.phase === 'staying' && d.journey.onWay) {
+          if (d.journey?.installed && effPlacePhase === 'staying' && d.journey.onWay) {
             const ow = d.journey.onWay;
             const pct = Math.max(0, Math.min(100, Math.round(Number(ow.progress ?? 0))));
             const owBox = el('div', 'lf-vital');
@@ -2916,7 +2937,7 @@ const panels = {
           studioSec.innerHTML = '';
           const studioCard = el('div', 'lf-card');
           studioCard.append(el('h3', null, '七大职业工坊与特色工作台（56 项产出 · 心情与 Buff 四选一）'));
-          if (d.journey && (d.journey.phase === 'traveling' || d.journey.phase === 'staying')) {
+          if (isPanelInTrip(d)) {
             const homeLabel = (d.town && d.town.name) || '主城';
             studioCard.append(el('p', 'lf-note', `当前不在${homeLabel}，暂不可使用居家实体工坊；已带在行囊的便携成品可随时自用。`));
           }
@@ -3674,7 +3695,7 @@ const panels = {
           );
           kTop.append(kStats);
           const nowMs = Date.now();
-          const inTrip = Boolean(d.journey && (d.journey.phase === 'traveling' || d.journey.phase === 'staying'));
+          const inTrip = isPanelInTrip(d);
           const allocMap = ks.allocated || ks.domains || {};
           for (const [dom, label] of Object.entries(kdLabels)) {
             const val = Number(allocMap[dom] || 0);
@@ -3750,7 +3771,7 @@ const panels = {
           flowCard.append(fHead);
 
           const allEntries = (lv.recent && Array.isArray(lv.recent) ? lv.recent : null) || d.ledger || [];
-          const inTripNow = Boolean(d.journey && (d.journey.phase === 'staying' || d.journey.phase === 'traveling'));
+          const inTripNow = isPanelInTrip(d);
           const tripIds = inTripNow
             ? [d.journey.cityId, d.journey.city, d.journey.destinationCity, d.journey.to].filter(Boolean)
             : [];
@@ -3949,12 +3970,13 @@ const panels = {
               j.weatherCode ? `气象:${wCodeMap[j.weatherCode] || j.weatherCode}` : '',
             ].filter(Boolean);
             const ul = el('ul', 'lf-list');
-            const hereLabel = j.phase === 'traveling'
+            const lifeHomeName = d.town?.name || '兰州';
+            const effJPhase = effectivePanelPhase(d, j);
+            const hereLabel = effJPhase === 'traveling'
               ? `🚄 在途（${j.city || '?'} → ${j.destinationCity || j.to || '下一站'}）`
-              : j.phase === 'staying'
+              : effJPhase === 'staying'
                 ? `🧳 外地旅居（${j.city || '外地'}）`
                 : `📍 在主城居家${d.street ? `（${d.street}）` : ''}`;
-            const lifeHomeName = d.town?.name || '兰州';
             const journeyHomeMismatch = j.homeName && j.homeName !== lifeHomeName
               ? `环游出发地：${j.homeName}（与主城不一致，可在环游设置 homeCity 同步）`
               : '';

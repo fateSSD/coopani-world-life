@@ -81,14 +81,23 @@
     },
     {
       "name": "life_work",
-      "description": "去上班挣钱（每天一次，按工种占完整工时，收工发薪；感冒过劳或精力<20不可出工）。不填 what 查看可接与待解锁工种、工时及薪酬。",
+      "description": "去上班挣钱（work，每天一次，按工种占完整工时）、查可接与待解锁工种（list）或切换常做职业（switch）。不填 what 查看清单或沿用上次活。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "work",
+              "list",
+              "switch"
+            ],
+            "description": "work(出工，默认)/list(查岗位)/switch(切换常做职业)。"
+          },
           "what": {
             "type": "string",
-            "description": "工种 id 或名称；不填且未定过活时列出可接与待解锁岗位清单。"
+            "description": "工种 id 或名称；不填查清单或沿用上次活。"
           }
         }
       },
@@ -1415,6 +1424,10 @@
           "props": {
             "type": "string",
             "description": "手边物品名（匹配素材库）"
+          },
+          "scene": {
+            "type": "string",
+            "description": "可选场景名或素材库 id（匹配 scenes）"
           },
           "outfit": {
             "type": "string",

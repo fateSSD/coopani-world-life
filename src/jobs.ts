@@ -264,7 +264,7 @@ export const JOBS: readonly JobDef[] = [
 ];
 
 export function normalizeCityName(city?: string): string {
-  return String(city ?? '').trim().replace(/[市省区县]$/, '');
+  return String(city ?? '').trim().replace(/(?:特别行政区|自治州|地区|盟|[市省区县])$/u, '').trim();
 }
 
 /** 判断某份活在当前位置阶段与所属城能否接：在路上严禁解锁城市限定职业；外地停留严禁接仅限常驻家的本地活；停驻/居家核验城市归一化。 */

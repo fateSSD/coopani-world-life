@@ -315,7 +315,8 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
       let prompt = m.prompt;
       if (m.mode === 'scene') {
         prompt = prompt.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k: string) => {
-          const val = String(scene[k as LifeModuleSceneKey] ?? '').trim();
+          const rawVal = scene[k as LifeModuleSceneKey];
+          const val = typeof rawVal === 'string' ? rawVal.trim() : '';
           return val || SCENE_FALLBACKS[k as LifeModuleSceneKey] || 'natural setting';
         });
       } else if (m.mode === 'random') {
@@ -328,7 +329,10 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
 
     if (parts.length) {
       const ctxPairs = SCENE_KEYS
-        .map((k) => [k, String(scene[k] ?? '').trim()] as const)
+        .map((k) => {
+          const rawVal = scene[k];
+          return [k, typeof rawVal === 'string' ? rawVal.trim() : ''] as const;
+        })
         .filter(([, v]) => Boolean(v))
         .map(([k, v]) => `${k}: ${v}`);
       if (ctxPairs.length) parts.unshift(`Current life scene: ${ctxPairs.join(' | ')}.`);

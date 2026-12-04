@@ -126,7 +126,7 @@ import {
   type ActiveItemBuff, type ComputedEffectivePassives, type ItemBuffSlot, type WorkbenchItemEffect,
 } from './item-effects.ts';
 import {
-  creditWallet, debitWallet, migrateWallet, reconcileExternalCashMutation, resolveWalletDebit,
+  creditWallet, debitWallet, migrateWallet, reconcileExternalCashMutation, resolveWalletDebit, resolveWalletRefund,
   round2, syncCashMirror,
   type MoneyState, type PendingPaymentRecord, type WalletAccount,
 } from './wallet.ts';
@@ -5385,6 +5385,42 @@ export function applyUserCare(state: LifeState, kind: string, now: Date): UserCa
   };
 }
 
+export interface SwitchJobResult {
+  ok: boolean;
+  reason?: string;
+  jobName?: string;
+  jobId?: string;
+  dailyPay?: number;
+}
+
+/**
+ * 随时切换常做职业：完整执行真实证照/装备/保养/城市门禁，不受「今日已出过工」或「精力不足」限制。
+ */
+export function applySwitchJob(
+  state: LifeState,
+  what: string,
+  now: Date,
+  phase: 'home' | 'staying' | 'traveling' = 'home',
+  currentCity = '兰州',
+): SwitchJobResult {
+  const told = String(what || '').trim();
+  if (!told) return { ok: false, reason: '请传入要切换的岗位名称或 id（不知道可接哪些先用 action="list" 查看）。' };
+  const def = findJob(told);
+  if (!def) {
+    return { ok: false, reason: `没找到「${told}」这个正式工种（零工无需切换，明天直接干即可）；请先调用 \`life_work(action="list")\` 查看可切换岗位。` };
+  }
+  const gate = jobGate(state, def, phase, currentCity);
+  if (gate) return { ok: false, reason: gate };
+  const domainExp = def.domain ? (state.skills[def.domain] ?? 0) : 0;
+  const dailyPay = Math.max(1, Math.round(def.pay * skillPayMultiplier(domainExp)));
+  state.job.id = def.id;
+  state.job.what = def.name;
+  state.job.daily = dailyPay;
+  state.updatedAt = now.toISOString();
+  remember(state, `把常做职业切换成了「${def.name}」。`, now);
+  return { ok: true, jobName: def.name, jobId: def.id, dailyPay };
+}
+
 /**
  * 这道活她够不够格。返回**拒绝时该说的话**，`null` = 能去。
  *
@@ -6189,6 +6225,9 @@ export interface SpendSettle {
   id: string;
   status: 'applied' | 'rejected';
   paid?: number;
+  refunded?: number;
+  ownRefunded?: number;
+  allowanceRefunded?: number;
   account?: WalletAccount;
   ownPaid?: number;
   allowancePaid?: number;
@@ -6198,7 +6237,7 @@ export interface SpendSettle {
 
 export function applySpend(
   state: LifeState,
-  reqs: readonly { id: string; at?: string; amount: number; note?: string; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
+  reqs: readonly { id: string; at?: string; kind?: 'spend' | 'refund'; ref?: string; dateKey?: string; amount: number; note?: string; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
   now: Date,
 ): { settled: SpendSettle[]; changed: boolean } {
   const done = new Set(state.spendApplied);
@@ -6214,6 +6253,63 @@ export function applySpend(
       continue;
     }
     const amount = Math.round(Number(r?.amount ?? 0));
+    if (r?.kind === 'refund' && amount > 0 && !r?.invalid && Number.isFinite(amount)) {
+      state.pendingPayments = state.pendingPayments ?? {};
+      const candidateIds: string[] = [];
+      if (r.ref && state.pendingPayments[r.ref]) candidateIds.push(r.ref);
+      for (const k of Object.keys(state.pendingPayments).filter((k) => k.startsWith('sp-') && k !== r.ref).reverse()) {
+        candidateIds.push(k);
+      }
+      let rem = amount;
+      let ownBack = 0;
+      let allowBack = 0;
+      for (const cid of candidateIds) {
+        if (rem <= 0) break;
+        const rec = state.pendingPayments[cid];
+        if (!rec) continue;
+        const avail = round2((rec.ownPaid || 0) + (rec.allowancePaid || 0));
+        if (!(avail > 0)) continue;
+        const take = Math.min(rem, avail);
+        const split = resolveWalletRefund({
+          origOwnPaid: rec.ownPaid,
+          origAllowancePaid: rec.allowancePaid,
+          refundAmount: take,
+        });
+        if (!split.ok) continue;
+        ownBack = round2(ownBack + split.ownBack);
+        allowBack = round2(allowBack + split.allowBack);
+        rec.ownPaid = Math.max(0, round2(rec.ownPaid - split.ownBack));
+        rec.allowancePaid = Math.max(0, round2(rec.allowancePaid - split.allowBack));
+        rem = round2(rem - take);
+      }
+      const actualRefund = round2(ownBack + allowBack);
+      if (!(actualRefund > 0)) {
+        state.spendApplied.push(id);
+        settled.push({ id, status: 'rejected' });
+        changed = true;
+        continue;
+      }
+      if (ownBack > 0) creditWallet(state, ownBack, 'own', { countAsEarned: false });
+      if (allowBack > 0) creditWallet(state, allowBack, 'allowance', { countAsEarned: false });
+      state.money.spent = Math.max(0, round2((state.money.spent ?? 0) - actualRefund));
+      const acc: WalletAccount = ownBack > 0 && allowBack > 0 ? 'mixed' : allowBack > 0 ? 'allowance' : 'own';
+      state.spendApplied.push(id);
+      settled.push({
+        id,
+        status: 'applied',
+        paid: 0,
+        refunded: actualRefund,
+        ownRefunded: ownBack,
+        allowanceRefunded: allowBack,
+        account: acc,
+        ownAfter: state.money.ownCash,
+        allowanceAfter: state.money.allowanceCash,
+      });
+      changed = true;
+      const rNote = String(r?.note ?? '').slice(0, 60);
+      remember(state, `${rNote || '行程退差价'}退回 ${actualRefund} 元。`, now);
+      continue;
+    }
     const hasEffect = Boolean(r?.vitalsDelta || r?.fitnessDelta || r?.moodlet);
     if (r?.invalid || !Number.isFinite(amount) || amount < 0 || (amount === 0 && !hasEffect)) {
       state.spendApplied.push(id);
@@ -6282,6 +6378,20 @@ export function applySpend(
       });
     }
     const deb = pay > 0 ? debitWallet(state, { amount: pay, scope: 'basic_living' }) : null;
+    if (pay > 0 && deb && deb.ok) {
+      state.pendingPayments = state.pendingPayments ?? {};
+      state.pendingPayments[id] = {
+        scope: 'basic_living',
+        ownPaid: Math.abs(deb.ownDelta),
+        allowancePaid: Math.abs(deb.allowanceDelta),
+      } as PendingPaymentRecord;
+      const pKeys = Object.keys(state.pendingPayments);
+      if (pKeys.length > 120) {
+        for (const k of pKeys.slice(0, pKeys.length - 120)) {
+          delete state.pendingPayments[k];
+        }
+      }
+    }
     state.spendApplied.push(id);
     settled.push({
       id,

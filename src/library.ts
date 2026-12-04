@@ -430,11 +430,12 @@ export class ImageLibrary {
     const h = String(hint || '').trim();
     if (!h) return null;
     const entries = this.list(category, false);
-    const exact = entries.find((e) => e.name === h || e.aliases.includes(h));
+    const exact = entries.find((e) => e.id === h || e.name === h || e.aliases.includes(h));
     if (exact) return exact;
     const hl = h.toLowerCase();
     return entries.find((e) =>
-      e.name.toLowerCase().includes(hl)
+      e.id.toLowerCase() === hl
+      || e.name.toLowerCase().includes(hl)
       || hl.includes(e.name.toLowerCase())
       || e.aliases.some((a) => a.toLowerCase().includes(hl) || hl.includes(a.toLowerCase()))) ?? null;
   }
@@ -460,9 +461,11 @@ export class ImageLibrary {
     for (const e of outfits) {
       let best = 0;
       const nmLow = e.name.toLowerCase();
+      const idLow = e.id.toLowerCase();
       for (const tok of uniqTokens) {
         const tl = tok.toLowerCase();
-        if (e.name === tok || e.aliases.includes(tok)) best = Math.max(best, 100);
+        if (e.id === tok || e.name === tok || e.aliases.includes(tok)) best = Math.max(best, 100);
+        else if (idLow === tl) best = Math.max(best, 95);
         else if (nmLow === tl || e.aliases.some((a) => a.toLowerCase() === tl)) best = Math.max(best, 90);
         else if (e.tags.some((t) => t.toLowerCase() === tl)) best = Math.max(best, 70);
         else if (nmLow.length >= 2 && (rawLow.includes(nmLow) || tl.includes(nmLow))) best = Math.max(best, 60 + Math.min(20, nmLow.length));
@@ -503,7 +506,8 @@ export class ImageLibrary {
     const parts: string[] = [];
     if (act.scene) {
       const m = this.matchByHint('scenes', act.scene);
-      parts.push(m?.appearance ? `场景：${act.scene}（${m.appearance}）` : `场景：${act.scene}`);
+      const label = m ? m.name : act.scene;
+      parts.push(m?.appearance ? `场景：${label}（${m.appearance}）` : `场景：${label}`);
     }
     if (act.outfitHint) {
       const outfits = this.matchOutfitEntries(act.outfitHint);
@@ -523,7 +527,8 @@ export class ImageLibrary {
     }
     if (act.props) {
       const m = this.matchByHint('props', act.props);
-      parts.push(m?.appearance ? `手边：${act.props}（${m.appearance}）` : `手边：${act.props}`);
+      const label = m ? m.name : act.props;
+      parts.push(m?.appearance ? `手边：${label}（${m.appearance}）` : `手边：${label}`);
     }
     if (!parts.length && act.label) {
       parts.push(act.label);

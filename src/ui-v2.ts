@@ -19,6 +19,7 @@ import {
   type HomeSlotId,
 } from './home-decor.ts';
 import { MERGED_GLOBAL_CAPS, type ActiveItemBuff } from './item-effects.ts';
+import { normalizeCityName } from './jobs.ts';
 import type { LifePhotoRecord } from './photo-book.ts';
 
 export type UiTabId = 'now' | 'home' | 'career' | 'growth' | 'mail' | 'extensions';
@@ -188,14 +189,19 @@ const SLOT_ORDER: HomeSlotId[] = ['furniture', 'appliance', 'decor'];
 export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   const nowMs = input.now.getTime();
   const dest = input.destinationCity || input.journeyCity || '下一站';
-  const locationLabel = input.journeyPhase === 'traveling'
+  const sameHomeCity = input.journeyPhase === 'staying'
+    && Boolean(input.journeyCity?.trim())
+    && Boolean(input.townName?.trim())
+    && normalizeCityName(input.journeyCity) === normalizeCityName(input.townName);
+  const effPhase = sameHomeCity ? 'home' : input.journeyPhase;
+  const locationLabel = effPhase === 'traveling'
     ? `🚄 前往${dest}途中`
-    : input.journeyPhase === 'staying'
+    : effPhase === 'staying'
       ? `🧳 ${input.journeyCity || '外地'}`
       : `🏡 ${input.townName || '芦花塘'} · ${input.homeTierLabel}`;
-  const currentPlaceLabel = input.journeyPhase === 'traveling'
+  const currentPlaceLabel = effPhase === 'traveling'
     ? `🚄 在途 · 前往${dest}`
-    : input.journeyPhase === 'staying'
+    : effPhase === 'staying'
       ? `🧳 外地旅居 · ${input.journeyCity || '外地'}`
       : `📍 在主城居家${input.streetName ? ` · ${input.streetName}` : ''}`;
   const homeTownLabel = `🏡 主城：${input.townName || '芦花塘'}${input.homeTierLabel ? `（${input.homeTierLabel}）` : ''}`;

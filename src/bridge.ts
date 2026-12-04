@@ -695,6 +695,9 @@ export interface SpendRequest {
   /** 文件名就是它 —— 坏文件靠这个回一条 `rejected`。 */
   id: string;
   at: string;
+  kind?: 'spend' | 'refund';
+  ref?: string;
+  dateKey?: string;
   amount: number;
   note: string;
   vitalsDelta?: VitalDeltaMap;
@@ -764,6 +767,9 @@ export function readSpendRequests(dataDir: string): SpendRequest[] {
       out.push({
         id,
         at: typeof raw?.at === 'string' ? raw.at : '',
+        ...(raw?.kind === 'refund' ? { kind: 'refund' as const } : {}),
+        ...(typeof raw?.ref === 'string' && raw.ref.trim() ? { ref: raw.ref.trim().slice(0, 64) } : {}),
+        ...(typeof raw?.dateKey === 'string' && raw.dateKey.trim() ? { dateKey: raw.dateKey.trim().slice(0, 16) } : {}),
         amount,
         note: typeof raw?.note === 'string' ? raw.note.slice(0, 60) : '',
         ...(vitalsDelta ? { vitalsDelta } : {}),

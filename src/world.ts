@@ -42,7 +42,7 @@ import {
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT, ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
   RECIPES, WORKBENCH_RECIPES,
   EQUIP_MAINTAIN, equipMaintainName, CITY_SPECIALTIES, specialtiesForCity, normalizeCityName,
-  advance, applyAct, applyMove, applyStreetMove, applySpend, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
+  advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
   applyMaintainEquip, applyBuySpecialty, applyUseSpecialty,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, pantryCount, evaluateStallPlan, solarTermOf,
@@ -1936,7 +1936,7 @@ export class LifeWorld implements World {
       const previewState = structuredClone(this.state);
       if (!this.stateCleared) {
         advance(previewState, now, {
-          phase: j.phase,
+          phase: this.effectiveJourneyPhase(j),
           inTrip: this.inJourneyTrip(j),
           hotelTier: j.hotelTier,
           modeId: j.modeId,
@@ -1952,8 +1952,9 @@ export class LifeWorld implements World {
           townBuffs: this.currentTownBuffs(),
         });
       }
+      const effPhase = this.effectiveJourneyPhase(j);
       const s = snapshot(previewState, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
-        phase: j.installed ? j.phase : 'home',
+        phase: effPhase || 'home',
         city: this.settledCityName(j),
         cityArchetype: j.cityArchetype,
         transportMode: j.transportMode,
@@ -1966,9 +1967,9 @@ export class LifeWorld implements World {
       const stateDesc = s.asleep
         ? `睡眠中（约 ${wakeHm} 醒，回复请带 [💤 睡眠中 · 约 ${wakeHm} 醒] 前缀）`
         : (s.activity ? `正在「${s.activity.label}」` : '空闲');
-      const place = j.installed && j.phase === 'staying'
+      const place = effPhase === 'staying'
         ? `在${j.cityName}`
-        : j.installed && j.phase === 'traveling'
+        : effPhase === 'traveling'
           ? `前往${j.toName || j.cityName}途中`
           : this.town.name;
       return `[交接恢复生活快照] ${place} · ${stateDesc}｜五维：${body}｜手上 ${Math.round(s.money.cash)} 元。`;
@@ -2247,7 +2248,7 @@ export class LifeWorld implements World {
       }
     }
     const r = advance(this.state, now, {
-      phase: this.journey.phase,
+      phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
       hotelTier: this.journey.hotelTier,
       modeId: this.journey.modeId,
@@ -3170,7 +3171,7 @@ export class LifeWorld implements World {
 
   private async settleBeforeToolInner(now: Date, generation: number): Promise<void> {
     const r = advance(this.state, now, {
-      phase: this.journey.phase,
+      phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
       hotelTier: this.journey.hotelTier,
       modeId: this.journey.modeId,
@@ -3428,12 +3429,15 @@ export class LifeWorld implements World {
       : '';
     const weatherSkyUse = extWeather ? wInfo.sky : (journeyWeatherSky || wInfo.sky);
 
+    const rawHabit0 = this.state.habits?.[0] as unknown;
+    const habitFallback = typeof rawHabit0 === 'string' ? rawHabit0.trim() : '';
+
     return {
       city,
       place: String(overrides?.place ?? '').trim() || defaultPlace,
       weather: String(overrides?.weather ?? '').trim() || `${weatherSkyUse}${typeof wInfo.temperature === 'number' ? ` ${wInfo.temperature}°C` : ''}`.trim(),
       season: String(overrides?.season ?? '').trim() || `${seasonEn[seasonTagUse] ?? seasonTagUse}（${solar.name}）`.trim(),
-      activity: String(overrides?.activity ?? '').trim() || this.state.activity?.label || this.state.habits?.[0] || '居家日常',
+      activity: String(overrides?.activity ?? '').trim() || this.state.activity?.label || habitFallback || '居家日常',
       mood: String(overrides?.mood ?? '').trim() || moodText,
       date: String(overrides?.date ?? '').trim() || localDateKey(at),
       time: String(overrides?.time ?? '').trim() || `${String(at.getHours()).padStart(2, '0')}:00（${partLabel}）`,
@@ -3447,6 +3451,7 @@ export class LifeWorld implements World {
     castOn: boolean;
     scene: LifeModuleSceneContext;
     skipOutfit: boolean;
+    sceneHint?: string;
     outfitHint?: string;
     propsHint?: string;
   }): string {
@@ -3455,7 +3460,7 @@ export class LifeWorld implements World {
       : (opts.castOn ? (opts.outfitHint?.trim() || this.cfg.imageCast?.trim() || '日常家居便服') : '');
     return this.library.composeVisualPrompt({
       label: opts.scene.activity || '日常生活',
-      scene: opts.scene.place || '',
+      scene: opts.sceneHint?.trim() || opts.scene.place || '',
       outfitHint: outfitText,
       props: opts.propsHint || '',
     });
@@ -3600,6 +3605,7 @@ export class LifeWorld implements World {
     storyText?: string;
     city?: string;
     place?: string;
+    scene?: string;
     activity?: string;
     props?: string;
     outfit?: string;
@@ -3644,7 +3650,7 @@ export class LifeWorld implements World {
     const refInfo = this.collectLifeRefDataUrls({
       facialRefsOnly,
       castOn,
-      sceneText: `${scene.place} ${scene.room}`,
+      sceneText: opts.scene?.trim() || `${scene.place} ${scene.room}`,
       propsText: opts.props || scene.decor || '',
       outfitHint: opts.outfit,
     });
@@ -3652,6 +3658,7 @@ export class LifeWorld implements World {
       castOn,
       scene,
       skipOutfit: false,
+      sceneHint: opts.scene,
       outfitHint: opts.outfit,
       propsHint: opts.props,
     });
@@ -3942,6 +3949,27 @@ export class LifeWorld implements World {
         allSettled.push(s);
         if (s.status === 'applied') {
           const req = legacy.find((x) => x.id === s.id);
+          const refundedAmt = s.refunded ?? 0;
+          if (req && refundedAmt > 0) {
+            appendLedgerV2(this.opts.dataDir, {
+              id: `spend-refund-${s.id}`,
+              ts: now.toISOString(),
+              kind: 'income',
+              amount: refundedAmt,
+              source: 'journey_refund',
+              payee: '行程退差价',
+              note: req.note || '行程退差价',
+              account: s.account ?? 'allowance',
+              ownDelta: s.ownRefunded ?? 0,
+              allowanceDelta: s.allowanceRefunded ?? 0,
+              ...(typeof s.ownAfter === 'number' ? { ownAfter: s.ownAfter } : {}),
+              ...(typeof s.allowanceAfter === 'number' ? { allowanceAfter: s.allowanceAfter } : {}),
+              ...(legacyTripId ? { tripId: legacyTripId } : {}),
+              category: 'travel_basic',
+              purpose: 'travel_refund',
+            });
+            continue;
+          }
           const paidAmt = s.paid ?? 0;
           if (req && paidAmt > 0) {
             appendLedgerV2(this.opts.dataDir, {
@@ -4006,8 +4034,9 @@ export class LifeWorld implements World {
           anyChanged = true;
           continue;
         }
-        if (split.ownBack > 0) creditWallet(this.state, split.ownBack, 'own', { countAsEarned: true });
-        if (split.allowBack > 0) creditWallet(this.state, split.allowBack, 'allowance', { countAsEarned: true });
+        if (split.ownBack > 0) creditWallet(this.state, split.ownBack, 'own', { countAsEarned: false });
+        if (split.allowBack > 0) creditWallet(this.state, split.allowBack, 'allowance', { countAsEarned: false });
+        this.state.money.spent = Math.max(0, round2((this.state.money.spent ?? 0) - req.amount));
         const acc = split.ownBack > 0 && split.allowBack > 0 ? 'mixed' : split.allowBack > 0 ? 'allowance' : 'own';
         appendLedgerV2(this.opts.dataDir, {
           id: `pending-refund-${req.id}`,
@@ -4236,9 +4265,10 @@ export class LifeWorld implements World {
    * 只给「睡一觉每小时回 10、睡满八小时回 80，而洗、玩、见人都要再扣精力」。做不做是她的事。
    */
   private lowText(key: VitalKey, v: number): string {
-    const where = this.journey.installed && this.journey.phase === 'staying'
+    const effPhase = this.effectiveJourneyPhase(this.journey);
+    const where = effPhase === 'staying'
       ? `在${this.journey.cityName}`
-      : this.journey.installed && this.journey.phase === 'traveling'
+      : effPhase === 'traveling'
         ? `在去${this.journey.toName}的路上`
         : '';
     const tail = where ? `　·　${where}` : '';
@@ -4248,7 +4278,7 @@ export class LifeWorld implements World {
      * 那就是对她说了假话（2026-11-17 加减免时一并改的）。
      * 精力不减，见 `HOME_TIER_RELIEF`。
      */
-    const inTripHere = this.journey.installed && (this.journey.phase === 'staying' || this.journey.phase === 'traveling');
+    const inTripHere = this.inJourneyTrip(this.journey);
     const sDecay = inTripHere ? 1 : streetDecayFactor(this.currentStreetMods(), key);
     const relief = (key === 'energy' ? 1 : (HOME_TIER_RELIEF[this.state.home.tier] ?? 1)) * sDecay;
     const hours = v / (DECAY_PER_HOUR[key] * relief);
@@ -4303,7 +4333,7 @@ export class LifeWorld implements World {
          * 区分在旅途中与在家：出门在外不催「回芦花塘逛早市/望水坡」，优先推不花钱、
          * 随时可做的 `chat`（20m/+18）或短时 `meet`（45m/+31）。
          */
-        const inTrip = this.journey.installed && (this.journey.phase === 'staying' || this.journey.phase === 'traveling');
+        const inTrip = this.inJourneyTrip(this.journey);
         if (inTrip) {
           return `社交 ${v}，${left}那时候会觉得太静，安静得能听见自己喘气。`
             + '跟人说说话（meet）回 31（45 分钟，30 元，花 5 点精力）；不想花钱就跟人闲聊几句（chat，20 分钟回 18，出门在外随时能做）—— '
@@ -4615,7 +4645,7 @@ export class LifeWorld implements World {
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
         const r = applyAct(this.state, kindId, now, {
-          phase: j.phase,
+          phase: this.effectiveJourneyPhase(j),
           toName: j.toName,
           cityName: j.cityName,
           modeId: j.modeId,
@@ -4774,14 +4804,19 @@ export class LifeWorld implements World {
   private toolWork(): ToolDef {
     return {
       name: 'life_work',
-      description: '去上班挣钱（每天一次，按工种占完整工时，收工发薪；感冒过劳或精力<20不可出工）。不填 what 查看可接与待解锁工种、工时及薪酬。',
+      description: '去上班挣钱（work，每天一次，按工种占完整工时）、查可接与待解锁工种（list）或切换常做职业（switch）。不填 what 查看清单或沿用上次活。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
+          action: {
+            type: 'string',
+            enum: ['work', 'list', 'switch'],
+            description: 'work(出工，默认)/list(查岗位)/switch(切换常做职业)。',
+          },
           what: {
             type: 'string',
-            description: '工种 id 或名称；不填且未定过活时列出可接与待解锁岗位清单。',
+            description: '工种 id 或名称；不填查清单或沿用上次活。',
           },
         },
       },
@@ -4789,26 +4824,26 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
-        if (!this.isDiaryEnabled()) {
-          return { text: '生活日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或面板重新打开「启用生活日记」）。' };
-        }
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
-        const phase = j.installed && (j.phase === 'staying' || j.phase === 'traveling') ? j.phase : 'home';
+        const effPhase = this.effectiveJourneyPhase(j);
+        const phase = effPhase === 'staying' || effPhase === 'traveling' ? effPhase : 'home';
         const city = this.settledCityName(j);
+        const rawAction = String(args?.action ?? '').trim().toLowerCase();
         const what = String(args?.what ?? '').trim();
+        const action = rawAction || (['list', '换工作', '查看工作', '职业列表'].includes(what.toLowerCase()) ? 'list' : 'work');
         const savedDef = this.state.job.id
           ? findJob(this.state.job.id)
           : (this.state.job.what ? findJob(this.state.job.what) : null);
         const savedUsableHere = Boolean(this.state.job.what && (savedDef ? jobAllowedAt(savedDef, phase, city) : phase === 'home'));
-        if (!what && (phase !== 'home' || !savedUsableHere)) {
+        if (action === 'list' || (!what && (phase !== 'home' || !savedUsableHere))) {
           const part = partitionAndSortJobs(
             this.state,
             { phase, city, settledCity: city, cityName: city },
             JOBS,
             now.getTime(),
           );
-          const listTxt = formatJobEligibilityList(part, 5, 2);
+          const listTxt = formatJobEligibilityList(part, { eligibleLimit: 12, ineligibleLimit: 6 });
           const riskyJobs = part.eligible.slice(0, 5)
             .filter((item) => Math.max(0, Math.round(this.state.vitals.energy - item.job.load.energy)) < 18)
             .map((item) => `${item.job.name}(⚠收工精力约${Math.max(0, Math.round(this.state.vitals.energy - item.job.load.energy))})`);
@@ -4822,6 +4857,25 @@ export class LifeWorld implements World {
             text: `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（挑一个可接的填进 what）：\n${listTxt}${riskHint}`
               + (outOfTown ? `\n另有 ${outOfTown} 项外地短活（发传单、端盘子这类），得等出门到了别的城才接得到。` : ''),
           };
+        }
+        if (action === 'switch') {
+          const sw = applySwitchJob(this.state, what, now, phase, city);
+          if (!sw.ok) return { text: sw.reason ?? '这次没切换成。' };
+          try { this.store.save(this.state); } catch { /* ignore */ }
+          this.broadcastLife(now);
+          return { text: `已将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），下次出工直接按新岗位上岗。` };
+        }
+        const dayKey = localDateKey(now);
+        const targetDef = what ? findJob(what) : null;
+        const isSwitchingToOtherJob = Boolean(targetDef)
+          && targetDef!.id !== this.state.job.id
+          && targetDef!.name !== this.state.job.what;
+        if (this.state.job.lastAt === dayKey && isSwitchingToOtherJob) {
+          const sw = applySwitchJob(this.state, what, now, phase, city);
+          if (!sw.ok) return { text: sw.reason ?? '今天已经出过工，且暂不满足该岗条件。' };
+          try { this.store.save(this.state); } catch { /* ignore */ }
+          this.broadcastLife(now);
+          return { text: `今天已经出过工了，已先将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），明天可直接上新岗。` };
         }
         const r = applyWork(this.state, what, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city);
         if (!r.ok) {
@@ -4966,7 +5020,8 @@ export class LifeWorld implements World {
         }
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
-        const phase = j.installed && (j.phase === 'staying' || j.phase === 'traveling') ? j.phase : 'home';
+        const effPhase = this.effectiveJourneyPhase(j);
+        const phase = effPhase === 'staying' || effPhase === 'traveling' ? effPhase : 'home';
         const r = applyCert(this.state, String(args?.cert ?? ''), now, undefined, {
           passBonus: Number(this.currentTownBuffs().cert_pass_bonus) || 0,
           phase,
@@ -5841,8 +5896,9 @@ export class LifeWorld implements World {
             this.townBulletin = remote.bulletin;
             this.updateTownStallsCache(remote.stalls, myName);
           }
+          const effPhase = this.effectiveJourneyPhase(j);
           const sceneCtx = {
-            phase: j.installed ? j.phase : 'home',
+            phase: effPhase || 'home',
             city: settledCity,
             cityArchetype: j.cityArchetype,
             transportMode: j.transportMode,
@@ -6015,7 +6071,7 @@ export class LifeWorld implements World {
         }
         if (!item) {
           const local = fullMarketPrices(now, {
-            phase: j.installed ? j.phase : 'home',
+            phase: this.effectiveJourneyPhase(j) || 'home',
             city: settledCity,
             cityArchetype: j.cityArchetype,
             transportMode: j.transportMode,
@@ -7592,11 +7648,12 @@ export class LifeWorld implements World {
               : isCampervanJourney(j)
                 ? `，开着「${j.seat || '房车自驾'}」（可随时停营地或用车内灶台做饭 cook、露营 glamping、或睡星空卧铺 sleep/nap）`
                 : '';
-      const phase = j.phase === 'traveling'
+      const effPhase = this.effectiveJourneyPhase(j);
+      const phase = effPhase === 'traveling'
         ? `在路上，往${j.toName || '下一站'}去（出发地 ${j.cityName || '不明'}${cruiseNote}）`
-        : j.phase === 'staying'
+        : effPhase === 'staying'
           ? `在${j.cityName || '外地'}`
-          : j.phase === 'home'
+          : effPhase === 'home'
             ? `在家${j.cityName ? `（${j.cityName}）` : ''}`
             : '位置不明';
       const gap = clockGapHours(j, now);
@@ -7838,11 +7895,26 @@ export class LifeWorld implements World {
     return parts.join('\n');
   }
 
+  private isStayingInHomeTown(j: JourneyView): boolean {
+    if (!j.installed || j.phase !== 'staying') return false;
+    const jCity = j.cityName.trim();
+    const homeTown = this.town.name.trim();
+    return Boolean(jCity && homeTown && normalizeCityName(jCity) === normalizeCityName(homeTown));
+  }
+
+  private effectiveJourneyPhase(j: JourneyView): '' | 'home' | 'staying' | 'traveling' {
+    if (!j.installed || j.staleSec > 1800) return '';
+    if (j.phase === 'staying' && this.isStayingInHomeTown(j)) return 'home';
+    return j.phase;
+  }
+
   /**
-   * 两个扩展都开着时（journey 在运行且不在家），在外面写旅行日记，在家写生活日记。
+   * 两个扩展都开着时（journey 在运行且不在家），在外面写旅行日记，在家写生活日记；
+   * 若停驻城市与已迁入的常驻主城一致（如迁居北京后正好停留在北京），按主城居家处理。
    */
   private inJourneyTrip(j: JourneyView): boolean {
-    return j.installed && j.staleSec <= 1800 && (j.phase === 'staying' || j.phase === 'traveling');
+    const p = this.effectiveJourneyPhase(j);
+    return p === 'traveling' || p === 'staying';
   }
 
   private isDiaryEnabled(): boolean {
@@ -8283,13 +8355,14 @@ export class LifeWorld implements World {
   private lodgingText(j: JourneyView): string {
     const walk = this.state.street ? ` · ${this.state.street}` : '';
     if (!j.installed) return `${this.town.name}${walk}（不知道是不是在家 —— 没装旅行扩展）`;
-    if (j.phase === 'traveling') {
+    const effPhase = this.effectiveJourneyPhase(j);
+    if (effPhase === 'traveling') {
       const shipTag = (isCruiseJourney(j) || isRiverCruiseJourney(j) || isScenicTrainJourney(j) || isCampervanJourney(j))
         ? ` · ${j.seat || '特色旅途车舱'}`
         : '';
       return `在路上，往${j.toName || '下一站'}去（出发地 ${j.cityName || '不明'}${shipTag}）`;
     }
-    if (j.phase === 'staying') return `${j.cityName || '外地'} · 住店`;
+    if (effPhase === 'staying') return `${j.cityName || '外地'} · 住店`;
     return `${this.town.name}${walk}`;
   }
 
@@ -8311,9 +8384,6 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
-        if (!this.isDiaryEnabled()) {
-          return { text: '生活日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或面板重新打开「启用生活日记」）。' };
-        }
         const j = readJourney(this.opts.dataDir, now);
         const range = (args?.range === 'today' || args?.range === '7d' || args?.range === '30d' || args?.range === 'current_trip')
           ? (args.range as LedgerRange)
@@ -8575,9 +8645,6 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
-        if (!this.isDiaryEnabled()) {
-          return { text: '生活日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或面板重新打开「启用生活日记」）。' };
-        }
         const j = readJourney(this.opts.dataDir, now);
         const r = applyAttendCourse(this.state, String(args?.course_id ?? '').trim(), now, {
           inTrip: this.inJourneyTrip(j),
@@ -8659,6 +8726,7 @@ export class LifeWorld implements World {
           caption: { type: 'string', description: '列表一句短记' },
           story_text: { type: 'string', description: '详情手记正文（可选）' },
           props: { type: 'string', description: '手边物品名（匹配素材库）' },
+          scene: { type: 'string', description: '可选场景名或素材库 id（匹配 scenes）' },
           outfit: { type: 'string', description: '可选穿搭或单品组合' },
           cast: { type: 'boolean', description: '是否入画（不填按配置）' },
           pin_to_wall: { type: 'boolean', description: '拍后是否挂墙（默认 false）' },
@@ -8689,6 +8757,7 @@ export class LifeWorld implements World {
             title: args?.title,
             subject: args?.subject,
             direction: args?.direction,
+            scene: args?.scene,
             props: args?.props,
             outfit: args?.outfit,
             cast: typeof args?.cast === 'boolean' ? args.cast : undefined,
@@ -8707,6 +8776,7 @@ export class LifeWorld implements World {
           direction: args?.direction,
           caption: args?.caption,
           storyText: args?.story_text,
+          scene: args?.scene,
           props: args?.props,
           outfit: args?.outfit,
           cast: typeof args?.cast === 'boolean' ? args.cast : undefined,
@@ -8840,8 +8910,9 @@ export class LifeWorld implements World {
   envPromptVars(): Record<string, string> {
     const now = this.now();
     const j = readJourney(this.opts.dataDir, now);
+    const effPhase = this.effectiveJourneyPhase(j);
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
-      phase: j.installed ? j.phase : 'home',
+      phase: effPhase || 'home',
       city: this.settledCityName(j),
       cityArchetype: j.cityArchetype,
       transportMode: j.transportMode,
@@ -8857,30 +8928,30 @@ export class LifeWorld implements World {
       .map((k) => `${VITAL_LABEL[k]} ${Math.round(s.vitals[k])}`)
       .join('　');
 
-    const cruiseTip = j.phase === 'traveling' && isThemeCruiseJourney(j)
+    const cruiseTip = effPhase === 'traveling' && isThemeCruiseJourney(j)
       ? ` · 乘坐「${j.seat || '主题远洋游轮'}」，船上泳池 swim / 海上剧院 live_show / 主题餐厅 feast / 下午茶 tea / 电玩 play 一价全包`
-      : j.phase === 'traveling' && isRiverCruiseJourney(j)
+      : effPhase === 'traveling' && isRiverCruiseJourney(j)
         ? ` · 乘坐「${j.seat || '内河游轮'}」，可在江景餐厅 feast / 茶廊 tea / 甲板看两岸山影 sunbathe / 演艺厅 live_show`
-        : j.phase === 'traveling' && isCruiseJourney(j)
+        : effPhase === 'traveling' && isCruiseJourney(j)
           ? ` · 乘坐「${j.seat || '远洋客轮'}」，船上可游泳、吃饭、看演出与洗澡`
-          : j.phase === 'traveling' && isScenicTrainJourney(j)
+          : effPhase === 'traveling' && isScenicTrainJourney(j)
             ? ` · 乘坐「${j.seat || '全景观光专列'}」，可在全景餐车 feast / 窗边喝下午茶 tea / 餐吧小酌 drink / 独立软卧包厢睡卧`
-            : j.phase === 'traveling' && isCampervanJourney(j)
+            : effPhase === 'traveling' && isCampervanJourney(j)
               ? ` · 开着「${j.seat || '房车自驾'}」，沿途可用便携灶台做饭 cook / 营地露营 glamping / 星空卧铺睡觉`
               : '';
     const tripPlanNote = typeof j.upcomingTripDays === 'number'
       ? (j.upcomingTripDays <= 0 ? ' · 今日准备启程下一程' : ` · 距下次启程还有 ${j.upcomingTripDays} 天`)
       : '';
     const whereText = j.installed
-      ? (j.phase === 'traveling'
+      ? (effPhase === 'traveling'
         ? `在去${j.destinationCity || j.toName || '下一站'}的路上（出发地 ${j.cityName || '不明'}${cruiseTip}）`
-        : j.phase === 'staying'
+        : effPhase === 'staying'
           ? (j.onWay
             ? `在${j.cityName || '外地'}（${j.onWay.what}，预计 ${j.onWay.arriveAt || '很快'} 到${tripPlanNote}）`
             : j.atSpot
               ? `在${j.cityName || '外地'}（正在${j.atSpot.name}${tripPlanNote}）`
               : `在${j.cityName || '外地'}${tripPlanNote}`)
-          : j.phase === 'home' ? `在家${tripPlanNote}` : '位置不明')
+          : effPhase === 'home' ? `在家${tripPlanNote}` : '位置不明')
       : '';
 
     return {
@@ -9106,9 +9177,9 @@ export class LifeWorld implements World {
         : {
           label: '旅行',
           state: 'online',
-          hint: j.phase === 'traveling'
+          hint: this.effectiveJourneyPhase(j) === 'traveling'
             ? `在路上，往${j.toName || '下一站'}去`
-            : j.phase === 'staying' ? `在${j.cityName || '外地'}` : `在家${j.cityName ? `（${j.cityName}）` : ''}`,
+            : this.effectiveJourneyPhase(j) === 'staying' ? `在${j.cityName || '外地'}` : `在家${j.cityName ? `（${j.cityName}）` : ''}`,
         };
 
     /* ---- 外部天气 ---- */
@@ -9640,7 +9711,9 @@ export class LifeWorld implements World {
           direction: raw?.direction,
           caption: raw?.caption,
           storyText: raw?.storyText,
+          scene: raw?.scene,
           props: raw?.props,
+          outfit: raw?.outfit,
           cast: typeof raw?.cast === 'boolean' ? raw.cast : undefined,
           pinToWall: Boolean(raw?.pinToWall),
           force: true,
@@ -9775,8 +9848,9 @@ export class LifeWorld implements World {
       const buildCareerField = () => {
         const tb = this.currentTownBuffs();
         const cCity = this.settledCityName(this.journey);
-        const cPhase = this.journey?.installed && (this.journey.phase === 'staying' || this.journey.phase === 'traveling')
-          ? this.journey.phase
+        const effCPhase = this.effectiveJourneyPhase(this.journey);
+        const cPhase = effCPhase === 'staying' || effCPhase === 'traveling'
+          ? effCPhase
           : 'home';
         const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
         return buildCareerOverview(this.state, now, {
@@ -10402,7 +10476,7 @@ export class LifeWorld implements World {
     const j = readJourney(this.opts.dataDir, now);
     this.journey = j;
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
-      phase: j.installed ? j.phase : 'home',
+      phase: this.effectiveJourneyPhase(j) || 'home',
       city: this.settledCityName(j),
       cityArchetype: j.cityArchetype,
       transportMode: j.transportMode,
@@ -10435,7 +10509,9 @@ export class LifeWorld implements World {
         clockGapHours: Math.round(clockGapHours(j, now) * 10) / 10,
         journey: {
           installed: j.installed,
-          phase: j.phase,
+          phase: j.installed ? (this.effectiveJourneyPhase(j) || 'home') : j.phase,
+          rawPhase: j.phase,
+          inTrip: this.inJourneyTrip(j),
           cityId: j.cityId,
           city: j.cityName,
           to: j.toName,
@@ -10582,7 +10658,7 @@ export class LifeWorld implements World {
         jobsSummary: partitionAndSortJobs(
           this.state,
           {
-            phase: j.installed ? (j.phase || 'home') : 'home',
+            phase: this.effectiveJourneyPhase(j) || 'home',
             city: this.settledCityName(j),
             settledCity: this.settledCityName(j),
             cityName: this.settledCityName(j),
@@ -10719,7 +10795,7 @@ export class LifeWorld implements World {
           streetName: this.state.street || '',
           homeTierLabel: HOME_TIER_LABEL[this.state.home.tier],
           inTrip: this.inJourneyTrip(j),
-          journeyPhase: j.installed ? (j.phase || 'home') : 'home',
+          journeyPhase: this.effectiveJourneyPhase(j) || 'home',
           journeyCity: j.cityName || '',
           destinationCity: j.destinationCity || j.toName || null,
           isSleeping: Boolean(s.asleep),

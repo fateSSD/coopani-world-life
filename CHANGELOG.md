@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2.1.14 — 2026-12-05（同城旅居纠偏、自由转岗、生图提示词净名与退差价原路退回）
+
+- **迁居同城不误判「外地旅居」与面板全页口径统一（`src/world.ts`、`src/ui-v2.ts`、`src/jobs.ts`、`web/panel-2.1.14.js`）**：
+  - 新增 `isStayingInHomeTown` / `effectiveJourneyPhase`（同时纳管 `staleSec > 1800` 断更过期保护），当 `journey` 停驻城与 `life` 当前常驻主城一致时统一归为居家态；`panelInvoke('now', 'snapshot')` 同步透出生效 `journey.phase`、`rawPhase` 与 `inTrip`。
+  - 统一后端 `normalizeCityName`（同步服务于 `jobAllowedAt` 城市限定岗、`CITY_SPECIALTIES` 特产匹配与同城旅居判定）及面板 `normCityLabel` 的行政区划后缀剥离规则（新增「自治州 / 地区 / 盟 / 特别行政区」等）；面板全 6 处位置（顶栏、此刻页、职业工坊提示、成长页、账本页、扩展页签）统一读生效 phase，消除同屏自相矛盾。
+  - 面板文件按三同步原则升级为 `web/panel-2.1.14.js`。
+- **原生生图上下文、场景入参、ID 精准命中与提示词净名（`src/world.ts`、`src/library.ts`、`src/prompt-modules.ts`）**：
+  - 修复空闲回退把对象化 `habits[0]` 拼进提示词导致的 `[object Object]`；新增 `life_photo.scene` 参数支持，支持按素材 `id` 精确匹配，`composeVisualPrompt` 命中 `scenes`/`props` 后显示中文 `m.name` 而不泄露英文 `id`。
+- **持有证书后自由切换职业与 `diaryEnabled=false` 误杀修复（`src/world.ts`、`src/state.ts`、`ENV_PROMPT.md`、`describe.json`）**：
+  - 移除 `life_work`、`life_ledger_summary`、`life_course_attend` 中误加的 `isDiaryEnabled()` 拦截；`life_work` 新增 `action: "list" | "switch"` 与当日已出工自动转岗，仍严格遵守 `jobGate()`；未知零工说法不再误抢自动转岗提示。
+- **跨扩展 `life-spend` / `life-pending` 退款统一硬闸与原路退回（`src/bridge.ts`、`src/state.ts`、`src/world.ts`）**：
+  - 正向 `life-spend` 扣款记入 `pendingPayments`；处理 `kind: "refund"` 时优先按 `ref` 与近期 `sp-*` 记录调用 `resolveWalletRefund()` 按 `ownCash` / `allowanceCash` 历史占比原路退回，无历史实付支撑时拒收（`rejected`）绝不凭空印钱；并统一两条退款链路均不虚增 `money.earned` 且如实冲减 `money.spent`。
+
 ## 2.1.13 — 2026-12-04（第一轮零损 Token 瘦身、默认开关与预算守门单测）
 
 - **第一轮零损 Token 瘦身（默认常驻基线 `14,964 → 7,039 tok`，降幅 `52.96%`）**：
