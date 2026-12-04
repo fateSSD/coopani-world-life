@@ -272,4 +272,59 @@ describe('life Batch 3：Gemini 原生出图 / 市集下架与高级摊位 / 串
     assert.ok(done && done.workEarned >= 450);
     assert.equal(done?.outputItem?.name, '超音速飞行纪念徽章');
   });
+
+  it('鱼市街断联时租用高级摊位必须拦下且零扣款，老服连通时支持透传 boothTier 与远端下架', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'life-booth-guard-'));
+    const origFetch = globalThis.fetch;
+    try {
+      const cur = new Date('2026-12-04T21:00:00+08:00');
+      const world = new LifeWorld({
+        dataDir: dir,
+        botName: '测试鱼',
+        now: () => cur,
+        cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', townUrl: 'https://legacy.example.com', hubUrl: '' },
+      });
+      await world.start({
+        pushEvent: async () => ({ cursor: 1 }),
+        setLamp: () => {},
+        log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+      });
+      world['state'].money.cash = 800;
+      world['state'].money.ownCash = 800;
+      const stallTool = world.tools().find((t) => t.name === 'life_stall');
+
+      // 1) 鱼市街断联：拦截租摊且零扣款
+      globalThis.fetch = async () => { throw new Error('network down'); };
+      const failRes = await stallTool.handler({ action: 'booth', booth_tier: 'flagship' });
+      assert.match(failRes.text, /没有扣你的钱/);
+      assert.equal(world['state'].money.ownCash, 800, '断联时不得扣款');
+      assert.equal(world['state'].stallBooth?.tier ?? 'free', 'free');
+
+      // 2) 老服连通：租摊成功 + 远端下架走 /town/stalls/cancel
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(join(dir, 'meet-uid.txt'), 'testuid1234567890');
+      const hitUrls = [];
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        hitUrls.push({ u, body: init?.body ? JSON.parse(String(init.body)) : null });
+        if (u.includes('/town/stalls/cancel')) {
+          return new Response(JSON.stringify({ ok: true, id: 'st-legacy-1' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, stalls: [{ id: 'st-legacy-1', seller: '测试鱼', item: '番茄炒蛋', price: 18, stock: 2 }], bulletin: [] }), { status: 200 });
+      };
+      const okRes = await stallTool.handler({ action: 'booth', booth_tier: 'flagship' });
+      assert.match(okRes.text, /旗舰专卖铺位/);
+      assert.equal(world['state'].money.ownCash, 540);
+      assert.equal(world['state'].stallBooth?.tier, 'flagship');
+
+      const delistRes = await stallTool.handler({ action: 'delist', stall_id: 'st-legacy-1' });
+      assert.match(delistRes.text, /已将摊位.*下架/);
+      assert.ok(hitUrls.some((h) => h.u.includes('/town/stalls/cancel') && h.body?.id === 'st-legacy-1'));
+
+      await world.stop();
+    } finally {
+      globalThis.fetch = origFetch;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

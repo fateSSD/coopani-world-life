@@ -302,7 +302,7 @@ export async function hubRequest<T = any>(
     return { ok: false, status: 0, errorCode: 'NO_HUB_URL', errorMessage: '未配置 Hub v1 服务地址' };
   }
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 4000);
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 8000);
   const headers: Record<string, string> = {
     accept: 'application/json',
     ...(opts.headers ?? {}),
@@ -765,7 +765,7 @@ export async function hubGetResidents(
   const res = await hubRequest<{ residents: HubResident[] }>(
     hubUrl,
     `/v1/towns/${encodeURIComponent(townId)}/residents${qs ? `?${qs}` : ''}`,
-    { token, timeoutMs: opts.timeoutMs ?? 4000 },
+    { token, timeoutMs: opts.timeoutMs ?? 10_000 },
   );
   if (!res.ok || !res.data) return { ok: false, residents: [], reason: res.errorMessage };
   return { ok: true, residents: Array.isArray(res.data.residents) ? res.data.residents : [] };
@@ -915,7 +915,7 @@ export async function hubCreateListing(
     effects?: StallEffects;
     boothTier?: 'free' | 'prime' | 'flagship';
   },
-  timeoutMs = 4000,
+  timeoutMs = 10_000,
 ): Promise<{
   ok: boolean;
   id?: string;
@@ -974,7 +974,7 @@ export async function hubCancelListing(
   hubUrl: string,
   token: string,
   listingId: string,
-  timeoutMs = 4000,
+  timeoutMs = 10_000,
 ): Promise<{ ok: boolean; reason?: string }> {
   const res = await hubRequest(hubUrl, `/v1/market/listings/${encodeURIComponent(listingId)}`, {
     method: 'DELETE',
@@ -1217,7 +1217,7 @@ export async function hubSyncInbox(
   const res = await hubRequest<{ events: HubInboxEvent[]; nextAfterId: number }>(
     hubUrl,
     `/v1/inbox/sync?${q.toString()}`,
-    { token, timeoutMs: opts.timeoutMs ?? 4000 },
+    { token, timeoutMs: opts.timeoutMs ?? 10_000 },
   );
   if (!res.ok || !res.data) {
     return { ok: false, events: [], nextAfterId: opts.afterId ?? 0, reason: res.errorMessage };
@@ -1332,7 +1332,7 @@ export async function hubGetMessages(
   const res = await hubRequest<{ lastReadMsgId: number; messages: HubMessage[] }>(
     hubUrl,
     `/v1/social/conversations/${encodeURIComponent(conversationId)}/messages${qs ? `?${qs}` : ''}`,
-    { token, timeoutMs: opts.timeoutMs ?? 4000 },
+    { token, timeoutMs: opts.timeoutMs ?? 10_000 },
   );
   if (!res.ok || !res.data) return { ok: false, lastReadMsgId: 0, messages: [], reason: res.errorMessage };
   return {

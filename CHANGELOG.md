@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2.1.12 — 2026-12-04（鱼市街租摊前连通性防白扣校验、老服高级摊位/远端下架打通与超时放宽）
+
+- **租用高级收费摊位前先验连通性，断联绝不扣钱（`src/world.ts`）**：
+  - `life_stall(action="booth")` 与面板 `rentBooth` 在扣自有资金前先探测 Hub v1 或老服鱼市街连通状态，网络断联或鉴权未就绪时直接中止并明示「未扣款」，杜绝「钱扣了但鱼市街连不上」。
+- **打通老服 `sight-cf` 高级摊位上限与远端下架 + 放宽市集超时（`src/bridge.ts`、`src/hub-client.ts`、`src/world.ts`）**：
+  - `postTownStall()` 透传 `boothTier` 配合老服 `sight-cf` 放开 6/10 格上限；新增 `cancelTownStall()` 接入老服 `POST /town/stalls/cancel`，老服模式也可在对话与面板真下架远端余货；
+  - Hub 读写默认超时由 `4s` 放宽至 `8s / 10s`，老服 `fetchTownStalls` / `postTownStall` 由 `2.5s` 放宽至 `8s`，减少国内网络波动误报「鱼市街这会儿连不上」。
+- **面板缓存三同步**：`web/panel-2.1.11.js` 同步升级为 `web/panel-2.1.12.js`。
+
 ## 2.1.11 — 2026-12-04（心情差异化加成、限时上课、Open-Meteo 默认天气、Gemini 原生出图、串门、市集下架/高级摊位、主动开口与航空飞行职业线）
 
 - **好心情六分型差异化加成（`src/mood-facets.ts`、`src/state.ts`、`src/recipes.ts`、`web/panel-2.1.11.js`）**：

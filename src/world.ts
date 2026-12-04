@@ -70,7 +70,7 @@ import { JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJob
 import {
   BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, herNow, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
-  pickTownStreet, postTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, defaultStallEffects, isNonEdibleStallCategory, formatStallEffects,
+  pickTownStreet, postTownStall, cancelTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, defaultStallEffects, isNonEdibleStallCategory, formatStallEffects,
   type JourneyView, type TownView, type TownStall, type TownDeal, type StreetMods, type StallEffects,
 } from './bridge.ts';
 import {
@@ -6280,6 +6280,22 @@ export class LifeWorld implements World {
               .join('；');
             return { text: `${curLine}\n可租用高级收费摊位：${optLine}。传 action="booth" 与 booth_tier 即可用自有资金租用或续期。` };
           }
+          if (isHub) {
+            const auth = await this.ensureHubReady(generation);
+            if (generation !== this.stateGeneration) return cleared();
+            if (!auth) return { text: `${this.hubAuthError || 'Hub 身份认证未就绪'}，本次未扣款。` };
+            const probe = await hubListListings(this.activeHubUrl(), auth.token, { limit: 1 });
+            if (generation !== this.stateGeneration) return cleared();
+            if (!probe.ok) {
+              return { text: `鱼市街这会儿连不上（${probe.reason || '网络超时'}），没有扣你的钱，稍后再试。` };
+            }
+          } else {
+            const probe = await fetchTownStalls(this.cfg.townUrl);
+            if (generation !== this.stateGeneration) return cleared();
+            if (!probe.ok) {
+              return { text: '鱼市街这会儿连不上，没有扣你的钱，稍后再试。' };
+            }
+          }
           const rented = applyRentStallBooth(this.state, tierQ, now);
           if (!rented.ok) return { text: rented.reason ?? '租用高级摊位没成功。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -6323,15 +6339,27 @@ export class LifeWorld implements World {
             this.broadcastLife(now);
             return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）从鱼市街下架，该摊位格已空出。` };
           }
+          if (!this.myStallsCache.length) {
+            const remote = await fetchTownStalls(this.cfg.townUrl);
+            if (generation !== this.stateGeneration) return cleared();
+            if (remote.ok) {
+              this.townBulletin = remote.bulletin;
+              this.updateTownStallsCache(remote.stalls, myName);
+            }
+          }
           const hit = this.myStallsCache.find((s) => s.id === query || s.item === query || s.item.includes(query));
           const targetId = hit?.id || query;
+          const uid = readMeetUid(this.opts.dataDir);
+          if (!uid) return { text: '缺少本机 uid，没法校验摊主身份来下架摊位。' };
+          const cancelRes = await cancelTownStall(this.cfg.townUrl, { uid, id: targetId });
+          if (generation !== this.stateGeneration) return cleared();
+          if (!cancelRes.ok) return { text: cancelRes.reason || `下架摊位「${query}」没成功。` };
           this.myStallsCache = this.myStallsCache.filter((s) => s.id !== targetId);
           this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== targetId);
-          const hadLocal = markStallRecordDelisted(this.state, targetId);
+          markStallRecordDelisted(this.state, targetId);
           this.saveDeliveredState();
           this.broadcastLife(now);
-          if (!hit && !hadLocal) return { text: `没在你的在架摊位里找到「${query}」。` };
-          return { text: `已撤下本机摊位记录「${hit?.item ?? targetId}」（id:${targetId}）并停止 72 小时自动收购结算（老服无远端撤销接口，如需实时跨城上下架建议接入 Hub v1）。` };
+          return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）从鱼市街下架，该摊位格已空出并停止 72 小时自动收购结算。` };
         }
 
         if (action === 'list') {
@@ -6483,6 +6511,7 @@ export class LifeWorld implements World {
             kind: 'goods',
             note,
             ...(effects ? { effects } : {}),
+            boothTier: boothInfo.tier,
           });
           if (generation !== this.stateGeneration) return cleared();
           if (!res.ok) return { text: res.reason ?? '挂摊没成功。' };
@@ -10204,6 +10233,12 @@ export class LifeWorld implements World {
             const res = await hubCancelListing(this.activeHubUrl(), auth.token, listingId);
             if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
             if (!res.ok) return { ok: false, reason: res.reason || '下架失败', ...marketPayload() };
+          } else if (this.hasRemoteServer()) {
+            const uid = readMeetUid(this.opts.dataDir);
+            if (!uid) return { ok: false, reason: '缺少本机 uid，无法校验摊主身份', ...marketPayload() };
+            const res = await cancelTownStall(this.cfg.townUrl, { uid, id: listingId });
+            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+            if (!res.ok) return { ok: false, reason: res.reason || '下架失败', ...marketPayload() };
           }
           this.myStallsCache = this.myStallsCache.filter((s) => s.id !== listingId);
           this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== listingId);
@@ -10212,12 +10247,28 @@ export class LifeWorld implements World {
           this.broadcastLife(now);
           return {
             ok: true,
-            message: this.isHubMode() ? '已下架该摊位余货 ✓' : '已撤下本机摊位记录并停止 72h 自动收购 ✓',
+            message: '已下架该摊位余货 ✓',
             ...marketPayload(),
           };
         }
         if (method === 'rentBooth') {
+          const generation = this.stateGeneration;
           const tier = String(raw?.tier ?? '').trim();
+          if (!this.hasRemoteServer()) {
+            return { ok: false, reason: '还没配置鱼市街服务器或 Hub 地址，本次未扣款', ...marketPayload() };
+          }
+          if (this.isHubMode()) {
+            const auth = await this.ensureHubReady(generation);
+            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+            if (!auth) return { ok: false, reason: `${this.hubAuthError || 'Hub 身份未就绪'}，本次未扣款`, ...marketPayload() };
+            const probe = await hubListListings(this.activeHubUrl(), auth.token, { limit: 1 });
+            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+            if (!probe.ok) return { ok: false, reason: `鱼市街暂时连不上（${probe.reason || '网络超时'}），未扣款`, ...marketPayload() };
+          } else {
+            const probe = await fetchTownStalls(this.cfg.townUrl);
+            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+            if (!probe.ok) return { ok: false, reason: '鱼市街暂时连不上，未扣款', ...marketPayload() };
+          }
           const r = applyRentStallBooth(this.state, tier, now, { byUser: true });
           if (!r.ok) return { ok: false, reason: r.reason || '租用高级摊位没成功', ...marketPayload() };
           appendLedger(this.opts.dataDir, {

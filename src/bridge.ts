@@ -1150,7 +1150,7 @@ export async function fetchTownStalls(
     roots,
     '/town/stalls?include_errands=1',
     { headers: { accept: 'application/json' } },
-    opts.timeoutMs ?? 2500,
+    opts.timeoutMs ?? 8000,
   );
   if (!res || !res.ok) return { ok: false, stalls: [], bulletin: [] };
   try {
@@ -1252,7 +1252,7 @@ export async function buyTownStall(
 
 export async function postTownStall(
   townUrl: string | readonly string[],
-  payload: { uid: string; pet: string; item: string; price: number; stock?: number; freshVeg?: boolean; category?: StallCategory; kind?: 'goods' | 'errand'; note?: string; effects?: StallEffects },
+  payload: { uid: string; pet: string; item: string; price: number; stock?: number; freshVeg?: boolean; category?: StallCategory; kind?: 'goods' | 'errand'; note?: string; effects?: StallEffects; boothTier?: 'free' | 'prime' | 'flagship' },
   opts: { timeoutMs?: number } = {},
 ): Promise<{ ok: boolean; id?: string; seller?: string; item?: string; price?: number; stock?: number; freshVeg?: boolean; category?: StallCategory; effects?: StallEffects; reason?: string }> {
   const roots = parseTownUrls(townUrl);
@@ -1272,14 +1272,15 @@ export async function postTownStall(
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(bodyPayload),
     },
-    opts.timeoutMs ?? 2500,
+    opts.timeoutMs ?? 8000,
   );
   if (!res) return { ok: false, reason: '市集连不上' };
   try {
     const j: any = await res.json().catch(() => ({}));
     if (!res.ok || !j?.ok) {
+      const maxSlots = Number(j?.maxSlots) > 0 ? Math.round(Number(j.maxSlots)) : 3;
       const msgMap: Record<string, string> = {
-        'too many stalls': '你同时在架上的摊位已经有 3 个了，先等卖掉或过期再来挂',
+        'too many stalls': `你同时在架上的摊位已经满 ${maxSlots} 个了，先等卖掉、下架旧摊位${maxSlots < 10 ? '或租用高级收费摊位扩充格位' : ''}`,
         'too many': '今天挂摊太频繁了，明天再来',
         banned: '当前账号被限制在鱼市街摆摊',
       };
@@ -1301,6 +1302,43 @@ export async function postTownStall(
       ...(category ? { category } : {}),
       ...(resEffects ? { effects: resEffects } : {}),
     };
+  } catch {
+    return { ok: false, reason: '市集连不上' };
+  }
+}
+
+export async function cancelTownStall(
+  townUrl: string | readonly string[],
+  payload: { uid: string; id: string },
+  opts: { timeoutMs?: number } = {},
+): Promise<{ ok: boolean; reason?: string }> {
+  const roots = parseTownUrls(townUrl);
+  if (!roots.length) return { ok: false, reason: '没配城服务器地址' };
+  if (!payload.uid) return { ok: false, reason: '缺少本机 uid，无法校验摊主身份' };
+  if (!payload.id) return { ok: false, reason: '缺少摊位 id' };
+  const { res } = await tryTownFetch(
+    roots,
+    '/town/stalls/cancel',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ uid: payload.uid, id: payload.id }),
+    },
+    opts.timeoutMs ?? 8000,
+  );
+  if (!res) return { ok: false, reason: '市集连不上' };
+  try {
+    const j: any = await res.json().catch(() => ({}));
+    if (!res.ok || !j?.ok) {
+      const msgMap: Record<string, string> = {
+        'not found': '远端摊位已不存在或已过期',
+        forbidden: '这个摊位不是你挂的，无法下架',
+        banned: '当前账号被限制操作鱼市街摊位',
+      };
+      const rawErr = typeof j?.error === 'string' ? j.error : '';
+      return { ok: false, reason: msgMap[rawErr] || rawErr || `下架返回 ${res.status}` };
+    }
+    return { ok: true };
   } catch {
     return { ok: false, reason: '市集连不上' };
   }
