@@ -142,7 +142,8 @@ import {
 import {
   actMoodFacetDelta, applyMoodFacetDelta, applyTravelMoodDelta, computeTotalMood, defaultMoodFacets,
   driftMoodFacetsFromBody, moodDominantLabel, moodFacetModifiers, normMoodFacets, regressMoodFacets,
-  type MoodFacets,
+  resolveMoodProfile,
+  type MoodFacets, type MoodProfileId,
 } from './mood-facets.ts';
 import {
   applyRhythmPreferenceUpdate, normRhythmPrefs,
@@ -245,65 +246,36 @@ export interface Moodlet {
   expiresAt: string;
 }
 
-/** 好坏心情此刻汇总出来的实际生效效果（不画进度条，只明算机制权重）。 */
+/** 好坏心情此刻汇总出来的实际生效效果（不同好心情分型对应不同加成与状态影响，单源驱动全链路）。 */
 export interface MoodEffectSummary {
   polarity: 'good' | 'bad' | 'neutral';
+  profile: MoodProfileId;
   goodCount: number;
   badCount: number;
   decayMult: Partial<Record<VitalKey, number>>;
+  actGainMult: Partial<Record<VitalKey, number>>;
+  sleepRegenMult: number;
   studyMult: number;
   fitMult: number;
   certDelta: number;
   workScoreDelta: number;
+  craftQualityBonus: number;
   label: string;
   effectsText: string;
 }
 
-/** 汇总当前仍未过期的情绪，算出好/坏心情对衰减、读书、锻炼、考证与出工的影响。 */
+/** 汇总当前仍未过期的情绪与五维主导心境，算出差异化好/坏心情对衰减、恢复、睡眠、读书、锻炼、考证、工坊与出工的影响。 */
 export function moodSummary(state: LifeState, now: Date): MoodEffectSummary {
   const nowMs = now.getTime();
   const active = state.moodlets.filter((m) => Date.parse(m.expiresAt) > nowMs);
   const goodCount = active.filter((m) => m.kind === 'good').length;
   const badCount = active.filter((m) => m.kind === 'bad').length;
-  if (goodCount > badCount) {
-    return {
-      polarity: 'good',
-      goodCount,
-      badCount,
-      decayMult: { fun: 0.85, social: 0.85 },
-      studyMult: 1.15,
-      fitMult: 1.15,
-      certDelta: 0.08,
-      workScoreDelta: 0.14,
-      label: '心情不错',
-      effectsText: '娱乐/社交衰减 -15% · 读书/锻炼 +15% · 考证 +8% · 出工更易出彩',
-    };
-  }
-  if (badCount > 0 && badCount >= goodCount) {
-    return {
-      polarity: 'bad',
-      goodCount,
-      badCount,
-      decayMult: { energy: 1.15, fun: 1.15 },
-      studyMult: 0.85,
-      fitMult: 1,
-      certDelta: -0.08,
-      workScoreDelta: -0.12,
-      label: '心情低落',
-      effectsText: '精力/娱乐衰减 +15% · 读书 -15% · 考证 -8% · 出工更易失手',
-    };
-  }
+  const facets = state.moodFacets ?? defaultMoodFacets();
+  const resolved = resolveMoodProfile(facets, state.mood, goodCount, badCount);
   return {
-    polarity: 'neutral',
+    ...resolved,
     goodCount,
     badCount,
-    decayMult: {},
-    studyMult: 1,
-    fitMult: 1,
-    certDelta: 0,
-    workScoreDelta: 0,
-    label: '平稳',
-    effectsText: '',
   };
 }
 
@@ -638,9 +610,37 @@ export interface ActiveTask {
   workStreetMods?: StreetMods;
   /** 仅考证进行中用：到点结算才发证或落榜。 */
   certExam?: { cert: string; price: number; chance: number; passed: boolean; moodNote?: string };
+  /** 仅研修班上课进行中用：到点结算才扣课时、加学识点数与结业。 */
+  courseAttend?: {
+    courseId: string;
+    courseName: string;
+    domain: KnowledgeDomain;
+    tier: CourseTier;
+    inTrip?: boolean;
+    prevLastAttendDate?: string;
+  };
+  /** 仅技能培训课进行中用：到点结算才加见识与领域熟练度。 */
+  trainCourse?: {
+    courseId: string;
+    name: string;
+    domain: SkillDomain;
+    price: number;
+    expGain: number;
+    knowGain: number;
+    studyMult: number;
+    trainMult: number;
+  };
   /** 仅接单真鱼邻里代管用：完工零花钱与雇主名字（不占当日正式打工额度）。 */
   errandPay?: number;
   errandEmployer?: string;
+  /** 仅串门进行中用：串门对象、所在街道、携带伴手礼与是否 Hub 真鱼邻居。 */
+  visitNeighbor?: {
+    target: string;
+    targetPetId?: string;
+    street?: string;
+    giftName?: string;
+    isRealNeighbor?: boolean;
+  };
   mood?: { text: string; kind: 'good' | 'bad'; hours: number };
   /** 覆盖动作默认场景（例如旅途住店洗澡时为「酒店浴室」而非「家里浴室」）。 */
   scene?: string;
@@ -785,6 +785,8 @@ export interface LifeState {
   cookedDishes: CookedDishItem[];
   /** 本地摆摊台账（记录挂摊单价与已扣成本，用于成交入账兜底与面板展示）。 */
   stallRecords: StallRecord[];
+  /** 市集摊位档位（免费 3 格 / 黄金临街 6 格 / 旗舰专卖 10 格，按周租用）。 */
+  stallBooth?: StallBoothState;
   /** 已结算入账的成交回执 id 列表（防重复入账）。 */
   settledDeals: string[];
   /** 芦花塘信用社借贷台账。 */
@@ -801,6 +803,8 @@ export interface LifeState {
   certWarnedCycle?: Record<string, string>;
   /** 最近一次去社区诊所看病日期（YYYY-MM-DD，每天限一次）。 */
   clinicLastDay?: string;
+  /** 当日串门计数（每天最多串门 2 次）。 */
+  visitLog?: { date: string; count: number; lastAt: string };
   /** 最近一次跑步锻炼结束/有效取消时刻（ISO，用于 4 小时冷却）。 */
   workoutLastAt?: string;
   /** 最近一次便携茶饮触发途中回精的时刻（ISO，4 小时冷却）。 */
@@ -1604,6 +1608,7 @@ export function freshState(now: Date = new Date()): LifeState {
     pantry: [],
     cookedDishes: [],
     stallRecords: [],
+    stallBooth: { tier: 'free', expiresAt: '' },
     settledDeals: [],
     loans: [],
     giftCash: freshGiftCash(now),
@@ -1612,6 +1617,7 @@ export function freshState(now: Date = new Date()): LifeState {
     certVerifiedAt: {},
     certWarnedCycle: {},
     clinicLastDay: '',
+    visitLog: { date: '', count: 0, lastAt: '' },
     workoutLastAt: '',
     drinkEnergyLastAt: '',
     drinkEnergyActivityKey: '',
@@ -1869,6 +1875,14 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     }
   }
 
+  const vl = (s as Partial<LifeState>).visitLog;
+  const normVisitLog = (vl && typeof vl === 'object')
+    ? {
+        date: typeof vl.date === 'string' ? vl.date : '',
+        count: Math.max(0, Math.round(Number(vl.count) || 0)),
+        lastAt: typeof vl.lastAt === 'string' ? vl.lastAt : '',
+      }
+    : { date: '', count: 0, lastAt: '' };
   return {
     version: STATE_VERSION,
     updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : now.toISOString(),
@@ -1943,6 +1957,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     pantry: normPantry(s.pantry),
     cookedDishes: normCookedDishes(s.cookedDishes),
     stallRecords: normStallRecords(s.stallRecords, now.getTime()),
+    stallBooth: normStallBooth(s.stallBooth, now.getTime()),
     settledDeals: normSettledDeals(s.settledDeals),
     loans: normLoans(s.loans, now),
     giftCash: normGiftCash(s.giftCash, now),
@@ -1967,6 +1982,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       ) as Record<string, string>
       : {},
     clinicLastDay: typeof s.clinicLastDay === 'string' ? s.clinicLastDay : '',
+    visitLog: normVisitLog,
     workoutLastAt: typeof s.workoutLastAt === 'string' && Number.isFinite(Date.parse(s.workoutLastAt)) ? s.workoutLastAt : '',
     drinkEnergyLastAt: typeof s.drinkEnergyLastAt === 'string' && Number.isFinite(Date.parse(s.drinkEnergyLastAt)) ? s.drinkEnergyLastAt : '',
     drinkEnergyActivityKey: typeof s.drinkEnergyActivityKey === 'string' ? s.drinkEnergyActivityKey : '',
@@ -2113,10 +2129,49 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
           },
         }
       : {}),
+    ...(o.courseAttend && typeof o.courseAttend === 'object' && typeof o.courseAttend.courseId === 'string' && o.courseAttend.courseId
+      ? {
+          courseAttend: {
+            courseId: String(o.courseAttend.courseId),
+            courseName: String(o.courseAttend.courseName || o.courseAttend.courseId),
+            domain: (KNOWLEDGE_DOMAINS as readonly string[]).includes(String(o.courseAttend.domain))
+              ? (String(o.courseAttend.domain) as KnowledgeDomain)
+              : 'general',
+            tier: o.courseAttend.tier === 'advanced' ? 'advanced' as CourseTier : 'basic' as CourseTier,
+            ...(o.courseAttend.inTrip ? { inTrip: true } : {}),
+            ...(typeof o.courseAttend.prevLastAttendDate === 'string' ? { prevLastAttendDate: o.courseAttend.prevLastAttendDate } : {}),
+          },
+        }
+      : {}),
+    ...(o.trainCourse && typeof o.trainCourse === 'object' && typeof o.trainCourse.courseId === 'string' && o.trainCourse.courseId
+      ? {
+          trainCourse: {
+            courseId: String(o.trainCourse.courseId),
+            name: String(o.trainCourse.name || o.trainCourse.courseId),
+            domain: String(o.trainCourse.domain) as SkillDomain,
+            price: Number(o.trainCourse.price) || 0,
+            expGain: Number(o.trainCourse.expGain) || 12,
+            knowGain: Number(o.trainCourse.knowGain) || 3,
+            studyMult: Number(o.trainCourse.studyMult) || 1,
+            trainMult: Number(o.trainCourse.trainMult) || 1,
+          },
+        }
+      : {}),
     ...(Number.isFinite(Number(o.errandPay)) && Number(o.errandPay) > 0
       ? { errandPay: Math.round(Number(o.errandPay)) }
       : {}),
     ...(typeof o.errandEmployer === 'string' && o.errandEmployer ? { errandEmployer: o.errandEmployer } : {}),
+    ...(o.visitNeighbor && typeof o.visitNeighbor === 'object' && typeof o.visitNeighbor.target === 'string' && o.visitNeighbor.target
+      ? {
+          visitNeighbor: {
+            target: String(o.visitNeighbor.target),
+            ...(typeof o.visitNeighbor.targetPetId === 'string' && o.visitNeighbor.targetPetId ? { targetPetId: o.visitNeighbor.targetPetId } : {}),
+            ...(typeof o.visitNeighbor.street === 'string' && o.visitNeighbor.street ? { street: o.visitNeighbor.street } : {}),
+            ...(typeof o.visitNeighbor.giftName === 'string' && o.visitNeighbor.giftName ? { giftName: o.visitNeighbor.giftName } : {}),
+            ...(o.visitNeighbor.isRealNeighbor ? { isRealNeighbor: true } : {}),
+          },
+        }
+      : {}),
     mood: o.mood,
     ...(typeof o.scene === 'string' && o.scene ? { scene: o.scene } : {}),
   };
@@ -2265,6 +2320,11 @@ export interface CompletedTask {
   maintainNotice?: string;
   streakNotice?: string;
   certResult?: { cert: string; price: number; chance: number; passed: boolean; moodNote?: string };
+  certRefunded?: { cert: string; price: number; reason: string };
+  courseResult?: { courseName: string; domain: KnowledgeDomain; completed: boolean; sessionsLeft: number; pointsGained: number };
+  trainResult?: { name: string; domain: SkillDomain; price: number; domainExp: number; knowGain: number };
+  visitResult?: { target: string; targetPetId?: string; street?: string; giftName?: string; isRealNeighbor?: boolean };
+  scene?: string;
 }
 
 export interface AdvanceResult {
@@ -2317,6 +2377,310 @@ export interface AdvanceResult {
   knowledgeWarnings?: KnowledgeDomain[];
   /** 本次推进到期的报班课程名。 */
   coursesExpired?: string[];
+}
+
+export type StallBoothTier = 'free' | 'prime' | 'flagship';
+
+export interface StallBoothState {
+  tier: StallBoothTier;
+  expiresAt: string;
+}
+
+export interface StallBoothTierDef {
+  readonly tier: StallBoothTier;
+  readonly label: string;
+  readonly maxSlots: number;
+  readonly fee: number;
+  readonly days: number;
+  readonly note: string;
+}
+
+export const STALL_BOOTH_TIERS: Readonly<Record<StallBoothTier, StallBoothTierDef>> = {
+  free: {
+    tier: 'free',
+    label: '免费公共摊位',
+    maxSlots: 3,
+    fee: 0,
+    days: 0,
+    note: '默认档位，同时最多挂 3 个有效摊位',
+  },
+  prime: {
+    tier: 'prime',
+    label: '黄金临街摊位',
+    maxSlots: 6,
+    fee: 120,
+    days: 7,
+    note: '扩充至 6 个摊位格，租期 7 天（扣自有资金）',
+  },
+  flagship: {
+    tier: 'flagship',
+    label: '旗舰专卖铺位',
+    maxSlots: 10,
+    fee: 260,
+    days: 7,
+    note: '扩充至 10 个摊位格，租期 7 天（扣自有资金）',
+  },
+};
+
+export function normStallBooth(raw: unknown, nowMs = Date.now()): StallBoothState {
+  if (!raw || typeof raw !== 'object') return { tier: 'free', expiresAt: '' };
+  const r = raw as Record<string, unknown>;
+  const tierRaw = String(r.tier ?? 'free').trim().toLowerCase();
+  const tier: StallBoothTier = tierRaw === 'flagship' ? 'flagship' : (tierRaw === 'prime' ? 'prime' : 'free');
+  const exp = typeof r.expiresAt === 'string' ? r.expiresAt.trim() : '';
+  if (tier === 'free') return { tier: 'free', expiresAt: '' };
+  const expMs = Date.parse(exp);
+  if (!Number.isFinite(expMs) || expMs <= nowMs) return { tier: 'free', expiresAt: '' };
+  return { tier, expiresAt: new Date(expMs).toISOString() };
+}
+
+export function activeStallBooth(state: LifeState, now: Date = new Date()): {
+  tier: StallBoothTier;
+  label: string;
+  maxSlots: number;
+  expiresAt: string;
+  daysLeft: number;
+} {
+  const b = normStallBooth(state.stallBooth, now.getTime());
+  state.stallBooth = b;
+  const def = STALL_BOOTH_TIERS[b.tier];
+  const expMs = b.expiresAt ? Date.parse(b.expiresAt) : 0;
+  const daysLeft = b.tier === 'free' || !Number.isFinite(expMs)
+    ? 0
+    : Math.max(0, Math.ceil((expMs - now.getTime()) / 86_400_000));
+  return {
+    tier: b.tier,
+    label: def.label,
+    maxSlots: def.maxSlots,
+    expiresAt: b.expiresAt,
+    daysLeft,
+  };
+}
+
+export function applyRentStallBooth(
+  state: LifeState,
+  tierQuery: string,
+  now: Date = new Date(),
+  opts?: { byUser?: boolean },
+): {
+  ok: boolean;
+  reason?: string;
+  tier?: StallBoothTier;
+  label?: string;
+  maxSlots?: number;
+  paid: number;
+  expiresAt?: string;
+  cash: number;
+} {
+  const q = String(tierQuery ?? '').trim().toLowerCase();
+  let target: Exclude<StallBoothTier, 'free'> | null = null;
+  if (q === 'flagship' || /旗舰|专卖|10/.test(q)) target = 'flagship';
+  else if (q === 'prime' || /黄金|高级|临街|6/.test(q)) target = 'prime';
+  if (!target) {
+    return {
+      ok: false,
+      reason: '可选付费摊位档位：prime（黄金临街摊位 · 6格 · ¥120/7天）或 flagship（旗舰专卖铺位 · 10格 · ¥260/7天）。',
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  const def = STALL_BOOTH_TIERS[target];
+  const cur = activeStallBooth(state, now);
+  if (cur.tier === 'flagship' && target === 'prime') {
+    return {
+      ok: false,
+      reason: `当前「${cur.label}」仍在有效期内（剩余约 ${cur.daysLeft} 天），到期后才能改租较低档位。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  reconcileExternalCashMutation(state.money);
+  const own = state.money.ownCash ?? state.money.cash;
+  if (own < def.fee) {
+    return {
+      ok: false,
+      reason: `租用「${def.label}」需要 ${def.fee} 元（仅限自有资金），当前自有资金只有 ${Math.round(own)} 元。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  const deb = debitWallet(state, { amount: def.fee, scope: 'own_only' });
+  if (!deb.ok) {
+    return { ok: false, reason: `自有资金不足 ${def.fee} 元。`, paid: 0, cash: state.money.cash };
+  }
+  const curExpMs = cur.expiresAt ? Date.parse(cur.expiresAt) : 0;
+  const baseMs = Number.isFinite(curExpMs) && curExpMs > now.getTime()
+    ? curExpMs
+    : now.getTime();
+  const nextExp = new Date(baseMs + def.days * 86_400_000).toISOString();
+  state.stallBooth = { tier: target, expiresAt: nextExp };
+  const who = opts?.byUser ? '你在面板上' : '';
+  const verb = cur.tier === target ? '续期了' : (cur.tier === 'free' ? '租下了' : '升级到了');
+  remember(state, `${who}${verb}鱼市街「${def.label}」（${def.maxSlots} 个摊位格，花 ${def.fee} 元，有效期 7 天）。`, now);
+  state.updatedAt = now.toISOString();
+  return {
+    ok: true,
+    tier: target,
+    label: def.label,
+    maxSlots: def.maxSlots,
+    paid: def.fee,
+    expiresAt: nextExp,
+    cash: state.money.cash,
+  };
+}
+
+export const VISIT_DURATION_MINUTES = 45;
+export const VISIT_DAILY_LIMIT = 2;
+
+export function applyVisitNeighbor(
+  state: LifeState,
+  opts: {
+    target: string;
+    targetPetId?: string;
+    street?: string;
+    giftQuery?: string;
+    isRealNeighbor?: boolean;
+  },
+  now: Date = new Date(),
+): {
+  ok: boolean;
+  reason?: string;
+  target?: string;
+  street?: string;
+  giftName?: string;
+  minutes?: number;
+  until?: string;
+  todayCount?: number;
+} {
+  if (isAsleep(state, now)) return { ok: false, reason: asleepRefusal(state, now) };
+  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '去串门') };
+  const sickR = sickRefusal(state, now, '出门串门');
+  if (sickR) return { ok: false, reason: sickR };
+  if (state.vitals.energy < 8) {
+    return { ok: false, reason: '这会儿实在太困了，先歇会儿或睡一觉再去邻居家串门吧。' };
+  }
+  const today = localDateKey(now);
+  const prevLog = state.visitLog && state.visitLog.date === today
+    ? state.visitLog
+    : { date: today, count: 0, lastAt: '' };
+  if (prevLog.count >= VISIT_DAILY_LIMIT) {
+    return { ok: false, reason: `今天已经串了 ${VISIT_DAILY_LIMIT} 次门啦，别老去打扰街坊，明天再约。` };
+  }
+  const target = String(opts.target ?? '').trim();
+  if (!target) return { ok: false, reason: '还没说要去哪位邻居家串门呢。' };
+
+  let giftName = '';
+  const giftQ = String(opts.giftQuery ?? '').trim();
+  if (giftQ) {
+    // 优先从成品菜格 → 城市特产背包 → 储物篮找 1 份伴手礼
+    state.cookedDishes = state.cookedDishes ?? [];
+    const dishHit = state.cookedDishes.find((d) => d.qty > 0 && (d.name === giftQ || d.name.includes(giftQ) || giftQ.includes(d.name)));
+    if (dishHit) {
+      dishHit.qty -= 1;
+      giftName = dishHit.name;
+      state.cookedDishes = state.cookedDishes.filter((d) => d.qty > 0);
+    } else {
+      state.specialties = state.specialties ?? [];
+      const specHit = state.specialties.find((sp) => sp.charges > 0 && (sp.name === giftQ || sp.name.includes(giftQ) || giftQ.includes(sp.name)));
+      if (specHit) {
+        specHit.charges -= 1;
+        giftName = specHit.name;
+        state.specialties = state.specialties.filter((sp) => sp.charges > 0);
+      } else {
+        const panHit = state.pantry.find((p) => p.qty > 0 && (p.name === giftQ || p.name.includes(giftQ) || giftQ.includes(p.name)));
+        if (panHit) {
+          panHit.qty -= 1;
+          giftName = panHit.name;
+          state.pantry = state.pantry.filter((p) => p.qty > 0);
+        } else {
+          const avail = [
+            ...state.cookedDishes.filter((d) => d.qty > 0).map((d) => d.name),
+            ...state.specialties.filter((sp) => sp.charges > 0).map((sp) => sp.name),
+            ...state.pantry.filter((p) => p.qty > 0).map((p) => p.name),
+          ].slice(0, 8);
+          return {
+            ok: false,
+            reason: avail.length
+              ? `手头没找到「${giftQ}」可当伴手礼；现在可带上门的有：${avail.join('、')}（也可以不填 gift 空手去串门）。`
+              : `手头眼下没有「${giftQ}」可当伴手礼，直接不填 gift 就能空手去邻居家喝茶串门。`,
+          };
+        }
+      }
+    }
+  }
+
+  const minutes = VISIT_DURATION_MINUTES;
+  const from = now.toISOString();
+  const until = new Date(now.getTime() + minutes * 60_000).toISOString();
+  const street = String(opts.street ?? '').trim();
+  const scene = street ? `${street} · ${target}家` : `${target}家`;
+  const socialTotal = giftName ? 36 : 28;
+  const funTotal = giftName ? 18 : 14;
+  state.activity = {
+    kind: 'act',
+    id: 'visit_neighbor',
+    label: `去${target}家串门`,
+    from,
+    until,
+    minutes,
+    perMin: {
+      social: socialTotal / minutes,
+      fun: funTotal / minutes,
+      energy: -4 / minutes,
+    },
+    mood: {
+      text: giftName ? `带了${giftName}去${target}家串门聊得很热络` : `去${target}家串门喝茶聊了会儿天`,
+      kind: 'good',
+      hours: giftName ? 5 : 4,
+    },
+    scene,
+    visitNeighbor: {
+      target,
+      ...(opts.targetPetId ? { targetPetId: opts.targetPetId } : {}),
+      ...(street ? { street } : {}),
+      ...(giftName ? { giftName } : {}),
+      ...(opts.isRealNeighbor ? { isRealNeighbor: true } : {}),
+    },
+  };
+  state.visitLog = { date: today, count: prevLog.count + 1, lastAt: from };
+  state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), {
+    cozy: giftName ? 3 : 2,
+    gloom: -2,
+  });
+  /* 与其余 9 处重算口径一致：家具称号与荣誉展柜的心情加成不能被串门顺手清掉。 */
+  const hbVisit = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor) : null;
+  state.mood = computeTotalMood(state.moodFacets, {
+    comfortTitleBonus: hbVisit?.comfortTitleMoodBonus ?? 0,
+    cabinetBonus: hbVisit?.cabinetMoodBonus ?? 0,
+  });
+  state.updatedAt = from;
+  return {
+    ok: true,
+    target,
+    street,
+    ...(giftName ? { giftName } : {}),
+    minutes,
+    until,
+    todayCount: state.visitLog.count,
+  };
+}
+
+export function markStallRecordDelisted(state: LifeState, stallId: string): boolean {
+  const id = String(stallId ?? '').trim();
+  if (!id) return false;
+  let found = false;
+  for (const rec of state.stallRecords) {
+    if (rec && rec.id === id) {
+      rec.stock = 0;
+      found = true;
+    }
+  }
+  state.stallBuybackSettled = state.stallBuybackSettled ?? [];
+  if (!state.stallBuybackSettled.includes(id)) {
+    state.stallBuybackSettled.push(id);
+    state.stallBuybackSettled = state.stallBuybackSettled.slice(-200);
+  }
+  return found;
 }
 
 export function settleStallAutoBuybacks(
@@ -2513,7 +2877,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         if (delta > 0) {
           if (key === 'food' && actTask.kind === 'act' && hasStomach) delta *= 0.5;
           if (hasHangover) delta *= 0.75;
-          delta *= streetGainFactor(sMods, key);
+          delta *= streetGainFactor(sMods, key) * (activeMood.actGainMult[key] ?? 1);
         } else if (delta < 0) {
           delta *= reliefOf(key) * streetDecayFactor(sMods, key);
         }
@@ -2568,7 +2932,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         if (take < needInt) outOfCash = true;
       }
 
-      if (to >= aUntil || outOfCash) {
+      const outOfEnergy = Boolean(actTask.certExam && state.vitals.energy <= 0);
+
+      if (to >= aUntil || outOfCash || outOfEnergy) {
         const endAt = new Date(hi);
         const totalPaid = actTask.costPaid ?? 0;
         if (actTask.kind === 'work') {
@@ -2720,6 +3086,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             const q = rollWorkQuality(exp, {
               trainedCount: trainedCnt,
               moodPolarity: workMood.polarity,
+              moodQualityDelta: workMood.craftQualityBonus,
               luckBonus: qualityLuckBonus + homeBonuses.craftQualityBonus + mfMods.workHighQualityPenalty,
               roll: ext?.qualityRoll ?? ext?.gradeRoll,
             });
@@ -2862,7 +3229,22 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           }
           let errandEarned = 0;
           let certResult: ActiveTask['certExam'] | undefined;
-          if (!outOfCash && actTask.certExam) {
+          let certRefunded: CompletedTask['certRefunded'] | undefined;
+          let courseResult: CompletedTask['courseResult'] | undefined;
+          let trainResult: CompletedTask['trainResult'] | undefined;
+          let visitResult: CompletedTask['visitResult'] | undefined;
+          let completedScene: string | undefined = actTask.scene;
+          if (outOfEnergy && actTask.certExam) {
+            const ce = actTask.certExam;
+            if (ce.price > 0) creditWallet(state, ce.price, 'own');
+            if (state.certLast && state.certLast[ce.cert]) {
+              const nextCertLast = { ...state.certLast };
+              delete nextCertLast[ce.cert];
+              state.certLast = nextCertLast;
+            }
+            certRefunded = { cert: ce.cert, price: ce.price, reason: '精力不足被迫中止' };
+            remember(state, `考「${ce.cert}」时精力耗尽被迫中止，报名费 ${ce.price} 元已原路退回自有资金，歇息后再考。`, endAt);
+          } else if (!outOfCash && actTask.certExam) {
             const ce = actTask.certExam;
             certResult = ce;
             if (ce.passed) {
@@ -2902,6 +3284,128 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 cabinetBonus: homeBonuses.cabinetMoodBonus,
               });
             }
+          } else if (!outOfCash && actTask.courseAttend) {
+            const ca = actTask.courseAttend;
+            const endMs = endAt.getTime();
+            state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, endMs);
+            const enrolled = state.knowledgeSystem.activeCourses.find((c) => c.courseId === ca.courseId);
+            const def = findCourseDef(ca.domain, ca.tier);
+            let prog = (def?.progressPerSession ?? 1.25) * activeMood.studyMult * studyKnowMult;
+            let sessionsLeft = 0;
+            let courseCompleted = false;
+            if (enrolled) {
+              enrolled.sessionsLeft = Math.max(0, enrolled.sessionsLeft - 1);
+              sessionsLeft = enrolled.sessionsLeft;
+              courseCompleted = enrolled.sessionsLeft <= 0;
+            }
+            if (courseCompleted) {
+              prog += def?.completionBonusProgress ?? 0.5;
+            }
+            const domainAdd = homeBonuses.domainKnowledgeBonus[ca.domain] ?? 0;
+            const res = addKnowledgeProgress(state.knowledgeSystem, prog, ca.domain, endMs, {
+              homeEfficiencyBonus: Math.min(homeBonuses.caps.knowledgeEfficiency, homeBonuses.knowledgeEfficiency + domainAdd),
+              focusBonus: mfMods.knowledgeBonus,
+            });
+            refreshKnowledgeDomainActivity(state.knowledgeSystem, ca.domain, endMs);
+            state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), {
+              focus: def?.focusPerSession ?? 2,
+              ...(courseCompleted ? { pride: 6 } : { pride: 2 }),
+            });
+            state.mood = computeTotalMood(state.moodFacets, {
+              comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
+              cabinetBonus: homeBonuses.cabinetMoodBonus,
+            });
+            if (courseCompleted && enrolled) {
+              state.knowledgeSystem.activeCourses = state.knowledgeSystem.activeCourses.filter((c) => c.courseId !== enrolled.courseId);
+              state.knowledgeSystem.completedCourses.push({
+                courseId: enrolled.courseId,
+                name: enrolled.name,
+                domain: enrolled.domain,
+                tier: enrolled.tier,
+                completedAtMs: endMs,
+                certificateNote: `${enrolled.name}结业纪念`,
+              });
+              if (state.homeDecor && state.homeDecor.honorCabinet.length < 6) {
+                state.homeDecor.honorCabinet.push({
+                  id: `cert-${enrolled.courseId}-${endMs.toString(36)}`,
+                  kind: 'certificate',
+                  title: `${enrolled.name}结业证书`,
+                });
+              }
+              remember(state, `把「${ca.courseName}」的课全部上完结业了，获得 ${res.pointsGained} 点待分配学识点数。`, endAt);
+            } else {
+              remember(state, `上完了一节「${ca.courseName}」（还剩 ${sessionsLeft} 课时）。`, endAt);
+            }
+            courseResult = {
+              courseName: ca.courseName,
+              domain: ca.domain,
+              completed: courseCompleted,
+              sessionsLeft,
+              pointsGained: res.pointsGained,
+            };
+          } else if (!outOfCash && actTask.trainCourse) {
+            const tc = actTask.trainCourse;
+            const endMs = endAt.getTime();
+            const knowGain = Math.max(1, Math.round(tc.knowGain * tc.studyMult * activeMood.studyMult * 10) / 10);
+            const expGain = Math.max(1, Math.round(tc.expGain * tc.trainMult * 10) / 10);
+            state.knowledge = Math.min(KNOWLEDGE_MAX, state.knowledge + knowGain);
+            const nextExp = clamp100((state.skills[tc.domain] ?? 0) + expGain);
+            state.skills[tc.domain] = nextExp;
+            state.trained[tc.domain] = (state.trained[tc.domain] ?? 0) + 1;
+            if (state.knowledgeSystem) {
+              const kdMap: Record<SkillDomain, KnowledgeDomain> = {
+                cooking: 'cooking',
+                photo: 'art',
+                writing: 'general',
+                craft: 'craft',
+                labor: 'general',
+                social: 'general',
+                admin: 'general',
+                driving: 'general',
+                arts: 'art',
+              };
+              const kd = kdMap[tc.domain] ?? 'general';
+              const domainAdd = homeBonuses.domainKnowledgeBonus[kd] ?? 0;
+              addKnowledgeProgress(state.knowledgeSystem, knowGain * 0.25, kd, endMs, {
+                homeEfficiencyBonus: Math.min(homeBonuses.caps.knowledgeEfficiency, homeBonuses.knowledgeEfficiency + domainAdd),
+                focusBonus: mfMods.knowledgeBonus,
+              });
+            }
+            state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { focus: 4, pride: 3 });
+            state.mood = computeTotalMood(state.moodFacets, {
+              comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
+              cabinetBonus: homeBonuses.cabinetMoodBonus,
+            });
+            clearMatchingWantAndPending(state, [tc.name]);
+            remember(state, `上完了「${tc.name}」，花了 ${tc.price} 元，${SKILL_DOMAIN_LABEL[tc.domain]}熟练度到了 ${Math.round(nextExp)}。`, endAt);
+            trainResult = {
+              name: tc.name,
+              domain: tc.domain,
+              price: tc.price,
+              domainExp: Math.round(nextExp),
+              knowGain,
+            };
+          } else if (!outOfCash && actTask.visitNeighbor) {
+            const vn = actTask.visitNeighbor;
+            visitResult = vn;
+            if (vn.giftName) {
+              state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), {
+                cozy: 2,
+                pride: 2,
+                gloom: -2,
+              });
+            }
+            if (state.moodFacets) {
+              state.mood = computeTotalMood(state.moodFacets, {
+                comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
+                cabinetBonus: homeBonuses.cabinetMoodBonus,
+              });
+            }
+            remember(
+              state,
+              `去${vn.target}家串门喝茶聊了会儿天${vn.giftName ? `（顺手带了份${vn.giftName}）` : ''}。`,
+              endAt,
+            );
           } else if (!outOfCash && actTask.errandPay && actTask.errandPay > 0) {
             errandEarned = Math.round(actTask.errandPay);
             creditWallet(state, errandEarned, 'own', { countAsEarned: true });
@@ -2929,6 +3433,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               ? resolveActScene(actTask.id, { phase: ext?.phase, modeId: ext?.modeId, cityName: ext?.journeyCity, seatId: ext?.seatId, seat: ext?.seat }, state.street)
               : undefined;
             const finalScene = actTask.scene ?? fallbackScene ?? actDef?.scene;
+            completedScene = finalScene;
             const sceneBit = finalScene ? `在${finalScene}` : '';
             const propBit = actDef?.props ? `（${actDef.props}）` : '';
             remember(
@@ -2949,8 +3454,13 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             workEarned: errandEarned,
             ...(actTask.errandEmployer ? { errandEmployer: actTask.errandEmployer } : {}),
             ...(certResult ? { certResult } : {}),
-            stoppedEarly: outOfCash,
-            reason: outOfCash ? '钱花光了' : undefined,
+            ...(certRefunded ? { certRefunded } : {}),
+            ...(courseResult ? { courseResult } : {}),
+            ...(trainResult ? { trainResult } : {}),
+            ...(visitResult ? { visitResult } : {}),
+            ...(completedScene ? { scene: completedScene } : {}),
+            stoppedEarly: outOfCash || outOfEnergy,
+            reason: outOfCash ? '钱花光了' : (outOfEnergy ? '精力不足被迫中止' : undefined),
           });
         }
         state.activity = null;
@@ -2992,8 +3502,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           : campervan
             ? { energy: 0.85, food: 1 }
             : (ext?.phase === 'traveling' && ext.modeId ? TRAVEL_MODE_DECAY_MULT[ext.modeId] : null);
+  const decayMood = moodSummary(state, now);
   const hotelSleepBonus = stayingTier === 'luxury' ? 1.15 : stayingTier === 'view' ? 1.08 : 1;
-  const energyRegenMult = fitnessEnergyRegenMult(state.fitness) * hotelSleepBonus * streetGainFactor(sMods, 'energy');
+  const energyRegenMult = fitnessEnergyRegenMult(state.fitness) * hotelSleepBonus * streetGainFactor(sMods, 'energy') * decayMood.sleepRegenMult;
   const reliefOf = (key: VitalKey): number => {
     if (key === 'energy') return 1;
     if (stayingTier === 'luxury' && (key === 'fun' || key === 'social')) return 0;
@@ -3005,7 +3516,6 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     return stayingTier ? HOTEL_TIER_RELIEF[stayingTier] : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
   };
 
-  const decayMood = moodSummary(state, now);
   for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
     /* 精力不衰减，是**另算回升** —— 锁死的话她睡八小时醒来还是原值。 */
     const sleepDelta = key === 'energy'
@@ -3565,6 +4075,7 @@ export interface ActResult {
   releasedWorkSlot?: boolean;
   /** cancel 不满 5 分钟误接停工时退还的垫资成本。 */
   workRefunded?: number;
+  certRefunded?: { cert: string; price: number; reason: string };
 }
 
 export function isAsleep(state: LifeState, now: Date): boolean {
@@ -3984,6 +4495,7 @@ export function applyAct(
     let workEarned = 0;
     let workRefunded = 0;
     let releasedWorkSlot = false;
+    let certRefunded: ActResult['certRefunded'] | undefined;
     let loanGarnished: LoanGarnishResult | undefined;
     let mood: Moodlet | null = null;
     if (cur.kind === 'work') {
@@ -4034,14 +4546,62 @@ export function applyAct(
       }
       if (state.shift?.jobId === cur.id) state.shift = null;
     } else if (cur.certExam) {
+      const ce = cur.certExam;
+      const energyLow = state.vitals.energy <= CRITICAL + 5
+        || state.conditions.some((c) => c.id === 'overwork')
+        || Boolean(isHouseboundSick(state, now));
+      if ((energyLow || doneMins < 5) && ce.price > 0) {
+        const why = energyLow ? '精力不足或身体撑不住' : '刚开考就临时取消';
+        creditWallet(state, ce.price, 'own');
+        workRefunded = ce.price;
+        certRefunded = { cert: ce.cert, price: ce.price, reason: why };
+        if (state.certLast && state.certLast[ce.cert]) {
+          const nextCertLast = { ...state.certLast };
+          delete nextCertLast[ce.cert];
+          state.certLast = nextCertLast;
+        }
+        remember(state, `考「${ce.cert}」因${why}取消，报名费 ${ce.price} 元已原路退回自有资金，歇息后今天还能再考。`, now);
+      } else {
+        mood = {
+          id: `m-int-${now.getTime().toString(36)}`,
+          source: 'interrupt',
+          text: '考证考到一半提前交卷放弃，心里有点懊恼',
+          kind: 'bad',
+          expiresAt: new Date(now.getTime() + 2 * 3_600_000).toISOString(),
+        };
+        remember(state, `考「${ce.cert}」考到一半中途放弃了，报名费打了水漂。`, now);
+      }
+    } else if (cur.courseAttend) {
+      if (doneMins < 15 && state.knowledgeSystem) {
+        state.knowledgeSystem.lastCourseAttendDate = cur.courseAttend.prevLastAttendDate ?? '';
+      }
       mood = {
         id: `m-int-${now.getTime().toString(36)}`,
         source: 'interrupt',
-        text: '考证考到一半提前交卷放弃，心里有点懊恼',
+        text: '课上到一半溜了出来，有点没静下心',
         kind: 'bad',
         expiresAt: new Date(now.getTime() + 2 * 3_600_000).toISOString(),
       };
-      remember(state, `考「${cur.certExam.cert}」考到一半中途放弃了，报名费打了水漂。`, now);
+      remember(state, `「${cur.courseAttend.courseName}」上到一半中途退课了，本节未计入课时。`, now);
+    } else if (cur.trainCourse) {
+      if (doneMins < 5 && cur.trainCourse.price > 0) {
+        creditWallet(state, cur.trainCourse.price, 'own');
+        workRefunded = cur.trainCourse.price;
+        remember(state, `刚进「${cur.trainCourse.name}」教室还没开讲就退课了，学费 ${cur.trainCourse.price} 元全额退回。`, now);
+      } else {
+        const partialExp = Math.round(cur.trainCourse.expGain * ratio * 0.5 * 10) / 10;
+        if (partialExp > 0) {
+          state.skills[cur.trainCourse.domain] = clamp100((state.skills[cur.trainCourse.domain] ?? 0) + partialExp);
+        }
+        mood = {
+          id: `m-int-${now.getTime().toString(36)}`,
+          source: 'interrupt',
+          text: '培训课上到一半停了下来，有点可惜',
+          kind: 'bad',
+          expiresAt: new Date(now.getTime() + 2 * 3_600_000).toISOString(),
+        };
+        remember(state, `「${cur.trainCourse.name}」上到一半提前离开了（学费不退，只消化了少许内容）。`, now);
+      }
     } else {
       mood = {
         id: `m-int-${now.getTime().toString(36)}`,
@@ -4073,6 +4633,7 @@ export function applyAct(
       ...(loanGarnished ? { loanGarnished } : {}),
       ...(releasedWorkSlot ? { releasedWorkSlot } : {}),
       ...(workRefunded > 0 ? { workRefunded } : {}),
+      ...(certRefunded ? { certRefunded } : {}),
     };
   }
 
@@ -4297,7 +4858,7 @@ export function applyAct(
     const r = advance(state, now);
     state.asleepFrom = '';
     state.asleepUntil = '';
-    state.activity = null;
+    if (state.activity?.id === 'sleep') state.activity = null;
     if (state.vitals.energy >= LOW + 15 && state.nagged) {
       delete state.nagged.energy;
       delete state.nagged['crit:energy'];
@@ -5079,10 +5640,11 @@ export function applyCert(
   const domKnow = Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0);
   const prep = certPrepScore(state.knowledge, domKnow);
   const chance = certChance(prep, c.need, mood.certDelta + passBonus);
-  const moodNote = mood.polarity === 'good'
-    ? '好心情加持 +8%'
-    : mood.polarity === 'bad'
-      ? '坏心情拖累 -8%'
+  const certPct = Math.round(Math.abs(mood.certDelta) * 100);
+  const moodNote = mood.polarity === 'good' && certPct > 0
+    ? `好心情加持（${mood.label}）+${certPct}%`
+    : mood.polarity === 'bad' && certPct > 0
+      ? `坏心情拖累（${mood.label}）-${certPct}%`
       : undefined;
   /* 先扣钱再进考场掷骰子 —— 报名费交完进考场耗时，到点由 advance() 出成绩。 */
   debitWallet(state, { amount: c.price, scope: 'own_only' });
@@ -5173,6 +5735,9 @@ export interface LearnResult {
   paid: number;
   cash: number;
   domainExp?: number;
+  pending?: boolean;
+  minutes?: number;
+  until?: string;
 }
 
 /**
@@ -5242,45 +5807,42 @@ export function applyLearn(
       };
     }
     debitWallet(state, { amount: course.price, scope: 'own_only' });
-    state.vitals.energy = clamp100(state.vitals.energy - course.energyCost);
     const studyMult = clampBuffMult(opts?.studyKnowMult, 0.5, 2.5);
     const trainMult = clampBuffMult(opts?.trainExpMult, 0.5, 2.5);
-    const knowGain = Math.max(1, Math.round(course.knowGain * studyMult * 10) / 10);
-    const expGain = Math.max(1, Math.round(course.expGain * trainMult * 10) / 10);
-    state.knowledge = Math.min(KNOWLEDGE_MAX, state.knowledge + knowGain);
-    const nextExp = clamp100((state.skills[course.domain] ?? 0) + expGain);
-    state.skills[course.domain] = nextExp;
-    state.trained[course.domain] = (state.trained[course.domain] ?? 0) + 1;
-    if (state.knowledgeSystem) {
-      const kdMap: Record<SkillDomain, KnowledgeDomain> = {
-        cooking: 'cooking',
-        photo: 'art',
-        writing: 'general',
-        craft: 'craft',
-        labor: 'general',
-        social: 'general',
-        admin: 'general',
-        driving: 'general',
-        arts: 'art',
-      };
-      const kd = kdMap[course.domain] ?? 'general';
-      const effP = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime());
-      const domainAdd = effP.domainKnowledgeBonus[kd] ?? 0;
-      addKnowledgeProgress(state.knowledgeSystem, knowGain * 0.25, kd, now.getTime(), {
-        homeEfficiencyBonus: Math.min(effP.caps.knowledgeEfficiency, effP.knowledgeEfficiency + domainAdd),
-      });
-    }
-    clearMatchingWantAndPending(state, [course.name]);
-    remember(state, `去上了「${course.name}」，花了 ${course.price} 元，${SKILL_DOMAIN_LABEL[course.domain]}熟练度到了 ${Math.round(nextExp)}。`, now);
+    const mins = 60;
+    const untilIso = new Date(now.getTime() + mins * 60_000).toISOString();
+    state.activity = {
+      kind: 'act',
+      id: 'train_course',
+      label: `上课：${course.name}`,
+      from: now.toISOString(),
+      until: untilIso,
+      minutes: mins,
+      perMin: { energy: -course.energyCost / mins, food: -6 / mins },
+      scene: `市民夜校（${course.name}）`,
+      trainCourse: {
+        courseId: course.id,
+        name: course.name,
+        domain: course.domain,
+        price: course.price,
+        expGain: course.expGain,
+        knowGain: course.knowGain,
+        studyMult,
+        trainMult,
+      },
+    };
     state.updatedAt = now.toISOString();
     return {
       ok: true,
+      pending: true,
+      minutes: mins,
+      until: untilIso,
       kind: 'course',
       name: course.name,
       domain: course.domain,
       paid: course.price,
       cash: state.money.cash,
-      domainExp: Math.round(nextExp),
+      domainExp: Math.round(state.skills[course.domain] ?? 0),
     };
   }
 
@@ -6141,6 +6703,15 @@ export interface Snapshot {
   };
   /** 本地摆摊本钱与单价台账。 */
   stallRecords: StallRecord[];
+  /** 当前市集摊位档位（免费 3 格 / 黄金 6 格 / 旗舰 10 格）。 */
+  stallBooth: {
+    tier: StallBoothTier;
+    label: string;
+    maxSlots: number;
+    expiresAt: string;
+    daysLeft: number;
+    tiers: readonly StallBoothTierDef[];
+  };
   /** 已买装备累计使用次数。 */
   equipUsage: Record<string, number>;
   /** 待缴费检修的装备/载具 key。 */
@@ -6485,6 +7056,10 @@ export function snapshot(
       };
     })(),
     stallRecords: state.stallRecords,
+    stallBooth: {
+      ...activeStallBooth(state, now),
+      tiers: Object.values(STALL_BOOTH_TIERS),
+    },
     equipUsage: state.equipUsage ?? {},
     equipPendingMaintain: state.equipPendingMaintain ?? [],
     specialties: state.specialties ?? [],
@@ -6664,11 +7239,17 @@ export function applyAttendCourse(
 ): {
   ok: boolean;
   reason?: string;
+  pending?: boolean;
+  minutes?: number;
+  until?: string;
   courseName?: string;
   completed?: boolean;
   sessionsLeft?: number;
   pointsGained?: number;
 } {
+  if (isBusy(state, now)) {
+    return { ok: false, reason: busyRefusal(state, now, '去上课') };
+  }
   const nowMs = now.getTime();
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
   pruneExpiredCourses(state.knowledgeSystem, nowMs);
@@ -6685,59 +7266,52 @@ export function applyAttendCourse(
   }
   const def = findCourseDef(enrolled.domain, enrolled.tier);
   if (opts?.inTrip && def && !def.onlineAllowedInTrip) {
-    return { ok: false, reason: `「${enrolled.name}」是实操课，出门在途没法做（已自动顺延有效期，回芦花塘再上即可）。` };
+    return { ok: false, reason: `「${enrolled.name}」是实操课，出门在途没法做（已自动顺延有效期，回常驻城再上即可）。` };
   }
-  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs);
-  const mfMods = moodFacetModifiers(state.moodFacets ?? defaultMoodFacets());
-  let prog = def?.progressPerSession ?? 1.25;
-  enrolled.sessionsLeft = Math.max(0, enrolled.sessionsLeft - 1);
-  const completed = enrolled.sessionsLeft <= 0;
-  if (completed) {
-    prog += def?.completionBonusProgress ?? 0.5;
+  const sickR = sickRefusal(state, now, '出门上课');
+  if (sickR && (!def || !def.onlineAllowedInTrip)) {
+    return { ok: false, reason: sickR };
   }
-  const domainAdd = homeBonuses.domainKnowledgeBonus[enrolled.domain] ?? 0;
-  const res = addKnowledgeProgress(state.knowledgeSystem, prog, enrolled.domain, nowMs, {
-    homeEfficiencyBonus: Math.min(homeBonuses.caps.knowledgeEfficiency, homeBonuses.knowledgeEfficiency + domainAdd),
-    focusBonus: mfMods.knowledgeBonus,
-  });
+  const mins = enrolled.tier === 'advanced' ? 90 : 60;
+  const energyCost = enrolled.tier === 'advanced' ? 15 : 10;
+  const foodCost = enrolled.tier === 'advanced' ? 8 : 5;
+  if (state.vitals.energy < energyCost) {
+    return {
+      ok: false,
+      reason: `精力只剩 ${Math.round(state.vitals.energy)}，去上「${enrolled.name}」（需 ${energyCost} 精力、${mins} 分钟）撑不住，先歇会儿。`,
+    };
+  }
+  const prevDate = state.knowledgeSystem.lastCourseAttendDate ?? '';
   state.knowledgeSystem.lastCourseAttendDate = today;
-  refreshKnowledgeDomainActivity(state.knowledgeSystem, enrolled.domain, nowMs);
-  state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), {
-    focus: def?.focusPerSession ?? 2,
-    ...(completed ? { pride: 6 } : { pride: 2 }),
-  });
-  state.mood = computeTotalMood(state.moodFacets, {
-    comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
-    cabinetBonus: homeBonuses.cabinetMoodBonus,
-  });
-  if (completed) {
-    state.knowledgeSystem.activeCourses = state.knowledgeSystem.activeCourses.filter((c) => c.courseId !== enrolled.courseId);
-    state.knowledgeSystem.completedCourses.push({
+  const untilIso = new Date(nowMs + mins * 60_000).toISOString();
+  state.activity = {
+    kind: 'act',
+    id: 'course_attend',
+    label: `上课：${enrolled.name}`,
+    from: now.toISOString(),
+    until: untilIso,
+    minutes: mins,
+    perMin: { energy: -energyCost / mins, food: -foodCost / mins },
+    scene: opts?.inTrip ? `线上听课（${enrolled.name}）` : `研修教室（${enrolled.name}）`,
+    courseAttend: {
       courseId: enrolled.courseId,
-      name: enrolled.name,
+      courseName: enrolled.name,
       domain: enrolled.domain,
       tier: enrolled.tier,
-      completedAtMs: nowMs,
-      certificateNote: `${enrolled.name}结业纪念`,
-    });
-    if (state.homeDecor && state.homeDecor.honorCabinet.length < 6) {
-      state.homeDecor.honorCabinet.push({
-        id: `cert-${enrolled.courseId}-${nowMs.toString(36)}`,
-        kind: 'certificate',
-        title: `${enrolled.name}结业证书`,
-      });
-    }
-    remember(state, `把「${enrolled.name}」的课全部上完结业了，获得 ${res.pointsGained} 点待分配学识点数。`, now);
-  } else {
-    remember(state, `上了一节「${enrolled.name}」（还剩 ${enrolled.sessionsLeft} 课时）。`, now);
-  }
+      inTrip: Boolean(opts?.inTrip),
+      ...(prevDate ? { prevLastAttendDate: prevDate } : {}),
+    },
+  };
   state.updatedAt = now.toISOString();
   return {
     ok: true,
+    pending: true,
+    minutes: mins,
+    until: untilIso,
     courseName: enrolled.name,
-    completed,
+    completed: false,
     sessionsLeft: enrolled.sessionsLeft,
-    pointsGained: res.pointsGained,
+    pointsGained: 0,
   };
 }
 

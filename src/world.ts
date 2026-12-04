@@ -36,6 +36,8 @@ import {
   PENDING_BLOCK_LABEL, PENDING_TTL_DAYS, StateStore, VITAL_LABEL, SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG,
   FERTILIZER_CATALOG, findFertilizer, applyFertilizePlot,
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_MONTHLY_RENT, LEASE_SIGNUP_FEE, SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
+  STALL_BOOTH_TIERS, activeStallBooth, applyRentStallBooth, markStallRecordDelisted,
+  VISIT_DAILY_LIMIT, VISIT_DURATION_MINUTES, applyVisitNeighbor,
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT, ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
   RECIPES, WORKBENCH_RECIPES,
@@ -66,7 +68,7 @@ import {
 } from './state.ts';
 import { JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
-  BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, herNow, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather,
+  BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, herNow, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
   pickTownStreet, postTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, defaultStallEffects, isNonEdibleStallCategory, formatStallEffects,
   type JourneyView, type TownView, type TownStall, type TownDeal, type StreetMods, type StallEffects,
@@ -1071,7 +1073,7 @@ export class LifeWorld implements World {
 
   private weatherMode(): WeatherMode {
     const raw = String(this.cfg.weatherMode || 'auto').trim();
-    if (raw === 'amap' || raw === 'external' || raw === 'builtin') return raw;
+    if (raw === 'openmeteo' || raw === 'amap' || raw === 'external' || raw === 'builtin') return raw;
     return 'auto';
   }
 
@@ -1116,10 +1118,10 @@ export class LifeWorld implements World {
     if (mode === 'builtin') return null;
     if (mode === 'external' && !url) return null;
     if (mode === 'amap' && !hasAmap) return null;
-    if (mode === 'auto' && !url && !hasAmap) return null;
     if (!this.externalWeather) return null;
     if (this.externalWeather.city !== city) return null;
-    if (Date.now() - this.externalWeather.fetchedAt >= 10 * 60_000) return null;
+    const ttlMs = this.externalWeather.source === 'Open-Meteo' ? 30 * 60_000 : 10 * 60_000;
+    if (Date.now() - this.externalWeather.fetchedAt >= ttlMs) return null;
     return {
       sky: this.externalWeather.sky,
       source: this.externalWeather.source,
@@ -1134,14 +1136,16 @@ export class LifeWorld implements World {
     return weatherOf(city, now, override);
   }
 
-  /** 按 10 分钟节流异步拉取外部实时天气；失败只记缓存错误供状态灯显示，永不抛出或阻塞 tick。 */
+  /** 按节流异步拉取实时天气（auto 默认：外部地址 > 高德 > 免 Key Open-Meteo，失败回退内置）；绝不抛出或阻塞 tick。 */
   private async refreshExternalWeather(now: Date, opts: { force?: boolean } = {}): Promise<void> {
     const mode = this.weatherMode();
     const url = normWeatherUrl(this.cfg.weatherUrl);
     const amapKey = this.resolveAmapKey();
-    const useExternal = mode === 'external' ? Boolean(url) : (mode === 'auto' && Boolean(url));
+    const useExternal = (mode === 'external' || mode === 'auto') && Boolean(url);
     const useAmap = !useExternal && (mode === 'amap' || mode === 'auto') && Boolean(amapKey);
-    if (mode === 'builtin' || (!useExternal && !useAmap)) {
+    const useOpenMeteo = mode === 'openmeteo' || ((mode === 'auto' || mode === 'amap') && !useExternal && !useAmap);
+    const fallbackOpenMeteo = (mode === 'auto' || mode === 'amap') && useAmap;
+    if (mode === 'builtin' || (!useExternal && !useAmap && !useOpenMeteo)) {
       this.externalWeather = null;
       this.externalWeatherError = '';
       this.externalWeatherAttemptAt = 0;
@@ -1149,10 +1153,11 @@ export class LifeWorld implements World {
     }
     const j = this.journey?.installed ? this.journey : readJourney(this.opts.dataDir, now);
     const city = this.weatherCityName(j);
+    const ttlMs = this.externalWeather?.source === 'Open-Meteo' ? 30 * 60_000 : 10 * 60_000;
     const freshHit = Boolean(
       this.externalWeather
       && this.externalWeather.city === city
-      && Date.now() - this.externalWeather.fetchedAt < 10 * 60_000,
+      && Date.now() - this.externalWeather.fetchedAt < ttlMs,
     );
     if (!opts.force) {
       if (freshHit) return;
@@ -1166,9 +1171,22 @@ export class LifeWorld implements World {
     const timeoutMs = clampWeatherTimeoutMs(this.cfg.weatherTimeoutMs);
     const run = (async (): Promise<void> => {
       this.externalWeatherAttemptAt = Date.now();
-      const res = useExternal
+      let res = useExternal
         ? await fetchExternalWeather(url, city, timeoutMs)
-        : await fetchAmapWeather(amapKey, city, timeoutMs);
+        : useAmap
+          ? await fetchAmapWeather(amapKey, city, timeoutMs)
+          : await fetchOpenMeteoWeather(city);
+      if ((!res.ok || !res.sky) && fallbackOpenMeteo) {
+        const omRes = await fetchOpenMeteoWeather(city);
+        if (omRes.ok && omRes.sky) {
+          res = omRes;
+        } else {
+          res = {
+            ok: false,
+            error: `${res.error || '高德天气获取失败'}；Open-Meteo 兜底也失败（${omRes.error || '未知错误'}）`,
+          };
+        }
+      }
       if (generation !== this.stateGeneration) return;
       if (res.ok && res.sky) {
         this.externalWeather = {
@@ -1176,17 +1194,18 @@ export class LifeWorld implements World {
           sky: res.sky,
           rawWeather: res.rawWeather ?? res.sky,
           ...(res.temperature !== undefined ? { temperature: res.temperature } : {}),
-          source: res.source ?? (useAmap ? '高德天气' : '外部天气'),
+          source: res.source ?? (useOpenMeteo ? 'Open-Meteo' : useAmap ? '高德天气' : '外部天气'),
           fetchedAt: Date.now(),
         };
         this.externalWeatherError = '';
         this.log?.debug?.(`模拟鱼生：天气已更新 ${city} ${this.externalWeather.rawWeather}（${this.externalWeather.source}）`);
       } else {
-        this.externalWeatherError = res.error || (useAmap ? '高德天气获取失败' : '外部天气获取失败');
+        this.externalWeatherError = res.error || (useOpenMeteo ? 'Open-Meteo 获取失败' : useAmap ? '高德天气获取失败' : '外部天气获取失败');
+        const curTtl = this.externalWeather?.source === 'Open-Meteo' ? 30 * 60_000 : 10 * 60_000;
         if (
           !this.externalWeather
           || this.externalWeather.city !== city
-          || Date.now() - this.externalWeather.fetchedAt >= 10 * 60_000
+          || Date.now() - this.externalWeather.fetchedAt >= curTtl
         ) {
           this.externalWeather = null;
         }
@@ -2574,6 +2593,30 @@ export class LifeWorld implements World {
             note: `逾期自动抵债（${c.label}工钱 50% 划扣：本 ${c.loanGarnished.deductedPrincipal} + 息 ${c.loanGarnished.deductedInterest}）`,
           });
         }
+      } else if (c.kind === 'act' && c.certRefunded) {
+        const cr = c.certRefunded;
+        if (cr.price > 0) {
+          appendLedgerV2(this.opts.dataDir, {
+            id: `cert-refund-${cr.cert}-${now.getTime().toString(36)}`,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: cr.price,
+            source: 'life_cert_refund',
+            payee: '考证中心退费',
+            note: `考「${cr.cert}」因${cr.reason}取消，报名费原路退回`,
+            account: 'own',
+            ownDelta: cr.price,
+            allowanceDelta: 0,
+            category: 'gear_cert_course',
+            purpose: 'cert_refund',
+          });
+        }
+        this.enqueueNotice({
+          id: `certref:${cr.cert}:${Math.round(now.getTime() / 1000)}`,
+          type: 'life.cert_result',
+          text: `考「${cr.cert}」时因${cr.reason}自动取消，报名费 ${cr.price} 元已原路退回自有资金，今日报考次数也已释放，先歇息补足精力再考。`,
+          trigger: 'flush',
+        });
       } else if (c.kind === 'act' && c.certResult) {
         const cr = c.certResult;
         const moodBit = cr.moodNote ? `（${cr.moodNote}）` : '';
@@ -2604,6 +2647,24 @@ export class LifeWorld implements World {
             trigger: 'flush',
           });
         }
+      } else if (c.kind === 'act' && c.courseResult) {
+        const cr = c.courseResult;
+        this.enqueueNotice({
+          id: `course:${cr.courseName}:${Math.round(now.getTime() / 1000)}`,
+          type: 'life.course_done',
+          text: cr.completed
+            ? `下课了！「${cr.courseName}」全部课时上完结业啦，待分配学识点数 +${cr.pointsGained}（可用 life_learn action="allocate_knowledge" 加点）。`
+            : `下课了！上完了一节「${cr.courseName}」（还剩 ${cr.sessionsLeft} 课时，新增学识点数 +${cr.pointsGained}）。`,
+          trigger: 'flush',
+        });
+      } else if (c.kind === 'act' && c.trainResult) {
+        const tr = c.trainResult;
+        this.enqueueNotice({
+          id: `train:${tr.name}:${Math.round(now.getTime() / 1000)}`,
+          type: 'life.course_done',
+          text: `下课了！上完了「${tr.name}」，见识 +${tr.knowGain}，${SKILL_DOMAIN_LABEL[tr.domain]}熟练度到了 ${tr.domainExp}。`,
+          trigger: 'flush',
+        });
       } else if (c.kind === 'act' && c.workEarned > 0) {
         appendLedger(this.opts.dataDir, {
           id: `errand-earn-${c.id}-${now.getTime().toString(36)}`,
@@ -2627,6 +2688,69 @@ export class LifeWorld implements World {
           ownAfter: this.state.money.ownCash,
           allowanceAfter: this.state.money.allowanceCash,
         });
+      }
+
+      // 主动开口：打工下班或日常活动结束后，给模型一条真实体感与下一步引子，像真人一样自然聊聊感受和接下来的打算
+      if (this.cfg.speakOnDone !== false && !isAsleep(this.state, now)) {
+        const v = this.state.vitals;
+        const snapNow = snapshot(this.state, now);
+        const moodLabel = snapNow.moodEffect?.label || snapNow.moodlets.slice(-1)[0]?.text || '平静';
+        const feelCues: string[] = [];
+        if (c.id === 'workout' || c.id === 'swim' || v.clean < 65) {
+          feelCues.push(c.id === 'workout' ? '刚出了一身汗、身上黏糊糊的，正适合顺手去洗个澡' : '身上有点不清爽，待会儿可以去洗个澡');
+        }
+        if (v.food < 55) feelCues.push('肚子有点空了，待会儿可以去吃顿饭或自己做点热的');
+        if (v.energy < 45) feelCues.push('人有点乏了，接下来可以歇会儿或早点睡');
+        if (v.fun < 45) feelCues.push('心里有点发闷，待会儿可以找点乐子、看会儿书或逛逛');
+        if (v.social < 45) feelCues.push('屋里有点静，可以聊聊天或找街坊串个门');
+        const feelText = feelCues.length ? feelCues.slice(0, 2).join('；') : '整体状态还挺舒展，可以按兴致挑下一件事';
+
+        if (c.kind === 'work') {
+          const earnBit = c.workEarned > 0
+            ? `入账 ${c.workEarned} 元（手头现有约 ${Math.round(this.state.money.cash)} 元）`
+            : '这趟没挣到工钱';
+          const gradeBit = c.stoppedEarly
+            ? '中途停工了'
+            : (c.gradeLabel ? `评了个「${c.gradeLabel}」` : '顺顺利利收工了');
+          const outBit = c.outputItem ? `，还做出一件【${c.outputItem.qualityLabel}】${c.outputItem.name}` : '';
+          const shiftBit = c.shiftSummary ? `（${c.shiftSummary}）` : '';
+          this.enqueueNotice({
+            id: `workdone:${c.id}:${Math.round(now.getTime() / 1000)}`,
+            type: 'life.work_done',
+            text: `刚下班收工了：「${c.label}」${gradeBit}，${earnBit}${outBit}${shiftBit}。此刻心情「${moodLabel}」，体感上${feelText}。主动开口跟对方聊聊这班活累不累、赚了多少，以及接下来打算去干嘛（口语化聊体验，不要报数值、不要念工具名）。`,
+            trigger: 'flush',
+          });
+        } else if (
+          c.kind === 'act'
+          && !c.certResult
+          && !c.certRefunded
+          && !c.courseResult
+          && !c.trainResult
+          && c.id !== 'sleep'
+          && c.id !== 'wake'
+          && c.id !== 'cancel'
+        ) {
+          if (c.visitResult) {
+            const vr = c.visitResult;
+            const giftBit = vr.giftName ? `（带去的「${vr.giftName}」对方挺喜欢的）` : '';
+            this.enqueueNotice({
+              id: `actdone:visit:${Math.round(now.getTime() / 1000)}`,
+              type: 'life.activity_done',
+              text: `刚从「${vr.target}」家串门回来${giftBit}。此刻心情「${moodLabel}」，体感上${feelText}。主动开口分享一下串门聊了什么、心情怎么样，以及接下来打算干嘛（不要报数值、不要念工具名）。`,
+              trigger: 'flush',
+            });
+          } else {
+            const sceneBit = c.scene ? `（在${c.scene}）` : '';
+            const earnBit = c.workEarned > 0 ? `，顺手赚了 ${c.workEarned} 元零花钱` : '';
+            const earlyBit = c.stoppedEarly && c.reason ? `（因${c.reason}提前停下）` : '';
+            this.enqueueNotice({
+              id: `actdone:${c.id}:${Math.round(now.getTime() / 1000)}`,
+              type: 'life.activity_done',
+              text: `刚做完「${c.label}」${sceneBit}${earnBit}${earlyBit}。此刻心情「${moodLabel}」，体感上${feelText}。主动开口聊聊刚做完这件事的感受，以及接下来想去干嘛（例如刚锻炼完去洗个澡、逛完去吃顿饭；想接着做就直接顺手行动，不要报数值、不要念工具名）。`,
+              trigger: 'flush',
+            });
+          }
+        }
       }
     }
     const rentTotal = (r.rentPaidOwn ?? 0) + (r.rentPaidAllowance ?? 0);
@@ -4329,7 +4453,121 @@ export class LifeWorld implements World {
       this.toolPhoto(),
       this.toolPromptModules(),
       this.toolItemUse(),
+      this.toolVisit(),
     ];
+  }
+
+  private toolVisit(): ToolDef {
+    return {
+      name: 'life_visit',
+      description:
+        `去同城邻居家串门喝茶聊天（每次 ${VISIT_DURATION_MINUTES} 分钟，每天最多 ${VISIT_DAILY_LIMIT} 次，零花钱开销为 0，大幅回社交与娱乐、涨温馨好心情）。`
+        + '不填 who 时列出本城可串门的邻里名单（接入 Hub v1 时优先列出同城真实鱼友，单机或冷清时提供本城街坊邻居）及手头可带的伴手礼；'
+        + '传入 who 即动身去对方家里串门，可选 gift 从成品菜格、特产背包或储物篮里挑 1 份当伴手礼，社交与好心情加成更高。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          who: {
+            type: 'string',
+            description: '要去串门的邻居家名字（不填则查看本城可串门的街坊与真鱼名单；也可直接填任意街坊名）。',
+          },
+          gift: {
+            type: 'string',
+            description: '可选：从成品菜格/特产背包/储物篮里带 1 份上门的伴手礼名称（留空则空手喝茶聊天）。',
+          },
+          note: {
+            type: 'string',
+            description: '可选：上门顺带聊的话题或捎去的一句话。',
+          },
+        },
+      },
+      tags: ['write'],
+      handler: async (args: any) => {
+        const now = this.now();
+        await this.settleBeforeTool(now);
+        const generation = this.stateGeneration;
+        const cleared = () => ({ text: '生活档案刚刚被清理，这次串门已取消。' });
+        const j = readJourney(this.opts.dataDir, now);
+        this.journey = j;
+        if (this.inJourneyTrip(j)) {
+          return { text: `这会儿人在${j.cityName || '外面'}旅行，没法回常住城市串门，等回家后再去敲邻居家门吧。` };
+        }
+
+        const streets = this.town.streets.length ? this.town.streets : [this.state.street || '老街'];
+        const localNeighbors = [
+          { name: '街口茶铺阿婆', street: streets[0] ?? this.state.street, blurb: '总备着热壶清茶，聊城里老故事最拿手' },
+          { name: '对门爱种菜的街坊', street: this.state.home.street || streets[0] || '', blurb: '阳台上摆满菜盆，爱交流种菜和家常菜谱' },
+          { name: '社区书屋邻居', street: streets[Math.min(1, streets.length - 1)] ?? this.state.street, blurb: '屋里堆满旧杂志和黑胶，适合坐着聊半小时' },
+        ];
+
+        let hubOthers: Array<{ petId: string; displayName: string; street: string }> = [];
+        if (this.isHubMode()) {
+          const auth = await this.ensureHubReady(generation);
+          if (generation !== this.stateGeneration) return cleared();
+          if (auth) {
+            if (!this.hubResidentsCache.length || !String(args?.who ?? '').trim()) {
+              const res = await hubGetResidents(this.activeHubUrl(), auth.token, this.targetHubTownId(), { limit: 30 });
+              if (generation !== this.stateGeneration) return cleared();
+              if (res.ok) {
+                this.hubResidentsCache = res.residents.map((r) => ({ ...r, street: this.hubStreetDisplay(r.street) }));
+              }
+            }
+            hubOthers = this.hubResidentsCache
+              .filter((r) => r.petId !== auth.petId)
+              .map((r) => ({ petId: r.petId, displayName: r.displayName, street: r.street || '' }));
+          }
+        }
+
+        const whoQ = String(args?.who ?? '').trim();
+        if (!whoQ || whoQ.toLowerCase() === 'list') {
+          const today = localDateKey(now);
+          const usedToday = this.state.visitLog?.date === today ? (this.state.visitLog.count ?? 0) : 0;
+          const lines: string[] = [
+            `${this.town.name}今日串门：已串 ${usedToday}/${VISIT_DAILY_LIMIT} 次（每次 ${VISIT_DURATION_MINUTES} 分钟）。`,
+          ];
+          if (hubOthers.length) {
+            lines.push(`同城真鱼邻居（${hubOthers.length} 位）：${hubOthers.slice(0, 12).map((r) => `${r.displayName}${r.street ? `（${r.street}）` : ''}`).join('、')}。`);
+          }
+          lines.push(`本城常驻街坊：${localNeighbors.map((n) => `${n.name}（${n.street} · ${n.blurb}）`).join('；')}。`);
+          const gifts = [
+            ...(this.state.cookedDishes ?? []).filter((d) => d.qty > 0).map((d) => `${d.name}×${d.qty}`),
+            ...(this.state.specialties ?? []).filter((sp) => sp.charges > 0).map((sp) => `${sp.name}×${sp.charges}`),
+            ...this.state.pantry.filter((p) => p.qty > 0).map((p) => `${p.name}×${p.qty}`),
+          ].slice(0, 10);
+          lines.push(gifts.length ? `手头可带上门的伴手礼：${gifts.join('、')}。` : '手头暂无可带伴手礼，直接空手去串门也没问题。');
+          return { text: lines.join('\n') };
+        }
+
+        const hubHit = hubOthers.find((r) => r.displayName === whoQ || r.displayName.includes(whoQ) || whoQ.includes(r.displayName));
+        const localHit = !hubHit
+          ? localNeighbors.find((n) => n.name === whoQ || n.name.includes(whoQ) || whoQ.includes(n.name))
+          : undefined;
+        const targetName = hubHit?.displayName ?? localHit?.name ?? whoQ;
+        const targetStreet = hubHit?.street || localHit?.street || this.state.street || '';
+        const giftQuery = String(args?.gift ?? '').trim();
+        const noteText = String(args?.note ?? '').trim();
+
+        const r = applyVisitNeighbor(this.state, {
+          target: targetName,
+          targetPetId: hubHit?.petId,
+          street: targetStreet,
+          giftQuery,
+          isRealNeighbor: Boolean(hubHit),
+        }, now);
+        if (!r.ok) return { text: r.reason ?? '眼下没法出门串门。' };
+        if (generation !== this.stateGeneration) return cleared();
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+
+        const giftBit = r.giftName ? `，顺手拎了 1 份「${r.giftName}」当伴手礼` : '';
+        const noteBit = noteText ? `（想着顺口聊聊：${noteText}）` : '';
+        const realBit = hubHit ? '（同城真鱼邻居）' : '';
+        return {
+          text: `动身去${targetStreet ? `${targetStreet}的` : ''}「${r.target}」家${realBit}串门了${giftBit}${noteBit}，大概坐上 ${r.minutes} 分钟（到 ${fmtHmShanghai(new Date(r.until!))} 回屋）。今天第 ${r.todayCount}/${VISIT_DAILY_LIMIT} 次串门。`,
+        };
+      },
+    };
   }
 
   private toolStatus(): ToolDef {
@@ -4456,15 +4694,32 @@ export class LifeWorld implements World {
           }
         }
         if (r.workRefunded && r.workRefunded > 0) {
-          appendLedger(this.opts.dataDir, {
-            id: `work-mat-refund-${now.getTime().toString(36)}`,
-            ts: now.toISOString(),
-            kind: 'income',
-            amount: r.workRefunded,
-            source: 'life_work',
-            payee: '误接退回',
-            note: `${r.interruptedLabel ?? '出工'}5分钟内取消退回垫资`,
-          });
+          if (r.certRefunded) {
+            appendLedgerV2(this.opts.dataDir, {
+              id: `cert-refund-${r.certRefunded.cert}-${now.getTime().toString(36)}`,
+              ts: now.toISOString(),
+              kind: 'income',
+              amount: r.workRefunded,
+              source: 'life_cert_refund',
+              payee: '考证中心退费',
+              note: `考「${r.certRefunded.cert}」因${r.certRefunded.reason}取消，报名费原路退回`,
+              account: 'own',
+              ownDelta: r.workRefunded,
+              allowanceDelta: 0,
+              category: 'gear_cert_course',
+              purpose: 'cert_refund',
+            });
+          } else {
+            appendLedger(this.opts.dataDir, {
+              id: `work-mat-refund-${now.getTime().toString(36)}`,
+              ts: now.toISOString(),
+              kind: 'income',
+              amount: r.workRefunded,
+              source: 'life_work',
+              payee: '误接退回',
+              note: `${r.interruptedLabel ?? '出工'}5分钟内取消退回垫资`,
+            });
+          }
         }
         try { this.store.save(this.state); } catch { /* 下一跳会再存 */ }
         this.broadcastLife(now);
@@ -4482,13 +4737,16 @@ export class LifeWorld implements World {
 
         if (kindId === 'cancel') {
           const earnTxt = r.workEarned && r.workEarned > 0 ? `早退折算拿到 ${r.workEarned} 元。` : '';
+          const certRefTxt = r.certRefunded
+            ? `因${r.certRefunded.reason}中止，考「${r.certRefunded.cert}」的报名费 ${r.certRefunded.price} 元已原路退回自有资金，今日报考次数已释放。`
+            : '';
           const releaseTxt = r.releasedWorkSlot
             ? (r.workRefunded && r.workRefunded > 0
               ? `今日出工名额已释放，误接垫付的 ${r.workRefunded} 元成本已退回，还可改接别的活。`
               : '干了不到 30 分钟，今日出工名额已释放，还可改接别的活。')
             : '';
           return {
-            text: `把「${r.interruptedLabel ?? '手头的事'}」停下了。${earnTxt}${releaseTxt}`
+            text: `把「${r.interruptedLabel ?? '手头的事'}」停下了。${earnTxt}${certRefTxt}${releaseTxt}`
               + (r.mood ? `眼下心里：${r.mood.text}。` : '')
               + `现在五条：${this.vitalsLine(r.vitals)}`,
           };
@@ -4552,6 +4810,9 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
+        if (!this.isDiaryEnabled()) {
+          return { text: '生活日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或面板重新打开「启用生活日记」）。' };
+        }
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
         const phase = j.installed && (j.phase === 'staying' || j.phase === 'traveling') ? j.phase : 'home';
@@ -4665,7 +4926,7 @@ export class LifeWorld implements World {
       description:
         '去考一张证，或对到期持证做线上续期（仅扣自有资金）。新考证仅限常驻家本地线下报考，且按证书难度耗时 45–240 分钟（考完出成绩），花钱、花精力，**考不考得过看你见识够不够**。'
         + '健康证 80（考45分/要见识 10）/ 护工证 400（90分/20）/ 摄影证 380（90分/25）/ 茶艺咖啡证 350（90分/25）/ 园艺花艺证 420（105分/30）/ 电工证 450（120分/30）/ 驾照 600（150分/30）/ 导游证 520（120分/40）/ 厨师证 500（120分/40）/ '
-        + '社工证 550（120分/45）/ 音乐执业证 380（120分/45）/ 美术执业证 380（120分/45）/ 教师资格证 700（150分/55）/ 护士执业证 800（180分/60）/ 会计证 750（180分/65）/ 执业医师证 900（240分/72）。'
+        + '社工证 550（120分/45）/ 音乐执业证 380（120分/45）/ 美术执业证 380（120分/45）/ 教师资格证 700（150分/55）/ 私用飞行执照 1200（180分/58）/ 护士执业证 800（180分/60）/ 会计证 750（180分/65）/ 执业医师证 900（240分/72）/ 商用飞行执照 1800（240分/80）。'
         + '**报名费先交，考不过不退**；见识越高，过的概率越大（见识 0 时只有一成半，够了就到九成）。'
         + '见识靠两样涨：`life_act` 的 study（看书，一次 6 点）、报班学习（`life_course_enroll`/`life_course_attend`）和出工（越高级的活长得越多）；'
         + '**不学不看会退**；所有已持证书每满 30 天会做一次月度核验（在途期间绝不作废，暂留待续期状态，传 action="renew" 可随时线上续期，居家到期未达标有 5 天补救宽限期）。'
@@ -4677,7 +4938,7 @@ export class LifeWorld implements World {
         properties: {
           cert: {
             type: 'string',
-            description: '考取或续期哪张证，写名字，比如「驾照」「护工证」「音乐执业证」「执业医师证」。',
+            description: '考取或续期哪张证，写名字，比如「驾照」「护工证」「私用飞行执照」「商用飞行执照」「执业医师证」。',
           },
           action: {
             type: 'string',
@@ -4794,7 +5055,7 @@ export class LifeWorld implements World {
     const townRes = await hubGetTown(hubUrl, targetTownId);
     if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理。' };
     if (!townRes.ok || !townRes.townView) {
-      return { ok: false, reason: townRes.reason || `找不到开放城镇「${q}」` };
+      return { ok: false, reason: townRes.reason || `找不到开放城市「${q}」` };
     }
 
     const pickedStreet = pickTownStreet(townRes.townView.streets, auth.petId) || townRes.townView.streets[0] || '';
@@ -5500,7 +5761,7 @@ export class LifeWorld implements World {
             kind: 'expense',
             amount: r.paid,
             source: 'life_learn',
-            payee: r.kind === 'equip' ? '镇上五金二手店' : '镇民夜校培训',
+            payee: r.kind === 'equip' ? '城里五金二手店' : '市民夜校培训',
             note: `${r.kind === 'equip' ? '购置' : '培训'}：${r.name}`,
           });
         }
@@ -5509,7 +5770,7 @@ export class LifeWorld implements World {
         return {
           text: r.kind === 'equip'
             ? `买下「${r.name}」了，花了 ${r.paid} 元，手上剩 ${Math.round(r.cash)} 元。对应的手艺活或跑单活现在能接了。`
-            : `上完了「${r.name}」，花了 ${r.paid} 元，${r.domain ? SKILL_DOMAIN_LABEL[r.domain] : ''}熟练度到 ${r.domainExp ?? 0}，手上剩 ${Math.round(r.cash)} 元。`,
+            : `已经去上「${r.name}」了（学费已付 ${r.paid} 元，预计 ${r.minutes ?? 60} 分钟下课，下课后结算见识与${r.domain ? SKILL_DOMAIN_LABEL[r.domain] : ''}熟练度），手上剩 ${Math.round(r.cash)} 元。`,
         };
       },
     };
@@ -5937,8 +6198,11 @@ export class LifeWorld implements World {
     return {
       name: 'life_stall',
       description:
-        '去本城鱼市街摆摊卖货（或传空参数查看此刻你在架上的摊位与储物篮余量；接入 Hub v1 后全城玩家都看得到并能跨城下单）。'
-        + '价格 1–999、份数 1–99、每人同时最多挂 3 个有效摊位（3 天有效，卖不掉过期亏本）。'
+        '去本城鱼市街摆摊卖货、查看/下架摊位，或租用高级收费摊位扩充同时在售摊位格（接入 Hub v1 后全城玩家都看得到并能跨城下单）。'
+        + 'action=list（或传空参数）看自己在架摊位、摊位档位格数与储物篮余量；'
+        + 'action=delist 传 stall_id（或商品名）主动下架余货；'
+        + 'action=booth 传 booth_tier（prime 黄金临街 6 格 ¥120/7天 · flagship 旗舰铺位 10 格 ¥260/7天）租用或续期高级收费摊位；'
+        + 'action=post（默认，传 item）挂摊卖货：价格 1–999、份数 1–99、默认免费摊位同时最多挂 3 个有效摊位，升级高级摊位可同时挂 6 / 10 个（3 天有效）。'
         + '五大品类各扣真实本钱与精力：鲜蔬农产（produce，耗自产农牧货或早市现批+3元打包）、'
         + '料理熟食（food，先用已做好成品菜格仅2元打包费，再用储物篮原料仅收3元/份油盐费，无囤货现买原料；单价>25现做需厨师证/烹饪≥10/烤箱/独立厨房）、'
         + '写作出版（writing，扣纸笔排版底费+印刷装帧费及较多精力；>25需见识≥15/文字≥10/电脑）、'
@@ -5948,6 +6212,17 @@ export class LifeWorld implements World {
         type: 'object',
         additionalProperties: false,
         properties: {
+          action: {
+            type: 'string',
+            enum: ['post', 'list', 'delist', 'booth'],
+            description: '可选操作：post(挂摊卖货，传 item 时默认)/list(查看在架摊位与档位，空参默认)/delist(下架摊位，配 stall_id)/booth(查看或租用高级收费摊位，配 booth_tier)。',
+          },
+          stall_id: { type: 'string', description: 'action=delist 时传入要下架的摊位 id（也可传商品名模糊匹配自己挂着的摊位）。' },
+          booth_tier: {
+            type: 'string',
+            enum: ['prime', 'flagship'],
+            description: 'action=booth 时选租用/续期的高级摊位档位：prime(黄金临街6格·¥120/7天) 或 flagship(旗舰专卖10格·¥260/7天)；不填则查看当前摊位档位与报价。',
+          },
           item: { type: 'string', description: '卖什么东西，不填则查看自己此刻挂着的摊位与储物篮备料。' },
           price: { type: 'number', description: '定价（1–999 元；若卖菜谱同名菜肴且不填则自动采用菜谱参考摊价）。' },
           stock: { type: 'number', description: '准备卖几份（1–99，默认 3）。' },
@@ -5985,8 +6260,81 @@ export class LifeWorld implements World {
         if (!this.hasRemoteServer()) return { text: '还没配置城服务器或 Hub v1 地址，没法上鱼市街摆摊。' };
 
         const item = String(args?.item ?? '').trim();
+        const rawAction = String(args?.action ?? '').trim().toLowerCase();
+        const action: 'post' | 'list' | 'delist' | 'booth' = rawAction === 'delist'
+          ? 'delist'
+          : rawAction === 'booth'
+            ? 'booth'
+            : rawAction === 'list'
+              ? 'list'
+              : (item ? 'post' : 'list');
         const myName = this.opts.botName || 'fish';
-        if (!item) {
+        const boothInfo = activeStallBooth(this.state, now);
+
+        if (action === 'booth') {
+          const tierQ = String(args?.booth_tier ?? '').trim();
+          if (!tierQ) {
+            const curLine = `当前摊位档位：「${boothInfo.label}」（最多同时挂 ${boothInfo.maxSlots} 个摊位${boothInfo.daysLeft > 0 ? `，剩余约 ${boothInfo.daysLeft} 天` : ''}）。`;
+            const optLine = [STALL_BOOTH_TIERS.prime, STALL_BOOTH_TIERS.flagship]
+              .map((t) => `${t.tier}（${t.label}：${t.maxSlots} 格，¥${t.fee}/${t.days}天）`)
+              .join('；');
+            return { text: `${curLine}\n可租用高级收费摊位：${optLine}。传 action="booth" 与 booth_tier 即可用自有资金租用或续期。` };
+          }
+          const rented = applyRentStallBooth(this.state, tierQ, now);
+          if (!rented.ok) return { text: rented.reason ?? '租用高级摊位没成功。' };
+          if (generation !== this.stateGeneration) return cleared();
+          appendLedger(this.opts.dataDir, {
+            id: `stall-booth-${now.getTime().toString(36)}`,
+            ts: now.toISOString(),
+            kind: 'expense',
+            amount: rented.paid,
+            source: 'life_stall_booth',
+            payee: '鱼市街摊位管理处',
+            note: `租用/续期「${rented.label}」（${rented.maxSlots}格/7天）`,
+          });
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          return {
+            text: `已租用「${rented.label}」，扣自有资金 ${rented.paid} 元（手上剩 ${Math.round(rented.cash)} 元）。现在鱼市街最多可同时挂 ${rented.maxSlots} 个有效摊位，有效期至 ${fmtHmShanghai(new Date(rented.expiresAt!))}（7 天）。`,
+          };
+        }
+
+        if (action === 'delist') {
+          const query = String(args?.stall_id ?? item ?? '').trim();
+          if (!query) return { text: '请传 stall_id（或摊位商品名）告诉我要下架哪一个摊位。' };
+          if (isHub) {
+            const auth = await this.ensureHubReady(generation);
+            if (generation !== this.stateGeneration) return cleared();
+            if (!auth) return { text: this.hubAuthError || 'Hub 身份认证未就绪。' };
+            if (!this.myStallsCache.length) {
+              const remote = await hubListListings(this.activeHubUrl(), auth.token, { limit: 40 });
+              if (generation !== this.stateGeneration) return cleared();
+              if (remote.ok) this.updateTownStallsCache(remote.stalls, myName);
+            }
+            const hit = this.myStallsCache.find((s) => s.id === query || s.item === query || s.item.includes(query));
+            const targetId = hit?.id || query;
+            const res = await hubCancelListing(this.activeHubUrl(), auth.token, targetId);
+            if (generation !== this.stateGeneration) return cleared();
+            if (!res.ok) return { text: res.reason || `下架摊位「${query}」没成功。` };
+            this.myStallsCache = this.myStallsCache.filter((s) => s.id !== targetId);
+            this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== targetId);
+            markStallRecordDelisted(this.state, targetId);
+            this.saveDeliveredState();
+            this.broadcastLife(now);
+            return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）从鱼市街下架，该摊位格已空出。` };
+          }
+          const hit = this.myStallsCache.find((s) => s.id === query || s.item === query || s.item.includes(query));
+          const targetId = hit?.id || query;
+          this.myStallsCache = this.myStallsCache.filter((s) => s.id !== targetId);
+          this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== targetId);
+          const hadLocal = markStallRecordDelisted(this.state, targetId);
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          if (!hit && !hadLocal) return { text: `没在你的在架摊位里找到「${query}」。` };
+          return { text: `已撤下本机摊位记录「${hit?.item ?? targetId}」（id:${targetId}）并停止 72 小时自动收购结算（老服无远端撤销接口，如需实时跨城上下架建议接入 Hub v1）。` };
+        }
+
+        if (action === 'list') {
           if (isHub) {
             const auth = await this.ensureHubReady(generation);
             if (generation !== this.stateGeneration) return cleared();
@@ -6003,18 +6351,25 @@ export class LifeWorld implements World {
             this.updateTownStallsCache(remote.stalls, myName);
           }
           const mine = this.myStallsCache;
+          const boothLine = `摊位档位：「${boothInfo.label}」（${mine.length}/${boothInfo.maxSlots} 格${boothInfo.daysLeft > 0 ? ` · 剩${boothInfo.daysLeft}天` : ' · 可租高级摊位扩至 6/10 格'}）。`;
           const panLine = this.state.pantry.length
             ? `储物篮备料：${this.state.pantry.map((p) => `${p.name}×${p.qty}(${p.origin === 'home-grown' ? '自种' : p.origin === 'town-buy' ? `购自${p.fromSeller || '街坊'}` : p.origin === 'ranch' ? '自家牧场' : '早市'})`).join('、')}。`
             : '储物篮眼下空着（可用 life_farm 种菜收成或去鱼市街买菜囤鲜蔬）。';
-          if (!mine.length) return { text: `鱼市街上目前还没有你挂着的摊子。${panLine}想摆摊就传 item 和 price。` };
+          if (!mine.length) return { text: `${boothLine}鱼市街上目前还没有你挂着的摊子。${panLine}想摆摊就传 item 和 price。` };
           const mergedStallUi = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
           return {
-            text: `鱼市街你现在挂着的摊子：${mine.map((s) => {
+            text: `${boothLine}鱼市街你现在挂着的摊子：${mine.map((s) => {
               const dec = this.decorateStallForUi(s, mergedStallUi.workbenches, mergedStallUi.recipes);
               const fx = this.formatStallUiFx(dec);
               const catLab = dec.category ? `[${STALL_CATEGORY_LABEL[dec.category]}]` : '';
               return `${catLab}${dec.item}（${dec.price}元，剩${dec.stock}份${dec.freshVeg ? '·鲜蔬' : ''}，${fx}，id:${dec.id}）`;
             }).join('；')}。${panLine}`,
+          };
+        }
+
+        if (this.myStallsCache.length >= boothInfo.maxSlots) {
+          return {
+            text: `当前「${boothInfo.label}」已挂满 ${this.myStallsCache.length}/${boothInfo.maxSlots} 个有效摊位。可先用 action="delist" 下架旧摊位${boothInfo.maxSlots < 10 ? '，或用 action="booth" 租用高级收费摊位（黄金 6 格 ¥120/7天 · 旗舰 10 格 ¥260/7天）' : ''}。`,
           };
         }
 
@@ -6106,6 +6461,7 @@ export class LifeWorld implements World {
             freshVeg: plan.freshVeg,
             note,
             effects,
+            boothTier: boothInfo.tier,
           });
           if (generation !== this.stateGeneration) return cleared();
           if (!hubRes.ok) return { text: hubRes.reason ?? '挂摊没成功。' };
@@ -6175,7 +6531,15 @@ export class LifeWorld implements World {
           this.state.specialties = this.state.specialties.filter((s) => s.charges > 0);
         }
         if (plan.pantryUsed > 0) {
-          const used = consumePantry(this.state.pantry, plan.pantryUsed, { homeOnly: plan.category === 'produce', edibleOnly: true });
+          const used = consumePantry(this.state.pantry, plan.pantryUsed, {
+            homeOnly: plan.category === 'produce',
+            edibleOnly: true,
+            ...(plan.category === 'produce' && plan.pantryIngredientIds?.length
+              ? { ingredientIds: plan.pantryIngredientIds }
+              : plan.pantryIngredientIds?.length
+                ? { preferIngredientIds: plan.pantryIngredientIds }
+                : {}),
+          });
           consumedSources.push(...used.sources);
           pantryUnitCostSum += used.totalUnitCost;
         }
@@ -6463,13 +6827,13 @@ export class LifeWorld implements World {
     return {
       name: 'life_farm',
       description:
-        '打理家里阳台/院子的种植槽，或签约城郊菜地种慢熟果蔬（35 种节气果蔬粮薯与手作植料，4–9 天成熟）：'
-        + 'action=status 看槽位、作物进度、储物篮与农牧代管状态；'
-        + 'plant 选种子播种（需空槽与种子费，莲藕/冬瓜/稻谷等需 ≥2 槽）；'
+        '打理家里阳台/院子的土地，或签约城郊菜地种慢熟果蔬（35 种节气果蔬粮薯与手作植料，4–9 天成熟）：'
+        + 'action=status 看家里土地与菜地进度、储物篮与农牧代管状态；'
+        + 'plant 选种子播种（需空地与种子费，莲藕/冬瓜/稻谷等需 ≥2 块地）；'
         + 'water 浇水（每块地每天限 1 次，耗 3 精力，累计浇满 2 次收成 +1 份）；'
         + 'fertilize 给在种菜地施肥（可选有机堆肥、草木灰钾肥、浓缩营养液，加快成熟或增产，每季限 1 次）；'
         + 'harvest 采摘成熟作物入储物篮（供下厨按菜谱做菜、工作台手作或上鱼市街卖鲜蔬，顺手涨体质）；'
-        + `rent 签约 ${LEASE_PLOT_COUNT} 槽城郊菜地（签约费 ${LEASE_SIGNUP_FEE} 元 + 月租 ${LEASE_MONTHLY_RENT} 元按天扣）；unrent 退租；`
+        + `rent 签约 ${LEASE_PLOT_COUNT} 块城郊菜地（签约费 ${LEASE_SIGNUP_FEE} 元 + 月租 ${LEASE_MONTHLY_RENT} 元按天扣）；unrent 退租；`
         + 'hire 雇用农牧帮手（helper_mode=care 日常照料工12元/天浇水喂食收蛋奶，或 full 农牧全托管20元/天并自动收菜起塘；prefer_neighbor 默认 true 优先发鱼市街邻里真鱼代管单¥6–15按量计价且6h无人接自动退回并转自动照料，当日活干完或空场0元免扣）；post_errand 单次发今日鱼市街邻里真鱼代管委托；unhire 解雇帮手；'
         + 'accept_errand 查看或接取鱼市街街坊发出的邻里代管委托挣钱（不填 errand_id 列出在架委托，传入委托编号（如 `err_...` 或 16 位编号）或「最短」即可接单，不扣钱、不占今天正式打工额度）。',
       parameters: {
@@ -6526,7 +6890,7 @@ export class LifeWorld implements World {
         if (action === 'status') {
           const s = snapshot(this.state, now);
           const f = s.farm;
-          const landLine = `菜园总槽位 ${f.usedSlots}/${f.totalSlots}（${HOME_TIER_LABEL[s.home.tier]}自带 ${f.homeSlots} 槽${f.leased ? ` + 城郊租地 ${f.leasedSlots} 槽，月租 ${f.leasedMonthly} 元` : `；还可花 ${LEASE_SIGNUP_FEE} 元签 ${LEASE_PLOT_COUNT} 槽城郊菜地`}）。`;
+          const landLine = `菜园总土地 ${f.usedSlots}/${f.totalSlots} 块（${HOME_TIER_LABEL[s.home.tier]}自带 ${f.homeSlots} 块${f.leased ? ` + 城郊租地 ${f.leasedSlots} 块，月租 ${f.leasedMonthly} 元` : `；还可花 ${LEASE_SIGNUP_FEE} 元签 ${LEASE_PLOT_COUNT} 块城郊菜地`}）。`;
           const plotLines = f.plots.length
             ? f.plots.map((p) => {
               const pct = Math.round(p.progress * 100);
@@ -6591,12 +6955,12 @@ export class LifeWorld implements World {
             amount: r.paid,
             source: 'life_farm',
             payee: '城郊菜地',
-            note: `签约 ${LEASE_PLOT_COUNT} 槽城郊菜地`,
+            note: `签约 ${LEASE_PLOT_COUNT} 块城郊菜地`,
           });
           this.saveDeliveredState();
           this.broadcastLife(now);
           return {
-            text: `签下了一块 ${LEASE_PLOT_COUNT} 槽城郊菜地！付了签约费 ${r.paid} 元（往后按天折算月租 ${LEASE_MONTHLY_RENT} 元，每日约 5 元），手上剩 ${Math.round(r.cash)} 元。现在共有 ${HOME_FARM_SLOTS[this.state.home.tier] + LEASE_PLOT_COUNT} 个种菜槽了。`,
+            text: `签下了一块 ${LEASE_PLOT_COUNT} 块地的城郊菜地！付了签约费 ${r.paid} 元（往后按天折算月租 ${LEASE_MONTHLY_RENT} 元，每日约 5 元），手上剩 ${Math.round(r.cash)} 元。现在共有 ${HOME_FARM_SLOTS[this.state.home.tier] + LEASE_PLOT_COUNT} 块可种菜地了。`,
           };
         }
 
@@ -6628,7 +6992,7 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
           this.broadcastLife(now);
           return {
-            text: `把「${r.plot?.name}」种进${r.plot?.source === 'leased' ? '城郊菜地' : '家里种植槽'}了（槽 id:${r.plot?.id}），买种子花了 ${r.paid} 元，大约 ${Math.round((Date.parse(r.plot?.matureAt ?? '') - now.getTime()) / 86_400_000)} 天成熟${r.plot?.solarBonus ? `（正值${term.name}应季，熟了多收 1 份）` : ''}。记得每天来浇一次水（满 2 次再多收 1 份），手上剩 ${Math.round(r.cash)} 元。`,
+            text: `把「${r.plot?.name}」种进${r.plot?.source === 'leased' ? '城郊菜地' : '家里土地'}了（地块 id:${r.plot?.id}），买种子花了 ${r.paid} 元，大约 ${Math.round((Date.parse(r.plot?.matureAt ?? '') - now.getTime()) / 86_400_000)} 天成熟${r.plot?.solarBonus ? `（正值${term.name}应季，熟了多收 1 份）` : ''}。记得每天来浇一次水（满 2 次再多收 1 份），手上剩 ${Math.round(r.cash)} 元。`,
           };
         }
 
@@ -7491,8 +7855,8 @@ export class LifeWorld implements World {
     }
     const farmSummary = farmNotes.length
       ? `（${farmNotes.join('；')}）`
-      : (f.plots.length ? `（在长：${f.plots.map((p) => `${p.name}约${p.daysLeft}天`).join('、')}）` : '（槽位空着）');
-    parts.push(`菜园：在用 ${f.usedSlots}/${f.totalSlots} 槽${f.leased ? '（含城郊租地4槽）' : ''}${farmSummary}`);
+      : (f.plots.length ? `（在长：${f.plots.map((p) => `${p.name}约${p.daysLeft}天`).join('、')}）` : '（土地空着）');
+    parts.push(`菜园：在种 ${f.usedSlots}/${f.totalSlots} 块地${f.leased ? '（含城郊租地4块）' : ''}${farmSummary}`);
     const rn = s.ranch;
     const ranchTotal = rn.totalSlots.chicken + rn.totalSlots.cow + rn.totalSlots.fish;
     if (ranchTotal > 0 || rn.pens.length > 0) {
@@ -7540,7 +7904,12 @@ export class LifeWorld implements World {
     return j.installed && j.staleSec <= 1800 && (j.phase === 'staying' || j.phase === 'traveling');
   }
 
+  private isDiaryEnabled(): boolean {
+    return this.cfg.diaryEnabled !== false;
+  }
+
   private diaryLine(j: JourneyView, now: Date): string {
+    if (!this.isDiaryEnabled()) return '';
     if (this.inJourneyTrip(j)) {
       return '日记：这会儿在外面旅行，今天的日记写到旅行那边去（journey_diary_write），回到家再写生活日记。';
     }
@@ -7583,6 +7952,9 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
+        if (!this.isDiaryEnabled()) {
+          return { text: '生活日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或面板重新打开「启用生活日记」）。' };
+        }
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
         if (this.inJourneyTrip(j)) {
@@ -8007,6 +8379,9 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
+        if (!this.isDiaryEnabled()) {
+          return { text: '生活日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或面板重新打开「启用生活日记」）。' };
+        }
         const j = readJourney(this.opts.dataDir, now);
         const range = (args?.range === 'today' || args?.range === '7d' || args?.range === '30d' || args?.range === 'current_trip')
           ? (args.range as LedgerRange)
@@ -8256,7 +8631,7 @@ export class LifeWorld implements World {
   private toolCourseAttend(): ToolDef {
     return {
       name: 'life_course_attend',
-      description: '去上一节当前在读研修班的课时（每日最多 1 课时；music/art/general 理论班在旅途中也可线上听课，cooking/agri/craft 实操班需在家中做且在途已自动顺延有效期）。',
+      description: '去上一节当前在读研修班的课时（基础班 60 分钟、进阶班 90 分钟，按实时进度条推进并在下课后结算课时与学识点数；每日最多 1 课时；music/art/general 理论班在旅途中也可线上听课，cooking/agri/craft 实操班需在家中做且在途已自动顺延有效期）。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -8268,6 +8643,9 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
+        if (!this.isDiaryEnabled()) {
+          return { text: '生活日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或面板重新打开「启用生活日记」）。' };
+        }
         const j = readJourney(this.opts.dataDir, now);
         const r = applyAttendCourse(this.state, String(args?.course_id ?? '').trim(), now, {
           inTrip: this.inJourneyTrip(j),
@@ -8275,10 +8653,12 @@ export class LifeWorld implements World {
         if (!r.ok) return { text: r.reason ?? '这会儿上不了课。' };
         this.saveDeliveredState();
         this.broadcastLife(now);
+        const endAt = r.until ? new Date(r.until) : null;
+        const endClock = endAt && Number.isFinite(endAt.getTime())
+          ? `${String(endAt.getHours()).padStart(2, '0')}:${String(endAt.getMinutes()).padStart(2, '0')}`
+          : '';
         return {
-          text: r.completed
-            ? `把「${r.courseName}」全部课时上完结业了！待分配学识点数 +${r.pointsGained ?? 0}（用 life_learn action="allocate_knowledge" 加点）。`
-            : `上完了一节「${r.courseName}」（还剩 ${r.sessionsLeft} 课时，新增学识点数 +${r.pointsGained ?? 0}）。`,
+          text: `已经开始上「${r.courseName}」了（预计 ${r.minutes ?? 60} 分钟${endClock ? `，约 ${endClock} 下课` : ''}，下课后结算本节课时与学识点数；目前剩余 ${r.sessionsLeft} 课时）。`,
         };
       },
     };
@@ -8819,21 +9199,23 @@ export class LifeWorld implements World {
         ? { label: '外部天气', state: 'error', hint: '选了外部优先模式，但还没填外部天气地址；暂用内置天气兜底' }
         : (wMode === 'amap' && !wAmap)
           ? { label: '外部天气', state: 'error', hint: '选了高德直连模式，但未填高德 Key 且环境变量无 LIFE_AMAP_KEY / JOURNEY_AMAP_KEY；暂用内置天气兜底' }
-          : (!wUrl && !wAmap)
-            ? { label: '外部天气', state: 'offline', hint: '没配外部天气地址或高德 Key，用内置节气天气 —— **不用管**' }
-            : wExt
+          : wExt
+            ? {
+              label: '外部天气',
+              state: 'online',
+              hint: `${wExt.source || '外部天气'} · ${wCity} ${wExt.rawWeather || wExt.sky}${typeof wExt.temperature === 'number' ? ` ${wExt.temperature}°C` : ''}（映射：${wExt.sky}）`,
+            }
+            : (this.externalWeatherError || wMode === 'external' || wMode === 'amap')
               ? {
                 label: '外部天气',
-                state: 'online',
-                hint: `${wExt.source || '外部天气'} · ${wCity} ${wExt.rawWeather || wExt.sky}${typeof wExt.temperature === 'number' ? ` ${wExt.temperature}°C` : ''}（映射：${wExt.sky}）`,
+                state: 'error',
+                hint: `${this.externalWeatherError || '实时天气暂不可达'}；已回退内置天气兜底，不影响过日子`,
               }
-              : (this.externalWeatherError || wMode === 'external' || wMode === 'amap')
-                ? {
-                  label: '外部天气',
-                  state: 'error',
-                  hint: `${this.externalWeatherError || '实时天气暂不可达'}；已回退内置天气兜底，不影响过日子`,
-                }
-                : { label: '外部天气', state: 'offline', hint: `正在获取 ${wCity} 实时天气，暂用内置天气` };
+              : {
+                label: '外部天气',
+                state: 'offline',
+                hint: `正在获取 ${wCity} 实时天气（${(!wUrl && !wAmap) || wMode === 'openmeteo' ? 'Open-Meteo' : '外部源'}），暂用内置天气`,
+              };
 
     return [alive, town, travel, weatherLamp];
   }
@@ -8886,7 +9268,7 @@ export class LifeWorld implements World {
           { name: 'life.version', description: '扩展版本。' },
           { name: 'life.now', description: '当前日期与时段（精确分钟看 life_status）。' },
           { name: 'life.here', description: '所在城市或是否在途（联动旅行扩展）。' },
-          { name: 'life.town', description: '所住小镇名及街道。' },
+          { name: 'life.town', description: '所住城市名及街道。' },
           { name: 'life.street', description: '所住街道或尚未选定提示。' },
           { name: 'life.who', description: '职业/出工、住处档位、手上资金与见识。' },
           { name: 'life.goal', description: '设定的目标及进度/差距。' },
@@ -9653,7 +10035,7 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
           this.broadcastLife(now);
           await this.push('life.farm', `他刚刚在面板上替你签下 ${LEASE_PLOT_COUNT} 槽城郊菜地（签约费 ¥${r.paid}）。`, 'debounce');
-          return { ok: true, message: `已签约城郊菜地（+${LEASE_PLOT_COUNT}槽，-¥${r.paid}）`, ...marketPayload() };
+          return { ok: true, message: `已签约城郊菜地（+${LEASE_PLOT_COUNT}块地，-¥${r.paid}）`, ...marketPayload() };
         }
         if (method === 'unrentFarm') {
           const r = applyUnrentFarm(this.state, Boolean(raw?.force), now, { byUser: true });
@@ -9814,15 +10196,46 @@ export class LifeWorld implements World {
         if (method === 'cancelListing') {
           const generation = this.stateGeneration;
           const listingId = String(raw?.listingId ?? '').trim();
-          if (!this.isHubMode()) return { ok: false, reason: '仅 Hub v1 模式支持面板一键下架摊位', ...marketPayload() };
-          const auth = await this.ensureHubReady(generation);
-          if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
-          if (!auth) return { ok: false, reason: this.hubAuthError || 'Hub 身份未就绪', ...marketPayload() };
-          const res = await hubCancelListing(this.activeHubUrl(), auth.token, listingId);
-          if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
-          if (!res.ok) return { ok: false, reason: res.reason || '下架失败', ...marketPayload() };
+          if (!listingId) return { ok: false, reason: '缺少要下架的摊位编号', ...marketPayload() };
+          if (this.isHubMode()) {
+            const auth = await this.ensureHubReady(generation);
+            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+            if (!auth) return { ok: false, reason: this.hubAuthError || 'Hub 身份未就绪', ...marketPayload() };
+            const res = await hubCancelListing(this.activeHubUrl(), auth.token, listingId);
+            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+            if (!res.ok) return { ok: false, reason: res.reason || '下架失败', ...marketPayload() };
+          }
           this.myStallsCache = this.myStallsCache.filter((s) => s.id !== listingId);
-          return { ok: true, message: '已下架该摊位余货 ✓', ...marketPayload() };
+          this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== listingId);
+          markStallRecordDelisted(this.state, listingId);
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          return {
+            ok: true,
+            message: this.isHubMode() ? '已下架该摊位余货 ✓' : '已撤下本机摊位记录并停止 72h 自动收购 ✓',
+            ...marketPayload(),
+          };
+        }
+        if (method === 'rentBooth') {
+          const tier = String(raw?.tier ?? '').trim();
+          const r = applyRentStallBooth(this.state, tier, now, { byUser: true });
+          if (!r.ok) return { ok: false, reason: r.reason || '租用高级摊位没成功', ...marketPayload() };
+          appendLedger(this.opts.dataDir, {
+            id: `stall-booth-ui-${now.getTime().toString(36)}`,
+            ts: now.toISOString(),
+            kind: 'expense',
+            amount: r.paid,
+            source: 'life_stall_booth',
+            payee: '鱼市街摊位管理处',
+            note: `面板租用/续期「${r.label}」（${r.maxSlots}格/7天）`,
+          });
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          return {
+            ok: true,
+            message: `已启用「${r.label}」（可挂 ${r.maxSlots} 格 · 7 天 · -¥${r.paid}）✓`,
+            ...marketPayload(),
+          };
         }
         if (method === 'cancelErrand') {
           const generation = this.stateGeneration;
@@ -10071,6 +10484,7 @@ export class LifeWorld implements World {
         knowledge: Math.round(this.state.knowledge * 10) / 10,
         fitness: Math.round(this.state.fitness * 100) / 100,
         dayPart: DAYPART_LABEL[dayPart(at)],
+        diaryEnabled: this.isDiaryEnabled(),
         clock: `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`,
         clockGapHours: Math.round(clockGapHours(j, now) * 10) / 10,
         journey: {
@@ -10096,6 +10510,7 @@ export class LifeWorld implements World {
           tripWork: j.tripWork,
           partyWith: j.partyWith,
           partyDays: j.partyDays,
+          onWay: j.onWay,
           wishes: j.wishes,
         },
         town: {

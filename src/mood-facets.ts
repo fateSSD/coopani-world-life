@@ -125,32 +125,245 @@ export function moodFacetModifiers(facets: MoodFacets): {
   };
 }
 
+export type MoodDominantKey =
+  | 'tired'
+  | 'gloom'
+  | 'cozy'
+  | 'pride'
+  | 'focus'
+  | 'bright'
+  | 'low'
+  | 'neutral';
+
+export type MoodProfileId =
+  | 'cozy'
+  | 'focus'
+  | 'pride'
+  | 'bright'
+  | 'pleasant'
+  | 'tired'
+  | 'gloom'
+  | 'neutral';
+
+export type MoodVitalKey = 'food' | 'energy' | 'clean' | 'fun' | 'social';
+
+export interface ResolvedMoodProfile {
+  polarity: 'good' | 'bad' | 'neutral';
+  profile: MoodProfileId;
+  decayMult: Partial<Record<MoodVitalKey, number>>;
+  actGainMult: Partial<Record<MoodVitalKey, number>>;
+  sleepRegenMult: number;
+  studyMult: number;
+  fitMult: number;
+  certDelta: number;
+  workScoreDelta: number;
+  craftQualityBonus: number;
+  label: string;
+  effectsText: string;
+}
+
 export function moodDominantLabel(
   facets: MoodFacets,
   totalMood?: number,
-): { label: string; tone: 'good' | 'info' | 'warn' | 'bad' | '' } {
+): { key: MoodDominantKey; label: string; tone: 'good' | 'info' | 'warn' | 'bad' | '' } {
   if (facets.fatigue >= 65) {
-    return { label: '有些疲惫', tone: facets.fatigue >= 80 ? 'bad' : 'warn' };
+    return { key: 'tired', label: '有些疲惫', tone: facets.fatigue >= 80 ? 'bad' : 'warn' };
   }
   if (facets.gloom >= 55) {
-    return { label: '有点低落', tone: 'bad' };
+    return { key: 'gloom', label: '有点低落', tone: 'bad' };
   }
+  const posCandidates: { key: 'cozy' | 'pride' | 'focus'; val: number; label: string; tone: 'good' | 'info' }[] = [];
   if (facets.cozy >= 68 && facets.fatigue < 50 && facets.gloom < 45) {
-    return { label: '惬意舒展', tone: 'good' };
+    posCandidates.push({ key: 'cozy', val: facets.cozy, label: '惬意舒展', tone: 'good' });
   }
   if (facets.pride >= 68 && facets.gloom < 45) {
-    return { label: '干劲满满', tone: 'good' };
+    posCandidates.push({ key: 'pride', val: facets.pride, label: '干劲满满', tone: 'good' });
   }
-  if (facets.focus >= 68 && facets.fatigue < 55) {
-    return { label: '心静专注', tone: 'info' };
+  if (facets.focus >= 68 && facets.fatigue < 55 && facets.gloom < 45) {
+    posCandidates.push({ key: 'focus', val: facets.focus, label: '心静专注', tone: 'info' });
+  }
+  if (posCandidates.length > 0) {
+    posCandidates.sort((a, b) => b.val - a.val);
+    const best = posCandidates[0]!;
+    return { key: best.key, label: best.label, tone: best.tone };
   }
   if (typeof totalMood === 'number' && totalMood >= 72) {
-    return { label: '心情明快', tone: 'good' };
+    return { key: 'bright', label: '心情明快', tone: 'good' };
   }
   if (typeof totalMood === 'number' && totalMood <= 40) {
-    return { label: '提不起劲', tone: 'warn' };
+    return { key: 'low', label: '提不起劲', tone: 'warn' };
   }
-  return { label: '安稳平静', tone: '' };
+  return { key: 'neutral', label: '安稳平静', tone: '' };
+}
+
+/**
+ * 统一解析当前生效心情档位与差异化机制加成（单源真值，供 state.ts / recipes.ts / 面板共用）。
+ *
+ * - 惬意舒展（cozy）：休养恢复型 —— 睡眠回精 +15%，精力/饱腹/清爽衰减 -10%，娱乐衰减 -20%，吃喝玩乐回复 +12%，读书 +5%，考证 +4%
+ * - 心静专注（focus）：钻研手艺型 —— 读书/上课 +25%，考证 +12%，下厨/工坊高品 +10%，精力衰减 -12%，沉浸做事社交衰减 +8%
+ * - 干劲满满（pride）：拼搏出彩型 —— 出工大幅易出彩，锻炼 +25%，下厨/工坊高品 +8%，考证 +8%，娱乐/社交衰减 -18%，饱腹消耗 +10%
+ * - 心情明快（bright）：元气均衡型 —— 娱乐/社交衰减 -20%，娱乐/社交回复 +15%，睡眠回精 +5%，读书/锻炼 +15%，考证 +8%，工坊高品 +5%
+ * - 心情不错（pleasant）：轻快顺心型（正面情绪胶囊多于负面，但五维尚均衡未达峰值）
+ * - 有些疲惫（tired）/ 心情低落（gloom）：负面拖累分型
+ */
+export function resolveMoodProfile(
+  facets: MoodFacets,
+  totalMood: number | undefined,
+  goodCount: number,
+  badCount: number,
+): ResolvedMoodProfile {
+  const dom = moodDominantLabel(facets, totalMood);
+
+  if (dom.key === 'tired') {
+    return {
+      polarity: 'bad',
+      profile: 'tired',
+      decayMult: { energy: 1.15, clean: 1.1 },
+      actGainMult: {},
+      sleepRegenMult: 1.08,
+      studyMult: 0.88,
+      fitMult: 0.85,
+      certDelta: -0.06,
+      workScoreDelta: -0.1,
+      craftQualityBonus: -0.08,
+      label: '有些疲惫',
+      effectsText: '精力衰减 +15% · 清爽衰减 +10% · 读书 -12% · 锻炼 -15% · 考证 -6% · 工坊高品 -8% · 睡眠回精 +8%',
+    };
+  }
+
+  if (dom.key === 'gloom' || (badCount > 0 && badCount >= goodCount)) {
+    return {
+      polarity: 'bad',
+      profile: 'gloom',
+      decayMult: { energy: 1.15, fun: 1.15 },
+      actGainMult: {},
+      sleepRegenMult: 1,
+      studyMult: 0.85,
+      fitMult: 1,
+      certDelta: -0.08,
+      workScoreDelta: -0.12,
+      craftQualityBonus: -0.05,
+      label: dom.key === 'gloom' ? '有点低落' : '心情低落',
+      effectsText: '精力/娱乐衰减 +15% · 读书 -15% · 考证 -8% · 下厨/工坊高品 -5% · 出工更易失手',
+    };
+  }
+
+  if (dom.key === 'cozy') {
+    return {
+      polarity: 'good',
+      profile: 'cozy',
+      decayMult: { food: 0.9, energy: 0.9, clean: 0.9, fun: 0.8 },
+      actGainMult: { food: 1.12, fun: 1.12 },
+      sleepRegenMult: 1.15,
+      studyMult: 1.05,
+      fitMult: 1.08,
+      certDelta: 0.04,
+      workScoreDelta: 0.06,
+      craftQualityBonus: 0.03,
+      label: '惬意舒展',
+      effectsText: '睡眠回精 +15% · 精力/饱腹/清爽衰减 -10% · 娱乐衰减 -20% · 吃喝玩乐回复 +12% · 读书 +5% · 考证 +4%',
+    };
+  }
+
+  if (dom.key === 'focus') {
+    return {
+      polarity: 'good',
+      profile: 'focus',
+      decayMult: { energy: 0.88, social: 1.08 },
+      actGainMult: {},
+      sleepRegenMult: 1,
+      studyMult: 1.25,
+      fitMult: 1.05,
+      certDelta: 0.12,
+      workScoreDelta: 0.12,
+      craftQualityBonus: 0.1,
+      label: '心静专注',
+      effectsText: '读书/上课 +25% · 考证 +12% · 下厨/工坊高品 +10% · 精力衰减 -12% · 沉浸做事社交衰减 +8% · 出工更稳',
+    };
+  }
+
+  if (dom.key === 'pride') {
+    return {
+      polarity: 'good',
+      profile: 'pride',
+      decayMult: { fun: 0.82, social: 0.82, food: 1.1 },
+      actGainMult: { social: 1.1 },
+      sleepRegenMult: 1,
+      studyMult: 1.1,
+      fitMult: 1.25,
+      certDelta: 0.08,
+      workScoreDelta: 0.22,
+      craftQualityBonus: 0.08,
+      label: '干劲满满',
+      effectsText: '出工大幅易出彩 · 锻炼 +25% · 下厨/工坊高品 +8% · 考证 +8% · 娱乐/社交衰减 -18% · 饱腹消耗 +10%',
+    };
+  }
+
+  if (dom.key === 'bright') {
+    return {
+      polarity: 'good',
+      profile: 'bright',
+      decayMult: { fun: 0.8, social: 0.8 },
+      actGainMult: { fun: 1.15, social: 1.15 },
+      sleepRegenMult: 1.05,
+      studyMult: 1.15,
+      fitMult: 1.15,
+      certDelta: 0.08,
+      workScoreDelta: 0.14,
+      craftQualityBonus: 0.05,
+      label: '心情明快',
+      effectsText: '娱乐/社交衰减 -20% · 娱乐/社交回复 +15% · 睡眠回精 +5% · 读书/锻炼 +15% · 考证 +8% · 工坊高品 +5% · 出工易出彩',
+    };
+  }
+
+  if (goodCount > badCount) {
+    return {
+      polarity: 'good',
+      profile: 'pleasant',
+      decayMult: { fun: 0.85, social: 0.85 },
+      actGainMult: {},
+      sleepRegenMult: 1,
+      studyMult: 1.15,
+      fitMult: 1.15,
+      certDelta: 0.08,
+      workScoreDelta: 0.14,
+      craftQualityBonus: 0.04,
+      label: '心情不错',
+      effectsText: '娱乐/社交衰减 -15% · 读书/锻炼 +15% · 考证 +8% · 下厨/工坊高品 +4% · 出工更易出彩',
+    };
+  }
+
+  if (dom.key === 'low') {
+    return {
+      polarity: 'bad',
+      profile: 'gloom',
+      decayMult: { energy: 1.1, fun: 1.1 },
+      actGainMult: {},
+      sleepRegenMult: 1,
+      studyMult: 0.9,
+      fitMult: 0.92,
+      certDelta: -0.05,
+      workScoreDelta: -0.08,
+      craftQualityBonus: -0.04,
+      label: '提不起劲',
+      effectsText: '精力/娱乐衰减 +10% · 读书 -10% · 锻炼 -8% · 考证 -5% · 出工偏稳难出彩',
+    };
+  }
+
+  return {
+    polarity: 'neutral',
+    profile: 'neutral',
+    decayMult: {},
+    actGainMult: {},
+    sleepRegenMult: 1,
+    studyMult: 1,
+    fitMult: 1,
+    certDelta: 0,
+    workScoreDelta: 0,
+    craftQualityBonus: 0,
+    label: '平稳',
+    effectsText: '',
+  };
 }
 
 export interface BodyMoodDriftContext {
@@ -283,11 +496,13 @@ const ACT_MOOD_FACET_MAP: Record<string, Partial<MoodFacets>> = {
   study: { focus: 6, pride: 3 },
   walk: { cozy: 4, gloom: -4, fatigue: 1 },
   run: { pride: 5, focus: 3, gloom: -5, fatigue: 4 },
+  workout: { pride: 5, focus: 3, gloom: -5, fatigue: 4 },
   swim: { pride: 5, cozy: 4, gloom: -5, fatigue: 4 },
   play: { cozy: 5, gloom: -6, focus: -2 },
   mall: { cozy: 5, gloom: -5, fatigue: 3 },
   chat: { cozy: 3, gloom: -4 },
   meet: { cozy: 6, gloom: -7, pride: 2 },
+  visit_neighbor: { cozy: 4, gloom: -4 },
   picnic: { cozy: 7, gloom: -6, pride: 2 },
   karaoke: { cozy: 5, gloom: -7, pride: 3 },
   live_show: { cozy: 6, gloom: -6, pride: 2 },

@@ -301,7 +301,7 @@ export const ANIMALS: readonly AnimalDef[] = [
     harvestProductKind: 'meat',
     harvestYield: 3,
     harvestStyle: 'coop_exchange',
-    note: '每天拾 2 枚青壳鸭蛋；满 6 天由镇上合作社冷链车接走，结算回冷鲜鸭胸肉。',
+    note: '每天拾 2 枚青壳鸭蛋；满 6 天由城里合作社冷链车接走，结算回冷鲜鸭胸肉。',
   },
   {
     id: 'pigeon',
@@ -455,7 +455,7 @@ export const ANIMALS: readonly AnimalDef[] = [
     harvestProductKind: 'meat',
     harvestYield: 5,
     harvestStyle: 'coop_exchange',
-    note: '无需每天收副产的省心畜棚；满 7 天由镇上合作社车队接走，换回冷鲜五花排骨。',
+    note: '无需每天收副产的省心畜棚；满 7 天由城里合作社车队接走，换回冷鲜五花排骨。',
   },
 ];
 
@@ -1087,7 +1087,7 @@ export function applyHarvestRanch(
     });
     const style = def.harvestStyle ?? (pen.group === 'fish' ? 'pond_net' : 'coop_exchange');
     const styleMsg = style === 'coop_exchange'
-      ? `满龄的「${def.name}」已由镇上合作社的冷链车队稳妥接走，按约定结算回 ${def.harvestProductName}×${qty}，冷鲜食材已直接入储物篮。`
+      ? `满龄的「${def.name}」已由城里合作社的冷链车队稳妥接走，按约定结算回 ${def.harvestProductName}×${qty}，冷鲜食材已直接入储物篮。`
       : style === 'pond_net'
         ? `在鱼塘收网起塘，收获了新鲜的 ${def.harvestProductName}×${qty}，放进了储物篮。`
         : `完成本轮温和采收，收好了 ${def.harvestProductName}×${qty} 放进储物篮，小家伙也妥善安置好了。`;

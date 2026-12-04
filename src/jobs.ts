@@ -197,6 +197,9 @@ export const JOBS: readonly JobDef[] = [
   def('lz_river_docent', '黄河风情带讲解员', 'certified', 302, 'social', { cert: '导游证', place: 'destination', cities: ['兰州'], materialCost: 12, minutes: 360, hasVariance: true, streakTag: 'social', loadOverride: { know: 1.5 } }),
   def('bj_axis_photo', '中轴线古建约拍摄影师', 'certified', 308, 'photo', { cert: '摄影证', equip: 'camera', place: 'destination', cities: ['北京'], materialCost: 22, minutes: 360, hasVariance: true, streakTag: 'focus' }),
   def('bj_courtyard_docent', '博物馆与古建特约讲解', 'certified', 305, 'social', { cert: '导游证', place: 'destination', cities: ['北京'], materialCost: 15, minutes: 360, hasVariance: true, streakTag: 'social', loadOverride: { clean: 16, know: 1.5 } }),
+  def('light_plane_pilot', '小飞机驾驶员', 'certified', 345, 'driving', { cert: '私用飞行执照', place: 'home', materialCost: 35, minutes: 360, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 40, clean: 16, fun: 12, social: 6, food: 18, know: 1.5 } }),
+  def('sightseeing_pilot', '低空观光飞行员', 'certified', 360, 'driving', { cert: '私用飞行执照', place: 'destination', materialCost: 38, minutes: 360, hasVariance: true, streakTag: 'social', loadOverride: { energy: 40, clean: 16, fun: 10, social: 4, food: 18, know: 1.5 } }),
+  def('agri_crop_pilot', '通航农林植保飞行员', 'certified', 355, 'driving', { cert: '私用飞行执照', days: 15, place: 'home', materialCost: 30, minutes: 360, hasVariance: true, fitnessGain: 0.2, streakTag: 'focus', loadOverride: { energy: 42, clean: 20, fun: 14, social: 8, food: 18, know: 1.5 } }),
 
   // 专业：证 + 经验，两个都要（7~8 小时，380–450 元）
   def('nurse', '社区护士', 'professional', 430, 'social', { cert: '护士执业证', days: 30, place: 'home', materialCost: 15, minutes: 480, hasVariance: true, streakTag: 'social' }),
@@ -213,6 +216,9 @@ export const JOBS: readonly JobDef[] = [
   def('agro_advisor', '农牧生态技术顾问', 'professional', 425, 'labor', { cert: '园艺花艺证', days: 30, place: 'home', materialCost: 28, minutes: 420, hasVariance: true, streakTag: 'focus', loadOverride: { know: 2 } }),
   def('lz_noodle_master', '老巷面馆掌勺师傅', 'professional', 435, 'cooking', { cert: '厨师证', days: 30, place: 'home', cities: ['兰州'], materialCost: 18, minutes: 420, hasVariance: true, streakTag: 'labor' }),
   def('bj_book_conservator', '古籍文献修复师', 'professional', 442, 'writing', { equip: 'computer', days: 30, place: 'destination', cities: ['北京'], materialCost: 26, minutes: 420, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 41, clean: 15, social: 6, know: 2 } }),
+  def('airline_pilot', '民航飞行员', 'professional', 485, 'driving', { cert: '商用飞行执照', days: 30, place: 'anywhere', materialCost: 30, minutes: 450, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 45, clean: 16, fun: 18, social: 12, food: 20, know: 2 } }),
+  def('cargo_captain', '国际货运航线机长', 'professional', 510, 'driving', { cert: '商用飞行执照', days: 35, place: 'anywhere', materialCost: 35, minutes: 480, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 47, clean: 18, fun: 20, social: 14, food: 22, know: 2 } }),
+  def('fighter_pilot', '战斗机驾驶员', 'professional', 540, 'driving', { cert: '商用飞行执照', days: 45, place: 'home', materialCost: 25, minutes: 450, hasVariance: true, fitnessGain: 0.4, streakTag: 'focus', loadOverride: { energy: 50, clean: 22, fun: 16, social: 14, food: 24, know: 2.5 } }),
 
   // 独立文化艺术职业系（domain: 'arts'，8 方向 × 4 档 = 32 职，在途统一禁接，日薪 75–410 元、垫资 4–70 元、负荷 8–16）
   // 1. 歌手
@@ -313,6 +319,8 @@ export const CERTS: readonly { name: string; domain: KnowledgeDomain; price: num
   { name: '执业医师证', domain: 'general', price: 900, days: 1, need: 72, minutes: 240 },
   { name: '音乐执业证', domain: 'music', price: 380, days: 1, need: 45, minutes: 120 },
   { name: '美术执业证', domain: 'art', price: 380, days: 1, need: 45, minutes: 120 },
+  { name: '私用飞行执照', domain: 'general', price: 1200, days: 1, need: 58, minutes: 180 },
+  { name: '商用飞行执照', domain: 'general', price: 1800, days: 1, need: 80, minutes: 240 },
 ];
 
 export function certOf(name: string) {
@@ -401,6 +409,8 @@ export function jobCycleSpecOf(job: JobDef): JobCycleBonusSpec | null {
   if (job.cert === '教师资格证') return { groupKey: 'cert_teacher', cycleShifts: 5, windowDays: 6, bonusAmount: 340 };
   if (job.cert === '会计证') return { groupKey: 'cert_accountant', cycleShifts: 5, windowDays: 6, bonusAmount: 360 };
   if (job.cert === '执业医师证') return { groupKey: 'cert_doctor', cycleShifts: 5, windowDays: 6, bonusAmount: 400 };
+  if (job.cert === '私用飞行执照') return { groupKey: 'cert_pilot_ppl', cycleShifts: 5, windowDays: 6, bonusAmount: 380 };
+  if (job.cert === '商用飞行执照') return { groupKey: 'cert_pilot_cpl', cycleShifts: 5, windowDays: 7, bonusAmount: 560 };
   if (job.cert === '音乐执业证' || job.cert === '美术执业证') {
     return { groupKey: 'cert_arts', cycleShifts: 7, windowDays: 9, bonusAmount: 880 };
   }

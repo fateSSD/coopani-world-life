@@ -946,6 +946,12 @@ export const JOB_OUTPUT_CATALOG: Record<string, { name: string; basePrice: numbe
   bj_axis_photo: { name: '红墙银杏中轴线印样', basePrice: 94, stallCategory: 'photo' },
   bj_courtyard_docent: { name: '古建彩画与匾额札记', basePrice: 86, stallCategory: 'writing' },
   bj_book_conservator: { name: '宣纸托裱古籍修复样卷', basePrice: 134, stallCategory: 'writing' },
+  light_plane_pilot: { name: '轻型机低空航拍志', basePrice: 112, stallCategory: 'photo' },
+  sightseeing_pilot: { name: '云端观光航线纪念册', basePrice: 118, stallCategory: 'photo' },
+  agri_crop_pilot: { name: '通航农林飞防测绘图', basePrice: 110, stallCategory: 'writing' },
+  airline_pilot: { name: '民航万米云海摄影集', basePrice: 158, stallCategory: 'photo' },
+  cargo_captain: { name: '跨洲货运航图纪念章', basePrice: 166, stallCategory: 'craft' },
+  fighter_pilot: { name: '超音速飞行纪念徽章', basePrice: 188, stallCategory: 'craft' },
 };
 
 /** 文化艺术系 2–4 档精良/传世产出 6 类文创（支持鱼市街摆摊或入荣誉展柜）。 */
@@ -983,14 +989,17 @@ export function qualityOdds(
     hasGoodMood?: boolean;
     hasBadMood?: boolean;
     moodPolarity?: 'good' | 'bad' | 'neutral';
+    moodQualityDelta?: number;
     luckBonus?: number;
   } = {},
 ): Record<OutputQualityId, number> {
   const base = Math.min(100, Math.max(0, Number.isFinite(domainExp) ? domainExp : 0)) / 100;
   const trainBoost = Math.min(0.08, Math.max(0, Number(opts.trainedCount) || 0) * 0.02);
-  const moodBoost = opts.moodPolarity
-    ? (opts.moodPolarity === 'good' ? 0.05 : opts.moodPolarity === 'bad' ? -0.05 : 0)
-    : ((opts.hasGoodMood ? 0.05 : 0) - (opts.hasBadMood ? 0.05 : 0));
+  const moodBoost = typeof opts.moodQualityDelta === 'number' && Number.isFinite(opts.moodQualityDelta)
+    ? Math.max(-0.15, Math.min(0.2, opts.moodQualityDelta))
+    : opts.moodPolarity
+      ? (opts.moodPolarity === 'good' ? 0.05 : opts.moodPolarity === 'bad' ? -0.05 : 0)
+      : ((opts.hasGoodMood ? 0.05 : 0) - (opts.hasBadMood ? 0.05 : 0));
   const townLuck = Number.isFinite(Number(opts.luckBonus))
     ? Math.max(-0.1, Math.min(0.35, Number(opts.luckBonus)))
     : 0;
@@ -1017,6 +1026,7 @@ export function rollWorkQuality(
     hasGoodMood?: boolean;
     hasBadMood?: boolean;
     moodPolarity?: 'good' | 'bad' | 'neutral';
+    moodQualityDelta?: number;
     luckBonus?: number;
     roll?: number;
     forceCommon?: boolean;

@@ -199,9 +199,9 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
   it('在途严禁动用实体工坊，但可用 life_item_use 享用便携成品，兼顾出工副产复用与新赛道摆摊', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'life-wb-e2e-'));
     try {
-      const now = new Date('2026-12-01T14:00:00+08:00');
+      let now = new Date('2026-12-01T14:00:00+08:00');
       const world = new LifeWorld({
-        cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: '' },
+        cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: '', weatherMode: 'builtin' },
         dataDir: tmp,
         botName: 'Chloe',
         now: () => now,
@@ -218,11 +218,13 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       const learnTool = tools.get('life_learn');
       assert.ok(useTool, '应注册 life_item_use 工具');
 
-      // 买声乐麦克风、吉他音箱并上两堂艺术课（arts = 24 >= 15），分别做便携磁带与非便携独奏谱进作品仓
+      // 买声乐麦克风、吉他音箱并上两堂艺术课（每节 60 分钟限时下课，累计 arts = 24 >= 15），分别做便携磁带与非便携独奏谱进作品仓
       await learnTool.handler({ what: 'vocal_rig' });
       await learnTool.handler({ what: 'guitar_amp' });
       await learnTool.handler({ what: 'course-arts' });
+      now = new Date(now.getTime() + 65 * 60_000);
       await learnTool.handler({ what: 'course-arts' });
+      now = new Date(now.getTime() + 65 * 60_000);
       const stCheck = world.panelInvoke('career', 'snapshot');
       const craftRes = await cookTool.handler({ action: 'workbench', recipe: 'wb_music_lullaby_tape', mode: 'store' });
       assert.ok(craftRes.text.includes('声乐录编台'));
@@ -251,7 +253,7 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       assert.ok(portableOk.text.includes('夜间入睡基础消耗 -6%'));
 
       // 无头 DOM 验证面板 now / career（含 8 页签与 music_studio/art_atelier）/ library 新功能提示
-      const modUrl = new URL(`../web/panel-2.1.10.js?t=${Date.now()}`, import.meta.url).href;
+      const modUrl = new URL(`../web/panel-2.1.11.js?t=${Date.now()}`, import.meta.url).href;
       const g = globalThis;
       const prevWin = g.window;
       const prevDoc = g.document;

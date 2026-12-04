@@ -42,7 +42,7 @@ export interface CourseDef {
 }
 
 export const COURSE_CATALOG: readonly CourseDef[] = [
-  { id: 'course_cooking_basic', domain: 'cooking', tier: 'basic', name: '镇上烟火厨艺基础班', tuition: 130, sessions: 3, validDays: 21, minDomainKnowledge: 0, progressPerSession: 1.25, completionBonusProgress: 0.5, affinityPerSession: 4, focusPerSession: 0, onlineAllowedInTrip: false },
+  { id: 'course_cooking_basic', domain: 'cooking', tier: 'basic', name: '城里烟火厨艺基础班', tuition: 130, sessions: 3, validDays: 21, minDomainKnowledge: 0, progressPerSession: 1.25, completionBonusProgress: 0.5, affinityPerSession: 4, focusPerSession: 0, onlineAllowedInTrip: false },
   { id: 'course_cooking_adv', domain: 'cooking', tier: 'advanced', name: '名厨风味进阶研修班', tuition: 320, sessions: 5, validDays: 30, minDomainKnowledge: 20, progressPerSession: 1.6, completionBonusProgress: 0.5, affinityPerSession: 5, focusPerSession: 4, onlineAllowedInTrip: false },
 
   { id: 'course_agri_basic', domain: 'agri', tier: 'basic', name: '田园农牧照料基础班', tuition: 120, sessions: 3, validDays: 21, minDomainKnowledge: 0, progressPerSession: 1.25, completionBonusProgress: 0.5, affinityPerSession: 4, focusPerSession: 0, onlineAllowedInTrip: false },

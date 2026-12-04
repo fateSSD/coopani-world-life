@@ -1,5 +1,28 @@
 # 变更记录
 
+## 2.1.11 — 2026-12-04（心情差异化加成、限时上课、Open-Meteo 默认天气、Gemini 原生出图、串门、市集下架/高级摊位、主动开口与航空飞行职业线）
+
+- **好心情六分型差异化加成（`src/mood-facets.ts`、`src/state.ts`、`src/recipes.ts`、`web/panel-2.1.11.js`）**：
+  - 拆分「惬意舒展 / 心静专注 / 干劲满满 / 心情明快 / 心情不错」与「有些疲惫 / 心情低落」真实分型机制，区分 `actGainMult`、`sleepRegenMult`、`studyMult`、`fitMult`、`certDelta`、`workScoreDelta` 与 `craftQualityBonus`，取代单一通用「好心情加持」。
+- **研修班与手艺培训课改为限时进度（`src/state.ts`、`src/world.ts`、`describe.json`）**：
+  - `life_course_attend` 与 `life_learn` 培训班进入 `state.activity` 按分钟真实耗时上课，到点结算课时/见识/熟练度并推送 `life.course_done`；考证因精力不足/过劳/误接取消时原路退回报名费并释放当日报考次数。
+- **默认接入免 Key Open-Meteo 实时天气 + 面板日记开关（`src/bridge.ts`、`src/config.ts`、`src/world.ts`、`web/panel-2.1.11.js`）**：
+  - `weatherMode` 新增 `openmeteo`，`auto` 与 `amap` 模式在未配高德 Key 或高德失联时自动兜底 Open-Meteo 实时天气（30 分钟缓存、断网回退内置）；
+  - 新增热开关 `worlds.life.diaryEnabled` 与面板启停按钮，支持与其他插件日记按需避让；清理面板残留的过时 Issue 提示文字与「唯二玩法按钮」旧注释。
+- **修复鲜蔬摆摊跨食材错扣（`src/farm.ts`、`src/world.ts`）**：
+  - `evaluateStallPlan` 对 `produce` 鲜蔬/蛋奶摊按目标品类精确匹配储物篮原料，修复挂鸡蛋摊误扣 4 棵大白菜的问题。
+- **接入 Gemini 原生出图协议（`src/image-backend.ts`、`src/photo-gen.ts`、`web/panel-2.1.11.js`）**：
+  - 新增 `gemini` 协议与预设（`POST {base}/v1beta/models/{model}:generateContent`、`x-goog-api-key`、`inlineData` 参考图、`aspectRatio` 映射、400 降级与默认无水印）。
+- **串门、城市/土地文案统一、市集下架与高级收费摊位（`src/state.ts`、`src/farm.ts`、`src/ranch.ts`、`src/knowledge.ts`、`src/hub-client.ts`、`src/world.ts`、`web/panel-2.1.11.js`）**：
+  - 新增 `life_visit` 串门工具（45 分钟定时活动，每日上限 2 次，支持 Hub 同城真鱼邻居与本地街坊、可选带成品菜/特产/鲜蔬伴手礼，同步提升 `cozy` 温馨心情维度）；
+  - 统一将「镇子/镇上/镇民/城镇」替换为「城市/城里/市民」，农园「种植槽/空闲菜槽」替换为「家里土地/菜地/地块」；
+  - `life_stall` 新增 `action="delist"` 下架（同步清零台账并阻断 72h 自动收购）与 `action="booth"` 高级收费摊位（免费 3 格 / 黄金临街 6 格 ¥120/7 天 / 旗舰专卖 10 格 ¥260/7 天，续期与升级均在原到期日上累加不作废余期，未到期禁止降档），面板接通 `下架` 按钮与摊位租用条。
+- **做完事/打工下班主动开口（`src/config.ts`、`src/world.ts`、`describe.json`、`ENV_PROMPT.md`）**：
+  - 新增热开关 `worlds.life.speakOnDone`（默认开），下班收工与限时日常活动结束时推送 `life.work_done` / `life.activity_done`（`trigger: 'flush'`），带真实体感与下一步引子。
+- **新增航空飞行职业线（`src/jobs.ts`、`src/town-life.ts`、`src/world.ts`、`describe.json`、`ENV_PROMPT.md`）**：
+  - 新增 `私用飞行执照`（¥1200 / 见识 58）与 `商用飞行执照`（¥1800 / 见识 80），扩充小飞机驾驶员、低空观光飞行员、通航农林植保飞行员、民航飞行员、国际货运航线机长、战斗机驾驶员 6 项职业及对应航拍/徽章产出物（职业总计 107 项，证书总计 18 项）。
+- **面板缓存三同步**：`web/panel-2.1.10.js` 升级为 `web/panel-2.1.11.js`。
+
 ## 2.1.10 — 2026-12-03（鱼市街全目录品类精准归类、严禁工坊/菜谱子串误判及历史脏效果纠偏）
 
 - **补齐规范目录摊位分类元数据并禁止错误 `craft` 覆盖（`src/town-life.ts`、`src/farm.ts`、`src/recipes.ts`）**：

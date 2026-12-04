@@ -2,8 +2,8 @@
  * 模拟鱼生 —— 生图后端解析与密钥读取（复用 Journey 成熟预设，支持共用密钥）。
  */
 
-export type LifeImageProtocol = 'openai' | 'qwen' | 'comfyui';
-export type LifeImagePreset = 'doubao' | 'openai' | 'qwen' | 'custom';
+export type LifeImageProtocol = 'openai' | 'qwen' | 'gemini' | 'comfyui';
+export type LifeImagePreset = 'doubao' | 'openai' | 'qwen' | 'gemini' | 'custom';
 
 export const LIFE_IMAGE_KEY_NAME = 'LIFE_IMAGE_KEY';
 export const JOURNEY_IMAGE_KEY_NAME = 'JOURNEY_IMAGE_KEY';
@@ -47,6 +47,13 @@ const PRESETS: Readonly<Record<Exclude<LifeImagePreset, 'custom'>, PresetSpec>> 
     size: '1024x1024',
     minPixels: 0,
   },
+  gemini: {
+    label: 'Gemini 图像（Google / 兼容中转）',
+    api: 'https://generativelanguage.googleapis.com',
+    model: 'gemini-2.5-flash-image',
+    size: '1024x1024',
+    minPixels: 0,
+  },
 };
 
 const QWEN_OFFICIAL_APIS: readonly string[] = [
@@ -79,7 +86,7 @@ function isForeignPresetValue(
 }
 
 export function presetLabel(preset: string | undefined): string {
-  if (preset === 'doubao' || preset === 'openai' || preset === 'qwen') return PRESETS[preset].label;
+  if (preset === 'doubao' || preset === 'openai' || preset === 'qwen' || preset === 'gemini') return PRESETS[preset].label;
   return '自定义';
 }
 
@@ -90,7 +97,7 @@ export function presetDefaults(preset: string): {
   minPixels: number;
 } | null {
   const raw = (preset ?? '').trim();
-  if (raw !== 'doubao' && raw !== 'openai' && raw !== 'qwen') return null;
+  if (raw !== 'doubao' && raw !== 'openai' && raw !== 'qwen' && raw !== 'gemini') return null;
   const p = PRESETS[raw];
   return { api: p.api, model: p.model, size: p.size, minPixels: p.minPixels };
 }
@@ -138,13 +145,22 @@ export function resolveImageBackend(cfg: {
   }
 
   const presetName = (cfg.imagePreset ?? 'doubao').trim() as LifeImagePreset;
-  const preset = presetName === 'doubao' || presetName === 'openai' || presetName === 'qwen'
+  const preset = presetName === 'doubao' || presetName === 'openai' || presetName === 'qwen' || presetName === 'gemini'
     ? PRESETS[presetName]
     : null;
   const typedApi = (cfg.imageApi ?? '').trim();
   const typedModel = (cfg.imageModel ?? '').trim();
-  const isQwen = presetName === 'qwen'
+  const isQwen = /^qwen/i.test(raw)
+    || presetName === 'qwen'
     || (presetName === 'custom' && /\/services\/aigc\/multimodal-generation\/generation\/?$/i.test(typedApi));
+  const isGemini = !isQwen && (
+    /^gemini/i.test(raw)
+    || presetName === 'gemini'
+    || (presetName === 'custom' && (
+      /:generateContent\/?$/i.test(typedApi)
+      || /generativelanguage\.googleapis\.com/i.test(typedApi)
+    ))
+  );
 
   const ownApis = presetName === 'qwen' ? QWEN_OFFICIAL_APIS : preset?.api;
   const staleApi = !!preset && isForeignPresetValue(typedApi, ownApis, PRESET_APIS);
@@ -157,7 +173,7 @@ export function resolveImageBackend(cfg: {
   const who = preset ? preset.label : '自定义云端服务';
 
   return {
-    protocol: isQwen ? 'qwen' : 'openai',
+    protocol: isQwen ? 'qwen' : (isGemini ? 'gemini' : 'openai'),
     api,
     model,
     size: fixed.size,

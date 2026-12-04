@@ -1611,7 +1611,7 @@ console.log('\n[55] 种菜（4–9 天慢节奏）、城郊租地、储物篮减
 
   // 2) 城中村自带 1 槽：浅滩嫩莲藕需要 >= 2 槽会被拦下；种香葱占满 1 槽后再种会被拦
   const rLotusBlocked = applyPlant(s, '莲藕', t0);
-  ok(!rLotusBlocked.ok && rLotusBlocked.reason?.includes('2 个种植槽'), '城中村 1 槽拦截浅滩嫩莲藕');
+  ok(!rLotusBlocked.ok && rLotusBlocked.reason?.includes('2 块家里土地'), '城中村 1 块地拦截浅滩嫩莲藕');
   const rPlant1 = applyPlant(s, '香葱', t0);
   ok(rPlant1.ok && s.farm.plots.length === 1 && s.money.cash === 2995, '城中村成功种下香葱并扣 5 元种子钱');
   const rPlantFull = applyPlant(s, '青菜', t0);
@@ -1781,7 +1781,7 @@ console.log('\n[57] 菜谱分级（烤红薯免证 vs 厨师招牌菜）、成�
 
   // 职业面板概览聚合检查
   const ov = buildCareerOverview(s);
-  ok(ov.certs.length === 16 && ov.certs.find((c) => c.name === '厨师证')?.owned === true, 'buildCareerOverview 准确汇总 16 张证与持有状态');
+  ok(ov.certs.length === 18 && ov.certs.find((c) => c.name === '厨师证')?.owned === true, 'buildCareerOverview 准确汇总 18 张证与持有状态');
   ok(ov.recipes.find((r) => r.id === 'roast_sweet_potato')?.unlocked === true, '家常简食在职业面板保持解锁');
   ok(ov.recipes.find((r) => r.id === 'tomato_beef_stew')?.canCook === true, '持证且余料充足时厨师招牌菜标记材料齐可做');
 }

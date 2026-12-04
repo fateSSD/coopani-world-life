@@ -43,7 +43,7 @@ import {
   type ItemBuffSlot,
   type WorkbenchItemEffect,
 } from './item-effects.ts';
-import { applyMoodFacetDelta, defaultMoodFacets, type MoodFacets } from './mood-facets.ts';
+import { applyMoodFacetDelta, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
 
 export interface RecipeIngredientReq {
   label: string;
@@ -444,6 +444,8 @@ export interface RecipeHostState {
   } | null;
   tellable: { id: string; text: string; at: string; said: boolean }[];
   moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
+  mood?: number;
+  moodFacets?: MoodFacets;
   workOutputs?: WorkOutputItem[];
   drinkEnergyLastAt?: string | null;
   drinkEnergyActivityKey?: string | null;
@@ -620,10 +622,11 @@ export function applyCookRecipe(
   const activeMoods = state.moodlets.filter((m) => Date.parse(m.expiresAt) > nowMs);
   const goodCnt = activeMoods.filter((m) => m.kind === 'good').length;
   const badCnt = activeMoods.filter((m) => m.kind === 'bad').length;
-  const moodPolarity: 'good' | 'bad' | 'neutral' = goodCnt > badCnt ? 'good' : (badCnt > 0 ? 'bad' : 'neutral');
+  const mp = resolveMoodProfile(state.moodFacets ?? defaultMoodFacets(), state.mood, goodCnt, badCnt);
   const cookQual = rollWorkQuality(cookExp, {
     trainedCount: cookTrained,
-    moodPolarity,
+    moodPolarity: mp.polarity,
+    moodQualityDelta: mp.craftQualityBonus,
     luckBonus: opts.luckBonus,
     roll: opts.roll,
   });
@@ -1860,12 +1863,13 @@ export function applyWorkbenchCraft(
   const activeMoods = state.moodlets.filter((m) => Date.parse(m.expiresAt) > nowMs);
   const goodCnt = activeMoods.filter((m) => m.kind === 'good').length;
   const badCnt = activeMoods.filter((m) => m.kind === 'bad').length;
-  const moodPolarity: 'good' | 'bad' | 'neutral' = goodCnt > badCnt ? 'good' : (badCnt > 0 ? 'bad' : 'neutral');
+  const mp = resolveMoodProfile(state.moodFacets ?? defaultMoodFacets(), state.mood, goodCnt, badCnt);
 
   const curExp = Number(state.skills?.[wb.domain] ?? 0);
   const q = rollWorkQuality(curExp, {
     trainedCount: Number(state.trained?.[wb.domain] ?? 0),
-    moodPolarity,
+    moodPolarity: mp.polarity,
+    moodQualityDelta: mp.craftQualityBonus,
     luckBonus: (opts.luckBonus ?? 0) + passives.craftQualityBonus,
     roll: opts.roll,
   });

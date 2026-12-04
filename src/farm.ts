@@ -748,6 +748,19 @@ export function inferIngredientId(name: string, explicitId?: string): { itemId: 
   return { itemId: 'bokchoy', kind: 'veg' };
 }
 
+/**
+ * 仅当商品名明确指向某一种具体农牧单品时返回其 `itemId`；
+ * 对泛称（如「时令鲜蔬」「农家菜篮子」）返回 `null`，避免把鸡蛋摊错扣成大白菜。
+ */
+export function inferSpecificIngredientId(name: string): string | null {
+  const raw = String(name || '').trim();
+  if (!raw) return null;
+  const inferred = inferIngredientId(raw);
+  if (inferred.itemId !== 'bokchoy') return inferred.itemId;
+  if (/小油菜|油菜|青菜|上海青|bokchoy/i.test(raw)) return 'bokchoy';
+  return null;
+}
+
 export function normFarm(raw: unknown): FarmState {
   const base = freshFarm();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
@@ -1062,11 +1075,16 @@ function isEdiblePantryItem(x: PantryItem): boolean {
   return k !== 'craft_mat';
 }
 
-export function pantryCount(pantry: readonly PantryItem[], opts: { homeOnly?: boolean; edibleOnly?: boolean } = {}): number {
+export function pantryCount(
+  pantry: readonly PantryItem[],
+  opts: { homeOnly?: boolean; edibleOnly?: boolean; ingredientIds?: readonly string[] } = {},
+): number {
+  const idSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
   let total = 0;
   for (const x of pantry) {
     if (opts.homeOnly && x.origin !== 'home-grown' && x.origin !== 'ranch') continue;
     if (opts.edibleOnly && !isEdiblePantryItem(x)) continue;
+    if (idSet && !idSet.has(x.itemId || inferIngredientId(x.name).itemId)) continue;
     if (x.qty > 0) total += x.qty;
   }
   return total;
@@ -1086,16 +1104,31 @@ export function pantryCountByIds(pantry: readonly PantryItem[], ingredientIds: r
 export function consumePantry(
   pantry: PantryItem[],
   qty: number,
-  opts: { homeOnly?: boolean; edibleOnly?: boolean } = {},
+  opts: {
+    homeOnly?: boolean;
+    edibleOnly?: boolean;
+    ingredientIds?: readonly string[];
+    preferIngredientIds?: readonly string[];
+  } = {},
 ): { consumed: number; sources: string[]; totalUnitCost: number } {
   let need = Math.max(0, Math.round(qty));
   if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0 };
+  const strictSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
+  const preferSet = opts.preferIngredientIds?.length ? new Set(opts.preferIngredientIds) : null;
   const rank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
   const candidates = pantry
     .filter((x) => x.qty > 0
       && (!opts.homeOnly || x.origin === 'home-grown' || x.origin === 'ranch')
-      && (!opts.edibleOnly || isEdiblePantryItem(x)))
-    .sort((a, b) => rank(a.origin) - rank(b.origin));
+      && (!opts.edibleOnly || isEdiblePantryItem(x))
+      && (!strictSet || strictSet.has(x.itemId || inferIngredientId(x.name).itemId)))
+    .sort((a, b) => {
+      if (preferSet) {
+        const aHit = preferSet.has(a.itemId || inferIngredientId(a.name).itemId) ? 0 : 1;
+        const bHit = preferSet.has(b.itemId || inferIngredientId(b.name).itemId) ? 0 : 1;
+        if (aHit !== bHit) return aHit - bHit;
+      }
+      return rank(a.origin) - rank(b.origin);
+    });
 
   let consumed = 0;
   let totalUnitCost = 0;
@@ -1170,7 +1203,7 @@ export function applyPlant(
   if (seed.needSpace && maxSlots < 2) {
     return {
       ok: false,
-      reason: `「${seed.name}」需要大一点的水钵或连槽（至少 2 个种植槽）。城中村窗台只有 1 槽，搬到老小区及以上或租一块城郊菜地就能种。`,
+      reason: `「${seed.name}」需要宽敞一点的水盆或连片菜地（至少 2 块家里土地）。城中村窗台只有 1 块地，搬到老小区及以上或租一块城郊菜地就能种。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -1179,8 +1212,8 @@ export function applyPlant(
     return {
       ok: false,
       reason: state.farm.leased
-        ? `自留与租来的 ${maxSlots} 块槽位都种满了，先收成成熟作物再撒种。`
-        : `住处自带的 ${maxSlots} 个种植槽都种满了——搬到更高档住处，或花 ${LEASE_SIGNUP_FEE} 元（月租 ${LEASE_MONTHLY_RENT} 元）租一块 ${LEASE_PLOT_COUNT} 槽城郊菜地吧。`,
+        ? `家里与租来的 ${maxSlots} 块土地都种满了，先收成成熟作物再撒种。`
+        : `住处自带的 ${maxSlots} 块家里土地都种满了——搬到更高档住处，或花 ${LEASE_SIGNUP_FEE} 元（月租 ${LEASE_MONTHLY_RENT} 元）租一块 ${LEASE_PLOT_COUNT} 块地的城郊菜地吧。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -1232,7 +1265,7 @@ export function applyPlant(
   const who = opts.byUser ? '你在面板上帮我' : '';
   pushMemory(
     state,
-    `${who}在${source === 'leased' ? '城郊菜地' : '家里种植槽'}播下了「${seed.name}」（花 ${seed.price} 元，约 ${days} 天成熟${solarBonus ? '，正赶上应季好节气' : ''}${fertilized ? '，并施用有机花肥熟期缩短 15%' : ''}）。`,
+    `${who}在${source === 'leased' ? '城郊菜地' : '家里土地'}播下了「${seed.name}」（花 ${seed.price} 元，约 ${days} 天成熟${solarBonus ? '，正赶上应季好节气' : ''}${fertilized ? '，并施用有机花肥熟期缩短 15%' : ''}）。`,
     now,
   );
   state.updatedAt = now.toISOString();
@@ -1334,7 +1367,7 @@ export function applyHarvest(
   }
   const target = plotId ? state.farm.plots.find((p) => p.id === plotId) : null;
   if (plotId && !target) {
-    return { ok: false, reason: `没找到 id 为「${plotId}」的种植槽。`, harvested: [], totalQty: 0 };
+    return { ok: false, reason: `没找到 id 为「${plotId}」的菜地。`, harvested: [], totalQty: 0 };
   }
   const candidates = target ? [target] : state.farm.plots.filter((p) => Date.parse(p.matureAt) <= now.getTime());
   if (!candidates.length) {
@@ -1423,7 +1456,7 @@ export function applyFertilizePlot(
   if (!target) {
     return {
       ok: false,
-      reason: plotId ? `没找到 id 为「${plotId}」的种植槽。` : '当前没有可施肥的在种未熟菜地（每季限施 1 次）。',
+      reason: plotId ? `没找到 id 为「${plotId}」的菜地。` : '当前没有可施肥的在种未熟菜地（每季限施 1 次）。',
       paid: 0,
       usedPantry: false,
       cash: state.money.cash,
@@ -1499,7 +1532,7 @@ export function applyRentFarm(
   state.farm.leased = true;
   state.farm.leasedSince = now.toISOString();
   state.farm.leasedMonthly = LEASE_MONTHLY_RENT;
-  pushMemory(state, `${opts.byUser ? '你在面板上签下了一块' : '签下了一块'}城郊菜地（多出 ${LEASE_PLOT_COUNT} 个种菜槽，签约费 ${LEASE_SIGNUP_FEE} 元，月租 ${LEASE_MONTHLY_RENT} 元）。`, now);
+  pushMemory(state, `${opts.byUser ? '你在面板上签下了一块' : '签下了一块'}城郊菜地（多出 ${LEASE_PLOT_COUNT} 块可种土地，签约费 ${LEASE_SIGNUP_FEE} 元，月租 ${LEASE_MONTHLY_RENT} 元）。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, paid: LEASE_SIGNUP_FEE, cash: state.money.cash };
 }
@@ -1625,6 +1658,7 @@ export interface StallPlanResult {
   workOutputUsed: number;
   specialtyUsed: number;
   pantryUsed: number;
+  pantryIngredientIds?: string[];
   pantrySources: string[];
   pantryUnitCostSum: number;
   energyCost: number;
@@ -1724,6 +1758,7 @@ export function evaluateStallPlan(
   let workOutputUsed = 0;
   let specialtyUsed = 0;
   let pantryUsed = 0;
+  let pantryIngredientIds: string[] | undefined;
   let energyCost = 0;
   let breakdown = '';
 
@@ -1754,7 +1789,15 @@ export function evaluateStallPlan(
     energyCost = Math.min(12, 3 + Math.ceil(stock / 2));
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
-    const homeAvail = rem > 0 && usePantry ? pantryCount(state.pantry, { homeOnly: true, edibleOnly: true }) : 0;
+    const specificId = inferSpecificIngredientId(opts.item);
+    if (specificId) pantryIngredientIds = [specificId];
+    const homeAvail = rem > 0 && usePantry
+      ? pantryCount(state.pantry, {
+          homeOnly: true,
+          edibleOnly: true,
+          ...(specificId ? { ingredientIds: [specificId] } : {}),
+        })
+      : 0;
     const packFee = 3;
     if (rem === 0) {
       cashCost = 2;
@@ -1762,11 +1805,13 @@ export function evaluateStallPlan(
     } else if (homeAvail >= rem) {
       pantryUsed = rem;
       cashCost = packFee;
-      const segs = [...invSegText(), `消耗自产农牧货 ${rem} 份`, `打包保鲜费 ${packFee} 元`];
+      const segs = [...invSegText(), `消耗自产${specificId ? `「${opts.item}」` : '农牧货'} ${rem} 份`, `打包保鲜费 ${packFee} 元`];
       breakdown = segs.join(' + ');
     } else if (explicitCategory || price > 20) {
       return fail(
-        `自产鲜蔬储备不足（家里储物篮里自己种养的只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份）。先用 life_farm / life_ranch 收成或从面板打理再摆摊吧。`,
+        specificId
+          ? `自产鲜蔬储备不足（家里自产「${opts.item}」对应存货只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份，不会拿其他蔬菜顶数）。先用 life_farm / life_ranch 收成对应货品或调低份数再摆摊吧。`
+          : `自产鲜蔬储备不足（家里储物篮里自己种养的只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份）。先用 life_farm / life_ranch 收成或从面板打理再摆摊吧。`,
         energyCost,
       );
     } else {
@@ -1776,10 +1821,12 @@ export function evaluateStallPlan(
       pantryUsed = fromHome;
       cashCost = packFee + buyNeed * wholesalePer;
       breakdown = fromHome > 0 || finishedUsed > 0
-        ? [...invSegText(), ...(fromHome > 0 ? [`自产农牧货 ${fromHome} 份`] : []), `早市现批 ${buyNeed} 份(${buyNeed * wholesalePer}元)`, `打包 ${packFee} 元`].join(' + ')
-        : `暂无自产囤货，按早市现批进货 ${buyNeed} 份(${buyNeed * wholesalePer}元) + 打包 ${packFee} 元（自己种养卖只用 3 元打包费）`;
+        ? [...invSegText(), ...(fromHome > 0 ? [`自产${specificId ? `「${opts.item}」` : '农牧货'} ${fromHome} 份`] : []), `早市现批 ${buyNeed} 份(${buyNeed * wholesalePer}元)`, `打包 ${packFee} 元`].join(' + ')
+        : `暂无自产${specificId ? `「${opts.item}」` : ''}囤货，按早市现批进货 ${buyNeed} 份(${buyNeed * wholesalePer}元) + 打包 ${packFee} 元（自己种养卖只用 3 元打包费）`;
     }
   } else if (category === 'food') {
+    const specificFoodIng = inferSpecificIngredientId(opts.item);
+    if (specificFoodIng) pantryIngredientIds = [specificFoodIng];
     energyCost = Math.min(18, 4 + stock);
     const hasChef = certs.includes('厨师证');
     const cookExp = Number(skills.cooking ?? 0);
@@ -1950,6 +1997,7 @@ export function evaluateStallPlan(
     workOutputUsed,
     specialtyUsed,
     pantryUsed,
+    ...(pantryIngredientIds ? { pantryIngredientIds } : {}),
     pantrySources: [],
     pantryUnitCostSum: 0,
     energyCost,

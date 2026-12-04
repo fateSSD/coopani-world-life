@@ -373,7 +373,7 @@ test('P2-4：五维心情不再全局死锁，连续 1 分钟 tick / 低精力�
 
 test('方案 A 考证接入六大学识：主修学识×2+见识提升过率/月度复核，且 applyLearn 九大手艺映射正确', () => {
   // 1) 16 证全部绑定有效六大学识 domain
-  assert.equal(CERTS.length, 16);
+  assert.equal(CERTS.length, 18);
   for (const c of CERTS) {
     assert.ok(KNOWLEDGE_DOMAINS.includes(c.domain), `${c.name} 必须绑定有效 KnowledgeDomain，实际 ${c.domain}`);
   }
@@ -432,9 +432,15 @@ test('方案 A 考证接入六大学识：主修学识×2+见识提升过率/月
   sLearn.vitals.energy = 100;
   sLearn.knowledgeSystem = normKnowledgeSystem(undefined, 0, {}, now.getTime());
   const rLabor = applyLearn(sLearn, 'course-labor', now);
-  const rArts = applyLearn(sLearn, 'course-arts', now);
   assert.equal(rLabor.ok, true);
+  assert.equal(rLabor.pending, true);
+  const tAfterLabor = new Date(now.getTime() + (rLabor.minutes ?? 60) * 60_000);
+  advance(sLearn, tAfterLabor);
+  const rArts = applyLearn(sLearn, 'course-arts', tAfterLabor);
   assert.equal(rArts.ok, true);
+  assert.equal(rArts.pending, true);
+  const tAfterArts = new Date(tAfterLabor.getTime() + (rArts.minutes ?? 60) * 60_000);
+  advance(sLearn, tAfterArts);
   assert.ok((sLearn.knowledgeSystem.unspentPoints + sLearn.knowledgeSystem.poolProgress) > 0);
   assert.equal(sLearn.skills.labor, 12);
   assert.equal(sLearn.skills.arts, 12);
@@ -630,7 +636,7 @@ test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作
   assert.equal(resEdible.fun, 24);
 
   // 3) 面板 CSS 防横向溢出断言
-  const panelSrc = readFileSync(new URL('../web/panel-2.1.10.js', import.meta.url), 'utf8');
+  const panelSrc = readFileSync(new URL('../web/panel-2.1.11.js', import.meta.url), 'utf8');
   assert.match(panelSrc, /overflow-x:\s*clip/);
   assert.match(panelSrc, /minmax\(min\(195px,\s*100%\),\s*1fr\)/);
   assert.match(panelSrc, /minmax\(min\(185px,\s*100%\),\s*1fr\)/);
@@ -1009,7 +1015,7 @@ test('2.1.10：模块化生图实时预览返回 preview.prompt/captureKey 且�
     assert.ok(String(prevRes.preview.prompt || '').trim().length > 0, 'preview.prompt 不得为空');
     assert.ok(String(prevRes.preview.captureKey || '').trim().length > 0, 'preview.captureKey 不得为空');
 
-    const panelSrc = readFileSync(new URL('../web/panel-2.1.10.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-2.1.11.js', import.meta.url), 'utf8');
     assert.match(panelSrc, /const pv = res\?\.preview \|\| res \|\| \{\};/);
     assert.match(panelSrc, /modCaptureKey = pv\.captureKey \|\| res\?\.captureKey \|\| '';/);
     assert.match(panelSrc, /modPre\.textContent = pv\.prompt \|\| res\?\.prompt \|\| '';/);

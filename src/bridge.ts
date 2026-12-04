@@ -82,8 +82,18 @@ export interface JourneyView {
   /** 这趟同行的真鱼朋友名列表（外地社交条的硬事实来源）。 */
   partyWith: string[];
   partyDays: number;
-  /** 此刻正在城内通勤中（坐公交/打车去景点等）。 */
-  onWay: { what: string; arriveAt: string; leftMin: number } | null;
+  /** 此刻正在城内通勤中（走路/骑车/坐公交/打车去景点等）。 */
+  onWay: {
+    what: string;
+    from?: string;
+    to?: string;
+    mode?: string;
+    departAt?: string;
+    arriveAt: string;
+    totalMin?: number;
+    leftMin: number;
+    progress?: number;
+  } | null;
   /** 此刻正在某个景点内。 */
   atSpot: { name: string; until: string } | null;
   /** journey 那边记下的「想去还没去的城市名」列表。 */
@@ -188,13 +198,29 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     : [];
   const partyDays = raw.party && Number.isFinite(Number(raw.party.days)) ? Math.max(0, Number(raw.party.days)) : 0;
   const rawOnWay = phase === 'staying' && raw.onWay && typeof raw.onWay === 'object' ? raw.onWay : null;
-  const onWay = rawOnWay && typeof rawOnWay.what === 'string' && rawOnWay.what
-    ? {
+  const onWay = (() => {
+    if (!rawOnWay || typeof rawOnWay.what !== 'string' || !rawOnWay.what) return null;
+    const rawTotal = Number.isFinite(Number(rawOnWay.totalMin)) && Number(rawOnWay.totalMin) > 0
+      ? Math.round(Number(rawOnWay.totalMin))
+      : undefined;
+    const rawLeft = Math.max(1, Math.round(Number(rawOnWay.leftMin) || 1));
+    const elapsedMin = staleSec != null && staleSec > 0 ? staleSec / 60 : 0;
+    const liveLeft = Math.max(1, Math.round(rawLeft - elapsedMin));
+    const liveProgress = rawTotal
+      ? Math.max(0, Math.min(100, Math.round(((rawTotal - liveLeft) / rawTotal) * 100)))
+      : (Number.isFinite(Number(rawOnWay.progress)) ? Math.max(0, Math.min(100, Math.round(Number(rawOnWay.progress)))) : undefined);
+    return {
       what: rawOnWay.what,
+      ...(typeof rawOnWay.from === 'string' && rawOnWay.from ? { from: rawOnWay.from } : {}),
+      ...(typeof rawOnWay.to === 'string' && rawOnWay.to ? { to: rawOnWay.to } : {}),
+      ...(typeof rawOnWay.mode === 'string' && rawOnWay.mode ? { mode: rawOnWay.mode } : {}),
+      ...(typeof rawOnWay.departAt === 'string' && rawOnWay.departAt ? { departAt: rawOnWay.departAt } : {}),
       arriveAt: typeof rawOnWay.arriveAt === 'string' ? rawOnWay.arriveAt : '',
-      leftMin: Math.max(1, Math.round(Number(rawOnWay.leftMin) || 1)),
-    }
-    : null;
+      ...(rawTotal ? { totalMin: rawTotal } : {}),
+      leftMin: liveLeft,
+      ...(liveProgress !== undefined ? { progress: liveProgress } : {}),
+    };
+  })();
   const rawAtSpot = phase === 'staying' && raw.atSpot && typeof raw.atSpot === 'object' ? raw.atSpot : null;
   const atSpot = rawAtSpot && typeof rawAtSpot.name === 'string' && rawAtSpot.name
     ? {
@@ -1521,4 +1547,205 @@ export async function fetchAmapWeather(
     ...(temperature !== undefined ? { temperature } : {}),
     source: '高德天气',
   };
+}
+
+/** Open-Meteo 默认超时（12 秒，与环游世界 OM_TIMEOUT_MS 对齐，避免经代理链路被短超时打穿）。 */
+export const OPEN_METEO_TIMEOUT_MS = 12_000;
+
+const WMO_WEATHER_TEXT: Record<number, string> = {
+  0: '晴', 1: '晴间多云', 2: '多云', 3: '阴',
+  45: '雾', 48: '冻雾',
+  51: '毛毛雨', 53: '小雨', 55: '细雨', 56: '冻毛毛雨', 57: '冻雨',
+  61: '小雨', 63: '中雨', 65: '大雨', 66: '冻雨', 67: '强冻雨',
+  71: '小雪', 73: '中雪', 75: '大雪', 77: '雪粒',
+  80: '阵雨', 81: '强阵雨', 82: '暴雨',
+  85: '阵雪', 86: '强阵雪',
+  95: '雷阵雨', 96: '雷阵雨伴冰雹', 99: '雷阵雨伴强冰雹',
+};
+
+const BUILTIN_CITY_COORDS: Record<string, { lat: number; lon: number }> = {
+  兰州: { lat: 36.0611, lon: 103.8343 },
+  芦花塘: { lat: 36.0611, lon: 103.8343 },
+  北京: { lat: 39.9042, lon: 116.4074 },
+  上海: { lat: 31.2304, lon: 121.4737 },
+  广州: { lat: 23.1291, lon: 113.2644 },
+  深圳: { lat: 22.5431, lon: 114.0579 },
+  成都: { lat: 30.5728, lon: 104.0668 },
+  杭州: { lat: 30.2741, lon: 120.1551 },
+  西安: { lat: 34.3416, lon: 108.9398 },
+  重庆: { lat: 29.4316, lon: 106.9123 },
+  武汉: { lat: 30.5928, lon: 114.3055 },
+  南京: { lat: 32.0603, lon: 118.7969 },
+  天津: { lat: 39.3434, lon: 117.3616 },
+  苏州: { lat: 31.2989, lon: 120.5853 },
+  青岛: { lat: 36.0671, lon: 120.3826 },
+  厦门: { lat: 24.4798, lon: 118.0894 },
+  长沙: { lat: 28.2282, lon: 112.9388 },
+  昆明: { lat: 25.0389, lon: 102.7183 },
+  哈尔滨: { lat: 45.8038, lon: 126.5349 },
+  沈阳: { lat: 41.8057, lon: 123.4315 },
+  大连: { lat: 38.914, lon: 121.6147 },
+  郑州: { lat: 34.7466, lon: 113.6253 },
+  济南: { lat: 36.6512, lon: 117.12 },
+  福州: { lat: 26.0745, lon: 119.2965 },
+  合肥: { lat: 31.8206, lon: 117.2272 },
+  南昌: { lat: 28.6829, lon: 115.8582 },
+  贵阳: { lat: 26.647, lon: 106.6302 },
+  南宁: { lat: 22.817, lon: 108.3665 },
+  海口: { lat: 20.044, lon: 110.1999 },
+  三亚: { lat: 18.2528, lon: 109.5119 },
+  拉萨: { lat: 29.65, lon: 91.1 },
+  乌鲁木齐: { lat: 43.8256, lon: 87.6168 },
+  银川: { lat: 38.4872, lon: 106.2309 },
+  西宁: { lat: 36.6171, lon: 101.7782 },
+  呼和浩特: { lat: 40.8426, lon: 111.7492 },
+  太原: { lat: 37.8706, lon: 112.5489 },
+  石家庄: { lat: 38.0428, lon: 114.5149 },
+  长春: { lat: 43.8171, lon: 125.3235 },
+  宁波: { lat: 29.8683, lon: 121.544 },
+  无锡: { lat: 31.4912, lon: 120.3119 },
+  佛山: { lat: 23.0215, lon: 113.1214 },
+  东莞: { lat: 23.0207, lon: 113.7518 },
+  珠海: { lat: 22.271, lon: 113.5767 },
+  桂林: { lat: 25.2736, lon: 110.29 },
+  丽江: { lat: 26.8721, lon: 100.2299 },
+  大理: { lat: 25.6065, lon: 100.2676 },
+  敦煌: { lat: 40.1421, lon: 94.6619 },
+  天水: { lat: 34.5809, lon: 105.7249 },
+  台北: { lat: 25.033, lon: 121.5654 },
+  高雄: { lat: 22.6273, lon: 120.3014 },
+  香港: { lat: 22.3193, lon: 114.1694 },
+  澳门: { lat: 22.1987, lon: 113.5439 },
+  东京: { lat: 35.6762, lon: 139.6503 },
+  京都: { lat: 35.0116, lon: 135.7681 },
+  大阪: { lat: 34.6937, lon: 135.5023 },
+  首尔: { lat: 37.5665, lon: 126.978 },
+  新加坡: { lat: 1.3521, lon: 103.8198 },
+  曼谷: { lat: 13.7563, lon: 100.5018 },
+  巴黎: { lat: 48.8566, lon: 2.3522 },
+  伦敦: { lat: 51.5074, lon: -0.1278 },
+  纽约: { lat: 40.7128, lon: -74.006 },
+  洛杉矶: { lat: 34.0522, lon: -118.2437 },
+  悉尼: { lat: -33.8688, lon: 151.2093 },
+};
+
+const openMeteoGeoCache = new Map<string, { lat: number; lon: number }>();
+
+function normOpenMeteoCityKey(city: string): string {
+  const s = String(city || '').trim();
+  if (!s) return '';
+  if (BUILTIN_CITY_COORDS[s]) return s;
+  const stripped = s.replace(/(特别行政区|自治州|地区|盟|市)$/, '').trim();
+  return stripped || s;
+}
+
+async function resolveOpenMeteoCoords(
+  city: string,
+  timeoutMs: number,
+): Promise<{ lat: number; lon: number } | null> {
+  const key = normOpenMeteoCityKey(city);
+  if (!key) return null;
+  const builtin = BUILTIN_CITY_COORDS[key];
+  if (builtin) return builtin;
+  const cached = openMeteoGeoCache.get(key);
+  if (cached) return cached;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  (timer as { unref?: () => void }).unref?.();
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(key)}&count=1&language=zh&format=json`;
+    const res = await fetch(url, {
+      headers: { accept: 'application/json', 'User-Agent': 'coopani-world-life (desktop companion)' },
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const j: any = await res.json().catch(() => null);
+    const first = Array.isArray(j?.results) ? j.results[0] : null;
+    const lat = Number(first?.latitude);
+    const lon = Number(first?.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const coords = { lat, lon };
+    openMeteoGeoCache.set(key, coords);
+    return coords;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 免 Key 直连 Open-Meteo 实时天气接口（与环游世界同源）。
+ * - 常用城市走内置经纬度表（零额外请求），其余城市自动走 Open-Meteo Geocoding 并缓存坐标；
+ * - 默认超时 12 秒，失败必返回可定位错误说明（绝不静默返回空）。
+ */
+export async function fetchOpenMeteoWeather(
+  city: string,
+  timeoutMs = OPEN_METEO_TIMEOUT_MS,
+): Promise<ExternalWeatherResult> {
+  const cleanCity = String(city || '').trim();
+  if (!cleanCity) return { ok: false, error: '缺少城市名称' };
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.max(500, Math.min(20_000, Math.round(timeoutMs)))
+    : OPEN_METEO_TIMEOUT_MS;
+
+  const coords = await resolveOpenMeteoCoords(cleanCity, Math.min(ms, 8_000));
+  if (!coords) {
+    return { ok: false, error: `Open-Meteo 未解析到「${cleanCity}」的经纬度` };
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  (timer as { unref?: () => void }).unref?.();
+  try {
+    const params = new URLSearchParams({
+      latitude: String(coords.lat),
+      longitude: String(coords.lon),
+      current: 'weather_code,temperature_2m,wind_speed_10m',
+      daily: 'weather_code,temperature_2m_max,temperature_2m_min',
+      timezone: 'auto',
+      forecast_days: '1',
+    });
+    const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`, {
+      headers: { accept: 'application/json', 'User-Agent': 'coopani-world-life (desktop companion)' },
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Open-Meteo HTTP ${res.status}` };
+    }
+    const j: any = await res.json().catch(() => null);
+    const cur = j?.current;
+    const codeRaw = cur?.weather_code ?? j?.daily?.weather_code?.[0];
+    const code = Number(codeRaw);
+    if (!Number.isFinite(code)) {
+      return { ok: false, error: `Open-Meteo 未返回「${cleanCity}」有效天气码` };
+    }
+    const rawWeather = WMO_WEATHER_TEXT[code] ?? '阴';
+    const windSpeed = Number(cur?.wind_speed_10m ?? 0);
+    let sky = skyFromExternal(rawWeather);
+    if ((sky === '晴' || sky === '多云') && Number.isFinite(windSpeed) && windSpeed >= 30) {
+      sky = '起风';
+    }
+    const tempVal = cur?.temperature_2m ?? j?.daily?.temperature_2m_max?.[0];
+    const tempNum = Number(tempVal);
+    const temperature = Number.isFinite(tempNum) ? Math.round(tempNum * 10) / 10 : undefined;
+    return {
+      ok: true,
+      city: cleanCity,
+      sky,
+      rawWeather,
+      ...(temperature !== undefined ? { temperature } : {}),
+      source: 'Open-Meteo',
+    };
+  } catch (e: unknown) {
+    const msg = e instanceof Error && e.name === 'AbortError'
+      ? `Open-Meteo 请求超时（>${ms}ms）`
+      : (e instanceof Error && e.message ? `Open-Meteo 连接失败（${e.message}）` : 'Open-Meteo 连接失败');
+    return { ok: false, error: msg };
+  } finally {
+    clearTimeout(timer);
+  }
 }

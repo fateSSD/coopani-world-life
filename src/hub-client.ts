@@ -913,6 +913,7 @@ export async function hubCreateListing(
     freshVeg?: boolean;
     note?: string;
     effects?: StallEffects;
+    boothTier?: 'free' | 'prime' | 'flagship';
   },
   timeoutMs = 4000,
 ): Promise<{
@@ -947,13 +948,14 @@ export async function hubCreateListing(
       meta: {
         freshVeg: Boolean(payload.freshVeg),
         ...(payload.note ? { note: payload.note } : {}),
+        ...(payload.boothTier && payload.boothTier !== 'free' ? { boothTier: payload.boothTier } : {}),
       },
     },
     timeoutMs,
   });
   if (!res.ok || !res.data) {
     if (res.errorCode === 'STALL_LIMIT_REACHED') {
-      return { ok: false, reason: '你在鱼市街同时在架的摊位已经满 3 个了，先等卖完或下架再挂。' };
+      return { ok: false, reason: res.errorMessage || '你在鱼市街同时在架的摊位已经满额了，先等卖完、下架旧摊位，或租用高级收费摊位扩充格位。' };
     }
     return { ok: false, reason: res.errorMessage };
   }

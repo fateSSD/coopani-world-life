@@ -55,7 +55,7 @@ test('二期收尾：journey-public.json 四格对齐与 day/wants/relation 三�
     assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
 
     const careerSnap = await ui.invoke('career', 'snapshot');
-    assert.equal(careerSnap.career.certs.length, 16);
+    assert.equal(careerSnap.career.certs.length, 18);
     assert.ok(careerSnap.career.recipes.some((r) => r.id === 'roast_sweet_potato' && r.unlocked === true));
     assert.ok(careerSnap.career.recipes.some((r) => r.id === 'tomato_beef_stew' && r.unlocked === false));
 
@@ -118,14 +118,17 @@ test('三期成长与 G 类轻载具闭环：life_learn 培训/购车、装备�
   assert.equal(gateNoBike.ok, false);
   assert.match(gateNoBike.reason ?? '', /二手电动车/);
 
-  // 参加培训班 + 买电动车
+  // 参加培训班（60 分钟限时下课结算）+ 买电动车
   const course = applyLearn(s, '安全路况与跑单课', tAfterCert);
   assert.equal(course.ok, true);
   assert.equal(course.kind, 'course');
+  assert.equal(course.pending, true);
+  const tAfterCourse = new Date(tAfterCert.getTime() + (course.minutes ?? 60) * 60_000);
+  advance(s, tAfterCourse);
   assert.equal(s.skills.driving, 12);
   assert.equal(s.trained.driving, 1);
 
-  const buyBike = applyLearn(s, '二手电动车', tAfterCert);
+  const buyBike = applyLearn(s, '二手电动车', tAfterCourse);
   assert.equal(buyBike.ok, true);
   assert.equal(buyBike.kind, 'equip');
   assert.ok(s.gear.includes('ebike'));
@@ -137,18 +140,18 @@ test('三期成长与 G 类轻载具闭环：life_learn 培训/购车、装备�
     source: 'act',
     text: '精神饱满',
     kind: 'good',
-    expiresAt: new Date(tAfterCert.getTime() + 8 * 3_600_000).toISOString(),
+    expiresAt: new Date(tAfterCourse.getTime() + 8 * 3_600_000).toISOString(),
   });
 
   // 正式开工：初始化 shift 状态，收工（gradeRoll=0.99 漂亮）拿 1.6× 报酬并结算 shiftSummary
-  const workStart = applyWork(s, '跑平台送外卖', tAfterCert, 'home');
+  const workStart = applyWork(s, '跑平台送外卖', tAfterCourse, 'home');
   assert.equal(workStart.ok, true);
   assert.equal(workStart.materialPaid, 8);
   assert.equal(s.shift?.jobId, 'rider_delivery');
   assert.equal(s.shift?.vehicleId, 'ebike');
 
   const cashBeforeDone = s.money.cash;
-  const end = new Date(tAfterCert.getTime() + 240 * 60_000);
+  const end = new Date(tAfterCourse.getTime() + 240 * 60_000);
   const res = advance(s, end, { gradeRoll: 0.99 });
   assert.equal(res.completed.length, 1);
   assert.equal(res.completed[0].gradeLabel, '漂亮');
@@ -1273,7 +1276,7 @@ test('经济闭环与 UI（P2.5）：种菜进储物篮 → 五赛道扣本摆�
     assert.match(blockedProduce.text, /自产鲜蔬储备不足/);
 
     const planted = await farmTool.handler({ action: 'plant', seed: '香葱' });
-    assert.match(planted.text, /种进家里种植槽/);
+    assert.match(planted.text, /种进家里土地/);
     curNow = new Date(curNow.getTime() + 97 * 3_600_000);
     const harvested = await farmTool.handler({ action: 'harvest' });
     assert.match(harvested.text, /收成了.*香葱.*放进家里储物篮/);
@@ -2781,7 +2784,7 @@ test('她惦记的自动记账（买家伙/考证/搬家遇阻写入与办成消
     const nowRoot = fakeDoc.createElement('div');
     fakeDoc.body.append(nowRoot);
     await panels.now.mount({ root: nowRoot, language: 'zh', invoke: async () => snap, timeout: () => 0 });
-    assert.match(nowRoot.textContent, /好心情加持：/);
+    assert.match(nowRoot.textContent, /(?:心情不错|惬意舒展|心静专注|干劲满满|心情明快|好心情)加成：/);
     assert.match(nowRoot.textContent, /舟山（环游心愿）/);
     assert.match(nowRoot.textContent, /大理（环游心愿）/);
 
@@ -2808,7 +2811,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
   const { join } = await import('node:path');
 
   // 1) 101 个职业与零鱼肉忌讳校验
-  assert.equal(JOBS.length, 101, 'JOBS 应扩充到 101 项');
+  assert.equal(JOBS.length, 107, 'JOBS 应扩充到 107 项');
   for (const jb of JOBS) {
     assert.doesNotMatch(jb.name, /鱼肉|生鱼|鱼排|鱼丸|烤鱼|鱼汤|水煮鱼|刺身/);
     assert.ok(jb.pay > 0 && jb.minutes > 0);
@@ -2850,7 +2853,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
   assert.equal(sHigh.cookedDishes[0].qualityLabel, '臻品');
 
   const overview = buildCareerOverview(sHigh);
-  assert.equal(overview.jobs.length, 101);
+  assert.equal(overview.jobs.length, 107);
   assert.equal(overview.workOutputs.length, 1);
 
   // 3) 过劳生病门禁（禁外出打工/逛街，放行在家休息与农牧照料）+ 每日照料与 World 广播
@@ -2982,7 +2985,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     const careerRoot = fakeDoc.createElement('div');
     await panels.career.mount({ root: careerRoot, language: 'zh', invoke: async () => careerSnap, timeout: () => 0 });
     assert.match(careerRoot.textContent, /七大职业工坊与特色工作台/);
-    assert.match(careerRoot.textContent, /101 项/);
+    assert.match(careerRoot.textContent, /107 项/);
     for (const [sid, expectWord] of [
       ['photo', '暗房胶片冲印'],
       ['craft', '亚麻刺绣手作'],
@@ -3218,8 +3221,8 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
 
-  assert.equal(JOBS.length, 101);
-  assert.equal(CERTS.length, 16);
+  assert.equal(JOBS.length, 107);
+  assert.equal(CERTS.length, 18);
   for (const id of ['pharmacy_clerk', 'clinic_assistant', 'rehab_therapist', 'community_doctor']) {
     assert.ok(JOBS.some((j) => j.id === id), `缺少医疗岗位 ${id}`);
   }
@@ -3283,11 +3286,14 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
   assert.equal(learnEq.paid, 480);
   const learnCourse = applyLearn(sBuff, '家常菜与火候班', t0, { studyKnowMult: 1.5, trainExpMult: 1.5 });
   assert.equal(learnCourse.ok, true);
+  assert.equal(learnCourse.pending, true);
+  const tAfterLearn = new Date(t0.getTime() + (learnCourse.minutes ?? 60) * 60_000);
+  advance(sBuff, tAfterLearn);
   assert.equal(sBuff.skills.cooking, 18);
   assert.ok(sBuff.knowledge > 4);
-  const cBonus = applyCert(sBuff, '健康证', t0, 0.5, { passBonus: 0.25 });
+  const cBonus = applyCert(sBuff, '健康证', tAfterLearn, 0.5, { passBonus: 0.25 });
   assert.equal(cBonus.ok, true);
-  advance(sBuff, new Date(t0.getTime() + (cBonus.minutes ?? 45) * 60_000));
+  advance(sBuff, new Date(tAfterLearn.getTime() + (cBonus.minutes ?? 45) * 60_000));
   assert.ok(sBuff.job.certs.includes('健康证'));
 
   // 4) 生病事件防指代混淆 + life_public.townBuffs.travelFareMult + JOURNEY_AMAP_KEY 高德直连 + 一键填入总服

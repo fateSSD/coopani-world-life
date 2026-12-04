@@ -6,6 +6,60 @@ import { deflateSync, inflateSync } from 'node:zlib';
 
 export const WATERMARK_CROP_RATIO = 0.08;
 const QWEN_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
+const GEMINI_DEFAULT_MODEL = 'gemini-2.5-flash-image';
+
+const GEMINI_ASPECT_RATIOS: ReadonlyArray<readonly [string, number]> = [
+  ['1:1', 1],
+  ['16:9', 16 / 9],
+  ['9:16', 9 / 16],
+  ['4:3', 4 / 3],
+  ['3:4', 3 / 4],
+  ['3:2', 3 / 2],
+  ['2:3', 2 / 3],
+  ['5:4', 5 / 4],
+  ['4:5', 4 / 5],
+  ['21:9', 21 / 9],
+];
+
+export function geminiAspectRatioOf(size: string | undefined): string {
+  const s = String(size ?? '').trim();
+  if (!s) return '1:1';
+  const rm = /^(\d{1,2})\s*:\s*(\d{1,2})$/.exec(s);
+  if (rm) {
+    const exact = `${Number(rm[1])}:${Number(rm[2])}`;
+    if (GEMINI_ASPECT_RATIOS.some(([k]) => k === exact)) return exact;
+  }
+  const wh = /^(\d{2,5})\s*[x×*]\s*(\d{2,5})$/i.exec(s);
+  if (!wh) return '1:1';
+  const w = Number(wh[1]);
+  const h = Number(wh[2]);
+  if (!(w > 0 && h > 0)) return '1:1';
+  const target = w / h;
+  let best = '1:1';
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const [label, r] of GEMINI_ASPECT_RATIOS) {
+    const diff = Math.abs(Math.log(target / r));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = label;
+    }
+  }
+  return best;
+}
+
+function buildGeminiGenerateUrl(base: string, model: string): string {
+  if (/:generateContent$/i.test(base)) return base;
+  const cleanModel = model.replace(/^models\//i, '').trim() || GEMINI_DEFAULT_MODEL;
+  const encoded = encodeURIComponent(cleanModel);
+  if (/\/v1(beta)?$/i.test(base)) return `${base}/models/${encoded}:generateContent`;
+  return `${base}/v1beta/models/${encoded}:generateContent`;
+}
+
+function parseDataUriInline(dataUri: string): { mimeType: string; data: string } | null {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUri);
+  if (!m) return null;
+  return { mimeType: m[1].toLowerCase(), data: m[2] };
+}
 
 export function isGptImageModel(model: string): boolean {
   return /^(gpt-image|chatgpt-image)/i.test(String(model ?? '').trim());
@@ -28,17 +82,18 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
   return { blob: new Blob([buf], { type: mime }), filename: `ref-${idx + 1}.${ext}` };
 }
 
-/** 判断后端是否会显式尊重 `watermark: false` 或原生无水印（如千问 / 豆包方舟 / OpenAI GPT 图像模型）。 */
+/** 判断后端是否会显式尊重 `watermark: false` 或原生无水印（如千问 / Gemini / 豆包方舟 / OpenAI GPT 图像模型）。 */
 export function isNoWatermarkLifeBackend(
   backend: { api?: string; model?: string; protocol?: string },
   preset?: string,
 ): boolean {
-  if (/^qwen/i.test(String(backend.protocol ?? ''))) return true;
-  if (String(preset ?? '').trim() === 'doubao') return true;
+  if (/^(qwen|gemini)/i.test(String(backend.protocol ?? ''))) return true;
+  const p = String(preset ?? '').trim();
+  if (p === 'doubao' || p === 'gemini') return true;
   const host = String(backend.api ?? '').toLowerCase();
   const model = String(backend.model ?? '').toLowerCase();
   if (isGptImageModel(model)) return true;
-  return /volces\.com|ark\.cn-beijing/.test(host) || /doubao-seedream|seedream/.test(model);
+  return /volces\.com|ark\.cn-beijing|generativelanguage\.googleapis\.com/.test(host) || /doubao-seedream|seedream/.test(model);
 }
 
 /**
@@ -57,7 +112,7 @@ export function shouldCropLifeWatermark(
 }
 
 export interface CloudPhotoRequest {
-  protocol: 'openai' | 'qwen';
+  protocol: 'openai' | 'qwen' | 'gemini';
   api: string;
   key: string;
   model: string;
@@ -112,6 +167,20 @@ function combineSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
 function firstCloudImage(payload: unknown): { b64_json?: string; url?: string } | null {
   if (!payload || typeof payload !== 'object') return null;
   const obj = payload as Record<string, unknown>;
+  if (Array.isArray(obj.candidates)) {
+    for (const cand of obj.candidates) {
+      const parts = (cand as { content?: { parts?: unknown } } | null)?.content?.parts;
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts) {
+        if (!part || typeof part !== 'object') continue;
+        const p = part as Record<string, unknown>;
+        const inline = (p.inlineData ?? p.inline_data) as Record<string, unknown> | undefined;
+        if (inline && typeof inline.data === 'string' && inline.data) {
+          return { b64_json: inline.data };
+        }
+      }
+    }
+  }
   if (Array.isArray(obj.data) && obj.data[0] && typeof obj.data[0] === 'object') {
     return obj.data[0] as { b64_json?: string; url?: string };
   }
@@ -126,28 +195,52 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
   const base = req.api.trim().replace(/\/+$/, '');
   if (!base) throw new Error('生图服务地址未填写');
   const isQwen = req.protocol === 'qwen';
-  const url = isQwen
-    ? (/multimodal-generation\/generation$/.test(base) ? base : `${base}${QWEN_PATH}`)
-    : `${base}/images/generations`;
-
+  const isGemini = req.protocol === 'gemini';
   const timeout = req.timeoutMs ?? 90_000;
   const refs = (req.refs ?? []).filter((u) => typeof u === 'string' && u.startsWith('data:image/'));
   const explicitModel = req.model.trim();
-  const modelName = explicitModel || (isQwen ? 'qwen-image-3.0-pro' : 'gpt-image-1');
-  const useOpenAiEdits = refs.length > 0 && isOpenAiEditsBackend(base, explicitModel, isQwen);
+  const modelName = explicitModel || (isQwen ? 'qwen-image-3.0-pro' : (isGemini ? GEMINI_DEFAULT_MODEL : 'gpt-image-1'));
+  const url = isQwen
+    ? (/multimodal-generation\/generation$/.test(base) ? base : `${base}${QWEN_PATH}`)
+    : (isGemini ? buildGeminiGenerateUrl(base, modelName) : `${base}/images/generations`);
+  const useOpenAiEdits = refs.length > 0 && !isGemini && isOpenAiEditsBackend(base, explicitModel, isQwen);
   let withRefs = refs.length > 0;
   let sizeField: 'size' | 'image_size' | null = 'size';
   let withFormat = true;
   let withN = true;
   let withWatermark = true;
   let withQwenSize = true;
-  const sizeValue = req.size.trim() || (isQwen ? '1024x1024' : '2048x2048');
+  let withGeminiAspect = true;
+  const sizeValue = req.size.trim() || (isQwen || isGemini ? '1024x1024' : '2048x2048');
 
   const authHeaders: Record<string, string> = {};
-  if (req.key.trim()) authHeaders.authorization = `Bearer ${req.key.trim()}`;
+  if (req.key.trim()) {
+    if (isGemini) authHeaders['x-goog-api-key'] = req.key.trim();
+    else authHeaders.authorization = `Bearer ${req.key.trim()}`;
+  }
   const headers: Record<string, string> = { 'content-type': 'application/json', ...authHeaders };
 
   const buildPayload = (): Record<string, unknown> => {
+    if (isGemini) {
+      const parts: Record<string, unknown>[] = [];
+      if (withRefs) {
+        for (const u of refs.slice(0, 6)) {
+          const inline = parseDataUriInline(u);
+          if (inline) parts.push({ inlineData: inline });
+        }
+      }
+      parts.push({ text: req.prompt });
+      const generationConfig: Record<string, unknown> = {
+        responseModalities: ['TEXT', 'IMAGE'],
+      };
+      if (withGeminiAspect) {
+        generationConfig.imageConfig = { aspectRatio: geminiAspectRatioOf(sizeValue) };
+      }
+      return {
+        contents: [{ role: 'user', parts }],
+        generationConfig,
+      };
+    }
     if (isQwen) {
       const parameters: Record<string, unknown> = {};
       if (withQwenSize) parameters.size = sizeValue.replace(/[×xX]/g, '*');
@@ -228,8 +321,16 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
     res = await post(buildPayload());
     for (let i = 0; i < 3 && res.status === 400; i += 1) {
       const peek = (await res.clone().text()).slice(0, 400);
-      const snap = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}`;
-      if (isQwen) {
+      const snap = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}|${withGeminiAspect}`;
+      if (isGemini) {
+        if (withGeminiAspect && /imageConfig|image_config|aspectRatio|aspect_ratio|unknown name|invalid json|generationConfig/i.test(peek)) {
+          withGeminiAspect = false;
+        } else if (withRefs) {
+          withRefs = false;
+        } else if (withGeminiAspect) {
+          withGeminiAspect = false;
+        }
+      } else if (isQwen) {
         if (withQwenSize && /size|尺寸|分辨率|像素|resolution/i.test(peek)) withQwenSize = false;
         else if (withRefs && /image|refer|multimodal|编辑|图片|参考/i.test(peek)) withRefs = false;
       } else if (/image_size/i.test(peek) && sizeField !== 'image_size') {
@@ -245,7 +346,7 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
       } else if (/size|尺寸|分辨率/i.test(peek) && sizeField !== null) {
         sizeField = null;
       }
-      if (snap === `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}`) break;
+      if (snap === `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}|${withGeminiAspect}`) break;
       res = await post(buildPayload());
     }
   }

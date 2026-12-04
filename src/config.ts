@@ -12,7 +12,7 @@ import type { WorldSection } from 'cortico/world.ts';
  */
 export const LIFE_ID = 'life';
 
-export type WeatherMode = 'auto' | 'amap' | 'external' | 'builtin';
+export type WeatherMode = 'auto' | 'openmeteo' | 'amap' | 'external' | 'builtin';
 
 export type WeatherSky = '晴' | '多云' | '小雨' | '起风';
 
@@ -78,7 +78,7 @@ export interface LifeConfigSection extends WorldSection {
   hubTownId: string;
   /** 她住的那座城由哪台服务器定。填了 = 覆盖上面那座（支持单个 URL 或逗号/换行分隔多台，留位置兼容 F1 联邦）。 */
   townUrl: string | string[];
-  /** 天气模式：auto（外部服务/高德自动探测优先，失败回退内置）/ amap（高德直连）/ external（外部服务优先）/ builtin（仅内置）。 */
+  /** 天气模式：auto（外部服务/高德优先，未配置或高德失败自动走 Open-Meteo 实时天气，断网回退内置）/ openmeteo（免 Key 实时天气）/ amap（高德直连）/ external（外部服务优先）/ builtin（仅内置）。 */
   weatherMode: WeatherMode;
   /** 外部天气服务根地址（不带 `/now`，如 `http://127.0.0.1:7791`；留空不发请求）。 */
   weatherUrl: string;
@@ -90,6 +90,10 @@ export interface LifeConfigSection extends WorldSection {
   tickMs: number;
   /** 阈值提醒的密度。 */
   notify: 'off' | 'once' | 'always';
+  /** 做完事（锻炼、串门、读书、下厨等）或打工下班后是否主动开口聊感受与下一步打算（默认开）。 */
+  speakOnDone: boolean;
+  /** 是否启用生活日记（默认开；关闭后不再提示或写入生活日记，避免与其他插件日记重叠，已有日记仍可读）。 */
+  diaryEnabled: boolean;
   /** 生活日记保存目录。留空 = 存在本机 dataDir/life-diary；填了 = 存到指定目录（如同步盘）。 */
   diaryDir: string;
   /** 四分类参考素材库保存目录。留空 = 存在本机 dataDir/image-library；填了 = 存到指定目录。 */
@@ -161,6 +165,8 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   weatherTimeoutMs: 2500,
   tickMs: 60_000,
   notify: 'once',
+  speakOnDone: true,
+  diaryEnabled: true,
   diaryDir: '',
   libraryDir: '',
   dailyGiftCap: 500,
@@ -228,14 +234,15 @@ export function lifeConfigGroups(): ConfigGroup[] {
         'worlds.life.weatherMode': {
           type: 'string',
           title: '天气来源模式',
-          enum: ['auto', 'amap', 'external', 'builtin'],
+          enum: ['auto', 'openmeteo', 'amap', 'external', 'builtin'],
           enumNames: [
-            '自动（外部服务 / 高德优先，失败回退内置）',
+            '自动（外部服务 / 高德优先，默认免 Key 走 Open-Meteo，断网回退内置）',
+            'Open-Meteo 实时天气（免 Key，全球城市开箱即用）',
             '高德天气直连（自动复用高德 Key，失联兜底）',
             '外部天气服务优先（失联时兜底并红灯提示）',
             '仅用内置',
           ],
-          description: '决定天气晴雨从哪里拿：推荐保持「自动」，配了外部服务或高德 Key（支持自动复用环游世界 JOURNEY_AMAP_KEY）即同步真实天象，没配或连不上时回退内置节气天气。',
+          description: '决定天气晴雨从哪里拿：推荐保持「自动」，配了外部服务或高德 Key（支持自动复用环游世界 JOURNEY_AMAP_KEY）即优先使用，没配 Key 或高德受限时默认像环游世界一样走免 Key 的 Open-Meteo 实时天气，断网再回退内置节气天气。',
           'x-hot': true,
         },
         'worlds.life.amapKey': {
@@ -275,6 +282,20 @@ export function lifeConfigGroups(): ConfigGroup[] {
           enum: ['off', 'once', 'always'],
           enumNames: ['不提醒', '一天一次', '每次都提醒'],
           description: '饱腹、精力等五条需求掉到 30 以下时是否开口提醒（推荐「一天一次」，避免一直催）。',
+          'x-hot': true,
+        },
+        'worlds.life.speakOnDone': {
+          type: 'boolean',
+          title: '做完事/下班后主动开口',
+          description: '打开后，锻炼、串门、下厨、出门或打工下班结束时会主动开口聊聊感受、赚了多少钱累不累，以及接下来想去干嘛（例如刚锻炼完去洗个澡）。关闭后静默结算。',
+          default: true,
+          'x-hot': true,
+        },
+        'worlds.life.diaryEnabled': {
+          type: 'boolean',
+          title: '启用生活日记',
+          description: '关闭后不再提醒她写生活日记，也不再通过 life_diary_write 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
+          default: true,
           'x-hot': true,
         },
         'worlds.life.diaryDir': {
