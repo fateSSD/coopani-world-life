@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2.1.13 — 2026-12-04（第一轮零损 Token 瘦身、默认开关与预算守门单测）
+
+- **第一轮零损 Token 瘦身（默认常驻基线 `14,964 → 7,039 tok`，降幅 `52.96%`）**：
+  - 新增静态配置项 `allowModelManageMedia`（默认 `false`）：默认不向模型注册低频管理类工具 `life_library` 与 `life_prompt_modules`（默认工具数 `35 → 33`），日常自拍工具 `life_photo` 与前端面板素材库/提示词管理功能保持 100% 完整可用；开启该开关后恢复注册（`src/config.ts`、`src/world.ts`）。
+  - 按「单处真相」原则精简全部 35 个工具 Schema 的 `description` 与参数说明，去除 `life_rhythm_prefer` 三组重复的 7 枚举数组并保留严格运行时校验；重写 `ENV_PROMPT.md`（移除与 Schema 重复的工具速查表），精简 `src/library.ts` 的 `summaryLine()` 及 `envPromptVars()` 空态冗余提示，并重新同步全量 `describe.json`。
+  - 补齐按需查询回执：`life_cert` 取消必填 `cert` 并支持 `action: "list"` 返回全部 18 证费用、耗时与见识门槛；`life_farm` 与 `life_ranch` 统一支持 `action: "list"` 输出完整清单元数据，实现零玩法、零信息损失。
+- **新增自动化 Token 预算守门单测与面板缓存三同步**：
+  - 新增 `test/token-budget.test.mjs`，覆盖默认配置工具数、Schema 与 `ENV_PROMPT.md` Token 上限、开关正反态及 `list` 回执完备性，防止后续迭代反弹；
+  - `web/panel-2.1.12.js` 同步升级为 `web/panel-2.1.13.js`。
+
 ## 2.1.12 — 2026-12-04（鱼市街租摊前连通性防白扣校验、老服高级摊位/远端下架打通与超时放宽）
 
 - **租用高级收费摊位前先验连通性，断联绝不扣钱（`src/world.ts`）**：

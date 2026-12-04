@@ -1,8 +1,8 @@
 {
   "name": "coopani-world-life",
-  "version": "2.1.12",
+  "version": "2.1.13",
   "type": "module",
-  "description": "模拟鱼生 v2.1.11 · 101职业含艺术赛道、五分区家园45件装饰、双账户钱包、六大学识、家庭账本、创意工坊，以及原生生活生图与模块化提示词（原作者 frost77r）。（需 Coopani 0.2.22+｜QQ 群 284525159）",
+  "description": "模拟鱼生 v2.1.13 · 101职业含艺术赛道、五分区家园45件装饰、双账户钱包、六大学识、家庭账本、创意工坊，以及原生生活生图与模块化提示词（原作者 frost77r）。（需 Coopani 0.2.22+｜QQ 群 284525159）",
   "author": {
     "name": "Mr.Q"
   },
@@ -38,7 +38,7 @@
     "api": 6,
     "displayName": "模拟鱼生",
     "describe": "describe.json",
-    "webUiClient": "web/panel-2.1.12.js",
+    "webUiClient": "web/panel-2.1.13.js",
     "tags": [
       "companion",
       "internal-state"
@@ -46,11 +46,11 @@
     "locales": {
       "zh": {
         "displayName": "模拟鱼生",
-        "description": "让桌宠有自己真正在过的小日子（需 Coopani 0.2.22+｜QQ 群 284525159）。\n\n- **芦苇色 6 主导航可扩展界面（`web/panel-2.1.12.js` + `UiSnapshotV2`）**：以「此刻 / 家园 / 生计 / 成长 / 信箱 / 扩展」6 主导航（含独立双栏信箱与 5 旧路由升级兼容）＋二级胶囊＋通用阅览弹窗重构全界面；三区吸顶顶栏分离主城与此刻所在，补齐睡眠/活动每秒实时进度条、睡眠状态提示、城市特色职业与特产高亮及 4/5 期声明式只读插槽（生活决策只读，资产/配置/农牧打理可手点）。\n- **101 职业、16 证书、音乐美术赛道与差异化周期奖金**：在原有 69 职业基础上新增 32 项艺术（音乐/美术）岗位与 2 张执业证、7 项艺术器材保养；3/5/7 班周期绩效奖金与在途证书绝不作废机制保障稳定发展。\n- **双账户防洗白、家庭账本与创意工坊**：自有资金与零花钱严格隔离，小额手信上限 80 元/单趟 150 元且禁止转卖；{dataDir}/mods/ 支持外挂扩展包与个人笔记本。\n- **原生生活生图、独立相册与模块化提示词（原作者 frost77r）**：内置云端（Doubao/OpenAI/Qwen）与本地 ComfyUI 生图（共享 `JOURNEY_IMAGE_KEY`）、四分类参考素材库面部隔离、20 模块提示词引擎、AI 草稿差异审阅与一键从环游世界导入身份模块，以及独立生活相册与客厅照片墙联动。\n- **七大职业工坊 56 项产出、五分区家园与六大学识**：新增声乐录编台与丹青画案扩编至 7 座工坊×8 项=56 项产出（自用享 2 槽 Buff/旅途便携/摆摊/入展柜四选一），45 件家具共享合并硬上限、35 农植×3 肥料×20 养殖×3 特种精料与柔和作息节律。"
+        "description": "让桌宠有自己真正在过的小日子（需 Coopani 0.2.22+｜QQ 群 284525159）。\n\n- **芦苇色 6 主导航可扩展界面（`web/panel-2.1.13.js` + `UiSnapshotV2`）**：以「此刻 / 家园 / 生计 / 成长 / 信箱 / 扩展」6 主导航（含独立双栏信箱与 5 旧路由升级兼容）＋二级胶囊＋通用阅览弹窗重构全界面；三区吸顶顶栏分离主城与此刻所在，补齐睡眠/活动每秒实时进度条、睡眠状态提示、城市特色职业与特产高亮及 4/5 期声明式只读插槽（生活决策只读，资产/配置/农牧打理可手点）。\n- **101 职业、16 证书、音乐美术赛道与差异化周期奖金**：在原有 69 职业基础上新增 32 项艺术（音乐/美术）岗位与 2 张执业证、7 项艺术器材保养；3/5/7 班周期绩效奖金与在途证书绝不作废机制保障稳定发展。\n- **双账户防洗白、家庭账本与创意工坊**：自有资金与零花钱严格隔离，小额手信上限 80 元/单趟 150 元且禁止转卖；{dataDir}/mods/ 支持外挂扩展包与个人笔记本。\n- **原生生活生图、独立相册与模块化提示词（原作者 frost77r）**：内置云端（Doubao/OpenAI/Qwen）与本地 ComfyUI 生图（共享 `JOURNEY_IMAGE_KEY`）、四分类参考素材库面部隔离、20 模块提示词引擎、AI 草稿差异审阅与一键从环游世界导入身份模块，以及独立生活相册与客厅照片墙联动。\n- **七大职业工坊 56 项产出、五分区家园与六大学识**：新增声乐录编台与丹青画案扩编至 7 座工坊×8 项=56 项产出（自用享 2 槽 Buff/旅途便携/摆摊/入展柜四选一），45 件家具共享合并硬上限、35 农植×3 肥料×20 养殖×3 特种精料与柔和作息节律。"
       },
       "en": {
         "displayName": "Simulated Fish Life",
-        "description": "A real everyday life simulation for your desktop companion (Needs Coopani 0.2.22+ · QQ group 284525159).\n\n- **Reed Marsh 6-Tab Extensible UI (`web/panel-2.1.12.js` + `UiSnapshotV2`)**: Reorganizes the UI into 6 fixed main tabs (`now` / `home` / `career` / `growth` / `mail` / `extensions`) with standalone dual-pane inbox and 5 legacy route aliases, separating current place from home city, adding live per-second activity/sleep countdown bars, clear sleeping prefix indicator, city-featured career & specialty highlights, declarative Phase 4/5 mod slots, and honest boundaries (life decisions read-only; asset/config/farm care interactive).\n- **101 Jobs, 16 Certs, Arts Career Track & Cycle Bonuses**: Expands to 101 jobs including 32 music/art gigs, 2 new arts certs, 7 gear maintenance loops, and 3/5/7-shift cycle bonuses with travel-safe cert preservation.\n- **Dual-Account Anti-Laundering Wallet, Household Ledger & Workshop**: Strictly separates ownCash and allowanceCash, supports v2 categorized ledger views, and loads {dataDir}/mods/ packs plus a 40-slot personal recipe notebook.\n- **Native Slice-of-Life Photo Gen & Modular Prompts (by frost77r)**: Supports cloud (Doubao/OpenAI/Qwen) and local ComfyUI backends with shared `JOURNEY_IMAGE_KEY`, facial-only ref isolation, 20-module prompt engine, AI draft diff review, identity import from Journey, standalone album & photo wall.\n- **7 Studios (56 Workbench Items), 5-Room Home Decor & 6-Domain Knowledge**: Adds Music Studio & Art Atelier totaling 56 items with 4-way choice (2-slot Buffs / travel-portable / stall / honor cabinet), 45 home items sharing merged hard caps, 3 fertilizers + 3 special feeds, and soft rhythm."
+        "description": "A real everyday life simulation for your desktop companion (Needs Coopani 0.2.22+ · QQ group 284525159).\n\n- **Reed Marsh 6-Tab Extensible UI (`web/panel-2.1.13.js` + `UiSnapshotV2`)**: Reorganizes the UI into 6 fixed main tabs (`now` / `home` / `career` / `growth` / `mail` / `extensions`) with standalone dual-pane inbox and 5 legacy route aliases, separating current place from home city, adding live per-second activity/sleep countdown bars, clear sleeping prefix indicator, city-featured career & specialty highlights, declarative Phase 4/5 mod slots, and honest boundaries (life decisions read-only; asset/config/farm care interactive).\n- **101 Jobs, 16 Certs, Arts Career Track & Cycle Bonuses**: Expands to 101 jobs including 32 music/art gigs, 2 new arts certs, 7 gear maintenance loops, and 3/5/7-shift cycle bonuses with travel-safe cert preservation.\n- **Dual-Account Anti-Laundering Wallet, Household Ledger & Workshop**: Strictly separates ownCash and allowanceCash, supports v2 categorized ledger views, and loads {dataDir}/mods/ packs plus a 40-slot personal recipe notebook.\n- **Native Slice-of-Life Photo Gen & Modular Prompts (by frost77r)**: Supports cloud (Doubao/OpenAI/Qwen) and local ComfyUI backends with shared `JOURNEY_IMAGE_KEY`, facial-only ref isolation, 20-module prompt engine, AI draft diff review, identity import from Journey, standalone album & photo wall.\n- **7 Studios (56 Workbench Items), 5-Room Home Decor & 6-Domain Knowledge**: Adds Music Studio & Art Atelier totaling 56 items with 4-way choice (2-slot Buffs / travel-portable / stall / honor cabinet), 45 home items sharing merged hard caps, 3 fertilizers + 3 special feeds, and soft rhythm."
       }
     },
     "icon": "assets/icon.png"

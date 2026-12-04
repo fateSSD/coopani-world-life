@@ -215,6 +215,7 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
           imagePreset: 'doubao',
           imageWatermark: 'auto',
           imageUseRefs: true,
+          allowModelManageMedia: true,
         },
         dataDir: tmp,
         botName: 'Chloe',

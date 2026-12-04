@@ -650,8 +650,8 @@ export class ImageLibrary {
   }
 
   summaryLine(): string {
-    const counts = LIBRARY_CATEGORIES.map((c) => `${LIBRARY_CATEGORY_LABEL[c]} ${this.list(c).length}`);
+    const counts = LIBRARY_CATEGORIES.map((c) => `${LIBRARY_CATEGORY_LABEL[c]}${this.list(c).length}`);
     const st = this.getSettings();
-    return `${counts.join(' · ')}（留影策略：${POLICY_LABEL[st.policy]} / 冷却 ${st.cooldownMin}m）`;
+    return `${counts.join(' · ')}（${POLICY_LABEL[st.policy]}/${st.cooldownMin}m）`;
   }
 }

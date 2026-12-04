@@ -134,6 +134,8 @@ export interface LifeConfigSection extends WorldSection {
   imageTimeoutSec: number;
   /** 生活相册保存目录。留空 = dataDir/life-photos；填了可指到同步盘。 */
   photoDir: string;
+  /** 允许模型直接调用工具管理素材库与提示词模块；默认 false 省约 900 tok，面板操作照常可用。 */
+  allowModelManageMedia: boolean;
 }
 
 export function parseTownUrls(raw: string | readonly string[] | undefined | null): string[] {
@@ -187,6 +189,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   imagePromptNode: '',
   imageTimeoutSec: 90,
   photoDir: '',
+  allowModelManageMedia: false,
 });
 
 export function lifeConfigGroups(): ConfigGroup[] {
@@ -319,6 +322,12 @@ export function lifeConfigGroups(): ConfigGroup[] {
           default: 500,
           'x-suffix': '元/天',
           'x-hot': true,
+        },
+        'worlds.life.allowModelManageMedia': {
+          type: 'boolean',
+          title: '允许模型直接管理素材库与提示词模块',
+          description: '默认关闭，每轮可省约 900 token；关闭后仍可在面板自由管理素材库与模块化提示词，且正常使用 life_photo 拍照。',
+          default: false,
         },
       },
     },

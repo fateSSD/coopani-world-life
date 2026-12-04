@@ -21,10 +21,15 @@ function cleanupDir(dir) {
   rmSync(dir, { recursive: true, force: true });
 }
 
-test('describe.json 与 world.tools() 单源对齐，且 life_work 数值与 JOBS/LOAD 一致', () => {
+test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单与 JOBS/LOAD 一致', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-sync-test-'));
   try {
-    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
+    const worldDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
+    const defTools = worldDef.tools();
+    assert.equal(defTools.length, 33, '默认配置工具数应为 33');
+    assert.equal(defTools.some((t) => t.name === 'life_library' || t.name === 'life_prompt_modules'), false, '默认应隐藏模型端素材库与提示词模块管理');
+
+    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true }, dataDir: dir, botName: '大肥鱼' });
     const tools = world.tools();
 
     assert.equal(LIFE_DESCRIBE.tools.length, tools.length, '工具数量不一致');
@@ -49,12 +54,14 @@ test('describe.json 与 world.tools() 单源对齐，且 life_work 数值与 JOB
     assert.ok(dayEv?.tags?.includes('snapshot'), 'life.day 缺少 snapshot 标签');
     assert.ok(handoffEv?.tags?.includes('snapshot'), 'life.handoff 缺少 snapshot 标签');
 
-    const workDesc = tools.find((t) => t.name === 'life_work').description;
-    for (const tier of ['odd', 'skilled', 'certified', 'professional']) {
-      const list = JOBS.filter((j) => j.tier === tier);
-      const minPay = Math.min(...list.map((j) => j.pay));
-      const maxPay = Math.max(...list.map((j) => j.pay));
-      assert.ok(workDesc.includes(`${minPay}–${maxPay}`), `life_work 未包含 ${tier} 真实薪酬区间 ${minPay}–${maxPay}`);
+    const workTool = tools.find((t) => t.name === 'life_work');
+    const workDesc = workTool.description;
+    const workList = await workTool.handler({});
+    assert.match(workList.text, /【当前可接（共 \d+ 项/);
+    assert.match(workList.text, /【暂不可接（共 \d+ 项/);
+    for (const tier of ['odd', 'professional']) {
+      const hit = JOBS.some((j) => j.tier === tier && workList.text.includes(j.name) && workList.text.includes(`日薪 ${j.pay} 元`));
+      assert.ok(hit, `life_work({}) 未列出 ${tier} 档位真实岗位与日薪`);
     }
     assert.equal(workDesc.includes('社交和娱乐不会掉'), false, 'work 实际会扣少量 fun，不能声明娱乐不会掉');
   } finally {
@@ -860,7 +867,7 @@ test('第四轮 L14：公开快照失败后的回滚写失败以 AggregateError 
 
 test('第四轮 L20：工具与面板策略写入遇广播故障均回滚，恢复后严格成功', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-r4-policy-'));
-  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
+  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true }, dataDir: dir, botName: '大肥鱼' });
   try {
     await world.start({
       log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },

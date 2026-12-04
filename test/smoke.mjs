@@ -1307,7 +1307,7 @@ console.log('\n[48] 时间段制动作、新复合动作、打断惩罚与上班
 console.log('\n[49] 四分类素材库、留影策略与跨扩展 visualPrompt');
 {
   const libDir = mkdtempSync(join(tmpdir(), 'life-lib-'));
-  const lw = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: libDir, botName: '大肥鱼' });
+  const lw = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true }, dataDir: libDir, botName: '大肥鱼' });
   await lw.start({
     log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
     pushEvent: async (e) => ({ ...e, blobs: [] }),

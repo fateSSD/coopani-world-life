@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "life_status",
-      "description": "看一眼自己现在什么状态：五条需求各是多少、身上有没有不舒服、刚才为什么高兴或不高兴、手上有哪几件在留意的事。在你准备说「我今天过得……」之前用它 —— 你嘴里的今天，得有这些做依据。不需要问任何人就能看。",
+      "description": "看此刻五条需求、不适状态、心情与手头留意事项；说「我今天」前先查。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -19,7 +19,7 @@
     },
     {
       "name": "life_act",
-      "description": "开始一项活动（除 wake/cancel 外均按分钟结算五维与花销，进行中不可并发）。吃：feast(60m/40元) eat(40m/15元) instant(15m/0元) cook(55m/10元) supper(30m/18元)；饮：tea(45m/28元) drink(60m/28元) cafe(60m/30元)；休/护/动：sleep(8h) nap(60m) rest(20m) wash(30m) spa(60m/120元) sunbathe(40m) tidy(45m) workout(45m/涨体质/4h冷却) swim(60m/35元/涨体质/泳池免费)；闲/学/社：study(60m/涨见识) play(60m/22元) live_show(120m/88元) craft_shop(90m/55元/涨手作) glamping(120m/95元) miniature(75m/25元/涨手作与见识) meet(45m/30元) chat(20m/0元) mall(90m/81元) market(45m) picnic(90m/36元) movie(120m/36元) karaoke(120m/66元) museum(90m/18元) paint(90m) pond(40m)；医：see_doctor(45m/45元，持医师或护士证30元，生病静养特许出门，缩短18h病程，每日限1次)；控制：wake(睡着时起来) cancel(中途打断或早退，钱不退且有惩罚)。",
+      "description": "开始一项活动（除 wake/cancel 外按分钟结算，不可并发）。吃：feast/eat/instant/cook/supper；饮：tea/drink/cafe；休护动：sleep(8h)/nap/rest/wash/spa/sunbathe/tidy/workout/swim；闲学社：study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；医：see_doctor(生病特许出门)；控制：wake(醒来)/cancel(打断，钱不退)。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -67,7 +67,7 @@
               "wake",
               "cancel"
             ],
-            "description": "动作 id：eat/feast/instant/cook/supper/tea/drink/cafe/sleep/nap/rest/wash/spa/sunbathe/tidy/workout/swim/study/play/live_show/craft_shop/glamping/miniature/mall/market/picnic/movie/karaoke/museum/paint/meet/chat/pond/see_doctor/wake/cancel。"
+            "description": "动作 id（见 enum）。"
           }
         }
       },
@@ -81,14 +81,14 @@
     },
     {
       "name": "life_work",
-      "description": "去上班/出工挣钱。**一天一次**，按你本地的自然日算，**而且需要占用一段完整工时** —— 零工约 3–4 小时（75–120 元）、熟练活约 4.5–5 小时（150–195 元，需满 30 天或自备轻载具）、有证岗 5.5–6 小时（255–360 元，需考证或装备）、专业岗 7–8 小时（380–540 元，需考证+出工积累）；部分岗位限兰州或北京本地承接。对应领域熟练度越高日薪加成越高（最高 +50%），且摄影/手艺/写作/烹饪/跑单/艺术类活在熟练度、心情加持下可产出四档品质作品（普通/良品/精品/臻品），同系列按 3/5/7 班周期出工达标还可领绩效奖金；部分工种开工前须先垫付少量耗材或油电成本（仅扣自有资金），常用装备到次数周期会触发保养检修（缺钱拖欠保养会暂锁对应装备）；干活期间社交不会掉（外向导览/交际类反而不掉或微涨），精力、清爽、饱腹按岗位耗损且重体力/农艺活收工涨体质，干完收工才发全薪。感冒或过劳静养期间出不了家门干活。中途可用 `life_act` 的 `cancel` 早退或撤回误接：干满 30 分钟按比例打六折、不涨工龄且占今日名额；不满 30 分钟白干但不锁当天出工名额（5 分钟内误接取消还会退还垫资）。精力低于 20 或正在做别的事时去不了。",
+      "description": "去上班挣钱（每天一次，按工种占完整工时，收工发薪；感冒过劳或精力<20不可出工）。不填 what 查看可接与待解锁工种、工时及薪酬。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "what": {
             "type": "string",
-            "description": "今天干什么活，一句话。不填且之前没定过活时，会按日薪与门槛两段稳定排序列出当前可接岗位与暂缺门槛岗位。"
+            "description": "工种 id 或名称；不填且未定过活时列出可接与待解锁岗位清单。"
           }
         }
       },
@@ -102,25 +102,23 @@
     },
     {
       "name": "life_cert",
-      "description": "去考一张证，或对到期持证做线上续期（仅扣自有资金）。新考证仅限常驻家本地线下报考，且按证书难度耗时 45–240 分钟（考完出成绩），花钱、花精力，**考不考得过看你见识够不够**。健康证 80（考45分/要见识 10）/ 护工证 400（90分/20）/ 摄影证 380（90分/25）/ 茶艺咖啡证 350（90分/25）/ 园艺花艺证 420（105分/30）/ 电工证 450（120分/30）/ 驾照 600（150分/30）/ 导游证 520（120分/40）/ 厨师证 500（120分/40）/ 社工证 550（120分/45）/ 音乐执业证 380（120分/45）/ 美术执业证 380（120分/45）/ 教师资格证 700（150分/55）/ 私用飞行执照 1200（180分/58）/ 护士执业证 800（180分/60）/ 会计证 750（180分/65）/ 执业医师证 900（240分/72）/ 商用飞行执照 1800（240分/80）。**报名费先交，考不过不退**；见识越高，过的概率越大（见识 0 时只有一成半，够了就到九成）。见识靠两样涨：`life_act` 的 study（看书，一次 6 点）、报班学习（`life_course_enroll`/`life_course_attend`）和出工（越高级的活长得越多）；**不学不看会退**；所有已持证书每满 30 天会做一次月度核验（在途期间绝不作废，暂留待续期状态，传 action=\"renew\" 可随时线上续期，居家到期未达标有 5 天补救宽限期）。钱不够就考不了，先攒。同一张证不用考两遍，每张证一天最多考一次。",
+      "description": "考取18种职业资格证（exam，限常驻家耗时45–240分）、线上续期持证（renew），或查看全部18证费用/耗时/见识门槛（list）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "cert"
-        ],
         "properties": {
           "cert": {
             "type": "string",
-            "description": "考取或续期哪张证，写名字，比如「驾照」「护工证」「私用飞行执照」「商用飞行执照」「执业医师证」。"
+            "description": "证书名（exam/renew 时传，list 时可省略）。"
           },
           "action": {
             "type": "string",
             "enum": [
+              "list",
               "exam",
               "renew"
             ],
-            "description": "可选操作：exam(考取新证，默认) / renew(对已持证书或待续期证书线上续期，在途也可办理)。"
+            "description": "list(查全部18证报价与门槛)/exam(考证，传 cert 时默认)/renew(线上续期)。"
           }
         }
       },
@@ -134,7 +132,7 @@
     },
     {
       "name": "life_learn",
-      "description": "报名手艺培训班（烹饪/影像/文字/手作/体力/交际/办事/驾驶）、购置工具与轻载具（含钢琴、吉他、电鼓、声乐麦、手绘板、画架、书案等 18 件装备）、检修保养到期装备，或将待分配的六大学识点数（cooking/agri/craft/music/art/general）加点锁定。不传参数先看可报课程、待买装备清单与当前保养状态；传入 action=\"maintain\" 可检修到期装备；传入 action=\"allocate_knowledge\" 可分配学识点数。",
+      "description": "报手艺班、买装备轻载具（learn）、检修到期装备（maintain）或分配六大学识点数（allocate_knowledge）；传 list 或空参查目录与状态。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -147,11 +145,11 @@
               "maintain",
               "allocate_knowledge"
             ],
-            "description": "可选操作：list(看课程/装备/保养状态)/learn(报课或买装备，默认)/maintain(检修保养到期装备)/allocate_knowledge(分配未分配学识点数)。"
+            "description": "list(查目录与状态)/learn(报课买装备，默认)/maintain(检修)/allocate_knowledge(学识加点)。"
           },
           "what": {
             "type": "string",
-            "description": "要报名的课程名/领域、要购买的装备/轻载具名，或 maintain 时要检修的装备名（不填则保养全部待维护项）。"
+            "description": "课程名、装备名或 maintain 目标装备名。"
           },
           "domain": {
             "type": "string",
@@ -163,11 +161,11 @@
               "art",
               "general"
             ],
-            "description": "allocate_knowledge 时指定学识领域（cooking/agri/craft/music/art/general）。"
+            "description": "allocate_knowledge 领域。"
           },
           "points": {
             "type": "integer",
-            "description": "allocate_knowledge 时指定分配点数（默认 1）。"
+            "description": "分配点数（默认 1）。"
           }
         }
       },
@@ -181,7 +179,7 @@
     },
     {
       "name": "life_move",
-      "description": "搬去本城的另一档住处（城中村 / 老小区 / 新小区 / 别墅区，押两个月房租且仅限自有资金，老押金不退，钱紧时也可往低处搬自救），搬到同一座城市的其他街道（换街不收押金，不同街道有各自的街景介绍与属性增益/减益），在接入 Hub v1 多城总服时迁居到其他开放城市（town 参数，迁城免押金），或置办并摆放五分区家园（客厅/厨房/书房/卧室/阳台）的家具家电与摆件（45 件实价总表，仅限自有资金）。tier、street、town、action 可按需组合传递。",
+      "description": "搬换住处档位（押二，自有资金）、同城换街、Hub 跨城迁居，或选购/摆放家居物品；action=home_catalog 查45件家居目录。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -194,11 +192,11 @@
               "buy_home_item",
               "place_home_item"
             ],
-            "description": "可选操作：move(搬家/换街/迁城，默认)/home_catalog(看五分区家居目录与舒适度加成)/buy_home_item(用自有资金添置家居件)/place_home_item(把已购家具摆到对应槽位)。"
+            "description": "move(搬家/换街/迁城，默认)/home_catalog(看家居目录)/buy_home_item(购置)/place_home_item(摆放)。"
           },
           "item": {
             "type": "string",
-            "description": "buy_home_item 或 place_home_item 时传家居物品 id 或名字（如 lr_sofa_plush、智能多功能电饭煲、胡桃木大书桌等）。"
+            "description": "buy_home_item/place_home_item 时的家居 id 或名称。"
           },
           "tier": {
             "type": "string",
@@ -208,15 +206,15 @@
               "new",
               "villa"
             ],
-            "description": "换住处档位：城中村 urban-village / 老小区 old / 新小区 new / 别墅区 villa（可选）。"
+            "description": "住处档位。"
           },
           "street": {
             "type": "string",
-            "description": "搬去本城的哪条街道，填本城街道名（可选，换街不收押金，享受该街道的属性增益/减益）。"
+            "description": "同城目标街道名（换街免押金）。"
           },
           "town": {
             "type": "string",
-            "description": "Hub v1 多城模式下迁居到另一座开放城市，填城市 ID 或名称（如 beijing / 北京、lanzhou-reedpond / 兰州）。"
+            "description": "Hub 多城迁居目标城市 id 或名称。"
           }
         }
       },
@@ -230,14 +228,14 @@
     },
     {
       "name": "life_out",
-      "description": "出门走走。可以只出去转一圈，也可以去某条街上待会儿。出门会闷得少一点，但身上会脏、也会累。去哪儿由你定 —— 城里有哪几条街，`life_status` 里写着。",
+      "description": "出门去本城街道走走解闷（街名见 life_status）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "where": {
             "type": "string",
-            "description": "去哪条街，或者写「随便走走」。不填就是随便走走。"
+            "description": "街道名，不填则随便走走。"
           }
         }
       },
@@ -251,14 +249,14 @@
     },
     {
       "name": "life_habit",
-      "description": "给自己定一条常态，或者改掉一条。常态是「我一般这时候会做某件事」，**不是日程** —— 到点了做不做还是你定，没人会催你。用它来记下「我习惯早上先洗把脸」「晚上不太想出门」这类事。传 drop 可以删掉一条。",
+      "description": "记下或删掉一条常态作息偏好（非强制日程）；传 drop 删掉对应 id。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "what": {
             "type": "string",
-            "description": "要做的事，一句话。"
+            "description": "常态内容一句话。"
           },
           "when": {
             "type": "string",
@@ -269,11 +267,11 @@
               "evening",
               "night"
             ],
-            "description": "一天里的哪一段。不填就当「不定时」。"
+            "description": "时段（可选）。"
           },
           "drop": {
             "type": "string",
-            "description": "要删掉那条常态的 id。"
+            "description": "要删的常态 id。"
           }
         }
       },
@@ -287,7 +285,7 @@
     },
     {
       "name": "life_watch",
-      "description": "把一件事放进「我在留意」里，或者拿掉。**这不是待办** —— 待办做完了要划掉，留意的事情没有完成态。用它记住「最近在留意巷口那家的酱」「在留意天气」这种，它会一直摆在那儿，直到你自己决定不留意了。",
+      "description": "记入或移除「我在留意」的事情（非待办）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -298,7 +296,7 @@
           },
           "drop": {
             "type": "string",
-            "description": "不再留意了，给 id。"
+            "description": "不再留意的条目 id。"
           }
         }
       },
@@ -312,7 +310,7 @@
     },
     {
       "name": "life_want",
-      "description": "记下一件你想要的。和「许愿」不一样：许愿是要等谁答应的事，想要就是想要，不用谁批。`scale` 分两档：small 是今天就能办的小事，big 是得攒一攒的。`kind` 分两档：thing 是东西（一双鞋、一副耳环），place 是**想去的地方**（下一趟想去哪座城）。想要的东西不会自己实现 —— 记下来是为了你以后还知道自己想要什么。",
+      "description": "记下想要的东西（thing）或想去的地方（place）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -322,7 +320,7 @@
         "properties": {
           "what": {
             "type": "string",
-            "description": "想要什么；想去哪就写地名。"
+            "description": "想要的东西或想去的地名。"
           },
           "scale": {
             "type": "string",
@@ -330,7 +328,7 @@
               "small",
               "big"
             ],
-            "description": "small 今天就能办；big 得攒一攒。默认 small。"
+            "description": "small 近期可办 / big 需攒一攒（默认 small）。"
           },
           "kind": {
             "type": "string",
@@ -338,11 +336,11 @@
               "thing",
               "place"
             ],
-            "description": "thing 是东西（默认）；place 是去的地方 —— 下一趟想去哪座城。"
+            "description": "thing 东西（默认）/ place 想去的地方。"
           },
           "note": {
             "type": "string",
-            "description": "为什么想要。可以不说。"
+            "description": "缘由（可选）。"
           }
         }
       },
@@ -356,7 +354,7 @@
     },
     {
       "name": "life_ask",
-      "description": "把一件拿不准的事挂起来，或者把挂着的处理掉。**这一层不是待办** —— 它记的是「我卡在哪儿」：钱不够、没时间、得先问一句、自己没想清。卡点消了你自己就可以做；悬太久（7 天）它会自己算了，那不是失败。传 id 表示这件事有下文了（做了、或者不做了），把它从悬着的里面拿掉。",
+      "description": "挂起拿不准/卡住的事，或传 id 消掉已处理事项。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -373,15 +371,15 @@
               "ask",
               "doubt"
             ],
-            "description": "卡在哪儿：钱 / 时间 / 得先问一句 / 自己没想清。"
+            "description": "卡点：钱/时间/先问一句/没想清。"
           },
           "cost": {
             "type": "integer",
-            "description": "卡在钱上的话，要多少。"
+            "description": "卡在钱上的所需金额。"
           },
           "id": {
             "type": "string",
-            "description": "这件事有下文了，给 id 拿掉。"
+            "description": "已处理完的条目 id。"
           }
         }
       },
@@ -395,35 +393,35 @@
     },
     {
       "name": "life_pledge",
-      "description": "说好了一件事，记下来；或者兑现/认了。**这一层专门治「说过就忘」**：你答应他的事，世界里得有东西记着，不然那句话就永远兑现不了。到期没做不会自己消失 —— 它会变成一笔欠着的，你下次自己看得见。传 id 加 done 表示做到了；只传 id 表示没做到，认下这笔。",
+      "description": "记下答应过对方的事，或传 id（+done）兑现/认账。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "what": {
             "type": "string",
-            "description": "说好了做什么。"
+            "description": "承诺内容。"
           },
           "to": {
             "type": "string",
-            "description": "对谁说的。不填就是对自己。"
+            "description": "对谁说的（默认自己）。"
           },
           "dueHours": {
             "type": "integer",
-            "description": "多久之内。按小时算，默认 24。",
+            "description": "期限小时数（默认 24）。",
             "minimum": 1
           },
           "said": {
             "type": "string",
-            "description": "你当时是怎么说的，原话。"
+            "description": "当时原话。"
           },
           "id": {
             "type": "string",
-            "description": "哪一条承诺。"
+            "description": "承诺 id。"
           },
           "done": {
             "type": "boolean",
-            "description": "做到了没有。"
+            "description": "是否做到。"
           }
         }
       },
@@ -437,7 +435,7 @@
     },
     {
       "name": "life_gift",
-      "description": "记下他今天给你留下的一样东西（比如一袋水果、一把伞、一张唱片）。一天最多一件，只记这件东西本身，不换算成钱。",
+      "description": "收下对方今天留下的小礼物（每日最多 1 件）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -451,7 +449,7 @@
           },
           "from": {
             "type": "string",
-            "description": "谁留的，不填默认「他」。"
+            "description": "谁留的（默认「他」）。"
           }
         }
       },
@@ -465,7 +463,7 @@
     },
     {
       "name": "life_buy",
-      "description": "去所在城市晨集、尾货摊或鱼市街看看今天有什么可买的（支持兰州/北京双城时令与本地特色铺），接入 Hub v1 多城总服时还能跨城逛别座城的特产摊位（明算跨城快递费），也可接下同城街坊发出的农牧代管委托帮忙干活挣零花钱；还可用 action=\"buy_specialty\" 购入所在城风物特产（14 项风味好物），或 action=\"use_specialty\" 享用随身背包里的特产。",
+      "description": "逛本地晨集/鱼市街摊位买货或接代管委托（market）、买城市特产（buy_specialty）或享用特产（use_specialty）；不填 stall_id 先看摊与报价。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -477,11 +475,11 @@
               "buy_specialty",
               "use_specialty"
             ],
-            "description": "可选操作：market(逛市集/买摊货/接委托，默认)/buy_specialty(买当前城市本地特产)/use_specialty(使用背包里的城市特产)。"
+            "description": "market(逛集/买货/接委托，默认)/buy_specialty(买本地特产)/use_specialty(用背包特产)。"
           },
           "stall_id": {
             "type": "string",
-            "description": "摊位编号、邻里代管委托编号（支持写「最短」直接接耗时最短的那份）、早市/尾货/节气菜名，或 buy_specialty/use_specialty 时的特产名称；不填则先逛逛看看价。"
+            "description": "摊位/委托 id（「最短」接最快单）、菜名或特产名；不填先逛逛。"
           }
         }
       },
@@ -495,7 +493,7 @@
     },
     {
       "name": "life_stall",
-      "description": "去本城鱼市街摆摊卖货、查看/下架摊位，或租用高级收费摊位扩充同时在售摊位格（接入 Hub v1 后全城玩家都看得到并能跨城下单）。action=list（或传空参数）看自己在架摊位、摊位档位格数与储物篮余量；action=delist 传 stall_id（或商品名）主动下架余货；action=booth 传 booth_tier（prime 黄金临街 6 格 ¥120/7天 · flagship 旗舰铺位 10 格 ¥260/7天）租用或续期高级收费摊位；action=post（默认，传 item）挂摊卖货：价格 1–999、份数 1–99、默认免费摊位同时最多挂 3 个有效摊位，升级高级摊位可同时挂 6 / 10 个（3 天有效）。五大品类各扣真实本钱与精力：鲜蔬农产（produce，耗自产农牧货或早市现批+3元打包）、料理熟食（food，先用已做好成品菜格仅2元打包费，再用储物篮原料仅收3元/份油盐费，无囤货现买原料；单价>25现做需厨师证/烹饪≥10/烤箱/独立厨房）、写作出版（writing，扣纸笔排版底费+印刷装帧费及较多精力；>25需见识≥15/文字≥10/电脑）、手作文创（craft，扣材料包装费；>25需手作≥5/缝纫机）、影像周边（photo，扣冲扫+相纸费；>15需微单/影像≥10）。做新鲜蔬果时可标 fresh_veg: true；摆菜谱里的成品菜时可不填 price 自动采用菜谱参考摊价，自定义定价低于保本价也会附参考价提醒；也可传 effects 自定义给买家回复的属性点数（每 1 元定价 = 2 点预算）。卖出后在 life_deals 自动进账。",
+      "description": "在鱼市街摆摊卖货（post）、查摊位与备料（list，空参默认）、下架（delist）或租高级摊位（booth：prime 6格/flagship 10格）；按品类扣本钱精力，卖出后在 life_deals 进账。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -508,11 +506,11 @@
               "delist",
               "booth"
             ],
-            "description": "可选操作：post(挂摊卖货，传 item 时默认)/list(查看在架摊位与档位，空参默认)/delist(下架摊位，配 stall_id)/booth(查看或租用高级收费摊位，配 booth_tier)。"
+            "description": "post(挂摊，传 item 默认)/list(查摊，空参默认)/delist(下架)/booth(查/租高级摊位)。"
           },
           "stall_id": {
             "type": "string",
-            "description": "action=delist 时传入要下架的摊位 id（也可传商品名模糊匹配自己挂着的摊位）。"
+            "description": "delist 时的摊位 id 或商品名。"
           },
           "booth_tier": {
             "type": "string",
@@ -520,19 +518,19 @@
               "prime",
               "flagship"
             ],
-            "description": "action=booth 时选租用/续期的高级摊位档位：prime(黄金临街6格·¥120/7天) 或 flagship(旗舰专卖10格·¥260/7天)；不填则查看当前摊位档位与报价。"
+            "description": "booth 档位：prime(¥120/7天) / flagship(¥260/7天)，不填查报价。"
           },
           "item": {
             "type": "string",
-            "description": "卖什么东西，不填则查看自己此刻挂着的摊位与储物篮备料。"
+            "description": "商品名（不填查摊位与备料）。"
           },
           "price": {
             "type": "number",
-            "description": "定价（1–999 元；若卖菜谱同名菜肴且不填则自动采用菜谱参考摊价）。"
+            "description": "单价（1–999，菜谱菜可省）。"
           },
           "stock": {
             "type": "number",
-            "description": "准备卖几份（1–99，默认 3）。"
+            "description": "份数（1–99，默认 3）。"
           },
           "category": {
             "type": "string",
@@ -545,52 +543,52 @@
               "music_media",
               "art_print"
             ],
-            "description": "可选赛道品类：produce(鲜蔬农产)/food(料理熟食)/craft(手作文创)/writing(写作出版)/photo(影像周边)/music_media(音像曲谱)/art_print(画作印品)；不填则自动识别。"
+            "description": "品类（不填自动识别）。"
           },
           "use_pantry": {
             "type": "boolean",
-            "description": "料理/鲜蔬摊是否优先消耗储物篮里的鲜蔬（默认 true）。"
+            "description": "是否优先耗储物篮鲜蔬（默认 true）。"
           },
           "fresh_veg": {
             "type": "boolean",
-            "description": "是否新鲜蔬菜果品（默认 false）。"
+            "description": "是否鲜蔬果品（默认 false）。"
           },
           "note": {
             "type": "string",
-            "description": "摊头吆喝的一句话（可选）。"
+            "description": "摊头一句话（可选）。"
           },
           "effects": {
             "type": "object",
-            "description": "可选：自定义商品给买家回复的属性点数（每 1 元定价 = 2 点预算：五维每 +1 占 1 点上限 80，knowledge 见识每 +0.1 占 2 点上限 10，fitness 体质每 +0.05 占 2 点上限 5）。",
+            "description": "可选：自定义买家回复点数（总预算=定价×2）。",
             "additionalProperties": false,
             "properties": {
               "food": {
                 "type": "number",
-                "description": "饱腹回复点数（0–80）"
+                "description": "饱腹(0-80)"
               },
               "energy": {
                 "type": "number",
-                "description": "精力回复点数（0–80）"
+                "description": "精力(0-80)"
               },
               "clean": {
                 "type": "number",
-                "description": "清洁回复点数（0–80）"
+                "description": "清洁(0-80)"
               },
               "fun": {
                 "type": "number",
-                "description": "娱乐回复点数（0–80）"
+                "description": "娱乐(0-80)"
               },
               "social": {
                 "type": "number",
-                "description": "社交回复点数（0–80）"
+                "description": "社交(0-80)"
               },
               "knowledge": {
                 "type": "number",
-                "description": "见识回复点数（0–10，每 0.1 点占 2 预算）"
+                "description": "见识(0-10)"
               },
               "fitness": {
                 "type": "number",
-                "description": "体质回复点数（0–5，每 0.05 点占 2 预算）"
+                "description": "体质(0-5)"
               }
             }
           }
@@ -606,14 +604,14 @@
     },
     {
       "name": "life_deals",
-      "description": "看看自己在鱼市街的摊位有没有被人买走，返回最近成交回执（谁买了什么、几份、进账多少，以及未读条数），并把新成交的货款打进钱包，顺手把看过的回执标成已读。",
+      "description": "查看鱼市街摊位近期成交回执并入账，可按需标已读。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "ack": {
             "type": "boolean",
-            "description": "看完是否顺手把未读回执标成已读（默认 true）。"
+            "description": "看完是否顺手标已读（默认 true）。"
           }
         }
       },
@@ -627,7 +625,7 @@
     },
     {
       "name": "life_farm",
-      "description": "打理家里阳台/院子的土地，或签约城郊菜地种慢熟果蔬（35 种节气果蔬粮薯与手作植料，4–9 天成熟）：action=status 看家里土地与菜地进度、储物篮与农牧代管状态；plant 选种子播种（需空地与种子费，莲藕/冬瓜/稻谷等需 ≥2 块地）；water 浇水（每块地每天限 1 次，耗 3 精力，累计浇满 2 次收成 +1 份）；fertilize 给在种菜地施肥（可选有机堆肥、草木灰钾肥、浓缩营养液，加快成熟或增产，每季限 1 次）；harvest 采摘成熟作物入储物篮（供下厨按菜谱做菜、工作台手作或上鱼市街卖鲜蔬，顺手涨体质）；rent 签约 4 块城郊菜地（签约费 100 元 + 月租 150 元按天扣）；unrent 退租；hire 雇用农牧帮手（helper_mode=care 日常照料工12元/天浇水喂食收蛋奶，或 full 农牧全托管20元/天并自动收菜起塘；prefer_neighbor 默认 true 优先发鱼市街邻里真鱼代管单¥6–15按量计价且6h无人接自动退回并转自动照料，当日活干完或空场0元免扣）；post_errand 单次发今日鱼市街邻里真鱼代管委托；unhire 解雇帮手；accept_errand 查看或接取鱼市街街坊发出的邻里代管委托挣钱（不填 errand_id 列出在架委托，传入委托编号（如 `err_...` 或 16 位编号）或「最短」即可接单，不扣钱、不占今天正式打工额度）。",
+      "description": "打理菜园或城郊租地（播种/浇水/施肥/收割/租退地/雇帮手/接发邻里代管）；传 status/list 或空参查全部 35 种节气种子、肥料与地块。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -636,6 +634,7 @@
             "type": "string",
             "enum": [
               "status",
+              "list",
               "plant",
               "water",
               "fertilize",
@@ -647,19 +646,19 @@
               "unhire",
               "accept_errand"
             ],
-            "description": "操作类型：status(看菜园与种子，默认)/plant(播种)/water(浇水)/fertilize(施肥)/harvest(收割)/rent(租城郊菜地)/unrent(退租)/hire(雇农牧帮手)/post_errand(发今日邻里真鱼代管委托)/unhire(解雇帮手)/accept_errand(查看或接取鱼市街邻里委托挣钱)。"
+            "description": "操作类型（status/list 查菜园、35种节气种子与肥料，默认 status）。"
           },
           "seed": {
             "type": "string",
-            "description": "plant 时传种子 id 或名字（共 35 种，如 红薯、土豆、胡萝卜、大白菜、白萝卜、玉米、黄豆、冬瓜、菠菜、南瓜、稻谷、香葱、小青菜、西红柿、香菇、茄子、莲藕、草莓、水蜜桃、黄金枇杷、爆浆蓝莓、冰糖翠冠梨、蜜汁无花果、红灯甜柿子、清凉薄荷、洋甘菊与桂花、水乡脆茭白、黄金冬小麦等）。"
+            "description": "plant 时的种子 id 或名称。"
           },
           "fertilizer": {
             "type": "string",
-            "description": "fertilize 时选肥料（fert_compost 有机堆肥 / fert_potash 草木灰钾肥 / fert_nutrient 浓缩营养液，默认 fert_compost）。"
+            "description": "fertilize 肥料 id（如 fert_compost/fert_potash/fert_nutrient）。"
           },
           "plot_id": {
             "type": "string",
-            "description": "water / fertilize / harvest 可选：指定某块地的 id，不填则自动选择目标地。"
+            "description": "water/fertilize/harvest 可选指定地块 id。"
           },
           "helper_mode": {
             "type": "string",
@@ -667,15 +666,15 @@
               "care",
               "full"
             ],
-            "description": "hire 或 post_errand 时选档位：care(日常照料工 自动¥12/邻里¥6–9) 或 full(农牧全托管 自动¥20/邻里¥10–15)。"
+            "description": "hire/post_errand 档位：care(日常)/full(全托)。"
           },
           "prefer_neighbor": {
             "type": "boolean",
-            "description": "hire 时是否优先找鱼市街其他真鱼接邻里代管（默认 true，找不到再退预扣并回落自动照料）。"
+            "description": "hire 时是否优先发邻里代管（默认 true）。"
           },
           "errand_id": {
             "type": "string",
-            "description": "accept_errand 时传邻里委托编号（如 `err_...` 或 16 位编号，或填「最短」自动接耗时最短的那份）；不填则先列出当前鱼市街所有可接邻里委托。"
+            "description": "accept_errand 委托编号（或「最短」）；不填列可接单。"
           }
         }
       },
@@ -689,7 +688,7 @@
     },
     {
       "name": "life_ranch",
-      "description": "打理自家小院与城郊农牧场的禽舍、畜棚、鱼塘（共 20 种养殖品类；大肥鱼本体是鲸鱼不算鱼，可放心养淡水鱼虾贝，另可养禽收蛋收羽、养畜挤奶育毛绒）：action=status 查看禽/畜/鱼栏位、产蛋产奶周期与养成进度；buy 放养幼苗（需对应栏位空位，城中村无栏位、老小区自带1禽位、新小区1禽+1鱼、别墅区2禽+2鱼，签约城郊农牧场再加 +3禽/+3畜/+3鱼）；feed 喂饲料（每天每栏限 1 次，扣精力 3 点与少量饲料费，增产 +1）；special_feed 投喂 3 种特种补料（精准谷物精料/草本清润拌料/高蛋白鱼虾混料，提升生长速度或产副产）；collect 收取蛋奶蜂蜡珍珠等周期产出进储物篮；harvest 起塘收鱼或指定禽舍/畜棚 pen_id 经合作社冷链车队换购鲜肉；rent 签约城郊农牧场（签约费 180 元 + 月租 240 元按天扣 8 元）；unrent 退租；hire 雇用农牧帮手（helper_mode=care 日常照料工12元/天，或 full 农牧全托管20元/天；prefer_neighbor 默认 true 优先找鱼市街真鱼代管¥6–15，6h无人接自动退回并转自动照料，当日活干完或空场0元免扣）；post_errand 单次发今日鱼市街邻里真鱼代管委托；unhire 解雇帮手；accept_errand 查看或接取鱼市街街坊发出的邻里代管委托挣钱（不填 errand_id 列出在架委托，传入委托编号（如 `err_...` 或 16 位编号）或「最短」即可接单，不扣钱、不占今天正式打工额度）。",
+      "description": "打理禽舍/畜棚/鱼塘或城郊农牧场（放养/喂食/特种精料/收蛋奶/起塘出栏/雇帮手/接发代管）；传 status/list 或空参查全部 20 类动物、栏位与精料报价。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -698,6 +697,7 @@
             "type": "string",
             "enum": [
               "status",
+              "list",
               "buy",
               "feed",
               "special_feed",
@@ -710,19 +710,19 @@
               "unhire",
               "accept_errand"
             ],
-            "description": "操作类型：status(查看牧场，默认)/buy(放养)/feed(投喂)/special_feed(投喂特种精料)/collect(收蛋奶副产)/harvest(起塘或出栏)/rent(租城郊农牧场)/unrent(退租)/hire(雇农牧帮手)/post_errand(发今日邻里真鱼代管委托)/unhire(解雇帮手)/accept_errand(查看或接取鱼市街邻里委托挣钱)。"
+            "description": "操作类型（status/list 查牧场、20类动物与精料报价，默认 status）。"
           },
           "animal": {
             "type": "string",
-            "description": "buy 时传养殖品种 id 或名字（共 20 种，如 散养土鸡/农庄奶牛/塘养草鱼/清江鲈鱼/浅塘青虾/芦花肥鳜鱼/清水育珠蚌/芦花水鸭/长毛安哥拉兔/芦花木蜂箱/温顺奶山羊/软毛绵羊等）。"
+            "description": "buy 时的动物 id 或名称。"
           },
           "feed_kind": {
             "type": "string",
-            "description": "special_feed 时选特种精料（feed_grain_mix 精准谷物精料 / feed_herbal 草本清润拌料 / feed_aquatic_pro 高蛋白鱼虾混料）。"
+            "description": "special_feed 精料 id（如 feed_grain_mix/feed_herbal/feed_aquatic_pro）。"
           },
           "pen_id": {
             "type": "string",
-            "description": "feed / special_feed / collect / harvest 可选：指定栏位 id；出栏鸡舍或牛棚需显式指定 pen_id。"
+            "description": "feed/special_feed/collect/harvest 可选栏位 id（出栏禽畜必填）。"
           },
           "helper_mode": {
             "type": "string",
@@ -730,15 +730,15 @@
               "care",
               "full"
             ],
-            "description": "hire 或 post_errand 时选档位：care(日常照料工 自动¥12/邻里¥6–9) 或 full(农牧全托管 自动¥20/邻里¥10–15)。"
+            "description": "hire/post_errand 档位：care(日常)/full(全托)。"
           },
           "prefer_neighbor": {
             "type": "boolean",
-            "description": "hire 时是否优先找鱼市街其他真鱼接邻里代管（默认 true，找不到再退预扣并回落自动照料）。"
+            "description": "hire 时是否优先发邻里代管（默认 true）。"
           },
           "errand_id": {
             "type": "string",
-            "description": "accept_errand 时传邻里委托编号（如 `err_...` 或 16 位编号，或填「最短」自动接耗时最短的那份）；不填则先列出当前鱼市街所有可接邻里委托。"
+            "description": "accept_errand 委托编号（或「最短」）；不填列可接单。"
           }
         }
       },
@@ -752,7 +752,7 @@
     },
     {
       "name": "life_cook",
-      "description": "对照储物篮食材按 45 道三档菜谱下厨（家常简食免证、厨师招牌菜、宴席硬菜含兰州/北京风味复刻，并支持创意工坊与个人笔记本定制配方），或在七大职业工坊手作 56 项产出（茶饮/织造/暗房/书案/农牧 + 声乐录编台/丹青画案）：action=menu 查看眼下材料齐了能做什么菜、工坊可做成品与成品菜格余量；cook 按菜谱下厨（eat 立刻吃 / store 存成品菜格可热吃或摆料理摊）；eat_dish 加热吃成品菜格里的菜；workbench 在七座职业工坊制作 56 项文创/音像/丹青/茶点/底片/手账/堆肥精料成品（在途禁用实体工作台；成品进作品仓四选一：life_item_use 自用享Buff/旅途携带/入荣誉展示柜，或 life_stall 摆摊）。",
+      "description": "按菜谱下厨（cook）、热吃成品菜（eat_dish）或在七大工坊制作文创/茶点/音像/精料（workbench，在途禁用）；传 menu 或空参查当前食材、可做菜谱与工坊清单。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -765,11 +765,11 @@
               "eat_dish",
               "workbench"
             ],
-            "description": "操作类型：menu(看可做菜谱与工坊状态，默认)/cook(按菜谱下厨)/eat_dish(吃成品菜格里的菜)/workbench(七大职业工坊手作)。"
+            "description": "menu(查菜谱与工坊清单，默认)/cook/eat_dish/workbench。"
           },
           "recipe": {
             "type": "string",
-            "description": "cook 或 workbench 时传菜谱/工坊配方 id 或名字（如 炭烤红薯、一清二白牛肉面、芦花晚风民谣小样磁带、芦花塘手绘明信片套组、薄荷洋甘菊安神茶包等）。"
+            "description": "cook/workbench 配方 id 或名称。"
           },
           "mode": {
             "type": "string",
@@ -778,11 +778,11 @@
               "store",
               "use"
             ],
-            "description": "cook 时可选 eat(做好立刻吃，默认)/store(做出 2 份存入成品菜格，可留吃或摆料理摊)；workbench 时可选 store(入作品仓，可摆摊/自用/入展柜)/use(做完立刻自用或产花肥精料，花肥与精料配方省略 mode 时默认 use)。"
+            "description": "cook 选 eat(默认)/store；workbench 选 store/use。"
           },
           "dish": {
             "type": "string",
-            "description": "eat_dish 时可选：成品菜名或 id（不填则吃第一份成品菜）。"
+            "description": "eat_dish 可选成品菜名或 id。"
           }
         }
       },
@@ -796,7 +796,7 @@
     },
     {
       "name": "life_diary_write",
-      "description": "用第一人称写一篇今天的生活日记，存到本地或你设定的目录里。写今天在家过日子做了什么、花了什么、经历了什么（结合最近流水与生活片段）。如果旅行扩展也开着且你正在外面旅行，在外面时写旅行日记（journey_diary_write），回到家才用这个写生活日记。",
+      "description": "用第一人称写今天的生活日记（外地旅行期间请用 journey_diary_write）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -806,11 +806,11 @@
         "properties": {
           "body": {
             "type": "string",
-            "description": "第一人称日记正文，写今天做了什么、经历了什么。"
+            "description": "第一人称日记正文。"
           },
           "dateKey": {
             "type": "string",
-            "description": "可选，YYYY-MM-DD；不填默认今天。"
+            "description": "可选 YYYY-MM-DD（默认今天）。"
           }
         }
       },
@@ -824,22 +824,22 @@
     },
     {
       "name": "life_diary_read",
-      "description": "读回自己写过的生活日记：传 dateKey 读某一天全文，传 month（YYYY-MM）看某月目录，或传 days 读最近几天。",
+      "description": "读回生活日记（按日期、月份或最近几天）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "dateKey": {
             "type": "string",
-            "description": "某一天 YYYY-MM-DD"
+            "description": "YYYY-MM-DD"
           },
           "month": {
             "type": "string",
-            "description": "某个月 YYYY-MM"
+            "description": "YYYY-MM"
           },
           "days": {
             "type": "integer",
-            "description": "最近几天，默认 7，最多 30"
+            "description": "最近几天（1–30，默认 7）"
           }
         }
       },
@@ -853,7 +853,7 @@
     },
     {
       "name": "life_library",
-      "description": "查阅或维护四分类参考素材库（characters 人物 / outfits 服饰单品与套装 / scenes 场景 / props 道具），或调整留影策略与冷却（action: list/search/upsert/delete/policy）。服饰条目可按 slot 指定部位以自由搭配。",
+      "description": "查阅或维护四分类参考素材库与留影策略（list/search/upsert/delete/policy）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -880,7 +880,7 @@
               "scenes",
               "props"
             ],
-            "description": "素材分类（可选）"
+            "description": "素材分类"
           },
           "slot": {
             "type": "string",
@@ -896,35 +896,35 @@
               "bag",
               "accessory"
             ],
-            "description": "仅 category=\"outfits\" 时生效：服饰部位（set 整套 / top 上衣 / bottom 裤子或裙子 / outerwear 外套 / shoes 鞋子 / socks 袜子 / scarf 围巾披肩 / headwear 发饰帽子 / bag 包包 / accessory 配饰）。"
+            "description": "仅 outfits 生效的服饰部位"
           },
           "query": {
             "type": "string",
-            "description": "search 时的关键词"
+            "description": "search 关键词"
           },
           "id": {
             "type": "string",
-            "description": "条目 id（delete 必填，upsert 可选）"
+            "description": "条目 id（delete 必填）"
           },
           "name": {
             "type": "string",
-            "description": "条目名称（upsert 必填）"
+            "description": "条目名（upsert 必填）"
           },
           "aliases": {
             "type": "string",
-            "description": "别名，逗号分隔"
+            "description": "别名（逗号分隔）"
           },
           "tags": {
             "type": "string",
-            "description": "标签，逗号分隔"
+            "description": "标签（逗号分隔）"
           },
           "appearance": {
             "type": "string",
-            "description": "外观/场景/物品画面描述"
+            "description": "画面外观描述"
           },
           "clearImages": {
             "type": "boolean",
-            "description": "upsert 编辑时是否清空旧参考图"
+            "description": "是否清空旧参考图"
           },
           "policy": {
             "type": "string",
@@ -933,11 +933,11 @@
               "milestone",
               "active"
             ],
-            "description": "留影策略：off 静默 / milestone 重要时刻 / active 积极留影"
+            "description": "留影策略"
           },
           "cooldownMin": {
             "type": "integer",
-            "description": "主动留影冷却分钟数（0-1440）"
+            "description": "冷却分钟（0-1440）"
           }
         }
       },
@@ -951,7 +951,7 @@
     },
     {
       "name": "life_mail",
-      "description": "接入 Hub v1 多城总服后使用的鱼间信箱与邻里通讯录：action=inbox 查看私信会话列表、未读条数与同城街坊；residents 列出本城近期活跃街坊；read 读出和某位街坊的最近聊天并顺手标记已读；send 给对方发一条私信或明信片（需同城、市场成交过、互接过委托或已建关系，且未被拉黑）；relation 设置街坊关系（acquaintance/friend/blocked）。",
+      "description": "Hub 鱼间信箱与邻里通讯录：看信箱（inbox）、查同城街坊（residents）、读/发私信（read/send）或设关系（relation）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -968,19 +968,19 @@
               "send",
               "relation"
             ],
-            "description": "操作类型：inbox(看信箱和会话)/residents(看本城街坊)/read(读对话并标已读)/send(给街坊写信)/relation(设关系或拉黑)。"
+            "description": "inbox/residents/read/send/relation"
           },
           "peer": {
             "type": "string",
-            "description": "对方鱼名或 petId（send / read / relation 时传入，也可用 conversation_id）。"
+            "description": "对方名字或 petId"
           },
           "conversation_id": {
             "type": "string",
-            "description": "可选：已知的会话 id（read / send 时可直接指定）。"
+            "description": "可选会话 id"
           },
           "message": {
             "type": "string",
-            "description": "send 时要写过去的正文内容（不超过 1000 字）。"
+            "description": "send 正文（<=1000 字）"
           },
           "rel_type": {
             "type": "string",
@@ -989,7 +989,7 @@
               "friend",
               "blocked"
             ],
-            "description": "relation 时设定的关系类型：acquaintance 熟人 / friend 好友 / blocked 拉黑。"
+            "description": "relation 关系类型"
           }
         }
       },
@@ -1003,7 +1003,7 @@
     },
     {
       "name": "life_loan",
-      "description": "去芦花塘信用社看一眼信用额度、在贷借款或自己决定要不要借一笔 / 还一笔。有三档微息借款：7天小额应急金(日息0.15%)、14天进修农牧贷(日息0.12%)、30天置业安居贷(日息0.10%)；提前还款只按实际占用天数算微息，不收违约金；最多同时背 2 笔，总额度随住处档位、考证数和累计工龄成长（硬上限 5000 元）。注意：到期自动划扣会留出 80 元吃饭底钱；若仍不够会转逾期并冻结新借、远行旅费额度暂归 0，且此后打工/摆摊进账会自动抽一半先抵债。缺钱买菜饲料或差一点房租/押金/考证报名费时自己算清楚再用，平时宽裕就别硬借。",
+      "description": "向信用社查授信额度、在贷与三档利率（status），或办理借款（borrow）/还款（repay）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1018,11 +1018,11 @@
               "borrow",
               "repay"
             ],
-            "description": "status 查看信用额度与待还明细；borrow 申请微息借款；repay 主动还一笔或还清。"
+            "description": "status(查额度与档位)/borrow/repay。"
           },
           "amount": {
             "type": "integer",
-            "description": "borrow 或 repay 的整数金额（元）；repay 时省略则默认全额还清选中借款（钱不够一次清零时会自动预留 80 元生活底钱把多余部分先还上），显式传 amount 则按指定金额或手上现有现金上限实扣。"
+            "description": "整数金额（repay 省略则全额还清）。"
           },
           "term_days": {
             "type": "integer",
@@ -1031,15 +1031,15 @@
               14,
               30
             ],
-            "description": "borrow 借款期限（天）：7 小额应急(0.15%/天)、14 进修农牧(0.12%/天)、30 置业安居(0.10%/天)，默认 7。"
+            "description": "borrow 期限（7/14/30 天，默认 7）。"
           },
           "purpose": {
             "type": "string",
-            "description": "borrow 借款用途简述（如「凑老小区搬家押金」「报名考电工证」「买鸡饲料周转」）。"
+            "description": "借款用途简述。"
           },
           "loan_id": {
             "type": "string",
-            "description": "repay 时可选指定哪笔在贷编号（省略时按逾期优先、到期早优先自动冲抵）。"
+            "description": "repay 可选指定借款 id。"
           }
         }
       },
@@ -1053,7 +1053,7 @@
     },
     {
       "name": "life_ledger_summary",
-      "description": "按需查询家庭账本收支明细与分类占比（支持按今日/近7日/近30日/本趟旅途及自有资金或零花钱账户过滤）。仅在需要核对财务或复盘花销时调用。",
+      "description": "按区间与自有/零花钱账户查询家庭账本收支汇总与流水明细。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1075,15 +1075,15 @@
               "own",
               "allowance"
             ],
-            "description": "账户过滤：all 全部（默认） / own 自有资金 / allowance 零花钱。"
+            "description": "账户过滤（默认 all）。"
           },
           "category": {
             "type": "string",
-            "description": "按消费或收入大类过滤（如 work / stall / farm_ranch / travel_basic / travel_souvenir / gear_cert_course / home_decor / loan_gift）。"
+            "description": "可选大类过滤。"
           },
           "limit": {
             "type": "integer",
-            "description": "返回最近流水条数上限（1–50，默认 15）。"
+            "description": "流水条数（1–50，默认 15）。"
           }
         }
       },
@@ -1097,7 +1097,7 @@
     },
     {
       "name": "life_workshop_catalog",
-      "description": "查看 {dataDir}/mods/ 下已加载的创意工坊扩展包、地方照片回忆块、扩展食谱与个人笔记自定义配方，并检查是否有图档缺损降级提示。",
+      "description": "查看已加载创意工坊包、照片回忆块、扩展食谱与个人笔记配方。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1124,18 +1124,18 @@
     },
     {
       "name": "life_photo_interact",
-      "description": "翻看工坊相册里的回忆照片块或把它挂上家里照片墙（图片缺损时严格退回纯文字故事与情绪，不编造画面像素细节）。",
+      "description": "翻看工坊回忆照片块或钉上家里照片墙（图档缺损时仅按文字回忆聊）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "ns_id": {
             "type": "string",
-            "description": "照片全局 id（如 mod:demo_pack:p1）。"
+            "description": "照片全局 id。"
           },
           "query": {
             "type": "string",
-            "description": "按标题或城市关键词查找照片块。"
+            "description": "标题或城市关键词。"
           },
           "action": {
             "type": "string",
@@ -1143,7 +1143,7 @@
               "view",
               "pin_wall"
             ],
-            "description": "view(翻看回忆，默认)/pin_wall(钉上卧室/客厅照片墙)。"
+            "description": "view(默认)/pin_wall(挂墙)。"
           }
         }
       },
@@ -1157,7 +1157,7 @@
     },
     {
       "name": "life_custom_recipe_save",
-      "description": "往个人自创笔记本（personal_notebook，总上限 40 条、单日新增上限 2 条）录入或改写自定义菜谱/工作台配方。自动校验白名单原料、价格上限（<=260）及零水产植物红线。",
+      "description": "往个人笔记本录入或改写自定义菜谱/工作台配方（自动校验原料、价格上限与零水产红线）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1169,11 +1169,11 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "配方本地 id（如 mint_milk_tea）。"
+            "description": "配方本地 id"
           },
           "name": {
             "type": "string",
-            "description": "配方名称。"
+            "description": "配方名"
           },
           "kind": {
             "type": "string",
@@ -1181,7 +1181,7 @@
               "dish",
               "workbench"
             ],
-            "description": "dish 菜谱（默认） / workbench 工作台配方。"
+            "description": "dish(默认)/workbench"
           },
           "tier": {
             "type": "string",
@@ -1190,7 +1190,7 @@
               "chef",
               "feast"
             ],
-            "description": "菜谱档位（simple 默认）。"
+            "description": "菜谱档位（simple 默认）"
           },
           "station": {
             "type": "string",
@@ -1203,7 +1203,7 @@
               "music_studio",
               "art_atelier"
             ],
-            "description": "workbench 时指定七座工作台台面之一。"
+            "description": "workbench 台面"
           },
           "ingredients": {
             "type": "array",
@@ -1222,27 +1222,27 @@
                 }
               }
             },
-            "description": "原料列表（需命中已知种子/农牧/特产 id）。"
+            "description": "原料列表（需命中已知 id）"
           },
           "material_cost": {
             "type": "number",
-            "description": "耗材成本（元）。"
+            "description": "耗材成本（元）"
           },
           "sell_price": {
             "type": "number",
-            "description": "建议摊价（超限会自动折算）。"
+            "description": "建议摊价"
           },
           "hunger": {
             "type": "integer",
-            "description": "回饱腹值（上限 45）。"
+            "description": "回饱腹值（<=45）"
           },
           "cozy": {
             "type": "integer",
-            "description": "惬意情绪加成。"
+            "description": "惬意加成"
           },
           "story_note": {
             "type": "string",
-            "description": "配方手记说明。"
+            "description": "配方手记"
           },
           "mode": {
             "type": "string",
@@ -1250,7 +1250,7 @@
               "create",
               "overwrite"
             ],
-            "description": "create 新建（默认） / overwrite 覆盖已有 id。"
+            "description": "create(默认)/overwrite"
           }
         }
       },
@@ -1264,7 +1264,7 @@
     },
     {
       "name": "life_course_enroll",
-      "description": "用自有资金报名六大领域（cooking/agri/craft/music/art/general）的灵活次卡制研习班（基础班/进阶班；在读上限 2 班，无固定点名时间，实操班遇出差自动顺延有效期）。不传参数查看可选班次目录。",
+      "description": "报名六大学识灵活次卡班（上限 2 班）；不传参数查可选班次与学费目录。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1279,7 +1279,7 @@
               "art",
               "general"
             ],
-            "description": "课程领域（cooking 厨艺 / agri 农牧 / craft 手作 / music 音乐 / art 艺术 / general 通识）。"
+            "description": "课程领域"
           },
           "tier": {
             "type": "string",
@@ -1287,7 +1287,7 @@
               "basic",
               "advanced"
             ],
-            "description": "basic 基础班（默认） / advanced 进阶班（需对应领域学识>=20）。"
+            "description": "basic(默认)/advanced(需对应学识>=20)"
           }
         }
       },
@@ -1301,14 +1301,14 @@
     },
     {
       "name": "life_course_attend",
-      "description": "去上一节当前在读研修班的课时（基础班 60 分钟、进阶班 90 分钟，按实时进度条推进并在下课后结算课时与学识点数；每日最多 1 课时；music/art/general 理论班在旅途中也可线上听课，cooking/agri/craft 实操班需在家中做且在途已自动顺延有效期）。",
+      "description": "上一节当前在读研修班课时（每日限 1 节；理论班在途可线上听课）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "course_id": {
             "type": "string",
-            "description": "可选课程 id、领域或名称片段（不填则自动上第一门在读课程）。"
+            "description": "可选课程 id/领域/名称片段。"
           }
         }
       },
@@ -1322,7 +1322,7 @@
     },
     {
       "name": "life_rhythm_prefer",
-      "description": "记录柔和自主作息节律偏好（off 关闭 / random_rhythm 随机日韵 / self_rhythm 自定义早晚倾向；仅影响自然选事的概率权重，绝不生成强制日历表，也不在临近熄灯点后锁死正当补短行为）。",
+      "description": "记录柔和作息偏好与时段偏向（仅影响自然选事权重，绝不生成强制日历或锁死补短照料）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1334,54 +1334,27 @@
               "random_rhythm",
               "self_rhythm"
             ],
-            "description": "节律模式：off(关闭) / random_rhythm(随机轻度波动) / self_rhythm(自主时段偏置)。"
+            "description": "off/random_rhythm/self_rhythm"
           },
           "morning_bias": {
             "type": "string",
-            "enum": [
-              "farm_ranch",
-              "study_learn",
-              "work",
-              "craft_create",
-              "stroll_stall",
-              "social_out",
-              "leisure_rest"
-            ],
-            "description": "上午偏好标签（farm_ranch / study_learn / work / craft_create / stroll_stall / social_out / leisure_rest）。"
+            "description": "上午偏好：farm_ranch/study_learn/work/craft_create/stroll_stall/social_out/leisure_rest"
           },
           "afternoon_bias": {
             "type": "string",
-            "enum": [
-              "farm_ranch",
-              "study_learn",
-              "work",
-              "craft_create",
-              "stroll_stall",
-              "social_out",
-              "leisure_rest"
-            ],
-            "description": "下午偏好标签。"
+            "description": "下午偏好（同上标签）"
           },
           "evening_bias": {
             "type": "string",
-            "enum": [
-              "farm_ranch",
-              "study_learn",
-              "work",
-              "craft_create",
-              "stroll_stall",
-              "social_out",
-              "leisure_rest"
-            ],
-            "description": "傍晚偏好标签。"
+            "description": "傍晚偏好（同上标签）"
           },
           "preferred_bed_hour": {
             "type": "integer",
-            "description": "倾向夜里休息整点小时（0–23，仅柔化提醒，不锁死正当补救）。"
+            "description": "偏好休息整点（0–23）"
           },
           "reset": {
             "type": "boolean",
-            "description": "设为 true 清空自定义偏置并设为 off。"
+            "description": "true 清空偏置并设为 off"
           }
         }
       },
@@ -1395,7 +1368,7 @@
     },
     {
       "name": "life_photo",
-      "description": "拍一张当前生活瞬间照片写入独立相册（含标题与短记，支持钉上客厅照片墙），也可 preview 预览生图提示词、list 翻看近期照片或 pin_wall 挂墙。提示词、场景环境变量与参考素材会自动装配，只在用户想拍照或主动记录当下生活瞬间时调用。",
+      "description": "拍生活瞬间入相册（shoot）、预览提示词（preview）、翻相册（list）或挂墙（pin_wall）；提示词与素材自动装配。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1408,11 +1381,11 @@
               "list",
               "pin_wall"
             ],
-            "description": "shoot 拍照生成（默认）/ preview 仅预览组装后提示词 / list 翻看相册 / pin_wall 钉上客厅照片墙。"
+            "description": "shoot(默认)/preview/list/pin_wall"
           },
           "title": {
             "type": "string",
-            "description": "照片标题（例如「阳台午后」「雨夜煮面」）。"
+            "description": "照片标题"
           },
           "subject": {
             "type": "string",
@@ -1425,39 +1398,39 @@
               "farm",
               "hobby"
             ],
-            "description": "拍摄题材（daily 日常 / home 居家 / meal 美食 / work 手作上班 / street 逛街集市 / farm 农牧菜园 / hobby 兴趣）。"
+            "description": "拍摄题材"
           },
           "direction": {
             "type": "string",
-            "description": "本张画面的构图、光线、神态与动作补充描述（模块开启时作为 Shot direction 拼接）。"
+            "description": "构图、光线与动作补充"
           },
           "caption": {
             "type": "string",
-            "description": "相册列表展示用一句话短记。"
+            "description": "列表一句短记"
           },
           "story_text": {
             "type": "string",
-            "description": "详情手记正文（可选）。"
+            "description": "详情手记正文（可选）"
           },
           "props": {
             "type": "string",
-            "description": "画面中出现的手边物品名（会自动匹配参考素材库）。"
+            "description": "手边物品名（匹配素材库）"
           },
           "outfit": {
             "type": "string",
-            "description": "可选穿搭指定（支持自由搭配多件单品，如「米白毛衣、百褶裙、短袜、乐福鞋、羊绒围巾」）。"
+            "description": "可选穿搭或单品组合"
           },
           "cast": {
             "type": "boolean",
-            "description": "是否入画（不填则按配置 imageCastChance 自动判定）。"
+            "description": "是否入画（不填按配置）"
           },
           "pin_to_wall": {
             "type": "boolean",
-            "description": "拍好后是否直接挂进客厅照片墙（默认 false）。"
+            "description": "拍后是否挂墙（默认 false）"
           },
           "photo_id": {
             "type": "string",
-            "description": "action=pin_wall 时填入生活相册照片 ID。"
+            "description": "pin_wall 时的照片 ID"
           }
         }
       },
@@ -1471,7 +1444,7 @@
     },
     {
       "name": "life_prompt_modules",
-      "description": "读取（read）或暂存修改（stage）生活生图模块化提示词配置。stage 仅写入待确认草稿，需要用户在素材库面板审阅差异并保存才会生效，绝不静默覆盖既有模块。",
+      "description": "读取（read）或暂存修改（stage）模块化生图提示词草稿（需在面板审阅确认才生效）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1485,29 +1458,29 @@
               "read",
               "stage"
             ],
-            "description": "read 读取当前模块配置 / stage 暂存模块改动草稿。"
+            "description": "read/stage"
           },
           "revision": {
             "type": "string",
-            "description": "stage 时传入 read 返回的版本号，避免并发覆盖。"
+            "description": "read 返回的版本号"
           },
           "changes": {
             "type": "array",
-            "description": "待新增或修改的模块条目数组，每项必须含 id。",
+            "description": "新增或修改的模块条目（含 id）",
             "items": {
               "type": "object"
             }
           },
           "remove": {
             "type": "array",
-            "description": "要删除的模块 id 列表。",
+            "description": "删除的模块 id 列表",
             "items": {
               "type": "string"
             }
           },
           "order": {
             "type": "array",
-            "description": "变更后的完整模块 id 排序数组（可选）。",
+            "description": "完整模块 id 排序数组（可选）",
             "items": {
               "type": "string"
             }
@@ -1524,7 +1497,7 @@
     },
     {
       "name": "life_item_use",
-      "description": "查看或动用作品仓里的七大工坊成品与出工精作副产（实现「自用享Buff / 旅途携带 / 摆摊赚钱 / 入柜加基线」四选一）：mode=list 列出作品仓余量、便携属性、可入展柜标记与当前生效生活 Buff（最多同时生效 2 个、同槽位覆盖不叠加）；consume/enjoy/equip_buff 消耗或赏玩/佩戴 1 件成品触发五维心情（单次正面 <= +10）与 24h–72h 时效 Buff（在途仅可使用便携 portable 成品；茶饮焙香台 4 款便携饮品如冷萃果茶、燕麦拿铁、润喉膏、果醋可触发每班/4h 限 1 次 +15 提神回精）；cabinet 将精品/臻品陈列品放入客厅玻璃荣誉展示柜（永久锁定不可再摆摊，提供日常心情基线）。",
+      "description": "动用作品仓工坊成品：查清单与生效 Buff（list，默认）、自用（consume/enjoy/equip_buff，在途限便携）或放客厅展示柜（cabinet）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1538,11 +1511,11 @@
               "equip_buff",
               "cabinet"
             ],
-            "description": "操作模式：list 查看清单与生效中 Buff（默认）/ consume 食用消耗 / enjoy 赏玩聆听 / equip_buff 佩戴随身 / cabinet 放入客厅荣誉展示柜。"
+            "description": "list(默认)/consume/enjoy/equip_buff/cabinet"
           },
           "item_id": {
             "type": "string",
-            "description": "作品仓条目 id、配方 jobId 或成品名称（mode 非 list 时必填）。"
+            "description": "成品 id/配方 id/名称（非 list 必填）。"
           }
         }
       },
@@ -1556,22 +1529,22 @@
     },
     {
       "name": "life_visit",
-      "description": "去同城邻居家串门喝茶聊天（每次 45 分钟，每天最多 2 次，零花钱开销为 0，大幅回社交与娱乐、涨温馨好心情）。不填 who 时列出本城可串门的邻里名单（接入 Hub v1 时优先列出同城真实鱼友，单机或冷清时提供本城街坊邻居）及手头可带的伴手礼；传入 who 即动身去对方家里串门，可选 gift 从成品菜格、特产背包或储物篮里挑 1 份当伴手礼，社交与好心情加成更高。",
+      "description": "去同城邻居家串门喝茶聊天（45分/每日限2次，0花销涨社交与娱乐）。不填 who 查本城街坊/真鱼名单与可带伴手礼。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "who": {
             "type": "string",
-            "description": "要去串门的邻居家名字（不填则查看本城可串门的街坊与真鱼名单；也可直接填任意街坊名）。"
+            "description": "邻居名字（不填查名单与伴手礼）。"
           },
           "gift": {
             "type": "string",
-            "description": "可选：从成品菜格/特产背包/储物篮里带 1 份上门的伴手礼名称（留空则空手喝茶聊天）。"
+            "description": "可选伴手礼名（成品菜/特产/储物篮）。"
           },
           "note": {
             "type": "string",
-            "description": "可选：上门顺带聊的话题或捎去的一句话。"
+            "description": "可选捎去的一句话或话题。"
           }
         }
       },
