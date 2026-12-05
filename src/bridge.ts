@@ -647,7 +647,18 @@ export const DAYPART_LABEL: Record<DayPart, string> = {
  * **但衰减永远用真实时间**，这条边界不能混（见 state.ts 文件头）。
  */
 export function dayPart(at: Date): DayPart {
-  const h = at.getHours();
+  return dayPartOfHour(at.getHours());
+}
+
+/**
+ * 小时 → 时段（分界只此一张表）。
+ *
+ * 导出是给 IPC/1 的 `timePhase` 用的（2026-12-01）：那边只要 day/night/dawn/dusk
+ * 四档，但**分界必须跟这里一致**。各写一份的话，会出现「提示词说天刚亮、
+ * 发布规则按白天挑模块」—— 这种错不报错，只是照片莫名其妙不对。
+ */
+export function dayPartOfHour(hour: number): DayPart {
+  const h = Number.isFinite(hour) ? ((Math.floor(hour) % 24) + 24) % 24 : 0;
   if (h < 5) return 'late';
   if (h < 7) return 'dawn';
   if (h < 11) return 'morning';

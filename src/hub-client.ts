@@ -831,17 +831,33 @@ export async function hubGetCatalogSnapshot(
 export async function hubListListings(
   hubUrl: string,
   token: string,
-  opts: { townId?: string; category?: string; specialtyOnly?: boolean; limit?: number; timeoutMs?: number } = {},
-): Promise<{ ok: boolean; buyerTownId: string | null; stalls: TownStall[]; reason?: string }> {
+  opts: {
+    townId?: string;
+    category?: string;
+    specialtyOnly?: boolean;
+    /**
+     * 只回我名下（`mine=1`）。
+     *
+     * 这个参数**要 Hub 支持才算数**：不支持的 Hub 会当它不存在，照样回全服那一页。
+     * 所以调用方必须自己验证回执里有没有别人的东西 —— 见 `hubListMyStalls`。
+     */
+    mine?: boolean;
+    limit?: number;
+    timeoutMs?: number;
+  } = {},
+): Promise<{ ok: boolean; buyerTownId: string | null; stalls: TownStall[]; total?: number; reason?: string }> {
   const q = new URLSearchParams();
   if (opts.townId) q.set('town_id', opts.townId);
   if (opts.category) q.set('category', opts.category);
   if (opts.specialtyOnly) q.set('specialty_only', '1');
+  if (opts.mine) q.set('mine', '1');
   if (opts.limit) q.set('limit', String(opts.limit));
   const qs = q.toString();
 
   const res = await hubRequest<{
     buyerTownId: string | null;
+    /** 服务端在截断前的总条数。老 Hub 不回这一项 —— 那时只能按「没截断」处理。 */
+    total?: number;
     listings: Array<{
       id: string;
       townId: string;
@@ -897,7 +913,108 @@ export async function hubListListings(
       expiresAt: x.expiresAt,
     };
   });
-  return { ok: true, buyerTownId: res.data.buyerTownId ?? null, stalls };
+  return {
+    ok: true,
+    buyerTownId: res.data.buyerTownId ?? null,
+    stalls,
+    ...(Number.isFinite(Number(res.data.total)) ? { total: Math.max(0, Math.round(Number(res.data.total))) } : {}),
+  };
+}
+
+/**
+ * 只取「我名下」的有效挂单（2026-12-05，读者报的「摊位隐身」）。
+ *
+ * ## 为什么不能只拉一页就过滤
+ *
+ * `/v1/market/listings` 默认按全服排序回一页，`limit: 40` 时**第 41 名之后的挂单
+ * 根本不在回执里**。全服一两天内新增四十来笔，前两天挂上去的自己的摊子就被挤出这一页 ——
+ * 客户端按 `isMine` 过滤得到 0 条，于是面板和 `life_stall` 一起说「你还没挂摊子」，
+ * 而 Hub 上那几笔 98 元影集还在正常卖。玩家看到的是「东西被吞了」。
+ *
+ * ## 两条路：先问服务端要，拿不到再自己凑
+ *
+ * 1. **服务端支持 `mine=1` 时**（首选，一次请求、不受页大小限制、结果精确）：
+ *    直接 `?mine=1&limit=200`。判据是**回执里有没有别人的摊位** ——
+ *    不支持这个参数的 Hub 会当它不存在，照样回全服那一页，`isMine: false` 就会露出来。
+ *    一旦发现被忽略就记进能力缓存，之后不再白问。
+ * 2. **服务端不支持时**（当前线上 Hub 就是这种）：靠「缩范围 + 放大页 + 并集」逼出自己那几条 ——
+ *    先本城 + 大页，若仍被截断（`total` 大于实际条数）再拉全服大页，两页并集去重后只留 `isMine`。
+ *
+ * `complete` 是这套兜底的诚实边界：**只有确实没被截断时才是 true**。
+ * 调用方不许把 `complete: false` 的空结果当成「我一条都没有」——
+ * 那正是这个 bug 的原始表现。
+ *
+ * `mode` 说明这次走的是哪条路（`server` / `fallback`），留给日志与测试看。
+ */
+const hubMineCapability = new Map<string, boolean>();
+
+/** 清掉「这个 Hub 支不支持 mine=1」的记忆（测试用；线上没必要调）。 */
+export function resetHubMineCapability(): void {
+  hubMineCapability.clear();
+}
+
+export async function hubListMyStalls(
+  hubUrl: string,
+  token: string,
+  townId?: string,
+  opts: { limit?: number; timeoutMs?: number; probeMine?: boolean } = {},
+): Promise<{
+  ok: boolean;
+  stalls: TownStall[];
+  complete: boolean;
+  mode: 'server' | 'fallback';
+  total?: number;
+  reason?: string;
+}> {
+  const limit = Math.max(40, Math.min(200, Math.round(Number(opts.limit) || 200)));
+  const capKey = normHubUrl(hubUrl) || hubUrl;
+  const tmo = opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {};
+
+  /* ---- 第一条路：服务端按 petId 精确回「我的」 ---- */
+  if (opts.probeMine !== false && hubMineCapability.get(capKey) !== false) {
+    const direct = await hubListListings(hubUrl, token, { mine: true, limit, ...tmo });
+    if (direct.ok) {
+      /*
+       * 判据只有一个：**回执里出现了别人的摊位**，说明这个 Hub 把 `mine=1` 当空气。
+       * 空回执是安全的（要么真没有，要么整个市场都是空的 —— 两种情况下「我的」也是 0）。
+       */
+      const ignored = direct.stalls.some((st) => !st.isMine);
+      hubMineCapability.set(capKey, !ignored);
+      if (!ignored) {
+        return { ok: true, stalls: direct.stalls.filter((st) => st.isMine), complete: true, mode: 'server' };
+      }
+    }
+  }
+
+  /* ---- 第二条路：客户端自己凑 ---- */
+  const scoped = await hubListListings(hubUrl, token, { ...(townId ? { townId } : {}), limit, ...tmo });
+  if (!scoped.ok) return { ok: false, stalls: [], complete: false, mode: 'fallback', reason: scoped.reason };
+
+  let pool = scoped.stalls;
+  /* `total` 缺失（老 Hub）= 无法判断截断，按「没截断」处理，保持旧行为。 */
+  let complete = scoped.total === undefined ? true : scoped.stalls.length >= scoped.total;
+  if (!complete && townId) {
+    const global = await hubListListings(hubUrl, token, { limit, ...tmo });
+    if (global.ok) {
+      pool = [...pool, ...global.stalls];
+      complete = global.total === undefined ? true : global.stalls.length >= global.total;
+    }
+  }
+
+  const seen = new Set<string>();
+  const mine: TownStall[] = [];
+  for (const st of pool) {
+    if (!st.isMine || seen.has(st.id)) continue;
+    seen.add(st.id);
+    mine.push(st);
+  }
+  return {
+    ok: true,
+    stalls: mine,
+    complete,
+    mode: 'fallback',
+    ...(scoped.total !== undefined ? { total: scoped.total } : {}),
+  };
 }
 
 export async function hubCreateListing(

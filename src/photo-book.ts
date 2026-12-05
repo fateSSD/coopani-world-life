@@ -8,6 +8,33 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
+/**
+ * 这张照片的提示词执行回执（IPC/1 P6）。
+ *
+ * 只记「这一张当初按什么生成的」：发布版本、编译器、场景快照、模块、正负向、
+ * 参考素材与后端指纹。重拍 `current` 靠 `sceneSnapshot` 复现当时的事实，
+ * 而不是拿今天的生活状态冒充当时。
+ */
+export interface LifePhotoPromptMeta {
+  protocolVersion: number;
+  /** 旧记录或 builtin 来源为 null。 */
+  revision: string | null;
+  releaseHash: string | null;
+  engineId: string;
+  mode: 'center' | 'builtin' | 'recorded';
+  source: 'center' | 'cached' | 'builtin' | 'recorded';
+  sceneSnapshot: Record<string, unknown>;
+  moduleSeed: string;
+  usedModuleIds: string[];
+  positive: string;
+  negative: string;
+  negativeAction: 'replace' | 'clear' | 'unsupported' | 'builtin';
+  referenceIds: string[];
+  referenceHashes: string[];
+  backendFingerprint: string;
+  warnings: string[];
+}
+
 export interface LifePhotoRecord {
   id: string;
   handle: string;
@@ -26,6 +53,8 @@ export interface LifePhotoRecord {
   mime: string;
   pinnedToWall: boolean;
   auto: boolean;
+  /** 老记录没有这一格 —— 读出来是 undefined，不是损坏。 */
+  promptMeta?: LifePhotoPromptMeta;
 }
 
 const INDEX_FILE = 'index.json';
@@ -37,6 +66,39 @@ const mimeToExt = (mime: string): string => {
   if (m.includes('webp')) return '.webp';
   return '.png';
 };
+
+/** 读回 promptMeta：字段白名单只做类型归一，**不丢新字段**（P6 明确要求）。 */
+function parsePromptMeta(raw: unknown): LifePhotoPromptMeta | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const mode = o.mode === 'center' || o.mode === 'recorded' || o.mode === 'builtin' ? o.mode : 'builtin';
+  const source = o.source === 'center' || o.source === 'cached' || o.source === 'recorded' ? o.source : 'builtin';
+  const action = o.negativeAction === 'replace' || o.negativeAction === 'clear' || o.negativeAction === 'unsupported'
+    ? o.negativeAction
+    : 'builtin';
+  return {
+    protocolVersion: Number.isFinite(Number(o.protocolVersion)) ? Number(o.protocolVersion) : 1,
+    revision: typeof o.revision === 'string' ? o.revision : null,
+    releaseHash: typeof o.releaseHash === 'string' ? o.releaseHash : null,
+    engineId: str(o.engineId),
+    mode,
+    source,
+    sceneSnapshot: o.sceneSnapshot && typeof o.sceneSnapshot === 'object' && !Array.isArray(o.sceneSnapshot)
+      ? (o.sceneSnapshot as Record<string, unknown>)
+      : {},
+    moduleSeed: str(o.moduleSeed),
+    usedModuleIds: list(o.usedModuleIds),
+    positive: str(o.positive),
+    negative: str(o.negative),
+    negativeAction: action,
+    referenceIds: list(o.referenceIds),
+    referenceHashes: list(o.referenceHashes),
+    backendFingerprint: str(o.backendFingerprint),
+    warnings: list(o.warnings),
+  };
+}
 
 const atomicWriteJson = (file: string, data: unknown): void => {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 6)}`;
@@ -92,7 +154,9 @@ export class LifePhotoBook {
           : []);
       return rawList
         .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string'))
-        .map((x) => ({
+        .map((x) => {
+          const promptMeta = parsePromptMeta(x.promptMeta);
+          return {
           id: String(x.id),
           handle: String(x.handle || `life:${x.id}`),
           takenAt: String(x.takenAt || ''),
@@ -110,7 +174,9 @@ export class LifePhotoBook {
           mime: String(x.mime || 'image/png'),
           pinnedToWall: Boolean(x.pinnedToWall),
           auto: Boolean(x.auto),
-        }));
+          ...(promptMeta ? { promptMeta } : {}),
+          };
+        });
     } catch {
       return [];
     }

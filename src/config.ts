@@ -102,6 +102,11 @@ export interface LifeConfigSection extends WorldSection {
   dailyGiftCap: number;
   /** 生活生图开关（默认关；可在「素材与留影」面板开启并配置后端）。 */
   imageEnabled: boolean;
+  /**
+   * 生图提示词来源（IPC/1）：`builtin` = 本扩展原有模块/经典提示词；`center` = 只读外部
+   * 「生图提示词中心」发布包。升级默认 builtin，只有用户显式切换才改变行为。
+   */
+  imagePromptSource: 'builtin' | 'center';
   /** 生图协议：openai / comfyui。 */
   imageProtocol: string;
   /** 云端预设：doubao / openai / qwen / custom。 */
@@ -173,6 +178,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   libraryDir: '',
   dailyGiftCap: 500,
   imageEnabled: false,
+  imagePromptSource: 'builtin',
   imageProtocol: 'openai',
   imagePreset: 'doubao',
   imageApi: '',

@@ -1,5 +1,5 @@
 /*
- * 模拟鱼生面板（2.1.10 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
+ * 模拟鱼生面板（2.1.15 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
  *
  * 架构红线：
  *   - 固定 6 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ mail（信箱）/ extensions（扩展），兼容 5 条旧路由别名；
@@ -3241,6 +3241,16 @@ const panels = {
 
           const myStalls = (d.myStalls || []).filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);
           stallCard.append(el('h3', null, `我的在售摊位 (${myStalls.length}/${booth.maxSlots})`));
+          /*
+           * 「这一格没列全」必须说出来（2026-12-05，读者报的摊位隐身）。
+           *
+           * 鱼市街那一页是全服前 N 条，挂单多的时候自己的摊子会被挤出去。
+           * 只显示「0/3」而不加一句，玩家就会以为高价手工品被系统吞了 ——
+           * 而他去 Hub 上看，那些东西明明还在卖。
+           */
+          if (d.myStallsTruncated) {
+            stallCard.append(el('p', 'lf-muted', '全服挂单较多，这一格可能没有列全 —— 以鱼市街上实际挂售为准，稍后刷新再看。'));
+          }
           if (!myStalls.length) stallCard.append(el('p', 'lf-muted', '该赛道暂无在售摊位。'));
           for (const st of myStalls) {
             stallCard.append(renderStallRow(st, false, recMap, (id) => runOp('cancelListing', { listingId: id })));
@@ -4111,6 +4121,11 @@ const panels = {
         for (const [v, lab] of [['auto', '水印:auto(方舟/千问/Gemini不裁)'], ['crop', '水印:强制裁8%'], ['off', '水印:off']]) {
           const o = document.createElement('option'); o.value = v; o.textContent = lab; icWatermark.append(o);
         }
+        const icSource = document.createElement('select'); icSource.className = 'lf-select';
+        for (const [v, lab] of [['builtin', '提示词来源：内置（本扩展模块/经典）'], ['center', '提示词来源：外部提示词中心（只读发布包）']]) {
+          const o = document.createElement('option'); o.value = v; o.textContent = lab; icSource.append(o);
+        }
+        const icCenterState = el('span', 'lf-muted', '');
         const icApi = document.createElement('input'); icApi.className = 'lf-input'; icApi.placeholder = '接口 URL';
         const icModel = document.createElement('input'); icModel.className = 'lf-input'; icModel.placeholder = '模型名';
         const icSize = document.createElement('input'); icSize.className = 'lf-input'; icSize.placeholder = '尺寸';
@@ -4118,11 +4133,12 @@ const panels = {
         const icPhotoDir = document.createElement('input'); icPhotoDir.className = 'lf-input'; icPhotoDir.placeholder = '独立相册路径（默认 <dataDir>/life-photos）';
         const icSaveBtn = el('button', 'lf-btn sm primary', '保存生图设置'); icSaveBtn.type = 'button';
         const icMsg = el('span', 'lf-muted', '');
+        const icR0 = el('div', 'lf-form-row'); icR0.append(icSource, icCenterState);
         const icR1 = el('div', 'lf-form-row');
         icR1.append(icEnabledChk, el('span', null, '开启生活留影'), icUseRefsChk, el('span', null, '携带面部参考图'), icProto, icPreset, icWatermark);
         const icR2 = el('div', 'lf-form-row'); icR2.append(icApi, icModel, icSize);
         const icR3 = el('div', 'lf-form-row'); icR3.append(icKey, icPhotoDir, icSaveBtn, icMsg);
-        imgCard.append(icR1, icR2, icR3);
+        imgCard.append(icR0, icR1, icR2, icR3);
 
         const modCard = el('div', 'lf-card');
         modCard.append(el('h3', null, '模块化生图提示词（原作者 frost77r · AI 草稿审核）'));
@@ -4362,6 +4378,15 @@ const panels = {
             icModel.value = st.imageConfig.model || '';
             icSize.value = st.imageConfig.size || '';
             icPhotoDir.value = st.imageConfig.photoDir || '';
+            icSource.value = st.imageConfig.promptSource === 'center' ? 'center' : 'builtin';
+            const pc = st.imageConfig.promptCenter || {};
+            icCenterState.textContent = pc.status === 'current'
+              ? `已接入 · ${pc.activeRevision || ''}`
+              : pc.status === 'cached'
+                ? `当前发布不可用，使用上次验证版本 ${pc.lastGoodRevision || ''}`
+                : pc.status === 'blocked'
+                  ? `未找到可用发布包${pc.error ? `（${pc.error.code}）` : ''}`
+                  : '内置来源，不读取中心';
           }
           if (st.modules) { modState = st.modules; renderModules(); }
           renderAlbum(st.photos || [], st.photoWallIds || [], st.photoDir || '');
@@ -4510,6 +4535,7 @@ const panels = {
           icMsg.textContent = '保存中…';
           ctx.invoke('saveImageConfig', [{
             enabled: icEnabledChk.checked,
+            promptSource: icSource.value,
             useRefs: icUseRefsChk.checked,
             protocol: icProto.value,
             preset: icPreset.value,

@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2.1.15 — 2026-12-05（接入「生图提示词中心」IPC/1：只读消费、执行回执与写通道闸门）
+
+- **接入外部「生图提示词中心」只读发布包（`src/image-prompt-center/`、`src/config.ts`、`src/world.ts`、`src/photo-book.ts`）**：
+  - 新增 `imagePromptSource`（`builtin` / `center`，默认 `builtin`）与随包分发的 IPC/1 运行时（`runtime/{schema,compile,store}.mjs`）。**磁盘上出现 v2 发布包不会自动切换**，切不切由用户在「生图设置」页决定。
+  - 新增消费者适配器 `ImagePromptCenter`：`active.json` 校验（协议/版本/引擎/sha256）、LKG 缓存（`<dataDir>/life-prompt-center-cache/v2/last-good.json`，只在完整编译成功后更新）、`status` 四态。发布包损坏时退回上次验证成功的版本并记日志；连 LKG 都没有时**在调用图片接口之前**失败。
+  - `takeLifePhoto()` 增加 center 分支：正向/负向由发布规则编译，参考图按发布 `referencePolicy` × 后端实际上限收敛；照片记录新增 `promptMeta` 执行回执（revision / releaseHash / engineId / sceneSnapshot / moduleSeed / usedModuleIds / positive / negative / negativeAction / referenceIds / referenceHashes / backendFingerprint / warnings），重载时按白名单归一不丢字段。
+- **ComfyUI 负向注入与重拍两种语义（`src/photo-gen.ts`、`src/world.ts`）**：
+  - `prepareComfyPayload()` 支持 `negative`：显式节点 → 采样器 negative 引用 → 另一个 CLIPTextEncode 三级定位；**显式非空负向找不到节点时明确报错**（原来静默丢弃），空串（明确清空）不报错。
+  - `regenLifePhoto()` 支持 `current`（历史场景快照 + 当前规则重编译）/ `recorded`（旧正文原样重试）两种模式，并把新的 `promptMeta` 写回记录。
+- **写通道闸门与迁移导出（`src/world.ts`）**：
+  - center 模式下服务端统一返回 `PROMPT_MANAGED_EXTERNALLY`：模块保存/草稿丢弃/模板/预览/测试/身份导入与 `life_prompt_modules` 的 stage 全部关闭；切回 `builtin` 后原内容与草稿仍在。
+  - 新增 `imagePromptCapabilities`、`imagePromptPreview`（只读，不结算/不写相册/不调图片接口）、`imagePromptExportLegacy`（只给提示词白名单，不夹带密钥与工作流）。
+- **时段分界收敛为单一来源（`src/bridge.ts`、`src/world.ts`）**：`bridge.ts` 导出 `dayPartOfHour()`，`dayPart()` 与 IPC/1 的 `timePhase` 都由它派生 —— 一天的分界全仓只此一张表，避免「提示词说天刚亮、规则按白天挑模块」这类不报错的偏差。
+- **面板（`web/panel-2.1.15.js`）**：「生图设置」区新增「提示词从哪儿来」下拉与状态文字（已接入 / 上次验证的版本 / 未找到可用发布包 / 内置来源），保存时一并提交 `promptSource`。
+- **修复鱼市街未到期摊位「隐身」：全服前 40 条截断不得当成「你一条都没挂」（`src/hub-client.ts`、`src/world.ts`、`web/panel-2.1.15.js`）**：
+  - 新增 `hubListMyStalls()`：**先试服务端 `?mine=1`**（判据是回执里有没有别人的摊位，被忽略则记进进程内能力缓存不再白问），拿不到再退回「本城 + 大页（默认 200）」、仍被截断时再拉全服大页兜底，两页并集去重后只留 `isMine`；回执带 `complete`（这次到底有没有被截断）与 `mode`（`server` / `fallback`）。`hubListListings()` 新增 `mine` 参数并回传服务端 `total` 作为截断判据。**Hub 上线 `mine=1` 后老客户端下个刷新周期自动切过去，无需再发版**。
+  - 新增 `docs/HUB-MARKET-MINE.md`：给 Hub 维护者的根治规格（`?mine=1` 契约、`total` 语义、`offset` 分页、伪代码与 `curl` 验收用例）。
+  - `updateTownStallsCache()` 增加「我的摊位」独立证据参数：**专用查询完整时才允许覆写为空**；被截断时并上上一轮未过期的自己摊位，绝不再把「排在第 41 名之后」显示成 `0/3`。`refreshTownMarket()`、`life_stall(list/delist)` 全部改走这条路径（下架前的补拉只更新自己那一格，不碰街坊摊位）。
+  - `life_stall(action="list")` 在「确实被截断且这一页没我」时改说「只看到全服前一页，这不代表你没挂摊子」，不再谎报「还没有你挂着的摊子」；面板摊位卡片同样加一行提示。
+  - 新增 `test/stall-truncation.test.mjs` 7 条：本城兜底、双页截断仍能找齐、截断不清空缓存、专用查询补入、`life_stall` 端到端复现（45 条挂单里我的 3 笔排在第 41 名之后）、Hub 认 `mine=1` 时单次请求直取、Hub 忽略 `mine=1` 时退回兜底且不再重复探测。
+
 ## 2.1.14 — 2026-12-05（同城旅居纠偏、自由转岗、生图提示词净名与退差价原路退回）
 
 - **迁居同城不误判「外地旅居」与面板全页口径统一（`src/world.ts`、`src/ui-v2.ts`、`src/jobs.ts`、`web/panel-2.1.14.js`）**：

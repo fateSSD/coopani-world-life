@@ -444,6 +444,40 @@ export function prepareComfyPayload(req: ComfyPhotoRequest): Record<string, unkn
 
   ((wf[promptId] as { inputs: Record<string, unknown> }).inputs).text = req.prompt;
 
+  /*
+   * 负向注入（IPC/1 L4）。
+   *
+   * `negative` 一旦传了（包括空串）就执行**替换/清空**语义，不能沿用工作流里
+   * 不透明的旧负向词。定位顺序：显式 negativeNode → 采样器 negative 引用 →
+   * 另一个 CLIPTextEncode。非空负向找不到节点时明确报错，绝不假装已应用；
+   * 空负向找不到节点则视为「本来就没有可清空的」。
+   */
+  if (req.negative !== undefined) {
+    let negId = (req.negativeNode ?? '').trim();
+    if (negId) {
+      if (!wf[negId] || !hasText(wf[negId])) {
+        throw new Error(`指定的负向提示词节点 ${negId} 不存在或不含文本输入`);
+      }
+    } else {
+      for (const n of Object.values(wf)) {
+        const inputs = (n as { inputs?: Record<string, unknown> })?.inputs;
+        if (inputs && Array.isArray(inputs.negative) && typeof inputs.negative[0] === 'string') {
+          const refId = String(inputs.negative[0]);
+          if (refId !== promptId && hasText(wf[refId])) { negId = refId; break; }
+        }
+      }
+      if (!negId) {
+        negId = ids.find((id) => id !== promptId
+          && /CLIPTextEncode/i.test(String((wf[id] as { class_type?: string })?.class_type || ''))
+          && hasText(wf[id])) || '';
+      }
+      if (!negId && req.negative.trim()) {
+        throw new Error('无法在 workflow 中定位负向提示词节点：请填写负向节点 ID，或把中心规则的负向模块关掉');
+      }
+    }
+    if (negId) ((wf[negId] as { inputs: Record<string, unknown> }).inputs).text = req.negative;
+  }
+
   if (req.size?.trim()) {
     const m = /^(\d{2,5})\s*[x×*]\s*(\d{2,5})$/i.exec(req.size.trim());
     if (m) {
