@@ -11229,6 +11229,16 @@ export class LifeWorld implements World {
         houseboundSick: s.houseboundSick,
         sickCare: s.sickCare,
         stallRecords: s.stallRecords,
+        /*
+         * 摊位档位（2026-12-05 读者反馈「付费摊位没有显示」）。
+         *
+         * 这份 panelSnapshot 是**手写的字段清单**，不是 `snapshot()` 展开 ——
+         * `snapshot()` 里早就给了 stallBooth（含 tiers），这里漏抄一行。
+         * 于是面板拿到 undefined，退回硬编码默认值
+         * `{ tier:'free', maxSlots:3, tiers:[] }`：永远「免费 3 格」，
+         * 两个付费档的升级按钮也永远渲染不出来。
+         */
+        stallBooth: s.stallBooth,
         equipUsage: s.equipUsage,
         equipPendingMaintain: s.equipPendingMaintain,
         equipMaintainRules: EQUIP_MAINTAIN,

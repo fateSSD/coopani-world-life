@@ -3240,12 +3240,22 @@ const panels = {
 
           const recMap = new Map((d.stallRecords || []).map((r) => [r.stallId || r.id, r]));
           if (opMsg) stallCard.append(el('div', `lf-feedback ${opErr ? 'err' : 'ok'}`, opMsg));
-          const booth = d.stallBooth || { tier: 'free', label: '免费公共摊位', maxSlots: 3, daysLeft: 0, tiers: [] };
+          /*
+           * 兜底不能再假装「免费 3 格」（2026-12-05 读者反馈「付费摊位没有显示」）。
+           *
+           * 原来这里默认 `{ tier:'free', label:'免费公共摊位', maxSlots:3, tiers:[] }`：
+           * 后端漏发 stallBooth 时，面板会安静地显示一个**看起来正常的**免费档，
+           * 两个付费档的按钮只是「不出现」—— 于是这个 bug 藏了整整一个版本。
+           * 缺数据就明说缺数据，不要编一个合理的事实。
+           */
+          const booth = d.stallBooth || { tier: 'free', label: '', maxSlots: 3, daysLeft: 0, tiers: [], missing: true };
           const totalMyStalls = (d.myStalls || []).length;
           const boothBox = el('div', 'lf-form-row');
           boothBox.style.marginBottom = '10px';
           boothBox.append(
-            el('span', booth.tier === 'free' ? 'lf-chip' : 'lf-chip good', `${booth.label} · ${totalMyStalls}/${booth.maxSlots} 格${booth.daysLeft > 0 ? `（剩 ${booth.daysLeft} 天）` : ''}`),
+            el('span', booth.tier === 'free' ? 'lf-chip' : 'lf-chip good', booth.missing
+              ? `摊位档位没读上来（先按 3 格显示）· 刷新试试`
+              : `${booth.label} · ${totalMyStalls}/${booth.maxSlots} 格${booth.daysLeft > 0 ? `（剩 ${booth.daysLeft} 天）` : ''}`),
           );
           const paidTiers = (booth.tiers || []).filter((t) => t.tier !== 'free');
           for (const bt of paidTiers) {

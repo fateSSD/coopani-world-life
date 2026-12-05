@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2.1.19 — 2026-12-05（面板补上摊位档位：付费摊位不再隐身）
+
+**读者反馈**：鱼市街那一格永远显示「免费公共摊位 · N/3 格」，两个付费档（黄金临街 6 格 ¥120、旗舰专卖 10 格 ¥260）的升级按钮一次都没出现过 —— 不看 CHANGELOG 根本不知道有这功能。
+
+- **修**：`panelSnapshot()` 漏发 `stallBooth`。面板快照是手写的字段清单（不是 `snapshot()` 展开），`state.snapshot()` 里早就给了 `stallBooth`（含 `tiers`），这里漏抄一行；前端 `d.stallBooth` 拿到 `undefined`，退回硬编码默认值 `{ tier:'free', maxSlots:3, tiers:[] }` —— 档位永远 free，按钮永远不渲染。
+- **修**：面板兜底值不再假称「免费 3 格」。缺数据时显示「摊位档位没读上来（先按 3 格显示）· 刷新试试」，不再编一个看起来正常的事实把 bug 藏起来。
+- **测试**：`test/stall-booth-panel.test.mjs` 3 条 —— 面板快照必须带 `stallBooth` 且两个付费档都在；租了 prime 时面板读到 prime/6 格（不是恒定的 free/3）；到期回落 free 仍要把档位表给她。
+- 全量 212/212 + smoke 459/459。
+
 ## 2.1.18 — 2026-12-05（生活想头能划掉）
 
 - **新：`life_want(action="drop")`**（`src/state.ts`、`src/world.ts`、`describe.json`）
