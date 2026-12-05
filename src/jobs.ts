@@ -339,15 +339,44 @@ export function certPrepScore(knowledge: number, domainKnowledge = 0): number {
 export function findJob(key: string): JobDef | null {
   const s = String(key ?? '').trim();
   if (!s) return null;
-  const exact = JOBS.find((j) => j.id === s) ?? JOBS.find((j) => j.name === s);
-  if (exact) return exact;
-  const stripped = s.replace(/(?:赚钱|打工|干活|出工|兼职|活儿|工作)+$/g, '').trim();
-  if (stripped && stripped !== s) {
-    const hit = JOBS.find((j) => j.id === stripped) ?? JOBS.find((j) => j.name === stripped);
+
+  /*
+   * 2026-12-05 实测：她常把面板上的说明连括号一起带进来 ——
+   * `古建采风跟拍（跟人哋去影老建築，340 元一日）`。
+   * 旧实现只做精确匹配 + 「赚钱/打工」后缀剥离，这种串直接判 null，
+   * 于是 applyWork 落进「未知零工」兜底：工时 240、日薪取上一个岗位的残留值，
+   * 回执就成了「面板 339，实给 90」。见 test/work-name-fuzzy.test.mjs。
+   *
+   * 判据：名字后面跟的那串补充说明，不该让她接不到这份活。
+   */
+  const candidates: string[] = [s];
+  const noNote = s.replace(/[（(【\[「『][^）)】\]」』]*[）)】\]」』]/g, '').trim();
+  if (noNote && noNote !== s) candidates.push(noNote);
+  /* 「古建采风跟拍」这种整串被括号包住的，剥完是空 —— 该取里面的名字，而不是丢掉。 */
+  const boxed = /^[（(【\[「『]([^）)】\]」』]+)[）)】\]」』]$/.exec(s);
+  if (boxed) {
+    const inner = boxed[1].trim();
+    if (inner && !candidates.includes(inner)) candidates.push(inner);
+  }
+
+  const match = (raw: string): JobDef | null => {
+    if (!raw) return null;
+    const exact = JOBS.find((j) => j.id === raw) ?? JOBS.find((j) => j.name === raw);
+    if (exact) return exact;
+    const stripped = raw.replace(/(?:赚钱|打工|干活|出工|兼职|活儿|工作)+$/g, '').trim();
+    if (stripped && stripped !== raw) {
+      const hit = JOBS.find((j) => j.id === stripped) ?? JOBS.find((j) => j.name === stripped);
+      if (hit) return hit;
+    }
+    const byLongest = [...JOBS].sort((a, b) => b.name.length - a.name.length);
+    return byLongest.find((j) => (stripped && stripped.endsWith(j.name)) || raw.endsWith(j.name)) ?? null;
+  };
+
+  for (const c of candidates) {
+    const hit = match(c);
     if (hit) return hit;
   }
-  const byLongest = [...JOBS].sort((a, b) => b.name.length - a.name.length);
-  return byLongest.find((j) => (stripped && stripped.endsWith(j.name)) || s.endsWith(j.name)) ?? null;
+  return null;
 }
 
 /** 这一档里最便宜的一个，用作「没有指定干什么」时的兜底。 */

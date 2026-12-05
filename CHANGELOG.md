@@ -1,5 +1,24 @@
 # 变更记录
 
+## 2.1.16 — 2026-12-05（岗位名容错、离线按她当地时区补睡、离线自理吃饭）
+
+- **修：面板写 339，实给 90（读者报告）**（`src/jobs.ts`、`src/state.ts`、`src/world.ts`）
+  - 她传进来的是「古建采风跟拍（跟人哋去影老建築，340 元一日）」—— 名字后面带括号说明。`findJob` 只做精确匹配，直接 `null`，于是 `applyWork` 落进「未知零工」兜底：240 分钟 + `state.job.daily`（`freshState` 的初值就是 90）。
+  - `findJob` 先剥括号 / 书名号 / 引号里的说明再匹配；整串被括号包住的取里层。
+  - `applyWork` 的兜底分支保留（临时零工是既有设计），但加 `unknownJob` 标记，回执不再把它说得跟标准岗位一样。
+  - 回执打出真实 `job id`；兜底时明说「工钱取的是上次出工的日薪，不是该岗定价」。
+  - 新增 `test/work-name-fuzzy.test.mjs` 5 条。
+- **修：离线补睡按她所在地的钟数夜**（`src/state.ts`、`src/bridge.ts`、`src/world.ts`）
+  - 旧实现用 `getHours()` 读本机时区：她在伦敦时，北京 23:00–07:00 被当成她的夜，白补一整觉。
+  - 解析 `journey-public.json` 里一直存在、但生活层没读过的 `city.tz`；`journeyTzOffsetMin()` 算「她当地相对本机」的分钟差，由 `advance` 的 `tzOffsetMin` 传入。
+  - 偏移为 0 时与原行为逐位一致，国内用户无感。
+- **新：离线期间她自己到饭点吃饭**（`src/state.ts`）
+  - 只在「主人真的离开 ≥4 小时」（`awayMs`）时生效：跨过**她当地**的 12:00 / 18:00、醒着、按衰减估到会饿、手上有钱，就吃一顿。
+  - 一顿 15 元 / 饱腹 +30，与 `ACTS.eat` 同口径；钱真扣、计入 `money.spent`、写一条记忆。**不是凭空补。**
+  - 正常世界推进不自动喂 —— 在场时她自己调 `life_act`。
+  - 新增 `test/offline-timezone-meals.test.mjs` 5 条。
+- 测试：`test/*.test.mjs` 199/199、`test/smoke.mjs` 459/459。
+
 ## 2.1.15 — 2026-12-05（接入「生图提示词中心」IPC/1：只读消费、执行回执与写通道闸门）
 
 - **接入外部「生图提示词中心」只读发布包（`src/image-prompt-center/`、`src/config.ts`、`src/world.ts`、`src/photo-book.ts`）**：

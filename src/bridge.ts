@@ -46,6 +46,8 @@ export interface JourneyView {
   /** 城市 id。**`traveling` 时这是出发地**，不是她此刻所在。 */
   cityId: string;
   cityName: string;
+  /** 她所在城市的 IANA 时区（journey 快照里的 `city.tz`，如 `Europe/London`）。读不到就是空串。 */
+  cityTz: string;
   /** journey 那边的「现在」。倍速下和真实时间不一样。 */
   worldNow: string;
   /** 1 = 和真实时间同步。只用于提示词里说一句「她那边的钟快/慢」。 */
@@ -113,6 +115,7 @@ const EMPTY_JOURNEY: JourneyView = {
   phase: '',
   cityId: '',
   cityName: '',
+  cityTz: '',
   worldNow: '',
   speed: 1,
   toName: '',
@@ -164,6 +167,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     : '';
   const cityId = typeof raw.city?.id === 'string' ? raw.city.id : '';
   const cityName = typeof raw.city?.name === 'string' ? raw.city.name : '';
+  const cityTz = typeof raw.city?.tz === 'string' ? raw.city.tz : '';
   const worldNow = typeof raw.clock?.worldNow === 'string' ? raw.clock.worldNow : '';
   const speed = Number(raw.clock?.speed) || 1;
   const toName = phase === 'traveling' && typeof raw.leg?.toName === 'string' ? raw.leg.toName : '';
@@ -260,7 +264,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     : null;
 
   return {
-    installed: true, phase, cityId, cityName, worldNow, speed, toName, staleSec,
+    installed: true, phase, cityId, cityName, cityTz, worldNow, speed, toName, staleSec,
     moneyOn: raw.money?.enabled === true,
     spent: Number.isFinite(spent) ? spent : 0,
     earned: Number.isFinite(earned) ? earned : 0,
@@ -673,6 +677,45 @@ export function herNow(j: JourneyView, real: Date = new Date()): Date {
   const t = Date.parse(j.worldNow);
   return Number.isFinite(t) ? new Date(t) : real;
 }
+
+/**
+ * 某个 IANA 时区在 `at` 那一刻相对 UTC 的分钟偏移（东八区 = +480）。
+ * 用内置 Intl，不引第三方时区表。
+ */
+export function tzOffsetMinutes(tz: string, at: Date = new Date()): number {
+  if (!tz) return 0;
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    });
+    const parts = dtf.formatToParts(at);
+    const num = (type: string) => Number(parts.find((x) => x.type === type)?.value);
+    const asUtc = Date.UTC(num('year'), num('month') - 1, num('day'), num('hour'), num('minute'), num('second'));
+    if (!Number.isFinite(asUtc)) return 0;
+    return Math.round((asUtc - at.getTime()) / 60_000);
+  } catch {
+    /* 老运行环境或非法 tz：当作与本机同区，不报错。 */
+    return 0;
+  }
+}
+
+/**
+ * 她的当地钟相对**这台电脑**差多少分钟 —— 离线补睡按这个平移。
+ *
+ * 2026-12-05：她在伦敦（UTC+0）、主人在北京（UTC+8）时，旧实现按北京钟数夜，
+ * 把她的下午当深夜补，一夜的判定整体错八小时。
+ * 拿不到城市时区（没装 journey / 老快照）就返回 0，与旧行为逐位一致。
+ */
+export function journeyTzOffsetMin(j: JourneyView, at: Date = new Date()): number {
+  const hers = tzOffsetMinutes(j.cityTz, at);
+  if (!hers) return 0;
+  const here = -at.getTimezoneOffset();
+  return hers - here;
+}
+
 
 /** 她和真实时间差多少。倍速一开就必然不一样，提示词里要说得出来。 */
 export function clockGapHours(j: JourneyView, real: Date = new Date()): number {

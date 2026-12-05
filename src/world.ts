@@ -72,7 +72,7 @@ import {
 } from './state.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
-  BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, dayPartOfHour, herNow, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
+  BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, dayPartOfHour, herNow, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
   pickTownStreet, postTownStall, cancelTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, defaultStallEffects, isNonEdibleStallCategory, formatStallEffects,
   type JourneyView, type TownView, type TownStall, type TownDeal, type StreetMods, type StallEffects,
@@ -2354,6 +2354,8 @@ export class LifeWorld implements World {
       weatherCode: this.journey.weatherCode,
       streetMods: this.currentStreetMods(),
       townBuffs: this.currentTownBuffs(),
+      tzOffsetMin: journeyTzOffsetMin(this.journey, now),
+      awayMs: this.awayMs,
     });
     /*
      * 收旅行扩展递过来的花销条子必须放在 advance() 之后、r.hours <= 0 判退之前：
@@ -3277,6 +3279,8 @@ export class LifeWorld implements World {
       weatherCode: this.journey.weatherCode,
       streetMods: this.currentStreetMods(),
       townBuffs: this.currentTownBuffs(),
+      tzOffsetMin: journeyTzOffsetMin(this.journey, now),
+      awayMs: this.awayMs,
     });
     const spentSettled = this.settleSpendRequests(now);
     if (spentSettled) this.stateSaveDirty = true;
@@ -5240,11 +5244,23 @@ export class LifeWorld implements World {
           const mm = String(at.getMinutes()).padStart(2, '0');
           const matTxt = r.materialPaid && r.materialPaid > 0 ? `已先垫付成本 ${r.materialPaid} 元。` : '';
           const skillPct = r.skillPayMult && r.skillPayMult > 1 ? `（含熟练度薪资 +${Math.round((r.skillPayMult - 1) * 100)}%）` : '';
+          /*
+           * 回执必须能自证接到的是哪一份活。
+           * 2026-12-05 读者案例：面板「古建采风跟拍 ¥339/日」，她把这名字连括号说明一起传进来，
+           * 名字没对上职业表就静默走了未知零工兜底，回执写「工时 240 / 标准工钱 90」——
+           * 看起来像面板虚标，实际是接错了另一条口径。现在把 job id 打出来，兜底也说明白。
+           */
+          const jobIdTxt = this.state.job.id ? `（岗位 ${this.state.job.id}）` : '';
+          const unknownTxt = r.unknownJob
+            ? `\n这句名字没对上标准职业表，本次按临时零工结算（工钱取的是上次出工的日薪，不是该岗的定价）。`
+              + '要接正经岗位，先调 `life_work(action="list")` 拿清单，名字一字不差地照抄，别带括号里的说明。'
+            : '';
           return {
-            text: `去上「${this.state.job.what}」了，工时 ${r.minutes ?? 240} 分钟（预计 ${hh}:${mm} 收工），`
+            text: `去上「${this.state.job.what}」了${jobIdTxt}，工时 ${r.minutes ?? 240} 分钟（预计 ${hh}:${mm} 收工），`
               + `预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${matTxt}`
               + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干但释放今日名额（5 分钟内撤回退垫资），满 30 分钟按比例打六折。'
-              + (r.energyWarning ? `\n${r.energyWarning}` : ''),
+              + (r.energyWarning ? `\n${r.energyWarning}` : '')
+              + unknownTxt,
           };
         }
 

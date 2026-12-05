@@ -1009,21 +1009,30 @@ export const NIGHT_SLEEP_MIN_HOURS = 4;
 export function offlineNightHours(
   fromMs: number,
   toMs: number,
-  opts: { skip?: { from: number; to: number }; fullNightOnly?: boolean } = {},
+  opts: { skip?: { from: number; to: number }; fullNightOnly?: boolean; tzOffsetMin?: number } = {},
 ): number {
   if (!(toMs > fromMs)) return 0;
   /* 整夜 = 23→7 的全部小时。有睡眠记录时按这个门槛，少一分钟都不算。 */
   const need = opts.fullNightOnly
     ? NIGHT_TO_HOUR + 24 - NIGHT_FROM_HOUR
     : NIGHT_SLEEP_MIN_HOURS;
+  /*
+   * 她的「夜」要按**她所在地**的钟算，不是主人的钟（2026-12-05）。
+   *
+   * 旧实现直接 `new Date(start).getHours()`，读的是这台电脑的时区。
+   * 她在伦敦（比北京慢 8h）时，北京 23:00 是她当地的下午三点 ——
+   * 补睡窗口整体错位八小时，于是「她那一夜到底睡过没有」判错。
+   * `tzOffsetMin` = 她当地相对本机的分钟偏移；为 0 时与原行为逐位一致。
+   */
+  const shift = (Number(opts.tzOffsetMin) || 0) * 60_000;
   const perNight = new Map<string, number>();
   const firstSlot = Math.floor(fromMs / 3_600_000);
   const lastSlot = Math.floor(toMs / 3_600_000);
   for (let slot = firstSlot; slot <= lastSlot; slot++) {
     const start = slot * 3_600_000;
     const end = start + 3_600_000;
-    const d = new Date(start);
-    const h = d.getHours();
+    const shifted = new Date(start + shift);
+    const h = shifted.getHours();
     if (!(h >= NIGHT_FROM_HOUR || h < NIGHT_TO_HOUR)) continue;
     let overlap = Math.min(toMs, end) - Math.max(fromMs, start);
     /*
@@ -1038,12 +1047,72 @@ export function offlineNightHours(
     }
     if (!(overlap > 0)) continue;
     /* 归到「同一夜」：23 点之后算今天这一夜，0–6 点算昨天那一夜。 */
-    const key = localDateKey(h >= NIGHT_FROM_HOUR ? d : new Date(start - 24 * 3_600_000));
+    const key = localDateKey(h >= NIGHT_FROM_HOUR ? shifted : new Date(start + shift - 24 * 3_600_000));
     perNight.set(key, (perNight.get(key) ?? 0) + overlap / 3_600_000);
   }
   let total = 0;
   for (const hrs of perNight.values()) if (hrs >= need) total += hrs;
   return total;
+}
+
+/**
+ * 离线自理（2026-12-05 Mr.Q 选「方案 3」）。
+ *
+ * 她关机 / 主人上班这段时间，只要同时满足：
+ *   ① 离开至少 4 小时（短于这个不算一餐）
+ *   ② 跨过**她当地**的 12:00 或 18:00
+ *   ③ 那一刻她醒着（不在显式睡眠段里）
+ *   ④ 按衰减估到那时会饿（< 55），且手上有钱（≥ 一顿 15 元）
+ * 就自己吃一顿：扣真钱、饱腹 +30、写进记忆。
+ *
+ * **不是凭空补**：钱真扣，消费计入 `money.spent`，与她在线时自己上馆子等价。
+ * 恢复量取 `ACTS.eat` 的同一组数（15 元 / +30），两边口径不许跑偏。
+ */
+function settleOfflineSelfMeals(
+  state: LifeState,
+  opts: {
+    fromMs: number;
+    toMs: number;
+    tzOffsetMin: number;
+    beforeFood: number;
+    /** 衰减之后、尚未 clamp 的饱腹值；饭补加在它上面才不会被 0 起点放大。 */
+    rawFoodAfterDecay: number;
+    sleepSeg: { from: number; to: number } | null;
+    /** 主人这次真的离开了多久（毫秒）。不够 4 小时不算一顿。 */
+    awayMs: number;
+  },
+): { count: number; paid: number } {
+  const { fromMs, toMs, tzOffsetMin, beforeFood, rawFoodAfterDecay, sleepSeg, awayMs } = opts;
+  if (!(Number(awayMs) >= 4 * 3_600_000)) return { count: 0, paid: 0 };
+  if (!((toMs - fromMs) / 3_600_000 >= 4)) return { count: 0, paid: 0 };
+  const MEAL_PRICE = 15;
+  const MEAL_FOOD = 30;
+  const shift = (Number(tzOffsetMin) || 0) * 60_000;
+  let count = 0;
+  let paid = 0;
+  for (let slot = Math.ceil(fromMs / 3_600_000); slot <= Math.floor(toMs / 3_600_000); slot++) {
+    const atMs = Math.max(fromMs, slot * 3_600_000);
+    const h = new Date(atMs + shift).getHours();
+    if (h !== 12 && h !== 18) continue;
+    if (sleepSeg && atMs >= sleepSeg.from && atMs < sleepSeg.to) continue;
+    /*
+     * 估到那一刻的饱腹：离线前的值按 3.6/h 线性掉，再把这期间已经吃过的补回来。
+     * **按绝对时间算**，不要用「上一轮循环」做游标 —— 游标在非饭点也前进，
+     * 衰减就只算了一小时（首版实测 64 小时只掉 3.6，白白多吃/少吃）。
+     */
+    const estFood = beforeFood - DECAY_PER_HOUR.food * ((atMs - fromMs) / 3_600_000) + MEAL_FOOD * count;
+    if (estFood >= 55) continue;
+    if (Math.max(0, Math.floor(state.money.cash)) < MEAL_PRICE) break;
+    state.money.cash -= MEAL_PRICE;
+    state.money.spent += MEAL_PRICE;
+    count += 1;
+    paid += MEAL_PRICE;
+  }
+  if (count > 0) {
+    state.vitals.food = clamp100(rawFoodAfterDecay + MEAL_FOOD * count);
+    remember(state, `她不在的这段时间自己在当地吃了 ${count} 顿（共 ${paid} 元），没饿着。`, new Date(toMs));
+  }
+  return { count, paid };
 }
 
 /**
@@ -1142,6 +1211,18 @@ export interface AdvanceExt {
   streetMods?: StreetMods;
   /** 当前所在城市全局 Buff（Hub v1 传入，默认空）。 */
   townBuffs?: Record<string, number>;
+  /**
+   * 她当地相对本机的分钟偏移（外面城市 +8、伦敦 −480 这种）。
+   * 决定「她那一夜是几点到几点」。留空 = 按本机时区，与旧行为一致。
+   */
+  tzOffsetMin?: number;
+  /**
+   * 这次推进对应「主人真的离开了多久」（毫秒；由 tick 用上次巡检到现在算）。
+   *
+   * 只有它成立时，离线自理（她自己到饭点吃饭）才会发生 ——
+   * 正常的世界推进里她会自己调 `life_act` 吃，不该被自动喂。
+   */
+  awayMs?: number;
 }
 
 /** 必须闭门静养、禁止出家门的病症 id。 */
@@ -2359,6 +2440,8 @@ export interface AdvanceResult {
   helperRun?: HelperRunSummary | null;
   /** 贷款按日计息、到期扣款与逾期结算。 */
   loanSettlement?: LoanAdvanceSettlement | null;
+  /** 离线期间她自己吃了几顿、花了多少（2026-12-05 方案 3）。 */
+  selfMeals?: { count: number; paid: number };
   /** 本次推进期间触发临期预警的持证（距月度核验 <=5 天且备考分低于门槛）。 */
   certWarnings?: { cert: string; daysLeft: number; need: number; knowledge: number; domainLabel?: string; domainKnowledge?: number }[];
   /** 本次推进因满 30 天核验未达标被吊销的证书。 */
@@ -3473,7 +3556,10 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const awakeHours = Math.max(0, hours - sleepHours - actHours);
   const wholeDays = Math.floor(awakeHours / 24);
   const nightSlept = Math.min(
-    offlineNightHours(fromMs, to, sleepSeg ? { skip: sleepSeg, fullNightOnly: true } : {}),
+    offlineNightHours(fromMs, to, {
+      ...(sleepSeg ? { skip: sleepSeg, fullNightOnly: true } : {}),
+      ...(ext?.tzOffsetMin ? { tzOffsetMin: ext.tzOffsetMin } : {}),
+    }),
     awakeHours,
   );
   const effectiveAwakeHours = Math.max(0, awakeHours - nightSlept);
@@ -3516,6 +3602,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     return stayingTier ? HOTEL_TIER_RELIEF[stayingTier] : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
   };
 
+  /* 未截断的饱腹结算值：饭补要加在它上面。加在 clamp 之后，长离线会被「0 起点」放大成满值。 */
+  let rawFoodAfterDecay = state.vitals.food;
   for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
     /* 精力不衰减，是**另算回升** —— 锁死的话她睡八小时醒来还是原值。 */
     const sleepDelta = key === 'energy'
@@ -3542,8 +3630,24 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     const v = state.vitals[key]
       - DECAY_PER_HOUR[key] * relief * homeAwakeMult * modeFactor * streetDecay * moodDecay * awakeUsed
       + sleepDelta * relief * homeNightMult * sleepStreet * sleepUsed;
+    if (key === 'food') rawFoodAfterDecay = v;
     state.vitals[key] = clamp100(v);
   }
+
+  /*
+   * 离线自理（2026-12-05 方案 3）：醒着、到当地饭点、会饿又有钱，就自己吃一顿。
+   * 必须放在「离线四条地板 30」之前 —— 吃过饭就不该再被那条地板按住。
+   */
+  const selfMeals = settleOfflineSelfMeals(state, {
+    fromMs,
+    toMs: to,
+    tzOffsetMin: ext?.tzOffsetMin ?? 0,
+    beforeFood: before.food,
+    rawFoodAfterDecay,
+    sleepSeg: sleepSeg ?? null,
+    /* 只有「主人真的离开过」才算她自己过日子的那一段；正常推进不自动喂。 */
+    awayMs: ext?.awayMs ?? 0,
+  });
 
   /*
    * 见识也掉（2026-11-17 Mr.Q）。
@@ -4030,6 +4134,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     ...(farmRentPaid > 0 ? { farmRentPaid } : {}),
     ...(ranchRentPaid > 0 ? { ranchRentPaid } : {}),
     woke, sleptHours: sleepHours, completed, helperRun, loanSettlement,
+    ...(selfMeals.count > 0 ? { selfMeals } : {}),
     ...(certWarnings.length ? { certWarnings } : {}),
     ...(certRevoked.length ? { certRevoked } : {}),
     ...(certRenewed.length ? { certRenewed } : {}),
@@ -5083,6 +5188,8 @@ export interface WorkResult {
   expectedPay?: number;
   materialPaid?: number;
   skillPayMult?: number;
+  /** 她点了名字却没对上职业表，本次按临时零工兜底结算（工时/日薪都不是该岗的）。 */
+  unknownJob?: boolean;
   energyWarning?: string;
 }
 
@@ -5170,6 +5277,13 @@ export function applyWork(
   let load: JobDef['load'];
   let minutes: number;
   let mat = 0;
+  /*
+   * 「她说了一个名字，但职业表里没这条」—— 走兜底并不算错（临时零工是既有设计），
+   * 错的是回执把它说得跟标准岗位一样：工时、日薪都来自兜底值，
+   * 用户看到的就是「面板写 339，实给 90」。见 2026-12-05 读者报告。
+   * 这里留一个标记，让回执能如实说明「这不是标准岗位」。
+   */
+  let unknownJob = false;
 
   reconcileExternalCashMutation(state.money);
   if (def) {
@@ -5224,6 +5338,8 @@ export function applyWork(
     pay = state.job.daily > 0 ? state.job.daily : defaultJob().pay;
     load = { energy: 34, clean: 17, fun: 5, social: 0, food: 19, know: 0 };
     minutes = 240;
+    /* 只有「她明确点了名字却没对上」才算未知岗；没填 what 的顺手零工是正常的。 */
+    unknownJob = Boolean(told);
     state.job.id = '';
   }
 
@@ -5294,6 +5410,7 @@ export function applyWork(
     expectedPay: pay,
     materialPaid: mat,
     skillPayMult: skillMult,
+    ...(unknownJob ? { unknownJob: true } : {}),
     ...(energyWarning ? { energyWarning } : {}),
   };
 }
