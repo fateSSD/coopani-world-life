@@ -64,7 +64,7 @@ import {
   DEFAULT_DAILY_GIFT_CAP, LOAN_PRODUCTS, LOAN_RESERVE_CASH,
   activeLoansTotalDue, applyBorrowLoan, applyRepayLoan, applyUserCashGift,
   availableCredit, computeCreditLimit, fmtHmShanghai, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
-  recentVisits, remember, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
+  recentVisits, remember, dropWant, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL,
@@ -5914,13 +5914,18 @@ export class LifeWorld implements World {
   private toolWant(): ToolDef {
     return {
       name: 'life_want',
-      description: '记下想要的东西（thing）或想去的地方（place）。',
+      description: '记下想要的东西（thing）或想去的地方（place）；办到了就划掉。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['what'],
         properties: {
-          what: { type: 'string', description: '想要的东西或想去的地名。' },
+          action: {
+            type: 'string',
+            enum: ['add', 'drop'],
+            description: 'add 记下（默认）/ drop 划掉一条（办到了、或不再想要）。',
+          },
+          what: { type: 'string', description: '想要的东西或想去的地名；drop 时填要划掉的那条。' },
           scale: {
             type: 'string',
             enum: ['small', 'big'],
@@ -5939,6 +5944,22 @@ export class LifeWorld implements World {
         const now = new Date();
         const what = String(args?.what ?? '').trim();
         if (!what) return { text: '想要什么？' };
+        /*
+         * 划掉一条（2026-12-05，读者反馈：实现了之后想删，却没有删除入口，
+         * 只能手改文件）。这是「只能记、不能清」的老毛病 —— 清单只增不减，
+         * 她办成的事还赖在「想要」里，久而久之这条清单就没人看了。
+         *
+         * 匹配规则：id 精确 → what 精确 → 双向包含。找不到就把现有清单报一遍，
+         * **绝不静默删错一条**。
+         */
+        if (String(args?.action ?? '').trim() === 'drop') {
+          /* 逻辑在 `state.ts:dropWant()`，这里只负责存盘 —— 那边可测，这边薄。 */
+          const r = dropWant(this.state, what, now);
+          if (r.ok) {
+            try { this.store.save(this.state); } catch { /* 同上 */ }
+          }
+          return { text: r.text };
+        }
         if (this.state.wants.length >= 10) {
           return { text: '已经记着 10 件想要的了。先把办得到的办掉几件吧。' };
         }

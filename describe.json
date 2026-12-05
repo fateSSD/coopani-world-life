@@ -319,7 +319,7 @@
     },
     {
       "name": "life_want",
-      "description": "记下想要的东西（thing）或想去的地方（place）。",
+      "description": "记下想要的东西（thing）或想去的地方（place）；办到了就划掉。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -327,9 +327,17 @@
           "what"
         ],
         "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "drop"
+            ],
+            "description": "add 记下（默认）/ drop 划掉一条（办到了、或不再想要）。"
+          },
           "what": {
             "type": "string",
-            "description": "想要的东西或想去的地名。"
+            "description": "想要的东西或想去的地名；drop 时填要划掉的那条。"
           },
           "scale": {
             "type": "string",
@@ -357,8 +365,8 @@
         "write"
       ],
       "summary": {
-        "zh": "记下一件想要的东西。",
-        "en": "Note down something you want."
+        "zh": "记下一件想要的东西；办到了就划掉。",
+        "en": "Note something you want — or drop it once you got it."
       }
     },
     {

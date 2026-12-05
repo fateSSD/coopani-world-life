@@ -1,6 +1,6 @@
 {
   "name": "coopani-world-life",
-  "version": "2.1.17",
+  "version": "2.1.18",
   "type": "module",
   "description": "模拟鱼生 v2.1.15 · 101职业含艺术赛道、五分区家园45件装饰、双账户钱包、六大学识、家庭账本、创意工坊，以及原生生活生图与模块化提示词（原作者 frost77r）。（需 Coopani 0.2.22+｜QQ 群 284525159）",
   "author": {
@@ -38,7 +38,7 @@
     "api": 6,
     "displayName": "模拟鱼生",
     "describe": "describe.json",
-    "webUiClient": "web/panel-2.1.17.js",
+    "webUiClient": "web/panel-2.1.18.js",
     "tags": [
       "companion",
       "internal-state"

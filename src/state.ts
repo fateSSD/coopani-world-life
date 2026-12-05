@@ -5634,6 +5634,32 @@ export interface CertResult {
 }
 
 /**
+ * 划掉一条「生活想头」。（2026-12-05，读者反馈：想头办到了想删，却没有入口，只能手改文件）
+ *
+ * 匹配规则：id 精确 → what 精确 → 双向包含。**匹配不到就一条都不动**，
+ * 把现有清单原样回去让她自己挑 —— 静默删错一条，比删不掉更坏。
+ *
+ * 划掉也要留一句话（`remember`）：办成的事划掉不等于没发生过，
+ * 否则她明天就完全不记得自己办到过。
+ */
+export function dropWant(state: LifeState, q: string, now: Date): { ok: boolean; text: string } {
+  const want = String(q || '').trim();
+  if (!want) return { ok: false, text: '要划掉哪一条？说个名字。' };
+  const list = state.wants;
+  const idx = list.findIndex((w) => w.id === want
+    || w.what === want
+    || w.what.includes(want)
+    || want.includes(w.what));
+  if (idx < 0) {
+    const names = list.length ? list.map((w) => w.what).join('、') : '（空的）';
+    return { ok: false, text: `没记着「${want}」这件事。现在的想头：${names}。` };
+  }
+  const [gone] = list.splice(idx, 1);
+  remember(state, `想要${gone.what}这件事，从想头里划掉了。`, now);
+  return { ok: true, text: `划掉了：${gone.what}。（还剩 ${list.length} 件）` };
+}
+
+/**
  * 在真实遇阻或心动时自然写入「她惦记的」（不伪造日常，不挤占她/用户自己记的条目）。
  */
 function noteAutoWant(
