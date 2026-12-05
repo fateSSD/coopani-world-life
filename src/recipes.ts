@@ -7,6 +7,7 @@
  */
 
 import {
+  SEEDS,
   addCookedDish,
   addPantryItem,
   consumeCookedDish,
@@ -20,6 +21,7 @@ import {
   type PantryItem,
   type StallCategory,
 } from './farm.ts';
+import { ANIMALS } from './ranch.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, normalizeCityName, type JobTier } from './jobs.ts';
 import {
@@ -464,6 +466,8 @@ export interface RecipeEvalResult {
     need: number;
     have: number;
     ok: boolean;
+    /** 缺的时候去哪弄；不缺、或查不到来源时为空串。 */
+    hint: string;
   }[];
   missingLabels: string[];
 }
@@ -487,6 +491,30 @@ export function findRecipe(q: string, list: readonly RecipeDef[] = RECIPES): Rec
     || r.name.toLowerCase().includes(s)
     || r.aliases.some((a) => a.toLowerCase() === s || s.includes(a.toLowerCase())),
   ) ?? null;
+}
+
+/**
+ * 缺这一样，从哪儿弄。（2026-12-05，Mr.Q：「加上吧」）
+ *
+ * 起因：菜谱卡片只写「鲜羊奶 0/1」，不说这奶哪来 —— 他看见篮里有「鲜牛奶」，
+ * 就以为判定错了来报 bug。**状态在、但她看不见**，这个项目最常犯的一类缺陷。
+ *
+ * 判据：只写**真拿得到**的那条路 —— 动物副产按周期与产量说，作物按种子价与成熟时间说。
+ * 两边都查不到就返回空串（加工品、成品菜不硬编来源），宁可不说，不许编。
+ */
+export function materialHint(anyOf: readonly string[]): string {
+  const ids = anyOf.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+  if (!ids.length) return '';
+  for (const a of ANIMALS) {
+    if (!a.cycleProductId || !ids.includes(a.cycleProductId.toLowerCase())) continue;
+    const every = a.cycleHours > 0 ? `每 ${a.cycleHours} 小时` : '按周期';
+    return `${a.name} ¥${a.price} · ${every}产${a.cycleProductName ?? ''} ×${a.cycleYield}`;
+  }
+  for (const s of SEEDS) {
+    if (!ids.includes(s.id.toLowerCase())) continue;
+    return `种「${s.name}」· 种子 ¥${s.price} · 约 ${s.growHours} 小时成熟`;
+  }
+  return '';
 }
 
 export function evaluateRecipe(
@@ -522,12 +550,15 @@ export function evaluateRecipe(
 
   const ingredients = recipe.ingredients.map((req) => {
     const have = pantryCountByIds(state.pantry, req.anyOf);
+    const ok = have >= req.qty;
+    /* 只有缺的时候才去算来源 —— 不缺就不必查表，也不给面板塞无用字段。 */
     return {
       label: req.label,
       anyOf: req.anyOf,
       need: req.qty,
       have,
-      ok: have >= req.qty,
+      ok,
+      hint: ok ? '' : materialHint(req.anyOf),
     };
   });
   const missingLabels = ingredients.filter((i) => !i.ok).map((i) => `${i.label}（差 ${i.need - i.have}）`);

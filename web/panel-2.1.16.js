@@ -1013,6 +1013,8 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-ing { display: inline-flex; align-items: center; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-soft); font-variant-numeric: tabular-nums; }
 .lf-ing.ok { background: var(--state-ok-bg); border-color: var(--state-ok-border); color: var(--state-ok-text); }
 .lf-ing.miss { background: var(--state-danger-bg); border-color: var(--state-danger-border); color: var(--state-danger); }
+/* 缺料来源（2026-12-05）：只在缺的时候出现一行，不缺就没有这一行 */
+.lf-ing-src { margin-top: 5px; font-size: 11px; line-height: 1.6; }
 .lf-q-badge { display: inline-flex; align-items: center; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border-soft); background: var(--bg-subtle); color: var(--text-primary); }
 .lf-q-badge.good { background: var(--state-ok-bg); border-color: var(--state-ok-border); color: var(--state-ok-text); }
 .lf-q-badge.fine { background: var(--state-fine-bg); border-color: var(--state-fine-border); color: var(--state-fine-text); }
@@ -2981,11 +2983,26 @@ const panels = {
           const renderIngRow = (ingredients, emptyMsg) => {
             const list = Array.isArray(ingredients) ? ingredients : [];
             if (!list.length) return emptyMsg ? el('div', 'lf-muted', emptyMsg) : null;
+            const wrap = el('div', 'lf-ing-wrap');
             const ingRow = el('div', 'lf-chips');
             for (const ing of list) {
-              ingRow.append(el('span', 'lf-ing ' + (ing.ok ? 'ok' : 'miss'), `${ing.label} ${ing.have}/${ing.need}`));
+              const chip = el('span', 'lf-ing ' + (ing.ok ? 'ok' : 'miss'), `${ing.label} ${ing.have}/${ing.need}`);
+              /* 悬停也能看到来源 —— 但主路径是下面那行字，不是靠人发现 title。 */
+              if (!ing.ok && ing.hint) chip.title = ing.hint;
+              ingRow.append(chip);
             }
-            return ingRow;
+            wrap.append(ingRow);
+            /*
+             * 缺料来源（2026-12-05，Mr.Q：「加上吧」）。
+             *
+             * 只列**缺的、且查得到出处的**；全不缺就不出这一行 —— 不加常驻噪音。
+             * 来源由后端 `materialHint()` 按动物副产/种子表算好，面板不自己编。
+             */
+            const hints = list.filter((i) => !i.ok && i.hint);
+            if (hints.length) {
+              wrap.append(el('div', 'lf-ing-src lf-muted', hints.map((i) => `${i.label}：${i.hint}`).join(' ｜ ')));
+            }
+            return wrap;
           };
 
           const wbMap = {
