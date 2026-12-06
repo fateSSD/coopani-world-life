@@ -1,5 +1,10 @@
 # 变更记录
 
+## [2.2.1] - 2026-12-06
+
+### Changed
+- **深色模式全面适配（`web/panel-2.2.1.js`）**：补齐宿主显式 `:root[data-color-mode="dark"]` 与 `:not([data-color-mode="light"])` 深色护栏，弹窗阴影改用 `var(--shadow-card)`、状态指示圆点改用 `--state-ok / --text-muted / --state-danger`，升级 `webUiClient` 路径为 `web/panel-2.2.1.js` 刷新客户端缓存。
+
 ## [2.2.0] - 2026-12-06
 
 ### Added

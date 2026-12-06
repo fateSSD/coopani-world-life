@@ -298,7 +298,7 @@ test('2.1.11-4：panel-2.1.11.js 准确区分不同好/坏心情前缀（修复�
   body.ownerDocument = globalThis.document;
 
   try {
-    const mod = await import(`../web/panel-2.2.0.js?v2111=${Date.now()}`);
+    const mod = await import(`../web/panel-2.2.1.js?v2111=${Date.now()}`);
     const panels = mod.default.panels;
     const baseSnap = {
       version: '2.1.11',

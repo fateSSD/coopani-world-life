@@ -146,7 +146,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       globalThis.document = doc;
       globalThis.window = { document: doc };
 
-      const panelMod = await import(`../web/panel-2.2.0.js?uiv2=${Date.now()}`);
+      const panelMod = await import(`../web/panel-2.2.1.js?uiv2=${Date.now()}`);
       const panels = panelMod.default.panels;
 
       // 1) 验证 Design Tokens 与响应式 CSS 注入
@@ -525,7 +525,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
         .map((c) => c.textContent || '')
         .join('\n')
         + (doc.head?.children || []).map((c) => c.textContent || '').join('\n');
-      const panelSrc = readFileSync(new URL('../web/panel-2.2.0.js', import.meta.url), 'utf8');
+      const panelSrc = readFileSync(new URL('../web/panel-2.2.1.js', import.meta.url), 'utf8');
       assert.ok(panelSrc.includes('.lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }'));
       assert.ok(panelSrc.includes('.lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }'));
       assert.ok(typeof styleText === 'string');
@@ -687,7 +687,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       assert.equal(wCook.ok, true, '18分钟取消不锁名额，下午照常接 310 元厨师');
 
       // 鱼市街 8 色标签（CSS + data-cat）
-      const pSrc14 = readFileSync(new URL('../web/panel-2.2.0.js', import.meta.url), 'utf8');
+      const pSrc14 = readFileSync(new URL('../web/panel-2.2.1.js', import.meta.url), 'utf8');
       for (const catKey of ['errand', 'produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']) {
         assert.ok(pSrc14.includes(`.lf-cat-pill[data-cat="${catKey}"]`), `缺少分类彩色样式: ${catKey}`);
       }
@@ -850,7 +850,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       }
 
       // 17) 2.1.6 回归：深色模式 CSS 双通道变量 + 旅行账本标签过滤 + 装备分组卡片
-      const pSrc16 = readFileSync(new URL('../web/panel-2.2.0.js', import.meta.url), 'utf8');
+      const pSrc16 = readFileSync(new URL('../web/panel-2.2.1.js', import.meta.url), 'utf8');
       assert.ok(pSrc16.includes('@media (prefers-color-scheme: dark)'), '缺少系统深色模式媒体查询');
       assert.ok(pSrc16.includes(':root[style*="color-scheme: dark"]'), '缺少宿主深色模式变量覆盖');
       assert.ok(pSrc16.includes('.lf-hub-self'), '缺少 Hub 自身名片语义类');

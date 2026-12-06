@@ -1,5 +1,5 @@
 /*
- * 模拟鱼生面板（2.2.0 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
+ * 模拟鱼生面板（2.2.1 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
  *
  * 架构红线：
  *   - 固定 6 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ mail（信箱）/ extensions（扩展），兼容 5 条旧路由别名；
@@ -493,7 +493,7 @@ function ensureStyle(root) {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([style*="color-scheme: light"]):not([style*="color-scheme:light"]):not([data-theme="light"]) {
+  :root:not([data-color-mode="light"]):not([style*="color-scheme: light"]):not([style*="color-scheme:light"]):not([data-theme="light"]) {
     --bg-canvas: #151916;
     --bg-card: #1D231E;
     --bg-subtle: #262E27;
@@ -580,6 +580,7 @@ function ensureStyle(root) {
   }
 }
 
+:root[data-color-mode="dark"],
 :root[style*="color-scheme: dark"],
 :root[style*="color-scheme:dark"],
 :root[data-theme="dark"],
@@ -1116,7 +1117,7 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-help ul { margin: 5px 0 0 16px; padding: 0; }
 .lf-help .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
 .lf-modal-backdrop { position: fixed; inset: 0; background: var(--modal-backdrop); z-index: 99; display: flex; align-items: center; justify-content: center; padding: 14px; }
-.lf-modal-sheet { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 14px; width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; padding: 14px 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.18); }
+.lf-modal-sheet { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 14px; width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; padding: 14px 16px; box-shadow: var(--shadow-card); }
 .lf-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--border-soft); }
 `;
   doc.head.append(s);
@@ -2214,9 +2215,9 @@ const panels = {
           const helpBody = el('div', 'lf-help');
           const helpUl = el('ul');
           for (const [key, desc, dotCol] of [
-            ['helpOn', 'helpOnDesc', '#22c55e'],
-            ['helpOff', 'helpOffDesc', '#94a3b8'],
-            ['helpErr', 'helpErrDesc', '#ef4444'],
+            ['helpOn', 'helpOnDesc', 'var(--state-ok)'],
+            ['helpOff', 'helpOffDesc', 'var(--text-muted)'],
+            ['helpErr', 'helpErrDesc', 'var(--state-danger)'],
           ]) {
             const li = el('li');
             const dot = el('span', 'dot');
