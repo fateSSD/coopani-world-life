@@ -147,7 +147,7 @@ export type TownStallCategory = 'produce' | 'food' | 'craft' | 'writing' | 'phot
 
 export interface SpecialtyDef {
   id: string;
-  city: '兰州' | '北京' | '通用';
+  city: string;
   category: 'pantry_dry' | 'tea_drink' | 'snack' | 'craft_mat' | 'souvenir';
   name: string;
   price: number;
@@ -182,28 +182,36 @@ export const CITY_SPECIALTIES: readonly SpecialtyDef[] = [
   { id: 'town_bamboo_dry', city: '通用', category: 'pantry_dry', name: '水乡手晒春笋干', price: 20, useMode: 'pantry', pantryId: 'wild_rice_stem', pantryKind: 'veg', stallCategory: 'produce', note: '跨季替代脆茭白入锅，缓解反季缺料。' },
 ];
 
-export function findSpecialty(q: string, city?: string): SpecialtyDef | null {
+export function findSpecialty(
+  q: string,
+  city?: string,
+  extraSpecialties?: readonly SpecialtyDef[],
+): SpecialtyDef | null {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
+  const merged = extraSpecialties?.length ? [...CITY_SPECIALTIES, ...extraSpecialties] : CITY_SPECIALTIES;
   const norm = city ? String(city).trim().replace(/[市省区县]$/, '') : '';
   const pool = norm
-    ? CITY_SPECIALTIES.filter((x) => x.city === norm || x.city === '通用')
-    : CITY_SPECIALTIES;
+    ? merged.filter((x) => x.city === norm || x.city === '通用')
+    : merged;
   return pool.find((x) => x.id.toLowerCase() === s || x.name.toLowerCase() === s || x.name.toLowerCase().includes(s))
-    ?? CITY_SPECIALTIES.find((x) => x.id.toLowerCase() === s || x.name.toLowerCase() === s || x.name.toLowerCase().includes(s))
+    ?? merged.find((x) => x.id.toLowerCase() === s || x.name.toLowerCase() === s || x.name.toLowerCase().includes(s))
     ?? null;
 }
 
 export function specialtiesForCity(
   city: CitySceneContext = '兰州',
   opts?: CitySceneOptions,
+  extraSpecialties?: readonly SpecialtyDef[],
 ): SpecialtyDef[] {
   const route = resolveCitySceneRoute(city, opts);
   if (route.tier === 1) return [];
+  const merged = extraSpecialties?.length ? [...CITY_SPECIALTIES, ...extraSpecialties] : CITY_SPECIALTIES;
   if (route.tier === 2) {
-    return CITY_SPECIALTIES.filter((x) => x.city === route.builtinCity || x.city === '通用');
+    return merged.filter((x) => x.city === route.builtinCity || x.city === '通用');
   }
-  return CITY_SPECIALTIES.filter((x) => x.city === '通用');
+  const cityName = route.city ? route.city.replace(/[市省区县]$/, '') : '';
+  return merged.filter((x) => (cityName && x.city === cityName) || x.city === '通用');
 }
 
 /* ------------------------------------------------------------------ */
@@ -888,6 +896,7 @@ export interface WorkOutputItem {
   createdAt: string;
   lockedInCabinet?: boolean;
   nonResellable?: boolean;
+  archived?: boolean;
 }
 
 export const JOB_OUTPUT_CATALOG: Record<string, { name: string; basePrice: number; stallCategory: TownStallCategory }> = {

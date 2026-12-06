@@ -119,6 +119,7 @@ export interface CloudPhotoRequest {
   prompt: string;
   size: string;
   refs?: string[];
+  allowDropRefs?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -140,6 +141,7 @@ export interface PhotoBytes {
   bytes: Uint8Array;
   mime: string;
   refsDropped?: boolean;
+  imageSeed?: number;
 }
 
 export function sniffImageMime(bytes: Uint8Array): string | null {
@@ -297,6 +299,7 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
     });
   };
 
+  const allowDropRefs = req.allowDropRefs !== false;
   let res: Response | null = null;
   if (useOpenAiEdits) {
     res = await postOpenAiEdits();
@@ -308,8 +311,12 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
       if (snap === `${sizeField}|${withN}`) break;
       res = await postOpenAiEdits();
     }
-    // 部分中转站只提供 /images/generations 而不支持 /images/edits，退回纯文生图并标出 refsDropped
+    // center 模式禁止静默去掉参考图回退纯文生图（IPC/1 L5）
     if (!res.ok && (res.status === 400 || res.status === 404)) {
+      if (!allowDropRefs) {
+        const errTxt = (await res.text().catch(() => '')).slice(0, 260);
+        throw new Error(`中心模式禁止在参考图被拒后静默降级无参考重试（/images/edits HTTP ${res.status}${errTxt ? `：${errTxt}` : ''}）`);
+      }
       withRefs = false;
       sizeField = 'size';
       withN = true;
@@ -325,21 +332,21 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
       if (isGemini) {
         if (withGeminiAspect && /imageConfig|image_config|aspectRatio|aspect_ratio|unknown name|invalid json|generationConfig/i.test(peek)) {
           withGeminiAspect = false;
-        } else if (withRefs) {
+        } else if (withRefs && allowDropRefs) {
           withRefs = false;
         } else if (withGeminiAspect) {
           withGeminiAspect = false;
         }
       } else if (isQwen) {
         if (withQwenSize && /size|尺寸|分辨率|像素|resolution/i.test(peek)) withQwenSize = false;
-        else if (withRefs && /image|refer|multimodal|编辑|图片|参考/i.test(peek)) withRefs = false;
+        else if (withRefs && allowDropRefs && /image|refer|multimodal|编辑|图片|参考/i.test(peek)) withRefs = false;
       } else if (/image_size/i.test(peek) && sizeField !== 'image_size') {
         sizeField = 'image_size';
       } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
         withN = false;
       } else if (/response_format/i.test(peek) && withFormat) {
         withFormat = false;
-      } else if (withRefs && /image/i.test(peek) && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)) {
+      } else if (withRefs && allowDropRefs && /image/i.test(peek) && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)) {
         withRefs = false;
       } else if (/watermark|水印/i.test(peek) && withWatermark) {
         withWatermark = false;
@@ -455,6 +462,9 @@ export function prepareComfyPayload(req: ComfyPhotoRequest): Record<string, unkn
   if (req.negative !== undefined) {
     let negId = (req.negativeNode ?? '').trim();
     if (negId) {
+      if (negId === promptId) {
+        throw new Error(`指定的负向提示词节点 ${negId} 不能与正向提示词节点相同`);
+      }
       if (!wf[negId] || !hasText(wf[negId])) {
         throw new Error(`指定的负向提示词节点 ${negId} 不存在或不含文本输入`);
       }
@@ -502,11 +512,89 @@ export function prepareComfyPayload(req: ComfyPhotoRequest): Record<string, unkn
   return wf;
 }
 
+/** 只读静态探测 ComfyUI 工作流是否真正具备与正向节点不冲突的负向节点。 */
+export function probeComfyNegativeNode(
+  workflowRaw: string | undefined,
+  promptNode?: string,
+  negativeNode?: string,
+): { ok: boolean; nodeId?: string; existingText?: string; reason?: string } {
+  const raw = String(workflowRaw ?? '').trim();
+  if (!raw) return { ok: false, reason: '未填写 ComfyUI 工作流 JSON' };
+  let wf: Record<string, unknown>;
+  try {
+    wf = parseComfyWorkflow(raw);
+  } catch (e) {
+    return { ok: false, reason: (e as Error).message };
+  }
+  const hasText = (node: unknown): boolean => {
+    const inputs = (node as { inputs?: Record<string, unknown> })?.inputs;
+    return Boolean(inputs && typeof inputs.text === 'string');
+  };
+  const ids = Object.keys(wf);
+  let promptId = String(promptNode ?? '').trim();
+  if (promptId) {
+    if (!wf[promptId] || !hasText(wf[promptId])) {
+      return { ok: false, reason: `指定的正向提示词节点 ${promptId} 不存在或不含文本输入` };
+    }
+  } else {
+    for (const n of Object.values(wf)) {
+      const inputs = (n as { inputs?: Record<string, unknown> })?.inputs;
+      if (inputs && Array.isArray(inputs.positive) && typeof inputs.positive[0] === 'string') {
+        const refId = String(inputs.positive[0]);
+        if (hasText(wf[refId])) { promptId = refId; break; }
+      }
+    }
+    if (!promptId) {
+      promptId = ids.find((id) => /CLIPTextEncode/i.test(String((wf[id] as { class_type?: string })?.class_type || '')) && hasText(wf[id])) || '';
+    }
+  }
+  let negId = String(negativeNode ?? '').trim();
+  if (negId) {
+    if (promptId && negId === promptId) {
+      return { ok: false, reason: `指定的负向提示词节点 ${negId} 与正向节点冲突` };
+    }
+    if (!wf[negId] || !hasText(wf[negId])) {
+      return { ok: false, reason: `指定的负向提示词节点 ${negId} 不存在或不含文本输入` };
+    }
+    const existingText = String(((wf[negId] as { inputs?: Record<string, unknown> })?.inputs?.text) ?? '');
+    return { ok: true, nodeId: negId, existingText };
+  }
+  for (const n of Object.values(wf)) {
+    const inputs = (n as { inputs?: Record<string, unknown> })?.inputs;
+    if (inputs && Array.isArray(inputs.negative) && typeof inputs.negative[0] === 'string') {
+      const refId = String(inputs.negative[0]);
+      if (refId !== promptId && hasText(wf[refId])) {
+        const existingText = String(((wf[refId] as { inputs?: Record<string, unknown> })?.inputs?.text) ?? '');
+        return { ok: true, nodeId: refId, existingText };
+      }
+    }
+  }
+  const fallback = ids.find((id) => id !== promptId
+    && /CLIPTextEncode/i.test(String((wf[id] as { class_type?: string })?.class_type || ''))
+    && hasText(wf[id]));
+  if (fallback) {
+    const existingText = String(((wf[fallback] as { inputs?: Record<string, unknown> })?.inputs?.text) ?? '');
+    return { ok: true, nodeId: fallback, existingText };
+  }
+  return { ok: false, reason: '工作流未检测到独立的负向提示词节点' };
+}
+
+function extractComfySeed(payload: Record<string, unknown>): number | undefined {
+  for (const n of Object.values(payload)) {
+    const inputs = (n as { inputs?: Record<string, unknown> })?.inputs;
+    if (inputs && typeof inputs.seed === 'number' && Number.isFinite(inputs.seed)) {
+      return Math.floor(inputs.seed);
+    }
+  }
+  return undefined;
+}
+
 export async function shootLifePhotoComfy(req: ComfyPhotoRequest): Promise<PhotoBytes> {
   if (req.signal?.aborted) throw new Error('生图已取消');
   const base = req.api.trim().replace(/\/+$/, '').replace(/\/prompt$/i, '');
   if (!base) throw new Error('ComfyUI 地址未填写');
   const payload = prepareComfyPayload(req);
+  const imageSeed = extractComfySeed(payload);
   const timeout = req.timeoutMs ?? 120_000;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (req.key?.trim()) headers.authorization = `Bearer ${req.key.trim()}`;
@@ -564,7 +652,7 @@ export async function shootLifePhotoComfy(req: ComfyPhotoRequest): Promise<Photo
   if (!viewRes.ok) throw new Error(`下载 ComfyUI 图片失败（HTTP ${viewRes.status}）`);
   const bytes = new Uint8Array(await viewRes.arrayBuffer());
   const mime = sniffImageMime(bytes) ?? 'image/png';
-  return { bytes, mime };
+  return { bytes, mime, ...(imageSeed !== undefined ? { imageSeed } : {}) };
 }
 
 // ---------------------------------------------------------------------------

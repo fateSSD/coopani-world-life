@@ -1,5 +1,5 @@
 /*
- * 模拟鱼生面板（2.1.15 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
+ * 模拟鱼生面板（2.2.0 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
  *
  * 架构红线：
  *   - 固定 6 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ mail（信箱）/ extensions（扩展），兼容 5 条旧路由别名；
@@ -1630,6 +1630,37 @@ function createViewerModal(hostWrap) {
         }
         if (photo.caption) body.append(el('p', 'lf-sec', `图注：${photo.caption}`));
         if (photo.storyText) body.append(el('p', 'lf-dp', photo.storyText));
+        if (photo.promptMeta || photo.prompt) {
+          const pm = photo.promptMeta || {};
+          const box = el('div', 'lf-guide-box');
+          const headLine = [
+            `来源：${pm.source || pm.mode || 'builtin'}`,
+            pm.revision ? `版本：${pm.revision}` : '',
+            pm.negativeAction ? `负向：${pm.negativeAction}` : '',
+            Array.isArray(pm.referenceIds) && pm.referenceIds.length ? `参考：${pm.referenceIds.length} 项` : '',
+          ].filter(Boolean).join(' ｜ ');
+          box.append(el('div', null, headLine || '提示词回执'));
+          if (Array.isArray(pm.warnings) && pm.warnings.length) {
+            box.append(el('div', 'lf-muted', `告警：${pm.warnings.join('；')}`));
+          }
+          const posText = pm.positive || photo.prompt || '';
+          if (posText) box.append(el('pre', 'lf-preview-pre', posText));
+          if (pm.negative) box.append(el('div', 'lf-muted', `负向：${pm.negative}`));
+          body.append(box);
+        }
+        if (Array.isArray(photo.generations) && photo.generations.length) {
+          const fold = el('details', 'lf-fold');
+          const sum = el('summary', null);
+          sum.append(el('span', null, `历史重拍代次（${photo.generations.length}）`), el('span', 'hint', '点击展开'));
+          fold.append(sum);
+          for (const g of photo.generations) {
+            const item = el('div', 'lf-mod-card');
+            item.append(el('div', 'lf-muted', `${g.takenAt || ''} · ${g.model || ''}${g.promptMeta?.revision ? ` · ${g.promptMeta.revision}` : ''}`));
+            if (g.prompt) item.append(el('div', 'lf-sec', g.prompt));
+            fold.append(item);
+          }
+          body.append(fold);
+        }
         body.append(el('p', 'lf-muted', '提示：图片仅供查阅，大肥鱼仅依据文字摘要感知。'));
       });
     },
@@ -2288,6 +2319,7 @@ const panels = {
         let lastSnap = null;
         let moveBusy = false;
         let moveMsg = '';
+        let alive = true;
 
         const headerSlot = el('div', null);
         const homeSub = el('p', 'lf-sub', '观察五分区陈设、荣誉展柜与软木照片墙（全只读）；仅「住处搬迁」可替她办理换房、本城换街与多城迁居。');
@@ -2299,6 +2331,7 @@ const panels = {
 
         let pulseHome = () => {};
         const render = (d) => {
+          if (!alive || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -2335,9 +2368,13 @@ const panels = {
           ownedBtn.type = 'button';
           ownedBtn.addEventListener('click', () => {
             const catMap = new Map(((d.homeDecor && d.homeDecor.catalog) || []).map((x) => [x.id, x]));
+            const archivedMap = new Map((((d.homeDecor && d.homeDecor.archivedOwned) || [])).map((x) => [x.id, x]));
             const rows = (hr.ownedIds || []).map((id) => {
               const it = catMap.get(id);
-              return { title: it ? it.name : id, badge: it ? `舒适+${it.comfort}` : '', sub: it ? it.effectText : '' };
+              if (it) return { title: it.name, badge: `舒适+${it.comfort}`, sub: it.effectText };
+              const arch = archivedMap.get(id);
+              if (arch) return { title: `${arch.name}（只读纪念）`, badge: '包已停用', sub: '原风物包已停用或移除，重新启用包后自动恢复可摆放' };
+              return { title: `${id}（只读纪念）`, badge: '归档', sub: '原风物包已停用或移除，保留历史购买记录' };
             });
             for (const lg of (hr.legacyKitchenSlots || [])) {
               rows.push({ title: `老档免费兼容厨具：${lg}`, badge: '继承', sub: '已入驻厨房兼容位' });
@@ -2462,12 +2499,16 @@ const panels = {
               ? ctx.invoke('moveTown', [{ townId }])
               : ctx.invoke('move', [street ? { street } : { tier }]);
             p.then((res) => {
+              moveBusy = false;
+              if (!alive) return;
               moveMsg = res && res.reason ? res.reason : '办理完成 ✓';
               render(res || lastSnap);
             }).catch((e) => {
+              moveBusy = false;
+              if (!alive) return;
               moveMsg = (e && e.message) || '操作失败';
               render(lastSnap);
-            }).finally(() => { moveBusy = false; });
+            });
           };
           for (const q of (d.moveQuotes || [])) {
             const affordable = q.canAfford !== undefined
@@ -2529,17 +2570,37 @@ const panels = {
               mvCard.append(row);
             }
             mvCard.append(el('p', 'lf-note-line', t(lang, 'townMoveNote')));
+          } else if (Array.isArray(d.workshopCities) && d.workshopCities.length > 1) {
+            mvCard.append(el('h3', null, '可迁居主城（默认主城与创意工坊风物城）'));
+            for (const wc of d.workshopCities) {
+              const row = el('div', 'lf-move');
+              row.append(el('span', 'nm', wc.name));
+              row.append(el('span', 'cost', wc.isWorkshop ? `工坊城市 · ${(wc.streets || []).slice(0, 3).join('、')}` : '默认常驻主城'));
+              const isCur = wc.id === d.town?.id || wc.name === d.town?.name;
+              if (isCur) row.append(el('span', 'lf-chip good', t(lang, 'livingHere')));
+              else {
+                const tb = el('button', 'lf-btn sm farm-act', t(lang, 'moveTownTo'));
+                tb.type = 'button';
+                tb.disabled = moveBusy;
+                tb.addEventListener('click', () => runMove('', '', wc.id));
+                row.append(tb);
+              }
+              mvCard.append(row);
+            }
+            mvCard.append(el('p', 'lf-note-line', '迁居工坊风物城免押金；若日后停用或移除对应风物包，会自动平滑迁回默认主城「兰州」。'));
           }
           moveSec.append(mvCard);
         };
 
         pulseHome = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot').then(render).catch(() => {});
+          ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
         });
 
-        await ctx.invoke('snapshot').then(render).catch((e) => {
+        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
+        return () => { alive = false; };
       },
     },
 
@@ -4005,12 +4066,14 @@ const panels = {
 
           const artCard = el('div', 'lf-card');
           const artGal = u2.artifactsGallery || { articles: [], photos: d.photos || [] };
-          artCard.append(el('h3', null, `真实作品集与独立相册（照片 ${(artGal.photos || []).length} 张）`));
-          if (!(artGal.photos || []).length && !(artGal.articles || []).length) {
-            artCard.append(el('p', 'lf-muted', '暂无落盘照片或作品集。可在「扩展 → 生图与素材」试拍留影。'));
+          const allArtPhotos = Array.isArray(artGal.photos) ? artGal.photos : [];
+          const stripPhotos = allArtPhotos.slice(0, 6);
+          artCard.append(el('h3', null, `真实作品集与独立相册（最近 ${stripPhotos.length} / 共 ${allArtPhotos.length} 张 · 只读预览）`));
+          if (!stripPhotos.length && !(artGal.articles || []).length) {
+            artCard.append(el('p', 'lf-muted', '暂无落盘照片或作品集。可在「扩展 → 📷 生图与素材 → 🖼️ 相册与拍照」试拍留影。'));
           } else {
             const pGrid = el('div', 'lf-photo-grid');
-            for (const p of (artGal.photos || [])) {
+            for (const p of stripPhotos) {
               const pc = el('div', 'lf-photo-card');
               if (p.previewUrl) {
                 const img = document.createElement('img');
@@ -4028,6 +4091,7 @@ const panels = {
             }
             artCard.append(pGrid);
           }
+          artCard.append(el('p', 'lf-note-line', '完整相册管理、上墙、重拍与拍照设置请前往「扩展 → 📷 生图与素材 → 相册与拍照」。'));
           journalSec.append(artCard);
 
           // --- 子区 4：社交与旅行 ---
@@ -4144,6 +4208,7 @@ const panels = {
 
         const modal = createViewerModal(wrap);
         let subTab = (ctx && ctx.initialSubTab) || 'library';
+        let libSubTab = (ctx && ctx.initialLibSubTab) || 'settings';
         let curCat = 'characters';
         let curOutfitSlot = 'all';
         let editingId = '';
@@ -4154,7 +4219,186 @@ const panels = {
         let modDraftDoc = null;
         let modCurCat = 'identity';
         let modCaptureKey = '';
-        let modTestConfirmUntil = 0;
+        let wsSubTab = 'installed';
+        let wsCatFilter = 'all';
+        let wsSearch = '';
+        let wsBusy = false;
+        let wsFeedback = '';
+        let wsExpandedIds = new Set();
+        let wsConfirmUninstallId = '';
+        let wsMarketState = { loaded: false, loading: false, offline: false, reason: '', packs: [] };
+        let alive = true;
+        let wsSearchComposing = false;
+
+        const cmpSemver = (a, b) => {
+          const parse = (s) => {
+            const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(s || '').trim());
+            if (!m) return { nums: [0, 0, 0], pre: [] };
+            return { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split('.').filter(Boolean) : [] };
+          };
+          const pa = parse(a); const pb = parse(b);
+          for (let i = 0; i < 3; i++) {
+            if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
+          }
+          if (!pa.pre.length && !pb.pre.length) return 0;
+          if (!pa.pre.length) return 1;
+          if (!pb.pre.length) return -1;
+          const n = Math.max(pa.pre.length, pb.pre.length);
+          for (let i = 0; i < n; i++) {
+            const sa = pa.pre[i]; const sb = pb.pre[i];
+            if (sa === undefined) return -1;
+            if (sb === undefined) return 1;
+            const na = /^\d+$/.test(sa) ? Number(sa) : NaN;
+            const nb = /^\d+$/.test(sb) ? Number(sb) : NaN;
+            if (Number.isFinite(na) && Number.isFinite(nb)) {
+              if (na !== nb) return na > nb ? 1 : -1;
+            } else if (Number.isFinite(na) !== Number.isFinite(nb)) {
+              return Number.isFinite(na) ? -1 : 1;
+            } else if (sa !== sb) {
+              return sa > sb ? 1 : -1;
+            }
+          }
+          return 0;
+        };
+
+        const wsMarketFilterBar = el('div', 'lf-tabs');
+        const wsMarketSearchRow = el('div', 'lf-form-row');
+        const wsMarketSearchIn = document.createElement('input');
+        wsMarketSearchIn.type = 'text';
+        wsMarketSearchIn.className = 'lf-input';
+        wsMarketSearchIn.placeholder = '搜索风物包名、作者或关键词…';
+        const wsMarketRfBtn = el('button', 'lf-btn sm primary', '刷新工坊市场');
+        wsMarketRfBtn.type = 'button';
+        wsMarketSearchRow.append(wsMarketSearchIn, wsMarketRfBtn);
+        const wsMarketListBox = el('div', null);
+        const wsMarketWrap = el('div', null);
+        wsMarketWrap.append(wsMarketFilterBar, wsMarketSearchRow, wsMarketListBox);
+
+        const renderWorkshopMarket = () => {
+          if (!alive) return;
+          const stNow = lastState || {};
+          const wsNow = stNow.workshop || { installedPacks: [] };
+          const packsNow = Array.isArray(wsNow.installedPacks) ? wsNow.installedPacks : [];
+          wsMarketFilterBar.innerHTML = '';
+          for (const [fk, fl] of [['all', '全部'], ['city', '城市'], ['job', '职业'], ['recipe', '菜谱工坊'], ['furniture', '家居'], ['photo', '照片']]) {
+            const fb = el('button', 'lf-btn sm lf-tab', fl);
+            fb.type = 'button';
+            if (wsCatFilter === fk) fb.setAttribute('data-on', '1');
+            fb.addEventListener('click', () => { wsCatFilter = fk; renderWorkshopMarket(); });
+            wsMarketFilterBar.append(fb);
+          }
+          wsMarketRfBtn.textContent = wsMarketState.loading ? '刷新中…' : '刷新工坊市场';
+          wsMarketRfBtn.disabled = wsMarketState.loading || wsBusy;
+
+          wsMarketListBox.innerHTML = '';
+          if (wsMarketState.offline || (!wsMarketState.packs.length && wsMarketState.reason)) {
+            wsMarketListBox.append(el('div', 'lf-alert', wsMarketState.reason || '当前处于离线模式或暂未拉取到索引，本地已装包与 .zip 导入不受影响。'));
+          }
+          const qLow = wsSearch.trim().toLowerCase();
+          const installedById = new Map(packsNow.map((x) => [x.modId, x]));
+          const filteredMarket = (wsMarketState.packs || []).filter((mp) => {
+            const tags = Array.isArray(mp.tags) ? mp.tags : [];
+            const sm = mp.summary || {};
+            const catOk = wsCatFilter === 'all'
+              || tags.includes(wsCatFilter)
+              || (wsCatFilter === 'city' && sm.cities > 0)
+              || (wsCatFilter === 'job' && sm.jobs > 0)
+              || (wsCatFilter === 'recipe' && sm.recipes > 0)
+              || (wsCatFilter === 'furniture' && sm.furniture > 0)
+              || (wsCatFilter === 'photo' && sm.photos > 0);
+            if (!catOk) return false;
+            if (!qLow) return true;
+            return `${mp.modId} ${mp.name} ${mp.author || ''} ${mp.description || ''}`.toLowerCase().includes(qLow);
+          });
+
+          if (!filteredMarket.length && !wsMarketState.loading) {
+            wsMarketListBox.append(el('p', 'lf-muted', wsMarketState.packs.length ? '没有匹配筛选条件的市场风物包。' : '点击「刷新工坊市场」拉取最新社区索引，或使用上方「导入本地 .zip」。'));
+          } else {
+            for (const mp of filteredMarket) {
+              const mCard = el('div', 'lf-studio-card');
+              const mTop = el('div', 'lf-mkt-head');
+              mTop.append(
+                el('strong', null, `${mp.name} v${mp.version}${mp.author ? ` · ${mp.author}` : ''}`),
+                el('span', 'lf-chip good', '+0 tok'),
+              );
+              mCard.append(mTop);
+              if (mp.description) mCard.append(el('div', 'lf-sec', mp.description));
+              const sm = mp.summary || {};
+              mCard.append(el('div', 'lf-muted', `${sm.cities || 0} 城 · ${sm.jobs || 0} 职 · ${sm.recipes || 0} 配方 · ${sm.furniture || 0} 家具 · ${sm.photos || 0} 照片`));
+
+              const inst = installedById.get(mp.modId);
+              const instVer = inst && inst.manifest ? inst.manifest.version : '';
+              const verCmp = inst ? cmpSemver(mp.version, instVer) : 1;
+              const btnLabel = !inst
+                ? '一键安装'
+                : verCmp > 0
+                  ? `更新到 v${mp.version}`
+                  : verCmp === 0
+                    ? '已安装'
+                    : `本地版本更新 (v${instVer})`;
+              const isNewerOrInstallable = !inst || verCmp > 0;
+              const instBtn = el('button', isNewerOrInstallable ? 'lf-btn sm primary' : 'lf-btn sm', btnLabel);
+              instBtn.type = 'button';
+              instBtn.disabled = wsBusy || !isNewerOrInstallable;
+              instBtn.addEventListener('click', () => {
+                wsBusy = true;
+                wsFeedback = `正在下载校验「${mp.name}」…`;
+                render(lastState);
+                ctx.invoke('installFromCatalog', [{ modId: mp.modId }]).then((res) => {
+                  wsBusy = false;
+                  if (!alive) return;
+                  if (res && res.ok) {
+                    wsFeedback = `已安装「${mp.name}」v${mp.version} ✓`;
+                    render(res);
+                  } else {
+                    wsFeedback = (res && res.reason) ? res.reason : '安装失败';
+                    render(lastState);
+                  }
+                }).catch((e) => {
+                  wsBusy = false;
+                  if (!alive) return;
+                  wsFeedback = (e && e.message) || '安装失败';
+                  render(lastState);
+                });
+              });
+              const mAct = el('div', 'lf-form-row');
+              mAct.append(instBtn);
+              mCard.append(mAct);
+              wsMarketListBox.append(mCard);
+            }
+          }
+        };
+
+        wsMarketSearchIn.addEventListener('compositionstart', () => { wsSearchComposing = true; });
+        wsMarketSearchIn.addEventListener('compositionend', () => {
+          wsSearchComposing = false;
+          wsSearch = wsMarketSearchIn.value;
+          renderWorkshopMarket();
+        });
+        wsMarketSearchIn.addEventListener('input', () => {
+          wsSearch = wsMarketSearchIn.value;
+          if (!wsSearchComposing) renderWorkshopMarket();
+        });
+        wsMarketRfBtn.addEventListener('click', () => {
+          if (wsMarketState.loading || wsBusy) return;
+          wsMarketState.loading = true;
+          renderWorkshopMarket();
+          ctx.invoke('fetchCatalog', [{ forceRefresh: true }]).then((res) => {
+            if (!alive) return;
+            wsMarketState = {
+              loaded: true,
+              loading: false,
+              offline: Boolean(!res || res.offline || !res.ok),
+              reason: (res && res.reason) || '',
+              packs: (res && Array.isArray(res.packs)) ? res.packs : [],
+            };
+            renderWorkshopMarket();
+          }).catch((e) => {
+            if (!alive) return;
+            wsMarketState = { loaded: true, loading: false, offline: true, reason: (e && e.message) || '刷新失败', packs: [] };
+            renderWorkshopMarket();
+          });
+        });
 
         const headerSlot = el('div', null);
         const subCapSlot = el('div', null);
@@ -4163,6 +4407,18 @@ const panels = {
         const officialSec = el('div', 'lf-subpanel');
         const prefsSec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, subCapSlot, workshopSec, libSec, officialSec, prefsSec);
+
+        const wsCard = el('div', 'lf-card');
+        const wsHead = el('div', 'lf-mkt-head');
+        const wsHeadTitle = el('h3', null, '创意工坊');
+        wsHead.append(wsHeadTitle, el('span', 'lf-chip good', '+0 tok（纯 JSON 数据包）'));
+        const wsTopBar = el('div', 'lf-form-row');
+        const wsFeedbackLine = el('p', 'lf-sec', '');
+        wsFeedbackLine.hidden = true;
+        const wsCapsHolder = el('div', null);
+        const wsInstalledListBox = el('div', null);
+        wsCard.append(wsHead, wsTopBar, wsFeedbackLine, wsCapsHolder, wsInstalledListBox, wsMarketWrap);
+        workshopSec.append(wsCard);
 
         const CAT_LABELS = { characters: '人物', outfits: '服饰', scenes: '场景', props: '道具' };
         const DEFAULT_OUTFIT_SLOTS = {
@@ -4178,28 +4434,54 @@ const panels = {
           accessory: '其他配饰',
         };
 
-        // --- 生图与素材 + frost77r 模块化提示词控件（保持全部交互） ---
+        // --- 生图与素材（4 轻胶囊：生图设置 / 提示词规则 / 相册与拍照 / 四分类素材库） ---
+        const libCapSlot = el('div', null);
+        const libSettingsSec = el('div', 'lf-subpanel');
+        const libRulesSec = el('div', 'lf-subpanel');
+        const libAlbumSec = el('div', 'lf-subpanel');
+        const libRefsSec = el('div', 'lf-subpanel');
+
         const guideCard = el('div', 'lf-guide-box');
         guideCard.innerHTML = '<strong>生活生图与模块化提示词上手 3 步</strong>';
         const guideUl = el('ul');
         guideUl.append(
-          el('li', null, '① 在「生图后端与相册设置」启用并填好 Key（留空自动沿用环游 `JOURNEY_IMAGE_KEY`），豆包/千问选 auto 不会误裁。'),
-          el('li', null, '② 在「参考素材库」录入角色与服饰单品（上衣、裤裙、鞋袜、围巾等可自由搭配），并上传 1–4 张参考图；开启模块化提示词时仅发面部参考。'),
-          el('li', null, '③ 在下方「模块化生图提示词」微调后，先实时预览，再二次点击「实拍验证样张」写入独立生活相册。'),
+          el('li', null, '① 在「⚙️ 生图设置」启用并选定服务商或本地 ComfyUI（留空 Key 自动沿用环游 `JOURNEY_IMAGE_KEY`），同步设定自动留影频率。'),
+          el('li', null, '② 在「🗂️ 四分类素材库」录入角色与服饰单品（上衣、裤裙、鞋袜、围巾等可自由搭配），并上传 1–4 张参考图；中心模式下由发布包参考策略统一裁定携带数量。'),
+          el('li', null, '③ 在「🧩 提示词规则」编辑内置模块或接入「生图提示词中心」只读发布包，随后到「🖼️ 相册与拍照」预览提示词、手动拍照或按当前/原记录重拍。'),
         );
         guideCard.append(guideUl);
 
         const imgCard = el('div', 'lf-card');
-        imgCard.append(el('h3', null, '生图后端、相册与水印设置'));
+        imgCard.append(el('h3', null, '生图后端、提示词来源与相册设置'));
+        const PROVIDER_TO_PAIR = {
+          doubao: { protocol: 'openai', preset: 'doubao' },
+          openai: { protocol: 'openai', preset: 'openai' },
+          qwen: { protocol: 'qwen', preset: 'qwen' },
+          gemini: { protocol: 'gemini', preset: 'gemini' },
+          custom: { protocol: 'openai', preset: 'custom' },
+          comfyui: { protocol: 'comfyui', preset: 'custom' },
+        };
+        const pairToProvider = (protocol, preset) => {
+          if (protocol === 'comfyui') return 'comfyui';
+          if (protocol === 'qwen') return 'qwen';
+          if (protocol === 'gemini') return 'gemini';
+          if (preset === 'doubao') return 'doubao';
+          if (preset === 'openai') return 'openai';
+          return 'custom';
+        };
         const icEnabledChk = document.createElement('input'); icEnabledChk.type = 'checkbox';
         const icUseRefsChk = document.createElement('input'); icUseRefsChk.type = 'checkbox';
-        const icProto = document.createElement('select'); icProto.className = 'lf-select';
-        for (const [v, lab] of [['openai', 'OpenAI 兼容'], ['qwen', '阿里云千问'], ['gemini', 'Gemini 原生'], ['comfyui', '本地 ComfyUI']]) {
-          const o = document.createElement('option'); o.value = v; o.textContent = lab; icProto.append(o);
-        }
-        const icPreset = document.createElement('select'); icPreset.className = 'lf-select';
-        for (const [v, lab] of [['doubao', 'Doubao / 方舟'], ['openai', 'OpenAI 官方'], ['qwen', '千问'], ['gemini', 'Gemini 图像'], ['custom', '自定义']]) {
-          const o = document.createElement('option'); o.value = v; o.textContent = lab; icPreset.append(o);
+        const icUseRefsLabel = el('span', null, '携带参考图');
+        const icProvider = document.createElement('select'); icProvider.className = 'lf-select';
+        for (const [v, lab] of [
+          ['doubao', '豆包 / 方舟 (doubao)'],
+          ['openai', 'OpenAI 官方 / GPT-Image'],
+          ['qwen', '阿里云千问 (qwen)'],
+          ['gemini', 'Gemini 原生 (gemini)'],
+          ['custom', '自定义 OpenAI 兼容'],
+          ['comfyui', '本地 ComfyUI 工作流'],
+        ]) {
+          const o = document.createElement('option'); o.value = v; o.textContent = lab; icProvider.append(o);
         }
         const icWatermark = document.createElement('select'); icWatermark.className = 'lf-select';
         for (const [v, lab] of [['auto', '水印:auto(方舟/千问/Gemini不裁)'], ['crop', '水印:强制裁8%'], ['off', '水印:off']]) {
@@ -4209,26 +4491,77 @@ const panels = {
         for (const [v, lab] of [['builtin', '提示词来源：内置（本扩展模块/经典）'], ['center', '提示词来源：外部提示词中心（只读发布包）']]) {
           const o = document.createElement('option'); o.value = v; o.textContent = lab; icSource.append(o);
         }
-        const icCenterState = el('span', 'lf-muted', '');
-        const icApi = document.createElement('input'); icApi.className = 'lf-input'; icApi.placeholder = '接口 URL';
+        const icCenterState = el('span', 'lf-chip info', '');
+        const icCapsLine = el('p', 'lf-muted', '');
+        const icApi = document.createElement('input'); icApi.className = 'lf-input'; icApi.placeholder = '接口 URL（ComfyUI 如 http://127.0.0.1:8188）';
         const icModel = document.createElement('input'); icModel.className = 'lf-input'; icModel.placeholder = '模型名';
-        const icSize = document.createElement('input'); icSize.className = 'lf-input'; icSize.placeholder = '尺寸';
+        const icSize = document.createElement('input'); icSize.className = 'lf-input'; icSize.placeholder = '尺寸（如 2048x2048）';
         const icKey = document.createElement('input'); icKey.className = 'lf-input'; icKey.type = 'password'; icKey.placeholder = '生图密钥（留空保留）';
+        const icWorkflow = document.createElement('textarea'); icWorkflow.className = 'lf-textarea'; icWorkflow.placeholder = 'ComfyUI API Format workflow JSON（留空保留）';
+        const icPromptNode = document.createElement('input'); icPromptNode.className = 'lf-input'; icPromptNode.placeholder = '正向节点 ID（留空自动定位）';
+        const icNegativeNode = document.createElement('input'); icNegativeNode.className = 'lf-input'; icNegativeNode.placeholder = '负向节点 ID（留空自动定位）';
+        const icComfyProbeLine = el('div', 'lf-muted', '');
         const icPhotoDir = document.createElement('input'); icPhotoDir.className = 'lf-input'; icPhotoDir.placeholder = '独立相册路径（默认 <dataDir>/life-photos）';
         const icSaveBtn = el('button', 'lf-btn sm primary', '保存生图设置'); icSaveBtn.type = 'button';
         const icMsg = el('span', 'lf-muted', '');
         const icR0 = el('div', 'lf-form-row'); icR0.append(icSource, icCenterState);
         const icR1 = el('div', 'lf-form-row');
-        icR1.append(icEnabledChk, el('span', null, '开启生活留影'), icUseRefsChk, el('span', null, '携带面部参考图'), icProto, icPreset, icWatermark);
+        icR1.append(icEnabledChk, el('span', null, '开启生活留影'), icProvider, icUseRefsChk, icUseRefsLabel, icWatermark);
         const icR2 = el('div', 'lf-form-row'); icR2.append(icApi, icModel, icSize);
+        const icComfyBox = el('div', null);
+        const icComfyNodeRow = el('div', 'lf-form-row');
+        icComfyNodeRow.append(icPromptNode, icNegativeNode);
+        icComfyBox.append(icWorkflow, icComfyNodeRow, icComfyProbeLine);
         const icR3 = el('div', 'lf-form-row'); icR3.append(icKey, icPhotoDir, icSaveBtn, icMsg);
-        imgCard.append(icR0, icR1, icR2, icR3);
+        const syncProviderVisibility = () => {
+          const isComfy = icProvider.value === 'comfyui';
+          icUseRefsChk.hidden = isComfy;
+          icUseRefsLabel.hidden = isComfy;
+          icWatermark.hidden = isComfy;
+          icModel.hidden = isComfy;
+          icKey.hidden = isComfy;
+          icComfyBox.hidden = !isComfy;
+        };
+        icProvider.addEventListener('change', syncProviderVisibility);
+        syncProviderVisibility();
+        imgCard.append(icR0, icCapsLine, icR1, icR2, icComfyBox, icR3);
+
+        const policyCard = el('div', 'lf-card');
+        policyCard.append(el('h3', null, '自动留影策略'));
+        const polSel = document.createElement('select'); polSel.className = 'lf-select';
+        for (const [v, lab] of [['off', '静默（仅手动或明确要求）'], ['milestone', '重要时刻（迁居/升职/重要经历）'], ['active', '积极留影（日常活动也会拍）']]) {
+          const o = document.createElement('option'); o.value = v; o.textContent = lab; polSel.append(o);
+        }
+        const polCooldownIn = document.createElement('input'); polCooldownIn.type = 'number'; polCooldownIn.className = 'lf-input'; polCooldownIn.min = '0'; polCooldownIn.max = '1440'; polCooldownIn.placeholder = '冷却分钟（默认 60）';
+        const polSaveBtn = el('button', 'lf-btn sm primary', '保存留影策略'); polSaveBtn.type = 'button';
+        const polMsg = el('span', 'lf-muted', '');
+        const polRow = el('div', 'lf-form-row');
+        polRow.append(polSel, polCooldownIn, polSaveBtn, polMsg);
+        policyCard.append(polRow);
+        libSettingsSec.append(guideCard, imgCard, policyCard);
+
+        const ipcCard = el('div', 'lf-card');
+        ipcCard.append(el('h3', null, '提示词中心 IPC/1（只读预览与迁移导出）'));
+        const ipcLockBanner = el('div', 'lf-diff-box', '🔒 当前提示词来源为外部「生图提示词中心」（center）：下方本地模块化编辑已锁定，仅可只读预览发布包或导出旧版提示词 JSON。');
+        ipcLockBanner.hidden = true;
+        const ipcStatusLine = el('p', 'lf-muted', '');
+        const ipcDirIn = document.createElement('input'); ipcDirIn.className = 'lf-input'; ipcDirIn.placeholder = '中心预览补充描述（direction，可选）';
+        const ipcPrevBtn = el('button', 'lf-btn sm primary', '只读预览中心提示词'); ipcPrevBtn.type = 'button';
+        const ipcExpBtn = el('button', 'lf-btn sm', '导出旧版提示词 JSON'); ipcExpBtn.type = 'button';
+        const ipcCopyBtn = el('button', 'lf-btn sm', '复制导出 JSON'); ipcCopyBtn.type = 'button';
+        ipcCopyBtn.hidden = true;
+        const ipcMsg = el('span', 'lf-muted', '');
+        const ipcOutPre = el('pre', 'lf-preview-pre'); ipcOutPre.hidden = true;
+        let ipcLastExportJson = '';
+        const ipcRow = el('div', 'lf-form-row');
+        ipcRow.append(ipcDirIn, ipcPrevBtn, ipcExpBtn, ipcCopyBtn, ipcMsg);
+        ipcCard.append(ipcLockBanner, ipcStatusLine, ipcRow, ipcOutPre);
 
         const modCard = el('div', 'lf-card');
-        modCard.append(el('h3', null, '模块化生图提示词（原作者 frost77r · AI 草稿审核）'));
+        modCard.append(el('h3', null, '本地模块化生图提示词（原作者 frost77r · AI 草稿审核）'));
         const modEnabled = document.createElement('input'); modEnabled.type = 'checkbox';
         const modStrat = document.createElement('select'); modStrat.className = 'lf-select';
-        for (const [v, lab] of [['modules', '模块化'], ['legacy', '旧版文本']]) {
+        for (const [v, lab] of [['modules', '模块化'], ['combined', '经典组合（旧版兼容）']]) {
           const o = document.createElement('option'); o.value = v; o.textContent = lab; modStrat.append(o);
         }
         const modImportBtn = el('button', 'lf-btn sm', '从环游世界导入身份模块'); modImportBtn.type = 'button';
@@ -4239,30 +4572,42 @@ const panels = {
         const modListBox = el('div', null);
         const modDirIn = document.createElement('input'); modDirIn.className = 'lf-input'; modDirIn.placeholder = '预览场景补充描述';
         const modPreviewBtn = el('button', 'lf-btn sm', '实时预览生活场景提示词'); modPreviewBtn.type = 'button';
-        const modTestBtn = el('button', 'lf-btn sm', '实拍验证样张'); modTestBtn.type = 'button';
         const modSaveBtn = el('button', 'lf-btn sm primary', '保存提示词模块'); modSaveBtn.type = 'button';
         const modResetBtn = el('button', 'lf-btn sm', '恢复默认'); modResetBtn.type = 'button';
         const modMsg = el('span', 'lf-muted', '');
         const modPre = el('pre', 'lf-preview-pre'); modPre.hidden = true;
         const modActRow = el('div', 'lf-form-row');
-        modActRow.append(modDirIn, modPreviewBtn, modTestBtn, modSaveBtn, modResetBtn, modMsg);
+        modActRow.append(modDirIn, modPreviewBtn, modSaveBtn, modResetBtn, modMsg);
         modCard.append(modTopRow, modDraftBox, modCatBar, modListBox, modActRow, modPre);
+        libRulesSec.append(ipcCard, modCard);
 
         const albumCard = el('div', 'lf-card');
         albumCard.append(el('h3', null, '独立生活相册与手动拍照'));
-        const shTitle = document.createElement('input'); shTitle.className = 'lf-input'; shTitle.placeholder = '标题';
+        const shTitle = document.createElement('input'); shTitle.className = 'lf-input'; shTitle.placeholder = '标题（可选）';
         const shSubj = document.createElement('select'); shSubj.className = 'lf-select';
-        for (const [v, lab] of [['home', '居家日常'], ['cooking', '下厨时光'], ['work', '忙碌身影'], ['hobby', '读书手作'], ['milestone', '阶段纪念']]) {
+        for (const [v, lab] of [
+          ['daily', '日常随拍'],
+          ['home', '居家时光'],
+          ['meal', '下厨餐食'],
+          ['work', '工作忙碌'],
+          ['street', '街头漫步'],
+          ['farm', '农牧田园'],
+          ['hobby', '读书手作'],
+        ]) {
           const o = document.createElement('option'); o.value = v; o.textContent = lab; shSubj.append(o);
         }
+        const shDir = document.createElement('input'); shDir.className = 'lf-input'; shDir.placeholder = '补充方向 / 景别要求（可选）';
         const shPinChk = document.createElement('input'); shPinChk.type = 'checkbox';
+        const shPrevBtn = el('button', 'lf-btn sm', '预览本张提示词'); shPrevBtn.type = 'button';
         const shBtn = el('button', 'lf-btn sm primary', '立即拍一张'); shBtn.type = 'button';
         const shMsg = el('span', 'lf-muted', '');
         const shRow = el('div', 'lf-form-row');
-        shRow.append(shTitle, shSubj, shPinChk, el('span', null, '同步挂客厅照片墙'), shBtn, shMsg);
+        shRow.append(shTitle, shSubj, shDir, shPinChk, el('span', null, '同步挂客厅照片墙'), shPrevBtn, shBtn, shMsg);
+        const shPrevPre = el('pre', 'lf-preview-pre'); shPrevPre.hidden = true;
         const albumMeta = el('p', 'lf-muted', '');
         const albumGrid = el('div', 'lf-photo-grid');
-        albumCard.append(shRow, albumMeta, albumGrid);
+        albumCard.append(shRow, shPrevPre, albumMeta, albumGrid);
+        libAlbumSec.append(albumCard);
 
         const refCard = el('div', 'lf-card');
         refCard.append(el('h3', null, '四分类参考素材库（服饰支持分部位自由搭配 · 可上传参考图）'));
@@ -4306,7 +4651,8 @@ const panels = {
         formBody.append(nameRow, appIn, dropZone, fileInput, previewBox, clearImgRow, refBtnRow);
         formFold.append(formSum, formBody);
         refCard.append(tabsBar, slotBar, refGrid, formFold);
-        libSec.append(guideCard, imgCard, modCard, albumCard, refCard);
+        libRefsSec.append(refCard);
+        libSec.append(libCapSlot, libSettingsSec, libRulesSec, libAlbumSec, libRefsSec);
 
         const renderPreviewUrls = (urls) => {
           previewBox.innerHTML = '';
@@ -4354,6 +4700,9 @@ const panels = {
           cancelEditBtn.hidden = true;
           previewBox.innerHTML = '';
           slotSel.hidden = curCat !== 'outfits';
+          appIn.placeholder = curCat === 'characters'
+            ? '角色外貌与特征描述（如黑发及腰、绿色眸子、戴黑框眼镜；中心模式可选作补充线索）'
+            : '画面外观描述（会拼进生图提示词）';
           formTitle.textContent = `+ 在「${CAT_LABELS[curCat] || curCat}」新增参考素材`;
         };
         cancelEditBtn.addEventListener('click', () => { resetRefForm(); refMsg.textContent = ''; });
@@ -4361,9 +4710,17 @@ const panels = {
         const renderModules = () => {
           if (!modState) return;
           if (!modDraftDoc) modDraftDoc = JSON.parse(JSON.stringify(modState.document));
+          const isCenter = (lastState?.imageConfig?.promptSource === 'center');
+          ipcLockBanner.hidden = !isCenter;
           modEnabled.checked = Boolean(modDraftDoc.enabled);
+          modEnabled.disabled = isCenter;
           modStrat.value = modDraftDoc.strategy || 'modules';
-          modImportBtn.disabled = !modState.hasJourneyModules;
+          modStrat.disabled = isCenter;
+          modImportBtn.disabled = isCenter || !modState.hasJourneyModules;
+          modPreviewBtn.disabled = isCenter;
+          modSaveBtn.disabled = isCenter;
+          modResetBtn.disabled = isCenter;
+          modDirIn.disabled = isCenter;
           const MOD_CATS = { identity: '核心身份', variation: '场景变化', presentation: '画面构图', quality: '画质细节' };
           modDraftBox.innerHTML = '';
           const pend = modState.pending && modState.pending.base === modState.reviewRevision ? modState.pending : null;
@@ -4371,13 +4728,30 @@ const panels = {
           if (pend) {
             modDraftBox.append(el('div', null, '检测到待审 AI 模块草稿（仅需确认后才生效）：'));
             const acc = el('button', 'lf-btn sm primary', '采纳草稿'); acc.type = 'button';
+            acc.disabled = isCenter;
             acc.addEventListener('click', () => {
               ctx.invoke('moduleSave', [{ document: pend.document, revision: modState.revision, pendingRevision: pend.revision }])
-                .then((nr) => { modState = nr; modDraftDoc = null; modMsg.textContent = '已采纳 ✓'; renderModules(); });
+                .then((nr) => {
+                  if (nr && nr.ok === false) {
+                    modMsg.textContent = (nr.error && nr.error.message) || nr.reason || '采纳失败';
+                    return;
+                  }
+                  modState = nr; modDraftDoc = null; modMsg.textContent = '已采纳 ✓'; renderModules();
+                })
+                .catch((e) => { modMsg.textContent = (e && e.message) || '采纳失败'; });
             });
             const dis = el('button', 'lf-btn sm', '丢弃'); dis.type = 'button';
+            dis.disabled = isCenter;
             dis.addEventListener('click', () => {
-              ctx.invoke('moduleDiscardPending', [{ revision: pend.revision }]).then((nr) => { modState = nr; renderModules(); });
+              ctx.invoke('moduleDiscardPending', [{ revision: pend.revision }])
+                .then((nr) => {
+                  if (nr && nr.ok === false) {
+                    modMsg.textContent = (nr.error && nr.error.message) || nr.reason || '丢弃失败';
+                    return;
+                  }
+                  modState = nr; renderModules();
+                })
+                .catch((e) => { modMsg.textContent = (e && e.message) || '丢弃失败'; });
             });
             modDraftBox.append(acc, dis);
           }
@@ -4393,9 +4767,9 @@ const panels = {
           for (const m of (modDraftDoc.modules || []).filter((x) => x.category === modCurCat)) {
             const mc = el('div', 'lf-mod-card');
             const top = el('div', 'lf-form-row');
-            const chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = Boolean(m.enabled);
+            const chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = Boolean(m.enabled); chk.disabled = isCenter;
             chk.addEventListener('change', () => { m.enabled = chk.checked; modCaptureKey = ''; });
-            const ta = document.createElement('textarea'); ta.className = 'lf-textarea'; ta.value = m.prompt || '';
+            const ta = document.createElement('textarea'); ta.className = 'lf-textarea'; ta.value = m.prompt || ''; ta.disabled = isCenter;
             ta.addEventListener('input', () => { m.prompt = ta.value; modCaptureKey = ''; });
             top.append(chk, el('strong', null, m.name), el('span', 'lf-muted', `${m.mode} · ${m.id}`));
             mc.append(top, ta);
@@ -4417,12 +4791,49 @@ const panels = {
             }
             const pb = el('div', 'lf-photo-body');
             pb.append(el('strong', null, `${p.title || '生活照'}${p.pinnedToWall ? ' 📌墙' : ''}`), el('span', 'lf-muted', `${p.dateKey || ''} · ${p.city || ''}`));
+            if (p.promptMeta || (Array.isArray(p.generations) && p.generations.length)) {
+              const pm = p.promptMeta || {};
+              const metaBits = [
+                pm.source || pm.mode || '',
+                pm.revision || '',
+                pm.negativeAction && pm.negativeAction !== 'builtin' ? `负向:${pm.negativeAction}` : '',
+                Array.isArray(p.generations) && p.generations.length ? `历史 ${p.generations.length} 代` : '',
+                Array.isArray(pm.warnings) && pm.warnings.length ? `⚠${pm.warnings.length}` : '',
+              ].filter(Boolean);
+              if (metaBits.length) pb.append(el('span', 'lf-muted', metaBits.join(' · ')));
+            }
             const row = el('div', 'lf-form-row');
+            const viewB = el('button', 'lf-btn sm', '高清'); viewB.type = 'button';
+            viewB.addEventListener('click', () => modal.openImageLightbox(p));
             const pinB = el('button', 'lf-btn sm', p.pinnedToWall ? '撤墙' : '上墙'); pinB.type = 'button';
             pinB.addEventListener('click', () => ctx.invoke('photoPin', [{ id: p.id, pinned: !p.pinnedToWall }]).then((nr) => renderAlbum(nr.photos, nr.photoWallIds, lastState.photoDir)));
-            const delB = el('button', 'lf-btn sm danger', '删除'); delB.type = 'button';
-            delB.addEventListener('click', () => ctx.invoke('photoDelete', [{ id: p.id }]).then((nr) => renderAlbum(nr.photos, nr.photoWallIds, lastState.photoDir)));
-            row.append(pinB, delB);
+            row.append(viewB, pinB);
+            if (p.source !== 'workshop') {
+              const regenCurB = el('button', 'lf-btn sm', '按当前规则重拍'); regenCurB.type = 'button';
+              const regenRecB = el('button', 'lf-btn sm', '按原记录重拍'); regenRecB.type = 'button';
+              const runRegen = (mode, btn) => {
+                const orig = btn.textContent;
+                btn.disabled = true; btn.textContent = '重拍中…';
+                shMsg.textContent = '';
+                ctx.invoke('photoRegen', [{ id: p.id, mode }]).then((nr) => {
+                  btn.disabled = false; btn.textContent = orig;
+                  if (nr && nr.ok === false) {
+                    shMsg.textContent = nr.reason || '重拍失败';
+                    return;
+                  }
+                  shMsg.textContent = mode === 'recorded' ? '已按原记录重拍 ✓' : '已按当前规则重拍 ✓';
+                  if (nr && nr.photos) renderAlbum(nr.photos, nr.photoWallIds, lastState.photoDir);
+                }).catch((e) => {
+                  btn.disabled = false; btn.textContent = orig;
+                  shMsg.textContent = (e && e.message) || '重拍失败';
+                });
+              };
+              regenCurB.addEventListener('click', () => runRegen('current', regenCurB));
+              regenRecB.addEventListener('click', () => runRegen('recorded', regenRecB));
+              const delB = el('button', 'lf-btn sm danger', '删除'); delB.type = 'button';
+              delB.addEventListener('click', () => ctx.invoke('photoDelete', [{ id: p.id }]).then((nr) => renderAlbum(nr.photos, nr.photoWallIds, lastState.photoDir)));
+              row.append(regenCurB, regenRecB, delB);
+            }
             pb.append(row);
             pc.append(pb);
             albumGrid.append(pc);
@@ -4431,6 +4842,7 @@ const panels = {
 
         let pulseExt = () => {};
         const render = (st) => {
+          if (!alive || !st) return;
           lastState = st;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -4451,28 +4863,67 @@ const panels = {
           officialSec.hidden = subTab !== 'official';
           prefsSec.hidden = subTab !== 'prefs';
 
+          libCapSlot.innerHTML = '';
+          libCapSlot.append(createSubCapsules([
+            { id: 'settings', label: '⚙️ 生图设置' },
+            { id: 'rules', label: '🧩 提示词规则' },
+            { id: 'album', label: '🖼️ 相册与拍照' },
+            { id: 'refs', label: '🗂️ 四分类素材库' },
+          ], libSubTab, (next) => { libSubTab = next; render(lastState); }));
+
+          libSettingsSec.hidden = libSubTab !== 'settings';
+          libRulesSec.hidden = libSubTab !== 'rules';
+          libAlbumSec.hidden = libSubTab !== 'album';
+          libRefsSec.hidden = libSubTab !== 'refs';
+
           // 同步生图与素材
           if (st.imageConfig) {
-            icEnabledChk.checked = Boolean(st.imageConfig.enabled);
-            icUseRefsChk.checked = st.imageConfig.useRefs !== false;
-            icProto.value = st.imageConfig.protocol || 'openai';
-            icPreset.value = st.imageConfig.preset || 'doubao';
-            icWatermark.value = st.imageConfig.watermark || 'auto';
-            icApi.value = st.imageConfig.api || '';
-            icModel.value = st.imageConfig.model || '';
-            icSize.value = st.imageConfig.size || '';
-            icPhotoDir.value = st.imageConfig.photoDir || '';
-            icSource.value = st.imageConfig.promptSource === 'center' ? 'center' : 'builtin';
-            const pc = st.imageConfig.promptCenter || {};
-            icCenterState.textContent = pc.status === 'current'
+            const ic = st.imageConfig;
+            icEnabledChk.checked = Boolean(ic.enabled);
+            icUseRefsChk.checked = ic.useRefs !== false;
+            icProvider.value = pairToProvider(ic.protocol || 'openai', ic.preset || 'doubao');
+            icWatermark.value = ic.watermark || 'auto';
+            icApi.value = ic.api || '';
+            icModel.value = ic.model || '';
+            icSize.value = ic.size || '';
+            icWorkflow.value = ic.workflow || '';
+            icPromptNode.value = ic.promptNode || '';
+            icNegativeNode.value = ic.negativeNode || '';
+            icPhotoDir.value = ic.photoDir || '';
+            icSource.value = ic.promptSource === 'center' ? 'center' : 'builtin';
+            syncProviderVisibility();
+            const pc = ic.promptCenter || {};
+            const stateTxt = pc.status === 'current'
               ? `已接入 · ${pc.activeRevision || ''}`
               : pc.status === 'cached'
-                ? `当前发布不可用，使用上次验证版本 ${pc.lastGoodRevision || ''}`
+                ? `发布不可用，使用 LKG ${pc.lastGoodRevision || ''}`
                 : pc.status === 'blocked'
                   ? `未找到可用发布包${pc.error ? `（${pc.error.code}）` : ''}`
                   : '内置来源，不读取中心';
+            icCenterState.textContent = stateTxt;
+            const bc = ic.backendCaps || {};
+            const negCapText = bc.negative ? '负向:支持替换/清空' : '负向:不支持';
+            const refCapText = bc.maxRefs ? `参考图上限:${bc.maxRefs}张` : '参考图:不发送';
+            icCapsLine.textContent = `当前后端能力：${negCapText} ｜ ${refCapText}${ic.keySource ? ` ｜ 密钥来源:${ic.keySource}` : ''}`;
+            if (ic.protocol === 'comfyui') {
+              const pr = ic.comfyProbe || {};
+              icComfyProbeLine.textContent = pr.ok
+                ? `ComfyUI 负向节点已探测：#${pr.nodeId}${pr.existingText ? '（含默认负向文本）' : ''}`
+                : `ComfyUI 负向节点未就绪：${pr.reason || '未找到可写的 negative 节点'}`;
+            } else {
+              icComfyProbeLine.textContent = '';
+            }
+            ipcStatusLine.textContent = `当前提示词来源：${ic.promptSource === 'center' ? '外部中心 (center)' : '内置 (builtin)'} · ${stateTxt} · ${negCapText} · ${refCapText}`;
+            ipcPrevBtn.textContent = ic.promptSource === 'center' ? '只读预览中心提示词' : '试预览中心发布包';
+          }
+          if (st.settings) {
+            polSel.value = st.settings.policy || 'milestone';
+            polCooldownIn.value = String(st.settings.cooldownMin ?? 60);
           }
           if (st.modules) { modState = st.modules; renderModules(); }
+          appIn.placeholder = curCat === 'characters'
+            ? '角色外貌与特征描述（如黑发及腰、绿色眸子、戴黑框眼镜；中心模式可选作补充线索）'
+            : '画面外观描述（会拼进生图提示词）';
           renderAlbum(st.photos || [], st.photoWallIds || [], st.photoDir || '');
 
           tabsBar.innerHTML = '';
@@ -4567,30 +5018,223 @@ const panels = {
             refGrid.append(card);
           }
 
-          // --- 子区：创意工坊 ---
-          workshopSec.innerHTML = '';
-          const ws = st.workshop || { loadedMods: [], invalidWarnings: [], notebook: [] };
-          const wsCard = el('div', 'lf-card');
-          wsCard.append(el('h3', null, `创意工坊（已挂载 ${(ws.loadedMods || []).length} 个风物包 · 个人笔记本 ${(ws.notebook || []).length}/40）`));
-          const modDir = st.workshopDir || u2.workshopDir || '{dataDir}/mods';
-          const dirRow = el('div', 'lf-form-row');
-          dirRow.append(el('span', 'lf-muted', `工坊目录（只读）：${modDir}`));
-          const cpDir = el('button', 'lf-btn sm primary', '一键复制目录路径'); cpDir.type = 'button';
-          cpDir.addEventListener('click', () => copyText(modDir).then(() => { cpDir.textContent = '已复制路径 ✓'; }));
-          dirRow.append(cpDir);
-          wsCard.append(dirRow);
-          if ((ws.invalidWarnings || []).length) {
-            const warnBox = el('div', 'lf-alert', `校验告警：${ws.invalidWarnings.join('；')}`);
-            wsCard.append(warnBox);
-          }
-          if (!(ws.loadedMods || []).length) {
-            wsCard.append(el('p', 'lf-muted', '暂无已挂载的第三方风物包。将扩展包放入上述 mods 目录后重启生效。'));
+          // --- 子区：创意工坊（纯 JSON 模块化风物包底座） ---
+          const ws = st.workshop || { installedPacks: [], loadedMods: [], invalidWarnings: [], notebook: [] };
+          const packs = Array.isArray(ws.installedPacks) ? ws.installedPacks : [];
+          const externalPacks = packs.filter((p) => !p.isBuiltinNotebook);
+          const enabledCount = externalPacks.filter((p) => p.enabled && p.status !== 'error').length;
+          const modDir = st.workshopDir || ws.workshopDir || u2.workshopDir || '{dataDir}/mods';
+
+          wsHeadTitle.textContent = `创意工坊 · 已启用 ${enabledCount} / 共 ${externalPacks.length} 个风物包 · 个人笔记本 ${(ws.notebook || []).length}/40`;
+          wsTopBar.innerHTML = '';
+          const zipInput = document.createElement('input');
+          zipInput.type = 'file';
+          zipInput.accept = '.zip,application/zip';
+          zipInput.style.display = 'none';
+          zipInput.addEventListener('change', () => {
+            const f = zipInput.files && zipInput.files[0];
+            zipInput.value = '';
+            if (!f) return;
+            if (f.size > 20 * 1024 * 1024) {
+              wsFeedback = `导入失败：「${f.name}」超过 20 MB 体积上限。`;
+              render(lastState);
+              return;
+            }
+            wsBusy = true;
+            wsFeedback = `正在安全校验并导入「${f.name}」…`;
+            render(lastState);
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (!alive) return;
+              const dataUrl = String(reader.result || '');
+              const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+              ctx.invoke('importZip', [{ base64: b64, fileName: f.name }]).then((res) => {
+                wsBusy = false;
+                if (!alive) return;
+                if (res && res.ok) {
+                  const s = (res.report && res.report.summary) || { cities: 0, jobs: 0, recipes: 0, furniture: 0, photos: 0 };
+                  wsFeedback = `已安全导入风物包「${res.modId}」（${s.cities}城 · ${s.jobs}职 · ${s.recipes}配方 · ${s.furniture}家具 · ${s.photos}照片）✓`;
+                  render(res);
+                } else {
+                  wsFeedback = (res && res.reason) ? res.reason : '导入 .zip 未通过安全校验。';
+                  render(lastState);
+                }
+              }).catch((e) => {
+                wsBusy = false;
+                if (!alive) return;
+                wsFeedback = (e && e.message) || '导入 .zip 失败';
+                render(lastState);
+              });
+            };
+            reader.onerror = () => {
+              wsBusy = false;
+              if (!alive) return;
+              wsFeedback = '读取本地 .zip 文件失败。';
+              render(lastState);
+            };
+            reader.readAsDataURL(f);
+          });
+
+          const importZipBtn = el('button', 'lf-btn sm primary', '导入本地 .zip');
+          importZipBtn.type = 'button';
+          importZipBtn.disabled = wsBusy;
+          importZipBtn.addEventListener('click', () => zipInput.click());
+
+          const openDirBtn = el('button', 'lf-btn sm', '打开工坊目录');
+          openDirBtn.type = 'button';
+          openDirBtn.addEventListener('click', () => {
+            ctx.invoke('openModsDir', []).then((res) => {
+              if (!alive) return;
+              wsFeedback = res && res.opened
+                ? `已打开工坊目录：${res.dir || modDir}`
+                : `工坊目录路径：${(res && res.dir) || modDir}`;
+              render(lastState);
+            }).catch(() => {});
+          });
+
+          const cpDirBtn = el('button', 'lf-btn sm', '一键复制目录路径');
+          cpDirBtn.type = 'button';
+          cpDirBtn.addEventListener('click', () => copyText(modDir).then(() => { if (alive) cpDirBtn.textContent = '已复制路径 ✓'; }));
+
+          wsTopBar.append(zipInput, importZipBtn, openDirBtn, cpDirBtn, el('span', 'lf-muted', `目录：${modDir}`));
+          wsFeedbackLine.hidden = !wsFeedback;
+          wsFeedbackLine.textContent = wsFeedback;
+
+          wsCapsHolder.innerHTML = '';
+          wsCapsHolder.append(createSubCapsules([
+            { id: 'installed', label: `已装风物包 (${packs.length})` },
+            { id: 'market', label: '工坊市场' },
+          ], wsSubTab, (next) => {
+            wsSubTab = next;
+            if (next === 'market' && !wsMarketState.loaded && !wsMarketState.loading) {
+              wsMarketState.loading = true;
+              ctx.invoke('fetchCatalog', [{ forceRefresh: false }]).then((res) => {
+                if (!alive) return;
+                wsMarketState = {
+                  loaded: true,
+                  loading: false,
+                  offline: Boolean(!res || res.offline || !res.ok),
+                  reason: (res && res.reason) || '',
+                  packs: (res && Array.isArray(res.packs)) ? res.packs : [],
+                };
+                render(lastState);
+              }).catch((e) => {
+                if (!alive) return;
+                wsMarketState = { loaded: true, loading: false, offline: true, reason: (e && e.message) || '拉取失败', packs: [] };
+                render(lastState);
+              });
+            }
+            render(lastState);
+          }));
+
+          wsInstalledListBox.hidden = wsSubTab !== 'installed';
+          wsMarketWrap.hidden = wsSubTab !== 'market';
+
+          if (wsSubTab === 'installed') {
+            wsInstalledListBox.innerHTML = '';
+            if (!packs.length) {
+              wsInstalledListBox.append(el('p', 'lf-muted', '暂无已挂载的风物包。可通过上方「导入本地 .zip」或切换「工坊市场」一键安装纯 JSON 扩展包（+0 Token）。'));
+            } else {
+              const sourceLabel = (src, isNb) => (isNb ? '系统内置' : src === 'catalog' ? '工坊市场' : src === 'zip' ? '.zip 导入' : '本地自制');
+              for (const p of packs) {
+                const pCard = el('div', 'lf-studio-card');
+                const pTop = el('div', 'lf-mkt-head');
+                const mf = p.manifest || {};
+                const titleStr = `${mf.name || p.modId} v${mf.version || '1.0.0'}${mf.author ? ` · ${mf.author}` : ''}`;
+                const statusChip = p.status === 'error'
+                  ? el('span', 'lf-chip bad', '🔴 校验未通过（已跳过）')
+                  : p.status === 'warn'
+                    ? el('span', 'lf-chip warn', '🟡 已护栏折算')
+                    : el('span', 'lf-chip good', '🟢 正常');
+                const rightMeta = el('div', 'lf-chips');
+                rightMeta.append(el('span', 'lf-chip', sourceLabel(p.source, p.isBuiltinNotebook)), statusChip);
+                pTop.append(el('strong', null, titleStr), rightMeta);
+                pCard.append(pTop);
+
+                if (mf.description) pCard.append(el('div', 'lf-sec', mf.description));
+                const sm = p.summary || {};
+                const countText = `${sm.cities || 0} 城 · ${sm.jobs || 0} 职 · ${sm.recipes || 0} 配方 · ${sm.furniture || 0} 家具 · ${sm.photos || 0} 照片 · +0 tok`;
+                pCard.append(el('div', 'lf-muted', countText));
+
+                const btnRow = el('div', 'lf-form-row');
+                if ((p.errors && p.errors.length) || (p.warnings && p.warnings.length)) {
+                  const expanded = wsExpandedIds.has(p.modId);
+                  const detBtn = el('button', 'lf-btn sm', expanded ? '收起明细 ▴' : `查看明细 (${(p.errors || []).length + (p.warnings || []).length}) ▾`);
+                  detBtn.type = 'button';
+                  detBtn.addEventListener('click', () => {
+                    if (expanded) wsExpandedIds.delete(p.modId);
+                    else wsExpandedIds.add(p.modId);
+                    render(lastState);
+                  });
+                  btnRow.append(detBtn);
+                }
+                if (!p.isBuiltinNotebook) {
+                  const toggleBtn = el('button', 'lf-btn sm', p.enabled ? '停用' : '启用');
+                  toggleBtn.type = 'button';
+                  toggleBtn.disabled = wsBusy || (!p.enabled && p.status === 'error');
+                  toggleBtn.addEventListener('click', () => {
+                    wsBusy = true;
+                    ctx.invoke('togglePack', [{ modId: p.modId, enabled: !p.enabled }]).then((res) => {
+                      wsBusy = false;
+                      if (!alive) return;
+                      wsFeedback = (res && res.notice) || (res && res.ok ? `已${!p.enabled ? '启用' : '停用'}「${mf.name || p.modId}」✓` : (res && res.reason) || '操作失败');
+                      render(res && res.workshop ? res : lastState);
+                    }).catch((e) => {
+                      wsBusy = false;
+                      if (!alive) return;
+                      wsFeedback = (e && e.message) || '切换失败';
+                      render(lastState);
+                    });
+                  });
+                  btnRow.append(toggleBtn);
+
+                  if (wsConfirmUninstallId === p.modId) {
+                    const confirmBtn = el('button', 'lf-btn sm danger', '确认卸载');
+                    confirmBtn.type = 'button';
+                    confirmBtn.disabled = wsBusy;
+                    confirmBtn.addEventListener('click', () => {
+                      wsBusy = true;
+                      wsConfirmUninstallId = '';
+                      ctx.invoke('uninstallPack', [{ modId: p.modId }]).then((res) => {
+                        wsBusy = false;
+                        if (!alive) return;
+                        wsFeedback = (res && res.notice) || (res && res.ok ? `已卸载「${mf.name || p.modId}」` : (res && res.reason) || '卸载失败');
+                        render(res && res.workshop ? res : lastState);
+                      }).catch((e) => {
+                        wsBusy = false;
+                        if (!alive) return;
+                        wsFeedback = (e && e.message) || '卸载失败';
+                        render(lastState);
+                      });
+                    });
+                    const cancelBtn = el('button', 'lf-btn sm', '取消');
+                    cancelBtn.type = 'button';
+                    cancelBtn.addEventListener('click', () => { wsConfirmUninstallId = ''; render(lastState); });
+                    btnRow.append(confirmBtn, cancelBtn);
+                  } else {
+                    const unBtn = el('button', 'lf-btn sm danger', '卸载');
+                    unBtn.type = 'button';
+                    unBtn.disabled = wsBusy;
+                    unBtn.addEventListener('click', () => { wsConfirmUninstallId = p.modId; render(lastState); });
+                    btnRow.append(unBtn);
+                  }
+                } else {
+                  btnRow.append(el('span', 'lf-muted', '系统保留笔记本（不可卸载）'));
+                }
+                pCard.append(btnRow);
+
+                if (wsExpandedIds.has(p.modId)) {
+                  const detailUl = el('ul', 'lf-list');
+                  for (const err of (p.errors || [])) detailUl.append(el('li', null, `[错误] ${err}`));
+                  for (const w of (p.warnings || [])) detailUl.append(el('li', null, `[提示] ${w}`));
+                  pCard.append(detailUl);
+                }
+                wsInstalledListBox.append(pCard);
+              }
+            }
           } else {
-            const ulW = el('ul', 'lf-list');
-            for (const m of ws.loadedMods) ulW.append(el('li', null, `${m.name || m.id} v${m.version || '1.0'} · 配方 ${(m.recipes || []).length} 项`));
-            wsCard.append(ulW);
+            renderWorkshopMarket();
           }
-          workshopSec.append(wsCard);
 
           // --- 子区：官方生态包（5 期插槽，关闭或未载入时不留死框） ---
           officialSec.innerHTML = '';
@@ -4617,31 +5261,122 @@ const panels = {
 
         icSaveBtn.addEventListener('click', () => {
           icMsg.textContent = '保存中…';
+          const pair = PROVIDER_TO_PAIR[icProvider.value] || { protocol: 'openai', preset: 'custom' };
           ctx.invoke('saveImageConfig', [{
             enabled: icEnabledChk.checked,
             promptSource: icSource.value,
             useRefs: icUseRefsChk.checked,
-            protocol: icProto.value,
-            preset: icPreset.value,
+            protocol: pair.protocol,
+            preset: pair.preset,
             watermark: icWatermark.value,
             api: icApi.value,
             model: icModel.value,
             size: icSize.value,
             imageKey: icKey.value,
+            workflow: icWorkflow.value,
+            promptNode: icPromptNode.value,
+            negativeNode: icNegativeNode.value,
             photoDir: icPhotoDir.value,
-          }]).then((nr) => { icKey.value = ''; icMsg.textContent = '已保存 ✓'; render(nr); });
+          }]).then((nr) => {
+            if (!alive) return;
+            if (nr && nr.ok === false) {
+              icMsg.textContent = (nr.error && nr.error.message) || nr.reason || '保存失败';
+              return;
+            }
+            icKey.value = '';
+            icMsg.textContent = '已保存 ✓';
+            render(nr);
+          }).catch((e) => {
+            if (!alive) return;
+            icMsg.textContent = (e && e.message) || '保存失败';
+          });
+        });
+        polSaveBtn.addEventListener('click', () => {
+          polMsg.textContent = '保存中…';
+          const cd = Math.max(0, Math.min(1440, Math.round(Number(polCooldownIn.value || 60))));
+          ctx.invoke('savePolicy', [{ policy: polSel.value, cooldownMin: Number.isFinite(cd) ? cd : 60 }]).then((nr) => {
+            if (!alive) return;
+            if (nr && nr.ok === false) {
+              polMsg.textContent = (nr.error && nr.error.message) || nr.reason || '保存失败';
+              return;
+            }
+            polMsg.textContent = '留影策略已保存 ✓';
+            render(nr);
+          }).catch((e) => {
+            if (!alive) return;
+            polMsg.textContent = (e && e.message) || '保存失败';
+          });
+        });
+        ipcPrevBtn.addEventListener('click', () => {
+          ipcMsg.textContent = '正在只读编译预览…';
+          ctx.invoke('imagePromptPreview', [{ direction: ipcDirIn.value.trim(), mode: 'current' }]).then((res) => {
+            if (!alive) return;
+            if (res && res.ok === false) {
+              ipcMsg.textContent = (res.error && res.error.message) || res.reason || '预览失败';
+              return;
+            }
+            ipcOutPre.hidden = false;
+            ipcCopyBtn.hidden = true;
+            const lines = [
+              `[来源] ${res.source || 'builtin'}  [版本] ${res.revision || '无'}  [负向动作] ${res.negativeAction || 'builtin'}`,
+              `[正向]\n${res.positive || ''}`,
+              res.negative ? `[负向]\n${res.negative}` : '',
+              Array.isArray(res.usedModuleIds) && res.usedModuleIds.length ? `[命中模块] ${res.usedModuleIds.join(', ')}` : '',
+              res.referenceSummary ? `[参考摘要] ${res.referenceSummary}` : '',
+              Array.isArray(res.warnings) && res.warnings.length ? `[告警] ${res.warnings.join('；')}` : '',
+            ].filter(Boolean);
+            ipcOutPre.textContent = lines.join('\n\n');
+            ipcMsg.textContent = '只读预览已更新 ✓';
+          }).catch((e) => {
+            if (!alive) return;
+            ipcMsg.textContent = (e && e.message) || '预览失败';
+          });
+        });
+        ipcExpBtn.addEventListener('click', () => {
+          ipcMsg.textContent = '正在导出…';
+          ctx.invoke('imagePromptExportLegacy', []).then((res) => {
+            if (!alive) return;
+            ipcLastExportJson = JSON.stringify(res || {}, null, 2);
+            ipcOutPre.hidden = false;
+            ipcOutPre.textContent = ipcLastExportJson;
+            ipcCopyBtn.hidden = false;
+            ipcMsg.textContent = '已生成旧版导出 JSON（不含密钥与工作流）✓';
+          }).catch((e) => {
+            if (!alive) return;
+            ipcMsg.textContent = (e && e.message) || '导出失败';
+          });
+        });
+        ipcCopyBtn.addEventListener('click', () => {
+          if (!ipcLastExportJson) return;
+          copyText(ipcLastExportJson).then(() => { ipcMsg.textContent = '导出 JSON 已复制 ✓'; });
         });
         modEnabled.addEventListener('change', () => { if (modDraftDoc) modDraftDoc.enabled = modEnabled.checked; modCaptureKey = ''; });
         modStrat.addEventListener('change', () => { if (modDraftDoc) modDraftDoc.strategy = modStrat.value; modCaptureKey = ''; });
-        modImportBtn.addEventListener('click', () => ctx.invoke('moduleImportIdentity', [{ apply: true }]).then((nr) => { modState = nr; modDraftDoc = null; modMsg.textContent = '已导入 ✓'; renderModules(); }));
-        modSaveBtn.addEventListener('click', () => ctx.invoke('moduleSave', [{ document: modDraftDoc, revision: modState.revision }]).then((nr) => { modState = nr; modDraftDoc = null; modMsg.textContent = '已保存 ✓'; renderModules(); }));
+        modImportBtn.addEventListener('click', () => {
+          ctx.invoke('moduleImportIdentity', [{ apply: true }]).then((nr) => {
+            if (nr && nr.ok === false) {
+              modMsg.textContent = (nr.error && nr.error.message) || nr.reason || '导入失败';
+              return;
+            }
+            modState = nr; modDraftDoc = null; modMsg.textContent = '已导入 ✓'; renderModules();
+          }).catch((e) => { modMsg.textContent = (e && e.message) || '导入失败'; });
+        });
+        modSaveBtn.addEventListener('click', () => {
+          ctx.invoke('moduleSave', [{ document: modDraftDoc, revision: modState.revision }]).then((nr) => {
+            if (nr && nr.ok === false) {
+              modMsg.textContent = (nr.error && nr.error.message) || nr.reason || '保存失败';
+              return;
+            }
+            modState = nr; modDraftDoc = null; modMsg.textContent = '已保存 ✓'; renderModules();
+          }).catch((e) => { modMsg.textContent = (e && e.message) || '保存失败'; });
+        });
         modResetBtn.addEventListener('click', () => ctx.invoke('moduleDefaults').then((res) => { modDraftDoc = res.document; modCaptureKey = ''; renderModules(); }));
         modPreviewBtn.addEventListener('click', () => {
           modMsg.textContent = '正在生成预览…';
           ctx.invoke('modulePreview', [{ document: modDraftDoc, direction: modDirIn.value }]).then((res) => {
             if (res && res.ok === false) {
               modCaptureKey = '';
-              modMsg.textContent = res.reason || '预览失败';
+              modMsg.textContent = (res.error && res.error.message) || res.reason || '预览失败';
               return;
             }
             const pv = res?.preview || res || {};
@@ -4656,31 +5391,46 @@ const panels = {
             modMsg.textContent = (e && e.message) ? e.message : '预览失败';
           });
         });
-        modTestBtn.addEventListener('click', () => {
-          if (!modCaptureKey) { modMsg.textContent = '请先实时预览提示词'; return; }
-          const nowTs = Date.now();
-          if (nowTs > modTestConfirmUntil) {
-            modTestConfirmUntil = nowTs + 15_000;
-            modMsg.textContent = '再次点击「实拍验证样张」确认发起生图';
-            return;
-          }
-          modTestConfirmUntil = 0;
-          modMsg.textContent = '正在发起实拍验证样张…';
-          ctx.invoke('moduleTest', [{ document: modDraftDoc, direction: modDirIn.value, captureKey: modCaptureKey }]).then((res) => {
-            if (res.photos) renderAlbum(res.photos, res.photoWallIds, lastState.photoDir);
-            modMsg.textContent = res.ok ? '样张完成 ✓' : (res.reason || '失败');
+        shPrevBtn.addEventListener('click', () => {
+          shMsg.textContent = '正在预览…';
+          const isCenter = (lastState?.imageConfig?.promptSource === 'center');
+          const call = isCenter
+            ? ctx.invoke('imagePromptPreview', [{ direction: shDir.value.trim(), subject: shSubj.value, mode: 'current' }])
+            : ctx.invoke('modulePreview', [{ direction: shDir.value.trim(), scene: { subject: shSubj.value } }]);
+          call.then((res) => {
+            if (!alive) return;
+            if (res && res.ok === false) {
+              shMsg.textContent = (res.error && res.error.message) || res.reason || '预览失败';
+              return;
+            }
+            const pv = res?.preview || res || {};
+            const txt = isCenter
+              ? `[正向]\n${pv.positive || ''}${pv.negative ? `\n\n[负向 (${pv.negativeAction || 'replace'})]\n${pv.negative}` : ''}`
+              : (pv.prompt || '');
+            shPrevPre.hidden = false;
+            shPrevPre.textContent = txt;
+            shMsg.textContent = '已生成预览 ✓';
           }).catch((e) => {
-            modMsg.textContent = (e && e.message) ? e.message : '实拍验证失败';
+            if (!alive) return;
+            shMsg.textContent = (e && e.message) || '预览失败';
           });
         });
-        shBtn.addEventListener('click', () => ctx.invoke('photoShoot', [{
-          title: shTitle.value.trim() || undefined,
-          subject: shSubj.value,
-          pinToWall: shPinChk.checked,
-        }]).then((res) => {
-          shMsg.textContent = res.ok ? '已写入相册 ✓' : (res.reason || '没拍成');
-          if (res.photos) renderAlbum(res.photos, res.photoWallIds, lastState.photoDir);
-        }));
+        shBtn.addEventListener('click', () => {
+          shMsg.textContent = '正在拍照…';
+          ctx.invoke('photoShoot', [{
+            title: shTitle.value.trim() || undefined,
+            subject: shSubj.value,
+            direction: shDir.value.trim() || undefined,
+            pinToWall: shPinChk.checked,
+          }]).then((res) => {
+            if (!alive) return;
+            shMsg.textContent = res.ok ? '已写入相册 ✓' : (res.reason || '没拍成');
+            if (res.photos) renderAlbum(res.photos, res.photoWallIds, lastState.photoDir);
+          }).catch((e) => {
+            if (!alive) return;
+            shMsg.textContent = (e && e.message) || '拍照失败';
+          });
+        });
         saveRefBtn.addEventListener('click', () => ctx.invoke('upsert', [{
           id: editingId || undefined,
           category: curCat,
@@ -4694,12 +5444,14 @@ const panels = {
         }]).then((nr) => { refMsg.textContent = '已保存 ✓'; resetRefForm(); formFold.open = false; render(nr); }));
 
         pulseExt = bindLiveTicker(ctx, headerSlot, () => lastState, () => {
-          ctx.invoke('snapshot').then(render).catch(() => {});
+          ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
         });
 
-        await ctx.invoke('snapshot').then(render).catch((e) => {
+        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
+        return () => { alive = false; };
       },
     },
 
@@ -4720,6 +5472,7 @@ const panels = {
         let selectedConvId = '';
         let loadedMessages = [];
         let mailBusy = false;
+        let alive = true;
 
         const headerSlot = el('div', null);
         const mailSub = el('p', 'lf-sub', '查看 Hub 同城街坊名录与鱼间往来私信（支持查看全文与标记已读；写信、回信或拉黑请在聊天里对她说，由她自主联络）。');
@@ -4747,7 +5500,7 @@ const panels = {
           selectedConvId = cid;
           render(lastSnap);
           ctx.invoke('mailMessages', [{ conversationId: cid }]).then((res) => {
-            if (selectedConvId !== cid) return;
+            if (!alive || selectedConvId !== cid) return;
             loadedMessages = (res && Array.isArray(res.messages)) ? sortMailMessages(res.messages) : [];
             render(lastSnap);
           }).catch(() => {});
@@ -4755,7 +5508,7 @@ const panels = {
 
         let pulseMail = () => {};
         const render = (d) => {
-          if (!d) return;
+          if (!alive || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -4886,7 +5639,10 @@ const panels = {
             mkBtn.type = 'button';
             mkBtn.addEventListener('click', () => {
               mkBtn.disabled = true;
-              ctx.invoke('mailMarkRead', [{ conversationId: selectedConvId }]).then(render).catch(() => {}).finally(() => { mkBtn.disabled = false; });
+              ctx.invoke('mailMarkRead', [{ conversationId: selectedConvId }]).then((s) => {
+                mkBtn.disabled = false;
+                if (alive) render(s);
+              }).catch(() => { mkBtn.disabled = false; });
             });
             tTop.append(mkBtn);
           }
@@ -4908,16 +5664,24 @@ const panels = {
         };
 
         pulseMail = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot').then(render).catch(() => {});
+          ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
         });
 
-        await ctx.invoke('snapshot').then(render).catch((e) => {
+        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
         if (typeof ctx.timeout === 'function') {
-          const loop = () => ctx.timeout(() => ctx.invoke('snapshot').then(render).catch(() => {}).finally(loop), 30_000);
+          const loop = () => {
+            if (!alive) return;
+            ctx.timeout(() => {
+              if (!alive) return;
+              ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {}).finally(loop);
+            }, 30_000);
+          };
           loop();
         }
+        return () => { alive = false; };
       },
     },
 

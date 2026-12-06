@@ -1,0 +1,14 @@
+{
+  "photos": [
+    {
+      "id": "cd_teahouse_afternoon",
+      "title": "鹤鸣茶社竹椅午后",
+      "takenDate": "2026-12-06",
+      "cityTag": "成都",
+      "sceneTag": "老茶馆",
+      "caption": "老竹椅配铜壶白汽，午后阳光透进树荫里",
+      "storyText": "点了一碗茉莉盖碗茶，看邻桌慢慢下棋聊天，一下午过得格外松快。",
+      "moodHint": { "cozy": 3, "focus": 1 }
+    }
+  ]
+}

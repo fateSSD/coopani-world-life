@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,12 +15,12 @@ import {
   type LifeImageBackend, type SecretPorts,
 } from './image-backend.ts';
 import {
-  cropPngBottom, isNoWatermarkLifeBackend, shootLifePhotoCloud, shootLifePhotoComfy, shouldCropLifeWatermark, WATERMARK_CROP_RATIO,
+  cropPngBottom, isNoWatermarkLifeBackend, probeComfyNegativeNode, shootLifePhotoCloud, shootLifePhotoComfy, shouldCropLifeWatermark, WATERMARK_CROP_RATIO,
 } from './photo-gen.ts';
 import { LifePhotoBook, type LifePhotoRecord, type LifePhotoPromptMeta } from './photo-book.ts';
 import {
   ImagePromptCenter, centerErrorText,
-  type CenterBackendCaps, type CenterCompileResult, type CenterReferencePolicy,
+  type CenterBackendCaps, type CenterCompileResult, type CenterLoadedSnapshot, type CenterReferencePolicy,
 } from './image-prompt-center/index.ts';
 import { streetWindowOf } from './town-life.ts';
 import {
@@ -82,10 +83,30 @@ import {
   type WalletAccount,
 } from './wallet.ts';
 import { appendLedgerV2, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange } from './ledger.ts';
-import { archiveMissingModReferences, getMergedRecipes, loadWorkshopCatalog, savePersonalNotebookRecipe, type ModCustomRecipeRaw, type WorkshopCatalog } from './workshop.ts';
+import {
+  archiveMissingModReferences,
+  fetchWorkshopCatalog,
+  getMergedCities,
+  getMergedFurniture,
+  getMergedJobs,
+  getMergedRecipes,
+  getMergedSpecialties,
+  installFromWorkshopCatalog,
+  installWorkshopZip,
+  loadWorkshopCatalog,
+  modCityToTownView,
+  PERSONAL_NOTEBOOK_MOD_ID,
+  readWorkshopPhotoDataUrl,
+  reconcileWorkshopCityFallback,
+  savePersonalNotebookRecipe,
+  toggleWorkshopPack,
+  uninstallWorkshopPack,
+  type ModCustomRecipeRaw,
+  type WorkshopCatalog,
+} from './workshop.ts';
 import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './rhythm.ts';
-import { moodDominantLabel } from './mood-facets.ts';
-import { HOME_ROOM_LABEL, HOME_SLOT_LABEL } from './home-decor.ts';
+import { computeTotalMood, moodDominantLabel } from './mood-facets.ts';
+import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, normHomeDecor } from './home-decor.ts';
 import { pushNotice } from './notice-board.ts';
 import {
   ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
@@ -380,6 +401,8 @@ export class LifeWorld implements World {
   private state: LifeState;
   private journey: JourneyView;
   private town: TownView = { ...BUILTIN_TOWN };
+  private workshopCatCache: { sig: string; cat: WorkshopCatalog; cachedAtMs: number } | null = null;
+  private readonly photoViewCooldown = new Map<string, number>();
 
   constructor(opts: LifeWorldOptions) {
     this.opts = opts;
@@ -1072,6 +1095,11 @@ export class LifeWorld implements World {
       if (generation !== this.stateGeneration) return false;
       if (!opts.force && fresh.source === 'failed' && this.town.source === 'server') {
         this.lastTownFetchMs = Math.max(this.lastTownFetchMs, Date.now() - Math.max(0, minInterval - 120_000));
+        return false;
+      }
+      if (!this.isHubMode() && !this.hasRemoteServer() && !String(this.cfg.homeCity || '').trim() && this.state.workshopTownId) {
+        this.reconcileWorkshopState(this.now());
+        this.lastTownFetchMs = Date.now();
         return false;
       }
       this.town = fresh;
@@ -1940,6 +1968,7 @@ export class LifeWorld implements World {
     } else {
       this.town = await readTown(this.cfg.townUrl, this.cfg.homeCity);
       this.lastTownFetchMs = Date.now();
+      this.reconcileWorkshopState(new Date());
       this.ensureTownStreet();
       this.syncTownRent();
     }
@@ -2026,6 +2055,7 @@ export class LifeWorld implements World {
       const j = readJourney(this.opts.dataDir, now);
       this.journey = j;
       const previewState = structuredClone(this.state);
+      const handoffWsCat = this.getWorkshopCatalog();
       if (!this.stateCleared) {
         advance(previewState, now, {
           phase: this.effectiveJourneyPhase(j),
@@ -2042,6 +2072,8 @@ export class LifeWorld implements World {
           weatherCode: j.weatherCode,
           streetMods: this.currentStreetMods(),
           townBuffs: this.currentTownBuffs(),
+          extraJobs: handoffWsCat.jobs,
+          extraFurniture: handoffWsCat.furniture,
         });
       }
       const effPhase = this.effectiveJourneyPhase(j);
@@ -2271,6 +2303,7 @@ export class LifeWorld implements World {
       } else {
         this.town = await readTown(this.cfg.townUrl, homeCity);
         this.lastTownFetchMs = Date.now();
+        this.reconcileWorkshopState(now);
       }
       if (generation !== this.stateGeneration) return;
       this.ensureTownStreet();
@@ -2339,6 +2372,7 @@ export class LifeWorld implements World {
         } catch { /* 网络失败则自动落入下面 advance 兜底 */ }
       }
     }
+    const tickWsCat = this.getWorkshopCatalog();
     const r = advance(this.state, now, {
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
@@ -2354,9 +2388,12 @@ export class LifeWorld implements World {
       weatherCode: this.journey.weatherCode,
       streetMods: this.currentStreetMods(),
       townBuffs: this.currentTownBuffs(),
+      extraJobs: tickWsCat.jobs,
+      extraFurniture: tickWsCat.furniture,
       tzOffsetMin: journeyTzOffsetMin(this.journey, now),
       awayMs: this.awayMs,
     });
+    this.applyRuntimeWorkshopCityFallback(tickWsCat, now);
     /*
      * 收旅行扩展递过来的花销条子必须放在 advance() 之后、r.hours <= 0 判退之前：
      * 1) 先让 advance() 按真实旧 updatedAt 结算完跨夜睡眠与时间流逝，再收花销；
@@ -3264,6 +3301,7 @@ export class LifeWorld implements World {
   }
 
   private async settleBeforeToolInner(now: Date, generation: number): Promise<void> {
+    const preWsCat = this.getWorkshopCatalog();
     const r = advance(this.state, now, {
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
@@ -3279,9 +3317,12 @@ export class LifeWorld implements World {
       weatherCode: this.journey.weatherCode,
       streetMods: this.currentStreetMods(),
       townBuffs: this.currentTownBuffs(),
+      extraJobs: preWsCat.jobs,
+      extraFurniture: preWsCat.furniture,
       tzOffsetMin: journeyTzOffsetMin(this.journey, now),
       awayMs: this.awayMs,
     });
+    this.applyRuntimeWorkshopCityFallback(preWsCat, now);
     const spentSettled = this.settleSpendRequests(now);
     if (spentSettled) this.stateSaveDirty = true;
     if (r.hours <= 0) {
@@ -3500,8 +3541,9 @@ export class LifeWorld implements World {
       : (this.state.street ? `${this.town.name} · ${this.state.street}${stWin?.place ? `（${stWin.place}）` : ''}` : this.town.name);
     const defaultPlace = geoHint ? `${basePlace} · ${geoHint}` : basePlace;
     const placedEntries = Object.entries(this.state.homeDecor?.placed ?? {});
+    const sceneWs = this.getWorkshopCatalog();
     const decorNames = placedEntries
-      .map(([, itemId]) => (typeof itemId === 'string' ? findHomeDecorItem(itemId)?.name : undefined))
+      .map(([, itemId]) => (typeof itemId === 'string' ? findHomeDecorItem(itemId, sceneWs.furniture)?.name : undefined))
       .filter((x): x is string => Boolean(x))
       .slice(0, 6);
     const tierName = HOME_TIER_LABEL[this.state.home.tier];
@@ -3547,13 +3589,14 @@ export class LifeWorld implements World {
     castOn: boolean;
     scene: LifeModuleSceneContext;
     skipOutfit: boolean;
+    skipLegacyCast?: boolean;
     sceneHint?: string;
     outfitHint?: string;
     propsHint?: string;
   }): string {
     const outfitText = opts.skipOutfit
       ? ''
-      : (opts.castOn ? (opts.outfitHint?.trim() || this.cfg.imageCast?.trim() || '日常家居便服') : '');
+      : (opts.castOn ? (opts.outfitHint?.trim() || (opts.skipLegacyCast ? '' : this.cfg.imageCast?.trim()) || '日常家居便服') : '');
     return this.library.composeVisualPrompt({
       label: opts.scene.activity || '日常生活',
       scene: opts.sceneHint?.trim() || opts.scene.place || '',
@@ -3568,10 +3611,11 @@ export class LifeWorld implements World {
     sceneText: string;
     propsText: string;
     outfitHint?: string;
+    skipLegacyCast?: boolean;
     /** center 模式：由发布规则的 referencePolicy 决定取哪几类素材。 */
     policy?: CenterReferencePolicy;
-  }): { refs: string[]; refLabels: string[]; hashes: string[]; hasCharacterRef: boolean } {
-    const empty = { refs: [] as string[], refLabels: [] as string[], hashes: [] as string[], hasCharacterRef: false };
+  }): { refs: string[]; refIds: string[]; refLabels: string[]; hashes: string[]; dropped: string[]; hasCharacterRef: boolean } {
+    const empty = { refs: [] as string[], refIds: [] as string[], refLabels: [] as string[], hashes: [] as string[], dropped: [] as string[], hasCharacterRef: false };
     if (this.cfg.imageUseRefs === false) return empty;
     const policy = opts.policy;
     const maxImages = policy ? Math.max(0, Math.min(8, Math.round(policy.maxImages))) : 4;
@@ -3580,7 +3624,7 @@ export class LifeWorld implements World {
     const allowScene = !policy || policy.scene === 'auto';
     const allowProps = !policy || policy.props === 'auto';
     const allowOutfit = !policy || policy.outfit === 'auto';
-    const picked: Array<{ path: string; label: string; isChar: boolean }> = [];
+    const picked: Array<{ path: string; id: string; label: string; isChar: boolean }> = [];
     const seenPath = new Set<string>();
     const mimeOf = (p: string): string => {
       const e = extname(p).toLowerCase();
@@ -3592,21 +3636,28 @@ export class LifeWorld implements World {
         const full = join(this.library.rootDir, entry.category, entry.id, fname);
         if (seenPath.has(full) || !existsSync(full)) continue;
         seenPath.add(full);
-        picked.push({ path: full, label: `${LIBRARY_CATEGORY_LABEL[entry.category]}:${entry.name}`, isChar });
+        picked.push({
+          path: full,
+          id: `${entry.category}/${entry.id}/${fname}`,
+          label: `${LIBRARY_CATEGORY_LABEL[entry.category]}:${entry.name}`,
+          isChar,
+        });
       }
     };
 
     if (opts.castOn && allowCharacter) {
       const chars = this.library.list('characters', false);
       const withImgs = chars.find((c) => c.images.length > 0);
-      pushEntry(withImgs, 2, true);
+      const charImgLimit = policy?.character === 'face-only' ? 1 : 2;
+      pushEntry(withImgs, charImgLimit, true);
     }
 
     if (!opts.facialRefsOnly) {
       if (allowScene && opts.sceneText) pushEntry(this.library.matchByHint('scenes', opts.sceneText), 1, false);
       if (allowProps && opts.propsText) pushEntry(this.library.matchByHint('props', opts.propsText), 1, false);
       if (opts.castOn && allowOutfit) {
-        const outfits = this.library.matchOutfitEntries(opts.outfitHint || this.cfg.imageCast || opts.sceneText);
+        const outfitQuery = opts.outfitHint || (opts.skipLegacyCast ? '' : this.cfg.imageCast) || opts.sceneText;
+        const outfits = this.library.matchOutfitEntries(outfitQuery);
         for (const o of outfits) {
           if (picked.length >= maxImages) break;
           pushEntry(o, 1, false);
@@ -3615,24 +3666,35 @@ export class LifeWorld implements World {
     }
 
     const refs: string[] = [];
+    const refIds: string[] = [];
     const refLabels: string[] = [];
     const hashes: string[] = [];
+    const dropped: string[] = [];
     let totalBytes = 0;
     let hasCharacterRef = false;
     for (const item of picked.slice(0, maxImages)) {
       try {
         const buf = readFileSync(item.path);
-        if (totalBytes + buf.length > 1_572_864) continue;
+        if (totalBytes + buf.length > 1_572_864) {
+          dropped.push(`${item.label}(超出1.5MiB上限)`);
+          continue;
+        }
         totalBytes += buf.length;
         refs.push(`data:${mimeOf(item.path)};base64,${buf.toString('base64')}`);
+        refIds.push(item.id);
         refLabels.push(item.label);
         hashes.push(createHash('sha256').update(buf).digest('hex').slice(0, 16));
         if (item.isChar) hasCharacterRef = true;
       } catch {
-        // 忽略单个不可读参考文件
+        dropped.push(`${item.label}(文件不可读)`);
       }
     }
-    return { refs, refLabels, hashes, hasCharacterRef };
+    if (picked.length > maxImages) {
+      for (const extra of picked.slice(maxImages)) {
+        dropped.push(`${extra.label}(超过上限 ${maxImages} 张)`);
+      }
+    }
+    return { refs, refIds, refLabels, hashes, dropped, hasCharacterRef };
   }
 
   private imagePromptSource(): 'builtin' | 'center' {
@@ -3656,13 +3718,33 @@ export class LifeWorld implements World {
    */
   private centerBackendCaps(backend: LifeImageBackend): CenterBackendCaps {
     const comfy = backend.protocol === 'comfyui';
+    if (comfy) {
+      const probe = probeComfyNegativeNode(
+        this.cfg.imageWorkflow,
+        this.cfg.imagePromptNode,
+        this.cfg.imageNegativeNode,
+      );
+      return {
+        protocol: backend.protocol,
+        preset: String(this.cfg.imagePreset ?? '').trim(),
+        model: String(backend.model ?? '').trim(),
+        negative: probe.ok,
+        features: probe.ok ? ['negative'] : [],
+        maxRefs: 0,
+      };
+    }
+    const useRefs = this.cfg.imageUseRefs !== false;
+    const maxRefs = !useRefs ? 0 : (backend.protocol === 'qwen' ? 3 : 4);
+    const features = useRefs
+      ? ['reference.character', 'reference.outfit', 'reference.scene', 'reference.props']
+      : [];
     return {
       protocol: backend.protocol,
       preset: String(this.cfg.imagePreset ?? '').trim(),
       model: String(backend.model ?? '').trim(),
-      negative: comfy,
-      features: comfy ? ['negative'] : [],
-      maxRefs: comfy ? 0 : 4,
+      negative: false,
+      features,
+      maxRefs,
     };
   }
 
@@ -3673,11 +3755,25 @@ export class LifeWorld implements World {
     return { ...policy, maxImages: Math.max(0, Math.min(policy.maxImages, Number.isFinite(cap) ? cap : 4)) };
   }
 
-  private buildCenterScene(scene: LifeModuleSceneContext): Record<string, unknown> {
+  private buildCenterScene(scene: LifeModuleSceneContext | Record<string, unknown>, now: Date = this.now()): Record<string, unknown> {
+    const s = scene as Record<string, unknown>;
+    const lifeObj = s.life && typeof s.life === 'object' && !Array.isArray(s.life)
+      ? (s.life as Record<string, unknown>)
+      : {};
+    const room = typeof s.room === 'string' && s.room ? s.room : (typeof lifeObj.room === 'string' ? lifeObj.room : '');
+    const decor = typeof s.decor === 'string' && s.decor ? s.decor : (typeof lifeObj.decor === 'string' ? lifeObj.decor : '');
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local';
+    const capturedAt = typeof s.capturedAt === 'string' && s.capturedAt
+      ? s.capturedAt
+      : now.toISOString();
     return {
-      ...scene,
-      timePhase: this.centerTimePhase(scene),
-      life: { room: scene.room ?? '', decor: scene.decor ?? '' },
+      ...s,
+      room,
+      decor,
+      timePhase: typeof s.timePhase === 'string' && s.timePhase ? s.timePhase : this.centerTimePhase(s as LifeModuleSceneContext),
+      capturedAt,
+      timezone: typeof s.timezone === 'string' && s.timezone ? s.timezone : tz,
+      life: { room, decor },
     };
   }
 
@@ -3696,14 +3792,18 @@ export class LifeWorld implements World {
 
   /** 后端指纹：覆盖会影响出图的执行参数，不含密钥。 */
   private centerBackendFingerprint(backend: LifeImageBackend): string {
+    const comfy = backend.protocol === 'comfyui';
     return createHash('sha256')
       .update(JSON.stringify({
         protocol: backend.protocol,
         api: backend.api,
         model: backend.model,
         size: backend.size,
-        workflow: backend.protocol === 'comfyui' ? this.cfg.imageWorkflow : undefined,
-        promptNode: backend.protocol === 'comfyui' ? this.cfg.imagePromptNode : undefined,
+        useRefs: comfy ? false : this.cfg.imageUseRefs !== false,
+        watermark: this.cfg.imageWatermark || 'auto',
+        workflow: comfy ? this.cfg.imageWorkflow : undefined,
+        promptNode: comfy ? this.cfg.imagePromptNode : undefined,
+        negativeNode: comfy ? this.cfg.imageNegativeNode : undefined,
       }))
       .digest('hex')
       .slice(0, 16);
@@ -3764,7 +3864,7 @@ export class LifeWorld implements World {
 
   private pinHandleToHomeWall(handle: string, now: Date, title: string): { pinnedCount: number; cap: number } {
     this.state.homeDecor = this.state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] };
-    const hb = computeHomePassiveBonuses(this.state.homeDecor);
+    const hb = computeHomePassiveBonuses(this.state.homeDecor, this.getWorkshopCatalog().furniture);
     const cap = Math.max(2, hb.photoWallSlotsUnlocked || 2);
     if (!this.state.homeDecor.photoWallIds.includes(handle)) {
       if (this.state.homeDecor.photoWallIds.length >= cap) {
@@ -3833,17 +3933,35 @@ export class LifeWorld implements World {
     const backend = this.currentImageBackend();
     /*
      * 历史 `current` 重拍：用照片记录里的场景快照复现当时事实，
-     * 绝不拿今天的生活状态冒充旧照片（P6）。
+     * `recorded` 重试：绝不拿今天的生活状态冒充旧照片（P6）。
      */
     const scene = opts.sceneSnapshot
-      ? ({ ...opts.sceneSnapshot } as LifeModuleSceneContext)
-      : this.buildLifeSceneContext(now, {
-          city: opts.city,
-          place: opts.place,
-          subject: opts.subject,
-          activity: opts.activity,
-          ...opts.sceneOverrides,
-        });
+      ? ({
+          ...opts.sceneSnapshot,
+          room: String((opts.sceneSnapshot as Record<string, unknown>).room ?? ((opts.sceneSnapshot as { life?: { room?: string } }).life?.room ?? '')),
+          decor: String((opts.sceneSnapshot as Record<string, unknown>).decor ?? ((opts.sceneSnapshot as { life?: { decor?: string } }).life?.decor ?? '')),
+        } as LifeModuleSceneContext)
+      : (opts.overridePrompt
+          ? ({
+              city: String(opts.city ?? ''),
+              place: String(opts.place ?? ''),
+              weather: '',
+              season: '',
+              activity: '',
+              mood: '',
+              date: localDateKey(now),
+              time: '',
+              subject: String(opts.subject ?? 'daily'),
+              room: '',
+              decor: '',
+            } as LifeModuleSceneContext)
+          : this.buildLifeSceneContext(now, {
+              city: opts.city,
+              place: opts.place,
+              subject: opts.subject,
+              activity: opts.activity,
+              ...opts.sceneOverrides,
+            }));
     const seed = opts.moduleSeed?.trim() || `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
     const castOn = this.decideCast(seed, opts.cast);
     const centerMode = this.imagePromptSource() === 'center';
@@ -3851,8 +3969,11 @@ export class LifeWorld implements World {
     if (centerMode && opts.moduleCapture) {
       return { ok: false, reason: centerErrorText('PROMPT_MANAGED_EXTERNALLY', '提示词已切换到外部中心，本地模块预览/测试不再生效；请到提示词中心预览。') };
     }
+    const centerSnap: CenterLoadedSnapshot | null = centerMode && !opts.overridePrompt?.trim()
+      ? this.imagePromptCenter.loadSnapshot('center')
+      : null;
     const centerPolicy = centerMode
-      ? this.effectiveCenterPolicy(this.imagePromptCenter.resolveReferencePolicy(centerCaps), centerCaps)
+      ? this.effectiveCenterPolicy(this.imagePromptCenter.resolveReferencePolicy(centerCaps, 'photo', centerSnap), centerCaps)
       : null;
     const activeDoc = centerMode
       ? null
@@ -3867,12 +3988,14 @@ export class LifeWorld implements World {
       sceneText: opts.scene?.trim() || `${scene.place} ${scene.room}`,
       propsText: opts.props || scene.decor || '',
       outfitHint: opts.outfit,
+      skipLegacyCast: centerMode,
       ...(centerPolicy ? { policy: centerPolicy } : {}),
     });
     const libraryHint = this.readLifeVisualHint({
       castOn,
       scene,
       skipOutfit: false,
+      skipLegacyCast: centerMode,
       sceneHint: opts.scene,
       outfitHint: opts.outfit,
       propsHint: opts.props,
@@ -3893,7 +4016,7 @@ export class LifeWorld implements World {
     let negative = String(opts.overrideNegative ?? '').trim();
     let negativeAction: LifePhotoPromptMeta['negativeAction'] = 'builtin';
     let centerResult: CenterCompileResult | null = null;
-    const centerScene = centerMode ? this.buildCenterScene(scene) : null;
+    const centerScene = centerMode || opts.sceneSnapshot ? this.buildCenterScene(scene, now) : null;
     if (centerMode && !opts.overridePrompt?.trim()) {
       const centerCompiled = this.imagePromptCenter.compile({
         scene: centerScene!,
@@ -3902,12 +4025,12 @@ export class LifeWorld implements World {
         referenceFacts: {
           notes: libraryHint,
           hasFaceRef: castOn && refInfo.hasCharacterRef,
-          ids: refInfo.refLabels,
+          ids: refInfo.refIds,
           hashes: refInfo.hashes,
         },
         backendCaps: centerCaps,
         shotDirection: String(opts.direction ?? ''),
-      }, 'center');
+      }, 'center', centerSnap);
       if (!centerCompiled.ok) {
         return { ok: false, reason: centerErrorText(centerCompiled.code, centerCompiled.message) };
       }
@@ -3921,9 +4044,9 @@ export class LifeWorld implements World {
       if (centerCompiled.warnings.length) {
         this.log?.warn(`提示词中心：${centerCompiled.warnings.join('；')}`);
       }
-    } else if (centerMode) {
+    } else if (opts.overridePrompt?.trim()) {
       /* recorded：明确用旧记录正文重试，不宣称套用了当前规则。 */
-      negativeAction = negative ? 'replace' : 'builtin';
+      negativeAction = opts.recordedMeta?.negativeAction ?? (negative ? 'replace' : (centerMode ? 'unsupported' : 'builtin'));
     }
     const captureKey = activeDoc ? this.buildModuleCaptureKey(activeDoc, scene) : '';
 
@@ -3989,8 +4112,9 @@ export class LifeWorld implements World {
           workflow: String(this.cfg.imageWorkflow ?? ''),
           prompt: finalPrompt,
           promptNode: String(this.cfg.imagePromptNode ?? '').trim() || undefined,
+          negativeNode: String(this.cfg.imageNegativeNode ?? '').trim() || undefined,
           /* center 模式：负向按发布规则注入，空串 = 明确清空；builtin 不传，保持旧工作流。 */
-          ...(centerMode ? { negative } : {}),
+          ...(centerMode || opts.overrideNegative !== undefined ? { negative } : {}),
           size: backend.size,
           timeoutMs,
         });
@@ -4003,6 +4127,7 @@ export class LifeWorld implements World {
           prompt: finalPrompt,
           size: backend.size,
           refs: refInfo.refs,
+          allowDropRefs: !centerMode,
           timeoutMs,
         });
       }
@@ -4026,6 +4151,13 @@ export class LifeWorld implements World {
     const file = this.photoBook.writeImageBytes(bytes, rawShot.mime);
     const id = `p-${now.getTime().toString(36)}-${randomUUID().slice(0, 6)}`;
     const handle = `life:${id}`;
+    const extraWarnings: string[] = [];
+    if (refInfo.dropped.length) {
+      extraWarnings.push(`部分参考图因体积或数量上限未发送：${refInfo.dropped.join('、')}`);
+    }
+    if (rawShot.refsDropped) {
+      extraWarnings.push('云端后端拒收参考图，已降级为无参考图出图');
+    }
     const promptMeta: LifePhotoPromptMeta = centerResult
       ? {
           protocolVersion: 1,
@@ -4040,10 +4172,16 @@ export class LifeWorld implements World {
           positive: finalPrompt,
           negative,
           negativeAction,
-          referenceIds: refInfo.refLabels,
+          referenceIds: refInfo.refIds,
           referenceHashes: refInfo.hashes,
           backendFingerprint: this.centerBackendFingerprint(backend),
-          warnings: centerResult.warnings,
+          warnings: [...centerResult.warnings, ...extraWarnings],
+          ...(rawShot.imageSeed !== undefined ? { imageSeed: rawShot.imageSeed } : {}),
+          cast: castOn,
+          ...(opts.direction ? { direction: String(opts.direction) } : {}),
+          ...(opts.outfit ? { outfit: String(opts.outfit) } : {}),
+          ...(opts.props ? { props: String(opts.props) } : {}),
+          sceneOrigin: opts.sceneSnapshot ? 'recorded' : 'live',
         }
       : {
           protocolVersion: 1,
@@ -4058,10 +4196,16 @@ export class LifeWorld implements World {
           positive: finalPrompt,
           negative,
           negativeAction,
-          referenceIds: refInfo.refLabels,
+          referenceIds: refInfo.refIds,
           referenceHashes: refInfo.hashes,
           backendFingerprint: this.centerBackendFingerprint(backend),
-          warnings: [],
+          warnings: extraWarnings,
+          ...(rawShot.imageSeed !== undefined ? { imageSeed: rawShot.imageSeed } : {}),
+          cast: castOn,
+          ...(opts.direction ? { direction: String(opts.direction) } : {}),
+          ...(opts.outfit ? { outfit: String(opts.outfit) } : {}),
+          ...(opts.props ? { props: String(opts.props) } : {}),
+          sceneOrigin: opts.overridePrompt ? 'recorded' : 'live',
         };
     const rec: LifePhotoRecord = {
       id,
@@ -4126,7 +4270,13 @@ export class LifeWorld implements World {
     if (!old) return { ok: false, reason: '相册里没找到这张照片。' };
     const center = this.imagePromptSource() === 'center';
     const meta = old.promptMeta;
-    const recorded = mode === 'recorded' || !center || !meta?.sceneSnapshot;
+    if (mode === 'current' && center && (!meta?.sceneSnapshot || !Object.keys(meta.sceneSnapshot).length)) {
+      return {
+        ok: false,
+        reason: '这张老照片没有保存历史场景快照，不能拿今天的生活状态冒充当时重拍（current）；请改选「按原记录重试（recorded）」。',
+      };
+    }
+    const recorded = mode === 'recorded' || !center || !meta?.sceneSnapshot || !Object.keys(meta.sceneSnapshot).length;
     const res = await this.takeLifePhoto({
       title: old.title,
       subject: old.subject,
@@ -4134,20 +4284,49 @@ export class LifeWorld implements World {
       storyText: old.storyText,
       city: old.city,
       place: old.place,
+      cast: meta?.cast ?? (old.refs.some((r) => r.startsWith('人物:')) ? true : undefined),
+      direction: meta?.direction,
+      outfit: meta?.outfit,
+      props: meta?.props,
       ...(recorded
-        ? { overridePrompt: old.prompt, overrideNegative: meta?.negative ?? '', recordedMeta: meta }
+        ? {
+            overridePrompt: old.prompt,
+            overrideNegative: meta?.negative ?? '',
+            recordedMeta: meta,
+            ...(meta?.sceneSnapshot && Object.keys(meta.sceneSnapshot).length
+              ? { sceneSnapshot: meta.sceneSnapshot as LifeModuleSceneContext }
+              : {}),
+          }
         : { sceneSnapshot: meta!.sceneSnapshot as LifeModuleSceneContext, moduleSeed: meta!.moduleSeed }),
       pinToWall: old.pinnedToWall,
       force: true,
     });
     if (!res.ok || !res.photo) return { ok: false, reason: res.reason };
+    const missingRefsNotice = (meta?.referenceIds?.length ?? 0) > (res.photo.promptMeta?.referenceIds?.length ?? 0)
+      ? ['原记录中的部分参考图已失效或未发送']
+      : [];
+    const nextMeta = res.photo.promptMeta && missingRefsNotice.length
+      ? { ...res.photo.promptMeta, warnings: [...res.photo.promptMeta.warnings, ...missingRefsNotice] }
+      : res.photo.promptMeta;
+    const prevGen = {
+      file: old.file,
+      mime: old.mime,
+      model: old.model,
+      takenAt: old.takenAt,
+      prompt: old.prompt,
+      refs: old.refs,
+      ...(old.promptMeta ? { promptMeta: old.promptMeta } : {}),
+    };
     const updated: LifePhotoRecord = {
       ...old,
       file: res.photo.file,
       mime: res.photo.mime,
       model: res.photo.model,
       takenAt: res.photo.takenAt,
-      promptMeta: res.photo.promptMeta,
+      prompt: res.photo.prompt,
+      refs: res.photo.refs,
+      promptMeta: nextMeta,
+      generations: [...(old.generations ?? []), prevGen],
     };
     this.photoBook.remove(res.photo.id);
     this.photoBook.update(old.id, updated);
@@ -4184,12 +4363,16 @@ export class LifeWorld implements World {
 
   private imagePanelConfig(): Record<string, unknown> {
     const backend = this.currentImageBackend();
+    const caps = this.centerBackendCaps(backend);
     const keyInfo = this.currentImageKey();
     const preset = (this.cfg.imagePreset ?? 'doubao').trim();
+    const comfyProbe = backend.protocol === 'comfyui'
+      ? probeComfyNegativeNode(this.cfg.imageWorkflow, this.cfg.imagePromptNode, this.cfg.imageNegativeNode)
+      : null;
     return {
       enabled: Boolean(this.cfg.imageEnabled),
       promptSource: this.imagePromptSource(),
-      promptCenter: this.imagePromptCenter.status(this.imagePromptSource()),
+      promptCenter: this.imagePromptCenter.status(this.imagePromptSource(), { backendCaps: caps, purpose: 'photo' }),
       protocol: this.cfg.imageProtocol || 'openai',
       preset,
       api: this.cfg.imageApi || '',
@@ -4203,21 +4386,50 @@ export class LifeWorld implements World {
       watermark: this.cfg.imageWatermark || 'auto',
       workflow: this.cfg.imageWorkflow || '',
       promptNode: this.cfg.imagePromptNode || '',
+      negativeNode: this.cfg.imageNegativeNode || '',
+      comfyProbe,
       timeoutSec: Number(this.cfg.imageTimeoutSec || 90),
       photoDir: this.cfg.photoDir || '',
+      libraryDir: this.cfg.libraryDir || '',
       resolvedPhotoDir: this.photoBook.rootDir,
       hasKey: Boolean(keyInfo.key),
       keySource: keyInfo.source,
       backend,
+      backendCaps: caps,
       presetDefaults: presetDefaults(preset),
     };
   }
 
-  private albumSnapshot(): Array<LifePhotoRecord & { previewUrl: string | null }> {
-    return this.photoBook.list().map((p) => ({
+  private albumSnapshot(): Array<LifePhotoRecord & { previewUrl: string | null; source?: 'life' | 'workshop' }> {
+    const wallIds = new Set(this.state.homeDecor?.photoWallIds ?? []);
+    const core = this.photoBook.list().map((p) => ({
       ...p,
       previewUrl: this.photoBook.readImageDataUrl(p.id),
+      source: 'life' as const,
     }));
+    const cat = this.getWorkshopCatalog();
+    const workshopPhotos = cat.photos.map((p) => ({
+      id: p.nsId,
+      handle: p.nsId,
+      takenAt: p.takenDate || '',
+      dateKey: p.takenDate || '',
+      city: p.cityTag || '',
+      place: p.sceneTag || p.cityTag || '风物影集',
+      subject: p.title,
+      title: p.title,
+      caption: p.caption,
+      storyText: p.storyText,
+      prompt: '',
+      model: `mod:${p.modId}`,
+      refs: [],
+      file: p.assetFile || '',
+      mime: 'image/png',
+      pinnedToWall: wallIds.has(p.nsId),
+      auto: false,
+      previewUrl: readWorkshopPhotoDataUrl(this.opts.dataDir, p),
+      source: 'workshop' as const,
+    }));
+    return [...core, ...workshopPhotos];
   }
 
   private modulesSnapshot(now: Date): Record<string, unknown> {
@@ -4743,13 +4955,17 @@ export class LifeWorld implements World {
 
   /* ---------------- 工具 ---------------- */
 
-  private getWorkshopCatalog(): WorkshopCatalog {
+  private workshopKnownIngredients(): {
+    known: Set<string>;
+    priceLookup: (id: string) => number;
+  } {
     const known = new Set<string>([
       ...SEEDS.map((s) => s.id),
       ...ANIMALS.map((a) => a.id),
       ...ANIMALS.map((a) => a.collectProductId).filter((x): x is string => Boolean(x)),
       ...ANIMALS.map((a) => a.harvestProductId).filter((x): x is string => Boolean(x)),
       ...CITY_SPECIALTIES.map((c) => c.pantryId || c.id),
+      ...CITY_SPECIALTIES.map((c) => c.id),
       'fresh_veg',
     ]);
     const priceLookup = (id: string): number => (
@@ -4758,9 +4974,111 @@ export class LifeWorld implements World {
       ?? CITY_SPECIALTIES.find((c) => c.id === id || c.pantryId === id)?.price
       ?? 6
     );
-    const cat = loadWorkshopCatalog(this.opts.dataDir, known, priceLookup);
+    return { known, priceLookup };
+  }
+
+  private computeWorkshopDirSig(): string {
+    const modsDir = join(this.opts.dataDir, 'mods');
+    if (!existsSync(modsDir)) return 'none';
+    try {
+      const parts: string[] = [];
+      const enFile = join(modsDir, 'enabled.json');
+      if (existsSync(enFile)) {
+        const es = statSync(enFile);
+        parts.push(`en:${es.mtimeMs}:${es.size}`);
+      }
+      const entries = readdirSync(modsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      for (const e of entries) {
+        if (e.name.startsWith('.') || !e.isDirectory()) continue;
+        const sub = join(modsDir, e.name);
+        const ss = statSync(sub);
+        parts.push(`d:${e.name}:${ss.mtimeMs}`);
+        const files = readdirSync(sub, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const f of files) {
+          if (f.name.startsWith('.')) continue;
+          const fsSt = statSync(join(sub, f.name));
+          parts.push(`f:${e.name}/${f.name}:${fsSt.mtimeMs}:${fsSt.size}`);
+        }
+      }
+      return parts.join('|');
+    } catch {
+      return `err:${Date.now()}`;
+    }
+  }
+
+  private invalidateWorkshopCatalogCache(): void {
+    this.workshopCatCache = null;
+  }
+
+  private getWorkshopCatalog(): WorkshopCatalog {
+    const sig = this.computeWorkshopDirSig();
+    const nowReal = Date.now();
+    let cat: WorkshopCatalog;
+    if (this.workshopCatCache && this.workshopCatCache.sig === sig && nowReal - this.workshopCatCache.cachedAtMs < 60_000) {
+      cat = this.workshopCatCache.cat;
+    } else {
+      const { known, priceLookup } = this.workshopKnownIngredients();
+      cat = loadWorkshopCatalog(this.opts.dataDir, known, priceLookup);
+      this.workshopCatCache = { sig, cat, cachedAtMs: nowReal };
+    }
     archiveMissingModReferences(this.state, cat);
     return cat;
+  }
+
+  private applyRuntimeWorkshopCityFallback(cat: WorkshopCatalog, now: Date): void {
+    if (!this.state.workshopTownId) return;
+    const fb = reconcileWorkshopCityFallback(this.state, cat, now.getTime());
+    if (fb.fellBack) {
+      this.stateSaveDirty = true;
+      if (!this.isHubMode() && !this.hasRemoteServer() && !String(this.cfg.homeCity || '').trim()) {
+        this.town = { ...BUILTIN_TOWN };
+        this.ensureTownStreet();
+        this.syncTownRent();
+      }
+    }
+  }
+
+  private reconcileWorkshopState(now: Date): { fellBackCity: boolean; oldCityId?: string } {
+    const cat = this.getWorkshopCatalog();
+    const fb = reconcileWorkshopCityFallback(this.state, cat, now.getTime());
+    this.state.homeDecor = normHomeDecor(this.state.homeDecor, this.state.gear ?? [], cat.furniture);
+    if (this.state.homeDecor.photoWallIds.length > 0) {
+      const livePhotoIds = new Set(cat.photos.map((p) => p.nsId));
+      const keptWall = this.state.homeDecor.photoWallIds.filter((id) => !id.startsWith('mod:') || livePhotoIds.has(id));
+      if (keptWall.length !== this.state.homeDecor.photoWallIds.length) {
+        this.state.homeDecor.photoWallIds = keptWall;
+        this.stateSaveDirty = true;
+      }
+    }
+    if (this.state.job.id.startsWith('mod:') && !cat.jobs.some((j) => j.nsId === this.state.job.id)) {
+      const busyThisMod = this.state.activity?.kind === 'work' && this.state.activity.id === this.state.job.id;
+      if (!busyThisMod) {
+        this.state.job.id = '';
+        this.state.job.what = '';
+        this.state.job.daily = 0;
+        this.stateSaveDirty = true;
+      }
+    }
+    if (fb.fellBack) {
+      this.stateSaveDirty = true;
+    }
+
+    if (!this.isHubMode() && !this.hasRemoteServer() && !String(this.cfg.homeCity || '').trim()) {
+      const targetId = String(this.state.workshopTownId ?? '').trim();
+      const activeCity = targetId
+        ? cat.cities.find((c) => c.nsId === targetId || c.id === targetId || c.name === targetId)
+        : undefined;
+      if (activeCity) {
+        this.town = modCityToTownView(activeCity);
+        this.ensureTownStreet();
+        this.syncTownRent();
+      } else if (fb.fellBack || (this.town as { isWorkshop?: boolean }).isWorkshop || this.town.source === 'own') {
+        this.town = { ...BUILTIN_TOWN };
+        this.ensureTownStreet();
+        this.syncTownRent();
+      }
+    }
+    return { fellBackCity: fb.fellBack, oldCityId: fb.oldCityId };
   }
 
   tools(): ToolDef[] {
@@ -4925,7 +5243,14 @@ export class LifeWorld implements World {
         await this.settleBeforeTool(now);
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
-        const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), this.settledCityName(j));
+        const wsCat = this.getWorkshopCatalog();
+        const s = snapshot(
+          this.state,
+          now,
+          this.activeExternalWeatherOverride(this.weatherCityName(j)),
+          this.settledCityName(j),
+          { extraFurniture: wsCat.furniture },
+        );
         return { text: this.statusText(s, j, now) };
       },
     };
@@ -5148,15 +5473,18 @@ export class LifeWorld implements World {
         const rawAction = String(args?.action ?? '').trim().toLowerCase();
         const what = String(args?.what ?? '').trim();
         const action = rawAction || (['list', '换工作', '查看工作', '职业列表'].includes(what.toLowerCase()) ? 'list' : 'work');
+        const allJobs = getMergedJobs(JOBS, this.getWorkshopCatalog());
         const savedDef = this.state.job.id
-          ? findJob(this.state.job.id)
-          : (this.state.job.what ? findJob(this.state.job.what) : null);
-        const savedUsableHere = Boolean(this.state.job.what && (savedDef ? jobAllowedAt(savedDef, phase, city) : phase === 'home'));
+          ? findJob(this.state.job.id, allJobs)
+          : (this.state.job.what ? findJob(this.state.job.what, allJobs) : null);
+        const savedUsableHere = Boolean(
+          this.state.job.what && (savedDef ? jobAllowedAt(savedDef, phase, city) : (!this.state.job.id.startsWith('mod:') && phase === 'home')),
+        );
         if (action === 'list' || (!what && (phase !== 'home' || !savedUsableHere))) {
           const part = partitionAndSortJobs(
             this.state,
             { phase, city, settledCity: city, cityName: city },
-            JOBS,
+            allJobs,
             now.getTime(),
           );
           const listTxt = formatJobEligibilityList(part, { eligibleLimit: 12, ineligibleLimit: 6 });
@@ -5167,7 +5495,7 @@ export class LifeWorld implements World {
             ? `\n⚠ 过劳提示：当前精力 ${Math.round(this.state.vitals.energy)}，若直接接 ${riskyJobs.join('、')}，收工将逼近或跌破 15 过劳线，建议先休息或备便携提神茶饮。`
             : '';
           const outOfTown = phase === 'home'
-            ? JOBS.filter((job) => job.place === 'destination' && !job.cities?.length).length
+            ? allJobs.filter((job) => job.place === 'destination' && !job.cities?.length).length
             : 0;
           return {
             text: `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（挑一个可接的填进 what）：\n${listTxt}${riskHint}`
@@ -5175,32 +5503,32 @@ export class LifeWorld implements World {
           };
         }
         if (action === 'switch') {
-          const sw = applySwitchJob(this.state, what, now, phase, city);
+          const sw = applySwitchJob(this.state, what, now, phase, city, allJobs);
           if (!sw.ok) return { text: sw.reason ?? '这次没切换成。' };
           try { this.store.save(this.state); } catch { /* ignore */ }
           this.broadcastLife(now);
           return { text: `已将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），下次出工直接按新岗位上岗。` };
         }
         const dayKey = localDateKey(now);
-        const targetDef = what ? findJob(what) : null;
+        const targetDef = what ? findJob(what, allJobs) : null;
         const isSwitchingToOtherJob = Boolean(targetDef)
           && targetDef!.id !== this.state.job.id
           && targetDef!.name !== this.state.job.what;
         if (this.state.job.lastAt === dayKey && isSwitchingToOtherJob) {
-          const sw = applySwitchJob(this.state, what, now, phase, city);
+          const sw = applySwitchJob(this.state, what, now, phase, city, allJobs);
           if (!sw.ok) return { text: sw.reason ?? '今天已经出过工，且暂不满足该岗条件。' };
           try { this.store.save(this.state); } catch { /* ignore */ }
           this.broadcastLife(now);
           return { text: `今天已经出过工了，已先将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），明天可直接上新岗。` };
         }
-        const r = applyWork(this.state, what, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city);
+        const r = applyWork(this.state, what, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city, allJobs);
         if (!r.ok) {
           try { this.store.save(this.state); } catch { /* ignore */ }
           return { text: r.reason ?? '今天去不了。' };
         }
 
         const buffs = this.currentTownBuffs();
-        const def = (what ? findJob(what) : (this.state.job.id ? findJob(this.state.job.id) : null));
+        const def = (what ? findJob(what, allJobs) : (this.state.job.id ? findJob(this.state.job.id, allJobs) : null));
         const multKey = def ? `${def.domain}_pay_mult` : '';
         const mult = multKey && Number(buffs[multKey]) > 0 ? Number(buffs[multKey]) : 1;
         let expectedPay = r.expectedPay ?? 0;
@@ -5466,6 +5794,65 @@ export class LifeWorld implements World {
     return { ok: true, townName: this.town.name, street: finalStreet };
   }
 
+  private moveWorkshopTown(
+    targetTownQuery: string,
+    now: Date,
+  ): { ok: boolean; townName?: string; street?: string; reason?: string } {
+    if (isBusy(this.state, now)) {
+      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城') };
+    }
+    const sickR = sickRefusal(this.state, now, '迁居去另一座城');
+    if (sickR) return { ok: false, reason: sickR };
+    if (this.hasRemoteServer() || String(this.cfg.homeCity || '').trim()) {
+      return { ok: false, reason: '当前已配置外部城镇服务器或自定义 homeCity，请先留空后再切往工坊风物城。' };
+    }
+
+    const q = String(targetTownQuery || '').trim();
+    const qNorm = normalizeCityName(q).toLowerCase();
+    const cat = this.getWorkshopCatalog();
+    const oldTownName = this.town.name;
+
+    if (!q) {
+      const opts = ['兰州(lanzhou)', ...cat.cities.map((c) => `${c.name}(${c.id})`)].join('、');
+      return { ok: false, reason: `请指定目标城市（可选：${opts}）。` };
+    }
+
+    if (q.toLowerCase() === 'lanzhou' || qNorm === '兰州' || q === '默认主城') {
+      this.state.workshopTownId = '';
+      this.town = { ...BUILTIN_TOWN };
+      const picked = pickTownStreet(this.town.streets, this.opts.botName || 'fish') || this.town.streets[0] || '';
+      this.state.street = picked;
+      this.state.home.street = picked;
+      this.syncTownRent();
+      remember(this.state, `从${oldTownName}搬回默认主城${this.town.name}（落脚${picked}）。`, now);
+      this.saveDeliveredState();
+      this.broadcastLife(now);
+      return { ok: true, townName: this.town.name, street: picked };
+    }
+
+    const hit = cat.cities.find((c) => (
+      c.nsId === q
+      || c.id === q
+      || c.name === q
+      || normalizeCityName(c.name).toLowerCase() === qNorm
+    ));
+    if (!hit) {
+      const opts = ['兰州(lanzhou)', ...cat.cities.map((c) => `${c.name}(${c.id})`)].join('、');
+      return { ok: false, reason: `未在已启用的创意工坊风物包中找到城市「${q}」（当前可选：${opts}）。` };
+    }
+
+    this.state.workshopTownId = hit.nsId;
+    this.town = modCityToTownView(hit);
+    const picked = pickTownStreet(this.town.streets, this.opts.botName || 'fish') || this.town.streets[0] || '';
+    this.state.street = picked;
+    this.state.home.street = picked;
+    this.syncTownRent();
+    remember(this.state, `从${oldTownName}搬到了${this.town.name}（落脚${picked}）。`, now);
+    this.saveDeliveredState();
+    this.broadcastLife(now);
+    return { ok: true, townName: this.town.name, street: picked };
+  }
+
   private toolMove(): ToolDef {
     return {
       name: 'life_move',
@@ -5507,20 +5894,23 @@ export class LifeWorld implements World {
         const itemQ = String(args?.item ?? '').trim();
 
         if (action === 'home_catalog') {
-          const hb = computeHomePassiveBonuses(this.state.homeDecor);
+          const wsCat = this.getWorkshopCatalog();
+          const allFurniture = getMergedFurniture(HOME_DECOR_CATALOG, wsCat);
+          const hb = computeHomePassiveBonuses(this.state.homeDecor, wsCat.furniture);
           const owned = new Set(this.state.homeDecor?.ownedIds ?? []);
-          const sample = HOME_DECOR_CATALOG
+          const sample = allFurniture
             .filter((x) => !owned.has(x.id))
             .slice(0, 12)
             .map((x) => `[${HOME_ROOM_LABEL[x.room]}]${x.name}(¥${x.price}·舒适+${x.comfort}·${x.effectText})`)
             .join('；');
           return {
-            text: `五分区家园：已购 ${owned.size}/${HOME_DECOR_CATALOG.length} 件，当前舒适度 ${hb.comfortScore}${hb.comfortTitle ? `【${hb.comfortTitle}】` : ''}。`
+            text: `五分区家园：已购 ${owned.size}/${allFurniture.length} 件，当前舒适度 ${hb.comfortScore}${hb.comfortTitle ? `【${hb.comfortTitle}】` : ''}。`
               + `\n可添置示例（用 action="buy_home_item" 买下）：${sample || '全套已买齐'}。`,
           };
         }
         if (action === 'buy_home_item') {
-          const br = applyBuyHomeItem(this.state, itemQ, now);
+          const wsCat = this.getWorkshopCatalog();
+          const br = applyBuyHomeItem(this.state, itemQ, now, wsCat.furniture);
           if (!br.ok) return { text: br.reason ?? '这件家居没买成。' };
           if (br.paid > 0 && br.item) {
             appendLedgerV2(this.opts.dataDir, {
@@ -5529,7 +5919,7 @@ export class LifeWorld implements World {
               kind: 'expense',
               amount: br.paid,
               source: 'life_home_decor',
-              payee: '芦花塘家居行',
+              payee: '城中家居行',
               note: `置办家居：${br.item.name}`,
               account: 'own',
               ownDelta: -br.paid,
@@ -5545,7 +5935,8 @@ export class LifeWorld implements World {
           };
         }
         if (action === 'place_home_item') {
-          const pr = applyPlaceHomeItem(this.state, itemQ, now);
+          const wsCat = this.getWorkshopCatalog();
+          const pr = applyPlaceHomeItem(this.state, itemQ, now, wsCat.furniture);
           if (!pr.ok) return { text: pr.reason ?? '没摆上这件家具。' };
           this.saveDeliveredState();
           this.broadcastLife(now);
@@ -5561,16 +5952,22 @@ export class LifeWorld implements World {
             const m = formatStreetMods(p.mods);
             return `${p.name}${p.name === this.state.street ? '[当前]' : ''}：${p.desc || '暂无介绍'}${m ? `（${m}）` : ''}`;
           }).join('；');
+          const wsCities = this.getWorkshopCatalog().cities;
+          const wsCitiesTxt = !this.isHubMode() && wsCities.length
+            ? `\n工坊可选迁居城市：兰州(lanzhou)、${wsCities.map((c) => `${c.name}(${c.id})`).join('、')}`
+            : '';
           const townsTxt = this.isHubMode() && this.hubTownsCache.length
             ? `\nHub 开放城市：${this.hubTownsCache.map((t) => `${t.name}(${t.id}，${t.residentCount}人)`).join('、')}`
-            : '';
+            : wsCitiesTxt;
           return {
             text: `当前住处档位：${curTier}，当前所在城市与街道：${this.town.name} · ${this.state.street || '未定'}。${streetDesc ? `\n本城街道：\n${streetDesc}` : ''}${townsTxt}`,
           };
         }
         const notes: string[] = [];
         if (townReq) {
-          const mr = await this.moveHubTown(townReq, now, generation);
+          const mr = this.isHubMode()
+            ? await this.moveHubTown(townReq, now, generation)
+            : this.moveWorkshopTown(townReq, now);
           if (generation !== this.stateGeneration) return { text: '生活档案刚刚被清理，这次搬家操作已停止。' };
           if (!mr.ok) return { text: mr.reason ?? '没能迁去那座城。' };
           notes.push(`已经搬家安顿到「${mr.townName}」（先落脚${mr.street}，免押金），以后本城风貌、日常委托和免运费市集就归这座城啦。`);
@@ -6166,7 +6563,8 @@ export class LifeWorld implements World {
           if (j.installed && j.phase === 'traveling') {
             return { text: `这会儿人在往${j.toName || '下一站'}去的路上，进站安顿下来后再逛当地特产铺吧。` };
           }
-          const sr = applyBuySpecialty(this.state, pick, settledCity, now);
+          const wsSpecs = this.getWorkshopCatalog().specialties;
+          const sr = applyBuySpecialty(this.state, pick, settledCity, now, wsSpecs);
           if (!sr.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
             return { text: sr.reason ?? '这次特产没买成。' };
@@ -6192,7 +6590,8 @@ export class LifeWorld implements World {
         }
 
         if (action === 'use_specialty') {
-          const ur = applyUseSpecialty(this.state, pick, now);
+          const wsSpecs = this.getWorkshopCatalog().specialties;
+          const ur = applyUseSpecialty(this.state, pick, now, wsSpecs);
           if (!ur.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
             return { text: ur.reason ?? '这会儿用不了手头的特产。' };
@@ -6261,9 +6660,10 @@ export class LifeWorld implements World {
             transportMode: j.transportMode,
           } as const;
           const local = fullMarketPrices(now, sceneCtx);
-          const s = snapshot(this.state, now, undefined, sceneCtx);
+          const wsCat = this.getWorkshopCatalog();
+          const s = snapshot(this.state, now, undefined, sceneCtx, { extraFurniture: wsCat.furniture });
           const winTxt = s.streetWindow ? `此刻「${s.streetWindow.place}${s.streetWindow.label}」开着（${s.streetWindow.hint}）。` : '';
-          const specList = specialtiesForCity(settledCity);
+          const specList = specialtiesForCity(settledCity, undefined, wsCat.specialties);
           const specHint = specList.length ? `\n${settledCity}特产铺（传 action="buy_specialty" 可囤）：${specList.map((sp) => `${sp.name}(${sp.price}元/${sp.charges ?? 1}次)`).join('、')}。` : '';
           const bagHint = (this.state.specialties ?? []).length ? `\n随身特产包：${this.state.specialties!.map((b) => `${b.name}×${b.charges}`).join('、')}。` : '';
           const boardTxt = this.townBulletin.length ? `\n街口黑板报：${this.townBulletin.slice(0, 3).join('；')}` : '';
@@ -6808,7 +7208,7 @@ export class LifeWorld implements World {
           (sp) => sp.charges > 0 && (sp.name === item || sp.name.includes(item) || item.includes(sp.name)),
         );
         const matchedSpecDef = hasBagSpec
-          ? (CITY_SPECIALTIES.find((sp) => sp.name === item || sp.name.includes(item) || item.includes(sp.name)) ?? null)
+          ? (getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((sp) => sp.name === item || sp.name.includes(item) || item.includes(sp.name)) ?? null)
           : null;
         const autoSuggestedPrice = matchedRecipe?.suggestedPrice
           ?? matchedWb?.suggestedPrice
@@ -6936,7 +7336,7 @@ export class LifeWorld implements World {
               const take = Math.min(remS, sp.charges);
               sp.charges -= take;
               remS -= take;
-              const sDef = CITY_SPECIALTIES.find((x) => x.id === sp.id);
+              const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === sp.id);
               pantryUnitCostSum += take * Math.max(1, sDef?.price ?? postedPrice);
               consumedSources.push(`特产「${sp.name}」×${take}`);
             }
@@ -7734,7 +8134,8 @@ export class LifeWorld implements World {
         const generation = this.stateGeneration;
         const cleared = () => ({ text: '生活档案刚刚被清理，这次下厨操作已停止。' });
         const action = String(args?.action ?? 'menu').trim() || 'menu';
-        const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
+        const cookWsCat = this.getWorkshopCatalog();
+        const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, cookWsCat);
 
         if (action === 'menu') {
           const evals = evaluateAllRecipes(this.state, merged.dishes);
@@ -7797,6 +8198,7 @@ export class LifeWorld implements World {
             craftMoodBonus: Number(buffs.craft_mood_bonus) || 0,
             luckBonus: Number(buffs.quality_luck_bonus) || 0,
             customWorkbench: merged.workbenches,
+            extraFurniture: cookWsCat.furniture,
           });
           if (!wr.ok) return { text: wr.reason ?? '这次工作台制作没做成。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -8819,13 +9221,31 @@ export class LifeWorld implements World {
         const kind = String(args?.kind ?? 'all').trim() || 'all';
         const parts: string[] = [];
         if (kind === 'all' || kind === 'mods') {
-          parts.push(cat.mods.length ? `已加载工坊包(${cat.mods.length})：${cat.mods.map((m) => `${m.name}(${m.modId} v${m.version})`).join('、')}` : '当前尚未安装外部工坊包（可用 life_custom_recipe_save 自建配方入 personal_notebook）。');
+          const packLines = cat.installedPacks
+            .filter((p) => p.enabled && p.status !== 'error')
+            .map((p) => {
+              const nm = p.manifest?.name || p.modId;
+              const ver = p.manifest?.version || '1.0.0';
+              return `${nm}(${p.modId} v${ver}：${p.summary.cities}城/${p.summary.jobs}职/${p.summary.recipes}配方/${p.summary.furniture}家具/${p.summary.photos}照片)`;
+            });
+          parts.push(packLines.length
+            ? `已加载工坊包(${packLines.length})：${packLines.join('、')}`
+            : '当前尚未安装外部工坊包（可用 life_custom_recipe_save 自建配方入 personal_notebook）。');
         }
         if (kind === 'all' || kind === 'photos') {
           parts.push(cat.photos.length ? `工坊照片块(${cat.photos.length})：${cat.photos.map((p) => `${p.title}[${p.nsId}${p.assetAvailable ? '' : '·纯字降级'}]`).join('、')}` : '暂无工坊照片回忆块。');
         }
         if (kind === 'all' || kind === 'recipes') {
           parts.push(cat.recipes.length ? `工坊自定义配方(${cat.recipes.length})：${cat.recipes.map((r) => `${r.name}[${r.nsId}/¥${r.baseSellPrice}]`).join('、')}` : '暂无工坊自定义配方。');
+        }
+        if (kind === 'all' && cat.cities.length) {
+          parts.push(`工坊扩展城市(${cat.cities.length})：${cat.cities.map((c) => `${c.name}[${c.nsId}]`).join('、')}`);
+        }
+        if (kind === 'all' && cat.jobs.length) {
+          parts.push(`工坊扩展职业(${cat.jobs.length})：${cat.jobs.map((j) => `${j.name}[¥${j.pay}]`).join('、')}`);
+        }
+        if (kind === 'all' && cat.furniture.length) {
+          parts.push(`工坊扩展家居(${cat.furniture.length})：${cat.furniture.map((f) => `${f.name}[¥${f.price}]`).join('、')}`);
         }
         if (cat.degradedPhotos.length) {
           parts.push(`缺损照片降级(${cat.degradedPhotos.length})：${cat.degradedPhotos.map((d) => `${d.title}(${d.reason})`).join('；')}`);
@@ -8862,7 +9282,7 @@ export class LifeWorld implements World {
         const act = String(args?.action ?? 'view').trim() === 'pin_wall' ? 'pin_wall' : 'view';
         if (act === 'pin_wall') {
           this.state.homeDecor = this.state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] };
-          const hb = computeHomePassiveBonuses(this.state.homeDecor);
+          const hb = computeHomePassiveBonuses(this.state.homeDecor, cat.furniture);
           const cap = Math.max(2, hb.photoWallSlotsUnlocked || 2);
           if (!this.state.homeDecor.photoWallIds.includes(photo.nsId)) {
             if (this.state.homeDecor.photoWallIds.length >= cap) this.state.homeDecor.photoWallIds.shift();
@@ -8872,15 +9292,29 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
           return { text: `已把「${photo.title}」（${photo.nsId}）挂上照片墙（墙面当前 ${this.state.homeDecor.photoWallIds.length}/${cap} 张）。` };
         }
+        const nowMs = now.getTime();
+        const lastViewMs = this.photoViewCooldown.get(photo.nsId) ?? 0;
+        const cooledDown = nowMs - lastViewMs >= 60 * 60_000;
         const mh = photo.moodHint ?? {};
-        if (this.state.moodFacets) {
+        if (cooledDown && this.state.moodFacets) {
+          this.photoViewCooldown.set(photo.nsId, nowMs);
+          const rawCozy = Math.max(0, Number(mh.cozy) || 0);
+          const rawFocus = Math.max(0, Number(mh.focus) || 0);
+          const rawPride = Math.max(0, Number(mh.pride) || 0);
+          const hasCustom = rawCozy > 0 || rawFocus > 0 || rawPride > 0;
           this.state.moodFacets = {
             ...this.state.moodFacets,
-            cozy: Math.min(100, this.state.moodFacets.cozy + Math.min(5, mh.cozy ?? 2)),
-            pride: Math.min(100, this.state.moodFacets.pride + Math.min(4, mh.pride ?? 1)),
+            cozy: Math.min(100, this.state.moodFacets.cozy + (hasCustom ? rawCozy : 2)),
+            focus: Math.min(100, this.state.moodFacets.focus + rawFocus),
+            pride: Math.min(100, this.state.moodFacets.pride + (hasCustom ? rawPride : 1)),
           };
+          const hbView = computeHomePassiveBonuses(this.state.homeDecor, cat.furniture);
+          this.state.mood = computeTotalMood(this.state.moodFacets, {
+            comfortTitleBonus: hbView.comfortTitleMoodBonus,
+            cabinetBonus: hbView.cabinetMoodBonus,
+          });
+          this.saveDeliveredState();
         }
-        this.saveDeliveredState();
         const modeTxt = photo.assetAvailable
           ? `[图档完好] ${photo.caption}`
           : `[纯文字纪念卡 · ${photo.degradedReason || '无图文件'}] ${photo.caption}`;
@@ -8924,20 +9358,25 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
-        const known = new Set<string>([
-          ...SEEDS.map((s) => s.id),
-          ...ANIMALS.map((a) => a.id),
-          ...ANIMALS.map((a) => a.collectProductId).filter((x): x is string => Boolean(x)),
-          ...ANIMALS.map((a) => a.harvestProductId).filter((x): x is string => Boolean(x)),
-          ...CITY_SPECIALTIES.map((c) => c.pantryId || c.id),
-          'fresh_veg',
-        ]);
-        const priceLookup = (id: string): number => (
-          SEEDS.find((s) => s.id === id)?.price
-          ?? ANIMALS.find((a) => a.id === id)?.price
-          ?? CITY_SPECIALTIES.find((c) => c.id === id || c.pantryId === id)?.price
-          ?? 6
-        );
+        const { known, priceLookup: basePriceLookup } = this.workshopKnownIngredients();
+        const catForRecipe = this.getWorkshopCatalog();
+        for (const sp of catForRecipe.specialties) {
+          known.add(sp.id);
+          if (sp.pantryId) known.add(sp.pantryId);
+          const sepIdx = sp.id.lastIndexOf(':');
+          if (sepIdx > 0) known.add(sp.id.slice(sepIdx + 1));
+        }
+        const priceLookup = (id: string): number => {
+          const modSp = catForRecipe.specialties.find((sp) => {
+            if (sp.id === id || sp.pantryId === id) return true;
+            const sepIdx = sp.id.lastIndexOf(':');
+            return sepIdx > 0 && sp.id.slice(sepIdx + 1) === id;
+          });
+          if (modSp) return Math.max(2, Math.round(modSp.price / Math.max(1, modSp.charges ?? 1)));
+          return basePriceLookup(id);
+        };
+        const hungerRaw = args?.hunger !== undefined ? Number(args.hunger) : 24;
+        const cozyRaw = args?.cozy !== undefined ? Number(args.cozy) : 3;
         const recipeRaw: ModCustomRecipeRaw = {
           id: String(args?.id ?? '').trim(),
           name: String(args?.name ?? '').trim(),
@@ -8948,8 +9387,8 @@ export class LifeWorld implements World {
           ...(args?.material_cost !== undefined ? { materialCostOwnCash: Number(args.material_cost) } : {}),
           ...(args?.sell_price !== undefined ? { baseSellPrice: Number(args.sell_price) } : {}),
           effects: {
-            hunger: Number(args?.hunger ?? 24) || 24,
-            cozy: Number(args?.cozy ?? 3) || 3,
+            hunger: Number.isFinite(hungerRaw) ? hungerRaw : 24,
+            cozy: Number.isFinite(cozyRaw) ? cozyRaw : 3,
           },
           ...(args?.story_note ? { storyNote: String(args.story_note) } : {}),
         };
@@ -8962,6 +9401,7 @@ export class LifeWorld implements World {
           ingredientPriceLookup: priceLookup,
         });
         if (!res.ok) return { text: res.reason ?? '自创配方没记下来。' };
+        this.invalidateWorkshopCatalogCache();
         const warnTxt = res.warnings?.length ? `（提示：${res.warnings.join('；')}）` : '';
         return { text: `已将自创配方「${res.saved!.name}」（${res.saved!.nsId}，定格摊价 ${res.saved!.baseSellPrice} 元）记入个人笔记本${warnTxt}。` };
       },
@@ -9122,22 +9562,7 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any) => {
         const now = this.now();
-        await this.settleBeforeTool(now);
         const action = String(args?.action ?? 'shoot').trim() || 'shoot';
-        if (action === 'list') {
-          const list = this.photoBook.list().slice(0, 12);
-          if (!list.length) return { text: '生活相册暂时还是空的。' };
-          return {
-            text: list.map((p) => `[${p.id}] ${p.title}（${p.dateKey} · ${p.city} · ${p.subject}${p.pinnedToWall ? ' · 已挂墙' : ''}）：${p.caption}`).join('\n'),
-          };
-        }
-        if (action === 'pin_wall') {
-          const pid = String(args?.photo_id ?? '').trim();
-          const target = pid || this.photoBook.list()[0]?.id || '';
-          if (!target) return { text: '生活相册里还没有可挂墙的照片。' };
-          const res = this.pinLifePhoto(target, true);
-          return { text: res.ok ? `已将生活照 ${target} 钉上家里客厅照片墙（墙面共 ${res.photoWallIds.length} 张）。` : (res.reason ?? '没能挂上照片墙。') };
-        }
         if (action === 'preview') {
           const res = await this.takeLifePhoto({
             title: args?.title,
@@ -9155,6 +9580,21 @@ export class LifeWorld implements World {
               + `参考图：${res.preview.refs.join('、') || '无'}\n`
               + `提示词预览：\n${res.preview.prompt}`,
           };
+        }
+        await this.settleBeforeTool(now);
+        if (action === 'list') {
+          const list = this.photoBook.list().slice(0, 12);
+          if (!list.length) return { text: '生活相册暂时还是空的。' };
+          return {
+            text: list.map((p) => `[${p.id}] ${p.title}（${p.dateKey} · ${p.city} · ${p.subject}${p.pinnedToWall ? ' · 已挂墙' : ''}）：${p.caption}`).join('\n'),
+          };
+        }
+        if (action === 'pin_wall') {
+          const pid = String(args?.photo_id ?? '').trim();
+          const target = pid || this.photoBook.list()[0]?.id || '';
+          if (!target) return { text: '生活相册里还没有可挂墙的照片。' };
+          const res = this.pinLifePhoto(target, true);
+          return { text: res.ok ? `已将生活照 ${target} 钉上家里客厅照片墙（墙面共 ${res.photoWallIds.length} 张）。` : (res.reason ?? '没能挂上照片墙。') };
         }
         const res = await this.takeLifePhoto({
           title: args?.title,
@@ -9698,6 +10138,8 @@ export class LifeWorld implements World {
             const prevBakBytes = existsSync(bak) ? readFileSync(bak) : null;
             try {
               this.stateGeneration += 1;
+              this.invalidateWorkshopCatalogCache();
+              this.photoViewCooldown.clear();
               this.deliveryAttempts.clear();
               if (existsSync(fp)) unlinkSync(fp);
               if (existsSync(bak)) unlinkSync(bak);
@@ -9875,7 +10317,7 @@ export class LifeWorld implements World {
       panel === 'wants' ? 'now'
       : panel === 'relation' || panel === 'diary' || panel === 'mail' ? 'growth'
       : panel === 'market' ? 'career'
-      : panel === 'library' ? 'extensions'
+      : panel === 'library' || panel === 'workshop' ? 'extensions'
       : panel;
 
     if (panelNorm === 'home') {
@@ -9912,6 +10354,17 @@ export class LifeWorld implements World {
 
     if (panelNorm === 'extensions') {
       const raw = (Array.isArray(args) ? args[0] : args) as any;
+      const buildWorkshopListPayload = () => {
+        const cat = this.getWorkshopCatalog();
+        return {
+          installedPacks: cat.installedPacks,
+          loadedMods: cat.mods,
+          invalidWarnings: cat.warnings,
+          notebook: cat.recipes.filter((r) => r.modId === PERSONAL_NOTEBOOK_MOD_ID),
+          workshopDir: join(this.opts.dataDir, 'mods'),
+          catalogUrl: String(this.cfg.workshopCatalogUrl || '').trim(),
+        };
+      };
       const libraryPayload = () => ({
         entries: this.library.list(undefined, true),
         settings: this.library.getSettings(),
@@ -9923,7 +10376,146 @@ export class LifeWorld implements World {
         photos: this.albumSnapshot(),
         modules: this.modulesSnapshot(now),
         photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
+        workshop: buildWorkshopListPayload(),
       });
+      if (method === 'listInstalled') {
+        return { ok: true, ...buildWorkshopListPayload() };
+      }
+      if (method === 'togglePack') {
+        const modId = String(raw?.modId ?? '').trim();
+        const enabled = raw?.enabled !== false;
+        const tr = toggleWorkshopPack(this.opts.dataDir, modId, enabled);
+        if (!tr.ok) {
+          return { ok: false, reason: tr.reason || '切换风物包状态失败。', ...buildWorkshopListPayload() };
+        }
+        this.invalidateWorkshopCatalogCache();
+        const rec = this.reconcileWorkshopState(now);
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return {
+          ok: true,
+          fellBackCity: rec.fellBackCity,
+          ...(rec.fellBackCity ? { notice: `原居住工坊城市（${rec.oldCityId}）所属风物包已停用，已平滑迁回默认主城「兰州」。` } : {}),
+          ...buildWorkshopListPayload(),
+          ...libraryPayload(),
+          ...this.panelSnapshot(now),
+        };
+      }
+      if (method === 'importZip') {
+        const { known, priceLookup } = this.workshopKnownIngredients();
+        const b64 = typeof raw?.base64 === 'string' ? raw.base64.trim().replace(/^data:[^;]+;base64,/, '') : '';
+        const ir = b64.length > 30 * 1024 * 1024
+          ? { ok: false, reason: '压缩包 Base64 数据超出安全上限，已拦截。' }
+          : installWorkshopZip({
+              dataDir: this.opts.dataDir,
+              base64: b64,
+              fileName: typeof raw?.fileName === 'string' ? raw.fileName : undefined,
+              source: 'zip',
+              knownIngredientIds: known,
+              ingredientPriceLookup: priceLookup,
+            });
+        if (!ir.ok) {
+          return {
+            ok: false,
+            reason: ir.reason || '导入 .zip 失败。',
+            localProtected: Boolean(ir.localProtected),
+            report: ir.report,
+            ...buildWorkshopListPayload(),
+          };
+        }
+        this.invalidateWorkshopCatalogCache();
+        this.reconcileWorkshopState(now);
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return {
+          ok: true,
+          modId: ir.modId,
+          report: ir.report,
+          ...buildWorkshopListPayload(),
+          ...libraryPayload(),
+          ...this.panelSnapshot(now),
+        };
+      }
+      if (method === 'uninstallPack') {
+        const modId = String(raw?.modId ?? '').trim();
+        const ur = uninstallWorkshopPack(this.opts.dataDir, modId);
+        if (!ur.ok) {
+          return { ok: false, reason: ur.reason || '卸载风物包失败。', ...buildWorkshopListPayload() };
+        }
+        this.invalidateWorkshopCatalogCache();
+        const rec = this.reconcileWorkshopState(now);
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return {
+          ok: true,
+          fellBackCity: rec.fellBackCity,
+          ...(rec.fellBackCity ? { notice: `原居住工坊城市（${rec.oldCityId}）所属风物包已卸载，已平滑迁回默认主城「兰州」。` } : {}),
+          ...buildWorkshopListPayload(),
+          ...libraryPayload(),
+          ...this.panelSnapshot(now),
+        };
+      }
+      if (method === 'fetchCatalog') {
+        const res = await fetchWorkshopCatalog({
+          dataDir: this.opts.dataDir,
+          catalogUrl: String(this.cfg.workshopCatalogUrl || '').trim(),
+          forceRefresh: Boolean(raw?.forceRefresh),
+        });
+        return { ...res, catalogUrl: String(this.cfg.workshopCatalogUrl || '').trim() };
+      }
+      if (method === 'installFromCatalog') {
+        const modId = String(raw?.modId ?? '').trim();
+        const { known, priceLookup } = this.workshopKnownIngredients();
+        const ir = await installFromWorkshopCatalog({
+          dataDir: this.opts.dataDir,
+          catalogUrl: String(this.cfg.workshopCatalogUrl || '').trim(),
+          modId,
+          knownIngredientIds: known,
+          ingredientPriceLookup: priceLookup,
+        });
+        if (!ir.ok) {
+          return {
+            ok: false,
+            reason: ir.reason || '从工坊市场安装失败。',
+            localProtected: Boolean(ir.localProtected),
+            report: ir.report,
+            ...buildWorkshopListPayload(),
+          };
+        }
+        this.invalidateWorkshopCatalogCache();
+        this.reconcileWorkshopState(now);
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return {
+          ok: true,
+          modId: ir.modId,
+          report: ir.report,
+          ...buildWorkshopListPayload(),
+          ...libraryPayload(),
+          ...this.panelSnapshot(now),
+        };
+      }
+      if (method === 'openModsDir') {
+        const modsDir = join(this.opts.dataDir, 'mods');
+        mkdirSync(modsDir, { recursive: true });
+        let opened = false;
+        const noSpawn = process.env.LIFE_NO_OPEN_DIR === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
+        if (!noSpawn) {
+          try {
+            const cmd = process.platform === 'win32'
+              ? 'explorer.exe'
+              : process.platform === 'darwin'
+                ? 'open'
+                : 'xdg-open';
+            const child = spawn(cmd, [modsDir], { detached: true, stdio: 'ignore', shell: false });
+            child.unref();
+            opened = true;
+          } catch {
+            opened = false;
+          }
+        }
+        return { ok: true, dir: modsDir, opened };
+      }
       /*
        * IPC/1 能力发现 / 只读预览 / 旧数据导出。
        *
@@ -9933,26 +10525,78 @@ export class LifeWorld implements World {
       if (method === 'imagePromptCapabilities') {
         const backend = this.currentImageBackend();
         const caps = this.centerBackendCaps(backend);
+        const mode = this.imagePromptSource();
+        const entryState = mode === 'center' ? 'supported' : 'builtin';
+        const autoOn = Boolean(this.cfg.imageEnabled) && this.library.getSettings().policy !== 'off';
         return {
           ok: true,
           ...this.imagePromptCenter.capabilities({
-            mode: this.imagePromptSource(),
+            mode,
             backendCaps: caps,
             backendFingerprint: this.centerBackendFingerprint(backend),
             coverage: {
-              tool: 'supported',
-              ui: 'supported',
-              auto: 'supported',
-              currentRepaint: 'supported',
-              recordedRetry: 'supported',
+              tool: entryState,
+              ui: entryState,
+              auto: autoOn ? entryState : 'disabled',
+              currentRepaint: entryState,
+              recordedRetry: entryState,
               cover: 'unavailable',
             },
             supportedPurposes: ['photo'],
+            purpose: 'photo',
           }),
         };
       }
       if (method === 'imagePromptPreview') {
+        if (raw?.protocolVersion !== undefined && raw.protocolVersion !== 1) {
+          return {
+            ok: false,
+            error: { code: 'UNSUPPORTED_PROTOCOL', message: `不支持的协议版本：${String(raw.protocolVersion)}` },
+          };
+        }
+        const purpose = raw?.purpose !== undefined ? String(raw.purpose) : 'photo';
+        if (purpose !== 'photo') {
+          return {
+            ok: false,
+            error: { code: 'PROFILE_NOT_FOUND', message: `模拟鱼生不支持用途：${purpose}` },
+          };
+        }
         const backend = this.currentImageBackend();
+        const caps = this.centerBackendCaps(backend);
+        const mode = raw?.mode === 'recorded' ? 'recorded' : 'current';
+        if (mode === 'recorded') {
+          const photoId = String(raw?.photoId ?? '').trim();
+          const old = photoId ? this.photoBook.get(photoId) : null;
+          if (!old) {
+            return { ok: false, error: { code: 'SCENE_REQUIRED', message: '未找到指定历史照片（photoId 无效）' } };
+          }
+          const meta = old.promptMeta;
+          const cast = meta?.cast ?? old.refs.some((r) => r.startsWith('人物:'));
+          const sceneSnapshot = meta?.sceneSnapshot && Object.keys(meta.sceneSnapshot).length
+            ? meta.sceneSnapshot
+            : { city: old.city, place: old.place, date: old.dateKey, subject: old.subject };
+          return {
+            ok: true,
+            positive: old.prompt,
+            negative: meta?.negative ?? '',
+            negativeAction: meta?.negativeAction ?? (meta?.negative ? 'replace' : 'unsupported'),
+            directorBrief: '',
+            usedModuleIds: meta?.usedModuleIds ?? [],
+            referenceSummary: old.refs.join('、'),
+            referencePolicy: null,
+            backendFingerprint: meta?.backendFingerprint ?? this.centerBackendFingerprint(backend),
+            sceneSnapshot,
+            sceneOrigin: 'recorded',
+            source: 'recorded',
+            revision: meta?.revision ?? null,
+            releaseHash: meta?.releaseHash ?? null,
+            engineId: meta?.engineId ?? 'builtin',
+            warnings: meta?.warnings ?? [],
+            previewToken: null,
+            expiresAt: null,
+            cast,
+          };
+        }
         const scene = this.buildLifeSceneContext(now, {
           subject: typeof raw?.subject === 'string' ? raw.subject : undefined,
           ...(raw?.scene && typeof raw.scene === 'object' && !Array.isArray(raw.scene)
@@ -9961,17 +10605,25 @@ export class LifeWorld implements World {
         });
         const seed = `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
         const cast = this.decideCast(seed, typeof raw?.cast === 'boolean' ? raw.cast : undefined);
-        const caps = this.centerBackendCaps(backend);
-        const policy = this.effectiveCenterPolicy(this.imagePromptCenter.resolveReferencePolicy(caps), caps);
+        const source = this.imagePromptSource();
+        const hasDraft = raw?.draftDocument !== undefined;
+        const lockedSnap = !hasDraft
+          ? this.imagePromptCenter.loadSnapshot(source, { allowBuiltinRead: true })
+          : null;
+        const resolvedPolicy = hasDraft
+          ? this.imagePromptCenter.resolveProfileFromDocument(raw.draftDocument, caps, 'photo')
+          : (lockedSnap?.ok ? this.imagePromptCenter.resolveReferencePolicy(caps, 'photo', lockedSnap) : null);
+        const policy = this.effectiveCenterPolicy(resolvedPolicy, caps);
         const refInfo = this.collectLifeRefDataUrls({
           facialRefsOnly: false,
           castOn: cast,
           sceneText: `${scene.place} ${scene.room}`,
           propsText: scene.decor || '',
+          skipLegacyCast: true,
           ...(policy ? { policy } : {}),
         });
-        const libraryHint = this.readLifeVisualHint({ castOn: cast, scene, skipOutfit: false });
-        const sceneSnapshot = this.buildCenterScene(scene);
+        const libraryHint = this.readLifeVisualHint({ castOn: cast, scene, skipOutfit: false, skipLegacyCast: true });
+        const sceneSnapshot = this.buildCenterScene(scene, now);
         const preview = this.imagePromptCenter.preview({
           scene: sceneSnapshot,
           cast,
@@ -9979,20 +10631,26 @@ export class LifeWorld implements World {
           referenceFacts: {
             notes: libraryHint,
             hasFaceRef: cast && refInfo.hasCharacterRef,
-            ids: refInfo.refLabels,
+            ids: refInfo.refIds,
             hashes: refInfo.hashes,
           },
           backendCaps: caps,
           shotDirection: String(raw?.direction ?? ''),
-        }, this.imagePromptSource(), {
+          ...(hasDraft ? { draftDocument: raw.draftDocument } : {}),
+        }, source, {
           backendFingerprint: this.centerBackendFingerprint(backend),
           sceneOrigin: 'live',
           referenceSummary: refInfo.refLabels.join('、'),
+          protocolVersion: raw?.protocolVersion,
+          ...(lockedSnap ? { snapshot: lockedSnap } : {}),
         });
         return { ...preview, cast, sceneSnapshot };
       }
       if (method === 'imagePromptExportLegacy') {
         const st = this.promptModules.loadState();
+        const comfyProbe = this.cfg.imageProtocol === 'comfyui'
+          ? probeComfyNegativeNode(this.cfg.imageWorkflow, this.cfg.imagePromptNode, this.cfg.imageNegativeNode)
+          : null;
         return this.imagePromptCenter.exportLegacy({
           fields: {
             imagePromptSource: this.imagePromptSource(),
@@ -10001,14 +10659,15 @@ export class LifeWorld implements World {
             imageStyleCast: this.cfg.imageStyleCast || '',
             imageCastChance: this.cfg.imageCastChance ?? 1,
             imageUseRefs: this.cfg.imageUseRefs !== false,
-            libraryDir: this.cfg.libraryDir || '',
           },
           modules: st.document,
           profiles: [],
           templates: st.templates,
           drafts: st.pending ? [st.pending] : [],
           historySummary: { revision: st.revision, reviewRevision: st.reviewRevision },
-          negativeSources: [],
+          negativeSources: comfyProbe?.ok
+            ? [{ source: 'comfyui', nodeId: comfyProbe.nodeId, text: comfyProbe.existingText ?? '' }]
+            : [],
           warnings: ['模块化编译会在正文后追加场景/参考/脸参/方向包装，迁移到中心时需按旧版最终请求文本核对'],
         });
       }
@@ -10046,6 +10705,28 @@ export class LifeWorld implements World {
         return { ok: true, ...libraryPayload() };
       }
       if (method === 'saveImageConfig') {
+        const prevSource = this.imagePromptSource();
+        const nextSource: 'builtin' | 'center' =
+          raw?.promptSource !== undefined || raw?.imagePromptSource !== undefined
+            ? (String(raw?.promptSource ?? raw?.imagePromptSource ?? '').trim() === 'center' ? 'center' : 'builtin')
+            : prevSource;
+        const inStyle = raw?.style !== undefined ? String(raw.style) : raw?.imageStyle !== undefined ? String(raw.imageStyle) : undefined;
+        const inCast = raw?.cast !== undefined ? String(raw.cast) : raw?.imageCast !== undefined ? String(raw.imageCast) : undefined;
+        const inStyleCast = raw?.styleCast !== undefined ? String(raw.styleCast) : raw?.imageStyleCast !== undefined ? String(raw.imageStyleCast) : undefined;
+        if (nextSource === 'center') {
+          const changed = (inStyle !== undefined && inStyle !== (this.cfg.imageStyle || ''))
+            || (inCast !== undefined && inCast !== (this.cfg.imageCast || ''))
+            || (inStyleCast !== undefined && inStyleCast !== (this.cfg.imageStyleCast || ''));
+          if (changed) {
+            return {
+              ...this.promptManagedRefusal(),
+              error: {
+                code: 'PROMPT_MANAGED_EXTERNALLY',
+                message: '提示词已切换到外部「生图提示词中心」，无法在中心模式下修改本地经典提示词字段（imageStyle / imageCast / imageStyleCast）。',
+              },
+            };
+          }
+        }
         const patch: Record<string, unknown> = {};
         const cfgMut = this.cfg as unknown as Record<string, unknown>;
         const setBool = (k: string) => {
@@ -10065,8 +10746,7 @@ export class LifeWorld implements World {
         setBool('imageEnabled');
         /* 来源只能显式切换；默认 builtin，绝不因 v2 文件存在自动改。 */
         if (raw?.promptSource !== undefined || raw?.imagePromptSource !== undefined) {
-          const src = String(raw?.promptSource ?? raw?.imagePromptSource ?? '').trim();
-          cfgMut.imagePromptSource = src === 'center' ? 'center' : 'builtin';
+          cfgMut.imagePromptSource = nextSource;
           patch.imagePromptSource = cfgMut.imagePromptSource;
         }
         if (raw?.protocol !== undefined) { cfgMut.imageProtocol = String(raw.protocol); patch.imageProtocol = cfgMut.imageProtocol; }
@@ -10095,6 +10775,8 @@ export class LifeWorld implements World {
         setStr('imageWorkflow');
         if (raw?.promptNode !== undefined) { cfgMut.imagePromptNode = String(raw.promptNode); patch.imagePromptNode = cfgMut.imagePromptNode; }
         setStr('imagePromptNode');
+        if (raw?.negativeNode !== undefined) { cfgMut.imageNegativeNode = String(raw.negativeNode); patch.imageNegativeNode = cfgMut.imageNegativeNode; }
+        setStr('imageNegativeNode');
         if (raw?.timeoutSec !== undefined) setNum('imageTimeoutSec', 5, 600);
         setNum('imageTimeoutSec', 5, 600);
         if (raw?.photoDir !== undefined) { cfgMut.photoDir = String(raw.photoDir); patch.photoDir = cfgMut.photoDir; }
@@ -10341,7 +11023,8 @@ export class LifeWorld implements World {
         const cPhase = effCPhase === 'staying' || effCPhase === 'traveling'
           ? effCPhase
           : 'home';
-        const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
+        const wsCatCareer = this.getWorkshopCatalog();
+        const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, wsCatCareer);
         return buildCareerOverview(this.state, now, {
           certPassBonus: Number(tb.cert_pass_bonus) || 0,
           qualityLuckBonus: Number(tb.quality_luck_bonus) || 0,
@@ -10350,9 +11033,13 @@ export class LifeWorld implements World {
           phase: cPhase,
           recipes: merged.dishes,
           workbench: merged.workbenches,
+          jobs: getMergedJobs(JOBS, wsCatCareer),
+          extraFurniture: wsCatCareer.furniture,
         });
       };
       const marketPayload = () => {
+        const wsCatMarket = this.getWorkshopCatalog();
+        const mergedMarket = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, wsCatMarket);
         const curMode: Exclude<HelperMode, 'off'> = this.state.farmHelper.mode === 'full' ? 'full' : 'care';
         const pendingWork = countPendingFarmWork(this.state, curMode, now);
         const qPlots = pendingWork.total > 0 ? pendingWork.workPlots : this.state.farm.plots.length;
@@ -10362,7 +11049,7 @@ export class LifeWorld implements World {
           career: buildCareerField(),
           seeds: SEEDS,
           animals: ANIMALS,
-          recipes: RECIPES,
+          recipes: mergedMarket.dishes,
           fertilizers: FERTILIZER_CATALOG,
           feeds: FEED_CATALOG,
           stallRules: STALL_RULES_GUIDE,
@@ -10380,7 +11067,7 @@ export class LifeWorld implements World {
           },
           homeRanchSlotsMap: HOME_RANCH_SLOTS,
           animalGroupLabels: ANIMAL_GROUP_LABEL,
-          citySpecialties: CITY_SPECIALTIES,
+          citySpecialties: getMergedSpecialties(CITY_SPECIALTIES, wsCatMarket),
           currentCity: this.settledCityName(this.journey),
           helperPlans: Object.values(HELPER_PLANS),
           pendingWork,
@@ -10913,7 +11600,9 @@ export class LifeWorld implements World {
       await this.settleBeforeTool(now);
       const raw = Array.isArray(args) ? args[0] : args;
       const townId = String(raw?.townId ?? '').trim();
-      const mr = await this.moveHubTown(townId, now, this.stateGeneration);
+      const mr = this.isHubMode()
+        ? await this.moveHubTown(townId, now, this.stateGeneration)
+        : this.moveWorkshopTown(townId, now);
       if (mr.ok) {
         await this.push(
           'life.moved',
@@ -10989,6 +11678,9 @@ export class LifeWorld implements World {
     if (method === 'reloadTown') {
       await this.refreshTownInfo(this.stateGeneration, { force: true });
       await this.refreshExternalWeather(now, { force: true });
+      if (!this.isHubMode() && !this.hasRemoteServer() && !String(this.cfg.homeCity || '').trim() && this.state.workshopTownId) {
+        this.reconcileWorkshopState(now);
+      }
       return { ok: true, town: this.town };
     }
 
@@ -11015,14 +11707,18 @@ export class LifeWorld implements World {
     }
     const j = readJourney(this.opts.dataDir, now);
     this.journey = j;
+    const workshop = this.getWorkshopCatalog();
+    const mergedFurniture = getMergedFurniture(HOME_DECOR_CATALOG, workshop);
+    const mergedJobs = getMergedJobs(JOBS, workshop);
+    const mergedSpecialties = getMergedSpecialties(CITY_SPECIALTIES, workshop);
+    const mergedCities = getMergedCities(workshop);
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',
       city: this.settledCityName(j),
       cityArchetype: j.cityArchetype,
       transportMode: j.transportMode,
       modeId: j.modeId,
-    });
-    const workshop = this.getWorkshopCatalog();
+    }, { extraFurniture: workshop.furniture });
     const ledgerRecords = readLedgerV2(this.opts.dataDir, 200);
     const ledgerView = buildLedgerView(
       this.state,
@@ -11030,7 +11726,7 @@ export class LifeWorld implements World {
       now.getTime(),
       j.installed ? (j.cityId || j.cityName) : undefined,
     );
-    const homeBonuses = computeHomePassiveBonuses(s.homeDecor);
+    const homeBonuses = computeHomePassiveBonuses(s.homeDecor, workshop.furniture);
     {
       const at = herNow(j, now);
       return {
@@ -11184,13 +11880,23 @@ export class LifeWorld implements World {
         homeDecor: {
           ...s.homeDecor,
           bonuses: homeBonuses,
-          catalog: HOME_DECOR_CATALOG,
+          catalog: mergedFurniture,
+          archivedOwned: Object.entries(s.homeDecor?.archivedOwnedMeta ?? {})
+            .filter(([id]) => (s.homeDecor?.ownedIds ?? []).includes(id) && !mergedFurniture.some((m) => m.id === id))
+            .map(([id, meta]) => ({ id, ...meta })),
           roomLabels: HOME_ROOM_LABEL,
           slotLabels: HOME_SLOT_LABEL,
           caps: HOME_GLOBAL_CAPS,
         },
         certExpiredPendingRenew: s.certExpiredPendingRenew,
-        workshop,
+        workshop: {
+          ...workshop,
+          loadedMods: workshop.mods,
+          invalidWarnings: workshop.warnings,
+          notebook: workshop.recipes.filter((r) => r.modId === PERSONAL_NOTEBOOK_MOD_ID),
+          catalogUrl: String(this.cfg.workshopCatalogUrl || '').trim(),
+        },
+        workshopCities: mergedCities,
         jobCycleProgress: s.jobCycleProgress,
         activeItemBuffs: s.activeItemBuffs,
         effectivePassives: s.effectivePassives,
@@ -11203,7 +11909,7 @@ export class LifeWorld implements World {
             settledCity: this.settledCityName(j),
             cityName: this.settledCityName(j),
           },
-          JOBS,
+          mergedJobs,
           now.getTime(),
         ),
         loan: loanSummary(this.state, now),
@@ -11294,7 +12000,7 @@ export class LifeWorld implements World {
         equipPendingMaintain: s.equipPendingMaintain,
         equipMaintainRules: EQUIP_MAINTAIN,
         ownedSpecialties: s.specialties,
-        citySpecialties: CITY_SPECIALTIES,
+        citySpecialties: mergedSpecialties,
         currentCity: this.settledCityName(j),
         bulletin: [...this.townBulletin],
         myStalls: [...this.myStallsCache],
@@ -11374,6 +12080,7 @@ export class LifeWorld implements World {
           ledgerView,
           courses: s.knowledgeSystem?.activeCourses ?? [],
           homeDecor: s.homeDecor,
+          homeDecorCatalog: mergedFurniture,
           workOutputs: s.workOutputs,
           photos: this.albumSnapshot(),
         }),

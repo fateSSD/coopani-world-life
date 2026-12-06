@@ -23,7 +23,7 @@ import {
 } from './farm.ts';
 import { ANIMALS } from './ranch.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
-import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, normalizeCityName, type JobTier } from './jobs.ts';
+import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, normalizeCityName, type JobDef, type JobTier } from './jobs.ts';
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
   jobMaintainKey, equipMaintainName,
@@ -31,7 +31,7 @@ import {
   type OutputQualityId, type SkillDomain, type WorkOutputItem,
 } from './town-life.ts';
 import { KNOWLEDGE_DOMAIN_LABEL, type KnowledgeDomain, type KnowledgeSystemState } from './knowledge.ts';
-import type { HomeDecorState } from './home-decor.ts';
+import type { HomeDecorItemDef, HomeDecorState } from './home-decor.ts';
 import {
   applyActiveItemBuff,
   computeEffectivePassives,
@@ -67,6 +67,7 @@ export interface RecipeDef {
   cleanGain?: number;
   fitnessGain?: number;
   needEquip?: string;
+  knowledgeReq?: Partial<Record<KnowledgeDomain, number>>;
   suggestedPrice: number;
   ingredients: readonly RecipeIngredientReq[];
   moodText: string;
@@ -518,7 +519,13 @@ export function materialHint(anyOf: readonly string[]): string {
 }
 
 export function evaluateRecipe(
-  state: { job: { certs: string[] }; skills?: Partial<Record<SkillDomain, number>>; gear?: string[]; pantry: PantryItem[] },
+  state: {
+    job: { certs: string[] };
+    skills?: Partial<Record<SkillDomain, number>>;
+    gear?: string[];
+    pantry: PantryItem[];
+    knowledgeSystem?: Pick<KnowledgeSystemState, 'allocated'>;
+  },
   recipe: RecipeDef,
 ): RecipeEvalResult {
   const certs = state.job?.certs ?? [];
@@ -547,6 +554,18 @@ export function evaluateRecipe(
       lockReason = `需要添置「${eq ? eq.name : recipe.needEquip}」或持「厨师证」`;
     }
   }
+  if (unlocked && recipe.knowledgeReq) {
+    for (const [kd, need] of Object.entries(recipe.knowledgeReq)) {
+      if (!need || need <= 0) continue;
+      const dom = kd as KnowledgeDomain;
+      const cur = Math.floor(Number(state.knowledgeSystem?.allocated?.[dom] ?? 0));
+      if (cur < need) {
+        unlocked = false;
+        lockReason = `需${KNOWLEDGE_DOMAIN_LABEL[dom] ?? dom}学识 ≥ ${need}（当前 ${cur}）`;
+        break;
+      }
+    }
+  }
 
   const ingredients = recipe.ingredients.map((req) => {
     const have = pantryCountByIds(state.pantry, req.anyOf);
@@ -568,7 +587,13 @@ export function evaluateRecipe(
 }
 
 export function evaluateAllRecipes(
-  state: { job: { certs: string[] }; skills?: Partial<Record<SkillDomain, number>>; gear?: string[]; pantry: PantryItem[] },
+  state: {
+    job: { certs: string[] };
+    skills?: Partial<Record<SkillDomain, number>>;
+    gear?: string[];
+    pantry: PantryItem[];
+    knowledgeSystem?: Pick<KnowledgeSystemState, 'allocated'>;
+  },
   list: readonly RecipeDef[] = RECIPES,
 ): RecipeEvalResult[] {
   return list.map((r) => evaluateRecipe(state, r));
@@ -861,6 +886,7 @@ export interface WorkbenchRecipeDef {
   name: string;
   aliases: readonly string[];
   unlockAny: readonly WorkbenchUnlockCond[];
+  knowledgeReq?: Partial<Record<KnowledgeDomain, number>>;
   ingredients: readonly RecipeIngredientReq[];
   materialCost: number;
   minutes: number;
@@ -1712,9 +1738,22 @@ export function evaluateWorkbenchRecipe(
       return true;
     });
   }
+  let missingKnowReason = '';
+  if (wb.knowledgeReq) {
+    for (const [kd, need] of Object.entries(wb.knowledgeReq)) {
+      if (!need || need <= 0) continue;
+      const dom = kd as KnowledgeDomain;
+      const cur = knowLevelOf(dom);
+      if (cur < need) {
+        unlocked = false;
+        missingKnowReason = `${KNOWLEDGE_DOMAIN_LABEL[dom] ?? dom}学识 ≥ ${need}（当前 ${cur}）`;
+        break;
+      }
+    }
+  }
   const lockReason = unlocked
     ? ''
-    : `满足任一即可：${wb.unlockAny.slice(0, 3).map((cond) => {
+    : (missingKnowReason || `满足任一即可：${wb.unlockAny.slice(0, 3).map((cond) => {
       const bits: string[] = [];
       if (cond.cert) bits.push(`持「${cond.cert}」`);
       if (cond.equip) bits.push(`有「${findEquip(cond.equip)?.name ?? cond.equip}」`);
@@ -1722,7 +1761,7 @@ export function evaluateWorkbenchRecipe(
       if (cond.minExp !== undefined) bits.push(`${SKILL_DOMAIN_LABEL[wb.domain]}熟练度 ≥ ${cond.minExp}`);
       if (cond.knowledgeDomain && cond.minKnowledge !== undefined) bits.push(`${KNOWLEDGE_DOMAIN_LABEL[cond.knowledgeDomain] ?? cond.knowledgeDomain}学识 ≥ ${cond.minKnowledge}`);
       return bits.join(' + ');
-    }).join(' / ')}`;
+    }).join(' / ')}`);
 
   const ingredients = wb.ingredients.map((req) => {
     const have = pantryCountByIds(state.pantry, req.anyOf);
@@ -1839,7 +1878,13 @@ export function applyWorkbenchCraft(
   query: string,
   mode: 'store' | 'use',
   now: Date,
-  opts: { luckBonus?: number; craftMoodBonus?: number; roll?: number; customWorkbench?: readonly WorkbenchRecipeDef[] } = {},
+  opts: {
+    luckBonus?: number;
+    craftMoodBonus?: number;
+    roll?: number;
+    customWorkbench?: readonly WorkbenchRecipeDef[];
+    extraFurniture?: readonly HomeDecorItemDef[];
+  } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -1873,7 +1918,7 @@ export function applyWorkbenchCraft(
   if (ev.missingLabels.length > 0) {
     return { ok: false, reason: `在${wb.stationLabel}做「${wb.name}」还缺材料：${ev.missingLabels.join('、')}。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
-  const passives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs);
+  const passives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture);
   const effEnergyCost = Math.max(1, Math.round(wb.energyCost * (1 - passives.loadRelief)));
   reconcileExternalCashMutation(state.money);
   if ((state.money.ownCash ?? state.money.cash) < wb.materialCost) {
@@ -2051,6 +2096,7 @@ export function applyUseWorkOutput(
   const list = state.workOutputs ?? [];
   const match = (w: WorkOutputItem) => (
     w.count > 0
+    && !w.archived
     && !w.lockedInCabinet
     && (!q || w.id.toLowerCase() === q || w.jobId.toLowerCase() === q || w.name.toLowerCase().includes(q))
   );
@@ -2334,6 +2380,8 @@ export function buildCareerOverview(
     phase?: 'home' | 'staying' | 'traveling';
     recipes?: readonly (RecipeDef & { modId?: string; nsId?: string })[];
     workbench?: readonly (WorkbenchRecipeDef & { modId?: string; nsId?: string })[];
+    jobs?: readonly JobDef[];
+    extraFurniture?: readonly HomeDecorItemDef[];
   } = {},
 ): CareerOverview {
   const ownedCerts = new Set(state.job?.certs ?? []);
@@ -2348,6 +2396,7 @@ export function buildCareerOverview(
   const clampedPassBonus = Math.max(-0.3, Math.min(0.3, Number.isFinite(rawPassBonus) ? rawPassBonus : 0));
   const certMoodDelta = (moodPolarity === 'good' ? 0.08 : (moodPolarity === 'bad' ? -0.08 : 0)) + clampedPassBonus;
 
+  const activeJobs = buffs.jobs ?? JOBS;
   const certs = CERTS.map((c) => {
     const owned = ownedCerts.has(c.name);
     const verifiedIso = owned ? (state.certVerifiedAt?.[c.name] || '') : '';
@@ -2368,7 +2417,7 @@ export function buildCareerOverview(
       need: c.need,
       minutes: c.minutes,
       chancePct: Math.round(calcCertChance(prepScore, c.need, certMoodDelta) * 100),
-      unlockJobs: JOBS.filter((j) => j.cert === c.name).map((j) => j.name),
+      unlockJobs: activeJobs.filter((j) => j.cert === c.name).map((j) => j.name),
       ...(owned && verifiedIso ? { verifiedAt: verifiedIso } : {}),
       ...(owned && daysLeft !== undefined ? { daysLeft, warnNeedKnow: prepScore < c.need } : {}),
     };
@@ -2418,7 +2467,7 @@ export function buildCareerOverview(
       ? 'staying'
       : 'home';
   const curCityNow = buffs.currentCity || '兰州';
-  const jobs = JOBS.map((j) => {
+  const jobs = activeJobs.map((j) => {
     const missing: string[] = [];
     if (!jobAllowedAt(j, phaseNow, curCityNow)) {
       if (phaseNow === 'traveling') {
@@ -2445,6 +2494,16 @@ export function buildCareerOverview(
     }
     if (j.days && state.job.days < j.days) {
       missing.push(`需出工满 ${j.days} 天(差 ${j.days - state.job.days} 天)`);
+    }
+    if (j.knowledgeReq) {
+      for (const [kd, need] of Object.entries(j.knowledgeReq)) {
+        if (!need || need <= 0) continue;
+        const dom = kd as KnowledgeDomain;
+        const cur = Math.floor(Number(state.knowledgeSystem?.allocated?.[dom] ?? 0));
+        if (cur < need) {
+          missing.push(`需${KNOWLEDGE_DOMAIN_LABEL[dom] ?? dom}学识 ${need}(当前 ${cur})`);
+        }
+      }
     }
     const domainExp = Number(state.skills?.[j.domain] ?? 0);
     const effPay = Math.max(1, Math.round(j.pay * skillPayMultiplier(domainExp)));
@@ -2526,7 +2585,7 @@ export function buildCareerOverview(
     };
   });
 
-  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs);
+  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, buffs.extraFurniture);
   const activeItemBuffs = effPassives.activeBuffs.map((b) => ({
     ...b,
     remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - nowMs) / 3_600_000) * 10) / 10),

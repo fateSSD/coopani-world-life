@@ -135,12 +135,16 @@ export interface LifeConfigSection extends WorldSection {
   imageWorkflow: string;
   /** ComfyUI 正向提示词节点 ID（留空自动定位）。 */
   imagePromptNode: string;
+  /** ComfyUI 负向提示词节点 ID（留空自动定位）。 */
+  imageNegativeNode: string;
   /** 生图超时时间（秒，默认 90）。 */
   imageTimeoutSec: number;
   /** 生活相册保存目录。留空 = dataDir/life-photos；填了可指到同步盘。 */
   photoDir: string;
   /** 允许模型直接调用工具管理素材库与提示词模块；默认 false 省约 900 tok，面板操作照常可用。 */
   allowModelManageMedia: boolean;
+  /** 创意工坊 V1 在线公开索引地址（留空表示纯离线模式，不发网络请求）。 */
+  workshopCatalogUrl: string;
 }
 
 export function parseTownUrls(raw: string | readonly string[] | undefined | null): string[] {
@@ -193,9 +197,11 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   imageWatermark: 'auto',
   imageWorkflow: '',
   imagePromptNode: '',
+  imageNegativeNode: '',
   imageTimeoutSec: 90,
   photoDir: '',
   allowModelManageMedia: false,
+  workshopCatalogUrl: 'https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/catalog.json',
 });
 
 export function lifeConfigGroups(): ConfigGroup[] {
@@ -334,6 +340,12 @@ export function lifeConfigGroups(): ConfigGroup[] {
           title: '允许模型直接管理素材库与提示词模块',
           description: '默认关闭，每轮可省约 900 token；关闭后仍可在面板自由管理素材库与模块化提示词，且正常使用 life_photo 拍照。',
           default: false,
+        },
+        'worlds.life.workshopCatalogUrl': {
+          type: 'string',
+          title: '创意工坊在线索引地址',
+          description: '指向公开创意工坊索引 catalog.json 的地址；仅在面板点击「工坊市场」刷新或安装时请求，留空则为纯离线模式。',
+          'x-hot': true,
         },
       },
     },

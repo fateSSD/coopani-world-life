@@ -1,0 +1,29 @@
+{
+  "jobs": [
+    {
+      "id": "cd_teahouse_apprentice",
+      "name": "茶馆茶艺学徒",
+      "domain": "cooking",
+      "tier": "odd",
+      "dailyPay": 128,
+      "materialCost": 8,
+      "load": 8,
+      "minutes": 210,
+      "place": "home",
+      "cityId": "chengdu"
+    },
+    {
+      "id": "cd_bamboo_craft_tutor",
+      "name": "竹编文创助教",
+      "domain": "craft",
+      "tier": "skilled",
+      "dailyPay": 195,
+      "materialCost": 18,
+      "load": 10,
+      "minutes": 270,
+      "place": "home",
+      "cityId": "chengdu",
+      "knowledgeReq": { "craft": 20 }
+    }
+  ]
+}

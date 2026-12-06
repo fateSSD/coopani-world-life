@@ -1,5 +1,22 @@
 # 变更记录
 
+## [2.2.0] - 2026-12-06
+
+### Added
+- **创意工坊 V1（纯 JSON 零风险模块化底座）**：
+  - 新增零宿主依赖校验与安全 ZIP 引擎（`src/workshop-schema.ts`）及独立 CLI 自检脚本（`scripts/verify-pack.mjs`），支持对目录与 `.zip` 实行物理白名单（仅 `.json / .png / .jpg / .jpeg / .webp / .md`，单图 ≤ 2MB、单 JSON ≤ 512KB、整包 ≤ 20MB / ≤ 120 文件），整包拦截脚本后缀、路径穿越、符号链接与 Zip Bomb。
+  - 将风物包从「照片 + 配方」全面升级为 **5 类纯 JSON 内容包**（`cities.json` 新城市与特产 / `jobs.json` 新职业 / `recipes.json` 菜谱与七大工坊配方 / `furniture.json` 五分区家居 / `photos.json` 照片块），内置平衡护栏、全局合并上限钳制与内置城防顶替校验，兼容老版 `schemaVersion: 1` 风物包。
+  - **严格 +0 额外模型 Token**：所有内容包复用底座合并注册表与既有工具按需查表，不新增任何工具或静态 Prompt 字符，通过 `test/token-budget.test.mjs` 守门验证。
+  - 升级 `src/workshop.ts`：新增 `{dataDir}/mods/enabled.json` 启用开关表、`.staging` 临时目录原子安装与本地手工自制包防覆盖保护（`.workshop-meta.json`）、离线缓存回退的在线工坊索引拉取（`workshopCatalogUrl` 默认指向 `fateSSD/coopani-life-workshop/main/catalog.json`，留空即纯离线）及 SHA-256 下载校验。
+  - 新增卸载/停用优雅降级机制：停用或删除正在居住的工坊城市包时自动平滑迁回默认主城（兰州）并写入首页公告栏，已购工坊家具与展柜/相册引用降级为只读纪念条目不坏档。
+  - 新增官方示范风物包 `examples/sample_chengdu_pack/`（锦城茶馆风物包：成都 1 城 / 2 职 / 2 配方 / 2 家具 / 1 照片）及全链路自动化测试套件 `test/workshop-v1.test.mjs`。
+- **IPC/1 提示词中心接入**：
+  - 接入与 `coopani-world-journey` 逐字节对齐的共享适配层 `src/image-prompt-center/`（`index.ts` 与 `runtime/*.mjs`），补充 Windows 瞬时文件读写 3 次重试、单次读取快照、LKG 降级守卫与告警、`resolveProfileFromDocument()` 草稿实时预览及 `builtin` 只读试预览；
+  - 补全参考图政策、`promptMeta`/`generations` 重拍历史记录及 `savePolicy` 自动拍照接入，新增 `test/fixtures/ipc1/cases.json` 黄金用例与 `test/image-prompt-center.test.mjs`（14 项用例）。
+
+### Changed
+- **前端面板升级与生图/相册 UI 整合（`web/panel-2.2.0.js`）**：严格保持 6 个顶级主导航，在 `扩展 → 创意工坊` 下新增 `+0 tok` 标牌、「导入本地 `.zip`」、「打开工坊目录」、「已装风物包」（三色状态灯、明细展开、启用/停用、卸载确认）与「工坊市场」（分类筛选、搜索、离线降级提示、一键安装/更新），支持家园页工坊城迁居与归档家具只读展示；将 `成长 → 手账` 相册条收敛为最多 6 张只读缩略条（`高清阅览` 进灯箱），把 `扩展 → 素材库` 拆分为四枚子胶囊（`生图设置` / `提示词规则` / `相册与拍照` / `四分类素材库`），合并服务商与 ComfyUI 探测设置、收敛单一拍照栏与双轨重拍（`current`/`recorded`），并在 `center` 模式下锁定本地模块写入、保留只读预览与旧版导出 JSON。
+
 ## 2.1.20 — 2026-12-06（免费摊位能退回来；面板能帮她摆摊）
 
 **Mr.Q 两条**：① 面板上找不到「免费摊位」；② 想从面板帮她摆摊，不用让她自己在对话里挂。

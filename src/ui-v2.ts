@@ -14,6 +14,7 @@ import {
   HOME_ROOM_LABEL,
   HOME_SLOT_LABEL,
   computeHomePassiveBonuses,
+  type HomeDecorItemDef,
   type HomeDecorState,
   type HomeRoomId,
   type HomeSlotId,
@@ -172,6 +173,7 @@ export interface BuildUiV2Input {
   ledgerView?: unknown;
   courses?: unknown[];
   homeDecor?: HomeDecorState;
+  homeDecorCatalog?: readonly HomeDecorItemDef[];
   workOutputs?: Array<{
     id: string;
     name: string;
@@ -225,8 +227,9 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     }));
 
   const decor = input.homeDecor;
-  const byId = new Map(HOME_DECOR_CATALOG.map((x) => [x.id, x]));
-  const homePassives = computeHomePassiveBonuses(decor);
+  const catalog = input.homeDecorCatalog ?? HOME_DECOR_CATALOG;
+  const byId = new Map(catalog.map((x) => [x.id, x]));
+  const homePassives = computeHomePassiveBonuses(decor, input.homeDecorCatalog);
   const bedPlaced = decor?.placed?.['bedroom.furniture'];
   const sleepLinkUnlocked = bedPlaced === 'bd_bed_single' || bedPlaced === 'bd_bed_whale';
 

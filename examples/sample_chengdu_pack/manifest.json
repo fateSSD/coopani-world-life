@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "modId": "sample_chengdu_pack",
+  "name": "锦城茶馆风物包",
+  "version": "1.0.0",
+  "author": "fateSSD",
+  "description": "新增成都主城风物、茶馆相关职业、川味私房菜、竹编家具与手记照片。",
+  "minCoreVersion": "2.1.13",
+  "tags": ["city", "job", "recipe", "furniture", "photo"],
+  "tokenImpact": 0
+}

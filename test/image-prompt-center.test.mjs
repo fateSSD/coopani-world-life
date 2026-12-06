@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld } from '../src/world.ts';
-import { prepareComfyPayload } from '../src/photo-gen.ts';
+import { prepareComfyPayload, probeComfyNegativeNode, shootLifePhotoCloud } from '../src/photo-gen.ts';
 import { LifePhotoBook } from '../src/photo-book.ts';
+import { compileImagePrompt } from '../src/image-prompt-center/runtime/compile.mjs';
 
 const EXAMPLE = new URL('./fixtures/ipc1', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const REL = 'rel_00000000-0000-4000-8000-000000000001';
@@ -207,6 +208,310 @@ test('7. promptMeta 落盘后重载不丢字段', () => {
     assert.deepEqual(got.promptMeta.usedModuleIds, ['a', 'b']);
     assert.equal(got.promptMeta.negativeAction, 'replace');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('8. draftDocument 预览、builtin 切换前预览不落 LKG 与协议/用途校验', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-ipc-draft-'));
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'builtin' });
+    const pre = await w.panelInvoke('extensions', 'imagePromptPreview', [{ cast: true }]);
+    assert.equal(pre.ok, true);
+    assert.equal(pre.revision, REL);
+    assert.equal(pre.previewToken, null);
+    assert.equal((await w.panelInvoke('extensions', 'imagePromptCapabilities')).status, 'builtin');
+
+    const badProto = await w.panelInvoke('extensions', 'imagePromptPreview', [{ protocolVersion: 2 }]);
+    assert.equal(badProto.ok, false);
+    assert.equal(badProto.error.code, 'UNSUPPORTED_PROTOCOL');
+
+    const badPurpose = await w.panelInvoke('extensions', 'imagePromptPreview', [{ purpose: 'cover' }]);
+    assert.equal(badPurpose.ok, false);
+    assert.equal(badPurpose.error.code, 'PROFILE_NOT_FOUND');
+
+    const draftDoc = JSON.parse(readFileSync(join(EXAMPLE, 'published', `${REL}.json`), 'utf8')).document;
+    const draftPrev = await w.panelInvoke('extensions', 'imagePromptPreview', [{ cast: true, draftDocument: draftDoc }]);
+    assert.equal(draftPrev.ok, true);
+    assert.equal(draftPrev.source, 'draft');
+    assert.equal(draftPrev.revision, null);
+    assert.equal(draftPrev.previewToken, null);
+    assert.match(draftPrev.positive, /Room:/);
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('9. 动态 coverage、后端能力上限（qwen/useRefs）与 ComfyUI 节点探测/冲突', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-ipc-caps-'));
+  try {
+    seedCenter(dir);
+    const wOff = await makeWorld(dir, { imagePromptSource: 'builtin', imageEnabled: false });
+    const cOff = await wOff.panelInvoke('extensions', 'imagePromptCapabilities');
+    assert.equal(cOff.coverage.tool, 'builtin');
+    assert.equal(cOff.coverage.auto, 'disabled');
+    await wOff.stop();
+
+    const wQwen = await makeWorld(dir, { imagePromptSource: 'center', imageEnabled: true, imageProtocol: 'qwen', imagePreset: 'qwen', imageUseRefs: true });
+    const cQwen = await wQwen.panelInvoke('extensions', 'imagePromptCapabilities');
+    assert.equal(cQwen.coverage.tool, 'supported');
+    assert.equal(cQwen.coverage.auto, 'supported');
+    const qwenSnap = (await wQwen.panelInvoke('extensions', 'snapshot', [])).imageConfig;
+    assert.equal(qwenSnap.backendCaps.maxRefs, 3);
+    await wQwen.stop();
+
+    const wNoRefs = await makeWorld(dir, { imagePromptSource: 'center', imageUseRefs: false });
+    const noRefSnap = (await wNoRefs.panelInvoke('extensions', 'snapshot', [])).imageConfig;
+    assert.equal(noRefSnap.backendCaps.maxRefs, 0);
+    await wNoRefs.stop();
+
+    const wfSame = {
+      1: { class_type: 'CLIPTextEncode', inputs: { text: 'pos' } },
+      2: { class_type: 'KSampler', inputs: { positive: ['1', 0], negative: ['1', 0], seed: 1 } },
+    };
+    const probe = probeComfyNegativeNode(JSON.stringify(wfSame), '1', '1');
+    assert.equal(probe.ok, false);
+    assert.match(probe.reason, /冲突/);
+    assert.throws(
+      () => prepareComfyPayload({ api: 'http://x', workflow: JSON.stringify(wfSame), prompt: 'P', promptNode: '1', negativeNode: '1', negative: 'N' }),
+      /相同/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10. allowDropRefs=false 时中心模式禁止参考图被拒后静默无参考重试', async () => {
+  const prevFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ error: { message: 'invalid image parameter' } }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    await assert.rejects(
+      () => shootLifePhotoCloud({
+        protocol: 'openai',
+        api: 'https://api.example.com/v1',
+        key: 'k',
+        model: 'doubao-seedream',
+        prompt: 'test',
+        size: '2048x2048',
+        refs: [tinyPng],
+        allowDropRefs: false,
+      }),
+      /HTTP 400/,
+    );
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('11. saveImageConfig L7 门禁在 center 下拒绝改写经典提示词字段', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-ipc-l7-'));
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'center', imageStyle: 'orig' });
+    const blocked = await w.panelInvoke('extensions', 'saveImageConfig', [{ style: 'hack' }]);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, 'PROMPT_MANAGED_EXTERNALLY');
+    const back = await w.panelInvoke('extensions', 'saveImageConfig', [{ promptSource: 'builtin', style: 'new-style' }]);
+    assert.equal(back.ok, true);
+    assert.equal(back.imageConfig.style, 'new-style');
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('12. regenLifePhoto：center 缺 sceneSnapshot 拒拍，recorded/current 重拍更新并留存 generations', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-ipc-regen-'));
+  const prevFetch = globalThis.fetch;
+  let seq = 0;
+  globalThis.fetch = async () => {
+    seq += 1;
+    const b64 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    return new Response(JSON.stringify({ data: [{ b64_json: b64.toString('base64') }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, {
+      imagePromptSource: 'center',
+      imageEnabled: true,
+      imageApi: 'https://api.example.com/v1',
+      imageKey: 'k',
+      imageModel: 'm',
+    });
+    const book = new LifePhotoBook(dir);
+    writeFileSync(join(dir, 'life-photos', 'old.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    book.add({
+      id: 'old-no-snap', handle: 'life:old-no-snap', takenAt: '2026-12-01T10:00:00.000Z', dateKey: '2026-12-01',
+      city: '兰州', place: '老屋', subject: 'daily', title: '无快照老照', caption: 'c', storyText: 's',
+      prompt: 'OLD PROMPT', model: 'm', refs: [], file: 'old.png', mime: 'image/png', pinnedToWall: false, auto: false,
+    });
+    const refused = await w.panelInvoke('extensions', 'photoRegen', [{ id: 'old-no-snap', mode: 'current' }]);
+    assert.equal(refused.ok, false);
+    assert.match(refused.reason, /sceneSnapshot|原记录/);
+
+    const shot = await w.panelInvoke('extensions', 'photoShoot', [{ title: '今日留影', subject: 'home' }]);
+    assert.equal(shot.ok, true);
+    const pid = shot.photos[0].id;
+    const regen = await w.panelInvoke('extensions', 'photoRegen', [{ id: pid, mode: 'current' }]);
+    assert.equal(regen.ok, true);
+    assert.ok(Array.isArray(regen.photos[0].generations) && regen.photos[0].generations.length === 1);
+    assert.equal(regen.photos[0].generations[0].prompt, shot.photos[0].prompt);
+    await w.stop();
+  } finally {
+    globalThis.fetch = prevFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('13. 黄金用例 cases.json（life 相关条目）与编译引擎完全对齐', () => {
+  const rel = JSON.parse(readFileSync(join(EXAMPLE, 'published', `${REL}.json`), 'utf8'));
+  const cases = JSON.parse(readFileSync(join(EXAMPLE, 'cases.json'), 'utf8'));
+  for (const c of cases.filter((x) => x.input?.world === 'life')) {
+    if (c.error) {
+      assert.throws(
+        () => compileImagePrompt({
+          release: rel,
+          world: 'life',
+          purpose: 'photo',
+          scene: c.input.scene,
+          cast: c.input.cast,
+          moduleSeed: 'golden-seed',
+          backendCaps: c.input.backendCaps,
+        }),
+        (e) => e && e.code === c.error,
+        c.name,
+      );
+    } else {
+      const out = compileImagePrompt({
+        release: rel,
+        world: 'life',
+        purpose: 'photo',
+        scene: c.input.scene,
+        cast: c.input.cast,
+        moduleSeed: 'golden-seed',
+        backendCaps: c.input.backendCaps,
+      });
+      assert.equal(out.positive, c.expected.positive, c.name);
+      assert.equal(out.negative, c.expected.negative, c.name);
+      assert.equal(out.negativeAction, c.expected.negativeAction, c.name);
+      assert.deepEqual(out.usedModuleIds, c.expected.usedModuleIds, c.name);
+    }
+  }
+});
+
+test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只读锁定 / 双模式重拍', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-ipc-ui-'));
+  const makeNode = (tag) => {
+    const attrs = {};
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      attrs,
+      children: [],
+      style: {},
+      className: '',
+      hidden: false,
+      disabled: false,
+      value: '',
+      checked: false,
+      type: '',
+      listeners: {},
+      _text: '',
+      append(...items) {
+        for (const it of items) {
+          if (typeof it === 'string') {
+            this.children.push({ tagName: '#text', children: [], textContent: it });
+          } else if (it) {
+            this.children.push(it);
+          }
+        }
+      },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      click() { for (const fn of (this.listeners.click || [])) fn(); },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k] ?? null; },
+      get innerHTML() { return ''; },
+      set innerHTML(v) { if (!v) this.children = []; this._text = ''; },
+      get textContent() {
+        if (this.tagName === '#text') return this._text ?? '';
+        const own = this._text || '';
+        return own + this.children.map((c) => c.textContent || '').join('');
+      },
+      set textContent(v) { this.children = []; this._text = String(v ?? ''); },
+    };
+    return node;
+  };
+  const walk = (root, pred, acc = []) => {
+    if (!root) return acc;
+    if (pred(root)) acc.push(root);
+    for (const c of (root.children || [])) walk(c, pred, acc);
+    return acc;
+  };
+  const doc = { head: makeNode('head'), body: makeNode('body'), createElement: makeNode, getElementById: () => null };
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = { document: doc };
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'center', imageEnabled: true });
+    const mod = await import(`../web/panel-2.2.0.js?ipcui=${Date.now()}`);
+    const panels = mod.default.panels;
+
+    // growth 最多展示 6 张只读预览卡 + 指引到相册与拍照
+    const gSnap = await w.panelInvoke('growth', 'snapshot', []);
+    const eightPhotos = Array.from({ length: 8 }, (_, i) => ({
+      id: `p-${i}`, handle: `life:p-${i}`, title: `照片${i}`, caption: `说明${i}`, dateKey: '2026-12-05', city: '兰州',
+    }));
+    gSnap.photos = eightPhotos;
+    gSnap.uiV2 = { ...(gSnap.uiV2 || {}), artifactsGallery: { articles: [], photos: eightPhotos } };
+    const gRoot = makeNode('div');
+    await panels.growth.mount({ root: gRoot, language: 'zh', initialSubTab: 'journal', invoke: async () => gSnap, timeout: () => 0 });
+    const gCards = walk(gRoot, (n) => typeof n.className === 'string' && n.className.includes('lf-photo-card'));
+    assert.equal(gCards.length, 6);
+    assert.match(gRoot.textContent, /相册与拍照/);
+
+    // extensions -> 生图与素材 4 胶囊 + center 锁定 + 预览/导出
+    const extRoot = makeNode('div');
+    await panels.extensions.mount({
+      root: extRoot,
+      language: 'zh',
+      initialSubTab: 'library',
+      invoke: (m, a) => w.panelInvoke('extensions', m, a),
+      timeout: () => 0,
+    });
+    const txt = extRoot.textContent;
+    for (const lab of ['生图设置', '提示词规则', '相册与拍照', '四分类素材库']) {
+      assert.ok(txt.includes(lab), `缺少轻胶囊: ${lab}`);
+    }
+    assert.ok(txt.includes('外部「生图提示词中心」（center）'));
+    const saveModBtn = walk(extRoot, (n) => n.tagName === 'BUTTON' && n.textContent === '保存提示词模块')[0];
+    assert.equal(saveModBtn.disabled, true);
+    const prevBtn = walk(extRoot, (n) => n.tagName === 'BUTTON' && n.textContent === '只读预览中心提示词')[0];
+    assert.ok(prevBtn);
+    prevBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(extRoot.textContent, /Room:/);
+    await w.stop();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
     rmSync(dir, { recursive: true, force: true });
   }
 });

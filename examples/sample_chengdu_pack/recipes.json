@@ -1,0 +1,44 @@
+{
+  "recipes": [
+    {
+      "id": "cd_mapo_tofu",
+      "kind": "dish",
+      "name": "家常麻婆豆腐",
+      "tier": "simple",
+      "ingredients": [
+        { "id": "cd_doubanjiang", "qty": 1 },
+        { "id": "soybean", "qty": 1 }
+      ],
+      "materialCostOwnCash": 6,
+      "baseSellPrice": 48,
+      "effects": { "hunger": 34, "cozy": 6, "pride": 2 },
+      "storyNote": "豆瓣酱配嫩豆腐小火焖透，端上桌热辣下饭。"
+    },
+    {
+      "id": "cd_gaiwan_tea_bag",
+      "kind": "workbench",
+      "name": "竹韵盖碗茉莉花茶包",
+      "station": "tea",
+      "ingredients": [
+        { "id": "cd_jasmine_tea", "qty": 1 }
+      ],
+      "materialCostOwnCash": 8,
+      "baseSellPrice": 52,
+      "effects": { "hunger": 0, "cozy": 5, "focus": 3 },
+      "itemEffect": {
+        "moodDelta": { "cozy": 5, "focus": 3 },
+        "portable": true,
+        "displayableInCabinet": false,
+        "buff": {
+          "buffId": "cd_gaiwan_tea",
+          "slot": "aroma_drink",
+          "durationHours": 24,
+          "summary": "清心茉莉茶香：通识学识 +5%，日常负荷 -5%",
+          "modifiers": { "know_general": 0.05, "loadRelief": 0.05 }
+        }
+      },
+      "stallTrack": "food",
+      "storyNote": "茶饮焙香台手制便携茶包，出门赶路也能泡一杯。"
+    }
+  ]
+}

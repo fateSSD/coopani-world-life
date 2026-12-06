@@ -10,7 +10,7 @@
  *      knowledgeEfficiency <= +25%、craftQualityBonus <= +22%。
  */
 
-import { computeHomePassiveBonuses, type ComputedHomePassives, type HomeDecorState } from './home-decor.ts';
+import { computeHomePassiveBonuses, type ComputedHomePassives, type HomeDecorItemDef, type HomeDecorState } from './home-decor.ts';
 import type { KnowledgeDomain } from './knowledge.ts';
 import type { OutputQualityId, SkillDomain } from './town-life.ts';
 
@@ -263,8 +263,9 @@ export function computeEffectivePassives(
   decor: HomeDecorState | undefined,
   activeItemBuffs: readonly ActiveItemBuff[] | undefined,
   nowMs: number,
+  extraHomeCatalog?: readonly HomeDecorItemDef[],
 ): ComputedEffectivePassives {
-  const base = computeHomePassiveBonuses(decor);
+  const base = computeHomePassiveBonuses(decor, extraHomeCatalog);
   const buffs = pruneExpiredItemBuffs(activeItemBuffs, nowMs);
 
   let itemDecay = 0;

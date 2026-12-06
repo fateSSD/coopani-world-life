@@ -33,6 +33,22 @@ export interface LifePhotoPromptMeta {
   referenceHashes: string[];
   backendFingerprint: string;
   warnings: string[];
+  imageSeed?: number;
+  cast?: boolean;
+  direction?: string;
+  outfit?: string;
+  props?: string;
+  sceneOrigin?: 'live' | 'recorded' | 'sample';
+}
+
+export interface LifePhotoGeneration {
+  file: string;
+  mime: string;
+  model: string;
+  takenAt: string;
+  prompt: string;
+  refs?: string[];
+  promptMeta?: LifePhotoPromptMeta;
 }
 
 export interface LifePhotoRecord {
@@ -55,6 +71,8 @@ export interface LifePhotoRecord {
   auto: boolean;
   /** 老记录没有这一格 —— 读出来是 undefined，不是损坏。 */
   promptMeta?: LifePhotoPromptMeta;
+  /** 重拍前的历史代次（只追加追踪，不删原文件）。 */
+  generations?: LifePhotoGeneration[];
 }
 
 const INDEX_FILE = 'index.json';
@@ -78,6 +96,10 @@ function parsePromptMeta(raw: unknown): LifePhotoPromptMeta | undefined {
   const action = o.negativeAction === 'replace' || o.negativeAction === 'clear' || o.negativeAction === 'unsupported'
     ? o.negativeAction
     : 'builtin';
+  const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+  const origin = o.sceneOrigin === 'live' || o.sceneOrigin === 'recorded' || o.sceneOrigin === 'sample'
+    ? o.sceneOrigin
+    : undefined;
   return {
     protocolVersion: Number.isFinite(Number(o.protocolVersion)) ? Number(o.protocolVersion) : 1,
     revision: typeof o.revision === 'string' ? o.revision : null,
@@ -97,7 +119,35 @@ function parsePromptMeta(raw: unknown): LifePhotoPromptMeta | undefined {
     referenceHashes: list(o.referenceHashes),
     backendFingerprint: str(o.backendFingerprint),
     warnings: list(o.warnings),
+    ...(typeof o.imageSeed === 'number' && Number.isFinite(o.imageSeed) ? { imageSeed: Math.floor(o.imageSeed) } : {}),
+    ...(typeof o.cast === 'boolean' ? { cast: o.cast } : {}),
+    ...(optStr(o.direction) ? { direction: optStr(o.direction) } : {}),
+    ...(optStr(o.outfit) ? { outfit: optStr(o.outfit) } : {}),
+    ...(optStr(o.props) ? { props: optStr(o.props) } : {}),
+    ...(origin ? { sceneOrigin: origin } : {}),
   };
+}
+
+function parseGenerations(raw: unknown): LifePhotoGeneration[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: LifePhotoGeneration[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const g = item as Record<string, unknown>;
+    const file = typeof g.file === 'string' ? g.file : '';
+    if (!file) continue;
+    const pm = parsePromptMeta(g.promptMeta);
+    out.push({
+      file,
+      mime: typeof g.mime === 'string' ? g.mime : 'image/png',
+      model: typeof g.model === 'string' ? g.model : '',
+      takenAt: typeof g.takenAt === 'string' ? g.takenAt : '',
+      prompt: typeof g.prompt === 'string' ? g.prompt : '',
+      ...(Array.isArray(g.refs) ? { refs: g.refs.map(String) } : {}),
+      ...(pm ? { promptMeta: pm } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 const atomicWriteJson = (file: string, data: unknown): void => {
@@ -156,6 +206,7 @@ export class LifePhotoBook {
         .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string'))
         .map((x) => {
           const promptMeta = parsePromptMeta(x.promptMeta);
+          const generations = parseGenerations(x.generations);
           return {
           id: String(x.id),
           handle: String(x.handle || `life:${x.id}`),
@@ -175,6 +226,7 @@ export class LifePhotoBook {
           pinnedToWall: Boolean(x.pinnedToWall),
           auto: Boolean(x.auto),
           ...(promptMeta ? { promptMeta } : {}),
+          ...(generations ? { generations } : {}),
           };
         });
     } catch {

@@ -81,6 +81,11 @@ export interface JobDef {
   fitnessGain?: number;
   /** 同日连做同类型工种疲劳提示标签。 */
   streakTag?: 'labor' | 'social' | 'focus';
+  /** 创意工坊包归属标记与学识门槛 / 自定义周期奖。 */
+  modId?: string;
+  nsId?: string;
+  knowledgeReq?: Partial<Record<KnowledgeDomain, number>>;
+  customCycleBonus?: JobCycleBonusSpec;
 }
 
 /*
@@ -335,8 +340,19 @@ export function certPrepScore(knowledge: number, domainKnowledge = 0): number {
   return Math.round((base + dom * 2) * 10) / 10;
 }
 
+/** 合并内置职业与扩展/自定义岗位（按 id 去重，内置兜底永不丢失）。 */
+export function mergeJobList(extraJobs?: readonly JobDef[]): readonly JobDef[] {
+  if (!extraJobs || extraJobs.length === 0) return JOBS;
+  const map = new Map<string, JobDef>();
+  for (const j of JOBS) map.set(j.id, j);
+  for (const j of extraJobs) {
+    if (j && j.id) map.set(j.id, j);
+  }
+  return [...map.values()];
+}
+
 /** 按 id 或名字找职业 —— 她说话不会用 id，末尾带「赚钱/打工」或整句以职业名结尾时一并识别，防绕过门禁。 */
-export function findJob(key: string): JobDef | null {
+export function findJob(key: string, jobs: readonly JobDef[] = JOBS): JobDef | null {
   const s = String(key ?? '').trim();
   if (!s) return null;
 
@@ -361,14 +377,14 @@ export function findJob(key: string): JobDef | null {
 
   const match = (raw: string): JobDef | null => {
     if (!raw) return null;
-    const exact = JOBS.find((j) => j.id === raw) ?? JOBS.find((j) => j.name === raw);
+    const exact = jobs.find((j) => j.id === raw) ?? jobs.find((j) => j.name === raw);
     if (exact) return exact;
     const stripped = raw.replace(/(?:赚钱|打工|干活|出工|兼职|活儿|工作)+$/g, '').trim();
     if (stripped && stripped !== raw) {
-      const hit = JOBS.find((j) => j.id === stripped) ?? JOBS.find((j) => j.name === stripped);
+      const hit = jobs.find((j) => j.id === stripped) ?? jobs.find((j) => j.name === stripped);
       if (hit) return hit;
     }
-    const byLongest = [...JOBS].sort((a, b) => b.name.length - a.name.length);
+    const byLongest = [...jobs].sort((a, b) => b.name.length - a.name.length);
     return byLongest.find((j) => (stripped && stripped.endsWith(j.name)) || raw.endsWith(j.name)) ?? null;
   };
 
@@ -395,6 +411,7 @@ export interface JobEligibilityStateLike {
   job: { certs: readonly string[]; days: number };
   gear: readonly string[];
   conditions: readonly { id: string }[];
+  knowledgeSystem?: { allocated?: Partial<Record<KnowledgeDomain, number>> };
   equipPendingMaintain?: readonly string[];
   certExpiredPendingRenew?: Record<string, { expiredAt: string; fee: number }>;
   jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
@@ -424,6 +441,7 @@ export interface JobEligibilityPartition {
 }
 
 export function jobCycleSpecOf(job: JobDef): JobCycleBonusSpec | null {
+  if (job.customCycleBonus) return job.customCycleBonus;
   if (!job.cert) return null;
   if (job.cert === '护工证') return { groupKey: 'cert_caregiver', cycleShifts: 3, windowDays: 4, bonusAmount: 105 };
   if (job.cert === '厨师证') return { groupKey: 'cert_chef', cycleShifts: 3, windowDays: 4, bonusAmount: 135 };
@@ -493,6 +511,15 @@ export function evaluateJobEligibility(
   }
   if (job.days && state.job.days < job.days) {
     blockReasons.push(`需出工满 ${job.days} 天（当前 ${state.job.days} 天）`);
+  }
+  if (job.knowledgeReq) {
+    for (const [kd, need] of Object.entries(job.knowledgeReq)) {
+      if (!need || need <= 0) continue;
+      const cur = Math.floor(Number(state.knowledgeSystem?.allocated?.[kd as KnowledgeDomain] ?? 0));
+      if (cur < need) {
+        blockReasons.push(`需${kd}学识 ${need}（当前 ${cur}）`);
+      }
+    }
   }
 
   const dailyPay = job.pay;

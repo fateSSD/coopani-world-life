@@ -1,0 +1,77 @@
+{
+  "cities": [
+    {
+      "id": "chengdu",
+      "name": "成都",
+      "archetype": "historic",
+      "climateBand": "humid_south",
+      "intro": "锦江绕城流过，老茶馆的竹椅沿河一字排开，菜市里飘着花椒和豆瓣的浓香，日子过得松弛而有烟火气。",
+      "streets": [
+        {
+          "name": "宽窄巷子",
+          "desc": "青砖灰瓦老院落连成片，竹影底下常有人坐着喝盖碗茶",
+          "mods": { "fun": 10, "social": 5, "clean": 5 }
+        },
+        {
+          "name": "望江楼公园旁",
+          "desc": "翠竹夹着江风，晨跑散步和临江看书都特别清静",
+          "mods": { "know": 10, "fit": 10 }
+        },
+        {
+          "name": "玉林西路",
+          "desc": "巷子口小馆子和手工铺子挨得很紧，晚饭点热气腾腾",
+          "mods": { "food": 10, "work": 5 }
+        },
+        {
+          "name": "锦里古街侧巷",
+          "desc": "红灯笼挂在木檐下，非遗竹编摊子摆到入夜还不散",
+          "mods": { "fun": 5, "know": 5, "clean": 5 }
+        }
+      ],
+      "specialties": [
+        {
+          "id": "cd_jasmine_tea",
+          "name": "盖碗茉莉花茶包",
+          "category": "tea_drink",
+          "price": 24,
+          "useMode": "snack_or_pantry",
+          "pantryId": "cd_jasmine_tea",
+          "pantryKind": "herb",
+          "funGain": 8,
+          "charges": 2,
+          "stallCategory": "food",
+          "note": "川西茶馆同款碧潭飘雪花茶包，既可直接泡饮，也可入茶饮焙香台调制便携茶包。"
+        },
+        {
+          "id": "cd_doubanjiang",
+          "name": "郫县红油豆瓣酱",
+          "category": "pantry_dry",
+          "price": 18,
+          "useMode": "pantry",
+          "pantryId": "cd_doubanjiang",
+          "pantryKind": "herb",
+          "charges": 2,
+          "stallCategory": "produce",
+          "note": "川味家常菜的灵魂酱料，入锅鲜香醇厚。"
+        },
+        {
+          "id": "cd_bamboo_coaster",
+          "name": "瓷胎竹编茶垫",
+          "category": "craft_mat",
+          "price": 22,
+          "useMode": "pantry",
+          "pantryId": "cd_bamboo_coaster",
+          "pantryKind": "craft_mat",
+          "knowFirst": 1,
+          "stallCategory": "craft",
+          "note": "细竹丝编织的雅致茶垫，首次入手可长一分器物见识。"
+        }
+      ],
+      "rules": [
+        "茶馆里慢慢摆龙门阵，不催钟点",
+        "灶头讲求火候与麻香顺口",
+        "明码实价，客走茶不凉"
+      ]
+    }
+  ]
+}

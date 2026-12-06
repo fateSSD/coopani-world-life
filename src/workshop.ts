@@ -1,73 +1,113 @@
 /**
- * 核心代码冻结 + 创意工坊分支注册表（v2.0）。
+ * 创意工坊 V1 —— 原子安装、开关表、在线索引与五大纯 JSON 合并注册表。
  *
- * 目录隔离：
- *   - 外部工坊包落盘在 `{dataDir}/mods/{modId}/`（manifest.json、photos.json、recipes.json、assets/）；
- *   - 个人自创笔记本落盘在 `{dataDir}/mods/personal_notebook/recipes.json`（上限 40 条，单日新增上限 2 条）；
- *   - 持久化状态隔离写入 `state.modData[modId]`，条目统一命名空间 `mod:{modId}:{localId}`；
- *   - 严禁修改宿主安装目录。
+ * 目录结构（{dataDir}/mods/）：
+ *   - enabled.json         启用开关表
+ *   - catalog-cache.json   在线索引本地离线缓存
+ *   - .staging/            临时解压校验与原子替换工作区
+ *   - personal_notebook/   个人自创配方本（系统保留，禁止卸载）
+ *   - {modId}/             风物包目录（含 manifest.json / .workshop-meta.json / 五类 JSON / assets/）
+ *
+ * 严格约束：
+ *   - 零代码白名单与平衡护栏全权复用 `src/workshop-schema.ts`；
+ *   - 零宿主目录修改、+0 模型工具、+0 常驻 Prompt Token；
+ *   - 停用或卸载任意风物包均平滑降级，零坏档、不扣负现金。
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, normalize } from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { BUILTIN_TOWN, type TownView } from './bridge.ts';
+import type { HomeDecorItemDef } from './home-decor.ts';
+import type { JobDef } from './jobs.ts';
+import { pushNotice, type NoticeBoardItem } from './notice-board.ts';
 import type { RecipeDef, WorkbenchRecipeDef } from './recipes.ts';
+import type { SpecialtyDef } from './town-life.ts';
+import {
+  buildCoreIngredientRegistry,
+  IMAGE_PACK_EXTS,
+  MAX_IMAGE_BYTES,
+  MAX_PACK_TOTAL_BYTES,
+  makeModNsId,
+  MOD_HUNGER_GAIN_CAP,
+  MOD_ID_RE,
+  MOD_MOOD_GAIN_CAP,
+  MOD_SELL_PRICE_CAP,
+  parseZipSafe,
+  PERSONAL_NOTEBOOK_DAILY_CAP,
+  PERSONAL_NOTEBOOK_MAX_RECIPES,
+  PERSONAL_NOTEBOOK_MOD_ID,
+  readCoreVersion,
+  validateModContent,
+  verifyPackDir,
+  type ModCityDef,
+  type ModCustomRecipe,
+  type ModCustomRecipeRaw,
+  type ModFurnitureDef,
+  type ModJobDef,
+  type ModManifest,
+  type ModPhotoBlock,
+  type PackSummaryCounts,
+  type PackVerifyReport,
+} from './workshop-schema.ts';
 
-export const PERSONAL_NOTEBOOK_MOD_ID = 'personal_notebook';
-export const PERSONAL_NOTEBOOK_MAX_RECIPES = 40;
-export const PERSONAL_NOTEBOOK_DAILY_CAP = 2;
-export const MOD_SELL_PRICE_CAP = 260;
-export const MOD_MOOD_GAIN_CAP = 10;
-export const MOD_HUNGER_GAIN_CAP = 45;
+export {
+  makeModNsId,
+  MOD_HUNGER_GAIN_CAP,
+  MOD_MOOD_GAIN_CAP,
+  MOD_SELL_PRICE_CAP,
+  PERSONAL_NOTEBOOK_DAILY_CAP,
+  PERSONAL_NOTEBOOK_MAX_RECIPES,
+  PERSONAL_NOTEBOOK_MOD_ID,
+  type ModCityDef,
+  type ModCustomRecipe,
+  type ModCustomRecipeRaw,
+  type ModFurnitureDef,
+  type ModJobDef,
+  type ModManifest,
+  type ModPhotoBlock,
+  type PackSummaryCounts,
+  type PackVerifyReport,
+};
 
-export interface ModManifest {
-  schemaVersion: number;
-  modId: string;
-  name: string;
-  version: string;
-  author?: string;
-  description?: string;
+export interface EnabledPacksFile {
+  schemaVersion: 1;
+  packs: Record<string, { enabled: boolean; updatedAtMs: number }>;
 }
 
-export interface ModPhotoBlock {
-  nsId: string;
-  modId: string;
-  id: string;
-  title: string;
-  takenDate?: string;
-  cityTag?: string;
-  sceneTag?: string;
-  caption: string;
-  storyText: string;
-  moodHint?: { cozy?: number; focus?: number; pride?: number };
-  assetFile?: string;
-  assetAvailable: boolean;
-  degradedReason?: string;
+export interface WorkshopPackMeta {
+  schemaVersion: 1;
+  source: 'zip' | 'catalog';
+  installedAtMs: number;
+  checksum: string;
+  version?: string;
+  downloadUrl?: string;
+  fileName?: string;
 }
 
-export interface ModCustomRecipeRaw {
-  id: string;
-  kind?: 'dish' | 'workbench';
-  name: string;
-  tier?: 'simple' | 'chef' | 'feast';
-  station?: 'tea' | 'weave' | 'photo' | 'book' | 'agro' | 'music_studio' | 'art_atelier';
-  requireEquipment?: string[];
-  knowledgeReq?: Partial<Record<'cooking' | 'agri' | 'craft' | 'music' | 'art' | 'general', number>>;
-  ingredients: { id: string; qty: number }[];
-  materialCostOwnCash?: number;
-  baseSellPrice?: number;
-  effects?: { hunger?: number; cozy?: number; focus?: number; pride?: number };
-  stallTrack?: string;
-  storyNote?: string;
-  createdDate?: string;
-}
-
-export interface ModCustomRecipe extends ModCustomRecipeRaw {
-  nsId: string;
+export interface InstalledWorkshopPack {
   modId: string;
-  kind: 'dish' | 'workbench';
-  tier: 'simple' | 'chef' | 'feast';
-  materialCostOwnCash: number;
-  baseSellPrice: number;
-  effects: { hunger: number; cozy: number; focus: number; pride: number };
+  manifest: ModManifest | null;
+  status: 'ok' | 'warn' | 'error';
+  errors: string[];
+  warnings: string[];
+  summary: PackSummaryCounts;
+  enabled: boolean;
+  source: 'local' | 'zip' | 'catalog';
+  isBuiltinNotebook: boolean;
+  installedAtMs?: number;
+  checksum?: string;
+  fileCount: number;
+  sizeBytes: number;
 }
 
 export interface ModValidationResult {
@@ -79,16 +119,239 @@ export interface ModValidationResult {
 
 export interface WorkshopCatalog {
   mods: ModManifest[];
-  photos: ModPhotoBlock[];
+  installedPacks: InstalledWorkshopPack[];
+  cities: ModCityDef[];
+  specialties: SpecialtyDef[];
+  jobs: ModJobDef[];
   recipes: ModCustomRecipe[];
+  furniture: ModFurnitureDef[];
+  photos: ModPhotoBlock[];
   warnings: string[];
   degradedPhotos: { nsId: string; title: string; reason: string }[];
 }
 
-const PLANT_SEAFOOD_RE = /鱼|虾|蟹|贝|蚌|海鲜/;
+export interface OnlineCatalogPackEntry {
+  modId: string;
+  name: string;
+  version: string;
+  author?: string;
+  description?: string;
+  minCoreVersion?: string;
+  tags?: string[];
+  tokenImpact: 0;
+  summary: PackSummaryCounts;
+  sizeBytes: number;
+  sha256: string;
+  downloadUrl: string;
+  updatedAt?: string;
+}
 
-export function makeModNsId(modId: string, localId: string): string {
-  return `mod:${modId}:${localId}`;
+export interface OnlineCatalogResponse {
+  ok: boolean;
+  offline: boolean;
+  fromCache: boolean;
+  reason?: string;
+  generatedAt?: string;
+  cachedAtMs?: number;
+  packs: OnlineCatalogPackEntry[];
+}
+
+function atomicWriteText(targetPath: string, content: string): void {
+  mkdirSync(dirname(targetPath), { recursive: true });
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now().toString(36)}`;
+  writeFileSync(tmpPath, content, 'utf8');
+  renameSync(tmpPath, targetPath);
+}
+
+export function modsRootDir(dataDir: string): string {
+  return join(dataDir, 'mods');
+}
+
+const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
+const MAX_BASE64_ZIP_CHARS = Math.ceil(((MAX_PACK_TOTAL_BYTES + 1024 * 1024) * 4) / 3) + 64;
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return true;
+  if (host === 'example.invalid' || host.endsWith('.example.invalid')) return false;
+  if (
+    host === 'localhost'
+    || host.endsWith('.localhost')
+    || host.endsWith('.local')
+    || host.endsWith('.internal')
+    || host.endsWith('.localdomain')
+    || host === 'ip6-localhost'
+  ) {
+    return true;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0) return true;
+    return false;
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('ff')) return true;
+    if (host.startsWith('::ffff:')) {
+      const mapped = host.slice(7);
+      if (isPrivateOrLoopbackHost(mapped)) return true;
+    }
+  }
+  return false;
+}
+
+export function validateRemoteWorkshopUrl(rawUrl: string): { ok: boolean; url?: string; reason?: string } {
+  const s = String(rawUrl || '').trim();
+  if (!s) return { ok: false, reason: '远端工坊地址为空。' };
+  let parsed: URL;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return { ok: false, reason: `远端工坊地址格式无效：${s}` };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, reason: `仅允许 https 安全协议地址（已拦截 ${parsed.protocol}）。` };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: '禁止远端地址携带内嵌凭据。' };
+  }
+  if (isPrivateOrLoopbackHost(parsed.hostname)) {
+    return { ok: false, reason: `禁止访问回环或内网地址：${parsed.hostname}` };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+async function fetchWithSafeRedirectsAndLimit(
+  initialUrl: string,
+  opts: {
+    maxBytes: number;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+    maxRedirects?: number;
+  },
+): Promise<Buffer> {
+  const doFetch = opts.fetchImpl ?? fetch;
+  const maxRedirects = opts.maxRedirects ?? 3;
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const chk = validateRemoteWorkshopUrl(currentUrl);
+    if (!chk.ok || !chk.url) {
+      throw new Error(chk.reason || '非法远端地址');
+    }
+    const res = await doFetch(chk.url, {
+      method: 'GET',
+      headers: opts.headers,
+      signal: opts.signal,
+      redirect: 'manual',
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers?.get?.('location');
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      if (!loc) throw new Error(`HTTP ${res.status} 缺少跳转目标`);
+      if (hop >= maxRedirects) throw new Error(`远端重定向次数超过上限（>${maxRedirects}）`);
+      currentUrl = new URL(loc, chk.url).toString();
+      continue;
+    }
+
+    if (!res.ok) {
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const clRaw = res.headers?.get?.('content-length');
+    const cl = clRaw ? Number(clRaw) : NaN;
+    if (Number.isFinite(cl) && cl > opts.maxBytes) {
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      throw new Error(`响应体声明大小超出安全上限（>${opts.maxBytes} 字节）`);
+    }
+
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks: Buffer[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          total += value.byteLength;
+          if (total > opts.maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new Error(`响应体实际大小超出安全上限（>${opts.maxBytes} 字节）`);
+          }
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        }
+      } finally {
+        try { reader.releaseLock(); } catch { /* ignore */ }
+      }
+      return Buffer.concat(chunks, total);
+    }
+
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > opts.maxBytes) {
+      throw new Error(`响应体大小超出安全上限（>${opts.maxBytes} 字节）`);
+    }
+    return Buffer.from(ab);
+  }
+  throw new Error('远端重定向异常中止');
+}
+
+export function readEnabledMap(dataDir: string): EnabledPacksFile {
+  const file = join(modsRootDir(dataDir), 'enabled.json');
+  if (!existsSync(file)) return { schemaVersion: 1, packs: {} };
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<EnabledPacksFile>;
+    const packs: Record<string, { enabled: boolean; updatedAtMs: number }> = Object.create(null);
+    if (parsed.packs && typeof parsed.packs === 'object' && !Array.isArray(parsed.packs)) {
+      for (const [k, v] of Object.entries(parsed.packs)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (!MOD_ID_RE.test(k) && k !== PERSONAL_NOTEBOOK_MOD_ID) continue;
+        if (!v || typeof v !== 'object') continue;
+        packs[k] = {
+          enabled: (v as { enabled?: unknown }).enabled !== false,
+          updatedAtMs: Number((v as { updatedAtMs?: unknown }).updatedAtMs) || 0,
+        };
+      }
+    }
+    return { schemaVersion: 1, packs };
+  } catch {
+    return { schemaVersion: 1, packs: {} };
+  }
+}
+
+export function writeEnabledMap(dataDir: string, data: EnabledPacksFile): void {
+  const file = join(modsRootDir(dataDir), 'enabled.json');
+  atomicWriteText(file, JSON.stringify({ schemaVersion: 1, packs: data.packs }, null, 2));
+}
+
+function readPackMeta(modDir: string): WorkshopPackMeta | null {
+  const metaFile = join(modDir, '.workshop-meta.json');
+  if (!existsSync(metaFile)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(metaFile, 'utf8')) as Partial<WorkshopPackMeta>;
+    if (raw.source !== 'zip' && raw.source !== 'catalog') return null;
+    return {
+      schemaVersion: 1,
+      source: raw.source,
+      installedAtMs: Number(raw.installedAtMs) || 0,
+      checksum: typeof raw.checksum === 'string' ? raw.checksum : '',
+      ...(typeof raw.version === 'string' ? { version: raw.version } : {}),
+      ...(typeof raw.downloadUrl === 'string' ? { downloadUrl: raw.downloadUrl } : {}),
+      ...(typeof raw.fileName === 'string' ? { fileName: raw.fileName } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function validateModPack(input: {
@@ -99,247 +362,670 @@ export function validateModPack(input: {
   knownIngredientIds: ReadonlySet<string>;
   ingredientPriceLookup?: (id: string) => number;
 }): ModValidationResult {
+  const rawRecipes = Array.isArray(input.recipes) ? input.recipes : [];
+  const rawPhotos = Array.isArray(input.photos) ? input.photos : [];
+  const res = validateModContent({
+    modId: input.modId,
+    modDir: input.modDir,
+    recipes: rawRecipes,
+    photos: rawPhotos,
+    knownIngredientIds: input.knownIngredientIds,
+    ingredientPriceLookup: input.ingredientPriceLookup,
+    allowPersonalNotebook: input.modId === PERSONAL_NOTEBOOK_MOD_ID,
+  });
+  // 将被拦截跳过的原因映射到 rejectedReasons，兼容既有测试与笔记本保存器
+  const rejectedReasons: string[] = [...res.errors];
   const warnings: string[] = [];
-  const rejectedReasons: string[] = [];
-  const validRecipes: ModCustomRecipe[] = [];
-  const validPhotos: ModPhotoBlock[] = [];
-  const modId = input.modId;
-
-  for (const raw of input.recipes ?? []) {
-    if (!raw || typeof raw !== 'object') continue;
-    const r = raw as ModCustomRecipeRaw;
-    const localId = String(r.id ?? '').trim();
-    const name = String(r.name ?? '').trim();
-    if (!localId || !name) {
-      rejectedReasons.push(`[${modId}] 配方缺少 id 或 name，已跳过。`);
-      continue;
+  for (const w of res.warnings) {
+    if (
+      w.includes('已跳过')
+      || w.includes('已拦截')
+      || w.includes('不在仓库')
+      || w.includes('零水产')
+      || w.includes('刷钱')
+    ) {
+      rejectedReasons.push(w);
+    } else {
+      warnings.push(w);
     }
-
-    const ingredients = Array.isArray(r.ingredients)
-      ? r.ingredients
-        .filter((x) => x && typeof x.id === 'string' && Number(x.qty) > 0)
-        .map((x) => ({ id: x.id.trim(), qty: Math.max(1, Math.round(Number(x.qty))) }))
-      : [];
-
-    const unknownIds = ingredients.filter((x) => !input.knownIngredientIds.has(x.id)).map((x) => x.id);
-    if (unknownIds.length > 0) {
-      rejectedReasons.push(`[${modId}:${localId}] 原料 ID 不在仓库中：${unknownIds.join(', ')}`);
-      continue;
-    }
-
-    const materialCost = Math.max(0, Math.round(Number(r.materialCostOwnCash) || 0));
-    let sellPrice = Math.max(1, Math.round(Number(r.baseSellPrice) || 1));
-
-    if (ingredients.length === 0 && materialCost <= 0) {
-      rejectedReasons.push(`[${modId}:${localId}] 禁止空原料且零垫资刷钱。`);
-      continue;
-    }
-
-    const isPlantOrDish = (r.kind ?? 'dish') === 'dish' || r.station === 'agro';
-    const textCheck = `${name} ${r.storyNote ?? ''}`;
-    if (isPlantOrDish && r.station === 'agro' && PLANT_SEAFOOD_RE.test(textCheck)) {
-      rejectedReasons.push(`[${modId}:${localId}] 植物/农牧作物配方违反零水产字面红线。`);
-      continue;
-    }
-
-    const ingCost = ingredients.reduce(
-      (sum, ing) => sum + ing.qty * Math.max(2, input.ingredientPriceLookup?.(ing.id) ?? 6),
-      0,
-    );
-    const totalCost = Math.max(1, ingCost + materialCost);
-    const maxAllowedPrice = Math.min(MOD_SELL_PRICE_CAP, Math.round(totalCost * 2.6));
-    if (sellPrice > maxAllowedPrice) {
-      warnings.push(`[${modId}:${localId}] 售价 ${sellPrice} 元超出上限 ${maxAllowedPrice} 元，已自动折算。`);
-      sellPrice = maxAllowedPrice;
-    }
-
-    const rawFx = r.effects ?? {};
-    let hunger = Math.max(0, Math.round(Number(rawFx.hunger) || 0));
-    if (hunger > MOD_HUNGER_GAIN_CAP) {
-      warnings.push(`[${modId}:${localId}] 饱腹 +${hunger} 超限，已钳制为 +${MOD_HUNGER_GAIN_CAP}。`);
-      hunger = MOD_HUNGER_GAIN_CAP;
-    }
-    let cozy = Math.max(0, Math.round(Number(rawFx.cozy) || 0));
-    let focus = Math.max(0, Math.round(Number(rawFx.focus) || 0));
-    let pride = Math.max(0, Math.round(Number(rawFx.pride) || 0));
-    const moodSum = cozy + focus + pride;
-    if (moodSum > MOD_MOOD_GAIN_CAP) {
-      const scale = MOD_MOOD_GAIN_CAP / moodSum;
-      cozy = Math.floor(cozy * scale);
-      focus = Math.floor(focus * scale);
-      pride = Math.max(0, MOD_MOOD_GAIN_CAP - cozy - focus);
-      warnings.push(`[${modId}:${localId}] 正面情绪总和 ${moodSum} 超限，已钳制为 <=+${MOD_MOOD_GAIN_CAP}。`);
-    }
-
-    validRecipes.push({
-      ...r,
-      id: localId,
-      nsId: makeModNsId(modId, localId),
-      modId,
-      name,
-      kind: r.kind === 'workbench' ? 'workbench' : 'dish',
-      tier: r.tier === 'chef' || r.tier === 'feast' ? r.tier : 'simple',
-      ingredients,
-      materialCostOwnCash: materialCost,
-      baseSellPrice: sellPrice,
-      effects: { hunger, cozy, focus, pride },
-    });
   }
-
-  for (const raw of input.photos ?? []) {
-    if (!raw || typeof raw !== 'object') continue;
-    const p = raw as Record<string, unknown>;
-    const localId = String(p.id ?? '').trim();
-    const title = String(p.title ?? '').trim();
-    const caption = String(p.caption ?? '').trim();
-    const storyText = String(p.storyText ?? '').trim();
-    if (!localId || !title) {
-      rejectedReasons.push(`[${modId}] 照片块缺少 id 或 title。`);
-      continue;
-    }
-    const assetFile = typeof p.assetFile === 'string' && p.assetFile.trim() ? p.assetFile.trim() : undefined;
-    let assetAvailable = false;
-    let degradedReason: string | undefined;
-    if (assetFile && input.modDir) {
-      const fullPath = normalize(join(input.modDir, assetFile));
-      if (!fullPath.startsWith(normalize(input.modDir))) {
-        degradedReason = '图片路径越界，已降级为纯文字纪念卡';
-      } else if (!existsSync(fullPath)) {
-        degradedReason = `照片文件丢失（${assetFile}），已降级为纯文字纪念卡`;
-      } else {
-        try {
-          const st = statSync(fullPath);
-          if (st.isFile() && st.size > 0) assetAvailable = true;
-          else degradedReason = `照片文件损坏或为空（${assetFile}），已降级为纯文字纪念卡`;
-        } catch {
-          degradedReason = `照片文件无法读取（${assetFile}），已降级为纯文字纪念卡`;
-        }
-      }
-    } else if (assetFile) {
-      degradedReason = '未定位工坊目录，暂作纯文字纪念卡';
-    }
-
-    const mh = (p.moodHint && typeof p.moodHint === 'object') ? p.moodHint as Record<string, unknown> : {};
-    const cozy = Math.max(0, Math.min(MOD_MOOD_GAIN_CAP, Math.round(Number(mh.cozy) || 0)));
-    const focus = Math.max(0, Math.min(MOD_MOOD_GAIN_CAP, Math.round(Number(mh.focus) || 0)));
-    const pride = Math.max(0, Math.min(MOD_MOOD_GAIN_CAP, Math.round(Number(mh.pride) || 0)));
-
-    validPhotos.push({
-      nsId: makeModNsId(modId, localId),
-      modId,
-      id: localId,
-      title: title.slice(0, 30),
-      takenDate: typeof p.takenDate === 'string' ? p.takenDate : undefined,
-      cityTag: typeof p.cityTag === 'string' ? p.cityTag : undefined,
-      sceneTag: typeof p.sceneTag === 'string' ? p.sceneTag : undefined,
-      caption: caption || title,
-      storyText: storyText || caption || title,
-      moodHint: { cozy, focus, pride },
-      assetFile,
-      assetAvailable,
-      ...(degradedReason ? { degradedReason } : {}),
-    });
-  }
-
-  return { validRecipes, validPhotos, warnings, rejectedReasons };
+  return {
+    validRecipes: res.validated.recipes,
+    validPhotos: res.validated.photos,
+    warnings,
+    rejectedReasons,
+  };
 }
 
 export function loadWorkshopCatalog(
   dataDir: string,
-  knownIngredientIds: ReadonlySet<string>,
+  knownIngredientIds?: ReadonlySet<string>,
   ingredientPriceLookup?: (id: string) => number,
+  opts?: { coreVersion?: string },
 ): WorkshopCatalog {
-  const modsRoot = join(dataDir, 'mods');
+  const modsRoot = modsRootDir(dataDir);
   const mods: ModManifest[] = [];
-  const photos: ModPhotoBlock[] = [];
+  const installedPacks: InstalledWorkshopPack[] = [];
+  const cities: ModCityDef[] = [];
+  const specialties: SpecialtyDef[] = [];
+  const jobs: ModJobDef[] = [];
   const recipes: ModCustomRecipe[] = [];
+  const furniture: ModFurnitureDef[] = [];
+  const photos: ModPhotoBlock[] = [];
   const warnings: string[] = [];
   const degradedPhotos: { nsId: string; title: string; reason: string }[] = [];
 
   if (!existsSync(modsRoot)) {
-    return { mods, photos, recipes, warnings, degradedPhotos };
+    return { mods, installedPacks, cities, specialties, jobs, recipes, furniture, photos, warnings, degradedPhotos };
   }
 
-  let dirs: string[] = [];
+  let dirNames: string[] = [];
   try {
-    dirs = readdirSync(modsRoot, { withFileTypes: true })
-      .filter((d) => d.isDirectory() && /^[a-z0-9_]+$/.test(d.name))
+    dirNames = readdirSync(modsRoot, { withFileTypes: true })
+      .filter((d) => !d.name.startsWith('.') && d.isDirectory())
       .map((d) => d.name)
       .sort();
   } catch {
-    return { mods, photos, recipes, warnings, degradedPhotos };
+    return { mods, installedPacks, cities, specialties, jobs, recipes, furniture, photos, warnings, degradedPhotos };
   }
 
-  for (const modId of dirs) {
+  const enabledMap = readEnabledMap(dataDir);
+  let enabledDirty = false;
+  const nowMs = Date.now();
+  const coreIng = (knownIngredientIds && ingredientPriceLookup)
+    ? { knownIds: knownIngredientIds, priceLookup: ingredientPriceLookup }
+    : buildCoreIngredientRegistry();
+
+  const claimedCityIds = new Set<string>();
+  const claimedCityNames = new Set<string>();
+
+  for (const modId of dirNames) {
     const modDir = join(modsRoot, modId);
-    const manifestFile = join(modDir, 'manifest.json');
-    let manifest: ModManifest = {
-      schemaVersion: 1,
-      modId,
-      name: modId === PERSONAL_NOTEBOOK_MOD_ID ? '个人自创私房笔记本' : modId,
-      version: '1.0.0',
-    };
-    if (existsSync(manifestFile)) {
-      try {
-        const parsed = JSON.parse(readFileSync(manifestFile, 'utf8')) as Partial<ModManifest>;
-        manifest = {
-          schemaVersion: Number(parsed.schemaVersion) || 1,
-          modId,
-          name: String(parsed.name || manifest.name),
-          version: String(parsed.version || '1.0.0'),
-          author: typeof parsed.author === 'string' ? parsed.author : undefined,
-          description: typeof parsed.description === 'string' ? parsed.description : undefined,
-        };
-      } catch {
-        warnings.push(`[${modId}] manifest.json 解析失败，已跳过此风物包。`);
-        continue;
-      }
-    } else if (modId !== PERSONAL_NOTEBOOK_MOD_ID) {
+    const isNotebook = modId === PERSONAL_NOTEBOOK_MOD_ID;
+    const isValidId = isNotebook || MOD_ID_RE.test(modId);
+
+    if (!isValidId) {
+      installedPacks.push({
+        modId,
+        manifest: null,
+        status: 'error',
+        errors: [`目录名「${modId}」不合法（仅允许 3–40 位小写字母/数字/_/-），已跳过。`],
+        warnings: [],
+        summary: { cities: 0, jobs: 0, recipes: 0, furniture: 0, photos: 0, tokenImpact: 0 },
+        enabled: false,
+        source: 'local',
+        isBuiltinNotebook: false,
+        fileCount: 0,
+        sizeBytes: 0,
+      });
+      warnings.push(`[${modId}] 目录名不合法，已跳过。`);
       continue;
     }
 
-    let rawPhotos: unknown[] = [];
-    let rawRecipes: unknown[] = [];
-    const photosFile = join(modDir, 'photos.json');
-    const recipesFile = join(modDir, 'recipes.json');
-    if (existsSync(photosFile)) {
-      try {
-        const p = JSON.parse(readFileSync(photosFile, 'utf8'));
-        if (Array.isArray(p?.photos)) rawPhotos = p.photos;
-      } catch {
-        warnings.push(`[${modId}] photos.json JSON 格式有误，已忽略。`);
-      }
+    if (!Object.prototype.hasOwnProperty.call(enabledMap.packs, modId)) {
+      enabledMap.packs[modId] = { enabled: true, updatedAtMs: nowMs };
+      enabledDirty = true;
     }
-    if (existsSync(recipesFile)) {
-      try {
-        const r = JSON.parse(readFileSync(recipesFile, 'utf8'));
-        if (Array.isArray(r?.recipes)) rawRecipes = r.recipes;
-      } catch {
-        warnings.push(`[${modId}] recipes.json JSON 格式有误，已忽略。`);
-      }
-    }
+    const enabled = isNotebook ? true : enabledMap.packs[modId]?.enabled !== false;
+    const meta = readPackMeta(modDir);
+    const source: InstalledWorkshopPack['source'] = meta?.source ?? 'local';
 
-    const res = validateModPack({
-      modId,
-      modDir,
-      photos: rawPhotos,
-      recipes: rawRecipes,
-      knownIngredientIds,
-      ingredientPriceLookup,
-    });
-    mods.push(manifest);
-    photos.push(...res.validPhotos);
-    recipes.push(...res.validRecipes);
-    warnings.push(...res.warnings, ...res.rejectedReasons);
-    for (const ph of res.validPhotos) {
-      if (ph.degradedReason) {
-        degradedPhotos.push({ nsId: ph.nsId, title: ph.title, reason: ph.degradedReason });
+    try {
+      const st = lstatSync(modDir);
+      if (st.isSymbolicLink()) {
+        throw new Error('风物包根目录不允许为符号链接');
       }
+
+      const report = verifyPackDir(modDir, {
+        expectedModId: modId,
+        coreVersion: opts?.coreVersion || readCoreVersion(),
+        knownIngredientIds: coreIng.knownIds,
+        ingredientPriceLookup: coreIng.priceLookup,
+      });
+
+      const packErrors = [...report.errors];
+      const packWarnings = [...report.warnings];
+      let status: InstalledWorkshopPack['status'] = report.status;
+
+      // 跨包城市冲突检查（仅对已启用且非 error 的包执行）
+      if (enabled && status !== 'error') {
+        for (const c of report.validated.cities) {
+          if (claimedCityIds.has(c.id) || claimedCityNames.has(c.name)) {
+            packErrors.push(`城市「${c.name}(${c.id})」与先加载的已启用风物包重名冲突，本包已拒载。`);
+            status = 'error';
+            break;
+          }
+        }
+      }
+
+      const packRecord: InstalledWorkshopPack = {
+        modId,
+        manifest: report.manifest,
+        status,
+        errors: packErrors,
+        warnings: packWarnings,
+        summary: report.summary,
+        enabled,
+        source,
+        isBuiltinNotebook: isNotebook,
+        ...(meta?.installedAtMs ? { installedAtMs: meta.installedAtMs } : {}),
+        ...(meta?.checksum || report.sha256 ? { checksum: meta?.checksum || report.sha256 } : {}),
+        fileCount: report.fileCount,
+        sizeBytes: report.sizeBytes,
+      };
+      installedPacks.push(packRecord);
+
+      if (status === 'error') {
+        warnings.push(...packErrors.map((e) => `[${modId}] ${e}`));
+        continue;
+      }
+
+      if (!enabled) {
+        continue;
+      }
+
+      if (report.manifest) mods.push(report.manifest);
+      for (const c of report.validated.cities) {
+        claimedCityIds.add(c.id);
+        claimedCityNames.add(c.name);
+        cities.push(c);
+      }
+      specialties.push(...report.validated.specialties);
+      jobs.push(...report.validated.jobs);
+      recipes.push(...report.validated.recipes);
+      furniture.push(...report.validated.furniture);
+      photos.push(...report.validated.photos);
+      warnings.push(...packWarnings);
+
+      for (const ph of report.validated.photos) {
+        if (ph.degradedReason) {
+          degradedPhotos.push({ nsId: ph.nsId, title: ph.title, reason: ph.degradedReason });
+        }
+      }
+    } catch (e) {
+      const msg = `[${modId}] 加载风物包异常：${(e as Error).message}`;
+      installedPacks.push({
+        modId,
+        manifest: null,
+        status: 'error',
+        errors: [msg],
+        warnings: [],
+        summary: { cities: 0, jobs: 0, recipes: 0, furniture: 0, photos: 0, tokenImpact: 0 },
+        enabled: false,
+        source,
+        isBuiltinNotebook: isNotebook,
+        fileCount: 0,
+        sizeBytes: 0,
+      });
+      warnings.push(msg);
     }
   }
 
-  return { mods, photos, recipes, warnings, degradedPhotos };
+  if (enabledDirty) {
+    try {
+      writeEnabledMap(dataDir, enabledMap);
+    } catch { /* 只读环境兜底忽略 */ }
+  }
+
+  return {
+    mods,
+    installedPacks,
+    cities,
+    specialties,
+    jobs,
+    recipes,
+    furniture,
+    photos,
+    warnings,
+    degradedPhotos,
+  };
 }
+
+export function toggleWorkshopPack(
+  dataDir: string,
+  modId: string,
+  enabled: boolean,
+): { ok: boolean; reason?: string } {
+  const id = String(modId || '').trim();
+  if (id === PERSONAL_NOTEBOOK_MOD_ID && !enabled) {
+    return { ok: false, reason: '个人自创私房笔记本为系统内置保留目录，不支持停用。' };
+  }
+  if (!MOD_ID_RE.test(id) && id !== PERSONAL_NOTEBOOK_MOD_ID) {
+    return { ok: false, reason: `无效的风物包 ID：${id}` };
+  }
+  const modDir = join(modsRootDir(dataDir), id);
+  if (!existsSync(modDir)) {
+    return { ok: false, reason: `未找到已安装的风物包「${id}」。` };
+  }
+  const map = readEnabledMap(dataDir);
+  map.packs[id] = { enabled: Boolean(enabled), updatedAtMs: Date.now() };
+  writeEnabledMap(dataDir, map);
+  return { ok: true };
+}
+
+export function uninstallWorkshopPack(
+  dataDir: string,
+  modId: string,
+): { ok: boolean; reason?: string } {
+  const id = String(modId || '').trim();
+  if (id === PERSONAL_NOTEBOOK_MOD_ID) {
+    return { ok: false, reason: '个人自创私房笔记本为系统保留目录，不允许卸载。' };
+  }
+  if (!MOD_ID_RE.test(id)) {
+    return { ok: false, reason: `无效的风物包 ID：${id}` };
+  }
+  const root = resolve(modsRootDir(dataDir));
+  const targetDir = resolve(root, id);
+  if (!targetDir.startsWith(root + sep)) {
+    return { ok: false, reason: '目标路径越界，已拒绝卸载。' };
+  }
+  if (!existsSync(targetDir)) {
+    return { ok: false, reason: `未找到风物包「${id}」。` };
+  }
+  rmSync(targetDir, { recursive: true, force: true });
+  const map = readEnabledMap(dataDir);
+  delete map.packs[id];
+  writeEnabledMap(dataDir, map);
+  return { ok: true };
+}
+
+export function installWorkshopZip(input: {
+  dataDir: string;
+  filePath?: string;
+  base64?: string;
+  buffer?: Buffer;
+  fileName?: string;
+  source?: 'zip' | 'catalog';
+  expectedModId?: string;
+  expectedSha256?: string;
+  downloadUrl?: string;
+  coreVersion?: string;
+  knownIngredientIds?: ReadonlySet<string>;
+  ingredientPriceLookup?: (id: string) => number;
+}): {
+  ok: boolean;
+  modId?: string;
+  reason?: string;
+  localProtected?: boolean;
+  report?: PackVerifyReport;
+} {
+  let buf: Buffer;
+  try {
+    if (input.buffer && Buffer.isBuffer(input.buffer)) {
+      buf = input.buffer;
+    } else if (typeof input.base64 === 'string' && input.base64.trim()) {
+      const rawB64 = input.base64.trim().replace(/^data:[^;]+;base64,/, '');
+      if (rawB64.length > MAX_BASE64_ZIP_CHARS) {
+        return { ok: false, reason: '压缩包 Base64 数据超出 20 MB 安全上限，已拦截。' };
+      }
+      buf = Buffer.from(rawB64, 'base64');
+    } else if (typeof input.filePath === 'string' && input.filePath.trim()) {
+      buf = readFileSync(input.filePath.trim());
+    } else {
+      return { ok: false, reason: '请提供有效的 .zip 文件或压缩包数据。' };
+    }
+  } catch (e) {
+    return { ok: false, reason: `读取压缩包失败：${(e as Error).message}` };
+  }
+
+  if (buf.length === 0) {
+    return { ok: false, reason: '压缩包为空，无法导入。' };
+  }
+  if (buf.length > MAX_PACK_TOTAL_BYTES + 1024 * 1024) {
+    return { ok: false, reason: '压缩包体积超出 20 MB 安全上限，已拦截。' };
+  }
+
+  const actualSha = createHash('sha256').update(buf).digest('hex');
+  if (input.expectedSha256 && actualSha.toLowerCase() !== input.expectedSha256.trim().toLowerCase()) {
+    return {
+      ok: false,
+      reason: `安装包 SHA-256 校验失败（期望 ${input.expectedSha256.slice(0, 12)}…，实际 ${actualSha.slice(0, 12)}…），已拒绝安装。`,
+    };
+  }
+
+  const parsed = parseZipSafe(buf);
+  if (!parsed.ok) {
+    return { ok: false, reason: parsed.error || '压缩包未通过安全校验。' };
+  }
+
+  const modsRoot = modsRootDir(input.dataDir);
+  const stagingRoot = join(modsRoot, '.staging');
+  const tmpId = `stage-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const stageDir = join(stagingRoot, tmpId);
+  const backupDir = join(stagingRoot, `${tmpId}.bak`);
+
+  let keepBackupOnFailure = false;
+  try {
+    mkdirSync(stageDir, { recursive: true });
+    for (const ent of parsed.entries) {
+      const dest = resolve(stageDir, ent.path);
+      if (!dest.startsWith(resolve(stageDir) + sep)) {
+        return { ok: false, reason: `检测到路径越界条目：${ent.path}` };
+      }
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, ent.data);
+    }
+
+    const report = verifyPackDir(stageDir, {
+      expectedModId: input.expectedModId,
+      coreVersion: input.coreVersion || readCoreVersion(),
+      knownIngredientIds: input.knownIngredientIds,
+      ingredientPriceLookup: input.ingredientPriceLookup,
+    });
+
+    if (report.status === 'error' || !report.manifest) {
+      return {
+        ok: false,
+        reason: report.errors[0] || '风物包格式或安全校验未通过。',
+        report,
+      };
+    }
+
+    const modId = report.manifest.modId;
+    if (input.expectedModId && modId !== input.expectedModId) {
+      return {
+        ok: false,
+        reason: `安装包内的 modId（${modId}）与目标包 ID（${input.expectedModId}）不一致，已拒绝覆盖安装。`,
+        report,
+      };
+    }
+    if (modId === PERSONAL_NOTEBOOK_MOD_ID) {
+      return { ok: false, reason: '禁止覆盖系统保留目录 personal_notebook。', report };
+    }
+    if (!MOD_ID_RE.test(modId)) {
+      return { ok: false, reason: `风物包 modId「${modId}」不合规范。`, report };
+    }
+
+    const targetDir = join(modsRoot, modId);
+    const hasExisting = existsSync(targetDir);
+    if (hasExisting) {
+      try {
+        if (lstatSync(targetDir).isSymbolicLink()) {
+          return { ok: false, reason: `目标风物包目录「${modId}」为符号链接，已禁止覆盖。`, report };
+        }
+      } catch { /* ignore */ }
+    }
+    if (hasExisting && !existsSync(join(targetDir, '.workshop-meta.json'))) {
+      return {
+        ok: false,
+        localProtected: true,
+        reason: `检测到本地手工编写的同名风物包「${modId}」（不含工坊安装标记），已阻止覆盖以保护私有创作；如需改用工坊包请先改名或手动移走该目录。`,
+        report,
+      };
+    }
+
+    const meta: WorkshopPackMeta = {
+      schemaVersion: 1,
+      source: input.source === 'catalog' ? 'catalog' : 'zip',
+      installedAtMs: Date.now(),
+      checksum: actualSha,
+      version: report.manifest.version,
+      ...(input.downloadUrl ? { downloadUrl: input.downloadUrl } : {}),
+      ...(input.fileName ? { fileName: input.fileName } : {}),
+    };
+    writeFileSync(join(stageDir, '.workshop-meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+
+    // 原子替换：旧目录先退入备份位，新目录 rename 入正式位，失败立即回滚；若回滚也失败则保留备份目录
+    if (hasExisting) {
+      renameSync(targetDir, backupDir);
+      try {
+        renameSync(stageDir, targetDir);
+      } catch (e) {
+        let rolledBack = false;
+        try {
+          if (!existsSync(targetDir) && existsSync(backupDir)) {
+            renameSync(backupDir, targetDir);
+            rolledBack = true;
+          }
+        } catch { /* ignore */ }
+        if (!rolledBack) {
+          keepBackupOnFailure = true;
+          throw new Error(`安装替换失败且自动回滚失败，原风物包已保留在备份目录：${backupDir}（原因：${(e as Error).message}）`);
+        }
+        throw e;
+      }
+      try { rmSync(backupDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    } else {
+      renameSync(stageDir, targetDir);
+    }
+
+    const map = readEnabledMap(input.dataDir);
+    map.packs[modId] = { enabled: true, updatedAtMs: Date.now() };
+    writeEnabledMap(input.dataDir, map);
+
+    return { ok: true, modId, report };
+  } catch (e) {
+    return { ok: false, reason: `安装风物包失败：${(e as Error).message}` };
+  } finally {
+    try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (!keepBackupOnFailure) {
+      try { rmSync(backupDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 在线工坊索引拉取、缓存与 SHA-256 校验安装                            */
+/* ------------------------------------------------------------------ */
+
+function readCatalogCache(dataDir: string): { cachedAtMs?: number; generatedAt?: string; packs: OnlineCatalogPackEntry[] } {
+  const file = join(modsRootDir(dataDir), 'catalog-cache.json');
+  if (!existsSync(file)) return { packs: [] };
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as {
+      cachedAtMs?: number;
+      generatedAt?: string;
+      packs?: OnlineCatalogPackEntry[];
+    };
+    return {
+      cachedAtMs: Number(raw.cachedAtMs) || undefined,
+      generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : undefined,
+      packs: Array.isArray(raw.packs) ? raw.packs : [],
+    };
+  } catch {
+    return { packs: [] };
+  }
+}
+
+function normOnlineCatalogPacks(rawPacks: unknown): OnlineCatalogPackEntry[] {
+  if (!Array.isArray(rawPacks)) return [];
+  const out: OnlineCatalogPackEntry[] = [];
+  for (const item of rawPacks) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const o = item as Record<string, unknown>;
+    const modId = String(o.modId ?? '').trim();
+    const name = String(o.name ?? '').trim();
+    const version = String(o.version ?? '').trim();
+    const downloadUrl = String(o.downloadUrl ?? '').trim();
+    const sha256 = String(o.sha256 ?? '').trim().toLowerCase();
+    const urlChk = validateRemoteWorkshopUrl(downloadUrl);
+    if (!MOD_ID_RE.test(modId) || !name || !version || !urlChk.ok) continue;
+    const sumRaw = (o.summary && typeof o.summary === 'object' ? o.summary : {}) as Record<string, unknown>;
+    out.push({
+      modId,
+      name,
+      version,
+      ...(typeof o.author === 'string' ? { author: o.author } : {}),
+      ...(typeof o.description === 'string' ? { description: o.description } : {}),
+      ...(typeof o.minCoreVersion === 'string' ? { minCoreVersion: o.minCoreVersion } : {}),
+      ...(Array.isArray(o.tags) ? { tags: o.tags.map((t) => String(t)).filter(Boolean) } : {}),
+      tokenImpact: 0,
+      summary: {
+        cities: Math.max(0, Math.round(Number(sumRaw.cities) || 0)),
+        jobs: Math.max(0, Math.round(Number(sumRaw.jobs) || 0)),
+        recipes: Math.max(0, Math.round(Number(sumRaw.recipes) || 0)),
+        furniture: Math.max(0, Math.round(Number(sumRaw.furniture) || 0)),
+        photos: Math.max(0, Math.round(Number(sumRaw.photos) || 0)),
+        tokenImpact: 0,
+      },
+      sizeBytes: Math.max(0, Math.round(Number(o.sizeBytes) || 0)),
+      sha256,
+      downloadUrl,
+      ...(typeof o.updatedAt === 'string' ? { updatedAt: o.updatedAt } : {}),
+    });
+  }
+  return out;
+}
+
+export async function fetchWorkshopCatalog(opts: {
+  dataDir: string;
+  catalogUrl: string;
+  forceRefresh?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<OnlineCatalogResponse> {
+  const url = String(opts.catalogUrl || '').trim();
+  const cache = readCatalogCache(opts.dataDir);
+
+  if (!url) {
+    return {
+      ok: false,
+      offline: true,
+      fromCache: cache.packs.length > 0,
+      reason: '未配置工坊索引地址（workshopCatalogUrl 为空），已进入纯离线模式；本地目录与 .zip 导入照常可用。',
+      generatedAt: cache.generatedAt,
+      cachedAtMs: cache.cachedAtMs,
+      packs: cache.packs,
+    };
+  }
+  const catalogUrlCheck = validateRemoteWorkshopUrl(url);
+  if (!catalogUrlCheck.ok) {
+    return {
+      ok: false,
+      offline: true,
+      fromCache: cache.packs.length > 0,
+      reason: `工坊索引地址安全校验未通过：${catalogUrlCheck.reason}`,
+      generatedAt: cache.generatedAt,
+      cachedAtMs: cache.cachedAtMs,
+      packs: cache.packs,
+    };
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const rawBuf = await fetchWithSafeRedirectsAndLimit(catalogUrlCheck.url!, {
+      maxBytes: MAX_CATALOG_BYTES,
+      headers: { accept: 'application/json' },
+      signal: ctrl.signal,
+      fetchImpl: opts.fetchImpl,
+      maxRedirects: 3,
+    });
+    const json = JSON.parse(rawBuf.toString('utf8')) as { generatedAt?: string; packs?: unknown };
+    const packs = normOnlineCatalogPacks(json?.packs);
+    const cachedAtMs = Date.now();
+    try {
+      atomicWriteText(
+        join(modsRootDir(opts.dataDir), 'catalog-cache.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          cachedAtMs,
+          generatedAt: typeof json?.generatedAt === 'string' ? json.generatedAt : new Date(cachedAtMs).toISOString(),
+          packs,
+        }, null, 2),
+      );
+    } catch { /* ignore */ }
+    return {
+      ok: true,
+      offline: false,
+      fromCache: false,
+      generatedAt: typeof json?.generatedAt === 'string' ? json.generatedAt : undefined,
+      cachedAtMs,
+      packs,
+    };
+  } catch (e) {
+    const reason = (e as Error).name === 'AbortError'
+      ? '拉取在线工坊索引超时（>8 秒），已自动回退本地缓存。'
+      : `在线工坊暂不可达（${(e as Error).message}），已自动回退本地缓存。`;
+    return {
+      ok: false,
+      offline: true,
+      fromCache: cache.packs.length > 0,
+      reason,
+      generatedAt: cache.generatedAt,
+      cachedAtMs: cache.cachedAtMs,
+      packs: cache.packs,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function installFromWorkshopCatalog(opts: {
+  dataDir: string;
+  catalogUrl: string;
+  modId: string;
+  fetchImpl?: typeof fetch;
+  coreVersion?: string;
+  knownIngredientIds?: ReadonlySet<string>;
+  ingredientPriceLookup?: (id: string) => number;
+}): Promise<{
+  ok: boolean;
+  modId?: string;
+  reason?: string;
+  localProtected?: boolean;
+  report?: PackVerifyReport;
+}> {
+  const modId = String(opts.modId || '').trim();
+  if (!MOD_ID_RE.test(modId)) {
+    return { ok: false, reason: `无效的风物包 ID：${modId}` };
+  }
+
+  let cat = await fetchWorkshopCatalog({
+    dataDir: opts.dataDir,
+    catalogUrl: opts.catalogUrl,
+    fetchImpl: opts.fetchImpl,
+  });
+  let entry = cat.packs.find((p) => p.modId === modId);
+  if (!entry) {
+    return {
+      ok: false,
+      reason: cat.reason || `工坊市场索引中未找到「${modId}」。`,
+    };
+  }
+  if (!/^[a-f0-9]{64}$/i.test(entry.sha256)) {
+    return { ok: false, reason: `索引条目「${modId}」缺少有效的 64 位 SHA-256 校验值，已拒绝下载。` };
+  }
+  const dlCheck = validateRemoteWorkshopUrl(entry.downloadUrl);
+  if (!dlCheck.ok || !dlCheck.url) {
+    return { ok: false, reason: `索引条目「${modId}」下载地址安全校验未通过：${dlCheck.reason}` };
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15_000);
+  try {
+    const buf = await fetchWithSafeRedirectsAndLimit(dlCheck.url, {
+      maxBytes: MAX_PACK_TOTAL_BYTES + 1024 * 1024,
+      signal: ctrl.signal,
+      fetchImpl: opts.fetchImpl,
+      maxRedirects: 3,
+    });
+    return installWorkshopZip({
+      dataDir: opts.dataDir,
+      buffer: buf,
+      fileName: `${modId}-${entry.version}.zip`,
+      source: 'catalog',
+      expectedModId: modId,
+      expectedSha256: entry.sha256,
+      downloadUrl: dlCheck.url,
+      coreVersion: opts.coreVersion,
+      knownIngredientIds: opts.knownIngredientIds,
+      ingredientPriceLookup: opts.ingredientPriceLookup,
+    });
+  } catch (e) {
+    return {
+      ok: false,
+      reason: (e as Error).name === 'AbortError'
+        ? '下载风物包超时（>15 秒），请稍后重试。'
+        : `下载风物包失败：${(e as Error).message}`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 个人自创笔记本写入（保持向后兼容）                                   */
+/* ------------------------------------------------------------------ */
 
 export function savePersonalNotebookRecipe(input: {
   dataDir: string;
@@ -376,6 +1062,24 @@ export function savePersonalNotebookRecipe(input: {
   const saved = check.validRecipes[0];
   const idx = existing.findIndex((r) => String(r.id) === saved.id);
 
+  const toSavedRaw = (createdDate: string): ModCustomRecipeRaw => ({
+    id: saved.id,
+    kind: saved.kind,
+    ...(saved.station ? { station: saved.station } : {}),
+    name: saved.name,
+    tier: saved.tier,
+    ...(saved.requireEquipment ? { requireEquipment: saved.requireEquipment } : {}),
+    ...(saved.knowledgeReq ? { knowledgeReq: saved.knowledgeReq } : {}),
+    ingredients: saved.ingredients,
+    materialCostOwnCash: saved.materialCostOwnCash,
+    baseSellPrice: saved.baseSellPrice,
+    effects: saved.effects,
+    ...(saved.itemEffect ? { itemEffect: saved.itemEffect } : {}),
+    ...(saved.stallTrack ? { stallTrack: saved.stallTrack } : {}),
+    ...(saved.storyNote ? { storyNote: saved.storyNote } : {}),
+    createdDate,
+  });
+
   if (input.mode === 'create') {
     if (idx >= 0) {
       return { ok: false, reason: `个人笔记本里已有「${saved.id}」，如需修改请传 mode="overwrite"。` };
@@ -387,7 +1091,7 @@ export function savePersonalNotebookRecipe(input: {
     if (todayCreated >= PERSONAL_NOTEBOOK_DAILY_CAP) {
       return { ok: false, reason: `今天已在个人笔记本新记了 ${PERSONAL_NOTEBOOK_DAILY_CAP} 条方子，留点灵感明天再写。` };
     }
-    existing.push({ ...input.recipe, id: saved.id, baseSellPrice: saved.baseSellPrice, effects: saved.effects, createdDate: input.dateKey });
+    existing.push(toSavedRaw(input.dateKey));
   } else {
     if (idx < 0) {
       if (existing.length >= PERSONAL_NOTEBOOK_MAX_RECIPES) {
@@ -397,16 +1101,9 @@ export function savePersonalNotebookRecipe(input: {
       if (todayCreated >= PERSONAL_NOTEBOOK_DAILY_CAP) {
         return { ok: false, reason: `今天已在个人笔记本新记了 ${PERSONAL_NOTEBOOK_DAILY_CAP} 条方子，留点灵感明天再写。` };
       }
-      existing.push({ ...input.recipe, id: saved.id, baseSellPrice: saved.baseSellPrice, effects: saved.effects, createdDate: input.dateKey });
+      existing.push(toSavedRaw(input.dateKey));
     } else {
-      existing[idx] = {
-        ...existing[idx],
-        ...input.recipe,
-        id: saved.id,
-        baseSellPrice: saved.baseSellPrice,
-        effects: saved.effects,
-        createdDate: existing[idx].createdDate ?? input.dateKey,
-      };
+      existing[idx] = toSavedRaw(existing[idx].createdDate ?? input.dateKey);
     }
   }
 
@@ -429,9 +1126,93 @@ export function savePersonalNotebookRecipe(input: {
   return { ok: true, saved, warnings: check.warnings };
 }
 
-/**
- * 将核心菜谱/工作台配方与已校验工坊配方合并，统一返回可展示/可下厨的合并视图。
- */
+/* ------------------------------------------------------------------ */
+/* 五大统一合并注册表出口 + 停用/卸载零坏档优雅降级                      */
+/* ------------------------------------------------------------------ */
+
+export interface MergedCityOption extends TownView {
+  modId?: string;
+  nsId?: string;
+  archetype?: string;
+  climateBand?: string;
+  isWorkshop?: boolean;
+}
+
+export function modCityToTownView(c: ModCityDef): MergedCityOption {
+  return {
+    id: c.nsId,
+    nsId: c.nsId,
+    modId: c.modId,
+    name: c.name,
+    origin: c.intro,
+    streets: c.streets.map((s) => s.name),
+    streetProfiles: c.streets,
+    rules: c.rules.length ? c.rules : ['风物顺时而食', '明码实价'],
+    custom: true,
+    source: 'own',
+    archetype: c.archetype,
+    climateBand: c.climateBand,
+    isWorkshop: true,
+  };
+}
+
+export function getMergedCities(catalog: WorkshopCatalog): MergedCityOption[] {
+  return [
+    { ...BUILTIN_TOWN, isWorkshop: false },
+    ...catalog.cities.map(modCityToTownView),
+  ];
+}
+
+export function getMergedSpecialties(
+  coreSpecialties: readonly SpecialtyDef[],
+  catalog: WorkshopCatalog,
+): SpecialtyDef[] {
+  return [...coreSpecialties, ...catalog.specialties];
+}
+
+export function getMergedJobs(
+  coreJobs: readonly JobDef[],
+  catalog: WorkshopCatalog,
+): JobDef[] {
+  return [...coreJobs, ...catalog.jobs];
+}
+
+export function getMergedFurniture(
+  coreFurniture: readonly HomeDecorItemDef[],
+  catalog: WorkshopCatalog,
+): HomeDecorItemDef[] {
+  return [...coreFurniture, ...catalog.furniture];
+}
+
+export function getMergedPhotos(catalog: WorkshopCatalog): ModPhotoBlock[] {
+  return [...catalog.photos];
+}
+
+export function readWorkshopPhotoDataUrl(dataDir: string, photo: ModPhotoBlock): string | null {
+  if (!photo.assetAvailable || !photo.assetFile) return null;
+  try {
+    const modDir = join(modsRootDir(dataDir), photo.modId);
+    const rootAbs = resolve(modDir);
+    const fullPath = resolve(rootAbs, photo.assetFile);
+    if (!fullPath.startsWith(rootAbs + sep)) return null;
+    const rootReal = realpathSync(rootAbs);
+    const fullReal = realpathSync(fullPath);
+    if (!fullReal.startsWith(rootReal + sep)) return null;
+    const st = lstatSync(fullReal);
+    if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > MAX_IMAGE_BYTES) return null;
+    const ext = extname(fullReal).toLowerCase();
+    if (!IMAGE_PACK_EXTS.has(ext)) return null;
+    const mime = ext === '.jpg' || ext === '.jpeg'
+      ? 'image/jpeg'
+      : ext === '.webp'
+        ? 'image/webp'
+        : 'image/png';
+    return `data:${mime};base64,${readFileSync(fullReal).toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
 export function getMergedRecipes(
   coreRecipes: readonly RecipeDef[],
   coreWorkbench: readonly WorkbenchRecipeDef[],
@@ -477,6 +1258,17 @@ export function getMergedRecipes(
       )
         ? mr.stallTrack
         : (st === 'music_studio' ? 'music_media' : st === 'art_atelier' ? 'art_print' : 'craft');
+      const baseEff = mr.itemEffect ?? {
+        moodDelta: {
+          ...(mr.effects.cozy ? { cozy: mr.effects.cozy } : {}),
+          ...(mr.effects.focus ? { focus: mr.effects.focus } : {}),
+          ...(mr.effects.pride ? { pride: mr.effects.pride } : {}),
+        },
+        portable: st !== 'agro',
+        displayableInCabinet: st === 'music_studio' || st === 'art_atelier' || st === 'weave' || st === 'book',
+        ...(mr.effects.hunger > 0 ? { foodGain: Math.min(20, mr.effects.hunger) } : {}),
+      };
+      const reqEq = Array.isArray(mr.requireEquipment) ? mr.requireEquipment : [];
       modWb.push({
         id: mr.nsId,
         nsId: mr.nsId,
@@ -486,26 +1278,19 @@ export function getMergedRecipes(
         domain,
         name: mr.name,
         aliases: [mr.id],
-        unlockAny: (mr.requireEquipment ?? []).map((eq) => ({ equip: eq })),
+        unlockAny: reqEq.map((eq) => ({ equip: eq })),
+        ...(mr.knowledgeReq && Object.keys(mr.knowledgeReq).length > 0 ? { knowledgeReq: mr.knowledgeReq } : {}),
         ingredients: mr.ingredients.map((i) => ({ label: i.id, anyOf: [i.id], qty: i.qty })),
         materialCost: mr.materialCostOwnCash,
         minutes: 30,
         energyCost: 8,
         suggestedPrice: mr.baseSellPrice,
         stallCategory,
-        effect: {
-          moodDelta: {
-            ...(mr.effects.cozy ? { cozy: mr.effects.cozy } : {}),
-            ...(mr.effects.focus ? { focus: mr.effects.focus } : {}),
-            ...(mr.effects.pride ? { pride: mr.effects.pride } : {}),
-          },
-          portable: st !== 'agro',
-          displayableInCabinet: st === 'music_studio' || st === 'art_atelier' || st === 'weave' || st === 'book',
-          ...(mr.effects.hunger > 0 ? { foodGain: mr.effects.hunger } : {}),
-        },
+        effect: baseEff,
         note: mr.storyNote || '创意工坊定制工作台配方',
       });
     } else {
+      const reqEq = Array.isArray(mr.requireEquipment) ? mr.requireEquipment : [];
       modDishes.push({
         id: mr.nsId,
         nsId: mr.nsId,
@@ -514,10 +1299,11 @@ export function getMergedRecipes(
         aliases: [mr.id],
         tier: mr.tier,
         minutes: 25,
-        fuelCost: Math.max(1, mr.materialCostOwnCash || 4),
-        foodGain: Math.max(12, mr.effects.hunger || 20),
+        fuelCost: Math.max(1, mr.materialCostOwnCash),
+        foodGain: mr.effects.hunger > 0 ? Math.max(12, mr.effects.hunger) : 0,
         funGain: Math.max(4, (mr.effects.cozy || 0) + (mr.effects.pride || 0)),
-        needEquip: mr.requireEquipment?.[0],
+        needEquip: reqEq[0],
+        ...(mr.knowledgeReq && Object.keys(mr.knowledgeReq).length > 0 ? { knowledgeReq: mr.knowledgeReq } : {}),
         suggestedPrice: mr.baseSellPrice,
         ingredients: mr.ingredients.map((i) => ({ label: i.id, anyOf: [i.id], qty: i.qty })),
         moodText: `端出私房定制「${mr.name}」，吃得满足又顺心`,
@@ -533,24 +1319,80 @@ export function getMergedRecipes(
 }
 
 /**
- * 删包容错：如果工作台产出或照片墙曾引用已卸载的 `mod:<modId>:<id>`，将其标注为只读纪念归档，不崩溃。
+ * 若当前存档居住在工坊城市包里，而该包已停用或卸载，平滑迁回默认主城「兰州」并记 1 条去重公告。
+ */
+export function reconcileWorkshopCityFallback(
+  state: {
+    workshopTownId?: string;
+    street?: string;
+    home?: { street?: string };
+    noticeBoard?: NoticeBoardItem[];
+  },
+  catalog: WorkshopCatalog,
+  nowMs: number,
+): { fellBack: boolean; oldCityId?: string } {
+  const curId = String(state.workshopTownId ?? '').trim();
+  if (!curId) return { fellBack: false };
+  const liveCity = catalog.cities.find((c) => c.nsId === curId || c.id === curId || c.name === curId);
+  if (liveCity) return { fellBack: false };
+
+  state.workshopTownId = '';
+  state.street = '';
+  if (state.home) state.home.street = '';
+  const dedupeKey = `workshop_city_fallback_${curId}`;
+  state.noticeBoard = pushNotice(state.noticeBoard ?? [], {
+    category: 'town',
+    title: '原居住工坊城市已停用，已平滑迁回兰州',
+    body: `你原本所在的工坊城市（${curId}）所属风物包已停用或移除，已自动为你迁回默认主城「兰州」，资产、资质、库存与日记均已完整保留。`,
+    createdAtMs: nowMs,
+    dedupeKey,
+  }, nowMs);
+  return { fellBack: true, oldCityId: curId };
+}
+
+/**
+ * 停用/删包容错：对已失效的 `mod:<modId>:<id>` 展柜/作品仓条目标注只读纪念归档；
+ * 若对应风物包重新启用，自动恢复可动用状态，不丢任何资产。
  */
 export function archiveMissingModReferences(
   state: {
     homeDecor?: { photoWallIds?: string[]; honorCabinet?: { id: string; title: string; kind: string; archived?: boolean; note?: string }[] };
-    workOutputs?: { id: string; name: string; archived?: boolean }[];
+    workOutputs?: { id: string; jobId?: string; recipeId?: string; name: string; archived?: boolean }[];
   },
   catalog: WorkshopCatalog,
 ): void {
   const livePhotoIds = new Set(catalog.photos.map((p) => p.nsId));
+  const liveRecipeIds = new Set(catalog.recipes.map((r) => r.nsId));
+  const liveJobIds = new Set(catalog.jobs.map((j) => j.nsId));
+
   if (state.homeDecor?.honorCabinet) {
     for (const slot of state.homeDecor.honorCabinet) {
-      if (slot.id.startsWith('mod:') && !livePhotoIds.has(slot.id)) {
+      if (!slot.id.startsWith('mod:')) continue;
+      const alive = livePhotoIds.has(slot.id) || liveRecipeIds.has(slot.id) || liveJobIds.has(slot.id);
+      if (!alive) {
         slot.archived = true;
         if (!slot.note?.includes('只读纪念归档')) {
           slot.note = `${slot.note ? `${slot.note} · ` : ''}原风物包已移除（只读纪念归档）`;
         }
+      } else if (slot.archived) {
+        slot.archived = false;
+        if (slot.note) {
+          slot.note = slot.note.replace(/(?:\s*·\s*)?原风物包已移除（只读纪念归档）/g, '').trim() || undefined;
+        }
       }
+    }
+  }
+
+  if (state.workOutputs) {
+    for (const item of state.workOutputs) {
+      const key = item.jobId && item.jobId.startsWith('mod:')
+        ? item.jobId
+        : item.recipeId && item.recipeId.startsWith('mod:')
+          ? item.recipeId
+          : (item.id.startsWith('mod:') ? item.id : '');
+      if (!key) continue;
+      const alive = liveRecipeIds.has(key) || liveJobIds.has(key);
+      item.archived = !alive;
     }
   }
 }

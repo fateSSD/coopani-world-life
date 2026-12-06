@@ -139,6 +139,11 @@ export const HOME_GLOBAL_CAPS = {
   loadRelief: 0.25,
   knowledgeEfficiency: 0.20,
   craftQualityBonus: 0.18,
+  moodRecoveryBonus: 0.45,
+  foodEfficiencyBonus: 0.30,
+  cookTimeRelief: 0.35,
+  feastPriceBonus: 0.25,
+  pantryFreshnessBonus: 1.0,
 } as const;
 
 export interface HonorCabinetEntry {
@@ -155,6 +160,7 @@ export interface HomeDecorState {
   honorCabinet: HonorCabinetEntry[];
   photoWallIds: string[];
   legacyKitchenSlots?: string[];
+  archivedOwnedMeta?: Record<string, { name: string; room: HomeRoomId; slot: HomeSlotId; modId: string }>;
 }
 
 export function freshHomeDecor(): HomeDecorState {
@@ -164,22 +170,55 @@ export function freshHomeDecor(): HomeDecorState {
     honorCabinet: [],
     photoWallIds: [],
     legacyKitchenSlots: [],
+    archivedOwnedMeta: {},
   };
 }
 
-export function normHomeDecor(raw: unknown, legacyGear: readonly string[] = []): HomeDecorState {
-  const validIds = new Set(HOME_DECOR_CATALOG.map((x) => x.id));
+export function normHomeDecor(
+  raw: unknown,
+  legacyGear: readonly string[] = [],
+  extraCatalog?: readonly HomeDecorItemDef[],
+): HomeDecorState {
+  const coreIds = new Set(HOME_DECOR_CATALOG.map((x) => x.id));
+  const extraIds = new Set((extraCatalog ?? []).map((x) => x.id));
+  const activeIds = new Set<string>([...coreIds, ...extraIds]);
   const o = (raw && typeof raw === 'object') ? (raw as Partial<HomeDecorState>) : {};
   const ownedIds = Array.isArray(o.ownedIds)
-    ? [...new Set(o.ownedIds.filter((id): id is string => typeof id === 'string' && validIds.has(id)))]
+    ? [...new Set(o.ownedIds.filter((id): id is string => (
+        typeof id === 'string' && (activeIds.has(id) || id.startsWith('mod:'))
+      )))]
     : [];
   const ownedSet = new Set(ownedIds);
   const placed: Partial<Record<`${HomeRoomId}.${HomeSlotId}`, string>> = {};
   if (o.placed && typeof o.placed === 'object') {
     for (const [k, v] of Object.entries(o.placed)) {
-      if (typeof v === 'string' && ownedSet.has(v)) {
+      if (typeof v !== 'string' || !ownedSet.has(v)) continue;
+      // 传入 extraCatalog 时，仅保留当前仍活跃（核心或已启用工坊包）的摆放，已停用/删除风物包家具自动空出槽位但保留仓库所有权
+      const isActive = extraCatalog !== undefined ? activeIds.has(v) : (activeIds.has(v) || v.startsWith('mod:'));
+      if (isActive) {
         placed[k as `${HomeRoomId}.${HomeSlotId}`] = v;
       }
+    }
+  }
+  const archivedOwnedMeta: Record<string, { name: string; room: HomeRoomId; slot: HomeSlotId; modId: string }> = {};
+  if (o.archivedOwnedMeta && typeof o.archivedOwnedMeta === 'object' && !Array.isArray(o.archivedOwnedMeta)) {
+    for (const [id, meta] of Object.entries(o.archivedOwnedMeta)) {
+      if (!ownedSet.has(id) || !meta || typeof meta !== 'object') continue;
+      const m = meta as Record<string, unknown>;
+      if (typeof m.name === 'string' && typeof m.room === 'string' && typeof m.slot === 'string') {
+        archivedOwnedMeta[id] = {
+          name: m.name,
+          room: (m.room in HOME_ROOM_LABEL ? m.room : 'living_room') as HomeRoomId,
+          slot: (m.slot in HOME_SLOT_LABEL ? m.slot : 'decor') as HomeSlotId,
+          modId: typeof m.modId === 'string' ? m.modId : '',
+        };
+      }
+    }
+  }
+  for (const extra of extraCatalog ?? []) {
+    if (ownedSet.has(extra.id)) {
+      const mId = (extra as { modId?: string }).modId || extra.id.split(':')[1] || '';
+      archivedOwnedMeta[extra.id] = { name: extra.name, room: extra.room, slot: extra.slot, modId: mId };
     }
   }
   const legacyKitchenSlots = new Set<string>(
@@ -200,14 +239,19 @@ export function normHomeDecor(raw: unknown, legacyGear: readonly string[] = []):
     honorCabinet,
     photoWallIds,
     legacyKitchenSlots: [...legacyKitchenSlots],
+    archivedOwnedMeta,
   };
 }
 
-export function findHomeDecorItem(query: string): HomeDecorItemDef | null {
+export function findHomeDecorItem(
+  query: string,
+  extraCatalog?: readonly HomeDecorItemDef[],
+): HomeDecorItemDef | null {
   const q = String(query ?? '').trim().toLowerCase();
   if (!q) return null;
-  return HOME_DECOR_CATALOG.find((x) => x.id.toLowerCase() === q || x.name.toLowerCase() === q)
-    ?? HOME_DECOR_CATALOG.find((x) => x.name.toLowerCase().includes(q))
+  const merged = extraCatalog?.length ? [...HOME_DECOR_CATALOG, ...extraCatalog] : HOME_DECOR_CATALOG;
+  return merged.find((x) => x.id.toLowerCase() === q || x.name.toLowerCase() === q)
+    ?? merged.find((x) => x.name.toLowerCase().includes(q))
     ?? null;
 }
 
@@ -232,9 +276,13 @@ export interface ComputedHomePassives {
   placedItems: HomeDecorItemDef[];
 }
 
-export function computeHomePassiveBonuses(decor: HomeDecorState | undefined): ComputedHomePassives {
+export function computeHomePassiveBonuses(
+  decor: HomeDecorState | undefined,
+  extraCatalog?: readonly HomeDecorItemDef[],
+): ComputedHomePassives {
   const safe = decor ?? freshHomeDecor();
-  const byId = new Map(HOME_DECOR_CATALOG.map((x) => [x.id, x]));
+  const merged = extraCatalog?.length ? [...HOME_DECOR_CATALOG, ...extraCatalog] : HOME_DECOR_CATALOG;
+  const byId = new Map(merged.map((x) => [x.id, x]));
   const placedItems: HomeDecorItemDef[] = [];
   for (const id of Object.values(safe.placed)) {
     if (id && byId.has(id)) placedItems.push(byId.get(id)!);
@@ -307,11 +355,11 @@ export function computeHomePassiveBonuses(decor: HomeDecorState | undefined): Co
     loadRelief,
     knowledgeEfficiency,
     craftQualityBonus,
-    moodRecoveryBonus: Math.round(moodRecoveryBonus * 1000) / 1000,
-    foodEfficiencyBonus: Math.round(foodEfficiencyBonus * 1000) / 1000,
-    cookTimeRelief: Math.round(cookTimeRelief * 1000) / 1000,
-    feastPriceBonus: Math.round(feastPriceBonus * 1000) / 1000,
-    pantryFreshnessBonus: Math.round(pantryFreshnessBonus * 1000) / 1000,
+    moodRecoveryBonus: Math.min(HOME_GLOBAL_CAPS.moodRecoveryBonus, Math.round(moodRecoveryBonus * 1000) / 1000),
+    foodEfficiencyBonus: Math.min(HOME_GLOBAL_CAPS.foodEfficiencyBonus, Math.round(foodEfficiencyBonus * 1000) / 1000),
+    cookTimeRelief: Math.min(HOME_GLOBAL_CAPS.cookTimeRelief, Math.round(cookTimeRelief * 1000) / 1000),
+    feastPriceBonus: Math.min(HOME_GLOBAL_CAPS.feastPriceBonus, Math.round(feastPriceBonus * 1000) / 1000),
+    pantryFreshnessBonus: Math.min(HOME_GLOBAL_CAPS.pantryFreshnessBonus, Math.round(pantryFreshnessBonus * 1000) / 1000),
     honorSlotsUnlocked,
     photoWallSlotsUnlocked,
     petSlotsBonus,
@@ -319,8 +367,12 @@ export function computeHomePassiveBonuses(decor: HomeDecorState | undefined): Co
   };
 }
 
-export function placeHomeItem(decor: HomeDecorState, itemId: string): { ok: boolean; reason?: string; item?: HomeDecorItemDef } {
-  const item = findHomeDecorItem(itemId);
+export function placeHomeItem(
+  decor: HomeDecorState,
+  itemId: string,
+  extraCatalog?: readonly HomeDecorItemDef[],
+): { ok: boolean; reason?: string; item?: HomeDecorItemDef } {
+  const item = findHomeDecorItem(itemId, extraCatalog);
   if (!item) return { ok: false, reason: `未找到家居物品「${itemId}」。` };
   if (!decor.ownedIds.includes(item.id)) {
     return { ok: false, reason: `仓库里还没有「${item.name}」，需要先用自有资金置办。` };

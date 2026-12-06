@@ -1,0 +1,26 @@
+{
+  "furniture": [
+    {
+      "id": "cd_bamboo_table",
+      "room": "living_room",
+      "slot": "furniture",
+      "name": "川西竹编矮茶几",
+      "tier": "basic",
+      "price": 480,
+      "comfort": 8,
+      "effectText": "竹编清凉透气，居家心情自然衰减 -4%",
+      "bonuses": { "decayRelief": 0.04 }
+    },
+    {
+      "id": "cd_celadon_tea_set",
+      "room": "balcony",
+      "slot": "decor",
+      "name": "青瓷盖碗茶具组",
+      "tier": "advanced",
+      "price": 920,
+      "comfort": 14,
+      "effectText": "阳台慢饮阅读专注与惬意恢复 +8%",
+      "bonuses": { "moodRecoveryBonus": 0.08, "knowledgeEfficiency": 0.04 }
+    }
+  ]
+}

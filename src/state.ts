@@ -34,7 +34,7 @@
 import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
-import { type JobDef, findJob, defaultJob, certOf, certPrepScore, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
+import { type JobDef, findJob, mergeJobList, defaultJob, certOf, certPrepScore, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
@@ -771,6 +771,8 @@ export interface LifeState {
   lastJoinedTownAt?: string;
   /** Hub v1 模式当前驻留城镇 ID（面板迁居后跨重启持久化）。 */
   hubTownId?: string;
+  /** 本地创意工坊城市包当前居住城 ID（停用或删包时自动平滑迁回兰州）。 */
+  workshopTownId?: string;
   /** Hub v1 模式最近一次入册签名 `${hubUrl}|${townId}|${day}`。 */
   hubJoinedKey?: string;
   /** 菜园土地与种植槽状态（自带随住处升级 + 城郊租地）。 */
@@ -1211,6 +1213,10 @@ export interface AdvanceExt {
   streetMods?: StreetMods;
   /** 当前所在城市全局 Buff（Hub v1 传入，默认空）。 */
   townBuffs?: Record<string, number>;
+  /** 可选：合并后的职业列表（含已启用创意工坊包职业）。 */
+  extraJobs?: readonly JobDef[];
+  /** 可选：合并后的家具列表（含已启用创意工坊包家具）。 */
+  extraFurniture?: readonly HomeDecorItemDef[];
   /**
    * 她当地相对本机的分钟偏移（外面城市 +8、伦敦 −480 这种）。
    * 决定「她那一夜是几点到几点」。留空 = 按本机时区，与旧行为一致。
@@ -1331,6 +1337,7 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       createdAt: typeof o.createdAt === 'string' ? o.createdAt : '',
       ...(o.lockedInCabinet === true ? { lockedInCabinet: true } : {}),
       ...(o.nonResellable === true ? { nonResellable: true } : {}),
+      ...(o.archived === true ? { archived: true } : {}),
     });
   }
   return out.slice(-40);
@@ -1682,6 +1689,7 @@ export function freshState(now: Date = new Date()): LifeState {
     freshVegUntil: '',
     lastJoinedTownAt: '',
     hubTownId: '',
+    workshopTownId: '',
     hubJoinedKey: '',
     farm: freshFarm(),
     ranch: freshRanch(),
@@ -2031,6 +2039,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     freshVegUntil: typeof s.freshVegUntil === 'string' ? s.freshVegUntil : '',
     lastJoinedTownAt: typeof s.lastJoinedTownAt === 'string' ? s.lastJoinedTownAt : '',
     hubTownId: typeof s.hubTownId === 'string' ? s.hubTownId.trim() : '',
+    workshopTownId: typeof s.workshopTownId === 'string' ? s.workshopTownId.trim() : '',
     hubJoinedKey: typeof s.hubJoinedKey === 'string' ? s.hubJoinedKey.trim() : '',
     farm: normFarm(s.farm),
     ranch: normRanch(s.ranch),
@@ -2900,9 +2909,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.noticeBoard = normNoticeBoard(state.noticeBoard, to);
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, to);
   state.moodFacets = normMoodFacets(state.moodFacets);
-  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? [], ext?.extraFurniture);
   state.activeItemBuffs = pruneExpiredItemBuffs(state.activeItemBuffs, to);
-  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, to);
+  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, to, ext?.extraFurniture);
   const inTripNow = ext?.phase === 'traveling' || ext?.phase === 'staying' || Boolean(ext?.inTrip);
   const mfMods = moodFacetModifiers(state.moodFacets);
   const cycleBonuses: { groupKey: string; bonus: number; shiftsDone: number; windowDays: number }[] = [];
@@ -3066,7 +3075,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         if (actTask.kind === 'work') {
           const doneMins = Math.max(0, (hi - aFrom) / 60_000);
           const ratio = Math.min(1, doneMins / Math.max(1, actTask.minutes));
-          const def = findJob(actTask.id);
+          const def = findJob(actTask.id, mergeJobList(ext?.extraJobs));
           let earned = Math.round(actTask.workPay ?? 0);
           let gradeLabel: string | undefined;
           let gradeText: string | undefined;
@@ -4076,8 +4085,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           delete state.certVerifiedAt[certName];
           delete state.certWarnedCycle[certName];
           if (state.certExpiredPendingRenew) delete state.certExpiredPendingRenew[certName];
-          const curDef = (state.job.id ? findJob(state.job.id) : null)
-            ?? (state.job.what ? findJob(state.job.what) : null);
+          const mergedJobsForCert = mergeJobList(ext?.extraJobs);
+          const curDef = (state.job.id ? findJob(state.job.id, mergedJobsForCert) : null)
+            ?? (state.job.what ? findJob(state.job.what, mergedJobsForCert) : null);
           if (curDef?.cert === certName) {
             state.job.id = '';
             state.job.what = '';
@@ -5269,6 +5279,7 @@ export function applyWork(
   phase: 'home' | 'staying' | 'traveling' = 'home',
   streetMods?: StreetMods,
   currentCity = '兰州',
+  extraJobs?: readonly JobDef[],
 ): WorkResult {
   if (isBusy(state, now)) {
     return {
@@ -5310,9 +5321,10 @@ export function applyWork(
   }
 
   const told = String(what || '').trim();
+  const mergedJobs = mergeJobList(extraJobs);
   const def = told
-    ? findJob(told)
-    : ((state.job.id ? findJob(state.job.id) : null) ?? (state.job.what ? findJob(state.job.what) : null));
+    ? findJob(told, mergedJobs)
+    : ((state.job.id ? findJob(state.job.id, mergedJobs) : null) ?? (state.job.what ? findJob(state.job.what, mergedJobs) : null));
 
   let pay: number;
   let skillMult = 1;
@@ -5368,6 +5380,15 @@ export function applyWork(
       debitWallet(state, { amount: mat, scope: 'own_only' });
     }
   } else {
+    if (!told && state.job.id.startsWith('mod:')) {
+      return {
+        ok: false,
+        reason: '原常做工坊岗位所属风物包已停用或移除，请先用 life_work(action="list") 改选其他岗位。',
+        earned: 0,
+        cash: state.money.cash,
+        vitals: state.vitals,
+      };
+    }
     if (phase !== 'home') {
       return {
         ok: false,
@@ -5562,10 +5583,11 @@ export function applySwitchJob(
   now: Date,
   phase: 'home' | 'staying' | 'traveling' = 'home',
   currentCity = '兰州',
+  extraJobs?: readonly JobDef[],
 ): SwitchJobResult {
   const told = String(what || '').trim();
   if (!told) return { ok: false, reason: '请传入要切换的岗位名称或 id（不知道可接哪些先用 action="list" 查看）。' };
-  const def = findJob(told);
+  const def = findJob(told, mergeJobList(extraJobs));
   if (!def) {
     return { ok: false, reason: `没找到「${told}」这个正式工种（零工无需切换，明天直接干即可）；请先调用 \`life_work(action="list")\` 查看可切换岗位。` };
   }
@@ -5651,6 +5673,15 @@ export function jobGate(
   }
   if (def.days && state.job.days < def.days) {
     return `「${def.name}」要出过 ${def.days} 天工，你才 ${state.job.days} 天。先干几天不要证的活。`;
+  }
+  if (def.knowledgeReq) {
+    for (const [kd, need] of Object.entries(def.knowledgeReq)) {
+      if (!need || need <= 0) continue;
+      const cur = Math.floor(Number(state.knowledgeSystem?.allocated?.[kd as KnowledgeDomain] ?? 0));
+      if (cur < need) {
+        return `「${def.name}」需要${KNOWLEDGE_DOMAIN_LABEL[kd as KnowledgeDomain] ?? kd}学识达到 ${need}（当前 ${cur}）。`;
+      }
+    }
   }
   return null;
 }
@@ -6199,6 +6230,7 @@ export function applyBuySpecialty(
   what: string,
   currentCity: string,
   now: Date,
+  extraSpecialties?: readonly SpecialtyDef[],
 ): BuySpecialtyResult {
   if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '买城里特产'), paid: 0, cash: state.money.cash };
   const sickR = sickRefusal(state, now, '出门买特产');
@@ -6207,15 +6239,15 @@ export function applyBuySpecialty(
   const normCity = normalizeCityName(currentCity);
   const q = String(what || '').trim();
   if (!q) {
-    const list = specialtiesForCity(normCity).map((s) => `${s.name}(${s.price}元/${s.charges ?? 1}次)`).join('、');
+    const list = specialtiesForCity(normCity, undefined, extraSpecialties).map((s) => `${s.name}(${s.price}元/${s.charges ?? 1}次)`).join('、');
     return { ok: false, reason: `${normCity}特产铺在售：${list}。`, paid: 0, cash: state.money.cash };
   }
 
-  const spec = findSpecialty(q, normCity);
+  const spec = findSpecialty(q, normCity, extraSpecialties);
   if (!spec) {
     return {
       ok: false,
-      reason: `${normCity}本地特产铺没找着「${q}」。今天在售：${specialtiesForCity(normCity).map((s) => s.name).join('、')}。`,
+      reason: `${normCity}本地特产铺没找着「${q}」。今天在售：${specialtiesForCity(normCity, undefined, extraSpecialties).map((s) => s.name).join('、')}。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -6308,6 +6340,7 @@ export function applyUseSpecialty(
   state: LifeState,
   what: string,
   now: Date,
+  extraSpecialties?: readonly SpecialtyDef[],
 ): UseSpecialtyResult {
   if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '享用特产') };
 
@@ -6317,19 +6350,20 @@ export function applyUseSpecialty(
     ? bag[0]
     : (bag.find((b) => b.id === q || b.name === q) ?? bag.find((b) => b.name.includes(q) || q.includes(b.name)));
   let pantryHit: PantryItem | undefined;
-  let spec = hit ? (findSpecialty(hit.id) ?? findSpecialty(hit.name)) : null;
+  let spec = hit ? (findSpecialty(hit.id, undefined, extraSpecialties) ?? findSpecialty(hit.name, undefined, extraSpecialties)) : null;
 
   if (!hit) {
+    const mergedSpecs = extraSpecialties?.length ? [...CITY_SPECIALTIES, ...extraSpecialties] : CITY_SPECIALTIES;
     const dualPantry = (state.pantry ?? []).filter((p) => {
       if (p.qty <= 0) return false;
-      const sDef = findSpecialty(p.name) ?? CITY_SPECIALTIES.find((x) => x.pantryId === p.itemId && x.useMode === 'snack_or_pantry');
+      const sDef = findSpecialty(p.name, undefined, extraSpecialties) ?? mergedSpecs.find((x) => x.pantryId === p.itemId && x.useMode === 'snack_or_pantry');
       return Boolean(sDef && sDef.useMode === 'snack_or_pantry');
     });
     pantryHit = !q
       ? dualPantry[0]
       : (dualPantry.find((p) => p.itemId === q || p.name === q) ?? dualPantry.find((p) => p.name.includes(q) || q.includes(p.name)));
     if (pantryHit) {
-      spec = findSpecialty(pantryHit.name) ?? CITY_SPECIALTIES.find((x) => x.pantryId === pantryHit!.itemId && x.useMode === 'snack_or_pantry') ?? null;
+      spec = findSpecialty(pantryHit.name, undefined, extraSpecialties) ?? mergedSpecs.find((x) => x.pantryId === pantryHit!.itemId && x.useMode === 'snack_or_pantry') ?? null;
     }
   }
 
@@ -7184,7 +7218,7 @@ export function snapshot(
   now: Date,
   weatherOverride?: ExternalWeatherOverride | null,
   city?: CitySceneContext & { modeId?: string },
-  opts?: { sceneOpts?: CitySceneOptions; modeId?: string },
+  opts?: { sceneOpts?: CitySceneOptions; modeId?: string; extraFurniture?: readonly HomeDecorItemDef[] },
 ): Snapshot {
   const low = (Object.keys(state.vitals) as VitalKey[])
     .filter((k) => state.vitals[k] < LOW)
@@ -7366,14 +7400,14 @@ export function snapshot(
     moodFacets: normMoodFacets(state.moodFacets),
     mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets)),
     rhythmPrefs: normRhythmPrefs(state.rhythmPrefs),
-    homeDecor: normHomeDecor(state.homeDecor, state.gear ?? []),
+    homeDecor: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture),
     jobCycleProgress: state.jobCycleProgress ?? {},
-    activeItemBuffs: computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime()).activeBuffs.map((b) => ({
+    activeItemBuffs: computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture).activeBuffs.map((b) => ({
       ...b,
       remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - now.getTime()) / 3_600_000) * 10) / 10),
     })),
     effectivePassives: (() => {
-      const ep = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime());
+      const ep = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture);
       return {
         decayRelief: ep.decayRelief,
         loadRelief: ep.loadRelief,
@@ -7420,10 +7454,11 @@ export function applyBuyHomeItem(
   state: LifeState,
   itemIdOrName: string,
   now: Date,
+  extraCatalog?: readonly HomeDecorItemDef[],
 ): { ok: boolean; reason?: string; item?: HomeDecorItemDef; placed?: boolean; paid: number; cash: number } {
   reconcileExternalCashMutation(state.money);
-  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
-  const item = findHomeDecorItem(itemIdOrName);
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? [], extraCatalog);
+  const item = findHomeDecorItem(itemIdOrName, extraCatalog);
   if (!item) {
     return { ok: false, reason: `未找到家居物品「${itemIdOrName}」。`, paid: 0, cash: state.money.cash };
   }
@@ -7446,6 +7481,15 @@ export function applyBuyHomeItem(
     };
   }
   state.homeDecor.ownedIds.push(item.id);
+  if (item.id.startsWith('mod:')) {
+    state.homeDecor.archivedOwnedMeta = state.homeDecor.archivedOwnedMeta ?? {};
+    state.homeDecor.archivedOwnedMeta[item.id] = {
+      name: item.name,
+      room: item.room,
+      slot: item.slot,
+      modId: (item as { modId?: string }).modId || item.id.split(':')[1] || '',
+    };
+  }
   const slotKey = `${item.room}.${item.slot}` as const;
   let placed = false;
   if (!state.homeDecor.placed[slotKey]) {
@@ -7454,7 +7498,7 @@ export function applyBuyHomeItem(
   }
   clearMatchingWantAndPending(state, [item.name]);
   state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { cozy: 5, pride: 3 });
-  const hb = computeHomePassiveBonuses(state.homeDecor);
+  const hb = computeHomePassiveBonuses(state.homeDecor, extraCatalog);
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
@@ -7468,11 +7512,12 @@ export function applyPlaceHomeItem(
   state: LifeState,
   itemIdOrName: string,
   now: Date,
+  extraCatalog?: readonly HomeDecorItemDef[],
 ): { ok: boolean; reason?: string; item?: HomeDecorItemDef } {
-  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
-  const res = placeHomeItem(state.homeDecor, itemIdOrName);
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? [], extraCatalog);
+  const res = placeHomeItem(state.homeDecor, itemIdOrName, extraCatalog);
   if (!res.ok) return res;
-  const hb = computeHomePassiveBonuses(state.homeDecor);
+  const hb = computeHomePassiveBonuses(state.homeDecor, extraCatalog);
   state.mood = computeTotalMood(state.moodFacets ?? defaultMoodFacets(), {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
