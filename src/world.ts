@@ -10709,6 +10709,45 @@ export class LifeWorld implements World {
             ...marketPayload(),
           };
         }
+        if (method === 'postStall') {
+          /*
+           * 面板帮她摆摊（2026-12-06 Mr.Q 提的）。
+           *
+           * 原来面板只能「下架」和「租档位」，挂新摊只能她自己在对话里调
+           * `life_stall(action="post")` —— 用户看得见摊子空了，却没法直接补货。
+           *
+           * **不另写一套流程**：直接走同一个工具。备料、扣本钱、写本地台账、
+           * 上传 Hub、刷新缓存全在它里面；这里再抄一遍，两边口径迟早打架。
+           */
+          const generation = this.stateGeneration;
+          const item = String(raw?.item ?? '').trim();
+          if (!item) return { ok: false, reason: '要摆什么？写个商品名。', ...marketPayload() };
+          if (!this.hasRemoteServer()) {
+            return { ok: false, reason: '还没配置鱼市街服务器，摆不了摊。', ...marketPayload() };
+          }
+          const priceN = Number(raw?.price);
+          const stockN = Number(raw?.stock);
+          const stallTool = this.tools().find((t) => t.name === 'life_stall');
+          if (!stallTool) return { ok: false, reason: '摊位功能这会儿不可用。', ...marketPayload() };
+          const res = await stallTool.handler({
+            action: 'post',
+            item,
+            ...(Number.isFinite(priceN) && priceN > 0 ? { price: priceN } : {}),
+            ...(Number.isFinite(stockN) && stockN > 0 ? { stock: Math.round(stockN) } : {}),
+          });
+          if (generation !== this.stateGeneration) {
+            return { ok: false, reason: '生活档案刚刚被清理，这次摆摊已取消。', ...marketPayload() };
+          }
+          const text = String((res as { text?: string })?.text ?? '').trim();
+          /* 成功回执固定以这句开头（`life_stall` 的 post 分支），其余一律当失败原文透出来。 */
+          const posted = text.startsWith('摊子挂上鱼市街');
+          return {
+            ok: posted,
+            message: text || (posted ? '已摆上摊 ✓' : '没能摆上摊。'),
+            ...(posted ? {} : { reason: text || '没能摆上摊。' }),
+            ...marketPayload(),
+          };
+        }
         if (method === 'rentBooth') {
           const generation = this.stateGeneration;
           const tier = String(raw?.tier ?? '').trim();
@@ -10729,20 +10768,32 @@ export class LifeWorld implements World {
           }
           const r = applyRentStallBooth(this.state, tier, now, { byUser: true });
           if (!r.ok) return { ok: false, reason: r.reason || '租用高级摊位没成功', ...marketPayload() };
-          appendLedger(this.opts.dataDir, {
-            id: `stall-booth-ui-${now.getTime().toString(36)}`,
-            ts: now.toISOString(),
-            kind: 'expense',
-            amount: r.paid,
-            source: 'life_stall_booth',
-            payee: '鱼市街摊位管理处',
-            note: `面板租用/续期「${r.label}」（${r.maxSlots}格/7天）`,
-          });
+          /* 退回免费档不花钱（paid=0）—— 不能记一条 ¥0 的支出，账本会多出一笔看不懂的空账。 */
+          if (r.paid > 0) {
+            appendLedger(this.opts.dataDir, {
+              id: `stall-booth-ui-${now.getTime().toString(36)}`,
+              ts: now.toISOString(),
+              kind: 'expense',
+              amount: r.paid,
+              source: 'life_stall_booth',
+              payee: '鱼市街摊位管理处',
+              note: `面板租用/续期「${r.label}」（${r.maxSlots}格/7天）`,
+            });
+          }
           this.saveDeliveredState();
           this.broadcastLife(now);
+          /*
+           * 退回免费时**存量摊位不强制下架**（2026-12-06）：那些是真在卖的东西，
+           * 自动撤掉比「格数超了」更糟。所以只把超格这件事说明白，让她自己处理。
+           */
+          const overBy = this.myStallsCache.length - r.maxSlots;
           return {
             ok: true,
-            message: `已启用「${r.label}」（可挂 ${r.maxSlots} 格 · 7 天 · -¥${r.paid}）✓`,
+            message: r.tier === 'free'
+              ? `已退回「${r.label}」（最多 ${r.maxSlots} 格，不再扣费）✓`
+                + (r.reason ? `（${r.reason}）` : '')
+                + (overBy > 0 ? ` 现有 ${this.myStallsCache.length} 个摊位超过 ${r.maxSlots} 格，下架前不能再挂新的。` : '')
+              : `已启用「${r.label}」（可挂 ${r.maxSlots} 格 · 7 天 · -¥${r.paid}）✓`,
             ...marketPayload(),
           };
         }

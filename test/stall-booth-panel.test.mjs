@@ -103,3 +103,45 @@ test('档位到期回落 free（既有口径，别被这次改动带偏）', asy
     await cleanup();
   }
 });
+
+test('能退回免费档：不扣钱、留一句话、档位立刻降到 3 格（2026-12-06 Mr.Q）', async () => {
+  const { applyRentStallBooth } = await import('../src/state.ts');
+  const { world, cleanup } = await boot();
+  try {
+    world.state.stallBooth = {
+      tier: 'prime',
+      expiresAt: new Date(NOW.getTime() + 3 * 86_400_000).toISOString(),
+    };
+    const cashBefore = world.state.money.cash;
+
+    const r = applyRentStallBooth(world.state, 'free', NOW, { byUser: true });
+    assert.equal(r.ok, true, `退回免费失败：${r.reason}`);
+    assert.equal(r.tier, 'free');
+    assert.equal(r.maxSlots, 3);
+    assert.equal(r.paid, 0, '退回免费不该扣钱');
+    assert.equal(world.state.money.cash, cashBefore, '钱包不该被扣');
+    assert.equal(world.state.stallBooth.tier, 'free');
+
+    /* 剩余租期不退 —— 必须写进记忆，别让她以为按天折算过。`remember()` 写的是 tellable。 */
+    const mem = (world.state.tellable ?? []).map((t) => t.text).join('\n');
+    assert.match(mem, /退回/, `没留痕：${mem.slice(0, 200)}`);
+
+    /* 已经在免费档再点一次：幂等，不报错、不重复扣。 */
+    const again = applyRentStallBooth(world.state, 'free', NOW, { byUser: true });
+    assert.equal(again.ok, true);
+    assert.equal(world.state.money.cash, cashBefore);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('帮她摆摊：没配鱼市街时明确拒绝，不假装成功', async () => {
+  const { world, cleanup } = await boot();
+  try {
+    const res = await world.panelInvoke('market', 'postStall', [{ item: '手工毛毡挂件', price: 30, stock: 2 }]);
+    assert.equal(res.ok, false);
+    assert.match(String(res.reason || res.message), /鱼市街/, `拒绝理由没说清：${res.reason || res.message}`);
+  } finally {
+    await cleanup();
+  }
+});

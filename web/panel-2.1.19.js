@@ -3257,14 +3257,71 @@ const panels = {
               ? `摊位档位没读上来（先按 3 格显示）· 刷新试试`
               : `${booth.label} · ${totalMyStalls}/${booth.maxSlots} 格${booth.daysLeft > 0 ? `（剩 ${booth.daysLeft} 天）` : ''}`),
           );
-          const paidTiers = (booth.tiers || []).filter((t) => t.tier !== 'free');
-          for (const bt of paidTiers) {
-            const bBtn = el('button', `lf-btn sm${booth.tier === bt.tier ? ' primary' : ''}`, `${booth.tier === bt.tier ? '续期' : '升级'}${bt.label}(${bt.maxSlots}格·¥${bt.fee}/7天)`);
+          /*
+           * 三档都列出来（2026-12-06 Mr.Q：「免费摊位怎么没了」）。
+           *
+           * 原来 `filter((t) => t.tier !== 'free')` 把免费档筛掉了 —— 升上付费之后
+           * 面板上再也没有回免费的路，「免费」只在当前档位的胶囊里出现过一次。
+           */
+          for (const bt of (booth.tiers || [])) {
+            const cur = booth.tier === bt.tier;
+            if (bt.tier === 'free') {
+              const freeBtn = el('button', `lf-btn sm${cur ? ' primary' : ''}`, cur ? '当前：免费公共摊位' : `退回免费(${bt.maxSlots}格·¥0)`);
+              freeBtn.type = 'button';
+              if (cur) { freeBtn.disabled = true; freeBtn.title = '已经在用免费档'; }
+              else freeBtn.addEventListener('click', () => runOp('rentBooth', { tier: 'free' }));
+              boothBox.append(freeBtn);
+              continue;
+            }
+            /* 付费档在有效期內可以续期 —— 这个行为保留，别为「显示当前档」把它砍掉。 */
+            const bBtn = el('button', `lf-btn sm${cur ? ' primary' : ''}`, `${cur ? '续期' : '升级'}${bt.label}(${bt.maxSlots}格·¥${bt.fee}/7天)`);
             bBtn.type = 'button';
             bBtn.addEventListener('click', () => runOp('rentBooth', { tier: bt.tier }));
             boothBox.append(bBtn);
           }
           stallCard.append(boothBox);
+
+          /*
+           * 帮她摆摊（2026-12-06 Mr.Q 提的）。
+           *
+           * 面板原来只能下架 —— 摊子空了看得见，补货却要她自己在对话里调
+           * `life_stall(action="post")`。这里补一个入口，走的还是同一条工具流程
+           * （备料、扣本钱、写台账、传 Hub 全在 `life_stall` 里），面板不另写一套。
+           */
+          const postRow = el('div', 'lf-form-row');
+          postRow.style.marginBottom = '10px';
+          const postItem = document.createElement('input');
+          postItem.className = 'lf-input';
+          postItem.placeholder = '商品名（储物篮/成品菜/作品仓里有的）';
+          const postPrice = document.createElement('input');
+          postPrice.type = 'number';
+          postPrice.className = 'lf-input';
+          postPrice.placeholder = '单价';
+          postPrice.style.maxWidth = '92px';
+          const postStock = document.createElement('input');
+          postStock.type = 'number';
+          postStock.className = 'lf-input';
+          postStock.placeholder = '份数';
+          postStock.value = '3';
+          postStock.style.maxWidth = '80px';
+          const postBtn = el('button', 'lf-btn sm', '帮她摆上摊');
+          postBtn.type = 'button';
+          postBtn.addEventListener('click', () => {
+            const itemName = postItem.value.trim();
+            if (!itemName) {
+              opErr = true;
+              opMsg = '写个商品名 —— 储物篮、成品菜、作品仓里有的那种。';
+              render(lastSnap || d);
+              return;
+            }
+            runOp('postStall', {
+              item: itemName,
+              price: Number(postPrice.value) || undefined,
+              stock: Number(postStock.value) || undefined,
+            });
+          });
+          postRow.append(postItem, postPrice, postStock, postBtn);
+          stallCard.append(postRow);
 
           const myStalls = (d.myStalls || []).filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);
           stallCard.append(el('h3', null, `我的在售摊位 (${myStalls.length}/${booth.maxSlots})`));

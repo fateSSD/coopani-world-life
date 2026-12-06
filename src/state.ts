@@ -2556,13 +2556,56 @@ export function applyRentStallBooth(
   cash: number;
 } {
   const q = String(tierQuery ?? '').trim().toLowerCase();
+  /*
+   * 退回免费档（2026-12-06 Mr.Q：「免费摊位怎么没了」）。
+   *
+   * 面板原来只列 prime / flagship 两个付费档 —— 升上去之后就再也回不来，
+   * 「免费摊位」四个字只在当前档位胶囊里出现过，从来不是一个可选项。
+   *
+   * 规则：随时能退回，但**已付的剩余租期不退钱**（这句必须写在回执里，
+   * 不然她以为按天折算）。退回后摊位格立刻降到 3，存量摊位不强制下架 ——
+   * 那些是真在卖的东西，自动撤掉比超格更糟。
+   */
+  if (q === 'free' || /免费|公共/.test(q)) {
+    const freeDef = STALL_BOOTH_TIERS.free;
+    const curNow = activeStallBooth(state, now);
+    if (curNow.tier === 'free') {
+      return {
+        ok: true,
+        tier: 'free',
+        label: freeDef.label,
+        maxSlots: freeDef.maxSlots,
+        paid: 0,
+        cash: state.money.cash,
+        expiresAt: '',
+      };
+    }
+    const forfeit = curNow.daysLeft > 0 ? `剩下的 ${curNow.daysLeft} 天不退钱` : '';
+    state.stallBooth = { tier: 'free', expiresAt: '' };
+    remember(
+      state,
+      `${opts?.byUser ? '你在面板上' : ''}把鱼市街摊位从「${curNow.label}」退回了「${freeDef.label}」${forfeit ? `（${forfeit}）` : ''}。`,
+      now,
+    );
+    state.updatedAt = now.toISOString();
+    return {
+      ok: true,
+      ...(forfeit ? { reason: forfeit } : {}),
+      tier: 'free',
+      label: freeDef.label,
+      maxSlots: freeDef.maxSlots,
+      paid: 0,
+      cash: state.money.cash,
+      expiresAt: '',
+    };
+  }
   let target: Exclude<StallBoothTier, 'free'> | null = null;
   if (q === 'flagship' || /旗舰|专卖|10/.test(q)) target = 'flagship';
   else if (q === 'prime' || /黄金|高级|临街|6/.test(q)) target = 'prime';
   if (!target) {
     return {
       ok: false,
-      reason: '可选付费摊位档位：prime（黄金临街摊位 · 6格 · ¥120/7天）或 flagship（旗舰专卖铺位 · 10格 · ¥260/7天）。',
+      reason: '可选档位：free（免费公共摊位 · 3格）／prime（黄金临街摊位 · 6格 · ¥120/7天）／flagship（旗舰专卖铺位 · 10格 · ¥260/7天）。',
       paid: 0,
       cash: state.money.cash,
     };
