@@ -6,6 +6,7 @@
  */
 
 import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, applyYieldBonus } from './town-life.ts';
+import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 
 export const MAX_GROWTH_REDUCTION = 0.25;
@@ -656,6 +657,7 @@ export interface FarmHostState {
   money: MoneyState;
   vitals: { energy: number };
   knowledge: number;
+  knowledgeSystem?: KnowledgeSystemState;
   fitness: number;
   skills?: Record<string, number | undefined>;
   gear?: string[];
@@ -1261,6 +1263,7 @@ export function applyPlant(
     return { ok: false, reason: `「${seed.name}」种子要 ${seed.price} 元，自有资金不足。`, paid: 0, cash: state.money.cash };
   }
   state.farm.plots.push(plot);
+  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
   const days = Math.round(seed.growHours / 24);
   const who = opts.byUser ? '你在面板上帮我' : '';
   pushMemory(
@@ -1336,6 +1339,7 @@ export function applyWater(
   if (doneNames.length === 0) {
     return { ok: false, reason: stopReason || '精力不够去浇菜了。', watered: 0, energy: state.vitals.energy };
   }
+  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
 
   const fertNote = fertilizedCount > 0 ? `，顺手给 ${fertilizedCount} 块地追施了有机花肥` : '';
   if (doneNames.length === 1) {
@@ -1416,6 +1420,7 @@ export function applyHarvest(
     harvestedIds.add(p.id);
   }
   state.farm.plots = state.farm.plots.filter((p) => !harvestedIds.has(p.id));
+  if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
 
   const nextVegMs = now.getTime() + 24 * 3_600_000;
   const oldVegMs = state.freshVegUntil ? Date.parse(state.freshVegUntil) : 0;
@@ -1502,6 +1507,7 @@ export function applyFertilizePlot(
     target.matureAt = new Date(nextMatureMs).toISOString();
   }
   target.fertilizer = { id: fert.id, appliedAtMs: nowMs };
+  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
   pushMemory(
     state,
     `${opts.byUser ? '你在面板上帮菜地里的' : '给菜地里的'}「${target.name}」施用了「${fert.name}」（${usedPantry ? '消耗库存' : `自有资金 ${paid} 元`}，${fert.note}）。`,

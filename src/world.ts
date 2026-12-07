@@ -110,7 +110,7 @@ import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, normHomeDecor } from './home-decor.ts
 import { pushNotice } from './notice-board.ts';
 import {
   ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
-  hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubTradeListing,
+  hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubTradeListing, resetHubMineCapability,
   hubListOrders, hubSettleOrders, hubListErrands, hubCreateErrand, hubClaimErrand, hubCancelErrand,
   hubSyncInbox, hubAckInbox, hubListRelations, hubSetRelation, hubOpenDirectConversation,
   hubListConversations, hubListCompanions, hubGetMessages, hubSendMessage, hubMarkConversationRead,
@@ -2089,7 +2089,9 @@ export class LifeWorld implements World {
         .join(' ');
       const wakeHm = s.asleep?.until ? fmtHm(s.asleep.until) : '--:--';
       const stateDesc = s.asleep
-        ? `睡眠中（约 ${wakeHm} 醒，回复请带 [💤 睡眠中 · 约 ${wakeHm} 醒] 前缀）`
+        ? (this.useSleepPrefix()
+          ? `睡眠中（约 ${wakeHm} 醒，回复请带 [💤 睡眠中 · 约 ${wakeHm} 醒] 前缀）`
+          : `睡眠中（约 ${wakeHm} 醒）`)
         : (s.activity ? `正在「${s.activity.label}」` : '空闲');
       const place = effPhase === 'staying'
         ? `在${j.cityName}`
@@ -2680,26 +2682,63 @@ export class LifeWorld implements World {
    *
    * **推进出来的话一样要说**（阈值、饿醒），否则「开机第一件事就调工具」会把它们吞掉。
    */
+  private useSleepPrefix(): boolean {
+    return this.cfg.sleepPrefix !== false;
+  }
+
+  private applySleepPolicy(text: string): string {
+    if (this.useSleepPrefix()) return text;
+    return text.replace(
+      /如果暂不起来直接回他消息，务必在回复最开头带上「\[💤 睡眠中 · 约 [^\]]+\] 」状态前缀，避免对方以为你卡住或坏掉。/g,
+      '暂不起来回话时直接自然回复即可。',
+    );
+  }
+
+  private activeGoodsStalls(now: Date = this.now()): TownStall[] {
+    const nowMs = now.getTime();
+    return this.myStallsCache.filter((s) => {
+      if (s.kind === 'errand') return false;
+      const exp = s.expiresAt ? Date.parse(s.expiresAt) : NaN;
+      return !Number.isFinite(exp) || exp > nowMs;
+    });
+  }
+
   private settleCompleted(r: AdvanceResult, now: Date): void {
     for (const c of r.completed ?? []) {
-      if (c.kind === 'work' && c.workEarned > 0) {
-        appendLedger(this.opts.dataDir, {
-          id: `work-done-${c.id}-${now.getTime().toString(36)}`,
-          ts: now.toISOString(),
-          kind: 'income',
-          amount: c.workEarned,
-          source: 'life_work',
-          payee: '自己',
-          note: c.stoppedEarly
-            ? `${c.label}（中途停工）`
-            : c.shiftSummary
-              ? `${c.label}（${c.shiftSummary}${c.outputItem ? ` · 【${c.outputItem.qualityLabel}】${c.outputItem.name}` : ''}）`
-              : c.gradeLabel
-                ? `${c.label}（${c.gradeLabel}${c.outputItem ? ` · 【${c.outputItem.qualityLabel}】${c.outputItem.name}` : ''}）`
-                : c.outputItem
-                  ? `${c.label}（【${c.outputItem.qualityLabel}】${c.outputItem.name}）`
-                  : c.label,
-        });
+      if (c.kind === 'work') {
+        if (c.workEarned > 0) {
+          appendLedger(this.opts.dataDir, {
+            id: `work-done-${c.id}-${now.getTime().toString(36)}`,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: c.workEarned,
+            source: 'life_work',
+            payee: '自己',
+            note: c.stoppedEarly
+              ? `${c.label}（中途停工）`
+              : c.shiftSummary
+                ? `${c.label}（${c.shiftSummary}${c.outputItem ? ` · 【${c.outputItem.qualityLabel}】${c.outputItem.name}` : ''}）`
+                : c.gradeLabel
+                  ? `${c.label}（${c.gradeLabel}${c.outputItem ? ` · 【${c.outputItem.qualityLabel}】${c.outputItem.name}` : ''}）`
+                  : c.outputItem
+                    ? `${c.label}（【${c.outputItem.qualityLabel}】${c.outputItem.name}）`
+                    : c.label,
+          });
+        } else if (!c.stoppedEarly && c.gradeKind === 'smash') {
+          appendLedgerV2(this.opts.dataDir, {
+            id: `work-smash-${c.id}-${now.getTime().toString(36)}`,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: 0,
+            ownDelta: 0,
+            allowanceDelta: 0,
+            category: 'work',
+            purpose: 'work_smash',
+            source: 'life_work',
+            payee: '工坊结算',
+            note: `「${c.label}」（${c.gradeLabel ?? '砸了'}）办砸无工钱${(c.materialPaid ?? 0) > 0 ? `，前期垫资 ${c.materialPaid} 元未收回` : ''}`,
+          });
+        }
         if (c.maintainPaid && c.maintainPaid > 0) {
           appendLedger(this.opts.dataDir, {
             id: `work-maint-${c.id}-${now.getTime().toString(36)}`,
@@ -2840,7 +2879,9 @@ export class LifeWorld implements World {
         if (c.kind === 'work') {
           const earnBit = c.workEarned > 0
             ? `入账 ${c.workEarned} 元（手头现有约 ${Math.round(this.state.money.cash)} 元）`
-            : '这趟没挣到工钱';
+            : c.gradeKind === 'smash'
+              ? `这趟办砸了，一分钱工钱没拿到${(c.materialPaid ?? 0) > 0 ? `，开工前垫付的 ${c.materialPaid} 元成本费也没收回来` : ''}（手头现有约 ${Math.round(this.state.money.cash)} 元）`
+              : '这趟没挣到工钱';
           const gradeBit = c.stoppedEarly
             ? '中途停工了'
             : (c.gradeLabel ? `评了个「${c.gradeLabel}」` : '顺顺利利收工了');
@@ -5082,7 +5123,7 @@ export class LifeWorld implements World {
   }
 
   tools(): ToolDef[] {
-    return [
+    const list: ToolDef[] = [
       this.toolStatus(),
       this.toolAct(),
       this.toolWork(),
@@ -5119,6 +5160,16 @@ export class LifeWorld implements World {
       this.toolItemUse(),
       this.toolVisit(),
     ];
+    return list.map((t) => ({
+      ...t,
+      handler: async (args) => {
+        const out = await t.handler(args);
+        if (!this.useSleepPrefix() && out && typeof out.text === 'string') {
+          return { ...out, text: this.applySleepPolicy(out.text) };
+        }
+        return out;
+      },
+    }));
   }
 
   private toolVisit(): ToolDef {
@@ -5389,11 +5440,14 @@ export class LifeWorld implements World {
         if (kindId === 'sleep') {
           const wakeHm = fmtHm(this.state.asleepUntil);
           const willBe = Math.min(100, Math.round(this.state.vitals.energy + SLEEP_ENERGY_PER_HOUR * 8));
+          const sleepPrefHint = this.useSleepPrefix()
+            ? `睡着期间如果他搭话且你暂不起来，回复最开头请加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀。`
+            : '已关闭睡眠状态前缀：睡着期间如果他搭话且你暂不起来，直接自然回复即可，无需加睡眠前缀。';
           return {
             text: `睡下了，八小时后醒（大约 ${wakeHm}）。这会儿精力 ${Math.round(this.state.vitals.energy)}，`
               + `睡满的话醒来大约 ${willBe}。睡着这段时间，除了「起来」（wake），别的事都做不了。`
               + '要是饱腹掉到 15，会饿醒。'
-              + `睡着期间如果他搭话且你暂不起来，回复最开头请加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀。`,
+              + sleepPrefHint,
           };
         }
 
@@ -5730,7 +5784,7 @@ export class LifeWorld implements World {
       return { ok: false, reason: '未接入 Hub v1 多城总服，暂时不支持跨城迁居。' };
     }
     if (isBusy(this.state, now)) {
-      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城') };
+      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城', { sleepPrefix: this.useSleepPrefix() }) };
     }
     const sickR = sickRefusal(this.state, now, '迁居去另一座城');
     if (sickR) return { ok: false, reason: sickR };
@@ -5799,7 +5853,7 @@ export class LifeWorld implements World {
     now: Date,
   ): { ok: boolean; townName?: string; street?: string; reason?: string } {
     if (isBusy(this.state, now)) {
-      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城') };
+      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城', { sleepPrefix: this.useSleepPrefix() }) };
     }
     const sickR = sickRefusal(this.state, now, '迁居去另一座城');
     if (sickR) return { ok: false, reason: sickR };
@@ -7150,8 +7204,9 @@ export class LifeWorld implements World {
             this.townBulletin = remote.bulletin;
             this.updateTownStallsCache(remote.stalls, myName);
           }
-          const mine = this.myStallsCache;
-          const boothLine = `摊位档位：「${boothInfo.label}」（${mine.length}/${boothInfo.maxSlots} 格${boothInfo.daysLeft > 0 ? ` · 剩${boothInfo.daysLeft}天` : ' · 可租高级摊位扩至 6/10 格'}）。`;
+          const activeGoods = this.activeGoodsStalls(now);
+          const mine = activeGoods;
+          const boothLine = `摊位档位：「${boothInfo.label}」（${activeGoods.length}/${boothInfo.maxSlots} 格${boothInfo.daysLeft > 0 ? ` · 剩${boothInfo.daysLeft}天` : ' · 可租高级摊位扩至 6/10 格'}）。`;
           const panLine = this.state.pantry.length
             ? `储物篮备料：${this.state.pantry.map((p) => `${p.name}×${p.qty}(${p.origin === 'home-grown' ? '自种' : p.origin === 'town-buy' ? `购自${p.fromSeller || '街坊'}` : p.origin === 'ranch' ? '自家牧场' : '早市'})`).join('、')}。`
             : '储物篮眼下空着（可用 life_farm 种菜收成或去鱼市街买菜囤鲜蔬）。';
@@ -7179,9 +7234,10 @@ export class LifeWorld implements World {
           };
         }
 
-        if (this.myStallsCache.length >= boothInfo.maxSlots) {
+        const activeGoodsCount = this.activeGoodsStalls(now).length;
+        if (activeGoodsCount >= boothInfo.maxSlots) {
           return {
-            text: `当前「${boothInfo.label}」已挂满 ${this.myStallsCache.length}/${boothInfo.maxSlots} 个有效摊位。可先用 action="delist" 下架旧摊位${boothInfo.maxSlots < 10 ? '，或用 action="booth" 租用高级收费摊位（黄金 6 格 ¥120/7天 · 旗舰 10 格 ¥260/7天）' : ''}。`,
+            text: `当前「${boothInfo.label}」已挂满 ${activeGoodsCount}/${boothInfo.maxSlots} 个有效摊位。可先用 action="delist" 下架旧摊位${boothInfo.maxSlots < 10 ? '，或用 action="booth" 租用高级收费摊位（黄金 6 格 ¥120/7天 · 旗舰 10 格 ¥260/7天）' : ''}。`,
           };
         }
 
@@ -7276,7 +7332,25 @@ export class LifeWorld implements World {
             boothTier: boothInfo.tier,
           });
           if (generation !== this.stateGeneration) return cleared();
-          if (!hubRes.ok) return { text: hubRes.reason ?? '挂摊没成功。' };
+          if (!hubRes.ok) {
+            let extraHint = '';
+            if (hubRes.errorCode === 'STALL_LIMIT_REACHED' || /最多同时挂|摊位.*满/.test(hubRes.reason ?? '')) {
+              resetHubMineCapability();
+              const freshMine = await hubListMyStalls(this.activeHubUrl(), auth.token, undefined, { probeMine: true });
+              if (generation !== this.stateGeneration) return cleared();
+              if (freshMine.ok) {
+                this.applyMyStallsCache(freshMine.stalls, freshMine.complete);
+                const goods = this.activeGoodsStalls(now);
+                if (goods.length > 0) {
+                  const summary = goods.map((st) => `${st.townName ? `[${st.townName}]` : ''}${st.item}(剩${st.stock}份,id:${st.id})`).join('；');
+                  extraHint = ` 当前已查到名下在架 ${goods.length} 摊：${summary}。`;
+                } else {
+                  extraHint = ' 若列表仅看到部分摊位，可能是旧城仍有未到期挂单或 Hub 单页截断未返回全量。';
+                }
+              }
+            }
+            return { text: `${hubRes.reason ?? '挂摊没成功。'}${extraHint}` };
+          }
           postedId = hubRes.id || '';
           postedItem = hubRes.itemName || item;
           postedPrice = hubRes.unitPrice ?? price;
@@ -8535,7 +8609,9 @@ export class LifeWorld implements World {
       const wakeHm = s.asleep.until ? fmtHm(s.asleep.until) : '--:--';
       parts.push(
         `在睡【睡眠中 · 约 ${wakeHm} 醒】还有 ${s.asleep.hoursLeft} 小时（睡满的话醒来精力约 ${s.asleep.energyAtWake}）。`
-        + `除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；暂不起来回消息时务必以「[💤 睡眠中 · 约 ${wakeHm} 醒] 」开头。`,
+        + (this.useSleepPrefix()
+          ? `除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；暂不起来回消息时务必以「[💤 睡眠中 · 约 ${wakeHm} 醒] 」开头。`
+          : '除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；已关闭睡眠前缀，暂不起来回话时直接自然回复即可。'),
       );
     } else if (s.activity) {
       const pct = Math.round(s.activity.progress * 100);
@@ -9838,7 +9914,9 @@ export class LifeWorld implements World {
         s.asleep
           ? (() => {
             const wakeHm = s.asleep.until ? fmtHm(s.asleep.until) : '--:--';
-            return `**【睡眠中 · 约 ${wakeHm} 醒，还剩 ${s.asleep.hoursLeft} 小时】**（你正在睡觉！回复对方时务必在消息最开头加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉）`;
+            return this.useSleepPrefix()
+              ? `**【睡眠中 · 约 ${wakeHm} 醒，还剩 ${s.asleep.hoursLeft} 小时】**（你正在睡觉！回复对方时务必在消息最开头加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉）`
+              : `**【睡眠中 · 约 ${wakeHm} 醒，还剩 ${s.asleep.hoursLeft} 小时】**（你正在睡觉，已关闭睡眠前缀：暂不起来回话时直接自然回复，不要加睡眠前缀）`;
           })()
           : (s.activity ? `正在「${s.activity.label}」（还剩 ${s.activity.minutesLeft} 分钟，${Math.round(s.activity.progress * 100)}%）` : ''),
         s.conditions.map((c) => c.text).join('；'),
@@ -10689,20 +10767,20 @@ export class LifeWorld implements World {
           clearImages: Boolean(raw?.clearImages),
         });
         this.broadcastLife(now);
-        return { ok: true, entry, ...libraryPayload() };
+        return { ok: true, entry, ...this.panelSnapshot(now), ...libraryPayload() };
       }
       if (method === 'delete') {
         const cat = LIBRARY_CATEGORIES.includes(raw?.category) ? (raw.category as LibraryCategory) : 'props';
         const ok = this.library.remove(cat, String(raw?.id ?? ''));
         this.broadcastLife(now);
-        return { ok, ...libraryPayload() };
+        return { ok, ...this.panelSnapshot(now), ...libraryPayload() };
       }
       if (method === 'savePolicy') {
         this.updateLibraryPolicy({
           policy: raw?.policy,
           cooldownMin: raw?.cooldownMin !== undefined ? Number(raw.cooldownMin) : undefined,
         }, now);
-        return { ok: true, ...libraryPayload() };
+        return { ok: true, ...this.panelSnapshot(now), ...libraryPayload() };
       }
       if (method === 'saveImageConfig') {
         const prevSource = this.imagePromptSource();
@@ -10765,8 +10843,12 @@ export class LifeWorld implements World {
         setStr('imageCast');
         if (raw?.styleCast !== undefined) { cfgMut.imageStyleCast = String(raw.styleCast); patch.imageStyleCast = cfgMut.imageStyleCast; }
         setStr('imageStyleCast');
-        if (raw?.castChance !== undefined) setNum('imageCastChance', 0, 1);
-        setNum('imageCastChance', 0, 1);
+        const rawCastChance = raw?.imageCastChance !== undefined ? raw.imageCastChance : raw?.castChance;
+        if (rawCastChance !== undefined && Number.isFinite(Number(rawCastChance))) {
+          const v = Math.max(0, Math.min(1, Number(rawCastChance)));
+          cfgMut.imageCastChance = v;
+          patch.imageCastChance = v;
+        }
         if (raw?.useRefs !== undefined) { cfgMut.imageUseRefs = Boolean(raw.useRefs); patch.imageUseRefs = cfgMut.imageUseRefs; }
         setBool('imageUseRefs');
         if (raw?.watermark !== undefined) { cfgMut.imageWatermark = String(raw.watermark); patch.imageWatermark = cfgMut.imageWatermark; }
@@ -10777,8 +10859,12 @@ export class LifeWorld implements World {
         setStr('imagePromptNode');
         if (raw?.negativeNode !== undefined) { cfgMut.imageNegativeNode = String(raw.negativeNode); patch.imageNegativeNode = cfgMut.imageNegativeNode; }
         setStr('imageNegativeNode');
-        if (raw?.timeoutSec !== undefined) setNum('imageTimeoutSec', 5, 600);
-        setNum('imageTimeoutSec', 5, 600);
+        const rawTimeoutSec = raw?.imageTimeoutSec !== undefined ? raw.imageTimeoutSec : raw?.timeoutSec;
+        if (rawTimeoutSec !== undefined && Number.isFinite(Number(rawTimeoutSec))) {
+          const v = Math.max(5, Math.min(600, Number(rawTimeoutSec)));
+          cfgMut.imageTimeoutSec = v;
+          patch.imageTimeoutSec = v;
+        }
         if (raw?.photoDir !== undefined) { cfgMut.photoDir = String(raw.photoDir); patch.photoDir = cfgMut.photoDir; }
         setStr('photoDir');
 
@@ -10793,7 +10879,7 @@ export class LifeWorld implements World {
         this.lastPhotoDir = String(this.cfg.photoDir || '').trim();
         this.opts.persist?.(patch);
         this.broadcastLife(now);
-        return { ok: true, problem: ph.problem, ...libraryPayload() };
+        return { ok: true, problem: ph.problem, ...this.panelSnapshot(now), ...libraryPayload() };
       }
       if (method === 'moduleLoad') {
         return { ok: true, ...this.modulesSnapshot(now) };
@@ -11473,13 +11559,14 @@ export class LifeWorld implements World {
            * 退回免费时**存量摊位不强制下架**（2026-12-06）：那些是真在卖的东西，
            * 自动撤掉比「格数超了」更糟。所以只把超格这件事说明白，让她自己处理。
            */
-          const overBy = this.myStallsCache.length - r.maxSlots;
+          const goodsCount = this.activeGoodsStalls(now).length;
+          const overBy = goodsCount - r.maxSlots;
           return {
             ok: true,
             message: r.tier === 'free'
               ? `已退回「${r.label}」（最多 ${r.maxSlots} 格，不再扣费）✓`
                 + (r.reason ? `（${r.reason}）` : '')
-                + (overBy > 0 ? ` 现有 ${this.myStallsCache.length} 个摊位超过 ${r.maxSlots} 格，下架前不能再挂新的。` : '')
+                + (overBy > 0 ? ` 现有 ${goodsCount} 个摊位超过 ${r.maxSlots} 格，下架前不能再挂新的。` : '')
               : `已启用「${r.label}」（可挂 ${r.maxSlots} 格 · 7 天 · -¥${r.paid}）✓`,
             ...marketPayload(),
           };
@@ -11610,7 +11697,7 @@ export class LifeWorld implements World {
           'flush',
         );
       }
-      return { ok: mr.ok, reason: mr.reason || '', ...this.panelSnapshot(now) };
+      return { ok: mr.ok, reason: this.applySleepPolicy(mr.reason || ''), ...this.panelSnapshot(now) };
     }
 
     if (method === 'move') {
@@ -11637,7 +11724,7 @@ export class LifeWorld implements World {
             'flush',
           );
         }
-        return { ok: sr.ok, reason: sr.reason || '', ...this.panelSnapshot(now) };
+        return { ok: sr.ok, reason: this.applySleepPolicy(sr.reason || ''), ...this.panelSnapshot(now) };
       }
       const tier = reqTier;
       if (!(tier in HOME_TIER_COST)) {
@@ -11664,7 +11751,7 @@ export class LifeWorld implements World {
           'flush',
         );
       }
-      return { ok: r.ok, reason: r.reason || '', ...this.panelSnapshot(now) };
+      return { ok: r.ok, reason: this.applySleepPolicy(r.reason || ''), ...this.panelSnapshot(now) };
     }
 
     if (method === 'snapshot' || method === '') {
@@ -11736,6 +11823,7 @@ export class LifeWorld implements World {
         versionOutdated: this.versionCheck.state().outdated,
         at: now.toISOString(),
         herNow: at.toISOString(),
+        sleepPrefix: this.useSleepPrefix(),
         /* 见识与体质。面板那格读它 —— `snapshot()` 里也有，但面板走的是这一份。 */
         knowledge: Math.round(this.state.knowledge * 10) / 10,
         fitness: Math.round(this.state.fitness * 100) / 100,

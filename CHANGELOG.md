@@ -1,5 +1,16 @@
 # 变更记录
 
+## [2.2.2] - 2026-12-07
+
+### Fixed & Changed
+- **六大学识与出工结算修复**：
+  - 做饭、工作台、农牧、活动与打工收工均刷新并累积对应学识域，`knowledgeDomainForJob` 补充 `agro_advisor`/`landscape_chief`/`园艺花艺证` 归属农牧，`advance()` 内带 `knowPerMin` 的打工不再每分钟误刷通识（`general`）；修复已衰减后新增减缓宽限时长偶发多扣 1 点。
+  - 修复有垫本/降薪工作办砸流水（`category: 'work'`、`purpose: 'work_smash'`、`stoppedEarly` 不误记办砸）及 `0.3×` 降薪办砸公告口径；`summarizeLedger` 按自有资金过滤保留 0 元 `work_smash`。
+- **摊位查重、`sleepPrefix` 开关与面板前后端契约对齐（`web/panel-2.2.2.js`）**：
+  - `hubListMyStalls` 在指定 `townId` 且分城有 `total` 时仍继续拉取全服并集兜底，409 满格强刷改查全服；面板统一过滤过期与 `errand` 摊位。
+  - 新增 `sleepPrefix` 配置开关（含吸顶状态条与面板换房/迁城全链路同步），补齐 `applyVisitNeighbor` 睡眠拒绝语动作名。
+  - 面板 `extensions` 4 项写操作返还完整 `panelSnapshot`，`giftCash` 合并保留 `days`，对齐 `workOutputs.count`、`equipMaintainRules` 与 `jobCycleProgress`/`cycleBonus` 字段结构并刷新前端缓存至 `web/panel-2.2.2.js`。
+
 ## [2.2.1] - 2026-12-06
 
 ### Changed

@@ -79,6 +79,7 @@ export interface KnowledgeSystemState {
   poolProgress: number;
   insight: number;
   lastActiveAtMs: Record<KnowledgeDomain, number>;
+  lastDecayAtMs?: Partial<Record<KnowledgeDomain, number>>;
   activeCourses: EnrolledCourse[];
   completedCourses: { courseId: string; name: string; domain: KnowledgeDomain; tier: CourseTier; completedAtMs: number; certificateNote?: string }[];
   lastCourseAttendDate?: string;
@@ -100,10 +101,13 @@ export function normKnowledgeSystem(
   if (o && o.version === 2 && o.allocated) {
     const allocated = {} as Record<KnowledgeDomain, number>;
     const lastActiveAtMs = {} as Record<KnowledgeDomain, number>;
+    const lastDecayAtMs: Partial<Record<KnowledgeDomain, number>> = {};
     for (const d of KNOWLEDGE_DOMAINS) {
       allocated[d] = Math.max(0, Math.min(100, Math.round(Number(o.allocated[d]) || 0)));
       const t = Number(o.lastActiveAtMs?.[d]);
       lastActiveAtMs[d] = Number.isFinite(t) && t > 0 ? t : nowMs;
+      const td = Number(o.lastDecayAtMs?.[d]);
+      if (Number.isFinite(td) && td > 0) lastDecayAtMs[d] = td;
     }
     return {
       version: 2,
@@ -112,6 +116,7 @@ export function normKnowledgeSystem(
       poolProgress: Math.max(0, Math.round((Number(o.poolProgress) || 0) * 1000) / 1000),
       insight: Math.max(0, Math.round(Number(o.insight) || 0)),
       lastActiveAtMs,
+      ...(Object.keys(lastDecayAtMs).length > 0 ? { lastDecayAtMs } : {}),
       activeCourses: Array.isArray(o.activeCourses) ? o.activeCourses.slice(0, 4) : [],
       completedCourses: Array.isArray(o.completedCourses) ? o.completedCourses.slice(-30) : [],
       ...(typeof o.lastCourseAttendDate === 'string' ? { lastCourseAttendDate: o.lastCourseAttendDate } : {}),
@@ -176,6 +181,7 @@ export function addKnowledgeProgress(
   }
   ks.lastActiveAtMs[domain] = nowMs;
   if (ks.decayWarnedDomains) delete ks.decayWarnedDomains[domain];
+  if (ks.lastDecayAtMs) delete ks.lastDecayAtMs[domain];
   return { pointsGained, effectiveProgress: eff };
 }
 
@@ -219,6 +225,7 @@ export function decayKnowledge(
   const decayed: Partial<Record<KnowledgeDomain, number>> = {};
   const graceHours = 72 + Math.max(0, Math.round(Number(graceBonusHours) || 0));
   const warnHours = Math.max(48, graceHours - 12);
+  const graceMs = graceHours * 3_600_000;
 
   for (const domain of KNOWLEDGE_DOMAINS) {
     const val = ks.allocated[domain];
@@ -231,14 +238,24 @@ export function decayKnowledge(
     }
     if (elapsedHours >= graceHours) {
       const stepHours = inTrip ? 96 : 48;
+      const stepMs = stepHours * 3_600_000;
       const cap = inTrip ? 4 : 8;
-      const rawLoss = Math.floor((elapsedHours - graceHours) / stepHours) + 1;
-      const actualLoss = Math.min(val, cap, Math.max(0, rawLoss));
+      const graceEndMs = lastMs + graceMs;
+      const prevDecayMs = Number(ks.lastDecayAtMs?.[domain]);
+      let stepsDue = 0;
+      let nextDecayMs = graceEndMs;
+      if (Number.isFinite(prevDecayMs) && prevDecayMs >= lastMs) {
+        stepsDue = Math.floor((nowMs - prevDecayMs) / stepMs);
+        nextDecayMs = prevDecayMs + stepsDue * stepMs;
+      } else {
+        stepsDue = Math.floor((nowMs - graceEndMs) / stepMs) + 1;
+        nextDecayMs = graceEndMs + (stepsDue - 1) * stepMs;
+      }
+      const actualLoss = Math.min(val, cap, Math.max(0, stepsDue));
       if (actualLoss > 0) {
         ks.allocated[domain] -= actualLoss;
         decayed[domain] = actualLoss;
-        // 推进基准点避免下一 tick 连续重复扣分
-        ks.lastActiveAtMs[domain] = nowMs - graceHours * 3_600_000;
+        ks.lastDecayAtMs = { ...(ks.lastDecayAtMs ?? {}), [domain]: nextDecayMs };
       }
     }
   }
@@ -248,6 +265,42 @@ export function decayKnowledge(
 export function refreshKnowledgeDomainActivity(ks: KnowledgeSystemState, domain: KnowledgeDomain, nowMs: number): void {
   ks.lastActiveAtMs[domain] = nowMs;
   if (ks.decayWarnedDomains) delete ks.decayWarnedDomains[domain];
+  if (ks.lastDecayAtMs) delete ks.lastDecayAtMs[domain];
+}
+
+export function knowledgeDomainForJob(jobId: string, skillDomain: string, cert?: string): KnowledgeDomain {
+  if (skillDomain === 'cooking') return 'cooking';
+  if (skillDomain === 'craft') return 'craft';
+  if (skillDomain === 'photo') return 'art';
+  if (skillDomain === 'arts') {
+    if (cert === '音乐执业证' || /^arts_(singer|piano|guitar|percussion)_/.test(jobId)) {
+      return 'music';
+    }
+    return 'art';
+  }
+  if (skillDomain === 'labor') {
+    return cert === '园艺花艺证' || /greenhouse|apiary|farm|ranch|orchard|garden|fish|pond|agro|landscape/i.test(jobId) ? 'agri' : 'general';
+  }
+  return 'general';
+}
+
+export function knowledgeDomainForWorkbench(station: string, skillDomain: string): KnowledgeDomain {
+  if (station === 'tea') return 'cooking';
+  if (station === 'weave') return 'craft';
+  if (station === 'photo' || station === 'art_atelier') return 'art';
+  if (station === 'agro') return 'agri';
+  if (station === 'music_studio') return 'music';
+  if (station === 'book') return 'general';
+  return knowledgeDomainForJob('', skillDomain);
+}
+
+export function knowledgeDomainForAct(actId: string): KnowledgeDomain | null {
+  if (actId === 'cook') return 'cooking';
+  if (actId === 'craft_shop' || actId === 'miniature') return 'craft';
+  if (actId === 'paint' || actId === 'museum') return 'art';
+  if (actId === 'live_show' || actId === 'karaoke') return 'music';
+  if (actId === 'study') return 'general';
+  return null;
 }
 
 /**

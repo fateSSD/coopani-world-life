@@ -23,14 +23,21 @@ import {
 } from './farm.ts';
 import { ANIMALS } from './ranch.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
-import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, normalizeCityName, type JobDef, type JobTier } from './jobs.ts';
+import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, jobCycleSpecOf, normalizeCityName, type JobDef, type JobTier } from './jobs.ts';
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
   jobMaintainKey, equipMaintainName,
   jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier,
   type OutputQualityId, type SkillDomain, type WorkOutputItem,
 } from './town-life.ts';
-import { KNOWLEDGE_DOMAIN_LABEL, type KnowledgeDomain, type KnowledgeSystemState } from './knowledge.ts';
+import {
+  addKnowledgeProgress,
+  KNOWLEDGE_DOMAIN_LABEL,
+  knowledgeDomainForWorkbench,
+  refreshKnowledgeDomainActivity,
+  type KnowledgeDomain,
+  type KnowledgeSystemState,
+} from './knowledge.ts';
 import type { HomeDecorItemDef, HomeDecorState } from './home-decor.ts';
 import {
   applyActiveItemBuff,
@@ -422,6 +429,7 @@ export interface RecipeHostState {
   money: MoneyState;
   vitals: { food: number; energy: number; clean: number; fun: number; social: number };
   knowledge: number;
+  knowledgeSystem?: KnowledgeSystemState;
   fitness: number;
   skills?: Partial<Record<SkillDomain, number>>;
   trained?: Partial<Record<SkillDomain, number>>;
@@ -710,6 +718,9 @@ export function applyCookRecipe(
     if (!debFuel.ok) {
       return { ok: false, reason: `打包存储「${recipe.name}」需 ${recipe.fuelCost} 元自有资金炭火打包费，自有资金不足。`, paid: 0, cash: state.money.cash, usedSources: [] };
     }
+    if (state.knowledgeSystem) {
+      addKnowledgeProgress(state.knowledgeSystem, 0.08, 'cooking', nowMs);
+    }
     const yieldQty = noodleActive ? applyYieldBonus(2, noodleRaw) : 2;
     state.vitals.energy = Math.max(0, state.vitals.energy - 6);
     if (craftMoodDelta !== 0) {
@@ -769,6 +780,9 @@ export function applyCookRecipe(
     scene: `家里灶台前（用${usedSources.join('、')}做${recipe.name}）`,
   };
   pushMemory(state, `用${usedSources.join('、')}开火做了【${cookQual.label}】「${recipe.name}」。`, now);
+  if (state.knowledgeSystem) {
+    refreshKnowledgeDomainActivity(state.knowledgeSystem, 'cooking', nowMs);
+  }
   state.updatedAt = now.toISOString();
   return { ok: true, recipe, mode: 'eat', paid: 0, cash: state.money.cash, usedSources, foodGain: effFoodGain, funGain: effFunGain, quality: cookQual.id, qualityLabel: cookQual.label };
 }
@@ -1852,13 +1866,10 @@ function applyWorkbenchItemEffectToState(
     state.activeItemBuffs = res.nextBuffs;
     buffNote = `[${durH}h 生效] ${effect.buff.summary}${res.replaced ? `（已替换旧状态「${res.replaced.itemName}」）` : ''}`;
 
-    if (state.knowledgeSystem?.lastActiveAtMs) {
+    if (state.knowledgeSystem) {
       for (const dom of ['cooking', 'agri', 'craft', 'music', 'art', 'general'] as const) {
         if ((effect.buff.modifiers[`know_${dom}`] ?? 0) > 0) {
-          state.knowledgeSystem.lastActiveAtMs[dom] = nowMs;
-          if (state.knowledgeSystem.decayWarnedDomains) {
-            delete state.knowledgeSystem.decayWarnedDomains[dom];
-          }
+          refreshKnowledgeDomainActivity(state.knowledgeSystem, dom, nowMs);
         }
       }
     }
@@ -1951,6 +1962,10 @@ export function applyWorkbenchCraft(
   });
   state.skills = state.skills ?? {};
   state.skills[wb.domain] = Math.min(100, curExp + 1.2);
+  if (state.knowledgeSystem) {
+    const kd = knowledgeDomainForWorkbench(wb.station, wb.domain);
+    addKnowledgeProgress(state.knowledgeSystem, 0.12, kd, nowMs, { homeEfficiencyBonus: passives.knowledgeEfficiency });
+  }
   const craftMoodDelta = wb.domain === 'craft' ? normalizeMoodBonus(opts.craftMoodBonus) : 0;
 
   if (mode === 'use' && (wb.selfUse || wb.effect)) {
@@ -2509,6 +2524,7 @@ export function buildCareerOverview(
     const effPay = Math.max(1, Math.round(j.pay * skillPayMultiplier(domainExp)));
     const hourlyPay = Math.max(1, Math.round(effPay / Math.max(0.5, j.minutes / 60)));
     const outSpec = jobOutputOf(j.id);
+    const cSpec = jobCycleSpecOf(j);
     const placeLabel = j.cities?.length
       ? `${j.cities.join('/')}限定`
       : (j.place === 'anywhere' ? '随地可接' : j.place === 'destination' ? '外地短活' : '本地');
@@ -2525,6 +2541,7 @@ export function buildCareerOverview(
       minutes: j.minutes,
       place: placeLabel,
       ...(j.cities?.length ? { cities: j.cities } : {}),
+      ...(cSpec ? { cycleBonus: { shifts: cSpec.cycleShifts, bonus: cSpec.bonusAmount, windowDays: cSpec.windowDays, groupKey: cSpec.groupKey } } : {}),
       materialCost: j.materialCost ?? 0,
       outputName: outSpec?.name ?? '',
       qualified: missing.length === 0,

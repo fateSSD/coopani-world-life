@@ -1,5 +1,5 @@
 /*
- * 模拟鱼生面板（2.2.1 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
+ * 模拟鱼生面板（2.2.2 · 芦花塘手账风 6 主导航可扩展界面，原生 ES module 零打包直跑）。
  *
  * 架构红线：
  *   - 固定 6 主导航：now（此刻）/ home（家园）/ career（生计）/ growth（成长）/ mail（信箱）/ extensions（扩展），兼容 5 条旧路由别名；
@@ -774,6 +774,7 @@ body.dark,
 .lf-sleep-bar, .lf-act-bar {
   flex: 1 1 280px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 5px 12px;
@@ -1060,7 +1061,7 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-cat-pill[data-cat="music_media"] { background: var(--cat-music-bg); color: var(--cat-music-fg); }
 .lf-cat-pill[data-cat="art_print"] { background: var(--cat-art-bg); color: var(--cat-art-fg); }
 .lf-income-pill { background: var(--state-ok-bg); color: var(--state-ok); font-weight: 650; }
-.lf-move { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--border-soft); }
+.lf-move { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--border-soft); }
 .lf-move .nm { flex: 0 0 74px; font-weight: 650; }
 .lf-move .cost { flex: 1 1 auto; font-size: 11.5px; color: var(--text-secondary); }
 .lf-list { margin: 0; padding: 0; list-style: none; }
@@ -1273,13 +1274,15 @@ function renderStickyHeader(wrap, d, lang, onBuffClick) {
       fl.style.width = `${pct}%`;
       trk.append(fl);
       sBar.append(trk);
-      let infoTxt = '休息回精中 · 回复带睡眠前缀';
+      const withSleepPrefix = d.sleepPrefix !== false;
+      sBar.setAttribute('data-live-sleep-prefix', withSleepPrefix ? '1' : '0');
+      let infoTxt = withSleepPrefix ? '休息回精中 · 回复带睡眠前缀' : '休息回精中';
       if (asleepInfo) {
         const leftTxt = typeof asleepInfo.hoursLeft === 'number' ? `还剩 ${asleepInfo.hoursLeft}h` : '安睡中';
         const wakeStr = asleepInfo.until ? ` · 约 ${fmtLocal(asleepInfo.until, 'hm')} 醒` : '';
         const energyTxt = typeof asleepInfo.energyAtWake === 'number' ? ` · 精力约 ${asleepInfo.energyAtWake}` : '';
         const pctStr = typeof asleepInfo.progress === 'number' ? ` · ${Math.round(asleepInfo.progress * 100)}%` : '';
-        infoTxt = `${leftTxt}${wakeStr}${energyTxt}${pctStr} · 聊天带睡眠前缀`;
+        infoTxt = `${leftTxt}${wakeStr}${energyTxt}${pctStr}${withSleepPrefix ? ' · 聊天带睡眠前缀' : ''}`;
       }
       sBar.append(el('span', 'lf-live-info', infoTxt));
       statusRow.append(sBar);
@@ -1427,7 +1430,8 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
         if (kind === 'sleep') {
           const eVal = bar.getAttribute('data-live-energy');
           const eTxt = eVal ? ` · 精力约 ${eVal}` : '';
-          infoEl.textContent = `还剩 ${fmtSecClock(remSec)} · 约 ${fmtLocal(untilIso, 'hm')} 醒${eTxt} · ${Math.round(p * 100)}% · 聊天带睡眠前缀`;
+          const sp = bar.getAttribute('data-live-sleep-prefix') !== '0';
+          infoEl.textContent = `还剩 ${fmtSecClock(remSec)} · 约 ${fmtLocal(untilIso, 'hm')} 醒${eTxt} · ${Math.round(p * 100)}%${sp ? ' · 聊天带睡眠前缀' : ''}`;
         } else {
           let txt = `还剩 ${fmtSecClock(remSec)} · ${Math.round(p * 100)}%`;
           const gLabel = bar.getAttribute('data-live-gain-label');
@@ -1957,7 +1961,7 @@ const panels = {
               b.addEventListener('click', () => {
                 b.disabled = true;
                 ctx.invoke('care', [{ kind: opt.id }]).then((res) => {
-                  careMsg = (res && res.message) || '今日已照料 ✓';
+                  careMsg = res && res.ok === false ? (res.reason || '今天没照料成') : ((res && res.message) || '今日已照料 ✓');
                   render(res || lastSnap);
                 }).catch(() => { b.disabled = false; });
               });
@@ -2723,10 +2727,12 @@ const panels = {
             wChips.append(el('span', 'lf-chip bad', eq === 'vehicle_car' ? '运营车辆·需保养' : `挂账待保养：${eq}`));
           }
           const usage = d.equipUsage || {};
-          for (const r of Object.values(d.equipMaintainRules || {})) {
-            const cnt = Number(usage[r.equipId] || 0);
-            if (cnt >= (r.maxUses || r.triggerShifts || 5) - 1) {
-              wChips.append(el('span', 'lf-chip warn', `${r.name || r.equipId}·需保养`));
+          for (const [eqId, r] of Object.entries(d.equipMaintainRules || {})) {
+            const key = (r && r.equipId) || eqId;
+            const cnt = Number(usage[key] || 0);
+            const every = (r && (r.every || r.maxUses || r.triggerShifts)) || 5;
+            if (cnt >= every - 1) {
+              wChips.append(el('span', 'lf-chip warn', `${(r && (r.name || r.label)) || key}·需保养`));
             }
           }
           if (d.ownedSpecialties && d.ownedSpecialties.length) {
@@ -2735,6 +2741,15 @@ const panels = {
           const jp = d.jobCycleProgress || c.jobCycleProgress;
           if (jp && jp.jobId) {
             wChips.append(el('span', 'lf-chip good', `当前周期：${jp.jobLabel || jp.jobId} · ${jp.shiftsDone || 0}/${jp.requiredShifts || 3} 班（奖 ¥${jp.bonusAmount || 0}）`));
+          } else if (jp && typeof jp === 'object') {
+            const nowMs = Date.now();
+            for (const [gKey, entry] of Object.entries(jp)) {
+              if (!entry || typeof entry !== 'object' || (entry.expiresAtMs && entry.expiresAtMs <= nowMs)) continue;
+              const matchJob = (c.jobs || []).find((jb) => jb.cycleBonus && jb.cycleBonus.groupKey === gKey);
+              const req = matchJob?.cycleBonus?.shifts || 3;
+              const bonus = matchJob?.cycleBonus?.bonus || 0;
+              wChips.append(el('span', 'lf-chip good', `周期进度：${gKey.replace(/^cert_/, '')} · ${entry.shiftsDone || 0}/${req} 班${bonus ? `（奖 ¥${bonus}）` : ''}`));
+            }
           }
           warnCard.append(wChips);
 
@@ -3311,13 +3326,18 @@ const panels = {
            * 缺数据就明说缺数据，不要编一个合理的事实。
            */
           const booth = d.stallBooth || { tier: 'free', label: '', maxSlots: 3, daysLeft: 0, tiers: [], missing: true };
-          const totalMyStalls = (d.myStalls || []).length;
+          const nowMsStall = Date.now();
+          const isNotExpiredStall = (st) => {
+            const exp = st?.expiresAt ? Date.parse(st.expiresAt) : NaN;
+            return !Number.isFinite(exp) || exp > nowMsStall;
+          };
+          const allMyGoodsStalls = (d.myStalls || []).filter((st) => st.kind !== 'errand' && isNotExpiredStall(st));
           const boothBox = el('div', 'lf-form-row');
           boothBox.style.marginBottom = '10px';
           boothBox.append(
             el('span', booth.tier === 'free' ? 'lf-chip' : 'lf-chip good', booth.missing
               ? `摊位档位没读上来（先按 3 格显示）· 刷新试试`
-              : `${booth.label} · ${totalMyStalls}/${booth.maxSlots} 格${booth.daysLeft > 0 ? `（剩 ${booth.daysLeft} 天）` : ''}`),
+              : `${booth.label} · ${allMyGoodsStalls.length}/${booth.maxSlots} 格${booth.daysLeft > 0 ? `（剩 ${booth.daysLeft} 天）` : ''}`),
           );
           /*
            * 三档都列出来（2026-12-06 Mr.Q：「免费摊位怎么没了」）。
@@ -3385,8 +3405,8 @@ const panels = {
           postRow.append(postItem, postPrice, postStock, postBtn);
           stallCard.append(postRow);
 
-          const myStalls = (d.myStalls || []).filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);
-          stallCard.append(el('h3', null, `我的在售摊位 (${myStalls.length}/${booth.maxSlots})`));
+          const myStalls = allMyGoodsStalls.filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);
+          stallCard.append(el('h3', null, `我的在售摊位 (${allMyGoodsStalls.length}/${booth.maxSlots}${myStalls.length !== allMyGoodsStalls.length ? ` · 当前筛选 ${myStalls.length}` : ''})`));
           /*
            * 「这一格没列全」必须说出来（2026-12-05，读者报的摊位隐身）。
            *
@@ -3411,7 +3431,7 @@ const panels = {
               const lockTag = wo.lockedInCabinet ? ' · 🔒展柜锁定' : '';
               const resTag = wo.nonResellable ? ' · 🚫零花手信禁摆摊' : '';
               const cls = wo.lockedInCabinet || wo.nonResellable ? 'lf-chip warn' : (woCity ? 'lf-chip city' : 'lf-chip good');
-              woChips.append(el('span', cls, `${woCity ? `🏙️${woCity}·` : ''}${wo.name}×${wo.qty || 1}${lockTag}${resTag}`));
+              woChips.append(el('span', cls, `${woCity ? `🏙️${woCity}·` : ''}${wo.name}×${wo.count ?? wo.qty ?? 1}${lockTag}${resTag}`));
             }
             stallCard.append(woChips);
           }
@@ -3866,8 +3886,14 @@ const panels = {
             fl.style.width = `${Math.max(0, Math.min(100, val))}%`;
             fl.style.background = 'var(--cash-allow)';
             trk.append(fl);
-            const statusText = !hasLastAt ? '未知' : (inTrip && idleH >= 60 ? '旅途缓释 96h/点' : idleH >= 72 ? '每48h扣1' : idleH >= 60 ? '即将生疏' : '活跃');
-            const statusCls = !hasLastAt ? '' : (inTrip && idleH >= 60 ? 'info' : idleH >= 72 ? 'bad' : idleH >= 60 ? 'warn' : 'good');
+            const statusText = !hasLastAt
+              ? '未知'
+              : val <= 0
+                ? '未分配'
+                : (inTrip && idleH >= 60 ? '旅途缓释 96h/点' : idleH >= 72 ? '每48h扣1' : idleH >= 60 ? '即将生疏' : '活跃');
+            const statusCls = (!hasLastAt || val <= 0)
+              ? ''
+              : (inTrip && idleH >= 60 ? 'info' : idleH >= 72 ? 'bad' : idleH >= 60 ? 'warn' : 'good');
             row.append(trk, el('span', 'n', String(Math.round(val))), el('span', statusCls ? `lf-chip ${statusCls}` : 'lf-chip', statusText));
             kTop.append(row);
           }
@@ -4165,7 +4191,7 @@ const panels = {
           gBtn.addEventListener('click', () => {
             ctx.invoke('giftCash', [{ amount: Number(amtIn.value), note: noteIn.value.trim() }]).then((res) => {
               giftMsg = res && (res.message || res.reason) || '';
-              render(res || lastSnap);
+              render(res ? { ...(lastSnap || {}), ...res } : lastSnap);
             }).catch((e) => { giftMsg = (e && e.message) || '发送失败'; render(lastSnap); });
           });
           gRow.append(amtIn, noteIn, gBtn);

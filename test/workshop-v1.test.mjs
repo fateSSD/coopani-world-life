@@ -618,7 +618,7 @@ test('6. 面板 UI 稳态与无「芦花塘」/零遥控按钮审计', async () 
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-2.2.1.js?ws=${Date.now()}`);
+    const panelMod = await import(`../web/panel-2.2.2.js?ws=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const extRoot = doc.createElement('div');

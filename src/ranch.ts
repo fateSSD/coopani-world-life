@@ -10,6 +10,7 @@ import {
   type FarmHomeTier, type FarmState, type IngredientKind, type PantryItem,
 } from './farm.ts';
 import { applyYieldBonus } from './town-life.ts';
+import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
 import { creditWallet, debitWallet, reconcileExternalCashMutation, syncCashMirror, type MoneyState } from './wallet.ts';
 
 export interface SpecialFeedDef {
@@ -504,6 +505,7 @@ export interface RanchHostState {
   money: MoneyState;
   vitals: { energy: number };
   fitness: number;
+  knowledgeSystem?: KnowledgeSystemState;
   ranch: RanchState;
   pantry: PantryItem[];
   tellable: { id: string; text: string; at: string; said: boolean }[];
@@ -786,6 +788,7 @@ export function applyBuyAnimal(
     source,
   };
   state.ranch.pens.push(pen);
+  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
   const days = Math.round(def.matureHours / 24);
   const placeTxt = source === 'leased' ? '城郊农牧场' : `家里${ANIMAL_GROUP_LABEL[def.group]}`;
   pushMemory(
@@ -856,6 +859,7 @@ export function applyFeedAnimal(
   if (doneNames.length === 0) {
     return { ok: false, reason: stopReason || '没喂上饲料。', fed: 0, paid: 0, cash: state.money.cash, energy: state.vitals.energy };
   }
+  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
 
   if (doneNames.length === 1) {
     const first = targets[0]!;
@@ -944,6 +948,7 @@ export function applySpecialFeedPen(
     expiresAtMs: nowMs + feed.durationHours * 3_600_000,
   };
   target.fedCycleBonus = true;
+  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
   pushMemory(
     state,
     `${opts.byUser ? '你在面板上给' : '给'}「${target.name}」投喂了「${feed.name}」（${usedPantry ? '消耗库存' : `自有资金 ${paid} 元`}，${feed.note}）。`,
@@ -1005,6 +1010,7 @@ export function applyCollectRanch(
   }
 
   const sumStr = collected.map((c) => `${c.name}×${c.qty}`).join('、');
+  if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
   state.moodlets = state.moodlets.filter((m) => m.source !== 'ranch-collect');
   state.moodlets.push({
     id: `m-rc-${now.getTime().toString(36)}`,
@@ -1097,6 +1103,7 @@ export function applyHarvestRanch(
     harvestedIds.add(pen.id);
   }
   state.ranch.pens = state.ranch.pens.filter((p) => !harvestedIds.has(p.id));
+  if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
   if (!opts.byUser) state.fitness = Math.min(100, Math.max(5, (state.fitness ?? 25) + 0.3));
 
   const sumStr = harvested.map((h) => `${h.name}×${h.qty}`).join('、');

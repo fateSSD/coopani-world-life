@@ -92,6 +92,8 @@ export interface LifeConfigSection extends WorldSection {
   notify: 'off' | 'once' | 'always';
   /** 做完事（锻炼、串门、读书、下厨等）或打工下班后是否主动开口聊感受与下一步打算（默认开）。 */
   speakOnDone: boolean;
+  /** 睡眠中回复是否强制在开头带 `[💤 睡眠中 · 约 HH:mm 醒]` 状态前缀（默认开）。 */
+  sleepPrefix: boolean;
   /** 是否启用生活日记（默认开；关闭后不再提示或写入生活日记，避免与其他插件日记重叠，已有日记仍可读）。 */
   diaryEnabled: boolean;
   /** 生活日记保存目录。留空 = 存在本机 dataDir/life-diary；填了 = 存到指定目录（如同步盘）。 */
@@ -177,6 +179,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   tickMs: 60_000,
   notify: 'once',
   speakOnDone: true,
+  sleepPrefix: true,
   diaryEnabled: true,
   diaryDir: '',
   libraryDir: '',
@@ -303,6 +306,13 @@ export function lifeConfigGroups(): ConfigGroup[] {
           type: 'boolean',
           title: '做完事/下班后主动开口',
           description: '打开后，锻炼、串门、下厨、出门或打工下班结束时会主动开口聊聊感受、赚了多少钱累不累，以及接下来想去干嘛（例如刚锻炼完去洗个澡）。关闭后静默结算。',
+          default: true,
+          'x-hot': true,
+        },
+        'worlds.life.sleepPrefix': {
+          type: 'boolean',
+          title: '睡眠中回复加状态前缀',
+          description: '打开后，在睡着期间被搭话而暂不起来时，会要求在回复最开头加上 `[💤 睡眠中 · 约 HH:mm 醒]` 状态前缀；关闭后可直接自然回复不加前缀。',
           default: true,
           'x-hot': true,
         },

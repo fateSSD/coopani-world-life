@@ -101,7 +101,7 @@ const PLANT_HINT_RE = /植栽|种植|育苗|盆栽|种子|花土|堆肥|花肥|�
 const SLAUGHTER_HINT_RE = /屠宰|放血|活杀|杀鱼|宰杀|剥皮|活剥|血淋/;
 const WIN_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)$/i;
 
-export const CORE_VERSION_FALLBACK = '2.2.1';
+export const CORE_VERSION_FALLBACK = '2.2.2';
 
 export function readCoreVersion(): string {
   try {

@@ -66,10 +66,11 @@ export function normLedgerRecordV2(raw: unknown): LedgerRecordV2 | null {
   const id = String(o.id ?? '').trim();
   const ts = String(o.ts ?? '').trim();
   const amount = round2(Number(o.amount) || 0);
-  if (!id || !ts || !(amount > 0)) return null;
+  const purpose = String(o.purpose ?? (o.source ?? 'unknown'));
+  const allowZeroSmash = purpose === 'work_smash' && amount === 0;
+  if (!id || !ts || (!allowZeroSmash && !(amount > 0))) return null;
   const kind: 'income' | 'expense' = o.kind === 'income' ? 'income' : 'expense';
   const source = String(o.source ?? 'unknown');
-  const purpose = String(o.purpose ?? source);
   const isLegacyMislabelledGift = source === 'user_gift'
     && kind === 'income'
     && (o.account === undefined || o.account === 'own')
@@ -121,7 +122,8 @@ export function appendLedgerV2(
   entry: Omit<LedgerRecordV2, 'account' | 'ownDelta' | 'allowanceDelta' | 'category' | 'purpose'> & Partial<Pick<LedgerRecordV2, 'account' | 'ownDelta' | 'allowanceDelta' | 'category' | 'purpose'>>,
 ): boolean {
   const amount = round2(entry.amount);
-  if (!(amount > 0)) return false;
+  const allowZeroSmash = entry.purpose === 'work_smash' && amount === 0;
+  if (!allowZeroSmash && !(amount > 0)) return false;
   const full = normLedgerRecordV2({ ...entry, amount });
   if (!full) return false;
   try {
@@ -224,7 +226,7 @@ export function summarizeLedger(
     } else if (Number.isFinite(tsMs) && tsMs < cutoffMs) {
       return false;
     }
-    if (accountFilter === 'own' && r.ownDelta === 0) return false;
+    if (accountFilter === 'own' && r.ownDelta === 0 && r.purpose !== 'work_smash') return false;
     if (accountFilter === 'allowance' && r.allowanceDelta === 0) return false;
     if (query.category && r.category !== query.category) return false;
     return true;

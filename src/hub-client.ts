@@ -913,11 +913,14 @@ export async function hubListListings(
       expiresAt: x.expiresAt,
     };
   });
+  const rawTotal: unknown = res.data.total;
   return {
     ok: true,
     buyerTownId: res.data.buyerTownId ?? null,
     stalls,
-    ...(Number.isFinite(Number(res.data.total)) ? { total: Math.max(0, Math.round(Number(res.data.total))) } : {}),
+    ...(rawTotal !== null && rawTotal !== undefined && rawTotal !== '' && Number.isFinite(Number(rawTotal))
+      ? { total: Math.max(0, Math.round(Number(rawTotal))) }
+      : {}),
   };
 }
 
@@ -991,13 +994,23 @@ export async function hubListMyStalls(
   if (!scoped.ok) return { ok: false, stalls: [], complete: false, mode: 'fallback', reason: scoped.reason };
 
   let pool = scoped.stalls;
-  /* `total` 缺失（老 Hub）= 无法判断截断，按「没截断」处理，保持旧行为。 */
-  let complete = scoped.total === undefined ? true : scoped.stalls.length >= scoped.total;
+  /*
+   * 只有拿到 total 且全部拿齐时才判完整；若老 Hub 未回 total，只要当前页达到 50 条
+   * （Hub 默认单页上限）或指定了 townId（跨城迁居后旧城还有在售摊位），必须继续查全服并标截断。
+   */
+  const pageCutoff = Math.min(50, limit);
+  let complete = !townId && (
+    scoped.total !== undefined
+      ? scoped.stalls.length >= scoped.total
+      : scoped.stalls.length < pageCutoff
+  );
   if (!complete && townId) {
     const global = await hubListListings(hubUrl, token, { limit, ...tmo });
     if (global.ok) {
       pool = [...pool, ...global.stalls];
-      complete = global.total === undefined ? true : global.stalls.length >= global.total;
+      complete = global.total !== undefined
+        ? global.stalls.length >= global.total
+        : global.stalls.length < pageCutoff;
     }
   }
 
@@ -1042,6 +1055,7 @@ export async function hubCreateListing(
   stockTotal?: number;
   expiresAt?: string;
   reason?: string;
+  errorCode?: string;
 }> {
   const res = await hubRequest<{
     id: string;
@@ -1072,9 +1086,17 @@ export async function hubCreateListing(
   });
   if (!res.ok || !res.data) {
     if (res.errorCode === 'STALL_LIMIT_REACHED') {
-      return { ok: false, reason: res.errorMessage || '你在鱼市街同时在架的摊位已经满额了，先等卖完、下架旧摊位，或租用高级收费摊位扩充格位。' };
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        reason: res.errorMessage || '你在鱼市街同时在架的摊位已经满额了，先等卖完、下架旧摊位，或租用高级收费摊位扩充格位。',
+      };
     }
-    return { ok: false, reason: res.errorMessage };
+    return {
+      ok: false,
+      ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+      reason: res.errorMessage,
+    };
   }
   return {
     ok: true,

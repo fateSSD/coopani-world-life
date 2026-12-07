@@ -135,8 +135,8 @@ import { appendLedgerV2, readLedgerV2, type LedgerRecordV2 } from './ledger.ts';
 import {
   KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, COURSE_CATALOG,
   addKnowledgeProgress, allocateKnowledgePoints, canEnrollCourse, decayKnowledge,
-  extendPracticalCoursesOnTrip, findCourseDef, normKnowledgeSystem, pruneExpiredCourses,
-  refreshKnowledgeDomainActivity,
+  extendPracticalCoursesOnTrip, findCourseDef, knowledgeDomainForAct, knowledgeDomainForJob,
+  normKnowledgeSystem, pruneExpiredCourses, refreshKnowledgeDomainActivity,
   type CourseDef, type CourseTier, type KnowledgeDomain, type KnowledgeSystemState,
 } from './knowledge.ts';
 import {
@@ -2400,6 +2400,8 @@ export interface CompletedTask {
   reason?: string;
   gradeLabel?: string;
   gradeText?: string;
+  gradeKind?: 'smash' | 'passable' | 'decent' | 'good' | 'brilliant';
+  materialPaid?: number;
   shiftSummary?: string;
   errandEmployer?: string;
   loanGarnished?: LoanGarnishResult;
@@ -2687,7 +2689,7 @@ export function applyVisitNeighbor(
   until?: string;
   todayCount?: number;
 } {
-  if (isAsleep(state, now)) return { ok: false, reason: asleepRefusal(state, now) };
+  if (isAsleep(state, now)) return { ok: false, reason: asleepRefusal(state, now, '出门串门') };
   if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '去串门') };
   const sickR = sickRefusal(state, now, '出门串门');
   if (sickR) return { ok: false, reason: sickR };
@@ -3029,8 +3031,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         if (state.knowledge < KNOWLEDGE_MAX) {
           state.knowledge = Math.min(KNOWLEDGE_MAX, state.knowledge + gainKnow);
         }
-        if (state.knowledgeSystem) {
-          addKnowledgeProgress(state.knowledgeSystem, gainKnow * 0.12, 'general', hi, {
+        if (state.knowledgeSystem && actTask.kind !== 'work') {
+          const actKd = knowledgeDomainForAct(actTask.id) ?? 'general';
+          addKnowledgeProgress(state.knowledgeSystem, gainKnow * 0.12, actKd, hi, {
             homeEfficiencyBonus: homeBonuses.knowledgeEfficiency,
             focusBonus: mfMods.knowledgeBonus,
           });
@@ -3133,6 +3136,19 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             if (def?.domain) {
               const gain = (def.tier === 'odd' ? 2 : def.tier === 'skilled' ? 3 : def.tier === 'certified' ? 3.5 : 4) * trainExpMult;
               state.skills[def.domain] = Math.min(100, (state.skills[def.domain] ?? 0) + gain);
+            }
+            if (state.knowledgeSystem) {
+              const endMs = endAt.getTime();
+              const jobKd = def ? knowledgeDomainForJob(actTask.id, def.domain, def.cert) : 'general';
+              refreshKnowledgeDomainActivity(state.knowledgeSystem, jobKd, endMs);
+              if (gradeKind !== 'smash') {
+                const jobProg = def?.tier === 'professional' ? 0.25 : def?.tier === 'certified' ? 0.20 : def?.tier === 'skilled' ? 0.15 : 0.10;
+                const domAdd = homeBonuses.domainKnowledgeBonus[jobKd] ?? 0;
+                addKnowledgeProgress(state.knowledgeSystem, jobProg, jobKd, endMs, {
+                  homeEfficiencyBonus: Math.min(homeBonuses.caps.knowledgeEfficiency, homeBonuses.knowledgeEfficiency + domAdd),
+                  focusBonus: mfMods.knowledgeBonus,
+                });
+              }
             }
             const rawFitGain = def?.fitnessGain ?? (PHYSICAL_JOB_IDS.has(actTask.id) ? 1.5 : 0);
             if (rawFitGain > 0) {
@@ -3307,14 +3323,42 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             remember(state, '连着出工累过头了，需要闭门静养一阵，最多在家照料动植物或去社区诊所看病。', endAt);
           }
 
+          const matPaid = Math.max(0, Math.round(actTask.workMaterialPaid ?? def?.materialCost ?? 0));
+          if (!outOfCash && gradeKind === 'smash') {
+            const endMs = endAt.getTime();
+            state.moodlets = state.moodlets.filter((m) => m.source !== 'work-smash');
+            state.moodlets.push({
+              id: `m-smash-${endMs.toString(36)}`,
+              source: 'work-smash',
+              text: matPaid > 0
+                ? `${actTask.label}这趟办砸了，垫的 ${matPaid} 元本钱没收回来，心里有点懊恼`
+                : `${actTask.label}这趟办砸了，手里有点懊恼`,
+              kind: 'bad',
+              expiresAt: new Date(endMs + 4 * 3_600_000).toISOString(),
+            });
+            state.noticeBoard = pushNotice(state.noticeBoard ?? [], {
+              category: 'system',
+              title: earned > 0 ? `「${actTask.label}」办砸降薪` : `「${actTask.label}」办砸未结薪`,
+              body: matPaid > 0 && earned <= 0
+                ? `${actTask.label}（${gradeLabel ?? '砸了'}）：本次结算工资 0 元，开工前从自有资金垫付的 ${matPaid} 元材料成本未能收回。`
+                : earned > 0
+                  ? `${actTask.label}（${gradeLabel ?? '砸了'}）：本次发挥失常，按降薪结算工资 ${earned} 元。`
+                  : `${actTask.label}（${gradeLabel ?? '砸了'}）：本次发挥失常，结算工资 0 元。`,
+              createdAtMs: endMs,
+              dedupeKey: `work-smash-${actTask.id}-${Math.floor(endMs / 60_000)}`,
+            }, endMs);
+          }
+
           const outText = outputItem ? `，做出【${outputItem.qualityLabel}】${outputItem.name}` : '';
-          const recText = shiftSummary
-            ? `${actTask.label}收工：${shiftSummary}${outText}。`
-            : gradeKind === 'smash' && def?.materialCost && def.materialCost > 0
-              ? `${actTask.label}（${gradeLabel}），客人退了货一分没挣到，前面垫的 ${def.materialCost} 元本钱没收回来。`
-              : gradeLabel
-                ? `${actTask.label}（${gradeLabel}），挣了 ${earned} 元${outText}。`
-                : `${actTask.label}，挣了 ${earned} 元${outText}。`;
+          const recText = gradeKind === 'smash' && matPaid > 0
+            ? `${actTask.label}（${gradeLabel ?? '砸了'}${shiftSummary ? ` · ${shiftSummary}` : ''}），这趟办砸了一分钱工钱没拿到，前面垫付的 ${matPaid} 元本钱没收回来。`
+            : shiftSummary
+              ? `${actTask.label}收工：${shiftSummary}${outText}。`
+              : gradeKind === 'smash'
+                ? `${actTask.label}（${gradeLabel ?? '砸了'}），这趟没顺手，最后只拿回 ${earned} 元${outText}。`
+                : gradeLabel
+                  ? `${actTask.label}（${gradeLabel}），挣了 ${earned} 元${outText}。`
+                  : `${actTask.label}，挣了 ${earned} 元${outText}。`;
           remember(state, recText, endAt);
           completed.push({
             kind: 'work',
@@ -3325,6 +3369,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             stoppedEarly: outOfCash,
             gradeLabel,
             gradeText,
+            ...(gradeKind ? { gradeKind } : {}),
+            ...(matPaid > 0 ? { materialPaid: matPaid } : {}),
             shiftSummary,
             ...(outputItem ? { outputItem } : {}),
             ...(loanGarnished ? { loanGarnished } : {}),
@@ -3559,6 +3605,18 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               if (craftGain > 0) {
                 state.skills = state.skills ?? {};
                 state.skills.craft = Math.min(100, (state.skills.craft ?? 0) + craftGain);
+              }
+              if (state.knowledgeSystem && !(actTask.knowPerMin && actTask.knowPerMin > 0)) {
+                const actKd = knowledgeDomainForAct(actTask.id);
+                if (actKd) {
+                  const endMs = endAt.getTime();
+                  const actProg = actTask.id === 'cook' ? 0.06 : 0.08;
+                  const domAdd = homeBonuses.domainKnowledgeBonus[actKd] ?? 0;
+                  addKnowledgeProgress(state.knowledgeSystem, actProg, actKd, endMs, {
+                    homeEfficiencyBonus: Math.min(homeBonuses.caps.knowledgeEfficiency, homeBonuses.knowledgeEfficiency + domAdd),
+                    focusBonus: mfMods.knowledgeBonus,
+                  });
+                }
               }
             }
             if (actTask.id === 'workout' && (!outOfCash || (hi - aFrom) >= 5 * 60_000)) {
@@ -4279,17 +4337,30 @@ export function fmtHmShanghai(msOrIso: number | string | Date): string {
   }
 }
 
-export function asleepRefusal(state: LifeState, now: Date, what: string): string {
+export function asleepRefusal(
+  state: LifeState,
+  now: Date,
+  what: string,
+  opts?: { sleepPrefix?: boolean },
+): string {
   const u = Date.parse(state.asleepUntil);
   const left = fmtLeft(u, now.getTime());
   const wakeHm = fmtHmShanghai(Number.isFinite(u) ? u : now);
-  return `你在睡（约 ${wakeHm} 醒，还剩 ${left}）。${what}这件事得起来才能做 —— 起得来就用 \`life_act\` 的「起来」（wake）；`
-    + '不过提前起，精力只按睡过的钟点算，没睡够的那部分不补。'
-    + `他随口一句不算叫你起来，起不起你自己定；如果暂不起来直接回他消息，务必在回复最开头带上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉。`;
+  const base = `你在睡（约 ${wakeHm} 醒，还剩 ${left}）。${what}这件事得起来才能做 —— 起得来就用 \`life_act\` 的「起来」（wake）；`
+    + '不过提前起，精力只按睡过的钟点算，没睡够的那部分不补。';
+  if (opts?.sleepPrefix === false) {
+    return base + '他随口一句不算叫你起来，起不起你自己定；暂不起来回话时直接自然回复即可。';
+  }
+  return base + `他随口一句不算叫你起来，起不起你自己定；如果暂不起来直接回他消息，务必在回复最开头带上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉。`;
 }
 
-export function busyRefusal(state: LifeState, now: Date, what: string): string {
-  if (isAsleep(state, now)) return asleepRefusal(state, now, what);
+export function busyRefusal(
+  state: LifeState,
+  now: Date,
+  what: string,
+  opts?: { sleepPrefix?: boolean },
+): string {
+  if (isAsleep(state, now)) return asleepRefusal(state, now, what, opts);
   const a = state.activity!;
   const left = fmtLeft(Date.parse(a.until), now.getTime());
   return `你正在「${a.label}」，还有 ${left}。${what}得先停下来才能做 —— 要中途打断就用 \`life_act\` 的「停下来」（cancel），不过中途打断会有惩罚。`;
