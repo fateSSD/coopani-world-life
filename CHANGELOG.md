@@ -1,5 +1,14 @@
 # 变更记录
 
+## [2.2.3] - 2026-12-07
+
+### Fixed
+- **睡眠前缀开关关了还照样带前缀（用户实测报障）**：`worlds.life.sleepPrefix` 关闭后，桌宠仍回「[💤 睡眠中 · 约 06:40 醒] …」。根因不是开关没生效，而是**模板一直递在她眼前**——`ENV_PROMPT.md` 把 `[💤 睡眠中 · 约 HH:mm 醒]` 写死在常驻提示里（条件句夹在长句中间），`life.state` 与 `life_status` 的关掉分支又各留了一个 `【睡眠中 · 约 HH:mm 醒】` 方头括号成品句，模型抄的是格式而不是条件。
+  - `ENV_PROMPT.md` 第 5 条改为 `{{life.sleepRule}}` 变量：开着给完整前缀写法，关掉明说「不要加任何前缀或状态标注」，**文件里不再出现任何前缀模板**。
+  - `envPromptVars()` 新增 `life.sleepRule`（并在 `promptDocs.vars` 登记）；`life.state`、`life_status` 的关掉分支改成不带方头括号的散文（「正在睡觉（约 HH:mm 会醒…）」），不再给可照抄的形状。
+  - 工具出境口兜底擦拭 `applySleepPolicy()` 从「只认一句原文 + 只擦 `text`」扩到**按句式擦 + 同时擦 `text` / `reason` / `message` / `hint`**，任何残留的 `[💤 …]` 令牌与「状态前缀」字样一律抹掉。
+  - 新增 `test/v223-fixes.test.mjs` 三条回归（常驻提示只有变量、开着齐全、关掉全链路零残留），并更新 `test/phase2-systems.test.mjs` 的旧口径断言（原断言要求 ENV_PROMPT 里写死模板，正是本次要消灭的东西）。
+
 ## [2.2.2] - 2026-12-07
 
 ### Fixed & Changed

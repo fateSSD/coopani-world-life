@@ -2688,10 +2688,23 @@ export class LifeWorld implements World {
 
   private applySleepPolicy(text: string): string {
     if (this.useSleepPrefix()) return text;
-    return text.replace(
-      /如果暂不起来直接回他消息，务必在回复最开头带上「\[💤 睡眠中 · 约 [^\]]+\] 」状态前缀，避免对方以为你卡住或坏掉。/g,
-      '暂不起来回话时直接自然回复即可。',
-    );
+    /*
+     * 关掉前缀之后的兜底擦拭。
+     *
+     * 2026-12-07 实机：开关关了，她仍回「[💤 睡眠中 · 约 06:40 醒] …」。
+     * 逐个出口去改条件只能保证「我改过的那几处」干净，新加一处就又漏一粒 ——
+     * 所以这里按**句式**擦，不按出口擦：先点名几种成品句，再用通用规则把任何
+     * 残留的 `[💤 …]` 令牌连同「状态前缀」字样一起抹掉。宁可句子短一截，
+     * 也不许把前缀的形状递回去。
+     */
+    return text
+      .replace(/如果暂不起来直接回他消息，务必在回复最开头带上「\[💤 [^\]]*\] 」状态前缀，避免对方以为你卡住或坏掉。/g, '暂不起来回话时直接自然回复即可。')
+      .replace(/回复对方时务必在消息最开头加上「\[💤 [^\]]*\] 」状态前缀，避免对方以为你卡住或坏掉/g, '暂不起来回话时直接自然回复即可')
+      .replace(/暂不起来回消息时务必以「\[💤 [^\]]*\] 」开头。/g, '暂不起来回话时直接自然回复即可。')
+      .replace(/回复最开头请加上「\[💤 [^\]]*\] 」状态前缀。/g, '暂不起来回话时直接自然回复即可。')
+      .replace(/「?\s*\[💤[^\]]*\]\s*」?/g, '')
+      .replace(/状态前缀/g, '')
+      .replace(/[，、]\s*([。；])/g, '$1');
   }
 
   private activeGoodsStalls(now: Date = this.now()): TownStall[] {
@@ -5164,8 +5177,22 @@ export class LifeWorld implements World {
       ...t,
       handler: async (args) => {
         const out = await t.handler(args);
-        if (!this.useSleepPrefix() && out && typeof out.text === 'string') {
-          return { ...out, text: this.applySleepPolicy(out.text) };
+        if (!this.useSleepPrefix() && out && typeof out === 'object') {
+          /*
+           * 不只擦 `text`：拒绝语大多走 `reason`，面板与事件里还有 `message` / `hint`。
+           * 只擦一个字段，等于关掉开关后还有四条路把前缀送回她眼前。
+           */
+          const src = out as Record<string, unknown>;
+          const patched: Record<string, unknown> = { ...src };
+          let changed = false;
+          for (const key of ['text', 'reason', 'message', 'hint']) {
+            const v = patched[key];
+            if (typeof v === 'string') {
+              const next = this.applySleepPolicy(v);
+              if (next !== v) { patched[key] = next; changed = true; }
+            }
+          }
+          if (changed) return patched as typeof out;
         }
         return out;
       },
@@ -8607,11 +8634,16 @@ export class LifeWorld implements World {
      */
     if (s.asleep) {
       const wakeHm = s.asleep.until ? fmtHm(s.asleep.until) : '--:--';
+      /*
+       * 关掉前缀时，这一行也不能再摆一个「睡眠中 · 约 HH:mm 醒」的方头括号成品句。
+       * 那是她最容易照抄的形状（参 `envPromptVars` 里 `life.state` 那条注释）。
+       */
       parts.push(
-        `在睡【睡眠中 · 约 ${wakeHm} 醒】还有 ${s.asleep.hoursLeft} 小时（睡满的话醒来精力约 ${s.asleep.energyAtWake}）。`
-        + (this.useSleepPrefix()
-          ? `除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；暂不起来回消息时务必以「[💤 睡眠中 · 约 ${wakeHm} 醒] 」开头。`
-          : '除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；已关闭睡眠前缀，暂不起来回话时直接自然回复即可。'),
+        this.useSleepPrefix()
+          ? `在睡【睡眠中 · 约 ${wakeHm} 醒】还有 ${s.asleep.hoursLeft} 小时（睡满的话醒来精力约 ${s.asleep.energyAtWake}）。`
+            + `除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；暂不起来回消息时务必以「[💤 睡眠中 · 约 ${wakeHm} 醒] 」开头。`
+          : `正在睡，约 ${wakeHm} 会醒，还有 ${s.asleep.hoursLeft} 小时（睡满的话醒来精力约 ${s.asleep.energyAtWake}）。`
+            + '除了「起来」（wake）什么也做不了。**他跟你说话不算叫醒**，起不起由你；已关闭睡眠前缀，暂不起来回话时直接自然回复即可。',
       );
     } else if (s.activity) {
       const pct = Math.round(s.activity.progress * 100);
@@ -9914,15 +9946,32 @@ export class LifeWorld implements World {
         s.asleep
           ? (() => {
             const wakeHm = s.asleep.until ? fmtHm(s.asleep.until) : '--:--';
+            /*
+             * ⚠ 关掉前缀时不许再出现「睡眠中 · 约 HH:mm 醒」这种**成句可抄的方头括号片段**。
+             * 2026-12-07 实机故障：开关已关，她照样回「[💤 睡眠中 · 约 06:40 醒] …」——
+             * 模板来自 ENV_PROMPT 常驻那句，钟点来自这一行的方头括号。两处同时递到眼前，
+             * 模型抄的是格式，不是条件句。**关掉就是要它一个字都别露**。
+             */
             return this.useSleepPrefix()
               ? `**【睡眠中 · 约 ${wakeHm} 醒，还剩 ${s.asleep.hoursLeft} 小时】**（你正在睡觉！回复对方时务必在消息最开头加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉）`
-              : `**【睡眠中 · 约 ${wakeHm} 醒，还剩 ${s.asleep.hoursLeft} 小时】**（你正在睡觉，已关闭睡眠前缀：暂不起来回话时直接自然回复，不要加睡眠前缀）`;
+              : `**正在睡觉（约 ${wakeHm} 会醒，还剩 ${s.asleep.hoursLeft} 小时）**（已关闭睡眠前缀：这条只是给你自己看的状态，别写进回复里；暂不起来就直接自然回话，不要加任何前缀或状态标注）`;
           })()
           : (s.activity ? `正在「${s.activity.label}」（还剩 ${s.activity.minutesLeft} 分钟，${Math.round(s.activity.progress * 100)}%）` : ''),
         s.conditions.map((c) => c.text).join('；'),
         s.moodlets.map((m) => m.text).join('；'),
         s.moodEffect.effectsText ? `[${s.moodEffect.label}：${s.moodEffect.effectsText}]` : '',
       ].filter(Boolean).join('　·　') || '没什么特别的',
+      /*
+       * 睡眠前缀这句规则本身要跟着开关走。
+       *
+       * 原来它写死在 `ENV_PROMPT.md` 里、条件是「仅当 life.state 要求带前缀时」——
+       * 但模板 `[💤 睡眠中 · 约 HH:mm 醒]` 无论开关都留在常驻提示里，等于把格式递给模型，
+       * 条件句只是劝她别用。2026-12-07 用户实测：开关关了，她照抄格式。
+       * **关掉的开关必须连模板一起收走**，不能只改一句附注。
+       */
+      'life.sleepRule': this.useSleepPrefix()
+        ? '在梦里回话时把 `[💤 睡眠中 · 约 HH:mm 醒] `（钟点依 `life.state`）放在整条回复最开头'
+        : '暂不起来就直接自然回话，**不要加任何前缀或状态标注**',
       'life.has': (() => {
         const slotName: Record<string, string> = {
           morning: '早', noon: '午', afternoon: '下午', evening: '傍晚', night: '夜里',
@@ -10175,6 +10224,7 @@ export class LifeWorld implements World {
           { name: 'life.body', description: '五条需求当前值。' },
           { name: 'life.low', description: '低于阈值的需求。' },
           { name: 'life.state', description: '身上的不舒服与眼下的情绪。' },
+          { name: 'life.sleepRule', description: '睡着时怎么回话：开着前缀时给完整前缀写法，关掉时明确「不加任何前缀」。' },
           { name: 'life.has', description: '常态 / 在留意 / 想要各几件。' },
           { name: 'life.pending', description: '悬着的事与卡点。' },
           { name: 'life.pledge', description: '说好了还没做的；到期没做的单独标出来。' },

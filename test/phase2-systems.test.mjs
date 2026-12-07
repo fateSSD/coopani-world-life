@@ -517,7 +517,13 @@ test('2.1.7 跑步锻炼 4h 冷却 + 连续体质进位与 snapshot 速率字段
     const lamps = w.worldLamps ? w.worldLamps() : w.webUi().lamps();
     assert.match(String(lamps.find((l) => l.label === '过日子')?.hint), /正在安睡.*睡着不是故障/);
     const envPromptTxt = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
-    assert.match(envPromptTxt, /\[💤 睡眠中 · 约 HH:mm 醒\]/);
+    /*
+     * 2026-12-07 改口径：前缀模板**不再写死在常驻提示里**，改由 `{{life.sleepRule}}` 按开关渲染。
+     * 原来那句「仅当 life.state 要求带前缀时…」把条件写在句子中间，模板却整年挂在提示里，
+     * 结果开关关掉后她照抄格式（用户实测）。所以这里要钉的是「文件里没有模板、只有变量」。
+     */
+    assert.match(envPromptTxt, /\{\{life\.sleepRule\}\}/);
+    assert.doesNotMatch(envPromptTxt, /💤/);
 
     await w.stop();
   } finally {
@@ -636,7 +642,7 @@ test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作
   assert.equal(resEdible.fun, 24);
 
   // 3) 面板 CSS 防横向溢出断言
-  const panelSrc = readFileSync(new URL('../web/panel-2.2.2.js', import.meta.url), 'utf8');
+  const panelSrc = readFileSync(new URL('../web/panel-2.2.3.js', import.meta.url), 'utf8');
   assert.match(panelSrc, /overflow-x:\s*clip/);
   assert.match(panelSrc, /minmax\(min\(195px,\s*100%\),\s*1fr\)/);
   assert.match(panelSrc, /minmax\(min\(185px,\s*100%\),\s*1fr\)/);
@@ -1015,7 +1021,7 @@ test('2.1.10：模块化生图实时预览返回 preview.prompt/captureKey 且�
     assert.ok(String(prevRes.preview.prompt || '').trim().length > 0, 'preview.prompt 不得为空');
     assert.ok(String(prevRes.preview.captureKey || '').trim().length > 0, 'preview.captureKey 不得为空');
 
-    const panelSrc = readFileSync(new URL('../web/panel-2.2.2.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-2.2.3.js', import.meta.url), 'utf8');
     assert.match(panelSrc, /const pv = res\?\.preview \|\| res \|\| \{\};/);
     assert.match(panelSrc, /modCaptureKey = pv\.captureKey \|\| res\?\.captureKey \|\| '';/);
     assert.match(panelSrc, /modPre\.textContent = pv\.prompt \|\| res\?\.prompt \|\| '';/);
