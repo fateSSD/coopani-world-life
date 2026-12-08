@@ -27,7 +27,7 @@ import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, jobCycleS
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
   jobMaintainKey, equipMaintainName,
-  jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier,
+  jobOutputOf, OUTPUT_QUALITY_META, qualityOdds, rollWorkQuality, skillPayMultiplier,
   type OutputQualityId, type SkillDomain, type WorkOutputItem,
 } from './town-life.ts';
 import {
@@ -40,6 +40,7 @@ import {
 } from './knowledge.ts';
 import type { HomeDecorItemDef, HomeDecorState } from './home-decor.ts';
 import {
+  ITEM_BUFF_SLOT_LABEL,
   applyActiveItemBuff,
   computeEffectivePassives,
   formatEffectSummary,
@@ -2243,6 +2244,46 @@ function calcCertChance(knowledge: number, need: number, moodDelta = 0): number 
   return Math.max(0.1, Math.min(0.95, base + moodDelta));
 }
 
+export type UiWorkOutputItem = WorkOutputItem & {
+  effectSummary?: string;
+  portable?: boolean;
+  displayableInCabinet?: boolean;
+  buffSlot?: ItemBuffSlot | '';
+  buffSlotLabel?: string;
+  buffDurationHours?: number;
+  buffSummary?: string;
+  moodDelta?: WorkbenchItemEffect['moodDelta'];
+  foodGain?: number;
+  energyBoost?: number;
+};
+
+/** 补全作品仓单件成品的品质标签与自用 Buff / 心情加成明细，供面板悬停卡片与工具复核共用。 */
+export function enrichWorkOutputForUi(
+  wo: WorkOutputItem,
+  customWorkbench?: readonly WorkbenchRecipeDef[],
+): UiWorkOutputItem {
+  const eff = resolveWorkOutputEffect(wo, customWorkbench);
+  const qualityMeta = OUTPUT_QUALITY_META[wo.quality] ?? OUTPUT_QUALITY_META.common;
+  const buffSlot = eff.buff?.slot ?? '';
+  const buffHours = eff.buff
+    ? resolveItemBuffDurationHours(eff.buff.durationHours, wo.quality)
+    : 0;
+  return {
+    ...wo,
+    qualityLabel: wo.qualityLabel || qualityMeta.label,
+    effectSummary: formatEffectSummary(eff),
+    portable: eff.portable,
+    displayableInCabinet: eff.displayableInCabinet,
+    buffSlot,
+    buffSlotLabel: eff.buff ? ITEM_BUFF_SLOT_LABEL[eff.buff.slot] : '',
+    buffDurationHours: buffHours,
+    buffSummary: eff.buff?.summary ?? '',
+    moodDelta: eff.moodDelta,
+    foodGain: eff.foodGain ?? 0,
+    energyBoost: eff.energyBoost ?? 0,
+  };
+}
+
 export interface CareerOverview {
   currentJob: {
     id: string;
@@ -2354,7 +2395,7 @@ export interface CareerOverview {
   }[];
   pantrySummary: { itemId: string; name: string; qty: number; kind: string }[];
   cookedDishes: CookedDishItem[];
-  workOutputs: Array<WorkOutputItem & { effectSummary?: string; portable?: boolean; displayableInCabinet?: boolean }>;
+  workOutputs: UiWorkOutputItem[];
   activeItemBuffs: Array<ActiveItemBuff & { remainingHours: number }>;
   effectivePassives: {
     decayRelief: number;
@@ -2634,15 +2675,7 @@ export function buildCareerOverview(
     recipes,
     pantrySummary: [...pantryMap.values()],
     cookedDishes: [...(state.cookedDishes ?? [])],
-    workOutputs: [...(state.workOutputs ?? [])].slice(-40).reverse().map((wo) => {
-      const eff = resolveWorkOutputEffect(wo);
-      return {
-        ...wo,
-        effectSummary: formatEffectSummary(eff),
-        portable: eff.portable,
-        displayableInCabinet: eff.displayableInCabinet,
-      };
-    }),
+    workOutputs: [...(state.workOutputs ?? [])].slice(-40).reverse().map((wo) => enrichWorkOutputForUi(wo, buffs.workbench ?? WORKBENCH_RECIPES)),
     activeItemBuffs,
     effectivePassives: {
       decayRelief: effPassives.decayRelief,

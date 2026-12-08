@@ -6,7 +6,7 @@
  */
 
 import {
-  addPantryItem, consumePantryByIngredient, farmPlotView, findSeed, pantryCountByIds,
+  addPantryItem, consumePantryByIngredient, farmLocalDateKey, farmPlotView, findSeed, pantryCountByIds,
   type FarmHomeTier, type FarmState, type IngredientKind, type PantryItem,
 } from './farm.ts';
 import { applyYieldBonus } from './town-life.ts';
@@ -695,6 +695,7 @@ export function applyRentRanch(
   state.ranch.leased = true;
   state.ranch.leasedSince = now.toISOString();
   state.ranch.leasedMonthly = RANCH_MONTHLY_RENT;
+  (state as { ranchRentLastDay?: string }).ranchRentLastDay = farmLocalDateKey(now);
   pushMemory(
     state,
     `${opts.byUser ? '你在面板上签下了' : '签下了'}城郊农牧场（鸡舍+2、牛棚+2、鱼塘+2，签约费 ${RANCH_SIGNUP_FEE} 元，月租 ${RANCH_MONTHLY_RENT} 元）。`,

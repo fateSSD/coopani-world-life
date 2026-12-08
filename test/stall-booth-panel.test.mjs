@@ -135,12 +135,19 @@ test('能退回免费档：不扣钱、留一句话、档位立刻降到 3 格�
   }
 });
 
-test('帮她摆摊：没配鱼市街时明确拒绝，不假装成功', async () => {
+test('帮她摆摊：未连鱼市街时走单机统一收购（按成本+20%净利直接成交），高门槛商品仍拦截', async () => {
   const { world, cleanup } = await boot();
   try {
-    const res = await world.panelInvoke('market', 'postStall', [{ item: '手工毛毡挂件', price: 30, stock: 2 }]);
-    assert.equal(res.ok, false);
-    assert.match(String(res.reason || res.message), /鱼市街/, `拒绝理由没说清：${res.reason || res.message}`);
+    const blocked = await world.panelInvoke('market', 'postStall', [{ item: '手工毛毡挂件', price: 30, stock: 2 }]);
+    assert.equal(blocked.ok, false);
+    assert.match(String(blocked.reason || blocked.message), /工坊证|缝纫/, `高价手艺门槛应先拦截：${blocked.reason || blocked.message}`);
+
+    const ownBefore = world.state.money.ownCash;
+    const okRes = await world.panelInvoke('market', 'postStall', [{ item: '手工小卡包', price: 24, stock: 1 }]);
+    assert.equal(okRes.ok, true, `单机 20% 净利收购应成交：${okRes.reason || okRes.message}`);
+    assert.match(String(okRes.message), /单机统一收购|20%|净利/);
+    assert.ok(world.state.money.ownCash > ownBefore, '单机收购应直接入账 ownCash');
+    assert.equal(world.state.stallRecords.some((r) => r.item === '手工小卡包' && r.soldOffline && r.stock === 0), true);
   } finally {
     await cleanup();
   }

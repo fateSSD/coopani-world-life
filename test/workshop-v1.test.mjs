@@ -549,6 +549,9 @@ test('5. 运行时融合、双账户 ownCash 锁定、零坏档降级与 +0 Toke
       unitPrice: 52,
       qty: 1,
       cashCost: 8,
+      unitCost: 8,
+      totalCost: 8,
+      cashUnitCost: 8,
       energyCost: 0,
       postedAt: curTime.toISOString(),
       listedAtMs: curTime.getTime(),
@@ -567,10 +570,10 @@ test('5. 运行时融合、双账户 ownCash 锁定、零坏档降级与 +0 Toke
     assert.ok(w.state.homeDecor.archivedOwnedMeta['mod:sample_chengdu_pack:cd_bamboo_table']);
     assert.equal(w.state.homeDecor.honorCabinet[0].archived, true);
 
-    // 推进 73 小时验证已移除风物包商品在售摊位按原定价减 1 元保底结算（52 -> 51）
+    // 推进 73 小时验证已移除风物包商品在售摊位按成本 + 净利润 20% 收购（8 + round((52 - 8) * 0.2) = 17）
     curTime = new Date(curTime.getTime() + 73 * 3_600_000);
     await statusTool.handler({});
-    assert.equal(w.state.money.ownCash, 120 + 51);
+    assert.equal(w.state.money.ownCash, 120 + 17);
 
     // 重新启用风物包 → 家具自动恢复可摆放、展柜归档标记解除
     const togOn = await w.panelInvoke('extensions', 'togglePack', [{ modId: 'sample_chengdu_pack', enabled: true }]);
@@ -618,7 +621,7 @@ test('6. 面板 UI 稳态与无「芦花塘」/零遥控按钮审计', async () 
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-2.2.3.js?ws=${Date.now()}`);
+    const panelMod = await import(`../web/panel-2.2.4.js?ws=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const extRoot = doc.createElement('div');

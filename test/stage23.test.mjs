@@ -2882,8 +2882,8 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     world.state.vitals.energy = 12;
     fixedNow = new Date(fixedNow.getTime() + 60_000);
     advance(world.state, fixedNow);
-    const overwork = world.state.conditions.find((c) => c.id === 'overwork');
-    assert.ok(overwork, '低精力应触发过劳静养');
+    const exhausted = world.state.conditions.find((c) => c.id === 'exhausted');
+    assert.ok(exhausted, '非打工时段低精力应触发精力耗尽静养');
     world.broadcastLife(fixedNow);
     const pubSick = JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8'));
     assert.ok(pubSick.sickUntil && Date.parse(pubSick.sickUntil) > fixedNow.getTime());

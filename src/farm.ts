@@ -9,6 +9,12 @@ import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, applyYieldBonu
 import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 
+function farmLocalDateKey(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+export { farmLocalDateKey };
+
 export const MAX_GROWTH_REDUCTION = 0.25;
 
 export interface FertilizerDef {
@@ -572,6 +578,14 @@ export interface StallRecord {
   stock: number;
   unitCost: number;
   totalCost: number;
+  /** 每份真实垫付的现金成本（元/份）；单机直卖与 72h 统购按「现金成本 + 20% 原净利润」结算。 */
+  cashUnitCost?: number;
+  /** 单机模式无联机总服时已按 20% 净利润直卖结清。 */
+  soldOffline?: boolean;
+  /** 单机模式下是否属于无库存现做/早市现批直卖（用于每日防刷限额）。 */
+  freshMade?: boolean;
+  /** 单机直卖成交份数（用于面板「最近成交回执」展示）。 */
+  soldQty?: number;
   usedPantry: number;
   postedAt: string;
   expiresAt: string;
@@ -581,6 +595,18 @@ export interface StallRecord {
   autoBuybackHours?: number;
   /** 动用过零花钱手信额度等禁止摆摊转卖的标记。 */
   nonResellable?: boolean;
+}
+
+/**
+ * 单机直卖 / 市场统一收购折算单价：
+ * 「回本 + 20% 原净利润」（`cashUnitCost + round((unitPrice - cashUnitCost) * 0.2)`），至少保底 1 元；
+ * 若原定价本身不高于现金成本（无正净利润），按原定价回收（不额外虚增也不倒扣）。
+ */
+export function calcProfit20SellUnitPrice(unitPrice: number, cashUnitCost: number): number {
+  const p = Math.max(1, Math.round(Number(unitPrice) || 0));
+  const c = Math.max(0, Number(cashUnitCost) || 0);
+  if (p <= c) return p;
+  return Math.max(1, Math.round(c + (p - c) * 0.2));
 }
 
 export interface StallRuleGuide {
@@ -952,6 +978,9 @@ export function normStallRecords(raw: unknown, nowMs = Date.now()): StallRecord[
     const autoBuybackHours = typeof o.autoBuybackHours === 'number' && Number.isFinite(o.autoBuybackHours) && o.autoBuybackHours > 0
       ? o.autoBuybackHours
       : 72;
+    const cashUnitCost = typeof o.cashUnitCost === 'number' && Number.isFinite(o.cashUnitCost) && o.cashUnitCost >= 0
+      ? Math.round(o.cashUnitCost * 100) / 100
+      : undefined;
     out.push({
       id: o.id,
       item: o.item,
@@ -960,6 +989,10 @@ export function normStallRecords(raw: unknown, nowMs = Date.now()): StallRecord[
       stock: Math.max(0, Math.round(Number(o.stock ?? 1))),
       unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
       totalCost: Math.max(0, Math.round(Number(o.totalCost) || 0)),
+      ...(cashUnitCost !== undefined ? { cashUnitCost } : {}),
+      ...(o.soldOffline === true ? { soldOffline: true } : {}),
+      ...(o.freshMade === true ? { freshMade: true } : {}),
+      ...(typeof o.soldQty === 'number' && Number.isFinite(o.soldQty) && o.soldQty > 0 ? { soldQty: Math.round(o.soldQty) } : {}),
       usedPantry: Math.max(0, Math.round(Number(o.usedPantry) || 0)),
       postedAt: typeof o.postedAt === 'string' ? o.postedAt : '',
       expiresAt: typeof o.expiresAt === 'string' ? o.expiresAt : '',
@@ -1079,13 +1112,14 @@ function isEdiblePantryItem(x: PantryItem): boolean {
 
 export function pantryCount(
   pantry: readonly PantryItem[],
-  opts: { homeOnly?: boolean; edibleOnly?: boolean; ingredientIds?: readonly string[] } = {},
+  opts: { homeOnly?: boolean; edibleOnly?: boolean; resellableOnly?: boolean; ingredientIds?: readonly string[] } = {},
 ): number {
   const idSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
   let total = 0;
   for (const x of pantry) {
     if (opts.homeOnly && x.origin !== 'home-grown' && x.origin !== 'ranch') continue;
     if (opts.edibleOnly && !isEdiblePantryItem(x)) continue;
+    if (opts.resellableOnly && x.nonResellable) continue;
     if (idSet && !idSet.has(x.itemId || inferIngredientId(x.name).itemId)) continue;
     if (x.qty > 0) total += x.qty;
   }
@@ -1109,6 +1143,7 @@ export function consumePantry(
   opts: {
     homeOnly?: boolean;
     edibleOnly?: boolean;
+    resellableOnly?: boolean;
     ingredientIds?: readonly string[];
     preferIngredientIds?: readonly string[];
   } = {},
@@ -1122,6 +1157,7 @@ export function consumePantry(
     .filter((x) => x.qty > 0
       && (!opts.homeOnly || x.origin === 'home-grown' || x.origin === 'ranch')
       && (!opts.edibleOnly || isEdiblePantryItem(x))
+      && (!opts.resellableOnly || !x.nonResellable)
       && (!strictSet || strictSet.has(x.itemId || inferIngredientId(x.name).itemId)))
     .sort((a, b) => {
       if (preferSet) {
@@ -1538,6 +1574,7 @@ export function applyRentFarm(
   state.farm.leased = true;
   state.farm.leasedSince = now.toISOString();
   state.farm.leasedMonthly = LEASE_MONTHLY_RENT;
+  (state as { farmRentLastDay?: string }).farmRentLastDay = farmLocalDateKey(now);
   pushMemory(state, `${opts.byUser ? '你在面板上签下了一块' : '签下了一块'}城郊菜地（多出 ${LEASE_PLOT_COUNT} 块可种土地，签约费 ${LEASE_SIGNUP_FEE} 元，月租 ${LEASE_MONTHLY_RENT} 元）。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, paid: LEASE_SIGNUP_FEE, cash: state.money.cash };
@@ -1675,14 +1712,25 @@ export interface StallPlanResult {
 function countMatchingFinishedGoods(
   state: FarmHostState,
   itemName: string,
+  workOutputId?: string,
 ): { workOutAvail: number; specAvail: number; blockedReason?: string } {
   const q = String(itemName || '').trim();
+  const targetWoId = String(workOutputId || '').trim();
   if (!q) return { workOutAvail: 0, specAvail: 0 };
   const matchName = (name: string) => name === q || name.includes(q) || q.includes(name);
   let workOutAvail = 0;
   let lockedMatch = false;
   let nonResellMatch = false;
   for (const w of state.workOutputs ?? []) {
+    if (targetWoId) {
+      if (w.id !== targetWoId) continue;
+      if ((w.count ?? 0) > 0) {
+        if (w.lockedInCabinet) { lockedMatch = true; continue; }
+        if (w.nonResellable) { nonResellMatch = true; continue; }
+        workOutAvail += w.count;
+      }
+      continue;
+    }
     if ((w.count ?? 0) > 0 && matchName(w.name)) {
       if (w.lockedInCabinet) { lockedMatch = true; continue; }
       if (w.nonResellable) { nonResellMatch = true; continue; }
@@ -1690,15 +1738,17 @@ function countMatchingFinishedGoods(
     }
   }
   let specAvail = 0;
-  for (const sp of state.specialties ?? []) {
-    if ((sp.charges ?? 0) > 0 && matchName(sp.name)) {
-      if (sp.nonResellable) { nonResellMatch = true; continue; }
-      specAvail += sp.charges;
+  if (!targetWoId) {
+    for (const sp of state.specialties ?? []) {
+      if ((sp.charges ?? 0) > 0 && matchName(sp.name)) {
+        if (sp.nonResellable) { nonResellMatch = true; continue; }
+        specAvail += sp.charges;
+      }
     }
-  }
-  for (const pan of state.pantry ?? []) {
-    if (pan.qty > 0 && matchName(pan.name) && pan.nonResellable) {
-      nonResellMatch = true;
+    for (const pan of state.pantry ?? []) {
+      if (pan.qty > 0 && matchName(pan.name) && pan.nonResellable) {
+        nonResellMatch = true;
+      }
     }
   }
   if (workOutAvail === 0 && specAvail === 0 && nonResellMatch) {
@@ -1727,6 +1777,7 @@ export function evaluateStallPlan(
     freshVeg: boolean;
     category?: unknown;
     usePantry?: boolean;
+    workOutputId?: string;
   },
 ): StallPlanResult {
   const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
@@ -1768,11 +1819,18 @@ export function evaluateStallPlan(
   let energyCost = 0;
   let breakdown = '';
 
-  const invCounts = usePantry ? countMatchingFinishedGoods(state, opts.item) : { workOutAvail: 0, specAvail: 0 };
+  const targetWoId = String(opts.workOutputId || '').trim();
+  const invCounts = usePantry ? countMatchingFinishedGoods(state, opts.item, targetWoId) : { workOutAvail: 0, specAvail: 0 };
   if (invCounts.blockedReason) {
     return fail(invCounts.blockedReason, 0);
   }
-  const checkNonResell = countMatchingFinishedGoods(state, opts.item);
+  if (targetWoId && stock > invCounts.workOutAvail) {
+    return fail(
+      `你指定的那批成品眼下只剩 ${invCounts.workOutAvail} 份，卖 ${stock} 份超出该批次库存（不会越权扣走别的品质或现做补数）。`,
+      0,
+    );
+  }
+  const checkNonResell = countMatchingFinishedGoods(state, opts.item, targetWoId);
   if (checkNonResell.blockedReason) {
     return fail(checkNonResell.blockedReason, 0);
   }
@@ -1801,6 +1859,7 @@ export function evaluateStallPlan(
       ? pantryCount(state.pantry, {
           homeOnly: true,
           edibleOnly: true,
+          resellableOnly: true,
           ...(specificId ? { ingredientIds: [specificId] } : {}),
         })
       : 0;
@@ -1838,9 +1897,16 @@ export function evaluateStallPlan(
     const cookExp = Number(skills.cooking ?? 0);
     const hasOven = gear.includes('oven');
     const hasKitchen = homeTier !== 'urban-village';
-    const cookedAvail = usePantry ? cookedDishCount(state.cookedDishes) : 0;
-    cookedUsed = Math.min(stock, cookedAvail);
-    const finishedUsed = takeFinished(stock - cookedUsed);
+    const qDish = String(opts.item || '').trim();
+    const matchedCookedAvail = usePantry && qDish
+      ? (state.cookedDishes ?? []).reduce(
+          (sum, d) => (d.qty > 0 && (d.name === qDish || d.name.includes(qDish) || qDish.includes(d.name)) ? sum + d.qty : sum),
+          0,
+        )
+      : 0;
+    const matchedCookedUsed = Math.min(stock, matchedCookedAvail);
+    const finishedUsed = takeFinished(stock - matchedCookedUsed);
+    cookedUsed = matchedCookedUsed;
     const remNeed = stock - cookedUsed - finishedUsed;
 
     if (remNeed > 0 && price > 25 && !hasChef && cookExp < 10 && !hasOven && !hasKitchen) {
@@ -1849,7 +1915,7 @@ export function evaluateStallPlan(
         energyCost,
       );
     }
-    const avail = remNeed > 0 && usePantry ? pantryCount(state.pantry, { edibleOnly: true }) : 0;
+    const avail = remNeed > 0 && usePantry ? pantryCount(state.pantry, { edibleOnly: true, resellableOnly: true }) : 0;
     const fromPantry = Math.min(remNeed, avail);
     const buyNeed = remNeed - fromPantry;
     const fuelPer = price <= 5 ? Math.min(3, Math.max(1, Math.ceil(price * 0.45))) : 3;

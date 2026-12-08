@@ -299,8 +299,8 @@ test('跨夜睡眠 + 晨起先收到旅途花销条子：life_status 与 tick() 
       assert.equal(w.state.asleepUntil, '', `${triggerMode}: 醒后 asleepUntil 应清空`);
       assert.equal(w.state.nagged.energy, undefined, `${triggerMode}: 精力恢复后 nagged.energy 应清除`);
       assert.ok(w.state.tellable.some((t) => /睡了一觉，8 小时/.test(t.text)), `${triggerMode}: 应记下「睡了一觉，8 小时。」`);
-      // 7.7h 跨夜正常结算房租 Math.round(450 / 30 * (7.7167 / 24)) = 5 元 + 旅途扣款 242 + 20 元
-      assert.equal(w.state.money.cash, 1200 - 242 - 20 - 5, `${triggerMode}: 旅途条子与跨夜房租应正常结算且不重复扣款`);
+      // 跨 1 个自然日正常结算 1 天整日房租 450 / 30 = 15 元 + 旅途扣款 242 + 20 元
+      assert.equal(w.state.money.cash, 1200 - 242 - 20 - 15, `${triggerMode}: 旅途条子与跨夜房租应正常结算且不重复扣款`);
 
       const settledRaw = JSON.parse(readFileSync(join(dir, 'life-spend-settled.json'), 'utf8'));
       const hit = (settledRaw?.settled || []).find((x) => x.id === 'sp-night-stay');
@@ -308,7 +308,7 @@ test('跨夜睡眠 + 晨起先收到旅途花销条子：life_status 与 tick() 
 
       // 再次触发不得重复扣款或回退
       await w.tick();
-      assert.equal(w.state.money.cash, 1200 - 242 - 20 - 5);
+      assert.equal(w.state.money.cash, 1200 - 242 - 20 - 15);
       await w.stop();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -357,7 +357,7 @@ test('tick() 跨夜同时触发过期邻里农牧委托退费：不得吞掉整�
 
     assert.ok(w.state.vitals.energy >= 90, `委托退费不得吞掉整夜睡眠恢复，实际精力 ${w.state.vitals.energy}`);
     assert.equal(w.state.farmHelper.pendingErrand, null, '过期邻里委托应被清退');
-    assert.equal(w.state.money.cash, 1000 + 12 - 5, '预扣工钱应原路退回（并正常扣减跨夜房租 5 元）');
+    assert.equal(w.state.money.cash, 1000 + 12 - 15, '预扣工钱应原路退回（并正常扣减跨夜整日房租 15 元）');
     await w.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

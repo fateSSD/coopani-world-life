@@ -181,21 +181,21 @@ test('TC-P1-08~09：摊位满 72 小时自动统购（max(1, 单价-1) × 余量
   const before72 = settleStallAutoBuybacks(s, t0.getTime() + 71 * 3_600_000);
   assert.equal(before72.length, 0);
 
-  // 72 小时精确触发：st-1 按 14×3=42，st-min 保底按 1×2=2，共入 ownCash 44 元
+  // 72 小时精确触发：st-1 按成本 8 + 净利润(15-8)*20% = 9 元/份×3=27，st-min 保底按 1×2=2，共入 ownCash 29 元
   const ownBefore = s.money.ownCash;
   const at72 = settleStallAutoBuybacks(s, t0.getTime() + 72 * 3_600_000);
   assert.equal(at72.length, 2);
-  assert.equal(at72[0].unitPrice, 14);
-  assert.equal(at72[0].total, 42);
+  assert.equal(at72[0].unitPrice, 9);
+  assert.equal(at72[0].total, 27);
   assert.equal(at72[1].unitPrice, 1);
   assert.equal(at72[1].total, 2);
-  assert.equal(s.money.ownCash, ownBefore + 44);
+  assert.equal(s.money.ownCash, ownBefore + 29);
   assert.ok((s.noticeBoard ?? []).some((n) => n.dedupeKey === 'stall-buyback-st-1'));
 
   // 再次执行幂等，不重复打款
   const dup = settleStallAutoBuybacks(s, t0.getTime() + 73 * 3_600_000);
   assert.equal(dup.length, 0);
-  assert.equal(s.money.ownCash, ownBefore + 44);
+  assert.equal(s.money.ownCash, ownBefore + 29);
 });
 
 test('TC-P1-10：只读 noticeBoard（上限 10 条、7 天保留、dedupeKey 去重）与零静态提示词污染', async () => {

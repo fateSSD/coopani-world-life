@@ -1085,6 +1085,19 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-lib-thumbs img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border-soft); }
 .lf-form-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
 .lf-input, .lf-textarea, .lf-select { font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--bg-card); color: var(--text-primary); }
+.lf-select { color-scheme: light; }
+:root[data-color-mode="dark"] .lf-select,
+:root[style*="color-scheme: dark"] .lf-select,
+:root[style*="color-scheme:dark"] .lf-select,
+:root[data-theme="dark"] .lf-select,
+body.dark .lf-select,
+.dark .lf-select { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode="light"]):not([style*="color-scheme: light"]):not([style*="color-scheme:light"]):not([data-theme="light"]) .lf-select {
+    color-scheme: dark;
+  }
+}
+.lf .lf-select option, .lf .lf-select optgroup { background: var(--bg-card); color: var(--text-primary); }
 .lf-input { flex: 1 1 140px; }
 .lf-textarea { width: 100%; min-height: 54px; resize: vertical; margin-bottom: 6px; }
 .lf-drop { border: 1.5px dashed var(--border-soft); border-radius: 9px; padding: 8px; font-size: 11.5px; color: var(--text-secondary); text-align: center; cursor: pointer; margin-bottom: 6px; background: var(--bg-canvas); }
@@ -1120,6 +1133,16 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-modal-backdrop { position: fixed; inset: 0; background: var(--modal-backdrop); z-index: 99; display: flex; align-items: center; justify-content: center; padding: 14px; }
 .lf-modal-sheet { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 14px; width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; padding: 14px 16px; box-shadow: var(--shadow-card); }
 .lf-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--border-soft); }
+.lf-chip.clickable, .lf-q-badge.clickable { cursor: pointer; transition: transform .12s ease, box-shadow .12s ease; }
+.lf-chip.clickable:hover, .lf-q-badge.clickable:hover { transform: translateY(-1px); box-shadow: 0 2px 6px rgba(45, 62, 49, 0.14); }
+.lf-q-pill { display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: 999px; margin-right: 4px; border: 1px solid var(--border-soft); background: var(--bg-card); color: var(--text-secondary); font-weight: 650; vertical-align: baseline; }
+.lf-q-pill.good { background: var(--state-ok-bg); border-color: var(--state-ok-border); color: var(--state-ok-text); }
+.lf-q-pill.fine { background: var(--state-fine-bg); border-color: var(--state-fine-border); color: var(--state-fine-text); }
+.lf-q-pill.exquisite { background: var(--exquisite-bg); border-color: var(--exquisite-border); color: var(--exquisite-text); }
+.lf-hover-tip { position: fixed; z-index: 9999; pointer-events: none; max-width: 320px; min-width: 210px; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--reed-border); background: var(--bg-card); color: var(--text-primary); box-shadow: var(--shadow-card); font-size: 12px; line-height: 1.55; }
+.lf-hover-tip-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 700; margin-bottom: 4px; }
+.lf-hover-tip-eff { color: var(--state-ok-text); background: var(--state-ok-bg); border: 1px solid var(--state-ok-border); border-radius: 6px; padding: 4px 7px; margin: 4px 0; font-size: 11.5px; }
+.lf-hover-tip-meta { color: var(--text-secondary); font-size: 11.5px; }
 `;
   doc.head.append(s);
 }
@@ -1563,6 +1586,185 @@ function fmtTownBuffs(buffs) {
   return out;
 }
 
+function createItemHoverTip(hostWrap) {
+  const tip = el('div', 'lf-hover-tip');
+  tip.setAttribute('data-item-hover-tip', '1');
+  tip.hidden = true;
+  hostWrap.append(tip);
+  let activeNode = null;
+
+  const positionNear = (node, evt) => {
+    try {
+      const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 960;
+      const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 720;
+      const tipW = Math.min(vw - 16, Math.max(160, tip.offsetWidth || 280));
+      const tipH = Math.max(60, tip.offsetHeight || 130);
+      const r = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
+      const baseLeft = (evt && typeof evt.clientX === 'number' && evt.clientX > 0)
+        ? evt.clientX + 12
+        : (r ? r.left : 24);
+      const baseTop = r ? r.bottom + 6 : ((evt && typeof evt.clientY === 'number') ? evt.clientY + 14 : 24);
+      const maxLeft = Math.max(8, vw - tipW - 8);
+      const left = Math.max(8, Math.min(maxLeft, Math.round(baseLeft)));
+      const top = baseTop + tipH + 8 > vh && r && r.top > tipH + 10
+        ? Math.max(8, Math.round(r.top - tipH - 6))
+        : Math.max(8, Math.min(Math.max(8, vh - tipH - 8), Math.round(baseTop)));
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    } catch { /* 无头测试桩忽略坐标布局 */ }
+  };
+
+  const show = (node, spec, evt) => {
+    if (!spec) return;
+    if (activeNode && activeNode !== node && activeNode.dataset && activeNode.dataset.savedTitle) {
+      activeNode.title = activeNode.dataset.savedTitle;
+    }
+    activeNode = node;
+    if (node && node.title) {
+      if (node.dataset) node.dataset.savedTitle = node.title;
+      node.title = '';
+    }
+    tip.innerHTML = '';
+    const head = el('div', 'lf-hover-tip-head');
+    head.append(el('span', null, spec.title || ''));
+    if (spec.qualityLabel) {
+      const qp = el('span', `lf-q-pill ${spec.quality || 'common'}`, spec.qualityLabel);
+      head.append(qp);
+    }
+    tip.append(head);
+    if (spec.metaLines && spec.metaLines.length) {
+      for (const ln of spec.metaLines) tip.append(el('div', 'lf-hover-tip-meta', ln));
+    }
+    if (spec.effectText) {
+      tip.append(el('div', 'lf-hover-tip-eff', spec.effectText));
+    }
+    if (spec.hintLine) {
+      tip.append(el('div', 'lf-hover-tip-meta', spec.hintLine));
+    }
+    tip.hidden = false;
+    positionNear(node, evt);
+  };
+
+  const hide = (node) => {
+    if (node && activeNode && node !== activeNode) return;
+    const prev = activeNode;
+    if (prev && prev.dataset && prev.dataset.savedTitle && !prev.title) {
+      prev.title = prev.dataset.savedTitle;
+    }
+    activeNode = null;
+    tip.hidden = true;
+  };
+
+  const onScrollHide = () => { if (!tip.hidden) hide(); };
+  try {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('scroll', onScrollHide, { passive: true, capture: true });
+    }
+  } catch { /* ignore */ }
+
+  const destroy = () => {
+    hide();
+    try {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('scroll', onScrollHide, true);
+      }
+    } catch { /* ignore */ }
+  };
+
+  const attach = (node, spec) => {
+    if (!node || !spec) return node;
+    const nativeLines = [
+      `${spec.qualityLabel ? `【${spec.qualityLabel}】` : ''}${spec.title || ''}`,
+      ...(spec.metaLines || []),
+      spec.effectText ? `加成：${spec.effectText}` : '',
+      spec.hintLine || '',
+    ].filter(Boolean);
+    const fullNativeTitle = nativeLines.join('\n');
+    node.title = fullNativeTitle;
+    if (node.dataset) node.dataset.savedTitle = fullNativeTitle;
+    node.setAttribute('data-has-tip', '1');
+    if (spec.quality) node.setAttribute('data-quality', spec.quality);
+    if (spec.effectText) node.setAttribute('data-effect-summary', spec.effectText);
+    node.addEventListener('mouseenter', (e) => show(node, spec, e));
+    node.addEventListener('mousemove', (e) => { if (activeNode === node && !tip.hidden) positionNear(node, e); });
+    node.addEventListener('focus', (e) => show(node, spec, e));
+    node.addEventListener('mouseleave', () => hide(node));
+    node.addEventListener('blur', () => hide(node));
+    return node;
+  };
+
+  return { attach, hide, destroy };
+}
+
+function formatMoodDeltaTip(md) {
+  if (!md || typeof md !== 'object') return '';
+  const map = { cozy: '惬意', focus: '专注', pride: '自豪', fatigue: '疲惫', gloom: '郁闷' };
+  const parts = [];
+  for (const [k, v] of Object.entries(md)) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n === 0 || !map[k]) continue;
+    parts.push(`${map[k]}${n > 0 ? `+${n}` : n}`);
+  }
+  return parts.join(' · ');
+}
+
+function buildWorkOutputTipSpec(wo, clickable) {
+  const qLab = wo.qualityLabel || (wo.quality === 'exquisite' ? '臻品' : wo.quality === 'fine' ? '精品' : wo.quality === 'good' ? '良品' : '普通');
+  const qty = wo.count ?? wo.qty ?? 1;
+  const srcLine = [
+    wo.jobName ? `来源：${wo.jobName}` : '',
+    `库存 ×${qty}`,
+    wo.value ? `估值 ¥${wo.value}` : '',
+  ].filter(Boolean).join(' · ');
+  const tags = [];
+  if (wo.portable) tags.push('🎒 旅途便携');
+  if (wo.displayableInCabinet) tags.push('🖼️ 可入荣誉展柜');
+  if (wo.lockedInCabinet) tags.push('🔒 已锁在荣誉展柜（不可卖出）');
+  if (wo.nonResellable) tags.push('🚫 零花手信禁止摆摊');
+  if (wo.archived) tags.push('📦 归档保留');
+  const effParts = [];
+  if (wo.buffSlotLabel && wo.buffDurationHours) {
+    effParts.push(`[${wo.buffSlotLabel} · ${wo.buffDurationHours}h] ${wo.buffSummary || ''}`);
+  } else if (wo.effectSummary) {
+    effParts.push(wo.effectSummary);
+  }
+  const mdTxt = formatMoodDeltaTip(wo.moodDelta);
+  if (mdTxt && (!effParts[0] || !effParts[0].includes(mdTxt))) effParts.push(`自用心情：${mdTxt}`);
+  if (wo.foodGain > 0) effParts.push(`饱腹 +${wo.foodGain}`);
+  if (wo.energyBoost > 0) effParts.push(`提神回精 +${wo.energyBoost}`);
+  return {
+    title: wo.name,
+    quality: wo.quality || 'common',
+    qualityLabel: qLab,
+    metaLines: [srcLine, tags.join(' ｜ ')].filter(Boolean),
+    effectText: effParts.join('；') || '常规成品（可摆摊或自用）',
+    hintLine: clickable ? '点击可直接填入卖物栏' : '',
+  };
+}
+
+function buildCookedDishTipSpec(ds, clickable) {
+  const qLab = ds.qualityLabel || (ds.quality === 'exquisite' ? '臻品' : ds.quality === 'fine' ? '精品' : ds.quality === 'good' ? '良品' : '普通');
+  const gains = [
+    ds.foodGain ? `饱腹 +${ds.foodGain}` : '',
+    ds.funGain ? `娱乐 +${ds.funGain}` : '',
+    ds.energyGain ? `精力 +${ds.energyGain}` : '',
+    ds.cleanGain ? `清爽 +${ds.cleanGain}` : '',
+  ].filter(Boolean).join(' · ');
+  const meta = [
+    `库存 ×${ds.qty ?? 1}`,
+    ds.suggestedPrice ? `建议摊价 ¥${ds.suggestedPrice}` : '',
+    ds.unitCost ? `成品成本约 ¥${ds.unitCost}` : '',
+  ].filter(Boolean).join(' · ');
+  return {
+    title: ds.name,
+    quality: ds.quality || 'common',
+    qualityLabel: qLab,
+    metaLines: [meta],
+    effectText: gains ? `热吃效果：${gains}` : '家常成品菜（可热吃或直接摆摊）',
+    hintLine: clickable ? '点击可直接填入卖物栏' : '',
+  };
+}
+
 /* ---------------- 通用组件 3：统一抽屉 / 模态阅览弹窗 (ArtifactViewerModal) ---------------- */
 function createViewerModal(hostWrap) {
   const bd = el('div', 'lf-modal-backdrop');
@@ -1771,7 +1973,7 @@ function renderStallRow(st, showSeller, recordMap, onCancel) {
   if (!showSeller && st.createdAt) {
     const ageH = Math.max(0, (Date.now() - Date.parse(st.createdAt)) / 3_600_000);
     const remH = Math.max(0, Math.round(72 - ageH));
-    left.append(el('span', 'lf-chip warn', `距72h保底收购(原价-1)余${remH}h`));
+    left.append(el('span', 'lf-chip warn', `距72h统一收购(回本+20%净利)余${remH}h`));
   }
   if (st.workbenchEffectText) {
     left.append(el('span', 'lf-fx-pill', st.workbenchEffectText));
@@ -1800,6 +2002,10 @@ function renderDealsList(ds) {
     if (dl.isErrand) {
       li.append(document.createTextNode(`${dl.seen ? '' : '[新] '}${dl.buyerPet} 接下「${dl.item}」帮忙照料`));
       li.append(el('span', 'lf-chip good', '已代管完成'));
+    } else if (dl.isOfflineSale) {
+      li.append(document.createTextNode(`单机集市直卖 ${dl.qty} 份「${dl.item}」`));
+      li.append(el('span', 'lf-chip', '20%净利直卖'));
+      if (dl.income > 0) li.append(el('span', 'lf-income-pill', `+¥${dl.income}`));
     } else {
       li.append(document.createTextNode(`${dl.seen ? '' : '[新] '}${dl.buyerPet} 买走 ${dl.qty} 份「${dl.item}」`));
       if (dl.isCrossTown) li.append(el('span', 'lf-ship-pill', '跨城单'));
@@ -1946,7 +2152,8 @@ const panels = {
             const sc = d.sickCare || {};
             const usedCnt = Number(sc.todayCount ?? sc.usedToday ?? 0);
             const capCnt = Number(sc.dailyCap ?? 1);
-            careBanner.append(el('div', 'lf-care-head', `🤒 生病闭门静养中（${sk.text || sk.label || '身体不适'} · 还剩约 ${sk.hoursLeft} 小时痊愈）`));
+            const sickInTrip = Boolean(sk.inTrip ?? (d.journey && d.journey.inTrip));
+            careBanner.append(el('div', 'lf-care-head', `${sickInTrip ? '🤒 旅途生病静养中' : '🤒 生病闭门静养中'}（${sk.text || sk.label || '身体不适'} · 还剩约 ${sk.hoursLeft} 小时痊愈）`));
             careBanner.append(el('div', 'lf-care-sub', `可点击下方帮她缓解（每日至多 ${capCnt} 次，今日已用 ${usedCnt} 次）：`));
             const row = el('div', 'lf-care-row');
             for (const opt of (sc.options || [
@@ -2299,8 +2506,10 @@ const panels = {
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
+        return () => { alive = false; hoverTip.destroy(); };
       },
     },
 
@@ -2605,7 +2814,7 @@ const panels = {
           if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; };
+        return () => { alive = false; wsConfirmUninstallId = ''; };
       },
     },
 
@@ -2630,6 +2839,8 @@ const panels = {
         let recipeTab = 'all';
         let stallTrackFilter = 'all';
         let lastSnap = null;
+        let alive = true;
+        const stallDraft = { item: '', price: '', stock: '3', selectVal: '', workOutputId: '' };
         let opMsg = '';
         let opErr = false;
         let confirmUnrentFarm = false;
@@ -2638,6 +2849,7 @@ const panels = {
         const foldOpen = { blocked: false, certs: false, gear: false, specialties: false, rules: false, guide: false, seeds: false, animals: false };
 
         const headerSlot = el('div', null);
+        const hoverTip = createItemHoverTip(wrap);
         const careerSub = el('p', 'lf-sub', '读取中…');
         const careerBuffRow = el('div', 'lf-hero-chips');
         careerBuffRow.hidden = true;
@@ -2652,15 +2864,24 @@ const panels = {
           opMsg = '';
           opErr = false;
           ctx.invoke(method, payload !== undefined ? [payload] : undefined).then((res) => {
+            if (!alive) return;
             if (res && res.ok === false) {
               opErr = true;
               opMsg = res.reason || '操作未成功。';
             } else if (res && res.message) {
               opErr = false;
               opMsg = res.message;
+              if (method === 'postStall') {
+                stallDraft.item = '';
+                stallDraft.price = '';
+                stallDraft.stock = '3';
+                stallDraft.selectVal = '';
+                stallDraft.workOutputId = '';
+              }
             }
             if (res && (res.farm || res.career || res.uiV2)) render(res);
           }).catch((e) => {
+            if (!alive) return;
             opErr = true;
             opMsg = (e && e.message) || '操作失败';
             if (lastSnap) render(lastSnap);
@@ -2669,8 +2890,10 @@ const panels = {
 
         let pulseCareer = () => {};
         const render = (d) => {
+          if (!alive) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
+          hoverTip.hide();
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, lang);
           pulseCareer();
@@ -3133,7 +3356,9 @@ const panels = {
                 for (const ds of dishes) {
                   const qCls = ds.quality === 'exquisite' ? 'exquisite' : (ds.quality === 'fine' ? 'fine' : (ds.quality === 'good' ? 'good' : ''));
                   const qTxt = ds.qualityLabel ? `【${ds.qualityLabel}】` : '';
-                  dishRow.append(el('span', 'lf-q-badge ' + qCls, `${qTxt}${ds.name} ×${ds.qty}`));
+                  const dChip = el('span', 'lf-q-badge ' + qCls, `${qTxt}${ds.name} ×${ds.qty}`);
+                  hoverTip.attach(dChip, buildCookedDishTipSpec(ds, false));
+                  dishRow.append(dChip);
                 }
                 cookSec.append(dishRow);
               }
@@ -3242,10 +3467,14 @@ const panels = {
           studioCard.append(el('p', 'lf-note-line', '工坊产出四选一取舍：自用触发临时 Buff（同槽覆盖、最多挂 2 槽）、旅途随身带便携款、摆摊换自有资金，或传世品质入客厅展柜加基线。对话示例：「去拍照接单」「写一篇随笔」「缝亚麻茶垫」「做份安神茶包」「去烤个红薯」。'));
           studioSec.append(studioCard);
 
-          // --- 子区 3：鱼市街摆摊（7 赛道 + 72h 收购 + 禁售标识） ---
+          // --- 子区 3：鱼市街摆摊（7 赛道 + 72h 收购 + 单机 20% 净利直卖） ---
           stallSec.innerHTML = '';
           const stallCard = el('div', 'lf-card');
-          stallCard.append(el('h3', null, '鱼市街七大赛道摆摊与货品明细（只读）'));
+          const isMarketConnected = d.townConnected !== undefined ? Boolean(d.townConnected) : Boolean(d.hub && d.hub.enabled);
+          stallCard.append(el('h3', null, isMarketConnected ? '鱼市街七大赛道摆摊与货品明细' : '单机集市直卖与七大赛道货品明细'));
+          if (!isMarketConnected) {
+            stallCard.append(el('div', 'lf-note', '当前未连接联机总服（单机模式）：帮她卖出物品会按「回本 + 20% 原净利润」（成本 + round((售价 - 成本) × 20%)）当场结清进自有资金；72h 市场统一收购也已同步按该口径结算。'));
+          }
           const stTabs = el('div', 'lf-tabs');
           for (const [ck, cl] of [['all', '全部赛道'], ...Object.entries(CAT_LABEL)]) {
             const b = el('button', 'lf-btn sm lf-tab', cl);
@@ -3289,6 +3518,61 @@ const panels = {
 
           const pantryList = d.pantry || [];
           const dishList = d.cookedDishes || [];
+          const woList = (d.workOutputs || []);
+          const ownedSpecs = (d.ownedSpecialties || []);
+          const postItem = document.createElement('input');
+          postItem.className = 'lf-input';
+          postItem.placeholder = '商品名（也可从左侧下拉栏或点下方物品直接填入）';
+          postItem.value = stallDraft.item;
+          const postPrice = document.createElement('input');
+          postPrice.type = 'number';
+          postPrice.className = 'lf-input';
+          postPrice.placeholder = '单价';
+          postPrice.style.maxWidth = '92px';
+          postPrice.value = stallDraft.price;
+          const postStock = document.createElement('input');
+          postStock.type = 'number';
+          postStock.className = 'lf-input';
+          postStock.placeholder = '份数';
+          postStock.value = stallDraft.stock || '3';
+          postStock.style.maxWidth = '80px';
+          const postSelect = document.createElement('select');
+          postSelect.className = 'lf-select';
+          postSelect.setAttribute('data-stall-picker', '1');
+          postSelect.style.maxWidth = '240px';
+          const pickOptionMeta = new Map();
+          let selectedWorkOutputId = stallDraft.workOutputId || '';
+          postItem.addEventListener('input', () => {
+            stallDraft.item = postItem.value;
+            selectedWorkOutputId = '';
+            stallDraft.workOutputId = '';
+            stallDraft.selectVal = '';
+            postSelect.value = '';
+          });
+          postPrice.addEventListener('input', () => {
+            stallDraft.price = postPrice.value;
+            selectedWorkOutputId = '';
+            stallDraft.workOutputId = '';
+          });
+          postStock.addEventListener('input', () => {
+            stallDraft.stock = postStock.value;
+          });
+          const fillStallInputs = (name, priceVal, availQty, workOutId, optVal) => {
+            postItem.value = name || '';
+            stallDraft.item = postItem.value;
+            if (Number(priceVal) > 0) {
+              postPrice.value = String(Math.round(Number(priceVal)));
+              stallDraft.price = postPrice.value;
+            }
+            const q = Math.max(1, Math.min(3, Math.round(Number(availQty) || 1)));
+            postStock.value = String(q);
+            stallDraft.stock = postStock.value;
+            selectedWorkOutputId = workOutId ? String(workOutId) : '';
+            stallDraft.workOutputId = selectedWorkOutputId;
+            stallDraft.selectVal = optVal ? String(optVal) : '';
+            postSelect.value = stallDraft.selectVal;
+          };
+
           if (pantryList.length || dishList.length) {
             const invGrid = el('div', 'lf-grid2');
             invGrid.style.marginTop = '8px';
@@ -3299,7 +3583,23 @@ const panels = {
               const pChips = el('div', 'lf-chips');
               for (const pi of pantryList.slice(0, 14)) {
                 const piCity = detectCityFeature(pi.name, null, pi.itemId);
-                pChips.append(el('span', piCity ? 'lf-chip city' : 'lf-chip', `${piCity ? `🎁${piCity}·` : ''}${pi.name}×${pi.qty} (${ORIGIN_LABEL[pi.origin] || pi.origin || ''}${KIND_LABEL[pi.kind] ? `·${KIND_LABEL[pi.kind]}` : ''})`));
+                const estPanPrice = Math.max(8, Math.round((Number(pi.unitCost) || 3) * 3));
+                const panCls = `${piCity ? 'lf-chip city' : 'lf-chip'}${pi.nonResellable ? ' warn' : ' clickable'}`;
+                const pChip = el('span', panCls, `${piCity ? `🎁${piCity}·` : ''}${pi.name}×${pi.qty} (${ORIGIN_LABEL[pi.origin] || pi.origin || ''}${KIND_LABEL[pi.kind] ? `·${KIND_LABEL[pi.kind]}` : ''}${pi.nonResellable ? '·🚫禁摆摊' : ''})`);
+                hoverTip.attach(pChip, {
+                  title: pi.name,
+                  metaLines: [
+                    `来源：${ORIGIN_LABEL[pi.origin] || pi.origin || '储物'} · 库存 ×${pi.qty}`,
+                    pi.unitCost ? `成本约 ¥${pi.unitCost}/份（参考摊价约 ¥${estPanPrice}）` : `参考摊价约 ¥${estPanPrice}`,
+                    pi.nonResellable ? '🚫 零花手信禁摆摊转卖' : '',
+                  ].filter(Boolean),
+                  effectText: KIND_LABEL[pi.kind] ? `品类：${KIND_LABEL[pi.kind]}${pi.freshVeg ? ' · 鲜蔬' : ''}` : '',
+                  hintLine: pi.nonResellable ? '' : '点击可直接填入卖物栏',
+                });
+                if (!pi.nonResellable) {
+                  pChip.addEventListener('click', () => fillStallInputs(pi.name, estPanPrice, pi.qty));
+                }
+                pChips.append(pChip);
               }
               panCol.append(pChips);
             }
@@ -3308,7 +3608,13 @@ const panels = {
             if (!dishList.length) dishCol.append(el('p', 'lf-muted', '暂无成品菜（可让她热吃或直挂料理摊）。'));
             else {
               const dChips = el('div', 'lf-chips');
-              for (const ds of dishList.slice(0, 12)) dChips.append(el('span', 'lf-chip good', `${ds.name}×${ds.qty}`));
+              for (const ds of dishList.slice(0, 12)) {
+                const qBadge = ds.qualityLabel ? `【${ds.qualityLabel}】` : '';
+                const dChip = el('span', 'lf-chip good clickable', `${qBadge}${ds.name}×${ds.qty}`);
+                hoverTip.attach(dChip, buildCookedDishTipSpec(ds, true));
+                dChip.addEventListener('click', () => fillStallInputs(ds.name, ds.suggestedPrice || Math.max(12, (ds.unitCost || 5) * 3), ds.qty));
+                dChips.append(dChip);
+              }
               dishCol.append(dChips);
             }
             invGrid.append(panCol, dishCol);
@@ -3364,35 +3670,100 @@ const panels = {
           stallCard.append(boothBox);
 
           /*
-           * 帮她摆摊（2026-12-06 Mr.Q 提的）。
+           * 帮她摆摊 / 单机直接卖出（2026-12-06 Mr.Q 提的 + 2026-12-08 选品下拉/单机直卖）。
            *
-           * 面板原来只能下架 —— 摊子空了看得见，补货却要她自己在对话里调
-           * `life_stall(action="post")`。这里补一个入口，走的还是同一条工具流程
-           * （备料、扣本钱、写台账、传 Hub 全在 `life_stall` 里），面板不另写一套。
+           * 统一走 `life_stall(action="post")` 工具流程，不另写两套扣款/库存逻辑。
            */
+          const defaultPickOpt = document.createElement('option');
+          defaultPickOpt.value = '';
+          defaultPickOpt.textContent = '选择自有物品填入…';
+          postSelect.append(defaultPickOpt);
+
+          const addPickerGroup = (groupLabel, items) => {
+            if (!items.length) return;
+            const grp = document.createElement('optgroup');
+            grp.label = groupLabel;
+            for (const it of items) {
+              const opt = document.createElement('option');
+              opt.value = it.key;
+              opt.textContent = it.label;
+              if (it.disabled) opt.disabled = true;
+              pickOptionMeta.set(it.key, it);
+              grp.append(opt);
+            }
+            postSelect.append(grp);
+          };
+
+          addPickerGroup('作品仓成品', woList.map((wo, idx) => {
+            const qLab = wo.qualityLabel ? `【${wo.qualityLabel}】` : '';
+            const dis = Boolean(wo.lockedInCabinet || wo.nonResellable);
+            const disTag = wo.lockedInCabinet ? ' (🔒展柜锁定)' : (wo.nonResellable ? ' (🚫禁摆摊)' : '');
+            return {
+              key: `wo:${idx}`,
+              workOutputId: wo.id || '',
+              name: wo.name,
+              price: wo.value || 0,
+              qty: wo.count ?? wo.qty ?? 1,
+              disabled: dis,
+              label: `${qLab}${wo.name}×${wo.count ?? wo.qty ?? 1} (¥${wo.value || 0})${disTag}`,
+            };
+          }));
+          addPickerGroup('成品菜格', dishList.map((ds, idx) => {
+            const qLab = ds.qualityLabel ? `【${ds.qualityLabel}】` : '';
+            const sp = ds.suggestedPrice || Math.max(12, (ds.unitCost || 5) * 3);
+            return {
+              key: `dish:${idx}`,
+              name: ds.name,
+              price: sp,
+              qty: ds.qty ?? 1,
+              disabled: false,
+              label: `${qLab}${ds.name}×${ds.qty ?? 1} (¥${sp})`,
+            };
+          }));
+          addPickerGroup('储物篮原料', pantryList.map((pi, idx) => {
+            const estP = Math.max(8, Math.round((Number(pi.unitCost) || 3) * 3));
+            const dis = Boolean(pi.nonResellable);
+            return {
+              key: `pan:${idx}`,
+              name: pi.name,
+              price: estP,
+              qty: pi.qty ?? 1,
+              disabled: dis,
+              label: `${pi.name}×${pi.qty ?? 1} (${ORIGIN_LABEL[pi.origin] || pi.origin || '储物'}${dis ? '·🚫禁摆摊' : ''})`,
+            };
+          }));
+          addPickerGroup('随身特产', ownedSpecs.map((sp, idx) => {
+            const spDef = (d.citySpecialties || []).find((x) => x.id === sp.id || x.name === sp.name);
+            const spPrice = spDef ? spDef.price : 30;
+            const dis = Boolean(sp.nonResellable);
+            return {
+              key: `spec:${idx}`,
+              name: sp.name,
+              price: spPrice,
+              qty: sp.charges ?? 1,
+              disabled: dis,
+              label: `${sp.name}×${sp.charges ?? 1} (¥${spPrice})${dis ? ' (🚫禁摆摊)' : ''}`,
+            };
+          }));
+
+          if (stallDraft.selectVal && pickOptionMeta.has(stallDraft.selectVal)) {
+            postSelect.value = stallDraft.selectVal;
+          }
+          postSelect.addEventListener('change', () => {
+            const meta = pickOptionMeta.get(postSelect.value);
+            if (!meta || meta.disabled) return;
+            fillStallInputs(meta.name, meta.price, meta.qty, meta.workOutputId || '', postSelect.value);
+          });
+
           const postRow = el('div', 'lf-form-row');
           postRow.style.marginBottom = '10px';
-          const postItem = document.createElement('input');
-          postItem.className = 'lf-input';
-          postItem.placeholder = '商品名（储物篮/成品菜/作品仓里有的）';
-          const postPrice = document.createElement('input');
-          postPrice.type = 'number';
-          postPrice.className = 'lf-input';
-          postPrice.placeholder = '单价';
-          postPrice.style.maxWidth = '92px';
-          const postStock = document.createElement('input');
-          postStock.type = 'number';
-          postStock.className = 'lf-input';
-          postStock.placeholder = '份数';
-          postStock.value = '3';
-          postStock.style.maxWidth = '80px';
-          const postBtn = el('button', 'lf-btn sm', '帮她摆上摊');
+          const postBtn = el('button', 'lf-btn sm', isMarketConnected ? '帮她摆上摊' : '按20%净利单机卖出');
           postBtn.type = 'button';
           postBtn.addEventListener('click', () => {
             const itemName = postItem.value.trim();
             if (!itemName) {
               opErr = true;
-              opMsg = '写个商品名 —— 储物篮、成品菜、作品仓里有的那种。';
+              opMsg = '请先从下拉栏选一件物品，或手动填商品名。';
               render(lastSnap || d);
               return;
             }
@@ -3400,9 +3771,10 @@ const panels = {
               item: itemName,
               price: Number(postPrice.value) || undefined,
               stock: Number(postStock.value) || undefined,
+              ...(selectedWorkOutputId ? { workOutputId: selectedWorkOutputId } : {}),
             });
           });
-          postRow.append(postItem, postPrice, postStock, postBtn);
+          postRow.append(postSelect, postItem, postPrice, postStock, postBtn);
           stallCard.append(postRow);
 
           const myStalls = allMyGoodsStalls.filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);
@@ -3417,12 +3789,11 @@ const panels = {
           if (d.myStallsTruncated) {
             stallCard.append(el('p', 'lf-muted', '全服挂单较多，这一格可能没有列全 —— 以鱼市街上实际挂售为准，稍后刷新再看。'));
           }
-          if (!myStalls.length) stallCard.append(el('p', 'lf-muted', '该赛道暂无在售摊位。'));
+          if (!myStalls.length) stallCard.append(el('p', 'lf-muted', isMarketConnected ? '该赛道暂无在售摊位。' : '单机模式会直接结算卖出，不占远端摊位格。'));
           for (const st of myStalls) {
             stallCard.append(renderStallRow(st, false, recMap, (id) => runOp('cancelListing', { listingId: id })));
           }
 
-          const woList = (d.workOutputs || []);
           if (woList.length) {
             stallCard.append(el('h3', null, `作品仓成品 (${woList.length})`));
             const woChips = el('div', 'lf-chips');
@@ -3430,18 +3801,48 @@ const panels = {
               const woCity = detectCityFeature(wo.name, null, wo.note);
               const lockTag = wo.lockedInCabinet ? ' · 🔒展柜锁定' : '';
               const resTag = wo.nonResellable ? ' · 🚫零花手信禁摆摊' : '';
-              const cls = wo.lockedInCabinet || wo.nonResellable ? 'lf-chip warn' : (woCity ? 'lf-chip city' : 'lf-chip good');
-              woChips.append(el('span', cls, `${woCity ? `🏙️${woCity}·` : ''}${wo.name}×${wo.count ?? wo.qty ?? 1}${lockTag}${resTag}`));
+              const sellable = !wo.lockedInCabinet && !wo.nonResellable;
+              const cls = (!sellable ? 'lf-chip warn' : (woCity ? 'lf-chip city clickable' : 'lf-chip good clickable'));
+              const chip = el('span', cls);
+              const qLab = wo.qualityLabel || (wo.quality === 'exquisite' ? '臻品' : wo.quality === 'fine' ? '精品' : wo.quality === 'good' ? '良品' : '普通');
+              const qPill = el('span', `lf-q-pill ${wo.quality || 'common'}`, qLab);
+              chip.append(qPill, document.createTextNode(`${woCity ? `🏙️${woCity}·` : ''}${wo.name}×${wo.count ?? wo.qty ?? 1}${lockTag}${resTag}`));
+              hoverTip.attach(chip, buildWorkOutputTipSpec(wo, sellable));
+              if (sellable) {
+                const optIdx = woList.indexOf(wo);
+                chip.addEventListener('click', () => {
+                  fillStallInputs(wo.name, wo.value || 0, wo.count ?? wo.qty ?? 1, wo.id || '', optIdx >= 0 ? `wo:${optIdx}` : '');
+                });
+              }
+              woChips.append(chip);
             }
             stallCard.append(woChips);
           }
           stallCard.append(el('h3', null, '最近成交回执'));
-          stallCard.append(renderDealsList(d.deals || []));
+          const offlineDeals = (d.stallRecords || [])
+            .filter((r) => r && r.soldOffline)
+            .map((r) => {
+              const qty = Math.max(1, Number(r.soldQty) || 1);
+              const unitCostVal = Number.isFinite(Number(r.cashUnitCost)) ? Number(r.cashUnitCost) : Number(r.unitCost || 0);
+              const estUnit = unitCostVal >= r.unitPrice ? r.unitPrice : Math.max(1, Math.round(unitCostVal + (r.unitPrice - unitCostVal) * 0.2));
+              return {
+                buyerPet: '单机集市',
+                item: r.item,
+                qty,
+                income: Math.round(estUnit * qty * 100) / 100,
+                at: r.postedAt,
+                isOfflineSale: true,
+              };
+            });
+          const mergedDeals = [...(d.deals || []), ...offlineDeals]
+            .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')))
+            .slice(0, 20);
+          stallCard.append(renderDealsList(mergedDeals));
           const otherStalls = (d.otherStalls || []).filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);
           stallCard.append(el('h3', null, `鱼市街街坊在售摊位 (${otherStalls.length})`));
           if (!otherStalls.length) stallCard.append(el('p', 'lf-muted', '街坊摊位眼下空着。'));
           for (const st of otherStalls) stallCard.append(renderStallRow(st, true, null, null));
-          stallCard.append(el('p', 'lf-note-line', '在对话里对她说「逛逛鱼市街谁摆了摊」「把货上架去鱼市街」即可由她自主挂摊或采买；面板支持直接下架在售余货与租用/续期高级收费摊位。'));
+          stallCard.append(el('p', 'lf-note-line', '在对话里对她说「逛逛鱼市街谁摆了摊」「把货上架去鱼市街」即可由她自主出摊或采买；点选上方任意可售成品或从下拉栏选择即可一键填入卖出栏。'));
           stallSec.append(stallCard);
 
           // --- 子区 4：农牧场（用户可代劳） ---
@@ -3793,8 +4194,10 @@ const panels = {
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
+        return () => { alive = false; hoverTip.destroy(); };
       },
     },
 
@@ -4215,8 +4618,10 @@ const panels = {
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
+        return () => { alive = false; hoverTip.destroy(); };
       },
     },
 
@@ -4301,6 +4706,68 @@ const panels = {
         const wsMarketWrap = el('div', null);
         wsMarketWrap.append(wsMarketFilterBar, wsMarketSearchRow, wsMarketListBox);
 
+        const appendWorkshopPackActions = (actRow, packObj, dispName, onConfirmCancelRedraw) => {
+          if (!packObj || packObj.isBuiltinNotebook) return;
+          const toggleBtn = el('button', 'lf-btn sm', packObj.enabled ? '停用' : '启用');
+          toggleBtn.type = 'button';
+          toggleBtn.disabled = wsBusy || (!packObj.enabled && packObj.status === 'error');
+          toggleBtn.addEventListener('click', () => {
+            if (wsBusy) return;
+            wsBusy = true;
+            wsConfirmUninstallId = '';
+            toggleBtn.disabled = true;
+            ctx.invoke('togglePack', [{ modId: packObj.modId, enabled: !packObj.enabled }]).then((res) => {
+              wsBusy = false;
+              if (!alive) return;
+              wsFeedback = (res && res.notice) || (res && res.ok ? `已${!packObj.enabled ? '启用' : '停用'}「${dispName}」✓` : (res && res.reason) || '操作失败');
+              render(res && res.workshop ? res : lastState);
+            }).catch((e) => {
+              wsBusy = false;
+              if (!alive) return;
+              wsFeedback = (e && e.message) || '切换失败';
+              render(lastState);
+            });
+          });
+          actRow.append(toggleBtn);
+
+          if (wsConfirmUninstallId === packObj.modId) {
+            const confirmBtn = el('button', 'lf-btn sm danger', '确认卸载');
+            confirmBtn.type = 'button';
+            confirmBtn.disabled = wsBusy;
+            confirmBtn.addEventListener('click', () => {
+              if (wsBusy) return;
+              wsBusy = true;
+              confirmBtn.disabled = true;
+              wsConfirmUninstallId = '';
+              ctx.invoke('uninstallPack', [{ modId: packObj.modId }]).then((res) => {
+                wsBusy = false;
+                if (!alive) return;
+                wsFeedback = (res && res.notice) || (res && res.ok ? `已卸载「${dispName}」` : (res && res.reason) || '卸载失败');
+                render(res && res.workshop ? res : lastState);
+              }).catch((e) => {
+                wsBusy = false;
+                if (!alive) return;
+                wsFeedback = (e && e.message) || '卸载失败';
+                render(lastState);
+              });
+            });
+            const cancelBtn = el('button', 'lf-btn sm', '取消');
+            cancelBtn.type = 'button';
+            cancelBtn.addEventListener('click', () => { wsConfirmUninstallId = ''; onConfirmCancelRedraw(); });
+            actRow.append(confirmBtn, cancelBtn);
+          } else {
+            const unBtn = el('button', 'lf-btn sm danger', '卸载');
+            unBtn.type = 'button';
+            unBtn.disabled = wsBusy;
+            unBtn.addEventListener('click', () => {
+              if (wsBusy) return;
+              wsConfirmUninstallId = packObj.modId;
+              onConfirmCancelRedraw();
+            });
+            actRow.append(unBtn);
+          }
+        };
+
         const renderWorkshopMarket = () => {
           if (!alive) return;
           const stNow = lastState || {};
@@ -4344,16 +4811,26 @@ const panels = {
             for (const mp of filteredMarket) {
               const mCard = el('div', 'lf-studio-card');
               const mTop = el('div', 'lf-mkt-head');
+              const inst = installedById.get(mp.modId);
+              const mBadges = el('div', 'lf-chips');
+              if (inst) {
+                const stChip = inst.status === 'error'
+                  ? el('span', 'lf-chip bad', '🔴 校验未通过')
+                  : inst.enabled
+                    ? el('span', 'lf-chip good', '🟢 已启用')
+                    : el('span', 'lf-chip warn', '⏸️ 已停用');
+                mBadges.append(stChip);
+              }
+              mBadges.append(el('span', 'lf-chip good', '+0 tok'));
               mTop.append(
                 el('strong', null, `${mp.name} v${mp.version}${mp.author ? ` · ${mp.author}` : ''}`),
-                el('span', 'lf-chip good', '+0 tok'),
+                mBadges,
               );
               mCard.append(mTop);
               if (mp.description) mCard.append(el('div', 'lf-sec', mp.description));
               const sm = mp.summary || {};
               mCard.append(el('div', 'lf-muted', `${sm.cities || 0} 城 · ${sm.jobs || 0} 职 · ${sm.recipes || 0} 配方 · ${sm.furniture || 0} 家具 · ${sm.photos || 0} 照片`));
 
-              const inst = installedById.get(mp.modId);
               const instVer = inst && inst.manifest ? inst.manifest.version : '';
               const verCmp = inst ? cmpSemver(mp.version, instVer) : 1;
               const btnLabel = !inst
@@ -4390,6 +4867,10 @@ const panels = {
               });
               const mAct = el('div', 'lf-form-row');
               mAct.append(instBtn);
+              if (inst && !inst.isBuiltinNotebook) {
+                const dispName = (inst.manifest && inst.manifest.name) || mp.name || mp.modId;
+                appendWorkshopPackActions(mAct, inst, dispName, renderWorkshopMarket);
+              }
               mCard.append(mAct);
               wsMarketListBox.append(mCard);
             }
@@ -4883,7 +5364,7 @@ const panels = {
             { id: 'workshop', label: '🧩 创意工坊' },
             { id: 'official', label: '📦 官方生态包' },
             { id: 'prefs', label: '🎛️ 创作与偏好' },
-          ], subTab, (next) => { subTab = next; render(lastState); }));
+          ], subTab, (next) => { subTab = next; wsConfirmUninstallId = ''; render(lastState); }));
 
           libSec.hidden = subTab !== 'library';
           workshopSec.hidden = subTab !== 'workshop';
@@ -5133,6 +5614,7 @@ const panels = {
             { id: 'market', label: '工坊市场' },
           ], wsSubTab, (next) => {
             wsSubTab = next;
+            wsConfirmUninstallId = '';
             if (next === 'market' && !wsMarketState.loaded && !wsMarketState.loading) {
               wsMarketState.loading = true;
               ctx.invoke('fetchCatalog', [{ forceRefresh: false }]).then((res) => {
@@ -5196,55 +5678,7 @@ const panels = {
                   btnRow.append(detBtn);
                 }
                 if (!p.isBuiltinNotebook) {
-                  const toggleBtn = el('button', 'lf-btn sm', p.enabled ? '停用' : '启用');
-                  toggleBtn.type = 'button';
-                  toggleBtn.disabled = wsBusy || (!p.enabled && p.status === 'error');
-                  toggleBtn.addEventListener('click', () => {
-                    wsBusy = true;
-                    ctx.invoke('togglePack', [{ modId: p.modId, enabled: !p.enabled }]).then((res) => {
-                      wsBusy = false;
-                      if (!alive) return;
-                      wsFeedback = (res && res.notice) || (res && res.ok ? `已${!p.enabled ? '启用' : '停用'}「${mf.name || p.modId}」✓` : (res && res.reason) || '操作失败');
-                      render(res && res.workshop ? res : lastState);
-                    }).catch((e) => {
-                      wsBusy = false;
-                      if (!alive) return;
-                      wsFeedback = (e && e.message) || '切换失败';
-                      render(lastState);
-                    });
-                  });
-                  btnRow.append(toggleBtn);
-
-                  if (wsConfirmUninstallId === p.modId) {
-                    const confirmBtn = el('button', 'lf-btn sm danger', '确认卸载');
-                    confirmBtn.type = 'button';
-                    confirmBtn.disabled = wsBusy;
-                    confirmBtn.addEventListener('click', () => {
-                      wsBusy = true;
-                      wsConfirmUninstallId = '';
-                      ctx.invoke('uninstallPack', [{ modId: p.modId }]).then((res) => {
-                        wsBusy = false;
-                        if (!alive) return;
-                        wsFeedback = (res && res.notice) || (res && res.ok ? `已卸载「${mf.name || p.modId}」` : (res && res.reason) || '卸载失败');
-                        render(res && res.workshop ? res : lastState);
-                      }).catch((e) => {
-                        wsBusy = false;
-                        if (!alive) return;
-                        wsFeedback = (e && e.message) || '卸载失败';
-                        render(lastState);
-                      });
-                    });
-                    const cancelBtn = el('button', 'lf-btn sm', '取消');
-                    cancelBtn.type = 'button';
-                    cancelBtn.addEventListener('click', () => { wsConfirmUninstallId = ''; render(lastState); });
-                    btnRow.append(confirmBtn, cancelBtn);
-                  } else {
-                    const unBtn = el('button', 'lf-btn sm danger', '卸载');
-                    unBtn.type = 'button';
-                    unBtn.disabled = wsBusy;
-                    unBtn.addEventListener('click', () => { wsConfirmUninstallId = p.modId; render(lastState); });
-                    btnRow.append(unBtn);
-                  }
+                  appendWorkshopPackActions(btnRow, p, mf.name || p.modId, () => render(lastState));
                 } else {
                   btnRow.append(el('span', 'lf-muted', '系统保留笔记本（不可卸载）'));
                 }
@@ -5478,7 +5912,7 @@ const panels = {
           if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; };
+        return () => { alive = false; wsConfirmUninstallId = ''; };
       },
     },
 
@@ -5708,7 +6142,7 @@ const panels = {
           };
           loop();
         }
-        return () => { alive = false; };
+        return () => { alive = false; wsConfirmUninstallId = ''; };
       },
     },
 

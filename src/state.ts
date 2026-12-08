@@ -92,6 +92,7 @@ import {
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
   consumePantry, consumePantryByIngredient, inferIngredientId,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
+  calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
   type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
@@ -114,9 +115,9 @@ import {
   RECIPES, WORKBENCH_RECIPES,
   findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
-  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, WORKBENCH_STATION_LABEL,
+  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
   buildCareerOverview,
-  type RecipeDef, type RecipeIngredientReq, type RecipeEvalResult, type CareerOverview,
+  type RecipeDef, type RecipeIngredientReq, type RecipeEvalResult, type CareerOverview, type UiWorkOutputItem,
   type WorkbenchStation, type WorkbenchRecipeDef, type WorkbenchEvalResult, type ItemUseMode,
 } from './recipes.ts';
 import {
@@ -191,6 +192,7 @@ export {
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
   consumePantry, consumePantryByIngredient, inferIngredientId, addCookedDish, cookedDishCount, consumeCookedDish,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
+  calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
@@ -204,7 +206,7 @@ export {
   RECIPES, WORKBENCH_RECIPES, WORKBENCH_STATION_LABEL,
   findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
-  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry,
+  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi,
   buildCareerOverview,
   ITEM_BUFF_SLOT_LABEL, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
   applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, normActiveItemBuffs,
@@ -281,7 +283,7 @@ export function moodSummary(state: LifeState, now: Date): MoodEffectSummary {
 
 /** 得过一阵的状态。有起止，不是布尔开关。 */
 export interface Condition {
-  id: 'cold' | 'overwork' | 'stomach' | 'injury' | 'hangover';
+  id: 'cold' | 'overwork' | 'exhausted' | 'stomach' | 'injury' | 'hangover';
   since: string;
   /** 预计什么时候好。到时由 tick 判退，**不是硬写一个日期就完了** —— 恢复期还要看条。 */
   until: string;
@@ -841,6 +843,12 @@ export interface LifeState {
   moodFacets?: MoodFacets;
   /** 兼容标量总心情（0-100）。 */
   mood?: number;
+  /** 按本地自然日结算房租的最近一次结算日期（YYYY-MM-DD，防碎片化单次取整丢钱）。 */
+  rentLastDay?: string;
+  /** 按本地自然日结算城郊菜地月租的最近一次结算日期（YYYY-MM-DD）。 */
+  farmRentLastDay?: string;
+  /** 按本地自然日结算城郊农牧场月租的最近一次结算日期（YYYY-MM-DD）。 */
+  ranchRentLastDay?: string;
   /** 自主时段节律倾向与自然随机节律配置（v2.0）。 */
   rhythmPrefs?: RhythmPrefs;
   /** 五分区家园与 45 件家具家电装饰（v2.1）。 */
@@ -1231,8 +1239,42 @@ export interface AdvanceExt {
   awayMs?: number;
 }
 
-/** 必须闭门静养、禁止出家门的病症 id。 */
-export const SICK_REST_IDS = new Set<Condition['id']>(['cold', 'overwork']);
+/** 必须静养、禁止外出折腾的病症 id（感冒 / 出工过劳 / 熬夜累垮）。 */
+export const SICK_REST_IDS = new Set<Condition['id']>(['cold', 'overwork', 'exhausted']);
+
+/** 根据是否处于旅行/外地状态生成贴合场景的静养行动提示，避免外地住店时穿帮说「不能出家门」。 */
+export function sickRestAdvice(inTrip?: boolean): string {
+  return inTrip
+    ? '哪儿也别去，就在酒店歇着（可去附近诊所看病 see_doctor 或原地休息）。'
+    : '不能出家门，可以去社区诊所看病（see_doctor）或在家照料菜园动植物。';
+}
+
+function isTripConditionText(text: string): boolean {
+  return /酒店|旅途|外地|哪儿也别去/.test(text);
+}
+
+/** 在旅居/在途场景下与回家后之间双向校准静养措辞，避免跨场景转换后穿帮。 */
+export function formatSickTextForScene(text: string, inTrip?: boolean): string {
+  const s = String(text || '');
+  if (inTrip) {
+    return s
+      .replace(/不能出家门[^。]*。?/g, sickRestAdvice(true))
+      .replace(/社区诊所/g, '附近诊所')
+      .replace(/或在家照料菜园动植物[。]?/g, '。');
+  }
+  return s
+    .replace(/哪儿也别去，就在酒店歇着[^。]*。?/g, sickRestAdvice(false))
+    .replace(/附近诊所/g, '社区诊所');
+}
+
+/** 计算两个 `YYYY-MM-DD` 本地日历日相差天数（不受夏令时 23h/25h 影响）。 */
+export function diffCalendarDays(fromDayKey: string, toDayKey: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDayKey) || !/^\d{4}-\d{2}-\d{2}$/.test(toDayKey)) return 0;
+  const a = Date.parse(`${fromDayKey}T00:00:00Z`);
+  const b = Date.parse(`${toDayKey}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return 0;
+  return Math.round((b - a) / 86_400_000);
+}
 
 /** 闭门生病静养期间允许在家里做（含特许看病 `see_doctor`）的活动；其余外出娱乐/逛街一律拦下。 */
 export const SICK_HOME_ALLOWED_ACTS = new Set([
@@ -1298,8 +1340,8 @@ export function isHouseboundSick(state: LifeState, now: Date): Condition | null 
   return activeSickCondition(state, now);
 }
 
-/** 若正处于感冒/过劳闭门静养期，返回拒绝对话；未生病返回 null。 */
-export function sickRefusal(state: LifeState, now: Date, what: string): string | null {
+/** 若正处于感冒/过劳/累垮静养期，返回拒绝对话；未生病返回 null。 */
+export function sickRefusal(state: LifeState, now: Date, what: string, inTrip?: boolean): string | null {
   const sick = isHouseboundSick(state, now);
   if (!sick) return null;
   const nowMs = now.getTime();
@@ -1308,7 +1350,12 @@ export function sickRefusal(state: LifeState, now: Date, what: string): string |
     .filter((c) => Date.parse(c.until) > nowMs)
     .map((c) => c.text)
     .join('；');
-  return `你这会儿正在生病静养（${activeConds || sick.text}，还剩约 ${hoursLeft} 小时），出不了家门「${what}」——最多只能在家歇着或照料自家菜园动植物。`;
+  const tripScene = Boolean(inTrip || isTripConditionText(activeConds || sick.text));
+  const displayConds = formatSickTextForScene(activeConds || sick.text, tripScene);
+  if (tripScene) {
+    return `你这会儿正在生病静养（${displayConds}，还剩约 ${hoursLeft} 小时），哪儿也别去「${what}」—— 就在酒店歇着（sleep/nap/rest）或去附近诊所看病（see_doctor）。`;
+  }
+  return `你这会儿正在生病静养（${displayConds}，还剩约 ${hoursLeft} 小时），出不了家门「${what}」——最多只能在家歇着或照料自家菜园动植物。`;
 }
 
 export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
@@ -1727,6 +1774,7 @@ export function freshState(now: Date = new Date()): LifeState {
     jobCycleProgress: {},
     activeItemBuffs: [],
     modData: {},
+    rentLastDay: localDateKey(now),
   };
 }
 
@@ -2138,6 +2186,15 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     jobCycleProgress,
     activeItemBuffs: normActiveItemBuffs(s.activeItemBuffs, now.getTime()),
     modData: (s.modData && typeof s.modData === 'object' && !Array.isArray(s.modData)) ? { ...(s.modData as Record<string, unknown>) } : {},
+    ...(typeof (s as Partial<LifeState>).rentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test((s as Partial<LifeState>).rentLastDay!)
+      ? { rentLastDay: (s as Partial<LifeState>).rentLastDay }
+      : {}),
+    ...(typeof (s as Partial<LifeState>).farmRentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test((s as Partial<LifeState>).farmRentLastDay!)
+      ? { farmRentLastDay: (s as Partial<LifeState>).farmRentLastDay }
+      : {}),
+    ...(typeof (s as Partial<LifeState>).ranchRentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test((s as Partial<LifeState>).ranchRentLastDay!)
+      ? { ranchRentLastDay: (s as Partial<LifeState>).ranchRentLastDay }
+      : {}),
   };
 }
 
@@ -2425,6 +2482,8 @@ export interface AdvanceResult {
   rentMissed: boolean;
   /** 这一次扣掉的住的开销。 */
   rent: number;
+  /** 本次按本地自然日结算的天数。 */
+  rentDays?: number;
   rentPaidOwn?: number;
   rentPaidAllowance?: number;
   rentOwnAfter?: number;
@@ -2677,6 +2736,7 @@ export function applyVisitNeighbor(
     street?: string;
     giftQuery?: string;
     isRealNeighbor?: boolean;
+    inTrip?: boolean;
   },
   now: Date = new Date(),
 ): {
@@ -2691,7 +2751,7 @@ export function applyVisitNeighbor(
 } {
   if (isAsleep(state, now)) return { ok: false, reason: asleepRefusal(state, now, '出门串门') };
   if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '去串门') };
-  const sickR = sickRefusal(state, now, '出门串门');
+  const sickR = sickRefusal(state, now, '出门串门', opts.inTrip);
   if (sickR) return { ok: false, reason: sickR };
   if (state.vitals.energy < 8) {
     return { ok: false, reason: '这会儿实在太困了，先歇会儿或睡一觉再去邻居家串门吧。' };
@@ -2830,7 +2890,7 @@ export function settleStallAutoBuybacks(
   state.noticeBoard = normNoticeBoard(state.noticeBoard, nowMs);
 
   for (const rec of state.stallRecords) {
-    if (!rec || rec.stock <= 0 || rec.nonResellable) continue;
+    if (!rec || rec.stock <= 0 || rec.nonResellable || rec.soldOffline) continue;
     const listedAtMs = rec.listedAtMs ?? (Date.parse(rec.postedAt) || nowMs);
     const limitHours = rec.autoBuybackHours ?? 72;
     if (nowMs - listedAtMs < limitHours * 3_600_000) continue;
@@ -2838,7 +2898,14 @@ export function settleStallAutoBuybacks(
       rec.stock = 0;
       continue;
     }
-    const unitPrice = Math.max(1, Math.round(rec.unitPrice) - 1);
+    const inferredCashUnitCost = typeof rec.cashUnitCost === 'number' && Number.isFinite(rec.cashUnitCost)
+      ? Math.max(0, rec.cashUnitCost)
+      : (rec.totalCost > 0 && rec.unitCost > 0 && rec.unitCost < rec.unitPrice
+        ? Math.min(rec.unitCost, round2(rec.totalCost / Math.max(1, rec.stock)))
+        : (rec.totalCost > 0 && !(rec.unitCost >= rec.unitPrice)
+          ? round2(rec.totalCost / Math.max(1, rec.stock))
+          : (rec.unitCost > 0 && rec.unitCost < rec.unitPrice ? rec.unitCost : 0)));
+    const unitPrice = calcProfit20SellUnitPrice(rec.unitPrice, inferredCashUnitCost);
     const qty = rec.stock;
     const total = round2(unitPrice * qty);
     creditWallet(state, total, 'own', { countAsEarned: true });
@@ -2849,11 +2916,11 @@ export function settleStallAutoBuybacks(
     state.noticeBoard = pushNotice(state.noticeBoard, {
       category: 'market',
       title: `集市统购回款：${rec.item}`,
-      body: `「${rec.item}」×${qty} 挂摊满 ${limitHours}h 未成交，集市按每份 ${unitPrice} 元（原挂价减 1 元，最低 1 元）统一收购，自有资金入账 ${total} 元。`,
+      body: `「${rec.item}」×${qty} 挂摊满 ${limitHours}h 未成交，集市按回本加 20% 净利润每份 ${unitPrice} 元（原挂 ¥${rec.unitPrice}、成本约 ¥${Math.round(inferredCashUnitCost)}）统一收购，自有资金入账 ${total} 元。`,
       createdAtMs: nowMs,
       dedupeKey: `stall-buyback-${rec.id}`,
     }, nowMs);
-    remember(state, `摊上的「${rec.item}」×${qty} 挂满 ${limitHours} 小时由集市按 ${unitPrice} 元/份统一收购，进账 ${total} 元。`, new Date(nowMs));
+    remember(state, `摊上的「${rec.item}」×${qty} 挂满 ${limitHours} 小时由集市按 ${unitPrice} 元/份（回本+20%净利润）统一收购，进账 ${total} 元。`, new Date(nowMs));
   }
   state.stallBuybackSettled = state.stallBuybackSettled.slice(-200);
   return results;
@@ -3311,16 +3378,22 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             }
           }
 
-          if (!outOfCash && state.vitals.energy <= CRITICAL && !state.conditions.some((c) => c.id === 'overwork')) {
+          if (!outOfCash && state.vitals.energy <= CRITICAL && !state.conditions.some((c) => c.id === 'overwork' || c.id === 'exhausted')) {
             const ov: Condition = {
               id: 'overwork',
               since: endAt.toISOString(),
               until: new Date(endAt.getTime() + 1.5 * 86_400_000).toISOString(),
-              text: '你过劳静养中。浑身乏力，不能出家门，可以去社区诊所看病（see_doctor）或在家照料菜园动植物。',
+              text: `你连着出工过劳静养中。浑身乏力，${sickRestAdvice(inTripNow)}`,
             };
             state.conditions.push(ov);
             workCaught.push(ov);
-            remember(state, '连着出工累过头了，需要闭门静养一阵，最多在家照料动植物或去社区诊所看病。', endAt);
+            remember(
+              state,
+              inTripNow
+                ? '连着出工累过头了，哪儿也别去，得在酒店静养一阵。'
+                : '连着出工累过头了，需要闭门静养一阵，最多在家照料动植物或去社区诊所看病。',
+              endAt,
+            );
           }
 
           const matPaid = Math.max(0, Math.round(actTask.workMaterialPaid ?? def?.materialCost ?? 0));
@@ -3842,21 +3915,19 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     }
   }
 
-  /* ---------------- 住的开销 ---------------- */
+  /* ---------------- 住的开销（按本地自然日结算，一天一条不碎片化） ---------------- */
 
-  /*
-   * 按天折算着扣。
-   *
-   * **按天不按月**：按月的话，她 15 号搬进来、下个月 1 号才扣，
-   * 中间那半个月白住；而且关机跨月再开，那次扣款会凭空消失。
-   * 按天算，账永远对得上，哪怕她一整月没开机。
-   *
-   * 扣到 0 为止，**不许变负数** —— 欠租要有一套催缴、协商、被赶走的规则，
-   * 那是一整个系统，一期不做。扣不动就记一条「这个月房租没凑够」，
-   * 那是她的处境，不是 bug。
-   */
+  const todayRentKey = localDateKey(now);
+  const fromRentKey = Number.isFinite(from) ? localDateKey(new Date(from)) : todayRentKey;
+  const storedHomeDay = typeof state.rentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(state.rentLastDay)
+    ? state.rentLastDay
+    : null;
+  const anchorHomeDay = storedHomeDay ?? fromRentKey;
+  const rentDays = Math.min(7, Math.max(0, diffCalendarDays(anchorHomeDay, todayRentKey)));
+  state.rentLastDay = storedHomeDay && storedHomeDay > todayRentKey ? storedHomeDay : todayRentKey;
+
   const perDay = state.home.monthly / 30;
-  const rent = Math.round(perDay * hours / 24);
+  const rent = rentDays > 0 && state.home.monthly > 0 ? Math.round(perDay * rentDays) : 0;
   let rentMissed = false;
   let rentPaidOwn = 0;
   let rentPaidAllowance = 0;
@@ -3877,12 +3948,21 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     }
     rentMissed = paid + 1e-9 < rent;
     if (rentMissed) {
-      remember(state, '这个月的房租没凑够。', now);
+      remember(state, rentDays > 1 ? `最近 ${rentDays} 天的每日房租没凑够。` : '今天的每日房租没凑够。', now);
     }
   }
   let farmRentPaid = 0;
   if (state.farm.leased && state.farm.leasedMonthly > 0) {
-    const farmRent = Math.round((state.farm.leasedMonthly / 30) * hours / 24);
+    const farmSinceDay = state.farm.leasedSince && Number.isFinite(Date.parse(state.farm.leasedSince))
+      ? localDateKey(new Date(state.farm.leasedSince))
+      : todayRentKey;
+    const storedFarmDay = typeof state.farmRentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(state.farmRentLastDay)
+      ? state.farmRentLastDay
+      : null;
+    const anchorFarmDay = storedFarmDay && storedFarmDay > farmSinceDay ? storedFarmDay : farmSinceDay;
+    const farmDays = Math.min(7, Math.max(0, diffCalendarDays(anchorFarmDay, todayRentKey)));
+    state.farmRentLastDay = storedFarmDay && storedFarmDay > todayRentKey ? storedFarmDay : todayRentKey;
+    const farmRent = farmDays > 0 ? Math.round((state.farm.leasedMonthly / 30) * farmDays) : 0;
     if (farmRent > 0) {
       reconcileExternalCashMutation(state.money);
       const ownAvail = round2(state.money.ownCash ?? 0);
@@ -3892,13 +3972,24 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         if (debFarm.ok) farmRentPaid = Math.abs(debFarm.ownDelta);
       }
       if (paidFarm + 1e-9 < farmRent) {
-        remember(state, '城郊菜地的月租没凑够。', now);
+        remember(state, farmDays > 1 ? `最近 ${farmDays} 天的城郊菜地租金没凑够。` : '今天的城郊菜地租金没凑够。', now);
       }
     }
+  } else {
+    state.farmRentLastDay = todayRentKey;
   }
   let ranchRentPaid = 0;
   if (state.ranch.leased && state.ranch.leasedMonthly > 0) {
-    const ranchRent = Math.round((state.ranch.leasedMonthly / 30) * hours / 24);
+    const ranchSinceDay = state.ranch.leasedSince && Number.isFinite(Date.parse(state.ranch.leasedSince))
+      ? localDateKey(new Date(state.ranch.leasedSince))
+      : todayRentKey;
+    const storedRanchDay = typeof state.ranchRentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(state.ranchRentLastDay)
+      ? state.ranchRentLastDay
+      : null;
+    const anchorRanchDay = storedRanchDay && storedRanchDay > ranchSinceDay ? storedRanchDay : ranchSinceDay;
+    const ranchDays = Math.min(7, Math.max(0, diffCalendarDays(anchorRanchDay, todayRentKey)));
+    state.ranchRentLastDay = storedRanchDay && storedRanchDay > todayRentKey ? storedRanchDay : todayRentKey;
+    const ranchRent = ranchDays > 0 ? Math.round((state.ranch.leasedMonthly / 30) * ranchDays) : 0;
     if (ranchRent > 0) {
       reconcileExternalCashMutation(state.money);
       const ownAvail = round2(state.money.ownCash ?? 0);
@@ -3908,9 +3999,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         if (debRanch.ok) ranchRentPaid = Math.abs(debRanch.ownDelta);
       }
       if (paidRanch + 1e-9 < ranchRent) {
-        remember(state, '城郊农牧场的月租没凑够。', now);
+        remember(state, ranchDays > 1 ? `最近 ${ranchDays} 天的城郊农牧场租金没凑够。` : '今天的城郊农牧场租金没凑够。', now);
       }
     }
+  } else {
+    state.ranchRentLastDay = todayRentKey;
   }
   const helperRun = (state.farmHelper.mode !== 'off' || Boolean(state.farmHelper.pendingErrand))
     ? runFarmHelperCatchup(state, now)
@@ -4052,20 +4145,55 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       id: 'cold',
       since: iso,
       until: new Date(now.getTime() + 3 * 86_400_000).toISOString(),
-      text: '你感冒静养中。有点晕、鼻子不通，不能出家门，可以去社区诊所看病（see_doctor）或在家照料菜园动植物。',
+      text: `你感冒静养中。有点晕、鼻子不通，${sickRestAdvice(inTripNow)}`,
     };
     state.conditions.push(c);
     caught.push(c);
   }
-  if (!has('overwork') && state.vitals.energy <= CRITICAL) {
+  if (!has('exhausted') && !has('overwork') && state.vitals.energy <= CRITICAL) {
     const c: Condition = {
-      id: 'overwork',
+      id: 'exhausted',
       since: iso,
       until: new Date(now.getTime() + 1.5 * 86_400_000).toISOString(),
-      text: '你过劳静养中。浑身乏力，不能出家门，可以去社区诊所看病（see_doctor）或在家照料菜园动植物。',
+      text: `你昨天没好好睡，熬狠累垮静养中。${sickRestAdvice(inTripNow)}`,
     };
     state.conditions.push(c);
     caught.push(c);
+  }
+  if ((state.vitals.energy <= CRITICAL || has('exhausted') || has('overwork')) && !isAsleep(state, now) && !state.activity && state.vitals.food > CRITICAL) {
+    const herHour = new Date(to + (Number(ext?.tzOffsetMin) || 0) * 60_000).getHours();
+    const isNightHour = herHour >= NIGHT_FROM_HOUR || herHour < 6;
+    const isSoftTravelBlocked = ext?.phase === 'traveling'
+      && (ext.modeId === 'walk' || ext.modeId === 'bike' || ext.modeId === 'motorcycle' || ext.modeId === 'scooter');
+    if (isNightHour && !isSoftTravelBlocked) {
+      const sleepMins = ACTS.sleep.minutes;
+      const sleepUntilIso = new Date(to + sleepMins * 60_000).toISOString();
+      const sleepScene = resolveActScene('sleep', ext ? {
+        phase: ext.phase,
+        modeId: ext.modeId,
+        cityName: ext.journeyCity,
+        seatId: ext.seatId,
+        seat: ext.seat,
+      } : undefined, state.street);
+      state.asleepFrom = iso;
+      state.asleepUntil = sleepUntilIso;
+      state.activity = {
+        kind: 'act',
+        id: 'sleep',
+        label: '累垮入睡',
+        from: iso,
+        until: sleepUntilIso,
+        minutes: sleepMins,
+        perMin: ACTS.sleep.perMin,
+        ...(sleepScene ? { scene: sleepScene } : {}),
+      };
+      const sleepLocMsg = ext?.phase === 'traveling'
+        ? '熬夜太狠累垮了，在路上靠着睡过去了。'
+        : inTripNow
+          ? '熬夜太狠累垮了，直接在酒店躺下睡过去了。'
+          : '熬夜太狠累垮了，直接躺下睡过去了。';
+      remember(state, sleepLocMsg, now);
+    }
   }
 
   /* 证书一月一核验制度（每 30 天检查见识是否达标；满 25 天且不足先预警）。 */
@@ -4207,7 +4335,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     goodMoodlets: activeGoodMoods,
     badMoodlets: activeBadMoods,
     conditionsCount: state.conditions.length,
-    hasOverwork: state.conditions.some((c) => c.id === 'overwork'),
+    hasOverwork: state.conditions.some((c) => c.id === 'overwork' || c.id === 'exhausted'),
     hasCold: state.conditions.some((c) => c.id === 'cold'),
     hasHangover: state.conditions.some((c) => c.id === 'hangover'),
     hasInjury: state.conditions.some((c) => c.id === 'injury'),
@@ -4238,6 +4366,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.updatedAt = iso;
   return {
     hours, crossed, critical, bottomed, recovered, caught, rentMissed, rent,
+    ...(rentDays > 0 ? { rentDays } : {}),
     ...(rentPaidOwn > 0 ? { rentPaidOwn } : {}),
     ...(rentPaidAllowance > 0 ? { rentPaidAllowance } : {}),
     ...(typeof rentOwnAfter === 'number' ? { rentOwnAfter } : {}),
@@ -4777,7 +4906,7 @@ export function applyAct(
     } else if (cur.certExam) {
       const ce = cur.certExam;
       const energyLow = state.vitals.energy <= CRITICAL + 5
-        || state.conditions.some((c) => c.id === 'overwork')
+        || state.conditions.some((c) => c.id === 'overwork' || c.id === 'exhausted')
         || Boolean(isHouseboundSick(state, now));
       if ((energyLow || doneMins < 5) && ce.price > 0) {
         const why = energyLow ? '精力不足或身体撑不住' : '刚开考就临时取消';
@@ -4878,13 +5007,19 @@ export function applyAct(
     };
   }
 
-  /* 感冒/过劳闭门静养期间：只能在家休息、洗漱、简单吃食、读书/居家消遣或照料菜园动植物，禁止出门类动作。 */
+  /* 感冒/过劳/累垮静养期间：只能在住处歇息、洗漱、简单吃食、看病或照料自家园牧，禁止外出逛街。 */
+  const inTripAct = journey?.phase === 'staying' || journey?.phase === 'traveling';
   const sick = isHouseboundSick(state, now);
   if (sick && act.id !== 'wake' && act.id !== 'cancel' && !SICK_HOME_ALLOWED_ACTS.has(act.id)) {
     const hoursLeft = Math.max(1, Math.ceil((Date.parse(sick.until) - now.getTime()) / 3_600_000));
+    const inTripCond = Boolean(inTripAct || isTripConditionText(sick.text));
+    const displaySick = formatSickTextForScene(sick.text, inTripCond);
+    const sceneActionHint = inTripCond
+      ? `哪儿也别去「${act.label}」—— 就在酒店歇着（sleep/nap/rest）、自己热点吃的或去附近诊所看病（see_doctor）。`
+      : `出不了家门去「${act.label}」—— 只能在家歇着（sleep/nap/rest）、自己煮热食、去社区诊所看病（see_doctor）或照料菜园动植物。`;
     return {
       ok: false,
-      reason: `你这会儿正在生病静养（${sick.text}，还剩约 ${hoursLeft} 小时），出不了家门去「${act.label}」—— 只能在家歇着（sleep/nap/rest）、自己煮热食、去社区诊所看病（see_doctor）或照料菜园动植物。`,
+      reason: `你这会儿正在生病静养（${displaySick}，还剩约 ${hoursLeft} 小时），${sceneActionHint}`,
       vitals: state.vitals,
       mood: null,
       cost: 0,
@@ -5361,7 +5496,7 @@ export function applyWork(
       vitals: state.vitals,
     };
   }
-  const sickR = sickRefusal(state, now, '干活');
+  const sickR = sickRefusal(state, now, '干活', phase !== 'home');
   if (sickR) {
     return {
       ok: false,
@@ -5911,7 +6046,7 @@ export function applyCert(
       cash: state.money.cash,
     };
   }
-  const sickR = sickRefusal(state, now, '出门考证');
+  const sickR = sickRefusal(state, now, '出门考证', Boolean(opts?.phase && opts.phase !== 'home'));
   if (sickR) {
     return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
   }
@@ -6071,12 +6206,12 @@ export function applyLearn(
   state: LifeState,
   what: string,
   now: Date,
-  opts?: { equipPriceMult?: number; trainExpMult?: number; studyKnowMult?: number },
+  opts?: { equipPriceMult?: number; trainExpMult?: number; studyKnowMult?: number; inTrip?: boolean },
 ): LearnResult {
   if (isBusy(state, now)) {
     return { ok: false, reason: busyRefusal(state, now, '上课/添置家伙'), paid: 0, cash: state.money.cash };
   }
-  const sickR = sickRefusal(state, now, '出门上课/添置家伙');
+  const sickR = sickRefusal(state, now, '出门上课/添置家伙', opts?.inTrip);
   if (sickR) {
     return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
   }
@@ -6193,9 +6328,10 @@ export function applyMaintainEquip(
   state: LifeState,
   target: string,
   now: Date,
+  inTrip?: boolean,
 ): MaintainEquipResult {
   if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '检修装备'), repaired: [], paid: 0, cash: state.money.cash };
-  const sickR = sickRefusal(state, now, '出门检修装备');
+  const sickR = sickRefusal(state, now, '出门检修装备', inTrip);
   if (sickR) return { ok: false, reason: sickR, repaired: [], paid: 0, cash: state.money.cash };
 
   const q = String(target || '').trim();
@@ -6302,9 +6438,10 @@ export function applyBuySpecialty(
   currentCity: string,
   now: Date,
   extraSpecialties?: readonly SpecialtyDef[],
+  inTrip?: boolean,
 ): BuySpecialtyResult {
   if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '买城里特产'), paid: 0, cash: state.money.cash };
-  const sickR = sickRefusal(state, now, '出门买特产');
+  const sickR = sickRefusal(state, now, '出门买特产', inTrip);
   if (sickR) return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
 
   const normCity = normalizeCityName(currentCity);
@@ -6871,7 +7008,7 @@ export interface MoveResult {
  * `tenure` 不变。买房是另一件事（要一次付两年租金当房价），一期不做 ——
  * 半做的话会出现「她买了房，但我们没算过房价和月供」这种半截状态。
  */
-export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult = 1): MoveResult {
+export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult = 1, inTrip?: boolean): MoveResult {
   reconcileExternalCashMutation(state.money);
   if (isBusy(state, now)) {
     return {
@@ -6880,7 +7017,7 @@ export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult 
       from: state.home.tier, to: tier, deposit: 0, cash: state.money.cash,
     };
   }
-  const sickR = sickRefusal(state, now, '出门搬家');
+  const sickR = sickRefusal(state, now, '出门搬家', inTrip);
   if (sickR) {
     return { ok: false, reason: sickR, from: state.home.tier, to: tier, deposit: 0, cash: state.money.cash };
   }
@@ -6956,13 +7093,14 @@ export function applyStreetMove(
   streets: readonly string[],
   now: Date,
   profile?: StreetProfile | null,
+  inTrip?: boolean,
 ): StreetMoveResult {
   const target = String(street || '').trim();
   const from = state.street || state.home.street || '';
   if (isBusy(state, now)) {
     return { ok: false, reason: busyRefusal(state, now, '换条街搬家'), from, to: target };
   }
-  const sickR = sickRefusal(state, now, '出门换街搬家');
+  const sickR = sickRefusal(state, now, '出门换街搬家', inTrip);
   if (sickR) {
     return { ok: false, reason: sickR, from, to: target };
   }
@@ -7680,7 +7818,7 @@ export function applyAttendCourse(
   if (opts?.inTrip && def && !def.onlineAllowedInTrip) {
     return { ok: false, reason: `「${enrolled.name}」是实操课，出门在途没法做（已自动顺延有效期，回常驻城再上即可）。` };
   }
-  const sickR = sickRefusal(state, now, '出门上课');
+  const sickR = sickRefusal(state, now, '出门上课', opts?.inTrip);
   if (sickR && (!def || !def.onlineAllowedInTrip)) {
     return { ok: false, reason: sickR };
   }

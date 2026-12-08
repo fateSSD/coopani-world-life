@@ -1648,7 +1648,9 @@ console.log('\n[55] 种菜（4–9 天慢节奏）、城郊租地、储物篮减
   ok(rCookPantry.ok && (s.activity?.costPerMin ?? 0) * ACTS.cook.minutes <= 3.01, '有囤菜时下厨总扣款降为 3 元油盐费');
   ok(pantryCount(s.pantry) === hRes.totalQty - 1, '下厨消耗 1 份储物篮囤菜');
   advance(s, new Date(d4.getTime() + ACTS.cook.minutes * 60_000), {});
-  ok(s.money.cash <= cashBeforeCook - 3 && s.money.cash >= cashBeforeCook - 3.5, '完结 cook 实扣约 3 元');
+  // d1 (11-25) -> d4 (11-28) 经过 3 个自然日，首次 advance 同步结算 3 天城郊菜地日租 15 元 + 本顿 cook 约 3 元
+  const cookPlusFarm = cashBeforeCook - s.money.cash;
+  ok(cookPlusFarm >= 18 && cookPlusFarm <= 18.5, '完结 cook 实扣约 3 元（含 d1->d4 3 天菜地日租 15 元）', String(cookPlusFarm));
 
   // 6) 五赛道真实成本与高价门控校核
   const pChefBlock = evaluateStallPlan(s, { item: '私房佛跳墙菌菇煲', price: 45, stock: 2, freshVeg: false, category: 'food' });
