@@ -125,15 +125,15 @@ const DEFAULT_MODULE_TUPLES: readonly [
   ],
   [
     'outfitSetting', '服装', 'variation', 'scene', 'character', 0,
-    'Let the character naturally wear comfortable, weather-appropriate clothing suited to "{{place}}" ({{room}}, {{decor}}) and "{{activity}}", matching real "{{weather}}" temperatures rather than a single static uniform; if "Visual reference notes:" specifies "穿着：" or "Shot direction:" explicitly requests specific outfits, follow that outfit verbatim.',
+    'Let the character naturally wear comfortable, weather-appropriate clothing suited to "{{place}}" and "{{activity}}", matching real "{{weather}}" temperatures rather than a single static uniform; if "Visual reference notes:" specifies "穿着：" or "Shot direction:" explicitly requests specific outfits, follow that outfit verbatim.',
   ],
   [
     'sceneSetting', '场景', 'variation', 'scene', 'all', 0,
-    'Capture {{place}} in {{city}} on {{date}} at {{time}} ({{weather}}), grounded in real setting "{{room}}" with "{{decor}}". Avoid overlaid labels, entrance banners, or UI text.',
+    'Capture {{place}} in {{city}} at {{time}} ({{weather}}) with authentic real-world details. Do not add unrequested pets or extra people. Avoid overlaid labels or UI text.',
   ],
   [
     'subjectFocusSetting', '拍摄题材重点', 'presentation', 'scene', 'all', 0,
-    'Adapt framing to subject "{{subject}}": showcase cozy daily atmosphere at home or local street scenes in "{{city}}", close tactile focus on handmade crafts, warm cooked meals, fresh harvests, or quiet study/work moments.',
+    'Adapt framing strictly to "{{subject}}" and "{{activity}}" in "{{city}}", focusing on authentic details, tools, and atmosphere specific to the current workplace or venue.',
   ],
   [
     'actionSetting', '动作', 'variation', 'scene', 'character', 0,
@@ -141,7 +141,7 @@ const DEFAULT_MODULE_TUPLES: readonly [
   ],
   [
     'expressionSetting', '表情', 'variation', 'scene', 'character', 0,
-    'Let the character express genuine everyday emotion fitting "{{mood}}" and "{{activity}}", whether glancing toward the viewer or absorbed in what is at hand.',
+    'Let the character express genuine everyday emotion fitting "{{mood}}" and "{{activity}}", whether glancing toward the viewer or absorbed in what is at hand. Keep eyes clear and lively with a natural, gentle expression—avoid looking sleepy or fatigued unless explicitly requested.',
   ],
   [
     'moodSetting', '情绪氛围', 'variation', 'scene', 'all', 0,
@@ -149,31 +149,31 @@ const DEFAULT_MODULE_TUPLES: readonly [
   ],
   [
     'storyMomentSetting', '生活瞬间', 'variation', 'scene', 'all', 0,
-    'Freeze a candid, slice-of-life everyday moment during "{{activity}}" surrounded by "{{decor}}", keeping it unposed and warm.',
+    'Freeze a candid, unposed slice-of-life moment during "{{activity}}", matching the real venue naturally.',
   ],
   [
     'cameraCompositionSetting', '镜头及构图', 'presentation', 'scene', 'all', 0,
-    'Choose a natural focal length and angle—close desktop craft perspective, warm room medium shot, kitchen window candid framing, or neighborhood walk view—with natural depth of field.',
+    'Choose a natural 50mm medium or medium-wide shot with balanced, petite head-to-body proportions and natural depth of field, avoiding wide-angle close-up distortion.',
   ],
   [
     'lightingSetting', '光照', 'presentation', 'scene', 'all', 0,
-    'Render authentic practical room lamps, window sunlight, or overcast/rain light accurate to {{time}} and {{weather}}, with consistent shadow direction and without fabricating snow when the weather is mild.',
+    'Render authentic practical lighting accurate to "{{time}}", "{{weather}}", and the actual venue (e.g. ceiling LED lights for clinics/offices, daylight or streetlamps outdoors), with consistent shadow direction.',
   ],
   [
     'backgroundStyleSetting', '背景画风', 'presentation', 'fixed', 'all', 0,
-    'Render environments—rooms, wood furniture, cookware, craft tools, greenery, neighborhood streets, and weather—as grounded photorealistic slice-of-life photography with genuine textures.',
+    'Render the background environment, room, and furniture as a grounded real-life photograph with authentic textures and natural lighting (keep the photographic realism strictly on the environment, not on the character).',
   ],
   [
     'visibilitySetting', '人物可见与遮挡', 'presentation', 'scene', 'character', -4,
-    'Let tables, chairs, kitchen counters, and foreground props naturally occlude lower limbs and garments with strict depth ordering.',
+    'Let furniture, desks, equipment, and foreground props naturally occlude lower limbs and garments with strict depth ordering.',
   ],
   [
     'integrationSetting', '人物与背景融合', 'presentation', 'fixed', 'character', -5,
-    'Blend the 2D illustrated character seamlessly into the realistic background with matched perspective, scale, bounce light, and grounded contact shadows without sticker outlines.',
+    'Mixed-media composite: keep ONLY the main character strictly in clean 2D anime cel-shaded illustration style, seamlessly composited into the real-life photographic background with matched perspective, scale, ambient light, and grounded contact shadows. No sticker outline.',
   ],
   [
     'qualityGuard', '通用质量约束', 'quality', 'fixed', 'all', 0,
-    'Maintain coherent anatomy, realistic physical contact, clean materials, and no watermarks, borders, or garbled text.',
+    'Maintain coherent anatomy, realistic physical contact, clean materials, and no watermarks, borders, garbled text, or posters/signs displaying city or street names.',
   ],
   [
     'directorPriority', '镜头导演指令衔接', 'quality', 'fixed', 'all', -10,
@@ -199,6 +199,17 @@ export function defaultLifeModuleDocument(): PromptModuleDocument {
       enabled: true,
     })),
   };
+}
+
+/** 清理 `qualityGuard` 中因人工追加产生的连续重复子句（如 `...or garbled text.no watermarks, borders, garbled text...`）。 */
+export function normalizeModulePromptText(id: string, prompt: string): string {
+  if (id !== 'qualityGuard' && !/no watermarks,\s*borders,\s*(?:or\s*)?garbled text\.\s*no watermarks/i.test(prompt)) {
+    return prompt;
+  }
+  return prompt.replace(
+    /no watermarks,\s*borders,\s*(?:or\s*)?garbled text\.\s*no watermarks,\s*borders,\s*(?:or\s*)?garbled text/gi,
+    'no watermarks, borders, garbled text',
+  );
 }
 
 function assertString(value: unknown, max = 24000): string {
@@ -240,7 +251,7 @@ export function validateLifeModuleDocument(value: unknown): PromptModuleDocument
     if (entry.enabled && entry.mode === 'random' && !candidates.length) {
       throw new Error(`随机模块「${name}」至少需要一条候选`);
     }
-    const prompt = assertString(entry.prompt);
+    const prompt = normalizeModulePromptText(id, assertString(entry.prompt));
     if (entry.enabled && entry.mode === 'scene') {
       for (const m of prompt.matchAll(/\{\{\s*(\w+)\s*\}\}/g)) {
         if (!SCENE_KEYS.includes(m[1] as LifeModuleSceneKey)) {
@@ -312,12 +323,17 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
     }
 
     for (const m of modules) {
-      let prompt = m.prompt;
+      let prompt = normalizeModulePromptText(m.id, m.prompt);
       if (m.mode === 'scene') {
+        const externalSceneCleared = ('room' in scene && scene.room === '')
+          || (Boolean(scene.subject) && !['daily', 'home'].includes(scene.subject!));
         prompt = prompt.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k: string) => {
           const rawVal = scene[k as LifeModuleSceneKey];
           const val = typeof rawVal === 'string' ? rawVal.trim() : '';
-          return val || SCENE_FALLBACKS[k as LifeModuleSceneKey] || 'natural setting';
+          if (val) return val;
+          if (externalSceneCleared && k === 'room') return scene.place?.trim() || 'the current venue';
+          if (externalSceneCleared && k === 'decor') return 'authentic venue surroundings';
+          return SCENE_FALLBACKS[k as LifeModuleSceneKey] || 'natural setting';
         });
       } else if (m.mode === 'random') {
         prompt = m.candidates[candidateIndex(seed, m.id, m.candidates.length)] ?? '';

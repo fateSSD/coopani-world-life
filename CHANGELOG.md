@@ -1,5 +1,13 @@
 # 变更记录
 
+## [2.2.5] - 2026-12-09
+
+### Fixed
+- **生图提示词状态注入与非居家空间清理（`src/world.ts`、`src/prompt-modules.ts`）**：修复 `buildLifeSceneContext`、`modulePreview`、`moduleTest`、`takeLifePhoto`、`imagePromptPreview` 与 `broadcastLife` 在岗工作或外出时 `subject` 回退 `daily` 及注入默认居家 `room`（`老小区 · 客厅`）/ `decor`（`日常温馨居家陈设`）的问题；活跃工作期间 `subject` 推导为 `work`，当当前活动为外部工作/旅行场所或 `Shot direction` 指定了具体外部场所时动态清空默认居家空间字段并在模块化编译阶段防回落至 `warm living space` / `simple lived-in furnishings`（`center` 模式保留 `buildCenterScene` 字段兼容性）。
+- **工作服素材匹配优先且在岗跳过居家服兜底（`src/library.ts`、`src/world.ts`）**：升级 `matchByHint` 与 `matchOutfitEntries` 支持 `tags` 精确加权与带长度守卫的 `name` / `aliases` / `tags` 双向子串匹配，新增 `matchWorkOutfitHint`、`resolveOutfitHint`、`resolvePhotoLibraryContext` 等匹配链路；在岗工作（含晚班时段）优先按 `activity` 匹配素材库对应工装条目并跳过 `'日常家居便服'` 兜底。
+- **`qualityGuard` 重复文本规范化与调优默认模板同步（`src/prompt-modules.ts`）**：新增 `normalizeModulePromptText` 统一清洗已保存模块与编译输出中重复拼接的 `qualityGuard` 语句；将前端调优文案（破次元混合媒介锁定、50mm 构图与神态约束及全模块去居家化清理）同步进 `DEFAULT_MODULE_TUPLES`（「恢复默认」配置）。
+- **回归验证与面板同步（`test/life-photo.test.mjs`、`test/image-prompt-center.test.mjs`、`web/panel-2.2.5.js`）**：补充夜班 `20:00` 在岗提示词预览、工作服标签匹配与无命中回退、`tags` 防泛化误撞、`Shot direction` 场所切换、`qualityGuard` 去重与 `moduleDefaults` 回归测试，并完成版本号与面板缓存三同步。
+
 ## [2.2.4] - 2026-12-08
 
 ### Added & Changed

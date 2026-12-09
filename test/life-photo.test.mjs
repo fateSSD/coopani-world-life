@@ -454,4 +454,131 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
       globalThis.fetch = origFetch;
     }
   });
+
+  it('夜班工作状态注入 subject=work、隐藏默认居家 room/decor、命中标签工作服并清理 qualityGuard 重复拼接', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'life-work-prompt-'));
+    try {
+      // 构造 20:00 晚间夜班工作状态（社区理疗康复师，老小区）
+      const nightNow = new Date('2026-12-09T20:00:00+08:00');
+      const world = new LifeWorld({
+        cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true },
+        dataDir: tmp,
+        botName: 'Chloe',
+        now: () => nightNow,
+      });
+      await world.start({
+        broadcastState: () => {},
+        pushEvent: async () => ({}),
+        log: { info: () => {}, warn: () => {}, error: () => {} },
+      });
+
+      // 切换到老小区并录入带「社区理疗康复师工作服」标签的洗手衣
+      world.state.home.tier = 'old';
+      world.state.street = '皋兰路';
+      world.state.job.certs.push('护工证');
+      world.library.upsert({
+        id: 'entry-mxg2zl7n-al5z',
+        category: 'outfits',
+        slot: 'set',
+        name: '浅色理疗洗手衣',
+        aliases: [],
+        tags: ['社区理疗康复师工作服'],
+        appearance: 'Wearing a neat light sage-green short-sleeve physical therapist scrub top and dark navy trousers.',
+      });
+
+      const workTool = world.tools().find((t) => t.name === 'life_work');
+      const workRes = await workTool.handler({ what: '社区理疗康复师' });
+      assert.match(workRes.text, /社区理疗康复师/);
+
+      // 校验 life-public.json 广播的 work visualPrompt 也命中工作服
+      const pubWork = JSON.parse(readFileSync(join(tmp, 'life-public.json'), 'utf8'));
+      assert.equal(pubWork.activity?.kind, 'work');
+      assert.match(pubWork.activity?.visualPrompt ?? '', /浅色理疗洗手衣/);
+
+      // 模拟用户存量 life-prompt-modules.json 中 qualityGuard 误拼接脏文本
+      const def = defaultLifeModuleDocument();
+      const dirtyDoc = {
+        ...def,
+        enabled: true,
+        modules: def.modules.map((m) => (
+          m.id === 'qualityGuard'
+            ? {
+                ...m,
+                prompt: 'Maintain coherent anatomy, realistic physical contact, clean materials, and no watermarks, borders, or garbled text.no watermarks, borders, garbled text, or posters/signs displaying city or street names.',
+              }
+            : m
+        )),
+      };
+      writeFileSync(join(tmp, 'life-prompt-modules.json'), JSON.stringify(dirtyDoc, null, 2), 'utf8');
+
+      // 1) 点击「实时预览生活场景提示词」(modulePreview，无 scene.subject 参数)
+      const modSnap = await world.panelInvoke('extensions', 'moduleLoad');
+      assert.equal(modSnap.defaultScene.subject, 'work');
+      assert.equal(modSnap.defaultScene.room, '');
+      assert.equal(modSnap.defaultScene.decor, '');
+
+      const prevRes = await world.panelInvoke('extensions', 'modulePreview', [{ document: modSnap.document, direction: '' }]);
+      assert.equal(prevRes.ok, true);
+      const prompt = prevRes.preview.prompt;
+      const firstLine = prompt.split('\n')[0];
+      assert.match(firstLine, /^Current life scene: /);
+      assert.match(firstLine, /\bsubject: work\b/);
+      assert.doesNotMatch(firstLine, /\bsubject: daily\b/);
+      assert.doesNotMatch(firstLine, /老小区\s*·\s*客厅|日常温馨居家陈设|\broom:|\bdecor:/);
+      assert.match(prompt, /Visual reference notes: .*穿着：浅色理疗洗手衣（Wearing a neat light sage-green/);
+      assert.doesNotMatch(prompt, /日常家居便服/);
+      assert.ok(prompt.includes('Maintain coherent anatomy, realistic physical contact, clean materials, and no watermarks, borders, garbled text, or posters/signs displaying city or street names.'));
+      assert.doesNotMatch(prompt, /garbled text\.no watermarks/);
+
+      // 2) 未录入对应工作服时也不得回退「日常家居便服」
+      world.library.remove('outfits', 'entry-mxg2zl7n-al5z');
+      const prevNoMatch = await world.panelInvoke('extensions', 'modulePreview', [{ document: modSnap.document, direction: '' }]);
+      assert.doesNotMatch(prevNoMatch.preview.prompt, /日常家居便服/);
+      assert.match(prevNoMatch.preview.prompt, /穿着：与「社区理疗康复师」相符的得体工作服/);
+
+      // 3) 恢复默认模板应保留第一部分全部调优结构并清除居家硬编码词
+      const defaultsRes = await world.panelInvoke('extensions', 'moduleDefaults');
+      const byId = new Map(defaultsRes.document.modules.map((m) => [m.id, m.prompt]));
+      assert.match(byId.get('backgroundStyleSetting'), /keep the photographic realism strictly on the environment, not on the character/);
+      assert.match(byId.get('integrationSetting'), /Mixed-media composite: keep ONLY the main character strictly in clean 2D anime cel-shaded illustration style/);
+      assert.match(byId.get('cameraCompositionSetting'), /50mm.*head-to-body proportions/);
+      assert.match(byId.get('expressionSetting'), /Keep eyes clear and lively.*avoid looking sleepy or fatigued/);
+      assert.equal(
+        byId.get('qualityGuard'),
+        'Maintain coherent anatomy, realistic physical contact, clean materials, and no watermarks, borders, garbled text, or posters/signs displaying city or street names.',
+      );
+      for (const id of ['subjectFocusSetting', 'sceneSetting', 'storyMomentSetting', 'visibilitySetting', 'outfitSetting']) {
+        const text = byId.get(id) || '';
+        assert.doesNotMatch(text, /\{\{room\}\}|\{\{decor\}\}|kitchen|cooked meals|\bstudy\b/i, `${id} 不应含居家词汇`);
+      }
+
+      // 4) 空闲居家时 Shot direction 指定外部场所应动态隐藏默认 room/decor，指定厨房则切换为厨房
+      world.state.activity = null;
+      const cafePrev = await world.panelInvoke('extensions', 'modulePreview', [{ document: defaultsRes.document, direction: 'in a cozy coffee shop window seat' }]);
+      const cafeLine = cafePrev.preview.prompt.split('\n')[0];
+      assert.doesNotMatch(cafeLine, /老小区\s*·\s*客厅|日常温馨居家陈设|\broom:|\bdecor:/);
+      assert.doesNotMatch(cafePrev.preview.prompt, /日常家居便服/);
+
+      const kitchenPrev = await world.panelInvoke('extensions', 'modulePreview', [{ document: defaultsRes.document, direction: '在厨房煎蛋' }]);
+      assert.match(kitchenPrev.preview.prompt.split('\n')[0], /room: 老小区 · 厨房/);
+      assert.doesNotMatch(kitchenPrev.preview.prompt.split('\n')[0], /客厅|日常温馨居家陈设/);
+
+      // 5) 多单品与泛标签防误撞：白色运动鞋不误匹配「运动」标签套装，别名包含工作服也能命中
+      world.library.upsert({
+        id: 'alias-scrub',
+        category: 'outfits',
+        slot: 'set',
+        name: '薄荷绿工装',
+        aliases: ['社区理疗康复师工作服'],
+        tags: [],
+        appearance: 'Mint scrub work uniform',
+      });
+      assert.equal(world.library.matchOutfitEntries('社区理疗康复师')[0]?.id, 'alias-scrub');
+      assert.equal(world.library.matchOutfitEntries('白色运动鞋').some((e) => e.id === 'sportswear'), false);
+
+      await world.stop();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

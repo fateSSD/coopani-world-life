@@ -471,7 +471,7 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只
   try {
     seedCenter(dir);
     const w = await makeWorld(dir, { imagePromptSource: 'center', imageEnabled: true });
-    const mod = await import(`../web/panel-2.2.4.js?ipcui=${Date.now()}`);
+    const mod = await import(`../web/panel-2.2.5.js?ipcui=${Date.now()}`);
     const panels = mod.default.panels;
 
     // growth 最多展示 6 张只读预览卡 + 指引到相册与拍照
@@ -512,6 +512,34 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('15. center 模式下夜班工作隐藏默认客厅仍兜底 life.room 且不抛 SCENE_REQUIRED', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-ipc-work-'));
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'center', imageEnabled: true });
+    w.state.home.tier = 'old';
+    w.state.job.certs.push('护工证');
+    w.library.upsert({
+      id: 'scrub-top',
+      category: 'outfits',
+      slot: 'set',
+      name: '浅色理疗洗手衣',
+      tags: ['社区理疗康复师工作服'],
+      appearance: 'Light sage physical therapist scrub',
+    });
+    await w.tools().find((t) => t.name === 'life_work').handler({ what: '社区理疗康复师' });
+    const prev = await w.panelInvoke('extensions', 'imagePromptPreview', [{ cast: true }]);
+    assert.equal(prev.ok, true);
+    assert.equal(prev.sceneSnapshot.subject, 'work');
+    assert.equal(prev.sceneSnapshot.decor, '');
+    assert.doesNotMatch(prev.positive, /老小区 · 客厅|日常温馨居家陈设/);
+    assert.match(prev.positive, /Room: 兰州/);
+    await w.stop();
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

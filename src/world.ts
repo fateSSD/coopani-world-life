@@ -3484,10 +3484,16 @@ export class LifeWorld implements World {
         settled: this.recentSettled.slice(-40),
         town: { id: this.town.id, name: this.town.name, weather: w.sky },
         activity: (() => {
-          const a = this.state.activity;
-          if (!a || Date.parse(a.until) <= now.getTime()) return null;
+          const a = this.activeActivityAt(now);
+          if (!a) return null;
           const def = ACTS[a.id];
-          const scene = a.scene ?? def?.scene ?? null;
+          const scene = a.scene ?? def?.scene ?? (a.kind === 'work'
+            ? `${this.town.name}${this.state.street ? ` · ${this.state.street}` : ''}（${a.label}）`
+            : null);
+          const outfitHint = a.kind === 'work'
+            ? this.resolveOutfitHint(now, { subject: 'work' })
+            : (def?.outfitHint ?? null);
+          const props = def?.props ?? null;
           return {
             id: a.id,
             kind: a.kind,
@@ -3496,9 +3502,16 @@ export class LifeWorld implements World {
             until: a.until,
             occupiesPlace: a.kind === 'work' || !NON_OCCUPYING_ACTS.has(a.id),
             scene,
-            outfitHint: def?.outfitHint ?? null,
-            props: def?.props ?? null,
-            visualPrompt: def ? this.library.composeVisualPrompt({ label: a.label, scene: scene ?? undefined, outfitHint: def.outfitHint, props: def.props }) : null,
+            outfitHint,
+            props,
+            visualPrompt: (def || a.kind === 'work')
+              ? this.library.composeVisualPrompt({
+                  label: a.label,
+                  scene: scene ?? undefined,
+                  outfitHint: outfitHint ?? undefined,
+                  props: props ?? undefined,
+                })
+              : null,
           };
         })(),
         libraryDir: this.library.rootDir,
@@ -3573,20 +3586,227 @@ export class LifeWorld implements World {
     return ((h >>> 0) % 1000) / 1000 < chance;
   }
 
+  private static readonly HOME_VENUE_RE =
+    /家里|家中|屋内|房间|公寓|客厅|卧室|厨房|浴室|卫生间|阳台|书房|\b(?:at\s*home|apartment|living\s*room|bedroom|kitchen|bathroom|balcony)\b/i;
+
+  private static readonly EXTERNAL_VENUE_RE =
+    /社区理疗|理疗室|康复室|康复中心|医院|诊所|病房|药房|前台|办公室|工位|会议室|咖啡馆|咖啡店|茶馆|茶室|餐厅|饭店|食堂|面馆|小吃摊|夜市|早市|集市|菜市场|商场|超市|书店|图书馆|电影院|剧场|剧院|美术馆|博物馆|展览|画室|画廊|录音棚|琴行|学校|教室|校园|操场|公园|广场|街道|街角|街上|巷口|路边|马路|河边|滨河|栈道|江边|湖边|海边|海滩|山上|山脚|车站|高铁|火车|地铁|公交|机场|机舱|车厢|户外|室外|露天|泳馆|泳池|健身房|手作坊|花店|面包店|酒馆|酒吧|营地|露营|牧场|果园|温室|菜园|田间|走廊|大厅|店铺|柜台|\b(?:clinic|hospital|rehab|therapy|ward|pharmacy|office|workplace|reception|cafe|coffee\s*shop|teahouse|restaurant|diner|bistro|bakery|store|shop|supermarket|mall|market|bookstore|library|cinema|theater|theatre|museum|gallery|studio|classroom|school|campus|park|plaza|square|street|alley|sidewalk|road|river|riverside|waterfront|lake|beach|seaside|mountain|station|subway|metro|train|bus|airport|outdoor|outdoors|outside|gym|pool|bar|pub|camp|campsite|farm|ranch|orchard|greenhouse|corridor|hallway|lobby)\b/i;
+
+  private activeActivityAt(now: Date) {
+    const a = this.state.activity;
+    if (!a) return null;
+    const f = Date.parse(a.from);
+    const u = Date.parse(a.until);
+    return Number.isFinite(f) && Number.isFinite(u) && u > f && u > now.getTime() ? a : null;
+  }
+
+  private isExternalActivity(a: NonNullable<LifeState['activity']>): boolean {
+    if (a.kind === 'work') return true;
+    const homeIds = new Set(['sleep', 'nap', 'wash', 'tidy', 'cook', 'instant', 'play', 'study', 'miniature', 'eat']);
+    if (a.id === 'course_attend') return !String(a.scene ?? '').includes('线上');
+    return !homeIds.has(a.id);
+  }
+
+  private inferSceneSubject(now: Date, activeAct: LifeState['activity'] | null): string {
+    if (activeAct?.kind === 'work') return 'work';
+    if (isAsleep(this.state, now) || activeAct?.kind === 'sleep' || activeAct?.id === 'sleep') return 'home';
+    if (activeAct) {
+      if (activeAct.id === 'neighbor_errand') return 'farm';
+      if (['feast', 'eat', 'instant', 'cook', 'supper', 'tea'].includes(activeAct.id)) return 'meal';
+      if (['study', 'paint', 'craft_shop', 'miniature', 'museum', 'movie', 'live_show', 'cert_exam', 'train_course', 'course_attend'].includes(activeAct.id)) {
+        return 'hobby';
+      }
+      if (['nap', 'wash', 'tidy', 'play'].includes(activeAct.id)) return 'home';
+      return 'street';
+    }
+    return 'daily';
+  }
+
+  private detectDirectionHomeRoom(direction?: string): keyof typeof HOME_ROOM_LABEL | null {
+    const d = String(direction ?? '').trim();
+    if (!d) return null;
+    if (/厨房|\bkitchen\b/i.test(d)) return 'kitchen';
+    if (/卧室|床边|床铺|\bbedroom\b/i.test(d)) return 'bedroom';
+    if (/浴室|卫生间|淋浴|\bbathroom\b/i.test(d)) return 'bathroom';
+    if (/阳台|\bbalcony\b/i.test(d)) return 'balcony';
+    if (/客厅|\bliving\s*room\b/i.test(d)) return 'living_room';
+    return null;
+  }
+
+  private hasExternalVenueDirection(direction?: string): boolean {
+    const d = String(direction ?? '').trim();
+    if (!d || LifeWorld.HOME_VENUE_RE.test(d)) return false;
+    return LifeWorld.EXTERNAL_VENUE_RE.test(d);
+  }
+
+  private isExternalSceneHint(sceneHint?: string): boolean {
+    const h = String(sceneHint ?? '').trim();
+    if (!h) return false;
+    const matched = this.library.matchByHint('scenes', h);
+    if (matched) {
+      if (matched.id === 'home-room' || matched.tags.includes('家里') || LifeWorld.HOME_VENUE_RE.test(matched.name)) return false;
+      return true;
+    }
+    return !LifeWorld.HOME_VENUE_RE.test(h);
+  }
+
+  private matchWorkOutfitHint(jobLabel?: string | null): string {
+    const label = String(jobLabel ?? '').trim();
+    if (!label) return '得体工作服';
+    if (this.library.matchOutfitEntries(label).length > 0) return label;
+    const workWear = `${label}工作服`;
+    if (this.library.matchOutfitEntries(workWear).length > 0) return workWear;
+    return `与「${label}」相符的得体工作服`;
+  }
+
+  private resolveOutfitHint(now: Date, opts: {
+    explicitOutfit?: string;
+    skipLegacyCast?: boolean;
+    inTrip?: boolean;
+    subject?: string;
+    externalDirection?: boolean;
+    useLiveActivity?: boolean;
+  }): string {
+    const explicit = opts.explicitOutfit?.trim();
+    if (explicit) return explicit;
+
+    const useLive = opts.useLiveActivity !== false;
+    const activeAct = useLive ? this.activeActivityAt(now) : null;
+    if (activeAct?.kind === 'work') {
+      return this.matchWorkOutfitHint(activeAct.label);
+    }
+
+    if (activeAct) {
+      const actDef = ACTS[activeAct.id];
+      if (actDef?.outfitHint) return actDef.outfitHint;
+      if (activeAct.id === 'neighbor_errand') return '轻便耐脏的农活便装';
+      if (activeAct.id === 'visit_neighbor') return '得体日常装';
+      if (activeAct.id === 'cert_exam' || activeAct.id === 'train_course' || activeAct.id === 'course_attend') {
+        return activeAct.scene?.includes('线上') ? '舒适居家服' : '得体日常装';
+      }
+    }
+
+    if (useLive && isAsleep(this.state, now)) {
+      return ACTS.sleep.outfitHint || '睡衣';
+    }
+
+    if (opts.subject === 'work') {
+      return this.matchWorkOutfitHint(this.state.job.what);
+    }
+    if (opts.subject === 'farm') return '轻便耐脏的农活便装';
+    if (opts.subject === 'street' || opts.inTrip || opts.externalDirection) {
+      return (opts.skipLegacyCast ? '' : this.cfg.imageCast?.trim()) || '出门便装';
+    }
+
+    return (opts.skipLegacyCast ? '' : this.cfg.imageCast?.trim()) || '日常家居便服';
+  }
+
+  private resolvePhotoLibraryContext(now: Date, opts: {
+    scene: LifeModuleSceneContext;
+    castOn: boolean;
+    facialRefsOnly: boolean;
+    skipLegacyCast: boolean;
+    explicitOutfit?: string;
+    explicitScene?: string;
+    explicitProps?: string;
+    shotDirection?: string;
+    useLiveActivity?: boolean;
+    policy?: CenterReferencePolicy | null;
+  }) {
+    const resolvedOutfit = this.resolveOutfitHint(now, {
+      explicitOutfit: opts.explicitOutfit,
+      skipLegacyCast: opts.skipLegacyCast,
+      inTrip: this.inJourneyTrip(this.journey),
+      subject: opts.scene.subject,
+      externalDirection: this.hasExternalVenueDirection(opts.shotDirection),
+      useLiveActivity: opts.useLiveActivity,
+    });
+    const resolvedSceneHint = this.resolveSceneHint(now, {
+      explicitScene: opts.explicitScene,
+      place: opts.scene.place || '',
+      useLiveActivity: opts.useLiveActivity,
+    });
+    const resolvedPropsHint = this.resolvePropsHint(now, {
+      explicitProps: opts.explicitProps,
+      useLiveActivity: opts.useLiveActivity,
+    });
+    const refInfo = this.collectLifeRefDataUrls({
+      facialRefsOnly: opts.facialRefsOnly,
+      castOn: opts.castOn,
+      sceneText: resolvedSceneHint || `${opts.scene.place} ${opts.scene.room}`.trim(),
+      propsText: resolvedPropsHint || opts.scene.decor || '',
+      outfitHint: resolvedOutfit,
+      skipLegacyCast: opts.skipLegacyCast,
+      ...(opts.policy ? { policy: opts.policy } : {}),
+    });
+    const libraryHint = this.readLifeVisualHint({
+      castOn: opts.castOn,
+      scene: opts.scene,
+      skipOutfit: false,
+      skipLegacyCast: opts.skipLegacyCast,
+      sceneHint: resolvedSceneHint,
+      outfitHint: resolvedOutfit,
+      propsHint: resolvedPropsHint,
+    });
+    return { refInfo, libraryHint };
+  }
+
+  private resolveSceneHint(now: Date, opts: {
+    explicitScene?: string;
+    place: string;
+    useLiveActivity?: boolean;
+  }): string {
+    const explicit = opts.explicitScene?.trim();
+    if (explicit) return explicit;
+    if (opts.useLiveActivity !== false) {
+      const activeAct = this.activeActivityAt(now);
+      if (activeAct?.kind === 'work' && activeAct.label.trim()) {
+        const matched = this.library.matchByHint('scenes', activeAct.label.trim());
+        if (matched) return matched.name;
+      }
+      if (activeAct?.scene) return activeAct.scene;
+      if (activeAct && ACTS[activeAct.id]?.scene) return ACTS[activeAct.id].scene!;
+    }
+    return opts.place;
+  }
+
+  private resolvePropsHint(now: Date, opts: {
+    explicitProps?: string;
+    useLiveActivity?: boolean;
+  }): string {
+    const explicit = opts.explicitProps?.trim();
+    if (explicit) return explicit;
+    if (opts.useLiveActivity !== false) {
+      const activeAct = this.activeActivityAt(now);
+      if (activeAct) {
+        const actProps = ACTS[activeAct.id]?.props;
+        if (actProps) return actProps;
+        if (activeAct.kind === 'work' && activeAct.label.trim()) {
+          const matched = this.library.matchByHint('props', activeAct.label.trim());
+          if (matched) return matched.name;
+        }
+      }
+    }
+    return '';
+  }
+
   private buildLifeSceneContext(
     now: Date,
     overrides?: Partial<LifeModuleSceneContext>,
+    ctxOpts?: { shotDirection?: string; sceneHint?: string },
   ): LifeModuleSceneContext {
     const at = herNow(this.journey, now);
+    const activeAct = this.activeActivityAt(now);
     const city = String(overrides?.city ?? '').trim() || this.settledCityName(this.journey);
     const stWin = streetWindowOf(at, city);
     const extWeather = this.activeExternalWeatherOverride(this.weatherCityName(this.journey));
     const wInfo = weatherOf(city, now, extWeather);
     const solar = solarTermOf(at);
     const partLabel = DAYPART_LABEL[dayPart(at)];
+    const inTrip = this.inJourneyTrip(this.journey);
     const canUseJourneyGeo =
       this.journey.installed
-      && !this.inJourneyTrip(this.journey)
+      && !inTrip
       && (this.journey.staleSec == null || this.journey.staleSec <= 86_400);
     const archLabel: Record<string, string> = {
       coastal: '海滨港城', watertown: '江南水乡', historic: '古都名城',
@@ -3602,16 +3822,12 @@ export class LifeWorld implements World {
           this.journey.climateBand ? (climateLabel[this.journey.climateBand] ?? '') : '',
         ].filter(Boolean).join('·')
       : '';
-    const basePlace = this.state.activity?.label
-      ? `${this.town.name}${this.state.street ? ` · ${this.state.street}` : ''}（${this.state.activity.label}）`
+    const basePlace = activeAct?.label
+      ? `${this.town.name}${this.state.street ? ` · ${this.state.street}` : ''}（${activeAct.label}）`
       : (this.state.street ? `${this.town.name} · ${this.state.street}${stWin?.place ? `（${stWin.place}）` : ''}` : this.town.name);
     const defaultPlace = geoHint ? `${basePlace} · ${geoHint}` : basePlace;
     const placedEntries = Object.entries(this.state.homeDecor?.placed ?? {});
     const sceneWs = this.getWorkshopCatalog();
-    const decorNames = placedEntries
-      .map(([, itemId]) => (typeof itemId === 'string' ? findHomeDecorItem(itemId, sceneWs.furniture)?.name : undefined))
-      .filter((x): x is string => Boolean(x))
-      .slice(0, 6);
     const tierName = HOME_TIER_LABEL[this.state.home.tier];
     const moodText = this.state.mood >= 72
       ? '轻快明亮'
@@ -3636,18 +3852,51 @@ export class LifeWorld implements World {
     const rawHabit0 = this.state.habits?.[0] as unknown;
     const habitFallback = typeof rawHabit0 === 'string' ? rawHabit0.trim() : '';
 
+    const subject = String(overrides?.subject ?? '').trim() || this.inferSceneSubject(now, activeAct);
+    const nonHomeActivity = Boolean(activeAct && this.isExternalActivity(activeAct));
+    const nonHomeSubject = subject === 'work' || subject === 'street' || subject === 'farm';
+    const externalDirection = this.hasExternalVenueDirection(ctxOpts?.shotDirection);
+    const externalScene = this.isExternalSceneHint(ctxOpts?.sceneHint);
+    const isNonHome = nonHomeActivity || inTrip || nonHomeSubject || externalDirection || externalScene;
+
+    const dirRoomKey = this.detectDirectionHomeRoom(ctxOpts?.shotDirection);
+    const actRoomKey: keyof typeof HOME_ROOM_LABEL =
+      activeAct?.id === 'sleep'
+        ? 'bedroom'
+        : activeAct?.id === 'wash'
+          ? 'bathroom'
+          : activeAct?.id === 'cook'
+            ? 'kitchen'
+            : 'living_room';
+    const targetRoomKey = dirRoomKey ?? actRoomKey;
+    const decorItems = placedEntries
+      .map(([, itemId]) => (typeof itemId === 'string' ? findHomeDecorItem(itemId, sceneWs.furniture) : undefined))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const roomDecorNames = (targetRoomKey === 'living_room'
+      ? decorItems
+      : decorItems.filter((item) => item.room === targetRoomKey))
+      .map((item) => item.name)
+      .slice(0, 6);
+
+    const defaultRoom = isNonHome ? '' : `${tierName} · ${HOME_ROOM_LABEL[targetRoomKey]}`;
+    const defaultDecor = isNonHome
+      ? ''
+      : (roomDecorNames.length
+        ? roomDecorNames.join('、')
+        : (targetRoomKey === 'living_room' ? '日常温馨居家陈设' : ''));
+
     return {
       city,
       place: String(overrides?.place ?? '').trim() || defaultPlace,
       weather: String(overrides?.weather ?? '').trim() || `${weatherSkyUse}${typeof wInfo.temperature === 'number' ? ` ${wInfo.temperature}°C` : ''}`.trim(),
       season: String(overrides?.season ?? '').trim() || `${seasonEn[seasonTagUse] ?? seasonTagUse}（${solar.name}）`.trim(),
-      activity: String(overrides?.activity ?? '').trim() || this.state.activity?.label || habitFallback || '居家日常',
+      activity: String(overrides?.activity ?? '').trim() || activeAct?.label || habitFallback || '居家日常',
       mood: String(overrides?.mood ?? '').trim() || moodText,
       date: String(overrides?.date ?? '').trim() || localDateKey(at),
       time: String(overrides?.time ?? '').trim() || `${String(at.getHours()).padStart(2, '0')}:00（${partLabel}）`,
-      subject: String(overrides?.subject ?? '').trim() || 'daily',
-      room: String(overrides?.room ?? '').trim() || `${tierName} · ${HOME_ROOM_LABEL.living_room}`,
-      decor: String(overrides?.decor ?? '').trim() || (decorNames.length ? decorNames.join('、') : '日常温馨居家陈设'),
+      subject,
+      room: overrides?.room !== undefined ? String(overrides.room).trim() : defaultRoom,
+      decor: overrides?.decor !== undefined ? String(overrides.decor).trim() : defaultDecor,
     };
   }
 
@@ -3826,7 +4075,11 @@ export class LifeWorld implements World {
     const lifeObj = s.life && typeof s.life === 'object' && !Array.isArray(s.life)
       ? (s.life as Record<string, unknown>)
       : {};
-    const room = typeof s.room === 'string' && s.room ? s.room : (typeof lifeObj.room === 'string' ? lifeObj.room : '');
+    const room = typeof s.room === 'string' && s.room
+      ? s.room
+      : (typeof lifeObj.room === 'string' && lifeObj.room
+        ? lifeObj.room
+        : (typeof s.place === 'string' && s.place ? s.place : (typeof s.activity === 'string' ? s.activity : '')));
     const decor = typeof s.decor === 'string' && s.decor ? s.decor : (typeof lifeObj.decor === 'string' ? lifeObj.decor : '');
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local';
     const capturedAt = typeof s.capturedAt === 'string' && s.capturedAt
@@ -4027,7 +4280,7 @@ export class LifeWorld implements World {
               subject: opts.subject,
               activity: opts.activity,
               ...opts.sceneOverrides,
-            }));
+            }, { shotDirection: opts.direction, sceneHint: opts.scene }));
     const seed = opts.moduleSeed?.trim() || `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
     const castOn = this.decideCast(seed, opts.cast);
     const centerMode = this.imagePromptSource() === 'center';
@@ -4047,24 +4300,17 @@ export class LifeWorld implements World {
         ?? this.promptModules.resolveForModel(backend.model || 'comfyui')
         ?? (this.promptModules.loadSaved()?.enabled ? this.promptModules.loadSaved() : null));
     const facialRefsOnly = Boolean(activeDoc && activeDoc.enabled);
-
-    const refInfo = this.collectLifeRefDataUrls({
-      facialRefsOnly,
-      castOn,
-      sceneText: opts.scene?.trim() || `${scene.place} ${scene.room}`,
-      propsText: opts.props || scene.decor || '',
-      outfitHint: opts.outfit,
-      skipLegacyCast: centerMode,
-      ...(centerPolicy ? { policy: centerPolicy } : {}),
-    });
-    const libraryHint = this.readLifeVisualHint({
-      castOn,
+    const { refInfo, libraryHint } = this.resolvePhotoLibraryContext(now, {
       scene,
-      skipOutfit: false,
+      castOn,
+      facialRefsOnly,
       skipLegacyCast: centerMode,
-      sceneHint: opts.scene,
-      outfitHint: opts.outfit,
-      propsHint: opts.props,
+      explicitOutfit: opts.outfit,
+      explicitScene: opts.scene,
+      explicitProps: opts.props,
+      shotDirection: opts.direction,
+      useLiveActivity: !opts.sceneSnapshot && !opts.overridePrompt,
+      policy: centerPolicy,
     });
     const compiled = centerMode
       ? null
@@ -10932,7 +11178,7 @@ export class LifeWorld implements World {
           ...(raw?.scene && typeof raw.scene === 'object' && !Array.isArray(raw.scene)
             ? (raw.scene as Partial<LifeModuleSceneContext>)
             : {}),
-        });
+        }, { shotDirection: String(raw?.direction ?? '') });
         const seed = `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
         const cast = this.decideCast(seed, typeof raw?.cast === 'boolean' ? raw.cast : undefined);
         const source = this.imagePromptSource();
@@ -10944,15 +11190,15 @@ export class LifeWorld implements World {
           ? this.imagePromptCenter.resolveProfileFromDocument(raw.draftDocument, caps, 'photo')
           : (lockedSnap?.ok ? this.imagePromptCenter.resolveReferencePolicy(caps, 'photo', lockedSnap) : null);
         const policy = this.effectiveCenterPolicy(resolvedPolicy, caps);
-        const refInfo = this.collectLifeRefDataUrls({
-          facialRefsOnly: false,
+        const { refInfo, libraryHint } = this.resolvePhotoLibraryContext(now, {
+          scene,
           castOn: cast,
-          sceneText: `${scene.place} ${scene.room}`,
-          propsText: scene.decor || '',
+          facialRefsOnly: false,
           skipLegacyCast: true,
-          ...(policy ? { policy } : {}),
+          explicitOutfit: typeof raw?.outfit === 'string' ? raw.outfit : undefined,
+          shotDirection: String(raw?.direction ?? ''),
+          policy,
         });
-        const libraryHint = this.readLifeVisualHint({ castOn: cast, scene, skipOutfit: false, skipLegacyCast: true });
         const sceneSnapshot = this.buildCenterScene(scene, now);
         const preview = this.imagePromptCenter.preview({
           scene: sceneSnapshot,
@@ -11182,8 +11428,9 @@ export class LifeWorld implements World {
       if (method === 'modulePreview') {
         if (this.imagePromptSource() === 'center') return this.promptManagedRefusal();
         const doc = raw?.document ? validateLifeModuleDocument(raw.document) : this.promptModules.loadState().document;
+        const rawSubj = typeof raw?.scene?.subject === 'string' ? raw.scene.subject.trim() : '';
         const prev = await this.takeLifePhoto({
-          subject: raw?.scene?.subject || 'daily',
+          subject: rawSubj || undefined,
           direction: String(raw?.direction ?? ''),
           cast: typeof raw?.cast === 'boolean' ? raw.cast : undefined,
           sceneOverrides: raw?.scene,
@@ -11195,9 +11442,10 @@ export class LifeWorld implements World {
       if (method === 'moduleTest') {
         if (this.imagePromptSource() === 'center') return this.promptManagedRefusal();
         const doc = raw?.document ? validateLifeModuleDocument(raw.document) : this.promptModules.loadState().document;
+        const rawSubj = typeof raw?.scene?.subject === 'string' ? raw.scene.subject.trim() : '';
         const shot = await this.takeLifePhoto({
           title: '模块测试样张',
-          subject: raw?.scene?.subject || 'daily',
+          subject: rawSubj || undefined,
           direction: String(raw?.direction ?? ''),
           cast: typeof raw?.cast === 'boolean' ? raw.cast : undefined,
           sceneOverrides: raw?.scene,

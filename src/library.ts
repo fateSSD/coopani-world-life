@@ -35,7 +35,7 @@ export const LIBRARY_CATEGORY_LABEL: Record<LibraryCategory, string> = {
   props: '道具',
 };
 
-const PROTECTED_OUTFIT_COMPOUNDS = /和服|和风|暖和|柔和|温和|加绒|加厚|加长|加大|加肥|加宽|加棉|百搭|混搭|穿搭|内搭|外搭|配饰|配色|配件|配套/g;
+const PROTECTED_OUTFIT_COMPOUNDS = /和服|和风|暖和|柔和|温和|加绒|加厚|加长|加大|加肥|加宽|加棉|百搭|混搭|穿搭|内搭|外搭|配饰|配色|配件|配套|搭配|配货|调配|配药|修配|装配/g;
 
 function splitOutfitTokens(raw: string): string[] {
   const masked: string[] = [];
@@ -435,6 +435,7 @@ export class ImageLibrary {
     const hl = h.toLowerCase();
     return entries.find((e) =>
       e.id.toLowerCase() === hl
+      || e.tags.some((t) => t.toLowerCase() === hl)
       || e.name.toLowerCase().includes(hl)
       || hl.includes(e.name.toLowerCase())
       || e.aliases.some((a) => a.toLowerCase().includes(hl) || hl.includes(a.toLowerCase()))) ?? null;
@@ -462,19 +463,44 @@ export class ImageLibrary {
       let best = 0;
       const nmLow = e.name.toLowerCase();
       const idLow = e.id.toLowerCase();
+      const aliasLows = e.aliases.map((a) => a.toLowerCase()).filter(Boolean);
+      const tagLows = e.tags.map((t) => t.toLowerCase()).filter(Boolean);
       for (const tok of uniqTokens) {
         const tl = tok.toLowerCase();
-        if (e.id === tok || e.name === tok || e.aliases.includes(tok)) best = Math.max(best, 100);
-        else if (idLow === tl) best = Math.max(best, 95);
-        else if (nmLow === tl || e.aliases.some((a) => a.toLowerCase() === tl)) best = Math.max(best, 90);
-        else if (e.tags.some((t) => t.toLowerCase() === tl)) best = Math.max(best, 70);
-        else if (nmLow.length >= 2 && (rawLow.includes(nmLow) || tl.includes(nmLow))) best = Math.max(best, 60 + Math.min(20, nmLow.length));
-        else {
-          for (const a of e.aliases) {
-            const al = a.toLowerCase();
-            if (al.length >= 2 && (rawLow.includes(al) || tl.includes(al))) {
-              best = Math.max(best, 55 + Math.min(20, al.length));
-            }
+        if (!tl) continue;
+        if (e.id === tok || e.name === tok || e.aliases.includes(tok)) {
+          best = Math.max(best, 100);
+          continue;
+        }
+        if (idLow === tl) {
+          best = Math.max(best, 95);
+          continue;
+        }
+        if (nmLow === tl || aliasLows.includes(tl)) {
+          best = Math.max(best, 90);
+          continue;
+        }
+        if (tagLows.includes(tl)) {
+          best = Math.max(best, 85);
+          continue;
+        }
+        if (nmLow.length >= 2 && (rawLow.includes(nmLow) || tl.includes(nmLow) || (tl.length >= 2 && nmLow.includes(tl)))) {
+          const overlap = Math.min(20, Math.min(nmLow.length, tl.includes(nmLow) || nmLow.includes(tl) ? tl.length : rawLow.length));
+          best = Math.max(best, 60 + overlap);
+        }
+        for (const al of aliasLows) {
+          if (al.length >= 2 && (rawLow.includes(al) || tl.includes(al) || (tl.length >= 2 && al.includes(tl)))) {
+            const overlap = Math.min(20, Math.min(al.length, tl.includes(al) || al.includes(tl) ? tl.length : rawLow.length));
+            best = Math.max(best, 55 + overlap);
+          }
+        }
+        for (const tagLow of tagLows) {
+          // 标签双向包含匹配：既支持「社区理疗康复师」命中「社区理疗康复师工作服」，也支持 3+ 字标签反向命中活动全称，避免 2 字泛标签误撞复合词
+          const tagInQuery = tagLow.length >= 3 && (rawLow.includes(tagLow) || tl.includes(tagLow));
+          const queryInTag = tagLow.length >= 2 && tl.length >= 2 && tagLow.includes(tl);
+          if (tagInQuery || queryInTag) {
+            const overlap = Math.min(20, Math.min(tagLow.length, queryInTag ? tl.length : rawLow.length));
+            best = Math.max(best, 50 + overlap);
           }
         }
       }
