@@ -1977,6 +1977,16 @@ export function applyWorkbenchCraft(
       if (fx.foodGain > 0) notes.push(`饱腹+${fx.foodGain}`);
       if (fx.moodNotes.length) notes.push(fx.moodNotes.join(' '));
       if (fx.buffNote) notes.push(fx.buffNote);
+      /*
+       * **做完当场喝掉，也得回精**（2026-12-11 反馈）。
+       *
+       * 原来 `energyBoost` 只在 `applyUseWorkOutput`（作品仓取用）里结算，
+       * 这一支绕过去了 —— 回执把饱腹、心情、Buff、娱乐逐项播报，唯独精力没动，
+       * 玩家没有对照组，只会以为「这杯本来就只回 Buff」。
+       * 现在两条路共用 `applyDrinkEnergyBoost`（本班 1 次 + 4h 冷却），结果也照实播报。
+       */
+      const drink = applyDrinkEnergyBoost(state, wb.effect, now);
+      if (drink.note) notes.push(drink.note);
     } else if (su.foodGain) {
       state.vitals.food = Math.min(100, state.vitals.food + su.foodGain);
       notes.push(`饱腹+${su.foodGain}`);
@@ -2089,6 +2099,63 @@ export type ItemUseMode = 'consume' | 'enjoy' | 'equip_buff' | 'cabinet';
 
 export const DRINK_ENERGY_COOLDOWN_MS = 4 * 3_600_000;
 
+/**
+ * 茶饮应急回精的**唯一结算口**（每班 1 次 + 4 小时冷却）。
+ *
+ * 2026-12-11 由一封反馈拆出来（Mr.Q 转来：「工坊 mode=use 不触发 energyBoost，回精静默失效」）：
+ * 原来这段只写在 `applyUseWorkOutput` 里 —— 那是「先入作品仓、再 `life_item_use`」的路。
+ * 而 `applyWorkbenchCraft` 的 `mode === 'use'`（做完当场喝掉）**绕过了整个取用结算**，
+ * 于是回执把饱腹、心情、Buff、娱乐逐项播报，唯独精力没涨。玩家没有对照组，看不出来。
+ *
+ * 两条路现在共用这一处，判据（本班一次、4 小时冷却）只写一遍。
+ */
+export function applyDrinkEnergyBoost(
+  state: {
+    vitals: { energy: number };
+    activity?: { id: string; from: string; until: string } | null;
+    drinkEnergyLastAt?: string;
+    drinkEnergyActivityKey?: string;
+    nagged?: Record<string, unknown>;
+  },
+  effect: { energyBoost?: number } | null | undefined,
+  now: Date,
+): { gained: number; note: string } {
+  const amt = Math.max(0, Math.round(Number(effect?.energyBoost) || 0));
+  if (amt <= 0) return { gained: 0, note: '' };
+
+  const nowMs = now.getTime();
+  const hasActiveTask = Boolean(state.activity && Date.parse(state.activity.until) > nowMs);
+  const actKey = hasActiveTask && state.activity ? `${state.activity.id}:${state.activity.from}` : '';
+  const usedThisShift = Boolean(actKey && state.drinkEnergyActivityKey === actKey);
+  const lastMs = state.drinkEnergyLastAt ? Date.parse(state.drinkEnergyLastAt) : NaN;
+  const cooldownLeftMs = Number.isFinite(lastMs) ? (lastMs + DRINK_ENERGY_COOLDOWN_MS - nowMs) : 0;
+
+  if (!usedThisShift && cooldownLeftMs <= 0) {
+    const beforeE = state.vitals.energy;
+    state.vitals.energy = Math.min(100, Math.round((beforeE + amt) * 100) / 100);
+    const gained = Math.max(0, Math.round((state.vitals.energy - beforeE) * 10) / 10);
+    state.drinkEnergyLastAt = now.toISOString();
+    if (actKey) state.drinkEnergyActivityKey = actKey;
+    if (state.vitals.energy >= 45 && state.nagged) {
+      delete state.nagged.energy;
+      delete state.nagged['crit:energy'];
+      delete state.nagged['zero:energy'];
+    }
+    return {
+      gained,
+      note: gained > 0 ? `精力+${gained}（茶饮应急回精）` : '精力已满（本次记入 4h 回精冷却）',
+    };
+  }
+  if (usedThisShift) {
+    return { gained: 0, note: '本班任务已喝过 1 次提神饮品回精，本次仅享心情与 Buff' };
+  }
+  const remMins = Math.max(1, Math.ceil(cooldownLeftMs / 60_000));
+  const remTxt = remMins >= 60
+    ? `${Math.floor(remMins / 60)}小时${remMins % 60 ? `${remMins % 60}分钟` : ''}`
+    : `${remMins}分钟`;
+  return { gained: 0, note: `茶饮提神回精冷却中（还差 ${remTxt}），本次仅享心情与 Buff` };
+}
+
 export function applyUseWorkOutput(
   state: RecipeHostState & {
     moodFacets?: MoodFacets;
@@ -2192,38 +2259,9 @@ export function applyUseWorkOutput(
   }
 
   const fx = applyWorkbenchItemEffectToState(state, wo.jobId, wo.name, eff, wo.quality, now);
-  const energyBoostAmt = Math.max(0, Math.round(Number(eff.energyBoost) || 0));
-  let energyGained = 0;
-  let energyNote = '';
-  if (energyBoostAmt > 0) {
-    const nowMs = now.getTime();
-    const hasActiveTask = Boolean(state.activity && Date.parse(state.activity.until) > nowMs);
-    const actKey = hasActiveTask && state.activity ? `${state.activity.id}:${state.activity.from}` : '';
-    const usedThisShift = Boolean(actKey && state.drinkEnergyActivityKey === actKey);
-    const lastMs = state.drinkEnergyLastAt ? Date.parse(state.drinkEnergyLastAt) : NaN;
-    const cooldownLeftMs = Number.isFinite(lastMs) ? (lastMs + DRINK_ENERGY_COOLDOWN_MS - nowMs) : 0;
-    if (!usedThisShift && cooldownLeftMs <= 0) {
-      const beforeE = state.vitals.energy;
-      state.vitals.energy = Math.min(100, Math.round((beforeE + energyBoostAmt) * 100) / 100);
-      energyGained = Math.max(0, Math.round((state.vitals.energy - beforeE) * 10) / 10);
-      state.drinkEnergyLastAt = now.toISOString();
-      if (actKey) state.drinkEnergyActivityKey = actKey;
-      if (state.vitals.energy >= 45 && state.nagged) {
-        delete state.nagged.energy;
-        delete state.nagged['crit:energy'];
-        delete state.nagged['zero:energy'];
-      }
-      energyNote = energyGained > 0 ? `精力+${energyGained}（茶饮应急回精）` : '精力已满（本次记入 4h 回精冷却）';
-    } else if (usedThisShift) {
-      energyNote = '本班任务已喝过 1 次提神饮品回精，本次仅享心情与 Buff';
-    } else {
-      const remMins = Math.max(1, Math.ceil(cooldownLeftMs / 60_000));
-      const remTxt = remMins >= 60
-        ? `${Math.floor(remMins / 60)}小时${remMins % 60 ? `${remMins % 60}分钟` : ''}`
-        : `${remMins}分钟`;
-      energyNote = `茶饮提神回精冷却中（还差 ${remTxt}），本次仅享心情与 Buff`;
-    }
-  }
+  const drink = applyDrinkEnergyBoost(state, eff, now);
+  const energyGained = drink.gained;
+  const energyNote = drink.note;
   wo.count -= 1;
   state.workOutputs = state.workOutputs!.filter((w) => w.count > 0 || w.lockedInCabinet);
 

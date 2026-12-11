@@ -4562,6 +4562,24 @@ export class LifeWorld implements World {
     }
 
     if (this.host) {
+      /*
+       * 体积提醒（2026-12-11 Mr.Q：「life 的图片没法通过 QQ 发给用户」）。
+       *
+       * 查过的事实：这条事件是**带着图**推出去的（宿主落 `data/media/`，
+       * 会话里也能看到 `[blob log:… image/png …]` 那一行），链路没断。
+       * 同一天同一条渠道上，journey 那张 3.87MB 到了，life 这张 5.54MB 没到 ——
+       * 差的就是体积。不少聊天端单张上限就在 5MB。
+       *
+       * 不擅自压图（相册要留原图），也不改他的画质设置 ——
+       * 只把这条线索写进日志，并给出「想让它发得出去该填什么」。
+       */
+      if (bytes.length > 4.5 * 1024 * 1024) {
+        this.log?.warn(
+          `生活照「${title}」有 ${(bytes.length / 1048576).toFixed(1)}MB（${rawShot.mime}）。`
+          + '图已经推给宿主了，但如果是在聊天软件那头收不到，多半是被单张上限卡住了 —— '
+          + '把「生图尺寸」调到 1536x1024 或 1024x1024 再拍，体积会落到 2MB 以内，画质也还够看。',
+        );
+      }
       try {
         await this.host.pushEvent({
           type: 'life.photo',
@@ -7063,6 +7081,8 @@ export class LifeWorld implements World {
         let vitalDeltas: Partial<Record<VitalKey, number>> = { food: 28, fun: 6 };
         let knowGain = 0;
         let fitGain = 0;
+        /* 这一趟买的是「进篮子的原料」而不是「当场吃掉的熟食」—— 回执文案要用，故提到块外。 */
+        let boughtAsRawMaterial = false;
         let remote: { ok: boolean; stalls: TownStall[]; bulletin: string[] } = { ok: false, stalls: [], bulletin: [] };
         if (hasServer) {
           remote = await fetchAllRemoteStalls();
@@ -7147,6 +7167,23 @@ export class LifeWorld implements World {
               vitalDeltas = { social: 4 };
               knowGain = 0;
               fitGain = 0;
+            } else if (isFreshVeg && (isRemote || boughtCategory === 'produce')) {
+              /*
+               * **买回来的生鲜原料，当场不下肚**（2026-12-11 反馈）。
+               *
+               * 原来这里跟熟食走同一条 `resolveStallEffects`：挂价 15 元 → 预算 30 →
+               * 饱腹 +21、娱乐 +9、社交 +4，而货照常进储物篮。同一份葡萄被算了两回 ——
+               * 买的时候补一次，做成菜吃的时候再补一次。玩家看到的是「买了没吃却饱了」。
+               *
+               * 判据只看**是不是进篮子的原料**（生鲜 + 远方摊位/明确 produce 类目）：
+               * 本地集市里带 `foodGain` 的即食商品（青菜豆腐、番茄鸡蛋面料）不算，
+               * 那是赶集当场吃喝，本来就该当场补齐。
+               * 只留社交那 4 点 —— 逛了趟鱼市街、跟摊主搭两句话也是件事。
+               */
+              vitalDeltas = { social: 4 };
+              knowGain = 0;
+              fitGain = 0;
+              boughtAsRawMaterial = true;
             } else {
               const stallEffects = resolveStallEffects(safeRawEffects, itemSubtotal || price, boughtCategory);
               vitalDeltas = {
@@ -7304,7 +7341,15 @@ export class LifeWorld implements World {
         const gainSummary = gainParts.length ? `（${gainParts.join('、')}${isRemote ? '，带 3 小时好心情' : ''}）` : '';
         const storageNote = purchasedWb
           ? `已收入作品仓（【${OUTPUT_QUALITY_META.good.label}】，可用 life_item_use 自用享真实 Buff${purchasedWb.effect.displayableInCabinet ? '或摆入客厅荣誉展示柜' : ''}）。`
-          : (isFreshVeg ? `新鲜水灵，已收入储物篮（+${isRemote ? 2 : 1} 份），下厨或摆料理摊可省下原料钱。` : '');
+          : (isFreshVeg
+            ? (boughtAsRawMaterial
+              /*
+               * 把「买回来 ≠ 吃过了」说在明面上：这一句是 2026-12-11 那份反馈的直接诉求 ——
+               * 玩家看到「买了没吃却饱了」，回执却只写「买菜：巨峰紫葡萄」。
+               */
+              ? `新鲜水灵，已收入储物篮（+${isRemote ? 2 : 1} 份），下厨或摆料理摊可省下原料钱。**这会儿只是买回来了，还没下肚** —— 饱腹要等做成菜或洗了吃的时候才涨。`
+              : `新鲜水灵，已收入储物篮（+${isRemote ? 2 : 1} 份），下厨或摆料理摊可省下原料钱。`)
+            : '');
         return {
           text: `买了${item}，共花了 ${price} 元${shipDetail}（${isRemote ? seller : (localTag || '早市摊主')}）${gainSummary}。`
             + `${storageNote}手上还剩 ${Math.round(this.state.money.cash)} 元。`,

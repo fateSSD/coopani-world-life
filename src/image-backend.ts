@@ -107,6 +107,20 @@ function pixelsOf(size: string): number {
   return m ? Number(m[1]) * Number(m[2]) : 0;
 }
 
+/**
+ * 把 `2048×2048`、`2048*2048`、`2048 X 2048` 这些写法统一成服务商真正认的 `2048x2048`。
+ *
+ * 2026-12-11 查出来的：解析这一层本来就认全角 `×`（正则里有 `[x×*]`），
+ * 可**发出去的还是原样那个全角串** —— 服务商不认，不报错，直接按自己的默认档出图。
+ * 现象就是「填了 2048 方图，回来 2496x1664」，白等一轮还不知道为什么。
+ * 认不出的写法原样返回，不猜。
+ */
+export function normalizeSizeText(size: string | undefined): string {
+  const raw = String(size ?? '').trim();
+  const m = /^(\d{2,5})\s*[x×*]\s*(\d{2,5})$/i.exec(raw);
+  return m ? `${Number(m[1])}x${Number(m[2])}` : raw;
+}
+
 export function liftToMinPixels(size: string, minPixels: number): { size: string; lifted: boolean } {
   if (!minPixels) return { size, lifted: false };
   const px = pixelsOf(size);
@@ -136,7 +150,7 @@ export function resolveImageBackend(cfg: {
       protocol: 'comfyui',
       api,
       model: '',
-      size: (cfg.imageSize ?? '').trim(),
+      size: normalizeSizeText(cfg.imageSize),
       note: wf
         ? `本地 ComfyUI（${api}，workflow：${wf.split(/[\\/]/).pop() ?? wf}）`
         : `本地 ComfyUI（${api}）—— 尚未选择 workflow`,
@@ -176,7 +190,7 @@ export function resolveImageBackend(cfg: {
     protocol: isQwen ? 'qwen' : (isGemini ? 'gemini' : 'openai'),
     api,
     model,
-    size: fixed.size,
+    size: normalizeSizeText(fixed.size),
     note: api ? `云端 · ${who}（${api}${model ? `，模型 ${model}` : ''}）` : `云端 · ${who}（未填地址）`,
     sizeNote: fixed.lifted ? `尺寸 ${wantSize} 已按最低像素抬升至 ${fixed.size}` : '',
   };
