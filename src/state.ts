@@ -2884,7 +2884,20 @@ export function returnStallUnsoldStock(
   state: LifeState,
   rec: StallRecord,
   now: Date,
-): { returned: number; unreturnable: number; summary: string } {
+): { returned: number; unreturnable: number; summary: string; alreadySettled?: boolean } {
+  /*
+   * 这一笔已经结算过了（2026-12-11 复核挖出来的）。
+   *
+   * `returnedAt` 原来**只写不读** —— 没有任何守卫。只要来源快照还有余量、`stock` 又被
+   * 别的路径写回正数，同一个摊位就能再退一次：摆 5 份、卖掉 3 份、下架退 2 份（快照剩 3），
+   * 再把 `stock` 写回 3，就又能退 3 份 —— 白得一批货。
+   *
+   * 当时的测试「重复下架不会退第二次」是靠「快照正好耗尽」凑巧过的，把缺的这一道盖住了。
+   */
+  if (rec.returnedAt) {
+    rec.stock = 0;
+    return { returned: 0, unreturnable: 0, summary: '', alreadySettled: true };
+  }
   const left = Math.max(0, Math.round(Number(rec?.stock) || 0));
   const pools = (rec?.returnItems ?? []).filter((x) => x.qty > 0);
   if (left <= 0 || !pools.length) {
@@ -2976,7 +2989,7 @@ export function delistStallRecord(
   state: LifeState,
   stallId: string,
   now: Date,
-): { ok: boolean; returned: number; unreturnable: number; summary: string } {
+): { ok: boolean; returned: number; unreturnable: number; summary: string; alreadySettled?: boolean } {
   const id = String(stallId ?? '').trim();
   const rec = id ? state.stallRecords.find((r) => r && r.id === id) : undefined;
   const restored = rec

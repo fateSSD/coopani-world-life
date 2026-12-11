@@ -1745,7 +1745,9 @@ export class LifeWorld implements World {
    * 用户报的是「下架商品得退回仓库，不能凭空消失」—— 所以回执不能只说
    * 「摊位格已空出」，得说清退了几份、退回哪儿；确实退不了的那几份也要如实说。
    */
-  private stallReturnLine(r: { returned: number; unreturnable: number; summary: string }): string {
+  private stallReturnLine(r: { returned: number; unreturnable: number; summary: string; alreadySettled?: boolean }): string {
+    /* 已经结算过的摊位再点一次下架 —— 说清楚「不是没货，是不重复退」，别让人以为货丢了。 */
+    if (r.alreadySettled) return '（这一摊之前已经下架结算过，不再重复退货）';
     const parts: string[] = [];
     if (r.returned > 0) parts.push(`未卖出的 ${r.returned} 份已退回仓库：${r.summary}`);
     if (r.unreturnable > 0) parts.push(`另有 ${r.unreturnable} 份是现做/现批的，本来就没有存货可退`);
