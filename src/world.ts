@@ -895,7 +895,15 @@ export class LifeWorld implements World {
     }
     const seed = uid || readMeetUid(this.opts.dataDir) || this.opts.botName || 'fish';
     const picked = pickTownStreet(streets, seed);
-    if (this.town.source === 'failed') return picked;
+    /*
+     * 失败态也照样落街道（2026-12-11）。
+     *
+     * 原来这里有一句 `if (this.town.source === 'failed') return picked;` ——
+     * 「Hub 挂了就别动街道」。可失败态的 town 是**换过的**（内置兰州），
+     * 街道却还是旧城的（望京）：两个半边拼起来就是「兰州 + 望京」。
+     * 走到这一行时，上面已经确认 state.street 不属于当前 town.streets，
+     * 那就必须跟着换 —— 换城就得换街，不能只换一半。
+     */
     if (picked && picked !== this.state.street) {
       this.state.street = picked;
       this.state.home.street = picked;
@@ -1065,6 +1073,12 @@ export class LifeWorld implements World {
         if (townRes.ok && townRes.townView) {
           this.town = townRes.townView;
           this.hubTownId = townRes.townView.id;
+          if (this.state.hubTownId !== this.hubTownId
+            || (this.state.hubTownName || '') !== this.town.name) {
+            this.state.hubTownId = this.hubTownId;
+            this.state.hubTownName = this.town.name;
+            this.stateSaveDirty = true;
+          }
           if (townRes.etag) this.hubTownEtag = townRes.etag;
           if (townRes.meta) this.hubTownMeta = townRes.meta;
           this.lastTownFetchMs = Date.now();
@@ -1077,11 +1091,40 @@ export class LifeWorld implements World {
           return true;
         }
 
-        if (!opts.force && this.town.source === 'server') {
-          this.lastTownFetchMs = Math.max(this.lastTownFetchMs, Date.now() - Math.max(0, minInterval - 120_000));
+        /*
+         * Hub 这会儿不可达：**不许把主城身份换掉**。
+         *
+         * 2026-12-11 Mr.Q 报的「主城显示回兰州，但街道仍是望京」正是这里造出来的：
+         * town 被换成内置兰州，street 还是北京望京 —— 两个半边硬拼在一起。
+         * 手里已经有真实城（source === 'server'）就留着它，只把不可达记在 problem 上；
+         * 连真实城都没有（冷启动就失败）时，用 state 里记下的城名撑一个占位，
+         * 街道留空让它保持原值，至少「北京 + 望京」是自洽的。
+         */
+        if (this.town.source === 'server') {
+          this.town = { ...this.town, problem: townRes.reason || 'Hub v1 暂不可达' };
+          this.lastTownFetchMs = Date.now();
           return false;
         }
         const own = String(this.cfg.homeCity || '').trim();
+        if (!own) {
+          const knownId = String(this.state.hubTownId || this.hubTownId || '').trim();
+          const knownName = String(this.state.hubTownName || '').trim();
+          if (knownId && knownId !== BUILTIN_TOWN.id) {
+            this.town = {
+              ...BUILTIN_TOWN,
+              id: knownId,
+              name: knownName || knownId,
+              streets: [],
+              streetProfiles: [],
+              source: 'failed',
+              problem: townRes.reason || 'Hub v1 暂不可达',
+            };
+            this.lastTownFetchMs = Date.now();
+            this.ensureTownStreet();
+            this.syncTownRent();
+            return false;
+          }
+        }
         this.town = own
           ? { id: 'own', name: own, origin: '', streets: [], streetProfiles: [], rules: [], custom: true, source: 'failed', problem: townRes.reason || 'Hub v1 暂不可达' }
           : { ...BUILTIN_TOWN, source: 'failed', problem: townRes.reason || 'Hub v1 暂不可达' };
@@ -2287,9 +2330,19 @@ export class LifeWorld implements World {
       this.lastHomeCity = homeCity;
       this.lastBulletinFetchMs = 0;
       if (hubChanged) {
-        this.hubTownId = cfgHubTownId;
-        this.state.hubTownId = '';
-        this.state.hubJoinedKey = '';
+        /*
+         * 配置变了，不等于「搬了家」（2026-12-11）。
+         *
+         * 这段原来无条件 `this.state.hubTownId = ''`，把迁城记录当缓存清掉，
+         * 再把内存指回 cfg 里的旧城 —— 只要在设置里动一下与城相关的字段，
+         * 她就凭空搬回兰州，而 street 留在原地 → 「兰州 + 望京」。
+         * 现在：住着的城以 state 为准，cfg 只在「还没有真实入住记录」时说了算。
+         * 想换城请走面板「迁居」（那是唯一会真正入册的动作）。
+         */
+        this.hubTownId = this.state.hubTownId || cfgHubTownId;
+        if (urlChanged || !this.state.hubTownId) {
+          this.state.hubJoinedKey = '';
+        }
         this.hubTownEtag = '';
         this.hubCatalogEtag = '';
         this.hubTownMeta = null;
@@ -6149,6 +6202,16 @@ export class LifeWorld implements World {
     this.syncTownRent();
     this.state.lastJoinedTownAt = localDateKey(now);
     this.state.hubTownId = this.hubTownId;
+    /* 城名一起存：Hub 不可达时靠它撑住主城名，别再假装是兰州。 */
+    this.state.hubTownName = this.town.name;
+    /*
+     * 同步配置对账基准（2026-12-11）。
+     *
+     * `syncHotConfig()` 判「配置里的 hubTownId 变了没有」用的是 `lastHubTownId`，
+     * 而它只在 `start()` 时取过一次 cfg。迁城后不同步，下一次任何配置热改都会判成
+     * 「配置变了」→ 把 state.hubTownId 清空、主城拉回 cfg 里的旧城。
+     */
+    this.lastHubTownId = this.hubTownId;
     this.state.hubJoinedKey = `${hubUrl}|${this.hubTownId}|${localDateKey(now)}`;
     this.hubCatalogEtag = '';
     this.lastTownFetchMs = Date.now();
@@ -7619,7 +7682,13 @@ export class LifeWorld implements World {
           }
         }
 
-        if (isBusy(this.state, now)) return { text: busyRefusal(this.state, now, '去摆摊') };
+        /*
+         * 上架是远程挂单（Hub listing / 城服 post），人不必到场。
+         * 2026-12-11 Mr.Q：「这个『帮她上架』和鱼的状态绑定了，鱼自己有进程就不让上架」——
+         * 原来这一句 `isBusy()` 把「挂货」当成了「站桩」：她睡着（或正在做饭、洗澡）时
+         * 点面板的「帮她摆上摊」就会被挡回去，可摊子本来就不需要人守着。
+         * 仍然要拦的只有「病得起不来」；摊位格满在上一段已单独判过。
+         */
         const sickR = sickRefusal(this.state, now, '出门摆摊', this.inJourneyTrip(this.journey));
         if (sickR) return { text: sickR };
         const mergedStall = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());

@@ -776,6 +776,14 @@ export interface LifeState {
   lastJoinedTownAt?: string;
   /** Hub v1 模式当前驻留城镇 ID（面板迁居后跨重启持久化）。 */
   hubTownId?: string;
+  /**
+   * 当前驻留城镇的显示名。
+   *
+   * 2026-12-11：Hub 不可达时主城会回退成内置「兰州」，可街道还留着旧城的（望京）——
+   * 于是面板出现「兰州 + 望京」。名字存下来，至少能显示「北京（Hub 暂不可达）」
+   * 而不是假装她搬回兰州了。
+   */
+  hubTownName?: string;
   /** 本地创意工坊城市包当前居住城 ID（停用或删包时自动平滑迁回兰州）。 */
   workshopTownId?: string;
   /** Hub v1 模式最近一次入册签名 `${hubUrl}|${townId}|${day}`。 */
@@ -1739,6 +1747,7 @@ export function freshState(now: Date = new Date()): LifeState {
     freshVegUntil: '',
     lastJoinedTownAt: '',
     hubTownId: '',
+    hubTownName: '',
     workshopTownId: '',
     hubJoinedKey: '',
     farm: freshFarm(),
@@ -2090,6 +2099,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     freshVegUntil: typeof s.freshVegUntil === 'string' ? s.freshVegUntil : '',
     lastJoinedTownAt: typeof s.lastJoinedTownAt === 'string' ? s.lastJoinedTownAt : '',
     hubTownId: typeof s.hubTownId === 'string' ? s.hubTownId.trim() : '',
+    hubTownName: typeof s.hubTownName === 'string' ? s.hubTownName.trim() : '',
     workshopTownId: typeof s.workshopTownId === 'string' ? s.workshopTownId.trim() : '',
     hubJoinedKey: typeof s.hubJoinedKey === 'string' ? s.hubJoinedKey.trim() : '',
     farm: normFarm(s.farm),
