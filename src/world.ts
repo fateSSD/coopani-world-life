@@ -41,7 +41,7 @@ import {
   PENDING_BLOCK_LABEL, PENDING_TTL_DAYS, StateStore, VITAL_LABEL, SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG,
   FERTILIZER_CATALOG, findFertilizer, applyFertilizePlot,
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_MONTHLY_RENT, LEASE_SIGNUP_FEE, SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
-  STALL_BOOTH_TIERS, activeStallBooth, applyRentStallBooth, markStallRecordDelisted,
+  STALL_BOOTH_TIERS, activeStallBooth, applyRentStallBooth, delistStallRecord,
   VISIT_DAILY_LIMIT, VISIT_DURATION_MINUTES, applyVisitNeighbor,
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT, ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
@@ -69,7 +69,7 @@ import {
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL,
-  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type WeatherInfo, type WorkbenchRecipeDef,
+  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
@@ -1737,6 +1737,19 @@ export class LifeWorld implements World {
     return {
       text: `没找着编号或标题对应的邻里农牧代管委托「${trimmed}」（没有误买任何普通摊货）。${listHint}`,
     };
+  }
+
+  /**
+   * 下架回执里那句「余货去哪了」（2026-12-11）。
+   *
+   * 用户报的是「下架商品得退回仓库，不能凭空消失」—— 所以回执不能只说
+   * 「摊位格已空出」，得说清退了几份、退回哪儿；确实退不了的那几份也要如实说。
+   */
+  private stallReturnLine(r: { returned: number; unreturnable: number; summary: string }): string {
+    const parts: string[] = [];
+    if (r.returned > 0) parts.push(`未卖出的 ${r.returned} 份已退回仓库：${r.summary}`);
+    if (r.unreturnable > 0) parts.push(`另有 ${r.unreturnable} 份是现做/现批的，本来就没有存货可退`);
+    return parts.length ? `（${parts.join('；')}）` : '';
   }
 
   /** 按本地摊位单价与服务端单价给卖家真实入账，严格按 deal.id 幂等防重。 */
@@ -7419,10 +7432,11 @@ export class LifeWorld implements World {
           if (!query) return { text: '请传 stall_id（或摊位商品名）告诉我要下架哪一个摊位。' };
           if (!hasRemote) {
             const hitRec = this.state.stallRecords.find((r) => r.stock > 0 && !r.soldOffline && (r.id === query || r.item === query || r.item.includes(query)));
-            if (hitRec && markStallRecordDelisted(this.state, hitRec.id)) {
+            if (hitRec) {
+              const back = delistStallRecord(this.state, hitRec.id, now);
               this.saveDeliveredState();
               this.broadcastLife(now);
-              return { text: `已撤下本地保留摊位「${hitRec.item}」（id:${hitRec.id}）。单机模式未连接联机总服，新卖出的物品会按「回本 + 20% 净利润」当场直接结算。` };
+              return { text: `已撤下本地保留摊位「${hitRec.item}」（id:${hitRec.id}）${this.stallReturnLine(back)}。单机模式未连接联机总服，新卖出的物品会按「回本 + 20% 净利润」当场直接结算。` };
             }
             return { text: '当前未配置联机总服（单机模式），新卖出的物品会按「回本 + 20% 净利润」当场结清，没有在售远端摊位需要下架。' };
           }
@@ -7447,10 +7461,10 @@ export class LifeWorld implements World {
             if (!res.ok) return { text: res.reason || `下架摊位「${query}」没成功。` };
             this.myStallsCache = this.myStallsCache.filter((s) => s.id !== targetId);
             this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== targetId);
-            markStallRecordDelisted(this.state, targetId);
+            const backHub = delistStallRecord(this.state, targetId, now);
             this.saveDeliveredState();
             this.broadcastLife(now);
-            return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）从鱼市街下架，该摊位格已空出。` };
+            return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）从鱼市街下架，该摊位格已空出${this.stallReturnLine(backHub)}。` };
           }
           if (!this.myStallsCache.length) {
             const remote = await fetchTownStalls(this.cfg.townUrl);
@@ -7469,10 +7483,10 @@ export class LifeWorld implements World {
           if (!cancelRes.ok) return { text: cancelRes.reason || `下架摊位「${query}」没成功。` };
           this.myStallsCache = this.myStallsCache.filter((s) => s.id !== targetId);
           this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== targetId);
-          markStallRecordDelisted(this.state, targetId);
+          const backTown = delistStallRecord(this.state, targetId, now);
           this.saveDeliveredState();
           this.broadcastLife(now);
-          return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）从鱼市街下架，该摊位格已空出并停止 72 小时自动收购结算。` };
+          return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）从鱼市街下架，该摊位格已空出并停止 72 小时自动收购结算${this.stallReturnLine(backTown)}。` };
         }
 
         if (action === 'list') {
@@ -7752,10 +7766,16 @@ export class LifeWorld implements World {
         let consumedSources: string[] = [];
         let pantryUnitCostSum = 0;
         let cashOutlaySum = 0;
+        /*
+         * 这一摊货是从哪儿取走的（2026-12-11）：下架时按它原样退回仓里。
+         * 不记的话，未卖出的那几份撤摊就凭空蒸发 —— 而摆摊那一刻原料/成品是真扣了的。
+         */
+        const returnItems: StallReturnItem[] = [];
         if (plan.cookedUsed > 0) {
           this.state.cookedDishes = this.state.cookedDishes ?? [];
           const usedCooked = consumeCookedDish(this.state.cookedDishes, plan.cookedUsed, item);
           consumedSources.push(...usedCooked.sources);
+          returnItems.push(...usedCooked.items);
           pantryUnitCostSum += usedCooked.totalUnitCost;
           cashOutlaySum += usedCooked.totalUnitCost;
         }
@@ -7787,6 +7807,17 @@ export class LifeWorld implements World {
                 ?? findWorkbenchRecipe(wo.name, mergedStall.workbenches);
               cashOutlaySum += take * Math.max(0, woRecipe?.materialCost ?? 0);
               consumedSources.push(`工坊【${wo.qualityLabel}】「${wo.name}」×${take}`);
+              returnItems.push({
+                kind: 'work',
+                name: wo.name,
+                qty: take,
+                jobId: wo.jobId,
+                jobName: wo.jobName,
+                domain: wo.domain,
+                value: wo.value,
+                quality: wo.quality,
+                qualityLabel: wo.qualityLabel,
+              });
             }
           }
           this.state.workOutputs = this.state.workOutputs.filter((w) => w.count > 0 || w.lockedInCabinet);
@@ -7804,6 +7835,15 @@ export class LifeWorld implements World {
               pantryUnitCostSum += specCost;
               cashOutlaySum += specCost;
               consumedSources.push(`特产「${sp.name}」×${take}`);
+              returnItems.push({
+                kind: 'spec',
+                name: sp.name,
+                qty: take,
+                specId: sp.id,
+                city: sp.city,
+                category: sp.category,
+                ...(sp.nonResellable ? { nonResellable: true } : {}),
+              });
             }
           }
           this.state.specialties = this.state.specialties.filter((s) => s.charges > 0);
@@ -7820,6 +7860,7 @@ export class LifeWorld implements World {
                 : {}),
           });
           consumedSources.push(...used.sources);
+          returnItems.push(...used.items);
           pantryUnitCostSum += used.totalUnitCost;
           cashOutlaySum += used.totalUnitCost;
         }
@@ -7922,6 +7963,8 @@ export class LifeWorld implements World {
           expiresAt: new Date(now.getTime() + 3 * 86_400_000).toISOString(),
           listedAtMs: now.getTime(),
           autoBuybackHours: 72,
+          /* 下架退货要用的来源快照（哪几样、几份、从哪个池子取的）。 */
+          ...(returnItems.length ? { returnItems } : {}),
         });
         this.state.stallRecords = this.state.stallRecords.slice(-60);
 
@@ -11973,12 +12016,12 @@ export class LifeWorld implements World {
           }
           this.myStallsCache = this.myStallsCache.filter((s) => s.id !== listingId);
           this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== listingId);
-          markStallRecordDelisted(this.state, listingId);
+          const backPanel = delistStallRecord(this.state, listingId, now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           return {
             ok: true,
-            message: '已下架该摊位余货 ✓',
+            message: `已下架该摊位余货 ✓${this.stallReturnLine(backPanel)}`,
             ...marketPayload(),
           };
         }

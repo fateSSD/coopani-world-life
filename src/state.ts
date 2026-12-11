@@ -96,7 +96,10 @@ import {
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
   type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
+  type StallReturnItem,
 } from './farm.ts';
+/** 摆摊来源快照（下架退货用）也从这个模块转出去，`world.ts` 不必再引 farm。 */
+export type { StallReturnItem } from './farm.ts';
 import {
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
@@ -2862,22 +2865,144 @@ export function applyVisitNeighbor(
   };
 }
 
-export function markStallRecordDelisted(state: LifeState, stallId: string): boolean {
-  const id = String(stallId ?? '').trim();
-  if (!id) return false;
-  let found = false;
-  for (const rec of state.stallRecords) {
-    if (rec && rec.id === id) {
-      rec.stock = 0;
-      found = true;
+/**
+ * 下架/撤摊时把**没卖出去的那几份**退回仓里（2026-12-11 Mr.Q：「下架商品得退回仓库，不能凭空消失」）。
+ *
+ * ## 原来的错法
+ *
+ * `markStallRecordDelisted()` 只做一件事：`rec.stock = 0`。于是「挂了 5 份、卖掉 2 份、
+ * 剩下 3 份撤摊」这三份既不回储物篮、也不回成品菜格和作品仓 —— 凭空蒸发，
+ * 而摆摊那一刻是真扣了她的原料、成品菜和备料的。
+ *
+ * ## 退法
+ *
+ * 摆摊时按实际扣减顺序（成品菜 → 作品仓 → 特产 → 储物篮）记了来源快照，
+ * 这里**倒着退**（后拿走的先退），退的是原来那一样东西、原来那份成本。
+ * 现做现批的部分本来就来自早市，没有存货可退 —— 如实报出来，不假装退过。
+ */
+export function returnStallUnsoldStock(
+  state: LifeState,
+  rec: StallRecord,
+  now: Date,
+): { returned: number; unreturnable: number; summary: string } {
+  const left = Math.max(0, Math.round(Number(rec?.stock) || 0));
+  const pools = (rec?.returnItems ?? []).filter((x) => x.qty > 0);
+  if (left <= 0 || !pools.length) {
+    rec.stock = 0;
+    rec.returnedAt = now.toISOString();
+    return { returned: 0, unreturnable: left, summary: '' };
+  }
+  let rem = left;
+  const parts: string[] = [];
+  for (let i = pools.length - 1; i >= 0 && rem > 0; i--) {
+    const it: StallReturnItem = pools[i];
+    const take = Math.min(rem, Math.max(0, Math.round(it.qty)));
+    if (take <= 0) continue;
+    it.qty -= take;
+    rem -= take;
+    if (it.kind === 'pantry') {
+      addPantryItem(state.pantry, {
+        name: it.name,
+        qty: take,
+        ...(it.itemId ? { itemId: it.itemId } : {}),
+        origin: it.origin ?? 'market',
+        unitCost: Math.max(0, Math.round(Number(it.unitCost) || 0)),
+        freshVeg: Boolean(it.freshVeg),
+        acquiredAt: now.toISOString(),
+        ...(it.fromSeller ? { fromSeller: it.fromSeller } : {}),
+        ...(it.nonResellable ? { nonResellable: true } : {}),
+      });
+      parts.push(`储物篮「${it.name}」×${take}`);
+    } else if (it.kind === 'cooked') {
+      state.cookedDishes = addCookedDish(state.cookedDishes ?? [], {
+        recipeId: it.recipeId || it.name,
+        name: it.name,
+        qty: take,
+        unitCost: Math.max(0, Math.round(Number(it.unitCost) || 0)),
+        foodGain: Math.max(0, Number(it.foodGain) || 0),
+        funGain: Math.max(0, Number(it.funGain) || 0),
+        tier: it.tier ?? 'simple',
+        ...(it.quality ? { quality: it.quality } : {}),
+        ...(it.qualityLabel ? { qualityLabel: it.qualityLabel } : {}),
+        cookedAt: now.toISOString(),
+      });
+      parts.push(`成品菜「${it.name}」×${take}`);
+    } else if (it.kind === 'work') {
+      for (let k = 0; k < take; k++) {
+        addWorkOutput(state.workOutputs, {
+          jobId: it.jobId || 'unknown',
+          jobName: it.jobName || '',
+          domain: (it.domain as SkillDomain) || 'general',
+          name: it.name,
+          quality: it.quality ?? 'common',
+          qualityLabel: it.qualityLabel || OUTPUT_QUALITY_META[it.quality ?? 'common']?.label || '普通',
+          value: Math.max(1, Math.round(Number(it.value) || 1)),
+          createdAt: now.toISOString(),
+          ...(it.nonResellable ? { nonResellable: true } : {}),
+        });
+      }
+      parts.push(`作品仓「${it.name}」×${take}`);
+    } else if (it.kind === 'spec') {
+      state.specialties = state.specialties ?? [];
+      const spec = state.specialties.find((x) => x.id === it.specId || x.name === it.name);
+      if (spec) {
+        spec.charges += take;
+      } else {
+        state.specialties.push({
+          id: it.specId || `spec-back-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          name: it.name,
+          city: it.city || '兰州',
+          category: (it.category as SpecialtyBagItem['category']) || 'souvenir',
+          charges: take,
+          ...(it.nonResellable ? { nonResellable: true } : {}),
+        });
+      }
+      parts.push(`特产「${it.name}」×${take}`);
     }
   }
+  rec.returnItems = pools.filter((x) => x.qty > 0);
+  rec.stock = 0;
+  rec.returnedAt = now.toISOString();
+  return { returned: left - rem, unreturnable: rem, summary: parts.join('、') };
+}
+
+/**
+ * 下架一个摊位并把余货退回仓库。
+ *
+ * 远端/Hub 那边只认「摊 id」，本地台账不一定有对应记录（老存档、换机、单页截断）。
+ * 找不到本地记录就只记「已结算」这一笔，**不编退货**：没有来源快照就退不出东西来。
+ */
+export function delistStallRecord(
+  state: LifeState,
+  stallId: string,
+  now: Date,
+): { ok: boolean; returned: number; unreturnable: number; summary: string } {
+  const id = String(stallId ?? '').trim();
+  const rec = id ? state.stallRecords.find((r) => r && r.id === id) : undefined;
+  const restored = rec
+    ? returnStallUnsoldStock(state, rec, now)
+    : { returned: 0, unreturnable: 0, summary: '' };
+  markStallSettled(state, id);
+  return { ok: Boolean(rec), ...restored };
+}
+
+function markStallSettled(state: LifeState, id: string): void {
+  if (!id) return;
   state.stallBuybackSettled = state.stallBuybackSettled ?? [];
   if (!state.stallBuybackSettled.includes(id)) {
     state.stallBuybackSettled.push(id);
     state.stallBuybackSettled = state.stallBuybackSettled.slice(-200);
   }
-  return found;
+}
+
+/** 老接口：只关心「这个摊位还在不在台账里」。退货逻辑走 `delistStallRecord()`。 */
+export function markStallRecordDelisted(state: LifeState, stallId: string, now: Date = new Date()): boolean {
+  const id = String(stallId ?? '').trim();
+  if (!id) return false;
+  const rec = state.stallRecords.find((r) => r && r.id === id);
+  if (rec) returnStallUnsoldStock(state, rec, now);
+  markStallSettled(state, id);
+  return Boolean(rec);
 }
 
 export function settleStallAutoBuybacks(

@@ -570,6 +570,43 @@ export const STALL_CATEGORY_LABEL: Record<StallCategory, string> = {
   art_print: '画作印品',
 };
 
+/**
+ * 摆摊时这一份货是从哪儿取走的。
+ *
+ * 2026-12-11 Mr.Q：「下架商品得退回仓库，不能凭空消失」。
+ * 原来 `markStallRecordDelisted()` 只把 `stock` 清零 —— 没卖出去的那几份，
+ * 既不回储物篮、也不回成品格，凭空蒸发。要退回去，就得在摆摊那一刻记下
+ * **从哪个池子、拿走了哪几样、几份**；下架时按「后拿走的先退」原样还回去。
+ */
+export interface StallReturnItem {
+  kind: 'pantry' | 'cooked' | 'work' | 'spec';
+  name: string;
+  qty: number;
+  /** pantry 用 */
+  itemId?: string;
+  origin?: PantryItem['origin'];
+  unitCost?: number;
+  freshVeg?: boolean;
+  fromSeller?: string;
+  nonResellable?: boolean;
+  /** cooked 用 */
+  recipeId?: string;
+  foodGain?: number;
+  funGain?: number;
+  tier?: CookedDishItem['tier'];
+  quality?: CookedDishItem['quality'];
+  qualityLabel?: string;
+  /** work（作品仓）用 */
+  jobId?: string;
+  jobName?: string;
+  domain?: string;
+  value?: number;
+  /** spec（特产包）用 */
+  specId?: string;
+  city?: string;
+  category?: string;
+}
+
 export interface StallRecord {
   id: string;
   item: string;
@@ -595,6 +632,13 @@ export interface StallRecord {
   autoBuybackHours?: number;
   /** 动用过零花钱手信额度等禁止摆摊转卖的标记。 */
   nonResellable?: boolean;
+  /**
+   * 上架这批货的来源快照（下架时按它退货）。
+   * 老存档没有这一格 —— 那批货没记过来源，下架只能如实说「这份没存货可退」。
+   */
+  returnItems?: StallReturnItem[];
+  /** 已退货的时间戳；退过一次就不再退第二次。 */
+  returnedAt?: string;
 }
 
 /**
@@ -924,10 +968,10 @@ export function consumeCookedDish(
   dishes: CookedDishItem[],
   qty: number,
   preferNameOrId?: string,
-): { consumed: number; sources: string[]; totalUnitCost: number } {
+): { consumed: number; sources: string[]; totalUnitCost: number; items: StallReturnItem[] } {
   let need = Math.max(0, Math.round(qty));
   if (need <= 0 || !Array.isArray(dishes) || !dishes.length) {
-    return { consumed: 0, sources: [], totalUnitCost: 0 };
+    return { consumed: 0, sources: [], totalUnitCost: 0, items: [] };
   }
   const rawQ = String(preferNameOrId ?? '').trim();
   const q = rawQ.toLowerCase();
@@ -948,6 +992,7 @@ export function consumeCookedDish(
   let consumed = 0;
   let totalUnitCost = 0;
   const sources: string[] = [];
+  const items: StallReturnItem[] = [];
   for (const d of candidates) {
     if (need <= 0) break;
     const take = Math.min(need, d.qty);
@@ -955,12 +1000,24 @@ export function consumeCookedDish(
     need -= take;
     consumed += take;
     totalUnitCost += take * d.unitCost;
+    items.push({
+      kind: 'cooked',
+      name: d.name,
+      qty: take,
+      recipeId: d.recipeId,
+      unitCost: Math.max(0, Math.round(d.unitCost)),
+      foodGain: d.foodGain,
+      funGain: d.funGain,
+      tier: d.tier,
+      ...(d.quality ? { quality: d.quality } : {}),
+      ...(d.qualityLabel ? { qualityLabel: d.qualityLabel } : {}),
+    });
     sources.push(`自制${d.qualityLabel ? `【${d.qualityLabel}】` : ''}「${d.name}」×${take}`);
   }
   for (let i = dishes.length - 1; i >= 0; i--) {
     if (dishes[i].qty <= 0) dishes.splice(i, 1);
   }
-  return { consumed, sources, totalUnitCost };
+  return { consumed, sources, totalUnitCost, items };
 }
 
 export function normStallRecords(raw: unknown, nowMs = Date.now()): StallRecord[] {
@@ -999,9 +1056,51 @@ export function normStallRecords(raw: unknown, nowMs = Date.now()): StallRecord[
       listedAtMs,
       autoBuybackHours,
       ...(o.nonResellable ? { nonResellable: true } : {}),
+      ...(Array.isArray(o.returnItems) ? { returnItems: normStallReturnItems(o.returnItems) } : {}),
+      ...(typeof o.returnedAt === 'string' && o.returnedAt ? { returnedAt: o.returnedAt } : {}),
     });
   }
   return out.slice(-60);
+}
+
+/** 逐项校验来源快照：坏项丢掉，不因为一行烂数据把整批退货记录作废。 */
+export function normStallReturnItems(raw: unknown): StallReturnItem[] {
+  if (!Array.isArray(raw)) return [];
+  const kinds = new Set<StallReturnItem['kind']>(['pantry', 'cooked', 'work', 'spec']);
+  const out: StallReturnItem[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const o = x as Partial<StallReturnItem>;
+    if (!kinds.has(o.kind as StallReturnItem['kind'])) continue;
+    if (typeof o.name !== 'string' || !o.name) continue;
+    const qty = Math.round(Number(o.qty) || 0);
+    if (qty <= 0) continue;
+    out.push({
+      kind: o.kind as StallReturnItem['kind'],
+      name: o.name,
+      qty,
+      ...(typeof o.itemId === 'string' && o.itemId ? { itemId: o.itemId } : {}),
+      ...(o.origin === 'home-grown' || o.origin === 'ranch' || o.origin === 'town-buy' || o.origin === 'market' ? { origin: o.origin } : {}),
+      ...(Number.isFinite(Number(o.unitCost)) ? { unitCost: Math.max(0, Math.round(Number(o.unitCost))) } : {}),
+      ...(o.freshVeg === true ? { freshVeg: true } : {}),
+      ...(typeof o.fromSeller === 'string' && o.fromSeller ? { fromSeller: o.fromSeller } : {}),
+      ...(o.nonResellable === true ? { nonResellable: true } : {}),
+      ...(typeof o.recipeId === 'string' && o.recipeId ? { recipeId: o.recipeId } : {}),
+      ...(Number.isFinite(Number(o.foodGain)) ? { foodGain: Math.max(0, Number(o.foodGain)) } : {}),
+      ...(Number.isFinite(Number(o.funGain)) ? { funGain: Math.max(0, Number(o.funGain)) } : {}),
+      ...(o.tier === 'simple' || o.tier === 'chef' || o.tier === 'feast' ? { tier: o.tier } : {}),
+      ...(o.quality === 'common' || o.quality === 'good' || o.quality === 'fine' || o.quality === 'exquisite' ? { quality: o.quality } : {}),
+      ...(typeof o.qualityLabel === 'string' && o.qualityLabel ? { qualityLabel: o.qualityLabel } : {}),
+      ...(typeof o.jobId === 'string' && o.jobId ? { jobId: o.jobId } : {}),
+      ...(typeof o.jobName === 'string' && o.jobName ? { jobName: o.jobName } : {}),
+      ...(typeof o.domain === 'string' && o.domain ? { domain: o.domain } : {}),
+      ...(Number.isFinite(Number(o.value)) ? { value: Math.max(0, Math.round(Number(o.value))) } : {}),
+      ...(typeof o.specId === 'string' && o.specId ? { specId: o.specId } : {}),
+      ...(typeof o.city === 'string' && o.city ? { city: o.city } : {}),
+      ...(typeof o.category === 'string' && o.category ? { category: o.category } : {}),
+    });
+  }
+  return out;
 }
 
 export function normSettledDeals(raw: unknown): string[] {
@@ -1147,9 +1246,9 @@ export function consumePantry(
     ingredientIds?: readonly string[];
     preferIngredientIds?: readonly string[];
   } = {},
-): { consumed: number; sources: string[]; totalUnitCost: number } {
+): { consumed: number; sources: string[]; totalUnitCost: number; items: StallReturnItem[] } {
   let need = Math.max(0, Math.round(qty));
-  if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0 };
+  if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0, items: [] };
   const strictSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
   const preferSet = opts.preferIngredientIds?.length ? new Set(opts.preferIngredientIds) : null;
   const rank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
@@ -1171,6 +1270,7 @@ export function consumePantry(
   let consumed = 0;
   let totalUnitCost = 0;
   const sources: string[] = [];
+  const items: StallReturnItem[] = [];
   for (const item of candidates) {
     if (need <= 0) break;
     const take = Math.min(need, item.qty);
@@ -1178,6 +1278,17 @@ export function consumePantry(
     need -= take;
     consumed += take;
     totalUnitCost += take * item.unitCost;
+    items.push({
+      kind: 'pantry',
+      name: item.name,
+      qty: take,
+      ...(item.itemId ? { itemId: item.itemId } : {}),
+      origin: item.origin,
+      unitCost: Math.max(0, Math.round(item.unitCost)),
+      ...(item.freshVeg ? { freshVeg: true } : {}),
+      ...(item.fromSeller ? { fromSeller: item.fromSeller } : {}),
+      ...(item.nonResellable ? { nonResellable: true } : {}),
+    });
     const fromLabel = item.origin === 'home-grown'
       ? `自种「${item.name}」×${take}`
       : item.origin === 'ranch'
@@ -1190,7 +1301,7 @@ export function consumePantry(
   for (let i = pantry.length - 1; i >= 0; i--) {
     if (pantry[i].qty <= 0) pantry.splice(i, 1);
   }
-  return { consumed, sources, totalUnitCost };
+  return { consumed, sources, totalUnitCost, items };
 }
 
 export function consumePantryByIngredient(
