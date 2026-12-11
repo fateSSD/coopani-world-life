@@ -643,6 +643,8 @@ export function applyCookRecipe(
   funGain?: number;
   quality?: OutputQualityId;
   qualityLabel?: string;
+  /** 这一锅实际占掉的时间（分钟）。 */
+  minutes?: number;
 } {
   const pool = opts.customRecipes ?? RECIPES;
   const recipe = findRecipe(recipeQuery, pool);
@@ -750,9 +752,22 @@ export function applyCookRecipe(
       kind: 'good',
       expiresAt: new Date(now.getTime() + 4 * 3_600_000).toISOString(),
     });
-    pushMemory(state, `用${usedSources.join('、')}做了 ${yieldQty} 份【${cookQual.label}】「${recipe.name}」，收进成品菜格留着吃或拿去鱼市街摆摊。`, now);
+    /*
+     * 打包存着也得花时间（2026-12-11 Mr.Q：「做饭/做饮品/做东西都不花时间这不合理」）。
+     *
+     * 原来这一支跟「做了就吃」分成两条路：吃的那条占 55 分钟，存的那条**一秒不占** ——
+     * 于是「多做几份存起来」成了绕过时间的捷径，一晚上能囤一整个菜格。
+     */
+    const storeMins = beginCraftActivity(state, {
+      id: 'cook',
+      label: `开火做「${recipe.name}」（${cookQual.label}，打包存着）`,
+      minutes: recipe.minutes,
+      now,
+      scene: `家里灶台前（用${usedSources.join('、')}做${recipe.name}）`,
+    });
+    pushMemory(state, `用${usedSources.join('、')}花了 ${storeMins} 分钟做了 ${yieldQty} 份【${cookQual.label}】「${recipe.name}」，收进成品菜格留着吃或拿去鱼市街摆摊。`, now);
     state.updatedAt = now.toISOString();
-    return { ok: true, recipe, mode: 'store', paid: recipe.fuelCost, cash: state.money.cash, usedSources, dishQty: yieldQty, foodGain: effFoodGain, funGain: effBaseFunGain, quality: cookQual.id, qualityLabel: cookQual.label };
+    return { ok: true, recipe, mode: 'store', paid: recipe.fuelCost, cash: state.money.cash, usedSources, dishQty: yieldQty, foodGain: effFoodGain, funGain: effBaseFunGain, quality: cookQual.id, qualityLabel: cookQual.label, minutes: storeMins };
   }
 
   // mode === 'eat'：进入耗时烹饪活动，按分钟渐进结算高饱腹高心情
@@ -1878,6 +1893,75 @@ function applyWorkbenchItemEffectToState(
   return { moodNotes, buffNote, foodGain };
 }
 
+/**
+ * 动手就得占时间（2026-12-11 Mr.Q：「做饭/做饮品/做东西都不花时间这不合理，
+ * 麻烦你把这些时间全加上去」）。
+ *
+ * 工坊制作和「打包存储」原来都是**瞬时**的：钱扣了、料耗了、成品到手，世界时间一点没动 ——
+ * 她可以一个下午做八杯茶、四件手工，然后照常去上工。`minutes` 那个字段写了很久，
+ * 只在「做完就吃 / 做完就喝」那一支里被读过。
+ *
+ * 现在接上：动手就占住 `minutes`，期间 `isBusy` 生效（不能同时上工、出门、再开一锅）。
+ * 五维**不按分钟追加** —— 精力在开做那一刻已经扣过了，这里再按分钟扣等于罚两遍。
+ */
+/**
+ * 活动期间的自然衰减（每分钟）。
+ *
+ * **必须与 `state.ts` 的 `DECAY_PER_HOUR` 对齐**（同一组数字 ÷ 60）：
+ * 那边 3.6 / 4.6 / 2.6 / 2.8 / 1.8（每小时）→ 这里 0.06 / 0.0767 / 0.0433 / 0.0467 / 0.03。
+ * `recipes.ts` 不能反向 import `state.ts`（那边第 125 行已经 import 这里），只能抄一份；
+ * 改一处要改两处，`test/craft-time.test.mjs` 会盯住这个比值。
+ */
+const CRAFT_DECAY_PER_MIN = {
+  food: -0.06,
+  energy: -0.0767,
+  clean: -0.0433,
+  fun: -0.0467,
+  social: -0.03,
+} as const;
+
+export function beginCraftActivity(
+  state: RecipeHostState,
+  opts: { id: string; label: string; minutes: number; now: Date; scene?: string },
+): number {
+  const m = Math.max(5, Math.round(Number(opts.minutes) || 0));
+  state.asleepFrom = '';
+  state.asleepUntil = '';
+  state.activity = {
+    kind: 'act',
+    id: opts.id,
+    label: opts.label,
+    from: opts.now.toISOString(),
+    until: new Date(opts.now.getTime() + m * 60_000).toISOString(),
+    minutes: m,
+    /* 空表 = 五维冻结（`advance` 里是 `perMin[key] ?? 0`）。做东西时人还是要饿要累的，所以显式给自然衰减。 */
+    perMin: { ...CRAFT_DECAY_PER_MIN },
+    costPerMin: 0,
+    costAcc: 0,
+    costPaid: 0,
+    ...(opts.scene ? { scene: opts.scene } : {}),
+  };
+  return m;
+}
+
+/** 辅料钱按成品估价走，占总价的比例。24 个旧配方里这个比值从 9% 到 28% 不等，没有统一口径。 */
+export const CRAFT_MATERIAL_RATE = 0.3;
+
+/**
+ * 做一样东西要花多少辅料钱：**按成品估价算**，不再让每个配方各写一个拍脑袋的数。
+ *
+ * 2026-12-11 Mr.Q：「按照做的东西的价值来决定做这个东西具体花多少钱」。
+ * 原来同样卖 60 上下的东西，有的只花 3 块辅料、有的花 16 —— 差价纯粹来自当初写配方时的手感。
+ * 现在统一按估价 30% 取，并把配方里原来那个 `materialCost` 当**下限**背着：
+ * 只往上补，不会让任何一项变得比现在更便宜。认不出的（估价 0）退回原值。
+ */
+export function craftMaterialCostOf(def: { materialCost: number; suggestedPrice: number }): number {
+  const base = Math.max(0, Math.round(Number(def.materialCost) || 0));
+  const price = Math.max(0, Number(def.suggestedPrice) || 0);
+  if (price <= 0) return base;
+  return Math.max(1, Math.max(base, Math.round(price * CRAFT_MATERIAL_RATE)));
+}
+
 export function applyWorkbenchCraft(
   state: RecipeHostState & {
     farm?: { plots: FarmPlot[] };
@@ -1908,9 +1992,13 @@ export function applyWorkbenchCraft(
   qualityLabel?: string;
   outputItem?: WorkOutputItem;
   effectText?: string;
+  /** 这一次实际占掉的时间（分钟）。2026-12-11 起工坊也要花时间了。 */
+  minutes?: number;
 } {
   const pool = opts.customWorkbench ?? WORKBENCH_RECIPES;
   const wb = findWorkbenchRecipe(query, pool);
+  /* 辅料钱按成品估价算（见 `craftMaterialCostOf`），后面一律用它，别再读 `wb.materialCost`。 */
+  const matCost = wb ? craftMaterialCostOf(wb) : 0;
   if (!wb) {
     const sample = pool.slice(0, 6).map((x) => x.name).join('、');
     return { ok: false, reason: `没找到工作台配方「${query || '空白'}」。可以试试：${sample} 等（共 ${pool.length} 项）。`, paid: 0, cash: state.money.cash, usedSources: [] };
@@ -1933,8 +2021,8 @@ export function applyWorkbenchCraft(
   const passives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture);
   const effEnergyCost = Math.max(1, Math.round(wb.energyCost * (1 - passives.loadRelief)));
   reconcileExternalCashMutation(state.money);
-  if ((state.money.ownCash ?? state.money.cash) < wb.materialCost) {
-    return { ok: false, reason: `制作「${wb.name}」需要 ${wb.materialCost} 元自有资金辅料费（ownCash），当前自有资金不够。`, paid: 0, cash: state.money.cash, usedSources: [] };
+  if ((state.money.ownCash ?? state.money.cash) < matCost) {
+    return { ok: false, reason: `制作「${wb.name}」需要 ${matCost} 元自有资金辅料费（ownCash），当前自有资金不够。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
   if (state.vitals.energy < effEnergyCost) {
     return { ok: false, reason: `精力只剩 ${Math.round(state.vitals.energy)} 点，做「${wb.name}」要 ${effEnergyCost} 点精力，先歇会儿。`, paid: 0, cash: state.money.cash, usedSources: [] };
@@ -1945,7 +2033,7 @@ export function applyWorkbenchCraft(
     const res = consumePantryByIngredient(state.pantry, req.anyOf, req.qty);
     usedSources.push(...res.sources);
   }
-  debitWallet(state, { amount: wb.materialCost, scope: 'own_only' });
+  debitWallet(state, { amount: matCost, scope: 'own_only' });
   state.vitals.energy = Math.max(0, state.vitals.energy - effEnergyCost);
 
   const activeMoods = state.moodlets.filter((m) => Date.parse(m.expiresAt) > nowMs);
@@ -2030,7 +2118,7 @@ export function applyWorkbenchCraft(
           qty: 1,
           freshVeg: false,
           origin: 'home-grown',
-          unitCost: Math.max(1, wb.materialCost),
+          unitCost: Math.max(1, matCost),
           acquiredAt: now.toISOString(),
         });
         notes.push('菜地空着，已存入储物篮备用');
@@ -2055,7 +2143,7 @@ export function applyWorkbenchCraft(
         qty: 1,
         freshVeg: false,
         origin: 'home-grown',
-        unitCost: Math.max(1, wb.materialCost),
+        unitCost: Math.max(1, matCost),
         acquiredAt: now.toISOString(),
       });
       notes.push('制出 1 袋农家有机堆肥（fert_compost）存入储物篮，可直接用于菜地施肥');
@@ -2067,15 +2155,23 @@ export function applyWorkbenchCraft(
         qty: 1,
         freshVeg: false,
         origin: 'home-grown',
-        unitCost: Math.max(1, wb.materialCost),
+        unitCost: Math.max(1, matCost),
         acquiredAt: now.toISOString(),
       });
       notes.push('制出 1 袋五谷精拌料（feed_grain_mix）存入储物篮，可直接投喂禽舍/畜棚');
     }
     const effectText = notes.join('，') || '自用完成';
-    pushMemory(state, `在${wb.stationLabel}亲手做了【${q.label}】「${wb.name}」（${effectText}）。`, now);
+    /* 做出来再喝掉，也得先把那 `minutes` 花掉（原来这一支是瞬时的）。 */
+    const useMins = beginCraftActivity(state, {
+      id: 'workbench',
+      label: `在「${wb.stationLabel}」做「${wb.name}」并自用`,
+      minutes: wb.minutes,
+      now,
+      scene: wb.stationLabel,
+    });
+    pushMemory(state, `在${wb.stationLabel}亲手做了【${q.label}】「${wb.name}」（${effectText}），前后 ${useMins} 分钟。`, now);
     state.updatedAt = now.toISOString();
-    return { ok: true, recipe: wb, mode: 'use', paid: wb.materialCost, cash: state.money.cash, usedSources, qualityLabel: q.label, effectText };
+    return { ok: true, recipe: wb, mode: 'use', paid: matCost, cash: state.money.cash, usedSources, qualityLabel: q.label, effectText, minutes: useMins };
   }
 
   state.workOutputs = state.workOutputs ?? [];
@@ -2090,9 +2186,17 @@ export function applyWorkbenchCraft(
     value: val,
     createdAt: now.toISOString(),
   });
-  pushMemory(state, `在${wb.stationLabel}做出【${q.label}】「${wb.name}」（估值 ¥${val}，可自用享 Buff / 旅途携带 / 摆摊赚自有资金 / 入荣誉展示柜）。`, now);
+  /* 成品已经入仓，但那 `minutes` 不能凭空消失 —— 她在工坊里站了这么久，别的事一件也干不了。 */
+  const storeMins = beginCraftActivity(state, {
+    id: 'workbench',
+    label: `在「${wb.stationLabel}」做「${wb.name}」`,
+    minutes: wb.minutes,
+    now,
+    scene: wb.stationLabel,
+  });
+  pushMemory(state, `在${wb.stationLabel}花了 ${storeMins} 分钟做出【${q.label}】「${wb.name}」（估值 ¥${val}，可自用享 Buff / 旅途携带 / 摆摊赚自有资金 / 入荣誉展示柜）。`, now);
   state.updatedAt = now.toISOString();
-  return { ok: true, recipe: wb, mode: 'store', paid: wb.materialCost, cash: state.money.cash, usedSources, qualityLabel: q.label, outputItem: outItem };
+  return { ok: true, recipe: wb, mode: 'store', paid: matCost, cash: state.money.cash, usedSources, qualityLabel: q.label, outputItem: outItem, minutes: storeMins };
 }
 
 export type ItemUseMode = 'consume' | 'enjoy' | 'equip_buff' | 'cabinet';

@@ -103,11 +103,14 @@ test('Bug #1：做饭/工作台/农牧/活动/打工均刷新并累积对应六�
   assert.equal(s.knowledgeSystem.lastDecayAtMs?.cooking, undefined);
 
   const progBeforeWb = s.knowledgeSystem.poolProgress;
+  /* 2026-12-11 起做饭会占时间 —— 这里测的是学识推进，把活动让开。 */
+  s.activity = null;
   assert.equal(applyWorkbenchCraft(s, 'wb_calm_tea', 'store', t2).ok, true);
   assert.ok(s.knowledgeSystem.poolProgress > progBeforeWb, '工作台制作应推进学识池进度');
 
   // 4) 做手工/画画活动与打工收工也应刷新并推进（工作中的 knowPerMin 不得误刷 general）
   const progBeforeAct = s.knowledgeSystem.poolProgress;
+  s.activity = null;
   const actRes = applyAct(s, 'paint', t2);
   assert.equal(actRes.ok, true);
   const t3 = new Date(t2.getTime() + 90 * 60_000);
@@ -238,7 +241,7 @@ test('Bug #4：72h 宽限期后严格每 48h 扣 1 点（不再每分钟扣至�
   assert.equal(ks.allocated.cooking, 12);
 
   // 4) 面板 0 点不标每48h扣1
-  const panelCode = readFileSync(new URL('../web/panel-2.2.7.js', import.meta.url), 'utf8');
+  const panelCode = readFileSync(new URL('../web/panel-2.2.8.js', import.meta.url), 'utf8');
   assert.match(panelCode, /val\s*<=\s*0[\s\S]{0,80}未分配/, '0 点未学学识不得再显示每48h扣1');
 });
 

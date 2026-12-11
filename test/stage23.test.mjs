@@ -1628,6 +1628,8 @@ test('1.4.2 端到端闭环：雇主发邻里农牧委托 → 街坊真鱼接单
     });
     const cookedA = await cookA.handler({ action: 'cook', recipe: '炭烤红薯', mode: 'store' });
     assert.match(cookedA.text, /做好了 2 份「炭烤红薯」存进成品菜格/);
+    /* 做完占 30 分钟，摆摊前把活动让开（这条测的是自动定价）。 */
+    wA.state.activity = null;
     const autoPriceStall = await sellerStallA.handler({ item: '炭烤红薯', stock: 2, category: 'food' });
     assert.match(autoPriceStall.text, /定价 12 元.*已自动按菜谱参考摊价 12 元定价/);
 
@@ -3526,6 +3528,7 @@ test('审核 P0/P1/P2 修复回归：防无证穿门、老档宽限、ctx.secret
   assert.equal(cookBase.ok, true);
   assert.equal(cookBase.quality, 'fine');
   sCook.skills.cooking = 0; // applyCookRecipe 会加 1.5，清零保证只对比 luckBonus
+  sCook.activity = null;    // 2026-12-11 起做饭占时间，第二锅前让开
   const cookLuck = applyCookRecipe(sCook, '烤红薯', 'store', new Date(t0.getTime() + 1000), { luckBonus: 0.1, roll: 0.98 });
   assert.equal(cookLuck.ok, true);
   assert.equal(cookLuck.quality, 'exquisite', 'quality_luck_bonus 应作用于 applyCookRecipe');

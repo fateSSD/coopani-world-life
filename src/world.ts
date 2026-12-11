@@ -8854,7 +8854,8 @@ export class LifeWorld implements World {
             ? `${wr.effectText}。`
             : `估价约 ${out?.value ?? wr.recipe?.suggestedPrice} 元，已收进作品仓可上鱼市街摆摊。`;
           return {
-            text: `在「${wr.recipe?.stationLabel}」用${wr.usedSources.join('、')}做出了【${wr.qualityLabel}】「${wr.recipe?.name}」（耗材 ${wr.paid} 元，精力剩 ${Math.round(this.state.vitals.energy)}，现金剩 ${Math.round(wr.cash)} 元），${tail}`,
+            text: `在「${wr.recipe?.stationLabel}」用${wr.usedSources.join('、')}做了 ${wr.minutes ?? wr.recipe?.minutes ?? 0} 分钟，做出了【${wr.qualityLabel}】「${wr.recipe?.name}」（辅料 ${wr.paid} 元，精力剩 ${Math.round(this.state.vitals.energy)}，现金剩 ${Math.round(wr.cash)} 元），${tail}`
+              + (this.state.activity ? `\n（这 ${wr.minutes ?? wr.recipe?.minutes ?? 0} 分钟里腾不出手来，别的先放一放。）` : ''),
           };
         }
 
@@ -8895,7 +8896,7 @@ export class LifeWorld implements World {
           }
           if (mode === 'store') {
             return {
-              text: `用${r.usedSources.join('、')}做好了 ${r.dishQty} 份「${r.recipe?.name}」存进成品菜格（品相【${r.qualityLabel ?? '普通'}】，花油盐炭火 ${r.paid} 元，手上剩 ${Math.round(r.cash)} 元）！`
+              text: `用${r.usedSources.join('、')}花了 ${r.minutes ?? r.recipe?.minutes ?? 0} 分钟做好了 ${r.dishQty} 份「${r.recipe?.name}」存进成品菜格（品相【${r.qualityLabel ?? '普通'}】，花油盐炭火 ${r.paid} 元，手上剩 ${Math.round(r.cash)} 元）！`
                 + `现在共备有 ${cookedDishCount(this.state.cookedDishes)} 份成品菜，可以随时 eat_dish 热吃，或去鱼市街摆料理摊只付 2 元打包费！`,
             };
           }

@@ -138,10 +138,13 @@ test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作
   assert.equal(wbEvalBefore.length, 56);
   s.skills.cooking = 20;
   s.vitals.energy = 80;
+  /* 2026-12-11 起制作会占时间（`beginCraftActivity`）—— 这条测的是配方闭环，所以每步前把活动让开。 */
+  s.activity = null;
   const craftTea = applyWorkbenchCraft(s, 'wb_calm_tea', 'store', t0);
   assert.equal(craftTea.ok, true, craftTea.reason);
   assert.ok(s.workOutputs.some((w) => w.name === '薄荷洋甘菊安神茶包'));
 
+  s.activity = null;
   const craftBait = applyWorkbenchCraft(s, 'wb_fish_bait', 'use', t0);
   assert.equal(craftBait.ok, true, craftBait.reason);
   assert.ok(s.pantry.some((p) => p.itemId === 'fish_bait'), '农牧自制台 use 模式制作复合鱼饵应写入储物篮');
@@ -374,6 +377,8 @@ test('双城街市/特产总表（14 项）与 LifeWorld 工具/账本/防在途
 
     world.state.gear.push('camera');
     world.state.equipPendingMaintain = ['camera'];
+    /* 2026-12-11 起工坊制作会占 50 分钟 —— 这条测的是检修闭环，把活动让开再继续。 */
+    world.state.activity = null;
     const maintOut = await learnTool.handler({ action: 'maintain', what: 'camera' });
     assert.match(maintOut.text, /检修保养好了/);
 
@@ -529,6 +534,8 @@ test('复核 11 项问题全量回归（P0 #1-3 / P1 #4-8 / P2 #9-11）', async 
 
     // workOutputs 进 stall 计划（含 wb_solar_zine / wb_calm_tea 与 collect_or_stall 特产）
     world.state.skills.writing = 15;
+    /* 上一件刚占了 25 分钟；这条测的是「成品能进摆摊计划」，不是耗时，把活动让开。 */
+    world.state.activity = null;
     await cookTool.handler({ action: 'workbench', recipe: 'wb_solar_zine', mode: 'store' });
     const woPlan = evaluateStallPlan(world.state, { item: '金城节气风物手抄小志', price: 52, stock: 1, freshVeg: false, category: 'writing' });
     assert.equal(woPlan.ok && woPlan.workOutputUsed === 1 && woPlan.cashCost === 2, true);

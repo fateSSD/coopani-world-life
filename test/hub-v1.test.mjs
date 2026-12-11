@@ -1727,9 +1727,12 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
     assert.ok(noodleDish && noodleDish.foodGain > 35 && noodleDish.funGain > 7);
     assert.equal(w.state.vitals.fun, 52, 'store 备菜时 craft_mood_bonus=2 应即时生效');
 
+    /* 2026-12-11 起做饭占时间；这条测的是面食增产，把活动让开。 */
+    w.state.activity = null;
     const potatoStore = await cookTool.handler({ action: 'cook', recipe: '椒盐烤土豆', mode: 'store' });
     assert.match(potatoStore.text, /做好了 2 份/, '非面食菜谱不应吃到 noodle_craft_bonus');
 
+    w.state.activity = null;
     const potatoEat = await cookTool.handler({ action: 'cook', recipe: '椒盐烤土豆', mode: 'eat' });
     const eatQualBonus = potatoEat.text.includes('【臻品】')
       ? 16

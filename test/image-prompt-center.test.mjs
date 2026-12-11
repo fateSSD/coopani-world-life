@@ -471,7 +471,7 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只
   try {
     seedCenter(dir);
     const w = await makeWorld(dir, { imagePromptSource: 'center', imageEnabled: true });
-    const mod = await import(`../web/panel-2.2.7.js?ipcui=${Date.now()}`);
+    const mod = await import(`../web/panel-2.2.8.js?ipcui=${Date.now()}`);
     const panels = mod.default.panels;
 
     // growth 最多展示 6 张只读预览卡 + 指引到相册与拍照

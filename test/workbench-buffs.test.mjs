@@ -51,6 +51,10 @@ function createFakeDom(docTitle = 'life') {
     get textContent() {
       return this._text + this.children.map((c) => c.textContent || '').join(' ');
     }
+    /* 面板渲染活动进度条时用 `querySelector`（真 DOM 有，这个桩原来只写了 All 版）。 */
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] ?? null;
+    }
     querySelectorAll(sel) {
       const m = /^\[([a-zA-Z0-9-]+)(?:="([^"]*)")?\]$/.exec(sel);
       const out = [];
@@ -228,6 +232,8 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       const stCheck = world.panelInvoke('career', 'snapshot');
       const craftRes = await cookTool.handler({ action: 'workbench', recipe: 'wb_music_lullaby_tape', mode: 'store' });
       assert.ok(craftRes.text.includes('声乐录编台'));
+      /* 上一件占了 40 分钟 —— 这条测的是产出与 Buff，不是耗时。 */
+      world.state.activity = null;
       const scoreRes = await cookTool.handler({ action: 'workbench', recipe: 'wb_music_score_booklet', mode: 'store' });
       assert.ok(scoreRes.text.includes('手抄装帧器乐独奏谱集'));
 
@@ -253,7 +259,7 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       assert.ok(portableOk.text.includes('夜间入睡基础消耗 -6%'));
 
       // 无头 DOM 验证面板 now / career（含 8 页签与 music_studio/art_atelier）/ library 新功能提示
-      const modUrl = new URL(`../web/panel-2.2.7.js?t=${Date.now()}`, import.meta.url).href;
+      const modUrl = new URL(`../web/panel-2.2.8.js?t=${Date.now()}`, import.meta.url).href;
       const g = globalThis;
       const prevWin = g.window;
       const prevDoc = g.document;
