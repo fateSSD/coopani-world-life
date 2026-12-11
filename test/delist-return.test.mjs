@@ -94,6 +94,8 @@ test('没有来源快照（现做现批）时如实说「没存货可退」，�
     unitCost: 15,
     totalCost: 60,
     usedPantry: 0,
+    /* 现做/现批在数据上唯一可靠的标记就是它 —— 没有 returnItems 也可能是「旧记录」，两回事。 */
+    freshMade: true,
     postedAt: NOW.toISOString(),
     expiresAt: NOW.toISOString(),
   });

@@ -2890,11 +2890,78 @@ export function applyVisitNeighbor(
  * 这里**倒着退**（后拿走的先退），退的是原来那一样东西、原来那份成本。
  * 现做现批的部分本来就来自早市，没有存货可退 —— 如实报出来，不假装退过。
  */
+
+/**
+ * 旧摊位记录（没有来源快照）的补救。
+ *
+ * 挂摊那一刻货已经从池子里取走，位置却没写下来 —— **原件找不回来**，
+ * 只能拿记录上还剩的信息做两件事：
+ *   ① 池子里还留着同名同类条目 → 按名称并回去（那就是同一件东西，数量补上）；
+ *   ② 没有同名条目 → 按 `unitCost × qty` 折成自有资金，回执如实说「折价补偿」。
+ * 两样都没有（成本为 0 且无同名库存）→ 什么都不补，让调用方报「找不回」。
+ */
+function compensateLegacyStallStock(
+  state: LifeState,
+  rec: StallRecord,
+  qty: number,
+  now: Date,
+): { merged: number; refunded: number; refundedQty: number; summary: string } {
+  const name = String(rec?.item ?? '').trim();
+  if (!name || qty <= 0) return { merged: 0, refunded: 0, refundedQty: 0, summary: '' };
+
+  const wo = (state.workOutputs ?? []).find((x) => x.name === name);
+  if (wo) {
+    for (let k = 0; k < qty; k++) {
+      addWorkOutput(state.workOutputs, {
+        jobId: wo.jobId,
+        jobName: wo.jobName,
+        domain: wo.domain,
+        name: wo.name,
+        quality: wo.quality,
+        qualityLabel: wo.qualityLabel,
+        value: wo.value,
+        createdAt: now.toISOString(),
+        ...(wo.nonResellable ? { nonResellable: true } : {}),
+      });
+    }
+    return { merged: qty, refunded: 0, refundedQty: 0, summary: `作品仓「${name}」×${qty}（按名称并回）` };
+  }
+
+  const dish = (state.cookedDishes ?? []).find((x) => x.name === name);
+  if (dish) {
+    dish.qty += qty;
+    return { merged: qty, refunded: 0, refundedQty: 0, summary: `成品菜「${name}」×${qty}（按名称并回）` };
+  }
+
+  const pan = (state.pantry ?? []).find((x) => x.name === name);
+  if (pan) {
+    pan.qty += qty;
+    return { merged: qty, refunded: 0, refundedQty: 0, summary: `储物篮「${name}」×${qty}（按名称并回）` };
+  }
+
+  const unitCost = Math.max(0, Math.round(Number(rec.unitCost) || 0));
+  const amount = Math.round(unitCost * qty);
+  if (amount > 0) {
+    creditWallet(state, amount, 'own', { countAsEarned: true });
+    return { merged: 0, refunded: amount, refundedQty: qty, summary: `按记录成本 ¥${amount} 折价补偿` };
+  }
+  return { merged: 0, refunded: 0, refundedQty: 0, summary: '' };
+}
+
 export function returnStallUnsoldStock(
   state: LifeState,
   rec: StallRecord,
   now: Date,
-): { returned: number; unreturnable: number; summary: string; alreadySettled?: boolean } {
+): {
+  returned: number;
+  unreturnable: number;
+  summary: string;
+  alreadySettled?: boolean;
+  /** 这一摊是**快照机制上线前**挂的旧记录 —— 原件位置当时没记，找不回来。 */
+  noSnapshot?: boolean;
+  /** 折成自有资金补偿的金额（旧记录、又没有同名库存可并回时才走这条）。 */
+  refunded?: number;
+} {
   /*
    * 这一笔已经结算过了（2026-12-11 复核挖出来的）。
    *
@@ -2913,7 +2980,37 @@ export function returnStallUnsoldStock(
   if (left <= 0 || !pools.length) {
     rec.stock = 0;
     rec.returnedAt = now.toISOString();
-    return { returned: 0, unreturnable: left, summary: '' };
+    /*
+     * 旧摊位记录（来源快照上线之前挂出去的）没有 `returnItems`。
+     *
+     * 挂摊那一刻货已经从池子里取走了，可"取的是哪一条"没写下来 ——
+     * **原件找不回来**。以前这里直接 `returned: 0` 就完事，回执还按「现做/现批」
+     * 解释（2026-12-11 反馈：丢的是【臻品】成品，那句"本来就没有存货可退"是错的）。
+     *
+     * 现在能确定的两件事都做：① 池子里还留着同名同类条目 → 按名称并回去；
+     * ② 并不了的，按记录里的成本折成自有资金补偿。两样都如实报出来，不假装退过。
+     */
+    if (left > 0) {
+      /*
+       * 先分清两件事（2026-12-11 反馈挖出来的更里一层）：
+       * 「现做/现批」和「旧记录缺快照」在数据上长得一样（都没有 `returnItems`），
+       * 但语义完全相反 —— 前者真的没有存货可退，后者**本来最该退回来**。
+       * `StallRecord.freshMade` 一直记着这件事，可之前没人读它，只凭「快照为空」下结论，
+       * 于是把丢掉的【臻品】成品说成了「现做/现批」。
+       */
+      if (rec.freshMade === true) {
+        return { returned: 0, unreturnable: left, summary: '' };
+      }
+      const done = compensateLegacyStallStock(state, rec, left, now);
+      return {
+        returned: done.merged,
+        unreturnable: left - done.merged - done.refundedQty,
+        summary: done.summary,
+        noSnapshot: true,
+        ...(done.refunded > 0 ? { refunded: done.refunded } : {}),
+      };
+    }
+    return { returned: 0, unreturnable: 0, summary: '' };
   }
   let rem = left;
   const parts: string[] = [];
@@ -2999,7 +3096,15 @@ export function delistStallRecord(
   state: LifeState,
   stallId: string,
   now: Date,
-): { ok: boolean; returned: number; unreturnable: number; summary: string; alreadySettled?: boolean } {
+): {
+  ok: boolean;
+  returned: number;
+  unreturnable: number;
+  summary: string;
+  alreadySettled?: boolean;
+  noSnapshot?: boolean;
+  refunded?: number;
+} {
   const id = String(stallId ?? '').trim();
   const rec = id ? state.stallRecords.find((r) => r && r.id === id) : undefined;
   const restored = rec

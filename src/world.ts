@@ -1788,12 +1788,32 @@ export class LifeWorld implements World {
    * 用户报的是「下架商品得退回仓库，不能凭空消失」—— 所以回执不能只说
    * 「摊位格已空出」，得说清退了几份、退回哪儿；确实退不了的那几份也要如实说。
    */
-  private stallReturnLine(r: { returned: number; unreturnable: number; summary: string; alreadySettled?: boolean }): string {
+  private stallReturnLine(r: {
+    returned: number;
+    unreturnable: number;
+    summary: string;
+    alreadySettled?: boolean;
+    noSnapshot?: boolean;
+    refunded?: number;
+  }): string {
     /* 已经结算过的摊位再点一次下架 —— 说清楚「不是没货，是不重复退」，别让人以为货丢了。 */
     if (r.alreadySettled) return '（这一摊之前已经下架结算过，不再重复退货）';
     const parts: string[] = [];
     if (r.returned > 0) parts.push(`未卖出的 ${r.returned} 份已退回仓库：${r.summary}`);
-    if (r.unreturnable > 0) parts.push(`另有 ${r.unreturnable} 份是现做/现批的，本来就没有存货可退`);
+    /*
+     * 「没快照」和「现做/现批」是两件不同的事，不能共用一句话（2026-12-11 反馈：
+     * 丢的是【臻品】级成品，回执却说"本来就没有存货可退"—— 那句对作品仓、成品菜完全错）。
+     */
+    if (r.noSnapshot) {
+      if (r.refunded && r.refunded > 0) {
+        parts.push(`这条是来源快照上线前挂的旧摊位，原件位置当时没记下来 —— 已按记录成本折 ¥${r.refunded} 补进自有资金`);
+      }
+      if (r.unreturnable > 0) {
+        parts.push(`另有 ${r.unreturnable} 份因为这条是旧摊位记录、没有来源快照，退不回原件`);
+      }
+    } else if (r.unreturnable > 0) {
+      parts.push(`另有 ${r.unreturnable} 份是现做/现批的，本来就没有存货可退`);
+    }
     return parts.length ? `（${parts.join('；')}）` : '';
   }
 
@@ -12136,9 +12156,17 @@ export class LifeWorld implements World {
           const backPanel = delistStallRecord(this.state, listingId, now);
           this.saveDeliveredState();
           this.broadcastLife(now);
+          /*
+           * 不要无脑打 ✓（2026-12-11）：本地台账里没有这一摊的记录、或者有货没退回来时，
+           * 一个绿钩会让人以为"货都回来了"。只有真的没留下东西（或因旧记录已折价补偿过）才打钩。
+           */
+          const clean = backPanel.ok && (backPanel.returned + (backPanel.unreturnable ?? 0) > 0
+            ? backPanel.unreturnable === 0
+            : true);
           return {
             ok: true,
-            message: `已下架该摊位余货 ✓${this.stallReturnLine(backPanel)}`,
+            message: `已下架该摊位余货${clean ? ' ✓' : ''}${this.stallReturnLine(backPanel)}`
+              + (backPanel.ok ? '' : '（本地台账里没有这一摊的来源记录，余货没法自动退回）'),
             ...marketPayload(),
           };
         }
