@@ -7803,7 +7803,7 @@ export class LifeWorld implements World {
             description: 'booth 档位：prime(¥120/7天) / flagship(¥260/7天)，不填查报价。',
           },
           item: { type: 'string', description: '商品名（不填查摊位与备料）。' },
-          price: { type: 'number', description: '单价（1–999，菜谱菜可省）。' },
+          price: { type: 'number', description: '单价（1–999 整数）：联机鲸市按鲸计，元世界按元计；菜谱菜可省。' },
           stock: { type: 'number', description: '份数（1–99，默认 3）。' },
           category: {
             type: 'string',
