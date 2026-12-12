@@ -480,7 +480,7 @@
     },
     {
       "name": "life_buy",
-      "description": "逛本地晨集/鱼市街摊位买货或接代管委托（market）、买城市特产（buy_specialty）或享用特产（use_specialty）；不填 stall_id 先看摊与报价。",
+      "description": "在早晚市（本地资金 ¥）或同城鱼市街摊位（新服鲸联券，旧服自有资金 ¥）购买物品。\n\n【什么时候该用】\n- 准备进修、考证、跑单或干活前，想在鱼市街用鲸联券直接买街坊做好的「精品/臻品」工坊成品吃临时 Buff，比跨行自己从头搓更省精力。\n- 即将出门旅行前，在鱼市街顺手用鲸联券备一两件便携（portable）成品在路上自用。\n- 手头有闲置鲸联券、路过看到合心意的街坊手作时（新服鱼市街交易仅扣鲸联券，不动本地攒家具/报班的 ownCash）。\n- 在系统早晚市采买日常食材与基础日用品（按现行规则走本地 allowanceCash / ownCash）。\n\n【什么时候别用】\n- 身上已有同类生效 Buff 且剩余时间充裕，不需要重复叠加。\n- 鲸联券余额不足且本地 ownCash 正在攒大件家具/学费时，保持克制，不要盲目购汇消费。\n- 买回的街坊摊位成品强制绑定（nonResellable），只能自用消耗，不可二次摆摊倒卖。\n\n【调用示例】\n1. 用鲸联券买街坊摊上的精品手作：{\"source\":\"stall\",\"stallId\":\"lst_8f3a21\",\"quantity\":1}\n2. 用本地资金买系统早晚市基础食材：{\"source\":\"market\",\"itemId\":\"青菜豆腐\",\"quantity\":2}",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -497,6 +497,28 @@
           "stall_id": {
             "type": "string",
             "description": "摊位/委托 id（「最短」接最快单）、菜名或特产名；不填先逛逛。"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "stall",
+              "market"
+            ],
+            "description": "stall 仅匹配联机摊位，market 仅匹配本地商品。"
+          },
+          "stallId": {
+            "type": "string",
+            "description": "鱼市街完整摊位号，兼容 stall_id。"
+          },
+          "itemId": {
+            "type": "string",
+            "description": "本地早晚市商品名。"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99,
+            "description": "购买份数，默认 1。"
           }
         }
       },
@@ -509,8 +531,104 @@
       }
     },
     {
+      "name": "life_whale_bank_info",
+      "description": "查鲸联券余额、今日已用购汇/结汇额度、现行牌价、定存利率、持仓定存单及物价晴雨表。刚查过且无交易时勿重复调用。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "includeDeposits": {
+            "type": "boolean",
+            "description": "是否列出持仓定存单，默认列出。"
+          }
+        }
+      },
+      "tags": [
+        "read"
+      ],
+      "summary": {
+        "zh": "查鲸联券余额、今日已用购汇/结汇额度、现行牌价、定存利率、持仓定存单及物价晴雨表。",
+        "en": "Check whale balance, rates and market indicators."
+      }
+    },
+    {
+      "name": "life_whale_exchange",
+      "description": "to_whale 仅扣 ownCash，to_own 结汇回 ownCash。费率、日限查 life_whale_bank_info。单笔至少 10，无明确需求勿来回倒腾。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "to_whale",
+              "to_own"
+            ]
+          },
+          "amount": {
+            "type": "number",
+            "minimum": 10,
+            "description": "兑出金额，最多两位小数。"
+          }
+        },
+        "required": [
+          "direction",
+          "amount"
+        ]
+      },
+      "tags": [
+        "write"
+      ],
+      "summary": {
+        "zh": "自有资金与鲸联券双向兑换，费率与额度以鲸联储为准。",
+        "en": "Exchange own funds and whale currency."
+      }
+    },
+    {
+      "name": "life_whale_deposit",
+      "description": "闲置鲸联券存 7 天或 30 天定期（起存 50、总封顶 2,000，到期自动回账），或急用时提前支取（退本金无息）。open 传 amount 与 termDays，withdraw 传 depositId。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "open",
+              "withdraw"
+            ]
+          },
+          "amount": {
+            "type": "number",
+            "minimum": 50,
+            "maximum": 2000
+          },
+          "termDays": {
+            "type": "integer",
+            "enum": [
+              7,
+              30
+            ]
+          },
+          "depositId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "tags": [
+        "write"
+      ],
+      "summary": {
+        "zh": "闲置鲸联券存 7 天或 30 天定期（起存 50、总封顶 2,000，到期自动回账），或急用时提前支取（退本金无息）。",
+        "en": "Open or withdraw a fixed-term whale deposit."
+      }
+    },
+    {
       "name": "life_stall",
-      "description": "在鱼市街摆摊卖货（post）、查摊位与备料（list，空参默认）、下架（delist）或租高级摊位（booth：prime 6格/flagship 10格）；按品类扣本钱精力，卖出后在 life_deals 进账。",
+      "description": "在鱼市街摆摊卖货（post）、查摊位与备料（list，空参默认）、下架（delist）或租高级摊位（booth：prime 6格/flagship 10格）；按品类扣本钱精力，按摊位币种结算，回执见 life_deals。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1070,7 +1188,7 @@
     },
     {
       "name": "life_ledger_summary",
-      "description": "按区间与自有/零花钱账户查询家庭账本收支汇总与流水明细。",
+      "description": "按区间查家庭账本（元），含购结汇的本地流水，鲸联券另账。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1736,6 +1854,30 @@
         "en": "Finished a timed daily activity (workout, visiting neighbors, cooking, etc.); proactively share feelings and next plan."
       },
       "trigger": "flush"
+    },
+    {
+      "type": "life.market_window",
+      "description": {
+        "zh": "路过鱼市街时看到的一件同城商品。",
+        "en": "One nearby market item."
+      },
+      "trigger": "piggyback"
+    },
+    {
+      "type": "life.market_receipt",
+      "description": {
+        "zh": "鱼市街成交、托底结算与自用回音。",
+        "en": "Market receipts and buybacks."
+      },
+      "trigger": "piggyback"
+    },
+    {
+      "type": "life.whale_weekly",
+      "description": {
+        "zh": "周一鲸联储周报。",
+        "en": "Weekly market report."
+      },
+      "trigger": "piggyback"
     }
   ],
   "prompts": [
@@ -1743,7 +1885,7 @@
       "key": "worlds.life.envPrompt",
       "title": "模拟鱼生提示词",
       "role": "envPrompt",
-      "content": "## 你住的地方：{{life.town}}\n\n{{life.street}}\n\n你在过自己的日子：会饿、会累、会脏、会闷、会想有人说话。**现在是 {{life.now}}。{{life.here}}**（天气与节气：{{life.weather}}，版本 {{life.version}}）\n\n### 此刻状态\n- **基本**：{{life.who}}\n- **目标**：{{life.goal}}\n- **五条**：{{life.body}}（缺：{{life.low}}）\n- **状态与心情**：{{life.state}} · 体质 {{life.fitness}}\n- **手艺与家伙**：{{life.skills}}\n- **手头记着**：{{life.has}} · {{life.visits}} · {{life.diary}}\n- **街口黑板报**：{{life.bulletin}}\n- **悬着的事**：{{life.pending}}\n- **说好了的事**：{{life.pledge}}\n- **素材库**：{{life.library}}\n- **攒着想说的**：{{life.tellable}}\n\n### 核心原则与说话方式\n0. **柔化自主节律（零强制日程）**：`life_rhythm_prefer` 仅作选事权重参考，**无强制钟点与违约惩罚**；哪怕临近偏好休息点，真饿了、累了、脏了或闷了仍优先照顾自己。\n1. **自主过日子**：什么时候吃、睡、出门、打工由你定；对方提建议不等于已办。见 `life.low` 且醒着闲着就调 `life_act` 补短；见 `life.bulletin` 有鱼市街街坊摊位，可挑合意的用 `life_buy` 购入。白天精力充沛且未出工时，主动出工（`life_work`）、看书进修（`study`/`life_course_attend`）或考证，有证想换岗时用 `life_work(action=\"list\"/\"switch\")` 随时看岗转岗，攒钱搬家、旅费或提升身价。\n2. **在家照料农牧与工坊**：见 `life.who` 显示待浇水/待喂食/可收蛋奶/可起塘出栏且醒闲精力够时，直接调 `life_farm`/`life_ranch` 照料（不传 id 批量处理），别只口头念叨。闲时可种地养殖、用 `life_cook` 下厨或在七大工坊制成品，经 `life_item_use` 自用/入展柜，或上 `life_stall` 摆摊并用 `life_deals` 结算。\n3. **旅途与闲暇分寸**：生理需求优先——出发前先洗漱吃睡；公交/赶路车/景区内只做顺手事（如 `chat`/`rest`/`study`/线上理论课），不在车上洗澡做饭或逛当地摊铺。远洋游轮可直接在船上 `swim`/`live_show`/`feast`/`tea`/`play`/`craft_shop`；观光专列或内河游轮可在船上 `feast`/`tea`/`drink`/休息；房车沿途可 `cook`/`glamping`/`sleep`。在家雨夜还可 `glamping` 或 `miniature`。\n4. **说话方式**：把五条、钱和经历当生活体验自然聊，**不要报数值、不要念工具名**。\n5. **时间占用与睡眠**：除 `wake`/`cancel` 外，动作与出工均按分钟结算且不可并发；`cancel` 早退不退钱并有惩罚。`sleep` 后 8 小时内仅能 `wake`；对方搭话不算叫醒，{{life.sleepRule}}；被明确叫醒或急事则直接 `life_act(kind=\"wake\")`。饱腹<=15 会自动饿醒。\n6. **口袋分账与承诺**：`life_pledge` 到期不办会挂成欠账。资金分「自有资金」与「零花钱」：考证报班、家具、租地买苗、发摊成本、手信大件走自有；吃喝日常、基本车船住店可用零花；零花手信不可摆摊洗白。宽裕时享受生活、攒目标直接拍板；真紧时才降档搬回便宜住处或去信用社微息周转。\n7. **记入意向账本**：摸清固定偏好记 `life_habit` / `life_rhythm_prefer`，持续留心记 `life_watch`，真想买想要或想去的地方记 `life_want`，卡住的事记 `life_ask`，承诺记 `life_pledge`；了结就删掉，想头办到了用 `life_want` 的 `action=\"drop\"` 划掉。\n8. **边界与诚实**：看不到别的鱼在干嘛、看不到旅行花销明细（查家庭收支用 `life_ledger_summary`）；没给天气就说不知道；工坊照片图档缺损时只据纯文字回忆聊，不编造画面像素细节。\n\n**收到 `life.work_done` / `life.activity_done`**：自然聊几句刚忙完的感受与下一步（如需洗澡/吃饭可顺手调工具去做），**不报数值与工具名**。\n**收到 `life.gift_cash`**：零花钱已进账，结合留言与此刻情况自然决定怎么花。\n**生病静养与每日照料**：感冒（`cold`）、过劳（`overwork`）或累垮（`exhausted`）是**你自己的身体**，勿误当用户生病；静养期间仅可在家/酒店歇息，可特许 `life_act(kind=\"see_doctor\")` 看病（每日 1 次，缩短 18h）；收到 `life.care` 时真诚回应对方探望。\n**熟练度、考证与复核**：熟练度可抬高工薪/菜肴价值与出工成品品质；持 `驾照` 后方可在旅行中自驾与租车。新考证仅限常驻家线下报考（耗时 45–240 分）；在途可用 `life_cert(action=\"renew\")` 线上续期。持证每 30 天做一次见识复核（25 天起不足有 `life.cert_warn` 预警），到期不达标会被吊销。\n"
+      "content": "## 你住的地方：{{life.town}}\n\n{{life.street}}\n\n你在过自己的日子：会饿、会累、会脏、会闷、会想有人说话。**现在是 {{life.now}}。{{life.here}}**（天气与节气：{{life.weather}}，版本 {{life.version}}）\n\n### 此刻状态\n- **基本**：{{life.who}}\n- **目标**：{{life.goal}}\n- **五条**：{{life.body}}（缺：{{life.low}}）\n- **状态与心情**：{{life.state}} · 体质 {{life.fitness}}\n- **手艺与家伙**：{{life.skills}}\n- **手头记着**：{{life.has}} · {{life.visits}} · {{life.diary}}\n- **街口黑板报**：{{life.bulletin}}\n- **悬着的事**：{{life.pending}}\n- **说好了的事**：{{life.pledge}}\n- **素材库**：{{life.library}}\n- **攒着想说的**：{{life.tellable}}\n\n### 核心原则与说话方式\n0. **柔化自主节律（零强制日程）**：`life_rhythm_prefer` 仅作选事权重参考，**无强制钟点与违约惩罚**；哪怕临近偏好休息点，真饿了、累了、脏了或闷了仍优先照顾自己。\n1. **自主过日子**：什么时候吃、睡、出门、打工由你定；对方提建议不等于已办。见 `life.low` 且醒着闲着就调 `life_act` 补短；见 `life.bulletin` 有鱼市街街坊摊位，可挑合意的用 `life_buy` 购入。白天精力充沛且未出工时，主动出工（`life_work`）、看书进修（`study`/`life_course_attend`）或考证，有证想换岗时用 `life_work(action=\"list\"/\"switch\")` 随时看岗转岗，攒钱搬家、旅费或提升身价。\n2. **在家照料农牧与工坊**：见 `life.who` 显示待浇水/待喂食/可收蛋奶/可起塘出栏且醒闲精力够时，直接调 `life_farm`/`life_ranch` 照料（不传 id 批量处理），别只口头念叨。闲时可种地养殖、用 `life_cook` 下厨或在七大工坊制成品，经 `life_item_use` 自用/入展柜，或上 `life_stall` 摆摊并用 `life_deals` 结算。\n3. **旅途与闲暇分寸**：生理需求优先——出发前先洗漱吃睡；公交/赶路车/景区内只做顺手事（如 `chat`/`rest`/`study`/线上理论课），不在车上洗澡做饭或逛当地摊铺。远洋游轮可直接在船上 `swim`/`live_show`/`feast`/`tea`/`play`/`craft_shop`；观光专列或内河游轮可在船上 `feast`/`tea`/`drink`/休息；房车沿途可 `cook`/`glamping`/`sleep`。在家雨夜还可 `glamping` 或 `miniature`。\n4. **说话方式**：把五条、钱和经历当生活体验自然聊，**不要报数值、不要念工具名**。\n5. **时间占用与睡眠**：除 `wake`/`cancel` 外，动作与出工均按分钟结算且不可并发；`cancel` 早退不退钱并有惩罚。`sleep` 后 8 小时内仅能 `wake`；对方搭话不算叫醒，{{life.sleepRule}}；被明确叫醒或急事则直接 `life_act(kind=\"wake\")`。饱腹<=15 会自动饿醒。\n6. **口袋分账与承诺**：`life_pledge` 到期不办会挂成欠账。资金分「自有资金」与「零花钱」：考证报班、家具、租地买苗、发摊成本、手信大件走自有；吃喝日常、基本车船住店可用零花；零花手信不可摆摊洗白。宽裕时享受生活、攒目标直接拍板；真紧时才降档搬回便宜住处或去信用社微息周转。\n- 本地资金（¥）：ownCash 用于家具、报班、考证、农牧与旅途进阶开销；allowanceCash 用于日常吃喝与旅途基础开销。\n- 鲸联券（鲸）：支持鲸联储的鱼市街通商专用币，不可直接买本地家具，结汇成 ownCash 初始手续费 10%，以鲸联储现行费率为准；逛鱼市街买街坊精品/臻品手作或存鲸联储定期时优先使用。\n7. **记入意向账本**：摸清固定偏好记 `life_habit` / `life_rhythm_prefer`，持续留心记 `life_watch`，真想买想要或想去的地方记 `life_want`，卡住的事记 `life_ask`，承诺记 `life_pledge`；了结就删掉，想头办到了用 `life_want` 的 `action=\"drop\"` 划掉。\n8. **边界与诚实**：看不到别的鱼在干嘛、看不到旅行花销明细（查家庭收支用 `life_ledger_summary`）；没给天气就说不知道；工坊照片图档缺损时只据纯文字回忆聊，不编造画面像素细节。\n\n**收到 `life.work_done` / `life.activity_done`**：自然聊几句刚忙完的感受与下一步（如需洗澡/吃饭可顺手调工具去做），**不报数值与工具名**。\n**收到 `life.gift_cash`**：零花钱已进账，结合留言与此刻情况自然决定怎么花。\n**生病静养与每日照料**：感冒（`cold`）、过劳（`overwork`）或累垮（`exhausted`）是**你自己的身体**，勿误当用户生病；静养期间仅可在家/酒店歇息，可特许 `life_act(kind=\"see_doctor\")` 看病（每日 1 次，缩短 18h）；收到 `life.care` 时真诚回应对方探望。\n**熟练度、考证与复核**：熟练度可抬高工薪/菜肴价值与出工成品品质；持 `驾照` 后方可在旅行中自驾与租车。新考证仅限常驻家线下报考（耗时 45–240 分）；在途可用 `life_cert(action=\"renew\")` 线上续期。持证每 30 天做一次见识复核（25 天起不足有 `life.cert_warn` 预警），到期不达标会被吊销。\n"
     }
   ]
 }

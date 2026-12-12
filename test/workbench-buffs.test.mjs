@@ -155,13 +155,13 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
     assert.equal(s.activeItemBuffs.length, 1);
     assert.equal(s.activeItemBuffs[0].buffId, 'wb_music_lullaby_tape');
 
-    // 2. 再听同槽 media_read 黑胶唱片(传世 exquisite, 原72h -> +50% = 108h) -> 覆盖不叠加仍 1 槽
+    // 2. 再听同槽 media_read 黑胶唱片(传世 exquisite, 原72h -> 2倍 = 144h) -> 覆盖不叠加仍 1 槽
     const t1 = new Date(t0.getTime() + 60_000);
     const u2 = applyUseWorkOutput(s, 'w-music-symph', 'enjoy', t1);
     assert.equal(u2.ok, true);
     assert.equal(s.activeItemBuffs.length, 1);
     assert.equal(s.activeItemBuffs[0].buffId, 'wb_music_city_symphony');
-    assert.equal(Math.round((s.activeItemBuffs[0].expiresAtMs - t1.getTime()) / 3_600_000), 108);
+    assert.equal(Math.round((s.activeItemBuffs[0].expiresAtMs - t1.getTime()) / 3_600_000), 144);
 
     // 3. 加用 aroma_drink（节气茶盒 精品 48h -> 72h）-> 共 2 槽
     const t2 = new Date(t1.getTime() + 60_000);
@@ -255,11 +255,17 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       const nonPortableTry = await useTool.handler({ mode: 'enjoy', item_id: '手抄装帧器乐独奏谱集' });
       assert.ok(nonPortableTry.text.includes('未带便携标记'));
 
+      const tape = world.state.workOutputs.find(w => w.jobId === 'wb_music_lullaby_tape');
+      assert.ok(tape);
+      const expected = { common: 6, good: 6, fine: 6.6, exquisite: 7.2 }[tape.quality];
+      assert.ok(expected);
       const portableOk = await useTool.handler({ mode: 'enjoy', item_id: '黄河晚风民谣小样磁带' });
-      assert.ok(portableOk.text.includes('夜间入睡基础消耗 -6%'));
+      const active = world.state.activeItemBuffs.find((b) => b.buffId === 'wb_music_lullaby_tape');
+      assert.equal(active.modifiers.nightDecayRelief, Number((expected / 100).toFixed(3)));
+      assert.ok(portableOk.text.includes(`夜间衰减 -${expected}%`));
 
       // 无头 DOM 验证面板 now / career（含 8 页签与 music_studio/art_atelier）/ library 新功能提示
-      const modUrl = new URL(`../web/panel-2.2.10.js?t=${Date.now()}`, import.meta.url).href;
+      const modUrl = new URL(`../web/panel-2.2.12.js?t=${Date.now()}`, import.meta.url).href;
       const g = globalThis;
       const prevWin = g.window;
       const prevDoc = g.document;

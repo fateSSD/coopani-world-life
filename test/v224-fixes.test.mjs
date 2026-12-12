@@ -292,7 +292,7 @@ test('v2.2.4 #2：工坊市场卡片支持停用/启用与两步确认卸载', a
     globalThis.document = doc;
     globalThis.window = { document: doc, innerWidth: 1280, innerHeight: 800 };
 
-    const panelMod = await import(`../web/panel-2.2.10.js?v224ws=${Date.now()}`);
+    const panelMod = await import(`../web/panel-2.2.12.js?v224ws=${Date.now()}`);
     const panels = panelMod.default.panels;
     const root = doc.createElement('div');
     doc.body.append(root);
@@ -456,7 +456,7 @@ test('v2.2.4 #3 & #4：成品品质标签、悬停明细浮层、下拉栏/点�
     globalThis.document = doc;
     globalThis.window = { document: doc, innerWidth: 1280, innerHeight: 800 };
 
-    const panelMod = await import(`../web/panel-2.2.10.js?v224ui=${Date.now()}`);
+    const panelMod = await import(`../web/panel-2.2.12.js?v224ui=${Date.now()}`);
     const panels = panelMod.default.panels;
     const root = doc.createElement('div');
     doc.body.append(root);

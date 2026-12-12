@@ -134,13 +134,46 @@ export function normActiveItemBuffs(raw: unknown, nowMs?: number): ActiveItemBuf
   return nowMs !== undefined ? pruneExpiredItemBuffs(out, tCheck) : out.slice(-MAX_ACTIVE_ITEM_BUFFS);
 }
 
-/** 四档品质时效系数：精良(fine) / 传世(exquisite) 延长 +50%。 */
-export function resolveItemBuffDurationHours(baseHours: number, quality: OutputQualityId): number {
+type BuffQuality = OutputQualityId | 'normal' | 'masterwork';
+const durationRates = { common: 1, normal: 1, good: 1.25, fine: 1.5, exquisite: 2, masterwork: 2 };
+
+export function resolveItemBuffDurationHours(baseHours: number, quality: BuffQuality): number {
   const b = Math.max(1, Number.isFinite(baseHours) ? baseHours : 24);
-  if (quality === 'fine' || quality === 'exquisite') {
-    return Math.round(b * 1.5);
+  return Math.round(b * (durationRates[quality] ?? 1));
+}
+
+const modifierLabels: Record<string, string> = {
+  decayRelief: '基础衰减', nightDecayRelief: '夜间衰减', heatDecayRelief: '酷暑衰减',
+  loadRelief: '整体负荷', knowledgeEfficiency: '学识效率', craftQualityBonus: '品质出率',
+  gloomResist: '郁闷抗性', coldNegativeResist: '防寒抗性', competitionBonus: '比赛表现',
+  inspirationBonus: '灵感', stallSpeedBonus: '摆摊速度', travelFatigueRelief: '旅途疲劳',
+  streakFocusRelief: '专注负荷', streakWristRelief: '手腕负荷', streakSocialRelief: '社交负荷',
+  streakPhysicalRelief: '体力负荷', graceBonusHours: '宽限', walkCozyBonus: '散步惬意',
+  writingCozyBonus: '写作惬意', wakeCozyBonus: '醒来惬意', know_cooking: '烹饪学识',
+  know_agri: '农牧学识', know_art: '美术学识', know_music: '音乐学识', know_craft: '手作学识', know_general: '通识',
+};
+
+/** 从同一份配方计算预览和实际入槽值，已生效的存档不二次放大。 */
+export function qualityBuff(spec: WorkbenchItemBuffSpec, quality: BuffQuality): WorkbenchItemBuffSpec {
+  const factor = quality === 'fine' ? 1.1 : quality === 'exquisite' || quality === 'masterwork' ? 1.2 : 1;
+  const modifiers: Record<string, number> = {};
+  const parts: string[] = [];
+  for (const [key, raw] of Object.entries(spec.modifiers)) {
+    const cap = key === 'nightDecayRelief' ? MERGED_GLOBAL_CAPS.decayRelief
+      : Object.hasOwn(MERGED_GLOBAL_CAPS, key) ? MERGED_GLOBAL_CAPS[key as keyof typeof MERGED_GLOBAL_CAPS] : Infinity;
+    const value = Math.min(cap, Number((raw * factor).toFixed(6)));
+    modifiers[key] = value;
+    const flat = key.endsWith('CozyBonus') || key === 'graceBonusHours';
+    const amount = Number(((key.endsWith('Relief') ? -1 : 1) * value * (flat ? 1 : 100)).toFixed(3));
+    parts.push(`${modifierLabels[key] ?? key} ${amount > 0 ? '+' : ''}${amount}${flat ? (key === 'graceBonusHours' ? 'h' : '') : '%'}`);
   }
-  return Math.round(b);
+  return { ...spec, durationHours: resolveItemBuffDurationHours(spec.durationHours, quality),
+    modifiers, summary: parts.join('，') || spec.summary };
+}
+
+export function previewEffect(effect: WorkbenchItemEffect, quality: OutputQualityId): WorkbenchItemEffect {
+  return { ...effect, moodDelta: scaleItemMoodDelta(effect.moodDelta, quality),
+    ...(effect.buff ? { buff: qualityBuff(effect.buff, quality) } : {}) };
 }
 
 /**

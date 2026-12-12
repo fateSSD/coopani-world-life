@@ -30,14 +30,17 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
 
     const tools = world.tools();
     const names = new Set(tools.map((t) => t.name));
-    assert.equal(tools.length, 33, `默认配置工具数应为 33，实际：${tools.length}`);
+    assert.equal(tools.length, 36, `默认配置工具数应为 36，实际：${tools.length}`);
     assert.equal(names.has('life_library'), false, '默认应不注册 life_library');
     assert.equal(names.has('life_prompt_modules'), false, '默认应不注册 life_prompt_modules');
     assert.equal(names.has('life_photo'), true, '默认必须保留 life_photo');
 
     const payload = JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
     const toolsTok = estTokens(payload);
-    assert.ok(payload.length <= 17_000, `toolsPayload 字符数超标：${payload.length}`);
+    // 只给新三件工具和 life_buy 定稿增加字符额度，原有工具和总 Token 上限不变。
+    const rest = tools.filter(t => !t.name.startsWith('life_whale_') && t.name !== 'life_buy');
+    assert.ok(JSON.stringify(rest.map(({ name, description, parameters }) => ({ name, description, parameters }))).length <= 17_000);
+    assert.ok(payload.length <= 19_000, `toolsPayload 字符数超标：${payload.length}`);
     assert.ok(toolsTok <= 6_600, `toolsPayload 估算 Token 超标：${toolsTok}`);
 
     const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
@@ -80,13 +83,13 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
     rmSync(dir, { recursive: true, force: true });
   }
 
-  // 开启 allowModelManageMedia: true 时恢复 35 工具
+  // 开启 allowModelManageMedia: true 时恢复 38 工具
   const dir2 = mkdtempSync(join(tmpdir(), 'life-tok-on-'));
   try {
     const worldOn = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true }, dataDir: dir2, botName: '大肥鱼' });
     const onTools = worldOn.tools();
     const onNames = new Set(onTools.map((t) => t.name));
-    assert.equal(onTools.length, 35, `开启后工具数应为 35，实际：${onTools.length}`);
+    assert.equal(onTools.length, 38, `开启后工具数应为 38，实际：${onTools.length}`);
     assert.equal(onNames.has('life_library'), true);
     assert.equal(onNames.has('life_prompt_modules'), true);
   } finally {

@@ -33,6 +33,7 @@
  */
 import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { normWhale } from './whale.ts';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
 import { type JobDef, findJob, mergeJobList, defaultJob, certOf, certPrepScore, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
@@ -775,6 +776,7 @@ export interface LifeState {
   /** 最近一次向 `/town/join` 报到的本地日期（按天去重）。 */
   lastJoinedTownAt?: string;
   /** Hub v1 模式当前驻留城镇 ID（面板迁居后跨重启持久化）。 */
+  whale?: import('./whale.ts').WhaleState;
   hubTownId?: string;
   /**
    * 当前驻留城镇的显示名。
@@ -1394,7 +1396,10 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       count: Math.max(1, Math.round(Number(o.count) || 1)),
       createdAt: typeof o.createdAt === 'string' ? o.createdAt : '',
       ...(o.lockedInCabinet === true ? { lockedInCabinet: true } : {}),
-      ...(o.nonResellable === true ? { nonResellable: true } : {}),
+      ...(o.nonResellable === true || o.orderId ? { nonResellable: true } : {}),
+      ...(typeof o.makerName === 'string' ? { makerName: o.makerName } : {}),
+      ...(typeof o.orderId === 'string' ? { orderId: o.orderId } : {}),
+      ...(o.usedReceipt === true ? { usedReceipt: true } : {}),
       ...(o.archived === true ? { archived: true } : {}),
     });
   }
@@ -1405,7 +1410,9 @@ export function addWorkOutput(
   list: WorkOutputItem[],
   item: Omit<WorkOutputItem, 'id' | 'count'>,
 ): WorkOutputItem {
-  const hit = list.find((x) => x.jobId === item.jobId && x.name === item.name && x.quality === item.quality);
+  const hit = list.find((x) => x.jobId === item.jobId && x.name === item.name && x.quality === item.quality
+    && Boolean(x.nonResellable) === Boolean(item.nonResellable) && x.orderId === item.orderId
+    && x.makerName === item.makerName && !x.lockedInCabinet);
   if (hit) {
     hit.count += 1;
     hit.value = Math.max(hit.value, item.value);
@@ -2098,6 +2105,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     shift: normShift(s.shift),
     freshVegUntil: typeof s.freshVegUntil === 'string' ? s.freshVegUntil : '',
     lastJoinedTownAt: typeof s.lastJoinedTownAt === 'string' ? s.lastJoinedTownAt : '',
+    ...(s.whale !== undefined ? { whale: normWhale(s.whale) } : {}),
     hubTownId: typeof s.hubTownId === 'string' ? s.hubTownId.trim() : '',
     hubTownName: typeof s.hubTownName === 'string' ? s.hubTownName.trim() : '',
     workshopTownId: typeof s.workshopTownId === 'string' ? s.workshopTownId.trim() : '',
@@ -3143,7 +3151,7 @@ export function settleStallAutoBuybacks(
   state.noticeBoard = normNoticeBoard(state.noticeBoard, nowMs);
 
   for (const rec of state.stallRecords) {
-    if (!rec || rec.stock <= 0 || rec.nonResellable || rec.soldOffline) continue;
+    if (!rec || rec.stock <= 0 || rec.nonResellable || rec.soldOffline || rec.payCurrency === 'whale') continue;
     const listedAtMs = rec.listedAtMs ?? (Date.parse(rec.postedAt) || nowMs);
     const limitHours = rec.autoBuybackHours ?? 72;
     if (nowMs - listedAtMs < limitHours * 3_600_000) continue;

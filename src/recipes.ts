@@ -46,7 +46,7 @@ import {
   formatEffectSummary,
   normActiveItemBuffs,
   pruneExpiredItemBuffs,
-  resolveItemBuffDurationHours,
+  qualityBuff, previewEffect,
   resolveJobOutputEffect,
   scaleItemMoodDelta,
   type ActiveItemBuff,
@@ -870,7 +870,9 @@ export function addWorkOutputEntry(
   outputs: WorkOutputItem[],
   item: Omit<WorkOutputItem, 'id' | 'count'>,
 ): WorkOutputItem {
-  const hit = outputs.find((x) => x.jobId === item.jobId && x.name === item.name && x.quality === item.quality);
+  const hit = outputs.find((x) => x.jobId === item.jobId && x.name === item.name && x.quality === item.quality
+    && Boolean(x.nonResellable) === Boolean(item.nonResellable) && x.orderId === item.orderId
+    && x.makerName === item.makerName && !x.lockedInCabinet);
   if (hit) {
     hit.count += 1;
     hit.value = Math.max(hit.value, item.value);
@@ -1866,7 +1868,8 @@ function applyWorkbenchItemEffectToState(
 
   let buffNote = '';
   if (effect.buff) {
-    const durH = resolveItemBuffDurationHours(effect.buff.durationHours, quality);
+    const buff = qualityBuff(effect.buff, quality);
+    const durH = buff.durationHours;
     const nextBuff: ActiveItemBuff = {
       buffId: effect.buff.buffId,
       itemId,
@@ -1875,12 +1878,12 @@ function applyWorkbenchItemEffectToState(
       quality,
       appliedAtMs: nowMs,
       expiresAtMs: nowMs + durH * 3_600_000,
-      modifiers: { ...effect.buff.modifiers },
-      summary: effect.buff.summary,
+      modifiers: buff.modifiers,
+      summary: buff.summary,
     };
     const res = applyActiveItemBuff(state.activeItemBuffs, nextBuff, nowMs);
     state.activeItemBuffs = res.nextBuffs;
-    buffNote = `[${durH}h 生效] ${effect.buff.summary}${res.replaced ? `（已替换旧状态「${res.replaced.itemName}」）` : ''}`;
+    buffNote = `[${durH}h 生效] ${buff.summary}${res.replaced ? `（已替换旧状态「${res.replaced.itemName}」）` : ''}`;
 
     if (state.knowledgeSystem) {
       for (const dom of ['cooking', 'agri', 'craft', 'music', 'art', 'general'] as const) {
@@ -2301,6 +2304,7 @@ export function applyUseWorkOutput(
   const eff = resolveWorkOutputEffect(wo, opts.customWorkbench);
 
   if (mode === 'cabinet') {
+    if (wo.makerName && wo.nonResellable) return { ok: false, mode, reason: '街坊手作仅限自用，不能入柜。' };
     if (opts.inTrip) {
       return { ok: false, mode, reason: '人在旅途中没法往家里客厅荣誉展示柜放摆件，回家后再安放。' };
     }
@@ -2404,11 +2408,11 @@ export function enrichWorkOutputForUi(
   wo: WorkOutputItem,
   customWorkbench?: readonly WorkbenchRecipeDef[],
 ): UiWorkOutputItem {
-  const eff = resolveWorkOutputEffect(wo, customWorkbench);
+  const eff = previewEffect(resolveWorkOutputEffect(wo, customWorkbench), wo.quality);
   const qualityMeta = OUTPUT_QUALITY_META[wo.quality] ?? OUTPUT_QUALITY_META.common;
   const buffSlot = eff.buff?.slot ?? '';
   const buffHours = eff.buff
-    ? resolveItemBuffDurationHours(eff.buff.durationHours, wo.quality)
+    ? eff.buff.durationHours
     : 0;
   return {
     ...wo,

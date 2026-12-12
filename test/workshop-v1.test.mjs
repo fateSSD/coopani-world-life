@@ -461,7 +461,7 @@ test('5. 运行时融合、双账户 ownCash 锁定、零坏档降级与 +0 Toke
 
     // 验证 +0 工具、+0 常驻 Token
     const t1 = w.tools();
-    assert.equal(t1.length, 33);
+    assert.equal(t1.length, 36);
     assert.equal(t1.length, t0.length);
     const p1 = JSON.stringify(t1.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
     assert.equal(estTokens(p1), estTokens(p0), 'toolsPayload Token 必须零增长');
@@ -621,7 +621,7 @@ test('6. 面板 UI 稳态与无「芦花塘」/零遥控按钮审计', async () 
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-2.2.10.js?ws=${Date.now()}`);
+    const panelMod = await import(`../web/panel-2.2.12.js?ws=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const extRoot = doc.createElement('div');

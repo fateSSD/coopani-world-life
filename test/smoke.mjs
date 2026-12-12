@@ -1755,8 +1755,10 @@ console.log('\n[57] 菜谱分级（烤红薯免证 vs 厨师招牌菜）、成�
   ok(s.activity === null, '烤红薯完成后清空进行中活动');
 
   // 存入 2 份成品格：再次烤红薯存成品格
-  const d8 = new Date(d7.getTime() + 40 * 60_000);
-  const storeRes = applyCookRecipe(s, '烤红薯', 'store', d8);
+  const cookStart = new Date(d7.getTime() + 40 * 60_000);
+  const storeRes = applyCookRecipe(s, '烤红薯', 'store', cookStart);
+  const d8 = new Date(cookStart.getTime() + storeRes.minutes * 60_000);
+  advance(s, d8, {});
   ok(storeRes.ok && cookedDishCount(s.cookedDishes) === 2, 'store 模式将 2 份炭烤红薯存入成品菜格');
 
   // 成品菜格可直接用来摆料理摊（仅收 2 元打包费，不扣原料费也不拦门槛）

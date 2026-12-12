@@ -796,17 +796,19 @@ test('鱼市街摆摊自定义 effects 与买摊叠加五维/见识/体质/邻�
       now: () => nowFixed,
     });
     await world.start(silentHost);
-    for (let i = 0; i < 40 && !world.envPromptVars()['life.bulletin'].includes('红豆糯米糕'); i++) {
+    for (let i = 0; i < 40 && !world.otherStallsCache.length; i++) {
       await new Promise((r) => setTimeout(r, 25));
     }
     const bulletin = world.envPromptVars()['life.bulletin'];
-    assert.match(bulletin, /阿青的「红豆糯米糕」50元/, 'envPrompt life.bulletin 应直曝在售摊位');
-    assert.match(bulletin, /手工芝麻饼」40元（饱腹\+56\/娱乐\+24）/, '无 effects 的高价摊位应按 2x 预算自动分配');
-    assert.match(bulletin, /糖炒栗子」5元（饱腹\+7\/娱乐\+3）/, '无 effects 的低价摊位按定价线性缩放');
+    assert.doesNotMatch(bulletin, /红豆糯米糕|手工芝麻饼|糖炒栗子/, '黑板报不再硬塞摊位');
 
     const statusTool = world.tools().find((t) => t.name === 'life_status');
     const stText = (await statusTool.handler({})).text;
-    assert.match(stText, /鱼市街在售摊位：.*红豆糯米糕/, 'life_status 应直接展示鱼市街在售摊位');
+    assert.doesNotMatch(stText, /红豆糯米糕/, 'life_status 不重复塞入橱窗');
+    const browsing = await world.tools().find(t => t.name === 'life_buy').handler({});
+    assert.match(browsing.text, /红豆糯米糕/);
+    assert.match(browsing.text, /手工芝麻饼.*饱腹\+56\/娱乐\+24/);
+    assert.match(browsing.text, /糖炒栗子.*饱腹\+7\/娱乐\+3/);
 
     const relSnap = await world.webUi().invoke('relation', 'snapshot');
     assert.equal(relSnap.otherStalls.length, 3);

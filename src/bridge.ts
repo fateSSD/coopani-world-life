@@ -1105,6 +1105,9 @@ export function formatStallEffects(effects?: StallEffects | null, opts: { compac
 }
 
 export interface TownStall {
+  createdAt?: string;
+  quality?: import('./town-life.ts').OutputQualityId;
+  payCurrency?: 'whale' | 'legacy';
   id: string;
   seller: string;
   kind?: 'goods' | 'errand';
@@ -1132,6 +1135,8 @@ export interface TownStall {
 }
 
 export interface TownDeal {
+  payCurrency?: 'whale' | 'legacy';
+  sellerNetAmount?: number;
   id: string;
   stallId: string;
   item: string;

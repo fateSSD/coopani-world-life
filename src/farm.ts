@@ -608,6 +608,7 @@ export interface StallReturnItem {
 }
 
 export interface StallRecord {
+  payCurrency?: 'whale';
   id: string;
   item: string;
   category: StallCategory;
@@ -1047,6 +1048,7 @@ export function normStallRecords(raw: unknown, nowMs = Date.now()): StallRecord[
       unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
       totalCost: Math.max(0, Math.round(Number(o.totalCost) || 0)),
       ...(cashUnitCost !== undefined ? { cashUnitCost } : {}),
+      ...(o.payCurrency === 'whale' ? { payCurrency: 'whale' as const } : {}),
       ...(o.soldOffline === true ? { soldOffline: true } : {}),
       ...(o.freshMade === true ? { freshMade: true } : {}),
       ...(typeof o.soldQty === 'number' && Number.isFinite(o.soldQty) && o.soldQty > 0 ? { soldQty: Math.round(o.soldQty) } : {}),
@@ -1866,7 +1868,7 @@ function countMatchingFinishedGoods(
     return {
       workOutAvail: 0,
       specAvail: 0,
-      blockedReason: `「${q}」是动用过零花钱额度购入的旅途小额手信（已标记 nonResellable），仅供自用或摆入荣誉展示柜，严禁上架鱼市街摆摊转卖。`,
+      blockedReason: `「${q}」已绑定（nonResellable），不能在鱼市街转卖。买来的街坊手作仅供自用。`,
     };
   }
   if (workOutAvail === 0 && specAvail === 0 && lockedMatch) {

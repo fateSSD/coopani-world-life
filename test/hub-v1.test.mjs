@@ -93,7 +93,7 @@ function startMockHub(handlers = {}) {
         isCrossTown: true,
         estimatedShippingFee: 6,
         effects: { fun: 16, clean: 6 },
-        meta: { freshVeg: false, note: '老北京手作特产' },
+        meta: { payCurrency: 'whale', freshVeg: false, note: '老北京手作特产' },
         expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
       },
       {
@@ -326,6 +326,13 @@ function startMockHub(handlers = {}) {
         return;
       }
 
+      if (path === '/v1/whale-bank/info' && method === 'GET') {
+        send(200, { ok: true, data: { balance: 80, deposits: [], barometer: {
+          exchangeRate: 1, buyFeeRate: 0, sellFeeRate: 0.1, marketTaxRate: 0.05,
+          depositRates: { d7: 0.015, d30: 0.06 }, yesterdayCount: 0, marketTemp: '冷清', cpiIndex: 100,
+        } } });
+        return;
+      }
       if (path === '/v1/market/listings' && method === 'GET') {
         send(200, { ok: true, data: { buyerTownId: 'lanzhou-reedpond', listings: state.listings } });
         return;
@@ -385,6 +392,8 @@ function startMockHub(handlers = {}) {
             itemSubtotal: subtotal,
             shippingFee: ship,
             buyerTotal: subtotal + ship,
+            payCurrency: body.payCurrency,
+            buyerWhaleBalance: 80 - subtotal - ship,
             effectsSnapshot: lst.effects || {},
           },
         });
@@ -754,19 +763,20 @@ test('Hub v1 跨城买摊实扣货款+运费明细、卖家仅入账 itemSubtota
     assert.ok(mock.state.settledOrderIds.includes('ord_cross_sell_1'));
     assert.ok(mock.state.ackedEventIds.includes(101));
 
-    // 买家跨城买 list_cross_1：单价 25 + 运费 6 = 实扣 31 -> 560 - 31 = 529
+    // 买家跨城买 list_cross_1：单价 25 + 运费 6 = 实扣 31 鲸，本地现金仍为 560
     const buyTool = world.tools().find((t) => t.name === 'life_buy');
     const buyRes = await buyTool.handler({ stall_id: 'list_cross_1' });
     assert.match(buyRes.text, /景泰蓝小发卡/);
-    assert.match(buyRes.text, /快递费 6 元/);
+    assert.match(buyRes.text, /快递费 6 鲸/);
+    assert.match(buyRes.text, /余 49 鲸/);
     assert.equal(mock.state.tradeHeaders.length, 1);
     assert.ok(mock.state.tradeHeaders[0].startsWith('trade-'));
 
     const snapAfterBuy = await ui.invoke('now', 'snapshot');
-    assert.equal(snapAfterBuy.money.cash, 529);
+    assert.equal(snapAfterBuy.money.cash, 560);
     const ledger = readLedger(dir, 20);
     assert.ok(ledger.some((r) => r.kind === 'income' && r.amount === 60 && r.source === 'life_stall_sale'));
-    assert.ok(ledger.some((r) => r.kind === 'expense' && r.amount === 31 && r.source === 'life_buy' && r.note.includes('含货款 25 元 + 跨城快递费 6 元')));
+    assert.ok(!ledger.some((r) => r.source === 'life_buy'), '鲸联券不进入本地收支');
 
     // 面板一键下架自己的摊位
     const cancelRes = await ui.invoke('market', 'cancelListing', { listingId: 'my_list_1' });

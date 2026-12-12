@@ -241,7 +241,7 @@ test('Bug #4：72h 宽限期后严格每 48h 扣 1 点（不再每分钟扣至�
   assert.equal(ks.allocated.cooking, 12);
 
   // 4) 面板 0 点不标每48h扣1
-  const panelCode = readFileSync(new URL('../web/panel-2.2.10.js', import.meta.url), 'utf8');
+  const panelCode = readFileSync(new URL('../web/panel-2.2.12.js', import.meta.url), 'utf8');
   assert.match(panelCode, /val\s*<=\s*0[\s\S]{0,80}未分配/, '0 点未学学识不得再显示每48h扣1');
 });
 
@@ -312,6 +312,12 @@ test('Bug #5：Hub 忽略 total 截断时不误报 complete=true，错位时排�
           },
         ] },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (u.pathname === '/v1/whale-bank/info') {
+      return Response.json({ ok: true, data: { balance: 80, deposits: [], barometer: {
+        exchangeRate: 1, buyFeeRate: 0, sellFeeRate: 0.1, marketTaxRate: 0.05, depositRates: { d7: 0.015, d30: 0.06 },
+        yesterdayCount: 0, marketTemp: '冷清', cpiIndex: 100, townName: '北京',
+      } } });
     }
     if (u.pathname === '/v1/market/listings' && init.method === 'POST') {
       createCalls += 1;

@@ -867,6 +867,17 @@ export function normalizeMoodBonus(raw?: number): number {
 
 export type OutputQualityId = 'common' | 'good' | 'fine' | 'exquisite';
 
+/** 沿用旧存档的 common / exquisite，也接受新版协议的 normal / masterwork。 */
+export function marketQuality(raw: unknown): OutputQualityId {
+  if (raw === 'normal' || raw === 'common') return 'common';
+  if (raw === 'masterwork' || raw === 'exquisite') return 'exquisite';
+  return raw === 'fine' ? 'fine' : 'good';
+}
+
+export function marketName(raw: unknown): string {
+  return Array.from(String(raw ?? '').replace(/[^\p{L}\p{N}·_-]/gu, '')).slice(0, 12).join('') || '街坊';
+}
+
 export interface OutputQualityMeta {
   id: OutputQualityId;
   label: string;
@@ -896,6 +907,9 @@ export interface WorkOutputItem {
   createdAt: string;
   lockedInCabinet?: boolean;
   nonResellable?: boolean;
+  makerName?: string;
+  orderId?: string;
+  usedReceipt?: boolean;
   archived?: boolean;
 }
 

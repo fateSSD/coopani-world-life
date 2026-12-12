@@ -26,7 +26,7 @@ test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单�
   try {
     const worldDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
     const defTools = worldDef.tools();
-    assert.equal(defTools.length, 33, '默认配置工具数应为 33');
+    assert.equal(defTools.length, 36, '默认配置工具数应为 36');
     assert.equal(defTools.some((t) => t.name === 'life_library' || t.name === 'life_prompt_modules'), false, '默认应隐藏模型端素材库与提示词模块管理');
 
     const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true }, dataDir: dir, botName: '大肥鱼' });

@@ -8,6 +8,8 @@
  * - 支持 `ETag` / `If-None-Match` (`304`)、写接口必带 `Idempotency-Key` / `clientMsgId`。
  */
 
+import { marketName, marketQuality, type OutputQualityId } from './town-life.ts';
+import type { MarketCurrency } from './whale.ts';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -129,6 +131,8 @@ export interface HubResident {
 }
 
 export interface HubOrder {
+  payCurrency?: 'whale' | 'legacy';
+  sellerNetAmount?: number;
   id: string;
   listingId: string;
   sellerTownId: string;
@@ -842,6 +846,7 @@ export async function hubListListings(
      * 所以调用方必须自己验证回执里有没有别人的东西 —— 见 `hubListMyStalls`。
      */
     mine?: boolean;
+    currency?: MarketCurrency;
     limit?: number;
     timeoutMs?: number;
   } = {},
@@ -851,6 +856,7 @@ export async function hubListListings(
   if (opts.category) q.set('category', opts.category);
   if (opts.specialtyOnly) q.set('specialty_only', '1');
   if (opts.mine) q.set('mine', '1');
+  else if (opts.currency === 'whale') q.set('currency', 'whale');
   if (opts.limit) q.set('limit', String(opts.limit));
   const qs = q.toString();
 
@@ -876,6 +882,7 @@ export async function hubListListings(
       estimatedShippingFee: number;
       effects: Record<string, unknown>;
       meta: Record<string, unknown>;
+      createdAt?: string;
       expiresAt: string;
     }>;
   }>(hubUrl, `/v1/market/listings${qs ? `?${qs}` : ''}`, {
@@ -893,7 +900,10 @@ export async function hubListListings(
     const meta = x.meta && typeof x.meta === 'object' ? x.meta : {};
     return {
       id: x.id,
-      seller: x.sellerName || '街坊',
+      seller: marketName(x.sellerName),
+      quality: marketQuality(meta.quality),
+      createdAt: x.createdAt,
+      payCurrency: meta.payCurrency === 'whale' ? 'whale' : 'legacy',
       kind: 'goods',
       item: x.itemName,
       price,
@@ -960,7 +970,7 @@ export async function hubListMyStalls(
   hubUrl: string,
   token: string,
   townId?: string,
-  opts: { limit?: number; timeoutMs?: number; probeMine?: boolean } = {},
+  opts: { limit?: number; timeoutMs?: number; probeMine?: boolean; currency?: MarketCurrency } = {},
 ): Promise<{
   ok: boolean;
   stalls: TownStall[];
@@ -971,7 +981,7 @@ export async function hubListMyStalls(
 }> {
   const limit = Math.max(40, Math.min(200, Math.round(Number(opts.limit) || 200)));
   const capKey = normHubUrl(hubUrl) || hubUrl;
-  const tmo = opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {};
+  const tmo = { currency: opts.currency, timeoutMs: opts.timeoutMs };
 
   /* ---- 第一条路：服务端按 petId 精确回「我的」 ---- */
   if (opts.probeMine !== false && hubMineCapability.get(capKey) !== false) {
@@ -1043,6 +1053,10 @@ export async function hubCreateListing(
     freshVeg?: boolean;
     note?: string;
     effects?: StallEffects;
+    quality: OutputQualityId;
+    currency: MarketCurrency;
+    buffSlot?: string;
+    portable?: boolean;
     boothTier?: 'free' | 'prime' | 'flagship';
   },
   timeoutMs = 10_000,
@@ -1078,6 +1092,10 @@ export async function hubCreateListing(
       effects: payload.effects ?? {},
       meta: {
         freshVeg: Boolean(payload.freshVeg),
+        ...(payload.currency === 'whale' ? { payCurrency: 'whale' } : {}),
+        quality: payload.quality ?? 'good',
+        buffSlot: payload.buffSlot,
+        portable: payload.portable,
         ...(payload.note ? { note: payload.note } : {}),
         ...(payload.boothTier && payload.boothTier !== 'free' ? { boothTier: payload.boothTier } : {}),
       },
@@ -1114,20 +1132,20 @@ export async function hubCancelListing(
   token: string,
   listingId: string,
   timeoutMs = 10_000,
-): Promise<{ ok: boolean; reason?: string }> {
-  const res = await hubRequest(hubUrl, `/v1/market/listings/${encodeURIComponent(listingId)}`, {
+): Promise<{ ok: boolean; stockLeft?: number; reason?: string }> {
+  const res = await hubRequest<{ stockLeft?: number }>(hubUrl, `/v1/market/listings/${encodeURIComponent(listingId)}`, {
     method: 'DELETE',
     token,
     timeoutMs,
   });
-  return res.ok ? { ok: true } : { ok: false, reason: res.errorMessage };
+  return res.ok ? { ok: true, stockLeft: res.data?.stockLeft } : { ok: false, reason: res.errorMessage };
 }
 
 export async function hubTradeListing(
   hubUrl: string,
   token: string,
   listingId: string,
-  opts: { qty?: number; note?: string; idempotencyKey: string; timeoutMs?: number },
+  opts: { currency: MarketCurrency; qty?: number; note?: string; idempotencyKey: string; timeoutMs?: number },
 ): Promise<{
   ok: boolean;
   order?: {
@@ -1145,7 +1163,13 @@ export async function hubTradeListing(
     shippingFee: number;
     buyerTotal: number;
     effectsSnapshot: Record<string, unknown>;
+    makerName?: string;
+    quality?: string;
+    metaSnapshot?: Record<string, unknown>;
+    payCurrency?: 'whale' | 'legacy';
+    buyerWhaleBalance?: number;
   };
+  uncertain?: boolean;
   errorCode?: string;
   reason?: string;
 }> {
@@ -1154,6 +1178,7 @@ export async function hubTradeListing(
     token,
     headers: { 'Idempotency-Key': opts.idempotencyKey },
     body: {
+      ...(opts.currency === 'whale' ? { payCurrency: 'whale' } : {}),
       qty: opts.qty ?? 1,
       note: opts.note ?? '',
     },
@@ -1161,6 +1186,7 @@ export async function hubTradeListing(
   });
   if (!res.ok || !res.data) {
     const codeMap: Record<string, string> = {
+      SOLD_OUT: res.errorMessage || '最后一份刚被别人提走了，未扣除鲸联券。',
       PAIR_LIMIT: '今天已经和这位街坊成交过两单了，明天再来逛吧。',
       SELF_TRADE_FORBIDDEN: '不能买自己挂在鱼市街上的摊货哦。',
       INSUFFICIENT_STOCK: res.errorMessage || '摊位库存不够了。',
@@ -1169,8 +1195,13 @@ export async function hubTradeListing(
     return {
       ok: false,
       errorCode: res.errorCode,
+      uncertain: !res.status || res.status >= 500 || res.status === 408 || res.status === 401 || res.errorCode === 'RATE_LIMITED',
       reason: (res.errorCode && codeMap[res.errorCode]) || res.errorMessage || '买摊没成功。',
     };
+  }
+  if ((res.data.payCurrency ?? 'legacy') !== opts.currency || res.data.listingId !== listingId
+      || res.data.qty !== (opts.qty ?? 1) || !Number.isFinite(res.data.buyerTotal)) {
+    return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '成交回执与请求不符，请核对原单。' };
   }
   return { ok: true, order: res.data };
 }
