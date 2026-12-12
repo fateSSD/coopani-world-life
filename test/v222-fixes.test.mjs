@@ -241,7 +241,7 @@ test('Bug #4：72h 宽限期后严格每 48h 扣 1 点（不再每分钟扣至�
   assert.equal(ks.allocated.cooking, 12);
 
   // 4) 面板 0 点不标每48h扣1
-  const panelCode = readFileSync(new URL('../web/panel-2.2.12.js', import.meta.url), 'utf8');
+  const panelCode = readFileSync(new URL('../web/panel-2.2.13.js', import.meta.url), 'utf8');
   assert.match(panelCode, /val\s*<=\s*0[\s\S]{0,80}未分配/, '0 点未学学识不得再显示每48h扣1');
 });
 
