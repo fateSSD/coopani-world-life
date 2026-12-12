@@ -136,24 +136,39 @@ test('旧服自有资金不足、明确售罄和断线重试，计入运费且�
   assert.equal(rows().filter(r => r.source === 'life_buy').length, 1);
 });
 
-test('无响应、鉴权失败、服务异常和摊位币种不一致均不写订单、不扣库存', async t => {
-  const { money, state, buy, post, made, call } = setup(t);
+test('无响应、鉴权失败、服务异常时停手；鲸市里的旧元摊照旧用元买，元世界里的鲸摊不买', async t => {
+  const { money, state, buy, post, made, call, rows } = setup(t);
   for (const status of [0, 401, 429, 503]) {
     state.probe = status;
     assert.match((await buy()).text, /无法确认结算币种/);
     assert.match((await post(20)).text, /未扣库存/);
   }
+  assert.equal(state.trades.length + state.posts.length, 0);
+  assert.equal(money.ownCash, 100);
+
+  /*
+   * 2026-12-12 事故守卫：总服刚切鲸市时，街上存量摊全是旧「元」标价。
+   * 客户端原来按全服币种过滤 + 按全服币种拦买，结果整条街「看得见、买不了」甚至「看不见」。
+   */
   state.probe = 200;
-  assert.match((await buy()).text, /币种不符/);
   const info = await call('life_whale_bank_info');
   assert.match(info.text, /1\/86.*2\/120.*\n.*12%/);
-  assert.ok(state.queries.includes('whale'));
+  const before = money.ownCash;
+  const bought = await buy(1);
+  assert.match(bought.text, /18 元/);
+  assert.doesNotMatch(bought.text, /鲸联券/);
+  assert.equal(state.trades[0].payCurrency, undefined);
+  assert.ok(state.queries.every(x => x === null), '查摊不带币种过滤：街上两种标价的摊都要回来');
+  assert.equal(money.ownCash, before - 18);
+  assert.equal(rows().filter(r => r.source === 'life_buy' && r.amount === 18).length, 1);
+
   state.probe = 404;
   state.listing.meta.payCurrency = 'whale';
-  assert.match((await buy()).text, /币种不符/);
-  assert.equal(money.ownCash, 100);
+  assert.match((await buy()).text, /还没启用鲸联储/);
+  assert.equal(money.ownCash, before - 18);
+  assert.equal(state.trades.length, 1);
   assert.equal(made.count, 1);
-  assert.equal(state.trades.length + state.posts.length, 0);
+  assert.equal(state.posts.length, 0);
 });
 
 test('新服挂牌默认价含税，家庭流水声明另账', async t => {

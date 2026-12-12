@@ -7427,6 +7427,8 @@ export class LifeWorld implements World {
         let quality: OutputQualityId = 'good';
         let orderId: string | undefined;
         let whaleBalance: number | undefined;
+        /** 这一笔实际用哪种钱成交（按摊子自己的币种），不是全服币种。 */
+        let tradeCurrencyUsed: MarketCurrency | undefined;
         let prepaidOwn = 0;
         let vitalDeltas: Partial<Record<VitalKey, number>> = { food: 28, fun: 6 };
         let knowGain = 0;
@@ -7475,8 +7477,20 @@ export class LifeWorld implements World {
               const auth = await this.ensureHubReady(generation);
               if (generation !== this.stateGeneration) return cleared();
               if (!auth) return { text: this.hubAuthError || 'Hub 身份认证未就绪。' };
-              if (!currency || currency !== this.marketCurrency || marketUrl !== this.activeHubUrl() || currency !== match.payCurrency
-                || (retry && (retry.currency ?? 'whale') !== currency)) {
+              /*
+               * 按**摊子自己的币种**结算，不按全服币种拦（2026-12-12 事故）。
+               *
+               * 总服切到鲸市那一刻，街上存量摊全是旧「元」标价；一律要求 whale 就等于把整条街
+               * 变成「看得见、买不了」。摊是 legacy 就走元（自有资金预扣），摊是 whale 才要鲸联券。
+               * 只有「鲸摊 + 我们拿不到鲸联状态」这一种才必须停手。
+               */
+              const stallCurrency: MarketCurrency = match.payCurrency === 'whale' ? 'whale' : 'legacy';
+              if (stallCurrency === 'whale' && currency !== 'whale') {
+                return { text: currency === 'legacy'
+                  ? '这个摊用鲸联券标价，当前总服还没启用鲸联储，未发起购买。'
+                  : '总服暂时无法确认鲸联券状态，请刷新后再买，未发起购买。' };
+              }
+              if (marketUrl !== this.activeHubUrl() || (retry && (retry.currency ?? 'whale') !== stallCurrency)) {
                 return { text: '摊位与总服结算币种不符，请刷新后核对，未发起购买。' };
               }
               const owner = `${this.activeHubUrl()}|${auth.petId}`;
@@ -7485,14 +7499,14 @@ export class LifeWorld implements World {
                 return { text: `上一笔交易待核对，请先重试摊位 ${retry.stallId} ×${retry.qty}。` };
               }
               if (!retry) {
-                if (currency === 'legacy' && match.isCrossTown && quantity > 1) {
+                if (stallCurrency === 'legacy' && match.isCrossTown && quantity > 1) {
                   return { text: '旧服只提供单份跨城运费报价，请每次购买一份。' };
                 }
-                const reserve = currency === 'legacy' ? match.price * quantity + (match.estimatedShippingFee ?? 0) : 0;
+                const reserve = stallCurrency === 'legacy' ? match.price * quantity + (match.estimatedShippingFee ?? 0) : 0;
                 if (reserve && !debitWallet(this.state, { amount: reserve, scope: 'own_only', countAsSpent: false }).ok) {
-                  return { text: `旧服用元结算，需自有资金 ${reserve} 元（含运费），余额不足，未下单。` };
+                  return { text: `这个摊用元结算，需自有资金 ${reserve} 元（含运费），余额不足，未下单。` };
                 }
-                ledger.purchase = { owner, key: `trade-${randomUUID()}`, stallId: match.id, qty: quantity, currency,
+                ledger.purchase = { owner, key: `trade-${randomUUID()}`, stallId: match.id, qty: quantity, currency: stallCurrency,
                   ...(reserve ? { reservedOwn: reserve, makerName: marketName(match.seller), quality: match.quality } : {}) };
                 try { this.store.save(this.state); } catch {
                   if (reserve) creditWallet(this.state, reserve, 'own', { countAsEarned: false });
@@ -7502,8 +7516,9 @@ export class LifeWorld implements World {
               }
               const pending = ledger.purchase!;
               const trade = await hubTradeListing(marketUrl, auth.token, match.id, {
-                currency, qty: quantity, idempotencyKey: pending.key,
+                currency: stallCurrency, qty: quantity, idempotencyKey: pending.key,
               });
+              tradeCurrencyUsed = stallCurrency;
               if (generation !== this.stateGeneration || owner !== `${this.activeHubUrl()}|${auth.petId}`) return cleared();
               if (ledger.purchase !== pending) return { text: '同一笔交易已在另一请求中处理，未重复入仓。' };
               if (!trade.ok || !trade.order) {
@@ -7516,7 +7531,7 @@ export class LifeWorld implements World {
                 return { text: trade.uncertain ? `回执未确认，请按摊位 ${match.id} ×${quantity} 重试，原单不会重复扣款。`
                   : trade.reason ?? '没买成。' };
               }
-              if (currency === 'legacy') {
+              if (stallCurrency === 'legacy') {
                 if (!pending.reservedOwn || trade.order.buyerTotal !== pending.reservedOwn) {
                   return { text: '旧服成交金额与报价不同，已保留原单和预扣款，需核对成交回执。' };
                 }
@@ -7537,7 +7552,7 @@ export class LifeWorld implements World {
               price = trade.order.buyerTotal;
               seller = marketName(trade.order.makerName || match.seller);
               quality = marketQuality(trade.order.metaSnapshot?.quality ?? trade.order.quality ?? match.quality);
-              orderId = currency === 'whale' ? trade.order.id : undefined;
+              orderId = stallCurrency === 'whale' ? trade.order.id : undefined;
               sellerTownName = match.townName || trade.order.sellerTownId;
               boughtRawEffects = Object.keys(trade.order.effectsSnapshot || {}).length ? trade.order.effectsSnapshot : match.effects;
               boughtFreshFlag = Boolean(match.freshVeg || match.category === 'produce');
@@ -7649,7 +7664,7 @@ export class LifeWorld implements World {
         }
 
         if (generation !== this.stateGeneration) return cleared();
-        const whaleTrade = isHub && isRemote && currency === 'whale';
+        const whaleTrade = isRemote && tradeCurrencyUsed === 'whale';
         const buyDeb = whaleTrade ? null : prepaidOwn ? {
           ok: true as const, account: 'own' as const, ownDelta: -prepaidOwn, allowanceDelta: 0,
           ownAfter: this.state.money.ownCash, allowanceAfter: this.state.money.allowanceCash,

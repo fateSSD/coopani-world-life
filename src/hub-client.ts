@@ -856,7 +856,13 @@ export async function hubListListings(
   if (opts.category) q.set('category', opts.category);
   if (opts.specialtyOnly) q.set('specialty_only', '1');
   if (opts.mine) q.set('mine', '1');
-  else if (opts.currency === 'whale') q.set('currency', 'whale');
+  /*
+   * 不按币种过滤（2026-12-12 事故）。
+   *
+   * 原来「总服是鲸市」就加 `currency=whale`，而切换那一刻街上 231 个摊全是旧「元」标价 ——
+   * 交集为空，用户看到的是「以前上市的商品都没了」。总服确实没删任何东西，是客户端自己筛掉的。
+   * 一条街上两种标价并存才是常态：都取回来，按 `payCurrency` 逐摊显示与结算。
+   */
   if (opts.limit) q.set('limit', String(opts.limit));
   const qs = q.toString();
 
