@@ -132,7 +132,7 @@ function capBuffPools(items: readonly ActiveItemBuff[]): ActiveItemBuff[] {
   }
   const meal = byKey.get(MAIN_MEAL_SLOT);
   const workbench = [...byKey.values()]
-    .filter((b) => b.slot !== MAIN_MEAL_SLOT)
+    .filter((b) => b.slot !== MAIN_MEAL_SLOT && resolveItemBuffStackKey(b) !== MAIN_MEAL_SLOT)
     .sort((a, b) => a.appliedAtMs - b.appliedAtMs);
   const keptWb = workbench.length > MAX_ACTIVE_ITEM_BUFFS
     ? workbench.slice(workbench.length - MAX_ACTIVE_ITEM_BUFFS)
@@ -166,9 +166,11 @@ export function normActiveItemBuffs(raw: unknown, nowMs?: number): ActiveItemBuf
     const expiresAtMs = Number(o.expiresAtMs);
     if (!slot || !buffId || !Number.isFinite(appliedAtMs) || !Number.isFinite(expiresAtMs)) continue;
     if (nowMs !== undefined && expiresAtMs <= nowMs) continue;
-    const stackKey = VALID_STACK_KEYS.has(o.stackKey as ItemBuffStackKey)
-      ? (o.stackKey as ItemBuffStackKey)
-      : (slot === 'aroma_drink' ? inferItemBuffStackKey(buffId, slot) : undefined);
+    const stackKey = slot === MAIN_MEAL_SLOT
+      ? MAIN_MEAL_SLOT
+      : (VALID_STACK_KEYS.has(o.stackKey as ItemBuffStackKey) && o.stackKey !== MAIN_MEAL_SLOT)
+        ? (o.stackKey as ItemBuffStackKey)
+        : (slot === 'aroma_drink' ? inferItemBuffStackKey(buffId, slot) : undefined);
     const mods: Record<string, number> = {};
     if (o.modifiers && typeof o.modifiers === 'object') {
       for (const [k, v] of Object.entries(o.modifiers as Record<string, unknown>)) {
@@ -337,10 +339,10 @@ export function applyActiveItemBuff(
 export type MealFlavorFamily = 'nourishing_stew' | 'wok_hearty' | 'artisan_feast';
 
 /**
- * 构建三档正餐主菜 Buff 规格（独立占位 `main_meal` 第 3 槽，与工坊饮品互补并受 MERGED_GLOBAL_CAPS 钳制）：
- * - 1 档家常 (`home`): 固定 12h 暖胃防衰减（decayRelief 10%）；
- * - 2 档招牌 (`chef`): 24h 基座（四品质 24/30/36/48h），双词条（15% + 10%）；
- * - 3 档宴席 (`feast`): 48h 基座（四品质 48/60/72/96h），双词条（22% + 15%）+ 三大风味族特效。
+ * 构建三档正餐主菜 Buff 规格（独立占位 `main_meal` 第 5 槽，与工坊饮品互补共存并受 MERGED_GLOBAL_CAPS 钳制）：
+ * - 1 档家常 (`home`): 18h 基座（四品质 18/23/27/36h），双词条（decayRelief 12% + gloomResist 12%）；
+ * - 2 档招牌 (`chef`): 36h 基座（四品质 36/45/54/72h），三词条复合（18% + 12% + 郁闷抗性 22%）；
+ * - 3 档宴席 (`feast`): 48h 基座（四品质 48/60/72/96h），四词条复合（24% + 16% + 郁闷抗性 35% + 三大风味族特效）。
  */
 export function buildMainMealBuffSpec(opts: {
   recipeId: string;
@@ -351,33 +353,33 @@ export function buildMainMealBuffSpec(opts: {
 }): WorkbenchItemBuffSpec {
   const { recipeId, tier, flavorFamily, quality } = opts;
   if (tier === 'home') {
-    return {
-      buffId: `meal:${recipeId}`,
-      slot: MAIN_MEAL_SLOT,
-      durationHours: 12,
-      modifiers: { decayRelief: 0.1 },
-      summary: '暖胃家常菜：基础衰减 -10%（12h）',
-    };
-  }
-  if (tier === 'chef') {
-    const rawMods: Record<string, number> = flavorFamily === 'nourishing_stew'
-      ? { decayRelief: 0.15, loadRelief: 0.1 }
-      : flavorFamily === 'wok_hearty'
-        ? { loadRelief: 0.15, decayRelief: 0.1 }
-        : { knowledgeEfficiency: 0.15, craftQualityBonus: 0.1 };
     return qualityBuff({
       buffId: `meal:${recipeId}`,
       slot: MAIN_MEAL_SLOT,
-      durationHours: 24,
+      durationHours: 18,
+      modifiers: { decayRelief: 0.12, gloomResist: 0.12 },
+      summary: `${opts.name}（家常主菜）`,
+    }, quality);
+  }
+  if (tier === 'chef') {
+    const rawMods: Record<string, number> = flavorFamily === 'nourishing_stew'
+      ? { decayRelief: 0.18, loadRelief: 0.12, gloomResist: 0.22 }
+      : flavorFamily === 'wok_hearty'
+        ? { loadRelief: 0.18, decayRelief: 0.12, gloomResist: 0.22 }
+        : { knowledgeEfficiency: 0.16, craftQualityBonus: 0.12, gloomResist: 0.22 };
+    return qualityBuff({
+      buffId: `meal:${recipeId}`,
+      slot: MAIN_MEAL_SLOT,
+      durationHours: 36,
       modifiers: rawMods,
       summary: `${opts.name}（招牌主菜）`,
     }, quality);
   }
   const feastMods: Record<string, number> = flavorFamily === 'nourishing_stew'
-    ? { decayRelief: 0.22, loadRelief: 0.15, sleepRegenBonus: 0.1 }
+    ? { decayRelief: 0.24, loadRelief: 0.16, gloomResist: 0.35, sleepRegenBonus: 0.10 }
     : flavorFamily === 'wok_hearty'
-      ? { loadRelief: 0.22, decayRelief: 0.15, streakPhysicalRelief: 0.1 }
-      : { knowledgeEfficiency: 0.22, craftQualityBonus: 0.15, hobbySparkBonus: 0.15, inspirationBonus: 0.1 };
+      ? { loadRelief: 0.24, decayRelief: 0.16, gloomResist: 0.35, streakPhysicalRelief: 0.12 }
+      : { knowledgeEfficiency: 0.22, craftQualityBonus: 0.16, gloomResist: 0.35, hobbySparkBonus: 0.18, inspirationBonus: 0.12 };
   return qualityBuff({
     buffId: `meal:${recipeId}`,
     slot: MAIN_MEAL_SLOT,

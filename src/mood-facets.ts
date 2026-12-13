@@ -465,6 +465,7 @@ export interface BodyMoodDriftContext {
   traveling?: boolean;
   softTransit?: boolean;
   sleepHours?: number;
+  gloomResist?: number;
 }
 
 /**
@@ -520,17 +521,20 @@ export function driftMoodFacetsFromBody(
       - (ctx.hasOverwork ? 6 : 0),
     ),
   );
+  const gloomResist = Math.max(0, Math.min(0.6, Number(ctx.gloomResist) || 0));
+  const extraGloom =
+    (food < 35 ? (35 - food) * 0.6 : 0)
+    + (fun < 40 ? (40 - fun) * 0.55 : 0)
+    + (social < 35 ? (35 - social) * 0.6 : 0)
+    + (clean < 30 ? (30 - clean) * 0.45 : 0)
+    + condN * 14
+    + badM * 7;
   const gloomTarget = Math.max(
     8,
     Math.min(
       95,
       12
-      + (food < 35 ? (35 - food) * 0.6 : 0)
-      + (fun < 40 ? (40 - fun) * 0.55 : 0)
-      + (social < 35 ? (35 - social) * 0.6 : 0)
-      + (clean < 30 ? (30 - clean) * 0.45 : 0)
-      + condN * 14
-      + badM * 7
+      + extraGloom * (1 - gloomResist)
       - goodM * 4,
     ),
   );
@@ -566,7 +570,7 @@ export function driftMoodFacetsFromBody(
 }
 
 const ACT_MOOD_FACET_MAP: Record<string, Partial<MoodFacets>> = {
-  feast: { cozy: 7, gloom: -5 },
+  feast: { cozy: 7, gloom: -8, fatigue: -4 },
   cook: { cozy: 5, pride: 3, gloom: -4 },
   eat: { cozy: 2, gloom: -1 },
   instant: { cozy: -4, gloom: 5 },

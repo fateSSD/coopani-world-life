@@ -91,7 +91,7 @@ import {
   freshFarm, normFarm, normPantry, normCookedDishes, addCookedDish, cookedDishCount, consumeCookedDish,
   normStallRecords, normSettledDeals,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
-  consumePantry, consumePantryByIngredient, inferIngredientId,
+  consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
@@ -117,7 +117,7 @@ import {
 } from './ranch.ts';
 import {
   RECIPES, WORKBENCH_RECIPES,
-  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish,
+  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
   buildCareerOverview,
@@ -222,7 +222,7 @@ export {
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_SIGNUP_FEE, LEASE_MONTHLY_RENT,
   SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
-  consumePantry, consumePantryByIngredient, inferIngredientId, addCookedDish, cookedDishCount, consumeCookedDish,
+  consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, addCookedDish, cookedDishCount, consumeCookedDish,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
@@ -236,7 +236,7 @@ export {
   recordPostedNeighborErrand, applyNeighborErrandCompleted, refundExpiredErrand,
   runFarmHelperCatchup, applyHireHelper, applyUnhireHelper,
   RECIPES, WORKBENCH_RECIPES, WORKBENCH_STATION_LABEL,
-  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish,
+  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi,
   buildCareerOverview,
@@ -294,6 +294,7 @@ export interface MoodEffectSummary {
   certDelta: number;
   workScoreDelta: number;
   craftQualityBonus: number;
+  hobbySparkBonus?: number;
   label: string;
   effectsText: string;
 }
@@ -682,6 +683,8 @@ export interface ActiveTask {
   scene?: string;
   /** 开吃时饱腹是否已近满格（>=98）；供 smoke 等满饱连吃场景区分提前收工语义。 */
   startedFull?: boolean;
+  /** 起手已发放主菜 moodFacets 治愈，完成时跳过 actMoodFacetDelta 避免双算。 */
+  skipActMoodFacetDelta?: boolean;
 }
 
 /** G 类轻载具/司机连续接单时段（§4.15）。 */
@@ -1019,8 +1022,8 @@ export const OFFLINE_DAY_FLOOR_MIN_HOURS = 4;
 
 /** 纯果腹类进食动作：饱腹 >= 98 时直接拦下，避免饱了还硬吃。 */
 const PURE_EAT_GUARD_ACTS = new Set(['eat', 'instant', 'supper']);
-/** 进食期间饱腹一旦回满 100 且已推进 >= 5 分钟（且开吃前非满饱），自动提前收尾。 */
-const AUTO_FINISH_EAT_ACTS = new Set(['eat', 'instant', 'supper', 'feast', 'cook', 'eat_dish']);
+/** 进食期间饱腹一旦回满 100 且已推进 >= 5 分钟（且开吃前非满饱），自动提前收尾（feast 为大餐席面，不提前收尾）。 */
+const AUTO_FINISH_EAT_ACTS = new Set(['eat', 'instant', 'supper', 'cook', 'eat_dish']);
 /** 日常生活琐事对应的主需求维度：对应维度 >= 80 时中途打断不挂扫兴负面情绪。 */
 const DAILY_CHORE_VITAL_TARGETS: Record<string, VitalKey[]> = {
   eat: ['food'],
@@ -2595,6 +2598,7 @@ export interface AdvanceResult {
   rentAllowanceAfter?: number;
   farmRentPaid?: number;
   ranchRentPaid?: number;
+  dlcSettlement?: SettleDlcEstateResult | null;
   /** 这一次推进里，哪几条从「够」掉进了「低」。按需求分，同一条一小时只报一次。 */
   crossed: VitalKey[];
   /** 这一次推进里，哪几条掉进了「很缺」（CRITICAL = 15）。 */
@@ -3420,6 +3424,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       const reliefOf = (key: VitalKey): number =>
         key === 'energy' ? 1 : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
 
+      const HOBBY_SPARK_ACTS = new Set(['paint', 'craft_shop', 'miniature', 'play', 'live_show', 'picnic', 'karaoke', 'walk', 'study']);
+      const INSPIRE_ACTS = new Set(['paint', 'craft_shop', 'miniature', 'study', 'cook', 'live_show']);
       for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
         const rate = actTask.perMin?.[key] ?? 0;
         let delta = rate * actualMins;
@@ -3427,6 +3433,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           if (key === 'food' && actTask.kind === 'act' && hasStomach) delta *= 0.5;
           if (hasHangover) delta *= 0.75;
           delta *= streetGainFactor(sMods, key) * (activeMood.actGainMult[key] ?? 1);
+          if (actTask.kind === 'act' && key === 'fun' && HOBBY_SPARK_ACTS.has(actTask.id)) {
+            delta *= 1 + Math.min(0.45, (activeMood.hobbySparkBonus ?? 0) + (homeBonuses.hobbySparkBonus ?? 0));
+          }
         } else if (delta < 0) {
           delta *= reliefOf(key) * streetDecayFactor(sMods, key);
         }
@@ -3445,9 +3454,12 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         }
         if (state.knowledgeSystem && actTask.kind !== 'work') {
           const actKd = knowledgeDomainForAct(actTask.id) ?? 'general';
+          const inspireAdd = (actKd === 'art' || actKd === 'craft' || actKd === 'cooking' || INSPIRE_ACTS.has(actTask.id))
+            ? (homeBonuses.inspirationBonus ?? 0) * 0.5
+            : 0;
           addKnowledgeProgress(state.knowledgeSystem, gainKnow * 0.12, actKd, hi, {
             homeEfficiencyBonus: homeBonuses.knowledgeEfficiency,
-            focusBonus: mfMods.knowledgeBonus,
+            focusBonus: mfMods.knowledgeBonus + inspireAdd,
           });
         }
       }
@@ -3694,13 +3706,20 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             }
           }
           if (!outOfCash && state.moodFacets) {
-            const rawFatigue = Math.max(1, Math.round(2 * (1 - homeBonuses.loadRelief)));
+            const streakPhysical = (def?.streakTag === 'labor' || PHYSICAL_JOB_IDS.has(actTask.id) || actTask.workTier === 'odd' || actTask.workTier === 'skilled')
+              ? (homeBonuses.streakLoadRelief.physical ?? 0)
+              : 0;
+            const streakFocus = def?.streakTag === 'focus' ? (homeBonuses.streakLoadRelief.focus ?? 0) : 0;
+            const streakSocial = def?.streakTag === 'social' ? (homeBonuses.streakLoadRelief.social ?? 0) : 0;
+            const totalWorkLoadRelief = Math.min(0.45, homeBonuses.loadRelief + streakPhysical + streakFocus + streakSocial);
+            const rawFatigue = Math.max(1, Math.round(2 * (1 - totalWorkLoadRelief)));
+            const smashGloom = Math.max(1, Math.round(4 * (1 - (homeBonuses.gloomResist ?? 0))));
             state.moodFacets = applyMoodFacetDelta(state.moodFacets, gradeKind === 'brilliant'
               ? { pride: 6, fatigue: rawFatigue }
               : gradeKind === 'good'
                 ? { pride: 3, fatigue: rawFatigue }
                 : gradeKind === 'smash'
-                  ? { gloom: 4, fatigue: rawFatigue + 1 }
+                  ? { gloom: smashGloom, fatigue: rawFatigue + 1 }
                   : { pride: 1, fatigue: rawFatigue });
           }
           if (!outOfCash && def && !inTripNow) {
@@ -3811,10 +3830,17 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             ...(streakNotice ? { streakNotice } : {}),
           });
         } else {
-          if (!outOfCash && state.moodFacets) {
+          if (!outOfCash && state.moodFacets && !actTask.skipActMoodFacetDelta) {
             const actDelta = actMoodFacetDelta(actTask.id);
-            if (Object.keys(actDelta).length > 0) {
-              state.moodFacets = applyMoodFacetDelta(state.moodFacets, actDelta);
+            const inspireBoost = (homeBonuses.inspirationBonus ?? 0) > 0 && INSPIRE_ACTS.has(actTask.id)
+              ? {
+                  focus: (actDelta.focus ?? 0) + Math.max(1, Math.round(6 * homeBonuses.inspirationBonus)),
+                  pride: (actDelta.pride ?? 0) + Math.max(1, Math.round(5 * homeBonuses.inspirationBonus)),
+                }
+              : {};
+            const mergedDelta = { ...actDelta, ...inspireBoost };
+            if (Object.keys(mergedDelta).length > 0) {
+              state.moodFacets = applyMoodFacetDelta(state.moodFacets, mergedDelta);
             }
           }
           if (actTask.mood && !outOfCash) {
@@ -3829,6 +3855,12 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               kind: actTask.mood.kind,
               expiresAt: new Date(endAt.getTime() + (actTask.mood.hours + extraSocialHrs) * 3_600_000).toISOString(),
             });
+          }
+          if (!outOfCash && actTask.id === 'feast') {
+            const badIdx = state.moodlets.findIndex((m) => m.kind === 'bad' && Date.parse(m.expiresAt) > endAt.getTime());
+            if (badIdx >= 0) {
+              state.moodlets.splice(badIdx, 1);
+            }
           }
           if (!outOfCash && actTask.id === 'see_doctor') {
             const cutMs = 18 * 3_600_000;
@@ -3876,7 +3908,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 kind: 'bad',
                 expiresAt: new Date(endAt.getTime() + 6 * 3_600_000).toISOString(),
               });
-              state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { gloom: 6, fatigue: 4, pride: -3 });
+              const failGloom = Math.max(1, Math.round(6 * (1 - (homeBonuses.gloomResist ?? 0))));
+              state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { gloom: failGloom, fatigue: 4, pride: -3 });
               noteAutoPending(
                 state,
                 {
@@ -4042,9 +4075,12 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                   const endMs = endAt.getTime();
                   const actProg = actTask.id === 'cook' ? 0.06 : 0.08;
                   const domAdd = homeBonuses.domainKnowledgeBonus[actKd] ?? 0;
+                  const inspireAdd = (actKd === 'art' || actKd === 'craft' || actKd === 'cooking' || INSPIRE_ACTS.has(actTask.id))
+                    ? (homeBonuses.inspirationBonus ?? 0) * 0.5
+                    : 0;
                   addKnowledgeProgress(state.knowledgeSystem, actProg, actKd, endMs, {
                     homeEfficiencyBonus: Math.min(homeBonuses.caps.knowledgeEfficiency, homeBonuses.knowledgeEfficiency + domAdd),
-                    focusBonus: mfMods.knowledgeBonus,
+                    focusBonus: mfMods.knowledgeBonus + inspireAdd,
                   });
                 }
               }
@@ -4154,12 +4190,12 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       : -SLEEP_DECAY_PER_HOUR[key];
     const relief = reliefOf(key);
     const homeAwakeMult = atHomeTown
-      ? Math.max(0.5, 1 - homeBonuses.decayRelief)
-      : Math.max(0.65, 1 - homeBonuses.rawItemDecayRelief);
+      ? Math.max(0.7, 1 - Math.min(0.3, homeBonuses.decayRelief))
+      : Math.max(0.7, 1 - Math.min(0.3, homeBonuses.rawItemDecayRelief));
     const homeNightMult = sleepDelta < 0
       ? (atHomeTown
-        ? Math.max(0.5, 1 - homeBonuses.nightDecayRelief)
-        : Math.max(0.65, 1 - homeBonuses.rawItemNightDecayRelief))
+        ? Math.max(0.7, 1 - Math.min(0.3, homeBonuses.nightDecayRelief))
+        : Math.max(0.7, 1 - Math.min(0.3, homeBonuses.rawItemDecayRelief + homeBonuses.rawItemNightDecayRelief)))
       : 1;
     const modeFactor = key === 'energy'
       ? (travelMult?.energy ?? 1) * energyDecayMult
@@ -4321,7 +4357,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     }
   }
   let farmRentPaid = 0;
-  const hasFarmAnnual = Boolean(state.dlcEstate && !isDlcEstateFrozen(state) && getActiveDlcLease(state, 'farm_annual'));
+  const hasFarmAnnual = Boolean(state.dlcEstate?.farmLeases?.some(
+    (l) => l.id === 'farm_annual' && (l.status === 'active' || (isDlcEstateFrozen(state) && l.status === 'hibernating')),
+  ));
   if (!hasFarmAnnual && state.farm.leased && state.farm.leasedMonthly > 0) {
     const farmSinceDay = state.farm.leasedSince && Number.isFinite(Date.parse(state.farm.leasedSince))
       ? localDateKey(new Date(state.farm.leasedSince))
@@ -4349,7 +4387,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     state.farmRentLastDay = todayRentKey;
   }
   let ranchRentPaid = 0;
-  const hasRanchAnnual = Boolean(state.dlcEstate && !isDlcEstateFrozen(state) && getActiveDlcLease(state, 'ranch_annual'));
+  const hasRanchAnnual = Boolean(state.dlcEstate?.farmLeases?.some(
+    (l) => l.id === 'ranch_annual' && (l.status === 'active' || (isDlcEstateFrozen(state) && l.status === 'hibernating')),
+  ));
   if (!hasRanchAnnual && state.ranch.leased && state.ranch.leasedMonthly > 0) {
     const ranchSinceDay = state.ranch.leasedSince && Number.isFinite(Date.parse(state.ranch.leasedSince))
       ? localDateKey(new Date(state.ranch.leasedSince))
@@ -4379,10 +4419,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const helperRun = (state.farmHelper.mode !== 'off' || Boolean(state.farmHelper.pendingErrand))
     ? runFarmHelperCatchup(state, now)
     : null;
+  let dlcSettlement: SettleDlcEstateResult | null = null;
   if (state.dlcEstate && !isDlcEstateFrozen(state)) {
-    const dlcSettlement = settleDlcEstateDaily(state, now, {
-      inTrip: ext?.phase === 'staying' || ext?.phase === 'traveling',
-    });
+    dlcSettlement = settleDlcEstateDaily(state, now, { inTrip: inTripNow });
     for (const ns of dlcSettlement.newlySick) {
       remember(state, `牧场里的「${ns.name}」有点${ns.label}（产出暂减三成半，带去看一下最多 ¥${ns.clinicFee}）。`, now);
     }
@@ -4421,13 +4460,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       expiresAt: new Date(now.getTime() + (mood.kind === 'good' ? 4 : 2) * 3_600_000).toISOString(),
     });
     if (state.moodFacets) {
+      const resist = homeBonuses.gloomResist ?? 0;
       state.moodFacets = applyMoodFacetDelta(
         state.moodFacets,
         w.reason === 'enough'
           ? { fatigue: -18, cozy: 8, focus: 8, gloom: -6 }
           : w.reason === 'hungry'
-            ? { gloom: 10, fatigue: 6, cozy: -6 }
-            : { fatigue: 6, gloom: 4, focus: -5 },
+            ? { gloom: Math.max(1, Math.round(10 * (1 - resist))), fatigue: 6, cozy: -6 }
+            : { fatigue: 6, gloom: Math.max(1, Math.round(4 * (1 - resist))), focus: -5 },
       );
     }
     remember(
@@ -4724,6 +4764,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     traveling: ext?.phase === 'traveling',
     softTransit: themeCruise || riverCruise || regularCruise || scenicTrain || campervan,
     sleepHours: sleepHours + nightSlept,
+    gloomResist: homeBonuses.gloomResist,
   });
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
@@ -4752,6 +4793,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     ...(typeof rentAllowanceAfter === 'number' ? { rentAllowanceAfter } : {}),
     ...(farmRentPaid > 0 ? { farmRentPaid } : {}),
     ...(ranchRentPaid > 0 ? { ranchRentPaid } : {}),
+    ...(dlcSettlement && !dlcSettlement.skippedFrozen ? { dlcSettlement } : {}),
     woke, sleptHours: sleepHours, completed, helperRun, loanSettlement,
     ...(selfMeals.count > 0 ? { selfMeals } : {}),
     ...(certWarnings.length ? { certWarnings } : {}),
@@ -6050,6 +6092,11 @@ export function applyWork(
   const workMoodNow = moodSummary(state, now);
   const isHeavyWork = load.energy >= 28 || (tier === 'odd' && load.energy >= 24);
   const heavyWorkMult = isHeavyWork ? (workMoodNow.heavyWorkEnergyMult ?? 1) : 1;
+  const workPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime());
+  const isPhysicalJob = def?.streakTag === 'labor' || PHYSICAL_JOB_IDS.has(def?.id ?? '');
+  const streakPhysicalMult = isPhysicalJob
+    ? (1 - Math.min(0.35, (workPassives.streakLoadRelief.physical ?? 0) + workPassives.loadRelief * 0.5))
+    : 1;
   state.activity = {
     kind: 'work',
     id: state.job.id || 'custom-work',
@@ -6058,9 +6105,9 @@ export function applyWork(
     until: untilIso,
     minutes: m,
     perMin: {
-      energy: -(load.energy * heavyWorkMult) / m,
-      clean: -load.clean / m,
-      food: -load.food / m,
+      energy: -(load.energy * heavyWorkMult * streakPhysicalMult) / m,
+      clean: -(load.clean * streakPhysicalMult) / m,
+      food: -(load.food * streakPhysicalMult) / m,
       fun: -load.fun / m,
       social: load.social ? -load.social / m : 0,
     },

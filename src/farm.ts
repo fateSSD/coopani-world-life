@@ -1216,17 +1216,19 @@ export function addPantryItem(
   const inferred = inferIngredientId(item.name, item.itemId);
   const itemId = item.itemId || inferred.itemId;
   const kind = item.kind || inferred.kind;
+  const unitCost = Math.max(0, Math.round(item.unitCost));
   const hit = pantry.find((x) =>
     (x.itemId || inferIngredientId(x.name).itemId) === itemId
     && x.name === item.name
     && x.origin === item.origin
-    && (x.fromSeller || '') === (item.fromSeller || ''),
+    && (x.fromSeller || '') === (item.fromSeller || '')
+    && Boolean(x.nonResellable) === Boolean(item.nonResellable)
+    && Math.round(x.unitCost) === unitCost,
   );
   if (hit) {
     hit.qty += qty;
     hit.itemId = itemId;
     hit.kind = kind;
-    hit.unitCost = Math.max(0, Math.round(item.unitCost));
     hit.acquiredAt = item.acquiredAt;
     return pantry;
   }
@@ -1272,9 +1274,8 @@ export function pantryCountByIds(pantry: readonly PantryItem[], ingredientIds: r
   return total;
 }
 
-export function consumePantry(
-  pantry: PantryItem[],
-  qty: number,
+function selectPantryCandidates(
+  pantry: readonly PantryItem[],
   opts: {
     homeOnly?: boolean;
     edibleOnly?: boolean;
@@ -1282,13 +1283,11 @@ export function consumePantry(
     ingredientIds?: readonly string[];
     preferIngredientIds?: readonly string[];
   } = {},
-): { consumed: number; sources: string[]; totalUnitCost: number; items: StallReturnItem[] } {
-  let need = Math.max(0, Math.round(qty));
-  if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0, items: [] };
+): PantryItem[] {
   const strictSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
   const preferSet = opts.preferIngredientIds?.length ? new Set(opts.preferIngredientIds) : null;
   const rank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
-  const candidates = pantry
+  return pantry
     .filter((x) => x.qty > 0
       && (!opts.homeOnly || x.origin === 'home-grown' || x.origin === 'ranch')
       && (!opts.edibleOnly || isEdiblePantryItem(x))
@@ -1302,6 +1301,45 @@ export function consumePantry(
       }
       return rank(a.origin) - rank(b.origin);
     });
+}
+
+export function peekPantryUnitCost(
+  pantry: readonly PantryItem[],
+  qty: number,
+  opts: {
+    homeOnly?: boolean;
+    edibleOnly?: boolean;
+    resellableOnly?: boolean;
+    ingredientIds?: readonly string[];
+    preferIngredientIds?: readonly string[];
+  } = {},
+): number {
+  let need = Math.max(0, Math.round(qty));
+  if (need <= 0) return 0;
+  let totalUnitCost = 0;
+  for (const item of selectPantryCandidates(pantry, opts)) {
+    if (need <= 0) break;
+    const take = Math.min(need, item.qty);
+    need -= take;
+    totalUnitCost += take * item.unitCost;
+  }
+  return totalUnitCost;
+}
+
+export function consumePantry(
+  pantry: PantryItem[],
+  qty: number,
+  opts: {
+    homeOnly?: boolean;
+    edibleOnly?: boolean;
+    resellableOnly?: boolean;
+    ingredientIds?: readonly string[];
+    preferIngredientIds?: readonly string[];
+  } = {},
+): { consumed: number; sources: string[]; totalUnitCost: number; items: StallReturnItem[] } {
+  let need = Math.max(0, Math.round(qty));
+  if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0, items: [] };
+  const candidates = selectPantryCandidates(pantry, opts);
 
   let consumed = 0;
   let totalUnitCost = 0;

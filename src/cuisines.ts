@@ -22,6 +22,7 @@ const FLAVOR_FAMILY_LABEL: Record<MealFlavorFamily, string> = {
 };
 import {
   evaluateRecipe,
+  formatMainMealPreview,
   type RecipeDef,
   type RecipeEvalResult,
   type RecipeHostState,
@@ -1078,7 +1079,10 @@ export function buildCuisineBrowseIndex(
     const fam = FLAVOR_FAMILY_LABEL[c.flavorFamily];
     return `- ${c.name}(id:${c.id})${tag} · ${fam} · 已解锁 ${unlockedCount}/${sub.length} · 可立即下厨 ${readyCount} 道 · 熟练 ${exp}`;
   });
-  return `11 菜系专精索引（当前主修：${priName} ｜ 辅修：${secName}；传 category="<菜系名或id>" 查看该系菜谱清单）：\n${lines.join('\n')}`;
+  const dlcHint = isDlcEstateFrozen(state)
+    ? '（当前「一期庄园扩展」未开启或处于冬眠，专精菜系暂未开放解锁；请在「扩展 → 官方生态包」开启后再设主/辅修菜系）\n'
+    : '';
+  return `${dlcHint}11 菜系专精索引（当前主修：${priName} ｜ 辅修：${secName}；传 category="<菜系名或id>" 查看该系菜谱清单）：\n${lines.join('\n')}`;
 }
 
 export function buildCuisineCategorySummary(
@@ -1104,13 +1108,13 @@ export function buildCuisineCategorySummary(
       : ev.missingLabels.length === 0
         ? '材料齐·可直接 cook'
         : `缺${ev.missingLabels.join('、')}`;
-    return `- ${r.name}(id:${r.id}) [${tierTxt(r.tier)}] · 饱腹+${r.foodGain}/油盐¥${r.fuelCost}/摊价${r.suggestedPrice}鲸 · ${stat}`;
+    return `- ${r.name}(id:${r.id}) [${tierTxt(r.tier)}] · 饱腹+${r.foodGain}/油盐¥${r.fuelCost}/摊价${r.suggestedPrice}鲸 · ${formatMainMealPreview(r)} · ${stat}`;
   });
   const fam = FLAVOR_FAMILY_LABEL[c.flavorFamily];
   return {
     ok: true,
     cuisine: c,
     items,
-    text: `【${c.name} · ${fam}】（${c.specialtyNote}）：\n${rows.join('\n')}\n（用 life_cook(action="cook", recipe="<菜谱id>") 即可开火下厨。）`,
+    text: `【${c.name} · ${fam}】（${c.specialtyNote}；正餐主菜占独立槽可与饮品叠加，宴席大餐可大幅回复坏心情并驱散负面情绪）：\n${rows.join('\n')}\n（用 life_cook(action="cook", recipe="<菜谱id>") 即可开火下厨。）`,
   };
 }

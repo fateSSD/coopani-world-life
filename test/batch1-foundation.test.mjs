@@ -25,9 +25,11 @@ const {
   computeEffectivePassives,
 } = await import('../src/item-effects.ts');
 const {
+  WORKBENCH_RECIPES,
   applyCookRecipe,
   applyDrinkEnergyBoost,
   applyEatCookedDish,
+  buildCareerOverview,
 } = await import('../src/recipes.ts');
 const { windowSlots, windowText } = await import('../src/whale.ts');
 const { buildUiSnapshotV2 } = await import('../src/ui-v2.ts');
@@ -198,8 +200,9 @@ test('2. main_meal 独立第 5 正餐槽位：与 4 个工坊 Buff 共存不互�
   sCook.pantry.push({ itemId: 'sweet_potato', kind: 'veg', name: '蜜薯红薯', qty: 2, unitCost: 3, addedAt: t0.toISOString() });
   const rHome = applyCookRecipe(sCook, '炭烤红薯', 'eat', t0);
   assert.equal(rHome.ok, true);
-  assert.ok(rHome.mainMealBuffSummary?.includes('主菜正餐 12h'));
-  assert.equal(sCook.activeItemBuffs?.find((b) => b.slot === MAIN_MEAL_SLOT)?.expiresAtMs - t0.getTime(), 12 * 3_600_000);
+  assert.match(rHome.mainMealBuffSummary || '', /主菜正餐 (18|23|27|36)h/);
+  const homeMealDur = (sCook.activeItemBuffs?.find((b) => b.slot === MAIN_MEAL_SLOT)?.expiresAtMs ?? 0) - t0.getTime();
+  assert.ok([18, 23, 27, 36].includes(Math.round(homeMealDur / 3_600_000)), `1 档家常菜时长应落在 18/23/27/36h，实际 ${homeMealDur / 3_600_000}h`);
 });
 
 test('3. §3.5 心情轻柔化 + 疗愈回弹 + afterglow(2-4h) + mood_heal 橱窗', () => {
@@ -274,4 +277,68 @@ test('3. §3.5 心情轻柔化 + 疗愈回弹 + afterglow(2-4h) + mood_heal 橱�
     },
   }, '工作负荷-10%');
   assert.match(txtHeal, /疲惫时路过/);
+});
+
+test('4. 主菜 Buff 强于饮品 + 常态回复坏心情 + 宴席大餐/feast 驱散负面情绪 + 面板/总览显性展示', async () => {
+  const { readFileSync } = await import('node:fs');
+  const t0 = L(2026, 12, 13, 18, 30);
+
+  // 1) 主菜 1/2/3 档数值均强于同品质饮品
+  const drinkSpec = WORKBENCH_RECIPES.find((r) => r.id === 'wb_fruit_coldbrew')?.effect?.buff;
+  assert.ok(drinkSpec);
+  const homeSpec = buildMainMealBuffSpec({ recipeId: 'egg_tomato_soup', name: '番茄鸡蛋汤', tier: 'home', flavorFamily: 'nourishing_stew', quality: 'fine' });
+  const chefSpec = buildMainMealBuffSpec({ recipeId: 'tomato_beef_stew', name: '西红柿炖牛腩', tier: 'chef', flavorFamily: 'nourishing_stew', quality: 'fine' });
+  const feastSpec = buildMainMealBuffSpec({ recipeId: 'steamed_mandarin_fish', name: '清蒸芦花肥鳜鱼', tier: 'feast', flavorFamily: 'nourishing_stew', quality: 'fine' });
+  assert.ok(homeSpec.durationHours < chefSpec.durationHours && chefSpec.durationHours < feastSpec.durationHours);
+  assert.ok((homeSpec.modifiers.decayRelief ?? 0) > (drinkSpec.modifiers.decayRelief ?? 0));
+  assert.ok((chefSpec.modifiers.decayRelief ?? 0) > (drinkSpec.modifiers.decayRelief ?? 0));
+  assert.ok((chefSpec.modifiers.gloomResist ?? 0) >= 0.22);
+  assert.ok((feastSpec.modifiers.gloomResist ?? 0) > 0.35);
+  assert.equal(feastSpec.durationHours, 72);
+
+  // 2) 非极端低落态（gloom = 35）下吃 3 档宴席大餐：常态减 10 郁闷、减 8 疲惫，并驱散 1 条负面情绪
+  const sFeast = freshState(t0);
+  sFeast.vitals.food = 40;
+  sFeast.moodFacets = { cozy: 50, focus: 50, pride: 45, fatigue: 30, gloom: 35 };
+  sFeast.moodlets = [
+    { id: 'bad-1', source: 'instant', text: '凑合一口，心里有点不是滋味', kind: 'bad', expiresAt: new Date(t0.getTime() + 2 * 3_600_000).toISOString() },
+    { id: 'bad-2', source: 'work', text: '赶工有点累', kind: 'bad', expiresAt: new Date(t0.getTime() + 2 * 3_600_000).toISOString() },
+  ];
+  sFeast.cookedDishes = [{
+    id: 'cd-feast', recipeId: 'steamed_mandarin_fish', name: '清蒸芦花肥鳜鱼', tier: 'feast',
+    quality: 'fine', qualityLabel: '精品', qty: 1, unitCost: 30, foodGain: 68, funGain: 22, energyGain: 6,
+    cookedAt: t0.toISOString(),
+  }];
+  const eatFeast = applyEatCookedDish(sFeast, '清蒸芦花肥鳜鱼', t0);
+  assert.equal(eatFeast.ok, true);
+  assert.equal(eatFeast.clearedBadMood, '凑合一口，心里有点不是滋味');
+  assert.match(eatFeast.moodHealNote || '', /大餐抚平坏心情.*驱散负面情绪/);
+  assert.equal(sFeast.moodFacets.gloom, 25);
+  assert.equal(sFeast.moodFacets.fatigue, 22);
+  assert.equal(sFeast.moodlets.length, 1, '应驱散 1 条负面情绪，保留另 1 条');
+
+  // 3) life_act(kind="feast") 完成时同样降低郁闷并驱散 1 条负面情绪
+  const sAct = freshState(t0);
+  sAct.vitals.food = 40;
+  sAct.money.cash = 200;
+  sAct.money.allowanceCash = 200;
+  sAct.moodFacets = { cozy: 50, focus: 50, pride: 50, fatigue: 28, gloom: 40 };
+  sAct.moodlets = [
+    { id: 'bad-act', source: 'instant', text: '刚才没吃好', kind: 'bad', expiresAt: new Date(t0.getTime() + 4 * 3_600_000).toISOString() },
+  ];
+  const actStart = applyAct(sAct, 'feast', t0);
+  assert.equal(actStart.ok, true);
+  advance(sAct, new Date(t0.getTime() + 65 * 60_000));
+  assert.ok(sAct.moodFacets.gloom <= 32, `feast 结束应明显降低 gloom，实际 ${sAct.moodFacets.gloom}`);
+  assert.equal(sAct.moodlets.some((m) => m.id === 'bad-act'), false, 'feast 结束应驱散一条未过期负面情绪');
+
+  // 4) buildCareerOverview 菜谱摘要 + panel 源码显性标出独立主菜槽与大餐抚平坏心情
+  const ov = buildCareerOverview(sFeast, t0);
+  const feastRecipe = ov.recipes.find((r) => r.tier === 'feast');
+  assert.ok(feastRecipe && feastRecipe.clearsBadMood && feastRecipe.mainMealSlot);
+  assert.match(feastRecipe.effectSummary, /独立主菜槽/);
+  assert.match(feastRecipe.effectSummary, /大餐抚平坏心情/);
+  const panelSrc = readFileSync(new URL('../web/panel-3.0.1.js', import.meta.url), 'utf8');
+  assert.match(panelSrc, /独立主菜槽·可叠饮品/);
+  assert.match(panelSrc, /大餐抚平坏心情/);
 });

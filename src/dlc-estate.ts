@@ -60,6 +60,8 @@ export interface DlcShopState {
   starRating?: number;
   frozenListingIds?: string[];
   lastSyncedAt?: string;
+  hibernatedByDlc?: boolean;
+  pendingSyncStatus?: 'open' | 'hibernating' | null;
 }
 
 export interface DlcEstateState {
@@ -80,6 +82,26 @@ export interface DlcEstateState {
 export interface DlcEstateHostState {
   dlcEstate?: DlcEstateState;
   coreProficiency?: CoreProficiency;
+  farm?: {
+    plots?: {
+      plantedAt?: string;
+      matureAt?: string;
+      wateredAt?: string;
+      wateredDay?: string;
+      fertilizer?: { id: string; appliedAtMs: number };
+    }[];
+  };
+  ranch?: {
+    pens?: {
+      startedAt?: string;
+      matureAt?: string;
+      lastCollectedAt?: string;
+      fedAt?: string;
+      immuneUntil?: string;
+      feed?: { id: string; appliedAtMs: number; expiresAtMs: number };
+      sick?: { kind: 'droopy' | 'mild_cold'; label: string; sinceAt: string; clinicFee: number } | null;
+    }[];
+  };
   job: {
     id?: string;
     what: string;
@@ -133,35 +155,41 @@ function normIso(v: unknown, fallback = ''): string {
   return typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : fallback;
 }
 
+function safeNonNeg(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
 export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const o = raw as Partial<DlcEstateState>;
-  const base = defaultDlcEstateState(Boolean(o.enabled));
+  const enabled = Boolean(o.enabled);
+  const rawFrozenAt = typeof o.frozenAt === 'string' && Number.isFinite(Date.parse(o.frozenAt)) ? o.frozenAt : null;
   const leases: DlcLeaseAnchor[] = Array.isArray(o.farmLeases)
     ? o.farmLeases
-        .filter((x): x is DlcLeaseAnchor => Boolean(x && typeof x === 'object' && typeof x.id === 'string'))
+        .filter((x): x is DlcLeaseAnchor => Boolean(x && typeof x === 'object' && !Array.isArray(x) && typeof x.id === 'string'))
         .map((x) => ({
           id: x.id,
           kind: x.kind === 'ranch' || x.kind === 'shop' ? x.kind : 'farm',
           name: typeof x.name === 'string' ? x.name : x.id,
           billingMode: x.billingMode === 'daily' || x.billingMode === 'annual_monthly' ? x.billingMode : 'monthly',
-          startedAt: normIso(x.startedAt, new Date(0).toISOString()),
-          nextBillingAt: normIso(x.nextBillingAt, new Date(0).toISOString()),
+          startedAt: normIso(x.startedAt, ''),
+          nextBillingAt: normIso(x.nextBillingAt, ''),
           ...(typeof x.expiresAt === 'string' && Number.isFinite(Date.parse(x.expiresAt)) ? { expiresAt: x.expiresAt } : {}),
-          depositPaid: Math.max(0, Number(x.depositPaid) || 0),
-          monthlyRent: Math.max(0, Number(x.monthlyRent) || 0),
+          depositPaid: safeNonNeg(x.depositPaid, 0),
+          monthlyRent: safeNonNeg(x.monthlyRent, 0),
           status: x.status === 'hibernating' || x.status === 'ended' ? x.status : 'active',
         }))
     : [];
   const staff: DlcStaffContract[] = Array.isArray(o.staffContracts)
     ? o.staffContracts
-        .filter((x): x is DlcStaffContract => Boolean(x && typeof x === 'object' && typeof x.id === 'string'))
+        .filter((x): x is DlcStaffContract => Boolean(x && typeof x === 'object' && !Array.isArray(x) && typeof x.id === 'string'))
         .map((x) => ({
           id: x.id,
           role: typeof x.role === 'string' ? x.role : 'helper',
-          payPerHalfMonth: Math.max(0, Number(x.payPerHalfMonth) || 0),
-          startedAt: normIso(x.startedAt, new Date(0).toISOString()),
-          nextPayAt: normIso(x.nextPayAt, new Date(0).toISOString()),
+          payPerHalfMonth: safeNonNeg(x.payPerHalfMonth, 0),
+          startedAt: normIso(x.startedAt, ''),
+          nextPayAt: normIso(x.nextPayAt, ''),
           status: x.status === 'hibernating' ? 'hibernating' : 'active',
         }))
     : [];
@@ -171,7 +199,7 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
       if (k && typeof v === 'string' && Number.isFinite(Date.parse(v))) cooldowns[k] = v;
     }
   }
-  const rawCui = (o.cuisines ?? {}) as Partial<DlcCuisineProgress>;
+  const rawCui = (o.cuisines && typeof o.cuisines === 'object' && !Array.isArray(o.cuisines) ? o.cuisines : {}) as Partial<DlcCuisineProgress>;
   const mastery: Record<string, number> = {};
   if (rawCui.masteryExp && typeof rawCui.masteryExp === 'object' && !Array.isArray(rawCui.masteryExp)) {
     for (const [k, v] of Object.entries(rawCui.masteryExp)) {
@@ -179,22 +207,26 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
       if (k && Number.isFinite(n) && n >= 0) mastery[k] = n;
     }
   }
-  const rawSales = (o.npcSalesLedger ?? {}) as Partial<DlcNpcSalesLedger>;
-  const rawShop = (o.shop ?? {}) as Partial<DlcShopState>;
-  const jobBak = o.hibernatedJobBackup && typeof o.hibernatedJobBackup === 'object' && typeof o.hibernatedJobBackup.id === 'string'
+  const rawSales = (o.npcSalesLedger && typeof o.npcSalesLedger === 'object' && !Array.isArray(o.npcSalesLedger) ? o.npcSalesLedger : {}) as Partial<DlcNpcSalesLedger>;
+  const rawShop = (o.shop && typeof o.shop === 'object' && !Array.isArray(o.shop) ? o.shop : {}) as Partial<DlcShopState>;
+  const jobBak = o.hibernatedJobBackup && typeof o.hibernatedJobBackup === 'object' && !Array.isArray(o.hibernatedJobBackup) && typeof o.hibernatedJobBackup.id === 'string'
     ? {
         id: o.hibernatedJobBackup.id,
         what: typeof o.hibernatedJobBackup.what === 'string' ? o.hibernatedJobBackup.what : '',
-        daily: Math.max(0, Number(o.hibernatedJobBackup.daily) || 0),
+        daily: safeNonNeg(o.hibernatedJobBackup.daily, 0),
       }
     : null;
+  const rawStar = (rawShop as { starRating?: unknown }).starRating;
+  const starNum = rawStar !== null && rawStar !== '' && rawStar !== undefined
+    ? Number(rawStar)
+    : NaN;
 
   return {
     schemaVersion: 1,
-    enabled: Boolean(o.enabled),
-    frozenAt: typeof o.frozenAt === 'string' && Number.isFinite(Date.parse(o.frozenAt)) ? o.frozenAt : null,
+    enabled,
+    frozenAt: enabled ? null : rawFrozenAt,
     lastResumedAt: typeof o.lastResumedAt === 'string' && Number.isFinite(Date.parse(o.lastResumedAt)) ? o.lastResumedAt : null,
-    totalFrozenMs: Math.max(0, Math.round(Number(o.totalFrozenMs) || 0)),
+    totalFrozenMs: Math.round(safeNonNeg(o.totalFrozenMs, 0)),
     farmLeases: leases,
     staffContracts: staff,
     animalHealthCooldowns: cooldowns,
@@ -207,9 +239,9 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
     },
     npcSalesLedger: {
       dateKey: typeof rawSales.dateKey === 'string' ? rawSales.dateKey : '',
-      count: Math.max(0, Math.floor(Number(rawSales.count) || 0)),
-      revenue: Math.max(0, Number(rawSales.revenue) || 0),
-      trades: Math.max(0, Math.floor(Number(rawSales.trades) || 0)),
+      count: Math.floor(safeNonNeg(rawSales.count, 0)),
+      revenue: safeNonNeg(rawSales.revenue, 0),
+      trades: Math.floor(safeNonNeg(rawSales.trades, 0)),
     },
     shop: {
       status: rawShop.status === 'open' || rawShop.status === 'hibernating' ? rawShop.status : 'none',
@@ -219,9 +251,13 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
         ? { sizeTier: rawShop.sizeTier }
         : {}),
       ...(typeof rawShop.name === 'string' ? { name: rawShop.name } : {}),
-      ...(Number.isFinite(Number(rawShop.starRating)) ? { starRating: Number(rawShop.starRating) } : {}),
+      ...(Number.isFinite(starNum) ? { starRating: starNum } : {}),
       ...(Array.isArray(rawShop.frozenListingIds) ? { frozenListingIds: rawShop.frozenListingIds.filter((x): x is string => typeof x === 'string') } : {}),
       ...(typeof rawShop.lastSyncedAt === 'string' ? { lastSyncedAt: rawShop.lastSyncedAt } : {}),
+      ...(typeof rawShop.hibernatedByDlc === 'boolean' ? { hibernatedByDlc: rawShop.hibernatedByDlc } : {}),
+      ...(rawShop.pendingSyncStatus === 'open' || rawShop.pendingSyncStatus === 'hibernating'
+        ? { pendingSyncStatus: rawShop.pendingSyncStatus }
+        : {}),
     },
     hibernatedJobBackup: jobBak,
   };
@@ -259,6 +295,8 @@ export function hibernateDlcEstate(
   }
   if (est.shop.status === 'open') {
     est.shop.status = 'hibernating';
+    est.shop.hibernatedByDlc = true;
+    est.shop.pendingSyncStatus = 'hibernating';
     est.shop.lastSyncedAt = iso;
   }
   if (typeof state.job?.id === 'string' && state.job.id.startsWith('dlc_')) {
@@ -299,6 +337,37 @@ export function resumeDlcEstate(
     if (est.cuisines.lastRespecAt) {
       est.cuisines.lastRespecAt = shiftIsoByMs(est.cuisines.lastRespecAt, deltaMs) ?? est.cuisines.lastRespecAt;
     }
+    if (Array.isArray(state.farm?.plots)) {
+      for (const plot of state.farm.plots) {
+        if (plot.plantedAt) plot.plantedAt = shiftIsoByMs(plot.plantedAt, deltaMs) ?? plot.plantedAt;
+        if (plot.matureAt) plot.matureAt = shiftIsoByMs(plot.matureAt, deltaMs) ?? plot.matureAt;
+        if (plot.wateredAt) {
+          plot.wateredAt = shiftIsoByMs(plot.wateredAt, deltaMs) ?? plot.wateredAt;
+          const wdMs = Date.parse(plot.wateredAt);
+          if (Number.isFinite(wdMs)) {
+            const wd = new Date(wdMs);
+            plot.wateredDay = `${wd.getFullYear()}-${String(wd.getMonth() + 1).padStart(2, '0')}-${String(wd.getDate()).padStart(2, '0')}`;
+          }
+        }
+        if (plot.fertilizer && Number.isFinite(plot.fertilizer.appliedAtMs)) {
+          plot.fertilizer.appliedAtMs += deltaMs;
+        }
+      }
+    }
+    if (Array.isArray(state.ranch?.pens)) {
+      for (const pen of state.ranch.pens) {
+        if (pen.startedAt) pen.startedAt = shiftIsoByMs(pen.startedAt, deltaMs) ?? pen.startedAt;
+        if (pen.matureAt) pen.matureAt = shiftIsoByMs(pen.matureAt, deltaMs) ?? pen.matureAt;
+        if (pen.lastCollectedAt) pen.lastCollectedAt = shiftIsoByMs(pen.lastCollectedAt, deltaMs) ?? pen.lastCollectedAt;
+        if (pen.fedAt) pen.fedAt = shiftIsoByMs(pen.fedAt, deltaMs) ?? pen.fedAt;
+        if (pen.immuneUntil) pen.immuneUntil = shiftIsoByMs(pen.immuneUntil, deltaMs) ?? pen.immuneUntil;
+        if (pen.sick?.sinceAt) pen.sick.sinceAt = shiftIsoByMs(pen.sick.sinceAt, deltaMs) ?? pen.sick.sinceAt;
+        if (pen.feed) {
+          if (Number.isFinite(pen.feed.appliedAtMs)) pen.feed.appliedAtMs += deltaMs;
+          if (Number.isFinite(pen.feed.expiresAtMs)) pen.feed.expiresAtMs += deltaMs;
+        }
+      }
+    }
     est.totalFrozenMs += deltaMs;
   }
 
@@ -308,8 +377,10 @@ export function resumeDlcEstate(
   for (const staff of est.staffContracts) {
     if (staff.status === 'hibernating') staff.status = 'active';
   }
-  if (est.shop.status === 'hibernating') {
+  if (est.shop.status === 'hibernating' && est.shop.hibernatedByDlc === true) {
     est.shop.status = 'open';
+    est.shop.hibernatedByDlc = false;
+    est.shop.pendingSyncStatus = 'open';
     est.shop.lastSyncedAt = now.toISOString();
   }
   if (est.hibernatedJobBackup && (!state.job?.id || state.job.id === '')) {

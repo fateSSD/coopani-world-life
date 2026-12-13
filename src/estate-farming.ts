@@ -101,7 +101,7 @@ export function applyDlcLease(
   if (isDlcEstateFrozen(state)) {
     return {
       ok: false,
-      reason: '一期庄园扩展未启用，请先开启 worlds.life.dlcEstateEnabled 再签长期租约或公共认养位。',
+      reason: '一期庄园扩展未启用，请先在「扩展 → 官方生态包」开启「一期庄园扩展模块」再签长期租约或公共认养位。',
       depositPaid: 0,
       monthlyRent: 0,
       cash: state.money.cash,
@@ -202,12 +202,9 @@ export function applyDlcUnlease(
   now: Date,
   opts: { byUser?: boolean; force?: boolean } = {},
 ): { ok: boolean; reason?: string; refundedDeposit: number; forfeitedDeposit: number; cash: number } {
-  if (isDlcEstateFrozen(state)) {
-    return { ok: false, reason: '一期庄园扩展未启用。', refundedDeposit: 0, forfeitedDeposit: 0, cash: state.money.cash };
-  }
-  const est = state.dlcEstate!;
+  const est = state.dlcEstate;
   const leaseId = plan === 'public_slot' ? PUBLIC_RANCH_SLOT_ID : (kind === 'farm' ? 'farm_annual' : 'ranch_annual');
-  const lease = est.farmLeases.find((l) => l.id === leaseId && l.status === 'active');
+  const lease = est?.farmLeases.find((l) => l.id === leaseId && (l.status === 'active' || l.status === 'hibernating'));
   if (!lease) {
     return { ok: false, reason: '当前没有可退掉的对应长期租约/认养位。', refundedDeposit: 0, forfeitedDeposit: 0, cash: state.money.cash };
   }
@@ -231,9 +228,35 @@ export function applyDlcUnlease(
   } else {
     // public_slot: 检查去掉 1 个公共牛棚槽位后是否仍超标
     const cowPens = state.ranch.pens.filter((p) => p.group === 'cow');
-    const nextCapWithoutPublic = totalRanchSlots(state).cow - 1;
-    if (cowPens.length > Math.max(0, nextCapWithoutPublic) && !(opts.force && opts.byUser)) {
+    const nextCapWithoutPublic = Math.max(0, totalRanchSlots(state).cow - 1);
+    if (cowPens.length > nextCapWithoutPublic && !(opts.force && opts.byUser)) {
       return { ok: false, reason: `公共牧场 1 号认养位里还养着「${cowPens[0]?.name}」，先出栏后再退掉认养位。`, refundedDeposit: 0, forfeitedDeposit: 0, cash: state.money.cash };
+    }
+    if (cowPens.length > nextCapWithoutPublic) {
+      let excess = cowPens.length - nextCapWithoutPublic;
+      const removeIds = new Set<string>();
+      for (const p of cowPens) {
+        if (excess <= 0) break;
+        if (p.source === 'public_slot') {
+          removeIds.add(p.id);
+          excess--;
+        }
+      }
+      for (const p of cowPens) {
+        if (excess <= 0) break;
+        if (!removeIds.has(p.id) && p.source !== 'home') {
+          removeIds.add(p.id);
+          excess--;
+        }
+      }
+      for (const p of cowPens) {
+        if (excess <= 0) break;
+        if (!removeIds.has(p.id)) {
+          removeIds.add(p.id);
+          excess--;
+        }
+      }
+      state.ranch.pens = state.ranch.pens.filter((p) => !removeIds.has(p.id));
     }
   }
 
@@ -283,10 +306,10 @@ export function applyDismissDlcStaff(
   role: 'estate_hand' | 'trip_caretaker',
   now: Date,
 ): { ok: boolean; reason?: string } {
-  if (isDlcEstateFrozen(state)) {
-    return { ok: false, reason: '一期庄园扩展未启用。' };
+  const est = state.dlcEstate;
+  if (!est) {
+    return { ok: false, reason: '当前未签约该项服务。' };
   }
-  const est = state.dlcEstate!;
   const before = est.staffContracts.length;
   est.staffContracts = est.staffContracts.filter((s) => s.role !== role);
   if (est.staffContracts.length === before) {
@@ -347,6 +370,7 @@ export interface SettleDlcEstateResult {
   leaseRentPaid: number;
   staffPaid: number;
   tripCaretakerPaid: number;
+  feedPaid: number;
   newlySick: { penId: string; name: string; label: string; clinicFee: number }[];
 }
 
@@ -356,21 +380,28 @@ export function settleDlcEstateDaily(
   opts: { inTrip?: boolean } = {},
 ): SettleDlcEstateResult {
   if (isDlcEstateFrozen(state) || !state.dlcEstate) {
-    return { skippedFrozen: true, leaseRentPaid: 0, staffPaid: 0, tripCaretakerPaid: 0, newlySick: [] };
+    return { skippedFrozen: true, leaseRentPaid: 0, staffPaid: 0, tripCaretakerPaid: 0, feedPaid: 0, newlySick: [] };
   }
   const est = state.dlcEstate;
   const nowMs = now.getTime();
+  const catchupFloorMs = nowMs - 7 * 86_400_000;
   let leaseRentPaid = 0;
   let staffPaid = 0;
   let tripCaretakerPaid = 0;
+  let feedPaid = 0;
 
-  // 1) 长期租约 / 公共认养位月度结算（按 nextBillingAt 30 天推进）
+  // 1) 长期租约 / 公共认养位月度结算（按 nextBillingAt 30 天推进，超长离线只追扣最近 7 天封顶内的到期周期）
   for (const lease of est.farmLeases) {
     if (lease.status !== 'active' || lease.monthlyRent <= 0) continue;
+    const initBillMs = Date.parse(lease.nextBillingAt);
+    if (!Number.isFinite(initBillMs) || initBillMs > nowMs) continue;
+    let curMs = initBillMs;
+    if (curMs < catchupFloorMs) {
+      const periods = Math.floor((catchupFloorMs - curMs) / (30 * 86_400_000));
+      curMs += periods * 30 * 86_400_000;
+    }
     let guard = 0;
-    while (guard < 12) {
-      const billMs = Date.parse(lease.nextBillingAt);
-      if (!Number.isFinite(billMs) || billMs > nowMs) break;
+    while (guard < 2 && curMs <= nowMs) {
       reconcileExternalCashMutation(state.money);
       const ownAvail = round2(state.money.ownCash ?? 0);
       const pay = Math.min(lease.monthlyRent, ownAvail);
@@ -378,22 +409,28 @@ export function settleDlcEstateDaily(
         const deb = debitWallet(state, { amount: pay, scope: 'own_only' });
         if (deb.ok) leaseRentPaid = round2(leaseRentPaid + Math.abs(deb.ownDelta));
       }
-      lease.nextBillingAt = new Date(billMs + 30 * 86_400_000).toISOString();
+      curMs += 30 * 86_400_000;
       guard++;
     }
+    lease.nextBillingAt = new Date(curMs).toISOString();
   }
 
-  // 2) 雇员半月后付与出游短期临托结算
+  // 2) 雇员半月后付与出游短期临托结算（最多追补 7 天窗口）
   let hasEstateHand = false;
   let hasTripCaretaker = false;
   for (const staff of est.staffContracts) {
     if (staff.status !== 'active') continue;
     if (staff.role === 'estate_hand') {
       hasEstateHand = true;
+      const initPayMs = Date.parse(staff.nextPayAt);
+      if (!Number.isFinite(initPayMs) || initPayMs > nowMs) continue;
+      let curMs = initPayMs;
+      if (curMs < catchupFloorMs) {
+        const periods = Math.floor((catchupFloorMs - curMs) / (STAFF_HALF_MONTH_DAYS * 86_400_000));
+        curMs += periods * STAFF_HALF_MONTH_DAYS * 86_400_000;
+      }
       let guard = 0;
-      while (guard < 8) {
-        const payMs = Date.parse(staff.nextPayAt);
-        if (!Number.isFinite(payMs) || payMs > nowMs) break;
+      while (guard < 2 && curMs <= nowMs) {
         reconcileExternalCashMutation(state.money);
         const ownAvail = round2(state.money.ownCash ?? 0);
         const pay = Math.min(staff.payPerHalfMonth, ownAvail);
@@ -401,15 +438,21 @@ export function settleDlcEstateDaily(
           const deb = debitWallet(state, { amount: pay, scope: 'own_only' });
           if (deb.ok) staffPaid = round2(staffPaid + Math.abs(deb.ownDelta));
         }
-        staff.nextPayAt = new Date(payMs + STAFF_HALF_MONTH_DAYS * 86_400_000).toISOString();
+        curMs += STAFF_HALF_MONTH_DAYS * 86_400_000;
         guard++;
       }
+      staff.nextPayAt = new Date(curMs).toISOString();
     } else if (staff.role === 'trip_caretaker') {
       hasTripCaretaker = true;
+      const initPayMs = Date.parse(staff.nextPayAt);
+      if (!Number.isFinite(initPayMs) || initPayMs > nowMs) continue;
+      let curMs = initPayMs;
+      if (curMs < catchupFloorMs) {
+        const periods = Math.floor((catchupFloorMs - curMs) / 86_400_000);
+        curMs += periods * 86_400_000;
+      }
       let guard = 0;
-      while (guard < 14) {
-        const payMs = Date.parse(staff.nextPayAt);
-        if (!Number.isFinite(payMs) || payMs > nowMs) break;
+      while (guard < 7 && curMs <= nowMs) {
         if (opts.inTrip) {
           reconcileExternalCashMutation(state.money);
           const ownAvail = round2(state.money.ownCash ?? 0);
@@ -419,16 +462,18 @@ export function settleDlcEstateDaily(
             if (deb.ok) tripCaretakerPaid = round2(tripCaretakerPaid + Math.abs(deb.ownDelta));
           }
         }
-        staff.nextPayAt = new Date(payMs + 86_400_000).toISOString();
+        curMs += 86_400_000;
         guard++;
       }
+      staff.nextPayAt = new Date(curMs).toISOString();
     }
   }
 
-  // 有庄园长期雇员时每日顺手稳住动物不挨饿
-  const protectedFromNeglect = hasEstateHand || (Boolean(opts.inTrip) && hasTripCaretaker) || state.farmHelper?.mode !== 'off';
+  // 有庄园长期雇员或出游期间有出游临托时，实际浇水喂食并稳住动物不挨饿
+  const caretakerActive = hasEstateHand || (Boolean(opts.inTrip) && hasTripCaretaker);
+  const protectedFromNeglect = caretakerActive || state.farmHelper?.mode === 'care' || state.farmHelper?.mode === 'full';
   const todayKey = farmLocalDateKey(now);
-  if (hasEstateHand) {
+  if (caretakerActive) {
     for (const p of state.farm.plots) {
       if (Date.parse(p.matureAt) > nowMs && p.wateredDay !== todayKey) {
         p.waterCount += 1;
@@ -441,6 +486,7 @@ export function settleDlcEstateDaily(
         const def = findAnimal(pen.animalId) ?? ANIMALS[0];
         const debFeed = debitWallet(state, { amount: def.feedCost, scope: 'own_only' });
         if (debFeed.ok) {
+          feedPaid = round2(feedPaid + Math.abs(debFeed.ownDelta));
           pen.feedCount += 1;
           pen.fedAt = now.toISOString();
           pen.fedDay = todayKey;
@@ -471,7 +517,7 @@ export function settleDlcEstateDaily(
     }
   }
 
-  return { skippedFrozen: false, leaseRentPaid, staffPaid, tripCaretakerPaid, newlySick };
+  return { skippedFrozen: false, leaseRentPaid, staffPaid, tripCaretakerPaid, feedPaid, newlySick };
 }
 
 export function rawItemSuggestedRetail(item: Pick<PantryItem, 'itemId' | 'name' | 'unitCost'>): number {
@@ -630,10 +676,12 @@ export function applySellPantryToNpc(
       cash: state.money.cash,
     };
   }
-  const candidates = state.pantry.filter((p) =>
-    p.qty > 0
-    && ((p.itemId ?? '').toLowerCase() === qStr || p.name.toLowerCase() === qStr || p.name.toLowerCase().includes(qStr)),
+  const exactMatches = state.pantry.filter((p) =>
+    p.qty > 0 && ((p.itemId ?? '').toLowerCase() === qStr || p.name.toLowerCase() === qStr),
   );
+  const candidates = exactMatches.length > 0
+    ? exactMatches
+    : state.pantry.filter((p) => p.qty > 0 && p.name.toLowerCase().includes(qStr));
   if (!candidates.length) {
     return {
       ok: false,
@@ -657,6 +705,19 @@ export function applySellPantryToNpc(
       cash: state.money.cash,
     };
   }
+  const distinctSellable = new Set(sellable.map((p) => p.itemId || p.name));
+  if (distinctSellable.size > 1) {
+    const names = Array.from(new Set(sellable.map((p) => p.name))).join('、');
+    return {
+      ok: false,
+      reason: `名称「${itemQuery}」同时匹配到多种储物篮原料（${names}），请指定精确名称或 itemId。`,
+      soldQty: 0,
+      unitPrice: 0,
+      totalRevenue: 0,
+      quota,
+      cash: state.money.cash,
+    };
+  }
   const totalAvail = sellable.reduce((s, p) => s + p.qty, 0);
   if (totalAvail < safeQty) {
     return {
@@ -670,15 +731,23 @@ export function applySellPantryToNpc(
     };
   }
 
+  let remCalc = safeQty;
+  let totalRevenue = 0;
+  for (const row of sellable) {
+    if (remCalc <= 0) break;
+    const take = Math.min(row.qty, remCalc);
+    remCalc -= take;
+    totalRevenue = round2(totalRevenue + quoteNpcRawBuyback(row, take).totalPrice);
+  }
+  const unitPrice = round2(totalRevenue / safeQty);
   const sample = sellable[0]!;
-  const quote = quoteNpcRawBuyback(sample, safeQty);
-  const limitCheck = checkNpcSalesLimit(state, safeQty, quote.totalPrice, now);
+  const limitCheck = checkNpcSalesLimit(state, safeQty, totalRevenue, now);
   if (!limitCheck.ok) {
     return {
       ok: false,
       reason: limitCheck.reason,
       soldQty: 0,
-      unitPrice: quote.unitPrice,
+      unitPrice,
       totalRevenue: 0,
       quota: limitCheck.quota,
       cash: state.money.cash,
@@ -694,15 +763,15 @@ export function applySellPantryToNpc(
     remain -= take;
   }
   state.pantry = state.pantry.filter((p) => p.qty > 0);
-  creditWallet(state, quote.totalPrice, 'own', { countAsEarned: true });
-  const nextQuota = recordNpcRawSale(state, safeQty, quote.totalPrice, now);
+  creditWallet(state, totalRevenue, 'own', { countAsEarned: true });
+  const nextQuota = recordNpcRawSale(state, safeQty, totalRevenue, now);
   state.updatedAt = now.toISOString();
   return {
     ok: true,
     itemName: sample.name,
     soldQty: safeQty,
-    unitPrice: quote.unitPrice,
-    totalRevenue: quote.totalPrice,
+    unitPrice,
+    totalRevenue,
     quota: nextQuota,
     cash: state.money.cash,
   };

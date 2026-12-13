@@ -11,10 +11,14 @@
 
 import { addPantryItem, inferIngredientId, type PantryItem } from './farm.ts';
 import { applyMoodFacetDelta, computeTotalMood, type MoodFacets } from './mood-facets.ts';
+import { DLC_CUISINE_RECIPES } from './cuisines.ts';
 import {
   addWorkOutputEntry,
   applyMainMealEffectOnEat,
+  findExactRecipe,
+  findRecipe,
   findWorkbenchRecipe,
+  RECIPES,
   type RecipeHostState,
   type WorkbenchRecipeDef,
 } from './recipes.ts';
@@ -78,7 +82,7 @@ export const FISH_SHOP_TYPES: Record<FishShopTypeId, FishShopTypeDef> = {
     baseSetupFee: 40,
     supportedItemKinds: ['main_meal', 'drink'],
     moodHealScene: true,
-    summary: '提供主修/辅修菜系现炒热菜与正餐主菜，同步激活 3 号位 main_meal 独立 Buff。',
+    summary: '提供主修/辅修菜系现炒热菜与正餐主菜，同步激活独立 main_meal 槽位 Buff。',
   },
   craft_studio: {
     id: 'craft_studio',
@@ -289,12 +293,18 @@ export function applyShopVisitEffects(
       : `收入作品仓【${qualityLabel}】（小店纪念手作，仅轻柔放松，不可转卖）`);
   } else if (kind === 'main_meal') {
     const baseEnergy = Math.round(12 * power);
-    const mealTier: 'simple' | 'chef' | 'feast' = quality === 'exquisite' ? 'feast' : quality === 'fine' ? 'chef' : 'simple';
+    const rawMetaRecipeId = typeof opts.meta?.recipeId === 'string' ? opts.meta.recipeId.trim() : '';
+    const allRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
+    const matchedRecipe = (rawMetaRecipeId ? findExactRecipe(rawMetaRecipeId, allRecipes) : null) ?? findRecipe(opts.itemName, allRecipes);
+    const mealTier: 'simple' | 'chef' | 'feast' = matchedRecipe
+      ? matchedRecipe.tier
+      : (quality === 'exquisite' ? 'feast' : (quality === 'fine' || quality === 'good') ? 'chef' : 'simple');
     const mealRes = applyMainMealEffectOnEat(
       state,
       {
-        recipeId: `shop-meal-${opts.shopId}-${opts.itemName}`,
+        recipeId: matchedRecipe?.id ?? `shop-meal-${opts.shopId}-${opts.itemName}`,
         name: opts.itemName,
+        ...(matchedRecipe?.cuisineId ? { cuisineId: matchedRecipe.cuisineId } : {}),
         tier: mealTier,
         quality,
         baseEnergyGain: baseEnergy,
@@ -308,11 +318,9 @@ export function applyShopVisitEffects(
     bumpVital('energy', energyGain, '精力');
     bumpVital('fun', Math.round(6 * power), '娱乐');
     bumpVital('social', 5, '社交');
-    if (state.moodFacets) {
-      state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 3, gloom: -4 });
-      state.mood = computeTotalMood(state.moodFacets);
-    }
     summaryParts.push(mealRes.mainMealBuffSummary);
+    if (mealRes.moodHealNote) summaryParts.push(mealRes.moodHealNote);
+    if (mealRes.healingBounceNote) summaryParts.push(mealRes.healingBounceNote);
   } else if (kind === 'lounge_ticket') {
     const hours = quality === 'exquisite' ? 4 : quality === 'fine' ? 3.5 : 3;
     const until = new Date(now.getTime() + hours * 3_600_000).toISOString();

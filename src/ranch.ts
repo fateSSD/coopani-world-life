@@ -480,7 +480,7 @@ export interface RanchPen {
   sick?: { kind: 'droopy' | 'mild_cold'; label: string; sinceAt: string; clinicFee: number } | null;
   /** 治愈后的 7 天生病免疫冷却截止时刻。 */
   immuneUntil?: string;
-  source: 'home' | 'leased';
+  source: 'home' | 'public_slot' | 'leased';
 }
 
 export interface RanchState {
@@ -527,11 +527,15 @@ export function freshRanch(): RanchState {
 export function findAnimal(q: string): AnimalDef | null {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
-  return ANIMALS.find((a) =>
+  const exact = ANIMALS.find((a) =>
     a.id.toLowerCase() === s
     || a.name.toLowerCase() === s
-    || a.name.toLowerCase().includes(s)
-    || a.aliases.some((al) => al.toLowerCase() === s || s.includes(al.toLowerCase())),
+    || a.aliases.some((al) => al.toLowerCase() === s),
+  );
+  if (exact) return exact;
+  return ANIMALS.find((a) =>
+    a.name.toLowerCase().includes(s)
+    || a.aliases.some((al) => s.includes(al.toLowerCase())),
   ) ?? null;
 }
 
@@ -597,7 +601,7 @@ export function normRanch(raw: unknown): RanchState {
               }
             : {}),
           ...(typeof p.immuneUntil === 'string' && Number.isFinite(Date.parse(p.immuneUntil)) ? { immuneUntil: p.immuneUntil } : {}),
-          source: p.source === 'leased' ? 'leased' : 'home',
+          source: p.source === 'leased' ? 'leased' : p.source === 'public_slot' ? 'public_slot' : 'home',
         };
       })
     : [];
@@ -804,7 +808,15 @@ export function applyBuyAnimal(
   }
 
   const homeUsed = usedInGroup.filter((p) => p.source === 'home').length;
-  const source: 'home' | 'leased' = homeUsed < homeCap ? 'home' : 'leased';
+  const publicUsed = usedInGroup.filter((p) => p.source === 'public_slot').length;
+  const villaCowBonus = (!isDlcEstateFrozen(state) && state.home.tier === 'villa' && def.group === 'cow') ? 1 : 0;
+  const effectiveHomeCap = homeCap + villaCowBonus;
+  const hasPublicSlot = !isDlcEstateFrozen(state)
+    && def.group === 'cow'
+    && Boolean(state.dlcEstate?.farmLeases.some((l) => l.id === 'ranch_public_slot' && l.status === 'active'));
+  const source: 'home' | 'public_slot' | 'leased' = homeUsed < effectiveHomeCap
+    ? 'home'
+    : (hasPublicSlot && publicUsed < 1 ? 'public_slot' : 'leased');
   const pen: RanchPen = {
     id: `pen-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     animalId: def.id,
@@ -822,7 +834,7 @@ export function applyBuyAnimal(
   addCoreProficiency(state, 'ranch', 1, 0.25);
   if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
   const days = Math.round(def.matureHours / 24);
-  const placeTxt = source === 'leased' ? '城郊农牧场' : `家里${ANIMAL_GROUP_LABEL[def.group]}`;
+  const placeTxt = source === 'public_slot' ? '公共牧场1号位' : source === 'leased' ? '城郊农牧场' : `家里${ANIMAL_GROUP_LABEL[def.group]}`;
   pushMemory(
     state,
     `${opts.byUser ? '你在面板上帮我' : ''}在${placeTxt}放养了「${def.name}」（花 ${def.price} 元${def.cycleProductName ? `，每天可收${def.cycleProductName}` : ''}，约 ${days} 天育成）。`,

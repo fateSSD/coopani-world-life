@@ -3588,7 +3588,11 @@ const panels = {
                   if (!rc.unlocked && rc.lockReason) card.append(el('div', 'lf-lock-line', `门槛：${rc.lockReason}`));
                   const ingRow = renderIngRow(rc.ingredients);
                   if (ingRow) card.append(ingRow);
+                  if (rc.effectSummary) card.append(el('div', 'lf-eff-line', rc.effectSummary));
                   const rcBadges = el('div', 'lf-chips');
+                  rcBadges.append(el('span', 'lf-chip info', '🍱 独立主菜槽·可叠饮品'));
+                  if (rc.tier === 'feast') rcBadges.append(el('span', 'lf-chip good', '💖 大餐抚平坏心情'));
+                  else if (rc.tier === 'chef') rcBadges.append(el('span', 'lf-chip good', '♨️ 热菜安抚坏心情'));
                   if (rc.cityTag) rcBadges.append(el('span', 'lf-chip city', `🏙️ ${rc.cityTag}风味`));
                   if (rc.source && String(rc.source).startsWith('mod:')) rcBadges.append(el('span', 'lf-chip warn', `✨ ${rc.source}`));
                   if (rcBadges.children.length) card.append(rcBadges);
@@ -4219,18 +4223,18 @@ const panels = {
             const hasPubSlot = leases.some((l) => l.id === 'ranch_public_slot' && l.status === 'active');
             const hasHand = staffList.some((s) => s.role === 'estate_hand' && s.status === 'active');
             const hasCare = staffList.some((s) => s.role === 'trip_caretaker' && s.status === 'active');
-            const addBtn = (lbl, done, fn) => {
-              const b = el('button', done ? 'lf-btn sm' : 'lf-btn sm farm-act', done ? `✓ ${lbl}` : lbl);
+            const addBtn = (lbl, done, fn, activeFn) => {
+              const b = el('button', done ? 'lf-btn sm danger' : 'lf-btn sm farm-act', done ? `解约：${lbl}` : lbl);
               b.type = 'button';
-              b.disabled = Boolean(done);
-              b.addEventListener('click', fn);
+              b.disabled = Boolean(done && !activeFn);
+              b.addEventListener('click', done ? activeFn : fn);
               dActs.append(b);
             };
-            addBtn('菜地年约月付(¥60押/¥120月)', hasFarmAnn, () => runOp('rentDlcLease', { kind: 'farm', plan: 'annual_monthly' }));
-            addBtn('牧场年约月付(¥96押/¥192月)', hasRanchAnn, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'annual_monthly' }));
-            addBtn('公共牧场1号位(¥35押/¥45月)', hasPubSlot, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'public_slot' }));
-            addBtn('半月后付雇员(¥120/15天)', hasHand, () => runOp('hireDlcStaff', { role: 'estate_hand' }));
-            addBtn('出游短期临托(¥38/天)', hasCare, () => runOp('hireDlcStaff', { role: 'trip_caretaker' }));
+            addBtn('菜地年约月付(¥60押/¥120月)', hasFarmAnn, () => runOp('rentDlcLease', { kind: 'farm', plan: 'annual_monthly' }), () => runOp('unrentFarm', { force: true }));
+            addBtn('牧场年约月付(¥96押/¥192月)', hasRanchAnn, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'annual_monthly' }), () => runOp('unrentRanch', { force: true }));
+            addBtn('公共牧场1号位(¥35押/¥45月)', hasPubSlot, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'public_slot' }), () => runOp('unrentRanch', { plan: 'public_slot', force: true }));
+            addBtn('半月后付雇员(¥120/15天)', hasHand, () => runOp('hireDlcStaff', { role: 'estate_hand' }), () => runOp('dismissDlcStaff', { role: 'estate_hand' }));
+            addBtn('出游短期临托(¥38/天)', hasCare, () => runOp('hireDlcStaff', { role: 'trip_caretaker' }), () => runOp('dismissDlcStaff', { role: 'trip_caretaker' }));
             dHead.append(dActs);
             dlcCard.append(dHead);
             const panSumFarm = (c && Array.isArray(c.pantrySummary)) ? c.pantrySummary : [];
@@ -5092,6 +5096,8 @@ const panels = {
         let wsSearch = '';
         let wsBusy = false;
         let wsFeedback = '';
+        let dlcBusy = false;
+        let dlcFeedback = '';
         let wsExpandedIds = new Set();
         let wsConfirmUninstallId = '';
         let wsMarketState = { loaded: false, loading: false, offline: false, reason: '', packs: [] };
@@ -6150,14 +6156,68 @@ const panels = {
             renderWorkshopMarket();
           }
 
-          // --- 子区：官方生态包（5 期插槽，关闭或未载入时不留死框） ---
+          // --- 子区：官方生态包（一期庄园 DLC 开关 + 5 期插槽） ---
           officialSec.innerHTML = '';
+          const dlcInfo = (st && st.dlcEstate) ? st.dlcEstate : {};
+          const dlcOn = Boolean(dlcInfo.enabled);
+          const dlcFrozen = !dlcOn && Boolean(dlcInfo.frozenAt);
+          const dlcCard = el('div', 'lf-card');
+          const dlcHead = el('div', 'lf-mkt-head');
+          const dlcChip = dlcOn
+            ? el('span', 'lf-chip good', '🟢 已启用')
+            : dlcFrozen
+              ? el('span', 'lf-chip warn', '⏸️ 已冬眠（零惩罚冻结）')
+              : el('span', 'lf-chip', '⚪ 未启用');
+          dlcHead.append(el('h3', null, '一期庄园扩展模块（官方生态包）'), dlcChip);
+          dlcCard.append(dlcHead);
+          dlcCard.append(el('p', 'lf-sec', '包含农牧租约深化（年约月付 / 公共认养位 / 出游临托）、11 大菜系专精与「鱼的小店」跨鱼经营；关闭时自动触发逻辑时钟冬眠，冻结租金、雇员计费与动物状态，重开按时间差零惩罚平移续玩。'));
+          const statSegs = [];
+          if (dlcInfo.activeLeases) statSegs.push(`租约 ${dlcInfo.activeLeases}`);
+          if (dlcInfo.activeStaff) statSegs.push(`雇员 ${dlcInfo.activeStaff}`);
+          if (dlcInfo.unlockedCuisines) statSegs.push(`菜系 ${dlcInfo.unlockedCuisines}`);
+          if (dlcInfo.myShop && dlcInfo.myShop.status && dlcInfo.myShop.status !== 'none') {
+            statSegs.push(`小店：${dlcInfo.myShop.name || dlcInfo.myShop.shopType || '已开设'}（${dlcInfo.myShop.status === 'open' ? '营业中' : dlcInfo.myShop.status === 'hibernating' ? '冬眠中' : dlcInfo.myShop.status}）`);
+          }
+          if (statSegs.length) {
+            dlcCard.append(el('div', 'lf-muted', `当前档案：${statSegs.join(' · ')}`));
+          }
+          const dlcActRow = el('div', 'lf-form-row');
+          const dlcToggleBtn = el('button', dlcOn ? 'lf-btn' : 'lf-btn primary', dlcBusy ? '切换中…' : (dlcOn ? '关闭并冬眠模块' : '开启一期庄园模块'));
+          dlcToggleBtn.type = 'button';
+          dlcToggleBtn.disabled = dlcBusy;
+          dlcToggleBtn.addEventListener('click', () => {
+            if (dlcBusy) return;
+            dlcBusy = true;
+            dlcFeedback = '';
+            render(lastState);
+            ctx.invoke('toggleDlcEstate', [{ enabled: !dlcOn }]).then((nr) => {
+              dlcBusy = false;
+              if (!alive) return;
+              if (nr && nr.ok === false) {
+                dlcFeedback = (nr.error && nr.error.message) || nr.reason || '切换失败';
+                render(lastState);
+                return;
+              }
+              dlcFeedback = nr && nr.enabled ? '已开启 ✓' : '已冬眠冻结 ✓';
+              render(nr || lastState);
+            }).catch((e) => {
+              dlcBusy = false;
+              if (!alive) return;
+              dlcFeedback = (e && e.message) || '切换失败';
+              render(lastState);
+            });
+          });
+          dlcActRow.append(dlcToggleBtn);
+          if (dlcFeedback) dlcActRow.append(el('span', 'lf-sec', dlcFeedback));
+          dlcCard.append(dlcActRow);
+          officialSec.append(dlcCard);
+
           const offSlot = el('div', null);
           renderModSlots(offSlot, u2.modSlotCards, 'extensions_official');
           if (offSlot.hidden) {
             const empCard = el('div', 'lf-card');
             empCard.append(el('h3', null, '官方生态扩展包插槽（5 期就绪）'));
-            empCard.append(el('p', 'lf-muted', '当前尚未挂载 5 期官方扩展包（居家小宠 / 芦花塘轻量股市）；启用对应扩展后将自动在此处挂载只读详情页，绝不产生空占位。'));
+            empCard.append(el('p', 'lf-muted', '当前尚未挂载 5 期官方扩展包（居家小宠 / 城邦轻量商行）；启用对应扩展后将自动在此处挂载只读详情页，绝不产生空占位。'));
             officialSec.append(empCard);
           } else {
             officialSec.append(offSlot);

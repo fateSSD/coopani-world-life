@@ -360,13 +360,6 @@ export function lifeConfigGroups(): ConfigGroup[] {
           description: '指向公开创意工坊索引 catalog.json 的地址；仅在面板点击「工坊市场」刷新或安装时请求，留空则为纯离线模式。',
           'x-hot': true,
         },
-        'worlds.life.dlcEstateEnabled': {
-          type: 'boolean',
-          title: '一期庄园扩展模块（农牧/厨艺/鱼的小店）',
-          description: '开启后启用农牧租约深化、11 菜系专精与鱼的小店底座；关闭时自动冬眠冻结租金、雇员计费与动物状态，重开按真实时间差零惩罚平移续玩。',
-          default: false,
-          'x-hot': true,
-        },
       },
     },
   }];

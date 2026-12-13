@@ -146,7 +146,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       globalThis.document = doc;
       globalThis.window = { document: doc };
 
-      const panelMod = await import(`../web/panel-3.0.0.js?uiv2=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.0.1.js?uiv2=${Date.now()}`);
       const panels = panelMod.default.panels;
 
       // 1) 验证 Design Tokens 与响应式 CSS 注入
@@ -526,7 +526,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
         .map((c) => c.textContent || '')
         .join('\n')
         + (doc.head?.children || []).map((c) => c.textContent || '').join('\n');
-      const panelSrc = readFileSync(new URL('../web/panel-3.0.0.js', import.meta.url), 'utf8');
+      const panelSrc = readFileSync(new URL('../web/panel-3.0.1.js', import.meta.url), 'utf8');
       assert.ok(panelSrc.includes('.lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }'));
       assert.ok(panelSrc.includes('.lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }'));
       assert.ok(typeof styleText === 'string');
@@ -688,7 +688,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       assert.equal(wCook.ok, true, '18分钟取消不锁名额，下午照常接 310 元厨师');
 
       // 鱼市街 8 色标签（CSS + data-cat）
-      const pSrc14 = readFileSync(new URL('../web/panel-3.0.0.js', import.meta.url), 'utf8');
+      const pSrc14 = readFileSync(new URL('../web/panel-3.0.1.js', import.meta.url), 'utf8');
       for (const catKey of ['errand', 'produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']) {
         assert.ok(pSrc14.includes(`.lf-cat-pill[data-cat="${catKey}"]`), `缺少分类彩色样式: ${catKey}`);
       }
@@ -851,7 +851,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       }
 
       // 17) 2.1.6 回归：深色模式 CSS 双通道变量 + 旅行账本标签过滤 + 装备分组卡片
-      const pSrc16 = readFileSync(new URL('../web/panel-3.0.0.js', import.meta.url), 'utf8');
+      const pSrc16 = readFileSync(new URL('../web/panel-3.0.1.js', import.meta.url), 'utf8');
       assert.ok(pSrc16.includes('@media (prefers-color-scheme: dark)'), '缺少系统深色模式媒体查询');
       assert.ok(pSrc16.includes(':root[style*="color-scheme: dark"]'), '缺少宿主深色模式变量覆盖');
       assert.ok(pSrc16.includes('.lf-hub-self'), '缺少 Hub 自身名片语义类');
@@ -887,6 +887,81 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       assert.match(gearRoot.textContent, /音乐器材/);
       assert.match(gearRoot.textContent, /美术画材/);
       assert.ok(findAll(gearRoot, (n) => typeof n.className === 'string' && n.className.includes('lf-gear-card')).length >= 10);
+
+      await world.stop();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('一期庄园扩展开关已移出配置页，在「扩展 → 官方生态包」卡片热切换并持久化', async () => {
+    const { lifeConfigGroups, LIFE_DEFAULTS } = await import('../src/config.ts');
+    const cfgProps = lifeConfigGroups()[0].schema.properties;
+    assert.equal('worlds.life.dlcEstateEnabled' in cfgProps, false, '设置页不再暴露 dlcEstateEnabled');
+
+    const tmp = mkdtempSync(join(tmpdir(), 'life-official-dlc-'));
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const persisted = [];
+    try {
+      const world = new LifeWorld({
+        cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcEstateEnabled: false, weatherMode: 'builtin' },
+        dataDir: tmp,
+        botName: '大肥鱼',
+        persist: (patch) => persisted.push(patch),
+      });
+      await world.start({
+        broadcastState: () => {},
+        log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+        pushEvent: async () => ({ cursor: 1 }),
+        store: {},
+        drainPendingEvents: async () => [],
+      });
+
+      const initSnap = await world.panelInvoke('extensions', 'snapshot', []);
+      assert.equal(initSnap.dlcEstate.enabled, false);
+      assert.equal(initSnap.dlcEstate.configured, false);
+
+      const onRes = await world.panelInvoke('extensions', 'toggleDlcEstate', [{ enabled: true }]);
+      assert.equal(onRes.ok, true);
+      assert.equal(onRes.enabled, true);
+      assert.equal(onRes.dlcEstate.enabled, true);
+      assert.equal(world.cfg.dlcEstateEnabled, true);
+      assert.deepEqual(persisted.at(-1), { dlcEstateEnabled: true });
+
+      const offRes = await world.panelInvoke('extensions', 'toggleDlcEstate', [{ enabled: false }]);
+      assert.equal(offRes.ok, true);
+      assert.equal(offRes.enabled, false);
+      assert.equal(offRes.dlcEstate.enabled, false);
+      assert.ok(offRes.dlcEstate.frozenAt, '关闭时应记录冬眠冻结时间戳');
+      assert.equal(world.cfg.dlcEstateEnabled, false);
+      assert.deepEqual(persisted.at(-1), { dlcEstateEnabled: false });
+
+      const ui = world.webUi();
+      const { doc } = makeDom();
+      globalThis.document = doc;
+      globalThis.window = { document: doc };
+      const panelMod = await import(`../web/panel-3.0.1.js?dlc=${Date.now()}`);
+      const panels = panelMod.default.panels;
+      const root = doc.createElement('div');
+      await panels.extensions.mount({
+        root,
+        language: 'zh',
+        invoke: (method, args) => ui.invoke('extensions', method, ...(args ?? [])),
+        timeout: () => 0,
+      });
+      const offTab = findAll(root, (n) => n.tagName === 'BUTTON' && n.textContent.includes('官方生态包'))[0];
+      assert.ok(offTab);
+      offTab.click();
+      assert.match(root.textContent, /一期庄园扩展模块（官方生态包）/);
+      const toggleBtn = findAll(root, (n) => n.tagName === 'BUTTON' && n.textContent.includes('开启一期庄园模块'))[0];
+      assert.ok(toggleBtn, '官方生态包页签应展示开启按钮');
+      toggleBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.match(root.textContent, /关闭并冬眠模块/);
+      assert.equal(world.cfg.dlcEstateEnabled, true);
 
       await world.stop();
     } finally {

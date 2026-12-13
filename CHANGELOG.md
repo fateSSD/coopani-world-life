@@ -1,5 +1,13 @@
 # 变更记录
 
+## [3.0.1] - 2026-12-13
+
+### 优化与修复
+- 将「一期庄园扩展模块（农牧租约/11 菜系/鱼的小店）」热开关与冬眠状态卡片从「配置」设置页迁移至「扩展 → 官方生态包」子页签（`toggleDlcEstate` + `dlcEstate` 实时状态展示，继续支持开启/关闭零惩罚冬眠与配置持久化），面板入口同步升级为 `web/panel-3.0.1.js`。
+- 强化三档正餐主菜 Buff（1 档 18–36h、2 档 36–72h 三词条复合、3 档宴席 48–96h 四词条 + 35%~42% 郁闷抗性与风味族特效）使其持续与深度全面高于同品质饮品；补齐主菜常态回复坏心情与 3 档宴席大餐 / `life_act(feast)` 驱散 1 条负面情绪机制，并在厨艺面板菜谱卡片、`life_cook` 菜单/菜系索引与 `life_act` 工具说明中显性标出「独立主菜槽·可叠饮品」与「大餐抚平坏心情」；清理 `buildCareerOverview().workbenches` 中误覆盖 56 件工坊手作说明的问题，并将 `gloomResist`、`hobbySparkBonus`、`inspirationBonus`、`streakLoadRelief` 及厨房/Buff 被动接入 `advance()` 与 `applyCookRecipe()`。
+- 修复 DLC 冬眠与农牧账目缺陷：冬眠期年约不再回退每日基础地租、恢复时同步顺延农牧场及动物成熟/喂食/免疫时间戳（避免 72h+ 重开误病）、冬眠与面板均支持退租（`unrentFarm`/`unrentRanch`）与解雇 DLC 雇员（`dismissDlcStaff`/`unhire`）、`trip_caretaker` 旅途实际浇水喂食、所有 DLC 结算入家庭账本 V2、修复跨仓店铺冬眠状态重试同步与列表反写保护。
+- 修复「鱼的小店」、鲸联储与工具契约问题：售罄货位复用不再继承旧品 `meta`、现备退库改为白名单 `fromCookedDish === true`、`33` 道 DLC 菜系菜全面并入小店/鱼市街/面板识别池、`shop.order_created` 收件箱正确播报并确认已读、鲸联储 `bankTool` HTTP 2xx 正文截断统一归入 `uncertain` 防止双倍印钱或吞币、对齐 `life_estate` / `life_growth` / `life_finance` / `life_intent` / `life_social` 与 `describe.json` 参数枚举、保持 `broadcastLife()` `outfit.updatedAt` 真实时间戳、并修复 `settleBeforeToolInner` 白天 4h 离线保底刷新。
+
 ## [3.0.0] - 2026-12-13
 
 ### 新增

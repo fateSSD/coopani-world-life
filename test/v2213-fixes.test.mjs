@@ -176,7 +176,7 @@ test('1. 相册快照元数据瘦身 + photoPreview 按需读图 + 面板兼容�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const mod = await import(`../web/panel-3.0.0.js?v2213p=${Date.now()}`);
+    const mod = await import(`../web/panel-3.0.1.js?v2213p=${Date.now()}`);
     const panels = mod.default.panels;
     const extRoot = makeNode('div');
     await panels.extensions.mount({
@@ -333,13 +333,13 @@ test('4. 鲸联券主面板晴雨表 + 全服流通文案 + 顶栏与账本内�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const mod = await import(`../web/panel-3.0.0.js?v2213w=${Date.now()}`);
+    const mod = await import(`../web/panel-3.0.1.js?v2213w=${Date.now()}`);
     const nowRoot = makeNode('div');
     await mod.default.panels.now.mount({
       root: nowRoot,
       language: 'zh',
       invoke: async () => ({
-        version: '3.0.0',
+        version: '3.0.1',
         vitals: { energy: 90, food: 85, fun: 80, hygiene: 90, social: 75 },
         money: { ownCash: 320, allowanceCash: 80, whaleBalance: 80, monthlyRent: 450, dailyRent: 15 },
         home: { tier: 'old_apt', tierLabel: '老小区', room: 'bedroom', rooms: [] },
@@ -383,7 +383,7 @@ test('5. 信箱 UI 优化：默认最新在上 + 排序切换 + 跳到最新', a
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const mod = await import(`../web/panel-3.0.0.js?v2213m=${Date.now()}`);
+    const mod = await import(`../web/panel-3.0.1.js?v2213m=${Date.now()}`);
     const mailRoot = makeNode('div');
     const msgs = [
       { id: 'm-1', senderPetId: 'peer-1', body: '旧消息正文', createdAt: '2026-12-10T09:00:00.000Z' },
@@ -398,7 +398,7 @@ test('5. 信箱 UI 优化：默认最新在上 + 排序切换 + 跳到最新', a
       invoke: async (method) => {
         if (method === 'mailMessages') return { messages: msgs };
         return {
-          version: '3.0.0',
+          version: '3.0.1',
           money: { ownCash: 100, allowanceCash: 50, whaleBalance: 20 },
           hub: { enabled: true, petId: 'pet-self', displayName: '大肥鱼', unreadMail: 1, conversations: convs },
           recent: [],

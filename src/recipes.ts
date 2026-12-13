@@ -57,9 +57,10 @@ import {
   type MealFlavorFamily,
   type WorkbenchItemEffect,
 } from './item-effects.ts';
-import { applyMoodFacetDelta, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
+import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
 import type { DlcEstateState } from './dlc-estate.ts';
 import {
+  DLC_CUISINE_RECIPES,
   evaluateCuisineUnlock,
   findCuisine,
   getRecipeCuisineId,
@@ -448,6 +449,7 @@ export interface RecipeHostState {
   skills?: Partial<Record<SkillDomain, number>>;
   trained?: Partial<Record<SkillDomain, number>>;
   gear?: string[];
+  homeDecor?: HomeDecorState;
   pantry: PantryItem[];
   cookedDishes?: CookedDishItem[];
   activeItemBuffs?: ActiveItemBuff[];
@@ -467,6 +469,7 @@ export interface RecipeHostState {
     costPaid?: number;
     mood?: { text: string; kind: 'good' | 'bad'; hours: number };
     scene?: string;
+    skipActMoodFacetDelta?: boolean;
   } | null;
   tellable: { id: string; text: string; at: string; said: boolean }[];
   moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
@@ -496,23 +499,44 @@ export function inferRecipeFlavorFamily(recipe: Pick<RecipeDef, 'id' | 'name' | 
   return 'wok_hearty';
 }
 
+export function formatMainMealPreview(recipe: Pick<RecipeDef, 'id' | 'name' | 'tier' | 'cuisineId'>): string {
+  const mappedTier: 'home' | 'chef' | 'feast' = recipe.tier === 'feast' ? 'feast' : recipe.tier === 'chef' ? 'chef' : 'home';
+  const fam = inferRecipeFlavorFamily(recipe);
+  const baseSpec = buildMainMealBuffSpec({ recipeId: recipe.id, name: recipe.name, tier: mappedTier, flavorFamily: fam, quality: 'common' });
+  const maxSpec = buildMainMealBuffSpec({ recipeId: recipe.id, name: recipe.name, tier: mappedTier, flavorFamily: fam, quality: 'exquisite' });
+  const durTxt = `${baseSpec.durationHours}–${maxSpec.durationHours}h`;
+  const moodTxt = recipe.tier === 'feast'
+    ? '大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3，驱散1条负面情绪；疲惫/低落触发加倍疗愈）'
+    : recipe.tier === 'chef'
+      ? '热菜安抚坏心情（郁闷-6、疲惫-5、惬意+4；疲惫/低落触发加倍疗愈）'
+      : '暖胃舒心（郁闷-3、疲惫-2、惬意+2）';
+  return `独立主菜槽(可叠饮品) · ${durTxt} ${baseSpec.summary} · ${moodTxt}`;
+}
+
 export function applyMainMealEffectOnEat(
   state: RecipeHostState,
   opts: {
+    id?: string;
     recipeId: string;
     name: string;
+    cuisineId?: CuisineId;
     tier: 'simple' | 'chef' | 'feast';
     quality: OutputQualityId;
     baseEnergyGain?: number;
   },
   now: Date,
-): { mainMealBuffSummary: string; healingBounceNote?: string; bouncedEnergyGain?: number } {
+): { mainMealBuffSummary: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; bouncedEnergyGain?: number } {
   const mappedTier: 'home' | 'chef' | 'feast' = opts.tier === 'feast' ? 'feast' : opts.tier === 'chef' ? 'chef' : 'home';
   const spec = buildMainMealBuffSpec({
     recipeId: opts.recipeId,
     name: opts.name,
     tier: mappedTier,
-    flavorFamily: inferRecipeFlavorFamily(opts),
+    flavorFamily: inferRecipeFlavorFamily({
+      id: opts.id ?? opts.recipeId,
+      name: opts.name,
+      tier: opts.tier,
+      cuisineId: opts.cuisineId,
+    }),
     quality: opts.quality,
   });
   const nowMs = now.getTime();
@@ -531,30 +555,64 @@ export function applyMainMealEffectOnEat(
   state.activeItemBuffs = nextBuffs;
   const mainMealBuffSummary = `[主菜正餐 ${spec.durationHours}h] ${spec.summary}`;
 
-  let healingBounceNote: string | undefined;
-  let bouncedEnergyGain = opts.baseEnergyGain;
-  if ((opts.tier === 'chef' || opts.tier === 'feast') && state.moodFacets) {
-    const tired = state.moodFacets.fatigue >= 65;
-    const gloomy = state.moodFacets.gloom >= 55;
-    if (tired || gloomy) {
-      const notes: string[] = [];
-      const delta: Partial<MoodFacets> = {};
-      if (tired) {
-        delta.fatigue = -10;
-        const baseE = Math.max(4, Number(opts.baseEnergyGain) || 0);
-        bouncedEnergyGain = Math.round(baseE * 1.4);
-        notes.push('疲惫吃热主菜触发疗愈回弹（精力与状态恢复 ×1.4）');
-      }
-      if (gloomy) {
-        delta.gloom = -10;
-        delta.cozy = 4;
-        notes.push('情绪低落吃热主菜享双倍心情安抚');
-      }
-      state.moodFacets = applyMoodFacetDelta(state.moodFacets, delta);
-      healingBounceNote = notes.join('；');
+  // 在常态扣减前先采样极端疲惫/低落阈值，避免先拉低 gloom 漏掉加倍疗愈回弹
+  const tired = Boolean(state.moodFacets && state.moodFacets.fatigue >= 65);
+  const gloomy = Boolean(state.moodFacets && state.moodFacets.gloom >= 55);
+
+  let clearedBadMood: string | undefined;
+  if (opts.tier === 'feast' && Array.isArray(state.moodlets)) {
+    const idx = state.moodlets.findIndex((m) => m && m.kind === 'bad' && Date.parse(m.expiresAt) > nowMs);
+    if (idx >= 0) {
+      clearedBadMood = state.moodlets[idx].text;
+      state.moodlets.splice(idx, 1);
     }
   }
-  return { mainMealBuffSummary, healingBounceNote, bouncedEnergyGain };
+
+  let moodHealNote: string | undefined;
+  if (state.moodFacets) {
+    const baseDelta: Partial<MoodFacets> = opts.tier === 'feast'
+      ? { cozy: 5, pride: 3, gloom: -10, fatigue: -8 }
+      : opts.tier === 'chef'
+        ? { cozy: 4, gloom: -6, fatigue: -5 }
+        : { cozy: 2, gloom: -3, fatigue: -2 };
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets, baseDelta);
+    state.mood = computeTotalMood(state.moodFacets);
+    moodHealNote = opts.tier === 'feast'
+      ? `大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3${clearedBadMood ? `，并驱散负面情绪「${clearedBadMood}」` : ''}）`
+      : opts.tier === 'chef'
+        ? '热菜安抚坏心情（郁闷-6、疲惫-5、惬意+4）'
+        : '暖胃舒心（郁闷-3、疲惫-2、惬意+2）';
+  } else if (clearedBadMood) {
+    moodHealNote = `大餐驱散了负面情绪「${clearedBadMood}」`;
+  }
+
+  let healingBounceNote: string | undefined;
+  let bouncedEnergyGain = opts.baseEnergyGain;
+  if ((opts.tier === 'chef' || opts.tier === 'feast') && state.moodFacets && (tired || gloomy)) {
+    const notes: string[] = [];
+    const delta: Partial<MoodFacets> = {};
+    if (tired) {
+      delta.fatigue = -8;
+      const baseE = Math.max(4, Number(opts.baseEnergyGain) || 0);
+      bouncedEnergyGain = Math.round(baseE * 1.4);
+      notes.push('疲惫吃热主菜触发疗愈回弹（精力与状态恢复 ×1.4）');
+    }
+    if (gloomy) {
+      delta.gloom = -8;
+      delta.cozy = 3;
+      notes.push('情绪低落吃热主菜享双倍心情安抚');
+    }
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets, delta);
+    state.mood = computeTotalMood(state.moodFacets);
+    healingBounceNote = notes.join('；');
+  }
+  return {
+    mainMealBuffSummary,
+    ...(moodHealNote ? { moodHealNote } : {}),
+    ...(clearedBadMood ? { clearedBadMood } : {}),
+    ...(healingBounceNote ? { healingBounceNote } : {}),
+    bouncedEnergyGain,
+  };
 }
 
 export interface RecipeEvalResult {
@@ -651,7 +709,7 @@ export function evaluateRecipe(
       unlocked = false;
       lockReason = `需要添置「${eq ? eq.name : recipe.needEquip}」`;
     }
-  } else if (recipe.tier === 'chef') {
+  } else if (unlocked && recipe.tier === 'chef') {
     if (!hasChefCert && cookExp < 20) {
       unlocked = false;
       lockReason = '需要「厨师证」或烹饪熟练度 ≥ 20';
@@ -727,7 +785,7 @@ export function applyCookRecipe(
   recipeQuery: string,
   mode: 'eat' | 'store',
   now: Date,
-  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[] } = {},
+  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[] } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -744,6 +802,8 @@ export function applyCookRecipe(
   /** 这一锅实际占掉的时间（分钟）。 */
   minutes?: number;
   mainMealBuffSummary?: string;
+  moodHealNote?: string;
+  clearedBadMood?: string;
   healingBounceNote?: string;
 } {
   const pool = opts.customRecipes ?? RECIPES;
@@ -774,6 +834,12 @@ export function applyCookRecipe(
   if (mode === 'store' && state.vitals.energy < 10) {
     return { ok: false, reason: `精力只剩 ${Math.round(state.vitals.energy)} 点了，歇一歇再起灶备菜吧。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
+  if (mode === 'store' && recipe.fuelCost > 0) {
+    reconcileExternalCashMutation(state.money);
+    if ((state.money.ownCash ?? state.money.cash) < recipe.fuelCost) {
+      return { ok: false, reason: `打包存储「${recipe.name}」需 ${recipe.fuelCost} 元自有资金炭火打包费，自有资金不足。`, paid: 0, cash: state.money.cash, usedSources: [] };
+    }
+  }
 
   const usedSources: string[] = [];
   let unitCostSum = 0;
@@ -790,14 +856,16 @@ export function applyCookRecipe(
   const goodCnt = activeMoods.filter((m) => m.kind === 'good').length;
   const badCnt = activeMoods.filter((m) => m.kind === 'bad').length;
   const mp = resolveMoodProfile(state.moodFacets ?? defaultMoodFacets(), state.mood, goodCnt, badCnt);
+  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture);
   const cuiEval = evaluateCuisineUnlock(state, recipe);
   const effLuck = (opts.luckBonus ?? 0) + cuiEval.qualityBonus;
+  const combinedQualDelta = mp.craftQualityBonus + (effPassives.craftQualityBonus ?? 0);
   const cookQual = (() => {
     if (cuiEval.maxExquisiteChance < 1) {
       const odds = qualityOdds(cookExp, {
         trainedCount: cookTrained,
         moodPolarity: mp.polarity,
-        moodQualityDelta: mp.craftQualityBonus,
+        moodQualityDelta: combinedQualDelta,
         luckBonus: effLuck,
       });
       const maxExq = Math.max(0, Math.round(cuiEval.maxExquisiteChance * 100));
@@ -817,7 +885,7 @@ export function applyCookRecipe(
     return rollWorkQuality(cookExp, {
       trainedCount: cookTrained,
       moodPolarity: mp.polarity,
-      moodQualityDelta: mp.craftQualityBonus,
+      moodQualityDelta: combinedQualDelta,
       luckBonus: effLuck,
       roll: opts.roll,
     });
@@ -848,10 +916,12 @@ export function applyCookRecipe(
       return { ok: false, reason: `打包存储「${recipe.name}」需 ${recipe.fuelCost} 元自有资金炭火打包费，自有资金不足。`, paid: 0, cash: state.money.cash, usedSources: [] };
     }
     if (state.knowledgeSystem) {
-      addKnowledgeProgress(state.knowledgeSystem, 0.08, 'cooking', nowMs);
+      const knowMult = 1 + (effPassives.knowledgeEfficiency ?? 0) + (effPassives.domainKnowledgeBonus?.cooking ?? 0);
+      addKnowledgeProgress(state.knowledgeSystem, 0.08 * knowMult, 'cooking', nowMs);
     }
     const yieldQty = noodleActive ? applyYieldBonus(2, noodleRaw) : 2;
-    state.vitals.energy = Math.max(0, state.vitals.energy - 6);
+    const storeEnergyCost = Math.max(1, Math.round(6 * Math.max(0.5, 1 - (effPassives.loadRelief ?? 0))));
+    state.vitals.energy = Math.max(0, state.vitals.energy - storeEnergyCost);
     if (craftMoodDelta !== 0) {
       state.vitals.fun = Math.max(0, Math.min(100, (state.vitals.fun ?? 50) + craftMoodDelta));
     }
@@ -898,8 +968,10 @@ export function applyCookRecipe(
 
   // mode === 'eat'：进入耗时烹饪活动，按分钟渐进结算高饱腹高心情，并写入独立正餐 main_meal 第 3 Buff 槽
   const mealRes = applyMainMealEffectOnEat(state, {
+    id: recipe.id,
     recipeId: recipe.id,
     name: recipe.name,
+    cuisineId: recipe.cuisineId,
     tier: recipe.tier,
     quality: cookQual.id,
     baseEnergyGain: recipe.energyGain ?? -2,
@@ -927,6 +999,7 @@ export function applyCookRecipe(
     costPaid: 0,
     mood: { text: recipe.moodText, kind: 'good', hours: 4 },
     scene: `家里灶台前（用${usedSources.join('、')}做${recipe.name}）`,
+    skipActMoodFacetDelta: true,
   };
   pushMemory(state, `用${usedSources.join('、')}开火做了【${cookQual.label}】「${recipe.name}」。`, now);
   if (state.knowledgeSystem) {
@@ -945,6 +1018,8 @@ export function applyCookRecipe(
     quality: cookQual.id,
     qualityLabel: cookQual.label,
     mainMealBuffSummary: mealRes.mainMealBuffSummary,
+    ...(mealRes.moodHealNote ? { moodHealNote: mealRes.moodHealNote } : {}),
+    ...(mealRes.clearedBadMood ? { clearedBadMood: mealRes.clearedBadMood } : {}),
     ...(mealRes.healingBounceNote ? { healingBounceNote: mealRes.healingBounceNote } : {}),
   };
 }
@@ -954,7 +1029,7 @@ export function applyEatCookedDish(
   dishQuery: string,
   now: Date,
   opts: { foodMoodBonus?: number } = {},
-): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; healingBounceNote?: string } {
+): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string } {
   const dishes = state.cookedDishes ?? [];
   if (!dishes.length) {
     return { ok: false, reason: '成品菜格里眼下空着呢，先用储物篮原料做一道菜存着吧。' };
@@ -987,9 +1062,14 @@ export function applyEatCookedDish(
   }
 
   consumeCookedDish(dishes, 1, target.id);
+  const matchedDishRecipe = [...RECIPES, ...DLC_CUISINE_RECIPES].find(
+    (r) => r.id === target.recipeId || r.name === target.name,
+  );
   const mealRes = applyMainMealEffectOnEat(state, {
+    id: target.recipeId,
     recipeId: target.recipeId,
     name: target.name,
+    ...(matchedDishRecipe?.cuisineId ? { cuisineId: matchedDishRecipe.cuisineId } : {}),
     tier: (target.tier === 'feast' || target.tier === 'chef') ? target.tier : 'simple',
     quality: (target.quality ?? 'common') as OutputQualityId,
     baseEnergyGain: target.energyGain ?? 0,
@@ -1016,6 +1096,7 @@ export function applyEatCookedDish(
     },
     mood: { text: `热了一碗之前做的「${displayName}」，省事又合胃口`, kind: 'good', hours: 3 },
     scene: `家里餐桌前（热吃自制${displayName}）`,
+    skipActMoodFacetDelta: true,
   };
   pushMemory(state, `热了成品菜格里的「${displayName}」当一顿正餐。`, now);
   state.updatedAt = now.toISOString();
@@ -1024,6 +1105,8 @@ export function applyEatCookedDish(
     dishName: displayName,
     minutes: m,
     mainMealBuffSummary: mealRes.mainMealBuffSummary,
+    ...(mealRes.moodHealNote ? { moodHealNote: mealRes.moodHealNote } : {}),
+    ...(mealRes.clearedBadMood ? { clearedBadMood: mealRes.clearedBadMood } : {}),
     ...(mealRes.healingBounceNote ? { healingBounceNote: mealRes.healingBounceNote } : {}),
   };
 }
@@ -1599,7 +1682,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     id: 'wb_feed_grain_mix', station: 'agro', stationLabel: '农牧自制台', domain: 'labor',
     name: '五谷精拌料', aliases: ['五谷拌料', '精拌料', 'wb_agri_grain_feed', '自制五谷精拌饲料包'],
     unlockAny: [{ equip: 'garden_kit' }, { minExp: 0 }],
-    ingredients: [{ label: '水果甜玉米或黄豆', anyOf: ['corn', 'soybean', 'rice_grain'], qty: 1 }],
+    ingredients: [{ label: '水果甜玉米或黄豆', anyOf: ['corn', 'soybean', 'rice'], qty: 1 }],
     materialCost: 3, minutes: 20, energyCost: 4, suggestedPrice: 15, stallCategory: 'produce',
     effect: {
       moodDelta: { cozy: 3, pride: 2 },
@@ -1896,6 +1979,7 @@ export function findWorkbenchRecipe(q: string, list: readonly WorkbenchRecipeDef
 
 registerStallCategoryCatalog([
   ...RECIPES.flatMap((r) => [[r.name, 'food'] as const, ...r.aliases.map((a) => [a, 'food'] as const)]),
+  ...DLC_CUISINE_RECIPES.flatMap((r) => [[r.name, 'food'] as const, ...r.aliases.map((a) => [a, 'food'] as const)]),
   ...WORKBENCH_RECIPES.flatMap((wb) => [[wb.name, wb.stallCategory] as const, ...wb.aliases.map((a) => [a, wb.stallCategory] as const)]),
 ]);
 
@@ -2926,6 +3010,9 @@ export function buildCareerOverview(
       ingredients: ev.ingredients,
       missingLabels: ev.missingLabels,
       note: ev.recipe.note,
+      effectSummary: formatMainMealPreview(ev.recipe),
+      clearsBadMood: ev.recipe.tier === 'feast',
+      mainMealSlot: true,
       ...(modId ? { source: `mod:${modId}` } : {}),
     };
   });

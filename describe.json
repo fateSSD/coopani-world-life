@@ -19,7 +19,7 @@
     },
     {
       "name": "life_act",
-      "description": "开始一项活动（除 wake/cancel 外按分钟结算，不可并发）。吃：feast/eat/instant/cook/supper；饮：tea/drink/cafe；休护动：sleep(8h)/nap/rest/wash/spa/sunbathe/tidy/workout/swim；闲学社：study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；医：see_doctor(生病特许出门)；控制：wake(醒来)/cancel(打断，钱不退)。",
+      "description": "开始一项活动（除 wake/cancel 外按分钟结算，不可并发）。吃：feast(大餐回坏心情)/eat/instant/cook/supper；饮：tea/drink/cafe；休护动：sleep(8h)/nap/rest/wash/spa/sunbathe/tidy/workout/swim；闲学社：study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；医：see_doctor(生病特许出门)；控制：wake(醒来)/cancel(打断，钱不退)。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -160,7 +160,7 @@
     },
     {
       "name": "life_cook",
-      "description": "下厨(cook)/热吃菜(eat_dish)/七大工坊(workbench)/11菜系索引(browse)/设专精(specialize)/存自创配方(save_custom)；空参查菜单。",
+      "description": "下厨(cook)/热吃菜(eat_dish，独立主菜槽可叠饮品，大餐抚平坏心情)/七大工坊(workbench)/11菜系(browse)/设专精(specialize)/存自创配方(save_custom)；空参查菜单。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -506,10 +506,19 @@
           "plan": {
             "type": "string",
             "enum": [
+              "monthly",
               "annual_monthly",
               "public_slot"
             ],
-            "description": "DLC租约方案。"
+            "description": "租约方案。"
+          },
+          "staff_role": {
+            "type": "string",
+            "enum": [
+              "estate_hand",
+              "trip_caretaker"
+            ],
+            "description": "解约DLC雇员角色。"
           },
           "qty": {
             "type": "number",
@@ -565,8 +574,9 @@
           "tier": {
             "type": "string",
             "enum": [
-              "audit",
+              "basic",
               "advanced",
+              "audit",
               "lab"
             ],
             "description": "研修班次卡档位。"
@@ -606,11 +616,14 @@
             "type": "string",
             "enum": [
               "today",
+              "7d",
+              "30d",
+              "current_trip",
               "week",
               "month",
               "all"
             ],
-            "description": "账本时段(默认month)。"
+            "description": "账本时段(默认30d)。"
           },
           "account": {
             "type": "string",
@@ -695,8 +708,11 @@
             "description": "habit触发时机。"
           },
           "drop": {
-            "type": "boolean",
-            "description": "删除habit/watch。"
+            "type": [
+              "boolean",
+              "string"
+            ],
+            "description": "删除habit/watch(true或条目id)。"
           },
           "scale": {
             "type": "string",
@@ -709,6 +725,8 @@
           "kind": {
             "type": "string",
             "enum": [
+              "thing",
+              "place",
               "buy",
               "go",
               "do"
@@ -723,9 +741,11 @@
             "type": "string",
             "enum": [
               "money",
+              "time",
+              "ask",
+              "doubt",
               "info",
-              "answer",
-              "time"
+              "answer"
             ],
             "description": "ask卡点。"
           },
@@ -847,7 +867,7 @@
           },
           "action": {
             "type": "string",
-            "description": "mail:contacts/inbox/read/send/relate(默认inbox)。"
+            "description": "mail:inbox/residents/contacts/read/send/relation(默认inbox)。"
           },
           "peer": {
             "type": "string",
@@ -864,6 +884,7 @@
           "rel_type": {
             "type": "string",
             "enum": [
+              "acquaintance",
               "friend",
               "blocked",
               "clear"
