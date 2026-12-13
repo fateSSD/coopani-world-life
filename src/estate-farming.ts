@@ -16,6 +16,8 @@ import {
   ANIMALS,
   ANIMAL_GROUP_LABEL,
   findAnimal,
+  HOME_RANCH_SLOTS,
+  RANCH_LEASE_SLOTS,
   RANCH_MONTHLY_RENT,
   totalRanchSlots,
   type AnimalGroup,
@@ -60,7 +62,9 @@ export const NPC_DAILY_MAX_REVENUE = 120;
 
 export const NPC_QUOTA_FULL_MESSAGE = '今日摊位行商收满，明日再来或挂鱼市街卖给街坊';
 
-export type EstateHostState = FarmHostState & RanchHostState & DlcEstateHostState;
+export type EstateHostState = FarmHostState & RanchHostState & DlcEstateHostState & {
+  farmHelper?: { mode?: 'off' | 'care' | 'full' };
+};
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -76,6 +80,15 @@ export function getActiveDlcLease(
 ): DlcLeaseAnchor | null {
   if (isDlcEstateFrozen(state)) return null;
   return state.dlcEstate?.farmLeases.find((l) => l.id === id && l.status === 'active') ?? null;
+}
+
+export function getManagedDlcLease(
+  state: { dlcEstate?: DlcEstateState },
+  id: string,
+): DlcLeaseAnchor | null {
+  return state.dlcEstate?.farmLeases.find(
+    (l) => l.id === id && (l.status === 'active' || l.status === 'hibernating'),
+  ) ?? null;
 }
 
 export function isPenImmune(
@@ -219,16 +232,54 @@ export function applyDlcUnlease(
     state.farm.leasedSince = '';
   } else if (plan === 'annual_monthly') {
     const leasedPens = state.ranch.pens.filter((p) => p.source === 'leased');
-    if (leasedPens.length > 0 && !(opts.force && opts.byUser)) {
-      return { ok: false, reason: `城郊农牧场里还有 ${leasedPens.map((p) => p.name).join('、')} 在养着，先出栏再退租。`, refundedDeposit: 0, forfeitedDeposit: 0, cash: state.money.cash };
+    const homeBase = HOME_RANCH_SLOTS[state.home.tier] ?? HOME_RANCH_SLOTS['urban-village'];
+    const hasPublicManaged = Boolean(est?.farmLeases.some(
+      (l) => l.id === PUBLIC_RANCH_SLOT_ID && (l.status === 'active' || l.status === 'hibernating'),
+    ));
+    const villaCowBonus = state.home.tier === 'villa' ? 1 : 0;
+    const capAfter: Record<'chicken' | 'cow' | 'fish', number> = {
+      chicken: homeBase.chicken,
+      cow: homeBase.cow + (hasPublicManaged ? 1 : 0) + villaCowBonus,
+      fish: homeBase.fish,
+    };
+    const remByGroup = {
+      chicken: state.ranch.pens.filter((p) => p.group === 'chicken').length,
+      cow: state.ranch.pens.filter((p) => p.group === 'cow').length,
+      fish: state.ranch.pens.filter((p) => p.group === 'fish').length,
+    };
+    const overGroup = (['chicken', 'cow', 'fish'] as const).find((g) => remByGroup[g] > capAfter[g]);
+    if ((leasedPens.length > 0 || overGroup) && !(opts.force && opts.byUser)) {
+      const blocking = leasedPens.length > 0 ? leasedPens : state.ranch.pens.filter((p) => p.group === overGroup);
+      return { ok: false, reason: `城郊农牧场里还有 ${blocking.map((p) => p.name).join('、')} 在养着，先出栏再退租。`, refundedDeposit: 0, forfeitedDeposit: 0, cash: state.money.cash };
     }
     state.ranch.pens = state.ranch.pens.filter((p) => p.source !== 'leased');
+    for (const g of ['chicken', 'cow', 'fish'] as const) {
+      const groupPens = state.ranch.pens.filter((p) => p.group === g);
+      if (groupPens.length > capAfter[g]) {
+        let excess = groupPens.length - capAfter[g];
+        const dropIds = new Set<string>();
+        for (const p of [...groupPens].reverse()) {
+          if (excess <= 0) break;
+          if (p.source !== 'home') {
+            dropIds.add(p.id);
+            excess--;
+          }
+        }
+        state.ranch.pens = state.ranch.pens.filter((p) => !dropIds.has(p.id));
+      }
+    }
     state.ranch.leased = false;
     state.ranch.leasedSince = '';
   } else {
-    // public_slot: 检查去掉 1 个公共牛棚槽位后是否仍超标
+    // public_slot: 计算去掉 1 个公共牛棚槽位后真实剩余容量（兼容冬眠期退约）
     const cowPens = state.ranch.pens.filter((p) => p.group === 'cow');
-    const nextCapWithoutPublic = Math.max(0, totalRanchSlots(state).cow - 1);
+    const homeBase = HOME_RANCH_SLOTS[state.home.tier] ?? HOME_RANCH_SLOTS['urban-village'];
+    const hasAnnualManaged = Boolean(state.ranch.leased || est?.farmLeases.some(
+      (l) => l.id === 'ranch_annual' && (l.status === 'active' || l.status === 'hibernating'),
+    ));
+    const villaCowBonus = state.home.tier === 'villa' ? 1 : 0;
+    const homeCowCap = homeBase.cow + villaCowBonus;
+    const nextCapWithoutPublic = homeCowCap + (hasAnnualManaged ? RANCH_LEASE_SLOTS.cow : 0);
     if (cowPens.length > nextCapWithoutPublic && !(opts.force && opts.byUser)) {
       return { ok: false, reason: `公共牧场 1 号认养位里还养着「${cowPens[0]?.name}」，先出栏后再退掉认养位。`, refundedDeposit: 0, forfeitedDeposit: 0, cash: state.money.cash };
     }
@@ -258,10 +309,24 @@ export function applyDlcUnlease(
       }
       state.ranch.pens = state.ranch.pens.filter((p) => !removeIds.has(p.id));
     }
+    // 把退约后仍留存的 public_slot 动物重新归属到剩余真实栏位来源（home 或 leased）
+    let homeUsed = state.ranch.pens.filter((p) => p.group === 'cow' && p.source === 'home').length;
+    for (const p of state.ranch.pens) {
+      if (p.group === 'cow' && p.source === 'public_slot') {
+        if (homeUsed < homeCowCap) {
+          p.source = 'home';
+          homeUsed++;
+        } else {
+          p.source = 'leased';
+        }
+      }
+    }
   }
 
   const expMs = lease.expiresAt ? Date.parse(lease.expiresAt) : NaN;
-  const earlyTermination = Number.isFinite(expMs) && now.getTime() < expMs;
+  const frozenMs = lease.status === 'hibernating' && est?.frozenAt ? Date.parse(est.frozenAt) : NaN;
+  const effectiveNowMs = Number.isFinite(frozenMs) ? Math.min(now.getTime(), frozenMs) : now.getTime();
+  const earlyTermination = Number.isFinite(expMs) && effectiveNowMs < expMs;
   const refundedDeposit = earlyTermination ? 0 : lease.depositPaid;
   const forfeitedDeposit = earlyTermination ? lease.depositPaid : 0;
   if (refundedDeposit > 0) {
@@ -390,15 +455,16 @@ export function settleDlcEstateDaily(
   let tripCaretakerPaid = 0;
   let feedPaid = 0;
 
-  // 1) 长期租约 / 公共认养位月度结算（按 nextBillingAt 30 天推进，超长离线只追扣最近 7 天封顶内的到期周期）
+  // 1) 长期租约 / 公共认养位月度结算（按 nextBillingAt 30 天推进，超长离线只追扣 (now - 7天, now] 窗口内到期账期）
+  const MONTH_MS = 30 * 86_400_000;
   for (const lease of est.farmLeases) {
     if (lease.status !== 'active' || lease.monthlyRent <= 0) continue;
     const initBillMs = Date.parse(lease.nextBillingAt);
     if (!Number.isFinite(initBillMs) || initBillMs > nowMs) continue;
     let curMs = initBillMs;
-    if (curMs < catchupFloorMs) {
-      const periods = Math.floor((catchupFloorMs - curMs) / (30 * 86_400_000));
-      curMs += periods * 30 * 86_400_000;
+    if (curMs <= catchupFloorMs) {
+      const periods = Math.floor((catchupFloorMs - curMs) / MONTH_MS) + 1;
+      curMs += periods * MONTH_MS;
     }
     let guard = 0;
     while (guard < 2 && curMs <= nowMs) {
@@ -409,13 +475,17 @@ export function settleDlcEstateDaily(
         const deb = debitWallet(state, { amount: pay, scope: 'own_only' });
         if (deb.ok) leaseRentPaid = round2(leaseRentPaid + Math.abs(deb.ownDelta));
       }
-      curMs += 30 * 86_400_000;
+      curMs += MONTH_MS;
       guard++;
+    }
+    if (curMs <= nowMs) {
+      curMs += (Math.floor((nowMs - curMs) / MONTH_MS) + 1) * MONTH_MS;
     }
     lease.nextBillingAt = new Date(curMs).toISOString();
   }
 
-  // 2) 雇员半月后付与出游短期临托结算（最多追补 7 天窗口）
+  // 2) 雇员半月后付与出游短期临托结算（最多追补 7 天窗口 (now - 7天, now]）
+  const HALF_MONTH_MS = STAFF_HALF_MONTH_DAYS * 86_400_000;
   let hasEstateHand = false;
   let hasTripCaretaker = false;
   for (const staff of est.staffContracts) {
@@ -425,9 +495,9 @@ export function settleDlcEstateDaily(
       const initPayMs = Date.parse(staff.nextPayAt);
       if (!Number.isFinite(initPayMs) || initPayMs > nowMs) continue;
       let curMs = initPayMs;
-      if (curMs < catchupFloorMs) {
-        const periods = Math.floor((catchupFloorMs - curMs) / (STAFF_HALF_MONTH_DAYS * 86_400_000));
-        curMs += periods * STAFF_HALF_MONTH_DAYS * 86_400_000;
+      if (curMs <= catchupFloorMs) {
+        const periods = Math.floor((catchupFloorMs - curMs) / HALF_MONTH_MS) + 1;
+        curMs += periods * HALF_MONTH_MS;
       }
       let guard = 0;
       while (guard < 2 && curMs <= nowMs) {
@@ -438,8 +508,11 @@ export function settleDlcEstateDaily(
           const deb = debitWallet(state, { amount: pay, scope: 'own_only' });
           if (deb.ok) staffPaid = round2(staffPaid + Math.abs(deb.ownDelta));
         }
-        curMs += STAFF_HALF_MONTH_DAYS * 86_400_000;
+        curMs += HALF_MONTH_MS;
         guard++;
+      }
+      if (curMs <= nowMs) {
+        curMs += (Math.floor((nowMs - curMs) / HALF_MONTH_MS) + 1) * HALF_MONTH_MS;
       }
       staff.nextPayAt = new Date(curMs).toISOString();
     } else if (staff.role === 'trip_caretaker') {
@@ -447,8 +520,8 @@ export function settleDlcEstateDaily(
       const initPayMs = Date.parse(staff.nextPayAt);
       if (!Number.isFinite(initPayMs) || initPayMs > nowMs) continue;
       let curMs = initPayMs;
-      if (curMs < catchupFloorMs) {
-        const periods = Math.floor((catchupFloorMs - curMs) / 86_400_000);
+      if (curMs <= catchupFloorMs) {
+        const periods = Math.floor((catchupFloorMs - curMs) / 86_400_000) + 1;
         curMs += periods * 86_400_000;
       }
       let guard = 0;
@@ -464,6 +537,9 @@ export function settleDlcEstateDaily(
         }
         curMs += 86_400_000;
         guard++;
+      }
+      if (curMs <= nowMs) {
+        curMs += (Math.floor((nowMs - curMs) / 86_400_000) + 1) * 86_400_000;
       }
       staff.nextPayAt = new Date(curMs).toISOString();
     }

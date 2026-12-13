@@ -332,7 +332,7 @@
           },
           "shop": {
             "type": "object",
-            "description": "小店：op(open/status/item/remove_item/list/npc),shop_type,size_tier,item_kind,quality,status,shop_id。",
+            "description": "小店：op(open/status/item/remove_item/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。",
             "additionalProperties": true
           },
           "use_pantry": {
@@ -565,11 +565,11 @@
           },
           "domain": {
             "type": "string",
-            "description": "手艺或学识领域。"
+            "description": "学识或研修领域：cooking(厨艺)/agri(农牧)/craft(手作)/music(音乐)/art(艺术)/general(通识)，支持中英文。"
           },
           "points": {
             "type": "number",
-            "description": "投入见识点数。"
+            "description": "allocate_knowledge 投入的待分配学识点数（正整数，可分次投入）。"
           },
           "tier": {
             "type": "string",

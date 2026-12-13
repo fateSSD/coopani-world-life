@@ -97,6 +97,7 @@ export interface DlcEstateHostState {
       matureAt?: string;
       lastCollectedAt?: string;
       fedAt?: string;
+      fedDay?: string;
       immuneUntil?: string;
       feed?: { id: string; appliedAtMs: number; expiresAtMs: number };
       sick?: { kind: 'droopy' | 'mild_cold'; label: string; sinceAt: string; clinicFee: number } | null;
@@ -320,6 +321,24 @@ export function resumeDlcEstate(
   const frozenMs = est.frozenAt ? Date.parse(est.frozenAt) : NaN;
   const deltaMs = Number.isFinite(frozenMs) ? Math.max(0, now.getTime() - frozenMs) : 0;
 
+  const nowMs = now.getTime();
+  const shiftBeforeFreeze = (iso: string | undefined): string | undefined => {
+    if (!iso || !Number.isFinite(frozenMs)) return undefined;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms) || ms > frozenMs) return undefined;
+    return new Date(Math.min(nowMs, ms + deltaMs)).toISOString();
+  };
+  const shiftBeforeFreezeFutureOk = (iso: string | undefined): string | undefined => {
+    if (!iso || !Number.isFinite(frozenMs)) return undefined;
+    return shiftIsoByMs(iso, deltaMs);
+  };
+  const localDayOf = (iso: string): string => {
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return '';
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
   if (deltaMs > 0) {
     for (const lease of est.farmLeases) {
       lease.nextBillingAt = shiftIsoByMs(lease.nextBillingAt, deltaMs) || lease.nextBillingAt;
@@ -339,32 +358,49 @@ export function resumeDlcEstate(
     }
     if (Array.isArray(state.farm?.plots)) {
       for (const plot of state.farm.plots) {
-        if (plot.plantedAt) plot.plantedAt = shiftIsoByMs(plot.plantedAt, deltaMs) ?? plot.plantedAt;
-        if (plot.matureAt) plot.matureAt = shiftIsoByMs(plot.matureAt, deltaMs) ?? plot.matureAt;
-        if (plot.wateredAt) {
-          plot.wateredAt = shiftIsoByMs(plot.wateredAt, deltaMs) ?? plot.wateredAt;
-          const wdMs = Date.parse(plot.wateredAt);
-          if (Number.isFinite(wdMs)) {
-            const wd = new Date(wdMs);
-            plot.wateredDay = `${wd.getFullYear()}-${String(wd.getMonth() + 1).padStart(2, '0')}-${String(wd.getDate()).padStart(2, '0')}`;
-          }
+        const plantMs = plot.plantedAt ? Date.parse(plot.plantedAt) : NaN;
+        if (Number.isFinite(plantMs) && Number.isFinite(frozenMs) && plantMs > frozenMs) {
+          continue;
         }
-        if (plot.fertilizer && Number.isFinite(plot.fertilizer.appliedAtMs)) {
-          plot.fertilizer.appliedAtMs += deltaMs;
+        plot.plantedAt = shiftBeforeFreeze(plot.plantedAt) ?? plot.plantedAt;
+        plot.matureAt = shiftBeforeFreezeFutureOk(plot.matureAt) ?? plot.matureAt;
+        const shiftedWater = shiftBeforeFreeze(plot.wateredAt);
+        if (shiftedWater) {
+          plot.wateredAt = shiftedWater;
+          const day = localDayOf(shiftedWater);
+          if (day) plot.wateredDay = day;
+        }
+        if (plot.fertilizer && Number.isFinite(plot.fertilizer.appliedAtMs) && Number.isFinite(frozenMs) && plot.fertilizer.appliedAtMs <= frozenMs) {
+          plot.fertilizer.appliedAtMs = Math.min(nowMs, plot.fertilizer.appliedAtMs + deltaMs);
         }
       }
     }
     if (Array.isArray(state.ranch?.pens)) {
       for (const pen of state.ranch.pens) {
-        if (pen.startedAt) pen.startedAt = shiftIsoByMs(pen.startedAt, deltaMs) ?? pen.startedAt;
-        if (pen.matureAt) pen.matureAt = shiftIsoByMs(pen.matureAt, deltaMs) ?? pen.matureAt;
-        if (pen.lastCollectedAt) pen.lastCollectedAt = shiftIsoByMs(pen.lastCollectedAt, deltaMs) ?? pen.lastCollectedAt;
-        if (pen.fedAt) pen.fedAt = shiftIsoByMs(pen.fedAt, deltaMs) ?? pen.fedAt;
-        if (pen.immuneUntil) pen.immuneUntil = shiftIsoByMs(pen.immuneUntil, deltaMs) ?? pen.immuneUntil;
-        if (pen.sick?.sinceAt) pen.sick.sinceAt = shiftIsoByMs(pen.sick.sinceAt, deltaMs) ?? pen.sick.sinceAt;
-        if (pen.feed) {
-          if (Number.isFinite(pen.feed.appliedAtMs)) pen.feed.appliedAtMs += deltaMs;
-          if (Number.isFinite(pen.feed.expiresAtMs)) pen.feed.expiresAtMs += deltaMs;
+        const startMs = pen.startedAt ? Date.parse(pen.startedAt) : NaN;
+        if (Number.isFinite(startMs) && Number.isFinite(frozenMs) && startMs > frozenMs) {
+          continue;
+        }
+        pen.startedAt = shiftBeforeFreeze(pen.startedAt) ?? pen.startedAt;
+        pen.matureAt = shiftBeforeFreezeFutureOk(pen.matureAt) ?? pen.matureAt;
+        pen.lastCollectedAt = shiftBeforeFreeze(pen.lastCollectedAt) ?? pen.lastCollectedAt;
+        const shiftedFed = shiftBeforeFreeze(pen.fedAt);
+        if (shiftedFed) {
+          pen.fedAt = shiftedFed;
+          const fedDay = localDayOf(shiftedFed);
+          if (fedDay) pen.fedDay = fedDay;
+        }
+        pen.immuneUntil = shiftBeforeFreezeFutureOk(pen.immuneUntil) ?? pen.immuneUntil;
+        if (pen.sick?.sinceAt) {
+          pen.sick.sinceAt = shiftBeforeFreeze(pen.sick.sinceAt) ?? pen.sick.sinceAt;
+        }
+        if (pen.feed && Number.isFinite(frozenMs)) {
+          if (Number.isFinite(pen.feed.appliedAtMs) && pen.feed.appliedAtMs <= frozenMs) {
+            pen.feed.appliedAtMs = Math.min(nowMs, pen.feed.appliedAtMs + deltaMs);
+            if (Number.isFinite(pen.feed.expiresAtMs)) {
+              pen.feed.expiresAtMs += deltaMs;
+            }
+          }
         }
       }
     }

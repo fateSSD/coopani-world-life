@@ -1949,3 +1949,124 @@ export async function hubSettleFishShopNpc(
   if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
   return { ok: true, data: res.data };
 }
+
+export interface HubFishShopGig {
+  id: string;
+  shopId: string;
+  shopName: string;
+  shopType: string;
+  shopTypeName: string;
+  ownerPetId: string;
+  ownerName: string;
+  townId: string;
+  mode: 'self' | 'recruit';
+  genre: string;
+  theme: string;
+  minMusicLevel: number;
+  feeWhale: number;
+  revShareBps: number;
+  ticketPrice: number;
+  seatCount: number;
+  remainingSeats: number;
+  performerPetId?: string | null;
+  performerName?: string;
+  performerSkill?: number;
+  ticketItemId?: string | null;
+  status: 'recruiting' | 'scheduled' | 'completed' | 'cancelled' | string;
+  createdAt?: string;
+}
+
+export async function hubListShopGigs(
+  hubUrl: string,
+  token: string,
+  opts?: { townId?: string; shopId?: string },
+  timeoutMs = 4500,
+): Promise<{ ok: boolean; gigs: HubFishShopGig[]; reason?: string }> {
+  const qs = new URLSearchParams();
+  if (opts?.townId) qs.set('townId', opts.townId);
+  if (opts?.shopId) qs.set('shopId', opts.shopId);
+  const qStr = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await hubRequest<{ gigs: HubFishShopGig[] }>(hubUrl, `/v1/shops/gigs${qStr}`, { token, timeoutMs });
+  if (!res.ok || !res.data) return { ok: false, gigs: [], reason: res.errorMessage };
+  return { ok: true, gigs: Array.isArray(res.data.gigs) ? res.data.gigs : [] };
+}
+
+export async function hubCreateShopGig(
+  hubUrl: string,
+  token: string,
+  shopId: string,
+  payload: {
+    mode: 'self' | 'recruit';
+    genre?: string;
+    theme: string;
+    minMusicLevel?: number;
+    feeWhale?: number;
+    revShareBps?: number;
+    ticketPrice?: number;
+    seatCount?: number;
+    performerSkill?: number;
+  },
+  idempotencyKey?: string,
+  timeoutMs = 5000,
+): Promise<{ ok: boolean; gig?: HubFishShopGig & { ticketName?: string; quality?: string }; reason?: string; uncertain?: boolean }> {
+  const res = await hubRequest<any>(
+    hubUrl,
+    `/v1/shops/${encodeURIComponent(shopId)}/gigs`,
+    {
+      method: 'POST',
+      token,
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+      body: payload,
+      timeoutMs,
+    },
+  );
+  if (!res.ok || !res.data) {
+    return { ok: false, reason: res.errorMessage, uncertain: isUncertainHubFailure(res) };
+  }
+  return { ok: true, gig: res.data };
+}
+
+export async function hubAcceptShopGig(
+  hubUrl: string,
+  token: string,
+  gigId: string,
+  payload: { performerSkill: number },
+  idempotencyKey?: string,
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  data?: HubFishShopGig & { feeReceivedWhale?: number; ticketName?: string; quality?: string; performerWhaleBalance?: number };
+  reason?: string;
+  uncertain?: boolean;
+}> {
+  const res = await hubRequest<any>(
+    hubUrl,
+    `/v1/shops/gigs/${encodeURIComponent(gigId)}/accept`,
+    {
+      method: 'POST',
+      token,
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+      body: payload,
+      timeoutMs,
+    },
+  );
+  if (!res.ok || !res.data) {
+    return { ok: false, reason: res.errorMessage, uncertain: isUncertainHubFailure(res) };
+  }
+  return { ok: true, data: res.data };
+}
+
+export async function hubCancelShopGig(
+  hubUrl: string,
+  token: string,
+  gigId: string,
+  timeoutMs = 4500,
+): Promise<{ ok: boolean; refundedWhale?: number; reason?: string }> {
+  const res = await hubRequest<{ id: string; status: string; refundedWhale: number }>(
+    hubUrl,
+    `/v1/shops/gigs/${encodeURIComponent(gigId)}/cancel`,
+    { method: 'POST', token, body: {}, timeoutMs },
+  );
+  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
+  return { ok: true, refundedWhale: Number(res.data.refundedWhale ?? 0) };
+}

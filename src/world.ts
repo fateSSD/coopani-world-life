@@ -64,8 +64,8 @@ import {
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
   applyMainMealEffectOnEat,
-  FISH_SHOP_TYPES, FISH_SHOP_SIZE_TIERS, findFishShopType, sanitizeShopName, normalizeServerShopQuality,
-  applyShopVisitEffects, buildMyShopSummary,
+  FISH_SHOP_TYPES, FISH_SHOP_SIZE_TIERS, SHOP_GIG_GENRES, findFishShopType, sanitizeShopName, normalizeServerShopQuality,
+  applyShopVisitEffects, buildMyShopSummary, describeShopItemEffect, isDrinkWorkbenchRecipe,
   syncDlcEstateToggle,
   defaultDlcEstateState,
   isDlcEstateFrozen,
@@ -75,7 +75,7 @@ import {
   findCuisine, getActiveRecipePool,
   PUBLIC_RANCH_SLOT_ID,
   applyDismissDlcStaff, applyDlcLease, applyDlcUnlease, applyHireDlcStaff,
-  applySellPantryToNpc, applyTreatAnimal, checkNpcSalesLimit, getActiveDlcLease, getNpcSalesQuota,
+  applySellPantryToNpc, applyTreatAnimal, checkNpcSalesLimit, getActiveDlcLease, getManagedDlcLease, getNpcSalesQuota,
   quoteNpcRawBuyback, recordNpcRawSale,
   isProduceItemName, resolveCanonicalStallCategory,
   clampRentMult, effectiveHomeMonthly, normalizeMoodBonus,
@@ -87,7 +87,7 @@ import {
   recentVisits, remember, dropWant, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
-  COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL,
+  COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
   type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
@@ -134,9 +134,11 @@ import {
   hubSyncInbox, hubAckInbox, hubListRelations, hubSetRelation, hubOpenDirectConversation,
   hubListConversations, hubListCompanions, hubGetMessages, hubSendMessage, hubMarkConversationRead,
   hubUpsertFishShop, hubSetFishShopStatus, hubUpsertFishShopItem, hubRemoveFishShopItem,
-  hubListFishShops, hubVisitFishShop, hubSettleFishShopNpc, isUncertainHubFailure,
+  hubListFishShops, hubVisitFishShop, hubSettleFishShopNpc,
+  hubListShopGigs, hubCreateShopGig, hubAcceptShopGig, hubCancelShopGig,
+  isUncertainHubFailure,
   type HubAuthRecord, type HubAuthFailureEvent, type HubCatalogItem, type HubCatalogJob, type HubConversation,
-  type HubFishShop, type HubResident, type HubTownMeta, type HubTownSummary,
+  type HubFishShop, type HubFishShopGig, type HubResident, type HubTownMeta, type HubTownSummary,
 } from './hub-client.ts';
 
 /**
@@ -622,6 +624,8 @@ export class LifeWorld implements World {
   private myStallsTruncated = false;
   private otherStallsCache: TownStall[] = [];
   private townShopsCache: HubFishShop[] = [];
+  private myShopCache: HubFishShop | null = null;
+  private townShopGigsCache: HubFishShopGig[] = [];
   private lastShopsFetchMs = 0;
   private shopOpChain: Promise<unknown> = Promise.resolve();
 
@@ -1710,6 +1714,34 @@ export class LifeWorld implements World {
             const totalWhale = Number(ev.payload?.totalWhale ?? ev.payload?.sellerGainWhale ?? 0);
             const shopName = String(ev.payload?.shopName || this.state.dlcEstate?.shop?.name || '小店');
             const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${totalWhale > 0 ? `（进账 ${totalWhale} 鲸）` : ''}。`;
+            if (!isAsleep(this.state, now)) {
+              await this.push('life.market', msg, 'debounce');
+              if (generation !== this.stateGeneration) return;
+            } else {
+              remember(this.state, msg, now);
+              this.saveDeliveredState();
+            }
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'shop.gig_accepted') {
+            const shopName = String(ev.payload?.shopName || this.state.dlcEstate?.shop?.name || 'Live House');
+            const performerName = String(ev.payload?.performerName || '驻唱歌手');
+            const theme = String(ev.payload?.theme || '现场专场');
+            const ticketName = String(ev.payload?.ticketName || theme);
+            const msg = `${performerName}已应征「${shopName}」的「${theme}」驻唱招募，门票「${ticketName}」已自动挂上货架。`;
+            if (!isAsleep(this.state, now)) {
+              await this.push('life.market', msg, 'debounce');
+              if (generation !== this.stateGeneration) return;
+            } else {
+              remember(this.state, msg, now);
+              this.saveDeliveredState();
+            }
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'shop.gig_royalty') {
+            const shopName = String(ev.payload?.shopName || 'Live House');
+            const buyerName = String(ev.payload?.buyerName || '乐迷');
+            const itemName = String(ev.payload?.itemName || '演出门票');
+            const royaltyWhale = Number(ev.payload?.royaltyWhale ?? 0);
+            const msg = `${buyerName}买了「${shopName}」的「${itemName}」，你的驻唱分成到账 +${royaltyWhale} 鲸。`;
             if (!isAsleep(this.state, now)) {
               await this.push('life.market', msg, 'debounce');
               if (generation !== this.stateGeneration) return;
@@ -5950,8 +5982,8 @@ export class LifeWorld implements World {
           action: { type: 'string', description: 'cert:list/exam/renew；learn:list/learn/maintain/allocate_knowledge；enroll:list/enroll。' },
           cert: { type: 'string', description: '证书名或id。' },
           what: { type: 'string', description: '培训课/装备/维护项名。' },
-          domain: { type: 'string', description: '手艺或学识领域。' },
-          points: { type: 'number', description: '投入见识点数。' },
+          domain: { type: 'string', description: '学识或研修领域：cooking(厨艺)/agri(农牧)/craft(手作)/music(音乐)/art(艺术)/general(通识)，支持中英文。' },
+          points: { type: 'number', description: 'allocate_knowledge 投入的待分配学识点数（正整数，可分次投入）。' },
           tier: { type: 'string', enum: ['basic', 'advanced', 'audit', 'lab'], description: '研修班次卡档位。' },
           course_id: { type: 'string', description: '在读课程id。' },
         },
@@ -7504,14 +7536,24 @@ export class LifeWorld implements World {
         const what = String(args?.what ?? '').trim();
         if (action === 'list' || (!action && !what)) void this.offerWindow('pre_study');
         if (action === 'allocate_knowledge') {
-          const dom = String(args?.domain ?? '').trim() as KnowledgeDomain;
-          const pts = Math.max(1, Math.round(Number(args?.points ?? 1) || 1));
-          const ar = applyAllocateKnowledge(this.state, dom, pts, now);
+          const domInput = String(args?.domain ?? '').trim();
+          const resolvedDom = resolveKnowledgeDomain(domInput);
+          if (!resolvedDom) {
+            return {
+              text: `学识领域「${domInput || '空'}」无效。独立于 9 项技能熟练度，合法的六大学识领域为：${KNOWLEDGE_DOMAIN_CHOICES_TEXT}。请传这 6 个英文键或对应中文名。`,
+            };
+          }
+          const rawPts = args?.points === undefined ? 1 : Number(args.points);
+          if (!Number.isFinite(rawPts) || !Number.isInteger(rawPts) || rawPts <= 0) {
+            return { text: '分配的学识点数须为大于 0 的正整数，本次未改动学识点。' };
+          }
+          const ar = applyAllocateKnowledge(this.state, resolvedDom, rawPts, now);
           if (!ar.ok) return { text: ar.reason ?? '学识加点没成功。' };
           this.saveDeliveredState();
           this.broadcastLife(now);
+          const actualPts = ar.actualAllocated || rawPts;
           return {
-            text: `已将 ${pts} 点学识分配到「${KNOWLEDGE_DOMAIN_LABEL[dom]}」（当前 ${ar.allocatedNow} 点，剩余未分配 ${ar.unspentLeft} 点）。`,
+            text: `已将 ${actualPts} 点待分配学识投入「${KNOWLEDGE_DOMAIN_LABEL[resolvedDom]}（${resolvedDom}）」（当前 ${ar.allocatedNow}/100 点，剩余未分配 ${ar.unspentLeft} 点）。`,
           };
         }
         if (action === 'maintain' || /^(?:保养|检修|维护)(?:\s|$|[:：])/.test(what)) {
@@ -7560,8 +7602,12 @@ export class LifeWorld implements World {
           const pendLine = (this.state.equipPendingMaintain ?? []).length
             ? `\n待检修：${this.state.equipPendingMaintain!.map((k) => `${equipMaintainName(k)}(¥${EQUIP_MAINTAIN[k]?.cost ?? 0})`).join('、')}，传 action="maintain" 即可修好。`
             : '';
+          const ks = this.state.knowledgeSystem;
+          const ksLine = ks
+            ? `\n六大学识（可加点领域）：${KNOWLEDGE_DOMAINS.map((kd) => `${KNOWLEDGE_DOMAIN_LABEL[kd]}(${kd}) ${ks.allocated[kd] ?? 0}`).join(' / ')}；待分配学识点数 ${ks.unspentPoints ?? 0} 点${(ks.unspentPoints ?? 0) > 0 ? '（可用 life_growth(kind="learn", action="allocate_knowledge", domain="...", points=...) 分次分配）' : ''}。`
+            : '';
           return {
-            text: `当前熟练度：${skillsLine}。已备家伙：${gearOwned}。\n`
+            text: `当前熟练度：${skillsLine}。已备家伙：${gearOwned}。${ksLine}\n`
               + `可报培训：${courses}。\n`
               + `${equips ? `可买装备/载具：${equips}。` : '清单装备都已配齐。'}${pendLine}`,
           };
@@ -7784,7 +7830,7 @@ export class LifeWorld implements World {
   }
 
   private async execShopOp(
-    op: 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc',
+    op: 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc' | 'create_gig' | 'list_gigs' | 'accept_gig' | 'cancel_gig',
     params: {
       name?: string;
       shopType?: string;
@@ -7798,19 +7844,28 @@ export class LifeWorld implements World {
       price?: number;
       stock?: number;
       workOutputId?: string;
+      sourceMode?: 'inventory' | 'recipe';
       penetrationOverride?: number;
+      gigId?: string;
+      mode?: string;
+      genre?: string;
+      theme?: string;
+      minMusicLevel?: number;
+      feeWhale?: number;
+      revShareBps?: number;
+      seatCount?: number;
     },
     now: Date,
     generation: number,
   ): Promise<{ ok: boolean; text: string }> {
-    if (op === 'list') {
+    if (op === 'list' || op === 'list_gigs') {
       return this.execShopOpInner(op, params, now, generation);
     }
     return this.runShopSerialized(() => this.execShopOpInner(op, params, now, generation));
   }
 
   private async execShopOpInner(
-    op: 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc',
+    op: 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc' | 'create_gig' | 'list_gigs' | 'accept_gig' | 'cancel_gig',
     params: {
       name?: string;
       shopType?: string;
@@ -7824,7 +7879,16 @@ export class LifeWorld implements World {
       price?: number;
       stock?: number;
       workOutputId?: string;
+      sourceMode?: 'inventory' | 'recipe';
       penetrationOverride?: number;
+      gigId?: string;
+      mode?: string;
+      genre?: string;
+      theme?: string;
+      minMusicLevel?: number;
+      feeWhale?: number;
+      revShareBps?: number;
+      seatCount?: number;
     },
     now: Date,
     generation: number,
@@ -7840,15 +7904,18 @@ export class LifeWorld implements World {
     if (!auth) return { ok: false, text: this.hubAuthError || 'Hub 身份认证未就绪。' };
 
     if (op === 'list') {
-      const [res, mineRes] = await Promise.all([
+      const [res, mineRes, gigRes] = await Promise.all([
         hubListFishShops(url, auth.token),
         this.state.dlcEstate?.shop?.shopId ? hubListFishShops(url, auth.token, { mine: true }) : Promise.resolve({ ok: true, shops: [] as HubFishShop[] }),
+        hubListShopGigs(url, auth.token),
       ]);
       if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
       if (!res.ok) return { ok: false, text: res.reason || '鱼的小店清单暂时拉取失败。' };
       this.townShopsCache = res.shops;
+      if (gigRes.ok) this.townShopGigsCache = gigRes.gigs;
       this.lastShopsFetchMs = Date.now();
       const mine = mineRes.shops[0] ?? res.shops.find((s) => s.ownerPetId === auth.petId);
+      this.myShopCache = mine ?? null;
       if (mine && this.state.dlcEstate) {
         const prevShop = this.state.dlcEstate.shop;
         const freezeProtected = isDlcEstateFrozen(this.state) || prevShop?.pendingSyncStatus === 'hibernating';
@@ -7865,20 +7932,96 @@ export class LifeWorld implements World {
         };
         this.saveDeliveredState();
       }
+      const mergedWbList = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
       const catalogTxt = Object.values(FISH_SHOP_TYPES)
         .map((t) => `[${t.tierLabel}]${t.label}(${t.id})`)
         .join('、');
+      const openRecruits = this.townShopGigsCache.filter((g) => g.status === 'recruiting' && g.ownerPetId !== auth.petId);
+      const gigTail = openRecruits.length
+        ? `\nLive House 驻唱招募（op="accept_gig", gig_id=...）：${openRecruits.map((g) => `「${g.shopName}」《${g.theme}》[${g.genre}] 门槛音乐>=${g.minMusicLevel} 出场${g.feeWhale}鲸+票务${Math.round(g.revShareBps / 100)}%分成 (gig_id:${g.id})`).join('；')}`
+        : '';
       if (!res.shops.length) {
-        return { ok: true, text: `当前城邦还没有营业中的「鱼的小店」。支持 6 业态：${catalogTxt}。` };
+        return { ok: true, text: `当前城邦还没有营业中的「鱼的小店」。支持 6 业态：${catalogTxt}。${gigTail}` };
       }
       const lines = res.shops.map((s) => {
         const goods = s.items.length
-          ? s.items.map((it) => `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}「${it.itemName}」${it.unitPrice}鲸×${it.stock}(id:${it.id})`).join('，')
+          ? s.items.map((it) => {
+              const effTxt = describeShopItemEffect(it, mergedWbList);
+              return `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}「${it.itemName}」${it.unitPrice}鲸×${it.stock}[${effTxt}](id:${it.id})`;
+            }).join('，')
           : '暂无上架商品';
         const stampTxt = s.ownerPetId === auth.petId ? '自家店铺' : (s.isRegular ? `老熟客·集章${s.myStampCount}` : `集章${s.myStampCount}/3`);
         return `「${s.name}」[${s.shopTypeName}·${s.starRating}★·${stampTxt}] 店主:${s.ownerName}：${goods}`;
       });
-      return { ok: true, text: `鱼的小店目录（${catalogTxt}）：\n${lines.join('\n')}` };
+      return { ok: true, text: `鱼的小店目录（${catalogTxt}）：\n${lines.join('\n')}${gigTail}` };
+    }
+
+    if (op === 'list_gigs') {
+      const gigRes = await hubListShopGigs(url, auth.token, params.shopId ? { shopId: params.shopId } : undefined);
+      if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
+      if (!gigRes.ok) return { ok: false, text: gigRes.reason || 'Live House 演出排期拉取失败。' };
+      if (!params.shopId) this.townShopGigsCache = gigRes.gigs;
+      if (!gigRes.gigs.length) {
+        return { ok: true, text: '城里 Live House 与小酒馆眼下还没有待招驻唱或已排期演出。' };
+      }
+      const lines = gigRes.gigs.map((g) => {
+        if (g.status === 'recruiting') {
+          return `[招募中] 「${g.shopName}」《${g.theme}》[${g.genre}] · 要求音乐学识/艺术>=${g.minMusicLevel} · 出场费 ${g.feeWhale} 鲸 + 门票分成 ${Math.round(g.revShareBps / 100)}%（票价 ${g.ticketPrice} 鲸×${g.seatCount} 席，gig_id:${g.id}）`;
+        }
+        return `[已排期] 「${g.shopName}」《${g.theme}》[${g.genre}] · 演出：${g.performerName || g.ownerName} · 余票 ${g.remainingSeats}/${g.seatCount}（${g.ticketPrice} 鲸，item:${g.ticketItemId || '-'}）`;
+      });
+      return { ok: true, text: `Live House 演出与驻唱招募：\n${lines.join('\n')}` };
+    }
+
+    if (op === 'accept_gig') {
+      const gigId = String(params.gigId ?? '').trim();
+      if (!gigId) return { ok: false, text: '请指定要应征的驻唱招募编号 gig_id。' };
+      const j = readJourney(this.opts.dataDir, now);
+      if (this.inJourneyTrip(j)) {
+        return { ok: false, text: '还在外地旅途中，等回常驻城里再去 Live House 应征驻唱吧。' };
+      }
+      if (isBusy(this.state, now)) {
+        return { ok: false, text: busyRefusal(this.state, now, '应征 Live House 驻唱') };
+      }
+      const sickR = sickRefusal(this.state, now, '去 Live House 驻唱', false);
+      if (sickR) return { ok: false, text: sickR };
+      const acceptLedger = this.state.whale ??= {};
+      const acceptKey = `${url}|${auth.petId}|${gigId}`;
+      const alreadyApplied = Boolean(acceptLedger.acceptedShopGigs?.includes(acceptKey));
+      if (!alreadyApplied && this.state.vitals.energy < 10) {
+        return { ok: false, text: '精力不足 10 点，先歇息恢复一下再登台驻唱吧。' };
+      }
+      const performerSkill = Math.max(
+        Math.round(Number(this.state.knowledgeSystem?.allocated?.music ?? 0)),
+        Math.round(Number(this.state.skills?.arts ?? 0)),
+      );
+      const accRes = await hubAcceptShopGig(url, auth.token, gigId, { performerSkill }, `gig-acc-${gigId}-${auth.petId}`);
+      if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
+      if (!accRes.ok || !accRes.data) {
+        return { ok: false, text: accRes.reason || '没能应征下这场驻唱。' };
+      }
+      if (typeof accRes.data.performerWhaleBalance === 'number' && this.bankInfo) {
+        this.bankInfo.balance = accRes.data.performerWhaleBalance;
+      }
+      const feeTxt = (accRes.data.feeReceivedWhale ?? 0) > 0 ? `，预收出场费 ${accRes.data.feeReceivedWhale} 鲸` : '';
+      const shareTxt = (accRes.data.revShareBps ?? 0) > 0 ? `，售票另有 ${Math.round(accRes.data.revShareBps / 100)}% 分成` : '';
+      const stillApplied = Boolean(acceptLedger.acceptedShopGigs?.includes(acceptKey));
+      if (!stillApplied) {
+        this.state.vitals.energy = Math.max(0, this.state.vitals.energy - 10);
+        this.state.skills.arts = Math.min(100, Math.round(((this.state.skills.arts ?? 0) + 2) * 10) / 10);
+        if (this.state.knowledgeSystem) {
+          addKnowledgeProgress(this.state.knowledgeSystem, 0.25, 'music', now.getTime());
+        }
+        acceptLedger.acceptedShopGigs = Array.from(new Set([...(acceptLedger.acceptedShopGigs ?? []), acceptKey])).slice(-200);
+        remember(this.state, `应征了「${accRes.data.shopName}」的《${accRes.data.theme}》[${accRes.data.genre}] 驻唱${feeTxt}${shareTxt}。`, now);
+      }
+      this.saveDeliveredState();
+      await this.execShopOpInner('list', {}, now, generation);
+      this.broadcastLife(now);
+      return {
+        ok: true,
+        text: `${stillApplied ? '已核对并确认此前接下的' : '已接下'}「${accRes.data.shopName}」《${accRes.data.theme}》驻唱（演出规格：${OUTPUT_QUALITY_META[marketQuality(accRes.data.quality ?? 'good')].label}，门票「${accRes.data.ticketName}」×${accRes.data.seatCount} 已上架${feeTxt}${shareTxt}）。`,
+      };
     }
 
     if (!this.cfg.dlcEstateEnabled || isDlcEstateFrozen(this.state)) {
@@ -8034,7 +8177,7 @@ export class LifeWorld implements World {
       if (qty <= 0 || !name) return 0;
       const q = marketQuality(qualityRaw);
       const qLabel = OUTPUT_QUALITY_META[q].label;
-      if (kind === 'craft') {
+      if (kind === 'craft' || (kind === 'drink' && meta?.fromWorkOutput === true)) {
         const metaJobId = typeof meta?.jobId === 'string' && meta.jobId ? meta.jobId : `shop-souvenir-${shopId}`;
         const wb = mergedWbAll.find((r) => r.id === metaJobId);
         const sourceName = (typeof meta?.sourceName === 'string' && meta.sourceName.trim())
@@ -8417,34 +8560,34 @@ export class LifeWorld implements World {
             const pantryPool = (this.state.pantry ?? []).filter((p) =>
               p.qty > 0 && (p.origin === 'home-grown' || p.origin === 'ranch') && !p.nonResellable,
             );
-            let matchedPantry = pantryPool.filter((p) => p.name === itemName);
-            if (matchedPantry.length === 0) {
-              matchedPantry = pantryPool.filter((p) =>
-                p.name.includes(itemName)
-                || itemName.includes(p.name)
-                || (ing.matched && (p.itemId || inferIngredientId(p.name).itemId) === ing.itemId),
-              );
-            }
-            const distinctProduce = new Set(
-              matchedPantry.map((p) => `${p.itemId || inferIngredientId(p.name).itemId}|${p.name}|${p.origin}`),
-            );
-            if (distinctProduce.size > 1) {
-              const names = Array.from(new Set(matchedPantry.map((p) => p.name))).join('、');
-              return {
-                ok: false,
-                text: `名称「${itemName}」同时匹配到多种不同农牧物产（${names}），禁止模糊混装，请填写完整名称。`,
-              };
-            }
+            let matchedPantry: typeof pantryPool;
             if (existingItem && existingStock > 0) {
               const lockedOrigin = typeof existingItem.meta?.origin === 'string' ? existingItem.meta.origin : '';
               const hasLockedCost = typeof existingItem.meta?.sourceUnitCost === 'number' && Number.isFinite(existingItem.meta.sourceUnitCost);
               const lockedCost = hasLockedCost ? Math.round(Number(existingItem.meta!.sourceUnitCost)) : undefined;
-              matchedPantry = matchedPantry.filter((p) =>
+              matchedPantry = pantryPool.filter((p) =>
                 (p.itemId || inferIngredientId(p.name).itemId) === lockedProdItemId
                 && p.name === lockedProdName
                 && (!lockedOrigin || p.origin === lockedOrigin)
                 && (lockedCost === undefined || Math.round(p.unitCost) === lockedCost),
               );
+            } else if (ing.matched) {
+              matchedPantry = pantryPool.filter((p) => (p.itemId || inferIngredientId(p.name).itemId) === ing.itemId);
+            } else {
+              matchedPantry = pantryPool.filter((p) => p.name === itemName);
+              if (matchedPantry.length === 0) {
+                matchedPantry = pantryPool.filter((p) => p.name.includes(itemName) || itemName.includes(p.name));
+              }
+              const distinctProduce = new Set(
+                matchedPantry.map((p) => `${p.itemId || inferIngredientId(p.name).itemId}|${p.name}|${p.origin}`),
+              );
+              if (distinctProduce.size > 1) {
+                const names = Array.from(new Set(matchedPantry.map((p) => p.name))).join('、');
+                return {
+                  ok: false,
+                  text: `名称「${itemName}」同时匹配到多种不同农牧物产（${names}），禁止模糊混装，请填写完整名称。`,
+                };
+              }
             }
             const costGroups = new Map<string, typeof matchedPantry>();
             for (const p of matchedPantry) {
@@ -8502,7 +8645,9 @@ export class LifeWorld implements World {
               ? marketQuality(existingItem.quality)
               : capQualityByTier(String(params.quality ?? 'good'), maxLv >= 4 ? 'fine' : 'good');
           } else if (itemKind === 'main_meal') {
-            const dishesPool = (this.state.cookedDishes ?? []).filter((d) => d.qty > 0);
+            const dishesPool = params.sourceMode === 'recipe' && !isCookedDishSlot
+              ? []
+              : (this.state.cookedDishes ?? []).filter((d) => d.qty > 0);
             let matchedDishes = dishesPool.filter((d) => d.name === itemName);
             if (matchedDishes.length === 0) {
               matchedDishes = dishesPool.filter((d) => d.name.includes(itemName) || itemName.includes(d.name));
@@ -8539,6 +8684,12 @@ export class LifeWorld implements World {
                 };
               }
               matchedDishes = slotDishes;
+            }
+            if (params.sourceMode === 'inventory' && matchedDishes.length === 0) {
+              return {
+                ok: false,
+                text: `成品菜格里已没有「${itemName}」可用现货，已阻止改用现备出餐（未扣自有资金）。`,
+              };
             }
             if (matchedDishes.length > 0) {
               let batchPool = matchedDishes;
@@ -8617,6 +8768,128 @@ export class LifeWorld implements World {
               resolvedClientQuality = isFreshPrepMealSlot && existingItem
                 ? marketQuality(existingItem.quality)
                 : capQualityByTier(String(params.quality ?? 'good'), maxFreshQ);
+            }
+          } else if (itemKind === 'drink') {
+            const isLockedInvDrinkSlot = Boolean(existingItem && existingStock > 0 && existingItem.meta?.fromWorkOutput === true);
+            if (params.sourceMode === 'recipe' && isLockedInvDrinkSlot) {
+              return {
+                ok: false,
+                text: `货位「${existingItem!.itemName}」绑定了茶饮库存批次，不能改用现制配方混补，请另开新货位上架现制饮品。`,
+              };
+            }
+            const explicitInv = params.sourceMode === 'inventory' || Boolean(params.workOutputId);
+            const useRecipeOnly = params.sourceMode === 'recipe' && !params.workOutputId && !isLockedInvDrinkSlot;
+            const drinkPool = useRecipeOnly
+              ? []
+              : (this.state.workOutputs ?? []).filter((w) => {
+                  if (w.lockedInCabinet || w.nonResellable || w.count <= 0) return false;
+                  const wb = mergedWb.find((r) => r.id === w.jobId);
+                  return wb ? isDrinkWorkbenchRecipe(wb) : w.domain === 'cooking';
+                });
+            let matchedDrinkWos = params.workOutputId
+              ? drinkPool.filter((w) => w.id === params.workOutputId)
+              : drinkPool.filter((w) => w.name === itemName);
+            if (!params.workOutputId && matchedDrinkWos.length === 0) {
+              matchedDrinkWos = drinkPool.filter((w) => w.name.includes(itemName) || itemName.includes(w.name));
+            }
+            if (isLockedInvDrinkSlot && prevJobId) {
+              const lockedQuality = marketQuality(existingItem!.quality);
+              const hasLockedValue = typeof existingItem!.meta?.sourceValue === 'number' && Number.isFinite(existingItem!.meta.sourceValue);
+              const lockedValue = hasLockedValue ? Number(existingItem!.meta!.sourceValue) : undefined;
+              matchedDrinkWos = matchedDrinkWos.filter((w) =>
+                w.quality === lockedQuality
+                && w.jobId === prevJobId
+                && (lockedValue === undefined || Math.abs(w.value - lockedValue) < 1e-6),
+              );
+            }
+            const drinkGroups = new Map<string, typeof matchedDrinkWos>();
+            for (const w of matchedDrinkWos) {
+              const dk = `${w.jobId}|${w.quality}|${w.value}`;
+              const arr = drinkGroups.get(dk) ?? [];
+              arr.push(w);
+              drinkGroups.set(dk, arr);
+            }
+            const eligibleDrinkBatch = Array.from(drinkGroups.values()).find(
+              (arr) => arr.reduce((s, w) => s + w.count, 0) >= needQty,
+            );
+            if (isLockedInvDrinkSlot && !eligibleDrinkBatch) {
+              const totalDrinkAvail = matchedDrinkWos.reduce((s, w) => s + w.count, 0);
+              return {
+                ok: false,
+                text: `货位「${existingItem!.itemName}」绑定了茶饮库存批次，作品仓可用同款饮品仅剩 ${totalDrinkAvail} 份（需补 ${needQty} 份），不能直接改用现制代替。`,
+              };
+            }
+            if (explicitInv && !eligibleDrinkBatch) {
+              const totalDrinkAvail = matchedDrinkWos.reduce((s, w) => s + w.count, 0);
+              return {
+                ok: false,
+                text: `作品仓中指定的「${itemName}」现货仅有 ${totalDrinkAvail} 份（需 ${needQty} 份），已按指定货源拦截，未扣自有资金或改用现制。`,
+              };
+            }
+            if (eligibleDrinkBatch && (!existingItem || existingStock <= 0 || isLockedInvDrinkSlot)) {
+              const primaryWo = eligibleDrinkBatch[0]!;
+              const woChunks: ShopRestockRollbackWorkOutput[] = [];
+              let rem = needQty;
+              for (const w of eligibleDrinkBatch) {
+                if (rem <= 0) break;
+                const take = Math.min(rem, w.count);
+                w.count -= take;
+                rem -= take;
+                woChunks.push({
+                  jobId: w.jobId,
+                  jobName: w.jobName,
+                  domain: w.domain,
+                  name: w.name,
+                  quality: w.quality,
+                  qualityLabel: w.qualityLabel,
+                  ...(w.makerName ? { makerName: w.makerName } : {}),
+                  count: take,
+                  value: w.value,
+                  createdAt: w.createdAt,
+                });
+              }
+              itemMeta.fromWorkOutput = true;
+              itemMeta.jobId = primaryWo.jobId;
+              itemMeta.jobName = primaryWo.jobName;
+              itemMeta.domain = primaryWo.domain;
+              itemMeta.sourceName = primaryWo.name;
+              itemMeta.sourceValue = primaryWo.value;
+              itemMeta.isWorkbench = mergedWb.some((r) => r.id === primaryWo.jobId);
+              this.state.workOutputs = (this.state.workOutputs ?? []).filter((w) => w.count > 0 || w.lockedInCabinet);
+              resolvedClientQuality = primaryWo.quality;
+              rb.workOutputs = woChunks;
+            } else {
+              // 作品仓无同款茶饮库存 -> 按配方现制并显式扣取自有资金与精力
+              const matchedDrinkRecipe = mergedWb.find((r) =>
+                isDrinkWorkbenchRecipe(r) && (r.name === itemName || r.aliases.includes(itemName)),
+              );
+              if (matchedDrinkRecipe) {
+                itemMeta.jobId = matchedDrinkRecipe.id;
+                itemMeta.isWorkbench = true;
+              }
+              itemMeta.fromWorkOutput = false;
+              const unitCost = Math.max(6, Math.round(unitPrice * 0.55));
+              prepCost = unitCost * needQty;
+              energyCost = Math.min(18, Math.max(4, needQty * 2));
+              if (this.state.vitals.energy < energyCost) {
+                return { ok: false, text: `现制「${itemName}」×${needQty} 需要精力 ${energyCost}，先歇会儿或吃点东西再营业吧。` };
+              }
+              const deb = debitWallet(this.state, { amount: prepCost, scope: 'own_only' });
+              if (!deb.ok) {
+                return { ok: false, text: `现制「${itemName}」×${needQty} 需自有资金 ¥${prepCost} 备料成本，余额不足（缺 ¥${deb.shortfall}）。` };
+              }
+              this.state.vitals.energy = Math.max(0, this.state.vitals.energy - energyCost);
+              rb.prepCost = prepCost;
+              rb.energyCost = energyCost;
+              const maxSkill = Math.max(
+                Number(this.state.skills?.cooking ?? (this.state.skills as Record<string, unknown> | undefined)?.cook ?? 0),
+                Number(this.state.skills?.arts ?? 0),
+                Number(this.state.skills?.craft ?? 0),
+              );
+              const maxTierQ: 'good' | 'fine' | 'exquisite' = maxSkill >= 50 ? 'exquisite' : maxSkill >= 20 ? 'fine' : 'good';
+              resolvedClientQuality = existingItem && existingStock > 0
+                ? marketQuality(existingItem.quality)
+                : capQualityByTier(String(params.quality ?? 'good'), maxTierQ);
             }
           } else {
             const unitCost = itemKind === 'lounge_ticket'
@@ -8816,6 +9089,129 @@ export class LifeWorld implements World {
           ? `（未售 ${retStock} 份为现备/消耗品，备料成本已消耗，不入本地库存）`
           : '';
       return { ok: true, text: `已从「${dlc.shop.name || shopId}」撤下商品 ${itemId}${retHint}。` };
+    }
+
+    if (op === 'create_gig') {
+      const mode: 'self' | 'recruit' = params.mode === 'recruit' ? 'recruit' : 'self';
+      const theme = String(params.theme ?? '').trim() || '夜色现场专场';
+      const genre = String(params.genre ?? '').trim() || SHOP_GIG_GENRES[0];
+      const ticketPrice = Math.max(1, Math.min(999, Math.round(Number(params.price) || 18)));
+      const seatCount = Math.max(1, Math.min(30, Math.round(Number(params.seatCount) || 6)));
+      const minMusicLevel = Math.max(0, Math.min(100, Math.round(Number(params.minMusicLevel) || 0)));
+      const feeWhale = mode === 'recruit' ? Math.max(0, Math.min(200, Math.round(Number(params.feeWhale) || 0))) : 0;
+      const revShareBps = mode === 'recruit' ? Math.max(0, Math.min(5000, Math.round(Number(params.revShareBps) || 0))) : 0;
+      const performerSkill = Math.max(
+        Math.round(Number(this.state.knowledgeSystem?.allocated?.music ?? 0)),
+        Math.round(Number(this.state.skills?.arts ?? 0)),
+      );
+
+      const prevGig = shopLedger.shopGigCreate;
+      let activeGig: NonNullable<typeof shopLedger.shopGigCreate>;
+      if (prevGig) {
+        const matchesPrevGig = prevGig.owner === shopOwner
+          && prevGig.shopId === shopId
+          && prevGig.mode === mode
+          && prevGig.genre === genre
+          && prevGig.theme === theme
+          && prevGig.minMusicLevel === minMusicLevel
+          && prevGig.feeWhale === feeWhale
+          && prevGig.revShareBps === revShareBps
+          && prevGig.ticketPrice === ticketPrice
+          && prevGig.seatCount === seatCount;
+        if (!matchesPrevGig) {
+          return {
+            ok: false,
+            text: `上一笔演出招募「${prevGig.theme}」回执待核对，请先按原参数重试确认后再发起新招募。`,
+          };
+        }
+        activeGig = prevGig;
+      } else {
+        activeGig = {
+          owner: shopOwner,
+          key: `gig-create-${randomUUID()}`,
+          shopId,
+          mode,
+          genre,
+          theme,
+          minMusicLevel,
+          feeWhale,
+          revShareBps,
+          ticketPrice,
+          seatCount,
+          performerSkill,
+        };
+        shopLedger.shopGigCreate = activeGig;
+        try {
+          this.store.save(this.state);
+        } catch {
+          delete shopLedger.shopGigCreate;
+          return { ok: false, text: '无法保存驻唱招募幂等记录，已取消本次发布。' };
+        }
+      }
+
+      const gRes = await hubCreateShopGig(
+        url,
+        auth.token,
+        activeGig.shopId,
+        {
+          mode: activeGig.mode,
+          genre: activeGig.genre,
+          theme: activeGig.theme,
+          minMusicLevel: activeGig.minMusicLevel,
+          feeWhale: activeGig.feeWhale,
+          revShareBps: activeGig.revShareBps,
+          ticketPrice: activeGig.ticketPrice,
+          seatCount: activeGig.seatCount,
+          performerSkill: activeGig.performerSkill,
+        },
+        activeGig.key,
+      );
+      if (generation !== this.stateGeneration || shopOwner !== `${this.activeHubUrl()}|${auth.petId}`) {
+        return { ok: false, text: '生活档案刚刚被清理。' };
+      }
+      if (shopLedger.shopGigCreate !== activeGig) {
+        return { ok: false, text: '同一笔演出招募已在另一请求中处理，未重复发单。' };
+      }
+      if (!gRes.ok || !gRes.gig) {
+        if (gRes.uncertain) {
+          this.saveDeliveredState();
+          return {
+            ok: false,
+            text: `演出招募「${activeGig.theme}」回执未确认，原单号已保留，请按原参数重试确认（不会重复托管出场费或发两场）。`,
+          };
+        }
+        delete shopLedger.shopGigCreate;
+        this.saveDeliveredState();
+        return { ok: false, text: gRes.reason || '没能发布演出或招募令。' };
+      }
+      delete shopLedger.shopGigCreate;
+      this.saveDeliveredState();
+      await this.execShopOpInner('list', {}, now, generation);
+      this.broadcastLife(now);
+      if (activeGig.mode === 'self') {
+        return {
+          ok: true,
+          text: `已排期自演现场《${gRes.gig.theme}》[${gRes.gig.genre}]，门票「${gRes.gig.ticketName}」×${gRes.gig.seatCount}（${gRes.gig.ticketPrice} 鲸，${OUTPUT_QUALITY_META[marketQuality(gRes.gig.quality ?? 'good')].label}）已自动上架。`,
+        };
+      }
+      return {
+        ok: true,
+        text: `已发出 Live House 驻唱招募《${gRes.gig.theme}》[${gRes.gig.genre}]（门槛音乐>=${activeGig.minMusicLevel}，托管出场费 ${activeGig.feeWhale} 鲸 + 门票 ${Math.round(activeGig.revShareBps / 100)}% 分成，gig_id:${gRes.gig.id}）。`,
+      };
+    }
+
+    if (op === 'cancel_gig') {
+      const gigId = String(params.gigId ?? '').trim();
+      if (!gigId) return { ok: false, text: '请指定要撤回的招募令 gig_id。' };
+      const cRes = await hubCancelShopGig(url, auth.token, gigId);
+      if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
+      if (!cRes.ok) return { ok: false, text: cRes.reason || '没能撤回招募令。' };
+      await this.execShopOpInner('list', {}, now, generation);
+      this.broadcastLife(now);
+      return {
+        ok: true,
+        text: `已撤回驻唱招募令 ${gigId}${(cRes.refundedWhale ?? 0) > 0 ? `，托管出场费 ${cRes.refundedWhale} 鲸已原路退回` : ''}。`,
+      };
     }
 
     // npc 补位结算（东八区自然日限 1 次 + 幂等键 + 退场率 + 单件<=45%/单日<=30鲸）
@@ -9134,13 +9530,24 @@ export class LifeWorld implements World {
           if (isHub && currency === 'whale') {
             const auth = await this.ensureHubReady(generation);
             if (auth && generation === this.stateGeneration) {
-              const sRes = await hubListFishShops(marketUrl, auth.token);
+              const [sRes, gRes] = await Promise.all([
+                hubListFishShops(marketUrl, auth.token),
+                hubListShopGigs(marketUrl, auth.token),
+              ]);
+              const mergedWbHint = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
               if (sRes.ok) {
                 this.townShopsCache = sRes.shops;
                 this.lastShopsFetchMs = Date.now();
                 const openShops = sRes.shops.filter((sp) => sp.status === 'open' && sp.ownerPetId !== auth.petId && sp.items.length > 0);
                 if (openShops.length) {
-                  shopsHint = `\n[鱼的小店] 营业中（source="shop" 传商品id进店消费）：${openShops.map((sp) => `「${sp.name}」[${sp.shopTypeName}·${sp.starRating}★]：${sp.items.map((it) => `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}${it.itemName}(${it.unitPrice}鲸,id:${it.id})`).join('、')}`).join('；')}`;
+                  shopsHint = `\n[鱼的小店] 营业中（source="shop" 传商品id进店消费）：${openShops.map((sp) => `「${sp.name}」[${sp.shopTypeName}·${sp.starRating}★]：${sp.items.map((it) => `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}${it.itemName}(${it.unitPrice}鲸,id:${it.id}[${describeShopItemEffect(it, mergedWbHint)}])`).join('、')}`).join('；')}`;
+                }
+              }
+              if (gRes.ok) {
+                this.townShopGigsCache = gRes.gigs;
+                const recGigs = gRes.gigs.filter((g) => g.status === 'recruiting' && g.ownerPetId !== auth.petId);
+                if (recGigs.length) {
+                  shopsHint += `\n[Live House 驻唱招募]（life_stall(action="shop", shop={op:"accept_gig", gig_id:"..."}) 应征）：${recGigs.map((g) => `「${g.shopName}」《${g.theme}》[${g.genre}] 门槛音乐>=${g.minMusicLevel} 出场${g.feeWhale}鲸+票务${Math.round(g.revShareBps / 100)}%分成(gig_id:${g.id})`).join('；')}`;
                 }
               }
             }
@@ -9622,7 +10029,7 @@ export class LifeWorld implements World {
           },
           shop: {
             type: 'object',
-            description: '小店：op(open/status/item/remove_item/list/npc),shop_type,size_tier,item_kind,quality,status,shop_id。',
+            description: '小店：op(open/status/item/remove_item/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。',
             additionalProperties: true,
           },
           use_pantry: { type: 'boolean', description: '是否优先耗储物篮鲜蔬（默认 true）。' },
@@ -9661,9 +10068,9 @@ export class LifeWorld implements World {
         if (rawAction === 'shop') {
           const shopArgs = (args?.shop && typeof args.shop === 'object' ? args.shop : {}) as Record<string, unknown>;
           const rawOp = String(shopArgs.op ?? '').trim().toLowerCase();
-          const allowedShopOps = ['open', 'status', 'item', 'remove_item', 'list', 'npc'] as const;
+          const allowedShopOps = ['open', 'status', 'item', 'remove_item', 'list', 'npc', 'create_gig', 'list_gigs', 'accept_gig', 'cancel_gig'] as const;
           if (rawOp && !allowedShopOps.includes(rawOp as (typeof allowedShopOps)[number])) {
-            return { text: `小店操作「${rawOp}」无效，仅支持 open / status / item / remove_item / list / npc。` };
+            return { text: `小店操作「${rawOp}」无效，仅支持 open / status / item / remove_item / list / npc / create_gig / list_gigs / accept_gig / cancel_gig。` };
           }
           const op = rawOp
             ? (rawOp as (typeof allowedShopOps)[number])
@@ -9682,9 +10089,23 @@ export class LifeWorld implements World {
               itemName: item || (typeof shopArgs.item_name === 'string' ? shopArgs.item_name : undefined),
               itemKind: typeof shopArgs.item_kind === 'string' ? shopArgs.item_kind : undefined,
               quality: typeof shopArgs.quality === 'string' ? shopArgs.quality : undefined,
-              price: typeof args?.price === 'number' ? args.price : undefined,
-              stock: typeof args?.stock === 'number' ? args.stock : undefined,
+              price: typeof args?.price === 'number'
+                ? args.price
+                : (typeof shopArgs.price === 'number'
+                  ? shopArgs.price
+                  : (typeof shopArgs.ticket_price === 'number' ? shopArgs.ticket_price : undefined)),
+              stock: typeof args?.stock === 'number'
+                ? args.stock
+                : (typeof shopArgs.stock === 'number' ? shopArgs.stock : undefined),
               workOutputId: typeof args?._workOutputId === 'string' ? args._workOutputId : (typeof shopArgs.work_output_id === 'string' ? shopArgs.work_output_id : undefined),
+              gigId: typeof shopArgs.gig_id === 'string' ? shopArgs.gig_id : undefined,
+              mode: typeof shopArgs.mode === 'string' ? shopArgs.mode : undefined,
+              genre: typeof shopArgs.genre === 'string' ? shopArgs.genre : undefined,
+              theme: typeof shopArgs.theme === 'string' ? shopArgs.theme : undefined,
+              minMusicLevel: typeof shopArgs.min_music_level === 'number' ? shopArgs.min_music_level : undefined,
+              feeWhale: typeof shopArgs.fee_whale === 'number' ? shopArgs.fee_whale : undefined,
+              revShareBps: typeof shopArgs.rev_share_bps === 'number' ? shopArgs.rev_share_bps : undefined,
+              seatCount: typeof shopArgs.seat_count === 'number' ? shopArgs.seat_count : undefined,
             },
             now,
             generation,
@@ -10836,7 +11257,7 @@ export class LifeWorld implements World {
 
         if (action === 'unrent') {
           const plan = String(args?.plan ?? '').trim().toLowerCase();
-          if (plan === 'annual_monthly' || getActiveDlcLease(this.state, 'farm_annual')) {
+          if (plan === 'annual_monthly' || getManagedDlcLease(this.state, 'farm_annual')) {
             const r = applyDlcUnlease(this.state, 'farm', 'annual_monthly', now);
             if (!r.ok) return { text: r.reason ?? '退租没成功。' };
             if (generation !== this.stateGeneration) return cleared();
@@ -11166,8 +11587,8 @@ export class LifeWorld implements World {
 
         if (action === 'unrent') {
           const plan = String(args?.plan ?? '').trim().toLowerCase();
-          const hasPublic = Boolean(getActiveDlcLease(this.state, PUBLIC_RANCH_SLOT_ID));
-          const hasAnnual = Boolean(getActiveDlcLease(this.state, 'ranch_annual'));
+          const hasPublic = Boolean(getManagedDlcLease(this.state, PUBLIC_RANCH_SLOT_ID));
+          const hasAnnual = Boolean(getManagedDlcLease(this.state, 'ranch_annual'));
           if (plan === 'public_slot' || (plan !== 'annual_monthly' && hasPublic && !this.state.ranch.leased)) {
             const r = applyDlcUnlease(this.state, 'ranch', 'public_slot', now);
             if (!r.ok) return { text: r.reason ?? '退掉公共认养位没成功。' };
@@ -11820,6 +12241,14 @@ export class LifeWorld implements World {
      * 不给出来，她只知道「考砸了」，说不出「我还差多少」。
      */
     parts.push(`见识：${s.knowledge}（读书和专业活都能涨见识，够了考下证就能接更体面高薪的活；不学也会退）`);
+    if (s.knowledgeSystem) {
+      const ksLine = KNOWLEDGE_DOMAINS.map((kd) => `${KNOWLEDGE_DOMAIN_LABEL[kd]}(${kd}) ${s.knowledgeSystem!.allocated[kd] ?? 0}`).join(' / ');
+      const unspent = Math.max(0, Math.round(Number(s.knowledgeSystem.unspentPoints ?? 0)));
+      parts.push(
+        `六大学识（独立于技能熟练度）：${ksLine}；待分配学识点数 ${unspent} 点`
+        + (unspent > 0 ? '（可用 life_growth(kind="learn", action="allocate_knowledge", domain="cooking|agri|craft|music|art|general", points=...) 分次分配）' : ''),
+      );
+    }
     parts.push(`体质：${s.fitness}（跑步锻炼、体力活与旅途步行骑行会涨；体质越高精力恢复越快、也不易疲惫）`);
     const dailyBase = Math.max(15, Math.round(h.monthly / 30) + 15);
     const moneyMood = s.money.cash < dailyBase * 5
@@ -14515,6 +14944,127 @@ export class LifeWorld implements World {
         const qPlots = pendingWork.total > 0 ? pendingWork.workPlots : this.state.farm.plots.length;
         const qPens = pendingWork.total > 0 ? pendingWork.workPens : this.state.ranch.pens.length;
         const coreProf = this.state.coreProficiency ?? { agriExp: 0, ranchExp: 0, agriHours: 0, ranchHours: 0 };
+        const myShopSummary = buildMyShopSummary(this.state.dlcEstate);
+        const myShopRemote = this.myShopCache ?? (myShopSummary.shopId ? this.townShopsCache.find((sp) => sp.id === myShopSummary.shopId) : undefined) ?? null;
+        const enrichShopItems = (items: HubFishShop['items']) => items.map((it) => ({
+          ...it,
+          effectSummary: describeShopItemEffect(it, mergedMarket.workbenches),
+        }));
+        const wbEvals = evaluateAllWorkbenchRecipes(this.state, mergedMarket.workbenches);
+        const recipeEvals = evaluateAllRecipes(this.state, activeRecipes);
+        const shopPickers = {
+          produce: (this.state.pantry ?? [])
+            .filter((p) => p.qty > 0 && (p.origin === 'home-grown' || p.origin === 'ranch') && !p.nonResellable)
+            .map((p) => ({
+              itemId: p.itemId || inferIngredientId(p.name).itemId,
+              name: p.name,
+              qty: p.qty,
+              origin: p.origin,
+              unitCost: p.unitCost,
+              suggestedPrice: Math.max(8, Math.round(p.unitCost * 1.4)),
+              effectSummary: describeShopItemEffect({ itemName: p.name, itemKind: 'produce', quality: 'good' }, mergedMarket.workbenches),
+              sourceMode: 'inventory' as const,
+            })),
+          craft: (this.state.workOutputs ?? [])
+            .filter((w) => {
+              if (w.lockedInCabinet || w.nonResellable || w.count <= 0) return false;
+              const wb = mergedMarket.workbenches.find((r) => r.id === w.jobId);
+              return !(wb && isDrinkWorkbenchRecipe(wb));
+            })
+            .map((w) => ({
+              workOutputId: w.id,
+              jobId: w.jobId,
+              name: w.name,
+              quality: w.quality,
+              qualityLabel: w.qualityLabel,
+              count: w.count,
+              value: w.value,
+              suggestedPrice: Math.max(8, Math.round(w.value * 1.1)),
+              effectSummary: describeShopItemEffect({
+                itemName: w.name,
+                itemKind: 'craft',
+                quality: w.quality,
+                meta: { jobId: w.jobId, isWorkbench: mergedMarket.workbenches.some((r) => r.id === w.jobId) },
+              }, mergedMarket.workbenches),
+              sourceMode: 'inventory' as const,
+            })),
+          drinkInventory: (this.state.workOutputs ?? [])
+            .filter((w) => {
+              if (w.lockedInCabinet || w.nonResellable || w.count <= 0) return false;
+              const wb = mergedMarket.workbenches.find((r) => r.id === w.jobId);
+              return wb ? isDrinkWorkbenchRecipe(wb) : w.domain === 'cooking';
+            })
+            .map((w) => ({
+              workOutputId: w.id,
+              jobId: w.jobId,
+              name: w.name,
+              quality: w.quality,
+              qualityLabel: w.qualityLabel,
+              count: w.count,
+              value: w.value,
+              suggestedPrice: Math.max(8, Math.round(w.value * 1.1)),
+              effectSummary: describeShopItemEffect({
+                itemName: w.name,
+                itemKind: 'drink',
+                quality: w.quality,
+                meta: { jobId: w.jobId },
+              }, mergedMarket.workbenches),
+              sourceMode: 'inventory' as const,
+            })),
+          drinkRecipes: wbEvals
+            .filter((ev) => ev.unlocked && isDrinkWorkbenchRecipe(ev.recipe))
+            .map((ev) => ({
+              jobId: ev.recipe.id,
+              name: ev.recipe.name,
+              suggestedPrice: Math.max(10, Math.round(ev.recipe.suggestedPrice * 0.45)),
+              prepCostHint: '现制扣自有资金(≥¥6/份)与精力(4–18)',
+              effectSummary: describeShopItemEffect({
+                itemName: ev.recipe.name,
+                itemKind: 'drink',
+                quality: 'good',
+                meta: { jobId: ev.recipe.id },
+              }, mergedMarket.workbenches),
+              sourceMode: 'recipe' as const,
+            })),
+          mealInventory: (this.state.cookedDishes ?? [])
+            .filter((d) => d.qty > 0)
+            .map((d) => ({
+              recipeId: d.recipeId,
+              name: d.name,
+              qty: d.qty,
+              quality: marketQuality(d.quality),
+              qualityLabel: OUTPUT_QUALITY_META[marketQuality(d.quality)].label,
+              unitCost: d.unitCost,
+              suggestedPrice: Math.max(12, Math.round(d.unitCost * 1.5)),
+              effectSummary: describeShopItemEffect({
+                itemName: d.name,
+                itemKind: 'main_meal',
+                quality: d.quality,
+                meta: { recipeId: d.recipeId },
+              }, mergedMarket.workbenches),
+              sourceMode: 'inventory' as const,
+            })),
+          mealRecipes: recipeEvals
+            .filter((ev) => ev.unlocked)
+            .map((ev) => ({
+              recipeId: ev.recipe.id,
+              name: ev.recipe.name,
+              tier: ev.recipe.tier,
+              suggestedPrice: Math.max(12, Math.round(ev.recipe.suggestedPrice * 0.7)),
+              prepCostHint: '现制扣自有资金(≥¥8/份)与精力(2–18)',
+              effectSummary: describeShopItemEffect({
+                itemName: ev.recipe.name,
+                itemKind: 'main_meal',
+                quality: 'good',
+                meta: { recipeId: ev.recipe.id },
+              }, mergedMarket.workbenches),
+              sourceMode: 'recipe' as const,
+            })),
+          myMusicSkill: Math.max(
+            Math.round(Number(this.state.knowledgeSystem?.allocated?.music ?? 0)),
+            Math.round(Number(this.state.skills?.arts ?? 0)),
+          ),
+        };
         return {
           ...this.panelSnapshot(now),
           career: buildCareerField(),
@@ -14533,12 +15083,21 @@ export class LifeWorld implements World {
             cuisines: this.state.dlcEstate?.cuisines ?? { primary: null, secondary: null, unlockedIds: [], masteryExp: {} },
             cuisineCatalog: CUISINES.map((c) => ({ id: c.id, name: c.name, flavorFamily: c.flavorFamily })),
             npcSalesQuota: getNpcSalesQuota(this.state, now),
-            myShop: buildMyShopSummary(this.state.dlcEstate),
+            myShop: myShopSummary,
           },
           fishShopCatalog: Object.values(FISH_SHOP_TYPES),
           fishShopTiers: FISH_SHOP_SIZE_TIERS,
-          myShop: buildMyShopSummary(this.state.dlcEstate),
-          townShops: [...this.townShopsCache],
+          myShop: {
+            ...myShopSummary,
+            items: myShopRemote ? enrichShopItems(myShopRemote.items) : [],
+          },
+          townShops: this.townShopsCache.map((sp) => ({
+            ...sp,
+            items: enrichShopItems(sp.items),
+          })),
+          shopGigs: [...this.townShopGigsCache],
+          shopGigGenres: [...SHOP_GIG_GENRES],
+          shopPickers,
           fertilizers: FERTILIZER_CATALOG,
           feeds: FEED_CATALOG,
           stallRules: STALL_RULES_GUIDE,
@@ -14583,11 +15142,19 @@ export class LifeWorld implements World {
           if (this.isHubMode() && (!this.townShopsCache.length || Date.now() - this.lastShopsFetchMs >= 60_000)) {
             const auth = await this.ensureHubReady(this.stateGeneration);
             if (auth) {
-              const sRes = await hubListFishShops(this.activeHubUrl(), auth.token);
+              const [sRes, mineRes, gRes] = await Promise.all([
+                hubListFishShops(this.activeHubUrl(), auth.token),
+                this.state.dlcEstate?.shop?.shopId
+                  ? hubListFishShops(this.activeHubUrl(), auth.token, { mine: true })
+                  : Promise.resolve({ ok: true, shops: [] as HubFishShop[] }),
+                hubListShopGigs(this.activeHubUrl(), auth.token),
+              ]);
               if (sRes.ok) {
                 this.townShopsCache = sRes.shops;
                 this.lastShopsFetchMs = Date.now();
+                this.myShopCache = mineRes.shops[0] ?? sRes.shops.find((sp) => sp.ownerPetId === auth.petId) ?? null;
               }
+              if (gRes.ok) this.townShopGigsCache = gRes.gigs;
             }
           }
         }
@@ -15023,19 +15590,26 @@ export class LifeWorld implements World {
           this.broadcastLife(now);
           return { ok: true, message: `已设${slot === 'primary' ? '主修' : '辅修'}菜系「${r.cuisine?.name}」✓`, ...marketPayload() };
         }
-        if (method === 'openShop' || method === 'setShopStatus' || method === 'upsertShopItem' || method === 'removeShopItem' || method === 'listShops' || method === 'settleShopNpc') {
+        if (
+          method === 'openShop' || method === 'setShopStatus' || method === 'upsertShopItem'
+          || method === 'removeShopItem' || method === 'listShops' || method === 'settleShopNpc'
+          || method === 'createShopGig' || method === 'cancelShopGig' || method === 'listShopGigs'
+        ) {
           const generation = this.stateGeneration;
           const panelDlcChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
           if (panelDlcChanged || this.state.dlcEstate?.shop?.pendingSyncStatus) {
             await this.syncShopStatusToHub(now, generation);
           }
-          const opMap: Record<string, 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc'> = {
+          const opMap: Record<string, 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc' | 'create_gig' | 'cancel_gig' | 'list_gigs'> = {
             openShop: 'open',
             setShopStatus: 'status',
             upsertShopItem: 'item',
             removeShopItem: 'remove_item',
             listShops: 'list',
             settleShopNpc: 'npc',
+            createShopGig: 'create_gig',
+            cancelShopGig: 'cancel_gig',
+            listShopGigs: 'list_gigs',
           };
           const op = opMap[method]!;
           const res = await this.execShopOp(
@@ -15052,7 +15626,17 @@ export class LifeWorld implements World {
               quality: typeof raw?.quality === 'string' ? raw.quality : undefined,
               price: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : (raw?.price !== undefined ? Number(raw.price) : undefined),
               stock: raw?.stock !== undefined ? Number(raw.stock) : undefined,
+              workOutputId: typeof raw?.workOutputId === 'string' ? raw.workOutputId : undefined,
+              sourceMode: raw?.sourceMode === 'inventory' || raw?.sourceMode === 'recipe' ? raw.sourceMode : undefined,
               penetrationOverride: typeof raw?.penetrationOverride === 'number' ? raw.penetrationOverride : undefined,
+              gigId: typeof raw?.gigId === 'string' ? raw.gigId : undefined,
+              mode: typeof raw?.mode === 'string' ? raw.mode : undefined,
+              genre: typeof raw?.genre === 'string' ? raw.genre : undefined,
+              theme: typeof raw?.theme === 'string' ? raw.theme : undefined,
+              minMusicLevel: raw?.minMusicLevel !== undefined ? Number(raw.minMusicLevel) : undefined,
+              feeWhale: raw?.feeWhale !== undefined ? Number(raw.feeWhale) : undefined,
+              revShareBps: raw?.revShareBps !== undefined ? Number(raw.revShareBps) : undefined,
+              seatCount: raw?.seatCount !== undefined ? Number(raw.seatCount) : undefined,
             },
             now,
             generation,

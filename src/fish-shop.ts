@@ -18,10 +18,13 @@ import {
   findExactRecipe,
   findRecipe,
   findWorkbenchRecipe,
+  formatMainMealPreview,
   RECIPES,
+  WORKBENCH_RECIPES,
   type RecipeHostState,
   type WorkbenchRecipeDef,
 } from './recipes.ts';
+import { applyActiveItemBuff, qualityBuff, type ActiveItemBuff } from './item-effects.ts';
 import {
   marketName,
   marketQuality,
@@ -171,9 +174,75 @@ export function verifyNpcCrossCurrencyArbitrage(opts: {
   return { cashCapWhale, cashRatio, safe: cashRatio <= maxRatio + 1e-6 };
 }
 
+export const SHOP_GIG_GENRES = [
+  '爵士蓝调',
+  '民谣弹唱',
+  '原声吉他',
+  '夜色钢琴',
+  '城郊微醺R&B',
+] as const;
+
+export function isDrinkWorkbenchRecipe(wb: WorkbenchRecipeDef): boolean {
+  return wb.station === 'tea' && wb.id !== 'wb_beeswax_candle' && wb.id !== 'wb_tea_osmanthus_cookie_tin';
+}
+
+export function describeShopItemEffect(
+  item: { itemName: string; itemKind: string; quality: unknown; meta?: Record<string, unknown> },
+  workbenchCatalog: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES,
+): string {
+  const quality = marketQuality(item.quality);
+  const power = QUALITY_POWER[quality] ?? 1;
+  const meta = item.meta ?? {};
+  const kind = String(item.itemKind || 'drink').trim().toLowerCase();
+
+  if (kind === 'produce') {
+    return '每份入储物篮×2（自用原料）+ 社交+4';
+  }
+  if (kind === 'craft') {
+    const metaJobId = typeof meta.jobId === 'string' ? meta.jobId.trim() : '';
+    const isWbFlag = meta.isWorkbench;
+    const wb = isWbFlag === false
+      ? undefined
+      : (metaJobId
+          ? workbenchCatalog.find((x) => x.id === metaJobId)
+          : workbenchCatalog.find((x) => x.name === item.itemName));
+    if (wb?.effect?.buff?.summary) {
+      return `收入作品仓（可激活：${wb.effect.buff.summary}）+ 社交+4`;
+    }
+    return '收入作品仓（可自用惬意放松）+ 社交+4';
+  }
+  if (kind === 'main_meal') {
+    const allRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
+    const metaRecipeId = typeof meta.recipeId === 'string' ? meta.recipeId.trim() : '';
+    const matched = (metaRecipeId ? findExactRecipe(metaRecipeId, allRecipes) : null) ?? findRecipe(item.itemName, allRecipes);
+    const foodGain = Math.min(55, Math.round(28 * power));
+    const energyGain = Math.round(12 * power);
+    if (matched) {
+      return `饱腹+${foodGain} 精力+${energyGain} · ${formatMainMealPreview(matched)}`;
+    }
+    const tier = quality === 'exquisite' ? '盛宴(可消坏心情)' : (quality === 'fine' || quality === 'good') ? '功夫菜' : '简餐';
+    return `饱腹+${foodGain} 精力+${energyGain} · 独立主菜槽(${tier})`;
+  }
+  if (kind === 'lounge_ticket') {
+    const hours = quality === 'exquisite' ? 4 : quality === 'fine' ? 3.5 : 3;
+    const performer = typeof meta.performerName === 'string' ? meta.performerName.trim() : '';
+    const genre = typeof meta.genre === 'string' ? meta.genre.trim() : '';
+    const showTxt = performer ? ` · ${performer}${genre ? `(${genre})` : ''}现场` : '';
+    return `${hours}h「夜色余韵」(惬意+4 郁闷-5 疲惫-3) 娱乐+${Math.round(10 * power)} 社交+${Math.round(7 * power)}${showTxt}`;
+  }
+
+  const metaJobId = typeof meta.jobId === 'string' ? meta.jobId.trim() : '';
+  const wb = metaJobId
+    ? workbenchCatalog.find((x) => x.id === metaJobId)
+    : workbenchCatalog.find((x) => isDrinkWorkbenchRecipe(x) && (x.name === item.itemName || x.aliases.includes(item.itemName)));
+  const baseTxt = `精力+${Math.round(9 * power)} 娱乐+${Math.round(7 * power)} 社交+4 惬意+3 疲惫-5`;
+  return wb?.effect?.buff?.summary ? `${baseTxt} · ${wb.effect.buff.summary}` : baseTxt;
+}
+
 export interface ShopVisitHostState extends RecipeHostState {
   vitals: { food: number; energy: number; clean: number; fun: number; social: number };
   workOutputs?: WorkOutputItem[];
+  activeItemBuffs?: ActiveItemBuff[];
   mood: number;
   moodFacets?: MoodFacets;
   moodlets: Array<{ id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }>;
@@ -324,7 +393,10 @@ export function applyShopVisitEffects(
   } else if (kind === 'lounge_ticket') {
     const hours = quality === 'exquisite' ? 4 : quality === 'fine' ? 3.5 : 3;
     const until = new Date(now.getTime() + hours * 3_600_000).toISOString();
-    const cleanSource = `${opts.shopName}·${opts.itemName}`.slice(0, 80);
+    const performer = typeof opts.meta?.performerName === 'string' ? opts.meta.performerName.trim() : '';
+    const theme = typeof opts.meta?.theme === 'string' ? opts.meta.theme.trim() : '';
+    const showDesc = theme ? `${theme}${performer ? `·${performer}` : ''}` : opts.itemName;
+    const cleanSource = `${opts.shopName}·${showDesc}`.slice(0, 80);
     state.afterglowUntil = until;
     state.afterglowSource = cleanSource;
     if (state.moodFacets) {
@@ -335,7 +407,7 @@ export function applyShopVisitEffects(
     bumpVital('fun', Math.round(10 * power), '娱乐');
     bumpVital('social', Math.round(7 * power), '社交');
     bumpVital('energy', Math.round(4 * power), '精力');
-    summaryParts.push(`触发${hours}小时「夜色余韵」`);
+    summaryParts.push(`触发${hours}小时「夜色余韵」${performer ? `（${performer}现场演出）` : ''}`);
   } else {
     // drink 或其它小店即时享用
     bumpVital('energy', Math.round(9 * power * Math.min(2, qty)), '精力');
@@ -344,6 +416,29 @@ export function applyShopVisitEffects(
     if (state.moodFacets) {
       state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 3, fatigue: -5, gloom: -3 });
       state.mood = computeTotalMood(state.moodFacets);
+    }
+    const metaJobId = typeof opts.meta?.jobId === 'string' ? opts.meta.jobId.trim() : '';
+    const wbCatalog = opts.workbenchCatalog?.length ? opts.workbenchCatalog : WORKBENCH_RECIPES;
+    const matchedDrink = metaJobId
+      ? wbCatalog.find((x) => x.id === metaJobId)
+      : wbCatalog.find((x) => isDrinkWorkbenchRecipe(x) && (x.name === opts.itemName || x.aliases.includes(opts.itemName)));
+    if (matchedDrink?.effect?.buff && Array.isArray(state.activeItemBuffs)) {
+      const b = qualityBuff(matchedDrink.effect.buff, quality);
+      const nowMs = now.getTime();
+      const buffRes = applyActiveItemBuff(state.activeItemBuffs, {
+        buffId: b.buffId,
+        itemId: matchedDrink.id,
+        itemName: matchedDrink.name,
+        slot: b.slot,
+        ...(b.stackKey ? { stackKey: b.stackKey } : {}),
+        quality,
+        appliedAtMs: nowMs,
+        expiresAtMs: nowMs + b.durationHours * 3_600_000,
+        modifiers: b.modifiers,
+        summary: b.summary,
+      }, nowMs);
+      state.activeItemBuffs = buffRes.nextBuffs;
+      summaryParts.push(`饮品加成「${b.summary}」`);
     }
   }
 

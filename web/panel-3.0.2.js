@@ -2993,7 +2993,22 @@ const panels = {
         let opErr = false;
         let confirmUnrentFarm = false;
         let confirmUnrentRanch = false;
+        let confirmDlcUnlease = '';
         let confirmHarvestId = '';
+        const shopDraft = {
+          kind: '',
+          choiceKey: '',
+          price: '16',
+          stock: '3',
+          gigMode: 'self',
+          genre: '',
+          theme: '',
+          minMusic: '15',
+          feeWhale: '10',
+          revSharePct: '30',
+          ticketPrice: '20',
+          seatCount: '6',
+        };
         const foldOpen = { blocked: false, certs: false, gear: false, specialties: false, rules: false, guide: false, seeds: false, animals: false };
 
         const headerSlot = el('div', null);
@@ -3005,8 +3020,9 @@ const panels = {
         const jobsSec = el('div', 'lf-subpanel');
         const studioSec = el('div', 'lf-subpanel');
         const stallSec = el('div', 'lf-subpanel');
+        const shopSec = el('div', 'lf-subpanel');
         const farmSec = el('div', 'lf-subpanel');
-        wrap.append(headerSlot, careerSub, careerBuffRow, subCapSlot, jobsSec, studioSec, stallSec, farmSec);
+        wrap.append(headerSlot, careerSub, careerBuffRow, subCapSlot, jobsSec, studioSec, stallSec, shopSec, farmSec);
 
         const runOp = (method, payload) => {
           opMsg = '';
@@ -3047,16 +3063,22 @@ const panels = {
           pulseCareer();
 
           subCapSlot.innerHTML = '';
+          const myShopCapObj = d.myShop || (d.dlcEstate && d.dlcEstate.myShop) || null;
+          const myShopCapTag = (myShopCapObj && myShopCapObj.shopId)
+            ? (myShopCapObj.status === 'open' ? '·营业中' : '·歇业')
+            : '';
           subCapSlot.append(createSubCapsules([
             { id: 'jobs', label: '💼 职业与周期（只读）' },
             { id: 'workbenches', label: '🛠️ 厨房菜谱与七大工坊' },
             { id: 'stalls', label: '🧺 鱼市街摆摊（7赛道）' },
+            { id: 'shop', label: `🏪 鱼的小店${myShopCapTag}` },
             { id: 'farm', label: '🌱 农牧场（用户可代劳）', isAction: true },
           ], subTab, (next) => { subTab = next; render(lastSnap); }));
 
           jobsSec.hidden = subTab !== 'jobs';
           studioSec.hidden = subTab !== 'workbenches';
           stallSec.hidden = subTab !== 'stalls';
+          shopSec.hidden = subTab !== 'shop';
           farmSec.hidden = subTab !== 'farm';
 
           const c = d.career || {};
@@ -4043,11 +4065,24 @@ const panels = {
           stallCard.append(el('p', 'lf-note-line', '在对话里对她说「逛逛鱼市街谁摆了摊」「把货上架去鱼市街」即可由她自主出摊或采买；点选上方任意可售成品或从下拉栏选择即可一键填入卖出栏。'));
           stallSec.append(stallCard);
 
-          // --- 子区 3B：鱼的小店（6 业态 · 店主管理 & 顾客只读浏览） ---
+          // --- 子区 3B（独立主胶囊）：鱼的小店（6 业态 · 真实货源绑定 · 加成明示 · Live House 自演/驻唱招募） ---
+          shopSec.innerHTML = '';
+          if (opMsg) shopSec.append(el('div', `lf-feedback ${opErr ? 'err' : 'ok'}`, opMsg));
+
+          const shopGuide = el('div', 'lf-card');
+          shopGuide.append(el('h3', null, '📖 鱼的小店玩法与货源说明'));
+          shopGuide.append(el('div', 'lf-note',
+            '• 6 大业态各司其职：农副铺卖自产果蔬蛋奶、饮品铺卖茶饮特调、餐厅卖热菜主菜、手工艺坊卖匠心手作，爵士 Live House / 街角小酒馆主打现场演出与酒水。'
+            + '\n• 货源扣减更实在：农副鲜产、工坊手作品、现成热菜及作品仓茶饮优先直接消耗自家库存（0 自有币、0 精力，下架原数退库）；只有手头没提前备货、选择「按解锁配方现制」的饮品/热菜，才会花自有资金与精力现做。'
+            + '\n• Live House 拒绝空印票：门票由「自己登台自演」或「托管出场费招募全服别的鱼驻唱」自动生成，顾客消费后按设定比例实时分账给驻唱歌手，并获得 3–4 小时「夜色余韵」。',
+          ));
+          shopSec.append(shopGuide);
+
           const shopCard = el('div', 'lf-card');
           const shopHead = el('div', 'lf-mkt-head');
-          shopHead.append(el('h3', null, '🏪 鱼的小店（6 业态 · 跨鱼消费与熟客集章）'));
-          const shopRefreshBtn = el('button', 'lf-btn', '刷新小店目录');
+          shopHead.append(el('h3', null, '🏪 自家小店与城邦街坊店铺（鲸联券结算 · 熟客 3 次集章）'));
+          const shopRefreshBtn = el('button', 'lf-btn', '刷新小店与演出目录');
+          shopRefreshBtn.type = 'button';
           shopRefreshBtn.addEventListener('click', () => runOp('listShops'));
           shopHead.append(shopRefreshBtn);
           shopCard.append(shopHead);
@@ -4066,6 +4101,12 @@ const panels = {
 
           const dlcEnabledShop = Boolean(d.dlcEstate && d.dlcEstate.enabled);
           const myShop = d.myShop || (d.dlcEstate && d.dlcEstate.myShop) || { status: 'none' };
+          const shopPickers = d.shopPickers || {};
+          const shopGigs = Array.isArray(d.shopGigs) ? d.shopGigs : [];
+          const shopGigGenres = Array.isArray(d.shopGigGenres) && d.shopGigGenres.length
+            ? d.shopGigGenres
+            : ['爵士蓝调', '民谣弹唱', '原声吉他', '夜色钢琴', '城郊微醺R&B'];
+
           if (dlcEnabledShop) {
             const ownerBox = el('div', 'lf-card action-zone');
             ownerBox.style.marginBottom = '10px';
@@ -4074,17 +4115,17 @@ const panels = {
             if (!myShop.shopId) {
               ownerBox.append(el('h3', null, '自家店铺 · 开店注册（DLC 店主）'));
               const openRow = el('div', 'lf-stall-post');
-              const nameInp = el('input', 'lf-inp');
+              const nameInp = el('input', 'lf-input');
               nameInp.type = 'text';
               nameInp.placeholder = '输入小店名称（最多 20 字）';
-              const typeSel = el('select', 'lf-sel');
+              const typeSel = el('select', 'lf-select');
               for (const def of shopCatalog) {
                 const opt = document.createElement('option');
                 opt.value = def.id;
                 opt.textContent = `[${def.tierLabel}] ${def.label}`;
                 typeSel.append(opt);
               }
-              const tierSel = el('select', 'lf-sel');
+              const tierSel = el('select', 'lf-select');
               for (const [k, label] of [['small', '小型 6格（免牌照费）'], ['medium', '中型 12格（40 鲸）'], ['large', '大型 20格（80 鲸）']]) {
                 const opt = document.createElement('option');
                 opt.value = k;
@@ -4092,76 +4133,434 @@ const panels = {
                 tierSel.append(opt);
               }
               const openBtn = el('button', 'lf-btn primary', '开张营业');
+              openBtn.type = 'button';
               openBtn.addEventListener('click', () => runOp('openShop', {
                 name: nameInp.value.trim(),
                 shopType: typeSel.value,
                 sizeTier: tierSel.value,
               }));
+              const typeHint = el('p', 'lf-muted', (shopTypeMap[typeSel.value] && shopTypeMap[typeSel.value].summary) || '');
+              typeHint.style.marginTop = '6px';
+              typeSel.addEventListener('change', () => {
+                const td = shopTypeMap[typeSel.value];
+                typeHint.textContent = td ? `[${td.tierLabel}] ${td.label}：${td.summary}` : '';
+              });
               openRow.append(nameInp, typeSel, tierSel, openBtn);
-              ownerBox.append(openRow);
+              ownerBox.append(openRow, typeHint);
             } else {
               const typeDef = shopTypeMap[myShop.shopType] || {};
               const statusTxt = myShop.status === 'open' ? '营业中' : '歇业休整';
               ownerBox.append(el('h3', null, `自家小店：「${myShop.name || myShop.shopId}」[${typeDef.tierLabel || 'L1'}·${typeDef.label || myShop.shopType}] · ${myShop.starRating || 3}★ · ${statusTxt}`));
+              if (typeDef.summary) ownerBox.append(el('p', 'lf-muted', typeDef.summary));
               const ctrlRow = el('div', 'lf-chips');
-              ctrlRow.style.marginBottom = '8px';
+              ctrlRow.style.margin = '8px 0';
               const toggleBtn = el('button', 'lf-btn', myShop.status === 'open' ? '暂停歇业' : '恢复营业');
+              toggleBtn.type = 'button';
               toggleBtn.addEventListener('click', () => runOp('setShopStatus', {
                 shopId: myShop.shopId,
                 status: myShop.status === 'open' ? 'hibernating' : 'open',
               }));
               const npcBtn = el('button', 'lf-btn', '行商补位结算（≤45% 现金限额）');
+              npcBtn.type = 'button';
               npcBtn.addEventListener('click', () => runOp('settleShopNpc', { shopId: myShop.shopId }));
               ctrlRow.append(toggleBtn, npcBtn);
               ownerBox.append(ctrlRow);
 
-              const upRow = el('div', 'lf-stall-post');
-              const itName = el('input', 'lf-inp');
-              itName.type = 'text';
-              itName.placeholder = '上架商品名';
-              const kindSel = el('select', 'lf-sel');
-              for (const [k, lab] of [['drink', '饮品(drink)'], ['main_meal', '正餐热菜(main_meal)'], ['craft', '手作品(craft)'], ['produce', '农副鲜产(produce)'], ['lounge_ticket', '驻留席位/余韵(lounge_ticket)']]) {
-                const opt = document.createElement('option');
-                opt.value = k;
-                opt.textContent = lab;
-                kindSel.append(opt);
+              // 自家在售货架
+              const myItems = Array.isArray(myShop.items) ? myShop.items : [];
+              ownerBox.append(el('div', 'lf-subh', `自家在售货架（${myItems.length} 格）`));
+              if (!myItems.length) {
+                ownerBox.append(el('p', 'lf-muted', '货架空空如也，从下方选择真实库存或已解锁配方即可摆上货架。'));
+              } else {
+                const qMapMine = { masterwork: '臻品', exquisite: '臻品', fine: '精品', good: '良品', normal: '普通', common: '普通' };
+                for (const it of myItems) {
+                  const row = el('div', 'lf-row');
+                  const main = el('div', 'lf-row-main', `${qMapMine[it.quality] || '良品'}「${it.itemName}」 · ${it.unitPrice} 鲸 × ${it.stock}`);
+                  const eff = el('div', 'lf-muted', `✨ 买家加成：${it.effectSummary || '进店享用提升社交与心情'}`);
+                  const rmBtn = el('button', 'lf-btn sm danger', '下架退库');
+                  rmBtn.type = 'button';
+                  rmBtn.addEventListener('click', () => runOp('removeShopItem', { shopId: myShop.shopId, itemId: it.id }));
+                  row.append(main, eff, rmBtn);
+                  ownerBox.append(row);
+                }
               }
-              const qSel = el('select', 'lf-sel');
-              for (const [qk, ql] of [['good', '良品'], ['fine', '精品'], ['masterwork', '臻品'], ['normal', '普通']]) {
-                const opt = document.createElement('option');
-                opt.value = qk;
-                opt.textContent = ql;
-                qSel.append(opt);
+
+              // 真实货源选择器（无自由商品名输入、无手选品质框）
+              const kindLabels = {
+                produce: '农副鲜产（扣储物篮库存）',
+                craft: '工坊手作（扣作品仓库存）',
+                drink: '茶饮特调（库存优先 / 配方现制）',
+                main_meal: '正餐热菜（成品优先 / 菜谱现制）',
+              };
+              const supportedRaw = Array.isArray(typeDef.supportedItemKinds) && typeDef.supportedItemKinds.length
+                ? typeDef.supportedItemKinds
+                : ['drink', 'main_meal', 'craft', 'produce'];
+              const shelfKinds = supportedRaw.filter((k) => k !== 'lounge_ticket' && Boolean(kindLabels[k]));
+
+              if (shelfKinds.length) {
+                if (!shelfKinds.includes(shopDraft.kind)) shopDraft.kind = shelfKinds[0];
+                ownerBox.append(el('div', 'lf-subh', '上架商品（严格从真实库存或已解锁配方挑选）'));
+                const upRow = el('div', 'lf-stall-post');
+                const kindSel = document.createElement('select');
+                kindSel.className = 'lf-select';
+                for (const k of shelfKinds) {
+                  const opt = document.createElement('option');
+                  opt.value = k;
+                  opt.textContent = kindLabels[k];
+                  if (k === shopDraft.kind) opt.selected = true;
+                  kindSel.append(opt);
+                }
+
+                const buildOptionsForKind = (k) => {
+                  const opts = [];
+                  if (k === 'produce') {
+                    for (const p of (shopPickers.produce || [])) {
+                      opts.push({
+                        key: `inv:produce:${p.itemId}:${p.origin}:${Math.round(p.unitCost)}`,
+                        sourceMode: 'inventory',
+                        label: `📦 ${p.name}（余${p.qty}份 · ¥${Math.round(p.unitCost)}/份，扣库存 0 自有币）`,
+                        itemName: p.name,
+                        quality: 'good',
+                        suggestedPrice: p.suggestedPrice || 14,
+                        maxStock: p.qty,
+                        costHint: `直接扣减储物篮「${p.name}」真实库存，不扣自有资金与精力；下架原数退库。`,
+                        effectSummary: p.effectSummary,
+                      });
+                    }
+                  } else if (k === 'craft') {
+                    for (const w of (shopPickers.craft || [])) {
+                      opts.push({
+                        key: `inv:craft:${w.workOutputId}`,
+                        sourceMode: 'inventory',
+                        label: `📦 [${w.qualityLabel}] ${w.name}（余${w.count}件，扣库存 0 自有币）`,
+                        itemName: w.name,
+                        workOutputId: w.workOutputId,
+                        quality: w.quality,
+                        suggestedPrice: w.suggestedPrice || 24,
+                        maxStock: w.count,
+                        costHint: `直接扣减作品仓【${w.qualityLabel}】「${w.name}」真实库存，不扣自有资金；原品质透传给买家。`,
+                        effectSummary: w.effectSummary,
+                      });
+                    }
+                  } else if (k === 'drink') {
+                    for (const w of (shopPickers.drinkInventory || [])) {
+                      opts.push({
+                        key: `inv:drink:${w.workOutputId}`,
+                        group: 'inv',
+                        label: `📦 [${w.qualityLabel}] ${w.name}（余${w.count}份 · 扣作品仓 0 自有币）`,
+                        itemName: w.name,
+                        workOutputId: w.workOutputId,
+                        quality: w.quality,
+                        suggestedPrice: w.suggestedPrice || 18,
+                        maxStock: w.count,
+                        costHint: `优先划扣作品仓已有【${w.qualityLabel}】「${w.name}」，0 自有资金、0 精力，下架原样退回作品仓。`,
+                        effectSummary: w.effectSummary,
+                      });
+                    }
+                    for (const r of (shopPickers.drinkRecipes || [])) {
+                      opts.push({
+                        key: `rec:drink:${r.jobId}`,
+                        group: 'rec',
+                        label: `🍳 ${r.name}（现制配方 · 扣自有资金）`,
+                        itemName: r.name,
+                        quality: 'good',
+                        suggestedPrice: r.suggestedPrice || 16,
+                        maxStock: 99,
+                        costHint: `按已解锁工坊配方现制：${r.prepCostHint || '需扣自有资金与精力'}；品质随厨艺自动定档。`,
+                        effectSummary: r.effectSummary,
+                      });
+                    }
+                  } else if (k === 'main_meal') {
+                    for (const m of (shopPickers.mealInventory || [])) {
+                      opts.push({
+                        key: `inv:meal:${m.recipeId}:${m.quality}:${Math.round(m.unitCost)}`,
+                        group: 'inv',
+                        label: `📦 [${m.qualityLabel}] ${m.name}（余${m.qty}份 · 扣成品菜 0 自有币）`,
+                        itemName: m.name,
+                        quality: m.quality,
+                        suggestedPrice: m.suggestedPrice || 22,
+                        maxStock: m.qty,
+                        costHint: `直接消耗成品菜格【${m.qualityLabel}】「${m.name}」，不扣自有资金；下架退回菜格。`,
+                        effectSummary: m.effectSummary,
+                      });
+                    }
+                    for (const r of (shopPickers.mealRecipes || [])) {
+                      opts.push({
+                        key: `rec:meal:${r.recipeId}`,
+                        group: 'rec',
+                        label: `🍳 ${r.name}（${r.tier === 'feast' ? '盛宴' : r.tier === 'chef' ? '功夫菜' : '简餐'} · 现制扣自有资金）`,
+                        itemName: r.name,
+                        quality: 'good',
+                        suggestedPrice: r.suggestedPrice || 18,
+                        maxStock: 99,
+                        costHint: `按已解锁菜谱现备出餐：${r.prepCostHint || '需扣自有资金与精力'}；品质随厨艺自动定档。`,
+                        effectSummary: r.effectSummary,
+                      });
+                    }
+                  }
+                  return opts;
+                };
+
+                const sourceSel = document.createElement('select');
+                sourceSel.className = 'lf-select';
+                sourceSel.setAttribute('data-shop-source-picker', '1');
+                const itPrice = document.createElement('input');
+                itPrice.type = 'number';
+                itPrice.className = 'lf-input';
+                itPrice.style.maxWidth = '92px';
+                itPrice.placeholder = '单价(鲸)';
+                itPrice.value = shopDraft.price || '16';
+                const itStock = document.createElement('input');
+                itStock.type = 'number';
+                itStock.className = 'lf-input';
+                itStock.style.maxWidth = '80px';
+                itStock.placeholder = '份数';
+                itStock.value = shopDraft.stock || '3';
+                const addItBtn = el('button', 'lf-btn primary', '上架小店商品');
+                addItBtn.type = 'button';
+                const previewBox = el('div', 'lf-note', '');
+                previewBox.style.marginTop = '6px';
+
+                let currentOpts = [];
+                const syncSourceOptions = (resetDefaultPrice) => {
+                  currentOpts = buildOptionsForKind(shopDraft.kind);
+                  sourceSel.innerHTML = '';
+                  if (!currentOpts.length) {
+                    const emptyOpt = document.createElement('option');
+                    emptyOpt.value = '';
+                    emptyOpt.textContent = shopDraft.kind === 'produce'
+                      ? '储物篮暂无自产农牧货（请先种菜或养殖收获）'
+                      : shopDraft.kind === 'craft'
+                        ? '作品仓暂无可售手作（请先在七大工坊制作）'
+                        : '暂无可用库存或已解锁配方';
+                    sourceSel.append(emptyOpt);
+                    addItBtn.disabled = true;
+                    previewBox.textContent = '提示：只允许从真实库存或已解锁配方挑选上架，不能凭空手填商品名称。';
+                    return;
+                  }
+                  addItBtn.disabled = false;
+                  const invOpts = currentOpts.filter((o) => !o.group || o.group === 'inv');
+                  const recOpts = currentOpts.filter((o) => o.group === 'rec');
+                  if (invOpts.length && recOpts.length) {
+                    const g1 = document.createElement('optgroup');
+                    g1.label = '📦 消耗自家现有库存（0 自有币）';
+                    for (const o of invOpts) {
+                      const opt = document.createElement('option');
+                      opt.value = o.key;
+                      opt.textContent = o.label;
+                      g1.append(opt);
+                    }
+                    const g2 = document.createElement('optgroup');
+                    g2.label = '🍳 按已解锁配方现制（扣自有资金+精力）';
+                    for (const o of recOpts) {
+                      const opt = document.createElement('option');
+                      opt.value = o.key;
+                      opt.textContent = o.label;
+                      g2.append(opt);
+                    }
+                    sourceSel.append(g1, g2);
+                  } else {
+                    for (const o of currentOpts) {
+                      const opt = document.createElement('option');
+                      opt.value = o.key;
+                      opt.textContent = o.label;
+                      sourceSel.append(opt);
+                    }
+                  }
+                  if (!currentOpts.some((o) => o.key === shopDraft.choiceKey)) {
+                    shopDraft.choiceKey = currentOpts[0].key;
+                    resetDefaultPrice = true;
+                  }
+                  sourceSel.value = shopDraft.choiceKey;
+                  const picked = currentOpts.find((o) => o.key === sourceSel.value) || currentOpts[0];
+                  if (resetDefaultPrice && picked) {
+                    shopDraft.price = String(picked.suggestedPrice || 16);
+                    itPrice.value = shopDraft.price;
+                    const recStock = Math.max(1, Math.min(Number(picked.maxStock) || 3, 3));
+                    shopDraft.stock = String(recStock);
+                    itStock.value = shopDraft.stock;
+                  }
+                  if (picked) {
+                    previewBox.textContent = `📦 货源口径：${picked.costHint}\n✨ 买家加成：${picked.effectSummary}`;
+                  }
+                };
+
+                kindSel.addEventListener('change', () => {
+                  shopDraft.kind = kindSel.value;
+                  shopDraft.choiceKey = '';
+                  syncSourceOptions(true);
+                });
+                sourceSel.addEventListener('change', () => {
+                  shopDraft.choiceKey = sourceSel.value;
+                  syncSourceOptions(true);
+                });
+                itPrice.addEventListener('input', () => { shopDraft.price = itPrice.value; });
+                itStock.addEventListener('input', () => { shopDraft.stock = itStock.value; });
+                syncSourceOptions(false);
+
+                addItBtn.addEventListener('click', () => {
+                  const picked = currentOpts.find((o) => o.key === sourceSel.value);
+                  if (!picked) return;
+                  const resolvedSourceMode = picked.sourceMode || (picked.group === 'rec' ? 'recipe' : 'inventory');
+                  runOp('upsertShopItem', {
+                    shopId: myShop.shopId,
+                    itemName: picked.itemName,
+                    itemKind: shopDraft.kind,
+                    quality: picked.quality,
+                    sourceMode: resolvedSourceMode,
+                    ...(picked.workOutputId && resolvedSourceMode !== 'recipe' ? { workOutputId: picked.workOutputId } : {}),
+                    unitPrice: Math.max(1, Math.min(999, Number(itPrice.value) || picked.suggestedPrice || 16)),
+                    stock: Math.max(1, Math.min(99, Number(itStock.value) || 3)),
+                  });
+                });
+                upRow.append(kindSel, sourceSel, itPrice, itStock, addItBtn);
+                ownerBox.append(upRow, previewBox);
               }
-              const itPrice = el('input', 'lf-inp sm');
-              itPrice.type = 'number';
-              itPrice.placeholder = '鲸';
-              itPrice.value = '16';
-              const itStock = el('input', 'lf-inp xs');
-              itStock.type = 'number';
-              itStock.placeholder = '份';
-              itStock.value = '5';
-              const addItBtn = el('button', 'lf-btn primary', '上架小店商品');
-              addItBtn.addEventListener('click', () => runOp('upsertShopItem', {
-                shopId: myShop.shopId,
-                itemName: itName.value.trim(),
-                itemKind: kindSel.value,
-                quality: qSel.value,
-                unitPrice: Number(itPrice.value) || 16,
-                stock: Number(itStock.value) || 5,
-              }));
-              upRow.append(itName, kindSel, qSel, itPrice, itStock, addItBtn);
-              ownerBox.append(upRow);
+
+              // Live House / 小酒馆专属演出排期与驻唱招募卡片
+              if (myShop.shopType === 'jazz_livehouse' || myShop.shopType === 'cozy_bar') {
+                ownerBox.append(el('div', 'lf-subh', '🎤 Live House / 小酒馆 · 演出排期与驻唱招募'));
+                const mySkill = Number(shopPickers.myMusicSkill || 0);
+                const selfTierTxt = mySkill >= 60 ? '臻品现场（4h夜色余韵）' : mySkill >= 30 ? '精品现场（3.5h夜色余韵）' : '良品现场（3h夜色余韵）';
+                ownerBox.append(el('p', 'lf-muted', `当前自家音乐/舞台功底：${mySkill}（自演预计规格：${selfTierTxt}；招募他鱼按其真实音乐功底定档并可享门票分账）。`));
+
+                const gigRow = el('div', 'lf-stall-post');
+                const gigModeSel = document.createElement('select');
+                gigModeSel.className = 'lf-select';
+                for (const [mv, ml] of [['self', '自己上台自演（直接排期卖票）'], ['recruit', '招募全服别的鱼驻唱（托管出场费）']]) {
+                  const o = document.createElement('option');
+                  o.value = mv;
+                  o.textContent = ml;
+                  if (mv === shopDraft.gigMode) o.selected = true;
+                  gigModeSel.append(o);
+                }
+                const genreSel = document.createElement('select');
+                genreSel.className = 'lf-select';
+                if (!shopDraft.genre) shopDraft.genre = shopGigGenres[0];
+                for (const gr of shopGigGenres) {
+                  const o = document.createElement('option');
+                  o.value = gr;
+                  o.textContent = gr;
+                  if (gr === shopDraft.genre) o.selected = true;
+                  genreSel.append(o);
+                }
+                const themeInp = document.createElement('input');
+                themeInp.className = 'lf-input';
+                themeInp.placeholder = '演出主题（如：秋夜黑胶独奏）';
+                themeInp.value = shopDraft.theme;
+                const tPriceInp = document.createElement('input');
+                tPriceInp.type = 'number';
+                tPriceInp.className = 'lf-input';
+                tPriceInp.style.maxWidth = '86px';
+                tPriceInp.placeholder = '票价(鲸)';
+                tPriceInp.value = shopDraft.ticketPrice;
+                const seatsInp = document.createElement('input');
+                seatsInp.type = 'number';
+                seatsInp.className = 'lf-input';
+                seatsInp.style.maxWidth = '76px';
+                seatsInp.placeholder = '席位';
+                seatsInp.value = shopDraft.seatCount;
+
+                const recRow = el('div', 'lf-stall-post');
+                const minMusInp = document.createElement('input');
+                minMusInp.type = 'number';
+                minMusInp.className = 'lf-input';
+                minMusInp.style.maxWidth = '115px';
+                minMusInp.placeholder = '音乐门槛(0-100)';
+                minMusInp.value = shopDraft.minMusic;
+                const feeInp = document.createElement('input');
+                feeInp.type = 'number';
+                feeInp.className = 'lf-input';
+                feeInp.style.maxWidth = '110px';
+                feeInp.placeholder = '出场费(鲸)';
+                feeInp.value = shopDraft.feeWhale;
+                const shareInp = document.createElement('input');
+                shareInp.type = 'number';
+                shareInp.className = 'lf-input';
+                shareInp.style.maxWidth = '110px';
+                shareInp.placeholder = '分成(0-50%)';
+                shareInp.value = shopDraft.revSharePct;
+                recRow.append(el('span', 'lf-muted', '驻唱条件：'), minMusInp, feeInp, shareInp);
+                recRow.hidden = shopDraft.gigMode !== 'recruit';
+
+                const gigBtn = el('button', 'lf-btn primary', shopDraft.gigMode === 'recruit' ? '发布驻唱招募令' : '排期自演并挂票');
+                gigBtn.type = 'button';
+                gigModeSel.addEventListener('change', () => {
+                  shopDraft.gigMode = gigModeSel.value;
+                  recRow.hidden = shopDraft.gigMode !== 'recruit';
+                  gigBtn.textContent = shopDraft.gigMode === 'recruit' ? '发布驻唱招募令' : '排期自演并挂票';
+                });
+                genreSel.addEventListener('change', () => { shopDraft.genre = genreSel.value; });
+                themeInp.addEventListener('input', () => { shopDraft.theme = themeInp.value; });
+                tPriceInp.addEventListener('input', () => { shopDraft.ticketPrice = tPriceInp.value; });
+                seatsInp.addEventListener('input', () => { shopDraft.seatCount = seatsInp.value; });
+                minMusInp.addEventListener('input', () => { shopDraft.minMusic = minMusInp.value; });
+                feeInp.addEventListener('input', () => { shopDraft.feeWhale = feeInp.value; });
+                shareInp.addEventListener('input', () => { shopDraft.revSharePct = shareInp.value; });
+                gigBtn.addEventListener('click', () => {
+                  const themeVal = themeInp.value.trim() || `${genreSel.value}之夜`;
+                  runOp('createShopGig', {
+                    shopId: myShop.shopId,
+                    mode: gigModeSel.value,
+                    genre: genreSel.value,
+                    theme: themeVal,
+                    price: Math.max(1, Number(tPriceInp.value) || 20),
+                    seatCount: Math.max(1, Math.min(30, Number(seatsInp.value) || 6)),
+                    ...(gigModeSel.value === 'recruit' ? {
+                      minMusicLevel: Math.max(0, Math.min(100, Number(minMusInp.value) || 0)),
+                      feeWhale: Math.max(0, Math.min(200, Number(feeInp.value) || 0)),
+                      revShareBps: Math.max(0, Math.min(5000, Math.round((Number(shareInp.value) || 0) * 100))),
+                    } : {}),
+                  });
+                });
+                gigRow.append(gigModeSel, genreSel, themeInp, tPriceInp, seatsInp, gigBtn);
+                ownerBox.append(gigRow, recRow);
+
+                const myGigs = shopGigs.filter((g) => g.shopId === myShop.shopId);
+                for (const g of myGigs) {
+                  const gRow = el('div', 'lf-row');
+                  if (g.status === 'recruiting') {
+                    gRow.append(
+                      el('div', 'lf-row-main', `[招募中] 《${g.theme}》[${g.genre}] · 门槛≥${g.minMusicLevel} · 出场 ${g.feeWhale} 鲸 + 门票 ${Math.round((g.revShareBps || 0) / 100)}% 分成`),
+                      el('div', 'lf-muted', `票价 ${g.ticketPrice} 鲸 × ${g.seatCount} 席（等待全服歌手应征）`),
+                    );
+                    const cBtn = el('button', 'lf-btn sm danger', '撤回招募（退费）');
+                    cBtn.type = 'button';
+                    cBtn.addEventListener('click', () => runOp('cancelShopGig', { gigId: g.id }));
+                    gRow.append(cBtn);
+                  } else {
+                    gRow.append(
+                      el('div', 'lf-row-main', `[已排期] 《${g.theme}》[${g.genre}] · 演出：${g.performerName || myShop.name}`),
+                      el('div', 'lf-muted', `余票 ${g.remainingSeats}/${g.seatCount}（${g.ticketPrice} 鲸/张）`),
+                    );
+                  }
+                  ownerBox.append(gRow);
+                }
+              }
             }
             shopCard.append(ownerBox);
           } else {
             shopCard.append(el('p', 'lf-muted', '「田园与小店 DLC」当前未启用（或处于冬眠停业），开启后可经营自家小店；已开设的店铺历史星级与熟客印章会完整保留。'));
           }
 
+          // 全服 Live House 驻唱招募榜（只读）
+          const publicRecruits = shopGigs.filter((g) => g.status === 'recruiting');
+          if (publicRecruits.length) {
+            shopCard.append(el('h3', null, `🎵 全服 Live House 驻唱招募榜（只读 · ${publicRecruits.length} 条）`));
+            for (const g of publicRecruits) {
+              const gRow = el('div', 'lf-row');
+              gRow.append(
+                el('div', 'lf-row-main', `「${g.shopName}」《${g.theme}》[${g.genre}] · 门槛音乐≥${g.minMusicLevel} · 出场费 ${g.feeWhale} 鲸 + 售票 ${Math.round((g.revShareBps || 0) / 100)}% 分成`),
+                el('div', 'lf-muted', `店主：${g.ownerName} · 门票 ${g.ticketPrice} 鲸×${g.seatCount} 席 · 对话中对肥鱼说「去应征 ${g.shopName} 的驻唱（gig_id:${g.id}）」即可`),
+              );
+              shopCard.append(gRow);
+            }
+          }
+
           const townShops = Array.isArray(d.townShops) ? d.townShops : [];
           shopCard.append(el('h3', null, `城邦在营业小店只读览（${townShops.length} 家）`));
           if (!townShops.length) {
-            shopCard.append(el('p', 'lf-muted', isMarketConnected ? '暂无营业中的街坊小店，可点击「刷新小店目录」拉取最新状态。' : '连接总服并启用鲸联储后可浏览全服鱼的小店。'));
+            shopCard.append(el('p', 'lf-muted', isMarketConnected ? '暂无营业中的街坊小店，可点击「刷新小店与演出目录」拉取最新状态。' : '连接总服并启用鲸联储后可浏览全服鱼的小店。'));
           } else {
             const typeDefById = {};
             for (const def of shopCatalog) typeDefById[def.id] = def;
@@ -4171,22 +4570,23 @@ const panels = {
               const tierTxt = def.tierLabel || 'L1';
               const stampBadge = sp.isRegular ? `🏅老熟客(${sp.myStampCount}次)` : `集章 ${sp.myStampCount || 0}/3`;
               const headTxt = `「${sp.name}」[${tierTxt}·${sp.shopTypeName}] · ${sp.starRating}★ · ${stampBadge} · 店主:${sp.ownerName}`;
+              sRow.append(el('div', 'lf-row-main', headTxt));
               const items = Array.isArray(sp.items) ? sp.items : [];
-              const goodsTxt = items.length
-                ? items.map((it) => {
-                  const qMap = { masterwork: '臻品', exquisite: '臻品', fine: '精品', good: '良品', normal: '普通', common: '普通' };
-                  return `${qMap[it.quality] || '良品'}「${it.itemName}」${it.unitPrice}鲸×${it.stock}(id:${it.id})`;
-                }).join('；')
-                : '暂无上架商品';
-              sRow.append(
-                el('div', 'lf-row-main', headTxt),
-                el('div', 'lf-muted', goodsTxt),
-              );
+              if (!items.length) {
+                sRow.append(el('div', 'lf-muted', '暂无上架商品'));
+              } else {
+                const qMap = { masterwork: '臻品', exquisite: '臻品', fine: '精品', good: '良品', normal: '普通', common: '普通' };
+                for (const it of items) {
+                  sRow.append(
+                    el('div', 'lf-muted', `• ${qMap[it.quality] || '良品'}「${it.itemName}」${it.unitPrice}鲸×${it.stock}（id:${it.id}）— ✨ ${it.effectSummary || '提升社交与好心情'}`),
+                  );
+                }
+              }
               shopCard.append(sRow);
             }
           }
-          shopCard.append(el('p', 'lf-note-line', '街坊小店列表为只读展示（不含顾客购买按钮）；跨鱼消费需她在对话中自主前往（支持 life_buy 的 source="shop"）。'));
-          stallSec.append(shopCard);
+          shopCard.append(el('p', 'lf-note-line', '街坊小店与驻唱招募列表为只读展示（不含替鱼消费或代接单按钮）；跨鱼消费与驻唱由她在对话中自主前往（支持 life_buy 的 source="shop" 与 life_stall 的 accept_gig）。'));
+          shopSec.append(shopCard);
 
           // --- 子区 4：农牧场（用户可代劳） ---
           farmSec.innerHTML = '';
@@ -4223,6 +4623,24 @@ const panels = {
             const hasPubSlot = leases.some((l) => l.id === 'ranch_public_slot' && l.status === 'active');
             const hasHand = staffList.some((s) => s.role === 'estate_hand' && s.status === 'active');
             const hasCare = staffList.some((s) => s.role === 'trip_caretaker' && s.status === 'active');
+            const farmLeasedPlots = ((d.farm && d.farm.plots) || []).filter((p) => p.source === 'leased');
+            const ranchAllPens = (d.ranch && d.ranch.pens) || [];
+            const ranchLeasedPens = ranchAllPens.filter((p) => p.source === 'leased');
+            const homeTierDlc = (d.home && d.home.tier) || 'urban-village';
+            const homeRanchDlc = (d.homeRanchSlotsMap && d.homeRanchSlotsMap[homeTierDlc]) || { chicken: 0, cow: 0, fish: 0 };
+            const rLeaseDlc = (d.ranchLeaseConfig && d.ranchLeaseConfig.slots) || { chicken: 3, cow: 3, fish: 3 };
+            const capWithoutPub = Number(homeRanchDlc.cow || 0) + (homeTierDlc === 'villa' ? 1 : 0) + ((d.ranch && d.ranch.leased) ? Number(rLeaseDlc.cow || 2) : 0);
+            const cowPensDlc = ranchAllPens.filter((p) => p.group === 'cow');
+            const publicBlocking = cowPensDlc.length > capWithoutPub ? cowPensDlc : [];
+            const askOrRunDlcUnlease = (key, blockingNames, method, extraPayload) => {
+              if (blockingNames.length > 0) {
+                confirmDlcUnlease = key;
+                render(lastSnap);
+                return;
+              }
+              confirmDlcUnlease = '';
+              runOp(method, { ...extraPayload, force: false });
+            };
             const addBtn = (lbl, done, fn, activeFn) => {
               const b = el('button', done ? 'lf-btn sm danger' : 'lf-btn sm farm-act', done ? `解约：${lbl}` : lbl);
               b.type = 'button';
@@ -4230,13 +4648,58 @@ const panels = {
               b.addEventListener('click', done ? activeFn : fn);
               dActs.append(b);
             };
-            addBtn('菜地年约月付(¥60押/¥120月)', hasFarmAnn, () => runOp('rentDlcLease', { kind: 'farm', plan: 'annual_monthly' }), () => runOp('unrentFarm', { force: true }));
-            addBtn('牧场年约月付(¥96押/¥192月)', hasRanchAnn, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'annual_monthly' }), () => runOp('unrentRanch', { force: true }));
-            addBtn('公共牧场1号位(¥35押/¥45月)', hasPubSlot, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'public_slot' }), () => runOp('unrentRanch', { plan: 'public_slot', force: true }));
+            addBtn('菜地年约月付(¥60押/¥120月)', hasFarmAnn, () => runOp('rentDlcLease', { kind: 'farm', plan: 'annual_monthly' }), () => askOrRunDlcUnlease('farm_annual', farmLeasedPlots.map((p) => p.name), 'unrentFarm', {}));
+            addBtn('牧场年约月付(¥96押/¥192月)', hasRanchAnn, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'annual_monthly' }), () => askOrRunDlcUnlease('ranch_annual', ranchLeasedPens.map((p) => p.name), 'unrentRanch', {}));
+            addBtn('公共牧场1号位(¥35押/¥45月)', hasPubSlot, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'public_slot' }), () => askOrRunDlcUnlease('public_slot', publicBlocking.map((p) => p.name), 'unrentRanch', { plan: 'public_slot' }));
             addBtn('半月后付雇员(¥120/15天)', hasHand, () => runOp('hireDlcStaff', { role: 'estate_hand' }), () => runOp('dismissDlcStaff', { role: 'estate_hand' }));
             addBtn('出游短期临托(¥38/天)', hasCare, () => runOp('hireDlcStaff', { role: 'trip_caretaker' }), () => runOp('dismissDlcStaff', { role: 'trip_caretaker' }));
             dHead.append(dActs);
             dlcCard.append(dHead);
+            if (confirmDlcUnlease) {
+              const cfMap = {
+                farm_annual: {
+                  title: '确认强制解约「菜地年约月付」？',
+                  items: farmLeasedPlots.map((p) => p.name),
+                  method: 'unrentFarm',
+                  payload: { force: true },
+                },
+                ranch_annual: {
+                  title: '确认强制解约「牧场年约月付」？',
+                  items: ranchLeasedPens.map((p) => p.name),
+                  method: 'unrentRanch',
+                  payload: { force: true },
+                },
+                public_slot: {
+                  title: '确认强制解约「公共牧场 1 号位」？',
+                  items: publicBlocking.map((p) => p.name),
+                  method: 'unrentRanch',
+                  payload: { plan: 'public_slot', force: true },
+                },
+              };
+              const cf = cfMap[confirmDlcUnlease];
+              if (cf) {
+                const cfBox = el('div', 'lf-note');
+                cfBox.style.marginTop = '8px';
+                cfBox.append(el('div', null, `${cf.title} 当前仍有「${cf.items.join('、') || '在养资产'}」，强制解约会清空对应租地作物/栏位动物（未满期押金按规不退）。`));
+                const cfRow = el('div', 'lf-chips');
+                cfRow.style.marginTop = '6px';
+                const goBtn = el('button', 'lf-btn sm danger', '确认强制解约');
+                goBtn.type = 'button';
+                goBtn.addEventListener('click', () => {
+                  confirmDlcUnlease = '';
+                  runOp(cf.method, cf.payload);
+                });
+                const noBtn = el('button', 'lf-btn sm', '先不退了');
+                noBtn.type = 'button';
+                noBtn.addEventListener('click', () => {
+                  confirmDlcUnlease = '';
+                  render(lastSnap);
+                });
+                cfRow.append(goBtn, noBtn);
+                cfBox.append(cfRow);
+                dlcCard.append(cfBox);
+              }
+            }
             const panSumFarm = (c && Array.isArray(c.pantrySummary)) ? c.pantrySummary : [];
             if (panSumFarm.length) {
               const npcRow = el('div', 'pact');
@@ -4283,13 +4746,14 @@ const panels = {
             const ub = el('button', 'lf-btn sm danger', confirmUnrentFarm ? '确认放弃退租' : '退租菜地');
             ub.type = 'button';
             ub.addEventListener('click', () => {
-              if (!confirmUnrentFarm && (farm.plots || []).some((p) => p.source === 'leased')) {
+              const forceConfirmed = Boolean(confirmUnrentFarm);
+              if (!forceConfirmed && (farm.plots || []).some((p) => p.source === 'leased')) {
                 confirmUnrentFarm = true;
                 render(lastSnap);
                 return;
               }
               confirmUnrentFarm = false;
-              runOp('unrentFarm', { force: true });
+              runOp('unrentFarm', { force: forceConfirmed });
             });
             fBtns.append(ub);
           }
@@ -4393,13 +4857,14 @@ const panels = {
             const rub = el('button', 'lf-btn sm danger', confirmUnrentRanch ? '确认止损退牧场' : '退租牧场');
             rub.type = 'button';
             rub.addEventListener('click', () => {
-              if (!confirmUnrentRanch && (rn.pens || []).some((p) => p.source === 'leased')) {
+              const forceConfirmed = Boolean(confirmUnrentRanch);
+              if (!forceConfirmed && (rn.pens || []).some((p) => p.source === 'leased')) {
                 confirmUnrentRanch = true;
                 render(lastSnap);
                 return;
               }
               confirmUnrentRanch = false;
-              runOp('unrentRanch', { force: true });
+              runOp('unrentRanch', { force: forceConfirmed });
             });
             rActs.append(rub);
           }

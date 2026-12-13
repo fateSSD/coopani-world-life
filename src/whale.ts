@@ -110,6 +110,21 @@ export interface PendingShopRemove {
   itemId: string;
 }
 
+export interface PendingShopGigCreate {
+  owner: string;
+  key: string;
+  shopId: string;
+  mode: 'self' | 'recruit';
+  genre: string;
+  theme: string;
+  minMusicLevel: number;
+  feeWhale: number;
+  revShareBps: number;
+  ticketPrice: number;
+  seatCount: number;
+  performerSkill: number;
+}
+
 export interface WhaleState {
   window?: { day: string; count: number; last: number; misses: number; ignoredToday: number; stallId: string };
   diary?: { day: string; lines: { trip: boolean; text: string }[] };
@@ -122,6 +137,8 @@ export interface WhaleState {
     shopId?: string; reservedOwn?: number; makerName?: string; quality?: string };
   shopRestock?: PendingShopRestock;
   shopRemove?: PendingShopRemove;
+  shopGigCreate?: PendingShopGigCreate;
+  acceptedShopGigs?: string[];
 }
 
 export type MarketCurrency = 'whale' | 'legacy';
@@ -264,6 +281,41 @@ export function normWhale(raw: unknown): WhaleState | undefined {
   const srm = raw.shopRemove;
   if (record(srm) && str(srm.owner) && str(srm.key) && str(srm.shopId) && str(srm.itemId)) {
     out.shopRemove = { owner: srm.owner, key: srm.key, shopId: srm.shopId, itemId: srm.itemId };
+  }
+  const sgc = raw.shopGigCreate;
+  if (
+    record(sgc)
+    && str(sgc.owner)
+    && str(sgc.key)
+    && str(sgc.shopId)
+    && (sgc.mode === 'self' || sgc.mode === 'recruit')
+    && str(sgc.genre)
+    && str(sgc.theme)
+    && nat(sgc.minMusicLevel)
+    && nat(sgc.feeWhale)
+    && nat(sgc.revShareBps)
+    && nat(sgc.ticketPrice)
+    && nat(sgc.seatCount)
+    && nat(sgc.performerSkill)
+  ) {
+    out.shopGigCreate = {
+      owner: sgc.owner,
+      key: sgc.key,
+      shopId: sgc.shopId,
+      mode: sgc.mode,
+      genre: sgc.genre,
+      theme: sgc.theme,
+      minMusicLevel: sgc.minMusicLevel,
+      feeWhale: sgc.feeWhale,
+      revShareBps: sgc.revShareBps,
+      ticketPrice: sgc.ticketPrice,
+      seatCount: sgc.seatCount,
+      performerSkill: sgc.performerSkill,
+    };
+  }
+  if (Array.isArray(raw.acceptedShopGigs)) {
+    const cleanAccepted = Array.from(new Set(raw.acceptedShopGigs.filter(str)));
+    if (cleanAccepted.length) out.acceptedShopGigs = cleanAccepted.slice(-200);
   }
   return out;
 }

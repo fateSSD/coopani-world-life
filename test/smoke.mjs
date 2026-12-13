@@ -903,7 +903,7 @@ console.log('\n[37] 二期：统一账本流水与 life-pending 结算 + 公共�
     worldHours: 10, amount: 200, earned: 50, payee: '旅途', note: '西安三日',
   }));
   const cfg = { ...LIFE_DEFAULTS(), enabled: true };
-  const w = new LifeWorld({ cfg, dataDir: dir, botName: '大肥鱼' });
+  const w = new LifeWorld({ cfg, dataDir: dir, botName: '大肥鱼', now: () => t0 });
   await w.start({
     log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
     pushEvent: async (e) => ({ ...e, blobs: [] }),
@@ -911,7 +911,7 @@ console.log('\n[37] 二期：统一账本流水与 life-pending 结算 + 公共�
   await w.tick();
   await w.tools().find((x) => x.name === 'life_act').handler({ kind: 'eat' });
   /* 吃一顿耗时 40 分钟，推进到结束后再读表验证 */
-  advance(w.state, new Date(Date.now() + ACTS.eat.minutes * 60_000));
+  advance(w.state, new Date(t0.getTime() + ACTS.eat.minutes * 60_000));
   const pub = JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8'));
   ok(pub.schema === 2 && pub.ledger && pub.ledger.travelAllowance > 0, 'life-public.json 已升级 schema 2 并带 travelAllowance');
   ok(w.state.money.cash === 3000 - 200 + 50 - 15, 'pending 与吃东西扣钱全部对账正确', String(w.state.money.cash));

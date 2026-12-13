@@ -152,7 +152,7 @@ import {
   PUBLIC_RANCH_SLOT_DEPOSIT, PUBLIC_RANCH_SLOT_ID, PUBLIC_RANCH_SLOT_MONTHLY,
   RANCH_ANNUAL_DEPOSIT, RANCH_ANNUAL_MONTHLY_RENT, STAFF_HALF_MONTH_DAYS, STAFF_HALF_MONTH_PAY,
   TRIP_CARETAKER_DAILY_FEE, animalClinicFee, applyDismissDlcStaff, applyDlcLease, applyDlcUnlease,
-  applyHireDlcStaff, applySellPantryToNpc, applyTreatAnimal, checkNpcSalesLimit, getActiveDlcLease,
+  applyHireDlcStaff, applySellPantryToNpc, applyTreatAnimal, checkNpcSalesLimit, getActiveDlcLease, getManagedDlcLease,
   getNpcSalesQuota, isPenImmune, quoteNpcRawBuyback, rawItemSuggestedRetail, recordNpcRawSale,
   settleDlcEstateDaily, type EstateHostState, type NpcSalesQuotaView, type SettleDlcEstateResult,
 } from './estate-farming.ts';
@@ -166,10 +166,10 @@ import {
 import { normNoticeBoard, pushNotice, type NoticeBoardItem, type NoticeCategory } from './notice-board.ts';
 import { appendLedgerV2, readLedgerV2, type LedgerRecordV2 } from './ledger.ts';
 import {
-  KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, COURSE_CATALOG,
+  KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, COURSE_CATALOG,
   addKnowledgeProgress, allocateKnowledgePoints, canEnrollCourse, decayKnowledge,
   extendPracticalCoursesOnTrip, findCourseDef, knowledgeDomainForAct, knowledgeDomainForJob,
-  normKnowledgeSystem, pruneExpiredCourses, refreshKnowledgeDomainActivity,
+  normKnowledgeSystem, pruneExpiredCourses, refreshKnowledgeDomainActivity, resolveKnowledgeDomain,
   type CourseDef, type CourseTier, type KnowledgeDomain, type KnowledgeSystemState,
 } from './knowledge.ts';
 import {
@@ -245,7 +245,7 @@ export {
   pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveItemBuffStackKey, resolveJobOutputEffect, scaleItemMoodDelta,
   evaluateJobEligibility, partitionAndSortJobs, formatJobEligibilityList, jobCycleSpecOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
-  COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL,
+  COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
 };
 
 /* ------------------------------------------------------------------ */
@@ -8194,16 +8194,22 @@ export function applyPlaceHomeItem(
 
 export function applyEnrollCourse(
   state: LifeState,
-  domain: KnowledgeDomain,
+  domain: KnowledgeDomain | string,
   tier: CourseTier,
   now: Date,
 ): { ok: boolean; reason?: string; course?: CourseDef; paid: number; cash: number } {
   reconcileExternalCashMutation(state.money);
   const nowMs = now.getTime();
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
-  const course = findCourseDef(domain, tier);
+  const resolved = resolveKnowledgeDomain(domain);
+  const course = resolved ? findCourseDef(resolved, tier) : null;
   if (!course) {
-    return { ok: false, reason: `未找到「${domain}/${tier}」对应课程。`, paid: 0, cash: state.money.cash };
+    return {
+      ok: false,
+      reason: `未找到「${domain}/${tier}」对应课程。合法的六大学识领域为：${KNOWLEDGE_DOMAIN_CHOICES_TEXT}。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
   }
   const recordEnrollWant = () => noteAutoWant(
     state,
@@ -8323,16 +8329,16 @@ export function applyAttendCourse(
 
 export function applyAllocateKnowledge(
   state: LifeState,
-  domain: KnowledgeDomain,
+  domain: KnowledgeDomain | string,
   points: number,
   now: Date,
-): { ok: boolean; reason?: string; allocatedNow: number; unspentLeft: number } {
+): { ok: boolean; reason?: string; allocatedNow: number; unspentLeft: number; actualAllocated: number; resolvedDomain?: KnowledgeDomain } {
   const nowMs = now.getTime();
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
   const res = allocateKnowledgePoints(state.knowledgeSystem, domain, points);
-  if (!res.ok) return res;
-  refreshKnowledgeDomainActivity(state.knowledgeSystem, domain, nowMs);
-  remember(state, `把 ${Math.round(points)} 点学识分到了「${KNOWLEDGE_DOMAIN_LABEL[domain]}」（当前 ${res.allocatedNow} 点）。`, now);
+  if (!res.ok || !res.resolvedDomain) return res;
+  refreshKnowledgeDomainActivity(state.knowledgeSystem, res.resolvedDomain, nowMs);
+  remember(state, `把 ${res.actualAllocated} 点学识分到了「${KNOWLEDGE_DOMAIN_LABEL[res.resolvedDomain]}」（当前 ${res.allocatedNow} 点）。`, now);
   state.updatedAt = now.toISOString();
   return res;
 }
@@ -8452,6 +8458,7 @@ export {
   applyTreatAnimal,
   checkNpcSalesLimit,
   getActiveDlcLease,
+  getManagedDlcLease,
   getNpcSalesQuota,
   isPenImmune,
   quoteNpcRawBuyback,

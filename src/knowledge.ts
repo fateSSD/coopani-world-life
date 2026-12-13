@@ -23,6 +23,69 @@ export const KNOWLEDGE_DOMAIN_LABEL: Record<KnowledgeDomain, string> = {
   general: '通识',
 };
 
+export const KNOWLEDGE_DOMAIN_CHOICES_TEXT =
+  'cooking(厨艺)、agri(农牧)、craft(手作)、music(音乐)、art(艺术)、general(通识)';
+
+const KNOWLEDGE_DOMAIN_ALIASES: Record<string, KnowledgeDomain> = {
+  cooking: 'cooking',
+  cook: 'cooking',
+  厨艺: 'cooking',
+  烹饪: 'cooking',
+  料理: 'cooking',
+  做饭: 'cooking',
+  下厨: 'cooking',
+  agri: 'agri',
+  agriculture: 'agri',
+  farming: 'agri',
+  ranch: 'agri',
+  农牧: 'agri',
+  农业: 'agri',
+  畜牧: 'agri',
+  种植: 'agri',
+  养殖: 'agri',
+  农植: 'agri',
+  庄园: 'agri',
+  craft: 'craft',
+  手作: 'craft',
+  手工: 'craft',
+  工艺: 'craft',
+  木艺: 'craft',
+  织造: 'craft',
+  工坊: 'craft',
+  music: 'music',
+  音乐: 'music',
+  声乐: 'music',
+  乐理: 'music',
+  唱歌: 'music',
+  演奏: 'music',
+  器乐: 'music',
+  art: 'art',
+  arts: 'art',
+  艺术: 'art',
+  美术: 'art',
+  绘画: 'art',
+  摄影: 'art',
+  影像: 'art',
+  舞台: 'art',
+  文化艺术: 'art',
+  general: 'general',
+  通识: 'general',
+  综合: 'general',
+  通用: 'general',
+  博物: 'general',
+  人文: 'general',
+};
+
+/** 将中英文或常见别名解析为规范六大学识领域；未知领域返回 null（绝不静默归入 general）。 */
+export function resolveKnowledgeDomain(raw: unknown): KnowledgeDomain | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  const low = s.toLowerCase();
+  if (low in KNOWLEDGE_DOMAIN_ALIASES) return KNOWLEDGE_DOMAIN_ALIASES[low]!;
+  if (s in KNOWLEDGE_DOMAIN_ALIASES) return KNOWLEDGE_DOMAIN_ALIASES[s]!;
+  return null;
+}
+
 export type CourseTier = 'basic' | 'advanced';
 
 export interface CourseDef {
@@ -190,24 +253,61 @@ export function addKnowledgeProgress(
  */
 export function allocateKnowledgePoints(
   ks: KnowledgeSystemState,
-  domain: KnowledgeDomain,
+  domain: KnowledgeDomain | string,
   points: number,
-): { ok: boolean; reason?: string; allocatedNow: number; unspentLeft: number } {
-  const pts = Math.round(points);
-  if (!(pts > 0) || !KNOWLEDGE_DOMAINS.includes(domain)) {
-    return { ok: false, reason: '分配点数或学识领域无效。', allocatedNow: ks.allocated[domain] ?? 0, unspentLeft: ks.unspentPoints };
+): { ok: boolean; reason?: string; allocatedNow: number; unspentLeft: number; actualAllocated: number; resolvedDomain?: KnowledgeDomain } {
+  const resolved = resolveKnowledgeDomain(domain);
+  if (!resolved) {
+    return {
+      ok: false,
+      reason: `学识领域「${String(domain ?? '').trim() || '空'}」无效。合法的六大学识领域为：${KNOWLEDGE_DOMAIN_CHOICES_TEXT}。`,
+      allocatedNow: 0,
+      unspentLeft: ks.unspentPoints,
+      actualAllocated: 0,
+    };
+  }
+  const pts = Number(points);
+  if (!Number.isFinite(pts) || !Number.isInteger(pts) || pts <= 0) {
+    return {
+      ok: false,
+      reason: '分配点数须为大于 0 的正整数。',
+      allocatedNow: ks.allocated[resolved] ?? 0,
+      unspentLeft: ks.unspentPoints,
+      actualAllocated: 0,
+      resolvedDomain: resolved,
+    };
   }
   if (ks.unspentPoints < pts) {
-    return { ok: false, reason: `未分配学识点数只有 ${ks.unspentPoints} 点，不够分 ${pts} 点。`, allocatedNow: ks.allocated[domain], unspentLeft: ks.unspentPoints };
+    return {
+      ok: false,
+      reason: `未分配学识点数只有 ${ks.unspentPoints} 点，不够分 ${pts} 点（目标：${KNOWLEDGE_DOMAIN_LABEL[resolved]}）。`,
+      allocatedNow: ks.allocated[resolved],
+      unspentLeft: ks.unspentPoints,
+      actualAllocated: 0,
+      resolvedDomain: resolved,
+    };
   }
-  const room = 100 - ks.allocated[domain];
+  const room = 100 - ks.allocated[resolved];
   if (room <= 0) {
-    return { ok: false, reason: `${KNOWLEDGE_DOMAIN_LABEL[domain]}学识已满 100 点，选别的领域分吧。`, allocatedNow: 100, unspentLeft: ks.unspentPoints };
+    return {
+      ok: false,
+      reason: `${KNOWLEDGE_DOMAIN_LABEL[resolved]}学识已满 100 点，选别的领域分吧（${KNOWLEDGE_DOMAIN_CHOICES_TEXT}）。`,
+      allocatedNow: 100,
+      unspentLeft: ks.unspentPoints,
+      actualAllocated: 0,
+      resolvedDomain: resolved,
+    };
   }
   const actual = Math.min(pts, room);
-  ks.allocated[domain] += actual;
+  ks.allocated[resolved] += actual;
   ks.unspentPoints -= actual;
-  return { ok: true, allocatedNow: ks.allocated[domain], unspentLeft: ks.unspentPoints };
+  return {
+    ok: true,
+    allocatedNow: ks.allocated[resolved],
+    unspentLeft: ks.unspentPoints,
+    actualAllocated: actual,
+    resolvedDomain: resolved,
+  };
 }
 
 /**
