@@ -11,6 +11,7 @@ import {
 } from './farm.ts';
 import { applyYieldBonus } from './town-life.ts';
 import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
+import { addCoreProficiency, isDlcEstateFrozen, type CoreProficiency, type DlcEstateState } from './dlc-estate.ts';
 import { creditWallet, debitWallet, reconcileExternalCashMutation, syncCashMirror, type MoneyState } from './wallet.ts';
 
 export interface SpecialFeedDef {
@@ -475,6 +476,10 @@ export interface RanchPen {
   fedCycleBonus?: boolean;
   /** 特种饲料生效记录（48h 有效期）。 */
   feed?: { id: string; appliedAtMs: number; expiresAtMs: number };
+  /** 疏于照料引发的温柔生病（绝不致死，仅减产 35%，诊治费用 ≤ ¥60）。 */
+  sick?: { kind: 'droopy' | 'mild_cold'; label: string; sinceAt: string; clinicFee: number } | null;
+  /** 治愈后的 7 天生病免疫冷却截止时刻。 */
+  immuneUntil?: string;
   source: 'home' | 'leased';
 }
 
@@ -507,6 +512,8 @@ export interface RanchHostState {
   fitness: number;
   knowledgeSystem?: KnowledgeSystemState;
   ranch: RanchState;
+  dlcEstate?: DlcEstateState;
+  coreProficiency?: CoreProficiency;
   pantry: PantryItem[];
   tellable: { id: string; text: string; at: string; said: boolean }[];
   moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
@@ -533,14 +540,24 @@ export function homeRanchSlots(tier: FarmHomeTier): Record<AnimalGroup, number> 
   return { ...base };
 }
 
-export function totalRanchSlots(state: { home: { tier: FarmHomeTier }; ranch: RanchState }): Record<AnimalGroup, number> {
-  const home = homeRanchSlots(state.home.tier);
-  if (!state.ranch.leased) return home;
-  return {
-    chicken: home.chicken + RANCH_LEASE_SLOTS.chicken,
-    cow: home.cow + RANCH_LEASE_SLOTS.cow,
-    fish: home.fish + RANCH_LEASE_SLOTS.fish,
-  };
+export function totalRanchSlots(state: { home: { tier: FarmHomeTier }; ranch: RanchState; dlcEstate?: DlcEstateState }): Record<AnimalGroup, number> {
+  const base = homeRanchSlots(state.home.tier);
+  const slots: Record<AnimalGroup, number> = state.ranch.leased
+    ? {
+        chicken: base.chicken + RANCH_LEASE_SLOTS.chicken,
+        cow: base.cow + RANCH_LEASE_SLOTS.cow,
+        fish: base.fish + RANCH_LEASE_SLOTS.fish,
+      }
+    : { ...base };
+  if (!isDlcEstateFrozen(state)) {
+    if (state.dlcEstate?.farmLeases.some((l) => l.id === 'ranch_public_slot' && l.status === 'active')) {
+      slots.cow += 1;
+    }
+    if (state.home.tier === 'villa') {
+      slots.cow += 1;
+    }
+  }
+  return slots;
 }
 
 export function normRanch(raw: unknown): RanchState {
@@ -569,6 +586,17 @@ export function normRanch(raw: unknown): RanchState {
           ...(p.feed && typeof p.feed === 'object' && typeof p.feed.id === 'string' && Number.isFinite(Number(p.feed.expiresAtMs))
             ? { feed: { id: p.feed.id, appliedAtMs: Number(p.feed.appliedAtMs) || 0, expiresAtMs: Number(p.feed.expiresAtMs) } }
             : {}),
+          ...(p.sick && typeof p.sick === 'object' && typeof p.sick.label === 'string'
+            ? {
+                sick: {
+                  kind: p.sick.kind === 'mild_cold' ? 'mild_cold' : 'droopy',
+                  label: p.sick.label,
+                  sinceAt: typeof p.sick.sinceAt === 'string' ? p.sick.sinceAt : '',
+                  clinicFee: Math.min(60, Math.max(10, Math.round(Number(p.sick.clinicFee) || 35))),
+                },
+              }
+            : {}),
+          ...(typeof p.immuneUntil === 'string' && Number.isFinite(Date.parse(p.immuneUntil)) ? { immuneUntil: p.immuneUntil } : {}),
           source: p.source === 'leased' ? 'leased' : 'home',
         };
       })
@@ -648,7 +676,8 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
       collectableCycles = Math.min(3, Math.max(0, Math.floor((nowMs - lastMs) / cycleMs)));
       if (collectableCycles > 0) {
         const bonus = (isPenFedThisCycle(pen) ? 1 : 0) + (activeFeed?.extraByproduct ?? 0);
-        collectableQty = collectableCycles * def.cycleYield + bonus;
+        const rawCollect = collectableCycles * def.cycleYield + bonus;
+        collectableQty = pen.sick ? Math.max(1, Math.round(rawCollect * 0.65)) : rawCollect;
       } else {
         const remCycleMs = Math.max(0, (lastMs + cycleMs) - nowMs);
         nextCycleHours = Math.max(0.1, Math.round((remCycleMs / 3_600_000) * 10) / 10);
@@ -656,7 +685,8 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
     }
   }
 
-  const harvestYield = def.harvestYield + (pen.feedCount >= 2 ? 1 : 0);
+  const rawHarvest = def.harvestYield + (pen.feedCount >= 2 ? 1 : 0);
+  const harvestYield = pen.sick ? Math.max(1, Math.round(rawHarvest * 0.65)) : rawHarvest;
   return {
     ...pen,
     progress,
@@ -789,6 +819,7 @@ export function applyBuyAnimal(
     source,
   };
   state.ranch.pens.push(pen);
+  addCoreProficiency(state, 'ranch', 1, 0.25);
   if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
   const days = Math.round(def.matureHours / 24);
   const placeTxt = source === 'leased' ? '城郊农牧场' : `家里${ANIMAL_GROUP_LABEL[def.group]}`;
@@ -860,6 +891,7 @@ export function applyFeedAnimal(
   if (doneNames.length === 0) {
     return { ok: false, reason: stopReason || '没喂上饲料。', fed: 0, paid: 0, cash: state.money.cash, energy: state.vitals.energy };
   }
+  addCoreProficiency(state, 'ranch', doneNames.length, doneNames.length * 0.15);
   if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
 
   if (doneNames.length === 1) {
@@ -1011,6 +1043,7 @@ export function applyCollectRanch(
   }
 
   const sumStr = collected.map((c) => `${c.name}×${c.qty}`).join('、');
+  addCoreProficiency(state, 'ranch', collected.length * 1.5, collected.length * 0.2);
   if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
   state.moodlets = state.moodlets.filter((m) => m.source !== 'ranch-collect');
   state.moodlets.push({
@@ -1104,6 +1137,7 @@ export function applyHarvestRanch(
     harvestedIds.add(pen.id);
   }
   state.ranch.pens = state.ranch.pens.filter((p) => !harvestedIds.has(p.id));
+  addCoreProficiency(state, 'ranch', harvested.length * 3, harvested.length * 0.5);
   if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
   if (!opts.byUser) state.fitness = Math.min(100, Math.max(5, (state.fitness ?? 25) + 0.3));
 

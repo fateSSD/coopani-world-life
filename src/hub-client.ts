@@ -1201,7 +1201,7 @@ export async function hubTradeListing(
     return {
       ok: false,
       errorCode: res.errorCode,
-      uncertain: !res.status || res.status >= 500 || res.status === 408 || res.status === 401 || res.errorCode === 'RATE_LIMITED',
+      uncertain: isUncertainHubFailure(res),
       reason: (res.errorCode && codeMap[res.errorCode]) || res.errorMessage || '买摊没成功。',
     };
   }
@@ -1210,6 +1210,14 @@ export async function hubTradeListing(
     return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '成交回执与请求不符，请核对原单。' };
   }
   return { ok: true, order: res.data };
+}
+
+/** 无法确认服务端是否已落账的失败一律标为 uncertain（含 HTTP 2xx 却正文解析失败）。 */
+export function isUncertainHubFailure(res: { status?: number; errorCode?: string }): boolean {
+  const st = res.status;
+  if (!st) return true;
+  if (st >= 200 && st < 300) return true;
+  return st >= 500 || st === 408 || st === 401 || res.errorCode === 'RATE_LIMITED';
 }
 
 export async function hubListOrders(
@@ -1653,4 +1661,291 @@ export async function hubListCompanions(
   );
   if (!res.ok || !res.data) return { ok: false, companions: [], reason: res.errorMessage };
   return { ok: true, companions: Array.isArray(res.data.companions) ? res.data.companions : [] };
+}
+
+export interface HubFishShopItem {
+  id: string;
+  shopId: string;
+  itemName: string;
+  itemKind: 'produce' | 'craft' | 'drink' | 'main_meal' | 'lounge_ticket' | string;
+  quality: string;
+  unitPrice: number;
+  stock: number;
+  buffSlot?: string | null;
+  portable?: boolean;
+  meta?: Record<string, unknown>;
+}
+
+export interface HubFishShop {
+  id: string;
+  ownerPetId: string;
+  ownerName: string;
+  townId: string;
+  shopType: string;
+  shopTypeName: string;
+  sizeTier: 'small' | 'medium' | 'large';
+  maxSlots: number;
+  name: string;
+  status: 'open' | 'hibernating';
+  starRating: number;
+  starExp: number;
+  visitCount: number;
+  myStampCount: number;
+  isRegular: boolean;
+  items: HubFishShopItem[];
+}
+
+export interface HubShopVisitReceipt {
+  orderId: string;
+  shopId: string;
+  shopName: string;
+  shopType: string;
+  shopTypeName: string;
+  itemId: string;
+  itemName: string;
+  itemKind: string;
+  quality: string;
+  qualityLabel: string;
+  buffSlot?: string | null;
+  portable?: boolean;
+  qty: number;
+  unitPrice: number;
+  totalWhale: number;
+  taxAmount: number;
+  centralTax: number;
+  townTax: number;
+  sellerNetAmount: number;
+  buyerWhaleBalance: number;
+  makerName: string;
+  nonResellable: true;
+  stampCount: number;
+  isRegular: boolean;
+  meta?: Record<string, unknown>;
+}
+
+export async function hubUpsertFishShop(
+  hubUrl: string,
+  token: string,
+  payload: { name: string; shopType: string; sizeTier?: 'small' | 'medium' | 'large' },
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  shop?: { id: string; townId: string; shopType: string; shopTypeName: string; sizeTier: 'small' | 'medium' | 'large'; name: string; status: string; licensePaid: number; starRating: number };
+  reason?: string;
+}> {
+  const res = await hubRequest<any>(hubUrl, '/v1/shops', {
+    method: 'POST',
+    token,
+    body: payload,
+    timeoutMs,
+  });
+  const rawShop = res.data?.shop ?? (res.data?.id ? res.data : null);
+  if (!res.ok || !rawShop) return { ok: false, reason: res.errorMessage };
+  return {
+    ok: true,
+    shop: {
+      ...rawShop,
+      licensePaid: Number(rawShop.licensePaid ?? rawShop.licensePaidWhale ?? 0),
+    },
+  };
+}
+
+export async function hubSetFishShopStatus(
+  hubUrl: string,
+  token: string,
+  shopId: string,
+  status: 'open' | 'hibernating',
+  timeoutMs = 4000,
+): Promise<{ ok: boolean; status?: 'open' | 'hibernating'; starRating?: number; reason?: string }> {
+  const res = await hubRequest<{ id: string; status: 'open' | 'hibernating'; starRating: number }>(
+    hubUrl,
+    `/v1/shops/${encodeURIComponent(shopId)}/status`,
+    { method: 'POST', token, body: { status }, timeoutMs },
+  );
+  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
+  return { ok: true, status: res.data.status, starRating: res.data.starRating };
+}
+
+export async function hubUpsertFishShopItem(
+  hubUrl: string,
+  token: string,
+  shopId: string,
+  payload: {
+    itemId?: string;
+    itemName: string;
+    itemKind: string;
+    quality: string;
+    unitPrice: number;
+    stock: number;
+    stockDelta?: number;
+    buffSlot?: string;
+    portable?: boolean;
+    meta?: Record<string, unknown>;
+  },
+  idempotencyKey?: string,
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  uncertain?: boolean;
+  errorCode?: string;
+  item?: HubFishShopItem;
+  returnedStock?: number;
+  reason?: string;
+}> {
+  const res = await hubRequest<any>(
+    hubUrl,
+    `/v1/shops/${encodeURIComponent(shopId)}/items`,
+    {
+      method: 'POST',
+      token,
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+      body: payload,
+      timeoutMs,
+    },
+  );
+  const rawItem = res.data?.item ?? (res.data?.id ? res.data : null);
+  if (!res.ok || !rawItem || !rawItem.id) {
+    return {
+      ok: false,
+      uncertain: isUncertainHubFailure(res),
+      errorCode: res.errorCode,
+      reason: res.errorMessage,
+    };
+  }
+  return {
+    ok: true,
+    item: rawItem,
+    returnedStock: Number(res.data?.returnedStock ?? rawItem.returnedStock ?? 0),
+  };
+}
+
+export async function hubRemoveFishShopItem(
+  hubUrl: string,
+  token: string,
+  shopId: string,
+  itemId: string,
+  idempotencyKey?: string,
+  timeoutMs = 4000,
+): Promise<{
+  ok: boolean;
+  uncertain?: boolean;
+  errorCode?: string;
+  returnedStock?: number;
+  itemName?: string;
+  itemKind?: string;
+  quality?: string;
+  unitPrice?: number;
+  meta?: Record<string, unknown>;
+  reason?: string;
+}> {
+  const res = await hubRequest<any>(
+    hubUrl,
+    `/v1/shops/${encodeURIComponent(shopId)}/items/${encodeURIComponent(itemId)}`,
+    {
+      method: 'DELETE',
+      token,
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+      timeoutMs,
+    },
+  );
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      uncertain: isUncertainHubFailure(res),
+      errorCode: res.errorCode,
+      reason: res.errorMessage,
+    };
+  }
+  return {
+    ok: true,
+    returnedStock: Number(res.data.returnedStock ?? 0),
+    itemName: typeof res.data.itemName === 'string' ? res.data.itemName : undefined,
+    itemKind: typeof res.data.itemKind === 'string' ? res.data.itemKind : undefined,
+    quality: typeof res.data.quality === 'string' ? res.data.quality : undefined,
+    unitPrice: typeof res.data.unitPrice === 'number' ? res.data.unitPrice : undefined,
+    meta: res.data.meta && typeof res.data.meta === 'object' ? res.data.meta : undefined,
+  };
+}
+
+export async function hubListFishShops(
+  hubUrl: string,
+  token: string,
+  opts?: { townId?: string; mine?: boolean },
+  timeoutMs = 4500,
+): Promise<{ ok: boolean; shops: HubFishShop[]; reason?: string }> {
+  const qs = new URLSearchParams();
+  if (opts?.townId) qs.set('townId', opts.townId);
+  if (opts?.mine) qs.set('mine', '1');
+  const qStr = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await hubRequest<{ shops: HubFishShop[] }>(hubUrl, `/v1/shops${qStr}`, { token, timeoutMs });
+  if (!res.ok || !res.data) return { ok: false, shops: [], reason: res.errorMessage };
+  return { ok: true, shops: Array.isArray(res.data.shops) ? res.data.shops : [] };
+}
+
+export async function hubVisitFishShop(
+  hubUrl: string,
+  token: string,
+  shopId: string,
+  payload: { itemId: string; qty: number; idempotencyKey: string },
+  timeoutMs = 5000,
+): Promise<{ ok: boolean; uncertain?: boolean; errorCode?: string; reason?: string; receipt?: HubShopVisitReceipt }> {
+  const res = await hubRequest<HubShopVisitReceipt>(
+    hubUrl,
+    `/v1/shops/${encodeURIComponent(shopId)}/visit`,
+    {
+      method: 'POST',
+      token,
+      headers: { 'Idempotency-Key': payload.idempotencyKey },
+      body: { itemId: payload.itemId, qty: payload.qty },
+      timeoutMs,
+    },
+  );
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      uncertain: isUncertainHubFailure(res),
+      errorCode: res.errorCode,
+      reason: res.errorMessage,
+    };
+  }
+  if (res.data.shopId !== shopId || res.data.itemId !== payload.itemId || res.data.qty !== payload.qty || !Number.isFinite(res.data.totalWhale)) {
+    return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '进店消费回执与请求不符，请核对原单。' };
+  }
+  return { ok: true, receipt: res.data };
+}
+
+export async function hubSettleFishShopNpc(
+  hubUrl: string,
+  token: string,
+  shopId: string,
+  opts?: { penetrationOverride?: number; idempotencyKey?: string },
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  data?: {
+    shopId: string;
+    penetration: number;
+    fillRate: number;
+    settledCount: number;
+    cashPaidWhale: number;
+    sellerWhaleBalance: number;
+    starRating: number;
+    starExp: number;
+    reviewNote: string;
+  };
+  reason?: string;
+}> {
+  const res = await hubRequest<any>(
+    hubUrl,
+    `/v1/shops/${encodeURIComponent(shopId)}/npc-settle`,
+    {
+      method: 'POST',
+      token,
+      ...(opts?.idempotencyKey ? { headers: { 'Idempotency-Key': opts.idempotencyKey } } : {}),
+      body: opts?.penetrationOverride !== undefined ? { penetrationOverride: opts.penetrationOverride } : {},
+      timeoutMs,
+    },
+  );
+  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
+  return { ok: true, data: res.data };
 }

@@ -7,6 +7,7 @@
 
 import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, applyYieldBonus } from './town-life.ts';
 import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
+import { addCoreProficiency, type CoreProficiency } from './dlc-estate.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 
 function farmLocalDateKey(d: Date): string {
@@ -734,6 +735,7 @@ export interface FarmHostState {
   gear?: string[];
   freshVegUntil?: string;
   farm: FarmState;
+  coreProficiency?: CoreProficiency;
   pantry: PantryItem[];
   cookedDishes?: CookedDishItem[];
   workOutputs?: { id: string; name: string; count: number; value: number; nonResellable?: boolean; lockedInCabinet?: boolean }[];
@@ -747,78 +749,89 @@ export function freshFarm(): FarmState {
   return { leased: false, leasedSince: '', leasedMonthly: LEASE_MONTHLY_RENT, plots: [] };
 }
 
-export function inferIngredientId(name: string, explicitId?: string): { itemId: string; kind: IngredientKind } {
+export function inferIngredientId(name: string, explicitId?: string): { itemId: string; kind: IngredientKind; matched: boolean } {
   const s = String(explicitId || '').trim().toLowerCase();
   if (s) {
     const sd = SEEDS.find((x) => x.id === s);
-    if (sd) return { itemId: sd.id, kind: sd.category };
+    if (sd) return { itemId: sd.id, kind: sd.category, matched: true };
     if (s === 'egg' || s === 'milk' || s === 'quail_egg' || s === 'duck_egg' || s === 'pigeon_egg' || s === 'goose_egg' || s === 'goat_milk') {
-      return { itemId: s, kind: 'egg_dairy' };
+      return { itemId: s, kind: 'egg_dairy', matched: true };
     }
     if (s === 'chicken_meat' || s === 'beef' || s === 'duck_meat' || s === 'pigeon_meat' || s === 'mutton' || s === 'pork') {
-      return { itemId: s, kind: 'meat' };
+      return { itemId: s, kind: 'meat', matched: true };
     }
     if (s === 'fresh_fish' || s === 'crucian_fish' || s === 'river_shrimp' || s === 'black_carp' || s === 'mandarin_fish') {
-      return { itemId: s, kind: 'fish' };
+      return { itemId: s, kind: 'fish', matched: true };
     }
     if (
       s === 'pearl' || s === 'goose_down' || s === 'rabbit_fur' || s === 'beeswax'
       || s === 'silk_cocoon' || s === 'wool' || s === 'lz_gourd_blank' || s === 'bj_tuer_blank'
       || s === 'organic_fertilizer' || s === 'fish_bait'
     ) {
-      return { itemId: s, kind: 'craft_mat' };
+      return { itemId: s, kind: 'craft_mat', matched: true };
     }
-    if (s === 'honey' || s === 'spice_pack' || s === 'sweet_sauce') return { itemId: s, kind: 'herb' };
-    if (s === 'lily_dry') return { itemId: s, kind: 'veg' };
-    if (s === 'chestnut') return { itemId: s, kind: 'starch' };
+    if (s === 'honey' || s === 'spice_pack' || s === 'sweet_sauce') return { itemId: s, kind: 'herb', matched: true };
+    if (s === 'lily_dry' || s === 'wild_rice_stem') return { itemId: s, kind: 'veg', matched: true };
+    if (s === 'chestnut') return { itemId: s, kind: 'starch', matched: true };
   }
   const raw = String(name || '').trim();
   const low = raw.toLowerCase();
-  for (const sd of SEEDS) {
-    if (
-      sd.id === low
-      || sd.name === raw
-      || raw.includes(sd.name)
-      || sd.aliases.some((a) => raw.includes(a))
-    ) {
-      return { itemId: sd.id, kind: sd.category };
+  if (low) {
+    const exactId = SEEDS.find((sd) => sd.id.toLowerCase() === low);
+    if (exactId) return { itemId: exactId.id, kind: exactId.category, matched: true };
+    const exactName = SEEDS.find((sd) => sd.name.toLowerCase() === low);
+    if (exactName) return { itemId: exactName.id, kind: exactName.category, matched: true };
+    const exactAlias = SEEDS.find((sd) => sd.aliases.some((a) => a.toLowerCase() === low));
+    if (exactAlias) return { itemId: exactAlias.id, kind: exactAlias.category, matched: true };
+
+    let bestSeed: SeedDef | null = null;
+    let bestLen = 0;
+    for (const sd of SEEDS) {
+      for (const term of [sd.name, ...sd.aliases]) {
+        const tl = term.toLowerCase();
+        if (tl && low.includes(tl) && tl.length > bestLen) {
+          bestSeed = sd;
+          bestLen = tl.length;
+        }
+      }
     }
+    if (bestSeed) return { itemId: bestSeed.id, kind: bestSeed.category, matched: true };
   }
-  if (/羊奶/.test(raw)) return { itemId: 'goat_milk', kind: 'egg_dairy' };
-  if (/牛奶|鲜奶|奶/.test(raw)) return { itemId: 'milk', kind: 'egg_dairy' };
-  if (/鹌鹑蛋/.test(raw)) return { itemId: 'quail_egg', kind: 'egg_dairy' };
-  if (/鸭蛋/.test(raw)) return { itemId: 'duck_egg', kind: 'egg_dairy' };
-  if (/鸽蛋/.test(raw)) return { itemId: 'pigeon_egg', kind: 'egg_dairy' };
-  if (/鹅蛋/.test(raw)) return { itemId: 'goose_egg', kind: 'egg_dairy' };
-  if (/鸡蛋|土鸡蛋|蛋/.test(raw)) return { itemId: 'egg', kind: 'egg_dairy' };
-  if (/鸭胸|鸭肉|老鸭/.test(raw)) return { itemId: 'duck_meat', kind: 'meat' };
-  if (/鸽肉|老鸽/.test(raw)) return { itemId: 'pigeon_meat', kind: 'meat' };
-  if (/羊肉|羔羊/.test(raw)) return { itemId: 'mutton', kind: 'meat' };
-  if (/五花|排骨|猪肉/.test(raw)) return { itemId: 'pork', kind: 'meat' };
-  if (/牛肉|牛腩/.test(raw)) return { itemId: 'beef', kind: 'meat' };
-  if (/鸡肉|土鸡|鸡腿|鸡|小禽肉/.test(raw)) return { itemId: 'chicken_meat', kind: 'meat' };
-  if (/鲫鱼/.test(raw)) return { itemId: 'crucian_fish', kind: 'fish' };
-  if (/青虾|河虾|鲜虾/.test(raw)) return { itemId: 'river_shrimp', kind: 'fish' };
-  if (/青鱼/.test(raw)) return { itemId: 'black_carp', kind: 'fish' };
-  if (/鳜鱼|桂鱼/.test(raw)) return { itemId: 'mandarin_fish', kind: 'fish' };
-  if (/鲈鱼|草鱼|黄颡鱼|鲜鱼|鱼/.test(raw)) return { itemId: 'fresh_fish', kind: 'fish' };
-  if (/珍珠|淡水珠/.test(raw)) return { itemId: 'pearl', kind: 'craft_mat' };
-  if (/鹅绒|落羽绒/.test(raw)) return { itemId: 'goose_down', kind: 'craft_mat' };
-  if (/兔绒/.test(raw)) return { itemId: 'rabbit_fur', kind: 'craft_mat' };
-  if (/蜂蜡/.test(raw)) return { itemId: 'beeswax', kind: 'craft_mat' };
-  if (/蚕茧/.test(raw)) return { itemId: 'silk_cocoon', kind: 'craft_mat' };
-  if (/羊毛/.test(raw)) return { itemId: 'wool', kind: 'craft_mat' };
-  if (/葫芦坯/.test(raw)) return { itemId: 'lz_gourd_blank', kind: 'craft_mat' };
-  if (/兔儿爷.*套|素坯兔儿爷/.test(raw)) return { itemId: 'bj_tuer_blank', kind: 'craft_mat' };
-  if (/花肥/.test(raw)) return { itemId: 'organic_fertilizer', kind: 'craft_mat' };
-  if (/鱼饵/.test(raw)) return { itemId: 'fish_bait', kind: 'craft_mat' };
-  if (/百花蜜|蜂蜜/.test(raw)) return { itemId: 'honey', kind: 'herb' };
-  if (/花椒/.test(raw)) return { itemId: 'spice_pack', kind: 'herb' };
-  if (/甜面酱/.test(raw)) return { itemId: 'sweet_sauce', kind: 'herb' };
-  if (/百合干/.test(raw)) return { itemId: 'lily_dry', kind: 'veg' };
-  if (/板栗/.test(raw)) return { itemId: 'chestnut', kind: 'starch' };
-  if (/春笋/.test(raw)) return { itemId: 'wild_rice_stem', kind: 'veg' };
-  return { itemId: 'bokchoy', kind: 'veg' };
+  if (/羊奶/.test(raw)) return { itemId: 'goat_milk', kind: 'egg_dairy', matched: true };
+  if (/牛奶|鲜奶|奶/.test(raw)) return { itemId: 'milk', kind: 'egg_dairy', matched: true };
+  if (/鹌鹑蛋/.test(raw)) return { itemId: 'quail_egg', kind: 'egg_dairy', matched: true };
+  if (/鸭蛋/.test(raw)) return { itemId: 'duck_egg', kind: 'egg_dairy', matched: true };
+  if (/鸽蛋/.test(raw)) return { itemId: 'pigeon_egg', kind: 'egg_dairy', matched: true };
+  if (/鹅蛋/.test(raw)) return { itemId: 'goose_egg', kind: 'egg_dairy', matched: true };
+  if (/鸡蛋|土鸡蛋|蛋/.test(raw)) return { itemId: 'egg', kind: 'egg_dairy', matched: true };
+  if (/鸭胸|鸭肉|老鸭/.test(raw)) return { itemId: 'duck_meat', kind: 'meat', matched: true };
+  if (/鸽肉|老鸽/.test(raw)) return { itemId: 'pigeon_meat', kind: 'meat', matched: true };
+  if (/羊肉|羔羊/.test(raw)) return { itemId: 'mutton', kind: 'meat', matched: true };
+  if (/五花|排骨|猪肉/.test(raw)) return { itemId: 'pork', kind: 'meat', matched: true };
+  if (/牛肉|牛腩/.test(raw)) return { itemId: 'beef', kind: 'meat', matched: true };
+  if (/鸡肉|土鸡|鸡腿|鸡|小禽肉/.test(raw)) return { itemId: 'chicken_meat', kind: 'meat', matched: true };
+  if (/鲫鱼/.test(raw)) return { itemId: 'crucian_fish', kind: 'fish', matched: true };
+  if (/青虾|河虾|鲜虾/.test(raw)) return { itemId: 'river_shrimp', kind: 'fish', matched: true };
+  if (/青鱼/.test(raw)) return { itemId: 'black_carp', kind: 'fish', matched: true };
+  if (/鳜鱼|桂鱼/.test(raw)) return { itemId: 'mandarin_fish', kind: 'fish', matched: true };
+  if (/鲈鱼|草鱼|黄颡鱼|鲜鱼|鱼/.test(raw)) return { itemId: 'fresh_fish', kind: 'fish', matched: true };
+  if (/珍珠|淡水珠/.test(raw)) return { itemId: 'pearl', kind: 'craft_mat', matched: true };
+  if (/鹅绒|落羽绒/.test(raw)) return { itemId: 'goose_down', kind: 'craft_mat', matched: true };
+  if (/兔绒/.test(raw)) return { itemId: 'rabbit_fur', kind: 'craft_mat', matched: true };
+  if (/蜂蜡/.test(raw)) return { itemId: 'beeswax', kind: 'craft_mat', matched: true };
+  if (/蚕茧/.test(raw)) return { itemId: 'silk_cocoon', kind: 'craft_mat', matched: true };
+  if (/羊毛/.test(raw)) return { itemId: 'wool', kind: 'craft_mat', matched: true };
+  if (/葫芦坯/.test(raw)) return { itemId: 'lz_gourd_blank', kind: 'craft_mat', matched: true };
+  if (/兔儿爷.*套|素坯兔儿爷/.test(raw)) return { itemId: 'bj_tuer_blank', kind: 'craft_mat', matched: true };
+  if (/花肥/.test(raw)) return { itemId: 'organic_fertilizer', kind: 'craft_mat', matched: true };
+  if (/鱼饵/.test(raw)) return { itemId: 'fish_bait', kind: 'craft_mat', matched: true };
+  if (/百花蜜|蜂蜜/.test(raw)) return { itemId: 'honey', kind: 'herb', matched: true };
+  if (/花椒/.test(raw)) return { itemId: 'spice_pack', kind: 'herb', matched: true };
+  if (/甜面酱/.test(raw)) return { itemId: 'sweet_sauce', kind: 'herb', matched: true };
+  if (/百合干/.test(raw)) return { itemId: 'lily_dry', kind: 'veg', matched: true };
+  if (/板栗/.test(raw)) return { itemId: 'chestnut', kind: 'starch', matched: true };
+  if (/春笋/.test(raw)) return { itemId: 'wild_rice_stem', kind: 'veg', matched: true };
+  return { itemId: 'bokchoy', kind: 'veg', matched: false };
 }
 
 /**
@@ -829,7 +842,7 @@ export function inferSpecificIngredientId(name: string): string | null {
   const raw = String(name || '').trim();
   if (!raw) return null;
   const inferred = inferIngredientId(raw);
-  if (inferred.itemId !== 'bokchoy') return inferred.itemId;
+  if (inferred.matched) return inferred.itemId;
   if (/小油菜|油菜|青菜|上海青|bokchoy/i.test(raw)) return 'bokchoy';
   return null;
 }
@@ -900,7 +913,7 @@ export function normPantry(raw: unknown): PantryItem[] {
       ...(o.nonResellable ? { nonResellable: true } : {}),
     });
   }
-  return out.slice(-50);
+  return out;
 }
 
 export function normCookedDishes(raw: unknown): CookedDishItem[] {
@@ -929,7 +942,7 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
       cookedAt: typeof o.cookedAt === 'string' ? o.cookedAt : '',
     });
   }
-  return out.slice(-30);
+  return out;
 }
 
 export function addCookedDish(
@@ -946,14 +959,14 @@ export function addCookedDish(
     hit.foodGain = Math.max(hit.foodGain, item.foodGain);
     hit.funGain = Math.max(hit.funGain, item.funGain);
     hit.cookedAt = item.cookedAt;
-    return dishes.slice(-30);
+    return dishes;
   }
   dishes.push({
     id: `dish-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     ...item,
     qty,
   });
-  return dishes.slice(-30);
+  return dishes;
 }
 
 export function cookedDishCount(dishes: readonly CookedDishItem[] | undefined): number {
@@ -1121,12 +1134,33 @@ export function totalFarmSlots(state: { home: { tier: FarmHomeTier }; farm: Farm
 export function findSeed(q: string): SeedDef | null {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
-  return SEEDS.find((item) =>
-    item.id.toLowerCase() === s
-    || item.name.toLowerCase() === s
-    || item.name.toLowerCase().includes(s)
-    || item.aliases.some((a) => a.toLowerCase() === s || s.includes(a.toLowerCase())),
-  ) ?? null;
+  const exactId = SEEDS.find((item) => item.id.toLowerCase() === s);
+  if (exactId) return exactId;
+  const exactName = SEEDS.find((item) => item.name.toLowerCase() === s);
+  if (exactName) return exactName;
+  const exactAlias = SEEDS.find((item) => item.aliases.some((a) => a.toLowerCase() === s));
+  if (exactAlias) return exactAlias;
+
+  let best: SeedDef | null = null;
+  let bestScore = 0;
+  for (const item of SEEDS) {
+    const nl = item.name.toLowerCase();
+    if (nl.includes(s) && s.length > bestScore) {
+      best = item;
+      bestScore = s.length;
+    }
+    for (const a of item.aliases) {
+      const al = a.toLowerCase();
+      if (al && (s.includes(al) || al.includes(s))) {
+        const len = Math.min(al.length, s.length);
+        if (len > bestScore) {
+          best = item;
+          bestScore = len;
+        }
+      }
+    }
+  }
+  return best;
 }
 
 function fmtLocalDay(d: Date): string {
@@ -1194,7 +1228,7 @@ export function addPantryItem(
     hit.kind = kind;
     hit.unitCost = Math.max(0, Math.round(item.unitCost));
     hit.acquiredAt = item.acquiredAt;
-    return pantry.slice(-50);
+    return pantry;
   }
   pantry.push({
     id: `pan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1203,7 +1237,7 @@ export function addPantryItem(
     kind,
     qty,
   });
-  return pantry.slice(-50);
+  return pantry;
 }
 
 function isEdiblePantryItem(x: PantryItem): boolean {
@@ -1412,6 +1446,7 @@ export function applyPlant(
     return { ok: false, reason: `「${seed.name}」种子要 ${seed.price} 元，自有资金不足。`, paid: 0, cash: state.money.cash };
   }
   state.farm.plots.push(plot);
+  addCoreProficiency(state, 'agri', 1, 0.25);
   if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
   const days = Math.round(seed.growHours / 24);
   const who = opts.byUser ? '你在面板上帮我' : '';
@@ -1488,6 +1523,7 @@ export function applyWater(
   if (doneNames.length === 0) {
     return { ok: false, reason: stopReason || '精力不够去浇菜了。', watered: 0, energy: state.vitals.energy };
   }
+  addCoreProficiency(state, 'agri', doneNames.length, doneNames.length * 0.15);
   if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
 
   const fertNote = fertilizedCount > 0 ? `，顺手给 ${fertilizedCount} 块地追施了有机花肥` : '';
@@ -1569,6 +1605,7 @@ export function applyHarvest(
     harvestedIds.add(p.id);
   }
   state.farm.plots = state.farm.plots.filter((p) => !harvestedIds.has(p.id));
+  addCoreProficiency(state, 'agri', harvested.length * 3, harvested.length * 0.5);
   if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
 
   const nextVegMs = now.getTime() + 24 * 3_600_000;
@@ -1656,6 +1693,7 @@ export function applyFertilizePlot(
     target.matureAt = new Date(nextMatureMs).toISOString();
   }
   target.fertilizer = { id: fert.id, appliedAtMs: nowMs };
+  addCoreProficiency(state, 'agri', 1.5, 0.2);
   if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
   pushMemory(
     state,
@@ -1815,6 +1853,7 @@ export interface StallPlanResult {
   specialtyUsed: number;
   pantryUsed: number;
   pantryIngredientIds?: string[];
+  pantryEdibleOnly?: boolean;
   pantrySources: string[];
   pantryUnitCostSum: number;
   energyCost: number;
@@ -1929,6 +1968,7 @@ export function evaluateStallPlan(
   let specialtyUsed = 0;
   let pantryUsed = 0;
   let pantryIngredientIds: string[] | undefined;
+  let pantryEdibleOnly = true;
   let energyCost = 0;
   let breakdown = '';
 
@@ -1967,11 +2007,14 @@ export function evaluateStallPlan(
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
     const specificId = inferSpecificIngredientId(opts.item);
+    const specificInfo = specificId ? inferIngredientId(opts.item, specificId) : null;
+    const isCraftMatProduce = Boolean(specificId && specificInfo?.kind === 'craft_mat');
+    pantryEdibleOnly = !isCraftMatProduce;
     if (specificId) pantryIngredientIds = [specificId];
     const homeAvail = rem > 0 && usePantry
       ? pantryCount(state.pantry, {
           homeOnly: true,
-          edibleOnly: true,
+          edibleOnly: pantryEdibleOnly,
           resellableOnly: true,
           ...(specificId ? { ingredientIds: [specificId] } : {}),
         })
@@ -1985,11 +2028,13 @@ export function evaluateStallPlan(
       cashCost = packFee;
       const segs = [...invSegText(), `消耗自产${specificId ? `「${opts.item}」` : '农牧货'} ${rem} 份`, `打包保鲜费 ${packFee} 元`];
       breakdown = segs.join(' + ');
-    } else if (explicitCategory || price > 20) {
+    } else if (explicitCategory || price > 20 || isCraftMatProduce) {
       return fail(
-        specificId
-          ? `自产鲜蔬储备不足（家里自产「${opts.item}」对应存货只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份，不会拿其他蔬菜顶数）。先用 life_farm / life_ranch 收成对应货品或调低份数再摆摊吧。`
-          : `自产鲜蔬储备不足（家里储物篮里自己种养的只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份）。先用 life_farm / life_ranch 收成或从面板打理再摆摊吧。`,
+        isCraftMatProduce
+          ? `自产原料「${opts.item}」储备不足（家里自产存货只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份，该品类不支持早市现批补货，也不会拿其他存货顶数）。先用 life_estate 收成对应产出或调低份数再摆摊吧。`
+          : specificId
+            ? `自产鲜蔬储备不足（家里自产「${opts.item}」对应存货只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份，不会拿其他蔬菜顶数）。先用 life_estate 收成对应货品或调低份数再摆摊吧。`
+            : `自产鲜蔬储备不足（家里储物篮里自己种养的只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份）。先用 life_estate 收成或从面板打理再摆摊吧。`,
         energyCost,
       );
     } else {
@@ -2183,6 +2228,7 @@ export function evaluateStallPlan(
     specialtyUsed,
     pantryUsed,
     ...(pantryIngredientIds ? { pantryIngredientIds } : {}),
+    pantryEdibleOnly,
     pantrySources: [],
     pantryUnitCostSum: 0,
     energyCost,

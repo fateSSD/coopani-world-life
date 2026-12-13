@@ -36,6 +36,7 @@ export interface JourneyLocationReadonly {
   seasonTag?: SeasonTag;
   weatherCode?: WeatherCode;
   upcomingTripDays?: number | null;
+  outfit?: { hint: string; text: string; dateKey: string; updatedAt: string } | null;
 }
 
 /** journey 广播出来的那一份。这里只声明要读的几格，别的一概不碰。 */
@@ -108,6 +109,7 @@ export interface JourneyView {
   seasonTag?: SeasonTag;
   weatherCode?: WeatherCode;
   upcomingTripDays?: number | null;
+  outfit?: { hint: string; text: string; dateKey: string; updatedAt: string } | null;
 }
 
 const EMPTY_JOURNEY: JourneyView = {
@@ -139,6 +141,7 @@ const EMPTY_JOURNEY: JourneyView = {
   destinationCity: null,
   transportMode: null,
   upcomingTripDays: null,
+  outfit: null,
 };
 
 /**
@@ -262,6 +265,16 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
   const upcomingTripDays = typeof raw.upcomingTripDays === 'number' && Number.isFinite(raw.upcomingTripDays)
     ? Math.max(0, Math.round(raw.upcomingTripDays))
     : null;
+  const outfit = (() => {
+    const o = raw.outfit as { hint?: unknown; text?: unknown; dateKey?: unknown; updatedAt?: unknown } | null | undefined;
+    if (!o || typeof o !== 'object') return null;
+    const hint = typeof o.hint === 'string' ? o.hint.trim().slice(0, 160) : '';
+    const dateKey = typeof o.dateKey === 'string' ? o.dateKey.trim() : '';
+    const updatedAt = typeof o.updatedAt === 'string' ? o.updatedAt.trim() : '';
+    if (!hint || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !Number.isFinite(Date.parse(updatedAt))) return null;
+    const text = typeof o.text === 'string' && o.text.trim() ? o.text.trim().slice(0, 320) : hint;
+    return { hint, text, dateKey, updatedAt };
+  })();
 
   return {
     installed: true, phase, cityId, cityName, cityTz, worldNow, speed, toName, staleSec,
@@ -288,6 +301,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     seasonTag,
     weatherCode,
     upcomingTripDays,
+    outfit,
   };
 }
 

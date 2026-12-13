@@ -332,7 +332,7 @@ test('双城街市/特产总表（14 项）与 LifeWorld 工具/账本/防在途
 
     const tools = world.tools();
     const workTool = tools.find((t) => t.name === 'life_work');
-    const learnTool = tools.find((t) => t.name === 'life_learn');
+    const learnTool = { handler: (a = {}) => tools.find((t) => t.name === 'life_growth').handler({ kind: 'learn', ...a }) };
     const buyTool = tools.find((t) => t.name === 'life_buy');
     const cookTool = tools.find((t) => t.name === 'life_cook');
     assert.ok(workTool && learnTool && buyTool && cookTool);

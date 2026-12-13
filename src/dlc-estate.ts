@@ -1,0 +1,407 @@
+/**
+ * 一期庄园扩展（农牧/厨艺/鱼的小店）内置可开关状态与 `frozen_at` 逻辑时钟冬眠引擎。
+ *
+ * 设计约束：
+ *   - 抽象熟练度 `coreProficiency` 留存本体，停用扩展后保留；
+ *   - 关闭扩展时冻结全部租赁/雇员/健康冷却/小店状态（写入 `frozenAt`），绝不产生离线追扣；
+ *   - 重新开启时按 `resumed_at - frozen_at` 整体平移全部定时锚点，实现零惩罚无损续玩。
+ */
+
+export interface CoreProficiency {
+  agriExp: number;
+  ranchExp: number;
+  agriHours: number;
+  ranchHours: number;
+}
+
+export interface DlcLeaseAnchor {
+  id: string;
+  kind: 'farm' | 'ranch' | 'shop';
+  name: string;
+  billingMode: 'daily' | 'monthly' | 'annual_monthly';
+  startedAt: string;
+  nextBillingAt: string;
+  expiresAt?: string;
+  depositPaid: number;
+  monthlyRent: number;
+  status: 'active' | 'hibernating' | 'ended';
+}
+
+export interface DlcStaffContract {
+  id: string;
+  role: string;
+  payPerHalfMonth: number;
+  startedAt: string;
+  nextPayAt: string;
+  status: 'active' | 'hibernating';
+}
+
+export interface DlcCuisineProgress {
+  primary: string | null;
+  secondary: string | null;
+  unlockedIds: string[];
+  masteryExp: Record<string, number>;
+  lastRespecAt?: string | null;
+}
+
+export interface DlcNpcSalesLedger {
+  dateKey: string;
+  count: number;
+  revenue: number;
+  trades?: number;
+}
+
+export interface DlcShopState {
+  status: 'none' | 'open' | 'hibernating';
+  shopId?: string;
+  shopType?: string;
+  sizeTier?: 'small' | 'medium' | 'large';
+  name?: string;
+  starRating?: number;
+  frozenListingIds?: string[];
+  lastSyncedAt?: string;
+}
+
+export interface DlcEstateState {
+  schemaVersion: 1;
+  enabled: boolean;
+  frozenAt: string | null;
+  lastResumedAt: string | null;
+  totalFrozenMs: number;
+  farmLeases: DlcLeaseAnchor[];
+  staffContracts: DlcStaffContract[];
+  animalHealthCooldowns: Record<string, string>;
+  cuisines: DlcCuisineProgress;
+  npcSalesLedger: DlcNpcSalesLedger;
+  shop: DlcShopState;
+  hibernatedJobBackup?: { id: string; what: string; daily: number } | null;
+}
+
+export interface DlcEstateHostState {
+  dlcEstate?: DlcEstateState;
+  coreProficiency?: CoreProficiency;
+  job: {
+    id?: string;
+    what: string;
+    daily: number;
+    days: number;
+    certs: string[];
+    lastAt: string;
+  };
+}
+
+export function defaultCoreProficiency(): CoreProficiency {
+  return { agriExp: 0, ranchExp: 0, agriHours: 0, ranchHours: 0 };
+}
+
+export function normCoreProficiency(raw: unknown): CoreProficiency {
+  if (!raw || typeof raw !== 'object') return defaultCoreProficiency();
+  const o = raw as Partial<CoreProficiency>;
+  const safePos = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v) * 100) / 100 : 0);
+  return {
+    agriExp: safePos(o.agriExp),
+    ranchExp: safePos(o.ranchExp),
+    agriHours: safePos(o.agriHours),
+    ranchHours: safePos(o.ranchHours),
+  };
+}
+
+export function defaultDlcEstateState(enabled = false): DlcEstateState {
+  return {
+    schemaVersion: 1,
+    enabled,
+    frozenAt: null,
+    lastResumedAt: null,
+    totalFrozenMs: 0,
+    farmLeases: [],
+    staffContracts: [],
+    animalHealthCooldowns: {},
+    cuisines: {
+      primary: null,
+      secondary: null,
+      unlockedIds: [],
+      masteryExp: {},
+      lastRespecAt: null,
+    },
+    npcSalesLedger: { dateKey: '', count: 0, revenue: 0, trades: 0 },
+    shop: { status: 'none' },
+    hibernatedJobBackup: null,
+  };
+}
+
+function normIso(v: unknown, fallback = ''): string {
+  return typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : fallback;
+}
+
+export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Partial<DlcEstateState>;
+  const base = defaultDlcEstateState(Boolean(o.enabled));
+  const leases: DlcLeaseAnchor[] = Array.isArray(o.farmLeases)
+    ? o.farmLeases
+        .filter((x): x is DlcLeaseAnchor => Boolean(x && typeof x === 'object' && typeof x.id === 'string'))
+        .map((x) => ({
+          id: x.id,
+          kind: x.kind === 'ranch' || x.kind === 'shop' ? x.kind : 'farm',
+          name: typeof x.name === 'string' ? x.name : x.id,
+          billingMode: x.billingMode === 'daily' || x.billingMode === 'annual_monthly' ? x.billingMode : 'monthly',
+          startedAt: normIso(x.startedAt, new Date(0).toISOString()),
+          nextBillingAt: normIso(x.nextBillingAt, new Date(0).toISOString()),
+          ...(typeof x.expiresAt === 'string' && Number.isFinite(Date.parse(x.expiresAt)) ? { expiresAt: x.expiresAt } : {}),
+          depositPaid: Math.max(0, Number(x.depositPaid) || 0),
+          monthlyRent: Math.max(0, Number(x.monthlyRent) || 0),
+          status: x.status === 'hibernating' || x.status === 'ended' ? x.status : 'active',
+        }))
+    : [];
+  const staff: DlcStaffContract[] = Array.isArray(o.staffContracts)
+    ? o.staffContracts
+        .filter((x): x is DlcStaffContract => Boolean(x && typeof x === 'object' && typeof x.id === 'string'))
+        .map((x) => ({
+          id: x.id,
+          role: typeof x.role === 'string' ? x.role : 'helper',
+          payPerHalfMonth: Math.max(0, Number(x.payPerHalfMonth) || 0),
+          startedAt: normIso(x.startedAt, new Date(0).toISOString()),
+          nextPayAt: normIso(x.nextPayAt, new Date(0).toISOString()),
+          status: x.status === 'hibernating' ? 'hibernating' : 'active',
+        }))
+    : [];
+  const cooldowns: Record<string, string> = {};
+  if (o.animalHealthCooldowns && typeof o.animalHealthCooldowns === 'object' && !Array.isArray(o.animalHealthCooldowns)) {
+    for (const [k, v] of Object.entries(o.animalHealthCooldowns)) {
+      if (k && typeof v === 'string' && Number.isFinite(Date.parse(v))) cooldowns[k] = v;
+    }
+  }
+  const rawCui = (o.cuisines ?? {}) as Partial<DlcCuisineProgress>;
+  const mastery: Record<string, number> = {};
+  if (rawCui.masteryExp && typeof rawCui.masteryExp === 'object' && !Array.isArray(rawCui.masteryExp)) {
+    for (const [k, v] of Object.entries(rawCui.masteryExp)) {
+      const n = Number(v);
+      if (k && Number.isFinite(n) && n >= 0) mastery[k] = n;
+    }
+  }
+  const rawSales = (o.npcSalesLedger ?? {}) as Partial<DlcNpcSalesLedger>;
+  const rawShop = (o.shop ?? {}) as Partial<DlcShopState>;
+  const jobBak = o.hibernatedJobBackup && typeof o.hibernatedJobBackup === 'object' && typeof o.hibernatedJobBackup.id === 'string'
+    ? {
+        id: o.hibernatedJobBackup.id,
+        what: typeof o.hibernatedJobBackup.what === 'string' ? o.hibernatedJobBackup.what : '',
+        daily: Math.max(0, Number(o.hibernatedJobBackup.daily) || 0),
+      }
+    : null;
+
+  return {
+    schemaVersion: 1,
+    enabled: Boolean(o.enabled),
+    frozenAt: typeof o.frozenAt === 'string' && Number.isFinite(Date.parse(o.frozenAt)) ? o.frozenAt : null,
+    lastResumedAt: typeof o.lastResumedAt === 'string' && Number.isFinite(Date.parse(o.lastResumedAt)) ? o.lastResumedAt : null,
+    totalFrozenMs: Math.max(0, Math.round(Number(o.totalFrozenMs) || 0)),
+    farmLeases: leases,
+    staffContracts: staff,
+    animalHealthCooldowns: cooldowns,
+    cuisines: {
+      primary: typeof rawCui.primary === 'string' ? rawCui.primary : null,
+      secondary: typeof rawCui.secondary === 'string' ? rawCui.secondary : null,
+      unlockedIds: Array.isArray(rawCui.unlockedIds) ? rawCui.unlockedIds.filter((x): x is string => typeof x === 'string') : [],
+      masteryExp: mastery,
+      lastRespecAt: typeof rawCui.lastRespecAt === 'string' && Number.isFinite(Date.parse(rawCui.lastRespecAt)) ? rawCui.lastRespecAt : null,
+    },
+    npcSalesLedger: {
+      dateKey: typeof rawSales.dateKey === 'string' ? rawSales.dateKey : '',
+      count: Math.max(0, Math.floor(Number(rawSales.count) || 0)),
+      revenue: Math.max(0, Number(rawSales.revenue) || 0),
+      trades: Math.max(0, Math.floor(Number(rawSales.trades) || 0)),
+    },
+    shop: {
+      status: rawShop.status === 'open' || rawShop.status === 'hibernating' ? rawShop.status : 'none',
+      ...(typeof rawShop.shopId === 'string' ? { shopId: rawShop.shopId } : {}),
+      ...(typeof rawShop.shopType === 'string' ? { shopType: rawShop.shopType } : {}),
+      ...(rawShop.sizeTier === 'small' || rawShop.sizeTier === 'medium' || rawShop.sizeTier === 'large'
+        ? { sizeTier: rawShop.sizeTier }
+        : {}),
+      ...(typeof rawShop.name === 'string' ? { name: rawShop.name } : {}),
+      ...(Number.isFinite(Number(rawShop.starRating)) ? { starRating: Number(rawShop.starRating) } : {}),
+      ...(Array.isArray(rawShop.frozenListingIds) ? { frozenListingIds: rawShop.frozenListingIds.filter((x): x is string => typeof x === 'string') } : {}),
+      ...(typeof rawShop.lastSyncedAt === 'string' ? { lastSyncedAt: rawShop.lastSyncedAt } : {}),
+    },
+    hibernatedJobBackup: jobBak,
+  };
+}
+
+export function isDlcEstateFrozen(state: Pick<DlcEstateHostState, 'dlcEstate'>): boolean {
+  return Boolean(!state.dlcEstate?.enabled || state.dlcEstate?.frozenAt);
+}
+
+function shiftIsoByMs(iso: string | null | undefined, deltaMs: number): string | null | undefined {
+  if (!iso) return iso;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  return new Date(ms + deltaMs).toISOString();
+}
+
+export function hibernateDlcEstate(
+  state: DlcEstateHostState,
+  now: Date,
+): { changed: boolean; frozenAt: string } {
+  const est = state.dlcEstate ?? defaultDlcEstateState(false);
+  state.dlcEstate = est;
+  if (est.frozenAt) {
+    est.enabled = false;
+    return { changed: false, frozenAt: est.frozenAt };
+  }
+  const iso = now.toISOString();
+  est.enabled = false;
+  est.frozenAt = iso;
+  for (const lease of est.farmLeases) {
+    if (lease.status === 'active') lease.status = 'hibernating';
+  }
+  for (const staff of est.staffContracts) {
+    if (staff.status === 'active') staff.status = 'hibernating';
+  }
+  if (est.shop.status === 'open') {
+    est.shop.status = 'hibernating';
+    est.shop.lastSyncedAt = iso;
+  }
+  if (typeof state.job?.id === 'string' && state.job.id.startsWith('dlc_')) {
+    est.hibernatedJobBackup = { id: state.job.id, what: state.job.what, daily: state.job.daily };
+    state.job.id = '';
+    state.job.what = '自由接单';
+    state.job.daily = 0;
+  }
+  return { changed: true, frozenAt: iso };
+}
+
+export function resumeDlcEstate(
+  state: DlcEstateHostState,
+  now: Date,
+): { changed: boolean; shiftedMs: number } {
+  if (!state.dlcEstate) {
+    state.dlcEstate = defaultDlcEstateState(true);
+    return { changed: true, shiftedMs: 0 };
+  }
+  const est = state.dlcEstate;
+  const frozenMs = est.frozenAt ? Date.parse(est.frozenAt) : NaN;
+  const deltaMs = Number.isFinite(frozenMs) ? Math.max(0, now.getTime() - frozenMs) : 0;
+
+  if (deltaMs > 0) {
+    for (const lease of est.farmLeases) {
+      lease.nextBillingAt = shiftIsoByMs(lease.nextBillingAt, deltaMs) || lease.nextBillingAt;
+      if (lease.expiresAt) {
+        lease.expiresAt = shiftIsoByMs(lease.expiresAt, deltaMs) || lease.expiresAt;
+      }
+    }
+    for (const staff of est.staffContracts) {
+      staff.nextPayAt = shiftIsoByMs(staff.nextPayAt, deltaMs) || staff.nextPayAt;
+    }
+    for (const [k, v] of Object.entries(est.animalHealthCooldowns)) {
+      const shifted = shiftIsoByMs(v, deltaMs);
+      if (shifted) est.animalHealthCooldowns[k] = shifted;
+    }
+    if (est.cuisines.lastRespecAt) {
+      est.cuisines.lastRespecAt = shiftIsoByMs(est.cuisines.lastRespecAt, deltaMs) ?? est.cuisines.lastRespecAt;
+    }
+    est.totalFrozenMs += deltaMs;
+  }
+
+  for (const lease of est.farmLeases) {
+    if (lease.status === 'hibernating') lease.status = 'active';
+  }
+  for (const staff of est.staffContracts) {
+    if (staff.status === 'hibernating') staff.status = 'active';
+  }
+  if (est.shop.status === 'hibernating') {
+    est.shop.status = 'open';
+    est.shop.lastSyncedAt = now.toISOString();
+  }
+  if (est.hibernatedJobBackup && (!state.job?.id || state.job.id === '')) {
+    state.job.id = est.hibernatedJobBackup.id;
+    state.job.what = est.hibernatedJobBackup.what;
+    state.job.daily = est.hibernatedJobBackup.daily;
+  }
+  est.hibernatedJobBackup = null;
+
+  const wasFrozen = Boolean(est.frozenAt || !est.enabled);
+  est.frozenAt = null;
+  est.enabled = true;
+  est.lastResumedAt = now.toISOString();
+  return { changed: wasFrozen, shiftedMs: deltaMs };
+}
+
+export function syncDlcEstateToggle(
+  state: DlcEstateHostState,
+  desiredEnabled: boolean,
+  now: Date,
+): { changed: boolean; action: 'none' | 'init' | 'hibernate' | 'resume'; shiftedMs?: number } {
+  if (desiredEnabled) {
+    if (!state.dlcEstate) {
+      state.dlcEstate = defaultDlcEstateState(true);
+      return { changed: true, action: 'init' };
+    }
+    if (state.dlcEstate.frozenAt || !state.dlcEstate.enabled) {
+      const r = resumeDlcEstate(state, now);
+      return { changed: r.changed, action: 'resume', shiftedMs: r.shiftedMs };
+    }
+    return { changed: false, action: 'none' };
+  }
+  if (!state.dlcEstate) {
+    return { changed: false, action: 'none' };
+  }
+  if (state.dlcEstate.enabled || !state.dlcEstate.frozenAt) {
+    const h = hibernateDlcEstate(state, now);
+    return { changed: h.changed, action: 'hibernate' };
+  }
+  return { changed: false, action: 'none' };
+}
+
+export interface CoreProficiencyLevelInfo {
+  level: 1 | 2 | 3 | 4 | 5;
+  exquisiteRate: number;
+  bonusPct: number;
+  nextExp: number | null;
+}
+
+const CORE_PROFICIENCY_TIERS: readonly { level: 1 | 2 | 3 | 4 | 5; minExp: number; exquisiteRate: number }[] = [
+  { level: 1, minExp: 0, exquisiteRate: 0.03 },
+  { level: 2, minExp: 20, exquisiteRate: 0.07 },
+  { level: 3, minExp: 50, exquisiteRate: 0.13 },
+  { level: 4, minExp: 100, exquisiteRate: 0.22 },
+  { level: 5, minExp: 180, exquisiteRate: 0.33 },
+];
+
+export function computeCoreProficiencyLevel(exp: number): CoreProficiencyLevelInfo {
+  const safe = Number.isFinite(exp) && exp > 0 ? exp : 0;
+  let cur = CORE_PROFICIENCY_TIERS[0]!;
+  let nextExp: number | null = CORE_PROFICIENCY_TIERS[1]!.minExp;
+  for (let i = 0; i < CORE_PROFICIENCY_TIERS.length; i++) {
+    const t = CORE_PROFICIENCY_TIERS[i]!;
+    if (safe >= t.minExp) {
+      cur = t;
+      nextExp = CORE_PROFICIENCY_TIERS[i + 1]?.minExp ?? null;
+    }
+  }
+  return {
+    level: cur.level,
+    exquisiteRate: cur.exquisiteRate,
+    bonusPct: Math.round(cur.exquisiteRate * 100),
+    nextExp,
+  };
+}
+
+export function addCoreProficiency(
+  state: Pick<DlcEstateHostState, 'coreProficiency'>,
+  domain: 'agri' | 'ranch',
+  expDelta: number,
+  hoursDelta = 0,
+): CoreProficiency {
+  const cur = normCoreProficiency(state.coreProficiency);
+  const eDelta = Number.isFinite(expDelta) && expDelta > 0 ? expDelta : 0;
+  const hDelta = Number.isFinite(hoursDelta) && hoursDelta > 0 ? hoursDelta : 0;
+  if (domain === 'agri') {
+    cur.agriExp = Math.round((cur.agriExp + eDelta) * 100) / 100;
+    cur.agriHours = Math.round((cur.agriHours + hDelta) * 100) / 100;
+  } else {
+    cur.ranchExp = Math.round((cur.ranchExp + eDelta) * 100) / 100;
+    cur.ranchHours = Math.round((cur.ranchHours + hDelta) * 100) / 100;
+  }
+  state.coreProficiency = cur;
+  return cur;
+}

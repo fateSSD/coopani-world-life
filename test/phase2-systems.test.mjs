@@ -62,8 +62,8 @@ test('P2-1：家庭账本 v2 兼容读写、分类占比与 life_ledger_summary 
     assert.equal(sum.allowanceExpense, 120);
 
     const world = new LifeWorld({ cfg: LIFE_DEFAULTS(), dataDir: dir, botName: 'fish', now: () => t0 });
-    const tool = world.tools().find((t) => t.name === 'life_ledger_summary');
-    assert.ok(tool);
+    const tool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_finance').handler({ action: 'summary', ...a }) };
+    assert.ok(world.tools().some((t) => t.name === 'life_finance'));
     const out = await tool.handler({ range: 'today', account: 'all' });
     assert.match(out.text, /总入 300 元.*总出 120 元/);
 
@@ -178,7 +178,7 @@ test('P2-2：创意工坊 {dataDir}/mods/ 缺失照片纯字降级 + 个人笔�
       ],
     }));
 
-    const world = new LifeWorld({ cfg: LIFE_DEFAULTS(), dataDir: dir, botName: 'fish', now: () => t0 });
+    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), allowModelManageMedia: true }, dataDir: dir, botName: 'fish', now: () => t0 });
     const wsTool = world.tools().find((t) => t.name === 'life_workshop_catalog');
     assert.ok(wsTool);
     const catTxt = (await wsTool.handler({ kind: 'all' })).text;
@@ -186,11 +186,11 @@ test('P2-2：创意工坊 {dataDir}/mods/ 缺失照片纯字降级 + 个人笔�
     assert.match(catTxt, /玫瑰枣茶/);
     assert.equal(catTxt.includes('深海鱼胶花肥'), false, 'agro 含水产关键字必须被拦截');
 
-    const phTool = world.tools().find((t) => t.name === 'life_photo_interact');
+    const phTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_photo').handler({ action: 'interact', interact_action: a.action, ns_id: a.ns_id, query: a.query }) };
     const phRes = await phTool.handler({ ns_id: 'mod:demo_pack:p1' });
     assert.match(phRes.text, /纯文字纪念卡/);
 
-    const saveTool = world.tools().find((t) => t.name === 'life_custom_recipe_save');
+    const saveTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_cook').handler({ action: 'save_custom', custom: a }) };
     const r1 = await saveTool.handler({
       id: 'nb1', name: '香葱热面饼', ingredients: [{ id: 'scallion', qty: 1 }], sell_price: 999, hunger: 60,
     });
@@ -296,9 +296,11 @@ test('P2-4：3 种肥料 + 3 种特种饲料 + 2 项工作台无鱼配方 + 五�
 
   // 五维心情回归：居家 6h 负面降 3，在途 6h 负面仅降 1.5
   const mf0 = applyMoodFacetDelta(defaultMoodFacets(), { focus: 20, fatigue: 60, gloom: 60 });
-  assert.equal(moodFacetModifiers(mf0).knowledgeBonus, 0.05);
-  assert.equal(moodFacetModifiers(mf0).workHighQualityPenalty, -0.08);
+  assert.equal(moodFacetModifiers(mf0).knowledgeBonus, 0.08);
+  assert.equal(moodFacetModifiers(mf0).workHighQualityPenalty, 0);
   assert.equal(moodFacetModifiers(mf0).highDifficultyDamped, true);
+  assert.equal(moodFacetModifiers(mf0).heavyWorkEnergyMult, 1.15);
+  assert.equal(moodFacetModifiers(mf0).healingBounceMult, 1.4);
 
   const regHome = regressMoodFacets(mf0, 6, { inTrip: false });
   const regTrip = regressMoodFacets(mf0, 6, { inTrip: true });
@@ -642,7 +644,7 @@ test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作
   assert.equal(resEdible.fun, 24);
 
   // 3) 面板 CSS 防横向溢出断言
-  const panelSrc = readFileSync(new URL('../web/panel-2.2.12.js', import.meta.url), 'utf8');
+  const panelSrc = readFileSync(new URL('../web/panel-3.0.0.js', import.meta.url), 'utf8');
   assert.match(panelSrc, /overflow-x:\s*clip/);
   assert.match(panelSrc, /minmax\(min\(195px,\s*100%\),\s*1fr\)/);
   assert.match(panelSrc, /minmax\(min\(185px,\s*100%\),\s*1fr\)/);
@@ -1022,7 +1024,7 @@ test('2.1.10：模块化生图实时预览返回 preview.prompt/captureKey 且�
     assert.ok(String(prevRes.preview.prompt || '').trim().length > 0, 'preview.prompt 不得为空');
     assert.ok(String(prevRes.preview.captureKey || '').trim().length > 0, 'preview.captureKey 不得为空');
 
-    const panelSrc = readFileSync(new URL('../web/panel-2.2.12.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-3.0.0.js', import.meta.url), 'utf8');
     assert.match(panelSrc, /const pv = res\?\.preview \|\| res \|\| \{\};/);
     assert.match(panelSrc, /modCaptureKey = pv\.captureKey \|\| res\?\.captureKey \|\| '';/);
     assert.match(panelSrc, /modPre\.textContent = pv\.prompt \|\| res\?\.prompt \|\| '';/);

@@ -2,8 +2,8 @@
  * 七座职业工坊 & 出工副产统一「五维心情 + 时效生活 Buff + 四选一」结算引擎。
  *
  * 硬约束：
- *   1. 四大 Buff 槽位（aroma_drink / wear_carry / media_read / care_agri），同槽覆盖刷新不叠加；
- *   2. 全角色同时最多生效 2 个工坊制品临时 Buff（超出时淘汰最早生效的旧 Buff）；
+ *   1. 四大 Buff 槽位（aroma_drink / wear_carry / media_read / care_agri），其中 aroma_drink 按 stackKey 细分为饮品(drink)/熏香(aroma)/点心(snack)/寝具(bedding)，同 stackKey 覆盖刷新不叠加，不同 stackKey 可共存；
+ *   2. 全角色同时最多生效 4 个工坊制品临时 Buff（超出时淘汰最早生效的旧 Buff），main_meal 占独立第 5 槽位；
  *   3. 严禁无脑回精力，严禁生成每日打卡日程；
  *   4. 单次自用正面心情（cozy + focus + pride 正增量之和）<= +10；
  *   5. 与五房间家具共享全局合并上限：decayRelief <= 30%、loadRelief <= 30%、
@@ -14,18 +14,33 @@ import { computeHomePassiveBonuses, type ComputedHomePassives, type HomeDecorIte
 import type { KnowledgeDomain } from './knowledge.ts';
 import type { OutputQualityId, SkillDomain } from './town-life.ts';
 
-export type ItemBuffSlot = 'aroma_drink' | 'wear_carry' | 'media_read' | 'care_agri';
+export type ItemBuffSlot = 'aroma_drink' | 'wear_carry' | 'media_read' | 'care_agri' | 'main_meal';
+
+export type ItemBuffStackKey = ItemBuffSlot | 'drink' | 'aroma' | 'snack' | 'bedding';
+
+export const MAIN_MEAL_SLOT: ItemBuffSlot = 'main_meal';
 
 export const ITEM_BUFF_SLOT_LABEL: Record<ItemBuffSlot, string> = {
   aroma_drink: '饮品熏香',
   wear_carry: '穿戴随身',
   media_read: '视听阅览',
   care_agri: '护具农牧',
+  main_meal: '主菜正餐',
+};
+
+export const ITEM_BUFF_STACK_LABEL: Record<ItemBuffStackKey, string> = {
+  ...ITEM_BUFF_SLOT_LABEL,
+  drink: '茶饮',
+  aroma: '熏香',
+  snack: '点心干粮',
+  bedding: '寝具',
 };
 
 export interface WorkbenchItemBuffSpec {
   buffId: string;
   slot: ItemBuffSlot;
+  /** 互斥细分键（aroma_drink 按 drink/aroma/snack/bedding 区分，未填按 slot 或 buffId 推导）。 */
+  stackKey?: ItemBuffStackKey;
   /** 基础持续小时（24 / 48 / 72），按真实时间离线推演。 */
   durationHours: number;
   summary: string;
@@ -53,6 +68,7 @@ export interface ActiveItemBuff {
   itemId: string;
   itemName: string;
   slot: ItemBuffSlot;
+  stackKey?: ItemBuffStackKey;
   quality: OutputQualityId;
   appliedAtMs: number;
   expiresAtMs: number;
@@ -60,7 +76,7 @@ export interface ActiveItemBuff {
   summary: string;
 }
 
-export const MAX_ACTIVE_ITEM_BUFFS = 2;
+export const MAX_ACTIVE_ITEM_BUFFS = 4;
 
 export const MERGED_GLOBAL_CAPS = {
   moodPositivePerUse: 10,
@@ -70,9 +86,61 @@ export const MERGED_GLOBAL_CAPS = {
   craftQualityBonus: 0.22,
 } as const;
 
-const VALID_SLOTS = new Set<ItemBuffSlot>(['aroma_drink', 'wear_carry', 'media_read', 'care_agri']);
+const VALID_SLOTS = new Set<ItemBuffSlot>(['aroma_drink', 'wear_carry', 'media_read', 'care_agri', 'main_meal']);
+const VALID_STACK_KEYS = new Set<ItemBuffStackKey>([
+  'aroma_drink', 'wear_carry', 'media_read', 'care_agri', 'main_meal',
+  'drink', 'aroma', 'snack', 'bedding',
+]);
 
-/** 清理过期 Buff，并确保同槽不重复、总数量不超过 MAX_ACTIVE_ITEM_BUFFS。 */
+export function inferItemBuffStackKey(buffId: string, slot: ItemBuffSlot): ItemBuffStackKey {
+  if (slot !== 'aroma_drink') return slot;
+  const id = String(buffId || '').trim();
+  if (!id) return 'aroma_drink';
+  if (id === 'wb_beeswax_candle' || /candle|incense|aroma|熏香|蜡烛/i.test(id)) return 'aroma';
+  if (id === 'wb_goose_pillow' || /pillow|bedding|sachet|抱枕|香囊/i.test(id)) return 'bedding';
+  if (
+    id === 'wb_tea_osmanthus_cookie_tin'
+    || id === 'wb_cured_delicacy'
+    || id === 'wb_agri_dried_fruit_jar'
+    || /cookie|delicacy|dried_fruit|曲奇|果干|柿饼|鱼干/i.test(id)
+  ) return 'snack';
+  return 'drink';
+}
+
+export function resolveItemBuffStackKey(
+  buff: Pick<ActiveItemBuff | WorkbenchItemBuffSpec, 'buffId' | 'slot' | 'stackKey'>,
+): ItemBuffStackKey {
+  if (buff.stackKey && VALID_STACK_KEYS.has(buff.stackKey)) return buff.stackKey;
+  return inferItemBuffStackKey(buff.buffId, buff.slot);
+}
+
+export function itemBuffSlotDisplayLabel(
+  buff: Pick<ActiveItemBuff | WorkbenchItemBuffSpec, 'buffId' | 'slot' | 'stackKey'>,
+): string {
+  const key = resolveItemBuffStackKey(buff);
+  return ITEM_BUFF_STACK_LABEL[key] ?? ITEM_BUFF_SLOT_LABEL[buff.slot];
+}
+
+function capBuffPools(items: readonly ActiveItemBuff[]): ActiveItemBuff[] {
+  const byKey = new Map<ItemBuffStackKey, ActiveItemBuff>();
+  for (const b of items) {
+    const key = resolveItemBuffStackKey(b);
+    const prev = byKey.get(key);
+    if (!prev || b.appliedAtMs >= prev.appliedAtMs) {
+      byKey.set(key, b);
+    }
+  }
+  const meal = byKey.get(MAIN_MEAL_SLOT);
+  const workbench = [...byKey.values()]
+    .filter((b) => b.slot !== MAIN_MEAL_SLOT)
+    .sort((a, b) => a.appliedAtMs - b.appliedAtMs);
+  const keptWb = workbench.length > MAX_ACTIVE_ITEM_BUFFS
+    ? workbench.slice(workbench.length - MAX_ACTIVE_ITEM_BUFFS)
+    : workbench;
+  return (meal ? [...keptWb, meal] : keptWb).sort((a, b) => a.appliedAtMs - b.appliedAtMs);
+}
+
+/** 清理过期 Buff，并确保同 stackKey 不重复；工坊槽至多 4 条，main_meal 独立第 5 槽位不互相挤占。 */
 export function pruneExpiredItemBuffs(buffs: readonly ActiveItemBuff[] | undefined, nowMs: number): ActiveItemBuff[] {
   if (!Array.isArray(buffs) || !buffs.length) return [];
   const alive = buffs.filter((b) => (
@@ -82,21 +150,10 @@ export function pruneExpiredItemBuffs(buffs: readonly ActiveItemBuff[] | undefin
     && Number.isFinite(b.expiresAtMs)
     && b.expiresAtMs > nowMs
   ));
-  // 若异常出现同槽多条，保留 appliedAtMs / expiresAtMs 较新者
-  const bySlot = new Map<ItemBuffSlot, ActiveItemBuff>();
-  for (const b of alive) {
-    const prev = bySlot.get(b.slot);
-    if (!prev || b.appliedAtMs >= prev.appliedAtMs) {
-      bySlot.set(b.slot, b);
-    }
-  }
-  const deduped = [...bySlot.values()].sort((a, b) => a.appliedAtMs - b.appliedAtMs);
-  return deduped.length > MAX_ACTIVE_ITEM_BUFFS
-    ? deduped.slice(deduped.length - MAX_ACTIVE_ITEM_BUFFS)
-    : deduped;
+  return capBuffPools(alive);
 }
 
-/** 存档容错归一化（老存档无此字段时平稳返回空数组）。 */
+/** 存档容错归一化（老存档无此字段时平稳返回空数组，aroma_drink 旧条目按 buffId 幂等推导 stackKey）。 */
 export function normActiveItemBuffs(raw: unknown, nowMs?: number): ActiveItemBuff[] {
   if (!Array.isArray(raw)) return [];
   const out: ActiveItemBuff[] = [];
@@ -109,6 +166,9 @@ export function normActiveItemBuffs(raw: unknown, nowMs?: number): ActiveItemBuf
     const expiresAtMs = Number(o.expiresAtMs);
     if (!slot || !buffId || !Number.isFinite(appliedAtMs) || !Number.isFinite(expiresAtMs)) continue;
     if (nowMs !== undefined && expiresAtMs <= nowMs) continue;
+    const stackKey = VALID_STACK_KEYS.has(o.stackKey as ItemBuffStackKey)
+      ? (o.stackKey as ItemBuffStackKey)
+      : (slot === 'aroma_drink' ? inferItemBuffStackKey(buffId, slot) : undefined);
     const mods: Record<string, number> = {};
     if (o.modifiers && typeof o.modifiers === 'object') {
       for (const [k, v] of Object.entries(o.modifiers as Record<string, unknown>)) {
@@ -123,6 +183,7 @@ export function normActiveItemBuffs(raw: unknown, nowMs?: number): ActiveItemBuf
       itemId: typeof o.itemId === 'string' ? o.itemId : buffId,
       itemName: typeof o.itemName === 'string' ? o.itemName : buffId,
       slot,
+      ...(stackKey ? { stackKey } : {}),
       quality,
       appliedAtMs,
       expiresAtMs,
@@ -130,8 +191,7 @@ export function normActiveItemBuffs(raw: unknown, nowMs?: number): ActiveItemBuf
       summary: typeof o.summary === 'string' ? o.summary : '',
     });
   }
-  const tCheck = nowMs ?? 0;
-  return nowMs !== undefined ? pruneExpiredItemBuffs(out, tCheck) : out.slice(-MAX_ACTIVE_ITEM_BUFFS);
+  return nowMs !== undefined ? pruneExpiredItemBuffs(out, nowMs) : capBuffPools(out);
 }
 
 type BuffQuality = OutputQualityId | 'normal' | 'masterwork';
@@ -149,7 +209,8 @@ const modifierLabels: Record<string, string> = {
   inspirationBonus: '灵感', stallSpeedBonus: '摆摊速度', travelFatigueRelief: '旅途疲劳',
   streakFocusRelief: '专注负荷', streakWristRelief: '手腕负荷', streakSocialRelief: '社交负荷',
   streakPhysicalRelief: '体力负荷', graceBonusHours: '宽限', walkCozyBonus: '散步惬意',
-  writingCozyBonus: '写作惬意', wakeCozyBonus: '醒来惬意', know_cooking: '烹饪学识',
+  writingCozyBonus: '写作惬意', wakeCozyBonus: '醒来惬意', sleepRegenBonus: '夜间睡醒回精',
+  hobbySparkBonus: '爱好兴致火花', know_cooking: '烹饪学识',
   know_agri: '农牧学识', know_art: '美术学识', know_music: '音乐学识', know_craft: '手作学识', know_general: '通识',
 };
 
@@ -241,23 +302,89 @@ export function scaleItemMoodDelta(
   };
 }
 
-/** 写入一条临时制品 Buff：同槽位覆盖刷新不叠加；超 2 条淘汰最早生效条。 */
+/** 写入一条临时制品 Buff：main_meal 占独立第 5 槽不挤占工坊槽；工坊 Buff 按 stackKey 互斥且最多保留 4 条。 */
 export function applyActiveItemBuff(
   buffs: readonly ActiveItemBuff[] | undefined,
   next: ActiveItemBuff,
   nowMs: number,
 ): { nextBuffs: ActiveItemBuff[]; replaced?: ActiveItemBuff } {
   const alive = pruneExpiredItemBuffs(buffs, nowMs);
-  const sameSlot = alive.find((b) => b.slot === next.slot);
-  const filtered = alive.filter((b) => b.slot !== next.slot);
-  let replaced: ActiveItemBuff | undefined = sameSlot;
-  if (!sameSlot && filtered.length >= MAX_ACTIVE_ITEM_BUFFS) {
-    filtered.sort((a, b) => a.appliedAtMs - b.appliedAtMs);
-    replaced = filtered.shift();
+  if (next.slot === MAIN_MEAL_SLOT) {
+    const oldMeal = alive.find((b) => b.slot === MAIN_MEAL_SLOT);
+    const rest = alive.filter((b) => b.slot !== MAIN_MEAL_SLOT);
+    const combined = [...rest, next].sort((a, b) => a.appliedAtMs - b.appliedAtMs);
+    return { nextBuffs: combined, replaced: oldMeal };
   }
-  filtered.push(next);
-  filtered.sort((a, b) => a.appliedAtMs - b.appliedAtMs);
-  return { nextBuffs: filtered, replaced };
+  const nextKey = resolveItemBuffStackKey(next);
+  const normalizedNext: ActiveItemBuff = next.stackKey
+    ? next
+    : (next.slot === 'aroma_drink' && next.buffId ? { ...next, stackKey: nextKey } : next);
+  const existingMeal = alive.find((b) => b.slot === MAIN_MEAL_SLOT);
+  const wbAlive = alive.filter((b) => b.slot !== MAIN_MEAL_SLOT);
+  const sameKey = wbAlive.find((b) => resolveItemBuffStackKey(b) === nextKey);
+  const filteredWb = wbAlive.filter((b) => resolveItemBuffStackKey(b) !== nextKey);
+  let replaced: ActiveItemBuff | undefined = sameKey;
+  if (!sameKey && filteredWb.length >= MAX_ACTIVE_ITEM_BUFFS) {
+    filteredWb.sort((a, b) => a.appliedAtMs - b.appliedAtMs);
+    replaced = filteredWb.shift();
+  }
+  filteredWb.push(normalizedNext);
+  const nextBuffs = (existingMeal ? [...filteredWb, existingMeal] : filteredWb)
+    .sort((a, b) => a.appliedAtMs - b.appliedAtMs);
+  return { nextBuffs, replaced };
+}
+
+export type MealFlavorFamily = 'nourishing_stew' | 'wok_hearty' | 'artisan_feast';
+
+/**
+ * 构建三档正餐主菜 Buff 规格（独立占位 `main_meal` 第 3 槽，与工坊饮品互补并受 MERGED_GLOBAL_CAPS 钳制）：
+ * - 1 档家常 (`home`): 固定 12h 暖胃防衰减（decayRelief 10%）；
+ * - 2 档招牌 (`chef`): 24h 基座（四品质 24/30/36/48h），双词条（15% + 10%）；
+ * - 3 档宴席 (`feast`): 48h 基座（四品质 48/60/72/96h），双词条（22% + 15%）+ 三大风味族特效。
+ */
+export function buildMainMealBuffSpec(opts: {
+  recipeId: string;
+  name: string;
+  tier: 'home' | 'chef' | 'feast';
+  flavorFamily: MealFlavorFamily;
+  quality: OutputQualityId;
+}): WorkbenchItemBuffSpec {
+  const { recipeId, tier, flavorFamily, quality } = opts;
+  if (tier === 'home') {
+    return {
+      buffId: `meal:${recipeId}`,
+      slot: MAIN_MEAL_SLOT,
+      durationHours: 12,
+      modifiers: { decayRelief: 0.1 },
+      summary: '暖胃家常菜：基础衰减 -10%（12h）',
+    };
+  }
+  if (tier === 'chef') {
+    const rawMods: Record<string, number> = flavorFamily === 'nourishing_stew'
+      ? { decayRelief: 0.15, loadRelief: 0.1 }
+      : flavorFamily === 'wok_hearty'
+        ? { loadRelief: 0.15, decayRelief: 0.1 }
+        : { knowledgeEfficiency: 0.15, craftQualityBonus: 0.1 };
+    return qualityBuff({
+      buffId: `meal:${recipeId}`,
+      slot: MAIN_MEAL_SLOT,
+      durationHours: 24,
+      modifiers: rawMods,
+      summary: `${opts.name}（招牌主菜）`,
+    }, quality);
+  }
+  const feastMods: Record<string, number> = flavorFamily === 'nourishing_stew'
+    ? { decayRelief: 0.22, loadRelief: 0.15, sleepRegenBonus: 0.1 }
+    : flavorFamily === 'wok_hearty'
+      ? { loadRelief: 0.22, decayRelief: 0.15, streakPhysicalRelief: 0.1 }
+      : { knowledgeEfficiency: 0.22, craftQualityBonus: 0.15, hobbySparkBonus: 0.15, inspirationBonus: 0.1 };
+  return qualityBuff({
+    buffId: `meal:${recipeId}`,
+    slot: MAIN_MEAL_SLOT,
+    durationHours: 48,
+    modifiers: feastMods,
+    summary: `${opts.name}（宴席大菜）`,
+  }, quality);
 }
 
 export interface ComputedEffectivePassives extends ComputedHomePassives {
@@ -281,6 +408,8 @@ export interface ComputedEffectivePassives extends ComputedHomePassives {
   writingCozyBonus: number;
   walkCozyBonus: number;
   wakeCozyBonus: number;
+  sleepRegenBonus: number;
+  hobbySparkBonus: number;
   freshDomainMarks: KnowledgeDomain[];
   caps: typeof MERGED_GLOBAL_CAPS;
 }
@@ -317,6 +446,8 @@ export function computeEffectivePassives(
   let writingCozyBonus = 0;
   let walkCozyBonus = 0;
   let wakeCozyBonus = 0;
+  let sleepRegenBonus = 0;
+  let hobbySparkBonus = 0;
   const domainKnowledgeBonus: Partial<Record<KnowledgeDomain, number>> = {};
   const streakLoadRelief: Partial<Record<'focus' | 'social' | 'physical' | 'wrist', number>> = {};
 
@@ -338,6 +469,8 @@ export function computeEffectivePassives(
     writingCozyBonus += Number(m.writingCozyBonus) || 0;
     walkCozyBonus += Number(m.walkCozyBonus) || 0;
     wakeCozyBonus += Number(m.wakeCozyBonus) || 0;
+    sleepRegenBonus += Number(m.sleepRegenBonus) || 0;
+    hobbySparkBonus += Number(m.hobbySparkBonus) || 0;
 
     for (const dom of ['cooking', 'agri', 'craft', 'music', 'art', 'general'] as const) {
       const k = `know_${dom}`;
@@ -385,6 +518,8 @@ export function computeEffectivePassives(
     writingCozyBonus,
     walkCozyBonus,
     wakeCozyBonus,
+    sleepRegenBonus: Math.min(0.15, r3(sleepRegenBonus)),
+    hobbySparkBonus: Math.min(0.25, r3(hobbySparkBonus)),
     freshDomainMarks: [],
     caps: MERGED_GLOBAL_CAPS,
   };
@@ -402,7 +537,7 @@ export function formatEffectSummary(eff: WorkbenchItemEffect): string {
   if (moodParts.length) bits.push(moodParts.join(' '));
   if (eff.foodGain) bits.push(`饱腹+${eff.foodGain}`);
   if (eff.energyBoost && eff.energyBoost > 0) bits.push(`提神回精+${eff.energyBoost}(每班/4h限1次)`);
-  if (eff.buff) bits.push(`[${ITEM_BUFF_SLOT_LABEL[eff.buff.slot]} ${eff.buff.durationHours}h] ${eff.buff.summary}`);
+  if (eff.buff) bits.push(`[${itemBuffSlotDisplayLabel(eff.buff)} ${eff.buff.durationHours}h] ${eff.buff.summary}`);
   if (eff.portable) bits.push('旅途便携');
   if (eff.displayableInCabinet) bits.push('可入展柜');
   return bits.join(' · ') || '普通日用制品';
@@ -482,6 +617,7 @@ export function resolveJobOutputEffect(
       buff: {
         buffId: `job_out:${jobId || domain}`,
         slot: 'aroma_drink',
+        stackKey: 'drink',
         durationHours: 24,
         summary: '品尝顺手留下的风味试吃份：cooking 学识 +5%，居家与在途衰减 -5%',
         modifiers: { know_cooking: 0.05, decayRelief: 0.05 },

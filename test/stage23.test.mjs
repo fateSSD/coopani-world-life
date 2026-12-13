@@ -135,6 +135,7 @@ test('三期成长与 G 类轻载具闭环：life_learn 培训/购车、装备�
 
   // 养足精力+好心情再上阵，满血出车配合 gradeRoll=0.99 拿「漂亮」(1.6x)
   s.vitals.energy = 90;
+  s.moodFacets = { cozy: 55, focus: 55, pride: 82, fatigue: 15, gloom: 10 };
   s.moodlets.push({
     id: 'm-ok',
     source: 'act',
@@ -320,8 +321,8 @@ test('三期服务端多值容灾与 L2 报到/黑板报/带 uid 下单全链路
     assert.equal(buyCalls.length, 1);
     assert.equal(buyCalls[0].buyerUid, fakeUid);
 
-    // 调 life_learn 工具购买装备并检查账本
-    const learnTool = world.tools().find((t) => t.name === 'life_learn');
+    // 调 life_growth(kind="learn") 购买装备并检查账本
+    const learnTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_growth').handler({ kind: 'learn', ...a }) };
     const learned = await learnTool.handler({ what: '家用小烤箱' });
     assert.match(learned.text, /家用小烤箱/);
 
@@ -330,7 +331,7 @@ test('三期服务端多值容灾与 L2 报到/黑板报/带 uid 下单全链路
     const stalled = await stallTool.handler({ item: '头茬青菜', price: 9, stock: 4, fresh_veg: true });
     assert.match(stalled.text, /摊子挂上鱼市街了：头茬青菜/);
 
-    const dealsTool = world.tools().find((t) => t.name === 'life_deals');
+    const dealsTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_stall').handler({ action: 'deals', ...a }) };
     const dealsRes = await dealsTool.handler({});
     assert.match(dealsRes.text, /肥鱼 买走 2 份「头茬青菜」/);
 
@@ -1267,9 +1268,9 @@ test('经济闭环与 UI（P2.5）：种菜进储物篮 → 五赛道扣本摆�
     await wSeller.start(silentHost);
     await wBuyer.start(silentHost);
 
-    const farmTool = wSeller.tools().find((t) => t.name === 'life_farm');
+    const farmTool = { handler: (a = {}) => wSeller.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     const sellerStall = wSeller.tools().find((t) => t.name === 'life_stall');
-    const sellerDeals = wSeller.tools().find((t) => t.name === 'life_deals');
+    const sellerDeals = { handler: (a = {}) => sellerStall.handler({ action: 'deals', ...a }) };
     const buyerBuy = wBuyer.tools().find((t) => t.name === 'life_buy');
     const buyerStall = wBuyer.tools().find((t) => t.name === 'life_stall');
 
@@ -1511,9 +1512,9 @@ test('1.4.2 端到端闭环：雇主发邻里农牧委托 → 街坊真鱼接单
     await moveA.handler({ tier: 'old' });
     wA.state.home.monthly = 0;
     wB.state.home.monthly = 0;
-    const farmA = wA.tools().find((t) => t.name === 'life_farm');
-    const ranchA = wA.tools().find((t) => t.name === 'life_ranch');
-    const dealsA = wA.tools().find((t) => t.name === 'life_deals');
+    const farmA = { handler: (a = {}) => wA.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
+    const ranchA = { handler: (a = {}) => wA.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
+    const dealsA = { handler: (a = {}) => wA.tools().find((t) => t.name === 'life_stall').handler({ action: 'deals', ...a }) };
     const buyB = wB.tools().find((t) => t.name === 'life_buy');
 
     await farmA.handler({ action: 'plant', seed: '红薯' });
@@ -1960,12 +1961,12 @@ test('1.5.1 省略 id 一次浇完多块菜/喂完多栏动物 + 傍晚 farm:car
     assert.equal(pushed.filter((e) => e.type === 'life.farm' && e.text.includes('快入夜了')).length, 1);
 
     // 3) 省略 plot_id / pen_id 调 life_farm(water) 与 life_ranch(feed) 一次性照料全部
-    const farmTool = world.tools().find((t) => t.name === 'life_farm');
+    const farmTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     const wRes = await farmTool.handler({ action: 'water' });
     assert.match(wRes.text, /2 块菜/);
     assert.ok(world.state.farm.plots.every((p) => p.wateredDay === '2026-11-27'));
 
-    const ranchTool = world.tools().find((t) => t.name === 'life_ranch');
+    const ranchTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
     const fRes = await ranchTool.handler({ action: 'feed' });
     assert.match(fRes.text, /2 栏/);
     assert.ok(world.state.ranch.pens.every((p) => p.fedDay === '2026-11-27'));
@@ -2103,8 +2104,8 @@ test('1.4.3 鱼市街邻里代管接单修复：带 id: 前缀/全角括号/短�
     });
     await world.start(silentHost);
     const buyTool = world.tools().find((t) => t.name === 'life_buy');
-    const farmTool = world.tools().find((t) => t.name === 'life_farm');
-    const ranchTool = world.tools().find((t) => t.name === 'life_ranch');
+    const farmTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
+    const ranchTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
 
     // 1) 同名「大肥鱼」非本机委托必须出现在 market 面板与 life_buy 列表中，且不被 13 条普通摊货截丢
     const browse = await buyTool.handler({});
@@ -2316,7 +2317,7 @@ test('1.4.5 在家醒着产蛋/熟货主动提醒（life.farm + life.who）、�
     const eggEvents = pushed.filter((e) => e.type === 'life.farm' && e.text.includes('新鲜蛋奶'));
     assert.equal(eggEvents.length, 1, '在家醒着应推送一次鸡下蛋提醒');
     assert.match(eggEvents[0].text, /鲜鸡蛋/);
-    assert.match(eggEvents[0].text, /life_ranch/);
+    assert.match(eggEvents[0].text, /life_estate/);
     const careEventsDay1 = pushed.filter((e) => e.type === 'life.farm' && e.text.includes('还没打理'));
     assert.equal(careEventsDay1.length, 1, '在家醒着 08:00-22:00 精力充足应推送一次每日喂食提醒');
     assert.match(careEventsDay1[0].text, /散养土鸡.*还没喂食/);
@@ -2332,7 +2333,7 @@ test('1.4.5 在家醒着产蛋/熟货主动提醒（life.farm + life.who）、�
     assert.equal(pushed.filter((e) => e.type === 'life.farm' && e.text.includes('新鲜蛋奶')).length, 1);
     assert.equal(pushed.filter((e) => e.type === 'life.farm' && e.text.includes('还没打理')).length, 1);
 
-    const ranchTool = world.tools().find((t) => t.name === 'life_ranch');
+    const ranchTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
     const colRes = await ranchTool.handler({ action: 'collect' });
     assert.match(colRes.text, /鲜鸡蛋/);
     assert.equal(world.state.nagged['farm:ranch-collect'], undefined);
@@ -2355,9 +2356,9 @@ test('1.4.5 在家醒着产蛋/熟货主动提醒（life.farm + life.who）、�
     await world.tick();
     const harvestEv = pushed.find((e) => e.type === 'life.farm' && e.text.includes('熟货待收') && e.text.includes('香葱与罗勒'));
     assert.ok(harvestEv, '在家醒着有成熟蔬菜时应推送熟货待收提醒');
-    assert.match(harvestEv.text, /life_farm/);
+    assert.match(harvestEv.text, /life_estate/);
 
-    const farmTool = world.tools().find((t) => t.name === 'life_farm');
+    const farmTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     await farmTool.handler({ action: 'harvest' });
     assert.equal(world.state.nagged['farm:harvest'], undefined);
 
@@ -2569,12 +2570,12 @@ test('1.5.1 省略 id 一次浇完多块菜/喂完多栏动物 + 傍晚 farm:car
     assert.equal(pushed.filter((e) => e.type === 'life.farm' && e.text.includes('快入夜了')).length, 1);
 
     // 3) 省略 plot_id / pen_id 调 life_farm(water) 与 life_ranch(feed) 一次性照料全部
-    const farmTool = world.tools().find((t) => t.name === 'life_farm');
+    const farmTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     const wRes = await farmTool.handler({ action: 'water' });
     assert.match(wRes.text, /2 块菜/);
     assert.ok(world.state.farm.plots.every((p) => p.wateredDay === '2026-11-27'));
 
-    const ranchTool = world.tools().find((t) => t.name === 'life_ranch');
+    const ranchTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
     const fRes = await ranchTool.handler({ action: 'feed' });
     assert.match(fRes.text, /2 栏/);
     assert.ok(world.state.ranch.pens.every((p) => p.fedDay === '2026-11-27'));
@@ -2589,32 +2590,39 @@ test('好/坏心情明确作用于五维衰减、读书、锻炼、考证概率�
   const t0 = new Date('2026-11-27T10:00:00.000+08:00');
   const expIso = new Date(t0.getTime() + 6 * 3_600_000).toISOString();
 
-  // 1) moodSummary 纯函数与衰减倍率验证
+  // 1) moodSummary 纯函数与轻柔非对称衰减倍率验证（§3.5）
   const sNeu = freshState(t0);
   const sGood = freshState(t0);
   const sBad = freshState(t0);
+  const sTired = freshState(t0);
   sGood.moodlets.push({ id: 'mg1', source: 'feast', text: '吃爽了', kind: 'good', expiresAt: expIso });
   sBad.moodlets.push({ id: 'mb1', source: 'instant', text: '将就糊弄了一口', kind: 'bad', expiresAt: expIso });
+  sTired.moodFacets = { cozy: 50, focus: 50, pride: 45, fatigue: 72, gloom: 20 };
 
   assert.equal(moodSummary(sNeu, t0).polarity, 'neutral');
   assert.equal(moodSummary(sGood, t0).polarity, 'good');
-  assert.equal(moodSummary(sGood, t0).studyMult, 1.15);
-  assert.equal(moodSummary(sGood, t0).fitMult, 1.15);
-  assert.equal(moodSummary(sGood, t0).certDelta, 0.08);
+  assert.equal(moodSummary(sGood, t0).studyMult, 1.05);
+  assert.equal(moodSummary(sGood, t0).fitMult, 1.05);
+  assert.equal(moodSummary(sGood, t0).certDelta, 0.04);
   assert.equal(moodSummary(sBad, t0).polarity, 'bad');
-  assert.equal(moodSummary(sBad, t0).studyMult, 0.85);
-  assert.equal(moodSummary(sBad, t0).certDelta, -0.08);
+  assert.equal(moodSummary(sBad, t0).studyMult, 1);
+  assert.equal(moodSummary(sBad, t0).fitMult, 1);
+  assert.equal(moodSummary(sBad, t0).certDelta, 0);
+  assert.equal(moodSummary(sBad, t0).gloomSootheMult, 2);
+  assert.equal(moodSummary(sTired, t0).polarity, 'bad');
+  assert.equal(moodSummary(sTired, t0).studyMult, 1);
+  assert.equal(moodSummary(sTired, t0).certDelta, 0);
 
   const t2h = new Date(t0.getTime() + 2 * 3_600_000);
   advance(sNeu, t2h);
   advance(sGood, t2h);
   advance(sBad, t2h);
-  assert.ok(sGood.vitals.fun > sNeu.vitals.fun, '好心情下娱乐衰减减缓 15%');
-  assert.ok(sGood.vitals.social > sNeu.vitals.social, '好心情下社交衰减减缓 15%');
-  assert.ok(sBad.vitals.energy < sNeu.vitals.energy, '坏心情下精力衰减加快 15%');
-  assert.ok(sBad.vitals.fun < sNeu.vitals.fun, '坏心情下娱乐衰减加快 15%');
+  advance(sTired, t2h);
+  assert.ok(sGood.vitals.fun > sNeu.vitals.fun, '好心情下娱乐衰减减缓 6%');
+  assert.ok(sGood.vitals.social > sNeu.vitals.social, '好心情下社交衰减减缓 6%');
+  assert.ok(sTired.vitals.energy < sNeu.vitals.energy, '疲惫态下精力衰减加快 15%');
 
-  // 2) 读书与锻炼涨幅受心情影响
+  // 2) 读书与锻炼涨幅受好心情轻柔加成，坏心情零惩罚
   const studyNeu = freshState(t0);
   const studyGood = freshState(t0);
   const studyBad = freshState(t0);
@@ -2627,8 +2635,8 @@ test('好/坏心情明确作用于五维衰减、读书、锻炼、考证概率�
   advance(studyNeu, tStudyEnd);
   advance(studyGood, tStudyEnd);
   advance(studyBad, tStudyEnd);
-  assert.ok(studyGood.knowledge > studyNeu.knowledge + 0.7, '好心情读书多涨 15%');
-  assert.ok(studyBad.knowledge < studyNeu.knowledge - 0.7, '坏心情读书少涨 15%');
+  assert.ok(studyGood.knowledge > studyNeu.knowledge + 0.15, '好心情读书多涨 5%');
+  assert.ok(Math.abs(studyBad.knowledge - studyNeu.knowledge) < 1e-6, '坏心情读书零惩罚');
 
   const fitNeu = freshState(t0);
   const fitGood = freshState(t0);
@@ -2638,19 +2646,19 @@ test('好/坏心情明确作用于五维衰减、读书、锻炼、考证概率�
   const tFitEnd = new Date(t0.getTime() + ACTS.workout.minutes * 60_000);
   advance(fitNeu, tFitEnd);
   advance(fitGood, tFitEnd);
-  assert.ok(fitGood.fitness > fitNeu.fitness + 0.3, '好心情锻炼多涨 15%');
+  assert.ok(fitGood.fitness > fitNeu.fitness + 0.08, '好心情锻炼多涨 5%');
 
-  // 3) 考证胜算受 ±8% 修正（两参口径不变）
+  // 3) 考证胜算受正面 +4% 修正，负面零惩罚
   assert.equal(certChance(20, 40), 0.525);
-  assert.ok(Math.abs(certChance(20, 40, 0.08) - 0.605) < 1e-9);
-  assert.ok(Math.abs(certChance(20, 40, -0.08) - 0.445) < 1e-9);
+  assert.ok(Math.abs(certChance(20, 40, 0.04) - 0.565) < 1e-9);
+  assert.ok(Math.abs(certChance(20, 40, 0) - 0.525) < 1e-9);
 
   const cGood = freshState(t0);
   cGood.knowledge = 20;
   cGood.money.cash = 1000;
   cGood.moodlets.push({ id: 'mg4', source: 'gift', text: '开心', kind: 'good', expiresAt: expIso });
-  const rGood = applyCert(cGood, '厨师证', t0, 0.56);
-  assert.equal(rGood.passed, true, '0.525 + 0.08 = 0.605 应让 roll=0.56 通过');
+  const rGood = applyCert(cGood, '厨师证', t0, 0.55);
+  assert.equal(rGood.passed, true, '0.525 + 0.04 = 0.565 应让 roll=0.55 通过');
   assert.match(String(rGood.moodNote), /好心情加持/);
 
   const cBad = freshState(t0);
@@ -2658,11 +2666,11 @@ test('好/坏心情明确作用于五维衰减、读书、锻炼、考证概率�
   cBad.money.cash = 1000;
   cBad.moodlets.push({ id: 'mb4', source: 'instant', text: '心烦', kind: 'bad', expiresAt: expIso });
   const rBad = applyCert(cBad, '厨师证', t0, 0.48);
-  assert.equal(rBad.passed, false, '0.525 - 0.08 = 0.445 应让 roll=0.48 落榜');
-  assert.match(String(rBad.moodNote), /坏心情拖累/);
+  assert.equal(rBad.passed, true, '坏心情零考证惩罚，0.525 > 0.48 应仍可通过');
+  assert.ok(!rBad.moodNote, '坏心情零惩罚不应附带拖累提示');
 
   // 4) snapshot().moodEffect 透出效果摘要
-  assert.match(snapshot(cGood, t0).moodEffect.effectsText, /考证 \+8%/);
+  assert.match(snapshot(cGood, t0).moodEffect.effectsText, /考证 \+4%/);
   assert.equal(snapshot(freshState(t0), t0).moodEffect.effectsText, '');
 });
 
@@ -2727,7 +2735,7 @@ test('她惦记的自动记账（买家伙/考证/搬家遇阻写入与办成消
     await world.start(silentHost);
     const snap = await world.panelInvoke('now', 'snapshot');
     assert.deepEqual(snap.journey.wishes, ['舟山', '大理']);
-    assert.match(snap.moodEffect.effectsText, /娱乐\/社交衰减 -15%/);
+    assert.match(snap.moodEffect.effectsText, /娱乐\/社交衰减 -6%/);
 
     // 用最小 DOM 桩挂载 now 与 wants 页签验证渲染输出
     const makeNode = (tag) => {
@@ -2895,7 +2903,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     const tools = new Map(world.tools().map((x) => [x.name, x.handler]));
     const workBlocked = await tools.get('life_work')({ what: '搬货' });
     assert.match(workBlocked.text, /生病静养/);
-    const outBlocked = await tools.get('life_out')({ where: '南滨河路' });
+    const outBlocked = await tools.get('life_social')({ kind: 'out', where: '南滨河路' });
     assert.match(outBlocked.text, /生病静养/);
     const mallBlocked = applyAct(world.state, 'mall', new Date(fixedNow.getTime() + 120_000));
     assert.equal(mallBlocked.ok, false);
@@ -2905,7 +2913,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     assert.equal(restAllowed.ok, true, '在家休息应放行');
     applyAct(world.state, 'cancel', new Date(fixedNow.getTime() + 180_000));
 
-    const farmStatus = await tools.get('life_farm')({ action: 'status' });
+    const farmStatus = await tools.get('life_estate')({ domain: 'farm', action: 'status' });
     assert.ok(farmStatus.text && !/生病静养/.test(farmStatus.text), '生病期间应允许在家照料菜园动植物');
 
     // 每日照料（第 1 次缩短 18h，第 2 次同日被拒）
@@ -3040,7 +3048,7 @@ test('复审 P0/P1/P2 全项回归：照料点击不报错、混合心情对齐�
   );
   const ms = moodSummary(sm, t0);
   assert.equal(ms.polarity, 'good');
-  assert.equal(ms.workScoreDelta, 0.14);
+  assert.equal(ms.workScoreDelta, 0.05);
   const oddsMixed = qualityOdds(40, { moodPolarity: ms.polarity });
   const oddsPureGood = qualityOdds(40, { moodPolarity: 'good' });
   assert.deepEqual(oddsMixed, oddsPureGood, '混合好心情占比胜出应与纯好心情一致');
@@ -3054,7 +3062,7 @@ test('复审 P0/P1/P2 全项回归：照料点击不报错、混合心情对齐�
   });
   const gPure = rollWorkGrade({
     domainExp: 0, trainedCount: 0, energy: 80, hasBadCond: false, hasHangover: false,
-    hasBadMood: false, hasGoodMood: true, moodScoreDelta: 0.14,
+    hasBadMood: false, hasGoodMood: true, moodScoreDelta: 0.05,
     domain: 'cooking', jobName: '厨师', roll: 0.5,
   });
   assert.equal(gMixed.grade, gPure.grade, 'moodScoreDelta 应统一收工考评心情口径');
@@ -3131,7 +3139,7 @@ test('复审 P0/P1/P2 全项回归：照料点击不报错、混合心情对齐�
     const tools = new Map(world.tools().map((x) => [x.name, x.handler]));
     assert.match((await tools.get('life_buy')({ stall_id: 's1' })).text, /生病静养/);
     assert.match((await tools.get('life_stall')({ item: '烤红薯', price: 12 })).text, /生病静养/);
-    assert.match((await tools.get('life_farm')({ action: 'accept_errand', errand_id: 'e1' })).text, /生病静养/);
+    assert.match((await tools.get('life_estate')({ domain: 'farm', action: 'accept_errand', errand_id: 'e1' })).text, /生病静养/);
 
     const makeNode = (tag) => {
       const listeners = {};

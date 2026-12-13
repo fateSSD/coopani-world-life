@@ -1,5 +1,18 @@
 # 变更记录
 
+## [3.0.0] - 2026-12-13
+
+### 新增
+- 工具层按领域收口为 21 个声明工具（默认开箱 15 个、全游戏模块开启不超过 18 个）：整合 `life_estate`（农牧全案）、`life_growth`（考证/学艺/报班/上课）、`life_finance`（账本+借贷）、`life_intent`（意向账本六板块）、`life_social`（出门/收礼/串门/私信）、`life_diary`，并收口 `life_stall(deals)`、`life_cook(save_custom)`、`life_photo(interact)`；同步更新 `ENV_PROMPT.md`、`describe.json` 与运行时文案。
+- 庄园 DLC 扩展（`annual_monthly` / `public_slot` 租约与邻里代管协同）、11 大菜系图鉴浏览与专精体系，以及「鱼的小店」跨鱼商铺闭环。
+- 打通 `coopani-world-life` 与 `coopani-world-journey` 的 `{{outfit}}` 穿搭变量与双向时间戳同步（居家换装优先，旅途穿搭回传）。
+- 细化 `aroma_drink` 制品 Buff 子槽位 `stackKey`（`drink`/`aroma`/`snack`/`bedding`）并将制品 Buff 全局生效上限由 2 格提升至 4 格（兼容旧存档平滑迁移）。
+
+### 修复与兼容
+- 加固「鱼的小店」交易与资产安全：真实备货扣减与按批次锁定（区分来源/配方/品质/成本，禁止跨批混补篡改）、上下架与跨鱼购买幂等确认、NPC 补位改走可支配国库余额并封顶现金预算、取消满仓时对作品仓/成品菜/储物篮的静默截断丢货。
+- 修复 `produce` 摊位 `isEdiblePantryItem` 误排除 `craft_mat` 导致淡水小珍珠、羊毛等自产材料永远计为 0 份自产而静默走早市现批的漏洞，并补齐现货批发提示；修复农产品跨鱼入库与别名/模糊匹配错种问题。
+- 修复首页全服流通与鲸联券展示（去除缺字形 Emoji 改用干净排版/SVG）、信箱独立滚动容器、白天五维地板保护防频繁感冒，以及生活相册快照改为按需缩略图从而根治 `RangeError: Invalid string length`。
+
 ## [2.2.12] - 2026-12-12
 
 ### 新增

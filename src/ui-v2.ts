@@ -19,7 +19,7 @@ import {
   type HomeRoomId,
   type HomeSlotId,
 } from './home-decor.ts';
-import { MERGED_GLOBAL_CAPS, type ActiveItemBuff } from './item-effects.ts';
+import { MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS, type ActiveItemBuff } from './item-effects.ts';
 import { normalizeCityName } from './jobs.ts';
 import type { LifePhotoRecord } from './photo-book.ts';
 
@@ -81,6 +81,7 @@ export interface UiSnapshotV2 {
     ownCash: number;
     allowanceCash: number;
     totalCashMirror: number;
+    whaleBalance?: number | null;
   };
   noticeBoard: Array<{ id: string; category: string; title: string; summary: string; createdAtMs: number }>;
   rhythm?: { mode: 'off' | 'random_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string; readOnly: true };
@@ -134,12 +135,13 @@ export interface UiSnapshotV2 {
       storyText: string;
       dateKey: string;
       city: string;
-      previewUrl: string;
+      previewUrl: string | null;
+      hasImage?: boolean;
     }>;
   };
   artifactsGallery?: {
     articles: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>;
-    photos: Array<LifePhotoRecord & { previewUrl: string }>;
+    photos: Array<LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean }>;
   };
   hobbiesAndCompetition?: unknown;
   modSlotCards?: UiSlotCardPayload[];
@@ -167,6 +169,7 @@ export interface BuildUiV2Input {
   ownCash: number;
   allowanceCash: number;
   totalCash: number;
+  whaleBalance?: number | null;
   souvenirRemaining?: number;
   noticeBoard: Array<{ id: string; category: string; title?: string; message?: string; ts?: string; createdAtMs?: number }>;
   rhythm?: { mode: 'off' | 'random_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string };
@@ -181,7 +184,7 @@ export interface BuildUiV2Input {
     station?: string;
     lockedInCabinet?: boolean;
   }>;
-  photos?: Array<LifePhotoRecord & { previewUrl: string }>;
+  photos?: Array<LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean }>;
   modSlotCards?: UiSlotCardPayload[];
 }
 
@@ -208,7 +211,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       : `📍 在主城居家${input.streetName ? ` · ${input.streetName}` : ''}`;
   const homeTownLabel = `🏡 主城：${input.townName || '芦花塘'}${input.homeTierLabel ? `（${input.homeTierLabel}）` : ''}`;
 
-  const activeBuffs = (input.activeItemBuffs || []).slice(0, 2).map((b) => ({
+  const activeBuffs = (input.activeItemBuffs || []).slice(0, MAX_ACTIVE_ITEM_BUFFS + 1).map((b) => ({
     buffId: b.buffId,
     label: b.itemName,
     slot: b.slot,
@@ -300,7 +303,8 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     storyText: p.storyText,
     dateKey: p.dateKey,
     city: p.city,
-    previewUrl: p.previewUrl,
+    previewUrl: p.previewUrl ?? null,
+    ...(typeof p.hasImage === 'boolean' ? { hasImage: p.hasImage } : {}),
   }));
 
   const souvenirRem = Math.max(0, Math.round(input.souvenirRemaining ?? 150));
@@ -319,6 +323,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       ownCash: input.ownCash,
       allowanceCash: input.allowanceCash,
       totalCashMirror: input.totalCash,
+      ...(input.whaleBalance !== undefined ? { whaleBalance: input.whaleBalance } : {}),
     },
     noticeBoard,
     ...(input.rhythm ? { rhythm: { ...input.rhythm, readOnly: true as const } } : {}),

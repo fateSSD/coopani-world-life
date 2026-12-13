@@ -81,7 +81,7 @@ test('2.1.11-1：不同好心情（惬意舒展/心静专注/干劲满满/心情
   const t3h = new Date(t0.getTime() + 3 * 3_600_000);
   advance(sleepCozy, t3h);
   advance(sleepFocus, t3h);
-  assert.ok(sleepCozy.vitals.energy > sleepFocus.vitals.energy + 3, '惬意舒展睡眠回精应明显高于心静专注');
+  assert.ok(sleepCozy.vitals.energy > sleepFocus.vitals.energy + 2, '惬意舒展睡眠回精应明显高于心静专注');
 
   // 3) 实际状态衰减差异：心静专注沉浸做事社交掉更快，干劲满满饱腹掉更快
   const decFocus = makeWith({ cozy: 55, focus: 82, pride: 50, fatigue: 18, gloom: 12 }, 70);
@@ -92,21 +92,21 @@ test('2.1.11-1：不同好心情（惬意舒展/心静专注/干劲满满/心情
   assert.ok(decFocus.vitals.social < decPride.vitals.social, '心静专注沉浸做事时社交衰减快于干劲满满');
   assert.ok(decPride.vitals.food < decFocus.vitals.food, '干劲满满时饱腹消耗快于心静专注');
 
-  // 4) 实际考证加成差异：心静专注(+12%) > 惬意舒展(+4%)
+  // 4) 实际考证加成差异：心静专注(+8%) > 惬意舒展(+3%)
   const cFocus = makeWith({ cozy: 55, focus: 82, pride: 50, fatigue: 18, gloom: 12 }, 72);
   const cCozy = makeWith({ cozy: 82, focus: 55, pride: 50, fatigue: 18, gloom: 12 }, 72);
   cFocus.knowledge = 20;
   cCozy.knowledge = 20;
   cFocus.money.ownCash = 1000;
+  cCozy.money.cash = 1000;
   cFocus.money.cash = 1000;
   cCozy.money.ownCash = 1000;
-  cCozy.money.cash = 1000;
-  const rFocus = applyCert(cFocus, '厨师证', t0, 0.60);
-  const rCozy = applyCert(cCozy, '厨师证', t0, 0.60);
-  assert.equal(rFocus.passed, true, '心静专注 +12% 考证过率应通过 roll=0.60');
-  assert.equal(rCozy.passed, false, '惬意舒展 +4% 考证过率不足以通过 roll=0.60');
-  assert.match(String(rFocus.moodNote), /心静专注.*\+12%/);
-  assert.match(String(rCozy.moodNote), /惬意舒展.*\+4%/);
+  const rFocus = applyCert(cFocus, '厨师证', t0, 0.58);
+  const rCozy = applyCert(cCozy, '厨师证', t0, 0.58);
+  assert.equal(rFocus.passed, true, '心静专注 +8% 考证过率应通过 roll=0.58');
+  assert.equal(rCozy.passed, false, '惬意舒展 +3% 考证过率不足以通过 roll=0.58');
+  assert.match(String(rFocus.moodNote), /心静专注.*\+8%/);
+  assert.match(String(rCozy.moodNote), /惬意舒展.*\+3%/);
 
   // 5) 下厨品质差异：心静专注(+10%) 优于 惬意舒展(+3%)
   const cookFocus = makeWith({ cozy: 55, focus: 82, pride: 50, fatigue: 18, gloom: 12 }, 72);
@@ -298,7 +298,7 @@ test('2.1.11-4：panel-2.1.11.js 准确区分不同好/坏心情前缀（修复�
   body.ownerDocument = globalThis.document;
 
   try {
-    const mod = await import(`../web/panel-2.2.12.js?v2111=${Date.now()}`);
+    const mod = await import(`../web/panel-3.0.0.js?v2111=${Date.now()}`);
     const panels = mod.default.panels;
     const baseSnap = {
       version: '2.1.11',
@@ -450,9 +450,7 @@ test('2.1.11-5：鸡蛋摊绝不误扣白菜 + 考证精力不足取消退回报
     await world.start(silentHost);
     const vars = world.envPromptVars();
     assert.equal(vars['life.diary'], '', '关闭日记开关后 life.diary 应为空');
-    const writeTool = world.tools().find((t) => t.name === 'life_diary_write');
-    const wRes = await writeTool.handler({ body: '测试关闭后不写入' });
-    assert.match(wRes.text, /已.*关闭/);
+    assert.equal(world.tools().some((t) => t.name === 'life_diary'), false, '关闭日记开关后应隐藏 life_diary 工具');
     const snap = await world.webUi().invoke('now', 'snapshot');
     assert.equal(snap.diaryEnabled, false);
     await world.stop();

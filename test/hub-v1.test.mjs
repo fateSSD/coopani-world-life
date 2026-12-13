@@ -629,7 +629,7 @@ test('Hub v1 身份认领与持久化复用 + 409 LEGACY_UID_CLAIMED 防裂号�
     await w2.start(makeSilentHost());
     assert.equal(readHubAuth(dir2), null);
     assert.equal(existsSync(join(dir2, 'coopanion-hub-auth.json')), false);
-    const mailTool = w2.tools().find((t) => t.name === 'life_mail');
+    const mailTool = { handler: (a = {}) => w2.tools().find((t) => t.name === 'life_social').handler({ kind: 'mail', ...a }) };
     const errOut = await mailTool.handler({ action: 'inbox' });
     assert.match(errOut.text, /已被 Hub v1 认领|LEGACY_UID_CLAIMED|tokens\/reset/);
     await w2.stop();
@@ -841,7 +841,7 @@ test('Hub v1 同城代管委托发单/接单/跨城 403 防护与面板撤单退
 
     // 2) 跨城接单 403 ERRAND_TOWN_MISMATCH
     await ui2.invoke('market', 'snapshot');
-    const farmTool = w2.tools().find((t) => t.name === 'life_farm');
+    const farmTool = { handler: (a = {}) => w2.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     const crossOut = await farmTool.handler({ action: 'accept_errand', errand_id: 'err_cross_2' });
     assert.match(crossOut.text, /同城|跨城|ERRAND_TOWN_MISMATCH/);
 
@@ -868,7 +868,7 @@ test('Hub v1 鱼间私信 life_mail、social.new_message 不自清未读、与�
       botName: '大肥鱼',
     });
     await world.start(makeSilentHost(pushed));
-    const mail = world.tools().find((t) => t.name === 'life_mail');
+    const mail = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_social').handler({ kind: 'mail', ...a }) };
     const ui = world.webUi();
 
     const resOut = await mail.handler({ action: 'residents' });
@@ -1043,7 +1043,7 @@ test('Hub v1 断网降级不崩、清空 hubUrl 平滑退回单机、及无头 D
     // 清空 hubUrl 热更新退回单机
     cfg.hubUrl = '';
     await world.tick();
-    const mailAfterOff = await world.tools().find((t) => t.name === 'life_mail').handler({ action: 'inbox' });
+    const mailAfterOff = await world.tools().find((t) => t.name === 'life_social').handler({ kind: 'mail', action: 'inbox' });
     assert.match(mailAfterOff.text, /还没接入 Hub/);
 
     await world.stop();
@@ -1330,13 +1330,13 @@ test('P0-2/P0-3/P1 综合回归：迁居持久化、已结算订单不重刷、2
     assert.ok(!mock.state.ackedEventIds.includes(302), '未知 inbox 事件不得盲 ACK');
     assert.equal(w.state.money.cash, startCash, '已 settledAt 的历史订单绝不重复入账');
 
-    const dealsTool = w.tools().find((t) => t.name === 'life_deals');
+    const dealsTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_stall').handler({ action: 'deals', ...a }) };
     const dealsOut = await dealsTool.handler({ ack: false });
     assert.match(dealsOut.text, /豆汁儿/, 'life_deals 应展示买家昵称 takerName');
     assert.ok(!dealsOut.text.includes('pet_bj_1'), 'life_deals 不应直接暴露 takerPetId');
 
     // 29 位 Hub ID 前缀/内嵌匹配，且过滤非农牧委托
-    const farmTool = w.tools().find((t) => t.name === 'life_farm');
+    const farmTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     const listOut = await farmTool.handler({ action: 'accept_errand' });
     assert.ok(!listOut.text.includes('送包裹跑腿'), '不得列出非农牧委托');
     const claimLong = await farmTool.handler({ action: 'accept_errand', errand_id: '请接单 编号 err_hub29abcdef1234567890ab' });
@@ -1361,7 +1361,7 @@ test('P0-2/P0-3/P1 综合回归：迁居持久化、已结算订单不重刷、2
     assert.equal(wReboot.town.id, 'beijing', '重启后应延续迁居地 beijing，不可回滚为 lanzhou-reedpond');
 
     // 异城旅伴通过 companions 寻人解锁私信 + 睡眠时禁发信
-    const mail = wReboot.tools().find((t) => t.name === 'life_mail');
+    const mail = { handler: (a = {}) => wReboot.tools().find((t) => t.name === 'life_social').handler({ kind: 'mail', ...a }) };
     const mateSend = await mail.handler({ action: 'send', peer: '雪球旅伴', message: '到北京啦寄张明信片' });
     assert.match(mateSend.text, /雪球旅伴/);
 
@@ -1453,7 +1453,7 @@ test('Life P2 回归：冷启动跨扩展锁、睡眠静默、热切清缓存、
     // 3) 运行期捕获 403 RENAME_REQUIRED / 403 ACCOUNT_BANNED / 401 INVALID_TOKEN，亮红灯并在换新 token 后自愈
     w.state.asleepFrom = '';
     w.state.asleepUntil = '';
-    const mailTool = w.tools().find((t) => t.name === 'life_mail');
+    const mailTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_social').handler({ kind: 'mail', ...a }) };
     nextAuthStatus = 403;
     nextAuthCode = 'RENAME_REQUIRED';
     nextAuthMsg = '请先改名';
@@ -1673,7 +1673,7 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
       source: 'home',
     });
     const baseHarvest = applyHarvest(structuredClone(w.state), 'plot_buff_1', now);
-    const farmTool = w.tools().find((t) => t.name === 'life_farm');
+    const farmTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     await farmTool.handler({ action: 'harvest', plot_id: 'plot_buff_1' });
     const boostedVeg = w.state.pantry.find((p) => p.itemId === 'sweet_potato')?.qty ?? 0;
     assert.equal(boostedVeg, baseHarvest.totalQty + 1, 'crop_yield_bonus=0.1 应从 3 份增产到 4 份');
@@ -1713,7 +1713,7 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
     const baseFish = applyHarvestRanch(structuredClone(w.state), 'pen_fish_buff', now).totalQty;
     assert.ok(baseEgg >= 2, '测试夹具：散养土鸡基准产出应 >= 2');
     assert.ok(baseFish >= 3, '测试夹具：清水草鱼基准产出应 >= 3');
-    const ranchTool = w.tools().find((t) => t.name === 'life_ranch');
+    const ranchTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
     await ranchTool.handler({ action: 'collect', pen_id: 'pen_hen_buff' });
     await ranchTool.handler({ action: 'harvest', pen_id: 'pen_fish_buff' });
     const gotEgg = w.state.pantry.find((p) => p.itemId === 'egg')?.qty ?? 0;
@@ -1759,7 +1759,7 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
 
     // 写日记验证 writing_mood_bonus = 2
     const funBeforeDiary = w.state.vitals.fun;
-    const diaryTool = w.tools().find((t) => t.name === 'life_diary_write');
+    const diaryTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_diary').handler({ action: 'write', ...a }) };
     const diaryRes = await diaryTool.handler({ body: '今天菜园丰收，算清楚了城市物价。' });
     assert.match(diaryRes.text, /写作心情 \+2/);
     assert.equal(w.state.vitals.fun, funBeforeDiary + 2);

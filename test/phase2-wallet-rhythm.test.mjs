@@ -233,7 +233,7 @@ test('TC-P2R-01~08：柔和作息节律倍率严格钳制、紧急生存退避�
     const world = new LifeWorld({ cfg: LIFE_DEFAULTS(), dataDir: dir, botName: 'fish', now: () => new Date('2026-11-26T10:00:00+08:00') });
     const toolNames = world.tools().map((t) => t.name);
     assert.equal(toolNames.includes('life_plan'), false);
-    const rpTool = world.tools().find((t) => t.name === 'life_rhythm_prefer');
+    const rpTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_intent').handler({ topic: 'rhythm', ...a }) };
     assert.ok(rpTool);
     const res = await rpTool.handler({ mode: 'self_rhythm', morning_bias: 'study_learn', preferred_bed_hour: 23 });
     assert.match(res.text, /软偏好权重|无硬锁/);

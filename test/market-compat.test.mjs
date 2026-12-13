@@ -105,8 +105,8 @@ test('旧服明确 404 时以元查摊、挂摊、买货和收款，保留品质
   assert.equal(rows().filter(r => r.source === 'life_buy' && r.amount === 36).length, 1);
   state.orders.push({ id: 'ord_sale', listingId: 'lst_mine', unitPrice: 24, itemName: wo.name,
     takerName: '买家', qty: 1, createdAt: '2026-12-15T03:59:00Z' });
-  await call('life_deals');
-  await call('life_deals');
+  await call('life_stall', { action: 'deals' });
+  await call('life_stall', { action: 'deals' });
   assert.equal(money.ownCash, before - 36 + 24);
   assert.equal(rows().filter(r => r.source === 'life_stall_sale').length, 1);
 });
@@ -180,7 +180,7 @@ test('新服挂牌默认价含税，家庭流水声明另账', async t => {
   const snap = await world.panelInvoke('now', 'snapshot');
   assert.deepEqual(snap.marketQuote, { currency: 'whale', exchangeRate: 1, marketTaxRate: 0.05, sellFeeRate: 0.12 });
   assert.match(result.text, /5% 交易税.*12% 手续费/);
-  assert.match((await call('life_ledger_summary')).text, /鲸联券另账/);
+  assert.match((await call('life_finance', { action: 'summary' })).text, /鲸联券另账/);
 });
 
 test('新服手填低价告知整批结汇保本线', async t => {

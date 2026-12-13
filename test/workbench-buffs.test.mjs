@@ -115,7 +115,7 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
     assert.equal(new Set(WORKBENCH_RECIPES.map((r) => r.id)).size, 56);
   });
 
-  it('4 槽位同槽覆盖不叠加、最多生效 2 槽、离线过期自动清理与合并家具硬上限钳制', () => {
+  it('同互斥键覆盖不叠加、最多生效 4 槽工坊 Buff、离线过期自动清理与合并家具硬上限钳制', () => {
     const t0 = new Date('2026-12-01T10:00:00+08:00');
     const s = freshState(t0);
     s.home.tier = 'villa';
@@ -141,11 +141,13 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       s.homeDecor.placed[`${item.room}.${item.slot}`] = item.id;
     }
 
-    // 放入 4 件作品到作品仓：同槽 2 件(media_read) + 另两槽 2 件(aroma_drink, wear_carry)
+    // 放入 6 件作品到作品仓：同槽 2 件(media_read) + 不同互斥键 4 件(drink/aroma/snack/wear_carry)
     s.workOutputs.push(
       { id: 'w-music-tape', jobId: 'wb_music_lullaby_tape', jobName: '声乐录编台', domain: 'arts', name: '芦花晚风民谣小样磁带', quality: 'common', qualityLabel: '普通', value: 48, count: 2, createdAt: t0.toISOString() },
       { id: 'w-music-symph', jobId: 'wb_music_city_symphony', jobName: '声乐录编台', domain: 'arts', name: '风物采风跨界黑胶典藏唱片', quality: 'exquisite', qualityLabel: '臻品', value: 410, count: 2, createdAt: t0.toISOString() },
       { id: 'w-tea-box', jobId: 'wb_tea_grand_tasting_box', jobName: '茶饮焙香台', domain: 'cooking', name: '节气手冲单品拼配礼盒', quality: 'fine', qualityLabel: '精品', value: 297, count: 1, createdAt: t0.toISOString() },
+      { id: 'w-candle', jobId: 'wb_beeswax_candle', jobName: '茶饮焙香台', domain: 'cooking', name: '苦水玫瑰蜂蜡香薰蜡烛', quality: 'good', qualityLabel: '良品', value: 56, count: 1, createdAt: t0.toISOString() },
+      { id: 'w-cookie', jobId: 'wb_tea_osmanthus_cookie_tin', jobName: '茶饮焙香台', domain: 'cooking', name: '炭焙桂花黄油曲奇铁盒', quality: 'good', qualityLabel: '良品', value: 108, count: 1, createdAt: t0.toISOString() },
       { id: 'w-fan', jobId: 'wb_art_silk_fan', jobName: '丹青画案', domain: 'arts', name: '手绘真丝团扇 / 折扇', quality: 'fine', qualityLabel: '精品', value: 133, count: 1, createdAt: t0.toISOString() },
     );
 
@@ -163,22 +165,25 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
     assert.equal(s.activeItemBuffs[0].buffId, 'wb_music_city_symphony');
     assert.equal(Math.round((s.activeItemBuffs[0].expiresAtMs - t1.getTime()) / 3_600_000), 144);
 
-    // 3. 加用 aroma_drink（节气茶盒 精品 48h -> 72h）-> 共 2 槽
+    // 3. 依次使用 drink + aroma + snack -> 与 media_read 共 4 槽满（异类不互顶）
     const t2 = new Date(t1.getTime() + 60_000);
-    const u3 = applyUseWorkOutput(s, 'w-tea-box', 'consume', t2);
-    assert.equal(u3.ok, true);
+    assert.equal(applyUseWorkOutput(s, 'w-tea-box', 'consume', t2).ok, true);
+    const t2b = new Date(t2.getTime() + 60_000);
+    assert.equal(applyUseWorkOutput(s, 'w-candle', 'consume', t2b).ok, true);
+    const t2c = new Date(t2b.getTime() + 60_000);
+    assert.equal(applyUseWorkOutput(s, 'w-cookie', 'consume', t2c).ok, true);
     assert.equal(s.activeItemBuffs.length, MAX_ACTIVE_ITEM_BUFFS);
 
     // 校验合并后全局硬上限：哪怕满家具 + 高品制品，仍然严卡 0.30 / 0.30 / 0.25 / 0.22
-    const mergedPass = computeEffectivePassives(s.homeDecor, s.activeItemBuffs, t2.getTime());
+    const mergedPass = computeEffectivePassives(s.homeDecor, s.activeItemBuffs, t2c.getTime());
     assert.ok(mergedPass.decayRelief <= 0.30);
     assert.ok(mergedPass.nightDecayRelief <= 0.30);
     assert.ok(mergedPass.loadRelief <= 0.30);
     assert.ok(mergedPass.knowledgeEfficiency <= 0.25);
     assert.ok(mergedPass.craftQualityBonus <= 0.22);
 
-    // 4. 再穿戴第 3 槽 wear_carry（真丝团扇）-> 淘汰最早的 media_read（w-music-symph），仍保持 <= 2 槽
-    const t3 = new Date(t2.getTime() + 60_000);
+    // 4. 再穿戴第 5 个不同类制品 wear_carry（真丝团扇）-> 淘汰最早的 media_read（w-music-symph），仍保持 <= 4 槽
+    const t3 = new Date(t2c.getTime() + 60_000);
     const u4 = applyUseWorkOutput(s, 'w-fan', 'equip_buff', t3);
     assert.equal(u4.ok, true);
     assert.equal(s.activeItemBuffs.length, MAX_ACTIVE_ITEM_BUFFS);
@@ -192,9 +197,9 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
     assert.equal(stallBlocked.ok, false);
     assert.ok((stallBlocked.reason || '').includes('展示柜'));
 
-    // 6. 存档容错 + 离线推演 80 小时后，过期的 72h Buff 自动清除
+    // 6. 存档容错 + 离线推演 80 小时后，过期的 Buff 自动清除
     const reloaded = normalize(JSON.parse(JSON.stringify(s)), t3);
-    assert.equal(reloaded.activeItemBuffs.length, 2);
+    assert.equal(reloaded.activeItemBuffs.length, 4);
     const tLater = new Date(t3.getTime() + 80 * 3_600_000);
     advance(reloaded, tLater, { phase: 'home' });
     assert.equal(reloaded.activeItemBuffs.length, 0);
@@ -219,7 +224,7 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       const tools = new Map(world.tools().map((t) => [t.name, t]));
       const cookTool = tools.get('life_cook');
       const useTool = tools.get('life_item_use');
-      const learnTool = tools.get('life_learn');
+      const learnTool = { handler: (a = {}) => tools.get('life_growth').handler({ kind: 'learn', ...a }) };
       assert.ok(useTool, '应注册 life_item_use 工具');
 
       // 买声乐麦克风、吉他音箱并上两堂艺术课（每节 60 分钟限时下课，累计 arts = 24 >= 15），分别做便携磁带与非便携独奏谱进作品仓
@@ -265,7 +270,7 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       assert.ok(portableOk.text.includes(`夜间衰减 -${expected}%`));
 
       // 无头 DOM 验证面板 now / career（含 8 页签与 music_studio/art_atelier）/ library 新功能提示
-      const modUrl = new URL(`../web/panel-2.2.12.js?t=${Date.now()}`, import.meta.url).href;
+      const modUrl = new URL(`../web/panel-3.0.0.js?t=${Date.now()}`, import.meta.url).href;
       const g = globalThis;
       const prevWin = g.window;
       const prevDoc = g.document;

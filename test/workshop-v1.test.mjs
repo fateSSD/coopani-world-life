@@ -442,7 +442,7 @@ test('5. 运行时融合、双账户 ownCash 锁定、零坏档降级与 +0 Toke
     // 启用工坊包前后的精确 Token 对比（同一实例、同一条街、同一时刻，严格验纯增量 = 0）
     let curTime = new Date('2026-12-06T11:00:00+08:00');
     const w = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', workshopCatalogUrl: '' },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', workshopCatalogUrl: '', allowModelManageMedia: true },
       dataDir: dirMod,
       botName: '大肥鱼',
       now: () => curTime,
@@ -461,7 +461,7 @@ test('5. 运行时融合、双账户 ownCash 锁定、零坏档降级与 +0 Toke
 
     // 验证 +0 工具、+0 常驻 Token
     const t1 = w.tools();
-    assert.equal(t1.length, 36);
+    assert.equal(t1.length, 18);
     assert.equal(t1.length, t0.length);
     const p1 = JSON.stringify(t1.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
     assert.equal(estTokens(p1), estTokens(p0), 'toolsPayload Token 必须零增长');
@@ -608,7 +608,7 @@ test('6. 面板 UI 稳态与无「芦花塘」/零遥控按钮审计', async () 
 
   try {
     const w = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', workshopCatalogUrl: '' },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', workshopCatalogUrl: '', allowModelManageMedia: true },
       dataDir: tmp,
       botName: 'Chloe',
     });
@@ -621,7 +621,7 @@ test('6. 面板 UI 稳态与无「芦花塘」/零遥控按钮审计', async () 
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-2.2.12.js?ws=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.0.0.js?ws=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const extRoot = doc.createElement('div');
@@ -838,7 +838,7 @@ test('7. 二审 P0/P1/P2 回归：内置 101 职业完整结算、安全边界�
 
     // LifeWorld: importZip rejects raw.filePath; togglePack preserves libraryPayload & clears ghost mod job + archives WorkOutputItem.jobId
     const w = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', workshopCatalogUrl: '' },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', workshopCatalogUrl: '', allowModelManageMedia: true },
       dataDir: tmp,
       botName: 'Chloe',
     });

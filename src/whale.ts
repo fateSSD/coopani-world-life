@@ -33,6 +33,83 @@ export interface BankInfo {
   barometer: Barometer;
 }
 
+export interface ShopRestockRollbackWorkOutput {
+  jobId: string;
+  jobName: string;
+  domain: string;
+  name: string;
+  quality: string;
+  qualityLabel: string;
+  makerName?: string;
+  count: number;
+  value: number;
+  createdAt: string;
+}
+
+export interface ShopRestockRollbackPantry {
+  itemId?: string;
+  kind?: string;
+  name: string;
+  qty: number;
+  origin: 'home-grown' | 'ranch';
+  freshVeg: boolean;
+  unitCost: number;
+  acquiredAt: string;
+}
+
+export interface ShopRestockRollbackDish {
+  recipeId: string;
+  name: string;
+  qty: number;
+  unitCost: number;
+  foodGain: number;
+  funGain: number;
+  energyGain?: number;
+  cleanGain?: number;
+  tier: 'simple' | 'chef' | 'feast';
+  quality?: 'common' | 'good' | 'fine' | 'exquisite';
+  qualityLabel?: string;
+  cookedAt: string;
+}
+
+export interface PendingShopRestock {
+  owner: string;
+  key: string;
+  shopId: string;
+  itemId?: string;
+  itemName: string;
+  itemKind: string;
+  stock: number;
+  unitPrice: number;
+  payload: {
+    itemId?: string;
+    itemName: string;
+    itemKind: string;
+    quality: string;
+    unitPrice: number;
+    stock: number;
+    stockDelta?: number;
+    portable?: boolean;
+    meta?: Record<string, unknown>;
+  };
+  prepCost?: number;
+  energyCost?: number;
+  rollback?: {
+    workOutputs?: ShopRestockRollbackWorkOutput[];
+    pantry?: ShopRestockRollbackPantry[];
+    cookedDishes?: ShopRestockRollbackDish[];
+    prepCost?: number;
+    energyCost?: number;
+  };
+}
+
+export interface PendingShopRemove {
+  owner: string;
+  key: string;
+  shopId: string;
+  itemId: string;
+}
+
 export interface WhaleState {
   window?: { day: string; count: number; last: number; misses: number; ignoredToday: number; stallId: string };
   diary?: { day: string; lines: { trip: boolean; text: string }[] };
@@ -42,7 +119,9 @@ export interface WhaleState {
   // 本地只保留需要重放的请求，任何余额与定存信息均以 Hub 为准。
   pending?: { owner: string; key: string; path: string; body: Record<string, unknown> };
   purchase?: { owner: string; key: string; stallId: string; qty: number; currency?: MarketCurrency;
-    reservedOwn?: number; makerName?: string; quality?: string };
+    shopId?: string; reservedOwn?: number; makerName?: string; quality?: string };
+  shopRestock?: PendingShopRestock;
+  shopRemove?: PendingShopRemove;
 }
 
 export type MarketCurrency = 'whale' | 'legacy';
@@ -100,8 +179,91 @@ export function normWhale(raw: unknown): WhaleState | undefined {
       out.purchase = { ...common, currency: 'legacy', reservedOwn: t.reservedOwn,
         makerName: marketName(t.makerName), quality: marketQuality(t.quality) };
     } else if (t.currency === 'whale' || t.currency === undefined) {
-      out.purchase = { ...common, currency: 'whale' };
+      out.purchase = { ...common, currency: 'whale', ...(str(t.shopId) ? { shopId: t.shopId } : {}) };
     }
+  }
+  const sr = raw.shopRestock;
+  if (
+    record(sr)
+    && str(sr.owner)
+    && str(sr.key)
+    && str(sr.shopId)
+    && str(sr.itemName)
+    && str(sr.itemKind)
+    && nat(sr.stock)
+    && nat(sr.unitPrice)
+    && record(sr.payload)
+    && str(sr.payload.itemName)
+    && str(sr.payload.itemKind)
+    && str(sr.payload.quality)
+    && nat(sr.payload.unitPrice)
+    && nat(sr.payload.stock)
+  ) {
+    const payload: PendingShopRestock['payload'] = {
+      ...(str(sr.payload.itemId) ? { itemId: sr.payload.itemId } : {}),
+      itemName: sr.payload.itemName,
+      itemKind: sr.payload.itemKind,
+      quality: sr.payload.quality,
+      unitPrice: sr.payload.unitPrice,
+      stock: sr.payload.stock,
+      ...(typeof sr.payload.stockDelta === 'number' && Number.isInteger(sr.payload.stockDelta) ? { stockDelta: sr.payload.stockDelta } : {}),
+      ...(typeof sr.payload.portable === 'boolean' ? { portable: sr.payload.portable } : {}),
+      ...(record(sr.payload.meta) ? { meta: { ...sr.payload.meta } } : {}),
+    };
+    const nextSr: PendingShopRestock = {
+      owner: sr.owner,
+      key: sr.key,
+      shopId: sr.shopId,
+      ...(str(sr.itemId) ? { itemId: sr.itemId } : {}),
+      itemName: sr.itemName,
+      itemKind: sr.itemKind,
+      stock: sr.stock,
+      unitPrice: sr.unitPrice,
+      payload,
+      ...(nat(sr.prepCost) && sr.prepCost > 0 ? { prepCost: sr.prepCost } : {}),
+      ...(nat(sr.energyCost) && sr.energyCost > 0 ? { energyCost: sr.energyCost } : {}),
+    };
+    if (record(sr.rollback)) {
+      const rb: NonNullable<PendingShopRestock['rollback']> = {};
+      if (Array.isArray(sr.rollback.workOutputs)) {
+        rb.workOutputs = sr.rollback.workOutputs.filter((x): x is ShopRestockRollbackWorkOutput =>
+          record(x) && str(x.jobId) && str(x.jobName) && str(x.domain) && str(x.name)
+          && str(x.quality) && str(x.qualityLabel) && nat(x.count) && x.count > 0 && typeof x.value === 'number' && str(x.createdAt));
+      }
+      if (Array.isArray(sr.rollback.pantry)) {
+        rb.pantry = sr.rollback.pantry.flatMap((x): ShopRestockRollbackPantry[] => {
+          if (
+            !record(x) || !str(x.name) || !nat(x.qty) || x.qty <= 0
+            || (x.origin !== 'home-grown' && x.origin !== 'ranch')
+            || typeof x.freshVeg !== 'boolean' || typeof x.unitCost !== 'number' || !str(x.acquiredAt)
+          ) return [];
+          return [{
+            ...(str(x.itemId) ? { itemId: x.itemId } : {}),
+            ...(str(x.kind) ? { kind: x.kind } : {}),
+            name: x.name,
+            qty: x.qty,
+            origin: x.origin,
+            freshVeg: x.freshVeg,
+            unitCost: x.unitCost,
+            acquiredAt: x.acquiredAt,
+          }];
+        });
+      }
+      if (Array.isArray(sr.rollback.cookedDishes)) {
+        rb.cookedDishes = sr.rollback.cookedDishes.filter((x): x is ShopRestockRollbackDish =>
+          record(x) && str(x.recipeId) && str(x.name) && nat(x.qty) && x.qty > 0
+          && typeof x.unitCost === 'number' && typeof x.foodGain === 'number' && typeof x.funGain === 'number'
+          && (x.tier === 'simple' || x.tier === 'chef' || x.tier === 'feast') && str(x.cookedAt));
+      }
+      if (nat(sr.rollback.prepCost) && sr.rollback.prepCost > 0) rb.prepCost = sr.rollback.prepCost;
+      if (nat(sr.rollback.energyCost) && sr.rollback.energyCost > 0) rb.energyCost = sr.rollback.energyCost;
+      nextSr.rollback = rb;
+    }
+    out.shopRestock = nextSr;
+  }
+  const srm = raw.shopRemove;
+  if (record(srm) && str(srm.owner) && str(srm.key) && str(srm.shopId) && str(srm.itemId)) {
+    out.shopRemove = { owner: srm.owner, key: srm.key, shopId: srm.shopId, itemId: srm.itemId };
   }
   return out;
 }
@@ -140,37 +302,45 @@ export function mondayKey(now: Date): string {
 export function barometerCard(info: BankInfo, town: string): UiSlotCardPayload {
   const b = info.barometer;
   return {
-    modId: 'life.whale', slot: 'ledger_asset_extra', order: 0, readOnly: true,
-    title: '鲸联储晴雨表', badgeText: `🪙 ${info.balance} 鲸`,
+    modId: 'life.whale', slot: 'overview_widgets', order: 0, readOnly: true,
+    title: '鲸联储晴雨表', badgeText: `全服流通：${b.circulatingSupply} 鲸`,
     blocks: [{ type: 'kv', items: [
+      { label: '我的鲸联券', value: `${info.balance} 鲸` },
       { label: '今日牌价', value: `1 ¥ = ${b.exchangeRate.toFixed(2)} 鲸 · 购汇 ${pct(b.buyFeeRate)} · 结汇 ${pct(b.sellFeeRate)}` },
       { label: '定存利率', value: rates(b) },
       { label: '物价指数（基准 100）', value: `${b.cpiIndex}（日变动 ${b.cpiDeltaPct > 0 ? '+' : ''}${b.cpiDeltaPct}%）· ${b.marketTemp}` },
       { label: '昨日全服成交', value: `${b.yesterdayGmv} 鲸 · ${b.yesterdayCount} 笔` },
-      { label: '流通鲸联券', value: `${b.circulatingSupply} 鲸` },
+      { label: '全服流通', value: `${b.circulatingSupply} 鲸` },
       { label: '鲸联储国库', value: `${b.centralTreasury} 鲸 · 托底 ${b.buybackRatePct}%` },
       { label: `${b.townName || town}城邦金库`, value: `${b.townTreasury} 鲸` },
     ] }],
   };
 }
 
-export type WindowScene = 'commute_end' | 'market_visit' | 'pre_study' | 'pre_trip' | 'stroll';
+export type WindowScene = 'commute_end' | 'market_visit' | 'pre_study' | 'pre_trip' | 'stroll' | 'mood_heal';
 export interface WindowPick {
   whaleBalance: number;
   minLocalPrice: number | null;
   card: null | {
     stallId: string; category: string; itemName: string; makerName: string; sellerPetId: string; townId: string;
     price: number; stock: number; quality: string; portable: boolean; buffSlot: string;
+    source?: 'stall' | 'shop';
+    shopId?: string;
+    shopName?: string;
+    shopType?: string;
+    shopTypeName?: string;
+    itemId?: string;
+    itemKind?: string;
   };
 }
 
 export function windowSlots(scene: WindowScene, now: Date, state: WhaleState, muted: boolean, buffs?: ActiveItemBuff[]) {
-  if (muted || !['commute_end', 'market_visit', 'pre_study', 'pre_trip', 'stroll'].includes(scene)) return null;
+  if (muted || !['commute_end', 'market_visit', 'pre_study', 'pre_trip', 'stroll', 'mood_heal'].includes(scene)) return null;
   const w = state.window;
   if (w && (now.getTime() - w.last < (w.misses >= 3 ? 12 : 4) * 3600000
     || (w.day === dayOf(now) && (w.count >= 3 || w.ignoredToday >= 2)))) return null;
-  const live = pruneExpiredItemBuffs(buffs, now.getTime());
-  if (live.length >= 2) return null;
+  const live = pruneExpiredItemBuffs(buffs, now.getTime()).filter((b) => b.slot !== 'main_meal');
+  if (live.length >= 2 && scene !== 'mood_heal') return null;
   return live.filter(b => b.expiresAtMs - now.getTime() > 3600000).map(b => b.slot);
 }
 
@@ -195,19 +365,28 @@ export function windowText(scene: WindowScene, pick: WindowPick, summary: string
   const c = pick.card!;
   const name = Array.from(marketName(c.makerName)).slice(0, 6).join('');
   const item = marketName(c.itemName);
+  const qLabel = OUTPUT_QUALITY_META[marketQuality(c.quality)].label;
+  // test/token-budget.test.mjs 按 Unicode 码点估算。保留完整编号、金额和品质。
+  const fits = (s: string) => Array.from(s).reduce((n, ch) => n + (ch.codePointAt(0)! > 127 ? 0.7 : 0.28), 0) <= 70;
+  if (c.source === 'shop' && c.shopName) {
+    const sName = Array.from(marketName(c.shopName)).slice(0, 8).join('');
+    const kindHint = c.itemKind === 'lounge_ticket' ? '夜色驻留' : c.itemKind === 'main_meal' ? '热菜正餐' : summary;
+    const shopFull = `[鱼的小店] 路过「${sName}」（${name}），摆着${qLabel}「${item}」（${kindHint}），${c.price}鲸（余${pick.whaleBalance}鲸），号 ${c.itemId ?? c.stallId}`;
+    if (fits(shopFull)) return shopFull;
+    return `[鱼的小店]「${sName}」${qLabel}「${item}」${c.price}鲸 余${pick.whaleBalance}鲸 ${c.itemId ?? c.stallId}`;
+  }
   const intro = scene === 'pre_study' ? `路过「${name}」摊位，摆着`
     : scene === 'commute_end' ? `收工经过「${name}」小摊，玻璃罐里新摆了`
     : scene === 'pre_trip' ? `街口「${name}」摊上有便携的`
+    : scene === 'mood_heal' ? `疲惫时路过「${name}」小摊，热腾腾地摆着`
     : `傍晚逛过「${name}」摊前，架上还留着`;
-  const tail = `${OUTPUT_QUALITY_META[marketQuality(c.quality)].label}「${item}」（${summary}），${c.price} 鲸（余 ${pick.whaleBalance} 鲸），摊位号 ${c.stallId}。`;
+  const tail = `${qLabel}「${item}」（${summary}），${c.price} 鲸（余 ${pick.whaleBalance} 鲸），摊位号 ${c.stallId}。`;
   const full = `[鱼市街] ${intro}${tail}`;
-  // test/token-budget.test.mjs 按 Unicode 码点估算。保留完整摊位号、金额和品质。
-  const fits = (s: string) => Array.from(s).reduce((n, ch) => n + (ch.codePointAt(0)! > 127 ? 0.7 : 0.28), 0) <= 70;
   if (fits(full)) return full;
   const compact = `[鱼市街]「${name}」${tail}`;
   if (fits(compact)) return compact;
   const short = Array.from(summary).slice(0, 12).join('');
-  return `[鱼市街]「${name}」${OUTPUT_QUALITY_META[marketQuality(c.quality)].label}「${item}」${short} ${c.price}鲸 余${pick.whaleBalance}鲸 ${c.stallId}`;
+  return `[鱼市街]「${name}」${qLabel}「${item}」${short} ${c.price}鲸 余${pick.whaleBalance}鲸 ${c.stallId}`;
 }
 
 export function addDiaryLine(state: WhaleState, now: Date, trip: boolean, text: string) {
@@ -235,6 +414,9 @@ export function queueReceipts(state: WhaleState, events: HubInboxEvent[], townNa
     } else if (ev.eventType === 'market.item_used') {
       queue.push({ key: `stall_used:${p.orderId}`, batch: false,
         text: `[鱼市街回音] 之前买走你${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」的「${buyer}」，今天把这件手作拆开用上了。` });
+    } else if (ev.eventType === 'shop.order_created') {
+      queue.push({ key: `shop_sold:${p.orderId}`, batch: false,
+        text: `[鱼的小店] 「${buyer}」进「${marketName(p.shopName)}」买了${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」×${p.qty}，实收 ${p.netAmount} 鲸（5%税 ${p.taxAmount} 鲸${p.isRegular ? `，老熟客第 ${p.stampCount} 次` : `，集章 ${p.stampCount} 次`}）。` });
     }
     state.received = ev.id;
   }

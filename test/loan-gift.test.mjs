@@ -111,8 +111,8 @@ test('芦花塘信用社：动态额度、微息提前还款与 journey 防套�
       now: () => now,
     });
     await world.start(makeHost(events));
-    const loanTool = world.tools().find((t) => t.name === 'life_loan');
-    assert.ok(loanTool, '必须注册 life_loan 工具');
+    const loanTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_finance').handler(a) };
+    assert.ok(world.tools().some((t) => t.name === 'life_finance'), '必须注册 life_finance 工具');
 
     const statRes = await loanTool.handler({ action: 'status' });
     assert.match(statRes.text, /授信上限 1600 元/);
@@ -176,7 +176,7 @@ test('到期保底 80 元与逾期闭环：冻结新借、travelAllowance 归 0�
       now: () => now,
     });
     await world.start(makeHost(events));
-    const loanTool = world.tools().find((t) => t.name === 'life_loan');
+    const loanTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_finance').handler(a) };
 
     // 城中村上限 300，借 200 元 7 天应急（现现金 300）
     await loanTool.handler({ action: 'borrow', amount: 200, term_days: 7, purpose: '买种子与吃饭' });
@@ -210,7 +210,7 @@ test('到期保底 80 元与逾期闭环：冻结新借、travelAllowance 归 0�
     assert.ok(events.some((e) => e.type === 'life.loan' && e.trigger === 'flush'), '逾期应推送 life.loan flush 事件');
 
     // 逾期期间尝试新借必须被冻结
-    const loanTool2 = w2.tools().find((t) => t.name === 'life_loan');
+    const loanTool2 = { handler: (a = {}) => w2.tools().find((t) => t.name === 'life_finance').handler(a) };
     const frozenRes = await loanTool2.handler({ action: 'borrow', amount: 50, term_days: 7, purpose: '再借' });
     assert.match(frozenRes.text, /已暂停新借/);
 
@@ -301,7 +301,7 @@ test('还款：省略 amount 钱不够时预留 80 元底钱尽量先还；指�
     new StateStore(dir).save(wSt);
     const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼', now: () => now });
     await w.start(makeHost());
-    const loanTool = w.tools().find((t) => t.name === 'life_loan');
+    const loanTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_finance').handler(a) };
     const repToolRes = await loanTool.handler({ action: 'repay', amount: 150 });
     assert.match(repToolRes.text, /本次原本计划还 150 元，按手头现金先还了 100 元/);
     assert.match(repToolRes.text, /名下还剩待还 200 元/);

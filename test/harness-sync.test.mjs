@@ -26,10 +26,10 @@ test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单�
   try {
     const worldDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
     const defTools = worldDef.tools();
-    assert.equal(defTools.length, 36, '默认配置工具数应为 36');
-    assert.equal(defTools.some((t) => t.name === 'life_library' || t.name === 'life_prompt_modules'), false, '默认应隐藏模型端素材库与提示词模块管理');
+    assert.equal(defTools.length, 15, '默认配置工具数应为 15（<=18）');
+    assert.equal(defTools.some((t) => t.name === 'life_library' || t.name === 'life_prompt_modules' || t.name === 'life_workshop_catalog'), false, '默认应隐藏模型端素材库与提示词模块管理');
 
-    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true }, dataDir: dir, botName: '大肥鱼' });
+    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true, hubUrl: 'https://hub.example.test' }, dataDir: dir, botName: '大肥鱼' });
     const tools = world.tools();
 
     assert.equal(LIFE_DESCRIBE.tools.length, tools.length, '工具数量不一致');

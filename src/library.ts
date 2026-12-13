@@ -523,6 +523,24 @@ export class ImageLibrary {
     return picked;
   }
 
+  formatOutfitText(outfitHint?: string | null): string {
+    const raw = String(outfitHint ?? '').trim();
+    if (!raw) return '';
+    const outfits = this.matchOutfitEntries(raw);
+    if (outfits.length > 0) {
+      const pieces = outfits.map((o) => (o.appearance ? `${o.name}（${o.appearance}）` : o.name));
+      const seenExtra = new Set<string>();
+      for (const tok of splitOutfitTokens(raw)) {
+        if (!seenExtra.has(tok) && !outfitTokenCovered(tok, outfits)) {
+          seenExtra.add(tok);
+          pieces.push(tok);
+        }
+      }
+      return pieces.join('＋');
+    }
+    return raw;
+  }
+
   composeVisualPrompt(act: {
     label: string;
     scene?: string | null;
@@ -536,20 +554,8 @@ export class ImageLibrary {
       parts.push(m?.appearance ? `场景：${label}（${m.appearance}）` : `场景：${label}`);
     }
     if (act.outfitHint) {
-      const outfits = this.matchOutfitEntries(act.outfitHint);
-      if (outfits.length > 0) {
-        const pieces = outfits.map((o) => (o.appearance ? `${o.name}（${o.appearance}）` : o.name));
-        const seenExtra = new Set<string>();
-        for (const tok of splitOutfitTokens(act.outfitHint)) {
-          if (!seenExtra.has(tok) && !outfitTokenCovered(tok, outfits)) {
-            seenExtra.add(tok);
-            pieces.push(tok);
-          }
-        }
-        parts.push(`穿着：${pieces.join('＋')}`);
-      } else {
-        parts.push(`穿着：${act.outfitHint}`);
-      }
+      const wear = this.formatOutfitText(act.outfitHint);
+      if (wear) parts.push(`穿着：${wear}`);
     }
     if (act.props) {
       const m = this.matchByHint('props', act.props);

@@ -125,11 +125,39 @@ import {
   type WorkbenchStation, type WorkbenchRecipeDef, type WorkbenchEvalResult, type ItemUseMode,
 } from './recipes.ts';
 import {
-  ITEM_BUFF_SLOT_LABEL, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
-  applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, normActiveItemBuffs,
-  pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveJobOutputEffect, scaleItemMoodDelta,
-  type ActiveItemBuff, type ComputedEffectivePassives, type ItemBuffSlot, type WorkbenchItemEffect,
+  ITEM_BUFF_SLOT_LABEL, ITEM_BUFF_STACK_LABEL, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
+  applyActiveItemBuff, buildMainMealBuffSpec, computeEffectivePassives, formatEffectSummary,
+  inferItemBuffStackKey, itemBuffSlotDisplayLabel, normActiveItemBuffs,
+  pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveItemBuffStackKey, resolveJobOutputEffect, scaleItemMoodDelta,
+  type ActiveItemBuff, type ComputedEffectivePassives, type ItemBuffSlot, type ItemBuffStackKey, type MealFlavorFamily, type WorkbenchItemEffect,
 } from './item-effects.ts';
+import {
+  defaultCoreProficiency, defaultDlcEstateState, hibernateDlcEstate, isDlcEstateFrozen,
+  normCoreProficiency, normDlcEstateState, resumeDlcEstate, syncDlcEstateToggle,
+  computeCoreProficiencyLevel, addCoreProficiency,
+  type CoreProficiency, type CoreProficiencyLevelInfo, type DlcCuisineProgress, type DlcEstateHostState, type DlcEstateState,
+  type DlcLeaseAnchor, type DlcNpcSalesLedger, type DlcShopState, type DlcStaffContract,
+} from './dlc-estate.ts';
+import {
+  CUISINES, DLC_CUISINE_RECIPES, RESPEC_CUISINE_COST, RESPEC_COOLDOWN_DAYS, SECONDARY_FEAST_MASTERY_REQ,
+  applyRespecCuisine, applySelectCuisine, buildCuisineBrowseIndex, buildCuisineCategorySummary,
+  evaluateCuisineUnlock, findCuisine, getActiveRecipePool, getRecipeCuisineId, recordCuisineCookMastery,
+  type CuisineDef, type CuisineId, type CuisineUnlockEval,
+} from './cuisines.ts';
+import {
+  ANIMAL_CLINIC_FEE_CAP, ANIMAL_IMMUNE_DAYS, ANIMAL_NEGLECT_HOURS, ANIMAL_SICK_YIELD_MULT,
+  ANNUAL_LEASE_DISCOUNT, FARM_ANNUAL_DEPOSIT, FARM_ANNUAL_MONTHLY_RENT,
+  NPC_DAILY_MAX_ITEMS, NPC_DAILY_MAX_REVENUE, NPC_DAILY_MAX_TRADES, NPC_QUOTA_FULL_MESSAGE,
+  NPC_RAW_DISCOUNT_MAX, NPC_RAW_DISCOUNT_MIN, NPC_RAW_DISCOUNT_RATE,
+  PUBLIC_RANCH_SLOT_DEPOSIT, PUBLIC_RANCH_SLOT_ID, PUBLIC_RANCH_SLOT_MONTHLY,
+  RANCH_ANNUAL_DEPOSIT, RANCH_ANNUAL_MONTHLY_RENT, STAFF_HALF_MONTH_DAYS, STAFF_HALF_MONTH_PAY,
+  TRIP_CARETAKER_DAILY_FEE, animalClinicFee, applyDismissDlcStaff, applyDlcLease, applyDlcUnlease,
+  applyHireDlcStaff, applySellPantryToNpc, applyTreatAnimal, checkNpcSalesLimit, getActiveDlcLease,
+  getNpcSalesQuota, isPenImmune, quoteNpcRawBuyback, rawItemSuggestedRetail, recordNpcRawSale,
+  settleDlcEstateDaily, type EstateHostState, type NpcSalesQuotaView, type SettleDlcEstateResult,
+} from './estate-farming.ts';
+export * from './fish-shop.ts';
+export { applyMainMealEffectOnEat } from './recipes.ts';
 import {
   creditWallet, debitWallet, migrateWallet, reconcileExternalCashMutation, resolveWalletDebit, resolveWalletRefund,
   round2, syncCashMirror,
@@ -176,7 +204,7 @@ export type {
   PendingFarmErrand, NeighborErrandQuote, PendingFarmWork,
   RecipeDef, RecipeIngredientReq, RecipeEvalResult, CareerOverview,
   WorkbenchStation, WorkbenchRecipeDef, WorkbenchEvalResult, ItemUseMode,
-  ActiveItemBuff, ComputedEffectivePassives, ItemBuffSlot, WorkbenchItemEffect,
+  ActiveItemBuff, ComputedEffectivePassives, ItemBuffSlot, ItemBuffStackKey, WorkbenchItemEffect,
   MoneyState, PendingPaymentRecord, NoticeBoardItem, NoticeCategory, LedgerRecordV2,
   CourseDef, CourseTier, KnowledgeDomain, KnowledgeSystemState,
   MoodFacets, ActivityBiasTag, RhythmMode, RhythmPrefs,
@@ -212,9 +240,9 @@ export {
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi,
   buildCareerOverview,
-  ITEM_BUFF_SLOT_LABEL, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
-  applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, normActiveItemBuffs,
-  pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveJobOutputEffect, scaleItemMoodDelta,
+  ITEM_BUFF_SLOT_LABEL, ITEM_BUFF_STACK_LABEL, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
+  applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, inferItemBuffStackKey, itemBuffSlotDisplayLabel, normActiveItemBuffs,
+  pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveItemBuffStackKey, resolveJobOutputEffect, scaleItemMoodDelta,
   evaluateJobEligibility, partitionAndSortJobs, formatJobEligibilityList, jobCycleSpecOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL,
@@ -277,7 +305,9 @@ export function moodSummary(state: LifeState, now: Date): MoodEffectSummary {
   const goodCount = active.filter((m) => m.kind === 'good').length;
   const badCount = active.filter((m) => m.kind === 'bad').length;
   const facets = state.moodFacets ?? defaultMoodFacets();
-  const resolved = resolveMoodProfile(facets, state.mood, goodCount, badCount);
+  const resolved = resolveMoodProfile(facets, state.mood, goodCount, badCount, {
+    afterglowActive: isAfterglowActive(state, now),
+  });
   return {
     ...resolved,
     goodCount,
@@ -650,6 +680,8 @@ export interface ActiveTask {
   mood?: { text: string; kind: 'good' | 'bad'; hours: number };
   /** 覆盖动作默认场景（例如旅途住店洗澡时为「酒店浴室」而非「家里浴室」）。 */
   scene?: string;
+  /** 开吃时饱腹是否已近满格（>=98）；供 smoke 等满饱连吃场景区分提前收工语义。 */
+  startedFull?: boolean;
 }
 
 /** G 类轻载具/司机连续接单时段（§4.15）。 */
@@ -868,8 +900,18 @@ export interface LifeState {
   homeDecor?: HomeDecorState;
   /** 差异化工作周期结算奖金进度（v2.1）。 */
   jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
-  /** 工坊/出工制品触发的临时生活 Buff（四槽位不叠加，最多同时生效 2 个）。 */
+  /** 工坊/出工制品触发的临时生活 Buff（四槽位不叠加，最多同时生效 2 个工坊槽 + 1 个独立 main_meal 槽）。 */
   activeItemBuffs?: ActiveItemBuff[];
+  /** 一期庄园下沉本体的抽象农牧熟练度（卸载/关闭扩展后仍保留）。 */
+  coreProficiency?: CoreProficiency;
+  /** 一期庄园内置可开关扩展状态与 frozen_at 冬眠快照。 */
+  dlcEstate?: DlcEstateState;
+  /** 第三空间微醺/余韵态过期时间戳（ISO）。 */
+  afterglowUntil?: string;
+  /** 微醺/余韵触发来源描述（如爵士夜场/清吧）。 */
+  afterglowSource?: string;
+  /** 当日最近一次明确换装/出镜穿搭记忆（用于与 Journey 双向同步）。 */
+  currentOutfit?: { hint: string; text?: string; dateKey: string; updatedAt: string };
   /** 工坊外部扩展状态隔离存储（v2.0）。 */
   modData?: Record<string, unknown>;
 }
@@ -972,6 +1014,31 @@ export const CRITICAL = 15;
 export const MAX_CATCHUP_HOURS = 7 * 24;
 /** 触发离线补睡（跨过至少一夜或整天）时，其余四条需求的离线保底地板（不低于离线前原值）。 */
 export const OFFLINE_VITAL_FLOOR = 30;
+/** 白天长时段离线（无睡眠记录且离开至少 N 小时）时，五维统一保底地板的时长门槛。 */
+export const OFFLINE_DAY_FLOOR_MIN_HOURS = 4;
+
+/** 纯果腹类进食动作：饱腹 >= 98 时直接拦下，避免饱了还硬吃。 */
+const PURE_EAT_GUARD_ACTS = new Set(['eat', 'instant', 'supper']);
+/** 进食期间饱腹一旦回满 100 且已推进 >= 5 分钟（且开吃前非满饱），自动提前收尾。 */
+const AUTO_FINISH_EAT_ACTS = new Set(['eat', 'instant', 'supper', 'feast', 'cook', 'eat_dish']);
+/** 日常生活琐事对应的主需求维度：对应维度 >= 80 时中途打断不挂扫兴负面情绪。 */
+const DAILY_CHORE_VITAL_TARGETS: Record<string, VitalKey[]> = {
+  eat: ['food'],
+  feast: ['food'],
+  instant: ['food'],
+  cook: ['food'],
+  supper: ['food'],
+  tea: ['food'],
+  eat_dish: ['food'],
+  wash: ['clean'],
+  tidy: ['clean'],
+  sleep: ['energy'],
+  nap: ['energy'],
+  rest: ['energy'],
+  chat: ['social'],
+  sunbathe: ['fun'],
+  pond: ['fun'],
+};
 
 /**
  * 「夜里」从几点算到几点（本地时间）。
@@ -1403,7 +1470,7 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       ...(o.archived === true ? { archived: true } : {}),
     });
   }
-  return out.slice(-40);
+  return out;
 }
 
 export function addWorkOutput(
@@ -1425,7 +1492,6 @@ export function addWorkOutput(
     count: 1,
   };
   list.push(created);
-  if (list.length > 40) list.splice(0, list.length - 40);
   return created;
 }
 
@@ -2106,6 +2172,14 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     freshVegUntil: typeof s.freshVegUntil === 'string' ? s.freshVegUntil : '',
     lastJoinedTownAt: typeof s.lastJoinedTownAt === 'string' ? s.lastJoinedTownAt : '',
     ...(s.whale !== undefined ? { whale: normWhale(s.whale) } : {}),
+    ...(s.coreProficiency !== undefined ? { coreProficiency: normCoreProficiency(s.coreProficiency) } : {}),
+    ...(s.dlcEstate !== undefined && normDlcEstateState(s.dlcEstate) ? { dlcEstate: normDlcEstateState(s.dlcEstate) } : {}),
+    ...(typeof s.afterglowUntil === 'string' && Number.isFinite(Date.parse(s.afterglowUntil))
+      ? { afterglowUntil: s.afterglowUntil }
+      : {}),
+    ...(typeof s.afterglowSource === 'string' && s.afterglowSource.trim()
+      ? { afterglowSource: s.afterglowSource.trim().slice(0, 80) }
+      : {}),
     hubTownId: typeof s.hubTownId === 'string' ? s.hubTownId.trim() : '',
     hubTownName: typeof s.hubTownName === 'string' ? s.hubTownName.trim() : '',
     workshopTownId: typeof s.workshopTownId === 'string' ? s.workshopTownId.trim() : '',
@@ -2207,6 +2281,16 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     jobCycleProgress,
     activeItemBuffs: normActiveItemBuffs(s.activeItemBuffs, now.getTime()),
     modData: (s.modData && typeof s.modData === 'object' && !Array.isArray(s.modData)) ? { ...(s.modData as Record<string, unknown>) } : {},
+    ...((): Partial<LifeState> => {
+      const o = (s as Partial<LifeState>).currentOutfit as { hint?: unknown; text?: unknown; dateKey?: unknown; updatedAt?: unknown } | undefined;
+      if (!o || typeof o !== 'object') return {};
+      const hint = typeof o.hint === 'string' ? o.hint.trim().slice(0, 160) : '';
+      const dateKey = typeof o.dateKey === 'string' ? o.dateKey.trim() : '';
+      const updatedAt = typeof o.updatedAt === 'string' ? o.updatedAt.trim() : '';
+      if (!hint || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !Number.isFinite(Date.parse(updatedAt))) return {};
+      const text = typeof o.text === 'string' && o.text.trim() ? o.text.trim().slice(0, 320) : undefined;
+      return { currentOutfit: { hint, ...(text ? { text } : {}), dateKey, updatedAt } };
+    })(),
     ...(typeof (s as Partial<LifeState>).rentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test((s as Partial<LifeState>).rentLastDay!)
       ? { rentLastDay: (s as Partial<LifeState>).rentLastDay }
       : {}),
@@ -3399,8 +3483,20 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       }
 
       const outOfEnergy = Boolean(actTask.certExam && state.vitals.energy <= 0);
+      const isPackCraft = Boolean(
+        actTask.id === 'cook' && (actTask.label.includes('打包') || actTask.label.includes('工作台') || actTask.label.includes('入作品仓')),
+      );
+      const autoFinishFull = Boolean(
+        actTask.kind === 'act'
+        && AUTO_FINISH_EAT_ACTS.has(actTask.id)
+        && !isPackCraft
+        && !actTask.startedFull
+        && state.vitals.food >= 100
+        && (hi - aFrom) >= 5 * 60_000
+        && to < aUntil,
+      );
 
-      if (to >= aUntil || outOfCash || outOfEnergy) {
+      if (to >= aUntil || outOfCash || outOfEnergy || autoFinishFull) {
         const endAt = new Date(hi);
         const totalPaid = actTask.costPaid ?? 0;
         if (actTask.kind === 'work') {
@@ -3967,7 +4063,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               state,
               outOfCash
                 ? `钱花光了，「${actTask.label}」只好先停下来。`
-                : `${sceneBit}${actTask.label}了${propBit}。`,
+                : autoFinishFull
+                  ? `「${actTask.label}」吃得饱饱的，顺手放下筷子收尾了。`
+                  : `${sceneBit}${actTask.label}了${propBit}。`,
               endAt,
             );
           }
@@ -4034,7 +4132,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             : (ext?.phase === 'traveling' && ext.modeId ? TRAVEL_MODE_DECAY_MULT[ext.modeId] : null);
   const decayMood = moodSummary(state, now);
   const hotelSleepBonus = stayingTier === 'luxury' ? 1.15 : stayingTier === 'view' ? 1.08 : 1;
-  const energyRegenMult = fitnessEnergyRegenMult(state.fitness) * hotelSleepBonus * streetGainFactor(sMods, 'energy') * decayMood.sleepRegenMult;
+  const sleepPassiveBonus = 1 + (homeBonuses.sleepRegenBonus ?? 0);
+  const energyRegenMult = fitnessEnergyRegenMult(state.fitness) * hotelSleepBonus * sleepPassiveBonus * streetGainFactor(sMods, 'energy') * decayMood.sleepRegenMult;
   const reliefOf = (key: VitalKey): number => {
     if (key === 'energy') return 1;
     if (stayingTier === 'luxury' && (key === 'fun' || key === 'social')) return 0;
@@ -4174,6 +4273,15 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       delete state.nagged['crit:energy'];
       delete state.nagged['zero:energy'];
     }
+  } else if (
+    !sleepSeg
+    && (ext?.awayMs ?? 0) >= OFFLINE_DAY_FLOOR_MIN_HOURS * 3_600_000
+    && awakeHours >= OFFLINE_DAY_FLOOR_MIN_HOURS
+  ) {
+    for (const key of ['food', 'energy', 'clean', 'fun', 'social'] as const) {
+      const floor = Math.min(before[key], OFFLINE_VITAL_FLOOR);
+      if (state.vitals[key] < floor) state.vitals[key] = floor;
+    }
   }
 
   /* ---------------- 住的开销（按本地自然日结算，一天一条不碎片化） ---------------- */
@@ -4213,7 +4321,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     }
   }
   let farmRentPaid = 0;
-  if (state.farm.leased && state.farm.leasedMonthly > 0) {
+  const hasFarmAnnual = Boolean(state.dlcEstate && !isDlcEstateFrozen(state) && getActiveDlcLease(state, 'farm_annual'));
+  if (!hasFarmAnnual && state.farm.leased && state.farm.leasedMonthly > 0) {
     const farmSinceDay = state.farm.leasedSince && Number.isFinite(Date.parse(state.farm.leasedSince))
       ? localDateKey(new Date(state.farm.leasedSince))
       : todayRentKey;
@@ -4240,7 +4349,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     state.farmRentLastDay = todayRentKey;
   }
   let ranchRentPaid = 0;
-  if (state.ranch.leased && state.ranch.leasedMonthly > 0) {
+  const hasRanchAnnual = Boolean(state.dlcEstate && !isDlcEstateFrozen(state) && getActiveDlcLease(state, 'ranch_annual'));
+  if (!hasRanchAnnual && state.ranch.leased && state.ranch.leasedMonthly > 0) {
     const ranchSinceDay = state.ranch.leasedSince && Number.isFinite(Date.parse(state.ranch.leasedSince))
       ? localDateKey(new Date(state.ranch.leasedSince))
       : todayRentKey;
@@ -4269,6 +4379,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const helperRun = (state.farmHelper.mode !== 'off' || Boolean(state.farmHelper.pendingErrand))
     ? runFarmHelperCatchup(state, now)
     : null;
+  if (state.dlcEstate && !isDlcEstateFrozen(state)) {
+    const dlcSettlement = settleDlcEstateDaily(state, now, {
+      inTrip: ext?.phase === 'staying' || ext?.phase === 'traveling',
+    });
+    for (const ns of dlcSettlement.newlySick) {
+      remember(state, `牧场里的「${ns.name}」有点${ns.label}（产出暂减三成半，带去看一下最多 ¥${ns.clinicFee}）。`, now);
+    }
+  }
   const loanSettlement = settleLoansOnAdvance(state, now, { rateMult: loanRateMult });
 
   /*
@@ -5222,17 +5340,27 @@ export function applyAct(
         remember(state, `「${cur.trainCourse.name}」上到一半提前离开了（学费不退，只消化了少许内容）。`, now);
       }
     } else {
-      mood = {
-        id: `m-int-${now.getTime().toString(36)}`,
-        source: 'interrupt',
-        text: '做到一半被打断，心里有点扫兴',
-        kind: 'bad',
-        expiresAt: new Date(now.getTime() + 2 * 3_600_000).toISOString(),
-      };
-      if (cur.id === 'workout' && doneMins >= 5) {
-        state.workoutLastAt = now.toISOString();
+      const choreTargets = DAILY_CHORE_VITAL_TARGETS[cur.id];
+      const choreEnough = Boolean(choreTargets && choreTargets.length > 0 && choreTargets.every((k) => state.vitals[k] >= 80));
+      if (choreEnough) {
+        mood = null;
+        if (cur.id === 'workout' && doneMins >= 5) {
+          state.workoutLastAt = now.toISOString();
+        }
+        remember(state, `「${cur.label}」已经挺足了，顺手停了下来。`, now);
+      } else {
+        mood = {
+          id: `m-int-${now.getTime().toString(36)}`,
+          source: 'interrupt',
+          text: '做到一半被打断，心里有点扫兴',
+          kind: 'bad',
+          expiresAt: new Date(now.getTime() + 2 * 3_600_000).toISOString(),
+        };
+        if (cur.id === 'workout' && doneMins >= 5) {
+          state.workoutLastAt = now.toISOString();
+        }
+        remember(state, `「${cur.label}」做到一半停了下来。`, now);
       }
-      remember(state, `「${cur.label}」做到一半停了下来。`, now);
     }
     state.moodlets = state.moodlets.filter((m) => m.source !== 'interrupt');
     if (mood) state.moodlets.push(mood);
@@ -5424,6 +5552,17 @@ export function applyAct(
     };
   }
 
+  if (PURE_EAT_GUARD_ACTS.has(act.id) && state.vitals.food >= 98) {
+    return {
+      ok: false,
+      reason: '你已经吃得很饱了（饱腹已满），这会儿实在吃不下了，先歇会儿或做点别的吧。',
+      vitals: state.vitals,
+      mood: null,
+      cost: 0,
+      cash: state.money.cash,
+    };
+  }
+
   /*
    * 钱不够就不许做 —— **但要把「替代方案」说出来。**
    *
@@ -5491,7 +5630,7 @@ export function applyAct(
     }
     let mood: Moodlet | null = null;
     if (!r.woke) {
-      const good = slept >= SLEEP_ENOUGH_HOURS;
+      const good = slept >= SLEEP_ENOUGH_HOURS || state.vitals.energy >= 80;
       mood = {
         id: `m-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         source: 'sleep',
@@ -5679,6 +5818,7 @@ export function applyAct(
     costPaidAllowance: 0,
     mood: act.mood,
     ...(sceneOverride ? { scene: sceneOverride } : {}),
+    ...(state.vitals.food >= 98 ? { startedFull: true } : {}),
   };
   state.updatedAt = now.toISOString();
   return {
@@ -5907,6 +6047,9 @@ export function applyWork(
       }
     : null;
   const workStreetMods = phase === 'home' && streetMods ? normStreetMods(streetMods) : undefined;
+  const workMoodNow = moodSummary(state, now);
+  const isHeavyWork = load.energy >= 28 || (tier === 'odd' && load.energy >= 24);
+  const heavyWorkMult = isHeavyWork ? (workMoodNow.heavyWorkEnergyMult ?? 1) : 1;
   state.activity = {
     kind: 'work',
     id: state.job.id || 'custom-work',
@@ -5915,7 +6058,7 @@ export function applyWork(
     until: untilIso,
     minutes: m,
     perMin: {
-      energy: -load.energy / m,
+      energy: -(load.energy * heavyWorkMult) / m,
       clean: -load.clean / m,
       food: -load.food / m,
       fun: -load.fun / m,
@@ -6123,20 +6266,20 @@ export function jobGate(
   if (def.cert && !state.job.certs.includes(def.cert)) {
     const c = certOf(def.cert);
     return `「${def.name}」要${def.cert}，你手上没有。`
-      + (c ? `考一张 ${c.price} 元，用 \`life_cert\`。` : '');
+      + (c ? `考一张 ${c.price} 元，用 \`life_growth(kind="cert")\`。` : '');
   }
   if (def.cert && state.certExpiredPendingRenew?.[def.cert]) {
-    return `你的「${def.cert}」在途期间已到期、目前处于待续期状态，先用 \`life_cert\`（action: renew）线上续期才能接「${def.name}」。`;
+    return `你的「${def.cert}」在途期间已到期、目前处于待续期状态，先用 \`life_growth(kind="cert", action="renew")\` 线上续期才能接「${def.name}」。`;
   }
   if (def.equip && !state.gear.includes(def.equip)) {
     const eq = findEquip(def.equip);
     return `「${def.name}」需要自备${eq ? eq.name : def.equip}`
-      + (eq ? `（${eq.price} 元），用 \`life_learn\` 购置。` : '。');
+      + (eq ? `（${eq.price} 元），用 \`life_growth(kind="learn")\` 购置。` : '。');
   }
   const mKey = jobMaintainKey(def.id, def.equip);
   if (mKey && (state.equipPendingMaintain ?? []).includes(mKey)) {
     const rule = EQUIP_MAINTAIN[mKey];
-    return `你的「${equipMaintainName(mKey)}」到了定期维护节点（保养费 ${rule?.cost ?? 0} 元），手头得先在 \`life_learn\` 检修好才能接「${def.name}」。`;
+    return `你的「${equipMaintainName(mKey)}」到了定期维护节点（保养费 ${rule?.cost ?? 0} 元），手头得先在 \`life_growth(kind="learn", action="maintain")\` 检修好才能接「${def.name}」。`;
   }
   if (def.days && state.job.days < def.days) {
     return `「${def.name}」要出过 ${def.days} 天工，你才 ${state.job.days} 天。先干几天不要证的活。`;
@@ -7633,6 +7776,11 @@ export function applyGift(state: LifeState, what: string, from: string, now: Dat
     kind: 'good',
     expiresAt: new Date(now.getTime() + 6 * 3_600_000).toISOString(),
   });
+  if (state.moodFacets) {
+    const gloomy = state.moodFacets.gloom >= 55;
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets, gloomy ? { cozy: 6, gloom: -12 } : { cozy: 4, gloom: -6 });
+    state.mood = computeTotalMood(state.moodFacets);
+  }
   remember(state, `他留下了一样东西：${text}。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, gift };
@@ -7832,7 +7980,7 @@ export function snapshot(
     farmHelper: state.farmHelper,
     pantry: state.pantry,
     cookedDishes: state.cookedDishes,
-    workOutputs: [...(state.workOutputs ?? [])].slice(-40).reverse(),
+    workOutputs: [...(state.workOutputs ?? [])].reverse(),
     houseboundSick: (() => {
       const sc = isHouseboundSick(state, now);
       if (!sc) return null;
@@ -8073,7 +8221,7 @@ export function applyAttendCourse(
     (c) => c.courseId === q || c.domain === q || c.name.includes(q),
   ) ?? (!q ? state.knowledgeSystem.activeCourses[0] : undefined);
   if (!enrolled) {
-    return { ok: false, reason: '当前没有在读的对应课程（先用 life_course_enroll 报班）。' };
+    return { ok: false, reason: '当前没有在读的对应课程（先用 life_growth(kind="enroll") 报班）。' };
   }
   const def = findCourseDef(enrolled.domain, enrolled.tier);
   if (opts?.inTrip && def && !def.onlineAllowedInTrip) {
@@ -8163,3 +8311,107 @@ export function applyRhythmPrefer(
   state.updatedAt = now.toISOString();
   return { ok: true, prefs: state.rhythmPrefs };
 }
+
+export function isAfterglowActive(state: Pick<LifeState, 'afterglowUntil'>, now: Date): boolean {
+  if (!state.afterglowUntil) return false;
+  const ms = Date.parse(state.afterglowUntil);
+  return Number.isFinite(ms) && ms > now.getTime();
+}
+
+export function applyAfterglow(
+  state: LifeState,
+  source: string,
+  hours = 3,
+  now: Date = new Date(),
+): { until: string; source: string; hours: number } {
+  const clampedHours = Math.max(2, Math.min(4, Number.isFinite(hours) ? hours : 3));
+  const until = new Date(now.getTime() + clampedHours * 3_600_000).toISOString();
+  const cleanSource = String(source || '夜色余韵').trim().slice(0, 80) || '夜色余韵';
+  state.afterglowUntil = until;
+  state.afterglowSource = cleanSource;
+  if (state.moodFacets) {
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 4, gloom: -5 });
+    state.mood = computeTotalMood(state.moodFacets);
+  }
+  state.updatedAt = now.toISOString();
+  return { until, source: cleanSource, hours: clampedHours };
+}
+
+export {
+  defaultCoreProficiency,
+  defaultDlcEstateState,
+  hibernateDlcEstate,
+  isDlcEstateFrozen,
+  normCoreProficiency,
+  normDlcEstateState,
+  resumeDlcEstate,
+  syncDlcEstateToggle,
+  computeCoreProficiencyLevel,
+  addCoreProficiency,
+  type CoreProficiency,
+  type CoreProficiencyLevelInfo,
+  type DlcCuisineProgress,
+  type DlcEstateHostState,
+  type DlcEstateState,
+  type DlcLeaseAnchor,
+  type DlcNpcSalesLedger,
+  type DlcShopState,
+  type DlcStaffContract,
+  CUISINES,
+  DLC_CUISINE_RECIPES,
+  RESPEC_CUISINE_COST,
+  RESPEC_COOLDOWN_DAYS,
+  SECONDARY_FEAST_MASTERY_REQ,
+  applyRespecCuisine,
+  applySelectCuisine,
+  buildCuisineBrowseIndex,
+  buildCuisineCategorySummary,
+  evaluateCuisineUnlock,
+  findCuisine,
+  getActiveRecipePool,
+  getRecipeCuisineId,
+  recordCuisineCookMastery,
+  type CuisineDef,
+  type CuisineId,
+  type CuisineUnlockEval,
+  ANIMAL_CLINIC_FEE_CAP,
+  ANIMAL_IMMUNE_DAYS,
+  ANIMAL_NEGLECT_HOURS,
+  ANIMAL_SICK_YIELD_MULT,
+  ANNUAL_LEASE_DISCOUNT,
+  FARM_ANNUAL_DEPOSIT,
+  FARM_ANNUAL_MONTHLY_RENT,
+  NPC_DAILY_MAX_ITEMS,
+  NPC_DAILY_MAX_REVENUE,
+  NPC_DAILY_MAX_TRADES,
+  NPC_QUOTA_FULL_MESSAGE,
+  NPC_RAW_DISCOUNT_MAX,
+  NPC_RAW_DISCOUNT_MIN,
+  NPC_RAW_DISCOUNT_RATE,
+  PUBLIC_RANCH_SLOT_DEPOSIT,
+  PUBLIC_RANCH_SLOT_ID,
+  PUBLIC_RANCH_SLOT_MONTHLY,
+  RANCH_ANNUAL_DEPOSIT,
+  RANCH_ANNUAL_MONTHLY_RENT,
+  STAFF_HALF_MONTH_DAYS,
+  STAFF_HALF_MONTH_PAY,
+  TRIP_CARETAKER_DAILY_FEE,
+  animalClinicFee,
+  applyDismissDlcStaff,
+  applyDlcLease,
+  applyDlcUnlease,
+  applyHireDlcStaff,
+  applySellPantryToNpc,
+  applyTreatAnimal,
+  checkNpcSalesLimit,
+  getActiveDlcLease,
+  getNpcSalesQuota,
+  isPenImmune,
+  quoteNpcRawBuyback,
+  rawItemSuggestedRetail,
+  recordNpcRawSale,
+  settleDlcEstateDaily,
+  type EstateHostState,
+  type NpcSalesQuotaView,
+  type SettleDlcEstateResult,
+};

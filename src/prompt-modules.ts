@@ -29,7 +29,7 @@ export type PromptModuleScope = (typeof SCOPES)[number];
 export type PromptModuleStrategy = 'modules' | 'combined';
 
 export const SCENE_KEYS = [
-  'city', 'place', 'weather', 'season', 'activity', 'mood', 'date', 'time', 'subject', 'room', 'decor',
+  'city', 'place', 'weather', 'season', 'activity', 'mood', 'date', 'time', 'subject', 'outfit', 'room', 'decor',
 ] as const;
 export type LifeModuleSceneKey = (typeof SCENE_KEYS)[number];
 
@@ -43,6 +43,7 @@ export const SCENE_FALLBACKS: Readonly<Record<LifeModuleSceneKey, string>> = Obj
   date: 'today',
   time: 'daytime',
   subject: 'daily',
+  outfit: 'comfortable everyday clothing suited to the weather and activity',
   room: 'warm living space',
   decor: 'simple lived-in furnishings',
 });
@@ -125,7 +126,7 @@ const DEFAULT_MODULE_TUPLES: readonly [
   ],
   [
     'outfitSetting', '服装', 'variation', 'scene', 'character', 0,
-    'Let the character naturally wear comfortable, weather-appropriate clothing suited to "{{place}}" and "{{activity}}", matching real "{{weather}}" temperatures rather than a single static uniform; if "Visual reference notes:" specifies "穿着：" or "Shot direction:" explicitly requests specific outfits, follow that outfit verbatim.',
+    'Dress the character according to "{{outfit}}" (suited to "{{place}}", "{{activity}}", and real "{{weather}}" temperatures). Follow "{{outfit}}" and any explicit clothing details in "Visual reference notes:" ("穿着：...") or "Shot direction:" consistently without switching outfits randomly across shots.',
   ],
   [
     'sceneSetting', '场景', 'variation', 'scene', 'all', 0,
@@ -358,7 +359,7 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
         : 'Frame the slice-of-life environment without the main character or featured portrait subject.');
       if (cast && facialReference) {
         parts.push(
-          "Use the facial reference solely for the main character's facial identity, facial proportions, eye design, and facial illustration style. Choose hairstyle arrangement, clothing, posture, and props naturally from the current life scene.",
+          "Use the facial reference solely for the main character's facial identity, facial proportions, eye design, and facial illustration style. Choose hairstyle arrangement, posture, and props naturally from the current life scene, and keep clothing faithful to the specified outfit or \"穿着：...\" note.",
         );
       }
       if (trimmedDirection) parts.push(`Shot direction: ${trimmedDirection}`);
@@ -387,6 +388,9 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
   }
   if (scene.activity || scene.mood) {
     classicParts.push(`Activity & atmosphere: ${[scene.activity, scene.mood].filter(Boolean).join(' · ')}`);
+  }
+  if (cast && scene.outfit?.trim() && !trimmedHint.includes('穿着：')) {
+    classicParts.push(`Outfit: ${scene.outfit.trim()}`);
   }
   if (trimmedHint) classicParts.push(`Library anchors: ${trimmedHint}`);
   if (trimmedDirection) classicParts.push(`Shot direction: ${trimmedDirection}`);

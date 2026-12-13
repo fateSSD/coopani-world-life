@@ -945,6 +945,7 @@ console.log('\n[39] 三期：完整五状态链（肠胃 / 宿醉 / 扭伤）');
 {
   const t = new Date('2026-11-16T10:00:00.000Z');
   const s = freshState(t);
+  s.vitals.food = 30;
   let cur = t;
   for (let i = 0; i < 3; i++) {
     applyAct(s, 'instant', cur);
@@ -1187,8 +1188,8 @@ console.log('\n[47] 生活日记、可改路径与双扩展分流 + diary 面板
     pushEvent: async (e) => ({ ...e, blobs: [] }),
   });
 
-  const writeTool = w.tools().find((x) => x.name === 'life_diary_write');
-  const readTool = w.tools().find((x) => x.name === 'life_diary_read');
+  const writeTool = { handler: (a = {}) => w.tools().find((x) => x.name === 'life_diary').handler({ action: 'write', ...a }) };
+  const readTool = { handler: (a = {}) => w.tools().find((x) => x.name === 'life_diary').handler({ action: 'read', ...a }) };
   const wr = await writeTool.handler({ body: '今天去早市街转了转，花了 15 块钱吃了一碗热面。', dateKey: '2026-11-17' });
   ok(/2026-11-17/.test(wr.text) && existsSync(join(customDir, '2026-11.md')), '日记写入自定义目录', wr.text);
 

@@ -145,8 +145,10 @@ export interface LifeConfigSection extends WorldSection {
   photoDir: string;
   /** 允许模型直接调用工具管理素材库与提示词模块；默认 false 省约 900 tok，面板操作照常可用。 */
   allowModelManageMedia: boolean;
-  /** 创意工坊 V1 在线公开索引地址（留空表示纯离线模式，不发网络请求）。 */
+  /** 创意工坊 V1 在线索引地址（留空表示纯离线模式，不发网络请求）。 */
   workshopCatalogUrl: string;
+  /** 一期庄园扩展开关（农牧/厨艺/鱼的小店）；关闭时触发 frozen_at 逻辑时钟冬眠。 */
+  dlcEstateEnabled: boolean;
 }
 
 export function parseTownUrls(raw: string | readonly string[] | undefined | null): string[] {
@@ -205,6 +207,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   photoDir: '',
   allowModelManageMedia: false,
   workshopCatalogUrl: 'https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/catalog.json',
+  dlcEstateEnabled: false,
 });
 
 export function lifeConfigGroups(): ConfigGroup[] {
@@ -319,7 +322,7 @@ export function lifeConfigGroups(): ConfigGroup[] {
         'worlds.life.diaryEnabled': {
           type: 'boolean',
           title: '启用生活日记',
-          description: '关闭后不再提醒她写生活日记，也不再通过 life_diary_write 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
+          description: '关闭后不再提醒她写生活日记，也不再通过 life_diary(action="write") 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
           default: true,
           'x-hot': true,
         },
@@ -355,6 +358,13 @@ export function lifeConfigGroups(): ConfigGroup[] {
           type: 'string',
           title: '创意工坊在线索引地址',
           description: '指向公开创意工坊索引 catalog.json 的地址；仅在面板点击「工坊市场」刷新或安装时请求，留空则为纯离线模式。',
+          'x-hot': true,
+        },
+        'worlds.life.dlcEstateEnabled': {
+          type: 'boolean',
+          title: '一期庄园扩展模块（农牧/厨艺/鱼的小店）',
+          description: '开启后启用农牧租约深化、11 菜系专精与鱼的小店底座；关闭时自动冬眠冻结租金、雇员计费与动物状态，重开按真实时间差零惩罚平移续玩。',
+          default: false,
           'x-hot': true,
         },
       },

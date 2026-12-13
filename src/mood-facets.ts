@@ -113,19 +113,28 @@ export function applyTravelMoodDelta(
   return facets;
 }
 
-export function moodFacetModifiers(facets: MoodFacets): {
+export interface MoodFacetModifierSet {
   knowledgeBonus: number;
   workHighQualityPenalty: number;
   highDifficultyDamped: boolean;
-} {
+  heavyWorkEnergyMult: number;
+  healingBounceMult: number;
+  gloomSootheMult: number;
+}
+
+export function moodFacetModifiers(facets: MoodFacets): MoodFacetModifierSet {
   return {
-    knowledgeBonus: facets.focus >= 70 ? 0.05 : 0,
-    workHighQualityPenalty: facets.fatigue >= 75 ? -0.08 : 0,
+    knowledgeBonus: facets.focus >= 70 ? 0.08 : 0,
+    workHighQualityPenalty: 0,
     highDifficultyDamped: facets.gloom >= 70,
+    heavyWorkEnergyMult: facets.fatigue >= 65 ? 1.15 : 1,
+    healingBounceMult: facets.fatigue >= 65 ? 1.4 : 1,
+    gloomSootheMult: facets.gloom >= 55 ? 2 : 1,
   };
 }
 
 export type MoodDominantKey =
+  | 'afterglow'
   | 'tired'
   | 'gloom'
   | 'cozy'
@@ -136,6 +145,7 @@ export type MoodDominantKey =
   | 'neutral';
 
 export type MoodProfileId =
+  | 'afterglow'
   | 'cozy'
   | 'focus'
   | 'pride'
@@ -158,6 +168,11 @@ export interface ResolvedMoodProfile {
   certDelta: number;
   workScoreDelta: number;
   craftQualityBonus: number;
+  heavyWorkEnergyMult?: number;
+  healingBounceMult?: number;
+  gloomSootheMult?: number;
+  hobbySparkBonus?: number;
+  midnightFlavorChance?: number;
   label: string;
   effectsText: string;
 }
@@ -211,23 +226,51 @@ export function resolveMoodProfile(
   totalMood: number | undefined,
   goodCount: number,
   badCount: number,
+  opts?: { afterglowActive?: boolean },
 ): ResolvedMoodProfile {
+  if (opts?.afterglowActive && facets.fatigue < 80) {
+    return {
+      polarity: 'good',
+      profile: 'afterglow',
+      decayMult: { fun: 0.9 },
+      actGainMult: {},
+      sleepRegenMult: 1.15,
+      studyMult: 1,
+      fitMult: 1,
+      certDelta: 0,
+      workScoreDelta: 0,
+      craftQualityBonus: 0,
+      heavyWorkEnergyMult: 1,
+      healingBounceMult: 1,
+      gloomSootheMult: facets.gloom >= 55 ? 2 : 1,
+      hobbySparkBonus: 0.2,
+      midnightFlavorChance: 0,
+      label: '微醺余韵',
+      effectsText: '夜间睡醒回精 +15% · 娱乐衰减 -10% · 爱好兴致火花 +20% · 零工作负累',
+    };
+  }
+
   const dom = moodDominantLabel(facets, totalMood);
 
   if (dom.key === 'tired') {
     return {
       polarity: 'bad',
       profile: 'tired',
-      decayMult: { energy: 1.15, clean: 1.1 },
+      decayMult: { energy: 1.15 },
       actGainMult: {},
-      sleepRegenMult: 1.08,
-      studyMult: 0.88,
-      fitMult: 0.85,
-      certDelta: -0.06,
-      workScoreDelta: -0.1,
-      craftQualityBonus: -0.08,
+      sleepRegenMult: 1.1,
+      studyMult: 1,
+      fitMult: 1,
+      certDelta: 0,
+      workScoreDelta: 0,
+      craftQualityBonus: 0,
+      heavyWorkEnergyMult: 1.15,
+      healingBounceMult: 1.4,
+      gloomSootheMult: facets.gloom >= 55 ? 2 : 1,
+      hobbySparkBonus: 0,
+      midnightFlavorChance: 0,
       label: '有些疲惫',
-      effectsText: '精力衰减 +15% · 清爽衰减 +10% · 读书 -12% · 锻炼 -15% · 考证 -6% · 工坊高品 -8% · 睡眠回精 +8%',
+      effectsText: '重体力耗精 +15% · 喝热饮/吃热餐疗愈回弹 ×1.4 · 夜间睡醒回精 +10%（零收入与品质惩罚）',
     };
   }
 
@@ -235,16 +278,21 @@ export function resolveMoodProfile(
     return {
       polarity: 'bad',
       profile: 'gloom',
-      decayMult: { energy: 1.15, fun: 1.15 },
+      decayMult: {},
       actGainMult: {},
       sleepRegenMult: 1,
-      studyMult: 0.85,
+      studyMult: 1,
       fitMult: 1,
-      certDelta: -0.08,
-      workScoreDelta: -0.12,
-      craftQualityBonus: -0.05,
+      certDelta: 0,
+      workScoreDelta: 0,
+      craftQualityBonus: 0,
+      heavyWorkEnergyMult: facets.fatigue >= 65 ? 1.15 : 1,
+      healingBounceMult: facets.fatigue >= 65 ? 1.4 : 1,
+      gloomSootheMult: 2,
+      hobbySparkBonus: 0,
+      midnightFlavorChance: 0.25,
       label: dom.key === 'gloom' ? '有点低落' : '心情低落',
-      effectsText: '精力/娱乐衰减 +15% · 读书 -15% · 考证 -8% · 下厨/工坊高品 -5% · 出工更易失手',
+      effectsText: '吃热主菜/收礼物享双倍情绪安抚 · 有概率触发深夜限定创作风味（零收入与品质惩罚）',
     };
   }
 
@@ -252,16 +300,21 @@ export function resolveMoodProfile(
     return {
       polarity: 'good',
       profile: 'cozy',
-      decayMult: { food: 0.9, energy: 0.9, clean: 0.9, fun: 0.8 },
-      actGainMult: { food: 1.12, fun: 1.12 },
-      sleepRegenMult: 1.15,
-      studyMult: 1.05,
-      fitMult: 1.08,
-      certDelta: 0.04,
-      workScoreDelta: 0.06,
-      craftQualityBonus: 0.03,
+      decayMult: { food: 0.92, energy: 0.9, clean: 0.92, fun: 0.9 },
+      actGainMult: { food: 1.08, fun: 1.08 },
+      sleepRegenMult: 1.1,
+      studyMult: 1.04,
+      fitMult: 1.04,
+      certDelta: 0.03,
+      workScoreDelta: 0.04,
+      craftQualityBonus: 0.02,
+      heavyWorkEnergyMult: 1,
+      healingBounceMult: 1,
+      gloomSootheMult: 1,
+      hobbySparkBonus: 0,
+      midnightFlavorChance: 0,
       label: '惬意舒展',
-      effectsText: '睡眠回精 +15% · 精力/饱腹/清爽衰减 -10% · 娱乐衰减 -20% · 吃喝玩乐回复 +12% · 读书 +5% · 考证 +4%',
+      effectsText: '睡眠回精 +10% · 精力/娱乐衰减 -10% · 饱腹/清爽衰减 -8% · 吃喝玩乐 +8% · 读书 +4% · 考证 +3%',
     };
   }
 
@@ -269,16 +322,21 @@ export function resolveMoodProfile(
     return {
       polarity: 'good',
       profile: 'focus',
-      decayMult: { energy: 0.88, social: 1.08 },
+      decayMult: { energy: 0.92, social: 1.05 },
       actGainMult: {},
       sleepRegenMult: 1,
-      studyMult: 1.25,
-      fitMult: 1.05,
-      certDelta: 0.12,
-      workScoreDelta: 0.12,
-      craftQualityBonus: 0.1,
+      studyMult: 1.1,
+      fitMult: 1.03,
+      certDelta: 0.08,
+      workScoreDelta: 0.06,
+      craftQualityBonus: 0.05,
+      heavyWorkEnergyMult: 1,
+      healingBounceMult: 1,
+      gloomSootheMult: 1,
+      hobbySparkBonus: 0,
+      midnightFlavorChance: 0,
       label: '心静专注',
-      effectsText: '读书/上课 +25% · 考证 +12% · 下厨/工坊高品 +10% · 精力衰减 -12% · 沉浸做事社交衰减 +8% · 出工更稳',
+      effectsText: '读书/上课 +10% · 考证 +8% · 工坊高品 +5% · 精力衰减 -8% · 社交衰减 +5%',
     };
   }
 
@@ -286,16 +344,21 @@ export function resolveMoodProfile(
     return {
       polarity: 'good',
       profile: 'pride',
-      decayMult: { fun: 0.82, social: 0.82, food: 1.1 },
-      actGainMult: { social: 1.1 },
+      decayMult: { fun: 0.9, social: 0.9, food: 1.05 },
+      actGainMult: { social: 1.08 },
       sleepRegenMult: 1,
-      studyMult: 1.1,
-      fitMult: 1.25,
-      certDelta: 0.08,
-      workScoreDelta: 0.22,
-      craftQualityBonus: 0.08,
+      studyMult: 1.06,
+      fitMult: 1.1,
+      certDelta: 0.05,
+      workScoreDelta: 0.1,
+      craftQualityBonus: 0.04,
+      heavyWorkEnergyMult: 1,
+      healingBounceMult: 1,
+      gloomSootheMult: 1,
+      hobbySparkBonus: 0.1,
+      midnightFlavorChance: 0,
       label: '干劲满满',
-      effectsText: '出工大幅易出彩 · 锻炼 +25% · 下厨/工坊高品 +8% · 考证 +8% · 娱乐/社交衰减 -18% · 饱腹消耗 +10%',
+      effectsText: '出工绩效 +10% · 锻炼 +10% · 爱好火花 +10% · 工坊高品 +4% · 考证 +5% · 娱乐/社交衰减 -10%',
     };
   }
 
@@ -303,16 +366,21 @@ export function resolveMoodProfile(
     return {
       polarity: 'good',
       profile: 'bright',
-      decayMult: { fun: 0.8, social: 0.8 },
-      actGainMult: { fun: 1.15, social: 1.15 },
+      decayMult: { fun: 0.92, social: 0.92 },
+      actGainMult: { fun: 1.08, social: 1.08 },
       sleepRegenMult: 1.05,
-      studyMult: 1.15,
-      fitMult: 1.15,
-      certDelta: 0.08,
-      workScoreDelta: 0.14,
-      craftQualityBonus: 0.05,
+      studyMult: 1.08,
+      fitMult: 1.08,
+      certDelta: 0.05,
+      workScoreDelta: 0.07,
+      craftQualityBonus: 0.03,
+      heavyWorkEnergyMult: 1,
+      healingBounceMult: 1,
+      gloomSootheMult: 1,
+      hobbySparkBonus: 0.1,
+      midnightFlavorChance: 0,
       label: '心情明快',
-      effectsText: '娱乐/社交衰减 -20% · 娱乐/社交回复 +15% · 睡眠回精 +5% · 读书/锻炼 +15% · 考证 +8% · 工坊高品 +5% · 出工易出彩',
+      effectsText: '娱乐/社交衰减 -8% · 娱乐/社交 +8% · 读书/锻炼 +8% · 睡眠 +5% · 考证 +5% · 爱好火花 +10%',
     };
   }
 
@@ -320,16 +388,21 @@ export function resolveMoodProfile(
     return {
       polarity: 'good',
       profile: 'pleasant',
-      decayMult: { fun: 0.85, social: 0.85 },
+      decayMult: { fun: 0.94, social: 0.94 },
       actGainMult: {},
       sleepRegenMult: 1,
-      studyMult: 1.15,
-      fitMult: 1.15,
-      certDelta: 0.08,
-      workScoreDelta: 0.14,
-      craftQualityBonus: 0.04,
+      studyMult: 1.05,
+      fitMult: 1.05,
+      certDelta: 0.04,
+      workScoreDelta: 0.05,
+      craftQualityBonus: 0.02,
+      heavyWorkEnergyMult: 1,
+      healingBounceMult: 1,
+      gloomSootheMult: 1,
+      hobbySparkBonus: 0,
+      midnightFlavorChance: 0,
       label: '心情不错',
-      effectsText: '娱乐/社交衰减 -15% · 读书/锻炼 +15% · 考证 +8% · 下厨/工坊高品 +4% · 出工更易出彩',
+      effectsText: '娱乐/社交衰减 -6% · 读书/锻炼 +5% · 考证 +4% · 下厨/工坊高品 +2%',
     };
   }
 
@@ -337,16 +410,21 @@ export function resolveMoodProfile(
     return {
       polarity: 'bad',
       profile: 'gloom',
-      decayMult: { energy: 1.1, fun: 1.1 },
+      decayMult: {},
       actGainMult: {},
       sleepRegenMult: 1,
-      studyMult: 0.9,
-      fitMult: 0.92,
-      certDelta: -0.05,
-      workScoreDelta: -0.08,
-      craftQualityBonus: -0.04,
+      studyMult: 1,
+      fitMult: 1,
+      certDelta: 0,
+      workScoreDelta: 0,
+      craftQualityBonus: 0,
+      heavyWorkEnergyMult: 1,
+      healingBounceMult: 1,
+      gloomSootheMult: 2,
+      hobbySparkBonus: 0,
+      midnightFlavorChance: 0.25,
       label: '提不起劲',
-      effectsText: '精力/娱乐衰减 +10% · 读书 -10% · 锻炼 -8% · 考证 -5% · 出工偏稳难出彩',
+      effectsText: '吃热主菜/收礼物享双倍情绪安抚 · 零工作与学习惩罚',
     };
   }
 
@@ -361,6 +439,11 @@ export function resolveMoodProfile(
     certDelta: 0,
     workScoreDelta: 0,
     craftQualityBonus: 0,
+    heavyWorkEnergyMult: 1,
+    healingBounceMult: 1,
+    gloomSootheMult: 1,
+    hobbySparkBonus: 0,
+    midnightFlavorChance: 0,
     label: '平稳',
     effectsText: '',
   };

@@ -49,7 +49,7 @@ test('1. 迁居北京后 journey 在北京停驻不误判外地旅居，可正�
     assert.doesNotMatch(vars['life.diary'], /journey_diary_write/);
 
     // 考证也不应被误判在途拦截
-    const certTool = world.tools().find((t) => t.name === 'life_cert');
+    const certTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_growth').handler({ kind: 'cert', ...a }) };
     const cRes = await certTool.handler({ cert: '健康证' });
     assert.doesNotMatch(cRes.text, /外地|旅行/);
 
@@ -98,7 +98,7 @@ test('2. 生图上下文零 [object Object]、支持 life_photo.scene 注入及 
     await world.start(makeHost());
 
     // 插入对象式 habit，验证空闲时不再输出 [object Object]
-    const habitTool = world.tools().find((t) => t.name === 'life_habit');
+    const habitTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_intent').handler({ topic: 'habit', ...a }) };
     await habitTool.handler({ what: '精力低于 20 就不碰农牧', when: 'morning' });
 
     // 添加带英文 id 的 scenes / outfits / props
@@ -166,8 +166,8 @@ test('3. diaryEnabled=false 不误杀工作/账本/上课，有证后可自由�
     await world.start(makeHost());
 
     const workTool = world.tools().find((t) => t.name === 'life_work');
-    const ledgerTool = world.tools().find((t) => t.name === 'life_ledger_summary');
-    const courseTool = world.tools().find((t) => t.name === 'life_course_attend');
+    const ledgerTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_finance').handler({ action: 'summary', ...a }) };
+    const courseTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_growth').handler({ kind: 'attend', ...a }) };
 
     // A) diaryEnabled=false 不误拦 life_work / life_ledger_summary / life_course_attend
     const listRes = await workTool.handler({ action: 'list' });

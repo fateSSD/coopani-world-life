@@ -103,7 +103,7 @@ test('多角色与总服实接，含断线重放、单卡、作品仓、使用�
   const snapshot = await b.world.panelInvoke('now', 'snapshot');
   const panel = snapshot.uiV2.modSlotCards.find(c => c.title === '鲸联储晴雨表');
   assert.equal(panel.readOnly, true);
-  assert.equal(panel.slot, 'ledger_asset_extra');
+  assert.equal(panel.slot, 'overview_widgets');
   assert.match(JSON.stringify(panel), /北京城邦金库/);
   assert.doesNotMatch(JSON.stringify(panel), /"action"|button/);
   assert.match(b.world.envPromptVars()['life.bulletin'], /鲸联储晴雨表/);

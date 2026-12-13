@@ -263,8 +263,7 @@ export function rollWorkGrade(opts: {
   if (typeof opts.moodScoreDelta === 'number' && Number.isFinite(opts.moodScoreDelta)) {
     score += opts.moodScoreDelta;
   } else {
-    if (opts.hasBadMood) score -= 0.12;
-    if (opts.hasGoodMood) score += 0.14;
+    if (opts.hasGoodMood && !opts.hasBadMood) score += 0.05;
   }
   if (opts.hasFreshVeg && opts.domain === 'cooking') score += 0.14;
 

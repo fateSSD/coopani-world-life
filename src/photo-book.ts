@@ -299,6 +299,11 @@ export class LifePhotoBook {
     return this.list().find((x) => x.id === id) ?? null;
   }
 
+  hasImageFile(rec: Pick<LifePhotoRecord, 'file'>): boolean {
+    if (!rec?.file || rec.file.includes('..')) return false;
+    return existsSync(join(this.rootDir, rec.file));
+  }
+
   readImageDataUrl(id: string): string | null {
     const rec = this.get(id);
     if (!rec || !rec.file || rec.file.includes('..')) return null;
