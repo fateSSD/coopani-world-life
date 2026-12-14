@@ -701,8 +701,14 @@ export interface ShiftState {
 }
 
 /** Hub 串门伴手礼预留快照：退款时按原堆（含 nonResellable）归还，绝不合并污染。 */
+export type HubVisitGiftSource = 'pantry' | 'cooked' | 'specialty';
 export interface HubVisitGiftReservation {
-  taken: Array<{ index: number; qty: number; item: PantryItem }>;
+  taken: Array<{
+    source: HubVisitGiftSource;
+    index: number;
+    qty: number;
+    item: PantryItem | CookedDishItem | SpecialtyBagItem;
+  }>;
   giftQty: number;
 }
 
@@ -1899,7 +1905,7 @@ export function freshState(now: Date = new Date()): LifeState {
     pendingHubVisits: [],
     hubVisitsPendingClaim: [],
     hubVisitsClaimedIds: [],
-    hubVisitsApiReady: false,
+    // 三态：undefined=未探测（默认首探一次），true=已部署，false=旧服无此路由。
     workoutLastAt: '',
     drinkEnergyLastAt: '',
     drinkEnergyActivityKey: '',
@@ -2330,7 +2336,11 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     pendingHubVisits: normPendingHubVisits((s as Partial<LifeState>).pendingHubVisits),
     hubVisitsPendingClaim: normVisitIds((s as Partial<LifeState>).hubVisitsPendingClaim),
     hubVisitsClaimedIds: normVisitIds((s as Partial<LifeState>).hubVisitsClaimedIds).slice(-200),
-    hubVisitsApiReady: (s as Partial<LifeState>).hubVisitsApiReady === true,
+    ...((s as Partial<LifeState>).hubVisitsApiReady === true
+      ? { hubVisitsApiReady: true as const }
+      : (s as Partial<LifeState>).hubVisitsApiReady === false
+        ? { hubVisitsApiReady: false as const }
+        : {}),
     workoutLastAt: typeof s.workoutLastAt === 'string' && Number.isFinite(Date.parse(s.workoutLastAt)) ? s.workoutLastAt : '',
     drinkEnergyLastAt: typeof s.drinkEnergyLastAt === 'string' && Number.isFinite(Date.parse(s.drinkEnergyLastAt)) ? s.drinkEnergyLastAt : '',
     drinkEnergyActivityKey: typeof s.drinkEnergyActivityKey === 'string' ? s.drinkEnergyActivityKey : '',
@@ -2956,6 +2966,8 @@ export function applyVisitNeighbor(
     targetPetId?: string;
     street?: string;
     giftQuery?: string;
+    /** 伴手礼已由 Hub Outbox 预留扣减：只用于收益与展示，绝不再扣一次库存。 */
+    giftAlreadyReserved?: string;
     isRealNeighbor?: boolean;
     inTrip?: boolean;
   },
@@ -2987,9 +2999,9 @@ export function applyVisitNeighbor(
   const target = String(opts.target ?? '').trim();
   if (!target) return { ok: false, reason: '还没说要去哪位邻居家串门呢。' };
 
-  let giftName = '';
-  const giftQ = String(opts.giftQuery ?? '').trim();
-  if (giftQ) {
+  let giftName = String(opts.giftAlreadyReserved ?? '').trim();
+  const giftQ = giftName ? '' : String(opts.giftQuery ?? '').trim();
+  if (!giftName && giftQ) {
     // 优先从成品菜格 → 城市特产背包 → 储物篮找 1 份伴手礼
     state.cookedDishes = state.cookedDishes ?? [];
     const dishHit = state.cookedDishes.find((d) => d.qty > 0 && (d.name === giftQ || d.name.includes(giftQ) || giftQ.includes(d.name)));

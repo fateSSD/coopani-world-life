@@ -11,7 +11,7 @@
  * 本模块只操作 LifeState 切片与注入的 HTTP / save 回调，便于独立测试。
  */
 import { randomUUID } from 'node:crypto';
-import { addPantryItem } from './farm.js';
+import { addPantryItem, addCookedDish, addSpecialtyItem } from './farm.js';
 import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.js';
 import {
   remember,
@@ -160,27 +160,67 @@ function bumpVisitLog(state: LifeState, now: Date): void {
 // 发起方：库存预留 / 幂等 Outbox / cancel 确权退款
 // ============================================================================
 
-/** 按名字从 pantry 预留伴手礼；两遍扫描，库存不足时零扣减。 */
+/**
+ * 按名字从 pantry / cookedDishes / specialties 预留伴手礼。
+ * 两遍扫描：先规划后扣减，库存不足时零扣减；已绑定（nonResellable）的赠品禁止二次转赠。
+ */
 export function reserveVisitGift(state: LifeState, gift: HubVisitGift | null | undefined): HubVisitGiftReservation {
   const name = String(gift?.name ?? '').trim();
   const qty = Math.max(0, Math.round(Number(gift?.qty) || 0));
   if (!name || qty <= 0) return { taken: [], giftQty: 0 };
 
-  const plan: Array<{ index: number; qty: number }> = [];
+  const kind = String(gift?.kind ?? '').trim();
+  const order: Array<'pantry' | 'cooked' | 'specialty'> = kind === 'cooked'
+    ? ['cooked', 'pantry', 'specialty']
+    : kind === 'specialty'
+      ? ['specialty', 'pantry', 'cooked']
+      : ['pantry', 'cooked', 'specialty'];
+
+  const plan: Array<{ source: 'pantry' | 'cooked' | 'specialty'; index: number; qty: number }> = [];
   let left = qty;
-  for (let i = 0; i < (state.pantry ?? []).length && left > 0; i += 1) {
-    const it = state.pantry[i];
-    if (it.name !== name || it.qty <= 0) continue;
-    const take = Math.min(it.qty, left);
-    plan.push({ index: i, qty: take });
-    left -= take;
+  for (const source of order) {
+    if (left <= 0) break;
+    if (source === 'pantry') {
+      for (let i = 0; i < (state.pantry ?? []).length && left > 0; i += 1) {
+        const it = state.pantry[i];
+        if (it.name !== name || it.qty <= 0 || it.nonResellable) continue;
+        const take = Math.min(it.qty, left);
+        plan.push({ source, index: i, qty: take });
+        left -= take;
+      }
+    } else if (source === 'cooked') {
+      for (let i = 0; i < (state.cookedDishes ?? []).length && left > 0; i += 1) {
+        const it = state.cookedDishes[i];
+        if (it.name !== name || it.qty <= 0 || it.nonResellable) continue;
+        const take = Math.min(it.qty, left);
+        plan.push({ source, index: i, qty: take });
+        left -= take;
+      }
+    } else {
+      for (let i = 0; i < (state.specialties ?? []).length && left > 0; i += 1) {
+        const it = (state.specialties ?? [])[i];
+        if (it.name !== name || it.charges <= 0 || it.nonResellable) continue;
+        const take = Math.min(it.charges, left);
+        plan.push({ source, index: i, qty: take });
+        left -= take;
+      }
+    }
   }
   if (left > 0) {
     return { taken: [], giftQty: qty }; // 标记请求数量，taken 为空即表示预留失败
   }
-  const taken = plan.map((p) => ({ index: p.index, qty: p.qty, item: structuredClone(state.pantry[p.index]) }));
+  const pile = (source: 'pantry' | 'cooked' | 'specialty') =>
+    source === 'pantry' ? state.pantry : source === 'cooked' ? (state.cookedDishes ?? []) : (state.specialties ?? []);
+  const taken = plan.map((p) => ({
+    source: p.source,
+    index: p.index,
+    qty: p.qty,
+    item: structuredClone(pile(p.source)[p.index]),
+  }));
   for (const p of plan) {
-    state.pantry[p.index].qty -= p.qty;
+    const item = pile(p.source)[p.index] as { qty?: number; charges?: number };
+    if (p.source === 'specialty') item.charges = (item.charges ?? 0) - p.qty;
+    else item.qty = (item.qty ?? 0) - p.qty;
   }
   return { taken, giftQty: qty };
 }
@@ -193,18 +233,44 @@ export function reservationSucceeded(res: HubVisitGiftReservation): boolean {
 export function refundVisitGift(state: LifeState, reserved: HubVisitGiftReservation | undefined, now: Date): void {
   if (!reserved) return;
   for (const t of reserved.taken) {
-    addPantryItem(state.pantry, {
-      name: t.item.name,
-      qty: t.qty,
-      itemId: t.item.itemId,
-      kind: t.item.kind,
-      freshVeg: t.item.freshVeg,
-      origin: t.item.origin,
-      unitCost: t.item.unitCost,
-      fromSeller: t.item.fromSeller,
-      acquiredAt: now.toISOString(),
-      ...(t.item.nonResellable ? { nonResellable: true } : {}),
-    });
+    const item = t.item as any;
+    const nonResellable = item.nonResellable === true;
+    if (t.source === 'pantry') {
+      addPantryItem(state.pantry, {
+        name: item.name,
+        qty: t.qty,
+        itemId: item.itemId,
+        kind: item.kind,
+        freshVeg: item.freshVeg,
+        origin: item.origin,
+        unitCost: item.unitCost,
+        fromSeller: item.fromSeller,
+        acquiredAt: now.toISOString(),
+        ...(nonResellable ? { nonResellable: true } : {}),
+      });
+    } else if (t.source === 'cooked') {
+      state.cookedDishes = addCookedDish(state.cookedDishes ?? [], {
+        recipeId: item.recipeId,
+        name: item.name,
+        qty: t.qty,
+        unitCost: item.unitCost,
+        foodGain: item.foodGain,
+        funGain: item.funGain,
+        tier: item.tier,
+        ...(item.quality ? { quality: item.quality } : {}),
+        ...(item.qualityLabel ? { qualityLabel: item.qualityLabel } : {}),
+        cookedAt: item.cookedAt,
+        ...(nonResellable ? { nonResellable: true } : {}),
+      });
+    } else {
+      state.specialties = addSpecialtyItem(state.specialties ?? [], {
+        name: item.name,
+        city: item.city,
+        category: item.category,
+        charges: t.qty,
+        ...(nonResellable ? { nonResellable: true } : {}),
+      } as any);
+    }
   }
 }
 
@@ -239,6 +305,9 @@ export function prepareHubVisit(
     restoreVisitState(state, snap);
     return { ok: false, reason: '伴手礼库存不足，未扣礼' };
   }
+  // 把实际预留的那一堆回写进 gift.kind，收礼方才能落回同类库存（cooked/specialty/pantry）。
+  const reservedKind = reserved.taken.find((t) => t.source !== 'pantry')?.source ?? 'pantry';
+  const gift = params.gift ? { ...params.gift, kind: params.gift.kind || reservedKind } : null;
   state.pendingHubVisits ??= [];
   state.pendingHubVisits.push({
     clientVisitId,
@@ -247,7 +316,7 @@ export function prepareHubVisit(
     townId: params.townId,
     visitorStreet: params.visitorStreet ?? '',
     note: params.note ?? '',
-    gift: params.gift ?? null,
+    gift,
     uncertain: false,
     attempts: 0,
     createdAt: now.toISOString(),
@@ -441,11 +510,13 @@ export async function sendHubVisitOnce(
     return finalizeCancelled(state, entry, save, now);
   }
 
-  // 不确定态：任何后续拒绝都严禁直接退款，必须 cancel 确权。
-  if (!wasUncertain && isUncertainResult(res)) {
+  // 瞬态失败（5xx / 429 RATE_LIMITED / 401 / 超时）无论此前是否不确定，都只保持待重试。
+  // 绝不能因为订单已不确定就把一次普通限流误判为终态，进而 cancel 掉正常订单。
+  if (isUncertainResult(res)) {
     markHubVisitUncertain(state, clientVisitId, save, now);
-    return { kind: 'uncertain', reason: '提交超时/5xx/限流/401，已标不确定' };
+    return { kind: 'uncertain', reason: '提交超时/5xx/限流/401，保持预留等待重试' };
   }
+  // 只有明确业务拒绝（或放弃 TTL）才走 cancel 锁内立碑确权。
   if (wasUncertain) {
     return confirmByCancel(state, entry, http, save, now, recordLocalVisit);
   }
@@ -555,7 +626,11 @@ export async function receiveHubVisitGift(
     } catch {
       return { visitId, received: false, ack: false, reason: '查态失败，保留事件等待重投' };
     }
-    if (check.ok && check.data && (!check.data.found || check.data.claimed || check.data.status !== 'committed')) {
+    // 查态失败（非抛错的 5xx/429/401/超时）必须立即停止，绝不能穿透到下面重复发礼。
+    if (!check.ok || !check.data) {
+      return { visitId, received: false, ack: false, reason: '查态失败，保留事件等待重投' };
+    }
+    if (!check.data.found || check.data.claimed || check.data.status !== 'committed') {
       appendClaimed(state, visitId);
       save();
       return { visitId, received: false, ack: true, reason: '服务端已领取或已取消，禁止二次发礼' };
@@ -566,18 +641,44 @@ export async function receiveHubVisitGift(
   const snap = snapshotVisitState(state);
   const giftName = String(opts.gift?.name ?? '').trim();
   const giftQty = Math.max(0, Math.round(Number(opts.gift?.qty) || 0));
+  const giftKind = String(opts.gift?.kind ?? '').trim();
   if (giftName && giftQty > 0) {
-    state.pantry = addPantryItem(state.pantry, {
-      name: giftName,
-      qty: giftQty,
-      freshVeg: false,
-      origin: 'town-buy',
-      unitCost: 0,
-      fromSeller: opts.visitorName || '同城街坊',
-      acquiredAt: now.toISOString(),
-      nonResellable: true,
-    });
+    if (giftKind === 'cooked') {
+      state.cookedDishes = addCookedDish(state.cookedDishes ?? [], {
+        recipeId: `gift-${visitId}`,
+        name: giftName,
+        qty: giftQty,
+        unitCost: 0,
+        foodGain: 35,
+        funGain: 6,
+        tier: 'simple',
+        cookedAt: now.toISOString(),
+        nonResellable: true,
+      });
+    } else if (giftKind === 'specialty') {
+      state.specialties = addSpecialtyItem(state.specialties ?? [], {
+        name: giftName,
+        city: '同城',
+        category: 'souvenir',
+        charges: giftQty,
+        nonResellable: true,
+      } as any);
+    } else {
+      state.pantry = addPantryItem(state.pantry, {
+        name: giftName,
+        qty: giftQty,
+        freshVeg: false,
+        origin: 'town-buy',
+        unitCost: 0,
+        fromSeller: opts.visitorName || '同城街坊',
+        acquiredAt: now.toISOString(),
+        nonResellable: true,
+      });
+    }
   }
+  // 被访方收益：策划单 §2.4 社交 +10 / 娱乐 +6。
+  state.vitals.social = Math.max(0, Math.min(100, state.vitals.social + 10));
+  state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + 6));
   state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), {
     cozy: 3,
     gloom: -2,
@@ -635,12 +736,18 @@ export async function syncUnclaimedHubVisits(
   now: Date,
   onReminder?: (text: string) => void,
   isDirty?: () => boolean,
+  /** 明确无路由 404（旧服未部署串门接口）时回调，便于客户端停掉后续探测。 */
+  onUnsupported?: () => void,
 ): Promise<ReceiveGiftResult[]> {
   if (isDirty?.()) return [];
   let res: HubHttpResult<{ visits: HubUnclaimedVisit[] }>;
   try {
     res = await http.listUnclaimed();
   } catch {
+    return [];
+  }
+  if (!res.ok || !res.data) {
+    if (res.status === 404 || res.errorCode === 'NOT_FOUND') onUnsupported?.();
     return [];
   }
   const out: ReceiveGiftResult[] = [];

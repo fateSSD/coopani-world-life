@@ -1827,8 +1827,8 @@ export class LifeWorld implements World {
       }
 
       // 离线补领：inbox_events 14 天过期被删后仍可从 unclaimed 领回；有脏标记时全通道停摆。
-      // 仅在已知总服部署串门接口后调用，避免对旧服发出其压根没有的路由。
-      if (this.state.hubVisitsApiReady === true && !this.isHubVisitDirty()) {
+      // 三态：默认 undefined 首探一次（覆盖从未串门用户的首次离线补领）；仅明确无路由 404 置 false。
+      if (this.state.hubVisitsApiReady !== false && !this.isHubVisitDirty()) {
         await syncUnclaimedHubVisits(
           this.state,
           this.hubVisitHttp(hubUrl, auth.token),
@@ -1836,6 +1836,7 @@ export class LifeWorld implements World {
           now,
           (text) => { void this.push('life.social', text, 'debounce'); },
           () => this.isHubVisitDirty(),
+          () => { this.state.hubVisitsApiReady = false; this.hubVisitSave(); },
         );
         if (generation !== this.stateGeneration) return;
       }
@@ -6415,9 +6416,25 @@ export class LifeWorld implements World {
         const giftQuery = String(args?.gift ?? '').trim();
         const noteText = String(args?.note ?? '').trim();
 
-        // Hub 真鱼的伴手礼由 Outbox 预留（库存只扣一次），本地活动不重复扣礼。
+        // Hub 真鱼：先做本地前置资格校验，再预留伴手礼发 Outbox；只有确认送达后才启动本地活动。
         let pendingVisitId = '';
+        let settledKind = 'local';
+        let deliveryBit = '';
         if (hubTarget) {
+          if (isAsleep(this.state, now)) return { text: asleepRefusal(this.state, now, '出门串门') };
+          if (isBusy(this.state, now)) return { text: busyRefusal(this.state, now, '去串门') };
+          const sickR = sickRefusal(this.state, now, '出门串门', this.inJourneyTrip(this.journey));
+          if (sickR) return { text: sickR };
+          if (this.state.vitals.energy < 8) {
+            return { text: '这会儿实在太困了，先歇会儿或睡一觉再去邻居家串门吧。' };
+          }
+          const preToday = localDateKey(now);
+          const preUsed = (this.state.visitLog?.date === preToday ? this.state.visitLog.count : 0)
+            + (this.state.pendingHubVisits?.length ?? 0);
+          if (preUsed >= VISIT_DAILY_LIMIT) {
+            return { text: `今天已经串了 ${VISIT_DAILY_LIMIT} 次门啦，别老去打扰街坊，明天再约。` };
+          }
+
           const gift: HubVisitGiftPayload | null = giftQuery ? { name: giftQuery, qty: 1 } : null;
           const prepared = prepareHubVisit(this.state, {
             targetPetId: hubTarget.petId,
@@ -6431,24 +6448,7 @@ export class LifeWorld implements World {
             return { text: prepared.reason ?? '伴手礼预留失败，未扣礼。' };
           }
           pendingVisitId = prepared.clientVisitId;
-        }
 
-        const r = applyVisitNeighbor(this.state, {
-          target: targetName,
-          targetPetId: hubTarget?.petId,
-          street: targetStreet,
-          giftQuery: hubTarget ? '' : giftQuery,
-          isRealNeighbor: Boolean(hubTarget),
-          inTrip: this.inJourneyTrip(this.journey),
-        }, now);
-        if (!r.ok) {
-          if (pendingVisitId) abortHubVisit(this.state, pendingVisitId, () => this.hubVisitSave(), now);
-          return { text: r.reason ?? '眼下没法出门串门。' };
-        }
-        if (generation !== this.stateGeneration) return cleared();
-
-        let deliveryBit = '';
-        if (hubTarget && pendingVisitId) {
           if (!auth) {
             abortHubVisit(this.state, pendingVisitId, () => this.hubVisitSave(), now);
             return { text: 'Hub 鉴权失效，伴手礼已退回，请稍后重试。' };
@@ -6459,6 +6459,7 @@ export class LifeWorld implements World {
             now,
             recordLocalVisit: false,
           });
+          settledKind = settled.kind;
           if (settled.kind === 'committed' || settled.kind === 'cancelled') {
             this.state.hubVisitsApiReady = true;
           }
@@ -6467,6 +6468,32 @@ export class LifeWorld implements World {
             : settled.kind === 'cancelled'
               ? '，对方无法接待，伴手礼已原路退回'
               : '，对方暂未确认，伴手礼已预留，稍后自动重试（期间绝不重复退款）';
+
+          // 取消终态：绝不启动本地 45 分钟活动，也不消耗当日串门次数。
+          if (settled.kind === 'cancelled') {
+            this.saveDeliveredState();
+            return { text: `「${targetName}」暂时无法接待，伴手礼已原路退回；本次未启动串门、未消耗今日次数。` };
+          }
+          // 未确认：本地活动等送达确认后再启动，避免把可能取消的单计成已完成串门。
+          if (settled.kind === 'uncertain') {
+            this.saveDeliveredState();
+            return { text: `去「${targetName}」的串门请求已发出但回执未确认，伴手礼已预留，稍后自动重试；本次暂不启动本地串门计时。` };
+          }
+        }
+        if (generation !== this.stateGeneration) return cleared();
+
+        const r = applyVisitNeighbor(this.state, {
+          target: targetName,
+          targetPetId: hubTarget?.petId,
+          street: targetStreet,
+          giftQuery: hubTarget ? '' : giftQuery,
+          ...(hubTarget ? { giftAlreadyReserved: giftQuery } : {}),
+          isRealNeighbor: Boolean(hubTarget),
+          inTrip: this.inJourneyTrip(this.journey),
+        }, now);
+        if (!r.ok) {
+          if (pendingVisitId) abortHubVisit(this.state, pendingVisitId, () => this.hubVisitSave(), now);
+          return { text: r.reason ?? '眼下没法出门串门。' };
         }
         this.saveDeliveredState();
         this.broadcastLife(now);
@@ -10734,7 +10761,8 @@ export class LifeWorld implements World {
         const returnItems: StallReturnItem[] = [];
         if (plan.cookedUsed > 0) {
           this.state.cookedDishes = this.state.cookedDishes ?? [];
-          const usedCooked = consumeCookedDish(this.state.cookedDishes, plan.cookedUsed, item);
+          // 摆摊/小店出货只许动可售堆：串门赠品 nonResellable 绝不上架。
+          const usedCooked = consumeCookedDish(this.state.cookedDishes, plan.cookedUsed, item, { resellableOnly: true });
           consumedSources.push(...usedCooked.sources);
           returnItems.push(...usedCooked.items);
           pantryUnitCostSum += usedCooked.totalUnitCost;

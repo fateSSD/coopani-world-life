@@ -449,5 +449,300 @@ test('跨页重名防误送：exact_name 命中 2 位同名街坊时拒发，不
   }
 });
 
+// ---------------------------------------------------------------------------
+test('R1 查态遇 ok=false 的 500/429/401 立即停手，绝不穿透重复发礼', async () => {
+  for (const stub of [
+    { ok: false, status: 500, errorCode: 'INTERNAL_ERROR' },
+    { ok: false, status: 429, errorCode: 'RATE_LIMITED' },
+    { ok: false, status: 401, errorCode: 'UNAUTHORIZED' },
+  ]) {
+    const hub = makeHub({ get: () => stub });
+    const state = receiverState();
+    // 滚满 200 本地缓存把 vis_001 挤出，强制走 inbox 的服务端查态分支。
+    state.hubVisitsClaimedIds = Array.from({ length: 250 }, (_, i) => `vis_${i + 2}`);
+    const res = await receiveHubVisitGift(state, {
+      visitId: 'vis_001', gift: { name: '桂花糕', qty: 1 }, visitorName: '小雪',
+      source: 'inbox', ...opts(hub, () => true, NOW),
+    });
+    assert.equal(res.received, false, `${stub.status} 查态失败不得发礼`);
+    assert.equal(res.ack, false, `${stub.status} 查态失败不得 ack`);
+    assert.equal(pantryQty(state, '桂花糕', true), 0);
+    assert.equal(hub.calls.claim.length, 0);
+  }
+});
+
+// ---------------------------------------------------------------------------
+test('R2 不确定态遇瞬态 429/5xx/401 保持待重试，绝不误调 cancel 取消正常订单', async () => {
+  for (const stub of [
+    { ok: false, status: 429, errorCode: 'RATE_LIMITED' },
+    { ok: false, status: 503, errorCode: 'INTERNAL_ERROR' },
+    { ok: false, status: 401, errorCode: 'UNAUTHORIZED' },
+  ]) {
+    const hub = makeHub({ post: () => stub });
+    const state = senderState();
+    const cid = `vis-r2-${stub.status}`;
+    assert.equal(prepareHubVisit(state, {
+      clientVisitId: cid, targetPetId: 'pet_neighbor', townId: 'beijing',
+      gift: { name: '桂花糕', qty: 1 },
+    }, () => true, NOW).ok, true);
+    markHubVisitUncertain(state, cid, () => true, NOW);
+
+    const res = await sendHubVisitOnce(state, cid, opts(hub));
+    assert.equal(res.kind, 'uncertain', `${stub.status} 应保持待重试`);
+    assert.equal(hub.calls.cancel.length, 0, `${stub.status} 不得取消一笔正常订单`);
+    assert.equal(pantryQty(state, '桂花糕', false), 1, '预留必须保留');
+    assert.equal(state.pendingHubVisits.length, 1, 'Outbox 必须保留');
+  }
+});
+
+// ---------------------------------------------------------------------------
+test('R3 cooked/specialty 预留与退款走原堆；nonResellable 禁止二次转赠', async () => {
+  const { reserveVisitGift, reservationSucceeded, refundVisitGift } = await import('../src/hub-visits.ts');
+  const state = senderState();
+  state.cookedDishes = [
+    { id: 'd1', recipeId: 'r1', name: '松露羹', qty: 2, unitCost: 5, foodGain: 35, funGain: 6, tier: 'simple', cookedAt: NOW.toISOString() },
+    { id: 'd2', recipeId: 'r2', name: '绑定羹', qty: 2, unitCost: 5, foodGain: 35, funGain: 6, tier: 'simple', cookedAt: NOW.toISOString(), nonResellable: true },
+  ];
+  state.specialties = [
+    { id: 's1', name: '锦城茶', city: '锦城', category: 'tea_drink', charges: 2 },
+    { id: 's2', name: '绑定茶', city: '锦城', category: 'tea_drink', charges: 2, nonResellable: true },
+  ];
+
+  const cookedRes = reserveVisitGift(state, { name: '松露羹', qty: 1 });
+  assert.equal(cookedRes.taken[0]?.source, 'cooked', '应支持成品菜预留');
+  assert.equal(state.cookedDishes.find((d) => d.id === 'd1').qty, 1);
+  refundVisitGift(state, cookedRes, NOW);
+  assert.equal(state.cookedDishes.find((d) => d.id === 'd1').qty, 2, '退款回成品菜原堆');
+  assert.equal(state.pantry.some((p) => p.name === '松露羹'), false, '不得串到 pantry');
+
+  const specRes = reserveVisitGift(state, { name: '锦城茶', qty: 1 });
+  assert.equal(specRes.taken[0]?.source, 'specialty', '应支持特产预留');
+  assert.equal(state.specialties.find((s) => s.id === 's1').charges, 1);
+  refundVisitGift(state, specRes, NOW);
+  assert.equal(state.specialties.find((s) => s.id === 's1').charges, 2, '退款回特产原堆');
+
+  // 已绑定的赠品一律不可作为伴手礼二次转赠。
+  assert.equal(reservationSucceeded(reserveVisitGift(state, { name: '绑定羹', qty: 1 })), false);
+  assert.equal(reservationSucceeded(reserveVisitGift(state, { name: '绑定茶', qty: 1 })), false);
+  assert.equal(state.cookedDishes.find((d) => d.id === 'd2').qty, 2, '拒转时零扣减');
+  assert.equal(state.specialties.find((s) => s.id === 's2').charges, 2, '拒转时零扣减');
+});
+
+test('R3 收礼分流 cooked/specialty、被访方 social+10/fun+6，且赠品不上架', async () => {
+  const { normCookedDishes, addCookedDish, addSpecialtyItem, consumeCookedDish } = await import('../src/farm.ts');
+  const hub = makeHub();
+  const state = receiverState();
+  state.vitals.social = 10;
+  state.vitals.fun = 10;
+
+  const cooked = await receiveHubVisitGift(state, {
+    visitId: 'vis_r3_cooked', gift: { name: '松露羹', qty: 1, kind: 'cooked' }, visitorName: '小雪',
+    source: 'unclaimed', ...opts(hub, () => true, NOW),
+  });
+  assert.equal(cooked.received, true);
+  const dish = state.cookedDishes.find((d) => d.name === '松露羹');
+  assert.equal(dish?.qty, 1, 'cooked 礼物落进成品菜格');
+  assert.equal(dish?.nonResellable, true);
+  assert.equal(state.pantry.some((p) => p.name === '松露羹'), false);
+  assert.equal(state.vitals.social, 20, 'social +10');
+  assert.equal(state.vitals.fun, 16, 'fun +6');
+
+  const spec = await receiveHubVisitGift(state, {
+    visitId: 'vis_r3_spec', gift: { name: '锦城茶', qty: 2, kind: 'specialty' }, visitorName: '小雪',
+    source: 'unclaimed', ...opts(hub, () => true, NOW),
+  });
+  assert.equal(spec.received, true);
+  const sp = state.specialties.find((s) => s.name === '锦城茶');
+  assert.equal(sp?.charges, 2, 'specialty 礼物落进特产格');
+  assert.equal(sp?.nonResellable, true);
+
+  // farm.ts：nonResellable 读档保留 + 严格分堆 + 摆摊/小店出货拦截。
+  const reloaded = normCookedDishes(JSON.parse(JSON.stringify(state.cookedDishes)));
+  assert.equal(reloaded[0].nonResellable, true, '读档保留 nonResellable');
+  const base = { recipeId: 'r1', name: '松露羹', qty: 1, unitCost: 0, foodGain: 35, funGain: 6, tier: 'simple', cookedAt: '' };
+  const separated = addCookedDish([{ ...base, id: 'g', nonResellable: true }], { ...base, nonResellable: false });
+  assert.equal(separated.length, 2, '同名赠品与自产严格两堆');
+  const specs = addSpecialtyItem([{ id: 'g', name: '锦城茶', city: '锦城', category: 'souvenir', charges: 1, nonResellable: true }],
+    { name: '锦城茶', city: '锦城', category: 'souvenir', charges: 1, nonResellable: false });
+  assert.equal(specs.length, 2, '特产同名严格两堆');
+  const sale = [{ ...base, id: 'g', qty: 2, nonResellable: true }];
+  const blocked = consumeCookedDish(sale, 1, '松露羹', { resellableOnly: true });
+  assert.equal(blocked.consumed, 0, '摆摊/小店出货不得消耗赠品');
+  assert.equal(sale[0].qty, 2);
+});
+
+// ---------------------------------------------------------------------------
+test('R4 取消终态不启动本地 45 分钟活动、不消耗今日次数，伴手礼原路退回', async () => {
+  const { LifeWorld } = await import('../src/world.ts');
+  const { LIFE_DEFAULTS } = await import('../src/config.ts');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'life-visit-r4-cancel-'));
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const u = new URL(input);
+    if (u.pathname === '/v1/towns/beijing/residents') {
+      if (u.searchParams.has('exact_name')) {
+        return Response.json({ ok: true, data: { exactTotal: 1, exactResidents: [
+          { petId: 'pet_neighbor', displayName: '小雪', avatarTag: '', street: '前门' },
+        ] } });
+      }
+      return Response.json({ ok: true, data: { residents: [] } });
+    }
+    if (u.pathname === '/v1/social/visits') {
+      return Response.json({ ok: false, error: { code: 'VISIT_CANCELLED', message: 'cancelled' } }, { status: 409 });
+    }
+    throw new Error(`unexpected request: ${u.pathname}`);
+  };
+  try {
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.invalid', hubTownId: 'beijing' },
+      dataDir: dir, botName: '测试', now: () => NOW,
+    });
+    world.ensureHubReady = async () => ({ petId: 'me', displayName: '测试', token: 'tok' });
+    addPantryItem(world.state.pantry, {
+      name: '桂花糕', qty: 2, freshVeg: false, origin: 'home-grown', unitCost: 0, acquiredAt: NOW.toISOString(),
+    });
+    const beforeQty = pantryQty(world.state, '桂花糕', false);
+    const beforeCount = world.state.visitLog?.count ?? 0;
+
+    const out = await world.tools().find((d) => d.name === 'life_social')
+      .handler({ kind: 'visit', who: '小雪', gift: '桂花糕' });
+    assert.match(out.text, /未消耗今日次数/, '取消回执不得出现自相矛盾的串门文案');
+    assert.equal(pantryQty(world.state, '桂花糕', false), beforeQty, '被拒后伴手礼必须退回');
+    assert.equal(world.state.visitLog?.count ?? 0, beforeCount, '不得扣掉今日串门次数');
+    assert.notEqual(world.state.activity?.id, 'visit_neighbor', '不得启动 45 分钟本地活动');
+  } finally {
+    globalThis.fetch = prevFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R4 带礼确认送达：显示礼物名、拿带礼收益且库存只扣一次', async () => {
+  const { LifeWorld } = await import('../src/world.ts');
+  const { LIFE_DEFAULTS } = await import('../src/config.ts');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'life-visit-r4-ok-'));
+  const prevFetch = globalThis.fetch;
+  let posts = 0;
+  globalThis.fetch = async (input) => {
+    const u = new URL(input);
+    if (u.pathname === '/v1/towns/beijing/residents') {
+      if (u.searchParams.has('exact_name')) {
+        return Response.json({ ok: true, data: { exactTotal: 1, exactResidents: [
+          { petId: 'pet_neighbor', displayName: '小雪', avatarTag: '', street: '前门' },
+        ] } });
+      }
+      return Response.json({ ok: true, data: { residents: [] } });
+    }
+    if (u.pathname === '/v1/social/visits') {
+      posts += 1;
+      return Response.json({ ok: true, data: { status: 'committed', visitId: 'vis_r4', hostPetId: 'pet_neighbor', townId: 'beijing', hostStreet: '前门' } }, { status: 201 });
+    }
+    throw new Error(`unexpected request: ${u.pathname}`);
+  };
+  try {
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.invalid', hubTownId: 'beijing' },
+      dataDir: dir, botName: '测试', now: () => NOW,
+    });
+    world.ensureHubReady = async () => ({ petId: 'me', displayName: '测试', token: 'tok' });
+    const state = world.state;
+    state.vitals.social = 10;
+    state.vitals.fun = 10;
+    addPantryItem(state.pantry, {
+      name: '桂花糕', qty: 2, freshVeg: false, origin: 'home-grown', unitCost: 0, acquiredAt: NOW.toISOString(),
+    });
+
+    const out = await world.tools().find((d) => d.name === 'life_social')
+      .handler({ kind: 'visit', who: '小雪', gift: '桂花糕' });
+    assert.equal(posts, 1);
+    assert.match(out.text, /桂花糕/, '回执必须显示伴手礼名');
+    assert.equal(pantryQty(state, '桂花糕', false), 1, '伴手礼只扣 1 份');
+    assert.equal(state.activity?.visitNeighbor?.giftName, '桂花糕');
+    assert.equal(Math.round(state.activity.perMin.social * state.activity.minutes), 36, '带礼收益 social+36');
+    assert.equal(Math.round(state.activity.perMin.fun * state.activity.minutes), 18, '带礼收益 fun+18');
+    assert.equal(state.visitLog?.count ?? 0, 1, '确认送达后才记 1 次串门');
+  } finally {
+    globalThis.fetch = prevFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+test('R5 undefined 三态默认首探：从未串门用户离线 30 天仍能 unclaimed 补领', async () => {
+  const { LifeWorld } = await import('../src/world.ts');
+  const { LIFE_DEFAULTS } = await import('../src/config.ts');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'life-visit-r5-'));
+  const prevFetch = globalThis.fetch;
+  const called = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const u = new URL(input);
+    called.push(u.pathname);
+    if (u.pathname === '/v1/social/visits/unclaimed') {
+      return Response.json({ ok: true, data: { visits: [
+        { visitId: 'vis_offline_30d', gift: { name: '桂花糕', qty: 1 }, visitorPetId: '小雪' },
+      ] } });
+    }
+    if (u.pathname === '/v1/inbox/sync') return Response.json({ ok: true, data: { events: [], nextAfterId: 0 } });
+    return Response.json({ ok: true, data: {} });
+  };
+  try {
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.invalid', hubTownId: 'beijing' },
+      dataDir: dir, botName: '测试', now: () => NOW,
+    });
+    world.ensureHubReady = async () => ({ petId: 'me', displayName: '测试', token: 'tok' });
+    assert.equal(world.state.hubVisitsApiReady, undefined, '新用户三态默认为未探测');
+    await world.refreshTownMarket(world.stateGeneration);
+    assert.ok(called.includes('/v1/social/visits/unclaimed'), 'undefined 必须触发首次探测');
+    assert.equal(pantryQty(world.state, '桂花糕', true), 1, '离线 30 天 inbox 过期后礼物仍被补领');
+  } finally {
+    globalThis.fetch = prevFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R5 旧服明确无路由 404 才置 false 并停止后续探测', async () => {
+  const { LifeWorld } = await import('../src/world.ts');
+  const { LIFE_DEFAULTS } = await import('../src/config.ts');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'life-visit-r5-old-'));
+  const prevFetch = globalThis.fetch;
+  let probes = 0;
+  globalThis.fetch = async (input) => {
+    const u = new URL(input);
+    if (u.pathname === '/v1/social/visits/unclaimed') {
+      probes += 1;
+      return Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'no route' } }, { status: 404 });
+    }
+    if (u.pathname === '/v1/inbox/sync') return Response.json({ ok: true, data: { events: [], nextAfterId: 0 } });
+    return Response.json({ ok: true, data: {} });
+  };
+  try {
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.invalid', hubTownId: 'beijing' },
+      dataDir: dir, botName: '测试', now: () => NOW,
+    });
+    world.ensureHubReady = async () => ({ petId: 'me', displayName: '测试', token: 'tok' });
+    await world.refreshTownMarket(world.stateGeneration);
+    assert.equal(probes, 1);
+    assert.equal(world.state.hubVisitsApiReady, false, '明确 404 才置 false');
+    await world.refreshTownMarket(world.stateGeneration);
+    assert.equal(probes, 1, 'false 后不再探测旧服');
+  } finally {
+    globalThis.fetch = prevFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // 恢复 fetch，避免影响同进程其他测试文件。
 test.after?.('restore fetch', () => { globalThis.fetch = realFetch; });

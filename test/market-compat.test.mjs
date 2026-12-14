@@ -66,6 +66,8 @@ function setup(t) {
     if (path === '/v1/market/orders/settle') return ok({ settled: 1 });
     if (path === '/v1/market/errands' || path === '/v1/errands') return ok({ errands: [] });
     if (path === '/v1/social/conversations') return ok({ conversations: [] });
+    // 旧服未部署串门接口：明确 404 让客户端把三态门控置 false 后停止探测（按 R5 兼容约定）。
+    if (path === '/v1/social/visits/unclaimed') return error(404, 'NOT_FOUND');
     if (path === '/v1/inbox/sync') return ok({ events: [] });
     if (path === '/v1/towns/beijing/residents') return ok({ residents: [] });
     if (path === '/v1/towns/beijing') return ok({ id: 'beijing', name: '北京', streets: ['前门'], buffs: {} });

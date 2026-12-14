@@ -940,6 +940,7 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
       ...(o.quality && ['common', 'good', 'fine', 'exquisite'].includes(o.quality) ? { quality: o.quality } : {}),
       ...(typeof o.qualityLabel === 'string' && o.qualityLabel ? { qualityLabel: o.qualityLabel } : {}),
       cookedAt: typeof o.cookedAt === 'string' ? o.cookedAt : '',
+      ...(o.nonResellable === true ? { nonResellable: true } : {}),
     });
   }
   return out;
@@ -952,7 +953,11 @@ export function addCookedDish(
   const qty = Math.max(0, Math.round(item.qty));
   if (!item.name.trim() || !item.recipeId.trim() || qty <= 0) return dishes;
   const itemQual = item.quality ?? 'common';
-  const hit = dishes.find((x) => x.recipeId === item.recipeId && x.name === item.name && (x.quality ?? 'common') === itemQual);
+  const hit = dishes.find((x) =>
+    x.recipeId === item.recipeId
+    && x.name === item.name
+    && (x.quality ?? 'common') === itemQual
+    && Boolean(x.nonResellable) === Boolean(item.nonResellable));
   if (hit) {
     hit.qty += qty;
     hit.unitCost = Math.max(0, Math.round(item.unitCost));
@@ -969,6 +974,37 @@ export function addCookedDish(
   return dishes;
 }
 
+/** 特产入袋：严格按 nonResellable 分堆，赠品永不并入同名自产/可售堆。 */
+export function addSpecialtyItem<T extends {
+  id: string;
+  name: string;
+  city: string;
+  category: string;
+  charges: number;
+  nonResellable?: boolean;
+}>(
+  list: T[],
+  item: Omit<T, 'id'>,
+): T[] {
+  const charges = Math.max(0, Math.round(Number(item.charges) || 0));
+  if (!String(item.name ?? '').trim() || charges <= 0) return list;
+  const hit = list.find((x) =>
+    x.name === item.name
+    && x.city === item.city
+    && x.category === item.category
+    && Boolean(x.nonResellable) === Boolean(item.nonResellable));
+  if (hit) {
+    hit.charges += charges;
+    return list;
+  }
+  list.push({
+    ...item,
+    id: `spec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    charges,
+  } as T);
+  return list;
+}
+
 export function cookedDishCount(dishes: readonly CookedDishItem[] | undefined): number {
   if (!Array.isArray(dishes)) return 0;
   let total = 0;
@@ -982,6 +1018,7 @@ export function consumeCookedDish(
   dishes: CookedDishItem[],
   qty: number,
   preferNameOrId?: string,
+  opts: { resellableOnly?: boolean } = {},
 ): { consumed: number; sources: string[]; totalUnitCost: number; items: StallReturnItem[] } {
   let need = Math.max(0, Math.round(qty));
   if (need <= 0 || !Array.isArray(dishes) || !dishes.length) {
@@ -1000,7 +1037,7 @@ export function consumeCookedDish(
     return 2;
   };
   const candidates = dishes
-    .filter((d) => d.qty > 0)
+    .filter((d) => d.qty > 0 && (!opts.resellableOnly || !d.nonResellable))
     .sort((a, b) => score(a) - score(b) || qualRank(b.quality) - qualRank(a.quality));
 
   let consumed = 0;
@@ -1025,6 +1062,7 @@ export function consumeCookedDish(
       tier: d.tier,
       ...(d.quality ? { quality: d.quality } : {}),
       ...(d.qualityLabel ? { qualityLabel: d.qualityLabel } : {}),
+      ...(d.nonResellable ? { nonResellable: true } : {}),
     });
     sources.push(`自制${d.qualityLabel ? `【${d.qualityLabel}】` : ''}「${d.name}」×${take}`);
   }
@@ -2096,7 +2134,7 @@ export function evaluateStallPlan(
     const qDish = String(opts.item || '').trim();
     const matchedCookedAvail = usePantry && qDish
       ? (state.cookedDishes ?? []).reduce(
-          (sum, d) => (d.qty > 0 && (d.name === qDish || d.name.includes(qDish) || qDish.includes(d.name)) ? sum + d.qty : sum),
+          (sum, d) => (d.qty > 0 && !d.nonResellable && (d.name === qDish || d.name.includes(qDish) || qDish.includes(d.name)) ? sum + d.qty : sum),
           0,
         )
       : 0;

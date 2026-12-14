@@ -2200,14 +2200,17 @@ export async function hubListUnclaimedVisits(
   hubUrl: string,
   token: string,
   timeoutMs = 8_000,
-): Promise<{ ok: boolean; visits: HubVisitUnclaimed[]; reason?: string }> {
+): Promise<HubRequestResult<{ visits?: HubVisitUnclaimed[] }> & { visits: HubVisitUnclaimed[] }> {
   const res = await hubRequest<{ visits?: HubVisitUnclaimed[] }>(
     hubUrl,
     '/v1/social/visits/unclaimed',
     { token, timeoutMs },
   );
-  if (!res.ok || !res.data) return { ok: false, visits: [], reason: res.errorMessage };
-  return { ok: true, visits: Array.isArray(res.data.visits) ? res.data.visits : [] };
+  // 保留 status / errorCode 供三态门控识别「旧服无路由 404」，同时兼容 .data.visits 与 .visits 两种取法。
+  return {
+    ...res,
+    visits: Array.isArray(res.data?.visits) ? res.data.visits : [],
+  };
 }
 
 /** 领取礼物；alreadyClaimed 区分首次领取与幂等重放。 */
