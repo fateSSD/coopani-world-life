@@ -587,7 +587,7 @@ export function formatJobEligibilityList(
   lines.push(`【暂不可接（共 ${partition.ineligible.length} 项，按日薪从高到低）】`);
   for (const item of partition.ineligible.slice(0, inelLimit)) {
     const cyc = item.cycleSummary ? `｜${item.cycleSummary}` : '';
-    lines.push(`- ${item.job.name}（日薪 ${item.dailyPay} 元${cyc}）：${item.blockReasons.join('；')}`);
+    lines.push(`- ${item.job.name}（id:${item.jobId}｜日薪 ${item.dailyPay} 元${cyc}）：${item.blockReasons.join('；')}`);
   }
   return lines.join('\n');
 }

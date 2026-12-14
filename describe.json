@@ -98,6 +98,10 @@
           "what": {
             "type": "string",
             "description": "工种 id 或名称；不填查清单或沿用上次活。"
+          },
+          "job_id": {
+            "type": "string",
+            "description": "可选标准岗位 id（优先精确匹配，避免中文名歧义）；传错直接拒绝。"
           }
         }
       },

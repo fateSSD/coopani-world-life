@@ -848,6 +848,8 @@ export async function hubListListings(
     mine?: boolean;
     currency?: MarketCurrency;
     limit?: number;
+    /** 分页偏移：Hub 支持 offset，按 total 翻页把「我的」完整拉齐（单 8 v3）。 */
+    offset?: number;
     timeoutMs?: number;
   } = {},
 ): Promise<{ ok: boolean; buyerTownId: string | null; stalls: TownStall[]; total?: number; reason?: string }> {
@@ -862,8 +864,10 @@ export async function hubListListings(
    * 原来「总服是鲸市」就加 `currency=whale`，而切换那一刻街上 231 个摊全是旧「元」标价 ——
    * 交集为空，用户看到的是「以前上市的商品都没了」。总服确实没删任何东西，是客户端自己筛掉的。
    * 一条街上两种标价并存才是常态：都取回来，按 `payCurrency` 逐摊显示与结算。
+   * 这里即使调用方传了 `currency`（例如 hubListMyStalls 的旧入口）也绝不透传 —— 防回归。
    */
   if (opts.limit) q.set('limit', String(opts.limit));
+  if (opts.offset !== undefined && opts.offset > 0) q.set('offset', String(Math.floor(opts.offset)));
   const qs = q.toString();
 
   const res = await hubRequest<{
@@ -976,7 +980,14 @@ export async function hubListMyStalls(
   hubUrl: string,
   token: string,
   townId?: string,
-  opts: { limit?: number; timeoutMs?: number; probeMine?: boolean; currency?: MarketCurrency } = {},
+  opts: {
+    limit?: number;
+    timeoutMs?: number;
+    probeMine?: boolean;
+    currency?: MarketCurrency;
+    /** 命中「这个 Hub 不支持 mine=1」负缓存时仍强制重探一次（满格前强刷用）。 */
+    bypassMineCache?: boolean;
+  } = {},
 ): Promise<{
   ok: boolean;
   stalls: TownStall[];
@@ -987,10 +998,13 @@ export async function hubListMyStalls(
 }> {
   const limit = Math.max(40, Math.min(200, Math.round(Number(opts.limit) || 200)));
   const capKey = normHubUrl(hubUrl) || hubUrl;
-  const tmo = { currency: opts.currency, timeoutMs: opts.timeoutMs };
+  /* 绝不把 currency 透传给「我的」查询 —— 2026-12-12 两种标价并存事故的防回归。 */
+  const tmo = { timeoutMs: opts.timeoutMs };
+  const MAX_PAGES = 12; // 翻页硬上限，服务端 total 失真时也不能死循环
 
   /* ---- 第一条路：服务端按 petId 精确回「我的」 ---- */
-  if (opts.probeMine !== false && hubMineCapability.get(capKey) !== false) {
+  const capability = hubMineCapability.get(capKey);
+  if (opts.probeMine !== false && (capability !== false || opts.bypassMineCache === true)) {
     const direct = await hubListListings(hubUrl, token, { mine: true, limit, ...tmo });
     if (direct.ok) {
       /*
@@ -1000,12 +1014,44 @@ export async function hubListMyStalls(
       const ignored = direct.stalls.some((st) => !st.isMine);
       hubMineCapability.set(capKey, !ignored);
       if (!ignored) {
-        return { ok: true, stalls: direct.stalls.filter((st) => st.isMine), complete: true, mode: 'server' };
+        /* 服务端支持 mine=1：按 total 翻页拉齐，不能只拿第一页就当「我已满格」。 */
+        const stalls = direct.stalls.filter((st) => st.isMine);
+        const seen = new Set(stalls.map((st) => st.id));
+        let total = direct.total;
+        let page = 1;
+        while (
+          total !== undefined && stalls.length < total && page < MAX_PAGES
+        ) {
+          const more = await hubListListings(hubUrl, token, {
+            mine: true, limit, offset: page * limit, ...tmo,
+          });
+          if (!more.ok) break;
+          let added = 0;
+          for (const st of more.stalls) {
+            if (!st.isMine || seen.has(st.id)) continue;
+            seen.add(st.id);
+            stalls.push(st);
+            added += 1;
+          }
+          total = more.total ?? total;
+          if (added === 0) break;
+          page += 1;
+        }
+        const complete = total === undefined
+          ? direct.stalls.length < limit
+          : stalls.length >= total;
+        return {
+          ok: true,
+          stalls,
+          complete,
+          mode: 'server',
+          ...(total !== undefined ? { total } : {}),
+        };
       }
     }
   }
 
-  /* ---- 第二条路：客户端自己凑 ---- */
+  /* ---- 第二条路：客户端自己凑（同样绝不按 currency 过滤 mine）---- */
   const scoped = await hubListListings(hubUrl, token, { ...(townId ? { townId } : {}), limit, ...tmo });
   if (!scoped.ok) return { ok: false, stalls: [], complete: false, mode: 'fallback', reason: scoped.reason };
 

@@ -3012,6 +3012,8 @@ const panels = {
         let confirmUnrentRanch = false;
         let confirmDlcUnlease = '';
         let confirmHarvestId = '';
+        /** 摊位铺租二次确认：误点首击只展开确认文案，绝不直接扣钱（单 8 v3）。 */
+        let confirmBoothTier = '';
         const shopDraft = {
           kind: '',
           choiceKey: '',
@@ -3894,20 +3896,44 @@ const panels = {
            * 原来 `filter((t) => t.tier !== 'free')` 把免费档筛掉了 —— 升上付费之后
            * 面板上再也没有回免费的路，「免费」只在当前档位的胶囊里出现过一次。
            */
+          /*
+           * 铺租一律二次确认（单 8 v3）：首击只把按钮换成确认文案，0 次 rentBooth 调用；
+           * 再点同一按钮才真正触发，且在途（inflightOps）期间所有档位按钮禁用防连点。
+           */
+          const boothBusy = inflightOps.has('rentBooth');
           for (const bt of (booth.tiers || [])) {
             const cur = booth.tier === bt.tier;
+            const isConfirming = confirmBoothTier === bt.tier;
             if (bt.tier === 'free') {
-              const freeBtn = el('button', `lf-btn sm${cur ? ' primary' : ''}`, cur ? '当前：免费公共摊位' : `退回免费(${bt.maxSlots}格·¥0)`);
+              const freeBtn = el('button', `lf-btn sm${cur ? ' primary' : ''}${isConfirming ? ' warn' : ''}`,
+                cur ? '当前：免费公共摊位'
+                  : isConfirming ? '确认退回免费（剩余付费天数作废不退钱）'
+                  : `退回免费(${bt.maxSlots}格·¥0)`);
               freeBtn.type = 'button';
-              if (cur) { freeBtn.disabled = true; freeBtn.title = '已经在用免费档'; }
-              else freeBtn.addEventListener('click', () => runOp('rentBooth', { tier: 'free' }));
+              /* 中性浅色 + 与付费档留间距，避免紧挨着误点。 */
+              freeBtn.style.marginLeft = '6px';
+              freeBtn.style.marginTop = '8px';
+              if (cur || boothBusy) { freeBtn.disabled = true; if (cur) freeBtn.title = '已经在用免费档'; }
+              else freeBtn.addEventListener('click', () => {
+                if (!isConfirming) { confirmBoothTier = bt.tier; render(lastSnap); return; }
+                confirmBoothTier = '';
+                if (runOp('rentBooth', { tier: 'free' })) render(lastSnap);
+              });
               boothBox.append(freeBtn);
               continue;
             }
             /* 付费档在有效期內可以续期 —— 这个行为保留，别为「显示当前档」把它砍掉。 */
-            const bBtn = el('button', `lf-btn sm${cur ? ' primary' : ''}`, `${cur ? '续期' : '升级'}${bt.label}(${bt.maxSlots}格·¥${bt.fee}/7天)`);
+            const bBtn = el('button', `lf-btn sm${cur ? ' primary' : ''}${isConfirming ? ' warn' : ''}`,
+              isConfirming ? `确认${cur ? '续期' : '升级'}「${bt.label}」¥${bt.fee}？`
+                : `${cur ? '续期' : '升级'}${bt.label}(${bt.maxSlots}格·¥${bt.fee}/7天)`);
             bBtn.type = 'button';
-            bBtn.addEventListener('click', () => runOp('rentBooth', { tier: bt.tier }));
+            if (boothBusy) bBtn.disabled = true;
+            bBtn.addEventListener('click', () => {
+              if (boothBusy) return;
+              if (!isConfirming) { confirmBoothTier = bt.tier; render(lastSnap); return; }
+              confirmBoothTier = '';
+              if (runOp('rentBooth', { tier: bt.tier })) render(lastSnap);
+            });
             boothBox.append(bBtn);
           }
           stallCard.append(boothBox);

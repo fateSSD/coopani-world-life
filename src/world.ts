@@ -557,6 +557,13 @@ export class LifeWorld implements World {
   /** broadcastLife 最近一次推送的穿搭签名与稳定时间戳（避免空转广播覆写时间戳）。 */
   private lastBroadcastOutfitKey = '';
   private lastBroadcastOutfitAt = '';
+  /**
+   * 黄金铺租双入口共享互斥锁（工具 life_stall(action="booth") 与面板 rentBooth 共用）。
+   * 必须在任何 await 网络探测之前同步获取，finally 必释放 —— 慢网并发只成功一次。
+   */
+  private rentBoothWriting = false;
+  /** 按「成功付费的档位」分别计的 15 秒防连扣时间戳；失败/断网绝不写入。 */
+  private lastBoothPaidAt: Partial<Record<'prime' | 'flagship', number>> = {};
   /** 当事件结算或推送写盘失败时置 true，确保下一跳/工具前重试补存。 */
   private stateSaveDirty = false;
   /** 离线离开时长（毫秒）：仅在冷启动/睡眠唤醒检测到 >=4h 断档时记录，供下一次 advance() 触发白天地板与离线自理，消费后立即清零。 */
@@ -574,6 +581,95 @@ export class LifeWorld implements World {
 
   private now(): Date {
     return this.opts.now?.() ?? new Date();
+  }
+
+  /**
+   * 黄金铺租双入口共享执行器：工具 `life_stall(action="booth")` 与面板 `rentBooth` 都走这里。
+   *
+   * 两条红线（单 8 v3）：
+   * 1. 互斥锁在任何 await 网络探测**之前**同步获取，`finally` 必释放 —— 跨入口/同入口并发只成功一次，
+   *    另一路 0 扣款直接返回；
+   * 2. 15 秒防连扣按「成功付费的档位」分别计时。检查一律取实时钟 `this.now()`，不复用 await 前的旧 now；
+   *    只有付费档 `rented.ok && paid > 0` 才写计时，失败/断网不写、可立刻重试。
+   *    慢网探测通过后重新取 `paidAt = this.now()` 落账，杜绝「旧 now 早于探测 4 秒 → 11 秒即可连扣」。
+   */
+  private async executeRentBooth(
+    tierQuery: string,
+    generation: number,
+    opts: { byUser: boolean },
+  ): Promise<{
+    ok: boolean;
+    reason?: string;
+    blocked?: 'concurrent' | 'cooldown';
+    cleared?: boolean;
+    result?: ReturnType<typeof applyRentStallBooth>;
+  }> {
+    /* 同步持锁，且必须在任何 await 之前。 */
+    if (this.rentBoothWriting) {
+      return { ok: false, blocked: 'concurrent', reason: '另一笔铺租正在处理，这次没有扣你的钱，请稍后再点。' };
+    }
+    this.rentBoothWriting = true;
+    try {
+      /* 归一档位：与 applyRentStallBooth 完全同一套解析口径，保证防连扣分档与落账档位一致。 */
+      const q = String(tierQuery ?? '').trim().toLowerCase();
+      const target: 'free' | 'prime' | 'flagship' | null =
+        q === 'free' || /免费|公共/.test(q) ? 'free'
+          : (q === 'flagship' || /旗舰|专卖|10/.test(q)) ? 'flagship'
+            : (q === 'prime' || /黄金|高级|临街|6/.test(q)) ? 'prime'
+              : null;
+
+      /* 分档 15 秒防连扣：取实时钟，且刻意放在网络探测之前，连请求都不必发。 */
+      if (target === 'prime' || target === 'flagship') {
+        const checkMs = this.now().getTime();
+        const lastAt = this.lastBoothPaidAt[target];
+        if (lastAt !== undefined && checkMs - lastAt < 15_000) {
+          return { ok: false, blocked: 'cooldown', reason: '这一档刚刚付过摊位费，15 秒内不重复扣款。' };
+        }
+      }
+
+      if (!this.hasRemoteServer()) {
+        return { ok: false, reason: '还没配置鱼市街服务器或 Hub 地址，这次未扣款。' };
+      }
+      if (this.isHubMode()) {
+        const auth = await this.ensureHubReady(generation);
+        if (generation !== this.stateGeneration) return { ok: false, cleared: true };
+        if (!auth) return { ok: false, reason: `${this.hubAuthError || 'Hub 身份未就绪'}，本次未扣款。` };
+        const probe = await hubListListings(this.activeHubUrl(), auth.token, { limit: 1 });
+        if (generation !== this.stateGeneration) return { ok: false, cleared: true };
+        if (!probe.ok) return { ok: false, reason: `鱼市街这会儿连不上（${probe.reason || '网络超时'}），没有扣你的钱，稍后再试。` };
+      } else {
+        const probe = await fetchTownStalls(this.cfg.townUrl);
+        if (generation !== this.stateGeneration) return { ok: false, cleared: true };
+        if (!probe.ok) return { ok: false, reason: '鱼市街这会儿连不上，没有扣你的钱，稍后再试。' };
+      }
+
+      /* 探测通过后才取实际扣费时刻 —— 防连扣从这一刻起算，不用入口处的旧 now。 */
+      const paidAt = this.now();
+      const rented = applyRentStallBooth(this.state, tierQuery, paidAt, { byUser: opts.byUser });
+      if (!rented.ok) return { ok: false, reason: rented.reason ?? '租用高级摊位没成功。' };
+      if (generation !== this.stateGeneration) return { ok: false, cleared: true };
+
+      /* 只有成功付费落账才记时；退回免费 paid=0 不记，也不互拦另一档。 */
+      if (rented.paid > 0 && (target === 'prime' || target === 'flagship')) {
+        this.lastBoothPaidAt[target] = paidAt.getTime();
+      }
+      if (rented.paid > 0) {
+        appendLedger(this.opts.dataDir, {
+          id: `stall-booth-${paidAt.getTime().toString(36)}`,
+          ts: paidAt.toISOString(),
+          kind: 'expense',
+          amount: rented.paid,
+          source: 'life_stall_booth',
+          payee: '鱼市街摊位管理处',
+          note: `${opts.byUser ? '面板' : ''}租用/续期「${rented.label}」（${rented.maxSlots}格/7天）`,
+        });
+      }
+      this.saveDeliveredState();
+      this.broadcastLife(paidAt);
+      return { ok: true, result: rented };
+    } finally {
+      this.rentBoothWriting = false;
+    }
   }
 
   private newAttempt(kind: DeliveryAttempt['kind'], extra: Partial<DeliveryAttempt> = {}): DeliveryAttempt {
@@ -6863,6 +6959,10 @@ export class LifeWorld implements World {
             type: 'string',
             description: '工种 id 或名称；不填查清单或沿用上次活。',
           },
+          job_id: {
+            type: 'string',
+            description: '可选标准岗位 id（优先精确匹配，避免中文名歧义）；传错直接拒绝。',
+          },
         },
       },
       tags: ['write'],
@@ -6876,15 +6976,29 @@ export class LifeWorld implements World {
         const city = this.settledCityName(j);
         const rawAction = String(args?.action ?? '').trim().toLowerCase();
         const what = String(args?.what ?? '').trim();
-        const action = rawAction || (['list', '换工作', '查看工作', '职业列表'].includes(what.toLowerCase()) ? 'list' : 'work');
+        const jobId = String(args?.job_id ?? '').trim();
+        const action = jobId ? 'work' : (rawAction || (['list', '换工作', '查看工作', '职业列表'].includes(what.toLowerCase()) ? 'list' : 'work'));
         const allJobs = getMergedJobs(JOBS, this.getWorkshopCatalog());
+        /*
+         * job_id 直连（单 8 v3）：必须在「缺 what 的提前返回」之前先精确匹配标准岗位。
+         * 传错 id 直接报错拒绝 —— 不走临时零工兜底、也不跳 list 伪装成功；
+         * 不传 job_id 时 100% 保留既有 what 行为。
+         */
+        let resolvedWhat = what;
+        if (jobId) {
+          const hit = allJobs.find((j) => j.id === jobId);
+          if (!hit) {
+            return { text: `没找到岗位 id「${jobId}」。先调 life_work(action="list") 查清单，别猜 id。` };
+          }
+          resolvedWhat = hit.name;
+        }
         const savedDef = this.state.job.id
           ? findJob(this.state.job.id, allJobs)
           : (this.state.job.what ? findJob(this.state.job.what, allJobs) : null);
         const savedUsableHere = Boolean(
           this.state.job.what && (savedDef ? jobAllowedAt(savedDef, phase, city) : (!this.state.job.id.startsWith('mod:') && phase === 'home')),
         );
-        if (action === 'list' || (!what && (phase !== 'home' || !savedUsableHere))) {
+        if (action === 'list' || (!resolvedWhat && (phase !== 'home' || !savedUsableHere))) {
           const part = partitionAndSortJobs(
             this.state,
             { phase, city, settledCity: city, cityName: city },
@@ -6907,32 +7021,32 @@ export class LifeWorld implements World {
           };
         }
         if (action === 'switch') {
-          const sw = applySwitchJob(this.state, what, now, phase, city, allJobs);
+          const sw = applySwitchJob(this.state, resolvedWhat, now, phase, city, allJobs);
           if (!sw.ok) return { text: sw.reason ?? '这次没切换成。' };
           try { this.store.save(this.state); } catch { /* ignore */ }
           this.broadcastLife(now);
           return { text: `已将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），下次出工直接按新岗位上岗。` };
         }
         const dayKey = localDateKey(now);
-        const targetDef = what ? findJob(what, allJobs) : null;
+        const targetDef = resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
         const isSwitchingToOtherJob = Boolean(targetDef)
           && targetDef!.id !== this.state.job.id
           && targetDef!.name !== this.state.job.what;
         if (this.state.job.lastAt === dayKey && isSwitchingToOtherJob) {
-          const sw = applySwitchJob(this.state, what, now, phase, city, allJobs);
+          const sw = applySwitchJob(this.state, resolvedWhat, now, phase, city, allJobs);
           if (!sw.ok) return { text: sw.reason ?? '今天已经出过工，且暂不满足该岗条件。' };
           try { this.store.save(this.state); } catch { /* ignore */ }
           this.broadcastLife(now);
           return { text: `今天已经出过工了，已先将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），明天可直接上新岗。` };
         }
-        const r = applyWork(this.state, what, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city, allJobs);
+        const r = applyWork(this.state, resolvedWhat, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city, allJobs);
         if (!r.ok) {
           try { this.store.save(this.state); } catch { /* ignore */ }
           return { text: r.reason ?? '今天去不了。' };
         }
 
         const buffs = this.currentTownBuffs();
-        const def = (what ? findJob(what, allJobs) : (this.state.job.id ? findJob(this.state.job.id, allJobs) : null));
+        const def = (resolvedWhat ? findJob(resolvedWhat, allJobs) : (this.state.job.id ? findJob(this.state.job.id, allJobs) : null));
         const multKey = def ? `${def.domain}_pay_mult` : '';
         const mult = multKey && Number(buffs[multKey]) > 0 ? Number(buffs[multKey]) : 1;
         let expectedPay = r.expectedPay ?? 0;
@@ -6977,6 +7091,22 @@ export class LifeWorld implements World {
           const matTxt = r.materialPaid && r.materialPaid > 0 ? `已先垫付成本 ${r.materialPaid} 元。` : '';
           const skillPct = r.skillPayMult && r.skillPayMult > 1 ? `（含熟练度薪资 +${Math.round((r.skillPayMult - 1) * 100)}%）` : '';
           /*
+           * 工钱拆项（单 8 v3）：基础日薪 → 熟练度加成 → 城邦/状态倍率 → 最终预计工钱，
+           * 并单列另行垫资额 —— 面板标价与实发口径能对上，不再只甩一个总数。
+           */
+          const basePay = def?.pay ?? expectedPay;
+          const skillMult = r.skillPayMult ?? 1;
+          const skillBonus = skillMult > 1 ? Math.max(0, Math.round(basePay * (skillMult - 1))) : 0;
+          const preBuffPay = Math.max(1, Math.round(basePay * skillMult));
+          const breakdown: string[] = [`基础日薪 ${basePay} 元`];
+          if (skillBonus > 0) breakdown.push(`熟练度 +${skillBonus} 元`);
+          if (mult !== 1) {
+            const delta = expectedPay - preBuffPay;
+            breakdown.push(`${this.town.name}倍率 ×${mult}（${delta >= 0 ? '+' : ''}${delta} 元）`);
+          }
+          const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 预计 ${expectedPay} 元`
+            + (r.materialPaid && r.materialPaid > 0 ? `；另垫资 ${r.materialPaid} 元` : '') + '。';
+          /*
            * 回执必须能自证接到的是哪一份活。
            * 2026-12-05 读者案例：面板「古建采风跟拍 ¥339/日」，她把这名字连括号说明一起传进来，
            * 名字没对上职业表就静默走了未知零工兜底，回执写「工时 240 / 标准工钱 90」——
@@ -6989,7 +7119,7 @@ export class LifeWorld implements World {
             : '';
           return {
             text: `去上「${this.state.job.what}」了${jobIdTxt}，工时 ${r.minutes ?? 240} 分钟（预计 ${hh}:${mm} 收工），`
-              + `预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${matTxt}`
+              + `预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${payBreakLine}${matTxt}`
               + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干但释放今日名额（5 分钟内撤回退垫资），满 30 分钟按比例打六折。'
               + (r.energyWarning ? `\n${r.energyWarning}` : '')
               + unknownTxt,
@@ -10520,36 +10650,11 @@ export class LifeWorld implements World {
               .join('；');
             return { text: `${curLine}\n可租用高级收费摊位：${optLine}。传 action="booth" 与 booth_tier 即可用自有资金租用或续期。` };
           }
-          if (isHub) {
-            const auth = await this.ensureHubReady(generation);
-            if (generation !== this.stateGeneration) return cleared();
-            if (!auth) return { text: `${this.hubAuthError || 'Hub 身份认证未就绪'}，本次未扣款。` };
-            const probe = await hubListListings(this.activeHubUrl(), auth.token, { limit: 1 });
-            if (generation !== this.stateGeneration) return cleared();
-            if (!probe.ok) {
-              return { text: `鱼市街这会儿连不上（${probe.reason || '网络超时'}），没有扣你的钱，稍后再试。` };
-            }
-          } else {
-            const probe = await fetchTownStalls(this.cfg.townUrl);
-            if (generation !== this.stateGeneration) return cleared();
-            if (!probe.ok) {
-              return { text: '鱼市街这会儿连不上，没有扣你的钱，稍后再试。' };
-            }
-          }
-          const rented = applyRentStallBooth(this.state, tierQ, now);
-          if (!rented.ok) return { text: rented.reason ?? '租用高级摊位没成功。' };
-          if (generation !== this.stateGeneration) return cleared();
-          appendLedger(this.opts.dataDir, {
-            id: `stall-booth-${now.getTime().toString(36)}`,
-            ts: now.toISOString(),
-            kind: 'expense',
-            amount: rented.paid,
-            source: 'life_stall_booth',
-            payee: '鱼市街摊位管理处',
-            note: `租用/续期「${rented.label}」（${rented.maxSlots}格/7天）`,
-          });
-          this.saveDeliveredState();
-          this.broadcastLife(now);
+          /* 双入口共用执行器：同步持锁 + 分档 15 秒防连扣 + 扣费时刻重取时，见 executeRentBooth。 */
+          const res = await this.executeRentBooth(tierQ, generation, { byUser: false });
+          if (res.cleared) return cleared();
+          if (!res.ok) return { text: res.reason ?? '租用高级摊位没成功。' };
+          const rented = res.result!;
           return {
             text: `已租用「${rented.label}」，扣自有资金 ${rented.paid} 元（手上剩 ${Math.round(rented.cash)} 元）。现在鱼市街最多可同时挂 ${rented.maxSlots} 个有效摊位，有效期至 ${fmtHmShanghai(new Date(rented.expiresAt!))}（7 天）。`,
           };
@@ -10696,7 +10801,24 @@ export class LifeWorld implements World {
         }
 
         if (hasRemote) {
-          const activeGoodsCount = this.activeGoodsStalls(now).length;
+          let activeGoodsCount = this.activeGoodsStalls(now).length;
+          if (activeGoodsCount >= boothInfo.maxSlots && isHub) {
+            /*
+             * 满格只可能是本地旧缓存里的幽灵摊（单 8 v3）：命中 mine=1 负缓存也要强刷一次，
+             * 绕开 hubMineCapability 再问服务端，避免旧满格缓存拦死实际已有空位的新挂单。
+             */
+            const auth = await this.ensureHubReady(generation);
+            if (generation !== this.stateGeneration) return cleared();
+            if (auth) {
+              const fresh = await hubListMyStalls(this.activeHubUrl(), auth.token, undefined, {
+                probeMine: true,
+                bypassMineCache: true,
+              });
+              if (generation !== this.stateGeneration) return cleared();
+              if (fresh.ok) this.applyMyStallsCache(fresh.stalls, fresh.complete);
+              activeGoodsCount = this.activeGoodsStalls(now).length;
+            }
+          }
           if (activeGoodsCount >= boothInfo.maxSlots) {
             return {
               text: `当前「${boothInfo.label}」已挂满 ${activeGoodsCount}/${boothInfo.maxSlots} 个有效摊位。可先用 action="delist" 下架旧摊位${boothInfo.maxSlots < 10 ? '，或用 action="booth" 租用高级收费摊位（黄金 6 格 ¥120/7天 · 旗舰 10 格 ¥260/7天）' : ''}。`,
@@ -16143,37 +16265,11 @@ export class LifeWorld implements World {
         if (method === 'rentBooth') {
           const generation = this.stateGeneration;
           const tier = String(raw?.tier ?? '').trim();
-          if (!this.hasRemoteServer()) {
-            return { ok: false, reason: '还没配置鱼市街服务器或 Hub 地址，本次未扣款', ...marketPayload() };
-          }
-          if (this.isHubMode()) {
-            const auth = await this.ensureHubReady(generation);
-            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
-            if (!auth) return { ok: false, reason: `${this.hubAuthError || 'Hub 身份未就绪'}，本次未扣款`, ...marketPayload() };
-            const probe = await hubListListings(this.activeHubUrl(), auth.token, { limit: 1 });
-            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
-            if (!probe.ok) return { ok: false, reason: `鱼市街暂时连不上（${probe.reason || '网络超时'}），未扣款`, ...marketPayload() };
-          } else {
-            const probe = await fetchTownStalls(this.cfg.townUrl);
-            if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
-            if (!probe.ok) return { ok: false, reason: '鱼市街暂时连不上，未扣款', ...marketPayload() };
-          }
-          const r = applyRentStallBooth(this.state, tier, now, { byUser: true });
-          if (!r.ok) return { ok: false, reason: r.reason || '租用高级摊位没成功', ...marketPayload() };
-          /* 退回免费档不花钱（paid=0）—— 不能记一条 ¥0 的支出，账本会多出一笔看不懂的空账。 */
-          if (r.paid > 0) {
-            appendLedger(this.opts.dataDir, {
-              id: `stall-booth-ui-${now.getTime().toString(36)}`,
-              ts: now.toISOString(),
-              kind: 'expense',
-              amount: r.paid,
-              source: 'life_stall_booth',
-              payee: '鱼市街摊位管理处',
-              note: `面板租用/续期「${r.label}」（${r.maxSlots}格/7天）`,
-            });
-          }
-          this.saveDeliveredState();
-          this.broadcastLife(now);
+          /* 双入口共用执行器：同步持锁 + 分档 15 秒防连扣 + 面板二次确认见前端，见 executeRentBooth。 */
+          const res = await this.executeRentBooth(tier, generation, { byUser: true });
+          if (res.cleared) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+          if (!res.ok) return { ok: false, reason: res.reason || '租用高级摊位没成功', ...marketPayload() };
+          const r = res.result!;
           /*
            * 退回免费时**存量摊位不强制下架**（2026-12-06）：那些是真在卖的东西，
            * 自动撤掉比「格数超了」更糟。所以只把超格这件事说明白，让她自己处理。
