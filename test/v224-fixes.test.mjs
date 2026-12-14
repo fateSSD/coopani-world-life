@@ -292,7 +292,7 @@ test('v2.2.4 #2：工坊市场卡片支持停用/启用与两步确认卸载', a
     globalThis.document = doc;
     globalThis.window = { document: doc, innerWidth: 1280, innerHeight: 800 };
 
-    const panelMod = await import(`../web/panel-3.0.2.js?v224ws=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.0.3.js?v224ws=${Date.now()}`);
     const panels = panelMod.default.panels;
     const root = doc.createElement('div');
     doc.body.append(root);
@@ -456,7 +456,7 @@ test('v2.2.4 #3 & #4：成品品质标签、悬停明细浮层、下拉栏/点�
     globalThis.document = doc;
     globalThis.window = { document: doc, innerWidth: 1280, innerHeight: 800 };
 
-    const panelMod = await import(`../web/panel-3.0.2.js?v224ui=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.0.3.js?v224ui=${Date.now()}`);
     const panels = panelMod.default.panels;
     const root = doc.createElement('div');
     doc.body.append(root);
@@ -585,7 +585,8 @@ test('v2.2.4 #6：区分 exhausted 与 overwork、旅途用酒店措辞、深夜
   sIdle.vitals.food = 75;
   sIdle.vitals.clean = 75;
   sIdle.vitals.energy = 12;
-  advance(sIdle, new Date(dayNow.getTime() + 5 * 60_000));
+  // 概率生病后此用例靠「必挂 exhausted」断言，显式注入固定 rnd（白天 10% 命中）
+  advance(sIdle, new Date(dayNow.getTime() + 5 * 60_000), { rnd: () => 0.01 });
   const condExh = sIdle.conditions.find((c) => c.id === 'exhausted');
   assert.ok(condExh, '非打工低精力应触发 exhausted');
   assert.equal(sIdle.conditions.some((c) => c.id === 'overwork'), false, '非打工低精力不应触发 overwork');
@@ -621,6 +622,8 @@ test('v2.2.4 #6：区分 exhausted 与 overwork、旅途用酒店措辞、深夜
       dataDir: tmp,
       botName: 'Chloe',
       now: () => tripClock,
+      // 概率生病后此用例靠「必挂 exhausted 且措辞带酒店」断言，注入固定 rnd
+      rnd: () => 0.01,
     });
     await world.start(makeFakeHost());
     world.state.vitals.energy = 12;
@@ -639,7 +642,8 @@ test('v2.2.4 #6：区分 exhausted 与 overwork、旅途用酒店措辞、深夜
   sNight.vitals.food = 70;
   sNight.vitals.clean = 70;
   sNight.vitals.energy = 12;
-  advance(sNight, new Date(nightNow.getTime() + 5 * 60_000));
+  // 概率生病后此用例靠「深夜必挂 exhausted 并自动入睡」断言，注入固定 rnd（熬夜窗 20% 命中）
+  advance(sNight, new Date(nightNow.getTime() + 5 * 60_000), { rnd: () => 0.01 });
   assert.ok(sNight.conditions.some((c) => c.id === 'exhausted'));
   assert.equal(sNight.activity?.id, 'sleep', '深夜累垮且不饿应自动进入 sleep');
   assert.ok(Boolean(sNight.asleepFrom && sNight.asleepUntil), '深夜自动入睡应设置 asleepFrom / asleepUntil');
@@ -652,7 +656,7 @@ test('v2.2.4 #6：区分 exhausted 与 overwork、旅途用酒店措辞、深夜
   const sStarve = freshState(nightNow);
   sStarve.vitals.food = 10;
   sStarve.vitals.energy = 12;
-  advance(sStarve, new Date(nightNow.getTime() + 5 * 60_000));
+  advance(sStarve, new Date(nightNow.getTime() + 5 * 60_000), { rnd: () => 0.01 });
   assert.notEqual(sStarve.activity?.id, 'sleep');
 });
 

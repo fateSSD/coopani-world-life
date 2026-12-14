@@ -196,7 +196,7 @@ export function describeShopItemEffect(
   const kind = String(item.itemKind || 'drink').trim().toLowerCase();
 
   if (kind === 'produce') {
-    return '每份入储物篮×2（自用原料）+ 社交+4';
+    return '每份入储物篮×2（自用原料）· 逛店搭话 社交+4';
   }
   if (kind === 'craft') {
     const metaJobId = typeof meta.jobId === 'string' ? meta.jobId.trim() : '';
@@ -207,9 +207,9 @@ export function describeShopItemEffect(
           ? workbenchCatalog.find((x) => x.id === metaJobId)
           : workbenchCatalog.find((x) => x.name === item.itemName));
     if (wb?.effect?.buff?.summary) {
-      return `收入作品仓（可激活：${wb.effect.buff.summary}）+ 社交+4`;
+      return `收入作品仓（可激活：${wb.effect.buff.summary}）· 逛店搭话 社交+4`;
     }
-    return '收入作品仓（可自用惬意放松）+ 社交+4';
+    return '收入作品仓（可自用惬意放松）· 逛店搭话 社交+4';
   }
   if (kind === 'main_meal') {
     const allRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
@@ -235,7 +235,7 @@ export function describeShopItemEffect(
   const wb = metaJobId
     ? workbenchCatalog.find((x) => x.id === metaJobId)
     : workbenchCatalog.find((x) => isDrinkWorkbenchRecipe(x) && (x.name === item.itemName || x.aliases.includes(item.itemName)));
-  const baseTxt = `精力+${Math.round(9 * power)} 娱乐+${Math.round(7 * power)} 社交+4 惬意+3 疲惫-5`;
+  const baseTxt = `精力+${Math.round(9 * power)} 娱乐+${Math.round(7 * power)} 惬意+3 疲惫-5 · 逛店搭话 社交+4`;
   return wb?.effect?.buff?.summary ? `${baseTxt} · ${wb.effect.buff.summary}` : baseTxt;
 }
 
@@ -331,7 +331,7 @@ export function applyShopVisitEffects(
       acquiredAt: now.toISOString(),
     } as Omit<PantryItem, 'id'> & { nonResellable: boolean });
     bumpVital('social', 4, '社交');
-    summaryParts.push(`入储物篮+${stockIn}份（绑定自用，不可转卖）`);
+    summaryParts.push(`入储物篮+${stockIn}份（绑定自用，不可转卖）`, '逛店跟店主搭了几句话（社交+4）');
   } else if (kind === 'craft') {
     const metaJobId = typeof opts.meta?.jobId === 'string' ? opts.meta.jobId.trim() : '';
     const isWorkbenchFlag = opts.meta?.isWorkbench;

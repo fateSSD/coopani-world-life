@@ -176,7 +176,7 @@ test('1. 相册快照元数据瘦身 + photoPreview 按需读图 + 面板兼容�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const mod = await import(`../web/panel-3.0.2.js?v2213p=${Date.now()}`);
+    const mod = await import(`../web/panel-3.0.3.js?v2213p=${Date.now()}`);
     const panels = mod.default.panels;
     const extRoot = makeNode('div');
     await panels.extensions.mount({
@@ -333,7 +333,7 @@ test('4. 鲸联券主面板晴雨表 + 全服流通文案 + 顶栏与账本内�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const mod = await import(`../web/panel-3.0.2.js?v2213w=${Date.now()}`);
+    const mod = await import(`../web/panel-3.0.3.js?v2213w=${Date.now()}`);
     const nowRoot = makeNode('div');
     await mod.default.panels.now.mount({
       root: nowRoot,
@@ -383,7 +383,7 @@ test('5. 信箱 UI 优化：默认最新在上 + 排序切换 + 跳到最新', a
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const mod = await import(`../web/panel-3.0.2.js?v2213m=${Date.now()}`);
+    const mod = await import(`../web/panel-3.0.3.js?v2213m=${Date.now()}`);
     const mailRoot = makeNode('div');
     const msgs = [
       { id: 'm-1', senderPetId: 'peer-1', body: '旧消息正文', createdAt: '2026-12-10T09:00:00.000Z' },

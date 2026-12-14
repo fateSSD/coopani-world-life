@@ -459,6 +459,7 @@ export interface BodyMoodDriftContext {
   hasCold?: boolean;
   hasHangover?: boolean;
   hasInjury?: boolean;
+  hasSleepDeprived?: boolean;
   workedToday?: boolean;
   certsCount?: number;
   inTrip?: boolean;
@@ -508,6 +509,7 @@ export function driftMoodFacetsFromBody(
       - (ctx.hasHangover ? 18 : 0)
       - (ctx.hasOverwork ? 16 : 0)
       - (ctx.hasCold ? 10 : 0)
+      - (ctx.hasSleepDeprived ? 14 : 0)
       - (food < 25 ? 10 : 0),
     ),
   );
@@ -553,6 +555,7 @@ export function driftMoodFacetsFromBody(
         14
         + (energy < 70 ? (70 - energy) * 0.95 : 0)
         + (ctx.hasOverwork ? 22 : 0)
+        + (ctx.hasSleepDeprived ? 14 : 0)
         + ((ctx.hasCold || ctx.hasInjury || ctx.hasHangover) ? 12 : 0)
         + (ctx.traveling ? (ctx.softTransit ? 4 : 10) : 0),
       ),

@@ -318,7 +318,7 @@ export function moodSummary(state: LifeState, now: Date): MoodEffectSummary {
 
 /** 得过一阵的状态。有起止，不是布尔开关。 */
 export interface Condition {
-  id: 'cold' | 'overwork' | 'exhausted' | 'stomach' | 'injury' | 'hangover';
+  id: 'cold' | 'overwork' | 'exhausted' | 'stomach' | 'injury' | 'hangover' | 'sleep_deprived';
   since: string;
   /** 预计什么时候好。到时由 tick 判退，**不是硬写一个日期就完了** —— 恢复期还要看条。 */
   until: string;
@@ -751,6 +751,11 @@ export interface LifeState {
    * 用它判，不判「当前动作是不是 sleep」：动作是瞬时的，睡是**一段时间**。
    */
   asleepUntil: string;
+  /**
+   * 上一次「熬夜掷骰」的 ISO 时刻（持久化，进程重启不丢）。
+   * 4 小时内绝不重复掷骰，避免每分钟 tick 把 20% 概率磨成必然生病。
+   */
+  lastExhaustRollAt?: string;
   /** 当前正在进行的活动或工作（时间段制）。 */
   activity?: ActiveTask | null;
   /**
@@ -1008,6 +1013,17 @@ export const SLEEP_ENERGY_PER_HOUR = 10;
  * 这里取 6 是因为 8 小时已经是标称时长，用 8 当阈值等于「几乎永远睡不够」。
  */
 export const SLEEP_ENOUGH_HOURS = 6;
+
+/** 熬夜后的轻量负面状态存续时长；不闭门、不锁出门/打工/串门/旅行。 */
+export const SLEEP_DEPRIVED_HOURS = 14;
+/** 熬夜窗（当地时间 00:00–05:59）掷骰命中「累垮闭门静养」的概率。 */
+export const STAY_UP_SICK_PROB_NIGHT = 0.20;
+/** 其余时段掷骰命中「累垮闭门静养」的概率。 */
+export const STAY_UP_SICK_PROB_DAY = 0.10;
+/** 已带未过期 `sleep_deprived` 再次满足掷骰条件时的升级概率。 */
+export const STAY_UP_SICK_PROB_ESCALATE = 0.50;
+/** 掷骰持久化冷却：4 小时内绝不重复掷骰。 */
+export const EXHAUST_ROLL_COOLDOWN_MS = 4 * 3_600_000;
 
 /** 低于这个数就该被注意到了。**不自动扣血、不自动生病** —— 只是阈值事件。 */
 export const LOW = 30;
@@ -1301,6 +1317,8 @@ export interface AdvanceExt {
   gradeRoll?: number;
   qualityRoll?: number;
   dreamRoll?: number;
+  /** 熬夜掷骰的可测 RNG（默认 Math.random；测试注入固定值即可确定性验证概率分流）。 */
+  rnd?: () => number;
   streetMods?: StreetMods;
   /** 当前所在城市全局 Buff（Hub v1 传入，默认空）。 */
   townBuffs?: Record<string, number>;
@@ -2167,6 +2185,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       : {},
     asleepFrom: normAsleepFrom(s, now),
     asleepUntil: normAsleepUntil(s, now),
+    ...(typeof s.lastExhaustRollAt === 'string' && Number.isFinite(Date.parse(s.lastExhaustRollAt))
+      ? { lastExhaustRollAt: s.lastExhaustRollAt }
+      : {}),
     activity: normActivity(s.activity, now),
     skills,
     trained: normIntMap(s.trained),
@@ -3420,6 +3441,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
       const hasStomach = state.conditions.some((c) => c.id === 'stomach');
       const hasHangover = state.conditions.some((c) => c.id === 'hangover');
+      const hasSleepDeprived = state.conditions.some((c) => c.id === 'sleep_deprived' && Date.parse(c.until) > now.getTime());
+      /* 轻量负面状态压低正向收益；与 hangover 并存取较低倍率，绝不叠乘。 */
+      const condGainMult = Math.min(hasHangover ? 0.75 : 1, hasSleepDeprived ? 0.85 : 1);
       const activeMood = moodSummary(state, new Date(fromMs));
       const reliefOf = (key: VitalKey): number =>
         key === 'energy' ? 1 : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
@@ -3431,7 +3455,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         let delta = rate * actualMins;
         if (delta > 0) {
           if (key === 'food' && actTask.kind === 'act' && hasStomach) delta *= 0.5;
-          if (hasHangover) delta *= 0.75;
+          delta *= condGainMult;
           delta *= streetGainFactor(sMods, key) * (activeMood.actGainMult[key] ?? 1);
           if (actTask.kind === 'act' && key === 'fun' && HOBBY_SPARK_ACTS.has(actTask.id)) {
             delta *= 1 + Math.min(0.45, (activeMood.hobbySparkBonus ?? 0) + (homeBonuses.hobbySparkBonus ?? 0));
@@ -4551,6 +4575,19 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     return true;
   });
 
+  /*
+   * 睡满 6 小时整觉，熬夜的昏沉提前自愈。
+   *
+   * **只读 `woke.hours`（整觉实际时长 sleepEnd - sFrom），绝不读 `sleepHours`** ——
+   * 后者是本次推进 1 分钟的增量，逐分钟推进时永远远小于 6h，拿它判会永远不自愈。
+   */
+  if (woke && woke.hours >= SLEEP_ENOUGH_HOURS && woke.reason === 'enough') {
+    for (const c of state.conditions) {
+      if (c.id === 'sleep_deprived') recovered.push(c);
+    }
+    state.conditions = state.conditions.filter((c) => c.id !== 'sleep_deprived');
+  }
+
   /* 新得的病。 */
   const caught: Condition[] = [];
   for (const wc of workCaught) {
@@ -4569,15 +4606,44 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     state.conditions.push(c);
     caught.push(c);
   }
-  if (!has('exhausted') && !has('overwork') && state.vitals.energy <= CRITICAL) {
-    const c: Condition = {
-      id: 'exhausted',
-      since: iso,
-      until: new Date(now.getTime() + 1.5 * 86_400_000).toISOString(),
-      text: `你昨天没好好睡，熬狠累垮静养中。${sickRestAdvice(inTripNow)}`,
-    };
-    state.conditions.push(c);
-    caught.push(c);
+  /*
+   * 熬夜不再「必然生病」：按概率分流 + 4 小时持久化冷却 + 睡眠期禁掷。
+   * 掷骰当下立即写 `lastExhaustRollAt`，避免逐分钟 tick 反复掷骰把概率磨成必然。
+   */
+  const rnd = typeof ext?.rnd === 'function' ? ext.rnd : Math.random;
+  const isSleepingNow = Boolean(state.asleepUntil && Date.parse(state.asleepUntil) > now.getTime());
+  const lastRollMs = typeof state.lastExhaustRollAt === 'string' ? Date.parse(state.lastExhaustRollAt) : NaN;
+  const rollCooldownReady = !Number.isFinite(lastRollMs) || now.getTime() - lastRollMs >= EXHAUST_ROLL_COOLDOWN_MS;
+  if (!isSleepingNow && !has('exhausted') && !has('overwork') && state.vitals.energy <= CRITICAL && rollCooldownReady) {
+    state.lastExhaustRollAt = iso;
+    const herHour = new Date(to + (Number(ext?.tzOffsetMin) || 0) * 60_000).getHours();
+    const depr = state.conditions.find((c) => c.id === 'sleep_deprived' && Date.parse(c.until) > now.getTime());
+    const prob = depr
+      ? STAY_UP_SICK_PROB_ESCALATE
+      : (herHour >= 0 && herHour < 6 ? STAY_UP_SICK_PROB_NIGHT : STAY_UP_SICK_PROB_DAY);
+    const roll = rnd();
+    if (roll < prob) {
+      if (depr) state.conditions = state.conditions.filter((c) => c !== depr);
+      const c: Condition = {
+        id: 'exhausted',
+        since: iso,
+        until: new Date(now.getTime() + 1.5 * 86_400_000).toISOString(),
+        text: `你昨天没好好睡，熬狠累垮静养中。${sickRestAdvice(inTripNow)}`,
+      };
+      state.conditions.push(c);
+      caught.push(c);
+    } else if (depr) {
+      depr.until = new Date(now.getTime() + SLEEP_DEPRIVED_HOURS * 3_600_000).toISOString();
+    } else {
+      const c: Condition = {
+        id: 'sleep_deprived',
+        since: iso,
+        until: new Date(now.getTime() + SLEEP_DEPRIVED_HOURS * 3_600_000).toISOString(),
+        text: '昨夜没睡踏实，昏昏沉沉的；早些补个 6 小时整觉就能缓过来。',
+      };
+      state.conditions.push(c);
+      caught.push(c);
+    }
   }
   if ((state.vitals.energy <= CRITICAL || has('exhausted') || has('overwork')) && !isAsleep(state, now) && !state.activity && state.vitals.food > CRITICAL) {
     const herHour = new Date(to + (Number(ext?.tzOffsetMin) || 0) * 60_000).getHours();
@@ -4758,6 +4824,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     hasCold: state.conditions.some((c) => c.id === 'cold'),
     hasHangover: state.conditions.some((c) => c.id === 'hangover'),
     hasInjury: state.conditions.some((c) => c.id === 'injury'),
+    hasSleepDeprived: state.conditions.some((c) => c.id === 'sleep_deprived'),
     workedToday: state.job.lastAt === localDateKey(now),
     certsCount: state.job.certs.length,
     inTrip: inTripNow,
@@ -5665,6 +5732,15 @@ export function applyAct(
     state.asleepFrom = '';
     state.asleepUntil = '';
     if (state.activity?.id === 'sleep') state.activity = null;
+    /*
+     * 主动醒来按整觉实际已睡时长自愈（`slept` 在 advance 之前由 asleepFrom 算好，
+     * 不能用 advance 的每分钟增量）。自然到点时 advance 已借 woke 结算过，这里兜提前叫醒。
+     */
+    if (Number.isFinite(f) && slept >= SLEEP_ENOUGH_HOURS) {
+      const hadDepr = state.conditions.some((c) => c.id === 'sleep_deprived');
+      state.conditions = state.conditions.filter((c) => c.id !== 'sleep_deprived');
+      if (hadDepr) remember(state, '睡够了一觉，熬夜的昏沉缓过来了。', now);
+    }
     if (state.vitals.energy >= LOW + 15 && state.nagged) {
       delete state.nagged.energy;
       delete state.nagged['crit:energy'];

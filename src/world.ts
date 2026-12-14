@@ -80,7 +80,7 @@ import {
   isProduceItemName, resolveCanonicalStallCategory,
   clampRentMult, effectiveHomeMonthly, normalizeMoodBonus,
   jobGate, localDateKey, noteVisit, quoteMove, readyGoals,
-  isHouseboundSick, sickRefusal, formatSickTextForScene, applyUserCare, skillPayMultiplier,
+  isHouseboundSick, sickRefusal, formatSickTextForScene, applyUserCare, skillPayMultiplier, SICK_REST_IDS,
   DEFAULT_DAILY_GIFT_CAP, LOAN_PRODUCTS, LOAN_RESERVE_CASH,
   activeLoansTotalDue, applyBorrowLoan, applyRepayLoan, applyUserCashGift,
   availableCredit, computeCreditLimit, fmtHmShanghai, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
@@ -198,6 +198,8 @@ export interface LifeWorldOptions {
   persist?: (patch: Record<string, unknown>) => void;
   /** 可选时钟注入（供测试固定白昼窗口）。 */
   now?: () => Date;
+  /** 可选熬夜掷骰 RNG 注入（供测试确定性验证概率分流）。 */
+  rnd?: () => number;
 }
 
 type CrossedLevel = 'crossed' | 'critical' | 'bottomed';
@@ -2364,6 +2366,7 @@ export class LifeWorld implements World {
           townBuffs: this.currentTownBuffs(),
           extraJobs: handoffWsCat.jobs,
           extraFurniture: handoffWsCat.furniture,
+          rnd: this.opts.rnd,
         });
       }
       const effPhase = this.effectiveJourneyPhase(j);
@@ -2709,6 +2712,7 @@ export class LifeWorld implements World {
       extraFurniture: tickWsCat.furniture,
       tzOffsetMin: journeyTzOffsetMin(this.journey, now),
       awayMs: this.pendingAwayMs,
+      rnd: this.opts.rnd,
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.applyRuntimeWorkshopCityFallback(tickWsCat, now);
@@ -3428,6 +3432,16 @@ export class LifeWorld implements World {
     const sleptAfterAdvance = isAsleep(this.state, now);
     for (const c of r.caught) {
       remember(this.state, c.text, now);
+      /* 轻量负面状态（如 sleep_deprived）不进闭门静养话术：不锁出门，也绝不提看病。 */
+      if (!SICK_REST_IDS.has(c.id)) {
+        this.enqueueNotice({
+          id: `lifecond:${c.id}:${Math.round(now.getTime() / 1000)}`,
+          type: 'life.sick',
+          text: `[你自己的身体状态] ${c.text} 不影响出门走动；早点补个 6 小时整觉就能缓过来。`,
+          trigger: sleptAfterAdvance ? 'piggyback' : 'flush',
+        });
+        continue;
+      }
       this.enqueueNotice({
         id: `sick:${c.id}:${Math.round(now.getTime() / 1000)}`,
         type: 'life.sick',
@@ -3783,6 +3797,7 @@ export class LifeWorld implements World {
       extraFurniture: preWsCat.furniture,
       tzOffsetMin: journeyTzOffsetMin(this.journey, now),
       awayMs: this.pendingAwayMs,
+      rnd: this.opts.rnd,
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.applyRuntimeWorkshopCityFallback(preWsCat, now);

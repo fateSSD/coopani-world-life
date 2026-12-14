@@ -2893,7 +2893,8 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     world.state.cookedDishes = [...sHigh.cookedDishes];
     world.state.vitals.energy = 12;
     fixedNow = new Date(fixedNow.getTime() + 60_000);
-    advance(world.state, fixedNow);
+    // 概率生病后此用例靠「必挂 exhausted」断言，显式注入固定 rnd（白天 10% 命中）
+    advance(world.state, fixedNow, { rnd: () => 0.01 });
     const exhausted = world.state.conditions.find((c) => c.id === 'exhausted');
     assert.ok(exhausted, '非打工时段低精力应触发精力耗尽静养');
     world.broadcastLife(fixedNow);
