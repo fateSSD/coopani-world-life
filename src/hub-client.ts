@@ -1147,6 +1147,18 @@ export async function hubCancelListing(
   return res.ok ? { ok: true, stockLeft: res.data?.stockLeft } : { ok: false, reason: res.errorMessage };
 }
 
+/**
+ * 精确地转最小货币单位（分 / 0.01 鲸）。仅接受原生有限数字且精确到分。
+ * 拒绝 ""/false/null/undefined/NaN 与任何亚分层精度，避免 <=0.01 误差放行。
+ */
+export function toCents(n: unknown): number | null {
+  return typeof n === 'number' && Number.isFinite(n) && Math.abs(Math.round(n * 100) - n * 100) < 1e-6
+    ? Math.round(n * 100)
+    : null;
+}
+
+const isNativeFinite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+
 export async function hubTradeListing(
   hubUrl: string,
   token: string,
@@ -1206,8 +1218,26 @@ export async function hubTradeListing(
     };
   }
   if ((res.data.payCurrency ?? 'legacy') !== opts.currency || res.data.listingId !== listingId
-      || res.data.qty !== (opts.qty ?? 1) || !Number.isFinite(res.data.buyerTotal)) {
+      || res.data.qty !== (opts.qty ?? 1)) {
     return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '成交回执与请求不符，请核对原单。' };
+  }
+  // 前置最小单位校验：空白 orderId、负货款/负运费、buyerTotal<=0、3+5=8.01 类不符一律拦截。
+  // 异常一律 uncertain: true，保留原 ledger.purchase（含幂等键），不发货不入仓不落账。
+  const d = res.data as Record<string, unknown>;
+  const itemSubtotalCents = toCents(d.itemSubtotal);
+  const shippingCents = toCents(d.shippingFee);
+  const totalCents = toCents(d.buyerTotal);
+  const orderIdOk = typeof d.id === 'string' && d.id.trim().length > 0;
+  const balanceOk = d.buyerWhaleBalance === undefined || isNativeFinite(d.buyerWhaleBalance);
+  if (
+    !orderIdOk
+    || itemSubtotalCents === null || itemSubtotalCents < 0
+    || shippingCents === null || shippingCents < 0
+    || totalCents === null || totalCents <= 0
+    || itemSubtotalCents + shippingCents !== totalCents
+    || !balanceOk
+  ) {
+    return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '成交回执字段异常，已保留原单待核对，未发货未落账。' };
   }
   return { ok: true, order: res.data };
 }
@@ -1908,8 +1938,17 @@ export async function hubVisitFishShop(
       reason: res.errorMessage,
     };
   }
-  if (res.data.shopId !== shopId || res.data.itemId !== payload.itemId || res.data.qty !== payload.qty || !Number.isFinite(res.data.totalWhale)) {
+  if (res.data.shopId !== shopId || res.data.itemId !== payload.itemId || res.data.qty !== payload.qty) {
     return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '进店消费回执与请求不符，请核对原单。' };
+  }
+  // 前置最小单位校验：空白 orderId、totalWhale<=0、非原生有限余额一律拦截。
+  // 异常一律 uncertain: true，保留原 ledger.purchase（含幂等键），不发货不入仓不落账。
+  const d = res.data as unknown as Record<string, unknown>;
+  const orderIdOk = typeof d.orderId === 'string' && d.orderId.trim().length > 0;
+  const totalCents = toCents(d.totalWhale);
+  const balanceOk = d.buyerWhaleBalance === undefined || isNativeFinite(d.buyerWhaleBalance);
+  if (!orderIdOk || totalCents === null || totalCents <= 0 || !balanceOk) {
+    return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '进店消费回执字段异常，已保留原单待核对，未发货未落账。' };
   }
   return { ok: true, receipt: res.data };
 }

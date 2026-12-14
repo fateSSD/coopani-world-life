@@ -662,6 +662,14 @@
           "loan_id": {
             "type": "string",
             "description": "指定还款单号。"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "rmb",
+              "whale"
+            ],
+            "description": "账本币种：rmb 元账本（默认）| whale 鲸联券独立流水。"
           }
         }
       },

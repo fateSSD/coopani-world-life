@@ -2,6 +2,7 @@ import { pruneExpiredItemBuffs, type ActiveItemBuff } from './item-effects.ts';
 import { marketName, marketQuality, OUTPUT_QUALITY_META } from './town-life.ts';
 import type { UiSlotCardPayload } from './ui-v2.ts';
 import type { HubInboxEvent } from './hub-client.ts';
+import { normWhaleLedgerRecord, type WhaleLedgerRecord } from './ledger.ts';
 
 export interface Barometer {
   exchangeRate: number;
@@ -139,6 +140,8 @@ export interface WhaleState {
   shopRemove?: PendingShopRemove;
   shopGigCreate?: PendingShopGigCreate;
   acceptedShopGigs?: string[];
+  /** 落盘失败但业务有效的鲸联券流水，等待分批刷盘；无数量上限。 */
+  pendingLedger?: WhaleLedgerRecord[];
 }
 
 export type MarketCurrency = 'whale' | 'legacy';
@@ -317,7 +320,32 @@ export function normWhale(raw: unknown): WhaleState | undefined {
     const cleanAccepted = Array.from(new Set(raw.acceptedShopGigs.filter(str)));
     if (cleanAccepted.length) out.acceptedShopGigs = cleanAccepted.slice(-200);
   }
+  // 未补记鲸联券流水：逐条校验、按 id 去重保序、完整恢复（严禁 slice 截断丢账）。
+  if (Array.isArray(raw.pendingLedger)) {
+    const seen = new Set<string>();
+    const recovered: WhaleLedgerRecord[] = [];
+    for (const item of raw.pendingLedger) {
+      const rec = normWhaleLedgerRecord(item);
+      if (!rec || seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      recovered.push(rec);
+    }
+    if (recovered.length) out.pendingLedger = recovered;
+  }
   return out;
+}
+
+/**
+ * 供 world.ts 的 recordWhaleLedger 入队使用：把待落账流水按 id 去重保序追加。
+ * 队列无上界（100 仅是刷盘批量上限，不是队列上限）。
+ */
+export function enqueuePendingWhaleLedger(state: WhaleState, entry: unknown): boolean {
+  const rec = normWhaleLedgerRecord(entry);
+  if (!rec) return false;
+  const queue = (state.pendingLedger ??= []);
+  if (queue.some((r) => r.id === rec.id)) return true;
+  queue.push(rec);
+  return true;
 }
 
 /** 对应一次卖出后统一结汇的含税单价，使用总服当前牌价，向上取整到整鲸。 */

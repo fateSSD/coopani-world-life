@@ -303,6 +303,160 @@ export interface LedgerViewSnapshot {
   };
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 独立鲸联券流水账本（life-whale-ledger.jsonl）。
+// 与元账 life-ledger.jsonl 物理隔离：readLedgerV2 / appendLedgerV2 / summarizeLedger
+// 绝不混入鲸联券记录。四态写入 appended / duplicate / invalid / io_error。
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type WhaleLedgerSource =
+  | 'stall_buy' | 'stall_sell' | 'stall_buyback' | 'shop_buy' | 'shop_sell'
+  | 'shop_license' | 'shop_npc_settle' | 'gig_recruit_escrow' | 'gig_recruit_refund'
+  | 'gig_performer_fee' | 'gig_royalty' | 'bank_exchange_in' | 'bank_exchange_out'
+  | 'deposit_open' | 'deposit_withdraw';
+
+export interface WhaleLedgerRecord {
+  id: string;
+  ts: string;
+  kind: 'income' | 'expense';
+  amount: number;
+  source: WhaleLedgerSource;
+  balanceAfter?: number;
+  itemName?: string;
+  item?: string;
+  qty?: number;
+  itemSubtotal?: number;
+  shippingFee?: number;
+  taxOrFee?: number;
+  note?: string;
+  orderId?: string;
+  counterparty?: string;
+}
+
+/** 仅接受原生有限且 > 0 的金额；balanceAfter 仅原生有限数字（含真 0）保留。 */
+export function normWhaleLedgerRecord(raw: unknown): WhaleLedgerRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const id = String(o.id ?? '').trim();
+  const ts = String(o.ts ?? '').trim();
+  if (!id || !ts) return null;
+  if (!(typeof o.amount === 'number' && Number.isFinite(o.amount) && o.amount > 0)) return null;
+  const kind: 'income' | 'expense' = o.kind === 'income' ? 'income' : 'expense';
+  const source = String(o.source ?? 'unknown') as WhaleLedgerSource;
+  const out: WhaleLedgerRecord = { id, ts, kind, amount: o.amount, source };
+  if (typeof o.balanceAfter === 'number' && Number.isFinite(o.balanceAfter)) out.balanceAfter = o.balanceAfter;
+  if (typeof o.itemName === 'string' && o.itemName) out.itemName = o.itemName;
+  if (typeof o.item === 'string' && o.item) out.item = o.item;
+  if (typeof o.qty === 'number' && Number.isFinite(o.qty)) out.qty = o.qty;
+  if (typeof o.itemSubtotal === 'number' && Number.isFinite(o.itemSubtotal)) out.itemSubtotal = o.itemSubtotal;
+  if (typeof o.shippingFee === 'number' && Number.isFinite(o.shippingFee)) out.shippingFee = o.shippingFee;
+  if (typeof o.taxOrFee === 'number' && Number.isFinite(o.taxOrFee)) out.taxOrFee = o.taxOrFee;
+  if (typeof o.note === 'string' && o.note) out.note = o.note;
+  if (typeof o.orderId === 'string' && o.orderId) out.orderId = o.orderId;
+  if (typeof o.counterparty === 'string' && o.counterparty) out.counterparty = o.counterparty;
+  return out;
+}
+
+export type WhaleLedgerWriteStatus = 'appended' | 'duplicate' | 'invalid' | 'io_error';
+
+/**
+ * 追加一条鲸联券流水。四态语义：
+ * - invalid：缺合法 id / ts / amount —— 绝不视为已入账的重复事件；
+ * - duplicate：仅当逐行解析既有 JSONL 命中同一业务 id（已持久化）；
+ * - appended：appendFileSync 成功；
+ * - io_error：任何 I/O 异常（含 dataDir 不可写 / 磁盘满）。
+ */
+export function appendWhaleLedger(dataDir: string, entry: unknown): WhaleLedgerWriteStatus {
+  const full = normWhaleLedgerRecord(entry);
+  if (!full) return 'invalid';
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    const file = join(dataDir, 'life-whale-ledger.jsonl');
+    let existing = '';
+    try { existing = readFileSync(file, 'utf8'); } catch { existing = ''; }
+    for (const line of existing.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed && typeof parsed.id === 'string' && parsed.id === full.id) return 'duplicate';
+      } catch { /* ignore malformed lines */ }
+    }
+    appendFileSync(file, `${JSON.stringify(full)}\n`, 'utf8');
+    return 'appended';
+  } catch {
+    return 'io_error';
+  }
+}
+
+export function readWhaleLedger(dataDir: string, limit = 200): WhaleLedgerRecord[] {
+  try {
+    const raw = readFileSync(join(dataDir, 'life-whale-ledger.jsonl'), 'utf8');
+    const lines = raw.trim().split('\n').filter(Boolean);
+    const slice = limit > 0 ? lines.slice(-limit) : lines;
+    const out: WhaleLedgerRecord[] = [];
+    for (const line of slice) {
+      try {
+        const parsed = normWhaleLedgerRecord(JSON.parse(line));
+        if (parsed) out.push(parsed);
+      } catch { /* ignore malformed lines */ }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export type WhaleLedgerRange = 'today' | '7d' | '30d' | 'all';
+
+export interface WhaleLedgerSummaryQuery {
+  range?: WhaleLedgerRange;
+  limit?: number;
+  nowMs: number;
+}
+
+export interface WhaleLedgerSummaryResult {
+  range: WhaleLedgerRange;
+  totalIncome: number;
+  totalExpense: number;
+  netBalance: number;
+  entries: WhaleLedgerRecord[];
+  count: number;
+}
+
+export function summarizeWhaleLedger(
+  records: readonly WhaleLedgerRecord[],
+  query: WhaleLedgerSummaryQuery,
+): WhaleLedgerSummaryResult {
+  const range: WhaleLedgerRange = query.range ?? '7d';
+  const nowMs = query.nowMs;
+  let cutoffMs = 0;
+  if (range === 'today') cutoffMs = localDayStartMs(nowMs);
+  else if (range === '7d') cutoffMs = nowMs - 7 * 86_400_000;
+  else if (range === '30d') cutoffMs = nowMs - 30 * 86_400_000;
+
+  const filtered = records.filter((r) => {
+    if (range === 'all') return true;
+    const tsMs = Date.parse(r.ts);
+    return !(Number.isFinite(tsMs) && tsMs < cutoffMs);
+  });
+  let totalIncome = 0;
+  let totalExpense = 0;
+  for (const r of filtered) {
+    if (r.kind === 'income') totalIncome = round2(totalIncome + r.amount);
+    else totalExpense = round2(totalExpense + r.amount);
+  }
+  const limit = Math.max(1, Math.min(100, Math.round(query.limit ?? 20)));
+  const entries = [...filtered].reverse().slice(0, limit);
+  return {
+    range,
+    totalIncome,
+    totalExpense,
+    netBalance: round2(totalIncome - totalExpense),
+    entries,
+    count: filtered.length,
+  };
+}
+
 export function buildLedgerView(
   state: { money: MoneyState; tripSouvenirAllowanceUsed?: Record<string, number>; modData?: Record<string, unknown> },
   records: readonly LedgerRecordV2[],
