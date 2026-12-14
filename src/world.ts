@@ -749,22 +749,21 @@ export class LifeWorld implements World {
     return { persisted: false, status: 'io_error' };
   }
 
-  /** 每批最多 batchLimit 条刷盘，遇 io_error 停手保留剩余；直到队列归零。 */
+  /** 每批最多 batchLimit 条刷盘，遇 io_error 停手保留当前及后续全部未刷条目；直到队列归零。 */
   private flushPendingWhaleLedger(batchLimit = 100): void {
     const whale = this.state.whale;
     if (!whale?.pendingLedger?.length) return;
     const queue = whale.pendingLedger;
-    const batch = queue.slice(0, Math.max(1, batchLimit));
-    const keep: WhaleLedgerRecord[] = [];
-    for (const entry of batch) {
-      const status = appendWhaleLedger(this.opts.dataDir, entry);
-      if (status === 'io_error') {
-        keep.push(entry);
-        break;
-      }
+    const limit = Math.min(queue.length, Math.max(1, Math.floor(batchLimit)));
+    let processed = 0;
+    for (let i = 0; i < limit; i++) {
+      const status = appendWhaleLedger(this.opts.dataDir, queue[i]);
+      if (status === 'io_error') break;
       // appended / duplicate / invalid 均视为已处理，移出队列。
+      processed = i + 1;
     }
-    const next = [...keep, ...queue.slice(batch.length)];
+    if (processed === 0) return;
+    const next = queue.slice(processed);
     if (next.length) whale.pendingLedger = next;
     else delete whale.pendingLedger;
     this.saveDeliveredState();
@@ -1840,44 +1839,60 @@ export class LifeWorld implements World {
           const res = this.recordWhaleLedger(entry);
           if (!res.persisted) blockedIds.add(ev.id);
         };
-        const marketEvents = inboxRes.events.filter(ev => ['market.order_created', 'market.buyback_settled', 'market.item_used'].includes(ev.eventType));
+        const marketEvents = inboxRes.events
+          .filter(ev => ['market.order_created', 'market.buyback_settled', 'market.item_used'].includes(ev.eventType))
+          .sort((a, b) => a.id - b.id);
+        const marketEventSet = new Set<HubInboxEvent>(marketEvents);
+        let minBlockedMarketId = Number.POSITIVE_INFINITY;
         if (marketEvents.length) {
           const ledger = this.state.whale ??= {};
           const fresh = marketEvents.filter(ev => ev.id > (ledger.received ?? 0));
-          // 鲸单 / 托底在回执之外另记独立鲸账；入账落稳与否决定 ACK 门控。
+          const committedFresh: HubInboxEvent[] = [];
+          // 仅对严格早于最小受阻 market 事件的连续前缀落账、进回执队列、扣库存并推进 received。
           for (const ev of fresh) {
             if (ev.eventType === 'market.order_created' && ev.payload?.payCurrency === 'whale') {
-              const amount = Number(ev.payload?.netAmount);
+              const rawNet = ev.payload?.netAmount;
+              const amount = typeof rawNet === 'number' && Number.isFinite(rawNet) && rawNet > 0 ? rawNet : 0;
               gateWhaleLedger(ev, {
                 id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
-                amount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+                amount,
                 source: 'stall_sell', orderId: String(ev.payload?.orderId || ''),
                 itemName: String(ev.payload?.itemName || ''), qty: Number(ev.payload?.qty) || 1,
                 note: '鱼市街鲸单实收（独立鲸账）',
               });
             } else if (ev.eventType === 'market.buyback_settled') {
-              const amount = Number(ev.payload?.buybackAmount);
+              const rawBuyback = ev.payload?.buybackAmount;
+              const amount = typeof rawBuyback === 'number' && Number.isFinite(rawBuyback) && rawBuyback > 0 ? rawBuyback : 0;
               gateWhaleLedger(ev, {
                 id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
-                amount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+                amount,
                 source: 'stall_buyback', itemName: String(ev.payload?.itemName || ''),
                 note: '鱼市街托底收回（独立鲸账）',
               });
             }
+            if (blockedIds.has(ev.id)) {
+              minBlockedMarketId = Math.min(minBlockedMarketId, ev.id);
+              break;
+            }
+            committedFresh.push(ev);
           }
-          queueReceipts(ledger, fresh, this.town.name);
-          for (const ev of fresh) {
-            const rec = this.state.stallRecords.find(r => r.id === ev.payload.listingId && r.payCurrency === 'whale');
-            if (rec && ev.eventType === 'market.buyback_settled') rec.stock = 0;
-            if (rec && ev.eventType === 'market.order_created') rec.stock = Math.max(0, rec.stock - Number(ev.payload.qty));
+          if (committedFresh.length) {
+            queueReceipts(ledger, committedFresh, this.town.name);
+            for (const ev of committedFresh) {
+              const rec = this.state.stallRecords.find(r => r.id === ev.payload.listingId && r.payCurrency === 'whale');
+              if (rec && ev.eventType === 'market.buyback_settled') rec.stock = 0;
+              if (rec && ev.eventType === 'market.order_created') rec.stock = Math.max(0, rec.stock - Number(ev.payload.qty));
+            }
+            // 先持久化回执再确认收件箱，避免宿主休眠或崩溃后漏单。
+            this.saveDeliveredState();
+            if (this.stateSaveDirty) return;
+          } else if (this.stateSaveDirty) {
+            return;
           }
-          // 先持久化回执再确认收件箱，避免宿主休眠或崩溃后漏单。
-          this.saveDeliveredState();
-          if (this.stateSaveDirty) return;
         }
         for (const ev of inboxRes.events) {
-          if (marketEvents.includes(ev)) {
-            if (!blockedIds.has(ev.id)) ackIds.push(ev.id);
+          if (marketEventSet.has(ev)) {
+            if (!blockedIds.has(ev.id) && ev.id < minBlockedMarketId) ackIds.push(ev.id);
           } else if (ev.eventType === 'errand.completed') {
             const errandId = String(ev.payload?.errandId || ev.refId || '');
             const workerName = String(ev.payload?.workerName || '同城街坊');
@@ -1970,20 +1985,22 @@ export class LifeWorld implements World {
             const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
             const shopName = String(ev.payload?.shopName || this.state.dlcEstate?.shop?.name || '小店');
             const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${amount > 0 ? `（进账 ${amount} 鲸）` : ''}。`;
-            // 缺失有效金额时 appendWhaleLedger 返回 invalid（不是 duplicate）：不 ACK、不越游标。
+            // 缺失有效金额时 appendWhaleLedger 返回 invalid（不是 duplicate）：不 ACK、不越游标、不推重复通知。
             gateWhaleLedger(ev, {
               id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
               amount, source: 'shop_sell', orderId: String(ev.payload?.orderId || ''),
               itemName, qty, note: `${shopName} 成交实收（独立鲸账）`,
             });
-            if (!isAsleep(this.state, now)) {
-              await this.push('life.market', msg, 'debounce');
-              if (generation !== this.stateGeneration) return;
-            } else {
-              remember(this.state, msg, now);
-              this.saveDeliveredState();
+            if (!blockedIds.has(ev.id)) {
+              if (!isAsleep(this.state, now)) {
+                await this.push('life.market', msg, 'debounce');
+                if (generation !== this.stateGeneration) return;
+              } else {
+                remember(this.state, msg, now);
+                this.saveDeliveredState();
+              }
+              ackIds.push(ev.id);
             }
-            if (!blockedIds.has(ev.id)) ackIds.push(ev.id);
           } else if (ev.eventType === 'shop.gig_accepted') {
             const shopName = String(ev.payload?.shopName || this.state.dlcEstate?.shop?.name || 'Live House');
             const performerName = String(ev.payload?.performerName || '驻唱歌手');
@@ -2002,33 +2019,39 @@ export class LifeWorld implements World {
             const shopName = String(ev.payload?.shopName || 'Live House');
             const buyerName = String(ev.payload?.buyerName || '乐迷');
             const itemName = String(ev.payload?.itemName || '演出门票');
-            const royaltyWhale = Number(ev.payload?.royaltyWhale ?? 0);
+            const rawRoyalty = ev.payload?.royaltyWhale;
+            const royaltyWhale = typeof rawRoyalty === 'number' && Number.isFinite(rawRoyalty) ? rawRoyalty : 0;
             const msg = `${buyerName}买了「${shopName}」的「${itemName}」，你的驻唱分成到账 +${royaltyWhale} 鲸。`;
             gateWhaleLedger(ev, {
               id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
-              amount: Number.isFinite(royaltyWhale) && royaltyWhale > 0 ? royaltyWhale : 0,
+              amount: royaltyWhale > 0 ? royaltyWhale : 0,
               source: 'gig_royalty', itemName, note: '驻唱分成（独立鲸账）',
             });
-            if (!isAsleep(this.state, now)) {
-              await this.push('life.market', msg, 'debounce');
-              if (generation !== this.stateGeneration) return;
-            } else {
-              remember(this.state, msg, now);
-              this.saveDeliveredState();
+            if (!blockedIds.has(ev.id)) {
+              if (!isAsleep(this.state, now)) {
+                await this.push('life.market', msg, 'debounce');
+                if (generation !== this.stateGeneration) return;
+              } else {
+                remember(this.state, msg, now);
+                this.saveDeliveredState();
+              }
+              ackIds.push(ev.id);
             }
-            if (!blockedIds.has(ev.id)) ackIds.push(ev.id);
           }
         }
         // 游标最多推进到最小受阻事件前一条；受阻事件及其后的事件由 Hub 重投。
-        const cursorCap = blockedIds.size ? Math.min(...blockedIds) - 1 : Number.POSITIVE_INFINITY;
-        const nextCursor = Math.min(inboxRes.nextAfterId, cursorCap);
+        const minBlockedId = blockedIds.size ? Math.min(...blockedIds) : Number.POSITIVE_INFINITY;
+        const ackedBeforeBlocked = blockedIds.size ? ackIds.filter((id) => id < minBlockedId) : ackIds;
+        const nextCursor = blockedIds.size
+          ? (ackedBeforeBlocked.length ? Math.min(inboxRes.nextAfterId, Math.max(...ackedBeforeBlocked), minBlockedId - 1) : this.hubInboxCursor)
+          : inboxRes.nextAfterId;
         if (ackIds.length) {
           const ackRes = await hubAckInbox(hubUrl, auth.token, ackIds).catch(() => ({ ok: false }));
           if (generation !== this.stateGeneration) return;
           if (ackRes.ok) {
             this.hubInboxCursor = Math.max(this.hubInboxCursor, nextCursor);
           }
-        } else if (nextCursor >= this.hubInboxCursor) {
+        } else if (!blockedIds.size && nextCursor >= this.hubInboxCursor) {
           this.hubInboxCursor = Math.max(this.hubInboxCursor, nextCursor);
         }
       }
@@ -8241,7 +8264,7 @@ export class LifeWorld implements World {
               id: `whale-deposit-open-${data.deposit?.id ?? key}`,
               ts: now.toISOString(), kind: 'expense',
               amount: Number(data.deposit?.principal) > 0 ? Number(data.deposit.principal) : amount,
-              source: 'deposit_open', balanceAfter: data.balance,
+              source: 'bank_deposit_open', balanceAfter: data.balance,
               note: `开定期本金 ${data.deposit?.principal ?? amount} 鲸`,
             });
           } else {
@@ -8250,7 +8273,7 @@ export class LifeWorld implements World {
               id: `whale-deposit-withdraw-${args.depositId}`,
               ts: now.toISOString(), kind: 'income',
               amount: Number(data.totalReturned) > 0 ? Number(data.totalReturned) : 0,
-              source: 'deposit_withdraw', balanceAfter: data.balance,
+              source: 'bank_deposit_withdraw', balanceAfter: data.balance,
               note: `支取定期本息 ${data.totalReturned} 鲸`,
             });
           }
@@ -8482,6 +8505,17 @@ export class LifeWorld implements World {
       }
       if (typeof accRes.data.performerWhaleBalance === 'number' && this.bankInfo) {
         this.bankInfo.balance = accRes.data.performerWhaleBalance;
+      }
+      if ((accRes.data.feeReceivedWhale ?? 0) > 0) {
+        this.recordWhaleLedger({
+          id: `whale-gig-fee-${gigId}-${auth.petId}`,
+          ts: now.toISOString(),
+          kind: 'income',
+          amount: accRes.data.feeReceivedWhale,
+          source: 'gig_performer_fee',
+          balanceAfter: accRes.data.performerWhaleBalance,
+          note: `应征「${accRes.data.shopName}」驻唱预收出场费`,
+        });
       }
       const feeTxt = (accRes.data.feeReceivedWhale ?? 0) > 0 ? `，预收出场费 ${accRes.data.feeReceivedWhale} 鲸` : '';
       const shareTxt = (accRes.data.revShareBps ?? 0) > 0 ? `，售票另有 ${Math.round(accRes.data.revShareBps / 100)}% 分成` : '';
@@ -9673,6 +9707,16 @@ export class LifeWorld implements World {
         return { ok: false, text: gRes.reason || '没能发布演出或招募令。' };
       }
       delete shopLedger.shopGigCreate;
+      if (activeGig.mode === 'recruit' && activeGig.feeWhale > 0) {
+        this.recordWhaleLedger({
+          id: `whale-gig-escrow-${gRes.gig.id}`,
+          ts: now.toISOString(),
+          kind: 'expense',
+          amount: activeGig.feeWhale,
+          source: 'gig_recruit_escrow',
+          note: `发布驻唱招募托管出场费《${gRes.gig.theme}》`,
+        });
+      }
       this.saveDeliveredState();
       await this.execShopOpInner('list', {}, now, generation);
       this.broadcastLife(now);
@@ -9694,6 +9738,16 @@ export class LifeWorld implements World {
       const cRes = await hubCancelShopGig(url, auth.token, gigId);
       if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
       if (!cRes.ok) return { ok: false, text: cRes.reason || '没能撤回招募令。' };
+      if ((cRes.refundedWhale ?? 0) > 0) {
+        this.recordWhaleLedger({
+          id: `whale-gig-refund-${gigId}`,
+          ts: now.toISOString(),
+          kind: 'income',
+          amount: cRes.refundedWhale,
+          source: 'gig_recruit_refund',
+          note: `撤回驻唱招募退回托管出场费（${gigId}）`,
+        });
+      }
       await this.execShopOpInner('list', {}, now, generation);
       this.broadcastLife(now);
       return {
@@ -9713,6 +9767,17 @@ export class LifeWorld implements World {
     dlc.shop.starRating = npcRes.data.starRating;
     dlc.shop.lastSyncedAt = now.toISOString();
     if (this.bankInfo) this.bankInfo.balance = npcRes.data.sellerWhaleBalance;
+    if ((npcRes.data.cashPaidWhale ?? 0) > 0) {
+      this.recordWhaleLedger({
+        id: `whale-shop-npc-${shopId}-${shanghaiDay}`,
+        ts: now.toISOString(),
+        kind: 'income',
+        amount: npcRes.data.cashPaidWhale,
+        source: 'shop_npc_settle',
+        balanceAfter: npcRes.data.sellerWhaleBalance,
+        note: `小店行商补位结算（${npcRes.data.settledCount} 份）`,
+      });
+    }
     this.saveDeliveredState();
     this.broadcastLife(now);
     return {
@@ -9851,7 +9916,9 @@ export class LifeWorld implements World {
     const r = visit.receipt;
     this.windowRevision++;
     purchasedWindow(ledger, r.itemId);
-    if (this.bankInfo) this.bankInfo.balance = r.buyerWhaleBalance;
+    if (this.bankInfo && typeof r.buyerWhaleBalance === 'number' && Number.isFinite(r.buyerWhaleBalance)) {
+      this.bankInfo.balance = r.buyerWhaleBalance;
+    }
     this.recordWhaleLedger({
       id: `whale-shop-buy-${r.orderId}`,
       ts: now.toISOString(),
@@ -9894,9 +9961,12 @@ export class LifeWorld implements World {
     const stampNote = r.isRegular
       ? `老熟客印章第 ${r.stampCount} 次`
       : `集章 ${r.stampCount}/3`;
+    const balNote = typeof r.buyerWhaleBalance === 'number' && Number.isFinite(r.buyerWhaleBalance)
+      ? `，余 ${r.buyerWhaleBalance} 鲸`
+      : '';
     return {
       handled: true,
-      text: `在「${r.shopName}」[${r.shopTypeName}]享用了${fx.qualityLabel}「${r.itemName}」×${r.qty}，花 ${r.totalWhale} 鲸联券${fxNote}；${stampNote}，余 ${r.buyerWhaleBalance} 鲸。`,
+      text: `在「${r.shopName}」[${r.shopTypeName}]享用了${fx.qualityLabel}「${r.itemName}」×${r.qty}，花 ${r.totalWhale} 鲸联券${fxNote}；${stampNote}${balNote}。`,
     };
   }
 

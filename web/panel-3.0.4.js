@@ -2120,7 +2120,21 @@ function renderStallRow(st, showSeller, recordMap, onCancel) {
   }
 
   const right = el('div', 'lf-stall-r');
-  right.append(el('b', null, whale ? `${st.price} 鲸` : `¥${st.price}`), document.createTextNode(`×${st.stock}`));
+  if (showSeller && st.isCrossTown) {
+    const unit = whale ? '鲸' : '元';
+    const unitPrice = Number(st.price || 0);
+    const fee = Number(st.estimatedShippingFee || 0);
+    const estTotal = Math.round((unitPrice + fee) * 100) / 100;
+    const priceLabel = whale ? `${unitPrice} 鲸` : `¥${unitPrice}`;
+    const totalLabel = whale ? `${estTotal} 鲸` : `¥${estTotal}`;
+    right.append(
+      el('b', null, `单份标价 ${priceLabel}`),
+      document.createTextNode(`×${st.stock}`),
+      el('span', 'lf-muted', ` · 单份预估含运 ${totalLabel}（含快递 ${fee} ${unit}，最终整单实付以成交回执为准）`),
+    );
+  } else {
+    right.append(el('b', null, whale ? `${st.price} 鲸` : `¥${st.price}`), document.createTextNode(`×${st.stock}`));
+  }
   if (!showSeller && onCancel && st.id) {
     const cb = el('button', 'lf-btn sm danger', '下架');
     cb.type = 'button';
@@ -3043,12 +3057,25 @@ const panels = {
         const farmSec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, careerSub, careerBuffRow, subCapSlot, jobsSec, studioSec, stallSec, shopSec, farmSec);
 
-        // 请求在途的同类操作直接丢弃重复点击，防连点导致双扣/双开。
+        // 请求在途的同类操作禁用触发按钮并丢弃重复点击，防连点导致双扣/双开。
         const inflightOps = new Set();
-        const runOp = (method, payload) => {
+        const runOp = (method, payload, triggerBtn) => {
           if (inflightOps.has(method)) return false;
           inflightOps.add(method);
-          const releaseOp = () => inflightOps.delete(method);
+          const btn = triggerBtn && typeof triggerBtn === 'object' ? triggerBtn : null;
+          const prevDisabled = btn ? Boolean(btn.disabled) : false;
+          if (btn) {
+            btn.disabled = true;
+            if (typeof btn.setAttribute === 'function') btn.setAttribute('data-busy', '1');
+          }
+          const releaseOp = () => {
+            inflightOps.delete(method);
+            if (btn) {
+              btn.disabled = prevDisabled;
+              if (typeof btn.removeAttribute === 'function') btn.removeAttribute('data-busy');
+              else if (typeof btn.setAttribute === 'function') btn.setAttribute('data-busy', '');
+            }
+          };
           opMsg = '';
           opErr = false;
           ctx.invoke(method, payload !== undefined ? [payload] : undefined).then((res) => {
@@ -4043,7 +4070,7 @@ const panels = {
               price: Number(postPrice.value) || undefined,
               stock: Number(postStock.value) || undefined,
               ...(selectedWorkOutputId ? { workOutputId: selectedWorkOutputId } : {}),
-            });
+            }, postBtn);
           });
           postRow.append(postSelect, postItem, postPrice, postStock, postBtn);
           stallCard.append(postRow);
@@ -4134,7 +4161,7 @@ const panels = {
           shopHead.append(el('h3', null, '🏪 自家小店与城邦街坊店铺（鲸联券结算 · 熟客 3 次集章）'));
           const shopRefreshBtn = el('button', 'lf-btn', '刷新小店与演出目录');
           shopRefreshBtn.type = 'button';
-          shopRefreshBtn.addEventListener('click', () => runOp('listShops'));
+          shopRefreshBtn.addEventListener('click', () => runOp('listShops', undefined, shopRefreshBtn));
           shopHead.append(shopRefreshBtn);
           shopCard.append(shopHead);
 
@@ -4189,7 +4216,7 @@ const panels = {
                 name: nameInp.value.trim(),
                 shopType: typeSel.value,
                 sizeTier: tierSel.value,
-              }));
+              }, openBtn));
               const typeHint = el('p', 'lf-muted', (shopTypeMap[typeSel.value] && shopTypeMap[typeSel.value].summary) || '');
               typeHint.style.marginTop = '6px';
               typeSel.addEventListener('change', () => {
@@ -4210,10 +4237,10 @@ const panels = {
               toggleBtn.addEventListener('click', () => runOp('setShopStatus', {
                 shopId: myShop.shopId,
                 status: myShop.status === 'open' ? 'hibernating' : 'open',
-              }));
+              }, toggleBtn));
               const npcBtn = el('button', 'lf-btn', '行商补位结算（≤45% 现金限额）');
               npcBtn.type = 'button';
-              npcBtn.addEventListener('click', () => runOp('settleShopNpc', { shopId: myShop.shopId }));
+              npcBtn.addEventListener('click', () => runOp('settleShopNpc', { shopId: myShop.shopId }, npcBtn));
               ctrlRow.append(toggleBtn, npcBtn);
               ownerBox.append(ctrlRow);
 
@@ -4230,7 +4257,7 @@ const panels = {
                   const eff = el('div', 'lf-muted', `✨ 买家加成：${it.effectSummary || '进店享用提升社交与心情'}`);
                   const rmBtn = el('button', 'lf-btn sm danger', '下架退库');
                   rmBtn.type = 'button';
-                  rmBtn.addEventListener('click', () => runOp('removeShopItem', { shopId: myShop.shopId, itemId: it.id }));
+                  rmBtn.addEventListener('click', () => runOp('removeShopItem', { shopId: myShop.shopId, itemId: it.id }, rmBtn));
                   row.append(main, eff, rmBtn);
                   ownerBox.append(row);
                 }
@@ -4462,7 +4489,7 @@ const panels = {
                     ...(picked.workOutputId && resolvedSourceMode !== 'recipe' ? { workOutputId: picked.workOutputId } : {}),
                     unitPrice: Math.max(1, Math.min(999, Number(itPrice.value) || picked.suggestedPrice || 16)),
                     stock: Math.max(1, Math.min(99, Number(itStock.value) || 3)),
-                  });
+                  }, addItBtn);
                 });
                 upRow.append(kindSel, sourceSel, itPrice, itStock, addItBtn);
                 ownerBox.append(upRow, previewBox);
@@ -4562,7 +4589,7 @@ const panels = {
                       feeWhale: Math.max(0, Math.min(200, Number(feeInp.value) || 0)),
                       revShareBps: Math.max(0, Math.min(5000, Math.round((Number(shareInp.value) || 0) * 100))),
                     } : {}),
-                  });
+                  }, gigBtn);
                 });
                 gigRow.append(gigModeSel, genreSel, themeInp, tPriceInp, seatsInp, gigBtn);
                 ownerBox.append(gigRow, recRow);
@@ -4577,7 +4604,7 @@ const panels = {
                     );
                     const cBtn = el('button', 'lf-btn sm danger', '撤回招募（退费）');
                     cBtn.type = 'button';
-                    cBtn.addEventListener('click', () => runOp('cancelShopGig', { gigId: g.id }));
+                    cBtn.addEventListener('click', () => runOp('cancelShopGig', { gigId: g.id }, cBtn));
                     gRow.append(cBtn);
                   } else {
                     gRow.append(
@@ -4683,20 +4710,20 @@ const panels = {
             const capWithoutPub = Number(homeRanchDlc.cow || 0) + (homeTierDlc === 'villa' ? 1 : 0) + ((d.ranch && d.ranch.leased) ? Number(rLeaseDlc.cow || 2) : 0);
             const cowPensDlc = ranchAllPens.filter((p) => p.group === 'cow');
             const publicBlocking = cowPensDlc.length > capWithoutPub ? cowPensDlc : [];
-            const askOrRunDlcUnlease = (key, blockingNames, method, extraPayload) => {
+            const askOrRunDlcUnlease = (key, blockingNames, method, extraPayload, btn) => {
               if (blockingNames.length > 0) {
                 confirmDlcUnlease = key;
                 render(lastSnap);
                 return;
               }
               confirmDlcUnlease = '';
-              runOp(method, { ...extraPayload, force: false });
+              runOp(method, { ...extraPayload, force: false }, btn);
             };
             const mkBtn = (lbl, done, fn, activeFn) => {
               const b = el('button', done ? 'lf-btn sm danger' : 'lf-btn sm farm-act', done ? `解约：${lbl}` : lbl);
               b.type = 'button';
               b.disabled = Boolean(done && !activeFn);
-              b.addEventListener('click', done ? activeFn : fn);
+              b.addEventListener('click', () => (done ? activeFn(b) : fn(b)));
               return b;
             };
             // 分区一：长期租约（年约月付）。说明真实费用与「到期不自动停扣 / 提前退损押」的后果。
@@ -4705,17 +4732,17 @@ const panels = {
             zoneLease.append(el('p', 'lf-sec', '到期不会自动停扣月费，必须手动退租才会退押金；提前退租按规损失押金。下列为真实扣费口径。'));
             const leaseActs = el('div', 'lf-chips');
             leaseActs.append(
-              mkBtn('菜地年约月付', hasFarmAnn, () => runOp('rentDlcLease', { kind: 'farm', plan: 'annual_monthly' }), () => askOrRunDlcUnlease('farm_annual', farmLeasedPlots.map((p) => p.name), 'unrentFarm', {})),
+              mkBtn('菜地年约月付', hasFarmAnn, (b) => runOp('rentDlcLease', { kind: 'farm', plan: 'annual_monthly' }, b), (b) => askOrRunDlcUnlease('farm_annual', farmLeasedPlots.map((p) => p.name), 'unrentFarm', {}, b)),
             );
             zoneLease.append(el('div', 'lf-muted', '菜地年约：¥60 押金 / 每 30 天 ¥120。到期不自动停扣，须手动退租才退押；提前退损押。'), leaseActs);
             const ranchActs = el('div', 'lf-chips');
             ranchActs.append(
-              mkBtn('牧场年约月付', hasRanchAnn, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'annual_monthly' }), () => askOrRunDlcUnlease('ranch_annual', ranchLeasedPens.map((p) => p.name), 'unrentRanch', {})),
+              mkBtn('牧场年约月付', hasRanchAnn, (b) => runOp('rentDlcLease', { kind: 'ranch', plan: 'annual_monthly' }, b), (b) => askOrRunDlcUnlease('ranch_annual', ranchLeasedPens.map((p) => p.name), 'unrentRanch', {}, b)),
             );
             zoneLease.append(el('div', 'lf-muted', '牧场年约：¥96 押金 / 每 30 天 ¥192。到期不自动停扣，须手动退租才退押；提前退损押。'), ranchActs);
             const pubActs = el('div', 'lf-chips');
             pubActs.append(
-              mkBtn('公共牧场1号位', hasPubSlot, () => runOp('rentDlcLease', { kind: 'ranch', plan: 'public_slot' }), () => askOrRunDlcUnlease('public_slot', publicBlocking.map((p) => p.name), 'unrentRanch', { plan: 'public_slot' })),
+              mkBtn('公共牧场1号位', hasPubSlot, (b) => runOp('rentDlcLease', { kind: 'ranch', plan: 'public_slot' }, b), (b) => askOrRunDlcUnlease('public_slot', publicBlocking.map((p) => p.name), 'unrentRanch', { plan: 'public_slot' }, b)),
             );
             zoneLease.append(el('div', 'lf-muted', '公共牧场 1 号位：¥35 押金 / 每 30 天 ¥45，仅加 1 个牛畜栏。到期不自动停扣，须手动退租才退押；提前退损押。'), pubActs);
 
@@ -4724,11 +4751,11 @@ const panels = {
             zoneStaff.append(el('h4', null, '② 后付费 · 雇员与出游临托'));
             zoneStaff.append(el('div', 'lf-muted', '半月后付雇员：每 15 天 ¥120，饲料另计，不负责收获。'));
             const handActs = el('div', 'lf-chips');
-            handActs.append(mkBtn('半月后付雇员', hasHand, () => runOp('hireDlcStaff', { role: 'estate_hand' }), () => runOp('dismissDlcStaff', { role: 'estate_hand' })));
+            handActs.append(mkBtn('半月后付雇员', hasHand, (b) => runOp('hireDlcStaff', { role: 'estate_hand' }, b), (b) => runOp('dismissDlcStaff', { role: 'estate_hand' }, b)));
             zoneStaff.append(handActs);
             zoneStaff.append(el('div', 'lf-muted', '出游短期临托：在外每天 ¥38，返家不自动解约，须手动解约。'));
             const careActs = el('div', 'lf-chips');
-            careActs.append(mkBtn('出游短期临托', hasCare, () => runOp('hireDlcStaff', { role: 'trip_caretaker' }), () => runOp('dismissDlcStaff', { role: 'trip_caretaker' })));
+            careActs.append(mkBtn('出游短期临托', hasCare, (b) => runOp('hireDlcStaff', { role: 'trip_caretaker' }, b), (b) => runOp('dismissDlcStaff', { role: 'trip_caretaker' }, b)));
             zoneStaff.append(careActs);
             zoneStaff.append(el('div', 'lf-warn', '⚠ 叠加扣款：第 15 天仍在外时，雇员 ¥120 + 临托 ¥38 = 合计 ¥158 同日扣除。'));
 
@@ -4771,7 +4798,7 @@ const panels = {
                 goBtn.type = 'button';
                 goBtn.addEventListener('click', () => {
                   confirmDlcUnlease = '';
-                  runOp(cf.method, cf.payload);
+                  runOp(cf.method, cf.payload, goBtn);
                 });
                 const noBtn = el('button', 'lf-btn sm', '先不退了');
                 noBtn.type = 'button';
@@ -4798,13 +4825,13 @@ const panels = {
                 o.value = p.itemId || p.name;
                 const unit = p.quote && p.quote.unitPrice;
                 const total = p.quote && p.quote.totalPrice;
-                o.textContent = `${p.name} 可售×${p.qty} · 六折 ${unit}鲸/份 · 预计到账 ${total}鲸`;
+                o.textContent = `${p.name} 可售×${p.qty} · 六折 ¥${unit}/份 · 预计到账 ¥${total}`;
                 npcSel.append(o);
               }
               const nb = el('button', 'lf-btn sm farm-act', '行商保底清仓 1 份 (60%折价)');
               nb.type = 'button';
-              nb.disabled = npcFull;
-              nb.addEventListener('click', () => runOp('sellNpc', { item: npcSel.value, qty: 1 }));
+              nb.disabled = npcFull || inflightOps.has('sellNpc');
+              nb.addEventListener('click', () => runOp('sellNpc', { item: npcSel.value, qty: 1 }, nb));
               npcRow.append(npcSel, nb);
               zoneNpc.append(npcRow);
               zoneNpc.append(el('div', 'lf-muted', `今日剩余额度：份 ${npcQuota.remainingItems != null ? npcQuota.remainingItems : '—'} / 笔 ${npcQuota.remainingTrades != null ? npcQuota.remainingTrades : '—'} / 金额 ¥${npcQuota.remainingRevenue != null ? npcQuota.remainingRevenue : '—'}${npcFull ? '（已满，暂停清仓）' : ''}`));
@@ -4822,19 +4849,19 @@ const panels = {
           if ((farm.plots || []).some((p) => !p.wateredToday && !p.ready)) {
             const wb = el('button', 'lf-btn sm farm-act', '全田浇水');
             wb.type = 'button';
-            wb.addEventListener('click', () => runOp('water', {}));
+            wb.addEventListener('click', () => runOp('water', {}, wb));
             fBtns.append(wb);
           }
           if ((farm.plots || []).some((p) => p.ready)) {
             const hb = el('button', 'lf-btn sm farm-act', '收获熟菜');
             hb.type = 'button';
-            hb.addEventListener('click', () => runOp('harvest', {}));
+            hb.addEventListener('click', () => runOp('harvest', {}, hb));
             fBtns.append(hb);
           }
           if (!farm.leased) {
             const rb = el('button', 'lf-btn sm farm-act', `签城郊菜地 ¥${(d.leaseConfig && d.leaseConfig.signupFee) || 120}`);
             rb.type = 'button';
-            rb.addEventListener('click', () => runOp('rentFarm', {}));
+            rb.addEventListener('click', () => runOp('rentFarm', {}, rb));
             fBtns.append(rb);
           } else {
             const ub = el('button', 'lf-btn sm danger', confirmUnrentFarm ? '确认放弃退租' : '退租菜地');
@@ -4847,7 +4874,7 @@ const panels = {
                 return;
               }
               confirmUnrentFarm = false;
-              runOp('unrentFarm', { force: forceConfirmed });
+              runOp('unrentFarm', { force: forceConfirmed }, ub);
             });
             fBtns.append(ub);
           }
@@ -4875,7 +4902,7 @@ const panels = {
               const wb = el('button', 'lf-btn sm farm-act', '浇水');
               wb.type = 'button';
               wb.disabled = Boolean(p.wateredToday);
-              wb.addEventListener('click', () => runOp('water', { plotId: p.id }));
+              wb.addEventListener('click', () => runOp('water', { plotId: p.id }, wb));
               pact.append(wb);
               if (isFert) {
                 const fDone = el('button', 'lf-btn sm', '已施肥');
@@ -4896,13 +4923,13 @@ const panels = {
                 const fb = el('button', 'lf-btn sm farm-act', '施肥');
                 fb.type = 'button';
                 fb.title = '每季限施 1 次（加速成熟或增产）';
-                fb.addEventListener('click', () => runOp('fertilize', { plotId: p.id, fertilizer: fSel.value || 'fert_compost' }));
+                fb.addEventListener('click', () => runOp('fertilize', { plotId: p.id, fertilizer: fSel.value || 'fert_compost' }, fb));
                 pact.append(fSel, fb);
               }
             } else {
               const hb = el('button', 'lf-btn sm farm-act', '收菜');
               hb.type = 'button';
-              hb.addEventListener('click', () => runOp('harvest', { plotId: p.id }));
+              hb.addEventListener('click', () => runOp('harvest', { plotId: p.id }, hb));
               pact.append(hb);
             }
             pc.append(top, meta, pact);
@@ -4927,7 +4954,7 @@ const panels = {
             }
             const pb = el('button', 'lf-btn sm farm-act', '种下');
             pb.type = 'button';
-            pb.addEventListener('click', () => runOp('plant', { seed: sel.value }));
+            pb.addEventListener('click', () => runOp('plant', { seed: sel.value }, pb));
             pact.append(sel, pb);
             ec.append(pact);
             pGrid.append(ec);
@@ -4945,7 +4972,7 @@ const panels = {
           if (!rn.leased) {
             const rrb = el('button', 'lf-btn sm farm-act', `签城郊农牧场 ¥${(d.ranchLeaseConfig && d.ranchLeaseConfig.signupFee) || 180}`);
             rrb.type = 'button';
-            rrb.addEventListener('click', () => runOp('rentRanch', {}));
+            rrb.addEventListener('click', () => runOp('rentRanch', {}, rrb));
             rActs.append(rrb);
           } else {
             const rub = el('button', 'lf-btn sm danger', confirmUnrentRanch ? '确认止损退牧场' : '退租牧场');
@@ -4958,7 +4985,7 @@ const panels = {
                 return;
               }
               confirmUnrentRanch = false;
-              runOp('unrentRanch', { force: forceConfirmed });
+              runOp('unrentRanch', { force: forceConfirmed }, rub);
             });
             rActs.append(rub);
           }
@@ -4994,13 +5021,13 @@ const panels = {
             if (pen.sick) {
               const tb = el('button', 'lf-btn sm farm-act', `看轻诊 ¥${pen.sick.clinicFee}`);
               tb.type = 'button';
-              tb.addEventListener('click', () => runOp('treatAnimal', { penId: pen.id }));
+              tb.addEventListener('click', () => runOp('treatAnimal', { penId: pen.id }, tb));
               pact.append(tb);
             }
             const fb = el('button', 'lf-btn sm farm-act', pen.fedToday ? '今日已喂' : `喂食 ¥${pen.feedCost || 2}`);
             fb.type = 'button';
             fb.disabled = Boolean(pen.fedToday);
-            fb.addEventListener('click', () => runOp('ranchFeed', { penId: pen.id }));
+            fb.addEventListener('click', () => runOp('ranchFeed', { penId: pen.id }, fb));
             pact.append(fb);
             const feedOpts = (Array.isArray(d.feeds) ? d.feeds : []).filter((f) => Array.isArray(f.groups) && f.groups.includes(pen.group));
             const feedActive = Boolean(pen.feed && pen.feed.expiresAtMs > Date.now());
@@ -5022,19 +5049,19 @@ const panels = {
               }
               const sfb = el('button', 'lf-btn sm farm-act', '投精料');
               sfb.type = 'button';
-              sfb.addEventListener('click', () => runOp('specialFeed', { penId: pen.id, feedKind: sfSel.value || defaultFeedId }));
+              sfb.addEventListener('click', () => runOp('specialFeed', { penId: pen.id, feedKind: sfSel.value || defaultFeedId }, sfb));
               pact.append(sfSel, sfb);
             } else {
               const sfb = el('button', 'lf-btn sm farm-act', pen.group === 'fish' ? '投沉性饵料' : '投精料');
               sfb.type = 'button';
               sfb.title = (feedOpts[0] && feedOpts[0].note) || '';
-              sfb.addEventListener('click', () => runOp('specialFeed', { penId: pen.id, feedKind: (feedOpts[0] && feedOpts[0].id) || defaultFeedId }));
+              sfb.addEventListener('click', () => runOp('specialFeed', { penId: pen.id, feedKind: (feedOpts[0] && feedOpts[0].id) || defaultFeedId }, sfb));
               pact.append(sfb);
             }
             if (pen.collectableQty > 0) {
               const cb = el('button', 'lf-btn sm farm-act', `收${pen.collectProductName}×${pen.collectableQty}`);
               cb.type = 'button';
-              cb.addEventListener('click', () => runOp('ranchCollect', { penId: pen.id }));
+              cb.addEventListener('click', () => runOp('ranchCollect', { penId: pen.id }, cb));
               pact.append(cb);
             }
             if (pen.mature) {
@@ -5045,7 +5072,7 @@ const panels = {
               hb.addEventListener('click', () => {
                 if (needConf) { confirmHarvestId = pen.id; render(lastSnap); return; }
                 confirmHarvestId = '';
-                runOp('ranchHarvest', { penId: pen.id });
+                runOp('ranchHarvest', { penId: pen.id }, hb);
               });
               pact.append(hb);
             }
@@ -5075,7 +5102,7 @@ const panels = {
               }
               const ab = el('button', 'lf-btn sm farm-act', '放养');
               ab.type = 'button';
-              ab.addEventListener('click', () => runOp('ranchBuy', { animal: sel.value }));
+              ab.addEventListener('click', () => runOp('ranchBuy', { animal: sel.value }, ab));
               pact.append(sel, ab);
               ec.append(pact);
               penGrid.append(ec);
@@ -5091,14 +5118,14 @@ const panels = {
           const hRow = el('div', 'lf-chips');
           const hc = el('button', 'lf-btn sm farm-act', '雇日常照料(¥12/天)');
           hc.title = '每日自动浇水、喂食（实扣饲料）并收鸡蛋/牛奶入储物篮；当日活干完 0 元免扣。';
-          hc.type = 'button'; hc.addEventListener('click', () => runOp('hireHelper', { mode: 'care' }));
+          hc.type = 'button'; hc.addEventListener('click', () => runOp('hireHelper', { mode: 'care' }, hc));
           const hf = el('button', 'lf-btn sm farm-act', '雇农牧全托管(¥20/天)');
           hf.title = '含照料全部内容，外加自动收割成熟蔬菜与起塘鱼塘（不出栏鸡牛）；当日活干完 0 元免扣。';
-          hf.type = 'button'; hf.addEventListener('click', () => runOp('hireHelper', { mode: 'full' }));
+          hf.type = 'button'; hf.addEventListener('click', () => runOp('hireHelper', { mode: 'full' }, hf));
           hRow.append(hc, hf);
           if (fh.mode !== 'off') {
             const hu = el('button', 'lf-btn sm danger', '停雇');
-            hu.type = 'button'; hu.addEventListener('click', () => runOp('unhireHelper', {}));
+            hu.type = 'button'; hu.addEventListener('click', () => runOp('unhireHelper', {}, hu));
             hRow.append(hu);
           }
           helperCard.append(hRow);
@@ -5331,6 +5358,21 @@ const panels = {
           assetCard.append(ledgerExtraSlot);
           ledgerSec.append(assetCard);
 
+          // 币种切换置于共享头部，绝不随 flowCard 一起隐藏，保障 ¥ 元账本 ↔ 🐋 鲸联券流水 双向切换。
+          const curBar = el('div', 'lf-mkt-head');
+          curBar.style.margin = '4px 0 8px';
+          curBar.append(el('span', 'lf-muted', '账本币种（独立分账）'));
+          const curTabs = el('div', 'lf-tabs');
+          for (const [ck, cl] of [['rmb', '¥ 元账本'], ['whale', '🐋 鲸联券流水']]) {
+            const b = el('button', 'lf-btn sm lf-tab', cl);
+            b.type = 'button';
+            if (ledgerCurrency === ck) b.setAttribute('data-on', '1');
+            b.addEventListener('click', () => { ledgerCurrency = ck; render(lastSnap); });
+            curTabs.append(b);
+          }
+          curBar.append(curTabs);
+          ledgerSec.append(curBar);
+
           const flowCard = el('div', 'lf-card');
           const fHead = el('div', 'lf-mkt-head');
           fHead.append(el('h3', null, '收支流水与分类明细'));
@@ -5343,15 +5385,6 @@ const panels = {
             pTabs.append(b);
           }
           fHead.append(pTabs);
-          const curTabs = el('div', 'lf-tabs');
-          for (const [ck, cl] of [['rmb', '¥ 元账本'], ['whale', '🐋 鲸联券流水']]) {
-            const b = el('button', 'lf-btn sm lf-tab', cl);
-            b.type = 'button';
-            if (ledgerCurrency === ck) b.setAttribute('data-on', '1');
-            b.addEventListener('click', () => { ledgerCurrency = ck; render(lastSnap); });
-            curTabs.append(b);
-          }
-          fHead.append(curTabs);
           flowCard.append(fHead);
 
           const allEntries = (lv.recent && Array.isArray(lv.recent) ? lv.recent : null) || d.ledger || [];
@@ -5426,7 +5459,7 @@ const panels = {
               modal.openDrawerList('鲸联券流水明细（只读）', wEntries.map((e) => ({
                 title: `${e.kind === 'income' ? '+' : '-'}${e.amount} 鲸 · ${e.note || e.itemName || e.source}`,
                 badge: '鲸',
-                sub: `${fmtLocal(e.ts, 'mdhm')}${e.itemSubtotal != null ? ` · 货款 ${e.itemSubtotal} 鲸` : ''}${e.shippingFee != null ? ` · 快递 ${e.shippingFee} 鲸` : ''}${e.balanceAfter != null ? ` · 余额 ${e.balanceAfter} 鲸` : ''}`,
+                sub: `${fmtLocal(e.ts, 'mdhm')}${typeof e.itemSubtotal === 'number' && Number.isFinite(e.itemSubtotal) ? ` · 货款 ${e.itemSubtotal} 鲸` : ''}${typeof e.shippingFee === 'number' && Number.isFinite(e.shippingFee) ? ` · 快递 ${e.shippingFee} 鲸` : ''}${typeof e.balanceAfter === 'number' && Number.isFinite(e.balanceAfter) ? ` · 余额 ${e.balanceAfter} 鲸` : ''}`,
               })));
             });
             whaleCard.append(wBtn);
@@ -5434,9 +5467,9 @@ const panels = {
             for (const e of wEntries.slice(0, 12)) {
               const li = el('li');
               const detail = [
-                typeof e.itemSubtotal === 'number' ? `货款 ${e.itemSubtotal} 鲸` : '',
-                typeof e.shippingFee === 'number' ? `快递 ${e.shippingFee} 鲸` : '',
-                typeof e.balanceAfter === 'number' ? `余 ${e.balanceAfter} 鲸` : '',
+                typeof e.itemSubtotal === 'number' && Number.isFinite(e.itemSubtotal) ? `货款 ${e.itemSubtotal} 鲸` : '',
+                typeof e.shippingFee === 'number' && Number.isFinite(e.shippingFee) ? `快递 ${e.shippingFee} 鲸` : '',
+                typeof e.balanceAfter === 'number' && Number.isFinite(e.balanceAfter) ? `余 ${e.balanceAfter} 鲸` : '',
               ].filter(Boolean).join(' · ');
               li.append(el('span', 'lf-chip info', e.kind === 'income' ? '收' : '支'));
               li.append(document.createTextNode(` ${e.kind === 'income' ? '+' : '-'}${e.amount} 鲸 · ${e.note || e.source || ''}${detail ? `（${detail}）` : ''}`));

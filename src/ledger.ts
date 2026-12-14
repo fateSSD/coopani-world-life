@@ -313,7 +313,7 @@ export type WhaleLedgerSource =
   | 'stall_buy' | 'stall_sell' | 'stall_buyback' | 'shop_buy' | 'shop_sell'
   | 'shop_license' | 'shop_npc_settle' | 'gig_recruit_escrow' | 'gig_recruit_refund'
   | 'gig_performer_fee' | 'gig_royalty' | 'bank_exchange_in' | 'bank_exchange_out'
-  | 'deposit_open' | 'deposit_withdraw';
+  | 'bank_deposit_open' | 'bank_deposit_withdraw';
 
 export interface WhaleLedgerRecord {
   id: string;
