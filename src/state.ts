@@ -700,6 +700,34 @@ export interface ShiftState {
   earnedSoFar: number;
 }
 
+/** Hub 串门伴手礼预留快照：退款时按原堆（含 nonResellable）归还，绝不合并污染。 */
+export interface HubVisitGiftReservation {
+  taken: Array<{ index: number; qty: number; item: PantryItem }>;
+  giftQty: number;
+}
+
+/** 同城串门待确认订单（Outbox 条目）。 */
+export interface PendingHubVisit {
+  clientVisitId: string;
+  targetPetId?: string;
+  targetName?: string;
+  townId: string;
+  visitorStreet?: string;
+  note?: string;
+  gift?: { name: string; qty: number; kind?: string } | null;
+  /** 发生过超时/断网/5xx/429/401/重启后永久为 true；此后严禁直接退款。 */
+  uncertain: boolean;
+  attempts: number;
+  createdAt: string;
+  lastAttemptAt?: string;
+  hadTimeout?: boolean;
+  /** 服务端已确认 committed，仅待本地收口；绝不退款。 */
+  committedVisitId?: string;
+  /** 放弃继续提交，只等 cancel 锁内立碑后才可退款。 */
+  cancelOnly?: boolean;
+  reserved?: HubVisitGiftReservation;
+}
+
 export interface LifeState {
   version: number;
   /** 上一次推进的时刻。衰减的起点，**必须是真实时刻**。 */
@@ -862,6 +890,14 @@ export interface LifeState {
   clinicLastDay?: string;
   /** 当日串门计数（每天最多串门 2 次）。 */
   visitLog?: { date: string; count: number; lastAt: string };
+  /** Hub 同城串门 Outbox：已预留伴手礼、待确认送达；唯一退款凭证是锁内 cancelled 墓碑。 */
+  pendingHubVisits?: PendingHubVisit[];
+  /** 已收礼但尚未 claim 成功的 visitId；永不按数量淘汰，只有 claim 成功才移除。 */
+  hubVisitsPendingClaim?: string[];
+  /** 已确认领取的 visitId 本地快查缓存，滚动只留最近 200 条。 */
+  hubVisitsClaimedIds?: string[];
+  /** 总服已部署串门接口（首次成功提交/收到串门事件后置位）；旧服不再探测新接口。 */
+  hubVisitsApiReady?: boolean;
   /** 最近一次跑步锻炼结束/有效取消时刻（ISO，用于 4 小时冷却）。 */
   workoutLastAt?: string;
   /** 最近一次便携茶饮触发途中回精的时刻（ISO，4 小时冷却）。 */
@@ -1860,6 +1896,10 @@ export function freshState(now: Date = new Date()): LifeState {
     certWarnedCycle: {},
     clinicLastDay: '',
     visitLog: { date: '', count: 0, lastAt: '' },
+    pendingHubVisits: [],
+    hubVisitsPendingClaim: [],
+    hubVisitsClaimedIds: [],
+    hubVisitsApiReady: false,
     workoutLastAt: '',
     drinkEnergyLastAt: '',
     drinkEnergyActivityKey: '',
@@ -2126,7 +2166,54 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         lastAt: typeof vl.lastAt === 'string' ? vl.lastAt : '',
       }
     : { date: '', count: 0, lastAt: '' };
+
+  // 串门 Outbox / 去重集合：pending 永不按数量淘汰；claimedIds 只作快查，滚动留 200。
+  const normVisitIds = (raw: unknown): string[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const x of raw) {
+      if (typeof x !== 'string' || !x || seen.has(x)) continue;
+      seen.add(x);
+      out.push(x);
+    }
+    return out;
+  };
+  const normPendingHubVisits = (raw: unknown): PendingHubVisit[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: PendingHubVisit[] = [];
+    const seen = new Set<string>();
+    for (const x of raw) {
+      if (!x || typeof x !== 'object') continue;
+      const o = x as Partial<PendingHubVisit>;
+      const cid = typeof o.clientVisitId === 'string' ? o.clientVisitId : '';
+      if (!cid || seen.has(cid)) continue;
+      seen.add(cid);
+      const gift = o.gift && typeof o.gift === 'object'
+        ? { name: String(o.gift.name ?? ''), qty: Math.max(0, Math.round(Number(o.gift.qty) || 0)), ...(o.gift.kind ? { kind: String(o.gift.kind) } : {}) }
+        : o.gift === null ? null : undefined;
+      out.push({
+        clientVisitId: cid,
+        townId: typeof o.townId === 'string' ? o.townId : '',
+        uncertain: o.uncertain === true,
+        attempts: Math.max(0, Math.round(Number(o.attempts) || 0)),
+        createdAt: typeof o.createdAt === 'string' ? o.createdAt : now.toISOString(),
+        ...(typeof o.targetPetId === 'string' && o.targetPetId ? { targetPetId: o.targetPetId } : {}),
+        ...(typeof o.targetName === 'string' && o.targetName ? { targetName: o.targetName } : {}),
+        ...(typeof o.visitorStreet === 'string' ? { visitorStreet: o.visitorStreet } : {}),
+        ...(typeof o.note === 'string' ? { note: o.note } : {}),
+        ...(gift !== undefined ? { gift } : {}),
+        ...(typeof o.lastAttemptAt === 'string' ? { lastAttemptAt: o.lastAttemptAt } : {}),
+        ...(o.hadTimeout === true ? { hadTimeout: true } : {}),
+        ...(typeof o.committedVisitId === 'string' ? { committedVisitId: o.committedVisitId } : {}),
+        ...(o.cancelOnly === true ? { cancelOnly: true } : {}),
+        ...(o.reserved && Array.isArray(o.reserved.taken) ? { reserved: o.reserved } : {}),
+      });
+    }
+    return out;
+  }
   return {
+
     version: STATE_VERSION,
     updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : now.toISOString(),
     vitals: {
@@ -2240,6 +2327,10 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       : {},
     clinicLastDay: typeof s.clinicLastDay === 'string' ? s.clinicLastDay : '',
     visitLog: normVisitLog,
+    pendingHubVisits: normPendingHubVisits((s as Partial<LifeState>).pendingHubVisits),
+    hubVisitsPendingClaim: normVisitIds((s as Partial<LifeState>).hubVisitsPendingClaim),
+    hubVisitsClaimedIds: normVisitIds((s as Partial<LifeState>).hubVisitsClaimedIds).slice(-200),
+    hubVisitsApiReady: (s as Partial<LifeState>).hubVisitsApiReady === true,
     workoutLastAt: typeof s.workoutLastAt === 'string' && Number.isFinite(Date.parse(s.workoutLastAt)) ? s.workoutLastAt : '',
     drinkEnergyLastAt: typeof s.drinkEnergyLastAt === 'string' && Number.isFinite(Date.parse(s.drinkEnergyLastAt)) ? s.drinkEnergyLastAt : '',
     drinkEnergyActivityKey: typeof s.drinkEnergyActivityKey === 'string' ? s.drinkEnergyActivityKey : '',

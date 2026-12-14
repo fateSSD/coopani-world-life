@@ -2070,3 +2070,156 @@ export async function hubCancelShopGig(
   if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
   return { ok: true, refundedWhale: Number(res.data.refundedWhale ?? 0) };
 }
+
+// ============================================================================
+// 同城串门双边送达（唯一退款凭证：锁内 cancelled 墓碑终态）
+// ============================================================================
+
+export interface HubVisitGiftPayload {
+  name: string;
+  qty: number;
+  kind?: string;
+}
+
+export interface HubVisitCommitData {
+  status: 'committed';
+  visitId: string;
+  replayed?: boolean;
+  hostPetId: string | null;
+  townId: string;
+  hostStreet: string;
+}
+
+export interface HubVisitCancelData {
+  status: 'committed' | 'cancelled';
+  visitId?: string;
+  hostPetId?: string | null;
+  townId?: string;
+  hostStreet?: string;
+}
+
+export interface HubVisitUnclaimed {
+  visitId: string;
+  visitorPetId: string;
+  townId: string;
+  visitorStreet: string;
+  hostStreet: string;
+  note: string;
+  gift: HubVisitGiftPayload | null;
+  createdAt: string;
+}
+
+/** 全城精确姓名查重（非 includes 模糊匹配，不受 30 条分页截断）。 */
+export async function hubGetResidentsExact(
+  hubUrl: string,
+  token: string,
+  townId: string,
+  exactName: string,
+  timeoutMs = 10_000,
+): Promise<{ ok: boolean; exactTotal: number; exactResidents: HubResident[]; reason?: string }> {
+  const q = new URLSearchParams({ exact_name: exactName });
+  const res = await hubRequest<{ exactTotal?: number; exactResidents?: HubResident[] }>(
+    hubUrl,
+    `/v1/towns/${encodeURIComponent(townId)}/residents?${q.toString()}`,
+    { token, timeoutMs },
+  );
+  if (!res.ok || !res.data) return { ok: false, exactTotal: 0, exactResidents: [], reason: res.errorMessage };
+  return {
+    ok: true,
+    exactTotal: Math.max(0, Math.round(Number(res.data.exactTotal) || 0)),
+    exactResidents: Array.isArray(res.data.exactResidents) ? res.data.exactResidents : [],
+  };
+}
+
+/** 提交串门；同 clientVisitId 由服务端 FOR UPDATE 行锁幂等。 */
+export function hubPostVisit(
+  hubUrl: string,
+  token: string,
+  payload: {
+    clientVisitId: string;
+    targetPetId: string;
+    townId: string;
+    visitorStreet?: string;
+    note?: string;
+    gift?: HubVisitGiftPayload | null;
+  },
+  timeoutMs = 8_000,
+): Promise<HubRequestResult<HubVisitCommitData>> {
+  return hubRequest<HubVisitCommitData>(
+    hubUrl,
+    '/v1/social/visits',
+    {
+      method: 'POST',
+      token,
+      headers: { 'Idempotency-Key': payload.clientVisitId },
+      body: {
+        clientVisitId: payload.clientVisitId,
+        targetPetId: payload.targetPetId,
+        townId: payload.townId,
+        visitorStreet: payload.visitorStreet ?? '',
+        note: payload.note ?? '',
+        gift: payload.gift ?? null,
+      },
+      timeoutMs,
+    },
+  );
+}
+
+/** 唯一可退款凭证：服务端在同一把锁下持久化 cancelled 墓碑。 */
+export function hubCancelVisit(
+  hubUrl: string,
+  token: string,
+  clientVisitId: string,
+  timeoutMs = 8_000,
+): Promise<HubRequestResult<HubVisitCancelData>> {
+  return hubRequest<HubVisitCancelData>(
+    hubUrl,
+    `/v1/social/visits/${encodeURIComponent(clientVisitId)}/cancel`,
+    { method: 'POST', token, headers: { 'Idempotency-Key': `cancel:${clientVisitId}` }, body: {}, timeoutMs },
+  );
+}
+
+/** 超 200 条旧事件核验服务端真实领取状态。 */
+export function hubGetVisit(
+  hubUrl: string,
+  token: string,
+  visitId: string,
+  timeoutMs = 5_000,
+): Promise<HubRequestResult<{
+  found: boolean;
+  status: string | null;
+  claimed: boolean;
+  claimedAt: string | null;
+  visit: unknown;
+}>> {
+  return hubRequest(hubUrl, `/v1/social/visits/${encodeURIComponent(visitId)}`, { token, timeoutMs });
+}
+
+/** 离线补领：不受 inbox_events 14 天过期限制。 */
+export async function hubListUnclaimedVisits(
+  hubUrl: string,
+  token: string,
+  timeoutMs = 8_000,
+): Promise<{ ok: boolean; visits: HubVisitUnclaimed[]; reason?: string }> {
+  const res = await hubRequest<{ visits?: HubVisitUnclaimed[] }>(
+    hubUrl,
+    '/v1/social/visits/unclaimed',
+    { token, timeoutMs },
+  );
+  if (!res.ok || !res.data) return { ok: false, visits: [], reason: res.errorMessage };
+  return { ok: true, visits: Array.isArray(res.data.visits) ? res.data.visits : [] };
+}
+
+/** 领取礼物；alreadyClaimed 区分首次领取与幂等重放。 */
+export function hubClaimVisit(
+  hubUrl: string,
+  token: string,
+  visitId: string,
+  timeoutMs = 5_000,
+): Promise<HubRequestResult<{ claimed: boolean; alreadyClaimed: boolean }>> {
+  return hubRequest<{ claimed: boolean; alreadyClaimed: boolean }>(
+    hubUrl,
+    `/v1/social/visits/${encodeURIComponent(visitId)}/claim`,
+    { method: 'POST', token, headers: { 'Idempotency-Key': `claim:${visitId}` }, body: {}, timeoutMs },
+  );
+}

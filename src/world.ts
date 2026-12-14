@@ -139,7 +139,14 @@ import {
   isUncertainHubFailure,
   type HubAuthRecord, type HubAuthFailureEvent, type HubCatalogItem, type HubCatalogJob, type HubConversation,
   type HubFishShop, type HubFishShopGig, type HubResident, type HubTownMeta, type HubTownSummary,
+  hubGetResidentsExact, hubPostVisit, hubCancelVisit, hubGetVisit, hubClaimVisit, hubListUnclaimedVisits,
+  type HubVisitGiftPayload,
 } from './hub-client.ts';
+import {
+  prepareHubVisit, sendHubVisitOnce, driveHubVisitOutbox, abortHubVisit,
+  receiveHubVisitGift, syncUnclaimedHubVisits,
+  type HubVisitHttp,
+} from './hub-visits.ts';
 
 /**
  * 自己的提示词模板，按本文件位置定位。
@@ -598,6 +605,27 @@ export class LifeWorld implements World {
       this.stateSaveDirty = true;
       this.log?.warn(`模拟鱼生：投递后状态落盘失败 ${(e as Error).message}；已置脏，下一跳或 stop() 会补存`);
     }
+  }
+
+  /** 串门一致性内核的落盘回调：返回 false 表示失败且内存已由内核回滚。 */
+  private hubVisitSave(): boolean {
+    this.saveDeliveredState();
+    return !this.stateSaveDirty;
+  }
+
+  private isHubVisitDirty(): boolean {
+    return this.stateSaveDirty;
+  }
+
+  /** hub-client → 串门内核适配器；所有网络不确定性由内核按铁律处理。 */
+  private hubVisitHttp(hubUrl: string, token: string): HubVisitHttp {
+    return {
+      postVisit: (payload) => hubPostVisit(hubUrl, token, payload),
+      cancelVisit: (clientVisitId) => hubCancelVisit(hubUrl, token, clientVisitId),
+      getVisit: (visitId) => hubGetVisit(hubUrl, token, visitId),
+      claimVisit: (visitId) => hubClaimVisit(hubUrl, token, visitId),
+      listUnclaimed: () => hubListUnclaimedVisits(hubUrl, token),
+    };
   }
 
   private townBulletin: string[] = [];
@@ -1541,6 +1569,18 @@ export class LifeWorld implements World {
       const auth = await this.ensureHubReady(generation);
       if (generation !== this.stateGeneration || !auth) return;
 
+      // 断网重启后的 Outbox 补发：同幂等键重试，脏内存时全通道停摆。
+      if (!this.isHubVisitDirty() && (this.state.pendingHubVisits ?? []).length) {
+        await driveHubVisitOutbox(this.state, {
+          http: this.hubVisitHttp(hubUrl, auth.token),
+          save: () => this.hubVisitSave(),
+          isDirty: () => this.isHubVisitDirty(),
+          now: this.now(),
+          recordLocalVisit: false,
+        });
+        if (generation !== this.stateGeneration) return;
+      }
+
       const currency = await this.checkMarket(hubUrl, auth.token, generation);
       if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
       const [lstRes, errRes, ordRes, inboxRes, convRes, resRes, mineRes] = await Promise.all([
@@ -1709,6 +1749,27 @@ export class LifeWorld implements World {
               }
             }
             ackIds.push(ev.id);
+          } else if (ev.eventType === 'social.neighbor_visited') {
+            const visitId = String(ev.payload?.visitId || ev.refId || '');
+            if (visitId && !this.isHubVisitDirty()) {
+              this.state.hubVisitsApiReady = true;
+              const received = await receiveHubVisitGift(this.state, {
+                visitId,
+                gift: (ev.payload?.gift as HubVisitGiftPayload) ?? null,
+                visitorName: String(ev.payload?.visitorName || '同城街坊'),
+                source: 'inbox',
+                http: this.hubVisitHttp(hubUrl, auth.token),
+                save: () => this.hubVisitSave(),
+                isDirty: () => this.isHubVisitDirty(),
+                now,
+                onReminder: (text) => { void this.push('life.social', text, 'debounce'); },
+              });
+              if (generation !== this.stateGeneration) return;
+              // 只有落盘干净且 claim/查态成功才 ack；失败留给下一轮重投，绝不丢礼。
+              if (received.ack) ackIds.push(ev.id);
+            } else if (!visitId) {
+              ackIds.push(ev.id);
+            }
           } else if (ev.eventType === 'shop.order_created') {
             const buyerName = String(ev.payload?.buyerName || '城里街坊');
             const itemName = String(ev.payload?.itemName || '货品');
@@ -1763,6 +1824,20 @@ export class LifeWorld implements World {
         } else {
           this.hubInboxCursor = Math.max(this.hubInboxCursor, inboxRes.nextAfterId);
         }
+      }
+
+      // 离线补领：inbox_events 14 天过期被删后仍可从 unclaimed 领回；有脏标记时全通道停摆。
+      // 仅在已知总服部署串门接口后调用，避免对旧服发出其压根没有的路由。
+      if (this.state.hubVisitsApiReady === true && !this.isHubVisitDirty()) {
+        await syncUnclaimedHubVisits(
+          this.state,
+          this.hubVisitHttp(hubUrl, auth.token),
+          () => this.hubVisitSave(),
+          now,
+          (text) => { void this.push('life.social', text, 'debounce'); },
+          () => this.isHubVisitDirty(),
+        );
+        if (generation !== this.stateGeneration) return;
       }
 
       await this.flushWhaleEvents(now, generation);
@@ -6298,33 +6373,109 @@ export class LifeWorld implements World {
           return { text: lines.join('\n') };
         }
 
-        const hubHit = hubOthers.find((r) => r.displayName === whoQ || r.displayName.includes(whoQ) || whoQ.includes(r.displayName));
-        const localHit = !hubHit
-          ? localNeighbors.find((n) => n.name === whoQ || n.name.includes(whoQ) || whoQ.includes(n.name))
+        const hubUrl = this.activeHubUrl();
+        let hubTarget: { petId: string; displayName: string; street: string } | undefined;
+        let auth: HubAuthRecord | null = null;
+        if (this.isHubMode()) {
+          auth = await this.ensureHubReady(generation);
+          if (generation !== this.stateGeneration) return cleared();
+          if (auth) {
+            // 唯一 petId 直接命中；姓名一律走全城精确查重，禁用 includes 模糊匹配。
+            hubTarget = hubOthers.find((r) => r.petId === whoQ);
+            if (!hubTarget) {
+              const exact = await hubGetResidentsExact(hubUrl, auth.token, this.targetHubTownId(), whoQ);
+              if (generation !== this.stateGeneration) return cleared();
+              if (exact.ok) {
+                const candidates = exact.exactResidents.filter((r) => r.petId !== auth!.petId);
+                if (candidates.length > 1) {
+                  return { text: `同城有 ${candidates.length} 位叫「${whoQ}」的街坊（${candidates.map((c) => c.petId).join('、')}），请给出唯一 petId 再串门；本次未扣伴手礼。` };
+                }
+                if (candidates.length === 1) {
+                  const hit = candidates[0]!;
+                  hubTarget = {
+                    petId: hit.petId,
+                    displayName: hit.displayName,
+                    street: this.hubStreetDisplay(hit.street),
+                  };
+                }
+              }
+            }
+            // Hub 带礼：既非唯一真鱼、又非本地街坊时一律拒发，绝不扣礼。
+            if (!hubTarget && String(args?.gift ?? '').trim() && !localNeighbors.some((n) => n.name === whoQ)) {
+              return { text: `「${whoQ}」不是可确认的唯一同城街坊或本地街坊，带礼串门已取消，未扣伴手礼。` };
+            }
+          }
+        }
+
+        const localHit = !hubTarget
+          ? localNeighbors.find((n) => n.name === whoQ)
           : undefined;
-        const targetName = hubHit?.displayName ?? localHit?.name ?? whoQ;
-        const targetStreet = hubHit?.street || localHit?.street || this.state.street || '';
+        const targetName = hubTarget?.displayName ?? localHit?.name ?? whoQ;
+        const targetStreet = hubTarget?.street || localHit?.street || this.state.street || '';
         const giftQuery = String(args?.gift ?? '').trim();
         const noteText = String(args?.note ?? '').trim();
 
+        // Hub 真鱼的伴手礼由 Outbox 预留（库存只扣一次），本地活动不重复扣礼。
+        let pendingVisitId = '';
+        if (hubTarget) {
+          const gift: HubVisitGiftPayload | null = giftQuery ? { name: giftQuery, qty: 1 } : null;
+          const prepared = prepareHubVisit(this.state, {
+            targetPetId: hubTarget.petId,
+            targetName,
+            townId: this.targetHubTownId(),
+            visitorStreet: this.state.street || '',
+            note: noteText,
+            gift,
+          }, () => this.hubVisitSave(), now);
+          if (!prepared.ok || !prepared.clientVisitId) {
+            return { text: prepared.reason ?? '伴手礼预留失败，未扣礼。' };
+          }
+          pendingVisitId = prepared.clientVisitId;
+        }
+
         const r = applyVisitNeighbor(this.state, {
           target: targetName,
-          targetPetId: hubHit?.petId,
+          targetPetId: hubTarget?.petId,
           street: targetStreet,
-          giftQuery,
-          isRealNeighbor: Boolean(hubHit),
+          giftQuery: hubTarget ? '' : giftQuery,
+          isRealNeighbor: Boolean(hubTarget),
           inTrip: this.inJourneyTrip(this.journey),
         }, now);
-        if (!r.ok) return { text: r.reason ?? '眼下没法出门串门。' };
+        if (!r.ok) {
+          if (pendingVisitId) abortHubVisit(this.state, pendingVisitId, () => this.hubVisitSave(), now);
+          return { text: r.reason ?? '眼下没法出门串门。' };
+        }
         if (generation !== this.stateGeneration) return cleared();
+
+        let deliveryBit = '';
+        if (hubTarget && pendingVisitId) {
+          if (!auth) {
+            abortHubVisit(this.state, pendingVisitId, () => this.hubVisitSave(), now);
+            return { text: 'Hub 鉴权失效，伴手礼已退回，请稍后重试。' };
+          }
+          const settled = await sendHubVisitOnce(this.state, pendingVisitId, {
+            http: this.hubVisitHttp(hubUrl, auth.token),
+            save: () => this.hubVisitSave(),
+            now,
+            recordLocalVisit: false,
+          });
+          if (settled.kind === 'committed' || settled.kind === 'cancelled') {
+            this.state.hubVisitsApiReady = true;
+          }
+          deliveryBit = settled.kind === 'committed'
+            ? '，伴手礼已确认送达'
+            : settled.kind === 'cancelled'
+              ? '，对方无法接待，伴手礼已原路退回'
+              : '，对方暂未确认，伴手礼已预留，稍后自动重试（期间绝不重复退款）';
+        }
         this.saveDeliveredState();
         this.broadcastLife(now);
 
         const giftBit = r.giftName ? `，顺手拎了 1 份「${r.giftName}」当伴手礼` : '';
         const noteBit = noteText ? `（想着顺口聊聊：${noteText}）` : '';
-        const realBit = hubHit ? '（同城真鱼邻居）' : '';
+        const realBit = hubTarget ? '（同城真鱼邻居）' : '';
         return {
-          text: `动身去${targetStreet ? `${targetStreet}的` : ''}「${r.target}」家${realBit}串门了${giftBit}${noteBit}，大概坐上 ${r.minutes} 分钟（到 ${fmtHmShanghai(new Date(r.until!))} 回屋）。今天第 ${r.todayCount}/${VISIT_DAILY_LIMIT} 次串门。`,
+          text: `动身去${targetStreet ? `${targetStreet}的` : ''}「${r.target}」家${realBit}串门了${giftBit}${noteBit}${deliveryBit}，大概坐上 ${r.minutes} 分钟（到 ${fmtHmShanghai(new Date(r.until!))} 回屋）。今天第 ${r.todayCount}/${VISIT_DAILY_LIMIT} 次串门。`,
         };
       },
     };
