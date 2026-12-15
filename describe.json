@@ -915,7 +915,7 @@
     },
     {
       "name": "life_photo",
-      "description": "拍生活瞬间入相册(shoot)/预览提示词(preview)/翻相册(list)/挂墙(pin_wall)/工坊照片回忆(interact)。",
+      "description": "拍生活瞬间入相册(shoot)/预览提示词(preview)/翻相册(list)/挂墙(pin_wall)/工坊照片回忆(interact)/只读看素材库目录(list_library)。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -927,9 +927,10 @@
               "preview",
               "list",
               "pin_wall",
-              "interact"
+              "interact",
+              "list_library"
             ],
-            "description": "shoot(默认)/preview/list/pin_wall/interact"
+            "description": "shoot(默认)/preview/list/pin_wall/interact/list_library"
           },
           "title": {
             "type": "string",

@@ -33,6 +33,9 @@ export interface LifePhotoPromptMeta {
   referenceHashes: string[];
   backendFingerprint: string;
   warnings: string[];
+  /** 云端因参考图被拒（400）降级为纯文本生图时标记，避免静默假装带图成功。 */
+  refsDropped?: boolean;
+  degradeReason?: string;
   imageSeed?: number;
   cast?: boolean;
   direction?: string;

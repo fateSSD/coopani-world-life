@@ -8,7 +8,7 @@ import { LifeDiaryStore } from './diary.ts';
 import {
   ImageLibrary, LIBRARY_CATEGORIES, LIBRARY_CATEGORY_LABEL,
   OUTFIT_SLOTS, OUTFIT_SLOT_LABEL, normalizeOutfitSlot,
-  type LibraryCategory, type LibrarySettings,
+  type LibraryCategory, type LibraryEntry, type LibrarySettings,
 } from './library.ts';
 import {
   adoptLifeImageKey, presetDefaults, resolveImageBackend, resolveLifeImageKey,
@@ -4226,7 +4226,6 @@ export class LifeWorld implements World {
         town: { id: this.town.id, name: this.town.name, weather: w.sky },
         ...(() => {
           const out = this.resolveOutfitHintWithSource(now, {
-            skipLegacyCast: true,
             inTrip: this.inJourneyTrip(this.journey),
             useLiveActivity: true,
           });
@@ -4433,7 +4432,6 @@ export class LifeWorld implements World {
 
   private resolveOutfitHintWithSource(now: Date, opts: {
     explicitOutfit?: string;
-    skipLegacyCast?: boolean;
     inTrip?: boolean;
     subject?: string;
     externalDirection?: boolean;
@@ -4485,15 +4483,14 @@ export class LifeWorld implements World {
     }
     if (opts.subject === 'farm') return { hint: '轻便耐脏的农活便装', source: 'default' };
     if (opts.subject === 'street' || opts.inTrip || opts.externalDirection) {
-      return { hint: (opts.skipLegacyCast ? '' : this.cfg.imageCast?.trim()) || '出门便装', source: 'default' };
+      return { hint: '出门便装', source: 'default' };
     }
 
-    return { hint: (opts.skipLegacyCast ? '' : this.cfg.imageCast?.trim()) || '日常家居便服', source: 'default' };
+    return { hint: '居家服', source: 'default' };
   }
 
   private resolveOutfitHint(now: Date, opts: {
     explicitOutfit?: string;
-    skipLegacyCast?: boolean;
     inTrip?: boolean;
     subject?: string;
     externalDirection?: boolean;
@@ -4505,8 +4502,6 @@ export class LifeWorld implements World {
   private resolvePhotoLibraryContext(now: Date, opts: {
     scene: LifeModuleSceneContext;
     castOn: boolean;
-    facialRefsOnly: boolean;
-    skipLegacyCast: boolean;
     explicitOutfit?: string;
     explicitScene?: string;
     explicitProps?: string;
@@ -4516,7 +4511,6 @@ export class LifeWorld implements World {
   }) {
     const resolvedOutfit = this.resolveOutfitHint(now, {
       explicitOutfit: opts.explicitOutfit,
-      skipLegacyCast: opts.skipLegacyCast,
       inTrip: this.inJourneyTrip(this.journey),
       subject: opts.scene.subject,
       externalDirection: this.hasExternalVenueDirection(opts.shotDirection),
@@ -4525,50 +4519,64 @@ export class LifeWorld implements World {
     const resolvedSceneHint = this.resolveSceneHint(now, {
       explicitScene: opts.explicitScene,
       place: opts.scene.place || '',
+      room: opts.scene.room,
+      activity: opts.scene.activity,
+      direction: opts.shotDirection,
+      subject: opts.scene.subject,
       useLiveActivity: opts.useLiveActivity,
     });
     const resolvedPropsHint = this.resolvePropsHint(now, {
       explicitProps: opts.explicitProps,
       useLiveActivity: opts.useLiveActivity,
     });
+    const character = opts.castOn ? this.library.matchCharacter(this.opts.botName) : null;
     const refInfo = this.collectLifeRefDataUrls({
-      facialRefsOnly: opts.facialRefsOnly,
+      character,
       castOn: opts.castOn,
       sceneText: resolvedSceneHint || `${opts.scene.place} ${opts.scene.room}`.trim(),
       propsText: resolvedPropsHint || opts.scene.decor || '',
       outfitHint: resolvedOutfit,
-      skipLegacyCast: opts.skipLegacyCast,
       ...(opts.policy ? { policy: opts.policy } : {}),
     });
-    const libraryHint = this.readLifeVisualHint({
+    const visual = {
+      label: opts.scene.activity || '日常生活',
+      character,
       castOn: opts.castOn,
-      scene: opts.scene,
-      skipOutfit: false,
-      skipLegacyCast: opts.skipLegacyCast,
-      sceneHint: resolvedSceneHint,
-      outfitHint: resolvedOutfit,
-      propsHint: resolvedPropsHint,
-    });
+      scene: resolvedSceneHint,
+      outfitHint: opts.castOn ? resolvedOutfit : '',
+      props: resolvedPropsHint,
+    };
+    const libraryHint = this.library.composeVisualPrompt({ ...visual, facialReference: refInfo.hasCharacterRef });
     return { refInfo, libraryHint };
   }
 
   private resolveSceneHint(now: Date, opts: {
     explicitScene?: string;
     place: string;
+    room?: string;
+    activity?: string;
+    direction?: string;
+    subject?: string;
     useLiveActivity?: boolean;
   }): string {
     const explicit = opts.explicitScene?.trim();
     if (explicit) return explicit;
-    if (opts.useLiveActivity !== false) {
-      const activeAct = this.activeActivityAt(now);
-      if (activeAct?.kind === 'work' && activeAct.label.trim()) {
-        const matched = this.library.matchByHint('scenes', activeAct.label.trim());
-        if (matched) return matched.name;
-      }
-      if (activeAct?.scene) return activeAct.scene;
-      if (activeAct && ACTS[activeAct.id]?.scene) return ACTS[activeAct.id].scene!;
+    const active = opts.useLiveActivity !== false ? this.activeActivityAt(now) : null;
+    if (active?.kind === 'work' && active.label.trim()) {
+      const work = this.library.matchByHint('scenes', active.label);
+      if (work) return work.name;
     }
-    return opts.place;
+    const venue = active?.scene || (active && ACTS[active.id]?.scene);
+    // 先匹配具体房间，防止「自家厨房」等内置泛称抢占用户的「厨房」。
+    const context = [opts.direction, venue, opts.activity, opts.place, opts.subject === 'farm' ? '菜地' : '', opts.room].join(' ');
+    const keyword = context.match(/客厅|厨房|阳台|卧室|盥洗间|菜地|菜园|工坊|做饭|下厨|烹饪|炒菜|种菜|浇水|收菜|手作坊/)?.[0];
+    if (keyword) {
+      const room = /做饭|下厨|烹饪|炒菜/.test(keyword) ? '厨房'
+        : /菜园|种菜|浇水|收菜/.test(keyword) ? '菜地' : keyword === '手作坊' ? '工坊' : keyword;
+      const matched = this.library.matchByHint('scenes', room);
+      if (matched) return matched.name;
+    }
+    return venue || opts.place;
   }
 
   private resolvePropsHint(now: Date, opts: {
@@ -4594,7 +4602,7 @@ export class LifeWorld implements World {
   private buildLifeSceneContext(
     now: Date,
     overrides?: Partial<LifeModuleSceneContext>,
-    ctxOpts?: { shotDirection?: string; sceneHint?: string; outfitHint?: string; useLiveActivity?: boolean; skipLegacyCast?: boolean },
+    ctxOpts?: { shotDirection?: string; sceneHint?: string; outfitHint?: string; useLiveActivity?: boolean },
   ): LifeModuleSceneContext {
     const at = herNow(this.journey, now);
     const activeAct = this.activeActivityAt(now);
@@ -4689,7 +4697,6 @@ export class LifeWorld implements World {
       ? String(overrides.outfit).trim()
       : this.resolveOutfitHint(now, {
           explicitOutfit: ctxOpts?.outfitHint,
-          skipLegacyCast: ctxOpts?.skipLegacyCast ?? true,
           inTrip,
           subject,
           externalDirection,
@@ -4715,33 +4722,12 @@ export class LifeWorld implements World {
     };
   }
 
-  private readLifeVisualHint(opts: {
-    castOn: boolean;
-    scene: LifeModuleSceneContext;
-    skipOutfit: boolean;
-    skipLegacyCast?: boolean;
-    sceneHint?: string;
-    outfitHint?: string;
-    propsHint?: string;
-  }): string {
-    const outfitText = opts.skipOutfit
-      ? ''
-      : (opts.castOn ? (opts.outfitHint?.trim() || (opts.skipLegacyCast ? '' : this.cfg.imageCast?.trim()) || '日常家居便服') : '');
-    return this.library.composeVisualPrompt({
-      label: opts.scene.activity || '日常生活',
-      scene: opts.sceneHint?.trim() || opts.scene.place || '',
-      outfitHint: outfitText,
-      props: opts.propsHint || '',
-    });
-  }
-
   private collectLifeRefDataUrls(opts: {
-    facialRefsOnly: boolean;
+    character?: LibraryEntry | null;
     castOn: boolean;
     sceneText: string;
     propsText: string;
     outfitHint?: string;
-    skipLegacyCast?: boolean;
     /** center 模式：由发布规则的 referencePolicy 决定取哪几类素材。 */
     policy?: CenterReferencePolicy;
   }): { refs: string[]; refIds: string[]; refLabels: string[]; hashes: string[]; dropped: string[]; hasCharacterRef: boolean } {
@@ -4754,6 +4740,8 @@ export class LifeWorld implements World {
     const allowScene = !policy || policy.scene === 'auto';
     const allowProps = !policy || policy.props === 'auto';
     const allowOutfit = !policy || policy.outfit === 'auto';
+    // 统一装配顺序：characters → outfits → scenes → props；超出体积/数量闸门时按此优先级保留。
+    // 本地模块化提示词不再对服饰/场景/道具一刀切屏蔽（单 12 判据 2）。
     const picked: Array<{ path: string; id: string; label: string; isChar: boolean }> = [];
     const seenPath = new Set<string>();
     const mimeOf = (p: string): string => {
@@ -4776,24 +4764,22 @@ export class LifeWorld implements World {
     };
 
     if (opts.castOn && allowCharacter) {
-      const chars = this.library.list('characters', false);
-      const withImgs = chars.find((c) => c.images.length > 0);
-      const charImgLimit = policy?.character === 'face-only' ? 1 : 2;
-      pushEntry(withImgs, charImgLimit, true);
-    }
-
-    if (!opts.facialRefsOnly) {
-      if (allowScene && opts.sceneText) pushEntry(this.library.matchByHint('scenes', opts.sceneText), 1, false);
-      if (allowProps && opts.propsText) pushEntry(this.library.matchByHint('props', opts.propsText), 1, false);
-      if (opts.castOn && allowOutfit) {
-        const outfitQuery = opts.outfitHint || (opts.skipLegacyCast ? '' : this.cfg.imageCast) || opts.sceneText;
-        const outfits = this.library.matchOutfitEntries(outfitQuery);
-        for (const o of outfits) {
-          if (picked.length >= maxImages) break;
-          pushEntry(o, 1, false);
-        }
+      // 主脸取文字命中的同一条目；命中无图角色时绝不借用别人的脸。
+      pushEntry(opts.character, 1, true);
+      // 仅在调用方未解析角色时（旧调用点）才退回唯一有图角色，保持向后兼容。
+      if (!opts.character && picked.length === 0) {
+        const withImgs = this.library.list('characters', false).find((c) => c.images.length > 0);
+        pushEntry(withImgs, 1, true);
       }
     }
+
+    if (opts.castOn && allowOutfit && opts.outfitHint) {
+      // 留足场景与道具名额：默认 4 张时每类各 1 张，严格按优先级保留。
+      const outfits = this.library.matchOutfitEntries(opts.outfitHint).slice(0, Math.max(0, maxImages - picked.length - 2));
+      for (const o of outfits) pushEntry(o, 1, false);
+    }
+    if (allowScene && opts.sceneText) pushEntry(this.library.matchByHint('scenes', opts.sceneText), 1, false);
+    if (allowProps && opts.propsText) pushEntry(this.library.matchByHint('props', opts.propsText), 1, false);
 
     const refs: string[] = [];
     const refIds: string[] = [];
@@ -5103,7 +5089,6 @@ export class LifeWorld implements World {
               shotDirection: opts.direction,
               sceneHint: opts.scene,
               outfitHint: opts.outfit,
-              skipLegacyCast: centerMode,
             }));
     const seed = opts.moduleSeed?.trim() || `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
     const castOn = this.decideCast(seed, opts.cast);
@@ -5122,12 +5107,9 @@ export class LifeWorld implements World {
       : (opts.moduleCapture?.document
         ?? this.promptModules.resolveForModel(backend.model || 'comfyui')
         ?? (this.promptModules.loadSaved()?.enabled ? this.promptModules.loadSaved() : null));
-    const facialRefsOnly = Boolean(activeDoc && activeDoc.enabled);
     const { refInfo, libraryHint } = this.resolvePhotoLibraryContext(now, {
       scene,
       castOn,
-      facialRefsOnly,
-      skipLegacyCast: centerMode,
       explicitOutfit: opts.outfit,
       explicitScene: opts.scene,
       explicitProps: opts.props,
@@ -5173,6 +5155,11 @@ export class LifeWorld implements World {
       finalPrompt = centerCompiled.positive;
       negative = centerCompiled.negative;
       negativeAction = centerCompiled.negativeAction;
+      // libraryHint 非空但中心模板未引用 {{reference.notes}}：线索被静默丢弃，需显式提醒。
+      if (libraryHint.trim() && centerSnap?.ok
+        && !JSON.stringify(centerSnap.release?.document ?? {}).includes('reference.notes')) {
+        centerCompiled.warnings.push('素材库外观线索未进入提示词：当前中心模板未引用 {{reference.notes}}');
+      }
       if (centerCompiled.cached) {
         this.log?.warn(`提示词中心：当前发布不可用，本张使用上次验证成功的版本 ${centerCompiled.revision ?? ''}`);
       }
@@ -5290,9 +5277,14 @@ export class LifeWorld implements World {
     if (refInfo.dropped.length) {
       extraWarnings.push(`部分参考图因体积或数量上限未发送：${refInfo.dropped.join('、')}`);
     }
+    const REF_DEGRADE_REASON = '参考图被后端拒绝，已降级为纯文本生图';
     if (rawShot.refsDropped) {
-      extraWarnings.push('云端后端拒收参考图，已降级为无参考图出图');
+      extraWarnings.push(REF_DEGRADE_REASON);
+      this.log?.warn(`生活留影：${REF_DEGRADE_REASON}（本次请求含 ${refInfo.refs.length} 张参考图，云端返回 400 后按兼容策略重试）。`);
     }
+    const degradeFields = rawShot.refsDropped
+      ? { refsDropped: true as const, degradeReason: REF_DEGRADE_REASON }
+      : {};
     const promptMeta: LifePhotoPromptMeta = centerResult
       ? {
           protocolVersion: 1,
@@ -5311,6 +5303,7 @@ export class LifeWorld implements World {
           referenceHashes: refInfo.hashes,
           backendFingerprint: this.centerBackendFingerprint(backend),
           warnings: [...centerResult.warnings, ...extraWarnings],
+          ...degradeFields,
           ...(rawShot.imageSeed !== undefined ? { imageSeed: rawShot.imageSeed } : {}),
           cast: castOn,
           ...(opts.direction ? { direction: String(opts.direction) } : {}),
@@ -5335,6 +5328,7 @@ export class LifeWorld implements World {
           referenceHashes: refInfo.hashes,
           backendFingerprint: this.centerBackendFingerprint(backend),
           warnings: extraWarnings,
+          ...degradeFields,
           ...(rawShot.imageSeed !== undefined ? { imageSeed: rawShot.imageSeed } : {}),
           cast: castOn,
           ...(opts.direction ? { direction: String(opts.direction) } : {}),
@@ -13788,15 +13782,15 @@ export class LifeWorld implements World {
   private toolPhoto(): ToolDef {
     return {
       name: 'life_photo',
-      description: '拍生活瞬间入相册(shoot)/预览提示词(preview)/翻相册(list)/挂墙(pin_wall)/工坊照片回忆(interact)。',
+      description: '拍生活瞬间入相册(shoot)/预览提示词(preview)/翻相册(list)/挂墙(pin_wall)/工坊照片回忆(interact)/只读看素材库目录(list_library)。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           action: {
             type: 'string',
-            enum: ['shoot', 'preview', 'list', 'pin_wall', 'interact'],
-            description: 'shoot(默认)/preview/list/pin_wall/interact',
+            enum: ['shoot', 'preview', 'list', 'pin_wall', 'interact', 'list_library'],
+            description: 'shoot(默认)/preview/list/pin_wall/interact/list_library',
           },
           title: { type: 'string', description: '照片标题' },
           subject: {
@@ -13822,6 +13816,22 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         const action = String(args?.action ?? 'shoot').trim() || 'shoot';
+        if (action === 'list_library') {
+          // 严控写权限：即使 allowModelManageMedia=false，鱼也能只读查到四分类条目名与别名；
+          // 本动作绝不触碰素材库文件，新增/修改/删除仍只能在面板完成。
+          const lines: string[] = [];
+          for (const cat of LIBRARY_CATEGORIES) {
+            const entries = this.library.list(cat, false);
+            lines.push(`【${LIBRARY_CATEGORY_LABEL[cat]}】(${entries.length})`);
+            for (const e of entries) {
+              const alias = e.aliases.length ? `（别名：${e.aliases.join('、')}）` : '';
+              lines.push(`- ${e.name}${alias}`);
+            }
+            if (!entries.length) lines.push('- （暂无）');
+          }
+          lines.push('说明：本目录只读；素材库增删改请在面板「扩展 → 生图与素材 → 四分类素材库」操作。');
+          return { text: lines.join('\n') };
+        }
         if (action === 'interact') {
           return this.toolPhotoInteract().handler({
             ns_id: args?.ns_id,
@@ -14964,7 +14974,6 @@ export class LifeWorld implements World {
         }, {
           shotDirection: String(raw?.direction ?? ''),
           outfitHint: typeof raw?.outfit === 'string' ? raw.outfit : undefined,
-          skipLegacyCast: true,
         });
         const seed = `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
         const cast = this.decideCast(seed, typeof raw?.cast === 'boolean' ? raw.cast : undefined);
@@ -14980,8 +14989,6 @@ export class LifeWorld implements World {
         const { refInfo, libraryHint } = this.resolvePhotoLibraryContext(now, {
           scene,
           castOn: cast,
-          facialRefsOnly: false,
-          skipLegacyCast: true,
           explicitOutfit: typeof raw?.outfit === 'string' ? raw.outfit : undefined,
           shotDirection: String(raw?.direction ?? ''),
           policy,

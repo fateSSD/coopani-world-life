@@ -6128,7 +6128,8 @@ const panels = {
         libSettingsSec.append(guideCard, imgCard, policyCard);
 
         const ipcCard = el('div', 'lf-card');
-        ipcCard.append(el('h3', null, '提示词中心 IPC/1（只读预览与迁移导出）'));
+        const ipcCardTitle = el('h3', null, '提示词中心 IPC/1（只读预览与迁移导出）');
+        ipcCard.append(ipcCardTitle);
         const ipcLockBanner = el('div', 'lf-diff-box', '🔒 当前提示词来源为外部「生图提示词中心」（center）：下方本地模块化编辑已锁定，仅可只读预览发布包或导出旧版提示词 JSON。');
         ipcLockBanner.hidden = true;
         const ipcStatusLine = el('p', 'lf-muted', '');
@@ -6145,7 +6146,8 @@ const panels = {
         ipcCard.append(ipcLockBanner, ipcStatusLine, ipcRow, ipcOutPre);
 
         const modCard = el('div', 'lf-card');
-        modCard.append(el('h3', null, '本地模块化生图提示词（原作者 frost77r · AI 草稿审核）'));
+        const modCardTitle = el('h3', null, '本地模块化生图提示词（原作者 frost77r · AI 草稿审核）');
+        modCard.append(modCardTitle);
         const modEnabled = document.createElement('input'); modEnabled.type = 'checkbox';
         const modStrat = document.createElement('select'); modStrat.className = 'lf-select';
         for (const [v, lab] of [['modules', '模块化'], ['combined', '经典组合（旧版兼容）']]) {
@@ -6299,6 +6301,16 @@ const panels = {
           if (!modState) return;
           if (!modDraftDoc) modDraftDoc = JSON.parse(JSON.stringify(modState.document));
           const isCenter = (lastState?.imageConfig?.promptSource === 'center');
+          // 单 12：规则层唯一来源 —— 只突出当前生效的规则源，未启用的卡片不再并列造成「两套都在生效」错觉。
+          // 经典字段（imageStyle/imageCast/imageStyleCast）仅保留读取兼容，不在面板抢占当前规则源。
+          ipcCard.hidden = !isCenter;
+          modCard.hidden = isCenter;
+          ipcCardTitle.textContent = isCenter
+            ? '✅ 当前生效 · 提示词中心 IPC/1（只读预览与迁移导出）'
+            : '提示词中心 IPC/1（未启用）';
+          modCardTitle.textContent = isCenter
+            ? '本地模块化生图提示词（未启用）'
+            : '✅ 当前生效 · 本地模块化生图提示词（原作者 frost77r · AI 草稿审核）';
           ipcLockBanner.hidden = !isCenter;
           modEnabled.checked = Boolean(modDraftDoc.enabled);
           modEnabled.disabled = isCenter;

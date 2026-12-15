@@ -430,7 +430,7 @@ export class ImageLibrary {
     const h = String(hint || '').trim();
     if (!h) return null;
     const entries = this.list(category, false);
-    const exact = entries.find((e) => e.id === h || e.name === h || e.aliases.includes(h));
+    const exact = entries.find((e) => e.id === h || e.name === h) ?? entries.find((e) => e.aliases.includes(h));
     if (exact) return exact;
     const hl = h.toLowerCase();
     return entries.find((e) =>
@@ -439,6 +439,21 @@ export class ImageLibrary {
       || e.name.toLowerCase().includes(hl)
       || hl.includes(e.name.toLowerCase())
       || e.aliases.some((a) => a.toLowerCase().includes(hl) || hl.includes(a.toLowerCase()))) ?? null;
+  }
+
+  /** 文字和主脸共用同一条目。命中无图角色时不能借用别人的脸。 */
+  matchCharacter(botName?: string): LibraryEntry | null {
+    const entries = this.list('characters');
+    const key = botName?.trim().toLowerCase();
+    if (key) {
+      const named = entries.find((e) => e.name.toLowerCase() === key || e.id.toLowerCase() === key)
+        ?? entries.find((e) => e.aliases.some((a) => a.toLowerCase() === key));
+      if (named) return named;
+    }
+    // 旧库往往只给唯一的自建角色传过图，没有登记 botName。
+    const pictured = entries.filter((e) => e.images.length);
+    if (pictured.length === 1) return pictured[0];
+    return entries.find((e) => e.tags.includes('主角')) ?? (entries.length === 1 ? entries[0] : null);
   }
 
   /**
@@ -543,11 +558,19 @@ export class ImageLibrary {
 
   composeVisualPrompt(act: {
     label: string;
+    castOn?: boolean;
+    botName?: string;
+    facialReference?: boolean;
+    character?: LibraryEntry | null;
     scene?: string | null;
     outfitHint?: string | null;
     props?: string | null;
   }): string {
     const parts: string[] = [];
+    if (act.castOn && !act.facialReference) {
+      const character = act.character === undefined ? this.matchCharacter(act.botName) : act.character;
+      if (character?.appearance) parts.push(`人物：${character.name}（${character.appearance}）`);
+    }
     if (act.scene) {
       const m = this.matchByHint('scenes', act.scene);
       const label = m ? m.name : act.scene;
@@ -687,8 +710,19 @@ export class ImageLibrary {
   }
 
   summaryLine(): string {
-    const counts = LIBRARY_CATEGORIES.map((c) => `${LIBRARY_CATEGORY_LABEL[c]}${this.list(c).length}`);
     const st = this.getSettings();
-    return `${counts.join(' · ')}（${POLICY_LABEL[st.policy]}/${st.cooldownMin}m）`;
+    const policy = `（${POLICY_LABEL[st.policy]}/${st.cooldownMin}m）`;
+    const groups = LIBRARY_CATEGORIES.map((c) => {
+      const entries = this.list(c);
+      return { label: `${LIBRARY_CATEGORY_LABEL[c]}${entries.length}`, entries };
+    });
+    // 先预留计数、括号与策略，避免大衣柜挤掉后面的场景和道具。
+    const fixed = groups.map(({ label }) => label + '[]').join(' · ') + policy;
+    const budget = Math.max(0, Math.floor((180 - fixed.length) / groups.length));
+    return groups.map(({ label, entries }) => {
+      const names = entries.map((e) => e.name.replace(/\s+/g, ' ')).join('/');
+      const shown = names.length <= budget ? names : names.slice(0, Math.max(0, budget - 1)).replace(/[\uD800-\uDBFF]$/, '') + '…';
+      return `${label}[${shown}]`;
+    }).join(' · ') + policy;
   }
 }
