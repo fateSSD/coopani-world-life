@@ -46,7 +46,7 @@ export const PUBLIC_RANCH_SLOT_MONTHLY = 45;
 
 export const STAFF_HALF_MONTH_PAY = 120;
 export const STAFF_HALF_MONTH_DAYS = 15;
-export const TRIP_CARETAKER_DAILY_FEE = 38;
+export const TRIP_CARETAKER_DAILY_FEE = 10;
 
 export const ANIMAL_NEGLECT_HOURS = 72;
 export const ANIMAL_SICK_YIELD_MULT = 0.65;

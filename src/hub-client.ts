@@ -1943,6 +1943,54 @@ export async function hubRemoveFishShopItem(
   };
 }
 
+export async function hubUpdateFishShopItemPrice(
+  hubUrl: string,
+  token: string,
+  shopId: string,
+  itemId: string,
+  unitPrice: number,
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  unsupported?: boolean;
+  uncertain?: boolean;
+  errorCode?: string;
+  previousUnitPrice?: number;
+  unitPrice?: number;
+  itemName?: string;
+  reason?: string;
+}> {
+  const res = await hubRequest<any>(
+    hubUrl,
+    `/v1/shops/${encodeURIComponent(shopId)}/items/${encodeURIComponent(itemId)}`,
+    { method: 'PATCH', token, body: { unitPrice }, timeoutMs },
+  );
+  // 旧服没有这条路由时 Hono 返回裸 404（JSON 解析失败 -> errorCode=HTTP_404）。
+  // 绝不回退到 POST：POST 是上架/补货语义，会按请求体覆盖 stock，可能冲掉并发买家的扣减。
+  if (res.status === 404 && (!res.errorCode || res.errorCode === 'HTTP_404')) {
+    return {
+      ok: false,
+      unsupported: true,
+      errorCode: res.errorCode,
+      reason: '当前总服暂不支持在线调价，请升级 Hub 或下架重挂',
+    };
+  }
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      uncertain: isUncertainHubFailure(res),
+      errorCode: res.errorCode,
+      reason: res.errorMessage,
+    };
+  }
+  return {
+    ok: true,
+    previousUnitPrice: Number(res.data.previousUnitPrice ?? 0),
+    unitPrice: Number(res.data.unitPrice ?? unitPrice),
+    itemName: typeof res.data.itemName === 'string' ? res.data.itemName : undefined,
+  };
+}
+
 export async function hubListFishShops(
   hubUrl: string,
   token: string,

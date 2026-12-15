@@ -223,10 +223,19 @@ test('TC-P2R-01~08：柔和作息节律倍率严格钳制、紧急生存退避�
   assert.equal(isNearBedHour(1, 0), true);
   assert.equal(isNearBedHour(12, 23), false);
 
-  // 4) UI 只读快照与 tool 端零强制日程
+  // 4) UI 仍为只读快照（面板只切模式、不排班），且固定日型可持久化切换并在权重中生效
   const uiSnap = buildRhythmUiSnapshot(rSelf, { localHour: 9, dateKey: '2026-11-26', saveSalt: 'fish' });
   assert.equal(uiSnap.readOnly, true);
   assert.equal(normRhythmPrefs({ mode: 'bad_mode' }).mode, 'off');
+  const fixed = normRhythmPrefs({ mode: 'fixed_rhythm', fixedArchetype: 'night_creator' });
+  assert.equal(fixed.mode, 'fixed_rhythm');
+  assert.equal(fixed.fixedArchetype, 'night_creator');
+  const uiFixed = buildRhythmUiSnapshot(fixed, { localHour: 21, dateKey: '2026-11-26', saveSalt: 'fish' });
+  assert.equal(uiFixed.readOnly, true);
+  assert.equal(uiFixed.mode, 'fixed_rhythm');
+  const wFixed = computeRhythmSoftWeights(candidates, fixed, { localHour: 21, dateKey: '2026-11-26', saveSalt: 'fish' });
+  assert.equal(wFixed.find((x) => x.tag === 'craft_create')?.multiplier, 1.15);
+  assert.ok(wFixed.every((w) => w.multiplier >= 0.85 && w.multiplier <= 1.15));
 
   const dir = mkDir();
   try {

@@ -84,7 +84,7 @@ export interface UiSnapshotV2 {
     whaleBalance?: number | null;
   };
   noticeBoard: Array<{ id: string; category: string; title: string; summary: string; createdAtMs: number }>;
-  rhythm?: { mode: 'off' | 'random_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string; readOnly: true };
+  rhythm?: { mode: 'off' | 'random_rhythm' | 'fixed_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string; readOnly: true };
   ledgerView?: unknown;
   courses?: unknown[];
   souvenirAllowance?: { used: number; limit: number; remaining: number };
@@ -172,7 +172,7 @@ export interface BuildUiV2Input {
   whaleBalance?: number | null;
   souvenirRemaining?: number;
   noticeBoard: Array<{ id: string; category: string; title?: string; message?: string; ts?: string; createdAtMs?: number }>;
-  rhythm?: { mode: 'off' | 'random_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string };
+  rhythm?: { mode: 'off' | 'random_rhythm' | 'fixed_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string };
   ledgerView?: unknown;
   courses?: unknown[];
   homeDecor?: HomeDecorState;
@@ -256,7 +256,8 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   }));
 
   const ownedSet = new Set(decor?.ownedIds ?? []);
-  const cabinetOwned = ownedSet.has('lr_cabinet_honor') || Boolean(decor?.honorCabinet?.length);
+  // 必须「真实拥有且已摆放」展示柜才算启用：仅买放进仓库、或只塞了证书，都不能虚标 +1/+5。
+  const cabinetOwned = ownedSet.has('lr_cabinet_honor') && homePassives.honorSlotsUnlocked > 0;
   const lockedOutputs = (input.workOutputs || []).filter((w) => w.lockedInCabinet);
   const cabinetRaw = decor?.honorCabinet ?? [];
   const cabinetSlots: NonNullable<UiSnapshotV2['honorCabinet']>['slots'] = [];
@@ -290,7 +291,8 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     }
   }
   const filledCabinet = cabinetSlots.filter((s) => !s.empty);
-  const baselineBonus = Math.min(5, filledCabinet.length);
+  // 未摆展柜时 homePassives.cabinetMoodBonus 为 0，绝不虚标 +1/+5。
+  const baselineBonus = homePassives.cabinetMoodBonus;
   const kindsSet = new Set(filledCabinet.map((s) => s.kind).filter(Boolean));
   const setBonusReady = kindsSet.has('trophy') && kindsSet.has('work_output') && kindsSet.has('souvenir');
 

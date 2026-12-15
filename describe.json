@@ -151,6 +151,17 @@
           "town": {
             "type": "string",
             "description": "Hub 多城迁居目标城市 id 或名称。"
+          },
+          "room": {
+            "type": "string",
+            "enum": [
+              "living",
+              "bedroom",
+              "kitchen",
+              "study",
+              "balcony"
+            ],
+            "description": "home_catalog 房间筛选：living(客厅)/bedroom(卧室)/kitchen(厨房)/study(书房/盥洗间)/balcony(阳台)；不传则按 5 房间分组列出全部未购家具。"
           }
         }
       },
@@ -336,7 +347,7 @@
           },
           "shop": {
             "type": "object",
-            "description": "小店：op(open/status/item/remove_item/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。",
+            "description": "小店：op(open/status/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,item_id,unit_price,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。reprice 传 item_id + unit_price(1..999) 仅改单价不动库存。",
             "additionalProperties": true
           },
           "use_pantry": {
@@ -790,6 +801,7 @@
             "enum": [
               "off",
               "random_rhythm",
+              "fixed_rhythm",
               "self_rhythm"
             ],
             "description": "作息模式。"

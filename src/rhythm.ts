@@ -8,7 +8,7 @@
  *   4. 静态 ENV_PROMPT.md 严禁拼入 dailySeedTag 或具体时段偏好。
  */
 
-export type RhythmMode = 'off' | 'random_rhythm' | 'self_rhythm';
+export type RhythmMode = 'off' | 'random_rhythm' | 'fixed_rhythm' | 'self_rhythm';
 export type TimeBlock = 'morning' | 'afternoon' | 'evening' | 'night';
 export type DailyArchetype = 'early_bird' | 'lazy_morning' | 'afternoon_focus' | 'night_creator';
 export type ActivityBiasTag =
@@ -56,6 +56,8 @@ export const BIAS_TAG_LABEL: Record<ActivityBiasTag, string> = {
 
 export interface RhythmPrefs {
   mode: RhythmMode;
+  /** 固定日型：mode==='fixed_rhythm' 时严格按所选日型输出早/午/晚/夜软权重。 */
+  fixedArchetype?: DailyArchetype;
   morningBias?: ActivityBiasTag;
   afternoonBias?: ActivityBiasTag;
   eveningBias?: ActivityBiasTag;
@@ -79,7 +81,7 @@ export interface WeightedCandidate<T = unknown> {
   payload?: T;
 }
 
-const VALID_MODES = new Set<RhythmMode>(['off', 'random_rhythm', 'self_rhythm']);
+const VALID_MODES = new Set<RhythmMode>(['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm']);
 const VALID_TAGS = new Set<ActivityBiasTag>(ACTIVITY_BIAS_TAGS);
 
 export function normRhythmPrefs(raw: unknown): RhythmPrefs {
@@ -88,6 +90,16 @@ export function normRhythmPrefs(raw: unknown): RhythmPrefs {
   const mode: RhythmMode = VALID_MODES.has(o.mode as RhythmMode) ? (o.mode as RhythmMode) : 'off';
   if (mode === 'off') return { mode: 'off' };
   const out: RhythmPrefs = { mode };
+  // 老档只写了 fixedArchetype 而没更新 mode 时仍按固定日型生效；
+  // mode==='fixed_rhythm' 但缺日型时兜底 early_bird，保证权重始终可算。
+  const rawArchetype = DAILY_ARCHETYPES.includes(o.fixedArchetype as DailyArchetype)
+    ? o.fixedArchetype as DailyArchetype
+    : undefined;
+  if (rawArchetype) {
+    out.fixedArchetype = rawArchetype;
+    out.mode = 'fixed_rhythm';
+  }
+  if (out.mode === 'fixed_rhythm' && !out.fixedArchetype) out.fixedArchetype = 'early_bird';
   if (VALID_TAGS.has(o.morningBias as ActivityBiasTag)) out.morningBias = o.morningBias as ActivityBiasTag;
   if (VALID_TAGS.has(o.afternoonBias as ActivityBiasTag)) out.afternoonBias = o.afternoonBias as ActivityBiasTag;
   if (VALID_TAGS.has(o.eveningBias as ActivityBiasTag)) out.eveningBias = o.eveningBias as ActivityBiasTag;
@@ -179,6 +191,11 @@ export function getTagSoftMultiplier(
     const raw = ARCHETYPE_BIAS[archetype]?.[block]?.[tag] ?? 1.0;
     return Math.max(0.85, Math.min(1.15, Math.round(raw * 1000) / 1000));
   }
+  if (norm.mode === 'fixed_rhythm') {
+    const archetype = norm.fixedArchetype ?? 'early_bird';
+    const raw = ARCHETYPE_BIAS[archetype]?.[block]?.[tag] ?? 1.0;
+    return Math.max(0.85, Math.min(1.15, Math.round(raw * 1000) / 1000));
+  }
 
   // self_rhythm
   let mult = 1.0;
@@ -224,6 +241,8 @@ export function applyRhythmPreferenceUpdate(
   current: RhythmPrefs | undefined,
   patch: {
     mode?: RhythmMode;
+    archetype?: DailyArchetype | null;
+    fixedArchetype?: DailyArchetype | null;
     morningBias?: ActivityBiasTag | null;
     afternoonBias?: ActivityBiasTag | null;
     eveningBias?: ActivityBiasTag | null;
@@ -237,9 +256,26 @@ export function applyRhythmPreferenceUpdate(
 
   if (patch.mode !== undefined) {
     if (!VALID_MODES.has(patch.mode)) {
-      return { ok: false, reason: `不支持的节律模式「${String(patch.mode)}」，仅支持 off / random_rhythm / self_rhythm。`, next: prev };
+      return { ok: false, reason: `不支持的节律模式「${String(patch.mode)}」，仅支持 off / random_rhythm / fixed_rhythm / self_rhythm。`, next: prev };
     }
     next.mode = patch.mode;
+  }
+
+  // 固定日型：传 archetype（面板 RPC 用这个字段名）或 fixedArchetype；传 null 则退回自主时段偏好。
+  const archetypePatch = patch.archetype !== undefined ? patch.archetype : patch.fixedArchetype;
+  if (archetypePatch !== undefined) {
+    if (archetypePatch === null) {
+      delete next.fixedArchetype;
+      if (next.mode === 'fixed_rhythm') next.mode = 'self_rhythm';
+    } else if (!DAILY_ARCHETYPES.includes(archetypePatch)) {
+      return { ok: false, reason: `不支持的固定日型「${String(archetypePatch)}」。`, next: prev };
+    } else {
+      next.fixedArchetype = archetypePatch;
+      next.mode = 'fixed_rhythm';
+    }
+  }
+  if (next.mode === 'fixed_rhythm' && !next.fixedArchetype) {
+    next.fixedArchetype = prev.fixedArchetype ?? 'early_bird';
   }
 
   const checkBias = (val: ActivityBiasTag | null | undefined, label: string): { ok: boolean; err?: string; value?: ActivityBiasTag | undefined; touched: boolean } => {
@@ -303,6 +339,10 @@ export function formatRhythmDeferredSnapshot(
     const { archetype } = resolveDailyArchetype(ctx.dateKey, ctx.saveSalt);
     return `今日自然节律倾向为「${ARCHETYPE_LABEL[archetype]}」，仅作轻度参考，眼下想做什么全凭自己心意。`;
   }
+  if (norm.mode === 'fixed_rhythm') {
+    const archetype = norm.fixedArchetype ?? 'early_bird';
+    return `已固定为「${ARCHETYPE_LABEL[archetype]}」节律，早/午/晚/夜按该日型轻度倾向，仅作参考，不排班。`;
+  }
 
   const parts: string[] = [];
   const blockPref = block === 'morning'
@@ -349,6 +389,19 @@ export function buildRhythmUiSnapshot(
       readOnly: true,
       mode: 'random_rhythm',
       modeLabel: '自然随机节律',
+      timeBlock,
+      archetypeLabel: ARCHETYPE_LABEL[archetype],
+      summary,
+      summaryText: summary,
+    };
+  }
+  if (norm.mode === 'fixed_rhythm') {
+    const archetype = norm.fixedArchetype ?? 'early_bird';
+    const summary = `固定节律 · ${ARCHETYPE_LABEL[archetype]}（早/午/晚/夜轻度倾向，软参考非日程表）`;
+    return {
+      readOnly: true,
+      mode: 'fixed_rhythm',
+      modeLabel: `${ARCHETYPE_LABEL[archetype]}（固定）`,
       timeBlock,
       archetypeLabel: ARCHETYPE_LABEL[archetype],
       summary,

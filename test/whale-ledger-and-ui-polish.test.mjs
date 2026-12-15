@@ -1119,5 +1119,5 @@ test('判据4/面板引用全量升级与占位删除（静态源码断言）', 
   assert.ok(panel.includes('typeof wBal === \'number\' && Number.isFinite(wBal)'), '原生数字余额守卫');
   assert.ok(panel.includes('npcSellablePantry'), '行商清仓仅列可售快照');
   assert.ok(panel.includes('分区直显'), '三分区直显');
-  assert.ok(panel.includes('合计 ¥158'), '叠加扣款警示');
+  assert.ok(panel.includes('合计 ¥130'), '叠加扣款警示');
 });

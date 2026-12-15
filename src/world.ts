@@ -130,7 +130,7 @@ import {
 } from './workshop.ts';
 import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './rhythm.ts';
 import { computeTotalMood, moodDominantLabel } from './mood-facets.ts';
-import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, normHomeDecor } from './home-decor.ts';
+import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { pushNotice } from './notice-board.ts';
 import {
   hubRequest, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
@@ -138,7 +138,7 @@ import {
   hubListOrders, hubSettleOrders, hubListErrands, hubCreateErrand, hubClaimErrand, hubCancelErrand,
   hubSyncInbox, hubAckInbox, hubListRelations, hubSetRelation, hubOpenDirectConversation,
   hubListConversations, hubListCompanions, hubGetMessages, hubSendMessage, hubMarkConversationRead,
-  hubUpsertFishShop, hubSetFishShopStatus, hubUpsertFishShopItem, hubRemoveFishShopItem,
+  hubUpsertFishShop, hubSetFishShopStatus, hubUpsertFishShopItem, hubRemoveFishShopItem, hubUpdateFishShopItemPrice,
   hubListFishShops, hubVisitFishShop, hubSettleFishShopNpc,
   hubListShopGigs, hubCreateShopGig, hubAcceptShopGig, hubCancelShopGig,
   isUncertainHubFailure,
@@ -6411,7 +6411,7 @@ export class LifeWorld implements World {
           dueHours: { type: 'number', description: '承诺期限小时。' },
           said: { type: 'string', description: '原话。' },
           done: { type: 'boolean', description: '兑现或逾期认账。' },
-          mode: { type: 'string', enum: ['off', 'random_rhythm', 'self_rhythm'], description: '作息模式。' },
+          mode: { type: 'string', enum: ['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm'], description: '作息模式。' },
           morning_bias: { type: 'array', items: { type: 'string' }, description: '上午偏向标签。' },
           afternoon_bias: { type: 'array', items: { type: 'string' }, description: '下午偏向标签。' },
           evening_bias: { type: 'array', items: { type: 'string' }, description: '晚间偏向标签。' },
@@ -7449,6 +7449,16 @@ export class LifeWorld implements World {
     return { ok: true, townName: this.town.name, street: picked };
   }
 
+  // 鱼侧家居目录房间筛选：策划单用 study（书房），数据模型实为 bathroom（盥洗间），此处做兼容映射。
+  private static readonly HOME_CATALOG_ROOM_ORDER: readonly HomeRoomId[] = ['living_room', 'bedroom', 'kitchen', 'bathroom', 'balcony'];
+  private static readonly HOME_CATALOG_ROOM_PARAM: Record<string, HomeRoomId> = {
+    living: 'living_room', living_room: 'living_room',
+    bedroom: 'bedroom',
+    kitchen: 'kitchen',
+    study: 'bathroom', bathroom: 'bathroom',
+    balcony: 'balcony',
+  };
+
   private toolMove(): ToolDef {
     return {
       name: 'life_move',
@@ -7479,6 +7489,11 @@ export class LifeWorld implements World {
             type: 'string',
             description: 'Hub 多城迁居目标城市 id 或名称。',
           },
+          room: {
+            type: 'string',
+            enum: ['living', 'bedroom', 'kitchen', 'study', 'balcony'],
+            description: 'home_catalog 房间筛选：living(客厅)/bedroom(卧室)/kitchen(厨房)/study(书房/盥洗间)/balcony(阳台)；不传则按 5 房间分组列出全部未购家具。',
+          },
         },
       },
       tags: ['write'],
@@ -7488,20 +7503,34 @@ export class LifeWorld implements World {
         const generation = this.stateGeneration;
         const action = String(args?.action ?? '').trim();
         const itemQ = String(args?.item ?? '').trim();
+        const roomQ = String(args?.room ?? '').trim();
 
         if (action === 'home_catalog') {
           const wsCat = this.getWorkshopCatalog();
           const allFurniture = getMergedFurniture(HOME_DECOR_CATALOG, wsCat);
           const hb = computeHomePassiveBonuses(this.state.homeDecor, wsCat.furniture);
           const owned = new Set(this.state.homeDecor?.ownedIds ?? []);
-          const sample = allFurniture
-            .filter((x) => !owned.has(x.id))
-            .slice(0, 12)
-            .map((x) => `[${HOME_ROOM_LABEL[x.room]}]${x.name}(¥${x.price}·舒适+${x.comfort}·${x.effectText})`)
-            .join('；');
+          const unowned = allFurniture.filter((x) => !owned.has(x.id));
+          const line = (x: (typeof allFurniture)[number]) =>
+            `${x.name}(id:${x.id}·¥${x.price}·舒适+${x.comfort}·${x.effectText})`;
+          const head = `五分区家园：已购 ${owned.size}/${allFurniture.length} 件，当前舒适度 ${hb.comfortScore}${hb.comfortTitle ? `【${hb.comfortTitle}】` : ''}。`;
+          if (roomQ) {
+            const targetRoom = LifeWorld.HOME_CATALOG_ROOM_PARAM[roomQ];
+            if (!targetRoom) {
+              return { text: `未知房间「${roomQ}」，可选：living / bedroom / kitchen / study / balcony。` };
+            }
+            const list = unowned.filter((x) => x.room === targetRoom);
+            return {
+              text: `${head}\n【${HOME_ROOM_LABEL[targetRoom]}】未购家具 ${list.length} 件：${list.map(line).join('；') || '本房间已购齐'}。`
+                + `\n（用 action="buy_home_item" 买下，传 item 参数为上面 id。）`,
+            };
+          }
+          const groups = LifeWorld.HOME_CATALOG_ROOM_ORDER.map((room) => {
+            const list = unowned.filter((x) => x.room === room);
+            return `【${HOME_ROOM_LABEL[room]}】${list.length} 件：${list.map(line).join('；') || '已购齐'}`;
+          });
           return {
-            text: `五分区家园：已购 ${owned.size}/${allFurniture.length} 件，当前舒适度 ${hb.comfortScore}${hb.comfortTitle ? `【${hb.comfortTitle}】` : ''}。`
-              + `\n可添置示例（用 action="buy_home_item" 买下）：${sample || '全套已买齐'}。`,
+            text: `${head}\n可添置家具（完整 ${unowned.length} 件，用 action="buy_home_item" 买下）：\n${groups.join('\n')}`,
           };
         }
         if (action === 'buy_home_item') {
@@ -8362,7 +8391,7 @@ export class LifeWorld implements World {
   }
 
   private async execShopOp(
-    op: 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc' | 'create_gig' | 'list_gigs' | 'accept_gig' | 'cancel_gig',
+    op: 'open' | 'status' | 'item' | 'remove_item' | 'reprice' | 'list' | 'npc' | 'create_gig' | 'list_gigs' | 'accept_gig' | 'cancel_gig',
     params: {
       name?: string;
       shopType?: string;
@@ -8374,6 +8403,7 @@ export class LifeWorld implements World {
       itemKind?: string;
       quality?: string;
       price?: number;
+      unitPrice?: number;
       stock?: number;
       workOutputId?: string;
       sourceMode?: 'inventory' | 'recipe';
@@ -8397,7 +8427,7 @@ export class LifeWorld implements World {
   }
 
   private async execShopOpInner(
-    op: 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc' | 'create_gig' | 'list_gigs' | 'accept_gig' | 'cancel_gig',
+    op: 'open' | 'status' | 'item' | 'remove_item' | 'reprice' | 'list' | 'npc' | 'create_gig' | 'list_gigs' | 'accept_gig' | 'cancel_gig',
     params: {
       name?: string;
       shopType?: string;
@@ -8409,6 +8439,7 @@ export class LifeWorld implements World {
       itemKind?: string;
       quality?: string;
       price?: number;
+      unitPrice?: number;
       stock?: number;
       workOutputId?: string;
       sourceMode?: 'inventory' | 'recipe';
@@ -8626,6 +8657,27 @@ export class LifeWorld implements World {
       this.saveDeliveredState();
       this.broadcastLife(now);
       return { ok: true, text: `「${dlc.shop.name || shopId}」已切换为${dlc.shop.status === 'open' ? '正常营业' : '歇业休整（历史星级与熟客集章已保留）'}。` };
+    }
+
+    if (op === 'reprice') {
+      const itemId = String(params.itemId ?? '').trim();
+      if (!itemId) return { ok: false, text: '请填写要调价的小店货品 id。' };
+      const nextPrice = Number(params.unitPrice);
+      if (!Number.isInteger(nextPrice) || nextPrice < 1 || nextPrice > 999) {
+        return { ok: false, text: '调价单价必须是 1–999 之间的整数鲸。' };
+      }
+      const changed = await hubUpdateFishShopItemPrice(url, auth.token, shopId, itemId, nextPrice);
+      if (generation !== this.stateGeneration || url !== this.activeHubUrl()) {
+        return { ok: false, text: '生活档案刚刚被清理或总服地址已切换，本次调价已取消。' };
+      }
+      if (!changed.ok) {
+        return { ok: false, text: changed.reason || '小店调价失败。' };
+      }
+      await this.execShopOp('list', {}, now, generation);
+      this.saveDeliveredState();
+      this.broadcastLife(now);
+      const prev = Number(changed.previousUnitPrice ?? 0);
+      return { ok: true, text: `已调价 ${prev} 鲸 → ${changed.unitPrice} 鲸（仅改单价，库存与货品信息不变）。` };
     }
 
     const shopLedger = this.state.whale ??= {};
@@ -10648,7 +10700,7 @@ export class LifeWorld implements World {
           },
           shop: {
             type: 'object',
-            description: '小店：op(open/status/item/remove_item/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。',
+            description: '小店：op(open/status/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,item_id,unit_price,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。reprice 传 item_id + unit_price(1..999) 仅改单价不动库存。',
             additionalProperties: true,
           },
           use_pantry: { type: 'boolean', description: '是否优先耗储物篮鲜蔬（默认 true）。' },
@@ -10687,9 +10739,9 @@ export class LifeWorld implements World {
         if (rawAction === 'shop') {
           const shopArgs = (args?.shop && typeof args.shop === 'object' ? args.shop : {}) as Record<string, unknown>;
           const rawOp = String(shopArgs.op ?? '').trim().toLowerCase();
-          const allowedShopOps = ['open', 'status', 'item', 'remove_item', 'list', 'npc', 'create_gig', 'list_gigs', 'accept_gig', 'cancel_gig'] as const;
+          const allowedShopOps = ['open', 'status', 'item', 'remove_item', 'reprice', 'list', 'npc', 'create_gig', 'list_gigs', 'accept_gig', 'cancel_gig'] as const;
           if (rawOp && !allowedShopOps.includes(rawOp as (typeof allowedShopOps)[number])) {
-            return { text: `小店操作「${rawOp}」无效，仅支持 open / status / item / remove_item / list / npc / create_gig / list_gigs / accept_gig / cancel_gig。` };
+            return { text: `小店操作「${rawOp}」无效，仅支持 open / status / item / remove_item / reprice / list / npc / create_gig / list_gigs / accept_gig / cancel_gig。` };
           }
           const op = rawOp
             ? (rawOp as (typeof allowedShopOps)[number])
@@ -10713,6 +10765,11 @@ export class LifeWorld implements World {
                 : (typeof shopArgs.price === 'number'
                   ? shopArgs.price
                   : (typeof shopArgs.ticket_price === 'number' ? shopArgs.ticket_price : undefined)),
+              unitPrice: typeof shopArgs.unit_price === 'number'
+                ? shopArgs.unit_price
+                : (typeof shopArgs.unitPrice === 'number'
+                  ? shopArgs.unitPrice
+                  : (typeof args?.price === 'number' ? args.price : undefined)),
               stock: typeof args?.stock === 'number'
                 ? args.stock
                 : (typeof shopArgs.stock === 'number' ? shopArgs.stock : undefined),
@@ -13747,7 +13804,8 @@ export class LifeWorld implements World {
         type: 'object',
         additionalProperties: false,
         properties: {
-          mode: { type: 'string', enum: ['off', 'random_rhythm', 'self_rhythm'], description: 'off/random_rhythm/self_rhythm' },
+          mode: { type: 'string', enum: ['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm'], description: 'off/random_rhythm/fixed_rhythm/self_rhythm' },
+          archetype: { type: 'string', enum: ['early_bird', 'lazy_morning', 'afternoon_focus', 'night_creator'], description: '固定日型（mode=fixed_rhythm 时生效）：早起清爽型/慵懒上午型/午后专注型/夜猫创作型' },
           morning_bias: { type: 'string', description: '上午偏好：farm_ranch/study_learn/work/craft_create/stroll_stall/social_out/leisure_rest' },
           afternoon_bias: { type: 'string', description: '下午偏好（同上标签）' },
           evening_bias: { type: 'string', description: '傍晚偏好（同上标签）' },
@@ -13763,6 +13821,7 @@ export class LifeWorld implements World {
           ? applyRhythmPrefer(this.state, { mode: 'off', morningBias: null, afternoonBias: null, eveningBias: null, preferredBedHour: null }, now, this.opts.botName)
           : applyRhythmPrefer(this.state, {
             ...(args?.mode ? { mode: args.mode as RhythmMode } : {}),
+            ...(args?.archetype ? { archetype: args.archetype as import('./rhythm.ts').DailyArchetype } : {}),
             ...(args?.morning_bias !== undefined ? { morningBias: args.morning_bias as ActivityBiasTag | null } : {}),
             ...(args?.afternoon_bias !== undefined ? { afternoonBias: args.afternoon_bias as ActivityBiasTag | null } : {}),
             ...(args?.evening_bias !== undefined ? { eveningBias: args.evening_bias as ActivityBiasTag | null } : {}),
@@ -14672,6 +14731,43 @@ export class LifeWorld implements World {
           photoDir: this.photoBook.rootDir,
         };
       }
+      if (method === 'buyHomeItem' || method === 'placeHomeItem') {
+        const itemId = String(raw?.itemId ?? raw?.id ?? raw?.item ?? '').trim();
+        if (!itemId) return { ok: false, reason: '请指定要操作的家居 id。', ...this.panelSnapshot(now) };
+        const wsCat = this.getWorkshopCatalog();
+        if (method === 'buyHomeItem') {
+          const br = applyBuyHomeItem(this.state, itemId, now, wsCat.furniture);
+          if (!br.ok) return { ok: false, reason: br.reason || '购置家居没成功。', ...this.panelSnapshot(now) };
+          if (br.paid > 0 && br.item) {
+            appendLedgerV2(this.opts.dataDir, {
+              id: `home-item-${br.item.id}-${now.getTime().toString(36)}`,
+              ts: now.toISOString(),
+              kind: 'expense',
+              amount: br.paid,
+              source: 'life_home_decor',
+              payee: '城中家居行',
+              note: `面板购置家居：${br.item.name}`,
+              account: 'own',
+              ownDelta: -br.paid,
+              allowanceDelta: 0,
+              category: 'home_decor',
+              purpose: 'home_decor',
+            });
+          }
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          return {
+            ok: true,
+            message: `已购置「${br.item!.name}」（¥${br.paid}，${br.placed ? '已摆放' : '暂存于仓库'}）✓`,
+            ...this.panelSnapshot(now),
+          };
+        }
+        const pr = applyPlaceHomeItem(this.state, itemId, now, wsCat.furniture);
+        if (!pr.ok) return { ok: false, reason: pr.reason || '摆放家居没成功。', ...this.panelSnapshot(now) };
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return { ok: true, message: `已摆放「${pr.item!.name}」✓`, ...this.panelSnapshot(now) };
+      }
       if (method === 'photoList') {
         return { photos: this.albumSnapshot({ includeDataUrl: false }), photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
       }
@@ -14692,6 +14788,30 @@ export class LifeWorld implements World {
 
     if (panelNorm === 'extensions') {
       const raw = (Array.isArray(args) ? args[0] : args) as any;
+      if (method === 'setRhythmMode') {
+        const desiredMode = String(raw?.mode ?? '').trim();
+        const modeOk = ['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm'].includes(desiredMode);
+        const archetypeRaw = raw?.archetype === undefined || raw?.archetype === null || raw?.archetype === ''
+          ? undefined
+          : String(raw.archetype).trim();
+        const applied = applyRhythmPrefer(
+          this.state,
+          {
+            ...(modeOk ? { mode: desiredMode as RhythmMode } : {}),
+            ...(archetypeRaw ? { archetype: archetypeRaw as import('./rhythm.ts').DailyArchetype } : {}),
+          },
+          now,
+          this.opts.botName,
+        );
+        if (!applied.ok) return { ok: false, reason: applied.reason, ...this.panelSnapshot(now) };
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return {
+          ok: true,
+          message: `日常节律模式已切换为「${buildRhythmUiSnapshot(this.state.rhythmPrefs, { localHour: now.getHours(), dateKey: localDateKey(now), saveSalt: this.opts.botName }).modeLabel}」。`,
+          ...this.panelSnapshot(now),
+        };
+      }
       const buildWorkshopListPayload = () => {
         const cat = this.getWorkshopCatalog();
         return {
@@ -16074,7 +16194,7 @@ export class LifeWorld implements World {
           if (!r.ok) return { ok: false, reason: r.reason || '雇佣没成功。', ...marketPayload() };
           this.saveDeliveredState();
           this.broadcastLife(now);
-          return { ok: true, message: `已签约${role === 'trip_caretaker' ? '出游短期临托（¥38/天）' : '庄园半月后付雇员（¥120/15天）'} ✓`, ...marketPayload() };
+          return { ok: true, message: `已签约${role === 'trip_caretaker' ? '出游短期临托（¥10/天，在家 ¥0）' : '庄园半月后付雇员（¥120/15天）'} ✓`, ...marketPayload() };
         }
         if (method === 'dismissDlcStaff') {
           const role = raw?.role === 'trip_caretaker' ? 'trip_caretaker' : 'estate_hand';
@@ -16094,7 +16214,7 @@ export class LifeWorld implements World {
         }
         if (
           method === 'openShop' || method === 'setShopStatus' || method === 'upsertShopItem'
-          || method === 'removeShopItem' || method === 'listShops' || method === 'settleShopNpc'
+          || method === 'removeShopItem' || method === 'repriceShopItem' || method === 'listShops' || method === 'settleShopNpc'
           || method === 'createShopGig' || method === 'cancelShopGig' || method === 'listShopGigs'
         ) {
           const generation = this.stateGeneration;
@@ -16102,11 +16222,12 @@ export class LifeWorld implements World {
           if (panelDlcChanged || this.state.dlcEstate?.shop?.pendingSyncStatus) {
             await this.syncShopStatusToHub(now, generation);
           }
-          const opMap: Record<string, 'open' | 'status' | 'item' | 'remove_item' | 'list' | 'npc' | 'create_gig' | 'cancel_gig' | 'list_gigs'> = {
+          const opMap: Record<string, 'open' | 'status' | 'item' | 'remove_item' | 'reprice' | 'list' | 'npc' | 'create_gig' | 'cancel_gig' | 'list_gigs'> = {
             openShop: 'open',
             setShopStatus: 'status',
             upsertShopItem: 'item',
             removeShopItem: 'remove_item',
+            repriceShopItem: 'reprice',
             listShops: 'list',
             settleShopNpc: 'npc',
             createShopGig: 'create_gig',
@@ -16127,6 +16248,7 @@ export class LifeWorld implements World {
               itemKind: typeof raw?.itemKind === 'string' ? raw.itemKind : undefined,
               quality: typeof raw?.quality === 'string' ? raw.quality : undefined,
               price: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : (raw?.price !== undefined ? Number(raw.price) : undefined),
+              unitPrice: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : undefined,
               stock: raw?.stock !== undefined ? Number(raw.stock) : undefined,
               workOutputId: typeof raw?.workOutputId === 'string' ? raw.workOutputId : undefined,
               sourceMode: raw?.sourceMode === 'inventory' || raw?.sourceMode === 'recipe' ? raw.sourceMode : undefined,

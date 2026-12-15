@@ -181,7 +181,7 @@ test('2. 年约月付(0.5月押金/提前退扣押金) + 公共牧场1号位 + �
   assert.equal(hireHand.ok, true);
   assert.equal(hireCare.ok, true);
   assert.equal(STAFF_HALF_MONTH_PAY, 120);
-  assert.equal(TRIP_CARETAKER_DAILY_FEE, 38);
+  assert.equal(TRIP_CARETAKER_DAILY_FEE, 10);
 });
 
 test('3. 11 菜系 × 3 档 = 33 道（基线 RECIPES 保持 45 道）、1主+1辅解锁、每周¥30转行、跨系臻品<=15%与扁平披露', () => {

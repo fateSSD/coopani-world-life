@@ -180,7 +180,7 @@ import {
 } from './mood-facets.ts';
 import {
   applyRhythmPreferenceUpdate, normRhythmPrefs,
-  type ActivityBiasTag, type RhythmMode, type RhythmPrefs,
+  type ActivityBiasTag, type DailyArchetype, type RhythmMode, type RhythmPrefs,
 } from './rhythm.ts';
 import {
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, HOME_ROOM_LABEL, HOME_SLOT_LABEL,
@@ -4332,6 +4332,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                   id: `cert-${enrolled.courseId}-${endMs.toString(36)}`,
                   kind: 'certificate',
                   title: `${enrolled.name}结业证书`,
+                  note: '总心情基线 +1（摆放荣誉展示柜生效）',
                 });
               }
               remember(state, `把「${ca.courseName}」的课全部上完结业了，获得 ${res.pointsGained} 点待分配学识点数。`, endAt);
@@ -8807,6 +8808,8 @@ export function applyRhythmPrefer(
   state: LifeState,
   update: {
     mode?: RhythmMode;
+    archetype?: DailyArchetype | null;
+    fixedArchetype?: DailyArchetype | null;
     morningBias?: ActivityBiasTag | null;
     afternoonBias?: ActivityBiasTag | null;
     eveningBias?: ActivityBiasTag | null;
