@@ -131,6 +131,7 @@ test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作
   assert.equal(evalOk.unlocked && evalOk.canCook, true);
   const cookFeast = applyCookRecipe(s, feastRec.id, 'store', t0);
   assert.equal(cookFeast.ok, true);
+  advance(s, new Date(s.activity.until));
   assert.ok(s.cookedDishes.some((d) => d.recipeId === 'lz_hand_mutton' && d.qty === 2));
 
   // 工作台：wb_calm_tea (store) 与 wb_fish_bait (use -> 自制复合鱼饵进储物篮)
@@ -138,14 +139,12 @@ test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作
   assert.equal(wbEvalBefore.length, 56);
   s.skills.cooking = 20;
   s.vitals.energy = 80;
-  /* 2026-12-11 起制作会占时间（`beginCraftActivity`）—— 这条测的是配方闭环，所以每步前把活动让开。 */
-  s.activity = null;
-  const craftTea = applyWorkbenchCraft(s, 'wb_calm_tea', 'store', t0);
+  const craftTea = applyWorkbenchCraft(s, 'wb_calm_tea', 'store', new Date(s.updatedAt));
   assert.equal(craftTea.ok, true, craftTea.reason);
+  advance(s, new Date(s.activity.until));
   assert.ok(s.workOutputs.some((w) => w.name === '薄荷洋甘菊安神茶包'));
 
-  s.activity = null;
-  const craftBait = applyWorkbenchCraft(s, 'wb_fish_bait', 'use', t0);
+  const craftBait = applyWorkbenchCraft(s, 'wb_fish_bait', 'use', new Date(s.updatedAt));
   assert.equal(craftBait.ok, true, craftBait.reason);
   assert.ok(s.pantry.some((p) => p.itemId === 'fish_bait'), '农牧自制台 use 模式制作复合鱼饵应写入储物篮');
 
@@ -275,7 +274,7 @@ test('双城街市/特产总表（14 项）与 LifeWorld 工具/账本/防在途
   assert.ok(specialtiesForCity('兰州').length >= 6);
   assert.ok(specialtiesForCity('北京').length >= 6);
 
-  const morning = new Date('2026-11-28T07:30:00+08:00');
+  let morning = new Date('2026-11-28T07:30:00+08:00');
   const night = new Date('2026-11-28T20:00:00+08:00');
   assert.equal(streetWindowOf(morning, '兰州')?.place, '南滨河路');
   assert.equal(streetWindowOf(morning, '北京')?.place, '鼓楼西大街');
@@ -373,12 +372,14 @@ test('双城街市/特产总表（14 项）与 LifeWorld 工具/账本/防在途
     world.state.skills.writing = 15;
     world.state.vitals.energy = 80;
     const cookWbOk = await cookTool.handler({ action: 'workbench', recipe: 'wb_solar_zine' });
-    assert.match(cookWbOk.text, /做出了/);
+    assert.match(cookWbOk.text, /正在制作中/);
+    morning = new Date(world.state.activity.until);
+    await world.settleBeforeTool(morning);
+    assert.match(world.state.tellable.map((m) => m.text).join('\n'), /做出了.*金城节气风物手抄小志/);
+    assert.equal(world.state.workOutputs.find((w) => w.jobId === 'wb_solar_zine')?.count, 1);
 
     world.state.gear.push('camera');
     world.state.equipPendingMaintain = ['camera'];
-    /* 2026-12-11 起工坊制作会占 50 分钟 —— 这条测的是检修闭环，把活动让开再继续。 */
-    world.state.activity = null;
     const maintOut = await learnTool.handler({ action: 'maintain', what: 'camera' });
     assert.match(maintOut.text, /检修保养好了/);
 
@@ -537,6 +538,7 @@ test('复核 11 项问题全量回归（P0 #1-3 / P1 #4-8 / P2 #9-11）', async 
     /* 上一件刚占了 25 分钟；这条测的是「成品能进摆摊计划」，不是耗时，把活动让开。 */
     world.state.activity = null;
     await cookTool.handler({ action: 'workbench', recipe: 'wb_solar_zine', mode: 'store' });
+    advance(world.state, new Date(world.state.activity.until));
     const woPlan = evaluateStallPlan(world.state, { item: '金城节气风物手抄小志', price: 52, stock: 1, freshVeg: false, category: 'writing' });
     assert.equal(woPlan.ok && woPlan.workOutputUsed === 1 && woPlan.cashCost === 2, true);
 

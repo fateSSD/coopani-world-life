@@ -438,6 +438,17 @@ export const RECIPES: readonly RecipeDef[] = [
   { id: 'bj_copper_hotpot', name: '炭火铜锅涮鲜羊肉', aliases: ['铜锅涮肉', '老北京涮羊肉'], tier: 'feast', cityTag: '北京', minutes: 65, fuelCost: 5, foodGain: 72, funGain: 26, energyGain: 7, suggestedPrice: 68, ingredients: [{ label: '冷鲜精选羊肉', anyOf: ['mutton'], qty: 1 }, { label: '黄心大白菜', anyOf: ['cabbage'], qty: 1 }, { label: '水润白萝卜', anyOf: ['radish'], qty: 1 }], moodText: '清水滚锅涮出鲜嫩羊肉配热气腾腾的大白菜，冬日顶配享受', note: '北京冬日招牌大餐。' },
 ];
 
+/** 存的是开工时的配方、品相与实耗，读档或中途更换工坊包都无需重新抽取。 */
+export type PendingCraft = {
+  label: string;
+  aliases?: string[];
+  refundCash?: number;
+  refundItems?: PantryItem[];
+} & (
+  | { kind: 'work_output'; workOutput: WorkOutputItem; knowledgeDomain: KnowledgeDomain; efficiency: number }
+  | { kind: 'cooked_dish'; cookedDish: Omit<CookedDishItem, 'id'>; cuisineId?: CuisineId; fitnessGain: number; knowledgeGain: number; funBonus: number }
+);
+
 export interface RecipeHostState {
   home: { tier: FarmHomeTier };
   job: { what: string; id: string; daily: number; certs: string[]; lastAt: string; days: number };
@@ -470,6 +481,7 @@ export interface RecipeHostState {
     mood?: { text: string; kind: 'good' | 'bad'; hours: number };
     scene?: string;
     skipActMoodFacetDelta?: boolean;
+    pendingCraft?: PendingCraft;
   } | null;
   tellable: { id: string; text: string; at: string; said: boolean }[];
   moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
@@ -780,6 +792,39 @@ export function isNoodleRecipe(recipe: RecipeDef): boolean {
   return /noodle|面|粉|饺|饼|包|馒头/i.test(`${recipe.id} ${recipe.name}`);
 }
 
+function gainCookingExperience(state: RecipeHostState, recipe: Pick<RecipeDef, 'id' | 'tier' | 'cuisineId' | 'fitnessGain'>): void {
+  recordCuisineCookMastery(state, recipe);
+  state.skills ??= {};
+  state.skills.cooking = Math.min(100, (state.skills.cooking ?? 0) + 1.5);
+  if (recipe.fitnessGain && recipe.fitnessGain > 0) {
+    state.fitness = Math.min(100, Math.max(5, (state.fitness ?? 25) + recipe.fitnessGain));
+  }
+}
+
+function gainWorkbenchExperience(state: RecipeHostState, domain: SkillDomain, kd: KnowledgeDomain, efficiency: number, now: Date): void {
+  state.skills ??= {};
+  state.skills[domain] = Math.min(100, (state.skills[domain] ?? 0) + 1.2);
+  if (state.knowledgeSystem) {
+    addKnowledgeProgress(state.knowledgeSystem, 0.12, kd, now.getTime(), { homeEfficiencyBonus: efficiency });
+  }
+}
+
+/** 只由 advance 在到达活动终点时调用。取消时整批丢弃，不发放经验或成品。 */
+export function finishPendingCraft(state: RecipeHostState, pending: PendingCraft, end: Date): string {
+  if (pending.kind === 'work_output') {
+    const item = pending.workOutput;
+    addWorkOutputEntry(state.workOutputs ??= [], { ...item, createdAt: end.toISOString() });
+    gainWorkbenchExperience(state, item.domain, pending.knowledgeDomain, pending.efficiency, end);
+    return `在${item.jobName}做出了【${item.qualityLabel}】「${item.name}」，已收进作品仓（估值 ¥${item.value}）。`;
+  }
+  const dish = pending.cookedDish;
+  addCookedDish(state.cookedDishes ??= [], { ...dish, cookedAt: end.toISOString() });
+  gainCookingExperience(state, { id: dish.recipeId, tier: dish.tier, cuisineId: pending.cuisineId, fitnessGain: pending.fitnessGain });
+  if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, pending.knowledgeGain, 'cooking', end.getTime());
+  state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + pending.funBonus));
+  return `做好了 ${dish.qty} 份「${dish.name}」存进成品菜格（品相【${dish.qualityLabel}】）。`;
+}
+
 export function applyCookRecipe(
   state: RecipeHostState,
   recipeQuery: string,
@@ -842,9 +887,10 @@ export function applyCookRecipe(
   }
 
   const usedSources: string[] = [];
+  const refundItems: PantryItem[] = [];
   let unitCostSum = 0;
   for (const req of recipe.ingredients) {
-    const res = consumePantryByIngredient(state.pantry, req.anyOf, req.qty);
+    const res = consumePantryByIngredient(state.pantry, req.anyOf, req.qty, mode === 'store' ? refundItems : undefined);
     usedSources.push(...res.sources);
     unitCostSum += res.totalUnitCost;
   }
@@ -890,14 +936,7 @@ export function applyCookRecipe(
       roll: opts.roll,
     });
   })();
-  recordCuisineCookMastery(state, recipe);
   const qualFoodFunFactor = 1 + (cookQual.valueMult - 1) * 0.45;
-
-  state.skills = state.skills ?? {};
-  state.skills.cooking = Math.min(100, (state.skills.cooking ?? 0) + 1.5);
-  if (recipe.fitnessGain && recipe.fitnessGain > 0) {
-    state.fitness = Math.min(100, Math.max(5, (state.fitness ?? 25) + recipe.fitnessGain));
-  }
 
   const noodleRaw = Number(opts.noodleBonus) || 0;
   const noodleActive = noodleRaw !== 0 && isNoodleRecipe(recipe);
@@ -915,18 +954,11 @@ export function applyCookRecipe(
     if (!debFuel.ok) {
       return { ok: false, reason: `打包存储「${recipe.name}」需 ${recipe.fuelCost} 元自有资金炭火打包费，自有资金不足。`, paid: 0, cash: state.money.cash, usedSources: [] };
     }
-    if (state.knowledgeSystem) {
-      const knowMult = 1 + (effPassives.knowledgeEfficiency ?? 0) + (effPassives.domainKnowledgeBonus?.cooking ?? 0);
-      addKnowledgeProgress(state.knowledgeSystem, 0.08 * knowMult, 'cooking', nowMs);
-    }
+    const knowMult = 1 + (effPassives.knowledgeEfficiency ?? 0) + (effPassives.domainKnowledgeBonus?.cooking ?? 0);
     const yieldQty = noodleActive ? applyYieldBonus(2, noodleRaw) : 2;
     const storeEnergyCost = Math.max(1, Math.round(6 * Math.max(0.5, 1 - (effPassives.loadRelief ?? 0))));
     state.vitals.energy = Math.max(0, state.vitals.energy - storeEnergyCost);
-    if (craftMoodDelta !== 0) {
-      state.vitals.fun = Math.max(0, Math.min(100, (state.vitals.fun ?? 50) + craftMoodDelta));
-    }
-    state.cookedDishes = state.cookedDishes ?? [];
-    addCookedDish(state.cookedDishes, {
+    const cookedDish: Omit<CookedDishItem, 'id'> = {
       recipeId: recipe.id,
       name: recipe.name,
       qty: yieldQty,
@@ -939,34 +971,27 @@ export function applyCookRecipe(
       quality: cookQual.id,
       qualityLabel: cookQual.label,
       cookedAt: now.toISOString(),
-    });
-    state.moodlets = state.moodlets.filter((m) => m.source !== 'cook');
-    state.moodlets.push({
-      id: `m-cook-${now.getTime().toString(36)}`,
-      source: 'cook',
-      text: recipe.moodText,
-      kind: 'good',
-      expiresAt: new Date(now.getTime() + 4 * 3_600_000).toISOString(),
-    });
-    /*
-     * 打包存着也得花时间（2026-12-11 Mr.Q：「做饭/做饮品/做东西都不花时间这不合理」）。
-     *
-     * 原来这一支跟「做了就吃」分成两条路：吃的那条占 55 分钟，存的那条**一秒不占** ——
-     * 于是「多做几份存起来」成了绕过时间的捷径，一晚上能囤一整个菜格。
-     */
+    };
     const storeMins = beginCraftActivity(state, {
+      pendingCraft: {
+        kind: 'cooked_dish', label: recipe.name, aliases: [recipe.id, ...(recipe.aliases ?? [])],
+        cookedDish, refundCash: recipe.fuelCost, refundItems,
+        cuisineId: recipe.cuisineId, fitnessGain: recipe.fitnessGain ?? 0,
+        knowledgeGain: 0.08 * knowMult, funBonus: craftMoodDelta,
+      },
+      mood: { text: recipe.moodText, kind: 'good', hours: 4 },
       id: 'cook',
       label: `开火做「${recipe.name}」（${cookQual.label}，打包存着）`,
       minutes: recipe.minutes,
       now,
       scene: `家里灶台前（用${usedSources.join('、')}做${recipe.name}）`,
     });
-    pushMemory(state, `用${usedSources.join('、')}花了 ${storeMins} 分钟做了 ${yieldQty} 份【${cookQual.label}】「${recipe.name}」，收进成品菜格留着吃或拿去鱼市街摆摊。`, now);
     state.updatedAt = now.toISOString();
     return { ok: true, recipe, mode: 'store', paid: recipe.fuelCost, cash: state.money.cash, usedSources, dishQty: yieldQty, foodGain: effFoodGain, funGain: effBaseFunGain, quality: cookQual.id, qualityLabel: cookQual.label, minutes: storeMins };
   }
 
   // mode === 'eat'：进入耗时烹饪活动，按分钟渐进结算高饱腹高心情，并写入独立正餐 main_meal 第 3 Buff 槽
+  gainCookingExperience(state, recipe);
   const mealRes = applyMainMealEffectOnEat(state, {
     id: recipe.id,
     recipeId: recipe.id,
@@ -1111,6 +1136,15 @@ export function applyEatCookedDish(
   };
 }
 
+function makeWorkOutput(item: Omit<WorkOutputItem, 'id' | 'count'>): WorkOutputItem {
+  // 既有库存批次可能自带 id 和数量，默认值只用于新作品。
+  return {
+    id: `wo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    count: 1,
+    ...item,
+  };
+}
+
 export function addWorkOutputEntry(
   outputs: WorkOutputItem[],
   item: Omit<WorkOutputItem, 'id' | 'count'>,
@@ -1124,11 +1158,7 @@ export function addWorkOutputEntry(
     hit.createdAt = item.createdAt;
     return hit;
   }
-  const row: WorkOutputItem = {
-    id: `wo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    count: 1,
-    ...item,
-  };
+  const row = makeWorkOutput(item);
   outputs.push(row);
   return row;
 }
@@ -2174,7 +2204,11 @@ const CRAFT_DECAY_PER_MIN = {
 
 export function beginCraftActivity(
   state: RecipeHostState,
-  opts: { id: string; label: string; minutes: number; now: Date; scene?: string },
+  opts: {
+    id: string; label: string; minutes: number; now: Date; scene?: string;
+    pendingCraft?: PendingCraft;
+    mood?: NonNullable<RecipeHostState['activity']>['mood'];
+  },
 ): number {
   const m = Math.max(5, Math.round(Number(opts.minutes) || 0));
   state.asleepFrom = '';
@@ -2192,6 +2226,8 @@ export function beginCraftActivity(
     costAcc: 0,
     costPaid: 0,
     ...(opts.scene ? { scene: opts.scene } : {}),
+    ...(opts.pendingCraft ? { pendingCraft: opts.pendingCraft } : {}),
+    ...(opts.mood ? { mood: opts.mood } : {}),
   };
   return m;
 }
@@ -2281,8 +2317,9 @@ export function applyWorkbenchCraft(
   }
 
   const usedSources: string[] = [];
+  const refundItems: PantryItem[] = [];
   for (const req of wb.ingredients) {
-    const res = consumePantryByIngredient(state.pantry, req.anyOf, req.qty);
+    const res = consumePantryByIngredient(state.pantry, req.anyOf, req.qty, refundItems);
     usedSources.push(...res.sources);
   }
   debitWallet(state, { amount: matCost, scope: 'own_only' });
@@ -2301,15 +2338,11 @@ export function applyWorkbenchCraft(
     luckBonus: (opts.luckBonus ?? 0) + passives.craftQualityBonus,
     roll: opts.roll,
   });
-  state.skills = state.skills ?? {};
-  state.skills[wb.domain] = Math.min(100, curExp + 1.2);
-  if (state.knowledgeSystem) {
-    const kd = knowledgeDomainForWorkbench(wb.station, wb.domain);
-    addKnowledgeProgress(state.knowledgeSystem, 0.12, kd, nowMs, { homeEfficiencyBonus: passives.knowledgeEfficiency });
-  }
+  const kd = knowledgeDomainForWorkbench(wb.station, wb.domain);
   const craftMoodDelta = wb.domain === 'craft' ? normalizeMoodBonus(opts.craftMoodBonus) : 0;
 
   if (mode === 'use' && (wb.selfUse || wb.effect)) {
+    gainWorkbenchExperience(state, wb.domain, kd, passives.knowledgeEfficiency, now);
     const su = wb.selfUse ?? {};
     const notes: string[] = [];
     if (wb.effect) {
@@ -2426,9 +2459,8 @@ export function applyWorkbenchCraft(
     return { ok: true, recipe: wb, mode: 'use', paid: matCost, cash: state.money.cash, usedSources, qualityLabel: q.label, effectText, minutes: useMins };
   }
 
-  state.workOutputs = state.workOutputs ?? [];
   const val = Math.max(1, Math.round(wb.suggestedPrice * q.valueMult));
-  const outItem = addWorkOutputEntry(state.workOutputs, {
+  const outItem = makeWorkOutput({
     jobId: wb.id,
     jobName: wb.stationLabel,
     domain: wb.domain,
@@ -2438,15 +2470,18 @@ export function applyWorkbenchCraft(
     value: val,
     createdAt: now.toISOString(),
   });
-  /* 成品已经入仓，但那 `minutes` 不能凭空消失 —— 她在工坊里站了这么久，别的事一件也干不了。 */
   const storeMins = beginCraftActivity(state, {
+    pendingCraft: {
+      kind: 'work_output', label: wb.name, aliases: [wb.id, ...(wb.aliases ?? [])],
+      workOutput: outItem, refundCash: matCost, refundItems,
+      knowledgeDomain: kd, efficiency: passives.knowledgeEfficiency,
+    },
     id: 'workbench',
     label: `在「${wb.stationLabel}」做「${wb.name}」`,
     minutes: wb.minutes,
     now,
     scene: wb.stationLabel,
   });
-  pushMemory(state, `在${wb.stationLabel}花了 ${storeMins} 分钟做出【${q.label}】「${wb.name}」（估值 ¥${val}，可自用享 Buff / 旅途携带 / 摆摊赚自有资金 / 入荣誉展示柜）。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, recipe: wb, mode: 'store', paid: matCost, cash: state.money.cash, usedSources, qualityLabel: q.label, outputItem: outItem, minutes: storeMins };
 }

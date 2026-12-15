@@ -1279,10 +1279,16 @@ test('经济闭环与 UI（P2.5）：种菜进储物篮 → 五赛道扣本摆�
     assert.match(blockedProduce.text, /自产鲜蔬储备不足/);
 
     const planted = await farmTool.handler({ action: 'plant', seed: '香葱' });
-    assert.match(planted.text, /种进家里土地/);
+    assert.match(planted.text, /正在播种.*香葱/);
+    await wSeller.settleBeforeTool(new Date(wSeller.state.activity.until));
+    assert.match(wSeller.state.tellable.map((m) => m.text).join('\n'), /种进家里土地/);
     curNow = new Date(curNow.getTime() + 97 * 3_600_000);
     const harvested = await farmTool.handler({ action: 'harvest' });
-    assert.match(harvested.text, /收成了.*香葱.*放进家里储物篮/);
+    assert.match(harvested.text, /正在收成.*香葱/);
+    curNow = new Date(wSeller.state.activity.until);
+    await wSeller.settleBeforeTool(curNow);
+    assert.match(wSeller.state.tellable.map((m) => m.text).join('\n'), /收成了.*香葱.*放进家里储物篮/);
+    assert.ok(wSeller.state.pantry.some((p) => p.itemId === 'scallion' && p.qty >= 2));
 
     // B) 菜农挂 2 份鲜蔬（每份 12 元）仅扣 3 元打包费 + 精力，并耗掉储物篮
     const sellerCashBeforeStall = wSeller.state.money.cash;
@@ -1518,7 +1524,10 @@ test('1.4.2 端到端闭环：雇主发邻里农牧委托 → 街坊真鱼接单
     const buyB = wB.tools().find((t) => t.name === 'life_buy');
 
     await farmA.handler({ action: 'plant', seed: '红薯' });
+    curNow = new Date(wA.state.activity.until);
     await ranchA.handler({ action: 'buy', animal: '散养土鸡' });
+    curNow = new Date(wA.state.activity.until);
+    await wA.settleBeforeTool(curNow);
 
     const aCashBeforeHire = wA.state.money.cash;
     const hireRes = await farmA.handler({ action: 'hire', helper_mode: 'care', prefer_neighbor: true });
@@ -1630,9 +1639,11 @@ test('1.4.2 端到端闭环：雇主发邻里农牧委托 → 街坊真鱼接单
       acquiredAt: curNow.toISOString(),
     });
     const cookedA = await cookA.handler({ action: 'cook', recipe: '炭烤红薯', mode: 'store' });
-    assert.match(cookedA.text, /做好了 2 份「炭烤红薯」存进成品菜格/);
-    /* 做完占 30 分钟，摆摊前把活动让开（这条测的是自动定价）。 */
-    wA.state.activity = null;
+    assert.match(cookedA.text, /2 份「炭烤红薯」正在制作中/);
+    curNow = new Date(wA.state.activity.until);
+    await wA.settleBeforeTool(curNow);
+    assert.match(wA.state.tellable.map((m) => m.text).join('\n'), /做好了 2 份「炭烤红薯」存进成品菜格/);
+    assert.equal(wA.state.cookedDishes.find((d) => d.name === '炭烤红薯')?.qty, 2);
     const autoPriceStall = await sellerStallA.handler({ item: '炭烤红薯', stock: 2, category: 'food' });
     assert.match(autoPriceStall.text, /定价 12 元.*已自动按菜谱参考摊价 12 元定价/);
 
@@ -1964,11 +1975,15 @@ test('1.5.1 省略 id 一次浇完多块菜/喂完多栏动物 + 傍晚 farm:car
     const farmTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     const wRes = await farmTool.handler({ action: 'water' });
     assert.match(wRes.text, /2 块菜/);
+    curNow = new Date(world.state.activity.until);
+    await world.settleBeforeTool(curNow);
     assert.ok(world.state.farm.plots.every((p) => p.wateredDay === '2026-11-27'));
 
     const ranchTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
     const fRes = await ranchTool.handler({ action: 'feed' });
     assert.match(fRes.text, /2 栏/);
+    curNow = new Date(world.state.activity.until);
+    await world.settleBeforeTool(curNow);
     assert.ok(world.state.ranch.pens.every((p) => p.fedDay === '2026-11-27'));
 
     await world.stop();
@@ -2336,6 +2351,8 @@ test('1.4.5 在家醒着产蛋/熟货主动提醒（life.farm + life.who）、�
     const ranchTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
     const colRes = await ranchTool.handler({ action: 'collect' });
     assert.match(colRes.text, /鲜鸡蛋/);
+    curNow = new Date(world.state.activity.until);
+    await world.settleBeforeTool(curNow);
     assert.equal(world.state.nagged['farm:ranch-collect'], undefined);
 
     // 4) 成熟菜地提醒与收割清零
@@ -2360,6 +2377,8 @@ test('1.4.5 在家醒着产蛋/熟货主动提醒（life.farm + life.who）、�
 
     const farmTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     await farmTool.handler({ action: 'harvest' });
+    curNow = new Date(world.state.activity.until);
+    await world.settleBeforeTool(curNow);
     assert.equal(world.state.nagged['farm:harvest'], undefined);
 
     // 4b) 次日每日浇水 + 喂食门控与汇总提醒验证
@@ -2573,11 +2592,15 @@ test('1.5.1 省略 id 一次浇完多块菜/喂完多栏动物 + 傍晚 farm:car
     const farmTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     const wRes = await farmTool.handler({ action: 'water' });
     assert.match(wRes.text, /2 块菜/);
+    curNow = new Date(world.state.activity.until);
+    await world.settleBeforeTool(curNow);
     assert.ok(world.state.farm.plots.every((p) => p.wateredDay === '2026-11-27'));
 
     const ranchTool = { handler: (a = {}) => world.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
     const fRes = await ranchTool.handler({ action: 'feed' });
     assert.match(fRes.text, /2 栏/);
+    curNow = new Date(world.state.activity.until);
+    await world.settleBeforeTool(curNow);
     assert.ok(world.state.ranch.pens.every((p) => p.fedDay === '2026-11-27'));
 
     await world.stop();
@@ -2862,6 +2885,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
   assert.equal(cookRes.ok, true);
   assert.equal(cookRes.quality, 'exquisite');
   assert.equal(cookRes.qualityLabel, '臻品');
+  advance(sHigh, new Date(sHigh.activity.until));
   assert.equal(sHigh.cookedDishes[0].qualityLabel, '臻品');
 
   const overview = buildCareerOverview(sHigh);
@@ -3538,9 +3562,10 @@ test('审核 P0/P1/P2 修复回归：防无证穿门、老档宽限、ctx.secret
   const cookBase = applyCookRecipe(sCook, '烤红薯', 'store', t0, { luckBonus: 0, roll: 0.98 });
   assert.equal(cookBase.ok, true);
   assert.equal(cookBase.quality, 'fine');
-  sCook.skills.cooking = 0; // applyCookRecipe 会加 1.5，清零保证只对比 luckBonus
-  sCook.activity = null;    // 2026-12-11 起做饭占时间，第二锅前让开
-  const cookLuck = applyCookRecipe(sCook, '烤红薯', 'store', new Date(t0.getTime() + 1000), { luckBonus: 0.1, roll: 0.98 });
+  const cookedAt = new Date(sCook.activity.until);
+  advance(sCook, cookedAt);
+  sCook.skills.cooking = 0; // 完工后清零保证只对比 luckBonus
+  const cookLuck = applyCookRecipe(sCook, '烤红薯', 'store', cookedAt, { luckBonus: 0.1, roll: 0.98 });
   assert.equal(cookLuck.ok, true);
   assert.equal(cookLuck.quality, 'exquisite', 'quality_luck_bonus 应作用于 applyCookRecipe');
 

@@ -1782,6 +1782,7 @@ console.log('\n[57] 菜谱分级（烤红薯免证 vs 厨师招牌菜）、成�
 
   s.job.certs.push('厨师证');
   const chefOk = applyCookRecipe(s, '西红柿炖牛腩', 'store', new Date(d8.getTime() + 30 * 60_000));
+  advance(s, new Date(s.activity.until));
   ok(chefOk.ok && s.cookedDishes.some((d) => d.recipeId === 'tomato_beef_stew' && d.qty === 2), '取得厨师证后成功做出 2 份西红柿炖牛腩存入成品菜格');
 
   // 职业面板概览聚合检查

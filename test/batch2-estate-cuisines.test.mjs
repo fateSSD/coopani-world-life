@@ -232,6 +232,7 @@ test('3. 11 菜系 × 3 档 = 33 道（基线 RECIPES 保持 45 道）、1主+1�
   addPantryItem(s.pantry, { itemId: 'mushroom', kind: 'veg', name: '香菇', qty: 3, freshVeg: true, origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString() });
   const crossCook = applyCookRecipe(s, minSimple.id, 'store', t0, { roll: 0.84, customRecipes: DLC_CUISINE_RECIPES });
   assert.equal(crossCook.ok, true);
+  advance(s, new Date(s.activity.until));
   assert.notEqual(crossCook.quality, 'exquisite', '跨系在 roll=0.84 时应被压回精品以下，保持臻品 <=15%');
   assert.ok(s.dlcEstate.cuisines.masteryExp.fujian >= 2);
 

@@ -724,6 +724,7 @@ export const STALL_RULES_GUIDE: readonly StallRuleGuide[] = [
 ];
 
 export interface FarmHostState {
+  activity?: { pendingCraft?: { label: string; aliases?: string[] } } | null;
   home: { tier: FarmHomeTier };
   job: { certs: string[] };
   money: MoneyState;
@@ -1420,6 +1421,7 @@ export function consumePantryByIngredient(
   pantry: PantryItem[],
   ingredientIds: readonly string[],
   qty: number,
+  refundItems?: PantryItem[],
 ): { consumed: number; sources: string[]; totalUnitCost: number } {
   let need = Math.max(0, Math.round(qty));
   if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0 };
@@ -1435,6 +1437,7 @@ export function consumePantryByIngredient(
   for (const item of candidates) {
     if (need <= 0) break;
     const take = Math.min(need, item.qty);
+    refundItems?.push({ ...item, qty: take });
     item.qty -= take;
     need -= take;
     consumed += take;
@@ -1522,13 +1525,15 @@ export function applyPlant(
     return { ok: false, reason: `「${seed.name}」种子要 ${seed.price} 元，自有资金不足。`, paid: 0, cash: state.money.cash };
   }
   state.farm.plots.push(plot);
-  addCoreProficiency(state, 'agri', 1, 0.25);
-  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
+  if (!opts.byUser) {
+    addCoreProficiency(state, 'agri', 1, 0.25);
+    if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', now.getTime());
+  }
   const days = Math.round(seed.growHours / 24);
   const who = opts.byUser ? '你在面板上帮我' : '';
   pushMemory(
     state,
-    `${who}在${source === 'leased' ? '城郊菜地' : '家里土地'}播下了「${seed.name}」（花 ${seed.price} 元，约 ${days} 天成熟${solarBonus ? '，正赶上应季好节气' : ''}${fertilized ? '，并施用有机花肥熟期缩短 15%' : ''}）。`,
+    `${who}把「${seed.name}」种进${source === 'leased' ? '城郊菜地' : '家里土地'}（花 ${seed.price} 元，约 ${days} 天成熟${solarBonus ? '，正赶上应季好节气' : ''}${fertilized ? '，并施用有机花肥熟期缩短 15%' : ''}）。`,
     now,
   );
   state.updatedAt = now.toISOString();
@@ -1599,8 +1604,10 @@ export function applyWater(
   if (doneNames.length === 0) {
     return { ok: false, reason: stopReason || '精力不够去浇菜了。', watered: 0, energy: state.vitals.energy };
   }
-  addCoreProficiency(state, 'agri', doneNames.length, doneNames.length * 0.15);
-  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
+  if (!opts.byUser) {
+    addCoreProficiency(state, 'agri', doneNames.length, doneNames.length * 0.15);
+    if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
+  }
 
   const fertNote = fertilizedCount > 0 ? `，顺手给 ${fertilizedCount} 块地追施了有机花肥` : '';
   if (doneNames.length === 1) {
@@ -1681,8 +1688,10 @@ export function applyHarvest(
     harvestedIds.add(p.id);
   }
   state.farm.plots = state.farm.plots.filter((p) => !harvestedIds.has(p.id));
-  addCoreProficiency(state, 'agri', harvested.length * 3, harvested.length * 0.5);
-  if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
+  if (!opts.byUser) {
+    addCoreProficiency(state, 'agri', harvested.length * 3, harvested.length * 0.5);
+    if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
+  }
 
   const nextVegMs = now.getTime() + 24 * 3_600_000;
   const oldVegMs = state.freshVegUntil ? Date.parse(state.freshVegUntil) : 0;
@@ -1699,7 +1708,7 @@ export function applyHarvest(
     kind: 'good',
     expiresAt: new Date(now.getTime() + 5 * 3_600_000).toISOString(),
   });
-  pushMemory(state, `${opts.byUser ? '你帮忙收成了' : '收成了亲手种的'} ${sumStr}，放进了储物篮。`, now);
+  pushMemory(state, `${opts.byUser ? '你帮忙收成了' : '收成了亲手种的'} ${sumStr}，放进家里储物篮。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, harvested, totalQty };
 }
@@ -1769,8 +1778,10 @@ export function applyFertilizePlot(
     target.matureAt = new Date(nextMatureMs).toISOString();
   }
   target.fertilizer = { id: fert.id, appliedAtMs: nowMs };
-  addCoreProficiency(state, 'agri', 1.5, 0.2);
-  if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
+  if (!opts.byUser) {
+    addCoreProficiency(state, 'agri', 1.5, 0.2);
+    if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
+  }
   pushMemory(
     state,
     `${opts.byUser ? '你在面板上帮菜地里的' : '给菜地里的'}「${target.name}」施用了「${fert.name}」（${usedPantry ? '消耗库存' : `自有资金 ${paid} 元`}，${fert.note}）。`,
@@ -1994,6 +2005,15 @@ function countMatchingFinishedGoods(
     };
   }
   return { workOutAvail, specAvail };
+}
+
+/** 旧库存仍可卖，但不能用「现做补数」提前卖掉手头这批。 */
+export function pendingCraftRefusal(state: Pick<FarmHostState, 'activity'>, item: string): string | undefined {
+  const pending = state.activity?.pendingCraft;
+  const name = item.trim();
+  if (pending && name && (name.includes(pending.label) || pending.label.includes(name) || pending.aliases?.includes(name))) {
+    return `「${pending.label}」正在制作中，完工后入仓，做好前无法上架小店或摆摊。`;
+  }
 }
 
 export function evaluateStallPlan(
@@ -2278,6 +2298,10 @@ export function evaluateStallPlan(
     }
   }
 
+  if (stock > cookedUsed + workOutputUsed + specialtyUsed) {
+    const refusal = pendingCraftRefusal(state, opts.item);
+    if (refusal) return fail(refusal);
+  }
   reconcileExternalCashMutation(state.money);
   const availOwn = state.money.ownCash ?? state.money.cash;
   if (availOwn < cashCost) {

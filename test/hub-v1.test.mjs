@@ -1597,11 +1597,11 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
   const dir = mkDir();
   const diaryDir = mkDir();
   const mock = await startMockHub();
-  const now = new Date('2026-11-27T11:00:00.000+08:00');
+  let now = new Date('2026-11-27T11:00:00.000+08:00');
   const prevDoc = globalThis.document;
   try {
     const {
-      clampRentMult, effectiveHomeMonthly, applyYieldBonus, normalizeMoodBonus,
+      advance, clampRentMult, effectiveHomeMonthly, applyYieldBonus, normalizeMoodBonus,
       addPantryItem, applyHarvest, applyCollectRanch, applyHarvestRanch,
     } = await import('../src/state.ts');
 
@@ -1672,9 +1672,14 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
       baseYield: 3,
       source: 'home',
     });
+    const finish = async () => {
+      now = new Date(w.state.activity.until);
+      await w.settleBeforeTool(now);
+    };
     const baseHarvest = applyHarvest(structuredClone(w.state), 'plot_buff_1', now);
     const farmTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', ...a }) };
     await farmTool.handler({ action: 'harvest', plot_id: 'plot_buff_1' });
+    await finish();
     const boostedVeg = w.state.pantry.find((p) => p.itemId === 'sweet_potato')?.qty ?? 0;
     assert.equal(boostedVeg, baseHarvest.totalQty + 1, 'crop_yield_bonus=0.1 应从 3 份增产到 4 份');
 
@@ -1715,7 +1720,9 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
     assert.ok(baseFish >= 3, '测试夹具：清水草鱼基准产出应 >= 3');
     const ranchTool = { handler: (a = {}) => w.tools().find((t) => t.name === 'life_estate').handler({ domain: 'ranch', ...a }) };
     await ranchTool.handler({ action: 'collect', pen_id: 'pen_hen_buff' });
+    await finish();
     await ranchTool.handler({ action: 'harvest', pen_id: 'pen_fish_buff' });
+    await finish();
     const gotEgg = w.state.pantry.find((p) => p.itemId === 'egg')?.qty ?? 0;
     const gotFish = w.state.pantry.find((p) => p.itemId === 'fresh_fish')?.qty ?? 0;
     assert.ok(gotEgg > baseEgg, 'ranch_yield_bonus 应提高蛋奶收集量');
@@ -1732,17 +1739,22 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
     w.state.vitals.energy = 80;
     const cookTool = w.tools().find((t) => t.name === 'life_cook');
     const noodleStore = await cookTool.handler({ action: 'cook', recipe: '葱油拌面', mode: 'store' });
-    assert.match(noodleStore.text, /做好了 3 份/, 'noodle_craft_bonus=0.15 应使面食备菜从 2 份增产至 3 份');
+    assert.match(noodleStore.text, /3 份「葱油拌面」正在制作中/);
+    const noBonus = structuredClone(w.state);
+    noBonus.activity.pendingCraft.funBonus = 0;
+    await finish();
+    advance(noBonus, now, { streetMods: w.currentStreetMods(), townBuffs: w.currentTownBuffs() });
+    assert.match(w.state.tellable.map((m) => m.text).join('\n'), /做好了 3 份/, 'noodle_craft_bonus=0.15 应使面食备菜从 2 份增产至 3 份');
     const noodleDish = w.state.cookedDishes.find((d) => d.recipeId === 'scallion_noodles');
     assert.ok(noodleDish && noodleDish.foodGain > 35 && noodleDish.funGain > 7);
-    assert.equal(w.state.vitals.fun, 52, 'store 备菜时 craft_mood_bonus=2 应即时生效');
+    assert.equal(w.state.vitals.fun - noBonus.vitals.fun, 2, 'store 完工后 craft_mood_bonus=2 应完整生效，扣除制作期间的自然衰减');
+    assert.equal(noodleDish.qty, 3);
 
-    /* 2026-12-11 起做饭占时间；这条测的是面食增产，把活动让开。 */
-    w.state.activity = null;
     const potatoStore = await cookTool.handler({ action: 'cook', recipe: '椒盐烤土豆', mode: 'store' });
-    assert.match(potatoStore.text, /做好了 2 份/, '非面食菜谱不应吃到 noodle_craft_bonus');
-
-    w.state.activity = null;
+    assert.match(potatoStore.text, /2 份「椒盐烤土豆」正在制作中/);
+    await finish();
+    assert.match(w.state.tellable.map((m) => m.text).join('\n'), /做好了 2 份/, '非面食菜谱不应吃到 noodle_craft_bonus');
+    assert.equal(w.state.cookedDishes.find((d) => d.name === '椒盐烤土豆')?.qty, 2);
     const potatoEat = await cookTool.handler({ action: 'cook', recipe: '椒盐烤土豆', mode: 'eat' });
     const eatQualBonus = potatoEat.text.includes('【臻品】')
       ? 16

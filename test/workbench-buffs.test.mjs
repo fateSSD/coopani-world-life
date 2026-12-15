@@ -237,10 +237,11 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
       const stCheck = world.panelInvoke('career', 'snapshot');
       const craftRes = await cookTool.handler({ action: 'workbench', recipe: 'wb_music_lullaby_tape', mode: 'store' });
       assert.ok(craftRes.text.includes('声乐录编台'));
-      /* 上一件占了 40 分钟 —— 这条测的是产出与 Buff，不是耗时。 */
-      world.state.activity = null;
+      now = new Date(world.state.activity.until);
       const scoreRes = await cookTool.handler({ action: 'workbench', recipe: 'wb_music_score_booklet', mode: 'store' });
       assert.ok(scoreRes.text.includes('手抄装帧器乐独奏谱集'));
+      now = new Date(world.state.activity.until);
+      await world.settleBeforeTool(now);
 
       // 验证鱼市街音乐/美术新赛道估价识别
       const sNow = (await stCheck).career;

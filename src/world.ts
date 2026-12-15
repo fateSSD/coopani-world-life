@@ -55,7 +55,7 @@ import {
   advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
   applyMaintainEquip, applyBuySpecialty, applyUseSpecialty,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
-  applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, calcProfit20SellUnitPrice, solarTermOf,
+  beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, calcProfit20SellUnitPrice, solarTermOf,
   inferIngredientId, consumeCookedDish, cookedDishCount,
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, ranchPenView,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
@@ -90,6 +90,7 @@ import {
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
   type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
+import { pendingCraftRefusal } from './farm.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
   BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, dayPartOfHour, herNow, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
@@ -3341,7 +3342,27 @@ export class LifeWorld implements World {
   }
 
   private settleCompleted(r: AdvanceResult, now: Date): void {
+    if (r.choreSteps?.length) {
+      this.syncFarmReminderNags(now);
+      const expenses: Record<string, { source: string; payee: string; purpose: string }> = {
+        plant: { source: 'life_farm', payee: '种子摊', purpose: 'seed' },
+        fertilize: { source: 'life_farm_fertilize', payee: '农资站', purpose: 'fertilizer' },
+        buy: { source: 'life_ranch', payee: '农牧幼苗站', purpose: 'animal' },
+        feed: { source: 'life_ranch', payee: '牧场饲料', purpose: 'feed' },
+        special_feed: { source: 'life_ranch_special_feed', payee: '牧场精料站', purpose: 'special_feed' },
+      };
+      for (const step of r.choreSteps) {
+        if (!step.paid) continue;
+        const { source, payee, purpose } = expenses[step.op]!;
+        appendLedgerV2(this.opts.dataDir, {
+          id: `chore-${step.op}-${step.at}-${step.targetId}`, ts: new Date(step.at).toISOString(),
+          kind: 'expense', amount: step.paid, source, payee, note: `${payee} · ${step.label}`,
+          account: 'own', ownDelta: -step.paid, allowanceDelta: 0, category: 'farm_ranch', purpose,
+        });
+      }
+    }
     for (const c of r.completed ?? []) {
+      if (c.cookedDish) this.maybePhotoCookedDish(c.cookedDish.name, c.cookedDish.qualityLabel, now);
       if (c.kind === 'work') {
         if (c.workEarned > 0) {
           appendLedger(this.opts.dataDir, {
@@ -3556,7 +3577,7 @@ export class LifeWorld implements World {
             this.enqueueNotice({
               id: `actdone:${c.id}:${Math.round(now.getTime() / 1000)}`,
               type: 'life.activity_done',
-              text: `刚做完「${c.label}」${sceneBit}${earnBit}${earlyBit}。此刻心情「${moodLabel}」，体感上${feelText}。主动开口聊聊刚做完这件事的感受，以及接下来想去干嘛（例如刚锻炼完去洗个澡、逛完去吃顿饭；想接着做就直接顺手行动，不要报数值、不要念工具名）。`,
+              text: `${c.choreSummary ? `「${c.label}」${c.choreSummary}` : `刚做完「${c.label}」${sceneBit}${earnBit}${earlyBit}。`}此刻心情「${moodLabel}」，体感上${feelText}。主动开口聊聊刚做完这件事的感受，以及接下来想去干嘛（例如刚锻炼完去洗个澡、逛完去吃顿饭；想接着做就直接顺手行动，不要报数值、不要念工具名）。`,
               trigger: 'flush',
             });
           }
@@ -6278,12 +6299,12 @@ export class LifeWorld implements World {
         }
         if (act === 'harvest' && rawDomain !== 'farm' && rawDomain !== 'ranch' && !args?.plot_id && !args?.pen_id) {
           const fRes = await this.toolFarm().handler({ ...args, action: 'harvest' });
+          if (this.state.activity?.farmChore?.op === 'harvest' && this.state.activity.farmChore.domain === 'farm') {
+            return { text: fRes.text + ' 本次先收菜地，如需起塘请收完后指定 ranch。' };
+          }
+          if (isBusy(this.state, this.now())) return fRes;
           const rRes = await this.toolRanch().handler({ ...args, action: 'harvest' });
-          const fOk = !/还没|没有|先/.test(fRes.text) || fRes.text.includes('收成了');
-          const rOk = !/还没|没有|先/.test(rRes.text) || rRes.text.includes('收获了');
-          if (fOk && rOk) return { text: `${fRes.text}\n${rRes.text}` };
-          if (fOk) return fRes;
-          if (rOk) return rRes;
+          if (this.state.activity?.farmChore) return rRes;
           return { text: `${fRes.text}\n${rRes.text}` };
         }
         const useRanch = rawDomain === 'ranch'
@@ -6800,9 +6821,15 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any) => {
         const now = this.now();
+        const kindId = String(args?.kind ?? '');
+        const cancelling = kindId === 'cancel' ? this.state.activity : null;
         await this.settleBeforeTool(now);
         const generation = this.stateGeneration;
-        const kindId = String(args?.kind ?? '');
+        // 工具前结算可能已完工、遇到资源缺口或累垮入睡，不能把取消转给下一项活动。
+        if (cancelling && cancelling !== this.state.activity) {
+          if (cancelling.farmChore) return { text: choreSummary(cancelling.farmChore) };
+          if (cancelling.pendingCraft) return { text: '制作已经完工，成品已入仓。' };
+        }
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
         const r = applyAct(this.state, kindId, now, {
@@ -6875,6 +6902,14 @@ export class LifeWorld implements World {
             });
           }
         }
+        if (r.craftRefunded) {
+          appendLedgerV2(this.opts.dataDir, {
+            id: `craft-refund-${now.getTime().toString(36)}`, ts: now.toISOString(), kind: 'income',
+            amount: r.craftRefunded, source: 'life_act', payee: '制作撤回',
+            note: `${r.interruptedLabel}未满 5 分钟撤回垫资`, account: 'own',
+            ownDelta: r.craftRefunded, allowanceDelta: 0, category: 'other', purpose: 'craft_refund',
+          });
+        }
         if (r.workRefunded && r.workRefunded > 0) {
           if (r.certRefunded) {
             appendLedgerV2(this.opts.dataDir, {
@@ -6931,7 +6966,7 @@ export class LifeWorld implements World {
               : '干了不到 30 分钟，今日出工名额已释放，还可改接别的活。')
             : '';
           return {
-            text: `把「${r.interruptedLabel ?? '手头的事'}」停下了。${earnTxt}${certRefTxt}${releaseTxt}`
+            text: `把「${r.interruptedLabel ?? '手头的事'}」停下了。${r.interruptionNote ?? ''}${earnTxt}${certRefTxt}${releaseTxt}`
               + (r.mood ? `眼下心里：${r.mood.text}。` : '')
               + `现在五条：${this.vitalsLine(r.vitals)}`,
           };
@@ -8965,6 +9000,7 @@ export class LifeWorld implements World {
         }
 
         if (needQty > 0) {
+          const refusal = pendingCraftRefusal(this.state, itemName);
           if (itemKind === 'craft') {
             const availPool = (this.state.workOutputs ?? []).filter((w) =>
               !w.lockedInCabinet && !w.nonResellable && w.count > 0,
@@ -9271,6 +9307,7 @@ export class LifeWorld implements World {
               rb.cookedDishes = dishChunks;
               resolvedClientQuality = marketQuality(primaryDish.quality);
             } else {
+              if (refusal) return { ok: false, text: refusal };
               prepCost = needQty * Math.max(8, Math.round(unitPrice * 0.6));
               energyCost = Math.min(18, Math.max(2, needQty * 2));
               if (this.state.vitals.energy < energyCost) {
@@ -9381,6 +9418,7 @@ export class LifeWorld implements World {
               resolvedClientQuality = primaryWo.quality;
               rb.workOutputs = woChunks;
             } else {
+              if (refusal) return { ok: false, text: refusal };
               // 作品仓无同款茶饮库存 -> 按配方现制并显式扣取自有资金与精力
               const matchedDrinkRecipe = mergedWb.find((r) =>
                 isDrinkWorkbenchRecipe(r) && (r.name === itemName || r.aliases.includes(itemName)),
@@ -9414,6 +9452,7 @@ export class LifeWorld implements World {
                 : capQualityByTier(String(params.quality ?? 'good'), maxTierQ);
             }
           } else {
+            if (refusal) return { ok: false, text: refusal };
             const unitCost = itemKind === 'lounge_ticket'
               ? Math.max(8, Math.round(unitPrice * 0.55))
               : Math.max(6, Math.round(unitPrice * 0.55));
@@ -11872,87 +11911,23 @@ export class LifeWorld implements World {
           return { text: '已经退掉了城郊菜地租约，往后不再扣菜地月租。' };
         }
 
-        if (action === 'plant') {
-          const seedQ = String(args?.seed ?? '').trim();
-          const r = applyPlant(this.state, seedQ, now, term.name, {
-            growMult: Number(this.currentTownBuffs().crop_grow_mult) || 1,
+        if (['plant', 'water', 'fertilize', 'harvest'].includes(action)) {
+          const buffs = this.currentTownBuffs();
+          const result = beginFarmChore(this.state, 'farm', action, now, {
+            qty: Number(args?.qty) || 1,
+            targetId: String(args?.plot_id ?? '').trim(),
+            item: String((action === 'plant' ? args?.seed : args?.fertilizer) ?? '').trim(),
+            growMult: Number(buffs.crop_grow_mult) || 1,
+            yieldBonus: Number(buffs.crop_yield_bonus) || 0,
           });
-          if (!r.ok) return { text: r.reason ?? '没种下去。' };
-          if (generation !== this.stateGeneration) return cleared();
-          appendLedger(this.opts.dataDir, {
-            id: `farm-seed-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-            ts: now.toISOString(),
-            kind: 'expense',
-            amount: r.paid,
-            source: 'life_farm',
-            payee: '种子摊',
-            note: `买种子：${r.plot?.name ?? seedQ}`,
-          });
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          return {
-            text: `把「${r.plot?.name}」种进${r.plot?.source === 'leased' ? '城郊菜地' : '家里土地'}了（地块 id:${r.plot?.id}），买种子花了 ${r.paid} 元，大约 ${Math.round((Date.parse(r.plot?.matureAt ?? '') - now.getTime()) / 86_400_000)} 天成熟${r.plot?.solarBonus ? `（正值${term.name}应季，熟了多收 1 份）` : ''}。记得每天来浇一次水（满 2 次再多收 1 份），手上剩 ${Math.round(r.cash)} 元。`,
-          };
-        }
-
-        if (action === 'water') {
-          const r = applyWater(this.state, String(args?.plot_id ?? '').trim(), now);
-          if (!r.ok) return { text: r.reason ?? '今天浇不上水。' };
-          if (generation !== this.stateGeneration) return cleared();
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          const countTxt = r.watered > 1 ? ` ${r.watered} 块菜（${r.names?.join('、')}）` : '一遍菜';
-          const tail = r.remaining ? `（精力不够停下了，还剩 ${r.remaining} 块待浇）` : '，满 2 次浇水成熟会多收 1 份';
-          return { text: `提水浇了${countTxt}（精力还剩 ${Math.round(r.energy)}），泥土湿润润的${tail}。` };
-        }
-
-        if (action === 'fertilize') {
-          const r = applyFertilizePlot(
-            this.state,
-            String(args?.plot_id ?? '').trim(),
-            String(args?.fertilizer ?? '').trim(),
-            now,
-          );
-          if (!r.ok) return { text: r.reason ?? '这次没施上肥。' };
-          if (generation !== this.stateGeneration) return cleared();
-          if (r.paid > 0) {
-            appendLedgerV2(this.opts.dataDir, {
-              id: `farm-fert-${now.getTime().toString(36)}`,
-              ts: now.toISOString(),
-              kind: 'expense',
-              amount: r.paid,
-              source: 'life_farm_fertilize',
-              payee: '农资站',
-              note: `菜地施肥：${r.fert?.name ?? '肥料'}（${r.plot?.name ?? ''}）`,
-              account: 'own',
-              ownDelta: -r.paid,
-              allowanceDelta: 0,
-              category: 'farm_ranch',
-              purpose: 'fertilizer',
-            });
+          if (result.ok) {
+            this.saveDeliveredState();
+            this.broadcastLife(now);
           }
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          return {
-            text: `给「${r.plot?.name}」施了「${r.fert?.name}」（${r.usedPantry ? '优先耗用储物篮库存肥料' : `花自有资金 ${r.paid} 元`}，${r.fert?.note ?? ''}），手上剩 ${Math.round(r.cash)} 元。`,
-          };
+          return { text: result.text };
         }
 
-        if (action === 'harvest') {
-          const yieldBonus = Number(this.currentTownBuffs().crop_yield_bonus) || 0;
-          const r = applyHarvest(this.state, String(args?.plot_id ?? '').trim(), now, { yieldBonus });
-          if (!r.ok) return { text: r.reason ?? '暂时还不能收成。' };
-          if (generation !== this.stateGeneration) return cleared();
-          this.syncFarmReminderNags(now);
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          const gotTxt = r.harvested.map((h) => `${h.name}×${h.qty}`).join('、');
-          return {
-            text: `收成了 ${gotTxt}（共 ${r.totalQty} 份），全部放进家里储物篮（共 ${pantryCount(this.state.pantry)} 份）！自家下厨（cook）会先用篮里鲜蔬省至 3 元油盐火钱，也可以去鱼市街摆鲜蔬摊或做成料理卖。`,
-          };
-        }
-
-        return { text: `不认识操作「${action}」，可用 status / plant / water / harvest / rent / unrent / hire / post_errand / unhire / accept_errand。` };
+        return { text: `不认识操作「${action}」，可用 status / plant / water / fertilize / harvest / rent / unrent / hire / post_errand / unhire / accept_errand。` };
       },
     };
   }
@@ -12224,89 +12199,20 @@ export class LifeWorld implements World {
           return { text: '已经退掉了城郊农牧场租约，往后不再扣农牧场月租。' };
         }
 
-        if (action === 'buy') {
-          const animalQ = String(args?.animal ?? '').trim();
-          const r = applyBuyAnimal(this.state, animalQ, now);
-          if (!r.ok) return { text: r.reason ?? '没放养成功。' };
-          if (generation !== this.stateGeneration) return cleared();
-          appendLedger(this.opts.dataDir, {
-            id: `ranch-buy-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-            ts: now.toISOString(),
-            kind: 'expense',
-            amount: r.paid,
-            source: 'life_ranch',
-            payee: '农牧幼苗站',
-            note: `放养：${r.pen?.name ?? animalQ}`,
+        if (['buy', 'feed', 'special_feed', 'collect', 'harvest'].includes(action)) {
+          const buffs = this.currentTownBuffs();
+          const result = beginFarmChore(this.state, 'ranch', action, now, {
+            qty: Number(args?.qty) || 1,
+            targetId: String(args?.pen_id ?? '').trim(),
+            item: String((action === 'buy' ? args?.animal : args?.feed_kind) ?? '').trim(),
+            yieldBonus: Number(buffs.ranch_yield_bonus) || 0,
+            fishYieldBonus: Number(buffs.fish_yield_bonus) || 0,
           });
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          return {
-            text: `放养了「${r.pen?.name}」（栏 id:${r.pen?.id}），花了 ${r.paid} 元，手上剩 ${Math.round(r.cash)} 元。每天来喂一次食（feed）能增产，养鸡养牛还能每天来收蛋奶！`,
-          };
-        }
-
-        if (action === 'feed') {
-          const r = applyFeedAnimal(this.state, String(args?.pen_id ?? '').trim(), now);
-          if (!r.ok) return { text: r.reason ?? '今天喂不上。' };
-          if (generation !== this.stateGeneration) return cleared();
-          appendLedger(this.opts.dataDir, {
-            id: `ranch-feed-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-            ts: now.toISOString(),
-            kind: 'expense',
-            amount: r.paid,
-            source: 'life_ranch',
-            payee: '牧场饲料',
-            note: '农牧场投喂饲料',
-          });
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          const countTxt = r.fed > 1 ? ` ${r.fed} 栏（${r.names?.join('、')}）` : '好饲料了';
-          const tail = r.remaining ? `（${r.reason}，还剩 ${r.remaining} 栏待喂）` : '，照料得越勤收成越丰';
-          return { text: `喂${countTxt}（饲料 ${r.paid} 元、精力剩 ${Math.round(r.energy)}，现金剩 ${Math.round(r.cash)} 元）${tail}。` };
-        }
-
-        if (action === 'special_feed') {
-          const r = applySpecialFeedPen(
-            this.state,
-            String(args?.pen_id ?? '').trim(),
-            String(args?.feed_kind ?? 'feed_grain_mix').trim(),
-            now,
-          );
-          if (!r.ok) return { text: r.reason ?? '这次特种补料没喂上。' };
-          if (generation !== this.stateGeneration) return cleared();
-          if (r.paid > 0) {
-            appendLedgerV2(this.opts.dataDir, {
-              id: `ranch-spfeed-${now.getTime().toString(36)}`,
-              ts: now.toISOString(),
-              kind: 'expense',
-              amount: r.paid,
-              source: 'life_ranch_special_feed',
-              payee: '牧场精料站',
-              note: `投喂特种精料：${r.feed?.name ?? '精料'}（${r.pen?.name ?? ''}）`,
-              account: 'own',
-              ownDelta: -r.paid,
-              allowanceDelta: 0,
-              category: 'farm_ranch',
-              purpose: 'special_feed',
-            });
+          if (result.ok) {
+            this.saveDeliveredState();
+            this.broadcastLife(now);
           }
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          return {
-            text: `给「${r.pen?.name}」投喂了「${r.feed?.name}」（${r.usedPantry ? '优先耗用自制库存精料' : `花自有资金 ${r.paid} 元`}，${r.feed?.note ?? ''}），手上剩 ${Math.round(r.cash)} 元。`,
-          };
-        }
-
-        if (action === 'collect') {
-          const yieldBonus = Number(this.currentTownBuffs().ranch_yield_bonus) || 0;
-          const r = applyCollectRanch(this.state, String(args?.pen_id ?? '').trim(), now, { yieldBonus });
-          if (!r.ok) return { text: r.reason ?? '暂时还没产出蛋奶。' };
-          if (generation !== this.stateGeneration) return cleared();
-          this.syncFarmReminderNags(now);
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          const gotTxt = r.collected.map((c) => `${c.name}×${c.qty}`).join('、');
-          return { text: `收好了新鲜的 ${gotTxt}，存进家里储物篮（共 ${pantryCount(this.state.pantry)} 份）！可以配菜园蔬菜下厨或挂农产摊卖。` };
+          return { text: result.text };
         }
 
         if (action === 'treat') {
@@ -12336,24 +12242,18 @@ export class LifeWorld implements World {
           };
         }
 
-        if (action === 'harvest') {
-          const buffs = this.currentTownBuffs();
-          const r = applyHarvestRanch(this.state, String(args?.pen_id ?? '').trim(), now, {
-            ranchYieldBonus: Number(buffs.ranch_yield_bonus) || 0,
-            fishYieldBonus: Number(buffs.fish_yield_bonus) || 0,
-          });
-          if (!r.ok) return { text: r.reason ?? '暂时还不能起塘/出栏。' };
-          if (generation !== this.stateGeneration) return cleared();
-          this.syncFarmReminderNags(now);
-          this.saveDeliveredState();
-          this.broadcastLife(now);
-          const gotTxt = r.harvested.map((h) => `${h.name}×${h.qty}`).join('、');
-          return { text: `农牧场收获了 ${gotTxt}（共 ${r.totalQty} 份），全数存进储物篮（共 ${pantryCount(this.state.pantry)} 份）！` };
-        }
-
-        return { text: `不认识操作「${action}」，可用 status / buy / feed / collect / harvest / rent / unrent / hire / post_errand / unhire / accept_errand。` };
+        return { text: `不认识操作「${action}」，可用 status / buy / feed / special_feed / collect / harvest / rent / unrent / hire / post_errand / unhire / accept_errand。` };
       },
     };
+  }
+
+  private maybePhotoCookedDish(name: string, quality: string | undefined, now: Date): void {
+    if (quality !== '精品' && quality !== '臻品') return;
+    this.maybeAutoLifePhoto({
+      title: `${quality}「${name}」`, subject: 'meal',
+      direction: `warm kitchen table closeup with freshly plated dish "${name}" steaming gently`,
+      activity: `下厨做好了${name}`, props: name, now,
+    });
   }
 
   private toolCook(): ToolDef {
@@ -12537,13 +12437,14 @@ export class LifeWorld implements World {
           }
           this.saveDeliveredState();
           this.broadcastLife(now);
-          const out = wr.outputItem;
-          const tail = wr.effectText
-            ? `${wr.effectText}。`
-            : `估价约 ${out?.value ?? wr.recipe?.suggestedPrice} 元，已收进作品仓可上鱼市街摆摊。`;
+          if (wr.mode === 'store') {
+            return {
+              text: `「${wr.recipe?.stationLabel}」的「${wr.recipe?.name}」正在制作中，预计 ${fmtHm(this.state.activity?.until)} 完工后入仓，做好前无法上架小店或摆摊。`
+                + `预计耗时 ${wr.minutes} 分钟，辅料 ${wr.paid} 元，精力剩 ${Math.round(this.state.vitals.energy)}，现金剩 ${Math.round(wr.cash)} 元。未满 5 分钟撤回可退还原料和垫资。`,
+            };
+          }
           return {
-            text: `在「${wr.recipe?.stationLabel}」用${wr.usedSources.join('、')}做了 ${wr.minutes ?? wr.recipe?.minutes ?? 0} 分钟，做出了【${wr.qualityLabel}】「${wr.recipe?.name}」（辅料 ${wr.paid} 元，精力剩 ${Math.round(this.state.vitals.energy)}，现金剩 ${Math.round(wr.cash)} 元），${tail}`
-              + (this.state.activity ? `\n（这 ${wr.minutes ?? wr.recipe?.minutes ?? 0} 分钟里腾不出手来，别的先放一放。）` : ''),
+            text: `在「${wr.recipe?.stationLabel}」做出了【${wr.qualityLabel}】「${wr.recipe?.name}」（辅料 ${wr.paid} 元，精力剩 ${Math.round(this.state.vitals.energy)}，现金剩 ${Math.round(wr.cash)} 元），${wr.effectText}。这 ${wr.minutes} 分钟里腾不出手来。`,
           };
         }
 
@@ -12568,27 +12469,18 @@ export class LifeWorld implements World {
               amount: r.paid,
               source: 'life_cook',
               payee: '油盐炭火',
-              note: `备菜入成品格：${r.recipe?.name ?? ''}`,
+              note: `开火备菜：${r.recipe?.name ?? ''}`,
             });
           }
           this.saveDeliveredState();
           this.broadcastLife(now);
-          if (r.qualityLabel === '精品' || r.qualityLabel === '臻品') {
-            this.maybeAutoLifePhoto({
-              title: `${r.qualityLabel}「${r.recipe?.name ?? '家常菜'}」`,
-              subject: 'meal',
-              direction: `warm kitchen table closeup with freshly plated dish "${r.recipe?.name ?? ''}" steaming gently`,
-              activity: `下厨做好了${r.recipe?.name ?? '家常菜'}`,
-              props: r.recipe?.name ?? '',
-              now,
-            });
-          }
           if (mode === 'store') {
             return {
-              text: `用${r.usedSources.join('、')}花了 ${r.minutes ?? r.recipe?.minutes ?? 0} 分钟做好了 ${r.dishQty} 份「${r.recipe?.name}」存进成品菜格（品相【${r.qualityLabel ?? '普通'}】，花油盐炭火 ${r.paid} 元，手上剩 ${Math.round(r.cash)} 元）！`
-                + `现在共备有 ${cookedDishCount(this.state.cookedDishes)} 份成品菜，可以随时 eat_dish 热吃，或去鱼市街摆料理摊只付 2 元打包费！`,
+              text: `${r.dishQty} 份「${r.recipe?.name}」正在制作中，预计 ${fmtHm(this.state.activity?.until)} 完工后入仓，做好前无法上架小店或摆摊。`
+                + `预计耗时 ${r.minutes} 分钟，油盐炭火 ${r.paid} 元，现金剩 ${Math.round(r.cash)} 元。未满 5 分钟撤回可退还原料和垫资。`,
             };
           }
+          this.maybePhotoCookedDish(r.recipe?.name ?? '家常菜', r.qualityLabel, now);
           return {
             text: `起锅用${r.usedSources.join('、')}做【${r.qualityLabel ?? '普通'}】「${r.recipe?.name}」了，预计 ${r.recipe?.minutes} 分钟出锅开吃（回饱腹 +${r.foodGain ?? r.recipe?.foodGain}、娱乐 +${r.funGain ?? r.recipe?.funGain}`
               + (r.mainMealBuffSummary ? `；${r.mainMealBuffSummary}` : '')

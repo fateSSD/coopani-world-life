@@ -116,7 +116,7 @@ import {
   type PendingFarmErrand, type NeighborErrandQuote, type PendingFarmWork,
 } from './ranch.ts';
 import {
-  RECIPES, WORKBENCH_RECIPES,
+  RECIPES, WORKBENCH_RECIPES, finishPendingCraft, type PendingCraft,
   findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
@@ -623,6 +623,22 @@ export const MAX_PLEDGES = 5;
 /** 悬着的事自动消几天。 */
 export const PENDING_TTL_DAYS = 7;
 
+const CHORE_LABELS = {
+  farm: { plant: '播种', water: '浇水', fertilize: '施肥', harvest: '收成' },
+  ranch: { buy: '放养', feed: '喂食', special_feed: '投喂精料', collect: '收蛋奶', harvest: '起塘出栏' },
+};
+
+interface FarmChore {
+  domain: 'farm' | 'ranch';
+  op: string;
+  totalCount: number;
+  doneCount: number;
+  steps: Array<{ targetId: string; label: string; doneAtMs: number; done: boolean; payload?: Record<string, unknown> }>;
+  summaryLines: string[];
+  /** 仅用于本次结算的中断回执，活动随即清空。 */
+  stopReason?: string;
+}
+
 export interface ActiveTask {
   kind: 'act' | 'work';
   id: string;
@@ -645,6 +661,10 @@ export interface ActiveTask {
   workPrevLastAt?: string;
   workMaterialPaid?: number;
   workStreetMods?: StreetMods;
+  /** 制作期间不计入库存，留存实耗以便短时撤回。 */
+  pendingCraft?: PendingCraft;
+  /** 按目标保存进度，已结算的切片在读档后不能重复扣款。 */
+  farmChore?: FarmChore;
   /** 仅考证进行中用：到点结算才发证或落榜。 */
   certExam?: { cert: string; price: number; chance: number; passed: boolean; moodNote?: string };
   /** 仅研修班上课进行中用：到点结算才扣课时、加学识点数与结业。 */
@@ -2465,6 +2485,57 @@ function normShift(v: unknown): ShiftState | null {
   };
 }
 
+function normPendingCraft(p: PendingCraft | undefined, id: string | undefined): PendingCraft | undefined {
+  if (!p || typeof p !== 'object') return;
+  const common = {
+    refundCash: Number.isFinite(p.refundCash) ? Math.max(0, Number(p.refundCash)) : 0,
+    refundItems: normPantry(p.refundItems),
+    aliases: Array.isArray(p.aliases) ? p.aliases.filter((a) => typeof a === 'string') : [],
+  };
+  if (id === 'workbench' && p.kind === 'work_output') {
+    const [item] = normWorkOutputs([p.workOutput]);
+    if (!item) return;
+    return {
+      ...common, kind: p.kind, label: item.name, workOutput: { ...item, count: 1 },
+      knowledgeDomain: KNOWLEDGE_DOMAINS.includes(p.knowledgeDomain) ? p.knowledgeDomain : 'general',
+      efficiency: Number.isFinite(p.efficiency) ? p.efficiency : 0,
+    };
+  }
+  if (id === 'cook' && p.kind === 'cooked_dish') {
+    const [item] = normCookedDishes([p.cookedDish]);
+    if (!item) return;
+    const { id: _id, ...cookedDish } = item;
+    return {
+      ...common, kind: p.kind, label: item.name, cookedDish,
+      cuisineId: p.cuisineId ? findCuisine(p.cuisineId)?.id : undefined,
+      fitnessGain: Number.isFinite(p.fitnessGain) ? p.fitnessGain : 0,
+      knowledgeGain: Number.isFinite(p.knowledgeGain) ? p.knowledgeGain : 0.08,
+      funBonus: normalizeMoodBonus(p.funBonus),
+    };
+  }
+}
+
+function normFarmChore(c: FarmChore | undefined, from: number, until: number): FarmChore | undefined {
+  if (!c || (c.domain !== 'farm' && c.domain !== 'ranch')
+    || !Object.hasOwn(CHORE_LABELS[c.domain], c.op) || !Array.isArray(c.steps) || !c.steps.length) return;
+  const steps: FarmChore['steps'] = [];
+  let last = from;
+  for (const s of c.steps) {
+    if (!s || typeof s.targetId !== 'string' || !s.targetId || !Number.isFinite(s.doneAtMs)
+      || s.doneAtMs <= last || s.doneAtMs > until || typeof s.done !== 'boolean') return;
+    const payload = s.payload && typeof s.payload === 'object' && !Array.isArray(s.payload) ? s.payload : undefined;
+    steps.push({ targetId: s.targetId, label: String(s.label || s.targetId), doneAtMs: s.doneAtMs, done: s.done, payload });
+    last = s.doneAtMs;
+  }
+  if (last !== until) return;
+  const settled = steps.filter((s) => s.done).length;
+  return {
+    domain: c.domain, op: c.op, steps, totalCount: steps.length,
+    doneCount: Math.min(settled, Math.max(0, Math.floor(Number(c.doneCount) || 0))),
+    summaryLines: Array.isArray(c.summaryLines) ? c.summaryLines.filter((l) => typeof l === 'string') : [],
+  };
+}
+
 function normActivity(a: unknown, now: Date): ActiveTask | null {
   if (!a || typeof a !== 'object') return null;
   const o = a as Partial<ActiveTask>;
@@ -2472,6 +2543,9 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
   const u = Date.parse(String(o.until ?? ''));
   if (!Number.isFinite(f) || !Number.isFinite(u) || u <= f || f > now.getTime()) return null;
   if (o.kind !== 'act' && o.kind !== 'work') return null;
+  const pendingCraft = o.kind === 'act' ? normPendingCraft(o.pendingCraft, o.id) : undefined;
+  const farmChore = o.kind === 'act' && o.id === 'farm_chore' ? normFarmChore(o.farmChore, f, u) : undefined;
+  if ((o.pendingCraft && !pendingCraft) || (o.id === 'farm_chore' && !farmChore)) return null;
   const workStreetMods = o.kind === 'work' && o.workStreetMods ? normStreetMods(o.workStreetMods) : undefined;
   return {
     kind: o.kind,
@@ -2495,6 +2569,8 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
       ? { workMaterialPaid: Math.round(Number(o.workMaterialPaid)) }
       : {}),
     ...(workStreetMods && Object.keys(workStreetMods).length > 0 ? { workStreetMods } : {}),
+    ...(pendingCraft ? { pendingCraft } : {}),
+    ...(farmChore ? { farmChore } : {}),
     ...(o.certExam && typeof o.certExam === 'object' && typeof o.certExam.cert === 'string' && o.certExam.cert
       ? {
           certExam: {
@@ -2693,6 +2769,8 @@ export interface CompletedTask {
   errandEmployer?: string;
   loanGarnished?: LoanGarnishResult;
   outputItem?: WorkOutputItem;
+  cookedDish?: Pick<CookedDishItem, 'name' | 'qualityLabel'>;
+  choreSummary?: string;
   maintainPaid?: number;
   maintainKey?: string;
   maintainLabel?: string;
@@ -2737,6 +2815,8 @@ export interface AdvanceResult {
   sleptHours: number;
   /** 这一段时间里刚自然完成（或因缺钱停下）的活动/工作。 */
   completed: CompletedTask[];
+  /** 本次实际完成的切片。由世界层按切片时间入账，不等整批结束。 */
+  choreSteps?: Array<{ domain: FarmChore['domain']; op: string; targetId: string; label: string; at: number; paid: number }>;
   /** 农牧帮手本次追补代管汇总（如有雇佣且跨自然日）。 */
   helperRun?: HelperRunSummary | null;
   /** 贷款按日计息、到期扣款与逾期结算。 */
@@ -3417,6 +3497,152 @@ export interface WakeResult {
   reason: 'enough' | 'short' | 'hungry';
 }
 
+type ChoreStep = FarmChore['steps'][number];
+
+function needsFarmCare(plot: FarmPlot, op: string, now: Date): boolean {
+  const mature = Date.parse(plot.matureAt);
+  if (op === 'harvest') return mature <= now.getTime();
+  return mature > now.getTime() && (op === 'water' ? plot.wateredDay !== localDateKey(now) : !plot.fertilizer);
+}
+
+function needsRanchCare(pen: RanchPen, op: string, now: Date, explicit: boolean, feed?: SpecialFeedDef): boolean {
+  if (op === 'feed') return pen.fedDay !== localDateKey(now);
+  if (op === 'collect') return ranchPenView(pen, now).collectableQty > 0;
+  if (op === 'special_feed') return Boolean(feed?.groups.includes(pen.group) && (!pen.feed || pen.feed.expiresAtMs <= now.getTime()));
+  // 未指定栏位时只自动起塘，不能误收仍在产蛋奶或育珠的动物。
+  return Date.parse(pen.matureAt) <= now.getTime()
+    && (explicit || (pen.group === 'fish' && !findAnimal(pen.animalId)?.cycleHours));
+}
+
+/** 只固定本次照顾的目标及城邦加成。钱、物品、精力和经验都在各自的切片到点才变。 */
+export function beginFarmChore(
+  state: LifeState, domain: FarmChore['domain'], op: string, now: Date,
+  opts: { targetId?: string; item?: string; qty?: number; growMult?: number; yieldBonus?: number; fishYieldBonus?: number } = {},
+): { ok: boolean; text: string } {
+  if (isBusy(state, now)) return { ok: false, text: busyRefusal(state, now, '打理农牧场') };
+  const labels: Record<string, string> = CHORE_LABELS[domain];
+  if (!Object.hasOwn(labels, op)) return { ok: false, text: '没有这项农牧操作。' };
+  const action = labels[op];
+  const id = opts.targetId;
+  const qty = Math.max(1, Math.floor(Number(opts.qty) || 1));
+  const targets: Array<Pick<ChoreStep, 'targetId' | 'label' | 'payload'>> = [];
+  if (op === 'plant') {
+    const seed = findSeed(opts.item ?? '');
+    if (!seed) return { ok: false, text: `没认出种子「${opts.item ?? ''}」，请先查看种子单。` };
+    const cap = totalFarmSlots(state);
+    if (seed.needSpace && cap < 2) return { ok: false, text: `「${seed.name}」至少需要 2 块地。` };
+    if (state.farm.plots.length >= cap) return { ok: false, text: '菜地已经种满了，先收成或扩地吧。' };
+    for (let i = 0; i < Math.min(qty, cap - state.farm.plots.length); i++) {
+      targets.push({ targetId: `${seed.id}-${i}`, label: seed.name, payload: { seed: seed.id, growMult: opts.growMult } });
+    }
+  } else if (op === 'buy') {
+    const animal = findAnimal(opts.item ?? '');
+    if (!animal) return { ok: false, text: `没认出「${opts.item ?? ''}」，请先查看可养品类。` };
+    const free = totalRanchSlots(state)[animal.group] - state.ranch.pens.filter((p) => p.group === animal.group).length;
+    if (free <= 0) {
+      return { ok: false, text: `没有空闲的${ANIMAL_GROUP_LABEL[animal.group]}栏位可放养「${animal.name}」。` };
+    }
+    for (let i = 0; i < Math.min(qty, free); i++) {
+      targets.push({ targetId: `${animal.id}-${i}`, label: animal.name, payload: { animal: animal.id } });
+    }
+  } else if (domain === 'farm') {
+    const fert = op === 'fertilize' ? findFertilizer(opts.item || 'fert_compost') : undefined;
+    if (op === 'fertilize' && !fert) return { ok: false, text: `没认出肥料「${opts.item}」。` };
+    for (const p of state.farm.plots) {
+      if ((id && p.id !== id) || !needsFarmCare(p, op, now)) continue;
+      targets.push({ targetId: p.id, label: p.name, payload: { fertilizer: fert?.id, yieldBonus: opts.yieldBonus } });
+    }
+  } else {
+    const feed = op === 'special_feed' ? findSpecialFeed(opts.item || 'feed_grain_mix') : undefined;
+    if (op === 'special_feed' && !feed) return { ok: false, text: `没认出精料「${opts.item}」。` };
+    for (const p of state.ranch.pens) {
+      if ((id && p.id !== id) || !needsRanchCare(p, op, now, Boolean(id), feed ?? undefined)) continue;
+      targets.push({
+        targetId: p.id, label: op === 'collect' ? ranchPenView(p, now).collectProductName || p.name : p.name,
+        payload: { feed: feed?.id, yieldBonus: opts.yieldBonus, fishYieldBonus: opts.fishYieldBonus },
+      });
+    }
+  }
+  const count = targets.length;
+  const farm = domain === 'farm';
+  if (!count) return { ok: false, text: `当前没有需要${action}的${farm ? '菜地' : '栏位'}${id ? `（指定 ${id}）` : ''}。` };
+  const minutes = Math.min(60, count * (farm ? 5 : 8));
+  const steps = targets.map((t, i) => ({
+    ...t, done: false, doneAtMs: now.getTime() + Math.round(minutes * 60_000 * (i + 1) / count),
+  }));
+  const names = [...new Set(steps.map((s) => s.label))].join('、');
+  const label = `${action} ${count} ${farm ? '块菜地' : '栏'}（${names}）`;
+  state.activity = {
+    kind: 'act', id: 'farm_chore', label, from: now.toISOString(), minutes,
+    until: new Date(steps[count - 1]!.doneAtMs).toISOString(),
+    // 精力只按成功照料的目标扣，其余需求照常流逝。
+    perMin: {
+      food: -DECAY_PER_HOUR.food / 60, clean: -DECAY_PER_HOUR.clean / 60,
+      social: -DECAY_PER_HOUR.social / 60, fun: -DECAY_PER_HOUR.fun / 60,
+    },
+    farmChore: { domain, op, totalCount: count, doneCount: 0, steps, summaryLines: [] },
+  };
+  state.updatedAt = now.toISOString();
+  return { ok: true, text: `正在${label}，预计共 ${minutes} 分钟。每${farm ? '块' : '栏'}完成时才扣精力和用料，中途停下会保留已完成部分。` };
+}
+
+export function choreSummary(chore: FarmChore): string {
+  const unit = chore.domain === 'farm' ? '块' : '栏';
+  return `${chore.stopReason ?? ''}已照顾 ${chore.doneCount} ${unit}，未照顾 ${chore.totalCount - chore.doneCount} ${unit}保持原样。`;
+}
+
+function applyChoreStep(state: LifeState, chore: FarmChore, step: ChoreStep): { ok: boolean; reason?: string; paid?: number; skipped?: boolean } {
+  const { op, domain } = chore;
+  const { targetId: id, payload: p = {} } = step;
+  const now = new Date(step.doneAtMs);
+  // 面板或帮手可能已经处理了这一项。只跳过原目标，绝不改选另一块或重复收费。
+  if (domain === 'farm' && op !== 'plant') {
+    const plot = state.farm.plots.find((x) => x.id === id);
+    if (!plot || !needsFarmCare(plot, op, now)) return { ok: true, skipped: true };
+  } else if (domain === 'ranch' && op !== 'buy') {
+    const pen = state.ranch.pens.find((x) => x.id === id);
+    const feed = op === 'special_feed' ? findSpecialFeed(String(p.feed)) : undefined;
+    if (!pen || !needsRanchCare(pen, op, now, true, feed ?? undefined)) return { ok: true, skipped: true };
+  }
+  if (state.vitals.energy < 5) return { ok: false, reason: '精力不足，先休息一下吧。' };
+  switch (op) {
+    case 'plant': return applyPlant(state, String(p.seed ?? id), now, solarTermOf(now).name, { growMult: Number(p.growMult) || 1 });
+    case 'water': return applyWater(state, id, now);
+    case 'fertilize': return applyFertilizePlot(state, id, String(p.fertilizer), now);
+    case 'buy': return applyBuyAnimal(state, String(p.animal ?? id), now);
+    case 'feed': return applyFeedAnimal(state, id, now);
+    case 'special_feed': return applySpecialFeedPen(state, id, String(p.feed), now);
+    case 'collect': return applyCollectRanch(state, id, now, { yieldBonus: Number(p.yieldBonus) || 0 });
+    case 'harvest': return domain === 'farm'
+      ? applyHarvest(state, id, now, { yieldBonus: Number(p.yieldBonus) || 0 })
+      : applyHarvestRanch(state, id, now, { ranchYieldBonus: Number(p.yieldBonus) || 0, fishYieldBonus: Number(p.fishYieldBonus) || 0 });
+    default: return { ok: false, reason: '无法识别的农牧操作。' };
+  }
+}
+
+function advanceFarmChore(state: LifeState, chore: FarmChore, hi: number, receipts: NonNullable<AdvanceResult['choreSteps']>) {
+  for (const step of chore.steps) {
+    if (step.done) continue;
+    if (step.doneAtMs > hi) break;
+    const result = applyChoreStep(state, chore, step);
+    if (!result.ok) {
+      chore.stopReason = result.reason || '无法继续照料。';
+      return { at: step.doneAtMs, reason: chore.stopReason };
+    }
+    step.done = true;
+    if (result.skipped) {
+      chore.summaryLines.push(`${step.label}已无需照料，跳过。`);
+      continue;
+    }
+    // 浇水和普通喂食已在单目标操作内扣过 3 点。
+    if (chore.op !== 'water' && chore.op !== 'feed') state.vitals.energy -= 3;
+    chore.doneCount += 1;
+    const paid = result.paid ?? 0;
+    chore.summaryLines.push(`${step.label}已完成${paid ? `（${paid} 元）` : ''}。`);
+    receipts.push({ domain: chore.domain, op: chore.op, targetId: step.targetId, label: step.label, at: step.doneAtMs, paid });
+  }
+}
+
 /**
  * 推进到 `now`。
  *
@@ -3530,6 +3756,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
   let actHours = 0;
   const completed: CompletedTask[] = [];
+  const choreSteps: NonNullable<AdvanceResult['choreSteps']> = [];
   const workCaught: Condition[] = [];
   const actTask = state.activity && state.activity.id !== 'sleep' ? state.activity : null;
   if (actTask) {
@@ -3537,7 +3764,10 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     const aUntil = Date.parse(actTask.until);
     if (Number.isFinite(aFrom) && Number.isFinite(aUntil) && aUntil > aFrom) {
       const lo = Math.max(fromMs, aFrom);
-      const hi = Math.min(to, aUntil);
+      const choreStop = actTask.farmChore
+        ? advanceFarmChore(state, actTask.farmChore, Math.min(to, aUntil), choreSteps)
+        : undefined;
+      const hi = choreStop?.at ?? Math.min(to, aUntil);
       const segMins = Math.max(0, (hi - lo) / 60_000);
       actHours = Math.min(segMins / 60, Math.max(0, hours - sleepHours));
       const actualMins = actHours * 60;
@@ -3623,7 +3853,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
       const outOfEnergy = Boolean(actTask.certExam && state.vitals.energy <= 0);
       const isPackCraft = Boolean(
-        actTask.id === 'cook' && (actTask.label.includes('打包') || actTask.label.includes('工作台') || actTask.label.includes('入作品仓')),
+        actTask.pendingCraft || actTask.id === 'cook' && (actTask.label.includes('打包') || actTask.label.includes('工作台') || actTask.label.includes('入作品仓')),
       );
       const autoFinishFull = Boolean(
         actTask.kind === 'act'
@@ -3635,7 +3865,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         && to < aUntil,
       );
 
-      if (to >= aUntil || outOfCash || outOfEnergy || autoFinishFull) {
+      if (to >= aUntil || choreStop || outOfCash || outOfEnergy || autoFinishFull) {
         const endAt = new Date(hi);
         const totalPaid = actTask.costPaid ?? 0;
         if (actTask.kind === 'work') {
@@ -4004,6 +4234,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           let trainResult: CompletedTask['trainResult'] | undefined;
           let visitResult: CompletedTask['visitResult'] | undefined;
           let completedScene: string | undefined = actTask.scene;
+          let summary: string | undefined;
           if (outOfEnergy && actTask.certExam) {
             const ce = actTask.certExam;
             if (ce.price > 0) creditWallet(state, ce.price, 'own');
@@ -4114,6 +4345,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               sessionsLeft,
               pointsGained: res.pointsGained,
             };
+          } else if (actTask.farmChore) {
+            summary = choreSummary(actTask.farmChore);
+            remember(state, `${actTask.label}，${summary}`, endAt);
           } else if (!outOfCash && actTask.trainCourse) {
             const tc = actTask.trainCourse;
             const endMs = endAt.getTime();
@@ -4222,13 +4456,15 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             completedScene = finalScene;
             const sceneBit = finalScene ? `在${finalScene}` : '';
             const propBit = actDef?.props ? `（${actDef.props}）` : '';
+            const craft = actTask.pendingCraft;
+            const completion = craft && hi >= aUntil && !outOfCash ? finishPendingCraft(state, craft, endAt) : undefined;
             remember(
               state,
-              outOfCash
+              completion ?? (outOfCash
                 ? `钱花光了，「${actTask.label}」只好先停下来。`
                 : autoFinishFull
                   ? `「${actTask.label}」吃得饱饱的，顺手放下筷子收尾了。`
-                  : `${sceneBit}${actTask.label}了${propBit}。`,
+                  : `${sceneBit}${actTask.label}了${propBit}。`),
               endAt,
             );
           }
@@ -4247,8 +4483,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             ...(trainResult ? { trainResult } : {}),
             ...(visitResult ? { visitResult } : {}),
             ...(completedScene ? { scene: completedScene } : {}),
-            stoppedEarly: outOfCash || outOfEnergy,
-            reason: outOfCash ? '钱花光了' : (outOfEnergy ? '精力不足被迫中止' : undefined),
+            ...(summary ? { choreSummary: summary } : {}),
+            ...(actTask.pendingCraft?.kind === 'cooked_dish' && hi >= aUntil && !outOfCash
+              ? { cookedDish: actTask.pendingCraft.cookedDish } : {}),
+            stoppedEarly: Boolean(choreStop) || outOfCash || outOfEnergy,
+            reason: choreStop?.reason ?? (outOfCash ? '钱花光了' : (outOfEnergy ? '精力不足被迫中止' : undefined)),
           });
         }
         state.activity = null;
@@ -4748,12 +4987,24 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       caught.push(c);
     }
   }
-  if ((state.vitals.energy <= CRITICAL || has('exhausted') || has('overwork')) && !isAsleep(state, now) && !state.activity && state.vitals.food > CRITICAL) {
+  if ((state.vitals.energy <= CRITICAL || has('exhausted') || has('overwork')) && !isAsleep(state, now) && (!state.activity || state.activity.farmChore) && state.vitals.food > CRITICAL) {
     const herHour = new Date(to + (Number(ext?.tzOffsetMin) || 0) * 60_000).getHours();
     const isNightHour = herHour >= NIGHT_FROM_HOUR || herHour < 6;
     const isSoftTravelBlocked = ext?.phase === 'traveling'
       && (ext.modeId === 'walk' || ext.modeId === 'bike' || ext.modeId === 'motorcycle' || ext.modeId === 'scooter');
     if (isNightHour && !isSoftTravelBlocked) {
+      // 累垮入睡优先于农牧，前面已经结算到当前时刻。
+      if (state.activity?.farmChore) {
+        const cur = state.activity;
+        state.activity.farmChore.stopReason = '累得先停下了。';
+        const summary = choreSummary(state.activity.farmChore);
+        remember(state, summary, now);
+        completed.push({
+          kind: 'act', id: cur.id, label: cur.label, costPaid: 0, workEarned: 0,
+          stoppedEarly: true, reason: '累垮入睡', choreSummary: summary,
+        });
+        state.activity = null;
+      }
       const sleepMins = ACTS.sleep.minutes;
       const sleepUntilIso = new Date(to + sleepMins * 60_000).toISOString();
       const sleepScene = resolveActScene('sleep', ext ? {
@@ -4965,6 +5216,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     ...(ranchRentPaid > 0 ? { ranchRentPaid } : {}),
     ...(dlcSettlement && !dlcSettlement.skippedFrozen ? { dlcSettlement } : {}),
     woke, sleptHours: sleepHours, completed, helperRun, loanSettlement,
+    ...(choreSteps.length ? { choreSteps } : {}),
     ...(selfMeals.count > 0 ? { selfMeals } : {}),
     ...(certWarnings.length ? { certWarnings } : {}),
     ...(certRevoked.length ? { certRevoked } : {}),
@@ -5003,6 +5255,8 @@ export interface ActResult {
   workEarned?: number;
   /** 被打断的旧活动名称。 */
   interruptedLabel?: string;
+  interruptionNote?: string;
+  craftRefunded?: number;
   /** cancel/wake 内部 advance() 返回的推进结算（供外部继续处理一次性事实）。 */
   advanced?: AdvanceResult;
   /** cancel 早退结算工钱时被逾期贷款自动划扣的部分。 */
@@ -5414,6 +5668,15 @@ export function applyAct(
 
   /* 中途打断 / 早退（cancel）：在睡觉就等价 wake；在做别的就结算到此刻并挂惩罚。 */
   if (act.id === 'cancel') {
+    const before = state.activity;
+    const settled = before?.farmChore || before?.pendingCraft ? advance(state, now) : undefined;
+    if (settled && state.activity !== before) {
+      const result = settled.completed.find((c) => c.id === before?.id);
+      return {
+        ok: true, vitals: state.vitals, mood: null, cost: 0, cash: state.money.cash, advanced: settled,
+        interruptionNote: result?.choreSummary ?? '制作已经完工，成品已入仓。',
+      };
+    }
     if (!isBusy(state, now)) {
       return {
         ok: false,
@@ -5427,7 +5690,7 @@ export function applyAct(
     if (sleeping) {
       return applyAct(state, 'wake', now);
     }
-    const adv = advance(state, now);
+    const adv = settled ?? advance(state, now);
     const cur = state.activity;
     if (!cur) {
       return {
@@ -5447,7 +5710,23 @@ export function applyAct(
     let certRefunded: ActResult['certRefunded'] | undefined;
     let loanGarnished: LoanGarnishResult | undefined;
     let mood: Moodlet | null = null;
-    if (cur.kind === 'work') {
+    let interruptionNote: string | undefined;
+    let craftRefunded = 0;
+    if (cur.farmChore) {
+      interruptionNote = choreSummary(cur.farmChore);
+      remember(state, `停下了「${cur.label}」。${interruptionNote}`, now);
+    } else if (cur.pendingCraft) {
+      const p = cur.pendingCraft;
+      if (now.getTime() - Date.parse(cur.from) < 5 * 60_000) {
+        for (const item of p.refundItems ?? []) addPantryItem(state.pantry, item);
+        craftRefunded = p.refundCash ?? 0;
+        if (craftRefunded > 0) creditWallet(state, craftRefunded, 'own');
+        interruptionNote = `开工未满 5 分钟，原料与垫资 ${craftRefunded} 元已退还，启动精力不退，成品未入仓。`;
+      } else {
+        interruptionNote = '已开工满 5 分钟，原料、垫资和精力不退，成品未入仓。';
+      }
+      remember(state, `取消了「${p.label}」的制作。${interruptionNote}`, now);
+    } else if (cur.kind === 'work') {
       /* 上班早退/误接取消：不满 30 分钟白干但不锁当天出工名额（5 分钟内还退垫资）；满 30 分钟按完成比例打六折并占今日额度、不计工龄天数。 */
       if (doneMins >= 30) {
         const ratio = Math.min(1, doneMins / Math.max(1, cur.minutes));
@@ -5588,6 +5867,8 @@ export function applyAct(
       cash: state.money.cash,
       workEarned,
       interruptedLabel: cur.label,
+      ...(interruptionNote ? { interruptionNote } : {}),
+      ...(craftRefunded ? { craftRefunded } : {}),
       advanced: adv,
       ...(loanGarnished ? { loanGarnished } : {}),
       ...(releasedWorkSlot ? { releasedWorkSlot } : {}),

@@ -98,22 +98,23 @@ test('Bug #1：做饭/工作台/农牧/活动/打工均刷新并累积对应六�
   // 3) 做饭入库（+0.08）与工作台（+0.12）
   const progBeforeCook = s.knowledgeSystem.poolProgress;
   assert.equal(applyCookRecipe(s, 'roast_sweet_potato', 'store', t2).ok, true);
+  const cookedAt = new Date(s.activity.until);
+  advance(s, cookedAt);
   assert.ok(s.knowledgeSystem.poolProgress > progBeforeCook, '做饭应推进厨艺/池进度');
-  assert.equal(s.knowledgeSystem.lastActiveAtMs.cooking, t2.getTime());
+  assert.equal(s.knowledgeSystem.lastActiveAtMs.cooking, cookedAt.getTime());
   assert.equal(s.knowledgeSystem.lastDecayAtMs?.cooking, undefined);
 
   const progBeforeWb = s.knowledgeSystem.poolProgress;
-  /* 2026-12-11 起做饭会占时间 —— 这里测的是学识推进，把活动让开。 */
-  s.activity = null;
-  assert.equal(applyWorkbenchCraft(s, 'wb_calm_tea', 'store', t2).ok, true);
+  assert.equal(applyWorkbenchCraft(s, 'wb_calm_tea', 'store', cookedAt).ok, true);
+  const craftedAt = new Date(s.activity.until);
+  advance(s, craftedAt);
   assert.ok(s.knowledgeSystem.poolProgress > progBeforeWb, '工作台制作应推进学识池进度');
 
   // 4) 做手工/画画活动与打工收工也应刷新并推进（工作中的 knowPerMin 不得误刷 general）
   const progBeforeAct = s.knowledgeSystem.poolProgress;
-  s.activity = null;
-  const actRes = applyAct(s, 'paint', t2);
+  const actRes = applyAct(s, 'paint', craftedAt);
   assert.equal(actRes.ok, true);
-  const t3 = new Date(t2.getTime() + 90 * 60_000);
+  const t3 = new Date(craftedAt.getTime() + 90 * 60_000);
   advance(s, t3);
   assert.ok(s.knowledgeSystem.poolProgress > progBeforeAct, '画画收工应推进学识池进度');
   assert.equal(s.knowledgeSystem.lastActiveAtMs.art, t3.getTime());
