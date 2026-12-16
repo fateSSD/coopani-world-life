@@ -142,6 +142,8 @@ export interface WhaleState {
   acceptedShopGigs?: string[];
   /** 落盘失败但业务有效的鲸联券流水，等待分批刷盘；无数量上限。 */
   pendingLedger?: WhaleLedgerRecord[];
+  /** 0 鲸「初访鱼市引路」上次送达时刻（ms），独立 72h 冷却。 */
+  marketGuideAt?: number;
 }
 
 export type MarketCurrency = 'whale' | 'legacy';
@@ -158,6 +160,7 @@ export function normWhale(raw: unknown): WhaleState | undefined {
   if (!record(raw)) return undefined;
   const out: WhaleState = {};
   if (nat(raw.received)) out.received = raw.received;
+  if (nat(raw.marketGuideAt) && raw.marketGuideAt > 0) out.marketGuideAt = raw.marketGuideAt;
   if (str(raw.weekly) && /^whale_weekly:\d{4}-\d{2}$/.test(raw.weekly)) out.weekly = raw.weekly;
   const w = raw.window;
   if (record(w) && dayKey(w.day) && nat(w.last) && nat(w.count) && typeof w.stallId === 'string') {

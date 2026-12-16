@@ -13,6 +13,7 @@ import type {
   SeasonTag,
   WeatherCode,
 } from './bridge.ts';
+import { CITY_SPECIALTIES_EXTRA } from './town-specialties-extra.ts';
 
 export type SkillDomain =
   | 'cooking'
@@ -180,6 +181,7 @@ export const CITY_SPECIALTIES: readonly SpecialtyDef[] = [
 
   { id: 'town_osmanthus', city: '通用', category: 'tea_drink', name: '手筛干金桂花罐', price: 18, useMode: 'pantry', pantryId: 'chamomile', pantryKind: 'herb', stallCategory: 'produce', note: '居家常备桂花香料，可替代洋甘菊桂花入茶入点心。' },
   { id: 'town_bamboo_dry', city: '通用', category: 'pantry_dry', name: '水乡手晒春笋干', price: 20, useMode: 'pantry', pantryId: 'wild_rice_stem', pantryKind: 'veg', stallCategory: 'produce', note: '跨季替代脆茭白入锅，缓解反季缺料。' },
+  ...CITY_SPECIALTIES_EXTRA,
 ];
 
 export function findSpecialty(

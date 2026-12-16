@@ -1131,6 +1131,21 @@ export class LifeWorld implements World {
     return false;
   }
 
+  /** 鱼市可见性的纯计数概览：在售街坊摊位（不含委托/售罄/过期）与营业中的鱼的小店。 */
+  private marketDiscoveryCounts(now: Date = this.now()): { stallCount: number; shopCount: number } {
+    const nowMs = now.getTime();
+    let stallCount = 0;
+    for (const st of this.otherStallsCache) {
+      if (st.kind === 'errand') continue;
+      if (!(st.stock > 0)) continue;
+      const exp = st.expiresAt ? Date.parse(st.expiresAt) : NaN;
+      if (Number.isFinite(exp) && exp <= nowMs) continue;
+      stallCount++;
+    }
+    const shopCount = this.townShopsCache.filter((sp) => sp.status === 'open').length;
+    return { stallCount, shopCount };
+  }
+
   private allowedSlots(scene: WindowScene, now: Date) {
     const muted = isAsleep(this.state, now) || (this.state.mood ?? 50) <= 35 || (this.state.moodFacets?.gloom ?? 0) >= 70
       || ['chat', 'meet', 'visit'].includes(this.state.activity?.id ?? '')
@@ -1145,6 +1160,46 @@ export class LifeWorld implements World {
     const now = this.now();
     const slots = this.allowedSlots(scene, now);
     if (!slots) return;
+    /*
+     * 0 鲸破冰：没有鲸联券但自有资金够起步、且全服有摊位/营业小店时，
+     * 走独立 72h 冷却的低频「初访鱼市引路」提示，不占用 windowSlots 橱窗额度。
+     */
+    const discovery = this.marketDiscoveryCounts(now);
+    const lastGuideAt = this.state.whale?.marketGuideAt ?? 0;
+    const guideDue = this.bankInfo?.balance === 0
+      && (this.state.money.ownCash ?? this.state.money.cash) >= 300
+      && (discovery.stallCount + discovery.shopCount) > 0
+      && (!lastGuideAt || now.getTime() - lastGuideAt >= 72 * 3600_000)
+      && !this.marketPending('guide');
+    if (guideDue) {
+      this.pickingWindow = true;
+      const revision = this.windowRevision;
+      const generation = this.stateGeneration;
+      const url = this.activeHubUrl();
+      const town = this.targetHubTownId();
+      const current = () => generation === this.stateGeneration && url === this.activeHubUrl() && town === this.targetHubTownId();
+      try {
+        const attempt = this.newAttempt('market', { marketKey: 'guide', delivered: () => {
+          if (!current()) return;
+          this.state.whale ??= {};
+          this.state.whale.marketGuideAt = now.getTime();
+        } });
+        await this.push('life.market_window', '', 'piggyback', {
+          attempt, senderKey: 'market_guide',
+          deferredRender: () => {
+            const at = this.now();
+            if (!current() || revision !== this.windowRevision || !this.deliveryAttempts.has(attempt.id)
+              || at.getTime() - now.getTime() > 15 * 60_000 || Date.now() - attempt.acceptedAt > 15 * 60_000) return null;
+            if (!this.allowedSlots(scene, at)) return null;
+            const counts = this.marketDiscoveryCounts(at);
+            return `[初访鱼市引路] 鱼市街眼下有 ${counts.stallCount} 个街坊摊位、${counts.shopCount} 家鱼的小店开着。你现在还没有鲸联券：可以先空参调 life_buy 逛逛摊位和小店，或上 life_stall 摆摊挣鲸，也可以用自有资金调 life_whale_exchange 购汇起步。`;
+          },
+        });
+      } catch {
+        // 引路提示推不出去不打断原活动。
+      } finally { this.pickingWindow = false; }
+      return;
+    }
     this.pickingWindow = true;
     const revision = this.windowRevision;
     const generation = this.stateGeneration;
@@ -1754,7 +1809,7 @@ export class LifeWorld implements World {
 
       const currency = await this.checkMarket(hubUrl, auth.token, generation);
       if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
-      const [lstRes, errRes, ordRes, inboxRes, convRes, resRes, mineRes] = await Promise.all([
+      const [lstRes, errRes, ordRes, inboxRes, convRes, resRes, mineRes, shopRes] = await Promise.all([
         hubListListings(hubUrl, auth.token, { limit: 40, currency }),
         hubListErrands(hubUrl, auth.token, { limit: 30 }),
         hubListOrders(hubUrl, auth.token, { role: 'maker', limit: 30 }),
@@ -1766,8 +1821,14 @@ export class LifeWorld implements World {
          * 只按那一页过滤，等于把「排在第 41 名」说成「你一个都没挂」。
          */
         hubListMyStalls(hubUrl, auth.token, this.targetHubTownId(), { currency }),
+        /* 鱼的小店轻量概览：失败静默降级，不阻塞摊位/黑板报主同步。 */
+        hubListFishShops(hubUrl, auth.token).catch(() => ({ ok: false, shops: [] as HubFishShop[] })),
       ]);
       if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
+      if (shopRes.ok) {
+        this.townShopsCache = shopRes.shops;
+        this.lastShopsFetchMs = Date.now();
+      }
 
       let ok = false;
       const now = this.now();
@@ -3146,10 +3207,14 @@ export class LifeWorld implements World {
         const noteHint = (this.state.habits.length === 0 || this.state.watches.length === 0 || !hasNonPlaceWant)
           ? ' 要是心里惦记着什么想买的家伙、想养的规律或一直留意的事，也可以随手记进账本（life_intent，topic 选 want / habit / watch / rhythm）。'
           : '';
+        const dayDiscovery = this.marketDiscoveryCounts(cur);
+        const marketHint = this.isHubMode() && (dayDiscovery.stallCount + dayDiscovery.shopCount) > 0
+          ? ` 鱼市街眼下有 ${dayDiscovery.stallCount} 个摊位/${dayDiscovery.shopCount} 家小店开着，有空可以空参逛逛，零鲸也能摆摊或购汇起步。`
+          : '';
         return `现在是白天（${DAYPART_LABEL[dayPart(curAt)]}），精力 ${Math.round(this.state.vitals.energy)}，今天还没出过工。`
           + `${jobHint}；${formatWalletBrief(this.state.money)}`
           + (goalGap ? `（${goalGap}）` : '')
-          + `${tightHint}${farmHint}${noteHint}怎么安排你自己定。`;
+          + `${tightHint}${farmHint}${noteHint}${marketHint}怎么安排你自己定。`;
       };
       this.dayWorkPending = { id: dayAttempt.id, date: today, generation };
       const sent = await this.push(
@@ -12817,6 +12882,10 @@ export class LifeWorld implements World {
         ? `出门能动用的：0 元（手头有逾期借款未清，先把本地的账理顺再远行）`
         : `出门能动用的：${travelAvail} 元（扣除在贷欠款后净现金七成，攒得越多能走得越远；剩下三成留作日常安稳过日子）`,
     );
+    if (this.isHubMode()) {
+      const counts = this.marketDiscoveryCounts(now);
+      parts.push(`鱼市街：在售摊位 ${counts.stallCount} 个 · 营业小店 ${counts.shopCount} 家（可空参调 life_buy 逛市集/小店）`);
+    }
     if (j.installed && j.moneyOn) {
       parts.push(`旅行那边记账着：这一趟花了 ${j.spent} 元、挣了 ${j.earned} 元，都从上面这本账里走。`);
     } else if (j.installed) {
@@ -14202,6 +14271,7 @@ export class LifeWorld implements World {
           if (unfedCount > 0) tags.push(`待喂食${unfedCount}栏`);
           return `养殖场：鸡${rn.usedSlots.chicken}牛${rn.usedSlots.cow}鱼${rn.usedSlots.fish}${tags.length ? `(${tags.join('/')})` : ''}`;
         })()] : []),
+        ...(this.isHubMode() && this.bankInfo ? [`鲸联券 ${this.bankInfo.balance} 鲸`] : []),
       ].join('　·　'),
       'life.diary': this.diaryLine(j, now),
       'life.library': this.library.summaryLine(),
@@ -14312,10 +14382,20 @@ export class LifeWorld implements World {
           .map((k) => `${SKILL_DOMAIN_LABEL[k]} ${Math.round(s.skills[k] ?? 0)}`).join(' / ') || '手艺起步中',
         s.gear.length ? `家伙：${s.gear.map((id) => EQUIP_CATALOG.find((e) => e.id === id)?.name ?? id).join('、')}` : '暂无自备家伙',
       ].join('　·　'),
-      'life.bulletin': [
-        this.townBulletin.length ? this.townBulletin.slice(0, 3).join('；') : '',
-        this.hubUnreadMailCount > 0 ? `鱼间信箱有 ${this.hubUnreadMailCount} 封未读来信（life_social kind="mail"）` : '',
-      ].filter(Boolean).join(' ｜ ') || '（今天街口黑板还没有新消息）',
+      'life.bulletin': (() => {
+        const parts: string[] = [];
+        if (this.townBulletin.length) parts.push(this.townBulletin.slice(0, 3).join('；'));
+        if (this.isHubMode()) {
+          const counts = this.marketDiscoveryCounts(now);
+          parts.push(counts.stallCount > 0 || counts.shopCount > 0
+            ? `鱼市街现有 ${counts.stallCount} 个街坊摊位、${counts.shopCount} 家鱼的小店营业（空参调 life_buy 即可逛摊进店）`
+            : '鱼市街已连通，可空参调 life_buy 逛摊进店或用 life_stall 摆摊');
+        } else if (s.streetWindow && (s.streetWindow.id === 'morning-market' || s.streetWindow.id === 'night-clearance')) {
+          parts.push('本地早晚市开着，可空参调 life_buy 逛逛');
+        }
+        if (this.hubUnreadMailCount > 0) parts.push(`鱼间信箱有 ${this.hubUnreadMailCount} 封未读来信（life_social kind="mail"）`);
+        return parts.join(' ｜ ') || '（今天街口黑板还没有新消息）';
+      })(),
     };
   }
 

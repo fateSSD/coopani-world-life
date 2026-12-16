@@ -73,6 +73,7 @@ function setup(t) {
     if (path === '/v1/towns/beijing') return ok({ id: 'beijing', name: '北京', streets: ['前门'], buffs: {} });
     if (path === '/v1/towns') return ok({ towns: [{ id: 'beijing', name: '北京' }] });
     if (path === '/v1/core/catalog/snapshot') return ok({ version: 1, items: [], jobs: [] });
+    if (path === '/v1/shops') return ok({ shops: [] });
     state.bad.push(path);
     throw new Error('unexpected request');
   };
