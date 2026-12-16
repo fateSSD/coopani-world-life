@@ -471,7 +471,9 @@ export function applyRepayLoan(
       shortByCash: 0, wantedTotal: 0, reservedLivingCash: false,
     };
   }
-  const maxCash = Math.floor(state.money.cash);
+  /* 还贷只走自有资金：预算按 ownCash 算，避免总现金够却扣出 0 元误逾期（单 17）。 */
+  reconcileExternalCashMutation(state.money as MoneyState);
+  const maxCash = Math.floor(state.money.ownCash ?? state.money.cash);
   if (maxCash <= 0) {
     return {
       ok: false, reason: '手上没有现金，得先挣点钱才能还。',
@@ -579,6 +581,8 @@ export function settleLoansOnAdvance(
   const paidOff: LoanRecord[] = [];
 
   const open = activeLoans(state).sort((a, b) => a.dueDay.localeCompare(b.dueDay));
+  /* 到期自动还款也只能动自有资金：预算按 ownCash 算，零花不能替她背债（单 17）。 */
+  reconcileExternalCashMutation(state.money as MoneyState);
   for (const loan of open) {
     const remBefore = loanRemaining(loan);
     if (remBefore.principal > 0 && today > loan.lastAccruedDay) {
@@ -601,7 +605,7 @@ export function settleLoansOnAdvance(
         loan.interestCarry = 0;
         interestAccrued += 1;
       }
-      const availForDebt = Math.max(0, Math.floor(state.money.cash - LOAN_RESERVE_CASH));
+      const availForDebt = Math.max(0, Math.floor((state.money.ownCash ?? state.money.cash) - LOAN_RESERVE_CASH));
       const res = applyRepayChunkToLoan(state, loan, availForDebt, now);
       if (res.total > 0) {
         autoRepaidTotal += res.total;

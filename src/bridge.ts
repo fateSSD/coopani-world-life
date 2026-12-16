@@ -57,6 +57,8 @@ export interface JourneyView {
   toName: string;
   /** 文件多久没更新了（秒）。太大说明 journey 停了。 */
   staleSec: number;
+  /** 有有效 updatedAt 且已超过 JOURNEY_CLOCK_STALE_SEC —— 判定为断更 / 旅游已关。 */
+  clockStale: boolean;
   /**
    * 旅行那边记账开着没有（2026-11-17）。
    *
@@ -112,6 +114,13 @@ export interface JourneyView {
   outfit?: { hint: string; text: string; dateKey: string; updatedAt: string } | null;
 }
 
+/**
+ * journey 广播的鲜活阈值（秒）。超过它就算「旅游已经关了」——
+ * 残留的 journey-public.json 不再代表她此刻在哪、那边几点（单 17 / 项 5）。
+ * 只在快照确实带有效 updatedAt 时才判定断更，兼容旧单测只写 worldNow 的写法。
+ */
+export const JOURNEY_CLOCK_STALE_SEC = 600;
+
 const EMPTY_JOURNEY: JourneyView = {
   installed: false,
   phase: '',
@@ -122,6 +131,7 @@ const EMPTY_JOURNEY: JourneyView = {
   speed: 1,
   toName: '',
   staleSec: 0,
+  clockStale: false,
   moneyOn: false,
   spent: 0,
   earned: 0,
@@ -278,6 +288,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
 
   return {
     installed: true, phase, cityId, cityName, cityTz, worldNow, speed, toName, staleSec,
+    clockStale: Number.isFinite(at) && staleSec > JOURNEY_CLOCK_STALE_SEC,
     moneyOn: raw.money?.enabled === true,
     spent: Number.isFinite(spent) ? spent : 0,
     earned: Number.isFinite(earned) ? earned : 0,
@@ -686,10 +697,18 @@ export function dayPartOfHour(hour: number): DayPart {
   return 'night';
 }
 
-/** journey 的「现在」。读不到就用真实时间。 */
+/**
+ * journey 的「现在」。读不到、旅游没装或已断更就用本机真实时间（单 17 / 项 5）。
+ *
+ * 鲜活期内（0 < staleSec <= JOURNEY_CLOCK_STALE_SEC）把冻结的 worldNow 按失联时长
+ * 顺滑往前推，避免刚关旅游的前几分钟面板时钟卡住；旧快照没有 updatedAt 时
+ * staleSec = 0、clockStale = false，行为与旧实现逐位一致。
+ */
 export function herNow(j: JourneyView, real: Date = new Date()): Date {
   const t = Date.parse(j.worldNow);
-  return Number.isFinite(t) ? new Date(t) : real;
+  if (!j.installed || j.clockStale || !Number.isFinite(t)) return real;
+  if (j.staleSec > 0) return new Date(t + j.staleSec * 1000 * (j.speed || 1));
+  return new Date(t);
 }
 
 /**
@@ -724,6 +743,8 @@ export function tzOffsetMinutes(tz: string, at: Date = new Date()): number {
  * 拿不到城市时区（没装 journey / 老快照）就返回 0，与旧行为逐位一致。
  */
 export function journeyTzOffsetMin(j: JourneyView, at: Date = new Date()): number {
+  /* 旅游关了 / 断更：不再锁死海外时区，按本机时区算（单 17 / 项 5）。 */
+  if (!j.installed || j.clockStale) return 0;
   const hers = tzOffsetMinutes(j.cityTz, at);
   if (!hers) return 0;
   const here = -at.getTimezoneOffset();
@@ -733,6 +754,8 @@ export function journeyTzOffsetMin(j: JourneyView, at: Date = new Date()): numbe
 
 /** 她和真实时间差多少。倍速一开就必然不一样，提示词里要说得出来。 */
 export function clockGapHours(j: JourneyView, real: Date = new Date()): number {
+  /* 旅游关了 / 断更：不再报「钟比你慢 XX 小时」（单 17 / 项 5）。 */
+  if (!j.installed || j.clockStale) return 0;
   const t = Date.parse(j.worldNow);
   if (!Number.isFinite(t)) return 0;
   return (t - real.getTime()) / 3_600_000;

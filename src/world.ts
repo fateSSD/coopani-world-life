@@ -79,7 +79,7 @@ import {
   quoteNpcRawBuyback, recordNpcRawSale,
   isProduceItemName, resolveCanonicalStallCategory,
   clampRentMult, effectiveHomeMonthly, normalizeMoodBonus,
-  jobGate, localDateKey, noteVisit, quoteMove, readyGoals,
+  jobGate, localDateKey, nextHomeTier, noteVisit, quoteMove, readyGoals,
   isHouseboundSick, sickRefusal, formatSickTextForScene, applyUserCare, skillPayMultiplier, SICK_REST_IDS,
   DEFAULT_DAILY_GIFT_CAP, LOAN_PRODUCTS, LOAN_RESERVE_CASH,
   activeLoansTotalDue, applyBorrowLoan, applyRepayLoan, applyUserCashGift,
@@ -99,7 +99,7 @@ import {
   type JourneyView, type TownView, type TownStall, type TownDeal, type StreetMods, type StallEffects,
 } from './bridge.ts';
 import {
-  creditWallet, debitWallet, reconcileExternalCashMutation, resolveStayRefundSplit, resolveWalletRefund, round2, souvenirTripAllowanceRemaining,
+  creditWallet, debitWallet, formatWalletBrief, reconcileExternalCashMutation, resolveStayRefundSplit, resolveWalletRefund, round2, souvenirTripAllowanceRemaining,
   type WalletAccount,
 } from './wallet.ts';
 import {
@@ -903,9 +903,17 @@ export class LifeWorld implements World {
     }
     if (rentMult !== 1) {
       for (const g of this.state.goals) {
-        if (!g.done && g.id.startsWith('g-home-')) {
-          const t = g.id.slice('g-home-'.length) as HomeTier;
-          if (t in HOME_TIER_COST) {
+        if (!g.done && (g.id === 'g-home' || g.id.startsWith('g-home-'))) {
+          /*
+           * 老档的 g-home 没有档位后缀：优先按目标文案里写的档位认，
+           * 认不出再退回当前住处的上一档（单 17）。
+           */
+          const homeTierFromWhat = (Object.keys(HOME_TIER_COST) as HomeTier[])
+            .find((tier) => g.what.includes(HOME_TIER_LABEL[tier])) ?? null;
+          const t = (g.id === 'g-home'
+            ? (homeTierFromWhat ?? nextHomeTier(this.state.home.tier))
+            : g.id.slice('g-home-'.length)) as HomeTier | null;
+          if (t && t in HOME_TIER_COST) {
             const q = quoteMove(this.state, t, rentMult);
             if (g.need !== q.deposit) {
               g.need = q.deposit;
@@ -2446,8 +2454,10 @@ export class LifeWorld implements World {
       return { ok: false, reason: '未连接城服务器或 Hub v1' };
     }
     const quote = calcNeighborErrandQuote(pending.workPlots, pending.workPens, mode);
-    if (this.state.money.cash < quote.wage) {
-      return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${quote.wage}，手上只有 ${Math.round(this.state.money.cash)} 元。` };
+    reconcileExternalCashMutation(this.state.money);
+    const errandOwnCash = this.state.money.ownCash ?? this.state.money.cash;
+    if (errandOwnCash < quote.wage) {
+      return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${quote.wage}，自有资金只有 ${Math.round(errandOwnCash)} 元。` };
     }
     const myName = this.opts.botName || 'fish';
     let postedId = '';
@@ -3117,9 +3127,11 @@ export class LifeWorld implements World {
           this.forgetAttempt(dayAttempt);
           return null;
         }
+        /* 换家目标的差额只看自有资金，零花不算数（单 17）。 */
+        const ownCashForGoals = this.state.money.ownCash ?? this.state.money.cash;
         const goalGap = readyGoals(this.state).length === 0 && this.state.goals.length
-          ? this.state.goals.filter((g) => !g.done && g.need > this.state.money.cash)
-            .map((g) => `距「${g.what}」还差 ${g.need - this.state.money.cash} 元`).join('；')
+          ? this.state.goals.filter((g) => !g.done && g.need > ownCashForGoals)
+            .map((g) => `距「${g.what}」还差 ${g.need - ownCashForGoals} 元（自有资金）`).join('；')
           : '';
         const jobHint = this.state.job.what
           ? `上次做的是「${this.state.job.what}」（${this.state.job.daily} 元/天）`
@@ -3135,7 +3147,7 @@ export class LifeWorld implements World {
           ? ' 要是心里惦记着什么想买的家伙、想养的规律或一直留意的事，也可以随手记进账本（life_intent，topic 选 want / habit / watch / rhythm）。'
           : '';
         return `现在是白天（${DAYPART_LABEL[dayPart(curAt)]}），精力 ${Math.round(this.state.vitals.energy)}，今天还没出过工。`
-          + `${jobHint}；手上 ${cash} 元`
+          + `${jobHint}；${formatWalletBrief(this.state.money)}`
           + (goalGap ? `（${goalGap}）` : '')
           + `${tightHint}${farmHint}${noteHint}怎么安排你自己定。`;
       };
@@ -3536,9 +3548,9 @@ export class LifeWorld implements World {
 
         if (c.kind === 'work') {
           const earnBit = c.workEarned > 0
-            ? `入账 ${c.workEarned} 元（手头现有约 ${Math.round(this.state.money.cash)} 元）`
+            ? `入账 ${c.workEarned} 元（${formatWalletBrief(this.state.money)}）`
             : c.gradeKind === 'smash'
-              ? `这趟办砸了，一分钱工钱没拿到${(c.materialPaid ?? 0) > 0 ? `，开工前垫付的 ${c.materialPaid} 元成本费也没收回来` : ''}（手头现有约 ${Math.round(this.state.money.cash)} 元）`
+              ? `这趟办砸了，一分钱工钱没拿到${(c.materialPaid ?? 0) > 0 ? `，开工前垫付的 ${c.materialPaid} 元成本费也没收回来` : ''}（${formatWalletBrief(this.state.money)}）`
               : '这趟没挣到工钱';
           const gradeBit = c.stoppedEarly
             ? '中途停工了'
@@ -3895,7 +3907,7 @@ export class LifeWorld implements World {
     for (const g of readyGoals(this.state)) {
       const key = `goal:${g.id}`;
       if (this.state.nagged[key] === today || this.hasAttempt('goal', key)) continue;
-      const msg = `攒够了：「${g.what}」要的钱有了。手上 ${this.state.money.cash} 元，要 ${g.need} 元。`
+      const msg = `攒够了：「${g.what}」要的自有资金有了。${formatWalletBrief(this.state.money)}（目标是自有攒够 ${g.need} 元）。`
         + '搬不搬、什么时候搬，你自己看 —— 这只是一个数到齐了。';
       const attempt = this.newAttempt('goal', { nagKey: key, date: today });
       const sent = await this.push('life.goal', msg, 'debounce', { attempt });
@@ -3931,7 +3943,7 @@ export class LifeWorld implements World {
       const ls = loanSummary(this.state, now);
       await this.push(
         'life.loan',
-        `提醒一下，你在本城信用社还有逾期欠款共 ${ls.totalDue} 元未清（现在现金 ${Math.round(this.state.money.cash)} 元）。可随时调 \`life_finance(action="repay")\` 还一笔或全清。`,
+        `提醒一下，你在本城信用社还有逾期欠款共 ${ls.totalDue} 元未清（还贷只看自有资金：${formatWalletBrief(this.state.money)}）。可随时调 \`life_finance(action="repay")\` 还一笔或全清。`,
         'debounce',
       );
       if (generation !== this.stateGeneration) return;
@@ -4045,9 +4057,11 @@ export class LifeWorld implements World {
       const unwateredPlots = this.state.farm.plots
         .map((plot) => farmPlotView(plot, now))
         .filter((v) => !v.ready && !v.wateredToday);
+      /* 喂食走自有资金：零花够也不该提醒她去喂（单 17 / 项 2）。 */
+      const feedOwnCash = this.state.money.ownCash ?? this.state.money.cash;
       const unfedPens = this.state.ranch.pens
         .map((pen) => ({ pen, view: ranchPenView(pen, now) }))
-        .filter(({ view }) => !view.fedToday && this.state.money.cash >= view.feedCost);
+        .filter(({ view }) => !view.fedToday && feedOwnCash >= view.feedCost);
       if (unwateredPlots.length > 0 || unfedPens.length > 0) {
         const careSegs: string[] = [];
         if (unwateredPlots.length > 0) {
@@ -4740,7 +4754,7 @@ export class LifeWorld implements World {
     const allowScene = !policy || policy.scene === 'auto';
     const allowProps = !policy || policy.props === 'auto';
     const allowOutfit = !policy || policy.outfit === 'auto';
-    // 统一装配顺序：characters → outfits → scenes → props；超出体积/数量闸门时按此优先级保留。
+    // 统一装配顺序：characters → outfits → scenes → props；超过张数闸门时按此优先级保留。
     // 本地模块化提示词不再对服饰/场景/道具一刀切屏蔽（单 12 判据 2）。
     const picked: Array<{ path: string; id: string; label: string; isChar: boolean }> = [];
     const seenPath = new Set<string>();
@@ -4786,16 +4800,11 @@ export class LifeWorld implements World {
     const refLabels: string[] = [];
     const hashes: string[] = [];
     const dropped: string[] = [];
-    let totalBytes = 0;
     let hasCharacterRef = false;
     for (const item of picked.slice(0, maxImages)) {
       try {
+        /* 递图路径参考图大小无限制（单 17 / 项 3）：只守合法图片与各后端张数上限。 */
         const buf = readFileSync(item.path);
-        if (totalBytes + buf.length > 1_572_864) {
-          dropped.push(`${item.label}(超出1.5MiB上限)`);
-          continue;
-        }
-        totalBytes += buf.length;
         refs.push(`data:${mimeOf(item.path)};base64,${buf.toString('base64')}`);
         refIds.push(item.id);
         refLabels.push(item.label);
@@ -7179,7 +7188,7 @@ export class LifeWorld implements World {
         }
 
         return {
-          text: `干完了，挣了 ${r.earned} 元。手上现在 ${r.cash} 元。`
+          text: `干完了，挣了 ${r.earned} 元。当前${formatWalletBrief(this.state.money)}。`
             + `现在五条：${this.vitalsLine(r.vitals)}`,
         };
       },
@@ -7556,7 +7565,7 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
           this.broadcastLife(now);
           return {
-            text: `给家里添置了「${br.item!.name}」（${br.paid} 元，舒适度+${br.item!.comfort}，${br.placed ? '已直接摆到对应位置' : '暂存于仓库'}），手上剩 ${Math.round(br.cash)} 元。`,
+            text: `给家里添置了「${br.item!.name}」（${br.paid} 元自有资金，舒适度+${br.item!.comfort}，${br.placed ? '已直接摆到对应位置' : '暂存于仓库'}），当前${formatWalletBrief(this.state.money)}。`,
           };
         }
         if (action === 'place_home_item') {
@@ -7584,8 +7593,13 @@ export class LifeWorld implements World {
           const townsTxt = this.isHubMode() && this.hubTownsCache.length
             ? `\nHub 开放城市：${this.hubTownsCache.map((t) => `${t.name}(${t.id}，${t.residentCount}人)`).join('、')}`
             : wsCitiesTxt;
+          /* 查房时把各档押金与自有余额一次报清，零花不能算进换家钱（单 17）。 */
+          const tierQuotes = (Object.keys(HOME_TIER_COST) as HomeTier[])
+            .map((t) => `${HOME_TIER_LABEL[t]}押 ${quoteMove(this.state, t, this.currentRentMult()).deposit}`)
+            .join('、');
           return {
-            text: `当前住处档位：${curTier}，当前所在城市与街道：${this.town.name} · ${this.state.street || '未定'}。${streetDesc ? `\n本城街道：\n${streetDesc}` : ''}${townsTxt}`,
+            text: `当前住处档位：${curTier}，当前所在城市与街道：${this.town.name} · ${this.state.street || '未定'}。${streetDesc ? `\n本城街道：\n${streetDesc}` : ''}${townsTxt}`
+              + `\n换家押金（只走自有资金）：${tierQuotes}。当前${formatWalletBrief(this.state.money)}，零花严禁用来换家。`,
           };
         }
         const notes: string[] = [];
@@ -7625,7 +7639,7 @@ export class LifeWorld implements World {
             });
           }
           notes.push(
-            `住处换到了：${HOME_TIER_LABEL[r.from]} → ${HOME_TIER_LABEL[r.to]}（押了 ${r.deposit} 元，每月 ${this.state.home.monthly} 元，手上剩 ${r.cash} 元）。`,
+            `住处换到了：${HOME_TIER_LABEL[r.from]} → ${HOME_TIER_LABEL[r.to]}（押金 ${r.deposit} 元只走自有资金，每月 ${this.state.home.monthly} 元，当前${formatWalletBrief(this.state.money)}）。`,
           );
           if (r.from !== r.to) {
             this.maybeAutoLifePhoto({
@@ -10398,8 +10412,11 @@ export class LifeWorld implements World {
               boughtFreshFlag = Boolean(match.freshVeg || match.category === 'produce');
             } else {
               if (quantity !== 1) return { text: '旧城服每次只能买一份。' };
-              if (this.state.money.cash < match.price) {
-                return { text: `「${match.item}」要 ${match.price} 元，手上只有 ${this.state.money.cash} 元。` };
+              /* 远端摊位先扣库存再本地扣款：发请求前必须按自有资金预检，绝不吞货（单 17）。 */
+              reconcileExternalCashMutation(this.state.money);
+              const buyOwnCash = this.state.money.ownCash ?? this.state.money.cash;
+              if (buyOwnCash < match.price) {
+                return { text: `「${match.item}」要 ${match.price} 元，自有资金只有 ${Math.round(buyOwnCash)} 元（零花不能买摊货），未下单。` };
               }
               const buyerUid = readMeetUid(this.opts.dataDir);
               if (!buyerUid) {
@@ -12702,7 +12719,11 @@ export class LifeWorld implements World {
     const when = `${DAYPART_LABEL[dayPart(at)]}（当前时刻 ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}）`;
     parts.push(`时间：${when}`);
 
-    if (j.installed) {
+    /* 旅游已关 / 断更超 30 分钟：明确回退本地常驻住处与本机时钟（单 17 / 项 5）。 */
+    if (j.installed && j.staleSec > 1800) {
+      const walk = this.state.street ? ` · ${this.state.street}` : '';
+      parts.push(`位置：在${this.town.name}${walk}（常驻住处，本机时钟；旅行快照已断更，暂按本地过日子）。`);
+    } else if (j.installed) {
       const cruiseNote = isThemeCruiseJourney(j)
         ? `，乘坐「${j.seat || '主题远洋游轮'}」（一价全包，可调 life_act 去顶层泳池 swim、海上剧院 live_show、主题餐厅 feast、下午茶 tea、电玩街区 play）`
         : isRiverCruiseJourney(j)
@@ -12778,7 +12799,7 @@ export class LifeWorld implements World {
       : '手头还算宽裕，够挑顿好的犒劳自己或留着出门';
     const giftedTotal = Math.round(s.money.giftedTotal ?? 0);
     const giftPiece = giftedTotal > 0 ? ` / 他给 ${giftedTotal}` : '';
-    parts.push(`钱：手上 ${s.money.cash} 元（自己挣 ${s.money.earned}${giftPiece} / 花出 ${s.money.spent}；${moneyMood}）`);
+    parts.push(`钱：${formatWalletBrief(s.money)}（自己挣 ${s.money.earned}${giftPiece} / 花出 ${s.money.spent}；${moneyMood}）`);
     const ls = loanSummary(this.state, now);
     if (ls.active.length > 0 || ls.creditFrozen) {
       parts.push(
@@ -12802,12 +12823,14 @@ export class LifeWorld implements World {
       parts.push('旅行那边没记账 —— 这一趟是他请客，不花你的钱。');
     }
     if (s.goals.length) {
+      /* 目标进度只看自有资金，零花不算（单 17）。 */
+      const goalOwn = s.money.ownCash ?? s.money.cash;
       parts.push(`目标：${s.goals.map((g) => {
         if (g.done) return `${g.what}（已经做到了）`;
-        if (g.need > 0 && s.money.cash >= g.need) {
-          return `${g.what}（钱够了，还没办）`;
+        if (g.need > 0 && goalOwn >= g.need) {
+          return `${g.what}（自有资金够了，还没办）`;
         }
-        return `${g.what}（还差 ${Math.max(0, g.need - s.money.cash)}）`;
+        return `${g.what}（自有资金还差 ${Math.max(0, g.need - goalOwn)}）`;
       }).join('；')}`);
     }
 
@@ -14126,17 +14149,24 @@ export class LifeWorld implements World {
     const tripPlanNote = typeof j.upcomingTripDays === 'number'
       ? (j.upcomingTripDays <= 0 ? ' · 今日准备启程下一程' : ` · 距下次启程还有 ${j.upcomingTripDays} 天`)
       : '';
-    const whereText = j.installed
-      ? (effPhase === 'traveling'
-        ? `在去${j.destinationCity || j.toName || '下一站'}的路上（出发地 ${j.cityName || '不明'}${cruiseTip}）`
-        : effPhase === 'staying'
-          ? (j.onWay
-            ? `在${j.cityName || '外地'}（${j.onWay.what}，预计 ${j.onWay.arriveAt || '很快'} 到${tripPlanNote}）`
-            : j.atSpot
-              ? `在${j.cityName || '外地'}（正在${j.atSpot.name}${tripPlanNote}）`
-              : `在${j.cityName || '外地'}${tripPlanNote}`)
-          : effPhase === 'home' ? `在家${tripPlanNote}` : '位置不明')
-      : '';
+    /*
+     * 旅游已关 / 断更（staleSec > 1800）：不再说「位置不明 · 钟比你慢 XX 小时」，
+     * 直接回退本地常驻住处与本机时钟（单 17 / 项 5）。
+     */
+    const journeyStale = j.installed && j.staleSec > 1800;
+    const whereText = journeyStale
+      ? `在${this.town.name}（本机常驻住处，按本机时钟）`
+      : j.installed
+        ? (effPhase === 'traveling'
+          ? `在去${j.destinationCity || j.toName || '下一站'}的路上（出发地 ${j.cityName || '不明'}${cruiseTip}）`
+          : effPhase === 'staying'
+            ? (j.onWay
+              ? `在${j.cityName || '外地'}（${j.onWay.what}，预计 ${j.onWay.arriveAt || '很快'} 到${tripPlanNote}）`
+              : j.atSpot
+                ? `在${j.cityName || '外地'}（正在${j.atSpot.name}${tripPlanNote}）`
+                : `在${j.cityName || '外地'}${tripPlanNote}`)
+            : effPhase === 'home' ? `在家${tripPlanNote}` : '位置不明')
+        : '';
 
     return {
       'life.version': VERSION,
@@ -14154,7 +14184,7 @@ export class LifeWorld implements World {
       'life.who': [
         `做事：${s.job.what || '现在没在做事'}（${s.job.lastAt === localDateKey(now) ? '今天已出过工' : '今天还没出工'}）`,
         `住：${this.lodgingText(j)}　${HOME_TIER_LABEL[s.home.tier]}（${s.home.tenure === 'own' ? '买下的' : '租的'}）`,
-        `钱：手上 ${s.money.cash} 元（进 ${s.money.earned} / 出 ${s.money.spent}）`,
+        `钱：${formatWalletBrief(s.money)}（进 ${s.money.earned} / 出 ${s.money.spent}）`,
         `见识：${s.knowledge}`,
         (() => {
           const unwateredCount = s.farm.plots.filter((p) => !p.ready && !p.wateredToday).length;
@@ -14177,17 +14207,21 @@ export class LifeWorld implements World {
       'life.library': this.library.summaryLine(),
       'life.fitness': String(s.fitness),
       'life.goal': s.goals.length
-        ? s.goals.map((g) => {
-          if (g.done) return `${g.what}（已经做到了）`;
-          /*
-           * 攒够了的要**明说「够」**，不能还写「还差 0」。
-           * 「还差 0」读起来像没到，而「钱够了，还没办」才是她该做的那个判断的入口。
-           */
-          if (g.need > 0 && s.money.cash >= g.need) {
-            return `${g.what}（钱够了，还没办 —— 手上 ${s.money.cash}，要 ${g.need}）`;
-          }
-          return `${g.what}（还差 ${Math.max(0, g.need - s.money.cash)}）`;
-        }).join('；')
+        ? (() => {
+          /* 常驻目标行只看自有资金（单 17）。 */
+          const goalOwn = s.money.ownCash ?? s.money.cash;
+          return s.goals.map((g) => {
+            if (g.done) return `${g.what}（已经做到了）`;
+            /*
+             * 攒够了的要**明说「够」**，不能还写「还差 0」。
+             * 「还差 0」读起来像没到，而「钱够了，还没办」才是她该做的那个判断的入口。
+             */
+            if (g.need > 0 && goalOwn >= g.need) {
+              return `${g.what}（自有资金够了，还没办 —— 自有 ${Math.round(goalOwn)}，要 ${g.need}）`;
+            }
+            return `${g.what}（自有资金还差 ${Math.max(0, g.need - goalOwn)}）`;
+          }).join('；');
+        })()
         : '（还没给自己定目标）',
       'life.body': bodyText,
       'life.low': lowText,
@@ -16450,7 +16484,7 @@ export class LifeWorld implements World {
       this.broadcastLife(now);
       await this.push(
         'life.gift_cash',
-        `他刚刚发给你一笔 ${res.amount} 元零花钱${res.note ? `，附言：「${res.note}」` : ''}。怎么花全凭你自己的主意，现在手上共 ${Math.round(res.cash)} 元。`,
+        `他刚刚发给你一笔 ${res.amount} 元零花钱${res.note ? `，附言：「${res.note}」` : ''}。这笔进了零花钱账户，当前${formatWalletBrief(this.state.money)}。怎么花全凭你自己的主意，但零花严禁用来换家。`,
         'flush',
       );
       return {
@@ -16839,8 +16873,9 @@ export class LifeWorld implements World {
            * **花钱达成的目标，不能用「还剩多少钱」判进度。**
            */
           done: !!g.done,
-          left: g.done ? 0 : Math.max(0, g.need - this.state.money.cash),
-          ratio: g.done ? 1 : (g.need > 0 ? Math.min(1, this.state.money.cash / g.need) : 0),
+          /* 面板进度只看自有资金，零花不能凑数（单 17）。 */
+          left: g.done ? 0 : Math.max(0, g.need - (this.state.money.ownCash ?? this.state.money.cash)),
+          ratio: g.done ? 1 : (g.need > 0 ? Math.min(1, (this.state.money.ownCash ?? this.state.money.cash) / g.need) : 0),
         })),
         vitals: Object.fromEntries(
           (Object.keys(VITAL_LABEL) as VitalKey[])

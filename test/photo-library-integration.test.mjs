@@ -44,10 +44,10 @@ async function makeWorld(dir, extra = {}, host = makeHost()) {
 }
 
 /** 给内置种子条目挂一张最小合法 PNG，使参考图装配链路产生真实 data URL。 */
-function attachRef(world, category, id) {
+function attachRef(world, category, id, bytes = 2048) {
   const dir = join(world.library.rootDir, category, id);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'ref.png'), Buffer.alloc(2048, 7));
+  writeFileSync(join(dir, 'ref.png'), Buffer.alloc(bytes, 7));
   const file = join(dir, 'entry.json');
   const raw = JSON.parse(readFileSync(file, 'utf8'));
   raw.images = ['ref.png'];
@@ -111,7 +111,7 @@ describe('单 12：生图提示词与素材库重新整合（判据 1-4）', () 
     }
   });
 
-  it('判据 2：activeDoc.enabled=true 且三类图齐全时，collectLifeRefDataUrls 与 takeLifePhoto 均携带服饰/场景/道具且 ≤1.5MiB', async () => {
+  it('判据 2：activeDoc.enabled=true 且三类图齐全时，collectLifeRefDataUrls 与 takeLifePhoto 均携带服饰/场景/道具且 2MiB+ 大图不因体积丢弃', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'life-int-refs-'));
     try {
       const world = await makeWorld(dir);
@@ -121,7 +121,7 @@ describe('单 12：生图提示词与素材库重新整合（判据 1-4）', () 
         ['outfits', 'home-knit'],
         ['scenes', 'home-room'],
         ['props', 'coffee-book'],
-      ]) attachRef(world, cat, id);
+      ]) attachRef(world, cat, id, 2 * 1024 * 1024 + 1024);
 
       const direct = world.collectLifeRefDataUrls({
         character: world.library.matchCharacter('大肥鱼'),
@@ -135,7 +135,9 @@ describe('单 12：生图提示词与素材库重新整合（判据 1-4）', () 
       assert.ok(direct.refLabels.some((l) => l.includes('道具:手冲咖啡和书')), `缺道具参考图：${direct.refLabels}`);
       assert.equal(direct.hasCharacterRef, true);
       const total = direct.refs.reduce((n, r) => n + refBytes(r), 0);
-      assert.ok(total <= 1_572_864, `参考图总字节 ${total} 超过 1.5MiB`);
+      assert.equal(direct.refs.length, 4, `4 张 2MiB+ 参考图应全部进入 refs：${direct.refLabels}`);
+      assert.ok(total > 6 * 1024 * 1024, `参考图总字节 ${total} 应远超旧 1.5MiB 上限`);
+      assert.deepEqual(direct.dropped, [], `不得因字节大小丢弃参考图：${direct.dropped}`);
 
       const shot = await world.takeLifePhoto({
         previewing: true,

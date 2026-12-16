@@ -700,8 +700,9 @@ test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作
   sInit.home.tier = 'old';
   sInit.home.monthly = 1200; // 40 元/天
   sInit.money.ownCash = 100;
-  sInit.money.allowanceCash = 50;
-  sInit.money.cash = 150;
+  /* 离线 24h 会先按 basic_living 吃一顿 15 元零花（单 17）；给足 65 让 40 元日租仍整额走零花，保留下方原断言。 */
+  sInit.money.allowanceCash = 65;
+  sInit.money.cash = 165;
   const storePath = join(dir, 'life-state.json');
   writeFileSync(storePath, JSON.stringify({ ...sInit, updatedAt: new Date(t0.getTime() - 24 * 3_600_000).toISOString() }));
 

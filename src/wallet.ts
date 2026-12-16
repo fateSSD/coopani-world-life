@@ -156,6 +156,16 @@ export function reconcileExternalCashMutation(money: MoneyState): MoneyState {
   return money;
 }
 
+/**
+ * 给鱼报钱时统一拆清两笔账户，不再只说模糊的「手上 X 元」（单 17 / 项 2）。
+ * 老存档没双账户时把 cash 当自有、零花记 0；这里只读不 reconcile。
+ */
+export function formatWalletBrief(money: Partial<MoneyState> | null | undefined): string {
+  const own = Math.max(0, round2(money?.ownCash ?? money?.cash ?? 0));
+  const allow = Math.max(0, round2(money?.allowanceCash ?? 0));
+  return `自有 ${Math.round(own)} 元 · 零花 ${Math.round(allow)} 元`;
+}
+
 export function syncCashMirror(money: MoneyState): MoneyState {
   const own = Math.max(0, round2(money.ownCash ?? 0));
   const allow = Math.max(0, round2(money.allowanceCash ?? 0));

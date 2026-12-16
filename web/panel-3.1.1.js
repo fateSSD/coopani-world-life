@@ -2670,7 +2670,11 @@ const panels = {
           };
           const goalChips = (d.goals || []).map((g) => {
             if (g.done) return `${g.what}（已达成 ✓）`;
-            if (g.need > 0) return `${g.what}（${Math.round((d.money && d.money.cash) || 0)}/${g.need}）`;
+            if (g.need > 0) {
+              // 换家目标只看自有资金，零花不能凑数（单 17）
+              const own = Math.max(0, Math.round((d.money && (d.money.ownCash ?? d.money.cash)) || 0));
+              return `自有口径：${g.what}（${own}/${g.need}）`;
+            }
             return String(g.what || '').trim();
           }).filter(Boolean);
           const ownWants = (d.wants || []).map(intentText).filter(Boolean);

@@ -1944,6 +1944,8 @@ export function applyHireHelper(
   const plan = HELPER_PLANS[mode];
   const todayKey = fmtLocalDay(now);
   const prevMode = state.farmHelper.mode;
+  const prevHiredAt = state.farmHelper.hiredAt;
+  const prevDailyWage = state.farmHelper.dailyWage;
   const prevWagePaidToday = state.farmHelper.lastRunDay === todayKey ? state.farmHelper.dailyWage : 0;
 
   if (typeof opts.preferNeighbor === 'boolean') {
@@ -1981,13 +1983,16 @@ export function applyHireHelper(
     };
   }
 
+  /* 雇农牧帮手只走自有资金：零花不够也不能白嫖（单 17 / 项 2）。 */
+  reconcileExternalCashMutation(state.money);
+  const ownCash = state.money.ownCash ?? state.money.cash;
   let needToday = 0;
   if (pending.total > 0) {
     needToday = prevWagePaidToday > 0 ? Math.max(0, plan.dailyWage - prevWagePaidToday) : plan.dailyWage;
-  } else if (prevWagePaidToday === 0 && state.money.cash < plan.dailyWage) {
+  } else if (prevWagePaidToday === 0 && ownCash < plan.dailyWage) {
     return {
       ok: false,
-      reason: `请「${plan.label}」日薪 ${plan.dailyWage} 元（有未完成的活才扣钱），手上至少得备够第一天工钱。`,
+      reason: `请「${plan.label}」日薪 ${plan.dailyWage} 元（有未完成的活才扣钱），自有资金至少得备够第一天工钱。`,
       mode: prevMode,
       paid: 0,
       feedPaid: 0,
@@ -1996,10 +2001,10 @@ export function applyHireHelper(
     };
   }
 
-  if (needToday > 0 && state.money.cash < needToday) {
+  if (needToday > 0 && ownCash < needToday) {
     return {
       ok: false,
-      reason: `请「${plan.label}」今日需工钱 ${needToday} 元，手上只有 ${Math.round(state.money.cash)} 元。`,
+      reason: `请「${plan.label}」今日需工钱 ${needToday} 元，自有资金只有 ${Math.round(ownCash)} 元。`,
       mode: prevMode,
       paid: 0,
       feedPaid: 0,
@@ -2021,7 +2026,22 @@ export function applyHireHelper(
   if (pending.total > 0) {
     reconcileExternalCashMutation(state.money);
     if (prevWagePaidToday > 0 && needToday > 0) {
-      debitWallet(state, { amount: needToday, scope: 'own_only' });
+      const deb = debitWallet(state, { amount: needToday, scope: 'own_only' });
+      if (!deb.ok) {
+        /* 支付失败必须把刚挂上的雇佣状态原路退回，绝不允许白嫖帮手（单 17）。 */
+        state.farmHelper.mode = prevMode;
+        state.farmHelper.hiredAt = prevHiredAt;
+        state.farmHelper.dailyWage = prevDailyWage;
+        return {
+          ok: false,
+          reason: `请「${plan.label}」今日需自有资金 ${needToday} 元，扣款失败（缺 ${deb.shortfall} 元），未雇佣。`,
+          mode: prevMode,
+          paid: 0,
+          feedPaid: 0,
+          cash: state.money.cash,
+          summary: '',
+        };
+      }
       paid += needToday;
     }
     const step = runHelperTasksForDate(state, mode, now, { skipWage: prevWagePaidToday > 0 });

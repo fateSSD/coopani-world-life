@@ -1273,9 +1273,9 @@ function settleOfflineSelfMeals(
      */
     const estFood = beforeFood - DECAY_PER_HOUR.food * ((atMs - fromMs) / 3_600_000) + MEAL_FOOD * count;
     if (estFood >= 55) continue;
-    if (Math.max(0, Math.floor(state.money.cash)) < MEAL_PRICE) break;
-    state.money.cash -= MEAL_PRICE;
-    state.money.spent += MEAL_PRICE;
+    /* 离线吃饭是日常开销：先花零花钱，不够再动自有（单 17 / 项 2）。 */
+    const mealDeb = debitWallet(state, { amount: MEAL_PRICE, scope: 'basic_living' });
+    if (!mealDeb.ok) break;
     count += 1;
     paid += MEAL_PRICE;
   }
@@ -2109,7 +2109,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
      * 兜底目标不能一立下来就「已经攒够了」（例如开局 3000 元时立老小区 2400），
      * 否则刚上线目标就显示「钱够了」，失去攒钱动力。若当前现金已够下一档，顺延一档。
      */
-    while (target && money.cash >= HOME_TIER_COST[target] * MOVING_DEPOSIT_MONTHS) {
+    /* 换家押金只看自有资金，绝不能让零花钱把低档跳过去（单 17）。 */
+    reconcileExternalCashMutation(money);
+    while (target && (money.ownCash ?? money.cash) >= HOME_TIER_COST[target] * MOVING_DEPOSIT_MONTHS) {
       const higher = nextHomeTier(target);
       if (!higher) break;
       target = higher;
@@ -7826,7 +7828,9 @@ export function recentVisits(state: LifeState, now: Date, days = 7): number {
  * 调用方拿到结果后只该做一件事：**告诉她「攒够了」**，然后等她自己动。
  */
 export function readyGoals(state: LifeState): Goal[] {
-  return state.goals.filter((g) => !g.done && g.need > 0 && state.money.cash >= g.need);
+  /* 换家目标「攒够了」只看自有资金：零花钱不能触发假达标（单 17）。 */
+  const own = state.money.ownCash ?? state.money.cash;
+  return state.goals.filter((g) => !g.done && g.need > 0 && own >= g.need);
 }
 
 /**
@@ -7972,7 +7976,7 @@ export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult 
    * 这样加一档、改一次价，逻辑都不用动。
    */
   for (const g of state.goals) {
-    if (!g.done && g.id === 'g-home' && g.need >= q.deposit) {
+    if (!g.done && (g.id === 'g-home' || g.id.startsWith('g-home-')) && g.need >= q.deposit) {
       g.done = true;
       remember(state, `目标达成了：${g.what}。`, now);
     }
