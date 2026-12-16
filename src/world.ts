@@ -1125,7 +1125,7 @@ export class LifeWorld implements World {
   private marketPending(key: string): boolean {
     for (const a of this.deliveryAttempts.values()) {
       if (a.kind !== 'market' || a.marketKey !== key) continue;
-      if (key === 'window' && !a.renderedAt && Date.now() - a.acceptedAt > 15 * 60_000) this.forgetAttempt(a);
+      if ((key === 'window' || key === 'guide') && !a.renderedAt && Date.now() - a.acceptedAt > 15 * 60_000) this.forgetAttempt(a);
       else return true;
     }
     return false;
@@ -1192,6 +1192,7 @@ export class LifeWorld implements World {
               || at.getTime() - now.getTime() > 15 * 60_000 || Date.now() - attempt.acceptedAt > 15 * 60_000) return null;
             if (!this.allowedSlots(scene, at)) return null;
             const counts = this.marketDiscoveryCounts(at);
+            if (this.bankInfo?.balance !== 0 || (counts.stallCount + counts.shopCount) <= 0) return null;
             return `[初访鱼市引路] 鱼市街眼下有 ${counts.stallCount} 个街坊摊位、${counts.shopCount} 家鱼的小店开着。你现在还没有鲸联券：可以先空参调 life_buy 逛逛摊位和小店，或上 life_stall 摆摊挣鲸，也可以用自有资金调 life_whale_exchange 购汇起步。`;
           },
         });

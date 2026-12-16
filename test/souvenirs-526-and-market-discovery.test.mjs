@@ -330,3 +330,123 @@ test('单 18：Hub 鱼市可见性（refreshTownMarket / bulletin / who / status
     rmSync(offlineDir, { recursive: true, force: true });
   }
 });
+
+test('N1：guide 超 15 分钟未渲染自动回收，渲染期条件变化不再发引路并清理挂起', async (t) => {
+  const hubUrl = 'https://hub.example.test';
+  const townId = 'lanzhou-reedpond';
+  const now = new Date('2026-12-16T10:00:00+08:00');
+  const dirs = [];
+  const state = {
+    balance: 0,
+    shops: [{
+      id: 'shp_other_1', ownerPetId: 'other_pet', ownerName: '阿青', townId,
+      shopType: 'restaurant', shopTypeName: '小饭馆', sizeTier: 'small', maxSlots: 4,
+      name: '阿青暖汤小铺', status: 'open', starRating: 2, starExp: 10, visitCount: 3,
+      myStampCount: 0, isRegular: false,
+      items: [{
+        id: 'shi_item_1', shopId: 'shp_other_1', itemName: '桂花藕粉圆子羹',
+        itemKind: 'main_meal', quality: 'good', unitPrice: 22, stock: 3, buffSlot: 'main_meal',
+      }],
+    }],
+    listings: [{
+      id: 'lst_test_1', townId, townName: '兰州', sellerPetId: 'other_pet', sellerName: '阿青',
+      isMine: false, category: 'food', itemCode: null, isSpecialty: false,
+      itemName: '手工枣泥核桃糕', unitPrice: 21, stockTotal: 2, stockLeft: 2,
+      isCrossTown: false, estimatedShippingFee: 0, effects: {}, meta: { quality: 'good' },
+      createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
+    }],
+  };
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+  const ok = (data) => new Response(JSON.stringify({ ok: true, data }), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  });
+  globalThis.fetch = async (input) => {
+    const u = new URL(String(input));
+    const p = u.pathname;
+    if (p === '/v1/whale-bank/info') return ok(bankInfo(state.balance));
+    if (p === '/v1/shops') return ok({ shops: state.shops });
+    if (p === '/v1/market/listings') {
+      const mine = u.searchParams.get('mine') === '1';
+      const listings = mine ? [] : state.listings;
+      return ok({ buyerTownId: townId, total: listings.length, listings });
+    }
+    if (p === '/v1/errands' || p === '/v1/market/errands') return ok({ townId, errands: [] });
+    if (p === '/v1/market/orders') return ok({ orders: [] });
+    if (p === '/v1/inbox/sync') return ok({ events: [], nextAfterId: 0 });
+    if (p === '/v1/social/conversations') return ok({ conversations: [] });
+    if (p === `/v1/towns/${townId}/residents`) return ok({ residents: [] });
+    if (p === '/v1/whale-bank/window-pick') return ok({ whaleBalance: state.balance, minLocalPrice: null, card: null });
+    return ok({});
+  };
+  const makeWorld = async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'life-guide-n1-'));
+    dirs.push(dataDir);
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl, hubTownId: townId, weatherMode: 'builtin' },
+      dataDir, botName: '测试鱼', now: () => now,
+    });
+    world.ensureHubReady = async () => ({ petId: 'me', displayName: '测试鱼', token: 'tok' });
+    const host = silentHost();
+    world.host = host;
+    world.state.money.ownCash = 500;
+    world.state.money.allowanceCash = 200;
+    world.state.money.cash = 700;
+    world.state.job.lastAt = '';
+    await world.refreshTownMarket(world.stateGeneration);
+    assert.equal(world.bankInfo?.balance, 0);
+    return { world, host };
+  };
+  const guidesOf = (host) => host.deferred.filter((d) => d.senderKey === 'market_guide');
+
+  // 1) guide attempt 超过 15 分钟未渲染 → marketPending('guide') 自动回收
+  {
+    const { world, host } = await makeWorld();
+    await world.offerWindow('pre_study');
+    const first = guidesOf(host);
+    assert.equal(first.length, 1, '首次应触发初访鱼市引路');
+    const attemptId = first[0].meta?.lifeAttempt;
+    assert.ok(attemptId, '引路应带投递 attempt id');
+    const attempt = world.deliveryAttempts.get(attemptId);
+    assert.ok(attempt, '排队中的 guide attempt 应在 deliveryAttempts');
+    attempt.acceptedAt = Date.now() - 16 * 60_000;
+    assert.equal(world.marketPending('guide'), false, '超 15 分钟未渲染的 guide attempt 应被回收');
+    assert.equal(world.deliveryAttempts.has(attemptId), false, '过期 guide attempt 应被移除');
+    host.deferred.length = 0;
+    await world.offerWindow('pre_study');
+    const second = guidesOf(host);
+    assert.equal(second.length, 1, '回收后应可重新排队引路');
+    assert.notEqual(second[0].meta?.lifeAttempt, attemptId);
+  }
+
+  // 2) 渲染期已充值（balance !== 0）→ 不发引路且清理挂起项
+  {
+    const { world, host } = await makeWorld();
+    await world.offerWindow('pre_study');
+    const guide = guidesOf(host)[0];
+    assert.ok(guide, '应触发初访鱼市引路');
+    const attemptId = guide.meta.lifeAttempt;
+    assert.ok(world.deliveryAttempts.has(attemptId));
+    world.bankInfo.balance = 50;
+    assert.equal(guide.render(), null, '已充值后渲染期应放弃发送引路');
+    assert.equal(world.deliveryAttempts.has(attemptId), false, '放弃后应清理挂起 attempt');
+  }
+
+  // 3) 渲染期摊位与小店全空 → 不发引路且清理挂起项
+  {
+    const { world, host } = await makeWorld();
+    await world.offerWindow('pre_study');
+    const guide = guidesOf(host)[0];
+    assert.ok(guide, '应触发初访鱼市引路');
+    const attemptId = guide.meta.lifeAttempt;
+    assert.ok(world.deliveryAttempts.has(attemptId));
+    state.listings = [];
+    state.shops = [];
+    await world.refreshTownMarket(world.stateGeneration);
+    assert.equal(guide.render(), null, '摊位与小店全空后渲染期应放弃发送引路');
+    assert.equal(world.deliveryAttempts.has(attemptId), false, '放弃后应清理挂起 attempt');
+  }
+});
