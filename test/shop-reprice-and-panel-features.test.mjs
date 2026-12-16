@@ -21,7 +21,7 @@ import {
 } from '../src/rhythm.ts';
 import { hubUpdateFishShopItemPrice } from '../src/hub-client.ts';
 
-const panelSrc = readFileSync(new URL('../web/panel-3.1.0.js', import.meta.url), 'utf8');
+const panelSrc = readFileSync(new URL('../web/panel-3.1.1.js', import.meta.url), 'utf8');
 
 function mkDir(tag = 'life-reprice-') {
   return mkdtempSync(join(tmpdir(), tag));
@@ -278,7 +278,7 @@ test('判据2A 荣誉展示柜：未摆 baselineBonus=0 且面板显式提示；
     // 面板：未摆时显式提示；摆放后展品徽章齐全。
     const snap = await world.panelInvoke('home', 'snapshot', []);
     await withPanelDom(async (doc) => {
-      const panelMod = await import(`../web/panel-3.1.0.js?cab=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.1.1.js?cab=${Date.now()}`);
       const root = doc.createElement('div');
       doc.body.append(root);
       snap.uiV2 = unplaced;
@@ -357,7 +357,7 @@ test('判据2C 无头 DOM：6 个节律按钮一键点击切换并高亮', async
       return snap;
     };
     await withPanelDom(async (doc) => {
-      const panelMod = await import(`../web/panel-3.1.0.js?rhythm=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.1.1.js?rhythm=${Date.now()}`);
       const root = doc.createElement('div');
       doc.body.append(root);
       await panelMod.default.panels.extensions.mount({ root, language: 'zh', invoke: fakeInvoke, timeout: () => 0 });
@@ -465,6 +465,9 @@ test('判据2G 面板接线：改价 RPC、家具市场与 6 钮配置均已接�
     'repriceShopItem', '已调价', '🛋️ 家具市场', 'buyHomeItem', 'placeHomeItem',
     'setRhythmMode', '日常节律模式与创作配置', '自然随缘', '夜猫创作型',
     '✨ 总心情基线 +1（计入全柜 +5 上限）', '🔒 展柜锁定（禁摆摊/禁小店上架）',
+    '.v31-goods-row > .lf-row-main { grid-column: 1 / -1;',
+    '.v31-goods-row > .lf-muted { grid-column: 1 / -1;',
+    '.v31-goods-row > .lf-chips, .v31-goods-row > .v31-row-actions { grid-column: 1; justify-self: start;',
   ]) {
     assert.ok(panelSrc.includes(frag), `面板源码应包含「${frag}」`);
   }

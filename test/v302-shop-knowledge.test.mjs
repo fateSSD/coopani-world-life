@@ -91,7 +91,7 @@ test('2. 5 类商品效果摘要与面板新 UI 结构（独立小店子标签 /
   assert.match(gEffect, /夜色余韵|演出|克罗艾/);
 
   // B) 面板 HTML/JS 结构与 getMarket shopPickers 数据校验
-  const panelCode = readFileSync(new URL('../web/panel-3.1.0.js', import.meta.url), 'utf8');
+  const panelCode = readFileSync(new URL('../web/panel-3.1.1.js', import.meta.url), 'utf8');
   assert.match(panelCode, /id:\s*'shop',\s*label:\s*`🏪 鱼的小店/, '生计下应独立存在「小店」顶级子标签');
   assert.equal(panelCode.includes("placeholder: '上架商品名"), false, '面板不得再有自由输入「上架商品名」框');
   assert.match(panelCode, /createShopGig/, '面板应接入 Live House 驻唱创建入口');
