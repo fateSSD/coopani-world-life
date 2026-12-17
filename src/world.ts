@@ -10003,14 +10003,20 @@ export class LifeWorld implements World {
               costGroups.set(ck, arr);
             }
             const eligibleGroupList = Array.from(costGroups.values());
-            const reqQuality = typeof params.quality === 'string' && params.quality.trim()
-              ? marketQuality(params.quality.trim())
-              : undefined;
-            const matchedQualityGroup = reqQuality !== undefined
-              ? eligibleGroupList.find((arr) =>
-                  (arr[0]?.quality ?? '') === reqQuality
-                  && arr.reduce((s, p) => s + p.qty, 0) >= needQty)
-              : undefined;
+            const rawReqQuality = typeof params.quality === 'string' ? params.quality.trim() : undefined;
+            // 语义约束（B10）：
+            // - quality === ''（面板老档无品质行载荷）= 明确请求老档无品质批次，仅匹配 (p.quality ?? '') === '' 且够数的组；无老档组时兼容回落低档；
+            // - quality 缺省（undefined）= 未指定品质，按品质升序取首个够数批次；
+            // - quality 非空 = 显式品质，仅匹配同品质显式批次（不与老档空串混同），无匹配时回落低档。
+            const matchedQualityGroup = rawReqQuality === undefined
+              ? undefined
+              : rawReqQuality === ''
+                ? eligibleGroupList.find((arr) =>
+                    (arr[0]?.quality ?? '') === ''
+                    && arr.reduce((s, p) => s + p.qty, 0) >= needQty)
+                : eligibleGroupList.find((arr) =>
+                    (arr[0]?.quality ?? '') === marketQuality(rawReqQuality)
+                    && arr.reduce((s, p) => s + p.qty, 0) >= needQty);
             const eligiblePantry = matchedQualityGroup
               ?? [...eligibleGroupList]
                 .sort((a, b) => qualityRank(a[0]?.quality) - qualityRank(b[0]?.quality))

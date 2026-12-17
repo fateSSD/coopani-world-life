@@ -1526,3 +1526,48 @@ test('B9 老档无品质 + 显式 good 并存：选老档批次上架扣老档�
   assert.equal(panel.includes("quality: p.quality || 'good'"), false, '面板不得把老档无品质行伪造为 good');
   assert.ok(panel.includes("quality: p.quality || ''"), '面板老档行应传空品质由服务端兜底');
 });
+
+test('B10 legacy + common 混篮：老档行载荷 quality:\'\' 选老档组、显式 common 选 common 组、缺省按低档回落，均只扣所选批次', async () => {
+  for (const order of [['common', 'legacy'], ['legacy', 'common']]) {
+    for (const [payloadLabel, payloadQ] of [['面板老档行', ''], ['显式common行', 'common'], ['不传quality', undefined]]) {
+      const env = makeHubEnv({ shops: [stubShop([])] });
+      try {
+        await openStubShop(env);
+        for (const kind of order) {
+          addPantryItem(env.world.state.pantry, {
+            itemId: 'tomato', kind: 'veg', name: '沙瓤西红柿', qty: 2, freshVeg: true,
+            origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString(),
+            ...(kind === 'common' ? { quality: 'common', qualityLabel: '普通' } : {}),
+          });
+        }
+        const shop = {
+          op: 'item', item_kind: 'produce', stock: 2,
+          ...(payloadQ !== undefined ? { quality: payloadQ } : {}),
+        };
+        const tag = `篮序=${order.join('>')} × ${payloadLabel}`;
+        const r = await env.call('life_stall', { action: 'shop', item: '沙瓤西红柿', price: 8, shop });
+        assert.match(r.text, /摆进/, `${tag} 应成功上架：${r.text}`);
+        assert.equal(env.state.itemPosts.length, 1, tag);
+        const body = env.state.itemPosts[0].body;
+        // 预期选中批次：显式老档载荷恒选老档；显式 common 恒选 common；缺省按低档回落取储物篮先入组
+        const expectLegacy = payloadQ === '' ? true
+          : payloadQ === 'common' ? false
+            : order[0] === 'legacy';
+        const expectedQuality = expectLegacy ? undefined : 'common';
+        const expectedSrc = expectLegacy ? '' : 'common';
+        assert.equal(body.meta?.sourceQuality, expectedSrc, `${tag} sourceQuality 应为 ${JSON.stringify(expectedSrc)}`);
+        if (expectLegacy) {
+          assert.equal(marketQuality(body.quality), 'good', `${tag} 老档展示品质走 capQualityByTier 兜底 good`);
+        } else {
+          assert.equal(marketQuality(body.quality), 'common', `${tag} 显式 common 展示品质为 common`);
+        }
+        const left = env.world.state.pantry.filter((p) => p.itemId === 'tomato');
+        assert.equal(left.length, 1, `${tag} 应只扣所选批次、另一批完整保留`);
+        assert.equal(left[0].quality, expectLegacy ? 'common' : undefined, `${tag} 保留的应是另一批次`);
+        assert.equal(left[0].qty, 2, `${tag} 另一批次数量完整保留`);
+      } finally {
+        env.cleanup();
+      }
+    }
+  }
+});
