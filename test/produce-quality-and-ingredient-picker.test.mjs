@@ -1527,9 +1527,14 @@ test('B9 老档无品质 + 显式 good 并存：选老档批次上架扣老档�
   assert.ok(panel.includes("quality: p.quality || ''"), '面板老档行应传空品质由服务端兜底');
 });
 
-test('B10 legacy + common 混篮：老档行载荷 quality:\'\' 选老档组、显式 common 选 common 组、缺省按低档回落，均只扣所选批次', async () => {
+test('B10/B11 legacy + common 混篮：老档行载荷 quality:\'\' 选老档组、显式 common 选 common 组、缺省/无匹配品质按确定性低档回落（老档优先，与篮序无关）', async () => {
   for (const order of [['common', 'legacy'], ['legacy', 'common']]) {
-    for (const [payloadLabel, payloadQ] of [['面板老档行', ''], ['显式common行', 'common'], ['不传quality', undefined]]) {
+    for (const [payloadLabel, payloadQ] of [
+      ['面板老档行', ''],
+      ['显式common行', 'common'],
+      ['不传quality', undefined],
+      ['无匹配fine', 'fine'],
+    ]) {
       const env = makeHubEnv({ shops: [stubShop([])] });
       try {
         await openStubShop(env);
@@ -1549,11 +1554,8 @@ test('B10 legacy + common 混篮：老档行载荷 quality:\'\' 选老档组、�
         assert.match(r.text, /摆进/, `${tag} 应成功上架：${r.text}`);
         assert.equal(env.state.itemPosts.length, 1, tag);
         const body = env.state.itemPosts[0].body;
-        // 预期选中批次：显式老档载荷恒选老档；显式 common 恒选 common；缺省按低档回落取储物篮先入组
-        const expectLegacy = payloadQ === '' ? true
-          : payloadQ === 'common' ? false
-            : order[0] === 'legacy';
-        const expectedQuality = expectLegacy ? undefined : 'common';
+        // 预期选中批次：显式 common 恒选 common；老档载荷/缺省/无匹配品质均确定性回落老档（与篮序无关）
+        const expectLegacy = payloadQ !== 'common';
         const expectedSrc = expectLegacy ? '' : 'common';
         assert.equal(body.meta?.sourceQuality, expectedSrc, `${tag} sourceQuality 应为 ${JSON.stringify(expectedSrc)}`);
         if (expectLegacy) {

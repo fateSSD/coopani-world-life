@@ -10053,7 +10053,19 @@ export class LifeWorld implements World {
                     && arr.reduce((s, p) => s + p.qty, 0) >= needQty);
             const eligiblePantry = matchedQualityGroup
               ?? [...eligibleGroupList]
-                .sort((a, b) => qualityRank(a[0]?.quality) - qualityRank(b[0]?.quality))
+                // B11：回落排序的并列必须与储物篮插入顺序无关；qualityRank 对老档无品质组
+                // （quality===undefined）与显式 common 组同为 0，故加确定性次级键：
+                // 1) 老档无品质组固定优先于显式 common 组；2) 再按 origin 固定次序、单位成本升序。
+                .sort((a, b) => {
+                  const rankDiff = qualityRank(a[0]?.quality) - qualityRank(b[0]?.quality);
+                  if (rankDiff !== 0) return rankDiff;
+                  const legacyDiff = Number(a[0]?.quality !== undefined) - Number(b[0]?.quality !== undefined);
+                  if (legacyDiff !== 0) return legacyDiff;
+                  const originOrder: Record<string, number> = { 'home-grown': 0, ranch: 1, 'town-buy': 2, market: 3 };
+                  const originDiff = (originOrder[a[0]?.origin ?? ''] ?? 9) - (originOrder[b[0]?.origin ?? ''] ?? 9);
+                  if (originDiff !== 0) return originDiff;
+                  return Math.round(a[0]?.unitCost ?? 0) - Math.round(b[0]?.unitCost ?? 0);
+                })
                 .find((arr) => arr.reduce((s, p) => s + p.qty, 0) >= needQty);
             if (!eligiblePantry) {
               const totalAvail = matchedPantry.reduce((s, p) => s + p.qty, 0);
