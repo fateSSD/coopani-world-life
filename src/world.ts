@@ -2586,7 +2586,12 @@ export class LifeWorld implements World {
     }
     const trimmed = String(rawPick ?? '').trim();
     if (trimmed && isBusy(this.state, now)) {
-      return { text: busyRefusal(this.state, now, '去接邻里代管委托') };
+      const jErrand = readJourney(this.opts.dataDir, now);
+      return {
+        text: busyRefusal(this.state, now, '去接邻里代管委托', {
+          wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jErrand) : undefined,
+        }),
+      };
     }
     const inTrip = this.inJourneyTrip(this.journey);
     if (trimmed && inTrip) {
@@ -6353,7 +6358,11 @@ export class LifeWorld implements World {
 
     if (legacy.length) {
       const knownBefore = new Set(this.state.spendApplied);
-      const { settled, changed } = applySpend(this.state, legacy, now, { strictHome: spendStrictHome, journey: spendJourney });
+      const { settled, changed } = applySpend(this.state, legacy, now, {
+        strictHome: spendStrictHome,
+        journey: spendJourney,
+        wakeHm: jSpend && this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jSpend) : undefined,
+      });
       if (changed) anyChanged = true;
       /* 已经在判重表里的票（含终态被拒票）重读时仍写回执兜底，但不再算新结算/不置脏。 */
       const freshSettled = settled.filter((s) => !knownBefore.has(s.id));
@@ -7406,7 +7415,13 @@ export class LifeWorld implements World {
               }),
             };
           }
-          if (isBusy(this.state, now)) return { text: busyRefusal(this.state, now, '去串门') };
+          if (isBusy(this.state, now)) {
+            return {
+              text: busyRefusal(this.state, now, '去串门', {
+                wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+              }),
+            };
+          }
           const sickR = sickRefusal(this.state, now, '出门串门', this.inJourneyTrip(this.journey));
           if (sickR) return { text: sickR };
           if (this.state.vitals.energy < 8) {
@@ -7475,6 +7490,7 @@ export class LifeWorld implements World {
           isRealNeighbor: Boolean(hubTarget),
           inTrip: this.inJourneyTrip(this.journey),
           strictHome: this.isStrictlyAtHome(this.journey),
+          wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
         }, now);
         if (!r.ok) {
           if (pendingVisitId) abortHubVisit(this.state, pendingVisitId, () => this.hubVisitSave(), now);
@@ -7828,7 +7844,7 @@ export class LifeWorld implements World {
           this.broadcastLife(now);
           return { text: `今天已经出过工了，已先将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），明天可直接上新岗。` };
         }
-        const r = applyWork(this.state, resolvedWhat, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city, allJobs, this.isStrictlyAtHome(j));
+        const r = applyWork(this.state, resolvedWhat, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city, allJobs, this.isStrictlyAtHome(j), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined);
         if (!r.ok) {
           try { this.store.save(this.state); } catch { /* ignore */ }
           return { text: r.reason ?? '今天去不了。' };
@@ -7954,6 +7970,8 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
+        const j = readJourney(this.opts.dataDir, now);
+        this.journey = j;
         const certQ = String(args?.cert ?? '').trim();
         const rawAct = String(args?.action ?? '').trim().toLowerCase();
         const action = rawAct || (certQ ? 'exam' : 'list');
@@ -7971,7 +7989,7 @@ export class LifeWorld implements World {
           };
         }
         if (action === 'renew') {
-          const rr = applyRenewCert(this.state, String(args?.cert ?? ''), now);
+          const rr = applyRenewCert(this.state, String(args?.cert ?? ''), now, this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined);
           if (!rr.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
             return { text: rr.reason ?? '这次没续成。' };
@@ -7996,13 +8014,12 @@ export class LifeWorld implements World {
           this.broadcastLife(now);
           return { text: `线上续期「${rr.cert}」成功，扣自有资金 ${rr.paid} 元，手上剩 ${Math.round(rr.cash)} 元。` };
         }
-        const j = readJourney(this.opts.dataDir, now);
-        this.journey = j;
         const effPhase = this.effectiveJourneyPhase(j);
         const phase = effPhase === 'staying' || effPhase === 'traveling' ? effPhase : 'home';
         const r = applyCert(this.state, String(args?.cert ?? ''), now, undefined, {
           passBonus: Number(this.currentTownBuffs().cert_pass_bonus) || 0,
           phase,
+          wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
         });
         if (!r.ok) {
           try { this.store.save(this.state); } catch { /* ignore */ }
@@ -8051,7 +8068,8 @@ export class LifeWorld implements World {
       return { ok: false, reason: '未接入 Hub v1 多城总服，暂时不支持跨城迁居。' };
     }
     if (isBusy(this.state, now)) {
-      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城', { sleepPrefix: this.useSleepPrefix() }) };
+      const jTown = readJourney(this.opts.dataDir, now);
+      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城', { sleepPrefix: this.useSleepPrefix(), wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jTown) : undefined }) };
     }
     const sickR = sickRefusal(this.state, now, '迁居去另一座城', this.inJourneyTrip(this.journey));
     if (sickR) return { ok: false, reason: sickR };
@@ -8130,7 +8148,8 @@ export class LifeWorld implements World {
     now: Date,
   ): { ok: boolean; townName?: string; street?: string; reason?: string } {
     if (isBusy(this.state, now)) {
-      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城', { sleepPrefix: this.useSleepPrefix() }) };
+      const jTown = readJourney(this.opts.dataDir, now);
+      return { ok: false, reason: busyRefusal(this.state, now, '迁居去另一座城', { sleepPrefix: this.useSleepPrefix(), wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jTown) : undefined }) };
     }
     const sickR = sickRefusal(this.state, now, '迁居去另一座城', this.inJourneyTrip(this.journey));
     if (sickR) return { ok: false, reason: sickR };
@@ -8239,6 +8258,7 @@ export class LifeWorld implements World {
         const action = String(args?.action ?? '').trim();
         const itemQ = String(args?.item ?? '').trim();
         const roomQ = String(args?.room ?? '').trim();
+        const jMove = readJourney(this.opts.dataDir, now);
 
         if (action === 'home_catalog') {
           const wsCat = this.getWorkshopCatalog();
@@ -8348,7 +8368,7 @@ export class LifeWorld implements World {
           if (!(tier in HOME_TIER_COST)) {
             return { text: `没有「${tier}」这一档。能搬的：城中村 / 老小区 / 新小区 / 别墅区。` };
           }
-          const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey), this.isStrictlyAtHome(this.journey));
+          const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey), this.isStrictlyAtHome(this.journey), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jMove) : undefined);
           if (!r.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
             return { text: notes.length ? `${notes.join(' ')} ${r.reason ?? '换房档没成。'}` : (r.reason ?? '搬不了。') };
@@ -8379,7 +8399,7 @@ export class LifeWorld implements World {
         }
         if (street) {
           const sp = findStreetProfile(this.town, street);
-          const sr = applyStreetMove(this.state, street, this.town.streets, now, sp, this.inJourneyTrip(this.journey));
+          const sr = applyStreetMove(this.state, street, this.town.streets, now, sp, this.inJourneyTrip(this.journey), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jMove) : undefined);
           if (!sr.ok) {
             if (!notes.length) return { text: sr.reason ?? '没能搬去这条街。' };
             notes.push(sr.reason ?? '没能搬去这条街。');
@@ -8423,7 +8443,12 @@ export class LifeWorld implements World {
         await this.settleBeforeTool(now);
         /* 睡着或正在干别的事时出不了门。这条路不在 `applyAct` 里 —— 它自己改 vitals，得单独拦。 */
         if (isBusy(this.state, now)) {
-          return { text: busyRefusal(this.state, now, '出门走走') };
+          const jOut = readJourney(this.opts.dataDir, now);
+          return {
+            text: busyRefusal(this.state, now, '出门走走', {
+              wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jOut) : undefined,
+            }),
+          };
         }
         const sickR = sickRefusal(this.state, now, '出门逛街', this.inJourneyTrip(this.journey));
         if (sickR) return { text: sickR };
@@ -8800,6 +8825,7 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
+        const j = readJourney(this.opts.dataDir, now);
         const action = String(args?.action ?? '').trim();
         const what = String(args?.what ?? '').trim();
         if (action === 'list' || (!action && !what)) void this.offerWindow('pre_study');
@@ -8826,7 +8852,7 @@ export class LifeWorld implements World {
         }
         if (action === 'maintain' || /^(?:保养|检修|维护)(?:\s|$|[:：])/.test(what)) {
           const target = what.replace(/^(?:保养|检修|维护)[:：\s]*/, '').trim();
-          const mr = applyMaintainEquip(this.state, target, now, this.inJourneyTrip(this.journey));
+          const mr = applyMaintainEquip(this.state, target, now, this.inJourneyTrip(this.journey), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined);
           if (!mr.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
             return { text: mr.reason ?? '这次没保养成。' };
@@ -8886,6 +8912,7 @@ export class LifeWorld implements World {
           trainExpMult: Number(tbLearn.train_exp_mult) || 1,
           studyKnowMult: Number(tbLearn.study_know_mult) || 1,
           inTrip: this.inJourneyTrip(this.journey),
+          wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
         });
         if (!r.ok) {
           try { this.store.save(this.state); } catch { /* ignore */ }
@@ -9372,7 +9399,12 @@ export class LifeWorld implements World {
         return { ok: false, text: '还在外地旅途中，等回常驻城里再去 Live House 应征驻唱吧。' };
       }
       if (isBusy(this.state, now)) {
-        return { ok: false, text: busyRefusal(this.state, now, '应征 Live House 驻唱') };
+        return {
+          ok: false,
+          text: busyRefusal(this.state, now, '应征 Live House 驻唱', {
+            wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+          }),
+        };
       }
       const sickR = sickRefusal(this.state, now, '去 Live House 驻唱', false);
       if (sickR) return { ok: false, text: sickR };
@@ -11868,9 +11900,15 @@ export class LifeWorld implements World {
         await this.settleBeforeTool(now);
         const generation = this.stateGeneration;
         const cleared = () => ({ text: '生活档案刚刚被清理，这次旧购买操作已停止，未写入新档案。' });
-        if (isBusy(this.state, now)) return { text: busyRefusal(this.state, now, '去鱼市街') };
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
+        if (isBusy(this.state, now)) {
+          return {
+            text: busyRefusal(this.state, now, '去鱼市街', {
+              wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+            }),
+          };
+        }
         const settledCity = this.settledCityName(j);
         const action = String(args?.action ?? 'market').trim() || 'market';
         if (action === 'ad_board') return this.toolAdBoard(now, generation, j);
@@ -11897,6 +11935,7 @@ export class LifeWorld implements World {
           const sr = applyBuySpecialty(this.state, pick, settledCity, now, wsSpecs, {
             inTrip: rawInTrip,
             ...(rawInTrip && rawTripId ? { tripId: rawTripId } : {}),
+            wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
           });
           if (!sr.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
@@ -11924,7 +11963,7 @@ export class LifeWorld implements World {
 
         if (action === 'use_specialty') {
           const wsSpecs = this.getWorkshopCatalog().specialties;
-          const ur = applyUseSpecialty(this.state, pick, now, wsSpecs);
+          const ur = applyUseSpecialty(this.state, pick, now, wsSpecs, this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined);
           if (!ur.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
             return { text: ur.reason ?? '这会儿用不了手头的特产。' };
@@ -14147,7 +14186,11 @@ export class LifeWorld implements World {
         }
 
         if (isBusy(this.state, now)) {
-          return { text: busyRefusal(this.state, now, '打理菜园') };
+          return {
+            text: busyRefusal(this.state, now, '打理菜园', {
+              wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+            }),
+          };
         }
 
         if (action === 'hire') {
@@ -14321,6 +14364,7 @@ export class LifeWorld implements World {
             item: String((action === 'plant' ? args?.seed : args?.fertilizer) ?? '').trim(),
             growMult: Number(buffs.crop_grow_mult) || 1,
             yieldBonus: Number(buffs.crop_yield_bonus) || 0,
+            wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
           });
           if (result.ok) {
             this.saveDeliveredState();
@@ -14415,7 +14459,11 @@ export class LifeWorld implements World {
         }
 
         if (isBusy(this.state, now)) {
-          return { text: busyRefusal(this.state, now, '打理农牧场') };
+          return {
+            text: busyRefusal(this.state, now, '打理农牧场', {
+              wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+            }),
+          };
         }
 
         if (action === 'hire') {
@@ -14609,6 +14657,7 @@ export class LifeWorld implements World {
             item: String((action === 'buy' ? args?.animal : args?.feed_kind) ?? '').trim(),
             yieldBonus: Number(buffs.ranch_yield_bonus) || 0,
             fishYieldBonus: Number(buffs.fish_yield_bonus) || 0,
+            wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
           });
           if (result.ok) {
             this.saveDeliveredState();
@@ -16264,6 +16313,7 @@ export class LifeWorld implements World {
         const j = readJourney(this.opts.dataDir, now);
         const r = applyAttendCourse(this.state, String(args?.course_id ?? '').trim(), now, {
           inTrip: this.inJourneyTrip(j),
+          wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
         });
         if (!r.ok) return { text: r.reason ?? '这会儿上不了课。' };
         this.saveDeliveredState();
@@ -19120,7 +19170,8 @@ export class LifeWorld implements World {
         : (typeof raw === 'string' && !reqStreet ? raw.trim() : '');
       if (reqStreet && !reqTier) {
         const sp = findStreetProfile(this.town, reqStreet);
-        const sr = applyStreetMove(this.state, reqStreet, this.town.streets, now, sp, this.inJourneyTrip(this.journey));
+        const pj = readJourney(this.opts.dataDir, now);
+        const sr = applyStreetMove(this.state, reqStreet, this.town.streets, now, sp, this.inJourneyTrip(this.journey), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, pj) : undefined);
         if (sr.ok) {
           try { this.store.save(this.state); } catch { /* 下一帧再存 */ }
           this.broadcastLife(now);
@@ -19141,7 +19192,8 @@ export class LifeWorld implements World {
       if (!(tier in HOME_TIER_COST)) {
         return { ok: false, reason: `没有「${tier}」这一档。`, ...this.panelSnapshot(now) };
       }
-      const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey), this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
+      const pjMove = readJourney(this.opts.dataDir, now);
+      const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey), this.isStrictlyAtHome(pjMove), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, pjMove) : undefined);
       if (r.ok) {
         if (r.deposit > 0) {
           appendLedger(this.opts.dataDir, {

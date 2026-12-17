@@ -3399,6 +3399,8 @@ export function applyVisitNeighbor(
     inTrip?: boolean;
     /** 单 22 复验返修 R1：严格居家判定（非居家时居家家具/展柜心情加成归零）。 */
     strictHome?: boolean;
+    /** 单 28 复验返修 R1-残余：睡眠拒绝文案醒来钟点（按她的当地钟算好传入；缺省回退本机钟）。 */
+    wakeHm?: string;
   },
   now: Date = new Date(),
 ): {
@@ -3411,8 +3413,8 @@ export function applyVisitNeighbor(
   until?: string;
   todayCount?: number;
 } {
-  if (isAsleep(state, now)) return { ok: false, reason: asleepRefusal(state, now, '出门串门') };
-  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '去串门') };
+  if (isAsleep(state, now)) return { ok: false, reason: asleepRefusal(state, now, '出门串门', opts.wakeHm ? { wakeHm: opts.wakeHm } : undefined) };
+  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '去串门', opts.wakeHm ? { wakeHm: opts.wakeHm } : undefined) };
   const sickR = sickRefusal(state, now, '出门串门', opts.inTrip);
   if (sickR) return { ok: false, reason: sickR };
   if (state.vitals.energy < 8) {
@@ -3923,9 +3925,9 @@ function needsRanchCare(pen: RanchPen, op: string, now: Date, explicit: boolean,
 /** 只固定本次照顾的目标及城邦加成。钱、物品、精力和经验都在各自的切片到点才变。 */
 export function beginFarmChore(
   state: LifeState, domain: FarmChore['domain'], op: string, now: Date,
-  opts: { targetId?: string; item?: string; qty?: number; growMult?: number; yieldBonus?: number; fishYieldBonus?: number } = {},
+  opts: { targetId?: string; item?: string; qty?: number; growMult?: number; yieldBonus?: number; fishYieldBonus?: number; wakeHm?: string } = {},
 ): { ok: boolean; text: string } {
-  if (isBusy(state, now)) return { ok: false, text: busyRefusal(state, now, '打理农牧场') };
+  if (isBusy(state, now)) return { ok: false, text: busyRefusal(state, now, '打理农牧场', opts.wakeHm ? { wakeHm: opts.wakeHm } : undefined) };
   const labels: Record<string, string> = CHORE_LABELS[domain];
   if (!Object.hasOwn(labels, op)) return { ok: false, text: '没有这项农牧操作。' };
   const action = labels[op];
@@ -6349,7 +6351,7 @@ export function applyAct(
   if (act.id !== 'wake' && isBusy(state, now)) {
     return {
       ok: false,
-      reason: busyRefusal(state, now, act.label),
+      reason: busyRefusal(state, now, act.label, journey?.wakeHm ? { wakeHm: journey.wakeHm } : undefined),
       vitals: state.vitals,
       mood: null,
       cost: 0,
@@ -6866,11 +6868,12 @@ export function applyWork(
   currentCity = '兰州',
   extraJobs?: readonly JobDef[],
   strictHome?: boolean,
+  wakeHm?: string,
 ): WorkResult {
   if (isBusy(state, now)) {
     return {
       ok: false,
-      reason: busyRefusal(state, now, '出工'),
+      reason: busyRefusal(state, now, '出工', wakeHm ? { wakeHm } : undefined),
       earned: 0,
       cash: state.money.cash,
       vitals: state.vitals,
@@ -7424,12 +7427,12 @@ export function applyCert(
   name: string,
   now: Date,
   roll?: number,
-  opts?: { passBonus?: number; phase?: 'home' | 'staying' | 'traveling' },
+  opts?: { passBonus?: number; phase?: 'home' | 'staying' | 'traveling'; wakeHm?: string },
 ): CertResult {
   if (isBusy(state, now)) {
     return {
       ok: false,
-      reason: busyRefusal(state, now, '考证'),
+      reason: busyRefusal(state, now, '考证', opts?.wakeHm ? { wakeHm: opts.wakeHm } : undefined),
       paid: 0,
       cash: state.money.cash,
     };
@@ -7539,10 +7542,11 @@ export function applyRenewCert(
   state: LifeState,
   name: string,
   now: Date,
+  wakeHm?: string,
 ): CertResult {
   reconcileExternalCashMutation(state.money);
   if (isBusy(state, now)) {
-    return { ok: false, reason: busyRefusal(state, now, '续期证书'), paid: 0, cash: state.money.cash };
+    return { ok: false, reason: busyRefusal(state, now, '续期证书', wakeHm ? { wakeHm } : undefined), paid: 0, cash: state.money.cash };
   }
   const c = certOf(name);
   if (!c) {
@@ -7594,10 +7598,10 @@ export function applyLearn(
   state: LifeState,
   what: string,
   now: Date,
-  opts?: { equipPriceMult?: number; trainExpMult?: number; studyKnowMult?: number; inTrip?: boolean },
+  opts?: { equipPriceMult?: number; trainExpMult?: number; studyKnowMult?: number; inTrip?: boolean; wakeHm?: string },
 ): LearnResult {
   if (isBusy(state, now)) {
-    return { ok: false, reason: busyRefusal(state, now, '上课/添置家伙'), paid: 0, cash: state.money.cash };
+    return { ok: false, reason: busyRefusal(state, now, '上课/添置家伙', opts?.wakeHm ? { wakeHm: opts.wakeHm } : undefined), paid: 0, cash: state.money.cash };
   }
   const sickR = sickRefusal(state, now, '出门上课/添置家伙', opts?.inTrip);
   if (sickR) {
@@ -7717,8 +7721,9 @@ export function applyMaintainEquip(
   target: string,
   now: Date,
   inTrip?: boolean,
+  wakeHm?: string,
 ): MaintainEquipResult {
-  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '检修装备'), repaired: [], paid: 0, cash: state.money.cash };
+  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '检修装备', wakeHm ? { wakeHm } : undefined), repaired: [], paid: 0, cash: state.money.cash };
   const sickR = sickRefusal(state, now, '出门检修装备', inTrip);
   if (sickR) return { ok: false, reason: sickR, repaired: [], paid: 0, cash: state.money.cash };
 
@@ -7829,11 +7834,12 @@ export function applyBuySpecialty(
   currentCity: string,
   now: Date,
   extraSpecialties?: readonly SpecialtyDef[],
-  inTripOrOpts?: boolean | { inTrip?: boolean; tripId?: string },
+  inTripOrOpts?: boolean | { inTrip?: boolean; tripId?: string; wakeHm?: string },
 ): BuySpecialtyResult {
   const inTrip = typeof inTripOrOpts === 'boolean' ? inTripOrOpts : Boolean(inTripOrOpts?.inTrip);
   const tripIdRaw = typeof inTripOrOpts === 'object' && inTripOrOpts?.tripId ? String(inTripOrOpts.tripId).trim() : '';
-  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '买城里特产'), paid: 0, cash: state.money.cash };
+  const wakeHm = typeof inTripOrOpts === 'object' ? inTripOrOpts?.wakeHm : undefined;
+  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '买城里特产', wakeHm ? { wakeHm } : undefined), paid: 0, cash: state.money.cash };
   const sickR = sickRefusal(state, now, '出门买特产', inTrip);
   if (sickR) return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
 
@@ -8092,8 +8098,9 @@ export function applyUseSpecialty(
   what: string,
   now: Date,
   extraSpecialties?: readonly SpecialtyDef[],
+  wakeHm?: string,
 ): UseSpecialtyResult {
-  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '享用特产') };
+  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '享用特产', wakeHm ? { wakeHm } : undefined) };
 
   const bag = state.specialties ?? [];
   const q = String(what || '').trim();
@@ -8212,7 +8219,7 @@ export function applySpend(
   state: LifeState,
   reqs: readonly { id: string; at?: string; kind?: 'spend' | 'refund'; ref?: string; dateKey?: string; amount: number; note?: string; act?: 'nap' | 'wash'; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
   now: Date,
-  opts?: { strictHome?: boolean; journey?: ActJourneyContext },
+  opts?: { strictHome?: boolean; journey?: ActJourneyContext; wakeHm?: string },
 ): { settled: SpendSettle[]; changed: boolean } {
   const spendStrictHome = opts?.strictHome !== false;
   const done = new Set(state.spendApplied);
@@ -8252,7 +8259,7 @@ export function applySpend(
         continue;
       }
       if (isBusy(state, now)) {
-        const reason = busyRefusal(state, now, '小憩一会');
+        const reason = busyRefusal(state, now, '小憩一会', opts?.wakeHm ? { wakeHm: opts.wakeHm } : undefined);
         state.spendApplied.push(id);
         (state.spendRejectedReasons ??= {})[id] = reason;
         done.add(id);
@@ -8260,7 +8267,7 @@ export function applySpend(
         changed = true;
         continue;
       }
-      const ar = applyAct(state, 'nap', now, opts?.journey);
+      const ar = applyAct(state, 'nap', now, opts?.wakeHm ? { ...opts?.journey, wakeHm: opts.wakeHm } : opts?.journey);
       if (!ar.ok) {
         const reason = ar.reason ?? '小憩一会没能开始。';
         state.spendApplied.push(id);
@@ -8614,12 +8621,12 @@ export interface MoveResult {
  * `tenure` 不变。买房是另一件事（要一次付两年租金当房价），一期不做 ——
  * 半做的话会出现「她买了房，但我们没算过房价和月供」这种半截状态。
  */
-export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult = 1, inTrip?: boolean, strictHome?: boolean): MoveResult {
+export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult = 1, inTrip?: boolean, strictHome?: boolean, wakeHm?: string): MoveResult {
   reconcileExternalCashMutation(state.money);
   if (isBusy(state, now)) {
     return {
       ok: false,
-      reason: busyRefusal(state, now, '搬家'),
+      reason: busyRefusal(state, now, '搬家', wakeHm ? { wakeHm } : undefined),
       from: state.home.tier, to: tier, deposit: 0, cash: state.money.cash,
     };
   }
@@ -8700,11 +8707,12 @@ export function applyStreetMove(
   now: Date,
   profile?: StreetProfile | null,
   inTrip?: boolean,
+  wakeHm?: string,
 ): StreetMoveResult {
   const target = String(street || '').trim();
   const from = state.street || state.home.street || '';
   if (isBusy(state, now)) {
-    return { ok: false, reason: busyRefusal(state, now, '换条街搬家'), from, to: target };
+    return { ok: false, reason: busyRefusal(state, now, '换条街搬家', wakeHm ? { wakeHm } : undefined), from, to: target };
   }
   const sickR = sickRefusal(state, now, '出门换街搬家', inTrip);
   if (sickR) {
@@ -9429,7 +9437,7 @@ export function applyAttendCourse(
   state: LifeState,
   courseIdOrDomain: string,
   now: Date,
-  opts?: { inTrip?: boolean },
+  opts?: { inTrip?: boolean; wakeHm?: string },
 ): {
   ok: boolean;
   reason?: string;
@@ -9442,7 +9450,7 @@ export function applyAttendCourse(
   pointsGained?: number;
 } {
   if (isBusy(state, now)) {
-    return { ok: false, reason: busyRefusal(state, now, '去上课') };
+    return { ok: false, reason: busyRefusal(state, now, '去上课', opts?.wakeHm ? { wakeHm: opts.wakeHm } : undefined) };
   }
   const nowMs = now.getTime();
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);

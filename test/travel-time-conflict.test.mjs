@@ -670,3 +670,88 @@ test('单28-10：断更 / 未装 / 无 cityTz 时回执与睡眠钟回退本机�
     }
   }
 });
+
+test('单28-11：LA 睡着拒绝文案全部走当地钟（work/growth/move/buy），断更/未装回退本机', async () => {
+  const now = new Date('2026-12-17T07:00:00.000Z');
+  const hostWake = hostHm(now.getTime() + 8 * 3_600_000);
+
+  // 1) LA staying：当地 23:00 睡下 → 醒来是当地次日 07:00（主机北京 23:00）
+  {
+    const dir = mkDir('life-s28-r1-refusal-la-');
+    try {
+      writeJourney(dir, snapshotShape({
+        tz: 'America/Los_Angeles',
+        worldNow: '2026-12-17T07:00:00.000Z',
+        updatedAt: now.toISOString(),
+        id: 'losangeles', name: '洛杉矶',
+      }));
+      await withWorld(dir, now, async (world) => {
+        const tools = new Map(world.tools().map((t) => [t.name, t]));
+        const sleep = await tools.get('life_act').handler({ kind: 'sleep' });
+        assert.match(sleep.text, /大约 07:00/, sleep.text);
+        assert.equal(world.state.asleepUntil, '2026-12-17T15:00:00.000Z');
+
+        const eat = await tools.get('life_act').handler({ kind: 'eat' });
+        assert.match(eat.text, /约 07:00 醒/, eat.text);
+        assert.doesNotMatch(eat.text, /约 23:00 醒/, eat.text);
+
+        const checks = [
+          ['life_work', { what: '搬货' }],
+          ['life_growth', { kind: 'cert', action: 'exam', cert: '健康证' }],
+          ['life_growth', { kind: 'cert', action: 'renew', cert: '健康证' }],
+          ['life_growth', { kind: 'attend', course_id: 'music' }],
+          ['life_growth', { kind: 'learn', what: '家常菜入门' }],
+          ['life_move', { tier: 'new' }],
+          ['life_buy', {}],
+        ];
+        for (const [name, args] of checks) {
+          const res = await tools.get(name).handler(args);
+          const text = String(res?.text ?? res?.reason ?? '');
+          assert.ok(text.includes('约 07:00 醒'), `${name} ${JSON.stringify(args)} -> ${text}`);
+          assert.doesNotMatch(text, /约 23:00 醒/, `${name} ${JSON.stringify(args)} -> ${text}`);
+        }
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 2) 断更：即使快照写着 LA，也回退本机钟
+  {
+    const dir = mkDir('life-s28-r1-refusal-stale-');
+    try {
+      writeJourney(dir, snapshotShape({
+        tz: 'America/Los_Angeles',
+        worldNow: '2026-12-10T03:15:00.000Z',
+        updatedAt: new Date(now.getTime() - (JOURNEY_CLOCK_STALE_SEC + 60) * 1000).toISOString(),
+        id: 'losangeles', name: '洛杉矶',
+      }));
+      await withWorld(dir, now, async (world) => {
+        const tools = new Map(world.tools().map((t) => [t.name, t]));
+        await tools.get('life_act').handler({ kind: 'sleep' });
+        const work = await tools.get('life_work').handler({ what: '搬货' });
+        assert.ok(String(work.text).includes(`约 ${hostWake} 醒`), work.text);
+        const exam = await tools.get('life_growth').handler({ kind: 'cert', action: 'exam', cert: '健康证' });
+        assert.ok(String(exam.text).includes(`约 ${hostWake} 醒`), exam.text);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 3) 未装 journey：回退本机钟
+  {
+    const dir = mkDir('life-s28-r1-refusal-none-');
+    try {
+      await withWorld(dir, now, async (world) => {
+        const tools = new Map(world.tools().map((t) => [t.name, t]));
+        await tools.get('life_act').handler({ kind: 'sleep' });
+        const work = await tools.get('life_work').handler({ what: '搬货' });
+        assert.ok(String(work.text).includes(`约 ${hostWake} 醒`), work.text);
+        assert.doesNotMatch(String(work.text), /约 07:00 醒/, work.text);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
