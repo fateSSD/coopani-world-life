@@ -905,6 +905,8 @@ export interface SpendRequest {
   dateKey?: string;
   amount: number;
   note: string;
+  /** 单 26：启动 life 侧的读条活动（amount=0），白名单只认 nap/wash。 */
+  act?: 'nap' | 'wash';
   vitalsDelta?: VitalDeltaMap;
   fitnessDelta?: number;
   moodlet?: SpendMoodlet;
@@ -963,7 +965,8 @@ export function readSpendRequests(dataDir: string): SpendRequest[] {
         ? Math.max(-20, Math.min(20, fitnessRaw))
         : undefined;
       const moodlet = parseSpendMoodlet(raw?.moodlet);
-      const hasEffect = Boolean(vitalsDelta || fitnessDelta || moodlet);
+      const act = raw?.act === 'nap' || raw?.act === 'wash' ? raw.act as 'nap' | 'wash' : undefined;
+      const hasEffect = Boolean(vitalsDelta || fitnessDelta || moodlet || act);
       if (!Number.isFinite(amount) || amount < 0 || (amount === 0 && !hasEffect)) {
         /* 读得出来但数不对且没有任何状态效果：标 invalid，调用方按 rejected 回。 */
         out.push({ id, at: '', amount: 0, note: '看不懂这一笔', invalid: true });
@@ -977,6 +980,7 @@ export function readSpendRequests(dataDir: string): SpendRequest[] {
         ...(typeof raw?.dateKey === 'string' && raw.dateKey.trim() ? { dateKey: raw.dateKey.trim().slice(0, 16) } : {}),
         amount,
         note: typeof raw?.note === 'string' ? raw.note.slice(0, 60) : '',
+        ...(act ? { act } : {}),
         ...(vitalsDelta ? { vitalsDelta } : {}),
         ...(fitnessDelta ? { fitnessDelta } : {}),
         ...(moodlet ? { moodlet } : {}),

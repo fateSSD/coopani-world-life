@@ -6326,9 +6326,27 @@ export class LifeWorld implements World {
     let anyChanged = false;
     const jSpend = legacy.length ? readJourney(this.opts.dataDir, now) : null;
     const spendStrictHome = legacy.length && jSpend ? this.isStrictlyAtHome(jSpend) : true;
+    const effSpendPhase = jSpend ? this.effectiveJourneyPhase(jSpend) : '';
+    const spendCityName = jSpend && (effSpendPhase === 'staying' || effSpendPhase === 'traveling') && jSpend.cityName.trim()
+      ? jSpend.cityName.trim()
+      : this.town.name;
+    const spendJourney = jSpend
+      ? {
+          phase: effSpendPhase,
+          strictHome: spendStrictHome,
+          toName: jSpend.toName,
+          cityName: spendCityName,
+          modeId: jSpend.modeId,
+          seatId: jSpend.seatId,
+          seat: jSpend.seat,
+          hotelTier: jSpend.hotelTier,
+          onWay: jSpend.onWay,
+          atSpot: jSpend.atSpot,
+        }
+      : undefined;
 
     if (legacy.length) {
-      const { settled, changed } = applySpend(this.state, legacy, now, { strictHome: spendStrictHome });
+      const { settled, changed } = applySpend(this.state, legacy, now, { strictHome: spendStrictHome, journey: spendJourney });
       if (changed) anyChanged = true;
       const jLegacy = jSpend!;
       const legacyTripId = jLegacy.installed && (jLegacy.phase === 'staying' || jLegacy.phase === 'traveling')
@@ -6584,34 +6602,35 @@ export class LifeWorld implements World {
    * 按 200 条滚。写不进去只记日志 —— 回执丢了最多是那边多留一份文件，
    * 绝不能因为回执写不出来把她这一跳搞挂。
    */
-  private writeSpendSettled(list: { id: string; status: 'applied' | 'rejected' }[]): void {
+  private writeSpendSettled(list: { id: string; status: 'applied' | 'rejected'; reason?: string }[]): void {
     if (!list.length) return;
     try {
       const file = join(this.opts.dataDir, 'life-spend-settled.json');
-      let prev: { id: string; status: string }[] = [];
+      let prev: { id: string; status: string; reason?: string }[] = [];
       try {
         const raw = JSON.parse(readFileSync(file, 'utf8'));
         if (Array.isArray(raw?.settled)) prev = raw.settled;
       } catch { /* 第一次写，或者上一份坏了 —— 都当空的 */ }
-      const mergedMap = new Map<string, { id: string; status: string }>();
+      const mergedMap = new Map<string, { id: string; status: string; reason?: string }>();
       for (const item of prev) {
         const id = String(item?.id ?? '').trim();
         if (!id) continue;
-        mergedMap.set(id, { id, status: String(item.status || 'applied') });
+        mergedMap.set(id, { id, status: String(item.status || 'applied'), ...(typeof item.reason === 'string' ? { reason: item.reason } : {}) });
       }
       for (const item of list) {
         const id = String(item?.id ?? '').trim();
         if (!id) continue;
+        const reason = typeof item.reason === 'string' ? item.reason : undefined;
         /* 若已在库里且状态未变，仅保留原位避免无意义刷盘；新增或状态变化则落到最新。 */
         const existing = mergedMap.get(id);
-        if (existing && existing.status === item.status) continue;
+        if (existing && existing.status === item.status && existing.reason === reason) continue;
         if (existing) mergedMap.delete(id);
-        mergedMap.set(id, { id, status: item.status });
+        mergedMap.set(id, { id, status: item.status, ...(reason ? { reason } : {}) });
       }
       const merged = Array.from(mergedMap.values()).slice(-200);
       if (
         merged.length === prev.length
-        && merged.every((m, idx) => m.id === prev[idx]?.id && m.status === prev[idx]?.status)
+        && merged.every((m, idx) => m.id === prev[idx]?.id && m.status === prev[idx]?.status && m.reason === prev[idx]?.reason)
       ) {
         return;
       }

@@ -6442,8 +6442,11 @@ export function applyAct(
       };
     }
   }
-  if (journey?.phase === 'traveling' && (act.id === 'sleep' || act.id === 'nap')
-    && (journey.modeId === 'walk' || journey.modeId === 'bike' || journey.modeId === 'motorcycle' || journey.modeId === 'scooter')) {
+  if (journey?.phase === 'traveling'
+    && ((act.id === 'sleep' && (journey.modeId === 'walk' || journey.modeId === 'bike'
+      || journey.modeId === 'motorcycle' || journey.modeId === 'scooter'))
+      || (act.id === 'nap' && (journey.modeId === 'walk' || journey.modeId === 'bike'
+        || journey.modeId === 'scooter')))) {
     return {
       ok: false,
       reason: `你这会儿还在骑行或步行往${journey.toName || '下一站'}赶路，没法直接睡觉 —— 先停下来歇会儿（rest）。`,
@@ -8156,6 +8159,8 @@ export function applyUseSpecialty(
 export interface SpendSettle {
   id: string;
   status: 'applied' | 'rejected';
+  /** 被拒时的原因（如正在忙/在睡、动作不支持）。旧回执无此字段。 */
+  reason?: string;
   paid?: number;
   refunded?: number;
   ownRefunded?: number;
@@ -8169,9 +8174,9 @@ export interface SpendSettle {
 
 export function applySpend(
   state: LifeState,
-  reqs: readonly { id: string; at?: string; kind?: 'spend' | 'refund'; ref?: string; dateKey?: string; amount: number; note?: string; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
+  reqs: readonly { id: string; at?: string; kind?: 'spend' | 'refund'; ref?: string; dateKey?: string; amount: number; note?: string; act?: 'nap' | 'wash'; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
   now: Date,
-  opts?: { strictHome?: boolean },
+  opts?: { strictHome?: boolean; journey?: ActJourneyContext },
 ): { settled: SpendSettle[]; changed: boolean } {
   const spendStrictHome = opts?.strictHome !== false;
   const done = new Set(state.spendApplied);
@@ -8187,6 +8192,39 @@ export function applySpend(
       continue;
     }
     const amount = Math.round(Number(r?.amount ?? 0));
+    /*
+     * 单 26：journey 递来的「启动某活动」票据（amount=0 + act:'nap'）。
+     * 不叠 vitalsDelta、不扣钱；life 忙或睡着时 rejected 且不动 state.activity / 五维。
+     * 仅白名单 nap（wash 暂只保留在协议里，不悄悄当无效果已收）。
+     */
+    if (r?.act) {
+      if (r.act !== 'nap') {
+        state.spendApplied.push(id);
+        settled.push({ id, status: 'rejected', reason: `这张票据的动作「${String(r.act)}」暂不支持。` });
+        changed = true;
+        continue;
+      }
+      if (r.invalid || !Number.isFinite(amount) || amount !== 0) {
+        state.spendApplied.push(id);
+        settled.push({ id, status: 'rejected', reason: '小憩票据金额必须为 0。' });
+        changed = true;
+        continue;
+      }
+      if (isBusy(state, now)) {
+        settled.push({ id, status: 'rejected', reason: busyRefusal(state, now, '小憩一会') });
+        continue;
+      }
+      const ar = applyAct(state, 'nap', now, opts?.journey);
+      if (!ar.ok) {
+        settled.push({ id, status: 'rejected', reason: ar.reason ?? '小憩一会没能开始。' });
+        continue;
+      }
+      state.spendApplied.push(id);
+      done.add(id);
+      settled.push({ id, status: 'applied' });
+      changed = true;
+      continue;
+    }
     if (r?.kind === 'refund' && amount > 0 && !r?.invalid && Number.isFinite(amount)) {
       state.pendingPayments = state.pendingPayments ?? {};
       const candidateIds: string[] = [];
