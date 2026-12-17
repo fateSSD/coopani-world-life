@@ -467,6 +467,8 @@ export interface BodyMoodDriftContext {
   softTransit?: boolean;
   sleepHours?: number;
   gloomResist?: number;
+  /** 单 23：舒心润绪（缓释 fatigue / gloom 恶化，0–0.30）。 */
+  moodBuffer?: number;
 }
 
 /**
@@ -524,6 +526,7 @@ export function driftMoodFacetsFromBody(
     ),
   );
   const gloomResist = Math.max(0, Math.min(0.6, Number(ctx.gloomResist) || 0));
+  const moodBuffer = Math.max(0, Math.min(0.30, Number(ctx.moodBuffer) || 0));
   const extraGloom =
     (food < 35 ? (35 - food) * 0.6 : 0)
     + (fun < 40 ? (40 - fun) * 0.55 : 0)
@@ -536,7 +539,7 @@ export function driftMoodFacetsFromBody(
     Math.min(
       95,
       12
-      + extraGloom * (1 - gloomResist)
+      + extraGloom * (1 - gloomResist) * (1 - moodBuffer)
       - goodM * 4,
     ),
   );
@@ -548,17 +551,18 @@ export function driftMoodFacetsFromBody(
     nextFatigue = moveExp(nextFatigue, 10, 1 - Math.exp(-0.45 * sleepH));
   }
   if (awakeH > 0) {
+    const rawFatigueTarget = Math.max(
+      0,
+      0
+      + (energy < 70 ? (70 - energy) * 0.95 : 0)
+      + (ctx.hasOverwork ? 22 : 0)
+      + (ctx.hasSleepDeprived ? 14 : 0)
+      + ((ctx.hasCold || ctx.hasInjury || ctx.hasHangover) ? 12 : 0)
+      + (ctx.traveling ? (ctx.softTransit ? 4 : 10) : 0),
+    );
     const awakeFatigueTarget = Math.max(
       10,
-      Math.min(
-        98,
-        14
-        + (energy < 70 ? (70 - energy) * 0.95 : 0)
-        + (ctx.hasOverwork ? 22 : 0)
-        + (ctx.hasSleepDeprived ? 14 : 0)
-        + ((ctx.hasCold || ctx.hasInjury || ctx.hasHangover) ? 12 : 0)
-        + (ctx.traveling ? (ctx.softTransit ? 4 : 10) : 0),
-      ),
+      Math.min(98, 14 + rawFatigueTarget * (1 - moodBuffer)),
     );
     nextFatigue = moveExp(nextFatigue, awakeFatigueTarget, 1 - Math.exp(-0.32 * awakeH));
   }

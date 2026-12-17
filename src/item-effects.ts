@@ -10,6 +10,7 @@
  *      knowledgeEfficiency <= +25%、craftQualityBonus <= +22%。
  */
 
+import { computeMealBuffModifiers, type ActiveMealBuff } from './meal-buff.ts';
 import { computeHomePassiveBonuses, type ComputedHomePassives, type HomeDecorItemDef, type HomeDecorState } from './home-decor.ts';
 import type { KnowledgeDomain } from './knowledge.ts';
 import type { OutputQualityId, SkillDomain } from './town-life.ts';
@@ -74,6 +75,9 @@ export interface ActiveItemBuff {
   expiresAtMs: number;
   modifiers: Record<string, number>;
   summary: string;
+  /** 单 23：由 activeMealBuff 投影的只读兼容主菜槽，computeEffectivePassives 严格跳过不计数值。 */
+  projectedFromActiveMeal?: boolean;
+  mealInstanceId?: string;
 }
 
 export const MAX_ACTIVE_ITEM_BUFFS = 4;
@@ -84,6 +88,7 @@ export const MERGED_GLOBAL_CAPS = {
   loadRelief: 0.30,
   knowledgeEfficiency: 0.25,
   craftQualityBonus: 0.22,
+  moodBuffer: 0.30,
 } as const;
 
 const VALID_SLOTS = new Set<ItemBuffSlot>(['aroma_drink', 'wear_carry', 'media_read', 'care_agri', 'main_meal']);
@@ -191,6 +196,8 @@ export function normActiveItemBuffs(raw: unknown, nowMs?: number): ActiveItemBuf
       expiresAtMs,
       modifiers: mods,
       summary: typeof o.summary === 'string' ? o.summary : '',
+      ...(o.projectedFromActiveMeal === true ? { projectedFromActiveMeal: true as const } : {}),
+      ...(typeof o.mealInstanceId === 'string' && o.mealInstanceId.trim() ? { mealInstanceId: o.mealInstanceId.trim() } : {}),
     });
   }
   return nowMs !== undefined ? pruneExpiredItemBuffs(out, nowMs) : capBuffPools(out);
@@ -412,6 +419,12 @@ export interface ComputedEffectivePassives extends ComputedHomePassives {
   wakeCozyBonus: number;
   sleepRegenBonus: number;
   hobbySparkBonus: number;
+  /** 单 23：舒心润绪（缓释 fatigue / gloom，全局硬封顶 +30%）。 */
+  moodBuffer: number;
+  cozyHalfLifeBonus: number;
+  fatigueReliefBonus: number;
+  focusTriggerBonus: number;
+  autoGourmetNote: boolean;
   freshDomainMarks: KnowledgeDomain[];
   caps: typeof MERGED_GLOBAL_CAPS;
 }
@@ -428,16 +441,26 @@ export function computeEffectivePassives(
   activeItemBuffs: readonly ActiveItemBuff[] | undefined,
   nowMs: number,
   extraHomeCatalog?: readonly HomeDecorItemDef[],
-  opts?: { atHome?: boolean },
+  opts?: { atHome?: boolean; activeMealBuff?: ActiveMealBuff | null },
 ): ComputedEffectivePassives {
   const base = computeHomePassiveBonuses(decor, extraHomeCatalog, opts);
   const buffs = pruneExpiredItemBuffs(activeItemBuffs, nowMs);
+  const activeMeal = opts?.activeMealBuff
+    && typeof opts.activeMealBuff === 'object'
+    && Number.isFinite(Number(opts.activeMealBuff.expiresAtMs))
+    && Number(opts.activeMealBuff.expiresAtMs) > nowMs
+    ? opts.activeMealBuff
+    : null;
+  const mealMods = activeMeal
+    ? computeMealBuffModifiers(activeMeal.allocations, activeMeal.affinities, activeMeal.flavorFamily, activeMeal.tier)
+    : {};
 
   let itemDecay = 0;
   let itemNightDecay = 0;
   let itemLoad = 0;
   let itemKnow = 0;
   let itemQual = 0;
+  let moodBuffer = 0;
   let gloomResist = 0;
   let heatDecayRelief = 0;
   let coldNegativeResist = 0;
@@ -451,16 +474,20 @@ export function computeEffectivePassives(
   let wakeCozyBonus = 0;
   let sleepRegenBonus = 0;
   let hobbySparkBonus = 0;
+  let cozyHalfLifeBonus = 0;
+  let fatigueReliefBonus = 0;
+  let focusTriggerBonus = 0;
+  let autoGourmetNote = false;
   const domainKnowledgeBonus: Partial<Record<KnowledgeDomain, number>> = {};
   const streakLoadRelief: Partial<Record<'focus' | 'social' | 'physical' | 'wrist', number>> = {};
 
-  for (const b of buffs) {
-    const m = b.modifiers || {};
+  const applyModifierSet = (m: Record<string, unknown>) => {
     itemDecay += Number(m.decayRelief) || 0;
     itemNightDecay += Number(m.nightDecayRelief) || 0;
     itemLoad += Number(m.loadRelief) || 0;
     itemKnow += Number(m.knowledgeEfficiency) || 0;
     itemQual += Number(m.craftQualityBonus) || 0;
+    moodBuffer += Number(m.moodBuffer) || 0;
     gloomResist = Math.max(gloomResist, Math.min(0.6, Number(m.gloomResist) || 0));
     heatDecayRelief += Number(m.heatDecayRelief) || 0;
     coldNegativeResist = Math.max(coldNegativeResist, Math.min(0.6, Number(m.coldNegativeResist) || 0));
@@ -474,6 +501,10 @@ export function computeEffectivePassives(
     wakeCozyBonus += Number(m.wakeCozyBonus) || 0;
     sleepRegenBonus += Number(m.sleepRegenBonus) || 0;
     hobbySparkBonus += Number(m.hobbySparkBonus) || 0;
+    cozyHalfLifeBonus += Number(m.cozyHalfLifeBonus) || 0;
+    fatigueReliefBonus += Number(m.fatigueReliefBonus) || 0;
+    focusTriggerBonus += Number(m.focusTriggerBonus) || 0;
+    if (Number(m.autoGourmetNote) > 0) autoGourmetNote = true;
 
     for (const dom of ['cooking', 'agri', 'craft', 'music', 'art', 'general'] as const) {
       const k = `know_${dom}`;
@@ -485,7 +516,15 @@ export function computeEffectivePassives(
     if (Number(m.streakSocialRelief) > 0) streakLoadRelief.social = Math.min(0.25, (streakLoadRelief.social ?? 0) + Number(m.streakSocialRelief));
     if (Number(m.streakPhysicalRelief) > 0) streakLoadRelief.physical = Math.min(0.25, (streakLoadRelief.physical ?? 0) + Number(m.streakPhysicalRelief));
     if (Number(m.streakWristRelief) > 0) streakLoadRelief.wrist = Math.min(0.25, (streakLoadRelief.wrist ?? 0) + Number(m.streakWristRelief));
+  };
+
+  for (const b of buffs) {
+    // 单 23：投影槽仅作只读展示，绝不参与数值；已有 activeMealBuff 时旧 main_meal 槽也不再计入。
+    if (b.projectedFromActiveMeal) continue;
+    if (activeMeal && b.slot === MAIN_MEAL_SLOT) continue;
+    applyModifierSet((b.modifiers || {}) as Record<string, unknown>);
   }
+  if (activeMeal) applyModifierSet(mealMods as Record<string, unknown>);
 
   const r3 = (v: number) => Math.round(v * 1000) / 1000;
   // 单 22：旅行陈列角 writing 被动同时略增创作灵感（与非居家时归零一致）。
@@ -505,11 +544,12 @@ export function computeEffectivePassives(
     craftQualityBonus,
     activeBuffs: buffs,
     activeBuffCount: buffs.length,
-    rawItemDecayRelief: r3(itemDecay),
+    rawItemDecayRelief: r3(Math.min(MERGED_GLOBAL_CAPS.decayRelief, itemDecay)),
     rawItemNightDecayRelief: r3(itemNightDecay),
-    rawItemLoadRelief: r3(itemLoad),
-    rawItemKnowledgeEfficiency: r3(itemKnow),
-    rawItemCraftQualityBonus: r3(itemQual),
+    rawItemLoadRelief: r3(Math.min(MERGED_GLOBAL_CAPS.loadRelief, itemLoad)),
+    rawItemKnowledgeEfficiency: r3(Math.min(MERGED_GLOBAL_CAPS.knowledgeEfficiency, itemKnow)),
+    rawItemCraftQualityBonus: r3(Math.min(MERGED_GLOBAL_CAPS.craftQualityBonus, itemQual)),
+    moodBuffer: Math.min(MERGED_GLOBAL_CAPS.moodBuffer, r3(moodBuffer)),
     domainKnowledgeBonus,
     gloomResist: r3(gloomResist),
     heatDecayRelief: Math.min(0.25, r3(heatDecayRelief)),
@@ -525,6 +565,10 @@ export function computeEffectivePassives(
     wakeCozyBonus,
     sleepRegenBonus: Math.min(0.15, r3(sleepRegenBonus)),
     hobbySparkBonus: Math.min(0.25, r3(hobbySparkBonus)),
+    cozyHalfLifeBonus: r3(cozyHalfLifeBonus),
+    fatigueReliefBonus: r3(fatigueReliefBonus),
+    focusTriggerBonus: r3(focusTriggerBonus),
+    autoGourmetNote,
     freshDomainMarks: [],
     caps: MERGED_GLOBAL_CAPS,
   };

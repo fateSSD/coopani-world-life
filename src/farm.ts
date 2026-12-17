@@ -2499,6 +2499,13 @@ export function inferStallCategory(item: string, freshVeg: boolean, explicit?: u
   return 'craft';
 }
 
+/** 单 23：摆摊批量上架轻量精力——单品 2 点，按成功去重品种数 2/3/4/5 封顶；非法计数 0 点。 */
+export function calcBatchListingEnergy(distinctItemCount: number): number {
+  const n = Math.floor(Number(distinctItemCount) || 0);
+  if (!(n > 0)) return 0;
+  return Math.min(5, Math.max(2, 2 + Math.max(0, n - 1)));
+}
+
 export interface StallPlanResult {
   ok: boolean;
   reason?: string;
@@ -2599,6 +2606,8 @@ export function evaluateStallPlan(
     workOutputId?: string;
     /** 'whale' 时全品类强制 100% 真实自有可售库存覆盖（禁早市现批/现做/无货现造）；legacy/单机保持原行为。 */
     payCurrency?: 'whale' | 'legacy';
+    /** 批量上架单条预检跳过精力门槛（最终按实际成功去重品种数统一扣精力）。 */
+    skipEnergyGate?: boolean;
   },
 ): StallPlanResult {
   const isWhaleStall = opts.payCurrency === 'whale';
@@ -2673,7 +2682,7 @@ export function evaluateStallPlan(
   };
 
   if (category === 'produce') {
-    energyCost = Math.min(12, 3 + Math.ceil(stock / 2));
+    energyCost = 2;
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
     const specificId = inferSpecificIngredientId(opts.item);
@@ -2726,7 +2735,7 @@ export function evaluateStallPlan(
   } else if (category === 'food') {
     const specificFoodIng = inferSpecificIngredientId(opts.item);
     if (specificFoodIng) pantryIngredientIds = [specificFoodIng];
-    energyCost = Math.min(18, 4 + stock);
+    energyCost = 2;
     const hasChef = certs.includes('厨师证');
     const cookExp = Number(skills.cooking ?? 0);
     const hasOven = gear.includes('oven');
@@ -2773,7 +2782,7 @@ export function evaluateStallPlan(
     if (buyNeed > 0) segs.push(`早市现买原料 ${buyNeed} 份(${buyNeed * marketPer}元)`);
     breakdown = segs.join(' + ');
   } else if (category === 'writing') {
-    energyCost = Math.min(22, 6 + stock * 2);
+    energyCost = 2;
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
     if (isWhaleStall && rem > 0) {
@@ -2804,7 +2813,7 @@ export function evaluateStallPlan(
       ].join(' + ');
     }
   } else if (category === 'craft') {
-    energyCost = Math.min(20, 5 + stock * 2);
+    energyCost = 2;
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
     if (isWhaleStall && rem > 0) {
@@ -2831,7 +2840,7 @@ export function evaluateStallPlan(
       breakdown = [...invSegText(), `手作耗材 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
     }
   } else if (category === 'music_media') {
-    energyCost = Math.min(18, 5 + stock * 2);
+    energyCost = 2;
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
     if (isWhaleStall && rem > 0) {
@@ -2858,7 +2867,7 @@ export function evaluateStallPlan(
       breakdown = [...invSegText(), `母带压盘纸墨 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
     }
   } else if (category === 'art_print') {
-    energyCost = Math.min(18, 5 + stock * 2);
+    energyCost = 2;
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
     if (isWhaleStall && rem > 0) {
@@ -2885,7 +2894,7 @@ export function evaluateStallPlan(
       breakdown = [...invSegText(), `纸墨装裱耗材 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
     }
   } else {
-    energyCost = Math.min(16, 4 + stock);
+    energyCost = 2;
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
     if (isWhaleStall && rem > 0) {
@@ -2926,7 +2935,7 @@ export function evaluateStallPlan(
       energyCost,
     );
   }
-  if (state.vitals.energy < energyCost + 5) {
+  if (!opts.skipEnergyGate && state.vitals.energy < energyCost + 5) {
     return fail(
       `备货和支摊大约要耗 ${energyCost} 点精力，现在精力只有 ${Math.round(state.vitals.energy)} 点，先歇一歇或睡一觉再出摊吧。`,
       energyCost,

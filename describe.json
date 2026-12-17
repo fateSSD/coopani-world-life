@@ -27,7 +27,7 @@
     },
     {
       "name": "life_act",
-      "description": "开始一项活动（除 wake/cancel 外按分钟结算，不可并发）。吃：feast(大餐回坏心情)/eat/instant/cook/supper；饮：tea/drink/cafe；休护动：sleep(8h)/nap/rest/wash/spa/sunbathe/tidy/workout/swim；闲学社：study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；医：see_doctor(生病特许出门)；控制：wake(醒来)/cancel(打断，钱不退)。",
+      "description": "开始一项活动（wake/cancel外按分钟结算，不可并发）：吃 feast/eat/instant/cook/supper；饮 tea/drink/cafe；休护动 sleep/nap/rest/wash/spa/sunbathe/tidy/workout/swim；闲学社 study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；医 see_doctor；控制 wake/cancel。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -187,7 +187,7 @@
     },
     {
       "name": "life_cook",
-      "description": "下厨(cook)/热吃菜(eat_dish，主菜槽可叠饮品)/工坊(workbench)/11菜系(browse)/设专精/自创配方；空参查菜单。",
+      "description": "下厨(cook)/热吃菜(eat_dish)/重配(meal_allocate)/工坊(workbench)/11菜系(browse)/专精/自创；空参查菜单。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -197,6 +197,7 @@
             "enum": [
               "menu",
               "cook",
+              "meal_allocate",
               "eat_dish",
               "workbench",
               "browse",
@@ -204,6 +205,20 @@
               "save_custom"
             ],
             "description": "操作类型(默认menu)。"
+          },
+          "mealAllocation": {
+            "type": "object",
+            "description": "cook(eat)/eat_dish 可选配点。",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "allocations": {
+            "type": "object",
+            "description": "meal_allocate 重配点（限1次不续时）。",
+            "additionalProperties": {
+              "type": "integer"
+            }
           },
           "recipe": {
             "type": "string",
@@ -253,7 +268,7 @@
     },
     {
       "name": "life_buy",
-      "description": "在早晚市（本地¥）、鱼市街摊位（stall，新服鲸联券）或鱼的小店（shop，用鲸消费/集章）购买。\n\n【什么时候用】\n- 进修/干活/出行前，在鱼市街用鲸联券买工坊精品手作吃临时Buff或备便携品。\n- 路过或疲惫时进鱼的小店，用鲸享用饮品/正餐主菜Buff/LiveHouse夜色余韵。\n- 早晚市采购日常食材；跨鱼买货强制绑定（nonResellable），禁止二次摆摊倒卖，同类Buff充足或攒ownCash时保持克制。\n\n【示例】\n{\"source\":\"stall\",\"stallId\":\"lst_8f3a21\"} | {\"source\":\"shop\",\"stall_id\":\"shi_8f3a\"} | {\"source\":\"market\",\"itemId\":\"青菜豆腐\",\"quantity\":2} | {}（空参先逛逛鱼市街摊位与鱼的小店、本地早晚市）",
+      "description": "在早晚市（本地¥）、鱼市街摊位（stall，新服鲸联券）或鱼的小店（shop，用鲸消费/集章）购买。\n\n【什么时候用】\n- 鱼市街买工坊手作/Buff；鱼的小店享饮品、正餐主菜Buff或LiveHouse余韵；早晚市买食材。跨鱼买货绑定自用不可倒卖。\n\n【示例】\n{\"source\":\"shop\",\"stall_id\":\"shi_8f3a\"} | {\"source\":\"stall\",\"stallId\":\"lst_8f3a21\"} | {\"source\":\"market\",\"itemId\":\"青菜豆腐\",\"quantity\":2} | {}",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -306,7 +321,7 @@
     },
     {
       "name": "life_stall",
-      "description": "在鱼市街摆摊(post/list/delist/booth)、查成交回执(deals)或经营DLC鱼的小店(shop)；按品类扣本钱精力。",
+      "description": "鱼市街摆摊(post/list/delist/booth/items批量/deals回执/shop小店)；按品类扣本钱精力。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -321,7 +336,7 @@
               "shop",
               "deals"
             ],
-            "description": "post(挂摊)/list(查摊)/delist(下架)/booth(高级摊)/shop(DLC小店)/deals(成交回执)。"
+            "description": "post/list/delist/booth/shop/deals。"
           },
           "ack": {
             "type": "boolean",
@@ -366,7 +381,7 @@
           },
           "shop": {
             "type": "object",
-            "description": "小店：op(open/status/mine/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,item_id,unit_price,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。reprice 传 item_id + unit_price(1..999) 仅改单价不动库存。",
+            "description": "小店参数：op(open/status/mine/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig)及商品/价格/场次字段；reprice传item_id+unit_price。",
             "additionalProperties": true
           },
           "use_pantry": {
@@ -376,6 +391,13 @@
           "fresh_veg": {
             "type": "boolean",
             "description": "是否鲜蔬果品（默认 false）。"
+          },
+          "items": {
+            "type": "array",
+            "description": "批量上架：元素同单品参数(item/price/stock等)，按成功去重品种扣精力。",
+            "items": {
+              "type": "object"
+            }
           },
           "note": {
             "type": "string",

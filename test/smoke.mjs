@@ -1660,7 +1660,7 @@ console.log('\n[55] 种菜（4–9 天慢节奏）、城郊租地、储物篮减
   ok(!pWriteBlock.ok && pWriteBlock.reason?.includes('见识'), '零见识零电脑卖 32 元书被拦');
   s.knowledge = 25;
   const pWriteOk = evaluateStallPlan(s, { item: '芦花塘风物手札', price: 32, stock: 2, freshVeg: false, category: 'writing' });
-  ok(pWriteOk.ok && pWriteOk.cashCost > 10 && pWriteOk.energyCost >= 10, '见识达标后写作摆摊扣纸笔印刷费与精力', `${pWriteOk.cashCost}元/${pWriteOk.energyCost}精`);
+  ok(pWriteOk.ok && pWriteOk.cashCost > 10 && pWriteOk.energyCost === 2, '见识达标后写作摆摊扣纸笔印刷费与单品 2 点精力', `${pWriteOk.cashCost}元/${pWriteOk.energyCost}精`);
   const rUnrentBlock = applyUnrentFarm(s, false, d4);
   ok(!rUnrentBlock.ok && rUnrentBlock.reason?.includes('莲藕'), '租地里还有未收莲藕时默认拦截退租');
   ok(!applyUnrentFarm(s, true, d4).ok && s.farm.leased, '非面板用户侧哪怕传 force=true 也不允许抹掉未收作物退租');

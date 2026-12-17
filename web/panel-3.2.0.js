@@ -2732,10 +2732,15 @@ const panels = {
           const activeTxt = ab.length
             ? `生效中制品 Buff（${wbAb.length}/4${hasMealAb ? ' + 正餐 1/1' : ''}）：${ab.map((b) => `「${b.itemName}」余${b.remainingHours}h`).join('；')}`
             : '制品 Buff 槽空余（最多 4 槽工坊 + 1 槽正餐）。';
+          const mealLabels = { decay_resist: '暖胃缓耗', work_load: '筋骨减负', study_gain: '神清勤学', craft_quality: '巧手提质', mood_buffer: '舒心润绪' };
+          const ambCard = d.activeMealBuff;
+          const mealAllocTxt = ambCard && ambCard.allocations
+            ? ` ｜ 当前膳食配点：${Object.entries(ambCard.allocations).filter(([, v]) => Number(v) > 0).map(([k, v]) => `${mealLabels[k] || k}${v}`).join('/') || '未分配'}（余${ambCard.remainingHours}h，已重配${ambCard.reallocUsedCount ? 1 : 0}/1次）`
+            : ' ｜ 当前暂无生效膳食配点';
           const capTxt = ep
             ? `合并上限：衰减-${Math.round((ep.decayRelief || 0) * 100)}%/30% · 负荷-${Math.round((ep.loadRelief || 0) * 100)}%/30% · 学识+${Math.round((ep.knowledgeEfficiency || 0) * 100)}%/25% · 品质+${Math.round((ep.craftQualityBonus || 0) * 100)}%/22%`
             : '';
-          guideBody.append(el('div', 'lf-num', `${activeTxt}${capTxt ? ` ｜ ${capTxt}` : ''}`));
+          guideBody.append(el('div', 'lf-num', `${activeTxt}${capTxt ? ` ｜ ${capTxt}` : ''}${mealAllocTxt}`));
           const ulG = el('ul');
           ulG.append(
             el('li', null, '6 主导航收纳：此刻（态势）/ 家园（5房间·搬迁）/ 生计（101职业·7工坊·7赛道·农牧）/ 成长（学识·账本·日记·旅行）/ 信箱（Hub街坊与私信）/ 扩展（创意工坊·生图·提示词）。'),
@@ -3857,7 +3862,12 @@ const panels = {
             const cCap = effPass
               ? ` ｜ 合并总上限：衰减-${Math.round((effPass.decayRelief || 0) * 100)}%/30% · 负荷-${Math.round((effPass.loadRelief || 0) * 100)}%/30% · 学识+${Math.round((effPass.knowledgeEfficiency || 0) * 100)}%/25% · 品质+${Math.round((effPass.craftQualityBonus || 0) * 100)}%/22%`
               : '';
-            studioCard.append(el('div', 'lf-buff-bar lf-num', `${bLine}${cCap}`));
+            const mealLabelsC = { decay_resist: '暖胃缓耗', work_load: '筋骨减负', study_gain: '神清勤学', craft_quality: '巧手提质', mood_buffer: '舒心润绪' };
+            const ambC = d.activeMealBuff;
+            const mealAllocC = ambC && ambC.allocations
+              ? ` ｜ 膳食配点：${Object.entries(ambC.allocations).filter(([, v]) => Number(v) > 0).map(([k, v]) => `${mealLabelsC[k] || k}${v}`).join('/') || '未分配'}（余${ambC.remainingHours}h）`
+              : '';
+            studioCard.append(el('div', 'lf-buff-bar lf-num', `${bLine}${cCap}${mealAllocC}`));
           }
 
           const renderIngRow = (ingredients, emptyMsg) => {

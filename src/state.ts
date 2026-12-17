@@ -95,7 +95,7 @@ import {
   planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
-  inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
+  inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan, calcBatchListingEnergy,
   addSpecialtyItem,
   type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
@@ -120,7 +120,7 @@ import {
 } from './ranch.ts';
 import {
   RECIPES, WORKBENCH_RECIPES, finishPendingCraft, type PendingCraft,
-  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, formatMainMealPreview,
+  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
   buildCareerOverview, calcIngredientQualityBonus, INGREDIENT_QUALITY_BONUS,
@@ -134,6 +134,16 @@ import {
   pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveItemBuffStackKey, resolveJobOutputEffect, scaleItemMoodDelta,
   type ActiveItemBuff, type ComputedEffectivePassives, type ItemBuffSlot, type ItemBuffStackKey, type MealFlavorFamily, type WorkbenchItemEffect,
 } from './item-effects.ts';
+import {
+  buildDefaultMealAllocation, buildMealOverflowNote, computeMealBuffModifiers, createActiveMealBuff,
+  formatActiveMealBuffSummary, formatMainMealBuffSummary, formatMealAllocationText, formatMealEffectivePassives,
+  formatMealModifierSummary, getMealMatrixEntry, getMealPreset, MEAL_DIM_CAPS, MEAL_DIMENSIONS, MEAL_DIM_LABEL,
+  MEAL_FAMILY_TIER3_EFFECTS, MEAL_GLOBAL_CAPS, MEAL_PRESETS, MEAL_SLOPE_TABLE, MEAL_TIER_LABEL, MEAL_TIER_QUALITY_MATRIX,
+  mealSlopeValue, mealTierFromRecipeTier, normActiveMealBuff, normalizeMealQuality, normalizeMealTier,
+  projectActiveMealBuff, reallocateActiveMealBuff, resolveMealPresetForRecipe, validateMealAllocation,
+  type ActiveMealBuff, type MealBuffDimension, type MealBuffPreset, type MealFlavorFamily, type MealPresetId,
+  type MealQualityId, type MealTier,
+} from './meal-buff.ts';
 import {
   defaultCoreProficiency, defaultDlcEstateState, hibernateDlcEstate, isDlcEstateFrozen,
   normCoreProficiency, normDlcEstateState, resumeDlcEstate, syncDlcEstateToggle,
@@ -208,7 +218,8 @@ export type {
   PendingFarmErrand, NeighborErrandQuote, PendingFarmWork,
   RecipeDef, RecipeIngredientReq, RecipeEvalResult, CareerOverview,
   WorkbenchStation, WorkbenchRecipeDef, WorkbenchEvalResult, ItemUseMode,
-  ActiveItemBuff, ComputedEffectivePassives, ItemBuffSlot, ItemBuffStackKey, WorkbenchItemEffect,
+  ActiveItemBuff, ActiveMealBuff, ComputedEffectivePassives, ItemBuffSlot, ItemBuffStackKey, WorkbenchItemEffect,
+  MealBuffDimension, MealBuffPreset, MealFlavorFamily, MealPresetId, MealQualityId, MealTier,
   MoneyState, PendingPaymentRecord, NoticeBoardItem, NoticeCategory, LedgerRecordV2,
   CourseDef, CourseTier, KnowledgeDomain, KnowledgeSystemState,
   MoodFacets, ActivityBiasTag, RhythmMode, RhythmPrefs,
@@ -231,7 +242,7 @@ export {
   addCookedDish, cookedDishCount, consumeCookedDish,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
-  inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
+  inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan, calcBatchListingEnergy,
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
   ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
@@ -242,13 +253,19 @@ export {
   recordPostedNeighborErrand, applyNeighborErrandCompleted, refundExpiredErrand,
   runFarmHelperCatchup, applyHireHelper, applyUnhireHelper,
   RECIPES, WORKBENCH_RECIPES, WORKBENCH_STATION_LABEL,
-  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, formatMainMealPreview,
+  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi,
   buildCareerOverview, calcIngredientQualityBonus, INGREDIENT_QUALITY_BONUS,
   ITEM_BUFF_SLOT_LABEL, ITEM_BUFF_STACK_LABEL, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
   applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, inferItemBuffStackKey, itemBuffSlotDisplayLabel, normActiveItemBuffs,
   pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveItemBuffStackKey, resolveJobOutputEffect, scaleItemMoodDelta,
+  buildDefaultMealAllocation, buildMealOverflowNote, computeMealBuffModifiers, createActiveMealBuff,
+  formatActiveMealBuffSummary, formatMainMealBuffSummary, formatMealAllocationText, formatMealEffectivePassives,
+  formatMealModifierSummary, getMealMatrixEntry, getMealPreset, MEAL_DIM_CAPS, MEAL_DIMENSIONS, MEAL_DIM_LABEL,
+  MEAL_FAMILY_TIER3_EFFECTS, MEAL_GLOBAL_CAPS, MEAL_PRESETS, MEAL_SLOPE_TABLE, MEAL_TIER_LABEL, MEAL_TIER_QUALITY_MATRIX,
+  mealSlopeValue, mealTierFromRecipeTier, normActiveMealBuff, normalizeMealQuality, normalizeMealTier,
+  projectActiveMealBuff, reallocateActiveMealBuff, resolveMealPresetForRecipe, validateMealAllocation,
   evaluateJobEligibility, partitionAndSortJobs, formatJobEligibilityList, jobCycleSpecOf,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
@@ -984,6 +1001,8 @@ export interface LifeState {
   jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
   /** 工坊/出工制品触发的临时生活 Buff（四槽位不叠加，最多同时生效 2 个工坊槽 + 1 个独立 main_meal 槽）。 */
   activeItemBuffs?: ActiveItemBuff[];
+  /** 单 23：膳食点数调和当前正餐（唯一生效源；新吃正餐写入，随身不受居家隔离清零）。 */
+  activeMealBuff?: ActiveMealBuff | null;
   /** 一期庄园下沉本体的抽象农牧熟练度（卸载/关闭扩展后仍保留）。 */
   coreProficiency?: CoreProficiency;
   /** 一期庄园内置可开关扩展状态与 frozen_at 冬眠快照。 */
@@ -2059,6 +2078,7 @@ export function freshState(now: Date = new Date()): LifeState {
     homeDecor: freshHomeDecor(),
     jobCycleProgress: {},
     activeItemBuffs: [],
+    activeMealBuff: null,
     modData: {},
     rentLastDay: localDateKey(now),
   };
@@ -2563,6 +2583,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     homeDecor,
     jobCycleProgress,
     activeItemBuffs: normActiveItemBuffs(s.activeItemBuffs, now.getTime()),
+    activeMealBuff: normActiveMealBuff((s as Partial<LifeState>).activeMealBuff, now.getTime()),
     modData: (s.modData && typeof s.modData === 'object' && !Array.isArray(s.modData)) ? { ...(s.modData as Record<string, unknown>) } : {},
     ...((): Partial<LifeState> => {
       const o = (s as Partial<LifeState>).currentOutfit as { hint?: unknown; text?: unknown; dateKey?: unknown; updatedAt?: unknown } | undefined;
@@ -3882,8 +3903,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.moodFacets = normMoodFacets(state.moodFacets);
   state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? [], ext?.extraFurniture);
   state.activeItemBuffs = pruneExpiredItemBuffs(state.activeItemBuffs, to);
+  state.activeMealBuff = normActiveMealBuff(state.activeMealBuff, to);
   const strictHome = ext?.strictHome ?? (ext?.phase !== 'staying' && ext?.phase !== 'traveling');
-  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, to, ext?.extraFurniture, { atHome: strictHome });
+  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, to, ext?.extraFurniture, { atHome: strictHome, activeMealBuff: state.activeMealBuff });
   const inTripNow = ext?.phase === 'traveling' || ext?.phase === 'staying' || Boolean(ext?.inTrip);
   const mfMods = moodFacetModifiers(state.moodFacets);
   const cycleBonuses: { groupKey: string; bonus: number; shiftsDone: number; windowDays: number }[] = [];
@@ -4273,8 +4295,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             const streakFocus = def?.streakTag === 'focus' ? (homeBonuses.streakLoadRelief.focus ?? 0) : 0;
             const streakSocial = def?.streakTag === 'social' ? (homeBonuses.streakLoadRelief.social ?? 0) : 0;
             const totalWorkLoadRelief = Math.min(0.45, homeBonuses.loadRelief + streakPhysical + streakFocus + streakSocial);
-            const rawFatigue = Math.max(1, Math.round(2 * (1 - totalWorkLoadRelief)));
-            const smashGloom = Math.max(1, Math.round(4 * (1 - (homeBonuses.gloomResist ?? 0))));
+            const moodBuf = Math.min(0.30, Math.max(0, Number(homeBonuses.moodBuffer) || 0));
+            const rawFatigue = Math.max(1, Math.round(2 * (1 - totalWorkLoadRelief) * (1 - moodBuf)));
+            const smashGloom = Math.max(1, Math.round(4 * (1 - (homeBonuses.gloomResist ?? 0)) * (1 - moodBuf)));
             state.moodFacets = applyMoodFacetDelta(state.moodFacets, gradeKind === 'brilliant'
               ? { pride: 6, fatigue: rawFatigue }
               : gradeKind === 'good'
@@ -4400,6 +4423,15 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 }
               : {};
             const mergedDelta = { ...actDelta, ...inspireBoost };
+            const actMoodBuf = Math.min(0.30, Math.max(0, Number(homeBonuses.moodBuffer) || 0));
+            if (actMoodBuf > 0) {
+              if ((mergedDelta.fatigue ?? 0) > 0) {
+                mergedDelta.fatigue = Math.round(mergedDelta.fatigue * (1 - actMoodBuf));
+              }
+              if ((mergedDelta.gloom ?? 0) > 0) {
+                mergedDelta.gloom = Math.round(mergedDelta.gloom * (1 - actMoodBuf));
+              }
+            }
             if (Object.keys(mergedDelta).length > 0) {
               state.moodFacets = applyMoodFacetDelta(state.moodFacets, mergedDelta);
             }
@@ -4470,8 +4502,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 kind: 'bad',
                 expiresAt: new Date(endAt.getTime() + 6 * 3_600_000).toISOString(),
               });
-              const failGloom = Math.max(1, Math.round(6 * (1 - (homeBonuses.gloomResist ?? 0))));
-              state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { gloom: failGloom, fatigue: 4, pride: -3 });
+              const moodBuf = Math.min(0.30, Math.max(0, Number(homeBonuses.moodBuffer) || 0));
+              const failGloom = Math.max(1, Math.round(6 * (1 - (homeBonuses.gloomResist ?? 0)) * (1 - moodBuf)));
+              state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { gloom: failGloom, fatigue: Math.max(1, Math.round(4 * (1 - moodBuf))), pride: -3 });
               noteAutoPending(
                 state,
                 {
@@ -5035,13 +5068,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     });
     if (state.moodFacets) {
       const resist = homeBonuses.gloomResist ?? 0;
+      const moodBuf = Math.min(0.30, Math.max(0, Number(homeBonuses.moodBuffer) || 0));
       state.moodFacets = applyMoodFacetDelta(
         state.moodFacets,
         w.reason === 'enough'
           ? { fatigue: -18, cozy: 8, focus: 8, gloom: -6 }
           : w.reason === 'hungry'
-            ? { gloom: Math.max(1, Math.round(10 * (1 - resist))), fatigue: 6, cozy: -6 }
-            : { fatigue: 6, gloom: Math.max(1, Math.round(4 * (1 - resist))), focus: -5 },
+            ? { gloom: Math.max(1, Math.round(10 * (1 - resist) * (1 - moodBuf))), fatigue: Math.max(1, Math.round(6 * (1 - moodBuf))), cozy: -6 }
+            : { fatigue: Math.max(1, Math.round(6 * (1 - moodBuf))), gloom: Math.max(1, Math.round(4 * (1 - resist) * (1 - moodBuf))), focus: -5 },
       );
     }
     remember(
@@ -5394,6 +5428,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     softTransit: themeCruise || riverCruise || regularCruise || scenicTrain || campervan,
     sleepHours: sleepHours + nightSlept,
     gloomResist: homeBonuses.gloomResist,
+    moodBuffer: homeBonuses.moodBuffer,
   });
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
@@ -6770,7 +6805,7 @@ export function applyWork(
   const workMoodNow = moodSummary(state, now);
   const isHeavyWork = load.energy >= 28 || (tier === 'odd' && load.energy >= 24);
   const heavyWorkMult = isHeavyWork ? (workMoodNow.heavyWorkEnergyMult ?? 1) : 1;
-  const workPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), undefined, { atHome: strictHome ?? (phase === 'home') });
+  const workPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), undefined, { atHome: strictHome ?? (phase === 'home'), activeMealBuff: state.activeMealBuff });
   const isPhysicalJob = def?.streakTag === 'labor' || PHYSICAL_JOB_IDS.has(def?.id ?? '');
   const streakPhysicalMult = isPhysicalJob
     ? (1 - Math.min(0.35, (workPassives.streakLoadRelief.physical ?? 0) + workPassives.loadRelief * 0.5))
@@ -8566,13 +8601,16 @@ export interface Snapshot {
   jobCycleProgress: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
   /** 当前生效的工坊制品 Buff。 */
   activeItemBuffs: Array<ActiveItemBuff & { remainingHours: number }>;
+  /** 单 23：当前生效的膳食点数调和正餐（只读展示配点与余时）。 */
+  activeMealBuff: (ActiveMealBuff & { remainingHours: number }) | null;
   /** 合并后受硬上限钳制的被动加成。 */
   effectivePassives: {
     decayRelief: number;
     loadRelief: number;
     knowledgeEfficiency: number;
     craftQualityBonus: number;
-    caps: { decayRelief: number; loadRelief: number; knowledgeEfficiency: number; craftQualityBonus: number };
+    moodBuffer: number;
+    caps: { decayRelief: number; loadRelief: number; knowledgeEfficiency: number; craftQualityBonus: number; moodBuffer: number };
   };
   /** 跑步锻炼冷却截止时间与剩余分钟（4 小时冷却）。 */
   workoutCooldownUntil?: string;
@@ -8910,22 +8948,31 @@ export function snapshot(
     travelDisplaySlotInfo: travelDisplaySlotInfo(state),
     lastGiftPhotoTripKey: state.lastGiftPhotoTripKey ?? '',
     jobCycleProgress: state.jobCycleProgress ?? {},
-    activeItemBuffs: computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, { atHome: strictHomeForPassives }).activeBuffs.map((b) => ({
+    activeItemBuffs: computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, { atHome: strictHomeForPassives, activeMealBuff: state.activeMealBuff }).activeBuffs.map((b) => ({
       ...b,
       remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - now.getTime()) / 3_600_000) * 10) / 10),
     })),
+    activeMealBuff: (() => {
+      const amb = normActiveMealBuff(state.activeMealBuff, now.getTime());
+      return amb ? {
+        ...amb,
+        remainingHours: Math.max(0.1, Math.round(((amb.expiresAtMs - now.getTime()) / 3_600_000) * 10) / 10),
+      } : null;
+    })(),
     effectivePassives: (() => {
-      const ep = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, { atHome: strictHomeForPassives });
+      const ep = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, { atHome: strictHomeForPassives, activeMealBuff: state.activeMealBuff });
       return {
         decayRelief: ep.decayRelief,
         loadRelief: ep.loadRelief,
         knowledgeEfficiency: ep.knowledgeEfficiency,
         craftQualityBonus: ep.craftQualityBonus,
+        moodBuffer: ep.moodBuffer,
         caps: {
           decayRelief: ep.caps.decayRelief,
           loadRelief: ep.caps.loadRelief,
           knowledgeEfficiency: ep.caps.knowledgeEfficiency,
           craftQualityBonus: ep.caps.craftQualityBonus,
+          moodBuffer: ep.caps.moodBuffer,
         },
       };
     })(),

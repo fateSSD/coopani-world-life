@@ -194,15 +194,19 @@ test('2. main_meal 独立第 5 正餐槽位：与 4 个工坊 Buff 共存不互�
   });
   assert.equal(ui2.header.activeBuffs?.length, 5);
 
-  // 实际下厨/吃成品菜写入 main_meal，且滋补炖煮睡眠回精生效
+  // 实际下厨/吃成品菜写入新膳食配点 activeMealBuff（1 档家常统一 12h，2..5 点）与只读兼容槽
   const sCook = freshState(t0);
   sCook.vitals.food = 50;
   sCook.pantry.push({ itemId: 'sweet_potato', kind: 'veg', name: '蜜薯红薯', qty: 2, unitCost: 3, addedAt: t0.toISOString() });
   const rHome = applyCookRecipe(sCook, '炭烤红薯', 'eat', t0);
   assert.equal(rHome.ok, true);
-  assert.match(rHome.mainMealBuffSummary || '', /主菜正餐 (18|23|27|36)h/);
+  assert.match(rHome.mainMealBuffSummary || '', /主菜正餐 12h/);
   const homeMealDur = (sCook.activeItemBuffs?.find((b) => b.slot === MAIN_MEAL_SLOT)?.expiresAtMs ?? 0) - t0.getTime();
-  assert.ok([18, 23, 27, 36].includes(Math.round(homeMealDur / 3_600_000)), `1 档家常菜时长应落在 18/23/27/36h，实际 ${homeMealDur / 3_600_000}h`);
+  assert.equal(Math.round(homeMealDur / 3_600_000), 12, '1 档家常菜四品质统一 12h');
+  assert.ok(sCook.activeMealBuff, '新吃正餐必须写入 activeMealBuff 唯一生效源');
+  assert.equal(sCook.activeMealBuff.tier, 1);
+  assert.ok(sCook.activeMealBuff.totalPoints >= 2 && sCook.activeMealBuff.totalPoints <= 5);
+  assert.equal(sCook.activeItemBuffs?.find((b) => b.slot === MAIN_MEAL_SLOT)?.projectedFromActiveMeal, true);
 });
 
 test('3. §3.5 心情轻柔化 + 疗愈回弹 + afterglow(2-4h) + mood_heal 橱窗', () => {

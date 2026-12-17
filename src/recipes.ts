@@ -71,7 +71,6 @@ import {
   ITEM_BUFF_SLOT_LABEL,
   applyActiveItemBuff,
   MAIN_MEAL_SLOT,
-  buildMainMealBuffSpec,
   computeEffectivePassives,
   formatEffectSummary,
   itemBuffSlotDisplayLabel,
@@ -86,6 +85,24 @@ import {
   type WorkbenchItemEffect,
 } from './item-effects.ts';
 import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
+import {
+  buildMealOverflowNote,
+  computeMealBuffModifiers,
+  createActiveMealBuff,
+  formatMainMealBuffSummary,
+  formatMealEffectivePassives,
+  getMealMatrixEntry,
+  mealTierFromRecipeTier,
+  MEAL_DIM_LABEL,
+  normActiveMealBuff,
+  normalizeMealQuality,
+  projectActiveMealBuff,
+  reallocateActiveMealBuff,
+  resolveMealPresetForRecipe,
+  validateMealAllocation,
+  type ActiveMealBuff,
+  type MealBuffDimension,
+} from './meal-buff.ts';
 import type { DlcEstateState } from './dlc-estate.ts';
 import {
   DLC_CUISINE_RECIPES,
@@ -492,6 +509,8 @@ export interface RecipeHostState {
   pantry: PantryItem[];
   cookedDishes?: CookedDishItem[];
   activeItemBuffs?: ActiveItemBuff[];
+  /** 单 23：当前生效中的膳食点数调和 Buff（新正餐唯一生效源）。 */
+  activeMealBuff?: ActiveMealBuff | null;
   asleepFrom: string;
   asleepUntil: string;
   activity?: {
@@ -540,17 +559,24 @@ export function inferRecipeFlavorFamily(recipe: Pick<RecipeDef, 'id' | 'name' | 
 }
 
 export function formatMainMealPreview(recipe: Pick<RecipeDef, 'id' | 'name' | 'tier' | 'cuisineId'>): string {
-  const mappedTier: 'home' | 'chef' | 'feast' = recipe.tier === 'feast' ? 'feast' : recipe.tier === 'chef' ? 'chef' : 'home';
-  const fam = inferRecipeFlavorFamily(recipe);
-  const baseSpec = buildMainMealBuffSpec({ recipeId: recipe.id, name: recipe.name, tier: mappedTier, flavorFamily: fam, quality: 'common' });
-  const maxSpec = buildMainMealBuffSpec({ recipeId: recipe.id, name: recipe.name, tier: mappedTier, flavorFamily: fam, quality: 'exquisite' });
-  const durTxt = `${baseSpec.durationHours}–${maxSpec.durationHours}h`;
+  const tier = mealTierFromRecipeTier(recipe.tier);
+  const preset = resolveMealPresetForRecipe(recipe);
+  const common = getMealMatrixEntry(tier, 'common');
+  const exquisite = getMealMatrixEntry(tier, 'exquisite');
+  const durTxt = common.durationHours === exquisite.durationHours
+    ? `${common.durationHours}h`
+    : `${common.durationHours}–${exquisite.durationHours}h`;
+  const ptsTxt = common.totalPoints === exquisite.totalPoints
+    ? `${common.totalPoints}`
+    : `${common.totalPoints}–${exquisite.totalPoints}`;
+  const affTxt = preset.affinities.map((d) => MEAL_DIM_LABEL[d]).join('/');
+  const tier3Txt = tier === 3 ? ' + 3档族特效' : '';
   const moodTxt = recipe.tier === 'feast'
     ? '大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3，驱散1条负面情绪；疲惫/低落触发加倍疗愈）'
     : recipe.tier === 'chef'
       ? '热菜安抚坏心情（郁闷-6、疲惫-5、惬意+4；疲惫/低落触发加倍疗愈）'
       : '暖胃舒心（郁闷-3、疲惫-2、惬意+2）';
-  return `独立主菜槽(可叠饮品) · ${durTxt} ${baseSpec.summary} · ${moodTxt}`;
+  return `独立主菜槽(可叠饮品) · ${durTxt} · ${ptsTxt}点五维调和(${preset.name}·亲和 ${affTxt}${tier3Txt}) · ${moodTxt}`;
 }
 
 export function applyMainMealEffectOnEat(
@@ -563,37 +589,44 @@ export function applyMainMealEffectOnEat(
     tier: 'simple' | 'chef' | 'feast';
     quality: OutputQualityId;
     baseEnergyGain?: number;
+    mealAllocation?: unknown;
   },
   now: Date,
-): { mainMealBuffSummary: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; bouncedEnergyGain?: number } {
-  const mappedTier: 'home' | 'chef' | 'feast' = opts.tier === 'feast' ? 'feast' : opts.tier === 'chef' ? 'chef' : 'home';
-  const spec = buildMainMealBuffSpec({
-    recipeId: opts.recipeId,
-    name: opts.name,
-    tier: mappedTier,
-    flavorFamily: inferRecipeFlavorFamily({
-      id: opts.id ?? opts.recipeId,
-      name: opts.name,
-      tier: opts.tier,
-      cuisineId: opts.cuisineId,
-    }),
-    quality: opts.quality,
-  });
+): {
+  ok?: boolean;
+  reason?: string;
+  mainMealBuffSummary: string;
+  moodHealNote?: string;
+  clearedBadMood?: string;
+  healingBounceNote?: string;
+  bouncedEnergyGain?: number;
+  activeMealBuff?: ActiveMealBuff;
+} {
   const nowMs = now.getTime();
-  const buff: ActiveItemBuff = {
-    buffId: spec.buffId,
-    itemId: opts.recipeId,
-    itemName: opts.name,
-    slot: MAIN_MEAL_SLOT,
+  const recipeKey = opts.id ?? opts.recipeId;
+  const created = createActiveMealBuff({
+    recipeId: recipeKey,
+    recipeName: opts.name,
+    tier: opts.tier,
     quality: opts.quality,
-    appliedAtMs: nowMs,
-    expiresAtMs: nowMs + spec.durationHours * 3_600_000,
-    modifiers: spec.modifiers,
-    summary: spec.summary,
-  };
-  const { nextBuffs } = applyActiveItemBuff(state.activeItemBuffs, buff, nowMs);
+    cuisineId: opts.cuisineId,
+    mealAllocation: opts.mealAllocation,
+    nowMs,
+  });
+  if (!created.ok || !created.activeMealBuff) {
+    return {
+      ok: false,
+      reason: `配点不合法：${created.reason ?? '参数错误'}`,
+      mainMealBuffSummary: '',
+    };
+  }
+  const activeMeal = created.activeMealBuff;
+  state.activeMealBuff = activeMeal;
+  // 兼容只读投影槽：覆盖移除旧 main_meal（含老档旧条目），computeEffectivePassives 严格跳过投影不计数值。
+  const projected = projectActiveMealBuff(activeMeal);
+  const { nextBuffs } = applyActiveItemBuff(state.activeItemBuffs, projected, nowMs);
   state.activeItemBuffs = nextBuffs;
-  const mainMealBuffSummary = `[主菜正餐 ${spec.durationHours}h] ${spec.summary}`;
+  const mainMealBuffSummary = created.mainMealBuffSummary ?? formatMainMealBuffSummary(activeMeal);
 
   // 在常态扣减前先采样极端疲惫/低落阈值，避免先拉低 gloom 漏掉加倍疗愈回弹
   const tired = Boolean(state.moodFacets && state.moodFacets.fatigue >= 65);
@@ -647,7 +680,9 @@ export function applyMainMealEffectOnEat(
     healingBounceNote = notes.join('；');
   }
   return {
+    ok: true,
     mainMealBuffSummary,
+    activeMealBuff: activeMeal,
     ...(moodHealNote ? { moodHealNote } : {}),
     ...(clearedBadMood ? { clearedBadMood } : {}),
     ...(healingBounceNote ? { healingBounceNote } : {}),
@@ -916,7 +951,7 @@ export function applyCookRecipe(
   recipeQuery: string,
   mode: 'eat' | 'store',
   now: Date,
-  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean } = {},
+  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean; mealAllocation?: unknown } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -936,6 +971,7 @@ export function applyCookRecipe(
   moodHealNote?: string;
   clearedBadMood?: string;
   healingBounceNote?: string;
+  mealOverflowNote?: string;
 } {
   const pool = opts.customRecipes ?? RECIPES;
   const recipe = findRecipe(recipeQuery, pool);
@@ -972,9 +1008,6 @@ export function applyCookRecipe(
     }
   }
 
-  const usedSources: string[] = [];
-  const refundItems: PantryItem[] = [];
-  let unitCostSum = 0;
   const cookChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
     ? opts.ingredientChoices
     : undefined;
@@ -982,10 +1015,22 @@ export function applyCookRecipe(
   if (!cookPlan.ok) {
     return { ok: false, reason: cookPlan.reason, paid: 0, cash: state.money.cash, usedSources: [] };
   }
-  const cookApplied = applyPlannedPantryConsumption(state.pantry, cookPlan, mode === 'store' ? refundItems : undefined);
-  usedSources.push(...cookApplied.sources);
-  unitCostSum += cookApplied.totalUnitCost;
-  const ingQualityBonus = calcIngredientQualityBonus(cookApplied.consumedDetails);
+  // 单 23：先只读预算原料品质加成，待掷品质与配点/燃料全部校验通过后才真正扣料（ML-02 零扣料）。
+  const plannedDetails: ConsumedPantryDetail[] = [];
+  for (const slot of cookPlan.slots) {
+    for (const take of slot.takes) {
+      const p = state.pantry[take.pantryIndex];
+      if (!p || take.qty <= 0) continue;
+      plannedDetails.push({
+        itemId: p.itemId || inferIngredientId(p.name).itemId,
+        name: p.name,
+        origin: p.origin,
+        ...(p.quality ? { quality: p.quality } : {}),
+        qty: take.qty,
+      });
+    }
+  }
+  const ingQualityBonus = calcIngredientQualityBonus(plannedDetails);
 
   const cookExp = state.skills?.cooking ?? 0;
   const cookTrained = state.trained?.cooking ?? 0;
@@ -994,7 +1039,7 @@ export function applyCookRecipe(
   const goodCnt = activeMoods.filter((m) => m.kind === 'good').length;
   const badCnt = activeMoods.filter((m) => m.kind === 'bad').length;
   const mp = resolveMoodProfile(state.moodFacets ?? defaultMoodFacets(), state.mood, goodCnt, badCnt);
-  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false });
+  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false, activeMealBuff: state.activeMealBuff });
   const cuiEval = evaluateCuisineUnlock(state, recipe);
   const effLuck = (opts.luckBonus ?? 0) + cuiEval.qualityBonus;
   const combinedQualDelta = mp.craftQualityBonus + (effPassives.craftQualityBonus ?? 0);
@@ -1040,12 +1085,43 @@ export function applyCookRecipe(
   const foodMoodDelta = normalizeMoodBonus(opts.foodMoodBonus);
   const craftMoodDelta = normalizeMoodBonus(opts.craftMoodBonus);
 
+  // 单 23：吃正餐先校验配点（合法性 + 单维上限 + 总点 ≤ 本餐总点数），非法硬拒且零变更。
+  let validatedMealAllocation: Record<MealBuffDimension, number> | undefined;
+  if (mode === 'eat') {
+    const tier = mealTierFromRecipeTier(recipe.tier);
+    const totalPoints = getMealMatrixEntry(tier, normalizeMealQuality(cookQual.id)).totalPoints;
+    if (opts.mealAllocation !== undefined && opts.mealAllocation !== null) {
+      const v = validateMealAllocation(opts.mealAllocation, totalPoints);
+      if (!v.ok) {
+        return {
+          ok: false,
+          reason: `配点不合法：${v.reason}（本餐共 ${totalPoints} 点，未扣原料、未改变正餐状态）`,
+          paid: 0,
+          cash: state.money.cash,
+          usedSources: [],
+        };
+      }
+      validatedMealAllocation = v.allocations;
+    }
+  }
+
+  const usedSources: string[] = [];
+  const refundItems: PantryItem[] = [];
+  let unitCostSum = 0;
+  const absorbPlannedPantry = (): void => {
+    const applied = applyPlannedPantryConsumption(state.pantry, cookPlan, mode === 'store' ? refundItems : undefined);
+    usedSources.push(...applied.sources);
+    unitCostSum += applied.totalUnitCost;
+  };
+
   if (mode === 'store') {
+    // 单 23：先验燃料/扣费通过后才扣料；燃料失败时 pantry/cookedDishes 零变更。
     reconcileExternalCashMutation(state.money);
     const debFuel = debitWallet(state, { amount: recipe.fuelCost, scope: 'own_only' });
     if (!debFuel.ok) {
       return { ok: false, reason: `打包存储「${recipe.name}」需 ${recipe.fuelCost} 元自有资金炭火打包费，自有资金不足。`, paid: 0, cash: state.money.cash, usedSources: [] };
     }
+    absorbPlannedPantry();
     const knowMult = 1 + (effPassives.knowledgeEfficiency ?? 0) + (effPassives.domainKnowledgeBonus?.cooking ?? 0);
     const yieldQty = noodleActive ? applyYieldBonus(2, noodleRaw) : 2;
     const storeEnergyCost = Math.max(1, Math.round(6 * Math.max(0.5, 1 - (effPassives.loadRelief ?? 0))));
@@ -1082,7 +1158,8 @@ export function applyCookRecipe(
     return { ok: true, recipe, mode: 'store', paid: recipe.fuelCost, cash: state.money.cash, usedSources, dishQty: yieldQty, foodGain: effFoodGain, funGain: effBaseFunGain, quality: cookQual.id, qualityLabel: cookQual.label, minutes: storeMins };
   }
 
-  // mode === 'eat'：进入耗时烹饪活动，按分钟渐进结算高饱腹高心情，并写入独立正餐 main_meal 第 3 Buff 槽
+  // mode === 'eat'：进入耗时烹饪活动，按分钟渐进结算高饱腹高心情，并写入 activeMealBuff（兼容槽只读投影）
+  absorbPlannedPantry();
   gainCookingExperience(state, recipe);
   const mealRes = applyMainMealEffectOnEat(state, {
     id: recipe.id,
@@ -1092,7 +1169,16 @@ export function applyCookRecipe(
     tier: recipe.tier,
     quality: cookQual.id,
     baseEnergyGain: recipe.energyGain ?? -2,
+    ...(validatedMealAllocation ? { mealAllocation: validatedMealAllocation } : {}),
   }, now);
+  const mealOverflowNote = (() => {
+    const amb = state.activeMealBuff;
+    if (!amb) return undefined;
+    const mealMods = computeMealBuffModifiers(amb.allocations, amb.affinities, amb.flavorFamily, amb.tier);
+    const merged = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false, activeMealBuff: amb });
+    const baseOnly = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false, activeMealBuff: null });
+    return buildMealOverflowNote(mealMods, merged, baseOnly) || undefined;
+  })();
   const effFunGain = Math.max(1, effBaseFunGain + foodMoodDelta + craftMoodDelta);
   const m = Math.max(10, recipe.minutes);
   const untilIso = new Date(now.getTime() + m * 60_000).toISOString();
@@ -1135,6 +1221,7 @@ export function applyCookRecipe(
     quality: cookQual.id,
     qualityLabel: cookQual.label,
     mainMealBuffSummary: mealRes.mainMealBuffSummary,
+    ...(mealOverflowNote ? { mealOverflowNote } : {}),
     ...(mealRes.moodHealNote ? { moodHealNote: mealRes.moodHealNote } : {}),
     ...(mealRes.clearedBadMood ? { clearedBadMood: mealRes.clearedBadMood } : {}),
     ...(mealRes.healingBounceNote ? { healingBounceNote: mealRes.healingBounceNote } : {}),
@@ -1145,8 +1232,8 @@ export function applyEatCookedDish(
   state: RecipeHostState,
   dishQuery: string,
   now: Date,
-  opts: { foodMoodBonus?: number } = {},
-): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string } {
+  opts: { foodMoodBonus?: number; mealAllocation?: unknown } = {},
+): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string } {
   const dishes = state.cookedDishes ?? [];
   if (!dishes.length) {
     return { ok: false, reason: '成品菜格里眼下空着呢，先用储物篮原料做一道菜存着吧。' };
@@ -1199,6 +1286,19 @@ export function applyEatCookedDish(
     return { ok: false, reason: `成品菜格里没找到「${dishQuery}」，现有：${dishes.map((d) => `${d.qualityLabel ? `【${d.qualityLabel}】` : ''}${d.name}×${d.qty}`).join('、')}。` };
   }
 
+  // 单 23：热吃成品菜先校验配点合法性（总点/单维上限/整数非负），通过后才扣成品菜与写入正餐状态。
+  const dishTier: 'simple' | 'chef' | 'feast' = (target.tier === 'feast' || target.tier === 'chef') ? target.tier : 'simple';
+  const dishQuality = normalizeMealQuality(target.quality ?? 'common') as OutputQualityId;
+  let validatedMealAllocation: Record<MealBuffDimension, number> | undefined;
+  if (opts.mealAllocation !== undefined && opts.mealAllocation !== null) {
+    const totalPoints = getMealMatrixEntry(mealTierFromRecipeTier(dishTier), normalizeMealQuality(dishQuality)).totalPoints;
+    const v = validateMealAllocation(opts.mealAllocation, totalPoints);
+    if (!v.ok) {
+      return { ok: false, reason: `配点不合法：${v.reason}（本餐共 ${totalPoints} 点，成品菜未动、正餐状态未变）` };
+    }
+    validatedMealAllocation = v.allocations;
+  }
+
   consumeCookedDish(dishes, 1, target.id);
   const matchedDishRecipe = resolveLegacyRecipe(target.recipeId) ?? resolveLegacyRecipe(target.name);
   const effectRecipeId = matchedDishRecipe?.id ?? target.recipeId;
@@ -1207,10 +1307,20 @@ export function applyEatCookedDish(
     recipeId: effectRecipeId,
     name: matchedDishRecipe?.name ?? target.name,
     ...(matchedDishRecipe?.cuisineId ? { cuisineId: matchedDishRecipe.cuisineId } : {}),
-    tier: (target.tier === 'feast' || target.tier === 'chef') ? target.tier : 'simple',
-    quality: (target.quality ?? 'common') as OutputQualityId,
+    tier: dishTier,
+    quality: dishQuality,
     baseEnergyGain: target.energyGain ?? 0,
+    ...(validatedMealAllocation ? { mealAllocation: validatedMealAllocation } : {}),
   }, now);
+  const mealOverflowNote = (() => {
+    const amb = state.activeMealBuff;
+    if (!amb) return undefined;
+    const nowMs = now.getTime();
+    const mealMods = computeMealBuffModifiers(amb.allocations, amb.affinities, amb.flavorFamily, amb.tier);
+    const merged = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, undefined, { activeMealBuff: amb });
+    const baseOnly = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, undefined, { activeMealBuff: null });
+    return buildMealOverflowNote(mealMods, merged, baseOnly) || undefined;
+  })();
   const qualTag = target.qualityLabel ? `【${target.qualityLabel}】` : '';
   const displayName = `${qualTag}${target.name}`;
   const foodMoodDelta = normalizeMoodBonus(opts.foodMoodBonus);
@@ -1242,9 +1352,52 @@ export function applyEatCookedDish(
     dishName: displayName,
     minutes: m,
     mainMealBuffSummary: mealRes.mainMealBuffSummary,
+    ...(mealOverflowNote ? { mealOverflowNote } : {}),
     ...(mealRes.moodHealNote ? { moodHealNote: mealRes.moodHealNote } : {}),
     ...(mealRes.clearedBadMood ? { clearedBadMood: mealRes.clearedBadMood } : {}),
     ...(mealRes.healingBounceNote ? { healingBounceNote: mealRes.healingBounceNote } : {}),
+  };
+}
+
+/**
+ * 单 23：正餐配点重配（每餐限 1 次、0 精力、expiresAtMs 严禁顺延续时）。
+ * 校验失败时 activeMealBuff / activeItemBuffs 零变更。
+ */
+export function applyMealAllocate(
+  state: RecipeHostState & { homeDecor?: HomeDecorState },
+  rawAllocations: unknown,
+  now: Date,
+): {
+  ok: boolean;
+  reason?: string;
+  activeMealBuff?: ActiveMealBuff;
+  mainMealBuffSummary?: string;
+  modifiers?: Record<string, number>;
+  overflowNote?: string;
+  effectiveText?: string;
+} {
+  const nowMs = now.getTime();
+  const current = normActiveMealBuff(state.activeMealBuff, nowMs);
+  if (!current) return { ok: false, reason: '当前没有生效中的正餐，先吃一顿正餐再调和配点吧。' };
+  const realloc = reallocateActiveMealBuff(current, rawAllocations, nowMs);
+  if (!realloc.ok || !realloc.activeMealBuff) return { ok: false, reason: realloc.reason ?? '配点不合法' };
+  const next = realloc.activeMealBuff;
+  const projected = projectActiveMealBuff(next);
+  const buffRes = applyActiveItemBuff(state.activeItemBuffs, projected, nowMs);
+  state.activeItemBuffs = buffRes.nextBuffs;
+  state.activeMealBuff = next;
+  state.updatedAt = now.toISOString();
+  const mealMods = realloc.modifiers ?? computeMealBuffModifiers(next.allocations, next.affinities, next.flavorFamily, next.tier);
+  const merged = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, undefined, { activeMealBuff: next });
+  const baseOnly = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, undefined, { activeMealBuff: null });
+  const overflowNote = buildMealOverflowNote(mealMods, merged, baseOnly) || undefined;
+  return {
+    ok: true,
+    activeMealBuff: next,
+    mainMealBuffSummary: realloc.mainMealBuffSummary,
+    modifiers: mealMods,
+    ...(overflowNote ? { overflowNote } : {}),
+    effectiveText: formatMealEffectivePassives(merged),
   };
 }
 
@@ -2422,7 +2575,7 @@ export function applyWorkbenchCraft(
   if (ev.missingLabels.length > 0) {
     return { ok: false, reason: `在${wb.stationLabel}做「${wb.name}」还缺材料：${ev.missingLabels.join('、')}。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
-  const passives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false });
+  const passives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false, activeMealBuff: (state as { activeMealBuff?: ActiveMealBuff | null }).activeMealBuff });
   const effEnergyCost = Math.max(1, Math.round(wb.energyCost * (1 - passives.loadRelief)));
   reconcileExternalCashMutation(state.money);
   if ((state.money.ownCash ?? state.money.cash) < matCost) {
@@ -3206,7 +3359,13 @@ export function buildCareerOverview(
   });
 
   const effectiveAtHome = buffs.strictHome ?? (buffs.phase !== 'staying' && buffs.phase !== 'traveling');
-  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, buffs.extraFurniture, { atHome: effectiveAtHome });
+  const effPassives = computeEffectivePassives(
+    state.homeDecor,
+    state.activeItemBuffs,
+    nowMs,
+    buffs.extraFurniture,
+    { atHome: effectiveAtHome, activeMealBuff: (state as { activeMealBuff?: ActiveMealBuff | null }).activeMealBuff },
+  );
   const activeItemBuffs = effPassives.activeBuffs.map((b) => ({
     ...b,
     remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - nowMs) / 3_600_000) * 10) / 10),

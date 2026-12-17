@@ -61,7 +61,8 @@ import {
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, ranchPenView,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
   applyNeighborErrandCompleted, refundExpiredErrand, applyHireHelper, applyUnhireHelper,
-  findRecipe, findExactRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, buildCareerOverview,
+  findRecipe, findExactRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, buildCareerOverview,
+  calcBatchListingEnergy, computeEffectivePassives, applyActiveItemBuff,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
   applyMainMealEffectOnEat,
@@ -7391,11 +7392,11 @@ export class LifeWorld implements World {
     return {
       name: 'life_act',
       description:
-        '开始一项活动（除 wake/cancel 外按分钟结算，不可并发）。'
-        + '吃：feast(大餐回坏心情)/eat/instant/cook/supper；饮：tea/drink/cafe；'
-        + '休护动：sleep(8h)/nap/rest/wash/spa/sunbathe/tidy/workout/swim；'
-        + '闲学社：study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；'
-        + '医：see_doctor(生病特许出门)；控制：wake(醒来)/cancel(打断，钱不退)。',
+        '开始一项活动（wake/cancel外按分钟结算，不可并发）：'
+        + '吃 feast/eat/instant/cook/supper；饮 tea/drink/cafe；'
+        + '休护动 sleep/nap/rest/wash/spa/sunbathe/tidy/workout/swim；'
+        + '闲学社 study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；'
+        + '医 see_doctor；控制 wake/cancel。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -11479,7 +11480,7 @@ export class LifeWorld implements World {
   private toolStall(): ToolDef {
     return {
       name: 'life_stall',
-      description: '在鱼市街摆摊(post/list/delist/booth)、查成交回执(deals)或经营DLC鱼的小店(shop)；按品类扣本钱精力。',
+      description: '鱼市街摆摊(post/list/delist/booth/items批量/deals回执/shop小店)；按品类扣本钱精力。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -11487,7 +11488,7 @@ export class LifeWorld implements World {
           action: {
             type: 'string',
             enum: ['post', 'list', 'delist', 'booth', 'shop', 'deals'],
-            description: 'post(挂摊)/list(查摊)/delist(下架)/booth(高级摊)/shop(DLC小店)/deals(成交回执)。',
+            description: 'post/list/delist/booth/shop/deals。',
           },
           ack: { type: 'boolean', description: 'deals 是否顺手标已读(默认true)。' },
           stall_id: { type: 'string', description: 'delist/shop 时的摊位/商品/店铺 id 或名。' },
@@ -11506,11 +11507,16 @@ export class LifeWorld implements World {
           },
           shop: {
             type: 'object',
-            description: '小店：op(open/status/mine/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,item_id,unit_price,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。reprice 传 item_id + unit_price(1..999) 仅改单价不动库存。',
+            description: '小店参数：op(open/status/mine/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig)及商品/价格/场次字段；reprice传item_id+unit_price。',
             additionalProperties: true,
           },
           use_pantry: { type: 'boolean', description: '是否优先耗储物篮鲜蔬（默认 true）。' },
           fresh_veg: { type: 'boolean', description: '是否鲜蔬果品（默认 false）。' },
+          items: {
+            type: 'array',
+            description: '批量上架：元素同单品参数(item/price/stock等)，按成功去重品种扣精力。',
+            items: { type: 'object' },
+          },
           note: { type: 'string', description: '摊头一句话（可选）。' },
           effects: {
             type: 'object',
@@ -11655,6 +11661,64 @@ export class LifeWorld implements World {
         const cleared = () => ({ text: '生活档案刚刚被清理，这次旧挂摊操作已取消。' });
         const hasRemote = this.hasRemoteServer();
         const isHub = hasRemote && this.isHubMode();
+
+        // 单 23：仅传 items 的批量上架请求在单品校验前提前分流（单品旧调用 100% 兼容）。
+        if (!item && (rawAction === '' || rawAction === 'post') && Array.isArray(args?.items) && args.items.length > 0) {
+          const batchItems = args.items as unknown[];
+          const lines: string[] = [];
+          const successNames = new Set<string>();
+          let okCount = 0;
+          for (let i = 0; i < batchItems.length; i++) {
+            const idx = i + 1;
+            const entry = batchItems[i];
+            let rec: Record<string, unknown>;
+            let name: string;
+            if (typeof entry === 'string') {
+              rec = {};
+              name = entry.trim();
+            } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+              rec = entry as Record<string, unknown>;
+              name = String(rec.item ?? rec.name ?? rec.itemName ?? '').trim();
+            } else {
+              lines.push(`第${idx}项：参数不是对象，已跳过`);
+              continue;
+            }
+            if (!name) {
+              lines.push(`第${idx}项：缺商品名，已跳过`);
+              continue;
+            }
+            const singleArgs: Record<string, unknown> = {
+              ...args,
+              ...rec,
+              action: 'post',
+              item: name,
+              _batchSkipEnergy: true,
+            };
+            delete singleArgs.items;
+            const single = await this.toolStall().handler(singleArgs as Parameters<ToolDef['handler']>[0]);
+            if (generation !== this.stateGeneration) return cleared();
+            const text = String((single as { text?: unknown })?.text ?? '').trim();
+            const ok = text.startsWith('摊子挂上鱼市街') || text.startsWith('已在单机集市直接卖出');
+            if (ok) {
+              okCount += 1;
+              successNames.add(name.toLowerCase());
+              lines.push(`第${idx}项「${name}」：成功`);
+            } else {
+              lines.push(`第${idx}项「${name}」：失败——${text}`);
+            }
+          }
+          const distinctSuccess = successNames.size;
+          const batchEnergy = calcBatchListingEnergy(distinctSuccess);
+          if (batchEnergy > 0) {
+            this.state.vitals.energy = Math.max(0, this.state.vitals.energy - batchEnergy);
+          }
+          this.state.updatedAt = now.toISOString();
+          try { this.store.save(this.state); } catch { /* 下次 tick 补存 */ }
+          this.broadcastLife(now);
+          return {
+            text: `批量上架完成：${okCount}/${batchItems.length} 项成功（成功去重品种 ${distinctSuccess} 种，耗精力 ${batchEnergy} 点）。\n${lines.join('\n')}`,
+          };
+        }
 
         if (rawAction === 'deals') {
           return this.toolDeals().handler({ ack: args?.ack });
@@ -11958,6 +12022,7 @@ export class LifeWorld implements World {
           usePantry: args?.use_pantry !== false,
           payCurrency: currency === 'whale' ? 'whale' : 'legacy',
           ...(preferWorkOutputId ? { workOutputId: preferWorkOutputId } : {}),
+          ...(args?._batchSkipEnergy === true ? { skipEnergyGate: true } : {}),
         });
         if (!plan.ok) {
           return { text: plan.reason ?? '眼下摆不了这个摊子。' };
@@ -12164,7 +12229,7 @@ export class LifeWorld implements World {
             uncertain: false,
             createdAt: now.toISOString(),
             category: plan.category,
-            energyCost: plan.energyCost,
+            energyCost: args?._batchSkipEnergy === true ? 0 : plan.energyCost,
             unitCost: Math.max(1, Math.round(totalEconomicCost / Math.max(1, stock))),
             totalCost: cashCostTotal,
             cashUnitCost,
@@ -12336,6 +12401,7 @@ export class LifeWorld implements World {
             usePantry: args?.use_pantry !== false,
             payCurrency: currency === 'whale' ? 'whale' : 'legacy',
             ...(preferWorkOutputId ? { workOutputId: preferWorkOutputId } : {}),
+            ...(args?._batchSkipEnergy === true ? { skipEnergyGate: true } : {}),
           });
           if (!recheckPlan.ok) {
             return { text: recheckPlan.reason ?? '等待总服期间库存或资金刚发生变化，本次已中止扣款。' };
@@ -12476,7 +12542,9 @@ export class LifeWorld implements World {
         if (plan.cashCost > 0 && !cashDeb.ok) {
           return { text: `摆摊备料需自有资金 ${plan.cashCost} 元，但账户余额刚才已被占用，本次未扣款。` };
         }
-        this.state.vitals.energy = Math.max(0, this.state.vitals.energy - plan.energyCost);
+        if (args?._batchSkipEnergy !== true) {
+          this.state.vitals.energy = Math.max(0, this.state.vitals.energy - plan.energyCost);
+        }
         if (plan.category === 'craft' && (hasRemote || freshMadeQty > 0)) {
           this.state.skills = this.state.skills ?? {};
           this.state.skills.craft = Math.min(100, (this.state.skills.craft ?? 0) + 0.5);
@@ -13453,15 +13521,25 @@ export class LifeWorld implements World {
   private toolCook(): ToolDef {
     return {
       name: 'life_cook',
-      description: '下厨(cook)/热吃菜(eat_dish，主菜槽可叠饮品)/工坊(workbench)/11菜系(browse)/设专精/自创配方；空参查菜单。',
+      description: '下厨(cook)/热吃菜(eat_dish)/重配(meal_allocate)/工坊(workbench)/11菜系(browse)/专精/自创；空参查菜单。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           action: {
             type: 'string',
-            enum: ['menu', 'cook', 'eat_dish', 'workbench', 'browse', 'specialize', 'save_custom'],
+            enum: ['menu', 'cook', 'meal_allocate', 'eat_dish', 'workbench', 'browse', 'specialize', 'save_custom'],
             description: '操作类型(默认menu)。',
+          },
+          mealAllocation: {
+            type: 'object',
+            description: 'cook(eat)/eat_dish 可选配点。',
+            additionalProperties: { type: 'integer' },
+          },
+          allocations: {
+            type: 'object',
+            description: 'meal_allocate 重配点（限1次不续时）。',
+            additionalProperties: { type: 'integer' },
           },
           recipe: {
             type: 'string',
@@ -13541,6 +13619,21 @@ export class LifeWorld implements World {
           return parts.length ? `多选一候选库存：${parts.join('；')}。` : '';
         };
         const _ingredientChoices = _readIngredientChoices(args?.ingredientChoices);
+
+        if (action === 'meal_allocate') {
+          const allocRaw = args?.allocations ?? args?.mealAllocation;
+          const res = applyMealAllocate(this.state, allocRaw, now);
+          if (!res.ok) return { text: res.reason ?? '重配膳食配点没成功。' };
+          if (generation !== this.stateGeneration) return cleared();
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          const leftH = res.activeMealBuff
+            ? Math.max(0.1, Math.round(((res.activeMealBuff.expiresAtMs - now.getTime()) / 3_600_000) * 10) / 10)
+            : 0;
+          return {
+            text: `已重配本餐膳食配点（每餐限 1 次，余时 ${leftH}h 不变）：${res.mainMealBuffSummary ?? ''}。${res.effectiveText ?? ''}${res.overflowNote ? `\n${res.overflowNote}` : ''}`,
+          };
+        }
 
         if (action === 'browse') {
           const catQ = String(args?.category ?? '').trim();
@@ -13698,6 +13791,7 @@ export class LifeWorld implements World {
             extraFurniture: cookWsCat.furniture,
             ingredientChoices: _ingredientChoices,
             strictHome: this.isStrictlyAtHome(j),
+            mealAllocation: args?.mealAllocation,
           });
           if (!r.ok) return { text: r.reason ?? '这次没做成这道菜。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -13726,6 +13820,7 @@ export class LifeWorld implements World {
               + (r.mainMealBuffSummary ? `；${r.mainMealBuffSummary}` : '')
               + (r.moodHealNote ? `；${r.moodHealNote}` : '')
               + '）。'
+              + (r.mealOverflowNote ? `\n${r.mealOverflowNote}` : '')
               + (r.healingBounceNote ? `\n（${r.healingBounceNote}）` : ''),
           };
         }
@@ -13733,6 +13828,7 @@ export class LifeWorld implements World {
         if (action === 'eat_dish') {
           const r = applyEatCookedDish(this.state, String(args?.dish ?? '').trim(), now, {
             foodMoodBonus: Number(this.currentTownBuffs().food_mood_bonus) || 0,
+            mealAllocation: args?.mealAllocation,
           });
           if (!r.ok) return { text: r.reason ?? '没热成成品菜。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -13744,6 +13840,7 @@ export class LifeWorld implements World {
               + (r.moodHealNote ? `${r.mainMealBuffSummary ? '；' : '（'}${r.moodHealNote}` : '')
               + ((r.mainMealBuffSummary || r.moodHealNote) ? '）' : '')
               + '。'
+              + (r.mealOverflowNote ? `\n${r.mealOverflowNote}` : '')
               + (r.healingBounceNote ? `\n（${r.healingBounceNote}）` : ''),
           };
         }
@@ -18229,6 +18326,7 @@ export class LifeWorld implements World {
         workshopCities: mergedCities,
         jobCycleProgress: s.jobCycleProgress,
         activeItemBuffs: s.activeItemBuffs,
+        activeMealBuff: s.activeMealBuff,
         effectivePassives: s.effectivePassives,
         photosCount: this.photoBook.list().length,
         jobsSummary: partitionAndSortJobs(
