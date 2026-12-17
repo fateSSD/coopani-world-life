@@ -1212,6 +1212,87 @@ export function normSettledDeals(raw: unknown): string[] {
   return raw.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(-200);
 }
 
+/**
+ * 已本地预留、但尚未确认 Hub 是否落单的挂摊请求（单 19）。
+ *
+ * 先落盘预留再发 POST：一旦首发超时/5xx/429/401 等结果不确定，库存与资金已经真实扣走，
+ * 只认 Hub 终态 `POST /v1/market/listings/requests/:clientRequestId/cancel` 的回执才能转正或退货。
+ */
+export interface PendingStallPost {
+  hubUrl: string;
+  petId: string;
+  clientRequestId: string;
+  requestFingerprint: string;
+  townId: string;
+  currency: 'whale' | 'legacy';
+  itemName: string;
+  stock: number;
+  unitPrice: number;
+  reservedCash: number;
+  /** 复用 StallReturnItem 完整保留单 21 的品质/批次（quality / qualityLabel）等信息。 */
+  reservedPantry: StallReturnItem[];
+  reservedCooked: StallReturnItem[];
+  reservedWorkOutputs: StallReturnItem[];
+  reservedSpecialties: StallReturnItem[];
+  uncertain: boolean;
+  createdAt: string;
+  /** 转正/对账重建摊位台账与延后扣精力所需；不参与建单幂等指纹。 */
+  category?: StallCategory;
+  energyCost?: number;
+  unitCost?: number;
+  totalCost?: number;
+  cashUnitCost?: number;
+  freshMade?: boolean;
+  postedAt?: string;
+}
+
+export function normPendingStallPosts(raw: unknown): PendingStallPost[] {
+  if (!Array.isArray(raw)) return [];
+  const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
+  const out: PendingStallPost[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const o = x as Partial<PendingStallPost>;
+    const hubUrl = typeof o.hubUrl === 'string' ? o.hubUrl.trim() : '';
+    const petId = typeof o.petId === 'string' ? o.petId.trim() : '';
+    const clientRequestId = typeof o.clientRequestId === 'string' ? o.clientRequestId.trim() : '';
+    const itemName = typeof o.itemName === 'string' ? o.itemName.trim() : '';
+    if (!hubUrl || !petId || !clientRequestId || !itemName) continue;
+    const stock = Math.max(1, Math.round(Number(o.stock) || 0));
+    const unitPrice = Math.max(1, Math.round(Number(o.unitPrice) || 0));
+    const currency: 'whale' | 'legacy' = o.currency === 'whale' ? 'whale' : 'legacy';
+    const reservedCash = Math.max(0, Math.round((Number(o.reservedCash) || 0) * 100) / 100);
+    const category = validCats.has(o.category as StallCategory) ? o.category as StallCategory : undefined;
+    const createdAt = typeof o.createdAt === 'string' && o.createdAt ? o.createdAt : '';
+    out.push({
+      hubUrl,
+      petId,
+      clientRequestId,
+      requestFingerprint: typeof o.requestFingerprint === 'string' ? o.requestFingerprint : '',
+      townId: typeof o.townId === 'string' ? o.townId : '',
+      currency,
+      itemName,
+      stock,
+      unitPrice,
+      reservedCash,
+      reservedPantry: normStallReturnItems(o.reservedPantry),
+      reservedCooked: normStallReturnItems(o.reservedCooked),
+      reservedWorkOutputs: normStallReturnItems(o.reservedWorkOutputs),
+      reservedSpecialties: normStallReturnItems(o.reservedSpecialties),
+      uncertain: o.uncertain === true,
+      createdAt,
+      ...(category ? { category } : {}),
+      ...(Number.isFinite(Number(o.energyCost)) ? { energyCost: Math.max(0, Math.round(Number(o.energyCost))) } : {}),
+      ...(Number.isFinite(Number(o.unitCost)) ? { unitCost: Math.max(1, Math.round(Number(o.unitCost))) } : {}),
+      ...(Number.isFinite(Number(o.totalCost)) ? { totalCost: Math.max(0, Math.round(Number(o.totalCost))) } : {}),
+      ...(Number.isFinite(Number(o.cashUnitCost)) ? { cashUnitCost: Math.max(0, Math.round(Number(o.cashUnitCost) * 100) / 100) } : {}),
+      ...(o.freshMade === true ? { freshMade: true } : {}),
+      ...(typeof o.postedAt === 'string' && o.postedAt ? { postedAt: o.postedAt } : {}),
+    });
+  }
+  return out;
+}
+
 export function homeFarmSlots(tier: FarmHomeTier): number {
   return HOME_FARM_SLOTS[tier] ?? 1;
 }
@@ -2479,8 +2560,11 @@ export function evaluateStallPlan(
     category?: unknown;
     usePantry?: boolean;
     workOutputId?: string;
+    /** 'whale' 时全品类强制 100% 真实自有可售库存覆盖（禁早市现批/现做/无货现造）；legacy/单机保持原行为。 */
+    payCurrency?: 'whale' | 'legacy';
   },
 ): StallPlanResult {
+  const isWhaleStall = opts.payCurrency === 'whale';
   const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
   const explicitCategory = typeof opts.category === 'string' && validCats.has(opts.category as StallCategory);
   const category = inferStallCategory(opts.item, opts.freshVeg, opts.category);
@@ -2568,6 +2652,12 @@ export function evaluateStallPlan(
           ...(specificId ? { ingredientIds: [specificId] } : {}),
         })
       : 0;
+    if (isWhaleStall && rem > 0 && homeAvail < rem) {
+      return fail(
+        `鲸联券摊位只收真实自有现货：自产${specificId ? `「${opts.item}」` : '农产'}储物篮可售只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份，不能早市现批补货或拿别的存货顶数。先用 life_estate 收获/打理攒足现货或调低份数，再来挂鲸联券摊位吧。`,
+        energyCost,
+      );
+    }
     const packFee = 3;
     if (rem === 0) {
       cashCost = 2;
@@ -2616,6 +2706,12 @@ export function evaluateStallPlan(
     cookedUsed = matchedCookedUsed;
     const remNeed = stock - cookedUsed - finishedUsed;
 
+    if (isWhaleStall && remNeed > 0) {
+      return fail(
+        `鲸联券摊位只收真实自有现货：成品菜「${opts.item}」只有 ${cookedUsed + finishedUsed} 份成品，摆 ${stock} 份还差 ${remNeed} 份，不能现做或早市买料补数。先下厨做好成品菜存入成品菜格，再来挂鲸联券摊位吧。`,
+        energyCost,
+      );
+    }
     if (remNeed > 0 && price > 25 && !hasChef && cookExp < 10 && !hasOven && !hasKitchen) {
       return fail(
         `想现做 ${price} 元一盘的进阶/私房料理，需要先满足之一：考取「厨师证」、烹饪熟练度达到 10、添置「家用小烤箱」，或搬出城中村拥有独立厨房（若先把菜做进成品格则不限）。`,
@@ -2643,6 +2739,12 @@ export function evaluateStallPlan(
     energyCost = Math.min(22, 6 + stock * 2);
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
+    if (isWhaleStall && rem > 0) {
+      return fail(
+        `鲸联券摊位只收真实自有现货：写作成品「${opts.item}」现存 ${finishedUsed} 份，摆 ${stock} 份还差 ${rem} 份，不能无货现造或现印。先到工坊/工作台做好成品存入作品仓，再来挂鲸联券摊位吧。`,
+        energyCost,
+      );
+    }
     const writeExp = Number(skills.writing ?? 0);
     const hasComputer = gear.includes('computer');
     if (rem > 0 && price > 25 && state.knowledge < 15 && writeExp < 10 && !hasComputer) {
@@ -2668,6 +2770,12 @@ export function evaluateStallPlan(
     energyCost = Math.min(20, 5 + stock * 2);
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
+    if (isWhaleStall && rem > 0) {
+      return fail(
+        `鲸联券摊位只收真实自有现货：手作成品「${opts.item}」现存 ${finishedUsed} 份，摆 ${stock} 份还差 ${rem} 份，不能无货现造。先到工坊/工作台制作成品存入作品仓，再来挂鲸联券摊位吧。`,
+        energyCost,
+      );
+    }
     const craftExp = Number(skills.craft ?? 0);
     const hasSewing = gear.includes('sewing');
     if (rem > 0 && price > 25 && craftExp < 5 && !hasSewing) {
@@ -2689,6 +2797,12 @@ export function evaluateStallPlan(
     energyCost = Math.min(18, 5 + stock * 2);
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
+    if (isWhaleStall && rem > 0) {
+      return fail(
+        `鲸联券摊位只收真实自有现货：音像曲谱「${opts.item}」现存 ${finishedUsed} 份，摆 ${stock} 份还差 ${rem} 份，不能无货现造。先到工坊制作成品存入作品仓，再来挂鲸联券摊位吧。`,
+        energyCost,
+      );
+    }
     const artsExp = Number(skills.arts ?? 0);
     const hasMusicGear = ['vocal_rig', 'piano_stage', 'guitar_amp', 'percussion_strings'].some((g) => gear.includes(g));
     if (rem > 0 && price > 25 && artsExp < 5 && !hasMusicGear) {
@@ -2710,6 +2824,12 @@ export function evaluateStallPlan(
     energyCost = Math.min(18, 5 + stock * 2);
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
+    if (isWhaleStall && rem > 0) {
+      return fail(
+        `鲸联券摊位只收真实自有现货：画作印品「${opts.item}」现存 ${finishedUsed} 份，摆 ${stock} 份还差 ${rem} 份，不能无货现造。先到工坊制作成品存入作品仓，再来挂鲸联券摊位吧。`,
+        energyCost,
+      );
+    }
     const artsExp = Number(skills.arts ?? 0);
     const hasArtGear = ['drawing_tablet', 'easel_oil', 'calligraphy_desk', 'computer'].some((g) => gear.includes(g));
     if (rem > 0 && price > 25 && artsExp < 5 && !hasArtGear) {
@@ -2731,6 +2851,12 @@ export function evaluateStallPlan(
     energyCost = Math.min(16, 4 + stock);
     const finishedUsed = takeFinished(stock);
     const rem = stock - finishedUsed;
+    if (isWhaleStall && rem > 0) {
+      return fail(
+        `鲸联券摊位只收真实自有现货：影像周边「${opts.item}」现存 ${finishedUsed} 份，摆 ${stock} 份还差 ${rem} 份，不能无货现造。先到工坊制作成品存入作品仓，再来挂鲸联券摊位吧。`,
+        energyCost,
+      );
+    }
     const photoExp = Number(skills.photo ?? 0);
     const hasCam = gear.includes('camera');
     if (rem > 0 && price > 15 && !hasCam && photoExp < 10) {

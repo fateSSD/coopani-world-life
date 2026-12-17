@@ -89,7 +89,7 @@ import {
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_SIGNUP_FEE, LEASE_MONTHLY_RENT,
   SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
   freshFarm, normFarm, normPantry, normCookedDishes, addCookedDish, cookedDishCount, consumeCookedDish,
-  normStallRecords, normSettledDeals,
+  normStallRecords, normPendingStallPosts, normSettledDeals,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
   consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, rollProduceQuality, findStallSingleQuality,
   planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
@@ -98,11 +98,11 @@ import {
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
   type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
-  type StallReturnItem, type ConsumedPantryDetail, type PantryConsumptionPlan, type PlannedPantryConsumption,
+  type StallReturnItem, type PendingStallPost, type ConsumedPantryDetail, type PantryConsumptionPlan, type PlannedPantryConsumption,
   type FailedPantryPlan, type FailedPantryPlanCandidate, type RecipeIngredientNeed,
 } from './farm.ts';
 /** 摆摊来源快照（下架退货用）也从这个模块转出去，`world.ts` 不必再引 farm。 */
-export type { StallReturnItem } from './farm.ts';
+export type { StallReturnItem, PendingStallPost } from './farm.ts';
 import {
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
@@ -926,6 +926,8 @@ export interface LifeState {
   visitLog?: { date: string; count: number; lastAt: string };
   /** Hub 同城串门 Outbox：已预留伴手礼、待确认送达；唯一退款凭证是锁内 cancelled 墓碑。 */
   pendingHubVisits?: PendingHubVisit[];
+  /** 挂摊先落盘预留、后发 POST 的待确认单；仅凭终态 cancel 回执转正或退货。 */
+  pendingStallPosts?: PendingStallPost[];
   /** 已收礼但尚未 claim 成功的 visitId；永不按数量淘汰，只有 claim 成功才移除。 */
   hubVisitsPendingClaim?: string[];
   /** 已确认领取的 visitId 本地快查缓存，滚动只留最近 200 条。 */
@@ -2000,6 +2002,7 @@ export function freshState(now: Date = new Date()): LifeState {
     clinicLastDay: '',
     visitLog: { date: '', count: 0, lastAt: '' },
     pendingHubVisits: [],
+    pendingStallPosts: [],
     hubVisitsPendingClaim: [],
     hubVisitsClaimedIds: [],
     // 三态：undefined=未探测（默认首探一次），true=已部署，false=旧服无此路由。
@@ -2443,6 +2446,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     clinicLastDay: typeof s.clinicLastDay === 'string' ? s.clinicLastDay : '',
     visitLog: normVisitLog,
     pendingHubVisits: normPendingHubVisits((s as Partial<LifeState>).pendingHubVisits),
+    pendingStallPosts: normPendingStallPosts((s as Partial<LifeState>).pendingStallPosts),
     hubVisitsPendingClaim: normVisitIds((s as Partial<LifeState>).hubVisitsPendingClaim),
     hubVisitsClaimedIds: normVisitIds((s as Partial<LifeState>).hubVisitsClaimedIds).slice(-200),
     ...((s as Partial<LifeState>).hubVisitsApiReady === true
@@ -3507,6 +3511,48 @@ export function delistStallRecord(
     : { returned: 0, unreturnable: 0, summary: '' };
   markStallSettled(state, id);
   return { ok: Boolean(rec), ...restored };
+}
+
+/**
+ * 原子退回一条 pendingStallPost 的本地预留（仅终态确认未落单时调用）：
+ * 按来源快照把储物篮/成品菜/作品仓/特产原样归仓（保留单 21 的 quality/qualityLabel 批次），
+ * 并把建单时预留的 ownCash 退回自有资金。
+ */
+export function refundPendingStallPostReservation(
+  state: LifeState,
+  pending: Pick<PendingStallPost, 'itemName' | 'stock' | 'unitPrice' | 'reservedCash' | 'reservedPantry' | 'reservedCooked' | 'reservedWorkOutputs' | 'reservedSpecialties' | 'category'>,
+  now: Date,
+): { returned: number; unreturnable: number; summary: string; refundedCash: number } {
+  const pools = [
+    ...(pending.reservedPantry ?? []),
+    ...(pending.reservedCooked ?? []),
+    ...(pending.reservedWorkOutputs ?? []),
+    ...(pending.reservedSpecialties ?? []),
+  ].map((it) => ({ ...it, qty: Math.max(0, Math.round(Number(it.qty) || 0)) })).filter((it) => it.qty > 0);
+  const totalQty = pools.reduce((sum, it) => sum + it.qty, 0);
+  const restored = totalQty > 0
+    ? returnStallUnsoldStock(state, {
+        id: `pending-refund-${now.getTime().toString(36)}`,
+        item: pending.itemName,
+        category: pending.category ?? 'food',
+        unitPrice: Math.max(1, pending.unitPrice),
+        stock: totalQty,
+        unitCost: 0,
+        totalCost: 0,
+        usedPantry: 0,
+        postedAt: now.toISOString(),
+        expiresAt: now.toISOString(),
+        returnItems: pools,
+      }, now)
+    : { returned: 0, unreturnable: 0, summary: '' };
+  const cash = Math.max(0, Number(pending.reservedCash) || 0);
+  if (cash > 0) creditWallet(state, cash, 'own');
+  return {
+    returned: restored.returned,
+    unreturnable: restored.unreturnable,
+    summary: restored.summary,
+    refundedCash: cash,
+  };
 }
 
 function markStallSettled(state: LifeState, id: string): void {

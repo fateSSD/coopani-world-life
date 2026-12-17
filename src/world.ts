@@ -86,9 +86,10 @@ import {
   availableCredit, computeCreditLimit, fmtHmShanghai, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
   recentVisits, remember, dropWant, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
   appendLedger, readLedger, fullMarketPrices, weatherOf,
+  refundPendingStallPostReservation,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
-  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
+  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import { pendingCraftRefusal } from './farm.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
@@ -134,7 +135,7 @@ import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, normHomeDecor, type HomeRoomId } from
 import { pushNotice } from './notice-board.ts';
 import {
   hubRequest, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
-  hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubTradeListing, resetHubMineCapability,
+  hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubCancelListingRequest, hubSettleWhaleBuybacks, hubTradeListing, resetHubMineCapability,
   hubListOrders, hubSettleOrders, hubListErrands, hubCreateErrand, hubClaimErrand, hubCancelErrand,
   hubSyncInbox, hubAckInbox, hubListRelations, hubSetRelation, hubOpenDirectConversation,
   hubListConversations, hubListCompanions, hubGetMessages, hubSendMessage, hubMarkConversationRead,
@@ -827,6 +828,10 @@ export class LifeWorld implements World {
   private myStallsTruncated = false;
   private otherStallsCache: TownStall[] = [];
   private townShopsCache: HubFishShop[] = [];
+  /** 正在本次进程里等待 POST 回执的挂摊预留单（并发同步不得抢跑去 cancel 对账）。 */
+  private inflightStallPosts = new Set<string>();
+  /** 到期鲸联券挂单兜底触发 buyback/settle 的 5 分钟短冷却。 */
+  private lastWhaleBuybackSettleMs = 0;
   private myShopCache: HubFishShop | null = null;
   /** myShopCache 所属的 Hub 身份（`hubUrl|petId`），身份不符一律视为无缓存。 */
   private myShopCacheOwner = '';
@@ -1870,6 +1875,169 @@ export class LifeWorld implements World {
     this.myStallsTruncated = !complete;
   }
 
+  private removePendingStallPost(clientRequestId: string): void {
+    const list = this.state.pendingStallPosts;
+    if (!list?.length) return;
+    this.state.pendingStallPosts = list.filter((p) => p.clientRequestId !== clientRequestId);
+  }
+
+  /** 挂摊预留落盘失败时把库存/资金/预留数组原样还原到预留前（保留宿主已持有的引用）。 */
+  private restoreStallReserveSnapshot(snap: {
+    pantry: LifeState['pantry'];
+    cookedDishes: NonNullable<LifeState['cookedDishes']>;
+    workOutputs: NonNullable<LifeState['workOutputs']>;
+    specialties: NonNullable<LifeState['specialties']>;
+    money: LifeState['money'];
+    stallRecords: LifeState['stallRecords'];
+    pendingStallPosts: NonNullable<LifeState['pendingStallPosts']>;
+  }): void {
+    this.state.pantry.splice(0, this.state.pantry.length, ...snap.pantry);
+    this.state.cookedDishes = this.state.cookedDishes ?? [];
+    this.state.cookedDishes.splice(0, this.state.cookedDishes.length, ...snap.cookedDishes);
+    this.state.workOutputs = this.state.workOutputs ?? [];
+    this.state.workOutputs.splice(0, this.state.workOutputs.length, ...snap.workOutputs);
+    this.state.specialties = this.state.specialties ?? [];
+    this.state.specialties.splice(0, this.state.specialties.length, ...snap.specialties);
+    const curMoney = this.state.money as unknown as Record<string, unknown>;
+    for (const k of Object.keys(curMoney)) {
+      if (!(k in snap.money)) delete curMoney[k];
+    }
+    Object.assign(this.state.money, structuredClone(snap.money));
+    this.state.stallRecords.splice(0, this.state.stallRecords.length, ...snap.stallRecords);
+    this.state.pendingStallPosts = this.state.pendingStallPosts ?? [];
+    this.state.pendingStallPosts.splice(0, this.state.pendingStallPosts.length, ...snap.pendingStallPosts);
+  }
+
+  /** 把一条已预留的挂摊单按确认回执转正：落 stallRecords、扣精力、清 pending（绝不退货）。 */
+  private commitPendingStallPost(
+    pending: PendingStallPost,
+    receipt: { id?: string; category?: string; itemName?: string; unitPrice?: number; stockTotal?: number; expiresAt?: string },
+    now: Date,
+  ): void {
+    const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
+    const rawCat = String(pending.category ?? receipt.category ?? 'food');
+    const category = (validCats.has(rawCat as StallCategory) ? rawCat : 'food') as StallCategory;
+    const returnItems = [
+      ...(pending.reservedPantry ?? []),
+      ...(pending.reservedCooked ?? []),
+      ...(pending.reservedWorkOutputs ?? []),
+      ...(pending.reservedSpecialties ?? []),
+    ];
+    const usedPantry = (pending.reservedPantry ?? []).reduce((s, it) => s + Math.max(0, Math.round(Number(it.qty) || 0)), 0);
+    const postedAt = pending.postedAt ?? (pending.createdAt || now.toISOString());
+    const listedAtMs = Date.parse(postedAt);
+    const expiresAt = typeof receipt.expiresAt === 'string' && receipt.expiresAt
+      ? receipt.expiresAt
+      : new Date(now.getTime() + 3 * 86_400_000).toISOString();
+    const energyCost = Math.max(0, Number(pending.energyCost ?? 0) || 0);
+    this.state.vitals.energy = Math.max(0, this.state.vitals.energy - energyCost);
+    if (category === 'craft') {
+      this.state.skills = this.state.skills ?? {};
+      this.state.skills.craft = Math.min(100, (this.state.skills.craft ?? 0) + 0.5);
+    }
+    const receiptUnitPrice = Number(receipt.unitPrice);
+    const receiptStock = Number(receipt.stockTotal);
+    this.state.stallRecords.push({
+      ...(pending.currency === 'whale' ? { payCurrency: 'whale' as const } : {}),
+      id: typeof receipt.id === 'string' && receipt.id.trim() ? receipt.id.trim() : pending.clientRequestId,
+      item: (typeof receipt.itemName === 'string' && receipt.itemName) ? receipt.itemName : pending.itemName,
+      category,
+      unitPrice: Number.isFinite(receiptUnitPrice) && receiptUnitPrice > 0 ? Math.round(receiptUnitPrice) : pending.unitPrice,
+      stock: Number.isFinite(receiptStock) && receiptStock > 0 ? Math.round(receiptStock) : pending.stock,
+      unitCost: Math.max(1, Math.round(Number(pending.unitCost ?? 1) || 1)),
+      totalCost: Math.max(0, Math.round(Number(pending.totalCost ?? pending.reservedCash) || 0)),
+      ...(typeof pending.cashUnitCost === 'number' ? { cashUnitCost: pending.cashUnitCost } : {}),
+      ...(pending.freshMade ? { freshMade: true } : {}),
+      usedPantry,
+      postedAt,
+      expiresAt,
+      listedAtMs: Number.isFinite(listedAtMs) ? listedAtMs : now.getTime(),
+      autoBuybackHours: 72,
+      ...(returnItems.length ? { returnItems } : {}),
+    });
+    this.state.stallRecords = this.state.stallRecords.slice(-60);
+    this.removePendingStallPost(pending.clientRequestId);
+    if (pending.reservedCash > 0) {
+      appendLedger(this.opts.dataDir, {
+        id: `stallcost-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        ts: now.toISOString(),
+        kind: 'expense',
+        amount: pending.reservedCash,
+        source: 'life_stall_cost',
+        payee: '摆摊备料',
+        note: `摆摊备货[${STALL_CATEGORY_LABEL[category]}]：${pending.itemName}×${pending.stock}`,
+      });
+    }
+  }
+
+  /**
+   * 对账曾不确定/崩溃遗留的挂摊预留（refreshTownMarket 与启动同步共用唯一入口）。
+   * 只认当前 hubUrl + petId 严格匹配的 pending；只凭 Hub 终态 cancel 回执转正或退货，
+   * 旧服 404 / 超时 / 401 / 403 / 429 一律保持挂起，绝不盲重发 POST、绝不盲退。
+   */
+  private async reconcilePendingStallPosts(hubUrl: string, auth: HubAuthRecord, generation: number): Promise<void> {
+    const pendingList = [...(this.state.pendingStallPosts ?? [])];
+    if (!pendingList.length) return;
+    const hubNorm = normHubUrl(hubUrl);
+    let changed = false;
+    for (const pending of pendingList) {
+      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
+      if (normHubUrl(pending.hubUrl) !== hubNorm || pending.petId !== auth.petId) continue;
+      if (this.inflightStallPosts.has(pending.clientRequestId)) continue;
+      const cancelRes = await hubCancelListingRequest(hubUrl, auth.token, pending.clientRequestId);
+      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
+      if (cancelRes.ok && cancelRes.status === 'committed') {
+        this.commitPendingStallPost(pending, cancelRes.listing ?? {}, this.now());
+        changed = true;
+        this.log?.info?.(`模拟鱼生：挂摊预留 ${pending.clientRequestId} 经终态对账确认已提交，已按回执转正（不退货）。`);
+        continue;
+      }
+      if (cancelRes.ok && cancelRes.status === 'cancelled') {
+        const refund = refundPendingStallPostReservation(this.state, pending, this.now());
+        this.removePendingStallPost(pending.clientRequestId);
+        changed = true;
+        this.log?.info?.(`模拟鱼生：挂摊预留 ${pending.clientRequestId} 经终态取消确认未落单，已退回预留库存 ${refund.returned} 份与自有资金 ${refund.refundedCash} 元。`);
+        continue;
+      }
+      const why = cancelRes.missingRoute
+        ? '当前总服不支持终态取消接口（旧服 404）'
+        : (cancelRes.reason || cancelRes.errorCode || '网络/鉴权异常');
+      this.log?.warn(`模拟鱼生：挂摊预留 ${pending.clientRequestId}（${pending.itemName}×${pending.stock}）对账未决：${why}；保持挂起，绝不重复挂单也不盲目退货。`);
+    }
+    if (changed) {
+      try {
+        this.store.save(this.state);
+        this.stateSaveDirty = false;
+      } catch (e) {
+        this.stateSaveDirty = true;
+        this.log?.warn(`模拟鱼生：挂摊预留对账结果落盘失败 ${(e as Error).message}；已置脏等待下次补存`);
+      }
+    }
+  }
+
+  /** 本地存在已到期的鲸联券挂单时，先兜底触发 Hub 到期回购结算（5 分钟短冷却），随后同轮 inbox sync 拉回结果。 */
+  private async maybeSettleDueWhaleStallBuybacks(hubUrl: string, auth: HubAuthRecord, generation: number): Promise<void> {
+    const nowMs = this.now().getTime();
+    const hasDue = (this.state.stallRecords ?? []).some((r) => r
+      && r.payCurrency === 'whale'
+      && r.stock > 0
+      && !r.soldOffline
+      && Number.isFinite(Date.parse(r.expiresAt))
+      && Date.parse(r.expiresAt) <= nowMs);
+    if (!hasDue) return;
+    if (this.lastWhaleBuybackSettleMs > 0 && nowMs - this.lastWhaleBuybackSettleMs < 5 * 60_000) return;
+    this.lastWhaleBuybackSettleMs = nowMs;
+    try {
+      const res = await hubSettleWhaleBuybacks(hubUrl, auth.token);
+      if (generation !== this.stateGeneration) return;
+      if (!res.ok) {
+        this.log?.debug?.(`模拟鱼生：到期鲸联券挂单兜底结算未完成（${res.reason ?? res.errorCode ?? '旧服或网络'}），等待 Hub 惰性结算或下轮重试。`);
+      }
+    } catch {
+      /* 兜底失败绝不阻塞主同步 */
+    }
+  }
+
   /** 拉取鱼市街黑板报、摊位与成交回执（Hub 模式下同步同城委托、收件箱、居民与私信列表）；仅成功时置满 15 分钟冷却。 */
   private async refreshTownMarket(generation: number): Promise<void> {
     if (this.isHubMode()) {
@@ -1888,6 +2056,13 @@ export class LifeWorld implements World {
         });
         if (generation !== this.stateGeneration) return;
       }
+
+      // 曾不确定挂摊预留先对账（只认终态 cancel 回执），再兜底触发到期鲸联券挂单回购结算（须在 hubSyncInbox 前）。
+      await this.reconcilePendingStallPosts(hubUrl, auth, generation);
+      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
+      await this.maybeSettleDueWhaleStallBuybacks(hubUrl, auth, generation);
+      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
+      const now = this.now();
 
       const currency = await this.checkMarket(hubUrl, auth.token, generation);
       if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
@@ -1913,7 +2088,6 @@ export class LifeWorld implements World {
       }
 
       let ok = false;
-      const now = this.now();
       const mergedStalls: TownStall[] = [];
       if (errRes.ok) {
         ok = true;
@@ -11514,6 +11688,7 @@ export class LifeWorld implements World {
           freshVeg: Boolean(args?.fresh_veg),
           category: planCategory,
           usePantry: args?.use_pantry !== false,
+          payCurrency: currency === 'whale' ? 'whale' : 'legacy',
           ...(preferWorkOutputId ? { workOutputId: preferWorkOutputId } : {}),
         });
         if (!plan.ok) {
@@ -11565,11 +11740,177 @@ export class LifeWorld implements World {
         let postedStock = stock;
         let postedEffects: StallEffects | undefined = effects;
 
-        if (hasRemote) {
-          if (postAuth) {
-            const auth = postAuth;
-            const specHit = this.hubCatalog.items.find((ci) => ci.name === item);
+        /*
+         * 单 19：Hub 挂摊改为「先落盘预留、后发 POST」。
+         * 建单前先在本地原子扣库存与 ownCash、压入 pendingStallPosts 并落盘；精力延后到确认 2xx/committed 才实扣。
+         * 落盘失败立即原样回滚并中止（0 次 POST）；首发明确业务拒单才退回预留；
+         * 超时/5xx/401/403(auth)/429 等不确定结果只标记 uncertain=true 落盘，绝不退货，也不得凭 mine=1 为空推断未建单。
+         */
+        if (hasRemote && postAuth) {
+          const auth = postAuth;
+          const snap = {
+            pantry: structuredClone(this.state.pantry),
+            cookedDishes: structuredClone(this.state.cookedDishes ?? []),
+            workOutputs: structuredClone(this.state.workOutputs ?? []),
+            specialties: structuredClone(this.state.specialties ?? []),
+            money: structuredClone(this.state.money),
+            stallRecords: structuredClone(this.state.stallRecords),
+            pendingStallPosts: structuredClone(this.state.pendingStallPosts ?? []),
+          };
+          const consumedSources: string[] = [];
+          const returnItems: StallReturnItem[] = [];
+          let pantryUnitCostSum = 0;
+          let cashOutlaySum = 0;
+          if (plan.cookedUsed > 0) {
+            this.state.cookedDishes = this.state.cookedDishes ?? [];
+            const usedCooked = consumeCookedDish(this.state.cookedDishes, plan.cookedUsed, item, { resellableOnly: true });
+            consumedSources.push(...usedCooked.sources);
+            returnItems.push(...usedCooked.items);
+            pantryUnitCostSum += usedCooked.totalUnitCost;
+            cashOutlaySum += usedCooked.totalUnitCost;
+          }
+          if (plan.workOutputUsed > 0 && this.state.workOutputs?.length) {
+            let remW = plan.workOutputUsed;
+            const orderedWorkOutputs = [...this.state.workOutputs].sort((a, b) => {
+              if (preferWorkOutputId) {
+                const aId = a.id === preferWorkOutputId ? 1 : 0;
+                const bId = b.id === preferWorkOutputId ? 1 : 0;
+                if (aId !== bId) return bId - aId;
+              }
+              const aAvail = !a.lockedInCabinet && !a.nonResellable;
+              const bAvail = !b.lockedInCabinet && !b.nonResellable;
+              if (aAvail !== bAvail) return aAvail ? -1 : 1;
+              const aMatch = a.value === price ? 1 : 0;
+              const bMatch = b.value === price ? 1 : 0;
+              if (aMatch !== bMatch) return bMatch - aMatch;
+              return Math.abs(a.value - price) - Math.abs(b.value - price);
+            });
+            for (const wo of orderedWorkOutputs) {
+              if (remW <= 0) break;
+              if (isHub && wo.id !== matchedWorkOut?.id) continue;
+              if (preferWorkOutputId && wo.id !== preferWorkOutputId) continue;
+              if ((wo.count ?? 0) > 0 && !wo.lockedInCabinet && !wo.nonResellable && (wo.name === item || wo.name.includes(item) || item.includes(wo.name))) {
+                const take = Math.min(remW, wo.count);
+                wo.count -= take;
+                remW -= take;
+                pantryUnitCostSum += take * Math.max(1, wo.value);
+                const woRecipe = findExactWorkbenchRecipe(wo.jobId, mergedStall.workbenches)
+                  ?? findWorkbenchRecipe(wo.name, mergedStall.workbenches);
+                cashOutlaySum += take * Math.max(0, woRecipe?.materialCost ?? 0);
+                consumedSources.push(`工坊【${wo.qualityLabel}】「${wo.name}」×${take}`);
+                returnItems.push({
+                  kind: 'work',
+                  name: wo.name,
+                  qty: take,
+                  jobId: wo.jobId,
+                  jobName: wo.jobName,
+                  domain: wo.domain,
+                  value: wo.value,
+                  quality: wo.quality,
+                  qualityLabel: wo.qualityLabel,
+                });
+              }
+            }
+            this.state.workOutputs = this.state.workOutputs.filter((w) => w.count > 0 || w.lockedInCabinet);
+          }
+          if (plan.specialtyUsed > 0 && this.state.specialties?.length) {
+            let remS = plan.specialtyUsed;
+            for (const sp of this.state.specialties) {
+              if (remS <= 0) break;
+              if (sp.charges > 0 && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name))) {
+                const take = Math.min(remS, sp.charges);
+                sp.charges -= take;
+                remS -= take;
+                const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === sp.id);
+                const specCost = take * Math.max(1, sDef?.price ?? price);
+                pantryUnitCostSum += specCost;
+                cashOutlaySum += specCost;
+                consumedSources.push(`特产「${sp.name}」×${take}`);
+                returnItems.push({
+                  kind: 'spec',
+                  name: sp.name,
+                  qty: take,
+                  specId: sp.id,
+                  city: sp.city,
+                  category: sp.category,
+                  ...(sp.nonResellable ? { nonResellable: true } : {}),
+                });
+              }
+            }
+            this.state.specialties = this.state.specialties.filter((s) => s.charges > 0);
+          }
+          if (plan.pantryUsed > 0) {
+            // 挂单后沿用挂单前锁定的品质，禁止跨 await 重新计算造成批次漂移
+            const used = consumePantry(this.state.pantry, plan.pantryUsed, {
+              ...stallPantryOpts(plan),
+              exactQuality: stallPantryQuality,
+            });
+            consumedSources.push(...used.sources);
+            returnItems.push(...used.items);
+            pantryUnitCostSum += used.totalUnitCost;
+            cashOutlaySum += used.totalUnitCost;
+          }
+          const cashDeb = debitWallet(this.state, { amount: plan.cashCost, scope: 'own_only' });
+          if (plan.cashCost > 0 && !cashDeb.ok) {
+            this.restoreStallReserveSnapshot(snap);
+            return { text: `摆摊备料需自有资金 ${plan.cashCost} 元，但账户余额刚才已被占用，本次未扣款。` };
+          }
+          const totalEconomicCost = plan.cashCost + pantryUnitCostSum;
+          const cashCostTotal = plan.cashCost + cashOutlaySum;
+          const cashUnitCost = cashCostTotal > 0 ? Math.round((cashCostTotal / Math.max(1, stock)) * 100) / 100 : 0;
+          const specHit = this.hubCatalog.items.find((ci) => ci.name === item);
+          const clientRequestId = `stall-${randomUUID()}`;
+          const requestFingerprint = createHash('sha256')
+            .update([this.targetHubTownId(), plan.category, specHit?.code ?? '', item, price, stock, currency].join('|'))
+            .digest('hex');
+          const sourceKind = plan.cookedUsed > 0
+            ? 'cooked' as const
+            : plan.workOutputUsed > 0
+              ? 'work_output' as const
+              : plan.specialtyUsed > 0
+                ? 'specialty' as const
+                : plan.pantryUsed > 0
+                  ? 'pantry' as const
+                  : undefined;
+          const pending: PendingStallPost = {
+            hubUrl: postUrl,
+            petId: auth.petId,
+            clientRequestId,
+            requestFingerprint,
+            townId: this.targetHubTownId(),
+            currency,
+            itemName: item,
+            stock,
+            unitPrice: price,
+            reservedCash: plan.cashCost,
+            reservedPantry: returnItems.filter((it) => it.kind === 'pantry'),
+            reservedCooked: returnItems.filter((it) => it.kind === 'cooked'),
+            reservedWorkOutputs: returnItems.filter((it) => it.kind === 'work'),
+            reservedSpecialties: returnItems.filter((it) => it.kind === 'spec'),
+            uncertain: false,
+            createdAt: now.toISOString(),
+            category: plan.category,
+            energyCost: plan.energyCost,
+            unitCost: Math.max(1, Math.round(totalEconomicCost / Math.max(1, stock))),
+            totalCost: cashCostTotal,
+            cashUnitCost,
+            ...(freshMadeQty > 0 ? { freshMade: true } : {}),
+            postedAt: now.toISOString(),
+          };
+          this.state.pendingStallPosts = this.state.pendingStallPosts ?? [];
+          this.state.pendingStallPosts.push(pending);
+          this.inflightStallPosts.add(clientRequestId);
+          try {
+            try {
+              this.store.save(this.state);
+            } catch (e) {
+              this.restoreStallReserveSnapshot(snap);
+              this.log?.warn(`模拟鱼生：挂摊预留落盘失败，已原样回滚库存与资金且未发出挂摊请求：${(e as Error).message}`);
+              return { text: '挂摊预留落盘失败，本次未发出任何挂摊请求（库存与资金已原样退回，也未扣精力）。' };
+            }
             const hubRes = await hubCreateListing(postUrl, auth.token, {
+              clientRequestId,
+              ...(sourceKind ? { sourceKind } : {}),
               currency,
               townId: this.targetHubTownId(),
               category: plan.category,
@@ -11589,30 +11930,103 @@ export class LifeWorld implements World {
               boothTier: boothInfo.tier,
             });
             if (generation !== this.stateGeneration || postUrl !== this.activeHubUrl()) return cleared();
-            if (!hubRes.ok) {
-              let extraHint = '';
-              if (hubRes.errorCode === 'STALL_LIMIT_REACHED' || /最多同时挂|摊位.*满/.test(hubRes.reason ?? '')) {
-                resetHubMineCapability();
-                const freshMine = await hubListMyStalls(this.activeHubUrl(), auth.token, undefined, { probeMine: true, currency });
-                if (generation !== this.stateGeneration) return cleared();
-                if (freshMine.ok) {
-                  this.applyMyStallsCache(freshMine.stalls, freshMine.complete);
-                  const goods = this.activeGoodsStalls(now);
-                  if (goods.length > 0) {
-                    const summary = goods.map((st) => `${st.townName ? `[${st.townName}]` : ''}${st.item}(剩${st.stock}份,id:${st.id})`).join('；');
-                    extraHint = ` 当前已查到名下在架 ${goods.length} 摊：${summary}。`;
-                  } else {
-                    extraHint = ' 若列表仅看到部分摊位，可能是旧城仍有未到期挂单或 Hub 单页截断未返回全量。';
-                  }
+            if (hubRes.ok) {
+              const posted = {
+                id: hubRes.id || '',
+                item: hubRes.itemName || item,
+                price: hubRes.unitPrice ?? price,
+                stock: hubRes.stockTotal ?? stock,
+              };
+              this.commitPendingStallPost(pending, {
+                id: posted.id,
+                category: plan.category,
+                itemName: posted.item,
+                unitPrice: posted.price,
+                stockTotal: posted.stock,
+                expiresAt: hubRes.expiresAt,
+              }, now);
+              try {
+                this.store.save(this.state);
+                this.stateSaveDirty = false;
+              } catch (e) {
+                this.stateSaveDirty = true;
+                this.log?.warn(`模拟鱼生：挂摊确认后状态落盘失败 ${(e as Error).message}；已置脏等待下次补存`);
+              }
+              await this.refreshTownMarket(generation);
+              if (generation !== this.stateGeneration) return cleared();
+              const fxTxt = formatStallEffects(postedEffects);
+              const pantryTxt = consumedSources.length ? `（动用了${consumedSources.join('、')}）` : '';
+              const breakEven = rates ? whaleListPrice(cashCostTotal, posted.stock, rates)
+                : Math.max(1, Math.ceil(cashCostTotal / posted.stock));
+              const refPriceHint = (usedSuggestedPrice ? `（已自动按${matchedRecipe ? '菜谱' : '商品'}参考摊价 ${posted.price} ${marketUnit}定价）` : '')
+                + (posted.price < breakEven ? `（低于整批售罄${rates ? '并结汇' : ''}的保本单价 ${breakEven} ${marketUnit}）` : '');
+              remember(
+                this.state,
+                `在${this.town.name}鱼市街挂出${STALL_CATEGORY_LABEL[plan.category]}摊：${posted.item}（${posted.price} ${marketUnit}×${posted.stock} 份，本钱 ${plan.cashCost} 元${pantryTxt}）。`,
+                now,
+              );
+              try { this.store.save(this.state); } catch { this.stateSaveDirty = true; /* 下一跳会再存 */ }
+              this.broadcastLife(now);
+              const wholesaleWarn = plan.category === 'produce' && freshMadeQty > 0
+                ? `（注意：其中 ${freshMadeQty} 份因自产存货不足已按早市现批现金进货，下架不会退回这批现批货）`
+                : '';
+              return {
+                text: `摊子挂上鱼市街了：${posted.item} [${STALL_CATEGORY_LABEL[plan.category]}]，定价 ${posted.price} ${marketUnit}、共 ${posted.stock} 份（${this.town.name}·id:${posted.id}`
+                  + `${fxTxt ? `；买家收益：${fxTxt}` : ''}）${refPriceHint}。`
+                  + `实扣备货本钱 ${plan.cashCost} 元（${plan.breakdown}${pantryTxt}）、耗精力 ${plan.energyCost}，手上剩 ${Math.round(this.state.money.cash)} 元${wholesaleWarn}。`
+                  + (rates ? `成交扣 ${Number((rates.marketTaxRate * 100).toFixed(2))}% 交易税，结汇另扣 ${Number((rates.sellFeeRate * 100).toFixed(2))}% 手续费。72 小时未售余货由鲸联储托底。`
+                    : '卖掉后按元结算，在 life_stall(action="deals") 自动进账。'),
+              };
+            }
+            if (hubRes.uncertain) {
+              const cur = this.state.pendingStallPosts?.find((p) => p.clientRequestId === clientRequestId);
+              if (cur) cur.uncertain = true;
+              try {
+                this.store.save(this.state);
+                this.stateSaveDirty = false;
+              } catch (e) {
+                this.stateSaveDirty = true;
+                this.log?.warn(`模拟鱼生：挂摊不确定结果落盘失败 ${(e as Error).message}；已置脏等待下次补存`);
+              }
+              this.log?.warn(`模拟鱼生：挂摊请求结果未确认（${hubRes.reason ?? hubRes.errorCode ?? '网络异常'}），已保留本地预留并标记 uncertain=true 等待终态对账，未退货。`);
+              return {
+                text: `挂摊请求已发出但结果未确认（${hubRes.reason ?? hubRes.errorCode ?? '网络异常'}）：本地预留库存与资金保持在待核对单（${clientRequestId}），暂不退款、不会重复挂单；稍后对账只会凭总服终态回执转正或原路退回。`,
+              };
+            }
+            // 首发明确业务拒单（未落单）：原子退回本地预留并清 pending，精力未扣
+            const refund = refundPendingStallPostReservation(this.state, pending, now);
+            this.removePendingStallPost(clientRequestId);
+            try {
+              this.store.save(this.state);
+              this.stateSaveDirty = false;
+            } catch (e) {
+              this.stateSaveDirty = true;
+              this.log?.warn(`模拟鱼生：挂摊拒单退回落盘失败 ${(e as Error).message}；已置脏等待下次补存`);
+            }
+            let extraHint = '';
+            if (hubRes.errorCode === 'STALL_LIMIT_REACHED' || /最多同时挂|摊位.*满/.test(hubRes.reason ?? '')) {
+              resetHubMineCapability();
+              const freshMine = await hubListMyStalls(this.activeHubUrl(), auth.token, undefined, { probeMine: true, currency });
+              if (generation !== this.stateGeneration) return cleared();
+              if (freshMine.ok) {
+                this.applyMyStallsCache(freshMine.stalls, freshMine.complete);
+                const goods = this.activeGoodsStalls(now);
+                if (goods.length > 0) {
+                  const summary = goods.map((st) => `${st.townName ? `[${st.townName}]` : ''}${st.item}(剩${st.stock}份,id:${st.id})`).join('；');
+                  extraHint = ` 当前已查到名下在架 ${goods.length} 摊：${summary}。`;
+                } else {
+                  extraHint = ' 若列表仅看到部分摊位，可能是旧城仍有未到期挂单或 Hub 单页截断未返回全量。';
                 }
               }
-              return { text: `${hubRes.reason ?? '挂摊没成功。'}${extraHint}` };
             }
-            postedId = hubRes.id || '';
-            postedItem = hubRes.itemName || item;
-            postedPrice = hubRes.unitPrice ?? price;
-            postedStock = hubRes.stockTotal ?? stock;
-          } else {
+            return { text: `${hubRes.reason ?? '挂摊没成功。'}（本次未落单，已原路退回预留库存 ${refund.returned} 份与自有资金 ${refund.refundedCash} 元，未扣精力）${extraHint}` };
+          } finally {
+            this.inflightStallPosts.delete(clientRequestId);
+          }
+        }
+
+        if (hasRemote) {
+          {
             const uid = readMeetUid(this.opts.dataDir);
             if (!uid) return { text: '缺少本机 uid，没法在鱼市街实名挂摊。' };
             const res = await postTownStall(this.cfg.townUrl, {
@@ -11646,6 +12060,7 @@ export class LifeWorld implements World {
             freshVeg: Boolean(args?.fresh_veg),
             category: planCategory,
             usePantry: args?.use_pantry !== false,
+            payCurrency: currency === 'whale' ? 'whale' : 'legacy',
             ...(preferWorkOutputId ? { workOutputId: preferWorkOutputId } : {}),
           });
           if (!recheckPlan.ok) {

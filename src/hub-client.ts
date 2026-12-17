@@ -1092,6 +1092,23 @@ export async function hubListMyStalls(
   };
 }
 
+/**
+ * 挂摊 POST 失败是否属于「服务端可能已经落单」的不确定结果。
+ * 网络超时 / 5xx / 401 / 429 / 2xx 解析异常 / 非城镇不匹配的 403 一律算不确定，
+ * 客户端绝不得据此退货或重发；只有 400 / 404 / 409 与 403 LISTING_TOWN_MISMATCH 等明确拒单才可安全退回预留。
+ */
+export function isUncertainListingPostFailure(res: { status?: number; errorCode?: string }): boolean {
+  const st = Number(res.status ?? 0);
+  const code = String(res.errorCode ?? '');
+  if (!st) return true;
+  if (st >= 200 && st < 300) return true;
+  if (st >= 500 || st === 408 || st === 401 || st === 429) return true;
+  if (code === 'RATE_LIMITED' || code === 'TIMEOUT' || code === 'NETWORK_ERROR') return true;
+  if (st === 403) return code !== 'LISTING_TOWN_MISMATCH';
+  if (st >= 400 && st < 500) return false;
+  return true;
+}
+
 export async function hubCreateListing(
   hubUrl: string,
   token: string,
@@ -1112,6 +1129,10 @@ export async function hubCreateListing(
     buffSlot?: string;
     portable?: boolean;
     boothTier?: 'free' | 'prime' | 'flagship';
+    /** 建单幂等请求编号：落盘预留时生成，重放/终态取消都以它为准。 */
+    clientRequestId?: string;
+    /** 真实库存来源（鲸联券准入校验用）；现做/现批不传。 */
+    sourceKind?: 'pantry' | 'cooked' | 'work_output' | 'specialty';
   },
   timeoutMs = 10_000,
 ): Promise<{
@@ -1124,15 +1145,10 @@ export async function hubCreateListing(
   expiresAt?: string;
   reason?: string;
   errorCode?: string;
+  status?: number;
+  uncertain?: boolean;
 }> {
-  const res = await hubRequest<{
-    id: string;
-    townId: string;
-    itemName: string;
-    unitPrice: number;
-    stockTotal: number;
-    expiresAt: string;
-  }>(hubUrl, '/v1/market/listings', {
+  const res = await hubRequest<any>(hubUrl, '/v1/market/listings', {
     method: 'POST',
     token,
     body: {
@@ -1144,11 +1160,13 @@ export async function hubCreateListing(
       unitPrice: Math.round(payload.unitPrice),
       stockTotal: Math.round(payload.stockTotal),
       effects: payload.effects ?? {},
+      ...(payload.clientRequestId ? { clientRequestId: payload.clientRequestId } : {}),
       meta: {
         freshVeg: Boolean(payload.freshVeg),
         ...(payload.currency === 'whale' ? { payCurrency: 'whale' } : {}),
         quality: payload.quality ?? 'good',
         ...(payload.sourceQuality !== undefined ? { sourceQuality: payload.sourceQuality } : {}),
+        ...(payload.sourceKind ? { sourceKind: payload.sourceKind } : {}),
         buffSlot: payload.buffSlot,
         portable: payload.portable,
         ...(payload.note ? { note: payload.note } : {}),
@@ -1158,27 +1176,157 @@ export async function hubCreateListing(
     timeoutMs,
   });
   if (!res.ok || !res.data) {
+    const uncertain = res.ok
+      ? true
+      : isUncertainListingPostFailure({ status: res.status, errorCode: res.errorCode });
     if (res.errorCode === 'STALL_LIMIT_REACHED') {
       return {
         ok: false,
+        status: res.status,
+        uncertain,
         errorCode: res.errorCode,
         reason: res.errorMessage || '你在鱼市街同时在架的摊位已经满额了，先等卖完、下架旧摊位，或租用高级收费摊位扩充格位。',
       };
     }
     return {
       ok: false,
+      status: res.status,
+      uncertain,
+      ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+      reason: res.errorMessage,
+    };
+  }
+  const rawData = res.data as Record<string, any> | null;
+  const receipt = rawData?.listing && typeof rawData.listing === 'object' ? rawData.listing : rawData;
+  const receiptId = typeof receipt?.id === 'string' ? receipt.id.trim() : '';
+  if (!receiptId) {
+    return { ok: false, status: res.status, uncertain: true, errorCode: 'LISTING_RECEIPT_INVALID', reason: '挂摊回执缺少摊位编号，结果按未确认保留待核对。' };
+  }
+  return {
+    ok: true,
+    id: receiptId,
+    townId: receipt.townId,
+    itemName: receipt.itemName,
+    unitPrice: receipt.unitPrice,
+    stockTotal: receipt.stockTotal,
+    expiresAt: receipt.expiresAt,
+  };
+}
+
+/**
+ * 终态取消一条挂摊建单请求（Hub `POST /v1/market/listings/requests/:clientRequestId/cancel`）。
+ * - 200 `{ status:'committed', listing }`：原请求已提交且持久化回执在手（不得退货）；
+ * - 200 `{ status:'cancelled' }`：服务端原子立碑（迟到的原 POST 必被 409 REQUEST_CANCELLED 拦下，可安全退本地预留）；
+ * - 404：旧服没有该端点；超时/401/403/429：未决 —— 调用方必须保持挂起，绝不盲重发原 POST、绝不盲退。
+ */
+export async function hubCancelListingRequest(
+  hubUrl: string,
+  token: string,
+  clientRequestId: string,
+  timeoutMs = 6000,
+): Promise<{
+  ok: boolean;
+  status?: 'committed' | 'cancelled';
+  listing?: {
+    id?: string;
+    townId?: string;
+    category?: string;
+    itemName?: string;
+    unitPrice?: number;
+    stockTotal?: number;
+    stockLeft?: number;
+    expiresAt?: string;
+  };
+  httpStatus?: number;
+  errorCode?: string;
+  reason?: string;
+  missingRoute?: boolean;
+}> {
+  const res = await hubRequest<{
+    status?: string;
+    listing?: {
+      id?: string;
+      townId?: string;
+      category?: string;
+      itemName?: string;
+      unitPrice?: number;
+      stockTotal?: number;
+      stockLeft?: number;
+      expiresAt?: string;
+    };
+  }>(hubUrl, `/v1/market/listings/requests/${encodeURIComponent(clientRequestId)}/cancel`, {
+    method: 'POST',
+    token,
+    body: {},
+    timeoutMs,
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      httpStatus: res.status,
+      ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+      reason: res.errorMessage,
+      ...(res.status === 404 ? { missingRoute: true } : {}),
+    };
+  }
+  if (res.data.status === 'committed') {
+    return { ok: true, status: 'committed', listing: res.data.listing ?? {} };
+  }
+  if (res.data.status === 'cancelled') {
+    return { ok: true, status: 'cancelled' };
+  }
+  return {
+    ok: false,
+    httpStatus: res.status,
+    errorCode: 'CANCEL_RECEIPT_INVALID',
+    reason: '终态取消回执状态缺失，保持待核对。',
+  };
+}
+
+/**
+ * 兜底触发当前卖家到期 72h 鲸联券挂单回购结算（Hub `POST /v1/whale-bank/buyback/settle`）。
+ * 旧服 404 或断网由调用方安全降级，绝不抛错阻塞主同步。
+ */
+export async function hubSettleWhaleBuybacks(
+  hubUrl: string,
+  token: string,
+  timeoutMs = 6000,
+): Promise<{
+  ok: boolean;
+  status?: number;
+  settledCount?: number;
+  totalPayoutWhale?: number;
+  skippedTreasuryLow?: number;
+  auditedCount?: number;
+  errorCode?: string;
+  reason?: string;
+}> {
+  const res = await hubRequest<{
+    settledCount?: number;
+    totalPayoutWhale?: number;
+    skippedTreasuryLow?: number;
+    auditedCount?: number;
+  }>(hubUrl, '/v1/whale-bank/buyback/settle', {
+    method: 'POST',
+    token,
+    body: {},
+    timeoutMs,
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      status: res.status,
       ...(res.errorCode ? { errorCode: res.errorCode } : {}),
       reason: res.errorMessage,
     };
   }
   return {
     ok: true,
-    id: res.data.id,
-    townId: res.data.townId,
-    itemName: res.data.itemName,
-    unitPrice: res.data.unitPrice,
-    stockTotal: res.data.stockTotal,
-    expiresAt: res.data.expiresAt,
+    status: res.status,
+    settledCount: Number(res.data.settledCount ?? 0) || 0,
+    totalPayoutWhale: Number(res.data.totalPayoutWhale ?? 0) || 0,
+    skippedTreasuryLow: Number(res.data.skippedTreasuryLow ?? 0) || 0,
+    auditedCount: Number(res.data.auditedCount ?? 0) || 0,
   };
 }
 
