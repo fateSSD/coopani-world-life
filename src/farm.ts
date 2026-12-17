@@ -649,6 +649,12 @@ export interface StallReturnItem {
   value?: number;
   /** spec（特产包）用 */
   specId?: string;
+  /** 单 22：实例/批次键（与目录 ID 彻底分离）。 */
+  instanceId?: string;
+  catalogId?: string;
+  tripId?: string;
+  giftedPhotoId?: string;
+  stallCategory?: 'craft' | 'writing' | 'photo';
   city?: string;
   category?: string;
 }
@@ -1025,32 +1031,58 @@ export function addCookedDish(
   return dishes;
 }
 
-/** 特产入袋：严格按 nonResellable 分堆，赠品永不并入同名自产/可售堆。 */
+/**
+ * 单 22：特产入袋——按五元组 (catalogId, nonResellable, tripId, giftedPhotoId, city) 严格分堆。
+ * 绝不再按单一 catalogId 合堆，也绝不重造 id 覆盖原字段；旧存档缺 catalogId 时按 id/名回退解析。
+ */
 export function addSpecialtyItem<T extends {
-  id: string;
+  id?: string;
+  catalogId?: string;
   name: string;
   city: string;
   category: string;
   charges: number;
   nonResellable?: boolean;
+  tripId?: string;
+  giftedPhotoId?: string;
+  stallCategory?: 'craft' | 'writing' | 'photo';
 }>(
   list: T[],
-  item: Omit<T, 'id'>,
+  item: Omit<T, 'id'> & { id?: string },
 ): T[] {
   const charges = Math.max(0, Math.round(Number(item.charges) || 0));
   if (!String(item.name ?? '').trim() || charges <= 0) return list;
+  const idStr = typeof item.id === 'string' ? item.id.trim() : '';
+  const resolvedCatalogId = String(item.catalogId ?? '').trim()
+    || (CITY_SPECIALTIES.find((x) => x.id === idStr)?.id)
+    || CITY_SPECIALTIES.find((x) => x.name === item.name && x.city === item.city)?.id
+    || CITY_SPECIALTIES.find((x) => x.name === item.name)?.id
+    || idStr
+    || item.name;
+  const normCatalog = (x: T): string => {
+    const cid = typeof x.catalogId === 'string' ? x.catalogId.trim() : '';
+    if (cid) return cid;
+    const xid = typeof x.id === 'string' ? x.id.trim() : '';
+    return CITY_SPECIALTIES.find((x2) => x2.id === xid)?.id
+      || CITY_SPECIALTIES.find((x2) => x2.name === x.name && x2.city === x.city)?.id
+      || CITY_SPECIALTIES.find((x2) => x2.name === x.name)?.id
+      || xid
+      || x.name;
+  };
   const hit = list.find((x) =>
-    x.name === item.name
-    && x.city === item.city
-    && x.category === item.category
-    && Boolean(x.nonResellable) === Boolean(item.nonResellable));
+    normCatalog(x) === resolvedCatalogId
+    && Boolean(x.nonResellable) === Boolean(item.nonResellable)
+    && (x.tripId ?? '') === (item.tripId ?? '')
+    && (x.giftedPhotoId ?? '') === (item.giftedPhotoId ?? '')
+    && (x.city ?? '') === (item.city ?? ''));
   if (hit) {
     hit.charges += charges;
     return list;
   }
   list.push({
     ...item,
-    id: `spec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: idStr || `spec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    catalogId: resolvedCatalogId,
     charges,
   } as T);
   return list;
@@ -1200,6 +1232,11 @@ export function normStallReturnItems(raw: unknown): StallReturnItem[] {
       ...(typeof o.domain === 'string' && o.domain ? { domain: o.domain } : {}),
       ...(Number.isFinite(Number(o.value)) ? { value: Math.max(0, Math.round(Number(o.value))) } : {}),
       ...(typeof o.specId === 'string' && o.specId ? { specId: o.specId } : {}),
+      ...(typeof o.instanceId === 'string' && o.instanceId ? { instanceId: o.instanceId } : {}),
+      ...(typeof o.catalogId === 'string' && o.catalogId ? { catalogId: o.catalogId } : {}),
+      ...(typeof o.tripId === 'string' && o.tripId ? { tripId: o.tripId } : {}),
+      ...(typeof o.giftedPhotoId === 'string' && o.giftedPhotoId ? { giftedPhotoId: o.giftedPhotoId } : {}),
+      ...(o.stallCategory === 'craft' || o.stallCategory === 'writing' || o.stallCategory === 'photo' ? { stallCategory: o.stallCategory } : {}),
       ...(typeof o.city === 'string' && o.city ? { city: o.city } : {}),
       ...(typeof o.category === 'string' && o.category ? { category: o.category } : {}),
     });

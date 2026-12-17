@@ -3063,6 +3063,94 @@ const panels = {
           }
           displaySec.append(wallCard);
 
+          // --- 单 22：旅行陈列角（居家陈列 + 赠礼合照） ---
+          const td = d.travelDisplay || { slots: [], slotCount: { unlocked: 3, used: 0, max: 5, collected: 0 }, candidates: [], badges: {}, autoGiftPhoto: true };
+          const tdCard = el('div', 'lf-card v31-card');
+          const tdCount = td.slotCount || { unlocked: 3, used: 0, max: 5, collected: 0 };
+          tdCard.append(el('h3', null, `🧳 旅行陈列角（${(td.slots || []).length}/${tdCount.unlocked || 3} 槽 · 已收集 ${tdCount.collected || 0} 件不同纪念品）`));
+          tdCard.append(el('p', 'lf-sec', '仅 souvenir 纪念品可上架，与客厅荣誉展示柜互斥；满 5 / 15 件不同纪念品自动解锁第 4 / 5 槽。居家时按主题提供被动加成（手作 cozy、写作阅读见识与灵感、影像情绪恢复，同类最多叠 2 件）；在途或外地住宿（含同城酒店）时全部归零。'));
+          const tdBadges = el('div', 'lf-chips');
+          for (const bk of ['coastal', 'historic', 'overseas']) {
+            const b = (td.badges || {})[bk] || { label: bk, count: 0, lit: false, need: 3 };
+            tdBadges.append(el('span', `lf-chip${b.lit ? ' good' : ''}`, `${b.lit ? '🏅 ' : ''}${b.label} ${b.count}/${b.need || 3}`));
+          }
+          tdBadges.append(el('span', `lf-chip${td.autoGiftPhoto ? ' info' : ''}`, td.autoGiftPhoto ? '归途自动赠礼合照：开' : '归途自动赠礼合照：关'));
+          tdCard.append(tdBadges);
+          if (!(td.slots || []).length) {
+            tdCard.append(el('p', 'lf-muted', '旅行陈列角还空着，可从下方随身纪念品卡里选一件上架（仅 souvenir 可上架，与荣誉展示柜互斥）。'));
+          } else {
+            const tdRows = el('div', null);
+            for (const sl of td.slots) {
+              const row = el('div', 'lf-home-market-row');
+              row.append(
+                el('strong', null, `#${sl.slotIndex} ${sl.city}的「${sl.name}」`),
+                el('span', 'lf-chip', sl.stallCategory || sl.category || 'souvenir'),
+              );
+              const firstSwap = (td.candidates || []).find((c) => c.canPlace !== false);
+              if (firstSwap) {
+                const swapBtn = el('button', 'lf-btn sm', '替换');
+                swapBtn.type = 'button';
+                swapBtn.title = `用「${firstSwap.name}」替换`;
+                swapBtn.addEventListener('click', () => runOp('travelDisplayReplace', { oldInstanceId: sl.instanceId, newInstanceId: firstSwap.instanceId }, swapBtn));
+                row.append(swapBtn);
+              }
+              if (sl.nonResellable) row.append(el('span', 'lf-chip warn', '零花购入·禁转卖'));
+              if (sl.photo && !sl.photo.missing) {
+                const viewBtn = el('button', 'lf-btn sm', '查看合照');
+                viewBtn.type = 'button';
+                viewBtn.addEventListener('click', () => modal.openImageLightbox({ ...sl.photo, id: sl.giftedPhotoId, title: sl.photo.title || `赠礼合照：${sl.name}`, hasImage: sl.photo.hasImage !== false }, ctx));
+                const reBtn = el('button', 'lf-btn sm', '重拍');
+                reBtn.type = 'button';
+                reBtn.addEventListener('click', () => runOp('giftPhotoTake', { instanceId: sl.instanceId, catalogId: sl.catalogId }, reBtn));
+                row.append(viewBtn, reBtn);
+              } else {
+                const retake = Boolean(sl.giftedPhotoId) || Boolean(sl.tripId && td.lastGiftPhotoTripKey && sl.tripId === td.lastGiftPhotoTripKey);
+                const shotBtn = el('button', 'lf-btn sm primary', sl.giftedPhotoId ? '重拍' : (retake ? '补拍赠礼照' : '拍赠礼照'));
+                shotBtn.type = 'button';
+                shotBtn.addEventListener('click', () => runOp('giftPhotoTake', { instanceId: sl.instanceId, catalogId: sl.catalogId }, shotBtn));
+                row.append(shotBtn);
+              }
+              const takeBtn = el('button', 'lf-btn sm', '撤下');
+              takeBtn.type = 'button';
+              takeBtn.addEventListener('click', () => runOp('travelDisplayRemove', { instanceId: sl.instanceId }, takeBtn));
+              row.append(takeBtn);
+              tdRows.append(row);
+            }
+            tdCard.append(tdRows);
+          }
+          if ((td.candidates || []).length) {
+            tdCard.append(el('div', 'lf-subh', '随身纪念品卡（可上架 / 拍赠礼照）'));
+            for (const c of td.candidates) {
+              const row = el('div', 'lf-home-market-row');
+              row.append(
+                el('strong', null, `${c.city}的「${c.name}」${c.charges > 1 ? `×${c.charges}` : ''}`),
+                el('span', 'lf-chip', c.stallCategory || 'souvenir'),
+              );
+              if (c.nonResellable) row.append(el('span', 'lf-chip warn', '零花购入·禁转卖'));
+              if (c.giftedPhotoId && c.photo && !c.photo.missing) {
+                const vBtn = el('button', 'lf-btn sm', '查看合照');
+                vBtn.type = 'button';
+                vBtn.addEventListener('click', () => modal.openImageLightbox({ ...c.photo, id: c.giftedPhotoId, title: c.photo.title || `赠礼合照：${c.name}`, hasImage: c.photo.hasImage !== false }, ctx));
+                row.append(vBtn);
+              }
+              const retake = Boolean(c.giftedPhotoId) || Boolean(c.tripId && td.lastGiftPhotoTripKey && c.tripId === td.lastGiftPhotoTripKey);
+              const shotBtn = el('button', 'lf-btn sm', c.giftedPhotoId ? '重拍' : (retake ? '补拍赠礼照' : '拍赠礼照'));
+              shotBtn.type = 'button';
+              shotBtn.addEventListener('click', () => runOp('giftPhotoTake', { instanceId: c.instanceId, catalogId: c.catalogId }, shotBtn));
+              row.append(shotBtn);
+              if (c.canPlace !== false) {
+                const placeBtn = el('button', 'lf-btn sm primary', '上架');
+                placeBtn.type = 'button';
+                placeBtn.addEventListener('click', () => runOp('travelDisplayPlace', { instanceId: c.instanceId }, placeBtn));
+                row.append(placeBtn);
+              } else if (c.placeBlockedReason) {
+                row.append(el('span', 'lf-muted', c.placeBlockedReason));
+              }
+              tdCard.append(row);
+            }
+          }
+          displaySec.append(tdCard);
+
           // --- 子区 3：🛋️ 家具市场（全量目录 + 5 房间筛选 + 购置/摆放） ---
           marketSec.innerHTML = '';
           const hd = d.homeDecor || {};

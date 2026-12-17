@@ -96,6 +96,7 @@ import {
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
+  addSpecialtyItem,
   type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
   type StallReturnItem, type PendingStallPost, type ConsumedPantryDetail, type PantryConsumptionPlan, type PlannedPantryConsumption,
@@ -187,7 +188,8 @@ import {
 import {
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, HOME_ROOM_LABEL, HOME_SLOT_LABEL,
   computeHomePassiveBonuses, findHomeDecorItem, freshHomeDecor, normHomeDecor, placeHomeItem,
-  type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry,
+  normTravelDisplaySlots, travelDisplaySlotsFor, TRAVEL_DISPLAY_BASE_SLOTS, TRAVEL_DISPLAY_MAX_SLOTS,
+  type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry, type TravelDisplayEntry,
 } from './home-decor.ts';
 import {
   evaluateJobEligibility, formatJobEligibilityList, jobCycleSpecOf, partitionAndSortJobs,
@@ -992,17 +994,47 @@ export interface LifeState {
   afterglowSource?: string;
   /** 当日最近一次明确换装/出镜穿搭记忆（用于与 Journey 双向同步）。 */
   currentOutfit?: { hint: string; text?: string; dateKey: string; updatedAt: string };
+  /** 单 22：归途自动赠礼合照已占用的 tripKey（单趟最多自动 1 张，防失败重试烧额度）。 */
+  lastGiftPhotoTripKey?: string;
   /** 工坊外部扩展状态隔离存储（v2.0）。 */
   modData?: Record<string, unknown>;
 }
 
 export interface SpecialtyBagItem {
+  /** 单 22：实例/批次唯一键（不再等同目录 ID；合堆与否见五元组）。 */
   id: string;
+  /** 单 22：稳定目录 ID（CITY_SPECIALTIES 的 526 条 id，如 jp_fukuoka_souv_1）；老存档缺省时按名回退推导。 */
+  catalogId?: string;
   name: string;
   city: string;
   category: SpecialtyDef['category'];
   charges: number;
   nonResellable?: boolean;
+  /** 单 22：旅途中所属 tripId（同趟换城共享额度与行程归属）。 */
+  tripId?: string;
+  /** 单 22：赠礼合照回绑的照片 id（LifePhotoBook 记录的 id）。 */
+  giftedPhotoId?: string;
+  /** 单 22：居家旅行陈列角三类主题（craft / writing / photo）。 */
+  stallCategory?: 'craft' | 'writing' | 'photo';
+}
+
+/** 单 22：老存档 / 外部调用缺 catalogId 时按 id 或名称回退解析稳定目录 ID。 */
+export function resolveCatalogId(item: { id?: string; name?: string; city?: string }): string {
+  const id = String(item?.id ?? '').trim();
+  if (id) {
+    const byId = CITY_SPECIALTIES.find((x) => x.id === id);
+    if (byId) return byId.id;
+  }
+  const name = String(item?.name ?? '').trim();
+  const city = String(item?.city ?? '').trim();
+  if (name) {
+    const byNameCity = city
+      ? CITY_SPECIALTIES.find((x) => x.name === name && x.city === city)
+      : undefined;
+    const byName = byNameCity ?? CITY_SPECIALTIES.find((x) => x.name === name);
+    if (byName) return byName.id;
+  }
+  return id || name || '';
 }
 
 export const CERT_AUDIT_DAYS = 30;
@@ -1374,6 +1406,8 @@ export const PHYSICAL_JOB_IDS = new Set([
 export interface AdvanceExt {
   phase?: '' | 'home' | 'staying' | 'traveling';
   inTrip?: boolean;
+  /** 单 22：原始 phase 硬隔离——仅 !installed / clockStale / phase==='home' 时为 true；缺省按旧 phase 推算。 */
+  strictHome?: boolean;
   hotelTier?: '' | 'budget' | 'comfort' | 'view' | 'luxury';
   modeId?: string;
   transportMode?: JourneyTransportMode | null;
@@ -2495,13 +2529,24 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         const validCat: SpecialtyDef['category'] = (
           cat === 'pantry_dry' || cat === 'tea_drink' || cat === 'snack' || cat === 'craft_mat' || cat === 'souvenir'
         ) ? cat : 'souvenir';
+        const city = typeof o.city === 'string' && o.city ? o.city : '兰州';
+        const catalogId = typeof o.catalogId === 'string' && o.catalogId.trim()
+          ? o.catalogId.trim()
+          : resolveCatalogId({ id: o.id, name: o.name, city });
+        const stallCat = o.stallCategory === 'craft' || o.stallCategory === 'writing' || o.stallCategory === 'photo'
+          ? o.stallCategory
+          : undefined;
         return {
           id: o.id,
+          catalogId,
           name: o.name,
-          city: typeof o.city === 'string' && o.city ? o.city : '兰州',
+          city,
           category: validCat,
           charges,
           ...(o.nonResellable === true ? { nonResellable: true } : {}),
+          ...(typeof o.tripId === 'string' && o.tripId ? { tripId: o.tripId } : {}),
+          ...(typeof o.giftedPhotoId === 'string' && o.giftedPhotoId ? { giftedPhotoId: o.giftedPhotoId } : {}),
+          ...(stallCat ? { stallCategory: stallCat } : {}),
         };
       })
       .filter((x): x is SpecialtyBagItem => Boolean(x)),
@@ -2529,6 +2574,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       const text = typeof o.text === 'string' && o.text.trim() ? o.text.trim().slice(0, 320) : undefined;
       return { currentOutfit: { hint, ...(text ? { text } : {}), dateKey, updatedAt } };
     })(),
+    ...(typeof (s as Partial<LifeState>).lastGiftPhotoTripKey === 'string' && (s as Partial<LifeState>).lastGiftPhotoTripKey!.trim()
+      ? { lastGiftPhotoTripKey: (s as Partial<LifeState>).lastGiftPhotoTripKey!.trim() }
+      : {}),
     ...(typeof (s as Partial<LifeState>).rentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test((s as Partial<LifeState>).rentLastDay!)
       ? { rentLastDay: (s as Partial<LifeState>).rentLastDay }
       : {}),
@@ -3463,17 +3511,31 @@ export function returnStallUnsoldStock(
       parts.push(`作品仓「${it.name}」×${take}`);
     } else if (it.kind === 'spec') {
       state.specialties = state.specialties ?? [];
-      const spec = state.specialties.find((x) => x.id === it.specId || x.name === it.name);
-      if (spec) {
-        spec.charges += take;
+      const instanceId = it.instanceId || it.specId || `spec-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const catalogId = it.catalogId || it.specId || resolveCatalogId({ name: it.name, city: it.city });
+      const existing = state.specialties.find((x) => x.id === instanceId)
+        ?? (catalogId ? state.specialties.find((x) => (x.catalogId ?? resolveCatalogId(x)) === catalogId
+          && Boolean(x.nonResellable) === Boolean(it.nonResellable)
+          && (x.tripId ?? '') === (it.tripId ?? '')
+          && (x.giftedPhotoId ?? '') === (it.giftedPhotoId ?? '')
+          && x.city === (it.city || '兰州')) : undefined);
+      if (existing) {
+        existing.charges += take;
       } else {
-        state.specialties.push({
-          id: it.specId || `spec-back-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        const stallCat = it.stallCategory === 'craft' || it.stallCategory === 'writing' || it.stallCategory === 'photo'
+          ? it.stallCategory
+          : undefined;
+        state.specialties = addSpecialtyItem(state.specialties, {
+          id: instanceId,
+          catalogId,
           name: it.name,
           city: it.city || '兰州',
           category: (it.category as SpecialtyBagItem['category']) || 'souvenir',
           charges: take,
           ...(it.nonResellable ? { nonResellable: true } : {}),
+          ...(it.tripId ? { tripId: it.tripId } : {}),
+          ...(it.giftedPhotoId ? { giftedPhotoId: it.giftedPhotoId } : {}),
+          ...(stallCat ? { stallCategory: stallCat } : {}),
         });
       }
       parts.push(`特产「${it.name}」×${take}`);
@@ -3820,7 +3882,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.moodFacets = normMoodFacets(state.moodFacets);
   state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? [], ext?.extraFurniture);
   state.activeItemBuffs = pruneExpiredItemBuffs(state.activeItemBuffs, to);
-  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, to, ext?.extraFurniture);
+  const strictHome = ext?.strictHome ?? (ext?.phase !== 'staying' && ext?.phase !== 'traveling');
+  const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, to, ext?.extraFurniture, { atHome: strictHome });
   const inTripNow = ext?.phase === 'traveling' || ext?.phase === 'staying' || Boolean(ext?.inTrip);
   const mfMods = moodFacetModifiers(state.moodFacets);
   const cycleBonuses: { groupKey: string; bonus: number; shiftsDone: number; windowDays: number }[] = [];
@@ -3840,7 +3903,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const socialMoodBonus = normalizeMoodBonus(tb.social_mood_bonus);
 
   const before: Vitals = { ...state.vitals };
-  const atHomeTown = ext?.phase !== 'staying' && ext?.phase !== 'traveling';
+  const atHomeTown = strictHome;
   const sMods = atHomeTown ? ext?.streetMods : undefined;
 
   /* ---------------- 睡着的那一段 ---------------- */
@@ -6543,6 +6606,7 @@ export function applyWork(
   streetMods?: StreetMods,
   currentCity = '兰州',
   extraJobs?: readonly JobDef[],
+  strictHome?: boolean,
 ): WorkResult {
   if (isBusy(state, now)) {
     return {
@@ -6706,7 +6770,7 @@ export function applyWork(
   const workMoodNow = moodSummary(state, now);
   const isHeavyWork = load.energy >= 28 || (tier === 'odd' && load.energy >= 24);
   const heavyWorkMult = isHeavyWork ? (workMoodNow.heavyWorkEnergyMult ?? 1) : 1;
-  const workPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime());
+  const workPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), undefined, { atHome: strictHome ?? (phase === 'home') });
   const isPhysicalJob = def?.streakTag === 'labor' || PHYSICAL_JOB_IDS.has(def?.id ?? '');
   const streakPhysicalMult = isPhysicalJob
     ? (1 - Math.min(0.35, (workPassives.streakLoadRelief.physical ?? 0) + workPassives.loadRelief * 0.5))
@@ -7494,6 +7558,9 @@ export interface BuySpecialtyResult {
   knowGained?: number;
   paid: number;
   cash: number;
+  /** 单 22：动用了零花时强制 nonResellable: true。 */
+  nonResellable?: boolean;
+  account?: 'own' | 'allowance' | 'mixed';
 }
 
 /** 购买所在城市（兰州/北京）特色伴手礼或风物特产。 */
@@ -7503,8 +7570,10 @@ export function applyBuySpecialty(
   currentCity: string,
   now: Date,
   extraSpecialties?: readonly SpecialtyDef[],
-  inTrip?: boolean,
+  inTripOrOpts?: boolean | { inTrip?: boolean; tripId?: string },
 ): BuySpecialtyResult {
+  const inTrip = typeof inTripOrOpts === 'boolean' ? inTripOrOpts : Boolean(inTripOrOpts?.inTrip);
+  const tripIdRaw = typeof inTripOrOpts === 'object' && inTripOrOpts?.tripId ? String(inTripOrOpts.tripId).trim() : '';
   if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '买城里特产'), paid: 0, cash: state.money.cash };
   const sickR = sickRefusal(state, now, '出门买特产', inTrip);
   if (sickR) return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
@@ -7534,17 +7603,33 @@ export function applyBuySpecialty(
     };
   }
   reconcileExternalCashMutation(state.money);
-  if ((state.money.ownCash ?? 0) < spec.price) {
+  /*
+   * 单 22：移除前置 ownCash 硬拦截，统一交 debitWallet 校验。
+   * 旅途中单价 <=80 元的小额手信走 travel_souvenir_small（先扣 allowanceCash，
+   * 动用零花强制 nonResellable: true）；在家购买维持原 own_only（零花不可买特产）。
+   */
+  const effectiveTripId = inTrip ? (tripIdRaw || 'default_trip') : undefined;
+  const scope: 'travel_souvenir_small' | 'own_only' = inTrip ? 'travel_souvenir_small' : 'own_only';
+  const deb = debitWallet(state, {
+    amount: spec.price,
+    scope,
+    ...(effectiveTripId ? { tripId: effectiveTripId } : {}),
+    unitPrice: spec.price,
+  });
+  if (!deb.ok) {
+    const ownOnlyErr = deb.code === 'INSUFFICIENT_OWN_CASH' || (scope === 'own_only' && deb.code === 'INSUFFICIENT_TOTAL_CASH');
     return {
       ok: false,
-      reason: `「${spec.name}」要 ${spec.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
+      reason: ownOnlyErr
+        ? `「${spec.name}」要 ${spec.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`
+        : `「${spec.name}」要 ${spec.price} 元，当前零花与自有资金合计还差 ${Math.round(deb.shortfall)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
   }
+  const nonResellable = deb.nonResellable === true;
 
   const charges = Math.max(1, spec.charges ?? 1);
-  debitWallet(state, { amount: spec.price, scope: 'own_only' });
   state.specialtyCollected = state.specialtyCollected ?? [];
   const isFirst = !state.specialtyCollected.includes(spec.id);
   if (isFirst) state.specialtyCollected.push(spec.id);
@@ -7554,6 +7639,9 @@ export function applyBuySpecialty(
     state.knowledge = Math.round(Math.min(KNOWLEDGE_MAX, state.knowledge + spec.knowFirst) * 100) / 100;
   }
 
+  const stallCat = spec.stallCategory === 'craft' || spec.stallCategory === 'writing' || spec.stallCategory === 'photo'
+    ? spec.stallCategory
+    : undefined;
   let intoPantry = false;
   if ((spec.useMode === 'pantry' || spec.useMode === 'snack_or_pantry') && spec.pantryId) {
     intoPantry = true;
@@ -7566,21 +7654,22 @@ export function applyBuySpecialty(
       origin: 'market',
       unitCost: spec.price,
       acquiredAt: now.toISOString(),
+      ...(nonResellable ? { nonResellable: true } : {}),
     });
   } else {
     state.specialties = state.specialties ?? [];
-    const exist = state.specialties.find((x) => x.id === spec.id);
-    if (exist) {
-      exist.charges += charges;
-    } else {
-      state.specialties.push({
-        id: spec.id,
-        name: spec.name,
-        city: spec.city,
-        category: spec.category,
-        charges,
-      });
-    }
+    const instanceId = `spec-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    state.specialties = addSpecialtyItem(state.specialties, {
+      id: instanceId,
+      catalogId: spec.id,
+      name: spec.name,
+      city: spec.city,
+      category: spec.category,
+      charges,
+      ...(nonResellable ? { nonResellable: true } : {}),
+      ...(effectiveTripId ? { tripId: effectiveTripId } : {}),
+      ...(stallCat ? { stallCategory: stallCat } : {}),
+    });
   }
   remember(
     state,
@@ -7596,7 +7685,136 @@ export function applyBuySpecialty(
     ...(knowGained > 0 ? { knowGained } : {}),
     paid: spec.price,
     cash: state.money.cash,
+    nonResellable,
+    account: deb.account,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* 单 22：居家旅行陈列角（槽位/原子移仓/互斥）                            */
+/* ------------------------------------------------------------------ */
+
+/** 已收集的不同 souvenir 目录 ID 去重集合（5/15 件扩槽与徽章统计均以此为准）。 */
+export function collectedSouvenirCatalogIds(state: LifeState): Set<string> {
+  const out = new Set<string>();
+  const isSouvenirCatalog = (id: string): boolean => {
+    const def = CITY_SPECIALTIES.find((x) => x.id === id);
+    return !def || def.category === 'souvenir';
+  };
+  for (const id of state.specialtyCollected ?? []) {
+    if (id && isSouvenirCatalog(id)) out.add(id);
+  }
+  for (const b of state.specialties ?? []) {
+    if (b.category !== 'souvenir') continue;
+    const cid = b.catalogId || resolveCatalogId(b);
+    if (cid) out.add(cid);
+  }
+  for (const e of state.homeDecor?.travelDisplaySlots ?? []) {
+    if (e.category !== 'souvenir') continue;
+    const cid = e.catalogId || resolveCatalogId(e);
+    if (cid) out.add(cid);
+  }
+  return out;
+}
+
+export function travelDisplaySlotInfo(state: LifeState): {
+  unlocked: number; used: number; max: number; collected: number;
+} {
+  const collected = collectedSouvenirCatalogIds(state).size;
+  return {
+    unlocked: travelDisplaySlotsFor(collected),
+    used: (state.homeDecor?.travelDisplaySlots ?? []).length,
+    max: TRAVEL_DISPLAY_MAX_SLOTS,
+    collected,
+  };
+}
+
+export interface TravelDisplayOpResult {
+  ok: boolean;
+  reason?: string;
+  entry?: TravelDisplayEntry;
+  slots?: TravelDisplayEntry[];
+  unlocked?: number;
+}
+
+/** 单 22：上架一件 souvenir 到旅行陈列角（按 instanceId 批扣 1 件，归 0 移除，原样保存各字段）。 */
+export function applyPlaceTravelDisplay(state: LifeState, instanceId: string, now: Date = new Date()): TravelDisplayOpResult {
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
+  const slots = state.homeDecor.travelDisplaySlots ?? (state.homeDecor.travelDisplaySlots = []);
+  const iid = String(instanceId || '').trim();
+  const item = (state.specialties ?? []).find((x) => x.id === iid);
+  if (!item) return { ok: false, reason: '背包里没找到这件纪念品（可能在陈列角或已摆摊锁定）。', slots: [...slots] };
+  if (item.category !== 'souvenir') {
+    return { ok: false, reason: `只允许 souvenir 纪念品上架旅行陈列角，「${item.name}」是 ${item.category}。`, slots: [...slots] };
+  }
+  const catalogId = item.catalogId || resolveCatalogId(item);
+  if (slots.some((e) => e.instanceId === item.id || e.catalogId === catalogId)) {
+    return { ok: false, reason: '同一件/同一款纪念品已在旅行陈列角上，相同目录 ID 不可重复占位。', slots: [...slots] };
+  }
+  const honor = state.homeDecor.honorCabinet ?? [];
+  const inHonor = honor.some((h) => {
+    const title = String(h.title ?? '')
+      .replace(/^【[^】]*】/, '')
+      .trim();
+    return h.id === item.id || h.id === catalogId || h.id === item.name
+      || (title && (title === item.name || title.includes(item.name) || item.name.includes(title)));
+  });
+  if (inHonor) {
+    return { ok: false, reason: `「${item.name}」正在客厅荣誉展示柜里，与旅行陈列角互斥，请先收入仓库再上架。`, slots: [...slots] };
+  }
+  const unlocked = travelDisplaySlotsFor(collectedSouvenirCatalogIds(state).size);
+  if (slots.length >= unlocked) {
+    return { ok: false, reason: `旅行陈列角已满（${unlocked} 槽，收集更多不同纪念品可解锁至 ${TRAVEL_DISPLAY_MAX_SLOTS} 槽）。`, slots: [...slots] };
+  }
+  const stallCat = item.stallCategory === 'craft' || item.stallCategory === 'writing' || item.stallCategory === 'photo'
+    ? item.stallCategory
+    : undefined;
+  const entry: TravelDisplayEntry = {
+    instanceId: item.id,
+    catalogId,
+    name: item.name,
+    city: item.city || '兰州',
+    category: item.category,
+    charges: 1,
+    ...(item.nonResellable ? { nonResellable: true } : {}),
+    ...(item.tripId ? { tripId: item.tripId } : {}),
+    ...(item.giftedPhotoId ? { giftedPhotoId: item.giftedPhotoId } : {}),
+    ...(stallCat ? { stallCategory: stallCat } : {}),
+  };
+  item.charges -= 1;
+  if (item.charges <= 0) {
+    state.specialties = (state.specialties ?? []).filter((x) => x.id !== item.id);
+  }
+  slots.push(entry);
+  state.homeDecor.travelDisplaySlots = slots;
+  state.updatedAt = now.toISOString();
+  return { ok: true, entry, slots: [...slots], unlocked };
+}
+
+/** 单 22：从旅行陈列角撤下一件，按原字段原 instanceId 调 addSpecialtyItem 还原（总数守恒、零花不洗白）。 */
+export function applyRemoveTravelDisplay(state: LifeState, instanceId: string, now: Date = new Date()): TravelDisplayOpResult {
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
+  const slots = state.homeDecor.travelDisplaySlots ?? (state.homeDecor.travelDisplaySlots = []);
+  const iid = String(instanceId || '').trim();
+  const idx = slots.findIndex((e) => e.instanceId === iid || e.catalogId === iid);
+  if (idx < 0) return { ok: false, reason: '旅行陈列角里没找到这件纪念品。', slots: [...slots] };
+  const [entry] = slots.splice(idx, 1);
+  state.specialties = state.specialties ?? [];
+  state.specialties = addSpecialtyItem(state.specialties, {
+    id: entry.instanceId,
+    catalogId: entry.catalogId,
+    name: entry.name,
+    city: entry.city,
+    category: entry.category as SpecialtyBagItem['category'],
+    charges: Math.max(1, entry.charges || 1),
+    ...(entry.nonResellable ? { nonResellable: true } : {}),
+    ...(entry.tripId ? { tripId: entry.tripId } : {}),
+    ...(entry.giftedPhotoId ? { giftedPhotoId: entry.giftedPhotoId } : {}),
+    ...(entry.stallCategory ? { stallCategory: entry.stallCategory } : {}),
+  });
+  state.homeDecor.travelDisplaySlots = slots;
+  state.updatedAt = now.toISOString();
+  return { ok: true, entry, slots: [...slots], unlocked: travelDisplaySlotsFor(collectedSouvenirCatalogIds(state).size) };
 }
 
 export interface UseSpecialtyResult {
@@ -8340,6 +8558,10 @@ export interface Snapshot {
   rhythmPrefs: RhythmPrefs;
   /** 五分区家居装饰状态。 */
   homeDecor: HomeDecorState;
+  /** 单 22：居家旅行陈列角当前上架件与槽位信息。 */
+  travelDisplaySlots?: TravelDisplayEntry[];
+  travelDisplaySlotInfo?: { unlocked: number; used: number; max: number; collected: number };
+  lastGiftPhotoTripKey?: string;
   /** 差异化工作周期进度。 */
   jobCycleProgress: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
   /** 当前生效的工坊制品 Buff。 */
@@ -8498,8 +8720,8 @@ export function snapshot(
   state: LifeState,
   now: Date,
   weatherOverride?: ExternalWeatherOverride | null,
-  city?: CitySceneContext & { modeId?: string },
-  opts?: { sceneOpts?: CitySceneOptions; modeId?: string; extraFurniture?: readonly HomeDecorItemDef[] },
+  city?: CitySceneContext & { modeId?: string; phase?: string },
+  opts?: { sceneOpts?: CitySceneOptions; modeId?: string; extraFurniture?: readonly HomeDecorItemDef[]; strictHome?: boolean },
 ): Snapshot {
   const low = (Object.keys(state.vitals) as VitalKey[])
     .filter((k) => state.vitals[k] < LOW)
@@ -8572,6 +8794,8 @@ export function snapshot(
     };
   }
 
+  const phaseForPassives = typeof city === 'object' ? city?.phase : undefined;
+  const strictHomeForPassives = opts?.strictHome ?? (phaseForPassives !== 'staying' && phaseForPassives !== 'traveling');
   const plotViews = state.farm.plots.map((p) => farmPlotView(p, now));
   const homeSlots = homeFarmSlots(state.home.tier);
   const leasedSlots = state.farm.leased ? LEASE_PLOT_COUNT : 0;
@@ -8682,13 +8906,16 @@ export function snapshot(
     mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets)),
     rhythmPrefs: normRhythmPrefs(state.rhythmPrefs),
     homeDecor: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture),
+    travelDisplaySlots: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture).travelDisplaySlots ?? [],
+    travelDisplaySlotInfo: travelDisplaySlotInfo(state),
+    lastGiftPhotoTripKey: state.lastGiftPhotoTripKey ?? '',
     jobCycleProgress: state.jobCycleProgress ?? {},
-    activeItemBuffs: computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture).activeBuffs.map((b) => ({
+    activeItemBuffs: computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, { atHome: strictHomeForPassives }).activeBuffs.map((b) => ({
       ...b,
       remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - now.getTime()) / 3_600_000) * 10) / 10),
     })),
     effectivePassives: (() => {
-      const ep = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture);
+      const ep = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, { atHome: strictHomeForPassives });
       return {
         decayRelief: ep.decayRelief,
         loadRelief: ep.loadRelief,

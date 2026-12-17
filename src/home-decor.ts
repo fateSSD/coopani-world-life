@@ -154,14 +154,48 @@ export interface HonorCabinetEntry {
   archived?: boolean;
 }
 
+/** 单 22：居家「旅行陈列角」的一件纪念品（按实例批次原样保存，陈列中锁定不可挂摊）。 */
+export interface TravelDisplayEntry {
+  instanceId: string;
+  catalogId: string;
+  name: string;
+  city: string;
+  category: string;
+  charges: number;
+  nonResellable?: boolean;
+  tripId?: string;
+  giftedPhotoId?: string;
+  stallCategory?: 'craft' | 'writing' | 'photo';
+}
+
 export interface HomeDecorState {
   ownedIds: string[];
   placed: Partial<Record<`${HomeRoomId}.${HomeSlotId}`, string>>;
   honorCabinet: HonorCabinetEntry[];
   photoWallIds: string[];
+  /** 单 22：旅行陈列角（基础 3 槽，满 5/15 件不同纪念品各解锁 1 槽至多 5 槽）；仅 souvenir 可上架。 */
+  travelDisplaySlots?: TravelDisplayEntry[];
   legacyKitchenSlots?: string[];
   archivedOwnedMeta?: Record<string, { name: string; room: HomeRoomId; slot: HomeSlotId; modId: string }>;
 }
+
+export const TRAVEL_DISPLAY_BASE_SLOTS = 3;
+export const TRAVEL_DISPLAY_MAX_SLOTS = 5;
+
+/** 按已收集不同纪念品 catalogId 数量计算旅行陈列角槽位数（3 / 4 / 5）。 */
+export function travelDisplaySlotsFor(collectedCount: number): number {
+  const n = Math.max(0, Math.round(Number(collectedCount) || 0));
+  if (n >= 15) return 5;
+  if (n >= 5) return 4;
+  return TRAVEL_DISPLAY_BASE_SLOTS;
+}
+
+/** 陈列角三类主题的居家被动（同类最多叠 2 件，超出不叠加）。 */
+export const TRAVEL_DISPLAY_PASSIVE_CAPS = {
+  craftCozy: 0.10,
+  writingKnowInspire: 0.10,
+  photoMoodRecovery: 0.08,
+} as const;
 
 export function freshHomeDecor(): HomeDecorState {
   return {
@@ -169,6 +203,7 @@ export function freshHomeDecor(): HomeDecorState {
     placed: {},
     honorCabinet: [],
     photoWallIds: [],
+    travelDisplaySlots: [],
     legacyKitchenSlots: [],
     archivedOwnedMeta: {},
   };
@@ -232,15 +267,65 @@ export function normHomeDecor(
   const photoWallIds = Array.isArray(o.photoWallIds)
     ? o.photoWallIds.filter((x): x is string => typeof x === 'string').slice(0, 6)
     : [];
+  const travelDisplaySlots = normTravelDisplaySlots((o as { travelDisplaySlots?: unknown }).travelDisplaySlots);
 
   return {
     ownedIds,
     placed,
     honorCabinet,
     photoWallIds,
+    travelDisplaySlots,
     legacyKitchenSlots: [...legacyKitchenSlots],
     archivedOwnedMeta,
   };
+}
+
+/** 单 22：旅行陈列角归一化（幂等；脏数据打错误日志并降级空数组/丢弃坏条目）。 */
+export function normTravelDisplaySlots(raw: unknown): TravelDisplayEntry[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    try { console.error('模拟鱼生：homeDecor.travelDisplaySlots 数据损坏（非数组），已降级为空数组。'); } catch { /* ignore */ }
+    return [];
+  }
+  const out: TravelDisplayEntry[] = [];
+  const seenInstance = new Set<string>();
+  const seenCatalog = new Set<string>();
+  for (const x of raw) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) {
+      try { console.error('模拟鱼生：homeDecor.travelDisplaySlots 含非法条目，已丢弃。'); } catch { /* ignore */ }
+      continue;
+    }
+    const e = x as Partial<TravelDisplayEntry>;
+    const instanceId = typeof e.instanceId === 'string' ? e.instanceId.trim() : '';
+    const catalogId = typeof e.catalogId === 'string' ? e.catalogId.trim() : '';
+    const name = typeof e.name === 'string' ? e.name.trim() : '';
+    const city = typeof e.city === 'string' ? e.city.trim() : '';
+    const charges = Math.max(0, Math.round(Number(e.charges) || 0));
+    if (!instanceId || !catalogId || !name || charges <= 0) {
+      try { console.error('模拟鱼生：homeDecor.travelDisplaySlots 条目缺关键字段，已丢弃。'); } catch { /* ignore */ }
+      continue;
+    }
+    if (seenInstance.has(instanceId) || seenCatalog.has(catalogId)) continue;
+    seenInstance.add(instanceId);
+    seenCatalog.add(catalogId);
+    const sc = e.stallCategory === 'craft' || e.stallCategory === 'writing' || e.stallCategory === 'photo'
+      ? e.stallCategory
+      : undefined;
+    out.push({
+      instanceId,
+      catalogId,
+      name,
+      city: city || '兰州',
+      category: typeof e.category === 'string' && e.category ? e.category : 'souvenir',
+      charges,
+      ...(e.nonResellable === true ? { nonResellable: true } : {}),
+      ...(typeof e.tripId === 'string' && e.tripId ? { tripId: e.tripId } : {}),
+      ...(typeof e.giftedPhotoId === 'string' && e.giftedPhotoId ? { giftedPhotoId: e.giftedPhotoId } : {}),
+      ...(sc ? { stallCategory: sc } : {}),
+    });
+    if (out.length >= TRAVEL_DISPLAY_MAX_SLOTS) break;
+  }
+  return out;
 }
 
 export function findHomeDecorItem(
@@ -273,14 +358,24 @@ export interface ComputedHomePassives {
   honorSlotsUnlocked: number;
   photoWallSlotsUnlocked: number;
   petSlotsBonus: number;
+  /** 单 22：旅行陈列角三类居家被动（仅严格居家生效）。 */
+  travelDisplayCraftBonus: number;
+  travelDisplayWritingBonus: number;
+  travelDisplayPhotoBonus: number;
+  travelDisplayMemoryBonus: number;
+  travelDisplayCraftCount: number;
+  travelDisplayWritingCount: number;
+  travelDisplayPhotoCount: number;
   placedItems: HomeDecorItemDef[];
 }
 
 export function computeHomePassiveBonuses(
   decor: HomeDecorState | undefined,
   extraCatalog?: readonly HomeDecorItemDef[],
+  opts?: { atHome?: boolean },
 ): ComputedHomePassives {
-  const safe = decor ?? freshHomeDecor();
+  const atHome = opts?.atHome !== false;
+  const safe = atHome ? (decor ?? freshHomeDecor()) : freshHomeDecor();
   const merged = extraCatalog?.length ? [...HOME_DECOR_CATALOG, ...extraCatalog] : HOME_DECOR_CATALOG;
   const byId = new Map(merged.map((x) => [x.id, x]));
   const placedItems: HomeDecorItemDef[] = [];
@@ -321,11 +416,33 @@ export function computeHomePassiveBonuses(
     petSlotsBonus += b.petSlots ?? 0;
   }
 
+  // 单 22：旅行陈列角三类居家被动（仅严格居家生效；同类最多 2 件，封顶 +10% / +10% / +8%）。
+  let craftN = 0;
+  let writingN = 0;
+  let photoN = 0;
+  if (atHome) {
+    for (const e of safe.travelDisplaySlots ?? []) {
+      if (e.category !== 'souvenir') continue;
+      if (e.stallCategory === 'craft') craftN += 1;
+      else if (e.stallCategory === 'writing') writingN += 1;
+      else if (e.stallCategory === 'photo') photoN += 1;
+    }
+  }
+  const travelDisplayCraftCount = Math.min(2, craftN);
+  const travelDisplayWritingCount = Math.min(2, writingN);
+  const travelDisplayPhotoCount = Math.min(2, photoN);
+  const travelDisplayCraftBonus = Math.min(TRAVEL_DISPLAY_PASSIVE_CAPS.craftCozy, Math.round(travelDisplayCraftCount * 0.05 * 1000) / 1000);
+  const travelDisplayWritingBonus = Math.min(TRAVEL_DISPLAY_PASSIVE_CAPS.writingKnowInspire, Math.round(travelDisplayWritingCount * 0.05 * 1000) / 1000);
+  const travelDisplayPhotoBonus = Math.min(TRAVEL_DISPLAY_PASSIVE_CAPS.photoMoodRecovery, Math.round(travelDisplayPhotoCount * 0.04 * 1000) / 1000);
+  const travelDisplayMemoryBonus = Math.round(travelDisplayPhotoCount * 0.05 * 1000) / 1000;
+  const displayMoodRecovery = Math.round((travelDisplayCraftBonus + travelDisplayPhotoBonus) * 1000) / 1000;
+  const displayKnowInspire = travelDisplayWritingBonus;
+
   // 全局硬上限截断（红线 7 & 3.1 节）
   decayRelief = Math.min(HOME_GLOBAL_CAPS.decayRelief, Math.round(decayRelief * 1000) / 1000);
   nightDecayRelief = Math.min(HOME_GLOBAL_CAPS.decayRelief, Math.round((decayRelief + nightDecayRelief) * 1000) / 1000);
   loadRelief = Math.min(HOME_GLOBAL_CAPS.loadRelief, Math.round(loadRelief * 1000) / 1000);
-  knowledgeEfficiency = Math.min(HOME_GLOBAL_CAPS.knowledgeEfficiency, Math.round(knowledgeEfficiency * 1000) / 1000);
+  knowledgeEfficiency = Math.min(HOME_GLOBAL_CAPS.knowledgeEfficiency, Math.round((knowledgeEfficiency + displayKnowInspire) * 1000) / 1000);
   craftQualityBonus = Math.min(HOME_GLOBAL_CAPS.craftQualityBonus, Math.round(craftQualityBonus * 1000) / 1000);
 
   let comfortTitle: ComputedHomePassives['comfortTitle'] = '';
@@ -345,6 +462,8 @@ export function computeHomePassiveBonuses(
     ? Math.min(5, safe.honorCabinet.length)
     : 0;
 
+
+
   return {
     comfortScore,
     comfortTitle,
@@ -355,7 +474,7 @@ export function computeHomePassiveBonuses(
     loadRelief,
     knowledgeEfficiency,
     craftQualityBonus,
-    moodRecoveryBonus: Math.min(HOME_GLOBAL_CAPS.moodRecoveryBonus, Math.round(moodRecoveryBonus * 1000) / 1000),
+    moodRecoveryBonus: Math.min(HOME_GLOBAL_CAPS.moodRecoveryBonus, Math.round((moodRecoveryBonus + displayMoodRecovery) * 1000) / 1000),
     foodEfficiencyBonus: Math.min(HOME_GLOBAL_CAPS.foodEfficiencyBonus, Math.round(foodEfficiencyBonus * 1000) / 1000),
     cookTimeRelief: Math.min(HOME_GLOBAL_CAPS.cookTimeRelief, Math.round(cookTimeRelief * 1000) / 1000),
     feastPriceBonus: Math.min(HOME_GLOBAL_CAPS.feastPriceBonus, Math.round(feastPriceBonus * 1000) / 1000),
@@ -363,6 +482,13 @@ export function computeHomePassiveBonuses(
     honorSlotsUnlocked,
     photoWallSlotsUnlocked,
     petSlotsBonus,
+    travelDisplayCraftBonus,
+    travelDisplayWritingBonus,
+    travelDisplayPhotoBonus,
+    travelDisplayMemoryBonus,
+    travelDisplayCraftCount,
+    travelDisplayWritingCount,
+    travelDisplayPhotoCount,
     placedItems,
   };
 }

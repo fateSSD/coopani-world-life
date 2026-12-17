@@ -1,4 +1,12 @@
 {
+  "config": {
+    "worlds.life.autoSouvenirGiftPhoto": {
+      "type": "boolean",
+      "default": true,
+      "title": "归途自动拍纪念品赠礼合照",
+      "description": "旅行归来（phase=home）自动把带回的纪念品送出去并拍一张赠礼合照；单趟最多 1 张，可在家园「旅行陈列角」手动补拍或重拍。"
+    }
+  },
   "tools": [
     {
       "name": "life_status",

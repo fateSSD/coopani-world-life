@@ -428,8 +428,9 @@ export function computeEffectivePassives(
   activeItemBuffs: readonly ActiveItemBuff[] | undefined,
   nowMs: number,
   extraHomeCatalog?: readonly HomeDecorItemDef[],
+  opts?: { atHome?: boolean },
 ): ComputedEffectivePassives {
-  const base = computeHomePassiveBonuses(decor, extraHomeCatalog);
+  const base = computeHomePassiveBonuses(decor, extraHomeCatalog, opts);
   const buffs = pruneExpiredItemBuffs(activeItemBuffs, nowMs);
 
   let itemDecay = 0;
@@ -487,6 +488,8 @@ export function computeEffectivePassives(
   }
 
   const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  // 单 22：旅行陈列角 writing 被动同时略增创作灵感（与非居家时归零一致）。
+  const displayInspire = base.travelDisplayWritingBonus ?? 0;
   const decayRelief = Math.min(MERGED_GLOBAL_CAPS.decayRelief, r3(base.decayRelief + itemDecay));
   const nightDecayRelief = Math.min(MERGED_GLOBAL_CAPS.decayRelief, r3(Math.max(base.nightDecayRelief, base.decayRelief) + itemDecay + itemNightDecay));
   const loadRelief = Math.min(MERGED_GLOBAL_CAPS.loadRelief, r3(base.loadRelief + itemLoad));
@@ -513,7 +516,7 @@ export function computeEffectivePassives(
     coldNegativeResist: r3(coldNegativeResist),
     stallSpeedBonus: Math.min(0.25, r3(stallSpeedBonus)),
     competitionBonus: Math.min(0.15, r3(competitionBonus)),
-    inspirationBonus: Math.min(0.25, r3(inspirationBonus)),
+    inspirationBonus: Math.min(0.25, r3(inspirationBonus + displayInspire)),
     graceBonusHours,
     travelFatigueRelief: r3(travelFatigueRelief),
     streakLoadRelief,

@@ -460,10 +460,11 @@ export class ImageLibrary {
    * 自由搭配匹配服饰条目：从 `hint` 拆出的片段或整句同时匹配多部位单品（上衣/下装/外套/鞋子/袜子/围巾/配饰），
    * 每个非 `set` 部位至多挑 1 件，按部位顺序返回；若命中整套搭配 + 散件配饰/鞋袜，也可叠搭返回。
    */
-  matchOutfitEntries(hint?: string | null): LibraryEntry[] {
+  matchOutfitEntries(hint?: string | null, opts?: { excludeShoes?: boolean }): LibraryEntry[] {
     const raw = String(hint || '').trim();
     if (!raw) return [];
-    const outfits = this.list('outfits', false);
+    const outfits = (this.list('outfits', false))
+      .filter((e) => !(opts?.excludeShoes && e.slot === 'shoes'));
     if (!outfits.length) return [];
 
     const tokens = [
@@ -538,20 +539,40 @@ export class ImageLibrary {
     return picked;
   }
 
-  formatOutfitText(outfitHint?: string | null): string {
+  formatOutfitText(outfitHint?: string | null, opts?: { excludeShoes?: boolean }): string {
     const raw = String(outfitHint ?? '').trim();
     if (!raw) return '';
-    const outfits = this.matchOutfitEntries(raw);
+    const excludeShoes = Boolean(opts?.excludeShoes);
+    const shoeRe = /(?:皮鞋|跑鞋|慢跑鞋|运动鞋|板鞋|拖鞋|凉鞋|乐福鞋|靴|鞋)/;
+    const stripShoePhrases = (text: string): string => String(text ?? '')
+      .replace(/(?:配|与|搭)?[^，、＋\s]*(?:皮鞋|跑鞋|慢跑鞋|运动鞋|板鞋|拖鞋|凉鞋|乐福鞋|靴|鞋)/g, '')
+      .replace(/^[，、＋\s配与搭]+|[，、＋\s配与搭]+$/g, '')
+      .replace(/[，、＋]{2,}/g, (m) => m[0])
+      .trim();
+    const outfitsRaw = this.matchOutfitEntries(raw, opts);
+    const outfits = excludeShoes
+      ? outfitsRaw.map((o) => {
+          if ((o.slot ?? 'set') !== 'set') return o;
+          const name = /(?:皮鞋|跑鞋|慢跑鞋|运动鞋|板鞋|拖鞋|凉鞋|乐福鞋|靴|鞋)/.test(o.name) ? stripShoePhrases(o.name) : o.name;
+          const appearance = /(?:皮鞋|跑鞋|慢跑鞋|运动鞋|板鞋|拖鞋|凉鞋|乐福鞋|靴|鞋)/.test(o.appearance) ? stripShoePhrases(o.appearance) : o.appearance;
+          return { ...o, name: name || '整套穿搭', appearance };
+        })
+      : outfitsRaw;
     if (outfits.length > 0) {
       const pieces = outfits.map((o) => (o.appearance ? `${o.name}（${o.appearance}）` : o.name));
       const seenExtra = new Set<string>();
       for (const tok of splitOutfitTokens(raw)) {
+        if (excludeShoes && shoeRe.test(tok)) continue;
         if (!seenExtra.has(tok) && !outfitTokenCovered(tok, outfits)) {
           seenExtra.add(tok);
-          pieces.push(tok);
+          pieces.push(excludeShoes ? stripShoePhrases(tok) : tok);
         }
       }
-      return pieces.join('＋');
+      return pieces.filter(Boolean).join('＋');
+    }
+    if (excludeShoes) {
+      const kept = splitOutfitTokens(raw).filter((t) => !shoeRe.test(t));
+      return stripShoePhrases(kept.join('＋') || raw);
     }
     return raw;
   }
@@ -565,6 +586,7 @@ export class ImageLibrary {
     scene?: string | null;
     outfitHint?: string | null;
     props?: string | null;
+    excludeShoes?: boolean;
   }): string {
     const parts: string[] = [];
     if (act.castOn && !act.facialReference) {
@@ -577,7 +599,7 @@ export class ImageLibrary {
       parts.push(m?.appearance ? `场景：${label}（${m.appearance}）` : `场景：${label}`);
     }
     if (act.outfitHint) {
-      const wear = this.formatOutfitText(act.outfitHint);
+      const wear = this.formatOutfitText(act.outfitHint, act.excludeShoes ? { excludeShoes: true } : undefined);
       if (wear) parts.push(`穿着：${wear}`);
     }
     if (act.props) {

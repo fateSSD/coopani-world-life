@@ -916,7 +916,7 @@ export function applyCookRecipe(
   recipeQuery: string,
   mode: 'eat' | 'store',
   now: Date,
-  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string> } = {},
+  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -994,7 +994,7 @@ export function applyCookRecipe(
   const goodCnt = activeMoods.filter((m) => m.kind === 'good').length;
   const badCnt = activeMoods.filter((m) => m.kind === 'bad').length;
   const mp = resolveMoodProfile(state.moodFacets ?? defaultMoodFacets(), state.mood, goodCnt, badCnt);
-  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture);
+  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false });
   const cuiEval = evaluateCuisineUnlock(state, recipe);
   const effLuck = (opts.luckBonus ?? 0) + cuiEval.qualityBonus;
   const combinedQualDelta = mp.craftQualityBonus + (effPassives.craftQualityBonus ?? 0);
@@ -2383,6 +2383,7 @@ export function applyWorkbenchCraft(
     customWorkbench?: readonly WorkbenchRecipeDef[];
     extraFurniture?: readonly HomeDecorItemDef[];
     ingredientChoices?: Record<string, string>;
+    strictHome?: boolean;
   } = {},
 ): {
   ok: boolean;
@@ -2421,7 +2422,7 @@ export function applyWorkbenchCraft(
   if (ev.missingLabels.length > 0) {
     return { ok: false, reason: `在${wb.stationLabel}做「${wb.name}」还缺材料：${ev.missingLabels.join('、')}。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
-  const passives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture);
+  const passives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false });
   const effEnergyCost = Math.max(1, Math.round(wb.energyCost * (1 - passives.loadRelief)));
   reconcileExternalCashMutation(state.money);
   if ((state.money.ownCash ?? state.money.cash) < matCost) {
@@ -2994,6 +2995,7 @@ export function buildCareerOverview(
     workbench?: readonly (WorkbenchRecipeDef & { modId?: string; nsId?: string })[];
     jobs?: readonly JobDef[];
     extraFurniture?: readonly HomeDecorItemDef[];
+    strictHome?: boolean;
   } = {},
 ): CareerOverview {
   const ownedCerts = new Set(state.job?.certs ?? []);
@@ -3203,7 +3205,8 @@ export function buildCareerOverview(
     };
   });
 
-  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, buffs.extraFurniture);
+  const effectiveAtHome = buffs.strictHome ?? (buffs.phase !== 'staying' && buffs.phase !== 'traveling');
+  const effPassives = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, buffs.extraFurniture, { atHome: effectiveAtHome });
   const activeItemBuffs = effPassives.activeBuffs.map((b) => ({
     ...b,
     remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - nowMs) / 3_600_000) * 10) / 10),

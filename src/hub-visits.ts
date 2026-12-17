@@ -269,11 +269,16 @@ export function refundVisitGift(state: LifeState, reserved: HubVisitGiftReservat
       });
     } else {
       state.specialties = addSpecialtyItem(state.specialties ?? [], {
+        ...(typeof item.id === 'string' && item.id ? { id: item.id } : {}),
+        ...(typeof item.catalogId === 'string' && item.catalogId ? { catalogId: item.catalogId } : {}),
         name: item.name,
         city: item.city,
         category: item.category,
         charges: t.qty,
         ...(nonResellable ? { nonResellable: true } : {}),
+        ...(typeof item.tripId === 'string' && item.tripId ? { tripId: item.tripId } : {}),
+        ...(typeof item.giftedPhotoId === 'string' && item.giftedPhotoId ? { giftedPhotoId: item.giftedPhotoId } : {}),
+        ...(item.stallCategory === 'craft' || item.stallCategory === 'writing' || item.stallCategory === 'photo' ? { stallCategory: item.stallCategory } : {}),
       } as any);
     }
   }

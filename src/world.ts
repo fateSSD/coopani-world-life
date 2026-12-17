@@ -54,6 +54,7 @@ import {
   EQUIP_MAINTAIN, equipMaintainName, CITY_SPECIALTIES, specialtiesForCity, normalizeCityName,
   advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
   applyMaintainEquip, applyBuySpecialty, applyUseSpecialty,
+  applyPlaceTravelDisplay, applyRemoveTravelDisplay, travelDisplaySlotInfo, collectedSouvenirCatalogIds, resolveCatalogId,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
   beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, calcProfit20SellUnitPrice, solarTermOf,
   inferIngredientId, consumeCookedDish, cookedDishCount,
@@ -133,6 +134,7 @@ import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './
 import { computeTotalMood, moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { pushNotice } from './notice-board.ts';
+import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
   hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubCancelListingRequest, hubSettleWhaleBuybacks, hubTradeListing, resetHubMineCapability,
@@ -3333,6 +3335,7 @@ export class LifeWorld implements World {
     const r = advance(this.state, now, {
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
+      strictHome: this.isStrictlyAtHome(this.journey),
       hotelTier: this.journey.hotelTier,
       modeId: this.journey.modeId,
       transportMode: this.journey.transportMode,
@@ -3360,6 +3363,9 @@ export class LifeWorld implements World {
      */
     const spentSettled = this.settleSpendRequests(now);
     if (spentSettled) this.stateSaveDirty = true;
+    void this.maybeAutoSouvenirGiftPhoto(now).catch((e) => {
+      this.log?.warn(`模拟鱼生：自动赠礼合照调度失败 ${(e as Error).message}`);
+    });
     this.broadcastLife(now);
     if (r.hours <= 0) {
       const hasRetriable = !this.stateCleared && (
@@ -4448,6 +4454,7 @@ export class LifeWorld implements World {
     const r = advance(this.state, now, {
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
+      strictHome: this.isStrictlyAtHome(this.journey),
       hotelTier: this.journey.hotelTier,
       modeId: this.journey.modeId,
       transportMode: this.journey.transportMode,
@@ -4533,7 +4540,9 @@ export class LifeWorld implements World {
       const unpaidDebt = activeLoansTotalDue(this.state);
       const overdue = hasOverdueLoan(this.state);
       const allowance = overdue ? 0 : round2(Math.max(0, totalCash - unpaidDebt));
-      const tripKey = this.journey?.installed ? (this.journey.cityId || this.journey.cityName || 'default_trip') : 'default_trip';
+      const tripKey = this.journey?.installed
+        ? (this.journey.tripId || this.journey.cityId || this.journey.cityName || 'default_trip')
+        : 'default_trip';
       const w = this.currentWeather(now, this.journey);
       writeFileSync(tmp, JSON.stringify({
         schema: 2,
@@ -4846,6 +4855,7 @@ export class LifeWorld implements World {
     shotDirection?: string;
     useLiveActivity?: boolean;
     policy?: CenterReferencePolicy | null;
+    excludeShoes?: boolean;
   }) {
     const resolvedOutfit = this.resolveOutfitHint(now, {
       explicitOutfit: opts.explicitOutfit,
@@ -4875,6 +4885,7 @@ export class LifeWorld implements World {
       propsText: resolvedPropsHint || opts.scene.decor || '',
       outfitHint: resolvedOutfit,
       ...(opts.policy ? { policy: opts.policy } : {}),
+      ...(opts.excludeShoes ? { excludeShoes: true } : {}),
     });
     const visual = {
       label: opts.scene.activity || '日常生活',
@@ -4883,6 +4894,7 @@ export class LifeWorld implements World {
       scene: resolvedSceneHint,
       outfitHint: opts.castOn ? resolvedOutfit : '',
       props: resolvedPropsHint,
+      ...(opts.excludeShoes ? { excludeShoes: true } : {}),
     };
     const libraryHint = this.library.composeVisualPrompt({ ...visual, facialReference: refInfo.hasCharacterRef });
     return { refInfo, libraryHint };
@@ -4940,7 +4952,7 @@ export class LifeWorld implements World {
   private buildLifeSceneContext(
     now: Date,
     overrides?: Partial<LifeModuleSceneContext>,
-    ctxOpts?: { shotDirection?: string; sceneHint?: string; outfitHint?: string; useLiveActivity?: boolean },
+    ctxOpts?: { shotDirection?: string; sceneHint?: string; outfitHint?: string; useLiveActivity?: boolean; excludeShoes?: boolean },
   ): LifeModuleSceneContext {
     const at = herNow(this.journey, now);
     const activeAct = this.activeActivityAt(now);
@@ -5041,8 +5053,8 @@ export class LifeWorld implements World {
           useLiveActivity: ctxOpts?.useLiveActivity,
         });
     const outfitText = overrides?.outfit !== undefined
-      ? String(overrides.outfit).trim()
-      : this.library.formatOutfitText(resolvedOutfitHint);
+      ? (ctxOpts?.excludeShoes ? this.library.formatOutfitText(String(overrides.outfit).trim(), { excludeShoes: true }) : String(overrides.outfit).trim())
+      : this.library.formatOutfitText(resolvedOutfitHint, ctxOpts?.excludeShoes ? { excludeShoes: true } : undefined);
 
     return {
       city,
@@ -5068,6 +5080,8 @@ export class LifeWorld implements World {
     outfitHint?: string;
     /** center 模式：由发布规则的 referencePolicy 决定取哪几类素材。 */
     policy?: CenterReferencePolicy;
+    /** 单 22：赠礼合照强制剥鞋履（参考图与提示词零鞋履）。 */
+    excludeShoes?: boolean;
   }): { refs: string[]; refIds: string[]; refLabels: string[]; hashes: string[]; dropped: string[]; hasCharacterRef: boolean } {
     const empty = { refs: [] as string[], refIds: [] as string[], refLabels: [] as string[], hashes: [] as string[], dropped: [] as string[], hasCharacterRef: false };
     if (this.cfg.imageUseRefs === false) return empty;
@@ -5113,7 +5127,7 @@ export class LifeWorld implements World {
 
     if (opts.castOn && allowOutfit && opts.outfitHint) {
       // 留足场景与道具名额：默认 4 张时每类各 1 张，严格按优先级保留。
-      const outfits = this.library.matchOutfitEntries(opts.outfitHint).slice(0, Math.max(0, maxImages - picked.length - 2));
+      const outfits = this.library.matchOutfitEntries(opts.outfitHint, opts.excludeShoes ? { excludeShoes: true } : undefined).slice(0, Math.max(0, maxImages - picked.length - 2));
       for (const o of outfits) pushEntry(o, 1, false);
     }
     if (allowScene && opts.sceneText) pushEntry(this.library.matchByHint('scenes', opts.sceneText), 1, false);
@@ -5294,6 +5308,213 @@ export class LifeWorld implements World {
     return { ok: true };
   }
 
+  /* ---------------- 单 22：纪念品赠礼合照 ---------------- */
+
+  private souvenirGiftShotDirection(item: { name: string; city: string; stallCategory?: string }): string {
+    const itemName = String(item.name ?? '').trim();
+    const city = String(item.city ?? '').trim();
+    const cat = item.stallCategory === 'writing' || item.stallCategory === 'photo' ? item.stallCategory : 'craft';
+    if (cat === 'writing') {
+      return `Medium close-up indoors at home. She faces the camera with a warm, cheerful smile, holding a delicate ${itemName} from ${city} neatly at chest level with one hand to show it off as a gift to the viewer. Clean, separated fingers. Keep the camera strictly indoors in a cozy lived-in room.`;
+    }
+    if (cat === 'photo') {
+      return `Medium close-up indoors at home. She leans slightly forward with a bright, affectionate smile, lightly pinching the clean outer corners of a ${itemName} from ${city} with both hands to present it toward the camera. Clearly separated fingers, no garbled text on the card. Strictly indoors with grounded real-life room background.`;
+    }
+    return `Medium close-up indoors at home. She stands warmly facing the camera with a proud, gentle smile, cradling a small ${itemName} from ${city} openly on both cupped palms and holding it slightly forward toward the viewer as a gift. Clean, relaxed hand pose with clearly separated fingers. Keep the camera strictly indoors with soft natural room lighting.`;
+  }
+
+  private findGiftSouvenirCandidates(j: JourneyView): Array<{
+    instanceId: string;
+    catalogId: string;
+    name: string;
+    city: string;
+    stallCategory?: 'craft' | 'writing' | 'photo';
+    source: 'bag' | 'display';
+  }> {
+    const raw: Array<{
+      instanceId: string; catalogId: string; name: string; city: string;
+      stallCategory?: 'craft' | 'writing' | 'photo'; source: 'bag' | 'display';
+      tripId?: string; giftedPhotoId?: string; category: string;
+    }> = [];
+    for (const b of this.state.specialties ?? []) {
+      if (b.category !== 'souvenir' || b.charges <= 0) continue;
+      raw.push({
+        instanceId: b.id,
+        catalogId: b.catalogId || resolveCatalogId(b),
+        name: b.name,
+        city: b.city,
+        ...(b.stallCategory ? { stallCategory: b.stallCategory } : {}),
+        source: 'bag',
+        ...(b.tripId ? { tripId: b.tripId } : {}),
+        ...(b.giftedPhotoId ? { giftedPhotoId: b.giftedPhotoId } : {}),
+        category: b.category,
+      });
+    }
+    for (const d of this.state.homeDecor?.travelDisplaySlots ?? []) {
+      if (d.category !== 'souvenir' || d.charges <= 0) continue;
+      raw.push({
+        instanceId: d.instanceId,
+        catalogId: d.catalogId || resolveCatalogId(d),
+        name: d.name,
+        city: d.city,
+        ...(d.stallCategory ? { stallCategory: d.stallCategory } : {}),
+        source: 'display',
+        ...(d.tripId ? { tripId: d.tripId } : {}),
+        ...(d.giftedPhotoId ? { giftedPhotoId: d.giftedPhotoId } : {}),
+        category: d.category,
+      });
+    }
+    const unbound = raw.filter((x) => !x.giftedPhotoId);
+    const lastTripId = j.lastTripId || '';
+    const lastCities = new Set((j.lastTripCities ?? []).map((c) => normalizeCityName(c.name)).filter(Boolean));
+    const byTrip = lastTripId ? unbound.filter((x) => x.tripId === lastTripId) : [];
+    const byCity = unbound.filter((x) => lastCities.has(normalizeCityName(x.city)));
+    const ordered = [
+      ...byTrip,
+      ...byCity.filter((x) => !byTrip.includes(x)),
+      ...unbound.filter((x) => !byTrip.includes(x) && !byCity.includes(x)),
+    ];
+    const seen = new Set<string>();
+    const out = [];
+    for (const x of ordered) {
+      const key = x.source + ':' + x.instanceId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(x);
+    }
+    return out;
+  }
+
+  /** 单 22：归途自动赠礼合照（同步占锁+占键落盘，随后异步生图；单趟最多自动 1 张）。 */
+  public async maybeAutoSouvenirGiftPhoto(now: Date): Promise<boolean> {
+    const j = this.journey;
+    if (!j.installed || j.clockStale || j.phase !== 'home') return false;
+    if (this.cfg.autoSouvenirGiftPhoto === false) return false;
+    if (!this.cfg.imageEnabled) return false;
+    const tripKey = j.lastTripId || j.homeAt || '';
+    if (!tripKey || this.state.lastGiftPhotoTripKey === tripKey) return false;
+    if (this.photoShooting) return false;
+    const candidate = this.findGiftSouvenirCandidates(j)[0];
+    if (!candidate) return false;
+    // 抢锁：手动与自动共用 this.photoShooting 互斥锁。
+    this.photoShooting = true;
+    // 先占键并落盘，再发起生图：单趟最多自动 1 次，接口失败绝不每分钟重试烧额度。
+    if (!this.state.lastGiftPhotoTripKey || this.state.lastGiftPhotoTripKey === tripKey) {
+      /* 若已有其它 tripKey，仅在为空/同一趟时占键；新一趟直接覆盖为本趟 key。 */
+    }
+    this.state.lastGiftPhotoTripKey = tripKey;
+    try { this.store.save(this.state); } catch (e) {
+      this.log?.warn(`模拟鱼生：赠礼合照占键落盘失败（仍继续本次拍摄）：${(e as Error).message}`);
+    }
+    try {
+      await this.shootSouvenirGiftPhoto(candidate, { auto: true, tripKey, now });
+      return true;
+    } catch (e) {
+      this.log?.warn(`模拟鱼生：归途自动赠礼合照失败：${(e as Error).message}`);
+      return false;
+    } finally {
+      this.photoShooting = false;
+    }
+  }
+
+  private async shootSouvenirGiftPhoto(
+    target: { instanceId: string; name: string; city: string; stallCategory?: 'craft' | 'writing' | 'photo'; source: 'bag' | 'display' },
+    opts: { auto: boolean; tripKey?: string; now: Date },
+  ): Promise<{ ok: boolean; reason?: string; photo?: LifePhotoRecord }> {
+    const now = opts.now;
+    const direction = this.souvenirGiftShotDirection(target);
+    const res = await this.takeLifePhoto({
+      title: `把${target.city}的「${target.name}」带回家`,
+      caption: `刚从${target.city}回来，把带回的「${target.name}」送给了对方并拍了赠礼合照`,
+      storyText: `刚从${target.city}回来，把带回的「${target.name}」送给了对方并拍了赠礼合照。`,
+      subject: 'home',
+      activity: '赠礼合照',
+      city: this.town.name,
+      place: `${this.town.name}的家`,
+      scene: `${this.town.name}家里客厅`,
+      props: target.name,
+      direction,
+      cast: true,
+      auto: opts.auto,
+      force: true,
+      excludeShoes: true,
+      externalPhotoLock: true,
+      giftPhoto: {
+        instanceId: target.instanceId,
+        itemName: target.name,
+        itemCity: target.city,
+        source: target.source,
+        auto: opts.auto,
+        ...(opts.tripKey ? { tripKey: opts.tripKey } : {}),
+      },
+      sceneOverrides: {
+        city: this.town.name,
+        place: `${this.town.name}的家`,
+        room: '客厅',
+        activity: '赠礼合照',
+        decor: this.state.homeDecor?.travelDisplaySlots?.length
+          ? `居家旅行陈列角：${this.state.homeDecor.travelDisplaySlots.slice(0, 5).map((e) => `${e.city}的「${e.name}」`).join('、')}`
+          : '日常温馨居家陈设',
+      },
+    });
+    if (!res.ok || !res.photo) {
+      this.log?.warn(`模拟鱼生：赠礼合照未拍成（${target.name}）：${res.reason || '返回空结果'}；未写 giftedPhotoId，可在面板补拍。`);
+      return { ok: false, reason: res.reason || '生图失败' };
+    }
+    return { ok: true, photo: res.photo };
+  }
+
+  /** 单 22：手动「拍赠礼照 / 补拍 / 重拍」（与自动共用 photoShooting 锁）。 */
+  public async takeSouvenirGiftPhoto(targetId: string): Promise<{ ok: boolean; reason?: string; photo?: LifePhotoRecord }> {
+    const now = this.now();
+    if (this.photoShooting) return { ok: false, reason: '上一张照片还在冲印中，请稍候再试。' };
+    const id = String(targetId || '').trim();
+    if (!id) return { ok: false, reason: '请指定要拍赠礼照的纪念品。' };
+    const all = this.findGiftSouvenirCandidates({ ...this.journey, lastTripId: '', lastTripCities: [] });
+    let cand = all.find((x) => x.instanceId === id || x.catalogId === id)
+      ?? all.find((x) => x.name === id);
+    if (!cand) {
+      // 已拍过的纪念品也要允许「重拍」：直接在背包与陈列角里找。
+      for (const b of this.state.specialties ?? []) {
+        if (b.category === 'souvenir' && (b.id === id || (b.catalogId || resolveCatalogId(b)) === id)) {
+          cand = {
+            instanceId: b.id, catalogId: b.catalogId || resolveCatalogId(b), name: b.name, city: b.city,
+            ...(b.stallCategory ? { stallCategory: b.stallCategory } : {}), source: 'bag',
+          };
+          break;
+        }
+      }
+    }
+    if (!cand) {
+      for (const d of this.state.homeDecor?.travelDisplaySlots ?? []) {
+        if (d.category === 'souvenir' && (d.instanceId === id || d.catalogId === id)) {
+          cand = {
+            instanceId: d.instanceId, catalogId: d.catalogId, name: d.name, city: d.city,
+            ...(d.stallCategory ? { stallCategory: d.stallCategory } : {}), source: 'display',
+          };
+          break;
+        }
+      }
+    }
+    if (!cand) return { ok: false, reason: '没找到这件纪念品（可能已挂摊锁定或不在背包/陈列角）。' };
+    this.photoShooting = true;
+    const j = this.journey;
+    const tripKey = (j.installed && j.phase === 'home') ? (j.lastTripId || j.homeAt || '') : '';
+    try {
+      const res = await this.shootSouvenirGiftPhoto(cand, { auto: false, ...(tripKey ? { tripKey } : {}), now });
+      if (res.ok && tripKey) {
+        this.state.lastGiftPhotoTripKey = tripKey;
+        try { this.store.save(this.state); } catch { /* ignore */ }
+      }
+      return res;
+    } catch (e) {
+      this.log?.warn(`模拟鱼生：手动赠礼合照失败：${(e as Error).message}`);
+      return { ok: false, reason: (e as Error).message || '生图失败' };
+    } finally {
+      this.photoShooting = false;
+    }
+  }
+
   private maybeAutoLifePhoto(opts: {
     title: string;
     subject: string;
@@ -5361,6 +5582,19 @@ export class LifeWorld implements World {
     recordedMeta?: LifePhotoPromptMeta;
     sceneOverrides?: Partial<LifeModuleSceneContext>;
     moduleCapture?: { document: PromptModuleDocument; revision?: string; captureKey?: string };
+    /** 单 22：赠礼合照强制剥鞋履（提示词与 Visual reference notes 零鞋履）。 */
+    excludeShoes?: boolean;
+    /** 单 22：赠礼合照绑定（成功按 instanceId 回绑 giftedPhotoId、推唯一带图事件并记 tellable）。 */
+    giftPhoto?: {
+      instanceId: string;
+      itemName: string;
+      itemCity: string;
+      source: 'bag' | 'display';
+      auto: boolean;
+      tripKey?: string;
+    };
+    /** 单 22：调用方已持有 photoShooting 锁（自动/手动赠礼照共锁）。 */
+    externalPhotoLock?: boolean;
   }): Promise<{
     ok: boolean;
     reason?: string;
@@ -5422,6 +5656,7 @@ export class LifeWorld implements World {
               shotDirection: opts.direction,
               sceneHint: opts.scene,
               outfitHint: opts.outfit,
+              excludeShoes: opts.excludeShoes,
             }));
     const seed = opts.moduleSeed?.trim() || `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
     const castOn = this.decideCast(seed, opts.cast);
@@ -5449,6 +5684,7 @@ export class LifeWorld implements World {
       shotDirection: opts.direction,
       useLiveActivity: !opts.sceneSnapshot && !opts.overridePrompt,
       policy: centerPolicy,
+      excludeShoes: Boolean(opts.excludeShoes),
     });
     const compiled = centerMode
       ? null
@@ -5541,7 +5777,7 @@ export class LifeWorld implements World {
     if (!this.cfg.imageEnabled && !opts.force && !opts.moduleCapture) {
       return { ok: false, reason: '生图总开关（imageEnabled）尚未开启，请先在「素材库与留影」面板打开。' };
     }
-    if (this.photoShooting) {
+    if (this.photoShooting && !opts.externalPhotoLock) {
       return { ok: false, reason: '上一张照片还在冲印中，请稍候再试。' };
     }
 
@@ -5555,7 +5791,7 @@ export class LifeWorld implements World {
       if (!key) return { ok: false, reason: '未配置生图密钥（LIFE_IMAGE_KEY、配置项与共用 JOURNEY_IMAGE_KEY 均为空）。' };
     }
 
-    this.photoShooting = true;
+    if (!opts.externalPhotoLock) this.photoShooting = true;
     const gen = this.photoGeneration;
     let rawShot;
     try {
@@ -5589,7 +5825,7 @@ export class LifeWorld implements World {
     } catch (e) {
       return { ok: false, reason: (e as Error).message || '生图请求失败' };
     } finally {
-      this.photoShooting = false;
+      if (!opts.externalPhotoLock) this.photoShooting = false;
     }
 
     if (gen !== this.photoGeneration || this.stateCleared) {
@@ -5691,6 +5927,29 @@ export class LifeWorld implements World {
       promptMeta,
     };
     this.photoBook.add(rec);
+    let giftEventText = '';
+    if (opts.giftPhoto) {
+      const gp = opts.giftPhoto;
+      const bindGiftedPhoto = (item: { giftedPhotoId?: string }): boolean => {
+        item.giftedPhotoId = id;
+        return true;
+      };
+      let bound = false;
+      for (const it of this.state.specialties ?? []) {
+        if (it.id === gp.instanceId && it.category === 'souvenir') { bindGiftedPhoto(it); bound = true; break; }
+      }
+      for (const d of this.state.homeDecor?.travelDisplaySlots ?? []) {
+        if (d.instanceId === gp.instanceId) { bindGiftedPhoto(d); bound = true; break; }
+      }
+      if (!bound) {
+        this.log?.warn(`模拟鱼生：赠礼合照已生成但按 instanceId 找不到纪念品「${gp.itemName}」（${gp.instanceId}），giftedPhotoId 未回绑。`);
+      } else {
+        this.saveDeliveredState();
+      }
+      giftEventText = `刚从${gp.itemCity}回来，把带回的「${gp.itemName}」送给了对方并拍了赠礼合照。`;
+      remember(this.state, giftEventText.replace(/。$/, ''), now);
+      try { this.store.save(this.state); } catch { /* ignore */ }
+    }
     if (opts.outfit?.trim() && !opts.sceneSnapshot && !opts.overridePrompt) {
       const cleanHint = opts.outfit.trim();
       this.state.currentOutfit = {
@@ -5734,12 +5993,12 @@ export class LifeWorld implements World {
           source: this.id,
           senderKey: LIFE_ID,
           ts: now.toISOString(),
-          text: `拍下生活照「${title}」（${rec.city} · ${rec.place}）${caption ? `：${caption}` : ''}。`,
+          text: giftEventText || `拍下生活照「${title}」（${rec.city} · ${rec.place}）${caption ? `：${caption}` : ''}。`,
           blobs: [{
             bytes,
             mime: rawShot.mime,
             name: `life-${id}${rawShot.mime.includes('jpeg') ? '.jpg' : rawShot.mime.includes('webp') ? '.webp' : '.png'}`,
-            fallbackText: `（一张「${title}」的生活照片）`,
+            fallbackText: giftEventText ? '（一张赠礼合照）' : `（一张「${title}」的生活照片）`,
           }],
         }, { trigger: 'flush' });
       } catch (e) {
@@ -5979,7 +6238,7 @@ export class LifeWorld implements World {
       if (changed) anyChanged = true;
       const jLegacy = readJourney(this.opts.dataDir, now);
       const legacyTripId = jLegacy.installed && (jLegacy.phase === 'staying' || jLegacy.phase === 'traveling')
-        ? (jLegacy.cityId || jLegacy.cityName || jLegacy.toName || '')
+        ? (jLegacy.tripId || jLegacy.cityId || jLegacy.cityName || jLegacy.toName || '')
         : '';
       for (const s of settled) {
         allSettled.push(s);
@@ -6144,13 +6403,17 @@ export class LifeWorld implements World {
         };
         if (deb.nonResellable && (req.itemName || req.note)) {
           this.state.specialties = this.state.specialties ?? [];
+          const souvenirName = req.itemName || req.note;
+          const catalogId = resolveCatalogId({ name: souvenirName }) || `souvenir-${req.id}`;
           this.state.specialties.push({
             id: `souvenir-${req.id}`,
-            name: req.itemName || req.note,
+            catalogId,
+            name: souvenirName,
             city: req.tripId || '旅途',
             category: 'souvenir',
             charges: 1,
             nonResellable: true,
+            ...(req.tripId ? { tripId: req.tripId } : {}),
           });
         }
         appendLedgerV2(this.opts.dataDir, {
@@ -7433,7 +7696,7 @@ export class LifeWorld implements World {
           this.broadcastLife(now);
           return { text: `今天已经出过工了，已先将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），明天可直接上新岗。` };
         }
-        const r = applyWork(this.state, resolvedWhat, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city, allJobs);
+        const r = applyWork(this.state, resolvedWhat, now, phase, phase === 'home' ? this.currentStreetMods() : undefined, city, allJobs, this.isStrictlyAtHome(j));
         if (!r.ok) {
           try { this.store.save(this.state); } catch { /* ignore */ }
           return { text: r.reason ?? '今天去不了。' };
@@ -10606,7 +10869,12 @@ export class LifeWorld implements World {
             return { text: `这会儿人在往${j.toName || '下一站'}去的路上，进站安顿下来后再逛当地特产铺吧。` };
           }
           const wsSpecs = this.getWorkshopCatalog().specialties;
-          const sr = applyBuySpecialty(this.state, pick, settledCity, now, wsSpecs, this.inJourneyTrip(j));
+          const rawInTrip = j.installed && (j.phase === 'traveling' || j.phase === 'staying');
+          const rawTripId = j.tripId || (j.phase === 'traveling' ? (j.toName ? `to-${j.toName}` : '') : (j.cityId || j.cityName || ''));
+          const sr = applyBuySpecialty(this.state, pick, settledCity, now, wsSpecs, {
+            inTrip: rawInTrip,
+            ...(rawInTrip && rawTripId ? { tripId: rawTripId } : {}),
+          });
           if (!sr.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
             return { text: sr.reason ?? '这次特产没买成。' };
@@ -10741,7 +11009,7 @@ export class LifeWorld implements World {
           } as const;
           const local = fullMarketPrices(now, sceneCtx);
           const wsCat = this.getWorkshopCatalog();
-          const s = snapshot(this.state, now, undefined, sceneCtx, { extraFurniture: wsCat.furniture });
+          const s = snapshot(this.state, now, undefined, sceneCtx, { extraFurniture: wsCat.furniture, strictHome: this.isStrictlyAtHome(j) });
           const winTxt = s.streetWindow ? `此刻「${s.streetWindow.place}${s.streetWindow.label}」开着（${s.streetWindow.hint}）。` : '';
           const specList = specialtiesForCity(settledCity, undefined, wsCat.specialties);
           const specHint = specList.length ? `\n${settledCity}特产铺（传 action="buy_specialty" 可囤）：${specList.map((sp) => `${sp.name}(${sp.price}元/${sp.charges ?? 1}次)`).join('、')}。` : '';
@@ -11821,7 +12089,8 @@ export class LifeWorld implements World {
                 const take = Math.min(remS, sp.charges);
                 sp.charges -= take;
                 remS -= take;
-                const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === sp.id);
+                const spCatalog = sp.catalogId || resolveCatalogId(sp) || sp.id;
+                const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === spCatalog || x.id === sp.id);
                 const specCost = take * Math.max(1, sDef?.price ?? price);
                 pantryUnitCostSum += specCost;
                 cashOutlaySum += specCost;
@@ -11831,9 +12100,14 @@ export class LifeWorld implements World {
                   name: sp.name,
                   qty: take,
                   specId: sp.id,
+                  instanceId: sp.id,
+                  catalogId: spCatalog,
                   city: sp.city,
                   category: sp.category,
                   ...(sp.nonResellable ? { nonResellable: true } : {}),
+                  ...(sp.tripId ? { tripId: sp.tripId } : {}),
+                  ...(sp.giftedPhotoId ? { giftedPhotoId: sp.giftedPhotoId } : {}),
+                  ...(sp.stallCategory ? { stallCategory: sp.stallCategory } : {}),
                 });
               }
             }
@@ -12163,7 +12437,8 @@ export class LifeWorld implements World {
               const take = Math.min(remS, sp.charges);
               sp.charges -= take;
               remS -= take;
-              const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === sp.id);
+              const spCatalog = sp.catalogId || resolveCatalogId(sp) || sp.id;
+              const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === spCatalog || x.id === sp.id);
               const specCost = take * Math.max(1, sDef?.price ?? postedPrice);
               pantryUnitCostSum += specCost;
               cashOutlaySum += specCost;
@@ -12173,9 +12448,14 @@ export class LifeWorld implements World {
                 name: sp.name,
                 qty: take,
                 specId: sp.id,
+                instanceId: sp.id,
+                catalogId: spCatalog,
                 city: sp.city,
                 category: sp.category,
                 ...(sp.nonResellable ? { nonResellable: true } : {}),
+                ...(sp.tripId ? { tripId: sp.tripId } : {}),
+                ...(sp.giftedPhotoId ? { giftedPhotoId: sp.giftedPhotoId } : {}),
+                ...(sp.stallCategory ? { stallCategory: sp.stallCategory } : {}),
               });
             }
           }
@@ -13378,6 +13658,7 @@ export class LifeWorld implements World {
             customWorkbench: merged.workbenches,
             extraFurniture: cookWsCat.furniture,
             ingredientChoices: _ingredientChoices,
+            strictHome: this.isStrictlyAtHome(j),
           });
           if (!wr.ok) return { text: wr.reason ?? '这次工作台制作没做成。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -13416,6 +13697,7 @@ export class LifeWorld implements World {
             customRecipes: activeDishes,
             extraFurniture: cookWsCat.furniture,
             ingredientChoices: _ingredientChoices,
+            strictHome: this.isStrictlyAtHome(j),
           });
           if (!r.ok) return { text: r.reason ?? '这次没做成这道菜。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -13796,6 +14078,7 @@ export class LifeWorld implements World {
       certPassBonus: Number(statusTb.cert_pass_bonus) || 0,
       qualityLuckBonus: Number(statusTb.quality_luck_bonus) || 0,
       equipPriceMult: Number(statusTb.equip_price_mult) || 1,
+      strictHome: this.isStrictlyAtHome(this.journey),
     }).certs.filter((c) => c.owned && c.warnNeedKnow && (c.daysLeft ?? 30) <= 5);
     if (certWarnList.length) {
       parts.push(`证书复核预警：${certWarnList.map((c) => `「${c.name}」还剩 ${c.daysLeft} 天到期核验（${c.domainLabel}备考分 ${c.prepScore}，需 ${c.need}）`).join('；')}`);
@@ -13927,6 +14210,14 @@ export class LifeWorld implements World {
     const jCity = j.cityName.trim();
     const homeTown = this.town.name.trim();
     return Boolean(jCity && homeTown && normalizeCityName(jCity) === normalizeCityName(homeTown));
+  }
+
+  /**
+   * 单 22：按原始 j.phase 硬隔离居家（同城 staying / 夜班 traveling 一律不算居家）。
+   * 仅未装 journey / 时钟断更 / 原始 phase === 'home' 时为 true。
+   */
+  private isStrictlyAtHome(j: JourneyView): boolean {
+    return !j.installed || j.clockStale || j.phase === 'home';
   }
 
   private effectiveJourneyPhase(j: JourneyView): '' | 'home' | 'staying' | 'traveling' {
@@ -14427,7 +14718,7 @@ export class LifeWorld implements World {
           range,
           account,
           category,
-          tripId: j.installed ? (j.cityId || j.cityName) : undefined,
+          tripId: j.installed ? (j.tripId || j.cityId || j.cityName) : undefined,
           limit,
           nowMs: now.getTime(),
         });
@@ -15034,13 +15325,14 @@ export class LifeWorld implements World {
     const now = this.now();
     const j = readJourney(this.opts.dataDir, now);
     const effPhase = this.effectiveJourneyPhase(j);
+    const strictHomeNow = this.isStrictlyAtHome(j);
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: effPhase || 'home',
       city: this.settledCityName(j),
       cityArchetype: j.cityArchetype,
       transportMode: j.transportMode,
       modeId: j.modeId,
-    });
+    }, { strictHome: strictHomeNow });
     const at = herNow(j, now);
 
     const lowText = s.low.length
@@ -15193,6 +15485,12 @@ export class LifeWorld implements World {
         });
         if (rhythmNow.mode !== 'off') {
           items.push(`软节律（${rhythmNow.summary}）`);
+        }
+        if (strictHomeNow && (this.state.homeDecor?.travelDisplaySlots?.length ?? 0) > 0) {
+          const shown = this.state.homeDecor!.travelDisplaySlots!.slice(0, 5)
+            .map((e) => `${e.city}的「${e.name}」`)
+            .join('、');
+          items.push(`居家陈列角摆着：${shown}`);
         }
         if (!s.habits.length || !s.watches.length) {
           const repeatedKws = !s.habits.length && this.state.tellable.length >= 3
@@ -15728,6 +16026,57 @@ export class LifeWorld implements World {
         this.saveDeliveredState();
         this.broadcastLife(now);
         return { ok: true, message: `已摆放「${pr.item!.name}」✓`, ...this.panelSnapshot(now) };
+      }
+      if (method === 'travelDisplayPlace') {
+        const prev = structuredClone(this.state.specialties ?? []);
+        const r = applyPlaceTravelDisplay(this.state, String(raw?.instanceId ?? raw?.id ?? '').trim(), now);
+        if (!r.ok) {
+          this.state.specialties = prev;
+          return { ok: false, reason: r.reason || '上架旅行陈列角没成功。', ...this.panelSnapshot(now) };
+        }
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return { ok: true, message: `已把「${r.entry?.name ?? ''}」摆上旅行陈列角（${r.slots?.length ?? 0}/${r.unlocked ?? 3} 槽）✓`, ...this.panelSnapshot(now) };
+      }
+      if (method === 'travelDisplayRemove') {
+        const r = applyRemoveTravelDisplay(this.state, String(raw?.instanceId ?? raw?.catalogId ?? raw?.id ?? '').trim(), now);
+        if (!r.ok) return { ok: false, reason: r.reason || '撤下旅行陈列角没成功。', ...this.panelSnapshot(now) };
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return { ok: true, message: `已从旅行陈列角撤下「${r.entry?.name ?? ''}」，按原批次放回随身特产包 ✓`, ...this.panelSnapshot(now) };
+      }
+      if (method === 'travelDisplayReplace') {
+        const oldId = String(raw?.oldInstanceId ?? raw?.oldCatalogId ?? raw?.slotId ?? raw?.catalogId ?? '').trim();
+        const newId = String(raw?.newInstanceId ?? raw?.instanceId ?? '').trim();
+        if (!oldId || !newId) return { ok: false, reason: '请指定要替换的陈列品与新纪念品。', ...this.panelSnapshot(now) };
+        const snapshotBefore = structuredClone(this.state.specialties ?? []);
+        const slotsBefore = structuredClone(this.state.homeDecor?.travelDisplaySlots ?? []);
+        const rm = applyRemoveTravelDisplay(this.state, oldId, now);
+        if (!rm.ok) return { ok: false, reason: rm.reason || '替换前撤下失败。', ...this.panelSnapshot(now) };
+        const pl = applyPlaceTravelDisplay(this.state, newId, now);
+        if (!pl.ok) {
+          this.state.specialties = snapshotBefore;
+          this.state.homeDecor = { ...(this.state.homeDecor ?? normHomeDecor(undefined)), travelDisplaySlots: slotsBefore };
+          return { ok: false, reason: pl.reason || '替换上架失败（已还原）。', ...this.panelSnapshot(now) };
+        }
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return { ok: true, message: `已替换旅行陈列角摆件：「${rm.entry?.name ?? ''}」→「${pl.entry?.name ?? ''}」✓`, ...this.panelSnapshot(now) };
+      }
+      if (method === 'giftPhotoTake') {
+        const id = String(raw?.instanceId ?? raw?.catalogId ?? raw?.id ?? '').trim();
+        if (!id) return { ok: false, reason: '请指定要拍赠礼照的纪念品。', ...this.panelSnapshot(now) };
+        const shot = await this.takeSouvenirGiftPhoto(id);
+        if (!shot.ok || !shot.photo) {
+          return { ok: false, reason: shot.reason || '赠礼合照没拍成，可稍后补拍。', ...this.panelSnapshot(now) };
+        }
+        return {
+          ok: true,
+          message: `已拍下赠礼合照「${shot.photo.title}」✓`,
+          photo: shot.photo,
+          photos: this.albumSnapshot({ includeDataUrl: false }),
+          ...this.panelSnapshot(now),
+        };
       }
       if (method === 'photoList') {
         return { photos: this.albumSnapshot({ includeDataUrl: false }), photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])] };
@@ -16498,6 +16847,7 @@ export class LifeWorld implements World {
           workbench: merged.workbenches,
           jobs: getMergedJobs(JOBS, wsCatCareer),
           extraFurniture: wsCatCareer.furniture,
+          strictHome: this.isStrictlyAtHome(this.journey),
         });
       };
       const marketPayload = () => {
@@ -17585,6 +17935,84 @@ export class LifeWorld implements World {
     throw new Error(`没有这个方法：${method}`);
   }
 
+  /** 单 22：面板「旅行陈列角」只读数据（槽位/候选/主题徽章/赠礼合照关联）。 */
+  private travelDisplayPanel(): Record<string, unknown> {
+    const s = this.state;
+    const decor = normHomeDecor(s.homeDecor, s.gear ?? [], this.getWorkshopCatalog().furniture);
+    const slotsRaw = decor.travelDisplaySlots ?? [];
+    const info = travelDisplaySlotInfo(s);
+    const photoMap = new Map(this.photoBook.list().map((p) => [p.id, p]));
+    const catalogCity = new Map<string, string>();
+    for (const sp of CITY_SPECIALTIES) catalogCity.set(sp.id, sp.city);
+    for (const b of s.specialties ?? []) {
+      const cid = b.catalogId || resolveCatalogId(b);
+      if (cid && b.city) catalogCity.set(cid, b.city);
+    }
+    for (const d of slotsRaw) {
+      if (d.catalogId && d.city) catalogCity.set(d.catalogId, d.city);
+    }
+    const collectedIds = [...collectedSouvenirCatalogIds(s)];
+    for (const id of collectedIds) {
+      if (!catalogCity.has(id)) catalogCity.set(id, CITY_SPECIALTIES.find((x) => x.id === id)?.city ?? '');
+    }
+    const badgeCounts = { coastal: 0, historic: 0, overseas: 0 };
+    for (const cid of collectedIds) {
+      const city = catalogCity.get(cid) || '';
+      const t = cityTagOf(city);
+      if (!t) continue;
+      if (t.isCoastal) badgeCounts.coastal += 1;
+      if (t.isHistoric) badgeCounts.historic += 1;
+      if (t.country !== 'CN') badgeCounts.overseas += 1;
+    }
+    const honor = decor.honorCabinet ?? [];
+    const honorNames = new Set(honor.flatMap((h) => [h.id, h.title]));
+    const displayedCatalog = new Set(slotsRaw.map((e) => e.catalogId));
+    const photoSummary = (id?: string) => {
+      if (!id) return null;
+      const p = photoMap.get(id);
+      if (!p) return { id, title: '', missing: true };
+      return { id: p.id, title: p.title, caption: p.caption, takenAt: p.takenAt, city: p.city, place: p.place, previewUrl: null, hasImage: this.photoBook.hasImageFile(p) };
+    };
+    const slots = slotsRaw.map((e, idx) => ({
+      slotIndex: idx + 1,
+      ...e,
+      photo: photoSummary(e.giftedPhotoId),
+    }));
+    const candidates = (s.specialties ?? [])
+      .filter((b) => b.category === 'souvenir' && b.charges > 0)
+      .map((b) => {
+        const cid = b.catalogId || resolveCatalogId(b);
+        const blocked = displayedCatalog.has(cid) || honorNames.has(b.id) || honorNames.has(b.name) || honorNames.has(cid);
+        return {
+          instanceId: b.id,
+          catalogId: cid,
+          name: b.name,
+          city: b.city,
+          charges: b.charges,
+          stallCategory: b.stallCategory ?? null,
+          nonResellable: Boolean(b.nonResellable),
+          tripId: b.tripId ?? '',
+          giftedPhotoId: b.giftedPhotoId ?? '',
+          photo: photoSummary(b.giftedPhotoId),
+          canPlace: !blocked,
+          placeBlockedReason: blocked ? '同款已在陈列角或荣誉展示柜（目录 ID 互斥）' : '',
+        };
+      });
+    return {
+      slots,
+      slotCount: info,
+      collectedCatalogIds: collectedIds,
+      candidates,
+      badges: {
+        coastal: { count: badgeCounts.coastal, lit: badgeCounts.coastal >= 3, label: '海滨/海岛', need: 3 },
+        historic: { count: badgeCounts.historic, lit: badgeCounts.historic >= 3, label: '古都/古城', need: 3 },
+        overseas: { count: badgeCounts.overseas, lit: badgeCounts.overseas >= 3, label: '海外城市', need: 3 },
+      },
+      autoGiftPhoto: this.cfg.autoSouvenirGiftPhoto !== false,
+      lastGiftPhotoTripKey: s.lastGiftPhotoTripKey ?? '',
+    };
+  }
+
   /** 面板要的那一份快照。抽出来是为了 `move` 之后能直接回同一份，前端只画一次。 */
   private panelSnapshot(now: Date): Record<string, unknown> {
     this.flushPendingWhaleLedger();
@@ -17605,25 +18033,26 @@ export class LifeWorld implements World {
     const mergedSpecialties = getMergedSpecialties(CITY_SPECIALTIES, workshop);
     const mergedCities = getMergedCities(workshop);
     const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES], WORKBENCH_RECIPES, workshop);
+    const strictHomePanel = this.isStrictlyAtHome(j);
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',
       city: this.settledCityName(j),
       cityArchetype: j.cityArchetype,
       transportMode: j.transportMode,
       modeId: j.modeId,
-    }, { extraFurniture: workshop.furniture });
+    }, { extraFurniture: workshop.furniture, strictHome: strictHomePanel });
     const ledgerRecords = readLedgerV2(this.opts.dataDir, 200);
     const ledgerView = buildLedgerView(
       this.state,
       ledgerRecords,
       now.getTime(),
-      j.installed ? (j.cityId || j.cityName) : undefined,
+      j.installed ? (j.tripId || j.cityId || j.cityName) : undefined,
     );
     // 鲸联券独立流水视图（与元账分账），供面板切换与抽屉明细。
     const whaleLedgerView = summarizeWhaleLedger(readWhaleLedger(this.opts.dataDir, 200), {
       range: '30d', limit: 50, nowMs: now.getTime(),
     });
-    const homeBonuses = computeHomePassiveBonuses(s.homeDecor, workshop.furniture);
+    const homeBonuses = computeHomePassiveBonuses(s.homeDecor, workshop.furniture, { atHome: strictHomePanel });
     {
       const at = herNow(j, now);
       return {
@@ -17777,6 +18206,7 @@ export class LifeWorld implements World {
           dateKey: localDateKey(at),
           saveSalt: this.opts.botName,
         }),
+        travelDisplay: this.travelDisplayPanel(),
         homeDecor: {
           ...s.homeDecor,
           bonuses: homeBonuses,
@@ -17984,8 +18414,8 @@ export class LifeWorld implements World {
           totalCash: this.state.money.cash,
           whaleBalance: this.isHubMode() && this.bankInfo ? this.bankInfo.balance : null,
           souvenirRemaining: souvenirTripAllowanceRemaining(
-            this.state.money,
-            j.installed ? (j.cityId || j.cityName) : undefined,
+            this.state.tripSouvenirAllowanceUsed,
+            j.installed ? (j.tripId || j.cityId || j.cityName) : undefined,
           ),
           noticeBoard: s.noticeBoard ?? [],
           rhythm: buildRhythmUiSnapshot(s.rhythmPrefs, {
@@ -17998,6 +18428,7 @@ export class LifeWorld implements World {
           courses: s.knowledgeSystem?.activeCourses ?? [],
           homeDecor: s.homeDecor,
           homeDecorCatalog: mergedFurniture,
+          strictHome: strictHomePanel,
           workOutputs: s.workOutputs,
           photos: this.albumSnapshot({ includeDataUrl: false }),
         }),

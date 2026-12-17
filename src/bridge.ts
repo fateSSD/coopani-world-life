@@ -80,6 +80,18 @@ export interface JourneyView {
   hotelTier: '' | 'budget' | 'comfort' | 'view' | 'luxury';
   /** journey 侧登记的出发地城市名（与生活层芦花塘并排对齐）。 */
   homeName: string;
+  /** 单 22：当前这一趟的稳定 tripId（在途/停留时非空，回家清空）。 */
+  tripId: string;
+  /** 单 22：上一趟的 tripId（回家结算后保留）。 */
+  lastTripId: string;
+  /** 单 22：上一趟到访城市快照。 */
+  lastTripCities: { id: string; name: string }[];
+  /** 单 22：回家时刻（ISO）。 */
+  homeAt: string;
+  /** 单 22：当前城国家码（如 CN / JP）。 */
+  cityCountry: string;
+  /** 单 22：当前城标签列表。 */
+  cityTags: string[];
   /** 回家休息截止时刻（ISO）；为空表示不在休息期。 */
   restUntil: string;
   /** 外地打工中状态（避免两边同时安排整天活）。 */
@@ -141,6 +153,12 @@ const EMPTY_JOURNEY: JourneyView = {
   seatMult: 1,
   hotelTier: '',
   homeName: '',
+  tripId: '',
+  lastTripId: '',
+  lastTripCities: [],
+  homeAt: '',
+  cityCountry: '',
+  cityTags: [],
   restUntil: '',
   tripWork: null,
   partyWith: [],
@@ -200,6 +218,18 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     ? rawTier
     : '';
   const homeName = typeof raw.home?.name === 'string' ? raw.home.name : '';
+  const tripId = typeof raw.tripId === 'string' ? raw.tripId.trim() : '';
+  const lastTripId = typeof raw.lastTripId === 'string' ? raw.lastTripId.trim() : '';
+  const lastTripCities: { id: string; name: string }[] = Array.isArray(raw.lastTripCities)
+    ? raw.lastTripCities
+        .filter((x: any) => x && typeof x === 'object' && typeof x.name === 'string' && x.name.trim())
+        .map((x: any) => ({ id: typeof x.id === 'string' ? x.id : '', name: String(x.name).trim() }))
+    : [];
+  const homeAt = typeof raw.homeAt === 'string' ? raw.homeAt : '';
+  const cityCountry = typeof raw.city?.country === 'string' ? raw.city.country.trim() : '';
+  const cityTags = Array.isArray(raw.city?.tags)
+    ? raw.city.tags.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
   const rawRestUntil = typeof raw.rest?.until === 'string' ? raw.rest.until : '';
   const restUntilMs = rawRestUntil ? Date.parse(rawRestUntil) : NaN;
   const restUntil = Number.isFinite(restUntilMs) && restUntilMs > now.getTime() ? rawRestUntil : '';
@@ -298,6 +328,12 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     seatMult,
     hotelTier,
     homeName,
+    tripId,
+    lastTripId,
+    lastTripCities,
+    homeAt,
+    cityCountry,
+    cityTags,
     restUntil,
     tripWork,
     partyWith,

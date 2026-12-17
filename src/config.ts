@@ -131,6 +131,8 @@ export interface LifeConfigSection extends WorldSection {
   imageCastChance: number;
   /** 是否使用四分类参考图库图片作为生图参考（默认开）。 */
   imageUseRefs: boolean;
+  /** 单 22：归途自动拍纪念品赠礼合照（默认开；单趟最多 1 张，失败不重试，面板可补拍）。 */
+  autoSouvenirGiftPhoto: boolean;
   /** 水印裁切策略：auto / off / crop。 */
   imageWatermark: 'auto' | 'off' | 'crop';
   /** 本地 ComfyUI API Format workflow JSON。 */
@@ -199,6 +201,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   imageStyleCast: '',
   imageCastChance: 1,
   imageUseRefs: true,
+  autoSouvenirGiftPhoto: true,
   imageWatermark: 'auto',
   imageWorkflow: '',
   imagePromptNode: '',
@@ -347,6 +350,12 @@ export function lifeConfigGroups(): ConfigGroup[] {
           default: 500,
           'x-suffix': '元/天',
           'x-hot': true,
+        },
+        'worlds.life.autoSouvenirGiftPhoto': {
+          type: 'boolean',
+          title: '归途自动拍纪念品赠礼合照',
+          description: '旅行归来（journey phase=home）自动把带回的纪念品送出去并拍一张赠礼合照（单趟最多 1 张、单趟占键落盘防重试烧额度；不写进提示词，手动可在家园「旅行陈列角」补拍/重拍）。',
+          default: true,
         },
         'worlds.life.allowModelManageMedia': {
           type: 'boolean',

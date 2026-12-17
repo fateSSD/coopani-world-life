@@ -177,6 +177,8 @@ export interface BuildUiV2Input {
   courses?: unknown[];
   homeDecor?: HomeDecorState;
   homeDecorCatalog?: readonly HomeDecorItemDef[];
+  /** 单 22：原始 phase 硬隔离——非严格居家时家具/荣誉柜/陈列角被动归零。 */
+  strictHome?: boolean;
   workOutputs?: Array<{
     id: string;
     name: string;
@@ -232,7 +234,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   const decor = input.homeDecor;
   const catalog = input.homeDecorCatalog ?? HOME_DECOR_CATALOG;
   const byId = new Map(catalog.map((x) => [x.id, x]));
-  const homePassives = computeHomePassiveBonuses(decor, input.homeDecorCatalog);
+  const homePassives = computeHomePassiveBonuses(decor, input.homeDecorCatalog, { atHome: input.strictHome !== false });
   const bedPlaced = decor?.placed?.['bedroom.furniture'];
   const sleepLinkUnlocked = bedPlaced === 'bd_bed_single' || bedPlaced === 'bd_bed_whale';
 
