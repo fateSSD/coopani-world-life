@@ -10,7 +10,7 @@ import { CITY_SPECIALTIES } from '../src/town-life.ts';
 import { normalizeCityName } from '../src/jobs.ts';
 import { CITY_TAGS, CITY_TAGS_COUNT, cityTagOf } from '../src/city-tags.ts';
 import {
-  advance, applyBuySpecialty, applyPlaceTravelDisplay, applyRemoveTravelDisplay,
+  advance, applyAct, applyBuySpecialty, applyPlaceTravelDisplay, applyRemoveTravelDisplay,
   collectedSouvenirCatalogIds, evaluateStallPlan, freshState, localDateKey, normalize,
   resolveCatalogId, returnStallUnsoldStock, travelDisplaySlotInfo,
 } from '../src/state.ts';
@@ -643,4 +643,335 @@ test('判据2-E：主题徽章（3 海滨/3 古都/3 海外）与 city-tags 覆�
   // 复查：不靠子串猜测海滨（海河/洱海/云海等非海）
   assert.equal(cityTagOf('天津').isCoastal, true, '天津 sea 由 terrainOf 判定（含海河但属沿海）');
   assert.equal(cityTagOf('兰州').isCoastal, false);
+});
+
+test('复验返修 R1：staying/traveling 下 applyAct cancel/wake 与同城 staying 工具入口都不得吃到居家被动', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const dirs = [];
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+  const now = new Date('2026-12-17T10:00:00+08:00');
+  const spWriting = souvenirs().find((s) => s.stallCategory === 'writing');
+  const spCraft = souvenirs().find((s) => s.stallCategory === 'craft');
+  assert.ok(spWriting && spCraft);
+  const displayEntry = {
+    instanceId: 'r1-display-w', catalogId: spWriting.id, name: spWriting.name, city: spWriting.city,
+    category: 'souvenir', charges: 1, stallCategory: 'writing',
+  };
+  const decorWith = (withDecor) => withDecor
+    ? {
+        ownedIds: ['lr_sofa_fabric', 'lr_bookshelf_oak', 'lr_cabinet_honor', 'lr_photo_wall', 'bt_heater_instant'],
+        placed: {
+          'living_room.furniture': 'lr_sofa_fabric',
+          'living_room.appliance': 'lr_bookshelf_oak',
+          'living_room.decor': 'lr_cabinet_honor',
+          'bathroom.appliance': 'bt_heater_instant',
+          'bathroom.furniture': 'bt_heater_instant',
+        },
+        honorCabinet: [{ id: 'h1', kind: 'souvenir', title: '【传世】荣耀藏品' }],
+        photoWallIds: [],
+        travelDisplaySlots: [displayEntry],
+      }
+    : { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [], travelDisplaySlots: [] };
+
+  // ---- A. 直接经 applyAct(cancel) 结算：staying / traveling 与空屋基线一致；home 下才生效 ----
+  const runCancel = (phase, strictHome, withDecor) => {
+    const st = freshState(now);
+    st.money.ownCash = 5000;
+    st.money.cash = 5000;
+    st.homeDecor = decorWith(withDecor);
+    st.updatedAt = now.toISOString();
+    const start = applyAct(st, 'study', now, { phase, strictHome });
+    assert.equal(start.ok, true, start.reason);
+    const later = new Date(now.getTime() + 30 * 60_000);
+    const cancel = applyAct(st, 'cancel', later, { phase, strictHome });
+    assert.equal(cancel.ok, true, cancel.reason);
+    return st;
+  };
+  for (const phase of ['staying', 'traveling']) {
+    const base = runCancel(phase, false, false);
+    const withD = runCancel(phase, false, true);
+    assert.equal(withD.knowledgeSystem.poolProgress, base.knowledgeSystem.poolProgress, `${phase} cancel 学识进度不应吃陈列角/家具加成`);
+    assert.equal(withD.knowledge, base.knowledge, `${phase} cancel 见识不应吃加成`);
+    assert.deepEqual(withD.vitals, base.vitals, `${phase} cancel 五维不应吃房屋减免`);
+  }
+  const homeBase = runCancel('home', true, false);
+  const homeWith = runCancel('home', true, true);
+  assert.ok(homeWith.knowledgeSystem.poolProgress > homeBase.knowledgeSystem.poolProgress, 'home 严格居家时求学效率应确实高于空屋');
+
+  // ---- B. 直接经 applyAct(sleep -> wake) 结算：staying / traveling 衰减与空屋基线一致；home 生效 ----
+  const runWake = (phase, strictHome, withDecor) => {
+    const st = freshState(now);
+    st.money.ownCash = 5000;
+    st.money.cash = 5000;
+    st.vitals = { food: 80, energy: 60, clean: 80, fun: 75, social: 75 };
+    st.moodFacets = { cozy: 55, focus: 55, pride: 50, fatigue: 30, gloom: 15 };
+    st.homeDecor = decorWith(withDecor);
+    st.updatedAt = now.toISOString();
+    const start = applyAct(st, 'sleep', now, { phase, strictHome });
+    assert.equal(start.ok, true, start.reason);
+    const wake = applyAct(st, 'wake', new Date(now.getTime() + 7 * 3_600_000), { phase, strictHome });
+    assert.equal(wake.ok, true, wake.reason);
+    return st;
+  };
+  for (const phase of ['staying', 'traveling']) {
+    const base = runWake(phase, false, false);
+    const withD = runWake(phase, false, true);
+    assert.equal(withD.vitals.food, base.vitals.food, `${phase} wake 饱腹不应吃房屋/陈列角减免`);
+    assert.equal(withD.vitals.clean, base.vitals.clean, `${phase} wake 清爽不应吃房屋减免`);
+    assert.equal(withD.vitals.energy, base.vitals.energy, `${phase} wake 精力不应吃家居被动`);
+  }
+  const homeWakeBase = runWake('home', true, false);
+  const homeWakeWith = runWake('home', true, true);
+  assert.ok(homeWakeWith.vitals.clean > homeWakeBase.vitals.clean, 'home 严格居家 wake 清爽衰减应低于空屋');
+
+  // ---- C. 同城 staying 的 world 工具入口（life_move / life_photo pin_wall）----
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'life-r1-tools-'));
+    dirs.push(dir);
+    const { world } = makePngWorld(dir, { homeCity: '兰州' });
+    world.town = { ...world.town, name: '兰州' };
+    world.state.homeDecor = {
+      ownedIds: ['lr_sofa_fabric', 'lr_photo_wall', 'lr_cabinet_honor'],
+      placed: {
+        'living_room.furniture': 'lr_sofa_fabric',
+        'living_room.decor': 'lr_photo_wall',
+        'living_room.appliance': 'lr_cabinet_honor',
+      },
+      honorCabinet: [{ id: 'h1', kind: 'souvenir', title: '荣耀' }],
+      photoWallIds: ['life:p-a', 'life:p-b'],
+      travelDisplaySlots: [displayEntry],
+    };
+    world.state.specialties = [];
+    for (const id of ['p-a', 'p-b', 'p-c']) {
+      world.photoBook.add({
+        id, handle: `life:${id}`, takenAt: now.toISOString(), dateKey: localDateKey(now), city: '兰州',
+        place: '兰州的家', subject: 'home', title: `测试照片 ${id}`, caption: '', storyText: '',
+        prompt: 'test', model: 'test', refs: [], file: `${id}.png`, mime: 'image/png',
+        pinnedToWall: id !== 'p-c', auto: true,
+      });
+    }
+    const tool = (name) => world.tools().find((x) => x.name === name).handler;
+    writeJourney(dir, { phase: 'staying', city: { id: 'lanzhou', name: '兰州' }, updatedAt: now.toISOString() }, now);
+    world.journey = readJourney(dir, now);
+    const catalogStay = await tool('life_move')({ action: 'home_catalog' });
+    assert.match(catalogStay.text, /当前舒适度 0/, '同城 staying 下家居目录舒适度应为 0');
+    const pinStay = await tool('life_photo')({ action: 'pin_wall', photo_id: 'p-c' });
+    assert.match(pinStay.text, /已将生活照 p-c/);
+    assert.equal(world.state.homeDecor.photoWallIds.length, 2, '同城 staying 下照片墙上限不吃居家家具（回退 2 张）');
+    assert.ok(world.state.homeDecor.photoWallIds.includes('life:p-c'));
+    assert.equal(world.state.homeDecor.photoWallIds.includes('life:p-a'), false, '超 2 张时挤掉最早挂墙');
+    // 面板/工具摆放家居时的 mood 重算同样不得带居家称号/荣誉柜加成
+    world.state.moodFacets = { cozy: 55, focus: 55, pride: 50, fatigue: 20, gloom: 15 };
+    world.state.mood = 50;
+    world.state.money.ownCash = 5000;
+    world.state.money.cash = 5000;
+    const placeStay = await tool('life_move')({ action: 'place_home_item', item: 'lr_sofa_fabric' });
+    assert.ok(placeStay.text.includes('已'));
+    assert.equal(world.state.mood, 58, `同城 staying 摆放家居不应抬升居家与荣誉柜心情基线（mood=${world.state.mood}）`);
+
+    // 回主城 home 后自动恢复：舒适度、照片墙上限、居家心情加成
+    writeJourney(dir, { phase: 'home', city: { id: 'lanzhou', name: '兰州' }, updatedAt: now.toISOString() }, now);
+    world.journey = readJourney(dir, now);
+    const catalogHome = await tool('life_move')({ action: 'home_catalog' });
+    assert.match(catalogHome.text, /当前舒适度 39/, '回主城 home 后舒适度恢复');
+    world.state.homeDecor.photoWallIds = ['life:p-a', 'life:p-b'];
+    const pinHome = await tool('life_photo')({ action: 'pin_wall', photo_id: 'p-c' });
+    assert.match(pinHome.text, /已将生活照 p-c/);
+    assert.equal(world.state.homeDecor.photoWallIds.length, 3, '回主城 home 后照片墙上限恢复为 6');
+    assert.ok(world.state.homeDecor.photoWallIds.includes('life:p-a'));
+    world.state.moodFacets = { cozy: 55, focus: 55, pride: 50, fatigue: 20, gloom: 15 };
+    const placeHome = await tool('life_move')({ action: 'place_home_item', item: 'lr_sofa_fabric' });
+    assert.ok(placeHome.text.includes('已'));
+    assert.ok(world.state.mood > 58, `回主城 home 摆放家居应带居家称号/荣誉柜心情加成（mood=${world.state.mood}）`);
+  }
+});
+
+test('复验返修 R2：陈列角 craft/photo 被动进入真实休息/睡眠/回忆结算，staying 下归零', () => {
+  const t0 = new Date('2026-12-17T10:00:00+08:00');
+  const craftPair = souvenirs().filter((s) => s.stallCategory === 'craft').slice(0, 2);
+  const photoPair = souvenirs().filter((s) => s.stallCategory === 'photo').slice(0, 2);
+  assert.equal(craftPair.length, 2);
+  assert.equal(photoPair.length, 2);
+  const slotsOf = (pair) => pair.map((sp, i) => ({
+    instanceId: `r2-${sp.stallCategory}-${i}`, catalogId: sp.id, name: sp.name, city: sp.city,
+    category: 'souvenir', charges: 1, stallCategory: sp.stallCategory,
+  }));
+  const mkState = (slots) => {
+    const st = freshState(t0);
+    st.updatedAt = t0.toISOString();
+    st.vitals = { food: 80, energy: 80, clean: 60, fun: 75, social: 75 };
+    st.moodFacets = { cozy: 50, focus: 50, pride: 50, fatigue: 30, gloom: 20 };
+    st.homeDecor = {
+      ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [],
+      travelDisplaySlots: slots,
+    };
+    st.tellable = [{ id: 'anchor-1', text: '昨天逛了趟花市', at: t0.toISOString(), said: false }];
+    return st;
+  };
+  const runWash = (slots, phase, strictHome) => {
+    const st = mkState(slots);
+    const start = applyAct(st, 'wash', t0, { phase, strictHome });
+    assert.equal(start.ok, true, start.reason);
+    advance(st, new Date(t0.getTime() + 30 * 60_000), { phase, strictHome });
+    return st;
+  };
+  const baseHome = runWash([], 'home', true);
+  const craftHome = runWash(slotsOf(craftPair), 'home', true);
+  const photoHome = runWash(slotsOf(photoPair), 'home', true);
+  assert.ok(craftHome.moodFacets.cozy > baseHome.moodFacets.cozy, `2 件 craft 居家洗浴 cozy 恢复应高于空陈列（${craftHome.moodFacets.cozy} vs ${baseHome.moodFacets.cozy}）`);
+  assert.ok(craftHome.moodFacets.fatigue < baseHome.moodFacets.fatigue, '2 件 craft 居家洗浴疲劳下降应高于空陈列');
+  assert.ok(photoHome.moodFacets.cozy > baseHome.moodFacets.cozy, `2 件 photo 居家洗浴 cozy 恢复应高于空陈列（${photoHome.moodFacets.cozy} vs ${baseHome.moodFacets.cozy}）`);
+  assert.ok(photoHome.moodFacets.gloom < baseHome.moodFacets.gloom, '2 件 photo 居家洗浴郁闷缓解应高于空陈列');
+  assert.ok(craftHome.moodFacets.cozy > photoHome.moodFacets.cozy, 'craft cozy 被动 (+10%) 应略高于 photo 情绪恢复 (+8%)');
+
+  const baseStay = runWash([], 'staying', false);
+  const craftStay = runWash(slotsOf(craftPair), 'staying', false);
+  const photoStay = runWash(slotsOf(photoPair), 'staying', false);
+  assert.deepEqual(craftStay.moodFacets, baseStay.moodFacets, 'staying 下 2 件 craft 与空陈列结算一致');
+  assert.deepEqual(photoStay.moodFacets, baseStay.moodFacets, 'staying 下 2 件 photo 与空陈列结算一致');
+
+  const runSleep = (slots, phase, strictHome) => {
+    const st = mkState(slots);
+    st.vitals = { food: 90, energy: 40, clean: 80, fun: 75, social: 75 };
+    st.moodFacets = { cozy: 50, focus: 50, pride: 50, fatigue: 60, gloom: 30 };
+    const start = applyAct(st, 'sleep', t0, { phase, strictHome });
+    assert.equal(start.ok, true, start.reason);
+    advance(st, new Date(t0.getTime() + 8 * 3_600_000), { phase, strictHome, dreamRoll: 0.99 });
+    return st;
+  };
+  const sleepBaseHome = runSleep([], 'home', true);
+  const sleepCraftHome = runSleep(slotsOf(craftPair), 'home', true);
+  assert.ok(sleepCraftHome.moodFacets.cozy > sleepBaseHome.moodFacets.cozy, `2 件 craft 居家整觉 cozy 恢复应高于空陈列（${sleepCraftHome.moodFacets.cozy} vs ${sleepBaseHome.moodFacets.cozy}）`);
+  const sleepBaseStay = runSleep([], 'staying', false);
+  const sleepCraftStay = runSleep(slotsOf(craftPair), 'staying', false);
+  assert.deepEqual(sleepCraftStay.moodFacets, sleepBaseStay.moodFacets, 'staying 下睡眠整觉不吃 craft 陈列角被动');
+
+  const runDream = (slots, phase, strictHome) => {
+    const st = mkState(slots);
+    st.vitals = { food: 90, energy: 40, clean: 80, fun: 75, social: 75 };
+    const start = applyAct(st, 'sleep', t0, { phase, strictHome });
+    assert.equal(start.ok, true, start.reason);
+    const before = st.tellable.length;
+    advance(st, new Date(t0.getTime() + 8 * 3_600_000), { phase, strictHome, dreamRoll: 0.28 });
+    return st.tellable.slice(before).filter((x) => x.text.includes('[梦]')).length;
+  };
+  assert.equal(runDream([], 'home', true), 0, '空陈列 roll=0.28 未达基础 0.25 以上概率，不触发梦境回忆');
+  assert.equal(runDream(slotsOf(photoPair), 'home', true), 1, '2 件 photo 居家应提升旅行回忆抽取权重并触发梦境');
+  assert.equal(runDream(slotsOf(photoPair), 'staying', false), 0, 'staying 下 photo 回忆权重归零');
+  assert.equal(runDream(slotsOf(photoPair), 'traveling', false), 0, 'traveling 下 photo 回忆权重归零');
+});
+
+test('复验返修 R3：手动重拍赠礼照复用 generations，相册不增、giftedPhotoId 不变、事件不重复；存盘失败不拍且返回值跟随结果', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const dirs = [];
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+  const newDir = () => {
+    const d = mkdtempSync(join(tmpdir(), 'life-retake-'));
+    dirs.push(d);
+    return d;
+  };
+  const pngRes = () => new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+  const spCraft = souvenirs().find((s) => s.stallCategory === 'craft');
+  assert.ok(spCraft);
+
+  // ---- A. 重拍复用旧记录与 generations ----
+  {
+    const dir = newDir();
+    const { world, host, nowRef } = makePngWorld(dir);
+    const now = nowRef.t;
+    world.state.specialties = [{
+      id: 'inst-retake', catalogId: spCraft.id, name: spCraft.name, city: spCraft.city,
+      category: 'souvenir', charges: 1, stallCategory: spCraft.stallCategory,
+    }];
+    let fetchCount = 0;
+    const prompts = [];
+    globalThis.fetch = async (_url, init) => {
+      fetchCount += 1;
+      const body = JSON.parse(String(init?.body || '{}'));
+      prompts.push(body.prompt || '');
+      return pngRes();
+    };
+    const first = await world.takeSouvenirGiftPhoto('inst-retake');
+    assert.equal(first.ok, true, first.reason);
+    const p1 = first.photo;
+    const album1 = world.photoBook.list();
+    assert.equal(album1.length, 1);
+    assert.equal(world.state.specialties[0].giftedPhotoId, p1.id);
+    assert.equal(host.pushed.filter((e) => e.type === 'life.photo').length, 1);
+
+    nowRef.t = new Date(now.getTime() + 60_000);
+    const panelRes = await world.panelInvoke('home', 'giftPhotoTake', { instanceId: 'inst-retake' });
+    assert.equal(panelRes.ok, true, panelRes.reason);
+    const p2 = panelRes.photo;
+    assert.equal(p2.id, p1.id, '重拍应保留旧照片 id，不新建 orphan 记录');
+    const album2 = world.photoBook.list();
+    assert.equal(album2.length, 1, '重拍后相册数量不变');
+    const rec = world.photoBook.get(p1.id);
+    assert.ok(rec);
+    assert.equal(world.state.specialties[0].giftedPhotoId, p1.id, 'giftedPhotoId 保持不变');
+    assert.equal(rec.generations?.length, 1, '旧代次压入 generations');
+    assert.equal(rec.generations[0].file, p1.file, 'generations 保存旧图文件');
+    assert.equal(rec.generations[0].prompt, p1.prompt, 'generations 保存旧 prompt');
+    assert.equal(rec.generations[0].takenAt, p1.takenAt, 'generations 保存旧拍摄时间');
+    assert.notEqual(rec.takenAt, p1.takenAt, '当前记录 takenAt 应更新为新拍摄时间');
+    assert.equal(rec.prompt, prompts[prompts.length - 1], '当前记录 prompt 应替换为新生成 prompt');
+    assert.ok(panelRes.photos.length === 1 && panelRes.photos[0].id === p1.id, 'giftPhotoTake 返回刷新后的相册且仍只 1 张');
+    assert.equal(host.pushed.filter((e) => e.type === 'life.photo').length, 2, '每次重拍仅推一条带图事件，不重复造两条');
+    assert.equal(fetchCount, 2);
+  }
+
+  // ---- B. store.save 落盘失败不发起生图、清理锁并返回 false ----
+  {
+    const dir = newDir();
+    const { world, host, nowRef } = makePngWorld(dir);
+    const now = nowRef.t;
+    writeJourney(dir, { phase: 'home', city: { id: 'lanzhou', name: '兰州' }, lastTripId: 'trip-savefail', lastTripCities: [{ id: 'lanzhou', name: '兰州' }], homeAt: now.toISOString() }, now);
+    world.journey = readJourney(dir, now);
+    world.state.specialties = [{
+      id: 'inst-savefail', catalogId: spCraft.id, name: spCraft.name, city: spCraft.city,
+      category: 'souvenir', charges: 1, tripId: 'trip-savefail', stallCategory: spCraft.stallCategory,
+    }];
+    let fetchCount = 0;
+    globalThis.fetch = async () => { fetchCount += 1; return pngRes(); };
+    const origSave = world.store.save.bind(world.store);
+    world.store.save = () => { throw new Error('disk full'); };
+    const r = await world.maybeAutoSouvenirGiftPhoto(now);
+    assert.equal(r, false, '占键落盘失败必须返回 false');
+    assert.equal(fetchCount, 0, '占键落盘失败不得发起生图');
+    assert.equal(world.photoShooting, false, 'photoShooting 锁必须清理');
+    assert.equal(world.state.lastGiftPhotoTripKey, undefined, '落盘失败的占键不应留在内存里');
+    assert.ok(host.warnings.some((w) => /占键落盘失败/.test(w)));
+    // 恢复存盘后可正常自动拍
+    world.store.save = origSave;
+    const r2 = await world.maybeAutoSouvenirGiftPhoto(now);
+    assert.equal(r2, true, r2.reason);
+    assert.equal(fetchCount, 1);
+    assert.equal(world.state.lastGiftPhotoTripKey, 'trip-savefail');
+  }
+
+  // ---- C. 生图失败时 maybeAutoSouvenirGiftPhoto 返回值跟随 shoot 结果 ----
+  {
+    const dir = newDir();
+    const { world, nowRef } = makePngWorld(dir);
+    const now = nowRef.t;
+    writeJourney(dir, { phase: 'home', city: { id: 'lanzhou', name: '兰州' }, lastTripId: 'trip-shootfail', lastTripCities: [{ id: 'lanzhou', name: '兰州' }], homeAt: now.toISOString() }, now);
+    world.journey = readJourney(dir, now);
+    world.state.specialties = [{
+      id: 'inst-shootfail', catalogId: spCraft.id, name: spCraft.name, city: spCraft.city,
+      category: 'souvenir', charges: 1, tripId: 'trip-shootfail', stallCategory: spCraft.stallCategory,
+    }];
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: 'boom' } }), { status: 500 });
+    const r = await world.maybeAutoSouvenirGiftPhoto(now);
+    assert.equal(r, false, '生图失败时返回值必须为 false');
+    assert.equal(world.state.specialties[0].giftedPhotoId, undefined);
+    assert.equal(world.state.lastGiftPhotoTripKey, 'trip-shootfail', '失败仍占键防每分钟重试');
+  }
 });

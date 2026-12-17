@@ -1447,7 +1447,7 @@ export class LifeWorld implements World {
         }
       }
       if (auth && Date.now() - this.lastExtProfileSyncMs >= 15 * 60_000) {
-        const s = snapshot(this.state, now);
+        const s = snapshot(this.state, now, undefined, undefined, { strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)) });
         this.lastExtProfileSyncMs = Date.now();
         void hubPutExtProfile(hubUrl, auth.token, 'life', {
           schemaVer: 1,
@@ -2988,6 +2988,7 @@ export class LifeWorld implements World {
       if (!this.stateCleared) {
         advance(previewState, now, {
           phase: this.effectiveJourneyPhase(j),
+          strictHome: this.isStrictlyAtHome(j),
           inTrip: this.inJourneyTrip(j),
           hotelTier: j.hotelTier,
           modeId: j.modeId,
@@ -3013,7 +3014,7 @@ export class LifeWorld implements World {
         cityArchetype: j.cityArchetype,
         transportMode: j.transportMode,
         modeId: j.modeId,
-      });
+      }, { extraFurniture: handoffWsCat.furniture, strictHome: this.isStrictlyAtHome(j) });
       const body = (Object.keys(VITAL_LABEL) as VitalKey[])
         .map((k) => `${VITAL_LABEL[k]} ${Math.round(s.vitals[k])}`)
         .join(' ');
@@ -3864,7 +3865,7 @@ export class LifeWorld implements World {
       // 主动开口：打工下班或日常活动结束后，给模型一条真实体感与下一步引子，像真人一样自然聊聊感受和接下来的打算
       if (this.cfg.speakOnDone !== false && !isAsleep(this.state, now)) {
         const v = this.state.vitals;
-        const snapNow = snapshot(this.state, now);
+        const snapNow = snapshot(this.state, now, undefined, undefined, { strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)) });
         const moodLabel = snapNow.moodEffect?.label || snapNow.moodlets.slice(-1)[0]?.text || '平静';
         const feelCues: string[] = [];
         if (c.id === 'workout' || c.id === 'swim' || v.clean < 65) {
@@ -5399,17 +5400,19 @@ export class LifeWorld implements World {
     if (!candidate) return false;
     // 抢锁：手动与自动共用 this.photoShooting 互斥锁。
     this.photoShooting = true;
+    const prevTripKey = this.state.lastGiftPhotoTripKey;
     // 先占键并落盘，再发起生图：单趟最多自动 1 次，接口失败绝不每分钟重试烧额度。
-    if (!this.state.lastGiftPhotoTripKey || this.state.lastGiftPhotoTripKey === tripKey) {
-      /* 若已有其它 tripKey，仅在为空/同一趟时占键；新一趟直接覆盖为本趟 key。 */
-    }
     this.state.lastGiftPhotoTripKey = tripKey;
-    try { this.store.save(this.state); } catch (e) {
-      this.log?.warn(`模拟鱼生：赠礼合照占键落盘失败（仍继续本次拍摄）：${(e as Error).message}`);
-    }
     try {
-      await this.shootSouvenirGiftPhoto(candidate, { auto: true, tripKey, now });
-      return true;
+      try {
+        this.store.save(this.state);
+      } catch (e) {
+        this.state.lastGiftPhotoTripKey = prevTripKey;
+        this.log?.warn(`模拟鱼生：赠礼合照占键落盘失败，本次不发起生图：${(e as Error).message}`);
+        return false;
+      }
+      const res = await this.shootSouvenirGiftPhoto(candidate, { auto: true, tripKey, now });
+      return Boolean(res.ok);
     } catch (e) {
       this.log?.warn(`模拟鱼生：归途自动赠礼合照失败：${(e as Error).message}`);
       return false;
@@ -5421,9 +5424,20 @@ export class LifeWorld implements World {
   private async shootSouvenirGiftPhoto(
     target: { instanceId: string; name: string; city: string; stallCategory?: 'craft' | 'writing' | 'photo'; source: 'bag' | 'display' },
     opts: { auto: boolean; tripKey?: string; now: Date },
-  ): Promise<{ ok: boolean; reason?: string; photo?: LifePhotoRecord }> {
+  ): Promise<{ ok: boolean; reason?: string; photo?: LifePhotoRecord; retaken?: boolean }> {
     const now = opts.now;
     const direction = this.souvenirGiftShotDirection(target);
+    // 单 22 复验返修 R3：重拍按纪念品当前 giftedPhotoId 找回旧相册记录，复用 generations（对齐 regenLifePhoto）。
+    const prevGiftedPhotoId = (() => {
+      for (const b of this.state.specialties ?? []) {
+        if (b.id === target.instanceId && b.category === 'souvenir') return String(b.giftedPhotoId ?? '').trim();
+      }
+      for (const d of this.state.homeDecor?.travelDisplaySlots ?? []) {
+        if (d.instanceId === target.instanceId) return String(d.giftedPhotoId ?? '').trim();
+      }
+      return '';
+    })();
+    const oldRecord = prevGiftedPhotoId ? this.photoBook.get(prevGiftedPhotoId) : null;
     const res = await this.takeLifePhoto({
       title: `把${target.city}的「${target.name}」带回家`,
       caption: `刚从${target.city}回来，把带回的「${target.name}」送给了对方并拍了赠礼合照`,
@@ -5447,6 +5461,7 @@ export class LifeWorld implements World {
         source: target.source,
         auto: opts.auto,
         ...(opts.tripKey ? { tripKey: opts.tripKey } : {}),
+        ...(oldRecord ? { preservePhotoId: oldRecord.id } : {}),
       },
       sceneOverrides: {
         city: this.town.name,
@@ -5462,11 +5477,39 @@ export class LifeWorld implements World {
       this.log?.warn(`模拟鱼生：赠礼合照未拍成（${target.name}）：${res.reason || '返回空结果'}；未写 giftedPhotoId，可在面板补拍。`);
       return { ok: false, reason: res.reason || '生图失败' };
     }
+    if (oldRecord) {
+      const nextMeta = res.photo.promptMeta;
+      const prevGen = {
+        file: oldRecord.file,
+        mime: oldRecord.mime,
+        model: oldRecord.model,
+        takenAt: oldRecord.takenAt,
+        prompt: oldRecord.prompt,
+        ...(oldRecord.refs?.length ? { refs: oldRecord.refs } : {}),
+        ...(oldRecord.promptMeta ? { promptMeta: oldRecord.promptMeta } : {}),
+      };
+      const mergedRefs = [...new Set([...(oldRecord.refs ?? []), ...(res.photo.refs ?? [])])];
+      const updated: LifePhotoRecord = {
+        ...oldRecord,
+        file: res.photo.file,
+        mime: res.photo.mime,
+        model: res.photo.model,
+        takenAt: res.photo.takenAt,
+        prompt: res.photo.prompt,
+        refs: mergedRefs,
+        ...(nextMeta ? { promptMeta: nextMeta } : {}),
+        generations: [...(oldRecord.generations ?? []), prevGen],
+      };
+      this.photoBook.remove(res.photo.id);
+      this.photoBook.update(oldRecord.id, updated);
+      this.broadcastLife(this.now());
+      return { ok: true, photo: updated, retaken: true };
+    }
     return { ok: true, photo: res.photo };
   }
 
   /** 单 22：手动「拍赠礼照 / 补拍 / 重拍」（与自动共用 photoShooting 锁）。 */
-  public async takeSouvenirGiftPhoto(targetId: string): Promise<{ ok: boolean; reason?: string; photo?: LifePhotoRecord }> {
+  public async takeSouvenirGiftPhoto(targetId: string): Promise<{ ok: boolean; reason?: string; photo?: LifePhotoRecord; retaken?: boolean }> {
     const now = this.now();
     if (this.photoShooting) return { ok: false, reason: '上一张照片还在冲印中，请稍候再试。' };
     const id = String(targetId || '').trim();
@@ -5538,9 +5581,10 @@ export class LifeWorld implements World {
     });
   }
 
-  private pinHandleToHomeWall(handle: string, now: Date, title: string): { pinnedCount: number; cap: number } {
+  private pinHandleToHomeWall(handle: string, now: Date, title: string, strictHome?: boolean): { pinnedCount: number; cap: number } {
     this.state.homeDecor = this.state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] };
-    const hb = computeHomePassiveBonuses(this.state.homeDecor, this.getWorkshopCatalog().furniture);
+    const atHome = strictHome ?? this.isStrictlyAtHome(readJourney(this.opts.dataDir, now));
+    const hb = computeHomePassiveBonuses(this.state.homeDecor, this.getWorkshopCatalog().furniture, { atHome });
     const cap = Math.max(2, hb.photoWallSlotsUnlocked || 2);
     if (!this.state.homeDecor.photoWallIds.includes(handle)) {
       if (this.state.homeDecor.photoWallIds.length >= cap) {
@@ -5593,6 +5637,8 @@ export class LifeWorld implements World {
       source: 'bag' | 'display';
       auto: boolean;
       tripKey?: string;
+      /** 单 22 复验返修 R3：重拍复用旧记录 id（保留 giftedPhotoId 不变）。 */
+      preservePhotoId?: string;
     };
     /** 单 22：调用方已持有 photoShooting 锁（自动/手动赠礼照共锁）。 */
     externalPhotoLock?: boolean;
@@ -5931,8 +5977,9 @@ export class LifeWorld implements World {
     let giftEventText = '';
     if (opts.giftPhoto) {
       const gp = opts.giftPhoto;
+      const boundPhotoId = gp.preservePhotoId || id;
       const bindGiftedPhoto = (item: { giftedPhotoId?: string }): boolean => {
-        item.giftedPhotoId = id;
+        item.giftedPhotoId = boundPhotoId;
         return true;
       };
       let bound = false;
@@ -6233,11 +6280,13 @@ export class LifeWorld implements World {
     if (!legacy.length && !pending.length) return false;
     const allSettled: { id: string; status: 'applied' | 'rejected' }[] = [];
     let anyChanged = false;
+    const jSpend = legacy.length ? readJourney(this.opts.dataDir, now) : null;
+    const spendStrictHome = legacy.length && jSpend ? this.isStrictlyAtHome(jSpend) : true;
 
     if (legacy.length) {
-      const { settled, changed } = applySpend(this.state, legacy, now);
+      const { settled, changed } = applySpend(this.state, legacy, now, { strictHome: spendStrictHome });
       if (changed) anyChanged = true;
-      const jLegacy = readJourney(this.opts.dataDir, now);
+      const jLegacy = jSpend!;
       const legacyTripId = jLegacy.installed && (jLegacy.phase === 'staying' || jLegacy.phase === 'traveling')
         ? (jLegacy.tripId || jLegacy.cityId || jLegacy.cityName || jLegacy.toName || '')
         : '';
@@ -6406,6 +6455,7 @@ export class LifeWorld implements World {
           this.state.specialties = this.state.specialties ?? [];
           const souvenirName = req.itemName || req.note;
           const catalogId = resolveCatalogId({ name: souvenirName }) || `souvenir-${req.id}`;
+          const souvenirDef = CITY_SPECIALTIES.find((x) => x.id === catalogId);
           this.state.specialties.push({
             id: `souvenir-${req.id}`,
             catalogId,
@@ -6415,6 +6465,7 @@ export class LifeWorld implements World {
             charges: 1,
             nonResellable: true,
             ...(req.tripId ? { tripId: req.tripId } : {}),
+            ...(souvenirDef?.category === 'souvenir' && souvenirDef.stallCategory ? { stallCategory: souvenirDef.stallCategory } : {}),
           });
         }
         appendLedgerV2(this.opts.dataDir, {
@@ -7345,6 +7396,7 @@ export class LifeWorld implements World {
           ...(hubTarget ? { giftAlreadyReserved: giftQuery } : {}),
           isRealNeighbor: Boolean(hubTarget),
           inTrip: this.inJourneyTrip(this.journey),
+          strictHome: this.isStrictlyAtHome(this.journey),
         }, now);
         if (!r.ok) {
           if (pendingVisitId) abortHubVisit(this.state, pendingVisitId, () => this.hubVisitSave(), now);
@@ -7380,7 +7432,7 @@ export class LifeWorld implements World {
           now,
           this.activeExternalWeatherOverride(this.weatherCityName(j)),
           this.settledCityName(j),
-          { extraFurniture: wsCat.furniture },
+          { extraFurniture: wsCat.furniture, strictHome: this.isStrictlyAtHome(j) },
         );
         if (j.upcomingTripDays === 0) void this.offerWindow('pre_trip');
         return { text: this.statusText(s, j, now) };
@@ -7433,6 +7485,7 @@ export class LifeWorld implements World {
           : this.town.name;
         const r = applyAct(this.state, kindId, now, {
           phase: effActPhase,
+          strictHome: this.isStrictlyAtHome(j),
           toName: j.toName,
           cityName: actCityName,
           dish: typeof args?.dish === 'string' ? args.dish : undefined,
@@ -8114,7 +8167,7 @@ export class LifeWorld implements World {
         if (action === 'home_catalog') {
           const wsCat = this.getWorkshopCatalog();
           const allFurniture = getMergedFurniture(HOME_DECOR_CATALOG, wsCat);
-          const hb = computeHomePassiveBonuses(this.state.homeDecor, wsCat.furniture);
+          const hb = computeHomePassiveBonuses(this.state.homeDecor, wsCat.furniture, { atHome: this.isStrictlyAtHome(this.journey) });
           const owned = new Set(this.state.homeDecor?.ownedIds ?? []);
           const unowned = allFurniture.filter((x) => !owned.has(x.id));
           const line = (x: (typeof allFurniture)[number]) =>
@@ -8141,7 +8194,7 @@ export class LifeWorld implements World {
         }
         if (action === 'buy_home_item') {
           const wsCat = this.getWorkshopCatalog();
-          const br = applyBuyHomeItem(this.state, itemQ, now, wsCat.furniture);
+          const br = applyBuyHomeItem(this.state, itemQ, now, wsCat.furniture, this.isStrictlyAtHome(this.journey));
           if (!br.ok) return { text: br.reason ?? '这件家居没买成。' };
           if (br.paid > 0 && br.item) {
             appendLedgerV2(this.opts.dataDir, {
@@ -8167,7 +8220,7 @@ export class LifeWorld implements World {
         }
         if (action === 'place_home_item') {
           const wsCat = this.getWorkshopCatalog();
-          const pr = applyPlaceHomeItem(this.state, itemQ, now, wsCat.furniture);
+          const pr = applyPlaceHomeItem(this.state, itemQ, now, wsCat.furniture, this.isStrictlyAtHome(this.journey));
           if (!pr.ok) return { text: pr.reason ?? '没摆上这件家具。' };
           this.saveDeliveredState();
           this.broadcastLife(now);
@@ -8219,7 +8272,7 @@ export class LifeWorld implements World {
           if (!(tier in HOME_TIER_COST)) {
             return { text: `没有「${tier}」这一档。能搬的：城中村 / 老小区 / 新小区 / 别墅区。` };
           }
-          const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey));
+          const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey), this.isStrictlyAtHome(this.journey));
           if (!r.ok) {
             try { this.store.save(this.state); } catch { /* ignore */ }
             return { text: notes.length ? `${notes.join(' ')} ${r.reason ?? '换房档没成。'}` : (r.reason ?? '搬不了。') };
@@ -13017,7 +13070,7 @@ export class LifeWorld implements World {
         }
 
         if (action === 'status' || action === 'list') {
-          const s = snapshot(this.state, now);
+          const s = snapshot(this.state, now, undefined, undefined, { strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)) });
           const f = s.farm;
           const landLine = `菜园总土地 ${f.usedSlots}/${f.totalSlots} 块（${HOME_TIER_LABEL[s.home.tier]}自带 ${f.homeSlots} 块${f.leased ? ` + 城郊租地 ${f.leasedSlots} 块，月租 ${f.leasedMonthly} 元` : `；还可花 ${LEASE_SIGNUP_FEE} 元签 ${LEASE_PLOT_COUNT} 块城郊菜地`}）。`;
           const plotLines = f.plots.length
@@ -13290,7 +13343,7 @@ export class LifeWorld implements World {
         }
 
         if (action === 'status' || action === 'list') {
-          const s = snapshot(this.state, now);
+          const s = snapshot(this.state, now, undefined, undefined, { strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)) });
           const rn = s.ranch;
           const capLine = `养殖栏位：鸡舍 ${rn.usedSlots.chicken}/${rn.totalSlots.chicken}、牛棚 ${rn.usedSlots.cow}/${rn.totalSlots.cow}、鱼塘 ${rn.usedSlots.fish}/${rn.totalSlots.fish}`
             + (rn.leased ? `（已租城郊农牧场，月租 ${rn.leasedMonthly} 元）` : `（尚未签约城郊农牧场；签约需 ${RANCH_SIGNUP_FEE} 元 + 月租 ${RANCH_MONTHLY_RENT} 元）`);
@@ -14947,7 +15000,7 @@ export class LifeWorld implements World {
         const act = String(args?.action ?? 'view').trim() === 'pin_wall' ? 'pin_wall' : 'view';
         if (act === 'pin_wall') {
           this.state.homeDecor = this.state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] };
-          const hb = computeHomePassiveBonuses(this.state.homeDecor, cat.furniture);
+          const hb = computeHomePassiveBonuses(this.state.homeDecor, cat.furniture, { atHome: this.isStrictlyAtHome(this.journey) });
           const cap = Math.max(2, hb.photoWallSlotsUnlocked || 2);
           if (!this.state.homeDecor.photoWallIds.includes(photo.nsId)) {
             if (this.state.homeDecor.photoWallIds.length >= cap) this.state.homeDecor.photoWallIds.shift();
@@ -14973,7 +15026,7 @@ export class LifeWorld implements World {
             focus: Math.min(100, this.state.moodFacets.focus + rawFocus),
             pride: Math.min(100, this.state.moodFacets.pride + (hasCustom ? rawPride : 1)),
           };
-          const hbView = computeHomePassiveBonuses(this.state.homeDecor, cat.furniture);
+          const hbView = computeHomePassiveBonuses(this.state.homeDecor, cat.furniture, { atHome: this.isStrictlyAtHome(this.journey) });
           this.state.mood = computeTotalMood(this.state.moodFacets, {
             comfortTitleBonus: hbView.comfortTitleMoodBonus,
             cabinetBonus: hbView.cabinetMoodBonus,
@@ -16125,7 +16178,7 @@ export class LifeWorld implements World {
         if (!itemId) return { ok: false, reason: '请指定要操作的家居 id。', ...this.panelSnapshot(now) };
         const wsCat = this.getWorkshopCatalog();
         if (method === 'buyHomeItem') {
-          const br = applyBuyHomeItem(this.state, itemId, now, wsCat.furniture);
+          const br = applyBuyHomeItem(this.state, itemId, now, wsCat.furniture, this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
           if (!br.ok) return { ok: false, reason: br.reason || '购置家居没成功。', ...this.panelSnapshot(now) };
           if (br.paid > 0 && br.item) {
             appendLedgerV2(this.opts.dataDir, {
@@ -16151,7 +16204,7 @@ export class LifeWorld implements World {
             ...this.panelSnapshot(now),
           };
         }
-        const pr = applyPlaceHomeItem(this.state, itemId, now, wsCat.furniture);
+        const pr = applyPlaceHomeItem(this.state, itemId, now, wsCat.furniture, this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
         if (!pr.ok) return { ok: false, reason: pr.reason || '摆放家居没成功。', ...this.panelSnapshot(now) };
         this.saveDeliveredState();
         this.broadcastLife(now);
@@ -16202,7 +16255,8 @@ export class LifeWorld implements World {
         }
         return {
           ok: true,
-          message: `已拍下赠礼合照「${shot.photo.title}」✓`,
+          retaken: Boolean(shot.retaken),
+          message: `${shot.retaken ? '已重拍' : '已拍下'}赠礼合照「${shot.photo.title}」✓`,
           photo: shot.photo,
           photos: this.albumSnapshot({ includeDataUrl: false }),
           ...this.panelSnapshot(now),
@@ -18014,7 +18068,7 @@ export class LifeWorld implements World {
       if (!(tier in HOME_TIER_COST)) {
         return { ok: false, reason: `没有「${tier}」这一档。`, ...this.panelSnapshot(now) };
       }
-      const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey));
+      const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey), this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
       if (r.ok) {
         if (r.deposit > 0) {
           appendLedger(this.opts.dataDir, {
@@ -18095,7 +18149,12 @@ export class LifeWorld implements World {
       if (t.country !== 'CN') badgeCounts.overseas += 1;
     }
     const honor = decor.honorCabinet ?? [];
-    const honorNames = new Set(honor.flatMap((h) => [h.id, h.title]));
+    const cleanHonorTitle = (t: unknown) => String(t ?? '').replace(/^【[^】]*】/, '').trim();
+    const honorBlocks = (b: { id: string; name: string }, cid: string): boolean => honor.some((h) => {
+      const title = cleanHonorTitle(h.title);
+      return h.id === b.id || h.id === cid || h.id === b.name
+        || (title !== '' && (title === b.name || title.includes(b.name) || b.name.includes(title)));
+    });
     const displayedCatalog = new Set(slotsRaw.map((e) => e.catalogId));
     const photoSummary = (id?: string) => {
       if (!id) return null;
@@ -18112,7 +18171,7 @@ export class LifeWorld implements World {
       .filter((b) => b.category === 'souvenir' && b.charges > 0)
       .map((b) => {
         const cid = b.catalogId || resolveCatalogId(b);
-        const blocked = displayedCatalog.has(cid) || honorNames.has(b.id) || honorNames.has(b.name) || honorNames.has(cid);
+        const blocked = displayedCatalog.has(cid) || honorBlocks(b, cid);
         return {
           instanceId: b.id,
           catalogId: cid,

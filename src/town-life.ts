@@ -794,9 +794,12 @@ export function buildDreamSlice(opts: {
   weatherCode?: WeatherCode;
   legacyDefaultCity?: 'lanzhou';
   lowEnergy?: boolean;
+  /** 单 22 复验返修 R2：回忆抽取权重加成（photo 旅行陈列角，严格居家生效）。 */
+  memoryWeightBonus?: number;
   roll?: number;
 }): string | null {
-  const chance = opts.overdueCount > 0 || opts.lowEnergy ? 0.45 : 0.25;
+  const recallBonus = Math.max(0, Math.min(0.2, Number(opts.memoryWeightBonus) || 0));
+  const chance = Math.min(0.95, (opts.overdueCount > 0 || opts.lowEnergy ? 0.45 : 0.25) + recallBonus);
   const r = typeof opts.roll === 'number' && Number.isFinite(opts.roll) ? opts.roll : Math.random();
   if (r >= chance) return null;
 

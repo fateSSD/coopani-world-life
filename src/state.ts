@@ -2553,9 +2553,10 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         const catalogId = typeof o.catalogId === 'string' && o.catalogId.trim()
           ? o.catalogId.trim()
           : resolveCatalogId({ id: o.id, name: o.name, city });
+        const catalogDef = CITY_SPECIALTIES.find((x) => x.id === catalogId);
         const stallCat = o.stallCategory === 'craft' || o.stallCategory === 'writing' || o.stallCategory === 'photo'
           ? o.stallCategory
-          : undefined;
+          : (catalogDef?.category === 'souvenir' ? catalogDef.stallCategory : undefined);
         return {
           id: o.id,
           catalogId,
@@ -3217,6 +3218,8 @@ export function applyVisitNeighbor(
     giftAlreadyReserved?: string;
     isRealNeighbor?: boolean;
     inTrip?: boolean;
+    /** 单 22 复验返修 R1：严格居家判定（非居家时居家家具/展柜心情加成归零）。 */
+    strictHome?: boolean;
   },
   now: Date = new Date(),
 ): {
@@ -3325,7 +3328,7 @@ export function applyVisitNeighbor(
     gloom: -2,
   });
   /* 与其余 9 处重算口径一致：家具称号与荣誉展柜的心情加成不能被串门顺手清掉。 */
-  const hbVisit = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor) : null;
+  const hbVisit = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor, undefined, { atHome: opts.strictHome !== false }) : null;
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hbVisit?.comfortTitleMoodBonus ?? 0,
     cabinetBonus: hbVisit?.cabinetMoodBonus ?? 0,
@@ -3906,6 +3909,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.activeMealBuff = normActiveMealBuff(state.activeMealBuff, to);
   const strictHome = ext?.strictHome ?? (ext?.phase !== 'staying' && ext?.phase !== 'traveling');
   const homeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, to, ext?.extraFurniture, { atHome: strictHome, activeMealBuff: state.activeMealBuff });
+  /* 单 22 复验返修 R2：居家心情恢复倍率（家具 moodRecoveryBonus + 陈列角 craft cozy / photo 情绪恢复），严格居家外为 0。 */
+  const moodRecoveryBonus = Math.max(0, Math.min(0.45, Number(homeBonuses.moodRecoveryBonus) || 0));
   const inTripNow = ext?.phase === 'traveling' || ext?.phase === 'staying' || Boolean(ext?.inTrip);
   const mfMods = moodFacetModifiers(state.moodFacets);
   const cycleBonuses: { groupKey: string; bonus: number; shiftsDone: number; windowDays: number }[] = [];
@@ -4423,6 +4428,15 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 }
               : {};
             const mergedDelta = { ...actDelta, ...inspireBoost };
+            if (moodRecoveryBonus > 0) {
+              const recMult = 1 + moodRecoveryBonus;
+              const scaleRec = (v: number) => Math.round(v * recMult * 1000) / 1000;
+              if ((mergedDelta.cozy ?? 0) > 0) mergedDelta.cozy = scaleRec(mergedDelta.cozy!);
+              if ((mergedDelta.focus ?? 0) > 0) mergedDelta.focus = scaleRec(mergedDelta.focus!);
+              if ((mergedDelta.pride ?? 0) > 0) mergedDelta.pride = scaleRec(mergedDelta.pride!);
+              if ((mergedDelta.fatigue ?? 0) < 0) mergedDelta.fatigue = -scaleRec(Math.abs(mergedDelta.fatigue!));
+              if ((mergedDelta.gloom ?? 0) < 0) mergedDelta.gloom = -scaleRec(Math.abs(mergedDelta.gloom!));
+            }
             const actMoodBuf = Math.min(0.30, Math.max(0, Number(homeBonuses.moodBuffer) || 0));
             if (actMoodBuf > 0) {
               if ((mergedDelta.fatigue ?? 0) > 0) {
@@ -5069,14 +5083,20 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     if (state.moodFacets) {
       const resist = homeBonuses.gloomResist ?? 0;
       const moodBuf = Math.min(0.30, Math.max(0, Number(homeBonuses.moodBuffer) || 0));
-      state.moodFacets = applyMoodFacetDelta(
-        state.moodFacets,
-        w.reason === 'enough'
-          ? { fatigue: -18, cozy: 8, focus: 8, gloom: -6 }
-          : w.reason === 'hungry'
-            ? { gloom: Math.max(1, Math.round(10 * (1 - resist) * (1 - moodBuf))), fatigue: Math.max(1, Math.round(6 * (1 - moodBuf))), cozy: -6 }
-            : { fatigue: Math.max(1, Math.round(6 * (1 - moodBuf))), gloom: Math.max(1, Math.round(4 * (1 - resist) * (1 - moodBuf))), focus: -5 },
-      );
+      const wakeDelta: Partial<MoodFacets> = w.reason === 'enough'
+        ? { fatigue: -18, cozy: 8, focus: 8, gloom: -6 }
+        : w.reason === 'hungry'
+          ? { gloom: Math.max(1, Math.round(10 * (1 - resist) * (1 - moodBuf))), fatigue: Math.max(1, Math.round(6 * (1 - moodBuf))), cozy: -6 }
+          : { fatigue: Math.max(1, Math.round(6 * (1 - moodBuf))), gloom: Math.max(1, Math.round(4 * (1 - resist) * (1 - moodBuf))), focus: -5 };
+      if (w.reason === 'enough' && moodRecoveryBonus > 0) {
+        const recMult = 1 + moodRecoveryBonus;
+        const scaleRec = (v: number) => Math.round(v * recMult * 1000) / 1000;
+        wakeDelta.fatigue = -scaleRec(18);
+        wakeDelta.cozy = scaleRec(8);
+        wakeDelta.focus = scaleRec(8);
+        wakeDelta.gloom = -scaleRec(6);
+      }
+      state.moodFacets = applyMoodFacetDelta(state.moodFacets, wakeDelta);
     }
     remember(
       state,
@@ -5094,6 +5114,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           pledges: state.pledges,
           overdueCount,
           recentTexts: state.tellable.slice(-6).map((t) => t.text),
+          /* 单 22 复验返修 R2：photo 陈列角略增旅行回忆权重（接入既有梦境/回忆抽取系统）。 */
+          memoryWeightBonus: homeBonuses.travelDisplayMemoryBonus ?? 0,
           journeyCity: ext?.journeyCity,
           city: ext?.currentCity,
           phase: ext?.phase,
@@ -5597,6 +5619,8 @@ export function busyRefusal(
  */
 export interface ActJourneyContext {
   phase?: '' | 'home' | 'staying' | 'traveling';
+  /** 单 22 复验返修 R1：原始 phase 硬隔离；由 world.life_act 以 isStrictlyAtHome(j) 透传。 */
+  strictHome?: boolean;
   toName?: string;
   cityName?: string;
   /** 调用方显式指定的菜名（feast/eat 生效）。 */
@@ -5860,6 +5884,18 @@ export function actEffectiveCost(
 export function applyAct(
   state: LifeState, kindId: string, now: Date, journey?: ActJourneyContext,
 ): ActResult {
+  const advanceExt = (): AdvanceExt | undefined => {
+    if (!journey) return undefined;
+    return {
+      ...(journey.phase ? { phase: journey.phase } : {}),
+      ...(journey.strictHome !== undefined ? { strictHome: journey.strictHome } : {}),
+      ...(journey.hotelTier ? { hotelTier: journey.hotelTier } : {}),
+      ...(journey.modeId ? { modeId: journey.modeId } : {}),
+      ...(journey.seatId ? { seatId: journey.seatId } : {}),
+      ...(journey.seat ? { seat: journey.seat } : {}),
+      ...(journey.townBuffs ? { townBuffs: journey.townBuffs } : {}),
+    };
+  };
   const act = ACTS[kindId];
   if (!act) {
     /*
@@ -5916,7 +5952,7 @@ export function applyAct(
   /* 中途打断 / 早退（cancel）：在睡觉就等价 wake；在做别的就结算到此刻并挂惩罚。 */
   if (act.id === 'cancel') {
     const before = state.activity;
-    const settled = before?.farmChore || before?.pendingCraft ? advance(state, now) : undefined;
+    const settled = before?.farmChore || before?.pendingCraft ? advance(state, now, advanceExt()) : undefined;
     if (settled && state.activity !== before) {
       const result = settled.completed.find((c) => c.id === before?.id);
       return {
@@ -5935,9 +5971,9 @@ export function applyAct(
       };
     }
     if (sleeping) {
-      return applyAct(state, 'wake', now);
+      return applyAct(state, 'wake', now, journey);
     }
-    const adv = settled ?? advance(state, now);
+    const adv = settled ?? advance(state, now, advanceExt());
     const cur = state.activity;
     if (!cur) {
       return {
@@ -6359,7 +6395,7 @@ export function applyAct(
   if (act.id === 'wake') {
     const f = Date.parse(state.asleepFrom);
     const slept = Number.isFinite(f) ? Math.max(0, (now.getTime() - f) / 3_600_000) : 0;
-    const r = advance(state, now);
+    const r = advance(state, now, advanceExt());
     state.asleepFrom = '';
     state.asleepUntil = '';
     if (state.activity?.id === 'sleep') state.activity = null;
@@ -7801,9 +7837,10 @@ export function applyPlaceTravelDisplay(state: LifeState, instanceId: string, no
   if (slots.length >= unlocked) {
     return { ok: false, reason: `旅行陈列角已满（${unlocked} 槽，收集更多不同纪念品可解锁至 ${TRAVEL_DISPLAY_MAX_SLOTS} 槽）。`, slots: [...slots] };
   }
+  const catalogDef = CITY_SPECIALTIES.find((x) => x.id === catalogId);
   const stallCat = item.stallCategory === 'craft' || item.stallCategory === 'writing' || item.stallCategory === 'photo'
     ? item.stallCategory
-    : undefined;
+    : (catalogDef?.category === 'souvenir' ? catalogDef.stallCategory : undefined);
   const entry: TravelDisplayEntry = {
     instanceId: item.id,
     catalogId,
@@ -7985,7 +8022,9 @@ export function applySpend(
   state: LifeState,
   reqs: readonly { id: string; at?: string; kind?: 'spend' | 'refund'; ref?: string; dateKey?: string; amount: number; note?: string; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
   now: Date,
+  opts?: { strictHome?: boolean },
 ): { settled: SpendSettle[]; changed: boolean } {
+  const spendStrictHome = opts?.strictHome !== false;
   const done = new Set(state.spendApplied);
   const settled: SpendSettle[] = [];
   let changed = false;
@@ -8118,9 +8157,12 @@ export function applySpend(
         state.moodFacets ?? defaultMoodFacets(),
         kind === 'good' ? { cozy: 4, gloom: -3, pride: 2 } : { gloom: 5, fatigue: 3 },
       );
+      const hbSpend = state.homeDecor
+        ? computeHomePassiveBonuses(state.homeDecor, undefined, { atHome: spendStrictHome })
+        : null;
       state.mood = computeTotalMood(state.moodFacets, {
-        comfortTitleBonus: state.homeDecor ? computeHomePassiveBonuses(state.homeDecor).comfortTitleMoodBonus : 0,
-        cabinetBonus: state.homeDecor ? computeHomePassiveBonuses(state.homeDecor).cabinetMoodBonus : 0,
+        comfortTitleBonus: hbSpend?.comfortTitleMoodBonus ?? 0,
+        cabinetBonus: hbSpend?.cabinetMoodBonus ?? 0,
       });
     }
     const deb = pay > 0 ? debitWallet(state, { amount: pay, scope: 'basic_living' }) : null;
@@ -8328,7 +8370,7 @@ export interface MoveResult {
  * `tenure` 不变。买房是另一件事（要一次付两年租金当房价），一期不做 ——
  * 半做的话会出现「她买了房，但我们没算过房价和月供」这种半截状态。
  */
-export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult = 1, inTrip?: boolean): MoveResult {
+export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult = 1, inTrip?: boolean, strictHome?: boolean): MoveResult {
   reconcileExternalCashMutation(state.money);
   if (isBusy(state, now)) {
     return {
@@ -8387,7 +8429,7 @@ export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult 
   }
 
   state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { pride: 10, cozy: 8, gloom: -6 });
-  const hbMove = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor) : null;
+  const hbMove = state.homeDecor ? computeHomePassiveBonuses(state.homeDecor, undefined, { atHome: strictHome !== false }) : null;
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hbMove?.comfortTitleMoodBonus ?? 0,
     cabinetBonus: hbMove?.cabinetMoodBonus ?? 0,
@@ -8610,6 +8652,8 @@ export interface Snapshot {
     knowledgeEfficiency: number;
     craftQualityBonus: number;
     moodBuffer: number;
+    moodRecoveryBonus?: number;
+    travelDisplayMemoryBonus?: number;
     caps: { decayRelief: number; loadRelief: number; knowledgeEfficiency: number; craftQualityBonus: number; moodBuffer: number };
   };
   /** 跑步锻炼冷却截止时间与剩余分钟（4 小时冷却）。 */
@@ -8967,6 +9011,8 @@ export function snapshot(
         knowledgeEfficiency: ep.knowledgeEfficiency,
         craftQualityBonus: ep.craftQualityBonus,
         moodBuffer: ep.moodBuffer,
+        moodRecoveryBonus: ep.moodRecoveryBonus,
+        travelDisplayMemoryBonus: ep.travelDisplayMemoryBonus,
         caps: {
           decayRelief: ep.caps.decayRelief,
           loadRelief: ep.caps.loadRelief,
@@ -9010,6 +9056,7 @@ export function applyBuyHomeItem(
   itemIdOrName: string,
   now: Date,
   extraCatalog?: readonly HomeDecorItemDef[],
+  strictHome?: boolean,
 ): { ok: boolean; reason?: string; item?: HomeDecorItemDef; placed?: boolean; paid: number; cash: number } {
   reconcileExternalCashMutation(state.money);
   state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? [], extraCatalog);
@@ -9053,7 +9100,7 @@ export function applyBuyHomeItem(
   }
   clearMatchingWantAndPending(state, [item.name]);
   state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { cozy: 5, pride: 3 });
-  const hb = computeHomePassiveBonuses(state.homeDecor, extraCatalog);
+  const hb = computeHomePassiveBonuses(state.homeDecor, extraCatalog, { atHome: strictHome !== false });
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
@@ -9068,11 +9115,12 @@ export function applyPlaceHomeItem(
   itemIdOrName: string,
   now: Date,
   extraCatalog?: readonly HomeDecorItemDef[],
+  strictHome?: boolean,
 ): { ok: boolean; reason?: string; item?: HomeDecorItemDef } {
   state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? [], extraCatalog);
   const res = placeHomeItem(state.homeDecor, itemIdOrName, extraCatalog);
   if (!res.ok) return res;
-  const hb = computeHomePassiveBonuses(state.homeDecor, extraCatalog);
+  const hb = computeHomePassiveBonuses(state.homeDecor, extraCatalog, { atHome: strictHome !== false });
   state.mood = computeTotalMood(state.moodFacets ?? defaultMoodFacets(), {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
