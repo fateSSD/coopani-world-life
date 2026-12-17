@@ -4691,7 +4691,7 @@ const panels = {
                         sourceMode: 'inventory',
                         label: `📦 ${p.qualityLabel ? `[${p.qualityLabel}]` : ''}${p.name}（余${p.qty}份 · ¥${Math.round(p.unitCost)}/份，扣库存 0 自有币）`,
                         itemName: p.name,
-                        quality: p.quality || 'good',
+                        quality: p.quality || '',
                         suggestedPrice: p.suggestedPrice || 14,
                         maxStock: p.qty,
                         costHint: `直接扣减储物篮「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」真实库存，不扣自有资金与精力；下架原数退库。`,

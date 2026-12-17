@@ -9950,7 +9950,9 @@ export class LifeWorld implements World {
               costGroups.set(ck, arr);
             }
             const eligibleGroupList = Array.from(costGroups.values());
-            const reqQuality = params.quality !== undefined ? marketQuality(params.quality) : undefined;
+            const reqQuality = typeof params.quality === 'string' && params.quality.trim()
+              ? marketQuality(params.quality.trim())
+              : undefined;
             const matchedQualityGroup = reqQuality !== undefined
               ? eligibleGroupList.find((arr) =>
                   (arr[0]?.quality ?? '') === reqQuality
@@ -10009,7 +10011,7 @@ export class LifeWorld implements World {
             } else if (existingItem && existingStock > 0) {
               resolvedClientQuality = marketQuality(existingItem.quality);
             } else {
-              resolvedClientQuality = capQualityByTier(String(params.quality ?? 'good'), maxLv >= 4 ? 'fine' : 'good');
+              resolvedClientQuality = capQualityByTier(String(params.quality ?? '').trim() || 'good', maxLv >= 4 ? 'fine' : 'good');
             }
             itemMeta.quality = resolvedClientQuality;
             itemMeta.qualityLabel = OUTPUT_QUALITY_META[resolvedClientQuality].label;
@@ -12180,10 +12182,26 @@ export class LifeWorld implements World {
           }
           if (plan.pantryUsed > 0) {
             // 挂单后沿用挂单前锁定的品质，禁止跨 await 重新计算造成批次漂移
+            const lockedOpts = stallPantryOpts(plan);
+            const lockedAvail = pantryCount(this.state.pantry, {
+              homeOnly: lockedOpts.homeOnly,
+              edibleOnly: lockedOpts.edibleOnly,
+              resellableOnly: lockedOpts.resellableOnly,
+              ...(lockedOpts.ingredientIds?.length ? { ingredientIds: lockedOpts.ingredientIds } : {}),
+              ...(stallPantryQuality !== undefined ? { exactQuality: stallPantryQuality } : {}),
+            });
+            if (lockedAvail < plan.pantryUsed) {
+              this.restoreStallReserveSnapshot(snap);
+              return { text: '储物篮中锁定品质的库存不足，本次已中止挂摊且零扣料。' };
+            }
             const used = consumePantry(this.state.pantry, plan.pantryUsed, {
-              ...stallPantryOpts(plan),
+              ...lockedOpts,
               exactQuality: stallPantryQuality,
             });
+            if (used.consumed !== plan.pantryUsed) {
+              this.restoreStallReserveSnapshot(snap);
+              return { text: '储物篮中锁定品质的库存不足，本次已中止挂摊且零扣料。' };
+            }
             consumedSources.push(...used.sources);
             returnItems.push(...used.items);
             pantryUnitCostSum += used.totalUnitCost;
@@ -12404,7 +12422,22 @@ export class LifeWorld implements World {
             ...(args?._batchSkipEnergy === true ? { skipEnergyGate: true } : {}),
           });
           if (!recheckPlan.ok) {
+            if (postedId) await cancelTownStall(this.cfg.townUrl, { uid: readMeetUid(this.opts.dataDir), id: postedId });
             return { text: recheckPlan.reason ?? '等待总服期间库存或资金刚发生变化，本次已中止扣款。' };
+          }
+          if (plan.pantryUsed > 0 && stallPantryQuality !== undefined) {
+            const lockedOpts = stallPantryOpts(plan);
+            const lockedAvail = pantryCount(this.state.pantry, {
+              homeOnly: lockedOpts.homeOnly,
+              edibleOnly: lockedOpts.edibleOnly,
+              resellableOnly: lockedOpts.resellableOnly,
+              ...(lockedOpts.ingredientIds?.length ? { ingredientIds: lockedOpts.ingredientIds } : {}),
+              exactQuality: stallPantryQuality,
+            });
+            if (lockedAvail < plan.pantryUsed) {
+              if (postedId) await cancelTownStall(this.cfg.townUrl, { uid: readMeetUid(this.opts.dataDir), id: postedId });
+              return { text: '等待总服期间储物篮锁定品质的库存已不足，本次已中止挂单并撤回，未扣任何库存与精力。' };
+            }
           }
         }
         let consumedSources: string[] = [];

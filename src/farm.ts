@@ -1463,7 +1463,7 @@ function isEdiblePantryItem(x: PantryItem): boolean {
 
 export function pantryCount(
   pantry: readonly PantryItem[],
-  opts: { homeOnly?: boolean; edibleOnly?: boolean; resellableOnly?: boolean; ingredientIds?: readonly string[] } = {},
+  opts: { homeOnly?: boolean; edibleOnly?: boolean; resellableOnly?: boolean; ingredientIds?: readonly string[]; exactQuality?: string } = {},
 ): number {
   const idSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
   let total = 0;
@@ -1471,6 +1471,7 @@ export function pantryCount(
     if (opts.homeOnly && x.origin !== 'home-grown' && x.origin !== 'ranch') continue;
     if (opts.edibleOnly && !isEdiblePantryItem(x)) continue;
     if (opts.resellableOnly && x.nonResellable) continue;
+    if (opts.exactQuality !== undefined && (x.quality ?? '') !== opts.exactQuality) continue;
     if (idSet && !idSet.has(x.itemId || inferIngredientId(x.name).itemId)) continue;
     if (x.qty > 0) total += x.qty;
   }
@@ -1748,7 +1749,12 @@ function parseChoiceQuery(raw: string): { head: string; quality?: OutputQualityI
 function resolveSlotChoice(req: RecipeIngredientNeed, index: number, choices?: Record<string, string>): string | undefined {
   if (!choices) return undefined;
   const direct = choices[String(req.label ?? '')] ?? choices[String(index)];
-  if (typeof direct === 'string' && direct.trim()) return direct;
+  if (typeof direct === 'string' && direct.trim()) {
+    const dv = direct.trim();
+    const dq = parseQualityToken(dv);
+    if (dq && req.anyOf.length === 1) return `${req.anyOf[0]}:${dv}`;
+    return direct;
+  }
   for (const [k, v] of Object.entries(choices)) {
     if (typeof v !== 'string' || !v.trim()) continue;
     const key = String(k).trim();
@@ -1757,8 +1763,11 @@ function resolveSlotChoice(req: RecipeIngredientNeed, index: number, choices?: R
     const val = v.trim();
     const q = parseQualityToken(val);
     if (q) return `${key}:${val}`;
-    // 避免重叠槽用 itemId 作键时误命中单候选固定槽
-    if (req.anyOf.length <= 1) continue;
+    const parsed = parseChoiceQuery(val);
+    // 带冒号（合法品质约束或非法后缀）必须原样交给 parseChoiceQuery，不能因单候选槽跳过
+    if (parsed.quality || parsed.badSuffix !== undefined) return val;
+    // 避免重叠槽用 itemId 作键时误命中单候选固定槽：仅当值是不带品质的另一个候选名才跳过
+    if (req.anyOf.length <= 1 && !resolveChoiceCandidate(val, req.anyOf) && inferIngredientId(val).matched) continue;
     return v;
   }
   return undefined;

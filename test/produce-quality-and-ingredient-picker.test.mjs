@@ -1299,3 +1299,230 @@ test('S2 边角收口：去掉不跨品质措辞、重叠槽 itemId 键不误命
     env.cleanup();
   }
 });
+
+// ===== 复验返修 B7–B9 补测 =====
+
+test('B7 候选 id 作键 + 单候选槽：带品质后缀的合法选料生效，非法后缀明确报错拒做', () => {
+  const eggRecipe = [{ label: '蛋', anyOf: ['egg'], qty: 1 }];
+  const makeEggPantry = () => {
+    const pantry = [];
+    addPantry(pantry, { itemId: 'egg', kind: 'egg_dairy', name: '鲜鸡蛋', qty: 1, freshVeg: true, origin: 'ranch', unitCost: 3, quality: 'common', qualityLabel: '普通' });
+    addPantry(pantry, { itemId: 'egg', kind: 'egg_dairy', name: '鲜鸡蛋', qty: 1, freshVeg: true, origin: 'ranch', unitCost: 3, quality: 'good', qualityLabel: '良品' });
+    return pantry;
+  };
+  for (const [choices, label] of [
+    [{ egg: 'egg:good' }, '候选id键 + egg:good'],
+    [{ egg: '鲜鸡蛋:良品' }, '候选id键 + 鲜鸡蛋:良品'],
+    [{ 蛋: 'egg:good' }, '槽label键对照 + egg:good'],
+  ]) {
+    const pantry = makeEggPantry();
+    const plan = planRecipeIngredientConsumption(pantry, eggRecipe, choices);
+    assert.equal(plan.ok, true, `${label} 应成单：${plan.reason}`);
+    const idx = plan.slots[0].takes[0].pantryIndex;
+    assert.equal(pantry[idx].quality, 'good', `${label} 必须扣 good 批次而非回落 common`);
+  }
+
+  const spinachRecipe = [{ label: '青菜', anyOf: ['spinach'], qty: 1 }];
+  const makeSpinachPantry = () => {
+    const pantry = [];
+    addPantry(pantry, { itemId: 'spinach', kind: 'veg', name: '鲜嫩菠菜', qty: 2, freshVeg: true, origin: 'home-grown', unitCost: 3, quality: 'common', qualityLabel: '普通' });
+    addPantry(pantry, { itemId: 'spinach', kind: 'veg', name: '鲜嫩菠菜', qty: 2, freshVeg: true, origin: 'home-grown', unitCost: 3, quality: 'good', qualityLabel: '良品' });
+    return pantry;
+  };
+  for (const [choices, label] of [
+    [{ spinach: '鲜嫩菠菜:超品' }, '候选id键 + 非法后缀'],
+    [{ 青菜: '鲜嫩菠菜:超品' }, '槽label键对照 + 非法后缀'],
+  ]) {
+    const pantry = makeSpinachPantry();
+    const before = structuredClone(pantry);
+    const plan = planRecipeIngredientConsumption(pantry, spinachRecipe, choices);
+    assert.equal(plan.ok, false, `${label} 必须明确报错拒做`);
+    assert.match(plan.reason, /超品|品质/, `${label} 需指出非法品质后缀：${plan.reason}`);
+    assert.deepEqual(pantry, before, `${label} 拒做零扣料`);
+  }
+  {
+    const pantry = makeSpinachPantry();
+    const plan = planRecipeIngredientConsumption(pantry, spinachRecipe, { spinach: 'spinach:good' });
+    assert.equal(plan.ok, true, `候选id键 + spinach:good 应成单：${plan.reason}`);
+    const idx = plan.slots[0].takes[0].pantryIndex;
+    assert.equal(pantry[idx].quality, 'good', '必须扣 good 批次');
+    const applied = applyPlannedPantryConsumption(pantry, plan);
+    assert.equal(applied.consumed, 1);
+    assert.equal(applied.consumedDetails[0].quality, 'good');
+    assert.equal(pantry.find((p) => p.quality === 'common')?.qty, 2, 'common 批次未动');
+    assert.equal(pantry.find((p) => p.quality === 'good')?.qty, 1, 'good 批次扣 1');
+  }
+});
+
+test('B7 参数化 ingredientChoices：键形态（label/下标/候选id）× 值形态（裸id/中文名/裸品质词/id:品质/中文名:品质/非法后缀）', () => {
+  const ingredients = [{ label: '蛋', anyOf: ['egg'], qty: 1 }];
+  const keys = [['label', '蛋'], ['index', '0'], ['candidateId', 'egg']];
+  const values = [
+    ['裸id', 'egg', { ok: true, quality: 'common' }],
+    ['中文名', '鲜鸡蛋', { ok: true, quality: 'common' }],
+    ['裸品质词', '良品', { ok: true, quality: 'good' }],
+    ['id:品质', 'egg:good', { ok: true, quality: 'good' }],
+    ['中文名:品质', '鲜鸡蛋:良品', { ok: true, quality: 'good' }],
+    ['非法后缀', '鲜鸡蛋:超品', { ok: false }],
+    ['非法后缀(id)', 'egg:超品', { ok: false }],
+  ];
+  for (const [keyLabel, key] of keys) {
+    for (const [valLabel, val, exp] of values) {
+      const pantry = [];
+      addPantry(pantry, { itemId: 'egg', kind: 'egg_dairy', name: '鲜鸡蛋', qty: 1, freshVeg: true, origin: 'ranch', unitCost: 3, quality: 'common', qualityLabel: '普通' });
+      addPantry(pantry, { itemId: 'egg', kind: 'egg_dairy', name: '鲜鸡蛋', qty: 1, freshVeg: true, origin: 'ranch', unitCost: 3, quality: 'good', qualityLabel: '良品' });
+      const before = structuredClone(pantry);
+      const plan = planRecipeIngredientConsumption(pantry, ingredients, { [key]: val });
+      const tag = `${keyLabel}键=${key} × ${valLabel}=${val}`;
+      if (exp.ok) {
+        assert.equal(plan.ok, true, `${tag} 应成单：${plan.reason}`);
+        const idx = plan.slots[0].takes[0].pantryIndex;
+        assert.equal(pantry[idx].quality, exp.quality, `${tag} 应扣 ${exp.quality} 批次`);
+        const applied = applyPlannedPantryConsumption(pantry, plan);
+        assert.equal(applied.consumedDetails[0].quality, exp.quality, `${tag} 实扣品质一致`);
+      } else {
+        assert.equal(plan.ok, false, `${tag} 非法后缀必须拒做`);
+        assert.match(plan.reason, /超品|品质/, `${tag} 需报非法品质：${plan.reason}`);
+        assert.deepEqual(pantry, before, `${tag} 拒做零扣料`);
+      }
+    }
+  }
+});
+
+function makeTownEnv() {
+  const dir = mkdtempSync(join(tmpdir(), 'life-pq-town-'));
+  const state = { townStalls: [], cancelCalls: [] };
+  const realFetch = globalThis.fetch;
+  const json = (data) => new Response(JSON.stringify(data), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  });
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    const path = url.pathname;
+    const method = String(init.method || 'GET').toUpperCase();
+    if (path === '/town/stalls' && method === 'POST') {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      state.townStalls.push(body);
+      if (state.onTownStallPost) state.onTownStallPost(body);
+      return json({ ok: true, id: 'st-legacy-1', item: body.item, price: body.price, stock: body.stock });
+    }
+    if (path === '/town/stalls/cancel' && method === 'POST') {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      state.cancelCalls.push(body);
+      return json({ ok: true });
+    }
+    if (path === '/town/stalls') return json({ ok: true, stalls: [], bulletin: '' });
+    return json({ ok: true });
+  };
+  const world = new LifeWorld({
+    cfg: {
+      ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin',
+      hubUrl: '', townUrl: 'https://town.test', dlcEstateEnabled: true,
+    },
+    dataDir: dir, botName: '测试鱼', now: () => t0,
+  });
+  syncDlcEstateToggle(world.state, true, t0);
+  world.state.money.ownCash = world.state.money.cash = 5000;
+  world.state.money.allowanceCash = 0;
+  world.state.vitals.energy = 100;
+  world.state.home.tier = 'new';
+  world.state.pantry = [];
+  const call = (toolName, args = {}) => world.tools().find((x) => x.name === toolName).handler(args);
+  const cleanup = () => {
+    globalThis.fetch = realFetch;
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return { world, state, call, cleanup };
+}
+
+test('B8 挂单 await 后按锁定品质复核：并发换掉锁定品质但总库存仍够时中止挂单并零扣料', async () => {
+  const env = makeTownEnv();
+  try {
+    addPantryItem(env.world.state.pantry, {
+      itemId: 'scallion', kind: 'herb', name: '香葱与罗勒', qty: 2, freshVeg: true,
+      origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString(), quality: 'good', qualityLabel: '良品',
+    });
+    env.state.onTownStallPost = () => {
+      const i = env.world.state.pantry.findIndex((p) => p.quality === 'good');
+      if (i >= 0) env.world.state.pantry.splice(i, 1);
+      env.world.state.pantry.push({
+        id: 'pan-concurrent-common', itemId: 'scallion', kind: 'herb', name: '香葱与罗勒', qty: 2,
+        freshVeg: true, origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString(),
+        quality: 'common', qualityLabel: '普通',
+      });
+    };
+    const energyBefore = env.world.state.vitals.energy;
+    const res = await env.call('life_stall', {
+      action: 'post', item: '香葱与罗勒', price: 8, stock: 2, category: 'produce', use_pantry: true,
+    });
+    assert.equal(/摊子挂上鱼市街|直接卖出/.test(res.text), false, `锁定品质不足不得挂单成交：${res.text}`);
+    assert.match(res.text, /中止|不足/, `应明确说明中止：${res.text}`);
+    const remaining = env.world.state.pantry.filter((p) => p.itemId === 'scallion');
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].quality, 'common');
+    assert.equal(remaining[0].qty, 2, '并发换入的 common 批次不得被扣');
+    assert.equal(env.world.state.stallRecords.length, 0, '不得写入摊位记录（不得记 usedPantry:2）');
+    assert.equal(env.world.state.vitals.energy, energyBefore, '中止不得扣精力');
+    assert.equal(env.state.cancelCalls.length, 1, '已发出的旧城挂单应撤回');
+    assert.equal(env.state.cancelCalls[0].id, 'st-legacy-1');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('B9 老档无品质 + 显式 good 并存：选老档批次上架扣老档且 sourceQuality 为空，面板不伪造 good', async () => {
+  for (const [q, label] of [['', '空串'], [undefined, '缺省']]) {
+    const env = makeHubEnv({ shops: [stubShop([])] });
+    try {
+      await openStubShop(env);
+      addPantryItem(env.world.state.pantry, {
+        itemId: 'tomato', kind: 'veg', name: '沙瓤西红柿', qty: 2, freshVeg: true,
+        origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString(),
+      });
+      addPantryItem(env.world.state.pantry, {
+        itemId: 'tomato', kind: 'veg', name: '沙瓤西红柿', qty: 2, freshVeg: true,
+        origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString(),
+        quality: 'good', qualityLabel: '良品',
+      });
+      const shop = { op: 'item', item_kind: 'produce', stock: 2, ...(q !== undefined ? { quality: q } : {}) };
+      const r = await env.call('life_stall', { action: 'shop', item: '沙瓤西红柿', price: 8, shop });
+      assert.match(r.text, /摆进/, `${label} quality 应成功上架：${r.text}`);
+      assert.equal(env.state.itemPosts.length, 1, r.text);
+      const body = env.state.itemPosts[0].body;
+      assert.equal(body.meta?.sourceQuality, '', `${label} 老档批次 sourceQuality 必须为空串`);
+      assert.equal(marketQuality(body.quality), 'good', `${label} 老档展示品质走 capQualityByTier 兜底 good`);
+      assert.equal(env.world.state.pantry.find((p) => p.quality === 'good')?.qty, 2, `${label} 显式 good 批次必须保留`);
+      assert.equal(env.world.state.pantry.some((p) => p.quality === undefined), false, `${label} 老档批次应被扣空`);
+    } finally {
+      env.cleanup();
+    }
+  }
+  {
+    const env = makeHubEnv({ shops: [stubShop([])] });
+    try {
+      await openStubShop(env);
+      addPantryItem(env.world.state.pantry, {
+        itemId: 'tomato', kind: 'veg', name: '沙瓤西红柿', qty: 2, freshVeg: true,
+        origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString(),
+      });
+      addPantryItem(env.world.state.pantry, {
+        itemId: 'tomato', kind: 'veg', name: '沙瓤西红柿', qty: 2, freshVeg: true,
+        origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString(),
+        quality: 'good', qualityLabel: '良品',
+      });
+      const r = await env.call('life_stall', {
+        action: 'shop', item: '沙瓤西红柿', price: 8, stock: 2,
+        shop: { op: 'item', item_kind: 'produce', quality: 'good' },
+      });
+      assert.match(r.text, /摆进/, r.text);
+      const body = env.state.itemPosts[0].body;
+      assert.equal(body.meta?.sourceQuality, 'good', '显式 quality=good 仍选显式 good 批次');
+      assert.equal(env.world.state.pantry.find((p) => p.quality === undefined)?.qty, 2, '老档批次保留');
+    } finally {
+      env.cleanup();
+    }
+  }
+  const panel = readFileSync(new URL('../web/panel-3.2.0.js', import.meta.url), 'utf8');
+  assert.equal(panel.includes("quality: p.quality || 'good'"), false, '面板不得把老档无品质行伪造为 good');
+  assert.ok(panel.includes("quality: p.quality || ''"), '面板老档行应传空品质由服务端兜底');
+});
