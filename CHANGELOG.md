@@ -285,7 +285,7 @@
   - 新增 `test/work-name-fuzzy.test.mjs` 5 条。
 - **修：离线补睡按她所在地的钟数夜**（`src/state.ts`、`src/bridge.ts`、`src/world.ts`）
   - 旧实现用 `getHours()` 读本机时区：她在伦敦时，北京 23:00–07:00 被当成她的夜，白补一整觉。
-  - 解析 `journey-public.json` 里一直存在、但生活层没读过的 `city.tz`；`journeyTzOffsetMin()` 算「她当地相对本机」的分钟差，由 `advance` 的 `tzOffsetMin` 传入。
+  - 解析 `journey-public.json` 里一直存在、但生活层没读过的 `city.timezone`（当时误记成 `city.tz`，单 28 修正）；`journeyTzOffsetMin()` 算「她当地相对本机」的分钟差，由 `advance` 的 `tzOffsetMin` 传入。
   - 偏移为 0 时与原行为逐位一致，国内用户无感。
 - **新：离线期间她自己到饭点吃饭**（`src/state.ts`）
   - 只在「主人真的离开 ≥4 小时」（`awayMs`）时生效：跨过**她当地**的 12:00 / 18:00、醒着、按衰减估到会饿、手上有钱，就吃一顿。

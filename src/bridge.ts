@@ -47,7 +47,10 @@ export interface JourneyView {
   /** 城市 id。**`traveling` 时这是出发地**，不是她此刻所在。 */
   cityId: string;
   cityName: string;
-  /** 她所在城市的 IANA 时区（journey 快照里的 `city.tz`，如 `Europe/London`）。读不到就是空串。 */
+  /**
+   * 她所在城市的 IANA 时区（journey 真实快照里的 `city.timezone`，如 `Europe/London`；
+   * 老夹具/旧桥可能写 `city.tz`，仅作兜底）。读不到就是空串。
+   */
   cityTz: string;
   /** journey 那边的「现在」。倍速下和真实时间不一样。 */
   worldNow: string;
@@ -198,7 +201,11 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     : '';
   const cityId = typeof raw.city?.id === 'string' ? raw.city.id : '';
   const cityName = typeof raw.city?.name === 'string' ? raw.city.name : '';
-  const cityTz = typeof raw.city?.tz === 'string' ? raw.city.tz : '';
+  const cityTz = typeof raw.city?.timezone === 'string' && raw.city.timezone.trim()
+    ? raw.city.timezone.trim()
+    : typeof raw.city?.tz === 'string'
+      ? raw.city.tz.trim()
+      : '';
   const worldNow = typeof raw.clock?.worldNow === 'string' ? raw.clock.worldNow : '';
   const speed = Number(raw.clock?.speed) || 1;
   const toName = phase === 'traveling' && typeof raw.leg?.toName === 'string' ? raw.leg.toName : '';
@@ -729,7 +736,7 @@ export function dayPartOfHour(hour: number): DayPart {
   if (h < 11) return 'morning';
   if (h < 14) return 'noon';
   if (h < 18) return 'afternoon';
-  if (h < 21) return 'evening';
+  if (h < 20) return 'evening';
   return 'night';
 }
 
@@ -748,14 +755,81 @@ export function herNow(j: JourneyView, real: Date = new Date()): Date {
 }
 
 /**
- * 某个 IANA 时区在 `at` 那一刻相对 UTC 的分钟偏移（东八区 = +480）。
- * 用内置 Intl，不引第三方时区表。
+ * 她的当地钟：把 `herNow` 的 UTC 瞬间按 `city.timezone` 求成目的地当地日期/钟点/时段。
+ *
+ * - 纯函数、走内置 `Intl` 时区库，**不依赖跑测机时区**；
+ * - 未装 journey / 断更 / 无有效时区时回退本机真实时间（`herNow` 已处理未装与断更）；
+ * - `tzOffsetMin` 是当地相对本机的分钟差（东正西负，如北京主机看 LA = -960），
+ *   回退本机时为 0。只用于人读钟点/提示，不改任何物理「本地自然日」记账。
  */
-export function tzOffsetMinutes(tz: string, at: Date = new Date()): number {
-  if (!tz) return 0;
+export interface HerLocalMoment {
+  dateKey: string;
+  hour: number;
+  minute: number;
+  dayPart: DayPart;
+  tzOffsetMin: number;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function hostLocalMoment(at: Date, tzOffsetMin: number): HerLocalMoment {
+  const hour = at.getHours();
+  const minute = at.getMinutes();
+  return {
+    dateKey: `${String(at.getFullYear()).padStart(4, '0')}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())}`,
+    hour,
+    minute,
+    dayPart: dayPartOfHour(hour),
+    tzOffsetMin,
+  };
+}
+
+export function herLocalMoment(j: JourneyView, real: Date = new Date()): HerLocalMoment {
+  const at = herNow(j, real);
+  const tz = j.installed && !j.clockStale ? (j.cityTz || '').trim() : '';
+  const offMin = journeyTzOffsetMin(j, at);
+  if (tz) {
+    try {
+      const dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        hourCycle: 'h23',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit',
+      });
+      const parts = dtf.formatToParts(at);
+      const num = (type: string) => Number(parts.find((x) => x.type === type)?.value);
+      const year = num('year'); const month = num('month'); const day = num('day');
+      const hour = num('hour'); const minute = num('minute');
+      if ([year, month, day, hour, minute].every(Number.isFinite)) {
+        const h = ((Math.floor(hour) % 24) + 24) % 24;
+        const m = ((Math.floor(minute) % 60) + 60) % 60;
+        return {
+          dateKey: `${String(year).padStart(4, '0')}-${pad2(month)}-${pad2(day)}`,
+          hour: h,
+          minute: m,
+          dayPart: dayPartOfHour(h),
+          tzOffsetMin: offMin,
+        };
+      }
+    } catch {
+      /* 老运行环境或非法 tz：回退本机。 */
+    }
+  }
+  return hostLocalMoment(at, tz ? offMin : 0);
+}
+
+/**
+ * 某个 IANA 时区在 `at` 那一刻相对 UTC 的分钟偏移（东八区 = +480）。
+ * 用内置 Intl，不引第三方时区表。非法/空时区返回 null（用于区分真正的 UTC+0）。
+ */
+function tzOffsetStrict(tz: string, at: Date): number | null {
+  const name = (tz || '').trim();
+  if (!name) return null;
   try {
     const dtf = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
+      timeZone: name,
       hourCycle: 'h23',
       year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', second: '2-digit',
@@ -763,26 +837,30 @@ export function tzOffsetMinutes(tz: string, at: Date = new Date()): number {
     const parts = dtf.formatToParts(at);
     const num = (type: string) => Number(parts.find((x) => x.type === type)?.value);
     const asUtc = Date.UTC(num('year'), num('month') - 1, num('day'), num('hour'), num('minute'), num('second'));
-    if (!Number.isFinite(asUtc)) return 0;
+    if (!Number.isFinite(asUtc)) return null;
     return Math.round((asUtc - at.getTime()) / 60_000);
   } catch {
-    /* 老运行环境或非法 tz：当作与本机同区，不报错。 */
-    return 0;
+    return null;
   }
 }
 
+export function tzOffsetMinutes(tz: string, at: Date = new Date()): number {
+  return tzOffsetStrict(tz, at) ?? 0;
+}
+
 /**
- * 她的当地钟相对**这台电脑**差多少分钟 —— 离线补睡按这个平移。
+ * 她的当地钟相对**这台电脑**差多少分钟 —— 离线补睡与显示层「时区差」都按这个。
  *
  * 2026-12-05：她在伦敦（UTC+0）、主人在北京（UTC+8）时，旧实现按北京钟数夜，
  * 把她的下午当深夜补，一夜的判定整体错八小时。
  * 拿不到城市时区（没装 journey / 老快照）就返回 0，与旧行为逐位一致。
+ * 注意：伦敦冬令时真实偏移就是 0，不能当成「没时区」；只有解析失败才回退 0。
  */
 export function journeyTzOffsetMin(j: JourneyView, at: Date = new Date()): number {
   /* 旅游关了 / 断更：不再锁死海外时区，按本机时区算（单 17 / 项 5）。 */
   if (!j.installed || j.clockStale) return 0;
-  const hers = tzOffsetMinutes(j.cityTz, at);
-  if (!hers) return 0;
+  const hers = tzOffsetStrict(j.cityTz, at);
+  if (hers === null) return 0;
   const here = -at.getTimezoneOffset();
   return hers - here;
 }

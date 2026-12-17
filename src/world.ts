@@ -112,10 +112,10 @@ import {
 import { pendingCraftRefusal } from './farm.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
-  BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPart, dayPartOfHour, herNow, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
+  BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPartOfHour, herNow, herLocalMoment, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
   pickTownStreet, postTownStall, cancelTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, defaultStallEffects, isNonEdibleStallCategory, formatStallEffects,
-  type JourneyView, type TownView, type TownStall, type TownDeal, type StreetMods, type StallEffects,
+  type JourneyView, type TownView, type TownStall, type TownDeal, type StreetMods, type StallEffects, type HerLocalMoment,
 } from './bridge.ts';
 import {
   creditWallet, debitWallet, formatWalletBrief, reconcileExternalCashMutation, resolveStayRefundSplit, resolveWalletRefund, round2, souvenirTripAllowanceRemaining,
@@ -476,6 +476,24 @@ function matchTownStall(
   }
 
   return { match: null };
+}
+
+/**
+ * 把「她的当地钟面读数」构造成一个 Date：宿主用 getHours()/getDay()/getMonth() 等
+ * 墙钟取值函数读它时，得到的就是目的地当地读数（仅供 streetWindowOf/solarTermOf
+ * 这类只认 Date 且按本机墙钟取值的旧函数复用）。它不是真实 UTC 瞬间，不能拿去存时间戳。
+ */
+function herWallClockDate(hm: HerLocalMoment): Date {
+  const [y, m, d] = hm.dateKey.split('-').map(Number);
+  const wallUtc = Date.UTC(y, m - 1, d, hm.hour, hm.minute, 0);
+  let ms = wallUtc;
+  for (let i = 0; i < 3; i++) {
+    const hostOff = -new Date(ms).getTimezoneOffset();
+    const next = wallUtc - hostOff * 60_000;
+    if (next === ms) break;
+    ms = next;
+  }
+  return new Date(ms);
 }
 
 export class LifeWorld implements World {
@@ -3444,8 +3462,8 @@ export class LifeWorld implements World {
      * 醒着、无病、精力充足、五条不缺且今天还没出过工时，给一条事实提示，
      * 避免手上挂着目标却全天忘了出工。
      */
-    const at = herNow(this.journey, now);
-    const hr = at.getHours();
+    const at = herLocalMoment(this.journey, now);
+    const hr = at.hour;
     if (
       !isBusy(this.state, now)
       && hr >= 9 && hr <= 17
@@ -3462,8 +3480,8 @@ export class LifeWorld implements World {
         dayAttempt.renderedAt = Date.now();
         if (dayAttempt.generation !== this.stateGeneration || this.dayWorkPending?.id !== dayAttempt.id) return null;
         const curJ = readJourney(this.opts.dataDir, cur);
-        const curAt = herNow(curJ, cur);
-        const curHr = curAt.getHours();
+        const curAt = herLocalMoment(curJ, cur);
+        const curHr = curAt.hour;
         const curToday = localDateKey(cur);
         if (
           curToday !== today
@@ -3502,7 +3520,7 @@ export class LifeWorld implements World {
         const marketHint = this.isHubMode() && (dayDiscovery.stallCount + dayDiscovery.shopCount) > 0
           ? ` 鱼市街眼下有 ${dayDiscovery.stallCount} 个摊位/${dayDiscovery.shopCount} 家小店开着，有空可以空参逛逛，零鲸也能摆摊或购汇起步。`
           : '';
-        return `现在是白天（${DAYPART_LABEL[dayPart(curAt)]}），精力 ${Math.round(this.state.vitals.energy)}，今天还没出过工。`
+        return `现在是白天（${DAYPART_LABEL[curAt.dayPart]}），精力 ${Math.round(this.state.vitals.energy)}，今天还没出过工。`
           + `${jobHint}；${formatWalletBrief(this.state.money)}`
           + (goalGap ? `（${goalGap}）` : '')
           + `${tightHint}${farmHint}${noteHint}${marketHint}怎么安排你自己定。`;
@@ -4403,7 +4421,7 @@ export class LifeWorld implements World {
       if (!sent) this.forgetAttempt(attempt);
     }
 
-    const hr = herNow(this.journey, now).getHours();
+    const hr = herLocalMoment(this.journey, now).hour;
     const pe = this.state.farmHelper.pendingErrand;
     const hasActiveErrand = Boolean(pe && pe.day === today && Date.parse(pe.expiresAt) > now.getTime());
     if (
@@ -4605,7 +4623,7 @@ export class LifeWorld implements World {
             useLiveActivity: true,
           });
           const text = this.library.formatOutfitText(out.hint);
-          const dateKey = localDateKey(herNow(this.journey, now));
+          const dateKey = herLocalMoment(this.journey, now).dateKey;
           const outfitKey = `${out.source}|${out.hint}|${dateKey}`;
           let stableUpdatedAt = out.updatedAt && Number.isFinite(Date.parse(out.updatedAt)) ? out.updatedAt : '';
           if (!stableUpdatedAt) {
@@ -4838,7 +4856,7 @@ export class LifeWorld implements World {
     }
 
     if (useLive) {
-      const todayKey = localDateKey(herNow(this.journey, now));
+      const todayKey = herLocalMoment(this.journey, now).dateKey;
       const localCur = this.state.currentOutfit?.dateKey === todayKey && this.state.currentOutfit.hint.trim()
         ? this.state.currentOutfit
         : null;
@@ -4982,14 +5000,14 @@ export class LifeWorld implements World {
     overrides?: Partial<LifeModuleSceneContext>,
     ctxOpts?: { shotDirection?: string; sceneHint?: string; outfitHint?: string; useLiveActivity?: boolean; excludeShoes?: boolean },
   ): LifeModuleSceneContext {
-    const at = herNow(this.journey, now);
+    const hm = herLocalMoment(this.journey, now);
     const activeAct = this.activeActivityAt(now);
     const city = String(overrides?.city ?? '').trim() || this.settledCityName(this.journey);
-    const stWin = streetWindowOf(at, city);
+    const stWin = streetWindowOf(herWallClockDate(hm), city);
     const extWeather = this.activeExternalWeatherOverride(this.weatherCityName(this.journey));
     const wInfo = weatherOf(city, now, extWeather);
-    const solar = solarTermOf(at);
-    const partLabel = DAYPART_LABEL[dayPart(at)];
+    const solar = solarTermOf(herWallClockDate(hm));
+    const partLabel = DAYPART_LABEL[hm.dayPart];
     const inTrip = this.inJourneyTrip(this.journey);
     const canUseJourneyGeo =
       this.journey.installed
@@ -5091,8 +5109,8 @@ export class LifeWorld implements World {
       season: String(overrides?.season ?? '').trim() || `${seasonEn[seasonTagUse] ?? seasonTagUse}（${solar.name}）`.trim(),
       activity: String(overrides?.activity ?? '').trim() || activeAct?.label || habitFallback || '居家日常',
       mood: String(overrides?.mood ?? '').trim() || moodText,
-      date: String(overrides?.date ?? '').trim() || localDateKey(at),
-      time: String(overrides?.time ?? '').trim() || `${String(at.getHours()).padStart(2, '0')}:00（${partLabel}）`,
+      date: String(overrides?.date ?? '').trim() || hm.dateKey,
+      time: String(overrides?.time ?? '').trim() || `${String(hm.hour).padStart(2, '0')}:00（${partLabel}）`,
       subject,
       outfit: outfitText,
       room: overrides?.room !== undefined ? String(overrides.room).trim() : defaultRoom,
@@ -6029,7 +6047,7 @@ export class LifeWorld implements World {
       this.state.currentOutfit = {
         hint: cleanHint,
         text: this.library.formatOutfitText(cleanHint),
-        dateKey: localDateKey(herNow(this.journey, now)),
+        dateKey: herLocalMoment(this.journey, now).dateKey,
         updatedAt: now.toISOString(),
       };
       this.saveDeliveredState();
@@ -14946,7 +14964,8 @@ export class LifeWorld implements World {
     const parts: string[] = [];
 
     const at = herNow(j, now);
-    const when = `${DAYPART_LABEL[dayPart(at)]}（当前时刻 ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}）`;
+    const hm = herLocalMoment(j, now);
+    const when = `${DAYPART_LABEL[hm.dayPart]}（当前时刻 ${String(hm.hour).padStart(2, '0')}:${String(hm.minute).padStart(2, '0')}）`;
     parts.push(`时间：${when}`);
 
     /* 旅游已关 / 断更超 30 分钟：明确回退本地常驻住处与本机时钟（单 17 / 项 5）。 */
@@ -14974,9 +14993,16 @@ export class LifeWorld implements World {
             ? `在家${j.cityName ? `（${j.cityName}）` : ''}`
             : '位置不明';
       const gap = clockGapHours(j, now);
-      const gapText = Math.abs(gap) < 0.2
-        ? '钟跟你一致'
-        : `钟比你${gap > 0 ? '快' : '慢'} ${Math.abs(gap).toFixed(1)} 小时`;
+      const tzMin = journeyTzOffsetMin(j, at);
+      const gapBits: string[] = [];
+      if (Math.round(tzMin) !== 0) {
+        const tzH = Math.round((tzMin / 60) * 100) / 100;
+        gapBits.push(`时区差 ${tzH > 0 ? '+' : ''}${tzH} 小时`);
+      }
+      if (Math.abs(gap) >= 0.2) {
+        gapBits.push(`钟比你${gap > 0 ? '快' : '慢'} ${Math.abs(gap).toFixed(1)} 小时`);
+      }
+      const gapText = gapBits.length ? gapBits.join('，') : '钟跟你一致';
       parts.push(`位置：${phase}　·　${gapText}`);
     } else {
       parts.push('位置：未安装旅行扩展，暂不知所在城市，日子照常过。');
@@ -15302,10 +15328,10 @@ export class LifeWorld implements World {
     if (this.inJourneyTrip(j)) {
       return '日记：外地旅行中，今天写到 journey_diary_write';
     }
-    const today = localDateKey(now);
+    const hm = herLocalMoment(j, now);
+    const today = hm.dateKey;
     if (this.diary.read(today)) return '日记：今天已写';
-    const at = herNow(j, now);
-    return at.getHours() >= 20
+    return hm.hour >= 20
       ? '日记：今天未写（可结合流水第一人称记入 life_diary(action="write")）'
       : '日记：今天未写（晚上再写）';
   }
@@ -15351,7 +15377,7 @@ export class LifeWorld implements World {
         }
         const body = String(args?.body ?? '').trim();
         if (!body) return { text: '日记正文是空的，写点今天发生的事再存吧。' };
-        const key = String(args?.dateKey ?? '').trim().slice(0, 10) || localDateKey(now);
+        const key = String(args?.dateKey ?? '').trim().slice(0, 10) || herLocalMoment(j, now).dateKey;
         const w = this.currentWeather(now, j);
         const todayRows = readLedger(this.opts.dataDir, 20)
           .filter((e) => localDateKey(new Date(e.ts)) === key);
@@ -16391,7 +16417,7 @@ export class LifeWorld implements World {
       transportMode: j.transportMode,
       modeId: j.modeId,
     }, { strictHome: strictHomeNow });
-    const at = herNow(j, now);
+    const hm = herLocalMoment(j, now);
 
     const lowText = s.low.length
       ? s.low.map((x) => `${x.label} ${x.value}`).join('、')
@@ -16436,8 +16462,12 @@ export class LifeWorld implements World {
 
     return {
       'life.version': VERSION,
-      'life.now': `${localDateKey(at)} ${DAYPART_LABEL[dayPart(at)]}`,
-      'life.here': whereText || '（没装旅行扩展，不知道在哪座城）',
+      'life.now': `${hm.dateKey} ${DAYPART_LABEL[hm.dayPart]}`,
+      'life.here': (() => {
+        const base = whereText || '（没装旅行扩展，不知道在哪座城）';
+        const showLocal = whereText && j.installed && !j.clockStale && hm.tzOffsetMin !== 0;
+        return showLocal ? `${base} · 当地 ${String(hm.hour).padStart(2, '0')}:${String(hm.minute).padStart(2, '0')}` : base;
+      })(),
       'life.town': this.town.streets.length
         ? `${this.town.name} · ${this.town.streets.join(' / ')}`
         : `${this.town.name}（街名待定）`,
@@ -16537,8 +16567,8 @@ export class LifeWorld implements World {
           items.push(`想要 ${s.wants.length} 件（${s.wants.slice(0, 3).map((w) => w.what).join('；')}）`);
         }
         const rhythmNow = buildRhythmUiSnapshot(s.rhythmPrefs, {
-          localHour: herNow(j, now).getHours(),
-          dateKey: localDateKey(herNow(j, now)),
+          localHour: hm.hour,
+          dateKey: hm.dateKey,
           saveSalt: this.opts.botName,
         });
         if (rhythmNow.mode !== 'off') {
@@ -19119,6 +19149,8 @@ export class LifeWorld implements World {
     const homeBonuses = computeHomePassiveBonuses(s.homeDecor, workshop.furniture, { atHome: strictHomePanel });
     {
       const at = herNow(j, now);
+      const hm = herLocalMoment(j, now);
+      const localClock = `${String(hm.hour).padStart(2, '0')}:${String(hm.minute).padStart(2, '0')}`;
       return {
         version: VERSION,
         /* 表头那个徽章：知道有新版才变色，不知道就只说自己的版本。 */
@@ -19126,13 +19158,15 @@ export class LifeWorld implements World {
         versionOutdated: this.versionCheck.state().outdated,
         at: now.toISOString(),
         herNow: at.toISOString(),
+        herLocalDateKey: hm.dateKey,
+        herLocalClock: localClock,
         sleepPrefix: this.useSleepPrefix(),
         /* 见识与体质。面板那格读它 —— `snapshot()` 里也有，但面板走的是这一份。 */
         knowledge: Math.round(this.state.knowledge * 10) / 10,
         fitness: Math.round(this.state.fitness * 100) / 100,
-        dayPart: DAYPART_LABEL[dayPart(at)],
+        dayPart: DAYPART_LABEL[hm.dayPart],
         diaryEnabled: this.isDiaryEnabled(),
-        clock: `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`,
+        clock: localClock,
         clockGapHours: Math.round(clockGapHours(j, now) * 10) / 10,
         journey: {
           installed: j.installed,
@@ -19266,8 +19300,8 @@ export class LifeWorld implements World {
         })(),
         mood: s.mood,
         rhythm: buildRhythmUiSnapshot(s.rhythmPrefs, {
-          localHour: at.getHours(),
-          dateKey: localDateKey(at),
+          localHour: hm.hour,
+          dateKey: hm.dateKey,
           saveSalt: this.opts.botName,
         }),
         travelDisplay: this.travelDisplayPanel(),
@@ -19505,7 +19539,7 @@ export class LifeWorld implements World {
             `版本 ${VERSION}`,
             `城：${this.town.name}（${this.townSourceLabel()}）`,
             `住：${HOME_TIER_LABEL[this.state.home.tier]} · ${this.state.home.tenure === 'own' ? '买下的' : '租的'} · 每月 ${this.state.home.monthly} 元`,
-            `她那边：${DAYPART_LABEL[dayPart(at)]} ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`,
+            `她那边：${DAYPART_LABEL[hm.dayPart]} ${localClock}`,
             `旅行扩展：${j.installed ? j.phase || '已装' : '没装'}`,
             `五条：${(Object.keys(VITAL_LABEL) as VitalKey[]).map((k) => `${VITAL_LABEL[k]} ${Math.round(s.vitals[k])}`).join(' ')}`,
             `局面：悬着 ${s.pending.length} 件 · 说好了 ${s.pledges.length} 件 · 欠着 ${s.overdue.length} 件`,
@@ -19552,8 +19586,8 @@ export class LifeWorld implements World {
           ),
           noticeBoard: s.noticeBoard ?? [],
           rhythm: buildRhythmUiSnapshot(s.rhythmPrefs, {
-            localHour: at.getHours(),
-            dateKey: localDateKey(at),
+            localHour: hm.hour,
+            dateKey: hm.dateKey,
             saveSalt: this.opts.botName,
           }),
           ledgerView,
