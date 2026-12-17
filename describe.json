@@ -68,6 +68,10 @@
               "cancel"
             ],
             "description": "动作 id（见 enum）。"
+          },
+          "dish": {
+            "type": "string",
+            "description": "可选具体菜名(feast/eat)"
           }
         }
       },
@@ -347,7 +351,7 @@
           },
           "shop": {
             "type": "object",
-            "description": "小店：op(open/status/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,item_id,unit_price,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。reprice 传 item_id + unit_price(1..999) 仅改单价不动库存。",
+            "description": "小店：op(open/status/mine/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig),shop_type,size_tier,item_kind,quality,status,shop_id,item_id,unit_price,gig_id,mode,genre,theme,fee_whale,rev_share_bps,min_music_level,seat_count。reprice 传 item_id + unit_price(1..999) 仅改单价不动库存。",
             "additionalProperties": true
           },
           "use_pantry": {

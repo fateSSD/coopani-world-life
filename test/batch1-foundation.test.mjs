@@ -128,7 +128,7 @@ test('2. main_meal 独立第 5 正餐槽位：与 4 个工坊 Buff 共存不互�
   // 写入 3 档宴席 main_meal（滋补炖煮族 · 臻品 96h）：共 5 个生效，不挤掉工坊槽
   const feastSpec = buildMainMealBuffSpec({
     recipeId: 'steamed_mandarin_fish',
-    name: '清蒸芦花肥鳜鱼',
+    name: '清蒸鲜肥鳜鱼',
     tier: 'feast',
     flavorFamily: 'nourishing_stew',
     quality: 'exquisite',
@@ -138,7 +138,7 @@ test('2. main_meal 独立第 5 正餐槽位：与 4 个工坊 Buff 共存不互�
   assert.equal(feastSpec.modifiers.sleepRegenBonus, 0.12);
 
   buffs = applyActiveItemBuff(buffs, {
-    buffId: feastSpec.buffId, itemId: 'steamed_mandarin_fish', itemName: '清蒸芦花肥鳜鱼',
+    buffId: feastSpec.buffId, itemId: 'steamed_mandarin_fish', itemName: '清蒸鲜肥鳜鱼',
     slot: MAIN_MEAL_SLOT, quality: 'exquisite', appliedAtMs: nowMs + 2000,
     expiresAtMs: nowMs + 2000 + feastSpec.durationHours * 3_600_000,
     modifiers: feastSpec.modifiers, summary: feastSpec.summary,
@@ -288,7 +288,7 @@ test('4. 主菜 Buff 强于饮品 + 常态回复坏心情 + 宴席大餐/feast �
   assert.ok(drinkSpec);
   const homeSpec = buildMainMealBuffSpec({ recipeId: 'egg_tomato_soup', name: '番茄鸡蛋汤', tier: 'home', flavorFamily: 'nourishing_stew', quality: 'fine' });
   const chefSpec = buildMainMealBuffSpec({ recipeId: 'tomato_beef_stew', name: '西红柿炖牛腩', tier: 'chef', flavorFamily: 'nourishing_stew', quality: 'fine' });
-  const feastSpec = buildMainMealBuffSpec({ recipeId: 'steamed_mandarin_fish', name: '清蒸芦花肥鳜鱼', tier: 'feast', flavorFamily: 'nourishing_stew', quality: 'fine' });
+  const feastSpec = buildMainMealBuffSpec({ recipeId: 'steamed_mandarin_fish', name: '清蒸鲜肥鳜鱼', tier: 'feast', flavorFamily: 'nourishing_stew', quality: 'fine' });
   assert.ok(homeSpec.durationHours < chefSpec.durationHours && chefSpec.durationHours < feastSpec.durationHours);
   assert.ok((homeSpec.modifiers.decayRelief ?? 0) > (drinkSpec.modifiers.decayRelief ?? 0));
   assert.ok((chefSpec.modifiers.decayRelief ?? 0) > (drinkSpec.modifiers.decayRelief ?? 0));
@@ -305,11 +305,11 @@ test('4. 主菜 Buff 强于饮品 + 常态回复坏心情 + 宴席大餐/feast �
     { id: 'bad-2', source: 'work', text: '赶工有点累', kind: 'bad', expiresAt: new Date(t0.getTime() + 2 * 3_600_000).toISOString() },
   ];
   sFeast.cookedDishes = [{
-    id: 'cd-feast', recipeId: 'steamed_mandarin_fish', name: '清蒸芦花肥鳜鱼', tier: 'feast',
+    id: 'cd-feast', recipeId: 'steamed_mandarin_fish', name: '清蒸鲜肥鳜鱼', tier: 'feast',
     quality: 'fine', qualityLabel: '精品', qty: 1, unitCost: 30, foodGain: 68, funGain: 22, energyGain: 6,
     cookedAt: t0.toISOString(),
   }];
-  const eatFeast = applyEatCookedDish(sFeast, '清蒸芦花肥鳜鱼', t0);
+  const eatFeast = applyEatCookedDish(sFeast, '清蒸鲜肥鳜鱼', t0);
   assert.equal(eatFeast.ok, true);
   assert.equal(eatFeast.clearedBadMood, '凑合一口，心里有点不是滋味');
   assert.match(eatFeast.moodHealNote || '', /大餐抚平坏心情.*驱散负面情绪/);

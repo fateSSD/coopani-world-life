@@ -701,6 +701,10 @@ export interface ActiveTask {
   mood?: { text: string; kind: 'good' | 'bad'; hours: number };
   /** 覆盖动作默认场景（例如旅途住店洗澡时为「酒店浴室」而非「家里浴室」）。 */
   scene?: string;
+  /** 动态场景道具/桌边物品（feast/eat 落具体菜名，读档保留）。 */
+  props?: string;
+  /** 动态具体菜名（feast/eat；优先于通用 props）。 */
+  dish?: string;
   /** 开吃时饱腹是否已近满格（>=98）；供 smoke 等满饱连吃场景区分提前收工语义。 */
   startedFull?: boolean;
   /** 起手已发放主菜 moodFacets 治愈，完成时跳过 actMoodFacetDelta 避免双算。 */
@@ -1822,6 +1826,74 @@ export const ACTS: Record<string, ActKind> = {
   cancel: mkAct('cancel', '停下来', 0, 0, {}),
 };
 
+/** 城市→菜系映射（常见城市别名；去「市」后匹配），用于 feast/eat 无 cityTag 时的第二档选菜。 */
+const CITY_CUISINE_MAP: Record<string, CuisineId> = {
+  成都: 'sichuan', 重庆: 'sichuan',
+  长沙: 'hunan',
+  广州: 'cantonese', 深圳: 'cantonese',
+  福州: 'fujian', 厦门: 'fujian',
+  南京: 'huaiyang', 苏州: 'huaiyang', 杭州: 'huaiyang', 扬州: 'huaiyang',
+  青岛: 'shandong', 济南: 'shandong',
+  东京: 'japanese', 大阪: 'japanese', 京都: 'japanese', 札幌: 'japanese', 福冈: 'japanese',
+  金泽: 'japanese', 广岛: 'japanese', 名古屋: 'japanese', 仙台: 'japanese',
+  首尔: 'korean', 釜山: 'korean',
+  巴黎: 'french',
+  罗马: 'italian', 米兰: 'italian',
+  曼谷: 'southeast_asian', 新加坡: 'southeast_asian',
+};
+
+/** 通用家常/招牌热菜池排除的甜品/凉果/甜饮类菜谱 id。 */
+const MEAL_GENERIC_EXCLUDED = new Set([
+  'chilled_melon_plate', 'strawberry_cream_cake', 'honey_stewed_pear',
+  'loquat_kumquat_brew', 'persimmon_osmanthus_tart', 'blueberry_goat_pancake',
+  'boiled_water_caltrop', 'fresh_soy_milk',
+]);
+
+/** 清洗动态菜名/道具文本：去换行与控制字符，按字（code point）限长。 */
+function cleanDynamicDishText(raw: unknown, maxChars: number): string {
+  const s = String(raw ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  return Array.from(s).slice(0, maxChars).join('').trim();
+}
+
+/**
+ * 按动作与城市/显式参数解析具体菜名。
+ * feast/eat：显式 dish 优先；否则按 当前城 cityTag 菜谱 → 城市菜系映射 DLC_CUISINE_RECIPES → 通用热菜池 依次抽取。
+ * 其它动作沿用 ACTS[kind].props。
+ */
+export function resolveMealDish(
+  kind: string,
+  cityName?: string,
+  requestedDish?: string,
+  rng: () => number = Math.random,
+): string | undefined {
+  if (kind !== 'feast' && kind !== 'eat') return ACTS[kind]?.props;
+  const explicit = cleanDynamicDishText(requestedDish, 24);
+  if (explicit) return explicit;
+  const city = String(cityName ?? '').trim().replace(/(?:特别行政区|自治州|地区|盟|市|省|区|县)$/u, '').trim();
+  const tiers = kind === 'feast' ? new Set(['chef', 'feast']) : new Set(['simple', 'chef']);
+  const pick = <T>(pool: readonly T[]): T | undefined => {
+    if (!pool.length) return undefined;
+    const r = Number(rng());
+    const i = Number.isFinite(r) ? Math.min(pool.length - 1, Math.max(0, Math.floor(r * pool.length))) : 0;
+    return pool[i];
+  };
+  if (city) {
+    const tagged = RECIPES.filter((r) => r.cityTag === city && tiers.has(r.tier));
+    const hit = pick(tagged);
+    if (hit) return hit.name;
+    const cuisine = CITY_CUISINE_MAP[city];
+    if (cuisine) {
+      const mapped = DLC_CUISINE_RECIPES.filter((r) => r.cuisineId === cuisine && tiers.has(r.tier));
+      const hit2 = pick(mapped) ?? pick(DLC_CUISINE_RECIPES.filter((r) => r.cuisineId === cuisine));
+      if (hit2) return hit2.name;
+    }
+  }
+  const generic = RECIPES.filter((r) => !r.cityTag && !MEAL_GENERIC_EXCLUDED.has(r.id) && tiers.has(r.tier));
+  const hit3 = pick(generic) ?? pick(RECIPES.filter((r) => !r.cityTag && !MEAL_GENERIC_EXCLUDED.has(r.id)));
+  return hit3?.name ?? '招牌热菜';
+}
+
 /* ------------------------------------------------------------------ */
 /* 默认状态                                                            */
 /* ------------------------------------------------------------------ */
@@ -2629,6 +2701,8 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
       : {}),
     mood: o.mood,
     ...(typeof o.scene === 'string' && o.scene ? { scene: o.scene } : {}),
+    ...(cleanDynamicDishText(o.props, 40) ? { props: cleanDynamicDishText(o.props, 40) } : {}),
+    ...(cleanDynamicDishText(o.dish, 40) ? { dish: cleanDynamicDishText(o.dish, 40) } : {}),
   };
 }
 
@@ -2780,6 +2854,9 @@ export interface CompletedTask {
   streakNotice?: string;
   certResult?: { cert: string; price: number; chance: number; passed: boolean; moodNote?: string };
   certRefunded?: { cert: string; price: number; reason: string };
+  /** 活动完成时带出的具体菜名/动态道具（供推送文案透出）。 */
+  dish?: string;
+  props?: string;
   courseResult?: { courseName: string; domain: KnowledgeDomain; completed: boolean; sessionsLeft: number; pointsGained: number };
   trainResult?: { name: string; domain: SkillDomain; price: number; domainExp: number; knowGain: number };
   visitResult?: { target: string; targetPetId?: string; street?: string; giftName?: string; isRealNeighbor?: boolean };
@@ -4458,7 +4535,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             const finalScene = actTask.scene ?? fallbackScene ?? actDef?.scene;
             completedScene = finalScene;
             const sceneBit = finalScene ? `在${finalScene}` : '';
-            const propBit = actDef?.props ? `（${actDef.props}）` : '';
+            const propText = actTask.dish || actTask.props || actDef?.props;
+            const propBit = propText ? `（${propText}）` : '';
             const craft = actTask.pendingCraft;
             const completion = craft && hi >= aUntil && !outOfCash ? finishPendingCraft(state, craft, endAt) : undefined;
             remember(
@@ -4466,7 +4544,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               completion ?? (outOfCash
                 ? `钱花光了，「${actTask.label}」只好先停下来。`
                 : autoFinishFull
-                  ? `「${actTask.label}」吃得饱饱的，顺手放下筷子收尾了。`
+                  ? `「${actTask.label}${propBit}」吃得饱饱的，顺手放下筷子收尾了。`
                   : `${sceneBit}${actTask.label}了${propBit}。`),
               endAt,
             );
@@ -4475,6 +4553,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             kind: 'act',
             id: actTask.id,
             label: actTask.label,
+            ...(actTask.dish ? { dish: actTask.dish } : {}),
+            ...(actTask.props ? { props: actTask.props } : {}),
             costPaid: totalPaid,
             ...(actTask.costPaidOwn ? { costPaidOwn: actTask.costPaidOwn } : {}),
             ...(actTask.costPaidAllowance ? { costPaidAllowance: actTask.costPaidAllowance } : {}),
@@ -5269,6 +5349,8 @@ export interface ActResult {
   /** cancel 不满 5 分钟误接停工时退还的垫资成本。 */
   workRefunded?: number;
   certRefunded?: { cert: string; price: number; reason: string };
+  /** 开始的活动若解析出具体菜名，透传给工具回执。 */
+  dish?: string;
 }
 
 export function isAsleep(state: LifeState, now: Date): boolean {
@@ -5357,6 +5439,8 @@ export interface ActJourneyContext {
   phase?: '' | 'home' | 'staying' | 'traveling';
   toName?: string;
   cityName?: string;
+  /** 调用方显式指定的菜名（feast/eat 生效）。 */
+  dish?: string;
   modeId?: string;
   seatId?: string;
   seat?: string;
@@ -6306,6 +6390,9 @@ export function applyAct(
   if (act.id === 'see_doctor') {
     state.clinicLastDay = localDateKey(now);
   }
+  const mealDish = (act.id === 'feast' || act.id === 'eat')
+    ? resolveMealDish(act.id, journey?.cityName, journey?.dish)
+    : undefined;
   state.activity = {
     kind: 'act',
     id: act.id,
@@ -6323,6 +6410,7 @@ export function applyAct(
     costPaidAllowance: 0,
     mood: act.mood,
     ...(sceneOverride ? { scene: sceneOverride } : {}),
+    ...(mealDish ? { dish: mealDish, props: mealDish } : {}),
     ...(state.vitals.food >= 98 ? { startedFull: true } : {}),
   };
   state.updatedAt = now.toISOString();
@@ -6334,6 +6422,7 @@ export function applyAct(
     cash: state.money.cash,
     started: true,
     minutes: act.minutes,
+    ...(mealDish ? { dish: mealDish } : {}),
   };
 }
 

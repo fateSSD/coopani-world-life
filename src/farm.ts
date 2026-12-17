@@ -923,8 +923,11 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
   for (const x of raw) {
     if (!x || typeof x !== 'object') continue;
     const o = x as Partial<CookedDishItem>;
-    const name = String(o.name ?? '').trim();
+    const rawName = String(o.name ?? '').trim();
     const recipeId = String(o.recipeId ?? '').trim();
+    const name = recipeId === 'steamed_mandarin_fish' && rawName === '清蒸芦花肥鳜鱼'
+      ? '清蒸鲜肥鳜鱼'
+      : rawName;
     const qty = Math.max(0, Math.round(Number(o.qty) || 0));
     if (!name || !recipeId || qty <= 0) continue;
     out.push({
