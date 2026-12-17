@@ -34,6 +34,7 @@
 import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { normWhale } from './whale.ts';
+import type { AdTargetKind, AdTier, ConsignmentStall } from './street-ads.ts';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
 import { type JobDef, findJob, mergeJobList, defaultJob, certOf, certPrepScore, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
@@ -781,6 +782,133 @@ export interface PendingHubVisit {
   reserved?: HubVisitGiftReservation;
 }
 
+/** 单 24：本城招贴投广的本地冻结预留单（先扣 ownCash 落盘，再携幂等键 POST）。 */
+export interface PendingAdPost {
+  hubUrl: string;
+  petId: string;
+  clientRequestId: string;
+  requestFingerprint?: string;
+  targetKind: AdTargetKind;
+  targetId: string;
+  tier: Exclude<AdTier, 'organic'>;
+  slogan: string;
+  townId?: string;
+  frozenOwnCash: number;
+  uncertain?: boolean;
+  createdAt: string;
+}
+
+export function normPendingAdPosts(raw: unknown): PendingAdPost[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PendingAdPost[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const o = x as Record<string, unknown>;
+    const hubUrl = typeof o.hubUrl === 'string' ? o.hubUrl.trim() : '';
+    const petId = typeof o.petId === 'string' ? o.petId.trim() : '';
+    const clientRequestId = typeof o.clientRequestId === 'string' ? o.clientRequestId.trim() : '';
+    if (!hubUrl || !petId || !clientRequestId || seen.has(clientRequestId)) continue;
+    const targetKind: AdTargetKind = o.targetKind === 'shop_item' ? 'shop_item' : 'listing';
+    const targetId = typeof o.targetId === 'string' ? o.targetId.trim() : '';
+    const tierRaw = String(o.tier ?? '');
+    const tier = tierRaw === 'chalkboard' || tierRaw === 'headline_local' || tierRaw === 'headline_global'
+      ? tierRaw as PendingAdPost['tier']
+      : null;
+    if (!targetId || !tier) continue;
+    const slogan = typeof o.slogan === 'string' ? o.slogan : '';
+    const frozenOwnCash = Math.max(0, Math.round((Number(o.frozenOwnCash) || 0) * 100) / 100);
+    const createdAt = typeof o.createdAt === 'string' ? o.createdAt : '';
+    seen.add(clientRequestId);
+    out.push({
+      hubUrl,
+      petId,
+      clientRequestId,
+      ...(typeof o.requestFingerprint === 'string' && o.requestFingerprint ? { requestFingerprint: o.requestFingerprint } : {}),
+      targetKind,
+      targetId,
+      tier,
+      slogan,
+      ...(typeof o.townId === 'string' && o.townId.trim() ? { townId: o.townId.trim() } : {}),
+      frozenOwnCash,
+      ...(o.uncertain === true ? { uncertain: true } : {}),
+      createdAt,
+    });
+  }
+  return out;
+}
+
+export function normConsignmentStalls(raw: unknown): ConsignmentStall[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ConsignmentStall[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const o = x as Record<string, unknown>;
+    const id = typeof o.id === 'string' ? o.id.trim() : '';
+    const itemName = typeof o.itemName === 'string' ? o.itemName.trim() : '';
+    if (!id || !itemName || seen.has(id)) continue;
+    const quality = typeof o.quality === 'string' && o.quality ? o.quality : 'good';
+    const unitPrice = Math.max(1, Math.round(Number(o.unitPrice) || 1));
+    const stock = Math.max(0, Math.round(Number(o.stock) || 0));
+    const coveredStock = Math.max(0, Math.round(Number(o.coveredStock ?? stock) || 0));
+    const refPrice = Math.max(1, Math.round(Number(o.refPrice) || 1));
+    const tierRaw = String(o.tier ?? 'organic');
+    const tier = (tierRaw === 'chalkboard' || tierRaw === 'headline_local' || tierRaw === 'headline_global')
+      ? tierRaw as AdTier
+      : 'organic' as AdTier;
+    const createdAt = typeof o.createdAt === 'string' && o.createdAt ? o.createdAt : new Date(0).toISOString();
+    const expiresAt = typeof o.expiresAt === 'string' && o.expiresAt ? o.expiresAt : createdAt;
+    const lastTickAtMs = Number.isFinite(Number(o.lastTickAtMs)) && Number(o.lastTickAtMs) > 0
+      ? Number(o.lastTickAtMs)
+      : (Number.isFinite(Date.parse(createdAt)) ? Date.parse(createdAt) : 0);
+    const settledKeys = Array.isArray(o.settledKeys)
+      ? Array.from(new Set(o.settledKeys.filter((k): k is string => typeof k === 'string' && k.length > 0)))
+      : [];
+    const stats: Record<string, number> = {};
+    if (o.stats && typeof o.stats === 'object' && !Array.isArray(o.stats)) {
+      for (const [k, v] of Object.entries(o.stats as Record<string, unknown>)) {
+        const n = Number(v);
+        if (k && Number.isFinite(n)) stats[k] = n;
+      }
+    }
+    seen.add(id);
+    out.push({
+      id,
+      adId: typeof o.adId === 'string' && o.adId.trim() ? o.adId.trim() : `organic:${id}`,
+      townId: typeof o.townId === 'string' ? o.townId.trim() : '',
+      ...(typeof o.sellerPetId === 'string' && o.sellerPetId ? { sellerPetId: o.sellerPetId } : {}),
+      itemName,
+      quality,
+      ...(typeof o.category === 'string' && o.category ? { category: o.category } : {}),
+      unitPrice,
+      stock,
+      coveredStock,
+      refPrice,
+      tier,
+      ...(typeof o.slogan === 'string' ? { slogan: o.slogan } : {}),
+      createdAt,
+      expiresAt,
+      ...(typeof o.adCreatedAt === 'string' && o.adCreatedAt ? { adCreatedAt: o.adCreatedAt } : {}),
+      ...(typeof o.adExpiresAt === 'string' && o.adExpiresAt ? { adExpiresAt: o.adExpiresAt } : {}),
+      adCoveredSoldTotal: Math.max(0, Math.round(Number(o.adCoveredSoldTotal) || 0)),
+      lastTickAtMs,
+      ...(typeof o.lastHourBucket === 'string' && o.lastHourBucket ? { lastHourBucket: o.lastHourBucket } : {}),
+      ...(settledKeys.length ? { settledKeys: settledKeys.slice(-500) } : {}),
+      ...(o.frozen === true ? { frozen: true } : {}),
+      ...(Number.isFinite(Number(o.clockSkewWarnCount)) && Number(o.clockSkewWarnCount) > 0
+        ? { clockSkewWarnCount: Math.round(Number(o.clockSkewWarnCount)) }
+        : {}),
+      ...(Object.keys(stats).length ? { stats } : {}),
+      ...(Number.isFinite(Number(o.listedAtMs)) ? { listedAtMs: Math.max(0, Math.round(Number(o.listedAtMs))) } : {}),
+      ...(Array.isArray(o.returnItems) ? { returnItems: o.returnItems } : {}),
+      ...(o.freshVeg === true ? { freshVeg: true } : {}),
+      ...(o.soldOffline === true ? { soldOffline: true } : {}),
+    });
+  }
+  return out;
+}
+
 export interface LifeState {
   version: number;
   /** 上一次推进的时刻。衰减的起点，**必须是真实时刻**。 */
@@ -947,6 +1075,12 @@ export interface LifeState {
   pendingHubVisits?: PendingHubVisit[];
   /** 挂摊先落盘预留、后发 POST 的待确认单；仅凭终态 cancel 回执转正或退货。 */
   pendingStallPosts?: PendingStallPost[];
+  /** 单 24：本城投广本地冻结预留单（先扣 ownCash 落盘再 POST，超时仅凭 Hub 终态对账）。 */
+  pendingAdPosts?: PendingAdPost[];
+  /** 单 24：单机寄售摊位（直卖与寄售严格互斥；按小时确定性泊松 NPC 转化）。 */
+  consignmentStalls?: ConsignmentStall[];
+  /** 单 24：街口招贴/临期熟客条推送日计与已推键（ad_board 日限 2 次；仅严格居家）。 */
+  adBoardPushLog?: { day: string; count: number; couponKeys?: string[] };
   /** 已收礼但尚未 claim 成功的 visitId；永不按数量淘汰，只有 claim 成功才移除。 */
   hubVisitsPendingClaim?: string[];
   /** 已确认领取的 visitId 本地快查缓存，滚动只留最近 200 条。 */
@@ -2056,6 +2190,9 @@ export function freshState(now: Date = new Date()): LifeState {
     visitLog: { date: '', count: 0, lastAt: '' },
     pendingHubVisits: [],
     pendingStallPosts: [],
+    pendingAdPosts: [],
+    consignmentStalls: [],
+    adBoardPushLog: { day: '', count: 0, couponKeys: [] },
     hubVisitsPendingClaim: [],
     hubVisitsClaimedIds: [],
     // 三态：undefined=未探测（默认首探一次），true=已部署，false=旧服无此路由。
@@ -2501,6 +2638,18 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     visitLog: normVisitLog,
     pendingHubVisits: normPendingHubVisits((s as Partial<LifeState>).pendingHubVisits),
     pendingStallPosts: normPendingStallPosts((s as Partial<LifeState>).pendingStallPosts),
+    pendingAdPosts: normPendingAdPosts((s as Partial<LifeState>).pendingAdPosts),
+    consignmentStalls: normConsignmentStalls((s as Partial<LifeState>).consignmentStalls),
+    adBoardPushLog: (() => {
+      const raw = (s as Partial<LifeState>).adBoardPushLog as Record<string, unknown> | undefined;
+      if (!raw || typeof raw !== 'object') return { day: '', count: 0, couponKeys: [] };
+      const day = typeof raw.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.day) ? raw.day : '';
+      const count = Math.max(0, Math.min(2, Math.round(Number(raw.count) || 0)));
+      const couponKeys = Array.isArray(raw.couponKeys)
+        ? Array.from(new Set(raw.couponKeys.filter((k): k is string => typeof k === 'string' && k.length > 0))).slice(-60)
+        : [];
+      return { day, count, couponKeys };
+    })(),
     hubVisitsPendingClaim: normVisitIds((s as Partial<LifeState>).hubVisitsPendingClaim),
     hubVisitsClaimedIds: normVisitIds((s as Partial<LifeState>).hubVisitsClaimedIds).slice(-200),
     ...((s as Partial<LifeState>).hubVisitsApiReady === true

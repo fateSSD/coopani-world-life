@@ -137,7 +137,9 @@ export interface WhaleState {
   // 本地只保留需要重放的请求，任何余额与定存信息均以 Hub 为准。
   pending?: { owner: string; key: string; path: string; body: Record<string, unknown> };
   purchase?: { owner: string; key: string; stallId: string; qty: number; currency?: MarketCurrency;
-    shopId?: string; reservedOwn?: number; makerName?: string; quality?: string };
+    shopId?: string; reservedOwn?: number; makerName?: string; quality?: string;
+    /** 单 24：带券购买挂起单持久化券号与来源招贴，重试复用同券同单。 */
+    couponId?: string; fromAdId?: string };
   shopRestock?: PendingShopRestock;
   shopRemove?: PendingShopRemove;
   shopGigCreate?: PendingShopGigCreate;
@@ -199,7 +201,9 @@ export function normWhale(raw: unknown): WhaleState | undefined {
   }
   const t = raw.purchase;
   if (record(t) && str(t.owner) && str(t.key) && str(t.stallId) && nat(t.qty) && t.qty >= 1 && t.qty <= 99) {
-    const common = { owner: t.owner, key: t.key, stallId: t.stallId, qty: t.qty };
+    const common = { owner: t.owner, key: t.key, stallId: t.stallId, qty: t.qty,
+      ...(typeof t.couponId === 'string' && t.couponId.trim() ? { couponId: t.couponId.trim() } : {}),
+      ...(typeof t.fromAdId === 'string' && t.fromAdId.trim() ? { fromAdId: t.fromAdId.trim() } : {}) };
     if (t.currency === 'legacy' && nat(t.reservedOwn) && t.reservedOwn > 0) {
       out.purchase = { ...common, currency: 'legacy', reservedOwn: t.reservedOwn,
         makerName: marketName(t.makerName), quality: marketQuality(t.quality) };

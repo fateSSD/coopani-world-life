@@ -2598,6 +2598,18 @@ const panels = {
             whoCard.append(el('p', 'lf-sec', `${routeTitle} · 还有 ${ow.leftMin} 分钟${ow.arriveAt ? ` · 预计 ${ow.arriveAt} 到` : ''}`));
           }
           whoCard.append(whoSubChips);
+          const adBoardNow = d.adBoard;
+          if (adBoardNow && typeof adBoardNow === 'object') {
+            const adSummary = el('div', 'lf-sec', `街口招贴与熟客条（只读）：${adBoardNow.summary || `招贴 ${(adBoardNow.ads || []).length} 张 · 熟客条 ${adBoardNow.couponCount ?? (adBoardNow.coupons || []).length} 张`}`);
+            whoCard.append(adSummary);
+            const adChips = el('div', 'lf-chips');
+            for (const a of (adBoardNow.ads || []).slice(0, 3)) {
+              adChips.append(el('span', 'lf-chip info', `${a.tier || '招贴'}·${a.itemName || ''}：店主手写牌面「${a.slogan || ''}」${a.circuitBroken ? '（溢价熔断）' : ''}`));
+            }
+            const couponCount = adBoardNow.couponCount ?? (Array.isArray(adBoardNow.coupons) ? adBoardNow.coupons.length : 0);
+            if (couponCount > 0) adChips.append(el('span', 'lf-chip good', `9 折熟客条余 ${couponCount} 张（随身上限 2）`));
+            if (adChips.children.length) whoCard.append(adChips);
+          }
 
           // 2) 基础需求与五维心情双联卡（只读）
           vitalsMoodCard.innerHTML = '';
@@ -4104,6 +4116,14 @@ const panels = {
           const stallCard = el('div', 'lf-card');
           const isMarketConnected = d.townConnected !== undefined ? Boolean(d.townConnected) : Boolean(d.hub && d.hub.enabled);
           stallCard.append(el('h3', null, isMarketConnected ? '鱼市街七大赛道摆摊与货品明细' : '单机集市直卖与七大赛道货品明细'));
+          if (d.adBoard && typeof d.adBoard === 'object') {
+            const ab = d.adBoard;
+            const adBox = el('div', 'lf-note');
+            const adsTxt = (ab.ads || []).slice(0, 4).map((a) => `[${a.tier || '招贴'}]${a.itemName || ''}·店主手写牌面「${a.slogan || ''}」`).join('；');
+            const cCnt = ab.couponCount ?? (Array.isArray(ab.coupons) ? ab.coupons.length : 0);
+            adBox.textContent = `招贴摘要（只读）：${ab.summary || ''}${adsTxt ? ` — ${adsTxt}` : ''}；9 折熟客条余 ${cCnt} 张。`;
+            stallCard.append(adBox);
+          }
           if (stallDraft.currency && stallDraft.currency !== quote?.currency) stallDraft.price = '';
           stallDraft.currency = quote?.currency;
           if (whaleMarket) {

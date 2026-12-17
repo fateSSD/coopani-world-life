@@ -153,6 +153,11 @@ export interface HubOrder {
   buyerNote: string;
   settledAt: string | null;
   createdAt: string;
+  couponApplied?: boolean;
+  couponId?: string;
+  originalUnitPrice?: number;
+  discountedUnit?: number;
+  nonResellable?: boolean;
 }
 
 export interface HubInboxEvent {
@@ -1360,7 +1365,7 @@ export async function hubTradeListing(
   hubUrl: string,
   token: string,
   listingId: string,
-  opts: { currency: MarketCurrency; qty?: number; note?: string; idempotencyKey: string; timeoutMs?: number },
+  opts: { currency: MarketCurrency; qty?: number; note?: string; idempotencyKey: string; timeoutMs?: number; couponId?: string },
 ): Promise<{
   ok: boolean;
   order?: {
@@ -1396,6 +1401,7 @@ export async function hubTradeListing(
       ...(opts.currency === 'whale' ? { payCurrency: 'whale' } : {}),
       qty: opts.qty ?? 1,
       note: opts.note ?? '',
+      ...(opts.couponId ? { couponId: opts.couponId } : {}),
     },
     timeoutMs: opts.timeoutMs ?? 4500,
   });
@@ -1948,6 +1954,11 @@ export interface HubShopVisitReceipt {
   stampCount: number;
   isRegular: boolean;
   meta?: Record<string, unknown>;
+  couponApplied?: boolean;
+  couponId?: string;
+  originalUnitPrice?: number;
+  discountedUnit?: number;
+  nonResellableCoupon?: boolean;
 }
 
 export async function hubUpsertFishShop(
@@ -2161,7 +2172,7 @@ export async function hubVisitFishShop(
   hubUrl: string,
   token: string,
   shopId: string,
-  payload: { itemId: string; qty: number; idempotencyKey: string },
+  payload: { itemId: string; qty: number; idempotencyKey: string; couponId?: string },
   timeoutMs = 5000,
 ): Promise<{ ok: boolean; uncertain?: boolean; errorCode?: string; reason?: string; receipt?: HubShopVisitReceipt }> {
   const res = await hubRequest<HubShopVisitReceipt>(
@@ -2171,7 +2182,7 @@ export async function hubVisitFishShop(
       method: 'POST',
       token,
       headers: { 'Idempotency-Key': payload.idempotencyKey },
-      body: { itemId: payload.itemId, qty: payload.qty },
+      body: { itemId: payload.itemId, qty: payload.qty, ...(payload.couponId ? { couponId: payload.couponId } : {}) },
       timeoutMs,
     },
   );
@@ -2196,6 +2207,279 @@ export async function hubVisitFishShop(
     return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '进店消费回执字段异常，已保留原单待核对，未发货未落账。' };
   }
   return { ok: true, receipt: res.data };
+}
+
+export interface HubAdCampaign {
+  id: string;
+  adId?: string;
+  townId: string;
+  scope: string;
+  tier: string;
+  marketWindowKey?: string;
+  targetKind: 'listing' | 'shop_item';
+  targetId: string;
+  sellerPetId?: string;
+  sellerName?: string;
+  itemTemplateId?: string;
+  itemName: string;
+  quality: string;
+  qualityLabel?: string;
+  slogan: string;
+  sloganAttribution?: string;
+  currency: string;
+  feePaid: number;
+  coveredStock: number;
+  coveredCap?: number;
+  adCoveredSoldTotal?: number;
+  initialListPrice?: number;
+  refPrice: number;
+  currentUnitPrice?: number;
+  currentStock?: number;
+  markup?: number;
+  markupPct?: number;
+  sameTrackListings?: number;
+  adDecay?: number;
+  priceWillingness?: number;
+  freshnessMultiplier?: number;
+  effectiveMultiplier?: number;
+  circuitBroken?: boolean;
+  meltdown?: boolean;
+  remainingMs?: number;
+  expiresAt: string;
+  createdAt?: string;
+  stats?: Record<string, unknown>;
+}
+
+export interface HubAdCoupon {
+  id: string;
+  couponId?: string;
+  townId: string;
+  targetKind: 'listing' | 'shop_item';
+  stallOrShopId: string;
+  sourceAdId: string;
+  discountRate: number;
+  maxEligibleMarkup: number;
+  dateKey: string;
+  grantedAt: string;
+  expiresAt: string;
+}
+
+export interface HubAdBoard {
+  capabilities?: { streetAds?: boolean; couponRedeem?: boolean };
+  townId?: string | null;
+  serverTime?: string;
+  ads: HubAdCampaign[];
+  coupons: HubAdCoupon[];
+}
+
+export async function hubGetAdBoard(
+  hubUrl: string,
+  token: string,
+  opts?: { townId?: string; timeoutMs?: number },
+): Promise<{ ok: boolean; board?: HubAdBoard; status?: number; errorCode?: string; reason?: string; missingRoute?: boolean }> {
+  const qs = opts?.townId ? `?town_id=${encodeURIComponent(opts.townId)}` : '';
+  const res = await hubRequest<HubAdBoard>(hubUrl, `/v1/ads/board${qs}`, {
+    token,
+    timeoutMs: opts?.timeoutMs ?? 4500,
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: res.errorCode,
+      reason: res.errorMessage,
+      missingRoute: res.status === 404,
+    };
+  }
+  const d = res.data;
+  return {
+    ok: true,
+    board: {
+      capabilities: d.capabilities && typeof d.capabilities === 'object'
+        ? { streetAds: d.capabilities.streetAds === true, couponRedeem: d.capabilities.couponRedeem === true }
+        : undefined,
+      townId: d.townId ?? null,
+      serverTime: typeof d.serverTime === 'string' ? d.serverTime : undefined,
+      ads: Array.isArray(d.ads) ? d.ads : [],
+      coupons: Array.isArray(d.coupons) ? d.coupons : [],
+    },
+  };
+}
+
+export async function hubCreateAdCampaign(
+  hubUrl: string,
+  token: string,
+  payload: {
+    clientRequestId: string;
+    targetKind: 'listing' | 'shop_item';
+    targetId: string;
+    tier: 'chalkboard' | 'headline_local' | 'headline_global';
+    slogan: string;
+    townId?: string;
+  },
+  timeoutMs = 6000,
+): Promise<{
+  ok: boolean;
+  campaign?: HubAdCampaign;
+  status?: number;
+  uncertain?: boolean;
+  errorCode?: string;
+  reason?: string;
+}> {
+  const res = await hubRequest<HubAdCampaign>(hubUrl, '/v1/ads/campaigns', {
+    method: 'POST',
+    token,
+    body: {
+      clientRequestId: payload.clientRequestId,
+      targetKind: payload.targetKind,
+      targetId: payload.targetId,
+      tier: payload.tier,
+      slogan: payload.slogan,
+      ...(payload.townId ? { townId: payload.townId } : {}),
+    },
+    timeoutMs,
+  });
+  if (!res.ok || !res.data) {
+    const st = Number(res.status ?? 0);
+    const code = String(res.errorCode ?? '');
+    // 明确业务 4xx（参数/无权限/冷却/席位/幂等冲突/余额不足）释放冻结；
+    // 超时/网络/5xx/401/429/403 鉴权类结果不确定，保留原键待终态对账。
+    const auth403 = st === 403 && (code === '' || code === 'ACCOUNT_BANNED' || code === 'RENAME_REQUIRED' || code === 'FORBIDDEN');
+    const uncertain = !st || (st >= 200 && st < 300) || st >= 500 || st === 408 || st === 401 || st === 429
+      || auth403 || code === 'RATE_LIMITED' || code === 'TIMEOUT' || code === 'NETWORK_ERROR';
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: res.errorCode,
+      reason: res.errorMessage || '投招贴没成功。',
+      uncertain,
+    };
+  }
+  const d = res.data;
+  if (typeof d.id !== 'string' || !d.id.trim()) {
+    return { ok: false, uncertain: true, errorCode: 'AD_RECEIPT_MISMATCH', reason: '投招贴回执缺少编号，已保留原单待对账。' };
+  }
+  return { ok: true, campaign: d };
+}
+
+export async function hubCancelAdRequest(
+  hubUrl: string,
+  token: string,
+  clientRequestId: string,
+  timeoutMs = 4500,
+): Promise<{
+  ok: boolean;
+  status?: 'committed' | 'cancelled';
+  ad?: HubAdCampaign;
+  campaign?: HubAdCampaign;
+  statusCode?: number;
+  errorCode?: string;
+  reason?: string;
+  missingRoute?: boolean;
+}> {
+  const res = await hubRequest<{ status?: string; ad?: HubAdCampaign; campaign?: HubAdCampaign }>(
+    hubUrl,
+    `/v1/ads/requests/${encodeURIComponent(clientRequestId)}/cancel`,
+    { method: 'POST', token, body: {}, timeoutMs },
+  );
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      statusCode: res.status,
+      errorCode: res.errorCode,
+      reason: res.errorMessage,
+      missingRoute: res.status === 404,
+    };
+  }
+  const st = res.data.status === 'committed' || res.data.status === 'cancelled' ? res.data.status : undefined;
+  if (!st) return { ok: false, statusCode: res.status, errorCode: 'AD_RECEIPT_MISMATCH', reason: '终态对账回执缺少 status。' };
+  return {
+    ok: true,
+    status: st,
+    ...(res.data.ad ? { ad: res.data.ad } : {}),
+    ...(res.data.campaign ? { campaign: res.data.campaign } : {}),
+  };
+}
+
+export async function hubAdTaste(
+  hubUrl: string,
+  token: string,
+  payload: { targetKind: 'listing' | 'shop_item'; targetId: string },
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  result?: {
+    id: string;
+    targetKind: 'listing' | 'shop_item';
+    targetId: string;
+    stallId?: string;
+    sellerPetId?: string;
+    townId?: string;
+    itemName: string;
+    quality: string;
+    qualityLabel?: string;
+    satietyGain: number;
+    cozyGain?: number;
+    energyDelta?: number;
+    effects?: { satiety?: number; cozy?: number; energy?: number };
+    dayKey?: string;
+    dailyCount?: number;
+    remainingDaily?: number;
+    cooldownHours?: number;
+    createdAt?: string;
+  };
+  status?: number;
+  uncertain?: boolean;
+  errorCode?: string;
+  reason?: string;
+}> {
+  const res = await hubRequest<any>(hubUrl, '/v1/ads/taste', {
+    method: 'POST',
+    token,
+    body: { targetKind: payload.targetKind, targetId: payload.targetId },
+    timeoutMs,
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: res.errorCode,
+      reason: res.errorMessage || '试吃没成功。',
+      uncertain: isUncertainHubFailure(res),
+    };
+  }
+  return { ok: true, result: res.data };
+}
+
+export async function hubClaimAdCoupon(
+  hubUrl: string,
+  token: string,
+  payload: { fromAdId: string },
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  coupon?: HubAdCoupon;
+  status?: number;
+  uncertain?: boolean;
+  errorCode?: string;
+  reason?: string;
+}> {
+  const res = await hubRequest<HubAdCoupon>(hubUrl, '/v1/ads/coupons/claim', {
+    method: 'POST',
+    token,
+    body: { fromAdId: payload.fromAdId },
+    timeoutMs,
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: res.errorCode,
+      reason: res.errorMessage || '领熟客条没成功。',
+      uncertain: isUncertainHubFailure(res),
+    };
+  }
+  return { ok: true, coupon: res.data };
 }
 
 export async function hubSettleFishShopNpc(
