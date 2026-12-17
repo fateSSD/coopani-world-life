@@ -123,12 +123,14 @@ test('life 正在读条或睡着时投 act:nap → rejected，activity 与五维
     { journey: { phase: 'traveling', modeId: 'car', toName: '西安', cityName: '兰州' } },
   );
   assert.equal(r1.settled[0].status, 'rejected');
+  assert.equal(r1.changed, true, '被拒票必须置 changed 让终态落盘');
   assert.ok(typeof r1.settled[0].reason === 'string' && r1.settled[0].reason.length > 0, '拒绝应带 reason');
   assert.match(r1.settled[0].reason, /正在|还有/, `原因应说明正忙：${r1.settled[0].reason}`);
   assert.equal(sAct.activity, actRef, 'activity 对象不应被替换');
   assert.deepEqual(sAct.activity, actSnap, 'activity 内容不变');
   assert.deepEqual(sAct.vitals, vitalsSnap, '五维不变');
-  assert.equal(sAct.spendApplied.includes('sp-nap-busy'), false, '被拒不污染已收表');
+  assert.equal(sAct.spendApplied.includes('sp-nap-busy'), true, '被拒票也要写入终态判重表');
+  assert.equal(sAct.spendApplied.filter((x) => x === 'sp-nap-busy').length, 1, '同 id 只记录一次');
 
   // 正在睡
   const sSleep = neutral(now);
@@ -142,10 +144,12 @@ test('life 正在读条或睡着时投 act:nap → rejected，activity 与五维
     { journey: { phase: 'traveling', modeId: 'car', toName: '西安', cityName: '兰州' } },
   );
   assert.equal(r2.settled[0].status, 'rejected');
+  assert.equal(r2.changed, true, '睡着被拒也要落终态');
   assert.match(r2.settled[0].reason, /在睡|醒/, `原因应说明在睡：${r2.settled[0].reason}`);
   assert.equal(sSleep.activity, null);
   assert.equal(sSleep.asleepFrom, now.toISOString());
   assert.deepEqual(sSleep.vitals, vitalsSleep);
+  assert.equal(sSleep.spendApplied.includes('sp-nap-asleep'), true, '睡着被拒票也应进入终态表');
 });
 
 test('applyAct(nap) 在途规则：motorcycle 放行，walk/bike/scooter 仍拒；car/bus 可 nap', () => {
@@ -238,6 +242,136 @@ test('旧流程回归：amount 扣款、refund 原路退回、vitalsDelta 瞬时
   // 无有效效果的 0 元条子仍 rejected
   const rBad = applySpend(s2, [{ id: 'sp-bad-old', amount: 0, note: '空条子' }], now);
   assert.equal(rBad.settled[0].status, 'rejected');
+});
+
+test('R1：忙时被拒票落终态，忙完后同 id 再投仍 rejected 不启动 nap', () => {
+  const now = L(2026, 11, 20, 14);
+  const s = neutral(now);
+  const started = applyAct(s, 'eat', now, { phase: 'staying' });
+  assert.equal(started.ok, true, `eat 应能启动：${started.reason}`);
+  const journey = { journey: { phase: 'traveling', modeId: 'car', toName: '西安', cityName: '兰州' } };
+  const ticket = [{ id: 'sp-late-1', amount: 0, note: '服务区小憩', act: 'nap' }];
+
+  const first = applySpend(s, ticket, new Date(now.getTime() + 5 * 60_000), journey);
+  assert.equal(first.settled[0].status, 'rejected');
+  assert.equal(first.changed, true, '忙时拒绝应写终态并置 changed');
+  assert.equal(s.spendApplied.includes('sp-late-1'), true, '被拒 id 应写入 spendApplied');
+  assert.equal(s.activity?.id, 'eat', '不打断当前活动');
+  const firstReason = first.settled[0].reason;
+
+  // eat 读条（40 分钟）结束，activity 清空
+  advance(s, new Date(now.getTime() + 45 * 60_000));
+  assert.equal(s.activity, null);
+  const vitalsAfterEat = { ...s.vitals };
+
+  // 同一 id 再投：必须仍为 rejected，不能顺手启动 60 分钟 nap
+  const second = applySpend(s, ticket, new Date(now.getTime() + 45 * 60_000), journey);
+  assert.equal(second.settled[0].status, 'rejected', '同 id 被拒后应保持 rejected 终态');
+  assert.equal(second.settled[0].reason, firstReason, '重投应回原拒绝原因');
+  assert.equal(second.changed, false, '终态已知不再置 changed');
+  assert.equal(s.activity, null, '不得启动 nap');
+  assert.deepEqual(s.vitals, vitalsAfterEat, '五维不变');
+  assert.equal(s.spendApplied.filter((x) => x === 'sp-late-1').length, 1);
+});
+
+test('R1：traveling walk 场景拒绝后，同 id 以 staying 再投仍 rejected 不启动', () => {
+  const now = L(2026, 11, 20, 14);
+  const s = neutral(now);
+  const ticket = [{ id: 'sp-late-2', amount: 0, note: '服务区小憩', act: 'nap' }];
+
+  const walking = applySpend(s, ticket, now, { journey: { phase: 'traveling', modeId: 'walk', toName: '西安', cityName: '兰州' } });
+  assert.equal(walking.settled[0].status, 'rejected');
+  assert.equal(walking.changed, true, '场景拒绝应落终态并置 changed');
+  assert.equal(s.spendApplied.includes('sp-late-2'), true);
+  assert.equal(s.activity, null);
+  const reason = walking.settled[0].reason;
+
+  const staying = applySpend(s, ticket, new Date(now.getTime() + 60_000), {
+    journey: { phase: 'staying', cityName: '西安', hotelTier: 'comfort' },
+  });
+  assert.equal(staying.settled[0].status, 'rejected', '同 id 不能因场景变化进而启动');
+  assert.equal(staying.settled[0].reason, reason);
+  assert.equal(staying.changed, false);
+  assert.equal(s.activity, null, '不得启动 nap');
+});
+
+test('R1：LifeWorld 结算被拒票后重复读到同票不置脏、不刷回执、不重复记 recentSettled', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-nap-rejected-settle-'));
+  const now = L(2026, 11, 20, 14);
+  try {
+    writeFileSync(join(dir, 'journey-public.json'), JSON.stringify({
+      schema: 'coopani-journey-public/v1',
+      updatedAt: now.toISOString(),
+      phase: 'traveling',
+      city: { id: 'lanzhou', name: '兰州', timezone: 'Asia/Shanghai' },
+      clock: { worldNow: now.toISOString(), speed: 1 },
+      leg: {
+        fromId: 'lanzhou', toId: 'xian',
+        fromName: '兰州', toName: '西安',
+        modeId: 'car',
+        departedAt: new Date(now.getTime() - 60 * 60_000).toISOString(),
+        arriveAt: new Date(now.getTime() + 6 * 3_600_000).toISOString(),
+      },
+    }), 'utf8');
+
+    let clock = now;
+    const w = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', townUrl: '' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => clock,
+    });
+    await w.start({
+      log: sleepSilent,
+      pushEvent: async (e) => ({ ...e, blobs: [] }),
+      store: {},
+      drainPendingEvents: async () => [],
+      broadcastState: () => {},
+    });
+    w.state.vitals = { food: 60, energy: 40, clean: 60, fun: 60, social: 60 };
+    w.state.activity = null;
+    const eatStarted = applyAct(w.state, 'eat', now, { phase: 'staying' });
+    assert.equal(eatStarted.ok, true, `eat 应能启动：${eatStarted.reason}`);
+
+    mkdirSync(join(dir, 'life-spend'), { recursive: true });
+    const ticketId = 'sp-late-settle-1';
+    writeFileSync(join(dir, 'life-spend', `${ticketId}.json`), JSON.stringify({
+      id: ticketId, at: now.toISOString(), amount: 0, note: '服务区小憩', act: 'nap',
+    }), 'utf8');
+
+    await w.tick();
+    assert.equal(w.state.activity?.id, 'eat', '忙时被拒不改 activity');
+    assert.equal(w.state.spendApplied.includes(ticketId), true, '首次拒绝写入终态表');
+    const settledPath = join(dir, 'life-spend-settled.json');
+    const settledRaw1 = readFileSync(settledPath, 'utf8');
+    const settledObj1 = JSON.parse(settledRaw1);
+    const hit1 = settledObj1.settled.filter((x) => x.id === ticketId);
+    assert.equal(hit1.length, 1);
+    assert.equal(hit1[0].status, 'rejected');
+    assert.equal(w.recentSettled.filter((x) => x.id === ticketId).length, 1);
+    assert.equal(readFileSync(join(dir, 'life-spend', `${ticketId}.json`), 'utf8').includes(ticketId), true, '票仍在目录里模拟 journey 尚未删除');
+
+    // 下一分钟票据仍未删（模拟 journey 尚未清理）：重复结算不应置脏、不应改写回执、不应重复追加 recentSettled
+    clock = new Date(now.getTime() + 60_000);
+    w.stateSaveDirty = false;
+    const second = w.settleSpendRequests(clock);
+    assert.equal(second, false, '已处理被拒票重读不应返回 true（否则 tick 每跳置脏）');
+    assert.equal(w.stateSaveDirty, false, 'stateSaveDirty 不得因同票置真');
+    assert.equal(readFileSync(settledPath, 'utf8'), settledRaw1, '回执文件不应重复改写');
+    assert.equal(w.recentSettled.filter((x) => x.id === ticketId).length, 1, 'recentSettled 不应反复追加同票');
+    assert.equal(w.state.activity?.id, 'eat');
+
+    // 再走一次 tick：回执条目不增长，activity 仍不是 nap
+    await w.tick();
+    const settledObj2 = JSON.parse(readFileSync(settledPath, 'utf8'));
+    assert.equal(settledObj2.settled.filter((x) => x.id === ticketId).length, 1);
+    assert.equal(w.recentSettled.filter((x) => x.id === ticketId).length, 1);
+    assert.equal(w.state.activity?.id, 'eat');
+
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('readSpendRequests 白名单解析 act；未知 act 仍 invalid；wash 票据在 applySpend 明确拒绝', () => {

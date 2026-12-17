@@ -1009,6 +1009,14 @@ export interface LifeState {
    */
   spendApplied: string[];
   /**
+   * 单 26 复验返修 R1：已被终态拒绝的外部票 id → 首次拒绝原因。
+   *
+   * `spendApplied` 记录“这张票处理过了”（含被拒），本表只给被拒票补回
+   * 稳定的 `rejected` 回执：同 id 再投仍回 rejected（原因不随倒计时重算），
+   * 不会因条件变化重新进入 `applyAct` 启动活动。
+   */
+  spendRejectedReasons?: Record<string, string>;
+  /**
    * 她睡着时跨过线、但没提的那几条（2026-11-17 修）。
    *
    * 原来睡着时 `crossed` 直接丢掉 —— 一句「半夜别吵她」的实现方式，
@@ -2570,6 +2578,15 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     goals: (goals.length === 0 || refillHome) ? [...goals, ...fallbackGoal()] : goals,
     nagged: (s.nagged && typeof s.nagged === 'object') ? s.nagged : {},
     spendApplied: arr(s.spendApplied).filter((x) => typeof x === 'string').slice(-120),
+    ...(() => {
+      const raw = s.spendRejectedReasons;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof k === 'string' && k && typeof v === 'string') out[k] = v;
+      }
+      return Object.keys(out).length ? { spendRejectedReasons: out } : {};
+    })(),
     deferred: arr<unknown>(s.deferred).filter((k): k is VitalKey => typeof k === 'string' && k in DECAY_PER_HOUR),
     deferredCritical: arr<unknown>(s.deferredCritical).filter((k): k is VitalKey => typeof k === 'string' && k in DECAY_PER_HOUR),
     deferredBottomed: arr<unknown>(s.deferredBottomed).filter((k): k is VitalKey => typeof k === 'string' && k in DECAY_PER_HOUR),
@@ -8206,8 +8223,13 @@ export function applySpend(
     const id = String(r?.id ?? '').trim();
     if (!id) continue;
     if (done.has(id)) {
-      /* 收过了 —— 仍然回 `applied`，让对面能删它那份文件。 */
-      settled.push({ id, status: 'applied' });
+      /* 收过了 —— 仍然回回执，让对面能删它那份文件；被拒票保持 rejected 终态。 */
+      const rejectedReason = state.spendRejectedReasons?.[id];
+      if (typeof rejectedReason === 'string') {
+        settled.push({ id, status: 'rejected', reason: rejectedReason });
+      } else {
+        settled.push({ id, status: 'applied' });
+      }
       continue;
     }
     const amount = Math.round(Number(r?.amount ?? 0));
@@ -8230,12 +8252,22 @@ export function applySpend(
         continue;
       }
       if (isBusy(state, now)) {
-        settled.push({ id, status: 'rejected', reason: busyRefusal(state, now, '小憩一会') });
+        const reason = busyRefusal(state, now, '小憩一会');
+        state.spendApplied.push(id);
+        (state.spendRejectedReasons ??= {})[id] = reason;
+        done.add(id);
+        settled.push({ id, status: 'rejected', reason });
+        changed = true;
         continue;
       }
       const ar = applyAct(state, 'nap', now, opts?.journey);
       if (!ar.ok) {
-        settled.push({ id, status: 'rejected', reason: ar.reason ?? '小憩一会没能开始。' });
+        const reason = ar.reason ?? '小憩一会没能开始。';
+        state.spendApplied.push(id);
+        (state.spendRejectedReasons ??= {})[id] = reason;
+        done.add(id);
+        settled.push({ id, status: 'rejected', reason });
+        changed = true;
         continue;
       }
       state.spendApplied.push(id);
@@ -8411,6 +8443,12 @@ export function applySpend(
   }
 
   state.spendApplied = state.spendApplied.slice(-120);
+  if (state.spendRejectedReasons) {
+    const kept = new Set(state.spendApplied);
+    for (const rid of Object.keys(state.spendRejectedReasons)) {
+      if (!kept.has(rid)) delete state.spendRejectedReasons[rid];
+    }
+  }
   if (changed && !Number.isFinite(Date.parse(state.updatedAt))) {
     state.updatedAt = now.toISOString();
   }

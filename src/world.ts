@@ -6352,13 +6352,16 @@ export class LifeWorld implements World {
       : undefined;
 
     if (legacy.length) {
+      const knownBefore = new Set(this.state.spendApplied);
       const { settled, changed } = applySpend(this.state, legacy, now, { strictHome: spendStrictHome, journey: spendJourney });
       if (changed) anyChanged = true;
+      /* 已经在判重表里的票（含终态被拒票）重读时仍写回执兜底，但不再算新结算/不置脏。 */
+      const freshSettled = settled.filter((s) => !knownBefore.has(s.id));
       const jLegacy = jSpend!;
       const legacyTripId = jLegacy.installed && (jLegacy.phase === 'staying' || jLegacy.phase === 'traveling')
         ? (jLegacy.tripId || jLegacy.cityId || jLegacy.cityName || jLegacy.toName || '')
         : '';
-      for (const s of settled) {
+      for (const s of freshSettled) {
         allSettled.push(s);
         if (s.status === 'applied') {
           const req = legacy.find((x) => x.id === s.id);
