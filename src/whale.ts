@@ -1,5 +1,5 @@
 import { pruneExpiredItemBuffs, type ActiveItemBuff } from './item-effects.ts';
-import { marketName, marketQuality, OUTPUT_QUALITY_META } from './town-life.ts';
+import { marketName, marketQuality, OUTPUT_QUALITY_META, type OutputQualityId } from './town-life.ts';
 import type { UiSlotCardPayload } from './ui-v2.ts';
 import type { HubInboxEvent } from './hub-client.ts';
 import { normWhaleLedgerRecord, type WhaleLedgerRecord } from './ledger.ts';
@@ -56,6 +56,8 @@ export interface ShopRestockRollbackPantry {
   freshVeg: boolean;
   unitCost: number;
   acquiredAt: string;
+  /** 实际消耗批次的原始品质；老无品质批次省略（不写 common）。 */
+  quality?: OutputQualityId;
 }
 
 export interface ShopRestockRollbackDish {
@@ -269,6 +271,8 @@ export function normWhale(raw: unknown): WhaleState | undefined {
             freshVeg: x.freshVeg,
             unitCost: x.unitCost,
             acquiredAt: x.acquiredAt,
+            ...(x.quality === 'common' || x.quality === 'good' || x.quality === 'fine' || x.quality === 'exquisite'
+              ? { quality: x.quality } : {}),
           }];
         });
       }

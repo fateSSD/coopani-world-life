@@ -55,7 +55,7 @@ import {
   advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
   applyMaintainEquip, applyBuySpecialty, applyUseSpecialty,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
-  beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, calcProfit20SellUnitPrice, solarTermOf,
+  beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, calcProfit20SellUnitPrice, solarTermOf,
   inferIngredientId, consumeCookedDish, cookedDishCount,
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, ranchPenView,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
@@ -167,17 +167,23 @@ const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.ur
  * 行商清仓专用快照：严格过滤禁售赠品（nonResellable），按 itemId||name 聚合可售数量，
  * 附 quoteNpcRawBuyback 六折报价。NPC 绝不能卖不可售赠品。
  */
-function buildNpcSellablePantry(pantry: readonly { itemId?: string; name: string; qty: number; unitCost?: number; nonResellable?: boolean }[] | undefined) {
-  const map = new Map<string, { itemId?: string; name: string; qty: number; unitCost: number }>();
+function buildNpcSellablePantry(pantry: readonly { itemId?: string; name: string; qty: number; unitCost?: number; nonResellable?: boolean; quality?: 'common' | 'good' | 'fine' | 'exquisite'; qualityLabel?: string }[] | undefined) {
+  const map = new Map<string, { itemId?: string; name: string; qty: number; unitCost: number; quality?: 'common' | 'good' | 'fine' | 'exquisite'; qualityLabel?: string }>();
   for (const p of pantry ?? []) {
     if (!(p.qty > 0) || p.nonResellable) continue;
-    const key = String(p.itemId || p.name);
+    const key = `${String(p.itemId || p.name)}|${p.quality ?? ''}`;
     const prev = map.get(key);
     if (prev) {
       prev.qty += p.qty;
       prev.unitCost = Math.max(prev.unitCost, Number(p.unitCost) || 0);
     } else {
-      map.set(key, { itemId: p.itemId || undefined, name: p.name, qty: p.qty, unitCost: Number(p.unitCost) || 0 });
+      map.set(key, {
+        itemId: p.itemId || undefined,
+        name: p.name,
+        qty: p.qty,
+        unitCost: Number(p.unitCost) || 0,
+        ...(p.quality ? { quality: p.quality, qualityLabel: p.qualityLabel ?? OUTPUT_QUALITY_META[p.quality].label } : {}),
+      });
     }
   }
   return Array.from(map.values()).map((row) => ({
@@ -185,6 +191,7 @@ function buildNpcSellablePantry(pantry: readonly { itemId?: string; name: string
     name: row.name,
     qty: row.qty,
     unitCost: row.unitCost,
+    ...(row.quality ? { quality: row.quality, qualityLabel: row.qualityLabel } : {}),
     quote: quoteNpcRawBuyback(row, row.qty),
   }));
 }
@@ -8877,6 +8884,7 @@ export class LifeWorld implements World {
       origin: 'home-grown' | 'ranch';
       unitCost: number;
       acquiredAt: string;
+      quality?: OutputQualityId;
     }): void => {
       const qty = Math.max(0, Math.round(opts.qty));
       if (qty <= 0 || !opts.name.trim()) return;
@@ -8891,7 +8899,8 @@ export class LifeWorld implements World {
         && x.origin === opts.origin
         && !x.nonResellable
         && !(x.fromSeller || '')
-        && Math.round(x.unitCost) === cost,
+        && Math.round(x.unitCost) === cost
+        && (x.quality ?? '') === (opts.quality ?? ''),
       );
       if (hit) {
         hit.qty += qty;
@@ -8907,6 +8916,7 @@ export class LifeWorld implements World {
         origin: opts.origin,
         unitCost: cost,
         acquiredAt: opts.acquiredAt,
+        ...(opts.quality ? { quality: opts.quality, qualityLabel: OUTPUT_QUALITY_META[opts.quality].label } : {}),
       });
     };
 
@@ -8954,6 +8964,8 @@ export class LifeWorld implements World {
         const origCost = typeof meta?.sourceUnitCost === 'number' && Number.isFinite(meta.sourceUnitCost) && meta.sourceUnitCost >= 0
           ? meta.sourceUnitCost
           : Math.max(1, Math.round((priceVal || 10) * 0.5));
+        const rawSourceQ = typeof meta?.sourceQuality === 'string' ? meta.sourceQuality : '';
+        const sourceQuality = isOutputQualityId(rawSourceQ) ? rawSourceQ : undefined;
         pushPantryBatch({
           ...(typeof meta?.itemId === 'string' && meta.itemId ? { itemId: meta.itemId } : {}),
           ...(typeof meta?.kind === 'string' && meta.kind ? { kind: meta.kind } : {}),
@@ -8963,6 +8975,7 @@ export class LifeWorld implements World {
           origin,
           unitCost: origCost,
           acquiredAt: now.toISOString(),
+          ...(sourceQuality ? { quality: sourceQuality } : {}),
         });
         return qty;
       } else if (kind === 'main_meal') {
@@ -9310,11 +9323,13 @@ export class LifeWorld implements World {
               const lockedOrigin = typeof existingItem.meta?.origin === 'string' ? existingItem.meta.origin : '';
               const hasLockedCost = typeof existingItem.meta?.sourceUnitCost === 'number' && Number.isFinite(existingItem.meta.sourceUnitCost);
               const lockedCost = hasLockedCost ? Math.round(Number(existingItem.meta!.sourceUnitCost)) : undefined;
+              const lockedSourceQuality = typeof existingItem.meta?.sourceQuality === 'string' ? existingItem.meta.sourceQuality : '';
               matchedPantry = pantryPool.filter((p) =>
                 (p.itemId || inferIngredientId(p.name).itemId) === lockedProdItemId
                 && p.name === lockedProdName
                 && (!lockedOrigin || p.origin === lockedOrigin)
-                && (lockedCost === undefined || Math.round(p.unitCost) === lockedCost),
+                && (lockedCost === undefined || Math.round(p.unitCost) === lockedCost)
+                && (p.quality ?? '') === lockedSourceQuality,
               );
             } else if (ing.matched) {
               matchedPantry = pantryPool.filter((p) => (p.itemId || inferIngredientId(p.name).itemId) === ing.itemId);
@@ -9336,7 +9351,7 @@ export class LifeWorld implements World {
             }
             const costGroups = new Map<string, typeof matchedPantry>();
             for (const p of matchedPantry) {
-              const ck = `${p.origin}|${Math.round(p.unitCost)}`;
+              const ck = `${p.origin}|${Math.round(p.unitCost)}|${p.quality ?? ''}`;
               const arr = costGroups.get(ck) ?? [];
               arr.push(p);
               costGroups.set(ck, arr);
@@ -9374,6 +9389,7 @@ export class LifeWorld implements World {
                 freshVeg: p.freshVeg,
                 unitCost: p.unitCost,
                 acquiredAt: p.acquiredAt,
+                ...(p.quality ? { quality: p.quality } : {}),
               });
             }
             itemMeta.origin = primaryP.origin;
@@ -9382,13 +9398,20 @@ export class LifeWorld implements World {
             itemMeta.freshVeg = primaryP.freshVeg;
             itemMeta.itemId = primaryP.itemId || inferIngredientId(primaryP.name).itemId;
             if (primaryP.kind) itemMeta.kind = primaryP.kind;
+            itemMeta.sourceQuality = primaryP.quality ?? '';
             this.state.pantry = (this.state.pantry ?? []).filter((p) => p.qty > 0);
             rb.pantry = pantryChunks;
             const core = this.state.coreProficiency ?? { agriExp: 0, ranchExp: 0, agriHours: 0, ranchHours: 0 };
             const maxLv = Math.max(computeCoreProficiencyLevel(core.agriExp).level, computeCoreProficiencyLevel(core.ranchExp).level);
-            resolvedClientQuality = existingItem && existingStock > 0
-              ? marketQuality(existingItem.quality)
-              : capQualityByTier(String(params.quality ?? 'good'), maxLv >= 4 ? 'fine' : 'good');
+            if (primaryP.quality !== undefined) {
+              resolvedClientQuality = primaryP.quality;
+            } else if (existingItem && existingStock > 0) {
+              resolvedClientQuality = marketQuality(existingItem.quality);
+            } else {
+              resolvedClientQuality = capQualityByTier(String(params.quality ?? 'good'), maxLv >= 4 ? 'fine' : 'good');
+            }
+            itemMeta.quality = resolvedClientQuality;
+            itemMeta.qualityLabel = OUTPUT_QUALITY_META[resolvedClientQuality].label;
           } else if (itemKind === 'main_meal') {
             const dishesPool = params.sourceMode === 'recipe' && !isCookedDishSlot
               ? []
@@ -10406,6 +10429,7 @@ export class LifeWorld implements World {
         let purchasedWb: WorkbenchRecipeDef | null = null;
         let resolvedRecipeForMeal: RecipeDef | null = null;
         let quality: OutputQualityId = 'good';
+        let boughtQualityExplicit: OutputQualityId | undefined;
         let orderId: string | undefined;
         let whaleBalance: number | undefined;
         /** 这一笔实际用哪种钱成交（按摊子自己的币种），不是全服币种。 */
@@ -10533,6 +10557,14 @@ export class LifeWorld implements World {
               price = trade.order.buyerTotal;
               seller = marketName(trade.order.makerName || match.seller);
               quality = marketQuality(trade.order.metaSnapshot?.quality ?? trade.order.quality ?? match.quality);
+              {
+                const snap = trade.order.metaSnapshot as Record<string, unknown> | undefined;
+                const hasSnapSrc = Boolean(snap && Object.prototype.hasOwnProperty.call(snap, 'sourceQuality'));
+                const rawSrcQ = hasSnapSrc ? snap?.sourceQuality : (snap?.quality ?? undefined);
+                boughtQualityExplicit = rawSrcQ === 'common' || rawSrcQ === 'good' || rawSrcQ === 'fine' || rawSrcQ === 'exquisite'
+                  ? rawSrcQ
+                  : undefined;
+              }
               orderId = stallCurrency === 'whale' ? trade.order.id : undefined;
               sellerTownName = match.townName || trade.order.sellerTownId;
               boughtRawEffects = Object.keys(trade.order.effectsSnapshot || {}).length ? trade.order.effectsSnapshot : match.effects;
@@ -10725,6 +10757,7 @@ export class LifeWorld implements World {
         } else if (isFreshVeg) {
           this.state.freshVegUntil = new Date(now.getTime() + 24 * 3_600_000).toISOString();
           const stockIntoPantry = quantity * (isRemote ? 2 : 1);
+          const boughtQuality = isRemote ? boughtQualityExplicit : undefined;
           this.state.pantry = addPantryItem(this.state.pantry, {
             name: item,
             qty: stockIntoPantry,
@@ -10734,6 +10767,7 @@ export class LifeWorld implements World {
             ...(isRemote ? { fromSeller: seller } : {}),
             ...(whaleTrade ? { nonResellable: true } : {}),
             acquiredAt: now.toISOString(),
+            ...(boughtQuality ? { quality: boughtQuality } : {}),
           });
         } else if (whaleTrade && resolvedRecipeForMeal) {
           const mealRes = applyMainMealEffectOnEat(this.state, {
@@ -11234,6 +11268,22 @@ export class LifeWorld implements World {
         if (!plan.ok) {
           return { text: plan.reason ?? '眼下摆不了这个摊子。' };
         }
+        const stallPantryOpts = (p: typeof plan) => ({
+          homeOnly: p.category === 'produce',
+          edibleOnly: p.pantryEdibleOnly ?? true,
+          resellableOnly: true,
+          ...(p.category === 'produce' && p.pantryIngredientIds?.length
+            ? { ingredientIds: p.pantryIngredientIds }
+            : p.pantryIngredientIds?.length
+              ? { preferIngredientIds: p.pantryIngredientIds }
+              : {}),
+        });
+        let stallPantryQuality: string | undefined;
+        if (plan.pantryUsed > 0) {
+          const sq = findStallSingleQuality(this.state.pantry, plan.pantryUsed, stallPantryOpts(plan));
+          if (!sq.ok) return { text: sq.reason };
+          stallPantryQuality = sq.qualityKey;
+        }
         if (isHub && plan.workOutputUsed && (!matchedWorkOut || plan.workOutputUsed !== stock
           || stock > matchedWorkOut.count || (preferWorkOutputId && preferWorkOutputId !== matchedWorkOut.id))) {
           return { text: '同一摊只挂同一批次、同一品质的手作，请分开上架。' };
@@ -11279,7 +11329,7 @@ export class LifeWorld implements World {
               freshVeg: plan.freshVeg,
               note,
               effects,
-              quality: plan.workOutputUsed && matchedWorkOut ? matchedWorkOut.quality : 'good',
+              quality: plan.workOutputUsed && matchedWorkOut ? matchedWorkOut.quality : (stallPantryQuality ?? 'good'),
               buffSlot: matchedWb?.effect?.buff?.slot,
               portable: matchedWb?.effect?.portable,
               boothTier: boothInfo.tier,
@@ -11462,15 +11512,12 @@ export class LifeWorld implements World {
           this.state.specialties = this.state.specialties.filter((s) => s.charges > 0);
         }
         if (plan.pantryUsed > 0) {
+          const sqNow = findStallSingleQuality(this.state.pantry, plan.pantryUsed, stallPantryOpts(plan));
+          if (!sqNow.ok) return { text: sqNow.reason };
+          stallPantryQuality = sqNow.qualityKey;
           const used = consumePantry(this.state.pantry, plan.pantryUsed, {
-            homeOnly: plan.category === 'produce',
-            edibleOnly: plan.pantryEdibleOnly ?? true,
-            resellableOnly: true,
-            ...(plan.category === 'produce' && plan.pantryIngredientIds?.length
-              ? { ingredientIds: plan.pantryIngredientIds }
-              : plan.pantryIngredientIds?.length
-                ? { preferIngredientIds: plan.pantryIngredientIds }
-                : {}),
+            ...stallPantryOpts(plan),
+            exactQuality: stallPantryQuality,
           });
           consumedSources.push(...used.sources);
           returnItems.push(...used.items);
@@ -12458,7 +12505,7 @@ export class LifeWorld implements World {
   private toolCook(): ToolDef {
     return {
       name: 'life_cook',
-      description: '下厨(cook)/热吃菜(eat_dish，独立主菜槽可叠饮品，大餐抚平坏心情)/七大工坊(workbench)/11菜系(browse)/设专精(specialize)/存自创配方(save_custom)；空参查菜单。',
+      description: '下厨(cook)/热吃菜(eat_dish，主菜槽可叠饮品)/工坊(workbench)/11菜系(browse)/设专精/自创配方；空参查菜单。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -12470,12 +12517,17 @@ export class LifeWorld implements World {
           },
           recipe: {
             type: 'string',
-            description: '配方id/名或respec新辅修菜系。',
+            description: '配方id/名或新辅修菜系。',
           },
           mode: {
             type: 'string',
             enum: ['eat', 'store', 'use', 'primary', 'secondary', 'respec'],
             description: '模式(eat/store/use或专精槽位)。',
+          },
+          ingredientChoices: {
+            type: 'object',
+            additionalProperties: { type: 'string' },
+            description: '多选一选料：键=槽label/下标/候选id，值=id/名[:品质]。',
           },
           dish: {
             type: 'string',
@@ -12506,6 +12558,41 @@ export class LifeWorld implements World {
         const cookWsCat = this.getWorkshopCatalog();
         const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, cookWsCat);
         const activeDishes = getActiveRecipePool(this.state, merged.dishes);
+        const _readIngredientChoices = (raw: unknown): Record<string, string> | undefined => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+          const out: Record<string, string> = {};
+          for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+            if (typeof v === 'string' && v.trim()) out[String(k).trim()] = v.trim();
+          }
+          return Object.keys(out).length ? out : undefined;
+        };
+        const _pantryQualityText = (): string => (this.state.pantry.length
+          ? this.state.pantry.map((p) => `${p.name}${p.quality ? `[${p.qualityLabel ?? OUTPUT_QUALITY_META[p.quality].label}]` : '[旧无品质]'}×${p.qty}`).join('、')
+          : '空着');
+        const _pantryQualitySummary = (): string => {
+          if (!this.state.pantry.length) return '储物篮分品质余量：空着。';
+          return `储物篮分品质余量：${_pantryQualityText()}。`;
+        };
+        const _multiCandidateText = (list: readonly RecipeDef[]): string => {
+          const seen = new Set<string>();
+          const parts: string[] = [];
+          for (const rc of list) {
+            for (const req of rc.ingredients) {
+              if (req.anyOf.length <= 1) continue;
+              const key = req.anyOf.join('|');
+              if (seen.has(key)) continue;
+              seen.add(key);
+              const stocks = req.anyOf.map((id) => {
+                const hits = this.state.pantry.filter((p) => p.qty > 0 && (p.itemId || inferIngredientId(p.name).itemId).toLowerCase() === id.toLowerCase());
+                const label = hits[0]?.name ?? id;
+                return `${label}×${hits.reduce((s, p) => s + p.qty, 0)}`;
+              });
+              parts.push(`${req.label}(${stocks.join('、')})`);
+            }
+          }
+          return parts.length ? `多选一候选库存：${parts.join('；')}。` : '';
+        };
+        const _ingredientChoices = _readIngredientChoices(args?.ingredientChoices);
 
         if (action === 'browse') {
           const catQ = String(args?.category ?? '').trim();
@@ -12563,9 +12650,7 @@ export class LifeWorld implements World {
           const ready = evals.filter((e) => e.canCook);
           const lockedReady = evals.filter((e) => !e.unlocked && e.missingLabels.length === 0);
           const wbReady = evaluateAllWorkbenchRecipes(this.state, merged.workbenches).filter((w) => w.canCraft);
-          const panTxt = this.state.pantry.length
-            ? this.state.pantry.map((p) => `${p.name}×${p.qty}`).join('、')
-            : '空着';
+          const panTxt = _pantryQualityText();
           const dishTxt = (this.state.cookedDishes ?? []).length
             ? (this.state.cookedDishes ?? []).map((d) => `${d.name}×${d.qty}`).join('、')
             : '暂无';
@@ -12581,8 +12666,10 @@ export class LifeWorld implements World {
             .slice(0, 6)
             .map((e) => `${e.recipe.name}(缺${e.missingLabels.join('、')})`)
             .join('；');
+          const candStr = _multiCandidateText(activeDishes);
           return {
-            text: `储物篮原料：${panTxt}。\n成品菜格：${dishTxt}（正餐主菜占独立第 5 槽可与饮品叠加；宴席大餐还可大幅回复坏心情并驱散负面情绪）。\n现在能开火做（共 ${evals.length} 道）：${readyStr}。`
+            text: `储物篮原料：${panTxt}。\n` + (candStr ? `${candStr}\n` : '')
+              + `成品菜格：${dishTxt}（正餐主菜占独立第 5 槽可与饮品叠加；宴席大餐还可大幅回复坏心情并驱散负面情绪）。\n现在能开火做（共 ${evals.length} 道）：${readyStr}。`
               + (lockedReady.length ? `\n材料齐但缺厨师资质：${lockedReady.map((e) => `${e.recipe.name}(${e.lockReason})`).join('、')}。` : '')
               + wbStr
               + (lackPreview ? `\n已解锁但缺料示例：${lackPreview}。` : ''),
@@ -12604,10 +12691,12 @@ export class LifeWorld implements World {
             const evals = evaluateAllWorkbenchRecipes(this.state, merged.workbenches);
             const ready = evals.filter((e) => e.canCraft);
             const other = evals.filter((e) => !e.canCraft).slice(0, 8);
+            const wbCandStr = _multiCandidateText(merged.workbenches as unknown as RecipeDef[]);
             return {
               text: `七大职业工坊配方（含工坊扩展共 ${merged.workbenches.length} 项）：`
                 + (ready.length ? `眼下可作 ${ready.map((e) => `${e.recipe.name}[${e.recipe.stationLabel}]`).join('、')}。` : '眼下缺料或资质，暂无可立刻开做的。')
-                + (other.length ? `\n示例与缺项：${other.map((e) => `${e.recipe.name}(${!e.unlocked ? e.lockReason : `缺${e.missingLabels.join('、')}`})`).join('；')}。` : ''),
+                + (other.length ? `\n示例与缺项：${other.map((e) => `${e.recipe.name}(${!e.unlocked ? e.lockReason : `缺${e.missingLabels.join('、')}`})`).join('；')}。` : '')
+                + `\n${_pantryQualitySummary()}` + (wbCandStr ? `\n${wbCandStr}` : ''),
             };
           }
           const buffs = this.currentTownBuffs();
@@ -12620,6 +12709,7 @@ export class LifeWorld implements World {
             luckBonus: Number(buffs.quality_luck_bonus) || 0,
             customWorkbench: merged.workbenches,
             extraFurniture: cookWsCat.furniture,
+            ingredientChoices: _ingredientChoices,
           });
           if (!wr.ok) return { text: wr.reason ?? '这次工作台制作没做成。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -12657,6 +12747,7 @@ export class LifeWorld implements World {
             luckBonus: Number(buffs.quality_luck_bonus) || 0,
             customRecipes: activeDishes,
             extraFurniture: cookWsCat.furniture,
+            ingredientChoices: _ingredientChoices,
           });
           if (!r.ok) return { text: r.reason ?? '这次没做成这道菜。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -15756,8 +15847,9 @@ export class LifeWorld implements World {
               qty: p.qty,
               origin: p.origin,
               unitCost: p.unitCost,
+              ...(p.quality ? { quality: p.quality, qualityLabel: p.qualityLabel ?? OUTPUT_QUALITY_META[p.quality].label } : {}),
               suggestedPrice: Math.max(8, Math.round(p.unitCost * 1.4)),
-              effectSummary: describeShopItemEffect({ itemName: p.name, itemKind: 'produce', quality: 'good' }, mergedMarket.workbenches),
+              effectSummary: describeShopItemEffect({ itemName: p.name, itemKind: 'produce', quality: p.quality ?? 'good' }, mergedMarket.workbenches),
               sourceMode: 'inventory' as const,
             })),
           craft: (this.state.workOutputs ?? [])

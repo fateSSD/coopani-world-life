@@ -11,7 +11,8 @@
  * 本模块只操作 LifeState 切片与注入的 HTTP / save 回调，便于独立测试。
  */
 import { randomUUID } from 'node:crypto';
-import { addPantryItem, addCookedDish, addSpecialtyItem } from './farm.js';
+import { addPantryItem, addCookedDish, addSpecialtyItem, isOutputQualityId } from './farm.js';
+import { OUTPUT_QUALITY_META, type OutputQualityId } from './town-life.js';
 import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.js';
 import {
   remember,
@@ -24,6 +25,9 @@ export interface HubVisitGift {
   name: string;
   qty: number;
   kind?: string;
+  /** 实际预留批次的精确品质；老无品质批次省略。 */
+  quality?: OutputQualityId;
+  qualityLabel?: string;
 }
 
 export interface HubUnclaimedVisit {
@@ -247,6 +251,7 @@ export function refundVisitGift(state: LifeState, reserved: HubVisitGiftReservat
         fromSeller: item.fromSeller,
         acquiredAt: now.toISOString(),
         ...(nonResellable ? { nonResellable: true } : {}),
+        ...(isOutputQualityId(item.quality) ? { quality: item.quality, qualityLabel: item.qualityLabel ?? OUTPUT_QUALITY_META[item.quality].label } : {}),
       });
     } else if (t.source === 'cooked') {
       state.cookedDishes = addCookedDish(state.cookedDishes ?? [], {
@@ -305,9 +310,20 @@ export function prepareHubVisit(
     restoreVisitState(state, snap);
     return { ok: false, reason: '伴手礼库存不足，未扣礼' };
   }
-  // 把实际预留的那一堆回写进 gift.kind，收礼方才能落回同类库存（cooked/specialty/pantry）。
+  // 把实际预留的那一堆回写进 gift.kind/quality，收礼方才能落回同类库存与原品质。
   const reservedKind = reserved.taken.find((t) => t.source !== 'pantry')?.source ?? 'pantry';
-  const gift = params.gift ? { ...params.gift, kind: params.gift.kind || reservedKind } : null;
+  const reservedQuality = reserved.taken
+    .map((t) => (t.item as { quality?: unknown }).quality)
+    .find((q): q is OutputQualityId => isOutputQualityId(q));
+  const gift = params.gift
+    ? {
+        ...params.gift,
+        kind: params.gift.kind || reservedKind,
+        ...(reservedQuality
+          ? { quality: reservedQuality, qualityLabel: OUTPUT_QUALITY_META[reservedQuality].label }
+          : {}),
+      }
+    : null;
   state.pendingHubVisits ??= [];
   state.pendingHubVisits.push({
     clientVisitId,
@@ -642,6 +658,8 @@ export async function receiveHubVisitGift(
   const giftName = String(opts.gift?.name ?? '').trim();
   const giftQty = Math.max(0, Math.round(Number(opts.gift?.qty) || 0));
   const giftKind = String(opts.gift?.kind ?? '').trim();
+  const rawGiftQ = (opts.gift as { quality?: unknown } | null | undefined)?.quality;
+  const giftQuality = isOutputQualityId(rawGiftQ) ? rawGiftQ : undefined;
   if (giftName && giftQty > 0) {
     if (giftKind === 'cooked') {
       state.cookedDishes = addCookedDish(state.cookedDishes ?? [], {
@@ -652,6 +670,7 @@ export async function receiveHubVisitGift(
         foodGain: 35,
         funGain: 6,
         tier: 'simple',
+        ...(giftQuality ? { quality: giftQuality, qualityLabel: OUTPUT_QUALITY_META[giftQuality].label } : {}),
         cookedAt: now.toISOString(),
         nonResellable: true,
       });
@@ -673,6 +692,7 @@ export async function receiveHubVisitGift(
         fromSeller: opts.visitorName || '同城街坊',
         acquiredAt: now.toISOString(),
         nonResellable: true,
+        ...(giftQuality ? { quality: giftQuality, qualityLabel: OUTPUT_QUALITY_META[giftQuality].label } : {}),
       });
     }
   }

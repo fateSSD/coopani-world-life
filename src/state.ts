@@ -91,13 +91,15 @@ import {
   freshFarm, normFarm, normPantry, normCookedDishes, addCookedDish, cookedDishCount, consumeCookedDish,
   normStallRecords, normSettledDeals,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
-  consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId,
+  consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, rollProduceQuality, findStallSingleQuality,
+  planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
   type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
-  type StallReturnItem,
+  type StallReturnItem, type ConsumedPantryDetail, type PantryConsumptionPlan, type PlannedPantryConsumption,
+  type FailedPantryPlan, type FailedPantryPlanCandidate, type RecipeIngredientNeed,
 } from './farm.ts';
 /** 摆摊来源快照（下架退货用）也从这个模块转出去，`world.ts` 不必再引 farm。 */
 export type { StallReturnItem } from './farm.ts';
@@ -120,7 +122,7 @@ import {
   findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
-  buildCareerOverview,
+  buildCareerOverview, calcIngredientQualityBonus, INGREDIENT_QUALITY_BONUS,
   type RecipeDef, type RecipeIngredientReq, type RecipeEvalResult, type CareerOverview, type UiWorkOutputItem,
   type WorkbenchStation, type WorkbenchRecipeDef, type WorkbenchEvalResult, type ItemUseMode,
 } from './recipes.ts';
@@ -222,7 +224,9 @@ export {
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_SIGNUP_FEE, LEASE_MONTHLY_RENT,
   SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
-  consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, addCookedDish, cookedDishCount, consumeCookedDish,
+  consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, rollProduceQuality, findStallSingleQuality,
+  planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
+  addCookedDish, cookedDishCount, consumeCookedDish,
   applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan,
@@ -239,7 +243,7 @@ export {
   findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi,
-  buildCareerOverview,
+  buildCareerOverview, calcIngredientQualityBonus, INGREDIENT_QUALITY_BONUS,
   ITEM_BUFF_SLOT_LABEL, ITEM_BUFF_STACK_LABEL, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
   applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, inferItemBuffStackKey, itemBuffSlotDisplayLabel, normActiveItemBuffs,
   pruneExpiredItemBuffs, resolveItemBuffDurationHours, resolveItemBuffStackKey, resolveJobOutputEffect, scaleItemMoodDelta,
@@ -2290,7 +2294,17 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       if (!cid || seen.has(cid)) continue;
       seen.add(cid);
       const gift = o.gift && typeof o.gift === 'object'
-        ? { name: String(o.gift.name ?? ''), qty: Math.max(0, Math.round(Number(o.gift.qty) || 0)), ...(o.gift.kind ? { kind: String(o.gift.kind) } : {}) }
+        ? {
+            name: String(o.gift.name ?? ''),
+            qty: Math.max(0, Math.round(Number(o.gift.qty) || 0)),
+            ...(o.gift.kind ? { kind: String(o.gift.kind) } : {}),
+            ...(isOutputQualityId((o.gift as { quality?: unknown }).quality)
+              ? { quality: (o.gift as { quality: 'common' | 'good' | 'fine' | 'exquisite' }).quality }
+              : {}),
+            ...(typeof (o.gift as { qualityLabel?: unknown }).qualityLabel === 'string' && (o.gift as { qualityLabel?: string }).qualityLabel
+              ? { qualityLabel: (o.gift as { qualityLabel: string }).qualityLabel }
+              : {}),
+          }
         : o.gift === null ? null : undefined;
       out.push({
         clientVisitId: cid,
@@ -3410,6 +3424,7 @@ export function returnStallUnsoldStock(
         acquiredAt: now.toISOString(),
         ...(it.fromSeller ? { fromSeller: it.fromSeller } : {}),
         ...(it.nonResellable ? { nonResellable: true } : {}),
+        ...(it.quality ? { quality: it.quality, qualityLabel: it.qualityLabel ?? OUTPUT_QUALITY_META[it.quality].label } : {}),
       });
       parts.push(`储物篮「${it.name}」×${take}`);
     } else if (it.kind === 'cooked') {

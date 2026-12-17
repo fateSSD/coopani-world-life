@@ -10,17 +10,45 @@ import {
   SEEDS,
   addCookedDish,
   addPantryItem,
+  applyPlannedPantryConsumption,
   consumeCookedDish,
   consumePantryByIngredient,
   inferIngredientId,
   pantryCountByIds,
+  planRecipeIngredientConsumption,
   registerStallCategoryCatalog,
+  type ConsumedPantryDetail,
   type CookedDishItem,
   type FarmHomeTier,
   type FarmPlot,
   type PantryItem,
   type StallCategory,
 } from './farm.ts';
+
+export const INGREDIENT_QUALITY_BONUS: Record<OutputQualityId, number> = {
+  common: 0,
+  good: 0.03,
+  fine: 0.07,
+  exquisite: 0.12,
+};
+
+/** 按实耗份数加权计算原料品质对成品高品概率的加成，单次上限 +0.12；undefined/common 严格 +0。 */
+export function calcIngredientQualityBonus(details: readonly ConsumedPantryDetail[] | undefined): number {
+  if (!details || !details.length) return 0;
+  let totalQty = 0;
+  let weighted = 0;
+  for (const d of details) {
+    const qty = Math.max(0, Number(d.qty) || 0);
+    if (qty <= 0) continue;
+    totalQty += qty;
+    weighted += qty * (INGREDIENT_QUALITY_BONUS[d.quality ?? 'common'] ?? 0);
+  }
+  if (totalQty <= 0) return 0;
+  return Math.round(Math.min(0.12, weighted / totalQty) * 10000) / 10000;
+}
+
+export { planRecipeIngredientConsumption, applyPlannedPantryConsumption };
+export type { ConsumedPantryDetail };
 import { ANIMALS } from './ranch.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, jobCycleSpecOf, normalizeCityName, type JobDef, type JobTier } from './jobs.ts';
@@ -640,6 +668,10 @@ export interface RecipeEvalResult {
     ok: boolean;
     /** 缺的时候去哪弄；不缺、或查不到来源时为空串。 */
     hint: string;
+    /** 多选一：各候选 itemId 的当前库存（只读展示）。 */
+    candidateStocks?: { itemId: string; name: string; qty: number }[];
+    /** 候选原料的分品质余量（只读展示：undefined 与 common 分列）。 */
+    qualityStocks?: { quality?: OutputQualityId; qualityLabel: string; qty: number }[];
   }[];
   missingLabels: string[];
 }
@@ -687,6 +719,34 @@ export function materialHint(anyOf: readonly string[]): string {
     return `种「${s.name}」· 种子 ¥${s.price} · 约 ${s.growHours} 小时成熟`;
   }
   return '';
+}
+
+function summarizeIngredientStocks(pantry: readonly PantryItem[] | undefined, anyOf: readonly string[]) {
+  const list = Array.isArray(pantry) ? pantry : [];
+  const lowSet = new Set(anyOf.map((id) => String(id || '').toLowerCase()));
+  const candidateStocks = anyOf.map((id) => {
+    const batches = list.filter((p) => p.qty > 0 && (p.itemId || inferIngredientId(p.name).itemId).toLowerCase() === id.toLowerCase());
+    return {
+      itemId: id,
+      name: batches[0]?.name ?? id,
+      qty: batches.reduce((s, p) => s + p.qty, 0),
+    };
+  });
+  const qMap = new Map<string, { quality?: OutputQualityId; qualityLabel: string; qty: number }>();
+  for (const p of list) {
+    if (p.qty <= 0) continue;
+    const id = (p.itemId || inferIngredientId(p.name).itemId).toLowerCase();
+    if (!lowSet.has(id)) continue;
+    const key = p.quality ?? '';
+    const cur = qMap.get(key);
+    if (cur) cur.qty += p.qty;
+    else qMap.set(key, {
+      ...(p.quality ? { quality: p.quality } : {}),
+      qualityLabel: p.quality ? OUTPUT_QUALITY_META[p.quality].label : '旧无品质',
+      qty: p.qty,
+    });
+  }
+  return { candidateStocks, qualityStocks: Array.from(qMap.values()) };
 }
 
 export function evaluateRecipe(
@@ -747,6 +807,7 @@ export function evaluateRecipe(
   const ingredients = recipe.ingredients.map((req) => {
     const have = pantryCountByIds(state.pantry, req.anyOf);
     const ok = have >= req.qty;
+    const stockDetail = summarizeIngredientStocks(state.pantry, req.anyOf);
     /* 只有缺的时候才去算来源 —— 不缺就不必查表，也不给面板塞无用字段。 */
     return {
       label: req.label,
@@ -755,6 +816,7 @@ export function evaluateRecipe(
       have,
       ok,
       hint: ok ? '' : materialHint(req.anyOf),
+      ...stockDetail,
     };
   });
   const missingLabels = ingredients.filter((i) => !i.ok).map((i) => `${i.label}（差 ${i.need - i.have}）`);
@@ -830,7 +892,7 @@ export function applyCookRecipe(
   recipeQuery: string,
   mode: 'eat' | 'store',
   now: Date,
-  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[] } = {},
+  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string> } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -889,11 +951,17 @@ export function applyCookRecipe(
   const usedSources: string[] = [];
   const refundItems: PantryItem[] = [];
   let unitCostSum = 0;
-  for (const req of recipe.ingredients) {
-    const res = consumePantryByIngredient(state.pantry, req.anyOf, req.qty, mode === 'store' ? refundItems : undefined);
-    usedSources.push(...res.sources);
-    unitCostSum += res.totalUnitCost;
+  const cookChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
+    ? opts.ingredientChoices
+    : undefined;
+  const cookPlan = planRecipeIngredientConsumption(state.pantry, recipe.ingredients, cookChoices);
+  if (!cookPlan.ok) {
+    return { ok: false, reason: cookPlan.reason, paid: 0, cash: state.money.cash, usedSources: [] };
   }
+  const cookApplied = applyPlannedPantryConsumption(state.pantry, cookPlan, mode === 'store' ? refundItems : undefined);
+  usedSources.push(...cookApplied.sources);
+  unitCostSum += cookApplied.totalUnitCost;
+  const ingQualityBonus = calcIngredientQualityBonus(cookApplied.consumedDetails);
 
   const cookExp = state.skills?.cooking ?? 0;
   const cookTrained = state.trained?.cooking ?? 0;
@@ -912,7 +980,7 @@ export function applyCookRecipe(
         trainedCount: cookTrained,
         moodPolarity: mp.polarity,
         moodQualityDelta: combinedQualDelta,
-        luckBonus: effLuck,
+        luckBonus: effLuck + ingQualityBonus,
       });
       const maxExq = Math.max(0, Math.round(cuiEval.maxExquisiteChance * 100));
       if (odds.exquisite > maxExq) {
@@ -932,7 +1000,7 @@ export function applyCookRecipe(
       trainedCount: cookTrained,
       moodPolarity: mp.polarity,
       moodQualityDelta: combinedQualDelta,
-      luckBonus: effLuck,
+      luckBonus: effLuck + ingQualityBonus,
       roll: opts.roll,
     });
   })();
@@ -2072,12 +2140,14 @@ export function evaluateWorkbenchRecipe(
 
   const ingredients = wb.ingredients.map((req) => {
     const have = pantryCountByIds(state.pantry, req.anyOf);
+    const stockDetail = summarizeIngredientStocks(state.pantry, req.anyOf);
     return {
       label: req.label,
       anyOf: req.anyOf,
       need: req.qty,
       have,
       ok: have >= req.qty,
+      ...stockDetail,
     };
   });
   const missingLabels = ingredients.filter((i) => !i.ok).map((i) => `${i.label}（差 ${i.need - i.have}）`);
@@ -2268,6 +2338,7 @@ export function applyWorkbenchCraft(
     roll?: number;
     customWorkbench?: readonly WorkbenchRecipeDef[];
     extraFurniture?: readonly HomeDecorItemDef[];
+    ingredientChoices?: Record<string, string>;
   } = {},
 ): {
   ok: boolean;
@@ -2318,10 +2389,16 @@ export function applyWorkbenchCraft(
 
   const usedSources: string[] = [];
   const refundItems: PantryItem[] = [];
-  for (const req of wb.ingredients) {
-    const res = consumePantryByIngredient(state.pantry, req.anyOf, req.qty, refundItems);
-    usedSources.push(...res.sources);
+  const wbChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
+    ? opts.ingredientChoices
+    : undefined;
+  const wbPlan = planRecipeIngredientConsumption(state.pantry, wb.ingredients, wbChoices);
+  if (!wbPlan.ok) {
+    return { ok: false, reason: wbPlan.reason, paid: 0, cash: state.money.cash, usedSources: [] };
   }
+  const wbApplied = applyPlannedPantryConsumption(state.pantry, wbPlan, refundItems);
+  usedSources.push(...wbApplied.sources);
+  const wbIngQualityBonus = calcIngredientQualityBonus(wbApplied.consumedDetails);
   debitWallet(state, { amount: matCost, scope: 'own_only' });
   state.vitals.energy = Math.max(0, state.vitals.energy - effEnergyCost);
 
@@ -2335,7 +2412,7 @@ export function applyWorkbenchCraft(
     trainedCount: Number(state.trained?.[wb.domain] ?? 0),
     moodPolarity: mp.polarity,
     moodQualityDelta: mp.craftQualityBonus,
-    luckBonus: (opts.luckBonus ?? 0) + passives.craftQualityBonus,
+    luckBonus: (opts.luckBonus ?? 0) + passives.craftQualityBonus + wbIngQualityBonus,
     roll: opts.roll,
   });
   const kd = knowledgeDomainForWorkbench(wb.station, wb.domain);
@@ -2828,7 +2905,7 @@ export interface CareerOverview {
     note: string;
     source?: string;
   }[];
-  pantrySummary: { itemId: string; name: string; qty: number; kind: string }[];
+  pantrySummary: { itemId: string; name: string; qty: number; kind: string; quality?: OutputQualityId; qualityLabel?: string }[];
   cookedDishes: CookedDishItem[];
   workOutputs: UiWorkOutputItem[];
   activeItemBuffs: Array<ActiveItemBuff & { remainingHours: number }>;
@@ -3088,14 +3165,22 @@ export function buildCareerOverview(
     remainingHours: Math.max(0.1, Math.round(((b.expiresAtMs - nowMs) / 3_600_000) * 10) / 10),
   }));
 
-  const pantryMap = new Map<string, { itemId: string; name: string; qty: number; kind: string }>();
+  const pantryMap = new Map<string, { itemId: string; name: string; qty: number; kind: string; quality?: OutputQualityId; qualityLabel?: string }>();
   for (const p of state.pantry) {
     if (p.qty <= 0) continue;
     const inf = inferIngredientId(p.name, p.itemId);
     const id = p.itemId || inf.itemId;
-    const cur = pantryMap.get(id);
+    // 老档无品质与显式 common 严格分列，不做合并洗档。
+    const key = `${id}|${p.quality ?? ''}`;
+    const cur = pantryMap.get(key);
     if (cur) cur.qty += p.qty;
-    else pantryMap.set(id, { itemId: id, name: p.name, qty: p.qty, kind: p.kind || inf.kind });
+    else pantryMap.set(key, {
+      itemId: id,
+      name: p.name,
+      qty: p.qty,
+      kind: p.kind || inf.kind,
+      ...(p.quality ? { quality: p.quality, qualityLabel: p.qualityLabel ?? OUTPUT_QUALITY_META[p.quality].label } : {}),
+    });
   }
 
   return {

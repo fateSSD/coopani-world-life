@@ -179,7 +179,7 @@
     },
     {
       "name": "life_cook",
-      "description": "下厨(cook)/热吃菜(eat_dish，独立主菜槽可叠饮品，大餐抚平坏心情)/七大工坊(workbench)/11菜系(browse)/设专精(specialize)/存自创配方(save_custom)；空参查菜单。",
+      "description": "下厨(cook)/热吃菜(eat_dish，主菜槽可叠饮品)/工坊(workbench)/11菜系(browse)/设专精/自创配方；空参查菜单。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -199,7 +199,7 @@
           },
           "recipe": {
             "type": "string",
-            "description": "配方id/名或respec新辅修菜系。"
+            "description": "配方id/名或新辅修菜系。"
           },
           "mode": {
             "type": "string",
@@ -212,6 +212,13 @@
               "respec"
             ],
             "description": "模式(eat/store/use或专精槽位)。"
+          },
+          "ingredientChoices": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "多选一选料：键=槽label/下标/候选id，值=id/名[:品质]。"
           },
           "dish": {
             "type": "string",

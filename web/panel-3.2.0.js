@@ -3794,6 +3794,18 @@ const panels = {
             if (hints.length) {
               wrap.append(el('div', 'lf-ing-src lf-muted', hints.map((i) => `${i.label}：${i.hint}`).join(' ｜ ')));
             }
+            const stockNotes = [];
+            for (const i of list) {
+              const cands = Array.isArray(i.candidateStocks) && i.anyOf && i.anyOf.length > 1
+                ? `候选 ${i.candidateStocks.map((x) => `${x.name}×${x.qty}`).join('/')}`
+                : '';
+              const quals = Array.isArray(i.qualityStocks) && i.qualityStocks.length
+                ? `分品质 ${i.qualityStocks.map((x) => `${x.qualityLabel}×${x.qty}`).join('/')}`
+                : '';
+              const bits = [cands, quals].filter(Boolean).join('；');
+              if (bits) stockNotes.push(`${i.label}：${bits}`);
+            }
+            if (stockNotes.length) wrap.append(el('div', 'lf-ing-src lf-muted', stockNotes.join(' ｜ ')));
             return wrap;
           };
 
@@ -3837,7 +3849,7 @@ const panels = {
               if (!panSum.length) {
                 panChips.append(el('span', 'lf-chip warn', '储物篮目前空着，去「农牧场」种菜养殖或早市买菜就能按菜谱下厨'));
               } else {
-                for (const p of panSum) panChips.append(el('span', 'lf-chip good', `${p.name} ×${p.qty}`));
+                for (const p of panSum) panChips.append(el('span', 'lf-chip good', `${p.name}${p.qualityLabel ? `[${p.qualityLabel}]` : '[旧无品质]'} ×${p.qty}`));
               }
               cookSec.append(panChips);
 
@@ -4117,11 +4129,12 @@ const panels = {
                 const piCity = detectCityFeature(pi.name, null, pi.itemId);
                 const estPanPrice = Math.max(8, Math.round((Number(pi.unitCost) || 3) * 3));
                 const panCls = `${piCity ? 'lf-chip city' : 'lf-chip'}${pi.nonResellable ? ' warn' : ' clickable'}`;
-                const pChip = el('span', panCls, `${piCity ? `🎁${piCity}·` : ''}${pi.name}×${pi.qty} (${ORIGIN_LABEL[pi.origin] || pi.origin || ''}${KIND_LABEL[pi.kind] ? `·${KIND_LABEL[pi.kind]}` : ''}${pi.nonResellable ? '·🚫禁摆摊' : ''})`);
+                const piQTag = pi.qualityLabel ? `[${pi.qualityLabel}]` : (pi.quality === undefined ? '[旧无品质]' : '');
+                const pChip = el('span', panCls, `${piCity ? `🎁${piCity}·` : ''}${piQTag}${pi.name}×${pi.qty} (${ORIGIN_LABEL[pi.origin] || pi.origin || ''}${KIND_LABEL[pi.kind] ? `·${KIND_LABEL[pi.kind]}` : ''}${pi.nonResellable ? '·🚫禁摆摊' : ''})`);
                 hoverTip.attach(pChip, {
                   title: pi.name,
                   metaLines: [
-                    `来源：${ORIGIN_LABEL[pi.origin] || pi.origin || '储物'} · 库存 ×${pi.qty}`,
+                    `来源：${ORIGIN_LABEL[pi.origin] || pi.origin || '储物'} · 库存 ×${pi.qty}${piQTag ? ` · 品质 ${piQTag}` : ''}`,
                     pi.unitCost ? `成本约 ¥${pi.unitCost}/份（参考摊价约 ${ask(estPanPrice)}${marketUnit}）` : `参考摊价约 ${ask(estPanPrice)}${marketUnit}`,
                     pi.nonResellable ? '🚫 零花手信禁摆摊转卖' : '',
                   ].filter(Boolean),
@@ -4285,7 +4298,7 @@ const panels = {
               price: estP,
               qty: pi.qty ?? 1,
               disabled: dis,
-              label: `${pi.name}×${pi.qty ?? 1} (${ORIGIN_LABEL[pi.origin] || pi.origin || '储物'}${dis ? '·🚫禁摆摊' : ''})`,
+              label: `${pi.qualityLabel ? `[${pi.qualityLabel}]` : ''}${pi.name}×${pi.qty ?? 1} (${ORIGIN_LABEL[pi.origin] || pi.origin || '储物'}${dis ? '·🚫禁摆摊' : ''})`,
             };
           }));
           addPickerGroup('随身特产', ownedSpecs.map((sp, idx) => {
@@ -4576,14 +4589,14 @@ const panels = {
                   if (k === 'produce') {
                     for (const p of (shopPickers.produce || [])) {
                       opts.push({
-                        key: `inv:produce:${p.itemId}:${p.origin}:${Math.round(p.unitCost)}`,
+                        key: `inv:produce:${p.itemId}:${p.origin}:${Math.round(p.unitCost)}:${p.quality ?? ''}`,
                         sourceMode: 'inventory',
-                        label: `📦 ${p.name}（余${p.qty}份 · ¥${Math.round(p.unitCost)}/份，扣库存 0 自有币）`,
+                        label: `📦 ${p.qualityLabel ? `[${p.qualityLabel}]` : ''}${p.name}（余${p.qty}份 · ¥${Math.round(p.unitCost)}/份，扣库存 0 自有币）`,
                         itemName: p.name,
-                        quality: 'good',
+                        quality: p.quality || 'good',
                         suggestedPrice: p.suggestedPrice || 14,
                         maxStock: p.qty,
-                        costHint: `直接扣减储物篮「${p.name}」真实库存，不扣自有资金与精力；下架原数退库。`,
+                        costHint: `直接扣减储物篮「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」真实库存，不扣自有资金与精力；下架原数退库。`,
                         effectSummary: p.effectSummary,
                       });
                     }
@@ -5116,7 +5129,7 @@ const panels = {
                 o.value = p.itemId || p.name;
                 const unit = p.quote && p.quote.unitPrice;
                 const total = p.quote && p.quote.totalPrice;
-                o.textContent = `${p.name} 可售×${p.qty} · 六折 ¥${unit}/份 · 预计到账 ¥${total}`;
+                o.textContent = `${p.qualityLabel ? `[${p.qualityLabel}]` : ''}${p.name} 可售×${p.qty} · 六折 ¥${unit}/份 · 预计到账 ¥${total}`;
                 npcSel.append(o);
               }
               const nb = el('button', 'lf-btn sm farm-act', '行商保底清仓 1 份 (60%折价)');

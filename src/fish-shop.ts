@@ -9,7 +9,7 @@
  * - 零导入 state.ts，防止循环依赖（由 state.ts 统一 re-export）。
  */
 
-import { addPantryItem, inferIngredientId, type PantryItem } from './farm.ts';
+import { addPantryItem, inferIngredientId, isOutputQualityId, type PantryItem } from './farm.ts';
 import { applyMoodFacetDelta, computeTotalMood, type MoodFacets } from './mood-facets.ts';
 import { DLC_CUISINE_RECIPES } from './cuisines.ts';
 import {
@@ -319,6 +319,9 @@ export function applyShopVisitEffects(
     const stockIn = qty * 2;
     const rawMetaItemId = typeof opts.meta?.itemId === 'string' ? opts.meta.itemId.trim() : '';
     const verifiedMeta = rawMetaItemId ? inferIngredientId('', rawMetaItemId) : null;
+    const hasMetaSrcQ = Boolean(opts.meta && Object.prototype.hasOwnProperty.call(opts.meta, 'sourceQuality'));
+    const rawBuyQ = hasMetaSrcQ ? opts.meta?.sourceQuality : opts.meta?.quality;
+    const buyQuality = isOutputQualityId(rawBuyQ) ? rawBuyQ : undefined;
     state.pantry = addPantryItem(state.pantry, {
       ...(verifiedMeta?.matched ? { itemId: verifiedMeta.itemId, kind: verifiedMeta.kind } : {}),
       name: opts.itemName,
@@ -329,6 +332,7 @@ export function applyShopVisitEffects(
       unitCost: Math.max(1, Math.round(opts.totalWhale / stockIn)),
       nonResellable: true,
       acquiredAt: now.toISOString(),
+      ...(buyQuality ? { quality: buyQuality, qualityLabel: OUTPUT_QUALITY_META[buyQuality].label } : {}),
     } as Omit<PantryItem, 'id'> & { nonResellable: boolean });
     bumpVital('social', 4, '社交');
     summaryParts.push(`入储物篮+${stockIn}份（绑定自用，不可转卖）`, '逛店跟店主搭了几句话（社交+4）');

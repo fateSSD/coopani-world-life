@@ -6,7 +6,8 @@
  */
 
 import {
-  addPantryItem, consumePantryByIngredient, farmLocalDateKey, farmPlotView, findSeed, pantryCountByIds,
+  addPantryItem, consumePantryByIngredient, farmLocalDateKey, farmPlotView, findFertilizer, findSeed, pantryCountByIds,
+  rollProduceQuality,
   type FarmHomeTier, type FarmState, type IngredientKind, type PantryItem,
 } from './farm.ts';
 import { applyYieldBonus } from './town-life.ts';
@@ -476,6 +477,8 @@ export interface RanchPen {
   fedCycleBonus?: boolean;
   /** 特种饲料生效记录（48h 有效期）。 */
   feed?: { id: string; appliedAtMs: number; expiresAtMs: number };
+  /** 本育成期曾喂过含 qualityBonus 精料的峰值加成（换栏/新建栏清零）。 */
+  fedQualityBonus?: number;
   /** 疏于照料引发的温柔生病（绝不致死，仅减产 35%，诊治费用 ≤ ¥60）。 */
   sick?: { kind: 'droopy' | 'mild_cold'; label: string; sinceAt: string; clinicFee: number } | null;
   /** 治愈后的 7 天生病免疫冷却截止时刻。 */
@@ -575,6 +578,13 @@ export function normRanch(raw: unknown): RanchState {
       .map((p) => {
         const def = findAnimal(p.animalId);
         const grp = validGroups.has(p.group) ? p.group : (def?.group ?? 'chicken');
+        const rawFeedId = p.feed && typeof p.feed === 'object' && typeof p.feed.id === 'string' ? p.feed.id : '';
+        const rawFeedDef = rawFeedId ? findSpecialFeed(rawFeedId) : null;
+        const hasExplicitBonus = typeof p.fedQualityBonus === 'number' && Number.isFinite(p.fedQualityBonus);
+        // 旧档迁移：曾喂过含 qualityBonus 的精料（即使已过 48h、旧档无 fedQualityBonus）自动恢复该栏峰值。
+        const restoredBonus = hasExplicitBonus
+          ? Math.max(0, p.fedQualityBonus as number)
+          : (rawFeedDef && rawFeedDef.qualityBonus > 0 ? rawFeedDef.qualityBonus : undefined);
         return {
           id: p.id,
           animalId: p.animalId,
@@ -590,6 +600,7 @@ export function normRanch(raw: unknown): RanchState {
           ...(p.feed && typeof p.feed === 'object' && typeof p.feed.id === 'string' && Number.isFinite(Number(p.feed.expiresAtMs))
             ? { feed: { id: p.feed.id, appliedAtMs: Number(p.feed.appliedAtMs) || 0, expiresAtMs: Number(p.feed.expiresAtMs) } }
             : {}),
+          ...(restoredBonus !== undefined ? { fedQualityBonus: restoredBonus } : {}),
           ...(p.sick && typeof p.sick === 'object' && typeof p.sick.label === 'string'
             ? {
                 sick: {
@@ -997,6 +1008,9 @@ export function applySpecialFeedPen(
     expiresAtMs: nowMs + feed.durationHours * 3_600_000,
   };
   target.fedCycleBonus = true;
+  if (feed.qualityBonus > 0) {
+    target.fedQualityBonus = Math.max(target.fedQualityBonus ?? 0, feed.qualityBonus);
+  }
   if (!opts.byUser) {
     addCoreProficiency(state, 'ranch', 1.5, 0.2);
     if (state.knowledgeSystem) refreshKnowledgeDomainActivity(state.knowledgeSystem, 'agri', nowMs);
@@ -1045,6 +1059,12 @@ export function applyCollectRanch(
     if (!def || !def.cycleProductId || !def.cycleProductName) continue;
     const qty = applyYieldBonus(view.collectableQty, opts.yieldBonus);
     const unitCost = calcCycleProductUnitCost(def, pen, qty);
+    const activeFeed = pen.feed && pen.feed.expiresAtMs > now.getTime() ? findSpecialFeed(pen.feed.id) : null;
+    const rollQ = rollProduceQuality({
+      kind: 'ranch',
+      profExp: Number(state.coreProficiency?.ranchExp ?? 0),
+      qualityBonus: activeFeed?.qualityBonus ?? 0,
+    });
     addPantryItem(state.pantry, {
       itemId: def.cycleProductId,
       kind: def.cycleProductKind ?? 'egg_dairy',
@@ -1054,6 +1074,8 @@ export function applyCollectRanch(
       origin: 'ranch',
       unitCost,
       acquiredAt: now.toISOString(),
+      quality: rollQ.quality,
+      qualityLabel: rollQ.qualityLabel,
     });
     pen.lastCollectedAt = now.toISOString();
     pen.fedCycleBonus = false;
@@ -1136,6 +1158,13 @@ export function applyHarvestRanch(
     const yieldBonus = pen.group === 'fish' ? opts.fishYieldBonus : opts.ranchYieldBonus;
     const qty = applyYieldBonus(view.harvestYield, yieldBonus);
     const unitCost = calcHarvestProductUnitCost(def, pen, qty);
+    const activeFeed = pen.feed && pen.feed.expiresAtMs > now.getTime() ? findSpecialFeed(pen.feed.id) : null;
+    const peakBonus = Math.max(activeFeed?.qualityBonus ?? 0, pen.fedQualityBonus ?? 0);
+    const rollQ = rollProduceQuality({
+      kind: 'ranch',
+      profExp: Number(state.coreProficiency?.ranchExp ?? 0),
+      qualityBonus: peakBonus,
+    });
     addPantryItem(state.pantry, {
       itemId: def.harvestProductId,
       kind: def.harvestProductKind,
@@ -1145,6 +1174,8 @@ export function applyHarvestRanch(
       origin: 'ranch',
       unitCost,
       acquiredAt: now.toISOString(),
+      quality: rollQ.quality,
+      qualityLabel: rollQ.qualityLabel,
     });
     const style = def.harvestStyle ?? (pen.group === 'fish' ? 'pond_net' : 'coop_exchange');
     const styleMsg = style === 'coop_exchange'
@@ -1523,6 +1554,12 @@ function runHelperTasksForDate(
     const view = ranchPenView(pen, dayDate);
     if (view.collectableQty <= 0) continue;
     const unitCost = calcCycleProductUnitCost(def, pen, view.collectableQty);
+    const activeFeed = pen.feed && pen.feed.expiresAtMs > nowMs ? findSpecialFeed(pen.feed.id) : null;
+    const rollQ = rollProduceQuality({
+      kind: 'ranch',
+      profExp: Number(state.coreProficiency?.ranchExp ?? 0),
+      qualityBonus: activeFeed?.qualityBonus ?? 0,
+    });
     addPantryItem(state.pantry, {
       itemId: def.cycleProductId,
       kind: def.cycleProductKind ?? 'egg_dairy',
@@ -1532,6 +1569,8 @@ function runHelperTasksForDate(
       origin: 'ranch',
       unitCost,
       acquiredAt: dayDate.toISOString(),
+      quality: rollQ.quality,
+      qualityLabel: rollQ.qualityLabel,
     });
     pen.lastCollectedAt = dayDate.toISOString();
     pen.fedCycleBonus = false;
@@ -1551,6 +1590,12 @@ function runHelperTasksForDate(
       const qty = view.expectedYield;
       const sd = findSeed(plot.seedId);
       const unitCost = Math.max(1, Math.round((sd?.price ?? 8) / Math.max(1, qty)));
+      const plotFert = plot.fertilizer ? findFertilizer(plot.fertilizer.id)?.qualityBonus ?? 0 : 0;
+      const rollQ = rollProduceQuality({
+        kind: 'agri',
+        profExp: Number(state.coreProficiency?.agriExp ?? 0),
+        qualityBonus: plotFert,
+      });
       addPantryItem(state.pantry, {
         itemId: plot.seedId,
         kind: sd?.category ?? 'veg',
@@ -1560,6 +1605,8 @@ function runHelperTasksForDate(
         origin: 'home-grown',
         unitCost,
         acquiredAt: dayDate.toISOString(),
+        quality: rollQ.quality,
+        qualityLabel: rollQ.qualityLabel,
       });
       harvestedItems.set(plot.name, (harvestedItems.get(plot.name) ?? 0) + qty);
       vegHarvested = true;
@@ -1584,6 +1631,13 @@ function runHelperTasksForDate(
       const view = ranchPenView(pen, dayDate);
       const qty = view.harvestYield;
       const unitCost = calcHarvestProductUnitCost(defUse, pen, qty);
+      const activeFeed = pen.feed && pen.feed.expiresAtMs > nowMs ? findSpecialFeed(pen.feed.id) : null;
+      const peakBonus = Math.max(activeFeed?.qualityBonus ?? 0, pen.fedQualityBonus ?? 0);
+      const rollQ = rollProduceQuality({
+        kind: 'ranch',
+        profExp: Number(state.coreProficiency?.ranchExp ?? 0),
+        qualityBonus: peakBonus,
+      });
       addPantryItem(state.pantry, {
         itemId: defUse.harvestProductId,
         kind: defUse.harvestProductKind,
@@ -1593,6 +1647,8 @@ function runHelperTasksForDate(
         origin: 'ranch',
         unitCost,
         acquiredAt: dayDate.toISOString(),
+        quality: rollQ.quality,
+        qualityLabel: rollQ.qualityLabel,
       });
       harvestedItems.set(defUse.harvestProductName, (harvestedItems.get(defUse.harvestProductName) ?? 0) + qty);
     }

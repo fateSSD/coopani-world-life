@@ -5,9 +5,9 @@
  * 种子目录与作物名称不含鱼虾蟹贝海鲜。淡水食用鱼的养殖与烹饪统一在 ranch.ts / recipes.ts 处理。
  */
 
-import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, applyYieldBonus } from './town-life.ts';
+import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, OUTPUT_QUALITY_META, applyYieldBonus, type OutputQualityId } from './town-life.ts';
 import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
-import { addCoreProficiency, type CoreProficiency } from './dlc-estate.ts';
+import { addCoreProficiency, computeCoreProficiencyLevel, type CoreProficiency } from './dlc-estate.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
 
 function farmLocalDateKey(d: Date): string {
@@ -541,6 +541,51 @@ export interface PantryItem {
   acquiredAt: string;
   /** 动用零花钱小额手信额度购入的特产包严禁转卖。 */
   nonResellable?: boolean;
+  /** 四档品质（老档条目无此字段；与显式 'common' 严格分堆）。 */
+  quality?: OutputQualityId;
+  qualityLabel?: string;
+}
+
+export const OUTPUT_QUALITY_IDS: readonly OutputQualityId[] = ['common', 'good', 'fine', 'exquisite'];
+
+export function isOutputQualityId(v: unknown): v is OutputQualityId {
+  return v === 'common' || v === 'good' || v === 'fine' || v === 'exquisite';
+}
+
+export function qualityRank(q?: OutputQualityId | null): number {
+  return q === 'exquisite' ? 3 : q === 'fine' ? 2 : q === 'good' ? 1 : 0;
+}
+
+/**
+ * 统一农牧抽品纯函数：读取核心熟练度等级的高品基础概率（Lv.1–5 exquisiteRate 0.03..0.33），
+ * 叠加肥料/特种精料 qualityBonus，单调不降且有上限；roll 可注入做确定性检验。
+ */
+export function rollProduceQuality(opts: {
+  kind: 'agri' | 'ranch';
+  profExp: number;
+  qualityBonus?: number;
+  roll?: number;
+}): { quality: OutputQualityId; qualityLabel: string } {
+  const kind = opts.kind === 'ranch' ? 'ranch' : 'agri';
+  void kind;
+  const profInfo = computeCoreProficiencyLevel(Number(opts.profExp) || 0);
+  const base = Math.max(0, Math.min(0.35, Number(profInfo.exquisiteRate) || 0));
+  const bonusRaw = Number(opts.qualityBonus);
+  const bonus = Number.isFinite(bonusRaw) ? Math.max(0, Math.min(0.5, bonusRaw)) : 0;
+  const pExq = Math.max(0.01, Math.min(0.80, 0.02 + base + bonus));
+  const pFine = Math.max(0.01, Math.min(1 - pExq - 0.01, 0.16 + base * 0.5 + bonus * 0.5));
+  const pGood = Math.max(0.01, Math.min(1 - pExq - pFine - 0.01, 0.26));
+  const pCommon = Math.max(0, 1 - pExq - pFine - pGood);
+  const r = typeof opts.roll === 'number' && Number.isFinite(opts.roll)
+    ? Math.max(0, Math.min(0.999999, opts.roll))
+    : Math.random();
+  const pct = r * 100;
+  let quality: OutputQualityId;
+  if (pct < pCommon * 100) quality = 'common';
+  else if (pct < (pCommon + pGood) * 100) quality = 'good';
+  else if (pct < (pCommon + pGood + pFine) * 100) quality = 'fine';
+  else quality = 'exquisite';
+  return { quality, qualityLabel: OUTPUT_QUALITY_META[quality].label };
 }
 
 export interface CookedDishItem {
@@ -900,6 +945,7 @@ export function normPantry(raw: unknown): PantryItem[] {
     const origin: PantryItem['origin'] = (o.origin === 'home-grown' || o.origin === 'ranch' || o.origin === 'town-buy')
       ? o.origin
       : 'market';
+    const qOk = isOutputQualityId(o.quality);
     out.push({
       id: typeof o.id === 'string' && o.id ? o.id : `pan-${out.length + 1}`,
       itemId: typeof o.itemId === 'string' && o.itemId ? o.itemId : inferred.itemId,
@@ -912,6 +958,7 @@ export function normPantry(raw: unknown): PantryItem[] {
       ...(typeof o.fromSeller === 'string' && o.fromSeller ? { fromSeller: o.fromSeller } : {}),
       acquiredAt: typeof o.acquiredAt === 'string' ? o.acquiredAt : '',
       ...(o.nonResellable ? { nonResellable: true } : {}),
+      ...(qOk ? { quality: o.quality, qualityLabel: typeof o.qualityLabel === 'string' && o.qualityLabel ? o.qualityLabel : OUTPUT_QUALITY_META[o.quality].label } : {}),
     });
   }
   return out;
@@ -1265,7 +1312,8 @@ export function addPantryItem(
     && x.origin === item.origin
     && (x.fromSeller || '') === (item.fromSeller || '')
     && Boolean(x.nonResellable) === Boolean(item.nonResellable)
-    && Math.round(x.unitCost) === unitCost,
+    && Math.round(x.unitCost) === unitCost
+    && (x.quality ?? '') === (item.quality ?? ''),
   );
   if (hit) {
     hit.qty += qty;
@@ -1324,6 +1372,7 @@ function selectPantryCandidates(
     resellableOnly?: boolean;
     ingredientIds?: readonly string[];
     preferIngredientIds?: readonly string[];
+    exactQuality?: string;
   } = {},
 ): PantryItem[] {
   const strictSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
@@ -1334,6 +1383,7 @@ function selectPantryCandidates(
       && (!opts.homeOnly || x.origin === 'home-grown' || x.origin === 'ranch')
       && (!opts.edibleOnly || isEdiblePantryItem(x))
       && (!opts.resellableOnly || !x.nonResellable)
+      && (opts.exactQuality === undefined || (x.quality ?? '') === opts.exactQuality)
       && (!strictSet || strictSet.has(x.itemId || inferIngredientId(x.name).itemId)))
     .sort((a, b) => {
       if (preferSet) {
@@ -1377,6 +1427,7 @@ export function consumePantry(
     resellableOnly?: boolean;
     ingredientIds?: readonly string[];
     preferIngredientIds?: readonly string[];
+    exactQuality?: string;
   } = {},
 ): { consumed: number; sources: string[]; totalUnitCost: number; items: StallReturnItem[] } {
   let need = Math.max(0, Math.round(qty));
@@ -1404,6 +1455,7 @@ export function consumePantry(
       ...(item.freshVeg ? { freshVeg: true } : {}),
       ...(item.fromSeller ? { fromSeller: item.fromSeller } : {}),
       ...(item.nonResellable ? { nonResellable: true } : {}),
+      ...(item.quality ? { quality: item.quality, qualityLabel: item.qualityLabel ?? OUTPUT_QUALITY_META[item.quality].label } : {}),
     });
     const fromLabel = item.origin === 'home-grown'
       ? `自种「${item.name}」×${take}`
@@ -1420,23 +1472,35 @@ export function consumePantry(
   return { consumed, sources, totalUnitCost, items };
 }
 
+export interface ConsumedPantryDetail {
+  itemId: string;
+  name: string;
+  origin: PantryItem['origin'];
+  quality?: OutputQualityId;
+  qty: number;
+}
+
 export function consumePantryByIngredient(
   pantry: PantryItem[],
   ingredientIds: readonly string[],
   qty: number,
   refundItems?: PantryItem[],
-): { consumed: number; sources: string[]; totalUnitCost: number } {
+): { consumed: number; sources: string[]; totalUnitCost: number; consumedDetails: ConsumedPantryDetail[] } {
   let need = Math.max(0, Math.round(qty));
-  if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0 };
+  if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0, consumedDetails: [] };
   const idSet = new Set(ingredientIds);
   const rank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
+  const idxMap = new Map(pantry.map((p, i) => [p, i] as const));
   const candidates = pantry
     .filter((x) => x.qty > 0 && idSet.has(x.itemId || inferIngredientId(x.name).itemId))
-    .sort((a, b) => rank(a.origin) - rank(b.origin));
+    .sort((a, b) => qualityRank(a.quality) - qualityRank(b.quality)
+      || rank(a.origin) - rank(b.origin)
+      || (idxMap.get(a) ?? 0) - (idxMap.get(b) ?? 0));
 
   let consumed = 0;
   let totalUnitCost = 0;
   const sources: string[] = [];
+  const consumedDetails: ConsumedPantryDetail[] = [];
   for (const item of candidates) {
     if (need <= 0) break;
     const take = Math.min(need, item.qty);
@@ -1446,11 +1510,359 @@ export function consumePantryByIngredient(
     consumed += take;
     totalUnitCost += take * item.unitCost;
     sources.push(`${item.name}×${take}`);
+    consumedDetails.push({
+      itemId: item.itemId || inferIngredientId(item.name).itemId,
+      name: item.name,
+      origin: item.origin,
+      ...(item.quality ? { quality: item.quality } : {}),
+      qty: take,
+    });
   }
   for (let i = pantry.length - 1; i >= 0; i--) {
     if (pantry[i].qty <= 0) pantry.splice(i, 1);
   }
-  return { consumed, sources, totalUnitCost };
+  return { consumed, sources, totalUnitCost, consumedDetails };
+}
+
+/** 鱼市街单摊仅一种品质：返回可与当前过滤条件吻合、够数的单一品质桶；无则返回跨品质分摊提示。 */
+export function findStallSingleQuality(
+  pantry: readonly PantryItem[],
+  qty: number,
+  opts: {
+    homeOnly?: boolean;
+    edibleOnly?: boolean;
+    resellableOnly?: boolean;
+    ingredientIds?: readonly string[];
+    preferIngredientIds?: readonly string[];
+  } = {},
+): { ok: true; qualityKey: string } | { ok: false; reason: string; groups: Array<{ qualityKey: string; qty: number }> } {
+  const need = Math.max(0, Math.round(qty));
+  const candidates = selectPantryCandidates(pantry, opts);
+  const groupMap = new Map<string, number>();
+  for (const p of candidates) {
+    const k = p.quality ?? '';
+    groupMap.set(k, (groupMap.get(k) ?? 0) + p.qty);
+  }
+  const groups = Array.from(groupMap.entries()).map(([qualityKey, qty]) => ({ qualityKey, qty }));
+  if (need <= 0) return { ok: true, qualityKey: groups[0]?.qualityKey ?? '' };
+  // 取候选排序下先出现的、够数的单一品质桶（保持默认低品质优先顺序）
+  for (const p of candidates) {
+    const k = p.quality ?? '';
+    if ((groupMap.get(k) ?? 0) >= need) return { ok: true, qualityKey: k };
+  }
+  return {
+    ok: false,
+    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${groups.length ? groups.map((g) => `${g.qualityKey || '旧无品质'}×${g.qty}`).join('、') : '0'}）。`,
+    groups,
+  };
+}
+
+/* -------------------- 多选一配方原子选料 -------------------- */
+
+export interface RecipeIngredientNeed {
+  label?: string;
+  anyOf: readonly string[];
+  qty: number;
+}
+
+export interface PlannedConsumptionTake {
+  pantryIndex: number;
+  qty: number;
+}
+
+export interface PlannedConsumptionSlot {
+  index: number;
+  label: string;
+  qty: number;
+  anyOf: readonly string[];
+  takes: PlannedConsumptionTake[];
+}
+
+export interface PlannedPantryConsumption {
+  ok: true;
+  slots: PlannedConsumptionSlot[];
+}
+
+export interface FailedPantryPlanCandidate {
+  itemId: string;
+  name: string;
+  qty: number;
+  quality?: OutputQualityId;
+}
+
+export interface FailedPantryPlan {
+  ok: false;
+  reason: string;
+  candidates: FailedPantryPlanCandidate[];
+}
+
+export type PantryConsumptionPlan = PlannedPantryConsumption | FailedPantryPlan;
+
+function parseQualityToken(tok: string): OutputQualityId | undefined {
+  const t = String(tok ?? '').trim().toLowerCase();
+  if (t === 'common' || t === 'normal' || t === '普通') return 'common';
+  if (t === 'good' || t === '良品' || t === '良好') return 'good';
+  if (t === 'fine' || t === '精品') return 'fine';
+  if (t === 'exquisite' || t === 'masterwork' || t === '臻品') return 'exquisite';
+  return undefined;
+}
+
+function parseChoiceQuery(raw: string): { head: string; quality?: OutputQualityId } {
+  const s = String(raw ?? '').trim();
+  const m = s.match(/^(.+?)[:：]([^:：]+)$/);
+  if (m) {
+    const q = parseQualityToken(m[2]!);
+    if (q) return { head: m[1]!.trim(), quality: q };
+  }
+  return { head: s };
+}
+
+function resolveSlotChoice(req: RecipeIngredientNeed, index: number, choices?: Record<string, string>): string | undefined {
+  if (!choices) return undefined;
+  const direct = choices[String(req.label ?? '')] ?? choices[String(index)];
+  if (typeof direct === 'string' && direct.trim()) return direct;
+  for (const [k, v] of Object.entries(choices)) {
+    if (typeof v !== 'string' || !v.trim()) continue;
+    const key = String(k).trim();
+    const keyHit = req.anyOf.some((id) => id.toLowerCase() === key.toLowerCase());
+    if (!keyHit) continue;
+    if (parseQualityToken(v.trim())) return `${key}:${v.trim()}`;
+    return v;
+  }
+  return undefined;
+}
+
+function resolveChoiceCandidate(head: string, anyOf: readonly string[]): string | undefined {
+  const low = String(head ?? '').trim().toLowerCase();
+  if (!low) return undefined;
+  const direct = anyOf.find((id) => id.toLowerCase() === low);
+  if (direct) return direct;
+  const inf = inferIngredientId(head);
+  const byInf = anyOf.find((id) => id.toLowerCase() === inf.itemId.toLowerCase());
+  if (byInf) return byInf;
+  return undefined;
+}
+
+export function planRecipeIngredientConsumption(
+  pantry: readonly PantryItem[],
+  ingredients: readonly RecipeIngredientNeed[],
+  choices?: Record<string, string>,
+): PantryConsumptionPlan {
+  const rem = pantry.map((p) => Math.max(0, Math.round(Number(p.qty) || 0)));
+  const itemOf = (i: number) => pantry[i]!;
+  const idOf = (p: PantryItem) => p.itemId || inferIngredientId(p.name).itemId;
+  const originRank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
+
+  const collectRemainders = (ids: readonly string[], qFilter?: OutputQualityId): FailedPantryPlanCandidate[] => {
+    const agg = new Map<string, FailedPantryPlanCandidate>();
+    for (let i = 0; i < pantry.length; i++) {
+      const p = itemOf(i);
+      const id = idOf(p);
+      if (!ids.some((x) => x.toLowerCase() === id.toLowerCase())) continue;
+      if (qFilter && p.quality !== qFilter) continue;
+      const k = `${id}|${p.quality ?? ''}`;
+      const cur = agg.get(k);
+      const avail = rem[i] ?? 0;
+      if (cur) cur.qty += avail;
+      else agg.set(k, { itemId: id, name: p.name, qty: avail, ...(p.quality ? { quality: p.quality } : {}) });
+    }
+    const out = Array.from(agg.values());
+    for (const id of ids) {
+      if (!out.some((x) => x.itemId.toLowerCase() === id.toLowerCase())) {
+        out.push({ itemId: id, name: id, qty: 0 });
+      }
+    }
+    return out;
+  };
+  const fmtRemain = (cs: FailedPantryPlanCandidate[]) =>
+    cs.map((c) => `${c.name}${c.quality ? `[${OUTPUT_QUALITY_META[c.quality].label}]` : ''}×${c.qty}`).join('、');
+
+  type SlotPlan = {
+    index: number;
+    label: string;
+    qty: number;
+    anyOf: readonly string[];
+    fixed: boolean;
+    candidateId?: string;
+    quality?: OutputQualityId;
+    takes?: PlannedConsumptionTake[];
+  };
+  const slots: SlotPlan[] = [];
+  for (let index = 0; index < ingredients.length; index++) {
+    const req = ingredients[index]!;
+    const label = req.label ?? `槽位${index + 1}`;
+    const qty = Math.max(0, Math.round(Number(req.qty) || 0));
+    const rawChoice = resolveSlotChoice(req, index, choices);
+    if (rawChoice !== undefined) {
+      const parsed = parseChoiceQuery(rawChoice);
+      const cand = resolveChoiceCandidate(parsed.head, req.anyOf);
+      if (!cand) {
+        const candidates = collectRemainders(req.anyOf);
+        return {
+          ok: false,
+          reason: `槽位「${label}」指定的原料「${parsed.head}」不在可选范围内（需为：${req.anyOf.join('/')}）。各候选余量：${fmtRemain(candidates)}`,
+          candidates,
+        };
+      }
+      slots.push({ index, label, qty, anyOf: req.anyOf, fixed: true, candidateId: cand, ...(parsed.quality ? { quality: parsed.quality } : {}) });
+    } else {
+      const fixedId = req.anyOf.length === 1 ? req.anyOf[0] : undefined;
+      slots.push({ index, label, qty, anyOf: req.anyOf, fixed: Boolean(fixedId), ...(fixedId ? { candidateId: fixedId } : {}) });
+    }
+  }
+
+  const batchSort = (a: number, b: number) => {
+    const pa = itemOf(a);
+    const pb = itemOf(b);
+    return qualityRank(pa.quality) - qualityRank(pb.quality)
+      || originRank(pa.origin) - originRank(pb.origin)
+      || a - b;
+  };
+
+  // 1) 约束更紧优先：固定单候选 / 显式指定槽先分配
+  for (const slot of slots) {
+    if (!slot.fixed) continue;
+    const candId = slot.candidateId!;
+    const indices: number[] = [];
+    for (let i = 0; i < pantry.length; i++) {
+      const p = itemOf(i);
+      if ((rem[i] ?? 0) <= 0) continue;
+      if (idOf(p).toLowerCase() !== candId.toLowerCase()) continue;
+      if (slot.quality && p.quality !== slot.quality) continue;
+      indices.push(i);
+    }
+    indices.sort(batchSort);
+    let need = slot.qty;
+    const takes: PlannedConsumptionTake[] = [];
+    for (const idx of indices) {
+      if (need <= 0) break;
+      const take = Math.min(need, rem[idx] ?? 0);
+      if (take <= 0) continue;
+      rem[idx] = (rem[idx] ?? 0) - take;
+      need -= take;
+      takes.push({ pantryIndex: idx, qty: take });
+    }
+    if (need > 0) {
+      const candidates = collectRemainders(slot.anyOf, slot.quality);
+      const chosen = slot.anyOf.find((id) => id.toLowerCase() === candId.toLowerCase()) ?? candId;
+      const avail = candidates.filter((c) => c.itemId.toLowerCase() === chosen.toLowerCase()).reduce((s, c) => s + c.qty, 0);
+      const explicitTag = slot.quality ? `【${OUTPUT_QUALITY_META[slot.quality].label}】` : '';
+      return {
+        ok: false,
+        reason: `槽位「${slot.label}」指定原料「${chosen}${explicitTag}」不足（需 ${slot.qty}，仅余 ${avail}；绝不混扣其他候选）。各候选余量：${fmtRemain(candidates)}`,
+        candidates,
+      };
+    }
+    slot.takes = takes;
+  }
+
+  // 2) 多候选灵活槽：必要时回溯保证重叠候选可满足
+  const flexible = slots.filter((s) => !s.fixed);
+  const availFor = (slot: SlotPlan): number[] => {
+    const out: number[] = [];
+    for (let i = 0; i < pantry.length; i++) {
+      const p = itemOf(i);
+      if ((rem[i] ?? 0) <= 0) continue;
+      if (!slot.anyOf.some((id) => id.toLowerCase() === idOf(p).toLowerCase())) continue;
+      out.push(i);
+    }
+    return out;
+  };
+  let failedFlex: { slot: SlotPlan; candidates: FailedPantryPlanCandidate[]; availMap: Array<{ itemId: string; qty: number }> } | undefined;
+
+  const solveFlex = (fi: number): boolean => {
+    if (fi >= flexible.length) return true;
+    const slot = flexible[fi]!;
+    const allowed = availFor(slot).sort(batchSort);
+    const allowedBefore = allowed.map((idx) => ({ itemId: idOf(itemOf(idx)), qty: rem[idx] ?? 0 }));
+    const chosen: PlannedConsumptionTake[] = [];
+    const rec = (k: number, need: number): boolean => {
+      if (need <= 0) {
+        slot.takes = chosen.map((t) => ({ ...t }));
+        if (solveFlex(fi + 1)) return true;
+        slot.takes = undefined;
+        return false;
+      }
+      if (k >= allowed.length) return false;
+      const idx = allowed[k]!;
+      const maxTake = Math.min(need, rem[idx] ?? 0);
+      for (let take = maxTake; take >= 0; take--) {
+        if (take > 0) {
+          rem[idx] = (rem[idx] ?? 0) - take;
+          chosen.push({ pantryIndex: idx, qty: take });
+        }
+        if (rec(k + 1, need - take)) return true;
+        if (take > 0) {
+          chosen.pop();
+          rem[idx] = (rem[idx] ?? 0) + take;
+        }
+      }
+      return false;
+    };
+    const ok = rec(0, slot.qty);
+    if (!ok) {
+      const candidates: FailedPantryPlanCandidate[] = slot.anyOf.map((id) => {
+        const a = allowedBefore.filter((x) => x.itemId.toLowerCase() === id.toLowerCase());
+        return { itemId: id, name: pantry.find((p) => idOf(p).toLowerCase() === id.toLowerCase())?.name ?? id, qty: a.reduce((s, x) => s + x.qty, 0) };
+      });
+      failedFlex = { slot, candidates, availMap: allowedBefore };
+    }
+    return ok;
+  };
+  if (flexible.length && !solveFlex(0)) {
+    const fail = failedFlex!;
+    return {
+      ok: false,
+      reason: `槽位「${fail.slot.label}」原料不足或与其它槽位冲突（需 ${fail.slot.qty} 份，无法在不跨品质/不重复扣料下凑齐）。各候选余量：${fmtRemain(fail.candidates)}`,
+      candidates: fail.candidates,
+    };
+  }
+
+  return {
+    ok: true,
+    slots: slots.map((s) => ({
+      index: s.index,
+      label: s.label,
+      qty: s.qty,
+      anyOf: s.anyOf,
+      takes: s.takes ?? [],
+    })),
+  };
+}
+
+export function applyPlannedPantryConsumption(
+  pantry: PantryItem[],
+  plan: PlannedPantryConsumption,
+  refundItems?: PantryItem[],
+): { consumed: number; sources: string[]; totalUnitCost: number; consumedDetails: ConsumedPantryDetail[] } {
+  let consumed = 0;
+  let totalUnitCost = 0;
+  const sources: string[] = [];
+  const consumedDetails: ConsumedPantryDetail[] = [];
+  for (const slot of plan.slots) {
+    for (const take of slot.takes) {
+      const item = pantry[take.pantryIndex];
+      if (!item || take.qty <= 0 || item.qty <= 0) continue;
+      const actual = Math.min(take.qty, item.qty);
+      if (actual <= 0) continue;
+      item.qty -= actual;
+      refundItems?.push({ ...item, qty: actual });
+      consumed += actual;
+      totalUnitCost += actual * item.unitCost;
+      sources.push(`${item.name}×${actual}`);
+      consumedDetails.push({
+        itemId: item.itemId || inferIngredientId(item.name).itemId,
+        name: item.name,
+        origin: item.origin,
+        ...(item.quality ? { quality: item.quality } : {}),
+        qty: actual,
+      });
+    }
+  }
+  for (let i = pantry.length - 1; i >= 0; i--) {
+    if (pantry[i].qty <= 0) pantry.splice(i, 1);
+  }
+  return { consumed, sources, totalUnitCost, consumedDetails };
 }
 
 export function applyPlant(
@@ -1676,6 +2088,12 @@ export function applyHarvest(
     const qty = applyYieldBonus(view.expectedYield, opts.yieldBonus);
     const seed = findSeed(p.seedId);
     const unitCost = Math.max(1, Math.round((seed?.price ?? 8) / qty));
+    const fert = p.fertilizer ? findFertilizer(p.fertilizer.id) : null;
+    const rollQ = rollProduceQuality({
+      kind: 'agri',
+      profExp: Number(state.coreProficiency?.agriExp ?? 0),
+      qualityBonus: fert?.qualityBonus ?? 0,
+    });
     addPantryItem(state.pantry, {
       itemId: p.seedId,
       kind: seed?.category ?? 'veg',
@@ -1685,6 +2103,8 @@ export function applyHarvest(
       origin: 'home-grown',
       unitCost,
       acquiredAt: now.toISOString(),
+      quality: rollQ.quality,
+      qualityLabel: rollQ.qualityLabel,
     });
     harvested.push({ name: p.name, qty });
     totalQty += qty;
