@@ -55,7 +55,7 @@ import {
   advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
   applyMaintainEquip, applyBuySpecialty, applyUseSpecialty,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
-  beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, calcProfit20SellUnitPrice, solarTermOf,
+  beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, calcProfit20SellUnitPrice, solarTermOf,
   inferIngredientId, consumeCookedDish, cookedDishCount,
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, ranchPenView,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
@@ -187,14 +187,16 @@ function buildNpcSellablePantry(pantry: readonly { itemId?: string; name: string
       });
     }
   }
-  return Array.from(map.values()).map((row) => ({
-    itemId: row.itemId,
-    name: row.name,
-    qty: row.qty,
-    unitCost: row.unitCost,
-    ...(row.quality ? { quality: row.quality, qualityLabel: row.qualityLabel } : {}),
-    quote: quoteNpcRawBuyback(row, row.qty),
-  }));
+  return Array.from(map.values())
+    .sort((a, b) => qualityRank(a.quality) - qualityRank(b.quality))
+    .map((row) => ({
+      itemId: row.itemId,
+      name: row.name,
+      qty: row.qty,
+      unitCost: row.unitCost,
+      ...(row.quality ? { quality: row.quality, qualityLabel: row.qualityLabel } : {}),
+      quote: quoteNpcRawBuyback(row, row.qty),
+    }));
 }
 
 let cachedSponsorQrDataUrl: string | null | undefined;
@@ -9473,15 +9475,23 @@ export class LifeWorld implements World {
               arr.push(p);
               costGroups.set(ck, arr);
             }
-            const eligiblePantry = Array.from(costGroups.values()).find(
-              (arr) => arr.reduce((s, p) => s + p.qty, 0) >= needQty,
-            );
+            const eligibleGroupList = Array.from(costGroups.values());
+            const reqQuality = params.quality !== undefined ? marketQuality(params.quality) : undefined;
+            const matchedQualityGroup = reqQuality !== undefined
+              ? eligibleGroupList.find((arr) =>
+                  (arr[0]?.quality ?? '') === reqQuality
+                  && arr.reduce((s, p) => s + p.qty, 0) >= needQty)
+              : undefined;
+            const eligiblePantry = matchedQualityGroup
+              ?? [...eligibleGroupList]
+                .sort((a, b) => qualityRank(a[0]?.quality) - qualityRank(b[0]?.quality))
+                .find((arr) => arr.reduce((s, p) => s + p.qty, 0) >= needQty);
             if (!eligiblePantry) {
               const totalAvail = matchedPantry.reduce((s, p) => s + p.qty, 0);
               if (costGroups.size > 1 && totalAvail >= needQty) {
                 return {
                   ok: false,
-                  text: `储物篮中「${itemName}」存在不同来源或单位成本的批次，禁止混装在同一货位。`,
+                  text: `储物篮中「${itemName}」存在不同来源、单位成本或品质的批次，禁止混装在同一货位。`,
                 };
               }
               return {
@@ -10904,7 +10914,7 @@ export class LifeWorld implements World {
             ...(isRemote ? { fromSeller: seller } : {}),
             ...(whaleTrade ? { nonResellable: true } : {}),
             acquiredAt: now.toISOString(),
-            ...(boughtQuality ? { quality: boughtQuality } : {}),
+            ...(boughtQuality ? { quality: boughtQuality, qualityLabel: OUTPUT_QUALITY_META[boughtQuality].label } : {}),
           });
         } else if (whaleTrade && resolvedRecipeForMeal) {
           const mealRes = applyMainMealEffectOnEat(this.state, {
@@ -11527,7 +11537,10 @@ export class LifeWorld implements World {
               freshVeg: plan.freshVeg,
               note,
               effects,
-              quality: plan.workOutputUsed && matchedWorkOut ? matchedWorkOut.quality : (stallPantryQuality ?? 'good'),
+              quality: plan.workOutputUsed && matchedWorkOut
+                ? matchedWorkOut.quality
+                : (isOutputQualityId(stallPantryQuality) ? stallPantryQuality : 'good'),
+              sourceQuality: stallPantryQuality ?? '',
               buffSlot: matchedWb?.effect?.buff?.slot,
               portable: matchedWb?.effect?.portable,
               boothTier: boothInfo.tier,
@@ -11611,6 +11624,7 @@ export class LifeWorld implements World {
             edibleOnly: plan.pantryEdibleOnly ?? true,
             resellableOnly: true,
             ...(plan.pantryIngredientIds?.length ? { ingredientIds: plan.pantryIngredientIds } : {}),
+            ...(stallPantryQuality !== undefined ? { exactQuality: stallPantryQuality } : {}),
           });
           const estTotalCost = plan.cashCost + peekCost;
           const estUnitCost = estTotalCost > 0 ? Math.round((estTotalCost / Math.max(1, postedStock)) * 100) / 100 : 0;
@@ -11710,9 +11724,7 @@ export class LifeWorld implements World {
           this.state.specialties = this.state.specialties.filter((s) => s.charges > 0);
         }
         if (plan.pantryUsed > 0) {
-          const sqNow = findStallSingleQuality(this.state.pantry, plan.pantryUsed, stallPantryOpts(plan));
-          if (!sqNow.ok) return { text: sqNow.reason };
-          stallPantryQuality = sqNow.qualityKey;
+          // 挂单后沿用挂单前锁定的品质，禁止跨 await 重新计算造成批次漂移
           const used = consumePantry(this.state.pantry, plan.pantryUsed, {
             ...stallPantryOpts(plan),
             exactQuality: stallPantryQuality,

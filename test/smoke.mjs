@@ -1817,7 +1817,7 @@ console.log('\n[58] 农牧帮手（离线/旅行自动浇水、喂食、收蛋�
   ok(s.money.cash === cashAfterSetup - 48, '现金实扣 48 元且未扣她精力', String(s.money.cash));
   ok(s.farm.plots[0].waterCount >= 3, '帮手 3 天自动给青菜浇水 ≥3 次', String(s.farm.plots[0].waterCount));
   ok(s.ranch.pens[0].feedCount >= 3 && s.ranch.pens[1].feedCount >= 3, '帮手 3 天自动给鸡和鱼喂食');
-  ok(s.pantry.some((p) => p.itemId === 'egg' && p.qty >= 6), '帮手 3 天自动收进鲜鸡蛋到储物篮');
+  ok(s.pantry.filter((p) => p.itemId === 'egg').reduce((sum, p) => sum + p.qty, 0) >= 6, '帮手 3 天自动收进鲜鸡蛋到储物篮');
 
   // 同日再跑 advance 不应重复扣工钱
   const cashSameDay = s.money.cash;

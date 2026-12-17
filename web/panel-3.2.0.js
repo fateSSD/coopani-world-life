@@ -5124,7 +5124,9 @@ const panels = {
               const npcRow = el('div', 'pact');
               const npcSel = document.createElement('select');
               npcSel.className = 'lf-select';
-              for (const p of sellablePantry) {
+              const npcQualityOrder = (q) => (q === 'exquisite' ? 3 : q === 'fine' ? 2 : q === 'good' ? 1 : 0);
+              const sortedSellablePantry = [...sellablePantry].sort((a, b) => npcQualityOrder(a.quality) - npcQualityOrder(b.quality));
+              for (const p of sortedSellablePantry) {
                 const o = document.createElement('option');
                 o.value = p.itemId || p.name;
                 const unit = p.quote && p.quote.unitPrice;

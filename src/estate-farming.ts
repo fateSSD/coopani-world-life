@@ -769,7 +769,8 @@ export function applySellPantryToNpc(
       cash: state.money.cash,
     };
   }
-  const sellable = candidates.filter((p) => !p.nonResellable);
+  const qRank = (q?: PantryItem['quality']) => (q === 'exquisite' ? 3 : q === 'fine' ? 2 : q === 'good' ? 1 : 0);
+  const sellable = candidates.filter((p) => !p.nonResellable).sort((a, b) => qRank(a.quality) - qRank(b.quality));
   if (!sellable.length) {
     return {
       ok: false,

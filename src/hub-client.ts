@@ -1106,6 +1106,8 @@ export async function hubCreateListing(
     note?: string;
     effects?: StallEffects;
     quality: OutputQualityId;
+    /** 显式源批次品质：老档无品质传空串 ''，显式品质传原值。 */
+    sourceQuality?: string;
     currency: MarketCurrency;
     buffSlot?: string;
     portable?: boolean;
@@ -1146,6 +1148,7 @@ export async function hubCreateListing(
         freshVeg: Boolean(payload.freshVeg),
         ...(payload.currency === 'whale' ? { payCurrency: 'whale' } : {}),
         quality: payload.quality ?? 'good',
+        ...(payload.sourceQuality !== undefined ? { sourceQuality: payload.sourceQuality } : {}),
         buffSlot: payload.buffSlot,
         portable: payload.portable,
         ...(payload.note ? { note: payload.note } : {}),
