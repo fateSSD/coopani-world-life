@@ -1853,9 +1853,10 @@ const MEAL_GENERIC_EXCLUDED = new Set([
   'boiled_water_caltrop', 'fresh_soy_milk',
 ]);
 
-/** 清洗动态菜名/道具文本：去换行与控制字符，按字（code point）限长。 */
+/** 清洗动态菜名/道具文本：只接受字符串，去换行/控制字符，按字（code point）限长；非字符串视为脏字段丢弃。 */
 function cleanDynamicDishText(raw: unknown, maxChars: number): string {
-  const s = String(raw ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!s) return '';
   return Array.from(s).slice(0, maxChars).join('').trim();
 }

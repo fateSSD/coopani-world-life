@@ -676,25 +676,49 @@ export interface RecipeEvalResult {
   missingLabels: string[];
 }
 
+/**
+ * 老档/旧调用遗留的菜名或菜谱 id 映射（旧名已改，旧名继续可查到对应菜谱）。
+ * 新菜谱改名时同步在这里补一行，applyEatCookedDish 与 findRecipe/findExactRecipe 均会查询。
+ */
+export const RECIPE_LEGACY_ALIASES: Readonly<Record<string, string>> = {
+  '清蒸芦花肥鳜鱼': 'steamed_mandarin_fish',
+};
+
+function legacyRecipeIdOf(q: string): string {
+  const raw = String(q || '').trim();
+  if (!raw) return '';
+  return RECIPE_LEGACY_ALIASES[raw] ?? RECIPE_LEGACY_ALIASES[raw.toLowerCase()] ?? '';
+}
+
 export function findExactRecipe(q: string, list: readonly RecipeDef[] = RECIPES): RecipeDef | null {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
-  return list.find((r) =>
+  const direct = list.find((r) =>
     r.id.toLowerCase() === s
     || r.name.toLowerCase() === s
     || r.aliases.some((a) => a.toLowerCase() === s),
+  ) ?? null;
+  if (direct) return direct;
+  const legacy = legacyRecipeIdOf(q).toLowerCase();
+  if (!legacy) return null;
+  return list.find((r) =>
+    r.id.toLowerCase() === legacy
+    || r.name.toLowerCase() === legacy
+    || r.aliases.some((a) => a.toLowerCase() === legacy),
   ) ?? null;
 }
 
 export function findRecipe(q: string, list: readonly RecipeDef[] = RECIPES): RecipeDef | null {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
-  return list.find((r) =>
+  const direct = list.find((r) =>
     r.id.toLowerCase() === s
     || r.name.toLowerCase() === s
     || r.name.toLowerCase().includes(s)
     || r.aliases.some((a) => a.toLowerCase() === s || s.includes(a.toLowerCase())),
   ) ?? null;
+  if (direct) return direct;
+  return findExactRecipe(q, list);
 }
 
 /**
@@ -1138,9 +1162,30 @@ export function applyEatCookedDish(
     return { ok: false, reason: '你已经吃得很饱了（饱腹已满），这会儿实在吃不下了，先把菜收在格子里留着下顿吧。' };
   }
   const qRank = (qual?: string) => (qual === 'exquisite' ? 3 : qual === 'fine' ? 2 : qual === 'good' ? 1 : 0);
-  const q = String(dishQuery || '').trim().toLowerCase();
+  const allDishRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
+  const resolveLegacyRecipe = (query: string): RecipeDef | null => {
+    const raw = String(query || '').trim();
+    if (!raw) return null;
+    const legacy = legacyRecipeIdOf(raw);
+    const key = legacy || raw;
+    return findExactRecipe(key, allDishRecipes) ?? findRecipe(key, allDishRecipes);
+  };
+  const rawQ = String(dishQuery || '').trim().toLowerCase();
+  // 旧动作名 eat_dish 作为老档查询别名：等价于老版不传菜名（从成品菜格里选一份热吃）
+  const q = rawQ === 'eat_dish' ? '' : rawQ;
+  const qRecipe = q ? resolveLegacyRecipe(q) : null;
+  const dishMatchesQuery = (d: CookedDishItem): boolean => {
+    if (!q) return true;
+    if (d.name.toLowerCase() === q || d.recipeId.toLowerCase() === q || d.name.toLowerCase().includes(q)) return true;
+    if (!qRecipe) return false;
+    const dishRecipe = resolveLegacyRecipe(d.recipeId) ?? resolveLegacyRecipe(d.name);
+    if (dishRecipe && dishRecipe.id === qRecipe.id) return true;
+    const qNames = [qRecipe.id, qRecipe.name, ...qRecipe.aliases].map((x) => x.toLowerCase());
+    const dNames = [d.name, d.recipeId].map((x) => x.toLowerCase());
+    return dNames.some((dn) => qNames.some((qn) => dn === qn || dn.includes(qn) || qn.includes(dn)));
+  };
   const matching = dishes
-    .filter((d) => d.qty > 0 && (!q || d.name.toLowerCase() === q || d.recipeId.toLowerCase() === q || d.name.toLowerCase().includes(q)))
+    .filter((d) => d.qty > 0 && dishMatchesQuery(d))
     .sort((a, b) => {
       if (q) {
         const ae = a.name.toLowerCase() === q || a.recipeId.toLowerCase() === q ? 0 : 1;
@@ -1155,13 +1200,12 @@ export function applyEatCookedDish(
   }
 
   consumeCookedDish(dishes, 1, target.id);
-  const matchedDishRecipe = [...RECIPES, ...DLC_CUISINE_RECIPES].find(
-    (r) => r.id === target.recipeId || r.name === target.name,
-  );
+  const matchedDishRecipe = resolveLegacyRecipe(target.recipeId) ?? resolveLegacyRecipe(target.name);
+  const effectRecipeId = matchedDishRecipe?.id ?? target.recipeId;
   const mealRes = applyMainMealEffectOnEat(state, {
-    id: target.recipeId,
-    recipeId: target.recipeId,
-    name: target.name,
+    id: effectRecipeId,
+    recipeId: effectRecipeId,
+    name: matchedDishRecipe?.name ?? target.name,
     ...(matchedDishRecipe?.cuisineId ? { cuisineId: matchedDishRecipe.cuisineId } : {}),
     tier: (target.tier === 'feast' || target.tier === 'chef') ? target.tier : 'simple',
     quality: (target.quality ?? 'common') as OutputQualityId,

@@ -58,6 +58,11 @@ export interface DlcShopState {
   sizeTier?: 'small' | 'medium' | 'large';
   name?: string;
   starRating?: number;
+  /** 缓存归属的 Hub 服地址与当前宠 petId：换服/换宠后旧缓存一律视为无缓存。 */
+  hubUrl?: string;
+  ownerPetId?: string;
+  /** 上次同步时的在架货品数量（重载后无内存缓存时仍能准确报在架数）。 */
+  itemCount?: number;
   frozenListingIds?: string[];
   lastSyncedAt?: string;
   hibernatedByDlc?: boolean;
@@ -253,6 +258,11 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
         : {}),
       ...(typeof rawShop.name === 'string' ? { name: rawShop.name } : {}),
       ...(Number.isFinite(starNum) ? { starRating: starNum } : {}),
+      ...(typeof rawShop.hubUrl === 'string' && rawShop.hubUrl ? { hubUrl: rawShop.hubUrl } : {}),
+      ...(typeof rawShop.ownerPetId === 'string' && rawShop.ownerPetId ? { ownerPetId: rawShop.ownerPetId } : {}),
+      ...(rawShop.itemCount !== undefined && Number.isFinite(Number(rawShop.itemCount)) && Number(rawShop.itemCount) >= 0
+        ? { itemCount: Math.round(Number(rawShop.itemCount)) }
+        : {}),
       ...(Array.isArray(rawShop.frozenListingIds) ? { frozenListingIds: rawShop.frozenListingIds.filter((x): x is string => typeof x === 'string') } : {}),
       ...(typeof rawShop.lastSyncedAt === 'string' ? { lastSyncedAt: rawShop.lastSyncedAt } : {}),
       ...(typeof rawShop.hibernatedByDlc === 'boolean' ? { hibernatedByDlc: rawShop.hibernatedByDlc } : {}),

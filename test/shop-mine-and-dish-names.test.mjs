@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld } from '../src/world.ts';
 import { DLC_CUISINE_RECIPES } from '../src/cuisines.ts';
-import { RECIPES, findRecipe } from '../src/recipes.ts';
+import { RECIPES, applyEatCookedDish, findExactRecipe, findRecipe } from '../src/recipes.ts';
 import { normCookedDishes } from '../src/farm.ts';
-import { applyAct, freshState } from '../src/state.ts';
+import { StateStore, applyAct, freshState } from '../src/state.ts';
 
 function mkDir(tag = 'life-shop-dish-') {
   return mkdtempSync(join(tmpdir(), tag));
@@ -26,7 +26,7 @@ function makeHost(pushed = []) {
 
 async function startMockHub() {
   const calls = [];
-  const state = { shops: [], mineShops: [] };
+  const state = { shops: [], mineShops: [], failMine: false };
   const srv = createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
@@ -62,6 +62,9 @@ async function startMockHub() {
         return ok({ townId: 'lanzhou-reedpond', townName: '兰州', street: 'nanbinhe', streetName: '南滨河路' });
       }
       if (path === '/v1/shops' && method === 'GET') {
+        if (u.searchParams.get('mine') === '1' && state.failMine) {
+          return send(500, { ok: false, error: { code: 'E_MOCK_FAIL', message: 'mock shop mine failure' } });
+        }
         return ok({ shops: u.searchParams.get('mine') === '1' ? state.mineShops : state.shops });
       }
       if (path === '/v1/shops/gigs' && method === 'GET') return ok({ gigs: [] });
@@ -86,7 +89,13 @@ async function startMockHub() {
       }
       const patchMatch = path.match(/^\/v1\/shops\/([^/]+)\/items\/([^/]+)$/);
       if (patchMatch && method === 'PATCH') {
-        return ok({ previousUnitPrice: 12, unitPrice: body.unitPrice, itemName: '鲜鸡蛋' });
+        const shopId = decodeURIComponent(patchMatch[1]);
+        const itemId = decodeURIComponent(patchMatch[2]);
+        const shop = state.mineShops.find((s) => s.id === shopId);
+        const item = shop?.items?.find((it) => it.id === itemId);
+        const previousUnitPrice = item?.unitPrice ?? 12;
+        if (item) item.unitPrice = body.unitPrice;
+        return ok({ previousUnitPrice, unitPrice: body.unitPrice, itemName: item?.itemName ?? '鲜鸡蛋' });
       }
       if (path === '/v1/market/listings' && method === 'GET') return ok({ buyerTownId: 'lanzhou-reedpond', listings: [] });
       if (path === '/v1/market/orders' && method === 'GET') return ok({ orders: [] });
@@ -510,4 +519,278 @@ test('判据2：resolveMealDish 纯函数与 normActivity 清洗/老档兼容', 
   const loaded2 = normalize(saved, new Date('2026-12-17T10:00:00+08:00'));
   assert.equal(loaded2.activity?.props, '酸菜 鱼 火锅');
   assert.equal(loaded2.activity?.dish?.length, 40);
+});
+
+/* --------------------------- 返修 ①-④ --------------------------- */
+test('返修①：shop 读路径先校验参数且不在读路径同步 DLC 状态', async () => {
+  const dir = mkDir('life-shop-repair-validate-');
+  const mock = await startMockHub();
+  const now = new Date('2026-12-17T10:00:00+08:00');
+  const world = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: '', hubTownId: 'lanzhou-reedpond', dlcEstateEnabled: true, weatherMode: 'builtin' },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => now,
+  });
+  try {
+    await world.start(makeHost());
+    // 启动时保持离线避免后台城邦报到/资料同步混入请求断言，再接入 mock Hub
+    world.cfg.hubUrl = mock.url;
+    const auth = await world.ensureHubReady(world.stateGeneration);
+    assert.ok(auth, world.hubAuthError);
+    const stall = world.tools().find((t) => t.name === 'life_stall');
+    assert.ok(stall);
+    mock.state.mineShops = [ownShop({ status: 'hibernating' })];
+    mock.state.shops = [];
+
+    const armPending = () => {
+      const dlc = world.state.dlcEstate;
+      assert.ok(dlc);
+      // cfg 仍为 true 而状态 enabled=false → 下一次 settle 的 syncDlcEstateToggle 会 resume（DLC 切换 changed）
+      dlc.enabled = false;
+      dlc.frozenAt = null;
+      dlc.shop = {
+        status: 'hibernating', shopId: 'shp_mine_1', shopType: 'agro_shop', sizeTier: 'small',
+        name: '小银鱼鲜蔬铺', starRating: 4, hubUrl: mock.url, ownerPetId: auth.petId,
+        itemCount: 2, pendingSyncStatus: 'open',
+      };
+      mock.calls.length = 0;
+    };
+
+    for (const shop of [{ op: 'mine' }, { op: 'status' }, { op: 'status', status: '' }]) {
+      armPending();
+      const res = await stall.handler({ action: 'shop', shop });
+      assert.match(res.text, /小银鱼鲜蔬铺/, `读路径应返回自家店：${JSON.stringify(shop)}`);
+      assert.deepEqual(
+        mock.calls.map((c) => `${c.method} ${c.path}${c.query}`),
+        ['GET /v1/shops?mine=1'],
+        `读路径不得先 POST 状态或触发其它请求：${JSON.stringify(shop)} → ${JSON.stringify(mock.calls.map((c) => `${c.method} ${c.path}${c.query}`))}`,
+      );
+      assert.equal(mock.calls.filter((c) => c.method === 'POST' || c.method === 'PATCH').length, 0);
+      assert.equal(world.state.dlcEstate.shop.pendingSyncStatus, 'open', '待同步应留给 tick，不在读路径消费');
+    }
+
+    const badStatuses = [1, false, null, 42, { toString: null }, [], 'sleeping', '   '];
+    for (const status of badStatuses) {
+      armPending();
+      const res = await stall.handler({ action: 'shop', shop: { op: 'status', status } });
+      assert.match(res.text, /无效|仅支持/, `非法 status ${JSON.stringify(status)} 应明确报错：${res.text}`);
+      assert.equal(mock.calls.length, 0, `非法 status ${JSON.stringify(status)} 不得发起任何请求：${JSON.stringify(mock.calls)}`);
+    }
+    for (const shopArgs of [{ op: 'not_an_op' }, { op: 'status', status: 'sleeping' }]) {
+      armPending();
+      const res = await stall.handler({ action: 'shop', shop: shopArgs });
+      assert.match(res.text, /无效|仅支持/);
+      assert.equal(mock.calls.length, 0, `非法 op/status 不得发起任何请求：${JSON.stringify(shopArgs)}`);
+    }
+  } finally {
+    await world.stop().catch(() => {});
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('返修②：缓存身份校验、权威空清缓存持久化、失败保留同身份缓存、写操作同步状态与在架数', async () => {
+  const dir = mkDir('life-shop-repair-cache-');
+  const mock = await startMockHub();
+  const now = new Date('2026-12-17T10:00:00+08:00');
+  const world = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: mock.url, hubTownId: 'lanzhou-reedpond', dlcEstateEnabled: true, weatherMode: 'builtin' },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => now,
+  });
+  try {
+    await world.start(makeHost());
+    const auth = await world.ensureHubReady(world.stateGeneration);
+    assert.ok(auth, world.hubAuthError);
+    const stall = world.tools().find((t) => t.name === 'life_stall');
+    const statusTool = world.tools().find((t) => t.name === 'life_status');
+    assert.ok(stall && statusTool);
+    mock.state.mineShops = [ownShop()];
+    mock.state.shops = [ownShop()];
+
+    // 1) 正常 mine 建立带身份缓存与 2 品在架数
+    const mine1 = await stall.handler({ action: 'shop', shop: { op: 'mine' } });
+    assert.match(mine1.text, /小银鱼鲜蔬铺/);
+    assert.equal(world.myShopCache?.id, 'shp_mine_1');
+    assert.equal(world.state.dlcEstate.shop.shopId, 'shp_mine_1');
+    assert.equal(world.state.dlcEstate.shop.hubUrl, mock.url);
+    assert.equal(world.state.dlcEstate.shop.ownerPetId, auth.petId);
+    assert.equal(world.state.dlcEstate.shop.itemCount, 2);
+    const status1 = await statusTool.handler({});
+    assert.match(status1.text, /自家小店：「小银鱼鲜蔬铺」（营业中，在架 2 品/);
+
+    // 2) 换宠/换服：身份不符视为无缓存，不报旧店不向旧店写
+    world.hubAuth = { ...auth, petId: 'pet_other_02', token: 'tok_mock_other' };
+    const statusOther = await statusTool.handler({});
+    assert.equal(statusOther.text.includes('小银鱼鲜蔬铺'), false, `换宠后不得报旧店：${statusOther.text}`);
+    mock.calls.length = 0;
+    const repriceOld = await stall.handler({ action: 'shop', shop: { op: 'reprice', item_id: 'shi_a', unit_price: 18 } });
+    assert.equal(mock.calls.filter((c) => c.method === 'PATCH').length, 0, '换宠后不得向旧店 PATCH');
+    assert.match(repriceOld.text, /还没有|请先执行 open/);
+    world.hubAuth = { ...auth };
+    world.cfg.hubUrl = 'http://127.0.0.1:9/other-hub';
+    const statusWrongHub = await statusTool.handler({});
+    assert.equal(statusWrongHub.text.includes('小银鱼鲜蔬铺'), false, '换服后不得报旧店');
+    world.cfg.hubUrl = mock.url;
+
+    // 3) 权威 mine 成功但无自家店：清空两处缓存并持久化
+    mock.state.mineShops = [];
+    const mineEmpty = await stall.handler({ action: 'shop', shop: { op: 'mine' } });
+    assert.match(mineEmpty.text, /你还没有开鱼的小店/);
+    assert.equal(world.myShopCache, null);
+    assert.equal(world.state.dlcEstate.shop.status, 'none');
+    assert.equal(world.state.dlcEstate.shop.shopId, undefined);
+    const persistedEmpty = JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+    assert.equal(persistedEmpty.dlcEstate.shop.status, 'none');
+    assert.equal(persistedEmpty.dlcEstate.shop.shopId, undefined);
+
+    // 4) 请求失败保留同身份旧缓存
+    mock.state.mineShops = [ownShop({ status: 'hibernating' })];
+    mock.state.shops = [ownShop({ status: 'hibernating' })];
+    const mine2 = await stall.handler({ action: 'shop', shop: { op: 'mine' } });
+    assert.match(mine2.text, /小银鱼鲜蔬铺/);
+    mock.state.failMine = true;
+    const failRes = await stall.handler({ action: 'shop', shop: { op: 'mine' } });
+    assert.ok(failRes.text.length > 0);
+    assert.equal(world.myShopCache?.id, 'shp_mine_1');
+    assert.equal(world.state.dlcEstate.shop.shopId, 'shp_mine_1');
+    assert.equal(world.state.dlcEstate.shop.itemCount, 2);
+    mock.state.failMine = false;
+
+    // 5) 写操作成功后同步 dlcEstate.shop 与 myShopCache 的状态与在架数
+    mock.state.mineShops = [ownShop({ status: 'hibernating' })];
+    mock.state.shops = [ownShop({ status: 'hibernating' })];
+    await stall.handler({ action: 'shop', shop: { op: 'mine' } });
+    const toOpen = await stall.handler({ action: 'shop', shop: { op: 'status', status: 'open' } });
+    assert.match(toOpen.text, /正常营业/);
+    assert.equal(world.state.dlcEstate.shop.status, 'open');
+    assert.equal(world.myShopCache?.status, 'open');
+    assert.equal(world.state.dlcEstate.shop.itemCount, 2);
+    const toHib = await stall.handler({ action: 'shop', shop: { op: 'status', status: 'hibernating' } });
+    assert.match(toHib.text, /歇业/);
+    assert.equal(world.state.dlcEstate.shop.status, 'hibernating');
+    assert.equal(world.myShopCache?.status, 'hibernating');
+    const statusHib = await statusTool.handler({});
+    assert.match(statusHib.text, /自家小店：「小银鱼鲜蔬铺」（歇业中，在架 2 品/);
+
+    // 6) 重载后仍报在架 2 品（itemCount 持久化 + 身份校验）
+    const world2 = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: mock.url, hubTownId: 'lanzhou-reedpond', dlcEstateEnabled: true, weatherMode: 'builtin' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => now,
+    });
+    try {
+      await world2.start(makeHost());
+      await world2.ensureHubReady(world2.stateGeneration);
+      const status2 = await world2.tools().find((t) => t.name === 'life_status').handler({});
+      assert.match(status2.text, /自家小店：「小银鱼鲜蔬铺」（歇业中，在架 2 品/);
+    } finally {
+      await world2.stop().catch(() => {});
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // 7) 上架/改价成功后缓存件数与单价同步
+    world.state.pantry.push({
+      id: 'p-egg-repair', itemId: 'egg', kind: 'egg_dairy', name: '鲜鸡蛋', qty: 2,
+      freshVeg: false, origin: 'home-grown', unitCost: 3, acquiredAt: now.toISOString(),
+    });
+    mock.state.mineShops = [ownShop()];
+    mock.state.shops = [ownShop()];
+    await stall.handler({ action: 'shop', shop: { op: 'mine' } });
+    mock.calls.length = 0;
+    const addRes = await stall.handler({ action: 'shop', shop: { op: 'item', name: '鲜鸡蛋', price: 12, stock: 2 } });
+    assert.match(addRes.text, /鲜鸡蛋/);
+    assert.equal(world.state.dlcEstate.shop.itemCount, 3);
+    assert.equal(world.myShopCache?.items?.length, 3);
+    const upRes = await stall.handler({ action: 'shop', shop: { op: 'reprice', item_id: 'shi_a', unit_price: 18 } });
+    assert.match(upRes.text, /已调价 12 鲸 → 18 鲸/);
+    assert.equal(world.myShopCache?.items?.find((it) => it.id === 'shi_a')?.unitPrice, 18);
+    assert.equal(world.state.dlcEstate.shop.itemCount, 3);
+    const status3 = await statusTool.handler({});
+    assert.match(status3.text, /自家小店：「小银鱼鲜蔬铺」（营业中，在架 3 品/);
+  } finally {
+    await world.stop().catch(() => {});
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('返修③：props/dish 非字符串脏字段局部丢弃，不触发整档回退，资金与目标原样保留', () => {
+  const dir = mkDir('life-state-dirty-');
+  const now = new Date('2026-12-17T10:00:00+08:00');
+  const s = freshState(now);
+  s.vitals = { food: 80, energy: 80, clean: 80, fun: 75, social: 75 };
+  s.money = { ...s.money, cash: 12345, ownCash: 12345, allowanceCash: 0, walletVersion: 2 };
+  s.goals = [{ id: 'g-repair', what: '攒够 3000 元', need: 3000, since: now.toISOString() }];
+  s.activity = {
+    kind: 'act',
+    id: 'eat',
+    label: '吃一顿',
+    from: new Date(now.getTime() - 10 * 60_000).toISOString(),
+    until: new Date(now.getTime() + 30 * 60_000).toISOString(),
+    minutes: 40,
+    perMin: {},
+    knowPerMin: 0,
+    fitPerMin: 0,
+    costPerMin: 0,
+    costAcc: 0,
+    costPaid: 0,
+    workPay: 0,
+    props: { toString: null },
+    dish: { toString: null },
+  };
+  writeFileSync(join(dir, 'life-state.json'), JSON.stringify(s));
+  const loaded = new StateStore(dir).load(now);
+  assert.equal(loaded.recovered, 'ok', '脏 props/dish 不得触发整档回退到备份/新档');
+  assert.equal(loaded.state.money.cash, 12345);
+  assert.equal(loaded.state.money.ownCash, 12345);
+  assert.equal(loaded.state.goals.find((g) => g.id === 'g-repair')?.need, 3000);
+  assert.equal(loaded.state.activity?.props, undefined);
+  assert.equal(loaded.state.activity?.dish, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(loaded.state.activity, 'props'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(loaded.state.activity, 'dish'), false);
+});
+
+test('返修④：recipes 旧名映射可查回菜谱，老档 eat_dish 仍能查到对应菜谱', () => {
+  assert.equal(findRecipe('清蒸芦花肥鳜鱼')?.id, 'steamed_mandarin_fish');
+  assert.equal(findExactRecipe('清蒸芦花肥鳜鱼')?.id, 'steamed_mandarin_fish');
+  const now = new Date('2026-12-17T18:00:00+08:00');
+  const oldCookedAt = new Date(now.getTime() - 60 * 60_000).toISOString();
+
+  // 新名成菜 + 旧名查询（eat_dish 以旧名点菜）→ 仍能通过旧名映射命中对应菜谱
+  const s = freshState(now);
+  s.vitals.food = 40;
+  s.cookedDishes = [{
+    id: 'cd-legacy-query', recipeId: 'steamed_mandarin_fish', name: '清蒸鲜肥鳜鱼', qty: 1,
+    unitCost: 30, foodGain: 68, funGain: 22, energyGain: 6, tier: 'feast',
+    quality: 'fine', qualityLabel: '精品', cookedAt: oldCookedAt,
+  }];
+  const eatOldQuery = applyEatCookedDish(s, '清蒸芦花肥鳜鱼', now);
+  assert.equal(eatOldQuery.ok, true, `旧名查询应命中对应菜谱：${eatOldQuery.reason ?? ''}`);
+  assert.ok(s.activity?.label?.includes('清蒸鲜肥鳜鱼'));
+
+  // 老档成菜以旧名作为 recipeId/name，以新名点菜也命中对应菜谱
+  const s2 = freshState(now);
+  s2.vitals.food = 40;
+  s2.cookedDishes = [{
+    id: 'cd-legacy-id', recipeId: '清蒸芦花肥鳜鱼', name: '清蒸芦花肥鳜鱼', qty: 1,
+    unitCost: 30, foodGain: 68, funGain: 22, energyGain: 6, tier: 'feast',
+    quality: 'fine', qualityLabel: '精品', cookedAt: oldCookedAt,
+  }];
+  const eatNewQuery = applyEatCookedDish(s2, '清蒸鲜肥鳜鱼', now);
+  assert.equal(eatNewQuery.ok, true, `老档旧名成品菜应能被新名查询命中：${eatNewQuery.reason ?? ''}`);
+
+  // 旧动作名 eat_dish 作为老档查询别名仍可查到成品菜
+  const s3 = freshState(now);
+  s3.vitals.food = 40;
+  s3.cookedDishes = [{
+    id: 'cd-legacy-action', recipeId: '清蒸芦花肥鳜鱼', name: '清蒸芦花肥鳜鱼', qty: 1,
+    unitCost: 30, foodGain: 68, funGain: 22, energyGain: 6, tier: 'feast',
+    quality: 'fine', qualityLabel: '精品', cookedAt: oldCookedAt,
+  }];
+  const eatActionAlias = applyEatCookedDish(s3, 'eat_dish', now);
+  assert.equal(eatActionAlias.ok, true, `旧动作名 eat_dish 仍应查到对应菜谱：${eatActionAlias.reason ?? ''}`);
 });

@@ -147,6 +147,7 @@ import {
   hubGetResidentsExact, hubPostVisit, hubCancelVisit, hubGetVisit, hubClaimVisit, hubListUnclaimedVisits,
   type HubVisitGiftPayload,
 } from './hub-client.ts';
+import type { DlcShopState } from './dlc-estate.ts';
 import {
   prepareHubVisit, sendHubVisitOnce, driveHubVisitOutbox, abortHubVisit,
   receiveHubVisitGift, syncUnclaimedHubVisits,
@@ -825,6 +826,8 @@ export class LifeWorld implements World {
   private otherStallsCache: TownStall[] = [];
   private townShopsCache: HubFishShop[] = [];
   private myShopCache: HubFishShop | null = null;
+  /** myShopCache 所属的 Hub 身份（`hubUrl|petId`），身份不符一律视为无缓存。 */
+  private myShopCacheOwner = '';
   private townShopGigsCache: HubFishShopGig[] = [];
   private lastShopsFetchMs = 0;
   private shopOpChain: Promise<unknown> = Promise.resolve();
@@ -876,6 +879,75 @@ export class LifeWorld implements World {
 
   private activeHubUrl(): string {
     return normHubUrl(this.cfg.hubUrl);
+  }
+
+  private shopIdentityKey(hubUrl: string, petId: string): string {
+    return `${hubUrl}|${petId}`;
+  }
+
+  private currentHubShopIdentity(): { hubUrl: string; petId: string } | null {
+    const hubUrl = this.activeHubUrl();
+    if (!hubUrl) return null;
+    const auth = this.hubAuth && this.hubAuth.hubUrl === hubUrl
+      ? this.hubAuth
+      : readHubAuth(this.opts.dataDir, hubUrl);
+    if (!auth?.petId) return null;
+    return { hubUrl, petId: auth.petId };
+  }
+
+  private isCachedDlcShopValid(
+    shop: Pick<DlcShopState, 'hubUrl' | 'ownerPetId'> | undefined | null,
+    identity: { hubUrl: string; petId: string },
+  ): boolean {
+    return Boolean(shop && shop.hubUrl === identity.hubUrl && shop.ownerPetId === identity.petId);
+  }
+
+  private getValidMyShopCache(identity: { hubUrl: string; petId: string } | null): HubFishShop | null {
+    if (!identity || !this.myShopCache) return null;
+    return this.myShopCacheOwner === this.shopIdentityKey(identity.hubUrl, identity.petId) ? this.myShopCache : null;
+  }
+
+  private getValidDlcShop(identity: { hubUrl: string; petId: string } | null): DlcShopState | undefined {
+    if (!identity) return undefined;
+    const shop = this.state.dlcEstate?.shop;
+    if (!shop?.shopId || !this.isCachedDlcShopValid(shop, identity)) return undefined;
+    return shop;
+  }
+
+  private touchShopCache(
+    identity: { hubUrl: string; petId: string },
+    shopId: string,
+    update: {
+      status?: 'open' | 'hibernating';
+      starRating?: number;
+      itemCount?: number;
+      mutateItems?: (items: HubFishShop['items']) => HubFishShop['items'];
+    },
+    now: Date,
+  ): void {
+    const key = this.shopIdentityKey(identity.hubUrl, identity.petId);
+    let itemCount = update.itemCount;
+    if (this.myShopCache && this.myShopCacheOwner === key && this.myShopCache.id === shopId) {
+      const prevItems = this.myShopCache.items ?? [];
+      const nextItems = update.mutateItems ? update.mutateItems([...prevItems]) : prevItems;
+      this.myShopCache = {
+        ...this.myShopCache,
+        ...(update.status ? { status: update.status } : {}),
+        ...(typeof update.starRating === 'number' ? { starRating: update.starRating } : {}),
+        items: nextItems,
+      };
+      itemCount = nextItems.length;
+    }
+    const dlc = this.state.dlcEstate;
+    if (!dlc) return;
+    const shop = dlc.shop;
+    if (!this.isCachedDlcShopValid(shop, identity)) return;
+    if (shop.shopId && shop.shopId !== shopId) return;
+    if (!shop.shopId) shop.shopId = shopId;
+    if (update.status) shop.status = update.status;
+    if (typeof update.starRating === 'number') shop.starRating = update.starRating;
+    if (typeof itemCount === 'number') shop.itemCount = itemCount;
+    shop.lastSyncedAt = now.toISOString();
   }
 
   private isHubMode(): boolean {
@@ -2061,7 +2133,7 @@ export class LifeWorld implements World {
             // 再回退 sellerGainWhale / totalWhale，避免只读 totalWhale 得到 0 而漏账。
             const rawAmount = ev.payload?.netAmount ?? ev.payload?.sellerGainWhale ?? ev.payload?.totalWhale;
             const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
-            const shopName = String(ev.payload?.shopName || this.state.dlcEstate?.shop?.name || '小店');
+            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店');
             const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${amount > 0 ? `（进账 ${amount} 鲸）` : ''}。`;
             // 缺失有效金额时 appendWhaleLedger 返回 invalid（不是 duplicate）：不 ACK、不越游标、不推重复通知。
             gateWhaleLedger(ev, {
@@ -2080,7 +2152,7 @@ export class LifeWorld implements World {
               ackIds.push(ev.id);
             }
           } else if (ev.eventType === 'shop.gig_accepted') {
-            const shopName = String(ev.payload?.shopName || this.state.dlcEstate?.shop?.name || 'Live House');
+            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || 'Live House');
             const performerName = String(ev.payload?.performerName || '驻唱歌手');
             const theme = String(ev.payload?.theme || '现场专场');
             const ticketName = String(ev.payload?.ticketName || theme);
@@ -4164,14 +4236,14 @@ export class LifeWorld implements World {
     }
   }
 
-  private async settleBeforeTool(now: Date): Promise<void> {
+  private async settleBeforeTool(now: Date, opts?: { skipShopSync?: boolean }): Promise<void> {
     const generation = this.stateGeneration;
     if (this.settleFlight) {
       await this.settleFlight;
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
       if (Date.parse(this.state.updatedAt) >= now.getTime() && !this.stateSaveDirty) return;
     }
-    const flight = this.settleBeforeToolInner(now, generation);
+    const flight = this.settleBeforeToolInner(now, generation, opts);
     this.settleFlight = flight;
     try {
       await flight;
@@ -4181,7 +4253,7 @@ export class LifeWorld implements World {
     }
   }
 
-  private async settleBeforeToolInner(now: Date, generation: number): Promise<void> {
+  private async settleBeforeToolInner(now: Date, generation: number, opts?: { skipShopSync?: boolean }): Promise<void> {
     this.flushPendingWhaleLedger();
     if (this.lastTickAt > 0 && Date.now() - this.lastTickAt >= 4 * 3_600_000) {
       this.refreshPendingAwayMs(now);
@@ -4189,7 +4261,7 @@ export class LifeWorld implements World {
     this.lastTickAt = Date.now();
     const dlcSyncChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
     if (dlcSyncChanged) this.stateSaveDirty = true;
-    if (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus) {
+    if (!opts?.skipShopSync && (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus)) {
       await this.syncShopStatusToHub(now, generation);
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
     }
@@ -6857,7 +6929,7 @@ export class LifeWorld implements World {
       tags: ['read', 'snapshot'],
       handler: async () => {
         const now = this.now();
-        await this.settleBeforeTool(now);
+        await this.settleBeforeTool(now, { skipShopSync: true });
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
         const wsCat = this.getWorkshopCatalog();
@@ -8454,6 +8526,8 @@ export class LifeWorld implements World {
     if (!this.isHubMode()) return;
     const shop = this.state.dlcEstate?.shop;
     if (!shop?.shopId || (shop.status !== 'open' && shop.status !== 'hibernating' && !shop.pendingSyncStatus)) return;
+    const cachedIdentity = this.currentHubShopIdentity();
+    if (cachedIdentity && !this.isCachedDlcShopValid(shop, cachedIdentity)) return;
     const target: 'open' | 'hibernating' = isDlcEstateFrozen(this.state)
       ? 'hibernating'
       : (shop.pendingSyncStatus ?? (shop.status === 'open' ? 'open' : 'hibernating'));
@@ -8466,6 +8540,7 @@ export class LifeWorld implements World {
         }
         return;
       }
+      if (!this.isCachedDlcShopValid(shop, { hubUrl: this.activeHubUrl(), petId: auth.petId })) return;
       const res = await hubSetFishShopStatus(this.activeHubUrl(), auth.token, shop.shopId, target);
       if (!res.ok || generation !== this.stateGeneration) {
         if (generation === this.stateGeneration) {
@@ -8487,21 +8562,38 @@ export class LifeWorld implements World {
     }
   }
 
-  private applyMyShopSnapshot(shop: HubFishShop | null, now: Date): void {
+  private applyMyShopSnapshot(
+    shop: HubFishShop | null,
+    now: Date,
+    identity: { hubUrl: string; petId: string },
+  ): void {
     this.myShopCache = shop;
-    if (!shop) return;
+    this.myShopCacheOwner = shop ? this.shopIdentityKey(identity.hubUrl, identity.petId) : '';
+    if (!shop) {
+      // 权威空（mine 成功返回但无自家店）：清空两处缓存并持久化
+      const dlc = this.state.dlcEstate;
+      if (dlc && (dlc.shop.shopId || dlc.shop.name || dlc.shop.status !== 'none' || dlc.shop.hubUrl || dlc.shop.ownerPetId)) {
+        dlc.shop = { status: 'none' };
+        this.saveDeliveredState();
+      }
+      return;
+    }
     const dlc = this.state.dlcEstate ??= defaultDlcEstateState(this.cfg.dlcEstateEnabled === true);
     const prevShop = dlc.shop;
-    const freezeProtected = isDlcEstateFrozen(this.state) || prevShop?.pendingSyncStatus === 'hibernating';
+    const sameIdentity = this.isCachedDlcShopValid(prevShop, identity) && prevShop?.shopId === shop.id;
+    const freezeProtected = isDlcEstateFrozen(this.state) || (sameIdentity && prevShop?.pendingSyncStatus === 'hibernating');
     dlc.shop = {
-      ...(prevShop?.hibernatedByDlc !== undefined ? { hibernatedByDlc: prevShop.hibernatedByDlc } : {}),
-      ...(prevShop?.pendingSyncStatus ? { pendingSyncStatus: prevShop.pendingSyncStatus } : {}),
+      ...(sameIdentity && prevShop?.hibernatedByDlc !== undefined ? { hibernatedByDlc: prevShop.hibernatedByDlc } : {}),
+      ...(sameIdentity && prevShop?.pendingSyncStatus ? { pendingSyncStatus: prevShop.pendingSyncStatus } : {}),
       status: freezeProtected ? 'hibernating' : (shop.status === 'hibernating' ? 'hibernating' : 'open'),
       shopId: shop.id,
       shopType: shop.shopType,
       sizeTier: shop.sizeTier,
       name: shop.name,
       starRating: shop.starRating,
+      hubUrl: identity.hubUrl,
+      ownerPetId: identity.petId,
+      itemCount: shop.items?.length ?? 0,
       lastSyncedAt: now.toISOString(),
     };
     this.saveDeliveredState();
@@ -8600,7 +8692,7 @@ export class LifeWorld implements World {
       }
       if (!mineRes.ok) return { ok: false, text: mineRes.reason || '自家小店信息暂时拉取失败。' };
       const mine = mineRes.shops.find((s) => s.ownerPetId === auth.petId) ?? null;
-      this.applyMyShopSnapshot(mine, now);
+      this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
       if (!mine) {
         return { ok: true, text: '你还没有开鱼的小店，可调 `life_stall(action="shop", shop={op:"open",...})` 开店。' };
       }
@@ -8624,10 +8716,14 @@ export class LifeWorld implements World {
       this.townShopsCache = res.shops;
       if (gigRes.ok) this.townShopGigsCache = gigRes.gigs;
       this.lastShopsFetchMs = Date.now();
-      const mine = (mineRes.ok ? mineRes.shops.find((s) => s.ownerPetId === auth.petId) : undefined)
-        ?? res.shops.find((s) => s.ownerPetId === auth.petId)
-        ?? null;
-      this.applyMyShopSnapshot(mine, now);
+      let mine: HubFishShop | null = null;
+      if (mineRes.ok && res.ok) {
+        mine = mineRes.shops.find((s) => s.ownerPetId === auth.petId) ?? null;
+        if (mine) this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
+      } else {
+        mine = res.shops.find((s) => s.ownerPetId === auth.petId) ?? null;
+        if (mine) this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
+      }
       const mergedWbList = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
       const catalogTxt = Object.values(FISH_SHOP_TYPES)
         .map((t) => `[${t.tierLabel}]${t.label}(${t.id})`)
@@ -8759,6 +8855,10 @@ export class LifeWorld implements World {
       });
       if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
       if (!res.ok || !res.shop) return { ok: false, text: res.reason || '没能开起鱼的小店。' };
+      const openedRawItems = (res.shop as { items?: unknown }).items;
+      const openedItemCount = Array.isArray(openedRawItems) ? openedRawItems.length : 0;
+      this.myShopCache = null;
+      this.myShopCacheOwner = '';
       dlc.shop = {
         status: res.shop.status === 'hibernating' ? 'hibernating' : 'open',
         shopId: res.shop.id,
@@ -8766,6 +8866,9 @@ export class LifeWorld implements World {
         sizeTier: res.shop.sizeTier,
         name: res.shop.name,
         starRating: res.shop.starRating,
+        hubUrl: url,
+        ownerPetId: auth.petId,
+        itemCount: openedItemCount,
         lastSyncedAt: now.toISOString(),
       };
       // 开店/升级牌照费记入独立鲸账，按店号+档位+已付费去重。
@@ -8783,7 +8886,9 @@ export class LifeWorld implements World {
       return { ok: true, text: `自家「${res.shop.name}」[${res.shop.shopTypeName}·${sizeTier}] 已开门营业（id:${res.shop.id}，${res.shop.starRating}★）${feeTxt}。` };
     }
 
-    const shopId = String(params.shopId || dlc.shop.shopId || '').trim();
+    const shopIdentity = { hubUrl: url, petId: auth.petId };
+    const validDlcShop = this.getValidDlcShop(shopIdentity);
+    const shopId = String(params.shopId || validDlcShop?.shopId || '').trim();
     if (!shopId) {
       return { ok: false, text: '你名下还没有已注册的「鱼的小店」，请先执行 open 开店。' };
     }
@@ -8797,11 +8902,19 @@ export class LifeWorld implements World {
       const res = await hubSetFishShopStatus(url, auth.token, shopId, nextStatus);
       if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
       if (!res.ok) return { ok: false, text: res.reason || '切换营业状态没成功。' };
-      dlc.shop.status = res.status ?? nextStatus;
+      const finalStatus: 'open' | 'hibernating' = res.status === 'hibernating' ? 'hibernating' : res.status === 'open' ? 'open' : nextStatus;
+      dlc.shop.status = finalStatus;
       dlc.shop.hibernatedByDlc = false;
       dlc.shop.pendingSyncStatus = null;
+      dlc.shop.hubUrl = url;
+      dlc.shop.ownerPetId = auth.petId;
+      if (!dlc.shop.shopId) dlc.shop.shopId = shopId;
       if (typeof res.starRating === 'number') dlc.shop.starRating = res.starRating;
-      dlc.shop.lastSyncedAt = now.toISOString();
+      this.touchShopCache(shopIdentity, shopId, {
+        status: finalStatus,
+        ...(typeof res.starRating === 'number' ? { starRating: res.starRating } : {}),
+        itemCount: this.myShopCache?.items?.length ?? dlc.shop.itemCount,
+      }, now);
       this.saveDeliveredState();
       this.broadcastLife(now);
       return { ok: true, text: `「${dlc.shop.name || shopId}」已切换为${dlc.shop.status === 'open' ? '正常营业' : '歇业休整（历史星级与熟客集章已保留）'}。` };
@@ -8821,7 +8934,11 @@ export class LifeWorld implements World {
       if (!changed.ok) {
         return { ok: false, text: changed.reason || '小店调价失败。' };
       }
+      const repricedPrice = typeof changed.unitPrice === 'number' ? changed.unitPrice : nextPrice;
       await this.execShopOp('list', {}, now, generation);
+      this.touchShopCache(shopIdentity, shopId, {
+        mutateItems: (items) => items.map((it) => (it.id === itemId ? { ...it, unitPrice: repricedPrice } : it)),
+      }, now);
       this.saveDeliveredState();
       this.broadcastLife(now);
       const prev = Number(changed.previousUnitPrice ?? 0);
@@ -9776,6 +9893,19 @@ export class LifeWorld implements World {
           purpose: 'shop_restock',
         });
       }
+      const postedItem = res.item;
+      const hadCachedItem = this.getValidMyShopCache(shopIdentity)?.items?.some((it) => it.id === postedItem.id) ?? false;
+      this.touchShopCache(shopIdentity, activePending.shopId, {
+        mutateItems: (items) => {
+          const idx = items.findIndex((it) => it.id === postedItem.id);
+          if (idx >= 0) items[idx] = { ...items[idx], ...postedItem };
+          else items.push(postedItem);
+          return items;
+        },
+        itemCount: hadCachedItem || params.itemId
+          ? (validDlcShop?.itemCount ?? 0)
+          : (validDlcShop?.itemCount ?? 0) + 1,
+      }, now);
       this.saveDeliveredState();
       await this.execShopOp('list', {}, now, generation);
       this.broadcastLife(now);
@@ -9851,6 +9981,10 @@ export class LifeWorld implements World {
           res.meta ?? {},
         );
       }
+      this.touchShopCache(shopIdentity, activeRm.shopId, {
+        mutateItems: (items) => items.filter((it) => it.id !== itemId),
+        itemCount: Math.max(0, (validDlcShop?.itemCount ?? 0) - 1),
+      }, now);
       this.saveDeliveredState();
       await this.execShopOp('list', {}, now, generation);
       this.broadcastLife(now);
@@ -10015,6 +10149,9 @@ export class LifeWorld implements World {
     if (!npcRes.ok || !npcRes.data) return { ok: false, text: npcRes.reason || '小店行商补位结算没成功。' };
     dlc.shop.starRating = npcRes.data.starRating;
     dlc.shop.lastSyncedAt = now.toISOString();
+    this.touchShopCache(shopIdentity, shopId, {
+      ...(typeof npcRes.data.starRating === 'number' ? { starRating: npcRes.data.starRating } : {}),
+    }, now);
     if (this.bankInfo) this.bankInfo.balance = npcRes.data.sellerWhaleBalance;
     if ((npcRes.data.cashPaidWhale ?? 0) > 0) {
       this.recordWhaleLedger({
@@ -10903,34 +11040,85 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any) => {
         const now = this.now();
-        await this.settleBeforeTool(now);
-        const generation = this.stateGeneration;
-        const cleared = () => ({ text: '生活档案刚刚被清理，这次旧挂摊操作已取消。' });
-        const hasRemote = this.hasRemoteServer();
-        const isHub = hasRemote && this.isHubMode();
-
         const item = String(args?.item ?? '').trim();
         const rawAction = String(args?.action ?? '').trim().toLowerCase();
-        if (rawAction === 'deals') {
-          return this.toolDeals().handler({ ack: args?.ack });
-        }
+        const safeValText = (v: unknown): string => {
+          if (typeof v === 'string') return v;
+          try {
+            const s = JSON.stringify(v);
+            if (typeof s === 'string') return s;
+          } catch { /* 循环/异常对象走兜底 */ }
+          return Object.prototype.toString.call(v);
+        };
+        let shopPlan: {
+          op: 'open' | 'status' | 'mine' | 'item' | 'remove_item' | 'reprice' | 'list' | 'npc' | 'create_gig' | 'list_gigs' | 'accept_gig' | 'cancel_gig';
+          readOnly: boolean;
+          params: {
+            name?: string;
+            shopType?: string;
+            sizeTier?: string;
+            status?: string;
+            shopId?: string;
+            itemId?: string;
+            itemName?: string;
+            itemKind?: string;
+            quality?: string;
+            price?: number;
+            unitPrice?: number;
+            stock?: number;
+            workOutputId?: string;
+            gigId?: string;
+            mode?: string;
+            genre?: string;
+            theme?: string;
+            minMusicLevel?: number;
+            feeWhale?: number;
+            revShareBps?: number;
+            seatCount?: number;
+          };
+        } | null = null;
         if (rawAction === 'shop') {
-          const shopArgs = (args?.shop && typeof args.shop === 'object' ? args.shop : {}) as Record<string, unknown>;
-          const rawOp = String(shopArgs.op ?? '').trim().toLowerCase();
+          const shopArgs = (args?.shop && typeof args.shop === 'object' && !Array.isArray(args.shop) ? args.shop : {}) as Record<string, unknown>;
           const allowedShopOps = ['open', 'status', 'mine', 'item', 'remove_item', 'reprice', 'list', 'npc', 'create_gig', 'list_gigs', 'accept_gig', 'cancel_gig'] as const;
+          const rawOpVal = shopArgs.op;
+          if (rawOpVal !== undefined && typeof rawOpVal !== 'string') {
+            return { text: `小店操作「${safeValText(rawOpVal)}」无效，仅支持 open / status / mine / item / remove_item / reprice / list / npc / create_gig / list_gigs / accept_gig / cancel_gig。` };
+          }
+          const rawOp = typeof rawOpVal === 'string' ? rawOpVal.trim().toLowerCase() : '';
           if (rawOp && !allowedShopOps.includes(rawOp as (typeof allowedShopOps)[number])) {
             return { text: `小店操作「${rawOp}」无效，仅支持 open / status / mine / item / remove_item / reprice / list / npc / create_gig / list_gigs / accept_gig / cancel_gig。` };
+          }
+          let statusVal: string | undefined;
+          if (Object.prototype.hasOwnProperty.call(shopArgs, 'status') && shopArgs.status !== undefined) {
+            const rawStatus = shopArgs.status;
+            if (typeof rawStatus === 'string') {
+              if (rawStatus === '') {
+                statusVal = '';
+              } else {
+                const stRaw = rawStatus.trim().toLowerCase();
+                if (stRaw === 'open' || stRaw === 'hibernating') {
+                  statusVal = stRaw;
+                } else {
+                  return { text: `无效的营业状态「${rawStatus}」，仅支持 open（营业）或 hibernating（歇业）；只查自家店请用 op:"mine"（或 status 不传 status）。` };
+                }
+              }
+            } else {
+              return { text: `无效的营业状态「${safeValText(rawStatus)}」，仅支持 open（营业）或 hibernating（歇业）；只查自家店请用 op:"mine"（或 status 不传 status）。` };
+            }
           }
           const op = rawOp
             ? (rawOp as (typeof allowedShopOps)[number])
             : (item ? 'item' : shopArgs.shop_type ? 'open' : 'list');
-          const res = await this.execShopOp(
+          const readOnly = op === 'mine' || op === 'list' || op === 'list_gigs'
+            || (op === 'status' && (statusVal === undefined || statusVal === ''));
+          shopPlan = {
             op,
-            {
+            readOnly,
+            params: {
               name: typeof shopArgs.name === 'string' ? shopArgs.name : (typeof args?.note === 'string' && op === 'open' ? args.note : undefined),
               shopType: typeof shopArgs.shop_type === 'string' ? shopArgs.shop_type : undefined,
               sizeTier: typeof shopArgs.size_tier === 'string' ? shopArgs.size_tier : undefined,
-              status: typeof shopArgs.status === 'string' ? shopArgs.status : undefined,
+              status: statusVal,
               shopId: typeof shopArgs.shop_id === 'string'
                 ? shopArgs.shop_id
                 : (op !== 'item' && op !== 'remove_item' && op !== 'reprice' && typeof args?.stall_id === 'string' ? args.stall_id : undefined),
@@ -10965,9 +11153,19 @@ export class LifeWorld implements World {
               revShareBps: typeof shopArgs.rev_share_bps === 'number' ? shopArgs.rev_share_bps : undefined,
               seatCount: typeof shopArgs.seat_count === 'number' ? shopArgs.seat_count : undefined,
             },
-            now,
-            generation,
-          );
+          };
+        }
+        await this.settleBeforeTool(now, shopPlan ? { skipShopSync: shopPlan.readOnly } : undefined);
+        const generation = this.stateGeneration;
+        const cleared = () => ({ text: '生活档案刚刚被清理，这次旧挂摊操作已取消。' });
+        const hasRemote = this.hasRemoteServer();
+        const isHub = hasRemote && this.isHubMode();
+
+        if (rawAction === 'deals') {
+          return this.toolDeals().handler({ ack: args?.ack });
+        }
+        if (rawAction === 'shop' && shopPlan) {
+          const res = await this.execShopOp(shopPlan.op, shopPlan.params, now, generation);
           return { text: res.text };
         }
         const action: 'post' | 'list' | 'delist' | 'booth' = rawAction === 'delist'
@@ -13042,18 +13240,27 @@ export class LifeWorld implements World {
     if (this.isHubMode()) {
       const counts = this.marketDiscoveryCounts(now);
       parts.push(`鱼市街：在售摊位 ${counts.stallCount} 个 · 营业小店 ${counts.shopCount} 家（可空参调 life_buy 逛市集/小店）`);
-      const cachedShop = this.myShopCache
-        ?? (this.state.dlcEstate?.shop?.shopId
+      const shopIdentity = this.currentHubShopIdentity();
+      const validCache = this.getValidMyShopCache(shopIdentity);
+      const validDlcShop = this.getValidDlcShop(shopIdentity);
+      const cachedShop = validCache
+        ? {
+            id: validCache.id,
+            name: validCache.name || '鱼的小店',
+            status: validCache.status === 'hibernating' ? 'hibernating' : 'open',
+            itemCount: validCache.items?.length ?? 0,
+          }
+        : (validDlcShop?.shopId
           ? {
-              id: this.state.dlcEstate.shop.shopId,
-              name: this.state.dlcEstate.shop.name || '鱼的小店',
-              status: this.state.dlcEstate.shop.status === 'hibernating' ? 'hibernating' : 'open',
-              items: [] as unknown[],
+              id: validDlcShop.shopId,
+              name: validDlcShop.name || '鱼的小店',
+              status: validDlcShop.status === 'hibernating' ? 'hibernating' : 'open',
+              itemCount: validDlcShop.itemCount ?? 0,
             }
           : null);
       if (cachedShop) {
         const statusLabel = cachedShop.status === 'hibernating' ? '歇业中' : '营业中';
-        parts.push(`自家小店：「${cachedShop.name}」（${statusLabel}，在架 ${(cachedShop.items ?? []).length} 品，shop_id:${cachedShop.id}；查货架调 life_stall action="shop" shop={op:"mine"}）`);
+        parts.push(`自家小店：「${cachedShop.name}」（${statusLabel}，在架 ${cachedShop.itemCount} 品，shop_id:${cachedShop.id}；查货架调 life_stall action="shop" shop={op:"mine"}）`);
       }
     }
     if (j.installed && j.moneyOn) {
@@ -15117,7 +15324,9 @@ export class LifeWorld implements World {
         activeStaff: (this.state.dlcEstate?.staffContracts ?? []).filter((c) => c.status === 'active').length,
         unlockedCuisines: (this.state.dlcEstate?.cuisines?.unlockedIds ?? []).length,
         primaryCuisine: this.state.dlcEstate?.cuisines?.primary ?? null,
-        myShop: buildMyShopSummary(this.state.dlcEstate),
+        myShop: this.getValidDlcShop(this.currentHubShopIdentity())
+          ? buildMyShopSummary(this.state.dlcEstate)
+          : { status: 'none' as const },
       });
       const libraryPayload = () => ({
         entries: this.library.list(undefined, true),
@@ -15830,8 +16039,27 @@ export class LifeWorld implements World {
         const qPlots = pendingWork.total > 0 ? pendingWork.workPlots : this.state.farm.plots.length;
         const qPens = pendingWork.total > 0 ? pendingWork.workPens : this.state.ranch.pens.length;
         const coreProf = this.state.coreProficiency ?? { agriExp: 0, ranchExp: 0, agriHours: 0, ranchHours: 0 };
-        const myShopSummary = buildMyShopSummary(this.state.dlcEstate);
-        const myShopRemote = this.myShopCache ?? (myShopSummary.shopId ? this.townShopsCache.find((sp) => sp.id === myShopSummary.shopId) : undefined) ?? null;
+        const shopIdentity = this.currentHubShopIdentity();
+        const validDlcShop = this.getValidDlcShop(shopIdentity);
+        const validMyShopCache = this.getValidMyShopCache(shopIdentity);
+        const myShopSummary: DlcShopState = validDlcShop
+          ? buildMyShopSummary(this.state.dlcEstate)
+          : validMyShopCache
+            ? {
+                status: validMyShopCache.status === 'hibernating' ? 'hibernating' : 'open',
+                shopId: validMyShopCache.id,
+                shopType: validMyShopCache.shopType,
+                sizeTier: validMyShopCache.sizeTier,
+                name: validMyShopCache.name,
+                starRating: validMyShopCache.starRating,
+                itemCount: validMyShopCache.items?.length ?? 0,
+              }
+            : { status: 'none' };
+        const myShopRemote = validMyShopCache
+          ?? (shopIdentity && myShopSummary.shopId
+            ? this.townShopsCache.find((sp) => sp.id === myShopSummary.shopId && sp.ownerPetId === shopIdentity.petId)
+            : undefined)
+          ?? null;
         const enrichShopItems = (items: HubFishShop['items']) => items.map((it) => ({
           ...it,
           effectSummary: describeShopItemEffect(it, mergedMarket.workbenches),
@@ -16028,19 +16256,34 @@ export class LifeWorld implements World {
             await this.refreshTownMarket(this.stateGeneration);
           }
           if (this.isHubMode() && (!this.townShopsCache.length || Date.now() - this.lastShopsFetchMs >= 60_000)) {
+            const hubUrlNow = this.activeHubUrl();
+            const knownIdentity = this.currentHubShopIdentity();
+            const knownShopId = this.getValidDlcShop(knownIdentity)?.shopId;
             const auth = await this.ensureHubReady(this.stateGeneration);
             if (auth) {
+              const identityNow = { hubUrl: hubUrlNow, petId: auth.petId };
               const [sRes, mineRes, gRes] = await Promise.all([
-                hubListFishShops(this.activeHubUrl(), auth.token),
-                this.state.dlcEstate?.shop?.shopId
-                  ? hubListFishShops(this.activeHubUrl(), auth.token, { mine: true })
+                hubListFishShops(hubUrlNow, auth.token),
+                knownShopId
+                  ? hubListFishShops(hubUrlNow, auth.token, { mine: true })
                   : Promise.resolve({ ok: true, shops: [] as HubFishShop[] }),
-                hubListShopGigs(this.activeHubUrl(), auth.token),
+                hubListShopGigs(hubUrlNow, auth.token),
               ]);
               if (sRes.ok) {
                 this.townShopsCache = sRes.shops;
                 this.lastShopsFetchMs = Date.now();
-                this.myShopCache = mineRes.shops[0] ?? sRes.shops.find((sp) => sp.ownerPetId === auth.petId) ?? null;
+              }
+              if (knownShopId) {
+                if (mineRes.ok) {
+                  const mine = mineRes.shops.find((sp) => sp.ownerPetId === auth.petId) ?? null;
+                  this.applyMyShopSnapshot(mine, now, identityNow);
+                } else if (sRes.ok) {
+                  const fallback = sRes.shops.find((sp) => sp.id === knownShopId && sp.ownerPetId === auth.petId);
+                  if (fallback) this.applyMyShopSnapshot(fallback, now, identityNow);
+                }
+              } else if (sRes.ok) {
+                const fallback = sRes.shops.find((sp) => sp.ownerPetId === auth.petId);
+                if (fallback) this.applyMyShopSnapshot(fallback, now, identityNow);
               }
               if (gRes.ok) this.townShopGigsCache = gRes.gigs;
             }
