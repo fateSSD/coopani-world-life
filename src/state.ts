@@ -5744,11 +5744,15 @@ export function asleepRefusal(
   state: LifeState,
   now: Date,
   what: string,
-  opts?: { sleepPrefix?: boolean },
+  opts?: { sleepPrefix?: boolean; wakeHm?: string },
 ): string {
   const u = Date.parse(state.asleepUntil);
   const left = fmtLeft(u, now.getTime());
-  const wakeHm = fmtHmShanghai(Number.isFinite(u) ? u : now);
+  let wakeHm = opts?.wakeHm;
+  if (!wakeHm) {
+    const d = new Date(Number.isFinite(u) ? u : now.getTime());
+    wakeHm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
   const base = `你在睡（约 ${wakeHm} 醒，还剩 ${left}）。${what}这件事得起来才能做 —— 起得来就用 \`life_act\` 的「起来」（wake）；`
     + '不过提前起，精力只按睡过的钟点算，没睡够的那部分不补。';
   if (opts?.sleepPrefix === false) {
@@ -5761,7 +5765,7 @@ export function busyRefusal(
   state: LifeState,
   now: Date,
   what: string,
-  opts?: { sleepPrefix?: boolean },
+  opts?: { sleepPrefix?: boolean; wakeHm?: string },
 ): string {
   if (isAsleep(state, now)) return asleepRefusal(state, now, what, opts);
   const a = state.activity!;
@@ -5795,6 +5799,8 @@ export interface ActJourneyContext {
   atSpot?: { name: string; until: string } | null;
   weatherSky?: WeatherSky;
   townBuffs?: Record<string, number>;
+  /** 单 28 R1：睡眠拒绝文案里的醒来钟点（由 world 按她的当地钟算好传入）。 */
+  wakeHm?: string;
 }
 
 /** 是否正乘坐内河游轮航线。 */
@@ -6091,7 +6097,7 @@ export function applyAct(
       ok: false,
       reason: act.id === 'sleep'
         ? `你已经在睡了，还有 ${Math.max(0, Math.round((Date.parse(state.asleepUntil) - now.getTime()) / 3_600_000))} 小时到点。`
-        : asleepRefusal(state, now, act.label),
+        : asleepRefusal(state, now, act.label, journey?.wakeHm ? { wakeHm: journey.wakeHm } : undefined),
       vitals: state.vitals,
       mood: null,
       cost: 0,

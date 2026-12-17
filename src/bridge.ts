@@ -821,6 +821,44 @@ export function herLocalMoment(j: JourneyView, real: Date = new Date()): HerLoca
 }
 
 /**
+ * 某个绝对时刻在她的当地钟上的 `HH:MM`（单 28 复验返修 R1）。
+ *
+ * - 只用于展示层/工具回执的墙钟读数，不改任何业务自然日、账期或重置边界；
+ * - journey 未装、断更、无有效 `cityTz` 或非法时区时回退本机时区（旧主机钟行为）；
+ * - 纯函数、走内置 `Intl`，不依赖跑测机时区；午夜统一输出 `00:00`（不出现 `24:00`）。
+ */
+export function herLocalClockOf(j: JourneyView, ms: number): string {
+  if (!Number.isFinite(ms)) return '--:--';
+  const tz = j.installed && !j.clockStale ? (j.cityTz || '').trim() : '';
+  if (tz) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        hourCycle: 'h23',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).formatToParts(new Date(ms));
+      const hRaw = Number(parts.find((p) => p.type === 'hour')?.value);
+      const mRaw = Number(parts.find((p) => p.type === 'minute')?.value);
+      if (Number.isFinite(hRaw) && Number.isFinite(mRaw)) {
+        const h = ((Math.floor(hRaw) % 24) + 24) % 24;
+        const m = ((Math.floor(mRaw) % 60) + 60) % 60;
+        return `${pad2(h)}:${pad2(m)}`;
+      }
+    } catch {
+      /* 老运行环境或非法 tz：回退本机。 */
+    }
+  }
+  const d = new Date(ms);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** 她此刻的当地钟 `HH:MM`（`herNow` 的瞬时交给 `herLocalClockOf`）。 */
+export function herLocalClock(j: JourneyView, real: Date = new Date()): string {
+  return herLocalClockOf(j, herNow(j, real).getTime());
+}
+
+/**
  * 某个 IANA 时区在 `at` 那一刻相对 UTC 的分钟偏移（东八区 = +480）。
  * 用内置 Intl，不引第三方时区表。非法/空时区返回 null（用于区分真正的 UTC+0）。
  */

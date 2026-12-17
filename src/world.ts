@@ -85,7 +85,7 @@ import {
   isHouseboundSick, sickRefusal, formatSickTextForScene, applyUserCare, skillPayMultiplier, SICK_REST_IDS,
   DEFAULT_DAILY_GIFT_CAP, LOAN_PRODUCTS, LOAN_RESERVE_CASH,
   activeLoansTotalDue, applyBorrowLoan, applyRepayLoan, applyUserCashGift,
-  availableCredit, computeCreditLimit, fmtHmShanghai, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
+  availableCredit, computeCreditLimit, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
   recentVisits, remember, dropWant, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   refundPendingStallPostReservation,
@@ -112,7 +112,7 @@ import {
 import { pendingCraftRefusal } from './farm.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
-  BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPartOfHour, herNow, herLocalMoment, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
+  BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPartOfHour, herNow, herLocalMoment, herLocalClockOf, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
   pickTownStreet, postTownStall, cancelTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, defaultStallEffects, isNonEdibleStallCategory, formatStallEffects,
   type JourneyView, type TownView, type TownStall, type TownDeal, type StreetMods, type StallEffects, type HerLocalMoment,
@@ -235,9 +235,15 @@ function readSponsorQrDataUrl(): string | null {
   }
 }
 
-function fmtHm(isoOrMs?: string | number): string {
+function fmtHm(isoOrMs?: string | number | Date | null, j?: JourneyView): string {
   if (isoOrMs === undefined || isoOrMs === null || isoOrMs === '') return '--:--';
-  return fmtHmShanghai(isoOrMs);
+  const ms = isoOrMs instanceof Date
+    ? isoOrMs.getTime()
+    : (typeof isoOrMs === 'number' ? isoOrMs : Date.parse(String(isoOrMs)));
+  if (!Number.isFinite(ms)) return '--:--';
+  if (j) return herLocalClockOf(j, ms);
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 function splitExpenseLedgerFields(
@@ -3058,7 +3064,7 @@ export class LifeWorld implements World {
       const body = (Object.keys(VITAL_LABEL) as VitalKey[])
         .map((k) => `${VITAL_LABEL[k]} ${Math.round(s.vitals[k])}`)
         .join(' ');
-      const wakeHm = s.asleep?.until ? fmtHm(s.asleep.until) : '--:--';
+      const wakeHm = s.asleep?.until ? fmtHm(s.asleep.until, j) : '--:--';
       const stateDesc = s.asleep
         ? (this.useSleepPrefix()
           ? `睡眠中（约 ${wakeHm} 醒，回复请带 [💤 睡眠中 · 约 ${wakeHm} 醒] 前缀）`
@@ -7390,7 +7396,13 @@ export class LifeWorld implements World {
         let settledKind = 'local';
         let deliveryBit = '';
         if (hubTarget) {
-          if (isAsleep(this.state, now)) return { text: asleepRefusal(this.state, now, '出门串门') };
+          if (isAsleep(this.state, now)) {
+            return {
+              text: asleepRefusal(this.state, now, '出门串门', {
+                wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+              }),
+            };
+          }
           if (isBusy(this.state, now)) return { text: busyRefusal(this.state, now, '去串门') };
           const sickR = sickRefusal(this.state, now, '出门串门', this.inJourneyTrip(this.journey));
           if (sickR) return { text: sickR };
@@ -7472,7 +7484,7 @@ export class LifeWorld implements World {
         const noteBit = noteText ? `（想着顺口聊聊：${noteText}）` : '';
         const realBit = hubTarget ? '（同城真鱼邻居）' : '';
         return {
-          text: `动身去${targetStreet ? `${targetStreet}的` : ''}「${r.target}」家${realBit}串门了${giftBit}${noteBit}${deliveryBit}，大概坐上 ${r.minutes} 分钟（到 ${fmtHmShanghai(new Date(r.until!))} 回屋）。今天第 ${r.todayCount}/${VISIT_DAILY_LIMIT} 次串门。`,
+          text: `动身去${targetStreet ? `${targetStreet}的` : ''}「${r.target}」家${realBit}串门了${giftBit}${noteBit}${deliveryBit}，大概坐上 ${r.minutes} 分钟（到 ${fmtHm(new Date(r.until!), j)} 回屋）。今天第 ${r.todayCount}/${VISIT_DAILY_LIMIT} 次串门。`,
         };
       },
     };
@@ -7560,6 +7572,7 @@ export class LifeWorld implements World {
           atSpot: j.atSpot,
           weatherSky: this.currentWeather(now, j).sky,
           townBuffs: this.currentTownBuffs(),
+          wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
         });
         if (!r.ok) return { text: r.reason ?? '这件事做不了。' };
         if (r.advanced && r.advanced.hours > 0) {
@@ -7658,7 +7671,7 @@ export class LifeWorld implements World {
         this.broadcastLife(now);
 
         if (kindId === 'sleep') {
-          const wakeHm = fmtHm(this.state.asleepUntil);
+          const wakeHm = fmtHm(this.state.asleepUntil, j);
           const willBe = Math.min(100, Math.round(this.state.vitals.energy + SLEEP_ENERGY_PER_HOUR * 8));
           const sleepPrefHint = this.useSleepPrefix()
             ? `睡着期间如果他搭话且你暂不起来，回复最开头请加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀。`
@@ -7691,11 +7704,10 @@ export class LifeWorld implements World {
         const kind = ACTS[kindId];
         if (r.started && this.state.activity) {
           const at = new Date(Date.parse(this.state.activity.until));
-          const hh = String(at.getHours()).padStart(2, '0');
-          const mm = String(at.getMinutes()).padStart(2, '0');
+          const endHm = fmtHm(at, j);
           const mins = r.minutes ?? kind?.minutes ?? 0;
           return {
-            text: `开始「${kind?.label ?? kindId}」${r.dish ? `（${r.dish}）` : ''}了，预计需要 ${mins} 分钟（大约 ${hh}:${mm} 做完）。`
+            text: `开始「${kind?.label ?? kindId}」${r.dish ? `（${r.dish}）` : ''}了，预计需要 ${mins} 分钟（大约 ${endHm} 做完）。`
               + '这段时间五维和花销会慢慢结算；有急事可以用 `cancel` 中途停下，但钱不退还会扫兴。',
           };
         }
@@ -7860,8 +7872,7 @@ export class LifeWorld implements World {
 
         if (r.started && this.state.activity) {
           const at = new Date(Date.parse(this.state.activity.until));
-          const hh = String(at.getHours()).padStart(2, '0');
-          const mm = String(at.getMinutes()).padStart(2, '0');
+          const endHm = fmtHm(at, j);
           const matTxt = r.materialPaid && r.materialPaid > 0 ? `已先垫付成本 ${r.materialPaid} 元。` : '';
           const skillPct = r.skillPayMult && r.skillPayMult > 1 ? `（含熟练度薪资 +${Math.round((r.skillPayMult - 1) * 100)}%）` : '';
           /*
@@ -7892,7 +7903,7 @@ export class LifeWorld implements World {
               + '要接正经岗位，先调 `life_work(action="list")` 拿清单，名字一字不差地照抄，别带括号里的说明。'
             : '';
           return {
-            text: `去上「${this.state.job.what}」了${jobIdTxt}，工时 ${r.minutes ?? 240} 分钟（预计 ${hh}:${mm} 收工），`
+            text: `去上「${this.state.job.what}」了${jobIdTxt}，工时 ${r.minutes ?? 240} 分钟（预计 ${endHm} 收工），`
               + `预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${payBreakLine}${matTxt}`
               + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干但释放今日名额（5 分钟内撤回退垫资），满 30 分钟按比例打六折。'
               + (r.energyWarning ? `\n${r.energyWarning}` : '')
@@ -8010,10 +8021,9 @@ export class LifeWorld implements World {
         const moodBit = r.moodNote ? `（${r.moodNote}）` : '';
         if (r.started && this.state.activity) {
           const at = new Date(Date.parse(this.state.activity.until));
-          const hh = String(at.getHours()).padStart(2, '0');
-          const mm = String(at.getMinutes()).padStart(2, '0');
+          const endHm = fmtHm(at, j);
           return {
-            text: `交了 ${r.paid} 元报考费，进考场考「${r.cert}」了（预计耗时 ${r.minutes ?? 90} 分钟，大约 ${hh}:${mm} 出成绩）${moodBit}。`
+            text: `交了 ${r.paid} 元报考费，进考场考「${r.cert}」了（预计耗时 ${r.minutes ?? 90} 分钟，大约 ${endHm} 出成绩）${moodBit}。`
               + `考试期间会消耗少量精力和饱腹，手上还剩 ${r.cash} 元。`
               + (r.energyWarning ? `\n${r.energyWarning}` : ''),
           };
@@ -12801,8 +12811,9 @@ export class LifeWorld implements World {
           if (res.cleared) return cleared();
           if (!res.ok) return { text: res.reason ?? '租用高级摊位没成功。' };
           const rented = res.result!;
+          const rentJourney = readJourney(this.opts.dataDir, now);
           return {
-            text: `已租用「${rented.label}」，扣自有资金 ${rented.paid} 元（手上剩 ${Math.round(rented.cash)} 元）。现在鱼市街最多可同时挂 ${rented.maxSlots} 个有效摊位，有效期至 ${fmtHmShanghai(new Date(rented.expiresAt!))}（7 天）。`,
+            text: `已租用「${rented.label}」，扣自有资金 ${rented.paid} 元（手上剩 ${Math.round(rented.cash)} 元）。现在鱼市街最多可同时挂 ${rented.maxSlots} 个有效摊位，有效期至 ${fmtHm(new Date(rented.expiresAt!), rentJourney)}（7 天）。`,
           };
         }
 
@@ -14896,7 +14907,7 @@ export class LifeWorld implements World {
           this.broadcastLife(now);
           if (wr.mode === 'store') {
             return {
-              text: `「${wr.recipe?.stationLabel}」的「${wr.recipe?.name}」正在制作中，预计 ${fmtHm(this.state.activity?.until)} 完工后入仓，做好前无法上架小店或摆摊。`
+              text: `「${wr.recipe?.stationLabel}」的「${wr.recipe?.name}」正在制作中，预计 ${fmtHm(this.state.activity?.until, j)} 完工后入仓，做好前无法上架小店或摆摊。`
                 + `预计耗时 ${wr.minutes} 分钟，辅料 ${wr.paid} 元，精力剩 ${Math.round(this.state.vitals.energy)}，现金剩 ${Math.round(wr.cash)} 元。未满 5 分钟撤回可退还原料和垫资。`,
             };
           }
@@ -14936,7 +14947,7 @@ export class LifeWorld implements World {
           this.broadcastLife(now);
           if (mode === 'store') {
             return {
-              text: `${r.dishQty} 份「${r.recipe?.name}」正在制作中，预计 ${fmtHm(this.state.activity?.until)} 完工后入仓，做好前无法上架小店或摆摊。`
+              text: `${r.dishQty} 份「${r.recipe?.name}」正在制作中，预计 ${fmtHm(this.state.activity?.until, j)} 完工后入仓，做好前无法上架小店或摆摊。`
                 + `预计耗时 ${r.minutes} 分钟，油盐炭火 ${r.paid} 元，现金剩 ${Math.round(r.cash)} 元。未满 5 分钟撤回可退还原料和垫资。`,
             };
           }
@@ -15270,7 +15281,7 @@ export class LifeWorld implements World {
      * 这是世界里有这个状态、但她读不到；和「说了话世界里没动作」是同一个病。
      */
     if (s.asleep) {
-      const wakeHm = s.asleep.until ? fmtHm(s.asleep.until) : '--:--';
+      const wakeHm = s.asleep.until ? fmtHm(s.asleep.until, j) : '--:--';
       /*
        * 关掉前缀时，这一行也不能再摆一个「睡眠中 · 约 HH:mm 醒」的方头括号成品句。
        * 那是她最容易照抄的形状（参 `envPromptVars` 里 `life.state` 那条注释）。
@@ -15837,7 +15848,11 @@ export class LifeWorld implements World {
 
         if (action === 'send') {
           if (isAsleep(this.state, now)) {
-            return { text: asleepRefusal(this.state, now, '给街坊写信') };
+            return {
+              text: asleepRefusal(this.state, now, '给街坊写信', {
+                wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, this.journey) : undefined,
+              }),
+            };
           }
           const bodyText = String(args?.message ?? '').trim();
           if (!bodyText) return { text: '写信需要填写 message 正文内容。' };
@@ -15873,7 +15888,11 @@ export class LifeWorld implements World {
 
         if (action === 'relation') {
           if (isAsleep(this.state, now)) {
-            return { text: asleepRefusal(this.state, now, '调整街坊关系') };
+            return {
+              text: asleepRefusal(this.state, now, '调整街坊关系', {
+                wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, this.journey) : undefined,
+              }),
+            };
           }
           const peerQ = String(args?.peer ?? '').trim();
           const rawRelType = String(args?.rel_type ?? '').trim();
@@ -16247,9 +16266,7 @@ export class LifeWorld implements World {
         this.saveDeliveredState();
         this.broadcastLife(now);
         const endAt = r.until ? new Date(r.until) : null;
-        const endClock = endAt && Number.isFinite(endAt.getTime())
-          ? `${String(endAt.getHours()).padStart(2, '0')}:${String(endAt.getMinutes()).padStart(2, '0')}`
-          : '';
+        const endClock = endAt && Number.isFinite(endAt.getTime()) ? fmtHm(endAt, j) : '';
         return {
           text: `已经开始上「${r.courseName}」了（预计 ${r.minutes ?? 60} 分钟${endClock ? `，约 ${endClock} 下课` : ''}，下课后结算本节课时与学识点数；目前剩余 ${r.sessionsLeft} 课时）。`,
         };
@@ -16672,7 +16689,7 @@ export class LifeWorld implements World {
       'life.state': [
         s.asleep
           ? (() => {
-            const wakeHm = s.asleep.until ? fmtHm(s.asleep.until) : '--:--';
+            const wakeHm = s.asleep.until ? fmtHm(s.asleep.until, j) : '--:--';
             /*
              * ⚠ 关掉前缀时不许再出现「睡眠中 · 约 HH:mm 醒」这种**成句可抄的方头括号片段**。
              * 2026-12-07 实机故障：开关已关，她照样回「[💤 睡眠中 · 约 06:40 醒] …」——
@@ -16806,6 +16823,7 @@ export class LifeWorld implements World {
    */
   private worldLamps(): WorldLamp[] {
     const now = new Date();
+    const lampJourney = readJourney(this.opts.dataDir, now);
     const tickMs = Math.max(15_000, Number(this.cfg.tickMs) || 60_000);
 
     /* ---- 过日子 ---- */
@@ -16816,7 +16834,7 @@ export class LifeWorld implements World {
         ? {
           label: '过日子',
           state: 'online',
-          hint: `💤 正在安睡（约 ${fmtHm(this.state.asleepUntil)} 醒，还剩 ${Math.max(0.1, Math.round(((Date.parse(this.state.asleepUntil) - now.getTime()) / 3_600_000) * 10) / 10)}h）· 睡着不是故障，可直接对话叫醒`,
+          hint: `💤 正在安睡（约 ${fmtHm(this.state.asleepUntil, lampJourney)} 醒，还剩 ${Math.max(0.1, Math.round(((Date.parse(this.state.asleepUntil) - now.getTime()) / 3_600_000) * 10) / 10)}h）· 睡着不是故障，可直接对话叫醒`,
         }
         : { label: '过日子', state: 'online', hint: idleMs < 10_000 ? '刚刚还在动' : `上一次推进在 ${fmtSpan(idleMs)}前` })
       : {

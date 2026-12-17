@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import {
   DAYPART_LABEL, JOURNEY_CLOCK_STALE_SEC, clockGapHours, dayPartOfHour,
-  herLocalMoment, herNow, journeyTzOffsetMin, readJourney,
+  herLocalClock, herLocalClockOf, herLocalMoment, herNow, journeyTzOffsetMin, readJourney,
 } from '../src/bridge.ts';
 import { localDateKey } from '../src/state.ts';
 import { LifeWorld } from '../src/world.ts';
@@ -393,4 +393,280 @@ test('单28-6：dayPart 20:00 起与 journey 对齐为夜里（18-20 傍晚 / >=
   assert.equal(dayPartOfHour(20), 'night');
   assert.equal(dayPartOfHour(21), 'night');
   assert.equal(DAYPART_LABEL[dayPartOfHour(20)], '夜里');
+});
+
+/** 本机时区 HH:MM（回退旧行为对照，不依赖跑测机时区）。 */
+function hostHm(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+test('单28-7：herLocalClockOf 纯函数按 cityTz 输出 HH:MM，午夜归一 00:00；未装/断更回退本机', () => {
+  const now = new Date('2026-12-17T07:00:00.000Z');
+  const dir = mkDir('life-s28-r1-clock-');
+  try {
+    writeJourney(dir, snapshotShape({
+      tz: 'America/Los_Angeles',
+      worldNow: '2026-12-17T07:00:00.000Z',
+      updatedAt: now.toISOString(),
+      id: 'losangeles', name: '洛杉矶',
+    }));
+    const jLa = readJourney(dir, now);
+    assert.equal(herLocalClockOf(jLa, Date.parse('2026-12-17T07:00:00.000Z')), '23:00');
+    assert.equal(herLocalClockOf(jLa, Date.parse('2026-12-17T08:00:00.000Z')), '00:00', '午夜归一为 00:00 而非 24:00');
+    assert.equal(herLocalClockOf(jLa, NaN), '--:--');
+    assert.equal(herLocalClock(jLa, now), '23:00');
+
+    // 伦敦冬令时
+    writeJourney(dir, snapshotShape({
+      tz: 'Europe/London',
+      worldNow: '2026-12-17T07:00:00.000Z',
+      updatedAt: now.toISOString(),
+      id: 'london', name: '伦敦',
+    }));
+    assert.equal(herLocalClockOf(readJourney(dir, now), Date.parse('2026-12-17T07:00:00.000Z')), '07:00');
+
+    // 断更：回退本机
+    writeJourney(dir, snapshotShape({
+      tz: 'America/Los_Angeles',
+      worldNow: '2026-12-10T03:15:00.000Z',
+      updatedAt: new Date(now.getTime() - (JOURNEY_CLOCK_STALE_SEC + 60) * 1000).toISOString(),
+      id: 'losangeles', name: '洛杉矶',
+    }));
+    const jStale = readJourney(dir, now);
+    assert.equal(jStale.clockStale, true);
+    assert.equal(herLocalClockOf(jStale, Date.parse('2026-12-17T07:00:00.000Z')), hostHm(Date.parse('2026-12-17T07:00:00.000Z')));
+
+    // 未装：回退本机
+    const emptyDir = mkDir('life-s28-r1-clock-empty-');
+    try {
+      const jNone = readJourney(emptyDir, now);
+      assert.equal(jNone.installed, false);
+      assert.equal(herLocalClockOf(jNone, Date.parse('2026-12-17T07:00:00.000Z')), hostHm(Date.parse('2026-12-17T07:00:00.000Z')));
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('单28-8：LA 当地 23:00，life_act tea 回执 23:45、sleep 回执与 life.state 为次日 07:00', async () => {
+  const now = new Date('2026-12-17T07:00:00.000Z');
+
+  // tea 45 分钟：07:00Z → 07:45Z，LA 23:45（主机北京 15:45）
+  {
+    const dir = mkDir('life-s28-r1-tea-');
+    try {
+      writeJourney(dir, snapshotShape({
+        tz: 'America/Los_Angeles',
+        worldNow: '2026-12-17T07:00:00.000Z',
+        updatedAt: now.toISOString(),
+        id: 'losangeles', name: '洛杉矶',
+      }));
+      await withWorld(dir, now, async (world) => {
+        const j = readJourney(dir, now);
+        const res = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'tea' });
+        const endMs = Date.parse(world.state.activity?.until ?? '');
+        assert.equal(herLocalClockOf(j, endMs), '23:45');
+        assert.match(res.text, /大约 23:45 做完/, res.text);
+        assert.doesNotMatch(res.text, /15:45/, res.text);
+        assert.doesNotMatch(res.text, /15:\d{2}/, res.text);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // sleep 8 小时：07:00Z → 次日 15:00Z，LA 07:00（主机北京 23:00）
+  {
+    const dir = mkDir('life-s28-r1-sleep-');
+    try {
+      writeJourney(dir, snapshotShape({
+        tz: 'America/Los_Angeles',
+        worldNow: '2026-12-17T07:00:00.000Z',
+        updatedAt: now.toISOString(),
+        id: 'losangeles', name: '洛杉矶',
+      }));
+      await withWorld(dir, now, async (world) => {
+        const j = readJourney(dir, now);
+        const res = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'sleep' });
+        const wakeMs = Date.parse(world.state.asleepUntil ?? '');
+        assert.equal(herLocalClockOf(j, wakeMs), '07:00');
+        assert.match(res.text, /大约 07:00/, res.text);
+        assert.doesNotMatch(res.text, /23:00/, res.text);
+
+        const vars = world.envPromptVars();
+        assert.match(vars['life.state'], /07:00/, vars['life.state']);
+        assert.doesNotMatch(vars['life.state'], /23:00/, vars['life.state']);
+
+        const status = await world.tools().find((t) => t.name === 'life_status').handler({});
+        assert.match(status.text, /在睡【睡眠中 · 约 07:00 醒】/, status.text);
+        assert.doesNotMatch(status.text, /约 23:00/, status.text);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('单28-9：life_work / life_cert / life_course_attend 回执含 LA 当地 HH:MM（对齐 herLocalClockOf）', async () => {
+  const now = new Date('2026-12-17T07:00:00.000Z');
+
+  // life_work：LA staying，搬货（anywhere）240 分钟 → 11:00Z → LA 03:00
+  {
+    const dir = mkDir('life-s28-r1-work-');
+    try {
+      writeJourney(dir, snapshotShape({
+        tz: 'America/Los_Angeles',
+        worldNow: '2026-12-17T07:00:00.000Z',
+        updatedAt: now.toISOString(),
+        id: 'losangeles', name: '洛杉矶',
+      }));
+      await withWorld(dir, now, async (world) => {
+        const j = readJourney(dir, now);
+        const res = await world.tools().find((t) => t.name === 'life_work').handler({ what: '搬货' });
+        const endMs = Date.parse(world.state.activity?.until ?? '');
+        assert.ok(Number.isFinite(endMs), res.text);
+        const local = herLocalClockOf(j, endMs);
+        assert.equal(local, '03:00');
+        assert.ok(res.text.includes(`预计 ${local} 收工`), res.text);
+        assert.doesNotMatch(res.text, /15:00/, res.text);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // life_cert：考证限常驻家，用 home 快照 + city.timezone=LA 验证回执走当地钟；健康证 45 分钟 → LA 23:45
+  {
+    const dir = mkDir('life-s28-r1-cert-');
+    try {
+      writeJourney(dir, snapshotShape({
+        tz: 'America/Los_Angeles',
+        worldNow: '2026-12-17T07:00:00.000Z',
+        updatedAt: now.toISOString(),
+        phase: 'home',
+        id: 'losangeles', name: '洛杉矶',
+      }));
+      await withWorld(dir, now, async (world) => {
+        const j = readJourney(dir, now);
+        const res = await world.tools().find((t) => t.name === 'life_growth')
+          .handler({ kind: 'cert', action: 'exam', cert: '健康证' });
+        const endMs = Date.parse(world.state.activity?.until ?? '');
+        assert.ok(Number.isFinite(endMs), res.text);
+        const local = herLocalClockOf(j, endMs);
+        assert.equal(local, '23:45');
+        assert.ok(res.text.includes(`大约 ${local} 出成绩`), res.text);
+        assert.doesNotMatch(res.text, /15:45/, res.text);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // life_course_attend：LA staying，报线上可上的音乐基础班，60 分钟 → 08:00Z → LA 次日 00:00
+  {
+    const dir = mkDir('life-s28-r1-course-');
+    try {
+      writeJourney(dir, snapshotShape({
+        tz: 'America/Los_Angeles',
+        worldNow: '2026-12-17T07:00:00.000Z',
+        updatedAt: now.toISOString(),
+        id: 'losangeles', name: '洛杉矶',
+      }));
+      await withWorld(dir, now, async (world) => {
+        const j = readJourney(dir, now);
+        const growth = world.tools().find((t) => t.name === 'life_growth');
+        const enroll = await growth.handler({ kind: 'enroll', domain: 'music', tier: 'basic' });
+        assert.match(enroll.text, /报好了/, enroll.text);
+        const res = await growth.handler({ kind: 'attend', course_id: 'music' });
+        const endMs = Date.parse(world.state.activity?.until ?? '');
+        assert.ok(Number.isFinite(endMs), res.text);
+        const local = herLocalClockOf(j, endMs);
+        assert.equal(local, '00:00');
+        assert.ok(res.text.includes(`约 ${local} 下课`), res.text);
+        assert.doesNotMatch(res.text, /16:00/, res.text);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('单28-10：断更 / 未装 / 无 cityTz 时回执与睡眠钟回退本机时间（旧行为）', async () => {
+  const now = new Date('2026-12-17T07:00:00.000Z');
+  const hostTeaEnd = hostHm(now.getTime() + 45 * 60_000);
+  const hostWake = hostHm(now.getTime() + 8 * 3_600_000);
+
+  // 1) 未装 journey
+  {
+    const dir = mkDir('life-s28-r1-none-');
+    try {
+      await withWorld(dir, now, async (world) => {
+        const tea = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'tea' });
+        assert.ok(tea.text.includes(`大约 ${hostTeaEnd} 做完`), tea.text);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const dir2 = mkDir('life-s28-r1-none-sleep-');
+    try {
+      await withWorld(dir2, now, async (world) => {
+        const sleep = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'sleep' });
+        assert.ok(sleep.text.includes(`大约 ${hostWake}`), sleep.text);
+        assert.match(world.envPromptVars()['life.state'], new RegExp(hostWake));
+      });
+    } finally {
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  }
+
+  // 2) 断更（updatedAt 超阈值）：即使 city.timezone 是 LA 也回退本机
+  {
+    const dir = mkDir('life-s28-r1-stale-');
+    try {
+      writeJourney(dir, snapshotShape({
+        tz: 'America/Los_Angeles',
+        worldNow: '2026-12-10T03:15:00.000Z',
+        updatedAt: new Date(now.getTime() - (JOURNEY_CLOCK_STALE_SEC + 60) * 1000).toISOString(),
+        id: 'losangeles', name: '洛杉矶',
+      }));
+      const j = readJourney(dir, now);
+      assert.equal(j.clockStale, true);
+      await withWorld(dir, now, async (world) => {
+        const tea = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'tea' });
+        assert.ok(tea.text.includes(`大约 ${hostTeaEnd} 做完`), tea.text);
+        const endMs = Date.parse(world.state.activity?.until ?? '');
+        assert.equal(herLocalClockOf(j, endMs), hostTeaEnd);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 3) 已装且未断更但无 cityTz：回退本机
+  {
+    const dir = mkDir('life-s28-r1-notz-');
+    try {
+      writeJourney(dir, {
+        schema: 'coopani-journey-public/v1',
+        phase: 'staying',
+        city: { id: 'nowhere', name: '无时区城' },
+        clock: { worldNow: '2026-12-17T07:00:00.000Z', speed: 1 },
+        updatedAt: now.toISOString(),
+      });
+      const j = readJourney(dir, now);
+      assert.equal(j.cityTz, '');
+      await withWorld(dir, now, async (world) => {
+        const sleep = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'sleep' });
+        assert.ok(sleep.text.includes(`大约 ${hostWake}`), sleep.text);
+        const wakeMs = Date.parse(world.state.asleepUntil ?? '');
+        assert.equal(herLocalClockOf(j, wakeMs), hostWake);
+        assert.match(world.envPromptVars()['life.state'], new RegExp(hostWake));
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });
