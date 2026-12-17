@@ -295,19 +295,63 @@ export const HOMESTYLE_RECIPE_OVERRIDES: Readonly<Record<string, {
 };
 
 /**
+ * 33 道 DLC 菜谱 ID → 真实菜系（纯静态查表）。
+ * 供 meal-buff 侧在仅持有 recipeId（老档/摘要/归一化回退）时恢复真实菜系，
+ * 避免运行时反向导入 cuisines.ts / recipes.ts 形成循环依赖。
+ */
+export const DLC_RECIPE_CUISINE_BY_ID: Readonly<Record<string, MealPresetId>> = {
+  cui_yue_greens: 'cantonese',
+  cui_yue_chicken: 'cantonese',
+  cui_yue_steamed_fish: 'cantonese',
+  cui_min_soup: 'fujian',
+  cui_min_duck: 'fujian',
+  cui_min_pigeon: 'fujian',
+  cui_hy_lotus: 'huaiyang',
+  cui_hy_shrimp: 'huaiyang',
+  cui_hy_lionhead: 'huaiyang',
+  cui_chuan_potato: 'sichuan',
+  cui_chuan_pork: 'sichuan',
+  cui_chuan_boiled_fish: 'sichuan',
+  cui_xiang_eggplant: 'hunan',
+  cui_xiang_stir_beef: 'hunan',
+  cui_xiang_fish_pot: 'hunan',
+  cui_lu_scallion_egg: 'shandong',
+  cui_lu_braised_pork: 'shandong',
+  cui_lu_sweet_carp: 'shandong',
+  cui_kr_bibimbap: 'korean',
+  cui_kr_radish_beef: 'korean',
+  cui_kr_bbq_feast: 'korean',
+  cui_jp_tamago: 'japanese',
+  cui_jp_teriyaki_chicken: 'japanese',
+  cui_jp_sukiyaki: 'japanese',
+  cui_fr_pumpkin_veloute: 'french',
+  cui_fr_fig_duck: 'french',
+  cui_fr_beef_bourguignon: 'french',
+  cui_it_tomato_pasta: 'italian',
+  cui_it_cheese_bake: 'italian',
+  cui_it_fig_tart: 'italian',
+  cui_sea_mint_noodle: 'southeast_asian',
+  cui_sea_shrimp_soup: 'southeast_asian',
+  cui_sea_lamb_curry: 'southeast_asian',
+};
+
+/**
  * 解析某道菜命中的有效预设：
- * - DLC 菜按真实 cuisineId 命中 11 个菜系之一；
+ * - DLC 菜按真实 cuisineId（或持久化 presetId、或 recipeId 纯查表）命中 11 个菜系之一；
  * - 45 道基础菜默认走 homestyle_local，其中牛肉面与鹌鹑蛋羹走覆写。
  */
 export function resolveMealPresetForRecipe(
-  recipe: { id?: string; recipeId?: string; name?: string; tier?: string; cuisineId?: string | null },
+  recipe: { id?: string; recipeId?: string; name?: string; tier?: string; cuisineId?: string | null; presetId?: string | null },
 ): MealBuffPreset {
-  const cuisineKey = String(recipe.cuisineId ?? '').trim();
-  if (cuisineKey && cuisineKey !== 'homestyle_local' && Object.hasOwn(MEAL_PRESETS, cuisineKey)) {
-    return MEAL_PRESETS[cuisineKey as MealPresetId];
-  }
-  const base = MEAL_PRESETS.homestyle_local;
   const rid = String(recipe.id ?? recipe.recipeId ?? '').trim();
+  const cuisineRaw = String(recipe.cuisineId ?? '').trim();
+  const presetRaw = String(recipe.presetId ?? '').trim();
+  const lookupKey = rid && Object.hasOwn(DLC_RECIPE_CUISINE_BY_ID, rid) ? DLC_RECIPE_CUISINE_BY_ID[rid]! : '';
+  const cuisineKey = [cuisineRaw, presetRaw, lookupKey].find(
+    (k) => k && k !== 'homestyle_local' && Object.hasOwn(MEAL_PRESETS, k),
+  );
+  if (cuisineKey) return MEAL_PRESETS[cuisineKey as MealPresetId];
+  const base = MEAL_PRESETS.homestyle_local;
   const ridLower = rid.toLowerCase();
   const overrideKey = Object.keys(HOMESTYLE_RECIPE_OVERRIDES).find(
     (k) => k.toLowerCase() === ridLower || k.toLowerCase() === String(recipe.recipeId ?? '').trim().toLowerCase(),

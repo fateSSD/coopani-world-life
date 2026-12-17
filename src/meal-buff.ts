@@ -27,6 +27,7 @@ import {
   type MealBuffDimension,
   type MealBuffPreset,
   type MealFlavorFamily,
+  type MealPresetId,
   type MealQualityId,
   type MealTier,
 } from './meal-buff-presets.ts';
@@ -77,6 +78,10 @@ export interface ActiveMealBuff {
   reallocUsedCount: 0 | 1;
   lastReallocAtMs?: number;
   flavorFamily?: MealFlavorFamily;
+  /** 单 23：命中的菜系预设 ID（DLC 菜为 11 真实菜系之一；基础菜为 homestyle_local）。 */
+  presetId?: MealPresetId;
+  /** 单 23：DLC 真实菜系 ID（基础菜省略）。 */
+  cuisineId?: MealPresetId;
 }
 
 const DIM_TO_MODIFIER: Record<MealBuffDimension, string> = {
@@ -182,7 +187,13 @@ export interface ProjectedMainMealBuff {
 
 export function formatActiveMealBuffSummary(meal: ActiveMealBuff, modifiers?: Record<string, number>): string {
   const mods = modifiers ?? computeMealBuffModifiers(meal.allocations, meal.affinities, meal.flavorFamily, meal.tier);
-  const preset = resolveMealPresetForRecipe({ id: meal.recipeId, recipeId: meal.recipeId, name: meal.recipeName });
+  const preset = resolveMealPresetForRecipe({
+    id: meal.recipeId,
+    recipeId: meal.recipeId,
+    name: meal.recipeName,
+    cuisineId: meal.cuisineId ?? null,
+    presetId: meal.presetId ?? null,
+  });
   return `${meal.recipeName}（${preset.name}·${MEAL_TIER_LABEL[meal.tier]} ${meal.totalPoints}点）· 配点 ${formatMealAllocationText(meal.allocations)} · ${formatMealModifierSummary(mods)}`;
 }
 
@@ -259,6 +270,8 @@ export function createActiveMealBuff(opts: {
     expiresAtMs: nowMs + entry.durationHours * 3_600_000,
     reallocUsedCount: 0,
     flavorFamily: preset.flavorFamily,
+    presetId: preset.id,
+    ...(preset.id !== 'homestyle_local' ? { cuisineId: preset.id } : {}),
   };
   const modifiers = computeMealBuffModifiers(meal.allocations, meal.affinities, meal.flavorFamily, meal.tier);
   const summary = formatActiveMealBuffSummary(meal, modifiers);
@@ -331,7 +344,16 @@ export function normActiveMealBuff(raw: unknown, nowMs?: number): ActiveMealBuff
   const recipeName = recipeNameRaw || recipeId || '正餐';
 
   const rawAff = Array.isArray(o.affinities) ? o.affinities : [];
-  const presetFallback = resolveMealPresetForRecipe({ id: recipeId, recipeId, name: recipeName, tier: String(tier) });
+  const rawCuisineId = typeof o.cuisineId === 'string' ? o.cuisineId.trim() : '';
+  const rawPresetId = typeof o.presetId === 'string' ? o.presetId.trim() : '';
+  const presetFallback = resolveMealPresetForRecipe({
+    id: recipeId,
+    recipeId,
+    name: recipeName,
+    tier: String(tier),
+    cuisineId: rawCuisineId || undefined,
+    presetId: rawPresetId || undefined,
+  });
   const affinities: MealBuffDimension[] = [];
   for (const a of rawAff) {
     const s = String(a);
@@ -350,8 +372,8 @@ export function normActiveMealBuff(raw: unknown, nowMs?: number): ActiveMealBuff
   const reallocUsedCount: 0 | 1 = Number.isFinite(reallocRaw) && reallocRaw >= 1 ? 1 : 0;
   const lastReallocRaw = Number(o.lastReallocAtMs);
   const lastReallocAtMs = Number.isFinite(lastReallocRaw) ? lastReallocRaw : undefined;
-  const flavorFamily = validFlavorFamily(o.flavorFamily)
-    ?? resolveMealPresetForRecipe({ id: recipeId, recipeId, name: recipeName, tier: String(tier) }).flavorFamily;
+  const flavorFamily = validFlavorFamily(o.flavorFamily) ?? presetFallback.flavorFamily;
+  const presetId = presetFallback.id;
 
   const mealIdRaw = typeof o.mealInstanceId === 'string' ? o.mealInstanceId.trim() : '';
   const mealInstanceId = mealIdRaw || `meal-${recipeId || 'unknown'}-${Math.floor(startedAtMs)}`;
@@ -370,6 +392,8 @@ export function normActiveMealBuff(raw: unknown, nowMs?: number): ActiveMealBuff
     reallocUsedCount,
     ...(lastReallocAtMs !== undefined ? { lastReallocAtMs } : {}),
     flavorFamily,
+    presetId,
+    ...(presetId !== 'homestyle_local' ? { cuisineId: presetId } : {}),
   };
 }
 

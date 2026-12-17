@@ -14,7 +14,7 @@ import {
   buildDefaultMealAllocation, createActiveMealBuff, normActiveMealBuff, projectActiveMealBuff,
   resolveMealPresetForRecipe, normalizeMealQuality, validateMealAllocation, getMealMatrixEntry,
   mealTierFromRecipeTier, computeMealBuffModifiers, MEAL_DIM_CAPS, MEAL_PRESETS, MEAL_TIER_QUALITY_MATRIX,
-  applyShopVisitEffects,
+  applyShopVisitEffects, defaultDlcEstateState,
 } from '../src/state.ts';
 import { LifeWorld } from '../src/world.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
@@ -695,5 +695,110 @@ test('摆摊批量上架轻量精力：calcBatchListingEnergy 分档 + 5/3/2/0 �
     assert.equal(world.state.vitals.energy, energyBefore0, '全败扣 0 点');
   } finally {
     await cleanup();
+  }
+});
+
+test('复验 R1 DLC 菜系摘要/投影/meal_allocate 显示真实菜系名（粤菜/川菜/法餐）', () => {
+  const cases = [
+    ['cantonese', '粤菜'],
+    ['sichuan', '川菜'],
+    ['french', '法餐'],
+  ].map(([cuisineId, label]) => {
+    const r = DLC_CUISINE_RECIPES.find((x) => x.cuisineId === cuisineId && x.tier === 'simple');
+    assert.ok(r, `存在 ${cuisineId} 简单档 DLC 菜`);
+    assert.equal(MEAL_PRESETS[cuisineId].name, label);
+    return { r, cuisineId, label };
+  });
+
+  for (const { r, cuisineId, label } of cases) {
+    // 1) applyEatCookedDish → mainMealBuffSummary + 投影槽 summary + meal_allocate 回执
+    const s = freshState(NOW);
+    s.vitals.food = 50;
+    s.cookedDishes = [{
+      id: `cd-r1-${r.id}`, recipeId: r.id, name: r.name, tier: r.tier,
+      quality: 'exquisite', qualityLabel: '臻品', qty: 1, unitCost: 10,
+      foodGain: r.foodGain, funGain: r.funGain, cookedAt: NOW.toISOString(),
+    }];
+    const eatRes = applyEatCookedDish(s, r.name, NOW);
+    assert.equal(eatRes.ok, true, eatRes.reason);
+    assert.ok((eatRes.mainMealBuffSummary || '').includes(label), `eat_dish 摘要含「${label}」：${eatRes.mainMealBuffSummary}`);
+    assert.equal((eatRes.mainMealBuffSummary || '').includes('家常风味'), false, '不再误显家常风味');
+    const projEat = s.activeItemBuffs.find((b) => b.slot === MAIN_MEAL_SLOT);
+    assert.ok(projEat && projEat.projectedFromActiveMeal);
+    assert.ok((projEat.summary || '').includes(label), `eat_dish 投影 summary 含「${label}」：${projEat.summary}`);
+    assert.equal(s.activeMealBuff.presetId, cuisineId, 'ActiveMealBuff 持久化 presetId');
+    assert.equal(s.activeMealBuff.cuisineId, cuisineId, 'ActiveMealBuff 持久化 cuisineId');
+    s.activity = null;
+    const allocRes = applyMealAllocate(s, { decay_resist: 1 }, NOW);
+    assert.equal(allocRes.ok, true, allocRes.reason);
+    assert.ok((allocRes.mainMealBuffSummary || '').includes(label), `meal_allocate 回执含「${label}」：${allocRes.mainMealBuffSummary}`);
+
+    // 2) applyCookRecipe(mode=eat) → 同样显示真实菜系
+    const cs = freshState(NOW);
+    cs.vitals.food = 50;
+    cs.vitals.energy = 80;
+    cs.money.cash = 100;
+    cs.money.ownCash = 100;
+    cs.skills.cooking = 100;
+    cs.dlcEstate = defaultDlcEstateState(true);
+    cs.pantry = r.ingredients.map((req, i) => ({
+      id: `p-${r.id}-${i}`, itemId: req.anyOf[0], kind: 'ingredient', name: req.label,
+      qty: req.qty, origin: 'home-grown', unitCost: 3, acquiredAt: NOW.toISOString(),
+    }));
+    const cookRes = applyCookRecipe(cs, r.id, 'eat', NOW, { customRecipes: DLC_CUISINE_RECIPES, roll: 0.99 });
+    assert.equal(cookRes.ok, true, cookRes.reason);
+    assert.ok((cookRes.mainMealBuffSummary || '').includes(label), `cook(eat) 摘要含「${label}」：${cookRes.mainMealBuffSummary}`);
+    assert.equal((cookRes.mainMealBuffSummary || '').includes('家常风味'), false, 'cook(eat) 不再误显家常风味');
+    const projCook = cs.activeItemBuffs.find((b) => b.slot === MAIN_MEAL_SLOT);
+    assert.ok(projCook && projCook.projectedFromActiveMeal);
+    assert.ok((projCook.summary || '').includes(label), `cook(eat) 投影 summary 含「${label}」：${projCook.summary}`);
+    assert.equal(cs.activeMealBuff.presetId, cuisineId);
+    assert.equal(cs.activeMealBuff.cuisineId, cuisineId);
+  }
+});
+
+test('复验 R2 川菜 3 档缺 flavorFamily/affinities 归一化回真实菜系且幂等', () => {
+  const chuanFeast = DLC_CUISINE_RECIPES.find((r) => r.cuisineId === 'sichuan' && r.tier === 'feast');
+  assert.ok(chuanFeast, '川菜宴客菜存在');
+  const nowMs = NOW.getTime();
+  // 老档：缺 flavorFamily / affinities / presetId / cuisineId
+  const raw = {
+    mealInstanceId: 'legacy-chuan-3',
+    recipeId: chuanFeast.id,
+    recipeName: chuanFeast.name,
+    tier: 3,
+    quality: 'exquisite',
+    totalPoints: 15,
+    allocations: { work_load: 4, mood_buffer: 4 },
+    startedAtMs: nowMs - 3_600_000,
+    expiresAtMs: nowMs + 95 * 3_600_000,
+  };
+  const n1 = normActiveMealBuff(raw, nowMs);
+  assert.ok(n1);
+  assert.equal(n1.flavorFamily, 'wok_hearty');
+  assert.deepEqual(n1.affinities, ['work_load', 'mood_buffer']);
+  assert.equal(n1.presetId, 'sichuan');
+  assert.equal(n1.cuisineId, 'sichuan');
+  const n2 = normActiveMealBuff(JSON.parse(JSON.stringify(n1)), nowMs);
+  assert.deepEqual(n2, n1, 'norm(norm(x)) deepEqual');
+
+  // 3 档族特效取 wok_hearty（streakPhysicalRelief/fatigueReliefBonus），不是 nourishing_stew
+  const mods = computeMealBuffModifiers(n1.allocations, n1.affinities, n1.flavorFamily, n1.tier);
+  assert.equal(mods.streakPhysicalRelief, 0.05);
+  assert.equal(mods.fatigueReliefBonus, 0.20);
+  assert.equal(mods.sleepRegenBonus, undefined);
+  assert.equal(mods.cozyHalfLifeBonus, undefined);
+
+  // 全部 33 道 DLC 菜缺字段归一化均按真实菜系回退且幂等
+  for (const r of DLC_CUISINE_RECIPES) {
+    const n = normActiveMealBuff({
+      recipeId: r.id, recipeName: r.name, tier: mealTierFromRecipeTier(r.tier),
+      quality: 'exquisite', totalPoints: 5, expiresAtMs: nowMs + 3_600_000,
+    }, nowMs);
+    const p = MEAL_PRESETS[r.cuisineId];
+    assert.equal(n.flavorFamily, p.flavorFamily, `${r.id} flavorFamily`);
+    assert.deepEqual(n.affinities, [...p.affinities], `${r.id} affinities`);
+    assert.equal(n.presetId, r.cuisineId, `${r.id} presetId`);
+    assert.deepEqual(normActiveMealBuff(JSON.parse(JSON.stringify(n)), nowMs), n, `${r.id} 幂等`);
   }
 });
