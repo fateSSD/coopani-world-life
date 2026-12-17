@@ -313,7 +313,7 @@ export type WhaleLedgerSource =
   | 'stall_buy' | 'stall_sell' | 'stall_buyback' | 'shop_buy' | 'shop_sell'
   | 'shop_license' | 'shop_npc_settle' | 'gig_recruit_escrow' | 'gig_recruit_refund'
   | 'gig_performer_fee' | 'gig_royalty' | 'bank_exchange_in' | 'bank_exchange_out'
-  | 'bank_deposit_open' | 'bank_deposit_withdraw';
+  | 'bank_deposit_open' | 'bank_deposit_withdraw' | 'street_ad_fee';
 
 export interface WhaleLedgerRecord {
   id: string;
@@ -331,6 +331,9 @@ export interface WhaleLedgerRecord {
   note?: string;
   orderId?: string;
   counterparty?: string;
+  adId?: string;
+  tier?: string;
+  townId?: string;
 }
 
 /** 仅接受原生有限且 > 0 的金额；balanceAfter 仅原生有限数字（含真 0）保留。 */
@@ -354,6 +357,9 @@ export function normWhaleLedgerRecord(raw: unknown): WhaleLedgerRecord | null {
   if (typeof o.note === 'string' && o.note) out.note = o.note;
   if (typeof o.orderId === 'string' && o.orderId) out.orderId = o.orderId;
   if (typeof o.counterparty === 'string' && o.counterparty) out.counterparty = o.counterparty;
+  if (typeof o.adId === 'string' && o.adId) out.adId = o.adId;
+  if (typeof o.tier === 'string' && o.tier) out.tier = o.tier;
+  if (typeof o.townId === 'string' && o.townId) out.townId = o.townId;
   return out;
 }
 

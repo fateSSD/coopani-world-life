@@ -793,8 +793,13 @@ export interface PendingAdPost {
   tier: Exclude<AdTier, 'organic'>;
   slogan: string;
   townId?: string;
+  currency?: 'ownCash' | 'whale';
   frozenOwnCash: number;
   uncertain?: boolean;
+  /** 补扣差额失败时：冻结额已按实际已扣记入 money.spent，避免对账重复记账。 */
+  spentRecorded?: boolean;
+  /** 补扣差额失败后仍未扣足的 ownCash 差额（元）。 */
+  shortfallOwnCash?: number;
   createdAt: string;
 }
 
@@ -818,6 +823,11 @@ export function normPendingAdPosts(raw: unknown): PendingAdPost[] {
     if (!targetId || !tier) continue;
     const slogan = typeof o.slogan === 'string' ? o.slogan : '';
     const frozenOwnCash = Math.max(0, Math.round((Number(o.frozenOwnCash) || 0) * 100) / 100);
+    const currency: 'ownCash' | 'whale' = tier === 'headline_global' || o.currency === 'whale' ? 'whale' : 'ownCash';
+    const shortfallRaw = Number(o.shortfallOwnCash);
+    const shortfallOwnCash = Number.isFinite(shortfallRaw) && shortfallRaw > 0
+      ? Math.round(shortfallRaw * 100) / 100
+      : undefined;
     const createdAt = typeof o.createdAt === 'string' ? o.createdAt : '';
     seen.add(clientRequestId);
     out.push({
@@ -830,8 +840,11 @@ export function normPendingAdPosts(raw: unknown): PendingAdPost[] {
       tier,
       slogan,
       ...(typeof o.townId === 'string' && o.townId.trim() ? { townId: o.townId.trim() } : {}),
+      currency,
       frozenOwnCash,
       ...(o.uncertain === true ? { uncertain: true } : {}),
+      ...(o.spentRecorded === true ? { spentRecorded: true } : {}),
+      ...(shortfallOwnCash !== undefined ? { shortfallOwnCash } : {}),
       createdAt,
     });
   }

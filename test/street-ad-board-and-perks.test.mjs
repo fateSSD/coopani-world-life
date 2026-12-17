@@ -13,6 +13,7 @@ import { LifeWorld } from '../src/world.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { writeHubAuthAtomic } from '../src/hub-client.ts';
 import { freshState, normalize, fullMarketPrices } from '../src/state.ts';
+import { readWhaleLedger } from '../src/ledger.ts';
 import { WORKBENCH_RECIPES, addWorkOutputEntry } from '../src/recipes.ts';
 import {
   AD_BASE_ATTRACT,
@@ -919,6 +920,171 @@ test('工具折叠与 ENV_PROMPT 零动态广告：零新增顶层工具、life_
   assert.equal(joined.includes('cpn_dyn'), false);
   assert.equal(joined.includes('ad_dyn'), false);
   assert.equal('life.adBoard' in vars, false);
+});
+
+test('R1：Hub 模式按权威目标定价冻结，拒绝自报 price/stock，不传参正常扣足，实费高于冻结补扣失败不得成功', async (t) => {
+  const hub = makeHub();
+  hub.addListing({ id: 'lst_x', itemName: '安神茶包', unitPrice: 100, stockLeft: 10, meta: { payCurrency: 'whale', quality: 'good' } });
+  hub.addListing({ id: 'lst_y', itemName: '桂花糕', unitPrice: 10, stockLeft: 5, meta: { payCurrency: 'whale', quality: 'good' } });
+  const w = makeWorld(t, hub);
+  Object.assign(w.world.state.money, { ownCash: 22, cash: 22, allowanceCash: 0, walletVersion: 2 });
+  // 复审复现：自报低价低库存想压低冻结额 -> 与 Hub 权威数据不一致，直接拒绝且 0 POST、0 扣款
+  const rej = await w.call('life_stall', { action: 'ad_post', stall_id: 'lst_x', tier: 'headline_local', price: 1, stock: 1, slogan: '今日特价' });
+  assert.match(rej.text, /权威|自报|不一致/);
+  assert.equal(hub.campaignPosts.length, 0, '自报价格/库存不一致必须 0 POST');
+  assert.equal(w.world.state.money.ownCash, 22, '拒绝时不得扣款');
+  assert.equal(w.world.state.money.spent, 0);
+  assert.equal(w.world.state.pendingAdPosts.length, 0);
+  const rejStock = await w.call('life_stall', { action: 'ad_post', stall_id: 'lst_x', tier: 'headline_local', stock: 1, slogan: '今日特价' });
+  assert.match(rejStock.text, /权威|自报|不一致/);
+  assert.equal(hub.campaignPosts.length, 0);
+  // ownCash 只够旧版按低价算出的 22，权威 V=1000 的 headline_local 冻结 68 元 -> 余额不足拒绝，绝不按低估额放行
+  assert.equal(computeAdFee('headline_local', 1000, 0), 68);
+  const poor = await w.call('life_stall', { action: 'ad_post', stall_id: 'lst_x', tier: 'headline_local', slogan: '今日特价' });
+  assert.match(poor.text, /不足|冻结/);
+  assert.equal(hub.campaignPosts.length, 0, '冻结不足不得发出投广请求');
+  assert.equal(w.world.state.money.ownCash, 22);
+  assert.equal(w.world.state.money.spent, 0);
+  assert.equal(w.world.state.pendingAdPosts.length, 0);
+
+  // 不传 price/stock：按 Hub 权威 V=1000 冻结 68，正常成功并扣足 68
+  Object.assign(w.world.state.money, { ownCash: 200, cash: 200 });
+  const okRes = await w.call('life_stall', { action: 'ad_post', stall_id: 'lst_x', tier: 'headline_local', slogan: '今日特价' });
+  assert.match(okRes.text, /招贴挂上了/);
+  assert.match(okRes.text, /实扣 68 元/);
+  assert.equal(hub.campaignPosts.length, 1);
+  assert.equal(hub.campaignPosts[0].price, undefined, '不得把自报价格传给 Hub');
+  assert.equal(hub.campaignPosts[0].stock, undefined, '不得把自报库存传给 Hub');
+  assert.equal(w.world.state.money.ownCash, 132, '按权威实费扣足 68');
+  assert.equal(w.world.state.money.spent, 68);
+  assert.equal(w.world.state.pendingAdPosts.length, 0);
+  // 传入与权威一致的价格/库存允许（此时已有 1 席本城头牌，k=1 实费 85）
+  Object.assign(w.world.state.money, { ownCash: 200, cash: 200 });
+  const eqOk = await w.call('life_stall', { action: 'ad_post', stall_id: 'lst_x', tier: 'headline_local', price: 100, stock: 10, slogan: '一致价格' });
+  assert.match(eqOk.text, /招贴挂上了/);
+  assert.equal(computeAdFee('headline_local', 1000, 1), 85);
+  assert.match(eqOk.text, /实扣 85 元/);
+  assert.equal(w.world.state.money.ownCash, 115);
+  assert.equal(w.world.state.money.spent, 153);
+
+  // 防御路径：Hub 实扣 20 > 本地冻结 8（chalkboard V=50），差额补扣成功才成功
+  const hub2 = makeHub();
+  hub2.addListing({ id: 'lst_a', itemName: '安神茶包', unitPrice: 10, stockLeft: 5, meta: { payCurrency: 'whale', quality: 'good' } });
+  const w2 = makeWorld(t, hub2);
+  Object.assign(w2.world.state.money, { ownCash: 100, cash: 100, allowanceCash: 0, walletVersion: 2 });
+  hub2.postOverride = (body) => {
+    const ad = hub2.campaignResponse(body, 0);
+    ad.feePaid = 20;
+    hub2.requests.set(body.clientRequestId, { status: 'committed', ad, fingerprint: 'x' });
+    return ok(ad, 201);
+  };
+  const topOk = await w2.call('life_stall', { action: 'ad_post', stall_id: 'lst_a', tier: 'chalkboard', slogan: '补扣成功' });
+  assert.match(topOk.text, /招贴挂上了/);
+  assert.match(topOk.text, /实扣 20 元/);
+  assert.equal(w2.world.state.money.ownCash, 80, '冻结 8 + 补扣 12 = 实扣 20');
+  assert.equal(w2.world.state.money.spent, 20);
+  assert.equal(w2.world.state.pendingAdPosts.length, 0);
+  hub2.postOverride = null;
+
+  // 补扣失败：ownCash 仅 8，Hub 实扣 20，差额 12 失败 -> 不得返回成功、保持 pending 未决、spent 只记实际已扣 8
+  const hub3 = makeHub();
+  hub3.addListing({ id: 'lst_b', itemName: '桂花糕', unitPrice: 10, stockLeft: 5, meta: { payCurrency: 'whale', quality: 'good' } });
+  const w3 = makeWorld(t, hub3);
+  Object.assign(w3.world.state.money, { ownCash: 8, cash: 8, allowanceCash: 0, walletVersion: 2 });
+  hub3.postOverride = (body) => {
+    const ad = hub3.campaignResponse(body, 0);
+    ad.feePaid = 20;
+    hub3.requests.set(body.clientRequestId, { status: 'committed', ad, fingerprint: 'x' });
+    return ok(ad, 201);
+  };
+  const failRes = await w3.call('life_stall', { action: 'ad_post', stall_id: 'lst_b', tier: 'chalkboard', slogan: '补扣失败' });
+  assert.doesNotMatch(failRes.text, /招贴挂上了/);
+  assert.match(failRes.text, /补扣|未决|失败/);
+  assert.equal(hub3.campaignPosts.length, 1);
+  assert.equal(w3.world.state.money.ownCash, 0, '冻结 8 已扣，差额 12 未扣到');
+  assert.equal(w3.world.state.money.spent, 8, 'money.spent 只能记实际已扣 8 元，不得记 20');
+  assert.equal(w3.world.state.pendingAdPosts.length, 1, '补扣失败必须保留 pending 未决');
+  assert.equal(w3.world.state.pendingAdPosts[0].spentRecorded, true);
+  assert.equal(w3.world.state.pendingAdPosts[0].shortfallOwnCash, 12);
+  // 禁止再投：未决期间再次投广不再 POST
+  const blocked = await w3.call('life_stall', { action: 'ad_post', stall_id: 'lst_b', tier: 'chalkboard', slogan: '再投一单' });
+  assert.match(blocked.text, /未决|禁止|补扣/);
+  assert.equal(hub3.campaignPosts.length, 1, '补扣未决期间禁止再次 POST');
+});
+
+test('R2：headline_global 成功按鲸分账（不污染 money.spent/ownCash，记鲸账本并同步余额），终态 committed 对账同口径', async (t) => {
+  const hub = makeHub();
+  hub.addListing({ id: 'lst_g', itemName: '安神茶包', unitPrice: 20, stockLeft: 5, meta: { quality: 'good' } });
+  const dir = mkdtempSync(join(tmpdir(), 'life-ads-global-'));
+  t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
+  const w = makeWorld(t, hub, { dir });
+  Object.assign(w.world.state.money, { ownCash: 50, cash: 50, allowanceCash: 0, walletVersion: 2, spent: 12 });
+  w.world.bankInfo = {
+    balance: 100, todayBuyUsed: 0, todayBuyLimit: 86, todaySellUsed: 0, todaySellLimit: 120, deposits: [],
+    barometer: {
+      marketTaxRate: 0.05, exchangeRate: 1, buyFeeRate: 0, sellFeeRate: 0.12, depositRates: { d7: 0.015, d30: 0.06 },
+      cpiIndex: 100, cpiDeltaPct: 0, marketTemp: '平稳', yesterdayGmv: 0, yesterdayCount: 0, weekCount: 0,
+      circulatingSupply: 0, centralTreasury: 0, buybackRatePct: 0, townName: '', townTreasury: 0, townWeekTax: 0,
+    },
+  };
+  const expectFee = computeAdFee('headline_global', 20 * 5, 0);
+  assert.equal(expectFee, 17);
+  const beforeLedger = readWhaleLedger(dir).length;
+  const res = await w.call('life_stall', { action: 'ad_post', stall_id: 'lst_g', tier: 'headline_global', slogan: '全服头牌' });
+  assert.match(res.text, /招贴挂上了/);
+  assert.match(res.text, new RegExp(`实扣 ${expectFee} 鲸`));
+  assert.doesNotMatch(res.text, /元/, '鲸单位回执不得写「元」');
+  assert.equal(hub.campaignPosts.length, 1);
+  assert.equal(w.world.state.money.spent, 12, '鲸费不得记入本地元 money.spent');
+  assert.equal(w.world.state.money.ownCash, 50, '鲸费不得动 ownCash');
+  assert.equal(w.world.state.pendingAdPosts.length, 0);
+  const after = readWhaleLedger(dir);
+  assert.equal(after.length, beforeLedger + 1, '鲸账本必须新增 1 笔支出');
+  const adId = hub.board.ads[0].id;
+  const entry = after.at(-1);
+  assert.equal(entry.kind, 'expense');
+  assert.equal(entry.source, 'street_ad_fee');
+  assert.equal(entry.amount, expectFee);
+  assert.equal(entry.adId, adId);
+  assert.equal(entry.tier, 'headline_global');
+  assert.equal(entry.townId, 'lanzhou-reedpond');
+  assert.equal(entry.balanceAfter, 100 - expectFee, '鲸余额缓存同步并写入 balanceAfter');
+  assert.equal(w.world.bankInfo.balance, 100 - expectFee, 'bankInfo 余额已同步扣减');
+
+  // 终态对账 committed 分支同口径：模拟超时未决 -> cancel 返回 committed
+  const hub2 = makeHub();
+  hub2.addListing({ id: 'lst_h', itemName: '桂花糕', unitPrice: 20, stockLeft: 5, meta: { quality: 'good' } });
+  const dir2 = mkdtempSync(join(tmpdir(), 'life-ads-global-rec-'));
+  t.after(() => { try { rmSync(dir2, { recursive: true, force: true }); } catch { /* ignore */ } });
+  const w2 = makeWorld(t, hub2, { dir: dir2 });
+  Object.assign(w2.world.state.money, { ownCash: 40, cash: 40, allowanceCash: 0, walletVersion: 2, spent: 7 });
+  hub2.postOverride = (body) => {
+    const ad = hub2.campaignResponse(body, 0);
+    hub2.requests.set(body.clientRequestId, { status: 'committed', ad, fingerprint: 'x' });
+    hub2.board.ads = [ad, ...hub2.board.ads];
+    throw new Error('timeout');
+  };
+  const uncertain = await w2.call('life_stall', { action: 'ad_post', stall_id: 'lst_h', tier: 'headline_global', slogan: '断网头牌' });
+  assert.match(uncertain.text, /未确认|终态|冻结/);
+  assert.equal(w2.world.state.pendingAdPosts.length, 1);
+  assert.equal(w2.world.state.pendingAdPosts[0].currency, 'whale');
+  hub2.postOverride = null;
+  const ledgerBefore = readWhaleLedger(dir2).length;
+  await w2.world.refreshTownMarket(w2.world.stateGeneration);
+  assert.equal(w2.world.state.pendingAdPosts.length, 0, '终态 committed 后清除 pending');
+  assert.equal(w2.world.state.money.spent, 7, '对账 committed 也不得污染 money.spent');
+  assert.equal(w2.world.state.money.ownCash, 40, '对账 committed 不得动 ownCash');
+  const recLedger = readWhaleLedger(dir2);
+  assert.equal(recLedger.length, ledgerBefore + 1, 'reconcile committed 必须新增 1 笔鲸支出');
+  const recEntry = recLedger.at(-1);
+  const recFee = computeAdFee('headline_global', 20 * 5, 0);
+  assert.equal(recEntry.source, 'street_ad_fee');
+  assert.equal(recEntry.kind, 'expense');
+  assert.equal(recEntry.amount, recFee);
+  assert.equal(recEntry.adId, hub2.board.ads[0].id);
+  assert.equal(recEntry.tier, 'headline_global');
+  assert.equal(recEntry.townId, 'lanzhou-reedpond');
+  assert.equal(recFee, 17);
 });
 
 test('老档归一化幂等：缺新字段安全补默认；坏数据过滤后二次 normalize 深相等；单机寄售默认数组', () => {

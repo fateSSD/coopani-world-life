@@ -10935,11 +10935,76 @@ export class LifeWorld implements World {
     return true;
   }
 
+  /** 记录全服头牌鲸联券支出流水并同步鲸余额缓存；绝不触碰本地元 money.spent / ownCash。 */
+  private recordStreetAdWhaleSpend(ad: HubAdCampaign, tier: string, townId: string, amount: number, now: Date): void {
+    const fee = round2(Number(amount) || 0);
+    if (!(fee > 0)) return;
+    const rawAd = ad as unknown as Record<string, unknown>;
+    const hubBalanceRaw = rawAd.whaleBalance ?? rawAd.buyerWhaleBalance ?? rawAd.sellerWhaleBalance ?? rawAd.balanceAfter;
+    let balanceAfter: number | undefined;
+    if (typeof hubBalanceRaw === 'number' && Number.isFinite(hubBalanceRaw)) {
+      balanceAfter = hubBalanceRaw;
+      if (this.bankInfo) this.bankInfo.balance = hubBalanceRaw;
+    } else if (this.bankInfo && Number.isFinite(this.bankInfo.balance)) {
+      balanceAfter = Math.max(0, round2(this.bankInfo.balance - fee));
+      this.bankInfo.balance = balanceAfter;
+    }
+    this.recordWhaleLedger({
+      id: `whale-street-ad-${ad.id}`,
+      ts: now.toISOString(),
+      kind: 'expense',
+      amount: fee,
+      source: 'street_ad_fee',
+      adId: ad.id,
+      tier,
+      townId: ad.townId || townId,
+      ...(balanceAfter !== undefined ? { balanceAfter } : {}),
+      itemName: ad.itemName,
+      note: `街口招贴「${tier}」广告费（广告 ${ad.id}）`,
+    });
+  }
+
+  /**
+   * 结清一笔 Hub 已提交的投广：ownCash 档位按实扣额记 money.spent（多退少补）；
+   * headline_global 鲸联券档位只记独立鲸账本并同步鲸余额缓存，不动 money.spent / ownCash。
+   * ok=false 表示 actualFee > frozen 且差额补扣失败：仅记实际已扣的 frozen，调用方必须保留 pending 未决。
+   */
+  private settleCommittedAdPost(
+    campaign: HubAdCampaign,
+    tier: PaidAdTier,
+    townId: string,
+    frozen: number,
+    now: Date,
+  ): { ok: boolean; shortfall?: number } {
+    const isWhale = tier === 'headline_global' || campaign.currency === 'whale';
+    const rawFee = Number(campaign.feePaid);
+    const actualFee = round2(Number.isFinite(rawFee) && rawFee > 0 ? rawFee : (isWhale ? 0 : frozen));
+    if (isWhale) {
+      if (frozen > 0) creditWallet(this.state, frozen, 'own', { countAsEarned: false });
+      this.recordStreetAdWhaleSpend(campaign, tier, townId, actualFee, now);
+      return { ok: true };
+    }
+    if (actualFee <= frozen + 1e-9) {
+      if (frozen > actualFee) creditWallet(this.state, round2(frozen - actualFee), 'own', { countAsEarned: false });
+      this.state.money.spent = round2((this.state.money.spent ?? 0) + actualFee);
+      return { ok: true };
+    }
+    const extra = round2(actualFee - frozen);
+    const debExtra = debitWallet(this.state, { amount: extra, scope: 'own_only', countAsSpent: false });
+    if (debExtra.ok) {
+      this.state.money.spent = round2((this.state.money.spent ?? 0) + actualFee);
+      return { ok: true };
+    }
+    this.state.money.spent = round2((this.state.money.spent ?? 0) + frozen);
+    return { ok: false, shortfall: extra };
+  }
+
   /** 待确认投广单的终态对账（仅凭 Hub cancel 回执转正或释放；旧服 404/超时保持挂起）。 */
   private async reconcilePendingAdPosts(hubUrl: string, auth: HubAuthRecord, generation: number): Promise<void> {
     const list = [...(this.state.pendingAdPosts ?? [])];
     if (!list.length) return;
     const hubNorm = normHubUrl(hubUrl);
+    const recNow = this.now();
     let changed = false;
     for (const pending of list) {
       if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
@@ -10950,13 +11015,54 @@ export class LifeWorld implements World {
         const res = await hubCancelAdRequest(hubUrl, auth.token, pending.clientRequestId);
         if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
         if (res.ok && res.status === 'committed') {
+          const ad = res.ad ?? res.campaign;
+          const tier = pending.tier;
+          const currency = tier === 'headline_global' || pending.currency === 'whale' ? 'whale' : 'ownCash';
+          const frozen = Math.max(0, Number(pending.frozenOwnCash) || 0);
+          const townId = pending.townId || this.targetHubTownId();
+          if (currency === 'whale') {
+            const feeRaw = Number(ad?.feePaid);
+            const fee = Number.isFinite(feeRaw) && feeRaw > 0 ? round2(feeRaw) : 0;
+            if (ad && ad.id && fee > 0) this.recordStreetAdWhaleSpend(ad, tier, townId, fee, recNow);
+            if (frozen > 0) creditWallet(this.state, frozen, 'own', { countAsEarned: false });
+            this.removePendingAdPost(pending.clientRequestId);
+            changed = true;
+            this.log?.info?.(`模拟鱼生：投招贴预留 ${pending.clientRequestId} 经终态对账确认已提交（鲸联券支出 ${fee} 鲸已记入独立鲸账本，元账与自有资金不变）。`);
+            continue;
+          }
+          if (pending.spentRecorded) {
+            const shortfall = round2(Number(pending.shortfallOwnCash) || 0);
+            if (shortfall > 0) {
+              const top = debitWallet(this.state, { amount: shortfall, scope: 'own_only', countAsSpent: false });
+              if (!top.ok) {
+                this.log?.warn(`模拟鱼生：投招贴预留 ${pending.clientRequestId} 差额 ${shortfall} 元仍补扣失败，继续保持未决（已记实际已扣 ${frozen} 元）。`);
+                continue;
+              }
+              this.state.money.spent = round2((this.state.money.spent ?? 0) + shortfall);
+            }
+            this.removePendingAdPost(pending.clientRequestId);
+            changed = true;
+            this.log?.info?.(`模拟鱼生：投招贴预留 ${pending.clientRequestId} 经终态对账确认已提交，补扣差额已结清。`);
+            continue;
+          }
+          const settle = this.settleCommittedAdPost(ad ?? ({} as HubAdCampaign), tier, townId, frozen, recNow);
+          if (!settle.ok) {
+            pending.spentRecorded = true;
+            pending.shortfallOwnCash = settle.shortfall;
+            pending.uncertain = true;
+            changed = true;
+            this.log?.warn(`模拟鱼生：投招贴预留 ${pending.clientRequestId} 终态已提交但补扣差额 ${settle.shortfall} 元失败；仅记实际已扣 ${frozen} 元并保持未决。`);
+            continue;
+          }
           this.removePendingAdPost(pending.clientRequestId);
-          this.state.money.spent = round2((this.state.money.spent ?? 0) + pending.frozenOwnCash);
           changed = true;
-          this.log?.info?.(`模拟鱼生：投招贴预留 ${pending.clientRequestId} 经终态对账确认已提交，冻结 ${pending.frozenOwnCash} 元已转实扣。`);
+          this.log?.info?.(`模拟鱼生：投招贴预留 ${pending.clientRequestId} 经终态对账确认已提交，冻结已按实扣转正。`);
           continue;
         }
         if (res.ok && res.status === 'cancelled') {
+          if (pending.spentRecorded) {
+            this.state.money.spent = Math.max(0, round2((this.state.money.spent ?? 0) - (Number(pending.frozenOwnCash) || 0)));
+          }
           creditWallet(this.state, pending.frozenOwnCash, 'own', { countAsEarned: false });
           this.removePendingAdPost(pending.clientRequestId);
           changed = true;
@@ -11227,79 +11333,91 @@ export class LifeWorld implements World {
     if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
     if (!auth) return { text: this.hubAuthError || 'Hub 身份认证未就绪，未投广。' };
 
-    // 先取看板/目标货值用于本地冻结金额（与 Hub 同公式）
+    const hubShortPending = (this.state.pendingAdPosts ?? []).find((p) =>
+      p.petId === auth.petId && normHubUrl(p.hubUrl) === normHubUrl(hubUrl) && p.spentRecorded === true);
+    if (hubShortPending) {
+      return { text: `上一笔投广请求 ${hubShortPending.clientRequestId} 仍处于补扣未决状态（尚欠自有资金 ${hubShortPending.shortfallOwnCash ?? 0} 元），结清前禁止再次投广；请先补足自有资金等待终态对账。` };
+    }
+
+    // 先刷新看板（推送/席位占用参考）；目标单价与库存一律取 Hub 权威数据，绝不采信调用方 price/stock。
     const boardRes = await this.fetchAdBoard(hubUrl, auth.token, generation);
     if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
 
-    let unitPrice = Math.max(0, Number(args?.unitPrice ?? args?.price ?? 0) || 0);
-    let stock = Math.max(0, Math.round(Number(args?.stock ?? 0) || 0));
+    let unitPrice = 0;
+    let stock = 0;
     let townId = this.targetHubTownId();
     let targetId = targetRaw;
     let resolved = false;
     if (targetKind === 'listing') {
-      const hit = [...this.myStallsCache, ...this.otherStallsCache].find((s) => s.id === targetRaw || (!/^lst_/.test(targetRaw) && s.item === targetRaw));
+      const mine = await hubListMyStalls(hubUrl, auth.token, this.targetHubTownId());
+      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
+      if (!mine.ok) {
+        return { text: `没能从总服读到你的在售摊位权威数据（${mine.reason || '网络/接口异常'}），未扣款未投广。` };
+      }
+      this.applyMyStallsCache(mine.stalls, mine.complete);
+      const hit = mine.stalls.find((s) => s.id === targetRaw || (!/^lst_/.test(targetRaw) && s.item === targetRaw));
       if (hit) {
         targetId = hit.id;
-        unitPrice = unitPrice || Number(hit.price) || 0;
-        stock = stock || Number(hit.stock) || 0;
+        unitPrice = Number(hit.price) || 0;
+        stock = Number(hit.stock) || 0;
         if (hit.townId) townId = hit.townId;
         resolved = unitPrice > 0 && stock > 0;
       }
-      if (!resolved) {
-        const mine = await hubListMyStalls(hubUrl, auth.token, this.targetHubTownId());
-        if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
-        if (mine.ok) {
-          this.applyMyStallsCache(mine.stalls, mine.complete);
-          const hit2 = mine.stalls.find((s) => s.id === targetId || s.item === targetRaw);
-          if (hit2) {
-            targetId = hit2.id;
-            unitPrice = unitPrice || Number(hit2.price) || 0;
-            stock = stock || Number(hit2.stock) || 0;
-            if (hit2.townId) townId = hit2.townId;
-            resolved = unitPrice > 0 && stock > 0;
-          }
-        }
-      }
-      if (!resolved) {
-        const ad = boardRes.board?.ads.find((a) => a.id === targetId || a.targetId === targetId);
-        if (ad) {
-          unitPrice = unitPrice || Number(ad.currentUnitPrice ?? ad.initialListPrice) || 0;
-          stock = stock || Number(ad.currentStock ?? ad.coveredStock) || 0;
-          if (unitPrice > 0 && stock > 0) resolved = true;
-        }
-      }
     } else {
-      targetId = targetRaw;
-      for (const shop of this.townShopsCache) {
-        const it = shop.items.find((x) => x.id === targetRaw || x.itemName === targetRaw);
-        if (it) {
-          targetId = it.id;
-          unitPrice = unitPrice || Number(it.unitPrice) || 0;
-          stock = stock || Number(it.stock) || 0;
-          if (shop.townId) townId = shop.townId;
-          resolved = unitPrice > 0 && stock > 0;
-          break;
-        }
+      const listRes = await hubListFishShops(hubUrl, auth.token, { townId: this.targetHubTownId() });
+      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
+      if (listRes.ok) {
+        this.townShopsCache = listRes.shops;
+        this.lastShopsFetchMs = Date.now();
       }
-      if (!resolved) {
-        const it = boardRes.board?.ads.find((a) => a.targetKind === 'shop_item' && (a.targetId === targetId || a.targetId === targetRaw || a.itemName === targetRaw));
-        if (it) {
-          targetId = it.targetId;
-          unitPrice = unitPrice || Number(it.currentUnitPrice ?? it.initialListPrice) || 0;
-          stock = stock || Number(it.currentStock ?? it.coveredStock) || 0;
-          if (it.townId) townId = it.townId;
-          if (unitPrice > 0 && stock > 0) resolved = true;
+      const findShopItem = (shops: HubFishShop[]): { shop: HubFishShop; item: HubFishShop['items'][number] } | null => {
+        for (const shop of shops) {
+          const byId = (shop.items ?? []).find((x) => x.id === targetRaw);
+          if (byId) return { shop, item: byId };
         }
+        for (const shop of shops) {
+          const byName = (shop.items ?? []).find((x) => x.itemName === targetRaw);
+          if (byName) return { shop, item: byName };
+        }
+        return null;
+      };
+      let found = listRes.ok ? findShopItem(listRes.shops) : null;
+      if (!found && listRes.ok) {
+        const mineShops = await hubListFishShops(hubUrl, auth.token, { mine: true });
+        if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
+        if (mineShops.ok) found = findShopItem(mineShops.shops);
       }
-    }
-    if (!resolved) {
-      if (unitPrice > 0 && stock > 0) resolved = true;
+      if (!listRes.ok) {
+        return { text: `没能从总服读到小店货品权威数据（${listRes.reason || '网络/接口异常'}），未扣款未投广。` };
+      }
+      if (found) {
+        targetId = found.item.id;
+        unitPrice = Number(found.item.unitPrice) || 0;
+        stock = Number(found.item.stock) || 0;
+        if (found.shop.townId) townId = found.shop.townId;
+        resolved = unitPrice > 0 && stock > 0;
+      }
     }
     if (!resolved || unitPrice <= 0 || stock <= 0) {
       if (targetKind === 'shop_item') {
-        return { text: `没在本地缓存里找到要投招贴的小店货品「${targetRaw}」或报价/库存未知；请先查小店或确认货品在售，未扣款未投广。` };
+        return { text: `没在总服权威数据里找到你在售的小店货品「${targetRaw}」（或报价/库存未知）；只能给自己的在售货品投招贴，未扣款未投广。` };
       }
-      return { text: `没找到你的在售摊位「${targetRaw}」（或报价/库存未知）。只能给自己的在售摊位投招贴，未扣款未投广。` };
+      return { text: `没在总服权威数据里找到你的在售摊位「${targetRaw}」（或报价/库存未知）。只能给自己的在售摊位投招贴，未扣款未投广。` };
+    }
+    // 调用方若同时传 price/unitPrice/stock，只允许与 Hub 权威值一致；不一致直接拒绝，绝不用来自报覆盖权威值。
+    for (const key of ['unitPrice', 'price'] as const) {
+      const rawArg = args?.[key];
+      if (rawArg === undefined || rawArg === null || rawArg === '') continue;
+      const argVal = Number(rawArg);
+      if (!Number.isFinite(argVal) || Math.abs(argVal - unitPrice) > 1e-6) {
+        return { text: `投招贴不要自报价格/库存：传入的 ${key}=${String(rawArg)} 与总服权威单价 ${unitPrice} 元不一致，已拒绝，未扣款未投广。` };
+      }
+    }
+    if (args?.stock !== undefined && args?.stock !== null && args?.stock !== '') {
+      const argStock = Number(args.stock);
+      if (!Number.isFinite(argStock) || Math.abs(argStock - stock) > 1e-6) {
+        return { text: `投招贴不要自报价格/库存：传入的 stock=${String(args.stock)} 与总服权威库存 ${stock} 份不一致，已拒绝，未扣款未投广。` };
+      }
     }
 
     // 计算本地冻结费用（与 Hub 同公式；本地看板占用席位来自看板）
@@ -11345,6 +11463,7 @@ export class LifeWorld implements World {
       tier,
       slogan: cleanSlogan,
       townId,
+      currency: tier === 'headline_global' ? 'whale' : 'ownCash',
       frozenOwnCash: frozen,
       createdAt: now.toISOString(),
     };
@@ -11370,28 +11489,37 @@ export class LifeWorld implements World {
       return { text: '生活档案刚刚被清理，这次投广回执已丢弃（冻结与幂等键保留待对账）。' };
     }
     if (res.ok && res.campaign) {
-      const actualFee = Number.isFinite(Number(res.campaign.feePaid)) ? Number(res.campaign.feePaid) : frozen;
-      // 清理冻结并转实扣（若服务端实扣与冻结有差：多退少补，绝不吞多扣）
-      if (frozen > 0 && actualFee !== frozen) {
-        if (actualFee < frozen) {
-          creditWallet(this.state, round2(frozen - actualFee), 'own', { countAsEarned: false });
-        } else if (actualFee > frozen) {
-          const extra = round2(actualFee - frozen);
-          const debExtra = debitWallet(this.state, { amount: extra, scope: 'own_only', countAsSpent: false });
-          if (!debExtra.ok) { /* 保留冻结并在回执提示；极少见 */ }
+      const campaign = res.campaign;
+      const isWhale = tier === 'headline_global' || campaign.currency === 'whale';
+      const actualFeeRaw = Number(campaign.feePaid);
+      const actualFee = round2(Number.isFinite(actualFeeRaw) && actualFeeRaw > 0 ? actualFeeRaw : (isWhale ? 0 : frozen));
+      // 按币种分账：ownCash 档位多退少补记 money.spent；全服头牌只记鲸账本、绝不动元账与 ownCash。
+      const settle = this.settleCommittedAdPost(campaign, tier, townId, frozen, now);
+      if (!settle.ok) {
+        const pendingNow = this.state.pendingAdPosts?.find((p) => p.clientRequestId === clientRequestId);
+        if (pendingNow) {
+          pendingNow.spentRecorded = true;
+          pendingNow.shortfallOwnCash = settle.shortfall;
+          pendingNow.uncertain = true;
         }
+        this.log?.warn(`模拟鱼生：投招贴 #${clientRequestId} 总服实扣 ${actualFee} 元高于本地冻结 ${frozen} 元，补扣差额 ${settle.shortfall} 元失败；仅记实际已扣 ${frozen} 元，保持未决且禁止再投。`);
+        this.saveDeliveredState();
+        return {
+          text: `投招贴未结算成功：总服已受理（编号 ${campaign.id}）并按 ${actualFee} 元实扣，但本地仅冻结 ${frozen} 元，补扣差额 ${settle.shortfall} 元失败（自有资金不足）；本次只记账实际已扣 ${frozen} 元，请求 ${clientRequestId} 保持未决，请勿再次投广，待补足自有资金后由终态对账再结清。`,
+        };
       }
       this.removePendingAdPost(clientRequestId);
-      this.state.money.spent = round2((this.state.money.spent ?? 0) + (actualFee > 0 ? actualFee : frozen));
       this.adBoardFetchAtMs = Date.now();
       this.saveDeliveredState();
       this.broadcastLife(now);
       if (this.adBoardCache) {
-        this.adBoardCache.ads = [res.campaign, ...this.adBoardCache.ads.filter((a) => a.id !== res.campaign!.id)];
+        this.adBoardCache.ads = [campaign, ...this.adBoardCache.ads.filter((a) => a.id !== campaign.id)];
       }
       await this.maybePushStreetAdReminders(now, generation);
+      const tierLabel = tier === 'chalkboard' ? '街口黑板' : tier === 'headline_local' ? '本城头牌' : '全服头牌';
+      const feeUnit = isWhale ? '鲸' : '元';
       return {
-        text: `招贴挂上了：${tier === 'chalkboard' ? '街口黑板' : tier === 'headline_local' ? '本城头牌' : '全服头牌'}「${res.campaign.itemName}」（adId:${res.campaign.id}），店主手写牌面「${cleanSlogan}」，实扣 ${actualFee > 0 ? actualFee : frozen} ${res.campaign.currency === 'whale' ? '鲸' : '元'}，覆盖 ${res.campaign.coveredStock} 份（累计广告上限 ${adCoveredCap(res.campaign.coveredStock)} 份），到期 ${res.campaign.expiresAt}。`,
+        text: `招贴挂上了：${tierLabel}「${campaign.itemName}」（adId:${campaign.id}），店主手写牌面「${cleanSlogan}」，实扣 ${actualFee} ${feeUnit}，覆盖 ${campaign.coveredStock} 份（累计广告上限 ${adCoveredCap(campaign.coveredStock)} 份），到期 ${campaign.expiresAt}。`,
       };
     }
     if (!res.uncertain) {
