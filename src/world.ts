@@ -3059,6 +3059,8 @@ export class LifeWorld implements World {
         this.hubConversationsCache = [];
         this.hubUnreadMailCount = 0;
         this.hubInboxCursor = 0;
+        this.townShopsCache = [];
+        this.lastShopsFetchMs = 0;
         this.myStallsCache = [];
         this.otherStallsCache = [];
         this.myDealsCache = [];
@@ -8543,6 +8545,7 @@ export class LifeWorld implements World {
         return;
       }
       if (!this.isCachedDlcShopValid(shop, { hubUrl: this.activeHubUrl(), petId: auth.petId })) return;
+      const syncIdentity = { hubUrl: this.activeHubUrl(), petId: auth.petId };
       const res = await hubSetFishShopStatus(this.activeHubUrl(), auth.token, shop.shopId, target);
       if (!res.ok || generation !== this.stateGeneration) {
         if (generation === this.stateGeneration) {
@@ -8551,10 +8554,15 @@ export class LifeWorld implements World {
         }
         return;
       }
-      shop.status = res.status ?? target;
+      const finalStatus: 'open' | 'hibernating' = res.status === 'open' || res.status === 'hibernating' ? res.status : target;
+      shop.status = finalStatus;
       shop.pendingSyncStatus = null;
       if (typeof res.starRating === 'number') shop.starRating = res.starRating;
       shop.lastSyncedAt = now.toISOString();
+      this.touchShopCache(syncIdentity, shop.shopId, {
+        status: finalStatus,
+        ...(typeof res.starRating === 'number' ? { starRating: res.starRating } : {}),
+      }, now);
       this.stateSaveDirty = true;
       this.saveDeliveredState();
     } catch {
@@ -8640,11 +8648,12 @@ export class LifeWorld implements World {
     },
     now: Date,
     generation: number,
+    opts?: { keepOwnCacheOnEmpty?: boolean },
   ): Promise<{ ok: boolean; text: string }> {
     if (op === 'list' || op === 'list_gigs') {
-      return this.execShopOpInner(op, params, now, generation);
+      return this.execShopOpInner(op, params, now, generation, opts);
     }
-    return this.runShopSerialized(() => this.execShopOpInner(op, params, now, generation));
+    return this.runShopSerialized(() => this.execShopOpInner(op, params, now, generation, opts));
   }
 
   private async execShopOpInner(
@@ -8676,6 +8685,7 @@ export class LifeWorld implements World {
     },
     now: Date,
     generation: number,
+    opts?: { keepOwnCacheOnEmpty?: boolean },
   ): Promise<{ ok: boolean; text: string }> {
     if (!this.isHubMode()) {
       return { ok: false, text: '需连接 Hub v1 总服（鲸市）才可查看或经营跨鱼「鱼的小店」。' };
@@ -8687,7 +8697,7 @@ export class LifeWorld implements World {
     }
     if (!auth) return { ok: false, text: this.hubAuthError || 'Hub 身份认证未就绪。' };
 
-    if (op === 'mine' || (op === 'status' && (params.status === undefined || String(params.status).trim() === ''))) {
+    if (op === 'mine' || (op === 'status' && (params.status === undefined || params.status === ''))) {
       const mineRes = await hubListFishShops(url, auth.token, { mine: true }).catch(() => ({ ok: false, shops: [] as HubFishShop[], reason: undefined as string | undefined }));
       if (generation !== this.stateGeneration || url !== this.activeHubUrl()) {
         return { ok: false, text: '生活档案刚刚被清理或总服地址已切换，本次小店操作已取消。' };
@@ -8701,8 +8711,7 @@ export class LifeWorld implements World {
       return { ok: true, text: this.formatMyShopDetail(mine) };
     }
     if (op === 'status') {
-      const stRaw = String(params.status ?? '').trim().toLowerCase();
-      if (stRaw !== 'open' && stRaw !== 'hibernating') {
+      if (params.status !== 'open' && params.status !== 'hibernating') {
         return { ok: false, text: `无效的营业状态「${String(params.status ?? '')}」，仅支持 open（营业）或 hibernating（歇业）；只查自家店请用 op:"mine"（或 status 不传 status）。` };
       }
     }
@@ -8719,9 +8728,11 @@ export class LifeWorld implements World {
       if (gigRes.ok) this.townShopGigsCache = gigRes.gigs;
       this.lastShopsFetchMs = Date.now();
       let mine: HubFishShop | null = null;
-      if (mineRes.ok && res.ok) {
+      if (mineRes.ok) {
         mine = mineRes.shops.find((s) => s.ownerPetId === auth.petId) ?? null;
-        if (mine) this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
+        if (mine || !opts?.keepOwnCacheOnEmpty) {
+          this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
+        }
       } else {
         mine = res.shops.find((s) => s.ownerPetId === auth.petId) ?? null;
         if (mine) this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
@@ -8832,7 +8843,7 @@ export class LifeWorld implements World {
         remember(this.state, `应征了「${accRes.data.shopName}」的《${accRes.data.theme}》[${accRes.data.genre}] 驻唱${feeTxt}${shareTxt}。`, now);
       }
       this.saveDeliveredState();
-      await this.execShopOpInner('list', {}, now, generation);
+      await this.execShopOpInner('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.broadcastLife(now);
       return {
         ok: true,
@@ -8846,8 +8857,9 @@ export class LifeWorld implements World {
     const dlc = this.state.dlcEstate ??= defaultDlcEstateState(true);
 
     if (op === 'open') {
+      const priorShop = this.getValidDlcShop({ hubUrl: url, petId: auth.petId });
       const def = findFishShopType(params.shopType) ?? FISH_SHOP_TYPES.agro_shop;
-      const tierRaw = String(params.sizeTier ?? dlc.shop.sizeTier ?? 'small').trim().toLowerCase();
+      const tierRaw = String(params.sizeTier ?? priorShop?.sizeTier ?? 'small').trim().toLowerCase();
       const sizeTier: 'small' | 'medium' | 'large' = tierRaw === 'large' ? 'large' : tierRaw === 'medium' ? 'medium' : 'small';
       const cleanName = sanitizeShopName(params.name || `${this.opts.botName || '小鱼'}的${def.label}`);
       const res = await hubUpsertFishShop(url, auth.token, {
@@ -8883,7 +8895,7 @@ export class LifeWorld implements World {
       }
       this.saveDeliveredState();
       this.broadcastLife(now);
-      await this.execShopOp('list', {}, now, generation);
+      await this.execShopOp('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       const feeTxt = res.shop.licensePaid > 0 ? `（扣营业牌照费 ${res.shop.licensePaid} 鲸入国库）` : '';
       return { ok: true, text: `自家「${res.shop.name}」[${res.shop.shopTypeName}·${sizeTier}] 已开门营业（id:${res.shop.id}，${res.shop.starRating}★）${feeTxt}。` };
     }
@@ -8896,26 +8908,50 @@ export class LifeWorld implements World {
     }
 
     if (op === 'status') {
-      const stRaw = String(params.status ?? '').trim().toLowerCase();
-      if (stRaw !== 'open' && stRaw !== 'hibernating') {
+      if (params.status !== 'open' && params.status !== 'hibernating') {
         return { ok: false, text: `无效的营业状态「${String(params.status ?? '')}」，仅支持 open（营业）或 hibernating（歇业）；只查自家店请用 op:"mine"（或 status 不传 status）。` };
       }
-      const nextStatus: 'open' | 'hibernating' = stRaw === 'hibernating' ? 'hibernating' : 'open';
+      const nextStatus: 'open' | 'hibernating' = params.status === 'hibernating' ? 'hibernating' : 'open';
       const res = await hubSetFishShopStatus(url, auth.token, shopId, nextStatus);
       if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
       if (!res.ok) return { ok: false, text: res.reason || '切换营业状态没成功。' };
       const finalStatus: 'open' | 'hibernating' = res.status === 'hibernating' ? 'hibernating' : res.status === 'open' ? 'open' : nextStatus;
-      dlc.shop.status = finalStatus;
-      dlc.shop.hibernatedByDlc = false;
-      dlc.shop.pendingSyncStatus = null;
-      dlc.shop.hubUrl = url;
-      dlc.shop.ownerPetId = auth.petId;
-      if (!dlc.shop.shopId) dlc.shop.shopId = shopId;
-      if (typeof res.starRating === 'number') dlc.shop.starRating = res.starRating;
+      const validCache = this.getValidMyShopCache(shopIdentity);
+      const cacheForShop = validCache && validCache.id === shopId ? validCache : null;
+      const sameDlcShop = this.isCachedDlcShopValid(dlc.shop, shopIdentity) && dlc.shop.shopId === shopId;
+      if (sameDlcShop) {
+        dlc.shop.status = finalStatus;
+        dlc.shop.hibernatedByDlc = false;
+        dlc.shop.pendingSyncStatus = null;
+        if (typeof res.starRating === 'number') dlc.shop.starRating = res.starRating;
+        dlc.shop.lastSyncedAt = now.toISOString();
+      } else {
+        // 非同服同宠或 shopId 不一致：按当前 shopId 重置重建，绝不把旧宠记录盖章成当前身份的合法缓存。
+        dlc.shop = {
+          status: finalStatus,
+          shopId,
+          hubUrl: url,
+          ownerPetId: auth.petId,
+          hibernatedByDlc: false,
+          pendingSyncStatus: null,
+          ...(cacheForShop ? {
+            ...(cacheForShop.name ? { name: cacheForShop.name } : {}),
+            ...(cacheForShop.shopType ? { shopType: cacheForShop.shopType } : {}),
+            ...(cacheForShop.sizeTier === 'small' || cacheForShop.sizeTier === 'medium' || cacheForShop.sizeTier === 'large'
+              ? { sizeTier: cacheForShop.sizeTier }
+              : {}),
+            itemCount: cacheForShop.items?.length ?? 0,
+          } : {}),
+          ...(typeof res.starRating === 'number'
+            ? { starRating: res.starRating }
+            : (cacheForShop && typeof cacheForShop.starRating === 'number' ? { starRating: cacheForShop.starRating } : {})),
+          lastSyncedAt: now.toISOString(),
+        };
+      }
       this.touchShopCache(shopIdentity, shopId, {
         status: finalStatus,
         ...(typeof res.starRating === 'number' ? { starRating: res.starRating } : {}),
-        itemCount: this.myShopCache?.items?.length ?? dlc.shop.itemCount,
+        ...(cacheForShop ? { itemCount: cacheForShop.items?.length ?? 0 } : {}),
       }, now);
       this.saveDeliveredState();
       this.broadcastLife(now);
@@ -8937,7 +8973,7 @@ export class LifeWorld implements World {
         return { ok: false, text: changed.reason || '小店调价失败。' };
       }
       const repricedPrice = typeof changed.unitPrice === 'number' ? changed.unitPrice : nextPrice;
-      await this.execShopOp('list', {}, now, generation);
+      await this.execShopOp('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.touchShopCache(shopIdentity, shopId, {
         mutateItems: (items) => items.map((it) => (it.id === itemId ? { ...it, unitPrice: repricedPrice } : it)),
       }, now);
@@ -9061,7 +9097,7 @@ export class LifeWorld implements World {
           : Math.max(1, Math.round(priceVal || 12));
         const jobName = (typeof meta?.jobName === 'string' && meta.jobName.trim())
           ? meta.jobName.trim()
-          : (wb?.stationLabel ?? (dlc.shop.name || '鱼的小店'));
+          : (wb?.stationLabel ?? (validDlcShop?.name || '鱼的小店'));
         const domain = (typeof meta?.domain === 'string' && meta.domain.trim()
           ? meta.domain.trim()
           : (wb?.domain ?? 'craft')) as SkillDomain;
@@ -9141,7 +9177,7 @@ export class LifeWorld implements World {
       const itemName = String(params.itemName ?? '').trim();
       if (!itemName) return { ok: false, text: '请填写要上架到小店的商品名称。' };
       const unitPrice = Math.max(1, Math.min(999, Math.round(Number(params.price) || 12)));
-      const shopDef = findFishShopType(dlc.shop.shopType || 'agro_shop');
+      const shopDef = findFishShopType(validDlcShop?.shopType || 'agro_shop');
       const fallbackKind = shopDef?.supportedItemKinds[0] ?? 'drink';
       const itemKindRaw = String(params.itemKind ?? fallbackKind).trim().toLowerCase();
       const itemKind = ['produce', 'craft', 'drink', 'main_meal', 'lounge_ticket'].includes(itemKindRaw)
@@ -9894,7 +9930,7 @@ export class LifeWorld implements World {
           kind: 'expense',
           amount: activePending.prepCost,
           source: 'life_shop_restock',
-          payee: `${dlc.shop.name || '鱼的小店'}备货`,
+          payee: `${validDlcShop?.name || '鱼的小店'}备货`,
           note: `小店上架备料「${res.item.itemName}」×${res.item.stock}`,
           account: 'own',
           ownDelta: -activePending.prepCost,
@@ -9917,7 +9953,7 @@ export class LifeWorld implements World {
           : (validDlcShop?.itemCount ?? 0) + 1,
       }, now);
       this.saveDeliveredState();
-      await this.execShopOp('list', {}, now, generation);
+      await this.execShopOp('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.broadcastLife(now);
       const costHint = activePending.prepCost && activePending.prepCost > 0
         ? `，已实扣备货本钱 ¥${activePending.prepCost}${activePending.energyCost ? `/精力 ${activePending.energyCost}` : ''}`
@@ -9930,7 +9966,7 @@ export class LifeWorld implements World {
               : '（已从仓库真实库存划扣）';
       return {
         ok: true,
-        text: `已将${OUTPUT_QUALITY_META[marketQuality(res.item.quality)].label}「${res.item.itemName}」（${res.item.itemKind}，${res.item.unitPrice}鲸×${res.item.stock}${costHint}）摆进「${dlc.shop.name || shopId}」（id:${res.item.id}）。`,
+        text: `已将${OUTPUT_QUALITY_META[marketQuality(res.item.quality)].label}「${res.item.itemName}」（${res.item.itemKind}，${res.item.unitPrice}鲸×${res.item.stock}${costHint}）摆进「${validDlcShop?.name || shopId}」（id:${res.item.id}）。`,
       };
     }
 
@@ -9996,14 +10032,14 @@ export class LifeWorld implements World {
         itemCount: Math.max(0, (validDlcShop?.itemCount ?? 0) - 1),
       }, now);
       this.saveDeliveredState();
-      await this.execShopOp('list', {}, now, generation);
+      await this.execShopOp('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.broadcastLife(now);
       const retHint = restoredQty > 0
         ? `（已将未售 ${restoredQty} 份退回本地仓库）`
         : retStock > 0
           ? `（未售 ${retStock} 份为现备/消耗品，备料成本已消耗，不入本地库存）`
           : '';
-      return { ok: true, text: `已从「${dlc.shop.name || shopId}」撤下商品 ${itemId}${retHint}。` };
+      return { ok: true, text: `已从「${validDlcShop?.name || shopId}」撤下商品 ${itemId}${retHint}。` };
     }
 
     if (op === 'create_gig') {
@@ -10111,7 +10147,7 @@ export class LifeWorld implements World {
         });
       }
       this.saveDeliveredState();
-      await this.execShopOpInner('list', {}, now, generation);
+      await this.execShopOpInner('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.broadcastLife(now);
       if (activeGig.mode === 'self') {
         return {
@@ -10141,7 +10177,7 @@ export class LifeWorld implements World {
           note: `撤回驻唱招募退回托管出场费（${gigId}）`,
         });
       }
-      await this.execShopOpInner('list', {}, now, generation);
+      await this.execShopOpInner('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.broadcastLife(now);
       return {
         ok: true,
@@ -10157,8 +10193,11 @@ export class LifeWorld implements World {
     });
     if (generation !== this.stateGeneration) return { ok: false, text: '生活档案刚刚被清理。' };
     if (!npcRes.ok || !npcRes.data) return { ok: false, text: npcRes.reason || '小店行商补位结算没成功。' };
-    dlc.shop.starRating = npcRes.data.starRating;
-    dlc.shop.lastSyncedAt = now.toISOString();
+    const npcDlcShop = this.getValidDlcShop(shopIdentity);
+    if (npcDlcShop && npcDlcShop.shopId === shopId) {
+      npcDlcShop.starRating = npcRes.data.starRating;
+      npcDlcShop.lastSyncedAt = now.toISOString();
+    }
     this.touchShopCache(shopIdentity, shopId, {
       ...(typeof npcRes.data.starRating === 'number' ? { starRating: npcRes.data.starRating } : {}),
     }, now);
@@ -11088,10 +11127,17 @@ export class LifeWorld implements World {
           };
         } | null = null;
         if (rawAction === 'shop') {
-          const shopArgs = (args?.shop && typeof args.shop === 'object' && !Array.isArray(args.shop) ? args.shop : {}) as Record<string, unknown>;
+          const rawShop = args?.shop;
+          if (rawShop !== undefined && (rawShop === null || typeof rawShop !== 'object' || Array.isArray(rawShop))) {
+            return { text: `小店参数 shop 必须是对象（如 {op:"mine"}），收到「${safeValText(rawShop)}」，已拒绝本次操作。` };
+          }
+          const shopArgs = (rawShop ?? {}) as Record<string, unknown>;
           const allowedShopOps = ['open', 'status', 'mine', 'item', 'remove_item', 'reprice', 'list', 'npc', 'create_gig', 'list_gigs', 'accept_gig', 'cancel_gig'] as const;
           const rawOpVal = shopArgs.op;
           if (rawOpVal !== undefined && typeof rawOpVal !== 'string') {
+            return { text: `小店操作「${safeValText(rawOpVal)}」无效，仅支持 open / status / mine / item / remove_item / reprice / list / npc / create_gig / list_gigs / accept_gig / cancel_gig。` };
+          }
+          if (typeof rawOpVal === 'string' && rawOpVal.length > 0 && rawOpVal.trim() === '') {
             return { text: `小店操作「${safeValText(rawOpVal)}」无效，仅支持 open / status / mine / item / remove_item / reprice / list / npc / create_gig / list_gigs / accept_gig / cancel_gig。` };
           }
           const rawOp = typeof rawOpVal === 'string' ? rawOpVal.trim().toLowerCase() : '';
@@ -11104,13 +11150,10 @@ export class LifeWorld implements World {
             if (typeof rawStatus === 'string') {
               if (rawStatus === '') {
                 statusVal = '';
+              } else if (rawStatus === 'open' || rawStatus === 'hibernating') {
+                statusVal = rawStatus;
               } else {
-                const stRaw = rawStatus.trim().toLowerCase();
-                if (stRaw === 'open' || stRaw === 'hibernating') {
-                  statusVal = stRaw;
-                } else {
-                  return { text: `无效的营业状态「${rawStatus}」，仅支持 open（营业）或 hibernating（歇业）；只查自家店请用 op:"mine"（或 status 不传 status）。` };
-                }
+                return { text: `无效的营业状态「${rawStatus}」，仅支持 open（营业）或 hibernating（歇业）；只查自家店请用 op:"mine"（或 status 不传 status）。` };
               }
             } else {
               return { text: `无效的营业状态「${safeValText(rawStatus)}」，仅支持 open（营业）或 hibernating（歇业）；只查自家店请用 op:"mine"（或 status 不传 status）。` };

@@ -1176,13 +1176,13 @@ export function applyEatCookedDish(
   const qRecipe = q ? resolveLegacyRecipe(q) : null;
   const dishMatchesQuery = (d: CookedDishItem): boolean => {
     if (!q) return true;
-    if (d.name.toLowerCase() === q || d.recipeId.toLowerCase() === q || d.name.toLowerCase().includes(q)) return true;
-    if (!qRecipe) return false;
+    if (d.name.toLowerCase() === q || d.recipeId.toLowerCase() === q) return true;
     const dishRecipe = resolveLegacyRecipe(d.recipeId) ?? resolveLegacyRecipe(d.name);
-    if (dishRecipe && dishRecipe.id === qRecipe.id) return true;
+    if (qRecipe && dishRecipe) return dishRecipe.id === qRecipe.id;
+    if (!qRecipe) return d.name.toLowerCase().includes(q);
     const qNames = [qRecipe.id, qRecipe.name, ...qRecipe.aliases].map((x) => x.toLowerCase());
     const dNames = [d.name, d.recipeId].map((x) => x.toLowerCase());
-    return dNames.some((dn) => qNames.some((qn) => dn === qn || dn.includes(qn) || qn.includes(dn)));
+    return dNames.some((dn) => qNames.some((qn) => dn === qn || dn.includes(qn)));
   };
   const matching = dishes
     .filter((d) => d.qty > 0 && dishMatchesQuery(d))

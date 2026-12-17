@@ -260,8 +260,8 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
       ...(Number.isFinite(starNum) ? { starRating: starNum } : {}),
       ...(typeof rawShop.hubUrl === 'string' && rawShop.hubUrl ? { hubUrl: rawShop.hubUrl } : {}),
       ...(typeof rawShop.ownerPetId === 'string' && rawShop.ownerPetId ? { ownerPetId: rawShop.ownerPetId } : {}),
-      ...(rawShop.itemCount !== undefined && Number.isFinite(Number(rawShop.itemCount)) && Number(rawShop.itemCount) >= 0
-        ? { itemCount: Math.round(Number(rawShop.itemCount)) }
+      ...(typeof rawShop.itemCount === 'number' && Number.isFinite(rawShop.itemCount) && rawShop.itemCount >= 0
+        ? { itemCount: Math.round(rawShop.itemCount) }
         : {}),
       ...(Array.isArray(rawShop.frozenListingIds) ? { frozenListingIds: rawShop.frozenListingIds.filter((x): x is string => typeof x === 'string') } : {}),
       ...(typeof rawShop.lastSyncedAt === 'string' ? { lastSyncedAt: rawShop.lastSyncedAt } : {}),
