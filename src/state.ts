@@ -1917,7 +1917,7 @@ export const ACTS: Record<string, ActKind> = {
   rest: mkAct('rest', '坐着歇会儿', 20, 0, { energy: 5, food: -1.2, clean: -0.9, fun: -0.9, social: -0.6 }, {
     scene: '椅边或路边长椅', outfitHint: '当前穿着',
   }),
-  wash: mkAct('wash', '洗澡', 30, 0, { clean: 55, energy: -4 }, {
+  wash: mkAct('wash', '洗澡', 30, 0, { clean: 55, energy: 6 }, {
     mood: { text: '身上清爽了', kind: 'good', hours: 3 },
     scene: '家里浴室', outfitHint: '浴袍或宽松睡衣',
   }),

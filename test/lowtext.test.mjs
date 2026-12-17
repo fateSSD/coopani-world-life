@@ -85,6 +85,10 @@ test('提示里的数字和 ACTS 对得上（文案不许跑得比实现快）',
   assert.equal(actValue('wash', 'clean'), 55);
   assert.match(caseOf('clean'), /回 55/);
 
+  assert.equal(actValue('wash', 'energy'), 6);
+  assert.match(caseOf('energy'), /回 6/);
+  assert.doesNotMatch(caseOf('energy'), /洗、玩、见人/, '洗澡已不再扣精力，文案不能再写「洗、玩、见人」都扣精力');
+
   assert.equal(actValue('rest', 'energy'), 5);
   assert.match(caseOf('energy'), /rest|坐着歇/);
   assert.match(caseOf('energy'), /回 5/);

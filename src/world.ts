@@ -6685,7 +6685,7 @@ export class LifeWorld implements World {
    * ## 但不下命令
    *
    * 铁律一：只报事实。所以这里没有「你该去睡了」——
-   * 只给「睡一觉每小时回 10、睡满八小时回 80，而洗、玩、见人都要再扣精力」。做不做是她的事。
+   * 只给「睡一觉每小时回 10、睡满八小时回 80，而玩、见人还要再扣精力；洗澡（wash，30 分钟慢慢回 6）、歇着和睡是往上走的」。做不做是她的事。
    */
   private lowText(key: VitalKey, v: number): string {
     const effPhase = this.effectiveJourneyPhase(this.journey);
@@ -6729,11 +6729,11 @@ export class LifeWorld implements World {
       case 'energy':
         return `精力 ${v}，${left}那时候你连抬手都嫌沉，坐着都想往下出溜。`
           + '实在缓不过来可以先坐着歇会儿（rest，20 分钟回 5，不花钱）或午睡小憩（nap，60 分钟回 18）；'
-          + '要彻底歇够就睡一觉（sleep，每小时回 10，睡满八小时回 80，不花钱）—— 洗、玩、见人都要再扣精力，只有歇着和睡是往上走的。'
+          + '要彻底歇够就睡一觉（sleep，每小时回 10，睡满八小时回 80，不花钱）—— 玩、见人还要再扣精力；洗澡（wash，30 分钟慢慢回 6）、歇着和睡是往上走的。'
           + `${tail}`;
       case 'clean':
         return `清爽 ${v}，${left}那时候身上发黏，自己都嫌弃自己。洗个澡回 55，不花钱，`
-          + `半小时的事。${tail}`;
+          + `半小时的事，顺带慢慢回点精力。${tail}`;
       case 'fun': {
         /*
          * **补一条不花钱的退路**（2026-11-17）。原来只说「找点乐子 22 元」，
