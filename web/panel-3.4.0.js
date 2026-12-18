@@ -3193,13 +3193,20 @@ const panels = {
 
           // --- 子区 1：五分区房间 ---
           roomsSec.innerHTML = '';
-          const hr = u2.homeRooms || { comfortScore: 0, comfortTitle: '朴素小家', ownedIds: [], legacyKitchenSlots: [], mergedCaps: {}, rooms: [] };
+          const hr = u2.homeRooms || { comfortScore: 0, comfortTitle: '朴素小家', homeEffectActive: true, homeComfortScore: 0, homeComfortTitle: '朴素小家', effectiveComfortScore: 0, effectiveComfortTitle: '朴素小家', ownedIds: [], legacyKitchenSlots: [], mergedCaps: {}, rooms: [] };
+          const homeComfortTitle = hr.homeComfortTitle || hr.comfortTitle || '朴素小家';
+          const homeComfortScore = hr.homeComfortScore ?? hr.comfortScore ?? 0;
           const sumCard = el('div', 'lf-card v31-card');
           const sumTop = el('div', 'lf-mkt-head');
           sumTop.append(
-            el('h3', null, `🏡 家园总览：${hr.comfortTitle || '朴素小家'}（舒适度 ${hr.comfortScore || 0}）`),
+            el('h3', null, `🏡 家园总览：${homeComfortTitle}（居家舒适度 ${homeComfortScore}）`),
             el('div', 'lf-chips', ''),
           );
+          const awayFromHome = hr.homeEffectActive === false;
+          if (awayFromHome) {
+            const awayPlace = (u2.header && u2.header.currentPlaceLabel) || '外地';
+            sumCard.append(el('p', 'lf-warn', `🧳 当前不在主城居家（${awayPlace}）：居家被动暂不生效，当前生效舒适度 ${hr.effectiveComfortScore ?? hr.comfortScore ?? 0}（不归零家居拥有与摆放记录，回主城居家后自动恢复）。`));
+          }
           const rightBtns = el('div', 'lf-chips');
           if (hr.sleepLinkUnlocked) rightBtns.append(el('span', 'lf-chip good', '🛏️ 桌宠睡眠联动已解锁'));
           const capsBtn = el('button', 'lf-btn sm', capsOpen ? '收起合并上限 ▴' : '展开合并上限 ▾');
@@ -3228,11 +3235,15 @@ const panels = {
             const mc = hr.mergedCaps;
             const cRow = el('div', 'lf-chips');
             cRow.style.marginTop = '8px';
+            const homePct = (k) => Math.round(((mc[k]?.home ?? mc[k]?.current) || 0) * 100);
+            const effPct = (k) => Math.round(((mc[k]?.current) || 0) * 100);
+            const minusPct = (n) => (n > 0 ? `-${n}` : '0');
+            const plusPct = (n) => (n > 0 ? `+${n}` : '0');
             cRow.append(
-              el('span', 'lf-chip info', `衰减-${Math.round((mc.decayRelief?.current || 0) * 100)}%/30%`),
-              el('span', 'lf-chip info', `负荷-${Math.round((mc.loadRelief?.current || 0) * 100)}%/30%`),
-              el('span', 'lf-chip info', `学识+${Math.round((mc.knowledgeEfficiency?.current || 0) * 100)}%/25%`),
-              el('span', 'lf-chip info', `品质+${Math.round((mc.craftQualityBonus?.current || 0) * 100)}%/22%`),
+              el('span', 'lf-chip info', `衰减 居家${minusPct(homePct('decayRelief'))}% / 当前生效${minusPct(effPct('decayRelief'))}% / 上限30%`),
+              el('span', 'lf-chip info', `负荷 居家${minusPct(homePct('loadRelief'))}% / 当前生效${minusPct(effPct('loadRelief'))}% / 上限30%`),
+              el('span', 'lf-chip info', `学识 居家${plusPct(homePct('knowledgeEfficiency'))}% / 当前生效${plusPct(effPct('knowledgeEfficiency'))}% / 上限25%`),
+              el('span', 'lf-chip info', `品质 居家${plusPct(homePct('craftQualityBonus'))}% / 当前生效${plusPct(effPct('craftQualityBonus'))}% / 上限22%`),
             );
             sumCard.append(cRow);
           }
@@ -3277,6 +3288,9 @@ const panels = {
           const cabCard = el('div', 'lf-card v31-card');
           cabCard.append(el('h3', null, `🏆 客厅荣誉展示柜（当前加成 +${cab.baselineBonus || 0}/+${cab.baselineCap || 5}${cab.setBonusReady ? ' · 满柜烟火与远方已激活' : ''}）`));
           cabCard.append(el('p', 'lf-sec', '每件展品使总心情基线 +1（全柜封顶 +5，总心情基础线最高 55 → 60），入柜锁定防误卖。'));
+          if (awayFromHome && cab.owned) {
+            cabCard.append(el('p', 'lf-note', `🧳 离家期间展柜加成暂不生效，回主城居家自动恢复（居家 +${cab.baselineBonus || 0}/+${cab.baselineCap || 5}）。`));
+          }
           if (!cab.owned) {
             cabCard.append(el('p', 'lf-warn', '未摆放展示柜，当前加成 +0（请到家具市场购置并摆放后生效）。'));
             cabCard.append(el('p', 'lf-muted', `「榉木玻璃荣誉展示柜」（${formatCash(cab.price || 3200)}）需先购置再摆进客厅，摆放后解锁 6 格 3×2 展柜与弹窗阅览。`));

@@ -90,17 +90,24 @@ export interface UiSnapshotV2 {
   souvenirAllowance?: { used: number; limit: number; remaining: number };
   workshopDir?: string;
   homeRooms?: {
+    /** 当前生效值（离家时按严格居家规则归零；保留字段名兼容既有快照断言）。 */
     comfortScore: number;
     comfortTitle: string;
+    /** 居家值（始终基于真实已摆放家具计算，离家时仍展示居家舒适度与称号）。 */
+    homeEffectActive: boolean;
+    homeComfortScore: number;
+    homeComfortTitle: string;
+    effectiveComfortScore: number;
+    effectiveComfortTitle: string;
     sleepLinkUnlocked: boolean;
     ownedIds: string[];
     ownedCount: number;
     legacyKitchenSlots: string[];
     mergedCaps: {
-      decayRelief: { current: number; max: number };
-      loadRelief: { current: number; max: number };
-      knowledgeEfficiency: { current: number; max: number };
-      craftQualityBonus: { current: number; max: number };
+      decayRelief: { current: number; max: number; home: number };
+      loadRelief: { current: number; max: number; home: number };
+      knowledgeEfficiency: { current: number; max: number; home: number };
+      craftQualityBonus: { current: number; max: number; home: number };
     };
     rooms: UiHomeRoomView[];
   };
@@ -234,7 +241,10 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   const decor = input.homeDecor;
   const catalog = input.homeDecorCatalog ?? HOME_DECOR_CATALOG;
   const byId = new Map(catalog.map((x) => [x.id, x]));
-  const homePassives = computeHomePassiveBonuses(decor, input.homeDecorCatalog, { atHome: input.strictHome !== false });
+  // 居家值始终按真实摆放计算（仅用于展示与拥有态判定）；当前生效值仍严格按 strictHome 归零。
+  const homePassives = computeHomePassiveBonuses(decor, input.homeDecorCatalog, { atHome: true });
+  const homeEffectActive = input.strictHome !== false;
+  const effectiveHomePassives = computeHomePassiveBonuses(decor, input.homeDecorCatalog, { atHome: homeEffectActive });
   const bedPlaced = decor?.placed?.['bedroom.furniture'];
   const sleepLinkUnlocked = bedPlaced === 'bd_bed_single' || bedPlaced === 'bd_bed_whale';
 
@@ -259,7 +269,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
 
   const ownedSet = new Set(decor?.ownedIds ?? []);
   // 必须「真实拥有且已摆放」展示柜才算启用：仅买放进仓库、或只塞了证书，都不能虚标 +1/+5。
-  const cabinetOwned = ownedSet.has('lr_cabinet_honor') && homePassives.honorSlotsUnlocked > 0;
+  const cabinetOwned = ownedSet.has('lr_cabinet_honor') && decor?.placed?.['living_room.furniture'] === 'lr_cabinet_honor';
   const lockedOutputs = (input.workOutputs || []).filter((w) => w.lockedInCabinet);
   const cabinetRaw = decor?.honorCabinet ?? [];
   const cabinetSlots: NonNullable<UiSnapshotV2['honorCabinet']>['slots'] = [];
@@ -293,7 +303,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     }
   }
   const filledCabinet = cabinetSlots.filter((s) => !s.empty);
-  // 未摆展柜时 homePassives.cabinetMoodBonus 为 0，绝不虚标 +1/+5。
+  // 居家加成取真实摆放值（未摆为 0，绝不虚标 +1/+5）；离家期间仅展示，当前生效的合并值仍为 0。
   const baselineBonus = homePassives.cabinetMoodBonus;
   const kindsSet = new Set(filledCabinet.map((s) => s.kind).filter(Boolean));
   const setBonusReady = kindsSet.has('trophy') && kindsSet.has('work_output') && kindsSet.has('souvenir');
@@ -340,17 +350,23 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     },
     workshopDir: join(input.dataDir, 'mods'),
     homeRooms: {
-      comfortScore: homePassives.comfortScore,
-      comfortTitle: homePassives.comfortTitle || '朴素小家',
+      // 既有字段保持「当前生效值」语义（离家为 0，兼容既有快照断言）；居家值见 homeComfort*/effectiveComfort*。
+      comfortScore: effectiveHomePassives.comfortScore,
+      comfortTitle: effectiveHomePassives.comfortTitle || '朴素小家',
+      homeEffectActive,
+      homeComfortScore: homePassives.comfortScore,
+      homeComfortTitle: homePassives.comfortTitle || '朴素小家',
+      effectiveComfortScore: effectiveHomePassives.comfortScore,
+      effectiveComfortTitle: effectiveHomePassives.comfortTitle || '朴素小家',
       sleepLinkUnlocked,
       ownedIds: [...(decor?.ownedIds ?? [])],
       ownedCount: (decor?.ownedIds ?? []).length,
       legacyKitchenSlots: [...(decor?.legacyKitchenSlots ?? [])],
       mergedCaps: {
-        decayRelief: { current: input.effectivePassives.decayRelief, max: MERGED_GLOBAL_CAPS.decayRelief },
-        loadRelief: { current: input.effectivePassives.loadRelief, max: MERGED_GLOBAL_CAPS.loadRelief },
-        knowledgeEfficiency: { current: input.effectivePassives.knowledgeEfficiency, max: MERGED_GLOBAL_CAPS.knowledgeEfficiency },
-        craftQualityBonus: { current: input.effectivePassives.craftQualityBonus, max: MERGED_GLOBAL_CAPS.craftQualityBonus },
+        decayRelief: { current: input.effectivePassives.decayRelief, max: MERGED_GLOBAL_CAPS.decayRelief, home: homePassives.decayRelief },
+        loadRelief: { current: input.effectivePassives.loadRelief, max: MERGED_GLOBAL_CAPS.loadRelief, home: homePassives.loadRelief },
+        knowledgeEfficiency: { current: input.effectivePassives.knowledgeEfficiency, max: MERGED_GLOBAL_CAPS.knowledgeEfficiency, home: homePassives.knowledgeEfficiency },
+        craftQualityBonus: { current: input.effectivePassives.craftQualityBonus, max: MERGED_GLOBAL_CAPS.craftQualityBonus, home: homePassives.craftQualityBonus },
       },
       rooms,
     },
