@@ -501,6 +501,61 @@ function herWallClockDate(hm: HerLocalMoment): Date {
   return new Date(ms);
 }
 
+/** 单 34：公开快照 profile 摘要（botName/homeCity/traits，各字段≤40、序列化总长≤200）。 */
+export function buildLifeProfile(botName: string, homeCity: string, traitsRaw: readonly unknown[]): { botName?: string; homeCity?: string; traits?: string[] } | undefined {
+  const clean = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+  const bot = clean(botName, 40);
+  const home = clean(homeCity, 40);
+  const traits: string[] = [];
+  for (const raw of traitsRaw) {
+    if (traits.length >= 6) break;
+    const t = clean(raw, 40);
+    if (!t || traits.includes(t)) continue;
+    const cand = { ...(bot ? { botName: bot } : {}), ...(home ? { homeCity: home } : {}), traits: [...traits, t] };
+    if (JSON.stringify(cand).length > 200) break;
+    traits.push(t);
+  }
+  const profile: { botName?: string; homeCity?: string; traits?: string[] } = {
+    ...(bot ? { botName: bot } : {}),
+    ...(home ? { homeCity: home } : {}),
+    ...(traits.length ? { traits } : {}),
+  };
+  if (JSON.stringify(profile).length > 200) return undefined;
+  return Object.keys(profile).length ? profile : undefined;
+}
+
+/** 单 34：公开快照 thoughts（≤3 条、单条≤80、序列化总长≤200；来自 goals/habits/watches 与最近 tellable）。 */
+export function buildLifeThoughts(state: {
+  goals?: readonly { what?: string; done?: boolean }[];
+  habits?: readonly { what?: string }[];
+  watches?: readonly { what?: string }[];
+  tellable?: readonly { text?: string }[];
+}): string[] {
+  const out: string[] = [];
+  const push = (raw: string): void => {
+    if (out.length >= 3) return;
+    const t = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!t || out.includes(t)) return;
+    const cand = [...out, t];
+    if (JSON.stringify(cand).length > 200) return;
+    out.push(t);
+  };
+  const goal = (state.goals ?? []).find((g) => g && !g.done && typeof g.what === 'string' && g.what.trim());
+  if (goal?.what) push(`目标：${goal.what}`);
+  const habit = (state.habits ?? []).find((h) => h && typeof h.what === 'string' && h.what.trim());
+  if (habit?.what) push(`常态：${habit.what}`);
+  const watch = (state.watches ?? []).find((w) => w && typeof w.what === 'string' && w.what.trim());
+  if (watch?.what) push(`在留意：${watch.what}`);
+  for (let i = (state.tellable ?? []).length - 1; i >= 0; i--) {
+    const t = state.tellable![i];
+    if (t && typeof t.text === 'string' && t.text.trim()) {
+      if (out.length < 3) push(t.text);
+      break;
+    }
+  }
+  return out;
+}
+
 export class LifeWorld implements World {
   readonly id = LIFE_ID;
   private host: WorldHost | null = null;
@@ -4807,6 +4862,17 @@ export class LifeWorld implements World {
         },
         settled: this.recentSettled.slice(-40),
         town: { id: this.town.id, name: this.town.name, weather: w.sky },
+        ...(() => {
+          const profile = buildLifeProfile(
+            this.opts.botName || '',
+            String(this.cfg.homeCity || '').trim() || this.town.name || '兰州',
+            this.library.matchCharacter(this.opts.botName)?.tags ?? [],
+          );
+          return {
+            ...(profile ? { profile } : {}),
+            thoughts: buildLifeThoughts(this.state as any),
+          };
+        })(),
         ...(() => {
           const out = this.resolveOutfitHintWithSource(now, {
             inTrip: this.inJourneyTrip(this.journey),
