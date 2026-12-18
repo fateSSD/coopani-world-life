@@ -719,20 +719,45 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
     assert.equal(snapNow.adBoard.couponCount, 1);
     assert.equal(snapNow.adBoard.tasteToday.remaining, 1);
     assert.equal(snapNow.adBoard.capabilities.adCurrency, 'whale');
-    const navCalls = [];
+    // 单 29 R1：真实宿主 WebUiPanelContext 只有 root/language/invoke/timeout 等，不提供 navigate/switchPanel 等跨面板 API。
+    // 横幅不得依赖不存在的宿主导航：点击后在「此刻」页内就地展开只读街口招贴广场内容，再点收起。
     const nowRoot = doc.createElement('div');
-    await panels.now.mount({
-      root: nowRoot, language: 'zh', invoke: async () => snapNow, timeout: () => 0,
-      navigate: (panelId, opts) => navCalls.push({ panelId, opts }),
-    });
+    await panels.now.mount({ root: nowRoot, language: 'zh', invoke: async () => snapNow, timeout: () => 0 });
     assert.match(nowRoot.textContent, /📢 街口招贴/);
     assert.match(nowRoot.textContent, /全服头牌百合甜/);
     assert.match(nowRoot.textContent, /桂花糕刚出笼/);
     assert.match(nowRoot.textContent, /熟客条 1 张/);
     const bannerBtn = findOne(nowRoot, (n) => n.tagName === 'BUTTON' && n.attrs?.['data-ad-plaza-jump']);
     assert.ok(bannerBtn, '此刻首页应有街口招贴入口横幅');
+    const inlinePlaza = findOne(nowRoot, (n) => n.attrs?.['data-ad-plaza-inline'] === '1');
+    assert.ok(inlinePlaza, '此刻页应有内联展开的街口招贴广场只读容器');
+    assert.equal(inlinePlaza.hidden, true, '未点击前内联广场默认收起');
     bannerBtn.click();
-    assert.deepEqual(navCalls, [{ panelId: 'career', opts: { subTab: 'ad_plaza' } }], '点击横幅应跳转街口招贴广场子页');
+    assert.equal(inlinePlaza.hidden, false, '点击横幅应就地展开街口招贴广场，无需宿主导航 API');
+    assert.equal(bannerBtn.attrs['aria-expanded'], 'true');
+    for (const section of ['global', 'local', 'chalkboard', 'coupons', 'rules']) {
+      const sec = findOne(inlinePlaza, (n) => n.attrs?.['data-ad-section'] === section);
+      assert.ok(sec, `此刻内联广场缺少分区 ${section}`);
+      assert.equal(findAll(sec, (n) => n.tagName === 'BUTTON').length, 0, `此刻内联分区 ${section} 不得有遥控按钮`);
+    }
+    assert.match(inlinePlaza.textContent, /全服头牌专区/);
+    assert.match(inlinePlaza.textContent, /本城早晚市头牌专区/);
+    assert.match(inlinePlaza.textContent, /街口黑板报专区/);
+    assert.match(inlinePlaza.textContent, /店主手写牌面「全服头牌百合甜」/);
+    assert.match(inlinePlaza.textContent, /我的熟客条与试吃余量卡/);
+    assert.match(inlinePlaza.textContent, /今日试吃余次：1\/2 次/);
+    assert.match(inlinePlaza.textContent, /可用 9 折熟客条：1 张/);
+    assert.match(inlinePlaza.textContent, /适用小店 shp_1/);
+    assert.match(inlinePlaza.textContent, /来源招贴：桂花糕「桂花糕刚出笼」/);
+    assert.match(inlinePlaza.textContent, /广告位价目与规则卡/);
+    assert.match(inlinePlaza.textContent, /实时席位余量 0\/2 席（当前在投 2 席）/);
+    assert.match(inlinePlaza.textContent, /不提供任何替鱼投广/);
+    bannerBtn.click();
+    assert.equal(inlinePlaza.hidden, true, '再次点击横幅应收起页内广场');
+    assert.equal(bannerBtn.attrs['aria-expanded'], 'false');
+    bannerBtn.click();
+    assert.equal(inlinePlaza.hidden, false, '第三次点击应稳定重新展开');
+    assert.match(inlinePlaza.textContent, /全服头牌百合甜/);
 
     const snapCareer = await w.world.panelInvoke('career', 'snapshot', []);
     const careerRoot = doc.createElement('div');
@@ -791,6 +816,7 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
       && /投放招贴|投招贴|去试吃|领熟客条|领取熟客条|一键领券/.test(n.textContent));
     assert.equal(forbiddenButtons.length, 0, '面板不得新增替鱼投广/试吃/领券遥控按钮');
     const panelSrc = readFileSync(new URL('../web/panel-3.3.0.js', import.meta.url), 'utf8');
+    assert.equal(/cortico:navigate|navigateToAdPlaza|ctx\.navigate|switchPanel|navigateToPanel|openPanel/.test(panelSrc), false, '面板不得依赖宿主不存在的跨面板导航 API');
     assert.equal(/invoke\(['"](adPost|adTaste|adClaimCoupon|taste|claim_coupon)/.test(panelSrc), false);
     assert.equal(/action:\s*['"]ad_post['"]/.test(panelSrc), false);
   } finally {
