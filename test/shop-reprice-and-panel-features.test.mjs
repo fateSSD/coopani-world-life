@@ -21,7 +21,7 @@ import {
 } from '../src/rhythm.ts';
 import { hubUpdateFishShopItemPrice } from '../src/hub-client.ts';
 
-const panelSrc = readFileSync(new URL('../web/panel-3.3.0.js', import.meta.url), 'utf8');
+const panelSrc = readFileSync(new URL('../web/panel-3.4.0.js', import.meta.url), 'utf8');
 
 function mkDir(tag = 'life-reprice-') {
   return mkdtempSync(join(tmpdir(), tag));
@@ -278,7 +278,7 @@ test('判据2A 荣誉展示柜：未摆 baselineBonus=0 且面板显式提示；
     // 面板：未摆时显式提示；摆放后展品徽章齐全。
     const snap = await world.panelInvoke('home', 'snapshot', []);
     await withPanelDom(async (doc) => {
-      const panelMod = await import(`../web/panel-3.3.0.js?cab=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.4.0.js?cab=${Date.now()}`);
       const root = doc.createElement('div');
       doc.body.append(root);
       snap.uiV2 = unplaced;
@@ -357,7 +357,7 @@ test('判据2C 无头 DOM：6 个节律按钮一键点击切换并高亮', async
       return snap;
     };
     await withPanelDom(async (doc) => {
-      const panelMod = await import(`../web/panel-3.3.0.js?rhythm=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.4.0.js?rhythm=${Date.now()}`);
       const root = doc.createElement('div');
       doc.body.append(root);
       await panelMod.default.panels.extensions.mount({ root, language: 'zh', invoke: fakeInvoke, timeout: () => 0 });

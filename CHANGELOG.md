@@ -1,5 +1,14 @@
 # 变更记录
 
+## [3.4.0] - 2026-12-18
+
+### 新增与优化
+- **266 城静态标签与北欧伴手礼**（单 31，`web/panel-3.4.0.js`）：`city-tags.ts` 覆盖 266 城（含北欧 10 城）；`city-specialties.ts` 新增北欧 49 条 `returnBundleV22` 伴手礼（80/150 限额、`nonResellable`、三套合照模板）。
+- **此刻「📢 街口招贴」入口与三档鲸联券核算**（单 29，`web/panel-3.4.0.js`）：此刻页横幅页内展开/收起只读「街口招贴广场」（不依赖宿主 `navigate`，保留生计/鱼市独立子页）；三档招贴统一鲸联券核算，不扣 `ownCash`、不污 `money.spent`，写独立鲸账 `street_ad_fee`，兼容历史 `frozenOwnCash` 与离线拒投提示；`life_status` / `life_buy(stalls/shop/ad_board)` 置顶「📢 街口招贴」速览。
+
+### 修复与兼容
+- **旅行账本修复**（单 29，`web/panel-3.4.0.js`）：账本按 `tripId` 而非按城市比对，默认展示全部旅行流水并提供「仅本趟」筛选（`e.tripId === d.journey.tripId`）。
+
 ## [3.3.0] - 2026-12-17
 
 ### 新增与优化
