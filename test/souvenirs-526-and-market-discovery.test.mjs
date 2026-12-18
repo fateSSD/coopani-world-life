@@ -65,13 +65,15 @@ function bankInfo(balance) {
   };
 }
 
-test('单 18：全库 526 条伴手礼合入、512 条新增校验与 256 城每城命中 ≥2 条', () => {
-  assert.equal(CITY_SPECIALTIES.length, 526, 'CITY_SPECIALTIES 应含 526 条特产');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 526, '526 条 id 必须全局唯一');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 526, '526 条名称必须全局唯一');
+test('单 18 + 单 31：全库 575 条伴手礼（526 原有 + 北欧 10 城 49）与 266 城每城命中 ≥2 条', () => {
+  assert.equal(CITY_SPECIALTIES.length, 575, 'CITY_SPECIALTIES 应含 575 条特产（526 原有 + 49 北欧）');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 575, '575 条 id 必须全局唯一');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 575, '575 条名称必须全局唯一');
 
-  const extras = CITY_SPECIALTIES.filter((s) => !OLD_14_IDS.has(s.id));
-  assert.equal(extras.length, 512, '新增伴手礼应恰好 512 条');
+  const nordicExtras = CITY_SPECIALTIES.filter((s) => s.sourceBundle === 'returnBundleV22');
+  assert.equal(nordicExtras.length, 49, '北欧 10 城 returnBundleV22 伴手礼应恰好 49 条');
+  const extras = CITY_SPECIALTIES.filter((s) => !OLD_14_IDS.has(s.id) && s.sourceBundle !== 'returnBundleV22');
+  assert.equal(extras.length, 512, '单 18 新增伴手礼应恰好 512 条');
   for (const sp of extras) {
     assert.ok(sp.price >= 18 && sp.price <= 44, `${sp.id} 价格 ${sp.price} 应在 18–44 元`);
     assert.ok(['snack', 'tea_drink', 'souvenir'].includes(sp.category), `${sp.id} 品类应属三类小额手信`);
@@ -85,6 +87,13 @@ test('单 18：全库 526 条伴手礼合入、512 条新增校验与 256 城每
     assert.ok(sp.stallCategory, `${sp.id} 缺少 stallCategory`);
     assert.equal(inferStallCategory(sp.name, false), sp.stallCategory, `特产品类错位：${sp.name}`);
   }
+  for (const sp of nordicExtras) {
+    assert.equal(sp.category, 'souvenir', `${sp.id} 北欧 returnBundle 应为 souvenir 类`);
+    assert.equal(sp.useMode, 'collect_or_stall', `${sp.id} 北欧 returnBundle useMode`);
+    assert.equal(sp.knowFirst, 1, `${sp.id} 北欧 returnBundle 首次见识 +1`);
+    assert.ok(sp.stallCategory, `${sp.id} 缺少 stallCategory`);
+    assert.equal(inferStallCategory(sp.name, false), sp.stallCategory, `北欧品类错位：${sp.name}`);
+  }
 
   const usedPantryIds = new Set();
   for (const r of RECIPES) for (const ing of r.ingredients) for (const id of ing.anyOf) usedPantryIds.add(id);
@@ -94,10 +103,11 @@ test('单 18：全库 526 条伴手礼合入、512 条新增校验与 256 城每
       assert.ok(usedPantryIds.has(sp.pantryId), `特产 ${sp.id} 的 pantryId=${sp.pantryId} 不得为孤儿原料`);
     }
   }
-  assert.equal(extras.filter((s) => s.pantryId).length, 0, '512 条新增伴手礼应零 pantryId 依赖');
+  assert.equal(extras.filter((s) => s.pantryId).length, 0, '512 条单 18 新增伴手礼应零 pantryId 依赖');
+  assert.equal(nordicExtras.filter((s) => s.pantryId).length, 0, '49 条北欧 returnBundle 伴手礼应零 pantryId 依赖');
 
   const cityNames = new Set(CITY_SPECIALTIES.map((s) => s.city).filter((c) => c !== '通用'));
-  assert.equal(cityNames.size, 256, 'CITY_SPECIALTIES 应覆盖 256 座城（不含通用）');
+  assert.equal(cityNames.size, 266, 'CITY_SPECIALTIES 应覆盖 266 座城（不含通用）');
   for (const jp of JAPAN_10) assert.ok(cityNames.has(jp), `缺少日本城市 ${jp}`);
   for (const cn of CN_SAMPLE) assert.ok(cityNames.has(cn), `缺少国内抽样城市 ${cn}`);
   for (const city of cityNames) {
@@ -147,9 +157,9 @@ test('单 18：全库 526 条伴手礼合入、512 条新增校验与 256 城每
   assert.equal(denied.ok, false);
   assert.equal(poor.money.allowanceCash, 500, '零花钱不得被特产购买扣走');
 
-  // 强守卫对齐：526 条全部 stallCategory 与 inferStallCategory(name,false) 一致
+  // 强守卫对齐：575 条全部 stallCategory 与 inferStallCategory(name,false) 一致
   for (const sp of CITY_SPECIALTIES) {
-    assert.equal(inferStallCategory(sp.name, false), sp.stallCategory, `526 强守卫错位：${sp.name}`);
+    assert.equal(inferStallCategory(sp.name, false), sp.stallCategory, `575 强守卫错位：${sp.name}`);
   }
 
   // 既有 windowSlots 规则保持原状（仅回归确认独立冷却未改动 whale window）

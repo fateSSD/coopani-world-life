@@ -162,6 +162,14 @@ export interface SpecialtyDef {
   knowFirst?: number;
   stallCategory?: TownStallCategory;
   note: string;
+  /** 单 31：北欧 10 城归途 returnBundleV22 伴手礼同步元数据（既有目录条目缺省不填）。 */
+  sourceBundle?: 'returnBundleV22';
+  cityId?: string;
+  priceStatus?: 'unverified_exact';
+  bundleCategory?: 'travel_souvenir_small' | 'travel_shopping';
+  payRule?: 'allowance_first' | 'own_only';
+  nonResellable?: boolean;
+  nonResellableIfAllowanceUsed?: boolean;
 }
 
 export const CITY_SPECIALTIES: readonly SpecialtyDef[] = [

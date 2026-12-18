@@ -269,8 +269,8 @@ test('101 项职业城市限定 + 四维工作成本 + 30 天证书轻续期费'
   assert.equal(advRenewDef.certRenewDeferred?.[0]?.fee, 8);
 });
 
-test('双城街市/特产总表（526 项）与 LifeWorld 工具/账本/防在途泄漏集成闭环', async () => {
-  assert.equal(CITY_SPECIALTIES.length, 526, 'CITY_SPECIALTIES 应含 526 项特产');
+test('双城街市/特产总表（575 项：526 原有 + 49 北欧 returnBundleV22）与 LifeWorld 工具/账本/防在途泄漏集成闭环', async () => {
+  assert.equal(CITY_SPECIALTIES.length, 575, 'CITY_SPECIALTIES 应含 575 项特产');
   assert.ok(specialtiesForCity('兰州').length >= 6);
   assert.ok(specialtiesForCity('北京').length >= 6);
 

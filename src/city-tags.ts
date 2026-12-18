@@ -1,5 +1,5 @@
 /**
- * 256 城静态标签表（与 `coopani-world-journey/src/geo/cities.ts` 同步生成）。
+ * 266 城静态标签表（与 `coopani-world-journey/src/geo/cities.ts` 同步生成）。
  *
  * - `isCoastal` 复用 journey `terrainOf(c).sea` 判定（非标签/子串猜测）；
  * - `isHistoric` 按「古都 / 古城」标签；
@@ -271,6 +271,17 @@ export const CITY_TAGS: Record<string, CityTagInfo> = {
   "马泰拉": {"id":"matera","country":"IT","tags":["洞穴古城","萨西石窟","世界遗产","南意山城"],"isCoastal":false,"isHistoric":false},
   "塞萨洛尼基": {"id":"thessaloniki","country":"GR","tags":["希腊第二大城","拜占庭","爱琴海北岸","美食之都"],"isCoastal":true,"isHistoric":false},
   "圣托里尼": {"id":"santorini","country":"GR","tags":["蓝顶教堂","爱琴海","火山岛","日落"],"isCoastal":true,"isHistoric":false},
+  // 单 31：北欧四国 10 城（tags 对齐 journey CITIES，isCoastal 取 terrainOf(c).sea）
+  "哥本哈根": {"id":"copenhagen","country":"DK","tags":["童话运河","骑行之都","北欧设计","Hygge生活","海港古城"],"isCoastal":true,"isHistoric":false},
+  "奥胡斯": {"id":"aarhus","country":"DK","tags":["微笑之城","彩虹全景美术馆","拉丁区古巷","海湾大学城"],"isCoastal":true,"isHistoric":false},
+  "斯德哥尔摩": {"id":"stockholm","country":"SE","tags":["北方威尼斯","十四座岛屿","Fika咖啡","诺贝尔之城","地下艺术地铁"],"isCoastal":true,"isHistoric":false},
+  "哥德堡": {"id":"gothenburg","country":"SE","tags":["西海岸海鲜","蓝色复古电车","哈加巨型肉桂卷","群岛渡轮"],"isCoastal":true,"isHistoric":false},
+  "基律纳": {"id":"kiruna","country":"SE","tags":["北极圈极光","冰酒店发源地","极地夜火车","萨米文化"],"isCoastal":false,"isHistoric":false},
+  "奥斯陆": {"id":"oslo","country":"NO","tags":["峡湾首都","大理石歌剧院","蒙克艺术","峡湾漂浮桑拿","维京极地史"],"isCoastal":true,"isHistoric":false},
+  "卑尔根": {"id":"bergen","country":"NO","tags":["峡湾门户","世界遗产木屋","雨城烟雾","高山缆车","挪威鱼市"],"isCoastal":true,"isHistoric":false},
+  "特罗姆瑟": {"id":"tromso","country":"NO","tags":["北极之门","世界极光之都","无铁路海岛城","海达路德邮轮","峡湾缆车"],"isCoastal":true,"isHistoric":false},
+  "赫尔辛基": {"id":"helsinki","country":"FI","tags":["波罗的海女儿","设计之都","滨海木屋桑拿","岩石教堂","姆明故乡"],"isCoastal":true,"isHistoric":false},
+  "罗瓦涅米": {"id":"rovaniemi","country":"FI","tags":["圣诞老人故乡","北极圈跨越线","森林雪屋","极地夜火车","拉普兰秘境"],"isCoastal":false,"isHistoric":false},
 };
 
 /** 城市中文名归一化查表（兼容「XX市」后缀与首尾空白）。 */
@@ -293,4 +304,4 @@ export function isOverseasCity(name: string | undefined | null): boolean {
   return Boolean(t && t.country !== 'CN');
 }
 
-export const CITY_TAGS_COUNT = 256;
+export const CITY_TAGS_COUNT = 266;

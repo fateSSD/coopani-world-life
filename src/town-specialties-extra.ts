@@ -1,8 +1,11 @@
 import type { SpecialtyDef } from './town-life.ts';
+import { NORDIC_CITY_SPECIALTIES } from './city-specialties.ts';
 
 /**
- * 全库城市伴手礼扩充数据（单 18，512 条 = journey-souvenirs-extra.json 250 城 ×2 + 日本 6 城 ×2）。
- * 与城镇特产合并后共 526 条；全部为 snack / tea_drink / souvenir，零 pantryId 依赖。
+ * 全库城市伴手礼扩充数据（单 18，512 条 = journey-souvenirs-extra.json 250 城 ×2 + 日本 6 城 ×2；
+ * 单 31 追加北欧四国 10 城 returnBundleV22 伴手礼 49 条，合计 575 条）。
+ * 与城镇特产合并后共 575 条；单 18 的 512 条全部为 snack / tea_drink / souvenir，零 pantryId 依赖；
+ * 单 31 的 49 条同为 souvenir 类，带 returnBundleV22 归途分档元数据。
  */
 export const CITY_SPECIALTIES_EXTRA: readonly SpecialtyDef[] = [
   { id: "lanzhou_pear_paste", city: "兰州", category: "snack", name: "软儿梨秋梨膏小罐", price: 26, useMode: "snack", foodGain: 22, funGain: 13, stallCategory: "food", note: "冬果梨慢熬梨膏，润喉清甜便携。" },
@@ -517,4 +520,5 @@ export const CITY_SPECIALTIES_EXTRA: readonly SpecialtyDef[] = [
   { id: "nagoya_shachihoko_pin", city: "名古屋", category: "souvenir", name: "名古屋城金鯱金属胸针", price: 28, useMode: "collect_or_stall", knowFirst: 1, stallCategory: "craft", note: "首次获得见识 +1，亦可摆摊转卖。" },
   { id: "sendai_zunda_mochi", city: "仙台", category: "snack", name: "毛豆泥夹心小大福盒", price: 32, useMode: "snack", foodGain: 28, funGain: 15, charges: 2, stallCategory: "food", note: "仙台招牌青翠毛豆馅点心，清甜软糯。" },
   { id: "sendai_kokeshi_charm", city: "仙台", category: "souvenir", name: "东北木芥子彩绘挂件", price: 28, useMode: "collect_or_stall", knowFirst: 1, stallCategory: "craft", note: "首次获得见识 +1，亦可摆摊转卖。" },
+  ...NORDIC_CITY_SPECIALTIES,
 ];
