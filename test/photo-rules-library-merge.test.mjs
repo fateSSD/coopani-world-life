@@ -530,6 +530,159 @@ test('判据2：builtin / combined × 有人物+服饰 / 无人物 / excludeShoe
   }
 });
 
+test('复验返修R2：cast:false 空镜 builtin/combined 不注入角色固定核心，cast:true 仍强制三条默认核心', async () => {
+  const CHAR_APPEARANCE = '银发绿眼，常穿米色风衣';
+  const scene = {
+    city: '兰州', place: '阳台', weather: '晴', season: '春', activity: '喝茶', mood: '惬意',
+    date: '2026-12-18', time: '10:00', subject: 'home', outfit: '白衬衫配深蓝百褶裙，棕色乐福鞋', room: '客厅', decor: '书桌',
+  };
+  const CORE_FRAGS = [
+    "Keep the companion character's core facial identity",
+    'Maintain coherent body proportions',
+    'one cohesive 2D anime illustration style',
+  ];
+  for (const strategy of ['modules', 'combined']) {
+    const dir = mkdtempSync(join(tmpdir(), `life-cast-false-${strategy}-`));
+    try {
+      const w = makeWorld(dir, { imageEnabled: true });
+      await w.start(makeHost([]));
+      w.library.upsert({
+        id: 'big-fish', category: 'characters', name: '大肥鱼', aliases: ['肥鱼', '小鱼'], tags: ['主角'],
+        appearance: CHAR_APPEARANCE,
+      });
+      w.library.upsert({ id: 'top-white', category: 'outfits', slot: 'top', name: '白衬衫', appearance: '挺括纯棉白衬衫' });
+
+      const ctx = w.resolvePhotoLibraryContext(NOW, {
+        scene, castOn: false, explicitOutfit: scene.outfit, useLiveActivity: false,
+      });
+      assert.equal(ctx.libraryHint.includes('人物：'), false, `${strategy} 空镜 libraryHint 不得含人物行`);
+      assert.equal(ctx.libraryHint.includes(CHAR_APPEARANCE), false, `${strategy} 空镜 libraryHint 不得含人物外貌`);
+      assert.equal(ctx.libraryHint.includes('穿着：'), false, `${strategy} 空镜 libraryHint 不得含穿着行`);
+      const legacy = strategy === 'combined'
+        ? { imageStyle: 'soft watercolor', imageStyleCast: 'LEGACY_STYLE_CAST_NOT_USED', imageCast: 'LEGACY_CAST_NOT_USED' }
+        : { imageStyle: 'soft watercolor', imageCast: 'LEGACY_CAST_NOT_USED', imageStyleCast: 'LEGACY_STYLE_CAST_NOT_USED' };
+      const out = compileLifePhotoPrompt({
+        document: { ...defaultLifeModuleDocument(), enabled: true, strategy },
+        scene,
+        cast: false,
+        facialReference: false,
+        seed: `cast-false-${strategy}`,
+        legacy,
+        libraryHint: ctx.libraryHint,
+        shotDirection: 'quiet balcony still life',
+      });
+      assert.equal(out.mode, 'modules');
+      for (const id of LOCKED_IDS) {
+        assert.equal(out.used.includes(id), false, `${strategy} cast:false used 不应含 ${id}：${out.used.join(',')}`);
+      }
+      for (const frag of CORE_FRAGS) {
+        assert.equal(out.prompt.includes(frag), false, `${strategy} cast:false 不得含角色核心：${frag}`);
+      }
+      assert.equal(out.prompt.includes('The main character appears naturally'), false);
+      assert.equal(out.prompt.includes('人物：'), false);
+      assert.equal(out.prompt.includes(CHAR_APPEARANCE), false);
+      assert.equal(out.prompt.includes('LEGACY_CAST_NOT_USED'), false);
+      assert.equal(out.prompt.includes('LEGACY_STYLE_CAST_NOT_USED'), false);
+      assert.ok(out.prompt.includes('Frame the slice-of-life environment without the main character or featured portrait subject.'));
+
+      // cast:true 仍含三条固定核心
+      const castCtx = w.resolvePhotoLibraryContext(NOW, {
+        scene, castOn: true, explicitOutfit: scene.outfit, useLiveActivity: false,
+      });
+      const castOut = compileLifePhotoPrompt({
+        document: { ...defaultLifeModuleDocument(), enabled: true, strategy },
+        scene,
+        cast: true,
+        facialReference: false,
+        seed: `cast-true-${strategy}`,
+        legacy,
+        libraryHint: castCtx.libraryHint,
+      });
+      for (const id of LOCKED_IDS) assert.ok(castOut.used.includes(id), `${strategy} cast:true 应含 ${id}`);
+      for (const frag of CORE_FRAGS) assert.ok(castOut.prompt.includes(frag), `${strategy} cast:true 应含固定核心：${frag}`);
+
+      // 手改文档强制默认三条（cast:true）/ 空镜不注入（cast:false）不回归
+      const hacked = defaultLifeModuleDocument();
+      hacked.enabled = true;
+      hacked.strategy = strategy;
+      const core = hacked.modules.find((m) => m.id === 'identityCore');
+      core.prompt = 'HACKED_CAST_FALSE_CORE';
+      core.enabled = false;
+      hacked.modules.push(identityModule('rogue-identity', 'HACKED_ROGUE_CAST_FALSE'));
+      const hackedCast = compileLifePhotoPrompt({
+        document: hacked, scene, cast: true, facialReference: false, seed: `hacked-true-${strategy}`,
+        legacy, libraryHint: '',
+      });
+      for (const id of LOCKED_IDS) assert.ok(hackedCast.used.includes(id), `${strategy} 手改文档 cast:true 仍应含 ${id}`);
+      for (const frag of CORE_FRAGS) assert.ok(hackedCast.prompt.includes(frag), `${strategy} 手改文档 cast:true 应强制默认核心`);
+      assert.doesNotMatch(hackedCast.prompt, /HACKED_CAST_FALSE_CORE|HACKED_ROGUE_CAST_FALSE/);
+      const hackedEmpty = compileLifePhotoPrompt({
+        document: hacked, scene, cast: false, facialReference: false, seed: `hacked-false-${strategy}`,
+        legacy, libraryHint: '',
+      });
+      for (const id of LOCKED_IDS) assert.equal(hackedEmpty.used.includes(id), false, `${strategy} 手改文档 cast:false 不得含 ${id}`);
+      for (const frag of CORE_FRAGS) assert.equal(hackedEmpty.prompt.includes(frag), false, `${strategy} 手改文档 cast:false 不得含默认核心`);
+      assert.doesNotMatch(hackedEmpty.prompt, /HACKED_CAST_FALSE_CORE|HACKED_ROGUE_CAST_FALSE/);
+
+      await w.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('复验返修R1：旧素材库入口指引清理，list_library 回执/工具/变量/describe 指向新 3 胶囊口径', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-r1-copy-'));
+  try {
+    const w = makeWorld(dir, { imageEnabled: true, allowModelManageMedia: true });
+    await w.start(makeHost([]));
+    const photoTool = w.tools().find((t) => t.name === 'life_photo');
+    const libTool = w.tools().find((t) => t.name === 'life_library');
+    assert.ok(photoTool && libTool);
+    const res = await photoTool.handler({ action: 'list_library' });
+    assert.ok(res.text.includes('本目录只读'));
+    assert.ok(res.text.includes('扩展 → 生图与素材 → 🎨 形象衣柜与提示词'), `list_library 回执应指向新胶囊：${res.text.split('\n').pop()}`);
+    assert.ok(res.text.includes('素材库区'));
+    for (const old of ['四分类素材库', '四分类参考素材库', '🧩 提示词规则']) {
+      assert.equal(res.text.includes(old), false, `list_library 回执不得残留旧入口：${old}`);
+    }
+    assert.equal(/四分类/.test(libTool.description), false, `life_library 工具描述不得含旧名：${libTool.description}`);
+    assert.ok(libTool.description.includes('形象衣柜素材库'), `life_library 描述应采用新口径：${libTool.description}`);
+    const desc = JSON.parse(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'));
+    const descLib = desc.tools.find((t) => t.name === 'life_library');
+    assert.equal(descLib.description, libTool.description, 'describe.json life_library description 须与源码同步');
+    assert.equal(/四分类/.test(descLib.summary.zh), false, `describe.json life_library 摘要不得含旧名：${descLib.summary.zh}`);
+    assert.ok(descLib.summary.zh.includes('形象衣柜'), `describe.json 摘要应采用新口径：${descLib.summary.zh}`);
+    assert.equal(/4-category/i.test(descLib.summary.en), false, `describe.json en summary 不得沿用旧口径：${descLib.summary.en}`);
+    const varDesc = w.webUi().promptDocs.flatMap((p) => p.vars || []).find((v) => v.name === 'life.library');
+    assert.ok(varDesc, '缺少 life.library 变量描述');
+    assert.equal(/四分类/.test(varDesc.description), false, `life.library 变量描述不得含旧名：${varDesc.description}`);
+    assert.ok(varDesc.description.includes('形象衣柜'), `life.library 变量描述应采用新口径：${varDesc.description}`);
+
+    const activeTexts = [
+      ['src/world.ts', new URL('../src/world.ts', import.meta.url)],
+      ['src/config.ts', new URL('../src/config.ts', import.meta.url)],
+      ['src/library.ts', new URL('../src/library.ts', import.meta.url)],
+      ['src/prompt-modules.ts', new URL('../src/prompt-modules.ts', import.meta.url)],
+      ['describe.json', new URL('../describe.json', import.meta.url)],
+      ['ENV_PROMPT.md', new URL('../ENV_PROMPT.md', import.meta.url)],
+      ['web/panel-3.4.0.js', new URL('../web/panel-3.4.0.js', import.meta.url)],
+    ].map(([label, url]) => [label, readFileSync(url, 'utf8')]);
+    for (const [label, text] of activeTexts) {
+      assert.equal(text.includes('四分类'), false, `${label} 仍残留旧口径「四分类」`);
+      assert.equal(text.includes('「素材库与留影」'), false, `${label} 仍残留旧入口「素材库与留影」`);
+      assert.equal(text.includes('🧩 提示词规则'), false, `${label} 仍残留旧入口「🧩 提示词规则」`);
+      assert.equal(text.includes('🗂️ 四分类素材库'), false, `${label} 仍残留旧入口「🗂️ 四分类素材库」`);
+    }
+    const panelText = activeTexts.find(([label]) => label === 'web/panel-3.4.0.js')[1];
+    assert.equal(panelText.includes('「扩展 → 生图与素材」将照片'), false, '照片墙引导应指向具体相册胶囊');
+    assert.ok(panelText.includes('扩展 → 📷 生图与素材 → 🖼️ 相册与拍照'), '相册/拍照引导应采用新 3 胶囊口径');
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function makeNode(tag) {
   const attrs = {};
   const node = {

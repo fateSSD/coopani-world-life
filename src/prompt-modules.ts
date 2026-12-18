@@ -310,7 +310,10 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
   if (document && document.enabled) {
     const scope: PromptModuleScope = cast ? 'character' : 'landscape';
     // 固定核心三条只认默认规则，未知/自定义 identity 一律忽略（杜绝手改文件绕过 UI 形成第二套形象源）。
-    const lockedDefaults = defaultLifeModuleDocument().modules.filter((m) => LOCKED_CORE_SET.has(m.id));
+    // 与 extraModules 同样按 scope 过滤：cast:false 空镜（landscape）不注入 character 角色核心。
+    const lockedDefaults = defaultLifeModuleDocument().modules.filter((m) => (
+      LOCKED_CORE_SET.has(m.id) && (m.scope === 'all' || m.scope === scope)
+    ));
     const extraModules = document.modules.filter((m) => (
       !LOCKED_CORE_SET.has(m.id)
       && m.category !== 'identity'
@@ -378,7 +381,7 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
     }
   }
 
-  // 经典融合模式：结合四分类图鉴锚点、真实生活状态与配置风格
+  // 经典融合模式：结合参考素材库图鉴锚点、真实生活状态与配置风格
   const style = (cast && legacy.imageStyleCast?.trim() ? legacy.imageStyleCast : legacy.imageStyle)?.trim();
   const castText = cast && !facialReference ? legacy.imageCast?.trim() : '';
   const classicParts: string[] = [];

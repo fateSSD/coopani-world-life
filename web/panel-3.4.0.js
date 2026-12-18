@@ -3310,7 +3310,7 @@ const panels = {
           if (!wall.owned) {
             wallCard.append(el('p', 'lf-muted', `尚未置办软木照片墙（¥${wall.price || 240}），购置或将生活照钉上墙后在此展示。`));
           } else if (!(wall.items || []).length) {
-            wallCard.append(el('p', 'lf-muted', '照片墙还空着，可在「扩展 → 生图与素材」将照片钉上照片墙。'));
+            wallCard.append(el('p', 'lf-muted', '照片墙还空着，可在「扩展 → 📷 生图与素材 → 🖼️ 相册与拍照」将照片钉上照片墙。'));
           } else {
             const wGrid = el('div', 'lf-photo-grid');
             const wHolders = new Map();
@@ -6297,7 +6297,7 @@ const panels = {
               artCard.append(pager);
             }
           }
-          artCard.append(el('p', 'lf-note-line', '完整相册管理、上墙、重拍与拍照设置请前往「扩展 → 📷 生图与素材 → 相册与拍照」。'));
+          artCard.append(el('p', 'lf-note-line', '完整相册管理、上墙、重拍与拍照设置请前往「扩展 → 📷 生图与素材 → 🖼️ 相册与拍照」。'));
           journalSec.append(artCard);
 
           // --- 子区 4：社交与旅行 ---

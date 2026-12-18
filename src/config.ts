@@ -98,7 +98,7 @@ export interface LifeConfigSection extends WorldSection {
   diaryEnabled: boolean;
   /** 生活日记保存目录。留空 = 存在本机 dataDir/life-diary；填了 = 存到指定目录（如同步盘）。 */
   diaryDir: string;
-  /** 四分类参考素材库保存目录。留空 = 存在本机 dataDir/image-library；填了 = 存到指定目录。 */
+  /** 形象衣柜参考素材库保存目录。留空 = 存在本机 dataDir/image-library；填了 = 存到指定目录。 */
   libraryDir: string;
   /** 面板每日零花钱赠与软上限（元/天；0 = 不限，默认 500）。 */
   dailyGiftCap: number;
@@ -129,7 +129,7 @@ export interface LifeConfigSection extends WorldSection {
   imageStyleCast: string;
   /** 出镜概率（0–1，默认 1）。 */
   imageCastChance: number;
-  /** 是否使用四分类参考图库图片作为生图参考（默认开）。 */
+  /** 是否使用参考素材库图片作为生图参考（默认开）。 */
   imageUseRefs: boolean;
   /** 单 22：归途自动拍纪念品赠礼合照（默认开；单趟最多 1 张，失败不重试，面板可补拍）。 */
   autoSouvenirGiftPhoto: boolean;
@@ -338,7 +338,7 @@ export function lifeConfigGroups(): ConfigGroup[] {
         'worlds.life.libraryDir': {
           type: 'string',
           title: '素材库目录',
-          description: '留空存在本机默认目录（image-library）；填写路径可指定四分类外观参考图的存储位置，不会删除旧目录原文件。',
+          description: '留空存在本机默认目录（image-library）；填写路径可指定参考素材库外观参考图的存储位置，不会删除旧目录原文件。',
           'x-hot': true,
         },
         'worlds.life.dailyGiftCap': {

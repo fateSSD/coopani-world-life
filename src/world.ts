@@ -6056,7 +6056,7 @@ export class LifeWorld implements World {
     }
 
     if (!this.cfg.imageEnabled && !opts.force && !opts.moduleCapture) {
-      return { ok: false, reason: '生图总开关（imageEnabled）尚未开启，请先在「素材库与留影」面板打开。' };
+      return { ok: false, reason: '生图总开关（imageEnabled）尚未开启，请先在「扩展 → 生图与素材 → ⚙️ 生图设置」面板打开。' };
     }
     if (this.photoShooting && !opts.externalPhotoLock) {
       return { ok: false, reason: '上一张照片还在冲印中，请稍候再试。' };
@@ -15834,7 +15834,7 @@ export class LifeWorld implements World {
   private toolLibrary(): ToolDef {
     return {
       name: 'life_library',
-      description: '查阅或维护四分类参考素材库与留影策略（list/search/upsert/delete/policy）。',
+      description: '查阅或维护形象衣柜素材库与留影策略（list/search/upsert/delete/policy）。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -16579,7 +16579,7 @@ export class LifeWorld implements World {
         const now = this.now();
         const action = String(args?.action ?? 'shoot').trim() || 'shoot';
         if (action === 'list_library') {
-          // 严控写权限：即使 allowModelManageMedia=false，鱼也能只读查到四分类条目名与别名；
+          // 严控写权限：即使 allowModelManageMedia=false，鱼也能只读查到素材库条目名与别名；
           // 本动作绝不触碰素材库文件，新增/修改/删除仍只能在面板完成。
           const lines: string[] = [];
           for (const cat of LIBRARY_CATEGORIES) {
@@ -16591,7 +16591,7 @@ export class LifeWorld implements World {
             }
             if (!entries.length) lines.push('- （暂无）');
           }
-          lines.push('说明：本目录只读；素材库增删改请在面板「扩展 → 生图与素材 → 四分类素材库」操作。');
+          lines.push('说明：本目录只读；素材库增删改请在面板「扩展 → 生图与素材 → 🎨 形象衣柜与提示词」素材库区操作。');
           return { text: lines.join('\n') };
         }
         if (action === 'interact') {
@@ -17216,7 +17216,7 @@ export class LifeWorld implements World {
           { name: 'life.visits', description: '最近 7 天他来过几天。' },
           { name: 'life.tellable', description: '还没说出去的生活片段。' },
           { name: 'life.diary', description: '今天生活日记写了没（与旅行扩展分流）。' },
-          { name: 'life.library', description: '四分类素材库与留影策略摘要。' },
+          { name: 'life.library', description: '形象衣柜素材库与留影策略摘要。' },
           { name: 'life.weather', description: '当前天气、二十四节气与本城开市时段。' },
           { name: 'life.skills', description: '八大领域手艺熟练度与已配设备/载具。' },
           { name: 'life.bulletin', description: '本城《街口黑板报》最近动态。' },

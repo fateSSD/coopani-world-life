@@ -1233,7 +1233,7 @@
     },
     {
       "name": "life_library",
-      "description": "查阅或维护四分类参考素材库与留影策略（list/search/upsert/delete/policy）。",
+      "description": "查阅或维护形象衣柜素材库与留影策略（list/search/upsert/delete/policy）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1325,8 +1325,8 @@
         "write"
       ],
       "summary": {
-        "zh": "查阅或增改四分类素材库及留影策略。",
-        "en": "Browse or edit the 4-category reference library and photo policy."
+        "zh": "查阅或增改形象衣柜素材库及留影策略。",
+        "en": "Browse or edit the wardrobe reference library and photo policy."
       }
     },
     {
