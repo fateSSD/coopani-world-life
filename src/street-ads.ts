@@ -11,7 +11,6 @@
 export type AdTier = 'organic' | 'chalkboard' | 'headline_local' | 'headline_global';
 export type PaidAdTier = Exclude<AdTier, 'organic'>;
 export type AdTargetKind = 'listing' | 'shop_item';
-export type OwnCashAdTier = 'chalkboard' | 'headline_local';
 
 export const AD_BASE_ATTRACT: Record<AdTier, number> = {
   organic: 1.0,
@@ -78,12 +77,12 @@ export function sanitizeAdSlogan(raw: unknown): string | null {
 }
 
 export function computeChalkboardFee(totalValue: number): number {
-  return clamp(Math.round(6 + 0.03 * totalValue), 8, 28);
+  return clamp(Math.round(4 + 0.015 * totalValue), 5, 18);
 }
 
 export function computeHeadlineLocalFee(totalValue: number, occupiedSeats: number): number {
   const k = Math.max(0, Math.floor(occupiedSeats));
-  return clamp(Math.round((18 + 0.05 * totalValue) * (1 + 0.25 * Math.min(k, 4))), 22, 120);
+  return clamp(Math.round((10 + 0.025 * totalValue) * (1 + 0.25 * Math.min(k, 4))), 12, 48);
 }
 
 export function computeHeadlineGlobalFee(totalValue: number, occupiedSeats: number): number {

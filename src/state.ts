@@ -1102,6 +1102,8 @@ export interface LifeState {
   consignmentStalls?: ConsignmentStall[];
   /** 单 24：街口招贴/临期熟客条推送日计与已推键（ad_board 日限 2 次；仅严格居家）。 */
   adBoardPushLog?: { day: string; count: number; couponKeys?: string[] };
+  /** 单 29：当日试吃剩余次数缓存（只用于面板「今日试吃余次」展示）。 */
+  adTasteLog?: { day: string; remaining: number };
   /** 已收礼但尚未 claim 成功的 visitId；永不按数量淘汰，只有 claim 成功才移除。 */
   hubVisitsPendingClaim?: string[];
   /** 已确认领取的 visitId 本地快查缓存，滚动只留最近 200 条。 */
@@ -2680,6 +2682,17 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         : [];
       return { day, count, couponKeys };
     })(),
+    ...(((s as Partial<LifeState>).adTasteLog
+      && typeof (s as Partial<LifeState>).adTasteLog === 'object'
+      && typeof ((s as Partial<LifeState>).adTasteLog as Record<string, unknown>).day === 'string'
+      && /^\d{4}-\d{2}-\d{2}$/.test(String(((s as Partial<LifeState>).adTasteLog as Record<string, unknown>).day)))
+      ? {
+        adTasteLog: {
+          day: String(((s as Partial<LifeState>).adTasteLog as Record<string, unknown>).day),
+          remaining: Math.max(0, Math.min(2, Math.round(Number(((s as Partial<LifeState>).adTasteLog as Record<string, unknown>).remaining) || 0))),
+        },
+      }
+      : {}),
     hubVisitsPendingClaim: normVisitIds((s as Partial<LifeState>).hubVisitsPendingClaim),
     hubVisitsClaimedIds: normVisitIds((s as Partial<LifeState>).hubVisitsClaimedIds).slice(-200),
     ...((s as Partial<LifeState>).hubVisitsApiReady === true

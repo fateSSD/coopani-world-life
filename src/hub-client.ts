@@ -2265,7 +2265,7 @@ export interface HubAdCoupon {
 }
 
 export interface HubAdBoard {
-  capabilities?: { streetAds?: boolean; couponRedeem?: boolean };
+  capabilities?: { streetAds?: boolean; couponRedeem?: boolean; adCurrency?: string };
   townId?: string | null;
   serverTime?: string;
   ads: HubAdCampaign[];
@@ -2296,7 +2296,11 @@ export async function hubGetAdBoard(
     ok: true,
     board: {
       capabilities: d.capabilities && typeof d.capabilities === 'object'
-        ? { streetAds: d.capabilities.streetAds === true, couponRedeem: d.capabilities.couponRedeem === true }
+        ? {
+          streetAds: d.capabilities.streetAds === true,
+          couponRedeem: d.capabilities.couponRedeem === true,
+          ...(typeof d.capabilities.adCurrency === 'string' ? { adCurrency: d.capabilities.adCurrency } : {}),
+        }
         : undefined,
       townId: d.townId ?? null,
       serverTime: typeof d.serverTime === 'string' ? d.serverTime : undefined,

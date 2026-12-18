@@ -1314,6 +1314,22 @@ body.dark .lf-select,
 .v31-rhythm-grid .lf-btn[data-on="1"], .v31-rhythm-grid .lf-btn.primary { border-color: var(--action-farm); background: var(--action-farm); color: var(--text-on-accent); font-weight: 700; }
 .v31-tendency-summary { display: flex; flex-wrap: wrap; gap: var(--lf-sp-1); margin: 0 0 var(--lf-sp-2); }
 @media (max-width: 380px) { .lf .lf-hero-chips.v31-rhythm-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ⑥ 单 29：此刻招贴入口横幅 + 独立「📢 街口招贴广场」子页（醒目金色高亮、只读） */
+.lf .lf-subcap[data-badge-count]::after { content: " · " attr(data-badge-count); font-weight: 700; color: var(--reed-gold); }
+.v31-ad-banner { margin-bottom: var(--lf-sp-3); border: 1.5px solid var(--reed-gold-border); background: linear-gradient(135deg, #FCFDFB 0%, var(--reed-gold-bg) 100%); padding: 0; overflow: hidden; }
+.v31-ad-banner[hidden] { display: none; }
+.lf .lf-ad-banner-btn { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; border: 0; background: transparent; padding: var(--lf-sp-3) var(--lf-sp-4); cursor: pointer; font: inherit; color: var(--text-primary); }
+.lf .lf-ad-banner-btn:hover { background: rgba(154, 116, 52, 0.06); }
+.lf-ad-banner-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lf-sp-1); font-size: var(--fs-title); }
+.lf-ad-banner-slogans { font-size: var(--fs-body); color: var(--text-primary); line-height: 1.55; }
+.v31-ad-plaza-head { border-left: 4px solid var(--reed-gold); }
+.v31-ad-section { margin-bottom: var(--lf-sp-3); }
+.v31-ad-section h3 { margin: 0 0 var(--lf-sp-2); }
+.lf .lf-card.v31-ad-card { background: var(--bg-canvas); border: 1px solid var(--border-soft); box-shadow: var(--shadow-1); margin-bottom: var(--lf-sp-2); }
+.lf .lf-card.v31-ad-card.gold, .lf .lf-card.v31-ad-card.v31-ad-gold { border: 1.5px solid var(--reed-gold-border); background: linear-gradient(135deg, #FCFDFB 0%, var(--reed-gold-bg) 100%); box-shadow: var(--shadow-2); }
+.v31-ad-card .v31-ad-slogan { font-weight: 650; color: var(--text-primary); margin: 4px 0 var(--lf-sp-1); }
+.v31-trip-scope-tabs { display: inline-flex; flex-wrap: wrap; gap: var(--lf-sp-1); margin: 4px 0 8px; }
 `;
   doc.head.append(s);
 }
@@ -1785,11 +1801,102 @@ function createSubCapsules(tabs, activeId, onChange) {
     const b = el('button', 'lf-subcap' + (tb.isAction ? ' action-cap' : ''), tb.label);
     b.type = 'button';
     b.setAttribute('data-sub-tab', tb.id);
+    if (tb.badgeCount != null) b.setAttribute('data-badge-count', String(tb.badgeCount));
     if (activeId === tb.id) b.setAttribute('data-on', '1');
     b.addEventListener('click', () => onChange(tb.id));
     bar.append(b);
   }
   return bar;
+}
+
+/* ---------------- 单 29：街口招贴广场只读展示辅助 ---------------- */
+const AD_TIER_LABEL = { headline_global: '全服头牌', headline_local: '本城头牌', chalkboard: '街口黑板', organic: '自然招贴' };
+const AD_TIER_ORDER = { headline_global: 0, headline_local: 1, chalkboard: 2, organic: 3 };
+const AD_SEAT_LIMIT_FALLBACK = { chalkboard: 2, headline_local: 5, headline_global: 10 };
+const AD_DURATION_FALLBACK = { chalkboard: 24, headline_local: 6, headline_global: 6 };
+
+function adTierLabel(tier) {
+  return AD_TIER_LABEL[tier] || '招贴';
+}
+
+function adTierRank(tier) {
+  return AD_TIER_ORDER[tier] ?? 9;
+}
+
+function fmtAdRemainMs(ms) {
+  const totalMin = Math.max(0, Math.round(Number(ms || 0) / 60_000));
+  if (totalMin >= 60) {
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
+  }
+  return `${totalMin} 分钟`;
+}
+
+function fmtAdPriceText(value, currency) {
+  const n = Number(value);
+  const v = Number.isFinite(n) ? n : 0;
+  return `${v}${currency === 'whale' ? '鲸' : '元'}`;
+}
+
+function navigateToAdPlaza(ctx) {
+  const payload = { panelId: 'career', subTab: 'ad_plaza' };
+  try {
+    if (ctx && typeof ctx.navigate === 'function') { ctx.navigate('career', { subTab: 'ad_plaza' }); return; }
+    if (ctx && typeof ctx.switchPanel === 'function') { ctx.switchPanel('career', { subTab: 'ad_plaza' }); return; }
+    if (ctx && typeof ctx.navigateToPanel === 'function') { ctx.navigateToPanel('career', { subTab: 'ad_plaza' }); return; }
+    if (ctx && typeof ctx.openPanel === 'function') { ctx.openPanel('career', { subTab: 'ad_plaza' }); return; }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      const ev = typeof CustomEvent === 'function'
+        ? new CustomEvent('cortico:navigate', { detail: payload })
+        : { type: 'cortico:navigate', detail: payload };
+      window.dispatchEvent(ev);
+    }
+  } catch { /* 无头测试桩/宿主无导航钩子时忽略 */ }
+}
+
+function renderStreetAdCard(a) {
+  const tier = a.tier || 'organic';
+  const isGlobal = tier === 'headline_global';
+  const card = el('div', `lf-card v31-ad-card${isGlobal ? ' gold v31-ad-gold' : ''}`);
+  card.setAttribute('data-ad-card', '1');
+  card.setAttribute('data-ad-tier', tier);
+  if (a.id) card.setAttribute('data-ad-id', a.id);
+  const head = el('div', 'v31-card-head');
+  const title = el('strong', null, `${isGlobal ? '👑 ' : ''}[${adTierLabel(tier)}]${isGlobal ? ' 全服置顶' : ''} · ${a.itemName || '招贴商品'}`);
+  head.append(title);
+  const chips = el('div', 'lf-chips');
+  if (a.circuitBroken) chips.append(el('span', 'lf-chip bad', '溢价熔断（超 +45% 无广告加成）'));
+  if (isGlobal) chips.append(el('span', 'lf-chip v31-yuan', '金色高亮 · 全服置顶'));
+  if (chips.children.length) head.append(chips);
+  card.append(head);
+  const slogan = el('p', 'lf-sec v31-ad-slogan', `店主手写牌面「${a.slogan || '今日开张'}」`);
+  card.append(slogan);
+  const priceRow = el('div', 'lf-chips');
+  const cur = a.currentUnitPrice ?? a.initialListPrice ?? 0;
+  const ref = a.refPrice ?? cur;
+  const pctRaw = Number(a.markupPct);
+  const pct = Number.isFinite(pctRaw) ? pctRaw : 0;
+  priceRow.append(
+    el('span', 'lf-chip v31-whale', `现价 ${fmtAdPriceText(cur, a.currency)}`),
+    el('span', 'lf-chip', `参考价 ${fmtAdPriceText(ref, a.currency)}`),
+    el('span', `lf-chip ${pct > 20 ? 'warn' : 'info'}`, `溢价 ${pct >= 0 ? '+' : ''}${pct}%`),
+    el('span', 'lf-chip', `剩余 ${fmtAdRemainMs(a.remainingMs)}`),
+    el('span', 'lf-chip', `广告覆盖 ${Number(a.adCoveredSoldTotal || 0)}/${Number(a.coveredCap || 0)}`),
+  );
+  card.append(priceRow);
+  const statusRow = el('div', 'lf-chips');
+  const canTaste = a.canTaste !== false && a.isMine !== true;
+  const canClaim = a.canClaimCoupon !== false && a.isMine !== true;
+  statusRow.append(
+    el('span', `lf-chip ${canTaste ? 'good' : ''}`, canTaste ? '试吃：可到摊前试吃' : '试吃：自家招贴不可自尝'),
+    el('span', `lf-chip ${canClaim ? 'good' : ''}`, canClaim ? '9 折熟客条：可领（单日限 1 张 / 随身上限 2）' : '9 折熟客条：自家招贴不可自领'),
+  );
+  if (a.sellerName) statusRow.append(el('span', 'lf-chip', `店主：${a.sellerName}`));
+  card.append(statusRow);
+  const opHint = el('p', 'lf-note-line', '只读展示：看她是否试吃/领券/投广请直接在对话里跟她说，由她自主决定。');
+  card.append(opHint);
+  return card;
 }
 
 const TOWN_BUFF_LABEL = {
@@ -2359,6 +2466,8 @@ const panels = {
         const hubBanner = el('div', 'lf-guide-box');
         hubBanner.hidden = true;
         const noticeStrip = el('div', 'lf-notice-row');
+        const adBanner = el('div', 'lf-card v31-ad-banner');
+        adBanner.hidden = true;
         const careBanner = el('div', 'lf-care-box');
         careBanner.hidden = true;
         const lightCondBox = el('div', 'lf-hero-chips');
@@ -2374,7 +2483,7 @@ const panels = {
         const guideCard = el('div', 'lf-card');
         const footFoldCard = el('div', 'lf-card');
         bodyGrid.append(vitalsMoodCard, rhythmCard);
-        wrap.append(headerSlot, subLine, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, careBanner, lightCondBox, note, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
+        wrap.append(headerSlot, subLine, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, adBanner, careBanner, lightCondBox, note, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
 
         const drawBuffPopover = () => {
           buffPopBox.innerHTML = '';
@@ -2599,16 +2708,42 @@ const panels = {
           }
           whoCard.append(whoSubChips);
           const adBoardNow = d.adBoard;
+          adBanner.innerHTML = '';
           if (adBoardNow && typeof adBoardNow === 'object') {
+            const abAds = Array.isArray(adBoardNow.ads) ? adBoardNow.ads : [];
+            const abCoupons = adBoardNow.couponCount ?? (Array.isArray(adBoardNow.coupons) ? adBoardNow.coupons.length : 0);
+            adBanner.hidden = false;
+            adBanner.setAttribute('data-ad-banner', '1');
+            const jumpBtn = el('button', 'lf-ad-banner-btn');
+            jumpBtn.type = 'button';
+            jumpBtn.setAttribute('data-ad-plaza-jump', 'career:ad_plaza');
+            const bannerHead = el('div', 'lf-ad-banner-head');
+            bannerHead.append(
+              el('strong', null, '📢 街口招贴'),
+              el('span', 'lf-chip v31-whale', `${abAds.length} 张在投招贴`),
+              el('span', 'lf-chip good', `熟客条 ${abCoupons} 张`),
+            );
+            jumpBtn.append(bannerHead);
+            const hotAds = [...abAds].sort((a, b) => adTierRank(a.tier) - adTierRank(b.tier)).slice(0, 2);
+            if (hotAds.length) {
+              const hotTxt = hotAds.map((a) => `「${a.slogan || '今日开张'}」·${a.itemName || ''}${a.currentUnitPrice != null ? ` ${fmtAdPriceText(a.currentUnitPrice, a.currency)}` : ''}`).join('；');
+              jumpBtn.append(el('div', 'lf-ad-banner-slogans', `热推手写招贴：${hotTxt}`));
+            } else {
+              jumpBtn.append(el('div', 'lf-ad-banner-slogans', '此刻暂无在投招贴，点开广场看三大专区、熟客条与价目席位。'));
+            }
+            jumpBtn.append(el('div', 'lf-muted', '点击进入「📢 街口招贴广场」子页（全服头牌 / 本城头牌 / 街口黑板 / 我的熟客条 · 只读）'));
+            jumpBtn.addEventListener('click', () => navigateToAdPlaza(ctx));
+            adBanner.append(jumpBtn);
             const adSummary = el('div', 'lf-sec', `街口招贴与熟客条（只读）：${adBoardNow.summary || `招贴 ${(adBoardNow.ads || []).length} 张 · 熟客条 ${adBoardNow.couponCount ?? (adBoardNow.coupons || []).length} 张`}`);
             whoCard.append(adSummary);
             const adChips = el('div', 'lf-chips');
             for (const a of (adBoardNow.ads || []).slice(0, 3)) {
-              adChips.append(el('span', 'lf-chip info', `${a.tier || '招贴'}·${a.itemName || ''}：店主手写牌面「${a.slogan || ''}」${a.circuitBroken ? '（溢价熔断）' : ''}`));
+              adChips.append(el('span', 'lf-chip info', `${adTierLabel(a.tier)}·${a.itemName || ''}：店主手写牌面「${a.slogan || ''}」${a.circuitBroken ? '（溢价熔断）' : ''}`));
             }
-            const couponCount = adBoardNow.couponCount ?? (Array.isArray(adBoardNow.coupons) ? adBoardNow.coupons.length : 0);
-            if (couponCount > 0) adChips.append(el('span', 'lf-chip good', `9 折熟客条余 ${couponCount} 张（随身上限 2）`));
+            if (abCoupons > 0) adChips.append(el('span', 'lf-chip good', `9 折熟客条余 ${abCoupons} 张（随身上限 2）`));
             if (adChips.children.length) whoCard.append(adChips);
+          } else {
+            adBanner.hidden = true;
           }
 
           // 2) 基础需求与五维心情双联卡（只读）
@@ -3418,9 +3553,10 @@ const panels = {
         const jobsSec = el('div', 'lf-subpanel');
         const studioSec = el('div', 'lf-subpanel');
         const stallSec = el('div', 'lf-subpanel');
+        const adSec = el('div', 'lf-subpanel');
         const shopSec = el('div', 'lf-subpanel');
         const farmSec = el('div', 'lf-subpanel');
-        wrap.append(headerSlot, careerSub, careerBuffRow, subCapSlot, jobsSec, studioSec, stallSec, shopSec, farmSec);
+        wrap.append(headerSlot, careerSub, careerBuffRow, subCapSlot, jobsSec, studioSec, stallSec, adSec, shopSec, farmSec);
 
         // 请求在途的同类操作禁用触发按钮并丢弃重复点击，防连点导致双扣/双开。
         const inflightOps = new Set();
@@ -3486,10 +3622,15 @@ const panels = {
           const myShopCapTag = (myShopCapObj && myShopCapObj.shopId)
             ? (myShopCapObj.status === 'open' ? '·营业中' : '·歇业')
             : '';
+          const abForBadge = (d.adBoard && typeof d.adBoard === 'object') ? d.adBoard : null;
+          const adCountBadge = abForBadge && Array.isArray(abForBadge.ads) ? abForBadge.ads.length : 0;
+          const adCouponBadge = abForBadge ? (abForBadge.couponCount ?? (Array.isArray(abForBadge.coupons) ? abForBadge.coupons.length : 0)) : 0;
+          const adBadgeTotal = adCountBadge + adCouponBadge;
           subCapSlot.append(createSubCapsules([
             { id: 'jobs', label: '💼 职业与周期（只读）' },
             { id: 'workbenches', label: '🛠️ 厨房菜谱与七大工坊' },
             { id: 'stalls', label: '🧺 鱼市街摆摊（7赛道）' },
+            { id: 'ad_plaza', label: `📢 街口招贴广场${adBadgeTotal > 0 ? `（${adCountBadge}招贴/${adCouponBadge}券）` : ''}`, badgeCount: adBadgeTotal },
             { id: 'shop', label: `🏪 鱼的小店${myShopCapTag}` },
             { id: 'farm', label: '🌱 农牧场（用户可代劳）', isAction: true },
           ], subTab, (next) => { subTab = next; render(lastSnap); }));
@@ -3497,6 +3638,7 @@ const panels = {
           jobsSec.hidden = subTab !== 'jobs';
           studioSec.hidden = subTab !== 'workbenches';
           stallSec.hidden = subTab !== 'stalls';
+          adSec.hidden = subTab !== 'ad_plaza';
           shopSec.hidden = subTab !== 'shop';
           farmSec.hidden = subTab !== 'farm';
 
@@ -4533,6 +4675,100 @@ const panels = {
           for (const st of otherStalls) stallCard.append(renderStallRow(st, true, null, null));
           stallCard.append(el('p', 'lf-note-line', '在对话里对她说「逛逛鱼市街谁摆了摊」「把货上架去鱼市街」即可由她自主出摊或采买；点选上方任意可售成品或从下拉栏选择即可一键填入卖出栏。'));
           stallSec.append(stallCard);
+
+          // --- 子区 3A（独立醒目子页 · 单 29）：📢 街口招贴广场（只读） ---
+          adSec.innerHTML = '';
+          const abData = (d.adBoard && typeof d.adBoard === 'object') ? d.adBoard : null;
+          const plazaHead = el('div', 'lf-card v31-card v31-ad-plaza-head');
+          plazaHead.append(el('h3', null, '📢 街口招贴广场（只读）'));
+          if (!abData) {
+            plazaHead.append(el('p', 'lf-muted', '尚未读取到街口招贴数据：连接鲸联储 Hub 后可查看全服头牌、本城头牌、街口黑板与熟客条。'));
+            adSec.append(plazaHead);
+          } else {
+            const abAds = Array.isArray(abData.ads) ? abData.ads : [];
+            const abCoupons = Array.isArray(abData.coupons) ? abData.coupons : [];
+            const seatLimits = abData.seatLimits || AD_SEAT_LIMIT_FALLBACK;
+            const tierDur = abData.tierDurations || AD_DURATION_FALLBACK;
+            const tasteLimit = Number(abData.tasteDailyLimit ?? abData.tasteToday?.limit ?? 2);
+            const tasteToday = abData.tasteToday || { used: 0, remaining: tasteLimit, limit: tasteLimit };
+            const couponCnt = abData.couponCount ?? abCoupons.length;
+            plazaHead.append(el('p', 'lf-note-line', `全服头牌、本城早晚市头牌、街口黑板报与我的熟客条/试吃余量一页看全。${abData.summary || ''}`));
+            const pHero = el('div', 'lf-chips');
+            pHero.append(
+              el('span', 'lf-chip v31-whale', `在投招贴 ${abAds.length} 张`),
+              el('span', 'lf-chip good', `9 折熟客条 ${couponCnt} 张`),
+              el('span', 'lf-chip info', `今日试吃余 ${tasteToday.remaining}/${tasteToday.limit} 次`),
+              el('span', 'lf-chip', '三档统一鲸联券'),
+            );
+            plazaHead.append(pHero);
+            adSec.append(plazaHead);
+
+            const byTier = (tier) => abAds.filter((a) => a && a.tier === tier)
+              .sort((a, b) => Number(b.remainingMs || 0) - Number(a.remainingMs || 0));
+            const buildAdZone = (sectionId, title, tier, emptyTxt) => {
+              const zone = el('div', 'lf-card v31-ad-section');
+              zone.setAttribute('data-ad-section', sectionId);
+              zone.append(el('h3', null, title));
+              const list = byTier(tier);
+              if (!list.length) zone.append(el('p', 'lf-muted', emptyTxt));
+              else for (const a of list) zone.append(renderStreetAdCard(a));
+              return zone;
+            };
+            adSec.append(buildAdZone('global', '👑 全服头牌专区（全服置顶 · 金色高亮）', 'headline_global', '暂无全服头牌在投。'));
+            adSec.append(buildAdZone('local', '🏮 本城早晚市头牌专区', 'headline_local', '本城早晚市暂无头牌在投。'));
+            adSec.append(buildAdZone('chalkboard', '📝 街口黑板报专区', 'chalkboard', '街口黑板报暂无在投招贴。'));
+
+            // 我的熟客条与试吃余量卡（只读）
+            const cpCard = el('div', 'lf-card v31-ad-section');
+            cpCard.setAttribute('data-ad-section', 'coupons');
+            cpCard.append(el('h3', null, '🎫 我的熟客条与试吃余量卡'));
+            const tChips = el('div', 'lf-chips');
+            tChips.append(
+              el('span', 'lf-chip info', `今日试吃余次：${tasteToday.remaining}/${tasteToday.limit} 次（单日限 ${tasteLimit} 次，同摊 72 小时冷却）`),
+              el('span', 'lf-chip good', `可用 9 折熟客条：${abCoupons.length} 张`),
+            );
+            cpCard.append(tChips);
+            if (!abCoupons.length) {
+              cpCard.append(el('p', 'lf-muted', '暂无可用 9 折熟客条（在对应摊/店领取后随身最多 2 张，收摊或当日 24:00 较早者到期）。'));
+            } else {
+              const cuUl = el('ul', 'lf-list v31-ad-coupon-list');
+              for (const cp of abCoupons) {
+                const li = el('li');
+                li.setAttribute('data-coupon-id', cp.couponId || cp.id || '');
+                const targetLabel = cp.targetKind === 'listing' ? '摊位' : '小店';
+                const leftMs = cp.remainingMs != null ? cp.remainingMs : Math.max(0, Date.parse(cp.expiresAt || '') - Date.now());
+                const srcTxt = cp.sourceItemName
+                  ? ` · 来源招贴：${cp.sourceItemName}${cp.sourceSlogan ? `「${cp.sourceSlogan}」` : ''}`
+                  : '';
+                li.append(el('span', 'lf-chip v31-whale', '9 折'));
+                li.append(document.createTextNode(` 适用${targetLabel} ${cp.stallOrShopId || ''}${srcTxt} · 到期倒计时 ${fmtAdRemainMs(leftMs)}（${fmtLocal(cp.expiresAt, 'mdhm')}）· 溢价≤+${Math.round(Number(cp.maxEligibleMarkup ?? 0.2) * 100)}% 且单价≥2 可用`));
+                cuUl.append(li);
+              }
+              cpCard.append(cuUl);
+            }
+            adSec.append(cpCard);
+
+            // 广告位价目与规则卡（只读 · 三档统一鲸联券 + 实时席位余量）
+            const rulesCard = el('div', 'lf-card v31-ad-section');
+            rulesCard.setAttribute('data-ad-section', 'rules');
+            rulesCard.append(el('h3', null, '📋 广告位价目与规则卡（只读 · 三档统一鲸联券）'));
+            const ruleList = el('ul', 'lf-list v31-ad-rules');
+            const seatLine = (tier) => {
+              const limit = Number(seatLimits[tier] ?? AD_SEAT_LIMIT_FALLBACK[tier] ?? 0);
+              const occ = byTier(tier).length;
+              return `实时席位余量 ${Math.max(0, limit - occ)}/${limit} 席（当前在投 ${occ} 席）`;
+            };
+            const durText = (tier) => `${Number(tierDur[tier] ?? AD_DURATION_FALLBACK[tier] ?? 0)}h`;
+            ruleList.append(
+              el('li', null, `📝 街口黑板报（${durText('chalkboard')}）：5–18 鲸 · 公式 clamp(round(4 + 0.015 × 挂牌总货值 V), 5, 18) · ${seatLine('chalkboard')}`),
+              el('li', null, `🏮 本城早晚市头牌（${durText('headline_local')}）：12–48 鲸 · 公式 clamp(round((10 + 0.025 × V) × (1 + 0.25 × min(k, 4))), 12, 48) · ${seatLine('headline_local')}`),
+              el('li', null, `👑 全服早晚市头牌（${durText('headline_global')}）：15–60 鲸 · 公式 clamp(round((15 + 0.015 × V) × (1 + 0.2 × floor(min(k, 9) / 2))), 15, 60) · ${seatLine('headline_global')}`),
+            );
+            rulesCard.append(ruleList);
+            rulesCard.append(el('p', 'lf-note-line', '规则：三档付费招贴统一使用鲸联券投放（不扣自有资金、不写元账 money.spent）；单机离线无鲸联储账户，付费投放需连接鲸联储 Hub。溢价 ≥ +45% 熔断无广告加成；熟客条仅当前溢价 ≤ +20% 且单价 ≥ 2 鲸可享 9 折。'));
+            rulesCard.append(el('p', 'lf-note-line', '只读红线：本页仅展示、筛选与跳转查看，不提供任何替鱼投广 / 试吃 / 领券的遥控按钮；要不要投、要不要尝都由她在对话里自行判断。'));
+            adSec.append(rulesCard);
+          }
 
           // --- 子区 3B（独立主胶囊）：鱼的小店（6 业态 · 真实货源绑定 · 加成明示 · Live House 自演/驻唱招募） ---
           shopSec.innerHTML = '';
@@ -5650,6 +5886,7 @@ const panels = {
         let subTab = (ctx && ctx.initialSubTab) || 'knowledge';
         let ledgerRange = 'all';
         let ledgerCurrency = 'rmb';
+        let ledgerTripScope = 'all';
         let diaryScope = 'all';
         let activeDate = '';
         let artPhotoPage = 1;
@@ -5812,10 +6049,9 @@ const panels = {
           flowCard.append(fHead);
 
           const allEntries = (lv.recent && Array.isArray(lv.recent) ? lv.recent : null) || d.ledger || [];
-          const inTripNow = isPanelInTrip(d);
-          const tripIds = inTripNow
-            ? [d.journey.cityId, d.journey.city, d.journey.destinationCity, d.journey.to].filter(Boolean)
-            : [];
+          // 单 29：绝不再拿当前城市字段（cityId/city/destinationCity/to）比对 e.tripId；
+          // 旅行账本默认展示全部旅行流水，仅当在途存在明确 d.journey.tripId 时才提供「仅本趟」精确匹配 e.tripId。
+          const tripIdNow = d.journey && typeof d.journey.tripId === 'string' ? d.journey.tripId.trim() : '';
           const isTravelEntry = (e) => Boolean(
             e && (
               e.tripId
@@ -5833,11 +6069,25 @@ const panels = {
             if (ledgerRange === 'month') return Number.isFinite(ts) && nowT - ts <= 30 * 86_400_000;
             if (ledgerRange === 'trip') {
               if (!isTravelEntry(e)) return false;
-              if (inTripNow && e.tripId && tripIds.length > 0 && !tripIds.includes(e.tripId)) return false;
+              if (ledgerTripScope === 'current' && tripIdNow && e.tripId !== tripIdNow) return false;
               return true;
             }
             return true;
           });
+          if (ledgerRange === 'trip' && tripIdNow) {
+            const scopeBar = el('div', 'lf-tabs v31-trip-scope-tabs');
+            scopeBar.setAttribute('data-trip-scope-bar', '1');
+            for (const [sk, sl] of [['all', '全部旅行'], ['current', '仅本趟']]) {
+              const sb = el('button', 'lf-btn sm lf-tab', sl);
+              sb.type = 'button';
+              sb.setAttribute('data-trip-scope', sk);
+              if (ledgerTripScope === sk) sb.setAttribute('data-on', '1');
+              sb.addEventListener('click', () => { ledgerTripScope = sk; render(lastSnap); });
+              scopeBar.append(sb);
+            }
+            flowCard.append(el('span', 'lf-muted', `旅行流水范围（本趟 tripId：${tripIdNow}）`));
+            flowCard.append(scopeBar);
+          }
           let inSum = 0; let outSum = 0;
           for (const r of filteredRows) {
             if (r.kind === 'income') inSum += Number(r.amount || 0);
