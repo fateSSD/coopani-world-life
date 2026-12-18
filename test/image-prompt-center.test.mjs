@@ -133,7 +133,6 @@ test('4. center 模式服务端拦截本地提示词写通道', async () => {
       ['moduleTemplate', [{ name: 'x' }]],
       ['modulePreview', [{}]],
       ['moduleTest', [{}]],
-      ['moduleImportIdentity', [{ apply: true }]],
     ]) {
       const res = await w.panelInvoke('extensions', method, args);
       assert.equal(res.ok, false, method);
@@ -487,24 +486,39 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只
     assert.equal(gCards.length, 6);
     assert.match(gRoot.textContent, /相册与拍照/);
 
-    // extensions -> 生图与素材 4 胶囊 + center 锁定 + 预览/导出
+    // extensions -> 生图与素材 3 胶囊 + center 锁定 + 预览/导出
     const extRoot = makeNode('div');
     await panels.extensions.mount({
       root: extRoot,
       language: 'zh',
-      initialSubTab: 'library',
+      initialSubTab: 'library_rules',
       invoke: (m, a) => w.panelInvoke('extensions', m, a),
       timeout: () => 0,
     });
     const txt = extRoot.textContent;
-    for (const lab of ['生图设置', '提示词规则', '相册与拍照', '四分类素材库']) {
+    for (const lab of ['⚙️ 生图设置', '🎨 形象衣柜与提示词', '🖼️ 相册与拍照']) {
       assert.ok(txt.includes(lab), `缺少轻胶囊: ${lab}`);
+    }
+    assert.ok(!txt.includes('🧩 提示词规则'), '旧独立入口「提示词规则」不应出现');
+    assert.ok(!txt.includes('🗂️ 四分类素材库'), '旧独立入口「四分类素材库」不应出现');
+    const tabsBar = walk(extRoot, (n) => n.attrs && n.attrs['data-lib-tabs'] === '1')[0];
+    assert.ok(tabsBar, '缺少 data-lib-tabs 胶囊容器');
+    const tabBtns = walk(tabsBar, (n) => n.tagName === 'BUTTON' && n.attrs && n.attrs['data-sub-tab']);
+    assert.deepEqual(tabBtns.map((b) => b.attrs['data-sub-tab']), ['settings', 'library_rules', 'album']);
+    assert.equal(tabBtns.filter((b) => b.attrs['data-on'] === '1').length, 1);
+    assert.equal(tabBtns.find((b) => b.attrs['data-on'] === '1')?.attrs['data-sub-tab'], 'library_rules');
+    assert.ok(!txt.includes('从环游世界导入身份模块'), '导入身份模块入口应移除');
+    const lockedCards = walk(extRoot, (n) => n.attrs && n.attrs['data-locked-core']);
+    assert.deepEqual(lockedCards.map((n) => n.attrs['data-locked-core']).sort(), ['anatomyCore', 'characterRenderStyle', 'identityCore']);
+    for (const card of lockedCards) {
+      assert.equal(walk(card, (n) => ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(n.tagName)).length, 0, '固定核心卡不得含编辑/删除/禁用控件');
     }
     assert.ok(txt.includes('外部「生图提示词中心」（center）'));
     const saveModBtn = walk(extRoot, (n) => n.tagName === 'BUTTON' && n.textContent === '保存提示词模块')[0];
     assert.equal(saveModBtn.disabled, true);
-    const prevBtn = walk(extRoot, (n) => n.tagName === 'BUTTON' && n.textContent === '只读预览中心提示词')[0];
+    const prevBtn = walk(extRoot, (n) => n.tagName === 'BUTTON' && n.attrs && n.attrs['data-ipc-preview-btn'] === '1')[0];
     assert.ok(prevBtn);
+    assert.match(prevBtn.textContent, /只读预览中心提示词/);
     prevBtn.click();
     await new Promise((r) => setTimeout(r, 20));
     assert.match(extRoot.textContent, /Room:/);

@@ -2,7 +2,7 @@
  * 模拟鱼生 —— 融合模块化生图提示词引擎。
  *
  * 原作者：frost77r（与 Journey 1.3.4 同源引擎，扩展居家房间 `room` / 家居布置 `decor` 与生活图鉴视觉锚点融合）。
- * 支持从 Journey `<dataDir>/journey-prompt-editor/prompt-modules.json` 一键导入 `identity` 固定身份模块，保持跨扩展角色外观一致。
+ * 固定核心身份模块（identityCore / anatomyCore / characterRenderStyle）只读保留，形象外观以素材库人物条目为单一来源。
  */
 
 import { createHash } from 'node:crypto';
@@ -17,6 +17,10 @@ export const LIFE_MODULE_TEMPLATE_FILE = 'life-module-templates.json';
 
 export const CATEGORIES = ['identity', 'variation', 'presentation', 'quality'] as const;
 export type PromptModuleCategory = (typeof CATEGORIES)[number];
+
+/** 三条固定渲染核心规则（不是用户角色形象），始终只读保留。 */
+export const LOCKED_CORE_IDS = ['identityCore', 'anatomyCore', 'characterRenderStyle'] as const;
+const LOCKED_CORE_SET = new Set<string>(LOCKED_CORE_IDS);
 
 export const MODES = ['fixed', 'scene', 'random', 'disabled'] as const;
 export type PromptModuleMode = (typeof MODES)[number];
@@ -58,6 +62,8 @@ export interface PromptModuleItem {
   enabled: boolean;
   prompt: string;
   candidates: string[];
+  /** 仅三条固定核心 `identityCore / anatomyCore / characterRenderStyle` 为 true，只读不可改。 */
+  locked?: boolean;
 }
 
 export interface PromptModuleDocument {
@@ -198,6 +204,7 @@ export function defaultLifeModuleDocument(): PromptModuleDocument {
       candidates: [],
       priority,
       enabled: true,
+      ...(LOCKED_CORE_SET.has(id) ? { locked: true } : {}),
     })),
   };
 }
@@ -270,6 +277,7 @@ export function validateLifeModuleDocument(value: unknown): PromptModuleDocument
       enabled: entry.enabled as boolean,
       prompt,
       candidates,
+      ...(LOCKED_CORE_SET.has(id) ? { locked: true } : {}),
     };
   });
   if (JSON.stringify(modules).length > 380000) throw new Error('模块配置过大');
@@ -301,14 +309,17 @@ export function compileLifePhotoPrompt(input: CompileLifePromptInput): CompileLi
 
   if (document && document.enabled) {
     const scope: PromptModuleScope = cast ? 'character' : 'landscape';
-    const modules = document.modules
-      .filter((m) => (
-        m.enabled
-        && m.mode !== 'disabled'
-        && (m.scope === 'all' || m.scope === scope)
-        && !(document.strategy === 'combined' && (LEGACY_FIELDS as readonly string[]).includes(m.id))
-      ))
-      .sort((a, b) => b.priority - a.priority);
+    // 固定核心三条只认默认规则，未知/自定义 identity 一律忽略（杜绝手改文件绕过 UI 形成第二套形象源）。
+    const lockedDefaults = defaultLifeModuleDocument().modules.filter((m) => LOCKED_CORE_SET.has(m.id));
+    const extraModules = document.modules.filter((m) => (
+      !LOCKED_CORE_SET.has(m.id)
+      && m.category !== 'identity'
+      && m.enabled
+      && m.mode !== 'disabled'
+      && (m.scope === 'all' || m.scope === scope)
+      && !(document.strategy === 'combined' && (LEGACY_FIELDS as readonly string[]).includes(m.id))
+    ));
+    const modules = [...lockedDefaults, ...extraModules].sort((a, b) => b.priority - a.priority);
 
     const used: string[] = [];
     const parts: string[] = [];
@@ -549,6 +560,15 @@ export class LifePromptModuleService {
 
   saveModules(args: { document: unknown; revision?: string | null; pendingRevision?: string | null }) {
     const doc = validateLifeModuleDocument(args.document);
+    const defaults = defaultLifeModuleDocument().modules;
+    const byId = new Map(doc.modules.map((m) => [m.id, m]));
+    for (const def of defaults) {
+      if (!LOCKED_CORE_SET.has(def.id)) continue;
+      const got = byId.get(def.id);
+      if (!got || got.enabled !== true || got.name !== def.name || got.prompt !== def.prompt || got.id !== def.id) {
+        throw new Error('固定核心规则不可修改（identityCore / anatomyCore / characterRenderStyle 保留默认规则）');
+      }
+    }
     const previous = this.loadSaved();
     if (args.pendingRevision) {
       const st = this.loadState();
@@ -582,33 +602,5 @@ export class LifePromptModuleService {
     if (Object.keys(all).length > 50) throw new Error('最多保存 50 套模板');
     atomicWriteJson(this.templatesPath, all);
     return all;
-  }
-
-  /** 一键从 Journey 导入 `identity` 组固定身份与核心外貌模块，保障两套扩展同一角色外观统一。 */
-  importIdentityFromJourney(): { importedCount: number; document: PromptModuleDocument; names: string[] } {
-    const journeyFile = join(this.dataDir, 'journey-prompt-editor', 'prompt-modules.json');
-    if (!existsSync(journeyFile)) {
-      throw new Error('未找到环游世界的模块化配置（journey-prompt-editor/prompt-modules.json）');
-    }
-    const raw = JSON.parse(readFileSync(journeyFile, 'utf8'));
-    const journeyDoc = validateLifeModuleDocument(raw);
-    const identityMods = journeyDoc.modules.filter((m) => m.category === 'identity' || m.id === 'hairColorSetting');
-    if (!identityMods.length) {
-      throw new Error('环游世界模块配置中没有可导入的身份模块');
-    }
-    const cur = this.loadState().document;
-    const nextModules = [...cur.modules];
-    const importedNames: string[] = [];
-    for (const src of identityMods) {
-      const idx = nextModules.findIndex((m) => m.id === src.id);
-      if (idx >= 0) nextModules[idx] = { ...src };
-      else nextModules.unshift({ ...src });
-      importedNames.push(src.name);
-    }
-    const merged = validateLifeModuleDocument({
-      ...cur,
-      modules: nextModules,
-    });
-    return { importedCount: importedNames.length, document: merged, names: importedNames };
   }
 }

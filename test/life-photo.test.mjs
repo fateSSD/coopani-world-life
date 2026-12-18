@@ -121,29 +121,36 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
     assert.equal(out['9'].inputs.height, 768);
   });
 
-  it('模块化提示词（frost77r 20 模块、11 场景键、草稿乐观锁、模板、从 Journey 导入身份模块）', () => {
+  it('模块化提示词（frost77r 20 模块、11 场景键、固定核心锁定、草稿乐观锁、模板）', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'life-mod-'));
     try {
       const svc = new LifePromptModuleService(tmp);
       const def = defaultLifeModuleDocument();
       assert.equal(def.modules.length, 20);
+      const lockedIds = ['identityCore', 'anatomyCore', 'characterRenderStyle'];
+      for (const id of lockedIds) {
+        assert.equal(def.modules.find((m) => m.id === id)?.locked, true, `${id} 应标记 locked`);
+      }
+      assert.equal(def.modules.filter((m) => m.locked).length, 3, '仅三条固定核心 locked');
 
-      // 准备环游世界模块文件测试跨扩展导入
-      const jDir = join(tmp, 'journey-prompt-editor');
-      mkdirSync(jDir, { recursive: true });
-      const jDoc = {
+      // 固定核心不可改 prompt / name / enabled / 删除
+      for (const patch of [{ prompt: 'HACK_CORE' }, { name: '改名核心' }, { enabled: false }]) {
+        const bad = {
+          ...def,
+          enabled: true,
+          modules: def.modules.map((m) => (m.id === 'identityCore' ? { ...m, ...patch } : m)),
+        };
+        assert.throws(() => svc.saveModules({ document: bad, revision: null }), /固定核心规则不可修改/);
+      }
+      const removed = {
         ...def,
         enabled: true,
-        modules: def.modules.map((m) => (m.id === 'identityCore' ? { ...m, prompt: 'JOURNEY_WHALE_IDENTITY_V2' } : m)),
+        modules: def.modules.filter((m) => m.id !== 'anatomyCore'),
       };
-      writeFileSync(join(jDir, 'prompt-modules.json'), JSON.stringify(jDoc, null, 2), 'utf8');
-
-      const imp = svc.importIdentityFromJourney();
-      assert.ok(imp.importedCount >= 3);
-      assert.equal(imp.document.modules.find((m) => m.id === 'identityCore')?.prompt, 'JOURNEY_WHALE_IDENTITY_V2');
+      assert.throws(() => svc.saveModules({ document: removed, revision: null }), /固定核心规则不可修改/);
 
       const compiled = compileLifePhotoPrompt({
-        document: { ...imp.document, enabled: true },
+        document: { ...def, enabled: true },
         scene: {
           city: '兰州',
           place: '滨河小街 · 阳台',
@@ -165,7 +172,9 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
         shotDirection: 'warm afternoon backlight',
       });
       assert.equal(compiled.mode, 'modules');
-      assert.ok(compiled.prompt.includes('JOURNEY_WHALE_IDENTITY_V2'));
+      assert.ok(compiled.prompt.includes("Keep the companion character's core facial identity"));
+      assert.ok(compiled.prompt.includes('Maintain coherent body proportions'));
+      assert.ok(compiled.prompt.includes('one cohesive 2D anime illustration style'));
       assert.ok(compiled.prompt.includes('新小区 · 客厅'));
       assert.ok(compiled.prompt.includes('暖光落地灯、香草盆栽'));
       assert.ok(compiled.prompt.includes('Shot direction: warm afternoon backlight'));
@@ -272,7 +281,7 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
       await modTool.handler({
         action: 'stage',
         revision: readRes.revision,
-        changes: [{ id: 'identityCore', prompt: 'STRICT_FACIAL_IDENTITY_LOCK' }],
+        changes: [{ id: 'hairColorSetting', prompt: 'CUSTOM_HAIR_COLOR_LOCK' }],
       });
       const libSnap = await world.panelInvoke('library', 'list');
       assert.ok(libSnap.modules.pending);
@@ -292,6 +301,15 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
         document: { ...afterAccept.document, enabled: true },
         revision: afterAccept.revision,
       }]);
+      const afterEnable = await world.panelInvoke('library', 'moduleLoad');
+      const lockedBad = {
+        ...afterEnable.document,
+        modules: afterEnable.document.modules.map((m) => (m.id === 'identityCore' ? { ...m, prompt: 'FORBIDDEN_CORE_EDIT' } : m)),
+      };
+      await assert.rejects(
+        () => world.panelInvoke('library', 'moduleSave', [{ document: lockedBad, revision: afterEnable.revision }]),
+        /固定核心规则不可修改/,
+      );
 
       // preview 模式下应仅含人物面部参考（不含服装）、绝不调用 fetch
       let fetchCalls = 0;
@@ -313,7 +331,8 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
       assert.ok(prevOut.text.includes('modules'));
       assert.ok(prevOut.text.includes('人物:克罗艾'));
       assert.ok(!prevOut.text.includes('服饰:'));
-      assert.ok(prevOut.text.includes('STRICT_FACIAL_IDENTITY_LOCK'));
+      assert.ok(prevOut.text.includes('CUSTOM_HAIR_COLOR_LOCK'));
+      assert.ok(prevOut.text.includes("Keep the companion character's core facial identity"));
 
       // 实拍 + 钉入客厅照片墙
       const shootOut = await photoTool.handler({

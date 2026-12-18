@@ -1305,7 +1305,7 @@ console.log('\n[48] 时间段制动作、新复合动作、打断惩罚与上班
   );
 }
 
-console.log('\n[49] 四分类素材库、留影策略与跨扩展 visualPrompt');
+console.log('\n[49] 形象衣柜与提示词（3 胶囊）、留影策略与跨扩展 visualPrompt');
 {
   const libDir = mkdtempSync(join(tmpdir(), 'life-lib-'));
   const lw = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true }, dataDir: libDir, botName: '大肥鱼' });
@@ -1314,8 +1314,76 @@ console.log('\n[49] 四分类素材库、留影策略与跨扩展 visualPrompt')
     pushEvent: async (e) => ({ ...e, blobs: [] }),
   });
 
-  const listSnap = await lw.panelInvoke('library', 'list');
+  const listSnap = await lw.panelInvoke('extensions', 'list');
   ok(Array.isArray(listSnap.entries) && listSnap.entries.length >= 10, '素材库首次启动自动写入默认条目', String(listSnap.entries?.length));
+
+  /* 新胶囊路径/选择器：3 胶囊、旧入口消失、library_rules 上下两区与固定核心只读 */
+  {
+    const mkNode = (tag) => {
+      const attrs = {};
+      const node = {
+        tagName: String(tag).toUpperCase(),
+        attrs, children: [], style: {}, className: '', id: '', hidden: false, disabled: false,
+        value: '', checked: false, type: '', placeholder: '', src: '', alt: '', title: '', listeners: {}, _text: '',
+        append(...items) {
+          for (const it of items) {
+            if (typeof it === 'string') this.children.push({ tagName: '#text', children: [], textContent: it });
+            else if (it) this.children.push(it);
+          }
+        },
+        prepend(...items) {
+          for (const it of [...items].reverse()) {
+            if (typeof it === 'string') this.children.unshift({ tagName: '#text', children: [], textContent: it });
+            else if (it) this.children.unshift(it);
+          }
+        },
+        addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+        click() { for (const fn of (this.listeners.click || [])) fn(); },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k] ?? null; },
+        get innerHTML() { return ''; },
+        set innerHTML(v) { if (!v) this.children = []; this._text = ''; },
+        get textContent() { return this.tagName === '#text' ? (this._text ?? '') : (this._text || '') + this.children.map((c) => c.textContent || '').join(''); },
+        set textContent(v) { this.children = []; this._text = String(v ?? ''); },
+      };
+      return node;
+    };
+    const walk = (root, pred, out = []) => {
+      if (!root) return out;
+      if (pred(root)) out.push(root);
+      for (const c of (root.children || [])) walk(c, pred, out);
+      return out;
+    };
+    const doc = { head: mkNode('head'), body: mkNode('body'), createElement: mkNode, createTextNode: (t) => ({ tagName: '#text', children: [], textContent: String(t ?? '') }), getElementById: () => null };
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    globalThis.document = doc;
+    globalThis.window = { document: doc };
+    try {
+      const panelMod = await import(`../web/panel-3.4.0.js?smoke=${Date.now()}`);
+      const root = mkNode('div');
+      await panelMod.default.panels.extensions.mount({
+        root, language: 'zh', initialSubTab: 'refs',
+        invoke: (m, a) => lw.panelInvoke('extensions', m, a), timeout: () => 0,
+      });
+      const txt = root.textContent;
+      const tabsWrap = walk(root, (n) => n.attrs && n.attrs['data-lib-tabs'] === '1')[0];
+      const tabBtns = tabsWrap ? walk(tabsWrap, (n) => n.tagName === 'BUTTON' && n.attrs && n.attrs['data-sub-tab'] !== undefined) : [];
+      ok(tabBtns.map((b) => b.attrs['data-sub-tab']).join(',') === 'settings,library_rules,album', '新胶囊路径恰 3 个：settings / library_rules / album', tabBtns.map((b) => b.attrs['data-sub-tab']).join(','));
+      ok(tabBtns.map((b) => b.textContent).join('|') === '⚙️ 生图设置|🎨 形象衣柜与提示词|🖼️ 相册与拍照', '3 胶囊文案与顺序符合形象衣柜与提示词口径', tabBtns.map((b) => b.textContent).join('|'));
+      ok(tabBtns.find((b) => b.attrs['data-on'] === '1')?.attrs['data-sub-tab'] === 'library_rules', '旧 initialSubTab=refs 归一化到 library_rules');
+      ok(!txt.includes('🧩 提示词规则') && !txt.includes('🗂️ 四分类素材库'), '页面不再出现旧独立入口「提示词规则」「四分类素材库」');
+      ok(Boolean(walk(root, (n) => n.attrs && n.attrs['data-lib-refs-sec'] === '1')[0]) && Boolean(walk(root, (n) => n.attrs && n.attrs['data-lib-rules-sec'] === '1')[0]), 'library_rules 同时含上下两区 data-lib-refs-sec / data-lib-rules-sec');
+      const locked = walk(root, (n) => n.attrs && n.attrs['data-locked-core']);
+      ok(locked.length === 3 && locked.every((c) => walk(c, (n) => ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(n.tagName)).length === 0), '三条固定核心只读卡存在且无编辑/删除/禁用控件', String(locked.length));
+      ok(!txt.includes('从环游世界导入身份模块'), '身份模块导入入口已移除');
+      const saveBtn = walk(root, (n) => n.tagName === 'BUTTON' && n.textContent === '保存提示词模块')[0];
+      ok(Boolean(saveBtn) && saveBtn.disabled === false, 'builtin 模式保存提示词模块入口保留可用');
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  }
 
   /* 工具增改与检索 */
   const libTool = lw.tools().find((x) => x.name === 'life_library');
@@ -1329,13 +1397,13 @@ console.log('\n[49] 四分类素材库、留影策略与跨扩展 visualPrompt')
 
   /* 面板上传 base64 参考图与留影策略设置 */
   const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-  const up = await lw.panelInvoke('library', 'upsert', [{
+  const up = await lw.panelInvoke('extensions', 'upsert', [{
     category: 'props', id: 'test-cup', name: '测试陶杯',
     appearance: '手工粗陶马克杯', imageDataUrls: [samplePng],
   }]);
   ok(up.ok && up.entry.images.length === 1 && up.entries.some((e) => e.id === 'test-cup' && e.imagePreviews?.length === 1), '面板 upsert 支持保存图片与回传预览');
 
-  const pol = await lw.panelInvoke('library', 'savePolicy', [{ policy: 'active', cooldownMin: 30 }]);
+  const pol = await lw.panelInvoke('extensions', 'savePolicy', [{ policy: 'active', cooldownMin: 30 }]);
   ok(pol.ok && pol.settings.policy === 'active' && pol.settings.cooldownMin === 30, '面板保存留影策略与冷却成功');
 
   /* 开始 cafe 活动，检查 life-public.json 广播的 visualPrompt 与 imagePolicy */
@@ -1344,13 +1412,13 @@ console.log('\n[49] 四分类素材库、留影策略与跨扩展 visualPrompt')
   ok(pub.activity && /木质暖光街角咖啡馆/.test(pub.activity.visualPrompt || ''), 'life-public.json 广播出匹配场景库的外观 visualPrompt', pub.activity?.visualPrompt);
   ok(pub.imagePolicy && pub.imagePolicy.policy === 'active' && pub.imagePolicy.cooldownMin === 30, 'life-public.json 携带 imagePolicy');
 
-  const del = await lw.panelInvoke('library', 'delete', [{ category: 'props', id: 'test-cup' }]);
+  const del = await lw.panelInvoke('extensions', 'delete', [{ category: 'props', id: 'test-cup' }]);
   ok(del.ok && !del.entries.some((e) => e.id === 'test-cup'), '面板 delete 正常删掉条目');
 
   const customLibDir = mkdtempSync(join(tmpdir(), 'life-custom-lib-'));
   const sw = lw.library.configure(customLibDir);
   ok(sw.problem === null && lw.library.rootDir === customLibDir, '素材库支持切换到自定义目录', sw.problem ?? lw.library.rootDir);
-  const snap2 = await lw.panelInvoke('library', 'list');
+  const snap2 = await lw.panelInvoke('extensions', 'list');
   ok(snap2.dir === customLibDir && Array.isArray(snap2.entries) && snap2.entries.length >= 10, '切换后在新目录自动播撒默认条目且面板返回新 dir');
   const swBack = lw.library.configure('');
   ok(swBack.problem === null && lw.library.rootDir === join(libDir, 'image-library'), '留空切回默认 <dataDir>/image-library');

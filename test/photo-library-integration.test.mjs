@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { LIFE_DEFAULTS } from '../src/config.ts';
+import { ImageLibrary } from '../src/library.ts';
 import { defaultLifeModuleDocument } from '../src/prompt-modules.ts';
 import { LifeWorld } from '../src/world.ts';
 
@@ -196,6 +197,11 @@ describe('单 12：生图提示词与素材库重新整合（判据 1-4）', () 
   it('判据 4a：模块化/center 模式下隐藏经典 imageCast 不覆盖素材库外观；center 模板缺 reference.notes 给出 warning', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'life-int-legacy-'));
     try {
+      // 先以用户内容录入主角，老档 imageCast 迁移不得覆盖用户素材库外观
+      new ImageLibrary(dir).upsert({
+        id: 'big-fish', category: 'characters', name: '大肥鱼', aliases: ['肥鱼', '小鱼'], tags: ['主角'],
+        appearance: '蓝白配色的可爱二次元少女大肥鱼，眼神灵动，带着标志性鱼尾发饰',
+      });
       const world = await makeWorld(dir, { imageCast: '邪恶女巫的暗红长袍，戴尖帽' });
       enableModules(world);
       const scene = {

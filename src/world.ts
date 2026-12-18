@@ -7,8 +7,8 @@ import { VersionCheck } from './version-check.ts';
 import { LifeDiaryStore } from './diary.ts';
 import {
   ImageLibrary, LIBRARY_CATEGORIES, LIBRARY_CATEGORY_LABEL,
-  OUTFIT_SLOTS, OUTFIT_SLOT_LABEL, normalizeOutfitSlot,
-  type LibraryCategory, type LibraryEntry, type LibrarySettings,
+  OUTFIT_SLOTS, OUTFIT_SLOT_LABEL, normalizeOutfitSlot, SEED_CHARACTER_APPEARANCE,
+  type LibraryCategory, type LibraryEntry, type LibraryEntryOrigin, type LibrarySettings,
 } from './library.ts';
 import {
   adoptLifeImageKey, presetDefaults, resolveImageBackend, resolveLifeImageKey,
@@ -29,7 +29,7 @@ import {
 import { previewEffect } from './item-effects.ts';
 import { marketQuality, marketName, type OutputQualityId, streetWindowOf } from './town-life.ts';
 import {
-  compileLifePhotoPrompt, defaultLifeModuleDocument, LIFE_PROMPT_MODULES_AUTHOR,
+  compileLifePhotoPrompt, defaultLifeModuleDocument, LOCKED_CORE_IDS, LIFE_PROMPT_MODULES_AUTHOR,
   lifeModuleRevision, LifePromptModuleService, SCENE_KEYS, validateLifeModuleDocument,
   type LifeModuleSceneContext, type PromptModuleDocument,
 } from './prompt-modules.ts';
@@ -531,6 +531,7 @@ export class LifeWorld implements World {
     this.library = new ImageLibrary(opts.dataDir, opts.cfg?.libraryDir ?? '');
     this.photoBook = new LifePhotoBook(opts.dataDir, opts.cfg?.photoDir ?? '');
     this.promptModules = new LifePromptModuleService(opts.dataDir);
+    this.migrateLegacyIdentityToLibrary();
     this.imagePromptCenter = new ImagePromptCenter({
       dataDir: opts.dataDir,
       world: 'life',
@@ -559,6 +560,181 @@ export class LifeWorld implements World {
   }
 
   private readonly recovered: 'ok' | 'bak' | 'fresh';
+  private identityMigrationWarn = '';
+
+  /**
+   * 老档 identity 形象一次性迁移到素材库人物条目（构造阶段 `library`/`promptModules` 就绪后同步执行）。
+   * - 源：已保存 life-prompt-modules.json 中自定义 identity 模块、被改过的三条 builtin identity、cfg.imageCast；
+   * - 目标：library.matchCharacter(botName) → characters/big-fish → 默认 big-fish 种子；
+   * - 一次性标记 life-identity-migration.json：存在即跳过；全部暂存 tmp 成功后再依次 rename，失败不写标记并回滚。
+   */
+  private migrateLegacyIdentityToLibrary(): void {
+    const dataDir = this.opts.dataDir;
+    const markerPath = join(dataDir, 'life-identity-migration.json');
+    if (existsSync(markerPath)) return;
+    const defaultDoc = defaultLifeModuleDocument();
+    const lockedIds = new Set<string>(LOCKED_CORE_IDS);
+    const defaultPromptById = new Map(
+      defaultDoc.modules.filter((m) => lockedIds.has(m.id)).map((m) => [m.id, m.prompt]),
+    );
+    const promptPath = this.promptModules.modulesPath;
+    let savedDoc: PromptModuleDocument | null = null;
+    if (existsSync(promptPath)) {
+      try {
+        savedDoc = this.promptModules.loadSaved();
+      } catch {
+        savedDoc = null;
+      }
+    }
+
+    const sourceParts: string[] = [];
+    if (savedDoc) {
+      for (const m of savedDoc.modules) {
+        if (m.category === 'identity' && !lockedIds.has(m.id)) {
+          const text = m.prompt.trim();
+          if (text) sourceParts.push(text);
+        } else if (lockedIds.has(m.id)) {
+          const text = m.prompt.trim();
+          const defPrompt = defaultPromptById.get(m.id) ?? '';
+          if (text && text !== defPrompt) sourceParts.push(text);
+        }
+      }
+    }
+    const cfgCast = String(this.cfg?.imageCast ?? '').trim();
+    if (cfgCast) sourceParts.push(cfgCast);
+    const sourceText = sourceParts.join('\n').trim();
+
+    const characters = this.library.list('characters', false);
+    let target: LibraryEntry | null = this.library.matchCharacter(this.opts.botName);
+    if (!target) target = characters.find((e) => e.id === 'big-fish') ?? null;
+    let targetOriginBefore: LibraryEntryOrigin | 'none' = 'none';
+    if (target) {
+      if (target.origin === 'seed' || target.origin === 'user' || target.origin === 'migration') {
+        targetOriginBefore = target.origin;
+      } else {
+        targetOriginBefore = target.appearance === SEED_CHARACTER_APPEARANCE ? 'seed' : 'user';
+      }
+    }
+    let targetEntryId = target?.id ?? '';
+    let status: 'migrated' | 'skipped_user_content' | 'no_source' = 'no_source';
+    let entryWrite: { file: string; dir: string; content: string } | null = null;
+
+    if (!sourceText) {
+      status = 'no_source';
+    } else if (!target) {
+      status = 'migrated';
+      targetEntryId = 'big-fish';
+      const dir = join(this.library.rootDir, 'characters', 'big-fish');
+      const entry = {
+        id: 'big-fish',
+        category: 'characters',
+        name: '大肥鱼',
+        aliases: ['肥鱼', '小鱼'],
+        tags: ['主角'],
+        appearance: sourceText,
+        origin: 'migration',
+        images: [],
+        updatedAt: this.now().toISOString(),
+      };
+      entryWrite = { file: join(dir, 'entry.json'), dir, content: JSON.stringify(entry, null, 2) };
+    } else if (targetOriginBefore === 'seed') {
+      status = 'migrated';
+      const dir = join(this.library.rootDir, 'characters', target.id);
+      const file = join(dir, 'entry.json');
+      let raw: Record<string, unknown> = {};
+      try {
+        raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      } catch {
+        raw = {};
+      }
+      const next = {
+        ...raw,
+        id: target.id,
+        category: 'characters',
+        name: typeof raw.name === 'string' && raw.name ? raw.name : target.name,
+        aliases: Array.isArray(raw.aliases) ? raw.aliases : target.aliases,
+        tags: Array.isArray(raw.tags) ? raw.tags : target.tags,
+        appearance: sourceText,
+        origin: 'migration',
+        images: Array.isArray(raw.images) ? raw.images : target.images,
+        updatedAt: this.now().toISOString(),
+      };
+      entryWrite = { file, dir, content: JSON.stringify(next, null, 2) };
+    } else {
+      status = 'skipped_user_content';
+    }
+
+    let promptWrite: { file: string; content: string } | null = null;
+    if (savedDoc) {
+      const kept = savedDoc.modules.filter((m) => !lockedIds.has(m.id) && m.category !== 'identity');
+      const cleanedModules = [
+        ...defaultDoc.modules
+          .filter((m) => lockedIds.has(m.id))
+          .map((m) => ({ ...m, candidates: [...m.candidates], locked: true })),
+        ...kept,
+      ];
+      const cleaned = validateLifeModuleDocument({ ...savedDoc, modules: cleanedModules });
+      promptWrite = { file: promptPath, content: JSON.stringify(cleaned, null, 2) };
+    }
+
+    const marker = {
+      version: 1,
+      status,
+      sourceHash: createHash('sha256').update(sourceText).digest('hex'),
+      sourceText: sourceText.slice(0, 4000),
+      targetEntryId,
+      targetOriginBefore,
+      migratedAtMs: this.now().getTime(),
+    };
+
+    const staged: Array<{ tmp: string; dest: string; original: string | null }> = [];
+    const cleanupTmps = () => {
+      for (const s of staged) {
+        if (existsSync(s.tmp)) {
+          try { rmSync(s.tmp, { force: true }); } catch { /* ignore */ }
+        }
+      }
+    };
+    try {
+      const addStage = (dest: string, content: string) => {
+        const original = existsSync(dest) ? readFileSync(dest, 'utf8') : null;
+        const tmp = `${dest}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 6)}`;
+        writeFileSync(tmp, content, 'utf8');
+        staged.push({ tmp, dest, original });
+      };
+      if (entryWrite) {
+        mkdirSync(entryWrite.dir, { recursive: true });
+        addStage(entryWrite.file, entryWrite.content);
+      }
+      if (promptWrite) addStage(promptWrite.file, promptWrite.content);
+      addStage(markerPath, JSON.stringify(marker, null, 2));
+
+      const committed: typeof staged = [];
+      try {
+        for (const s of staged) {
+          renameSync(s.tmp, s.dest);
+          committed.push(s);
+        }
+      } catch (e) {
+        for (const s of committed.reverse()) {
+          try {
+            if (s.original === null) {
+              if (existsSync(s.dest)) rmSync(s.dest, { force: true });
+            } else {
+              writeFileSync(s.dest, s.original, 'utf8');
+            }
+          } catch { /* best effort rollback */ }
+        }
+        throw e;
+      }
+    } catch (e) {
+      const msg = `模拟鱼生：老档身份迁移失败（不写标记、不改提示词文档与素材库，下次启动重试）：${(e as Error)?.message || String(e)}`;
+      if (this.log) this.log.warn(msg);
+      else this.identityMigrationWarn = msg;
+    } finally {
+      cleanupTmps();
+    }
+  }
 
   /*
    * 热改的两个哨兵。
@@ -2915,6 +3091,10 @@ export class LifeWorld implements World {
   async start(host: WorldHost): Promise<void> {
     this.host = host;
     this.log = host.log;
+    if (this.identityMigrationWarn) {
+      this.log?.warn(this.identityMigrationWarn);
+      this.identityMigrationWarn = '';
+    }
     this.unsubHubAuthFailure?.();
     this.unsubHubAuthFailure = onHubAuthFailure((ev: HubAuthFailureEvent) => {
       if (ev.hubUrl !== this.activeHubUrl()) return;
@@ -6308,7 +6488,6 @@ export class LifeWorld implements World {
       defaults: defaultLifeModuleDocument(),
       sceneKeys: SCENE_KEYS,
       defaultScene: this.buildLifeSceneContext(now),
-      hasJourneyModules: existsSync(join(this.opts.dataDir, 'journey-prompt-editor', 'prompt-modules.json')),
     };
   }
 
@@ -17927,16 +18106,6 @@ export class LifeWorld implements World {
       if (method === 'moduleDefaults') {
         const doc = defaultLifeModuleDocument();
         return { ok: true, document: doc, revision: lifeModuleRevision(doc) };
-      }
-      if (method === 'moduleImportIdentity') {
-        if (raw?.apply !== false && this.imagePromptSource() === 'center') return this.promptManagedRefusal();
-        const imported = this.promptModules.importIdentityFromJourney();
-        if (raw?.apply !== false) {
-          const st = this.promptModules.loadState();
-          this.promptModules.saveModules({ document: imported.document, revision: st.revision });
-          this.broadcastLife(now);
-        }
-        return { ok: true, ...imported, ...this.modulesSnapshot(now) };
       }
       if (method === 'moduleTemplate') {
         if (this.imagePromptSource() === 'center') return this.promptManagedRefusal();

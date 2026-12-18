@@ -1796,6 +1796,7 @@ function detectCityFeature(name, ingredients, note) {
 }
 
 /* ---------------- 通用组件 2：二级横向胶囊栏 ---------------- */
+const MOD_LOCKED_CORE_IDS = ['identityCore', 'anatomyCore', 'characterRenderStyle'];
 function createSubCapsules(tabs, activeId, onChange) {
   const bar = el('div', 'lf-subcaps');
   for (const tb of tabs) {
@@ -6414,8 +6415,19 @@ const panels = {
         ensureStyle(ctx.root);
 
         const modal = createViewerModal(wrap);
-        let subTab = (ctx && ctx.initialSubTab) || 'library';
-        let libSubTab = (ctx && ctx.initialLibSubTab) || 'settings';
+        const legacyLibTabAlias = (v) => v === 'rules' || v === 'refs';
+        const normalizeLibSubTab = (raw) => {
+          const v = String(raw || '').trim();
+          if (legacyLibTabAlias(v)) return 'library_rules';
+          if (v === 'library_rules' || v === 'album' || v === 'settings') return v;
+          return 'settings';
+        };
+        const initSubRaw = String((ctx && ctx.initialSubTab) || '').trim();
+        const initLibRaw = String((ctx && ctx.initialLibSubTab) || '').trim();
+        let subTab = (legacyLibTabAlias(initSubRaw) || initSubRaw === 'library_rules') ? 'library' : (initSubRaw || 'library');
+        let libSubTab = normalizeLibSubTab(
+          initLibRaw || (legacyLibTabAlias(initSubRaw) || initSubRaw === 'library_rules' ? initSubRaw : ''),
+        );
         let curCat = 'characters';
         let curOutfitSlot = 'all';
         let editingId = '';
@@ -6424,7 +6436,7 @@ const panels = {
         let lastState = null;
         let modState = null;
         let modDraftDoc = null;
-        let modCurCat = 'identity';
+        let modCurCat = 'variation';
         let modCaptureKey = '';
         let wsSubTab = 'installed';
         let wsCatFilter = 'all';
@@ -6719,20 +6731,22 @@ const panels = {
           accessory: '其他配饰',
         };
 
-        // --- 生图与素材（4 轻胶囊：生图设置 / 提示词规则 / 相册与拍照 / 四分类素材库） ---
+        // --- 生图与素材（3 轻胶囊：生图设置 / 形象衣柜与提示词 / 相册与拍照） ---
         const libCapSlot = el('div', null);
         const libSettingsSec = el('div', 'lf-subpanel');
         const libRulesSec = el('div', 'lf-subpanel');
+        libRulesSec.setAttribute('data-lib-rules-sec', '1');
         const libAlbumSec = el('div', 'lf-subpanel');
         const libRefsSec = el('div', 'lf-subpanel');
+        libRefsSec.setAttribute('data-lib-refs-sec', '1');
 
         const guideCard = el('div', 'lf-guide-box');
         guideCard.innerHTML = '<strong>生活生图与模块化提示词上手 3 步</strong>';
         const guideUl = el('ul');
         guideUl.append(
           el('li', null, '① 在「⚙️ 生图设置」启用并选定服务商或本地 ComfyUI（留空 Key 自动沿用环游 `JOURNEY_IMAGE_KEY`），同步设定自动留影频率。'),
-          el('li', null, '② 在「🗂️ 四分类素材库」录入角色与服饰单品（上衣、裤裙、鞋袜、围巾等可自由搭配），并上传 1–4 张参考图；中心模式下由发布包参考策略统一裁定携带数量。'),
-          el('li', null, '③ 在「🧩 提示词规则」编辑内置模块或接入「生图提示词中心」只读发布包，随后到「🖼️ 相册与拍照」预览提示词、手动拍照或按当前/原记录重拍。'),
+          el('li', null, '② 在「🎨 形象衣柜与提示词」上半区参考素材库录入人物与服饰单品（上衣、裤裙、鞋袜、围巾等可自由搭配），并上传 1–4 张参考图；中心模式下由发布包参考策略统一裁定携带数量。'),
+          el('li', null, '③ 在同页下半区「场景与画风提示词规则 + 提示词中心」查看固定核心只读规则或接入中心只读发布包，随后到「🖼️ 相册与拍照」预览提示词、手动拍照或按当前/原记录重拍。'),
         );
         guideCard.append(guideUl);
 
@@ -6826,15 +6840,20 @@ const panels = {
         libSettingsSec.append(guideCard, imgCard, policyCard);
 
         const ipcCard = el('div', 'lf-card v31-rule-card');
+        ipcCard.setAttribute('data-ipc-card', '1');
         const ipcCardTitle = el('h3', null, '提示词中心 IPC/1（只读预览与迁移导出）');
         ipcCard.append(ipcCardTitle);
         const ipcLockBanner = el('div', 'lf-diff-box', '🔒 当前提示词来源为外部「生图提示词中心」（center）：下方本地模块化编辑已锁定，仅可只读预览发布包或导出旧版提示词 JSON。');
         ipcLockBanner.hidden = true;
+        ipcLockBanner.setAttribute('data-ipc-lock-banner', '1');
         const ipcStatusLine = el('p', 'lf-muted', '');
         const ipcDirIn = document.createElement('input'); ipcDirIn.className = 'lf-input'; ipcDirIn.placeholder = '中心预览补充描述（direction，可选）';
         const ipcPrevBtn = el('button', 'lf-btn sm primary', '只读预览中心提示词'); ipcPrevBtn.type = 'button';
+        ipcPrevBtn.setAttribute('data-ipc-preview-btn', '1');
         const ipcExpBtn = el('button', 'lf-btn sm', '导出旧版提示词 JSON'); ipcExpBtn.type = 'button';
+        ipcExpBtn.setAttribute('data-ipc-export-btn', '1');
         const ipcCopyBtn = el('button', 'lf-btn sm', '复制导出 JSON'); ipcCopyBtn.type = 'button';
+        ipcCopyBtn.setAttribute('data-ipc-copy-btn', '1');
         ipcCopyBtn.hidden = true;
         const ipcMsg = el('span', 'lf-muted', '');
         const ipcOutPre = el('pre', 'lf-preview-pre'); ipcOutPre.hidden = true;
@@ -6851,10 +6870,10 @@ const panels = {
         for (const [v, lab] of [['modules', '模块化'], ['combined', '经典组合（旧版兼容）']]) {
           const o = document.createElement('option'); o.value = v; o.textContent = lab; modStrat.append(o);
         }
-        const modImportBtn = el('button', 'lf-btn sm', '从环游世界导入身份模块'); modImportBtn.type = 'button';
         const modTopRow = el('div', 'lf-form-row');
-        modTopRow.append(modEnabled, el('span', null, '启用模块化'), modStrat, modImportBtn);
+        modTopRow.append(modEnabled, el('span', null, '启用模块化'), modStrat);
         const modDraftBox = el('div', 'lf-diff-box'); modDraftBox.hidden = true;
+        const modLockedCoreBox = el('div', 'lf-mod-locked-cores');
         const modCatBar = el('div', 'lf-tabs');
         const modListBox = el('div', null);
         const modDirIn = document.createElement('input'); modDirIn.className = 'lf-input'; modDirIn.placeholder = '预览场景补充描述';
@@ -6865,8 +6884,8 @@ const panels = {
         const modPre = el('pre', 'lf-preview-pre'); modPre.hidden = true;
         const modActRow = el('div', 'lf-form-row');
         modActRow.append(modDirIn, modPreviewBtn, modSaveBtn, modResetBtn, modMsg);
-        modCard.append(modTopRow, modDraftBox, modCatBar, modListBox, modActRow, modPre);
-        libRulesSec.append(ipcCard, modCard);
+        modCard.append(modTopRow, modDraftBox, modLockedCoreBox, modCatBar, modListBox, modActRow, modPre);
+        libRulesSec.append(el('p', 'lf-sec', '场景与画风提示词规则 + 提示词中心'), ipcCard, modCard);
 
         const albumCard = el('div', 'lf-card');
         albumCard.append(el('h3', null, '独立生活相册与手动拍照'));
@@ -6898,7 +6917,7 @@ const panels = {
         libAlbumSec.append(albumCard);
 
         const refCard = el('div', 'lf-card');
-        refCard.append(el('h3', null, '四分类参考素材库（服饰支持分部位自由搭配 · 可上传参考图）'));
+        refCard.append(el('h3', null, '参考素材库（人物 / 服饰 / 场景 / 道具 · 服饰支持分部位自由搭配 · 可上传参考图）'));
         const tabsBar = el('div', 'lf-tabs');
         const slotBar = el('div', 'lf-tabs');
         slotBar.hidden = true;
@@ -6940,7 +6959,7 @@ const panels = {
         formFold.append(formSum, formBody);
         refCard.append(tabsBar, slotBar, refGrid, formFold);
         libRefsSec.append(refCard);
-        libSec.append(libCapSlot, libSettingsSec, libRulesSec, libAlbumSec, libRefsSec);
+        libSec.append(libCapSlot, libSettingsSec, libRefsSec, libRulesSec, libAlbumSec);
 
         const renderPreviewUrls = (urls) => {
           previewBox.innerHTML = '';
@@ -7016,12 +7035,28 @@ const panels = {
           modEnabled.disabled = isCenter;
           modStrat.value = modDraftDoc.strategy || 'modules';
           modStrat.disabled = isCenter;
-          modImportBtn.disabled = isCenter || !modState.hasJourneyModules;
           modPreviewBtn.disabled = isCenter;
           modSaveBtn.disabled = isCenter;
           modResetBtn.disabled = isCenter;
           modDirIn.disabled = isCenter;
-          const MOD_CATS = { identity: '核心身份', variation: '场景变化', presentation: '画面构图', quality: '画质细节' };
+          if (modCurCat === 'identity') modCurCat = 'variation';
+          const MOD_CATS = { variation: '场景变化', presentation: '画面构图', quality: '画质细节' };
+          modLockedCoreBox.innerHTML = '';
+          modLockedCoreBox.append(el('h4', null, '固定核心规则（只读 · 不可修改）'));
+          const defaultsMods = Array.isArray(modState.defaults?.modules) ? modState.defaults.modules : [];
+          for (const id of MOD_LOCKED_CORE_IDS) {
+            const def = defaultsMods.find((m) => m.id === id)
+              || (modDraftDoc.modules || []).find((m) => m.id === id)
+              || { id, name: id, prompt: '' };
+            const coreCard = el('div', 'lf-mod-card lf-locked-core');
+            coreCard.setAttribute('data-locked-core', id);
+            coreCard.append(
+              el('strong', null, `${def.name}（固定核心 · 只读）`),
+              el('span', 'lf-muted', ` ${id}`),
+              el('pre', 'lf-preview-pre', def.prompt || ''),
+            );
+            modLockedCoreBox.append(coreCard);
+          }
           modDraftBox.innerHTML = '';
           const pend = modState.pending && modState.pending.base === modState.reviewRevision ? modState.pending : null;
           modDraftBox.hidden = !pend;
@@ -7064,7 +7099,7 @@ const panels = {
             modCatBar.append(b);
           }
           modListBox.innerHTML = '';
-          for (const m of (modDraftDoc.modules || []).filter((x) => x.category === modCurCat)) {
+          for (const m of (modDraftDoc.modules || []).filter((x) => x.category === modCurCat && !x.locked && x.category !== 'identity')) {
             const mc = el('div', 'lf-mod-card');
             const top = el('div', 'lf-form-row');
             const chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = Boolean(m.enabled); chk.disabled = isCenter;
@@ -7180,17 +7215,18 @@ const panels = {
           prefsSec.hidden = subTab !== 'prefs';
 
           libCapSlot.innerHTML = '';
-          libCapSlot.append(createSubCapsules([
+          const libCapsBar = createSubCapsules([
             { id: 'settings', label: '⚙️ 生图设置' },
-            { id: 'rules', label: '🧩 提示词规则' },
+            { id: 'library_rules', label: '🎨 形象衣柜与提示词' },
             { id: 'album', label: '🖼️ 相册与拍照' },
-            { id: 'refs', label: '🗂️ 四分类素材库' },
-          ], libSubTab, (next) => { libSubTab = next; render(lastState); }));
+          ], libSubTab, (next) => { libSubTab = normalizeLibSubTab(next); render(lastState); });
+          libCapsBar.setAttribute('data-lib-tabs', '1');
+          libCapSlot.append(libCapsBar);
 
           libSettingsSec.hidden = libSubTab !== 'settings';
-          libRulesSec.hidden = libSubTab !== 'rules';
+          libRefsSec.hidden = libSubTab !== 'library_rules';
+          libRulesSec.hidden = libSubTab !== 'library_rules';
           libAlbumSec.hidden = libSubTab !== 'album';
-          libRefsSec.hidden = libSubTab !== 'refs';
 
           // 同步生图与素材
           if (st.imageConfig) {
@@ -7230,7 +7266,7 @@ const panels = {
               icComfyProbeLine.textContent = '';
             }
             ipcStatusLine.textContent = `当前提示词来源：${ic.promptSource === 'center' ? '外部中心 (center)' : '内置 (builtin)'} · ${stateTxt} · ${negCapText} · ${refCapText}`;
-            ipcPrevBtn.textContent = ic.promptSource === 'center' ? '只读预览中心提示词' : '试预览中心发布包';
+            ipcPrevBtn.textContent = ic.promptSource === 'center' ? '只读预览中心提示词' : '只读预览中心提示词（试预览发布包）';
           }
           if (st.settings) {
             polSel.value = st.settings.policy || 'milestone';
@@ -7720,15 +7756,6 @@ const panels = {
         });
         modEnabled.addEventListener('change', () => { if (modDraftDoc) modDraftDoc.enabled = modEnabled.checked; modCaptureKey = ''; });
         modStrat.addEventListener('change', () => { if (modDraftDoc) modDraftDoc.strategy = modStrat.value; modCaptureKey = ''; });
-        modImportBtn.addEventListener('click', () => {
-          ctx.invoke('moduleImportIdentity', [{ apply: true }]).then((nr) => {
-            if (nr && nr.ok === false) {
-              modMsg.textContent = (nr.error && nr.error.message) || nr.reason || '导入失败';
-              return;
-            }
-            modState = nr; modDraftDoc = null; modMsg.textContent = '已导入 ✓'; renderModules();
-          }).catch((e) => { modMsg.textContent = (e && e.message) || '导入失败'; });
-        });
         modSaveBtn.addEventListener('click', () => {
           ctx.invoke('moduleSave', [{ document: modDraftDoc, revision: modState.revision }]).then((nr) => {
             if (nr && nr.ok === false) {

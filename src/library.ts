@@ -96,6 +96,11 @@ export function normalizeOutfitSlot(raw: unknown): OutfitSlot | undefined {
   return OUTFIT_SLOTS.includes(s) ? s : undefined;
 }
 
+export type LibraryEntryOrigin = 'seed' | 'user' | 'migration';
+
+/** 内置种子角色大肥鱼默认占位外观；用于区分无 origin 历史条目的 seed 占位与用户内容。 */
+export const SEED_CHARACTER_APPEARANCE = '蓝白配色的可爱二次元少女大肥鱼，眼神灵动，带着标志性鱼尾发饰';
+
 export interface LibraryEntry {
   id: string;
   category: LibraryCategory;
@@ -105,6 +110,8 @@ export interface LibraryEntry {
   aliases: string[];
   tags: string[];
   appearance: string;
+  /** 条目来源：seed 占位 / 用户保存 / 老档身份迁移；无此字段的历史条目按 seed 常量区分。 */
+  origin?: LibraryEntryOrigin;
   images: string[];
   imagePreviews?: string[];
   updatedAt: string;
@@ -255,7 +262,7 @@ export class ImageLibrary {
         name: '大肥鱼',
         aliases: ['肥鱼', '小鱼'],
         tags: ['主角'],
-        appearance: '蓝白配色的可爱二次元少女大肥鱼，眼神灵动，带着标志性鱼尾发饰',
+        appearance: SEED_CHARACTER_APPEARANCE,
       },
       {
         category: 'outfits',
@@ -343,6 +350,7 @@ export class ImageLibrary {
         aliases: s.aliases,
         tags: s.tags,
         appearance: s.appearance,
+        origin: 'seed',
         images: [],
         updatedAt: nowIso,
       };
@@ -364,6 +372,9 @@ export class ImageLibrary {
         ? raw.images.filter((x: unknown) => typeof x === 'string' && !x.includes('..') && existsSync(join(dir, x)))
         : [];
       const slot = category === 'outfits' ? normalizeOutfitSlot(raw.slot) : undefined;
+      const origin = raw.origin === 'seed' || raw.origin === 'user' || raw.origin === 'migration'
+        ? raw.origin as LibraryEntryOrigin
+        : undefined;
       const entry: LibraryEntry = {
         id: String(raw.id || id),
         category,
@@ -372,6 +383,7 @@ export class ImageLibrary {
         aliases: Array.isArray(raw.aliases) ? raw.aliases.map(String) : [],
         tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
         appearance: String(raw.appearance || ''),
+        ...(origin ? { origin } : {}),
         images,
         updatedAt: String(raw.updatedAt || ''),
       };
@@ -677,6 +689,7 @@ export class ImageLibrary {
       aliases: normList(input.aliases),
       tags: normList(input.tags),
       appearance: String(input.appearance || '').trim(),
+      origin: 'user',
       images: savedImages,
       updatedAt: new Date().toISOString(),
     };
