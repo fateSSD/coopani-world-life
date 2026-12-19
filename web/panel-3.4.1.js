@@ -7917,6 +7917,8 @@ const panels = {
         let loadedMessages = [];
         let mailBusy = false;
         let mailNewestFirst = true;
+        let mailActionError = '';
+        let mailMsgError = '';
         let alive = true;
 
         const headerSlot = el('div', null);
@@ -7943,17 +7945,30 @@ const panels = {
         const openConv = (cid) => {
           if (!cid) return;
           selectedConvId = cid;
+          mailMsgError = '';
           render(lastSnap);
           ctx.invoke('mailMessages', [{ conversationId: cid }]).then((res) => {
             if (!alive || selectedConvId !== cid) return;
-            loadedMessages = (res && Array.isArray(res.messages)) ? sortMailMessages(res.messages) : [];
+            if (res && res.ok === false) {
+              mailMsgError = res.reason || '读取消息失败';
+              loadedMessages = [];
+            } else {
+              mailMsgError = '';
+              loadedMessages = (res && Array.isArray(res.messages)) ? sortMailMessages(res.messages) : [];
+            }
             render(lastSnap);
-          }).catch(() => {});
+          }).catch((e) => {
+            if (!alive || selectedConvId !== cid) return;
+            mailMsgError = (e && e.message) ? e.message : '读取消息失败';
+            loadedMessages = [];
+            render(lastSnap);
+          });
         };
 
         let pulseMail = () => {};
         const render = (d) => {
           if (!alive || !d) return;
+          if (typeof document === 'undefined') { alive = false; return; }
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -7965,6 +7980,11 @@ const panels = {
           const hub = d.hub || {};
           const convs = Array.isArray(hub.conversations) ? hub.conversations : [];
           const unreadCnt = Number(hub.unreadMail || 0);
+          const mailErr = mailActionError || hub.mailError || '';
+          const mailUpdatedAtMs = Number(hub.mailUpdatedAt || 0) || 0;
+          const mailUpdatedAtTxt = mailUpdatedAtMs > 0 && Number.isFinite(Date.parse(new Date(mailUpdatedAtMs).toISOString()))
+            ? fmtLocal(new Date(mailUpdatedAtMs).toISOString(), 'mdhm')
+            : '';
           mHead.append(el('h3', null, `📬 Hub 同城街坊与鱼间信箱${unreadCnt > 0 ? `（未读 ${unreadCnt}）` : ''}`));
           if (hub.enabled) {
             const rfBtn = el('button', 'lf-btn sm', mailBusy ? '刷新中…' : '刷新信箱');
@@ -7972,11 +7992,23 @@ const panels = {
             rfBtn.disabled = mailBusy;
             rfBtn.addEventListener('click', () => {
               mailBusy = true;
+              mailActionError = '';
               render(lastSnap);
               ctx.invoke('mailRefresh').then((nextData) => {
-                render(nextData);
-                if (selectedConvId) openConv(selectedConvId);
-              }).catch(() => {}).finally(() => { mailBusy = false; render(lastSnap); });
+                if (!alive) return;
+                mailBusy = false;
+                if (nextData) {
+                  render(nextData);
+                  if (selectedConvId) openConv(selectedConvId);
+                } else {
+                  render(lastSnap);
+                }
+              }).catch((e) => {
+                if (!alive) return;
+                mailBusy = false;
+                mailActionError = (e && e.message) ? e.message : '刷新失败';
+                render(lastSnap);
+              });
             });
             mHead.append(rfBtn);
           }
@@ -8026,6 +8058,17 @@ const panels = {
             errBox.append(el('div', null, hub.authError));
             mailCard.append(errBox);
           }
+          if (mailErr) {
+            const errBox = el('div', 'lf-alert');
+            errBox.append(el('div', 't', '信箱刷新失败'));
+            errBox.append(el('div', null, mailErr));
+            if (convs.length || mailUpdatedAtMs > 0) {
+              errBox.append(el('div', 'lf-muted', `当前显示的是上次缓存${mailUpdatedAtTxt ? `（上次成功更新：${mailUpdatedAtTxt}）` : ''}，不代表当前最新信箱。`));
+            } else {
+              errBox.append(el('div', 'lf-muted', '信箱这次没刷新出来，不代表信箱为空；请稍后点「刷新信箱」重试。'));
+            }
+            mailCard.append(errBox);
+          }
 
           const resList = (hub.residents || []).filter((r) => r.petId !== myPetId);
           if (resList.length) {
@@ -8038,7 +8081,13 @@ const panels = {
           }
 
           if (!convs.length) {
-            mailCard.append(el('p', 'lf-muted', '鱼间信箱里暂时还没有对话。在聊天里对她说「看看城里有哪些街坊 / 给 XX 寄封信」即可由她主动联络。'));
+            if (mailErr) {
+              mailCard.append(el('p', 'lf-muted', mailUpdatedAtMs > 0
+                ? `上次成功更新（${mailUpdatedAtTxt}）时信箱里没有对话；这次刷新失败，暂时看不到最新对话列表。`
+                : '信箱这次没有刷新成功，暂时看不到对话列表，不代表信箱为空。'));
+            } else {
+              mailCard.append(el('p', 'lf-muted', '鱼间信箱里暂时还没有对话。在聊天里对她说「看看城里有哪些街坊 / 给 XX 寄封信」即可由她主动联络。'));
+            }
             mailCard.append(el('p', 'lf-note-line', '只读信箱：写信、回信或拉黑请在聊天里对她说，由她自主判断联络。'));
             return;
           }
@@ -8047,12 +8096,23 @@ const panels = {
             const firstCid = convs[0].id || convs[0].conversationId;
             if (firstCid && selectedConvId !== firstCid) {
               selectedConvId = firstCid;
+              mailMsgError = '';
               ctx.invoke('mailMessages', [{ conversationId: firstCid }]).then((res) => {
-                if (selectedConvId === firstCid) {
+                if (!alive || selectedConvId !== firstCid) return;
+                if (res && res.ok === false) {
+                  mailMsgError = res.reason || '读取消息失败';
+                  loadedMessages = [];
+                } else {
+                  mailMsgError = '';
                   loadedMessages = (res && Array.isArray(res.messages)) ? sortMailMessages(res.messages) : [];
-                  render(lastSnap);
                 }
-              }).catch(() => {});
+                render(lastSnap);
+              }).catch((e) => {
+                if (!alive || selectedConvId !== firstCid) return;
+                mailMsgError = (e && e.message) ? e.message : '读取消息失败';
+                loadedMessages = [];
+                render(lastSnap);
+              });
             }
           }
 
@@ -8102,14 +8162,23 @@ const panels = {
               mkBtn.disabled = true;
               ctx.invoke('mailMarkRead', [{ conversationId: selectedConvId }]).then((s) => {
                 mkBtn.disabled = false;
-                if (alive) render(s);
-              }).catch(() => { mkBtn.disabled = false; });
+                if (!alive) return;
+                mailMsgError = (s && s.ok === false) ? (s.reason || '标记已读失败') : '';
+                render(s);
+              }).catch((e) => {
+                mkBtn.disabled = false;
+                if (!alive) return;
+                mailMsgError = (e && e.message) ? e.message : '标记已读失败';
+                render(lastSnap);
+              });
             });
             tActions.append(mkBtn);
           }
           tTop.append(tActions);
           threadCol.append(tTop);
-          if (!loadedMessages.length) {
+          if (mailMsgError) {
+            msgBox.append(el('p', 'lf-muted', `信件操作失败：${mailMsgError}`));
+          } else if (!loadedMessages.length) {
             msgBox.append(el('p', 'lf-muted', selectedConvId ? '正在读取消息或暂无更多往来信件。' : '请从左侧选择一位街坊查看通信记录。'));
           } else {
             const displayMsgs = mailNewestFirst ? [...loadedMessages].reverse() : loadedMessages;
@@ -8129,7 +8198,15 @@ const panels = {
         };
 
         pulseMail = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
+          ctx.invoke('snapshot').then((s) => {
+            if (!alive) return;
+            mailActionError = '';
+            render(s);
+          }).catch((e) => {
+            if (!alive) return;
+            mailActionError = (e && e.message) ? e.message : '刷新失败';
+            render(lastSnap);
+          });
         });
 
         await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
@@ -8141,7 +8218,15 @@ const panels = {
             if (!alive) return;
             ctx.timeout(() => {
               if (!alive) return;
-              ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {}).finally(loop);
+              ctx.invoke('snapshot').then((s) => {
+                if (!alive) return;
+                mailActionError = '';
+                render(s);
+              }).catch((e) => {
+                if (!alive) return;
+                mailActionError = (e && e.message) ? e.message : '刷新失败';
+                render(lastSnap);
+              }).finally(loop);
             }, 30_000);
           };
           loop();

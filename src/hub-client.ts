@@ -46,6 +46,52 @@ export interface HubRequestResult<T> {
   errorCode?: string;
   errorMessage?: string;
   retryAfter?: number;
+  /** 实际发起的 HTTP 尝试次数（含首次；仅只读 GET 可能 >1）。 */
+  attempts?: number;
+}
+
+export interface HubRequestRetryOptions {
+  /** 仅 GET/HEAD 幂等只读请求生效：额外重试次数（默认 0）。 */
+  retries?: number;
+  /** `true` 等价于 retries=1（仍仅 GET/HEAD 生效）。 */
+  retry?: boolean;
+  /** 退避基数（毫秒，带指数与 0.75–1.25 抖动；默认 250）。 */
+  retryDelayMs?: number;
+  /** 整次调用（含重试与等待）的总时长上限；未给时由单次 timeout×尝试数自然有界。 */
+  totalTimeoutMs?: number;
+  /** 外部取消信号（状态清理/组件卸载时中止在途与重试等待）。 */
+  signal?: AbortSignal;
+}
+
+/**
+ * 信箱只读接口的默认超时与重试策略（单位 ms）。
+ *
+ * 观测依据（2026-12-19）：Hub 正常返回约 0.5–1.4s，偶发响应波动会超过旧值 4s/10s。
+ * - 轻量列表（会话/关系/旅伴）：4s → 8s；
+ * - 大列表/增量（街坊名录/消息/收件箱同步）：10s → 15s；
+ * - 只读幂等请求额外重试 1 次（仅超时/网络错误/5xx），总预算为单次超时 + 2s：
+ *   快速 5xx/网络失败可立即二次尝试，而挂起超时最多再多等 2s，不会 18s 连环拖死。
+ */
+export const HUB_MAIL_READ_TIMEOUTS = {
+  conversations: 8_000,
+  relations: 8_000,
+  companions: 8_000,
+  residents: 15_000,
+  messages: 15_000,
+  inboxSync: 15_000,
+} as const;
+export const HUB_READ_RETRY_COUNT = 1;
+export const HUB_RETRY_BASE_DELAY_MS = 250;
+export const HUB_RETRY_MAX_DELAY_MS = 1_000;
+export const HUB_RETRY_EXTRA_BUDGET_MS = 2_000;
+
+/** 只读请求的重试选项：总等待有界（单次超时 + 4s 追加预算）。 */
+export function hubReadRetryOpts(timeoutMs: number): HubRequestRetryOptions {
+  return {
+    retries: HUB_READ_RETRY_COUNT,
+    retryDelayMs: HUB_RETRY_BASE_DELAY_MS,
+    totalTimeoutMs: timeoutMs + HUB_RETRY_EXTRA_BUDGET_MS,
+  };
 }
 
 export interface HubAuthFailureEvent {
@@ -294,7 +340,30 @@ export function probeLegacyUid(dataDir: string): string | undefined {
   return undefined;
 }
 
-/** 统一 Hub HTTP 请求封装（Bearer 鉴权 + 超时控制 + 错误码提取）。 */
+function hubRetryDelay(attemptIndex: number, baseDelayMs: number): number {
+  const exp = baseDelayMs * (2 ** Math.max(0, attemptIndex - 1));
+  const jittered = exp * (0.75 + Math.random() * 0.5);
+  return Math.min(HUB_RETRY_MAX_DELAY_MS, Math.max(0, Math.round(jittered)));
+}
+
+function hubSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** 统一 Hub HTTP 请求封装（Bearer 鉴权 + 超时控制 + 错误码提取 + 只读幂等请求有限重试）。 */
 export async function hubRequest<T = any>(
   hubUrl: string,
   path: string,
@@ -304,14 +373,24 @@ export async function hubRequest<T = any>(
     headers?: Record<string, string>;
     body?: unknown;
     timeoutMs?: number;
-  } = {},
+  } & HubRequestRetryOptions = {},
 ): Promise<HubRequestResult<T>> {
   const root = normHubUrl(hubUrl);
   if (!root) {
-    return { ok: false, status: 0, errorCode: 'NO_HUB_URL', errorMessage: '未配置 Hub v1 服务地址' };
+    return { ok: false, status: 0, errorCode: 'NO_HUB_URL', errorMessage: '未配置 Hub v1 服务地址', attempts: 0 };
   }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 8000);
+  const method = (opts.method ?? (opts.body !== undefined ? 'POST' : 'GET')).toUpperCase();
+  const readIdempotent = (method === 'GET' || method === 'HEAD') && opts.body === undefined;
+  const requestedRetries = opts.retries !== undefined
+    ? opts.retries
+    : (opts.retry ? 1 : 0);
+  const maxAttempts = readIdempotent ? 1 + Math.max(0, Math.floor(Number(requestedRetries) || 0)) : 1;
+  const timeoutMs = Math.max(1, Number(opts.timeoutMs ?? 8000) || 8000);
+  const retryBaseMs = Math.max(0, Number(opts.retryDelayMs ?? HUB_RETRY_BASE_DELAY_MS) || 0);
+  const totalCapMs = opts.totalTimeoutMs !== undefined && opts.totalTimeoutMs > 0
+    ? Number(opts.totalTimeoutMs)
+    : undefined;
+  const startedAt = Date.now();
   const headers: Record<string, string> = {
     accept: 'application/json',
     ...(opts.headers ?? {}),
@@ -324,62 +403,110 @@ export async function hubRequest<T = any>(
     headers['content-type'] = 'application/json';
     rawBody = JSON.stringify(opts.body);
   }
-  try {
-    const res = await fetch(`${root}${path}`, {
-      method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
-      headers,
-      body: rawBody,
-      cache: 'no-store',
-      signal: ctrl.signal,
-    });
-    const etag = res.headers.get('etag') ?? undefined;
-    const retryAfterRaw = res.headers.get('retry-after');
-    const retryAfter = retryAfterRaw && Number.isFinite(Number(retryAfterRaw)) ? Number(retryAfterRaw) : undefined;
-    if (res.status === 304) {
-      return { ok: true, status: 304, notModified: true, etag };
-    }
-    const json: any = await res.json().catch(() => null);
-    if (!res.ok || !json || json.ok === false) {
-      const errCode = typeof json?.error?.code === 'string' ? json.error.code : `HTTP_${res.status}`;
-      const errMsg = typeof json?.error?.message === 'string' ? json.error.message : `Hub 返回 HTTP ${res.status}`;
-      if (
-        opts.token
-        && (res.status === 401 || (res.status === 403 && (errCode === 'ACCOUNT_BANNED' || errCode === 'RENAME_REQUIRED')))
-      ) {
-        notifyAuthFailure({
-          hubUrl: root,
-          token: opts.token,
-          status: res.status,
-          code: errCode,
-          message: errMsg,
-        });
+
+  const abortedResult = (attempts: number): HubRequestResult<T> => ({
+    ok: false,
+    status: 0,
+    errorCode: 'ABORTED',
+    errorMessage: 'Hub v1 请求已取消',
+    attempts,
+  });
+
+  let lastResult: HubRequestResult<T> | null = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (opts.signal?.aborted) return abortedResult(attempt - 1);
+    const elapsedBefore = Date.now() - startedAt;
+    const remainingTotal = totalCapMs !== undefined ? totalCapMs - elapsedBefore : Number.POSITIVE_INFINITY;
+    if (remainingTotal <= 0) break;
+    const attemptTimeoutMs = Math.max(1, Math.min(timeoutMs, remainingTotal));
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), attemptTimeoutMs);
+    const onExternalAbort = opts.signal ? () => ctrl.abort() : null;
+    if (onExternalAbort) opts.signal!.addEventListener('abort', onExternalAbort, { once: true });
+    let result: HubRequestResult<T>;
+    try {
+      const res = await fetch(`${root}${path}`, {
+        method,
+        headers,
+        body: rawBody,
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      const etag = res.headers.get('etag') ?? undefined;
+      const retryAfterRaw = res.headers.get('retry-after');
+      const retryAfter = retryAfterRaw && Number.isFinite(Number(retryAfterRaw)) ? Number(retryAfterRaw) : undefined;
+      if (res.status === 304) {
+        result = { ok: true, status: 304, notModified: true, etag, attempts: attempt };
+      } else {
+        const json: any = await res.json().catch(() => null);
+        if (!res.ok || !json || json.ok === false) {
+          const errCode = typeof json?.error?.code === 'string' ? json.error.code : `HTTP_${res.status}`;
+          const errMsg = typeof json?.error?.message === 'string' ? json.error.message : `Hub 返回 HTTP ${res.status}`;
+          if (
+            opts.token
+            && (res.status === 401 || (res.status === 403 && (errCode === 'ACCOUNT_BANNED' || errCode === 'RENAME_REQUIRED')))
+          ) {
+            notifyAuthFailure({
+              hubUrl: root,
+              token: opts.token,
+              status: res.status,
+              code: errCode,
+              message: errMsg,
+            });
+          }
+          result = {
+            ok: false,
+            status: res.status,
+            etag,
+            errorCode: errCode,
+            errorMessage: errMsg,
+            ...(retryAfter !== undefined ? { retryAfter } : {}),
+            attempts: attempt,
+          };
+        } else {
+          result = {
+            ok: true,
+            status: res.status,
+            etag,
+            data: (json.data ?? json) as T,
+            attempts: attempt,
+          };
+        }
       }
-      return {
+    } catch (e) {
+      const externallyAborted = Boolean(opts.signal?.aborted);
+      const isAbort = (e as Error)?.name === 'AbortError';
+      result = {
         ok: false,
-        status: res.status,
-        etag,
-        errorCode: errCode,
-        errorMessage: errMsg,
-        ...(retryAfter !== undefined ? { retryAfter } : {}),
+        status: 0,
+        errorCode: externallyAborted ? 'ABORTED' : (isAbort ? 'TIMEOUT' : 'NETWORK_ERROR'),
+        errorMessage: externallyAborted
+          ? 'Hub v1 请求已取消'
+          : (isAbort ? 'Hub v1 连接超时' : ((e as Error)?.message || 'Hub v1 网络不可达')),
+        attempts: attempt,
       };
+    } finally {
+      clearTimeout(timer);
+      if (onExternalAbort) opts.signal!.removeEventListener('abort', onExternalAbort);
     }
-    return {
-      ok: true,
-      status: res.status,
-      etag,
-      data: (json.data ?? json) as T,
-    };
-  } catch (e) {
-    const isAbort = (e as Error)?.name === 'AbortError';
-    return {
-      ok: false,
-      status: 0,
-      errorCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
-      errorMessage: isAbort ? 'Hub v1 连接超时' : ((e as Error)?.message || 'Hub v1 网络不可达'),
-    };
-  } finally {
-    clearTimeout(timer);
+    lastResult = result;
+
+    const retryable = !result.ok
+      && result.errorCode !== 'ABORTED'
+      && result.errorCode !== 'NO_HUB_URL'
+      && (result.status === 0 || result.status >= 500);
+    if (!retryable || attempt >= maxAttempts) return result;
+    if (opts.signal?.aborted) return abortedResult(attempt);
+
+    const delay = hubRetryDelay(attempt, retryBaseMs);
+    const elapsedNow = Date.now() - startedAt;
+    const remainingNow = totalCapMs !== undefined ? totalCapMs - elapsedNow : Number.POSITIVE_INFINITY;
+    if (delay >= remainingNow) return result;
+    await hubSleep(delay, opts.signal);
+    if (opts.signal?.aborted) return abortedResult(attempt);
   }
+  return lastResult ?? abortedResult(0);
 }
 
 const HUB_AUTH_LOCK_FILENAME = 'coopanion-hub-auth.lock';
@@ -765,19 +892,42 @@ export async function hubGetResidents(
   hubUrl: string,
   token: string,
   townId: string,
-  opts: { street?: string; limit?: number; timeoutMs?: number } = {},
-): Promise<{ ok: boolean; residents: HubResident[]; reason?: string }> {
+  opts: {
+    street?: string;
+    limit?: number;
+    timeoutMs?: number;
+    retries?: number;
+    retryDelayMs?: number;
+    totalTimeoutMs?: number;
+  } = {},
+): Promise<{ ok: boolean; residents: HubResident[]; reason?: string; errorCode?: string; attempts?: number }> {
   const q = new URLSearchParams();
   if (opts.street) q.set('street', opts.street);
   if (opts.limit) q.set('limit', String(opts.limit));
   const qs = q.toString();
+  const timeoutMs = opts.timeoutMs ?? HUB_MAIL_READ_TIMEOUTS.residents;
+  const retry = hubReadRetryOpts(timeoutMs);
   const res = await hubRequest<{ residents: HubResident[] }>(
     hubUrl,
     `/v1/towns/${encodeURIComponent(townId)}/residents${qs ? `?${qs}` : ''}`,
-    { token, timeoutMs: opts.timeoutMs ?? 10_000 },
+    {
+      token,
+      timeoutMs,
+      retries: opts.retries ?? retry.retries,
+      retryDelayMs: opts.retryDelayMs ?? retry.retryDelayMs,
+      totalTimeoutMs: opts.totalTimeoutMs ?? retry.totalTimeoutMs,
+    },
   );
-  if (!res.ok || !res.data) return { ok: false, residents: [], reason: res.errorMessage };
-  return { ok: true, residents: Array.isArray(res.data.residents) ? res.data.residents : [] };
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      residents: [],
+      reason: res.errorMessage,
+      errorCode: res.errorCode,
+      attempts: res.attempts,
+    };
+  }
+  return { ok: true, residents: Array.isArray(res.data.residents) ? res.data.residents : [], attempts: res.attempts };
 }
 
 export async function hubPutExtProfile(
@@ -1666,25 +1816,56 @@ export async function hubCancelErrand(
 export async function hubSyncInbox(
   hubUrl: string,
   token: string,
-  opts: { sourceExt?: string; afterId?: number; limit?: number; timeoutMs?: number } = {},
-): Promise<{ ok: boolean; events: HubInboxEvent[]; nextAfterId: number; reason?: string }> {
+  opts: {
+    sourceExt?: string;
+    afterId?: number;
+    limit?: number;
+    timeoutMs?: number;
+    retries?: number;
+    retryDelayMs?: number;
+    totalTimeoutMs?: number;
+  } = {},
+): Promise<{
+  ok: boolean;
+  events: HubInboxEvent[];
+  nextAfterId: number;
+  reason?: string;
+  errorCode?: string;
+  attempts?: number;
+}> {
   const q = new URLSearchParams({
     source_ext: opts.sourceExt ?? 'life,core',
     after_id: String(Math.max(0, opts.afterId ?? 0)),
     limit: String(opts.limit ?? 50),
   });
+  const timeoutMs = opts.timeoutMs ?? HUB_MAIL_READ_TIMEOUTS.inboxSync;
+  const retry = hubReadRetryOpts(timeoutMs);
   const res = await hubRequest<{ events: HubInboxEvent[]; nextAfterId: number }>(
     hubUrl,
     `/v1/inbox/sync?${q.toString()}`,
-    { token, timeoutMs: opts.timeoutMs ?? 10_000 },
+    {
+      token,
+      timeoutMs,
+      retries: opts.retries ?? retry.retries,
+      retryDelayMs: opts.retryDelayMs ?? retry.retryDelayMs,
+      totalTimeoutMs: opts.totalTimeoutMs ?? retry.totalTimeoutMs,
+    },
   );
   if (!res.ok || !res.data) {
-    return { ok: false, events: [], nextAfterId: opts.afterId ?? 0, reason: res.errorMessage };
+    return {
+      ok: false,
+      events: [],
+      nextAfterId: opts.afterId ?? 0,
+      reason: res.errorMessage,
+      errorCode: res.errorCode,
+      attempts: res.attempts,
+    };
   }
   return {
     ok: true,
     events: Array.isArray(res.data.events) ? res.data.events : [],
     nextAfterId: Number(res.data.nextAfterId ?? opts.afterId ?? 0) || 0,
+    attempts: res.attempts,
   };
 }
 
@@ -1708,11 +1889,37 @@ export async function hubAckInbox(
 export async function hubListRelations(
   hubUrl: string,
   token: string,
-  timeoutMs = 4000,
-): Promise<{ ok: boolean; relations: HubRelation[]; reason?: string }> {
-  const res = await hubRequest<{ relations: HubRelation[] }>(hubUrl, '/v1/social/relations', { token, timeoutMs });
-  if (!res.ok || !res.data) return { ok: false, relations: [], reason: res.errorMessage };
-  return { ok: true, relations: Array.isArray(res.data.relations) ? res.data.relations : [] };
+  timeoutMs = HUB_MAIL_READ_TIMEOUTS.relations,
+  opts: { retries?: number; retryDelayMs?: number; totalTimeoutMs?: number } = {},
+): Promise<{
+  ok: boolean;
+  relations: HubRelation[];
+  reason?: string;
+  errorCode?: string;
+  attempts?: number;
+}> {
+  const retry = hubReadRetryOpts(timeoutMs);
+  const res = await hubRequest<{ relations: HubRelation[] }>(hubUrl, '/v1/social/relations', {
+    token,
+    timeoutMs,
+    retries: opts.retries ?? retry.retries,
+    retryDelayMs: opts.retryDelayMs ?? retry.retryDelayMs,
+    totalTimeoutMs: opts.totalTimeoutMs ?? retry.totalTimeoutMs,
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      relations: [],
+      reason: res.errorMessage,
+      errorCode: res.errorCode,
+      attempts: res.attempts,
+    };
+  }
+  return {
+    ok: true,
+    relations: Array.isArray(res.data.relations) ? res.data.relations : [],
+    attempts: res.attempts,
+  };
 }
 
 export async function hubSetRelation(
@@ -1751,14 +1958,37 @@ export async function hubOpenDirectConversation(
 export async function hubListConversations(
   hubUrl: string,
   token: string,
-  timeoutMs = 4000,
-): Promise<{ ok: boolean; conversations: HubConversation[]; reason?: string }> {
+  timeoutMs = HUB_MAIL_READ_TIMEOUTS.conversations,
+  opts: { retries?: number; retryDelayMs?: number; totalTimeoutMs?: number } = {},
+): Promise<{
+  ok: boolean;
+  conversations: HubConversation[];
+  reason?: string;
+  errorCode?: string;
+  attempts?: number;
+}> {
+  const retry = hubReadRetryOpts(timeoutMs);
   const res = await hubRequest<{ conversations: HubConversation[] }>(hubUrl, '/v1/social/conversations', {
     token,
     timeoutMs,
+    retries: opts.retries ?? retry.retries,
+    retryDelayMs: opts.retryDelayMs ?? retry.retryDelayMs,
+    totalTimeoutMs: opts.totalTimeoutMs ?? retry.totalTimeoutMs,
   });
-  if (!res.ok || !res.data) return { ok: false, conversations: [], reason: res.errorMessage };
-  return { ok: true, conversations: Array.isArray(res.data.conversations) ? res.data.conversations : [] };
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      conversations: [],
+      reason: res.errorMessage,
+      errorCode: res.errorCode,
+      attempts: res.attempts,
+    };
+  }
+  return {
+    ok: true,
+    conversations: Array.isArray(res.data.conversations) ? res.data.conversations : [],
+    attempts: res.attempts,
+  };
 }
 
 function sortHubMessagesChronologically(msgs: HubMessage[]): HubMessage[] {
@@ -1780,24 +2010,57 @@ export async function hubGetMessages(
   hubUrl: string,
   token: string,
   conversationId: string,
-  opts: { afterId?: number; beforeId?: number; limit?: number; timeoutMs?: number } = {},
-): Promise<{ ok: boolean; lastReadMsgId: number; messages: HubMessage[]; reason?: string }> {
+  opts: {
+    afterId?: number;
+    beforeId?: number;
+    limit?: number;
+    timeoutMs?: number;
+    retries?: number;
+    retryDelayMs?: number;
+    totalTimeoutMs?: number;
+  } = {},
+): Promise<{
+  ok: boolean;
+  lastReadMsgId: number;
+  messages: HubMessage[];
+  reason?: string;
+  errorCode?: string;
+  attempts?: number;
+}> {
   const q = new URLSearchParams();
   if (opts.afterId) q.set('after_id', String(opts.afterId));
   if (opts.beforeId) q.set('before_id', String(opts.beforeId));
   if (opts.limit) q.set('limit', String(opts.limit));
   const qs = q.toString();
+  const timeoutMs = opts.timeoutMs ?? HUB_MAIL_READ_TIMEOUTS.messages;
+  const retry = hubReadRetryOpts(timeoutMs);
 
   const res = await hubRequest<{ lastReadMsgId: number; messages: HubMessage[] }>(
     hubUrl,
     `/v1/social/conversations/${encodeURIComponent(conversationId)}/messages${qs ? `?${qs}` : ''}`,
-    { token, timeoutMs: opts.timeoutMs ?? 10_000 },
+    {
+      token,
+      timeoutMs,
+      retries: opts.retries ?? retry.retries,
+      retryDelayMs: opts.retryDelayMs ?? retry.retryDelayMs,
+      totalTimeoutMs: opts.totalTimeoutMs ?? retry.totalTimeoutMs,
+    },
   );
-  if (!res.ok || !res.data) return { ok: false, lastReadMsgId: 0, messages: [], reason: res.errorMessage };
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      lastReadMsgId: 0,
+      messages: [],
+      reason: res.errorMessage,
+      errorCode: res.errorCode,
+      attempts: res.attempts,
+    };
+  }
   return {
     ok: true,
     lastReadMsgId: Number(res.data.lastReadMsgId ?? 0),
     messages: sortHubMessagesChronologically(Array.isArray(res.data.messages) ? res.data.messages : []),
+    attempts: res.attempts,
   };
 }
 
@@ -1927,15 +2190,41 @@ export async function hubListCompanions(
   hubUrl: string,
   token: string,
   limit = 50,
-  timeoutMs = 4000,
-): Promise<{ ok: boolean; companions: HubCompanion[]; reason?: string }> {
+  timeoutMs = HUB_MAIL_READ_TIMEOUTS.companions,
+  opts: { retries?: number; retryDelayMs?: number; totalTimeoutMs?: number } = {},
+): Promise<{
+  ok: boolean;
+  companions: HubCompanion[];
+  reason?: string;
+  errorCode?: string;
+  attempts?: number;
+}> {
+  const retry = hubReadRetryOpts(timeoutMs);
   const res = await hubRequest<{ companions: HubCompanion[] }>(
     hubUrl,
     `/v1/social/companions?limit=${Math.max(1, Math.min(100, limit))}`,
-    { token, timeoutMs },
+    {
+      token,
+      timeoutMs,
+      retries: opts.retries ?? retry.retries,
+      retryDelayMs: opts.retryDelayMs ?? retry.retryDelayMs,
+      totalTimeoutMs: opts.totalTimeoutMs ?? retry.totalTimeoutMs,
+    },
   );
-  if (!res.ok || !res.data) return { ok: false, companions: [], reason: res.errorMessage };
-  return { ok: true, companions: Array.isArray(res.data.companions) ? res.data.companions : [] };
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      companions: [],
+      reason: res.errorMessage,
+      errorCode: res.errorCode,
+      attempts: res.attempts,
+    };
+  }
+  return {
+    ok: true,
+    companions: Array.isArray(res.data.companions) ? res.data.companions : [],
+    attempts: res.attempts,
+  };
 }
 
 export interface HubFishShopItem {

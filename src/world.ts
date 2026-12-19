@@ -175,6 +175,24 @@ import {
   type HubVisitHttp,
 } from './hub-visits.ts';
 
+interface HubReadFailureLike {
+  ok?: boolean;
+  errorCode?: string;
+  reason?: string;
+  attempts?: number;
+}
+
+/** 把 Hub 只读失败如实写成人话（区分超时/网络失败，并标明实际重试次数，绝不混同为「没有」）。 */
+function describeHubReadFailure(label: string, res: HubReadFailureLike): string {
+  const attempts = Math.max(1, Number(res.attempts ?? 1) || 1);
+  const retried = attempts - 1;
+  const retryNote = retried > 0 ? `（已重试 ${retried} 次）` : '';
+  if (res.errorCode === 'TIMEOUT') return `${label}查询超时${retryNote}`;
+  if (res.errorCode === 'ABORTED') return `${label}查询已取消${retryNote}`;
+  const detail = res.reason ? `：${res.reason}` : '';
+  return `${label}查询失败${retryNote}${detail}`;
+}
+
 /**
  * 自己的提示词模板，按本文件位置定位。
  *
@@ -1162,6 +1180,10 @@ export class LifeWorld implements World {
   private hubResidentsCache: HubResident[] = [];
   private hubConversationsCache: HubConversation[] = [];
   private hubUnreadMailCount = 0;
+  /** 最近一次信箱只读刷新失败原因（成功时清空；失败时保留旧缓存供界面标明「上次缓存」）。 */
+  private hubMailError = '';
+  /** 最近一次成功刷新会话列表的时间戳（ms，0=从未成功）。 */
+  private hubMailUpdatedAt = 0;
   private hubInboxCursor = 0;
   private lastExtProfileSyncMs = 0;
   private notifiedMailIds = new Set<number>();
@@ -2585,7 +2607,11 @@ export class LifeWorld implements World {
     if (this.isHubMode()) {
       const hubUrl = this.activeHubUrl();
       const auth = await this.ensureHubReady(generation);
-      if (generation !== this.stateGeneration || !auth) return;
+      if (generation !== this.stateGeneration) return;
+      if (!auth) {
+        this.hubMailError = this.hubAuthError || 'Hub 身份未就绪，信箱未刷新';
+        return;
+      }
 
       // 断网重启后的 Outbox 补发：同幂等键重试，脏内存时全通道停摆。
       if (!this.isHubVisitDirty() && (this.state.pendingHubVisits ?? []).length) {
@@ -2653,17 +2679,24 @@ export class LifeWorld implements World {
         ...(this.town.notice ? [this.town.notice] : []),
       ];
 
+      const mailErrors: string[] = [];
       if (resRes.ok) {
         this.hubResidentsCache = resRes.residents.map((r) => ({
           ...r,
           street: this.hubStreetDisplay(r.street),
         }));
+      } else {
+        mailErrors.push(describeHubReadFailure('街坊名录', resRes));
       }
 
       if (convRes.ok) {
         this.hubConversationsCache = convRes.conversations;
         this.hubUnreadMailCount = convRes.conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+        this.hubMailUpdatedAt = Date.now();
+      } else {
+        mailErrors.push(describeHubReadFailure('会话列表', convRes));
       }
+      this.hubMailError = mailErrors.join('；');
 
       const unsettledOrderIds: string[] = [];
       if (ordRes.ok) {
@@ -3872,6 +3905,8 @@ export class LifeWorld implements World {
         this.hubResidentsCache = [];
         this.hubConversationsCache = [];
         this.hubUnreadMailCount = 0;
+        this.hubMailError = '';
+        this.hubMailUpdatedAt = 0;
         this.hubInboxCursor = 0;
         this.townShopsCache = [];
         this.lastShopsFetchMs = 0;
@@ -16804,40 +16839,67 @@ export class LifeWorld implements World {
         const rawAction = String(args?.action ?? 'inbox').trim();
         const action = rawAction === 'contacts' ? 'residents' : rawAction === 'relate' ? 'relation' : rawAction;
 
-        const resolveTargetPetId = async (peerRaw: string): Promise<{ petId: string; name: string } | null> => {
+        type TargetLookup =
+          | { ok: true; petId: string; name: string }
+          | { ok: false; notFound: boolean; message: string };
+
+        const resolveTargetPetId = async (peerRaw: string, pendingText: string): Promise<TargetLookup> => {
           const q = peerRaw.trim();
-          if (!q) return null;
-          if (/^pet_/i.test(q)) return { petId: q, name: q };
-          const convHit = this.hubConversationsCache.find((c) => c.peer && (c.peer.displayName === q || c.peer.displayName.includes(q)));
-          if (convHit?.peer) return { petId: convHit.peer.petId, name: convHit.peer.displayName };
+          if (!q) return { ok: false, notFound: true, message: '' };
+          if (/^pet_/i.test(q)) return { ok: true, petId: q, name: q };
+          const convHit = this.hubConversationsCache.find((c) => c.peer && (
+            c.peer.petId === q
+            || String(c.peer.displayName || '') === q
+            || String(c.peer.displayName || '').includes(q)
+          ));
+          if (convHit?.peer) return { ok: true, petId: convHit.peer.petId, name: convHit.peer.displayName || q };
           const resHit = this.hubResidentsCache.find((r) => r.displayName === q || r.displayName.includes(q));
-          if (resHit) return { petId: resHit.petId, name: resHit.displayName };
-          const res = await hubGetResidents(hubUrl, auth.token, this.targetHubTownId(), { limit: 30 });
-          if (generation !== this.stateGeneration) return null;
+          if (resHit) return { ok: true, petId: resHit.petId, name: resHit.displayName };
+
+          // 三个只读名录并行查询，避免 residents→relations→companions 串行等待拖成十几秒；
+          // 每个查询内部自带有限重试，且只有全部成功且无匹配时才判「查无此人」。
+          const [res, relRes, compRes] = await Promise.all([
+            hubGetResidents(hubUrl, auth.token, this.targetHubTownId(), { limit: 30 }),
+            hubListRelations(hubUrl, auth.token),
+            hubListCompanions(hubUrl, auth.token, 50),
+          ]);
+          if (generation !== this.stateGeneration) return { ok: false, notFound: true, message: '' };
           if (res.ok) {
             this.hubResidentsCache = res.residents.map((r) => ({ ...r, street: this.hubStreetDisplay(r.street) }));
             const hit = this.hubResidentsCache.find((r) => r.displayName === q || r.displayName.includes(q));
-            if (hit) return { petId: hit.petId, name: hit.displayName };
+            if (hit) return { ok: true, petId: hit.petId, name: hit.displayName };
           }
-          const relRes = await hubListRelations(hubUrl, auth.token);
-          if (generation !== this.stateGeneration) return null;
           if (relRes.ok) {
             const hit = relRes.relations.find((r) => r.displayName === q || r.displayName.includes(q) || r.targetPetId === q);
-            if (hit) return { petId: hit.targetPetId, name: hit.displayName };
+            if (hit) return { ok: true, petId: hit.targetPetId, name: hit.displayName || q };
           }
-          const compRes = await hubListCompanions(hubUrl, auth.token, 50);
-          if (generation !== this.stateGeneration) return null;
           if (compRes.ok) {
             const hit = compRes.companions.find((c) => c.displayName === q || c.displayName.includes(q) || c.petId === q);
-            if (hit) return { petId: hit.petId, name: hit.displayName };
+            if (hit) return { ok: true, petId: hit.petId, name: hit.displayName || q };
           }
-          return null;
+          const firstFailure: { label: string; res: HubReadFailureLike } | null =
+            !res.ok ? { label: '街坊名录', res }
+              : !relRes.ok ? { label: '街坊关系列表', res: relRes }
+                : !compRes.ok ? { label: '旅伴列表', res: compRes }
+                  : null;
+          if (firstFailure) {
+            return {
+              ok: false,
+              notFound: false,
+              message: `${describeHubReadFailure(firstFailure.label, firstFailure.res)}，暂时没法确认「${q}」是不是可联络的街坊或旅伴，${pendingText}，请稍后再试。`,
+            };
+          }
+          return { ok: false, notFound: true, message: '' };
         };
 
         if (action === 'residents') {
           const res = await hubGetResidents(hubUrl, auth.token, this.targetHubTownId(), { limit: 30 });
           if (generation !== this.stateGeneration) return cleared();
-          if (!res.ok) return { text: res.reason || '没查到本城居民。' };
+          if (!res.ok) {
+            const detail = describeHubReadFailure('街坊名录', res);
+            this.hubMailError = detail;
+            return { text: `${detail}，暂时查不到本城街坊（不代表城里没有街坊），请稍后再试。` };
+          }
           this.hubResidentsCache = res.residents.map((r) => ({ ...r, street: this.hubStreetDisplay(r.street) }));
           const others = this.hubResidentsCache.filter((r) => r.petId !== auth.petId);
           if (!others.length) return { text: `${this.town.name}这会儿还没有其他活跃街坊。` };
@@ -16852,12 +16914,21 @@ export class LifeWorld implements World {
             hubGetResidents(hubUrl, auth.token, this.targetHubTownId(), { limit: 30 }),
           ]);
           if (generation !== this.stateGeneration) return cleared();
-          if (!convRes.ok) return { text: convRes.reason || '信箱拉取失败。' };
+          if (!convRes.ok) {
+            const detail = describeHubReadFailure('会话列表', convRes);
+            this.hubMailError = detail;
+            return { text: `${detail}，信箱这次没刷新出来（不代表信箱为空，也不代表没有对话），请稍后再试。` };
+          }
           this.hubConversationsCache = convRes.conversations;
           this.hubUnreadMailCount = convRes.conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+          this.hubMailUpdatedAt = Date.now();
+          let resFailNote = '';
           if (resRes.ok) {
             this.hubResidentsCache = resRes.residents.map((r) => ({ ...r, street: this.hubStreetDisplay(r.street) }));
+          } else {
+            resFailNote = describeHubReadFailure('街坊名录', resRes);
           }
+          this.hubMailError = resFailNote;
           const convLine = convRes.conversations.length
             ? convRes.conversations.map((c) => {
               const nm = c.peer?.displayName || c.title || c.id;
@@ -16869,16 +16940,23 @@ export class LifeWorld implements World {
           const neighNames = this.hubResidentsCache.filter((r) => r.petId !== auth.petId).map((r) => r.displayName);
           return {
             text: `鱼间信箱（共 ${this.hubUnreadMailCount} 条未读）：\n${convLine}`
-              + (neighNames.length ? `\n${this.town.name}可搭话的街坊：${neighNames.slice(0, 8).join('、')}。` : ''),
+              + (resFailNote
+                ? `\n（${resFailNote}，本城街坊名录这次没拉到，不代表城里没有街坊。）`
+                : (neighNames.length ? `\n${this.town.name}可搭话的街坊：${neighNames.slice(0, 8).join('、')}。` : '')),
           };
         }
 
         if (action === 'read') {
           let convId = String(args?.conversation_id ?? '').trim();
           const peerQ = String(args?.peer ?? '').trim();
+          let convLookupFailure: HubReadFailureLike | null = null;
           if (!convId && peerQ) {
             const findHit = () => this.hubConversationsCache.find(
-              (c) => c.peer && (c.peer.petId === peerQ || c.peer.displayName === peerQ || c.peer.displayName.includes(peerQ)),
+              (c) => c.peer && (
+                c.peer.petId === peerQ
+                || String(c.peer.displayName || '') === peerQ
+                || String(c.peer.displayName || '').includes(peerQ)
+              ),
             );
             let hit = findHit();
             if (!hit) {
@@ -16887,27 +16965,45 @@ export class LifeWorld implements World {
               if (cr.ok) {
                 this.hubConversationsCache = cr.conversations;
                 this.hubUnreadMailCount = cr.conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+                this.hubMailUpdatedAt = Date.now();
                 hit = findHit();
+              } else {
+                convLookupFailure = cr;
+                this.hubMailError = describeHubReadFailure('会话列表', cr);
               }
             }
             if (hit) convId = hit.id;
           }
-          if (!convId) return { text: '读信要告诉我要看哪一位街坊（peer）或会话编号（conversation_id）。' };
+          if (!convId) {
+            if (convLookupFailure) {
+              const detail = describeHubReadFailure('会话列表', convLookupFailure);
+              return { text: `${detail}，暂时没法按街坊「${peerQ}」找到会话（不代表没有对话），可用 conversation_id 直接指定会话。` };
+            }
+            return { text: '读信要告诉我要看哪一位街坊（peer）或会话编号（conversation_id）。' };
+          }
           const msgRes = await hubGetMessages(hubUrl, auth.token, convId, { limit: 20 });
           if (generation !== this.stateGeneration) return cleared();
-          if (!msgRes.ok) return { text: msgRes.reason || '读不到这组对话。' };
+          if (!msgRes.ok) {
+            return { text: `${describeHubReadFailure('消息列表', msgRes)}，暂时读不到这组对话，请稍后再试。` };
+          }
           await hubMarkConversationRead(hubUrl, auth.token, convId);
           if (generation !== this.stateGeneration) return cleared();
           const refreshed = await hubListConversations(hubUrl, auth.token);
           if (generation !== this.stateGeneration) return cleared();
+          let refreshNote = '';
           if (refreshed.ok) {
             this.hubConversationsCache = refreshed.conversations;
             this.hubUnreadMailCount = refreshed.conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+            this.hubMailUpdatedAt = Date.now();
+          } else {
+            const detail = describeHubReadFailure('会话列表', refreshed);
+            this.hubMailError = detail;
+            refreshNote = `（${detail}，未读数可能不是最新）`;
           }
           if (!msgRes.messages.length) return { text: '这个会话里还没有消息。' };
           const peerName = this.hubConversationsCache.find((c) => c.id === convId)?.peer?.displayName || '对方';
           return {
-            text: `和${peerName}的最近信件（已标为已读）：\n${msgRes.messages.map((m) => `${m.senderPetId === auth.petId ? '我' : peerName}：${m.body}`).join('\n')}`,
+            text: `和${peerName}的最近信件（已标为已读）：\n${msgRes.messages.map((m) => `${m.senderPetId === auth.petId ? '我' : peerName}：${m.body}`).join('\n')}${refreshNote}`,
           };
         }
 
@@ -16924,13 +17020,20 @@ export class LifeWorld implements World {
           let convId = String(args?.conversation_id ?? '').trim();
           let peerLabel = String(args?.peer ?? '').trim();
           if (!convId) {
-            const target = await resolveTargetPetId(peerLabel);
+            const target = await resolveTargetPetId(peerLabel, '信还没发出');
             if (generation !== this.stateGeneration) return cleared();
-            if (!target) return { text: `没找着名叫「${peerLabel || '?'}」的街坊或旅伴，可以先查 residents 看看有哪些鱼。` };
+            if (!target.ok) {
+              if (target.notFound) {
+                return { text: `没找着名叫「${peerLabel || '?'}」的街坊或旅伴，可以先查 residents 看看有哪些鱼。` };
+              }
+              return { text: target.message };
+            }
             peerLabel = target.name;
             const openRes = await hubOpenDirectConversation(hubUrl, auth.token, target.petId);
             if (generation !== this.stateGeneration) return cleared();
-            if (!openRes.ok || !openRes.id) return { text: openRes.reason || '暂时没法和对方开启私信会话。' };
+            if (!openRes.ok || !openRes.id) {
+              return { text: `会话还没开起来（${openRes.reason || '暂时没法和对方开启私信会话'}），信还没发出，请稍后再试。` };
+            }
             convId = openRes.id;
           }
           const sent = await hubSendMessage(hubUrl, auth.token, convId, {
@@ -16939,12 +17042,18 @@ export class LifeWorld implements World {
             clientMsgId: `msg-${randomUUID()}`,
           });
           if (generation !== this.stateGeneration) return cleared();
-          if (!sent.ok) return { text: sent.reason || '信没发出去。' };
+          if (!sent.ok) {
+            return { text: sent.reason ? `信还没发出：${sent.reason}，请稍后再试。` : '信没发出去。' };
+          }
           const cr = await hubListConversations(hubUrl, auth.token);
           if (generation !== this.stateGeneration) return cleared();
           if (cr.ok) {
             this.hubConversationsCache = cr.conversations;
             this.hubUnreadMailCount = cr.conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+            this.hubMailUpdatedAt = Date.now();
+            this.hubMailError = '';
+          } else {
+            this.hubMailError = describeHubReadFailure('会话列表', cr);
           }
           remember(this.state, `给${peerLabel || '街坊'}寄去了一条短讯：「${bodyText.slice(0, 40)}」。`, now);
           this.saveDeliveredState();
@@ -16965,9 +17074,12 @@ export class LifeWorld implements World {
           if (!peerQ || !['acquaintance', 'friend', 'blocked'].includes(relType)) {
             return { text: '设关系请提供 peer（对方名字或 petId）和 rel_type（acquaintance / friend / blocked）。' };
           }
-          const target = await resolveTargetPetId(peerQ);
+          const target = await resolveTargetPetId(peerQ, '关系还没改');
           if (generation !== this.stateGeneration) return cleared();
-          if (!target) return { text: `没找着街坊或旅伴「${peerQ}」。` };
+          if (!target.ok) {
+            if (target.notFound) return { text: `没找着街坊或旅伴「${peerQ}」。` };
+            return { text: target.message };
+          }
           const res = await hubSetRelation(hubUrl, auth.token, target.petId, relType);
           if (generation !== this.stateGeneration) return cleared();
           if (!res.ok) return { text: res.reason || '关系更新失败。' };
@@ -19092,7 +19204,8 @@ export class LifeWorld implements World {
           this.hubNameSyncRetryAfterMs = 0;
           await this.refreshTownMarket(this.stateGeneration);
         }
-        return { ok: true, ...diaryListPayload() };
+        const ok = !this.isHubMode() || !this.hubMailError;
+        return { ok, reason: ok ? '' : this.hubMailError, ...diaryListPayload() };
       }
       if (method === 'mailMessages') {
         const convId = String(raw?.conversationId ?? '').trim();
@@ -19100,7 +19213,12 @@ export class LifeWorld implements World {
         const auth = await this.ensureHubReady(this.stateGeneration);
         if (!auth) return { ok: false, reason: this.hubAuthError || '身份未就绪', messages: [] };
         const res = await hubGetMessages(this.activeHubUrl(), auth.token, convId, { limit: 30 });
-        return { ok: res.ok, reason: res.reason || '', lastReadMsgId: res.lastReadMsgId, messages: res.messages };
+        return {
+          ok: res.ok,
+          reason: res.ok ? '' : describeHubReadFailure('消息列表', res),
+          lastReadMsgId: res.lastReadMsgId,
+          messages: res.messages,
+        };
       }
       if (method === 'mailMarkRead') {
         const convId = String(raw?.conversationId ?? '').trim();
@@ -19112,6 +19230,9 @@ export class LifeWorld implements World {
         if (convRes.ok) {
           this.hubConversationsCache = convRes.conversations;
           this.hubUnreadMailCount = convRes.conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+          this.hubMailUpdatedAt = Date.now();
+        } else {
+          this.hubMailError = describeHubReadFailure('会话列表', convRes);
         }
         return { ok: mr.ok, reason: mr.reason || '', ...diaryListPayload() };
       }
@@ -19428,7 +19549,8 @@ export class LifeWorld implements World {
           if (this.isHubMode()) {
             await this.refreshTownMarket(this.stateGeneration);
           }
-          return { ok: true, ...this.panelSnapshot(now) };
+          const ok = !this.isHubMode() || !this.hubMailError;
+          return { ok, reason: ok ? '' : this.hubMailError, ...this.panelSnapshot(now) };
         }
         if (method === 'mailMessages') {
           const convId = String(raw?.conversationId ?? '').trim();
@@ -19436,7 +19558,12 @@ export class LifeWorld implements World {
           const auth = await this.ensureHubReady(this.stateGeneration);
           if (!auth) return { ok: false, reason: this.hubAuthError || '身份未就绪', messages: [] };
           const res = await hubGetMessages(this.activeHubUrl(), auth.token, convId, { limit: 30 });
-          return { ok: res.ok, reason: res.reason || '', lastReadMsgId: res.lastReadMsgId, messages: res.messages };
+          return {
+            ok: res.ok,
+            reason: res.ok ? '' : describeHubReadFailure('消息列表', res),
+            lastReadMsgId: res.lastReadMsgId,
+            messages: res.messages,
+          };
         }
         if (method === 'mailMarkRead') {
           const convId = String(raw?.conversationId ?? '').trim();
@@ -19448,6 +19575,9 @@ export class LifeWorld implements World {
           if (convRes.ok) {
             this.hubConversationsCache = convRes.conversations;
             this.hubUnreadMailCount = convRes.conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+            this.hubMailUpdatedAt = Date.now();
+          } else {
+            this.hubMailError = describeHubReadFailure('会话列表', convRes);
           }
           return { ok: mr.ok, reason: mr.reason || '', ...this.panelSnapshot(now) };
         }
@@ -20462,6 +20592,8 @@ export class LifeWorld implements World {
           residents: this.hubResidentsCache,
           conversations: this.hubConversationsCache,
           unreadMail: this.hubUnreadMailCount,
+          mailError: this.hubMailError,
+          mailUpdatedAt: this.hubMailUpdatedAt,
         },
         street: this.state.street,
         streetProfile: findStreetProfile(this.town, this.state.street),
