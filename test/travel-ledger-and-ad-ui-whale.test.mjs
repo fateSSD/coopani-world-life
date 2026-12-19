@@ -423,7 +423,7 @@ test('反馈 A：旅行账本在途（xiaogan / tripId lanzhou+trip_001）与归
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-3.4.0.js?trav=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.4.1.js?trav=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const snapTravel = await world.panelInvoke('growth', 'snapshot', []);
@@ -707,7 +707,7 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-3.4.0.js?ui29=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.4.1.js?ui29=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     // 主导航保持不变（now/home/career/growth/mail/extensions 6 面板 + 5 旧别名）
@@ -815,7 +815,7 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
     const forbiddenButtons = findAll(careerRoot, (n) => n.tagName === 'BUTTON'
       && /投放招贴|投招贴|去试吃|领熟客条|领取熟客条|一键领券/.test(n.textContent));
     assert.equal(forbiddenButtons.length, 0, '面板不得新增替鱼投广/试吃/领券遥控按钮');
-    const panelSrc = readFileSync(new URL('../web/panel-3.4.0.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-3.4.1.js', import.meta.url), 'utf8');
     assert.equal(/cortico:navigate|navigateToAdPlaza|ctx\.navigate|switchPanel|navigateToPanel|openPanel/.test(panelSrc), false, '面板不得依赖宿主不存在的跨面板导航 API');
     assert.equal(/invoke\(['"](adPost|adTaste|adClaimCoupon|taste|claim_coupon)/.test(panelSrc), false);
     assert.equal(/action:\s*['"]ad_post['"]/.test(panelSrc), false);

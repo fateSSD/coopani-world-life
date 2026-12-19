@@ -1,5 +1,13 @@
 # 变更记录
 
+## [3.4.1] - 2026-12-19
+
+### 修复与兼容
+- **鱼市摊位升级：售罄幽灵条目不再占格，终态下架能收口**（单 35）：`activeGoodsStalls` 排除 `stock<=0` 的残留条目；下架匹配改为 `stall_id` 精确优先、同名先取在售条目、多条同名在售时要求传 `stall_id`；Hub 回复 `LISTING_NOT_OPEN` / `LISTING_NOT_FOUND` 视为终态，清缓存、结清本地台账并释放摊位格，其余失败仍原样报错不动本地；`hubCancelListing` 透出 `errorCode` / `status` / `uncertain`。
+- **购买他人职业产出后收入作品仓**（单 35）：`town-life.ts` 新增职业产出名精确反查 `findJobOutputByItemName`（61 条工种产出 + 6 条文化艺术产出）；`resolveStallCanonical` 先于 `produce` 识别职业产出，买入后写入 `workOutputs`（禁转卖、带 `makerName` / `orderId`），不再静默丢物，生鲜类目的职业产出也不再误进储物篮。
+- **小店广告 NPC 成交的鲸账与通知**（单 35，需配套总服）：客户端处理收件箱 `shop.npc_sold` 事件，写 `source=shop_sell` 独立鲸账并按清醒 / 睡眠规则推送或记忆 `life.market`；缺金额不 ACK、不越游标、不推送。
+- **旅居期间家园展柜自动入柜**（单 35）：新增 `hasOwnedHonorCabinet`（只看拥有 / 已摆放，不受旅居 `atHome` 归零影响）；艺术类精品产出与结业证书自动入柜前先校验展示柜，自动入柜上限由 6 格收到 5 格，第 6 格留给手动展示。
+
 ## [3.4.0] - 2026-12-18
 
 ### 新增与优化
