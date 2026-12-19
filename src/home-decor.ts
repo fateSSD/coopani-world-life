@@ -369,6 +369,13 @@ export interface ComputedHomePassives {
   placedItems: HomeDecorItemDef[];
 }
 
+/** 是否真的拥有（或已摆放）荣誉展示柜 —— 拥有态只看存档，不受 `atHome` / 旅居归零影响。 */
+export function hasOwnedHonorCabinet(decor: HomeDecorState | undefined | null): boolean {
+  if (!decor) return false;
+  return Boolean(decor.ownedIds?.includes('lr_cabinet_honor')
+    || Object.values(decor.placed ?? {}).includes('lr_cabinet_honor'));
+}
+
 export function computeHomePassiveBonuses(
   decor: HomeDecorState | undefined,
   extraCatalog?: readonly HomeDecorItemDef[],

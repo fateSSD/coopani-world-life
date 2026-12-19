@@ -199,6 +199,7 @@ import {
 import {
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, HOME_ROOM_LABEL, HOME_SLOT_LABEL,
   computeHomePassiveBonuses, findHomeDecorItem, freshHomeDecor, normHomeDecor, placeHomeItem,
+  hasOwnedHonorCabinet,
   normTravelDisplaySlots, travelDisplaySlotsFor, TRAVEL_DISPLAY_BASE_SLOTS, TRAVEL_DISPLAY_MAX_SLOTS,
   type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry, type TravelDisplayEntry,
 } from './home-decor.ts';
@@ -4477,7 +4478,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               && state.homeDecor
             ) {
               const cab = state.homeDecor.honorCabinet;
-              if (cab.length < 6 && !cab.some((x) => x.id === outputItem!.id)) {
+              if (hasOwnedHonorCabinet(state.homeDecor) && cab.length < 5 && !cab.some((x) => x.id === outputItem!.id)) {
                 cab.push({
                   id: outputItem.id,
                   kind: 'work_output',
@@ -4772,7 +4773,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 completedAtMs: endMs,
                 certificateNote: `${enrolled.name}结业纪念`,
               });
-              if (state.homeDecor && state.homeDecor.honorCabinet.length < 6) {
+              if (state.homeDecor && hasOwnedHonorCabinet(state.homeDecor) && state.homeDecor.honorCabinet.length < 5) {
                 state.homeDecor.honorCabinet.push({
                   id: `cert-${enrolled.courseId}-${endMs.toString(36)}`,
                   kind: 'certificate',
