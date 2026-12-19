@@ -920,7 +920,7 @@ export async function hubListListings(
       createdAt: x.createdAt,
       payCurrency: meta.payCurrency === 'whale' ? 'whale' : 'legacy',
       kind: 'goods',
-      item: x.itemName,
+      item: String(x.itemName ?? '').trim() || '未命名商品',
       price,
       stock: Math.round(Number(x.stockLeft) || 0),
       freshVeg: Boolean((meta as any).freshVeg) || category === 'produce',
@@ -935,6 +935,10 @@ export async function hubListListings(
       estimatedShippingFee: Math.max(0, Math.round(Number(x.estimatedShippingFee) || 0)),
       isSpecialty: Boolean(x.isSpecialty),
       ...(x.itemCode ? { itemCode: x.itemCode } : {}),
+      ...(typeof (meta as any).customTitle === 'string' && (meta as any).customTitle
+        ? { customTitle: String((meta as any).customTitle) } : {}),
+      ...(typeof (meta as any).catalogId === 'string' && (meta as any).catalogId
+        ? { catalogId: String((meta as any).catalogId) } : {}),
       expiresAt: x.expiresAt,
     };
   });
@@ -1121,11 +1125,13 @@ export async function hubCreateListing(
     townId: string;
     category: StallCategory;
     itemCode?: string | null;
+    catalogId?: string;
     itemName: string;
     unitPrice: number;
     stockTotal: number;
     freshVeg?: boolean;
     note?: string;
+    customTitle?: string;
     effects?: StallEffects;
     quality: OutputQualityId;
     /** 显式源批次品质：老档无品质传空串 ''，显式品质传原值。 */
@@ -1148,6 +1154,11 @@ export async function hubCreateListing(
   unitPrice?: number;
   stockTotal?: number;
   expiresAt?: string;
+  guidePrice?: number;
+  guideSource?: string;
+  guideVerified?: boolean;
+  buybackEstimate?: Record<string, unknown>;
+  warning?: string;
   reason?: string;
   errorCode?: string;
   status?: number;
@@ -1172,6 +1183,8 @@ export async function hubCreateListing(
         quality: payload.quality ?? 'good',
         ...(payload.sourceQuality !== undefined ? { sourceQuality: payload.sourceQuality } : {}),
         ...(payload.sourceKind ? { sourceKind: payload.sourceKind } : {}),
+        ...(payload.catalogId ? { catalogId: payload.catalogId } : {}),
+        ...(payload.customTitle ? { customTitle: payload.customTitle } : {}),
         buffSlot: payload.buffSlot,
         portable: payload.portable,
         ...(payload.note ? { note: payload.note } : {}),
@@ -1215,6 +1228,12 @@ export async function hubCreateListing(
     unitPrice: receipt.unitPrice,
     stockTotal: receipt.stockTotal,
     expiresAt: receipt.expiresAt,
+    ...(typeof receipt.guidePrice === 'number' ? { guidePrice: receipt.guidePrice } : {}),
+    ...(typeof receipt.guideSource === 'string' ? { guideSource: receipt.guideSource } : {}),
+    ...(typeof receipt.guideVerified === 'boolean' ? { guideVerified: receipt.guideVerified } : {}),
+    ...(receipt.buybackEstimate && typeof receipt.buybackEstimate === 'object'
+      ? { buybackEstimate: receipt.buybackEstimate as Record<string, unknown> } : {}),
+    ...(typeof receipt.warning === 'string' ? { warning: receipt.warning } : {}),
   };
 }
 

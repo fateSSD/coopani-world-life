@@ -6,9 +6,13 @@ import { normWhaleLedgerRecord, type WhaleLedgerRecord } from './ledger.ts';
 
 export interface Barometer {
   exchangeRate: number;
+  exchangeRateBps?: number;
   buyFeeRate: number;
+  buyFeeBps?: number;
   sellFeeRate: number;
+  sellFeeBps?: number;
   marketTaxRate: number;
+  marketTaxBps?: number;
   depositRates: { d7: number; d30: number };
   cpiIndex: number;
   cpiDeltaPct: number;
@@ -19,9 +23,27 @@ export interface Barometer {
   circulatingSupply: number;
   centralTreasury: number;
   buybackRatePct: number;
+  buybackRateBps?: number;
+  buybackLowRateBps?: number;
+  treasuryAlertCents?: number;
+  treasuryAlertWhale?: number;
+  treasuryBelowAlert?: boolean;
+  /** 动态晴雨表计算时刻（ISO）。旧总服缺省时不显示。 */
+  updatedAt?: string;
+  /** 鲸联储配置行最近更新时间（ISO），对应配置牌价/费率来源。 */
+  configUpdatedAt?: string | null;
   townName: string | null;
   townTreasury: number;
   townWeekTax: number;
+}
+
+/** Life 侧记的牌价刷新/缓存状态（旧总服缺字段时全部可缺省）。 */
+export interface BankStatus {
+  fetchedAt?: string;
+  lastAttemptAt?: string;
+  updatedAt?: string;
+  cached?: boolean;
+  error?: string;
 }
 
 export interface BankInfo {
@@ -359,26 +381,96 @@ export function enqueuePendingWhaleLedger(state: WhaleState, entry: unknown): bo
   return true;
 }
 
-/** 对应一次卖出后统一结汇的含税单价，使用总服当前牌价，向上取整到整鲸。 */
+/**
+ * 晴雨表精确费率：优先使用 Hub 原始 bps（避免 2/3 位小数展示舍入造成报价与成交差 1 分/1 鲸），
+ * 旧总服未回 bps 时回退既有数值字段。
+ */
+export function barometerExactRates(b: Barometer): {
+  exchangeRate: number;
+  buyFeeRate: number;
+  sellFeeRate: number;
+  marketTaxRate: number;
+  buybackRatePct: number;
+  buybackRateBps?: number;
+  treasuryAlertWhale: number;
+} {
+  const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const bpsRate = (bps: unknown, fallback: number): number => {
+    if (!num(bps) || bps < 0) return fallback;
+    return Number((bps / 10000).toFixed(6));
+  };
+  const exchangeRate = bpsRate(b.exchangeRateBps, b.exchangeRate);
+  const buyFeeRate = bpsRate(b.buyFeeBps, b.buyFeeRate);
+  const sellFeeRate = bpsRate(b.sellFeeBps, b.sellFeeRate);
+  const marketTaxRate = bpsRate(b.marketTaxBps, b.marketTaxRate);
+  const buybackRatePct = num(b.buybackRateBps)
+    ? Number((b.buybackRateBps / 100).toFixed(2))
+    : b.buybackRatePct;
+  const treasuryAlertWhale = num(b.treasuryAlertWhale)
+    ? b.treasuryAlertWhale
+    : (num(b.treasuryAlertCents) ? b.treasuryAlertCents / 100 : 500);
+  return {
+    exchangeRate, buyFeeRate, sellFeeRate, marketTaxRate, buybackRatePct,
+    ...(num(b.buybackRateBps) ? { buybackRateBps: b.buybackRateBps } : {}),
+    treasuryAlertWhale,
+  };
+}
+
+/** 对应一次卖出后统一结汇的含税单价，使用总服当前牌价（优先原始 bps），向上取整到整鲸。 */
 export function whaleListPrice(cost: number, stock: number, b: Barometer): number {
-  const netRate = (1 - b.marketTaxRate) * (1 - b.sellFeeRate);
-  const quote = cost * b.exchangeRate / (stock * netRate);
+  const r = barometerExactRates(b);
+  const netRate = (1 - r.marketTaxRate) * (1 - r.sellFeeRate);
+  const quote = cost * r.exchangeRate / (stock * netRate);
   return Math.max(1, Math.ceil(quote - 1e-9));
 }
 
 export function validBank(info: BankInfo | undefined): info is BankInfo {
   const b = info?.barometer;
-  return !!info && Number.isFinite(info.balance) && !!b && Number.isFinite(b.exchangeRate) && b.exchangeRate > 0
-    && [b.buyFeeRate, b.marketTaxRate, b.sellFeeRate].every(n => Number.isFinite(n) && n >= 0 && n < 1)
+  if (!info || !Number.isFinite(info.balance) || !b) return false;
+  const r = barometerExactRates(b);
+  return Number.isFinite(r.exchangeRate) && r.exchangeRate > 0
+    && [r.buyFeeRate, r.marketTaxRate, r.sellFeeRate].every(n => Number.isFinite(n) && n >= 0 && n < 1)
     && Number.isFinite(b.depositRates?.d7) && Number.isFinite(b.depositRates?.d30);
 }
 
 export const dayOf = (date: Date) => new Date(date.getTime() + 8 * 3600000).toISOString().slice(0, 10);
 const pct = (rate: number) => Number((rate * 100).toFixed(2)) + '%';
 const rates = (b: Barometer) => `7天 +${pct(b.depositRates.d7)} / 30天 +${pct(b.depositRates.d30)}`;
+const fmtStamp = (raw?: string | null): string => {
+  if (!raw) return '';
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return String(raw);
+  return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+};
 
-export function dailyBulletin(b: Barometer): string {
-  return `[鲸联储晴雨表] 今日牌价 1¥=${b.exchangeRate}鲸，鱼市街物价指数 ${b.cpiIndex}（${b.marketTemp}），昨日成交 ${b.yesterdayCount} 笔；定存 ${rates(b)}，当前结汇手续费 ${pct(b.sellFeeRate)}。`;
+export function bankStatusText(b: Barometer, status?: BankStatus): string {
+  const updated = b.updatedAt || status?.fetchedAt || '';
+  const parts: string[] = [];
+  if (updated) parts.push(`晴雨表更新 ${fmtStamp(updated)}`);
+  else parts.push('晴雨表更新时间未提供');
+  if (b.configUpdatedAt) parts.push(`配置更新 ${fmtStamp(b.configUpdatedAt)}`);
+  if (status?.error) {
+    parts.push(`最近刷新失败：${status.error}${status.cached ? '（当前显示上次缓存）' : '（暂无可用缓存）'}`);
+  } else if (status?.cached) {
+    parts.push('当前为缓存牌价（最近刷新未成功）');
+  } else if (status?.lastAttemptAt) {
+    parts.push(`最近刷新成功 ${fmtStamp(status.lastAttemptAt)}`);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * 晴雨表文字：明确拆成「配置牌价/配置费率」与「动态物价/热度/托底档率」，
+ * 并显示更新时间、刷新失败与缓存状态。
+ */
+export function dailyBulletin(b: Barometer, status?: BankStatus): string {
+  const r = barometerExactRates(b);
+  const cfg = `配置牌价 1¥=${r.exchangeRate}鲸（购汇 ${pct(r.buyFeeRate)}、结汇 ${pct(r.sellFeeRate)}；定存 ${rates(b)}）`;
+  const tier = typeof b.treasuryBelowAlert === 'boolean'
+    ? `（国库${b.treasuryBelowAlert ? '低于' : '不低于'} ${r.treasuryAlertWhale} 鲸警戒线按${b.treasuryBelowAlert ? '低档' : '常档'}）`
+    : '';
+  const dyn = `动态晴雨表 物价指数 ${b.cpiIndex}（${b.marketTemp}）、昨日成交 ${b.yesterdayCount} 笔、托底档率 ${r.buybackRatePct}%${tier}`;
+  return `[鲸联储晴雨表] ${cfg}；${dyn}；${bankStatusText(b, status)}。`;
 }
 
 export function mondayKey(now: Date): string {
@@ -390,20 +482,29 @@ export function mondayKey(now: Date): string {
   return `whale_weekly:${year}-${String(week).padStart(2, '0')}`;
 }
 
-export function barometerCard(info: BankInfo, town: string): UiSlotCardPayload {
+export function barometerCard(info: BankInfo, town: string, status?: BankStatus): UiSlotCardPayload {
   const b = info.barometer;
+  const r = barometerExactRates(b);
+  const tier = typeof b.treasuryBelowAlert === 'boolean'
+    ? `（国库${b.treasuryBelowAlert ? '低于' : '不低于'} ${r.treasuryAlertWhale} 鲸警戒线按${b.treasuryBelowAlert ? '低档' : '常档'}）`
+    : '';
+  const updated = b.updatedAt || status?.fetchedAt || '';
+  const statusText = status?.error
+    ? `上次刷新失败：${status.error}${status.cached ? '（显示上次缓存）' : ''}`
+    : (status?.cached ? '当前显示缓存牌价' : '最近刷新成功');
   return {
     modId: 'life.whale', slot: 'overview_widgets', order: 0, readOnly: true,
     title: '鲸联储晴雨表', badgeText: `全服流通：${b.circulatingSupply} 鲸`,
     blocks: [{ type: 'kv', items: [
       { label: '我的鲸联券', value: `${info.balance} 鲸` },
-      { label: '今日牌价', value: `1 ¥ = ${b.exchangeRate.toFixed(2)} 鲸 · 购汇 ${pct(b.buyFeeRate)} · 结汇 ${pct(b.sellFeeRate)}` },
-      { label: '定存利率', value: rates(b) },
-      { label: '物价指数（基准 100）', value: `${b.cpiIndex}（日变动 ${b.cpiDeltaPct > 0 ? '+' : ''}${b.cpiDeltaPct}%）· ${b.marketTemp}` },
-      { label: '昨日全服成交', value: `${b.yesterdayGmv} 鲸 · ${b.yesterdayCount} 笔` },
-      { label: '全服流通', value: `${b.circulatingSupply} 鲸` },
-      { label: '鲸联储国库', value: `${b.centralTreasury} 鲸 · 托底 ${b.buybackRatePct}%` },
-      { label: `${b.townName || town}城邦金库`, value: `${b.townTreasury} 鲸` },
+      { label: '配置牌价（鲸联储配置）', value: `1 ¥ = ${r.exchangeRate} 鲸 · 购汇 ${pct(r.buyFeeRate)} · 结汇 ${pct(r.sellFeeRate)}${b.configUpdatedAt ? ` · 配置更新 ${fmtStamp(b.configUpdatedAt)}` : ''}` },
+      { label: '配置定存利率', value: rates(b) },
+      { label: '动态物价指数（基准 100）', value: `${b.cpiIndex}（日变动 ${b.cpiDeltaPct > 0 ? '+' : ''}${b.cpiDeltaPct}%）· ${b.marketTemp}` },
+      { label: '动态市场热度', value: `${b.marketTemp} · 昨日全服成交 ${b.yesterdayGmv} 鲸 / ${b.yesterdayCount} 笔` },
+      { label: '动态托底档率', value: `${r.buybackRatePct}%${r.buybackRateBps !== undefined ? `（${r.buybackRateBps} bps）` : ''} · 鲸联储国库 ${b.centralTreasury} 鲸${tier}` },
+      { label: '规模与国库', value: `全服流通 ${b.circulatingSupply} 鲸 · ${b.townName || town}城邦金库 ${b.townTreasury} 鲸` },
+      { label: '更新时间', value: updated ? fmtStamp(updated) : '旧版总服未提供' },
+      { label: '刷新状态', value: statusText },
     ] }],
   };
 }
@@ -495,13 +596,27 @@ export function queueReceipts(state: WhaleState, events: HubInboxEvent[], townNa
     const item = marketName(p.itemName);
     const buyer = marketName(p.buyerName);
     if (ev.eventType === 'market.order_created' && p.payCurrency === 'whale') {
-      const town = String(p.townName || townName);
-      const group = sales.get(town) ?? [];
-      group.push(ev);
-      sales.set(town, group);
+      if (p.adNpc === true) {
+        const qty = Math.max(1, Math.round(Number(p.qty) || 1));
+        const qLabel = OUTPUT_QUALITY_META[marketQuality(p.quality)].label;
+        queue.push({ key: `stall_sold_adnpc:${String(p.orderId || ev.id)}`, batch: false,
+          text: `[街口招贴] 路过街坊在你挂的招贴摊买走了${qLabel}「${item}」×${qty}，按托底补贴实收 ${p.netAmount} 鲸联券（不计交易税；招贴 ${String(p.adId || '')} 实时覆盖）。` });
+      } else {
+        const town = String(p.townName || townName);
+        const group = sales.get(town) ?? [];
+        group.push(ev);
+        sales.set(town, group);
+      }
     } else if (ev.eventType === 'market.buyback_settled') {
+      const base = Number(p.baseUnitPrice);
+      const qty = Math.max(1, Math.round(Number(p.qty) || 0));
+      const ratePct = Number(p.buybackRatePct);
+      const rateBps = Number(p.rateBps ?? p.buybackRateBps);
+      const detail = Number.isFinite(base) && base > 0 && Number.isFinite(ratePct)
+        ? `（来源：指导价/锁定基价 ${base} 鲸 × ${qty} 份 × 结算档率 ${ratePct}%${Number.isFinite(rateBps) ? `（${rateBps} bps）` : ''}，整单舍分${typeof p.treasuryBelowAlert === 'boolean' ? `；国库${p.treasuryBelowAlert ? '低于' : '不低于'}警戒线按${p.treasuryBelowAlert ? '低档' : '常档'}` : ''}）`
+        : '';
       queue.push({ key: `stall_buyback:${p.listingId}`, batch: false,
-        text: `[鱼市街结算] 你挂满 72 小时的「${item}」×${p.qty} 暂无人买走，已由鲸联储平准基金按托底价收回，实收 ${p.buybackAmount} 鲸联券。` });
+        text: `[鱼市街结算] 你挂满 72 小时的「${item}」×${p.qty} 暂无人买走，已由鲸联储平准基金按托底价收回${detail}，实收 ${p.buybackAmount} 鲸联券。` });
     } else if (ev.eventType === 'market.item_used') {
       queue.push({ key: `stall_used:${p.orderId}`, batch: false,
         text: `[鱼市街回音] 之前买走你${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」的「${buyer}」，今天把这件手作拆开用上了。` });

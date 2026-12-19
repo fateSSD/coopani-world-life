@@ -23,8 +23,8 @@ import {
   type CenterBackendCaps, type CenterCompileResult, type CenterLoadedSnapshot, type CenterReferencePolicy,
 } from './image-prompt-center/index.ts';
 import {
-  addDiaryLine, barometerCard, dailyBulletin, dayOf, deliveredWindow, enqueuePendingWhaleLedger, mondayKey, purchasedWindow,
-  queueReceipts, validBank, whaleListPrice, windowSlots, windowText, type BankInfo, type MarketCurrency, type PendingShopRemove, type PendingShopRestock, type ShopRestockRollbackDish, type ShopRestockRollbackPantry, type ShopRestockRollbackWorkOutput, type WindowPick, type WindowScene,
+  addDiaryLine, bankStatusText, barometerCard, barometerExactRates, dailyBulletin, dayOf, deliveredWindow, enqueuePendingWhaleLedger, mondayKey, purchasedWindow,
+  queueReceipts, validBank, whaleListPrice, windowSlots, windowText, type BankInfo, type BankStatus, type MarketCurrency, type PendingShopRemove, type PendingShopRestock, type ShopRestockRollbackDish, type ShopRestockRollbackPantry, type ShopRestockRollbackWorkOutput, type WindowPick, type WindowScene,
 } from './whale.ts';
 import { previewEffect } from './item-effects.ts';
 import { marketQuality, marketName, findJobOutputByItemName, type JobOutputNameHit, type OutputQualityId, streetWindowOf } from './town-life.ts';
@@ -281,17 +281,23 @@ type CrossedLevel = 'crossed' | 'critical' | 'bottomed';
 
 /** 隐藏 World 可能只入队不 render；只给这段排队期设租约，render 后的在途事件不按时间回收。 */
 const DAY_WORK_QUEUE_LEASE_MS = 60_000;
+/** 单 93 ④：娱乐/社交低值复查的最小间隔与每日上限（有限频跟进，不刷屏）。 */
+const LEISURE_FOLLOWUP_MIN_MS = 2 * 3_600_000;
+const LEISURE_FOLLOWUP_DAILY_MAX = 2;
 
 interface DeliveryAttempt {
   id: string;
   generation: number;
-  kind: 'notice' | 'crossed' | 'day' | 'goal' | 'farm' | 'market';
+  kind: 'notice' | 'crossed' | 'day' | 'goal' | 'farm' | 'market' | 'leisure';
   marketKey?: string;
   delivered?: () => void;
   acceptedAt: number;
   cursor?: number;
   noticeId?: string;
   nagKey?: string;
+  /** 合并低值提醒（娱乐+社交一次送达）：一组独立额度键与严重级别。 */
+  nagKeys?: string[];
+  vitalEntries?: Array<{ vital: VitalKey; level: CrossedLevel }>;
   vital?: VitalKey;
   level?: CrossedLevel;
   date?: string;
@@ -974,6 +980,7 @@ export class LifeWorld implements World {
       if (a.generation !== this.stateGeneration || a.kind !== kind) continue;
       if (kind === 'notice' && a.noticeId === key) return true;
       if ((kind === 'crossed' || kind === 'goal' || kind === 'farm') && a.nagKey === key) return true;
+      if (kind === 'crossed' && a.nagKeys?.includes(key)) return true;
     }
     return false;
   }
@@ -1408,6 +1415,237 @@ export class LifeWorld implements World {
     return st.workbenchEffectText || formatStallEffects(resolveStallEffects(st.effects, st.price, st.category));
   }
 
+  /**
+   * 商品名规范解析（单 93 / 鱼生五项 ②）：
+   * - 只在**实际库存实例**（作品仓批次、成品菜、随身特产、储物篮原料）里解析；
+   * - 精确规范名 / 目录 ID 直接命中；简称/别名仅用于检索，唯一命中后仍锁定规范名、品类、目录标识与具体批次；
+   * - 歧义或 workOutputId 与商品名冲突时明确拒绝（不扣货、不落单）；
+   * - 商品名里夹带额外文字（如「全名+定制」）拒绝并提示改用独立 title，绝不把广告词/标题当规范品名；
+   * - 未命中任何库存时保留原有现做/自定义路径（返回原串），不凭空猜规范名。
+   */
+  private resolveStallListingIdentity(
+    rawItem: string,
+    rawWorkOutputId: string,
+    merged: { dishes: readonly RecipeDef[]; workbenches: readonly WorkbenchRecipeDef[] },
+  ): {
+    ok: true;
+    item: string;
+    source?: 'work' | 'dish' | 'spec' | 'pantry';
+    category?: StallCategory;
+    catalogId?: string;
+    workOutputId?: string;
+    lockedFromInventory: boolean;
+  } | { ok: false; reason: string } {
+    type InvCand = {
+      source: 'work' | 'dish' | 'spec' | 'pantry';
+      instanceId: string;
+      canonical: string;
+      category?: StallCategory;
+      catalogId: string;
+      searchTerms: string[];
+      resellable: boolean;
+      categoryRank?: number;
+    };
+    const q = String(rawItem || '').trim();
+    const ql = q.toLowerCase();
+    const woId = String(rawWorkOutputId || '').trim();
+    const mergedSpecs = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog());
+    const cands: InvCand[] = [];
+
+    for (const w of this.state.workOutputs ?? []) {
+      if ((w.count ?? 0) <= 0) continue;
+      const wb = findExactWorkbenchRecipe(w.jobId, merged.workbenches)
+        ?? findExactWorkbenchRecipe(w.name, merged.workbenches);
+      const jobOut = wb ? null : findJobOutputByItemName(w.name);
+      const canonical = (wb?.name ?? jobOut?.name ?? w.name ?? '').trim();
+      if (!canonical) continue;
+      const category = (wb?.stallCategory ?? jobOut?.stallCategory ?? resolveCanonicalStallCategory(canonical)) as StallCategory | undefined;
+      const catalogId = String(wb?.id ?? jobOut?.jobId ?? w.jobId ?? '').trim();
+      const terms = [
+        w.name, canonical, ...(wb?.aliases ?? []), ...(jobOut ? [jobOut.jobId] : []),
+        ...(catalogId ? [catalogId] : []),
+      ].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+      cands.push({
+        source: 'work', instanceId: w.id, canonical, category, catalogId,
+        searchTerms: [...new Set(terms)],
+        resellable: !w.lockedInCabinet && !w.nonResellable,
+      });
+    }
+    for (const d of this.state.cookedDishes ?? []) {
+      if ((d.qty ?? 0) <= 0) continue;
+      const rec = findExactRecipe(d.recipeId, merged.dishes) ?? findExactRecipe(d.name, merged.dishes);
+      const canonical = String(rec?.name ?? d.name ?? '').trim();
+      if (!canonical) continue;
+      const catalogId = String(rec?.id ?? d.recipeId ?? '').trim();
+      const terms = [d.name, canonical, d.recipeId, catalogId, ...(rec?.aliases ?? [])]
+        .map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+      cands.push({
+        source: 'dish', instanceId: d.id, canonical, category: 'food', catalogId,
+        searchTerms: [...new Set(terms)], resellable: !d.nonResellable,
+      });
+    }
+    for (const sp of this.state.specialties ?? []) {
+      if ((sp.charges ?? 0) <= 0) continue;
+      const catalogId = String(sp.catalogId || resolveCatalogId(sp) || sp.id || '').trim();
+      const def = mergedSpecs.find((x) => x.id === catalogId)
+        ?? mergedSpecs.find((x) => x.name === sp.name)
+        ?? null;
+      const canonical = String(def?.name ?? sp.name ?? '').trim();
+      if (!canonical) continue;
+      const category = ((def?.stallCategory ?? sp.stallCategory ?? resolveCanonicalStallCategory(canonical)) as StallCategory | undefined);
+      const terms = [sp.name, canonical, catalogId, sp.id]
+        .map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+      cands.push({
+        source: 'spec', instanceId: sp.id, canonical, category, catalogId,
+        searchTerms: [...new Set(terms)], resellable: !sp.nonResellable,
+      });
+    }
+    // 储物篮原料：把种子/动物产出的别名映射到 Hub 官方目录规范名（香葱 → 香葱与罗勒 等）。
+    const animalProducts: Array<{ id: string; name: string }> = [];
+    for (const a of ANIMALS) {
+      if (a.cycleProductId && a.cycleProductName) animalProducts.push({ id: a.cycleProductId, name: a.cycleProductName });
+      if (a.harvestProductId && a.harvestProductName) animalProducts.push({ id: a.harvestProductId, name: a.harvestProductName });
+    }
+    for (const p of this.state.pantry ?? []) {
+      if ((p.qty ?? 0) <= 0) continue;
+      const rawName = String(p.name || '').trim();
+      if (!rawName) continue;
+      const seed = SEEDS.find((sd) => sd.name === rawName || sd.aliases.includes(rawName))
+        ?? (p.itemId ? SEEDS.find((sd) => sd.id === p.itemId) : undefined);
+      let canonical = seed?.name ?? rawName;
+      if (!seed) {
+        if (rawName === '蜂蜡') canonical = '天然蜂蜡';
+        else if (rawName === '羊毛') canonical = '软绵羊毛';
+        else if (rawName === '珍珠') canonical = '精品淡水珠';
+        else if (rawName === '鸡蛋' || rawName === '土鸡蛋' || rawName === '蛋') canonical = '鲜鸡蛋';
+        else if (rawName === '鸭蛋') canonical = '青壳鸭蛋';
+        else if (rawName === '鸽蛋') canonical = '鲜鸽蛋';
+        else if (rawName === '鹅蛋') canonical = '大鹅蛋';
+        else if (rawName === '牛奶' || rawName === '鲜奶') canonical = '鲜牛奶';
+        else if (rawName === '羊奶') canonical = '鲜羊奶';
+        else if (rawName === '蜂蜜') canonical = '百花蜜';
+        else if (animalProducts.some((x) => x.name === rawName)) canonical = rawName;
+        else if (p.itemId) {
+          const names = [...new Set(animalProducts.filter((x) => x.id === p.itemId).map((x) => x.name))];
+          if (names.length === 1) canonical = names[0]!;
+        }
+      }
+      const category = (resolveCanonicalStallCategory(canonical) ?? 'produce') as StallCategory;
+      const catalogId = String(p.itemId ?? inferIngredientId(p.name).itemId ?? canonical).trim();
+      const terms = [p.name, canonical, p.itemId, catalogId]
+        .map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+      cands.push({
+        source: 'pantry', instanceId: p.id, canonical, category, catalogId,
+        searchTerms: [...new Set(terms)], resellable: !p.nonResellable,
+      });
+    }
+
+    const sameIdentity = (a: InvCand, b: InvCand): boolean => {
+      if (a.source !== b.source) return false;
+      // 同一规范名+目录标识视为同一商品（作品仓多批次由下方 resellable 唯一性再锁具体实例）；
+      // 不同规范名/目录标识才是真正的品名歧义。
+      if (a.canonical !== b.canonical) return false;
+      return (a.catalogId || a.canonical) === (b.catalogId || b.canonical);
+    };
+    const exactHit = (c: InvCand, s: string): boolean =>
+      c.canonical.toLowerCase() === s || c.searchTerms.some((t) => t === s);
+    const containsHit = (c: InvCand, s: string): boolean =>
+      c.canonical.toLowerCase().includes(s) || c.searchTerms.some((t) => t.includes(s));
+
+    if (woId) {
+      const target = cands.find((c) => c.source === 'work' && c.instanceId === woId);
+      if (!target) return { ok: false, reason: `没有找到指定的作品仓批次（workOutputId:${woId}），本次未扣库存。` };
+      if (ql && !exactHit(target, ql)) {
+        if (!containsHit(target, ql)) {
+          const other = cands.find((c) => !sameIdentity(c, target) && exactHit(c, ql))
+            ?? cands.find((c) => !sameIdentity(c, target) && containsHit(c, ql));
+          return {
+            ok: false,
+            reason: other
+              ? `商品名「${q}」更像「${other.canonical}」而不是指定的作品仓批次「${target.canonical}」（ID 冲突），本次未扣库存。`
+              : `商品名「${q}」与指定的作品仓批次「${target.canonical}」不一致，本次未扣库存。`,
+          };
+        }
+        if (ql.includes(target.canonical.toLowerCase())) {
+          return {
+            ok: false,
+            reason: `商品名「${q}」把额外文字拼进了规范品名；请填规范名「${target.canonical}」，创作标题另传 title，本次未扣库存。`,
+          };
+        }
+      }
+      return {
+        ok: true, item: target.canonical, source: 'work', category: target.category,
+        catalogId: target.catalogId, workOutputId: target.instanceId, lockedFromInventory: true,
+      };
+    }
+    if (!q) return { ok: true, item: q, lockedFromInventory: false };
+
+    // 1) 精确规范名/目录标识/别名
+    let pool = cands.filter((c) => exactHit(c, ql));
+    let mode: 'exact' | 'abbrev' = 'exact';
+    if (!pool.length) {
+      // 2) 商品名夹带额外文字（例如「全名+定制」）：绝不当作规范名或静默匹配，提示拆分 title。
+      const extraPool = cands.filter((c) => {
+        const canon = c.canonical.toLowerCase();
+        return canon.length >= 2 && ql.includes(canon) && ql !== canon
+          && !c.searchTerms.some((t) => t === ql);
+      });
+      if (extraPool.length) {
+        const names = [...new Set(extraPool.map((c) => c.canonical))].slice(0, 4);
+        return {
+          ok: false,
+          reason: names.length === 1
+            ? `商品名「${q}」包含额外文字，不能锁定规范品名；请把商品填为「${names[0]}」，创作标题另传 title、广告词用 note，本次未扣库存。`
+            : `商品名「${q}」含额外文字且可能对应多个规范品名（${names.join('、')}）；请填规范名，创作标题另传 title，本次未扣库存。`,
+        };
+      }
+      // 3) 简称/别名检索：只有查询被库存规范名或别名包含才允许（简称仅供检索）。
+      pool = cands.filter((c) => containsHit(c, ql));
+      mode = 'abbrev';
+    }
+    if (!pool.length) return { ok: true, item: q, lockedFromInventory: false };
+
+    const identities: InvCand[][] = [];
+    for (const c of pool) {
+      const group = identities.find((g) => sameIdentity(g[0]!, c));
+      if (group) group.push(c);
+      else identities.push([c]);
+    }
+    if (identities.length > 1) {
+      const names = identities.map((g) => g[0]!.canonical);
+      return {
+        ok: false,
+        reason: `${mode === 'abbrev' ? `简称「${q}」` : `商品「${q}」`}同时对上了多件库存（${names.slice(0, 6).join('、')}${names.length > 6 ? ' 等' : ''}），有歧义，本次未扣库存；请填完整规范名或指定 workOutputId。`,
+      };
+    }
+    const group = identities[0]!;
+    const head = group[0]!;
+    if (head.source === 'work') {
+      const resellable = group.filter((c) => c.resellable);
+      if (resellable.length > 1) {
+        return {
+          ok: false,
+          reason: `「${head.canonical}」在作品仓有 ${resellable.length} 个可售批次，请先用 workOutputId 指定具体批次（本次未扣库存）。`,
+        };
+      }
+      if (resellable.length === 1) {
+        return {
+          ok: true, item: head.canonical, source: 'work', category: head.category,
+          catalogId: head.catalogId, workOutputId: resellable[0]!.instanceId, lockedFromInventory: true,
+        };
+      }
+      // 全部锁定/绑定：交给 evaluateStallPlan 给出 blockedReason，不在这里自行放行。
+      return {
+        ok: true, item: head.canonical, source: 'work', category: head.category,
+        catalogId: head.catalogId, lockedFromInventory: true,
+      };
+    }
+    return {
+      ok: true, item: head.canonical, source: head.source, category: head.category,
+      catalogId: head.catalogId, lockedFromInventory: true,
+    };
+  }
+
   private resolveStallCanonical(
     item: string,
     recipes?: readonly RecipeDef[],
@@ -1633,7 +1871,7 @@ export class LifeWorld implements World {
     if (!key || state.weekly === key || !b || this.marketPending(key)) return;
     const attempt = this.newAttempt('market', { marketKey: key, delivered: () => { state.weekly = key; } });
     await this.push('life.whale_weekly',
-      `[鲸联储周报] 过去一周全服鱼市街成交 ${b.weekCount} 笔，物价${b.marketTemp}；鲸联储国库结余 ${b.centralTreasury} 鲸，${b.townName || this.town.name}城邦金库入账 ${b.townWeekTax} 鲸，平准托底维持 ${b.buybackRatePct}%。`,
+      `[鲸联储周报] 过去一周全服鱼市街成交 ${b.weekCount} 笔，物价${b.marketTemp}；鲸联储国库结余 ${b.centralTreasury} 鲸，${b.townName || this.town.name}城邦金库入账 ${b.townWeekTax} 鲸，平准托底维持 ${barometerExactRates(b).buybackRatePct}%（${bankStatusText(b, this.bankStatus())}）。`,
       'piggyback', { senderKey: key, attempt });
   }
 
@@ -2391,7 +2629,7 @@ export class LifeWorld implements World {
         );
       }
       this.townBulletin = [
-        ...(this.bankInfo ? [dailyBulletin(this.bankInfo.barometer)] : []),
+        ...(this.bankInfo ? [dailyBulletin(this.bankInfo.barometer, this.bankStatus())] : []),
         ...(this.town.notice ? [this.town.notice] : []),
       ];
 
@@ -2465,21 +2703,30 @@ export class LifeWorld implements World {
             if (ev.eventType === 'market.order_created' && ev.payload?.payCurrency === 'whale') {
               const rawNet = ev.payload?.netAmount;
               const amount = typeof rawNet === 'number' && Number.isFinite(rawNet) && rawNet > 0 ? rawNet : 0;
+              const isAdNpc = ev.payload?.adNpc === true;
               gateWhaleLedger(ev, {
                 id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
                 amount,
                 source: 'stall_sell', orderId: String(ev.payload?.orderId || ''),
                 itemName: String(ev.payload?.itemName || ''), qty: Number(ev.payload?.qty) || 1,
-                note: '鱼市街鲸单实收（独立鲸账）',
+                ...(isAdNpc && typeof ev.payload?.adId === 'string' ? { adId: ev.payload.adId } : {}),
+                note: isAdNpc ? '街口招贴 NPC 成交实收（独立鲸账，无交易税）' : '鱼市街鲸单实收（独立鲸账）',
               });
             } else if (ev.eventType === 'market.buyback_settled') {
               const rawBuyback = ev.payload?.buybackAmount;
               const amount = typeof rawBuyback === 'number' && Number.isFinite(rawBuyback) && rawBuyback > 0 ? rawBuyback : 0;
+              const base = Number(ev.payload?.baseUnitPrice);
+              const ratePct = Number(ev.payload?.buybackRatePct);
+              const rateBps = Number(ev.payload?.rateBps ?? ev.payload?.buybackRateBps);
+              const note = Number.isFinite(base) && base > 0 && Number.isFinite(ratePct)
+                ? `鱼市街托底收回（独立鲸账）：指导价 ${base} 鲸 × ${Number(ev.payload?.qty) || 0} 份 × 档率 ${ratePct}%${Number.isFinite(rateBps) ? `/${rateBps} bps` : ''}，实付 ${amount} 鲸`
+                : '鱼市街托底收回（独立鲸账）';
               gateWhaleLedger(ev, {
                 id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
                 amount,
                 source: 'stall_buyback', itemName: String(ev.payload?.itemName || ''),
-                note: '鱼市街托底收回（独立鲸账）',
+                qty: Number(ev.payload?.qty) || undefined,
+                note,
               });
             }
             if (blockedIds.has(ev.id)) {
@@ -3415,6 +3662,9 @@ export class LifeWorld implements World {
     if (attempt.kind === 'market') {
       attempt.delivered?.();
       dirty = true;
+    } else if (attempt.kind === 'leisure') {
+      attempt.delivered?.();
+      dirty = true;
     } else if (attempt.kind === 'day') {
       const today = localDateKey(this.now());
       if (attempt.date === today) {
@@ -3425,6 +3675,18 @@ export class LifeWorld implements World {
       const q = this.state.pendingNotices ?? [];
       this.state.pendingNotices = q.filter((n) => n.id !== attempt.noticeId);
       dirty = true;
+    } else if (attempt.kind === 'crossed' && attempt.date && (attempt.nagKeys?.length || attempt.vitalEntries?.length)) {
+      const now = this.now();
+      for (const k of attempt.nagKeys ?? []) this.state.nagged[k] = attempt.date;
+      for (const e of attempt.vitalEntries ?? []) {
+        const field = e.level === 'bottomed'
+          ? 'deferredBottomed'
+          : e.level === 'critical' ? 'deferredCritical' : 'deferred';
+        const list = this.state[field] ?? [];
+        this.state[field] = list.filter((k) => k !== e.vital);
+        this.noteLeisureDelivered(e.vital, now, e.level);
+      }
+      dirty = true;
     } else if ((attempt.kind === 'crossed' || attempt.kind === 'goal' || attempt.kind === 'farm') && attempt.nagKey && attempt.date) {
       this.state.nagged[attempt.nagKey] = attempt.date;
       dirty = true;
@@ -3434,6 +3696,7 @@ export class LifeWorld implements World {
           : attempt.level === 'critical' ? 'deferredCritical' : 'deferred';
         const list = this.state[field] ?? [];
         this.state[field] = list.filter((k) => k !== attempt.vital);
+        this.noteLeisureDelivered(attempt.vital, this.now(), attempt.level);
       }
     }
     if (dirty) this.saveDeliveredState();
@@ -3510,6 +3773,7 @@ export class LifeWorld implements World {
 
   private async tick(): Promise<void> {
     const now = this.now();
+    this.pruneLeisureTracking(now);
     this.flushPendingWhaleLedger();
     /* 若上一次 tick 距离现在超过 4 小时（如电脑睡眠/合盖恢复），记下断档时长。 */
     if (this.lastTickAt > 0 && Date.now() - this.lastTickAt >= 4 * 3_600_000) {
@@ -3731,6 +3995,7 @@ export class LifeWorld implements World {
           (this.state.deferred?.length ?? 0) > 0
           || (this.state.deferredCritical?.length ?? 0) > 0
           || (this.state.deferredBottomed?.length ?? 0) > 0
+          || this.leisureDueVitals(now).length > 0
         ))
       );
       if (hasRetriable) {
@@ -3886,7 +4151,9 @@ export class LifeWorld implements World {
     merge(crossed, r.crossed);
     merge(critical, r.critical);
     merge(bottomed, r.bottomed);
+    this.pruneLeisureTracking(now);
     if (isAsleep(this.state, now)) return;
+    this.recordLeisureActs(r, now);
     /* 持续见底/危急在跨日后仍允许每天重提一次，防止一次小幅回补后二次归零永久静音。 */
     if (checkSustained && !this.stateCleared && this.cfg.notify !== 'off') {
       const today = localDateKey(now);
@@ -3908,7 +4175,10 @@ export class LifeWorld implements World {
         }
       }
     }
-    if (!crossed.length && !critical.length && !bottomed.length) return;
+    if (!crossed.length && !critical.length && !bottomed.length) {
+      await this.maybeOfferLeisureRecheck(now, generation);
+      return;
+    }
     await this.reportCrossed([], now, [], [], generation);
   }
 
@@ -3954,12 +4224,61 @@ export class LifeWorld implements World {
       await this.push('life.low', text, trigger, { attempt });
       return generation === this.stateGeneration;
     };
+    const isDeclined = (key: VitalKey): boolean => this.isLeisureVital(key) && this.isLeisureDeclined(key, now);
+
+    /*
+     * 娱乐 + 社交同时低：合并成一条复查提醒（同一逻辑层一次送达），不拆两条刷屏。
+     * 单条低值仍走既有 lowText 口径与文案前缀，保持原有行为与测试锚点。
+     */
+    const leisureEntries: Array<{ vital: 'fun' | 'social'; level: CrossedLevel; nagKey: string }> = [];
+    const leisureCollected = new Set<VitalKey>();
+    const collectLeisure = (list: VitalKey[], level: CrossedLevel): void => {
+      for (const key of [...list]) {
+        if (!this.isLeisureVital(key)) continue;
+        if (leisureCollected.has(key)) { remove(list, key); continue; }
+        const val = this.state.vitals[key];
+        const ok = level === 'bottomed' ? val <= 0 : level === 'critical' ? val < CRITICAL : val < LOW;
+        if (!ok) { remove(list, key); continue; }
+        const nagKey = level === 'bottomed' ? `zero:${key}` : level === 'critical' ? `crit:${key}` : key;
+        if (isDeclined(key)) { remove(list, key); leisureCollected.add(key); continue; }
+        if (this.hasAttempt('crossed', nagKey)) continue;
+        if (!this.shouldNag(nagKey, now)) { remove(list, key); continue; }
+        leisureCollected.add(key);
+        leisureEntries.push({ vital: key, level, nagKey });
+      }
+    };
+    collectLeisure(bot, 'bottomed');
+    collectLeisure(crit, 'critical');
+    collectLeisure(low, 'crossed');
+    if (leisureEntries.length >= 2) {
+      for (const e of leisureEntries) seen.add(e.vital);
+      const head = leisureEntries.map((e) => {
+        const val = this.state.vitals[e.vital];
+        const label = e.level === 'bottomed' ? '见底了' : e.level === 'critical' ? '很缺了' : '偏低了';
+        return `${label}：${VITAL_LABEL[e.vital]} ${Math.round(val)}`;
+      }).join('；');
+      const keys = leisureEntries.map((e) => e.vital);
+      const text = `${head}。${this.leisureAdvice(keys, now)}${this.leisureAutonomyTail(keys)}`;
+      const trigger: TriggerMode = leisureEntries.some((e) => e.level !== 'crossed') ? 'flush' : 'debounce';
+      const attempt = this.newAttempt('crossed', {
+        level: leisureEntries[0]!.level,
+        vital: leisureEntries[0]!.vital,
+        nagKey: leisureEntries[0]!.nagKey,
+        nagKeys: leisureEntries.map((e) => e.nagKey),
+        vitalEntries: leisureEntries.map((e) => ({ vital: e.vital, level: e.level })),
+        date: today,
+      });
+      await this.push('life.low', text, trigger, { attempt });
+      if (generation !== this.stateGeneration) return unsent();
+    }
 
     for (const key of [...bot]) {
+      if (seen.has(key)) continue;
       if (this.state.vitals[key] > 0) { remove(bot, key); continue; }
       remove(crit, key);
       remove(low, key);
       seen.add(key);
+      if (isDeclined(key)) { remove(bot, key); continue; }
       if (this.hasAttempt('crossed', `zero:${key}`)) continue;
       if (!this.shouldNag(`zero:${key}`, now)) { remove(bot, key); continue; }
       if (!await offer('bottomed', key, `zero:${key}`, `见底了：${this.lowText(key, 0)}`, 'flush')) return unsent();
@@ -3969,6 +4288,7 @@ export class LifeWorld implements World {
       if (this.state.vitals[key] >= CRITICAL) { remove(crit, key); continue; }
       remove(low, key);
       seen.add(key);
+      if (isDeclined(key)) { remove(crit, key); continue; }
       if (this.hasAttempt('crossed', `crit:${key}`)) continue;
       if (!this.shouldNag(`crit:${key}`, now)) { remove(crit, key); continue; }
       if (!await offer('critical', key, `crit:${key}`, `很缺了：${this.lowText(key, Math.round(this.state.vitals[key]))}`, 'flush')) return unsent();
@@ -3978,6 +4298,7 @@ export class LifeWorld implements World {
       if (this.state.vitals[key] >= LOW) { remove(low, key); continue; }
       if (this.hasAttempt('crossed', key)) continue;
       if (!this.shouldNag(key, now)) { remove(low, key); continue; }
+      if (isDeclined(key)) { remove(low, key); continue; }
       if (!await offer('crossed', key, key, this.lowText(key, Math.round(this.state.vitals[key])), 'debounce')) return unsent();
     }
     return unsent();
@@ -4797,6 +5118,7 @@ export class LifeWorld implements World {
   }
 
   private async settleBeforeToolInner(now: Date, generation: number, opts?: { skipShopSync?: boolean }): Promise<void> {
+    this.pruneLeisureTracking(now);
     this.flushPendingWhaleLedger();
     if (this.lastTickAt > 0 && Date.now() - this.lastTickAt >= 4 * 3_600_000) {
       this.refreshPendingAwayMs(now);
@@ -4844,6 +5166,7 @@ export class LifeWorld implements World {
           (this.state.deferred?.length ?? 0) > 0
           || (this.state.deferredCritical?.length ?? 0) > 0
           || (this.state.deferredBottomed?.length ?? 0) > 0
+          || this.leisureDueVitals(now).length > 0
         ))
       );
       if (!hasRetriable && !this.stateSaveDirty) return;
@@ -7009,6 +7332,173 @@ export class LifeWorld implements World {
    * 铁律一：只报事实。所以这里没有「你该去睡了」——
    * 只给「睡一觉每小时回 10、睡满八小时回 80，而玩、见人还要再扣精力；洗澡（wash，30 分钟慢慢回 6）、歇着和睡是往上走的」。做不做是她的事。
    */
+  private isLeisureVital(key: VitalKey): key is 'fun' | 'social' {
+    return key === 'fun' || key === 'social';
+  }
+
+  private isLeisureDeclined(vital: VitalKey, now: Date): boolean {
+    return this.state.nagged[`low:declined:${vital}`] === localDateKey(now);
+  }
+
+  private clearLeisureTracking(vital: VitalKey): void {
+    const suffix = `:${vital}`;
+    for (const key of Object.keys(this.state.nagged)) {
+      if (key.startsWith('low:') && key.endsWith(suffix)) delete this.state.nagged[key];
+    }
+  }
+
+  /** 恢复即停止跟进；跨日清掉过期拒绝记录（仍在低值则允许新一天重新提醒一次）。 */
+  private pruneLeisureTracking(now: Date): void {
+    const today = localDateKey(now);
+    for (const vital of ['fun', 'social'] as const) {
+      if (this.state.vitals[vital] >= LOW) {
+        this.clearLeisureTracking(vital);
+        continue;
+      }
+      const declined = this.state.nagged[`low:declined:${vital}`];
+      if (declined && declined !== today) delete this.state.nagged[`low:declined:${vital}`];
+    }
+  }
+
+  /** 低值提醒真实送达后记录（送达≠开做）；忙时送达会在空闲后立刻复查，空闲送达则 2h 后有限频复查。 */
+  private noteLeisureDelivered(vital: VitalKey, now: Date, _level?: CrossedLevel): void {
+    if (!this.isLeisureVital(vital)) return;
+    if (this.state.vitals[vital] >= LOW) return;
+    const busy = isBusy(this.state, now);
+    this.state.nagged[`low:delivered:${vital}`] = now.toISOString();
+    this.state.nagged[`low:busy:${vital}`] = busy ? '1' : '0';
+    this.state.nagged[`low:next:${vital}`] = String(now.getTime() + (busy ? 0 : LEISURE_FOLLOWUP_MIN_MS));
+  }
+
+  /** 记录「实际开做」：当前活动或本跳刚完成的动作里，对娱乐/社交有正收益的动作。 */
+  private recordLeisureActs(r: Pick<AdvanceResult, 'completed'> | undefined, _now: Date): void {
+    const ids = new Set<string>();
+    if (this.state.activity?.id) ids.add(this.state.activity.id);
+    for (const c of r?.completed ?? []) {
+      if (c && typeof c.id === 'string' && c.id) ids.add(c.id);
+    }
+    for (const id of ids) {
+      const a = ACTS[id];
+      if (!a) continue;
+      for (const vital of ['fun', 'social'] as const) {
+        const gain = Number(a.gain?.[vital] ?? 0);
+        if (gain > 0 && (this.state.vitals[vital] < LOW || this.state.nagged[`low:delivered:${vital}`])) {
+          this.state.nagged[`low:acted:${vital}`] = '1';
+        }
+      }
+    }
+  }
+
+  private formatLeisureActOption(id: string): string {
+    const a = ACTS[id];
+    if (!a) return '';
+    const gainTxt = (['social', 'fun', 'energy', 'food', 'clean'] as VitalKey[])
+      .filter((k) => typeof a.gain?.[k] === 'number' && Number(a.gain[k]) !== 0)
+      .map((k) => {
+        const g = Number(a.gain[k]);
+        return `${VITAL_LABEL[k]}${g > 0 ? '+' : ''}${g}`;
+      }).join('/');
+    return `${id} ${a.label}（${a.cost > 0 ? `${a.cost}元` : '免费'}，${a.minutes}分钟，${gainTxt}）`;
+  }
+
+  /** 按当前是否在家/旅途/生病、精力与可用预算筛选真正可做的选择，并给出 ACTS 实际收益。 */
+  private leisureAdvice(keys: Array<'fun' | 'social'>, now: Date): string {
+    const sick = Boolean(isHouseboundSick(this.state, now));
+    if (sick) {
+      return '你现在生病静养中，先在家歇着更稳妥：rest 坐着歇20分钟回5精力，或 nap 午睡60分钟回18精力（都免费）；等身体恢复了再补。';
+    }
+    const inTrip = this.inJourneyTrip(this.journey);
+    const cash = Number(this.state.money?.cash ?? 0);
+    const energy = Number(this.state.vitals?.energy ?? 0);
+    const both = keys.includes('fun') && keys.includes('social');
+    const candidates = both
+      ? ['chat', 'study', 'meet', 'play', 'market', 'pond']
+      : keys.includes('social')
+        ? ['chat', 'meet', 'market', 'pond']
+        : ['study', 'play', 'market', 'pond', 'chat'];
+    const items: string[] = [];
+    for (const id of candidates) {
+      const a = ACTS[id];
+      if (!a) continue;
+      if (inTrip && !['chat', 'study'].includes(id)) continue;
+      if (!keys.some((k) => Number(a.gain?.[k] ?? 0) > 0)) continue;
+      if (a.cost > 0 && a.cost > cash) continue;
+      const en = Number(a.gain?.energy ?? 0);
+      if (en < 0 && energy < Math.abs(en)) continue;
+      items.push(this.formatLeisureActOption(id));
+      if (items.length >= 5) break;
+    }
+    if (!items.length) {
+      return energy < 5
+        ? '精力偏低，先别硬撑：rest 坐着歇20分钟回5精力，或 nap 午睡60分钟回18精力（免费），缓过来再自己选。'
+        : '眼下没有立刻可做且不超预算的选择；可以先歇着，等精力或预算缓过来再自己决定。';
+    }
+    const hasPaidInPlan = candidates.some((id) => {
+      const a = ACTS[id];
+      if (!a || a.cost <= 0 || a.cost <= cash) return false;
+      if (inTrip && !['chat', 'study'].includes(id)) return false;
+      return keys.some((k) => Number(a.gain?.[k] ?? 0) > 0);
+    });
+    const notes: string[] = [];
+    if (inTrip) notes.push('（旅途中只列随时可做的轻量选择，不催你逛当地摊铺或大额消费）');
+    if (hasPaidInPlan) notes.push('（收费项已按当前可用现金筛掉买不起的，免费项随时可做）');
+    if (energy < 8) notes.push('（精力偏低时先歇会儿更稳妥）');
+    return `可行选择：${items.join('；')}。${notes.join('')}`;
+  }
+
+  private leisureAutonomyTail(keys: Array<'fun' | 'social'>): string {
+    return `由你自主决定，不强制消费也不替你操作；若不想做可直接拒绝（life_intent(topic="decline", what="${keys.join(',')}")），今天不再跟进；开始对应活动或数值回升后自动停止复查。`;
+  }
+
+  private leisureDueVitals(now: Date): Array<'fun' | 'social'> {
+    if (this.cfg.notify === 'off' || this.stateCleared) return [];
+    if (isAsleep(this.state, now) || isBusy(this.state, now) || Boolean(this.state.activity)) return [];
+    if ([...this.deliveryAttempts.values()].some((a) => a.generation === this.stateGeneration && a.kind === 'leisure')) return [];
+    const today = localDateKey(now);
+    const count = Number(this.state.nagged[`low:followup:${today}`] ?? 0);
+    if (Number.isFinite(count) && count >= LEISURE_FOLLOWUP_DAILY_MAX) return [];
+    const due: Array<'fun' | 'social'> = [];
+    for (const vital of ['fun', 'social'] as const) {
+      if (this.state.vitals[vital] >= LOW) continue;
+      if (this.isLeisureDeclined(vital, now)) continue;
+      if (this.state.nagged[`low:acted:${vital}`] === '1') continue;
+      if (!this.state.nagged[`low:delivered:${vital}`]) continue;
+      if (this.hasAttempt('crossed', vital) || this.hasAttempt('crossed', `crit:${vital}`) || this.hasAttempt('crossed', `zero:${vital}`)) continue;
+      const nextAt = Number(this.state.nagged[`low:next:${vital}`] ?? 0);
+      if (Number.isFinite(nextAt) && now.getTime() < nextAt) continue;
+      due.push(vital);
+    }
+    return due;
+  }
+
+  private async maybeOfferLeisureRecheck(now: Date, generation: number): Promise<void> {
+    const due = this.leisureDueVitals(now);
+    if (!due.length) return;
+    const valueTxt = due.map((v) => {
+      const val = this.state.vitals[v];
+      const tier = val <= 0 ? '见底' : val < CRITICAL ? '很缺' : '偏低';
+      return `${VITAL_LABEL[v]} ${Math.round(val)}（${tier}）`;
+    }).join('、');
+    const text = `[低值复查] ${valueTxt}仍偏低；现在醒着空闲，复查发现提醒送达后还没见你实际开做。${this.leisureAdvice(due, now)}${this.leisureAutonomyTail(due)}`;
+    const attempt = this.newAttempt('leisure', {
+      date: localDateKey(now),
+      delivered: () => {
+        const at = this.now();
+        const dayKey = `low:followup:${localDateKey(at)}`;
+        const prev = Number(this.state.nagged[dayKey] ?? 0);
+        this.state.nagged[dayKey] = String((Number.isFinite(prev) ? prev : 0) + 1);
+        for (const v of due) {
+          if (this.state.vitals[v] >= LOW) continue;
+          this.state.nagged[`low:delivered:${v}`] = at.toISOString();
+          this.state.nagged[`low:busy:${v}`] = '0';
+          this.state.nagged[`low:next:${v}`] = String(at.getTime() + LEISURE_FOLLOWUP_MIN_MS);
+        }
+      },
+    });
+    const sent = await this.push('life.low', text, 'debounce', { attempt });
+    if (!sent && generation === this.stateGeneration) this.forgetAttempt(attempt);
+  }
+
   private lowText(key: VitalKey, v: number): string {
     const effPhase = this.effectiveJourneyPhase(this.journey);
     const where = effPhase === 'staying'
@@ -7063,7 +7553,8 @@ export class LifeWorld implements World {
          * 同时把 38 改成 39 —— `ACTS.play` 实际是 `fun: 39`，文案写少了一个。
          */
         return `娱乐 ${v}，${left}那时候人会发闷，看什么都提不起劲，坐也不是站也不是。`
-          + `找点乐子回 39（22 元，要花 6 点精力）；不想花钱就看会儿书，回 20，顺带还涨见识。${tail}`;
+          + `找点乐子（play）回 39（22 元，要花 6 点精力）；不想花钱就看会儿书（study，60 分钟，不花钱，回 20 娱乐、精力-3，顺带还涨见识），`
+          + `或者跟人闲聊几句（chat，20 分钟，不花钱，回 5 娱乐、18 社交、精力-2）—— 按手头预算和精力选一条就缓过来了，不想做也可以拒绝。${tail}`;
       }
       case 'social': {
         /*
@@ -7073,12 +7564,12 @@ export class LifeWorld implements World {
         const inTrip = this.inJourneyTrip(this.journey);
         if (inTrip) {
           return `社交 ${v}，${left}那时候会觉得太静，安静得能听见自己喘气。`
-            + '跟人说说话（meet）回 31（45 分钟，30 元，花 5 点精力）；不想花钱就跟人闲聊几句（chat，20 分钟回 18，出门在外随时能做）—— '
-            + `顺手聊一会儿就缓过来了，别把日子和旅途当成两张皮。${tail}`;
+            + '跟人说说话（meet）回 31（45 分钟，30 元，花 5 点精力）；不想花钱就跟人闲聊几句（chat，20 分钟回 18，娱乐+5、精力-2，不花钱，出门在外随时能做）—— '
+            + `顺手聊一会儿就缓过来了，别把日子和旅途当成两张皮；不想做也可以拒绝。${tail}`;
         }
         return `社交 ${v}，${left}那时候会觉得屋里太静，安静得能听见自己喘气。`
-          + '跟人说说话（meet）回 31（45 分钟，30 元，花 5 点精力）；不想花钱就跟人闲聊几句（chat，20 分钟回 18），'
-          + `或者逛早市集市（market，回 8）、去滨河散步看黄河（pond，回 4）—— 抽空说两句话就缓过来了。${tail}`;
+          + '跟人说说话（meet）回 31（45 分钟，30 元，花 5 点精力）；不想花钱就跟人闲聊几句（chat，20 分钟回 18，娱乐+5、精力-2，不花钱），'
+          + `或者逛早市集市（market，回 8 社交/14 娱乐，不花钱）、去滨河散步看黄河（pond，回 4 社交/14 娱乐，不花钱）—— 抽空说两句话就缓过来了；不想做也可以拒绝。${tail}`;
       }
     }
   }
@@ -7432,13 +7923,13 @@ export class LifeWorld implements World {
   private toolIntent(): ToolDef {
     return {
       name: 'life_intent',
-      description: '维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/软作息节律偏好(rhythm)。',
+      description: '维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/软作息节律偏好(rhythm)/拒绝(decline)。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['topic'],
         properties: {
-          topic: { type: 'string', enum: ['habit', 'watch', 'want', 'ask', 'pledge', 'rhythm'], description: '意向板块。' },
+          topic: { type: 'string', enum: ['habit', 'watch', 'want', 'ask', 'pledge', 'rhythm', 'decline'], description: '意向板块；decline=拒绝' },
           action: { type: 'string', description: 'want动作(add/drop)。' },
           what: { type: 'string', description: '事项内容。' },
           when: { type: 'string', description: 'habit触发时机。' },
@@ -7464,13 +7955,41 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any = {}) => {
         const topic = String(args?.topic ?? '').trim().toLowerCase();
+        if (topic === 'decline') {
+          const now = this.now();
+          await this.settleBeforeTool(now);
+          const raw = String(args?.what ?? '').trim().toLowerCase();
+          const wantsAll = !raw || /all|全部|所有|低值|全部低值/.test(raw);
+          const keys: Array<'fun' | 'social'> = [];
+          if (wantsAll || /fun|娱乐|玩/.test(raw)) keys.push('fun');
+          if (wantsAll || /social|社交|聊|闷/.test(raw)) keys.push('social');
+          if (!keys.length) return { text: '要拒绝哪一项的低值跟进？可传 what："fun"（娱乐）、"social"（社交）或 "fun,social"。' };
+          const today = localDateKey(now);
+          for (const k of keys) {
+            this.state.nagged[`low:declined:${k}`] = today;
+            delete this.state.nagged[`low:next:${k}`];
+            this.state.nagged[k] = today;
+            this.state.nagged[`crit:${k}`] = today;
+            this.state.nagged[`zero:${k}`] = today;
+          }
+          const removeFrom = (list: VitalKey[] | undefined) => {
+            if (!list) return;
+            for (const k of keys) { const i = list.indexOf(k); if (i >= 0) list.splice(i, 1); }
+          };
+          removeFrom(this.state.deferred);
+          removeFrom(this.state.deferredCritical);
+          removeFrom(this.state.deferredBottomed);
+          this.saveDeliveredState();
+          const labels = keys.map((k) => VITAL_LABEL[k]).join('、');
+          return { text: `记下了：今天不再跟进${labels}的低值提醒，由你自己按节奏来；等数值回升后这次拒绝记录会自动清掉。` };
+        }
         if (topic === 'habit') return this.toolHabit().handler(args);
         if (topic === 'watch') return this.toolWatch().handler(args);
         if (topic === 'want') return this.toolWant().handler(args);
         if (topic === 'ask') return this.toolAsk().handler(args);
         if (topic === 'pledge') return this.toolPledge().handler(args);
         if (topic === 'rhythm') return this.toolRhythmPrefer().handler(args);
-        return { text: `请指明意向板块 topic：habit / watch / want / ask / pledge / rhythm。` };
+        return { text: `请指明意向板块 topic：habit / watch / want / ask / pledge / rhythm / decline。` };
       },
     };
   }
@@ -9255,6 +9774,11 @@ export class LifeWorld implements World {
 
   private bankInfo?: BankInfo;
   private marketCurrency?: MarketCurrency;
+  /** 单 93 ③：鲸联储牌价刷新/缓存状态（仅展示，不改变 fail-closed 交易门禁）。 */
+  private bankInfoFetchedAt = '';
+  private bankInfoLastAttemptAt = '';
+  private bankInfoLastError = '';
+  private bankInfoCached = false;
   /** 单 24：看板/招贴/熟客条缓存（只读面板展示、推送前二次复核）。 */
   private adBoardCache: HubAdBoard | null = null;
   private adCouponsCache: HubAdCoupon[] = [];
@@ -9264,26 +9788,73 @@ export class LifeWorld implements World {
   private adPostBusy = false;
   private readonly pendingAdReconcileBusy = new Set<string>();
 
+  private bankStatus(): BankStatus {
+    const b = this.bankInfo?.barometer;
+    return {
+      ...(this.bankInfoFetchedAt ? { fetchedAt: this.bankInfoFetchedAt } : {}),
+      ...(this.bankInfoLastAttemptAt ? { lastAttemptAt: this.bankInfoLastAttemptAt } : {}),
+      ...(b?.updatedAt ? { updatedAt: b.updatedAt } : {}),
+      cached: this.bankInfoCached,
+      ...(this.bankInfoLastError ? { error: this.bankInfoLastError } : {}),
+    };
+  }
+
   /** 只认 Hub 的接口不存在响应。临时错误不能授权换币，写请求也绝不换币重发。 */
   private async checkMarket(url: string, token: string, generation: number): Promise<MarketCurrency | undefined> {
     if (generation !== this.stateGeneration || url !== this.activeHubUrl()) return;
+    const prevInfo = this.bankInfo;
+    this.bankInfoLastAttemptAt = this.now().toISOString();
     const bank = await hubRequest<BankInfo>(url, '/v1/whale-bank/info', { token, timeoutMs: 4000 });
     if (generation !== this.stateGeneration || url !== this.activeHubUrl()) return;
     const currency = bank.ok && validBank(bank.data) ? 'whale'
       : bank.status === 404 && bank.errorCode === 'NOT_FOUND' ? 'legacy' : undefined;
     if (currency !== this.marketCurrency) this.windowRevision++;
     this.marketCurrency = currency;
-    this.bankInfo = currency === 'whale' ? bank.data : undefined;
-    if (this.bankInfo) this.state.whale ??= {};
-    else this.townBulletin = this.townBulletin.filter(line => !line.startsWith('[鲸联储晴雨表]'));
+    if (currency === 'whale' && bank.data) {
+      this.bankInfo = bank.data;
+      this.bankInfoFetchedAt = bank.data.barometer?.updatedAt || this.now().toISOString();
+      this.bankInfoLastError = '';
+      this.bankInfoCached = false;
+      this.state.whale ??= {};
+    } else if (currency === 'legacy') {
+      this.bankInfo = undefined;
+      this.bankInfoFetchedAt = '';
+      this.bankInfoLastError = '';
+      this.bankInfoCached = false;
+      this.townBulletin = this.townBulletin.filter(line => !line.startsWith('[鲸联储晴雨表]'));
+    } else {
+      this.bankInfoLastError = bank.errorMessage || bank.errorCode || '总服牌价暂时无法确认';
+      if (prevInfo) {
+        this.bankInfo = prevInfo;
+        this.bankInfoCached = true;
+      } else {
+        this.bankInfo = undefined;
+        this.bankInfoFetchedAt = '';
+        this.bankInfoCached = false;
+        this.townBulletin = this.townBulletin.filter(line => !line.startsWith('[鲸联储晴雨表]'));
+      }
+    }
     return currency;
   }
 
   private marketQuote() {
-    const b = this.bankInfo?.barometer;
     if (!this.isHubMode()) return { currency: 'legacy' };
-    return { currency: this.marketCurrency ?? 'unknown',
-      ...(b ? { exchangeRate: b.exchangeRate, marketTaxRate: b.marketTaxRate, sellFeeRate: b.sellFeeRate } : {}) };
+    const b = this.bankInfo?.barometer;
+    if (!b || this.marketCurrency !== 'whale') return { currency: this.marketCurrency ?? 'unknown' };
+    const r = barometerExactRates(b);
+    return {
+      currency: 'whale' as const,
+      exchangeRate: r.exchangeRate,
+      marketTaxRate: r.marketTaxRate,
+      sellFeeRate: r.sellFeeRate,
+      ...(typeof b.exchangeRateBps === 'number' ? { exchangeRateBps: b.exchangeRateBps } : {}),
+      ...(typeof b.marketTaxBps === 'number' ? { marketTaxBps: b.marketTaxBps } : {}),
+      ...(typeof b.sellFeeBps === 'number' ? { sellFeeBps: b.sellFeeBps } : {}),
+      ...(typeof b.buyFeeBps === 'number' ? { buyFeeBps: b.buyFeeBps } : {}),
+      ...(b.updatedAt ? { updatedAt: b.updatedAt } : {}),
+      ...(this.bankInfoCached ? { cached: true } : {}),
+      ...(this.bankInfoLastError ? { error: this.bankInfoLastError } : {}),
+    };
   }
 
   private marketPriceText(yuan: number): string {
@@ -9318,6 +9889,10 @@ export class LifeWorld implements World {
             ? '当前总服使用元结算，尚未启用鲸联储。' : res.errorMessage || '暂时查不到鲸联储。' };
           this.marketCurrency = 'whale';
           const info = this.bankInfo = res.data;
+          this.bankInfoFetchedAt = res.data.barometer?.updatedAt || this.now().toISOString();
+          this.bankInfoLastAttemptAt = this.now().toISOString();
+          this.bankInfoLastError = '';
+          this.bankInfoCached = false;
           const held = (info.deposits ?? []).filter(d => d.status === 'active');
           const details = held.map(d => `${d.id} 本金 ${d.principal} 鲸，${d.maturesAt} 到期，利息 ${d.expectedInterest} 鲸`);
           const recentWhale = readWhaleLedger(this.opts.dataDir, 5);
@@ -9326,7 +9901,7 @@ export class LifeWorld implements World {
             : ['暂无鲸联券流水。'];
           return { text: [
             `余额 ${info.balance} 鲸，今日购汇 ${info.todayBuyUsed}/${info.todayBuyLimit} 鲸，结汇 ${info.todaySellUsed}/${info.todaySellLimit} 鲸。`,
-            dailyBulletin(info.barometer),
+            dailyBulletin(info.barometer, this.bankStatus()),
             ...(args.includeDeposits === false ? [] : [details.join('；') || '暂无在存定期。']),
             `最近鲸联券流水：${recentLines.join('；')}`,
           ].join('\n'), ...info, recentWhaleLedger: recentWhale };
@@ -12936,7 +13511,8 @@ export class LifeWorld implements World {
             description: '批量上架：元素同单品参数(item/price/stock等)，按成功去重品种扣精力。',
             items: { type: 'object' },
           },
-          note: { type: 'string', description: '摊头一句话（可选）。' },
+          title: { type: 'string', description: '创作标题（可选）' },
+          note: { type: 'string', description: '摊头一句话/广告词（可选）。' },
           effects: {
             type: 'object',
             description: '可选：自定义买家回复点数（总预算=定价×2）。',
@@ -12956,7 +13532,7 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any) => {
         const now = this.now();
-        const item = String(args?.item ?? '').trim();
+        let item = String(args?.item ?? '').trim();
         const rawAction = String(args?.action ?? '').trim().toLowerCase();
         if (rawAction === 'ad_post') {
           await this.settleBeforeTool(now);
@@ -13394,9 +13970,19 @@ export class LifeWorld implements World {
         const sickR = sickRefusal(this.state, now, '出门摆摊', this.inJourneyTrip(this.journey));
         if (sickR) return { text: sickR };
         const mergedStall = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
+        const rawWorkOutputId = typeof (args as Record<string, unknown>)?._workOutputId === 'string'
+          ? String((args as Record<string, unknown>)._workOutputId).trim()
+          : '';
+        const identity = this.resolveStallListingIdentity(item, rawWorkOutputId, mergedStall);
+        if (!identity.ok) return { text: identity.reason };
+        if (identity.lockedFromInventory) item = identity.item;
+        const preferWorkOutputId = identity.workOutputId ?? (identity.lockedFromInventory ? '' : rawWorkOutputId);
         const matchedCanonical = this.resolveStallCanonical(item, mergedStall.dishes, mergedStall.workbenches);
         const matchedWb = matchedCanonical.wb;
-        const matchedRecipe = matchedCanonical.recipe
+        const matchedRecipe = (identity.source === 'dish' && identity.catalogId
+          ? (findExactRecipe(identity.catalogId, mergedStall.dishes) ?? findExactRecipe(item, mergedStall.dishes))
+          : null)
+          ?? matchedCanonical.recipe
           ?? (matchedCanonical.category ? null : findRecipe(item, mergedStall.dishes))
           ?? (matchedCanonical.category === 'produce'
             ? null
@@ -13406,14 +13992,12 @@ export class LifeWorld implements World {
               );
               return d ? (findExactRecipe(d.recipeId, mergedStall.dishes) ?? findRecipe(d.recipeId, mergedStall.dishes)) : null;
             })());
-        const preferWorkOutputId = typeof (args as Record<string, unknown>)?._workOutputId === 'string'
-          ? String((args as Record<string, unknown>)._workOutputId).trim()
-          : '';
         const matchedWorkOut = (this.state.workOutputs ?? [])
           .filter((o) => {
             const oName = String(o?.name ?? '');
-            return (o.count ?? 0) > 0 && !o.lockedInCabinet && !o.nonResellable && Boolean(oName)
-              && (oName === item || oName.includes(item) || item.includes(oName));
+            if (preferWorkOutputId && o.id !== preferWorkOutputId) return false;
+            if ((o.count ?? 0) <= 0 || o.lockedInCabinet || o.nonResellable || !oName) return false;
+            return identity.lockedFromInventory ? oName === item : (oName === item || oName.includes(item) || item.includes(oName));
           })
           .sort((a, b) => {
             if (preferWorkOutputId) {
@@ -13430,12 +14014,15 @@ export class LifeWorld implements World {
             }
             return 0;
           })[0];
+        const mergedSpecs = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog());
         const hasBagSpec = (this.state.specialties ?? []).some(
           (sp) => sp.charges > 0 && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name)),
         );
-        const matchedSpecDef = hasBagSpec
-          ? (getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((sp) => sp.name === item || sp.name.includes(item) || item.includes(sp.name)) ?? null)
-          : null;
+        const matchedSpecDef = identity.source === 'spec'
+          ? (mergedSpecs.find((sp) => (identity.catalogId && sp.id === identity.catalogId) || sp.name === item) ?? null)
+          : hasBagSpec
+            ? (mergedSpecs.find((sp) => sp.name === item || sp.name.includes(item) || item.includes(sp.name)) ?? null)
+            : null;
         const postUrl = this.activeHubUrl();
         const postAuth = isHub ? await this.ensureHubReady(generation) : null;
         if (generation !== this.stateGeneration || postUrl !== this.activeHubUrl()) return cleared();
@@ -13469,15 +14056,16 @@ export class LifeWorld implements World {
         const explicitArgCat = typeof args?.category === 'string' && args.category in STALL_CATEGORY_LABEL
           ? (args.category as StallCategory)
           : undefined;
-        const planCategory = matchedCanonical.category
-          ? (explicitArgCat || matchedCanonical.category !== 'produce' ? matchedCanonical.category : undefined)
-          : (matchedRecipe ? 'food' : args?.category);
+        const planCategory = identity.category
+          ?? (matchedCanonical.category
+            ? (explicitArgCat || matchedCanonical.category !== 'produce' ? matchedCanonical.category : undefined)
+            : (matchedRecipe ? 'food' : args?.category));
         const plan = evaluateStallPlan(this.state, {
           item,
           price,
           stock,
           freshVeg: Boolean(args?.fresh_veg),
-          category: planCategory,
+          category: identity.category ?? planCategory,
           usePantry: args?.use_pantry !== false,
           payCurrency: currency === 'whale' ? 'whale' : 'legacy',
           ...(preferWorkOutputId ? { workOutputId: preferWorkOutputId } : {}),
@@ -13522,6 +14110,10 @@ export class LifeWorld implements World {
         }
 
         const note = String(args?.note ?? '').trim();
+        const rawTitleArg = typeof args?.title === 'string'
+          ? args.title
+          : (typeof args?.custom_title === 'string' ? args.custom_title : '');
+        const customTitle = Array.from(rawTitleArg.replace(/[\r\n\t\x00-\x1f]/g, ' ').trim()).slice(0, 40).join('').trim();
         const explicitEffects = normStallEffects(args?.effects, price);
         const effects = explicitEffects
           ?? ((matchedWb || isNonEdibleStallCategory(plan.category)) ? defaultStallEffects(price, plan.category) : undefined);
@@ -13729,6 +14321,8 @@ export class LifeWorld implements World {
               townId: this.targetHubTownId(),
               category: plan.category,
               ...(specHit ? { itemCode: specHit.code } : {}),
+              ...(identity.catalogId ? { catalogId: identity.catalogId } : {}),
+              ...(customTitle ? { customTitle } : {}),
               itemName: item,
               unitPrice: price,
               stockTotal: stock,
@@ -13774,6 +14368,15 @@ export class LifeWorld implements World {
                 : Math.max(1, Math.ceil(cashCostTotal / posted.stock));
               const refPriceHint = (usedSuggestedPrice ? `（已自动按${matchedRecipe ? '菜谱' : '商品'}参考摊价 ${posted.price} ${marketUnit}定价）` : '')
                 + (posted.price < breakEven ? `（低于整批售罄${rates ? '并结汇' : ''}的保本单价 ${breakEven} ${marketUnit}）` : '');
+              const estRaw = hubRes.buybackEstimate;
+              const est = estRaw && typeof estRaw === 'object' ? estRaw as Record<string, unknown> : null;
+              const guideTxt = typeof hubRes.guidePrice === 'number'
+                ? ` 官方指导价 ${hubRes.guidePrice} 鲸（来源：${String(hubRes.guideSource || 'official')}）。`
+                : '';
+              const estTxt = currency === 'whale' && est
+                ? ` 72h 未售托底预估：${est.qty} 份 × 指导价 ${est.baseUnitPrice} 鲸 × ${est.ratePct}% = ${est.payoutWhale} 鲸（携带税档率 ${est.rateBps} bps，${est.treasuryBelowAlert ? '国库低于警戒线按低档' : '国库不低于警戒线按常档'}；实际以到期结算回执为准）。`
+                : '';
+              const titleTxt = customTitle ? `（创作标题「${customTitle}」，与规范品名分开记录）` : '';
               remember(
                 this.state,
                 `在${this.town.name}鱼市街挂出${STALL_CATEGORY_LABEL[plan.category]}摊：${posted.item}（${posted.price} ${marketUnit}×${posted.stock} 份，本钱 ${plan.cashCost} 元${pantryTxt}）。`,
@@ -13785,10 +14388,10 @@ export class LifeWorld implements World {
                 ? `（注意：其中 ${freshMadeQty} 份因自产存货不足已按早市现批现金进货，下架不会退回这批现批货）`
                 : '';
               return {
-                text: `摊子挂上鱼市街了：${posted.item} [${STALL_CATEGORY_LABEL[plan.category]}]，定价 ${posted.price} ${marketUnit}、共 ${posted.stock} 份（${this.town.name}·id:${posted.id}`
-                  + `${fxTxt ? `；买家收益：${fxTxt}` : ''}）${refPriceHint}。`
+                text: `摊子挂上鱼市街了：${posted.item}${titleTxt} [${STALL_CATEGORY_LABEL[plan.category]}]，定价 ${posted.price} ${marketUnit}、共 ${posted.stock} 份（${this.town.name}·id:${posted.id}`
+                  + `${fxTxt ? `；买家收益：${fxTxt}` : ''}）${refPriceHint}。${guideTxt}${estTxt}`
                   + `实扣备货本钱 ${plan.cashCost} 元（${plan.breakdown}${pantryTxt}）、耗精力 ${plan.energyCost}，手上剩 ${Math.round(this.state.money.cash)} 元${wholesaleWarn}。`
-                  + (rates ? `成交扣 ${Number((rates.marketTaxRate * 100).toFixed(2))}% 交易税，结汇另扣 ${Number((rates.sellFeeRate * 100).toFixed(2))}% 手续费。72 小时未售余货由鲸联储托底。`
+                  + (rates ? `成交扣 ${Number((barometerExactRates(rates).marketTaxRate * 100).toFixed(2))}% 交易税，结汇另扣 ${Number((barometerExactRates(rates).sellFeeRate * 100).toFixed(2))}% 手续费。72 小时未售余货由鲸联储托底。`
                     : '卖掉后按元结算，在 life_stall(action="deals") 自动进账。'),
               };
             }
@@ -14218,7 +14821,7 @@ export class LifeWorld implements World {
           text: `摊子挂上鱼市街了：${postedItem} [${STALL_CATEGORY_LABEL[plan.category]}]，定价 ${postedPrice} ${marketUnit}、共 ${postedStock} 份（${this.isHubMode() ? `${this.town.name}·` : ''}id:${postedId}`
             + `${fxTxt ? `；买家收益：${fxTxt}` : ''}）${refPriceHint}。`
             + `实扣备货本钱 ${plan.cashCost} 元（${plan.breakdown}${pantryTxt}）、耗精力 ${plan.energyCost}，手上剩 ${Math.round(this.state.money.cash)} 元${wholesaleWarn}。`
-            + (rates ? `成交扣 ${Number((rates.marketTaxRate * 100).toFixed(2))}% 交易税，结汇另扣 ${Number((rates.sellFeeRate * 100).toFixed(2))}% 手续费。72 小时未售余货由鲸联储托底。`
+            + (rates ? `成交扣 ${Number((barometerExactRates(rates).marketTaxRate * 100).toFixed(2))}% 交易税，结汇另扣 ${Number((barometerExactRates(rates).sellFeeRate * 100).toFixed(2))}% 手续费。72 小时未售余货由鲸联储托底。`
               : '卖掉后按元结算，在 life_stall(action="deals") 自动进账。'),
         };
       },
@@ -19331,6 +19934,7 @@ export class LifeWorld implements World {
           const res = await stallTool.handler({
             action: 'post',
             item,
+            ...(typeof raw?.title === 'string' && raw.title.trim() ? { title: raw.title.trim() } : {}),
             ...(Number.isFinite(priceN) && priceN > 0 ? { price: priceN } : {}),
             ...(Number.isFinite(stockN) && stockN > 0 ? { stock: Math.round(stockN) } : {}),
             ...(workOutputId ? { _workOutputId: workOutputId } : {}),
@@ -20153,7 +20757,7 @@ export class LifeWorld implements World {
         })(),
         uiV2: buildUiSnapshotV2({
           now,
-          modSlotCards: this.isHubMode() && this.bankInfo ? [barometerCard(this.bankInfo, this.town.name)] : [],
+          modSlotCards: this.isHubMode() && this.bankInfo ? [barometerCard(this.bankInfo, this.town.name, this.bankStatus())] : [],
           dataDir: this.opts.dataDir,
           townName: this.town.name,
           streetName: this.state.street || '',

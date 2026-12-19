@@ -1317,19 +1317,21 @@ body.dark .lf-select,
 
 /* ⑥ 单 29：此刻招贴入口横幅 + 独立「📢 街口招贴广场」子页（醒目金色高亮、只读） */
 .lf .lf-subcap[data-badge-count]::after { content: " · " attr(data-badge-count); font-weight: 700; color: var(--reed-gold); }
-.v31-ad-banner { margin-bottom: var(--lf-sp-3); border: 1.5px solid var(--reed-gold-border); background: linear-gradient(135deg, #FCFDFB 0%, var(--reed-gold-bg) 100%); padding: 0; overflow: hidden; }
+.v31-ad-banner { margin-bottom: var(--lf-sp-3); border: 1.5px solid var(--reed-gold-border); background: var(--featured-grad); padding: 0; overflow: hidden; }
 .v31-ad-banner[hidden] { display: none; }
+.v31-ad-banner .lf-muted { color: var(--text-secondary); }
 .v31-ad-plaza-inline { margin-bottom: var(--lf-sp-3); }
 .v31-ad-plaza-inline[hidden] { display: none; }
 .lf .lf-ad-banner-btn { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; border: 0; background: transparent; padding: var(--lf-sp-3) var(--lf-sp-4); cursor: pointer; font: inherit; color: var(--text-primary); }
-.lf .lf-ad-banner-btn:hover { background: rgba(154, 116, 52, 0.06); }
+.lf .lf-ad-banner-btn:hover { background: var(--bg-subtle); }
 .lf-ad-banner-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lf-sp-1); font-size: var(--fs-title); }
 .lf-ad-banner-slogans { font-size: var(--fs-body); color: var(--text-primary); line-height: 1.55; }
 .v31-ad-plaza-head { border-left: 4px solid var(--reed-gold); }
 .v31-ad-section { margin-bottom: var(--lf-sp-3); }
 .v31-ad-section h3 { margin: 0 0 var(--lf-sp-2); }
 .lf .lf-card.v31-ad-card { background: var(--bg-canvas); border: 1px solid var(--border-soft); box-shadow: var(--shadow-1); margin-bottom: var(--lf-sp-2); }
-.lf .lf-card.v31-ad-card.gold, .lf .lf-card.v31-ad-card.v31-ad-gold { border: 1.5px solid var(--reed-gold-border); background: linear-gradient(135deg, #FCFDFB 0%, var(--reed-gold-bg) 100%); box-shadow: var(--shadow-2); }
+.lf .lf-card.v31-ad-card.gold, .lf .lf-card.v31-ad-card.v31-ad-gold { border: 1.5px solid var(--reed-gold-border); background: var(--featured-grad); box-shadow: var(--shadow-2); }
+.v31-ad-card .lf-muted, .v31-ad-banner .lf-muted { color: var(--text-secondary); }
 .v31-ad-card .v31-ad-slogan { font-weight: 650; color: var(--text-primary); margin: 4px 0 var(--lf-sp-1); }
 .v31-trip-scope-tabs { display: inline-flex; flex-wrap: wrap; gap: var(--lf-sp-1); margin: 4px 0 8px; }
 `;
@@ -2439,7 +2441,8 @@ function renderStallRow(st, showSeller, recordMap, onCancel) {
   if (st.quality) left.append(el('span', `lf-q-pill ${st.quality}`,
     ({ common: '普通', good: '良品', fine: '精品', exquisite: '臻品' })[st.quality] || '良品'));
   if (st.isSpecialty) left.append(el('span', 'lf-spec-pill', '特产'));
-  left.append(el('strong', null, st.item));
+  left.append(el('strong', null, String(st.item || '').trim() || '未命名商品'));
+  if (st.customTitle) left.append(el('span', 'lf-chip', `「${st.customTitle}」`));
   if (showSeller && st.seller) left.append(el('span', 'lf-muted', st.seller));
   if (showSeller && st.townName) {
     const fee = Number(st.estimatedShippingFee || 0);
@@ -3649,7 +3652,7 @@ const panels = {
         let stallTrackFilter = 'all';
         let lastSnap = null;
         let alive = true;
-        const stallDraft = { item: '', price: '', stock: '3', selectVal: '', workOutputId: '' };
+        const stallDraft = { item: '', title: '', price: '', stock: '3', selectVal: '', workOutputId: '' };
         let opMsg = '';
         let opErr = false;
         let confirmUnrentFarm = false;
@@ -3720,6 +3723,7 @@ const panels = {
               opMsg = res.message;
               if (method === 'postStall') {
                 stallDraft.item = '';
+                stallDraft.title = '';
                 stallDraft.price = '';
                 stallDraft.stock = '3';
                 stallDraft.selectVal = '';
@@ -4100,8 +4104,15 @@ const panels = {
           const quote = d.marketQuote;
           const whaleMarket = quote?.currency === 'whale';
           const marketUnit = whaleMarket ? '鲸' : '元';
+          const qBpsRate = (bps, fallback) => {
+            const n = Number(bps);
+            return Number.isFinite(n) && n >= 0 ? n / 10000 : Number(fallback || 0);
+          };
+          const quoteExchange = qBpsRate(quote?.exchangeRateBps, quote?.exchangeRate);
+          const quoteTax = qBpsRate(quote?.marketTaxBps, quote?.marketTaxRate);
+          const quoteFee = qBpsRate(quote?.sellFeeBps, quote?.sellFeeRate);
           const ask = value => whaleMarket && value > 0
-            ? Math.ceil(value * quote.exchangeRate / ((1 - quote.marketTaxRate) * (1 - quote.sellFeeRate)) - 1e-9) : value;
+            ? Math.ceil(value * quoteExchange / ((1 - quoteTax) * (1 - quoteFee)) - 1e-9) : value;
           const showAsk = value => whaleMarket ? `${ask(value)}鲸` : `¥${value}`;
           studioSec.innerHTML = '';
           const studioCard = el('div', 'lf-card');
@@ -4399,9 +4410,14 @@ const panels = {
           if (stallDraft.currency && stallDraft.currency !== quote?.currency) stallDraft.price = '';
           stallDraft.currency = quote?.currency;
           if (whaleMarket) {
-            const tax = Number((quote.marketTaxRate * 100).toFixed(2));
-            const fee = Number((quote.sellFeeRate * 100).toFixed(2));
-            stallCard.append(el('div', 'lf-note', `摊货用鲸联券结算。卖方缴纳 ${tax}% 交易税，按 3:2 分入国库和城邦金库。参考价已计入交易税与 ${fee}% 结汇费。挂满 72 小时的余货由平准基金托底。`));
+            const tax = Number((quoteTax * 100).toFixed(2));
+            const fee = Number((quoteFee * 100).toFixed(2));
+            const rateBits = [];
+            if (quote.updatedAt) rateBits.push(`牌价更新 ${String(quote.updatedAt).slice(0, 19).replace('T', ' ')}`);
+            if (quote.cached) rateBits.push('显示上次缓存牌价');
+            if (quote.error) rateBits.push(`最近刷新失败：${quote.error}`);
+            const rateStatus = rateBits.length ? `（${rateBits.join(' · ')}）` : '';
+            stallCard.append(el('div', 'lf-note', `摊货用鲸联券结算。卖方缴纳 ${tax}% 交易税，按 3:2 分入国库和城邦金库。参考价已计入交易税与 ${fee}% 结汇费。挂满 72 小时的余货由平准基金托底。${rateStatus}`));
           } else if (quote?.currency === 'unknown') {
             stallCard.append(el('div', 'lf-note', '暂时无法确认币种。下面是本地估值，请刷新后再挂摊。'));
           } else if (isMarketConnected) {
@@ -4456,8 +4472,14 @@ const panels = {
           const ownedSpecs = (d.ownedSpecialties || []);
           const postItem = document.createElement('input');
           postItem.className = 'lf-input';
-          postItem.placeholder = '商品名（也可从左侧下拉栏或点下方物品直接填入）';
+          postItem.placeholder = '规范商品名（也可从左侧下拉栏或点下方物品直接填入）';
           postItem.value = stallDraft.item;
+          const postTitle = document.createElement('input');
+          postTitle.className = 'lf-input';
+          postTitle.placeholder = '创作标题（可选，不替代规范商品名）';
+          postTitle.value = stallDraft.title || '';
+          postTitle.style.maxWidth = '200px';
+          postTitle.addEventListener('input', () => { stallDraft.title = postTitle.value; });
           const postPrice = document.createElement('input');
           postPrice.type = 'number';
           postPrice.className = 'lf-input';
@@ -4727,15 +4749,17 @@ const panels = {
               render(lastSnap || d);
               return;
             }
+            const titleVal = postTitle.value.trim();
             runOp('postStall', {
               item: itemName,
+              ...(titleVal ? { title: titleVal } : {}),
               currency: quote?.currency,
               price: Number(postPrice.value) || undefined,
               stock: Number(postStock.value) || undefined,
               ...(selectedWorkOutputId ? { workOutputId: selectedWorkOutputId } : {}),
             }, postBtn);
           });
-          postRow.append(postSelect, postItem, postPrice, postStock, postBtn);
+          postRow.append(postSelect, postItem, postTitle, postPrice, postStock, postBtn);
           stallCard.append(postRow);
 
           const myStalls = allMyGoodsStalls.filter((st) => stallTrackFilter === 'all' || st.category === stallTrackFilter);

@@ -1319,6 +1319,8 @@ export interface TownStall {
   estimatedShippingFee?: number;
   isSpecialty?: boolean;
   itemCode?: string;
+  customTitle?: string;
+  catalogId?: string;
   estMinutes?: number;
   errandKind?: string;
   expiresAt?: string;
