@@ -7,6 +7,7 @@ life-state.json
 # 它们是她那一份日子的快照，不是源码 —— 进了仓库，别人 clone 下来就接着过她的日子了。
 life-public.json
 life-spend-settled.json
+life-identity-migration.json
 life-spend/
 .tmp/
 
