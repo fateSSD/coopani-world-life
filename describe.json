@@ -332,7 +332,7 @@
     },
     {
       "name": "life_stall",
-      "description": "鱼市街摆摊(post/list/delist/booth/consign/ad_post/shop/deals)；ad_post 0精力。",
+      "description": "鱼市街摆摊(post/list/delist/booth/consign/ad_post/shop/deals)；ad_post 0精力",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -414,11 +414,15 @@
           },
           "title": {
             "type": "string",
-            "description": "创作标题（可选）"
+            "description": "创作标题"
+          },
+          "workOutputId": {
+            "type": "string",
+            "description": "批次ID"
           },
           "note": {
             "type": "string",
-            "description": "摊头一句话/广告词（可选）。"
+            "description": "摊头一句话。"
           },
           "effects": {
             "type": "object",
@@ -466,7 +470,7 @@
           },
           "slogan": {
             "type": "string",
-            "description": "招贴词1~30字（店主手写牌面）。"
+            "description": "招贴词1~30字。"
           },
           "consign": {
             "type": "boolean",
@@ -773,7 +777,7 @@
     },
     {
       "name": "life_intent",
-      "description": "维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/软作息节律偏好(rhythm)/拒绝(decline)。",
+      "description": "维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -792,7 +796,7 @@
               "rhythm",
               "decline"
             ],
-            "description": "意向板块；decline=拒绝"
+            "description": "意向板块"
           },
           "action": {
             "type": "string",

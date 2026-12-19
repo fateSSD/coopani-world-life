@@ -10,8 +10,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LifeWorld } from '../src/world.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
-import { writeHubAuthAtomic } from '../src/hub-client.ts';
+import { writeHubAuthAtomic, safeStallDisplayName } from '../src/hub-client.ts';
 import { WORKBENCH_RECIPES, addWorkOutputEntry } from '../src/recipes.ts';
+import { addPantryItem } from '../src/farm.ts';
+import { readFileSync } from 'node:fs';
 
 const T0 = Date.parse('2026-12-19T04:00:00Z');
 const HUB_URL = 'https://hub.fix93.test';
@@ -262,4 +264,119 @@ test('⑤ 真实礼盒链路回归（脱敏）：现烤枣泥核桃酥礼盒 qua
   assert.match(res.text, /72h 未售托底预估：1 份 × 指导价 82 鲸 × 60% = 49\.2 鲸/);
   assert.doesNotMatch(res.text, /预估：1 份 × 指导价 (1|70|96) 鲸/);
   assert.equal(world.state.workOutputs.find((x) => x.id === wo.id)?.count ?? 0, 0);
+});
+
+/* ---------------- P0 库存错配/身份契约回归（诺艾儿首验退回） ---------------- */
+
+function addPantry(world, item = {}) {
+  return addPantryItem(world.state.pantry, {
+    itemId: item.itemId ?? 'scallion',
+    kind: item.kind ?? 'herb',
+    name: item.name ?? '香葱与罗勒',
+    qty: item.qty ?? 1,
+    origin: item.origin ?? 'home-grown',
+    unitCost: item.unitCost ?? 3,
+    freshVeg: item.freshVeg ?? true,
+    acquiredAt: new Date(T0).toISOString(),
+    ...(item.quality ? { quality: item.quality, qualityLabel: item.qualityLabel ?? ({ common: '普通', good: '良品', fine: '精品', exquisite: '臻品' })[item.quality] } : {}),
+  });
+}
+
+test('P0 仅有香葱与罗勒不得冒挂「精选特级鲜百合礼盒」；错配零扣、零 POST', async (t) => {
+  const { hub, world, call } = setup(t);
+  addPantry(world, { itemId: 'scallion', name: '香葱与罗勒', qty: 1 });
+  const moneyBefore = world.state.money.ownCash;
+  const energyBefore = world.state.vitals.energy;
+  hub.posts.length = 0;
+  const res = await call('life_stall', { action: 'post', item: '精选特级鲜百合礼盒', price: 40, stock: 1 });
+  assert.match(res.text, /库存里没有可售的规范品「精选特级鲜百合礼盒」/);
+  assert.match(res.text, /不能拿别的存货顶数|本次未扣库存/);
+  assert.doesNotMatch(res.text, /摊子挂上鱼市街/);
+  assert.equal(hub.posts.length, 0, '错配不得发起任何挂单 POST');
+  assert.equal(world.state.pantry.find((p) => p.name === '香葱与罗勒')?.qty, 1, '不得扣走香葱顶数');
+  assert.equal(world.state.workOutputs?.length ?? 0, 0);
+  assert.equal(world.state.money.ownCash, moneyBefore);
+  assert.equal(world.state.vitals.energy, energyBefore);
+});
+
+test('P0 软绵羊毛不得冒「精品秋剪羊毛」；同 wool 一普一精不得混挂两精品', async (t) => {
+  const { hub, world, call } = setup(t);
+  addPantry(world, { itemId: 'wool', kind: 'craft_mat', name: '软绵羊毛', qty: 1, origin: 'ranch', freshVeg: false, quality: 'good', qualityLabel: '良品' });
+  hub.posts.length = 0;
+  const mismatch = await call('life_stall', { action: 'post', item: '精品秋剪羊毛', price: 29, stock: 1, category: 'produce' });
+  assert.match(mismatch.text, /库存里没有可售的规范品「精品秋剪羊毛」/);
+  assert.equal(hub.posts.length, 0);
+  assert.equal(world.state.pantry.find((p) => p.name === '软绵羊毛')?.qty, 1);
+
+  // 同 itemId=wool 但名称为规范 精品秋剪羊毛：一普一精两批各 1 份，不能合并挂 2 份
+  addPantry(world, { itemId: 'wool', kind: 'craft_mat', name: '精品秋剪羊毛', qty: 1, origin: 'ranch', freshVeg: false, quality: 'common', qualityLabel: '普通' });
+  addPantry(world, { itemId: 'wool', kind: 'craft_mat', name: '精品秋剪羊毛', qty: 1, origin: 'ranch', freshVeg: false, quality: 'fine', qualityLabel: '精品' });
+  hub.posts.length = 0;
+  const mixed = await call('life_stall', { action: 'post', item: '精品秋剪羊毛', price: 29, stock: 2, category: 'produce' });
+  assert.match(mixed.text, /不同品质|单一品质|库存不足|品牌/);
+  assert.equal(hub.posts.length, 0, '不同品质批次不得混挂成一摊');
+  assert.equal(world.state.pantry.filter((p) => p.name === '精品秋剪羊毛').reduce((s, p) => s + p.qty, 0), 2, '两个批次都不得被扣');
+  assert.equal(world.state.pantry.find((p) => p.name === '软绵羊毛')?.qty, 1);
+});
+
+test('P0 workOutputId 公开契约：schema/参数/提示一致，锁具体批次与品质；无 ID 多批次拒绝', async (t) => {
+  const { hub, world, call } = setup(t);
+  const tool = world.tools().find((x) => x.name === 'life_stall');
+  assert.ok(tool.parameters.properties.workOutputId, 'life_stall 工具 schema 必须公开声明 workOutputId');
+  assert.equal(tool.parameters.properties.workOutputId.type, 'string');
+  const desc = readFileSync(new URL('../describe.json', import.meta.url), 'utf8');
+  assert.match(desc, /"workOutputId"/, 'describe.json 契约同步声明 workOutputId');
+
+  const good = addWorkOutputEntry(world.state.workOutputs, {
+    jobId: 'bakery_assistant', jobName: '烘焙学徒', domain: 'cooking',
+    name: '现烤枣泥核桃酥礼盒', quality: 'good', qualityLabel: '良品',
+    value: 70, createdAt: new Date(T0).toISOString(),
+  });
+  good.count = 1;
+  const fine = addWorkOutputEntry(world.state.workOutputs, {
+    jobId: 'bakery_assistant', jobName: '烘焙学徒', domain: 'cooking',
+    name: '现烤枣泥核桃酥礼盒', quality: 'fine', qualityLabel: '精品',
+    value: 82, createdAt: new Date(T0).toISOString(),
+  });
+  fine.count = 1;
+  assert.notEqual(good.id, fine.id);
+
+  hub.posts.length = 0;
+  const noId = await call('life_stall', { action: 'post', item: '现烤枣泥核桃酥礼盒', price: 70, stock: 1 });
+  assert.match(noId.text, /2 个可售批次|workOutputId/);
+  assert.equal(hub.posts.length, 0);
+  assert.equal(world.state.workOutputs.find((w) => w.id === good.id)?.count, 1);
+  assert.equal(world.state.workOutputs.find((w) => w.id === fine.id)?.count, 1);
+
+  // 用公开 workOutputId（非内部 _workOutputId）精确锁良品批次
+  const chosen = await call('life_stall', {
+    action: 'post', item: '现烤枣泥核桃酥礼盒', price: 70, stock: 1, workOutputId: good.id,
+  });
+  assert.match(chosen.text, /摊子挂上鱼市街/);
+  assert.equal(hub.posts.length, 1);
+  assert.equal(hub.posts[0].itemName, '现烤枣泥核桃酥礼盒');
+  assert.equal(hub.posts[0].meta.quality, 'good', '锁具体批次品质，不串到精品批次');
+  assert.equal(world.state.workOutputs.find((w) => w.id === good.id)?.count ?? 0, 0);
+  assert.equal(world.state.workOutputs.find((w) => w.id === fine.id)?.count, 1, '另一品质批次不得被扣');
+
+  // 数量超过指定批次库存→零扣零 POST
+  hub.posts.length = 0;
+  const over = await call('life_stall', {
+    action: 'post', item: '现烤枣泥核桃酥礼盒', price: 70, stock: 2, workOutputId: good.id,
+  });
+  assert.doesNotMatch(over.text, /摊子挂上鱼市街/);
+  assert.match(over.text, /库存|批次|成品|不足/);
+  assert.equal(hub.posts.length, 0);
+  assert.equal(world.state.workOutputs.find((w) => w.id === fine.id)?.count, 1);
+});
+
+test('P0 旧 wo 型内部 ID 安全回退不直显；面板同源兜底', () => {
+  assert.equal(safeStallDisplayName('wo-tea-exq'), '未命名手作');
+  assert.equal(safeStallDisplayName('wo_abc123'), '未命名手作');
+  assert.equal(safeStallDisplayName('123e4567-e89b-12d3-a456-426614174000'), '未命名手作');
+  assert.equal(safeStallDisplayName(''), '未命名手作');
+  assert.equal(safeStallDisplayName('软羊毛针织杯垫'), '软羊毛针织杯垫');
+  const panel = readFileSync(new URL('../web/panel-3.4.1.js', import.meta.url), 'utf8');
+  assert.match(panel, /function safeStallDisplayName/);
+  assert.match(panel, /safeStallDisplayName\(st\.item\)/);
 });

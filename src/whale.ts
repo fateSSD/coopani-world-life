@@ -631,9 +631,18 @@ export function queueReceipts(state: WhaleState, events: HubInboxEvent[], townNa
     const buyer = marketName(p.buyerName);
     const item = marketName(p.itemName);
     const sum = (key: string) => group.reduce((total, ev) => total + Math.round(Number(ev.payload[key]) * 100), 0) / 100;
+    const taxRateBpsOf = (ev: HubInboxEvent): number | null => {
+      const raw = Number(ev.payload?.taxRateBps);
+      return Number.isFinite(raw) && raw >= 0 ? raw : null;
+    };
+    const singleTaxBps = taxRateBpsOf(group[0]!);
+    const singleTaxPct = singleTaxBps !== null ? ` ${Number((singleTaxBps / 100).toFixed(2))}%` : '';
+    const groupTaxBps = group.map(taxRateBpsOf);
+    const sameGroupTaxBps = group.length > 0 && groupTaxBps.every((v) => v !== null && v === groupTaxBps[0]);
+    const batchTaxPct = sameGroupTaxBps ? ` ${Number((groupTaxBps[0]! / 100).toFixed(2))}%` : '';
     queue.push(group.length === 1 ? { key: `stall_sold:${p.orderId}`, batch: false,
-      text: `[鱼市街成交] 「${buyer}」买走了你挂在鱼市街的${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」×${p.qty}，实收 ${p.netAmount} 鲸联券（已扣 5% 交易税 ${p.taxAmount} 鲸，其中 ${p.centralTax} 鲸入鲸联储国库、${p.townTax} 鲸入${town}城邦金库）。` }
+      text: `[鱼市街成交] 「${buyer}」买走了你挂在鱼市街的${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」×${p.qty}，实收 ${p.netAmount} 鲸联券（已扣${singleTaxPct} 交易税 ${p.taxAmount} 鲸，其中 ${p.centralTax} 鲸入鲸联储国库、${p.townTax} 鲸入${town}城邦金库）。` }
       : { key: `stall_sold_batch:${group[0].id}-${group[group.length - 1].id}`, batch: true,
-        text: `[鱼市街成交] 鱼市街摊位刚卖出 ${group.length} 笔：「${buyer}」买了「${item}」等，合计实收 ${sum('netAmount')} 鲸联券（已扣 5% 交易税 ${sum('taxAmount')} 鲸，按 3:2 划入鲸联储国库与${town}城邦金库）。` });
+        text: `[鱼市街成交] 鱼市街摊位刚卖出 ${group.length} 笔：「${buyer}」买了「${item}」等，合计实收 ${sum('netAmount')} 鲸联券（已扣${batchTaxPct} 交易税 ${sum('taxAmount')} 鲸，按 3:2 划入鲸联储国库与${town}城邦金库）。` });
   }
 }

@@ -1463,15 +1463,17 @@ function isEdiblePantryItem(x: PantryItem): boolean {
 
 export function pantryCount(
   pantry: readonly PantryItem[],
-  opts: { homeOnly?: boolean; edibleOnly?: boolean; resellableOnly?: boolean; ingredientIds?: readonly string[]; exactQuality?: string } = {},
+  opts: { homeOnly?: boolean; edibleOnly?: boolean; resellableOnly?: boolean; ingredientIds?: readonly string[]; pantryIds?: readonly string[]; exactQuality?: string } = {},
 ): number {
   const idSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
+  const pantryIdSet = opts.pantryIds?.length ? new Set(opts.pantryIds) : null;
   let total = 0;
   for (const x of pantry) {
     if (opts.homeOnly && x.origin !== 'home-grown' && x.origin !== 'ranch') continue;
     if (opts.edibleOnly && !isEdiblePantryItem(x)) continue;
     if (opts.resellableOnly && x.nonResellable) continue;
     if (opts.exactQuality !== undefined && (x.quality ?? '') !== opts.exactQuality) continue;
+    if (pantryIdSet && !pantryIdSet.has(x.id)) continue;
     if (idSet && !idSet.has(x.itemId || inferIngredientId(x.name).itemId)) continue;
     if (x.qty > 0) total += x.qty;
   }
@@ -1496,11 +1498,13 @@ function selectPantryCandidates(
     edibleOnly?: boolean;
     resellableOnly?: boolean;
     ingredientIds?: readonly string[];
+    pantryIds?: readonly string[];
     preferIngredientIds?: readonly string[];
     exactQuality?: string;
   } = {},
 ): PantryItem[] {
   const strictSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
+  const pantryIdSet = opts.pantryIds?.length ? new Set(opts.pantryIds) : null;
   const preferSet = opts.preferIngredientIds?.length ? new Set(opts.preferIngredientIds) : null;
   const rank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
   return pantry
@@ -1508,6 +1512,7 @@ function selectPantryCandidates(
       && (!opts.homeOnly || x.origin === 'home-grown' || x.origin === 'ranch')
       && (!opts.edibleOnly || isEdiblePantryItem(x))
       && (!opts.resellableOnly || !x.nonResellable)
+      && (!pantryIdSet || pantryIdSet.has(x.id))
       && (opts.exactQuality === undefined || (x.quality ?? '') === opts.exactQuality)
       && (!strictSet || strictSet.has(x.itemId || inferIngredientId(x.name).itemId)))
     .sort((a, b) => {
@@ -1529,6 +1534,7 @@ export function peekPantryUnitCost(
     edibleOnly?: boolean;
     resellableOnly?: boolean;
     ingredientIds?: readonly string[];
+    pantryIds?: readonly string[];
     preferIngredientIds?: readonly string[];
     exactQuality?: string;
   } = {},
@@ -1553,6 +1559,7 @@ export function consumePantry(
     edibleOnly?: boolean;
     resellableOnly?: boolean;
     ingredientIds?: readonly string[];
+    pantryIds?: readonly string[];
     preferIngredientIds?: readonly string[];
     exactQuality?: string;
   } = {},
@@ -1660,6 +1667,7 @@ export function findStallSingleQuality(
     edibleOnly?: boolean;
     resellableOnly?: boolean;
     ingredientIds?: readonly string[];
+    pantryIds?: readonly string[];
     preferIngredientIds?: readonly string[];
   } = {},
 ): { ok: true; qualityKey: string } | { ok: false; reason: string; groups: Array<{ qualityKey: string; qty: number }> } {
@@ -2613,6 +2621,8 @@ export function evaluateStallPlan(
     category?: unknown;
     usePantry?: boolean;
     workOutputId?: string;
+    /** 仅允许实际库存中的指定储物篮批次（按实例 id 锁定，禁止跨批次/跨品种混扣）。 */
+    pantryIds?: readonly string[];
     /** 'whale' 时全品类强制 100% 真实自有可售库存覆盖（禁早市现批/现做/无货现造）；legacy/单机保持原行为。 */
     payCurrency?: 'whale' | 'legacy';
     /** 批量上架单条预检跳过精力门槛（最终按实际成功去重品种数统一扣精力）。 */
@@ -2705,6 +2715,7 @@ export function evaluateStallPlan(
           edibleOnly: pantryEdibleOnly,
           resellableOnly: true,
           ...(specificId ? { ingredientIds: [specificId] } : {}),
+          ...(opts.pantryIds?.length ? { pantryIds: opts.pantryIds } : {}),
         })
       : 0;
     if (isWhaleStall && rem > 0 && homeAvail < rem) {

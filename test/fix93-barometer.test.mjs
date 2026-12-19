@@ -81,6 +81,13 @@ test('③ 非默认费率：配置牌价/动态项分开、更新时间与缓存
     cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: HUB_URL, hubTownId: 'beijing' },
     dataDir: dir, botName: '测试鱼', now: () => new Date(T0),
   });
+  await world.start({
+    log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+    pushEvent: async (e) => e,
+    pushDeferred() {},
+    store: {},
+    drainPendingEvents: async () => [],
+  });
   t.after(async () => {
     globalThis.fetch = origFetch;
     try { await world.stop(); } catch { /* ignore */ }
@@ -163,4 +170,20 @@ test('③ 非默认费率：配置牌价/动态项分开、更新时间与缓存
   assert.equal(statusRecovered.cached, false);
   assert.equal(statusRecovered.error, undefined);
   assert.equal(bankResponse.status, 200);
+
+  // ③ 失败分支（life_whale_bank_info 直读 500）：不得仍称刷新成功；保留缓存并标记失败/缓存态
+  failMode = true;
+  const bankTool = world.tools().find((x) => x.name === 'life_whale_bank_info');
+  assert.ok(bankTool, 'Hub 模式应暴露 life_whale_bank_info');
+  const failedInfo = await bankTool.handler({});
+  assert.match(failedInfo.text, /牌价服务暂时不可用|暂时查不到鲸联储/);
+  const statusDirectFail = world.bankStatus();
+  assert.equal(statusDirectFail.cached, true, '已有缓存时失败应标 cached=true');
+  assert.match(statusDirectFail.error, /牌价服务暂时不可用/);
+  const bulletinDirectFail = dailyBulletin(world.bankInfo.barometer, statusDirectFail);
+  assert.match(bulletinDirectFail, /最近刷新失败：牌价服务暂时不可用（当前显示上次缓存）/);
+  assert.doesNotMatch(bulletinDirectFail, /最近刷新成功/);
+  const cardDirectFail = barometerCard({ balance: 80, deposits: [], barometer: world.bankInfo.barometer }, '北京', statusDirectFail);
+  const kvDirectFail = Object.fromEntries(cardDirectFail.blocks[0].items.map((it) => [it.label, it.value]));
+  assert.match(kvDirectFail['刷新状态'], /上次刷新失败：牌价服务暂时不可用（显示上次缓存）/);
 });

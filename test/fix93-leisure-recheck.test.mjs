@@ -333,3 +333,55 @@ test('④ 睡眠不催；旅途中复查只列随地可做的免费轻量选择'
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('④ 老档兼容：仅有旧当天 crit:fun 与 social 送达标记时，忙后醒闲仍合并复判；守拒绝/冷却/恢复', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-fix93-low-legacy-'));
+  let nowDate = new Date(2026, 11, 19, 16, 0, 0);
+  const { world, host, pushed } = makeWorld(dir, () => nowDate);
+  try {
+    await world.start(host);
+    const today = localDateKey(nowDate);
+    world.state.vitals = { food: 90, energy: 80, clean: 90, fun: 9, social: 16 };
+    // 老档仅有旧格式当天送达标记（无 low:delivered/next）
+    world.state.nagged = { 'crit:fun': today, social: today };
+    world.state.activity = busyActivity(nowDate);
+    world.state.updatedAt = nowDate.toISOString();
+    await world.tick();
+    assert.equal(lowEvents(pushed).length, 0, '忙时旧标记不重复推送、不抢跑');
+
+    world.state.activity = null;
+    nowDate = new Date(nowDate.getTime() + 10 * 60_000);
+    world.state.updatedAt = nowDate.toISOString();
+    await world.tick();
+    const legacyRechecks = lowEvents(pushed);
+    assert.equal(legacyRechecks.length, 1, '旧格式 crit:fun + social 标记在忙后醒闲应补一次合并复查');
+    assert.match(legacyRechecks[0].text, /^\[低值复查\]/);
+    assert.match(legacyRechecks[0].text, /娱乐 9（很缺）/);
+    assert.match(legacyRechecks[0].text, /社交 16（偏低）/);
+    world.onEventsSettled([legacyRechecks[0]], 'delivered');
+    assert.ok(world.state.nagged['low:delivered:fun']);
+    assert.ok(Number(world.state.nagged['low:next:fun']) > nowDate.getTime(), '复查送达后写入冷却');
+
+    // 冷却期内不再复判
+    nowDate = new Date(nowDate.getTime() + 10 * 60_000);
+    world.state.updatedAt = nowDate.toISOString();
+    await world.tick();
+    assert.equal(lowEvents(pushed).length, 1, '冷却未到不得重复复查');
+
+    // 恢复后守门：即使旧标记仍在当天，再掉回低值也不得凭旧标记再次触发
+    world.state.vitals.fun = 40;
+    world.state.vitals.social = 45;
+    nowDate = new Date(nowDate.getTime() + 10 * 60_000);
+    world.state.updatedAt = nowDate.toISOString();
+    await world.tick();
+    world.state.vitals.fun = 9;
+    world.state.vitals.social = 16;
+    nowDate = new Date(nowDate.getTime() + 10 * 60_000);
+    world.state.updatedAt = nowDate.toISOString();
+    await world.tick();
+    assert.equal(lowEvents(pushed).length, 1, '恢复后旧标记不得再次触发复查');
+  } finally {
+    await world.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

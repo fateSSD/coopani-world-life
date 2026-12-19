@@ -837,6 +837,21 @@ export async function hubGetCatalogSnapshot(
   };
 }
 
+/**
+ * 展示层安全商品名：空值或旧版内部批次/记录 ID（如 wo-xxxx）不得直显为商品名，
+ * 回退到可理解的中文占位；正常规范品名原样保留。
+ */
+export function safeStallDisplayName(raw: unknown, fallback = '未命名手作'): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return fallback;
+  if (
+    /^(?:wo|workoutput|work_output|work)[-_][a-z0-9][a-z0-9_-]*$/i.test(s)
+    || /^(?:lst|pan|dish|sp|ord|shp)[-_][a-z0-9][a-z0-9_-]*$/i.test(s)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)
+  ) return fallback;
+  return s;
+}
+
 export async function hubListListings(
   hubUrl: string,
   token: string,
@@ -920,7 +935,7 @@ export async function hubListListings(
       createdAt: x.createdAt,
       payCurrency: meta.payCurrency === 'whale' ? 'whale' : 'legacy',
       kind: 'goods',
-      item: String(x.itemName ?? '').trim() || '未命名商品',
+      item: safeStallDisplayName(x.itemName, '未命名手作'),
       price,
       stock: Math.round(Number(x.stockLeft) || 0),
       freshVeg: Boolean((meta as any).freshVeg) || category === 'produce',

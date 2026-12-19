@@ -520,6 +520,7 @@ function ensureStyle(root) {
 
     --cash-own: #E0BA72;
     --cash-own-bg: #2D2618;
+    --chip-yuan-fg: var(--cash-own);
     --cash-allow: #7CC2CC;
     --cash-allow-bg: #1B2C2F;
     --cash-allow-border: #34585E;
@@ -615,6 +616,7 @@ body.dark,
 
   --cash-own: #E0BA72;
   --cash-own-bg: #2D2618;
+  --chip-yuan-fg: var(--cash-own);
   --cash-allow: #7CC2CC;
   --cash-allow-bg: #1B2C2F;
   --cash-allow-border: #34585E;
@@ -960,11 +962,11 @@ body.dark,
 .lf-chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--bg-subtle); border: 1px solid var(--border-soft); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .lf-chips .lf-chip, .lf-form-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .lf-move .lf-chip, .lf-vital .lf-chip { white-space: nowrap; flex: 0 0 auto; }
-.lf-chip.good { background: var(--reed-soft); border-color: var(--reed-border); color: var(--state-ok); }
+.lf-chip.good { background: var(--reed-soft); border-color: var(--reed-border); color: var(--state-ok-text); }
 .lf-chip.warn { background: var(--state-warn-bg); border-color: var(--state-warn-border); color: var(--state-warn); }
 .lf-chip.bad { background: var(--state-danger-bg); border-color: var(--state-danger-border); color: var(--state-danger); }
 .lf-chip.info { background: var(--cash-allow-bg); border-color: var(--cash-allow-border); color: var(--cash-allow); }
-.lf-chip.own { background: var(--cash-own-bg); border-color: var(--reed-gold-border); color: var(--cash-own); }
+.lf-chip.own { background: var(--cash-own-bg); border-color: var(--reed-gold-border); color: var(--chip-yuan-fg); }
 
 /* 工具与专业装备分组卡片 */
 .lf-gear-groups { display: flex; flex-direction: column; gap: 10px; }
@@ -1199,7 +1201,7 @@ body.dark .lf-select,
   --chip-whale-fg: var(--cash-whale);
   --chip-whale-bd: var(--cash-whale-border);
   --chip-yuan-bg: var(--cash-own-bg);
-  --chip-yuan-fg: var(--cash-own);
+  --chip-yuan-fg: #6F4F16;
   --chip-yuan-bd: var(--reed-gold-border);
 }
 @media (prefers-color-scheme: dark) {
@@ -2410,6 +2412,15 @@ function renderModSlots(container, cards, slotPoint) {
   }
 }
 
+function safeStallDisplayName(raw, fallback = '未命名手作') {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return fallback;
+  if (/^(?:wo|workoutput|work_output|work)[-_][a-z0-9][a-z0-9_-]*$/i.test(s)
+    || /^(?:lst|pan|dish|sp|ord|shp)[-_][a-z0-9][a-z0-9_-]*$/i.test(s)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return fallback;
+  return s;
+}
+
 function renderStallRow(st, showSeller, recordMap, onCancel) {
   const row = el('div', 'lf-stall');
   if (st.note) row.title = `说明：${st.note}`;
@@ -2441,7 +2452,7 @@ function renderStallRow(st, showSeller, recordMap, onCancel) {
   if (st.quality) left.append(el('span', `lf-q-pill ${st.quality}`,
     ({ common: '普通', good: '良品', fine: '精品', exquisite: '臻品' })[st.quality] || '良品'));
   if (st.isSpecialty) left.append(el('span', 'lf-spec-pill', '特产'));
-  left.append(el('strong', null, String(st.item || '').trim() || '未命名商品'));
+  left.append(el('strong', null, safeStallDisplayName(st.item)));
   if (st.customTitle) left.append(el('span', 'lf-chip', `「${st.customTitle}」`));
   if (showSeller && st.seller) left.append(el('span', 'lf-muted', st.seller));
   if (showSeller && st.townName) {

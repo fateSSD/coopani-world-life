@@ -206,3 +206,35 @@ test('① 面板实测：点击街口招贴横幅就地展开/收起，aria-expa
     globalThis.window = prevWin;
   }
 });
+
+test('① 浅色 12px 熟客条绿 chip 与金色 chip 对比度 ≥ 4.5:1（修复前 3.73/3.78）', () => {
+  assert.match(panelSrc, /\.lf-chip\.good \{[^}]*color:\s*var\(--state-ok-text\);/);
+  assert.match(panelSrc, /\.lf-chip\.own \{[^}]*color:\s*var\(--chip-yuan-fg\);/);
+  assert.match(panelSrc, /\.lf \.lf-chip\.v31-yuan \{[^}]*color:\s*var\(--chip-yuan-fg\);/);
+  assert.match(panelSrc, /:root\s*\{[\s\S]*?--chip-yuan-fg:\s*#6F4F16;/);
+  // 暗色两处主题块覆盖为 --cash-own
+  const darkOverrides = panelSrc.match(/--chip-yuan-fg:\s*var\(--cash-own\);/g) ?? [];
+  assert.ok(darkOverrides.length >= 2, `暗色主题块应有两处 chip-yuan 前景覆盖，实际 ${darkOverrides.length}`);
+
+  const lightGoodFg = '#2B593A'; // --state-ok-text
+  const lightGoodBg = '#E4EDE3'; // --reed-soft
+  const lightGoldFg = '#6F4F16'; // --chip-yuan-fg
+  const lightGoldBg = '#F7F1E1'; // --cash-own-bg
+  const darkGoodFg = '#9ED5AE'; // dark --state-ok-text
+  const darkGoodBg = '#223024'; // dark --reed-soft
+  const darkGoldFg = '#E0BA72'; // dark --cash-own
+  const darkGoldBg = '#2D2618'; // dark --cash-own-bg
+  // 修复前反例（红）：3.73 / 3.78
+  assert.ok(contrast(hexToRgb('#4F8260'), hexToRgb(lightGoodBg)) < 4.0);
+  assert.ok(contrast(hexToRgb('#9A7434'), hexToRgb(lightGoldBg)) < 4.0);
+  // 修复后（绿）：浅色与暗色均 ≥4.5
+  const ratios = {
+    lightGood: contrast(hexToRgb(lightGoodFg), hexToRgb(lightGoodBg)),
+    lightGold: contrast(hexToRgb(lightGoldFg), hexToRgb(lightGoldBg)),
+    darkGood: contrast(hexToRgb(darkGoodFg), hexToRgb(darkGoodBg)),
+    darkGold: contrast(hexToRgb(darkGoldFg), hexToRgb(darkGoldBg)),
+  };
+  for (const [name, ratio] of Object.entries(ratios)) {
+    assert.ok(ratio >= 4.5, `${name} 对比度 ${ratio.toFixed(2)} < 4.5`);
+  }
+});
