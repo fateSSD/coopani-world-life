@@ -2613,6 +2613,34 @@ export class LifeWorld implements World {
               }
               ackIds.push(ev.id);
             }
+          } else if (ev.eventType === 'shop.npc_sold') {
+            /*
+             * 街口招贴带来的联机小店 NPC 成交（Hub `settleAdNpcForPool`）。
+             * 以前只扣了服务器库存与余额、不发事件，客户端既不记鲸账也不通知 → 账实不符。
+             * 现在总服在结算同一事务内发 `shop.npc_sold`，这里补独立鲸账与 `life.market` 播报。
+             */
+            const buyerName = String(ev.payload?.buyerName || '城里街坊');
+            const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || '小店');
+            const itemName = String(ev.payload?.itemName || '货品');
+            const qty = Math.max(1, Math.round(Number(ev.payload?.qty) || 1));
+            const rawAmount = ev.payload?.netAmount ?? ev.payload?.sellerGainWhale ?? ev.payload?.totalWhale;
+            const amount = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : 0;
+            const msg = `${buyerName}刚在「${shopName}」买走${itemName}×${qty}${amount > 0 ? `（进账 ${amount} 鲸）` : ''}。`;
+            gateWhaleLedger(ev, {
+              id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
+              amount, source: 'shop_sell', orderId: `${String(ev.payload?.adId || '')}:${String(ev.payload?.hourBucket || '')}`,
+              itemName, qty, note: `${shopName} 街口招贴带来成交（独立鲸账）`,
+            });
+            if (!blockedIds.has(ev.id)) {
+              if (!isAsleep(this.state, now)) {
+                await this.push('life.market', msg, 'debounce');
+                if (generation !== this.stateGeneration) return;
+              } else {
+                remember(this.state, msg, now);
+                this.saveDeliveredState();
+              }
+              ackIds.push(ev.id);
+            }
           } else if (ev.eventType === 'shop.gig_accepted') {
             const shopName = String(ev.payload?.shopName || this.getValidDlcShop(this.currentHubShopIdentity())?.name || 'Live House');
             const performerName = String(ev.payload?.performerName || '驻唱歌手');
