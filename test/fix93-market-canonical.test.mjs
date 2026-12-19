@@ -27,14 +27,9 @@ function makeHub() {
   const hub = {
     url: HUB_URL, petId: 'pet_me', token: 'tok_fix93', clockMs: T0,
     posts: [], listings: new Map(), next: 0,
-    listingBody: {
-      guidePrice: 38, guideSource: 'official', guideVerified: true,
-      buybackEstimate: {
-        qty: 2, baseUnitPrice: 38, guideSource: 'official', rateBps: 6000, ratePct: 60,
-        payoutCents: 4560, payoutWhale: 45.6, treasuryBalanceWhale: 10000,
-        treasuryAlertWhale: 500, treasuryBelowAlert: false,
-        formula: 'baseUnitPrice × qty × rateBps / 10000，整单舍分至分',
-      },
+    guideByItem: {
+      '软羊毛针织杯垫': { price: 38, category: 'craft' },
+      '现烤枣泥核桃酥礼盒': { price: 82, category: 'food' },
     },
   };
   const originalFetch = globalThis.fetch;
@@ -60,16 +55,24 @@ function makeHub() {
       if (path === '/v1/market/listings' && method === 'POST') {
         hub.posts.push(body);
         const id = `lst_fix93_${++hub.next}`;
+        const guide = hub.guideByItem[body.itemName] ?? { price: 1, category: body.category };
+        const qty = Math.max(1, Math.round(Number(body.stockTotal) || 1));
+        const payoutCents = Math.round((guide.price * qty * 100 * 6000) / 10000);
         const resp = {
           id, townId: body.townId, sellerPetId: hub.petId, side: 'sell',
           category: body.category, itemCode: body.itemCode ?? null, itemName: body.itemName,
           unitPrice: body.unitPrice, stockTotal: body.stockTotal, stockLeft: body.stockTotal,
           status: 'open', expiresAt: new Date(hub.clockMs + 72 * 3_600_000).toISOString(),
           createdAt: new Date(hub.clockMs).toISOString(),
-          guidePrice: hub.listingBody.guidePrice,
-          guideSource: hub.listingBody.guideSource,
-          guideVerified: hub.listingBody.guideVerified,
-          buybackEstimate: hub.listingBody.buybackEstimate,
+          guidePrice: guide.price,
+          guideSource: 'official',
+          guideVerified: true,
+          buybackEstimate: {
+            qty, baseUnitPrice: guide.price, guideSource: 'official', rateBps: 6000, ratePct: 60,
+            payoutCents, payoutWhale: payoutCents / 100, treasuryBalanceWhale: 10000,
+            treasuryAlertWhale: 500, treasuryBelowAlert: false,
+            formula: 'baseUnitPrice × qty × rateBps / 10000，整单舍分至分',
+          },
           meta: body.meta ?? {},
         };
         hub.listings.set(id, resp);
@@ -235,4 +238,28 @@ test('② 歧义与 workOutputId 冲突不扣货、不落单', async (t) => {
   assert.equal(world.state.workOutputs.find((x) => x.id === scarf.id)?.count, 1);
   assert.equal(scarf.id !== wo.id, true);
   void wb;
+});
+
+test('⑤ 真实礼盒链路回归（脱敏）：现烤枣泥核桃酥礼盒 quality common、无 itemCode → 规范名/目录标识/预估 49.2 鲸', async (t) => {
+  const { hub, world, call } = setup(t);
+  const wo = addWorkOutputEntry(world.state.workOutputs, {
+    jobId: 'bakery_assistant', jobName: '烘焙学徒', domain: 'cooking',
+    name: '现烤枣泥核桃酥礼盒', quality: 'common', qualityLabel: '普通',
+    value: 70, createdAt: new Date(T0).toISOString(),
+  });
+  wo.count = 1;
+
+  const res = await call('life_stall', { action: 'post', item: '现烤枣泥核桃酥礼盒', price: 70, stock: 1 });
+  assert.match(res.text, /摊子挂上鱼市街/);
+  assert.equal(hub.posts.length, 1);
+  const body = hub.posts[0];
+  assert.equal(body.itemName, '现烤枣泥核桃酥礼盒');
+  assert.equal(body.category, 'food');
+  assert.equal(body.itemCode, undefined, '职业产出无目录编码时不得硬造 itemCode');
+  assert.equal(body.meta.catalogId, 'bakery_assistant');
+  assert.equal(body.unitPrice, 70);
+  assert.match(res.text, /官方指导价 82 鲸（来源：official）/);
+  assert.match(res.text, /72h 未售托底预估：1 份 × 指导价 82 鲸 × 60% = 49\.2 鲸/);
+  assert.doesNotMatch(res.text, /预估：1 份 × 指导价 (1|70|96) 鲸/);
+  assert.equal(world.state.workOutputs.find((x) => x.id === wo.id)?.count ?? 0, 0);
 });
