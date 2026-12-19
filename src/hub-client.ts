@@ -1340,13 +1340,21 @@ export async function hubCancelListing(
   token: string,
   listingId: string,
   timeoutMs = 10_000,
-): Promise<{ ok: boolean; stockLeft?: number; reason?: string }> {
+): Promise<{ ok: boolean; stockLeft?: number; reason?: string; errorCode?: string; status?: number; uncertain?: boolean }> {
   const res = await hubRequest<{ stockLeft?: number }>(hubUrl, `/v1/market/listings/${encodeURIComponent(listingId)}`, {
     method: 'DELETE',
     token,
     timeoutMs,
   });
-  return res.ok ? { ok: true, stockLeft: res.data?.stockLeft } : { ok: false, reason: res.errorMessage };
+  return res.ok
+    ? { ok: true, stockLeft: res.data?.stockLeft }
+    : {
+        ok: false,
+        reason: res.errorMessage,
+        ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+        status: res.status,
+        uncertain: isUncertainHubFailure(res),
+      };
 }
 
 /**

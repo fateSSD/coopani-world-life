@@ -2905,6 +2905,36 @@ export class LifeWorld implements World {
     };
   }
 
+  /** Hub 明确回复「这条已不在可开放态」（售罄/下架/过期/已清理）：属于终态，不是网络失败。 */
+  private isTerminalStallCancelError(res: { errorCode?: string }): boolean {
+    return res.errorCode === 'LISTING_NOT_OPEN' || res.errorCode === 'LISTING_NOT_FOUND';
+  }
+
+  /** 摊位已在 Hub 终态或刚取消成功：清两处缓存、结清本地台账并释放格位。 */
+  private finishStallCancelLocal(targetId: string, now: Date): ReturnType<typeof delistStallRecord> {
+    this.myStallsCache = this.myStallsCache.filter((s) => s.id !== targetId);
+    this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== targetId);
+    const back = delistStallRecord(this.state, targetId, now);
+    this.saveDeliveredState();
+    this.broadcastLife(now);
+    return back;
+  }
+
+  /** 按 stall_id 精确优先匹配；同名多条时先看仍在售的，绝不先撞上已售罄的幽灵条目。 */
+  private matchMyStallForDelist(query: string): { hit: TownStall | null; ambiguous: TownStall[] } {
+    const idHit = this.myStallsCache.find((s) => s.id === query) ?? null;
+    if (idHit) return { hit: idHit, ambiguous: [] };
+    const sameName = this.myStallsCache.filter((s) => s.item === query);
+    const liveSameName = sameName.filter((s) => Number(s.stock) > 0);
+    if (liveSameName.length > 1) return { hit: null, ambiguous: liveSameName };
+    const hit = liveSameName[0]
+      ?? sameName[0]
+      ?? this.myStallsCache.find((s) => Number(s.stock) > 0 && s.item.includes(query))
+      ?? this.myStallsCache.find((s) => s.item.includes(query))
+      ?? null;
+    return { hit, ambiguous: [] };
+  }
+
   /**
    * 下架回执里那句「余货去哪了」（2026-12-11）。
    *
@@ -3967,6 +3997,8 @@ export class LifeWorld implements World {
     const nowMs = now.getTime();
     return this.myStallsCache.filter((s) => {
       if (s.kind === 'errand') return false;
+      // 只把明确为 0/负的份数当幽灵排除；老缓存条目若没带 stock 字段仍按未过期算，兼容旧数据。
+      if (s.stock !== undefined && s.stock !== null && !(Number(s.stock) > 0)) return false;
       const exp = s.expiresAt ? Date.parse(s.expiresAt) : NaN;
       return !Number.isFinite(exp) || exp > nowMs;
     });
@@ -13133,18 +13165,33 @@ export class LifeWorld implements World {
               if (generation !== this.stateGeneration) return cleared();
               if (remote.ok) this.applyMyStallsCache(remote.stalls, remote.complete);
             }
-            const hit = this.myStallsCache.find((s) => s.id === query || s.item === query || s.item.includes(query));
+            const { hit, ambiguous } = this.matchMyStallForDelist(query);
+            if (ambiguous.length) {
+              return {
+                text: `鱼市街上有 ${ambiguous.length} 条同名在售摊位「${query}」，请传 stall_id 指定下架哪一条：${ambiguous.map((s) => `${s.id}(剩${s.stock}份)`).join('、')}。`,
+              };
+            }
             const targetId = hit?.id || query;
             const res = await hubCancelListing(this.activeHubUrl(), auth.token, targetId);
             if (generation !== this.stateGeneration) return cleared();
-            if (!res.ok) return { text: res.reason || `下架摊位「${query}」没成功。` };
-            this.myStallsCache = this.myStallsCache.filter((s) => s.id !== targetId);
-            this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== targetId);
+            if (!res.ok) {
+              /*
+               * 2026-12-19 报障：命中的那条在 Hub 侧已售罄/已下架/已过期时，DELETE 返回
+               * LISTING_NOT_OPEN / LISTING_NOT_FOUND；旧代码直接 return「下架失败」，
+               * 不清缓存、不写 returnedAt，于是这条永远占着一格，玩家也下不掉。
+               * 终态不是网络失败：按 Hub 终态结清本地并释放格位；真网络/权限错误仍原样报错、绝不动本地。
+               */
+              if (this.isTerminalStallCancelError(res)) {
+                const backTerm = this.finishStallCancelLocal(targetId, now);
+                return {
+                  text: `摊位「${hit?.item ?? targetId}」（id:${targetId}）在鱼市街已处于结束/售罄状态，已清理本地缓存与台账并释放格位${this.stallReturnLine(backTerm)}。`,
+                };
+              }
+              return { text: res.reason || `下架摊位「${query}」没成功。` };
+            }
             const record = this.state.stallRecords.find(r => r.id === targetId);
             if (record && res.stockLeft !== undefined) record.stock = res.stockLeft;
-            const backHub = delistStallRecord(this.state, targetId, now);
-            this.saveDeliveredState();
-            this.broadcastLife(now);
+            const backHub = this.finishStallCancelLocal(targetId, now);
             return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）从鱼市街下架，该摊位格已空出${this.stallReturnLine(backHub)}。` };
           }
           if (!this.myStallsCache.length) {
@@ -13155,7 +13202,12 @@ export class LifeWorld implements World {
               this.updateTownStallsCache(remote.stalls, myName);
             }
           }
-          const hit = this.myStallsCache.find((s) => s.id === query || s.item === query || s.item.includes(query));
+          const { hit, ambiguous } = this.matchMyStallForDelist(query);
+          if (ambiguous.length) {
+            return {
+              text: `鱼市街上有 ${ambiguous.length} 条同名在售摊位「${query}」，请传 stall_id 指定下架哪一条：${ambiguous.map((s) => `${s.id}(剩${s.stock}份)`).join('、')}。`,
+            };
+          }
           const targetId = hit?.id || query;
           const uid = readMeetUid(this.opts.dataDir);
           if (!uid) return { text: '缺少本机 uid，没法校验摊主身份来下架摊位。' };
@@ -19162,15 +19214,22 @@ export class LifeWorld implements World {
             return { ok: false, reason: '联机摊位须连回总服后下架。', ...marketPayload() };
           }
           if (!listingId) return { ok: false, reason: '缺少要下架的摊位编号', ...marketPayload() };
+          let terminalAlready = false;
           if (this.isHubMode()) {
             const auth = await this.ensureHubReady(generation);
             if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
             if (!auth) return { ok: false, reason: this.hubAuthError || 'Hub 身份未就绪', ...marketPayload() };
             const res = await hubCancelListing(this.activeHubUrl(), auth.token, listingId);
             if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
-            if (!res.ok) return { ok: false, reason: res.reason || '下架失败', ...marketPayload() };
-            const record = this.state.stallRecords.find(r => r.id === listingId);
-            if (record && res.stockLeft !== undefined) record.stock = res.stockLeft;
+            if (!res.ok) {
+              if (!this.isTerminalStallCancelError(res)) {
+                return { ok: false, reason: res.reason || '下架失败', ...marketPayload() };
+              }
+              terminalAlready = true;
+            } else {
+              const record = this.state.stallRecords.find(r => r.id === listingId);
+              if (record && res.stockLeft !== undefined) record.stock = res.stockLeft;
+            }
           } else if (this.hasRemoteServer()) {
             const uid = readMeetUid(this.opts.dataDir);
             if (!uid) return { ok: false, reason: '缺少本机 uid，无法校验摊主身份', ...marketPayload() };
@@ -19178,11 +19237,7 @@ export class LifeWorld implements World {
             if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
             if (!res.ok) return { ok: false, reason: res.reason || '下架失败', ...marketPayload() };
           }
-          this.myStallsCache = this.myStallsCache.filter((s) => s.id !== listingId);
-          this.otherStallsCache = this.otherStallsCache.filter((s) => s.id !== listingId);
-          const backPanel = delistStallRecord(this.state, listingId, now);
-          this.saveDeliveredState();
-          this.broadcastLife(now);
+          const backPanel = this.finishStallCancelLocal(listingId, now);
           /*
            * 不要无脑打 ✓（2026-12-11）：本地台账里没有这一摊的记录、或者有货没退回来时，
            * 一个绿钩会让人以为"货都回来了"。只有真的没留下东西（或因旧记录已折价补偿过）才打钩。
@@ -19192,7 +19247,9 @@ export class LifeWorld implements World {
             : true);
           return {
             ok: true,
-            message: `已下架该摊位余货${clean ? ' ✓' : ''}${this.stallReturnLine(backPanel)}`
+            message: (terminalAlready
+              ? `该摊位在鱼市街已处于结束/售罄状态，已清理本地缓存与台账并释放格位${this.stallReturnLine(backPanel)}`
+              : `已下架该摊位余货${clean ? ' ✓' : ''}${this.stallReturnLine(backPanel)}`)
               + (backPanel.ok ? '' : '（本地台账里没有这一摊的来源记录，余货没法自动退回）'),
             ...marketPayload(),
           };
