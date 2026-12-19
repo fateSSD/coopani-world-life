@@ -27,7 +27,7 @@ import {
   queueReceipts, validBank, whaleListPrice, windowSlots, windowText, type BankInfo, type MarketCurrency, type PendingShopRemove, type PendingShopRestock, type ShopRestockRollbackDish, type ShopRestockRollbackPantry, type ShopRestockRollbackWorkOutput, type WindowPick, type WindowScene,
 } from './whale.ts';
 import { previewEffect } from './item-effects.ts';
-import { marketQuality, marketName, type OutputQualityId, streetWindowOf } from './town-life.ts';
+import { marketQuality, marketName, findJobOutputByItemName, type JobOutputNameHit, type OutputQualityId, streetWindowOf } from './town-life.ts';
 import {
   compileLifePhotoPrompt, defaultLifeModuleDocument, LOCKED_CORE_IDS, LIFE_PROMPT_MODULES_AUTHOR,
   lifeModuleRevision, LifePromptModuleService, SCENE_KEYS, validateLifeModuleDocument,
@@ -1412,28 +1412,37 @@ export class LifeWorld implements World {
     item: string,
     recipes?: readonly RecipeDef[],
     workbenches?: readonly WorkbenchRecipeDef[],
-  ): { category: StallCategory | null; wb: WorkbenchRecipeDef | null; recipe: RecipeDef | null } {
+  ): { category: StallCategory | null; wb: WorkbenchRecipeDef | null; recipe: RecipeDef | null; jobOutput: JobOutputNameHit | null } {
     const wbList = workbenches ?? WORKBENCH_RECIPES;
     const recipeList = recipes ?? RECIPES;
     const wb = findExactWorkbenchRecipe(item, wbList);
     if (wb) {
-      return { category: wb.stallCategory, wb, recipe: null };
+      return { category: wb.stallCategory, wb, recipe: null, jobOutput: null };
+    }
+    /*
+     * 职业产出（JOB_OUTPUT_CATALOG / ARTS_OUTPUT_TYPES）只按品名精确识别，必须先于
+     * `produce` 短路：像「时令鲜果采摘篮」挂着 produce 类目，但它是作品仓里的职业产出，
+     * 不能当生鲜原料塞进储物篮。自己出工产出入作品仓，买别人的也必须同路入库。
+     */
+    const jobOutput = findJobOutputByItemName(item);
+    if (jobOutput) {
+      return { category: jobOutput.stallCategory, wb: null, recipe: null, jobOutput };
     }
     const baseCanonical = resolveCanonicalStallCategory(item);
     if (baseCanonical === 'produce') {
-      return { category: 'produce', wb: null, recipe: null };
+      return { category: 'produce', wb: null, recipe: null, jobOutput: null };
     }
     const recipe = findExactRecipe(item, recipeList);
     if (recipe) {
-      return { category: 'food', wb: null, recipe };
+      return { category: 'food', wb: null, recipe, jobOutput: null };
     }
     if (baseCanonical) {
-      return { category: baseCanonical, wb: null, recipe: null };
+      return { category: baseCanonical, wb: null, recipe: null, jobOutput: null };
     }
     if (isProduceItemName(item)) {
-      return { category: 'produce', wb: null, recipe: null };
+      return { category: 'produce', wb: null, recipe: null, jobOutput: null };
     }
-    return { category: null, wb: null, recipe: null };
+    return { category: null, wb: null, recipe: null, jobOutput: null };
   }
 
   private sanitizeRepairedStallEffects(
@@ -12387,6 +12396,7 @@ export class LifeWorld implements World {
         let isRemote = false;
         let isFreshVeg = false;
         let purchasedWb: WorkbenchRecipeDef | null = null;
+        let purchasedJobOutput: JobOutputNameHit | null = null;
         let resolvedRecipeForMeal: RecipeDef | null = null;
         let quality: OutputQualityId = 'good';
         let boughtQualityExplicit: OutputQualityId | undefined;
@@ -12581,12 +12591,13 @@ export class LifeWorld implements World {
             const merged = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
             const resolved = this.resolveStallCanonical(item, merged.dishes, merged.workbenches);
             purchasedWb = resolved.wb;
+            purchasedJobOutput = resolved.jobOutput;
             resolvedRecipeForMeal = resolved.recipe;
             const rawCat = (boughtRawCat && boughtRawCat in STALL_CATEGORY_LABEL) ? boughtRawCat : undefined;
             const boughtCategory: StallCategory | undefined = resolved.category ?? rawCat;
             const safeRawEffects = this.sanitizeRepairedStallEffects(boughtRawEffects, rawCat, boughtCategory);
-            isFreshVeg = Boolean(!purchasedWb && (boughtCategory === 'produce' || (!boughtCategory && boughtFreshFlag) || (!resolved.category && isProduceItemName(item))));
-            if (purchasedWb) {
+            isFreshVeg = Boolean(!purchasedWb && !purchasedJobOutput && (boughtCategory === 'produce' || (!boughtCategory && boughtFreshFlag) || (!resolved.category && isProduceItemName(item))));
+            if (purchasedWb || purchasedJobOutput) {
               vitalDeltas = { social: 4 };
               knowGain = 0;
               fitGain = 0;
@@ -12715,7 +12726,7 @@ export class LifeWorld implements World {
           this.state.moodlets.push({
             id: `m-townbuy-${now.getTime().toString(36)}`,
             source: 'town-buy',
-            text: purchasedWb
+            text: (purchasedWb || purchasedJobOutput)
               ? (shippingFee > 0
                 ? `从${sellerTownName || '外城'}的${seller}那儿邮购了「${item}」，仔仔细细收进作品仓里`
                 : `在鱼市街跟${seller}买了「${item}」，仔细收进作品仓里`)
@@ -12733,6 +12744,23 @@ export class LifeWorld implements World {
             jobName: purchasedWb.stationLabel,
             domain: purchasedWb.domain,
             name: purchasedWb.name,
+            quality,
+            qualityLabel: OUTPUT_QUALITY_META[quality].label,
+            makerName: marketName(seller),
+            nonResellable: true,
+            orderId,
+            value: Math.max(1, (itemSubtotal || price) / quantity),
+            createdAt: now.toISOString(),
+          });
+          received.count += quantity - 1;
+        } else if (purchasedJobOutput) {
+          /* 职业产出与自产同路进作品仓：可自用享真实 Buff、禁转卖，不再落进「其余」静默丢物分支。 */
+          this.state.workOutputs = this.state.workOutputs ?? [];
+          const received = addWorkOutputEntry(this.state.workOutputs, {
+            jobId: purchasedJobOutput.jobId,
+            jobName: purchasedJobOutput.jobName,
+            domain: purchasedJobOutput.domain,
+            name: purchasedJobOutput.name,
             quality,
             qualityLabel: OUTPUT_QUALITY_META[quality].label,
             makerName: marketName(seller),
@@ -12812,7 +12840,7 @@ export class LifeWorld implements World {
         this.saveDeliveredState();
         this.broadcastLife(now);
         const gainSummary = gainParts.length ? `（${gainParts.join('、')}${isRemote ? '，带 3 小时好心情' : ''}）` : '';
-        const storageNote = purchasedWb
+        const storageNote = (purchasedWb || purchasedJobOutput)
           ? `已收入作品仓（【${OUTPUT_QUALITY_META[quality].label}】，可用 life_item_use 自用享真实 Buff，禁止转卖）。`
           : (isFreshVeg
             ? (boughtAsRawMaterial

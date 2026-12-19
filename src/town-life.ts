@@ -14,6 +14,7 @@ import type {
   WeatherCode,
 } from './bridge.ts';
 import { CITY_SPECIALTIES_EXTRA } from './town-specialties-extra.ts';
+import { findJob } from './jobs.ts';
 
 export type SkillDomain =
   | 'cooking'
@@ -998,6 +999,58 @@ export const ARTS_OUTPUT_TYPES: Record<string, { id: string; name: string; baseP
   art_out_fan: { id: 'art_out_fan', name: '工笔水墨手绘折扇', basePrice: 136, stallCategory: 'art_print' },
   art_out_print: { id: 'art_out_print', name: '限量签名艺术微喷版画', basePrice: 118, stallCategory: 'art_print' },
 };
+
+export interface JobOutputNameHit {
+  jobId: string;
+  jobName: string;
+  domain: SkillDomain;
+  name: string;
+  stallCategory: TownStallCategory;
+  basePrice: number;
+}
+
+/** 文化艺术 6 类产出名 → 代表职业 id（只用于解析效果归属，产出名本身在两条路径一致）。 */
+const ARTS_OUTPUT_REP_JOB: Record<string, string> = {
+  art_out_demo: 'arts_guitar_2',
+  art_out_score: 'arts_piano_2',
+  art_out_comic: 'arts_comic_2',
+  art_out_oil: 'arts_oil_2',
+  art_out_fan: 'arts_ink_2',
+  art_out_print: 'arts_digital_2',
+};
+
+const JOB_OUTPUT_NAME_INDEX = new Map<string, JobOutputNameHit>();
+for (const [jobId, o] of Object.entries(JOB_OUTPUT_CATALOG)) {
+  const def = findJob(jobId);
+  JOB_OUTPUT_NAME_INDEX.set(o.name.trim().toLowerCase(), {
+    jobId,
+    jobName: def?.name ?? jobId,
+    domain: def?.domain ?? 'craft',
+    name: o.name,
+    stallCategory: o.stallCategory,
+    basePrice: o.basePrice,
+  });
+}
+for (const [key, o] of Object.entries(ARTS_OUTPUT_TYPES)) {
+  const k = o.name.trim().toLowerCase();
+  if (JOB_OUTPUT_NAME_INDEX.has(k)) continue;
+  const repJobId = ARTS_OUTPUT_REP_JOB[key] ?? 'arts_guitar_2';
+  const def = findJob(repJobId);
+  JOB_OUTPUT_NAME_INDEX.set(k, {
+    jobId: repJobId,
+    jobName: '文化艺术创作',
+    domain: def?.domain ?? 'arts',
+    name: o.name,
+    stallCategory: o.stallCategory,
+    basePrice: o.basePrice,
+  });
+}
+
+/** 按品名精确反查职业产出（JOB_OUTPUT_CATALOG + ARTS_OUTPUT_TYPES；两条目录内品名唯一且与工坊/菜谱无碰撞）。 */
+export function findJobOutputByItemName(item: string): JobOutputNameHit | null {
+  const k = String(item ?? '').trim().toLowerCase();
+  return k ? (JOB_OUTPUT_NAME_INDEX.get(k) ?? null) : null;
+}
 
 export function jobOutputOf(jobId: string): { id?: string; name: string; basePrice: number; stallCategory?: TownStallCategory } | null {
   if (JOB_OUTPUT_CATALOG[jobId]) return JOB_OUTPUT_CATALOG[jobId];
