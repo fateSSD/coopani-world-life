@@ -8839,25 +8839,25 @@ export function applySpend(
     }
     const amount = Math.round(Number(r?.amount ?? 0));
     /*
-     * 单 26：journey 递来的「启动某活动」票据（amount=0 + act:'nap'）。
+     * 单 26：journey 递来的「启动某活动」票据（amount=0 + act:'nap'|'wash'）。
      * 不叠 vitalsDelta、不扣钱；life 忙或睡着时 rejected 且不动 state.activity / 五维。
-     * 仅白名单 nap（wash 暂只保留在协议里，不悄悄当无效果已收）。
      */
     if (r?.act) {
-      if (r.act !== 'nap') {
+      if (r.act !== 'nap' && r.act !== 'wash') {
         state.spendApplied.push(id);
         settled.push({ id, status: 'rejected', reason: `这张票据的动作「${String(r.act)}」暂不支持。` });
         changed = true;
         continue;
       }
+      const actLabel = r.act === 'wash' ? '洗澡' : '小憩一会';
       if (r.invalid || !Number.isFinite(amount) || amount !== 0) {
         state.spendApplied.push(id);
-        settled.push({ id, status: 'rejected', reason: '小憩票据金额必须为 0。' });
+        settled.push({ id, status: 'rejected', reason: `${actLabel}票据金额必须为 0。` });
         changed = true;
         continue;
       }
       if (isBusy(state, now)) {
-        const reason = busyRefusal(state, now, '小憩一会', opts?.wakeHm ? { wakeHm: opts.wakeHm } : undefined);
+        const reason = busyRefusal(state, now, actLabel, opts?.wakeHm ? { wakeHm: opts.wakeHm } : undefined);
         state.spendApplied.push(id);
         (state.spendRejectedReasons ??= {})[id] = reason;
         done.add(id);
@@ -8865,9 +8865,12 @@ export function applySpend(
         changed = true;
         continue;
       }
-      const ar = applyAct(state, 'nap', now, opts?.wakeHm ? { ...opts?.journey, wakeHm: opts.wakeHm } : opts?.journey);
+      const journeyCtx = opts?.wakeHm ? { ...opts?.journey, wakeHm: opts.wakeHm } : opts?.journey;
+      /* 酒店洗浴票来自住店态：清掉瞬态 atSpot/onWay，免得 journey-public 未刷新时误触 SPOT_BLOCKED_ACTS。 */
+      const actCtx = r.act === 'wash' ? { ...journeyCtx, atSpot: null, onWay: null } : journeyCtx;
+      const ar = applyAct(state, r.act, now, actCtx);
       if (!ar.ok) {
-        const reason = ar.reason ?? '小憩一会没能开始。';
+        const reason = ar.reason ?? `${actLabel}没能开始。`;
         state.spendApplied.push(id);
         (state.spendRejectedReasons ??= {})[id] = reason;
         done.add(id);

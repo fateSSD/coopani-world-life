@@ -374,7 +374,7 @@ test('R1：LifeWorld 结算被拒票后重复读到同票不置脏、不刷回�
   }
 });
 
-test('readSpendRequests 白名单解析 act；未知 act 仍 invalid；wash 票据在 applySpend 明确拒绝', () => {
+test('readSpendRequests 白名单解析 act；未知 act 仍 invalid；wash 票据在非住店场景按在途规则拒绝', () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-nap-tickets-'));
   try {
     const spendDir = join(dir, 'life-spend');
@@ -401,7 +401,8 @@ test('readSpendRequests 白名单解析 act；未知 act 仍 invalid；wash 票�
     const s = neutral(now);
     const r = applySpend(s, [wash], now, { journey: { phase: 'traveling', modeId: 'bus' } });
     assert.equal(r.settled[0].status, 'rejected');
-    assert.equal(s.activity, null, '暂未支持的 wash 不能误启动活动');
+    assert.match(r.settled[0].reason, /路上|车上/, '白名单已放行，这里应由在途规则拒绝而非「动作暂不支持」');
+    assert.equal(s.activity, null, '在途 wash 不能误启动活动');
 
     const s2 = neutral(now);
     const r2 = applySpend(s2, [nap], now, { journey: { phase: 'traveling', modeId: 'bus', toName: '西安', cityName: '兰州' } });
