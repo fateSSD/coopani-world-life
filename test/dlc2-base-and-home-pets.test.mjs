@@ -985,7 +985,7 @@ test('判据4：artifacts 安全读写与面板 articles 阅读/失败重试恢�
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-3.5.1.js?dlc2=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.6.0.js?dlc2=${Date.now()}`);
     const panels = panelMod.default.panels;
     const invokeWorld = (method, args) => world.panelInvoke('growth', method, args ?? []);
     const growthRoot = doc.createElement('div');
