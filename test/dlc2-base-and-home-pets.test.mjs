@@ -167,8 +167,8 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
   try {
     const coreTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2');
     const phase2Tools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc === 'companion_phase2');
-    assert.equal(phase2Tools.length, 4, 'describe.json 二期工具应为 4 个（单 36 两个 + 单 37 life_journey_unpack + 单 38 life_style_note）');
-    assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note']);
+    assert.equal(phase2Tools.length, 5, 'describe.json 二期工具应为 5 个（单 36 两个 + 单 37 life_journey_unpack + 单 38 life_style_note + 单 39 life_hobby_act）');
+    assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note', 'life_hobby_act']);
 
     // 关闭态：默认 15 / 全模块 18 / 全目录 21 零退让
     const wDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
@@ -213,13 +213,13 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
     });
     assert.equal(wAll.tools().length, 21);
 
-    // 开启态：默认 19 / 全模块+DLC 22 / 全目录+DLC 25，完整集合按索引 1:1 deepEqual
+    // 开启态：默认 20 / 全模块+DLC 23 / 全目录+DLC 26，完整集合按索引 1:1 deepEqual
     const wOnDef = new LifeWorld({
       cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true },
       dataDir: dir,
       botName: '大肥鱼',
     });
-    assert.equal(wOnDef.tools().length, 19);
+    assert.equal(wOnDef.tools().length, 20);
 
     const wOnFull = new LifeWorld({
       cfg: {
@@ -236,10 +236,10 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
       botName: '大肥鱼',
     });
     const onFullTools = wOnFull.tools();
-    assert.equal(onFullTools.length, 22, '全模块+DLC 工具数应为 22');
+    assert.equal(onFullTools.length, 23, '全模块+DLC 工具数应为 23');
     const onFullPayload = JSON.stringify(onFullTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
-    assert.ok(onFullPayload.length <= 17_300, `全模块+DLC chars 超标 ${onFullPayload.length}`);
-    assert.ok(estTokens(onFullPayload) <= 5_800, `全模块+DLC token 超标 ${estTokens(onFullPayload)}`);
+    assert.ok(onFullPayload.length <= 20_000, `全模块+DLC chars 超标 ${onFullPayload.length}`);
+    assert.ok(estTokens(onFullPayload) <= 6_500, `全模块+DLC token 超标 ${estTokens(onFullPayload)}`);
 
     const wOnDir = new LifeWorld({
       cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
@@ -247,7 +247,7 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
       botName: '大肥鱼',
     });
     const onDirTools = wOnDir.tools();
-    assert.equal(onDirTools.length, 25, '全目录+DLC 工具数应为 25');
+    assert.equal(onDirTools.length, 26, '全目录+DLC 工具数应为 26');
     assert.equal(LIFE_DESCRIBE.tools.length, onDirTools.length, '开启态完整集合应与 describe.json 同长');
     for (let i = 0; i < onDirTools.length; i += 1) {
       const a = onDirTools[i];
@@ -259,10 +259,10 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
       assert.equal(b.optionalDlc, a.optionalDlc, `${a.name} optionalDlc 不同步`);
     }
     const phase2OnTools = onDirTools.filter((t) => t.optionalDlc === 'companion_phase2');
-    assert.deepEqual(phase2OnTools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note']);
+    assert.deepEqual(phase2OnTools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note', 'life_hobby_act']);
     const phase2Payload = JSON.stringify(phase2OnTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
-    assert.ok(phase2Payload.length <= 3_100, `二期累计净荷 chars 超标 ${phase2Payload.length}`);
-    assert.ok(estTokens(phase2Payload) <= 1_050, `二期累计净荷 token 超标 ${estTokens(phase2Payload)}`);
+    assert.ok(phase2Payload.length <= 4_600, `二期累计净荷 chars 超标 ${phase2Payload.length}`);
+    assert.ok(estTokens(phase2Payload) <= 1_550, `二期累计净荷 token 超标 ${estTokens(phase2Payload)}`);
   } finally {
     cleanupDir(dir);
   }

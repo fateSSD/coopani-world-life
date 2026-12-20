@@ -6519,12 +6519,111 @@ const panels = {
           gCard.append(el('p', 'lf-note-line', '零花钱仅用于饮食、旅途基础开销与小额手信，不影响自有资金账目；附言只递给她的对话记忆，消费全凭她决定。'));
           socialSec.append(gCard);
 
-          // --- 子区 5：爱好与赛事（4 期解锁才挂载） ---
+          // --- 子区 5：爱好与赛事（单 39 正式手账风只读卡片；未开二期 DLC 零占位、零遥控按钮） ---
           hobbySec.innerHTML = '';
           if (hasHobbies) {
+            const hb = u2.hobbiesAndCompetition || {};
             const hbCard = el('div', 'lf-card');
-            hbCard.append(el('h3', null, '爱好亲和度与 14 天周期赛事'));
-            hbCard.append(el('pre', 'lf-preview-pre', JSON.stringify(u2.hobbiesAndCompetition, null, 2)));
+            hbCard.setAttribute('data-hobbies-card', '1');
+            const hbTitle = (hb.competition && hb.competition.title)
+              ? `${hb.competition.title} · 爱好与赛事（只读）`
+              : '爱好亲和度与 14 天周期赛事（只读）';
+            hbCard.append(el('h3', null, hbTitle));
+            const hbHobbies = Array.isArray(hb.hobbies) ? hb.hobbies : [];
+            const hbCoreFallback = Array.isArray(hb.coreHobbies) ? hb.coreHobbies : [];
+            if (hbHobbies.length) {
+              hbCard.append(el('div', 'lf-sec', '6 大爱好亲和度（保底 20；仅连续 14 天以上无活动才按周缓慢回落）'));
+              for (const h of hbHobbies) {
+                const hVal = Math.max(0, Math.min(100, Number(h && h.value) || 0));
+                const pWrap = el('div', 'lf-vital');
+                pWrap.setAttribute('data-hobby-id', String((h && h.hobbyId) || ''));
+                pWrap.append(el('span', 'k', String((h && (h.label || h.hobbyId)) || '爱好')));
+                const trk = el('div', 'track');
+                const fl = el('div', 'fill');
+                fl.style.width = `${hVal}%`;
+                fl.style.background = 'var(--cash-allow)';
+                trk.append(fl);
+                pWrap.append(trk, el('span', 'n', `${hVal}/100`));
+                hbCard.append(pWrap);
+              }
+            } else if (hbCoreFallback.length) {
+              const chips = el('div', 'lf-chips');
+              for (const name of hbCoreFallback) {
+                chips.append(el('span', 'lf-chip', typeof name === 'string' ? name : String((name && (name.label || name.hobbyId)) || '')));
+              }
+              hbCard.append(chips);
+            } else {
+              hbCard.append(el('p', 'lf-muted', '暂无爱好记录。'));
+            }
+            if (hb.activeSeason) hbCard.append(el('p', 'lf-muted', `当前赛季：${hb.activeSeason}`));
+
+            const sched = hb.weeklyVenueSchedule || {};
+            const slots = Array.isArray(hb.weeklyVenues)
+              ? hb.weeklyVenues
+              : (Array.isArray(sched.slots) ? sched.slots : []);
+            const venueCard = el('div', 'lf-sec');
+            venueCard.setAttribute('data-weekly-venues', '1');
+            venueCard.append(el('strong', null, '本周城镇预告与票价（只读；公告与实扣共用同一张表）'));
+            if (slots.length) {
+              const ul = el('ul', 'lf-list');
+              for (const s of slots) {
+                const kindTxt = s.kind === 'outing' ? '出门' : '逛店';
+                ul.append(el('li', null, `${s.title || s.venueName || s.venueId}（${s.hobbyLabel || s.hobbyId} · ${kindTxt} · 票价 ¥${s.ticketPrice} · ${s.durationMin} 分钟 · 可带回「${s.lootItem}」）`));
+              }
+              venueCard.append(ul);
+            } else {
+              venueCard.append(el('p', 'lf-muted', '本周暂无可用场次。'));
+            }
+            hbCard.append(venueCard);
+
+            const comp = hb.competition || {};
+            const compCard = el('div', 'lf-sec');
+            compCard.setAttribute('data-competition-card', '1');
+            compCard.append(el('strong', null, `${comp.title || '双周雅集'}${comp.cycleId ? `（${comp.cycleId}）` : ''}`));
+            if (Number.isFinite(Number(comp.daysLeft))) {
+              compCard.append(el('p', 'lf-muted', `距揭晓还有 ${Number(comp.daysLeft)} 天 · 报名费 ¥${comp.entryFee ?? 30}（仅自有资金）`));
+            }
+            const tracks = Array.isArray(comp.tracks) ? comp.tracks : [];
+            if (tracks.length) {
+              const tList = el('div', 'lf-chips');
+              for (const tr of tracks) {
+                const stateTxt = tr.settled ? '已结算' : tr.submitted ? '已交稿（成绩冻结）' : tr.entered ? '已报名待交稿' : '未报名';
+                const resTxt = (tr.settled && tr.result && tr.result.rewardCash) ? ` · 奖金 ¥${tr.result.rewardCash}` : '';
+                const chip = el('span', `lf-chip${tr.settled ? ' good' : tr.submitted ? ' info' : tr.entered ? ' own' : ''}`.trim(), `${tr.label || tr.track}：${stateTxt}${resTxt}`);
+                chip.setAttribute('data-comp-track', String(tr.track || ''));
+                tList.append(chip);
+              }
+              compCard.append(tList);
+            } else {
+              compCard.append(el('p', 'lf-muted', '四赛道状态待揭晓。'));
+            }
+            hbCard.append(compCard);
+
+            const works = Array.isArray(hb.works) ? hb.works : [];
+            const worksCard = el('div', 'lf-sec');
+            worksCard.setAttribute('data-hobby-works', '1');
+            worksCard.append(el('strong', null, '历史作品（点击查看全文）'));
+            if (works.length) {
+              const artList = el('div', 'lf-art-list');
+              for (const art of works) {
+                const artRow = el('div', 'lf-art-row');
+                artRow.setAttribute('data-artifact-id', art && art.id ? art.id : '');
+                artRow.append(el('strong', null, (art && (art.title || art.id)) || '未命名作品'));
+                const artMeta = [art && art.dateKey, art && art.summary].filter(Boolean).join(' · ');
+                if (artMeta) artRow.append(el('div', 'lf-muted', artMeta));
+                const readBtn = el('button', 'lf-btn sm primary', '阅读全文');
+                readBtn.type = 'button';
+                readBtn.setAttribute('data-artifact-read', '1');
+                readBtn.addEventListener('click', () => modal.openArtifact(art, ctx));
+                artRow.append(readBtn);
+                artList.append(artRow);
+              }
+              worksCard.append(artList);
+            } else {
+              worksCard.append(el('p', 'lf-muted', '还没有落盘的爱好作品。'));
+            }
+            hbCard.append(worksCard);
+            hbCard.append(el('p', 'lf-note-line', '本页严格只读：练习、出门、逛店、报名与交稿都由她在对话里自主决定，不提供任何遥控按钮；未开二期 DLC 时本页零占位。'));
             hobbySec.append(hbCard);
           }
         };
@@ -6588,6 +6687,7 @@ const panels = {
         let dlcCompanionBusy = false;
         let dlcCompanionFeedback = '';
         let styleFeedback = '';
+        let quotaFeedback = '';
         let wsExpandedIds = new Set();
         let wsConfirmUninstallId = '';
         let wsMarketState = { loaded: false, loading: false, offline: false, reason: '', packs: [] };
@@ -7899,6 +7999,70 @@ const panels = {
           if (styleFeedback) spCard.append(el('p', 'lf-sec', styleFeedback));
           spCard.append(el('p', 'lf-note-line', compOn ? '画像随日常行为（穿搭/家居摆放/餐食/旅行景点）软更新，仅当领先权重≥1.06 时每维输出 1 个短标签；清空种子后该维无真实样本即恢复中性。' : '开启二期陪伴模块后可查看并设置初始种子。'));
           prefsSec.append(spCard);
+
+          // --- 子区：每日创作配额（单 39 · 二期开启态显示；0/关闭与自定义上限） ---
+          if (compOn) {
+            const cq = (compInfo && compInfo.creativeQuota) || {};
+            const qA = (cq.articles && typeof cq.articles === 'object') ? cq.articles : { limit: 2, used: 0, reserved: 0 };
+            const qI = (cq.images && typeof cq.images === 'object') ? cq.images : { limit: 3, used: 0, reserved: 0 };
+            const qCard = el('div', 'lf-card');
+            qCard.setAttribute('data-creative-quota-card', '1');
+            qCard.append(el('h3', null, '每日创作配额（二期 · 文章落盘 / 爱好生图）'));
+            qCard.append(el('p', 'lf-muted', '按本地自然日独立计数，采用「预占 → 成功扣用 / 失败释放」机制，跨零点自动清零；上限设为 0 即关闭对应通道。'));
+            const mkQuotaRow = (key, label, qinfo) => {
+              const row = el('div', 'lf-form-row');
+              row.setAttribute('data-creative-quota', key);
+              const chk = document.createElement('input');
+              chk.type = 'checkbox';
+              chk.className = 'lf-check';
+              chk.checked = Number(qinfo.limit) > 0;
+              chk.setAttribute('data-quota-enabled', key);
+              const num = document.createElement('input');
+              num.type = 'number';
+              num.className = 'lf-input';
+              num.min = '0';
+              num.max = '50';
+              num.value = String(Number(qinfo.limit) || 0);
+              num.setAttribute('data-quota-limit', key);
+              const cap = Number(qinfo.limit) || 0;
+              row.append(
+                el('span', 'lf-sec', label),
+                chk,
+                num,
+                el('span', 'lf-muted', `今日已用 ${Number(qinfo.used) || 0} · 预占 ${Number(qinfo.reserved) || 0} · 上限 ${cap}${cap > 0 ? '' : '（已关闭）'}`),
+              );
+              return { row, chk, num };
+            };
+            const aRow = mkQuotaRow('articles', '每日文章（write_artifact 落盘 .md）', qA);
+            const iRow = mkQuotaRow('images', '每日爱好生图触发', qI);
+            qCard.append(aRow.row, iRow.row);
+            const qSaveRow = el('div', 'lf-form-row');
+            const qSaveBtn = el('button', 'lf-btn sm primary', '保存每日配额');
+            qSaveBtn.type = 'button';
+            qSaveBtn.addEventListener('click', () => {
+              const aVal = aRow.chk.checked ? Math.max(0, Math.min(50, Math.round(Number(aRow.num.value) || 0))) : 0;
+              const iVal = iRow.chk.checked ? Math.max(0, Math.min(50, Math.round(Number(iRow.num.value) || 0))) : 0;
+              ctx.invoke('setCreativeLimits', [{ dailyArticleQuota: aVal, dailyImageQuota: iVal }]).then((nr) => {
+                if (!alive) return;
+                if (nr && nr.ok === false) {
+                  quotaFeedback = nr.reason || '配额保存失败';
+                  render(lastState);
+                  return;
+                }
+                quotaFeedback = (nr && nr.message) || '每日配额已保存 ✓';
+                render(nr || lastState);
+              }).catch((e) => {
+                if (!alive) return;
+                quotaFeedback = (e && e.message) || '配额保存失败';
+                render(lastState);
+              });
+            });
+            qSaveRow.append(qSaveBtn);
+            if (quotaFeedback) qSaveRow.append(el('span', 'lf-sec', quotaFeedback));
+            qCard.append(qSaveRow);
+            qCard.append(el('p', 'lf-note-line', '配额只限制「写作品落盘」与「爱好生图」，不设打卡或强制日程；写不写、拍不拍仍由她自己决定。'));
+            prefsSec.append(qCard);
+          }
         };
 
         icSaveBtn.addEventListener('click', () => {

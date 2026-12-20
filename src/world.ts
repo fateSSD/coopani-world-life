@@ -127,7 +127,18 @@ import {
   settlePetBoarding, resumePetTracking, formatPetStatus, isPetStrictHome,
   type PetSettlementEvent,
 } from './home-pets.ts';
-import { listArtifacts, readArtifact } from './artifacts.ts';
+import { listArtifacts, readArtifact, writeArtifact } from './artifacts.ts';
+import {
+  HOBBY_IDS, HOBBY_LABEL, HOBBY_FLOOR, HOBBY_ACT_TOOL_PARAMETERS, HOBBY_ACT_ACTIONS,
+  weeklyVenueSchedule, formatWeeklyVenuePreview, hobbyWeekKey,
+  isHobbyId, validateHobbyActArgs, practiceHobby, startHobbyVenueActivity,
+  ensureHobbyRecords, peekHobbyRecords, decayHobbiesOnAdvance,
+  reserveCreativeQuota, commitCreativeQuota, releaseCreativeQuota, peekCreativeQuota, creativeQuotaView,
+  completeHobbyArtifact, buildHobbiesCompetitionView,
+  reconcileEntrantBinding, enterHobbyCompetition, submitHobbyCompetition,
+  hasDueHobbyCompetitions, settleDueHobbyCompetitions, formatHobbyCompResultText,
+  type HobbyId, type CreativeReservation,
+} from './hobbies-comp.ts';
 import {
   writeTerminalReceipt, terminalReceiptExists,
   type TerminalReceiptRecord, type PendingReceiptNightShare,
@@ -1172,6 +1183,22 @@ export class LifeWorld implements World {
     const prev = this.shopOpChain;
     let release!: () => void;
     this.shopOpChain = new Promise<void>((resolve) => { release = resolve; });
+    return prev.catch(() => {}).then(async () => {
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    });
+  }
+  /** 单 39：爱好/配额/赛事临界区串行链（并发 outing/shop 仅 1 笔成功、配额预占不双扣）。 */
+  private hobbyOpChain: Promise<unknown> = Promise.resolve();
+  private lastHobbyVenuePreviewKey = '';
+
+  private runHobbySerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.hobbyOpChain;
+    let release!: () => void;
+    this.hobbyOpChain = new Promise<void>((resolve) => { release = resolve; });
     return prev.catch(() => {}).then(async () => {
       try {
         return await fn();
@@ -3617,6 +3644,10 @@ export class LifeWorld implements World {
     }
     this.lastTickAt = Date.now();
     this.pushCompanionRulesDeferred(this.now());
+    if (this.cfg.dlcCompanionEnabled) {
+      await this.settleHobbyCompetitionsAt(this.now(), this.stateGeneration);
+      this.maybePushHobbyWeekPreview(this.now());
+    }
     this.broadcastLife(new Date());
     /* 查最新版：不 await，面板不该等网络。 */
     void this.versionCheck.startupRefresh();
@@ -4096,6 +4127,9 @@ export class LifeWorld implements World {
       const petSyncChanged = await this.syncCompanionAt(now, petAwayMs);
       if (generation !== this.stateGeneration) return;
       if (petSyncChanged) this.stateSaveDirty = true;
+      this.maybePushHobbyWeekPreview(now);
+      await this.settleHobbyCompetitionsAt(now, generation);
+      if (generation !== this.stateGeneration) return;
     } else {
       if (this.lastCompanionEnabled !== false) this.companionRulesEpoch += 1;
       this.lastCompanionEnabled = false;
@@ -4500,6 +4534,9 @@ export class LifeWorld implements World {
     }
     for (const c of r.completed ?? []) {
       if (c.cookedDish) this.maybePhotoCookedDish(c.cookedDish.name, c.cookedDish.qualityLabel, now);
+      if (c.hobbyResult?.settled && c.hobbyResult.hobbyId) {
+        void this.triggerHobbyImage(now, c.hobbyResult.hobbyId, c.hobbyResult.text).catch(() => {});
+      }
       if (c.kind === 'work') {
         if (c.workEarned > 0) {
           appendLedger(this.opts.dataDir, {
@@ -5293,6 +5330,9 @@ export class LifeWorld implements World {
       const petSyncChanged = await this.syncCompanionAt(now, petAwayMs);
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
       if (petSyncChanged) this.stateSaveDirty = true;
+      this.maybePushHobbyWeekPreview(now);
+      await this.settleHobbyCompetitionsAt(now, generation);
+      if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
     } else {
       if (this.lastCompanionEnabled !== false) this.companionRulesEpoch += 1;
       this.lastCompanionEnabled = false;
@@ -5524,6 +5564,246 @@ export class LifeWorld implements World {
       }
     }
     return changed;
+  }
+
+  /* ---------------- 单 39：爱好 / 每周场次 / 双周雅集 ---------------- */
+
+  private currentAuthPetId(): string {
+    const hubUrl = this.activeHubUrl();
+    if (this.hubAuth && this.hubAuth.petId) {
+      if (!hubUrl || this.hubAuth.hubUrl === hubUrl) return this.hubAuth.petId;
+    }
+    if (hubUrl) {
+      const local = readHubAuth(this.opts.dataDir, hubUrl);
+      if (local?.petId) return local.petId;
+    } else {
+      const localAny = readHubAuth(this.opts.dataDir);
+      if (localAny?.petId) return localAny.petId;
+    }
+    return this.hubAuth?.petId || '';
+  }
+
+  private articleQuotaLimit(): number {
+    const n = Number(this.cfg.dailyArticleQuota);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 2;
+  }
+
+  private imageQuotaLimit(): number {
+    const n = Number(this.cfg.dailyImageQuota);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 3;
+  }
+
+  /** 离线报名后绑定 Hub petId：平滑迁移既有参赛主体，返回是否改动了记录。 */
+  private syncHobbyEntrantAt(_now: Date): boolean {
+    if (!this.cfg.dlcCompanionEnabled || this.stateCleared) return false;
+    const authPetId = this.currentAuthPetId();
+    if (!authPetId) return false;
+    const comp = this.state.dlcCompanion;
+    const localId = typeof comp?.localEntrantId === 'string' ? comp.localEntrantId : '';
+    const rawEntries = Array.isArray(comp?.competitions) ? comp!.competitions! : [];
+    const hadLocal = Boolean(localId && rawEntries.some((e) => (
+      e && typeof e === 'object' && (e as Record<string, unknown>).entrantId === localId
+    )));
+    reconcileEntrantBinding(this.state, authPetId);
+    return hadLocal;
+  }
+
+  /** `pushDeferred` 每周预告：渲染时直接读取同一张 weeklyVenueSchedule 表。 */
+  private pushHobbyWeekPreviewDeferred(now: Date): void {
+    if (!this.cfg.dlcCompanionEnabled) return;
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function') return;
+    const weekKey = hobbyWeekKey(now.getTime());
+    const townName = this.town.name;
+    try {
+      host.pushDeferred({
+        type: 'life.hobby_venues',
+        senderKey: `hobby-venues:${weekKey}:${townName}`,
+        tags: ['snapshot'],
+        render: () => {
+          if (!this.cfg.dlcCompanionEnabled) return null;
+          const schedule = weeklyVenueSchedule(weekKey, townName);
+          return { text: formatWeeklyVenuePreview(schedule) };
+        },
+      }, { trigger: 'piggyback' });
+    } catch { /* 预告推送失败不影响主流程 */ }
+  }
+
+  private maybePushHobbyWeekPreview(now: Date): void {
+    if (!this.cfg.dlcCompanionEnabled) return;
+    const key = `${hobbyWeekKey(now.getTime())}|${this.town.name}`;
+    if (this.lastHobbyVenuePreviewKey === key) return;
+    this.lastHobbyVenuePreviewKey = key;
+    this.pushHobbyWeekPreviewDeferred(now);
+  }
+
+  private hobbyLimits(): { dailyArticleQuota: number; dailyImageQuota: number } {
+    return { dailyArticleQuota: this.articleQuotaLimit(), dailyImageQuota: this.imageQuotaLimit() };
+  }
+
+  private buildHobbyView(
+    now: Date,
+    articles?: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>,
+  ) {
+    return buildHobbiesCompetitionView(this.state, {
+      nowMs: now.getTime(),
+      townName: this.town.name,
+      dataDir: this.opts.dataDir,
+      authPetId: this.currentAuthPetId(),
+      ...(articles ? { articles } : {}),
+      limits: this.hobbyLimits(),
+    });
+  }
+
+  private creativeQuotaStatus(now: Date): Record<string, unknown> {
+    return {
+      ...creativeQuotaView(this.state, now.getTime(), this.hobbyLimits()),
+      enabled: Boolean(this.cfg.dlcCompanionEnabled),
+    };
+  }
+
+  private hobbyOverviewSlotCard(now: Date): Record<string, unknown> | null {
+    if (!this.cfg.dlcCompanionEnabled) return null;
+    const view = this.buildHobbyView(now);
+    const avg = Math.round(view.hobbies.reduce((sum, h) => sum + h.value, 0) / Math.max(1, view.hobbies.length));
+    const comp = view.competition;
+    const enteredCount = comp.tracks.filter((t) => t.entered).length;
+    return {
+      modId: 'dlc_companion_hobbies',
+      slot: 'overview_widgets',
+      order: 3,
+      title: '爱好与赛事速览',
+      badgeText: '二期 · 只读',
+      readOnly: true,
+      blocks: [
+        {
+          type: 'progress',
+          label: '6 大爱好均值',
+          current: avg,
+          max: 100,
+          hint: `保底 ${HOBBY_FLOOR}；${view.hobbies.map((h) => `${h.label} ${h.value}`).join(' / ')}`,
+        },
+        {
+          type: 'kv',
+          items: [
+            {
+              label: '本周场次',
+              value: view.weeklyVenues.map((v) => `${v.venueName} ¥${v.ticketPrice}`).join(' / '),
+              tone: 'default',
+            },
+            {
+              label: '双周雅集',
+              value: `${comp.title} · 距揭晓 ${comp.daysLeft} 天 · 已报名 ${enteredCount}/4`,
+              tone: 'ok',
+            },
+            {
+              label: '今日配额',
+              value: `文章 ${view.quota.articles.used}+${view.quota.articles.reserved}/${view.quota.articles.limit} · 生图 ${view.quota.images.used}+${view.quota.images.reserved}/${view.quota.images.limit}`,
+              tone: 'own',
+            },
+          ],
+        },
+        {
+          type: 'note',
+          text: '只读摘要：练习/出门/逛店/写作品/报名交稿请由她在对话里自主决定，不提供任何遥控按钮。',
+          tone: 'info',
+        },
+      ],
+    };
+  }
+
+  /**
+   * 双周雅集到期结算（含离线/在途错过多个周期、关开 DLC 回归与存盘失败重放）：
+   * 同一原子存盘内完成 ownCash 奖金 + 奖杯/徽章入 unpackQueue + settledAtMs；
+   * 存盘失败时回滚内存状态（下一次触发完整重放且精确只发 1 次）；
+   * 每个 cycleId 合并 1 条 flush 通知（senderKey: hobby-comp:{cycleId}:result）。
+   */
+  private async settleHobbyCompetitionsAt(now: Date, generation = this.stateGeneration): Promise<boolean> {
+    if (!this.cfg.dlcCompanionEnabled || this.stateCleared) return false;
+    if (this.syncHobbyEntrantAt(now)) this.stateSaveDirty = true;
+    if (!hasDueHobbyCompetitions(this.state, now.getTime())) return false;
+    const backup = structuredClone(this.state);
+    let res;
+    try {
+      res = settleDueHobbyCompetitions(this.state, now.getTime(), {
+        townName: this.town.name,
+        authPetId: this.currentAuthPetId(),
+      });
+    } catch (e) {
+      this.state = backup;
+      this.stateSaveDirty = true;
+      this.log?.warn(`模拟鱼生：爱好双周赛结算异常，已回滚待重放：${(e as Error)?.message ?? e}`);
+      return false;
+    }
+    if (!res.changed) return false;
+    try {
+      this.store.save(this.state);
+      this.stateSaveDirty = false;
+    } catch (e) {
+      this.state = backup;
+      this.stateSaveDirty = true;
+      this.log?.warn(`模拟鱼生：爱好双周赛结算落盘失败，已回滚待重放：${(e as Error)?.message ?? e}`);
+      return false;
+    }
+    this.broadcastLife(now);
+    if (generation !== this.stateGeneration) return false;
+    for (const group of res.groups) {
+      const text = formatHobbyCompResultText(group, this.town.name);
+      await this.push('life.hobby_comp', text, 'flush', { senderKey: `hobby-comp:${group.cycleId}:result` });
+      if (generation !== this.stateGeneration) break;
+    }
+    return true;
+  }
+
+  /** 二期爱好活动完工后的受配额约束生图触发（dailyImageQuota：预占→成功 commit / 失败 finally release）。 */
+  private async triggerHobbyImage(now: Date, hobbyId: HobbyId, label: string): Promise<void> {
+    if (!this.cfg.dlcCompanionEnabled || !this.cfg.imageEnabled || this.stateCleared) return;
+    const limit = this.imageQuotaLimit();
+    if (limit <= 0) return;
+    const reservationRes = await this.runHobbySerialized(async () => {
+      const r = reserveCreativeQuota(this.state, 'image', now.getTime(), limit);
+      if (!r.ok) return r;
+      try {
+        this.store.save(this.state);
+        this.stateSaveDirty = false;
+      } catch {
+        releaseCreativeQuota(this.state, r.reservation, now.getTime());
+        return { ok: false as const, errorCode: 'QUOTA_SAVE_FAILED' as const, reason: '配额预占落盘失败。', quota: r.quota };
+      }
+      return r;
+    });
+    if (!reservationRes.ok) return;
+    const reservation = reservationRes.reservation;
+    let committed = false;
+    try {
+      const shot = await this.takeLifePhoto({
+        title: `${HOBBY_LABEL[hobbyId] || '爱好'}留影`,
+        caption: label.slice(0, 80),
+        direction: `${HOBBY_LABEL[hobbyId] || '爱好'}日常记录，温暖手账风`,
+      });
+      if (!shot.ok) return;
+      await this.runHobbySerialized(async () => {
+        const backup = structuredClone(this.state);
+        commitCreativeQuota(this.state, reservation, this.now().getTime());
+        try {
+          this.store.save(this.state);
+          this.stateSaveDirty = false;
+          committed = true;
+        } catch {
+          this.state = backup;
+          this.stateSaveDirty = true;
+        }
+      });
+    } finally {
+      if (!committed) {
+        await this.runHobbySerialized(async () => {
+          const rel = releaseCreativeQuota(this.state, reservation, this.now().getTime());
+          if (rel.applied) {
+            try { this.store.save(this.state); this.stateSaveDirty = false; } catch { this.stateSaveDirty = true; }
+          }
+        });
+      }
+    }
   }
 
   /** 赠礼照 / excludeShoes 时对风格软参考再剥一次鞋履词，确保 moto_sleek 等绝不引入鞋靴词。 */
@@ -9297,6 +9577,7 @@ export class LifeWorld implements World {
       this.toolArtifactRead(),
       this.toolJourneyUnpack(),
       this.toolStyleNote(),
+      this.toolHobbyAct(),
     ];
     const activeList = this.cfg.dlcCompanionEnabled
       ? list
@@ -18562,6 +18843,281 @@ export class LifeWorld implements World {
     };
   }
 
+  private toolHobbyAct(): ToolDef {
+    return {
+      name: 'life_hobby_act',
+      description: '二期爱好与双周雅集：practice/outing/shop/write_artifact/comp_enter/comp_submit（6 动作严格判别式传参；场次与报名仅扣自有资金）。',
+      parameters: HOBBY_ACT_TOOL_PARAMETERS as unknown as Record<string, unknown>,
+      tags: ['write'],
+      optionalDlc: 'companion_phase2',
+      handler: async (args: any) => {
+        const now = this.now();
+        await this.settleBeforeTool(now);
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { ok: false, errorCode: 'DLC_DISABLED', text: '二期扩展未开启，无法进行爱好与赛事活动。' };
+        }
+        const validated = validateHobbyActArgs(args);
+        if (!validated.ok) {
+          return { ok: false, errorCode: validated.errorCode, text: validated.text };
+        }
+        const v = validated.value;
+        const generation = this.stateGeneration;
+        const scheduleNow = () => weeklyVenueSchedule(hobbyWeekKey(now.getTime()), this.town.name);
+
+        if (v.action === 'practice') {
+          return this.runHobbySerialized(async () => {
+            const backup = structuredClone(this.state);
+            const res = practiceHobby(this.state, v.hobbyId!, now.getTime());
+            try {
+              this.store.save(this.state);
+              this.stateSaveDirty = false;
+            } catch {
+              this.state = backup;
+              this.stateSaveDirty = true;
+              return { ok: false, errorCode: 'SAVE_FAILED', text: '爱好练习落盘失败，已回滚。' };
+            }
+            this.broadcastLife(now);
+            return {
+              ok: true,
+              action: 'practice',
+              text: res.text,
+              gain: res.gain,
+              value: res.value,
+              hobby: res.record,
+              weeklyVenueSchedule: scheduleNow(),
+            };
+          });
+        }
+
+        if (v.action === 'outing' || v.action === 'shop') {
+          const kind = v.action;
+          return this.runHobbySerialized(async () => {
+            if (!this.isStrictlyAtHome(this.journey)) {
+              return { ok: false, errorCode: 'NOT_HOME', text: '你眼下不在本城居家（在途或外地旅居），无法参加本城爱好场次。' };
+            }
+            if (isAsleep(this.state, now)) {
+              return { ok: false, errorCode: 'ASLEEP', text: asleepRefusal(this.state, now, '参加本城爱好场次') };
+            }
+            if (isBusy(this.state, now)) {
+              return { ok: false, errorCode: 'BUSY', text: busyRefusal(this.state, now, '参加本城爱好场次') };
+            }
+            const backup = structuredClone(this.state);
+            const res = startHobbyVenueActivity(this.state, {
+              kind,
+              hobbyId: v.hobbyId!,
+              venueId: v.venueId,
+              nowMs: now.getTime(),
+              weekKey: hobbyWeekKey(now.getTime()),
+              townName: this.town.name,
+            });
+            if (!res.ok) {
+              this.state = backup;
+              return { ok: false, errorCode: res.errorCode, text: res.text, weeklyVenueSchedule: res.schedule };
+            }
+            try {
+              this.store.save(this.state);
+              this.stateSaveDirty = false;
+            } catch {
+              this.state = backup;
+              this.stateSaveDirty = true;
+              return { ok: false, errorCode: 'SAVE_FAILED', text: '爱好场次启动落盘失败，已回滚（未扣费）。', weeklyVenueSchedule: res.schedule };
+            }
+            this.broadcastLife(now);
+            return {
+              ok: true,
+              action: kind,
+              text: res.text,
+              paid: res.paid,
+              venue: res.slot,
+              activity: this.state.activity,
+              taskId: res.task?.taskId,
+              hobbyTask: res.task,
+              weeklyVenueSchedule: res.schedule,
+            };
+          });
+        }
+
+        if (v.action === 'write_artifact') {
+          const hobbyId = v.hobbyId!;
+          const title = v.title!;
+          const content = v.content!;
+          const limit = this.articleQuotaLimit();
+          const reservationRes = await this.runHobbySerialized(async () => {
+            const r = reserveCreativeQuota(this.state, 'article', now.getTime(), limit);
+            if (!r.ok) return r;
+            try {
+              this.store.save(this.state);
+              this.stateSaveDirty = false;
+              return r;
+            } catch {
+              releaseCreativeQuota(this.state, r.reservation, now.getTime());
+              this.stateSaveDirty = true;
+              return {
+                ok: false as const,
+                errorCode: 'SAVE_FAILED' as const,
+                reason: '配额预占落盘失败，本次未写入作品。',
+                quota: r.quota,
+              };
+            }
+          });
+          if (!reservationRes.ok) {
+            return { ok: false, errorCode: reservationRes.errorCode, text: reservationRes.reason };
+          }
+          const reservation: CreativeReservation = reservationRes.reservation;
+          let committed = false;
+          try {
+            await Promise.resolve();
+            if (generation !== this.stateGeneration) {
+              return { ok: false, errorCode: 'STATE_RESET', text: '生活档案已清理，本次写作取消。' };
+            }
+            const artifactId = `art_${hobbyId}_${now.getTime().toString(36)}_${randomUUID().slice(0, 8)}`;
+            const summary = content.replace(/\s+/g, ' ').trim().slice(0, 80);
+            const wr = writeArtifact(this.opts.dataDir, {
+              id: artifactId,
+              title,
+              dateKey: localDateKey(now),
+              summary,
+              body: content,
+              updatedAtMs: now.getTime(),
+            });
+            if (!wr.ok) {
+              return {
+                ok: false,
+                errorCode: wr.errorCode || 'ARTIFACT_WRITE_FAILED',
+                text: `作品落盘失败（${wr.errorCode}）：${wr.reason}；本次配额预占已释放。`,
+              };
+            }
+            const commitResult = await this.runHobbySerialized(async () => {
+              const backup = structuredClone(this.state);
+              const cq = commitCreativeQuota(this.state, reservation, this.now().getTime());
+              const rec = completeHobbyArtifact(this.state, hobbyId, artifactId, now.getTime());
+              try {
+                this.store.save(this.state);
+                this.stateSaveDirty = false;
+              } catch {
+                this.state = backup;
+                this.stateSaveDirty = true;
+                return { ok: false as const, text: '作品配额提交落盘失败，已回滚。' };
+              }
+              return { ok: true as const, cq, rec };
+            });
+            if (!commitResult.ok) {
+              return { ok: false, errorCode: 'SAVE_FAILED', text: commitResult.text };
+            }
+            committed = true;
+            this.broadcastLife(now);
+            const quotaView = creativeQuotaView(this.state, this.now().getTime(), this.hobbyLimits());
+            return {
+              ok: true,
+              action: 'write_artifact',
+              text: `写好了「${title}」（${artifactId}），今日文章配额已用 ${quotaView.articles.used}/${quotaView.articles.limit}。`,
+              artifact: wr.article,
+              artifactId,
+              hobby: commitResult.rec,
+              quota: quotaView,
+            };
+          } finally {
+            if (!committed) {
+              await this.runHobbySerialized(async () => {
+                const rel = releaseCreativeQuota(this.state, reservation, this.now().getTime());
+                if (rel.applied) {
+                  try {
+                    this.store.save(this.state);
+                    this.stateSaveDirty = false;
+                  } catch {
+                    this.stateSaveDirty = true;
+                  }
+                }
+              });
+            }
+          }
+        }
+
+        if (v.action === 'comp_enter') {
+          return this.runHobbySerialized(async () => {
+            const beforeEntries = JSON.stringify(this.state.dlcCompanion?.competitions ?? []);
+            const backup = structuredClone(this.state);
+            const res = enterHobbyCompetition(this.state, {
+              track: v.track,
+              nowMs: now.getTime(),
+              authPetId: this.currentAuthPetId(),
+              townName: this.town.name,
+            });
+            if (!res.ok) {
+              if (JSON.stringify(this.state.dlcCompanion?.competitions ?? []) !== beforeEntries) {
+                this.stateSaveDirty = true;
+                this.saveDeliveredState();
+              }
+              return { ok: false, errorCode: res.errorCode, text: res.text, cycle: res.cycle };
+            }
+            try {
+              this.store.save(this.state);
+              this.stateSaveDirty = false;
+            } catch {
+              this.state = backup;
+              this.stateSaveDirty = true;
+              return { ok: false, errorCode: 'SAVE_FAILED', text: '赛事报名落盘失败，已回滚（未扣费）。' };
+            }
+            this.broadcastLife(now);
+            return {
+              ok: true,
+              action: 'comp_enter',
+              text: res.text,
+              entry: res.entry,
+              cycle: res.cycle,
+              entrantId: res.entrantId,
+              paid: res.paid,
+              competition: this.buildHobbyView(now).competition,
+            };
+          });
+        }
+
+        if (v.action === 'comp_submit') {
+          return this.runHobbySerialized(async () => {
+            const beforeEntries = JSON.stringify(this.state.dlcCompanion?.competitions ?? []);
+            const backup = structuredClone(this.state);
+            const res = submitHobbyCompetition(this.state, {
+              track: v.track,
+              nowMs: now.getTime(),
+              artifactId: v.artifactId,
+              workSummary: v.workSummary,
+              authPetId: this.currentAuthPetId(),
+              dataDir: this.opts.dataDir,
+              townName: this.town.name,
+            });
+            if (!res.ok) {
+              if (JSON.stringify(this.state.dlcCompanion?.competitions ?? []) !== beforeEntries) {
+                this.stateSaveDirty = true;
+                this.saveDeliveredState();
+              }
+              return { ok: false, errorCode: res.errorCode, text: res.text, cycle: res.cycle };
+            }
+            try {
+              this.store.save(this.state);
+              this.stateSaveDirty = false;
+            } catch {
+              this.state = backup;
+              this.stateSaveDirty = true;
+              return { ok: false, errorCode: 'SAVE_FAILED', text: '交稿落盘失败，已回滚。' };
+            }
+            this.broadcastLife(now);
+            return {
+              ok: true,
+              action: 'comp_submit',
+              text: res.text,
+              entry: res.entry,
+              cycle: res.cycle,
+              entrantId: res.entrantId,
+              competition: this.buildHobbyView(now).competition,
+            };
+          });
+        }
+
+        return { ok: false, errorCode: 'UNKNOWN_ACTION', text: `未知动作 ${String(v.action)}。` };
+      },
+    };
+  }
+
   private toolStyleNote(): ToolDef {
     return {
       name: 'life_style_note',
@@ -18753,6 +19309,12 @@ export class LifeWorld implements World {
         : null,
       artifactsCount: artList.ok ? artList.articles.length : 0,
       styleProfile: this.styleProfileSummary(),
+      creativeQuota: this.creativeQuotaStatus(this.now()),
+      ...(this.cfg.dlcCompanionEnabled
+        ? { hobbiesAndCompetition: this.buildHobbyView(this.now(), artList.ok ? artList.articles.slice(0, 40).map((a) => ({
+            id: a.id, title: a.title, dateKey: a.dateKey, summary: a.summary, body: a.body,
+          })) : []) }
+        : {}),
     };
   }
 
@@ -20240,6 +20802,10 @@ export class LifeWorld implements World {
           resumePetTracking(this.state, now);
           this.lastCompanionEnabled = true;
           this.pushCompanionRulesDeferred(now);
+          this.maybePushHobbyWeekPreview(now);
+          this.stateSaveDirty = true;
+          /* 关开二期回归：重开立即补结所有到期未结双周赛（含离线错过多周期）。 */
+          await this.settleHobbyCompetitionsAt(now, this.stateGeneration);
         } else {
           this.companionRulesEpoch += 1;
           this.lastCompanionEnabled = false;
@@ -20292,6 +20858,61 @@ export class LifeWorld implements World {
           ok: true,
           changed: Boolean(res.changed),
           message: res.changed ? '偏好手记已更新 ✓' : '偏好手记未变化',
+          ...this.panelSnapshot(now),
+          ...libraryPayload(),
+        };
+      }
+      if (method === 'setCreativeLimits') {
+        await this.settleBeforeTool(now);
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { ok: false, errorCode: 'DLC_DISABLED', reason: '二期扩展未开启，无法调整每日创作配额。', ...this.panelSnapshot(now), ...libraryPayload() };
+        }
+        const hasKey = (o: any, k: string) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined && o[k] !== null && o[k] !== '';
+        const pickRaw = (keys: string[]): { present: boolean; value: unknown } => {
+          for (const k of keys) if (hasKey(raw, k)) return { present: true, value: raw[k] };
+          return { present: false, value: undefined };
+        };
+        const parseLimit = (v: unknown): number | null => {
+          const n = Number(v);
+          if (!Number.isFinite(n) || n < 0 || n > 50) return null;
+          return Math.floor(n);
+        };
+        const aPick = pickRaw(['dailyArticleQuota', 'articleQuota', 'articles']);
+        const iPick = pickRaw(['dailyImageQuota', 'imageQuota', 'images']);
+        if (!aPick.present && !iPick.present) {
+          return { ok: false, errorCode: 'NOTHING_TO_UPDATE', reason: '请提供每日文章配额或每日生图配额（0 表示关闭，0–50）。', ...this.panelSnapshot(now), ...libraryPayload() };
+        }
+        let articleLimit: number | null = null;
+        let imageLimit: number | null = null;
+        if (aPick.present) {
+          articleLimit = parseLimit(aPick.value);
+          if (articleLimit === null) {
+            return { ok: false, errorCode: 'INVALID_LIMIT', reason: '每日文章配额须为 0–50 的整数（0 表示关闭）。', ...this.panelSnapshot(now), ...libraryPayload() };
+          }
+        }
+        if (iPick.present) {
+          imageLimit = parseLimit(iPick.value);
+          if (imageLimit === null) {
+            return { ok: false, errorCode: 'INVALID_LIMIT', reason: '每日生图配额须为 0–50 的整数（0 表示关闭）。', ...this.panelSnapshot(now), ...libraryPayload() };
+          }
+        }
+        const patch: Record<string, number> = {};
+        if (articleLimit !== null) {
+          this.cfg.dailyArticleQuota = articleLimit;
+          patch.dailyArticleQuota = articleLimit;
+        }
+        if (imageLimit !== null) {
+          this.cfg.dailyImageQuota = imageLimit;
+          patch.dailyImageQuota = imageLimit;
+        }
+        this.opts.persist?.(patch);
+        this.stateSaveDirty = true;
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return {
+          ok: true,
+          changed: true,
+          message: `每日创作配额已更新：文章 ${this.articleQuotaLimit()} 篇/天（${this.articleQuotaLimit() === 0 ? '已关闭' : '开启'}），生图 ${this.imageQuotaLimit()} 张/天（${this.imageQuotaLimit() === 0 ? '已关闭' : '开启'}）。`,
           ...this.panelSnapshot(now),
           ...libraryPayload(),
         };
@@ -22649,8 +23270,11 @@ export class LifeWorld implements World {
             if (this.isHubMode() && this.bankInfo) cards.push(barometerCard(this.bankInfo, this.town.name, this.bankStatus()));
             const petCard = this.companionPetSlotCard(now);
             if (petCard) cards.push(petCard);
+            const hobbyCard = this.hobbyOverviewSlotCard(now);
+            if (hobbyCard) cards.push(hobbyCard);
             return cards;
           })(),
+          ...(this.cfg.dlcCompanionEnabled ? { hobbiesAndCompetition: this.buildHobbyView(now) } : {}),
           articles: (() => {
             const res = listArtifacts(this.opts.dataDir);
             if (!res.ok) return [];

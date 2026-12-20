@@ -153,6 +153,10 @@ export interface LifeConfigSection extends WorldSection {
   dlcEstateEnabled: boolean;
   /** 二期大 DLC（伴居・寻味・本色）可选开关；默认 false，关闭保留存档不扣费不推事件。 */
   dlcCompanionEnabled: boolean;
+  /** 单 39：每日文章创作配额（0 = 关闭，默认 2；管 life_hobby_act(write_artifact) 落盘 .md）。 */
+  dailyArticleQuota: number;
+  /** 单 39：每日爱好生图配额（0 = 关闭，默认 3；管二期爱好生图触发）。 */
+  dailyImageQuota: number;
 }
 
 export function parseTownUrls(raw: string | readonly string[] | undefined | null): string[] {
@@ -214,6 +218,8 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   workshopCatalogUrl: 'https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/catalog.json',
   dlcEstateEnabled: false,
   dlcCompanionEnabled: false,
+  dailyArticleQuota: 2,
+  dailyImageQuota: 3,
 });
 
 export function lifeConfigGroups(): ConfigGroup[] {
@@ -371,6 +377,24 @@ export function lifeConfigGroups(): ConfigGroup[] {
           title: '创意工坊在线索引地址',
           description: '指向公开创意工坊索引 catalog.json 的地址；仅在面板点击「工坊市场」刷新或安装时请求，留空则为纯离线模式。',
           'x-hot': true,
+        },
+        'worlds.life.dailyArticleQuota': {
+          type: 'integer',
+          title: '每日文章创作配额',
+          description: '二期爱好「写一篇作品」每日可落盘 .md 的上限（默认 2，设为 0 关闭；可在「扩展 → 创作与偏好」热改）。',
+          minimum: 0,
+          maximum: 50,
+          default: 2,
+          'x-suffix': '篇/天',
+        },
+        'worlds.life.dailyImageQuota': {
+          type: 'integer',
+          title: '每日爱好生图配额',
+          description: '二期爱好活动触发生图的每日上限（默认 3，设为 0 关闭；可在「扩展 → 创作与偏好」热改）。',
+          minimum: 0,
+          maximum: 50,
+          default: 3,
+          'x-suffix': '张/天',
         },
       },
     },

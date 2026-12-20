@@ -196,6 +196,8 @@ export interface BuildUiV2Input {
   photos?: Array<LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean }>;
   /** 单 36：{dataDir}/artifacts/ 文本作品列表（含正文，面板可直接阅读或按需 RPC 刷新）。 */
   articles?: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>;
+  /** 单 39：二期爱好/每周场次/双周赛只读视图；未开二期 DLC 时保持 undefined（零占位）。 */
+  hobbiesAndCompetition?: unknown;
   modSlotCards?: UiSlotCardPayload[];
 }
 
@@ -393,7 +395,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       articles: input.articles ?? [],
       photos: input.photos || [],
     },
-    hobbiesAndCompetition: undefined,
+    hobbiesAndCompetition: input.hobbiesAndCompetition,
     modSlotCards: input.modSlotCards ?? [],
   };
 }

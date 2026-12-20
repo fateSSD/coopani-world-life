@@ -7,11 +7,12 @@
  */
 
 export interface BusyLease {
-  id?: string;
-  source?: string;
-  reason?: string;
-  startedAtMs?: number;
-  untilMs?: number;
+  leaseId: string;
+  kind: string;
+  mode: 'exclusive' | 'duty-break';
+  /** ISO 时刻；到期后自动失效（normalize 时按 now 丢弃）。 */
+  until: string;
+  label?: string;
   [key: string]: unknown;
 }
 
@@ -58,6 +59,10 @@ export interface DlcCompanionState {
   competitions?: unknown[];
   unpackQueue?: unknown[];
   creativeQuota?: Record<string, unknown>;
+  /** 单 39：离线/无 Hub petId 时的稳定参赛主体 UUID（首次参赛生成）。 */
+  localEntrantId?: string;
+  /** 单 39：爱好活动完工幂等台账（taskId -> 结算记录）。 */
+  hobbySettlements?: Record<string, unknown>;
   ackedReturnTripIds: string[];
   ackedReturnItemIds: string[];
   /** 单 37：归途拆箱归档（按 bundleItemId 幂等）与挂墙照片绑定。 */
@@ -113,9 +118,42 @@ export function defaultDlcCompanionState(): DlcCompanionState {
   };
 }
 
-export function normBusyLease(raw: unknown): BusyLease | null {
+/**
+ * 归一化顶层 busyLease（单 36 预留 / 单 39 使用）。
+ * - 过期（until <= now）自动失效并返回 null；
+ * - 未过期跨重启保留；兼容旧形态 id/source/untilMs 字段并统一到 canonical 形状。
+ */
+export function normBusyLease(raw: unknown, nowMs?: number): BusyLease | null {
   if (!isPlainObject(raw)) return null;
-  return cloneJsonish(raw) as BusyLease;
+  const pickStr = (v: unknown, max = 160): string =>
+    `${typeof v === 'string' ? v : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '')}`.trim().slice(0, max);
+  const leaseId = pickStr(raw.leaseId) || pickStr(raw.id) || pickStr(raw.source);
+  const kind = pickStr(raw.kind) || pickStr(raw.source) || 'busy';
+  if (!leaseId || !kind) return null;
+  const modeRaw = raw.mode;
+  const mode: BusyLease['mode'] | null = modeRaw === 'duty-break'
+    ? 'duty-break'
+    : modeRaw === 'exclusive'
+      ? 'exclusive'
+      : modeRaw === undefined
+        ? 'exclusive'
+        : null;
+  if (!mode) return null;
+  let untilMs = NaN;
+  if (typeof raw.until === 'string') untilMs = Date.parse(raw.until);
+  else if (typeof raw.until === 'number') untilMs = raw.until;
+  if (!Number.isFinite(untilMs) && Number.isFinite(Number(raw.untilMs))) untilMs = Number(raw.untilMs);
+  if (!Number.isFinite(untilMs)) return null;
+  if (nowMs !== undefined && Number.isFinite(nowMs) && untilMs <= nowMs) return null;
+  const label = pickStr(raw.label, 80);
+  return {
+    ...(cloneJsonish(raw) as Record<string, unknown>),
+    leaseId,
+    kind,
+    mode,
+    until: new Date(untilMs).toISOString(),
+    ...(label ? { label } : {}),
+  } as BusyLease;
 }
 
 function normPetRecord(raw: unknown): PetRecord | null {

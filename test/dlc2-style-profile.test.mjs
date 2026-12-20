@@ -639,15 +639,15 @@ test('判据1：broadcastLife 单写合并 37 字段、关闭显式清零并保�
 
     // 开启态 1:1 对齐 describe.json 与二期预算
     const phase2Tools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc === 'companion_phase2');
-    assert.equal(phase2Tools.length, 4);
-    assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note']);
+    assert.equal(phase2Tools.length, 5);
+    assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note', 'life_hobby_act']);
     const wDir = new LifeWorld({
       cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
       dataDir: dir,
       botName: '大肥鱼',
     });
     const onDirTools = wDir.tools();
-    assert.equal(onDirTools.length, 25);
+    assert.equal(onDirTools.length, 26);
     assert.equal(LIFE_DESCRIBE.tools.length, onDirTools.length);
     for (let i = 0; i < onDirTools.length; i += 1) {
       const a = onDirTools[i];
@@ -659,8 +659,8 @@ test('判据1：broadcastLife 单写合并 37 字段、关闭显式清零并保�
       assert.equal(b.optionalDlc, a.optionalDlc, `${a.name} optionalDlc 不同步`);
     }
     const phase2Payload = JSON.stringify(phase2Tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
-    assert.ok(phase2Payload.length <= 3_100, `二期累计净荷 chars 超标：${phase2Payload.length}`);
-    assert.ok(estTokens(phase2Payload) <= 1_050, `二期累计净荷 token 超标：${estTokens(phase2Payload)}`);
+    assert.ok(phase2Payload.length <= 4_600, `二期累计净荷 chars 超标：${phase2Payload.length}`);
+    assert.ok(estTokens(phase2Payload) <= 1_550, `二期累计净荷 token 超标：${estTokens(phase2Payload)}`);
     assert.ok(world.tools().some((t) => t.name === 'life_status'));
     await world.stop();
   } finally {

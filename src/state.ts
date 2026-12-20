@@ -181,6 +181,10 @@ import {
   defaultDlcCompanionState, normBusyLease, normDlcCompanionState,
   type BusyLease, type DlcCompanionState,
 } from './dlc-companion.ts';
+import {
+  decayHobbiesOnAdvance, settleHobbyTaskOnComplete, isHobbyId,
+  type HobbyId, type HobbyCompletionResult,
+} from './hobbies-comp.ts';
 import { normNoticeBoard, pushNotice, type NoticeBoardItem, type NoticeCategory } from './notice-board.ts';
 import { appendLedgerV2, readLedgerV2, type LedgerRecordV2 } from './ledger.ts';
 import {
@@ -697,6 +701,15 @@ interface FarmChore {
   stopReason?: string;
 }
 
+/** 单 39：活动内附带的爱好任务（白名单持久化在 ActiveTask.hobbyTask）。 */
+export interface HobbyTask {
+  taskId: string;
+  hobbyId: HobbyId;
+  action: 'outing' | 'shop';
+  venueId: string;
+  settledAtMs?: number;
+}
+
 export interface ActiveTask {
   kind: 'act' | 'work';
   id: string;
@@ -767,6 +780,8 @@ export interface ActiveTask {
   startedFull?: boolean;
   /** 起手已发放主菜 moodFacets 治愈，完成时跳过 actMoodFacetDelta 避免双算。 */
   skipActMoodFacetDelta?: boolean;
+  /** 单 39：本城爱好场次（outing/shop）附带的任务元数据。 */
+  hobbyTask?: HobbyTask;
 }
 
 /** G 类轻载具/司机连续接单时段（§4.15）。 */
@@ -2736,7 +2751,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
   const dlcCompanion = normDlcCompanionState((s as Partial<LifeState>).dlcCompanion);
   const busyLease = (s as Partial<LifeState>).busyLease === undefined
     ? null
-    : normBusyLease((s as Partial<LifeState>).busyLease);
+    : normBusyLease((s as Partial<LifeState>).busyLease, now.getTime());
   const jobCycleProgress: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }> = {};
   if (s.jobCycleProgress && typeof s.jobCycleProgress === 'object' && !Array.isArray(s.jobCycleProgress)) {
     for (const [k, v] of Object.entries(s.jobCycleProgress as Record<string, unknown>)) {
@@ -3182,6 +3197,24 @@ function normFarmChore(c: FarmChore | undefined, from: number, until: number): F
   };
 }
 
+function normHobbyTask(raw: unknown): HobbyTask | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const taskId = typeof o.taskId === 'string' ? o.taskId.trim().slice(0, 160) : '';
+  const hobbyId = isHobbyId(o.hobbyId) ? o.hobbyId : null;
+  const action = o.action === 'outing' || o.action === 'shop' ? o.action : null;
+  const venueId = typeof o.venueId === 'string' ? o.venueId.trim().slice(0, 80) : '';
+  if (!taskId || !hobbyId || !action || !venueId) return undefined;
+  const settledRaw = Number(o.settledAtMs);
+  return {
+    taskId,
+    hobbyId,
+    action,
+    venueId,
+    ...(Number.isFinite(settledRaw) && settledRaw > 0 ? { settledAtMs: Math.round(settledRaw) } : {}),
+  };
+}
+
 function normActivity(a: unknown, now: Date): ActiveTask | null {
   if (!a || typeof a !== 'object') return null;
   const o = a as Partial<ActiveTask>;
@@ -3271,6 +3304,7 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
           },
         }
       : {}),
+    ...(normHobbyTask(o.hobbyTask) ? { hobbyTask: normHobbyTask(o.hobbyTask) } : {}),
     mood: o.mood,
     ...(typeof o.scene === 'string' && o.scene ? { scene: o.scene } : {}),
     ...(cleanDynamicDishText(o.props, 40) ? { props: cleanDynamicDishText(o.props, 40) } : {}),
@@ -3433,6 +3467,9 @@ export interface CompletedTask {
   trainResult?: { name: string; domain: SkillDomain; price: number; domainExp: number; knowGain: number };
   visitResult?: { target: string; targetPetId?: string; street?: string; giftName?: string; isRealNeighbor?: boolean };
   scene?: string;
+  /** 单 39：爱好场次完工结算回执（按 taskId 幂等）。 */
+  hobbyTask?: HobbyTask;
+  hobbyResult?: HobbyCompletionResult;
 }
 
 export interface AdvanceResult {
@@ -4377,6 +4414,8 @@ function advanceFarmChore(state: LifeState, chore: FarmChore, hi: number, receip
 export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceResult {
   const from = Date.parse(state.updatedAt);
   const to = now.getTime();
+  /* 单 39：6 大爱好按已结周幂等衰减（同一周重复 advance 不连扣，保底 20）。 */
+  decayHobbiesOnAdvance(state, to);
   const rawHours = Number.isFinite(from) ? (to - from) / 3_600_000 : 0;
   if (!(rawHours > 0)) {
     return {
@@ -4991,6 +5030,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           let courseResult: CompletedTask['courseResult'] | undefined;
           let trainResult: CompletedTask['trainResult'] | undefined;
           let visitResult: CompletedTask['visitResult'] | undefined;
+          let hobbyResult: HobbyCompletionResult | undefined;
           let completedScene: string | undefined = actTask.scene;
           let summary: string | undefined;
           if (outOfEnergy && actTask.certExam) {
@@ -5171,6 +5211,15 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               `去${vn.target}家串门喝茶聊了会儿天${vn.giftName ? `（顺手带了份${vn.giftName}）` : ''}。`,
               endAt,
             );
+          } else if (!outOfCash && actTask.hobbyTask) {
+            /* 单 39：爱好场次完工按 taskId 幂等结算（加值/情绪/掉落/风格行为），仅完整到期才发奖。 */
+            const fullComplete = hi >= aUntil && !choreStop && !outOfCash && !outOfEnergy;
+            if (fullComplete) {
+              hobbyResult = settleHobbyTaskOnComplete(state, actTask.hobbyTask, endAt.getTime());
+              remember(state, hobbyResult.settled ? hobbyResult.text : `${actTask.label}结束了。`, endAt);
+            } else {
+              remember(state, `「${actTask.label}」中途结束了，未获得爱好结算。`, endAt);
+            }
           } else if (!outOfCash && actTask.errandPay && actTask.errandPay > 0) {
             errandEarned = Math.round(actTask.errandPay);
             creditWallet(state, errandEarned, 'own', { countAsEarned: true });
@@ -5245,6 +5294,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             ...(courseResult ? { courseResult } : {}),
             ...(trainResult ? { trainResult } : {}),
             ...(visitResult ? { visitResult } : {}),
+            ...(actTask.hobbyTask ? { hobbyTask: actTask.hobbyTask } : {}),
+            ...(hobbyResult ? { hobbyResult } : {}),
             ...(completedScene ? { scene: completedScene } : {}),
             ...(summary ? { choreSummary: summary } : {}),
             ...(actTask.pendingCraft?.kind === 'cooked_dish' && hi >= aUntil && !outOfCash
@@ -6167,8 +6218,18 @@ export function isAsleep(state: LifeState, now: Date): boolean {
   return Number.isFinite(f) && Number.isFinite(u) && u > f && u > now.getTime();
 }
 
+/** 单 39：顶层 busyLease 当前是否生效（exclusive 与 duty-break 同等硬拦截；过期自动失效）。 */
+export function activeBusyLease(state: LifeState, now: Date): BusyLease | null {
+  const lease = state.busyLease;
+  if (!lease || typeof lease !== 'object') return null;
+  const until = Date.parse(String(lease.until ?? ''));
+  if (!Number.isFinite(until) || until <= now.getTime()) return null;
+  return lease;
+}
+
 export function isBusy(state: LifeState, now: Date): boolean {
   if (isAsleep(state, now)) return true;
+  if (activeBusyLease(state, now)) return true;
   const a = state.activity;
   if (!a) return false;
   const f = Date.parse(a.from);
@@ -6232,7 +6293,17 @@ export function busyRefusal(
   opts?: { sleepPrefix?: boolean; wakeHm?: string },
 ): string {
   if (isAsleep(state, now)) return asleepRefusal(state, now, what, opts);
-  const a = state.activity!;
+  const lease = activeBusyLease(state, now);
+  if (lease) {
+    const left = fmtLeft(Date.parse(lease.until), now.getTime());
+    const kindTxt = lease.label || lease.kind;
+    const modeTxt = lease.mode === 'duty-break' ? '值班/排班休息占用' : '独占占用';
+    return `你当前被「${kindTxt}」占用（${modeTxt}，租约 ${lease.leaseId}，还有 ${left}）。${what}得等这段占用结束才能做。`;
+  }
+  const a = state.activity;
+  if (!a) {
+    return `你现在正忙，${what}得等手头的事结束才能做。`;
+  }
   const left = fmtLeft(Date.parse(a.until), now.getTime());
   return `你正在「${a.label}」，还有 ${left}。${what}得先停下来才能做 —— 要中途打断就用 \`life_act\` 的「停下来」（cancel），不过中途打断会有惩罚。`;
 }
