@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
@@ -7089,6 +7089,8 @@ export class LifeWorld implements World {
     type LedgerSnapshot =
       | { ok: true; exists: boolean; bytes: any }
       | { ok: false; error: string };
+    type RestoreLedgerResult = { restored: boolean; residual: boolean; reason?: string };
+    let txLedgerAppends: string[] = [];
     const snapshotLedger = (): LedgerSnapshot => {
       try {
         const bytes = readFileSync(ledgerFile);
@@ -7099,21 +7101,84 @@ export class LifeWorld implements World {
         return { ok: false, error: (e as Error)?.message ?? String(e) };
       }
     };
-    const restoreLedger = (snap: LedgerSnapshot): boolean => {
-      if (!snap || !snap.ok) return false;
+    const readLedgerCurrent = (): { ok: true; bytes: any | null } | { ok: false; error: string } => {
+      try {
+        return { ok: true, bytes: readFileSync(ledgerFile) };
+      } catch (e) {
+        const code = (e as { code?: string })?.code;
+        if (code === 'ENOENT') return { ok: true, bytes: null };
+        return { ok: false, error: (e as Error)?.message ?? String(e) };
+      }
+    };
+    const restoreLedger = (snap: LedgerSnapshot, appends: readonly string[] = []): RestoreLedgerResult => {
+      if (!snap || !snap.ok) return { restored: false, residual: true, reason: 'snapshot-unavailable' };
+      const current = readLedgerCurrent();
+      if (!current.ok) return { restored: false, residual: true, reason: `current-unreadable:${current.error}` };
+      if (!snap.exists) {
+        if (current.bytes === null) return { restored: true, residual: false };
+        const appeared = current.bytes as any;
+        const expected = Buffer.from(appends.join(''), 'utf8');
+        if (appends.length > 0 && appeared.equals(expected)) {
+          try {
+            unlinkSync(ledgerFile);
+            const gone = !existsSync(ledgerFile);
+            return { restored: gone, residual: !gone, ...(gone ? {} : { reason: 'unlink-not-effective' }) };
+          } catch (e) {
+            return { restored: false, residual: true, reason: `unlink-failed:${(e as Error)?.message ?? e}` };
+          }
+        }
+        /* 起初确认无文件、当前内容又无法证明全是本次追加：绝不删除可能存在的旧账。 */
+        return { restored: false, residual: true, reason: 'ledger-appeared-not-from-this-tx' };
+      }
+      const oldBytes = snap.bytes as any;
+      if (current.bytes && current.bytes.equals(oldBytes)) return { restored: true, residual: false };
+      const expected = appends.length
+        ? Buffer.concat([oldBytes, ...appends.map((s) => Buffer.from(s, 'utf8'))])
+        : oldBytes;
+      if (!current.bytes || !current.bytes.equals(expected)) {
+        /* 当前账本不是「原字节 + 本次唯一/全部追加」：不盲改、不删，诚实报告残留待幂等重放。 */
+        return { restored: false, residual: true, reason: 'current-not-exact-old-plus-append' };
+      }
+      // 优先原子替换（正常文件系统）；Windows 文件锁仅允许读写、不允许删除/替换时会失败。
       const tmp = `${ledgerFile}.restore-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       try {
-        if (!snap.exists) {
-          /* 只有快照确认起初不存在时才允许清理本次写入生成的新账本；旧账文件绝不因回滚被删。 */
-          if (existsSync(ledgerFile)) unlinkSync(ledgerFile);
-          return true;
-        }
-        writeFileSync(tmp, snap.bytes);
+        writeFileSync(tmp, oldBytes);
         renameSync(tmp, ledgerFile);
-        return true;
-      } catch {
-        try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
-        return false;
+        const chk = readLedgerCurrent();
+        if (chk.ok && chk.bytes && chk.bytes.equals(oldBytes)) return { restored: true, residual: false };
+      } catch { /* 继续尝试已验证的原地恢复 */ }
+      try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
+      // 原地恢复前再次确认当前仍精确等于 old+本次追加，随后 r+ 截断重写并复核。
+      try {
+        const cur2 = readLedgerCurrent();
+        if (!cur2.ok || !cur2.bytes || !cur2.bytes.equals(expected)) {
+          return { restored: false, residual: true, reason: 'content-changed-before-inplace' };
+        }
+        const fd = openSync(ledgerFile, 'r+');
+        try {
+          ftruncateSync(fd, 0);
+          let off = 0;
+          while (off < oldBytes.length) {
+            const written = writeSync(fd, oldBytes, off, oldBytes.length - off, off);
+            if (!(written > 0)) throw new Error('inplace short write');
+            off += written;
+          }
+        } finally {
+          closeSync(fd);
+        }
+        const chk2 = readLedgerCurrent();
+        if (chk2.ok && chk2.bytes && chk2.bytes.equals(oldBytes)) return { restored: true, residual: false };
+        return { restored: false, residual: true, reason: 'inplace-verify-failed' };
+      } catch (e) {
+        return { restored: false, residual: true, reason: `inplace-failed:${(e as Error)?.message ?? e}` };
+      }
+    };
+    const logLedgerRollbackOutcome = (prefix: string, res: RestoreLedgerResult, err?: unknown): void => {
+      const errBit = err !== undefined ? `：${(err as Error)?.message ?? err}` : '';
+      if (res.restored) {
+        this.log?.warn(`${prefix}，已安全回滚内存与账本并保留原票待重放${errBit}`);
+      } else {
+        this.log?.warn(`${prefix}，内存已恢复旧快照，但账本撤销未完成（residual=${res.residual}${res.reason ? `/${res.reason}` : ''}）：不按完整回滚处理，账本可能残留本次追加；原票保留，后续重放按幂等语义补齐且不重复写账${errBit}`);
       }
     };
     const addUniqueKey = (list: string[] | undefined, key: string): string[] =>
@@ -7121,6 +7186,9 @@ export class LifeWorld implements World {
     const appendLedgerChecked = (entry: Parameters<typeof appendLedgerV2Strict>[1]) => {
       const res = appendLedgerV2Strict(this.opts.dataDir, entry);
       if (!res.ok) throw new Error(`${res.errorCode}: ${res.reason}`);
+      if (res.written && typeof res.appended === 'string' && res.appended.length > 0) {
+        txLedgerAppends.push(res.appended);
+      }
       return res;
     };
 
@@ -7137,6 +7205,7 @@ export class LifeWorld implements World {
       }
       const stateBefore = structuredClone(this.state);
       const knownBefore = new Set(this.state.spendApplied);
+      txLedgerAppends = [];
       try {
         const { settled, changed } = applySpend(this.state, [req], now, {
           strictHome: spendStrictHome,
@@ -7194,8 +7263,8 @@ export class LifeWorld implements World {
         if (settled.length) this.writeSpendSettled(settled);
       } catch (e) {
         this.state = stateBefore;
-        restoreLedger(ledgerBefore);
-        this.log?.warn(`模拟鱼生：旧花销票据落盘失败，已回滚内存与账本并保留原票待重放：${(e as Error)?.message ?? e}`);
+        const restoreRes = restoreLedger(ledgerBefore, txLedgerAppends.slice());
+        logLedgerRollbackOutcome('模拟鱼生：旧花销票据落盘失败', restoreRes, e);
       }
     }
 
@@ -7210,13 +7279,14 @@ export class LifeWorld implements World {
         return false;
       }
       const stateBefore = structuredClone(this.state);
+      txLedgerAppends = [];
       let outcome: { status: 'applied' | 'rejected'; failedReason?: string; failedMeta?: Record<string, unknown> };
       try {
         outcome = mutate();
       } catch (e) {
         this.state = stateBefore;
-        restoreLedger(ledgerBefore);
-        this.log?.warn(`模拟鱼生：旅途票据处理失败，已回滚并保留原票待重放：${(e as Error)?.message ?? e}`);
+        const restoreRes = restoreLedger(ledgerBefore, txLedgerAppends.slice());
+        logLedgerRollbackOutcome('模拟鱼生：旅途票据处理失败', restoreRes, e);
         return false;
       }
       try {
@@ -7225,8 +7295,8 @@ export class LifeWorld implements World {
         this.store.save(this.state);
       } catch (e) {
         this.state = stateBefore;
-        restoreLedger(ledgerBefore);
-        this.log?.warn(`模拟鱼生：旅途票据落盘失败，已回滚并保留原票待重放：${(e as Error)?.message ?? e}`);
+        const restoreRes = restoreLedger(ledgerBefore, txLedgerAppends.slice());
+        logLedgerRollbackOutcome('模拟鱼生：旅途票据落盘失败', restoreRes, e);
         return false;
       }
       if (outcome.status === 'applied') {

@@ -118,8 +118,15 @@ export function normLedgerRecordV2(raw: unknown): LedgerRecordV2 | null {
 }
 
 export type LedgerAppendStrictResult =
-  | { ok: true; written: boolean; idempotent: boolean }
+  | { ok: true; written: boolean; idempotent: boolean; appended?: string }
   | { ok: false; errorCode: 'INVALID_LEDGER_ENTRY' | 'LEDGER_PATH_NOT_FILE' | 'LEDGER_READ_FAILED' | 'LEDGER_ID_CONFLICT' | 'LEDGER_WRITE_FAILED'; reason: string };
+
+/** 幂等语义键：仅忽略服务端生成的时间戳 ts，其余金额/kind/ref/meta 等全部字段严格参与比较。 */
+function ledgerSemanticKey(rec: LedgerRecordV2): string {
+  const rest: Record<string, unknown> = { ...rec };
+  delete rest.ts;
+  return JSON.stringify(rest);
+}
 
 /**
  * 严格账本写入：区分「同幂等键且内容匹配（已写成功）」与真正失败。
@@ -159,24 +166,26 @@ export function appendLedgerV2Strict(
     else return { ok: false, errorCode: 'LEDGER_READ_FAILED', reason: `账本不可读：${(e as Error)?.message ?? e}` };
   }
   const fullText = JSON.stringify(full);
+  const fullSemantic = ledgerSemanticKey(full);
   if (existing) {
     for (const line of existing.split('\n')) {
       if (!line.trim()) continue;
       try {
         const parsed = normLedgerRecordV2(JSON.parse(line));
         if (!parsed || parsed.id !== full.id) continue;
-        if (JSON.stringify(parsed) === fullText) {
+        if (JSON.stringify(parsed) === fullText || ledgerSemanticKey(parsed) === fullSemantic) {
           return { ok: true, written: false, idempotent: true };
         }
-        return { ok: false, errorCode: 'LEDGER_ID_CONFLICT', reason: `账本幂等键 ${full.id} 已存在但内容不一致。` };
+        return { ok: false, errorCode: 'LEDGER_ID_CONFLICT', reason: `账本幂等键 ${full.id} 已存在但语义内容不一致。` };
       } catch { /* 跳过坏行继续找幂等键 */ }
     }
   }
   try {
     /* 末行合法但无结尾换行时先补分隔符，避免新旧 JSONL 行粘连成不可解析脏行。 */
     const sep = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
-    appendFileSync(file, `${sep}${fullText}\n`, 'utf8');
-    return { ok: true, written: true, idempotent: false };
+    const chunk = `${sep}${fullText}\n`;
+    appendFileSync(file, chunk, 'utf8');
+    return { ok: true, written: true, idempotent: false, appended: chunk };
   } catch (e) {
     return { ok: false, errorCode: 'LEDGER_WRITE_FAILED', reason: `账本写入失败：${(e as Error)?.message ?? e}` };
   }

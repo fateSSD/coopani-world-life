@@ -1004,3 +1004,263 @@ test('复验r1②：refPendingId 显式非法类型/纯空白/空串/null 整票
     cleanupDir(dir);
   }
 });
+
+test('复验s1①：双故障（save EISDIR）新旧入口安全回滚，释放后推进60s/120s重放均只一笔退款', async () => {
+  // A) 新 life-pending 入口
+  let now = new Date('2026-12-01T10:00:00+08:00');
+  const dir = mkdtempSync(join(tmpdir(), 'life-s1-pending-'));
+  try {
+    const { world } = await startWorld(dir, () => now);
+    world.state.money.ownCash = 500;
+    world.state.money.allowanceCash = 0;
+    world.state.money.cash = 500;
+    writePending(dir, 'pay.json', {
+      id: 'pay', source: 'journey', kind: 'travel_basic', scope: 'own_only', amount: 200,
+    });
+    await settle(world);
+    assert.equal(world.state.money.ownCash, 300);
+    const ledgerPath = join(dir, 'life-ledger.jsonl');
+    const oldBytes = readFileSync(ledgerPath);
+    const oldRows = readLedgerV2(dir, 100);
+    const stateTmpDir = join(dir, 'life-state.json.tmp');
+    mkdirSync(stateTmpDir);
+
+    writePending(dir, 'lock.json', {
+      id: 'lock', source: 'journey', kind: 'travel_refund', amount: 5,
+      paymentRefs: [{ pendingId: 'pay' }],
+    });
+    await settle(world);
+    assert.equal(world.state.money.ownCash, 300);
+    assert.equal(world.state.pendingPayments['pay'].ownRefunded, 0);
+    assert.equal((world.state.processedRefundKeys ?? []).includes('lock'), false);
+    assert.equal(existsSync(join(dir, 'life-pending', 'lock.json')), true);
+    assert.equal(existsSync(join(dir, 'life-pending', 'done', 'lock.json')), false);
+    assert.equal(existsSync(join(dir, 'life-pending', 'failed', 'lock.json')), false);
+    assert.ok(readFileSync(ledgerPath).equals(oldBytes), 'save throw must safely restore original ledger');
+    assert.equal(readLedgerV2(dir, 100).length, oldRows.length);
+
+    rmdirSync(stateTmpDir);
+    now = new Date(now.getTime() + 60_000);
+    await settle(world);
+    assert.equal(world.state.money.ownCash, 305);
+    assert.equal(world.state.pendingPayments['pay'].ownRefunded, 5);
+    assert.equal(existsSync(join(dir, 'life-pending', 'done', 'lock.json')), true);
+    const afterBytes = readFileSync(ledgerPath);
+    assert.ok(afterBytes.subarray(0, oldBytes.length).equals(oldBytes));
+    assert.equal(readLedgerV2(dir, 100).length, oldRows.length + 1);
+    assert.equal(readLedgerV2(dir, 100).filter((r) => r.id === 'pending-refund-lock').length, 1);
+    await world.stop();
+
+    // 重启并推进 +120s 再重放同票：无新行、无再退
+    now = new Date(now.getTime() + 60_000);
+    writePending(dir, 'lock.json', {
+      id: 'lock', source: 'journey', kind: 'travel_refund', amount: 5,
+      paymentRefs: [{ pendingId: 'pay' }],
+    });
+    const w2 = await startWorld(dir, () => now);
+    await settle(w2.world);
+    assert.equal(w2.world.state.money.ownCash, 305);
+    assert.equal(w2.world.state.pendingPayments['pay'].ownRefunded, 5);
+    assert.ok(readFileSync(ledgerPath).equals(afterBytes), 'second replay must not change ledger bytes');
+    assert.equal(readLedgerV2(dir, 100).filter((r) => r.id === 'pending-refund-lock').length, 1);
+    await w2.world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+
+  // B) 旧 life-spend 入口
+  now = new Date('2026-12-01T10:00:00+08:00');
+  const dir2 = mkdtempSync(join(tmpdir(), 'life-s1-legacy-'));
+  try {
+    const { world } = await startWorld(dir2, () => now);
+    world.state.money.ownCash = 500;
+    world.state.money.allowanceCash = 0;
+    world.state.money.cash = 500;
+    writePending(dir2, 'pay.json', {
+      id: 'pay', source: 'journey', kind: 'travel_basic', scope: 'own_only', amount: 200,
+    });
+    await settle(world);
+    assert.equal(world.state.money.ownCash, 300);
+    const ledgerPath = join(dir2, 'life-ledger.jsonl');
+    const oldBytes = readFileSync(ledgerPath);
+    const oldRows = readLedgerV2(dir2, 100);
+    const stateTmpDir = join(dir2, 'life-state.json.tmp');
+    mkdirSync(stateTmpDir);
+    writeSpend(dir2, 'oldlock.json', { id: 'oldlock', kind: 'refund', ref: 'pay', amount: 5, note: '旧退5' });
+    await settle(world);
+    assert.equal(world.state.money.ownCash, 300);
+    assert.equal(world.state.pendingPayments['pay'].ownRefunded, 0);
+    assert.equal(existsSync(join(dir2, 'life-spend', 'oldlock.json')), true);
+    assert.ok(readFileSync(ledgerPath).equals(oldBytes), 'legacy save throw must restore original ledger');
+    const settledPath = join(dir2, 'life-spend-settled.json');
+    if (existsSync(settledPath)) {
+      const settled = JSON.parse(readFileSync(settledPath, 'utf8')).settled || [];
+      assert.equal(settled.some((x) => x.id === 'oldlock' && x.status === 'applied'), false);
+    }
+
+    rmdirSync(stateTmpDir);
+    now = new Date(now.getTime() + 60_000);
+    await settle(world);
+    assert.equal(world.state.money.ownCash, 305);
+    assert.equal(world.state.pendingPayments['pay'].ownRefunded, 5);
+    const afterBytes = readFileSync(ledgerPath);
+    assert.ok(afterBytes.subarray(0, oldBytes.length).equals(oldBytes));
+    assert.equal(readLedgerV2(dir2, 100).length, oldRows.length + 1);
+    assert.equal(readLedgerV2(dir2, 100).filter((r) => r.id === 'spend-refund-oldlock').length, 1);
+    assert.ok((JSON.parse(readFileSync(settledPath, 'utf8')).settled || []).some((x) => x.id === 'oldlock' && x.status === 'applied'));
+    await world.stop();
+
+    // 重启并推进 +120s 再结算（旧票仍在目录模拟对端未删）：无第二行
+    now = new Date(now.getTime() + 60_000);
+    const w2 = await startWorld(dir2, () => now);
+    await settle(w2.world);
+    assert.equal(w2.world.state.money.ownCash, 305);
+    assert.equal(w2.world.state.pendingPayments['pay'].ownRefunded, 5);
+    assert.ok(readFileSync(ledgerPath).equals(afterBytes), 'second legacy replay must not change ledger bytes');
+    assert.equal(readLedgerV2(dir2, 100).filter((r) => r.id === 'spend-refund-oldlock').length, 1);
+    await w2.world.stop();
+  } finally {
+    cleanupDir(dir2);
+  }
+});
+
+test('复验s1②：残留同幂等键按语义（仅忽略ts）补齐不再追加；同键异额/异内容仍拒', async () => {
+  const t0 = new Date('2026-12-01T10:00:00+08:00');
+  const t60 = new Date(t0.getTime() + 60_000);
+  const t120 = new Date(t0.getTime() + 120_000);
+
+  // A) 直接账本：同 id 忽略 ts 语义相同幂等；异额/异 kind/异 note 冲突
+  const ledgerDir = mkdtempSync(join(tmpdir(), 'life-s1-idem-'));
+  try {
+    const base = {
+      id: 'base-1', ts: t0.toISOString(), kind: 'expense', amount: 1,
+      source: 'test', payee: 't', note: 'base', account: 'own', ownDelta: -1, allowanceDelta: 0,
+      category: 'other', purpose: 'other',
+    };
+    assert.equal(appendLedgerV2Strict(ledgerDir, base).ok, true);
+    const resEntry = {
+      id: 'res-1', ts: t0.toISOString(), kind: 'income', amount: 5,
+      source: 'journey_refund', payee: '行程退差价', note: '退5', account: 'own',
+      ownDelta: 5, allowanceDelta: 0, category: 'travel_basic', purpose: 'travel_refund',
+    };
+    const first = appendLedgerV2Strict(ledgerDir, resEntry);
+    assert.equal(first.ok, true);
+    assert.equal(first.written, true);
+    assert.equal(typeof first.appended, 'string');
+    const ledgerFile = join(ledgerDir, 'life-ledger.jsonl');
+    const bytesAfterFirst = readFileSync(ledgerFile);
+    const replay = appendLedgerV2Strict(ledgerDir, { ...resEntry, ts: t60.toISOString() });
+    assert.equal(replay.ok, true);
+    assert.equal(replay.written, false);
+    assert.equal(replay.idempotent, true);
+    assert.ok(readFileSync(ledgerFile).equals(bytesAfterFirst), 'semantic idempotent must not append');
+
+    const badAmount = appendLedgerV2Strict(ledgerDir, { ...resEntry, ts: t120.toISOString(), amount: 6, ownDelta: 6 });
+    assert.equal(badAmount.ok, false);
+    assert.equal(badAmount.errorCode, 'LEDGER_ID_CONFLICT');
+    const badKind = appendLedgerV2Strict(ledgerDir, { ...resEntry, ts: t120.toISOString(), kind: 'expense', ownDelta: -5 });
+    assert.equal(badKind.ok, false);
+    assert.equal(badKind.errorCode, 'LEDGER_ID_CONFLICT');
+    const badNote = appendLedgerV2Strict(ledgerDir, { ...resEntry, ts: t120.toISOString(), note: '改写备注' });
+    assert.equal(badNote.ok, false);
+    assert.equal(badNote.errorCode, 'LEDGER_ID_CONFLICT');
+    assert.ok(readFileSync(ledgerFile).equals(bytesAfterFirst), 'conflicts must not append');
+    assert.equal(readLedgerV2(ledgerDir, 20).length, 2);
+  } finally {
+    cleanupDir(ledgerDir);
+  }
+
+  // B) 模拟 pending 回滚失败残留一行：重启后重放只补齐状态、不追加第二行
+  const dirP = mkdtempSync(join(tmpdir(), 'life-s1-res-p-'));
+  try {
+    const w0 = await startWorld(dirP, t0);
+    w0.world.state.money.ownCash = 500;
+    w0.world.state.money.allowanceCash = 0;
+    w0.world.state.money.cash = 500;
+    writePending(dirP, 'pay.json', {
+      id: 'pay', source: 'journey', kind: 'travel_basic', scope: 'own_only', amount: 200,
+    });
+    await settle(w0.world);
+    assert.equal(w0.world.state.money.ownCash, 300);
+    await w0.world.stop();
+    const residual = appendLedgerV2Strict(dirP, {
+      id: 'pending-refund-lock', ts: t0.toISOString(), kind: 'income', amount: 5,
+      source: 'journey', payee: '旅途退费', note: '行程退费原路退回', account: 'own',
+      ownDelta: 5, allowanceDelta: 0, pendingId: 'lock', category: 'travel_basic', purpose: 'travel_refund',
+    });
+    assert.equal(residual.ok, true);
+    assert.equal(residual.written, true);
+    const ledgerPath = join(dirP, 'life-ledger.jsonl');
+    const bytesWithResidual = readFileSync(ledgerPath);
+    assert.equal(readLedgerV2(dirP, 100).length, 2);
+    writePending(dirP, 'lock.json', {
+      id: 'lock', source: 'journey', kind: 'travel_refund', amount: 5,
+      paymentRefs: [{ pendingId: 'pay' }],
+    });
+    const w1 = await startWorld(dirP, t60);
+    await settle(w1.world);
+    assert.equal(w1.world.state.money.ownCash, 305, 'replay completes wallet despite residual ledger');
+    assert.equal(w1.world.state.pendingPayments['pay'].ownRefunded, 5);
+    assert.equal(existsSync(join(dirP, 'life-pending', 'done', 'lock.json')), true);
+    assert.ok(readFileSync(ledgerPath).equals(bytesWithResidual), 'no second refund row on residual replay');
+    assert.equal(readLedgerV2(dirP, 100).length, 2);
+    await w1.world.stop();
+
+    // +120s 再重放同票仍不增行
+    writePending(dirP, 'lock.json', {
+      id: 'lock', source: 'journey', kind: 'travel_refund', amount: 5,
+      paymentRefs: [{ pendingId: 'pay' }],
+    });
+    const w2 = await startWorld(dirP, t120);
+    await settle(w2.world);
+    assert.equal(w2.world.state.money.ownCash, 305);
+    assert.ok(readFileSync(ledgerPath).equals(bytesWithResidual));
+    assert.equal(readLedgerV2(dirP, 100).length, 2);
+    await w2.world.stop();
+  } finally {
+    cleanupDir(dirP);
+  }
+
+  // C) 模拟旧 life-spend 回滚失败残留一行：重放语义幂等补齐且不追加
+  const dirL = mkdtempSync(join(tmpdir(), 'life-s1-res-l-'));
+  try {
+    const w0 = await startWorld(dirL, t0);
+    w0.world.state.money.ownCash = 500;
+    w0.world.state.money.allowanceCash = 0;
+    w0.world.state.money.cash = 500;
+    writePending(dirL, 'pay.json', {
+      id: 'pay', source: 'journey', kind: 'travel_basic', scope: 'own_only', amount: 200,
+    });
+    await settle(w0.world);
+    await w0.world.stop();
+    const residual = appendLedgerV2Strict(dirL, {
+      id: 'spend-refund-oldlock', ts: t0.toISOString(), kind: 'income', amount: 5,
+      source: 'journey_refund', payee: '行程退差价', note: '旧退5', account: 'own',
+      ownDelta: 5, allowanceDelta: 0, ownAfter: 305, allowanceAfter: 0,
+      category: 'travel_basic', purpose: 'travel_refund',
+    });
+    assert.equal(residual.ok, true);
+    assert.equal(residual.written, true);
+    const ledgerPath = join(dirL, 'life-ledger.jsonl');
+    const bytesWithResidual = readFileSync(ledgerPath);
+    writeSpend(dirL, 'oldlock.json', { id: 'oldlock', kind: 'refund', ref: 'pay', amount: 5, note: '旧退5' });
+    const w1 = await startWorld(dirL, t60);
+    await settle(w1.world);
+    assert.equal(w1.world.state.money.ownCash, 305);
+    assert.equal(w1.world.state.pendingPayments['pay'].ownRefunded, 5);
+    assert.ok(readFileSync(ledgerPath).equals(bytesWithResidual), 'legacy residual replay must not append second row');
+    assert.equal(readLedgerV2(dirL, 100).length, 2);
+    assert.ok((JSON.parse(readFileSync(join(dirL, 'life-spend-settled.json'), 'utf8')).settled || []).some((x) => x.id === 'oldlock' && x.status === 'applied'));
+    await w1.world.stop();
+
+    // 旧票仍在目录，+120s 重启再结算不变
+    const w2 = await startWorld(dirL, t120);
+    await settle(w2.world);
+    assert.equal(w2.world.state.money.ownCash, 305);
+    assert.ok(readFileSync(ledgerPath).equals(bytesWithResidual));
+    assert.equal(readLedgerV2(dirL, 100).length, 2);
+    await w2.world.stop();
+  } finally {
+    cleanupDir(dirL);
+  }
+});
