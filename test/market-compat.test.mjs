@@ -189,5 +189,5 @@ test('新服挂牌默认价含税，家庭流水声明另账', async t => {
 test('新服手填低价告知整批结汇保本线', async t => {
   const second = setup(t);
   second.state.probe = 200;
-  assert.match((await second.post(1)).text, /低于整批售罄含市场税的参考保本单价 \d+ 鲸/);
+  assert.match((await second.post(1)).text, /低于整批售罄参考保本单价 \d+ 鲸（含市场税）/);
 });

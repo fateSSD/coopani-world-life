@@ -6,6 +6,7 @@
  *   结合储物篮里的菜园作物与鸡/牛/鱼养殖产出，回复更高且能存进成品菜格直接上鱼市街摆料理摊。
  */
 
+import { randomUUID } from 'node:crypto';
 import {
   SEEDS,
   addCookedDish,
@@ -85,7 +86,7 @@ import {
   type MealFlavorFamily,
   type WorkbenchItemEffect,
 } from './item-effects.ts';
-import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
+import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
 import {
   buildMealOverflowNote,
   computeMealBuffModifiers,
@@ -650,7 +651,7 @@ export function applyMainMealEffectOnEat(
         ? { cozy: 4, gloom: -6, fatigue: -5 }
         : { cozy: 2, gloom: -3, fatigue: -2 };
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, baseDelta);
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
     moodHealNote = opts.tier === 'feast'
       ? `大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3${clearedBadMood ? `，并驱散负面情绪「${clearedBadMood}」` : ''}）`
       : opts.tier === 'chef'
@@ -677,7 +678,7 @@ export function applyMainMealEffectOnEat(
       notes.push('情绪低落吃热主菜享双倍心情安抚');
     }
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, delta);
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
     healingBounceNote = notes.join('；');
   }
   return {
@@ -2879,7 +2880,8 @@ export function applyUseWorkOutput(
       return { ok: false, mode, reason: `只有【精品】或【臻品】品质才能摆进客厅荣誉展示柜（当前为【${wo.qualityLabel}】）。` };
     }
     const decor = (state.homeDecor = state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] });
-    if (wo.makerName) {
+    const makerName = wo.makerName?.trim();
+    if (makerName) {
       // 街坊购入的精品/臻品进独立「街坊珍藏角」3 格，无需先买荣誉柜；入角即锁定不可转卖。
       const collection = (decor.neighborCollection ??= []);
       if (collection.length >= NEIGHBOR_COLLECTION_MAX_SLOTS) {
@@ -2888,7 +2890,7 @@ export function applyUseWorkOutput(
       let kept: WorkOutputItem;
       if (wo.count > 1) {
         wo.count -= 1;
-        kept = { ...wo, id: `${wo.id}-nc-${now.getTime().toString(36)}`, count: 1, lockedInCabinet: true, nonResellable: true };
+        kept = { ...wo, id: `${wo.id}-nc-${randomUUID().slice(0, 8)}`, count: 1, lockedInCabinet: true, nonResellable: true };
         state.workOutputs!.push(kept);
       } else {
         wo.lockedInCabinet = true;
@@ -2923,7 +2925,7 @@ export function applyUseWorkOutput(
       wo.count -= 1;
       const cabEntry: WorkOutputItem = {
         ...wo,
-        id: `${wo.id}-cab-${now.getTime().toString(36)}`,
+        id: `${wo.id}-cab-${randomUUID().slice(0, 8)}`,
         count: 1,
         lockedInCabinet: true,
       };

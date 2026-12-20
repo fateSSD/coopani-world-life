@@ -195,6 +195,7 @@ import {
   type CourseDef, type CourseTier, type KnowledgeDomain, type KnowledgeSystemState,
 } from './knowledge.ts';
 import {
+  neighborCollectionBonusOf,
   actMoodFacetDelta, applyMoodFacetDelta, applyTravelMoodDelta, computeTotalMood, defaultMoodFacets,
   driftMoodFacetsFromBody, moodDominantLabel, moodFacetModifiers, normMoodFacets, regressMoodFacets,
   resolveMoodProfile,
@@ -9665,7 +9666,7 @@ export function applyGift(state: LifeState, what: string, from: string, now: Dat
   if (state.moodFacets) {
     const gloomy = state.moodFacets.gloom >= 55;
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, gloomy ? { cozy: 6, gloom: -12 } : { cozy: 4, gloom: -6 });
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
   }
   remember(state, `他留下了一样东西：${text}。`, now);
   state.updatedAt = now.toISOString();
@@ -9904,7 +9905,7 @@ export function snapshot(
     tripSouvenirAllowanceUsed: state.tripSouvenirAllowanceUsed ?? {},
     knowledgeSystem: normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, now.getTime()),
     moodFacets: normMoodFacets(state.moodFacets),
-    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets)),
+    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets), { neighborCollectionBonus: neighborCollectionBonusOf(state) }),
     rhythmPrefs: normRhythmPrefs(state.rhythmPrefs),
     homeDecor: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture),
     travelDisplaySlots: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture).travelDisplaySlots ?? [],
@@ -10245,7 +10246,7 @@ export function applyAfterglow(
   state.afterglowSource = cleanSource;
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 4, gloom: -5 });
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
   }
   state.updatedAt = now.toISOString();
   return { until, source: cleanSource, hours: clampedHours };

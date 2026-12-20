@@ -9,16 +9,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
-import { freshState } from '../src/state.ts';
+import { freshState, normalize } from '../src/state.ts';
 import { freshHomeDecor, normHomeDecor, computeHomePassiveBonuses } from '../src/home-decor.ts';
-import { computeTotalMood, defaultMoodFacets } from '../src/mood-facets.ts';
+import { computeTotalMood, defaultMoodFacets, neighborCollectionBonusOf } from '../src/mood-facets.ts';
 import { whaleListPrice } from '../src/whale.ts';
 import { hubRepriceListing } from '../src/hub-client.ts';
 import { applyShopVisitEffects } from '../src/fish-shop.ts';
 import { addWorkOutputEntry, applyUseWorkOutput } from '../src/recipes.ts';
 import { adoptPet, feedPet, buyPetToy } from '../src/home-pets.ts';
 import {
-  weeklyVenueSchedule, completeHobbyShopVenueFromPurchase, submitHobbyCompetition,
+  weeklyVenueSchedule, formatWeeklyVenuePreview, completeHobbyShopVenueFromPurchase, submitHobbyCompetition,
   enterHobbyCompetition, compEntryScore, hobbyCompRewardCash, compCycleFor, COMP_ENTRY_FEE, ensureHobbyRecords,
   validateHobbyActArgs, HOBBY_ACT_TOOL_PARAMETERS,
 } from '../src/hobbies-comp.ts';
@@ -281,4 +281,164 @@ test('预算红线：ENV_PROMPT 0 字节改动，四档工具预算与 1:1 描�
   const comp = HOBBY_ACT_TOOL_PARAMETERS.oneOf.find((x) => x.properties?.action?.enum?.includes?.('comp_submit'));
   assert.ok(comp.properties.referenceItemId, 'comp_submit 带 referenceItemId');
   assert.equal(validateHobbyActArgs({ action: 'comp_submit', track: 'writing', referenceItemId: 'x' }).ok, true);
+});
+
+test('D2 单件耗尽：扣完立即移除，保存重载后不复活也不再可用', () => {
+  const s = freshState(NOW);
+  cash(s);
+  s.pantry = [{
+    id: 'p1', itemId: 'fresh_fish', name: '鲜鱼', qty: 1, freshVeg: false, origin: 'market',
+    unitCost: 10, fromSeller: '街坊鱼店', acquiredAt: NOW.toISOString(),
+  }];
+  assert.equal(enterHobbyCompetition(s, { track: 'writing', nowMs: NOW.getTime(), townName: '本城' }).ok, true);
+  const r = submitHobbyCompetition(s, {
+    track: 'writing', nowMs: NOW.getTime(), workSummary: '短文', referenceItemId: 'p1',
+  });
+  assert.equal(r.ok, true);
+  assert.equal(s.pantry.length, 0, '耗尽即移除，不留 0 件记录');
+  const reloaded = normalize(s, NOW);
+  assert.equal(reloaded.pantry.some((p) => p.id === 'p1'), false, '保存重载后不复活');
+  const e = reloaded.dlcCompanion.competitions.find((x) => x.track === 'writing');
+  assert.equal(e.frozenWorkQuality, 60, '45 基数 +15 实物分');
+});
+
+test('D3 空白编号拒收、精确 ID 优先于同名街坊货', () => {
+  const s = freshState(NOW);
+  cash(s);
+  s.pantry = [{
+    id: 'other-id', itemId: 'fresh_fish', name: '羊毛抱枕', qty: 1, freshVeg: false, origin: 'market',
+    unitCost: 10, fromSeller: '街坊鱼店', acquiredAt: NOW.toISOString(),
+  }];
+  s.workOutputs = [addWorkOutputEntry([], {
+    jobId: 'weave', jobName: '自产', domain: 'craft', name: '自产摆件', quality: 'fine', qualityLabel: '精品',
+    value: 10, createdAt: NOW.toISOString(),
+  })];
+  s.workOutputs[0].id = '羊毛抱枕'; // 自产 ID 撞上另一街坊货名
+  assert.equal(enterHobbyCompetition(s, { track: 'writing', nowMs: NOW.getTime(), townName: '本城' }).ok, true);
+  const blank = submitHobbyCompetition(s, { track: 'writing', nowMs: NOW.getTime(), referenceItemId: '   ' });
+  assert.equal(blank.errorCode, 'INVALID_REFERENCE_ITEM', '显式空白编号拒收');
+  // 未提交，换一条干净赛道验证精确 ID 优先：此处 ID 命中自产（非街坊货）应拒收而非扣同名街坊货
+  const s2 = freshState(NOW);
+  cash(s2);
+  s2.pantry = [{
+    id: 'p-other', itemId: 'fresh_fish', name: '同名货', qty: 1, freshVeg: false, origin: 'market',
+    unitCost: 10, fromSeller: '街坊鱼店', acquiredAt: NOW.toISOString(),
+  }];
+  assert.equal(enterHobbyCompetition(s2, { track: 'craft', nowMs: NOW.getTime(), townName: '本城' }).ok, true);
+  const miss = submitHobbyCompetition(s2, { track: 'craft', nowMs: NOW.getTime(), referenceItemId: '同名货-ID不存在' });
+  assert.equal(miss.errorCode, 'INVALID_REFERENCE_ITEM');
+  assert.equal(s2.pantry[0].qty, 1, '未命中不扣货');
+});
+
+test('D4 多商品真店：预告最低价与购买 ID 一致', () => {
+  const shop = {
+    id: 'shp_multi', ownerPetId: 'neighbor', ownerName: '老板', shopType: 'restaurant', name: '街坊餐馆',
+    items: [
+      { id: 'expensive', itemName: '挂毯', itemKind: 'craft', unitPrice: 25, stock: 3 },
+      { id: 'cheap', itemName: '杯垫', itemKind: 'craft', unitPrice: 5, stock: 3 },
+    ],
+  };
+  const sched = weeklyVenueSchedule('2026-W52', '本城', [shop]);
+  const slot = sched.slots.find((s) => s.shopId === 'shp_multi');
+  assert.equal(slot.ticketPrice, 5);
+  assert.equal(slot.shopItemId, 'cheap', '保存最低价商品 id');
+  const preview = formatWeeklyVenuePreview(sched);
+  assert.ok(preview.includes('stall_id="cheap"'), '预告引导用最低价商品 id');
+});
+
+test('D5 出门类真店按 outing +6 结算', () => {
+  const s = freshState(NOW);
+  ensureHobbyRecords(s);
+  const r = completeHobbyShopVenueFromPurchase(s, {
+    weekKey: 'w', shopId: 'shp', shopName: '手作坊', hobbyId: 'craft_diy', nowMs: NOW.getTime(), kind: 'outing',
+  });
+  assert.equal(r.gain, 6);
+});
+
+test('D8 面板挂价算式不含结汇费，与 whaleListPrice 一致', () => {
+  const panel = readFileSync(new URL('../web/panel-3.6.1.js', import.meta.url), 'utf8');
+  assert.ok(!panel.includes('(1 - quoteTax) * (1 - quoteFee)'), '面板分母不再乘结汇费');
+  assert.ok(panel.includes('Math.ceil(value * quoteExchange / (1 - quoteTax) - 1e-9)'));
+  const rates = { exchangeRate: 1, marketTaxRate: 0.05, sellFeeRate: 0.15 };
+  assert.equal(whaleListPrice(100, 1, rates), 106, '结汇费 15% 时挂价仍为 106');
+});
+
+test('D10 改价：严格数值校验 + 精确名称优先', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'market-revival-reprice-'));
+  try {
+    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
+    await world.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => e, store: {}, drainPendingEvents: async () => [],
+    });
+    world.state.consignmentStalls = [
+      { id: 's1', itemName: '鲜鱼汤', unitPrice: 4, stock: 2, soldOffline: false, tier: 'organic' },
+      { id: 's2', itemName: '鲜鱼', unitPrice: 4, stock: 2, soldOffline: false, tier: 'organic' },
+    ];
+    const tool = world.tools().find((t) => t.name === 'life_stall');
+    for (const bad of [true, '50', [50], 0, 1000, 1.5]) {
+      const r = await tool.handler({ action: 'reprice', item: '鲜鱼', price: bad });
+      assert.match(r.text, /price/, `非法 price ${JSON.stringify(bad)} 必须拒绝`);
+    }
+    const r = await tool.handler({ action: 'reprice', item: '鲜鱼', price: 50 });
+    assert.match(r.text, /id:s2/, '精确名称命中「鲜鱼」而非「鲜鱼汤」');
+    assert.equal(world.state.consignmentStalls.find((s) => s.id === 's2').unitPrice, 50);
+    assert.equal(world.state.consignmentStalls.find((s) => s.id === 's1').unitPrice, 4);
+    await world.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('D1 鲸摊 409 终态不盲退：只清展示缓存，等退回事件按权威 qty 结清', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'market-revival-409-'));
+  const origFetch = globalThis.fetch;
+  try {
+    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.invalid' }, dataDir: dir, botName: '大肥鱼' });
+    await world.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => e, store: {}, drainPendingEvents: async () => [],
+    });
+    world.hubAuth = {
+      schema: 1, hubUrl: 'https://hub.invalid', petId: 'pet_me', token: 'tok', displayName: '大肥鱼',
+      updatedAt: NOW.toISOString(),
+    };
+    const rec = {
+      id: 'st409', item: '鲜鱼', stock: 5, unitPrice: 10, payCurrency: 'whale', soldOffline: false,
+      returnItems: [{ kind: 'pantry', name: '鲜鱼', qty: 5, itemId: 'fresh_fish', unitCost: 5, origin: 'market', acquiredAt: NOW.toISOString() }],
+    };
+    world.state.stallRecords = [rec];
+    world.state.pantry = [];
+    world.myStallsCache = [{ id: 'st409', item: '鲜鱼', price: 10, stock: 5, sellerPetId: 'pet_me', isMine: true }];
+    let inboxEvents = [];
+    globalThis.fetch = async (input) => {
+      const url = String(input instanceof URL ? input : input?.url ?? input);
+      const path = new URL(url).pathname;
+      if (path.startsWith('/v1/market/listings/') && path.endsWith('/st409')) {
+        return Response.json({ ok: false, error: { code: 'LISTING_NOT_OPEN', message: 'ended' } }, { status: 409 });
+      }
+      if (path.endsWith('/v1/inbox/sync')) return Response.json({ ok: true, data: { events: inboxEvents, nextAfterId: 20 } });
+      if (path.endsWith('/v1/inbox/ack')) return Response.json({ ok: true, data: { ackedCount: 1 } });
+      if (path.includes('/v1/market/info')) return Response.json({ ok: true, data: { currency: 'whale', barometer: null } });
+      return Response.json({ ok: true, data: {} });
+    };
+    const tool = world.tools().find((t) => t.name === 'life_stall');
+    const r = await tool.handler({ action: 'delist', stall_id: 'st409' });
+    assert.match(r.text, /待核对/, r.text);
+    assert.equal(rec.stock, 5, '409 终态绝不按本地旧库存退 5 件');
+    assert.equal(rec.returnedAt, undefined, '不写 returnedAt，保留待核对快照');
+    assert.equal(world.state.pantry.length, 0, '未收到事件前不退回任何实物');
+
+    // 权威退回事件只确认 2 份（另 3 份已售）
+    inboxEvents = [{ id: 19, eventType: 'market.buyback_returned', payload: { listingId: 'st409', qty: 2, itemName: '鲜鱼' }, createdAt: NOW.toISOString() }];
+    await world.refreshTownMarket(world.stateGeneration);
+    const pantry = world.state.pantry.find((p) => p.name === '鲜鱼');
+    assert.equal(pantry?.qty, 2, '只退事件给出的 2 份，净超退为 0');
+    assert.equal(rec.stock, 0);
+    assert.ok(rec.returnedAt);
+    await world.stop();
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { addPantryItem, addCookedDish, addSpecialtyItem, isOutputQualityId } from './farm.js';
 import { OUTPUT_QUALITY_META, type OutputQualityId } from './town-life.js';
-import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.js';
+import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.js';
 import {
   remember,
   type HubVisitGiftReservation,
@@ -708,7 +708,7 @@ export async function receiveHubVisitGift(
     cozy: 3,
     gloom: -2,
   });
-  state.mood = computeTotalMood(state.moodFacets);
+  state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
   if (giftName) {
     remember(state, `收到${opts.visitorName || '同城街坊'}串门带来的${giftName}×${giftQty}，已单独收好（不可转卖）。`, now);
   }

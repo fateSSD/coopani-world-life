@@ -35,6 +35,14 @@ export function normMoodFacets(raw: unknown): MoodFacets {
   };
 }
 
+/** 珍藏角居家加成（0–3）：所有心情重算点共用，离家传 atHome=false 归零。 */
+export function neighborCollectionBonusOf(
+  state: { homeDecor?: { neighborCollection?: readonly unknown[] } },
+  atHome = true,
+): number {
+  return atHome ? Math.min(3, state.homeDecor?.neighborCollection?.length ?? 0) : 0;
+}
+
 export function computeTotalMood(
   facets: MoodFacets,
   opts?: { comfortTitleBonus?: number; cabinetBonus?: number; neighborCollectionBonus?: number },
