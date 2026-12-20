@@ -629,6 +629,7 @@ function toCents(n: unknown): number {
 export function planBoundRefund(input: {
   paymentRefs?: readonly BoundPaymentRef[];
   refPendingId?: string;
+  refPendingIdInvalid?: boolean;
   pendingPayments: Record<string, PendingPaymentRecord>;
   refundAmount: number;
 }): BoundRefundPlan {
@@ -639,13 +640,16 @@ export function planBoundRefund(input: {
   if (input.paymentRefs !== undefined && input.paymentRefs !== null && !Array.isArray(input.paymentRefs)) {
     return failBound('INVALID_PAYMENT_REF', 'paymentRefs 必须是数组。');
   }
+  if (input.refPendingIdInvalid === true) {
+    return failBound('INVALID_PAYMENT_REF', 'refPendingId 类型或内容非法，整票拒退。');
+  }
   const rawRefs = Array.isArray(input.paymentRefs) ? input.paymentRefs : [];
   const refPendingRaw = input.refPendingId;
-  const refPendingId = typeof refPendingRaw === 'string' ? refPendingRaw.trim() : '';
-  if (refPendingRaw !== undefined && refPendingRaw !== null && refPendingRaw !== ''
-    && (!validPaymentRefId(refPendingRaw) || !refPendingId)) {
+  if (refPendingRaw !== undefined
+    && (typeof refPendingRaw !== 'string' || !validPaymentRefId(refPendingRaw) || !refPendingRaw.trim())) {
     return failBound('INVALID_PAYMENT_REF', 'refPendingId 必须为合法本地支付 ID。');
   }
+  const refPendingId = typeof refPendingRaw === 'string' ? refPendingRaw.trim() : '';
   interface ParsedRef {
     id: string;
     dateKey: string;

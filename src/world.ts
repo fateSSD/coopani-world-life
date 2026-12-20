@@ -3592,7 +3592,7 @@ export class LifeWorld implements World {
       void this.syncShopStatusToHub(this.now(), this.stateGeneration);
     }
     this.lastTickAt = Date.now();
-    this.pushCompanionRulesDeferred(new Date());
+    this.pushCompanionRulesDeferred(this.now());
     this.broadcastLife(new Date());
     /* 查最新版：不 await，面板不该等网络。 */
     void this.versionCheck.startupRefresh();
@@ -4059,6 +4059,7 @@ export class LifeWorld implements World {
       if (generation !== this.stateGeneration) return;
       if (petSyncChanged) this.stateSaveDirty = true;
     } else {
+      if (this.lastCompanionEnabled !== false) this.companionRulesEpoch += 1;
       this.lastCompanionEnabled = false;
     }
     void this.maybeAutoSouvenirGiftPhoto(now).catch((e) => {
@@ -5246,6 +5247,7 @@ export class LifeWorld implements World {
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
       if (petSyncChanged) this.stateSaveDirty = true;
     } else {
+      if (this.lastCompanionEnabled !== false) this.companionRulesEpoch += 1;
       this.lastCompanionEnabled = false;
     }
     if (r.hours <= 0) {
@@ -7081,27 +7083,73 @@ export class LifeWorld implements World {
         }
       : undefined;
 
-    if (legacy.length) {
+    this.state.pendingPayments = this.state.pendingPayments ?? {};
+    this.state.tripSouvenirAllowanceUsed = this.state.tripSouvenirAllowanceUsed ?? {};
+    const ledgerFile = join(this.opts.dataDir, 'life-ledger.jsonl');
+    type LedgerSnapshot =
+      | { ok: true; exists: boolean; bytes: any }
+      | { ok: false; error: string };
+    const snapshotLedger = (): LedgerSnapshot => {
+      try {
+        const bytes = readFileSync(ledgerFile);
+        return { ok: true, exists: true, bytes };
+      } catch (e) {
+        const code = (e as { code?: string })?.code;
+        if (code === 'ENOENT') return { ok: true, exists: false, bytes: null };
+        return { ok: false, error: (e as Error)?.message ?? String(e) };
+      }
+    };
+    const restoreLedger = (snap: LedgerSnapshot): boolean => {
+      if (!snap || !snap.ok) return false;
+      const tmp = `${ledgerFile}.restore-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        if (!snap.exists) {
+          /* 只有快照确认起初不存在时才允许清理本次写入生成的新账本；旧账文件绝不因回滚被删。 */
+          if (existsSync(ledgerFile)) unlinkSync(ledgerFile);
+          return true;
+        }
+        writeFileSync(tmp, snap.bytes);
+        renameSync(tmp, ledgerFile);
+        return true;
+      } catch {
+        try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
+        return false;
+      }
+    };
+    const addUniqueKey = (list: string[] | undefined, key: string): string[] =>
+      Array.from(new Set([...(list ?? []), key].filter(Boolean)));
+    const appendLedgerChecked = (entry: Parameters<typeof appendLedgerV2Strict>[1]) => {
+      const res = appendLedgerV2Strict(this.opts.dataDir, entry);
+      if (!res.ok) throw new Error(`${res.errorCode}: ${res.reason}`);
+      return res;
+    };
+
+    const jLegacy = jSpend!;
+    const legacyTripId = jLegacy && jLegacy.installed && (jLegacy.phase === 'staying' || jLegacy.phase === 'traveling')
+      ? (jLegacy.tripId || jLegacy.cityId || jLegacy.cityName || jLegacy.toName || '')
+      : '';
+    for (const req of legacy) {
+      const ledgerBefore = snapshotLedger();
+      if (!ledgerBefore.ok) {
+        /* 账本读取异常：在任何钱包/状态/文件变更前中止，不动票据与回执。 */
+        this.log?.warn(`模拟鱼生：账本暂不可读，已中止旧花销票据结算并保留原票与账本原样：${ledgerBefore.error}`);
+        continue;
+      }
+      const stateBefore = structuredClone(this.state);
       const knownBefore = new Set(this.state.spendApplied);
-      const { settled, changed } = applySpend(this.state, legacy, now, {
-        strictHome: spendStrictHome,
-        journey: spendJourney,
-        wakeHm: jSpend && this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jSpend) : undefined,
-      });
-      if (changed) anyChanged = true;
-      /* 已经在判重表里的票（含终态被拒票）重读时仍写回执兜底，但不再算新结算/不置脏。 */
-      const freshSettled = settled.filter((s) => !knownBefore.has(s.id));
-      const jLegacy = jSpend!;
-      const legacyTripId = jLegacy.installed && (jLegacy.phase === 'staying' || jLegacy.phase === 'traveling')
-        ? (jLegacy.tripId || jLegacy.cityId || jLegacy.cityName || jLegacy.toName || '')
-        : '';
-      for (const s of freshSettled) {
-        allSettled.push(s);
-        if (s.status === 'applied') {
-          const req = legacy.find((x) => x.id === s.id);
+      try {
+        const { settled, changed } = applySpend(this.state, [req], now, {
+          strictHome: spendStrictHome,
+          journey: spendJourney,
+          wakeHm: jSpend && this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jSpend) : undefined,
+        });
+        /* 已经在判重表里的票（含终态被拒票）重读时仍写回执兜底，但不再算新结算/不置脏。 */
+        const freshSettled = settled.filter((s) => !knownBefore.has(s.id));
+        for (const s of freshSettled) {
+          if (s.status !== 'applied') continue;
           const refundedAmt = s.refunded ?? 0;
-          if (req && refundedAmt > 0) {
-            appendLedgerV2(this.opts.dataDir, {
+          if (refundedAmt > 0) {
+            appendLedgerChecked({
               id: `spend-refund-${s.id}`,
               ts: now.toISOString(),
               kind: 'income',
@@ -7121,8 +7169,8 @@ export class LifeWorld implements World {
             continue;
           }
           const paidAmt = s.paid ?? 0;
-          if (req && paidAmt > 0) {
-            appendLedgerV2(this.opts.dataDir, {
+          if (paidAmt > 0) {
+            appendLedgerChecked({
               id: `spend-${s.id}`,
               ts: now.toISOString(),
               kind: 'expense',
@@ -7139,38 +7187,29 @@ export class LifeWorld implements World {
             });
           }
         }
+        /* 旧入口同样先 store.save 成功，再写回执；失败则回滚钱包/账本并保留原票重放。 */
+        this.store.save(this.state);
+        if (changed) anyChanged = true;
+        for (const s of freshSettled) allSettled.push(s);
+        if (settled.length) this.writeSpendSettled(settled);
+      } catch (e) {
+        this.state = stateBefore;
+        restoreLedger(ledgerBefore);
+        this.log?.warn(`模拟鱼生：旧花销票据落盘失败，已回滚内存与账本并保留原票待重放：${(e as Error)?.message ?? e}`);
       }
-      this.writeSpendSettled(settled);
     }
 
-    this.state.pendingPayments = this.state.pendingPayments ?? {};
-    this.state.tripSouvenirAllowanceUsed = this.state.tripSouvenirAllowanceUsed ?? {};
-    const ledgerFile = join(this.opts.dataDir, 'life-ledger.jsonl');
-    const snapshotLedger = () => {
-      try { return existsSync(ledgerFile) ? readFileSync(ledgerFile) : null; } catch { return null; }
-    };
-    const restoreLedger = (prev: any) => {
-      try {
-        if (prev === null) {
-          if (existsSync(ledgerFile)) unlinkSync(ledgerFile);
-        } else {
-          writeFileSync(ledgerFile, prev);
-        }
-      } catch { /* 回滚尽力而为，内存已先恢复 */ }
-    };
-    const addUniqueKey = (list: string[] | undefined, key: string): string[] =>
-      Array.from(new Set([...(list ?? []), key].filter(Boolean)));
-    const appendLedgerChecked = (entry: Parameters<typeof appendLedgerV2Strict>[1]) => {
-      const res = appendLedgerV2Strict(this.opts.dataDir, entry);
-      if (!res.ok) throw new Error(`${res.errorCode}: ${res.reason}`);
-      return res;
-    };
     const commitPending = (
       req: any,
       mutate: () => { status: 'applied' | 'rejected'; failedReason?: string; failedMeta?: Record<string, unknown> },
     ): boolean => {
-      const stateBefore = structuredClone(this.state);
       const ledgerBefore = snapshotLedger();
+      if (!ledgerBefore.ok) {
+        /* 账本读取异常：在任何钱包/状态/文件变更前中止，不归档、不保存、不动票与回执。 */
+        this.log?.warn(`模拟鱼生：账本暂不可读，已中止旅途票据结算并保留原票与账本原样：${ledgerBefore.error}`);
+        return false;
+      }
+      const stateBefore = structuredClone(this.state);
       let outcome: { status: 'applied' | 'rejected'; failedReason?: string; failedMeta?: Record<string, unknown> };
       try {
         outcome = mutate();
@@ -7238,6 +7277,7 @@ export class LifeWorld implements World {
           const plan = planBoundRefund({
             paymentRefs: req.paymentRefs,
             refPendingId: req.refPendingId,
+            refPendingIdInvalid: req.refPendingIdInvalid,
             pendingPayments: this.state.pendingPayments,
             refundAmount: req.amount,
           });
@@ -17567,6 +17607,7 @@ export class LifeWorld implements World {
     const enabled = Boolean(this.cfg.dlcCompanionEnabled);
     if (this.lastCompanionEnabled === null) this.lastCompanionEnabled = enabled;
     if (!enabled) {
+      if (this.lastCompanionEnabled !== false) this.companionRulesEpoch += 1;
       this.lastCompanionEnabled = false;
       return false;
     }
@@ -17574,6 +17615,7 @@ export class LifeWorld implements World {
     if (this.lastCompanionEnabled === false) {
       changed = resumePetTracking(this.state, now) || changed;
       this.lastCompanionEnabled = true;
+      this.pushCompanionRulesDeferred(now);
     }
     if (this.stateCleared) return changed;
     const res = settlePetBoarding(this.state, now, this.journey, { enabled: true, awayMs });
@@ -17587,6 +17629,7 @@ export class LifeWorld implements World {
   }
 
   private lastCompanionEnabled: boolean | null = null;
+  private companionRulesEpoch = 0;
 
   private companionStatus(): Record<string, unknown> {
     const pets = this.state.dlcCompanion?.pets;
@@ -18195,12 +18238,16 @@ export class LifeWorld implements World {
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
     try {
-      const text = `【二期大 DLC 硬约束（开启态动态注入）】\n${this.companionRulesText()}`;
+      const epoch = this.companionRulesEpoch;
       host.pushDeferred({
         type: 'life.companion_rules',
         senderKey: `life:companion_rules:${localDateKey(now)}`,
         tags: ['snapshot'],
-        render: () => ({ text }),
+        /* 延迟渲染按实时开关/代次复核：热关或旧代次已排队项迟到 render 一律不注入。 */
+        render: () => {
+          if (!this.cfg.dlcCompanionEnabled || this.companionRulesEpoch !== epoch) return null;
+          return { text: `【二期大 DLC 硬约束（开启态动态注入）】\n${this.companionRulesText()}` };
+        },
       }, { trigger: 'piggyback' });
     } catch { /* 提示注入失败不影响主流程 */ }
   }
@@ -19088,6 +19135,7 @@ export class LifeWorld implements World {
           this.lastCompanionEnabled = true;
           this.pushCompanionRulesDeferred(now);
         } else {
+          this.companionRulesEpoch += 1;
           this.lastCompanionEnabled = false;
         }
         this.stateSaveDirty = true;

@@ -1069,6 +1069,7 @@ export interface PendingRequest {
   tripId?: string;
   unitPrice?: number;
   refPendingId?: string;
+  refPendingIdInvalid?: boolean;
   refundId?: string;
   refundKey?: string;
   compKey?: string;
@@ -1161,6 +1162,13 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
           )).slice(0, 60)
         : undefined;
       const changeVersionRaw = Number(raw?.changeVersion);
+      const hasRefPendingProp = Boolean(raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'refPendingId') && raw.refPendingId !== undefined);
+      let parsedRefPendingId: string | undefined;
+      let refPendingIdInvalid = false;
+      if (hasRefPendingProp && raw && typeof raw === 'object') {
+        if (typeof raw.refPendingId !== 'string' || !raw.refPendingId.trim()) refPendingIdInvalid = true;
+        else parsedRefPendingId = raw.refPendingId.trim();
+      }
       out.push({
         id,
         file: name,
@@ -1169,7 +1177,8 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
         ...(validScope ? { scope: validScope } : {}),
         ...(typeof raw?.tripId === 'string' && raw.tripId ? { tripId: raw.tripId } : {}),
         ...(Number.isFinite(Number(raw?.unitPrice)) ? { unitPrice: Math.round(Number(raw.unitPrice) * 100) / 100 } : {}),
-        ...(typeof raw?.refPendingId === 'string' && raw.refPendingId.trim() ? { refPendingId: raw.refPendingId.trim() } : {}),
+        ...(parsedRefPendingId ? { refPendingId: parsedRefPendingId } : {}),
+        ...(refPendingIdInvalid ? { refPendingIdInvalid: true } : {}),
         ...(typeof raw?.refundId === 'string' && raw.refundId.trim() ? { refundId: raw.refundId.trim() } : {}),
         ...(typeof raw?.refundKey === 'string' && raw.refundKey.trim() ? { refundKey: raw.refundKey.trim() } : {}),
         ...(typeof raw?.compKey === 'string' && raw.compKey.trim() ? { compKey: raw.compKey.trim() } : {}),

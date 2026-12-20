@@ -173,7 +173,9 @@ export function appendLedgerV2Strict(
     }
   }
   try {
-    appendFileSync(file, `${fullText}\n`, 'utf8');
+    /* 末行合法但无结尾换行时先补分隔符，避免新旧 JSONL 行粘连成不可解析脏行。 */
+    const sep = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+    appendFileSync(file, `${sep}${fullText}\n`, 'utf8');
     return { ok: true, written: true, idempotent: false };
   } catch (e) {
     return { ok: false, errorCode: 'LEDGER_WRITE_FAILED', reason: `账本写入失败：${(e as Error)?.message ?? e}` };
