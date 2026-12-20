@@ -1417,6 +1417,92 @@
         "zh": "查看创意工坊扩展包、照片回忆与定制配方。",
         "en": "Browse installed workshop mods, photo memory blocks, and custom recipes."
       }
+    },
+    {
+      "name": "life_pet_manage",
+      "description": "照看居家宠物（adopt/rename/feed/pet/buy_toy/status）；只花自有资金，互动不恢复精力。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "adopt",
+              "rename",
+              "feed",
+              "pet",
+              "buy_toy",
+              "status"
+            ],
+            "description": "操作类型"
+          },
+          "petId": {
+            "type": "string",
+            "description": "宠物编号（互动/改名）"
+          },
+          "breed": {
+            "type": "string",
+            "enum": [
+              "pet_orange_cat",
+              "pet_local_dog",
+              "pet_hamster",
+              "pet_budgie"
+            ],
+            "description": "领养品种"
+          },
+          "name": {
+            "type": "string",
+            "description": "宠物名字"
+          },
+          "toy": {
+            "type": "string",
+            "enum": [
+              "toy_ball",
+              "toy_catnip",
+              "toy_chew",
+              "toy_mirror"
+            ],
+            "description": "玩具编号"
+          }
+        }
+      },
+      "tags": [
+        "write"
+      ],
+      "optionalDlc": "companion_phase2",
+      "summary": {
+        "zh": "领养与照看居家宠物，全部只花自有资金。",
+        "en": "Adopt and care for home pets using own cash only."
+      }
+    },
+    {
+      "name": "life_artifact_read",
+      "description": "只读读取 {dataDir}/artifacts 文本作品正文。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "artifactId"
+        ],
+        "properties": {
+          "artifactId": {
+            "type": "string",
+            "description": "作品编号"
+          }
+        }
+      },
+      "tags": [
+        "read"
+      ],
+      "optionalDlc": "companion_phase2",
+      "summary": {
+        "zh": "阅读本地落盘文本作品正文（只读）。",
+        "en": "Read a local text artifact (read-only)."
+      }
     }
   ],
   "events": [
@@ -1601,6 +1687,17 @@
         "en": "Weekly market report."
       },
       "trigger": "piggyback"
+    },
+    {
+      "type": "life.pet",
+      "description": {
+        "zh": "居家宠物日常互动、托管与归家近况。",
+        "en": "Home pet care, boarding and return updates."
+      },
+      "trigger": "debounce",
+      "tags": [
+        "snapshot"
+      ]
     }
   ],
   "prompts": [

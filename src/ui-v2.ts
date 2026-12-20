@@ -194,6 +194,8 @@ export interface BuildUiV2Input {
     lockedInCabinet?: boolean;
   }>;
   photos?: Array<LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean }>;
+  /** 单 36：{dataDir}/artifacts/ 文本作品列表（含正文，面板可直接阅读或按需 RPC 刷新）。 */
+  articles?: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>;
   modSlotCards?: UiSlotCardPayload[];
 }
 
@@ -388,7 +390,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       items: wallPhotos,
     },
     artifactsGallery: {
-      articles: [],
+      articles: input.articles ?? [],
       photos: input.photos || [],
     },
     hobbiesAndCompetition: undefined,

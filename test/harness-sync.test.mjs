@@ -32,10 +32,12 @@ test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单�
     const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true, hubUrl: 'https://hub.example.test' }, dataDir: dir, botName: '大肥鱼' });
     const tools = world.tools();
 
-    assert.equal(LIFE_DESCRIBE.tools.length, tools.length, '工具数量不一致');
+    const coreDescribeTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2');
+    assert.equal(coreDescribeTools.length, tools.length, '关闭二期开关时核心工具数量与 describe 核心子集不一致');
+    assert.equal(tools.some((t) => t.name === 'life_pet_manage' || t.name === 'life_artifact_read'), false, '关闭二期开关时不应暴露二期工具');
     for (let i = 0; i < tools.length; i++) {
       const a = tools[i];
-      const b = LIFE_DESCRIBE.tools[i];
+      const b = coreDescribeTools[i];
       assert.equal(b.name, a.name);
       assert.equal(b.description, a.description, `${a.name} description 未与源码同步`);
       assert.deepEqual(b.parameters, a.parameters, `${a.name} parameters 未与源码同步`);

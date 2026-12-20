@@ -85,6 +85,8 @@ export interface JourneyView {
   homeName: string;
   /** 单 22：当前这一趟的稳定 tripId（在途/停留时非空，回家清空）。 */
   tripId: string;
+  /** 单 36：出发时刻/标识，供二期宠物托管 tripKey 兜底。 */
+  departedAt?: string;
   /** 单 22：上一趟的 tripId（回家结算后保留）。 */
   lastTripId: string;
   /** 单 22：上一趟到访城市快照。 */
@@ -157,6 +159,7 @@ const EMPTY_JOURNEY: JourneyView = {
   hotelTier: '',
   homeName: '',
   tripId: '',
+  departedAt: '',
   lastTripId: '',
   lastTripCities: [],
   homeAt: '',
@@ -226,6 +229,9 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     : '';
   const homeName = typeof raw.home?.name === 'string' ? raw.home.name : '';
   const tripId = typeof raw.tripId === 'string' ? raw.tripId.trim() : '';
+  const departedAt = typeof raw.departedAt === 'string' && raw.departedAt.trim()
+    ? raw.departedAt.trim()
+    : (typeof raw.leg?.departedAt === 'string' ? raw.leg.departedAt.trim() : '');
   const lastTripId = typeof raw.lastTripId === 'string' ? raw.lastTripId.trim() : '';
   const lastTripCities: { id: string; name: string }[] = Array.isArray(raw.lastTripCities)
     ? raw.lastTripCities
@@ -336,6 +342,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     hotelTier,
     homeName,
     tripId,
+    departedAt,
     lastTripId,
     lastTripCities,
     homeAt,
@@ -1047,9 +1054,22 @@ export interface PendingRequest {
   unitPrice?: number;
   refPendingId?: string;
   refundId?: string;
+  refundKey?: string;
+  compKey?: string;
+  stayKey?: string;
+  changeVersion?: number;
+  nightDateKeys?: string[];
   itemName?: string;
   rollbackRoomTypeId?: string;
-  paymentRefs?: { ownPaid: number; allowancePaid: number; ownRefunded?: number; allowanceRefunded?: number }[];
+  paymentRefs?: Array<{
+    pendingId?: string;
+    id?: string;
+    dateKey?: string;
+    ownPaid?: number;
+    allowancePaid?: number;
+    ownRefunded?: number;
+    allowanceRefunded?: number;
+  }>;
   amount: number;
   earned: number;
   worldHours: number;
@@ -1088,6 +1108,25 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
       const validScope = raw?.scope === 'basic_living' || raw?.scope === 'travel_souvenir_small' || raw?.scope === 'own_only' || raw?.scope === 'refund_revert'
         ? raw.scope
         : undefined;
+      const paymentRefs = Array.isArray(raw?.paymentRefs)
+        ? raw.paymentRefs.filter((x: unknown) => x && typeof x === 'object' && !Array.isArray(x)).map((x: any) => ({
+            ...(typeof x.pendingId === 'string' && x.pendingId.trim() ? { pendingId: x.pendingId.trim().slice(0, 80) } : {}),
+            ...(typeof x.id === 'string' && x.id.trim() ? { id: x.id.trim().slice(0, 80) } : {}),
+            ...(typeof x.dateKey === 'string' && x.dateKey.trim() ? { dateKey: x.dateKey.trim().slice(0, 16) } : {}),
+            ...(Number.isFinite(Number(x.ownPaid)) ? { ownPaid: Math.round(Number(x.ownPaid) * 100) / 100 } : {}),
+            ...(Number.isFinite(Number(x.allowancePaid)) ? { allowancePaid: Math.round(Number(x.allowancePaid) * 100) / 100 } : {}),
+            ...(Number.isFinite(Number(x.ownRefunded)) ? { ownRefunded: Math.round(Number(x.ownRefunded) * 100) / 100 } : {}),
+            ...(Number.isFinite(Number(x.allowanceRefunded)) ? { allowanceRefunded: Math.round(Number(x.allowanceRefunded) * 100) / 100 } : {}),
+          }))
+        : undefined;
+      const nightDateKeys = Array.isArray(raw?.nightDateKeys)
+        ? Array.from(new Set<string>(
+            raw.nightDateKeys
+              .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+              .map((x: string) => x.trim().slice(0, 16)),
+          )).slice(0, 60)
+        : undefined;
+      const changeVersionRaw = Number(raw?.changeVersion);
       out.push({
         id,
         file: name,
@@ -1096,11 +1135,16 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
         ...(validScope ? { scope: validScope } : {}),
         ...(typeof raw?.tripId === 'string' && raw.tripId ? { tripId: raw.tripId } : {}),
         ...(Number.isFinite(Number(raw?.unitPrice)) ? { unitPrice: Math.round(Number(raw.unitPrice) * 100) / 100 } : {}),
-        ...(typeof raw?.refPendingId === 'string' && raw.refPendingId ? { refPendingId: raw.refPendingId } : {}),
-        ...(typeof raw?.refundId === 'string' && raw.refundId ? { refundId: raw.refundId } : {}),
+        ...(typeof raw?.refPendingId === 'string' && raw.refPendingId ? { refPendingId: raw.refPendingId.slice(0, 80) } : {}),
+        ...(typeof raw?.refundId === 'string' && raw.refundId ? { refundId: raw.refundId.slice(0, 80) } : {}),
+        ...(typeof raw?.refundKey === 'string' && raw.refundKey.trim() ? { refundKey: raw.refundKey.trim().slice(0, 120) } : {}),
+        ...(typeof raw?.compKey === 'string' && raw.compKey.trim() ? { compKey: raw.compKey.trim().slice(0, 120) } : {}),
+        ...(typeof raw?.stayKey === 'string' && raw.stayKey.trim() ? { stayKey: raw.stayKey.trim().slice(0, 120) } : {}),
+        ...(Number.isFinite(changeVersionRaw) ? { changeVersion: changeVersionRaw } : {}),
+        ...(nightDateKeys && nightDateKeys.length ? { nightDateKeys } : {}),
         ...(typeof raw?.itemName === 'string' && raw.itemName ? { itemName: raw.itemName } : {}),
         ...(typeof raw?.rollbackRoomTypeId === 'string' && raw.rollbackRoomTypeId ? { rollbackRoomTypeId: raw.rollbackRoomTypeId } : {}),
-        ...(Array.isArray(raw?.paymentRefs) ? { paymentRefs: raw.paymentRefs } : {}),
+        ...(paymentRefs && paymentRefs.length ? { paymentRefs } : {}),
         amount,
         earned,
         worldHours: Number.isFinite(worldHours) ? worldHours : 0,

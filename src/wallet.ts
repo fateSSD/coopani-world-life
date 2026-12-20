@@ -26,17 +26,32 @@ export interface MoneyState {
   allowanceCash?: number;
 }
 
-export interface PendingPaymentRecord {
-  id: string;
-  kind: string;
-  tripId?: string;
+export interface PendingPaymentNightShare {
   ownPaid: number;
   allowancePaid: number;
   ownRefunded: number;
   allowanceRefunded: number;
-  souvenirAllowanceUsed?: number;
-  atMs: number;
 }
+
+export interface PendingPaymentRecord {
+  id: string;
+  kind: string;
+  scope?: WalletScope | string;
+  tripId?: string;
+  unitPrice?: number;
+  ownPaid: number;
+  allowancePaid: number;
+  ownRefunded?: number;
+  allowanceRefunded?: number;
+  totalRefunded?: number;
+  refundKeys?: string[];
+  nightShares?: Record<string, PendingPaymentNightShare>;
+  compKey?: string;
+  souvenirAllowanceUsed?: number;
+  atMs?: number;
+}
+
+export type PendingPaymentStateRecord = PendingPaymentRecord;
 
 export interface WalletDebitInput {
   ownCash: number;
@@ -78,6 +93,9 @@ export interface WalletRefundResult {
 }
 
 export interface StayPaymentRef {
+  pendingId?: string;
+  id?: string;
+  dateKey?: string;
   ownPaid: number;
   allowancePaid: number;
   ownRefunded?: number;
@@ -435,9 +453,33 @@ export function resolveStayRefundSplit(input: {
   paymentRefs: readonly StayPaymentRef[];
   refundAmount: number;
 }): StayRefundSplitResult {
+  const refs = input.paymentRefs;
+  const fail = (reason: string): StayRefundSplitResult => ({
+    ok: false, reason, ownBack: 0, allowBack: 0, netOwnPaid: 0, netAllowPaid: 0,
+  });
+  if (refs.some((r) => Boolean(String(r?.pendingId || r?.id || '').trim()))) {
+    const seenPairs = new Set<string>();
+    const occurrences = new Map<string, string[]>();
+    for (const r of refs) {
+      const id = String(r?.pendingId || r?.id || '').trim();
+      if (!id) return fail('每笔支付引用必须携带本地支付 ID（MISSING_REF_PAYMENT_ID）');
+      const dateKey = String(r?.dateKey || '').trim();
+      const pair = `${id}|${dateKey}`;
+      if (seenPairs.has(pair)) return fail('支付引用重复（DUPLICATE_PAYMENT_REF）');
+      seenPairs.add(pair);
+      const list = occurrences.get(id) ?? [];
+      list.push(dateKey);
+      occurrences.set(id, list);
+    }
+    for (const [, dates] of occurrences) {
+      if (dates.length > 1 && (dates.some((d) => !d) || new Set(dates).size !== dates.length)) {
+        return fail('同一支付 ID 重复引用（DUPLICATE_PAYMENT_REF）');
+      }
+    }
+  }
   let netOwnPaid = 0;
   let netAllowPaid = 0;
-  for (const r of input.paymentRefs) {
+  for (const r of refs) {
     netOwnPaid = round2(netOwnPaid + Math.max(0, round2(r.ownPaid - (r.ownRefunded ?? 0))));
     netAllowPaid = round2(netAllowPaid + Math.max(0, round2(r.allowancePaid - (r.allowanceRefunded ?? 0))));
   }
@@ -453,6 +495,256 @@ export function resolveStayRefundSplit(input: {
     allowBack: split.allowBack,
     netOwnPaid,
     netAllowPaid,
+  };
+}
+
+function splitCentsExact(total: number, count: number): number[] {
+  const cents = Math.max(0, Math.round(round2(total) * 100));
+  if (count <= 0) return [];
+  const base = Math.floor(cents / count);
+  const rem = cents - base * count;
+  return Array.from({ length: count }, (_, idx) => (base + (idx < rem ? 1 : 0)) / 100);
+}
+
+/** 把一笔支付的原付金额按夜确定性拆分为整型/分精确份额（尾差守恒）。 */
+export function buildNightShares(
+  ownPaid: number,
+  allowancePaid: number,
+  nightDateKeys: readonly string[] | undefined,
+): Record<string, PendingPaymentNightShare> | undefined {
+  const keys: string[] = [];
+  for (const raw of nightDateKeys ?? []) {
+    const k = String(raw ?? '').trim();
+    if (!k || keys.includes(k)) continue;
+    keys.push(k);
+  }
+  if (!keys.length) return undefined;
+  const ownParts = splitCentsExact(ownPaid, keys.length);
+  const allowParts = splitCentsExact(allowancePaid, keys.length);
+  const shares: Record<string, PendingPaymentNightShare> = {};
+  keys.forEach((k, idx) => {
+    shares[k] = {
+      ownPaid: round2(ownParts[idx] ?? 0),
+      allowancePaid: round2(allowParts[idx] ?? 0),
+      ownRefunded: 0,
+      allowanceRefunded: 0,
+    };
+  });
+  return shares;
+}
+
+export interface BoundPaymentRef {
+  pendingId?: string;
+  id?: string;
+  dateKey?: string;
+  ownPaid?: number;
+  allowancePaid?: number;
+  ownRefunded?: number;
+  allowanceRefunded?: number;
+}
+
+export interface BoundRefundUpdate {
+  id: string;
+  dateKey?: string;
+  ownRefundedAdd: number;
+  allowanceRefundedAdd: number;
+}
+
+export interface BoundRefundPlan {
+  ok: boolean;
+  errorCode?: string;
+  reason?: string;
+  ownBack: number;
+  allowBack: number;
+  updates: BoundRefundUpdate[];
+  refIds: string[];
+  totalAvailable: number;
+}
+
+function failBound(code: string, reason: string): BoundRefundPlan {
+  return { ok: false, errorCode: code, reason, ownBack: 0, allowBack: 0, updates: [], refIds: [], totalAvailable: 0 };
+}
+
+/**
+ * 强绑定本地台账的退差规划：
+ *   - 每笔引用必须带本地支付 ID 并能在 pendingPayments 定位；
+ *   - 重复 ID / 重复 (id,dateKey) 直接拒退，绝不重复累加余额；
+ *   - 指定 dateKey 时严格限定该夜逐账户剩余份额并受父记录剩余上限约束；
+ *   - 快照字段与台账冲突直接拒退，绝不信票面旧值；
+ *   - 逐笔与合计均不可超退。
+ */
+export function planBoundRefund(input: {
+  paymentRefs?: readonly BoundPaymentRef[];
+  refPendingId?: string;
+  pendingPayments: Record<string, PendingPaymentRecord>;
+  refundAmount: number;
+}): BoundRefundPlan {
+  const refundAmount = round2(Number(input.refundAmount));
+  if (!(refundAmount > 0) || !Number.isFinite(refundAmount)) {
+    return failBound('INVALID_REFUND_AMOUNT', '退款金额必须大于 0。');
+  }
+  const rawRefs = Array.isArray(input.paymentRefs) ? input.paymentRefs : [];
+  const refPendingId = String(input.refPendingId ?? '').trim();
+  const refs: Array<{ id: string; dateKey: string; snap?: BoundPaymentRef }> = [];
+  if (rawRefs.length > 0) {
+    for (const raw of rawRefs) {
+      if (!raw || typeof raw !== 'object') return failBound('MISSING_REF_PAYMENT_ID', '支付引用条目格式不合法。');
+      const id = String(raw.pendingId ?? raw.id ?? '').trim();
+      if (!id) return failBound('MISSING_REF_PAYMENT_ID', '每一笔支付引用都必须携带本地支付 ID（pendingId/id）。');
+      refs.push({ id, dateKey: String(raw.dateKey ?? '').trim(), snap: raw });
+    }
+    if (refPendingId) {
+      if (!input.pendingPayments[refPendingId]) return failBound('PENDING_PAYMENT_NOT_FOUND', `本地台账找不到关联支付 ${refPendingId}。`);
+      if (!refs.some((r) => r.id === refPendingId)) {
+        return failBound('REF_PENDING_MISMATCH', '混合引用的 refPendingId 与 paymentRefs 不一致。');
+      }
+    }
+  } else if (refPendingId) {
+    if (!input.pendingPayments[refPendingId]) return failBound('PENDING_PAYMENT_NOT_FOUND', `本地台账找不到关联支付 ${refPendingId}。`);
+    refs.push({ id: refPendingId, dateKey: '' });
+  } else {
+    return failBound('MISSING_REF_PAYMENT', '退款票据缺少本地支付引用。');
+  }
+
+  const seenPairs = new Set<string>();
+  const occurrences = new Map<string, string[]>();
+  for (const r of refs) {
+    const pair = `${r.id}|${r.dateKey}`;
+    if (seenPairs.has(pair)) return failBound('DUPLICATE_PAYMENT_REF', `支付引用重复（${r.id}${r.dateKey ? `/${r.dateKey}` : ''}），已拒退防重复累加。`);
+    seenPairs.add(pair);
+    const list = occurrences.get(r.id) ?? [];
+    list.push(r.dateKey);
+    occurrences.set(r.id, list);
+  }
+  for (const [id, dates] of occurrences) {
+    if (dates.length > 1 && (dates.some((d) => !d) || new Set(dates).size !== dates.length)) {
+      return failBound('DUPLICATE_PAYMENT_REF', `同一支付 ID 重复引用（${id}），已拒退防重复累加。`);
+    }
+  }
+
+  interface ResolvedRef {
+    id: string;
+    dateKey: string;
+    effOwn: number;
+    effAllow: number;
+  }
+  const resolved: ResolvedRef[] = [];
+  let totalOwnCents = 0;
+  let totalAllowCents = 0;
+  for (const r of refs) {
+    const rec = input.pendingPayments[r.id];
+    if (!rec || typeof rec !== 'object') {
+      return failBound('PENDING_PAYMENT_NOT_FOUND', `本地台账找不到支付 ${r.id}。`);
+    }
+    const recOwnPaid = round2(Number(rec.ownPaid) || 0);
+    const recAllowPaid = round2(Number(rec.allowancePaid) || 0);
+    const recOwnRefunded = round2(Number(rec.ownRefunded) || 0);
+    const recAllowRefunded = round2(Number(rec.allowanceRefunded) || 0);
+    const parentOwnRem = Math.max(0, round2(recOwnPaid - recOwnRefunded));
+    const parentAllowRem = Math.max(0, round2(recAllowPaid - recAllowRefunded));
+
+    let share: PendingPaymentNightShare | undefined;
+    if (r.dateKey) {
+      const hasShares = Boolean(
+        rec.nightShares
+        && typeof rec.nightShares === 'object'
+        && Object.keys(rec.nightShares).length > 0,
+      );
+      if (hasShares) {
+        share = rec.nightShares![r.dateKey];
+        if (!share) return failBound('NIGHT_SHARE_NOT_FOUND', `支付 ${r.id} 没有 ${r.dateKey} 这一夜的分摊记录。`);
+      }
+    }
+    const expectedOwnPaid = share ? round2(Number(share.ownPaid) || 0) : recOwnPaid;
+    const expectedAllowPaid = share ? round2(Number(share.allowancePaid) || 0) : recAllowPaid;
+    const expectedOwnRefunded = share ? round2(Number(share.ownRefunded) || 0) : recOwnRefunded;
+    const expectedAllowRefunded = share ? round2(Number(share.allowanceRefunded) || 0) : recAllowRefunded;
+    const snap = r.snap;
+    if (snap) {
+      const check = (rawVal: unknown, expected: number): boolean => {
+        if (rawVal === undefined || rawVal === null) return true;
+        const n = Number(rawVal);
+        if (!Number.isFinite(n)) return false;
+        return Math.abs(round2(n) - expected) <= 0.005;
+      };
+      if (
+        !check(snap.ownPaid, expectedOwnPaid)
+        || !check(snap.allowancePaid, expectedAllowPaid)
+        || !check(snap.ownRefunded, expectedOwnRefunded)
+        || !check(snap.allowanceRefunded, expectedAllowRefunded)
+      ) {
+        return failBound('PAYMENT_REF_CONFLICT', `支付引用 ${r.id}${r.dateKey ? `/${r.dateKey}` : ''} 的快照数值与本地台账冲突，已拒退。`);
+      }
+    }
+
+    let availOwn: number;
+    let availAllow: number;
+    if (share) {
+      const shareOwnRem = Math.max(0, round2(expectedOwnPaid - expectedOwnRefunded));
+      const shareAllowRem = Math.max(0, round2(expectedAllowPaid - expectedAllowRefunded));
+      availOwn = Math.min(shareOwnRem, parentOwnRem);
+      availAllow = Math.min(shareAllowRem, parentAllowRem);
+    } else {
+      const nights = rec.nightShares && typeof rec.nightShares === 'object'
+        ? Object.values(rec.nightShares)
+        : [];
+      if (nights.length > 0) {
+        let sumOwn = 0;
+        let sumAllow = 0;
+        for (const sh of nights) {
+          sumOwn += Math.max(0, round2((Number(sh.ownPaid) || 0) - (Number(sh.ownRefunded) || 0)));
+          sumAllow += Math.max(0, round2((Number(sh.allowancePaid) || 0) - (Number(sh.allowanceRefunded) || 0)));
+        }
+        availOwn = Math.min(parentOwnRem, round2(sumOwn));
+        availAllow = Math.min(parentAllowRem, round2(sumAllow));
+      } else {
+        availOwn = parentOwnRem;
+        availAllow = parentAllowRem;
+      }
+    }
+    if (!(availOwn + availAllow > 0)) {
+      return failBound('NO_REFUNDABLE_AMOUNT', `支付 ${r.id}${r.dateKey ? `/${r.dateKey}` : ''} 已无剩余可退额。`);
+    }
+    totalOwnCents += Math.round(availOwn * 100);
+    totalAllowCents += Math.round(availAllow * 100);
+    resolved.push({ id: r.id, dateKey: r.dateKey, effOwn: availOwn, effAllow: availAllow });
+  }
+
+  const totalAvailable = round2((totalOwnCents + totalAllowCents) / 100);
+  if (Math.round(refundAmount * 100) > totalOwnCents + totalAllowCents) {
+    return failBound('REFUND_EXCEEDS_AVAILABLE', `退款 ${refundAmount} 元超过绑定支付剩余可退额 ${totalAvailable} 元。`);
+  }
+  const split = resolveWalletRefund({
+    origOwnPaid: round2(totalOwnCents / 100),
+    origAllowancePaid: round2(totalAllowCents / 100),
+    refundAmount,
+  });
+  if (!split.ok) return failBound('REFUND_REJECTED', split.reason || '退款拆分失败。');
+  let ownRemCents = Math.round(split.ownBack * 100);
+  let allowRemCents = Math.round(split.allowBack * 100);
+  const updates: BoundRefundUpdate[] = [];
+  for (const r of resolved) {
+    const takeOwn = Math.min(Math.round(r.effOwn * 100), ownRemCents);
+    const takeAllow = Math.min(Math.round(r.effAllow * 100), allowRemCents);
+    ownRemCents -= takeOwn;
+    allowRemCents -= takeAllow;
+    updates.push({
+      id: r.id,
+      ...(r.dateKey ? { dateKey: r.dateKey } : {}),
+      ownRefundedAdd: round2(takeOwn / 100),
+      allowanceRefundedAdd: round2(takeAllow / 100),
+    });
+  }
+  if (ownRemCents !== 0 || allowRemCents !== 0) {
+    return failBound('REFUND_ALLOCATION_FAILED', '退款逐笔分摊失败（剩余额度不足以覆盖）。');
+  }
+  return {
+    ok: true,
+    ownBack: split.ownBack,
+    allowBack: split.allowBack,
+    updates,
+    refIds: resolved.map((r) => r.id),
+    totalAvailable,
   };
 }
 

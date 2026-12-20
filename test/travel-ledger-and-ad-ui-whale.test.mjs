@@ -835,12 +835,13 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
   });
   const allTools = worldAll.tools();
   assert.equal(allTools.length, 21);
-  assert.equal(LIFE_DESCRIBE.tools.length, allTools.length);
+  const coreDescribeTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2');
+  assert.equal(coreDescribeTools.length, allTools.length);
   for (let i = 0; i < allTools.length; i++) {
-    assert.equal(LIFE_DESCRIBE.tools[i].name, allTools[i].name);
-    assert.equal(LIFE_DESCRIBE.tools[i].description, allTools[i].description);
-    assert.deepEqual(LIFE_DESCRIBE.tools[i].parameters, allTools[i].parameters);
-    assert.deepEqual(LIFE_DESCRIBE.tools[i].tags, [...allTools[i].tags]);
+    assert.equal(coreDescribeTools[i].name, allTools[i].name);
+    assert.equal(coreDescribeTools[i].description, allTools[i].description);
+    assert.deepEqual(coreDescribeTools[i].parameters, allTools[i].parameters);
+    assert.deepEqual(coreDescribeTools[i].tags, [...allTools[i].tags]);
   }
   const payload = JSON.stringify(tools.map((x) => ({ name: x.name, description: x.description, parameters: x.parameters })));
   assert.ok(payload.length <= 15_500, `toolsPayload 字符数超标：${payload.length}`);

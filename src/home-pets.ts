@@ -1,0 +1,577 @@
+/**
+ * 二期大 DLC 模块一：居家宠物（独立于农牧场，最多 2 只，零死亡零弃养）。
+ *
+ * 硬规则：
+ *   - 领养、日粮、玩具与托管费全部强制 `own_only`（只扣 ownCash，绝不动 allowanceCash）；
+ *   - 互动只温和调节 moodFacets.cozy / fatigue 与亲密度（0–100），绝不直接修改 vitals.energy；
+ *   - 按趟持久化 `boarding`：同一 tripKey 下累计 chargedDays 严格 <= 7，
+ *     在途 clockStale 期间不误判归家、不误退托管、仍拦居家互动；
+ *   - 关闭 DLC 时暂停计时，重开时重置 lastSettledAtMs，不追扣关闭期间费用。
+ */
+import { debitWallet, round2, syncCashMirror } from './wallet.ts';
+import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.ts';
+import {
+  defaultDlcCompanionState,
+  type DlcCompanionPetsState,
+  type DlcCompanionState,
+  type PetBoardingState,
+  type PetRecord,
+} from './dlc-companion.ts';
+import type { LifeState } from './state.ts';
+
+export type PetBreedId = 'pet_orange_cat' | 'pet_local_dog' | 'pet_hamster' | 'pet_budgie';
+
+export interface PetBreedDef {
+  id: PetBreedId;
+  label: string;
+  shortId: string;
+  adoptPrice: number;
+  dailyFood: number;
+  traits: string[];
+  note: string;
+}
+
+export const PET_BREEDS: Record<PetBreedId, PetBreedDef> = {
+  pet_orange_cat: {
+    id: 'pet_orange_cat',
+    label: '橘猫',
+    shortId: 'orange_cat',
+    adoptPrice: 180,
+    dailyFood: 8,
+    traits: ['cozy'],
+    note: '爱晒太阳的黏人橘猫，抱着就暖呼呼。',
+  },
+  pet_local_dog: {
+    id: 'pet_local_dog',
+    label: '中华田园犬',
+    shortId: 'local_dog',
+    adoptPrice: 200,
+    dailyFood: 10,
+    traits: ['cozy', 'pride'],
+    note: '忠诚机灵的看家小土狗，出门遛弯尾巴摇成风车。',
+  },
+  pet_hamster: {
+    id: 'pet_hamster',
+    label: '布丁仓鼠',
+    shortId: 'hamster',
+    adoptPrice: 60,
+    dailyFood: 3,
+    traits: ['cozy', 'focus'],
+    note: '小小的布丁仓鼠，看它塞满腮帮子最解压。',
+  },
+  pet_budgie: {
+    id: 'pet_budgie',
+    label: '虎皮鹦鹉',
+    shortId: 'budgie',
+    adoptPrice: 90,
+    dailyFood: 4,
+    traits: ['cozy'],
+    note: '爱叽叽喳喳的虎皮鹦鹉，清晨会对着窗边哼小调。',
+  },
+};
+
+export const PET_BREED_IDS = Object.keys(PET_BREEDS) as PetBreedId[];
+export const PET_MAX_COUNT = 2;
+export const PET_BOARDING_MAX_DAYS = 7;
+export const PET_BOARDING_DAILY_MULT = 1.2;
+export const PET_OFFLINE_MIN_AWAY_MS = 24 * 3_600_000;
+
+export interface PetToyDef {
+  id: string;
+  name: string;
+  price: number;
+}
+
+export const PET_TOYS: Record<string, PetToyDef> = {
+  toy_ball: { id: 'toy_ball', name: '毛线球', price: 25 },
+  toy_catnip: { id: 'toy_catnip', name: '猫薄荷抱枕', price: 30 },
+  toy_chew: { id: 'toy_chew', name: '磨牙棒', price: 20 },
+  toy_mirror: { id: 'toy_mirror', name: '小镜子铃铛', price: 15 },
+};
+
+const TOY_ALIASES: Record<string, string> = {
+  ball: 'toy_ball',
+  '毛线球': 'toy_ball',
+  catnip: 'toy_catnip',
+  '猫薄荷': 'toy_catnip',
+  '猫薄荷抱枕': 'toy_catnip',
+  chew: 'toy_chew',
+  '磨牙棒': 'toy_chew',
+  mirror: 'toy_mirror',
+  '小镜子': 'toy_mirror',
+  '小镜子铃铛': 'toy_mirror',
+};
+
+const BREED_ALIASES: Record<string, PetBreedId> = {
+  orange_cat: 'pet_orange_cat',
+  cat: 'pet_orange_cat',
+  '橘猫': 'pet_orange_cat',
+  local_dog: 'pet_local_dog',
+  dog: 'pet_local_dog',
+  '中华田园犬': 'pet_local_dog',
+  '田园犬': 'pet_local_dog',
+  hamster: 'pet_hamster',
+  '布丁仓鼠': 'pet_hamster',
+  '仓鼠': 'pet_hamster',
+  budgie: 'pet_budgie',
+  parrot: 'pet_budgie',
+  '虎皮鹦鹉': 'pet_budgie',
+  '鹦鹉': 'pet_budgie',
+};
+
+export function resolvePetBreed(raw: unknown): PetBreedDef | null {
+  const key = String(raw ?? '').trim().toLowerCase();
+  if (!key) return null;
+  if (key in PET_BREEDS) return PET_BREEDS[key as PetBreedId];
+  const alias = BREED_ALIASES[key] || BREED_ALIASES[String(raw ?? '').trim()];
+  return alias ? PET_BREEDS[alias] : null;
+}
+
+export function resolvePetToy(raw: unknown): PetToyDef | null {
+  const key = String(raw ?? '').trim();
+  if (!key) return PET_TOYS.toy_ball;
+  if (key in PET_TOYS) return PET_TOYS[key];
+  const lower = key.toLowerCase();
+  if (lower in PET_TOYS) return PET_TOYS[lower];
+  const alias = TOY_ALIASES[lower] || TOY_ALIASES[key];
+  return alias ? PET_TOYS[alias] : null;
+}
+
+function localDayKey(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function ensureCompanionState(state: LifeState): DlcCompanionState {
+  if (!state.dlcCompanion || typeof state.dlcCompanion !== 'object') {
+    state.dlcCompanion = defaultDlcCompanionState();
+  }
+  if (!state.dlcCompanion.pets || typeof state.dlcCompanion.pets !== 'object') {
+    state.dlcCompanion.pets = { owned: [], boarding: null, pushLog: {} };
+  }
+  if (!Array.isArray(state.dlcCompanion.pets.owned)) state.dlcCompanion.pets.owned = [];
+  if (!state.dlcCompanion.pets.pushLog) state.dlcCompanion.pets.pushLog = {};
+  return state.dlcCompanion;
+}
+
+export function getPetsState(state: LifeState): DlcCompanionPetsState {
+  return ensureCompanionState(state).pets;
+}
+
+export function isPetStrictHome(journey?: { installed?: boolean; clockStale?: boolean; phase?: string } | null): boolean {
+  if (!journey || !journey.installed) return true;
+  return !journey.clockStale && journey.phase === 'home';
+}
+
+export function isPetBoardingActive(state: LifeState): boolean {
+  return Boolean(state.dlcCompanion?.pets?.boarding?.active);
+}
+
+export function petInteractionBlockReason(
+  state: LifeState,
+  strictHome: boolean,
+): string | null {
+  if (isPetBoardingActive(state)) {
+    return '宠物正在托管中，此刻不在严格居家，先等归家后再互动。';
+  }
+  if (!strictHome) {
+    return '此刻不在严格居家（在途/外地旅居/时钟断更），先等回到主城家里再互动。';
+  }
+  return null;
+}
+
+function bumpPetMood(state: LifeState, delta: { cozy?: number; fatigue?: number }): void {
+  const facets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), delta);
+  state.moodFacets = facets;
+  state.mood = computeTotalMood(facets);
+}
+
+function findPet(state: LifeState, rawPetId?: unknown): PetRecord | null {
+  const pets = getPetsState(state).owned;
+  const key = String(rawPetId ?? '').trim();
+  if (key) {
+    const hit = pets.find((p) => p.id === key || p.name === key);
+    return hit ?? null;
+  }
+  return pets.length === 1 ? pets[0] : null;
+}
+
+function nextPetId(pets: PetRecord[]): string {
+  let n = 1;
+  const used = new Set(pets.map((p) => p.id));
+  while (used.has(`pet_${n}`)) n += 1;
+  return `pet_${n}`;
+}
+
+export interface PetActionResult {
+  ok: boolean;
+  reason?: string;
+  code?: string;
+  pet?: PetRecord;
+  paid?: number;
+  breed?: PetBreedDef;
+  toy?: PetToyDef;
+}
+
+export function adoptPet(
+  state: LifeState,
+  input: { breed?: unknown; name?: unknown },
+  now: Date,
+  opts?: { strictHome?: boolean },
+): PetActionResult {
+  const strictHome = opts?.strictHome !== false;
+  const blocked = petInteractionBlockReason(state, strictHome);
+  if (blocked) return { ok: false, reason: blocked, code: 'PET_BLOCKED' };
+  const pets = getPetsState(state);
+  if (pets.owned.length >= PET_MAX_COUNT) {
+    return { ok: false, reason: `最多只能养 ${PET_MAX_COUNT} 只居家宠物。`, code: 'PET_LIMIT' };
+  }
+  const breed = resolvePetBreed(input?.breed);
+  if (!breed) {
+    return { ok: false, reason: '认不出这个宠物品种，可选：橘猫 / 中华田园犬 / 布丁仓鼠 / 虎皮鹦鹉。', code: 'INVALID_BREED' };
+  }
+  const deb = debitWallet(state, { amount: breed.adoptPrice, scope: 'own_only' });
+  if (!deb.ok) {
+    return {
+      ok: false,
+      reason: `自有资金不足（领养${breed.label}需要 ${breed.adoptPrice} 元，零花钱不能动用）。`,
+      code: deb.code || 'INSUFFICIENT_OWN_CASH',
+    };
+  }
+  const rawName = String(input?.name ?? '').trim().slice(0, 40);
+  const name = rawName || breed.label;
+  const id = nextPetId(pets.owned);
+  const pet: PetRecord = {
+    id,
+    breed: breed.id,
+    name,
+    adoptedAtMs: now.getTime(),
+    intimacy: 10,
+    toys: [],
+  };
+  pets.owned.push(pet);
+  bumpPetMood(state, { cozy: 2 });
+  return { ok: true, pet, paid: breed.adoptPrice, breed };
+}
+
+export function renamePet(
+  state: LifeState,
+  input: { petId?: unknown; name?: unknown },
+  _now: Date,
+  _opts?: { strictHome?: boolean },
+): PetActionResult {
+  const pet = findPet(state, input?.petId);
+  if (!pet) return { ok: false, reason: '没找到这只宠物（可用 status 查看编号）。', code: 'PET_NOT_FOUND' };
+  const name = String(input?.name ?? '').trim().slice(0, 40);
+  if (!name) return { ok: false, reason: '新名字不能为空。', code: 'INVALID_NAME' };
+  pet.name = name;
+  return { ok: true, pet };
+}
+
+export function feedPet(
+  state: LifeState,
+  input: { petId?: unknown },
+  now: Date,
+  opts?: { strictHome?: boolean },
+): PetActionResult {
+  const strictHome = opts?.strictHome !== false;
+  const blocked = petInteractionBlockReason(state, strictHome);
+  if (blocked) return { ok: false, reason: blocked, code: 'PET_BLOCKED' };
+  const pet = findPet(state, input?.petId);
+  if (!pet) return { ok: false, reason: '没找到这只宠物（可用 status 查看编号）。', code: 'PET_NOT_FOUND' };
+  const breed = PET_BREEDS[pet.breed as PetBreedId];
+  if (!breed) return { ok: false, reason: '宠物品种配置缺失。', code: 'INVALID_BREED' };
+  const cost = breed.dailyFood;
+  const deb = debitWallet(state, { amount: cost, scope: 'own_only' });
+  if (!deb.ok) {
+    return {
+      ok: false,
+      reason: `自有资金不足（${pet.name}的日粮需要 ${cost} 元，零花钱不能动用）。`,
+      code: deb.code || 'INSUFFICIENT_OWN_CASH',
+    };
+  }
+  const day = localDayKey(now.getTime());
+  pet.lastFedAtMs = now.getTime();
+  pet.fedDays = [...new Set([...(pet.fedDays ?? []), day])].slice(-30);
+  pet.intimacy = Math.min(100, Math.round((pet.intimacy + 3) * 100) / 100);
+  bumpPetMood(state, { cozy: 4, fatigue: -2 });
+  return { ok: true, pet, paid: cost, breed };
+}
+
+export function petCompanion(
+  state: LifeState,
+  input: { petId?: unknown },
+  now: Date,
+  opts?: { strictHome?: boolean },
+): PetActionResult {
+  const strictHome = opts?.strictHome !== false;
+  const blocked = petInteractionBlockReason(state, strictHome);
+  if (blocked) return { ok: false, reason: blocked, code: 'PET_BLOCKED' };
+  const pet = findPet(state, input?.petId);
+  if (!pet) return { ok: false, reason: '没找到这只宠物（可用 status 查看编号）。', code: 'PET_NOT_FOUND' };
+  pet.lastPetAtMs = now.getTime();
+  pet.intimacy = Math.min(100, Math.round((pet.intimacy + 6) * 100) / 100);
+  bumpPetMood(state, { cozy: 6, fatigue: -3 });
+  return { ok: true, pet };
+}
+
+export function buyPetToy(
+  state: LifeState,
+  input: { petId?: unknown; toy?: unknown },
+  now: Date,
+  opts?: { strictHome?: boolean },
+): PetActionResult {
+  const strictHome = opts?.strictHome !== false;
+  const blocked = petInteractionBlockReason(state, strictHome);
+  if (blocked) return { ok: false, reason: blocked, code: 'PET_BLOCKED' };
+  const pet = findPet(state, input?.petId);
+  if (!pet) return { ok: false, reason: '没找到这只宠物（可用 status 查看编号）。', code: 'PET_NOT_FOUND' };
+  const toy = resolvePetToy(input?.toy);
+  if (!toy) return { ok: false, reason: '没有这种玩具，可选：毛线球 / 猫薄荷抱枕 / 磨牙棒 / 小镜子铃铛。', code: 'INVALID_TOY' };
+  const deb = debitWallet(state, { amount: toy.price, scope: 'own_only' });
+  if (!deb.ok) {
+    return {
+      ok: false,
+      reason: `自有资金不足（${toy.name}需要 ${toy.price} 元，零花钱不能动用）。`,
+      code: deb.code || 'INSUFFICIENT_OWN_CASH',
+    };
+  }
+  pet.toys = [...new Set([...(pet.toys ?? []), toy.id])];
+  pet.intimacy = Math.min(100, Math.round((pet.intimacy + 2) * 100) / 100);
+  bumpPetMood(state, { cozy: 3, fatigue: -1 });
+  return { ok: true, pet, paid: toy.price, toy };
+}
+
+export interface PetSettlementEvent {
+  petId: string;
+  day: string;
+  slot: string;
+  text: string;
+  trigger: 'piggyback' | 'debounce';
+}
+
+export interface PetSettlementResult {
+  changed: boolean;
+  events: PetSettlementEvent[];
+  enteredTrip: boolean;
+  returnedHome: boolean;
+  offlineReturned: boolean;
+  daysSettled: number;
+  paidTotal: number;
+  freeDays: number;
+}
+
+function settleBoardingDays(
+  state: LifeState,
+  pets: DlcCompanionPetsState,
+  b: PetBoardingState,
+  nowMs: number,
+): { daysSettled: number; paidTotal: number; freeDays: number } {
+  if (!b.active || b.mode !== 'travel') return { daysSettled: 0, paidTotal: 0, freeDays: 0 };
+  if (!(b.lastSettledAtMs > 0)) b.lastSettledAtMs = nowMs;
+  const elapsedDays = Math.floor((nowMs - b.lastSettledAtMs) / 86_400_000);
+  if (elapsedDays <= 0) return { daysSettled: 0, paidTotal: 0, freeDays: 0 };
+  const remainingCap = Math.max(0, PET_BOARDING_MAX_DAYS - b.chargedDays);
+  const days = Math.min(elapsedDays, remainingCap);
+  if (days <= 0) {
+    // 已到 7 天封顶：推进结算锚点，避免以后重复计算。
+    b.lastSettledAtMs = nowMs;
+    return { daysSettled: 0, paidTotal: 0, freeDays: elapsedDays };
+  }
+  let paidTotal = 0;
+  let freeDays = 0;
+  for (let d = 0; d < days; d += 1) {
+    for (const pet of pets.owned) {
+      const breed = PET_BREEDS[pet.breed as PetBreedId];
+      if (!breed) continue;
+      const cost = Math.round(breed.dailyFood * PET_BOARDING_DAILY_MULT);
+      const own = Math.max(0, round2(state.money.ownCash ?? 0));
+      if (own >= cost) {
+        const deb = debitWallet(state, { amount: cost, scope: 'own_only' });
+        if (deb.ok) {
+          paidTotal = round2(paidTotal + cost);
+          continue;
+        }
+      }
+      freeDays += 1;
+    }
+    b.chargedDays = Math.min(PET_BOARDING_MAX_DAYS, b.chargedDays + 1);
+  }
+  if (b.chargedDays >= PET_BOARDING_MAX_DAYS || days < elapsedDays) {
+    b.lastSettledAtMs = nowMs;
+  } else {
+    b.lastSettledAtMs += days * 86_400_000;
+  }
+  return { daysSettled: days, paidTotal, freeDays };
+}
+
+export function settlePetBoarding(
+  state: LifeState,
+  now: Date,
+  journey?: { installed?: boolean; clockStale?: boolean; phase?: string; tripId?: string; departedAt?: string } | null,
+  opts?: { enabled?: boolean; awayMs?: number },
+): PetSettlementResult {
+  const res: PetSettlementResult = {
+    changed: false,
+    events: [],
+    enteredTrip: false,
+    returnedHome: false,
+    offlineReturned: false,
+    daysSettled: 0,
+    paidTotal: 0,
+    freeDays: 0,
+  };
+  if (opts?.enabled === false) return res;
+  const companion = ensureCompanionState(state);
+  const pets = companion.pets;
+  if (!pets.owned.length) return res;
+  const nowMs = now.getTime();
+  const j = journey ?? { installed: false };
+
+  const travelEligible = Boolean(
+    j.installed
+    && !j.clockStale
+    && (j.phase === 'traveling' || j.phase === 'staying'),
+  );
+  const homeConfirmed = !j.installed || (!j.clockStale && j.phase === 'home');
+  const existing = pets.boarding;
+
+  if (travelEligible) {
+    const tripKey = String(j.tripId || (j as { departedAt?: string }).departedAt || 'trip').trim() || 'trip';
+    let b = existing;
+    const sameActiveTrip = Boolean(b && b.active && b.mode === 'travel' && b.tripKey === tripKey);
+    if (!sameActiveTrip) {
+      b = {
+        active: true,
+        tripKey,
+        startedAtMs: nowMs,
+        chargedDays: 0,
+        lastSettledAtMs: nowMs,
+        mode: 'travel',
+      };
+      pets.boarding = b;
+      res.changed = true;
+      res.enteredTrip = true;
+    }
+    const settled = settleBoardingDays(state, pets, b!, nowMs);
+    if (settled.daysSettled > 0 || settled.freeDays > 0) {
+      res.changed = true;
+      res.daysSettled = settled.daysSettled;
+      res.paidTotal = settled.paidTotal;
+      res.freeDays = settled.freeDays;
+      const day = localDayKey(nowMs);
+      for (const pet of pets.owned) {
+        res.events.push({
+          petId: pet.id,
+          day,
+          slot: 'boarding',
+          text: `托管近况（${j.phase === 'staying' ? '外地旅居' : '在途'}）：${pet.name}已连续托管 ${b!.chargedDays}/${PET_BOARDING_MAX_DAYS} 天，本次补扣 ${settled.paidTotal} 元（余额不足部分由邻里免费互助兜底，不扣零花钱）。`,
+          trigger: 'debounce',
+        });
+      }
+    }
+    return res;
+  }
+
+  if (existing && existing.active && existing.mode === 'travel') {
+    if (homeConfirmed) {
+      const settled = settleBoardingDays(state, pets, existing, nowMs);
+      existing.active = false;
+      existing.lastSettledAtMs = nowMs;
+      res.changed = true;
+      res.returnedHome = true;
+      res.daysSettled = settled.daysSettled;
+      res.paidTotal = settled.paidTotal;
+      res.freeDays = settled.freeDays;
+      const day = localDayKey(nowMs);
+      for (const pet of pets.owned) {
+        res.events.push({
+          petId: pet.id,
+          day,
+          slot: 'return',
+          text: `托管归家：${pet.name}平安回到身边（本趟累计托管 ${existing.chargedDays}/${PET_BOARDING_MAX_DAYS} 天，累计补扣 ${settled.paidTotal} 元）。`,
+          trigger: 'piggyback',
+        });
+      }
+    } else {
+      // clockStale 或定位不明：绝不清零 chargedDays、不结束托管，继续按趟累计直到封顶。
+      const settled = settleBoardingDays(state, pets, existing, nowMs);
+      if (settled.daysSettled > 0 || settled.freeDays > 0) {
+        res.changed = true;
+        res.daysSettled = settled.daysSettled;
+        res.paidTotal = settled.paidTotal;
+        res.freeDays = settled.freeDays;
+      }
+    }
+    return res;
+  }
+
+  // 非在途长离线（>24h）：直接走邻里免费互助，扣 ¥0；回归时生成 1 条托管近况观察。
+  const awayMs = Number(opts?.awayMs ?? 0);
+  if (awayMs >= PET_OFFLINE_MIN_AWAY_MS && pets.owned.length > 0) {
+    const startMs = nowMs - awayMs;
+    const tripKey = `offline:${localDayKey(startMs)}`;
+    const alreadyObserved = existing && existing.mode === 'offline' && existing.tripKey === tripKey && existing.lastSettledAtMs === nowMs;
+    if (!alreadyObserved) {
+      pets.boarding = {
+        active: false,
+        tripKey,
+        startedAtMs: startMs,
+        chargedDays: 0,
+        lastSettledAtMs: nowMs,
+        mode: 'offline',
+      };
+      res.changed = true;
+      res.offlineReturned = true;
+      const first = pets.owned[0]!;
+      res.events.push({
+        petId: first.id,
+        day: localDayKey(nowMs),
+        slot: 'offline',
+        text: `托管近况：离家超过 24 小时期间，${pets.owned.map((p) => p.name).join('、')} 由邻里免费互助照看（扣 ¥0），平安等到了归家。`,
+        trigger: 'debounce',
+      });
+    }
+  }
+  return res;
+}
+
+export function resumePetTracking(state: LifeState, now: Date): boolean {
+  const b = state.dlcCompanion?.pets?.boarding;
+  if (!b) return false;
+  b.lastSettledAtMs = now.getTime();
+  return true;
+}
+
+export function petDailyFoodCost(pet: PetRecord): number {
+  const breed = PET_BREEDS[pet.breed as PetBreedId];
+  return breed ? Math.round(breed.dailyFood * PET_BOARDING_DAILY_MULT) : 0;
+}
+
+export function formatPetStatus(state: LifeState): string {
+  const pets = state.dlcCompanion?.pets;
+  const owned = pets?.owned ?? [];
+  const lines: string[] = [];
+  if (!owned.length) {
+    lines.push('还没有领养居家宠物（可领养：橘猫 ¥180 / 中华田园犬 ¥200 / 布丁仓鼠 ¥60 / 虎皮鹦鹉 ¥90）。');
+  } else {
+    lines.push(`居家宠物（${owned.length}/${PET_MAX_COUNT} 只）：`);
+    for (const p of owned) {
+      const breed = PET_BREEDS[p.breed as PetBreedId];
+      const toys = (p.toys ?? []).map((id) => PET_TOYS[id]?.name || id).join('、') || '暂无玩具';
+      lines.push(
+        `- ${p.name}（${p.id} · ${breed?.label || p.breed}）亲密度 ${p.intimacy}/100 · 日粮 ${breed?.dailyFood ?? 0} 元 · 玩具：${toys}`,
+      );
+    }
+  }
+  const b = pets?.boarding;
+  if (b) {
+    lines.push(
+      `托管：${b.active ? '进行中' : '未进行'} · 模式 ${b.mode === 'travel' ? '在外托管' : '邻里免费互助'} · 本趟已计 ${b.chargedDays}/${PET_BOARDING_MAX_DAYS} 天${b.active ? ` · 行程 ${b.tripKey}` : ''}。`,
+    );
+  } else {
+    lines.push('托管：当前未托管（严格居家可互动喂食/抚摸/买玩具）。');
+  }
+  return lines.join('\n');
+}

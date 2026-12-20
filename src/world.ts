@@ -118,8 +118,16 @@ import {
 } from './bridge.ts';
 import {
   creditWallet, debitWallet, formatWalletBrief, reconcileExternalCashMutation, resolveStayRefundSplit, resolveWalletRefund, round2, souvenirTripAllowanceRemaining,
+  buildNightShares, planBoundRefund,
   type WalletAccount,
 } from './wallet.ts';
+import {
+  PET_BREEDS, PET_MAX_COUNT, PET_BOARDING_MAX_DAYS, PET_TOYS,
+  adoptPet, renamePet, feedPet, petCompanion, buyPetToy,
+  settlePetBoarding, resumePetTracking, formatPetStatus, isPetStrictHome,
+  type PetSettlementEvent,
+} from './home-pets.ts';
+import { listArtifacts, readArtifact } from './artifacts.ts';
 import {
   appendLedgerV2, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange,
   appendWhaleLedger, readWhaleLedger, summarizeWhaleLedger,
@@ -3513,6 +3521,7 @@ export class LifeWorld implements World {
   async start(host: WorldHost): Promise<void> {
     this.host = host;
     this.log = host.log;
+    if (this.lastCompanionEnabled === null) this.lastCompanionEnabled = Boolean(this.cfg.dlcCompanionEnabled);
     if (this.identityMigrationWarn) {
       this.log?.warn(this.identityMigrationWarn);
       this.identityMigrationWarn = '';
@@ -4008,6 +4017,11 @@ export class LifeWorld implements World {
       }
     }
     const tickWsCat = this.getWorkshopCatalog();
+    const preUpdatedMsTick = Date.parse(this.state.updatedAt);
+    const petAwayMs = Math.max(
+      this.pendingAwayMs,
+      Number.isFinite(preUpdatedMsTick) ? Math.max(0, now.getTime() - preUpdatedMsTick) : 0,
+    );
     const r = advance(this.state, now, {
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
@@ -4039,6 +4053,13 @@ export class LifeWorld implements World {
      */
     const spentSettled = this.settleSpendRequests(now);
     if (spentSettled) this.stateSaveDirty = true;
+    if (this.cfg.dlcCompanionEnabled) {
+      const petSyncChanged = await this.syncCompanionAt(now, petAwayMs);
+      if (generation !== this.stateGeneration) return;
+      if (petSyncChanged) this.stateSaveDirty = true;
+    } else {
+      this.lastCompanionEnabled = false;
+    }
     void this.maybeAutoSouvenirGiftPhoto(now).catch((e) => {
       this.log?.warn(`模拟鱼生：自动赠礼合照调度失败 ${(e as Error).message}`);
     });
@@ -5188,6 +5209,11 @@ export class LifeWorld implements World {
     this.journey = readJourney(this.opts.dataDir, now);
     this.tickOfflineConsignmentNpc(now);
     const preWsCat = this.getWorkshopCatalog();
+    const preUpdatedMsTool = Date.parse(this.state.updatedAt);
+    const petAwayMs = Math.max(
+      this.pendingAwayMs,
+      Number.isFinite(preUpdatedMsTool) ? Math.max(0, now.getTime() - preUpdatedMsTool) : 0,
+    );
     const r = advance(this.state, now, {
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
@@ -5214,6 +5240,13 @@ export class LifeWorld implements World {
     this.applyRuntimeWorkshopCityFallback(preWsCat, now);
     const spentSettled = this.settleSpendRequests(now);
     if (spentSettled) this.stateSaveDirty = true;
+    if (this.cfg.dlcCompanionEnabled) {
+      const petSyncChanged = await this.syncCompanionAt(now, petAwayMs);
+      if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
+      if (petSyncChanged) this.stateSaveDirty = true;
+    } else {
+      this.lastCompanionEnabled = false;
+    }
     if (r.hours <= 0) {
       const hasRetriable = !this.stateCleared && (
         (this.state.pendingNotices?.length ?? 0) > 0
@@ -7111,6 +7144,23 @@ export class LifeWorld implements World {
 
     this.state.pendingPayments = this.state.pendingPayments ?? {};
     this.state.tripSouvenirAllowanceUsed = this.state.tripSouvenirAllowanceUsed ?? {};
+    const ledgerFile = join(this.opts.dataDir, 'life-ledger.jsonl');
+    const snapshotLedger = () => {
+      try { return existsSync(ledgerFile) ? readFileSync(ledgerFile) : null; } catch { return null; }
+    };
+    const restoreLedger = (prev: any) => {
+      try {
+        if (prev === null) {
+          if (existsSync(ledgerFile)) unlinkSync(ledgerFile);
+        } else {
+          writeFileSync(ledgerFile, prev);
+        }
+      } catch { /* 回滚尽力而为，内存已先恢复 */ }
+    };
+    const appendLedgerOnce = (entry: Parameters<typeof appendLedgerV2>[1]) => appendLedgerV2(this.opts.dataDir, entry);
+    const addUniqueKey = (list: string[] | undefined, key: string): string[] =>
+      Array.from(new Set([...(list ?? []), key].filter(Boolean)));
+
     for (const req of pending) {
       if (req.invalid) {
         allSettled.push({ id: req.id, status: 'rejected' });
@@ -7124,21 +7174,35 @@ export class LifeWorld implements World {
       }
 
       if (req.kind === 'travel_refund') {
-        let split: ReturnType<typeof resolveWalletRefund> | ReturnType<typeof resolveStayRefundSplit> | null = null;
-        if (Array.isArray(req.paymentRefs) && req.paymentRefs.length > 0) {
-          split = resolveStayRefundSplit({ paymentRefs: req.paymentRefs, refundAmount: req.amount });
-        } else if (req.refPendingId && this.state.pendingPayments[req.refPendingId]) {
-          const ref = this.state.pendingPayments[req.refPendingId];
-          split = resolveWalletRefund({
-            origOwnPaid: ref.ownPaid,
-            origAllowancePaid: ref.allowancePaid,
-            refundAmount: req.amount,
+        const bizKey = req.refundKey || req.id;
+        const dupRefundKey = (this.state.processedRefundKeys ?? []).includes(bizKey)
+          || Object.values(this.state.pendingPayments).some((rec) => Array.isArray(rec.refundKeys) && rec.refundKeys.includes(bizKey));
+        if (dupRefundKey) {
+          allSettled.push({ id: req.id, status: 'rejected' });
+          archivePendingFailed(this.opts.dataDir, req.file, 'DUPLICATE_REFUND_KEY', {
+            refundKey: bizKey,
+            ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
           });
+          this.enqueueNotice({
+            id: `spend-fail-${req.id}`,
+            type: 'life.low',
+            text: `旅途退费票据（${req.note || req.id}）的业务键 ${bizKey} 已处理过，本次拒退且不重复入账。`,
+            trigger: 'flush',
+          });
+          anyChanged = true;
+          continue;
         }
-        if (!split || !split.ok) {
-          const reason = !split ? 'MISSING_REF_PAYMENT' : (split.reason || 'REFUND_REJECTED');
+        const plan = planBoundRefund({
+          paymentRefs: req.paymentRefs,
+          refPendingId: req.refPendingId,
+          pendingPayments: this.state.pendingPayments,
+          refundAmount: req.amount,
+        });
+        if (!plan.ok) {
+          const reason = plan.errorCode || 'REFUND_REJECTED';
           allSettled.push({ id: req.id, status: 'rejected' });
           archivePendingFailed(this.opts.dataDir, req.file, reason, {
+            detail: plan.reason || reason,
             ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
           });
           this.enqueueNotice({
@@ -7150,36 +7214,97 @@ export class LifeWorld implements World {
           anyChanged = true;
           continue;
         }
-        if (split.ownBack > 0) creditWallet(this.state, split.ownBack, 'own', { countAsEarned: false });
-        if (split.allowBack > 0) creditWallet(this.state, split.allowBack, 'allowance', { countAsEarned: false });
-        this.state.money.spent = Math.max(0, round2((this.state.money.spent ?? 0) - req.amount));
-        const acc = split.ownBack > 0 && split.allowBack > 0 ? 'mixed' : split.allowBack > 0 ? 'allowance' : 'own';
-        appendLedgerV2(this.opts.dataDir, {
-          id: `pending-refund-${req.id}`,
-          ts: now.toISOString(),
-          kind: 'income',
-          amount: req.amount,
-          source: req.source,
-          payee: req.payee || '旅途退费',
-          note: req.note || '行程退费原路退回',
-          account: acc,
-          ownDelta: split.ownBack,
-          allowanceDelta: split.allowBack,
-          pendingId: req.id,
-          ...(req.refPendingId ? { refPendingId: req.refPendingId } : {}),
-          ...(req.refundId ? { refundId: req.refundId } : {}),
-          ...(req.tripId ? { tripId: req.tripId } : {}),
-          category: 'travel_basic',
-          purpose: 'travel_refund',
-        });
-        this.state.spendApplied.push(req.id);
-        if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
-        anyChanged = true;
-        allSettled.push({ id: req.id, status: 'applied' });
-        archivePendingRequest(this.opts.dataDir, req.file);
+        const stateBefore = structuredClone(this.state);
+        const ledgerBefore = snapshotLedger();
+        try {
+          if (plan.ownBack > 0) creditWallet(this.state, plan.ownBack, 'own', { countAsEarned: false });
+          if (plan.allowBack > 0) creditWallet(this.state, plan.allowBack, 'allowance', { countAsEarned: false });
+          const actualRefund = round2(plan.ownBack + plan.allowBack);
+          this.state.money.spent = Math.max(0, round2((this.state.money.spent ?? 0) - actualRefund));
+          for (const up of plan.updates) {
+            const rec = this.state.pendingPayments[up.id];
+            if (!rec) throw new Error(`local pending record missing during refund: ${up.id}`);
+            rec.ownRefunded = round2((Number(rec.ownRefunded) || 0) + up.ownRefundedAdd);
+            rec.allowanceRefunded = round2((Number(rec.allowanceRefunded) || 0) + up.allowanceRefundedAdd);
+            rec.totalRefunded = round2((Number(rec.totalRefunded) || 0) + up.ownRefundedAdd + up.allowanceRefundedAdd);
+            rec.refundKeys = addUniqueKey(rec.refundKeys, bizKey);
+            if (rec.nightShares) {
+              if (up.dateKey) {
+                const sh = rec.nightShares[up.dateKey];
+                if (sh) {
+                  sh.ownRefunded = round2((Number(sh.ownRefunded) || 0) + up.ownRefundedAdd);
+                  sh.allowanceRefunded = round2((Number(sh.allowanceRefunded) || 0) + up.allowanceRefundedAdd);
+                }
+              } else {
+                let ownLeftC = Math.round(up.ownRefundedAdd * 100);
+                let allowLeftC = Math.round(up.allowanceRefundedAdd * 100);
+                for (const sh of Object.values(rec.nightShares)) {
+                  const shOwnRemC = Math.max(0, Math.round(((Number(sh.ownPaid) || 0) - (Number(sh.ownRefunded) || 0)) * 100));
+                  const shAllowRemC = Math.max(0, Math.round(((Number(sh.allowancePaid) || 0) - (Number(sh.allowanceRefunded) || 0)) * 100));
+                  const takeOwnC = Math.min(shOwnRemC, ownLeftC);
+                  const takeAllowC = Math.min(shAllowRemC, allowLeftC);
+                  if (takeOwnC > 0) { sh.ownRefunded = round2((Number(sh.ownRefunded) || 0) + takeOwnC / 100); ownLeftC -= takeOwnC; }
+                  if (takeAllowC > 0) { sh.allowanceRefunded = round2((Number(sh.allowanceRefunded) || 0) + takeAllowC / 100); allowLeftC -= takeAllowC; }
+                  if (ownLeftC <= 0 && allowLeftC <= 0) break;
+                }
+              }
+            }
+          }
+          this.state.processedRefundKeys = addUniqueKey(this.state.processedRefundKeys, bizKey);
+          const acc = plan.ownBack > 0 && plan.allowBack > 0 ? 'mixed' : plan.allowBack > 0 ? 'allowance' : 'own';
+          appendLedgerOnce({
+            id: `pending-refund-${req.id}`,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: actualRefund,
+            source: req.source,
+            payee: req.payee || '旅途退费',
+            note: req.note || '行程退费原路退回',
+            account: acc,
+            ownDelta: plan.ownBack,
+            allowanceDelta: plan.allowBack,
+            pendingId: req.id,
+            ...(req.refPendingId ? { refPendingId: req.refPendingId } : {}),
+            ...(req.refundId ? { refundId: req.refundId } : {}),
+            ...(req.tripId ? { tripId: req.tripId } : {}),
+            category: 'travel_basic',
+            purpose: 'travel_refund',
+          });
+          this.state.spendApplied.push(req.id);
+          if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
+          /* 严格先 store.save() 成功再写出回执并归档原票；失败则整笔回滚且不归档。 */
+          this.store.save(this.state);
+          anyChanged = true;
+          allSettled.push({ id: req.id, status: 'applied' });
+          archivePendingRequest(this.opts.dataDir, req.file);
+        } catch (e) {
+          this.state = stateBefore;
+          restoreLedger(ledgerBefore);
+          this.log?.warn(`模拟鱼生：旅途退费落盘失败，已回滚并保留原票待重放：${(e as Error)?.message ?? e}`);
+        }
         continue;
       }
 
+      if (req.compKey && (this.state.processedChargeKeys ?? []).includes(req.compKey)) {
+        allSettled.push({ id: req.id, status: 'rejected' });
+        archivePendingFailed(this.opts.dataDir, req.file, 'DUPLICATE_CHARGE_KEY', {
+          compKey: req.compKey,
+          ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
+        });
+        this.enqueueNotice({
+          id: `spend-fail-${req.id}`,
+          type: 'life.low',
+          text: `旅途补偿扣款票据（${req.note || req.id}）的业务键 ${req.compKey} 已扣过，本次拒扣不重复累加。`,
+          trigger: 'flush',
+        });
+        anyChanged = true;
+        continue;
+      }
+
+      const stateBeforeCharge = structuredClone(this.state);
+      const ledgerBeforeCharge = snapshotLedger();
+      let chargedMutated = false;
+      let initialChargeNotices: { noticeBoard?: unknown; pendingNoticesLen?: number } | null = null;
       if (req.amount > 0) {
         const inferredScope = req.scope === 'travel_souvenir_small' || req.kind === 'travel_souvenir_small'
           ? 'travel_souvenir_small'
@@ -7193,6 +7318,8 @@ export class LifeWorld implements World {
           unitPrice: req.unitPrice,
         });
         if (!deb.ok) {
+          this.state = stateBeforeCharge;
+          restoreLedger(ledgerBeforeCharge);
           allSettled.push({ id: req.id, status: 'rejected' });
           archivePendingFailed(this.opts.dataDir, req.file, deb.code || 'INSUFFICIENT_FUNDS', {
             shortfall: deb.shortfall,
@@ -7215,12 +7342,27 @@ export class LifeWorld implements World {
           anyChanged = true;
           continue;
         }
+        chargedMutated = true;
+        const ownPaid = Math.abs(deb.ownDelta);
+        const allowancePaid = Math.abs(deb.allowanceDelta);
+        const nightShares = req.nightDateKeys && req.nightDateKeys.length > 0
+          ? buildNightShares(ownPaid, allowancePaid, req.nightDateKeys)
+          : undefined;
         this.state.pendingPayments[req.id] = {
+          id: req.id,
+          kind: req.kind,
           scope: deb.effectiveScope,
-          ownPaid: Math.abs(deb.ownDelta),
-          allowancePaid: Math.abs(deb.allowanceDelta),
+          ownPaid,
+          allowancePaid,
+          ownRefunded: 0,
+          allowanceRefunded: 0,
+          totalRefunded: 0,
+          refundKeys: [],
+          ...(nightShares ? { nightShares } : {}),
+          ...(req.compKey ? { compKey: req.compKey } : {}),
           ...(req.tripId ? { tripId: req.tripId } : {}),
           ...(req.unitPrice !== undefined ? { unitPrice: req.unitPrice } : {}),
+          atMs: now.getTime(),
         };
         if (deb.nonResellable && (req.itemName || req.note)) {
           this.state.specialties = this.state.specialties ?? [];
@@ -7239,7 +7381,7 @@ export class LifeWorld implements World {
             ...(souvenirDef?.category === 'souvenir' && souvenirDef.stallCategory ? { stallCategory: souvenirDef.stallCategory } : {}),
           });
         }
-        appendLedgerV2(this.opts.dataDir, {
+        appendLedgerOnce({
           id: `pending-out-${req.id}`,
           ts: now.toISOString(),
           kind: 'expense',
@@ -7260,8 +7402,9 @@ export class LifeWorld implements World {
         });
       }
       if (req.earned > 0) {
+        chargedMutated = true;
         const cr = creditWallet(this.state, req.earned, 'own', { countAsEarned: true });
-        appendLedgerV2(this.opts.dataDir, {
+        appendLedgerOnce({
           id: `pending-in-${req.id}`,
           ts: now.toISOString(),
           kind: 'income',
@@ -7281,18 +7424,30 @@ export class LifeWorld implements World {
         });
       }
       if (req.worldHours > 0) {
+        chargedMutated = true;
         /* 打包折算：每世界小时只折轻微体力与饱腹，保底不扣成负数。 */
         const wh = Math.min(req.worldHours, 72);
         this.state.vitals.energy = Math.max(10, this.state.vitals.energy - wh * .35);
         this.state.vitals.food = Math.max(10, this.state.vitals.food - wh * .3);
       }
+      if (req.compKey) {
+        chargedMutated = true;
+        this.state.processedChargeKeys = addUniqueKey(this.state.processedChargeKeys, req.compKey);
+      }
       this.state.spendApplied.push(req.id);
       if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
+      try {
+        if (chargedMutated) this.store.save(this.state);
+      } catch (e) {
+        this.state = stateBeforeCharge;
+        restoreLedger(ledgerBeforeCharge);
+        this.log?.warn(`模拟鱼生：旅途票证落盘失败，已回滚并保留原票待重放：${(e as Error)?.message ?? e}`);
+        continue;
+      }
       anyChanged = true;
       allSettled.push({ id: req.id, status: 'applied' });
       archivePendingRequest(this.opts.dataDir, req.file);
     }
-
     if (anyChanged) {
       if (!Number.isFinite(Date.parse(this.state.updatedAt))) {
         this.state.updatedAt = now.toISOString();
@@ -8148,8 +8303,13 @@ export class LifeWorld implements World {
         this.toolPromptModules(),
         this.toolWorkshopCatalog(),
       ] : []),
+      this.toolPetManage(),
+      this.toolArtifactRead(),
     ];
-    return list.map((t) => ({
+    const activeList = this.cfg.dlcCompanionEnabled
+      ? list
+      : list.filter((t) => (t as ToolDef & { optionalDlc?: string }).optionalDlc !== 'companion_phase2');
+    return activeList.map((t) => ({
       ...t,
       handler: async (args) => {
         const buying = t.name === 'life_buy';
@@ -17217,6 +17377,271 @@ export class LifeWorld implements World {
     };
   }
 
+  private toolPetManage(): ToolDef {
+    return {
+      name: 'life_pet_manage',
+      description: '照看居家宠物（adopt/rename/feed/pet/buy_toy/status）；只花自有资金，互动不恢复精力。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['adopt', 'rename', 'feed', 'pet', 'buy_toy', 'status'], description: '操作类型' },
+          petId: { type: 'string', description: '宠物编号（互动/改名）' },
+          breed: { type: 'string', enum: ['pet_orange_cat', 'pet_local_dog', 'pet_hamster', 'pet_budgie'], description: '领养品种' },
+          name: { type: 'string', description: '宠物名字' },
+          toy: { type: 'string', enum: ['toy_ball', 'toy_catnip', 'toy_chew', 'toy_mirror'], description: '玩具编号' },
+        },
+      },
+      tags: ['write'],
+      optionalDlc: 'companion_phase2',
+      handler: async (args: any) => {
+        const now = this.now();
+        await this.settleBeforeTool(now);
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { text: '二期居家宠物模块未开启（请在「扩展 → 官方生态包」开启）。' };
+        }
+        const rawAction = String(args?.action ?? 'status').trim();
+        const action = rawAction === 'buy-toy' || rawAction === 'buyToy' ? 'buy_toy'
+          : rawAction === 'list' ? 'status'
+          : rawAction;
+        if (action === 'status') {
+          const text = formatPetStatus(this.state);
+          this.pushPetRealtime(this.state.dlcCompanion?.pets?.owned?.[0]?.id || 'pets', text, now);
+          return { text, pets: this.state.dlcCompanion?.pets ?? null };
+        }
+        const jNow = readJourney(this.opts.dataDir, now);
+        this.journey = jNow;
+        const strictHome = isPetStrictHome(jNow);
+        const petRef = args?.petId ?? args?.pet_id ?? args?.id ?? args?.pet;
+        const name = String(args?.name ?? args?.petName ?? '').trim();
+        let res;
+        if (action === 'adopt') {
+          res = adoptPet(this.state, {
+            breed: args?.breed ?? args?.breedId ?? args?.breed_id ?? args?.pet_breed ?? args?.petType
+              ?? args?.pet_type ?? args?.species ?? args?.type ?? args?.kind ?? args?.variety ?? args?.animal,
+            name,
+          }, now, { strictHome });
+        } else if (action === 'rename') {
+          res = renamePet(this.state, { petId: petRef, name }, now, { strictHome });
+        } else if (action === 'feed') {
+          res = feedPet(this.state, { petId: petRef }, now, { strictHome });
+        } else if (action === 'pet') {
+          res = petCompanion(this.state, { petId: petRef }, now, { strictHome });
+        } else if (action === 'buy_toy') {
+          res = buyPetToy(this.state, {
+            petId: petRef,
+            toy: args?.toy ?? args?.toyId ?? args?.toy_id ?? args?.toyName ?? args?.toy_name,
+          }, now, { strictHome });
+        } else {
+          return { text: '不支持的 action，可用 adopt / rename / feed / pet / buy_toy / status。' };
+        }
+        if (!res.ok || !res.pet) return { text: res.reason || '宠物操作没成功。' };
+        if (res.paid && res.paid > 0) {
+          appendLedgerV2(this.opts.dataDir, {
+            id: `pet-${action}-${res.pet.id}-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            ts: now.toISOString(),
+            kind: 'expense',
+            amount: res.paid,
+            source: 'life_pet',
+            payee: action === 'adopt' ? '宠物领养点' : action === 'buy_toy' ? '宠物玩具铺' : '宠物口粮铺',
+            note: action === 'adopt'
+              ? `领养${res.breed?.label || '居家宠物'}「${res.pet.name}」`
+              : action === 'buy_toy'
+                ? `给「${res.pet.name}」买${res.toy?.name || '玩具'}`
+                : `给「${res.pet.name}」买日粮`,
+            account: 'own',
+            ownDelta: -res.paid,
+            allowanceDelta: 0,
+            category: 'pet_market',
+            purpose: `pet_${action}`,
+          });
+        }
+        this.stateSaveDirty = true;
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        const eventText = action === 'adopt'
+          ? `领养了居家宠物「${res.pet.name}」（${res.breed?.label || res.pet.breed}），花掉自有资金 ${res.paid} 元。`
+          : action === 'buy_toy'
+            ? `给「${res.pet.name}」买了${res.toy?.name || '新玩具'}（${res.paid} 元），它凑过来玩得可开心。`
+            : action === 'feed'
+              ? `给「${res.pet.name}」添了日粮（${res.paid} 元），小家伙吃得很香。`
+              : action === 'pet'
+                ? `摸了摸「${res.pet.name}」，它舒服地眯起眼睛蹭过来。`
+                : `把宠物改名叫「${res.pet.name}」了。`;
+        await this.recordAndPushPetEvent(now, {
+          petId: res.pet.id,
+          day: localDateKey(now),
+          slot: action,
+          text: eventText,
+          trigger: action === 'adopt' ? 'piggyback' : 'debounce',
+        });
+        return {
+          text: eventText + `（亲密度 ${res.pet.intimacy}/100）。`,
+          pet: res.pet,
+          ...(res.paid ? { paid: res.paid } : {}),
+        };
+      },
+    };
+  }
+
+  private toolArtifactRead(): ToolDef {
+    return {
+      name: 'life_artifact_read',
+      description: '只读读取 {dataDir}/artifacts 文本作品正文。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['artifactId'],
+        properties: {
+          artifactId: { type: 'string', description: '作品编号' },
+        },
+      },
+      tags: ['read'],
+      optionalDlc: 'companion_phase2',
+      handler: async (args: any) => {
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { text: '二期扩展未开启，无法读取文本作品。', ok: false, errorCode: 'DLC_DISABLED' };
+        }
+        const id = String(args?.artifactId ?? args?.artifact_id ?? args?.id ?? '').trim();
+        const res = readArtifact(this.opts.dataDir, id);
+        if (!res.ok) {
+          return {
+            text: `作品读取失败（${res.errorCode}）：${res.reason}`,
+            ok: false,
+            errorCode: res.errorCode,
+            reason: res.reason,
+          };
+        }
+        const art = res.article;
+        return {
+          text: `【${art.title}】${art.dateKey ? ` · ${art.dateKey}` : ''}\n${art.summary ? `${art.summary}\n\n` : ''}${art.body}`,
+          ok: true,
+          article: art,
+        };
+      },
+    };
+  }
+
+  private pushPetRealtime(petId: string, text: string, now: Date): void {
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function') return;
+    try {
+      host.pushDeferred({
+        type: 'life.pet',
+        senderKey: `pet:${petId}:${localDateKey(now)}:status`,
+        tags: ['snapshot'],
+        render: () => ({ text }),
+      }, { trigger: 'piggyback' });
+    } catch { /* 实时状态推送失败不影响工具回执 */ }
+  }
+
+  private async recordAndPushPetEvent(now: Date, ev: PetSettlementEvent): Promise<void> {
+    const pets = this.state.dlcCompanion?.pets;
+    if (pets) {
+      const log = pets.pushLog ?? (pets.pushLog = {});
+      const cur = log[ev.petId];
+      const sameDay = cur && cur.day === ev.day;
+      const count = sameDay ? cur.count : 0;
+      if (count < 2) {
+        log[ev.petId] = { day: ev.day, count: count + 1 };
+        this.stateSaveDirty = true;
+        try {
+          await this.push('life.pet', ev.text, ev.trigger, {
+            senderKey: `pet:${ev.petId}:${ev.day}:${ev.slot}`,
+          });
+        } catch { /* 非关键通知失败不挡状态落盘 */ }
+      }
+    }
+    this.pushPetRealtime(ev.petId, ev.text, now);
+  }
+
+  private async syncCompanionAt(now: Date, awayMs = 0): Promise<boolean> {
+    const enabled = Boolean(this.cfg.dlcCompanionEnabled);
+    if (this.lastCompanionEnabled === null) this.lastCompanionEnabled = enabled;
+    if (!enabled) {
+      this.lastCompanionEnabled = false;
+      return false;
+    }
+    let changed = false;
+    if (this.lastCompanionEnabled === false) {
+      changed = resumePetTracking(this.state, now) || changed;
+      this.lastCompanionEnabled = true;
+    }
+    if (this.stateCleared) return changed;
+    const res = settlePetBoarding(this.state, now, this.journey, { enabled: true, awayMs });
+    if (res.changed) {
+      changed = true;
+      this.stateSaveDirty = true;
+      this.state.updatedAt = now.toISOString();
+    }
+    for (const ev of res.events) await this.recordAndPushPetEvent(now, ev);
+    return changed;
+  }
+
+  private lastCompanionEnabled: boolean | null = null;
+
+  private companionStatus(): Record<string, unknown> {
+    const pets = this.state.dlcCompanion?.pets;
+    const owned = pets?.owned ?? [];
+    const b = pets?.boarding ?? null;
+    const artList = listArtifacts(this.opts.dataDir);
+    return {
+      enabled: Boolean(this.cfg.dlcCompanionEnabled),
+      configured: Boolean(this.cfg.dlcCompanionEnabled),
+      petsCount: owned.length,
+      maxPets: PET_MAX_COUNT,
+      boarding: b
+        ? {
+            active: b.active,
+            tripKey: b.tripKey,
+            mode: b.mode,
+            chargedDays: b.chargedDays,
+            maxDays: PET_BOARDING_MAX_DAYS,
+          }
+        : null,
+      artifactsCount: artList.ok ? artList.articles.length : 0,
+    };
+  }
+
+  private companionPetSlotCard(now: Date): Record<string, unknown> | null {
+    if (!this.cfg.dlcCompanionEnabled) return null;
+    const pets = this.state.dlcCompanion?.pets;
+    const owned = pets?.owned ?? [];
+    const b = pets?.boarding ?? null;
+    const items: Array<{ label: string; value: string; tone?: 'default' | 'ok' | 'warn' | 'danger' | 'own' | 'allow' }> = [];
+    if (!owned.length) {
+      items.push({ label: '状态', value: '还没有领养居家宠物（最多 2 只，全部自有资金）', tone: 'default' });
+    } else {
+      for (const p of owned) {
+        const breed = PET_BREEDS[p.breed as keyof typeof PET_BREEDS];
+        const stateTxt = b?.active ? '托管中' : '居家陪伴中';
+        items.push({
+          label: p.name,
+          value: `${breed?.label || p.breed} · 亲密度 ${Math.round(p.intimacy)}/100 · ${stateTxt}`,
+          tone: 'ok',
+        });
+      }
+    }
+    const noteText = b?.active
+      ? `当前在外托管第 ${Math.max(0, Math.min(PET_BOARDING_MAX_DAYS, b.chargedDays))}/${PET_BOARDING_MAX_DAYS} 天，归家后恢复居家互动。`
+      : b?.mode === 'offline'
+        ? '有过一次长离线邻里免费互助照看记录（扣 ¥0），平安归家。'
+        : `今日 ${localDateKey(now)} · 居家摸宠/喂食/添玩具请在我的对话里决定，本卡片只读展示。`;
+    return {
+      modId: 'dlc_companion_pets',
+      slot: 'home_room_extra',
+      order: 2,
+      title: '居家宠物角',
+      badgeText: '二期 · 只读',
+      readOnly: true,
+      blocks: [
+        { type: 'kv', items },
+        { type: 'note', text: noteText, tone: 'info' },
+      ],
+    };
+  }
+
   private toolPhotoInteract(): ToolDef {
     return {
       name: 'life_photo_interact',
@@ -18393,6 +18818,12 @@ export class LifeWorld implements World {
       : panel === 'library' || panel === 'workshop' ? 'extensions'
       : panel;
 
+    if (method === 'readArtifact') {
+      const rawArt = (Array.isArray(args) ? args[0] : args) as any;
+      const id = String(rawArt?.artifactId ?? rawArt?.artifact_id ?? rawArt?.id ?? '').trim();
+      return readArtifact(this.opts.dataDir, id);
+    }
+
     if (method === 'photoPreview') {
       const raw = (Array.isArray(args) ? args[0] : args) as any;
       const singleId = typeof raw?.id === 'string' ? raw.id.trim() : '';
@@ -18592,6 +19023,7 @@ export class LifeWorld implements World {
         photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
         workshop: buildWorkshopListPayload(),
         dlcEstate: buildOfficialDlcEstate(),
+        dlcCompanion: this.companionStatus(),
       });
       if (method === 'toggleDlcEstate') {
         await this.settleBeforeTool(now);
@@ -18604,6 +19036,27 @@ export class LifeWorld implements World {
         if (this.isHubMode()) {
           await this.syncShopStatusToHub(now, this.stateGeneration);
         }
+        return {
+          ok: true,
+          enabled: next,
+          ...this.panelSnapshot(now),
+          ...libraryPayload(),
+        };
+      }
+      if (method === 'toggleDlcCompanion') {
+        await this.settleBeforeTool(now);
+        const next = Boolean(raw?.enabled);
+        this.cfg.dlcCompanionEnabled = next;
+        this.opts.persist?.({ dlcCompanionEnabled: next });
+        if (next) {
+          resumePetTracking(this.state, now);
+          this.lastCompanionEnabled = true;
+        } else {
+          this.lastCompanionEnabled = false;
+        }
+        this.stateSaveDirty = true;
+        this.saveDeliveredState();
+        this.broadcastLife(now);
         return {
           ok: true,
           enabled: next,
@@ -20890,6 +21343,7 @@ export class LifeWorld implements World {
           }
           : null,
         sickCare: s.sickCare,
+        dlcCompanion: this.companionStatus(),
         stallRecords: s.stallRecords,
         /*
          * 摊位档位（2026-12-05 读者反馈「付费摊位没有显示」）。
@@ -20953,7 +21407,24 @@ export class LifeWorld implements World {
         })(),
         uiV2: buildUiSnapshotV2({
           now,
-          modSlotCards: this.isHubMode() && this.bankInfo ? [barometerCard(this.bankInfo, this.town.name, this.bankStatus())] : [],
+          modSlotCards: (() => {
+            const cards: any[] = [];
+            if (this.isHubMode() && this.bankInfo) cards.push(barometerCard(this.bankInfo, this.town.name, this.bankStatus()));
+            const petCard = this.companionPetSlotCard(now);
+            if (petCard) cards.push(petCard);
+            return cards;
+          })(),
+          articles: (() => {
+            const res = listArtifacts(this.opts.dataDir);
+            if (!res.ok) return [];
+            return res.articles.slice(0, 60).map((a) => ({
+              id: a.id,
+              title: a.title,
+              dateKey: a.dateKey,
+              summary: a.summary,
+              body: a.body,
+            }));
+          })(),
           dataDir: this.opts.dataDir,
           townName: this.town.name,
           streetName: this.state.street || '',

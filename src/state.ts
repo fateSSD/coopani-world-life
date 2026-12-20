@@ -177,6 +177,10 @@ import {
   round2, syncCashMirror,
   type MoneyState, type PendingPaymentRecord, type WalletAccount,
 } from './wallet.ts';
+import {
+  defaultDlcCompanionState, normBusyLease, normDlcCompanionState,
+  type BusyLease, type DlcCompanionState,
+} from './dlc-companion.ts';
 import { normNoticeBoard, pushNotice, type NoticeBoardItem, type NoticeCategory } from './notice-board.ts';
 import { appendLedgerV2, readLedgerV2, type LedgerRecordV2 } from './ledger.ts';
 import {
@@ -1139,6 +1143,17 @@ export interface LifeState {
   tripSouvenirAllowanceUsed?: Record<string, number>;
   /** 旅途条子实付构成台账（按 pendingId 记，用于原路退费防洗白）。 */
   pendingPayments?: Record<string, PendingPaymentRecord>;
+  /**
+   * 已处理退差业务键（refundKey || 请求 id）。独立顶层持久化，
+   * 不受 spendApplied 120 条裁切影响，换新请求 ID 重投同 refundKey 零复退。
+   */
+  processedRefundKeys?: string[];
+  /** 已处理补偿扣款业务键（compKey）。独立持久化，不受 spendApplied 裁切影响。 */
+  processedChargeKeys?: string[];
+  /** 单 36/39 预留：统一忙占租约（顶层共享，不嵌套 DLC 状态）。 */
+  busyLease?: BusyLease | null;
+  /** 二期大 DLC（伴居・寻味・本色）可选状态；关闭开关时完整保留存档不丢数据。 */
+  dlcCompanion?: DlcCompanionState;
   /** 六大学识领域点数制与报班学习状态（v2.0）。 */
   knowledgeSystem?: KnowledgeSystemState;
   /** 五维心情分类细化（v2.0）。 */
@@ -2232,6 +2247,10 @@ export function freshState(now: Date = new Date()): LifeState {
     certExpiredPendingRenew: {},
     tripSouvenirAllowanceUsed: {},
     pendingPayments: {},
+    processedRefundKeys: [],
+    processedChargeKeys: [],
+    busyLease: null,
+    dlcCompanion: defaultDlcCompanionState(),
     knowledgeSystem: normKnowledgeSystem(undefined, 0, {}, now.getTime()),
     moodFacets: defaultMoodFacets(),
     mood: computeTotalMood(defaultMoodFacets()),
@@ -2455,17 +2474,75 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
   if (s.pendingPayments && typeof s.pendingPayments === 'object' && !Array.isArray(s.pendingPayments)) {
     for (const [k, v] of Object.entries(s.pendingPayments as Record<string, unknown>)) {
       const o = v as Partial<PendingPaymentRecord> | null;
-      if (k && o && typeof o === 'object' && typeof o.scope === 'string') {
-        pendingPayments[k] = {
-          scope: o.scope as PendingPaymentRecord['scope'],
-          ownPaid: Math.max(0, round2(Number(o.ownPaid) || 0)),
-          allowancePaid: Math.max(0, round2(Number(o.allowancePaid) || 0)),
-          ...(typeof o.tripId === 'string' && o.tripId ? { tripId: o.tripId } : {}),
-          ...(typeof o.unitPrice === 'number' && Number.isFinite(o.unitPrice) ? { unitPrice: round2(o.unitPrice) } : {}),
-        };
+      if (!k || !o || typeof o !== 'object' || Array.isArray(o)) continue;
+      const scopeRaw = typeof o.scope === 'string' && o.scope
+        ? o.scope
+        : (o.kind === 'travel_souvenir_small' ? 'travel_souvenir_small' : o.kind === 'travel_shopping' ? 'own_only' : 'basic_living');
+      const ownPaid = Math.max(0, round2(Number(o.ownPaid) || 0));
+      const allowancePaid = Math.max(0, round2(Number(o.allowancePaid) || 0));
+      const ownRefunded = Math.max(0, round2(Number(o.ownRefunded) || 0));
+      const allowanceRefunded = Math.max(0, round2(Number(o.allowanceRefunded) || 0));
+      const totalRefunded = o.totalRefunded !== undefined && Number.isFinite(Number(o.totalRefunded))
+        ? Math.max(0, round2(Number(o.totalRefunded)))
+        : round2(Math.min(ownPaid, ownRefunded) + Math.min(allowancePaid, allowanceRefunded));
+      const refundKeys: string[] = [];
+      if (Array.isArray(o.refundKeys)) {
+        for (const rk of o.refundKeys) {
+          if (typeof rk !== 'string') continue;
+          const sKey = rk.trim();
+          if (sKey && !refundKeys.includes(sKey)) refundKeys.push(sKey);
+        }
       }
+      const nightShares: Record<string, { ownPaid: number; allowancePaid: number; ownRefunded: number; allowanceRefunded: number }> = {};
+      if (o.nightShares && typeof o.nightShares === 'object' && !Array.isArray(o.nightShares)) {
+        for (const [dk, sv] of Object.entries(o.nightShares as Record<string, unknown>)) {
+          if (!dk || !sv || typeof sv !== 'object' || Array.isArray(sv)) continue;
+          const sh = sv as Record<string, unknown>;
+          nightShares[dk] = {
+            ownPaid: Math.max(0, round2(Number(sh.ownPaid) || 0)),
+            allowancePaid: Math.max(0, round2(Number(sh.allowancePaid) || 0)),
+            ownRefunded: Math.max(0, round2(Number(sh.ownRefunded) || 0)),
+            allowanceRefunded: Math.max(0, round2(Number(sh.allowanceRefunded) || 0)),
+          };
+        }
+      }
+      pendingPayments[k] = {
+        id: typeof o.id === 'string' && o.id ? o.id : k,
+        kind: typeof o.kind === 'string' && o.kind ? o.kind : 'travel_basic',
+        scope: scopeRaw as PendingPaymentRecord['scope'],
+        ownPaid,
+        allowancePaid,
+        ownRefunded,
+        allowanceRefunded,
+        totalRefunded,
+        refundKeys,
+        ...(Object.keys(nightShares).length ? { nightShares } : {}),
+        ...(typeof o.compKey === 'string' && o.compKey ? { compKey: o.compKey } : {}),
+        ...(typeof o.tripId === 'string' && o.tripId ? { tripId: o.tripId } : {}),
+        ...(typeof o.unitPrice === 'number' && Number.isFinite(o.unitPrice) ? { unitPrice: round2(o.unitPrice) } : {}),
+        ...(typeof o.souvenirAllowanceUsed === 'number' && Number.isFinite(o.souvenirAllowanceUsed)
+          ? { souvenirAllowanceUsed: round2(o.souvenirAllowanceUsed) }
+          : {}),
+        ...(typeof o.atMs === 'number' && Number.isFinite(o.atMs) ? { atMs: Math.max(0, Math.round(o.atMs)) } : {}),
+      };
     }
   }
+  const normKeyList = (raw: unknown): string[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: string[] = [];
+    for (const x of raw) {
+      if (typeof x !== 'string') continue;
+      const v = x.trim();
+      if (v && !out.includes(v)) out.push(v);
+    }
+    return out;
+  };
+  const processedRefundKeys = normKeyList((s as Partial<LifeState>).processedRefundKeys);
+  const processedChargeKeys = normKeyList((s as Partial<LifeState>).processedChargeKeys);
+  const dlcCompanion = normDlcCompanionState((s as Partial<LifeState>).dlcCompanion);
+  const busyLease = (s as Partial<LifeState>).busyLease === undefined
+    ? null
+    : normBusyLease((s as Partial<LifeState>).busyLease);
   const jobCycleProgress: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }> = {};
   if (s.jobCycleProgress && typeof s.jobCycleProgress === 'object' && !Array.isArray(s.jobCycleProgress)) {
     for (const [k, v] of Object.entries(s.jobCycleProgress as Record<string, unknown>)) {
@@ -2770,6 +2847,10 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     certExpiredPendingRenew,
     tripSouvenirAllowanceUsed,
     pendingPayments,
+    processedRefundKeys,
+    processedChargeKeys,
+    busyLease,
+    dlcCompanion,
     knowledgeSystem: normKnowledgeSystem(s.knowledgeSystem, knowledge, skills, now.getTime()),
     moodFacets,
     mood,
@@ -8311,19 +8392,25 @@ export function applySpend(
         if (rem <= 0) break;
         const rec = state.pendingPayments[cid];
         if (!rec) continue;
-        const avail = round2((rec.ownPaid || 0) + (rec.allowancePaid || 0));
+        const recOwnRef = Math.max(0, round2(Number(rec.ownRefunded) || 0));
+        const recAllowRef = Math.max(0, round2(Number(rec.allowanceRefunded) || 0));
+        const availOwn = Math.max(0, round2((rec.ownPaid || 0) - recOwnRef));
+        const availAllow = Math.max(0, round2((rec.allowancePaid || 0) - recAllowRef));
+        const avail = round2(availOwn + availAllow);
         if (!(avail > 0)) continue;
         const take = Math.min(rem, avail);
         const split = resolveWalletRefund({
-          origOwnPaid: rec.ownPaid,
-          origAllowancePaid: rec.allowancePaid,
+          origOwnPaid: availOwn,
+          origAllowancePaid: availAllow,
           refundAmount: take,
         });
         if (!split.ok) continue;
         ownBack = round2(ownBack + split.ownBack);
         allowBack = round2(allowBack + split.allowBack);
-        rec.ownPaid = Math.max(0, round2(rec.ownPaid - split.ownBack));
-        rec.allowancePaid = Math.max(0, round2(rec.allowancePaid - split.allowBack));
+        rec.ownRefunded = round2(recOwnRef + split.ownBack);
+        rec.allowanceRefunded = round2(recAllowRef + split.allowBack);
+        rec.totalRefunded = round2((Number(rec.totalRefunded) || 0) + split.ownBack + split.allowBack);
+        rec.refundKeys = Array.from(new Set([...(rec.refundKeys ?? []), id]));
         rem = round2(rem - take);
       }
       const actualRefund = round2(ownBack + allowBack);
@@ -8349,6 +8436,7 @@ export function applySpend(
         ownAfter: state.money.ownCash,
         allowanceAfter: state.money.allowanceCash,
       });
+      state.processedRefundKeys = Array.from(new Set([...(state.processedRefundKeys ?? []), id]));
       changed = true;
       const rNote = String(r?.note ?? '').slice(0, 60);
       remember(state, `${rNote || '行程退差价'}退回 ${actualRefund} 元。`, now);
@@ -8428,14 +8516,31 @@ export function applySpend(
     if (pay > 0 && deb && deb.ok) {
       state.pendingPayments = state.pendingPayments ?? {};
       state.pendingPayments[id] = {
+        id,
+        kind: 'spend',
         scope: 'basic_living',
         ownPaid: Math.abs(deb.ownDelta),
         allowancePaid: Math.abs(deb.allowanceDelta),
-      } as PendingPaymentRecord;
+        ownRefunded: 0,
+        allowanceRefunded: 0,
+        totalRefunded: 0,
+        refundKeys: [],
+        atMs: now.getTime(),
+      };
       const pKeys = Object.keys(state.pendingPayments);
       if (pKeys.length > 120) {
-        for (const k of pKeys.slice(0, pKeys.length - 120)) {
+        let excess = pKeys.length - 120;
+        for (const k of pKeys) {
+          if (excess <= 0) break;
+          const rec = state.pendingPayments[k];
+          if (!rec) continue;
+          const remOwn = Math.max(0, round2((rec.ownPaid || 0) - (Number(rec.ownRefunded) || 0)));
+          const remAllow = Math.max(0, round2((rec.allowancePaid || 0) - (Number(rec.allowanceRefunded) || 0)));
+          const hasRemaining = remOwn + remAllow > 0.005;
+          const hasActiveTrip = Boolean(rec.tripId) || (rec.refundKeys?.length ?? 0) > 0 && (Number(rec.totalRefunded) || 0) < round2((rec.ownPaid || 0) + (rec.allowancePaid || 0));
+          if (hasRemaining || hasActiveTrip) continue;
           delete state.pendingPayments[k];
+          excess -= 1;
         }
       }
     }

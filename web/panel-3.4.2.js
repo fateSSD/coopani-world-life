@@ -2276,6 +2276,77 @@ function createViewerModal(hostWrap) {
         }
       });
     },
+    openArtifact(art, ctx) {
+      const artObj = art && typeof art === 'object' ? art : {};
+      const artId = String(artObj.id || '').trim();
+      openShell(artObj.title || artId || '作品正文', (body) => {
+        const metaLine = [artObj.dateKey, artObj.summary].filter(Boolean).join(' · ');
+        if (metaLine) body.append(el('p', 'lf-muted', metaLine));
+        const content = el('div', 'lf-art-content');
+        content.setAttribute('data-artifact-content', artId);
+        body.append(content);
+        const errBox = el('div', 'lf-guide-box');
+        errBox.setAttribute('data-artifact-error', '1');
+        errBox.hidden = true;
+        const errMsg = el('div', null, '');
+        const retryBtn = el('button', 'lf-btn sm', '重试');
+        retryBtn.type = 'button';
+        errBox.append(errMsg, retryBtn);
+        body.append(errBox);
+        const initialBody = typeof artObj.body === 'string' ? artObj.body : '';
+        const renderText = (text) => {
+          content.innerHTML = '';
+          const raw = String(text ?? '');
+          if (!raw.trim()) {
+            content.append(el('p', 'lf-muted', '（作品正文为空）'));
+            return;
+          }
+          for (const para of raw.replace(/\r\n/g, '\n').split(/\n{2,}/)) {
+            content.append(el('p', 'lf-dp', para));
+          }
+        };
+        if (initialBody) renderText(initialBody);
+        const setError = (message) => {
+          errMsg.textContent = `作品读取失败：${message}（可点「重试」或关闭窗口）`;
+          errBox.hidden = false;
+        };
+        const load = () => {
+          errBox.hidden = true;
+          errMsg.textContent = '';
+          if (!ctx || typeof ctx.invoke !== 'function') {
+            if (initialBody) { renderText(initialBody); return; }
+            content.innerHTML = '';
+            setError('当前宿主不支持只读读取接口');
+            return;
+          }
+          if (!initialBody) {
+            content.innerHTML = '';
+            content.append(el('p', 'lf-muted', '正在读取作品正文…'));
+          }
+          ctx.invoke('readArtifact', [{ id: artId }]).then((res) => {
+            if (res && res.ok === false) {
+              throw new Error(res.reason || res.errorCode || '作品文件缺失或损坏');
+            }
+            const textBody = res && res.article && typeof res.article.body === 'string'
+              ? res.article.body
+              : (res && typeof res.body === 'string' ? res.body : null);
+            if (textBody === null) {
+              if (initialBody) { renderText(initialBody); errBox.hidden = true; errMsg.textContent = ''; return; }
+              throw new Error('作品正文读取格式异常');
+            }
+            renderText(textBody);
+            errBox.hidden = true;
+            errMsg.textContent = '';
+          }).catch((e) => {
+            const msg = (e && e.message) ? e.message : '作品文件缺失或损坏';
+            if (!initialBody) content.innerHTML = '';
+            setError(msg);
+          });
+        };
+        retryBtn.addEventListener('click', load);
+        load();
+      });
+    },
     openImageLightbox(photo, ctx) {
       openShell(photo.title || '照片详情', (body) => {
         const meta = [photo.dateKey, photo.city, photo.place].filter(Boolean).join(' · ');
@@ -6311,39 +6382,59 @@ const panels = {
 
           const artCard = el('div', 'lf-card');
           const artGal = u2.artifactsGallery || { articles: [], photos: d.photos || [] };
+          const allArtArticles = Array.isArray(artGal.articles) ? artGal.articles : [];
           const allArtPhotos = Array.isArray(artGal.photos) ? artGal.photos : [];
           const artPerPage = 6;
           const artTotalPages = Math.max(1, Math.ceil(allArtPhotos.length / artPerPage));
           artPhotoPage = Math.max(1, Math.min(artPhotoPage, artTotalPages));
           const stripPhotos = allArtPhotos.slice((artPhotoPage - 1) * artPerPage, artPhotoPage * artPerPage);
           artCard.append(el('h3', null, `真实作品集与独立相册（第 ${artPhotoPage}/${artTotalPages} 页 · 本页 ${stripPhotos.length} / 共 ${allArtPhotos.length} 张 · 只读预览）`));
-          if (!stripPhotos.length && !(artGal.articles || []).length) {
+          if (!stripPhotos.length && !allArtArticles.length) {
             artCard.append(el('p', 'lf-muted', '暂无落盘照片或作品集。可在「扩展 → 📷 生图与素材 → 🖼️ 相册与拍照」试拍留影。'));
           } else {
-            const pGrid = el('div', 'lf-photo-grid');
-            const artHolders = new Map();
-            for (const p of stripPhotos) {
-              const pc = el('div', 'lf-photo-card');
-              pc.append(createPhotoThumbElement(p, () => modal.openImageLightbox(p, ctx), artHolders));
-              const pb = el('div', 'lf-photo-body');
-              pb.append(el('strong', null, p.title || '留影'), el('span', 'lf-muted', p.caption || p.dateKey || ''));
-              const lb = el('button', 'lf-btn sm', '高清阅览');
-              lb.type = 'button'; lb.addEventListener('click', () => modal.openImageLightbox(p, ctx));
-              pb.append(lb);
-              pc.append(pb);
-              pGrid.append(pc);
+            if (allArtArticles.length) {
+              artCard.append(el('div', 'lf-subh', `文本作品（${allArtArticles.length} 篇 · 只读阅读）`));
+              const artList = el('div', 'lf-art-list');
+              for (const art of allArtArticles) {
+                const artRow = el('div', 'lf-art-card');
+                artRow.setAttribute('data-artifact-id', art && art.id ? art.id : '');
+                artRow.append(el('strong', null, (art && (art.title || art.id)) || '未命名作品'));
+                const artMeta = [art && art.dateKey, art && art.summary].filter(Boolean).join(' · ');
+                if (artMeta) artRow.append(el('div', 'lf-muted', artMeta));
+                const readBtn = el('button', 'lf-btn sm primary', '阅读全文');
+                readBtn.type = 'button';
+                readBtn.addEventListener('click', () => modal.openArtifact(art, ctx));
+                artRow.append(readBtn);
+                artList.append(artRow);
+              }
+              artCard.append(artList);
             }
-            artCard.append(pGrid);
-            hydratePhotoImages(ctx, stripPhotos, pGrid, (po) => () => modal.openImageLightbox(po, ctx), artHolders);
-            if (artTotalPages > 1) {
-              const pager = el('div', 'lf-form-row');
-              pager.style.marginTop = '8px';
-              const prevB = el('button', 'lf-btn sm', '上一页'); prevB.type = 'button'; prevB.disabled = artPhotoPage <= 1;
-              prevB.addEventListener('click', () => { artPhotoPage = Math.max(1, artPhotoPage - 1); render(lastSnap); });
-              const nextB = el('button', 'lf-btn sm', '下一页'); nextB.type = 'button'; nextB.disabled = artPhotoPage >= artTotalPages;
-              nextB.addEventListener('click', () => { artPhotoPage = Math.min(artTotalPages, artPhotoPage + 1); render(lastSnap); });
-              pager.append(prevB, el('span', 'lf-muted', `第 ${artPhotoPage} / ${artTotalPages} 页`), nextB);
-              artCard.append(pager);
+            if (stripPhotos.length) {
+              const pGrid = el('div', 'lf-photo-grid');
+              const artHolders = new Map();
+              for (const p of stripPhotos) {
+                const pc = el('div', 'lf-photo-card');
+                pc.append(createPhotoThumbElement(p, () => modal.openImageLightbox(p, ctx), artHolders));
+                const pb = el('div', 'lf-photo-body');
+                pb.append(el('strong', null, p.title || '留影'), el('span', 'lf-muted', p.caption || p.dateKey || ''));
+                const lb = el('button', 'lf-btn sm', '高清阅览');
+                lb.type = 'button'; lb.addEventListener('click', () => modal.openImageLightbox(p, ctx));
+                pb.append(lb);
+                pc.append(pb);
+                pGrid.append(pc);
+              }
+              artCard.append(pGrid);
+              hydratePhotoImages(ctx, stripPhotos, pGrid, (po) => () => modal.openImageLightbox(po, ctx), artHolders);
+              if (artTotalPages > 1) {
+                const pager = el('div', 'lf-form-row');
+                pager.style.marginTop = '8px';
+                const prevB = el('button', 'lf-btn sm', '上一页'); prevB.type = 'button'; prevB.disabled = artPhotoPage <= 1;
+                prevB.addEventListener('click', () => { artPhotoPage = Math.max(1, artPhotoPage - 1); render(lastSnap); });
+                const nextB = el('button', 'lf-btn sm', '下一页'); nextB.type = 'button'; nextB.disabled = artPhotoPage >= artTotalPages;
+                nextB.addEventListener('click', () => { artPhotoPage = Math.min(artTotalPages, artPhotoPage + 1); render(lastSnap); });
+                pager.append(prevB, el('span', 'lf-muted', `第 ${artPhotoPage} / ${artTotalPages} 页`), nextB);
+                artCard.append(pager);
+              }
             }
           }
           artCard.append(el('p', 'lf-note-line', '完整相册管理、上墙、重拍与拍照设置请前往「扩展 → 📷 生图与素材 → 🖼️ 相册与拍照」。'));
@@ -6494,6 +6585,8 @@ const panels = {
         let wsFeedback = '';
         let dlcBusy = false;
         let dlcFeedback = '';
+        let dlcCompanionBusy = false;
+        let dlcCompanionFeedback = '';
         let wsExpandedIds = new Set();
         let wsConfirmUninstallId = '';
         let wsMarketState = { loaded: false, loading: false, offline: false, reason: '', packs: [] };
@@ -7645,6 +7738,49 @@ const panels = {
           if (dlcFeedback) dlcActRow.append(el('span', 'lf-sec', dlcFeedback));
           dlcCard.append(dlcActRow);
           officialSec.append(dlcCard);
+
+          const compInfo = (st && st.dlcCompanion) ? st.dlcCompanion : {};
+          const compOn = Boolean(compInfo.enabled);
+          const compCard = el('div', 'lf-card');
+          const compHead = el('div', 'lf-mkt-head');
+          compHead.append(el('h3', null, '二期伴居・寻味・本色扩展模块（官方生态包）'), compOn ? el('span', 'lf-chip good', '🟢 已启用') : el('span', 'lf-chip', '⚪ 未启用'));
+          compCard.append(compHead);
+          compCard.append(el('p', 'lf-sec', '包含居家宠物（4 品种、零死亡、自有资金日粮与按趟托管）、{dataDir}/artifacts/ 文本作品底座与后续风格/爱好/赛事扩展；关闭时完整保留已养宠物与作品存档，暂停扣费且不推送事件，重开不追扣关闭期间费用。'));
+          const compStats = [];
+          if (compInfo.petsCount) compStats.push(`宠物 ${compInfo.petsCount}/${compInfo.maxPets || 2}`);
+          if (compInfo.artifactsCount) compStats.push(`文本作品 ${compInfo.artifactsCount} 篇`);
+          if (compInfo.boarding && compInfo.boarding.active) compStats.push(`托管中 ${compInfo.boarding.chargedDays || 0}/${compInfo.boarding.maxDays || 7} 天`);
+          if (compStats.length) compCard.append(el('div', 'lf-muted', `当前档案：${compStats.join(' · ')}`));
+          const compActRow = el('div', 'lf-form-row');
+          const compToggleBtn = el('button', compOn ? 'lf-btn' : 'lf-btn primary', dlcCompanionBusy ? '切换中…' : (compOn ? '关闭二期陪伴模块' : '开启二期陪伴模块'));
+          compToggleBtn.type = 'button';
+          compToggleBtn.disabled = dlcCompanionBusy;
+          compToggleBtn.addEventListener('click', () => {
+            if (dlcCompanionBusy) return;
+            dlcCompanionBusy = true;
+            dlcCompanionFeedback = '';
+            render(lastState);
+            ctx.invoke('toggleDlcCompanion', [{ enabled: !compOn }]).then((nr) => {
+              dlcCompanionBusy = false;
+              if (!alive) return;
+              if (nr && nr.ok === false) {
+                dlcCompanionFeedback = (nr.error && nr.error.message) || nr.reason || '切换失败';
+                render(lastState);
+                return;
+              }
+              dlcCompanionFeedback = nr && nr.enabled ? '已开启 ✓' : '已关闭并保留存档 ✓';
+              render(nr || lastState);
+            }).catch((e) => {
+              dlcCompanionBusy = false;
+              if (!alive) return;
+              dlcCompanionFeedback = (e && e.message) || '切换失败';
+              render(lastState);
+            });
+          });
+          compActRow.append(compToggleBtn);
+          if (dlcCompanionFeedback) compActRow.append(el('span', 'lf-sec', dlcCompanionFeedback));
+          compCard.append(compActRow);
+          officialSec.append(compCard);
 
           const offSlot = el('div', null);
           renderModSlots(offSlot, u2.modSlotCards, 'extensions_official');
