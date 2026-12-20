@@ -594,7 +594,7 @@ export class ImageLibrary {
     const raw = String(text ?? '').trim();
     if (!raw) return '';
     return raw
-      .replace(/(?:配|与|搭|穿)?[^，、＋；;.\s]*(?:皮鞋|跑鞋|慢跑鞋|运动鞋|板鞋|拖鞋|凉鞋|乐福鞋|短靴|长靴|皮靴|雨靴|靴|鞋|shoes?|boots?|sneakers?|loafers?|slippers?|footwear)/gi, '')
+      .replace(/(?:配|与|搭|穿)?(?:[黑白米红蓝棕灰紫粉黄绿青金银深浅][色]?|一双|一只)*(?:皮鞋|跑鞋|慢跑鞋|运动鞋|板鞋|拖鞋|凉鞋|乐福鞋|短靴|长靴|皮靴|雨靴|靴|鞋|shoes?|boots?|sneakers?|loafers?|slippers?|footwear)/gi, '')
       .replace(/[，、＋；;.\s]{2,}/g, (m) => m[0] ?? ' ')
       .replace(/^[，、＋；;.\s]+|[，、＋；;.\s]+$/g, '')
       .trim();

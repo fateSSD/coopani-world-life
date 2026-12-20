@@ -921,3 +921,71 @@ test('P1-1 返修：life_style_note/setStyleSeed/setStyleNote 严格入参校验
     cleanupDir(dir2);
   }
 });
+
+test('P2 复核：stripShoeWords 只剥鞋词短语、保留同分句非鞋履描述', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-style-shoes-'));
+  try {
+    const { world } = await startWorld(dir, new Date('2026-12-20T10:00:00+08:00'), { dlcCompanionEnabled: true });
+    const strip = (s) => world.library.stripShoeWords(s);
+    assert.equal(strip('白衬衫配跑鞋'), '白衬衫', '只删「配跑鞋」，不得吞掉前面的「白衬衫」');
+    assert.equal(strip('白衬衫配黑色皮鞋，米色长裤'), '白衬衫，米色长裤', '保留同分句非鞋履与另一分句');
+    assert.equal(strip('跑鞋，米色长裤'), '米色长裤', '既有场景：独立鞋词整段剥离并清理分隔符');
+    assert.equal(strip('跑鞋'), '', '既有场景：纯鞋词返回空串');
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('P2 复核：餐食事件 ID 由活动稳定标识派生，同一餐重放不重复累加、另一餐正常累加', async () => {
+  const now = new Date('2026-12-20T10:00:00+08:00');
+  const dir = mkdtempSync(join(tmpdir(), 'life-style-meal-id-'));
+  try {
+    const { world } = await startWorld(dir, now, { dlcCompanionEnabled: true });
+    world.state.dlcCompanion.styleProfile = freshStyleProfile();
+    const prof = () => world.state.dlcCompanion.styleProfile;
+    const sample0 = prof().sampleCount;
+
+    world.state.activity = { id: 'eat', from: '2026-12-20T10:00:00+08:00', until: '2026-12-20T10:30:00+08:00', kind: 'act', minutes: 30 };
+    world.recordMealStyle(now, '香辣牛肉面', 'act-eat');
+    const after1 = prof().sampleCount;
+    assert.equal(after1, sample0 + 1, '首次餐食正常累加一次');
+    assert.ok(prof().processedEventIds.includes(styleEventIdOfMeal('act-eat:eat:2026-12-20T10:00:00+08:00')));
+
+    world.recordMealStyle(now, '香辣牛肉面', 'act-eat');
+    assert.equal(prof().sampleCount, after1, '同一活动状态重放：eventId 相同，不得重复累加');
+
+    world.state.activity = { id: 'eat', from: '2026-12-20T12:00:00+08:00', until: '2026-12-20T12:30:00+08:00', kind: 'act', minutes: 30 };
+    world.recordMealStyle(now, '香辣牛肉面', 'act-eat');
+    assert.equal(prof().sampleCount, after1 + 1, '另一餐次活动标识不同，应正常累加');
+    assert.ok(prof().processedEventIds.includes(styleEventIdOfMeal('act-eat:eat:2026-12-20T12:00:00+08:00')));
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('P2 复核：面板 setStyleSeed 严格校验，setStyleNote 先校验入参再初始化状态', async () => {
+  const now = new Date('2026-12-20T10:00:00+08:00');
+  const dir = mkdtempSync(join(tmpdir(), 'life-style-p2-fix-'));
+  try {
+    const { world } = await startWorld(dir, now, { dlcCompanionEnabled: true });
+    const bad0 = await world.panelInvoke('extensions', 'setStyleSeed', [{ axis: 'taste', seed: [] }]);
+    assert.equal(bad0.ok, false);
+    assert.equal(bad0.errorCode, 'INVALID_SEED_TAG', '数组 seed 不得被 String() 强转为空串清种子');
+
+    const good = await world.panelInvoke('extensions', 'setStyleSeed', [{ axis: 'taste', seed: 'spicy_savory' }]);
+    assert.equal(good.ok, true);
+    assert.match(good.message, /spicy_savory/, '成功提示使用校验后的种子名');
+    const bad1 = await world.panelInvoke('extensions', 'setStyleSeed', [{ axis: 'taste', seed: [] }]);
+    assert.equal(bad1.errorCode, 'INVALID_SEED_TAG');
+    assert.equal(world.state.dlcCompanion.styleProfile.seeds.taste, 'spicy_savory', '非法 seed 必须保持原种子不变');
+
+    assert.equal(setStyleNote(null, 123).errorCode, 'INVALID_NOTE', '类型校验先于状态初始化');
+    assert.equal(setStyleNote(null, '啊'.repeat(500)).errorCode, 'NOTE_TOO_LONG', '长度校验先于状态初始化');
+    assert.equal(setStyleNote(null, '合法手记').errorCode, 'INVALID_STATE', '合法入参才初始化状态');
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});

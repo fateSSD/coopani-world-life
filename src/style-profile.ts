@@ -451,12 +451,12 @@ export function setStyleNote(state: unknown, noteRaw: unknown, nowMs?: number): 
   if (noteRaw !== null && noteRaw !== undefined && typeof noteRaw !== 'string') {
     return { ok: false, changed: false, errorCode: 'INVALID_NOTE', reason: '偏好手记必须是文本。' };
   }
-  const profile = ensureStyleProfile(state);
-  if (!profile) return { ok: false, changed: false, errorCode: 'INVALID_STATE', reason: '生活状态无效，无法更新手记。' };
   const next = typeof noteRaw === 'string' ? noteRaw.trim() : '';
   if (next.length > STYLE_NOTE_MAX_LEN) {
     return { ok: false, changed: false, errorCode: 'NOTE_TOO_LONG', reason: `偏好手记最多 ${STYLE_NOTE_MAX_LEN} 字，未保存。` };
   }
+  const profile = ensureStyleProfile(state);
+  if (!profile) return { ok: false, changed: false, errorCode: 'INVALID_STATE', reason: '生活状态无效，无法更新手记。' };
   if (next === profile.note) return { ok: true, changed: false, note: profile.note };
   profile.note = next;
   profile.updatedAtMs = Number.isFinite(Number(nowMs)) ? Math.max(0, Math.round(Number(nowMs))) : Date.now();

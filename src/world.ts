@@ -5489,7 +5489,10 @@ export class LifeWorld implements World {
     if (!dish) return;
     const tag = inferTasteStyleTag(dish);
     if (!tag) return;
-    const mealInstanceId = `${now.getTime().toString(36)}-${sourceKey}-${Math.random().toString(36).slice(2, 8)}`;
+    const act = this.state.activity;
+    const mealInstanceId = act?.id && act?.from
+      ? `${sourceKey}:${act.id}:${act.from}`
+      : `${sourceKey}:${dish}:${now.getTime().toString(36)}`;
     this.recordStyleInWorld({
       eventId: styleEventIdOfMeal(mealInstanceId),
       axis: 'taste',
@@ -20864,8 +20867,7 @@ export class LifeWorld implements World {
           return { ok: false, errorCode: 'DLC_DISABLED', reason: '二期扩展未开启，无法调整风格种子。', ...this.panelSnapshot(now), ...libraryPayload() };
         }
         const axis = String(raw?.axis ?? '').trim();
-        const seedRaw = raw?.seed === undefined || raw?.seed === null ? '' : String(raw.seed).trim();
-        const res = this.applyStyleSeedInWorld(axis, seedRaw, now);
+        const res = this.applyStyleSeedInWorld(axis, raw?.seed, now);
         if (!res.ok) {
           return { ok: false, errorCode: res.errorCode, reason: res.reason || '种子设置失败。', ...this.panelSnapshot(now), ...libraryPayload() };
         }
@@ -20875,7 +20877,7 @@ export class LifeWorld implements World {
           ok: true,
           changed: Boolean(res.changed),
           message: res.changed
-            ? (seedRaw ? `已为 ${axis} 设置初始种子「${seedRaw}」✓` : `已清除 ${axis} 的初始种子 ✓`)
+            ? (res.seed ? `已为 ${axis} 设置初始种子「${res.seed}」✓` : `已清除 ${axis} 的初始种子 ✓`)
             : '种子未变化',
           ...this.panelSnapshot(now),
           ...libraryPayload(),
