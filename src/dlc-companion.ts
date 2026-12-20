@@ -60,6 +60,10 @@ export interface DlcCompanionState {
   creativeQuota?: Record<string, unknown>;
   ackedReturnTripIds: string[];
   ackedReturnItemIds: string[];
+  /** 单 37：归途拆箱归档（按 bundleItemId 幂等）与挂墙照片绑定。 */
+  archivedTasteNotes?: unknown[];
+  pinnedReturnPhotos?: unknown[];
+  unpackedHistory?: unknown[];
   [key: string]: unknown;
 }
 
@@ -103,6 +107,9 @@ export function defaultDlcCompanionState(): DlcCompanionState {
     creativeQuota: {},
     ackedReturnTripIds: [],
     ackedReturnItemIds: [],
+    archivedTasteNotes: [],
+    pinnedReturnPhotos: [],
+    unpackedHistory: [],
   };
 }
 
@@ -229,6 +236,9 @@ export function normDlcCompanionState(raw: unknown): DlcCompanionState {
       : preserve(raw.creativeQuota, {}),
     ackedReturnTripIds: normStringArray(raw.ackedReturnTripIds),
     ackedReturnItemIds: normStringArray(raw.ackedReturnItemIds),
+    archivedTasteNotes: preserve(raw.archivedTasteNotes, []) as unknown[],
+    pinnedReturnPhotos: preserve(raw.pinnedReturnPhotos, []) as unknown[],
+    unpackedHistory: preserve(raw.unpackedHistory, []) as unknown[],
   };
   return out;
 }

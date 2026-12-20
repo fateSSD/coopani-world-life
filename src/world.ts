@@ -129,6 +129,15 @@ import {
 } from './home-pets.ts';
 import { listArtifacts, readArtifact } from './artifacts.ts';
 import {
+  writeTerminalReceipt, terminalReceiptExists,
+  type TerminalReceiptRecord, type PendingReceiptNightShare,
+} from './pending-receipts.ts';
+import { resolveSleepArbitrationSlice, computeHomeNightDecayRelief } from './sleep-arbitration.ts';
+import {
+  normalizeReturnBundles, ingestJourneyReturnBundles, unpackJourneyItem,
+  type JourneyUnpackAction,
+} from './journey-unpack.ts';
+import {
   appendLedgerV2, appendLedgerV2Strict, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange,
   appendWhaleLedger, readWhaleLedger, summarizeWhaleLedger,
   type WhaleLedgerRecord,
@@ -876,6 +885,8 @@ export class LifeWorld implements World {
   /** broadcastLife 最近一次推送的穿搭签名与稳定时间戳（避免空转广播覆写时间戳）。 */
   private lastBroadcastOutfitKey = '';
   private lastBroadcastOutfitAt = '';
+  /** 单 37：最近一次 pushDeferred 的睡眠切片签名（仅状态切换时呈现，防刷屏）。 */
+  private lastSleepSliceSig = '';
   /**
    * 黄金铺租双入口共享互斥锁（工具 life_stall(action="booth") 与面板 rentBooth 共用）。
    * 必须在任何 await 网络探测之前同步获取，finally 必释放 —— 慢网并发只成功一次。
@@ -3586,6 +3597,9 @@ export class LifeWorld implements World {
     this.sessionBaselineSet = this.sessionMtime > 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
     this.journey = readJourney(this.opts.dataDir, this.now());
+    if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
+      await this.syncJourneyReturnBundles(this.now());
+    }
     this.refreshPendingAwayMs(this.now());
     syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), this.now());
     if (this.hasRemoteServer()) {
@@ -3666,6 +3680,11 @@ export class LifeWorld implements World {
           townBuffs: this.currentTownBuffs(),
           extraJobs: handoffWsCat.jobs,
           extraFurniture: handoffWsCat.furniture,
+          journeySleep: {
+            phase: this.effectiveJourneyPhase(j),
+            travelSleepSlice: j.travelSleepSlice ?? null,
+            roomTypeId: j.lodgingRoomTypeId || null,
+          },
           rnd: this.opts.rnd,
         });
       }
@@ -3958,6 +3977,9 @@ export class LifeWorld implements World {
     void this.maybePushStreetAdReminders(now, generation);
 
     this.journey = readJourney(this.opts.dataDir, now);
+    if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
+      await this.syncJourneyReturnBundles(now);
+    }
     this.tickOfflineConsignmentNpc(now);
     const weatherCfgKey = this.weatherCfgKey();
     if (this.lastWeatherCfgKey !== null && weatherCfgKey !== this.lastWeatherCfgKey) {
@@ -4041,6 +4063,11 @@ export class LifeWorld implements World {
       townBuffs: this.currentTownBuffs(),
       extraJobs: tickWsCat.jobs,
       extraFurniture: tickWsCat.furniture,
+      journeySleep: {
+        phase: this.effectiveJourneyPhase(this.journey),
+        travelSleepSlice: this.journey.travelSleepSlice ?? null,
+        roomTypeId: this.journey.lodgingRoomTypeId || null,
+      },
       tzOffsetMin: journeyTzOffsetMin(this.journey, now),
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
@@ -5209,6 +5236,9 @@ export class LifeWorld implements World {
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
     }
     this.journey = readJourney(this.opts.dataDir, now);
+    if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
+      await this.syncJourneyReturnBundles(now);
+    }
     this.tickOfflineConsignmentNpc(now);
     const preWsCat = this.getWorkshopCatalog();
     const preUpdatedMsTool = Date.parse(this.state.updatedAt);
@@ -5234,6 +5264,11 @@ export class LifeWorld implements World {
       townBuffs: this.currentTownBuffs(),
       extraJobs: preWsCat.jobs,
       extraFurniture: preWsCat.furniture,
+      journeySleep: {
+        phase: this.effectiveJourneyPhase(this.journey),
+        travelSleepSlice: this.journey.travelSleepSlice ?? null,
+        roomTypeId: this.journey.lodgingRoomTypeId || null,
+      },
       tzOffsetMin: journeyTzOffsetMin(this.journey, now),
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
@@ -5260,6 +5295,14 @@ export class LifeWorld implements World {
           || this.leisureDueVitals(now).length > 0
         ))
       );
+      const sleepNow = resolveSleepArbitrationSlice(this.state, {
+        phase: this.effectiveJourneyPhase(this.journey),
+        travelSleepSlice: this.journey?.travelSleepSlice ?? null,
+        roomTypeId: this.journey?.lodgingRoomTypeId || null,
+        appliedSleepSessionIds: this.state.appliedSleepRecoverySessionIds ?? [],
+      }, now.getTime());
+      const sleepSigNow = `${sleepNow.level}|${sleepNow.asleep ? 1 : 0}|${sleepNow.sleepSessionId ?? ''}|${sleepNow.roomTypeId ?? ''}`;
+      if (sleepSigNow !== this.lastSleepSliceSig) this.broadcastLife(now);
       if (!hasRetriable && !this.stateSaveDirty) return;
       if (hasRetriable) {
         await this.flushPendingNotices(generation);
@@ -5318,10 +5361,22 @@ export class LifeWorld implements World {
         ? (this.journey.tripId || this.journey.cityId || this.journey.cityName || 'default_trip')
         : 'default_trip';
       const w = this.currentWeather(now, this.journey);
+      this.state.homeNightDecayRelief = computeHomeNightDecayRelief({ homeDecor: this.state.homeDecor });
+      const sleepSlice = resolveSleepArbitrationSlice(this.state, {
+        phase: this.effectiveJourneyPhase(this.journey),
+        travelSleepSlice: this.journey?.travelSleepSlice ?? null,
+        roomTypeId: this.journey?.lodgingRoomTypeId || null,
+        appliedSleepSessionIds: this.state.appliedSleepRecoverySessionIds ?? [],
+      }, now.getTime());
       writeFileSync(tmp, JSON.stringify({
         schema: 2,
         schemaVersion: 2,
         asleepUntil: awake ? '' : until,
+        sleepSessionId: this.state.sleepSessionId ?? '',
+        homeNightDecayRelief: this.state.homeNightDecayRelief,
+        sleepSlice,
+        ackedReturnTripIds: [...(this.state.dlcCompanion?.ackedReturnTripIds ?? [])],
+        ackedReturnItemIds: [...(this.state.dlcCompanion?.ackedReturnItemIds ?? [])],
         updatedAt: now.toISOString(),
         updatedAtMs: now.getTime(),
         ledger: {
@@ -5427,6 +5482,22 @@ export class LifeWorld implements World {
         },
       }, null, 2));
       renameSync(tmp, file);
+      const sleepSig = `${sleepSlice.level}|${sleepSlice.asleep ? 1 : 0}|${sleepSlice.sleepSessionId ?? ''}|${sleepSlice.roomTypeId ?? ''}`;
+      if (sleepSig !== this.lastSleepSliceSig) {
+        this.lastSleepSliceSig = sleepSig;
+        if (this.cfg.dlcCompanionEnabled) {
+          try {
+            this.host?.pushDeferred?.({
+              type: 'life.sleep_slice',
+              senderKey: 'life-sleep-slice',
+              tags: ['snapshot'],
+              render: () => ({
+                text: `睡眠仲裁 ${sleepSlice.level}${sleepSlice.roomTypeId ? `（${sleepSlice.roomTypeId}）` : ''}${sleepSlice.asleep ? ' · 睡眠中' : ' · 清醒'}`,
+              }),
+            }, { trigger: 'piggyback' });
+          } catch { /* 呈现失败不影响状态广播 */ }
+        }
+      }
     } catch (e) {
       if (opts?.strict) throw e;
       /* 广播不出去不影响日常运行 */
@@ -7041,6 +7112,49 @@ export class LifeWorld implements World {
   }
 
   /**
+   * 单 37：消费 Journey 多趟归途待确认队列 `pendingReturnBundles`。
+   * 单写者边界：Journey 只写 journey-public.json；Life 只写自身 state 的
+   * unpackQueue / ackedReturnTripIds / ackedReturnItemIds 并经 broadcastLife 合并到 life-public.json。
+   */
+  private async syncJourneyReturnBundles(now: Date): Promise<boolean> {
+    if (!this.cfg.dlcCompanionEnabled) return false;
+    const rawBundles = this.journey?.pendingReturnBundles;
+    if (!Array.isArray(rawBundles) || rawBundles.length === 0) return false;
+    const bundles = normalizeReturnBundles(rawBundles);
+    if (!bundles.length) return false;
+    const existingPhotoIds = new Set<string>();
+    try {
+      for (const p of this.photoBook.list()) {
+        if (p.id) existingPhotoIds.add(p.id);
+        if (p.handle) existingPhotoIds.add(p.handle);
+        if (p.handle?.startsWith('life:')) existingPhotoIds.add(p.handle.slice(5));
+      }
+    } catch { /* 相册读不到不影响入队去重 */ }
+    const before = structuredClone(this.state);
+    const res = ingestJourneyReturnBundles(this.state, bundles, now.getTime(), { existingPhotoIds });
+    if (!res.changed) return false;
+    try {
+      this.store.save(this.state);
+      this.stateSaveDirty = false;
+    } catch (e) {
+      this.state = before;
+      this.stateSaveDirty = true;
+      this.log?.warn(`模拟鱼生：归途队列落盘失败，已回滚保留待重试：${(e as Error)?.message ?? e}`);
+      return false;
+    }
+    this.broadcastLife(now);
+    for (const trip of res.trips) {
+      await this.push(
+        'life.journey_return',
+        `旅行归途带回 ${trip.enqueued} 件待拆箱条目${trip.skipped ? `（${trip.skipped} 件按实例去重跳过）` : ''}，可用 life_journey_unpack 拆箱。`,
+        'flush',
+        { senderKey: `journey-return:${trip.tripId}`, tags: ['snapshot'] },
+      );
+    }
+    return true;
+  }
+
+  /**
    * 收旅行扩展递过来的花销条子（2026-11-15）。
    *
    * ## 为什么是她来扣，不是那边扣
@@ -7268,9 +7382,132 @@ export class LifeWorld implements World {
       }
     }
 
+    this.state.pendingReceiptRecords = this.state.pendingReceiptRecords ?? {};
+    const receiptRecords = this.state.pendingReceiptRecords;
+    const crashAfterSaveHook = (id: string): void => {
+      const g = globalThis as unknown as {
+        __lifeCrashAfterSavePendingId?: string;
+        __lifeCrashAfterSaveFired?: boolean;
+      };
+      if (g.__lifeCrashAfterSavePendingId
+        && (g.__lifeCrashAfterSavePendingId === id || g.__lifeCrashAfterSavePendingId === '*')) {
+        g.__lifeCrashAfterSaveFired = true;
+        g.__lifeCrashAfterSavePendingId = undefined;
+        throw new Error(`SIMULATED_CRASH_AFTER_SAVE:${id}`);
+      }
+    };
+    const buildReceipt = (
+      req: PendingRequest,
+      status: 'applied' | 'rejected',
+      extra: Partial<TerminalReceiptRecord>,
+    ): TerminalReceiptRecord => ({
+      pendingId: req.id,
+      kind: req.kind,
+      status,
+      ...(req.stayKey ? { stayKey: req.stayKey } : {}),
+      ...(req.changeVersion !== undefined ? { changeVersion: req.changeVersion } : {}),
+      ...(req.compKey ? { compKey: req.compKey } : {}),
+      ...(req.refundKey ? { refundKey: req.refundKey } : {}),
+      ...(req.nightDateKeys?.length ? { nightDateKeys: [...req.nightDateKeys] } : {}),
+      ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
+      settledAtMs: now.getTime(),
+      archived: false,
+      ...extra,
+    });
+    /**
+     * 单 37 返修：rejected 终态回执与旧入口 `failed/<file>` 兼容双写。
+     * 幂等：已有 failed 副本则不重复写（仅归档仍残留的原票）；原票不在时由持久化终态合成兼容字段。
+     */
+    const ensureFailedCompat = (
+      req: PendingRequest,
+      rec: TerminalReceiptRecord,
+      failedReason?: string,
+      failedMeta?: Record<string, unknown>,
+    ): boolean => {
+      if (!req.file || req.file.includes('/') || req.file.includes('\\')) return false;
+      const failedPath = join(this.opts.dataDir, 'life-pending', 'failed', req.file);
+      const rootPath = join(this.opts.dataDir, 'life-pending', req.file);
+      const reason = failedReason || rec.reason || 'REJECTED';
+      if (existsSync(failedPath)) {
+        if (existsSync(rootPath)) archivePendingRequest(this.opts.dataDir, req.file);
+        return true;
+      }
+      if (existsSync(rootPath)) {
+        archivePendingFailed(this.opts.dataDir, req.file, reason, {
+          ...(failedMeta ?? {}),
+          ...(rec.rollbackRoomTypeId && !failedMeta?.rollbackRoomTypeId ? { rollbackRoomTypeId: rec.rollbackRoomTypeId } : {}),
+          ...(rec.refundKey && !failedMeta?.refundKey ? { refundKey: rec.refundKey } : {}),
+          ...(rec.compKey && !failedMeta?.compKey ? { compKey: rec.compKey } : {}),
+        });
+        return existsSync(failedPath);
+      }
+      try {
+        const failedDir = join(this.opts.dataDir, 'life-pending', 'failed');
+        mkdirSync(failedDir, { recursive: true });
+        const compat = {
+          id: rec.pendingId,
+          kind: rec.kind,
+          ...(rec.stayKey ? { stayKey: rec.stayKey } : {}),
+          ...(rec.changeVersion !== undefined ? { changeVersion: rec.changeVersion } : {}),
+          ...(rec.compKey ? { compKey: rec.compKey } : {}),
+          ...(rec.refundKey ? { refundKey: rec.refundKey } : {}),
+          ...(rec.nightDateKeys ? { nightDateKeys: rec.nightDateKeys } : {}),
+          ...(rec.rollbackRoomTypeId ? { rollbackRoomTypeId: rec.rollbackRoomTypeId } : {}),
+          ...(failedMeta ?? {}),
+          failedReason: reason,
+          reason,
+          failedAt: new Date().toISOString(),
+        };
+        writeFileSync(failedPath, `${JSON.stringify(compat, null, 2)}\n`, 'utf8');
+        return true;
+      } catch (e) {
+        this.log?.warn(`模拟鱼生：拒票 failed 兼容副本写出失败，原票保留待重扫：${(e as Error)?.message ?? e}`);
+        return false;
+      }
+    };
+    /** 先幂等补写/写出回执，成功后置 archived 并归档原票；rejected 同时确保 failed 兼容副本；失败保留原票待重扫。 */
+    const ensureReceiptAndArchive = (
+      req: PendingRequest,
+      rec: TerminalReceiptRecord,
+      opts?: { failedReason?: string; failedMeta?: Record<string, unknown> },
+    ): boolean => {
+      try {
+        if (!terminalReceiptExists(this.opts.dataDir, rec.pendingId)) {
+          crashAfterSaveHook(rec.pendingId);
+          writeTerminalReceipt(this.opts.dataDir, rec);
+        }
+      } catch (e) {
+        this.log?.warn(`模拟鱼生：终态回执写出失败，保留原票待重扫：${(e as Error)?.message ?? e}`);
+        return false;
+      }
+      try {
+        const cur = receiptRecords[req.id] ?? rec;
+        if (cur.archived !== true) {
+          receiptRecords[req.id] = { ...cur, archived: true };
+          this.store.save(this.state);
+        }
+      } catch (e) {
+        this.log?.warn(`模拟鱼生：回执归档标记落盘失败（回执已写出，原票保留待重扫）：${(e as Error)?.message ?? e}`);
+        return false;
+      }
+      if (rec.status === 'rejected') {
+        if (!ensureFailedCompat(req, rec, opts?.failedReason, opts?.failedMeta)) {
+          this.log?.warn(`模拟鱼生：拒票兼容归档未完成，保留原票待重扫：${rec.pendingId}`);
+          return false;
+        }
+        return true;
+      }
+      archivePendingRequest(this.opts.dataDir, req.file);
+      return true;
+    };
     const commitPending = (
       req: any,
-      mutate: () => { status: 'applied' | 'rejected'; failedReason?: string; failedMeta?: Record<string, unknown> },
+      mutate: () => {
+        status: 'applied' | 'rejected';
+        failedReason?: string;
+        failedMeta?: Record<string, unknown>;
+        receipt?: Partial<TerminalReceiptRecord>;
+      },
     ): boolean => {
       const ledgerBefore = snapshotLedger();
       if (!ledgerBefore.ok) {
@@ -7280,7 +7517,12 @@ export class LifeWorld implements World {
       }
       const stateBefore = structuredClone(this.state);
       txLedgerAppends = [];
-      let outcome: { status: 'applied' | 'rejected'; failedReason?: string; failedMeta?: Record<string, unknown> };
+      let outcome: {
+        status: 'applied' | 'rejected';
+        failedReason?: string;
+        failedMeta?: Record<string, unknown>;
+        receipt?: Partial<TerminalReceiptRecord>;
+      };
       try {
         outcome = mutate();
       } catch (e) {
@@ -7289,9 +7531,22 @@ export class LifeWorld implements World {
         logLedgerRollbackOutcome('模拟鱼生：旅途票据处理失败', restoreRes, e);
         return false;
       }
+      let receiptRec: TerminalReceiptRecord;
+      try {
+        receiptRec = buildReceipt(req, outcome.status, {
+          ...(outcome.receipt ?? {}),
+          ...(outcome.status === 'rejected' ? { reason: outcome.failedReason || 'REJECTED' } : {}),
+        });
+        receiptRecords[req.id] = receiptRec;
+      } catch (e) {
+        this.state = stateBefore;
+        const restoreRes = restoreLedger(ledgerBefore, txLedgerAppends.slice());
+        logLedgerRollbackOutcome('模拟鱼生：终态回执记录构建失败', restoreRes, e);
+        return false;
+      }
       try {
         if (!Number.isFinite(Date.parse(this.state.updatedAt))) this.state.updatedAt = now.toISOString();
-        /* 所有分支（成功/拒绝/失败）都必须先 store.save 成功，再写回执并归档原票。 */
+        /* 所有分支（成功/拒绝/失败）都必须先 store.save 成功（含 pendingReceiptRecords），再写回执并归档原票。 */
         this.store.save(this.state);
       } catch (e) {
         this.state = stateBefore;
@@ -7299,13 +7554,15 @@ export class LifeWorld implements World {
         logLedgerRollbackOutcome('模拟鱼生：旅途票据落盘失败', restoreRes, e);
         return false;
       }
-      if (outcome.status === 'applied') {
-        archivePendingRequest(this.opts.dataDir, req.file);
-      } else {
-        archivePendingFailed(this.opts.dataDir, req.file, outcome.failedReason || 'REJECTED', outcome.failedMeta);
-      }
-      allSettled.push({ id: req.id, status: outcome.status });
       anyChanged = true;
+      const archived = ensureReceiptAndArchive(
+        req,
+        receiptRec,
+        outcome.status === 'rejected'
+          ? { failedReason: outcome.failedReason || 'REJECTED', failedMeta: outcome.failedMeta }
+          : undefined,
+      );
+      if (archived) allSettled.push({ id: req.id, status: outcome.status });
       return true;
     };
 
@@ -7314,8 +7571,35 @@ export class LifeWorld implements World {
         commitPending(req, () => ({ status: 'rejected', failedReason: 'INVALID_PENDING_TICKET' }));
         continue;
       }
+      /*
+       * 已有持久化终态：严禁重算/重扣，只先幂等补写回执，成功后归档原票。
+       * 必须放在 spendApplied / 判重键之前 —— 跨 >120 条裁切后仍凭 pendingReceiptRecords 恢复。
+       */
+      const existingTerminal = receiptRecords[req.id];
+      if (existingTerminal) {
+        if (ensureReceiptAndArchive(req, existingTerminal)) {
+          anyChanged = true;
+          allSettled.push({ id: req.id, status: existingTerminal.status });
+        }
+        continue;
+      }
       if (this.state.spendApplied.includes(req.id)) {
-        commitPending(req, () => ({ status: 'applied' }));
+        const pp = this.state.pendingPayments?.[req.id];
+        const legacyShares = pp?.nightShares
+          ? Object.fromEntries(Object.entries(pp.nightShares).map(([dk, sh]) => [dk, {
+              ownPaid: round2(sh.ownPaid),
+              allowancePaid: round2(sh.allowancePaid),
+              ...(sh.ownRefunded ? { ownRefunded: round2(sh.ownRefunded) } : {}),
+              ...(sh.allowanceRefunded ? { allowanceRefunded: round2(sh.allowanceRefunded) } : {}),
+            }]))
+          : undefined;
+        commitPending(req, () => ({
+          status: 'applied',
+          receipt: {
+            ...(pp ? { ownPaid: pp.ownPaid, allowancePaid: pp.allowancePaid } : {}),
+            ...(legacyShares ? { nightShares: legacyShares } : {}),
+          },
+        }));
         continue;
       }
 
@@ -7342,6 +7626,7 @@ export class LifeWorld implements World {
                 refundKey: bizKey,
                 ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
               },
+              receipt: { refundKey: bizKey },
             };
           }
           const plan = planBoundRefund({
@@ -7367,6 +7652,15 @@ export class LifeWorld implements World {
                 ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
               },
             };
+          }
+          const prevNightRefunded: Record<string, Record<string, { own: number; allow: number }>> = {};
+          for (const [pid, rec] of Object.entries(this.state.pendingPayments ?? {})) {
+            if (!rec?.nightShares) continue;
+            const m: Record<string, { own: number; allow: number }> = {};
+            for (const [dk, sh] of Object.entries(rec.nightShares)) {
+              m[dk] = { own: Number(sh.ownRefunded) || 0, allow: Number(sh.allowanceRefunded) || 0 };
+            }
+            prevNightRefunded[pid] = m;
           }
           if (plan.ownBack > 0) creditWallet(this.state, plan.ownBack, 'own', { countAsEarned: false });
           if (plan.allowBack > 0) creditWallet(this.state, plan.allowBack, 'allowance', { countAsEarned: false });
@@ -7413,7 +7707,41 @@ export class LifeWorld implements World {
           });
           this.state.spendApplied.push(req.id);
           if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
-          return { status: 'applied' };
+          const refundNightShares: Record<string, PendingReceiptNightShare> = {};
+          for (const up of plan.updates) {
+            const recAfter = this.state.pendingPayments[up.id];
+            if (!recAfter?.nightShares) continue;
+            const prevMap = prevNightRefunded[up.id] ?? {};
+            for (const [dk, sh] of Object.entries(recAfter.nightShares)) {
+              const prev = prevMap[dk] ?? { own: 0, allow: 0 };
+              const dOwn = round2((Number(sh.ownRefunded) || 0) - prev.own);
+              const dAllow = round2((Number(sh.allowanceRefunded) || 0) - prev.allow);
+              if (dOwn === 0 && dAllow === 0) continue;
+              const cur = refundNightShares[dk] ?? { ownRefunded: 0, allowanceRefunded: 0 };
+              cur.ownRefunded = round2((cur.ownRefunded ?? 0) + dOwn);
+              cur.allowanceRefunded = round2((cur.allowanceRefunded ?? 0) + dAllow);
+              refundNightShares[dk] = cur;
+            }
+          }
+          if (!Object.keys(refundNightShares).length && req.nightDateKeys?.length && (plan.ownBack + plan.allowBack > 0)) {
+            const alloc = buildNightShares(plan.ownBack, plan.allowBack, req.nightDateKeys);
+            if (alloc) {
+              for (const [dk, sh] of Object.entries(alloc)) {
+                refundNightShares[dk] = {
+                  ownRefunded: round2(sh.ownPaid),
+                  allowanceRefunded: round2(sh.allowancePaid),
+                };
+              }
+            }
+          }
+          return {
+            status: 'applied',
+            receipt: {
+              ownBack: plan.ownBack,
+              allowBack: plan.allowBack,
+              ...(Object.keys(refundNightShares).length ? { nightShares: refundNightShares } : {}),
+            },
+          };
         });
         continue;
       }
@@ -7433,8 +7761,10 @@ export class LifeWorld implements World {
               compKey: req.compKey,
               ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
             },
+            receipt: { compKey: req.compKey },
           };
         }
+        let chargeReceiptExtra: Partial<TerminalReceiptRecord> | undefined;
         if (req.amount > 0) {
           const inferredScope = req.scope === 'travel_souvenir_small' || req.kind === 'travel_souvenir_small'
             ? 'travel_souvenir_small'
@@ -7476,6 +7806,17 @@ export class LifeWorld implements World {
           const nightShares = req.nightDateKeys && req.nightDateKeys.length > 0
             ? buildNightShares(ownPaid, allowancePaid, req.nightDateKeys)
             : undefined;
+          const receiptShares = nightShares
+            ? Object.fromEntries(Object.entries(nightShares).map(([dk, sh]) => [dk, {
+                ownPaid: round2(sh.ownPaid),
+                allowancePaid: round2(sh.allowancePaid),
+              }]))
+            : undefined;
+          chargeReceiptExtra = {
+            ownPaid,
+            allowancePaid,
+            ...(receiptShares ? { nightShares: receiptShares } : {}),
+          };
           this.state.pendingPayments[req.id] = {
             id: req.id,
             kind: req.kind,
@@ -7561,7 +7902,7 @@ export class LifeWorld implements World {
         }
         this.state.spendApplied.push(req.id);
         if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
-        return { status: 'applied' };
+        return { status: 'applied', ...(chargeReceiptExtra ? { receipt: chargeReceiptExtra } : {}) };
       });
     }
 
@@ -8422,6 +8763,7 @@ export class LifeWorld implements World {
       ] : []),
       this.toolPetManage(),
       this.toolArtifactRead(),
+      this.toolJourneyUnpack(),
     ];
     const activeList = this.cfg.dlcCompanionEnabled
       ? list
@@ -8767,6 +9109,8 @@ export class LifeWorld implements World {
           weatherSky: this.currentWeather(now, j).sky,
           townBuffs: this.currentTownBuffs(),
           wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+          travelSleepSlice: j.travelSleepSlice ?? null,
+          roomTypeId: j.lodgingRoomTypeId || null,
         });
         if (!r.ok) return { text: r.reason ?? '这件事做不了。' };
         if (r.advanced && r.advanced.hours > 0) {
@@ -17636,6 +17980,44 @@ export class LifeWorld implements World {
           ok: true,
           article: art,
         };
+      },
+    };
+  }
+
+  private toolJourneyUnpack(): ToolDef {
+    return {
+      name: 'life_journey_unpack',
+      description: '拆箱归途带回队列（inspect/display_cabinet/pin_photo/archive_note/unpack_specialty）；展柜满 6 格拒收并保留条目。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['inspect', 'display_cabinet', 'pin_photo', 'archive_note', 'unpack_specialty'], description: '拆箱动作' },
+          bundleItemId: { type: 'string', description: '归途条目编号' },
+        },
+      },
+      tags: ['write'],
+      optionalDlc: 'companion_phase2',
+      handler: async (args: any) => {
+        const now = this.now();
+        await this.settleBeforeTool(now);
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { ok: false, errorCode: 'DLC_DISABLED', text: '二期扩展未开启，无法拆箱归途带回队列。', queue: [] };
+        }
+        const actionRaw = String(args?.action ?? 'inspect').trim();
+        const allowed: JourneyUnpackAction[] = ['inspect', 'display_cabinet', 'pin_photo', 'archive_note', 'unpack_specialty'];
+        if (!allowed.includes(actionRaw as JourneyUnpackAction)) {
+          return { ok: false, errorCode: 'UNKNOWN_ACTION', text: `不支持的拆箱动作「${actionRaw}」，可用 inspect / display_cabinet / pin_photo / archive_note / unpack_specialty。`, queue: [] };
+        }
+        const bundleItemId = String(args?.bundleItemId ?? args?.bundle_item_id ?? args?.id ?? '').trim();
+        const res = unpackJourneyItem(this.state, actionRaw as JourneyUnpackAction, bundleItemId, now.getTime());
+        if (res.ok && actionRaw !== 'inspect') {
+          this.stateSaveDirty = true;
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+        }
+        return res;
       },
     };
   }

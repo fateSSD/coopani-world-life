@@ -167,8 +167,8 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
   try {
     const coreTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2');
     const phase2Tools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc === 'companion_phase2');
-    assert.equal(phase2Tools.length, 2, 'describe.json 二期工具应为 2 个');
-    assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read']);
+    assert.equal(phase2Tools.length, 3, 'describe.json 二期工具应为 3 个（单 36 两个 + 单 37 life_journey_unpack）');
+    assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack']);
 
     // 关闭态：默认 15 / 全模块 18 / 全目录 21 零退让
     const wDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
@@ -219,7 +219,7 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
       dataDir: dir,
       botName: '大肥鱼',
     });
-    assert.equal(wOnDef.tools().length, 17);
+    assert.equal(wOnDef.tools().length, 18);
 
     const wOnFull = new LifeWorld({
       cfg: {
@@ -236,7 +236,7 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
       botName: '大肥鱼',
     });
     const onFullTools = wOnFull.tools();
-    assert.equal(onFullTools.length, 20, '全模块+DLC 工具数应为 20');
+    assert.equal(onFullTools.length, 21, '全模块+DLC 工具数应为 21');
     const onFullPayload = JSON.stringify(onFullTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
     assert.ok(onFullPayload.length <= 17_300, `全模块+DLC chars 超标 ${onFullPayload.length}`);
     assert.ok(estTokens(onFullPayload) <= 5_800, `全模块+DLC token 超标 ${estTokens(onFullPayload)}`);
@@ -247,7 +247,7 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
       botName: '大肥鱼',
     });
     const onDirTools = wOnDir.tools();
-    assert.equal(onDirTools.length, 23, '全目录+DLC 工具数应为 23');
+    assert.equal(onDirTools.length, 24, '全目录+DLC 工具数应为 24');
     assert.equal(LIFE_DESCRIBE.tools.length, onDirTools.length, '开启态完整集合应与 describe.json 同长');
     for (let i = 0; i < onDirTools.length; i += 1) {
       const a = onDirTools[i];
@@ -259,10 +259,10 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
       assert.equal(b.optionalDlc, a.optionalDlc, `${a.name} optionalDlc 不同步`);
     }
     const phase2OnTools = onDirTools.filter((t) => t.optionalDlc === 'companion_phase2');
-    assert.deepEqual(phase2OnTools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read']);
+    assert.deepEqual(phase2OnTools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack']);
     const phase2Payload = JSON.stringify(phase2OnTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
-    assert.ok(phase2Payload.length <= 1_800, `单 36 二期工具净荷 chars 超标 ${phase2Payload.length}`);
-    assert.ok(estTokens(phase2Payload) <= 600, `单 36 二期工具净荷 token 超标 ${estTokens(phase2Payload)}`);
+    assert.ok(phase2Payload.length <= 2_500, `二期累计净荷 chars 超标 ${phase2Payload.length}`);
+    assert.ok(estTokens(phase2Payload) <= 850, `二期累计净荷 token 超标 ${estTokens(phase2Payload)}`);
   } finally {
     cleanupDir(dir);
   }

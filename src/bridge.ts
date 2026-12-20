@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { clampWeatherTimeoutMs, normWeatherUrl, parseTownUrls, skyFromExternal, type WeatherSky } from './config.ts';
 import { STALL_CATEGORY_LABEL, type StallCategory } from './farm.ts';
+import type { TravelSleepSlice } from './sleep-arbitration.ts';
 
 export { STALL_CATEGORY_LABEL, type StallCategory };
 
@@ -131,6 +132,12 @@ export interface JourneyView {
   weatherCode?: WeatherCode;
   upcomingTripDays?: number | null;
   outfit?: { hint: string; text: string; dateKey: string; updatedAt: string } | null;
+  /** 单 37：Journey 只读睡眠切片（P1 固定起点 14h TTL）。 */
+  travelSleepSlice?: TravelSleepSlice | null;
+  /** 单 37：当前住宿房型 id。 */
+  lodgingRoomTypeId?: string;
+  /** 单 37：Journey 侧多趟离线归途队列（只读原始数组，由 Life 侧归一化消费）。 */
+  pendingReturnBundles?: unknown[];
 }
 
 /**
@@ -179,6 +186,9 @@ const EMPTY_JOURNEY: JourneyView = {
   transportMode: null,
   upcomingTripDays: null,
   outfit: null,
+  travelSleepSlice: null,
+  lodgingRoomTypeId: '',
+  pendingReturnBundles: [],
 };
 
 /**
@@ -338,6 +348,32 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     const text = typeof o.text === 'string' && o.text.trim() ? o.text.trim().slice(0, 320) : hint;
     return { hint, text, dateKey, updatedAt };
   })();
+  const travelSleepSlice = (() => {
+    const s = raw.travelSleepSlice as Record<string, unknown> | null | undefined;
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+    if (typeof s.sleepSessionId !== 'string' || !s.sleepSessionId) return null;
+    const startedAtMs = Number(s.startedAtMs);
+    const expiresAtMs = Number(s.expiresAtMs);
+    if (!Number.isFinite(startedAtMs) || !Number.isFinite(expiresAtMs)) return null;
+    const endReason = s.endReason === 'early_wake' || s.endReason === 'expired' || s.endReason === 'home' || s.endReason === 'session_replaced'
+      ? s.endReason
+      : null;
+    return {
+      active: s.active === true,
+      sleepSessionId: s.sleepSessionId.slice(0, 120),
+      sleepTag: typeof s.sleepTag === 'string' ? s.sleepTag.slice(0, 80) : '',
+      roomTypeId: typeof s.roomTypeId === 'string' && s.roomTypeId ? s.roomTypeId.slice(0, 64) : null,
+      ...(typeof s.modeId === 'string' && s.modeId ? { modeId: s.modeId.slice(0, 40) } : {}),
+      startedAtMs: Math.round(startedAtMs),
+      expiresAtMs: Math.round(expiresAtMs),
+      endedAtMs: Number.isFinite(Number(s.endedAtMs)) ? Number(s.endedAtMs) : null,
+      endReason,
+    } satisfies TravelSleepSlice;
+  })();
+  const lodgingRoomTypeId = typeof raw.lodgingRoomTypeId === 'string' && raw.lodgingRoomTypeId.trim()
+    ? raw.lodgingRoomTypeId.trim().slice(0, 64)
+    : (typeof raw.roomTypeId === 'string' && raw.roomTypeId.trim() ? raw.roomTypeId.trim().slice(0, 64) : '');
+  const pendingReturnBundles = Array.isArray(raw.pendingReturnBundles) ? raw.pendingReturnBundles : [];
 
   return {
     installed: true, readState: 'ok', phase, cityId, cityName, cityTz, worldNow, speed, toName, staleSec,
@@ -373,6 +409,9 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     weatherCode,
     upcomingTripDays,
     outfit,
+    travelSleepSlice,
+    lodgingRoomTypeId,
+    pendingReturnBundles,
   };
 }
 

@@ -1503,6 +1503,42 @@
         "zh": "阅读本地落盘文本作品正文（只读）。",
         "en": "Read a local text artifact (read-only)."
       }
+    },
+    {
+      "name": "life_journey_unpack",
+      "description": "拆箱归途带回队列（inspect/display_cabinet/pin_photo/archive_note/unpack_specialty）；展柜满 6 格拒收并保留条目。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "inspect",
+              "display_cabinet",
+              "pin_photo",
+              "archive_note",
+              "unpack_specialty"
+            ],
+            "description": "拆箱动作"
+          },
+          "bundleItemId": {
+            "type": "string",
+            "description": "归途条目编号"
+          }
+        }
+      },
+      "tags": [
+        "write"
+      ],
+      "optionalDlc": "companion_phase2",
+      "summary": {
+        "zh": "拆箱多趟归途带回的纪念品、照片、寻味笔记与便携特产包（满柜拒收保留条目）。",
+        "en": "Unpack multi-trip return bundles (souvenirs, photos, taste notes, specialty packs; keeps item on full cabinet)."
+      }
     }
   ],
   "events": [
@@ -1695,6 +1731,17 @@
         "en": "Home pet care, boarding and return updates."
       },
       "trigger": "debounce",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.journey_return",
+      "description": {
+        "zh": "多趟离线归途带回队列已入队并写入 ACK，待拆箱纪念品、照片、寻味笔记与便携特产包。",
+        "en": "Multi-trip return bundles acknowledged into the unpack queue."
+      },
+      "trigger": "flush",
       "tags": [
         "snapshot"
       ]
