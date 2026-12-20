@@ -3283,12 +3283,14 @@ const panels = {
           const homeComfortScore = hr.homeComfortScore ?? hr.comfortScore ?? 0;
           const sumCard = el('div', 'lf-card v31-card');
           const sumTop = el('div', 'lf-mkt-head');
+          const sumChips = el('div', 'lf-chips', '');
           sumTop.append(
             el('h3', null, `🏡 家园总览：${homeComfortTitle}（居家舒适度 ${homeComfortScore}）`),
-            el('div', 'lf-chips', ''),
+            sumChips,
           );
           const awayFromHome = hr.homeEffectActive === false;
           if (awayFromHome) {
+            sumChips.append(el('span', 'lf-chip warn', '未生效（外出中）'));
             const awayPlace = (u2.header && u2.header.currentPlaceLabel) || '外地';
             sumCard.append(el('p', 'lf-warn', `🧳 当前不在主城居家（${awayPlace}）：居家被动暂不生效，当前生效舒适度 ${hr.effectiveComfortScore ?? hr.comfortScore ?? 0}（不归零家居拥有与摆放记录，回主城居家后自动恢复）。`));
           }
@@ -3334,7 +3336,17 @@ const panels = {
           }
           roomsSec.append(sumCard);
 
-          const roomCard = el('div', 'lf-card v31-card');
+          // 外出态用原生 <details> 默认折叠（summary 非 button，不新增按钮数）；居家态保持原 div 直出。
+          const roomCard = awayFromHome
+            ? el('details', 'lf-card v31-card')
+            : el('div', 'lf-card v31-card');
+          if (awayFromHome) {
+            roomCard.setAttribute('data-away-rooms', '1');
+            const homeTown = (u2.header && u2.header.homeTownLabel) || ((d.town && d.town.name) ? `🏡 主城：${d.town.name}` : '主城');
+            const homeStreet = (d.home && d.home.street) || d.street || '';
+            const homeTierLabel = (d.home && d.home.tierLabel) || '';
+            roomCard.append(el('summary', null, `🏠 名下住所：${homeTown}·${homeStreet}（${homeTierLabel} · 居家舒适度 ${homeComfortScore} · 未生效（外出中）· 点开查看家具与槽位）`));
+          }
           const rTabs = el('div', 'lf-tabs');
           const roomList = hr.rooms || [];
           for (const rm of roomList) {
@@ -3357,6 +3369,7 @@ const panels = {
               const sc = el('div', 'lf-room-slot');
               sc.append(el('strong', null, `${sl.slotLabel}槽：${sl.itemName}`));
               if (sl.tierLabel) sc.append(el('span', 'lf-chip own', `${sl.tierLabel} · 舒适+${sl.comfort}`));
+              if (awayFromHome && sl.itemId) sc.append(el('span', 'lf-chip warn', '未生效（外出中）'));
               sc.append(el('p', 'lf-sec', sl.effectText || ''));
               slotsGrid.append(sc);
             }
@@ -5702,8 +5715,14 @@ const panels = {
             const fertText = isFert ? `★已施肥（${fertDef ? fertDef.name : '单季'}）` : '未施肥';
             const waterDesc = `累计浇 ${wc >= 2 ? `${wc}次(已+1产)` : `${wc}/2(满2+1产)`} · ${p.wateredToday ? '今日✓' : '今日待浇'}`;
             meta.append(el('span', null, waterDesc), el('span', null, fertText));
+            if (p.withered) pc.append(el('span', 'lf-chip warn', '已枯萎'));
             const pact = el('div', 'pact');
-            if (!p.ready) {
+            if (p.withered) {
+              const cb = el('button', 'lf-btn sm farm-act', '清理枯苗');
+              cb.type = 'button';
+              cb.addEventListener('click', () => runOp('harvest', { plotId: p.id }, cb));
+              pact.append(cb);
+            } else if (!p.ready) {
               const wb = el('button', 'lf-btn sm farm-act', '浇水');
               wb.type = 'button';
               wb.disabled = Boolean(p.wateredToday);
@@ -5822,7 +5841,12 @@ const panels = {
               const remFh = Math.max(1, Math.round((pen.feed.expiresAtMs - Date.now()) / 3_600_000));
               pc.append(el('span', 'lf-chip good', `精料生效中 余${remFh}h`));
             }
+            if (pen.keep) pc.append(el('span', 'lf-chip warn', '📌 已保留（防出栏/起塘）'));
             const pact = el('div', 'pact');
+            const kb = el('button', 'lf-btn sm farm-act', pen.keep ? '📌 取消保留' : '📌 保留');
+            kb.type = 'button';
+            kb.addEventListener('click', () => runOp('toggleKeepPen', { penId: pen.id }, kb));
+            pact.append(kb);
             if (pen.sick) {
               const tb = el('button', 'lf-btn sm farm-act', `看轻诊 ¥${pen.sick.clinicFee}`);
               tb.type = 'button';
@@ -5874,6 +5898,7 @@ const panels = {
               const needConf = !isPond && confirmHarvestId !== pen.id;
               const hb = el('button', 'lf-btn sm farm-act', isPond ? `起塘收${pen.harvestProductName}` : (needConf ? `换购收${pen.harvestProductName}` : '确认合作社换购'));
               hb.type = 'button';
+              hb.disabled = Boolean(pen.keep);
               hb.addEventListener('click', () => {
                 if (needConf) { confirmHarvestId = pen.id; render(lastSnap); return; }
                 confirmHarvestId = '';

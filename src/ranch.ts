@@ -483,6 +483,8 @@ export interface RanchPen {
   sick?: { kind: 'droopy' | 'mild_cold'; label: string; sinceAt: string; clinicFee: number } | null;
   /** 治愈后的 7 天生病免疫冷却截止时刻。 */
   immuneUntil?: string;
+  /** 标记保留防出栏/起塘（照常喂食、产蛋奶）；缺省 false。 */
+  keep?: boolean;
   source: 'home' | 'public_slot' | 'leased';
 }
 
@@ -612,6 +614,7 @@ export function normRanch(raw: unknown): RanchState {
               }
             : {}),
           ...(typeof p.immuneUntil === 'string' && Number.isFinite(Date.parse(p.immuneUntil)) ? { immuneUntil: p.immuneUntil } : {}),
+          ...(p.keep === true ? { keep: true } : {}),
           source: p.source === 'leased' ? 'leased' : p.source === 'public_slot' ? 'public_slot' : 'home',
         };
       })
@@ -721,9 +724,27 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
 
 /** 已满期、且无周期副产（育珠蚌/蛋鸡/奶牛等）的鱼塘才可自动起塘；持续产副产者满期后仍属「续产中」。 */
 export function isAutoHarvestFishPen(pen: RanchPen, now: Date): boolean {
-  return pen.group === 'fish'
+  return !pen.keep
+    && pen.group === 'fish'
     && (findAnimal(pen.animalId)?.cycleHours ?? 0) === 0
     && Date.parse(pen.matureAt) <= now.getTime();
+}
+
+/** 标记/取消保留：零耗能、零耗时、零扣费，仅翻转 pen.keep 并写一条轻记忆。 */
+export function applyToggleKeepPen(
+  state: RanchHostState,
+  penId: string,
+  keep: boolean | undefined,
+  now: Date,
+): { ok: boolean; reason?: string; keep: boolean; text: string } {
+  const pen = state.ranch.pens.find((p) => p.id === penId);
+  if (!pen) return { ok: false, keep: false, reason: `没找到 id 为「${penId}」的栏位。`, text: '' };
+  const next = typeof keep === 'boolean' ? keep : !pen.keep;
+  if (next) pen.keep = true;
+  else delete pen.keep;
+  state.updatedAt = now.toISOString();
+  pushMemory(state, `${next ? '标记保留' : '取消保留'}了「${pen.name}」：${next ? '不会被出栏/起塘，照常喂食与收蛋奶' : '恢复出栏/起塘'}。`, now);
+  return { ok: true, keep: next, text: `「${pen.name}」已${next ? '标记保留（防出栏/起塘，照常喂食与产蛋奶）' : '取消保留（恢复出栏/起塘）'}。` };
 }
 
 export function applyRentRanch(
@@ -1120,6 +1141,9 @@ export function applyHarvestRanch(
   const target = penId ? state.ranch.pens.find((p) => p.id === penId) : null;
   if (penId && !target) {
     return { ok: false, reason: `没找到 id 为「${penId}」的栏位。`, harvested: [], totalQty: 0 };
+  }
+  if (target?.keep) {
+    return { ok: false, reason: `「${target.name}」已标记保留防出栏，请先取消保留再出栏/起塘。`, harvested: [], totalQty: 0 };
   }
 
   // 不传 penId 时，仅自动起塘已成熟且无周期采收的鱼塘（排除持续产珠的 pond_mussel 与禽舍/畜棚）

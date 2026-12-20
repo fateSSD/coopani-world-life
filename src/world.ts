@@ -58,7 +58,7 @@ import {
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
   beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, calcProfit20SellUnitPrice, solarTermOf,
   inferIngredientId, consumeCookedDish, cookedDishCount,
-  applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, ranchPenView, isAutoHarvestFishPen,
+  applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, applyToggleKeepPen, ranchPenView, isAutoHarvestFishPen,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
   applyNeighborErrandCompleted, refundExpiredErrand, applyHireHelper, applyUnhireHelper,
   findRecipe, findExactRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, buildCareerOverview,
@@ -4273,6 +4273,7 @@ export class LifeWorld implements World {
       cityArchetype: this.journey.cityArchetype,
       seasonTag: this.journey.seasonTag,
       weatherCode: this.journey.weatherCode,
+      weatherSky: this.currentWeather(now, this.journey).sky,
       streetMods: this.currentStreetMods(),
       townBuffs: this.currentTownBuffs(),
       extraJobs: tickWsCat.jobs,
@@ -5506,6 +5507,7 @@ export class LifeWorld implements World {
       cityArchetype: this.journey.cityArchetype,
       seasonTag: this.journey.seasonTag,
       weatherCode: this.journey.weatherCode,
+      weatherSky: this.currentWeather(now, this.journey).sky,
       streetMods: this.currentStreetMods(),
       townBuffs: this.currentTownBuffs(),
       extraJobs: preWsCat.jobs,
@@ -9495,7 +9497,7 @@ export class LifeWorld implements World {
   private toolEstate(): ToolDef {
     return {
       name: 'life_estate',
-      description: '打理菜园(farm)与牧场(ranch)：状态(status)/清单(list)/耕种(plant/water/fertilize)/养殖(buy/feed/special_feed/collect/treat)/收获(harvest)/租地雇帮手/邻里代管/行商清仓；空参查菜园与牧场状态。',
+      description: '打理菜园(farm)与牧场(ranch)：状态/清单/种浇肥收/养喂精料收蛋奶/保留(keep)/诊治/租地帮手代管/行商清仓；空参查状态。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -9503,7 +9505,7 @@ export class LifeWorld implements World {
           domain: { type: 'string', enum: ['farm', 'ranch'], description: '领域(farm菜园/ranch牧场，可自动识别)。' },
           action: {
             type: 'string',
-            enum: ['status', 'list', 'plant', 'water', 'fertilize', 'harvest', 'buy', 'feed', 'special_feed', 'collect', 'treat', 'rent', 'unrent', 'hire', 'post_errand', 'unhire', 'accept_errand', 'sell_npc'],
+            enum: ['status', 'list', 'plant', 'water', 'fertilize', 'harvest', 'buy', 'feed', 'special_feed', 'collect', 'keep', 'treat', 'rent', 'unrent', 'hire', 'post_errand', 'unhire', 'accept_errand', 'sell_npc'],
             description: '操作(默认status)。',
           },
           seed: { type: 'string', description: '种子名。' },
@@ -9542,7 +9544,7 @@ export class LifeWorld implements World {
           return { text: `${fRes.text}\n${rRes.text}` };
         }
         const useRanch = rawDomain === 'ranch'
-          || (rawDomain !== 'farm' && (Boolean(args?.animal || args?.pen_id || args?.feed_kind) || args?.plan === 'public_slot' || ['buy', 'feed', 'special_feed', 'collect', 'treat'].includes(act)));
+          || (rawDomain !== 'farm' && (Boolean(args?.animal || args?.pen_id || args?.feed_kind) || args?.plan === 'public_slot' || ['buy', 'feed', 'special_feed', 'collect', 'keep', 'treat'].includes(act)));
         return useRanch ? this.toolRanch().handler(args) : this.toolFarm().handler(args);
       },
     };
@@ -11483,11 +11485,29 @@ export class LifeWorld implements World {
             note: `${r.kind === 'equip' ? '购置' : '培训'}：${r.name}`,
           });
         }
+        if (r.tradeIn) {
+          appendLedgerV2(this.opts.dataDir, {
+            id: `learn-tradein-${now.getTime().toString(36)}`,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: r.tradeIn.amount,
+            source: 'life_learn',
+            payee: '城里五金二手店',
+            note: `换购折价回收旧车：${r.tradeIn.oldName}（按原价 15%）`,
+            account: 'own',
+            ownDelta: r.tradeIn.amount,
+            allowanceDelta: 0,
+            ownAfter: this.state.money.ownCash,
+            allowanceAfter: this.state.money.allowanceCash,
+            category: 'gear_cert_course',
+            purpose: 'gear_trade_in',
+          });
+        }
         try { this.store.save(this.state); } catch { /* 下一跳会再存 */ }
         this.broadcastLife(now);
         return {
           text: r.kind === 'equip'
-            ? `买下「${r.name}」了，花了 ${r.paid} 元，手上剩 ${Math.round(r.cash)} 元。对应的手艺活或跑单活现在能接了。`
+            ? `买下「${r.name}」了，花了 ${r.paid} 元${r.tradeIn ? `，旧车「${r.tradeIn.oldName}」折价回收 ${r.tradeIn.amount} 元入自有资金` : ''}，手上剩 ${Math.round(r.cash)} 元。对应的手艺活或跑单活现在能接了。`
             : `已经去上「${r.name}」了（学费已付 ${r.paid} 元，预计 ${r.minutes ?? 60} 分钟下课，下课后结算见识与${r.domain ? SKILL_DOMAIN_LABEL[r.domain] : ''}熟练度），手上剩 ${Math.round(r.cash)} 元。`,
         };
       },
@@ -16988,13 +17008,21 @@ export class LifeWorld implements World {
             ? rn.pens.map((p) => {
               const colStr = p.collectableQty > 0 ? ` · 【可收 ${p.collectProductName}×${p.collectableQty}】` : '';
               const matStr = p.mature ? `【已育成可收获 ${p.harvestProductName}×${p.harvestYield}】` : `育成还差 ${p.daysLeft} 天`;
-              return `- ${p.name}[${ANIMAL_GROUP_LABEL[p.group]}](id:${p.id})：${matStr}${colStr} · 照料 ${p.feedCount} 次${p.fedToday ? '[今日已喂]' : ''}`;
+              return `- ${p.name}[${ANIMAL_GROUP_LABEL[p.group]}](id:${p.id})：${matStr}${colStr} · 照料 ${p.feedCount} 次${p.fedToday ? '[今日已喂]' : ''}${p.keep ? '[已保留·防出栏]' : ''}`;
             }).join('\n')
             : '栏位眼下都空着。';
           const catalogLine = `可养品类：${ANIMALS.map((a) => `${a.name}(${a.price}元/饲料${a.feedCost}元)`).join('；')}。`;
           const spFeedLine = `特种精料：${FEED_CATALOG.map((fd) => `${fd.name}(${fd.price}元)`).join('、')}。`;
           const helperLine = this.helperStatusLine(now);
           return { text: `${capLine}\n${penLines}\n${helperLine}\n${spFeedLine}\n${catalogLine}` };
+        }
+
+        if (action === 'keep') {
+          const r = applyToggleKeepPen(this.state, String(args?.pen_id ?? '').trim(), undefined, now);
+          if (!r.ok) return { text: r.reason ?? '没找到该栏位。' };
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          return { text: r.text };
         }
 
         if (isBusy(this.state, now)) {
@@ -22167,6 +22195,14 @@ export class LifeWorld implements World {
           const gotTxt = r.harvested.map((h) => `${h.name}×${h.qty}`).join('、');
           await this.push('life.farm', `他刚刚在面板上帮你收获了 ${gotTxt}，存入储物篮。`, 'debounce');
           return { ok: true, message: `已收获 ${gotTxt} ✓`, ...marketPayload() };
+        }
+        if (method === 'toggleKeepPen') {
+          const r = applyToggleKeepPen(this.state, String(raw?.penId ?? '').trim(), undefined, now);
+          if (!r.ok) return { ok: false, reason: r.reason || '没找到该栏位。', ...marketPayload() };
+          this.syncFarmReminderNags(now);
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          return { ok: true, message: `${r.text} ✓`, ...marketPayload() };
         }
         if (method === 'rentRanch') {
           const r = applyRentRanch(this.state, now, { byUser: true });

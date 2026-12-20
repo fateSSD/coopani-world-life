@@ -77,7 +77,7 @@ export {
 export { skyFromExternal, type ExternalWeatherOverride, type WeatherSky };
 import {
   SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG, findCourse, findEquip,
-  EQUIP_MAINTAIN, equipMaintainName, jobMaintainKey,
+  EQUIP_MAINTAIN, equipMaintainName, jobMaintainKey, CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS,
   CITY_SPECIALTIES, findSpecialty, specialtiesForCity,
   rollWorkGrade, solarTermOf, streetWindowOf, marketCatalogOf, isLateNightQuiet, buildDreamSlice,
   applyYieldBonus, normalizeMoodBonus,
@@ -94,7 +94,7 @@ import {
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
   consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, rollProduceQuality, findStallSingleQuality,
   planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
-  applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
+  applyPlant, applyWater, applyHarvest, settleFarmMoisture, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan, calcBatchListingEnergy,
   addSpecialtyItem,
@@ -110,7 +110,7 @@ import {
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
   ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
   freshRanch, normRanch, findAnimal, homeRanchSlots, totalRanchSlots, ranchPenView, isAutoHarvestFishPen,
-  applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch,
+  applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, applyToggleKeepPen,
   calcCycleProductUnitCost, calcHarvestProductUnitCost,
   freshFarmHelper, normFarmHelper, countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes,
   recordPostedNeighborErrand, applyNeighborErrandCompleted, refundExpiredErrand,
@@ -279,14 +279,14 @@ export {
   consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, rollProduceQuality, findStallSingleQuality,
   planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
   addCookedDish, cookedDishCount, consumeCookedDish,
-  applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm,
+  applyPlant, applyWater, applyHarvest, settleFarmMoisture, applyRentFarm, applyUnrentFarm,
   calcProfit20SellUnitPrice,
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan, calcBatchListingEnergy,
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
   ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
   freshRanch, normRanch, findAnimal, homeRanchSlots, totalRanchSlots, ranchPenView, isAutoHarvestFishPen,
-  applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch,
+  applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, applyToggleKeepPen,
   calcCycleProductUnitCost, calcHarvestProductUnitCost,
   freshFarmHelper, normFarmHelper, countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes,
   recordPostedNeighborErrand, applyNeighborErrandCompleted, refundExpiredErrand,
@@ -1689,6 +1689,8 @@ export interface AdvanceExt {
   cityArchetype?: CityArchetype;
   seasonTag?: SeasonTag;
   weatherCode?: WeatherCode;
+  /** 当前天气天象（小雨视同给菜地浇水）；缺省由离线节气天气兜底。 */
+  weatherSky?: WeatherSky;
   badWeather?: boolean;
   gradeRoll?: number;
   qualityRoll?: number;
@@ -4256,7 +4258,8 @@ type ChoreStep = FarmChore['steps'][number];
 
 function needsFarmCare(plot: FarmPlot, op: string, now: Date): boolean {
   const mature = Date.parse(plot.matureAt);
-  if (op === 'harvest') return mature <= now.getTime();
+  if (op === 'harvest') return plot.withered === true || mature <= now.getTime();
+  if (plot.withered) return false;
   return mature > now.getTime() && (op === 'water' ? plot.wateredDay !== localDateKey(now) : !plot.fertilizer);
 }
 
@@ -4264,6 +4267,7 @@ function needsRanchCare(pen: RanchPen, op: string, now: Date, explicit: boolean,
   if (op === 'feed') return pen.fedDay !== localDateKey(now);
   if (op === 'collect') return ranchPenView(pen, now).collectableQty > 0;
   if (op === 'special_feed') return Boolean(feed?.groups.includes(pen.group) && (!pen.feed || pen.feed.expiresAtMs <= now.getTime()));
+  if (pen.keep) return false;
   // 未指定栏位时只自动起塘，不能误收仍在产蛋奶或育珠的动物。
   return explicit ? Date.parse(pen.matureAt) <= now.getTime() : isAutoHarvestFishPen(pen, now);
 }
@@ -4752,7 +4756,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 streakNotice = `已连续 ${cnt} 天干${tagLabel}活，眼下精力余 ${Math.round(state.vitals.energy)}，注意换换节奏歇一歇。`;
               }
             }
-            const mKey = def ? jobMaintainKey(actTask.id, def.equip) : null;
+            const mKey = def ? jobMaintainKey(actTask.id, def.equip, state.gear) : null;
             if (mKey && EQUIP_MAINTAIN[mKey]) {
               const rule = EQUIP_MAINTAIN[mKey];
               state.equipUsage = state.equipUsage ?? {};
@@ -5615,6 +5619,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       remember(state, `牧场里的「${ns.name}」有点${ns.label}（产出暂减三成半，带去看一下最多 ¥${ns.clinicFee}）。`, now);
     }
   }
+  // 田地水分：降雨/帮手/庄园雇员/在途临托都视同照料，超过 48h 无水才枯苗。
+  const sky = ext?.weatherSky ?? weatherOf(ext?.currentCity || state.street || '兰州', now).sky;
+  const activeStaff = state.dlcEstate?.staffContracts ?? [];
+  const protectedFromNeglect = state.farmHelper.mode === 'care' || state.farmHelper.mode === 'full'
+    || activeStaff.some((s) => s.status === 'active' && s.role === 'estate_hand')
+    || (inTripNow && activeStaff.some((s) => s.status === 'active' && s.role === 'trip_caretaker'));
+  settleFarmMoisture(state, now, { isRaining: sky === '小雨', protectedFromNeglect });
+
   const loanSettlement = settleLoansOnAdvance(state, now, { rateMult: loanRateMult });
 
   /*
@@ -7552,6 +7564,14 @@ export function applyWork(
     state.job.id = '';
   }
 
+  // 私家车只助力驾照四轮驾驶岗；电动车配送与货运机长一律不沾。
+  const hasCarBoost = Boolean(def && CAR_BOOST_JOB_IDS.has(def.id));
+  const ownsSedan = hasCarBoost && state.gear.includes('car_sedan');
+  const ownsCompact = hasCarBoost && state.gear.includes('car_compact');
+  const carPayMult = ownsSedan ? 1.18 : ownsCompact ? 1.10 : 1;
+  const carEnergyMult = ownsSedan ? 0.75 : ownsCompact ? 0.85 : 1;
+  pay = Math.round(pay * carPayMult);
+
   const prevLastAt = state.job.lastAt;
   state.job.what = label;
   state.job.daily = pay;
@@ -7601,7 +7621,7 @@ export function applyWork(
     until: untilIso,
     minutes: m,
     perMin: {
-      energy: -(load.energy * heavyWorkMult * streakPhysicalMult) / m,
+      energy: -(load.energy * heavyWorkMult * streakPhysicalMult * carEnergyMult) / m,
       clean: -(load.clean * streakPhysicalMult) / m,
       food: -(load.food * streakPhysicalMult) / m,
       fun: -load.fun / m,
@@ -7819,7 +7839,7 @@ export function jobGate(
     return `「${def.name}」需要自备${eq ? eq.name : def.equip}`
       + (eq ? `（${eq.price} 元），用 \`life_growth(kind="learn")\` 购置。` : '。');
   }
-  const mKey = jobMaintainKey(def.id, def.equip);
+  const mKey = jobMaintainKey(def.id, def.equip, state.gear);
   if (mKey && (state.equipPendingMaintain ?? []).includes(mKey)) {
     const rule = EQUIP_MAINTAIN[mKey];
     return `你的「${equipMaintainName(mKey)}」到了定期维护节点（保养费 ${rule?.cost ?? 0} 元），手头得先在 \`life_growth(kind="learn", action="maintain")\` 检修好才能接「${def.name}」。`;
@@ -8145,6 +8165,8 @@ export interface LearnResult {
   pending?: boolean;
   minutes?: number;
   until?: string;
+  /** 换购私家车时旧车 15% 折价回流入自有资金（由 world 层补记收入账）。 */
+  tradeIn?: { oldName: string; amount: number };
 }
 
 /**
@@ -8171,6 +8193,14 @@ export function applyLearn(
     if (state.gear.includes(eq.id)) {
       return { ok: false, reason: `「${eq.name}」你已经有了，不用重复买。`, paid: 0, cash: state.money.cash };
     }
+    if (eq.cert && !state.job.certs.includes(eq.cert)) {
+      return { ok: false, reason: `购置「${eq.name}」需要先持有${eq.cert}（用 life_growth(kind="cert") 考一张）。`, paid: 0, cash: state.money.cash };
+    }
+    const isCar = (CAR_EQUIP_IDS as readonly string[]).includes(eq.id);
+    const oldCarId = isCar ? CAR_EQUIP_IDS.find((id) => id !== eq.id && state.gear.includes(id)) : undefined;
+    if (oldCarId && CAR_EQUIP_IDS.indexOf(eq.id as typeof CAR_EQUIP_IDS[number]) < CAR_EQUIP_IDS.indexOf(oldCarId)) {
+      return { ok: false, reason: `你已经有更高档的「${findEquip(oldCarId)?.name ?? oldCarId}」，不用倒买回「${eq.name}」。`, paid: 0, cash: state.money.cash };
+    }
     const eqPrice = Math.max(1, Math.round(eq.price * equipMult));
     if ((state.money.ownCash ?? 0) < eqPrice) {
       noteAutoWant(
@@ -8183,10 +8213,20 @@ export function applyLearn(
     }
     debitWallet(state, { amount: eqPrice, scope: 'own_only' });
     state.gear.push(eq.id);
+    let tradeIn: LearnResult['tradeIn'];
+    if (oldCarId) {
+      const oldDef = findEquip(oldCarId);
+      const amount = Math.round((oldDef?.price ?? 0) * 0.15);
+      creditWallet(state, amount, 'own');
+      state.gear = state.gear.filter((id) => id !== oldCarId);
+      if (state.equipUsage) delete state.equipUsage[oldCarId];
+      state.equipPendingMaintain = (state.equipPendingMaintain ?? []).filter((x) => x !== oldCarId);
+      tradeIn = { oldName: oldDef?.name ?? oldCarId, amount };
+    }
     clearMatchingWantAndPending(state, [eq.name]);
-    remember(state, `添置了「${eq.name}」，花了 ${eqPrice} 元。`, now);
+    remember(state, `添置了「${eq.name}」，花了 ${eqPrice} 元${tradeIn ? `，旧车「${tradeIn.oldName}」按 15% 折价回收 ${tradeIn.amount} 元入自有资金` : ''}。`, now);
     state.updatedAt = now.toISOString();
-    return { ok: true, kind: 'equip', name: eq.name, paid: eqPrice, cash: state.money.cash };
+    return { ok: true, kind: 'equip', name: eq.name, paid: eqPrice, cash: state.money.cash, ...(tradeIn ? { tradeIn } : {}) };
   }
 
   const course = q ? findCourse(q) : null;
@@ -9807,7 +9847,7 @@ export function snapshot(
       totalSlots: rTotalSlots,
       usedSlots: rUsedSlots,
       collectableCount: penViews.filter((p) => p.collectableQty > 0).length,
-      readyHarvestCount: penViews.filter((p) => p.mature && !p.collectProductName).length,
+      readyHarvestCount: penViews.filter((p) => p.mature && !p.collectProductName && !p.keep).length,
       pens: penViews,
     },
     farmHelper: state.farmHelper,

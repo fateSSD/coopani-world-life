@@ -520,7 +520,7 @@
     },
     {
       "name": "life_estate",
-      "description": "打理菜园(farm)与牧场(ranch)：状态(status)/清单(list)/耕种(plant/water/fertilize)/养殖(buy/feed/special_feed/collect/treat)/收获(harvest)/租地雇帮手/邻里代管/行商清仓；空参查菜园与牧场状态。",
+      "description": "打理菜园(farm)与牧场(ranch)：状态/清单/种浇肥收/养喂精料收蛋奶/保留(keep)/诊治/租地帮手代管/行商清仓；空参查状态。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -546,6 +546,7 @@
               "feed",
               "special_feed",
               "collect",
+              "keep",
               "treat",
               "rent",
               "unrent",

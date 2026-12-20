@@ -519,6 +519,10 @@ export interface FarmPlot {
   source: 'home' | 'leased';
   /** 本季已施用的专用肥料（每季限施 1 次）。 */
   fertilizer?: { id: string; appliedAtMs: number };
+  /** 最近一次润泽/宽限锚点 ISO（播种、浇水、降雨、托管刷新）；缺省视为老档，首轮锚定给 48h 宽限。 */
+  moistureAnchorAt?: string;
+  /** 连续 48h 无水无雨且无托管时枯萎，只能清理不能浇水/施肥。 */
+  withered?: boolean;
 }
 
 export interface FarmState {
@@ -923,6 +927,8 @@ export function normFarm(raw: unknown): FarmState {
           solarBonus: Boolean(p.solarBonus),
           source: p.source === 'leased' ? 'leased' : 'home',
           ...(fert ? { fertilizer: fert } : {}),
+          ...(typeof p.moistureAnchorAt === 'string' ? { moistureAnchorAt: p.moistureAnchorAt } : {}),
+          ...(p.withered === true ? { withered: true } : {}),
         };
       })
     : [];
@@ -2096,6 +2102,7 @@ export function applyPlant(
     wateredAt: '',
     wateredDay: '',
     waterCount: 0,
+    moistureAnchorAt: now.toISOString(),
     baseYield: seed.baseYield,
     solarBonus,
     source,
@@ -2120,6 +2127,53 @@ export function applyPlant(
   return { ok: true, plot, paid: seed.price, cash: state.money.cash, ...(fertilized ? { fertilized } : {}) };
 }
 
+/** 田地水分结算：老档首轮只锚定给 48h 宽限；降雨/托管视同浇灌；连续 48h 无水无雨则枯苗。 */
+export function settleFarmMoisture(
+  state: FarmHostState,
+  now: Date,
+  opts: { isRaining: boolean; protectedFromNeglect: boolean },
+): { withered: string[]; watered: string[] } {
+  const nowMs = now.getTime();
+  const iso = now.toISOString();
+  const today = fmtLocalDay(now);
+  const withered: string[] = [];
+  const watered: string[] = [];
+  for (const plot of state.farm.plots) {
+    if (Date.parse(plot.matureAt) <= nowMs || plot.withered) continue;
+    // 老档首次锚定：本轮不判枯萎，给完整 48h 宽限。
+    if (!plot.moistureAnchorAt) {
+      plot.moistureAnchorAt = iso;
+      continue;
+    }
+    if (opts.isRaining) {
+      plot.wateredAt = iso;
+      plot.moistureAnchorAt = iso;
+      if (plot.wateredDay !== today) {
+        plot.wateredDay = today;
+        plot.waterCount += 1;
+        watered.push(plot.name);
+      }
+      continue;
+    }
+    if (opts.protectedFromNeglect) {
+      plot.moistureAnchorAt = iso;
+      continue;
+    }
+    const lastMs = Math.max(
+      Date.parse(plot.wateredAt) || 0,
+      Date.parse(plot.moistureAnchorAt) || 0,
+      Date.parse(plot.plantedAt) || 0,
+    );
+    if (Number.isFinite(lastMs) && nowMs - lastMs >= 48 * 3_600_000) {
+      plot.withered = true;
+      withered.push(plot.name);
+    }
+  }
+  if (watered.length) pushMemory(state, `刚下过一阵小雨，菜地里的「${watered.join('、')}」自动润泽了一遍（不耗精力）。`, now);
+  if (withered.length) pushMemory(state, `菜地里的「${withered.join('、')}」超过 48 小时没浇水也没下雨，枯萎了，得清理后重种。`, now);
+  return { withered, watered };
+}
+
 export function applyWater(
   state: FarmHostState,
   plotId: string,
@@ -2136,7 +2190,7 @@ export function applyWater(
   }
   const targets = pickOne
     ? [pickOne]
-    : state.farm.plots.filter((p) => Date.parse(p.matureAt) > now.getTime() && p.wateredDay !== today);
+    : state.farm.plots.filter((p) => !p.withered && Date.parse(p.matureAt) > now.getTime() && p.wateredDay !== today);
 
   if (!targets.length) {
     const allReady = state.farm.plots.every((p) => Date.parse(p.matureAt) <= now.getTime());
@@ -2149,6 +2203,9 @@ export function applyWater(
   }
 
   if (pickOne) {
+    if (pickOne.withered) {
+      return { ok: false, reason: `「${pickOne.name}」已经枯萎，浇水救不回来，请收割清理后重种。`, watered: 0, energy: state.vitals.energy };
+    }
     if (Date.parse(pickOne.matureAt) <= now.getTime()) {
       return { ok: false, reason: `「${pickOne.name}」已经熟了，可以直接收割入储物篮。`, watered: 0, energy: state.vitals.energy };
     }
@@ -2169,6 +2226,7 @@ export function applyWater(
     if (!opts.byUser) state.vitals.energy = Math.max(0, state.vitals.energy - 3);
     target.waterCount += 1;
     target.wateredAt = now.toISOString();
+    target.moistureAnchorAt = now.toISOString();
     target.wateredDay = today;
     const mMs = Date.parse(target.matureAt);
     if (Number.isFinite(mMs) && mMs > nowMs && pantryCountByIds(state.pantry, ['organic_fertilizer']) > 0) {
@@ -2221,7 +2279,7 @@ export function applyHarvest(
   if (plotId && !target) {
     return { ok: false, reason: `没找到 id 为「${plotId}」的菜地。`, harvested: [], totalQty: 0 };
   }
-  const candidates = target ? [target] : state.farm.plots.filter((p) => Date.parse(p.matureAt) <= now.getTime());
+  const candidates = target ? [target] : state.farm.plots.filter((p) => p.withered || Date.parse(p.matureAt) <= now.getTime());
   if (!candidates.length) {
     const earliest = state.farm.plots
       .map((p) => farmPlotView(p, now))
@@ -2235,7 +2293,7 @@ export function applyHarvest(
       totalQty: 0,
     };
   }
-  if (target && Date.parse(target.matureAt) > now.getTime()) {
+  if (target && !target.withered && Date.parse(target.matureAt) > now.getTime()) {
     const view = farmPlotView(target, now);
     return {
       ok: false,
@@ -2246,9 +2304,16 @@ export function applyHarvest(
   }
 
   const harvested: { name: string; qty: number }[] = [];
+  const cleared: string[] = [];
   let totalQty = 0;
   const harvestedIds = new Set<string>();
   for (const p of candidates) {
+    if (p.withered) {
+      harvested.push({ name: `已清理枯萎的「${p.name}」`, qty: 0 });
+      cleared.push(p.name);
+      harvestedIds.add(p.id);
+      continue;
+    }
     const view = farmPlotView(p, now);
     const qty = applyYieldBonus(view.expectedYield, opts.yieldBonus);
     const seed = findSeed(p.seedId);
@@ -2276,27 +2341,33 @@ export function applyHarvest(
     harvestedIds.add(p.id);
   }
   state.farm.plots = state.farm.plots.filter((p) => !harvestedIds.has(p.id));
-  if (!opts.byUser) {
-    addCoreProficiency(state, 'agri', harvested.length * 3, harvested.length * 0.5);
+  const realCount = harvested.length - cleared.length;
+  if (!opts.byUser && realCount > 0) {
+    addCoreProficiency(state, 'agri', realCount * 3, realCount * 0.5);
     if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
   }
 
-  const nextVegMs = now.getTime() + 24 * 3_600_000;
-  const oldVegMs = state.freshVegUntil ? Date.parse(state.freshVegUntil) : 0;
-  if (!Number.isFinite(oldVegMs) || nextVegMs > oldVegMs) {
-    state.freshVegUntil = new Date(nextVegMs).toISOString();
-  }
-  if (!opts.byUser) state.fitness = Math.min(100, Math.max(5, (state.fitness ?? 25) + 0.3));
-  state.moodlets = state.moodlets.filter((m) => m.source !== 'farm-harvest');
   const sumStr = harvested.map((h) => `${h.name}×${h.qty}`).join('、');
-  state.moodlets.push({
-    id: `m-fh-${now.getTime().toString(36)}`,
-    source: 'farm-harvest',
-    text: `收成了 ${sumStr}，看着满满一篮真踏实`,
-    kind: 'good',
-    expiresAt: new Date(now.getTime() + 5 * 3_600_000).toISOString(),
-  });
-  pushMemory(state, `${opts.byUser ? '你帮忙收成了' : '收成了亲手种的'} ${sumStr}，放进家里储物篮。`, now);
+  if (realCount > 0) {
+    const nextVegMs = now.getTime() + 24 * 3_600_000;
+    const oldVegMs = state.freshVegUntil ? Date.parse(state.freshVegUntil) : 0;
+    if (!Number.isFinite(oldVegMs) || nextVegMs > oldVegMs) {
+      state.freshVegUntil = new Date(nextVegMs).toISOString();
+    }
+    if (!opts.byUser) state.fitness = Math.min(100, Math.max(5, (state.fitness ?? 25) + 0.3));
+    state.moodlets = state.moodlets.filter((m) => m.source !== 'farm-harvest');
+    state.moodlets.push({
+      id: `m-fh-${now.getTime().toString(36)}`,
+      source: 'farm-harvest',
+      text: `收成了 ${sumStr}，看着满满一篮真踏实`,
+      kind: 'good',
+      expiresAt: new Date(now.getTime() + 5 * 3_600_000).toISOString(),
+    });
+  }
+  if (cleared.length) {
+    pushMemory(state, `已清理枯萎的「${cleared.join('、')}」，空出地块可重新播种。`, now);
+  }
+  if (realCount > 0) pushMemory(state, `${opts.byUser ? '你帮忙收成了' : '收成了亲手种的'} ${sumStr}，放进家里储物篮。`, now);
   state.updatedAt = now.toISOString();
   return { ok: true, harvested, totalQty };
 }
@@ -2316,7 +2387,7 @@ export function applyFertilizePlot(
   const nowMs = now.getTime();
   const target = plotId
     ? state.farm.plots.find((p) => p.id === plotId)
-    : state.farm.plots.find((p) => !p.fertilizer && Date.parse(p.matureAt) > nowMs);
+    : state.farm.plots.find((p) => !p.withered && !p.fertilizer && Date.parse(p.matureAt) > nowMs);
   if (!target) {
     return {
       ok: false,
@@ -2325,6 +2396,9 @@ export function applyFertilizePlot(
       usedPantry: false,
       cash: state.money.cash,
     };
+  }
+  if (target.withered) {
+    return { ok: false, reason: `「${target.name}」已经枯萎，不能施肥，请收割清理后重种。`, paid: 0, usedPantry: false, cash: state.money.cash };
   }
   if (Date.parse(target.matureAt) <= nowMs) {
     return { ok: false, reason: `「${target.name}」已经成熟了，直接收成即可，不用再施肥。`, paid: 0, usedPantry: false, cash: state.money.cash };

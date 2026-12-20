@@ -70,7 +70,14 @@ export interface EquipDef {
   kind: 'tool' | 'vehicle';
   price: number;
   note: string;
+  /** 购置前必须持有的证书（如私家车需驾照）。 */
+  cert?: string;
 }
+
+/** 仅四轮驾照驾驶岗吃私家车加成；货运机长与电动车配送一律不沾。 */
+export const CAR_BOOST_JOB_IDS = new Set(['driver', 'designated_driver', 'charter_captain']);
+/** 两档私家车按从低到高排列，换购只允许升级。 */
+export const CAR_EQUIP_IDS = ['car_compact', 'car_sedan'] as const;
 
 export const EQUIP_CATALOG: readonly EquipDef[] = [
   { id: 'oven', name: '家用小烤箱', kind: 'tool', price: 600, note: '能在家里烤点心、做烘焙手艺' },
@@ -81,6 +88,8 @@ export const EQUIP_CATALOG: readonly EquipDef[] = [
   { id: 'computer', name: '二手笔记本电脑', kind: 'tool', price: 3000, note: '线上修图、文案排版与远程做账' },
   { id: 'folding_bike', name: '折叠自行车', kind: 'vehicle', price: 400, note: '夜间跑代驾的随身代步车（需驾照）' },
   { id: 'ebike', name: '二手电动车', kind: 'vehicle', price: 2500, note: '跑平台送外卖或片区送快递的吃饭家伙' },
+  { id: 'car_compact', name: '经济代步小车', kind: 'vehicle', price: 8800, cert: '驾照', note: '需驾照；开网约车/代驾/包车精力 -15%、单价 +10%（每 8 次保养 ¥65）' },
+  { id: 'car_sedan', name: '舒适家用轿车', kind: 'vehicle', price: 18000, cert: '驾照', note: '需驾照；开网约车/代驾/包车精力 -25%、单价 +18%，换购自动按 15% 回收旧车（每 8 次保养 ¥90）' },
   // 文化艺术系 7 套专属装备
   { id: 'vocal_rig', name: '便携电容麦与声卡套装', kind: 'tool', price: 780, note: '录音棚录唱、线上弹唱与配音小样设备' },
   { id: 'piano_stage', name: '88 键重锤便携舞台电钢', kind: 'tool', price: 2200, note: '琴行伴奏、独奏与编曲排练设备' },
@@ -124,6 +133,8 @@ export const EQUIP_MAINTAIN: Record<string, EquipMaintainRule> = {
   ebike: { every: 8, cost: 35, label: '补胎换刹片与充电耗损维护' },
   computer: { every: 12, cost: 30, label: '散热清灰与外设耗损维护' },
   vehicle_car: { every: 6, cost: 55, label: '洗车保养与机油里程分摊' },
+  car_compact: { every: 8, cost: 65, label: '代步小车例行保养与机油胎压检修' },
+  car_sedan: { every: 8, cost: 90, label: '家用轿车全面保养与制动油液检修' },
   // 文化艺术系 7 套装备阶梯保养
   vocal_rig: { every: 10, cost: 32, label: '防喷网换洗与电容麦防潮校准' },
   piano_stage: { every: 8, cost: 48, label: '琴键阻尼校准与延音踏板养护' },
@@ -139,7 +150,13 @@ export function equipMaintainName(key: string): string {
   return EQUIP_CATALOG.find((e) => e.id === key)?.name ?? key;
 }
 
-export function jobMaintainKey(jobId: string, equip?: string): string | null {
+export function jobMaintainKey(jobId: string, equip?: string, gear?: readonly string[]): string | null {
+  if (CAR_BOOST_JOB_IDS.has(jobId) && gear) {
+    // 持有私家车时按车计保养，未持车时完全走原来的运营车辆/折叠车口径。
+    for (const id of [...CAR_EQUIP_IDS].reverse()) {
+      if (gear.includes(id)) return id;
+    }
+  }
   if (jobId === 'driver' || jobId === 'charter_captain') return 'vehicle_car';
   if (equip && Object.prototype.hasOwnProperty.call(EQUIP_MAINTAIN, equip)) return equip;
   return null;
