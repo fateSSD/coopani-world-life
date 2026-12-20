@@ -174,7 +174,7 @@ export * from './fish-shop.ts';
 export { applyMainMealEffectOnEat } from './recipes.ts';
 import {
   creditWallet, debitWallet, migrateWallet, reconcileExternalCashMutation, resolveWalletDebit, resolveWalletRefund,
-  round2, syncCashMirror,
+  round2, syncCashMirror, applyNightShareRefundAllocation,
   type MoneyState, type PendingPaymentRecord, type WalletAccount,
 } from './wallet.ts';
 import {
@@ -8312,7 +8312,7 @@ export interface SpendSettle {
 
 export function applySpend(
   state: LifeState,
-  reqs: readonly { id: string; at?: string; kind?: 'spend' | 'refund'; ref?: string; dateKey?: string; amount: number; note?: string; act?: 'nap' | 'wash'; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
+  reqs: readonly { id: string; at?: string; kind?: 'spend' | 'refund'; ref?: string; dateKey?: string; refundKey?: string; compKey?: string; stayKey?: string; amount: number; note?: string; act?: 'nap' | 'wash'; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
   now: Date,
   opts?: { strictHome?: boolean; journey?: ActJourneyContext; wakeHm?: string },
 ): { settled: SpendSettle[]; changed: boolean } {
@@ -8380,6 +8380,18 @@ export function applySpend(
     }
     if (r?.kind === 'refund' && amount > 0 && !r?.invalid && Number.isFinite(amount)) {
       state.pendingPayments = state.pendingPayments ?? {};
+      const bizKey = String((r as { refundKey?: string }).refundKey ?? '').trim() || id;
+      const seenRefundKeys = new Set<string>([
+        ...(state.processedRefundKeys ?? []),
+        ...Object.values(state.pendingPayments).flatMap((rec) => (Array.isArray(rec.refundKeys) ? rec.refundKeys : [])),
+      ]);
+      if (seenRefundKeys.has(bizKey) || seenRefundKeys.has(id)) {
+        state.spendApplied.push(id);
+        (state.spendRejectedReasons ??= {})[id] = 'DUPLICATE_REFUND_KEY';
+        settled.push({ id, status: 'rejected', reason: 'DUPLICATE_REFUND_KEY' });
+        changed = true;
+        continue;
+      }
       const candidateIds: string[] = [];
       if (r.ref && state.pendingPayments[r.ref]) candidateIds.push(r.ref);
       for (const k of Object.keys(state.pendingPayments).filter((k) => k.startsWith('sp-') && k !== r.ref).reverse()) {
@@ -8394,8 +8406,21 @@ export function applySpend(
         if (!rec) continue;
         const recOwnRef = Math.max(0, round2(Number(rec.ownRefunded) || 0));
         const recAllowRef = Math.max(0, round2(Number(rec.allowanceRefunded) || 0));
-        const availOwn = Math.max(0, round2((rec.ownPaid || 0) - recOwnRef));
-        const availAllow = Math.max(0, round2((rec.allowancePaid || 0) - recAllowRef));
+        const parentOwnAvail = Math.max(0, round2((rec.ownPaid || 0) - recOwnRef));
+        const parentAllowAvail = Math.max(0, round2((rec.allowancePaid || 0) - recAllowRef));
+        let availOwn = parentOwnAvail;
+        let availAllow = parentAllowAvail;
+        const hasShares = Boolean(rec.nightShares && typeof rec.nightShares === 'object' && Object.keys(rec.nightShares).length > 0);
+        if (hasShares) {
+          let sumOwn = 0;
+          let sumAllow = 0;
+          for (const sh of Object.values(rec.nightShares!)) {
+            sumOwn += Math.max(0, round2((Number(sh.ownPaid) || 0) - (Number(sh.ownRefunded) || 0)));
+            sumAllow += Math.max(0, round2((Number(sh.allowancePaid) || 0) - (Number(sh.allowanceRefunded) || 0)));
+          }
+          availOwn = Math.min(parentOwnAvail, round2(sumOwn));
+          availAllow = Math.min(parentAllowAvail, round2(sumAllow));
+        }
         const avail = round2(availOwn + availAllow);
         if (!(avail > 0)) continue;
         const take = Math.min(rem, avail);
@@ -8405,12 +8430,19 @@ export function applySpend(
           refundAmount: take,
         });
         if (!split.ok) continue;
+        let nextShares: PendingPaymentRecord['nightShares'] | undefined;
+        if (hasShares) {
+          nextShares = JSON.parse(JSON.stringify(rec.nightShares));
+          const alloc = applyNightShareRefundAllocation(nextShares, split.ownBack, split.allowBack);
+          if (!alloc.ok) continue;
+        }
         ownBack = round2(ownBack + split.ownBack);
         allowBack = round2(allowBack + split.allowBack);
         rec.ownRefunded = round2(recOwnRef + split.ownBack);
         rec.allowanceRefunded = round2(recAllowRef + split.allowBack);
         rec.totalRefunded = round2((Number(rec.totalRefunded) || 0) + split.ownBack + split.allowBack);
-        rec.refundKeys = Array.from(new Set([...(rec.refundKeys ?? []), id]));
+        rec.refundKeys = Array.from(new Set([...(rec.refundKeys ?? []), bizKey]));
+        if (nextShares) rec.nightShares = nextShares;
         rem = round2(rem - take);
       }
       const actualRefund = round2(ownBack + allowBack);
@@ -8436,7 +8468,7 @@ export function applySpend(
         ownAfter: state.money.ownCash,
         allowanceAfter: state.money.allowanceCash,
       });
-      state.processedRefundKeys = Array.from(new Set([...(state.processedRefundKeys ?? []), id]));
+      state.processedRefundKeys = Array.from(new Set([...(state.processedRefundKeys ?? []), bizKey]));
       changed = true;
       const rNote = String(r?.note ?? '').slice(0, 60);
       remember(state, `${rNote || '行程退差价'}退回 ${actualRefund} 元。`, now);

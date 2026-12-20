@@ -4,7 +4,7 @@
  * 兼容老版 `life-ledger.jsonl`（缺失新字段的历史行自动归为 own 账户），
  * 并为面板只读视图 `uiSnapshot.ledgerView` 与按需查询工具 `life_ledger_summary` 提供同源聚合计算。
  */
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { round2, souvenirTripAllowanceRemaining, type MoneyState, type WalletAccount } from './wallet.ts';
 
@@ -117,26 +117,75 @@ export function normLedgerRecordV2(raw: unknown): LedgerRecordV2 | null {
   };
 }
 
+export type LedgerAppendStrictResult =
+  | { ok: true; written: boolean; idempotent: boolean }
+  | { ok: false; errorCode: 'INVALID_LEDGER_ENTRY' | 'LEDGER_PATH_NOT_FILE' | 'LEDGER_READ_FAILED' | 'LEDGER_ID_CONFLICT' | 'LEDGER_WRITE_FAILED'; reason: string };
+
+/**
+ * 严格账本写入：区分「同幂等键且内容匹配（已写成功）」与真正失败。
+ * - 同一 id 已存在且规范化内容一致 → ok:true, idempotent:true（不追加第二行）；
+ * - 同一 id 内容不一致 → ok:false LEDGER_ID_CONFLICT；
+ * - 路径为目录/不可读/不可写 → ok:false 对应错误，调用方必须回滚而不是当已写成功。
+ */
+export function appendLedgerV2Strict(
+  dataDir: string,
+  entry: Omit<LedgerRecordV2, 'account' | 'ownDelta' | 'allowanceDelta' | 'category' | 'purpose'> & Partial<Pick<LedgerRecordV2, 'account' | 'ownDelta' | 'allowanceDelta' | 'category' | 'purpose'>>,
+): LedgerAppendStrictResult {
+  const amount = round2(entry.amount);
+  const allowZeroSmash = entry.purpose === 'work_smash' && amount === 0;
+  if (!allowZeroSmash && !(amount > 0)) {
+    return { ok: false, errorCode: 'INVALID_LEDGER_ENTRY', reason: '账本金额必须大于 0。' };
+  }
+  const full = normLedgerRecordV2({ ...entry, amount });
+  if (!full) {
+    return { ok: false, errorCode: 'INVALID_LEDGER_ENTRY', reason: '账本记录字段不合法。' };
+  }
+  try {
+    mkdirSync(dataDir, { recursive: true });
+  } catch (e) {
+    return { ok: false, errorCode: 'LEDGER_WRITE_FAILED', reason: `账本目录不可写：${(e as Error)?.message ?? e}` };
+  }
+  const file = join(dataDir, 'life-ledger.jsonl');
+  let existing = '';
+  try {
+    const st = statSync(file);
+    if (!st.isFile()) {
+      return { ok: false, errorCode: 'LEDGER_PATH_NOT_FILE', reason: 'life-ledger.jsonl 不是普通文件（可能是目录/重解析点）。' };
+    }
+    existing = readFileSync(file, 'utf8');
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') existing = '';
+    else return { ok: false, errorCode: 'LEDGER_READ_FAILED', reason: `账本不可读：${(e as Error)?.message ?? e}` };
+  }
+  const fullText = JSON.stringify(full);
+  if (existing) {
+    for (const line of existing.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = normLedgerRecordV2(JSON.parse(line));
+        if (!parsed || parsed.id !== full.id) continue;
+        if (JSON.stringify(parsed) === fullText) {
+          return { ok: true, written: false, idempotent: true };
+        }
+        return { ok: false, errorCode: 'LEDGER_ID_CONFLICT', reason: `账本幂等键 ${full.id} 已存在但内容不一致。` };
+      } catch { /* 跳过坏行继续找幂等键 */ }
+    }
+  }
+  try {
+    appendFileSync(file, `${fullText}\n`, 'utf8');
+    return { ok: true, written: true, idempotent: false };
+  } catch (e) {
+    return { ok: false, errorCode: 'LEDGER_WRITE_FAILED', reason: `账本写入失败：${(e as Error)?.message ?? e}` };
+  }
+}
+
 export function appendLedgerV2(
   dataDir: string,
   entry: Omit<LedgerRecordV2, 'account' | 'ownDelta' | 'allowanceDelta' | 'category' | 'purpose'> & Partial<Pick<LedgerRecordV2, 'account' | 'ownDelta' | 'allowanceDelta' | 'category' | 'purpose'>>,
 ): boolean {
-  const amount = round2(entry.amount);
-  const allowZeroSmash = entry.purpose === 'work_smash' && amount === 0;
-  if (!allowZeroSmash && !(amount > 0)) return false;
-  const full = normLedgerRecordV2({ ...entry, amount });
-  if (!full) return false;
-  try {
-    mkdirSync(dataDir, { recursive: true });
-    const file = join(dataDir, 'life-ledger.jsonl');
-    let existing = '';
-    try { existing = readFileSync(file, 'utf8'); } catch { existing = ''; }
-    if (existing.includes(`"id":"${full.id}"`)) return false;
-    appendFileSync(file, `${JSON.stringify(full)}\n`, 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
+  const res = appendLedgerV2Strict(dataDir, entry);
+  return res.ok && res.written === true;
 }
 
 export function readLedgerV2(dataDir: string, limit = 200): LedgerRecordV2[] {

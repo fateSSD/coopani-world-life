@@ -87,6 +87,8 @@ export interface JourneyView {
   tripId: string;
   /** 单 36：出发时刻/标识，供二期宠物托管 tripKey 兜底。 */
   departedAt?: string;
+  /** 单 36 返修：journey 广播读取状态；missing=确认未安装，corrupt/error=存在但坏/读失败，不得当已卸载。 */
+  readState: 'ok' | 'missing' | 'corrupt' | 'error';
   /** 单 22：上一趟的 tripId（回家结算后保留）。 */
   lastTripId: string;
   /** 单 22：上一趟到访城市快照。 */
@@ -141,6 +143,7 @@ export const JOURNEY_CLOCK_STALE_SEC = 600;
 const EMPTY_JOURNEY: JourneyView = {
   installed: false,
   phase: '',
+  readState: 'missing',
   cityId: '',
   cityName: '',
   cityTz: '',
@@ -192,12 +195,19 @@ const EMPTY_JOURNEY: JourneyView = {
 export function readJourney(dataDir: string, now: Date = new Date()): JourneyView {
   const file = join(dataDir, 'journey-public.json');
   let raw: any;
+  let rawText = '';
   try {
-    raw = JSON.parse(readFileSync(file, 'utf8'));
-  } catch {
-    return { ...EMPTY_JOURNEY };
+    rawText = readFileSync(file, 'utf8');
+  } catch (e) {
+    const code = (e as { code?: string })?.code;
+    return { ...EMPTY_JOURNEY, readState: code === 'ENOENT' ? 'missing' : 'error' };
   }
-  if (!raw || typeof raw !== 'object') return { ...EMPTY_JOURNEY };
+  try {
+    raw = JSON.parse(rawText);
+  } catch {
+    return { ...EMPTY_JOURNEY, readState: 'corrupt' };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...EMPTY_JOURNEY, readState: 'corrupt' };
 
   const phase = raw.phase === 'home' || raw.phase === 'staying' || raw.phase === 'traveling'
     ? raw.phase
@@ -330,7 +340,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
   })();
 
   return {
-    installed: true, phase, cityId, cityName, cityTz, worldNow, speed, toName, staleSec,
+    installed: true, readState: 'ok', phase, cityId, cityName, cityTz, worldNow, speed, toName, staleSec,
     clockStale: Number.isFinite(at) && staleSec > JOURNEY_CLOCK_STALE_SEC,
     moneyOn: raw.money?.enabled === true,
     spent: Number.isFinite(spent) ? spent : 0,
@@ -948,6 +958,9 @@ export interface SpendRequest {
   kind?: 'spend' | 'refund';
   ref?: string;
   dateKey?: string;
+  refundKey?: string;
+  compKey?: string;
+  stayKey?: string;
   amount: number;
   note: string;
   /** 单 26：启动 life 侧的读条活动（amount=0），白名单只认 nap/wash。 */
@@ -1021,7 +1034,10 @@ export function readSpendRequests(dataDir: string): SpendRequest[] {
         id,
         at: typeof raw?.at === 'string' ? raw.at : '',
         ...(raw?.kind === 'refund' ? { kind: 'refund' as const } : {}),
-        ...(typeof raw?.ref === 'string' && raw.ref.trim() ? { ref: raw.ref.trim().slice(0, 64) } : {}),
+        ...(typeof raw?.ref === 'string' && raw.ref.trim() ? { ref: raw.ref.trim() } : {}),
+        ...(typeof raw?.refundKey === 'string' && raw.refundKey.trim() ? { refundKey: raw.refundKey.trim() } : {}),
+        ...(typeof raw?.compKey === 'string' && raw.compKey.trim() ? { compKey: raw.compKey.trim() } : {}),
+        ...(typeof raw?.stayKey === 'string' && raw.stayKey.trim() ? { stayKey: raw.stayKey.trim() } : {}),
         ...(typeof raw?.dateKey === 'string' && raw.dateKey.trim() ? { dateKey: raw.dateKey.trim().slice(0, 16) } : {}),
         amount,
         note: typeof raw?.note === 'string' ? raw.note.slice(0, 60) : '',
@@ -1062,6 +1078,7 @@ export interface PendingRequest {
   itemName?: string;
   rollbackRoomTypeId?: string;
   paymentRefs?: Array<{
+    invalid?: boolean;
     pendingId?: string;
     id?: string;
     dateKey?: string;
@@ -1108,17 +1125,34 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
       const validScope = raw?.scope === 'basic_living' || raw?.scope === 'travel_souvenir_small' || raw?.scope === 'own_only' || raw?.scope === 'refund_revert'
         ? raw.scope
         : undefined;
-      const paymentRefs = Array.isArray(raw?.paymentRefs)
-        ? raw.paymentRefs.filter((x: unknown) => x && typeof x === 'object' && !Array.isArray(x)).map((x: any) => ({
-            ...(typeof x.pendingId === 'string' && x.pendingId.trim() ? { pendingId: x.pendingId.trim().slice(0, 80) } : {}),
-            ...(typeof x.id === 'string' && x.id.trim() ? { id: x.id.trim().slice(0, 80) } : {}),
-            ...(typeof x.dateKey === 'string' && x.dateKey.trim() ? { dateKey: x.dateKey.trim().slice(0, 16) } : {}),
-            ...(Number.isFinite(Number(x.ownPaid)) ? { ownPaid: Math.round(Number(x.ownPaid) * 100) / 100 } : {}),
-            ...(Number.isFinite(Number(x.allowancePaid)) ? { allowancePaid: Math.round(Number(x.allowancePaid) * 100) / 100 } : {}),
-            ...(Number.isFinite(Number(x.ownRefunded)) ? { ownRefunded: Math.round(Number(x.ownRefunded) * 100) / 100 } : {}),
-            ...(Number.isFinite(Number(x.allowanceRefunded)) ? { allowanceRefunded: Math.round(Number(x.allowanceRefunded) * 100) / 100 } : {}),
-          }))
-        : undefined;
+      const parsePaymentRef = (x: any): Record<string, unknown> => {
+        if (!x || typeof x !== 'object' || Array.isArray(x)) return { invalid: true };
+        const out: Record<string, unknown> = {};
+        let invalid = false;
+        for (const k of ['pendingId', 'id'] as const) {
+          if (!Object.prototype.hasOwnProperty.call(x, k) || x[k] === undefined) continue;
+          if (typeof x[k] !== 'string' || !x[k].trim() || /[\u0000-\u001f\u007f]/.test(x[k])) {
+            invalid = true;
+            continue;
+          }
+          out[k] = x[k].trim();
+        }
+        if (Object.prototype.hasOwnProperty.call(x, 'dateKey') && x.dateKey !== undefined && x.dateKey !== null) {
+          if (typeof x.dateKey !== 'string') invalid = true;
+          else if (x.dateKey.trim()) out.dateKey = x.dateKey.trim();
+        }
+        for (const k of ['ownPaid', 'allowancePaid', 'ownRefunded', 'allowanceRefunded'] as const) {
+          if (!Object.prototype.hasOwnProperty.call(x, k) || x[k] === undefined || x[k] === null) continue;
+          if (typeof x[k] !== 'number' || !Number.isFinite(x[k])) { invalid = true; continue; }
+          out[k] = Math.round(x[k] * 100) / 100;
+        }
+        return invalid ? { invalid: true } : out;
+      };
+      const paymentRefs = raw?.paymentRefs === undefined || raw?.paymentRefs === null
+        ? undefined
+        : (Array.isArray(raw.paymentRefs)
+          ? raw.paymentRefs.map((x: unknown) => parsePaymentRef(x))
+          : [{ invalid: true }]);
       const nightDateKeys = Array.isArray(raw?.nightDateKeys)
         ? Array.from(new Set<string>(
             raw.nightDateKeys
@@ -1135,11 +1169,11 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
         ...(validScope ? { scope: validScope } : {}),
         ...(typeof raw?.tripId === 'string' && raw.tripId ? { tripId: raw.tripId } : {}),
         ...(Number.isFinite(Number(raw?.unitPrice)) ? { unitPrice: Math.round(Number(raw.unitPrice) * 100) / 100 } : {}),
-        ...(typeof raw?.refPendingId === 'string' && raw.refPendingId ? { refPendingId: raw.refPendingId.slice(0, 80) } : {}),
-        ...(typeof raw?.refundId === 'string' && raw.refundId ? { refundId: raw.refundId.slice(0, 80) } : {}),
-        ...(typeof raw?.refundKey === 'string' && raw.refundKey.trim() ? { refundKey: raw.refundKey.trim().slice(0, 120) } : {}),
-        ...(typeof raw?.compKey === 'string' && raw.compKey.trim() ? { compKey: raw.compKey.trim().slice(0, 120) } : {}),
-        ...(typeof raw?.stayKey === 'string' && raw.stayKey.trim() ? { stayKey: raw.stayKey.trim().slice(0, 120) } : {}),
+        ...(typeof raw?.refPendingId === 'string' && raw.refPendingId.trim() ? { refPendingId: raw.refPendingId.trim() } : {}),
+        ...(typeof raw?.refundId === 'string' && raw.refundId.trim() ? { refundId: raw.refundId.trim() } : {}),
+        ...(typeof raw?.refundKey === 'string' && raw.refundKey.trim() ? { refundKey: raw.refundKey.trim() } : {}),
+        ...(typeof raw?.compKey === 'string' && raw.compKey.trim() ? { compKey: raw.compKey.trim() } : {}),
+        ...(typeof raw?.stayKey === 'string' && raw.stayKey.trim() ? { stayKey: raw.stayKey.trim() } : {}),
         ...(Number.isFinite(changeVersionRaw) ? { changeVersion: changeVersionRaw } : {}),
         ...(nightDateKeys && nightDateKeys.length ? { nightDateKeys } : {}),
         ...(typeof raw?.itemName === 'string' && raw.itemName ? { itemName: raw.itemName } : {}),

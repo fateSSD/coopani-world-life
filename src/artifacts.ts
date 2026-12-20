@@ -3,11 +3,13 @@
  *
  * 安全边界：
  *   - 作品 ID 严格白名单 `^[a-zA-Z0-9_-]+$`，映射 `<id>.md`，杜绝路径穿越；
+ *   - 用 lstat/realpath 拒绝符号链接、Windows junction 等重解析点：artifacts 目录本身
+ *     及其目标/条目必须真实位于真实 dataDir 的 artifacts 目录内，不读/不写外部；
  *   - 所有读写/列举失败都返回结构化 `{ ok:false, errorCode, reason }`，绝不抛未捕获异常；
  *   - 面板 RPC 只读，不提供删除或覆盖接口。
  */
-import { mkdirSync, existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 
 export const ARTIFACT_ID_RE = /^[a-zA-Z0-9_-]+$/;
 export const ARTIFACT_MAX_ID_LEN = 80;
@@ -18,7 +20,8 @@ export type ArtifactErrorCode =
   | 'ARTIFACT_CORRUPT'
   | 'ARTIFACT_READ_FAILED'
   | 'ARTIFACT_WRITE_FAILED'
-  | 'ARTIFACT_LIST_FAILED';
+  | 'ARTIFACT_LIST_FAILED'
+  | 'ARTIFACT_UNSAFE_PATH';
 
 export interface ArtifactArticle {
   id: string;
@@ -74,6 +77,115 @@ function sanitizeMetaLine(v: unknown, max: number): string {
 
 function sanitizeBody(v: unknown): string {
   return String(v ?? '').replace(/\r\n/g, '\n');
+}
+
+function realPathOf(p: string): string {
+  try {
+    const fn = (realpathSync as unknown as { native?: (x: string) => string }).native;
+    return fn ? fn(p) : realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function normPath(p: string): string {
+  const r = resolve(p);
+  return process.platform === 'win32' ? r.toLowerCase() : r;
+}
+
+function isSamePath(a: string, b: string): boolean {
+  return normPath(a) === normPath(b);
+}
+
+function isInside(parent: string, child: string): boolean {
+  const p = normPath(parent);
+  const c = normPath(child);
+  if (c === p) return true;
+  const prefix = p.endsWith(sep) ? p : `${p}${sep}`;
+  return c.startsWith(prefix);
+}
+
+function unsafe(reason: string): ArtifactFailure {
+  return { ok: false, errorCode: 'ARTIFACT_UNSAFE_PATH', reason };
+}
+
+function checkArtifactsDir(
+  dataDir: string,
+  opts?: { create?: boolean },
+): { ok: true; dir: string; realDir: string | null; exists: boolean } | ArtifactFailure {
+  const baseLex = resolve(dataDir);
+  const dir = join(baseLex, 'artifacts');
+  let baseStat = null;
+  try {
+    baseStat = lstatSync(baseLex);
+  } catch {
+    baseStat = null;
+  }
+  const realBaseOf = (): string => {
+    try {
+      return realPathOf(baseLex);
+    } catch {
+      return baseLex;
+    }
+  };
+  const realBase = baseStat ? realBaseOf() : baseLex;
+  let dirStat = null;
+  try {
+    dirStat = lstatSync(dir);
+  } catch (e) {
+    const code = (e as { code?: string })?.code;
+    if (code !== 'ENOENT') {
+      return { ok: false, errorCode: 'ARTIFACT_READ_FAILED', reason: `无法检查作品目录：${(e as Error)?.message ?? e}` };
+    }
+  }
+  if (!dirStat) {
+    if (!opts?.create) return { ok: true, dir, realDir: null, exists: false };
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      return { ok: false, errorCode: 'ARTIFACT_WRITE_FAILED', reason: `创建作品目录失败：${(e as Error)?.message ?? e}` };
+    }
+    try {
+      dirStat = lstatSync(dir);
+    } catch (e) {
+      return { ok: false, errorCode: 'ARTIFACT_WRITE_FAILED', reason: `作品目录创建后不可用：${(e as Error)?.message ?? e}` };
+    }
+  }
+  if (dirStat.isSymbolicLink()) {
+    return unsafe('artifacts 目录是符号链接/重解析点，拒绝读写外部作品。');
+  }
+  if (!dirStat.isDirectory()) {
+    return unsafe('artifacts 路径不是普通目录，拒绝读写。');
+  }
+  const realDir = realPathOf(dir);
+  const realBaseNow = realBaseOf();
+  if (!isSamePath(realDir, join(realBaseNow, 'artifacts')) || !isInside(realBaseNow, realDir)) {
+    return unsafe('artifacts 目录真实路径越出真实 dataDir（疑似 junction/重解析点），已拒绝访问。');
+  }
+  return { ok: true, dir, realDir, exists: true };
+}
+
+function checkEntryFile(
+  dirInfo: { dir: string; realDir: string },
+  id: string,
+): { ok: true; file: string; exists: boolean } | ArtifactFailure {
+  const file = join(dirInfo.dir, `${id}.md`);
+  let st = null;
+  try {
+    st = lstatSync(file);
+  } catch (e) {
+    const code = (e as { code?: string })?.code;
+    if (code === 'ENOENT') return { ok: true, file, exists: false };
+    return { ok: false, errorCode: 'ARTIFACT_READ_FAILED', reason: `无法检查作品文件：${(e as Error)?.message ?? e}` };
+  }
+  if (st.isSymbolicLink()) {
+    return unsafe(`作品「${id}」是符号链接/重解析点，已拒绝读取。`);
+  }
+  const realFile = realPathOf(file);
+  if (!isInside(dirInfo.realDir, realFile) || !isSamePath(dirname(realFile), dirInfo.realDir)) {
+    return unsafe(`作品「${id}」真实路径越出作品目录，已拒绝访问。`);
+  }
+  return { ok: true, file, exists: true };
 }
 
 function parseArtifactFile(id: string, raw: string): ArtifactArticle | null {
@@ -133,16 +245,26 @@ export function readArtifact(dataDir: string, rawId: unknown): ArtifactReadResul
       reason: '作品编号不合法（仅允许字母、数字、下划线与连字符）。',
     };
   }
-  const file = artifactFilePath(dataDir, id)!;
+  const dirCheck = checkArtifactsDir(dataDir);
+  if (!dirCheck.ok) return dirCheck;
+  if (!dirCheck.exists || !dirCheck.realDir) {
+    return {
+      ok: false,
+      errorCode: 'ARTIFACT_NOT_FOUND',
+      reason: `作品「${id}」不存在或已被移除。`,
+    };
+  }
+  const entry = checkEntryFile({ dir: dirCheck.dir, realDir: dirCheck.realDir }, id);
+  if (!entry.ok) return entry;
+  if (!entry.exists) {
+    return {
+      ok: false,
+      errorCode: 'ARTIFACT_NOT_FOUND',
+      reason: `作品「${id}」不存在或已被移除。`,
+    };
+  }
   try {
-    if (!existsSync(file)) {
-      return {
-        ok: false,
-        errorCode: 'ARTIFACT_NOT_FOUND',
-        reason: `作品「${id}」不存在或已被移除。`,
-      };
-    }
-    const raw = readFileSync(file, 'utf8');
+    const raw = readFileSync(entry.file, 'utf8');
     const article = parseArtifactFile(id, raw);
     if (!article) {
       return {
@@ -209,16 +331,21 @@ export function writeArtifact(
       ? { updatedAtMs: Math.round(Number(spec.updatedAtMs)) }
       : {}),
   };
-  const file = artifactFilePath(dirRoot, id)!;
-  const dir = join(dirRoot, 'artifacts');
-  const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  const dirCheck = checkArtifactsDir(dirRoot, { create: true });
+  if (!dirCheck.ok) return dirCheck;
+  if (!dirCheck.realDir) {
+    return { ok: false, errorCode: 'ARTIFACT_WRITE_FAILED', reason: '作品目录不可用。' };
+  }
+  const entry = checkEntryFile({ dir: dirCheck.dir, realDir: dirCheck.realDir }, id);
+  if (!entry.ok) return entry;
+  const file = join(dirCheck.dir, `${id}.md`);
+  const tmp = join(dirCheck.dir, `.${id}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   try {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(tmp, formatArtifactFile(article), 'utf8');
+    writeFileSync(tmp, formatArtifactFile(article), { encoding: 'utf8', flag: 'wx' });
     renameSync(tmp, file);
     return { ok: true, article };
   } catch (e) {
-    try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
+    try { if (lstatSync(tmp).isFile() || lstatSync(tmp).isSymbolicLink()) unlinkSync(tmp); } catch { /* ignore */ }
     return {
       ok: false,
       errorCode: 'ARTIFACT_WRITE_FAILED',
@@ -228,14 +355,17 @@ export function writeArtifact(
 }
 
 export function listArtifacts(dataDir: string): ArtifactListResult {
-  const dir = join(dataDir, 'artifacts');
+  const dirCheck = checkArtifactsDir(dataDir);
+  if (!dirCheck.ok) {
+    return { ...dirCheck, articles: [], artifacts: [], errors: [] };
+  }
+  if (!dirCheck.exists || !dirCheck.realDir) {
+    return { ok: true, articles: [], artifacts: [], errors: [] };
+  }
   try {
-    if (!existsSync(dir)) {
-      return { ok: true, articles: [], artifacts: [], errors: [] };
-    }
     let names: string[] = [];
     try {
-      names = readdirSync(dir).filter((n) => n.endsWith('.md'));
+      names = readdirSync(dirCheck.dir).filter((n) => n.endsWith('.md'));
     } catch (e) {
       return {
         ok: false,
@@ -252,6 +382,11 @@ export function listArtifacts(dataDir: string): ArtifactListResult {
       const id = name.replace(/\.md$/, '');
       if (!isValidArtifactId(id)) {
         errors.push({ id, errorCode: 'INVALID_ARTIFACT_ID', reason: '文件名不在白名单内，已跳过。' });
+        continue;
+      }
+      const entry = checkEntryFile({ dir: dirCheck.dir, realDir: dirCheck.realDir }, id);
+      if (!entry.ok) {
+        errors.push({ id, errorCode: entry.errorCode, reason: entry.reason });
         continue;
       }
       const res = readArtifact(dataDir, id);

@@ -118,7 +118,7 @@ import {
 } from './bridge.ts';
 import {
   creditWallet, debitWallet, formatWalletBrief, reconcileExternalCashMutation, resolveStayRefundSplit, resolveWalletRefund, round2, souvenirTripAllowanceRemaining,
-  buildNightShares, planBoundRefund,
+  buildNightShares, planBoundRefund, applyNightShareRefundAllocation,
   type WalletAccount,
 } from './wallet.ts';
 import {
@@ -129,7 +129,7 @@ import {
 } from './home-pets.ts';
 import { listArtifacts, readArtifact } from './artifacts.ts';
 import {
-  appendLedgerV2, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange,
+  appendLedgerV2, appendLedgerV2Strict, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange,
   appendWhaleLedger, readWhaleLedger, summarizeWhaleLedger,
   type WhaleLedgerRecord,
 } from './ledger.ts';
@@ -3592,6 +3592,7 @@ export class LifeWorld implements World {
       void this.syncShopStatusToHub(this.now(), this.stateGeneration);
     }
     this.lastTickAt = Date.now();
+    this.pushCompanionRulesDeferred(new Date());
     this.broadcastLife(new Date());
     /* 查最新版：不 await，面板不该等网络。 */
     void this.versionCheck.startupRefresh();
@@ -7157,66 +7158,106 @@ export class LifeWorld implements World {
         }
       } catch { /* 回滚尽力而为，内存已先恢复 */ }
     };
-    const appendLedgerOnce = (entry: Parameters<typeof appendLedgerV2>[1]) => appendLedgerV2(this.opts.dataDir, entry);
     const addUniqueKey = (list: string[] | undefined, key: string): string[] =>
       Array.from(new Set([...(list ?? []), key].filter(Boolean)));
+    const appendLedgerChecked = (entry: Parameters<typeof appendLedgerV2Strict>[1]) => {
+      const res = appendLedgerV2Strict(this.opts.dataDir, entry);
+      if (!res.ok) throw new Error(`${res.errorCode}: ${res.reason}`);
+      return res;
+    };
+    const commitPending = (
+      req: any,
+      mutate: () => { status: 'applied' | 'rejected'; failedReason?: string; failedMeta?: Record<string, unknown> },
+    ): boolean => {
+      const stateBefore = structuredClone(this.state);
+      const ledgerBefore = snapshotLedger();
+      let outcome: { status: 'applied' | 'rejected'; failedReason?: string; failedMeta?: Record<string, unknown> };
+      try {
+        outcome = mutate();
+      } catch (e) {
+        this.state = stateBefore;
+        restoreLedger(ledgerBefore);
+        this.log?.warn(`模拟鱼生：旅途票据处理失败，已回滚并保留原票待重放：${(e as Error)?.message ?? e}`);
+        return false;
+      }
+      try {
+        if (!Number.isFinite(Date.parse(this.state.updatedAt))) this.state.updatedAt = now.toISOString();
+        /* 所有分支（成功/拒绝/失败）都必须先 store.save 成功，再写回执并归档原票。 */
+        this.store.save(this.state);
+      } catch (e) {
+        this.state = stateBefore;
+        restoreLedger(ledgerBefore);
+        this.log?.warn(`模拟鱼生：旅途票据落盘失败，已回滚并保留原票待重放：${(e as Error)?.message ?? e}`);
+        return false;
+      }
+      if (outcome.status === 'applied') {
+        archivePendingRequest(this.opts.dataDir, req.file);
+      } else {
+        archivePendingFailed(this.opts.dataDir, req.file, outcome.failedReason || 'REJECTED', outcome.failedMeta);
+      }
+      allSettled.push({ id: req.id, status: outcome.status });
+      anyChanged = true;
+      return true;
+    };
 
     for (const req of pending) {
       if (req.invalid) {
-        allSettled.push({ id: req.id, status: 'rejected' });
-        archivePendingFailed(this.opts.dataDir, req.file, 'INVALID_PENDING_TICKET');
+        commitPending(req, () => ({ status: 'rejected', failedReason: 'INVALID_PENDING_TICKET' }));
         continue;
       }
       if (this.state.spendApplied.includes(req.id)) {
-        allSettled.push({ id: req.id, status: 'applied' });
-        archivePendingRequest(this.opts.dataDir, req.file);
+        commitPending(req, () => ({ status: 'applied' }));
         continue;
       }
 
       if (req.kind === 'travel_refund') {
         const bizKey = req.refundKey || req.id;
-        const dupRefundKey = (this.state.processedRefundKeys ?? []).includes(bizKey)
-          || Object.values(this.state.pendingPayments).some((rec) => Array.isArray(rec.refundKeys) && rec.refundKeys.includes(bizKey));
-        if (dupRefundKey) {
-          allSettled.push({ id: req.id, status: 'rejected' });
-          archivePendingFailed(this.opts.dataDir, req.file, 'DUPLICATE_REFUND_KEY', {
-            refundKey: bizKey,
-            ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
+        commitPending(req, () => {
+          const storedKeys = new Set<string>(this.state.processedRefundKeys ?? []);
+          const dupRefundKey = storedKeys.has(bizKey) || storedKeys.has(req.id)
+            || Object.values(this.state.pendingPayments).some((rec) => {
+              const keys = Array.isArray(rec.refundKeys) ? rec.refundKeys : [];
+              return keys.includes(bizKey) || keys.includes(req.id);
+            });
+          if (dupRefundKey) {
+            this.enqueueNotice({
+              id: `spend-fail-${req.id}`,
+              type: 'life.low',
+              text: `旅途退费票据（${req.note || req.id}）的业务键 ${bizKey} 已处理过，本次拒退且不重复入账。`,
+              trigger: 'flush',
+            });
+            return {
+              status: 'rejected',
+              failedReason: 'DUPLICATE_REFUND_KEY',
+              failedMeta: {
+                refundKey: bizKey,
+                ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
+              },
+            };
+          }
+          const plan = planBoundRefund({
+            paymentRefs: req.paymentRefs,
+            refPendingId: req.refPendingId,
+            pendingPayments: this.state.pendingPayments,
+            refundAmount: req.amount,
           });
-          this.enqueueNotice({
-            id: `spend-fail-${req.id}`,
-            type: 'life.low',
-            text: `旅途退费票据（${req.note || req.id}）的业务键 ${bizKey} 已处理过，本次拒退且不重复入账。`,
-            trigger: 'flush',
-          });
-          anyChanged = true;
-          continue;
-        }
-        const plan = planBoundRefund({
-          paymentRefs: req.paymentRefs,
-          refPendingId: req.refPendingId,
-          pendingPayments: this.state.pendingPayments,
-          refundAmount: req.amount,
-        });
-        if (!plan.ok) {
-          const reason = plan.errorCode || 'REFUND_REJECTED';
-          allSettled.push({ id: req.id, status: 'rejected' });
-          archivePendingFailed(this.opts.dataDir, req.file, reason, {
-            detail: plan.reason || reason,
-            ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
-          });
-          this.enqueueNotice({
-            id: `spend-fail-${req.id}`,
-            type: 'life.low',
-            text: `旅途退费票据（${req.note || req.id}）校验未通过：${reason}。`,
-            trigger: 'flush',
-          });
-          anyChanged = true;
-          continue;
-        }
-        const stateBefore = structuredClone(this.state);
-        const ledgerBefore = snapshotLedger();
-        try {
+          if (!plan.ok) {
+            const reason = plan.errorCode || 'REFUND_REJECTED';
+            this.enqueueNotice({
+              id: `spend-fail-${req.id}`,
+              type: 'life.low',
+              text: `旅途退费票据（${req.note || req.id}）校验未通过：${reason}。`,
+              trigger: 'flush',
+            });
+            return {
+              status: 'rejected',
+              failedReason: reason,
+              failedMeta: {
+                detail: plan.reason || reason,
+                ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
+              },
+            };
+          }
           if (plan.ownBack > 0) creditWallet(this.state, plan.ownBack, 'own', { countAsEarned: false });
           if (plan.allowBack > 0) creditWallet(this.state, plan.allowBack, 'allowance', { countAsEarned: false });
           const actualRefund = round2(plan.ownBack + plan.allowBack);
@@ -7231,28 +7272,18 @@ export class LifeWorld implements World {
             if (rec.nightShares) {
               if (up.dateKey) {
                 const sh = rec.nightShares[up.dateKey];
-                if (sh) {
-                  sh.ownRefunded = round2((Number(sh.ownRefunded) || 0) + up.ownRefundedAdd);
-                  sh.allowanceRefunded = round2((Number(sh.allowanceRefunded) || 0) + up.allowanceRefundedAdd);
-                }
+                if (!sh) throw new Error(`night share missing during refund: ${up.id}/${up.dateKey}`);
+                sh.ownRefunded = round2((Number(sh.ownRefunded) || 0) + up.ownRefundedAdd);
+                sh.allowanceRefunded = round2((Number(sh.allowanceRefunded) || 0) + up.allowanceRefundedAdd);
               } else {
-                let ownLeftC = Math.round(up.ownRefundedAdd * 100);
-                let allowLeftC = Math.round(up.allowanceRefundedAdd * 100);
-                for (const sh of Object.values(rec.nightShares)) {
-                  const shOwnRemC = Math.max(0, Math.round(((Number(sh.ownPaid) || 0) - (Number(sh.ownRefunded) || 0)) * 100));
-                  const shAllowRemC = Math.max(0, Math.round(((Number(sh.allowancePaid) || 0) - (Number(sh.allowanceRefunded) || 0)) * 100));
-                  const takeOwnC = Math.min(shOwnRemC, ownLeftC);
-                  const takeAllowC = Math.min(shAllowRemC, allowLeftC);
-                  if (takeOwnC > 0) { sh.ownRefunded = round2((Number(sh.ownRefunded) || 0) + takeOwnC / 100); ownLeftC -= takeOwnC; }
-                  if (takeAllowC > 0) { sh.allowanceRefunded = round2((Number(sh.allowanceRefunded) || 0) + takeAllowC / 100); allowLeftC -= takeAllowC; }
-                  if (ownLeftC <= 0 && allowLeftC <= 0) break;
-                }
+                const alloc = applyNightShareRefundAllocation(rec.nightShares, up.ownRefundedAdd, up.allowanceRefundedAdd);
+                if (!alloc.ok) throw new Error(`night share sync failed: ${up.id}`);
               }
             }
           }
           this.state.processedRefundKeys = addUniqueKey(this.state.processedRefundKeys, bizKey);
           const acc = plan.ownBack > 0 && plan.allowBack > 0 ? 'mixed' : plan.allowBack > 0 ? 'allowance' : 'own';
-          appendLedgerOnce({
+          appendLedgerChecked({
             id: `pending-refund-${req.id}`,
             ts: now.toISOString(),
             kind: 'income',
@@ -7272,182 +7303,158 @@ export class LifeWorld implements World {
           });
           this.state.spendApplied.push(req.id);
           if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
-          /* 严格先 store.save() 成功再写出回执并归档原票；失败则整笔回滚且不归档。 */
-          this.store.save(this.state);
-          anyChanged = true;
-          allSettled.push({ id: req.id, status: 'applied' });
-          archivePendingRequest(this.opts.dataDir, req.file);
-        } catch (e) {
-          this.state = stateBefore;
-          restoreLedger(ledgerBefore);
-          this.log?.warn(`模拟鱼生：旅途退费落盘失败，已回滚并保留原票待重放：${(e as Error)?.message ?? e}`);
-        }
+          return { status: 'applied' };
+        });
         continue;
       }
 
-      if (req.compKey && (this.state.processedChargeKeys ?? []).includes(req.compKey)) {
-        allSettled.push({ id: req.id, status: 'rejected' });
-        archivePendingFailed(this.opts.dataDir, req.file, 'DUPLICATE_CHARGE_KEY', {
-          compKey: req.compKey,
-          ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
-        });
-        this.enqueueNotice({
-          id: `spend-fail-${req.id}`,
-          type: 'life.low',
-          text: `旅途补偿扣款票据（${req.note || req.id}）的业务键 ${req.compKey} 已扣过，本次拒扣不重复累加。`,
-          trigger: 'flush',
-        });
-        anyChanged = true;
-        continue;
-      }
-
-      const stateBeforeCharge = structuredClone(this.state);
-      const ledgerBeforeCharge = snapshotLedger();
-      let chargedMutated = false;
-      let initialChargeNotices: { noticeBoard?: unknown; pendingNoticesLen?: number } | null = null;
-      if (req.amount > 0) {
-        const inferredScope = req.scope === 'travel_souvenir_small' || req.kind === 'travel_souvenir_small'
-          ? 'travel_souvenir_small'
-          : (req.scope === 'own_only' || req.kind === 'travel_shopping')
-            ? 'own_only'
-            : 'basic_living';
-        const deb = debitWallet(this.state, {
-          amount: req.amount,
-          scope: inferredScope,
-          tripId: req.tripId,
-          unitPrice: req.unitPrice,
-        });
-        if (!deb.ok) {
-          this.state = stateBeforeCharge;
-          restoreLedger(ledgerBeforeCharge);
-          allSettled.push({ id: req.id, status: 'rejected' });
-          archivePendingFailed(this.opts.dataDir, req.file, deb.code || 'INSUFFICIENT_FUNDS', {
-            shortfall: deb.shortfall,
-            scope: inferredScope,
-            ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
-          });
-          this.state.noticeBoard = pushNotice(this.state.noticeBoard ?? [], {
-            category: 'travel',
-            title: `旅途扣款未成：${req.itemName || req.note || req.id}`,
-            body: `需要 ${req.amount} 元（${inferredScope}），余额差 ${deb.shortfall} 元（${deb.code}），票据已打回旅途端。`,
-            createdAtMs: now.getTime(),
-            dedupeKey: `pending-fail-${req.id}`,
-          }, now.getTime());
+      commitPending(req, () => {
+        if (req.compKey && (this.state.processedChargeKeys ?? []).includes(req.compKey)) {
           this.enqueueNotice({
             id: `spend-fail-${req.id}`,
             type: 'life.low',
-            text: `旅途里那笔「${req.itemName || req.note || '消费'}」（${req.amount} 元）钱不够没扣成（差 ${deb.shortfall} 元），已经退回票据。`,
+            text: `旅途补偿扣款票据（${req.note || req.id}）的业务键 ${req.compKey} 已扣过，本次拒扣不重复累加。`,
             trigger: 'flush',
           });
-          anyChanged = true;
-          continue;
+          return {
+            status: 'rejected',
+            failedReason: 'DUPLICATE_CHARGE_KEY',
+            failedMeta: {
+              compKey: req.compKey,
+              ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
+            },
+          };
         }
-        chargedMutated = true;
-        const ownPaid = Math.abs(deb.ownDelta);
-        const allowancePaid = Math.abs(deb.allowanceDelta);
-        const nightShares = req.nightDateKeys && req.nightDateKeys.length > 0
-          ? buildNightShares(ownPaid, allowancePaid, req.nightDateKeys)
-          : undefined;
-        this.state.pendingPayments[req.id] = {
-          id: req.id,
-          kind: req.kind,
-          scope: deb.effectiveScope,
-          ownPaid,
-          allowancePaid,
-          ownRefunded: 0,
-          allowanceRefunded: 0,
-          totalRefunded: 0,
-          refundKeys: [],
-          ...(nightShares ? { nightShares } : {}),
-          ...(req.compKey ? { compKey: req.compKey } : {}),
-          ...(req.tripId ? { tripId: req.tripId } : {}),
-          ...(req.unitPrice !== undefined ? { unitPrice: req.unitPrice } : {}),
-          atMs: now.getTime(),
-        };
-        if (deb.nonResellable && (req.itemName || req.note)) {
-          this.state.specialties = this.state.specialties ?? [];
-          const souvenirName = req.itemName || req.note;
-          const catalogId = resolveCatalogId({ name: souvenirName }) || `souvenir-${req.id}`;
-          const souvenirDef = CITY_SPECIALTIES.find((x) => x.id === catalogId);
-          this.state.specialties.push({
-            id: `souvenir-${req.id}`,
-            catalogId,
-            name: souvenirName,
-            city: req.tripId || '旅途',
-            category: 'souvenir',
-            charges: 1,
-            nonResellable: true,
+        if (req.amount > 0) {
+          const inferredScope = req.scope === 'travel_souvenir_small' || req.kind === 'travel_souvenir_small'
+            ? 'travel_souvenir_small'
+            : (req.scope === 'own_only' || req.kind === 'travel_shopping')
+              ? 'own_only'
+              : 'basic_living';
+          const deb = debitWallet(this.state, {
+            amount: req.amount,
+            scope: inferredScope,
+            tripId: req.tripId,
+            unitPrice: req.unitPrice,
+          });
+          if (!deb.ok) {
+            this.state.noticeBoard = pushNotice(this.state.noticeBoard ?? [], {
+              category: 'travel',
+              title: `旅途扣款未成：${req.itemName || req.note || req.id}`,
+              body: `需要 ${req.amount} 元（${inferredScope}），余额差 ${deb.shortfall} 元（${deb.code}），票据已打回旅途端。`,
+              createdAtMs: now.getTime(),
+              dedupeKey: `pending-fail-${req.id}`,
+            }, now.getTime());
+            this.enqueueNotice({
+              id: `spend-fail-${req.id}`,
+              type: 'life.low',
+              text: `旅途里那笔「${req.itemName || req.note || '消费'}」（${req.amount} 元）钱不够没扣成（差 ${deb.shortfall} 元），已经退回票据。`,
+              trigger: 'flush',
+            });
+            return {
+              status: 'rejected',
+              failedReason: deb.code || 'INSUFFICIENT_FUNDS',
+              failedMeta: {
+                shortfall: deb.shortfall,
+                scope: inferredScope,
+                ...(req.rollbackRoomTypeId ? { rollbackRoomTypeId: req.rollbackRoomTypeId } : {}),
+              },
+            };
+          }
+          const ownPaid = Math.abs(deb.ownDelta);
+          const allowancePaid = Math.abs(deb.allowanceDelta);
+          const nightShares = req.nightDateKeys && req.nightDateKeys.length > 0
+            ? buildNightShares(ownPaid, allowancePaid, req.nightDateKeys)
+            : undefined;
+          this.state.pendingPayments[req.id] = {
+            id: req.id,
+            kind: req.kind,
+            scope: deb.effectiveScope,
+            ownPaid,
+            allowancePaid,
+            ownRefunded: 0,
+            allowanceRefunded: 0,
+            totalRefunded: 0,
+            refundKeys: [],
+            ...(nightShares ? { nightShares } : {}),
+            ...(req.compKey ? { compKey: req.compKey } : {}),
             ...(req.tripId ? { tripId: req.tripId } : {}),
-            ...(souvenirDef?.category === 'souvenir' && souvenirDef.stallCategory ? { stallCategory: souvenirDef.stallCategory } : {}),
+            ...(req.unitPrice !== undefined ? { unitPrice: req.unitPrice } : {}),
+            atMs: now.getTime(),
+          };
+          if (deb.nonResellable && (req.itemName || req.note)) {
+            this.state.specialties = this.state.specialties ?? [];
+            const souvenirName = req.itemName || req.note;
+            const catalogId = resolveCatalogId({ name: souvenirName }) || `souvenir-${req.id}`;
+            const souvenirDef = CITY_SPECIALTIES.find((x) => x.id === catalogId);
+            this.state.specialties.push({
+              id: `souvenir-${req.id}`,
+              catalogId,
+              name: souvenirName,
+              city: req.tripId || '旅途',
+              category: 'souvenir',
+              charges: 1,
+              nonResellable: true,
+              ...(req.tripId ? { tripId: req.tripId } : {}),
+              ...(souvenirDef?.category === 'souvenir' && souvenirDef.stallCategory ? { stallCategory: souvenirDef.stallCategory } : {}),
+            });
+          }
+          appendLedgerChecked({
+            id: `pending-out-${req.id}`,
+            ts: now.toISOString(),
+            kind: 'expense',
+            amount: req.amount,
+            source: req.source,
+            payee: req.payee || req.source,
+            note: req.note || req.kind,
+            account: deb.account,
+            ownDelta: deb.ownDelta,
+            allowanceDelta: deb.allowanceDelta,
+            ownAfter: deb.ownAfter,
+            allowanceAfter: deb.allowanceAfter,
+            pendingId: req.id,
+            ...(req.tripId ? { tripId: req.tripId } : {}),
+            category: (deb.effectiveScope === 'travel_souvenir_small' || req.kind === 'travel_shopping') ? 'travel_souvenir' : 'travel_basic',
+            purpose: req.kind,
+            ...(deb.nonResellable ? { nonResellable: true } : {}),
           });
         }
-        appendLedgerOnce({
-          id: `pending-out-${req.id}`,
-          ts: now.toISOString(),
-          kind: 'expense',
-          amount: req.amount,
-          source: req.source,
-          payee: req.payee || req.source,
-          note: req.note || req.kind,
-          account: deb.account,
-          ownDelta: deb.ownDelta,
-          allowanceDelta: deb.allowanceDelta,
-          ownAfter: deb.ownAfter,
-          allowanceAfter: deb.allowanceAfter,
-          pendingId: req.id,
-          ...(req.tripId ? { tripId: req.tripId } : {}),
-          category: (deb.effectiveScope === 'travel_souvenir_small' || req.kind === 'travel_shopping') ? 'travel_souvenir' : 'travel_basic',
-          purpose: req.kind,
-          ...(deb.nonResellable ? { nonResellable: true } : {}),
-        });
-      }
-      if (req.earned > 0) {
-        chargedMutated = true;
-        const cr = creditWallet(this.state, req.earned, 'own', { countAsEarned: true });
-        appendLedgerOnce({
-          id: `pending-in-${req.id}`,
-          ts: now.toISOString(),
-          kind: 'income',
-          amount: req.earned,
-          source: req.source,
-          payee: '自己',
-          note: req.note || req.kind,
-          account: 'own',
-          ownDelta: req.earned,
-          allowanceDelta: 0,
-          ownAfter: cr.ownAfter,
-          allowanceAfter: cr.allowanceAfter,
-          pendingId: req.id,
-          ...(req.tripId ? { tripId: req.tripId } : {}),
-          category: 'travel_basic',
-          purpose: req.kind,
-        });
-      }
-      if (req.worldHours > 0) {
-        chargedMutated = true;
-        /* 打包折算：每世界小时只折轻微体力与饱腹，保底不扣成负数。 */
-        const wh = Math.min(req.worldHours, 72);
-        this.state.vitals.energy = Math.max(10, this.state.vitals.energy - wh * .35);
-        this.state.vitals.food = Math.max(10, this.state.vitals.food - wh * .3);
-      }
-      if (req.compKey) {
-        chargedMutated = true;
-        this.state.processedChargeKeys = addUniqueKey(this.state.processedChargeKeys, req.compKey);
-      }
-      this.state.spendApplied.push(req.id);
-      if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
-      try {
-        if (chargedMutated) this.store.save(this.state);
-      } catch (e) {
-        this.state = stateBeforeCharge;
-        restoreLedger(ledgerBeforeCharge);
-        this.log?.warn(`模拟鱼生：旅途票证落盘失败，已回滚并保留原票待重放：${(e as Error)?.message ?? e}`);
-        continue;
-      }
-      anyChanged = true;
-      allSettled.push({ id: req.id, status: 'applied' });
-      archivePendingRequest(this.opts.dataDir, req.file);
+        if (req.earned > 0) {
+          const cr = creditWallet(this.state, req.earned, 'own', { countAsEarned: true });
+          appendLedgerChecked({
+            id: `pending-in-${req.id}`,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: req.earned,
+            source: req.source,
+            payee: '自己',
+            note: req.note || req.kind,
+            account: 'own',
+            ownDelta: req.earned,
+            allowanceDelta: 0,
+            ownAfter: cr.ownAfter,
+            allowanceAfter: cr.allowanceAfter,
+            pendingId: req.id,
+            ...(req.tripId ? { tripId: req.tripId } : {}),
+            category: 'travel_basic',
+            purpose: req.kind,
+          });
+        }
+        if (req.worldHours > 0) {
+          /* 打包折算：每世界小时只折轻微体力与饱腹，保底不扣成负数。 */
+          const wh = Math.min(req.worldHours, 72);
+          this.state.vitals.energy = Math.max(10, this.state.vitals.energy - wh * .35);
+          this.state.vitals.food = Math.max(10, this.state.vitals.food - wh * .3);
+        }
+        if (req.compKey) {
+          this.state.processedChargeKeys = addUniqueKey(this.state.processedChargeKeys, req.compKey);
+        }
+        this.state.spendApplied.push(req.id);
+        if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
+        return { status: 'applied' };
+      });
     }
+
     if (anyChanged) {
       if (!Number.isFinite(Date.parse(this.state.updatedAt))) {
         this.state.updatedAt = now.toISOString();
@@ -18172,6 +18179,32 @@ export class LifeWorld implements World {
 
   /* ---------------- 提示词 ---------------- */
 
+  /** 二期大 DLC 开启态动态注入的 5 条硬约束（不写入静态 ENV_PROMPT.md，关闭态零变化）。 */
+  private companionRulesText(): string {
+    return [
+      '1. 二期模块花费一律走自有资金 ownCash（scope=own_only），余额不足直接拒绝，绝不挪用零花钱、绝不负债。',
+      '2. 居家宠物 4 品种、零死亡、零弃养，最多同时领养 2 只；领养登记后永久保留，不因离线/托管/关闭开关消失。',
+      '3. 宠物互动只温和调节惬意/疲惫与亲密度（0–100），绝不直接恢复精力；托管中或非严格居家仅允许 status 只读，领养/喂食/抚摸/买玩具硬拦截。',
+      '4. 按趟托管同一 tripKey 累计 chargedDays 严格不超过 7 天，日粮扣自有资金不足自动降级邻里免费互助 ¥0；clockStale 不误退托管，长离线走免费互助，关开关不追扣。',
+      '5. 主导航固定 6 项（此刻/家园/生计/成长/信箱/扩展），新增卡片全部 readOnly:true 且零遥控按钮；二期工具仅在开关开启时按双层预算暴露。',
+    ].join('\n');
+  }
+
+  private pushCompanionRulesDeferred(now: Date): void {
+    if (!this.cfg.dlcCompanionEnabled) return;
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function') return;
+    try {
+      const text = `【二期大 DLC 硬约束（开启态动态注入）】\n${this.companionRulesText()}`;
+      host.pushDeferred({
+        type: 'life.companion_rules',
+        senderKey: `life:companion_rules:${localDateKey(now)}`,
+        tags: ['snapshot'],
+        render: () => ({ text }),
+      }, { trigger: 'piggyback' });
+    } catch { /* 提示注入失败不影响主流程 */ }
+  }
+
   envPromptVars(): Record<string, string> {
     const now = this.now();
     const j = readJourney(this.opts.dataDir, now);
@@ -18396,6 +18429,7 @@ export class LifeWorld implements World {
         if (this.hubUnreadMailCount > 0) parts.push(`鱼间信箱有 ${this.hubUnreadMailCount} 封未读来信（life_social kind="mail"）`);
         return parts.join(' ｜ ') || '（今天街口黑板还没有新消息）';
       })(),
+      ...(this.cfg.dlcCompanionEnabled ? { 'life.companionRules': this.companionRulesText() } : {}),
     };
   }
 
@@ -18598,6 +18632,7 @@ export class LifeWorld implements World {
           { name: 'life.weather', description: '当前天气、二十四节气与本城开市时段。' },
           { name: 'life.skills', description: '八大领域手艺熟练度与已配设备/载具。' },
           { name: 'life.bulletin', description: '本城《街口黑板报》最近动态。' },
+          { name: 'life.companionRules', description: '二期大 DLC 开启态动态注入的 5 条硬约束（关闭时不提供，不写入静态 ENV_PROMPT.md）。' },
         ],
       }],
       storage: [
@@ -19051,6 +19086,7 @@ export class LifeWorld implements World {
         if (next) {
           resumePetTracking(this.state, now);
           this.lastCompanionEnabled = true;
+          this.pushCompanionRulesDeferred(now);
         } else {
           this.lastCompanionEnabled = false;
         }

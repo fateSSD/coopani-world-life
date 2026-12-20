@@ -159,8 +159,23 @@ export function getPetsState(state: LifeState): DlcCompanionPetsState {
   return ensureCompanionState(state).pets;
 }
 
-export function isPetStrictHome(journey?: { installed?: boolean; clockStale?: boolean; phase?: string } | null): boolean {
-  if (!journey || !journey.installed) return true;
+export type PetJourneyView = {
+  installed?: boolean;
+  clockStale?: boolean;
+  phase?: string;
+  tripId?: string;
+  departedAt?: string;
+  readState?: 'ok' | 'missing' | 'corrupt' | 'error';
+};
+
+function isPetJourneyUnknown(j: PetJourneyView | null | undefined): boolean {
+  return Boolean(j && (j.readState === 'corrupt' || j.readState === 'error'));
+}
+
+export function isPetStrictHome(journey?: PetJourneyView | null): boolean {
+  if (!journey) return true;
+  if (isPetJourneyUnknown(journey)) return false;
+  if (!journey.installed) return true;
   return !journey.clockStale && journey.phase === 'home';
 }
 
@@ -409,7 +424,7 @@ function settleBoardingDays(
 export function settlePetBoarding(
   state: LifeState,
   now: Date,
-  journey?: { installed?: boolean; clockStale?: boolean; phase?: string; tripId?: string; departedAt?: string } | null,
+  journey?: PetJourneyView | null,
   opts?: { enabled?: boolean; awayMs?: number },
 ): PetSettlementResult {
   const res: PetSettlementResult = {
@@ -427,18 +442,21 @@ export function settlePetBoarding(
   const pets = companion.pets;
   if (!pets.owned.length) return res;
   const nowMs = now.getTime();
-  const j = journey ?? { installed: false };
+  const j: PetJourneyView = journey ?? { installed: false, readState: 'missing' };
+  const existing = pets.boarding;
+  /* 读取坏/不确定：保守维持现有托管状态（不归家、不结束、不结算、不归零），绝不冒充已卸载。 */
+  if (isPetJourneyUnknown(j)) return res;
 
   const travelEligible = Boolean(
     j.installed
     && !j.clockStale
     && (j.phase === 'traveling' || j.phase === 'staying'),
   );
-  const homeConfirmed = !j.installed || (!j.clockStale && j.phase === 'home');
-  const existing = pets.boarding;
+  const confirmedUninstalled = !j.installed;
+  const homeConfirmed = confirmedUninstalled || (j.installed && !j.clockStale && j.phase === 'home');
 
   if (travelEligible) {
-    const tripKey = String(j.tripId || (j as { departedAt?: string }).departedAt || 'trip').trim() || 'trip';
+    const tripKey = String(j.tripId || j.departedAt || 'trip').trim() || 'trip';
     let b = existing;
     const sameActiveTrip = Boolean(b && b.active && b.mode === 'travel' && b.tripKey === tripKey);
     if (!sameActiveTrip) {
