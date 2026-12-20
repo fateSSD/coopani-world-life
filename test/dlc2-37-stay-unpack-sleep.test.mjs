@@ -309,6 +309,145 @@ test('判据1：终态回执同次存盘 + 断点补写 + 跨 120 条恢复 + �
   }
 });
 
+test('判据1b：rejected 终态回执与 failed 兼容双写（非法/拒退可重读、幂等不重复收退/归档）', async () => {
+  const now = new Date('2026-12-11T10:00:00+08:00');
+  const dir = mkdtempSync(join(tmpdir(), 'life-dlc2-37-rejected-'));
+  try {
+    const { world } = await startWorld(dir, now);
+    world.state.money.ownCash = 500;
+    world.state.money.allowanceCash = 0;
+    world.state.money.cash = 500;
+
+    // 先做一笔真实原支付与一笔退差，制造持久 refundKey
+    writePending(dir, 'pay-r.json', {
+      id: 'pay-r', source: 'journey', kind: 'travel_basic', scope: 'own_only',
+      amount: 100, stayKey: 'stay-r', changeVersion: 0,
+      nightDateKeys: ['2026-12-01', '2026-12-02'],
+    });
+    await settleQuiet(world);
+    writePending(dir, 'ref-r.json', {
+      id: 'ref-r', source: 'journey', kind: 'travel_refund', amount: 20, refundKey: 'rk-dup',
+      stayKey: 'stay-r', changeVersion: 1, nightDateKeys: ['2026-12-01'],
+      paymentRefs: [{ pendingId: 'pay-r', dateKey: '2026-12-01', ownPaid: 50, allowancePaid: 0 }],
+    });
+    await settleQuiet(world);
+    assert.equal(readDiskState(dir).money.ownCash, 420);
+
+    // 1) 拒退：终态回执 + failed 兼容双写，字段齐全且资金不变
+    const dupTicket = {
+      id: 'ref-rej', source: 'journey', kind: 'travel_refund', amount: 10, refundKey: 'rk-dup',
+      stayKey: 'stay-r', changeVersion: 2, nightDateKeys: ['2026-12-01'],
+      rollbackRoomTypeId: 'comfort_king',
+      paymentRefs: [{ pendingId: 'pay-r', dateKey: '2026-12-01', ownPaid: 50, allowancePaid: 0 }],
+    };
+    writePending(dir, 'ref-rej.json', dupTicket);
+    await settleQuiet(world);
+    assert.equal(readDiskState(dir).money.ownCash, 420, '双写不得重复收款/退款');
+    const rejReceipt = readReceipt(dir, 'ref-rej');
+    assert.equal(rejReceipt.status, 'rejected');
+    assert.equal(rejReceipt.reason, 'DUPLICATE_REFUND_KEY');
+    assert.equal(rejReceipt.refundKey, 'rk-dup');
+    assert.equal(rejReceipt.stayKey, 'stay-r');
+    assert.equal(rejReceipt.changeVersion, 2);
+    assert.deepEqual(rejReceipt.nightDateKeys, ['2026-12-01']);
+    assert.equal(rejReceipt.rollbackRoomTypeId, 'comfort_king');
+    const rejFailed = JSON.parse(readFileSync(join(dir, 'life-pending', 'failed', 'ref-rej.json'), 'utf8'));
+    assert.equal(rejFailed.failedReason, 'DUPLICATE_REFUND_KEY');
+    assert.equal(rejFailed.refundKey, 'rk-dup');
+    assert.equal(rejFailed.rollbackRoomTypeId, 'comfort_king');
+    assert.equal(rejFailed.id, 'ref-rej');
+    const rejState = readDiskState(dir);
+    assert.equal(rejState.pendingReceiptRecords['ref-rej'].status, 'rejected');
+    assert.equal(rejState.pendingReceiptRecords['ref-rej'].archived, true);
+    assert.equal(existsSync(join(dir, 'life-pending', 'ref-rej.json')), false);
+    assert.equal(existsSync(join(dir, 'life-pending', 'receipts', 'ref-rej.json')), true);
+
+    // 重投同一拒票：不重算、不再写/改 failed 副本、不二次归档（原票移 done 一次），资金不变
+    const failedSnapshot = readFileSync(join(dir, 'life-pending', 'failed', 'ref-rej.json'), 'utf8');
+    const receiptSnapshot = readFileSync(join(dir, 'life-pending', 'receipts', 'ref-rej.json'), 'utf8');
+    writePending(dir, 'ref-rej.json', dupTicket);
+    await settleQuiet(world);
+    assert.equal(readDiskState(dir).money.ownCash, 420);
+    assert.equal(readFileSync(join(dir, 'life-pending', 'failed', 'ref-rej.json'), 'utf8'), failedSnapshot, 'failed 兼容副本幂等不改写');
+    assert.equal(readFileSync(join(dir, 'life-pending', 'receipts', 'ref-rej.json'), 'utf8'), receiptSnapshot, '终态回执幂等可重读');
+    assert.equal(existsSync(join(dir, 'life-pending', 'ref-rej.json')), false, '重投原票已归档');
+    assert.equal(readDiskState(dir).pendingReceiptRecords['ref-rej'].status, 'rejected');
+    await settleQuiet(world);
+    assert.equal(readDiskState(dir).money.ownCash, 420);
+
+    // 2) 非法票（坏 JSON）：rejected 终态回执 + failed 兼容字段同时成立，幂等重扫
+    writeFileSync(join(dir, 'life-pending', 'bad-json.json'), 'not-a-valid-ticket{{{', 'utf8');
+    await settleQuiet(world);
+    assert.equal(readDiskState(dir).money.ownCash, 420);
+    const badReceipt = readReceipt(dir, 'bad-json');
+    assert.equal(badReceipt.status, 'rejected');
+    assert.equal(badReceipt.reason, 'INVALID_PENDING_TICKET');
+    assert.equal(badReceipt.pendingId, 'bad-json');
+    const badFailed = JSON.parse(readFileSync(join(dir, 'life-pending', 'failed', 'bad-json.json'), 'utf8'));
+    assert.equal(badFailed.failedReason, 'INVALID_PENDING_TICKET');
+    assert.equal(badFailed.id, 'bad-json');
+    assert.equal(readDiskState(dir).pendingReceiptRecords['bad-json'].status, 'rejected');
+    assert.equal(readDiskState(dir).pendingReceiptRecords['bad-json'].archived, true);
+    assert.equal(existsSync(join(dir, 'life-pending', 'bad-json.json')), false);
+    const badFailedSnap = readFileSync(join(dir, 'life-pending', 'failed', 'bad-json.json'), 'utf8');
+    writeFileSync(join(dir, 'life-pending', 'bad-json.json'), 'not-a-valid-ticket{{{', 'utf8');
+    await settleQuiet(world);
+    assert.equal(readDiskState(dir).money.ownCash, 420);
+    assert.equal(readFileSync(join(dir, 'life-pending', 'failed', 'bad-json.json'), 'utf8'), badFailedSnap);
+    assert.equal(existsSync(join(dir, 'life-pending', 'bad-json.json')), false);
+    assert.equal(readDiskState(dir).pendingReceiptRecords['bad-json'].status, 'rejected');
+
+    // 3) 拒退崩溃点（store.save 终态后、回执/failed 未写前中断）→ 重启补写双文件且资金不变
+    writePending(dir, 'ref-crash.json', {
+      id: 'ref-crash', source: 'journey', kind: 'travel_refund', amount: 10,
+      refundKey: 'rk-crash', stayKey: 'stay-r', changeVersion: 3,
+      rollbackRoomTypeId: 'scenic_suite',
+      paymentRefs: [{ pendingId: 'ghost-pay', dateKey: '2026-12-01' }],
+    });
+    globalThis.__lifeCrashAfterSavePendingId = 'ref-crash';
+    globalThis.__lifeCrashAfterSaveFired = false;
+    await settleQuiet(world);
+    assert.equal(globalThis.__lifeCrashAfterSaveFired, true);
+    const crashDisk = readDiskState(dir);
+    assert.equal(crashDisk.money.ownCash, 420);
+    assert.equal(crashDisk.pendingReceiptRecords['ref-crash'].status, 'rejected');
+    assert.equal(crashDisk.pendingReceiptRecords['ref-crash'].archived, false);
+    assert.equal(crashDisk.pendingReceiptRecords['ref-crash'].reason, 'PENDING_PAYMENT_NOT_FOUND');
+    assert.equal(readReceipt(dir, 'ref-crash'), null, '崩溃点回执未写');
+    assert.equal(existsSync(join(dir, 'life-pending', 'failed', 'ref-crash.json')), false, '崩溃点 failed 未写');
+    assert.equal(existsSync(join(dir, 'life-pending', 'ref-crash.json')), true, '原票保留可重扫');
+    await world.stop();
+    const { world: w2 } = await startWorld(dir, now);
+    await settleQuiet(w2);
+    assert.equal(readDiskState(dir).money.ownCash, 420);
+    const rcReceipt = readReceipt(dir, 'ref-crash');
+    assert.equal(rcReceipt.status, 'rejected');
+    assert.equal(rcReceipt.reason, 'PENDING_PAYMENT_NOT_FOUND');
+    assert.equal(rcReceipt.refundKey, 'rk-crash');
+    assert.equal(rcReceipt.rollbackRoomTypeId, 'scenic_suite');
+    const rcFailed = JSON.parse(readFileSync(join(dir, 'life-pending', 'failed', 'ref-crash.json'), 'utf8'));
+    assert.equal(rcFailed.failedReason, 'PENDING_PAYMENT_NOT_FOUND');
+    assert.equal(rcFailed.rollbackRoomTypeId, 'scenic_suite');
+    assert.equal(rcFailed.id, 'ref-crash');
+    assert.equal(existsSync(join(dir, 'life-pending', 'ref-crash.json')), false);
+    assert.equal(readDiskState(dir).pendingReceiptRecords['ref-crash'].archived, true);
+    // 再次重启重扫不重复写/收退
+    const rcReceiptSnap = readFileSync(join(dir, 'life-pending', 'receipts', 'ref-crash.json'), 'utf8');
+    const rcFailedSnap = readFileSync(join(dir, 'life-pending', 'failed', 'ref-crash.json'), 'utf8');
+    await w2.stop();
+    const { world: w3 } = await startWorld(dir, now);
+    await settleQuiet(w3);
+    assert.equal(readDiskState(dir).money.ownCash, 420);
+    assert.equal(readFileSync(join(dir, 'life-pending', 'receipts', 'ref-crash.json'), 'utf8'), rcReceiptSnap);
+    assert.equal(readFileSync(join(dir, 'life-pending', 'failed', 'ref-crash.json'), 'utf8'), rcFailedSnap);
+    await w3.stop();
+  } finally {
+    delete globalThis.__lifeCrashAfterSavePendingId;
+    delete globalThis.__lifeCrashAfterSaveFired;
+    cleanupDir(dir);
+  }
+});
+
 test('判据2：多趟归途不覆盖 + 实例/照片/目录去重 + 四线拆箱（满柜拒收保留可重试）', async () => {
   const now = new Date('2026-12-15T10:00:00+08:00');
   const dir = mkdtempSync(join(tmpdir(), 'life-dlc2-37-unpack-'));
