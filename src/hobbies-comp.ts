@@ -356,6 +356,7 @@ export function settleHobbyTaskOnComplete(
   state: LifeState,
   task: HobbyTask,
   endMs: number,
+  atHome = true,
 ): HobbyCompletionResult {
   const taskId = str(task?.taskId, 160);
   if (!taskId) return { settled: false, taskId: '', text: '缺少活动结算编号，未结算。' };
@@ -401,7 +402,7 @@ export function settleHobbyTaskOnComplete(
   });
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 2, pride: 2, gloom: -1 });
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
   }
   recordHobbyStyleBehavior(state, `act:${taskId}`, hobbyId);
   ledger[taskId] = {
@@ -428,7 +429,7 @@ export function settleHobbyTaskOnComplete(
 /** 真实进店消费后的本周打卡（幂等键 week-shop:<weekKey>:<shopId>），与活动完工同口径结算。 */
 export function completeHobbyShopVenueFromPurchase(
   state: LifeState,
-  input: { weekKey: string; shopId: string; shopName: string; hobbyId: HobbyId; nowMs: number; loot?: string; kind?: VenueKind },
+  input: { weekKey: string; shopId: string; shopName: string; hobbyId: HobbyId; nowMs: number; loot?: string; kind?: VenueKind; atHome?: boolean },
 ): HobbyCompletionResult {
   const taskId = `week-shop:${str(input.weekKey, 60)}:${str(input.shopId, 120)}`;
   const comp = ensureCompanion(state);
@@ -464,7 +465,7 @@ export function completeHobbyShopVenueFromPurchase(
   });
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 2, pride: 2, gloom: -1 });
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, input.atHome !== false) });
   }
   ledger[taskId] = true;
   return {
@@ -1357,7 +1358,13 @@ export function submitHobbyCompetition(
   const refId = str(input.referenceItemId, 120);
   let refName = '';
   if (refId) {
-    // 只认街坊购入的实物：先全仓精确查 ID（防自产 ID 撞上街坊货名扣错），确无该 ID 再按唯一名称查找。
+    // 只认街坊购入的实物：先全仓精确查 ID（不带街坊/可用过滤）。命中即定案——可用街坊货扣 1 份，
+    // 否则（自产/锁柜/归档/售罄）直接拒收，绝不回退按名称误扣同名街坊货。
+    const exactIdHit = Boolean(refId) && (
+      (state.pantry ?? []).some((p) => p.id === refId)
+      || (state.workOutputs ?? []).some((w) => w.id === refId)
+      || (state.cookedDishes ?? []).some((d) => d.id === refId)
+    );
     const candidates: Array<{ name: string; take: () => void }> = [];
     const collect = (byName: boolean) => {
       for (const p of state.pantry ?? []) {
@@ -1379,7 +1386,7 @@ export function submitHobbyCompetition(
       }
       for (const d of state.cookedDishes ?? []) {
         const m = d as { fromSeller?: string; makerName?: string };
-        if (d.qty >= 1 && Boolean(m.fromSeller || m.makerName) && (byName ? d.name === refId : d.id === refId)) {
+        if (d.qty >= 1 && Boolean(m.fromSeller?.trim() || m.makerName?.trim()) && (byName ? d.name === refId : d.id === refId)) {
           candidates.push({ name: d.name, take: () => {
             d.qty -= 1;
             if (d.qty <= 0) state.cookedDishes = state.cookedDishes.filter((x) => x !== d);
@@ -1388,7 +1395,7 @@ export function submitHobbyCompetition(
       }
     };
     collect(false);
-    if (!candidates.length) collect(true);
+    if (!candidates.length && !exactIdHit) collect(true);
     if (candidates.length !== 1) {
       return { ok: false, errorCode: 'INVALID_REFERENCE_ITEM', text: '未找到唯一可用的街坊购入货品（须为从摊位/小店购入且仍有库存的鲜货、手作或熟食），交稿未提交。' };
     }
@@ -1734,6 +1741,10 @@ export function validateHobbyActArgs(raw: unknown): HobbyActValidation {
   if (!workSummaryRaw.ok) return { ok: false, errorCode: 'INVALID_FIELD_TYPE', text: workSummaryRaw.text };
   const referenceItemIdRaw = readStr('referenceItemId');
   if (referenceItemIdRaw.ok === false) return { ok: false, errorCode: 'INVALID_FIELD_TYPE', text: referenceItemIdRaw.text };
+  // 显式传入但 trim 后为空：不得静默丢弃为 undefined 绕过交稿侧空白拒收。
+  if (referenceItemIdRaw.ok && obj.referenceItemId !== undefined && !referenceItemIdRaw.value) {
+    return { ok: false, errorCode: 'INVALID_REFERENCE_ITEM', text: '字段「referenceItemId」不能为空白，交稿未提交。' };
+  }
 
   const needsHobby = action === 'practice' || action === 'outing' || action === 'shop' || action === 'write_artifact';
   let hobbyId: HobbyId | undefined;

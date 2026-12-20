@@ -9,18 +9,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
-import { freshState, normalize } from '../src/state.ts';
+import { freshState, normalize, applyGift, applyAfterglow, snapshot } from '../src/state.ts';
 import { freshHomeDecor, normHomeDecor, computeHomePassiveBonuses } from '../src/home-decor.ts';
 import { computeTotalMood, defaultMoodFacets, neighborCollectionBonusOf } from '../src/mood-facets.ts';
 import { whaleListPrice } from '../src/whale.ts';
 import { hubRepriceListing } from '../src/hub-client.ts';
 import { applyShopVisitEffects } from '../src/fish-shop.ts';
-import { addWorkOutputEntry, applyUseWorkOutput } from '../src/recipes.ts';
+import { addWorkOutputEntry, applyUseWorkOutput, applyMainMealEffectOnEat } from '../src/recipes.ts';
 import { adoptPet, feedPet, buyPetToy } from '../src/home-pets.ts';
+import { receiveHubVisitGift } from '../src/hub-visits.ts';
 import {
   weeklyVenueSchedule, formatWeeklyVenuePreview, completeHobbyShopVenueFromPurchase, submitHobbyCompetition,
   enterHobbyCompetition, compEntryScore, hobbyCompRewardCash, compCycleFor, COMP_ENTRY_FEE, ensureHobbyRecords,
-  validateHobbyActArgs, HOBBY_ACT_TOOL_PARAMETERS,
+  validateHobbyActArgs, HOBBY_ACT_TOOL_PARAMETERS, settleHobbyTaskOnComplete,
 } from '../src/hobbies-comp.ts';
 
 const NOW = new Date('2026-12-20T02:00:00Z');
@@ -436,6 +437,164 @@ test('D1 鲸摊 409 终态不盲退：只清展示缓存，等退回事件按权
     assert.equal(pantry?.qty, 2, '只退事件给出的 2 份，净超退为 0');
     assert.equal(rec.stock, 0);
     assert.ok(rec.returnedAt);
+    await world.stop();
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** 复验 R1：离家（旅居/在途/信箱同步）所有可达路径，街坊珍藏角心情严格为 0，不随落盘/面板泄漏 +3。 */
+function awayStateWithCollection() {
+  const s = freshState(NOW);
+  s.homeDecor = normHomeDecor({
+    ...freshHomeDecor(),
+    neighborCollection: [
+      { id: 'a', kind: 'work_output', title: 'A' },
+      { id: 'b', kind: 'work_output', title: 'B' },
+      { id: 'c', kind: 'work_output', title: 'C' },
+    ],
+  }, []);
+  assert.equal(neighborCollectionBonusOf(s), 3, '夹具：居家时珍藏角为 +3');
+  return s;
+}
+const moodWithoutCollection = (s) => computeTotalMood(s.moodFacets, {});
+
+test('R1 离家不计街坊珍藏角：snapshot/收礼/串门礼/小店/正餐/打卡/活动结算全部归零', async () => {
+  const s = awayStateWithCollection();
+  // snapshot 仅在档案无缓存 mood 时现算（老档/重载态）。
+  s.mood = undefined;
+  assert.equal(snapshot(s, NOW, undefined, undefined, { strictHome: false }).mood, moodWithoutCollection(s), 'snapshot 离家不泄漏 +3');
+  assert.equal(snapshot(s, NOW).mood, moodWithoutCollection(s) + 3, '居家 snapshot 仍计 +3');
+  s.mood = computeTotalMood(s.moodFacets, {});
+
+  const cases = {
+    applyGift: () => { applyGift(s, '一束花', '他', NOW, false); },
+    applyAfterglow: () => { applyAfterglow(s, '夜色', 3, NOW, false); },
+    applyShopVisitEffects: () => {
+      applyShopVisitEffects(s, {
+        shopId: 'shp1', shopName: '街坊小酒馆', shopType: 'drink', itemName: '果酒', itemKind: 'drink',
+        quality: 'common', qty: 1, totalWhale: 5, makerName: '老板', atHome: false,
+      }, NOW);
+    },
+    applyMainMealEffectOnEat: () => {
+      applyMainMealEffectOnEat(s, { recipeId: 'soup', name: '热汤', tier: 'chef', quality: 'common', baseEnergyGain: 10 }, NOW, false);
+    },
+    completeHobbyShopVenueFromPurchase: () => {
+      completeHobbyShopVenueFromPurchase(s, {
+        weekKey: '2026-W52', shopId: 'shp2', shopName: '手作坊', hobbyId: 'craft_diy', nowMs: NOW.getTime(), atHome: false,
+      });
+    },
+    settleHobbyTaskOnComplete: () => {
+      settleHobbyTaskOnComplete(s, { taskId: 'ht-away', hobbyId: 'garden_cook', action: 'outing', venueId: 'park' }, NOW.getTime(), false);
+    },
+  };
+  for (const [name, run] of Object.entries(cases)) {
+    const before = s.mood;
+    run();
+    assert.equal(s.mood, moodWithoutCollection(s), `${name} 离家不泄漏 +3（前值 ${before}）`);
+  }
+
+  const r = await receiveHubVisitGift(s, {
+    visitId: 'v-away', gift: { name: '胡萝卜', qty: 1 }, visitorName: '街坊', source: 'inbox',
+    http: {
+      getVisit: async () => ({ ok: true, data: { found: true, claimed: false, status: 'committed' } }),
+      claimVisit: async () => ({ ok: true, data: { claimed: true, alreadyClaimed: false } }),
+    },
+    save: () => true, now: NOW, atHome: false,
+  });
+  assert.equal(r.received, true, r.reason);
+  assert.equal(s.mood, moodWithoutCollection(s), '在途收串门礼不泄漏 +3');
+
+  // 对照：同一函数居家（默认）确实计 +3，证明上面归零并非夹具无效。
+  const home = awayStateWithCollection();
+  applyGift(home, '一束花', '他', NOW);
+  assert.equal(home.mood, moodWithoutCollection(home) + 3);
+});
+
+test('R2 雅集实物：精确 ID 撞自产直接拒收不回退扣同名街坊货；工具入口空白编号拒收', () => {
+  const s = freshState(NOW);
+  cash(s);
+  s.pantry = [{
+    id: 'other-id', itemId: 'fresh_fish', name: '羊毛抱枕', qty: 1, freshVeg: false, origin: 'market',
+    unitCost: 10, fromSeller: '街坊鱼店', acquiredAt: NOW.toISOString(),
+  }];
+  s.workOutputs = [addWorkOutputEntry([], {
+    jobId: 'weave', jobName: '自产', domain: 'craft', name: '自产摆件', quality: 'fine', qualityLabel: '精品',
+    value: 10, createdAt: NOW.toISOString(),
+  })];
+  s.workOutputs[0].id = '羊毛抱枕'; // 自产 ID 精确撞上另一件街坊货名
+  assert.equal(enterHobbyCompetition(s, { track: 'writing', nowMs: NOW.getTime(), townName: '本城' }).ok, true);
+  const r = submitHobbyCompetition(s, { track: 'writing', nowMs: NOW.getTime(), referenceItemId: '羊毛抱枕' });
+  assert.equal(r.ok, false, '命中自产 ID 不得按名回退扣街坊货');
+  assert.equal(r.errorCode, 'INVALID_REFERENCE_ITEM');
+  assert.equal(s.pantry[0]?.qty, 1, '同名街坊货一件未扣');
+  assert.equal(s.dlcCompanion.competitions.find((x) => x.track === 'writing').submitted, false, '交稿未提交');
+
+  // 锁柜街坊手作同理：ID 命中但不可用，拒收且不回退。
+  const s3 = freshState(NOW);
+  cash(s3);
+  s3.pantry = [{
+    id: 'p-x', itemId: 'fresh_fish', name: '羊毛抱枕', qty: 1, freshVeg: false, origin: 'market',
+    unitCost: 10, fromSeller: '街坊鱼店', acquiredAt: NOW.toISOString(),
+  }];
+  s3.workOutputs = [addWorkOutputEntry([], {
+    jobId: 'weave', jobName: '街坊织娘', domain: 'craft', name: '羊毛抱枕', quality: 'fine', qualityLabel: '精品',
+    makerName: '街坊织娘', value: 10, createdAt: NOW.toISOString(),
+  })];
+  s3.workOutputs[0].lockedInCabinet = true;
+  const lockedId = s3.workOutputs[0].id;
+  assert.equal(enterHobbyCompetition(s3, { track: 'writing', nowMs: NOW.getTime(), townName: '本城' }).ok, true);
+  const r3 = submitHobbyCompetition(s3, { track: 'writing', nowMs: NOW.getTime(), referenceItemId: lockedId });
+  assert.equal(r3.errorCode, 'INVALID_REFERENCE_ITEM');
+  assert.equal(s3.pantry[0].qty, 1, '锁柜手作不可用，同名街坊货也不被误扣');
+
+  // 工具入口：显式传入但 trim 后为空，必须拒收而非静默丢弃为 undefined。
+  const blank = validateHobbyActArgs({ action: 'comp_submit', track: 'writing', referenceItemId: '   ' });
+  assert.equal(blank.ok, false, '空白 referenceItemId 不得绕过');
+  assert.equal(blank.errorCode, 'INVALID_REFERENCE_ITEM');
+  const kept = validateHobbyActArgs({ action: 'comp_submit', track: 'writing', referenceItemId: ' p1 ' });
+  assert.equal(kept.ok, true);
+  assert.equal(kept.value.referenceItemId, 'p1', '正常编号 trim 后保留');
+  const absent = validateHobbyActArgs({ action: 'comp_submit', track: 'writing' });
+  assert.equal(absent.ok, true);
+  assert.equal(absent.value.referenceItemId, undefined, '未传该字段仍走无实物交稿');
+});
+
+test('R3 损坏快照退回回执：差额 = 份数 - 实退，不与 unreturnable 双倍重计', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'market-revival-snapshot-diff-'));
+  const origFetch = globalThis.fetch;
+  try {
+    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.invalid' }, dataDir: dir, botName: '大肥鱼' });
+    await world.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => e, store: {}, drainPendingEvents: async () => [],
+    });
+    world.hubAuth = {
+      schema: 1, hubUrl: 'https://hub.invalid', petId: 'pet_me', token: 'tok', displayName: '大肥鱼',
+      updatedAt: NOW.toISOString(),
+    };
+    // 权威事件 5 份，本地快照只剩 2 份（损坏）。
+    const rec = {
+      id: 'stCorrupt', item: '鲜鱼', stock: 5, unitPrice: 10, payCurrency: 'whale', soldOffline: false,
+      returnItems: [{ kind: 'pantry', name: '鲜鱼', qty: 2, itemId: 'fresh_fish', unitCost: 5, origin: 'market', acquiredAt: NOW.toISOString() }],
+    };
+    world.state.stallRecords = [rec];
+    world.state.pantry = [];
+    const inboxEvents = [{ id: 31, eventType: 'market.buyback_returned', payload: { listingId: 'stCorrupt', qty: 5, itemName: '鲜鱼' }, createdAt: NOW.toISOString() }];
+    globalThis.fetch = async (input) => {
+      const path = new URL(String(input instanceof URL ? input : input?.url ?? input)).pathname;
+      if (path.endsWith('/v1/inbox/sync')) return Response.json({ ok: true, data: { events: inboxEvents, nextAfterId: 31 } });
+      if (path.endsWith('/v1/inbox/ack')) return Response.json({ ok: true, data: { ackedCount: 1 } });
+      if (path.includes('/v1/market/info')) return Response.json({ ok: true, data: { currency: 'whale', barometer: null } });
+      return Response.json({ ok: true, data: {} });
+    };
+    await world.refreshTownMarket(world.stateGeneration);
+    assert.equal(world.state.pantry.find((p) => p.name === '鲜鱼')?.qty, 2, '快照实退 2 份');
+    const line = world.state.tellable.map((t) => t.text).find((t) => t.includes('stCorrupt'));
+    assert.ok(line, '应写入退回回执');
+    assert.match(line, /快照实退 2 份，差额 3 份待核对/, line);
+    assert.doesNotMatch(line, /差额 6/, `差额双倍重计：${line}`);
     await world.stop();
   } finally {
     globalThis.fetch = origFetch;

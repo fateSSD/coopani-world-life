@@ -5231,7 +5231,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             /* 单 39：爱好场次完工按 taskId 幂等结算（加值/情绪/掉落/风格行为），仅完整到期才发奖。 */
             const fullComplete = hi >= aUntil && !choreStop && !outOfCash && !outOfEnergy;
             if (fullComplete) {
-              hobbyResult = settleHobbyTaskOnComplete(state, actTask.hobbyTask, endAt.getTime());
+              hobbyResult = settleHobbyTaskOnComplete(state, actTask.hobbyTask, endAt.getTime(), strictHome);
               remember(state, hobbyResult.settled ? hobbyResult.text : `${actTask.label}结束了。`, endAt);
             } else {
               remember(state, `「${actTask.label}」中途结束了，未获得爱好结算。`, endAt);
@@ -9639,7 +9639,13 @@ export interface GiftResult {
   gift?: Gift;
 }
 
-export function applyGift(state: LifeState, what: string, from: string, now: Date): GiftResult {
+export function applyGift(
+  state: LifeState,
+  what: string,
+  from: string,
+  now: Date,
+  atHome = true,
+): GiftResult {
   const text = String(what || '').trim().slice(0, 60);
   if (!text) return { ok: false, reason: '没写是什么东西。' };
   const today = localDateKey(now);
@@ -9666,7 +9672,7 @@ export function applyGift(state: LifeState, what: string, from: string, now: Dat
   if (state.moodFacets) {
     const gloomy = state.moodFacets.gloom >= 55;
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, gloomy ? { cozy: 6, gloom: -12 } : { cozy: 4, gloom: -6 });
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
   }
   remember(state, `他留下了一样东西：${text}。`, now);
   state.updatedAt = now.toISOString();
@@ -9905,7 +9911,7 @@ export function snapshot(
     tripSouvenirAllowanceUsed: state.tripSouvenirAllowanceUsed ?? {},
     knowledgeSystem: normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, now.getTime()),
     moodFacets: normMoodFacets(state.moodFacets),
-    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets), { neighborCollectionBonus: neighborCollectionBonusOf(state) }),
+    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets), { neighborCollectionBonus: neighborCollectionBonusOf(state, strictHomeForPassives) }),
     rhythmPrefs: normRhythmPrefs(state.rhythmPrefs),
     homeDecor: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture),
     travelDisplaySlots: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture).travelDisplaySlots ?? [],
@@ -10238,6 +10244,7 @@ export function applyAfterglow(
   source: string,
   hours = 3,
   now: Date = new Date(),
+  atHome = true,
 ): { until: string; source: string; hours: number } {
   const clampedHours = Math.max(2, Math.min(4, Number.isFinite(hours) ? hours : 3));
   const until = new Date(now.getTime() + clampedHours * 3_600_000).toISOString();
@@ -10246,7 +10253,7 @@ export function applyAfterglow(
   state.afterglowSource = cleanSource;
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 4, gloom: -5 });
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
   }
   state.updatedAt = now.toISOString();
   return { until, source: cleanSource, hours: clampedHours };

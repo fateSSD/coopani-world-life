@@ -594,6 +594,7 @@ export function applyMainMealEffectOnEat(
     mealAllocation?: unknown;
   },
   now: Date,
+  atHome = true,
 ): {
   ok?: boolean;
   reason?: string;
@@ -651,7 +652,7 @@ export function applyMainMealEffectOnEat(
         ? { cozy: 4, gloom: -6, fatigue: -5 }
         : { cozy: 2, gloom: -3, fatigue: -2 };
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, baseDelta);
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
     moodHealNote = opts.tier === 'feast'
       ? `大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3${clearedBadMood ? `，并驱散负面情绪「${clearedBadMood}」` : ''}）`
       : opts.tier === 'chef'
@@ -678,7 +679,7 @@ export function applyMainMealEffectOnEat(
       notes.push('情绪低落吃热主菜享双倍心情安抚');
     }
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, delta);
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
     healingBounceNote = notes.join('；');
   }
   return {
@@ -1172,7 +1173,7 @@ export function applyCookRecipe(
     quality: cookQual.id,
     baseEnergyGain: recipe.energyGain ?? -2,
     ...(validatedMealAllocation ? { mealAllocation: validatedMealAllocation } : {}),
-  }, now);
+  }, now, opts.strictHome !== false);
   const mealOverflowNote = (() => {
     const amb = state.activeMealBuff;
     if (!amb) return undefined;
@@ -1234,7 +1235,7 @@ export function applyEatCookedDish(
   state: RecipeHostState,
   dishQuery: string,
   now: Date,
-  opts: { foodMoodBonus?: number; mealAllocation?: unknown } = {},
+  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean } = {},
 ): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string } {
   const dishes = state.cookedDishes ?? [];
   if (!dishes.length) {
@@ -1313,7 +1314,7 @@ export function applyEatCookedDish(
     quality: dishQuality,
     baseEnergyGain: target.energyGain ?? 0,
     ...(validatedMealAllocation ? { mealAllocation: validatedMealAllocation } : {}),
-  }, now);
+  }, now, opts.atHome);
   const mealOverflowNote = (() => {
     const amb = state.activeMealBuff;
     if (!amb) return undefined;

@@ -3050,8 +3050,9 @@ export class LifeWorld implements World {
                 const back = returnStallUnsoldStock(this.state, rec, now);
                 rec.stock = 0;
                 rec.returnedAt = now.toISOString();
+                // 差额 = 事件份数 - 实退；unreturnable 与该差额同源，不可再相加（损坏快照会双倍重计）。
                 const diffNote = back.returned < qty || back.unreturnable > 0
-                  ? `（快照实退 ${back.returned} 份，差额 ${qty - back.returned + back.unreturnable} 份待核对）`
+                  ? `（快照实退 ${back.returned} 份，差额 ${Math.max(0, qty - back.returned)} 份待核对）`
                   : '';
                 remember(this.state, `摊位「${rec.item}」（id:${rec.id}）已由鱼市街自动退回 ${qty} 份（高于指导价 1.2 倍或触发同一卖家 7 天回购上限），按原快照退回储物篮/作品仓 ${back.returned} 份${back.summary ? `（${back.summary}）` : ''}${diffNote}；不记鲸账。`, now);
               }
@@ -3154,6 +3155,7 @@ export class LifeWorld implements World {
                 isDirty: () => this.isHubVisitDirty(),
                 now,
                 onReminder: (text) => { void this.push('life.social', text, 'debounce'); },
+                atHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)),
               });
               if (generation !== this.stateGeneration) return;
               // 只有落盘干净且 claim/查态成功才 ack；失败留给下一轮重投，绝不丢礼。
@@ -3281,6 +3283,7 @@ export class LifeWorld implements World {
           (text) => { void this.push('life.social', text, 'debounce'); },
           () => this.isHubVisitDirty(),
           () => { this.state.hubVisitsApiReady = false; this.hubVisitSave(); },
+          this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)),
         );
         if (generation !== this.stateGeneration) return;
       }
@@ -11492,7 +11495,7 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         await this.settleBeforeTool(now);
-        const r = applyGift(this.state, String(args?.what ?? ''), String(args?.from ?? '他'), now);
+        const r = applyGift(this.state, String(args?.what ?? ''), String(args?.from ?? '他'), now, this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
         if (!r.ok) return { text: r.reason ?? '今天留不下了。' };
         try { this.store.save(this.state); } catch { /* 下一跳会再存 */ }
         return { text: `收下了：${r.gift?.what}。放在屋里了。` };
@@ -14669,6 +14672,7 @@ export class LifeWorld implements World {
       isRegular: r.isRegular,
       meta: r.meta,
       workbenchCatalog: mergedWb,
+      atHome: this.isStrictlyAtHome(this.journey),
     }, now);
 
     // 买后即自用：只消费已入作品仓的工坊手作；在途非便携等失败保留物品、订单不回滚。
@@ -14688,6 +14692,7 @@ export class LifeWorld implements World {
           nowMs: now.getTime(),
           loot: mapped.loot,
           kind: mapped.kind,
+          atHome: this.isStrictlyAtHome(this.journey),
         });
         if (venueRes.settled) venueNote = `；${venueRes.text}`;
       }
@@ -15338,7 +15343,7 @@ export class LifeWorld implements World {
             tier: resolvedRecipeForMeal.tier,
             quality,
             baseEnergyGain: resolvedRecipeForMeal.energyGain ?? 10,
-          }, now);
+          }, now, this.isStrictlyAtHome(j));
           if (mealRes.mainMealBuffSummary) gainParts.push(mealRes.mainMealBuffSummary);
         }
         const useNowNote = useNow && boughtWorkOutputId
@@ -17845,6 +17850,7 @@ export class LifeWorld implements World {
           const r = applyEatCookedDish(this.state, String(args?.dish ?? '').trim(), now, {
             foodMoodBonus: Number(this.currentTownBuffs().food_mood_bonus) || 0,
             mealAllocation: args?.mealAllocation,
+            atHome: this.isStrictlyAtHome(j),
           });
           if (!r.ok) return { text: r.reason ?? '没热成成品菜。' };
           if (generation !== this.stateGeneration) return cleared();

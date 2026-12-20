@@ -266,6 +266,8 @@ export interface ApplyShopVisitOpts {
   isRegular?: boolean;
   meta?: Record<string, unknown>;
   workbenchCatalog?: readonly WorkbenchRecipeDef[];
+  /** 严格居家才计街坊珍藏角心情；旅居/在途为 false。 */
+  atHome?: boolean;
 }
 
 export interface ApplyShopVisitResult {
@@ -387,6 +389,7 @@ export function applyShopVisitEffects(
         baseEnergyGain: baseEnergy,
       },
       now,
+      opts.atHome,
     );
     mainMealBuffSummary = mealRes.mainMealBuffSummary;
     const foodGain = Math.min(55, Math.round(28 * power * qty));
@@ -409,7 +412,7 @@ export function applyShopVisitEffects(
     state.afterglowSource = cleanSource;
     if (state.moodFacets) {
       state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 4, gloom: -5, fatigue: -3 });
-      state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+      state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, opts.atHome !== false) });
     }
     afterglowApplied = { until, source: cleanSource, hours };
     bumpVital('fun', Math.round(10 * power), '娱乐');
@@ -423,7 +426,7 @@ export function applyShopVisitEffects(
     bumpVital('social', 4, '社交');
     if (state.moodFacets) {
       state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 3, fatigue: -5, gloom: -3 });
-      state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+      state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, opts.atHome !== false) });
     }
     const metaJobId = typeof opts.meta?.jobId === 'string' ? opts.meta.jobId.trim() : '';
     const wbCatalog = opts.workbenchCatalog?.length ? opts.workbenchCatalog : WORKBENCH_RECIPES;
