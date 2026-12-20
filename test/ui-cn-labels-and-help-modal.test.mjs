@@ -202,6 +202,21 @@ test('1. 风格画像 4 维全部 15 个枚举均有清晰中文名称与释义�
     assert.match(updatedSpCard.textContent, /穿搭种子：和风松弛/);
     assert.equal(updatedSpCard.textContent.includes('wa_relaxed'), false);
 
+    // 清除种子（选空串）并点击保存：回显恢复「未设」且反馈中文，后端清空对应种子
+    const clearOutfitSel = findOne(updatedSpCard, (n) => n.attrs?.['data-style-seed-select'] === 'outfit');
+    const clearOutfitRow = findOne(updatedSpCard, (n) => n.attrs?.['data-style-axis'] === 'outfit');
+    const clearOutfitBtn = findOne(clearOutfitRow, (n) => n.tagName === 'BUTTON' && n.textContent === '保存种子');
+    clearOutfitSel.value = '';
+    clearOutfitBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+    const clearedSnap = await world.panelInvoke('extensions', 'snapshot', []);
+    assert.equal(clearedSnap.dlcCompanion.styleProfile.seeds.outfit || '', '');
+    const clearedSpCard = findOne(extRoot, (n) => n.attrs?.['data-style-profile-card'] === '1');
+    assert.ok(clearedSpCard);
+    assert.match(clearedSpCard.textContent, /穿搭种子：未设/);
+    assert.match(clearedSpCard.textContent, /穿搭种子已清除/);
+    assert.equal(clearedSpCard.textContent.includes('wa_relaxed'), false);
+
     cleanup?.();
     await world.stop();
   } finally {
@@ -272,6 +287,38 @@ test('2. 爱好 / 双周雅集赛道 / 每日创作配额 / 水印等其他枚�
       assert.ok(hbCard.textContent.includes(`${COMP_TRACK_LABEL[tr]}：`), `应渲染中文赛道名 ${COMP_TRACK_LABEL[tr]}`);
     }
     cleanupG?.();
+
+    // 扩展面板水印下拉保留 auto/crop/off 原 value，展示纯中文文案
+    const extRoot = doc.createElement('div');
+    const cleanupE = await panels.extensions.mount({
+      root: extRoot,
+      language: 'zh',
+      invoke: () => Promise.resolve({
+        town: { name: '兰州' },
+        money: { ownCash: 300, allowanceCash: 0, cash: 300 },
+        image: { enabled: false, protocol: 'openai', preset: 'doubao', watermark: 'auto', promptSource: 'builtin' },
+        uiV2: {
+          schemaVersion: 2,
+          header: { locationLabel: '🏡 兰州', currentPlaceLabel: '📍 在主城居家', homeTownLabel: '🏡 主城：兰州', ownCash: 300, allowanceCash: 0, totalCashMirror: 300, inTrip: false, isSleeping: false },
+          noticeBoard: [],
+        },
+      }),
+      timeout: () => 0,
+    });
+    const watermarkSel = findAll(extRoot, (n) => n.tagName === 'SELECT').find((sel) => {
+      const vals = findAll(sel, (o) => o.tagName === 'OPTION').map((o) => o.value);
+      return vals.join(',') === 'auto,crop,off';
+    });
+    assert.ok(watermarkSel, '应渲染水印下拉选择框');
+    const wmOpts = findAll(watermarkSel, (o) => o.tagName === 'OPTION');
+    assert.deepEqual(wmOpts.map((o) => o.value), ['auto', 'crop', 'off']);
+    assert.match(wmOpts[0].textContent, /水印：自动/);
+    assert.match(wmOpts[1].textContent, /水印：强制裁剪 8%/);
+    assert.match(wmOpts[2].textContent, /水印：关闭/);
+    for (const o of wmOpts) {
+      assert.equal(/水印:(auto|off)/.test(o.textContent), false, `水印选项不得暴露裸英文：${o.textContent}`);
+    }
+    cleanupE?.();
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
@@ -315,6 +362,8 @@ test('3. 帮助词典覆盖全 6 主导航主要卡片，标题带「？」按�
     assert.match(panelSrc, /\.lf-help-btn\s*\{/);
     assert.match(panelSrc, /\.lf-help-btn:hover\s*\{/);
     assert.match(panelSrc, /\.lf-help-btn:focus-visible\s*\{/);
+    assert.match(panelSrc, /\.lf-h-help\s*\{[^}]*flex-wrap:\s*nowrap/);
+    assert.match(panelSrc, /\.lf-select\s*\{[^}]*max-width:\s*100%/);
     assert.match(panelSrc, /@media\s*\(max-width:\s*420px\)/);
 
     // 3) 真实 LifeWorld（开启一期+二期+领养宠物+写一篇作品）挂载全部 6 个主导航

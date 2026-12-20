@@ -1103,7 +1103,7 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-lib-thumbs img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border-soft); }
 .lf-form-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
 .lf-input, .lf-textarea, .lf-select { font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--bg-card); color: var(--text-primary); }
-.lf-select { color-scheme: light; }
+.lf-select { color-scheme: light; max-width: 100%; }
 :root[data-color-mode="dark"] .lf-select,
 :root[style*="color-scheme: dark"] .lf-select,
 :root[style*="color-scheme:dark"] .lf-select,
@@ -1153,10 +1153,10 @@ body.dark .lf-select,
 .lf-modal-backdrop { position: fixed; inset: 0; background: var(--modal-backdrop); z-index: 99; display: flex; align-items: center; justify-content: center; padding: 14px; box-sizing: border-box; }
 .lf-modal-sheet { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 14px; width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; padding: 14px 16px; box-shadow: var(--shadow-card); box-sizing: border-box; }
 .lf-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--border-soft); }
-.lf-h-help { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.lf-h-help { display: flex; align-items: flex-start; gap: 6px; flex-wrap: nowrap; min-width: 0; }
 .lf-mkt-head > .lf-h-help { display: inline-flex; }
 .lf-h-text { min-width: 0; }
-.lf-help-btn { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 18px; height: 18px; border-radius: 999px; border: 1px solid var(--reed-border, var(--border-soft)); background: var(--bg-subtle); color: var(--text-secondary); font-size: 11.5px; font-weight: 700; line-height: 1; cursor: pointer; user-select: none; transition: background .15s ease, color .15s ease, border-color .15s ease, transform .12s ease; }
+.lf-help-btn { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 18px; height: 18px; margin-top: 2px; border-radius: 999px; border: 1px solid var(--reed-border, var(--border-soft)); background: var(--bg-subtle); color: var(--text-secondary); font-size: 11.5px; font-weight: 700; line-height: 1; cursor: pointer; user-select: none; transition: background .15s ease, color .15s ease, border-color .15s ease, transform .12s ease; }
 .lf-help-btn:hover { background: var(--reed-primary); border-color: var(--reed-primary); color: var(--text-on-accent); transform: translateY(-1px); }
 .lf-help-btn:focus-visible { outline: 2px solid var(--reed-primary); outline-offset: 2px; }
 .lf-help-modal-body { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.6; color: var(--text-primary); }
@@ -2293,13 +2293,6 @@ const RHYTHM_MODE_LABEL_MAP = Object.freeze({
   self_rhythm: '自主节律',
 });
 
-const PET_BREED_LABEL_MAP = Object.freeze({
-  orange_cat: '橘猫',
-  tugou: '中华田园犬',
-  hamster: '布丁仓鼠',
-  budgie: '虎皮鹦鹉',
-});
-
 const STALL_CATEGORY_LABEL_MAP = Object.freeze({
   souvenir: '旅行纪念品',
   produce: '农牧鲜产',
@@ -2811,7 +2804,7 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '默认关闭保持轻量体验；点「开启二期陪伴模块」后，家园、成长和偏好页会自动浮现对应模块。',
       '关闭时完整保留已养宠物、风格画像、爱好进度与作品存档，暂停扣费且不推事件，重开不追扣任何费用。',
-      '开启后可在下方「创作与偏好」里调整风格初始种子和每日创作配额。',
+      '开启后可在上方「创作与偏好」子页里调整风格初始种子和每日创作配额。',
     ],
   }),
   ext_rhythm_config: Object.freeze({
@@ -8899,7 +8892,7 @@ const panels = {
             ipcOutPre.hidden = false;
             ipcCopyBtn.hidden = true;
             const lines = [
-              `[来源] ${res.source || 'builtin'}  [版本] ${res.revision || '无'}  [负向动作] ${res.negativeAction || 'builtin'}`,
+              `[来源] ${formatPromptSourceLabel(res.source || 'builtin')}  [版本] ${res.revision || '无'}  [负向动作] ${formatPromptNegActionLabel(res.negativeAction || 'builtin')}`,
               `[正向]\n${res.positive || ''}`,
               res.negative ? `[负向]\n${res.negative}` : '',
               Array.isArray(res.usedModuleIds) && res.usedModuleIds.length ? `[命中模块] ${res.usedModuleIds.join(', ')}` : '',
@@ -9400,7 +9393,6 @@ export {
   HOBBY_LABEL_MAP,
   COMP_TRACK_LABEL_MAP,
   RHYTHM_MODE_LABEL_MAP,
-  PET_BREED_LABEL_MAP,
   STALL_CATEGORY_LABEL_MAP,
   TRAVEL_BADGE_LABEL_MAP,
   SHOP_STATUS_LABEL_MAP,
