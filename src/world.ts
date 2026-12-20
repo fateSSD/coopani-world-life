@@ -22051,7 +22051,7 @@ export class LifeWorld implements World {
           if (r.totalQty === 0) {
             const names = r.harvested.map((h) => h.name.replace(/^已清理枯萎的/, '')).join('、');
             const msg = `已清理枯萎的${names}，空出地块可重新播种`;
-            await this.push('life.farm', `他刚刚在面板上帮你${msg}。`, 'debounce');
+            await this.push('life.farm', `他刚刚在面板上帮你清理了枯萎的${names}，空出地块可重新播种。`, 'debounce');
             return { ok: true, message: `${msg} ✓`, ...marketPayload() };
           }
           const gotTxt = r.harvested.filter((h) => h.qty > 0).map((h) => `${h.name}×${h.qty}`).join('、');

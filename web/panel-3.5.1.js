@@ -3346,7 +3346,7 @@ const panels = {
             // 记住展开态：切 rTabs 触发 render() 重建 DOM 后恢复，避免浏览房间时被强行合上。
             roomCard.addEventListener('toggle', () => { awayRoomsOpen = roomCard.open; });
             if (awayRoomsOpen) roomCard.open = true;
-            const homeTown = ((u2.header && u2.header.homeTownLabel) || (d.town && d.town.name) || '主城').replace(/^🏡\s*主城：/, '');
+            const homeTown = ((u2.header && u2.header.homeTownLabel) || (d.town && d.town.name) || '主城').replace(/^🏡\s*主城：/, '').replace(/（[^）]*）$/, '');
             const homeStreet = (d.home && d.home.street) || d.street || '';
             const homeTierLabel = (d.home && d.home.tierLabel) || '';
             roomCard.append(el('summary', null, `🏠 名下住所：${homeTown}${homeStreet ? `·${homeStreet}` : ''}（${homeTierLabel} · 居家舒适度 ${homeComfortScore} · 未生效（外出中）· 点开查看家具与槽位）`));
