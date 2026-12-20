@@ -21,6 +21,8 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LifeWorld } from '../src/world.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
+import { advance } from '../src/state.ts';
+import { readJourney } from '../src/bridge.ts';
 
 const CLOCK_NOW = new Date('2026-12-05T02:00:00.000Z');
 
@@ -483,6 +485,154 @@ let crashStayKey;
   } finally {
     rmSync(crashDir, { recursive: true, force: true });
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* 4) 单 37 验收返修：两晚降房逐夜退款不翻倍 + 回执自洽，Journey 净额正确 */
+/* ------------------------------------------------------------------ */
+{
+  const dir = mkdtempSync(join(tmpdir(), 'jr-life-cross-refund-'));
+  const dk = '2026-12-05', dk2 = '2026-12-06';
+  try {
+    const clock = { v: new Date(CLOCK_NOW.getTime()) };
+    const life = await startLife(dir, clock);
+    Object.assign(life.state.money, { ownCash: 49050, allowanceCash: 950, cash: 50000 });
+    life.store.save(life.state);
+    const j = await bootJourney(dir, clock);
+    const { stayKey } = seedStaying(j, {
+      price: 400, tier: 'view', kind: '山景房', name: '山景客栈', spent: 800,
+      stayNights: { [dk]: {}, [dk2]: {} },
+      pledge: {
+        cityId: 'xian', days: 3, withPet: '小满', inviteId: 'inv-1',
+        acceptedAt: CLOCK_NOW.toISOString(), arrivedAt: null, roomTypeId: 'comfort_king',
+      },
+    });
+    j.purseLeft = () => 50000;
+    writeLifePending(dir, 'orig.json', {
+      id: 'orig', kind: 'travel_basic', amount: 800, source: 'journey',
+      at: CLOCK_NOW.toISOString(), stayKey, changeVersion: 0,
+      nightDateKeys: [dk, dk2], tripId: j.st.tripId,
+    });
+    await settleLife(life);
+    await j.reconcileFailedPendingTickets();
+    for (const n of Object.values(j.st.lodging.stayNights)) {
+      Object.assign(n, { confirmedPaidAmount: 400, confirmedPendingIds: ['orig'] });
+    }
+    j.persist();
+    const up = await withMathRandom(0, () => j.changeLodging('nicer', '想住好点'));
+    assert.match(up.text, /换到/);
+    await settleLife(life);
+    await j.reconcileFailedPendingTickets();
+    const netAfterUp = Object.values(j.st.lodging.stayNights).map((n) => n.confirmedPaidAmount - n.refundedAmount);
+    const down = await withMathRandom(0, () => j.changeLodging('cheaper', '降房省钱'));
+    assert.match(down.text, /省|换到/);
+    const pending = j.st.lodging.pendingLodgingChange;
+    assert.ok(pending && pending.kind === 'travel_refund');
+    const targetPrice = pending.targetPrice;
+    await settleLife(life);
+    const rc = readReceipt(dir, pending.pendingId);
+    assert.equal(rc?.status, 'applied', '降房退款应 applied');
+    assert.equal(Math.round((rc.ownBack + rc.allowBack) * 100), Math.round((pending.delta < 0 ? -pending.delta : pending.amount) * 100));
+    const nightOwn = Object.values(rc.nightShares).reduce((a, s) => a + Math.round(s.ownRefunded * 100), 0);
+    const nightAllow = Object.values(rc.nightShares).reduce((a, s) => a + Math.round(s.allowanceRefunded * 100), 0);
+    assert.equal(nightOwn, Math.round(rc.ownBack * 100), '回执逐夜自有合计 = ownBack');
+    assert.equal(nightAllow, Math.round(rc.allowBack * 100), '回执逐夜零花合计 = allowBack');
+    await j.reconcileFailedPendingTickets();
+    const netAfterDown = Object.values(j.st.lodging.stayNights).map((n) => n.confirmedPaidAmount - n.refundedAmount);
+    for (const n of netAfterDown) assert.equal(n, targetPrice, '降房后每夜净额 = 目标价');
+    assert.equal(j.st.lodging.pendingLodgingChange, null);
+    j.reconcileLodgingBalance();
+    assert.equal(j.st.lodging.pendingLodgingChange, null, '回执自洽后不得再触发补偿补扣');
+    results.refundMultiNight = {
+      ticketId: pending.pendingId,
+      netAfterUp,
+      receiptTotal: rc.totalRefund,
+      ownBack: rc.ownBack,
+      allowBack: rc.allowBack,
+      nightTotals: Object.fromEntries(Object.entries(rc.nightShares).map(([k, v]) => [k, v.totalRefunded])),
+      netAfterDown,
+      compensationTriggered: false,
+    };
+    await j.stop();
+    await life.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 5) 睡眠返修跨仓：两种调度顺序自然醒恢复一次，真早醒不恢复            */
+/* ------------------------------------------------------------------ */
+{
+  const t0 = new Date('2026-12-05T22:00:00.000Z');
+  const t0ms = t0.getTime();
+  const tWake = t0ms + 8 * 3_600_000;
+  const orders = {};
+  for (const order of ['journeyFirst', 'lifeFirst']) {
+    const dir = mkdtempSync(join(tmpdir(), `jr-life-cross-sleep-${order}-`));
+    try {
+      const clock = { v: new Date(t0ms) };
+      const life = await startLife(dir, clock);
+      const j = await bootJourney(dir, clock);
+      seedStaying(j, {
+        price: 450, tier: 'view', kind: '山景房', name: '山景客栈',
+        stayNights: { '2026-12-06': { price: 450 } },
+      });
+      Object.assign(life.state, {
+        sleepSessionId: 'S',
+        asleepFrom: new Date(t0ms).toISOString(),
+        asleepUntil: new Date(tWake).toISOString(),
+      });
+      life.state.updatedAt = new Date(t0ms).toISOString();
+      life.store.save(life.state);
+      clock.v = new Date(t0ms);
+      j.updateTravelSleepSlice(clock.v);
+      if (order === 'journeyFirst') {
+        clock.v = new Date(tWake + 6 * 60_000);
+        j.updateTravelSleepSlice(clock.v);
+        life.journey = readJourney(dir, clock.v);
+        life.state.updatedAt = new Date(t0ms).toISOString();
+        const res = advance(life.state, clock.v, {
+          phase: 'staying', strictHome: false, hotelTier: 'view',
+          journeySleep: {
+            phase: 'staying',
+            travelSleepSlice: life.journey.travelSleepSlice ?? null,
+            roomTypeId: life.journey.lodgingRoomTypeId || null,
+          },
+          awayMs: 0,
+        });
+        assert.equal(res.woke?.reason, 'enough');
+      } else {
+        // Life 先推进到 8.1h（Journey 切片仍 active）
+        life.state.asleepFrom = new Date(t0ms).toISOString();
+        life.state.asleepUntil = new Date(tWake).toISOString();
+        life.state.sleepSessionId = 'S';
+        life.state.updatedAt = new Date(t0ms).toISOString();
+        const view0 = {
+          active: true, sleepSessionId: 'S', sleepTag: 'sleep_travel_comfort',
+          roomTypeId: 'comfort_king', startedAtMs: t0ms, expiresAtMs: t0ms + 14 * 3_600_000,
+          endedAtMs: null, endReason: null,
+        };
+        clock.v = new Date(tWake + 6 * 60_000);
+        const res2 = advance(life.state, clock.v, {
+          phase: 'staying', strictHome: false, hotelTier: 'view',
+          journeySleep: { phase: 'staying', travelSleepSlice: view0, roomTypeId: 'comfort_king' },
+          awayMs: 0,
+        });
+        assert.equal(res2.woke?.reason, 'enough');
+      }
+      assert.deepEqual(life.state.appliedSleepRecoverySessionIds, ['S'], `${order} 自然醒恢复一次`);
+      assert.equal(life.state.earlyWakeSessionId ?? null, null);
+      const seg = (life.state.validSleepSegments ?? []).find((s) => s.sleepSessionId === 'S');
+      assert.ok(seg && seg.wakeReason === 'natural_wake' && seg.startedAtMs === t0ms && seg.endedAtMs === tWake);
+      orders[order] = { applied: [...life.state.appliedSleepRecoverySessionIds], segment: seg };
+      await j.stop();
+      await life.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  results.sleepWakeOrder = orders;
 }
 
 console.log(JSON.stringify({ ok: true, journeyDir, results }, null, 2));

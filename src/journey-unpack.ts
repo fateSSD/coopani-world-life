@@ -87,13 +87,12 @@ function normalizeItem(raw: unknown, kind: JourneyReturnKind, tripId: string, id
   const bundleItemId = str(raw.bundleItemId, 160) || `${tripId}:${kind}:${idx}`;
   const base = { bundleItemId, kind };
   const tags = Array.isArray(raw.sceneTags)
-    ? (raw.sceneTags as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().slice(0, 40)).slice(0, 10)
+    ? (raw.sceneTags as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().slice(0, 40))
     : undefined;
   if (kind === 'souvenir') {
     const instanceId = str(raw.instanceId, 120);
     const catalogId = str(raw.catalogId, 120) ?? instanceId;
     const name = str(raw.name, 120);
-    if (!instanceId && !name) return null;
     return {
       ...base,
       ...(instanceId ? { instanceId } : {}),
@@ -105,8 +104,7 @@ function normalizeItem(raw: unknown, kind: JourneyReturnKind, tripId: string, id
     };
   }
   if (kind === 'photo') {
-    const photoId = str(raw.photoId, 120) ?? str(raw.fileRef, 160);
-    if (!photoId) return null;
+    const photoId = str(raw.photoId, 120) ?? str(raw.fileRef, 160) ?? bundleItemId;
     return {
       ...base,
       photoId,
@@ -121,7 +119,6 @@ function normalizeItem(raw: unknown, kind: JourneyReturnKind, tripId: string, id
   if (kind === 'tasteNote') {
     const dishName = str(raw.dishName, 120);
     const noteText = str(raw.noteText, 400);
-    if (!dishName && !noteText) return null;
     return {
       ...base,
       ...(dishName ? { dishName } : {}),
@@ -133,9 +130,8 @@ function normalizeItem(raw: unknown, kind: JourneyReturnKind, tripId: string, id
       ...(str(raw.tasteKind, 24) ? { tasteKind: str(raw.tasteKind, 24) } : {}),
     };
   }
-  const itemId = str(raw.itemId, 120) ?? str(raw.instanceId, 120);
+  const itemId = str(raw.itemId, 120) ?? str(raw.instanceId, 120) ?? bundleItemId;
   const name = str(raw.name, 120);
-  if (!itemId && !name) return null;
   return {
     ...base,
     ...(itemId ? { itemId } : {}),
@@ -155,14 +151,14 @@ export function normalizeReturnBundles(raw: unknown): JourneyReturnBundle[] {
   const out: JourneyReturnBundle[] = [];
   const seenTrips = new Set<string>();
   for (const entry of raw) {
-    if (out.length >= 50) break;
     if (!plain(entry)) continue;
     const tripId = str(entry.tripId, 80);
     if (!tripId || seenTrips.has(tripId)) continue;
     seenTrips.add(tripId);
     const list = (key: string, kind: JourneyReturnKind): JourneyReturnItem[] => {
       const arr = Array.isArray(entry[key]) ? (entry[key] as unknown[]) : [];
-      return arr.slice(0, 60).map((x, i) => normalizeItem(x, kind, tripId, i)).filter((x): x is JourneyReturnItem => Boolean(x));
+      /* 单 37 返修：保留全部未处理条目（不按 60/50/500 截断），分页仅可影响展示层。 */
+      return arr.map((x, i) => normalizeItem(x, kind, tripId, i)).filter((x): x is JourneyReturnItem => Boolean(x));
     };
     out.push({
       tripId,
@@ -204,7 +200,8 @@ function queueOf(state: LifeState): UnpackQueueItem[] {
 
 function setQueue(state: LifeState, list: UnpackQueueItem[]): void {
   const comp = getCompanion(state);
-  comp.unpackQueue = list.slice(-500);
+  /* 单 37 返修：未 ACK/未拆箱条目绝不截断；持久化完整队列。 */
+  comp.unpackQueue = list;
 }
 
 function extraList(state: LifeState, key: string): Record<string, unknown>[] {
@@ -237,7 +234,7 @@ function hasSpecialty(state: LifeState, item: JourneyReturnItem): boolean {
 
 export interface IngestReturnResult {
   changed: boolean;
-  trips: { tripId: string; enqueued: number; skipped: number; itemIds: string[] }[];
+  trips: { tripId: string; enqueued: number; skipped: number; itemIds: string[]; tripAcked?: boolean }[];
 }
 
 /**
@@ -287,7 +284,7 @@ export function ingestJourneyReturnBundles(
       comp.ackedReturnTripIds.push(bundle.tripId);
       ackedTrips.add(bundle.tripId);
       changed = true;
-      trips.push({ tripId: bundle.tripId, enqueued: 0, skipped: 0, itemIds: [] });
+      trips.push({ tripId: bundle.tripId, enqueued: 0, skipped: 0, itemIds: [], tripAcked: true });
       continue;
     }
     let enqueued = 0;
@@ -346,15 +343,19 @@ export function ingestJourneyReturnBundles(
       enqueued += 1;
       changed = true;
     }
-    comp.ackedReturnTripIds.push(bundle.tripId);
-    ackedTrips.add(bundle.tripId);
+    /*
+     * 整趟 ACK 仅在「该趟全部条目」都已逐项确认（入队或已 ACK/去重确认）后才写；
+     * 任一条目未确认则保留该趟在 Journey pendingReturnBundles（仅裁剪已确认条目）。
+     */
+    const allItemsConfirmed = itemIds.length > 0 && itemIds.every((id) => ackedItems.has(id));
+    if (allItemsConfirmed) {
+      comp.ackedReturnTripIds.push(bundle.tripId);
+      ackedTrips.add(bundle.tripId);
+    }
     setQueue(state, queue);
     changed = true;
-    trips.push({ tripId: bundle.tripId, enqueued, skipped, itemIds });
+    trips.push({ tripId: bundle.tripId, enqueued, skipped, itemIds, tripAcked: allItemsConfirmed });
   }
-  /* ACK 列表滚动保留最近 1000 条，防止无限增长（不影响未确认项）。 */
-  if (comp.ackedReturnTripIds.length > 1000) comp.ackedReturnTripIds = comp.ackedReturnTripIds.slice(-1000);
-  if (comp.ackedReturnItemIds.length > 1000) comp.ackedReturnItemIds = comp.ackedReturnItemIds.slice(-1000);
   setQueue(state, queue);
   return { changed, trips };
 }

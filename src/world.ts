@@ -5375,6 +5375,11 @@ export class LifeWorld implements World {
         sleepSessionId: this.state.sleepSessionId ?? '',
         homeNightDecayRelief: this.state.homeNightDecayRelief,
         sleepSlice,
+        lastSleepWake: this.state.lastSleepWake ?? null,
+        earlyWakeSessionId: this.state.earlyWakeSessionId ?? null,
+        sleepSegments: this.state.sleepSegments ?? {},
+        lastSleepSegment: this.state.lastSleepSegment ?? null,
+        validSleepSegments: [...(this.state.validSleepSegments ?? [])],
         ackedReturnTripIds: [...(this.state.dlcCompanion?.ackedReturnTripIds ?? [])],
         ackedReturnItemIds: [...(this.state.dlcCompanion?.ackedReturnItemIds ?? [])],
         updatedAt: now.toISOString(),
@@ -7629,15 +7634,79 @@ export class LifeWorld implements World {
               receipt: { refundKey: bizKey },
             };
           }
+          let nightTargetsForPlan: Record<string, { own?: number; allowance?: number; total?: number }> | undefined;
+          if (req.nightTargetsInvalid) {
+            throw new Error('INVALID_NIGHT_TARGETS: 票面逐夜退款目标字段非法，不出票不补扣，保留原票待核查');
+          }
+          if (req.nightTargets && Object.keys(req.nightTargets).length > 0) {
+            nightTargetsForPlan = {};
+            for (const [dk, t] of Object.entries(req.nightTargets)) {
+              nightTargetsForPlan[dk] = { ...t };
+            }
+          } else if (req.targetPrice !== undefined && req.targetPrice > 0 && req.paymentRefs && req.paymentRefs.length > 0) {
+            const refsAllHaveDate = req.paymentRefs.every((r) => r && typeof r.pendingId === 'string' && r.pendingId.trim() && typeof r.dateKey === 'string' && r.dateKey.trim());
+            if (!refsAllHaveDate) {
+              throw new Error('REFUND_NIGHT_MISMATCH: 逐夜差额退款要求每条 paymentRefs 携带 pendingId+dateKey，保留原票待核查');
+            }
+            const nightCaps: Record<string, { ownC: number; allowC: number }> = {};
+            const parentRemaining: Record<string, { ownC: number; allowC: number }> = {};
+            const parentUsed: Record<string, { ownC: number; allowC: number }> = {};
+            let deriveFailed = false;
+            for (const ref of req.paymentRefs) {
+              const pid = String(ref.pendingId || '').trim();
+              const dk = String(ref.dateKey || '').trim();
+              const rec = this.state.pendingPayments[pid];
+              if (!rec) { deriveFailed = true; break; }
+              const sh = rec.nightShares?.[dk];
+              if (!sh) { deriveFailed = true; break; }
+              const pr = parentRemaining[pid] ?? (parentRemaining[pid] = {
+                ownC: Math.max(0, Math.round(round2((Number(rec.ownPaid) || 0) - (Number(rec.ownRefunded) || 0)) * 100)),
+                allowC: Math.max(0, Math.round(round2((Number(rec.allowancePaid) || 0) - (Number(rec.allowanceRefunded) || 0)) * 100)),
+              });
+              const used = parentUsed[pid] ?? (parentUsed[pid] = { ownC: 0, allowC: 0 });
+              const shareOwnC = Math.max(0, Math.round(round2((Number(sh.ownPaid) || 0) - (Number(sh.ownRefunded) || 0)) * 100));
+              const shareAllowC = Math.max(0, Math.round(round2((Number(sh.allowancePaid) || 0) - (Number(sh.allowanceRefunded) || 0)) * 100));
+              const capOwnC = Math.min(shareOwnC, Math.max(0, pr.ownC - used.ownC));
+              const capAllowC = Math.min(shareAllowC, Math.max(0, pr.allowC - used.allowC));
+              used.ownC += capOwnC;
+              used.allowC += capAllowC;
+              const nc = nightCaps[dk] ?? (nightCaps[dk] = { ownC: 0, allowC: 0 });
+              nc.ownC += capOwnC;
+              nc.allowC += capAllowC;
+            }
+            if (!deriveFailed) {
+              const targetC = Math.round(req.amount * 100);
+              const priceC = Math.round(req.targetPrice * 100);
+              const map: Record<string, { total: number }> = {};
+              let sumC = 0;
+              for (const [dk, caps] of Object.entries(nightCaps)) {
+                const availC = caps.ownC + caps.allowC;
+                const refundNightC = availC - priceC;
+                if (refundNightC < 0) {
+                  throw new Error(`REFUND_NIGHT_MISMATCH: 夜 ${dk} 实付不足以退到票面目标价，保留原票待核查`);
+                }
+                if (refundNightC > 0) map[dk] = { total: round2(refundNightC / 100) };
+                sumC += refundNightC;
+              }
+              if (sumC !== targetC) {
+                throw new Error(`REFUND_NIGHT_MISMATCH: 逐夜实际差额合计 ${round2(sumC / 100)} 与票面 ${req.amount} 不一致，保留原票待核查`);
+              }
+              nightTargetsForPlan = map;
+            }
+          }
           const plan = planBoundRefund({
             paymentRefs: req.paymentRefs,
             refPendingId: req.refPendingId,
             refPendingIdInvalid: req.refPendingIdInvalid,
             pendingPayments: this.state.pendingPayments,
             refundAmount: req.amount,
+            ...(nightTargetsForPlan && Object.keys(nightTargetsForPlan).length > 0 ? { nightTargets: nightTargetsForPlan } : {}),
           });
           if (!plan.ok) {
             const reason = plan.errorCode || 'REFUND_REJECTED';
+            if (reason === 'INVALID_NIGHT_TARGET' || reason === 'REFUND_NIGHT_MISMATCH' || reason === 'REFUND_NIGHT_EXCEEDS_AVAILABLE') {
+              throw new Error(`${reason}: ${plan.reason || reason}（不出票不补扣，保留原票待核查）`);
+            }
             this.enqueueNotice({
               id: `spend-fail-${req.id}`,
               type: 'life.low',
@@ -7653,19 +7722,87 @@ export class LifeWorld implements World {
               },
             };
           }
-          const prevNightRefunded: Record<string, Record<string, { own: number; allow: number }>> = {};
-          for (const [pid, rec] of Object.entries(this.state.pendingPayments ?? {})) {
-            if (!rec?.nightShares) continue;
-            const m: Record<string, { own: number; allow: number }> = {};
-            for (const [dk, sh] of Object.entries(rec.nightShares)) {
-              m[dk] = { own: Number(sh.ownRefunded) || 0, allow: Number(sh.allowanceRefunded) || 0 };
+          // 单 37 返修：应用前校验逐笔唯一键/逐夜上限/父记录上限/总分自洽；异常抛错整笔回滚保留原票。
+          const seenUpdateKeys = new Set<string>();
+          const plannedNight = new Map<string, { ownC: number; allowC: number }>();
+          const nightRemaining = new Map<string, { ownC: number; allowC: number }>();
+          const seenRefKeys = new Set<string>();
+          for (const ref of req.paymentRefs ?? []) {
+            const pid = String(ref?.pendingId || ref?.id || '').trim();
+            const rdk = typeof ref?.dateKey === 'string' ? ref.dateKey.trim() : '';
+            if (!pid || !rdk) continue;
+            const rkey = `${pid}|${rdk}`;
+            if (seenRefKeys.has(rkey)) continue;
+            seenRefKeys.add(rkey);
+            const shRef = this.state.pendingPayments[pid]?.nightShares?.[rdk];
+            if (!shRef) continue;
+            const nr = nightRemaining.get(rdk) ?? { ownC: 0, allowC: 0 };
+            nr.ownC += Math.max(0, Math.round(round2((Number(shRef.ownPaid) || 0) - (Number(shRef.ownRefunded) || 0)) * 100));
+            nr.allowC += Math.max(0, Math.round(round2((Number(shRef.allowancePaid) || 0) - (Number(shRef.allowanceRefunded) || 0)) * 100));
+            nightRemaining.set(rdk, nr);
+          }
+          const plannedParent = new Map<string, { ownC: number; allowC: number }>();
+          let sumUpOwnC = 0;
+          let sumUpAllowC = 0;
+          for (const up of plan.updates) {
+            const ukey = `${up.id}|${up.dateKey ?? ''}`;
+            if (seenUpdateKeys.has(ukey)) {
+              throw new Error(`REFUND_UPDATE_DUPLICATE: 同一原款/夜出现重复累计项 ${ukey}`);
             }
-            prevNightRefunded[pid] = m;
+            seenUpdateKeys.add(ukey);
+            if (!Number.isFinite(up.ownRefundedAdd) || !Number.isFinite(up.allowanceRefundedAdd)
+              || up.ownRefundedAdd < 0 || up.allowanceRefundedAdd < 0) {
+              throw new Error(`REFUND_UPDATE_INVALID: ${ukey}`);
+            }
+            const oc = Math.round(up.ownRefundedAdd * 100);
+            const ac = Math.round(up.allowanceRefundedAdd * 100);
+            sumUpOwnC += oc;
+            sumUpAllowC += ac;
+            const recBefore = this.state.pendingPayments[up.id];
+            if (!recBefore) throw new Error(`REFUND_PARENT_MISSING: ${up.id}`);
+            const parentRemOwnC = Math.max(0, Math.round(round2((Number(recBefore.ownPaid) || 0) - (Number(recBefore.ownRefunded) || 0)) * 100));
+            const parentRemAllowC = Math.max(0, Math.round(round2((Number(recBefore.allowancePaid) || 0) - (Number(recBefore.allowanceRefunded) || 0)) * 100));
+            const pp = plannedParent.get(up.id) ?? { ownC: 0, allowC: 0 };
+            pp.ownC += oc;
+            pp.allowC += ac;
+            if (pp.ownC > parentRemOwnC || pp.allowC > parentRemAllowC) {
+              throw new Error(`REFUND_UPDATE_EXCEEDS_PARENT: ${up.id}`);
+            }
+            plannedParent.set(up.id, pp);
+            if (up.dateKey) {
+              const sh = recBefore.nightShares?.[up.dateKey];
+              if (!sh) throw new Error(`REFUND_NIGHT_SHARE_MISSING: ${up.id}/${up.dateKey}`);
+              const shOwnRemC = Math.max(0, Math.round(round2((Number(sh.ownPaid) || 0) - (Number(sh.ownRefunded) || 0)) * 100));
+              const shAllowRemC = Math.max(0, Math.round(round2((Number(sh.allowancePaid) || 0) - (Number(sh.allowanceRefunded) || 0)) * 100));
+              if (oc > shOwnRemC || ac > shAllowRemC) {
+                throw new Error(`REFUND_UPDATE_EXCEEDS_NIGHT: ${up.id}/${up.dateKey}`);
+              }
+              const nr = nightRemaining.get(up.dateKey);
+              const pn = plannedNight.get(up.dateKey) ?? { ownC: 0, allowC: 0 };
+              pn.ownC += oc;
+              pn.allowC += ac;
+              if (!nr || pn.ownC > nr.ownC || pn.allowC > nr.allowC) {
+                throw new Error(`REFUND_UPDATE_EXCEEDS_NIGHT: ${up.dateKey}`);
+              }
+              plannedNight.set(up.dateKey, pn);
+            } else if (recBefore.nightShares && (oc > 0 || ac > 0)) {
+              const nightRemOwnC = Object.values(recBefore.nightShares).reduce((a, sh) => a + Math.max(0, Math.round(round2((Number(sh.ownPaid) || 0) - (Number(sh.ownRefunded) || 0)) * 100)), 0);
+              const nightRemAllowC = Object.values(recBefore.nightShares).reduce((a, sh) => a + Math.max(0, Math.round(round2((Number(sh.allowancePaid) || 0) - (Number(sh.allowanceRefunded) || 0)) * 100)), 0);
+              if (oc > nightRemOwnC || ac > nightRemAllowC) {
+                throw new Error(`REFUND_UPDATE_EXCEEDS_NIGHT: ${up.id}`);
+              }
+            }
+          }
+          const planOwnC = Math.round(plan.ownBack * 100);
+          const planAllowC = Math.round(plan.allowBack * 100);
+          if (Math.round(req.amount * 100) !== planOwnC + planAllowC || sumUpOwnC !== planOwnC || sumUpAllowC !== planAllowC) {
+            throw new Error('REFUND_TOTAL_MISMATCH: 票面退款额、钱包分账与逐笔分项合计不一致，不出票不入账');
           }
           if (plan.ownBack > 0) creditWallet(this.state, plan.ownBack, 'own', { countAsEarned: false });
           if (plan.allowBack > 0) creditWallet(this.state, plan.allowBack, 'allowance', { countAsEarned: false });
           const actualRefund = round2(plan.ownBack + plan.allowBack);
           this.state.money.spent = Math.max(0, round2((this.state.money.spent ?? 0) - actualRefund));
+          const refundNightShares: Record<string, PendingReceiptNightShare> = {};
           for (const up of plan.updates) {
             const rec = this.state.pendingPayments[up.id];
             if (!rec) throw new Error(`local pending record missing during refund: ${up.id}`);
@@ -7679,10 +7816,95 @@ export class LifeWorld implements World {
                 if (!sh) throw new Error(`night share missing during refund: ${up.id}/${up.dateKey}`);
                 sh.ownRefunded = round2((Number(sh.ownRefunded) || 0) + up.ownRefundedAdd);
                 sh.allowanceRefunded = round2((Number(sh.allowanceRefunded) || 0) + up.allowanceRefundedAdd);
+                const cur = refundNightShares[up.dateKey] ?? { ownRefunded: 0, allowanceRefunded: 0 };
+                cur.ownRefunded = round2((cur.ownRefunded ?? 0) + up.ownRefundedAdd);
+                cur.allowanceRefunded = round2((cur.allowanceRefunded ?? 0) + up.allowanceRefundedAdd);
+                cur.totalRefunded = round2((cur.ownRefunded ?? 0) + (cur.allowanceRefunded ?? 0));
+                refundNightShares[up.dateKey] = cur;
               } else {
+                const before = new Map<string, { own: number; allow: number }>();
+                for (const [dk, sh0] of Object.entries(rec.nightShares)) {
+                  before.set(dk, { own: Number(sh0.ownRefunded) || 0, allow: Number(sh0.allowanceRefunded) || 0 });
+                }
                 const alloc = applyNightShareRefundAllocation(rec.nightShares, up.ownRefundedAdd, up.allowanceRefundedAdd);
                 if (!alloc.ok) throw new Error(`night share sync failed: ${up.id}`);
+                let deltaOwnC = 0;
+                let deltaAllowC = 0;
+                for (const [dk, sh0] of Object.entries(rec.nightShares)) {
+                  const b = before.get(dk) ?? { own: 0, allow: 0 };
+                  const dOwn = round2((Number(sh0.ownRefunded) || 0) - b.own);
+                  const dAllow = round2((Number(sh0.allowanceRefunded) || 0) - b.allow);
+                  if (dOwn === 0 && dAllow === 0) continue;
+                  deltaOwnC += Math.round(dOwn * 100);
+                  deltaAllowC += Math.round(dAllow * 100);
+                  const cur = refundNightShares[dk] ?? { ownRefunded: 0, allowanceRefunded: 0 };
+                  cur.ownRefunded = round2((cur.ownRefunded ?? 0) + dOwn);
+                  cur.allowanceRefunded = round2((cur.allowanceRefunded ?? 0) + dAllow);
+                  cur.totalRefunded = round2((cur.ownRefunded ?? 0) + (cur.allowanceRefunded ?? 0));
+                  refundNightShares[dk] = cur;
+                }
+                if (deltaOwnC !== Math.round(up.ownRefundedAdd * 100) || deltaAllowC !== Math.round(up.allowanceRefundedAdd * 100)) {
+                  throw new Error(`REFUND_NIGHT_ALLOCATION_MISMATCH: ${up.id}`);
+                }
               }
+            }
+          }
+          if (!Object.keys(refundNightShares).length && req.nightDateKeys?.length && (planOwnC + planAllowC > 0)) {
+            const alloc = buildNightShares(plan.ownBack, plan.allowBack, req.nightDateKeys);
+            if (alloc) {
+              for (const [dk, sh] of Object.entries(alloc)) {
+                refundNightShares[dk] = {
+                  ownRefunded: round2(sh.ownPaid),
+                  allowanceRefunded: round2(sh.allowancePaid),
+                  totalRefunded: round2(sh.ownPaid + sh.allowancePaid),
+                };
+              }
+            }
+          }
+          // 回执自洽校验：各夜之和 = 总分 = ownBack+allowBack；账户分项/逐夜目标一致后才入账出票。
+          let recOwnC = 0;
+          let recAllowC = 0;
+          for (const [dk, sh] of Object.entries(refundNightShares)) {
+            const oc = Math.round((Number(sh.ownRefunded) || 0) * 100);
+            const ac = Math.round((Number(sh.allowanceRefunded) || 0) * 100);
+            if (oc < 0 || ac < 0) throw new Error(`REFUND_RECEIPT_NEGATIVE: ${dk}`);
+            if (oc === 0 && ac === 0) {
+              delete refundNightShares[dk];
+              continue;
+            }
+            sh.totalRefunded = round2((oc + ac) / 100);
+            recOwnC += oc;
+            recAllowC += ac;
+          }
+          if (Object.keys(refundNightShares).length > 0
+            && (recOwnC !== planOwnC || recAllowC !== planAllowC || Math.round(req.amount * 100) !== recOwnC + recAllowC)) {
+            throw new Error('REFUND_RECEIPT_NIGHTS_MISMATCH: 回执逐夜分项合计与总分/账户不一致，不出票');
+          }
+          if (Object.keys(refundNightShares).length === 0 && nightTargetsForPlan && Object.keys(nightTargetsForPlan).length > 0) {
+            throw new Error('REFUND_RECEIPT_NIGHTS_MISMATCH: 逐夜目标存在但回执缺失逐夜分项');
+          }
+          if (nightTargetsForPlan && Object.keys(nightTargetsForPlan).length > 0) {
+            let sumNightC = 0;
+            for (const [dk, target] of Object.entries(nightTargetsForPlan)) {
+              const sh = refundNightShares[dk];
+              const oc = sh ? Math.round((Number(sh.ownRefunded) || 0) * 100) : 0;
+              const ac = sh ? Math.round((Number(sh.allowanceRefunded) || 0) * 100) : 0;
+              const totalT = target.total !== undefined
+                ? Math.round(target.total * 100)
+                : (Math.round((target.own ?? 0) * 100) + Math.round((target.allowance ?? 0) * 100));
+              if (oc + ac !== totalT) {
+                throw new Error(`REFUND_RECEIPT_NIGHT_MISMATCH: 夜 ${dk} 回执退款 ${round2((oc + ac) / 100)} 与目标 ${round2(totalT / 100)} 不一致`);
+              }
+              if (target.own !== undefined && oc !== Math.round(target.own * 100)) {
+                throw new Error(`REFUND_RECEIPT_NIGHT_MISMATCH: 夜 ${dk} own 退款不一致`);
+              }
+              if (target.allowance !== undefined && ac !== Math.round(target.allowance * 100)) {
+                throw new Error(`REFUND_RECEIPT_NIGHT_MISMATCH: 夜 ${dk} allowance 退款不一致`);
+              }
+              sumNightC += oc + ac;
+            }
+            if (sumNightC !== planOwnC + planAllowC) {
+              throw new Error('REFUND_RECEIPT_NIGHTS_MISMATCH: 逐夜目标合计与总分不一致，不出票');
             }
           }
           this.state.processedRefundKeys = addUniqueKey(this.state.processedRefundKeys, bizKey);
@@ -7707,38 +7929,12 @@ export class LifeWorld implements World {
           });
           this.state.spendApplied.push(req.id);
           if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
-          const refundNightShares: Record<string, PendingReceiptNightShare> = {};
-          for (const up of plan.updates) {
-            const recAfter = this.state.pendingPayments[up.id];
-            if (!recAfter?.nightShares) continue;
-            const prevMap = prevNightRefunded[up.id] ?? {};
-            for (const [dk, sh] of Object.entries(recAfter.nightShares)) {
-              const prev = prevMap[dk] ?? { own: 0, allow: 0 };
-              const dOwn = round2((Number(sh.ownRefunded) || 0) - prev.own);
-              const dAllow = round2((Number(sh.allowanceRefunded) || 0) - prev.allow);
-              if (dOwn === 0 && dAllow === 0) continue;
-              const cur = refundNightShares[dk] ?? { ownRefunded: 0, allowanceRefunded: 0 };
-              cur.ownRefunded = round2((cur.ownRefunded ?? 0) + dOwn);
-              cur.allowanceRefunded = round2((cur.allowanceRefunded ?? 0) + dAllow);
-              refundNightShares[dk] = cur;
-            }
-          }
-          if (!Object.keys(refundNightShares).length && req.nightDateKeys?.length && (plan.ownBack + plan.allowBack > 0)) {
-            const alloc = buildNightShares(plan.ownBack, plan.allowBack, req.nightDateKeys);
-            if (alloc) {
-              for (const [dk, sh] of Object.entries(alloc)) {
-                refundNightShares[dk] = {
-                  ownRefunded: round2(sh.ownPaid),
-                  allowanceRefunded: round2(sh.allowancePaid),
-                };
-              }
-            }
-          }
           return {
             status: 'applied',
             receipt: {
               ownBack: plan.ownBack,
               allowBack: plan.allowBack,
+              totalRefund: actualRefund,
               ...(Object.keys(refundNightShares).length ? { nightShares: refundNightShares } : {}),
             },
           };
@@ -7803,13 +7999,104 @@ export class LifeWorld implements World {
           }
           const ownPaid = Math.abs(deb.ownDelta);
           const allowancePaid = Math.abs(deb.allowanceDelta);
-          const nightShares = req.nightDateKeys && req.nightDateKeys.length > 0
-            ? buildNightShares(ownPaid, allowancePaid, req.nightDateKeys)
-            : undefined;
+          if (Math.round((ownPaid + allowancePaid) * 100) !== Math.round(req.amount * 100)) {
+            throw new Error('CHARGE_RECEIPT_TOTAL_MISMATCH: 扣款账户合计与票面金额不一致');
+          }
+          if (req.nightTargetsInvalid) {
+            throw new Error('INVALID_NIGHT_TARGETS: 票面逐夜补差目标字段非法，不出票不入账');
+          }
+          let nightShares: ReturnType<typeof buildNightShares>;
+          if (req.nightTargets && Object.keys(req.nightTargets).length > 0) {
+            const keys = Array.from(new Set((req.nightDateKeys ?? []).map((k) => String(k).trim()).filter(Boolean)));
+            const targetKeys = Object.keys(req.nightTargets).map((k) => k.trim()).filter(Boolean).sort();
+            if (!keys.length || keys.length !== targetKeys.length || [...keys].sort().some((k, i) => k !== targetKeys[i])) {
+              throw new Error('CHARGE_NIGHT_MISMATCH: 逐夜补差目标夜键与 nightDateKeys 不一致');
+            }
+            const amountC = Math.round(req.amount * 100);
+            const ownTotalC = Math.round(ownPaid * 100);
+            const allowTotalC = Math.round(allowancePaid * 100);
+            interface ChargeNight { key: string; totalC: number; ownC?: number; allowC?: number; flexible: boolean }
+            const nights: ChargeNight[] = [];
+            let sumTotalC = 0;
+            for (const key of keys) {
+              const t = req.nightTargets[key] ?? {};
+              const totalDefined = t.total !== undefined && t.total !== null;
+              const ownDefined = t.own !== undefined && t.own !== null;
+              const allowDefined = t.allowance !== undefined && t.allowance !== null;
+              if (!Number.isFinite(Number(t.total ?? 0)) || !Number.isFinite(Number(t.own ?? 0)) || !Number.isFinite(Number(t.allowance ?? 0))) {
+                throw new Error(`INVALID_NIGHT_TARGET: 夜 ${key} 目标数值非法`);
+              }
+              const ownValC = ownDefined ? Math.round(Number(t.own) * 100) : undefined;
+              const allowValC = allowDefined ? Math.round(Number(t.allowance) * 100) : undefined;
+              const totalC = totalDefined ? Math.round(Number(t.total) * 100) : ((ownValC ?? 0) + (allowValC ?? 0));
+              if (!Number.isFinite(totalC) || totalC < 0) throw new Error(`INVALID_NIGHT_TARGET: 夜 ${key} 目标金额非法`);
+              if (totalDefined && ownDefined && allowDefined && totalC !== ownValC! + allowValC!) {
+                throw new Error(`CHARGE_NIGHT_MISMATCH: 夜 ${key} 账户分项与总额不一致`);
+              }
+              const ownC = ownDefined ? ownValC : (allowDefined ? totalC - allowValC! : undefined);
+              const allowC = allowDefined ? allowValC : (ownC !== undefined ? totalC - ownC : undefined);
+              if (ownC !== undefined && allowC !== undefined && (ownC < 0 || allowC < 0 || ownC + allowC !== totalC)) {
+                throw new Error(`CHARGE_NIGHT_MISMATCH: 夜 ${key} 账户分项非法`);
+              }
+              nights.push({ key, totalC, ...(ownC !== undefined ? { ownC } : {}), ...(allowC !== undefined ? { allowC } : {}), flexible: ownC === undefined });
+              sumTotalC += totalC;
+            }
+            if (sumTotalC !== amountC) {
+              throw new Error(`CHARGE_NIGHT_MISMATCH: 逐夜补差目标合计 ${round2(sumTotalC / 100)} 与票面 ${req.amount} 不一致`);
+            }
+            let fixedOwnC = 0;
+            let fixedAllowC = 0;
+            let flexMaxC = 0;
+            for (const n of nights) {
+              if (n.flexible) flexMaxC += n.totalC;
+              else { fixedOwnC += n.ownC ?? 0; fixedAllowC += n.allowC ?? 0; }
+            }
+            let remOwnC = ownTotalC - fixedOwnC;
+            if (remOwnC < 0 || remOwnC > flexMaxC) {
+              throw new Error('CHARGE_NIGHT_MISMATCH: own/allowance 两账户合计无法在逐夜补差限额内分配');
+            }
+            for (const n of nights) {
+              if (!n.flexible) continue;
+              const ownTake = Math.min(n.totalC, remOwnC);
+              n.ownC = ownTake;
+              n.allowC = n.totalC - ownTake;
+              remOwnC -= ownTake;
+            }
+            if (remOwnC !== 0) throw new Error('CHARGE_NIGHT_MISMATCH: 逐夜 own 补差分配合计不为零');
+            let sumOwnC = 0;
+            let sumAllowC = 0;
+            const built: Record<string, { ownPaid: number; allowancePaid: number; ownRefunded: number; allowanceRefunded: number }> = {};
+            for (const n of nights) {
+              sumOwnC += n.ownC ?? 0;
+              sumAllowC += n.allowC ?? 0;
+              built[n.key] = {
+                ownPaid: round2((n.ownC ?? 0) / 100),
+                allowancePaid: round2((n.allowC ?? 0) / 100),
+                ownRefunded: 0,
+                allowanceRefunded: 0,
+              };
+            }
+            if (sumOwnC !== ownTotalC || sumAllowC !== allowTotalC) {
+              throw new Error('CHARGE_NIGHT_MISMATCH: 逐夜两账户合计与扣款分账不一致');
+            }
+            nightShares = built;
+          } else {
+            nightShares = req.nightDateKeys && req.nightDateKeys.length > 0
+              ? buildNightShares(ownPaid, allowancePaid, req.nightDateKeys)
+              : undefined;
+          }
+          if (nightShares) {
+            const sumOwn = Object.values(nightShares).reduce((a, sh) => a + Math.round(sh.ownPaid * 100), 0);
+            const sumAllow = Object.values(nightShares).reduce((a, sh) => a + Math.round(sh.allowancePaid * 100), 0);
+            if (sumOwn !== Math.round(ownPaid * 100) || sumAllow !== Math.round(allowancePaid * 100)) {
+              throw new Error('CHARGE_RECEIPT_NIGHTS_MISMATCH: 逐夜收款份额合计与账户扣款不一致');
+            }
+          }
           const receiptShares = nightShares
             ? Object.fromEntries(Object.entries(nightShares).map(([dk, sh]) => [dk, {
                 ownPaid: round2(sh.ownPaid),
                 allowancePaid: round2(sh.allowancePaid),
+                totalPaid: round2(sh.ownPaid + sh.allowancePaid),
               }]))
             : undefined;
           chargeReceiptExtra = {

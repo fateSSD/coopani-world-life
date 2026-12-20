@@ -550,6 +550,12 @@ export interface BoundRefundUpdate {
   allowanceRefundedAdd: number;
 }
 
+export interface BoundNightRefundTarget {
+  own?: number;
+  allowance?: number;
+  total?: number;
+}
+
 export interface BoundRefundPlan {
   ok: boolean;
   errorCode?: string;
@@ -632,6 +638,8 @@ export function planBoundRefund(input: {
   refPendingIdInvalid?: boolean;
   pendingPayments: Record<string, PendingPaymentRecord>;
   refundAmount: number;
+  /** 单 37 返修：逐夜退款目标/限额（与票面 nightDateKeys 对齐，禁止跨夜错配）。 */
+  nightTargets?: Record<string, BoundNightRefundTarget>;
 }): BoundRefundPlan {
   const refundAmount = round2(Number(input.refundAmount));
   if (!(refundAmount > 0) || !Number.isFinite(refundAmount)) {
@@ -861,6 +869,163 @@ export function planBoundRefund(input: {
     refundAmount,
   });
   if (!split.ok) return failBound('REFUND_REJECTED', split.reason || '退款拆分失败。');
+  const nightTargetsRaw = input.nightTargets;
+  if (nightTargetsRaw && Object.keys(nightTargetsRaw).length > 0) {
+    const refsByNight = new Map<string, ResolvedRef[]>();
+    for (const r of resolved) {
+      if (!r.dateKey) {
+        return failBound('REFUND_NIGHT_MISMATCH', '逐夜退款要求 paymentRefs 携带 dateKey，不能跨夜错配。');
+      }
+      const arr = refsByNight.get(r.dateKey) ?? [];
+      arr.push(r);
+      refsByNight.set(r.dateKey, arr);
+    }
+    const targetKeys = Object.keys(nightTargetsRaw).filter((k) => k).sort();
+    if (targetKeys.length !== refsByNight.size || targetKeys.some((k) => !refsByNight.has(k))) {
+      return failBound('REFUND_NIGHT_MISMATCH', '逐夜退款目标夜键与 paymentRefs 夜键不一致。');
+    }
+    const refundC = Math.round(refundAmount * 100);
+    interface NightAlloc {
+      key: string;
+      refs: ResolvedRef[];
+      totalC: number;
+      ownC?: number;
+      allowC?: number;
+      minOwnC: number;
+      maxOwnC: number;
+    }
+    const nights: NightAlloc[] = [];
+    let totalTargetsC = 0;
+    for (const key of targetKeys) {
+      const raw = nightTargetsRaw[key] ?? {};
+      const totalDefined = raw.total !== undefined && raw.total !== null;
+      const ownDefined = raw.own !== undefined && raw.own !== null;
+      const allowDefined = raw.allowance !== undefined && raw.allowance !== null;
+      if (!totalDefined && !ownDefined && !allowDefined) {
+        return failBound('INVALID_NIGHT_TARGET', `夜 ${key} 退款目标为空。`);
+      }
+      if (!Number.isFinite(Number(raw.total ?? 0)) || !Number.isFinite(Number(raw.own ?? 0)) || !Number.isFinite(Number(raw.allowance ?? 0))) {
+        return failBound('INVALID_NIGHT_TARGET', `夜 ${key} 退款目标数值非法。`);
+      }
+      const ownValC = ownDefined ? toCents(raw.own) : undefined;
+      const allowValC = allowDefined ? toCents(raw.allowance) : undefined;
+      const totalC = totalDefined
+        ? toCents(raw.total)
+        : ((ownValC ?? 0) + (allowValC ?? 0));
+      if (totalC < 0) return failBound('INVALID_NIGHT_TARGET', `夜 ${key} 退款目标为负。`);
+      if (totalDefined && ownDefined && allowDefined && totalC !== ownValC! + allowValC!) {
+        return failBound('REFUND_NIGHT_MISMATCH', `夜 ${key} 账户分项之和与夜退款总额不一致。`);
+      }
+      const refs = refsByNight.get(key)!;
+      let capOwnC = 0;
+      let capAllowC = 0;
+      for (const r of refs) {
+        capOwnC += r.capOwnC;
+        capAllowC += r.capAllowC;
+      }
+      if (totalC > capOwnC + capAllowC) {
+        return failBound('REFUND_NIGHT_EXCEEDS_AVAILABLE', `夜 ${key} 退款 ${totalC / 100} 元超过该夜剩余可退限额。`);
+      }
+      let ownC = ownDefined ? ownValC : (allowDefined ? totalC - allowValC! : undefined);
+      const allowC = allowDefined ? allowValC : (ownC !== undefined ? totalC - ownC : undefined);
+      if (ownC !== undefined && allowC !== undefined) {
+        if (ownC < 0 || allowC < 0 || ownC + allowC !== totalC) {
+          return failBound('REFUND_NIGHT_MISMATCH', `夜 ${key} 账户分项非法。`);
+        }
+        if (ownC > capOwnC || allowC > capAllowC) {
+          return failBound('REFUND_NIGHT_EXCEEDS_AVAILABLE', `夜 ${key} 账户退款超过该夜剩余份额。`);
+        }
+      }
+      const minOwnC = Math.max(0, totalC - capAllowC);
+      const maxOwnC = Math.min(capOwnC, totalC);
+      if (ownC !== undefined && (ownC < minOwnC || ownC > maxOwnC)) {
+        return failBound('REFUND_NIGHT_EXCEEDS_AVAILABLE', `夜 ${key} 账户分摊超出逐夜限额。`);
+      }
+      totalTargetsC += totalC;
+      nights.push({ key, refs, totalC, ...(ownC !== undefined ? { ownC } : {}), ...(allowC !== undefined ? { allowC } : {}), minOwnC, maxOwnC });
+    }
+    if (totalTargetsC !== refundC) {
+      return failBound('REFUND_NIGHT_MISMATCH', `逐夜退款合计 ${totalTargetsC / 100} 元与票面退款 ${refundAmount} 元不一致。`);
+    }
+    const needOwnC = Math.round(split.ownBack * 100);
+    const needAllowC = Math.round(split.allowBack * 100);
+    let fixedOwnC = 0;
+    let flexMinC = 0;
+    let flexMaxC = 0;
+    for (const n of nights) {
+      if (n.ownC !== undefined && n.allowC !== undefined) fixedOwnC += n.ownC;
+      else {
+        flexMinC += n.minOwnC;
+        flexMaxC += n.maxOwnC;
+      }
+    }
+    let remOwnC = needOwnC - fixedOwnC;
+    if (remOwnC < flexMinC || remOwnC > flexMaxC) {
+      return failBound('REFUND_NIGHT_MISMATCH', 'own/allowance 两账户总额无法在逐夜限额内分配。');
+    }
+    for (const n of nights) {
+      if (n.ownC === undefined) {
+        n.ownC = n.minOwnC;
+        n.allowC = n.totalC - n.ownC;
+        remOwnC -= n.minOwnC;
+      }
+    }
+    if (remOwnC > 0) {
+      for (const n of nights) {
+        if (remOwnC <= 0) break;
+        if (n.ownC === undefined || n.maxOwnC <= n.minOwnC) continue;
+        const add = Math.min(n.maxOwnC - n.minOwnC, remOwnC);
+        n.ownC += add;
+        n.allowC = n.totalC - n.ownC;
+        remOwnC -= add;
+      }
+    }
+    if (remOwnC !== 0) return failBound('REFUND_NIGHT_MISMATCH', '逐夜 own 退款分配合计不为零。');
+    let sumOwnC = 0;
+    let sumAllowC = 0;
+    for (const n of nights) {
+      sumOwnC += n.ownC ?? 0;
+      sumAllowC += n.allowC ?? 0;
+    }
+    if (sumOwnC !== needOwnC || sumAllowC !== needAllowC) {
+      return failBound('REFUND_NIGHT_MISMATCH', '逐夜两账户合计与钱包退款拆分不一致。');
+    }
+    const nightUpdates: BoundRefundUpdate[] = [];
+    const groupUsedOwn = new Map<string, number>();
+    const groupUsedAllow = new Map<string, number>();
+    for (const n of nights) {
+      let ownLeftC = n.ownC ?? 0;
+      let allowLeftC = n.allowC ?? 0;
+      for (const r of n.refs) {
+        const g = groups.get(r.id)!;
+        const parentOwnLeft = Math.max(0, g.parentOwnRemC - (groupUsedOwn.get(r.id) ?? 0));
+        const parentAllowLeft = Math.max(0, g.parentAllowRemC - (groupUsedAllow.get(r.id) ?? 0));
+        const takeOwn = Math.min(r.capOwnC, parentOwnLeft, ownLeftC);
+        const takeAllow = Math.min(r.capAllowC, parentAllowLeft, allowLeftC);
+        ownLeftC -= takeOwn;
+        allowLeftC -= takeAllow;
+        groupUsedOwn.set(r.id, (groupUsedOwn.get(r.id) ?? 0) + takeOwn);
+        groupUsedAllow.set(r.id, (groupUsedAllow.get(r.id) ?? 0) + takeAllow);
+        nightUpdates.push({
+          id: r.id,
+          dateKey: r.dateKey,
+          ownRefundedAdd: round2(takeOwn / 100),
+          allowanceRefundedAdd: round2(takeAllow / 100),
+        });
+      }
+      if (ownLeftC !== 0 || allowLeftC !== 0) {
+        return failBound('REFUND_NIGHT_EXCEEDS_AVAILABLE', `夜 ${n.key} 逐笔退款额度不足或跨夜错配。`);
+      }
+    }
+    return {
+      ok: true,
+      ownBack: split.ownBack,
+      allowBack: split.allowBack,
+      updates: nightUpdates,
+      refIds: resolved.map((r) => r.id),
+      totalAvailable,
+    };
+  }
   let ownRemCents = Math.round(split.ownBack * 100);
   let allowRemCents = Math.round(split.allowBack * 100);
   const updates: BoundRefundUpdate[] = [];

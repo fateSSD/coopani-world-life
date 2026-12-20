@@ -215,20 +215,29 @@ import type { CityArchetype, JourneyTransportMode, SeasonTag, WeatherCode } from
 import {
   computeHomeNightDecayRelief,
   lifeIsAsleep,
+  migrateLifeSleepSessionId,
+  resolveLifeSleepSessionId,
   resolveSleepArbitrationSlice,
+  resolveSleepWakeSettlement,
   TRAVEL_SLEEP_TTL_MS,
   type JourneySleepViewLike,
   type SleepArbitrationSlice,
+  type SleepSegmentRecord,
   type TravelSleepSlice,
+  type ValidSleepSegmentRecord,
 } from './sleep-arbitration.ts';
 import { normPendingReceiptRecords, type TerminalReceiptRecord } from './pending-receipts.ts';
 export {
   computeHomeNightDecayRelief,
   lifeIsAsleep,
+  migrateLifeSleepSessionId,
+  resolveLifeSleepSessionId,
   resolveSleepArbitrationSlice,
+  resolveSleepWakeSettlement,
   TRAVEL_SLEEP_TTL_MS,
   type JourneySleepViewLike,
   type SleepArbitrationSlice,
+  type SleepSegmentRecord,
   type TravelSleepSlice,
 } from './sleep-arbitration.ts';
 export type { TerminalReceiptRecord } from './pending-receipts.ts';
@@ -1006,6 +1015,12 @@ export interface LifeState {
   lastSleepWake?: { sessionId?: string; reason?: string } | null;
   /** 单 37：已按 sleepSessionId 生效过的 P1 醒来恢复（重复 advance 绝不叠加）。 */
   appliedSleepRecoverySessionIds?: string[];
+  /** 单 37 返修：持久化历史有效睡段（按真实 sleepSessionId 记录起止/时长/是否自然到点醒）。 */
+  sleepSegments?: Record<string, SleepSegmentRecord>;
+  /** 单 37 返修：最近一次结束的睡段（只读镜像给 Journey 判断自然醒/早醒）。 */
+  lastSleepSegment?: SleepSegmentRecord | null;
+  /** 单 37 返修：与 Journey `ValidSleepSegment` 对齐的有效睡段数组（sessionId/起止/时长/wakeReason）。 */
+  validSleepSegments?: ValidSleepSegmentRecord[];
   /** 单 37：最近一次 P1 醒来恢复结算记录（幂等可查）。 */
   sleepRecoveryApplied?: {
     sessionId: string;
@@ -2256,6 +2271,9 @@ export function freshState(now: Date = new Date()): LifeState {
     earlyWakeSessionId: null,
     lastSleepWake: null,
     appliedSleepRecoverySessionIds: [],
+    sleepSegments: {},
+    lastSleepSegment: null,
+    validSleepSegments: [],
     sleepRecoveryApplied: null,
     homeNightDecayRelief: 0,
     activity: null,
@@ -2600,6 +2618,87 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
   const processedChargeKeys = normKeyList((s as Partial<LifeState>).processedChargeKeys);
   const pendingReceiptRecords = normPendingReceiptRecords((s as Partial<LifeState>).pendingReceiptRecords);
   const appliedSleepRecoverySessionIds = normKeyList((s as Partial<LifeState>).appliedSleepRecoverySessionIds).slice(-200);
+  const normSleepSegment = (raw: unknown): SleepSegmentRecord | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const o = raw as Record<string, unknown>;
+    const sid = typeof o.sessionId === 'string' ? o.sessionId.trim().slice(0, 120) : '';
+    const startedAtMs = Number(o.startedAtMs);
+    const endedAtMs = Number(o.endedAtMs);
+    if (!sid || !Number.isFinite(startedAtMs) || !Number.isFinite(endedAtMs)) return null;
+    const durationRaw = Number(o.durationMs);
+    const endReason = o.endReason === 'enough' || o.endReason === 'short' || o.endReason === 'hungry' || o.endReason === 'early_wake'
+      ? o.endReason
+      : (o.naturalWake === true ? 'enough' : 'early_wake');
+    return {
+      sessionId: sid,
+      startedAtMs: Math.round(startedAtMs),
+      endedAtMs: Math.round(endedAtMs),
+      durationMs: Number.isFinite(durationRaw) ? Math.max(0, Math.round(durationRaw)) : Math.max(0, Math.round(endedAtMs - startedAtMs)),
+      naturalWake: o.naturalWake === true,
+      endReason,
+      ...(typeof o.roomTypeId === 'string' && o.roomTypeId ? { roomTypeId: o.roomTypeId.slice(0, 64) } : {}),
+      ...(o.p1TravelSleep === true ? { p1TravelSleep: true } : {}),
+      ...(o.recoveryApplied === true ? { recoveryApplied: true } : {}),
+    };
+  };
+  const sleepSegments: Record<string, SleepSegmentRecord> = {};
+  {
+    const rawSegs = (s as Partial<LifeState>).sleepSegments;
+    if (rawSegs && typeof rawSegs === 'object' && !Array.isArray(rawSegs)) {
+      for (const [k, val] of Object.entries(rawSegs as Record<string, unknown>)) {
+        const seg = normSleepSegment(val);
+        if (seg && k && seg.sessionId === k) sleepSegments[k] = seg;
+      }
+    }
+    const ids = Object.keys(sleepSegments);
+    if (ids.length > 40) {
+      for (const id of ids.slice(0, ids.length - 40)) delete sleepSegments[id];
+    }
+  }
+  const lastSleepSegment = normSleepSegment((s as Partial<LifeState>).lastSleepSegment);
+  const validSleepSegments: ValidSleepSegmentRecord[] = [];
+  {
+    const rawValid = (s as Partial<LifeState>).validSleepSegments;
+    if (Array.isArray(rawValid)) {
+      const seenValid = new Set<string>();
+      for (const raw of rawValid) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const o = raw as Record<string, unknown>;
+        const sid = typeof o.sleepSessionId === 'string' && o.sleepSessionId.trim()
+          ? o.sleepSessionId.trim().slice(0, 120)
+          : (typeof o.sessionId === 'string' && o.sessionId.trim() ? o.sessionId.trim().slice(0, 120) : '');
+        const startedAtMs = Number(o.startedAtMs);
+        const endedAtMs = Number(o.endedAtMs);
+        if (!sid || !Number.isFinite(startedAtMs) || !Number.isFinite(endedAtMs)) continue;
+        const wakeReason = o.wakeReason === 'natural_wake' || o.wakeReason === 'early_wake' || o.wakeReason === 'home' || o.wakeReason === 'expired'
+          ? o.wakeReason
+          : (o.naturalWake === true ? 'natural_wake' : 'early_wake');
+        const dedupe = `${sid}|${Math.round(startedAtMs)}|${Math.round(endedAtMs)}|${wakeReason}`;
+        if (seenValid.has(dedupe)) continue;
+        seenValid.add(dedupe);
+        const durRaw = Number(o.durationMs);
+        validSleepSegments.push({
+          sleepSessionId: sid,
+          sessionId: sid,
+          startedAtMs: Math.round(startedAtMs),
+          endedAtMs: Math.round(endedAtMs),
+          durationMs: Number.isFinite(durRaw) ? Math.max(0, Math.round(durRaw)) : Math.max(0, Math.round(endedAtMs - startedAtMs)),
+          roomTypeId: typeof o.roomTypeId === 'string' && o.roomTypeId ? o.roomTypeId.slice(0, 64) : null,
+          sleepTag: typeof o.sleepTag === 'string' ? o.sleepTag.slice(0, 80) : '',
+          ...(typeof o.legId === 'string' && o.legId ? { legId: o.legId.slice(0, 80) } : {}),
+          wakeReason,
+          naturalWake: wakeReason === 'natural_wake',
+        });
+      }
+      if (validSleepSegments.length > 100) validSleepSegments.splice(0, validSleepSegments.length - 100);
+    }
+  }
+  const normAsleepFromAt = normAsleepFrom(s, now);
+  const normAsleepUntilAt = normAsleepUntil(s, now);
+  const normSleepSessionId = migrateLifeSleepSessionId({
+    sleepSessionId: typeof s.sleepSessionId === 'string' ? s.sleepSessionId : '',
+    asleepFrom: normAsleepFromAt,
+  }) ?? '';
   const rawSleepWake = (s as Partial<LifeState>).lastSleepWake;
   const lastSleepWake = rawSleepWake && typeof rawSleepWake === 'object' && !Array.isArray(rawSleepWake)
     ? {
@@ -2784,14 +2883,17 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
           .map(([k, val]) => [k, val as string]),
       )
       : {},
-    asleepFrom: normAsleepFrom(s, now),
-    asleepUntil: normAsleepUntil(s, now),
-    sleepSessionId: typeof s.sleepSessionId === 'string' ? s.sleepSessionId.trim().slice(0, 120) : '',
+    asleepFrom: normAsleepFromAt,
+    asleepUntil: normAsleepUntilAt,
+    sleepSessionId: normSleepSessionId,
     earlyWakeSessionId: typeof s.earlyWakeSessionId === 'string' && s.earlyWakeSessionId
       ? s.earlyWakeSessionId.trim().slice(0, 120)
       : null,
     lastSleepWake,
     appliedSleepRecoverySessionIds,
+    sleepSegments,
+    lastSleepSegment,
+    validSleepSegments,
     sleepRecoveryApplied,
     homeNightDecayRelief: homeDecor
       ? computeHomeNightDecayRelief({ homeDecor })
@@ -4324,6 +4426,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
   let sleepHours = 0;
   let woke: WakeResult | null = null;
+  let wokeEndMs = 0;
   /** 这次结算里「显式睡眠」真的占了哪一段。补睡要把它挖掉，不能数两遍。 */
   let sleepSeg: { from: number; to: number } | null = null;
 
@@ -4357,25 +4460,32 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       const actualHours = Math.max(0, (sleepEnd - sFrom) / 3_600_000);
       if (sleepEnd < planEnd) {
         woke = { hours: actualHours, reason: 'hungry' };
+        wokeEndMs = sleepEnd;
       } else if (to >= sUntil) {
         woke = {
           hours: actualHours,
           reason: actualHours >= SLEEP_ENOUGH_HOURS ? 'enough' : 'short',
         };
+        wokeEndMs = sUntil;
       }
     }
   }
 
   /*
    * 单 37：三级只读睡眠仲裁（P1_travel > P2_home > P3_awake）。
-   * 与 broadcastLife() 共用 resolveSleepArbitrationSlice；醒来结算时用睡眠段内
-   * 最后一刻（sUntil - 1）评估，避免越过醒来时刻后误判 P3 丢失 P1 回精。
+   * 与 broadcastLife() 共用 resolveSleepArbitrationSlice；自然到点醒时即使 Journey
+   * 先巡检把切片标成 inactive/early_wake，也按真实睡段恢复 P1 口径（不延长实时 P1）。
    */
   state.homeNightDecayRelief = computeHomeNightDecayRelief({ homeDecor: state.homeDecor });
+  const rawSliceForArb = ext?.journeySleep?.travelSleepSlice ?? null;
+  const naturalWakeNow = Boolean(woke && (woke.reason === 'enough' || woke.reason === 'short'));
+  const sliceForArb = naturalWakeNow && rawSliceForArb && !rawSliceForArb.active
+    ? { ...rawSliceForArb, active: true, endedAtMs: null, endReason: null }
+    : rawSliceForArb;
   const sleepArbEvalMs = hadSleep ? Math.min(to, Math.max(sFrom, sUntil - 1)) : to;
   const sleepArb = resolveSleepArbitrationSlice(state, {
     phase: ext?.journeySleep?.phase || ext?.phase || (strictHome ? 'home' : ''),
-    travelSleepSlice: ext?.journeySleep?.travelSleepSlice ?? null,
+    travelSleepSlice: sliceForArb,
     roomTypeId: ext?.journeySleep?.roomTypeId ?? null,
     appliedSleepSessionIds: state.appliedSleepRecoverySessionIds ?? [],
   }, sleepArbEvalMs);
@@ -5459,11 +5569,33 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
    * 「睡醒心情好」这件事在老版本里**永远不会发生**。
    */
   const iso = now.toISOString();
+  let wakeSegmentForSettlement: SleepSegmentRecord | null = null;
   if (woke) {
-    const wakeSessionId = state.sleepSessionId || sleepArb.sleepSessionId || (Number.isFinite(sFrom) ? `sleep:${sFrom}` : '');
-    state.lastSleepWake = { ...(wakeSessionId ? { sessionId: wakeSessionId } : {}), reason: woke.reason };
-    if (woke.reason !== 'enough' && wakeSessionId) {
+    const wakeSessionId = resolveLifeSleepSessionId(state) || sleepArb.sleepSessionId
+      || (Number.isFinite(sFrom) ? `sleep:${Math.round(sFrom)}` : '');
+    const naturalWake = woke.reason === 'enough' || woke.reason === 'short';
+    state.lastSleepWake = {
+      ...(wakeSessionId ? { sessionId: wakeSessionId } : {}),
+      reason: naturalWake ? woke.reason : (woke.reason === 'hungry' ? 'hungry' : 'early_wake'),
+    };
+    if (!naturalWake && wakeSessionId) {
       state.earlyWakeSessionId = wakeSessionId;
+    }
+    if (wakeSessionId && Number.isFinite(sFrom)) {
+      const segEnd = Number.isFinite(wokeEndMs) && wokeEndMs > 0 ? wokeEndMs : Math.min(to, sUntil);
+      const seg: SleepSegmentRecord = {
+        sessionId: wakeSessionId,
+        startedAtMs: Math.round(sFrom),
+        endedAtMs: Math.round(segEnd),
+        durationMs: Math.max(0, Math.round(segEnd - sFrom)),
+        naturalWake,
+        endReason: naturalWake ? (woke.reason === 'enough' ? 'enough' : 'short') : (woke.reason === 'hungry' ? 'hungry' : 'early_wake'),
+        roomTypeId: rawSliceForArb?.roomTypeId ?? ext?.journeySleep?.roomTypeId ?? null,
+        ...(rawSliceForArb?.sleepTag ? { sleepTag: rawSliceForArb.sleepTag } : {}),
+        ...(rawSliceForArb?.legId ? { legId: rawSliceForArb.legId } : {}),
+      };
+      upsertSleepSegment(state, seg);
+      wakeSegmentForSettlement = seg;
     }
     state.asleepFrom = '';
     state.asleepUntil = '';
@@ -5871,35 +6003,49 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   });
 
   /*
-   * 单 37：P1 旅行睡眠醒来按 sleepSessionId 幂等结算 nightRecovery（舒适大床 15% /
-   * 特色景观房 25% 额外疲劳缓解 + cozyDelta）；放在最终心情回归之后，重复 advance 绝不叠加。
+   * 单 37 返修：自然到点醒按历史有效 P1 睡段幂等结算 nightRecovery 一次；
+   * 调度先后（Journey 先巡检把切片标 inactive/early_wake 或 Life 先 advance）结果一致，
+   * 真早醒/饿醒不结算，重复 advance/跨重启不重复恢复（appliedSleepRecoverySessionIds 持久）。
    */
-  if (woke && p1TravelSleep && sleepArb.nightRecovery) {
-    const wakeSid = state.sleepSessionId || sleepArb.sleepSessionId || (Number.isFinite(sFrom) ? `sleep:${sFrom}` : '');
+  if (woke && wakeSegmentForSettlement) {
     const applied = state.appliedSleepRecoverySessionIds ?? (state.appliedSleepRecoverySessionIds = []);
+    const wakeSid = wakeSegmentForSettlement.sessionId;
     if (wakeSid && !applied.includes(wakeSid)) {
-      const rec = sleepArb.nightRecovery;
-      const rel = Math.max(0, Math.min(0.4, Number(rec.fatigueExtraRelief) || 0));
-      const baseFatigue = woke.reason === 'enough' ? 18 : 6;
-      const fatigueExtra = -Math.round(baseFatigue * rel * 10) / 10;
-      const cozyDelta = Math.round((Number(rec.cozyDelta) || 0) * 1000) / 1000;
-      if (state.moodFacets && (fatigueExtra !== 0 || cozyDelta !== 0)) {
-        state.moodFacets = applyMoodFacetDelta(state.moodFacets, { fatigue: fatigueExtra, cozy: cozyDelta });
-        state.mood = computeTotalMood(state.moodFacets, {
-          comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
-          cabinetBonus: homeBonuses.cabinetMoodBonus,
+      const settle = resolveSleepWakeSettlement(state, {
+        phase: ext?.journeySleep?.phase || ext?.phase || (strictHome ? 'home' : ''),
+        travelSleepSlice: rawSliceForArb,
+        roomTypeId: ext?.journeySleep?.roomTypeId ?? null,
+        appliedSleepSessionIds: applied,
+      }, wakeSegmentForSettlement);
+      if (settle.p1Eligible) {
+        const rec = settle.nightRecovery;
+        const rel = rec ? Math.max(0, Math.min(0.4, Number(rec.fatigueExtraRelief) || 0)) : 0;
+        const baseFatigue = woke.reason === 'enough' ? 18 : 6;
+        const fatigueExtra = rel > 0 ? -Math.round(baseFatigue * rel * 10) / 10 : 0;
+        const cozyDelta = rec ? Math.round((Number(rec.cozyDelta) || 0) * 1000) / 1000 : 0;
+        if (state.moodFacets && rec && (fatigueExtra !== 0 || cozyDelta !== 0)) {
+          state.moodFacets = applyMoodFacetDelta(state.moodFacets, { fatigue: fatigueExtra, cozy: cozyDelta });
+          state.mood = computeTotalMood(state.moodFacets, {
+            comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
+            cabinetBonus: homeBonuses.cabinetMoodBonus,
+          });
+        }
+        applied.push(wakeSid);
+        state.appliedSleepRecoverySessionIds = applied.slice(-200);
+        upsertSleepSegment(state, {
+          ...wakeSegmentForSettlement,
+          p1TravelSleep: true,
+          recoveryApplied: Boolean(rec),
         });
+        state.sleepRecoveryApplied = {
+          sessionId: wakeSid,
+          ...(rec?.roomTypeId ? { roomTypeId: rec.roomTypeId } : (settle.roomTypeId ? { roomTypeId: settle.roomTypeId } : {})),
+          fatigueExtraRelief: rel,
+          cozyDelta,
+          ...(rec ? { inspirationKind: rec.inspirationKind } : {}),
+          appliedAtMs: now.getTime(),
+        };
       }
-      applied.push(wakeSid);
-      state.appliedSleepRecoverySessionIds = applied.slice(-200);
-      state.sleepRecoveryApplied = {
-        sessionId: wakeSid,
-        ...(rec.roomTypeId ? { roomTypeId: rec.roomTypeId } : {}),
-        fatigueExtraRelief: rel,
-        cozyDelta,
-        inspirationKind: rec.inspirationKind,
-        appliedAtMs: now.getTime(),
-      };
     }
   }
 
@@ -5979,6 +6125,40 @@ export interface ActResult {
   certRefunded?: { cert: string; price: number; reason: string };
   /** 开始的活动若解析出具体菜名，透传给工具回执。 */
   dish?: string;
+}
+
+/** 单 37 返修：记录/更新同次有效睡段（按 sessionId 幂等，仅保留最近 40 条）。 */
+export function upsertSleepSegment(state: LifeState, seg: SleepSegmentRecord): void {
+  const sid = String(seg.sessionId || '').trim();
+  if (!sid) return;
+  const map = state.sleepSegments && typeof state.sleepSegments === 'object' ? { ...state.sleepSegments } : {};
+  map[sid] = seg;
+  const ids = Object.keys(map);
+  if (ids.length > 40) {
+    for (const id of ids.slice(0, ids.length - 40)) delete map[id];
+  }
+  state.sleepSegments = map;
+  state.lastSleepSegment = seg;
+  const wakeReason: ValidSleepSegmentRecord['wakeReason'] = seg.naturalWake
+    ? 'natural_wake'
+    : 'early_wake';
+  const validEntry: ValidSleepSegmentRecord = {
+    sleepSessionId: sid,
+    sessionId: sid,
+    startedAtMs: seg.startedAtMs,
+    endedAtMs: seg.endedAtMs,
+    durationMs: seg.durationMs,
+    roomTypeId: seg.roomTypeId ?? null,
+    sleepTag: seg.sleepTag ?? '',
+    ...(seg.legId ? { legId: seg.legId } : {}),
+    wakeReason,
+    naturalWake: wakeReason === 'natural_wake',
+  };
+  const prevValid = Array.isArray(state.validSleepSegments) ? state.validSleepSegments : [];
+  state.validSleepSegments = [
+    ...prevValid.filter((x) => !(x.sleepSessionId === sid && x.startedAtMs === seg.startedAtMs && x.endedAtMs === seg.endedAtMs)),
+    validEntry,
+  ].slice(-100);
 }
 
 export function isAsleep(state: LifeState, now: Date): boolean {
@@ -6866,12 +7046,25 @@ export function applyAct(
     const wakeSessionId = state.sleepSessionId || (Number.isFinite(f) ? `sleep:${f}` : '');
     const r = advance(state, now, advanceExt());
     if (!r.woke) {
-      /* 单 37：提前叫醒立即标记早醒会话，P1 仲裁随即降级释放。 */
+      /* 单 37：提前叫醒 = 真早醒；立即标记早醒会话并持久记录未自然到点的睡段，P1 仲裁随即降级释放。 */
       state.lastSleepWake = {
         ...(wakeSessionId ? { sessionId: wakeSessionId } : {}),
-        reason: slept >= SLEEP_ENOUGH_HOURS ? 'enough' : 'short',
+        reason: 'early_wake',
       };
-      if (wakeSessionId) state.earlyWakeSessionId = wakeSessionId;
+      if (wakeSessionId) {
+        state.earlyWakeSessionId = wakeSessionId;
+        upsertSleepSegment(state, {
+          sessionId: wakeSessionId,
+          startedAtMs: Number.isFinite(f) ? Math.round(f) : Math.round(now.getTime()),
+          endedAtMs: Math.round(now.getTime()),
+          durationMs: Number.isFinite(f) ? Math.max(0, Math.round(now.getTime() - f)) : 0,
+          naturalWake: false,
+          endReason: 'early_wake',
+          roomTypeId: journey?.travelSleepSlice?.roomTypeId ?? journey?.roomTypeId ?? null,
+          ...(journey?.travelSleepSlice?.sleepTag ? { sleepTag: journey.travelSleepSlice.sleepTag } : {}),
+          ...(journey?.travelSleepSlice?.legId ? { legId: journey.travelSleepSlice.legId } : {}),
+        });
+      }
     }
     state.asleepFrom = '';
     state.asleepUntil = '';

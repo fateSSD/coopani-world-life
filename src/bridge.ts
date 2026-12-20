@@ -355,7 +355,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     const startedAtMs = Number(s.startedAtMs);
     const expiresAtMs = Number(s.expiresAtMs);
     if (!Number.isFinite(startedAtMs) || !Number.isFinite(expiresAtMs)) return null;
-    const endReason = s.endReason === 'early_wake' || s.endReason === 'expired' || s.endReason === 'home' || s.endReason === 'session_replaced'
+    const endReason = s.endReason === 'early_wake' || s.endReason === 'natural_wake' || s.endReason === 'expired' || s.endReason === 'home' || s.endReason === 'session_replaced'
       ? s.endReason
       : null;
     return {
@@ -364,6 +364,11 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
       sleepTag: typeof s.sleepTag === 'string' ? s.sleepTag.slice(0, 80) : '',
       roomTypeId: typeof s.roomTypeId === 'string' && s.roomTypeId ? s.roomTypeId.slice(0, 64) : null,
       ...(typeof s.modeId === 'string' && s.modeId ? { modeId: s.modeId.slice(0, 40) } : {}),
+      ...(typeof s.legId === 'string' && s.legId ? { legId: s.legId.slice(0, 80) } : {}),
+      ...(typeof s.rideId === 'string' && s.rideId ? { rideId: s.rideId.slice(0, 80) } : {}),
+      ...(typeof s.tripId === 'string' && s.tripId ? { tripId: s.tripId.slice(0, 80) } : {}),
+      ...(typeof s.stayKey === 'string' && s.stayKey ? { stayKey: s.stayKey.slice(0, 120) } : {}),
+      ...(Number.isFinite(Number(s.plannedWakeAtMs)) ? { plannedWakeAtMs: Math.round(Number(s.plannedWakeAtMs)) } : {}),
       startedAtMs: Math.round(startedAtMs),
       expiresAtMs: Math.round(expiresAtMs),
       endedAtMs: Number.isFinite(Number(s.endedAtMs)) ? Number(s.endedAtMs) : null,
@@ -1115,6 +1120,11 @@ export interface PendingRequest {
   stayKey?: string;
   changeVersion?: number;
   nightDateKeys?: string[];
+  /** 单 37 返修：票面目标夜价（优先 targetPrice，其次 rollbackSnapshot.targetLodgingValue.price）。 */
+  targetPrice?: number;
+  /** 单 37 返修：逐夜退款目标/限额（`nightRefunds`/`nightDeltas` 等兼容解析；own/allowance/total 为正数）。 */
+  nightTargets?: Record<string, { own?: number; allowance?: number; total?: number }>;
+  nightTargetsInvalid?: boolean;
   itemName?: string;
   rollbackRoomTypeId?: string;
   paymentRefs?: Array<{
@@ -1201,6 +1211,77 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
           )).slice(0, 60)
         : undefined;
       const changeVersionRaw = Number(raw?.changeVersion);
+      const parseOptionalMoney = (v: unknown): number | undefined => {
+        if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+        return Math.round(v * 100) / 100;
+      };
+      const rollbackSnap = raw?.rollbackSnapshot && typeof raw.rollbackSnapshot === 'object' && !Array.isArray(raw.rollbackSnapshot)
+        ? raw.rollbackSnapshot as Record<string, unknown>
+        : null;
+      const targetLodgingValue = rollbackSnap?.targetLodgingValue && typeof rollbackSnap.targetLodgingValue === 'object'
+        ? rollbackSnap.targetLodgingValue as Record<string, unknown>
+        : null;
+      const targetPrice = parseOptionalMoney(raw?.targetPrice)
+        ?? parseOptionalMoney(raw?.targetLodgingPrice)
+        ?? parseOptionalMoney(targetLodgingValue?.price)
+        ?? parseOptionalMoney(rollbackSnap?.targetPrice);
+      let nightTargets: Record<string, { own?: number; allowance?: number; total?: number }> | undefined;
+      let nightTargetsInvalid = false;
+      {
+        const probes: Array<{ value: unknown; signedDelta: boolean }> = [
+          { value: raw?.nightRefunds, signedDelta: false },
+          { value: raw?.nightTargets, signedDelta: false },
+          { value: raw?.nightRefundTargets, signedDelta: false },
+          { value: raw?.nightDeltas, signedDelta: true },
+          { value: rollbackSnap?.nightRefunds, signedDelta: false },
+          { value: rollbackSnap?.nightTargets, signedDelta: false },
+          { value: rollbackSnap?.nightDeltas, signedDelta: true },
+        ];
+        const found = probes.find((p) => p.value !== undefined);
+        if (found) {
+          const rawMap = found.value;
+          if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
+            nightTargetsInvalid = true;
+          } else {
+            const parsed: Record<string, { own?: number; allowance?: number; total?: number }> = {};
+            for (const [dk, val] of Object.entries(rawMap as Record<string, unknown>)) {
+              const key = typeof dk === 'string' ? dk.trim().slice(0, 16) : '';
+              if (!key) { nightTargetsInvalid = true; continue; }
+              const numFrom = (v: unknown, allowSigned: boolean): number | undefined | null => {
+                if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+                if (v < 0) return allowSigned ? Math.abs(v) : null;
+                return Math.round(v * 100) / 100;
+              };
+              if (typeof val === 'number') {
+                const total = numFrom(val, found.signedDelta);
+                if (total === undefined || total === null) { nightTargetsInvalid = true; continue; }
+                parsed[key] = { total };
+                continue;
+              }
+              if (!val || typeof val !== 'object' || Array.isArray(val)) { nightTargetsInvalid = true; continue; }
+              const o = val as Record<string, unknown>;
+              const ownRaw = o.own ?? o.ownBack ?? o.ownRefunded ?? o.ownDelta;
+              const allowRaw = o.allowance ?? o.allowBack ?? o.allowanceRefunded ?? o.allowanceDelta;
+              const totalRaw = o.total ?? o.refund ?? o.amount ?? o.totalRefund ?? o.delta;
+              const ownSigned = o.own === undefined && o.ownBack === undefined && o.ownRefunded === undefined && o.ownDelta !== undefined;
+              const allowSigned = o.allowance === undefined && o.allowBack === undefined && o.allowanceRefunded === undefined && o.allowanceDelta !== undefined;
+              const totalSigned = o.total === undefined && o.refund === undefined && o.amount === undefined && o.totalRefund === undefined && o.delta !== undefined;
+              const own = numFrom(ownRaw, ownSigned);
+              const allowance = numFrom(allowRaw, allowSigned);
+              const totalNum = numFrom(totalRaw, totalSigned || found.signedDelta);
+              if (own === null || allowance === null || totalNum === null) { nightTargetsInvalid = true; continue; }
+              if (own === undefined && allowance === undefined && totalNum === undefined) { nightTargetsInvalid = true; continue; }
+              parsed[key] = {
+                ...(own !== undefined ? { own } : {}),
+                ...(allowance !== undefined ? { allowance } : {}),
+                ...(totalNum !== undefined ? { total: totalNum } : {}),
+              };
+            }
+            if (Object.keys(parsed).length > 0) nightTargets = parsed;
+            else nightTargetsInvalid = true;
+          }
+        }
+      }
       const hasRefPendingProp = Boolean(raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'refPendingId') && raw.refPendingId !== undefined);
       let parsedRefPendingId: string | undefined;
       let refPendingIdInvalid = false;
@@ -1224,6 +1305,9 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
         ...(typeof raw?.stayKey === 'string' && raw.stayKey.trim() ? { stayKey: raw.stayKey.trim() } : {}),
         ...(Number.isFinite(changeVersionRaw) ? { changeVersion: changeVersionRaw } : {}),
         ...(nightDateKeys && nightDateKeys.length ? { nightDateKeys } : {}),
+        ...(targetPrice !== undefined ? { targetPrice } : {}),
+        ...(nightTargets ? { nightTargets } : {}),
+        ...(nightTargetsInvalid ? { nightTargetsInvalid: true } : {}),
         ...(typeof raw?.itemName === 'string' && raw.itemName ? { itemName: raw.itemName } : {}),
         ...(typeof raw?.rollbackRoomTypeId === 'string' && raw.rollbackRoomTypeId ? { rollbackRoomTypeId: raw.rollbackRoomTypeId } : {}),
         ...(paymentRefs && paymentRefs.length ? { paymentRefs } : {}),

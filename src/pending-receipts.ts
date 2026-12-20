@@ -19,6 +19,8 @@ export interface PendingReceiptNightShare {
   allowBack?: number;
   ownRefunded?: number;
   allowanceRefunded?: number;
+  totalRefunded?: number;
+  totalPaid?: number;
 }
 
 export interface TerminalReceiptRecord {
@@ -35,6 +37,8 @@ export interface TerminalReceiptRecord {
   allowancePaid?: number;
   ownBack?: number;
   allowBack?: number;
+  /** 单 37 返修：回执总分（= ownBack + allowBack，自洽校验用）。 */
+  totalRefund?: number;
   reason?: string;
   settledAtMs: number;
   archived?: boolean;
@@ -85,7 +89,7 @@ function normNightShares(raw: unknown): Record<string, PendingReceiptNightShare>
       return Number.isFinite(n) ? Math.round(n * 100) / 100 : undefined;
     };
     const rec: PendingReceiptNightShare = {};
-    for (const k of ['ownPaid', 'allowancePaid', 'ownBack', 'allowBack', 'ownRefunded', 'allowanceRefunded'] as const) {
+    for (const k of ['ownPaid', 'allowancePaid', 'ownBack', 'allowBack', 'ownRefunded', 'allowanceRefunded', 'totalRefunded', 'totalPaid'] as const) {
       const n = pick(k);
       if (n !== undefined) rec[k] = n;
     }
@@ -124,6 +128,7 @@ export function normPendingReceiptRecords(raw: unknown): Record<string, Terminal
       ...(num('allowancePaid') !== undefined ? { allowancePaid: num('allowancePaid') } : {}),
       ...(num('ownBack') !== undefined ? { ownBack: num('ownBack') } : {}),
       ...(num('allowBack') !== undefined ? { allowBack: num('allowBack') } : {}),
+      ...(num('totalRefund') !== undefined ? { totalRefund: num('totalRefund') } : {}),
       ...(typeof val.reason === 'string' && val.reason ? { reason: val.reason.slice(0, 120) } : {}),
       ...(typeof val.rollbackRoomTypeId === 'string' && val.rollbackRoomTypeId
         ? { rollbackRoomTypeId: val.rollbackRoomTypeId.slice(0, 64) }
