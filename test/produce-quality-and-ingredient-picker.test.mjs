@@ -1251,7 +1251,7 @@ test('S1 行商清仓低品质优先：臻品排在前面也先 6 折卖普通�
   assert.equal(left.quality, 'exquisite', '应卖掉低品普通批次，臻品保留');
   assert.equal(left.qualityLabel, '臻品');
   assert.equal(s.pantry.some((p) => p.quality === 'common'), false, '普通批次应已卖出');
-  const panel = readFileSync(new URL('../web/panel-3.6.0.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.6.1.js', import.meta.url), 'utf8');
   assert.ok(panel.includes('npcQualityOrder'), '行商清仓下拉应按品质低品优先排序');
 });
 
@@ -1522,7 +1522,7 @@ test('B9 老档无品质 + 显式 good 并存：选老档批次上架扣老档�
       env.cleanup();
     }
   }
-  const panel = readFileSync(new URL('../web/panel-3.6.0.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.6.1.js', import.meta.url), 'utf8');
   assert.equal(panel.includes("quality: p.quality || 'good'"), false, '面板不得把老档无品质行伪造为 good');
   assert.ok(panel.includes("quality: p.quality || ''"), '面板老档行应传空品质由服务端兜底');
 });

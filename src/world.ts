@@ -5860,7 +5860,7 @@ export class LifeWorld implements World {
       attempt,
       deferredRender: () => {
         const at = this.now();
-        if (!this.cfg.dlcCompanionEnabled || generation !== this.stateGeneration || this.stateCleared
+        if (!this.cfg.dlcCompanionEnabled || this.cfg.notify === 'off' || generation !== this.stateGeneration || this.stateCleared
           || this.state.nagged['hobby:intro'] || tried() || isAsleep(this.state, at) || isBusy(this.state, at)) return null;
         const names = HOBBY_IDS.map((id) => `${HOBBY_LABEL[id]}(${id})`).join('、');
         const slots = weeklyVenueSchedule(hobbyWeekKey(at.getTime()), this.town.name).slots

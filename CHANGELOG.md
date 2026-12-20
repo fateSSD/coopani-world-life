@@ -1,5 +1,12 @@
 # 变更记录
 
+## [3.6.1] - 2026-12-20
+
+### 新增与修复
+- **旅行洗浴票据启动洗澡读条（Item 131）**：`applySpend` 的 `amount=0 + act` 启动票据白名单从仅 `nap` 扩到 `nap|wash`；`wash` 走 `applyAct(state, 'wash', now, ctx)` 起 30 分钟洗澡活动条并沿用原精力 +6 与缓慢回精，拒绝文案按「小憩一会 / 洗澡」区分；住店态洗浴票清掉瞬态 `atSpot/onWay` 再入 `applyAct`，防 `journey-public` 未刷新时误触 `SPOT_BLOCKED_ACTS`。
+- **二期大 DLC 默认开启与一次性爱好引导（Item 134）**：`LIFE_DEFAULTS().dlcCompanionEnabled` 由 false 改 true（配置 JSDoc 与 `dlc-companion.ts` 注释同步）；新增 `maybePushHobbyIntro` 仅在醒着空闲、尚未试过任一爱好/赛事且未发过 `hobby:intro` 时发一条 `life.hobby_venues` debounce 引导（6 大爱好 + 本周本城场次 + `life_hobby_act` 入口），`deferredRender` 重算开关/代次/清档/已试/睡眠/忙碌与 `notify === 'off'`，`market` attempt 幂等、发过即 `nagged`，关开 DLC 重开时同入口补发；`tick` 与开关切回路径都挂接。
+- **兼容与预算**：`ENV_PROMPT.md` 零改动（仍 3,004 字符 <= 3,010），`describe.json` 零新增工具；面板 `web/panel-3.6.0.js` 升为 `web/panel-3.6.1.js`，package.json 版本 / `webUiClient` / 中英描述与全部测试引用同步。
+
 ## [3.5.1] - 2026-12-20
 
 ### 修复与兼容

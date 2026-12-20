@@ -166,7 +166,10 @@ test('§5-4 ENV_PROMPT.md 字符数守门 + tools() 预算未增加', async () =
   try {
     const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
     const tools = w.tools();
-    assert.equal(tools.length, 15, `默认工具数应仍为 15（<=18），实际 ${tools.length}`);
+    assert.equal(tools.length, 20, `默认工具数应为 20（二期默认开启，<=20），实际 ${tools.length}`);
+    const coreW = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false }, dataDir: dir, botName: '大肥鱼' });
+    assert.equal(coreW.tools().length, 15, '显式关闭二期时核心工具仍为 15');
+    await coreW.stop();
     await w.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

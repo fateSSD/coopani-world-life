@@ -151,7 +151,7 @@ export interface LifeConfigSection extends WorldSection {
   workshopCatalogUrl: string;
   /** 一期庄园扩展开关（农牧/厨艺/鱼的小店）；关闭时触发 frozen_at 逻辑时钟冬眠。 */
   dlcEstateEnabled: boolean;
-  /** 二期大 DLC（伴居・寻味・本色）可选开关；默认 false，关闭保留存档不扣费不推事件。 */
+  /** 二期大 DLC（伴居・寻味・本色）可选开关；默认 true，关闭保留存档不扣费不推事件。 */
   dlcCompanionEnabled: boolean;
   /** 单 39：每日文章创作配额（0 = 关闭，默认 2；管 life_hobby_act(write_artifact) 落盘 .md）。 */
   dailyArticleQuota: number;
