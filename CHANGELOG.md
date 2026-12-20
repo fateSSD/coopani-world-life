@@ -1,5 +1,15 @@
 # 变更记录
 
+## [3.5.0] - 2026-12-20
+
+### 新增与优化
+- **二期大 DLC「伴居・寻味・本色」四单（单 36–39，官方可选开关 dlcCompanionEnabled 默认关闭）**：关闭态核心 15/18/21 工具与既有提示/预算零退让、静态 ENV_PROMPT.md 零泄露二期工具；开启态新增 5 个二期工具（life_pet_manage、life_artifact_read、life_journey_unpack、life_style_note、life_hobby_act），开启 20/23/26 工具与 describe.json 1:1，二期 5 工具净荷 4,082 chars / 1,289 tok。
+- **模块一・居家宠物与作品底座（单 36）**：4 品种最多 2 只、仅 ownCash、零死亡零弃养、按趟持久化 7 天封顶托管（clockStale 不误退、关开 DLC 不追扣、在途禁居家互动）、home_room_extra 只读卡片；{dataDir}/artifacts/ 文本作品防穿越读写与面板阅读/失败重试。
+- **退差契约与先存后归档（单 36）**：pendingPayments 逐夜整型分摊与父记录共享上限、paymentRefs 强绑定与非法整票拒绝、跨夜 allowBack 份额、独立持久判重键抗 120 条裁切、先 store.save() 成功再写回执/归档、账本追加幂等（仅忽略服务端 ts）与安全回滚诚实记录、refundBinding 绑定原分配防误记。
+- **模块二・房型、逐夜台账与睡眠仲裁（单 37）**：四档房型结构化系数、逐夜已付 stayNights 防重扣与统一 life-pending 渠道、pendingReceiptRecords 同次存盘与断点补写回执、stayKey+changeVersion 回滚与 compKey 串行补偿、在途离店/跨零点待结夜/待发补款票恢复与按原 tripId 归属、多趟归途队列与单写者 ACK 去重、P1(14h 固定起点)>P2>P3 三级只读睡眠仲裁接卧室加成。
+- **模块三・动态风格画像（单 38）**：四维独立 EMA（outfit/living/taste/travel，[0.75,1.35]）与跨源事件幂等、冷启动严格 []、版本化初始种子单次生效与清除、life-public.json 单写合并 styleTags/sleepSlice/ACK、关闭清 styleTags: [] 保内档、真实手信候选软权重、最终生图提示词 fallback 软参考与显式覆盖/赠礼照零鞋履。
+- **模块四・6 大爱好、每日配额与双周雅集（单 39）**：顶层 busyLease 拦截与原子场次扣费/完工幂等、6 大爱好按已结周幂等衰减（保底 20）、每日文章/生图配额预占/失败释放/跨零点安全、sha256 确定性周公告与同表实扣、14 天四赛道双周雅集（稳定参赛主体、交稿冻结、原子发奖入 unpackQueue、合并通知、满柜留存、存盘失败重放）、life_hobby_act 六动作严格判别联合，面板「成长 → 🎨 爱好与赛事」正式只读卡片与配额设置。
+
 ## [3.4.2] - 2026-12-19
 
 ### 新增与优化
