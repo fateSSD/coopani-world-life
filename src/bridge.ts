@@ -138,6 +138,8 @@ export interface JourneyView {
   lodgingRoomTypeId?: string;
   /** 单 37：Journey 侧多趟离线归途队列（只读原始数组，由 Life 侧归一化消费）。 */
   pendingReturnBundles?: unknown[];
+  /** 单 38：Journey 计划路线快照（含用户排布景点，供 Life 侧 style event 幂等消费）。 */
+  plannedRoute?: { toCity?: string; toCityId?: string; days?: number; transportMode?: string; userSpots?: string[] } | null;
 }
 
 /**
@@ -189,6 +191,7 @@ const EMPTY_JOURNEY: JourneyView = {
   travelSleepSlice: null,
   lodgingRoomTypeId: '',
   pendingReturnBundles: [],
+  plannedRoute: null,
 };
 
 /**
@@ -379,6 +382,27 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     ? raw.lodgingRoomTypeId.trim().slice(0, 64)
     : (typeof raw.roomTypeId === 'string' && raw.roomTypeId.trim() ? raw.roomTypeId.trim().slice(0, 64) : '');
   const pendingReturnBundles = Array.isArray(raw.pendingReturnBundles) ? raw.pendingReturnBundles : [];
+  const plannedRoute = (() => {
+    const pr = raw.plannedRoute;
+    if (!pr || typeof pr !== 'object' || Array.isArray(pr)) return null;
+    const userSpots = Array.isArray(pr.userSpots)
+      ? [...new Set(pr.userSpots
+          .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+          .map((x: string) => x.trim().slice(0, 60)))].slice(0, 12)
+      : [];
+    const toCity = typeof pr.toCity === 'string' && pr.toCity.trim() ? pr.toCity.trim().slice(0, 40) : undefined;
+    const toCityId = typeof pr.toCityId === 'string' && pr.toCityId.trim() ? pr.toCityId.trim().slice(0, 64) : undefined;
+    const days = Number.isFinite(Number(pr.days)) ? Math.max(1, Math.min(14, Math.floor(Number(pr.days)))) : undefined;
+    const transportMode = typeof pr.transportMode === 'string' && pr.transportMode.trim() ? pr.transportMode.trim().slice(0, 40) : undefined;
+    if (!toCity && !toCityId && !userSpots.length) return null;
+    return {
+      ...(toCity ? { toCity } : {}),
+      ...(toCityId ? { toCityId } : {}),
+      ...(days !== undefined ? { days } : {}),
+      ...(transportMode ? { transportMode } : {}),
+      ...(userSpots.length ? { userSpots } : {}),
+    };
+  })();
 
   return {
     installed: true, readState: 'ok', phase, cityId, cityName, cityTz, worldNow, speed, toName, staleSec,
@@ -417,6 +441,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     travelSleepSlice,
     lodgingRoomTypeId,
     pendingReturnBundles,
+    plannedRoute,
   };
 }
 

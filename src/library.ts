@@ -589,6 +589,17 @@ export class ImageLibrary {
     return raw;
   }
 
+  /** 单 38：剔除任意软参考文本中的鞋履词（供赠礼照 / excludeShoes 严格剥离）。 */
+  stripShoeWords(text?: string | null): string {
+    const raw = String(text ?? '').trim();
+    if (!raw) return '';
+    return raw
+      .replace(/(?:配|与|搭|穿)?[^，、＋；;.\s]*(?:皮鞋|跑鞋|慢跑鞋|运动鞋|板鞋|拖鞋|凉鞋|乐福鞋|短靴|长靴|皮靴|雨靴|靴|鞋|shoes?|boots?|sneakers?|loafers?|slippers?|footwear)/gi, '')
+      .replace(/[，、＋；;.\s]{2,}/g, (m) => m[0] ?? ' ')
+      .replace(/^[，、＋；;.\s]+|[，、＋；;.\s]+$/g, '')
+      .trim();
+  }
+
   composeVisualPrompt(act: {
     label: string;
     castOn?: boolean;

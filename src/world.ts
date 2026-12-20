@@ -137,6 +137,16 @@ import {
   normalizeReturnBundles, ingestJourneyReturnBundles, unpackJourneyItem,
   type JourneyUnpackAction,
 } from './journey-unpack.ts';
+import { rankSpecialtiesByStyle } from './city-specialties.ts';
+import {
+  STYLE_AXES, STYLE_AXIS_LABEL, STYLE_AXIS_TAGS, STYLE_TAG_LABEL,
+  STYLE_EMA_ALPHA, STYLE_WEIGHT_MIN, STYLE_WEIGHT_MAX, STYLE_LEAD_MIN_WEIGHT, STYLE_SEED_BIAS,
+  deriveStyleTags, deriveStyleAxisLeading, recordStyleBehavior, setStyleSeed, setStyleNote,
+  styleProfileView, styleEventIdOfOutfit, styleEventIdOfDecor, styleEventIdOfMeal, styleEventIdOfJourneySpot,
+  inferOutfitStyleTag, inferTasteStyleTag, inferLivingStyleTag, inferTravelStyleTag,
+  styleSoftOutfitHint, styleSoftLivingHint,
+  type StyleAxis, type StyleBehaviorInput,
+} from './style-profile.ts';
 import {
   appendLedgerV2, appendLedgerV2Strict, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange,
   appendWhaleLedger, readWhaleLedger, summarizeWhaleLedger,
@@ -3980,6 +3990,7 @@ export class LifeWorld implements World {
     if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
       await this.syncJourneyReturnBundles(now);
     }
+    if (this.cfg.dlcCompanionEnabled && this.syncStyleProfileFromJourney(now)) this.stateSaveDirty = true;
     this.tickOfflineConsignmentNpc(now);
     const weatherCfgKey = this.weatherCfgKey();
     if (this.lastWeatherCfgKey !== null && weatherCfgKey !== this.lastWeatherCfgKey) {
@@ -5239,6 +5250,7 @@ export class LifeWorld implements World {
     if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
       await this.syncJourneyReturnBundles(now);
     }
+    if (this.cfg.dlcCompanionEnabled && this.syncStyleProfileFromJourney(now)) this.stateSaveDirty = true;
     this.tickOfflineConsignmentNpc(now);
     const preWsCat = this.getWorkshopCatalog();
     const preUpdatedMsTool = Date.parse(this.state.updatedAt);
@@ -5344,6 +5356,184 @@ export class LifeWorld implements World {
    */
   private recentSettled: { id: string; status: 'applied' | 'rejected' }[] = [];
 
+  /* ---------------- 单 38：风格画像（四维 EMA / 种子 / 软提示词 / 广播） ---------------- */
+
+  /** 当前对内外可见的 styleTags：关闭二期 DLC 时严格返回 []（内部画像仍保留）。 */
+  private currentStyleTags(): string[] {
+    if (!this.cfg.dlcCompanionEnabled) return [];
+    return deriveStyleTags(this.state.dlcCompanion?.styleProfile ?? null);
+  }
+
+  private styleProfileSummary(): Record<string, unknown> {
+    const view = styleProfileView(this.state.dlcCompanion?.styleProfile ?? null);
+    return {
+      ...view,
+      enabled: Boolean(this.cfg.dlcCompanionEnabled),
+      constants: {
+        alpha: STYLE_EMA_ALPHA,
+        min: STYLE_WEIGHT_MIN,
+        max: STYLE_WEIGHT_MAX,
+        leadMinWeight: STYLE_LEAD_MIN_WEIGHT,
+        seedBias: STYLE_SEED_BIAS,
+      },
+    };
+  }
+
+  private pushStyleShift(now: Date, axis: StyleAxis, previous: string | null, next: string | null): void {
+    if (previous === next) return;
+    const month = (herLocalMoment(this.journey, now).dateKey || localDateKey(now)).slice(0, 7);
+    const axisLabel = STYLE_AXIS_LABEL[axis] ?? axis;
+    const text = next
+      ? `最近${axisLabel}风格更偏向「${STYLE_TAG_LABEL[next] ?? next}」了。`
+      : `${axisLabel}风格回到中性了。`;
+    void this.push('life.style_shift', text, 'piggyback', { senderKey: `style-shift:${month}:${axis}` });
+  }
+
+  private recordStyleInWorld(input: StyleBehaviorInput, now: Date): boolean {
+    if (!this.cfg.dlcCompanionEnabled || this.stateCleared) return false;
+    const res = recordStyleBehavior(this.state, input);
+    if (!res.ok || !res.applied) return false;
+    this.stateSaveDirty = true;
+    if (res.leadingChanged && res.axis) {
+      this.pushStyleShift(now, res.axis, res.previousLeading ?? null, res.leading ?? null);
+    }
+    return true;
+  }
+
+  /** 每当真实手信候选排序/赠礼选择前使用；空标签返回原顺序（与旧版逐项一致）。 */
+  private styleRankSpecialties<T extends { name?: string; city?: string; stallCategory?: string | null; catalogId?: string }>(items: readonly T[]): T[] {
+    return rankSpecialtiesByStyle(items, this.currentStyleTags());
+  }
+
+  private recordDecorStyle(
+    item: { id: string; name: string; effectText?: string; city?: string },
+    slotKey: string,
+    now: Date,
+  ): void {
+    if (!this.cfg.dlcCompanionEnabled) return;
+    const tag = inferLivingStyleTag(`${item.id} ${item.name} ${item.effectText ?? ''}`);
+    if (!tag) return;
+    this.recordStyleInWorld({
+      eventId: styleEventIdOfDecor(slotKey, item.id, now.getTime()),
+      axis: 'living',
+      tag,
+    }, now);
+  }
+
+  private recordMealStyle(now: Date, dishName: string, sourceKey: string): void {
+    if (!this.cfg.dlcCompanionEnabled) return;
+    const dish = String(dishName ?? '').trim();
+    if (!dish) return;
+    const tag = inferTasteStyleTag(dish);
+    if (!tag) return;
+    const mealInstanceId = `${now.getTime().toString(36)}-${sourceKey}-${Math.random().toString(36).slice(2, 8)}`;
+    this.recordStyleInWorld({
+      eventId: styleEventIdOfMeal(mealInstanceId),
+      axis: 'taste',
+      tag,
+    }, now);
+  }
+
+  private applyStyleSeedInWorld(axisRaw: unknown, seedRaw: unknown, now: Date): {
+    ok: boolean; changed?: boolean; errorCode?: string; reason?: string; axis?: StyleAxis; seed?: string | null; seedAppliedVersion?: number; tags?: string[];
+  } {
+    if (!this.cfg.dlcCompanionEnabled) {
+      return { ok: false, errorCode: 'DLC_DISABLED', reason: '二期扩展未开启，无法调整风格种子。' };
+    }
+    const res = setStyleSeed(this.state, axisRaw, seedRaw, now.getTime());
+    if (!res.ok) return res;
+    if (res.changed) {
+      this.stateSaveDirty = true;
+      if (res.leadingChanged && res.axis) {
+        this.pushStyleShift(now, res.axis, res.previousLeading ?? null, res.leading ?? null);
+      }
+    }
+    return res;
+  }
+
+  private applyStyleNoteInWorld(noteRaw: unknown, now: Date): { ok: boolean; changed?: boolean; errorCode?: string; reason?: string; note?: string } {
+    if (!this.cfg.dlcCompanionEnabled) {
+      return { ok: false, errorCode: 'DLC_DISABLED', reason: '二期扩展未开启，无法更新偏好手记。' };
+    }
+    const res = setStyleNote(this.state, noteRaw, now.getTime());
+    if (res.ok && res.changed) this.stateSaveDirty = true;
+    return res;
+  }
+
+  /**
+   * 轮询 `journey-public.json`（含单 37 归途包）消费跨仓景点事件：
+   * 同一 tripId + 景点/场景标签的 eventId 幂等，同一快照反复轮询绝不重复累加。
+   */
+  private syncStyleProfileFromJourney(now: Date): boolean {
+    if (!this.cfg.dlcCompanionEnabled || this.stateCleared) return false;
+    const j = this.journey;
+    if (!j) return false;
+    let changed = false;
+    const emit = (eventId: string, tag: string | null) => {
+      if (!tag || !eventId) return;
+      if (this.recordStyleInWorld({ eventId, axis: 'travel', tag }, now)) changed = true;
+    };
+    const tripId = j.tripId || (j.phase === 'home' ? j.lastTripId : '');
+    if (tripId && j.atSpot?.name) {
+      const spotName = j.atSpot.name.trim().slice(0, 60);
+      const tag = inferTravelStyleTag(spotName);
+      if (spotName) emit(styleEventIdOfJourneySpot(tripId, spotName), tag);
+    }
+    if (j.plannedRoute?.userSpots?.length) {
+      const planTripKey = j.tripId || j.plannedRoute.toCityId || j.lastTripId || 'planned';
+      for (const spotRaw of j.plannedRoute.userSpots) {
+        const spot = String(spotRaw ?? '').trim().slice(0, 60);
+        if (!spot) continue;
+        const tag = inferTravelStyleTag(spot);
+        if (tag) emit(styleEventIdOfJourneySpot(planTripKey, spot), tag);
+      }
+    }
+    const bundles = Array.isArray(j.pendingReturnBundles) ? j.pendingReturnBundles : [];
+    for (const rawBundle of bundles) {
+      if (!rawBundle || typeof rawBundle !== 'object' || Array.isArray(rawBundle)) continue;
+      const b = rawBundle as Record<string, unknown>;
+      const bTrip = typeof b.tripId === 'string' ? b.tripId.trim() : '';
+      if (!bTrip) continue;
+      const seenKeys = new Set<string>();
+      const consumeSpotKey = (keyRaw: unknown) => {
+        const key = String(keyRaw ?? '').trim().slice(0, 60);
+        if (!key || seenKeys.has(key)) return;
+        seenKeys.add(key);
+        const tag = inferTravelStyleTag(key);
+        if (tag) emit(styleEventIdOfJourneySpot(bTrip, key), tag);
+      };
+      if (Array.isArray(b.spots)) for (const s of b.spots) consumeSpotKey(s);
+      const photos = Array.isArray(b.photos) ? b.photos : [];
+      for (const rawPhoto of photos) {
+        if (!rawPhoto || typeof rawPhoto !== 'object' || Array.isArray(rawPhoto)) continue;
+        const photo = rawPhoto as Record<string, unknown>;
+        if (typeof photo.spot === 'string' && photo.spot.trim()) {
+          consumeSpotKey(photo.spot);
+          continue;
+        }
+        if (typeof photo.storyText === 'string' && photo.storyText.trim()) {
+          const seg = photo.storyText.split('·').slice(1).join('·').replace(/（[^）]*）\s*$/, '').trim();
+          if (seg) {
+            consumeSpotKey(seg);
+            continue;
+          }
+        }
+        if (Array.isArray(photo.sceneTags)) {
+          for (const t of photo.sceneTags) consumeSpotKey(t);
+        }
+      }
+    }
+    return changed;
+  }
+
+  /** 赠礼照 / excludeShoes 时对风格软参考再剥一次鞋履词，确保 moto_sleek 等绝不引入鞋靴词。 */
+  private sanitizeStyleSoftHint(text: string, excludeShoes: boolean): string {
+    const raw = String(text ?? '').trim();
+    if (!raw) return '';
+    if (!excludeShoes) return raw;
+    return this.library.stripShoeWords(raw);
+  }
+
   private broadcastLife(now: Date, opts?: { strict?: boolean }): void {
     const file = join(this.opts.dataDir, 'life-public.json');
     const tmp = `${file}.tmp-${process.pid}`;
@@ -5371,6 +5561,7 @@ export class LifeWorld implements World {
       writeFileSync(tmp, JSON.stringify({
         schema: 2,
         schemaVersion: 2,
+        styleTags: this.currentStyleTags(),
         asleepUntil: awake ? '' : until,
         sleepSessionId: this.state.sleepSessionId ?? '',
         homeNightDecayRelief: this.state.homeNightDecayRelief,
@@ -5717,14 +5908,27 @@ export class LifeWorld implements World {
     useLiveActivity?: boolean;
     policy?: CenterReferencePolicy | null;
     excludeShoes?: boolean;
+    /** 单 38：styleTags 仅在无显式穿搭/方向时作软参考；为空时完全不变。 */
+    styleTags?: readonly string[];
+    allowStyleSoft?: boolean;
+    sceneOutfitOverride?: string;
   }) {
-    const resolvedOutfit = this.resolveOutfitHint(now, {
+    const outfitRes = this.resolveOutfitHintWithSource(now, {
       explicitOutfit: opts.explicitOutfit,
       inTrip: this.inJourneyTrip(this.journey),
       subject: opts.scene.subject,
       externalDirection: this.hasExternalVenueDirection(opts.shotDirection),
       useLiveActivity: opts.useLiveActivity,
     });
+    const softAllowed = opts.allowStyleSoft !== false
+      && !String(opts.explicitOutfit ?? '').trim()
+      && !String(opts.shotDirection ?? '').trim()
+      && !String(opts.sceneOutfitOverride ?? '').trim()
+      && outfitRes.source !== 'manual';
+    const softOutfit = softAllowed
+      ? this.sanitizeStyleSoftHint(styleSoftOutfitHint(opts.styleTags ?? this.currentStyleTags()), Boolean(opts.excludeShoes))
+      : '';
+    const resolvedOutfit = outfitRes.hint;
     const resolvedSceneHint = this.resolveSceneHint(now, {
       explicitScene: opts.explicitScene,
       place: opts.scene.place || '',
@@ -5757,7 +5961,10 @@ export class LifeWorld implements World {
       props: resolvedPropsHint,
       ...(opts.excludeShoes ? { excludeShoes: true } : {}),
     };
-    const libraryHint = this.library.composeVisualPrompt({ ...visual, facialReference: refInfo.hasCharacterRef });
+    const baseLibraryHint = this.library.composeVisualPrompt({ ...visual, facialReference: refInfo.hasCharacterRef });
+    const libraryHint = softOutfit && opts.castOn
+      ? `${baseLibraryHint ? `${baseLibraryHint}；` : ''}风格软参考：${softOutfit}`
+      : baseLibraryHint;
     return { refInfo, libraryHint };
   }
 
@@ -5813,7 +6020,11 @@ export class LifeWorld implements World {
   private buildLifeSceneContext(
     now: Date,
     overrides?: Partial<LifeModuleSceneContext>,
-    ctxOpts?: { shotDirection?: string; sceneHint?: string; outfitHint?: string; useLiveActivity?: boolean; excludeShoes?: boolean },
+    ctxOpts?: {
+      shotDirection?: string; sceneHint?: string; outfitHint?: string; useLiveActivity?: boolean; excludeShoes?: boolean;
+      /** 单 38：styleTags 仅在无显式穿搭指令/方向时作软参考；为空时逐字不变。 */
+      styleTags?: readonly string[]; allowStyleSoft?: boolean;
+    },
   ): LifeModuleSceneContext {
     const hm = herLocalMoment(this.journey, now);
     const activeAct = this.activeActivityAt(now);
@@ -5904,18 +6115,38 @@ export class LifeWorld implements World {
       : (roomDecorNames.length
         ? roomDecorNames.join('、')
         : (targetRoomKey === 'living_room' ? '日常温馨居家陈设' : ''));
-    const resolvedOutfitHint = overrides?.outfit !== undefined
-      ? String(overrides.outfit).trim()
-      : this.resolveOutfitHint(now, {
+    const explicitOutfitInput = overrides?.outfit !== undefined || Boolean(ctxOpts?.outfitHint?.trim());
+    const directionText = String(ctxOpts?.shotDirection ?? '').trim();
+    const outfitResolved = overrides?.outfit !== undefined
+      ? { hint: String(overrides.outfit).trim(), source: 'manual' as const }
+      : this.resolveOutfitHintWithSource(now, {
           explicitOutfit: ctxOpts?.outfitHint,
           inTrip,
           subject,
           externalDirection,
           useLiveActivity: ctxOpts?.useLiveActivity,
         });
-    const outfitText = overrides?.outfit !== undefined
+    const styleTagsForPrompt = ctxOpts?.styleTags ?? this.currentStyleTags();
+    const softAllowed = ctxOpts?.allowStyleSoft !== false
+      && !explicitOutfitInput
+      && !directionText
+      && outfitResolved.source !== 'manual';
+    const softOutfit = softAllowed
+      ? this.sanitizeStyleSoftHint(styleSoftOutfitHint(styleTagsForPrompt), Boolean(ctxOpts?.excludeShoes))
+      : '';
+    const softLiving = (softAllowed && !isNonHome && overrides?.decor === undefined)
+      ? this.sanitizeStyleSoftHint(styleSoftLivingHint(styleTagsForPrompt), false)
+      : '';
+    const baseOutfitText = overrides?.outfit !== undefined
       ? (ctxOpts?.excludeShoes ? this.library.formatOutfitText(String(overrides.outfit).trim(), { excludeShoes: true }) : String(overrides.outfit).trim())
-      : this.library.formatOutfitText(resolvedOutfitHint, ctxOpts?.excludeShoes ? { excludeShoes: true } : undefined);
+      : this.library.formatOutfitText(outfitResolved.hint, ctxOpts?.excludeShoes ? { excludeShoes: true } : undefined);
+    const outfitText = softOutfit
+      ? (baseOutfitText ? `${baseOutfitText}（风格软参考：${softOutfit}）` : softOutfit)
+      : baseOutfitText;
+    const baseDecor = overrides?.decor !== undefined ? String(overrides.decor).trim() : defaultDecor;
+    const decorText = softLiving
+      ? (baseDecor ? `${baseDecor}（风格软参考：${softLiving}）` : `风格软参考：${softLiving}`)
+      : baseDecor;
 
     return {
       city,
@@ -5929,7 +6160,7 @@ export class LifeWorld implements World {
       subject,
       outfit: outfitText,
       room: overrides?.room !== undefined ? String(overrides.room).trim() : defaultRoom,
-      decor: overrides?.decor !== undefined ? String(overrides.decor).trim() : defaultDecor,
+      decor: decorText,
     };
   }
 
@@ -6243,7 +6474,7 @@ export class LifeWorld implements World {
       seen.add(key);
       out.push(x);
     }
-    return out;
+    return this.styleRankSpecialties(out);
   }
 
   /** 单 22：归途自动赠礼合照（同步占锁+占键落盘，随后异步生图；单趟最多自动 1 张）。 */
@@ -6563,6 +6794,8 @@ export class LifeWorld implements World {
               sceneHint: opts.scene,
               outfitHint: opts.outfit,
               excludeShoes: opts.excludeShoes,
+              styleTags: this.currentStyleTags(),
+              allowStyleSoft: !opts.sceneSnapshot && !opts.overridePrompt,
             }));
     const seed = opts.moduleSeed?.trim() || `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
     const castOn = this.decideCast(seed, opts.cast);
@@ -6591,6 +6824,9 @@ export class LifeWorld implements World {
       useLiveActivity: !opts.sceneSnapshot && !opts.overridePrompt,
       policy: centerPolicy,
       excludeShoes: Boolean(opts.excludeShoes),
+      styleTags: this.currentStyleTags(),
+      allowStyleSoft: !opts.sceneSnapshot && !opts.overridePrompt,
+      sceneOutfitOverride: opts.sceneOverrides?.outfit !== undefined ? String(opts.sceneOverrides.outfit) : undefined,
     });
     const compiled = centerMode
       ? null
@@ -6859,12 +7095,21 @@ export class LifeWorld implements World {
     }
     if (opts.outfit?.trim() && !opts.sceneSnapshot && !opts.overridePrompt) {
       const cleanHint = opts.outfit.trim();
+      const outfitDateKey = herLocalMoment(this.journey, now).dateKey;
       this.state.currentOutfit = {
         hint: cleanHint,
         text: this.library.formatOutfitText(cleanHint),
-        dateKey: herLocalMoment(this.journey, now).dateKey,
+        dateKey: outfitDateKey,
         updatedAt: now.toISOString(),
       };
+      const outfitTag = inferOutfitStyleTag(cleanHint);
+      if (outfitTag) {
+        this.recordStyleInWorld({
+          eventId: styleEventIdOfOutfit(outfitDateKey, cleanHint),
+          axis: 'outfit',
+          tag: outfitTag,
+        }, now);
+      }
       this.saveDeliveredState();
     }
 
@@ -9051,6 +9296,7 @@ export class LifeWorld implements World {
       this.toolPetManage(),
       this.toolArtifactRead(),
       this.toolJourneyUnpack(),
+      this.toolStyleNote(),
     ];
     const activeList = this.cfg.dlcCompanionEnabled
       ? list
@@ -9158,7 +9404,7 @@ export class LifeWorld implements World {
           lines.push(`本城常驻街坊：${localNeighbors.map((n) => `${n.name}（${n.street} · ${n.blurb}）`).join('；')}。`);
           const gifts = [
             ...(this.state.cookedDishes ?? []).filter((d) => d.qty > 0).map((d) => `${d.name}×${d.qty}`),
-            ...(this.state.specialties ?? []).filter((sp) => sp.charges > 0).map((sp) => `${sp.name}×${sp.charges}`),
+            ...this.styleRankSpecialties((this.state.specialties ?? []).filter((sp) => sp.charges > 0)).map((sp) => `${sp.name}×${sp.charges}`),
             ...this.state.pantry.filter((p) => p.qty > 0).map((p) => `${p.name}×${p.qty}`),
           ].slice(0, 10);
           lines.push(gifts.length ? `手头可带上门的伴手礼：${gifts.join('、')}。` : '手头暂无可带伴手礼，直接空手去串门也没问题。');
@@ -9403,6 +9649,9 @@ export class LifeWorld implements World {
         if (r.advanced && r.advanced.hours > 0) {
           await this.settleAdvanceEffects(r.advanced, now, generation);
           if (generation !== this.stateGeneration) return { text: '生活档案刚刚被清理，这次动作的旧结算已取消，请重新操作。' };
+        }
+        if (r.started && ['eat', 'feast', 'cook', 'supper', 'tea', 'cafe'].includes(kindId)) {
+          this.recordMealStyle(now, r.dish || ACTS[kindId]?.props || ACTS[kindId]?.label || kindId, `act-${kindId}`);
         }
         if (this.state.activity?.kind === 'act' && this.state.activity.minutes > 0) {
           const buffs = this.currentTownBuffs();
@@ -10114,6 +10363,7 @@ export class LifeWorld implements World {
               purpose: 'home_decor',
             });
           }
+          if (br.item && br.placed) this.recordDecorStyle(br.item, `${br.item.room}.${br.item.slot}`, now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           return {
@@ -10124,6 +10374,7 @@ export class LifeWorld implements World {
           const wsCat = this.getWorkshopCatalog();
           const pr = applyPlaceHomeItem(this.state, itemQ, now, wsCat.furniture, this.isStrictlyAtHome(this.journey));
           if (!pr.ok) return { text: pr.reason ?? '没摆上这件家具。' };
+          this.recordDecorStyle(pr.item!, `${pr.item!.room}.${pr.item!.slot}`, now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           return { text: `已将「${pr.item!.name}」摆进${HOME_ROOM_LABEL[pr.item!.room]}的${HOME_SLOT_LABEL[pr.item!.slot]}槽位，生效加成：${pr.item!.effectText}。` };
@@ -16940,6 +17191,7 @@ export class LifeWorld implements World {
           });
           if (!r.ok) return { text: r.reason ?? '这次没做成这道菜。' };
           if (generation !== this.stateGeneration) return cleared();
+          this.recordMealStyle(now, r.recipe?.name ?? '', `cook-${mode}`);
           if (r.paid > 0) {
             appendLedger(this.opts.dataDir, {
               id: `cook-store-${now.getTime().toString(36)}`,
@@ -16977,6 +17229,7 @@ export class LifeWorld implements World {
           });
           if (!r.ok) return { text: r.reason ?? '没热成成品菜。' };
           if (generation !== this.stateGeneration) return cleared();
+          this.recordMealStyle(now, r.dishName ?? '', 'eat_dish');
           this.saveDeliveredState();
           this.broadcastLife(now);
           return {
@@ -18309,6 +18562,92 @@ export class LifeWorld implements World {
     };
   }
 
+  private toolStyleNote(): ToolDef {
+    return {
+      name: 'life_style_note',
+      description: '查看或调整风格画像（inspect 看四维权重/标签/种子；set_note 设种子或偏好手记，种子须属该维，空串清除）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['inspect', 'set_note'], description: '操作类型' },
+          axis: { type: 'string', enum: ['outfit', 'living', 'taste', 'travel'], description: '维度（set_note 指定）' },
+          seed: { type: 'string', description: '初始种子标签（须属该维；空串清除）' },
+          note: { type: 'string', description: '可选偏好手记（空串清除）' },
+        },
+      },
+      tags: ['write'],
+      optionalDlc: 'companion_phase2',
+      handler: async (args: any) => {
+        const now = this.now();
+        await this.settleBeforeTool(now);
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { ok: false, errorCode: 'DLC_DISABLED', text: '二期扩展未开启，无法查看或调整风格画像。' };
+        }
+        const action = String(args?.action ?? 'inspect').trim();
+        const view = () => this.styleProfileSummary();
+        const formatProfileText = () => {
+          const v = view() as any;
+          const tagsText = Array.isArray(v.tags) && v.tags.length ? v.tags.join('、') : '（暂无，冷启动为空）';
+          const axisLines = STYLE_AXES.map((axis) => {
+            const eff = v.effectiveWeights?.[axis] ?? {};
+            const seed = v.seeds?.[axis];
+            const lead = v.leading?.[axis];
+            const weightsTxt = STYLE_AXIS_TAGS[axis].map((tag) => `${tag}:${eff[tag]}`).join(' ');
+            return `- ${axis}（${STYLE_AXIS_LABEL[axis]}）${lead ? `领先 ${lead}` : '无领先'}${seed ? `｜种子 ${seed}` : ''}｜样本 ${v.axisSampleCount?.[axis] ?? 0}｜${weightsTxt}`;
+          });
+          return `风格标签：${tagsText}（总样本 ${v.sampleCount}，种子版本 ${v.seedAppliedVersion}${v.note ? `，手记：${v.note}` : ''}）\n${axisLines.join('\n')}\n说明：四维独立 EMA（alpha=${STYLE_EMA_ALPHA}），权重钳制 [${STYLE_WEIGHT_MIN}, ${STYLE_WEIGHT_MAX}]；每维存在真实行为或有效种子且领先≥${STYLE_LEAD_MIN_WEIGHT} 才输出 1 个短标签，冷启动无种子严格为空；种子偏置 +${STYLE_SEED_BIAS} 一次性生效、重载不叠加，清除即撤销。`;
+        };
+        if (action === 'inspect') {
+          return { ok: true, action: 'inspect', text: formatProfileText(), profile: view(), tags: this.currentStyleTags() };
+        }
+        if (action === 'set_note') {
+          const hasSeedInput = args?.seed !== undefined;
+          const hasNoteInput = args?.note !== undefined;
+          if (!hasSeedInput && !hasNoteInput) {
+            return { ok: false, errorCode: 'NOTHING_TO_UPDATE', text: 'set_note 需要提供种子（axis + seed，空串清除）或偏好手记 note。', profile: view(), tags: this.currentStyleTags() };
+          }
+          const changes: string[] = [];
+          if (hasSeedInput) {
+            const axisText = typeof args?.axis === 'string' ? args.axis.trim() : '';
+            if (!STYLE_AXES.includes(axisText as StyleAxis)) {
+              return { ok: false, errorCode: 'INVALID_AXIS', text: `请指定合法维度 axis：${STYLE_AXES.join(' / ')}。`, profile: view(), tags: this.currentStyleTags() };
+            }
+            const seedText = args?.seed === null ? '' : String(args.seed).trim();
+            const seedRes = this.applyStyleSeedInWorld(axisText, seedText, now);
+            if (!seedRes.ok) {
+              return { ok: false, errorCode: seedRes.errorCode || 'INVALID_SEED', text: seedRes.reason || '种子设置失败。', profile: view(), tags: this.currentStyleTags() };
+            }
+            changes.push(seedRes.changed
+              ? (seedText ? `已为 ${axisText} 设置初始种子「${seedText}」` : `已清除 ${axisText} 的初始种子`)
+              : `${axisText} 种子未变化`);
+          }
+          if (hasNoteInput) {
+            const noteRes = this.applyStyleNoteInWorld(args?.note, now);
+            if (!noteRes.ok) {
+              return { ok: false, errorCode: noteRes.errorCode || 'INVALID_NOTE', text: noteRes.reason || '手记更新失败。', profile: view(), tags: this.currentStyleTags() };
+            }
+            changes.push(noteRes.changed ? '已更新偏好手记' : '偏好手记未变化');
+          }
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          const viewNow = view();
+          return {
+            ok: true,
+            action: 'set_note',
+            changed: changes.some((line) => !line.includes('未变化')),
+            seedAppliedVersion: viewNow.seedAppliedVersion,
+            text: `${changes.join('；')}。\n${formatProfileText()}`,
+            profile: viewNow,
+            tags: this.currentStyleTags(),
+          };
+        }
+        return { ok: false, errorCode: 'UNKNOWN_ACTION', text: `不支持的操作「${action}」，可用 inspect / set_note。`, profile: view(), tags: this.currentStyleTags() };
+      },
+    };
+  }
+
   private pushPetRealtime(petId: string, text: string, now: Date): void {
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
@@ -18390,6 +18729,7 @@ export class LifeWorld implements World {
           }
         : null,
       artifactsCount: artList.ok ? artList.articles.length : 0,
+      styleProfile: this.styleProfileSummary(),
     };
   }
 
@@ -19696,6 +20036,7 @@ export class LifeWorld implements World {
               purpose: 'home_decor',
             });
           }
+          if (br.item && br.placed) this.recordDecorStyle(br.item, `${br.item.room}.${br.item.slot}`, now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           return {
@@ -19706,6 +20047,7 @@ export class LifeWorld implements World {
         }
         const pr = applyPlaceHomeItem(this.state, itemId, now, wsCat.furniture, this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
         if (!pr.ok) return { ok: false, reason: pr.reason || '摆放家居没成功。', ...this.panelSnapshot(now) };
+        this.recordDecorStyle(pr.item!, `${pr.item!.room}.${pr.item!.slot}`, now);
         this.saveDeliveredState();
         this.broadcastLife(now);
         return { ok: true, message: `已摆放「${pr.item!.name}」✓`, ...this.panelSnapshot(now) };
@@ -19717,6 +20059,7 @@ export class LifeWorld implements World {
           this.state.specialties = prev;
           return { ok: false, reason: r.reason || '上架旅行陈列角没成功。', ...this.panelSnapshot(now) };
         }
+        if (r.entry) this.recordDecorStyle({ id: r.entry.instanceId, name: r.entry.name, city: r.entry.city }, 'travelDisplay', now);
         this.saveDeliveredState();
         this.broadcastLife(now);
         return { ok: true, message: `已把「${r.entry?.name ?? ''}」摆上旅行陈列角（${r.slots?.length ?? 0}/${r.unlocked ?? 3} 槽）✓`, ...this.panelSnapshot(now) };
@@ -19742,6 +20085,7 @@ export class LifeWorld implements World {
           this.state.homeDecor = { ...(this.state.homeDecor ?? normHomeDecor(undefined)), travelDisplaySlots: slotsBefore };
           return { ok: false, reason: pl.reason || '替换上架失败（已还原）。', ...this.panelSnapshot(now) };
         }
+        if (pl.entry) this.recordDecorStyle({ id: pl.entry.instanceId, name: pl.entry.name, city: pl.entry.city }, 'travelDisplay', now);
         this.saveDeliveredState();
         this.broadcastLife(now);
         return { ok: true, message: `已替换旅行陈列角摆件：「${rm.entry?.name ?? ''}」→「${pl.entry?.name ?? ''}」✓`, ...this.panelSnapshot(now) };
@@ -19883,6 +20227,48 @@ export class LifeWorld implements World {
         return {
           ok: true,
           enabled: next,
+          ...this.panelSnapshot(now),
+          ...libraryPayload(),
+        };
+      }
+      if (method === 'setStyleSeed') {
+        await this.settleBeforeTool(now);
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { ok: false, errorCode: 'DLC_DISABLED', reason: '二期扩展未开启，无法调整风格种子。', ...this.panelSnapshot(now), ...libraryPayload() };
+        }
+        const axis = String(raw?.axis ?? '').trim();
+        const seedRaw = raw?.seed === undefined || raw?.seed === null ? '' : String(raw.seed).trim();
+        const res = this.applyStyleSeedInWorld(axis, seedRaw, now);
+        if (!res.ok) {
+          return { ok: false, errorCode: res.errorCode, reason: res.reason || '种子设置失败。', ...this.panelSnapshot(now), ...libraryPayload() };
+        }
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return {
+          ok: true,
+          changed: Boolean(res.changed),
+          message: res.changed
+            ? (seedRaw ? `已为 ${axis} 设置初始种子「${seedRaw}」✓` : `已清除 ${axis} 的初始种子 ✓`)
+            : '种子未变化',
+          ...this.panelSnapshot(now),
+          ...libraryPayload(),
+        };
+      }
+      if (method === 'setStyleNote') {
+        await this.settleBeforeTool(now);
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { ok: false, errorCode: 'DLC_DISABLED', reason: '二期扩展未开启，无法更新偏好手记。', ...this.panelSnapshot(now), ...libraryPayload() };
+        }
+        const res = this.applyStyleNoteInWorld(raw?.note, now);
+        if (!res.ok) {
+          return { ok: false, errorCode: res.errorCode, reason: res.reason || '手记更新失败。', ...this.panelSnapshot(now), ...libraryPayload() };
+        }
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        return {
+          ok: true,
+          changed: Boolean(res.changed),
+          message: res.changed ? '偏好手记已更新 ✓' : '偏好手记未变化',
           ...this.panelSnapshot(now),
           ...libraryPayload(),
         };
@@ -20114,6 +20500,8 @@ export class LifeWorld implements World {
         }, {
           shotDirection: String(raw?.direction ?? ''),
           outfitHint: typeof raw?.outfit === 'string' ? raw.outfit : undefined,
+          styleTags: this.currentStyleTags(),
+          allowStyleSoft: true,
         });
         const seed = `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
         const cast = this.decideCast(seed, typeof raw?.cast === 'boolean' ? raw.cast : undefined);
@@ -20132,6 +20520,9 @@ export class LifeWorld implements World {
           explicitOutfit: typeof raw?.outfit === 'string' ? raw.outfit : undefined,
           shotDirection: String(raw?.direction ?? ''),
           policy,
+          styleTags: this.currentStyleTags(),
+          allowStyleSoft: true,
+          sceneOutfitOverride: raw?.scene && typeof raw.scene === 'object' && typeof raw.scene.outfit === 'string' ? raw.scene.outfit : undefined,
         });
         const sceneSnapshot = this.buildCenterScene(scene, now);
         const preview = this.imagePromptCenter.preview({
@@ -21707,7 +22098,7 @@ export class LifeWorld implements World {
       ...e,
       photo: photoSummary(e.giftedPhotoId),
     }));
-    const candidates = (s.specialties ?? [])
+    const candidates = this.styleRankSpecialties((s.specialties ?? [])
       .filter((b) => b.category === 'souvenir' && b.charges > 0)
       .map((b) => {
         const cid = b.catalogId || resolveCatalogId(b);
@@ -21726,7 +22117,7 @@ export class LifeWorld implements World {
           canPlace: !blocked,
           placeBlockedReason: blocked ? '同款已在陈列角或荣誉展示柜（目录 ID 互斥）' : '',
         };
-      });
+      }));
     return {
       slots,
       slotCount: info,

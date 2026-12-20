@@ -6587,6 +6587,7 @@ const panels = {
         let dlcFeedback = '';
         let dlcCompanionBusy = false;
         let dlcCompanionFeedback = '';
+        let styleFeedback = '';
         let wsExpandedIds = new Set();
         let wsConfirmUninstallId = '';
         let wsMarketState = { loaded: false, loading: false, offline: false, reason: '', packs: [] };
@@ -7846,6 +7847,58 @@ const panels = {
           pCard.append(tendency);
           pCard.append(el('p', 'lf-muted', `当前偏好：${activeChoice ? activeChoice.hint : '随心意安排'}（权重只在 0.85–1.15 之间轻度浮动，不排班、不锁死照料。）`));
           prefsSec.append(pCard);
+
+          // --- 子区：风格画像与初始种子（单 38 · 四维软权重；仅软参考，不替她做决定） ---
+          const spInfo = (compInfo && compInfo.styleProfile) ? compInfo.styleProfile : {};
+          const spCard = el('div', 'lf-card');
+          spCard.append(el('h3', null, '风格画像与初始种子（二期 · 仅软参考）'));
+          const spTags = Array.isArray(spInfo.tags) ? spInfo.tags : [];
+          spCard.append(el('p', 'lf-sec', `当前风格标签：${spTags.length ? spTags.join(' / ') : '暂无（冷启动严格为空）'} · 样本 ${spInfo.sampleCount || 0} · 种子版本 ${spInfo.seedAppliedVersion || 0}`));
+          if (spInfo.note) spCard.append(el('p', 'lf-muted', `偏好手记：${spInfo.note}`));
+          const SP_AXIS_OPTIONS = [
+            { axis: 'outfit', label: '穿搭', tags: ['moto_sleek', 'wa_relaxed', 'forest_casual', 'campus_neat'] },
+            { axis: 'living', label: '居家', tags: ['reed_calm', 'warm_wood', 'retro_cozy'] },
+            { axis: 'taste', label: '口味', tags: ['spicy_savory', 'light_sweet', 'noodle_carb', 'fresh_light'] },
+            { axis: 'travel', label: '旅行', tags: ['heritage', 'nature', 'street_food', 'slow_chill'] },
+          ];
+          for (const ax of SP_AXIS_OPTIONS) {
+            const row = el('div', 'lf-form-row');
+            const seedNow = (spInfo.seeds && spInfo.seeds[ax.axis]) || '';
+            row.append(el('span', 'lf-muted', `${ax.label}种子：${seedNow || '未设'}`));
+            const sel = document.createElement('select'); sel.className = 'lf-select';
+            const optNone = document.createElement('option'); optNone.value = ''; optNone.textContent = '（无 / 清除）'; sel.append(optNone);
+            for (const tg of ax.tags) { const op = document.createElement('option'); op.value = tg; op.textContent = tg; sel.append(op); }
+            sel.value = seedNow;
+            const btn = el('button', 'lf-btn sm', '保存种子'); btn.type = 'button';
+            btn.disabled = !compOn;
+            btn.addEventListener('click', () => {
+              ctx.invoke('setStyleSeed', [{ axis: ax.axis, seed: sel.value }]).then((nr) => {
+                if (!alive) return;
+                if (nr && nr.ok === false) { styleFeedback = nr.reason || '种子设置失败'; render(lastState); return; }
+                styleFeedback = (nr && nr.message) || '已保存 ✓';
+                render(nr || lastState);
+              }).catch((e) => { if (!alive) return; styleFeedback = (e && e.message) || '种子设置失败'; render(lastState); });
+            });
+            row.append(sel, btn);
+            spCard.append(row);
+          }
+          const noteRow = el('div', 'lf-form-row');
+          const noteIn = document.createElement('input'); noteIn.className = 'lf-input'; noteIn.placeholder = '偏好手记（可留空清除）'; noteIn.value = spInfo.note || '';
+          const noteBtn = el('button', 'lf-btn sm', '保存手记'); noteBtn.type = 'button';
+          noteBtn.disabled = !compOn;
+          noteBtn.addEventListener('click', () => {
+            ctx.invoke('setStyleNote', [{ note: noteIn.value }]).then((nr) => {
+              if (!alive) return;
+              if (nr && nr.ok === false) { styleFeedback = nr.reason || '手记更新失败'; render(lastState); return; }
+              styleFeedback = (nr && nr.message) || '已保存 ✓';
+              render(nr || lastState);
+            }).catch((e) => { if (!alive) return; styleFeedback = (e && e.message) || '手记更新失败'; render(lastState); });
+          });
+          noteRow.append(noteIn, noteBtn);
+          spCard.append(noteRow);
+          if (styleFeedback) spCard.append(el('p', 'lf-sec', styleFeedback));
+          spCard.append(el('p', 'lf-note-line', compOn ? '画像随日常行为（穿搭/家居摆放/餐食/旅行景点）软更新，仅当领先权重≥1.06 时每维输出 1 个短标签；清空种子后该维无真实样本即恢复中性。' : '开启二期陪伴模块后可查看并设置初始种子。'));
+          prefsSec.append(spCard);
         };
 
         icSaveBtn.addEventListener('click', () => {

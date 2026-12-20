@@ -640,8 +640,8 @@ test('判据2：多趟归途不覆盖 + 实例/照片/目录去重 + 四线拆�
       cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
       dataDir: dir, botName: '大肥鱼',
     });
-    assert.equal(onAll.tools().length, 24);
-    assert.equal(LIFE_DESCRIBE.tools.length, 24);
+    assert.equal(onAll.tools().length, 25);
+    assert.equal(LIFE_DESCRIBE.tools.length, 25);
     for (let i = 0; i < onAll.tools().length; i += 1) {
       const a = onAll.tools()[i];
       const b = LIFE_DESCRIBE.tools[i];
@@ -680,12 +680,12 @@ test('判据2补充：normalizeReturnBundles/纯函数拆箱与清单校验（�
   assert.equal(badKind.errorCode, 'WRONG_ITEM_KIND');
   const missingId = unpackJourneyItem(st, 'pin_photo', '', Date.now());
   assert.equal(missingId.errorCode, 'MISSING_BUNDLE_ITEM_ID');
-  // 预算实测：二期 3 工具累计净荷 <= 2,500 chars / 850 tok
+  // 预算实测：二期 4 工具累计净荷 <= 3,100 chars / 1,050 tok
   const p2 = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc === 'companion_phase2');
-  assert.equal(p2.length, 3);
+  assert.equal(p2.length, 4);
   const payload = JSON.stringify(p2.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
-  assert.ok(payload.length <= 2_500, `chars ${payload.length}`);
-  assert.ok(estTokens(payload) <= 850, `tok ${estTokens(payload)}`);
+  assert.ok(payload.length <= 3_100, `chars ${payload.length}`);
+  assert.ok(estTokens(payload) <= 1_050, `tok ${estTokens(payload)}`);
 });
 
 test('判据3：睡眠三级只读仲裁 P1>P2>P3、P1 卧室加成归零、早醒释放、14h 固定起点 TTL、醒来幂等不叠加', async () => {

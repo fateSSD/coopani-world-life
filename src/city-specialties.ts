@@ -127,3 +127,77 @@ export const NORDIC_CITY_SPECIALTY_CITIES: readonly { readonly cityId: string; r
   { cityId: 'helsinki', city: '赫尔辛基' },
   { cityId: 'rovaniemi', city: '罗瓦涅米' },
 ];
+
+/* ---------------- 单 38：真实手信商品软权重（styleTags 只作排序软参考） ---------------- */
+
+export interface StyleWeightedSpecialtyLike {
+  readonly name?: string;
+  readonly city?: string;
+  readonly stallCategory?: string;
+  readonly category?: string;
+  readonly catalogId?: string;
+}
+
+const SPECIALTY_STYLE_PATTERNS: Readonly<Record<string, RegExp>> = {
+  spicy_savory: /辣|麻|椒|火锅|烧烤|烤肉|香辣|麻辣|卤|腌|腊|熏|肉干|牛肉干|火锅底料|酸辣|泡椒|剁椒|孜然|重口/,
+  light_sweet: /甜|糖|蜜|糕|饼|曲奇|饼干|巧克力|焦糖|奶油|蜂蜜|果酱|茶|酥|桃|莓|桂花/,
+  noodle_carb: /面|粉|米线|米粉|馍|饼|薯|土豆|饭|饺|包|麦|面包/,
+  fresh_light: /果|莓|蓝莓|越橘|云莓|海盐|茶|花|草|烟熏|三文鱼|海鲜|鱼|酸奶|鲜|蔬|橄榄/,
+  reed_calm: /芦苇|编织|藤|竹|草编|香薰|风铃|绿植|盆栽|皂|手工纸|书签|明信片|素雅|亚麻|陶/,
+  warm_wood: /原木|实木|木|陶|瓷|羊毛|毛毡|棉|麻|桦|织物|毯|杯|盘|碗|烛|暖|手作/,
+  retro_cozy: /复古|老|旧|明信片|邮票|磁贴|冰箱贴|徽章|铁皮|黄铜|胶|车票|邮戳|唱片/,
+  heritage: /博物|古迹|城墙|俑|古都|遗址|寺庙|宫|传统|手绘|版画/,
+  nature: /森林|山|湖|海|花|果|草|叶|木|自然|野/,
+  street_food: /小吃|市场|夜市|辣|烤|面|粉|火锅|串|便携袋|零食|糖/,
+  slow_chill: /咖啡|茶|甜|果|慢|手冲|烘焙|点心/,
+};
+
+/** 文本命中的 styleTags 合法标签数（只计当前 styleTags 里的白名单标签）。 */
+export function specialtyStyleMatchCount(item: StyleWeightedSpecialtyLike, styleTags: unknown): number {
+  if (!Array.isArray(styleTags) || !styleTags.length) return 0;
+  const text = [
+    item.name ?? '',
+    item.city ?? '',
+    item.stallCategory ?? '',
+    item.category ?? '',
+    item.catalogId ?? '',
+  ].join(' ');
+  let n = 0;
+  const seen = new Set<string>();
+  for (const raw of styleTags) {
+    if (typeof raw !== 'string') continue;
+    const tag = raw.trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    const re = SPECIALTY_STYLE_PATTERNS[tag];
+    if (re && re.test(text)) n += 1;
+  }
+  return n;
+}
+
+/** 软权重：空/坏 styleTags 恒为 1（保持旧排序逐项不变）。 */
+export function specialtyStyleWeight(item: StyleWeightedSpecialtyLike, styleTags: unknown): number {
+  const n = specialtyStyleMatchCount(item, styleTags);
+  return n > 0 ? 1 + 0.5 * n : 1;
+}
+
+/**
+ * 真实手信/伴手礼候选排序：原顺序为底分，命中当前 styleTags 的候选获得温和加分；
+ * 空/坏 styleTags 时权重相同，按原索引稳定返回（与旧排序逐项一致）。
+ */
+export function rankSpecialtiesByStyle<T extends StyleWeightedSpecialtyLike>(
+  items: readonly T[],
+  styleTags: unknown,
+): T[] {
+  const tags = Array.isArray(styleTags)
+    ? styleTags.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim())
+    : [];
+  if (!tags.length || items.length <= 1) return [...items];
+  const scored = items.map((item, idx) => ({
+    item,
+    idx,
+    score: (items.length - idx) + 1.25 * specialtyStyleMatchCount(item, tags),
+  }));
+  scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+  return scored.map((x) => x.item);
+}
