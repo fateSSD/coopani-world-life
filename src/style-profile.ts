@@ -54,6 +54,8 @@ export const STYLE_WEIGHT_BASE = 1.0;
 export const STYLE_SEED_BIAS = 0.08;
 export const STYLE_LEAD_MIN_WEIGHT = 1.06;
 export const STYLE_PROCESSED_LIMIT = 500;
+/** journey-spot 独立幂等集合上限（防 500 条跨轴事件 FIFO 挤出后再重放）。 */
+export const STYLE_JOURNEY_PROCESSED_LIMIT = 500;
 export const STYLE_NOTE_MAX_LEN = 200;
 
 export type StyleWeights = Record<StyleAxis, Record<string, number>>;
@@ -66,6 +68,8 @@ export interface StyleProfileState {
   seeds: Partial<Record<StyleAxis, string>>;
   seedAppliedVersion: number;
   processedEventIds: string[];
+  /** journey-spot 事件独立有界幂等集合（不随跨轴高频事件被挤出）。 */
+  journeySpotEventIds: string[];
   note: string;
   updatedAtMs: number;
 }
@@ -157,6 +161,7 @@ export function freshStyleProfile(): StyleProfileState {
     seeds: {},
     seedAppliedVersion: 0,
     processedEventIds: [],
+    journeySpotEventIds: [],
     note: '',
     updatedAtMs: 0,
   };
@@ -205,6 +210,18 @@ export function normalizeStyleProfile(raw: unknown): StyleProfileState {
   }
   if (base.processedEventIds.length > STYLE_PROCESSED_LIMIT) {
     base.processedEventIds.splice(0, base.processedEventIds.length - STYLE_PROCESSED_LIMIT);
+  }
+  const rawJourneyIds = Array.isArray(raw.journeySpotEventIds) ? raw.journeySpotEventIds : [];
+  const journeySeen = new Set<string>();
+  for (const item of [...rawJourneyIds, ...base.processedEventIds.filter((id) => id.startsWith('journey-spot:'))]) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim().slice(0, 200);
+    if (!id.startsWith('journey-spot:') || journeySeen.has(id)) continue;
+    journeySeen.add(id);
+    base.journeySpotEventIds.push(id);
+  }
+  if (base.journeySpotEventIds.length > STYLE_JOURNEY_PROCESSED_LIMIT) {
+    base.journeySpotEventIds.splice(0, base.journeySpotEventIds.length - STYLE_JOURNEY_PROCESSED_LIMIT);
   }
   base.note = typeof raw.note === 'string' ? raw.note.trim().slice(0, STYLE_NOTE_MAX_LEN) : '';
   const rawUpdated = Number(raw.updatedAtMs);
@@ -305,7 +322,11 @@ export function recordStyleBehavior(state: unknown, input: StyleBehaviorInput): 
   if (!isValidStyleTag(axis, tag)) return { ok: false, applied: false, reason: 'INVALID_TAG' };
   const profile = ensureStyleProfile(state);
   if (!profile) return { ok: false, applied: false, reason: 'INVALID_STATE' };
-  if (profile.processedEventIds.includes(eventId)) {
+  const isJourneySpot = eventId.startsWith('journey-spot:');
+  const isDuplicate = isJourneySpot
+    ? (profile.journeySpotEventIds.includes(eventId) || profile.processedEventIds.includes(eventId))
+    : profile.processedEventIds.includes(eventId);
+  if (isDuplicate) {
     const lead = axisLeadingOf(profile, axis);
     return {
       ok: true,
@@ -335,6 +356,12 @@ export function recordStyleBehavior(state: unknown, input: StyleBehaviorInput): 
   if (profile.processedEventIds.length > STYLE_PROCESSED_LIMIT) {
     profile.processedEventIds.splice(0, profile.processedEventIds.length - STYLE_PROCESSED_LIMIT);
   }
+  if (isJourneySpot) {
+    profile.journeySpotEventIds.push(eventId);
+    if (profile.journeySpotEventIds.length > STYLE_JOURNEY_PROCESSED_LIMIT) {
+      profile.journeySpotEventIds.splice(0, profile.journeySpotEventIds.length - STYLE_JOURNEY_PROCESSED_LIMIT);
+    }
+  }
   profile.updatedAtMs = Date.now();
   const afterLeading = axisLeadingOf(profile, axis).tag;
   return {
@@ -363,7 +390,18 @@ export function setStyleSeed(state: unknown, axisRaw: unknown, seedRaw: unknown,
     return { ok: false, changed: false, errorCode: 'INVALID_AXIS', reason: `未知风格维度「${String(axisRaw ?? '')}」，可选：${STYLE_AXES.join(' / ')}。` };
   }
   const axis = axisStr;
-  const seed = seedRaw === null || seedRaw === undefined ? '' : String(seedRaw).trim();
+  let seed = '';
+  if (seedRaw !== null && seedRaw !== undefined) {
+    if (typeof seedRaw !== 'string') {
+      return {
+        ok: false,
+        changed: false,
+        errorCode: 'INVALID_SEED_TAG',
+        reason: '初始种子 seed 必须是字符串标签（空串清除），不支持数组/对象等类型。',
+      };
+    }
+    seed = seedRaw.trim();
+  }
   if (seed && !isValidStyleTag(axis, seed)) {
     return {
       ok: false,
@@ -415,7 +453,10 @@ export function setStyleNote(state: unknown, noteRaw: unknown, nowMs?: number): 
   }
   const profile = ensureStyleProfile(state);
   if (!profile) return { ok: false, changed: false, errorCode: 'INVALID_STATE', reason: '生活状态无效，无法更新手记。' };
-  const next = typeof noteRaw === 'string' ? noteRaw.trim().slice(0, STYLE_NOTE_MAX_LEN) : '';
+  const next = typeof noteRaw === 'string' ? noteRaw.trim() : '';
+  if (next.length > STYLE_NOTE_MAX_LEN) {
+    return { ok: false, changed: false, errorCode: 'NOTE_TOO_LONG', reason: `偏好手记最多 ${STYLE_NOTE_MAX_LEN} 字，未保存。` };
+  }
   if (next === profile.note) return { ok: true, changed: false, note: profile.note };
   profile.note = next;
   profile.updatedAtMs = Number.isFinite(Number(nowMs)) ? Math.max(0, Math.round(Number(nowMs))) : Date.now();
@@ -434,6 +475,7 @@ export function styleProfileView(profileInput: unknown): {
   effectiveWeights: Record<StyleAxis, Record<string, number>>;
   leading: Record<StyleAxis, string | null>;
   processedEventCount: number;
+  processedJourneySpotCount: number;
 } {
   const profile = unwrapProfile(profileInput);
   const effectiveWeights = {} as Record<StyleAxis, Record<string, number>>;
@@ -453,6 +495,7 @@ export function styleProfileView(profileInput: unknown): {
     effectiveWeights,
     leading,
     processedEventCount: profile.processedEventIds.length,
+    processedJourneySpotCount: profile.journeySpotEventIds.length,
   };
 }
 

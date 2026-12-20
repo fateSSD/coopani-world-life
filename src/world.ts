@@ -140,7 +140,7 @@ import {
 import { rankSpecialtiesByStyle } from './city-specialties.ts';
 import {
   STYLE_AXES, STYLE_AXIS_LABEL, STYLE_AXIS_TAGS, STYLE_TAG_LABEL,
-  STYLE_EMA_ALPHA, STYLE_WEIGHT_MIN, STYLE_WEIGHT_MAX, STYLE_LEAD_MIN_WEIGHT, STYLE_SEED_BIAS,
+  STYLE_EMA_ALPHA, STYLE_WEIGHT_MIN, STYLE_WEIGHT_MAX, STYLE_LEAD_MIN_WEIGHT, STYLE_SEED_BIAS, STYLE_NOTE_MAX_LEN,
   deriveStyleTags, deriveStyleAxisLeading, recordStyleBehavior, setStyleSeed, setStyleNote,
   styleProfileView, styleEventIdOfOutfit, styleEventIdOfDecor, styleEventIdOfMeal, styleEventIdOfJourneySpot,
   inferOutfitStyleTag, inferTasteStyleTag, inferLivingStyleTag, inferTravelStyleTag,
@@ -18585,7 +18585,7 @@ export class LifeWorld implements World {
         if (!this.cfg.dlcCompanionEnabled) {
           return { ok: false, errorCode: 'DLC_DISABLED', text: '二期扩展未开启，无法查看或调整风格画像。' };
         }
-        const action = String(args?.action ?? 'inspect').trim();
+        const action = typeof args?.action === 'string' ? args.action.trim() : '';
         const view = () => this.styleProfileSummary();
         const formatProfileText = () => {
           const v = view() as any;
@@ -18608,23 +18608,46 @@ export class LifeWorld implements World {
           if (!hasSeedInput && !hasNoteInput) {
             return { ok: false, errorCode: 'NOTHING_TO_UPDATE', text: 'set_note 需要提供种子（axis + seed，空串清除）或偏好手记 note。', profile: view(), tags: this.currentStyleTags() };
           }
-          const changes: string[] = [];
+          // 先完整校验全部入参再落状态：禁止 String() 强转数组/对象，避免误清/误写或部分生效。
+          let seedAxis = '';
+          let seedText = '';
+          let noteText = '';
           if (hasSeedInput) {
-            const axisText = typeof args?.axis === 'string' ? args.axis.trim() : '';
-            if (!STYLE_AXES.includes(axisText as StyleAxis)) {
+            seedAxis = typeof args?.axis === 'string' ? args.axis.trim() : '';
+            if (!STYLE_AXES.includes(seedAxis as StyleAxis)) {
               return { ok: false, errorCode: 'INVALID_AXIS', text: `请指定合法维度 axis：${STYLE_AXES.join(' / ')}。`, profile: view(), tags: this.currentStyleTags() };
             }
-            const seedText = args?.seed === null ? '' : String(args.seed).trim();
-            const seedRes = this.applyStyleSeedInWorld(axisText, seedText, now);
+            const rawSeed = args?.seed;
+            if (rawSeed !== null && rawSeed !== undefined && typeof rawSeed !== 'string') {
+              return { ok: false, errorCode: 'INVALID_SEED_TAG', text: '初始种子 seed 必须是字符串标签（空串清除），不支持数组/对象等类型。', profile: view(), tags: this.currentStyleTags() };
+            }
+            seedText = typeof rawSeed === 'string' ? rawSeed.trim() : '';
+            if (seedText && !(STYLE_AXIS_TAGS[seedAxis as StyleAxis] as readonly string[]).includes(seedText)) {
+              return { ok: false, errorCode: 'INVALID_SEED_TAG', text: `种子标签「${seedText}」不属于 ${seedAxis} 维度，可选：${STYLE_AXIS_TAGS[seedAxis as StyleAxis].join(' / ')}。`, profile: view(), tags: this.currentStyleTags() };
+            }
+          }
+          if (hasNoteInput) {
+            const rawNote = args?.note;
+            if (rawNote !== null && rawNote !== undefined && typeof rawNote !== 'string') {
+              return { ok: false, errorCode: 'INVALID_NOTE', text: '偏好手记 note 必须是文本。', profile: view(), tags: this.currentStyleTags() };
+            }
+            noteText = typeof rawNote === 'string' ? rawNote.trim() : '';
+            if (noteText.length > STYLE_NOTE_MAX_LEN) {
+              return { ok: false, errorCode: 'NOTE_TOO_LONG', text: `偏好手记最多 ${STYLE_NOTE_MAX_LEN} 字，未保存。`, profile: view(), tags: this.currentStyleTags() };
+            }
+          }
+          const changes: string[] = [];
+          if (hasSeedInput) {
+            const seedRes = this.applyStyleSeedInWorld(seedAxis, seedText, now);
             if (!seedRes.ok) {
               return { ok: false, errorCode: seedRes.errorCode || 'INVALID_SEED', text: seedRes.reason || '种子设置失败。', profile: view(), tags: this.currentStyleTags() };
             }
             changes.push(seedRes.changed
-              ? (seedText ? `已为 ${axisText} 设置初始种子「${seedText}」` : `已清除 ${axisText} 的初始种子`)
-              : `${axisText} 种子未变化`);
+              ? (seedText ? `已为 ${seedAxis} 设置初始种子「${seedText}」` : `已清除 ${seedAxis} 的初始种子`)
+              : `${seedAxis} 种子未变化`);
           }
           if (hasNoteInput) {
-            const noteRes = this.applyStyleNoteInWorld(args?.note, now);
+            const noteRes = this.applyStyleNoteInWorld(noteText, now);
             if (!noteRes.ok) {
               return { ok: false, errorCode: noteRes.errorCode || 'INVALID_NOTE', text: noteRes.reason || '手记更新失败。', profile: view(), tags: this.currentStyleTags() };
             }

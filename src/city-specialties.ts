@@ -175,10 +175,12 @@ export function specialtyStyleMatchCount(item: StyleWeightedSpecialtyLike, style
   return n;
 }
 
-/** 软权重：空/坏 styleTags 恒为 1（保持旧排序逐项不变）。 */
+export const SPECIALTY_STYLE_WEIGHT_MAX = 1.35;
+
+/** 软权重：空/坏 styleTags 恒为 1（保持旧排序逐项不变）；多命中同样钳制 <= 1.35。 */
 export function specialtyStyleWeight(item: StyleWeightedSpecialtyLike, styleTags: unknown): number {
   const n = specialtyStyleMatchCount(item, styleTags);
-  return n > 0 ? 1 + 0.5 * n : 1;
+  return n > 0 ? Math.min(SPECIALTY_STYLE_WEIGHT_MAX, 1 + 0.5 * n) : 1;
 }
 
 /**

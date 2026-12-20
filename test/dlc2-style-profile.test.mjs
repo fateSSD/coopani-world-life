@@ -8,7 +8,7 @@ import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
 import { StateStore, freshState } from '../src/state.ts';
 import {
   STYLE_AXIS_TAGS, STYLE_EMA_ALPHA, STYLE_WEIGHT_MIN, STYLE_WEIGHT_MAX, STYLE_PROCESSED_LIMIT,
-  deriveStyleTags, recordStyleBehavior, setStyleSeed, normalizeStyleProfile, freshStyleProfile, styleProfileView,
+  deriveStyleTags, recordStyleBehavior, setStyleSeed, setStyleNote, normalizeStyleProfile, freshStyleProfile, styleProfileView,
   styleEventIdOfOutfit, styleEventIdOfDecor, styleEventIdOfMeal, styleEventIdOfJourneySpot, styleEventIdOfHobby,
   inferOutfitStyleTag, inferTasteStyleTag, inferLivingStyleTag, inferTravelStyleTag,
   styleSoftOutfitHint, styleSoftLivingHint,
@@ -770,5 +770,154 @@ test('判据1：单 39 稳定钩子 recordStyleBehavior 与全源标准 eventId 
   } finally {
     globalThis.fetch = origFetch;
     cleanupDir(dir);
+  }
+});
+
+test('P1-1 返修：life_style_note/setStyleSeed/setStyleNote 严格入参校验（含 P2 权重钳制与 journey 独立幂等集合）', async () => {
+  const now = new Date('2026-12-20T10:00:00+08:00');
+  const dir = mkdtempSync(join(tmpdir(), 'life-style-p1-fix-'));
+  try {
+    const { world } = await startWorld(dir, now, { dlcCompanionEnabled: true });
+    const tool = world.tools().find((t) => t.name === 'life_style_note');
+    const set = await tool.handler({ action: 'set_note', axis: 'outfit', seed: 'moto_sleek' });
+    assert.equal(set.ok, true);
+    const profBefore = world.state.dlcCompanion.styleProfile;
+    assert.equal(profBefore.seeds.outfit, 'moto_sleek');
+    assert.equal(profBefore.seedAppliedVersion, 1);
+
+    // action 类型严格：非字符串一律 UNKNOWN_ACTION，且零改动
+    for (const badAction of [['inspect'], { x: 1 }, 123, null, undefined, true]) {
+      const r = await tool.handler({ action: badAction });
+      assert.equal(r.ok, false, 'action=' + JSON.stringify(badAction) + ' 应被拒绝');
+      assert.equal(r.errorCode, 'UNKNOWN_ACTION', 'action=' + JSON.stringify(badAction) + ' 应为 UNKNOWN_ACTION');
+      assert.deepEqual(readPublic(dir).styleTags, ['moto_sleek'], '非法 action 不得改动公开快照');
+    }
+
+    // seed 非字符串一律 INVALID_SEED_TAG，原种子保留（不清除、不写入）
+    for (const badSeed of [[], ['wa_relaxed'], { tag: 'wa_relaxed' }, 123, true]) {
+      const r = await tool.handler({ action: 'set_note', axis: 'outfit', seed: badSeed });
+      assert.equal(r.ok, false, 'seed=' + JSON.stringify(badSeed) + ' 应被拒绝');
+      assert.equal(r.errorCode, 'INVALID_SEED_TAG');
+      const p = world.state.dlcCompanion.styleProfile;
+      assert.equal(p.seeds.outfit, 'moto_sleek', '非法 seed 不得清除或改写原种子');
+      assert.equal(p.seedAppliedVersion, 1, '非法 seed 不得递增种子版本');
+      assert.deepEqual(deriveStyleTags(p), ['moto_sleek']);
+      assert.deepEqual(readPublic(dir).styleTags, ['moto_sleek']);
+    }
+    // 直接导出 API 同样严格（防绕过工具层）
+    const directSeed = setStyleSeed(world.state, 'outfit', []);
+    assert.equal(directSeed.ok, false);
+    assert.equal(directSeed.errorCode, 'INVALID_SEED_TAG');
+    assert.equal(world.state.dlcCompanion.styleProfile.seeds.outfit, 'moto_sleek');
+    const directSeed2 = setStyleSeed(world.state, 'outfit', ['wa_relaxed']);
+    assert.equal(directSeed2.ok, false);
+    assert.equal(world.state.dlcCompanion.styleProfile.seeds.outfit, 'moto_sleek');
+
+    // note 类型与超长：非字符串 INVALID_NOTE，>200 字 NOTE_TOO_LONG，绝不静默截断/改动手记
+    for (const badNote of [123, {}, ['x'], true]) {
+      const r = await tool.handler({ action: 'set_note', note: badNote });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, 'INVALID_NOTE');
+      assert.equal(world.state.dlcCompanion.styleProfile.note, '');
+    }
+    const longNote = '啊'.repeat(500);
+    const longRes = await tool.handler({ action: 'set_note', note: longNote });
+    assert.equal(longRes.ok, false);
+    assert.equal(longRes.errorCode, 'NOTE_TOO_LONG');
+    assert.equal(world.state.dlcCompanion.styleProfile.note, '', '超长手记不得静默截断写入');
+    assert.deepEqual(readPublic(dir).styleTags, ['moto_sleek']);
+    const directNote = setStyleNote(world.state, 'b'.repeat(201));
+    assert.equal(directNote.ok, false);
+    assert.equal(directNote.errorCode, 'NOTE_TOO_LONG');
+    assert.equal(world.state.dlcCompanion.styleProfile.note, '');
+
+    // 混合请求：种子合法 + 手记超长 => 整体拒绝，不得部分应用
+    const mix = await tool.handler({ action: 'set_note', axis: 'outfit', seed: 'wa_relaxed', note: longNote });
+    assert.equal(mix.ok, false);
+    assert.equal(mix.errorCode, 'NOTE_TOO_LONG');
+    assert.equal(world.state.dlcCompanion.styleProfile.seeds.outfit, 'moto_sleek', '校验失败不得部分改写种子');
+
+    // 边界 200 字允许；仅 normalize 读盘保留兼容截断
+    const exact200 = '好'.repeat(200);
+    const okNote = await tool.handler({ action: 'set_note', note: exact200 });
+    assert.equal(okNote.ok, true);
+    assert.equal(world.state.dlcCompanion.styleProfile.note, exact200);
+    const normalized = normalizeStyleProfile({ ...world.state.dlcCompanion.styleProfile, note: '读盘'.repeat(150) });
+    assert.equal(normalized.note.length, 200, '仅 normalize 读盘保留兼容截断');
+
+    // 合法清种子仍工作
+    const clear = await tool.handler({ action: 'set_note', axis: 'outfit', seed: '' });
+    assert.equal(clear.ok, true);
+    assert.deepEqual(readPublic(dir).styleTags, []);
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+
+  // P2：specialtyStyleWeight 对齐钳制 <= 1.35
+  const spicyItem = { id: 'x', name: '香辣麻辣烧烤牛肉干火锅底料', city: '成都', category: 'souvenir' };
+  assert.ok(specialtyStyleWeight(spicyItem, ['spicy_savory']) <= 1.35);
+  assert.equal(specialtyStyleWeight(spicyItem, ['spicy_savory']), 1.35, '多命中也不得超过 1.35');
+  assert.equal(specialtyStyleWeight({ id: 'y', name: '桂花糕' }, ['spicy_savory']), 1);
+
+  // P2：journey-spot 独立有界集合，不被 500 条跨轴事件挤出
+  const st = freshState(new Date('2026-12-20T11:00:00+08:00'));
+  const tripEvents = [
+    styleEventIdOfJourneySpot('trip-p2', '故宫博物院'),
+    styleEventIdOfJourneySpot('trip-p2', '西湖'),
+    styleEventIdOfJourneySpot('trip-p2', '小吃街'),
+    styleEventIdOfJourneySpot('trip-p2', '温泉度假村'),
+  ];
+  const tripTags = ['heritage', 'nature', 'street_food', 'slow_chill'];
+  for (let i = 0; i < tripEvents.length; i += 1) {
+    const r = recordStyleBehavior(st, { eventId: tripEvents[i], axis: 'travel', tag: tripTags[i] });
+    assert.equal(r.applied, true);
+  }
+  const travelBeforeFlood = JSON.stringify({
+    weights: st.dlcCompanion.styleProfile.weights.travel,
+    axisSamples: st.dlcCompanion.styleProfile.axisSampleCount.travel,
+    journeyIds: st.dlcCompanion.styleProfile.journeySpotEventIds,
+  });
+  for (let i = 0; i < STYLE_PROCESSED_LIMIT + 10; i += 1) {
+    recordStyleBehavior(st, { eventId: styleEventIdOfHobby('h-p2-' + i), axis: 'taste', tag: 'light_sweet' });
+  }
+  const prof = st.dlcCompanion.styleProfile;
+  assert.equal(prof.processedEventIds.length, STYLE_PROCESSED_LIMIT, '全局幂等集合仍有界 500');
+  assert.ok(Array.isArray(prof.journeySpotEventIds), '独立 journey 幂等集合应持久化');
+  assert.equal(prof.journeySpotEventIds.length, 4);
+  for (const id of tripEvents) assert.equal(prof.journeySpotEventIds.includes(id), true);
+  assert.equal(JSON.stringify(prof.weights.travel), JSON.stringify(JSON.parse(travelBeforeFlood).weights), '跨轴事件不扰动 travel 权重');
+  const sampleBeforeReplay = prof.sampleCount;
+  const travelBeforeReplay = JSON.stringify({
+    weights: prof.weights.travel,
+    axisSamples: prof.axisSampleCount.travel,
+    journeyIds: prof.journeySpotEventIds,
+  });
+  for (const id of tripEvents) {
+    const replay = recordStyleBehavior(st, { eventId: id, axis: 'travel', tag: 'heritage' });
+    assert.equal(replay.applied, false);
+    assert.equal(replay.duplicate, true, '被全局裁掉的 journey-spot 事件仍不得重放');
+  }
+  assert.equal(st.dlcCompanion.styleProfile.sampleCount, sampleBeforeReplay);
+  assert.equal(JSON.stringify({
+    weights: st.dlcCompanion.styleProfile.weights.travel,
+    axisSamples: st.dlcCompanion.styleProfile.axisSampleCount.travel,
+    journeyIds: st.dlcCompanion.styleProfile.journeySpotEventIds,
+  }), travelBeforeReplay, 'journey-spot 被全局裁切后重放仍零累加');
+
+  // 持久化重载保留独立集合；老档仅 processedEventIds 含 journey-spot 可迁移
+  const dir2 = mkdtempSync(join(tmpdir(), 'life-style-p2-'));
+  try {
+    new StateStore(dir2).save(st);
+    const loaded = new StateStore(dir2).load(new Date('2026-12-20T11:00:00+08:00')).state;
+    assert.equal(loaded.dlcCompanion.styleProfile.journeySpotEventIds.length, 4);
+    assert.equal(recordStyleBehavior(loaded, { eventId: tripEvents[0], axis: 'travel', tag: 'heritage' }).duplicate, true);
+    const oldRaw = { ...loaded.dlcCompanion.styleProfile, journeySpotEventIds: undefined, processedEventIds: [tripEvents[0], tripEvents[1]] };
+    const migrated = normalizeStyleProfile(oldRaw);
+    assert.ok(migrated.journeySpotEventIds.includes(tripEvents[0]));
+    assert.ok(migrated.journeySpotEventIds.includes(tripEvents[1]));
+    assert.equal(recordStyleBehavior(loaded, { eventId: tripEvents[1], axis: 'travel', tag: 'nature' }).duplicate, true);
+  } finally {
+    cleanupDir(dir2);
   }
 });
