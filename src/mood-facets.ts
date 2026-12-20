@@ -35,13 +35,22 @@ export function normMoodFacets(raw: unknown): MoodFacets {
   };
 }
 
+/** 珍藏角居家加成（0–3）：所有心情重算点共用，离家传 atHome=false 归零。 */
+export function neighborCollectionBonusOf(
+  state: { homeDecor?: { neighborCollection?: readonly unknown[] } },
+  atHome = true,
+): number {
+  return atHome ? Math.min(3, state.homeDecor?.neighborCollection?.length ?? 0) : 0;
+}
+
 export function computeTotalMood(
   facets: MoodFacets,
-  opts?: { comfortTitleBonus?: number; cabinetBonus?: number },
+  opts?: { comfortTitleBonus?: number; cabinetBonus?: number; neighborCollectionBonus?: number },
 ): number {
   const titleBonus = Math.max(0, Math.min(3, Number(opts?.comfortTitleBonus) || 0));
   const cabBonus = Math.max(0, Math.min(5, Number(opts?.cabinetBonus) || 0));
-  const baseline = 55 + titleBonus + cabBonus;
+  const neighborBonus = Math.max(0, Math.min(3, Number(opts?.neighborCollectionBonus) || 0));
+  const baseline = 55 + titleBonus + cabBonus + neighborBonus;
   const raw = baseline
     + 0.35 * (facets.cozy - 50)
     + 0.25 * (facets.focus - 50)

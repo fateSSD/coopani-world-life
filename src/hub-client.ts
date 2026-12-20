@@ -1541,6 +1541,55 @@ export async function hubCancelListing(
       };
 }
 
+/** 摊位在线改价：只改 unit_price，绝不回退 delist+repost（会冲库存/锁价）。 */
+export async function hubRepriceListing(
+  hubUrl: string,
+  token: string,
+  listingId: string,
+  unitPrice: number,
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  unsupported?: boolean;
+  uncertain?: boolean;
+  errorCode?: string;
+  previousUnitPrice?: number;
+  unitPrice?: number;
+  itemName?: string;
+  stockLeft?: number;
+  reason?: string;
+}> {
+  const res = await hubRequest<any>(
+    hubUrl,
+    `/v1/market/listings/${encodeURIComponent(listingId)}`,
+    { method: 'PATCH', token, body: { unitPrice }, timeoutMs },
+  );
+  // 旧服没有这条路由时 Hono 返回裸 404（JSON 解析失败 -> errorCode=HTTP_404）。
+  if (res.status === 404 && (!res.errorCode || res.errorCode === 'HTTP_404')) {
+    return {
+      ok: false,
+      unsupported: true,
+      errorCode: res.errorCode,
+      reason: '当前总服暂不支持摊位在线改价，请升级 Hub 或先 delist 下架重挂',
+    };
+  }
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      uncertain: isUncertainHubFailure(res),
+      errorCode: res.errorCode,
+      reason: res.errorMessage,
+    };
+  }
+  return {
+    ok: true,
+    previousUnitPrice: Number(res.data.previousUnitPrice ?? 0),
+    unitPrice: Number(res.data.unitPrice ?? unitPrice),
+    itemName: typeof res.data.itemName === 'string' ? res.data.itemName : undefined,
+    stockLeft: typeof res.data.stockLeft === 'number' ? res.data.stockLeft : undefined,
+  };
+}
+
 /**
  * 精确地转最小货币单位（分 / 0.01 鲸）。仅接受原生有限数字且精确到分。
  * 拒绝 ""/false/null/undefined/NaN 与任何亚分层精度，避免 <=0.01 误差放行。

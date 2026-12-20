@@ -19,7 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { defaultDlcCompanionState, type BusyLease } from './dlc-companion.ts';
 import { creditWallet, debitWallet, round2 } from './wallet.ts';
 import { recordStyleBehavior, styleEventIdOfHobby } from './style-profile.ts';
-import { applyMoodFacetDelta, computeTotalMood } from './mood-facets.ts';
+import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood } from './mood-facets.ts';
 import { listArtifacts, readArtifact, type ArtifactArticle } from './artifacts.ts';
 import type { LifeState, ActiveTask, HobbyTask } from './state.ts';
 
@@ -356,6 +356,7 @@ export function settleHobbyTaskOnComplete(
   state: LifeState,
   task: HobbyTask,
   endMs: number,
+  atHome = true,
 ): HobbyCompletionResult {
   const taskId = str(task?.taskId, 160);
   if (!taskId) return { settled: false, taskId: '', text: '缺少活动结算编号，未结算。' };
@@ -401,7 +402,7 @@ export function settleHobbyTaskOnComplete(
   });
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 2, pride: 2, gloom: -1 });
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
   }
   recordHobbyStyleBehavior(state, `act:${taskId}`, hobbyId);
   ledger[taskId] = {
@@ -422,6 +423,59 @@ export function settleHobbyTaskOnComplete(
     value: rec.value,
     drop,
     text: `${action === 'outing' ? '出门归来' : '逛店回来'}，${HOBBY_LABEL[hobbyId]} +${gain}（${rec.value}/100），收获「${lootName}」。`,
+  };
+}
+
+/** 真实进店消费后的本周打卡（幂等键 week-shop:<weekKey>:<shopId>），与活动完工同口径结算。 */
+export function completeHobbyShopVenueFromPurchase(
+  state: LifeState,
+  input: { weekKey: string; shopId: string; shopName: string; hobbyId: HobbyId; nowMs: number; loot?: string; kind?: VenueKind; atHome?: boolean },
+): HobbyCompletionResult {
+  const taskId = `week-shop:${str(input.weekKey, 60)}:${str(input.shopId, 120)}`;
+  const comp = ensureCompanion(state);
+  const ledger = comp.hobbySettlements as Record<string, unknown>;
+  if (ledger[taskId]) {
+    return { settled: false, duplicate: true, taskId, text: '本周该街坊真店已打卡，票根不重复发放。' };
+  }
+  const hobbyId = isHobbyId(input.hobbyId) ? input.hobbyId : 'garden_cook';
+  // 与活动完工同口径：outing +6 / shop +3，不再把出门类真店写死 +3。
+  const gain = input.kind === 'outing' ? HOBBY_OUTING_GAIN : HOBBY_SHOP_GAIN;
+  const shopName = str(input.shopName, 60) || '街坊';
+  const rec = touchHobbyActivity(state, hobbyId, input.nowMs, gain);
+  const loot = str(input.loot, 80) || '鱼小店消费票根';
+  const drop: HobbyDrop = {
+    id: taskId,
+    kind: 'ticket_stub',
+    name: loot,
+    venueId: `shop:${str(input.shopId, 120)}`,
+    hobbyId,
+    acquiredAtMs: Math.max(0, Math.round(input.nowMs)),
+    taskId,
+  };
+  if (!rec.drops) rec.drops = [];
+  if (!rec.drops.some((d) => d.id === drop.id)) rec.drops.push(drop);
+  recordHobbyStyleBehavior(state, `shop-purchase:${taskId}`, hobbyId);
+  state.moodlets = (state.moodlets ?? []).filter((m) => m.id !== `hobby-${taskId}`);
+  state.moodlets.push({
+    id: `hobby-${taskId}`,
+    source: `hobby:${hobbyId}`,
+    text: `在街坊「${shopName}」消费打卡，心里挺踏实`,
+    kind: 'good',
+    expiresAt: new Date(Math.max(0, Math.round(input.nowMs)) + 4 * HOUR_MS).toISOString(),
+  });
+  if (state.moodFacets) {
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 2, pride: 2, gloom: -1 });
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, input.atHome !== false) });
+  }
+  ledger[taskId] = true;
+  return {
+    settled: true,
+    taskId,
+    hobbyId,
+    gain,
+    value: rec.value,
+    drop,
+    text: `本周在街坊「${shopName}」消费打卡，${HOBBY_LABEL[hobbyId]} +${gain}（${rec.value}/100），得「${loot}」票根。`,
   };
 }
 
@@ -706,6 +760,26 @@ const VENUE_DEFS: readonly VenueDef[] = Object.freeze([
   },
 ]);
 
+/** 本城营业中的街坊真鱼小店（Hub 缓存子集；单机/离线不传，输出与原版逐字一致）。 */
+export interface LiveVenueShop {
+  id: string;
+  ownerPetId?: string;
+  ownerName?: string;
+  shopType: string;
+  name: string;
+  items: readonly { id: string; itemName: string; itemKind: string; unitPrice: number; stock: number }[];
+}
+
+/** 六种小店业态 → 爱好静态映射（真实消费打卡时沿用同一映射）。 */
+export const SHOP_TYPE_TO_HOBBY: Readonly<Record<string, { hobbyId: HobbyId; kind: VenueKind; loot: string }>> = Object.freeze({
+  jazz_livehouse: { hobbyId: 'music_art', kind: 'outing', loot: '现场演出票根' },
+  cozy_bar: { hobbyId: 'collect_boardgame', kind: 'outing', loot: '小酒馆纪念杯垫' },
+  craft_studio: { hobbyId: 'craft_diy', kind: 'outing', loot: '工坊手作小标' },
+  restaurant: { hobbyId: 'garden_cook', kind: 'shop', loot: '主厨手写菜单卡' },
+  agro_shop: { hobbyId: 'garden_cook', kind: 'shop', loot: '农副铺鲜货小票' },
+  drink_shop: { hobbyId: 'reading_journal', kind: 'shop', loot: '茶饮书签卡' },
+});
+
 export interface WeeklyVenueSlot {
   venueId: string;
   venueName: string;
@@ -716,6 +790,11 @@ export interface WeeklyVenueSlot {
   ticketPrice: number;
   durationMin: number;
   lootItem: string;
+  shopId?: string;
+  /** 预告报价对应的最低价商品 id：引导购买必须用它，不能只传店 id 让实际买贵的。 */
+  shopItemId?: string;
+  shopOwnerName?: string;
+  currency?: 'own' | 'whale';
 }
 
 export interface WeeklyVenueSchedule {
@@ -726,7 +805,7 @@ export interface WeeklyVenueSchedule {
 }
 
 /** 纯函数：按 sha256(weekKey | townName) 生成每周 2–3 条确定场次（至少含 1 条 outing 与 1 条 shop）。 */
-export function weeklyVenueSchedule(weekKey: string, townNameRaw: string): WeeklyVenueSchedule {
+export function weeklyVenueSchedule(weekKey: string, townNameRaw: string, liveShops?: readonly LiveVenueShop[]): WeeklyVenueSchedule {
   const townName = str(townNameRaw, 60) || '本城';
   const seed = `${weekKey}|${townName}`;
   const digest = createHash('sha256').update(seed).digest();
@@ -739,7 +818,7 @@ export function weeklyVenueSchedule(weekKey: string, townNameRaw: string): Weekl
     const remaining = VENUE_DEFS.filter((v) => !chosen.includes(v));
     chosen.push(remaining[digest[3]! % remaining.length]!);
   }
-  const slots: WeeklyVenueSlot[] = chosen.map((def) => {
+  const baseSlots: WeeklyVenueSlot[] = chosen.map((def) => {
     const d = createHash('sha256').update(`${seed}|${def.venueId}`).digest();
     const priceSpan = def.priceMax - def.priceMin + 1;
     const durSpan = def.durMax - def.durMin + 1;
@@ -755,6 +834,45 @@ export function weeklyVenueSchedule(weekKey: string, townNameRaw: string): Weekl
       lootItem: def.loot[d[2]! % def.loot.length]!,
     };
   });
+  if (!liveShops?.length) return { weekKey, townName, seed, slots: baseSlots };
+  // 真鱼小店按 sha256(seed|shop.id) 稳定排序，优先挂 1–2 个真店槽位；总槽位 2–3 且至少含 outing/shop 各一。
+  const sorted = [...liveShops].sort((a, b) => Buffer.compare(
+    createHash('sha256').update(`${seed}|${a.id}`).digest(),
+    createHash('sha256').update(`${seed}|${b.id}`).digest(),
+  ));
+  const slots: WeeklyVenueSlot[] = [];
+  for (const shop of sorted.slice(0, 2)) {
+    if (slots.length >= 3) break;
+    const mapped = SHOP_TYPE_TO_HOBBY[shop.shopType];
+    if (!mapped) continue;
+    const priced = shop.items.filter((it) => it.stock > 0 && Number.isFinite(Number(it.unitPrice)) && Number(it.unitPrice) > 0);
+    if (!priced.length) continue;
+    const d = createHash('sha256').update(`${seed}|shop:${shop.id}`).digest();
+    const cheapest = priced.reduce((a, b) => Number(b.unitPrice) < Number(a.unitPrice) ? b : a);
+    slots.push({
+      venueId: `shop:${shop.id}`,
+      venueName: shop.name,
+      hobbyId: mapped.hobbyId,
+      hobbyLabel: HOBBY_LABEL[mapped.hobbyId],
+      kind: mapped.kind,
+      title: `${shop.name} · ${mapped.kind === 'outing' ? '街坊真店串门' : '街坊真店逛店'}`,
+      ticketPrice: Math.min(...priced.map((it) => Number(it.unitPrice))),
+      durationMin: 30 + (d[0]! % 4) * 15,
+      lootItem: mapped.loot,
+      shopId: shop.id,
+      shopItemId: cheapest.id,
+      ...(shop.ownerName ? { shopOwnerName: shop.ownerName } : {}),
+      currency: 'whale',
+    });
+  }
+  if (!slots.some((s) => s.kind === 'outing')) {
+    const o = baseSlots.find((s) => s.kind === 'outing');
+    if (o && slots.length < 3) slots.push(o);
+  }
+  if (!slots.some((s) => s.kind === 'shop')) {
+    const sh = baseSlots.find((s) => s.kind === 'shop');
+    if (sh && slots.length < 3) slots.push(sh);
+  }
   return { weekKey, townName, seed, slots };
 }
 
@@ -764,7 +882,9 @@ export function getWeeklyVenueSchedule(nowMs: number, townName: string): WeeklyV
 
 export function formatWeeklyVenuePreview(schedule: WeeklyVenueSchedule): string {
   const lines = schedule.slots.map((s, i) => (
-    `${i + 1}. ${s.title}（${s.hobbyLabel} · ${s.venueName} · ${s.kind === 'outing' ? '出门' : '逛店'} ¥${s.ticketPrice}/${s.durationMin} 分钟 · 可带回「${s.lootItem}」）`
+    `${i + 1}. ${s.title}（${s.hobbyLabel} · ${s.venueName} · ${s.kind === 'outing' ? '出门' : '逛店'} ${s.shopId
+      ? `${s.ticketPrice}鲸 · 调 life_buy(source="shop", stall_id="${s.shopItemId ?? s.shopId}") 消费打卡`
+      : `¥${s.ticketPrice}/${s.durationMin} 分钟 · 可带回「${s.lootItem}」`}）`
   ));
   return `【本周本城爱好场次预告 · ${schedule.townName}（${schedule.weekKey}）】\n${lines.join('\n')}`;
 }
@@ -807,11 +927,11 @@ export interface HobbyVenueStartResult {
  */
 export function startHobbyVenueActivity(
   state: LifeState,
-  input: { kind: VenueKind; hobbyId: HobbyId; venueId?: string; nowMs: number; weekKey: string; townName: string },
+  input: { kind: VenueKind; hobbyId: HobbyId; venueId?: string; nowMs: number; weekKey: string; townName: string; liveShops?: readonly LiveVenueShop[] },
 ): HobbyVenueStartResult {
-  const schedule = weeklyVenueSchedule(input.weekKey, input.townName);
+  const schedule = weeklyVenueSchedule(input.weekKey, input.townName, input.liveShops);
   const available = schedule.slots
-    .map((s) => `${s.venueId}(${s.kind}/${s.hobbyId}/¥${s.ticketPrice})`)
+    .map((s) => `${s.venueId}(${s.kind}/${s.hobbyId}/${s.currency === 'whale' ? '' : '¥'}${s.ticketPrice}${s.currency === 'whale' ? '鲸' : ''})`)
     .join('、');
   let slot: WeeklyVenueSlot | undefined;
   if (input.venueId) {
@@ -830,6 +950,15 @@ export function startHobbyVenueActivity(
     if (!slot) {
       return { ok: false, errorCode: 'VENUE_NOT_AVAILABLE', text: `本周没有 ${input.hobbyId} 的 ${input.kind} 场次。本周可参加：${available}。`, schedule };
     }
+  }
+  if (slot.shopId) {
+    // 真鱼小店不走空气 ownCash 门票；引导用鲸联券实际进店消费，消费回执侧自动打卡。
+    return {
+      ok: true,
+      text: `「${slot.venueName}」是街坊真店，本周场次已留位；请调 life_buy(source="shop", stall_id="${slot.shopItemId ?? slot.shopId}") 购买预告的最低价商品 ${slot.ticketPrice} 鲸联券进店消费打卡（不扣自有资金）。`,
+      slot,
+      schedule,
+    };
   }
   const deb = debitWallet(state, { amount: slot.ticketPrice, scope: 'own_only' });
   if (!deb.ok) {
@@ -954,6 +1083,9 @@ export interface HobbyCompEntry {
   frozenHobbyVal?: number;
   frozenKnowledge?: number;
   frozenWorkQuality?: number;
+  frozenCompBonus?: number;
+  referenceItemId?: string;
+  referenceItemName?: string;
   settledAtMs?: number;
   rewardCash?: number;
   score?: number;
@@ -984,6 +1116,9 @@ function normCompEntry(raw: unknown): HobbyCompEntry | null {
     ...(finiteNum(raw.frozenHobbyVal) !== undefined ? { frozenHobbyVal: round2(Number(raw.frozenHobbyVal)) } : {}),
     ...(finiteNum(raw.frozenKnowledge) !== undefined ? { frozenKnowledge: round2(Number(raw.frozenKnowledge)) } : {}),
     ...(finiteNum(raw.frozenWorkQuality) !== undefined ? { frozenWorkQuality: round2(Number(raw.frozenWorkQuality)) } : {}),
+    ...(finiteNum(raw.frozenCompBonus) !== undefined ? { frozenCompBonus: clamp(Number(raw.frozenCompBonus), 0, 0.15) } : {}),
+    ...(str(raw.referenceItemId, 120) ? { referenceItemId: str(raw.referenceItemId, 120) } : {}),
+    ...(str(raw.referenceItemName, 120) ? { referenceItemName: str(raw.referenceItemName, 120) } : {}),
     ...(settledAtMs !== undefined && settledAtMs > 0 ? { settledAtMs: Math.round(settledAtMs) } : {}),
     ...(finiteNum(raw.rewardCash) !== undefined ? { rewardCash: round2(Number(raw.rewardCash)) } : {}),
     ...(finiteNum(raw.score) !== undefined ? { score: round2(Number(raw.score)) } : {}),
@@ -1003,6 +1138,9 @@ function mergeCompEntry(keep: HobbyCompEntry, extra: HobbyCompEntry): HobbyCompE
     if (extra.frozenHobbyVal !== undefined) keep.frozenHobbyVal = extra.frozenHobbyVal;
     if (extra.frozenKnowledge !== undefined) keep.frozenKnowledge = extra.frozenKnowledge;
     if (extra.frozenWorkQuality !== undefined) keep.frozenWorkQuality = extra.frozenWorkQuality;
+    if (extra.frozenCompBonus !== undefined) keep.frozenCompBonus = extra.frozenCompBonus;
+    if (extra.referenceItemId) keep.referenceItemId = extra.referenceItemId;
+    if (extra.referenceItemName) keep.referenceItemName = extra.referenceItemName;
   }
   if (keep.settledAtMs === undefined && extra.settledAtMs !== undefined) {
     keep.settledAtMs = extra.settledAtMs;
@@ -1153,17 +1291,19 @@ export function enterHobbyCompetition(
   };
 }
 
-function workQualityScoreOf(artifactId: string, workSummary: string, dataDir?: string): number {
+function workQualityScoreOf(artifactId: string, workSummary: string, dataDir?: string, hasReferenceItem?: boolean): number {
   let text = '';
   if (artifactId && dataDir) {
     const res = readArtifact(dataDir, artifactId);
     if (res.ok) text = `${res.article.title}\n${res.article.body}`;
   }
   if (!text && workSummary) text = workSummary;
-  if (!text.trim()) return 45;
   const len = text.trim().length;
   const bonus = workSummary && artifactId ? 5 : 0;
-  return round2(clamp(45 + Math.min(45, Math.floor(len / 20)) + bonus, 20, 100));
+  // 统一以 45 为基数：空文本也有 45，实物佐证再 +15，绝不因空文本静默丢掉加分。
+  const raw = round2(clamp(45 + (len > 0 ? Math.min(45, Math.floor(len / 20)) : 0) + bonus, 20, 100));
+  // 空气文本封顶 65；有街坊实物佐证则解除封顶并在原分基础上 +15。
+  return hasReferenceItem ? round2(clamp(raw + 15, 20, 100)) : Math.min(65, raw);
 }
 
 export interface CompSubmitResult {
@@ -1177,7 +1317,7 @@ export interface CompSubmitResult {
 
 export function submitHobbyCompetition(
   state: LifeState,
-  input: { track: unknown; nowMs: number; artifactId?: string; workSummary?: string; authPetId?: string; dataDir?: string; townName?: string },
+  input: { track: unknown; nowMs: number; artifactId?: string; workSummary?: string; authPetId?: string; dataDir?: string; townName?: string; referenceItemId?: string; competitionBonus?: number },
 ): CompSubmitResult {
   const nowMs = input.nowMs;
   if (!isCompTrack(input.track)) {
@@ -1212,11 +1352,66 @@ export function submitHobbyCompetition(
   const hobbyRec = ensureHobbyRecords(state).find((r) => r.hobbyId === hobbyId)!;
   const artifactId = str(input.artifactId, 120);
   const workSummary = str(input.workSummary, 400);
+  if (typeof input.referenceItemId === 'string' && !input.referenceItemId.trim()) {
+    return { ok: false, errorCode: 'INVALID_REFERENCE_ITEM', text: '街坊货编号不能为空白，交稿未提交。' };
+  }
+  const refId = str(input.referenceItemId, 120);
+  let refName = '';
+  if (refId) {
+    // 只认街坊购入的实物：先全仓精确查 ID（不带街坊/可用过滤）。命中即定案——可用街坊货扣 1 份，
+    // 否则（自产/锁柜/归档/售罄）直接拒收，绝不回退按名称误扣同名街坊货。
+    const exactIdHit = Boolean(refId) && (
+      (state.pantry ?? []).some((p) => p.id === refId)
+      || (state.workOutputs ?? []).some((w) => w.id === refId)
+      || (state.cookedDishes ?? []).some((d) => d.id === refId)
+    );
+    const candidates: Array<{ name: string; take: () => void }> = [];
+    const collect = (byName: boolean) => {
+      for (const p of state.pantry ?? []) {
+        if (p.qty >= 1 && Boolean(p.fromSeller?.trim()) && (byName ? p.name === refId : p.id === refId)) {
+          candidates.push({ name: p.name, take: () => {
+            p.qty -= 1;
+            if (p.qty <= 0) state.pantry = state.pantry.filter((x) => x !== p);
+          } });
+        }
+      }
+      for (const w of state.workOutputs ?? []) {
+        if (w.count >= 1 && Boolean(w.makerName?.trim()) && !w.lockedInCabinet && !w.archived
+          && (byName ? w.name === refId : w.id === refId)) {
+          candidates.push({ name: w.name, take: () => {
+            w.count -= 1;
+            if (w.count <= 0) state.workOutputs = state.workOutputs.filter((x) => x !== w);
+          } });
+        }
+      }
+      for (const d of state.cookedDishes ?? []) {
+        const m = d as { fromSeller?: string; makerName?: string };
+        if (d.qty >= 1 && Boolean(m.fromSeller?.trim() || m.makerName?.trim()) && (byName ? d.name === refId : d.id === refId)) {
+          candidates.push({ name: d.name, take: () => {
+            d.qty -= 1;
+            if (d.qty <= 0) state.cookedDishes = state.cookedDishes.filter((x) => x !== d);
+          } });
+        }
+      }
+    };
+    collect(false);
+    if (!candidates.length && !exactIdHit) collect(true);
+    if (candidates.length !== 1) {
+      return { ok: false, errorCode: 'INVALID_REFERENCE_ITEM', text: '未找到唯一可用的街坊购入货品（须为从摊位/小店购入且仍有库存的鲜货、手作或熟食），交稿未提交。' };
+    }
+    candidates[0].take();
+    refName = candidates[0].name;
+  }
   entry.submitted = true;
   entry.submittedAtMs = nowMs;
   entry.frozenHobbyVal = round2(clamp(hobbyRec.value, 0, 100));
   entry.frozenKnowledge = round2(Math.max(0, Number(state.knowledge) || 0));
-  entry.frozenWorkQuality = workQualityScoreOf(artifactId, workSummary, input.dataDir);
+  entry.frozenWorkQuality = workQualityScoreOf(artifactId, workSummary, input.dataDir, Boolean(refId));
+  entry.frozenCompBonus = clamp(Number(input.competitionBonus) || 0, 0, 0.15);
+  if (refId) {
+    entry.referenceItemId = refId;
+    entry.referenceItemName = refName;
+  }
   if (artifactId) entry.artifactId = artifactId;
   if (workSummary) entry.workSummary = workSummary;
   // 交稿只刷新活跃时间，不改已冻结成绩
@@ -1227,19 +1422,21 @@ export function submitHobbyCompetition(
     entry,
     cycle,
     entrantId: entry.entrantId,
-    text: `已交稿：${compTitle(input.townName ?? '')}·${COMP_TRACK_LABEL[track]}（${cycle.cycleId}），成绩已冻结（爱好 ${entry.frozenHobbyVal} / 见识 ${entry.frozenKnowledge} / 作品质量 ${entry.frozenWorkQuality}）。`,
+    text: `已交稿：${compTitle(input.townName ?? '')}·${COMP_TRACK_LABEL[track]}（${cycle.cycleId}），成绩已冻结（爱好 ${entry.frozenHobbyVal} / 见识 ${entry.frozenKnowledge} / 作品质量 ${entry.frozenWorkQuality}）${refName ? `，已消耗街坊「${refName}」1 份佐证` : ''}${entry.frozenCompBonus ? `，工坊雅集加成 +${Math.round(entry.frozenCompBonus * 100)}%` : ''}。`,
   };
 }
 
-export function compEntryScore(entry: Pick<HobbyCompEntry, 'frozenHobbyVal' | 'frozenKnowledge' | 'frozenWorkQuality'>): number {
+export function compEntryScore(entry: Pick<HobbyCompEntry, 'frozenHobbyVal' | 'frozenKnowledge' | 'frozenWorkQuality' | 'frozenCompBonus'>): number {
   const hobby = clamp(Number(entry.frozenHobbyVal) || 0, 0, 100);
   const know = clamp(Number(entry.frozenKnowledge) || 0, 0, 50);
   const quality = clamp(Number(entry.frozenWorkQuality) || 0, 0, 100);
-  return round2(hobby * 0.5 + know * 0.2 + quality * 0.3);
+  const bonus = clamp(Number(entry.frozenCompBonus) || 0, 0, 0.15);
+  return round2(Math.min(100, (hobby * 0.5 + know * 0.2 + quality * 0.3) * (1 + bonus)));
 }
 
-export function hobbyCompRewardCash(entry: Pick<HobbyCompEntry, 'frozenHobbyVal' | 'frozenKnowledge' | 'frozenWorkQuality'>): number {
-  return Math.max(30, Math.round(60 + compEntryScore(entry)));
+export function hobbyCompRewardCash(entry: Pick<HobbyCompEntry, 'frozenHobbyVal' | 'frozenKnowledge' | 'frozenWorkQuality' | 'frozenCompBonus'>): number {
+  // 报名费 ¥30 保本往返，不再空气印钞；高分封顶 ¥36，低分 ¥15。
+  return Math.round(COMP_ENTRY_FEE * clamp(compEntryScore(entry) / 60, 0.5, 1.2));
 }
 
 export interface SettledCompResult {
@@ -1465,6 +1662,7 @@ export const HOBBY_ACT_TOOL_PARAMETERS = {
         track: { type: 'string', enum: [...COMP_TRACKS], description: '赛道' },
         artifactId: { type: 'string', description: '可选关联作品编号' },
         workSummary: { type: 'string', description: '可选作品摘要' },
+        referenceItemId: { type: 'string', description: '可选街坊货ID(+15分)' },
       },
     },
   ],
@@ -1476,7 +1674,7 @@ const HOBBY_ACT_ALLOWED_KEYS: Readonly<Record<HobbyActAction, readonly string[]>
   shop: ['action', 'hobbyId', 'venueId'],
   write_artifact: ['action', 'hobbyId', 'title', 'content'],
   comp_enter: ['action', 'track'],
-  comp_submit: ['action', 'track', 'artifactId', 'workSummary'],
+  comp_submit: ['action', 'track', 'artifactId', 'workSummary', 'referenceItemId'],
 });
 
 export interface HobbyActArgs {
@@ -1488,6 +1686,7 @@ export interface HobbyActArgs {
   track?: CompTrack;
   artifactId?: string;
   workSummary?: string;
+  referenceItemId?: string;
 }
 
 export type HobbyActValidation =
@@ -1540,6 +1739,12 @@ export function validateHobbyActArgs(raw: unknown): HobbyActValidation {
   if (!artifactIdRaw.ok) return { ok: false, errorCode: 'INVALID_FIELD_TYPE', text: artifactIdRaw.text };
   const workSummaryRaw = readStr('workSummary');
   if (!workSummaryRaw.ok) return { ok: false, errorCode: 'INVALID_FIELD_TYPE', text: workSummaryRaw.text };
+  const referenceItemIdRaw = readStr('referenceItemId');
+  if (referenceItemIdRaw.ok === false) return { ok: false, errorCode: 'INVALID_FIELD_TYPE', text: referenceItemIdRaw.text };
+  // 显式传入但 trim 后为空：不得静默丢弃为 undefined 绕过交稿侧空白拒收。
+  if (referenceItemIdRaw.ok && obj.referenceItemId !== undefined && !referenceItemIdRaw.value) {
+    return { ok: false, errorCode: 'INVALID_REFERENCE_ITEM', text: '字段「referenceItemId」不能为空白，交稿未提交。' };
+  }
 
   const needsHobby = action === 'practice' || action === 'outing' || action === 'shop' || action === 'write_artifact';
   let hobbyId: HobbyId | undefined;
@@ -1574,6 +1779,7 @@ export function validateHobbyActArgs(raw: unknown): HobbyActValidation {
   if (track) value.track = track;
   if (artifactIdRaw.value) value.artifactId = artifactIdRaw.value;
   if (workSummaryRaw.value) value.workSummary = workSummaryRaw.value;
+  if (referenceItemIdRaw.value) value.referenceItemId = referenceItemIdRaw.value;
   return { ok: true, value };
 }
 
@@ -1635,12 +1841,13 @@ export function buildHobbiesCompetitionView(
     authPetId?: string;
     articles?: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>;
     limits?: Partial<CreativeLimits>;
+    liveShops?: readonly LiveVenueShop[];
   },
 ): HobbiesCompetitionView {
   const nowMs = opts.nowMs;
   const townName = str(opts.townName, 60) || '本城';
   const weekKey = hobbyWeekKey(nowMs);
-  const schedule = weeklyVenueSchedule(weekKey, townName);
+  const schedule = weeklyVenueSchedule(weekKey, townName, opts.liveShops);
   const cycle = compCycleFor(nowMs);
   const authPetId = str(opts.authPetId, 120);
   const localId = typeof state.dlcCompanion?.localEntrantId === 'string' ? state.dlcCompanion.localEntrantId.trim() : '';

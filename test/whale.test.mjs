@@ -100,8 +100,8 @@ test('损坏的鲸联储存档按字段隔离，旧请求重读不丢订单或�
 
 test('整批鲸价按当前费率、牌价、份数计算，保本向上取整', () => {
   const rates = { exchangeRate: 1, marketTaxRate: 0.05, sellFeeRate: 0.1 };
-  assert.equal(whaleListPrice(100, 1, rates), 117);
-  assert.equal(whaleListPrice(100, 2, rates), 59);
-  assert.equal(whaleListPrice(85.50, 1, rates), 100);
-  assert.equal(whaleListPrice(100, 1, { ...rates, sellFeeRate: 0.15, exchangeRate: 1.1 }), 137);
+  assert.equal(whaleListPrice(100, 1, rates), 106);
+  assert.equal(whaleListPrice(100, 2, rates), 53);
+  assert.equal(whaleListPrice(95, 1, rates), 100);
+  assert.equal(whaleListPrice(100, 1, { ...rates, sellFeeRate: 0.15, exchangeRate: 1.1 }), 116);
 });

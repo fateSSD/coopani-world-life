@@ -416,10 +416,10 @@ export function barometerExactRates(b: Barometer): {
   };
 }
 
-/** 对应一次卖出后统一结汇的含税单价，使用总服当前牌价（优先原始 bps），向上取整到整鲸。 */
+/** 含市场税的参考保本单价（结汇费由卖方承担，不转嫁买方），用当前牌价向上取整到整鲸。 */
 export function whaleListPrice(cost: number, stock: number, b: Barometer): number {
   const r = barometerExactRates(b);
-  const netRate = (1 - r.marketTaxRate) * (1 - r.sellFeeRate);
+  const netRate = 1 - r.marketTaxRate;
   const quote = cost * r.exchangeRate / (stock * netRate);
   return Math.max(1, Math.ceil(quote - 1e-9));
 }

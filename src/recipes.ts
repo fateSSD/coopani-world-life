@@ -6,6 +6,7 @@
  *   结合储物篮里的菜园作物与鸡/牛/鱼养殖产出，回复更高且能存进成品菜格直接上鱼市街摆料理摊。
  */
 
+import { randomUUID } from 'node:crypto';
 import {
   SEEDS,
   addCookedDish,
@@ -66,6 +67,7 @@ import {
   type KnowledgeDomain,
   type KnowledgeSystemState,
 } from './knowledge.ts';
+import { NEIGHBOR_COLLECTION_MAX_SLOTS } from './home-decor.ts';
 import type { HomeDecorItemDef, HomeDecorState } from './home-decor.ts';
 import {
   ITEM_BUFF_SLOT_LABEL,
@@ -84,7 +86,7 @@ import {
   type MealFlavorFamily,
   type WorkbenchItemEffect,
 } from './item-effects.ts';
-import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
+import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
 import {
   buildMealOverflowNote,
   computeMealBuffModifiers,
@@ -592,6 +594,7 @@ export function applyMainMealEffectOnEat(
     mealAllocation?: unknown;
   },
   now: Date,
+  atHome = true,
 ): {
   ok?: boolean;
   reason?: string;
@@ -649,7 +652,7 @@ export function applyMainMealEffectOnEat(
         ? { cozy: 4, gloom: -6, fatigue: -5 }
         : { cozy: 2, gloom: -3, fatigue: -2 };
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, baseDelta);
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
     moodHealNote = opts.tier === 'feast'
       ? `大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3${clearedBadMood ? `，并驱散负面情绪「${clearedBadMood}」` : ''}）`
       : opts.tier === 'chef'
@@ -676,7 +679,7 @@ export function applyMainMealEffectOnEat(
       notes.push('情绪低落吃热主菜享双倍心情安抚');
     }
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, delta);
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
     healingBounceNote = notes.join('；');
   }
   return {
@@ -1170,7 +1173,7 @@ export function applyCookRecipe(
     quality: cookQual.id,
     baseEnergyGain: recipe.energyGain ?? -2,
     ...(validatedMealAllocation ? { mealAllocation: validatedMealAllocation } : {}),
-  }, now);
+  }, now, opts.strictHome !== false);
   const mealOverflowNote = (() => {
     const amb = state.activeMealBuff;
     if (!amb) return undefined;
@@ -1232,7 +1235,7 @@ export function applyEatCookedDish(
   state: RecipeHostState,
   dishQuery: string,
   now: Date,
-  opts: { foodMoodBonus?: number; mealAllocation?: unknown } = {},
+  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean } = {},
 ): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string } {
   const dishes = state.cookedDishes ?? [];
   if (!dishes.length) {
@@ -1311,7 +1314,7 @@ export function applyEatCookedDish(
     quality: dishQuality,
     baseEnergyGain: target.energyGain ?? 0,
     ...(validatedMealAllocation ? { mealAllocation: validatedMealAllocation } : {}),
-  }, now);
+  }, now, opts.atHome);
   const mealOverflowNote = (() => {
     const amb = state.activeMealBuff;
     if (!amb) return undefined;
@@ -2868,7 +2871,6 @@ export function applyUseWorkOutput(
   const eff = resolveWorkOutputEffect(wo, opts.customWorkbench);
 
   if (mode === 'cabinet') {
-    if (wo.makerName && wo.nonResellable) return { ok: false, mode, reason: '街坊手作仅限自用，不能入柜。' };
     if (opts.inTrip) {
       return { ok: false, mode, reason: '人在旅途中没法往家里客厅荣誉展示柜放摆件，回家后再安放。' };
     }
@@ -2879,6 +2881,38 @@ export function applyUseWorkOutput(
       return { ok: false, mode, reason: `只有【精品】或【臻品】品质才能摆进客厅荣誉展示柜（当前为【${wo.qualityLabel}】）。` };
     }
     const decor = (state.homeDecor = state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] });
+    const makerName = wo.makerName?.trim();
+    if (makerName) {
+      // 街坊购入的精品/臻品进独立「街坊珍藏角」3 格，无需先买荣誉柜；入角即锁定不可转卖。
+      const collection = (decor.neighborCollection ??= []);
+      if (collection.length >= NEIGHBOR_COLLECTION_MAX_SLOTS) {
+        return { ok: false, mode, reason: `客厅街坊珍藏角已放满 ${NEIGHBOR_COLLECTION_MAX_SLOTS}/${NEIGHBOR_COLLECTION_MAX_SLOTS} 格，无法继续新增。` };
+      }
+      let kept: WorkOutputItem;
+      if (wo.count > 1) {
+        wo.count -= 1;
+        kept = { ...wo, id: `${wo.id}-nc-${randomUUID().slice(0, 8)}`, count: 1, lockedInCabinet: true, nonResellable: true };
+        state.workOutputs!.push(kept);
+      } else {
+        wo.lockedInCabinet = true;
+        wo.nonResellable = true;
+        kept = wo;
+      }
+      collection.push({
+        id: kept.id,
+        kind: 'work_output',
+        title: `【${wo.qualityLabel}】${wo.name}`,
+        note: `购自「${wo.makerName}」珍藏（基线+1）`,
+      });
+      pushMemory(state, `把购自「${wo.makerName}」的【${wo.qualityLabel}】「${wo.name}」放进客厅街坊珍藏角，居家心情基线又稳了一格。`, now);
+      state.updatedAt = now.toISOString();
+      return {
+        ok: true,
+        mode,
+        item: wo,
+        effectText: `已将购自「${wo.makerName}」的【${wo.qualityLabel}】「${wo.name}」纳入客厅街坊珍藏角（当前 ${collection.length}/3 格，居家心情基线 +1，禁止摆摊转卖）。`,
+      };
+    }
     const hasCabinet = Object.values(decor.placed ?? {}).includes('lr_cabinet_honor') || (decor.ownedIds ?? []).includes('lr_cabinet_honor');
     if (!hasCabinet) {
       return { ok: false, mode, reason: '家里客厅还没添置「榉木玻璃荣誉展示柜」（lr_cabinet_honor），先置办后再来陈列。' };
@@ -2892,7 +2926,7 @@ export function applyUseWorkOutput(
       wo.count -= 1;
       const cabEntry: WorkOutputItem = {
         ...wo,
-        id: `${wo.id}-cab-${now.getTime().toString(36)}`,
+        id: `${wo.id}-cab-${randomUUID().slice(0, 8)}`,
         count: 1,
         lockedInCabinet: true,
       };

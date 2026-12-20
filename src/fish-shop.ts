@@ -10,7 +10,7 @@
  */
 
 import { addPantryItem, inferIngredientId, isOutputQualityId, type PantryItem } from './farm.ts';
-import { applyMoodFacetDelta, computeTotalMood, type MoodFacets } from './mood-facets.ts';
+import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood, type MoodFacets } from './mood-facets.ts';
 import { DLC_CUISINE_RECIPES } from './cuisines.ts';
 import {
   addWorkOutputEntry,
@@ -266,6 +266,8 @@ export interface ApplyShopVisitOpts {
   isRegular?: boolean;
   meta?: Record<string, unknown>;
   workbenchCatalog?: readonly WorkbenchRecipeDef[];
+  /** 严格居家才计街坊珍藏角心情；旅居/在途为 false。 */
+  atHome?: boolean;
 }
 
 export interface ApplyShopVisitResult {
@@ -274,6 +276,8 @@ export interface ApplyShopVisitResult {
   summaryParts: string[];
   afterglowApplied?: { until: string; source: string; hours: number };
   mainMealBuffSummary?: string;
+  /** craft 入库作品 id，供 life_buy(use_now) 当场自用。 */
+  workOutputId?: string;
   nonResellable: true;
 }
 
@@ -305,6 +309,7 @@ export function applyShopVisitEffects(
   const summaryParts: string[] = [];
   let afterglowApplied: { until: string; source: string; hours: number } | undefined;
   let mainMealBuffSummary: string | undefined;
+  let workOutputId: string | undefined;
 
   const bumpVital = (k: keyof ShopVisitHostState['vitals'], delta: number, label: string) => {
     const add = Math.round(delta);
@@ -364,6 +369,7 @@ export function applyShopVisitEffects(
     summaryParts.push(wb
       ? `收入作品仓【${qualityLabel}】（绑定自用，不可转卖）`
       : `收入作品仓【${qualityLabel}】（小店纪念手作，仅轻柔放松，不可转卖）`);
+    workOutputId = rec.id;
   } else if (kind === 'main_meal') {
     const baseEnergy = Math.round(12 * power);
     const rawMetaRecipeId = typeof opts.meta?.recipeId === 'string' ? opts.meta.recipeId.trim() : '';
@@ -383,6 +389,7 @@ export function applyShopVisitEffects(
         baseEnergyGain: baseEnergy,
       },
       now,
+      opts.atHome,
     );
     mainMealBuffSummary = mealRes.mainMealBuffSummary;
     const foodGain = Math.min(55, Math.round(28 * power * qty));
@@ -405,7 +412,7 @@ export function applyShopVisitEffects(
     state.afterglowSource = cleanSource;
     if (state.moodFacets) {
       state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 4, gloom: -5, fatigue: -3 });
-      state.mood = computeTotalMood(state.moodFacets);
+      state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, opts.atHome !== false) });
     }
     afterglowApplied = { until, source: cleanSource, hours };
     bumpVital('fun', Math.round(10 * power), '娱乐');
@@ -419,7 +426,7 @@ export function applyShopVisitEffects(
     bumpVital('social', 4, '社交');
     if (state.moodFacets) {
       state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 3, fatigue: -5, gloom: -3 });
-      state.mood = computeTotalMood(state.moodFacets);
+      state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, opts.atHome !== false) });
     }
     const metaJobId = typeof opts.meta?.jobId === 'string' ? opts.meta.jobId.trim() : '';
     const wbCatalog = opts.workbenchCatalog?.length ? opts.workbenchCatalog : WORKBENCH_RECIPES;
@@ -462,6 +469,7 @@ export function applyShopVisitEffects(
     summaryParts,
     ...(afterglowApplied ? { afterglowApplied } : {}),
     ...(mainMealBuffSummary ? { mainMealBuffSummary } : {}),
+    ...(workOutputId ? { workOutputId } : {}),
     nonResellable: true,
   };
 }

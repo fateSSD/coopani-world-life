@@ -195,6 +195,7 @@ import {
   type CourseDef, type CourseTier, type KnowledgeDomain, type KnowledgeSystemState,
 } from './knowledge.ts';
 import {
+  neighborCollectionBonusOf,
   actMoodFacetDelta, applyMoodFacetDelta, applyTravelMoodDelta, computeTotalMood, defaultMoodFacets,
   driftMoodFacetsFromBody, moodDominantLabel, moodFacetModifiers, normMoodFacets, regressMoodFacets,
   resolveMoodProfile,
@@ -2548,6 +2549,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     : computeTotalMood(moodFacets, {
       comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
       cabinetBonus: homeBonuses.cabinetMoodBonus,
+      neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
     });
   const certExpiredPendingRenew: Record<string, { expiredAt: string; fee: number }> = {};
   if (s.certExpiredPendingRenew && typeof s.certExpiredPendingRenew === 'object' && !Array.isArray(s.certExpiredPendingRenew)) {
@@ -3862,6 +3864,7 @@ export function applyVisitNeighbor(
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hbVisit?.comfortTitleMoodBonus ?? 0,
     cabinetBonus: hbVisit?.cabinetMoodBonus ?? 0,
+    neighborCollectionBonus: hbVisit?.neighborCollectionBonus ?? 0,
   });
   state.updatedAt = from;
   return {
@@ -5092,6 +5095,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               state.mood = computeTotalMood(state.moodFacets, {
                 comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
                 cabinetBonus: homeBonuses.cabinetMoodBonus,
+                neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
               });
             }
           } else if (!outOfCash && actTask.courseAttend) {
@@ -5124,6 +5128,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             state.mood = computeTotalMood(state.moodFacets, {
               comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
               cabinetBonus: homeBonuses.cabinetMoodBonus,
+              neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
             });
             if (courseCompleted && enrolled) {
               state.knowledgeSystem.activeCourses = state.knowledgeSystem.activeCourses.filter((c) => c.courseId !== enrolled.courseId);
@@ -5189,6 +5194,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             state.mood = computeTotalMood(state.moodFacets, {
               comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
               cabinetBonus: homeBonuses.cabinetMoodBonus,
+              neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
             });
             clearMatchingWantAndPending(state, [tc.name]);
             remember(state, `上完了「${tc.name}」，花了 ${tc.price} 元，${SKILL_DOMAIN_LABEL[tc.domain]}熟练度到了 ${Math.round(nextExp)}。`, endAt);
@@ -5213,6 +5219,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               state.mood = computeTotalMood(state.moodFacets, {
                 comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
                 cabinetBonus: homeBonuses.cabinetMoodBonus,
+                neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
               });
             }
             remember(
@@ -5224,7 +5231,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             /* 单 39：爱好场次完工按 taskId 幂等结算（加值/情绪/掉落/风格行为），仅完整到期才发奖。 */
             const fullComplete = hi >= aUntil && !choreStop && !outOfCash && !outOfEnergy;
             if (fullComplete) {
-              hobbyResult = settleHobbyTaskOnComplete(state, actTask.hobbyTask, endAt.getTime());
+              hobbyResult = settleHobbyTaskOnComplete(state, actTask.hobbyTask, endAt.getTime(), strictHome);
               remember(state, hobbyResult.settled ? hobbyResult.text : `${actTask.label}结束了。`, endAt);
             } else {
               remember(state, `「${actTask.label}」中途结束了，未获得爱好结算。`, endAt);
@@ -6068,6 +6075,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
     cabinetBonus: homeBonuses.cabinetMoodBonus,
+    neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
   });
 
   /*
@@ -6096,6 +6104,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           state.mood = computeTotalMood(state.moodFacets, {
             comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
             cabinetBonus: homeBonuses.cabinetMoodBonus,
+            neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
           });
         }
         applied.push(wakeSid);
@@ -9048,6 +9057,7 @@ export function applySpend(
       state.mood = computeTotalMood(state.moodFacets, {
         comfortTitleBonus: hbSpend?.comfortTitleMoodBonus ?? 0,
         cabinetBonus: hbSpend?.cabinetMoodBonus ?? 0,
+        neighborCollectionBonus: hbSpend?.neighborCollectionBonus ?? 0,
       });
     }
     const deb = pay > 0 ? debitWallet(state, { amount: pay, scope: 'basic_living' }) : null;
@@ -9341,6 +9351,7 @@ export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult 
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hbMove?.comfortTitleMoodBonus ?? 0,
     cabinetBonus: hbMove?.cabinetMoodBonus ?? 0,
+    neighborCollectionBonus: hbMove?.neighborCollectionBonus ?? 0,
   });
 
   remember(state, `搬到${q.label}了。`, now);
@@ -9628,7 +9639,13 @@ export interface GiftResult {
   gift?: Gift;
 }
 
-export function applyGift(state: LifeState, what: string, from: string, now: Date): GiftResult {
+export function applyGift(
+  state: LifeState,
+  what: string,
+  from: string,
+  now: Date,
+  atHome = true,
+): GiftResult {
   const text = String(what || '').trim().slice(0, 60);
   if (!text) return { ok: false, reason: '没写是什么东西。' };
   const today = localDateKey(now);
@@ -9655,7 +9672,7 @@ export function applyGift(state: LifeState, what: string, from: string, now: Dat
   if (state.moodFacets) {
     const gloomy = state.moodFacets.gloom >= 55;
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, gloomy ? { cozy: 6, gloom: -12 } : { cozy: 4, gloom: -6 });
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
   }
   remember(state, `他留下了一样东西：${text}。`, now);
   state.updatedAt = now.toISOString();
@@ -9894,7 +9911,7 @@ export function snapshot(
     tripSouvenirAllowanceUsed: state.tripSouvenirAllowanceUsed ?? {},
     knowledgeSystem: normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, now.getTime()),
     moodFacets: normMoodFacets(state.moodFacets),
-    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets)),
+    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets), { neighborCollectionBonus: neighborCollectionBonusOf(state, strictHomeForPassives) }),
     rhythmPrefs: normRhythmPrefs(state.rhythmPrefs),
     homeDecor: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture),
     travelDisplaySlots: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture).travelDisplaySlots ?? [],
@@ -10013,6 +10030,7 @@ export function applyBuyHomeItem(
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
+    neighborCollectionBonus: hb.neighborCollectionBonus,
   });
   remember(state, `给家里添置了「${item.name}」（${item.price} 元，${placed ? '已摆到对应位置' : '收在置物架里'}）。`, now);
   state.updatedAt = now.toISOString();
@@ -10033,6 +10051,7 @@ export function applyPlaceHomeItem(
   state.mood = computeTotalMood(state.moodFacets ?? defaultMoodFacets(), {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
+    neighborCollectionBonus: hb.neighborCollectionBonus,
   });
   remember(state, `把「${res.item!.name}」摆到了家里。`, now);
   state.updatedAt = now.toISOString();
@@ -10225,6 +10244,7 @@ export function applyAfterglow(
   source: string,
   hours = 3,
   now: Date = new Date(),
+  atHome = true,
 ): { until: string; source: string; hours: number } {
   const clampedHours = Math.max(2, Math.min(4, Number.isFinite(hours) ? hours : 3));
   const until = new Date(now.getTime() + clampedHours * 3_600_000).toISOString();
@@ -10233,7 +10253,7 @@ export function applyAfterglow(
   state.afterglowSource = cleanSource;
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 4, gloom: -5 });
-    state.mood = computeTotalMood(state.moodFacets);
+    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
   }
   state.updatedAt = now.toISOString();
   return { until, source: cleanSource, hours: clampedHours };

@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { addPantryItem, addCookedDish, addSpecialtyItem, isOutputQualityId } from './farm.js';
 import { OUTPUT_QUALITY_META, type OutputQualityId } from './town-life.js';
-import { applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.js';
+import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.js';
 import {
   remember,
   type HubVisitGiftReservation,
@@ -606,6 +606,8 @@ export interface ReceiveGiftOptions {
   isDirty?: () => boolean;
   now: Date;
   onReminder?: (text: string) => void;
+  /** 严格居家才计街坊珍藏角心情；旅居/在途收礼为 false。 */
+  atHome?: boolean;
 }
 
 export interface ReceiveGiftResult {
@@ -708,7 +710,7 @@ export async function receiveHubVisitGift(
     cozy: 3,
     gloom: -2,
   });
-  state.mood = computeTotalMood(state.moodFacets);
+  state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, opts.atHome !== false) });
   if (giftName) {
     remember(state, `收到${opts.visitorName || '同城街坊'}串门带来的${giftName}×${giftQty}，已单独收好（不可转卖）。`, now);
   }
@@ -763,6 +765,7 @@ export async function syncUnclaimedHubVisits(
   isDirty?: () => boolean,
   /** 明确无路由 404（旧服未部署串门接口）时回调，便于客户端停掉后续探测。 */
   onUnsupported?: () => void,
+  atHome?: boolean,
 ): Promise<ReceiveGiftResult[]> {
   if (isDirty?.()) return [];
   let res: HubHttpResult<{ visits: HubUnclaimedVisit[] }>;
@@ -788,6 +791,7 @@ export async function syncUnclaimedHubVisits(
       now,
       onReminder,
       isDirty,
+      atHome,
     }));
   }
   return out;

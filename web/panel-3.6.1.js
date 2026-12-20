@@ -4135,6 +4135,27 @@ const panels = {
           }
           displaySec.append(cabCard);
 
+          // --- 街坊珍藏角：只读 3 格，与 6 格荣誉柜分开，零遥控按钮 ---
+          const nc = u2.neighborCollection || { baselineBonus: 0, baselineCap: 3, slots: [] };
+          const ncCard = el('div', 'lf-card v31-card');
+          const ncEffective = awayFromHome ? 0 : (nc.baselineBonus || 0);
+          ncCard.append(el('h3', null, `🎁 客厅街坊珍藏角（当前加成 +${ncEffective}/+${nc.baselineCap || 3}${awayFromHome ? ' · 离家暂不生效' : ''}）`));
+          ncCard.append(el('p', 'lf-sec', '购自街坊的【精品/臻品】手作可入此角，每件使总心情基线 +1（封顶 +3），与 6 格荣誉柜分开计算；入角锁定不可转卖。'));
+          const ncGrid = el('div', 'lf-cabinet-grid');
+          for (const sl of (nc.slots || [])) {
+            const cell = el('div', 'lf-cabinet-cell' + (sl.empty ? ' empty' : ''));
+            if (sl.empty) {
+              cell.textContent = `珍藏位 #${sl.index + 1} · 空置`;
+            } else {
+              cell.append(el('strong', null, sl.title || '街坊珍藏'));
+              cell.append(el('span', 'lf-chip ok v31-exhibit', '✨ 总心情基线 +1（计入 +3 上限）'));
+              if (sl.note) cell.append(el('span', 'lf-muted', sl.note));
+            }
+            ncGrid.append(cell);
+          }
+          ncCard.append(ncGrid);
+          displaySec.append(ncCard);
+
           const wall = u2.photoWall || { owned: false, price: 240, items: [] };
           const wallCard = el('div', 'lf-card');
           wallCard.append(headingWithHelp('h3', `📌 客厅软木照片墙（已挂 ${(wall.items || []).length}/6）`, 'home_photo_wall', modal));
@@ -4926,9 +4947,9 @@ const panels = {
           };
           const quoteExchange = qBpsRate(quote?.exchangeRateBps, quote?.exchangeRate);
           const quoteTax = qBpsRate(quote?.marketTaxBps, quote?.marketTaxRate);
-          const quoteFee = qBpsRate(quote?.sellFeeBps, quote?.sellFeeRate);
+          // 与 whaleListPrice 同源：分母只扣交易税，结汇费由卖方承担，不转嫁买方。
           const ask = value => whaleMarket && value > 0
-            ? Math.ceil(value * quoteExchange / ((1 - quoteTax) * (1 - quoteFee)) - 1e-9) : value;
+            ? Math.ceil(value * quoteExchange / (1 - quoteTax) - 1e-9) : value;
           const showAsk = value => whaleMarket ? `${ask(value)}鲸` : `¥${value}`;
           studioSec.innerHTML = '';
           const studioCard = el('div', 'lf-card');
@@ -5227,13 +5248,12 @@ const panels = {
           stallDraft.currency = quote?.currency;
           if (whaleMarket) {
             const tax = Number((quoteTax * 100).toFixed(2));
-            const fee = Number((quoteFee * 100).toFixed(2));
             const rateBits = [];
             if (quote.updatedAt) rateBits.push(`牌价更新 ${String(quote.updatedAt).slice(0, 19).replace('T', ' ')}`);
             if (quote.cached) rateBits.push('显示上次缓存牌价');
             if (quote.error) rateBits.push(`最近刷新失败：${quote.error}`);
             const rateStatus = rateBits.length ? `（${rateBits.join(' · ')}）` : '';
-            stallCard.append(el('div', 'lf-note', `摊货用鲸联券结算。卖方缴纳 ${tax}% 交易税，按 3:2 分入国库和城邦金库。参考价已计入交易税与 ${fee}% 结汇费。挂满 72 小时的余货由平准基金托底。${rateStatus}`));
+            stallCard.append(el('div', 'lf-note', `摊货用鲸联券结算。卖方缴纳 ${tax}% 交易税，按 3:2 分入国库和城邦金库。参考价已计入交易税（结汇费由卖方承担，不转嫁买方）。挂满 72 小时的余货由平准基金托底。${rateStatus}`));
           } else if (quote?.currency === 'unknown') {
             stallCard.append(el('div', 'lf-note', '暂时无法确认币种。下面是本地估值，请刷新后再挂摊。'));
           } else if (isMarketConnected) {
@@ -7317,7 +7337,8 @@ const panels = {
               const ul = el('ul', 'lf-list');
               for (const s of slots) {
                 const kindTxt = s.kind === 'outing' ? '出门' : '逛店';
-                ul.append(el('li', null, `${s.title || s.venueName || s.venueId}（${formatHobbyLabel(s.hobbyId, s.hobbyLabel)} · ${kindTxt} · 票价 ¥${s.ticketPrice} · ${s.durationMin} 分钟 · 可带回「${s.lootItem}」）`));
+                const priceTxt = s.currency === 'whale' ? `${s.ticketPrice}鲸` : `¥${s.ticketPrice}`;
+                ul.append(el('li', null, `${s.title || s.venueName || s.venueId}（${formatHobbyLabel(s.hobbyId, s.hobbyLabel)} · ${kindTxt} · 票价 ${priceTxt} · ${s.durationMin} 分钟 · 可带回「${s.lootItem}」）`));
               }
               venueCard.append(ul);
             } else {

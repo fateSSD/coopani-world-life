@@ -283,7 +283,7 @@
               "taste",
               "claim_coupon"
             ],
-            "description": "market/buy_specialty/use_specialty/ad_board/taste/claim_coupon。"
+            "description": "操作类型"
           },
           "stall_id": {
             "type": "string",
@@ -319,6 +319,10 @@
           "fromAdId": {
             "type": "string",
             "description": "招贴编号。"
+          },
+          "use_now": {
+            "type": "boolean",
+            "description": "买后即自用"
           }
         }
       },
@@ -332,7 +336,7 @@
     },
     {
       "name": "life_stall",
-      "description": "鱼市街摆摊(post/list/delist/booth/consign/ad_post/shop/deals)；ad_post 0精力",
+      "description": "鱼市街摆摊(post/list/delist/booth/consign/ad_post/shop/deals/reprice)；ad_post 0精力",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -347,9 +351,10 @@
               "shop",
               "deals",
               "ad_post",
-              "consign"
+              "consign",
+              "reprice"
             ],
-            "description": "post/list/delist/booth/shop/deals/ad_post/consign。"
+            "description": "操作类型"
           },
           "ack": {
             "type": "boolean",
@@ -357,7 +362,7 @@
           },
           "stall_id": {
             "type": "string",
-            "description": "delist/shop 时的摊位/商品/店铺 id 或名。"
+            "description": "delist/reprice/shop 摊位/商品 id。"
           },
           "booth_tier": {
             "type": "string",
@@ -1787,6 +1792,10 @@
               "workSummary": {
                 "type": "string",
                 "description": "可选作品摘要"
+              },
+              "referenceItemId": {
+                "type": "string",
+                "description": "可选街坊货ID(+15分)"
               }
             }
           }

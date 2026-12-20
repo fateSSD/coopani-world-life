@@ -178,7 +178,7 @@ test('新服挂牌默认价含税，家庭流水声明另账', async t => {
   const { state, post, wb, call, world } = setup(t);
   state.probe = 200;
   const result = await post();
-  assert.equal(state.posts[0].unitPrice, Math.ceil(wb.suggestedPrice / (0.95 * 0.88)));
+  assert.equal(state.posts[0].unitPrice, Math.ceil(wb.suggestedPrice / 0.95));
   assert.equal(state.posts[0].meta.payCurrency, 'whale');
   const snap = await world.panelInvoke('now', 'snapshot');
   assert.deepEqual(snap.marketQuote, { currency: 'whale', exchangeRate: 1, marketTaxRate: 0.05, sellFeeRate: 0.12 });
@@ -189,5 +189,5 @@ test('新服挂牌默认价含税，家庭流水声明另账', async t => {
 test('新服手填低价告知整批结汇保本线', async t => {
   const second = setup(t);
   second.state.probe = 200;
-  assert.match((await second.post(1)).text, /低于整批售罄并结汇的保本单价 \d+ 鲸/);
+  assert.match((await second.post(1)).text, /低于整批售罄参考保本单价 \d+ 鲸（含市场税）/);
 });
