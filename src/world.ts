@@ -1,4 +1,4 @@
-import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
@@ -315,6 +315,27 @@ function splitExpenseLedgerFields(
     return { account: 'allowance', ownDelta: 0, allowanceDelta: -allow };
   }
   return { account: 'own', ownDelta: -round2(total), allowanceDelta: 0 };
+}
+
+/** 单 36 后续加固：由退款规划的 updates/refIds 确定性生成账本绑定串（同键换引用/分配必冲突）。 */
+function boundRefundBindingOf(
+  updates: readonly { id: string; dateKey?: string; ownRefundedAdd: number; allowanceRefundedAdd: number }[],
+  refIds?: readonly string[],
+): string {
+  const ordered = updates
+    .map((u) => `${u.id}|${u.dateKey ?? ''}|${round2(Number(u.ownRefundedAdd) || 0)}|${round2(Number(u.allowanceRefundedAdd) || 0)}`)
+    .join(';');
+  const refs = (refIds ?? []).map((x) => String(x)).join(',');
+  return `rb1:${createHash('sha256').update(`${ordered}|refs:${refs}`, 'utf8').digest('hex')}`;
+}
+
+/** 旧 life-spend 入口可取的引用与分账（req.ref + 实退账户分账）确定性绑定。 */
+function legacyRefundBindingOf(
+  req: { id?: string; ref?: string },
+  s: { refunded?: number; ownRefunded?: number; allowanceRefunded?: number; account?: string },
+): string {
+  const raw = `legacy|${String(req?.ref ?? '')}|${String(req?.id ?? '')}|${s?.account ?? ''}|${round2(Number(s?.refunded) || 0)}|${round2(Number(s?.ownRefunded) || 0)}|${round2(Number(s?.allowanceRefunded) || 0)}`;
+  return `rb1:${createHash('sha256').update(raw, 'utf8').digest('hex')}`;
 }
 
 export interface LifeWorldOptions {
@@ -7756,9 +7777,9 @@ export class LifeWorld implements World {
     };
     const restoreLedger = (snap: LedgerSnapshot, appends: readonly string[] = []): RestoreLedgerResult => {
       if (!snap || !snap.ok) return { restored: false, residual: true, reason: 'snapshot-unavailable' };
-      const current = readLedgerCurrent();
-      if (!current.ok) return { restored: false, residual: true, reason: `current-unreadable:${current.error}` };
       if (!snap.exists) {
+        const current = readLedgerCurrent();
+        if (!current.ok) return { restored: false, residual: true, reason: `current-unreadable:${current.error}` };
         if (current.bytes === null) return { restored: true, residual: false };
         const appeared = current.bytes as any;
         const expected = Buffer.from(appends.join(''), 'utf8');
@@ -7775,46 +7796,50 @@ export class LifeWorld implements World {
         return { restored: false, residual: true, reason: 'ledger-appeared-not-from-this-tx' };
       }
       const oldBytes = snap.bytes as any;
-      if (current.bytes && current.bytes.equals(oldBytes)) return { restored: true, residual: false };
       const expected = appends.length
         ? Buffer.concat([oldBytes, ...appends.map((s) => Buffer.from(s, 'utf8'))])
         : oldBytes;
-      if (!current.bytes || !current.bytes.equals(expected)) {
-        /* 当前账本不是「原字节 + 本次唯一/全部追加」：不盲改、不删，诚实报告残留待幂等重放。 */
-        return { restored: false, residual: true, reason: 'current-not-exact-old-plus-append' };
-      }
-      // 优先原子替换（正常文件系统）；Windows 文件锁仅允许读写、不允许删除/替换时会失败。
-      const tmp = `${ledgerFile}.restore-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      /*
+       * 单 36 后续加固：单一原地路径，绝不 rename 覆盖、绝不截零重写。
+       * 前提：当前文件已验证精确等于 oldBytes + 本次追加，只需把长度截至 oldBytes.length；
+       * 任何一步失败/内容长度不符/不可读/异常都保持文件原样，诚实返回 residual 供幂等重放。
+       */
+      let fd: number | null = null;
       try {
-        writeFileSync(tmp, oldBytes);
-        renameSync(tmp, ledgerFile);
+        fd = openSync(ledgerFile, 'r+');
+        const size0 = fstatSync(fd).size;
+        if (!Number.isFinite(size0) || size0 < 0) {
+          return { restored: false, residual: true, reason: 'fd-stat-invalid' };
+        }
+        const buf = Buffer.allocUnsafe(size0);
+        let readOff = 0;
+        while (readOff < size0) {
+          const got = readSync(fd, buf, readOff, size0 - readOff, readOff);
+          if (!(got > 0)) break;
+          readOff += got;
+        }
+        const content = readOff === size0 ? buf : buf.subarray(0, readOff);
+        if (content.equals(oldBytes)) return { restored: true, residual: false };
+        if (!content.equals(expected)) {
+          /* 当前账本不是「原字节 + 本次唯一/全部追加」：不盲改、不删，诚实报告残留待幂等重放。 */
+          return { restored: false, residual: true, reason: 'current-not-exact-old-plus-append' };
+        }
+        if (fstatSync(fd).size !== expected.length || content.length !== expected.length) {
+          return { restored: false, residual: true, reason: 'size-mismatch-before-truncate' };
+        }
+        ftruncateSync(fd, oldBytes.length);
+        try { closeSync(fd); } finally { fd = null; }
         const chk = readLedgerCurrent();
-        if (chk.ok && chk.bytes && chk.bytes.equals(oldBytes)) return { restored: true, residual: false };
-      } catch { /* 继续尝试已验证的原地恢复 */ }
-      try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
-      // 原地恢复前再次确认当前仍精确等于 old+本次追加，随后 r+ 截断重写并复核。
-      try {
-        const cur2 = readLedgerCurrent();
-        if (!cur2.ok || !cur2.bytes || !cur2.bytes.equals(expected)) {
-          return { restored: false, residual: true, reason: 'content-changed-before-inplace' };
+        if (chk.ok && chk.bytes && chk.bytes.length === oldBytes.length && chk.bytes.equals(oldBytes)) {
+          return { restored: true, residual: false };
         }
-        const fd = openSync(ledgerFile, 'r+');
-        try {
-          ftruncateSync(fd, 0);
-          let off = 0;
-          while (off < oldBytes.length) {
-            const written = writeSync(fd, oldBytes, off, oldBytes.length - off, off);
-            if (!(written > 0)) throw new Error('inplace short write');
-            off += written;
-          }
-        } finally {
-          closeSync(fd);
-        }
-        const chk2 = readLedgerCurrent();
-        if (chk2.ok && chk2.bytes && chk2.bytes.equals(oldBytes)) return { restored: true, residual: false };
         return { restored: false, residual: true, reason: 'inplace-verify-failed' };
       } catch (e) {
         return { restored: false, residual: true, reason: `inplace-failed:${(e as Error)?.message ?? e}` };
+      } finally {
+        if (fd !== null) {
+          try { closeSync(fd); } catch { /* ignore close error */ }
+        }
       }
     };
     const logLedgerRollbackOutcome = (prefix: string, res: RestoreLedgerResult, err?: unknown): void => {
@@ -7876,6 +7901,7 @@ export class LifeWorld implements World {
               ...(typeof s.ownAfter === 'number' ? { ownAfter: s.ownAfter } : {}),
               ...(typeof s.allowanceAfter === 'number' ? { allowanceAfter: s.allowanceAfter } : {}),
               ...(legacyTripId ? { tripId: legacyTripId } : {}),
+              refundBinding: legacyRefundBindingOf(req, s),
               category: 'travel_basic',
               purpose: 'travel_refund',
             });
@@ -7913,7 +7939,14 @@ export class LifeWorld implements World {
     }
 
     this.state.pendingReceiptRecords = this.state.pendingReceiptRecords ?? {};
-    const receiptRecords = this.state.pendingReceiptRecords;
+    /**
+     * 单 36/37 后续加固（P0）：批内任何回滚都会以 stateBefore 替换 this.state，
+     * 终态表必须每次从当下 this.state 取，绝不缓存批头旧引用（否则后票终态写到脱离 state 的旧对象）。
+     */
+    const pendingReceiptsNow = (): Record<string, TerminalReceiptRecord> => {
+      if (!this.state.pendingReceiptRecords) this.state.pendingReceiptRecords = {};
+      return this.state.pendingReceiptRecords;
+    };
     const crashAfterSaveHook = (id: string): void => {
       const g = globalThis as unknown as {
         __lifeCrashAfterSavePendingId?: string;
@@ -8011,9 +8044,10 @@ export class LifeWorld implements World {
         return false;
       }
       try {
-        const cur = receiptRecords[req.id] ?? rec;
+        const receipts = pendingReceiptsNow();
+        const cur = receipts[req.id] ?? rec;
         if (cur.archived !== true) {
-          receiptRecords[req.id] = { ...cur, archived: true };
+          pendingReceiptsNow()[req.id] = { ...cur, archived: true };
           this.store.save(this.state);
         }
       } catch (e) {
@@ -8067,7 +8101,7 @@ export class LifeWorld implements World {
           ...(outcome.receipt ?? {}),
           ...(outcome.status === 'rejected' ? { reason: outcome.failedReason || 'REJECTED' } : {}),
         });
-        receiptRecords[req.id] = receiptRec;
+        pendingReceiptsNow()[req.id] = receiptRec;
       } catch (e) {
         this.state = stateBefore;
         const restoreRes = restoreLedger(ledgerBefore, txLedgerAppends.slice());
@@ -8105,7 +8139,7 @@ export class LifeWorld implements World {
        * 已有持久化终态：严禁重算/重扣，只先幂等补写回执，成功后归档原票。
        * 必须放在 spendApplied / 判重键之前 —— 跨 >120 条裁切后仍凭 pendingReceiptRecords 恢复。
        */
-      const existingTerminal = receiptRecords[req.id];
+      const existingTerminal = pendingReceiptsNow()[req.id];
       if (existingTerminal) {
         if (ensureReceiptAndArchive(req, existingTerminal)) {
           anyChanged = true;
@@ -8433,6 +8467,7 @@ export class LifeWorld implements World {
             }
           }
           this.state.processedRefundKeys = addUniqueKey(this.state.processedRefundKeys, bizKey);
+          const refundBinding = boundRefundBindingOf(plan.updates, plan.refIds);
           const acc = plan.ownBack > 0 && plan.allowBack > 0 ? 'mixed' : plan.allowBack > 0 ? 'allowance' : 'own';
           appendLedgerChecked({
             id: `pending-refund-${req.id}`,
@@ -8449,6 +8484,7 @@ export class LifeWorld implements World {
             ...(req.refPendingId ? { refPendingId: req.refPendingId } : {}),
             ...(req.refundId ? { refundId: req.refundId } : {}),
             ...(req.tripId ? { tripId: req.tripId } : {}),
+            refundBinding,
             category: 'travel_basic',
             purpose: 'travel_refund',
           });

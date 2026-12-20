@@ -39,6 +39,8 @@ export interface LedgerRecordV2 {
   refPendingId?: string;
   refundId?: string;
   tripId?: string;
+  /** 单 36 后续加固：退款账本行绑定的确定性分配串（引用/逐笔退款额）；同键不同分配时触发 LEDGER_ID_CONFLICT。 */
+  refundBinding?: string;
   category: LedgerCategory;
   purpose: string;
   nonResellable?: boolean;
@@ -111,6 +113,9 @@ export function normLedgerRecordV2(raw: unknown): LedgerRecordV2 | null {
     ...(typeof o.refPendingId === 'string' && o.refPendingId ? { refPendingId: o.refPendingId } : {}),
     ...(typeof o.refundId === 'string' && o.refundId ? { refundId: o.refundId } : {}),
     ...(typeof o.tripId === 'string' && o.tripId ? { tripId: o.tripId } : {}),
+    ...(typeof o.refundBinding === 'string' && o.refundBinding.trim()
+      ? { refundBinding: o.refundBinding.trim().slice(0, 2048) }
+      : {}),
     category,
     purpose,
     ...(o.nonResellable ? { nonResellable: true } : {}),
@@ -121,11 +126,35 @@ export type LedgerAppendStrictResult =
   | { ok: true; written: boolean; idempotent: boolean; appended?: string }
   | { ok: false; errorCode: 'INVALID_LEDGER_ENTRY' | 'LEDGER_PATH_NOT_FILE' | 'LEDGER_READ_FAILED' | 'LEDGER_ID_CONFLICT' | 'LEDGER_WRITE_FAILED'; reason: string };
 
-/** 幂等语义键：仅忽略服务端生成的时间戳 ts，其余金额/kind/ref/meta 等全部字段严格参与比较。 */
+/** 幂等语义键：仅忽略服务端生成的时间戳 ts，其余字段（含 refundBinding）严格参与比较。 */
 function ledgerSemanticKey(rec: LedgerRecordV2): string {
   const rest: Record<string, unknown> = { ...rec };
   delete rest.ts;
   return JSON.stringify(rest);
+}
+
+/** 忽略 ts + refundBinding 的语义串：仅用于旧版无 refundBinding 的残留行向后兼容幂等判定。 */
+function ledgerSemanticKeyLooseBinding(rec: LedgerRecordV2): string {
+  const rest: Record<string, unknown> = { ...rec };
+  delete rest.ts;
+  delete rest.refundBinding;
+  return JSON.stringify(rest);
+}
+
+/**
+ * 语义相等判定：
+ * - 两边都有 refundBinding → 必须完全一致（同键换引用/换分配即冲突）；
+ * - 一边有、一边缺（旧版残留行无绑定字段）→ 仅按其余语义字段比较，兼容旧残留行幂等补齐；
+ * - 两边都无 → 按原规则（仅忽略 ts）。
+ */
+function ledgerSemanticEqual(a: LedgerRecordV2, b: LedgerRecordV2): boolean {
+  if (a.refundBinding !== undefined && b.refundBinding !== undefined) {
+    return a.refundBinding === b.refundBinding && ledgerSemanticKeyLooseBinding(a) === ledgerSemanticKeyLooseBinding(b);
+  }
+  if (a.refundBinding !== undefined || b.refundBinding !== undefined) {
+    return ledgerSemanticKeyLooseBinding(a) === ledgerSemanticKeyLooseBinding(b);
+  }
+  return ledgerSemanticKey(a) === ledgerSemanticKey(b);
 }
 
 /**
@@ -166,14 +195,13 @@ export function appendLedgerV2Strict(
     else return { ok: false, errorCode: 'LEDGER_READ_FAILED', reason: `账本不可读：${(e as Error)?.message ?? e}` };
   }
   const fullText = JSON.stringify(full);
-  const fullSemantic = ledgerSemanticKey(full);
   if (existing) {
     for (const line of existing.split('\n')) {
       if (!line.trim()) continue;
       try {
         const parsed = normLedgerRecordV2(JSON.parse(line));
         if (!parsed || parsed.id !== full.id) continue;
-        if (JSON.stringify(parsed) === fullText || ledgerSemanticKey(parsed) === fullSemantic) {
+        if (JSON.stringify(parsed) === fullText || ledgerSemanticEqual(parsed, full)) {
           return { ok: true, written: false, idempotent: true };
         }
         return { ok: false, errorCode: 'LEDGER_ID_CONFLICT', reason: `账本幂等键 ${full.id} 已存在但语义内容不一致。` };
