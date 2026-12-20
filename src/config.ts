@@ -217,7 +217,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   allowModelManageMedia: false,
   workshopCatalogUrl: 'https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/catalog.json',
   dlcEstateEnabled: false,
-  dlcCompanionEnabled: false,
+  dlcCompanionEnabled: true,
   dailyArticleQuota: 2,
   dailyImageQuota: 3,
 });

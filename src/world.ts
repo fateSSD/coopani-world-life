@@ -4303,6 +4303,8 @@ export class LifeWorld implements World {
       if (generation !== this.stateGeneration) return;
       if (petSyncChanged) this.stateSaveDirty = true;
       this.maybePushHobbyWeekPreview(now);
+      await this.maybePushHobbyIntro(now, generation);
+      if (generation !== this.stateGeneration) return;
       await this.settleHobbyCompetitionsAt(now, generation);
       if (generation !== this.stateGeneration) return;
     } else {
@@ -5839,6 +5841,33 @@ export class LifeWorld implements World {
     if (this.lastHobbyVenuePreviewKey === key) return;
     this.lastHobbyVenuePreviewKey = key;
     this.pushHobbyWeekPreviewDeferred(now);
+  }
+
+  private async maybePushHobbyIntro(now: Date, generation = this.stateGeneration): Promise<void> {
+    if (!this.cfg.dlcCompanionEnabled || this.stateCleared || this.cfg.notify === 'off') return;
+    if (this.state.nagged['hobby:intro'] || this.marketPending('hobby:intro')) return;
+    const tried = () =>
+      peekHobbyRecords(this.state).some(
+        (h) => h.lastActiveAtMs > 0 || h.value > HOBBY_FLOOR || h.drops.length > 0,
+      ) || (this.state.dlcCompanion?.competitions?.length ?? 0) > 0;
+    if (tried() || isAsleep(this.state, now) || isBusy(this.state, now)) return;
+    const attempt = this.newAttempt('market', {
+      marketKey: 'hobby:intro',
+      delivered: () => { this.state.nagged['hobby:intro'] = '1'; },
+    });
+    await this.push('life.hobby_venues', '', 'debounce', {
+      senderKey: 'hobby:intro',
+      attempt,
+      deferredRender: () => {
+        const at = this.now();
+        if (!this.cfg.dlcCompanionEnabled || generation !== this.stateGeneration || this.stateCleared
+          || this.state.nagged['hobby:intro'] || tried() || isAsleep(this.state, at) || isBusy(this.state, at)) return null;
+        const names = HOBBY_IDS.map((id) => `${HOBBY_LABEL[id]}(${id})`).join('、');
+        const slots = weeklyVenueSchedule(hobbyWeekKey(at.getTime()), this.town.name).slots
+          .map((s) => `${s.venueName}(¥${s.ticketPrice})`).join('、');
+        return `【挑个兴趣爱好】二期 6 大爱好已开：${names}；本周本城场次：${slots}。眼下醒着空闲，有兴致可调 life_hobby_act(action="practice"|"outing"|"shop"|"write_artifact") 挑一两样试试，也可先不做。`;
+      },
+    });
   }
 
   private hobbyLimits(): { dailyArticleQuota: number; dailyImageQuota: number } {
@@ -20886,6 +20915,7 @@ export class LifeWorld implements World {
           this.lastCompanionEnabled = true;
           this.pushCompanionRulesDeferred(now);
           this.maybePushHobbyWeekPreview(now);
+          await this.maybePushHobbyIntro(now, this.stateGeneration);
           this.stateSaveDirty = true;
           /* 关开二期回归：重开立即补结所有到期未结双周赛（含离线错过多周期）。 */
           await this.settleHobbyCompetitionsAt(now, this.stateGeneration);

@@ -915,16 +915,16 @@ test('判据4：6 动作严格判别联合 Schema 合法/缺必填/错位拒收 
   // 关闭态 15/18/21 零变化
   const dir = mkdtempSync(join(tmpdir(), 'life-hb-budget-'));
   try {
-    const wDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
+    const wDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false }, dataDir: dir, botName: '大肥鱼' });
     assert.equal(wDef.tools().length, 15);
     assert.equal(wDef.tools().some((t) => t.optionalDlc === 'companion_phase2'), false);
     const wFull = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcEstateEnabled: true, hubUrl: 'https://hub.example.test', imageEnabled: true, diaryEnabled: true, allowModelManageMedia: false },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, dlcEstateEnabled: true, hubUrl: 'https://hub.example.test', imageEnabled: true, diaryEnabled: true, allowModelManageMedia: false },
       dataDir: dir, botName: '大肥鱼',
     });
     assert.equal(wFull.tools().length, 18);
     const wAll = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
       dataDir: dir, botName: '大肥鱼',
     });
     assert.equal(wAll.tools().length, 21);
@@ -1402,6 +1402,142 @@ test('判据4终修（P1-1）：关闭态静态 ENV/describe prompts 严禁出�
     assert.match(rules, /爱好练习|本城场次/);
     assert.equal(rules.split('\n').filter((l) => /^\d\. /.test(l)).length, 5, '动态规则仍为 5 条编号硬约束');
     await wOn.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+const INTRO_TIME = new Date('2026-12-20T10:00:00+08:00');
+const introEnvelope = (item, cursor) => ({ type: 'life.hobby_venues', senderKey: 'hobby:intro', cursor, meta: item.spec.meta });
+function awakeIdle(world) {
+  world.state.asleepFrom = '';
+  world.state.asleepUntil = '';
+  world.state.activity = null;
+}
+function introCount(host) {
+  return host.deferred.filter((d) => d.spec.senderKey === 'hobby:intro').length;
+}
+
+test('默认开启二期：首个醒闲 tick 仅发一次 hobby:intro（life.hobby_venues / debounce）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hb-intro-def-'));
+  try {
+    const host = makeHost();
+    const { world } = await startWorld(dir, INTRO_TIME, {}, host);
+    assert.equal(world.cfg.dlcCompanionEnabled, true, '默认应开启伴居・寻味・本色');
+    awakeIdle(world);
+    await world.tick();
+    assert.equal(introCount(host), 1, '首个醒闲 tick 应发且仅发一条 hobby:intro');
+    const item = host.deferred.find((d) => d.spec.senderKey === 'hobby:intro');
+    assert.equal(item.spec.type, 'life.hobby_venues');
+    assert.equal(item.opts.trigger, 'debounce');
+    const text = item.spec.render().text;
+    for (const id of HOBBY_IDS) assert.ok(text.includes(`${HOBBY_LABEL[id]}(${id})`), `引导须列出 ${id}`);
+    assert.match(text, /本周本城场次/);
+    assert.match(text, /life_hobby_act/);
+    assert.match(text, /也可先不做/);
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('hobby:intro 仅 delivered 落盘持久去重，discarded 释放后下一跳可重试', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hb-intro-settle-'));
+  try {
+    const host = makeHost();
+    const { world } = await startWorld(dir, INTRO_TIME, {}, host);
+    awakeIdle(world);
+    await world.tick();
+    const first = host.deferred.find((d) => d.spec.senderKey === 'hobby:intro');
+    assert.ok(first, '首跳应入队');
+    world.onEventsSettled([introEnvelope(first, 1)], 'discarded');
+    assert.equal(world.state.nagged['hobby:intro'], undefined, 'discarded 不得落盘');
+    host.deferred.length = 0;
+    await world.tick();
+    const retry = host.deferred.find((d) => d.spec.senderKey === 'hobby:intro');
+    assert.ok(retry, 'discarded 后下一跳必须重试');
+    world.onEventsSettled([introEnvelope(retry, 2)], 'delivered');
+    assert.equal(world.state.nagged['hobby:intro'], '1', 'delivered 后持久化防重键');
+    host.deferred.length = 0;
+    await world.tick();
+    assert.equal(introCount(host), 0, '送达后不再重发');
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('已有任一爱好痕迹或参赛记录则永久停发 hobby:intro', async () => {
+  const dirA = mkdtempSync(join(tmpdir(), 'life-hb-intro-act-'));
+  const dirC = mkdtempSync(join(tmpdir(), 'life-hb-intro-comp-'));
+  try {
+    const hostA = makeHost();
+    const { world: a } = await startWorld(dirA, INTRO_TIME, {}, hostA);
+    awakeIdle(a);
+    const rec = ensureHobbyRecords(a.state)[0];
+    rec.lastActiveAtMs = INTRO_TIME.getTime() - 1000;
+    await a.tick();
+    assert.equal(introCount(hostA), 0, '任一爱好 lastActiveAtMs > 0 即停发');
+    await a.stop();
+
+    const hostC = makeHost();
+    const { world: c } = await startWorld(dirC, INTRO_TIME, {}, hostC);
+    awakeIdle(c);
+    c.state.dlcCompanion.competitions = [{}];
+    await c.tick();
+    assert.equal(introCount(hostC), 0, '任一参赛记录即停发');
+    await c.stop();
+  } finally {
+    cleanupDir(dirA);
+    cleanupDir(dirC);
+  }
+});
+
+test('睡着或忙碌时跳过 hobby:intro', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hb-intro-busy-'));
+  try {
+    const host = makeHost();
+    const { world } = await startWorld(dir, INTRO_TIME, {}, host);
+    world.state.asleepFrom = new Date(INTRO_TIME.getTime() - 60_000).toISOString();
+    world.state.asleepUntil = new Date(INTRO_TIME.getTime() + 3_600_000).toISOString();
+    await world.tick();
+    assert.equal(introCount(host), 0, '睡着跳过');
+    world.state.asleepFrom = '';
+    world.state.asleepUntil = '';
+    world.state.activity = {
+      id: 'busy', kind: 'work', label: '帮工',
+      from: new Date(INTRO_TIME.getTime() - 60_000).toISOString(),
+      until: new Date(INTRO_TIME.getTime() + 3_600_000).toISOString(),
+    };
+    await world.tick();
+    assert.equal(introCount(host), 0, '忙碌跳过');
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('显式 dlcCompanionEnabled:false 零 hobby:intro 且 15/18/21 隔离不变', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hb-intro-off-'));
+  try {
+    const host = makeHost();
+    const { world } = await startWorld(dir, INTRO_TIME, { dlcCompanionEnabled: false }, host);
+    awakeIdle(world);
+    await world.tick();
+    assert.equal(introCount(host), 0, '关开关不得推送兴趣引导');
+    assert.equal(world.tools().length, 15);
+    assert.equal(world.tools().some((t) => t.optionalDlc === 'companion_phase2'), false);
+    const wFull = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, dlcEstateEnabled: true, hubUrl: 'https://hub.example.test', imageEnabled: true, diaryEnabled: true, allowModelManageMedia: false },
+      dataDir: dir, botName: '大肥鱼',
+    });
+    assert.equal(wFull.tools().length, 18);
+    const wAll = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
+      dataDir: dir, botName: '大肥鱼',
+    });
+    assert.equal(wAll.tools().length, 21);
+    await world.stop();
   } finally {
     cleanupDir(dir);
   }

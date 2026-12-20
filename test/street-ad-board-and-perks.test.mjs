@@ -503,7 +503,7 @@ test('AD-07/AD-08：在途/异地禁投与禁推、仅严格居家可本城投�
   assert.match(tRes.text, /赶路|在途|途中/);
   assert.equal(wTravel.world.state.consignmentStalls[0].tier, 'organic');
   await wTravel.world.refreshTownMarket(wTravel.world.stateGeneration);
-  assert.equal(wTravel.deferred.length, 0, '在途不得推本城招贴');
+  assert.equal(wTravel.deferred.some((d) => d.spec.type === 'life.ad_board'), false, '在途不得推本城招贴');
 
   const stayingJourney = { ...travelingJourney, phase: 'staying', city: { id: 'dali', name: '大理' } };
   const wStay = makeWorld(t, hub, { offline: true, journey: stayingJourney });
@@ -511,7 +511,7 @@ test('AD-07/AD-08：在途/异地禁投与禁推、仅严格居家可本城投�
   const sRes = await wStay.call('life_stall', { action: 'ad_post', stall_id: 'cst_1', tier: 'chalkboard', slogan: '异地不投' });
   assert.match(sRes.text, /驻留|不在严格居家|回家/);
   await wStay.world.refreshTownMarket(wStay.world.stateGeneration);
-  assert.equal(wStay.deferred.length, 0, '异地驻留不得推本城招贴');
+  assert.equal(wStay.deferred.some((d) => d.spec.type === 'life.ad_board'), false, '异地驻留不得推本城招贴');
 
   const homeJourney = { ...travelingJourney, phase: 'home', city: { id: 'lanzhou', name: '兰州' } };
   const wHome = makeWorld(t, hub, { offline: true, journey: homeJourney });
@@ -920,7 +920,7 @@ test('PK-01/PK-02/PK-03/PK-07：试吃 +2~3 饱腹/cozy+1/energy+0、次数冷�
 test('工具折叠与 ENV_PROMPT 零动态广告：零新增顶层工具、life_buy/life_stall 折叠 action、envPromptVars 不含动态招贴', async (t) => {
   const tools = findTools(makeWorld(t, makeHub()).world);
   const names = tools.map((x) => x.name);
-  assert.equal(names.length, 18);
+  assert.equal(names.length, 23);
   assert.equal(names.includes('life_ad_board'), false);
   assert.equal(names.includes('life_ad_post'), false);
   const buy = tools.find((x) => x.name === 'life_buy');

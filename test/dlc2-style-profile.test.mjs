@@ -629,7 +629,7 @@ test('判据1：broadcastLife 单写合并 37 字段、关闭显式清零并保�
     const disabledCall = await styleToolBeforeOff.handler({ action: 'inspect' });
     assert.equal(disabledCall.ok, false);
     assert.equal(disabledCall.errorCode, 'DLC_DISABLED');
-    const closedAll = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true }, dataDir: dir, botName: '大肥鱼' });
+    const closedAll = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, hubUrl: 'https://hub.example.test', allowModelManageMedia: true }, dataDir: dir, botName: '大肥鱼' });
     assert.equal(closedAll.tools().length, 21);
     assert.equal(closedAll.tools().some((t) => t.name === 'life_style_note'), false);
     const on = await world.panelInvoke('extensions', 'toggleDlcCompanion', [{ enabled: true }]);

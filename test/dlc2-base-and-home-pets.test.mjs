@@ -171,12 +171,12 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
     assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note', 'life_hobby_act']);
 
     // 关闭态：默认 15 / 全模块 18 / 全目录 21 零退让
-    const wDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
+    const wDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false }, dataDir: dir, botName: '大肥鱼' });
     const tDef = wDef.tools();
     assert.equal(tDef.length, 15);
     assert.equal(tDef.some((t) => t.optionalDlc === 'companion_phase2'), false, '关闭态必须过滤二期工具');
     const wClosedDir = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
       dataDir: dir,
       botName: '大肥鱼',
     });
@@ -196,7 +196,7 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
     assert.ok(estTokens(defPayload) <= 5_000);
 
     const wFull = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcEstateEnabled: true, hubUrl: 'https://hub.example.test', imageEnabled: true, diaryEnabled: true, allowModelManageMedia: false },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, dlcEstateEnabled: true, hubUrl: 'https://hub.example.test', imageEnabled: true, diaryEnabled: true, allowModelManageMedia: false },
       dataDir: dir,
       botName: '大肥鱼',
     });
@@ -207,7 +207,7 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
     assert.ok(estTokens(fullPayload) <= 5_200);
 
     const wAll = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
       dataDir: dir,
       botName: '大肥鱼',
     });
