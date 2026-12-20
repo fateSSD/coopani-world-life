@@ -2547,6 +2547,7 @@ function countMatchingFinishedGoods(
   state: FarmHostState,
   itemName: string,
   workOutputId?: string,
+  specIds?: readonly string[],
 ): { workOutAvail: number; specAvail: number; blockedReason?: string } {
   const q = String(itemName || '').trim();
   const targetWoId = String(workOutputId || '').trim();
@@ -2573,8 +2574,10 @@ function countMatchingFinishedGoods(
   }
   let specAvail = 0;
   if (!targetWoId) {
+    // 规范名改写后 sp.name 可能与规范名互不包含；锁定实例时按 ID 认库存，非卖品门禁照旧。
+    const specHit = (sp: { id: string; name: string }) => specIds?.length ? specIds.includes(sp.id) : matchName(sp.name);
     for (const sp of state.specialties ?? []) {
-      if ((sp.charges ?? 0) > 0 && matchName(sp.name)) {
+      if ((sp.charges ?? 0) > 0 && specHit(sp)) {
         if (sp.nonResellable) { nonResellMatch = true; continue; }
         specAvail += sp.charges;
       }
@@ -2623,6 +2626,8 @@ export function evaluateStallPlan(
     workOutputId?: string;
     /** 仅允许实际库存中的指定储物篮批次（按实例 id 锁定，禁止跨批次/跨品种混扣）。 */
     pantryIds?: readonly string[];
+    /** 规范名改写后按实例 id 锁定随身特产库存（避免别名特产被算作 0 库存）。 */
+    specIds?: readonly string[];
     /** 'whale' 时全品类强制 100% 真实自有可售库存覆盖（禁早市现批/现做/无货现造）；legacy/单机保持原行为。 */
     payCurrency?: 'whale' | 'legacy';
     /** 批量上架单条预检跳过精力门槛（最终按实际成功去重品种数统一扣精力）。 */
@@ -2672,7 +2677,7 @@ export function evaluateStallPlan(
 
   const targetWoId = String(opts.workOutputId || '').trim();
   // use_pantry:false 只跳过储物篮原料，绝不跳过工坊作品仓/成品菜/随身特产这类真实成品库存。
-  const invCounts = countMatchingFinishedGoods(state, opts.item, targetWoId);
+  const invCounts = countMatchingFinishedGoods(state, opts.item, targetWoId, opts.specIds);
   if (invCounts.blockedReason) {
     return fail(invCounts.blockedReason, 0);
   }
@@ -2681,10 +2686,6 @@ export function evaluateStallPlan(
       `你指定的那批成品眼下只剩 ${invCounts.workOutAvail} 份，卖 ${stock} 份超出该批次库存（不会越权扣走别的品质或现做补数）。`,
       0,
     );
-  }
-  const checkNonResell = countMatchingFinishedGoods(state, opts.item, targetWoId);
-  if (checkNonResell.blockedReason) {
-    return fail(checkNonResell.blockedReason, 0);
   }
   const takeFinished = (needed: number): number => {
     if (needed <= 0) return 0;

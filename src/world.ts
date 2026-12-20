@@ -5245,18 +5245,21 @@ export class LifeWorld implements World {
      */
     if (r.woke && (r.woke.reason === 'enough' || r.woke.reason === 'short')) {
       const host = this.host;
-      if (host && typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0) {
-        host.pushDeferred({
-          type: 'life.handoff',
-          senderKey: 'life:natural-wake',
-          tags: ['snapshot'],
-          render: () => {
-            if (this.stateCleared || isAsleep(this.state, this.now())) return null;
-            return { text: this.useSleepPrefix()
-              ? '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的「睡眠中」快照已过期，请直接正常回话，不要再加睡眠状态前缀。'
-              : '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的睡眠快照已过期。' };
-          },
-        }, { trigger: 'piggyback' });
+      // 剩余参数宿主 (...args) 的 .length === 0，不能据此判为旧宿主；本路径不回落 pushEvent。
+      if (host && typeof host.pushDeferred === 'function') {
+        try {
+          host.pushDeferred({
+            type: 'life.handoff',
+            senderKey: 'life:natural-wake',
+            tags: ['snapshot'],
+            render: () => {
+              if (this.stateCleared || isAsleep(this.state, this.now())) return null;
+              return { text: this.useSleepPrefix()
+                ? '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的「睡眠中」快照已过期，请直接正常回话，不要再加睡眠状态前缀。'
+                : '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的睡眠快照已过期。' };
+            },
+          }, { trigger: 'piggyback' });
+        } catch { /* 清醒覆盖推送失败不影响主流程 */ }
       }
     }
     await this.flushPendingNotices(generation);
@@ -15754,6 +15757,8 @@ export class LifeWorld implements World {
             const oName = String(o?.name ?? '');
             if (preferWorkOutputId && o.id !== preferWorkOutputId) return false;
             if ((o.count ?? 0) <= 0 || o.lockedInCabinet || o.nonResellable || !oName) return false;
+            // 显式锁定批次后不再比对已被规范化的 oName：别名/旧名批次的有效库存必须被认出。
+            if (preferWorkOutputId) return true;
             return identity.lockedFromInventory ? oName === item : (oName === item || oName.includes(item) || item.includes(oName));
           })
           .sort((a, b) => {
@@ -15817,6 +15822,7 @@ export class LifeWorld implements World {
           usePantry: args?.use_pantry !== false,
           payCurrency: currency === 'whale' ? 'whale' : 'legacy',
           ...(lockedPantryIds?.length ? { pantryIds: lockedPantryIds } : {}),
+          ...(lockedSpecIds?.length ? { specIds: lockedSpecIds } : {}),
           ...(preferWorkOutputId ? { workOutputId: preferWorkOutputId } : {}),
           ...(args?._batchSkipEnergy === true ? { skipEnergyGate: true } : {}),
         });
@@ -16139,6 +16145,7 @@ export class LifeWorld implements World {
             usePantry: args?.use_pantry !== false,
             payCurrency: currency === 'whale' ? 'whale' : 'legacy',
             ...(lockedPantryIds?.length ? { pantryIds: lockedPantryIds } : {}),
+            ...(lockedSpecIds?.length ? { specIds: lockedSpecIds } : {}),
             ...(preferWorkOutputId ? { workOutputId: preferWorkOutputId } : {}),
             ...(args?._batchSkipEnergy === true ? { skipEnergyGate: true } : {}),
           });
@@ -16165,12 +16172,6 @@ export class LifeWorld implements World {
         let consumedSources: string[] = [];
         let pantryUnitCostSum = 0;
         let cashOutlaySum = 0;
-        if (plan.cashCost > 0) {
-          reconcileExternalCashMutation(this.state.money);
-          if ((this.state.money.ownCash ?? 0) + 1e-9 < plan.cashCost) {
-            return { text: `摆摊备料需自有资金 ${plan.cashCost} 元，但账户余额不足，本次未扣减任何库存。` };
-          }
-        }
         if (!hasRemote && plan.category === 'produce' && plan.pantryUsed > 0 && plan.specialtyUsed === 0) {
           const peekCost = peekPantryUnitCost(this.state.pantry, plan.pantryUsed, {
             homeOnly: true,

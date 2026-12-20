@@ -12,11 +12,13 @@ import { join } from 'node:path';
 
 const { LifeWorld } = await import('../src/world.ts');
 const { LIFE_DEFAULTS } = await import('../src/config.ts');
-const { freshState, snapshot, localDateKey } = await import('../src/state.ts');
+const { freshState, snapshot, localDateKey, CITY_SPECIALTIES } = await import('../src/state.ts');
 const { evaluateStallPlan, consumeCookedDish } = await import('../src/farm.ts');
 const { WORKBENCH_RECIPES, addWorkOutputEntry } = await import('../src/recipes.ts');
+const { writeHubAuthAtomic } = await import('../src/hub-client.ts');
 
 const NOW = new Date('2026-12-20T10:00:00+08:00');
+const HUB_URL = 'https://hub.350-bugs.test';
 
 function makeHost(sink = {}) {
   const { sent = [], deferred = [] } = sink;
@@ -43,6 +45,84 @@ async function bootWorld({ host, townUrl = '', now = NOW } = {}) {
     world, dir, call,
     cleanup: async () => { await world.stop().catch(() => {}); rmSync(dir, { recursive: true, force: true }); },
   };
+}
+
+function makeHub() {
+  const hub = { posts: [], next: 0 };
+  const originalFetch = globalThis.fetch;
+  const ok = (data, status = 200) => Response.json({ ok: true, data }, { status });
+  globalThis.fetch = async (input, init = {}) => {
+    const u = new URL(String(input));
+    const path = u.pathname;
+    const method = String(init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    if (path === '/v1/whale-bank/info' && method === 'GET') {
+      return ok({
+        balance: 120, todayBuyUsed: 0, todayBuyLimit: 86, todaySellUsed: 0, todaySellLimit: 120, deposits: [],
+        barometer: {
+          exchangeRate: 1, buyFeeRate: 0, sellFeeRate: 0.12, marketTaxRate: 0.05,
+          depositRates: { d7: 0.015, d30: 0.06 }, cpiIndex: 100, cpiDeltaPct: 0,
+          marketTemp: '平稳', yesterdayGmv: 0, yesterdayCount: 0, weekCount: 0,
+          circulatingSupply: 1000, centralTreasury: 10000, buybackRatePct: 60,
+          updatedAt: NOW.toISOString(),
+        },
+      });
+    }
+    if (path === '/v1/market/listings' && method === 'POST') {
+      hub.posts.push(body);
+      return ok({
+        id: `lst_350_${++hub.next}`, townId: body.townId, sellerPetId: 'pet_350', side: 'sell',
+        category: body.category, itemCode: body.itemCode ?? null, itemName: body.itemName,
+        unitPrice: body.unitPrice, stockTotal: body.stockTotal, stockLeft: body.stockTotal,
+        status: 'open', expiresAt: new Date(NOW.getTime() + 72 * 3_600_000).toISOString(),
+        createdAt: NOW.toISOString(), meta: body.meta ?? {},
+      }, 201);
+    }
+    if (path === '/v1/market/listings' && method === 'GET') return ok({ buyerTownId: 'beijing', listings: [], total: 0 });
+    if (path === '/v1/market/orders' && method === 'GET') return ok({ orders: [] });
+    if (path === '/v1/market/errands' && method === 'GET') return ok({ townId: 'beijing', errands: [] });
+    if (path === '/v1/inbox/sync' && method === 'GET') return ok({ events: [], nextAfterId: 0 });
+    if (path === '/v1/inbox/ack' && method === 'POST') return ok({ ackedCount: 0 });
+    if (path === '/v1/social/conversations' && method === 'GET') return ok({ conversations: [] });
+    if (path === '/v1/towns/beijing/residents' && method === 'GET') return ok({ residents: [] });
+    if (path === '/v1/towns/beijing' && method === 'GET') return ok({ id: 'beijing', name: '北京', notice: '', streets: ['前门'], buffs: {}, metaVersion: 1 });
+    if (path === '/v1/towns' && method === 'GET') return ok({ towns: [{ id: 'beijing', name: '北京' }] });
+    if (path === '/v1/core/catalog/snapshot' && method === 'GET') return ok({ version: 1, items: [], jobs: [] });
+    if (path === '/v1/shops' && method === 'GET') return ok({ shops: [] });
+    if (path === '/v1/whale-bank/buyback/settle' && method === 'POST') return ok({ settledCount: 0, totalPayoutWhale: 0, skippedTreasuryLow: 0, auditedCount: 0 });
+    if (path === '/v1/core/pets/register' && method === 'POST') return ok({ petId: 'pet_350', token: 'tok_350', displayName: '测试鱼', legacyUid: null });
+    return Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'NOT_FOUND' } }, { status: 404 });
+  };
+  return { hub, restore: () => { globalThis.fetch = originalFetch; } };
+}
+
+async function bootHubWorld(t) {
+  const hubCtx = makeHub();
+  const dir = mkdtempSync(join(tmpdir(), 'life-350-hub-'));
+  writeHubAuthAtomic(dir, {
+    schema: 1, hubUrl: HUB_URL, petId: 'pet_350', token: 'tok_350',
+    displayName: '测试鱼', updatedAt: NOW.toISOString(),
+  });
+  const world = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', hubUrl: HUB_URL, hubTownId: 'beijing' },
+    dataDir: dir, botName: '测试鱼', now: () => new Date(NOW),
+  });
+  world.host = {
+    log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+    pushEvent: async (e) => e,
+    pushDeferred: () => {},
+    store: {},
+    drainPendingEvents: async () => [],
+  };
+  world.state.vitals.energy = 80;
+  Object.assign(world.state.money, { ownCash: 500, allowanceCash: 0, cash: 500, walletVersion: 2 });
+  const call = (name, args = {}) => world.tools().find((t) => t.name === name).handler(args);
+  t.after(async () => {
+    try { await world.stop(); } catch { /* ignore */ }
+    hubCtx.restore();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { ...hubCtx, world, call };
 }
 
 function addCoaster(state, count = 3) {
@@ -147,6 +227,56 @@ test('Bug-4 D: 扣减助手实扣不足返回失败（调用方据此回滚，�
   assert.equal(res.ok, false, '计划 2 份但库存仅 1 份必须判失败');
   ctx.world.restoreStallReserveSnapshot(snap);
   assert.equal(ctx.world.state.workOutputs.find((x) => x.id === wo.id)?.count, 1, '回滚后库存原样保留');
+});
+
+test('Bug-4 E: Hub 鲸联券模式别名 workOutput 按 ID 实扣（含/不含 workOutputId）', async (t) => {
+  for (const withId of [true, false]) {
+    const { hub, world, call } = await bootHubWorld(t);
+    const wb = WORKBENCH_RECIPES.find((w) => w.name === '软羊毛针织杯垫');
+    const wo = addWorkOutputEntry(world.state.workOutputs, {
+      jobId: wb.id, jobName: wb.stationLabel, domain: wb.domain, name: '杯垫旧批次',
+      quality: 'exquisite', qualityLabel: '臻品', value: 38, createdAt: NOW.toISOString(),
+    });
+    wo.count = 3;
+    const res = await call('life_stall', {
+      action: 'post', item: '软羊毛针织杯垫', price: 25, stock: 2,
+      ...(withId ? { workOutputId: wo.id } : {}),
+    });
+    assert.equal(res.isError, undefined, `Hub 别名批次挂摊失败：${res.text}`);
+    assert.match(res.text, /摊子挂上鱼市街/, res.text);
+    assert.equal(hub.posts.length, 1, '必须成功发起 1 条 Hub 挂单');
+    assert.equal(world.state.workOutputs.find((x) => x.id === wo.id)?.count, 1, '别名/旧名批次必须按实例 ID 实扣 2 份');
+  }
+});
+
+test('Bug-4 F: 单机别名特产按 specIds 实扣，不回退 freshMade', async (t) => {
+  const ctx = await bootWorld();
+  t.after(ctx.cleanup);
+  const def = CITY_SPECIALTIES[0];
+  ctx.world.state.specialties = [{
+    id: 'sp-old-1', name: '历史旧称特产', catalogId: def.id,
+    city: def.city, category: def.category, charges: 3,
+  }];
+  const res = await ctx.call('life_stall', {
+    action: 'post', item: '历史旧称特产', price: 20, stock: 2, use_pantry: false,
+  });
+  assert.equal(res.isError, undefined, `单机特产挂摊失败：${res.text}`);
+  assert.equal(ctx.world.state.specialties.find((x) => x.id === 'sp-old-1')?.charges, 1, '别名特产必须实扣 2 份次数');
+  assert.notEqual(ctx.world.state.stallRecords.at(-1)?.freshMade, true, '不得静默回退现做');
+});
+
+test('Bug-4 G: Hub 别名特产按 specIds 实扣，不误判 0 库存', async (t) => {
+  const { hub, world, call } = await bootHubWorld(t);
+  const def = CITY_SPECIALTIES[0];
+  world.state.specialties = [{
+    id: 'sp-old-1', name: '历史旧称特产', catalogId: def.id,
+    city: def.city, category: def.category, charges: 3,
+  }];
+  const res = await call('life_stall', { action: 'post', item: '历史旧称特产', price: 20, stock: 2 });
+  assert.equal(res.isError, undefined, `Hub 特产挂摊失败：${res.text}`);
+  assert.match(res.text, /摊子挂上鱼市街/, res.text);
+  assert.equal(hub.posts.length, 1, '别名特产不得被误判 0 库存而拒单');
+  assert.equal(world.state.specialties.find((x) => x.id === 'sp-old-1')?.charges, 1, '别名特产必须实扣 2 份次数');
 });
 
 /* ------------------------------------------------------------------ */
@@ -259,6 +389,31 @@ test('Bug-6 B: 旧宿主（无两参 pushDeferred）自然醒不回落 pushEvent
     hours: 6, crossed: [], critical: [], bottomed: [], caught: [], recovered: [], woke: { reason: 'short', hours: 6 }, completed: [],
   }, new Date(NOW));
   assert.equal(sent.filter((e) => e.type === 'life.handoff').length, 0, '旧宿主不得报站刷屏');
+});
+
+test('Bug-6 D: 剩余参数宿主 (...args) 的 pushDeferred 不被 .length 误判为旧宿主', async (t) => {
+  const deferred = [];
+  const sent = [];
+  const host = {
+    log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+    pushEvent: async (e) => { sent.push(e); return e; },
+    pushDeferred: (...args) => { deferred.push(args); },
+    store: {},
+    drainPendingEvents: async () => [],
+  };
+  const ctx = await bootWorld({ host });
+  t.after(ctx.cleanup);
+  assert.equal(host.pushDeferred.length, 0, 'fixture: 剩余参数函数 .length === 0');
+  ctx.world.state.asleepFrom = '';
+  ctx.world.state.asleepUntil = '';
+  await ctx.world.settleAdvanceEffects({
+    hours: 8, crossed: [], critical: [], bottomed: [], caught: [], recovered: [], woke: { reason: 'enough', hours: 8 }, completed: [],
+  }, new Date(NOW));
+  assert.equal(deferred.length, 1, '自然醒清醒覆盖必须注册到剩余参数宿主');
+  const [spec, opts] = deferred[0];
+  assert.equal(spec.senderKey, 'life:natural-wake');
+  assert.equal(opts.trigger, 'piggyback');
+  assert.equal(sent.length, 0, '不得回落 pushEvent 主动报站');
 });
 
 test('Bug-6 C: life.state 睡眠分支保留令牌并带醒点过期边界；ENV/describe 静态预算不变', async (t) => {
