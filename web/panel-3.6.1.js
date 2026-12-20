@@ -3422,6 +3422,26 @@ const panels = {
           }
           displaySec.append(cabCard);
 
+          // --- 街坊珍藏角：只读 3 格，与 6 格荣誉柜分开，零遥控按钮 ---
+          const nc = u2.neighborCollection || { baselineBonus: 0, baselineCap: 3, slots: [] };
+          const ncCard = el('div', 'lf-card v31-card');
+          ncCard.append(el('h3', null, `🎁 客厅街坊珍藏角（当前加成 +${nc.baselineBonus || 0}/+${nc.baselineCap || 3}）`));
+          ncCard.append(el('p', 'lf-sec', '购自街坊的【精品/臻品】手作可入此角，每件使总心情基线 +1（封顶 +3），与 6 格荣誉柜分开计算；入角锁定不可转卖。'));
+          const ncGrid = el('div', 'lf-cabinet-grid');
+          for (const sl of (nc.slots || [])) {
+            const cell = el('div', 'lf-cabinet-cell' + (sl.empty ? ' empty' : ''));
+            if (sl.empty) {
+              cell.textContent = `珍藏位 #${sl.index + 1} · 空置`;
+            } else {
+              cell.append(el('strong', null, sl.title || '街坊珍藏'));
+              cell.append(el('span', 'lf-chip ok v31-exhibit', '✨ 总心情基线 +1（计入 +3 上限）'));
+              if (sl.note) cell.append(el('span', 'lf-muted', sl.note));
+            }
+            ncGrid.append(cell);
+          }
+          ncCard.append(ncGrid);
+          displaySec.append(ncCard);
+
           const wall = u2.photoWall || { owned: false, price: 240, items: [] };
           const wallCard = el('div', 'lf-card');
           wallCard.append(el('h3', null, `📌 客厅软木照片墙（已挂 ${(wall.items || []).length}/6）`));

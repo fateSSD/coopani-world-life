@@ -66,6 +66,7 @@ import {
   type KnowledgeDomain,
   type KnowledgeSystemState,
 } from './knowledge.ts';
+import { NEIGHBOR_COLLECTION_MAX_SLOTS } from './home-decor.ts';
 import type { HomeDecorItemDef, HomeDecorState } from './home-decor.ts';
 import {
   ITEM_BUFF_SLOT_LABEL,
@@ -2868,7 +2869,6 @@ export function applyUseWorkOutput(
   const eff = resolveWorkOutputEffect(wo, opts.customWorkbench);
 
   if (mode === 'cabinet') {
-    if (wo.makerName && wo.nonResellable) return { ok: false, mode, reason: '街坊手作仅限自用，不能入柜。' };
     if (opts.inTrip) {
       return { ok: false, mode, reason: '人在旅途中没法往家里客厅荣誉展示柜放摆件，回家后再安放。' };
     }
@@ -2879,6 +2879,37 @@ export function applyUseWorkOutput(
       return { ok: false, mode, reason: `只有【精品】或【臻品】品质才能摆进客厅荣誉展示柜（当前为【${wo.qualityLabel}】）。` };
     }
     const decor = (state.homeDecor = state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] });
+    if (wo.makerName) {
+      // 街坊购入的精品/臻品进独立「街坊珍藏角」3 格，无需先买荣誉柜；入角即锁定不可转卖。
+      const collection = (decor.neighborCollection ??= []);
+      if (collection.length >= NEIGHBOR_COLLECTION_MAX_SLOTS) {
+        return { ok: false, mode, reason: `客厅街坊珍藏角已放满 ${NEIGHBOR_COLLECTION_MAX_SLOTS}/${NEIGHBOR_COLLECTION_MAX_SLOTS} 格，无法继续新增。` };
+      }
+      let kept: WorkOutputItem;
+      if (wo.count > 1) {
+        wo.count -= 1;
+        kept = { ...wo, id: `${wo.id}-nc-${now.getTime().toString(36)}`, count: 1, lockedInCabinet: true, nonResellable: true };
+        state.workOutputs!.push(kept);
+      } else {
+        wo.lockedInCabinet = true;
+        wo.nonResellable = true;
+        kept = wo;
+      }
+      collection.push({
+        id: kept.id,
+        kind: 'work_output',
+        title: `【${wo.qualityLabel}】${wo.name}`,
+        note: `购自「${wo.makerName}」珍藏（基线+1）`,
+      });
+      pushMemory(state, `把购自「${wo.makerName}」的【${wo.qualityLabel}】「${wo.name}」放进客厅街坊珍藏角，居家心情基线又稳了一格。`, now);
+      state.updatedAt = now.toISOString();
+      return {
+        ok: true,
+        mode,
+        item: wo,
+        effectText: `已将购自「${wo.makerName}」的【${wo.qualityLabel}】「${wo.name}」纳入客厅街坊珍藏角（当前 ${collection.length}/3 格，居家心情基线 +1，禁止摆摊转卖）。`,
+      };
+    }
     const hasCabinet = Object.values(decor.placed ?? {}).includes('lr_cabinet_honor') || (decor.ownedIds ?? []).includes('lr_cabinet_honor');
     if (!hasCabinet) {
       return { ok: false, mode, reason: '家里客厅还没添置「榉木玻璃荣誉展示柜」（lr_cabinet_honor），先置办后再来陈列。' };

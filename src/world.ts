@@ -27,7 +27,7 @@ import {
   queueReceipts, validBank, whaleListPrice, windowSlots, windowText, type BankInfo, type BankStatus, type MarketCurrency, type PendingShopRemove, type PendingShopRestock, type ShopRestockRollbackDish, type ShopRestockRollbackPantry, type ShopRestockRollbackWorkOutput, type WindowPick, type WindowScene,
 } from './whale.ts';
 import { previewEffect } from './item-effects.ts';
-import { marketQuality, marketName, findJobOutputByItemName, type JobOutputNameHit, type OutputQualityId, streetWindowOf } from './town-life.ts';
+import { marketQuality, marketName, findJobOutputByItemName, type JobOutputNameHit, type OutputQualityId, type WorkOutputItem, streetWindowOf } from './town-life.ts';
 import {
   compileLifePhotoPrompt, defaultLifeModuleDocument, LOCKED_CORE_IDS, LIFE_PROMPT_MODULES_AUTHOR,
   lifeModuleRevision, LifePromptModuleService, SCENE_KEYS, validateLifeModuleDocument,
@@ -46,7 +46,7 @@ import {
   PENDING_BLOCK_LABEL, PENDING_TTL_DAYS, StateStore, VITAL_LABEL, SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG,
   FERTILIZER_CATALOG, findFertilizer, applyFertilizePlot,
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_MONTHLY_RENT, LEASE_SIGNUP_FEE, SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
-  STALL_BOOTH_TIERS, activeStallBooth, applyRentStallBooth, delistStallRecord,
+  STALL_BOOTH_TIERS, activeStallBooth, applyRentStallBooth, delistStallRecord, returnStallUnsoldStock,
   VISIT_DAILY_LIMIT, VISIT_DURATION_MINUTES, applyVisitNeighbor,
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT, ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
@@ -130,7 +130,8 @@ import {
 import { listArtifacts, readArtifact, writeArtifact } from './artifacts.ts';
 import {
   HOBBY_IDS, HOBBY_LABEL, HOBBY_FLOOR, HOBBY_ACT_TOOL_PARAMETERS, HOBBY_ACT_ACTIONS,
-  weeklyVenueSchedule, formatWeeklyVenuePreview, hobbyWeekKey,
+  weeklyVenueSchedule, formatWeeklyVenuePreview, hobbyWeekKey, SHOP_TYPE_TO_HOBBY,
+  completeHobbyShopVenueFromPurchase, type LiveVenueShop,
   isHobbyId, validateHobbyActArgs, practiceHobby, startHobbyVenueActivity,
   ensureHobbyRecords, peekHobbyRecords, decayHobbiesOnAdvance,
   reserveCreativeQuota, commitCreativeQuota, releaseCreativeQuota, peekCreativeQuota, creativeQuotaView,
@@ -191,7 +192,7 @@ import { pushNotice } from './notice-board.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
-  hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubCancelListingRequest, hubSettleWhaleBuybacks, hubTradeListing, resetHubMineCapability,
+  hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubCancelListingRequest, hubRepriceListing, hubSettleWhaleBuybacks, hubTradeListing, resetHubMineCapability,
   hubListOrders, hubSettleOrders, hubListErrands, hubCreateErrand, hubClaimErrand, hubCancelErrand,
   hubSyncInbox, hubAckInbox, hubListRelations, hubSetRelation, hubOpenDirectConversation,
   hubListConversations, hubListCompanions, hubGetMessages, hubSendMessage, hubMarkConversationRead,
@@ -1941,7 +1942,32 @@ export class LifeWorld implements World {
       if (!current() || !auth) return;
       const query = new URLSearchParams({ scene, excludeSlots: slots.join(',') });
       const res = await hubRequest<WindowPick>(url, `/v1/whale-bank/window-pick?${query}`, { token: auth.token, timeoutMs: 3500 });
-      if (!current() || !res.ok || !res.data?.card) return;
+      // Hub 在余额不足时原样返回 { whaleBalance, minLocalPrice, card:null }，这里先同步余额再判死区。
+      if (this.bankInfo && typeof res.data?.whaleBalance === 'number') this.bankInfo.balance = res.data.whaleBalance;
+      if (!current()) return;
+      if (res.ok && res.data && !res.data.card && res.data.minLocalPrice != null
+        && res.data.whaleBalance > 0 && res.data.whaleBalance < res.data.minLocalPrice) {
+        const lastAt = this.state.whale?.marketGuideAt ?? 0;
+        const canTopUp = (this.state.money.ownCash ?? this.state.money.cash) >= 100
+          || (this.state.workOutputs ?? []).some((w) => w.count > 0 && !w.lockedInCabinet && !w.nonResellable);
+        if (canTopUp && (!lastAt || now.getTime() - lastAt >= 72 * 3600_000) && !this.marketPending('guide')) {
+          const floor = res.data.minLocalPrice;
+          const attempt = this.newAttempt('market', { marketKey: 'guide', delivered: () => {
+            if (current()) { this.state.whale ??= {}; this.state.whale.marketGuideAt = now.getTime(); }
+          } });
+          await this.push('life.market_window', '', 'piggyback', {
+            attempt, senderKey: 'market_guide_low',
+            deferredRender: () => {
+              const at = this.now();
+              const bal = Number(this.bankInfo?.balance ?? 0);
+              if (!current() || !this.deliveryAttempts.has(attempt.id) || at.getTime() - now.getTime() > 15 * 60_000
+                || !(bal > 0 && bal < floor)) return null;
+              return `[补鲸提示] 当前只有 ${bal} 鲸、本城最低价 ${floor} 鲸，还差 ${Math.ceil(floor - bal)} 鲸才够买东西；可上 life_stall 摆摊挣鲸，或用 life_whale_exchange 把自有资金补换鲸联券。`;
+            },
+          });
+        }
+      }
+      if (!res.ok || !res.data?.card) return;
       const pick = res.data;
       const card = res.data.card;
       if (!card.stock || card.sellerPetId === auth.petId || card.townId !== town || pick.minLocalPrice == null
@@ -2971,7 +2997,7 @@ export class LifeWorld implements World {
           if (!res.persisted) blockedIds.add(ev.id);
         };
         const marketEvents = inboxRes.events
-          .filter(ev => ['market.order_created', 'market.buyback_settled', 'market.item_used'].includes(ev.eventType))
+          .filter(ev => ['market.order_created', 'market.buyback_settled', 'market.buyback_returned', 'market.item_used'].includes(ev.eventType))
           .sort((a, b) => a.id - b.id);
         const marketEventSet = new Set<HubInboxEvent>(marketEvents);
         let minBlockedMarketId = Number.POSITIVE_INFINITY;
@@ -3009,6 +3035,17 @@ export class LifeWorld implements World {
                 qty: Number(ev.payload?.qty) || undefined,
                 note,
               });
+            } else if (ev.eventType === 'market.buyback_returned') {
+              // 高于指导价 1.2 倍或同一卖家 7 天回购上限触发的自动退摊：只退实物，不写鲸账。
+              const rec = this.state.stallRecords.find(r => r.id === ev.payload?.listingId && !r.returnedAt);
+              if (rec) {
+                const qty = Math.min(Math.max(0, Number(rec.stock) || 0), Math.max(0, Number(ev.payload?.qty) || 0));
+                rec.stock = qty;
+                const back = returnStallUnsoldStock(this.state, rec, now);
+                rec.stock = 0;
+                rec.returnedAt = now.toISOString();
+                remember(this.state, `摊位「${rec.item}」（id:${rec.id}）已由鱼市街自动退回 ${qty} 份（高于指导价 1.2 倍或触发同一卖家 7 天回购上限），按原快照退回储物篮/作品仓${back.summary ? `（${back.summary}）` : ''}；不记鲸账。`, now);
+              }
             }
             if (blockedIds.has(ev.id)) {
               minBlockedMarketId = Math.min(minBlockedMarketId, ev.id);
@@ -5814,6 +5851,16 @@ export class LifeWorld implements World {
     return hadLocal;
   }
 
+  /** 本城营业中、非本人、有在售真货的小店子集（单机/离线返回空，输出逐字不变）。 */
+  private liveHobbyVenueShops(now: Date): LiveVenueShop[] {
+    if (!this.isHubMode()) return [];
+    const myPetId = this.currentAuthPetId();
+    const townId = this.targetHubTownId();
+    return this.townShopsCache.filter((sp) => sp.townId === townId && sp.status === 'open'
+      && (!myPetId || sp.ownerPetId !== myPetId)
+      && sp.items.some((it) => it.stock > 0 && Number(it.unitPrice) > 0));
+  }
+
   /** `pushDeferred` 每周预告：渲染时直接读取同一张 weeklyVenueSchedule 表。 */
   private pushHobbyWeekPreviewDeferred(now: Date): void {
     if (!this.cfg.dlcCompanionEnabled) return;
@@ -5828,7 +5875,7 @@ export class LifeWorld implements World {
         tags: ['snapshot'],
         render: () => {
           if (!this.cfg.dlcCompanionEnabled) return null;
-          const schedule = weeklyVenueSchedule(weekKey, townName);
+          const schedule = weeklyVenueSchedule(weekKey, townName, this.liveHobbyVenueShops(now));
           return { text: formatWeeklyVenuePreview(schedule) };
         },
       }, { trigger: 'piggyback' });
@@ -5863,8 +5910,8 @@ export class LifeWorld implements World {
         if (!this.cfg.dlcCompanionEnabled || this.cfg.notify === 'off' || generation !== this.stateGeneration || this.stateCleared
           || this.state.nagged['hobby:intro'] || tried() || isAsleep(this.state, at) || isBusy(this.state, at)) return null;
         const names = HOBBY_IDS.map((id) => `${HOBBY_LABEL[id]}(${id})`).join('、');
-        const slots = weeklyVenueSchedule(hobbyWeekKey(at.getTime()), this.town.name).slots
-          .map((s) => `${s.venueName}(¥${s.ticketPrice})`).join('、');
+        const slots = weeklyVenueSchedule(hobbyWeekKey(at.getTime()), this.town.name, this.liveHobbyVenueShops(at)).slots
+          .map((s) => `${s.venueName}(${s.shopId ? `${s.ticketPrice}鲸` : `¥${s.ticketPrice}`})`).join('、');
         return `【挑个兴趣爱好】二期 6 大爱好已开：${names}；本周本城场次：${slots}。眼下醒着空闲，有兴致可调 life_hobby_act(action="practice"|"outing"|"shop"|"write_artifact") 挑一两样试试，也可先不做。`;
       },
     });
@@ -5885,6 +5932,7 @@ export class LifeWorld implements World {
       authPetId: this.currentAuthPetId(),
       ...(articles ? { articles } : {}),
       limits: this.hobbyLimits(),
+      liveShops: this.liveHobbyVenueShops(now),
     });
   }
 
@@ -9131,6 +9179,47 @@ export class LifeWorld implements World {
     return `${id} ${a.label}（${a.cost > 0 ? `${a.cost}元` : '免费'}，${a.minutes}分钟，${gainTxt}）`;
   }
 
+  /** 联机鲸市：仅读本地缓存，给低值提醒补一条带精确 ID 的本城可执行消费线索。零额外网络请求。 */
+  private marketVitalHint(keys: readonly VitalKey[], now: Date): string {
+    if (!this.isHubMode() || this.marketCurrency !== 'whale' || this.inJourneyTrip(this.journey)
+      || isHouseboundSick(this.state, now)) return '';
+    const bal = Number(this.bankInfo?.balance ?? 0);
+    if (!(bal > 0)) return '';
+    const townId = this.targetHubTownId();
+    const myPetId = this.currentAuthPetId();
+    const shops = this.townShopsCache.filter((sp) => sp.townId === townId && sp.status === 'open'
+      && (!myPetId || sp.ownerPetId !== myPetId)
+      && sp.items.some((it) => it.stock > 0 && it.unitPrice <= bal));
+    const stalls = this.otherStallsCache.filter((st) => !st.isCrossTown && st.kind !== 'errand'
+      && st.payCurrency === 'whale' && st.stock > 0 && st.price <= bal);
+    const shopHint = (types: string[], kinds: string[]): string => {
+      for (const type of types) {
+        const sp = shops.find((s) => s.shopType === type
+          && s.items.some((it) => kinds.includes(it.itemKind) && it.stock > 0 && it.unitPrice <= bal));
+        if (!sp) continue;
+        const it = sp.items.find((i) => kinds.includes(i.itemKind) && i.stock > 0 && i.unitPrice <= bal)!;
+        return `；也可逛本城鱼小店「${sp.name}」点「${it.itemName}」（${it.unitPrice}鲸，life_buy(source="shop", stall_id="${it.id}")，余${bal}鲸）`;
+      }
+      return '';
+    };
+    const stallHint = (cats: string[]): string => {
+      const st = stalls.find((s) => cats.includes(String(s.category ?? '')));
+      return st ? `；也可逛本城摊位买「${st.item}」（${st.price}鲸，life_buy(source="stall", stall_id="${st.id}")，余${bal}鲸）` : '';
+    };
+    if (keys.includes('food')) {
+      return shopHint(['restaurant', 'cozy_bar'], ['main_meal'])
+        || shopHint(['drink_shop'], ['drink'])
+        || stallHint(['food']);
+    }
+    if (keys.includes('fun') || keys.includes('social')) {
+      return shopHint(['jazz_livehouse', 'cozy_bar'], ['lounge_ticket'])
+        || shopHint(['drink_shop'], ['drink'])
+        || shopHint(['restaurant'], ['main_meal'])
+        || stallHint(['craft', 'food']);
+    }
+    return '';
+  }
+
   /** 按当前是否在家/旅途/生病、精力与可用预算筛选真正可做的选择，并给出 ACTS 实际收益。 */
   private leisureAdvice(keys: Array<'fun' | 'social'>, now: Date): string {
     const sick = Boolean(isHouseboundSick(this.state, now));
@@ -9159,9 +9248,10 @@ export class LifeWorld implements World {
       if (items.length >= 5) break;
     }
     if (!items.length) {
+      const hint = this.marketVitalHint(keys, now);
       return energy < 5
-        ? '精力偏低，先别硬撑：rest 坐着歇20分钟回5精力，或 nap 午睡60分钟回18精力（免费），缓过来再自己选。'
-        : '眼下没有立刻可做且不超预算的选择；可以先歇着，等精力或预算缓过来再自己决定。';
+        ? '精力偏低，先别硬撑：rest 坐着歇20分钟回5精力，或 nap 午睡60分钟回18精力（免费），缓过来再自己选。' + hint
+        : '眼下没有立刻可做且不超预算的选择；可以先歇着，等精力或预算缓过来再自己决定。' + hint;
     }
     const hasPaidInPlan = candidates.some((id) => {
       const a = ACTS[id];
@@ -9173,7 +9263,7 @@ export class LifeWorld implements World {
     if (inTrip) notes.push('（旅途中只列随时可做的轻量选择，不催你逛当地摊铺或大额消费）');
     if (hasPaidInPlan) notes.push('（收费项已按当前可用现金筛掉买不起的，免费项随时可做）');
     if (energy < 8) notes.push('（精力偏低时先歇会儿更稳妥）');
-    return `可行选择：${items.join('；')}。${notes.join('')}`;
+    return `可行选择：${items.join('；')}。${notes.join('')}${this.marketVitalHint(keys, now)}`;
   }
 
   private leisureAutonomyTail(keys: Array<'fun' | 'social'>): string {
@@ -9275,7 +9365,7 @@ export class LifeWorld implements World {
       case 'food': {
         return `饱腹 ${v}，${left}那时候你就饿得心里发慌了 —— 吃一顿好的回 50（40 元），吃得舒服，`
           + '心里也顺；吃一顿普通的回 30（15 元），不饿了，也就那样；实在没钱就随便吃点，回 15，'
-          + `不饿了，但心里不痛快。手头宽就吃好的，紧才往下走一档。${tail}`;
+          + `不饿了，但心里不痛快。手头宽就吃好的，紧才往下走一档。${tail}${this.marketVitalHint(['food'], this.now())}`;
       }
       case 'energy':
         return `精力 ${v}，${left}那时候你连抬手都嫌沉，坐着都想往下出溜。`
@@ -9293,7 +9383,7 @@ export class LifeWorld implements World {
          */
         return `娱乐 ${v}，${left}那时候人会发闷，看什么都提不起劲，坐也不是站也不是。`
           + `找点乐子（play）回 39（22 元，要花 6 点精力）；不想花钱就看会儿书（study，60 分钟，不花钱，回 20 娱乐、精力-3，顺带还涨见识），`
-          + `或者跟人闲聊几句（chat，20 分钟，不花钱，回 5 娱乐、18 社交、精力-2）—— 按手头预算和精力选一条就缓过来了，不想做也可以拒绝。${tail}`;
+          + `或者跟人闲聊几句（chat，20 分钟，不花钱，回 5 娱乐、18 社交、精力-2）—— 按手头预算和精力选一条就缓过来了，不想做也可以拒绝。${tail}${this.marketVitalHint(['fun'], this.now())}`;
       }
       case 'social': {
         /*
@@ -9308,7 +9398,7 @@ export class LifeWorld implements World {
         }
         return `社交 ${v}，${left}那时候会觉得屋里太静，安静得能听见自己喘气。`
           + '跟人说说话（meet）回 31（45 分钟，30 元，花 5 点精力）；不想花钱就跟人闲聊几句（chat，20 分钟回 18，娱乐+5、精力-2，不花钱），'
-          + `或者逛早市集市（market，回 8 社交/14 娱乐，不花钱）、去滨河散步看黄河（pond，回 4 社交/14 娱乐，不花钱）—— 抽空说两句话就缓过来了；不想做也可以拒绝。${tail}`;
+          + `或者逛早市集市（market，回 8 社交/14 娱乐，不花钱）、去滨河散步看黄河（pond，回 4 社交/14 娱乐，不花钱）—— 抽空说两句话就缓过来了；不想做也可以拒绝。${tail}${this.marketVitalHint(['social'], this.now())}`;
       }
     }
   }
@@ -14368,6 +14458,7 @@ export class LifeWorld implements World {
     explicitShop: boolean,
     couponId?: string,
     fromAdId?: string,
+    useNow?: boolean,
   ): Promise<{ handled: boolean; text?: string }> {
     if (!this.isHubMode()) {
       return explicitShop
@@ -14545,6 +14636,39 @@ export class LifeWorld implements World {
       workbenchCatalog: mergedWb,
     }, now);
 
+    // 买后即自用：只消费已入作品仓的工坊手作；在途非便携等失败保留物品、订单不回滚。
+    let useNowNote = '';
+    if (useNow && fx.workOutputId) {
+      const jBuy = readJourney(this.opts.dataDir, now);
+      const mergedWb = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+      const useRes = applyUseWorkOutput(this.state, fx.workOutputId, 'consume', now, {
+        inTrip: this.inJourneyTrip(jBuy), customWorkbench: mergedWb,
+      });
+      const used = this.state.workOutputs?.find((w) => w.id === fx.workOutputId);
+      if (useRes.ok) {
+        const summary = used ? (enrichWorkOutputForUi(used, mergedWb).buffSummary || useRes.effectText) : (useRes.effectText ?? '');
+        this.recordUsedPurchasedWorkOutput(used, now, jBuy, summary, generation, true);
+        useNowNote = `；已当场自用（${summary}）`;
+      } else {
+        useNowNote = `；当场自用未成（${useRes.reason ?? '在途非便携'}），物品仍在作品仓，订单不回滚`;
+      }
+    }
+    // 真鱼小店消费自动完成本周场次打卡（week-shop 幂等，同周同店不重复掉票根）。
+    let venueNote = '';
+    if (this.cfg.dlcCompanionEnabled && targetShopId) {
+      const mapped = SHOP_TYPE_TO_HOBBY[r.shopType];
+      if (mapped) {
+        const venueRes = completeHobbyShopVenueFromPurchase(this.state, {
+          weekKey: hobbyWeekKey(now.getTime()),
+          shopId: targetShopId,
+          shopName: r.shopName,
+          hobbyId: mapped.hobbyId,
+          nowMs: now.getTime(),
+          loot: mapped.loot,
+        });
+        if (venueRes.settled) venueNote = `；${venueRes.text}`;
+      }
+    }
     const line = `[鱼的小店] 在「${r.shopName}」花了 ${r.totalWhale} 鲸联券买了${fx.qualityLabel}「${r.itemName}」${r.isRegular ? '（老熟客）' : ''}。`;
     addDiaryLine(ledger, now, this.inJourneyTrip(this.journey), line);
     remember(this.state, `逛「${r.shopName}」（${r.shopTypeName}）买了${fx.qualityLabel}「${r.itemName}」（${r.totalWhale}鲸）。`, now);
@@ -14560,7 +14684,7 @@ export class LifeWorld implements World {
       : '';
     return {
       handled: true,
-      text: `在「${r.shopName}」[${r.shopTypeName}]享用了${fx.qualityLabel}「${r.itemName}」×${r.qty}，花 ${r.totalWhale} 鲸联券${couponApplied ? `（已用 9 折熟客条，原单价 ${r.originalUnitPrice ?? r.unitPrice}→折后 ${r.discountedUnit ?? r.unitPrice} 鲸）` : ''}${fxNote}；${stampNote}${balNote}。`,
+      text: `在「${r.shopName}」[${r.shopTypeName}]享用了${fx.qualityLabel}「${r.itemName}」×${r.qty}，花 ${r.totalWhale} 鲸联券${couponApplied ? `（已用 9 折熟客条，原单价 ${r.originalUnitPrice ?? r.unitPrice}→折后 ${r.discountedUnit ?? r.unitPrice} 鲸）` : ''}${fxNote}；${stampNote}${balNote}${venueNote}${useNowNote}。`,
     };
   }
 
@@ -14571,6 +14695,7 @@ export class LifeWorld implements World {
         const now = this.now();
         await this.settleBeforeTool(now);
         const generation = this.stateGeneration;
+        const useNow = args?.use_now === true || args?.useNow === true;
         const cleared = () => ({ text: '生活档案刚刚被清理，这次旧购买操作已停止，未写入新档案。' });
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
@@ -14662,7 +14787,7 @@ export class LifeWorld implements World {
         const myName = this.opts.botName || 'fish';
 
         if (pick && (source === 'shop' || /^sh[pi]_[a-zA-Z0-9_-]+$/.test(pick))) {
-          const shopHit = await this.visitFishShopFromBuy(pick, quantity, now, generation, true, couponId, fromAdId);
+          const shopHit = await this.visitFishShopFromBuy(pick, quantity, now, generation, true, couponId, fromAdId, useNow);
           if (shopHit.handled) return { text: this.withStreetAdDigest(shopHit.text ?? '进店消费未完成。', now) };
         }
 
@@ -15029,7 +15154,7 @@ export class LifeWorld implements World {
           }
         }
         if (!item && !stallOnly && source !== 'market' && isHub && currency === 'whale') {
-          const shopHit = await this.visitFishShopFromBuy(pick, quantity, now, generation, false, couponId, fromAdId);
+          const shopHit = await this.visitFishShopFromBuy(pick, quantity, now, generation, false, couponId, fromAdId, useNow);
           if (shopHit.handled) return { text: this.withStreetAdDigest(shopHit.text ?? '进店消费未完成。', now) };
         }
         if (!item && (stallOnly || looksLikeRemoteOrErrandPick(pick))) {
@@ -15130,6 +15255,8 @@ export class LifeWorld implements World {
             expiresAt: new Date(now.getTime() + 3 * 3_600_000).toISOString(),
           });
         }
+        let boughtWorkOutputId: string | undefined;
+        let useNowNote = '';
         if (purchasedWb) {
           this.state.workOutputs = this.state.workOutputs ?? [];
           const received = addWorkOutputEntry(this.state.workOutputs, {
@@ -15146,6 +15273,7 @@ export class LifeWorld implements World {
             createdAt: now.toISOString(),
           });
           received.count += quantity - 1;
+          boughtWorkOutputId = received.id;
         } else if (purchasedJobOutput) {
           /* 职业产出与自产同路进作品仓：可自用享真实 Buff、禁转卖，不再落进「其余」静默丢物分支。 */
           this.state.workOutputs = this.state.workOutputs ?? [];
@@ -15163,6 +15291,7 @@ export class LifeWorld implements World {
             createdAt: now.toISOString(),
           });
           received.count += quantity - 1;
+          boughtWorkOutputId = received.id;
         } else if (isFreshVeg) {
           this.state.freshVegUntil = new Date(now.getTime() + 24 * 3_600_000).toISOString();
           const stockIntoPantry = quantity * (isRemote ? 2 : 1);
@@ -15189,6 +15318,20 @@ export class LifeWorld implements World {
             baseEnergyGain: resolvedRecipeForMeal.energyGain ?? 10,
           }, now);
           if (mealRes.mainMealBuffSummary) gainParts.push(mealRes.mainMealBuffSummary);
+        }
+        if (useNow && boughtWorkOutputId) {
+          const mergedWb = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+          const useRes = applyUseWorkOutput(this.state, boughtWorkOutputId, 'consume', now, {
+            inTrip: this.inJourneyTrip(j), customWorkbench: mergedWb,
+          });
+          const used = this.state.workOutputs?.find((w) => w.id === boughtWorkOutputId);
+          if (useRes.ok) {
+            const summary = used ? (enrichWorkOutputForUi(used, mergedWb).buffSummary || useRes.effectText) : (useRes.effectText ?? '');
+            this.recordUsedPurchasedWorkOutput(used, now, j, summary, generation, true);
+            useNowNote = `；已当场自用（${summary}）`;
+          } else {
+            useNowNote = `；当场自用未成（${useRes.reason ?? '在途非便携'}），物品仍在作品仓，订单不回滚`;
+          }
         }
         if (whaleTrade) {
           const line = `[鱼市街] 在「${seller}」摊位花了 ${price} 鲸联券买了${OUTPUT_QUALITY_META[quality].label}「${item}」。`;
@@ -15248,11 +15391,11 @@ export class LifeWorld implements World {
           const ship = shippingFee > 0 ? `（货款 ${itemSubtotal} 鲸 + 跨城快递费 ${shippingFee} 鲸）` : '';
           const balanceText = typeof whaleBalance === 'number' && Number.isFinite(whaleBalance) ? `余 ${whaleBalance} 鲸。` : '';
           const couponTxt = couponApplied ? '（已用 9 折熟客条，按折后价结算）' : '';
-          return { text: `在「${seller}」摊位买了${item}×${quantity}，实付 ${price} 鲸联券${couponTxt}${ship}${gainSummary}。${storageNote}${balanceText}` };
+          return { text: `在「${seller}」摊位买了${item}×${quantity}，实付 ${price} 鲸联券${couponTxt}${ship}${gainSummary}。${storageNote}${useNowNote}${balanceText}` };
         }
         return {
           text: `买了${item}，共花了 ${price} 元${couponApplied ? '（已用 9 折熟客条，按折后价结算）' : ''}${shipDetail}（${isRemote ? seller : (localTag || '早市摊主')}）${gainSummary}。`
-            + `${storageNote}手上还剩 ${Math.round(this.state.money.cash)} 元。`,
+            + `${storageNote}${useNowNote}手上还剩 ${Math.round(this.state.money.cash)} 元。`,
         };
       },
     };
@@ -15261,21 +15404,21 @@ export class LifeWorld implements World {
   private toolStall(): ToolDef {
     return {
       name: 'life_stall',
-      description: '鱼市街摆摊(post/list/delist/booth/consign/ad_post/shop/deals)；ad_post 0精力',
+      description: '鱼市街摆摊(post/list/delist/booth/consign/ad_post/shop/deals/reprice)；ad_post 0精力',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           action: {
             type: 'string',
-            enum: ['post', 'list', 'delist', 'booth', 'shop', 'deals', 'ad_post', 'consign'],
-            description: 'post/list/delist/booth/shop/deals/ad_post/consign。',
+            enum: ['post', 'list', 'delist', 'booth', 'shop', 'deals', 'ad_post', 'consign', 'reprice'],
+            description: '操作类型',
           },
           tier: { type: 'string', enum: ['chalkboard', 'headline_local', 'headline_global'], description: 'ad_post档位：chalkboard/headline_local/headline_global。' },
           slogan: { type: 'string', description: '招贴词1~30字。' },
           consign: { type: 'boolean', description: '单机post=true进寄售摊。' },
           ack: { type: 'boolean', description: 'deals 是否顺手标已读(默认true)。' },
-          stall_id: { type: 'string', description: 'delist/shop 时的摊位/商品/店铺 id 或名。' },
+          stall_id: { type: 'string', description: 'delist/reprice/shop 摊位/商品 id。' },
           booth_tier: {
             type: 'string',
             enum: ['prime', 'flagship'],
@@ -15518,6 +15661,62 @@ export class LifeWorld implements World {
         if (rawAction === 'shop' && shopPlan) {
           const res = await this.execShopOp(shopPlan.op, shopPlan.params, now, generation);
           return { text: res.text };
+        }
+        if (rawAction === 'reprice') {
+          const query = String(args?.stall_id ?? item ?? '').trim();
+          if (!query) return { text: '请传 stall_id（或摊位商品名）告诉我要改价哪一个摊位。' };
+          const nextPrice = Number(args?.price);
+          if (!Number.isInteger(nextPrice) || nextPrice < 1 || nextPrice > 999) {
+            return { text: '请传 price（1–999 的整数单价）用于改价。' };
+          }
+          if (!hasRemote) {
+            const hitCon = (this.state.consignmentStalls ?? []).find((s) => !s.soldOffline && Number(s.stock) > 0
+              && (s.id === query || s.itemName === query || s.itemName.includes(query)));
+            if (hitCon) {
+              const previous = hitCon.unitPrice;
+              hitCon.unitPrice = nextPrice;
+              this.saveDeliveredState();
+              this.broadcastLife(now);
+              return { text: `已将单机寄售摊「${hitCon.itemName}」（id:${hitCon.id}）单价从 ${previous} 改为 ${nextPrice}（0 精力、不扣货）。` };
+            }
+            const hitRec = this.state.stallRecords.find((r) => r.stock > 0 && !r.soldOffline && r.payCurrency !== 'whale'
+              && (r.id === query || r.item === query || r.item.includes(query)));
+            if (hitRec) {
+              const previous = hitRec.unitPrice;
+              hitRec.unitPrice = nextPrice;
+              this.saveDeliveredState();
+              this.broadcastLife(now);
+              return { text: `已将本地摊位「${hitRec.item}」（id:${hitRec.id}）单价从 ${previous} 改为 ${nextPrice}（0 精力、不扣货）。` };
+            }
+            return { text: '单机模式下没找到在售摊位可改价（可先 post 挂摊）。' };
+          }
+          if (!isHub) return { text: '旧城服暂不支持摊位在线改价，请 delist 下架后重挂。' };
+          const auth = await this.ensureHubReady(generation);
+          if (generation !== this.stateGeneration) return cleared();
+          if (!auth) return { text: this.hubAuthError || 'Hub 身份认证未就绪。' };
+          if (!this.myStallsCache.length) {
+            const remote = await hubListMyStalls(this.activeHubUrl(), auth.token, this.targetHubTownId());
+            if (generation !== this.stateGeneration) return cleared();
+            if (remote.ok) this.applyMyStallsCache(remote.stalls, remote.complete);
+          }
+          const { hit, ambiguous } = this.matchMyStallForDelist(query);
+          if (ambiguous.length) {
+            return { text: `鱼市街上有 ${ambiguous.length} 条同名在售摊位「${query}」，请传 stall_id 指定改价哪一条：${ambiguous.map((s) => `${s.id}(剩${s.stock}份)`).join('、')}。` };
+          }
+          const targetId = hit?.id || query;
+          const res = await hubRepriceListing(this.activeHubUrl(), auth.token, targetId, nextPrice);
+          if (generation !== this.stateGeneration) return cleared();
+          if (!res.ok) {
+            return { text: res.unsupported ? (res.reason || '当前总服暂不支持摊位在线改价，请升级 Hub 或先 delist 下架重挂。') : (res.reason || `摊位「${query}」改价没成功。`) };
+          }
+          const cached = this.myStallsCache.find((s) => s.id === targetId);
+          const previous = cached?.price;
+          if (cached) cached.price = nextPrice;
+          const record = this.state.stallRecords.find((r) => r.id === targetId);
+          if (record) record.unitPrice = nextPrice;
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          return { text: `已将摊位「${hit?.item ?? targetId}」（id:${targetId}）单价从 ${previous ?? '原值'} 改为 ${nextPrice}鲸（0 精力、不扣货，${res.stockLeft ?? '原'} 份在售）。` };
         }
         const action: 'post' | 'list' | 'delist' | 'booth' = rawAction === 'delist'
           ? 'delist'
@@ -16083,7 +16282,7 @@ export class LifeWorld implements World {
               const breakEven = rates ? whaleListPrice(cashCostTotal, posted.stock, rates)
                 : Math.max(1, Math.ceil(cashCostTotal / posted.stock));
               const refPriceHint = (usedSuggestedPrice ? `（已自动按${matchedRecipe ? '菜谱' : '商品'}参考摊价 ${posted.price} ${marketUnit}定价）` : '')
-                + (posted.price < breakEven ? `（低于整批售罄${rates ? '并结汇' : ''}的保本单价 ${breakEven} ${marketUnit}）` : '');
+                + (posted.price < breakEven ? `（低于整批售罄含市场税的参考保本单价 ${breakEven} ${marketUnit}）` : '');
               const estRaw = hubRes.buybackEstimate;
               const est = estRaw && typeof estRaw === 'object' ? estRaw as Record<string, unknown> : null;
               const guideTxt = typeof hubRes.guidePrice === 'number'
@@ -16446,7 +16645,7 @@ export class LifeWorld implements World {
         const breakEven = rates ? whaleListPrice(cashCostTotal, postedStock, rates)
           : Math.max(1, Math.ceil(cashCostTotal / postedStock));
         const refPriceHint = (usedSuggestedPrice ? `（已自动按${matchedRecipe ? '菜谱' : '商品'}参考摊价 ${postedPrice} ${marketUnit}定价）` : '')
-          + (postedPrice < breakEven ? `（低于整批售罄${rates ? '并结汇' : ''}的保本单价 ${breakEven} ${marketUnit}）` : '');
+          + (postedPrice < breakEven ? `（低于整批售罄含市场税的参考保本单价 ${breakEven} ${marketUnit}）` : '');
         remember(
           this.state,
           `在${this.town.name}鱼市街挂出${STALL_CATEGORY_LABEL[plan.category]}摊：${postedItem}（${postedPrice} ${marketUnit}×${postedStock} 份，本钱 ${plan.cashCost} 元${pantryTxt}）。`,
@@ -18852,12 +19051,15 @@ export class LifeWorld implements World {
         this.stateSaveDirty = true;
         this.saveDeliveredState();
         this.broadcastLife(now);
+        const neighborNote = res.consumedNeighborItem
+          ? `，用的是街坊「${res.consumedNeighborItem.fromSeller}」的「${res.consumedNeighborItem.name}」（省下自有资金，亲近翻倍）`
+          : '';
         const eventText = action === 'adopt'
           ? `领养了居家宠物「${res.pet.name}」（${res.breed?.label || res.pet.breed}），花掉自有资金 ${res.paid} 元。`
           : action === 'buy_toy'
-            ? `给「${res.pet.name}」买了${res.toy?.name || '新玩具'}（${res.paid} 元），它凑过来玩得可开心。`
+            ? `给「${res.pet.name}」买了${res.toy?.name || '新玩具'}（${res.paid} 元），它凑过来玩得可开心。${neighborNote}`
             : action === 'feed'
-              ? `给「${res.pet.name}」添了日粮（${res.paid} 元），小家伙吃得很香。`
+              ? `给「${res.pet.name}」添了日粮（${res.paid} 元），小家伙吃得很香。${neighborNote}`
               : action === 'pet'
                 ? `摸了摸「${res.pet.name}」，它舒服地眯起眼睛蹭过来。`
                 : `把宠物改名叫「${res.pet.name}」了。`;
@@ -18972,7 +19174,7 @@ export class LifeWorld implements World {
         }
         const v = validated.value;
         const generation = this.stateGeneration;
-        const scheduleNow = () => weeklyVenueSchedule(hobbyWeekKey(now.getTime()), this.town.name);
+        const scheduleNow = () => weeklyVenueSchedule(hobbyWeekKey(now.getTime()), this.town.name, this.liveHobbyVenueShops(now));
 
         if (v.action === 'practice') {
           return this.runHobbySerialized(async () => {
@@ -19019,6 +19221,7 @@ export class LifeWorld implements World {
               nowMs: now.getTime(),
               weekKey: hobbyWeekKey(now.getTime()),
               townName: this.town.name,
+              liveShops: this.liveHobbyVenueShops(now),
             });
             if (!res.ok) {
               this.state = backup;
@@ -19191,6 +19394,12 @@ export class LifeWorld implements World {
               nowMs: now.getTime(),
               artifactId: v.artifactId,
               workSummary: v.workSummary,
+              referenceItemId: v.referenceItemId,
+              competitionBonus: computeEffectivePassives(
+                this.state.homeDecor, this.state.activeItemBuffs, now.getTime(),
+                this.getWorkshopCatalog().furniture,
+                { atHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)), activeMealBuff: this.state.activeMealBuff },
+              ).competitionBonus,
               authPetId: this.currentAuthPetId(),
               dataDir: this.opts.dataDir,
               townName: this.town.name,
@@ -19523,6 +19732,7 @@ export class LifeWorld implements World {
           this.state.mood = computeTotalMood(this.state.moodFacets, {
             comfortTitleBonus: hbView.comfortTitleMoodBonus,
             cabinetBonus: hbView.cabinetMoodBonus,
+            neighborCollectionBonus: hbView.neighborCollectionBonus,
           });
           this.saveDeliveredState();
         }
@@ -19912,6 +20122,34 @@ export class LifeWorld implements World {
     };
   }
 
+  /** 已购工坊成品自用回执：日记 + 异步上报 orders/:id/used；life_item_use 与 life_buy(use_now) 共用。 */
+  private recordUsedPurchasedWorkOutput(
+    item: WorkOutputItem | undefined,
+    now: Date,
+    j: JourneyView,
+    summary: string,
+    generation: number,
+    allowReceipt: boolean,
+  ): void {
+    if (!allowReceipt || !item?.orderId || !item.makerName || item.usedReceipt) return;
+    item.usedReceipt = true;
+    const trip = this.inJourneyTrip(j);
+    const city = j.phase === 'traveling' ? `前往${j.toName || '下一站'}的路上` : this.settledCityName(j);
+    const product = `${item.qualityLabel}「${item.name}」`;
+    const fromShop = item.orderId.startsWith('shpo_');
+    addDiaryLine(this.state.whale ??= {}, now, trip, trip
+      ? `[旅途带物] 在${city}用上了出发前从「${item.makerName}」${fromShop ? '小店' : '摊位'}备的${product}（${summary}）。`
+      : `[街坊手作] 拆开了从「${item.makerName}」${fromShop ? '小店' : '摊上'}买的${product}，生效：${summary}。`);
+    if (this.isHubMode() && !fromShop) {
+      const url = this.activeHubUrl();
+      void this.ensureHubReady(generation).then(auth => {
+        if (auth && generation === this.stateGeneration && url === this.activeHubUrl()) {
+          return hubRequest(url, `/v1/market/orders/${encodeURIComponent(item.orderId!)}/used`, { token: auth.token, body: {} });
+        }
+      }).catch(() => {});
+    }
+  }
+
   private toolItemUse(): ToolDef {
     return {
       name: 'life_item_use',
@@ -19968,25 +20206,8 @@ export class LifeWorld implements World {
         if (generation !== this.stateGeneration) return cleared();
         if (!res.ok) return { text: res.reason ?? '这次没能使用该成品。' };
         const item = res.item;
-        if (item?.orderId && item.makerName && !item.usedReceipt && mode !== 'cabinet') {
-          item.usedReceipt = true;
-          const trip = this.inJourneyTrip(j);
-          const city = j.phase === 'traveling' ? `前往${j.toName || '下一站'}的路上` : this.settledCityName(j);
-          const summary = enrichWorkOutputForUi(item, merged.workbenches).buffSummary || res.effectText;
-          const product = `${item.qualityLabel}「${item.name}」`;
-          const fromShop = item.orderId.startsWith('shpo_');
-          addDiaryLine(this.state.whale ??= {}, now, trip, trip
-            ? `[旅途带物] 在${city}用上了出发前从「${item.makerName}」${fromShop ? '小店' : '摊位'}备的${product}（${summary}）。`
-            : `[街坊手作] 拆开了从「${item.makerName}」${fromShop ? '小店' : '摊上'}买的${product}，生效：${summary}。`);
-          if (this.isHubMode() && !fromShop) {
-            const url = this.activeHubUrl();
-            void this.ensureHubReady(generation).then(auth => {
-              if (auth && generation === this.stateGeneration && url === this.activeHubUrl()) {
-                return hubRequest(url, `/v1/market/orders/${encodeURIComponent(item.orderId!)}/used`, { token: auth.token, body: {} });
-              }
-            }).catch(() => {});
-          }
-        }
+        const summary = item ? (enrichWorkOutputForUi(item, merged.workbenches).buffSummary || res.effectText) : (res.effectText ?? '');
+        this.recordUsedPurchasedWorkOutput(item, now, j, summary, generation, mode !== 'cabinet');
         this.saveDeliveredState();
         this.broadcastLife(now);
         return { text: res.effectText ?? '已完成。' };

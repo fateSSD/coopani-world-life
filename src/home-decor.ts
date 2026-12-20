@@ -172,6 +172,8 @@ export interface HomeDecorState {
   ownedIds: string[];
   placed: Partial<Record<`${HomeRoomId}.${HomeSlotId}`, string>>;
   honorCabinet: HonorCabinetEntry[];
+  /** 客厅「街坊珍藏角」：与 6 格荣誉柜分开的独立 3 格，仅收街坊购入的精品/臻品手作。 */
+  neighborCollection?: HonorCabinetEntry[];
   photoWallIds: string[];
   /** 单 22：旅行陈列角（基础 3 槽，满 5/15 件不同纪念品各解锁 1 槽至多 5 槽）；仅 souvenir 可上架。 */
   travelDisplaySlots?: TravelDisplayEntry[];
@@ -179,6 +181,7 @@ export interface HomeDecorState {
   archivedOwnedMeta?: Record<string, { name: string; room: HomeRoomId; slot: HomeSlotId; modId: string }>;
 }
 
+export const NEIGHBOR_COLLECTION_MAX_SLOTS = 3;
 export const TRAVEL_DISPLAY_BASE_SLOTS = 3;
 export const TRAVEL_DISPLAY_MAX_SLOTS = 5;
 
@@ -202,6 +205,7 @@ export function freshHomeDecor(): HomeDecorState {
     ownedIds: [],
     placed: {},
     honorCabinet: [],
+    neighborCollection: [],
     photoWallIds: [],
     travelDisplaySlots: [],
     legacyKitchenSlots: [],
@@ -264,6 +268,13 @@ export function normHomeDecor(
   if (legacyGear.includes('coffee_kit')) legacyKitchenSlots.add('coffee_kit');
 
   const honorCabinet = Array.isArray(o.honorCabinet) ? o.honorCabinet.slice(0, 6) : [];
+  const rawNeighborCollection = (o as { neighborCollection?: unknown }).neighborCollection;
+  const neighborCollection = Array.isArray(rawNeighborCollection)
+    ? rawNeighborCollection
+        .filter((x): x is HonorCabinetEntry => Boolean(x) && typeof x === 'object'
+          && typeof (x as HonorCabinetEntry).id === 'string' && typeof (x as HonorCabinetEntry).title === 'string')
+        .slice(0, NEIGHBOR_COLLECTION_MAX_SLOTS)
+    : [];
   const photoWallIds = Array.isArray(o.photoWallIds)
     ? o.photoWallIds.filter((x): x is string => typeof x === 'string').slice(0, 6)
     : [];
@@ -273,6 +284,7 @@ export function normHomeDecor(
     ownedIds,
     placed,
     honorCabinet,
+    neighborCollection,
     photoWallIds,
     travelDisplaySlots,
     legacyKitchenSlots: [...legacyKitchenSlots],
@@ -345,6 +357,8 @@ export interface ComputedHomePassives {
   comfortTitle: '温馨小窝' | '雅致居所' | '芦花塘梦想之家' | '';
   comfortTitleMoodBonus: number;
   cabinetMoodBonus: number;
+  /** 客厅街坊珍藏角：居家 0–3，离家归零；与荣誉柜 bonus 分开计算。 */
+  neighborCollectionBonus: number;
   decayRelief: number;
   nightDecayRelief: number;
   loadRelief: number;
@@ -468,14 +482,16 @@ export function computeHomePassiveBonuses(
   const cabinetMoodBonus = honorSlotsUnlocked > 0
     ? Math.min(5, safe.honorCabinet.length)
     : 0;
-
-
+  const neighborCollectionBonus = atHome
+    ? Math.min(NEIGHBOR_COLLECTION_MAX_SLOTS, (safe.neighborCollection ?? []).length)
+    : 0;
 
   return {
     comfortScore,
     comfortTitle,
     comfortTitleMoodBonus,
     cabinetMoodBonus,
+    neighborCollectionBonus,
     decayRelief,
     nightDecayRelief,
     loadRelief,

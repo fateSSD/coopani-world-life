@@ -274,6 +274,8 @@ export interface ApplyShopVisitResult {
   summaryParts: string[];
   afterglowApplied?: { until: string; source: string; hours: number };
   mainMealBuffSummary?: string;
+  /** craft 入库作品 id，供 life_buy(use_now) 当场自用。 */
+  workOutputId?: string;
   nonResellable: true;
 }
 
@@ -305,6 +307,7 @@ export function applyShopVisitEffects(
   const summaryParts: string[] = [];
   let afterglowApplied: { until: string; source: string; hours: number } | undefined;
   let mainMealBuffSummary: string | undefined;
+  let workOutputId: string | undefined;
 
   const bumpVital = (k: keyof ShopVisitHostState['vitals'], delta: number, label: string) => {
     const add = Math.round(delta);
@@ -364,6 +367,7 @@ export function applyShopVisitEffects(
     summaryParts.push(wb
       ? `收入作品仓【${qualityLabel}】（绑定自用，不可转卖）`
       : `收入作品仓【${qualityLabel}】（小店纪念手作，仅轻柔放松，不可转卖）`);
+    workOutputId = rec.id;
   } else if (kind === 'main_meal') {
     const baseEnergy = Math.round(12 * power);
     const rawMetaRecipeId = typeof opts.meta?.recipeId === 'string' ? opts.meta.recipeId.trim() : '';
@@ -462,6 +466,7 @@ export function applyShopVisitEffects(
     summaryParts,
     ...(afterglowApplied ? { afterglowApplied } : {}),
     ...(mainMealBuffSummary ? { mainMealBuffSummary } : {}),
+    ...(workOutputId ? { workOutputId } : {}),
     nonResellable: true,
   };
 }

@@ -131,6 +131,19 @@ export interface UiSnapshotV2 {
       lockedInCabinet?: boolean;
     }>;
   };
+  /** 客厅街坊珍藏角：只读，独立 3 格，与 6 格荣誉柜无关；离家由 homeRooms.homeEffectActive 标记。 */
+  neighborCollection?: {
+    baselineBonus: number;
+    baselineCap: 3;
+    slots: Array<{
+      index: number;
+      empty: boolean;
+      id?: string;
+      kind?: string;
+      title?: string;
+      note?: string;
+    }>;
+  };
   photoWall?: {
     owned: boolean;
     price: number;
@@ -306,6 +319,14 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       }
     }
   }
+  const neighborRaw = decor?.neighborCollection ?? [];
+  const neighborCollectionSlots: NonNullable<UiSnapshotV2['neighborCollection']>['slots'] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const entry = neighborRaw[i];
+    neighborCollectionSlots.push(entry
+      ? { index: i, empty: false, id: entry.id, kind: entry.kind, title: entry.title, note: entry.note }
+      : { index: i, empty: true });
+  }
   const filledCabinet = cabinetSlots.filter((s) => !s.empty);
   // 居家加成取真实摆放值（未摆为 0，绝不虚标 +1/+5）；离家期间仅展示，当前生效的合并值仍为 0。
   const baselineBonus = homePassives.cabinetMoodBonus;
@@ -385,6 +406,11 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       baselineCap: 5,
       setBonusReady,
       slots: cabinetSlots,
+    },
+    neighborCollection: {
+      baselineBonus: homePassives.neighborCollectionBonus,
+      baselineCap: 3,
+      slots: neighborCollectionSlots,
     },
     photoWall: {
       owned: wallOwned,

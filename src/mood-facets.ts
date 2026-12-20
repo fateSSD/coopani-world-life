@@ -37,11 +37,12 @@ export function normMoodFacets(raw: unknown): MoodFacets {
 
 export function computeTotalMood(
   facets: MoodFacets,
-  opts?: { comfortTitleBonus?: number; cabinetBonus?: number },
+  opts?: { comfortTitleBonus?: number; cabinetBonus?: number; neighborCollectionBonus?: number },
 ): number {
   const titleBonus = Math.max(0, Math.min(3, Number(opts?.comfortTitleBonus) || 0));
   const cabBonus = Math.max(0, Math.min(5, Number(opts?.cabinetBonus) || 0));
-  const baseline = 55 + titleBonus + cabBonus;
+  const neighborBonus = Math.max(0, Math.min(3, Number(opts?.neighborCollectionBonus) || 0));
+  const baseline = 55 + titleBonus + cabBonus + neighborBonus;
   const raw = baseline
     + 0.35 * (facets.cozy - 50)
     + 0.25 * (facets.focus - 50)

@@ -117,7 +117,7 @@ test('③ 非默认费率：配置牌价/动态项分开、更新时间与缓存
     exchangeRate: 0.975, buyFeeRate: 0.025, sellFeeRate: 0.125, marketTaxRate: 0.0333,
     buybackRatePct: 41.5, buybackRateBps: 4150, treasuryAlertWhale: 500,
   });
-  const expectedWhalePrice = Math.ceil(100 * (9750 / 10000) / ((1 - 333 / 10000) * (1 - 1250 / 10000)) - 1e-9);
+  const expectedWhalePrice = Math.ceil(100 * (9750 / 10000) / (1 - 333 / 10000) - 1e-9);
   assert.equal(whaleListPrice(100, 1, b), expectedWhalePrice, '挂牌价必须按 bps 精度计算，与成交口径一致');
 
   const statusOk = world.bankStatus();

@@ -2548,6 +2548,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     : computeTotalMood(moodFacets, {
       comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
       cabinetBonus: homeBonuses.cabinetMoodBonus,
+      neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
     });
   const certExpiredPendingRenew: Record<string, { expiredAt: string; fee: number }> = {};
   if (s.certExpiredPendingRenew && typeof s.certExpiredPendingRenew === 'object' && !Array.isArray(s.certExpiredPendingRenew)) {
@@ -3862,6 +3863,7 @@ export function applyVisitNeighbor(
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hbVisit?.comfortTitleMoodBonus ?? 0,
     cabinetBonus: hbVisit?.cabinetMoodBonus ?? 0,
+    neighborCollectionBonus: hbVisit?.neighborCollectionBonus ?? 0,
   });
   state.updatedAt = from;
   return {
@@ -5092,6 +5094,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               state.mood = computeTotalMood(state.moodFacets, {
                 comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
                 cabinetBonus: homeBonuses.cabinetMoodBonus,
+                neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
               });
             }
           } else if (!outOfCash && actTask.courseAttend) {
@@ -5124,6 +5127,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             state.mood = computeTotalMood(state.moodFacets, {
               comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
               cabinetBonus: homeBonuses.cabinetMoodBonus,
+              neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
             });
             if (courseCompleted && enrolled) {
               state.knowledgeSystem.activeCourses = state.knowledgeSystem.activeCourses.filter((c) => c.courseId !== enrolled.courseId);
@@ -5189,6 +5193,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             state.mood = computeTotalMood(state.moodFacets, {
               comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
               cabinetBonus: homeBonuses.cabinetMoodBonus,
+              neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
             });
             clearMatchingWantAndPending(state, [tc.name]);
             remember(state, `上完了「${tc.name}」，花了 ${tc.price} 元，${SKILL_DOMAIN_LABEL[tc.domain]}熟练度到了 ${Math.round(nextExp)}。`, endAt);
@@ -5213,6 +5218,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               state.mood = computeTotalMood(state.moodFacets, {
                 comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
                 cabinetBonus: homeBonuses.cabinetMoodBonus,
+                neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
               });
             }
             remember(
@@ -6068,6 +6074,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
     cabinetBonus: homeBonuses.cabinetMoodBonus,
+    neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
   });
 
   /*
@@ -6096,6 +6103,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           state.mood = computeTotalMood(state.moodFacets, {
             comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
             cabinetBonus: homeBonuses.cabinetMoodBonus,
+            neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
           });
         }
         applied.push(wakeSid);
@@ -9048,6 +9056,7 @@ export function applySpend(
       state.mood = computeTotalMood(state.moodFacets, {
         comfortTitleBonus: hbSpend?.comfortTitleMoodBonus ?? 0,
         cabinetBonus: hbSpend?.cabinetMoodBonus ?? 0,
+        neighborCollectionBonus: hbSpend?.neighborCollectionBonus ?? 0,
       });
     }
     const deb = pay > 0 ? debitWallet(state, { amount: pay, scope: 'basic_living' }) : null;
@@ -9341,6 +9350,7 @@ export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult 
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hbMove?.comfortTitleMoodBonus ?? 0,
     cabinetBonus: hbMove?.cabinetMoodBonus ?? 0,
+    neighborCollectionBonus: hbMove?.neighborCollectionBonus ?? 0,
   });
 
   remember(state, `搬到${q.label}了。`, now);
@@ -10013,6 +10023,7 @@ export function applyBuyHomeItem(
   state.mood = computeTotalMood(state.moodFacets, {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
+    neighborCollectionBonus: hb.neighborCollectionBonus,
   });
   remember(state, `给家里添置了「${item.name}」（${item.price} 元，${placed ? '已摆到对应位置' : '收在置物架里'}）。`, now);
   state.updatedAt = now.toISOString();
@@ -10033,6 +10044,7 @@ export function applyPlaceHomeItem(
   state.mood = computeTotalMood(state.moodFacets ?? defaultMoodFacets(), {
     comfortTitleBonus: hb.comfortTitleMoodBonus,
     cabinetBonus: hb.cabinetMoodBonus,
+    neighborCollectionBonus: hb.neighborCollectionBonus,
   });
   remember(state, `把「${res.item!.name}」摆到了家里。`, now);
   state.updatedAt = now.toISOString();

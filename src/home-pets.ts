@@ -227,6 +227,8 @@ export interface PetActionResult {
   paid?: number;
   breed?: PetBreedDef;
   toy?: PetToyDef;
+  /** 优先消耗街坊购入的鲜货/手作，省下自有资金日粮/玩具费。 */
+  consumedNeighborItem?: { name: string; fromSeller: string };
 }
 
 export function adoptPet(
@@ -298,6 +300,21 @@ export function feedPet(
   const breed = PET_BREEDS[pet.breed as PetBreedId];
   if (!breed) return { ok: false, reason: '宠物品种配置缺失。', code: 'INVALID_BREED' };
   const cost = breed.dailyFood;
+  const freshIds = new Set(['fresh_fish', 'crucian_fish', 'mandarin_fish', 'river_shrimp', 'egg', 'quail_egg', 'duck_egg', 'milk', 'goat_milk']);
+  const neighborFood = (state.pantry ?? []).find((p) => Boolean(p.fromSeller?.trim()) && p.qty >= 1
+    && (p.kind === 'fish' || p.kind === 'egg_dairy' || (p.itemId && freshIds.has(p.itemId)) || /鱼|虾|蛋|奶/.test(p.name)));
+  const day = localDayKey(now.getTime());
+  let consumedNeighborItem: { name: string; fromSeller: string } | undefined;
+  if (neighborFood) {
+    neighborFood.qty -= 1;
+    if (neighborFood.qty <= 0) state.pantry = state.pantry.filter((p) => p !== neighborFood);
+    consumedNeighborItem = { name: neighborFood.name, fromSeller: neighborFood.fromSeller! };
+    pet.lastFedAtMs = now.getTime();
+    pet.fedDays = [...new Set([...(pet.fedDays ?? []), day])].slice(-30);
+    pet.intimacy = Math.min(100, Math.round((pet.intimacy + 6) * 100) / 100);
+    bumpPetMood(state, { cozy: 6, fatigue: -2 });
+    return { ok: true, pet, paid: 0, breed, consumedNeighborItem };
+  }
   const deb = debitWallet(state, { amount: cost, scope: 'own_only' });
   if (!deb.ok) {
     return {
@@ -306,7 +323,6 @@ export function feedPet(
       code: deb.code || 'INSUFFICIENT_OWN_CASH',
     };
   }
-  const day = localDayKey(now.getTime());
   pet.lastFedAtMs = now.getTime();
   pet.fedDays = [...new Set([...(pet.fedDays ?? []), day])].slice(-30);
   pet.intimacy = Math.min(100, Math.round((pet.intimacy + 3) * 100) / 100);
@@ -344,18 +360,38 @@ export function buyPetToy(
   if (!pet) return { ok: false, reason: '没找到这只宠物（可用 status 查看编号）。', code: 'PET_NOT_FOUND' };
   const toy = resolvePetToy(input?.toy);
   if (!toy) return { ok: false, reason: '没有这种玩具，可选：毛线球 / 猫薄荷抱枕 / 磨牙棒 / 小镜子铃铛。', code: 'INVALID_TOY' };
-  const deb = debitWallet(state, { amount: toy.price, scope: 'own_only' });
-  if (!deb.ok) {
-    return {
-      ok: false,
-      reason: `自有资金不足（${toy.name}需要 ${toy.price} 元，零花钱不能动用）。`,
-      code: deb.code || 'INSUFFICIENT_OWN_CASH',
-    };
+  const craftIds = new Set(['wb_wool', 'wb_rabbit', 'wb_goose', 'wb_weave']);
+  const neighborWo = (state.workOutputs ?? []).find((w) => Boolean(w.makerName?.trim()) && w.count >= 1
+    && !w.lockedInCabinet && !w.archived
+    && (w.domain === 'craft' || craftIds.has(w.id) || /羊毛|毛线|兔绒|抱枕|香囊|杯垫|风铃|铃铛|玩偶|挂件|小包/.test(w.name)));
+  const neighborMat = neighborWo ? undefined : (state.pantry ?? []).find((p) => Boolean(p.fromSeller?.trim()) && p.qty >= 1
+    && (p.itemId === 'wool' || p.itemId === 'rabbit_fur' || /羊毛|兔绒/.test(p.name)));
+  let consumedNeighborItem: { name: string; fromSeller: string } | undefined;
+  let toyId = toy.id;
+  if (neighborWo) {
+    neighborWo.count -= 1;
+    if (neighborWo.count <= 0) state.workOutputs = state.workOutputs.filter((w) => w !== neighborWo);
+    consumedNeighborItem = { name: neighborWo.name, fromSeller: neighborWo.makerName! };
+    toyId = `craft:${neighborWo.name}`;
+  } else if (neighborMat) {
+    neighborMat.qty -= 1;
+    if (neighborMat.qty <= 0) state.pantry = state.pantry.filter((p) => p !== neighborMat);
+    consumedNeighborItem = { name: neighborMat.name, fromSeller: neighborMat.fromSeller! };
+    toyId = `craft:${neighborMat.name}`;
+  } else {
+    const deb = debitWallet(state, { amount: toy.price, scope: 'own_only' });
+    if (!deb.ok) {
+      return {
+        ok: false,
+        reason: `自有资金不足（${toy.name}需要 ${toy.price} 元，零花钱不能动用）。`,
+        code: deb.code || 'INSUFFICIENT_OWN_CASH',
+      };
+    }
   }
-  pet.toys = [...new Set([...(pet.toys ?? []), toy.id])];
-  pet.intimacy = Math.min(100, Math.round((pet.intimacy + 2) * 100) / 100);
-  bumpPetMood(state, { cozy: 3, fatigue: -1 });
-  return { ok: true, pet, paid: toy.price, toy };
+  pet.toys = [...new Set([...(pet.toys ?? []), toyId])];
+  pet.intimacy = Math.min(100, Math.round((pet.intimacy + (consumedNeighborItem ? 4 : 2)) * 100) / 100);
+  bumpPetMood(state, consumedNeighborItem ? { cozy: 5, fatigue: -2 } : { cozy: 3, fatigue: -1 });
+  return { ok: true, pet, paid: consumedNeighborItem ? 0 : toy.price, toy, ...(consumedNeighborItem ? { consumedNeighborItem } : {}) };
 }
 
 export interface PetSettlementEvent {
