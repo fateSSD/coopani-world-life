@@ -357,7 +357,7 @@ test('D5 出门类真店按 outing +6 结算', () => {
 });
 
 test('D8 面板挂价算式不含结汇费，与 whaleListPrice 一致', () => {
-  const panel = readFileSync(new URL('../web/panel-3.6.1.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.7.0.js', import.meta.url), 'utf8');
   assert.ok(!panel.includes('(1 - quoteTax) * (1 - quoteFee)'), '面板分母不再乘结汇费');
   assert.ok(panel.includes('Math.ceil(value * quoteExchange / (1 - quoteTax) - 1e-9)'));
   const rates = { exchangeRate: 1, marketTaxRate: 0.05, sellFeeRate: 0.15 };

@@ -908,7 +908,7 @@ test('PK-01/PK-02/PK-03/PK-07：试吃 +2~3 饱腹/cozy+1/energy+0、次数冷�
   const careerSnap = await w.world.panelInvoke('career', 'snapshot');
   assert.equal(careerSnap.adBoard.couponCount, 1);
   assert.ok(careerSnap.adBoard.summary.includes('招贴') || careerSnap.adBoard.summary.includes('熟客条'));
-  const panelSrc = readFileSync(new URL('../web/panel-3.6.1.js', import.meta.url), 'utf8');
+  const panelSrc = readFileSync(new URL('../web/panel-3.7.0.js', import.meta.url), 'utf8');
   assert.ok(panelSrc.includes('街口招贴与熟客条（只读）'));
   assert.equal(/invoke\(['"]adPost|action:\s*['"]ad_post/.test(panelSrc), false, '面板不得新增投招贴遥控按钮');
   // 看板浏览 action=ad_board 含店主手写牌面与 capabilities

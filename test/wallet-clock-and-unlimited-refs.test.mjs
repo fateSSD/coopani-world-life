@@ -431,7 +431,7 @@ test('判据 1d：ENV_PROMPT.md 与 describe.json 同步分账口径，面板读
     assert.ok(envMd.includes(rule), `ENV_PROMPT.md 缺少分账规则：${rule}`);
     assert.ok(describePrompt.includes(rule), `describe.json 缺少分账规则：${rule}`);
   }
-  const panel = readFileSync(new URL('../web/panel-3.6.1.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.7.0.js', import.meta.url), 'utf8');
   assert.ok(panel.includes('d.money.ownCash'), '面板换家目标应读取 ownCash');
   assert.ok(panel.includes('自有口径：${g.what}（${own}/${g.need}）'), '面板目标行应显式标注「自有」口径');
 });
