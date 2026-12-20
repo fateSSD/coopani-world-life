@@ -34,7 +34,7 @@ function makeHost(sink = {}) {
 async function bootWorld({ host, townUrl = '', now = NOW } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'life-350-bugs-'));
   const world = new LifeWorld({
-    cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl, weatherMode: 'builtin' },
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, townUrl, weatherMode: 'builtin' },
     dataDir: dir,
     botName: '测试鱼',
     now: () => new Date(now),

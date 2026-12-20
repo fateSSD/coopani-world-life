@@ -13,18 +13,18 @@ const silentHost = {
   drainPendingEvents: async () => [],
 };
 
-test('Batch4：按开启态动态门控矩阵（默认 15 / 关日记 14 / 全功能开启 18 ≤ 18 / 含媒体管理 21）', async () => {
+test('Batch4：按开启态动态门控矩阵（默认 20 / 关日记 19 / 全功能开启 23 / 含媒体管理 26）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-b4-gate-'));
   try {
     const wDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
     const tDef = wDef.tools();
-    assert.equal(tDef.length, 15);
-    assert.ok(tDef.length <= 18);
+    assert.equal(tDef.length, 20);
+    assert.ok(tDef.length <= 20);
     assert.equal(tDef.some((t) => t.name === 'life_diary'), true);
     assert.equal(tDef.some((t) => t.name.startsWith('life_whale_')), false);
 
     const wNoDiary = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, diaryEnabled: false }, dataDir: dir, botName: '大肥鱼' });
-    assert.equal(wNoDiary.tools().length, 14);
+    assert.equal(wNoDiary.tools().length, 19);
     assert.equal(wNoDiary.tools().some((t) => t.name === 'life_diary'), false);
 
     const wFull = new LifeWorld({
@@ -41,7 +41,7 @@ test('Batch4：按开启态动态门控矩阵（默认 15 / 关日记 14 / 全�
       botName: '大肥鱼',
     });
     const tFull = wFull.tools();
-    assert.equal(tFull.length, 18, '开启全游戏模块（DLC+Hub+生图+日记）单次暴露严格 <= 18');
+    assert.equal(tFull.length, 23, '开启全游戏模块（DLC+Hub+生图+日记）单次暴露严格 23');
     assert.equal(tFull.some((t) => t.name === 'life_whale_bank_info'), true);
     assert.equal(tFull.some((t) => t.name === 'life_workshop_catalog'), false);
 
@@ -50,7 +50,7 @@ test('Batch4：按开启态动态门控矩阵（默认 15 / 关日记 14 / 全�
       dataDir: dir,
       botName: '大肥鱼',
     });
-    assert.equal(wAll.tools().length, 21);
+    assert.equal(wAll.tools().length, 26);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -73,7 +73,7 @@ describe('单 12：生图提示词与素材库重新整合（判据 1-4）', () 
   it('判据 1：allowModelManageMedia=false 下工具 ≤18、{{life.library}} 含条目名 ≤180 字，life_photo 只读可见四分类且不能写库', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'life-int-tools-'));
     try {
-      const world = await makeWorld(dir, { allowModelManageMedia: false });
+      const world = await makeWorld(dir, { allowModelManageMedia: false, dlcCompanionEnabled: false });
       const tools = world.tools();
       assert.ok(tools.length <= 18, `工具数 ${tools.length} 超过 18`);
       assert.equal(tools.some((t) => t.name === 'life_library'), false, '严控模式不得注册写库工具');

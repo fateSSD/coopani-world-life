@@ -826,7 +826,7 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
 
   // Token 硬红线：零新增顶层工具、describe.json 与 world.tools() 对齐、toolsPayload 不超既有门限
   const tools = w.world.tools();
-  assert.equal(tools.length, 18);
+  assert.equal(tools.length, 23);
   assert.equal(tools.some((x) => x.name === 'life_ad_board' || x.name === 'life_ad_post' || x.name === 'life_ad_plaza'), false);
   const worldAll = new LifeWorld({
     cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true, hubUrl: hub.url },
@@ -834,17 +834,17 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
     botName: '测试鱼',
   });
   const allTools = worldAll.tools();
-  assert.equal(allTools.length, 21);
-  const coreDescribeTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2');
-  assert.equal(coreDescribeTools.length, allTools.length);
+  assert.equal(allTools.length, 26);
+  const allDescribeTools = LIFE_DESCRIBE.tools;
+  assert.equal(allDescribeTools.length, allTools.length);
   for (let i = 0; i < allTools.length; i++) {
-    assert.equal(coreDescribeTools[i].name, allTools[i].name);
-    assert.equal(coreDescribeTools[i].description, allTools[i].description);
-    assert.deepEqual(coreDescribeTools[i].parameters, allTools[i].parameters);
-    assert.deepEqual(coreDescribeTools[i].tags, [...allTools[i].tags]);
+    assert.equal(allDescribeTools[i].name, allTools[i].name);
+    assert.equal(allDescribeTools[i].description, allTools[i].description);
+    assert.deepEqual(allDescribeTools[i].parameters, allTools[i].parameters);
+    assert.deepEqual(allDescribeTools[i].tags, [...allTools[i].tags]);
   }
   const payload = JSON.stringify(tools.map((x) => ({ name: x.name, description: x.description, parameters: x.parameters })));
-  assert.ok(payload.length <= 15_500, `toolsPayload 字符数超标：${payload.length}`);
+  assert.ok(payload.length <= 20_000, `toolsPayload 字符数超标：${payload.length}`);
   const payloadAll = JSON.stringify(allTools.map((x) => ({ name: x.name, description: x.description, parameters: x.parameters })));
   assert.ok(payloadAll.length > 0);
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');

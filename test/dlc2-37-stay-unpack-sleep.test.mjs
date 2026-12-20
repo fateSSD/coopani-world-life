@@ -627,11 +627,11 @@ test('判据2：多趟归途不覆盖 + 实例/照片/目录去重 + 四线拆�
     await w2.stop();
 
     // 关闭二期时隐藏 life_journey_unpack，核心 15/18/21 不退让
-    const closed = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
+    const closed = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false }, dataDir: dir, botName: '大肥鱼' });
     assert.equal(closed.tools().some((t) => t.name === 'life_journey_unpack'), false);
     assert.equal(closed.tools().length, 15);
     const closedAll = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, hubUrl: 'https://hub.example.test', allowModelManageMedia: true },
       dataDir: dir, botName: '大肥鱼',
     });
     assert.equal(closedAll.tools().length, 21);

@@ -442,7 +442,7 @@ test('5. 运行时融合、双账户 ownCash 锁定、零坏档降级与 +0 Toke
     // 启用工坊包前后的精确 Token 对比（同一实例、同一条街、同一时刻，严格验纯增量 = 0）
     let curTime = new Date('2026-12-06T11:00:00+08:00');
     const w = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', workshopCatalogUrl: '', allowModelManageMedia: true },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, weatherMode: 'builtin', workshopCatalogUrl: '', allowModelManageMedia: true },
       dataDir: dirMod,
       botName: '大肥鱼',
       now: () => curTime,

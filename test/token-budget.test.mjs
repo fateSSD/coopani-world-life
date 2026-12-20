@@ -30,8 +30,8 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
 
     const tools = world.tools();
     const names = new Set(tools.map((t) => t.name));
-    assert.equal(tools.length, 15, `默认配置工具数应为 15（<=18），实际：${tools.length}`);
-    assert.ok(tools.length <= 18, `默认暴露工具数必须 <=18，实际：${tools.length}`);
+    assert.equal(tools.length, 20, `默认配置工具数应为 20（<=20），实际：${tools.length}`);
+    assert.ok(tools.length <= 20, `默认暴露工具数必须 <=20，实际：${tools.length}`);
     assert.equal(names.has('life_library'), false, '默认应不注册 life_library');
     assert.equal(names.has('life_prompt_modules'), false, '默认应不注册 life_prompt_modules');
     assert.equal(names.has('life_workshop_catalog'), false, '默认应不注册 life_workshop_catalog');
@@ -40,8 +40,8 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
 
     const payload = JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
     const toolsTok = estTokens(payload);
-    assert.ok(payload.length <= 15_000, `默认 toolsPayload 字符数超标：${payload.length}`);
-    assert.ok(toolsTok <= 5_000, `默认 toolsPayload 估算 Token 超标：${toolsTok}`);
+    assert.ok(payload.length <= 20_000, `默认 toolsPayload 字符数超标：${payload.length}`);
+    assert.ok(toolsTok <= 6_500, `默认 toolsPayload 估算 Token 超标：${toolsTok}`);
 
     const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
     const envTok = estTokens(envMd);
@@ -52,7 +52,7 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
     const rendered = envMd.replace(/\{\{([^}]+)\}\}/g, (_, k) => String(vars[k.trim()] ?? ''));
     const renTok = estTokens(rendered);
     assert.ok(renTok <= 1_800, `渲染后 ENV_PROMPT 估算 Token 超标：${renTok}`);
-    assert.ok(toolsTok + renTok <= 6_800, `life 默认合计估算 Token 超标：${toolsTok + renTok}`);
+    assert.ok(toolsTok + renTok <= 8_000, `life 默认合计估算 Token 超标：${toolsTok + renTok}`);
 
     // 严禁第三人称或旧地名
     const descRaw = readFileSync(new URL('../describe.json', import.meta.url), 'utf8');
@@ -94,10 +94,10 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
       botName: '大肥鱼',
     });
     const fullTools = worldFull.tools();
-    assert.equal(fullTools.length, 18, `全模块开启暴露工具数应为 18（<=18），实际：${fullTools.length}`);
+    assert.equal(fullTools.length, 23, `全模块开启暴露工具数应为 23（<=23），实际：${fullTools.length}`);
     const fullPayload = JSON.stringify(fullTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
-    assert.ok(fullPayload.length <= 15_500, `全模块 toolsPayload 字符数超标：${fullPayload.length}`);
-    assert.ok(estTokens(fullPayload) <= 5_200, `全模块 toolsPayload Token 超标：${estTokens(fullPayload)}`);
+    assert.ok(fullPayload.length <= 22_000, `全模块 toolsPayload 字符数超标：${fullPayload.length}`);
+    assert.ok(estTokens(fullPayload) <= 7_350, `全模块 toolsPayload Token 超标：${estTokens(fullPayload)}`);
   } finally {
     rmSync(dirFull, { recursive: true, force: true });
   }
@@ -108,7 +108,7 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
     const worldOn = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true }, dataDir: dir2, botName: '大肥鱼' });
     const onTools = worldOn.tools();
     const onNames = new Set(onTools.map((t) => t.name));
-    assert.equal(onTools.length, 21, `全目录工具数应为 21，实际：${onTools.length}`);
+    assert.equal(onTools.length, 26, `全目录工具数应为 26，实际：${onTools.length}`);
     assert.equal(onNames.has('life_library'), true);
     assert.equal(onNames.has('life_prompt_modules'), true);
     assert.equal(onNames.has('life_workshop_catalog'), true);

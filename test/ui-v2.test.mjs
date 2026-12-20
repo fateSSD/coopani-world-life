@@ -107,7 +107,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
     try {
       const now = new Date('2026-12-01T15:30:00+08:00');
       const world = new LifeWorld({
-        cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin' },
+        cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, weatherMode: 'builtin' },
         dataDir: tmp,
         botName: 'Chloe',
         now: () => now,

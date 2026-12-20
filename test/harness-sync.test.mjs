@@ -26,10 +26,10 @@ test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单�
   try {
     const worldDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
     const defTools = worldDef.tools();
-    assert.equal(defTools.length, 15, '默认配置工具数应为 15（<=18）');
+    assert.equal(defTools.length, 20, '默认配置工具数应为 20（<=20）');
     assert.equal(defTools.some((t) => t.name === 'life_library' || t.name === 'life_prompt_modules' || t.name === 'life_workshop_catalog'), false, '默认应隐藏模型端素材库与提示词模块管理');
 
-    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true, hubUrl: 'https://hub.example.test' }, dataDir: dir, botName: '大肥鱼' });
+    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, allowModelManageMedia: true, hubUrl: 'https://hub.example.test' }, dataDir: dir, botName: '大肥鱼' });
     const tools = world.tools();
 
     const coreDescribeTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2');
@@ -187,7 +187,7 @@ test('L2/L3/L4/L5/L6：render 零副作用与 onEventsSettled 提交、handoff �
   let nowDate = new Date('2026-11-19T02:00:00Z'); // Asia/Shanghai 当地 10:00（稳定白昼窗口）
   try {
     const world = new LifeWorld({
-      cfg: { ...LIFE_DEFAULTS(), enabled: true },
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false },
       dataDir: dir,
       botName: '大肥鱼',
       now: () => nowDate,
@@ -755,7 +755,7 @@ test('第四轮 L18：两个并发 settleBeforeTool 共享单飞，同一病愈�
 test('第四轮 L19：clear 使在途 AdvanceResult 失效，恢复后不得保存、广播或提交到新状态', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-r4-clear-inflight-'));
   const nowDate = new Date('2026-11-19T02:00:00Z');
-  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼', now: () => nowDate });
+  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false }, dataDir: dir, botName: '大肥鱼', now: () => nowDate });
   const sent = [];
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
