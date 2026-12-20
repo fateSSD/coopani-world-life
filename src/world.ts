@@ -58,7 +58,7 @@ import {
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
   beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, calcProfit20SellUnitPrice, solarTermOf,
   inferIngredientId, consumeCookedDish, cookedDishCount,
-  applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, ranchPenView,
+  applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, ranchPenView, isAutoHarvestFishPen,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
   applyNeighborErrandCompleted, refundExpiredErrand, applyHireHelper, applyUnhireHelper,
   findRecipe, findExactRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, buildCareerOverview,
@@ -91,7 +91,7 @@ import {
   refundPendingStallPostReservation,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
-  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
+  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import {
   AD_DURATION_HOURS,
@@ -1535,6 +1535,7 @@ export class LifeWorld implements World {
     catalogId?: string;
     workOutputId?: string;
     pantryIds?: string[];
+    specIds?: string[];
     lockedFromInventory: boolean;
   } | { ok: false; reason: string } {
     type InvCand = {
@@ -1762,6 +1763,7 @@ export class LifeWorld implements World {
       ok: true, item: head.canonical, source: head.source, category: head.category,
       catalogId: head.catalogId, lockedFromInventory: true,
       ...(head.source === 'pantry' ? { pantryIds: [...new Set(group.map((c) => c.instanceId))] } : {}),
+      ...(head.source === 'spec' ? { specIds: [...new Set(group.map((c) => c.instanceId))] } : {}),
     };
   }
 
@@ -2547,6 +2549,155 @@ export class LifeWorld implements World {
     this.state.stallRecords.splice(0, this.state.stallRecords.length, ...snap.stallRecords);
     this.state.pendingStallPosts = this.state.pendingStallPosts ?? [];
     this.state.pendingStallPosts.splice(0, this.state.pendingStallPosts.length, ...snap.pendingStallPosts);
+  }
+
+  /**
+   * 摆摊四池原子扣减（Hub 与非 Hub 共用）。调用方必须先在扣减前拍 reserve 快照；
+   * 任一池「实扣 !== 计划」立即返回 ok:false，由调用方原样回滚并中止挂单，绝不静默 0 扣。
+   */
+  private consumeStallReserve(
+    plan: StallPlanResult,
+    ctx: {
+      item: string;
+      matchPrice: number;
+      workOutputId: string;
+      lockedSpecIds?: readonly string[];
+      pantryOpts: (p: StallPlanResult) => Parameters<typeof consumePantry>[2];
+      stallPantryQuality?: string;
+      workbenches: readonly WorkbenchRecipeDef[];
+    },
+  ): {
+    ok: boolean;
+    reason: string;
+    consumedSources: string[];
+    returnItems: StallReturnItem[];
+    pantryUnitCostSum: number;
+    cashOutlaySum: number;
+  } {
+    const consumedSources: string[] = [];
+    const returnItems: StallReturnItem[] = [];
+    let pantryUnitCostSum = 0;
+    let cashOutlaySum = 0;
+    const fail = (reason: string) => ({
+      ok: false, reason, consumedSources, returnItems, pantryUnitCostSum, cashOutlaySum,
+    });
+
+    if (plan.cookedUsed > 0) {
+      this.state.cookedDishes = this.state.cookedDishes ?? [];
+      const usedCooked = consumeCookedDish(this.state.cookedDishes, plan.cookedUsed, ctx.item, { resellableOnly: true, strictMatch: true });
+      if (usedCooked.consumed !== plan.cookedUsed) return fail('成品菜库存不足，本次已中止挂摊且零扣货。');
+      consumedSources.push(...usedCooked.sources);
+      returnItems.push(...usedCooked.items);
+      pantryUnitCostSum += usedCooked.totalUnitCost;
+      cashOutlaySum += usedCooked.totalUnitCost;
+    }
+
+    let remW = plan.workOutputUsed;
+    if (remW > 0 && this.state.workOutputs?.length) {
+      const orderedWorkOutputs = [...this.state.workOutputs].sort((a, b) => {
+        if (ctx.workOutputId) {
+          const aId = a.id === ctx.workOutputId ? 1 : 0;
+          const bId = b.id === ctx.workOutputId ? 1 : 0;
+          if (aId !== bId) return bId - aId;
+        }
+        const aAvail = !a.lockedInCabinet && !a.nonResellable;
+        const bAvail = !b.lockedInCabinet && !b.nonResellable;
+        if (aAvail !== bAvail) return aAvail ? -1 : 1;
+        const aMatch = a.value === ctx.matchPrice ? 1 : 0;
+        const bMatch = b.value === ctx.matchPrice ? 1 : 0;
+        if (aMatch !== bMatch) return bMatch - aMatch;
+        return Math.abs(a.value - ctx.matchPrice) - Math.abs(b.value - ctx.matchPrice);
+      });
+      for (const wo of orderedWorkOutputs) {
+        if (remW <= 0) break;
+        // 锁定批次按实例 ID 直扣，不再重复比对已被规范化的 wo.name（更名/别名会静默 0 扣）。
+        if (ctx.workOutputId) {
+          if (wo.id !== ctx.workOutputId) continue;
+        } else if (!(wo.name === ctx.item || wo.name.includes(ctx.item) || ctx.item.includes(wo.name))) {
+          continue;
+        }
+        if ((wo.count ?? 0) > 0 && !wo.lockedInCabinet && !wo.nonResellable) {
+          const take = Math.min(remW, wo.count);
+          wo.count -= take;
+          remW -= take;
+          pantryUnitCostSum += take * Math.max(1, wo.value);
+          const woRecipe = findExactWorkbenchRecipe(wo.jobId, ctx.workbenches)
+            ?? findWorkbenchRecipe(wo.name, ctx.workbenches);
+          cashOutlaySum += take * Math.max(0, woRecipe?.materialCost ?? 0);
+          consumedSources.push(`工坊【${wo.qualityLabel}】「${wo.name}」×${take}`);
+          returnItems.push({
+            kind: 'work',
+            name: wo.name,
+            qty: take,
+            jobId: wo.jobId,
+            jobName: wo.jobName,
+            domain: wo.domain,
+            value: wo.value,
+            quality: wo.quality,
+            qualityLabel: wo.qualityLabel,
+          });
+        }
+      }
+      this.state.workOutputs = this.state.workOutputs.filter((w) => w.count > 0 || w.lockedInCabinet);
+    }
+    if (remW !== 0) return fail('工坊作品仓锁定批次的库存不足，本次已中止挂摊且零扣货。');
+
+    let remS = plan.specialtyUsed;
+    if (remS > 0 && this.state.specialties?.length) {
+      const specIds = ctx.lockedSpecIds;
+      for (const sp of this.state.specialties) {
+        if (remS <= 0) break;
+        // 锁定实例按 ID 直扣，规范名改写后不再靠 sp.name 子串匹配。
+        const idHit = specIds?.length
+          ? specIds.includes(sp.id)
+          : (sp.name === ctx.item || sp.name.includes(ctx.item) || ctx.item.includes(sp.name));
+        if (!idHit) continue;
+        if (sp.charges > 0 && !sp.nonResellable) {
+          const take = Math.min(remS, sp.charges);
+          sp.charges -= take;
+          remS -= take;
+          const spCatalog = sp.catalogId || resolveCatalogId(sp) || sp.id;
+          const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === spCatalog || x.id === sp.id);
+          const specCost = take * Math.max(1, sDef?.price ?? ctx.matchPrice);
+          pantryUnitCostSum += specCost;
+          cashOutlaySum += specCost;
+          consumedSources.push(`特产「${sp.name}」×${take}`);
+          returnItems.push({
+            kind: 'spec',
+            name: sp.name,
+            qty: take,
+            specId: sp.id,
+            instanceId: sp.id,
+            catalogId: spCatalog,
+            city: sp.city,
+            category: sp.category,
+            ...(sp.nonResellable ? { nonResellable: true } : {}),
+            ...(sp.tripId ? { tripId: sp.tripId } : {}),
+            ...(sp.giftedPhotoId ? { giftedPhotoId: sp.giftedPhotoId } : {}),
+            ...(sp.stallCategory ? { stallCategory: sp.stallCategory } : {}),
+          });
+        }
+      }
+      this.state.specialties = this.state.specialties.filter((s) => s.charges > 0);
+    }
+    if (remS !== 0) return fail('随身特产锁定实例的库存不足，本次已中止挂摊且零扣货。');
+
+    if (plan.pantryUsed > 0) {
+      const used = consumePantry(this.state.pantry, plan.pantryUsed, {
+        ...ctx.pantryOpts(plan),
+        ...(ctx.stallPantryQuality !== undefined ? { exactQuality: ctx.stallPantryQuality } : {}),
+      });
+      if (used.consumed !== plan.pantryUsed) return fail('储物篮中锁定品质的库存不足，本次已中止挂摊且零扣料。');
+      consumedSources.push(...used.sources);
+      returnItems.push(...used.items);
+      pantryUnitCostSum += used.totalUnitCost;
+      cashOutlaySum += used.totalUnitCost;
+    }
+
+    const cashDeb = debitWallet(this.state, { amount: plan.cashCost, scope: 'own_only' });
+    if (plan.cashCost > 0 && !cashDeb.ok) return fail('摆摊备料需自有资金，但账户余额刚才已被占用，本次未扣款。');
+
+    return { ok: true, reason: '', consumedSources, returnItems, pantryUnitCostSum, cashOutlaySum };
   }
 
   /** 把一条已预留的挂摊单按确认回执转正：落 stallRecords、扣精力、清 pending（绝不退货）。 */
@@ -5086,6 +5237,28 @@ export class LifeWorld implements World {
         trigger: 'flush',
       });
     }
+    /*
+     * 自然醒（睡饱/提前醒）零事件发出，宿主冻结的 system prefix 仍留着旧的「睡眠中」快照。
+     * 复用 life.handoff 挂一条 piggyback 实时清醒覆盖：绝不主动唤醒模型（零报站/零额外 token），
+     * 只在下次对话随上下文送达；render 时再实时复核，若已重新入睡或档案已清理则作废。
+     * 旧宿主（无两参 pushDeferred）不回落 pushEvent，避免报站刷屏。
+     */
+    if (r.woke && (r.woke.reason === 'enough' || r.woke.reason === 'short')) {
+      const host = this.host;
+      if (host && typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0) {
+        host.pushDeferred({
+          type: 'life.handoff',
+          senderKey: 'life:natural-wake',
+          tags: ['snapshot'],
+          render: () => {
+            if (this.stateCleared || isAsleep(this.state, this.now())) return null;
+            return { text: this.useSleepPrefix()
+              ? '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的「睡眠中」快照已过期，请直接正常回话，不要再加睡眠状态前缀。'
+              : '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的睡眠快照已过期。' };
+          },
+        }, { trigger: 'piggyback' });
+      }
+    }
     await this.flushPendingNotices(generation);
     if (generation !== this.stateGeneration) return;
     const today = localDateKey(now);
@@ -5150,7 +5323,7 @@ export class LifeWorld implements World {
       delete this.state.nagged['farm:ranch-collect'];
     }
     const stillHarvestable = this.state.farm.plots.some((p) => farmPlotView(p, now).ready)
-      || this.state.ranch.pens.some((p) => p.group === 'fish' && ranchPenView(p, now).mature);
+      || this.state.ranch.pens.some((p) => isAutoHarvestFishPen(p, now));
     if (!stillHarvestable) {
       delete this.state.nagged['farm:harvest'];
     }
@@ -5160,7 +5333,7 @@ export class LifeWorld implements World {
   private buildDayFarmSummary(now: Date): string {
     const collectN = this.state.ranch.pens.filter((p) => ranchPenView(p, now).collectableQty > 0).length;
     const harvestN = this.state.farm.plots.filter((p) => farmPlotView(p, now).ready).length
-      + this.state.ranch.pens.filter((p) => p.group === 'fish' && ranchPenView(p, now).mature).length;
+      + this.state.ranch.pens.filter((p) => isAutoHarvestFishPen(p, now)).length;
     const unwateredN = this.state.farm.plots.filter((p) => {
       const v = farmPlotView(p, now);
       return !v.ready && !v.wateredToday;
@@ -5209,9 +5382,8 @@ export class LifeWorld implements World {
       .map((plot) => farmPlotView(plot, now))
       .filter((v) => v.ready);
     const readyFish = this.state.ranch.pens
-      .filter((pen) => pen.group === 'fish')
-      .map((pen) => ({ pen, view: ranchPenView(pen, now) }))
-      .filter(({ view }) => view.mature);
+      .filter((pen) => isAutoHarvestFishPen(pen, now))
+      .map((pen) => ({ pen, view: ranchPenView(pen, now) }));
     if (
       (readyPlots.length > 0 || readyFish.length > 0)
       && !this.hasAttempt('farm', 'farm:harvest')
@@ -15544,6 +15716,7 @@ export class LifeWorld implements World {
         if (!identity.ok) return { text: identity.reason };
         if (identity.lockedFromInventory) item = identity.item;
         const lockedPantryIds = identity.source === 'pantry' ? identity.pantryIds : undefined;
+        const lockedSpecIds = identity.source === 'spec' ? identity.specIds : undefined;
         const preferWorkOutputId = identity.workOutputId ?? (identity.lockedFromInventory ? '' : rawWorkOutputId);
         const matchedCanonical = this.resolveStallCanonical(item, mergedStall.dishes, mergedStall.workbenches);
         const matchedWb = matchedCanonical.wb;
@@ -15560,6 +15733,22 @@ export class LifeWorld implements World {
               );
               return d ? (findExactRecipe(d.recipeId, mergedStall.dishes) ?? findRecipe(d.recipeId, mergedStall.dishes)) : null;
             })());
+        const mergedSpecs = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog());
+        const hasBagSpec = (this.state.specialties ?? []).some(
+          (sp) => sp.charges > 0 && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name)),
+        );
+        const matchedSpecDef = identity.source === 'spec'
+          ? (mergedSpecs.find((sp) => (identity.catalogId && sp.id === identity.catalogId) || sp.name === item) ?? null)
+          : hasBagSpec
+            ? (mergedSpecs.find((sp) => sp.name === item || sp.name.includes(item) || item.includes(sp.name)) ?? null)
+            : null;
+        const postUrl = this.activeHubUrl();
+        const postAuth = isHub ? await this.ensureHubReady(generation) : null;
+        if (generation !== this.stateGeneration || postUrl !== this.activeHubUrl()) return cleared();
+        if (isHub && !postAuth) return { text: this.hubAuthError || 'Hub 身份认证未就绪。' };
+        const currency = postAuth ? await this.checkMarket(postUrl, postAuth.token, generation) : 'legacy';
+        if (generation !== this.stateGeneration || postUrl !== this.activeHubUrl()) return cleared();
+        // 作品仓批次必须在 await 之后重新解析：跨 await 的旧引用会过期，扣货阶段据此锁错批次。
         const matchedWorkOut = (this.state.workOutputs ?? [])
           .filter((o) => {
             const oName = String(o?.name ?? '');
@@ -15582,21 +15771,6 @@ export class LifeWorld implements World {
             }
             return 0;
           })[0];
-        const mergedSpecs = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog());
-        const hasBagSpec = (this.state.specialties ?? []).some(
-          (sp) => sp.charges > 0 && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name)),
-        );
-        const matchedSpecDef = identity.source === 'spec'
-          ? (mergedSpecs.find((sp) => (identity.catalogId && sp.id === identity.catalogId) || sp.name === item) ?? null)
-          : hasBagSpec
-            ? (mergedSpecs.find((sp) => sp.name === item || sp.name.includes(item) || item.includes(sp.name)) ?? null)
-            : null;
-        const postUrl = this.activeHubUrl();
-        const postAuth = isHub ? await this.ensureHubReady(generation) : null;
-        if (generation !== this.stateGeneration || postUrl !== this.activeHubUrl()) return cleared();
-        if (isHub && !postAuth) return { text: this.hubAuthError || 'Hub 身份认证未就绪。' };
-        const currency = postAuth ? await this.checkMarket(postUrl, postAuth.token, generation) : 'legacy';
-        if (generation !== this.stateGeneration || postUrl !== this.activeHubUrl()) return cleared();
         if (!currency || (isHub && currency !== this.marketCurrency)) return { text: '总服暂时无法确认结算币种，暂缓挂摊，未扣库存。' };
         if (args?._currency && args._currency !== currency) return { text: '结算币种已变化，请刷新摊位后重新定价。' };
         // 鲸联券真库存：已知农牧单品若没有解析到任何当前库存批次（别名/品种错配）必须零扣零 POST；
@@ -15717,96 +15891,8 @@ export class LifeWorld implements World {
             stallRecords: structuredClone(this.state.stallRecords),
             pendingStallPosts: structuredClone(this.state.pendingStallPosts ?? []),
           };
-          const consumedSources: string[] = [];
-          const returnItems: StallReturnItem[] = [];
-          let pantryUnitCostSum = 0;
-          let cashOutlaySum = 0;
-          if (plan.cookedUsed > 0) {
-            this.state.cookedDishes = this.state.cookedDishes ?? [];
-            const usedCooked = consumeCookedDish(this.state.cookedDishes, plan.cookedUsed, item, { resellableOnly: true });
-            consumedSources.push(...usedCooked.sources);
-            returnItems.push(...usedCooked.items);
-            pantryUnitCostSum += usedCooked.totalUnitCost;
-            cashOutlaySum += usedCooked.totalUnitCost;
-          }
-          if (plan.workOutputUsed > 0 && this.state.workOutputs?.length) {
-            let remW = plan.workOutputUsed;
-            const orderedWorkOutputs = [...this.state.workOutputs].sort((a, b) => {
-              if (preferWorkOutputId) {
-                const aId = a.id === preferWorkOutputId ? 1 : 0;
-                const bId = b.id === preferWorkOutputId ? 1 : 0;
-                if (aId !== bId) return bId - aId;
-              }
-              const aAvail = !a.lockedInCabinet && !a.nonResellable;
-              const bAvail = !b.lockedInCabinet && !b.nonResellable;
-              if (aAvail !== bAvail) return aAvail ? -1 : 1;
-              const aMatch = a.value === price ? 1 : 0;
-              const bMatch = b.value === price ? 1 : 0;
-              if (aMatch !== bMatch) return bMatch - aMatch;
-              return Math.abs(a.value - price) - Math.abs(b.value - price);
-            });
-            for (const wo of orderedWorkOutputs) {
-              if (remW <= 0) break;
-              if (isHub && wo.id !== matchedWorkOut?.id) continue;
-              if (preferWorkOutputId && wo.id !== preferWorkOutputId) continue;
-              if ((wo.count ?? 0) > 0 && !wo.lockedInCabinet && !wo.nonResellable && (wo.name === item || wo.name.includes(item) || item.includes(wo.name))) {
-                const take = Math.min(remW, wo.count);
-                wo.count -= take;
-                remW -= take;
-                pantryUnitCostSum += take * Math.max(1, wo.value);
-                const woRecipe = findExactWorkbenchRecipe(wo.jobId, mergedStall.workbenches)
-                  ?? findWorkbenchRecipe(wo.name, mergedStall.workbenches);
-                cashOutlaySum += take * Math.max(0, woRecipe?.materialCost ?? 0);
-                consumedSources.push(`工坊【${wo.qualityLabel}】「${wo.name}」×${take}`);
-                returnItems.push({
-                  kind: 'work',
-                  name: wo.name,
-                  qty: take,
-                  jobId: wo.jobId,
-                  jobName: wo.jobName,
-                  domain: wo.domain,
-                  value: wo.value,
-                  quality: wo.quality,
-                  qualityLabel: wo.qualityLabel,
-                });
-              }
-            }
-            this.state.workOutputs = this.state.workOutputs.filter((w) => w.count > 0 || w.lockedInCabinet);
-          }
-          if (plan.specialtyUsed > 0 && this.state.specialties?.length) {
-            let remS = plan.specialtyUsed;
-            for (const sp of this.state.specialties) {
-              if (remS <= 0) break;
-              if (sp.charges > 0 && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name))) {
-                const take = Math.min(remS, sp.charges);
-                sp.charges -= take;
-                remS -= take;
-                const spCatalog = sp.catalogId || resolveCatalogId(sp) || sp.id;
-                const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === spCatalog || x.id === sp.id);
-                const specCost = take * Math.max(1, sDef?.price ?? price);
-                pantryUnitCostSum += specCost;
-                cashOutlaySum += specCost;
-                consumedSources.push(`特产「${sp.name}」×${take}`);
-                returnItems.push({
-                  kind: 'spec',
-                  name: sp.name,
-                  qty: take,
-                  specId: sp.id,
-                  instanceId: sp.id,
-                  catalogId: spCatalog,
-                  city: sp.city,
-                  category: sp.category,
-                  ...(sp.nonResellable ? { nonResellable: true } : {}),
-                  ...(sp.tripId ? { tripId: sp.tripId } : {}),
-                  ...(sp.giftedPhotoId ? { giftedPhotoId: sp.giftedPhotoId } : {}),
-                  ...(sp.stallCategory ? { stallCategory: sp.stallCategory } : {}),
-                });
-              }
-            }
-            this.state.specialties = this.state.specialties.filter((s) => s.charges > 0);
-          }
+          // 挂单前沿用挂单前锁定的品质，禁止跨 await 重新计算造成批次漂移
           if (plan.pantryUsed > 0) {
-            // 挂单后沿用挂单前锁定的品质，禁止跨 await 重新计算造成批次漂移
             const lockedOpts = stallPantryOpts(plan);
             const lockedAvail = pantryCount(this.state.pantry, {
               homeOnly: lockedOpts.homeOnly,
@@ -15820,24 +15906,21 @@ export class LifeWorld implements World {
               this.restoreStallReserveSnapshot(snap);
               return { text: '储物篮中锁定品质的库存不足，本次已中止挂摊且零扣料。' };
             }
-            const used = consumePantry(this.state.pantry, plan.pantryUsed, {
-              ...lockedOpts,
-              exactQuality: stallPantryQuality,
-            });
-            if (used.consumed !== plan.pantryUsed) {
-              this.restoreStallReserveSnapshot(snap);
-              return { text: '储物篮中锁定品质的库存不足，本次已中止挂摊且零扣料。' };
-            }
-            consumedSources.push(...used.sources);
-            returnItems.push(...used.items);
-            pantryUnitCostSum += used.totalUnitCost;
-            cashOutlaySum += used.totalUnitCost;
           }
-          const cashDeb = debitWallet(this.state, { amount: plan.cashCost, scope: 'own_only' });
-          if (plan.cashCost > 0 && !cashDeb.ok) {
+          const reserved = this.consumeStallReserve(plan, {
+            item,
+            matchPrice: price,
+            workOutputId: preferWorkOutputId || matchedWorkOut?.id || '',
+            lockedSpecIds,
+            pantryOpts: stallPantryOpts,
+            stallPantryQuality,
+            workbenches: mergedStall.workbenches,
+          });
+          if (!reserved.ok) {
             this.restoreStallReserveSnapshot(snap);
-            return { text: `摆摊备料需自有资金 ${plan.cashCost} 元，但账户余额刚才已被占用，本次未扣款。` };
+            return { text: reserved.reason };
           }
+          const { consumedSources, returnItems, pantryUnitCostSum, cashOutlaySum } = reserved;
           const totalEconomicCost = plan.cashCost + pantryUnitCostSum;
           const cashCostTotal = plan.cashCost + cashOutlaySum;
           const cashUnitCost = cashCostTotal > 0 ? Math.round((cashCostTotal / Math.max(1, stock)) * 100) / 100 : 0;
@@ -16114,107 +16197,33 @@ export class LifeWorld implements World {
          * 这一摊货是从哪儿取走的（2026-12-11）：下架时按它原样退回仓里。
          * 不记的话，未卖出的那几份撤摊就凭空蒸发 —— 而摆摊那一刻原料/成品是真扣了的。
          */
-        const returnItems: StallReturnItem[] = [];
-        if (plan.cookedUsed > 0) {
-          this.state.cookedDishes = this.state.cookedDishes ?? [];
-          // 摆摊/小店出货只许动可售堆：串门赠品 nonResellable 绝不上架。
-          const usedCooked = consumeCookedDish(this.state.cookedDishes, plan.cookedUsed, item, { resellableOnly: true });
-          consumedSources.push(...usedCooked.sources);
-          returnItems.push(...usedCooked.items);
-          pantryUnitCostSum += usedCooked.totalUnitCost;
-          cashOutlaySum += usedCooked.totalUnitCost;
+        const snap = {
+          pantry: structuredClone(this.state.pantry),
+          cookedDishes: structuredClone(this.state.cookedDishes ?? []),
+          workOutputs: structuredClone(this.state.workOutputs ?? []),
+          specialties: structuredClone(this.state.specialties ?? []),
+          money: structuredClone(this.state.money),
+          stallRecords: structuredClone(this.state.stallRecords),
+          pendingStallPosts: structuredClone(this.state.pendingStallPosts ?? []),
+        };
+        const reserved = this.consumeStallReserve(plan, {
+          item,
+          matchPrice: postedPrice,
+          workOutputId: preferWorkOutputId || '',
+          lockedSpecIds,
+          pantryOpts: stallPantryOpts,
+          stallPantryQuality,
+          workbenches: mergedStall.workbenches,
+        });
+        if (!reserved.ok) {
+          this.restoreStallReserveSnapshot(snap);
+          if (postedId) await cancelTownStall(this.cfg.townUrl, { uid: readMeetUid(this.opts.dataDir), id: postedId });
+          return { text: reserved.reason };
         }
-        if (plan.workOutputUsed > 0 && this.state.workOutputs?.length) {
-          let remW = plan.workOutputUsed;
-          const orderedWorkOutputs = [...this.state.workOutputs].sort((a, b) => {
-            if (preferWorkOutputId) {
-              const aId = a.id === preferWorkOutputId ? 1 : 0;
-              const bId = b.id === preferWorkOutputId ? 1 : 0;
-              if (aId !== bId) return bId - aId;
-            }
-            const aAvail = !a.lockedInCabinet && !a.nonResellable;
-            const bAvail = !b.lockedInCabinet && !b.nonResellable;
-            if (aAvail !== bAvail) return aAvail ? -1 : 1;
-            const aMatch = a.value === postedPrice ? 1 : 0;
-            const bMatch = b.value === postedPrice ? 1 : 0;
-            if (aMatch !== bMatch) return bMatch - aMatch;
-            return Math.abs(a.value - postedPrice) - Math.abs(b.value - postedPrice);
-          });
-          for (const wo of orderedWorkOutputs) {
-            if (remW <= 0) break;
-            if (isHub && wo.id !== matchedWorkOut?.id) continue;
-            if (preferWorkOutputId && wo.id !== preferWorkOutputId) continue;
-            if ((wo.count ?? 0) > 0 && !wo.lockedInCabinet && !wo.nonResellable && (wo.name === item || wo.name.includes(item) || item.includes(wo.name))) {
-              const take = Math.min(remW, wo.count);
-              wo.count -= take;
-              remW -= take;
-              pantryUnitCostSum += take * Math.max(1, wo.value);
-              const woRecipe = findExactWorkbenchRecipe(wo.jobId, mergedStall.workbenches)
-                ?? findWorkbenchRecipe(wo.name, mergedStall.workbenches);
-              cashOutlaySum += take * Math.max(0, woRecipe?.materialCost ?? 0);
-              consumedSources.push(`工坊【${wo.qualityLabel}】「${wo.name}」×${take}`);
-              returnItems.push({
-                kind: 'work',
-                name: wo.name,
-                qty: take,
-                jobId: wo.jobId,
-                jobName: wo.jobName,
-                domain: wo.domain,
-                value: wo.value,
-                quality: wo.quality,
-                qualityLabel: wo.qualityLabel,
-              });
-            }
-          }
-          this.state.workOutputs = this.state.workOutputs.filter((w) => w.count > 0 || w.lockedInCabinet);
-        }
-        if (plan.specialtyUsed > 0 && this.state.specialties?.length) {
-          let remS = plan.specialtyUsed;
-          for (const sp of this.state.specialties) {
-            if (remS <= 0) break;
-            if (sp.charges > 0 && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name))) {
-              const take = Math.min(remS, sp.charges);
-              sp.charges -= take;
-              remS -= take;
-              const spCatalog = sp.catalogId || resolveCatalogId(sp) || sp.id;
-              const sDef = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog()).find((x) => x.id === spCatalog || x.id === sp.id);
-              const specCost = take * Math.max(1, sDef?.price ?? postedPrice);
-              pantryUnitCostSum += specCost;
-              cashOutlaySum += specCost;
-              consumedSources.push(`特产「${sp.name}」×${take}`);
-              returnItems.push({
-                kind: 'spec',
-                name: sp.name,
-                qty: take,
-                specId: sp.id,
-                instanceId: sp.id,
-                catalogId: spCatalog,
-                city: sp.city,
-                category: sp.category,
-                ...(sp.nonResellable ? { nonResellable: true } : {}),
-                ...(sp.tripId ? { tripId: sp.tripId } : {}),
-                ...(sp.giftedPhotoId ? { giftedPhotoId: sp.giftedPhotoId } : {}),
-                ...(sp.stallCategory ? { stallCategory: sp.stallCategory } : {}),
-              });
-            }
-          }
-          this.state.specialties = this.state.specialties.filter((s) => s.charges > 0);
-        }
-        if (plan.pantryUsed > 0) {
-          // 挂单后沿用挂单前锁定的品质，禁止跨 await 重新计算造成批次漂移
-          const used = consumePantry(this.state.pantry, plan.pantryUsed, {
-            ...stallPantryOpts(plan),
-            exactQuality: stallPantryQuality,
-          });
-          consumedSources.push(...used.sources);
-          returnItems.push(...used.items);
-          pantryUnitCostSum += used.totalUnitCost;
-          cashOutlaySum += used.totalUnitCost;
-        }
-        const cashDeb = debitWallet(this.state, { amount: plan.cashCost, scope: 'own_only' });
-        if (plan.cashCost > 0 && !cashDeb.ok) {
-          return { text: `摆摊备料需自有资金 ${plan.cashCost} 元，但账户余额刚才已被占用，本次未扣款。` };
-        }
+        consumedSources = reserved.consumedSources;
+        const returnItems = reserved.returnItems;
+        pantryUnitCostSum = reserved.pantryUnitCostSum;
+        cashOutlaySum = reserved.cashOutlaySum;
         if (args?._batchSkipEnergy !== true) {
           this.state.vitals.energy = Math.max(0, this.state.vitals.energy - plan.energyCost);
         }
@@ -20046,7 +20055,9 @@ export class LifeWorld implements World {
           const unfedCount = rn.pens.filter((p) => !p.fedToday).length;
           const tags: string[] = [];
           if (rn.collectableCount > 0) tags.push(`可收蛋奶${rn.collectableCount}栏`);
-          if (rn.readyHarvestCount > 0) tags.push(`可起塘出栏${rn.readyHarvestCount}栏`);
+          // 只统计真正可自动起塘的鱼塘（排除持续产珠的育珠蚌），与「不传 id 批量处理」对齐。
+          const autoHarvestFish = this.state.ranch.pens.filter((p) => isAutoHarvestFishPen(p, now)).length;
+          if (autoHarvestFish > 0) tags.push(`可起塘出栏${autoHarvestFish}栏`);
           if (unfedCount > 0) tags.push(`待喂食${unfedCount}栏`);
           return `养殖场：鸡${rn.usedSlots.chicken}牛${rn.usedSlots.cow}鱼${rn.usedSlots.fish}${tags.length ? `(${tags.join('/')})` : ''}`;
         })()] : []),
@@ -20085,7 +20096,7 @@ export class LifeWorld implements World {
              * 模型抄的是格式，不是条件句。**关掉就是要它一个字都别露**。
              */
             return this.useSleepPrefix()
-              ? `**【睡眠中 · 约 ${wakeHm} 醒，还剩 ${s.asleep.hoursLeft} 小时】**（你正在睡觉！回复对方时务必在消息最开头加上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉）`
+              ? `**【睡眠中 · 约 ${wakeHm} 醒，还剩 ${s.asleep.hoursLeft} 小时】**（仅在当前未过 ${wakeHm} 且未收到清醒状态更新时在消息最开头加「[💤 睡眠中 · 约 ${wakeHm} 醒] 」前缀；已过醒点或已醒则按清醒自然回话（拿不准可先查 life_status））`
               : `**正在睡觉（约 ${wakeHm} 会醒，还剩 ${s.asleep.hoursLeft} 小时）**（已关闭睡眠前缀：这条只是给你自己看的状态，别写进回复里；暂不起来就直接自然回话，不要加任何前缀或状态标注）`;
           })()
           : (s.activity ? `正在「${s.activity.label}」（还剩 ${s.activity.minutesLeft} 分钟，${Math.round(s.activity.progress * 100)}%）` : ''),

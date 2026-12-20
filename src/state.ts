@@ -109,7 +109,7 @@ import {
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
   ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
-  freshRanch, normRanch, findAnimal, homeRanchSlots, totalRanchSlots, ranchPenView,
+  freshRanch, normRanch, findAnimal, homeRanchSlots, totalRanchSlots, ranchPenView, isAutoHarvestFishPen,
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch,
   calcCycleProductUnitCost, calcHarvestProductUnitCost,
   freshFarmHelper, normFarmHelper, countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes,
@@ -285,7 +285,7 @@ export {
   FEED_CATALOG, findSpecialFeed, applySpecialFeedPen,
   ANIMAL_GROUP_LABEL, HOME_RANCH_SLOTS, RANCH_LEASE_SLOTS, RANCH_SIGNUP_FEE, RANCH_MONTHLY_RENT,
   ANIMALS, HELPER_PLANS, NEIGHBOR_ERRAND_TTL_HOURS,
-  freshRanch, normRanch, findAnimal, homeRanchSlots, totalRanchSlots, ranchPenView,
+  freshRanch, normRanch, findAnimal, homeRanchSlots, totalRanchSlots, ranchPenView, isAutoHarvestFishPen,
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch,
   calcCycleProductUnitCost, calcHarvestProductUnitCost,
   freshFarmHelper, normFarmHelper, countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes,
@@ -4265,8 +4265,7 @@ function needsRanchCare(pen: RanchPen, op: string, now: Date, explicit: boolean,
   if (op === 'collect') return ranchPenView(pen, now).collectableQty > 0;
   if (op === 'special_feed') return Boolean(feed?.groups.includes(pen.group) && (!pen.feed || pen.feed.expiresAtMs <= now.getTime()));
   // 未指定栏位时只自动起塘，不能误收仍在产蛋奶或育珠的动物。
-  return Date.parse(pen.matureAt) <= now.getTime()
-    && (explicit || (pen.group === 'fish' && !findAnimal(pen.animalId)?.cycleHours));
+  return explicit ? Date.parse(pen.matureAt) <= now.getTime() : isAutoHarvestFishPen(pen, now);
 }
 
 /** 只固定本次照顾的目标及城邦加成。钱、物品、精力和经验都在各自的切片到点才变。 */
@@ -9808,7 +9807,7 @@ export function snapshot(
       totalSlots: rTotalSlots,
       usedSlots: rUsedSlots,
       collectableCount: penViews.filter((p) => p.collectableQty > 0).length,
-      readyHarvestCount: penViews.filter((p) => p.mature).length,
+      readyHarvestCount: penViews.filter((p) => p.mature && !p.collectProductName).length,
       pens: penViews,
     },
     farmHelper: state.farmHelper,

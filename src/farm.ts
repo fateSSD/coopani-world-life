@@ -1101,7 +1101,7 @@ export function consumeCookedDish(
   dishes: CookedDishItem[],
   qty: number,
   preferNameOrId?: string,
-  opts: { resellableOnly?: boolean } = {},
+  opts: { resellableOnly?: boolean; strictMatch?: boolean } = {},
 ): { consumed: number; sources: string[]; totalUnitCost: number; items: StallReturnItem[] } {
   let need = Math.max(0, Math.round(qty));
   if (need <= 0 || !Array.isArray(dishes) || !dishes.length) {
@@ -1120,7 +1120,7 @@ export function consumeCookedDish(
     return 2;
   };
   const candidates = dishes
-    .filter((d) => d.qty > 0 && (!opts.resellableOnly || !d.nonResellable))
+    .filter((d) => d.qty > 0 && (!opts.resellableOnly || !d.nonResellable) && (!opts.strictMatch || !rawQ || score(d) < 2))
     .sort((a, b) => score(a) - score(b) || qualRank(b.quality) - qualRank(a.quality));
 
   let consumed = 0;
@@ -2671,7 +2671,8 @@ export function evaluateStallPlan(
   let breakdown = '';
 
   const targetWoId = String(opts.workOutputId || '').trim();
-  const invCounts = usePantry ? countMatchingFinishedGoods(state, opts.item, targetWoId) : { workOutAvail: 0, specAvail: 0 };
+  // use_pantry:false 只跳过储物篮原料，绝不跳过工坊作品仓/成品菜/随身特产这类真实成品库存。
+  const invCounts = countMatchingFinishedGoods(state, opts.item, targetWoId);
   if (invCounts.blockedReason) {
     return fail(invCounts.blockedReason, 0);
   }
@@ -2761,7 +2762,7 @@ export function evaluateStallPlan(
     const hasOven = gear.includes('oven');
     const hasKitchen = homeTier !== 'urban-village';
     const qDish = String(opts.item || '').trim();
-    const matchedCookedAvail = usePantry && qDish
+    const matchedCookedAvail = qDish
       ? (state.cookedDishes ?? []).reduce(
           (sum, d) => (d.qty > 0 && !d.nonResellable && (d.name === qDish || d.name.includes(qDish) || qDish.includes(d.name)) ? sum + d.qty : sum),
           0,

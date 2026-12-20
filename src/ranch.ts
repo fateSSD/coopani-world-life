@@ -719,6 +719,13 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
   };
 }
 
+/** 已满期、且无周期副产（育珠蚌/蛋鸡/奶牛等）的鱼塘才可自动起塘；持续产副产者满期后仍属「续产中」。 */
+export function isAutoHarvestFishPen(pen: RanchPen, now: Date): boolean {
+  return pen.group === 'fish'
+    && (findAnimal(pen.animalId)?.cycleHours ?? 0) === 0
+    && Date.parse(pen.matureAt) <= now.getTime();
+}
+
 export function applyRentRanch(
   state: RanchHostState,
   now: Date,
@@ -1116,13 +1123,7 @@ export function applyHarvestRanch(
   }
 
   // 不传 penId 时，仅自动起塘已成熟且无周期采收的鱼塘（排除持续产珠的 pond_mussel 与禽舍/畜棚）
-  const candidates = target
-    ? [target]
-    : state.ranch.pens.filter((p) => (
-      p.group === 'fish'
-      && (findAnimal(p.animalId)?.cycleHours ?? 0) === 0
-      && Date.parse(p.matureAt) <= now.getTime()
-    ));
+  const candidates = target ? [target] : state.ranch.pens.filter((p) => isAutoHarvestFishPen(p, now));
 
   if (!candidates.length) {
     const earliest = state.ranch.pens
@@ -1394,7 +1395,7 @@ export function countPendingFarmWork(
       collectablePens += 1;
       penNeedsWork = true;
     }
-    if (mode === 'full' && pen.group === 'fish' && (def?.cycleHours ?? 0) === 0 && Date.parse(pen.matureAt) <= nowMs) {
+    if (mode === 'full' && isAutoHarvestFishPen(pen, now)) {
       readyFishPens += 1;
       penNeedsWork = true;
     }
@@ -1623,7 +1624,7 @@ function runHelperTasksForDate(
     const keepPens: RanchPen[] = [];
     for (const pen of state.ranch.pens) {
       const def = findAnimal(pen.animalId);
-      if (pen.group !== 'fish' || (def?.cycleHours ?? 0) > 0 || Date.parse(pen.matureAt) > nowMs) {
+      if (!isAutoHarvestFishPen(pen, dayDate)) {
         keepPens.push(pen);
         continue;
       }
