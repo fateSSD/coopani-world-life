@@ -330,8 +330,9 @@ test('判据1：余额仅够 1 张 Livehouse 门票时并发两次 outing 仅 1 
     assert.equal(musicAfter.drops[0].kind, 'ticket_stub');
     assert.equal(musicAfter.drops[0].taskId, taskId);
     assert.ok(musicAfter.drops[0].name.length > 0);
-    assert.ok(world.state.moodlets.length >= moodletsBefore, '完工情绪胶囊写入');
-    assert.ok(world.state.moodlets.some((m) => m.id === `hobby-${taskId}`), '情绪胶囊按 taskId 写入');
+    assert.equal(world.state.moodlets.length, moodletsBefore + 1, '单次爱好完工只新增 1 条好心情胶囊');
+    assert.equal(world.state.moodlets.some((m) => m.id === `hobby-${taskId}`), true, '情绪胶囊按 taskId 写入');
+    assert.equal(world.state.moodlets.some((m) => m.source === 'hobby_outing' || m.source === 'hobby_shop'), false, '不得与通用活动心情双写重复胶囊');
     const styleAfter = world.state.dlcCompanion.styleProfile;
     assert.ok(styleAfter && styleAfter.sampleCount >= styleCountBefore + 1, '完工应调用单 38 recordStyleBehavior');
     assert.equal(styleAfter.processedEventIds.filter((id) => id === `hobby:act:${taskId}`).length, 1);
@@ -477,6 +478,14 @@ test('判据2：dailyArticleQuota=2 并发 3 次 write_artifact 第 3 次被拦�
 
     const restored = await world.panelInvoke('extensions', 'setCreativeLimits', [{ dailyArticleQuota: 4, dailyImageQuota: 3 }]);
     assert.equal(restored.ok, true);
+    const badTrue = await world.panelInvoke('extensions', 'setCreativeLimits', [{ dailyArticleQuota: true }]);
+    assert.equal(badTrue.ok, false);
+    assert.equal(badTrue.errorCode, 'INVALID_LIMIT');
+    const badArr = await world.panelInvoke('extensions', 'setCreativeLimits', [{ dailyImageQuota: [] }]);
+    assert.equal(badArr.ok, false);
+    assert.equal(badArr.errorCode, 'INVALID_LIMIT');
+    assert.equal(world.cfg.dailyArticleQuota, 4, '非数字强转入参不得改写配额');
+    assert.equal(world.cfg.dailyImageQuota, 3);
     const fourth = await tool.handler({ action: 'write_artifact', hobbyId: 'photography', title: '第四篇', content: '自定义上限 4 篇应允许落盘。' });
     assert.equal(fourth.ok, true, fourth.text);
     assert.equal(world.state.dlcCompanion.creativeQuota.articlesUsed, 3);
@@ -892,6 +901,10 @@ test('判据4：6 动作严格判别联合 Schema 合法/缺必填/错位拒收 
     [{ action: 'comp_submit' }, 'MISSING_FIELD'],
     [{ action: 'comp_submit', track: 'cooking', venueId: 'venue_darkroom' }, 'UNEXPECTED_FIELD'],
     [{ action: 'comp_submit', track: 'cooking', hobbyId: 'garden_cook' }, 'UNEXPECTED_FIELD'],
+    [{ action: 'outing', hobbyId: 'music_art', venueId: null }, 'INVALID_FIELD_TYPE'],
+    [{ action: 'shop', hobbyId: 'photography', venueId: null }, 'INVALID_FIELD_TYPE'],
+    [{ action: 'comp_submit', track: 'cooking', artifactId: null }, 'INVALID_FIELD_TYPE'],
+    [{ action: 'comp_submit', track: 'cooking', workSummary: null }, 'INVALID_FIELD_TYPE'],
   ];
   for (const [sample, code] of invalidSamples) {
     const v = validateHobbyActArgs(sample);
@@ -1006,6 +1019,10 @@ test('判据4：6 动作 handler 逐一合法通过与缺必填/错位拒收，�
       [{ action: 'comp_submit', track: 'cooking', hobbyId: 'garden_cook' }, 'UNEXPECTED_FIELD'],
       [{ action: 'comp_enter', track: 'invalid' }, 'INVALID_TRACK'],
       [{ action: 'practice', hobbyId: ['photography'] }, 'INVALID_FIELD_TYPE'],
+      [{ action: 'outing', hobbyId: outingSlot.hobbyId, venueId: null }, 'INVALID_FIELD_TYPE'],
+      [{ action: 'shop', hobbyId: shopSlot.hobbyId, venueId: null }, 'INVALID_FIELD_TYPE'],
+      [{ action: 'comp_submit', track: 'craft', artifactId: null }, 'INVALID_FIELD_TYPE'],
+      [{ action: 'comp_submit', track: 'craft', workSummary: null }, 'INVALID_FIELD_TYPE'],
     ];
     for (const [args, code] of badCases) {
       const r = await tool.handler(args);
@@ -1195,5 +1212,197 @@ test('判据4：无头 DOM 正式只读卡片、overview_widgets、配额区、�
     globalThis.window = prevWin;
     cleanupDir(dirOn);
     cleanupDir(dirOff);
+  }
+});
+
+test('判据3终修（P1-2）：同周连续完工掉落 100% 命中公告 lootItem（含落盘重载）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hb-loot-'));
+  try {
+    let day = new Date('2026-12-20T00:05:00+08:00');
+    while ((Math.floor(Date.UTC(day.getFullYear(), day.getMonth(), day.getDate()) / DAY_MS) % 7) !== 0) {
+      day = new Date(day.getTime() + DAY_MS);
+    }
+    let nowDate = new Date(day.getTime());
+    const { world } = await startWorld(dir, () => nowDate, { dlcCompanionEnabled: true });
+    const tool = getTool(world, 'life_hobby_act');
+    world.state.money.ownCash = 5000;
+    world.state.money.allowanceCash = 0;
+    world.state.money.cash = 5000;
+    const schedule = getWeeklyVenueSchedule(nowDate.getTime(), world.town.name);
+    const outingSlot = schedule.slots.find((s) => s.kind === 'outing');
+    const shopSlot = schedule.slots.find((s) => s.kind === 'shop');
+    assert.ok(outingSlot && shopSlot, '本周应含 outing 与 shop 场次');
+    const weekKey0 = hobbyWeekKey(day.getTime());
+    for (let i = 0; i < 10; i += 1) {
+      const slot = i % 2 === 0 ? outingSlot : shopSlot;
+      const r = await tool.handler({ action: slot.kind, hobbyId: slot.hobbyId, venueId: slot.venueId });
+      assert.equal(r.ok, true, `cycle ${i}: ${r.text}`);
+      assert.equal(r.hobbyTask.lootItem, slot.lootItem, 'hobbyTask 必须记录公告 lootItem');
+      assert.equal(world.state.activity.props, slot.lootItem);
+      if (i === 0) {
+        const disk = JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+        assert.equal(disk.activity.hobbyTask.lootItem, slot.lootItem, 'lootItem 必须白名单落盘');
+        const loaded = new StateStore(dir).load(nowDate).state;
+        assert.equal(loaded.activity?.hobbyTask?.lootItem, slot.lootItem, '重载/normActivity 必须保留 lootItem');
+      }
+      const taskId = r.taskId;
+      const until = world.state.activity.until;
+      nowDate = new Date(Date.parse(until) + 60_000);
+      assert.equal(hobbyWeekKey(nowDate.getTime()), weekKey0, '10 次完工需保持同一周');
+      await getTool(world, 'life_status').handler({});
+      const rec = ensureHobbyRecords(world.state).find((x) => x.hobbyId === slot.hobbyId);
+      const drop = rec.drops.find((d) => d.id === taskId);
+      assert.ok(drop, `cycle ${i} 缺少掉落`);
+      assert.equal(drop.name, slot.lootItem, `cycle ${i} 实际掉落「${drop.name}」必须等于公告「${slot.lootItem}」`);
+    }
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('判据3终修（P1-3）：离线报名→绑定Hub→断Hub回离线不可重复报名/交稿，单宠每赛道只发 1 次奖', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hb-rebind-'));
+  try {
+    const { cycle, at } = localNoonWithinCycle();
+    let nowDate = new Date(at.getTime());
+    const { world, host } = await startWorld(dir, () => nowDate, { dlcCompanionEnabled: true });
+    const tool = getTool(world, 'life_hobby_act');
+    world.state.money.ownCash = 500;
+    world.state.money.allowanceCash = 0;
+    world.state.money.cash = 500;
+    const e1 = await tool.handler({ action: 'comp_enter', track: 'craft' });
+    assert.equal(e1.ok, true, e1.text);
+    const s1 = await tool.handler({ action: 'comp_submit', track: 'craft', workSummary: '离线手作小摆件，打磨细致。' });
+    assert.equal(s1.ok, true, s1.text);
+    assert.equal(world.state.money.ownCash, 470);
+    const localId = world.state.dlcCompanion.localEntrantId;
+    // 绑定 Hub petId 并触发主体迁移
+    world.hubAuth = {
+      schema: 1, hubUrl: 'https://hub.example.test', petId: 'pet-hub-777', token: 'tok',
+      displayName: '大肥鱼', updatedAt: nowDate.toISOString(),
+    };
+    const pr = await tool.handler({ action: 'practice', hobbyId: 'photography' });
+    assert.equal(pr.ok, true, pr.text);
+    const migrated = world.state.dlcCompanion.competitions.find((e) => e.cycleId === cycle.cycleId && e.track === 'craft');
+    assert.equal(migrated.entrantId, 'pet-hub-777', '绑定后主体迁移到 petId');
+    // 断开 Hub 回离线：同周期同赛道再报/再交稿必须复用既有条目并拒绝
+    world.hubAuth = null;
+    const ownAfterBind = world.state.money.ownCash;
+    const e2 = await tool.handler({ action: 'comp_enter', track: 'craft' });
+    assert.equal(e2.ok, false);
+    assert.equal(e2.errorCode, 'ALREADY_ENTERED');
+    assert.equal(world.state.money.ownCash, ownAfterBind, '断 Hub 再报名必须零扣费');
+    const s2 = await tool.handler({ action: 'comp_submit', track: 'craft', workSummary: '断网后重复交稿' });
+    assert.equal(s2.ok, false);
+    assert.equal(s2.errorCode, 'ALREADY_SUBMITTED');
+    const entries = world.state.dlcCompanion.competitions.filter((e) => e.cycleId === cycle.cycleId && e.track === 'craft');
+    assert.equal(entries.length, 1, '单宠同周期同赛道只保留 1 条记录');
+    const frozen = { ...entries[0] };
+    const expectedReward = hobbyCompRewardCash(frozen);
+    // 到期结算：只发 1 次奖金、1 座奖杯、1 条合并通知
+    nowDate = new Date(cycle.revealAtMs + 3_600_000);
+    world.state.updatedAt = nowDate.toISOString();
+    const prePush = host.pushed.length;
+    const trigger = await tool.handler({ action: 'practice', hobbyId: 'photography' });
+    assert.equal(trigger.ok, true, trigger.text);
+    const settledEntry = world.state.dlcCompanion.competitions.find((e) => e.cycleId === cycle.cycleId && e.track === 'craft');
+    assert.ok(settledEntry.settledAtMs > 0);
+    assert.equal(world.state.money.ownCash, ownAfterBind + expectedReward, '单宠每周期每赛道只发 1 次奖金');
+    const trophies = world.state.dlcCompanion.unpackQueue.filter((q) => q.cycleId === cycle.cycleId && q.track === 'craft');
+    assert.equal(trophies.length, 1, '单宠每周期每赛道只发 1 座奖杯');
+    const flushes = host.pushed.slice(prePush).filter((e) => e.type === 'life.hobby_comp' && e.senderKey === `hobby-comp:${cycle.cycleId}:result`);
+    assert.equal(flushes.length, 1);
+    assert.notEqual(localId, 'pet-hub-777');
+    await world.stop();
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('判据2终修（P1-4）：关闭二期 DLC 期间 advance 冻结爱好衰减且不写入未开 DLC 存档', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hb-dlc-off-'));
+  const dirFresh = mkdtempSync(join(tmpdir(), 'life-hb-dlc-off-fresh-'));
+  try {
+    const T0 = new Date('2026-12-20T12:00:00+08:00');
+    let nowDate = new Date(T0.getTime());
+    const { world } = await startWorld(dir, () => nowDate, { dlcCompanionEnabled: true });
+    const rec = ensureHobbyRecords(world.state).find((r) => r.hobbyId === 'music_art');
+    rec.value = 60;
+    rec.lastActiveAtMs = T0.getTime();
+    delete rec.lastDecayWeekKey;
+    world.state.updatedAt = T0.toISOString();
+    world.store.save(world.state);
+    const off = await world.panelInvoke('extensions', 'toggleDlcCompanion', [{ enabled: false }]);
+    assert.equal(off.ok, true);
+    assert.equal(world.cfg.dlcCompanionEnabled, false);
+    nowDate = new Date(T0.getTime() + 30 * DAY_MS);
+    await getTool(world, 'life_status').handler({});
+    const after = world.state.dlcCompanion.hobbies.find((r) => r.hobbyId === 'music_art');
+    assert.equal(after.value, 60, '关闭二期 DLC 推进 30 天 music_art 必须保持 60');
+    await world.stop();
+    const disk = JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+    assert.equal(disk.dlcCompanion.hobbies.find((r) => r.hobbyId === 'music_art').value, 60);
+
+    // 从未开启二期 DLC 的存档：推进 30 天不得被写入 6 条爱好数组
+    let nowFresh = new Date(T0.getTime());
+    const { world: wOff } = await startWorld(dirFresh, () => nowFresh, { dlcCompanionEnabled: false });
+    nowFresh = new Date(T0.getTime() + 30 * DAY_MS);
+    await getTool(wOff, 'life_status').handler({});
+    assert.equal((wOff.state.dlcCompanion?.hobbies ?? []).length, 0, '未开 DLC 存档不得被 advance 填充爱好数组');
+    await wOff.stop();
+    const diskFresh = JSON.parse(readFileSync(join(dirFresh, 'life-state.json'), 'utf8'));
+    assert.equal((diskFresh.dlcCompanion?.hobbies ?? []).length, 0, '未开 DLC 落盘存档不写入 6 条爱好数组');
+
+    // 兼容核对：显式 ext.dlcCompanionEnabled=false 冻结；缺省/true 仍按旧直接 advance 语义衰减
+    const stOff = freshState(new Date(T0.getTime()));
+    const rOff = ensureHobbyRecords(stOff).find((r) => r.hobbyId === 'music_art');
+    rOff.value = 60;
+    rOff.lastActiveAtMs = T0.getTime();
+    advanceState(stOff, new Date(T0.getTime() + 30 * DAY_MS), { dlcCompanionEnabled: false });
+    assert.equal(rOff.value, 60, '显式关闭 ext 不衰减');
+    const stDefault = freshState(new Date(T0.getTime()));
+    const rDef = ensureHobbyRecords(stDefault).find((r) => r.hobbyId === 'music_art');
+    rDef.value = 60;
+    rDef.lastActiveAtMs = T0.getTime();
+    advanceState(stDefault, new Date(T0.getTime() + 30 * DAY_MS), {});
+    assert.ok(rDef.value < 60, '缺省 ext 保持既有直接 advance 衰减语义');
+  } finally {
+    cleanupDir(dir);
+    cleanupDir(dirFresh);
+  }
+});
+
+test('判据4终修（P1-1）：关闭态静态 ENV/describe prompts 严禁出现 5 个二期工具名；开启态动态规则含对应引导', async () => {
+  const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
+  const desc = JSON.parse(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'));
+  const phase2Names = ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note', 'life_hobby_act'];
+  for (const name of phase2Names) {
+    assert.equal(envMd.includes(name), false, `静态 ENV_PROMPT.md 不得出现隐藏二期工具 ${name}`);
+    assert.equal(String(desc.prompts?.[0]?.content ?? '').includes(name), false, `describe prompts[0] 不得出现隐藏二期工具 ${name}`);
+  }
+  assert.equal(desc.prompts[0].content, envMd.replace(/\r\n/g, '\n').trim(), 'describe prompts[0] 必须与 ENV_PROMPT.md 同步');
+  assert.ok(envMd.length <= 3010, `静态 ENV_PROMPT.md 应回到基线 3,004 chars 口径，实际 ${envMd.length}`);
+  const dir = mkdtempSync(join(tmpdir(), 'life-hb-env-gate-'));
+  try {
+    const now = new Date('2026-12-20T10:00:00+08:00');
+    const { world: wOff } = await startWorld(dir, now, { dlcCompanionEnabled: false });
+    const varsOff = wOff.envPromptVars();
+    assert.equal(Object.prototype.hasOwnProperty.call(varsOff, 'life.companionRules'), false, '关闭态不得注入动态规则');
+    const renderedOff = envMd.replace(/\{\{([^}]+)\}\}/g, (_, k) => String(varsOff[k.trim()] ?? ''));
+    for (const name of phase2Names) {
+      assert.equal(renderedOff.includes(name), false, `关闭态渲染提示词不得出现 ${name}`);
+    }
+    await wOff.stop();
+    const { world: wOn } = await startWorld(dir, now, { dlcCompanionEnabled: true });
+    const rules = String(wOn.envPromptVars()['life.companionRules'] ?? '');
+    assert.ok(rules.includes('life_style_note'), '开启态动态规则须含 life_style_note 引导');
+    assert.ok(rules.includes('life_hobby_act'), '开启态动态规则须含 life_hobby_act 引导');
+    assert.match(rules, /偏好风格|风格种子/);
+    assert.match(rules, /爱好练习|本城场次/);
+    assert.equal(rules.split('\n').filter((l) => /^\d\. /.test(l)).length, 5, '动态规则仍为 5 条编号硬约束');
+    await wOn.stop();
+  } finally {
+    cleanupDir(dir);
   }
 });

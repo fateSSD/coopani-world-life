@@ -707,6 +707,8 @@ export interface HobbyTask {
   hobbyId: HobbyId;
   action: 'outing' | 'shop';
   venueId: string;
+  /** 单 39 终修 P1-2：本周场次公告承诺的掉落名（与公告/结算同源）；老档缺失回退哈希抽取。 */
+  lootItem?: string;
   settledAtMs?: number;
 }
 
@@ -1718,6 +1720,8 @@ export interface AdvanceExt {
     travelSleepSlice?: TravelSleepSlice | null;
     roomTypeId?: string | null;
   };
+  /** 单 39 终修 P1-4：二期 DLC 开关显式传入；关闭态冻结爱好衰减，不写入未开 DLC 存档。 */
+  dlcCompanionEnabled?: boolean;
 }
 
 /** 必须静养、禁止外出折腾的病症 id（感冒 / 出工过劳 / 熬夜累垮）。 */
@@ -3205,12 +3209,14 @@ function normHobbyTask(raw: unknown): HobbyTask | undefined {
   const action = o.action === 'outing' || o.action === 'shop' ? o.action : null;
   const venueId = typeof o.venueId === 'string' ? o.venueId.trim().slice(0, 80) : '';
   if (!taskId || !hobbyId || !action || !venueId) return undefined;
+  const lootItem = typeof o.lootItem === 'string' ? o.lootItem.trim().slice(0, 80) : '';
   const settledRaw = Number(o.settledAtMs);
   return {
     taskId,
     hobbyId,
     action,
     venueId,
+    ...(lootItem ? { lootItem } : {}),
     ...(Number.isFinite(settledRaw) && settledRaw > 0 ? { settledAtMs: Math.round(settledRaw) } : {}),
   };
 }
@@ -4414,8 +4420,8 @@ function advanceFarmChore(state: LifeState, chore: FarmChore, hi: number, receip
 export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceResult {
   const from = Date.parse(state.updatedAt);
   const to = now.getTime();
-  /* 单 39：6 大爱好按已结周幂等衰减（同一周重复 advance 不连扣，保底 20）。 */
-  decayHobbiesOnAdvance(state, to);
+  /* 单 39：6 大爱好按已结周幂等衰减（同一周重复 advance 不连扣，保底 20）；二期关闭态冻结且零写入。 */
+  if (ext?.dlcCompanionEnabled !== false) decayHobbiesOnAdvance(state, to);
   const rawHours = Number.isFinite(from) ? (to - from) / 3_600_000 : 0;
   if (!(rawHours > 0)) {
     return {
@@ -4997,7 +5003,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               state.moodFacets = applyMoodFacetDelta(state.moodFacets, mergedDelta);
             }
           }
-          if (actTask.mood && !outOfCash) {
+          if (actTask.mood && !outOfCash && !actTask.hobbyTask) {
             const extraSocialHrs = socialMoodBonus > 0 && ['meet', 'chat', 'mall', 'karaoke', 'picnic', 'live_show'].includes(actTask.id)
               ? Math.min(3, socialMoodBonus * 0.5)
               : 0;

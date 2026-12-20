@@ -4134,6 +4134,7 @@ export class LifeWorld implements World {
       tzOffsetMin: journeyTzOffsetMin(this.journey, now),
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
+      dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.applyRuntimeWorkshopCityFallback(tickWsCat, now);
@@ -5342,6 +5343,7 @@ export class LifeWorld implements World {
       tzOffsetMin: journeyTzOffsetMin(this.journey, now),
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
+      dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.applyRuntimeWorkshopCityFallback(preWsCat, now);
@@ -19929,7 +19931,7 @@ export class LifeWorld implements World {
       '2. 居家宠物 4 品种、零死亡、零弃养，最多同时领养 2 只；领养登记后永久保留，不因离线/托管/关闭开关消失。',
       '3. 宠物互动只温和调节惬意/疲惫与亲密度（0–100），绝不直接恢复精力；托管中或非严格居家仅允许 status 只读，领养/喂食/抚摸/买玩具硬拦截。',
       '4. 按趟托管同一 tripKey 累计 chargedDays 严格不超过 7 天，日粮扣自有资金不足自动降级邻里免费互助 ¥0；clockStale 不误退托管，长离线走免费互助，关开关不追扣。',
-      '5. 主导航固定 6 项（此刻/家园/生计/成长/信箱/扩展），新增卡片全部 readOnly:true 且零遥控按钮；二期工具仅在开关开启时按双层预算暴露。',
+      '5. 主导航固定 6 项（此刻/家园/生计/成长/信箱/扩展），新增卡片全部 readOnly:true 且零遥控按钮；二期工具仅在开关开启时按双层预算暴露。偏好风格可调 `life_style_note`（仅软参考，不改变自主决定）；爱好练习、本城场次、作品落盘与双周雅集用 `life_hobby_act`（仅扣自有资金）。',
     ].join('\n');
   }
 
@@ -20909,7 +20911,10 @@ export class LifeWorld implements World {
           return { present: false, value: undefined };
         };
         const parseLimit = (v: unknown): number | null => {
-          const n = Number(v);
+          let n: number;
+          if (typeof v === 'number') n = v;
+          else if (typeof v === 'string' && v.trim() !== '') n = Number(v);
+          else return null;
           if (!Number.isFinite(n) || n < 0 || n > 50) return null;
           return Math.floor(n);
         };

@@ -374,7 +374,8 @@ export function settleHobbyTaskOnComplete(
   const venueDef = VENUE_DEFS.find((v) => v.venueId === task.venueId);
   const lootList = venueDef?.loot ?? ['活动票根'];
   const lootHash = createHash('sha256').update(`${taskId}|${task.venueId}`).digest();
-  const lootName = lootList[lootHash[0] % lootList.length] ?? lootList[0]!;
+  const declaredLoot = str(task.lootItem, 80);
+  const lootName = declaredLoot || lootList[lootHash[0] % lootList.length] || lootList[0]!;
   const drop: HobbyDrop = {
     id: taskId,
     kind: action === 'outing' ? 'ticket_stub' : 'ornament',
@@ -852,6 +853,7 @@ export function startHobbyVenueActivity(
     hobbyId: slot.hobbyId,
     action: input.kind,
     venueId: slot.venueId,
+    lootItem: slot.lootItem,
   };
   const activity: ActiveTask = {
     kind: 'act',
@@ -1021,7 +1023,8 @@ function ensureCompEntries(state: LifeState): HobbyCompEntry[] {
   for (const raw of rawList) {
     const entry = normCompEntry(raw);
     if (!entry) continue;
-    const key = `${entry.entrantId}|${entry.cycleId}|${entry.track}`;
+    /* 单 39 终修 P1-3：本档单宠，同一周期同一赛道仅允许一条记录（无论 entrant 迁移/断 Hub）。 */
+    const key = `${entry.cycleId}|${entry.track}`;
     const prev = byKey.get(key);
     if (prev) {
       mergeCompEntry(prev, entry);
@@ -1108,7 +1111,8 @@ export function enterHobbyCompetition(
   const cycle = compCycleFor(nowMs);
   const entrantId = reconcileEntrantBinding(state, input.authPetId);
   const entries = ensureCompEntries(state);
-  const existing = entries.find((e) => e.entrantId === entrantId && e.cycleId === cycle.cycleId && e.track === track);
+  /* 单 39 终修 P1-3：单宠存档按 (cycleId, track) 统一判重，不因 entrant 迁移或断 Hub 放行重复报名。 */
+  const existing = entries.find((e) => e.cycleId === cycle.cycleId && e.track === track);
   if (existing) {
     return {
       ok: false,
@@ -1183,7 +1187,8 @@ export function submitHobbyCompetition(
   const cycle = compCycleFor(nowMs);
   const entrantId = reconcileEntrantBinding(state, input.authPetId);
   const entries = ensureCompEntries(state);
-  const entry = entries.find((e) => e.entrantId === entrantId && e.cycleId === cycle.cycleId && e.track === track);
+  /* 单 39 终修 P1-3：统一按 (cycleId, track) 查找并复用既有报名记录（含绑定迁移/断 Hub 后的条目）。 */
+  const entry = entries.find((e) => e.cycleId === cycle.cycleId && e.track === track);
   if (!entry) {
     return {
       ok: false,
@@ -1200,7 +1205,7 @@ export function submitHobbyCompetition(
       text: `本周期（${cycle.cycleId}）的${COMP_TRACK_LABEL[track]}赛道已经交过稿了，交稿分已冻结，不能重复提交。`,
       entry,
       cycle,
-      entrantId,
+      entrantId: entry.entrantId,
     };
   }
   const hobbyId = COMP_TRACK_HOBBY[track];
@@ -1221,7 +1226,7 @@ export function submitHobbyCompetition(
     ok: true,
     entry,
     cycle,
-    entrantId,
+    entrantId: entry.entrantId,
     text: `已交稿：${compTitle(input.townName ?? '')}·${COMP_TRACK_LABEL[track]}（${cycle.cycleId}），成绩已冻结（爱好 ${entry.frozenHobbyVal} / 见识 ${entry.frozenKnowledge} / 作品质量 ${entry.frozenWorkQuality}）。`,
   };
 }
@@ -1289,7 +1294,36 @@ export function settleDueHobbyCompetitions(
   const groups = new Map<string, CompSettleGroup>();
   let settledCount = 0;
   let changed = false;
+  /*
+   * 单 39 终修 P1-3 兜底去重：单宠存档同一 (cycleId, track) 最多结算 1 次、发 1 笔奖金与 1 座奖杯。
+   * 若历史坏档残留多条同周期同赛道记录：优先保留已结算/已交稿条目，其余仅在到期时标 settledAtMs 零奖励。
+   */
+  const byTrackKey = new Map<string, HobbyCompEntry[]>();
   for (const entry of entries) {
+    const key = `${entry.cycleId}|${entry.track}`;
+    const list = byTrackKey.get(key);
+    if (list) list.push(entry);
+    else byTrackKey.set(key, [entry]);
+  }
+  const primaries: HobbyCompEntry[] = [];
+  for (const list of byTrackKey.values()) {
+    const alreadySettled = list.find((e) => e.settledAtMs !== undefined);
+    const primary = alreadySettled
+      ?? list.find((e) => e.submitted || (e.submittedAtMs ?? 0) > 0)
+      ?? list[0]!;
+    primaries.push(primary);
+    for (const dup of list) {
+      if (dup === primary || dup.settledAtMs !== undefined) continue;
+      const revealDup = compCycleRevealAtMs(dup.cycleId);
+      if (revealDup === null || revealDup > nowMs) continue;
+      dup.settledAtMs = Math.max(0, Math.round(nowMs));
+      dup.rewardCash = 0;
+      dup.score = 0;
+      changed = true;
+      settledCount += 1;
+    }
+  }
+  for (const entry of primaries) {
     if (entry.settledAtMs !== undefined) continue;
     const reveal = compCycleRevealAtMs(entry.cycleId);
     if (reveal === null || reveal > nowMs) continue;
@@ -1487,7 +1521,7 @@ export function validateHobbyActArgs(raw: unknown): HobbyActValidation {
   }
   const readStr = (key: string): { ok: true; value?: string } | { ok: false; text: string } => {
     const v = obj[key];
-    if (v === undefined || v === null) return { ok: true };
+    if (v === undefined) return { ok: true };
     if (typeof v !== 'string') return { ok: false, text: `字段「${key}」必须是字符串。` };
     const t = v.trim();
     return { ok: true, value: t };
