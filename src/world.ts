@@ -3889,6 +3889,7 @@ export class LifeWorld implements World {
           cityArchetype: j.cityArchetype,
           seasonTag: j.seasonTag,
           weatherCode: j.weatherCode,
+          weatherSky: this.currentWeather(now, j).sky,
           streetMods: this.currentStreetMods(),
           townBuffs: this.currentTownBuffs(),
           extraJobs: handoffWsCat.jobs,
@@ -5340,7 +5341,7 @@ export class LifeWorld implements World {
       + this.state.ranch.pens.filter((p) => isAutoHarvestFishPen(p, now)).length;
     const unwateredN = this.state.farm.plots.filter((p) => {
       const v = farmPlotView(p, now);
-      return !v.ready && !v.wateredToday;
+      return !v.withered && !v.ready && !v.wateredToday;
     }).length;
     const unfedN = this.state.ranch.pens.filter((p) => !ranchPenView(p, now).fedToday).length;
     const items: string[] = [];
@@ -5417,7 +5418,7 @@ export class LifeWorld implements World {
     ) {
       const unwateredPlots = this.state.farm.plots
         .map((plot) => farmPlotView(plot, now))
-        .filter((v) => !v.ready && !v.wateredToday);
+        .filter((v) => !v.withered && !v.ready && !v.wateredToday);
       /* 喂食走自有资金：零花够也不该提醒她去喂（单 17 / 项 2）。 */
       const feedOwnCash = this.state.money.ownCash ?? this.state.money.cash;
       const unfedPens = this.state.ranch.pens
@@ -16728,8 +16729,8 @@ export class LifeWorld implements World {
           const plotLines = f.plots.length
             ? f.plots.map((p) => {
               const pct = Math.round(p.progress * 100);
-              const stateStr = p.ready ? '【已成熟可收割】' : `还差 ${p.daysLeft} 天(${pct}%)`;
-              return `- ${p.name}(id:${p.id})：${stateStr} · 浇水 ${p.waterCount} 次${p.wateredToday ? '[今日已浇]' : ''}${p.solarBonus ? '[当季+1]' : ''} · 预计收 ${p.expectedYield} 份`;
+              const stateStr = p.withered ? '【已枯萎·需清理】' : p.ready ? '【已成熟可收割】' : `还差 ${p.daysLeft} 天(${pct}%)`;
+              return `- ${p.name}(id:${p.id})：${stateStr} · 浇水 ${p.waterCount} 次${p.wateredToday ? '[今日已浇]' : ''}${p.solarBonus ? '[当季+1]' : ''}${p.withered ? ' · 调 life_estate(domain="farm", action="harvest") 清理后重种' : ` · 预计收 ${p.expectedYield} 份`}`;
             }).join('\n')
             : '地里眼下空着。';
           const pantryLine = s.pantry.length
@@ -17020,6 +17021,7 @@ export class LifeWorld implements World {
         if (action === 'keep') {
           const r = applyToggleKeepPen(this.state, String(args?.pen_id ?? '').trim(), undefined, now);
           if (!r.ok) return { text: r.reason ?? '没找到该栏位。' };
+          this.syncFarmReminderNags(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           return { text: r.text };
@@ -18012,7 +18014,7 @@ export class LifeWorld implements World {
     }
     const f = s.farm;
     const readyPlots = f.plots.filter((p) => p.ready);
-    const unwateredPlots = f.plots.filter((p) => !p.ready && !p.wateredToday);
+    const unwateredPlots = f.plots.filter((p) => !p.withered && !p.ready && !p.wateredToday);
     const farmNotes: string[] = [];
     if (readyPlots.length) {
       farmNotes.push(`有 ${readyPlots.length} 块已熟可收：${readyPlots.map((p) => p.name).join('、')}，用 life_estate(domain="farm", action="harvest")`);
@@ -20073,7 +20075,7 @@ export class LifeWorld implements World {
         `钱：${formatWalletBrief(s.money)}（进 ${s.money.earned} / 出 ${s.money.spent}）`,
         `见识：${s.knowledge}`,
         (() => {
-          const unwateredCount = s.farm.plots.filter((p) => !p.ready && !p.wateredToday).length;
+          const unwateredCount = s.farm.plots.filter((p) => !p.withered && !p.ready && !p.wateredToday).length;
           const farmTags: string[] = [];
           if (s.farm.readyCount > 0) farmTags.push(`可收${s.farm.readyCount}`);
           if (unwateredCount > 0) farmTags.push(`待浇水${unwateredCount}`);
@@ -22046,7 +22048,13 @@ export class LifeWorld implements World {
           this.syncFarmReminderNags(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
-          const gotTxt = r.harvested.map((h) => `${h.name}×${h.qty}`).join('、');
+          if (r.totalQty === 0) {
+            const names = r.harvested.map((h) => h.name.replace(/^已清理枯萎的/, '')).join('、');
+            const msg = `已清理枯萎的${names}，空出地块可重新播种`;
+            await this.push('life.farm', `他刚刚在面板上帮你${msg}。`, 'debounce');
+            return { ok: true, message: `${msg} ✓`, ...marketPayload() };
+          }
+          const gotTxt = r.harvested.filter((h) => h.qty > 0).map((h) => `${h.name}×${h.qty}`).join('、');
           await this.push('life.farm', `他刚刚在面板上帮你收成了 ${gotTxt}，已存入储物篮。`, 'debounce');
           return { ok: true, message: `已收成 ${gotTxt} 入储物篮 ✓`, ...marketPayload() };
         }

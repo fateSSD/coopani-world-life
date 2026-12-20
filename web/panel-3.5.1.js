@@ -3213,6 +3213,7 @@ const panels = {
         let roomTab = 'living_room';
         let marketRoom = 'all';
         let capsOpen = false;
+        let awayRoomsOpen = false;
         let lastSnap = null;
         let moveBusy = false;
         let moveMsg = '';
@@ -3342,10 +3343,15 @@ const panels = {
             : el('div', 'lf-card v31-card');
           if (awayFromHome) {
             roomCard.setAttribute('data-away-rooms', '1');
-            const homeTown = (u2.header && u2.header.homeTownLabel) || ((d.town && d.town.name) ? `🏡 主城：${d.town.name}` : '主城');
+            // 记住展开态：切 rTabs 触发 render() 重建 DOM 后恢复，避免浏览房间时被强行合上。
+            roomCard.addEventListener('toggle', () => { awayRoomsOpen = roomCard.open; });
+            if (awayRoomsOpen) roomCard.open = true;
+            const homeTown = ((u2.header && u2.header.homeTownLabel) || (d.town && d.town.name) || '主城').replace(/^🏡\s*主城：/, '');
             const homeStreet = (d.home && d.home.street) || d.street || '';
             const homeTierLabel = (d.home && d.home.tierLabel) || '';
-            roomCard.append(el('summary', null, `🏠 名下住所：${homeTown}·${homeStreet}（${homeTierLabel} · 居家舒适度 ${homeComfortScore} · 未生效（外出中）· 点开查看家具与槽位）`));
+            roomCard.append(el('summary', null, `🏠 名下住所：${homeTown}${homeStreet ? `·${homeStreet}` : ''}（${homeTierLabel} · 居家舒适度 ${homeComfortScore} · 未生效（外出中）· 点开查看家具与槽位）`));
+          } else {
+            awayRoomsOpen = false;
           }
           const rTabs = el('div', 'lf-tabs');
           const roomList = hr.rooms || [];
@@ -3907,7 +3913,8 @@ const panels = {
             wChips.append(el('span', 'lf-chip warn', `待续期：${expId}`));
           }
           for (const eq of (d.equipPendingMaintain || [])) {
-            wChips.append(el('span', 'lf-chip bad', eq === 'vehicle_car' ? '运营车辆·需保养' : `挂账待保养：${eq}`));
+            const eqName = (d.equipCatalog || []).find((e) => e.id === eq)?.name || eq;
+            wChips.append(el('span', 'lf-chip bad', eq === 'vehicle_car' ? '运营车辆·需保养' : `挂账待保养：${eqName}`));
           }
           const usage = d.equipUsage || {};
           for (const [eqId, r] of Object.entries(d.equipMaintainRules || {})) {
@@ -5706,7 +5713,7 @@ const panels = {
           for (const p of (farm.plots || [])) {
             const pc = el('div', 'lf-plot' + (p.ready ? ' ready' : ''));
             const top = el('div', 'ptop');
-            top.append(el('span', null, p.name), el('span', 'ptag', p.ready ? '可收割' : `余 ${p.hoursLeft || 0}h`));
+            top.append(el('span', null, p.name), el('span', 'ptag', p.withered ? '已枯萎·需清理' : p.ready ? '可收割' : `余 ${p.hoursLeft || 0}h`));
             const meta = el('div', 'pmeta');
             const wc = Number(p.waterCount || 0);
             const fertObj = p.fertilizer || null;

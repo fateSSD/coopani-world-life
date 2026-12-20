@@ -551,7 +551,7 @@ export function settleDlcEstateDaily(
   const todayKey = farmLocalDateKey(now);
   if (caretakerActive) {
     for (const p of state.farm.plots) {
-      if (Date.parse(p.matureAt) > nowMs && p.wateredDay !== todayKey) {
+      if (!p.withered && Date.parse(p.matureAt) > nowMs && p.wateredDay !== todayKey) {
         p.waterCount += 1;
         p.wateredAt = now.toISOString();
         p.wateredDay = todayKey;

@@ -13,12 +13,13 @@ import {
   freshState, advance, applyLearn, applyWork, applyMaintainEquip, snapshot,
 } from '../src/state.ts';
 import {
-  normFarm, settleFarmMoisture, applyHarvest, applyWater, applyFertilizePlot,
+  normFarm, settleFarmMoisture, applyHarvest, applyWater, applyFertilizePlot, farmPlotView,
 } from '../src/farm.ts';
 import {
   normRanch, isAutoHarvestFishPen, applyToggleKeepPen, applyHarvestRanch,
-  applyCollectRanch, ranchPenView, applyFeedAnimal, runFarmHelperCatchup,
+  applyCollectRanch, ranchPenView, applyFeedAnimal, runFarmHelperCatchup, countPendingFarmWork,
 } from '../src/ranch.ts';
+import { buildCareerOverview } from '../src/recipes.ts';
 import { jobMaintainKey, CAR_BOOST_JOB_IDS } from '../src/town-life.ts';
 import { JOBS } from '../src/jobs.ts';
 
@@ -128,6 +129,15 @@ test('A1 无头 DOM：离家态原生 details 默认折叠 + 未生效徽章与�
       assert.equal(details.getAttribute('open'), null, '默认折叠，不得带 open 属性');
       assert.equal(details.open, false);
       assert.equal(details.children[0]?.tagName, 'SUMMARY');
+      // 展开后切换 rTabs 触发 render()，折叠区必须保持展开（P1-2）
+      details.open = true;
+      for (const fn of details.listeners.toggle || []) fn();
+      const tabs = findAll(awayRoot, (n) => typeof n.className === 'string' && n.className.includes('lf-tab'));
+      assert.ok(tabs.length > 1, 'rTabs 应可切换多个房间');
+      tabs[1].click();
+      const again = findOne(awayRoot, (n) => n.tagName === 'DETAILS');
+      assert.ok(again, '切房间后仍是 details');
+      assert.equal(again.open, true, '切 rTabs 后保持展开');
       assert.match(awayRoot.textContent, /名下住所/);
       assert.match(awayRoot.textContent, /未生效（外出中）/);
       assert.ok(findOne(awayRoot, (n) => n.tagName === 'BUTTON'), 'rTabs 等既有按钮仍在 DOM');
@@ -350,4 +360,91 @@ test('A3 私家车：驾照门槛、换购折价与禁降级、驾驶岗加成�
   assert.equal(fixed.paid, 65);
   assert.equal(low.equipPendingMaintain.includes('car_compact'), false);
   assert.equal(applyWork(low, 'driver', new Date(nextDay.getTime() + 24 * H), 'home', undefined, '兰州').ok, true, '修好后恢复接活');
+});
+
+test('P0 回归：枯苗从视图/帮手/待办/提醒来源全面隔离，既不被收割也不被浇水', () => {
+  const now = NOW;
+  const planted = new Date(now.getTime() - 72 * H).toISOString();
+  const mature = new Date(now.getTime() + 72 * H).toISOString();
+  const dead = plot('pw', planted, mature, { moistureAnchorAt: planted, withered: true });
+  const view = farmPlotView(dead, now);
+  assert.equal(view.ready, false, '枯苗视图不得标记为可收');
+  assert.equal(view.expectedYield, 0, '枯苗预估产量为 0');
+
+  const full = baseState(now);
+  full.farm.plots = [{ ...dead }];
+  full.farmHelper.mode = 'full';
+  full.farmHelper.lastRunDay = '';
+  const pantryBefore = full.pantry.length;
+  assert.ok(runFarmHelperCatchup(full, now));
+  assert.equal(full.farm.plots.length, 1, '全托管不得收走枯苗');
+  assert.equal(full.pantry.length, pantryBefore, '全托管不得把枯苗入储物篮');
+  assert.equal(full.farm.plots[0].waterCount, 0);
+
+  const care = baseState(now);
+  care.farm.plots = [{ ...dead }];
+  care.farmHelper.mode = 'care';
+  care.farmHelper.lastRunDay = '';
+  runFarmHelperCatchup(care, now);
+  assert.equal(care.farm.plots[0].waterCount, 0, '照料帮手不得给枯苗浇水');
+  assert.equal(countPendingFarmWork(care, 'care', now).total, 0, '待办不含枯苗，提醒不会循环');
+  assert.equal(countPendingFarmWork(care, 'full', now).total, 0, '全托管待办不含枯苗');
+});
+
+test('P1 回归：职业总览按私家车保养欠费拦截驾驶岗，clean 清理回执不写 ×0/储物篮', async () => {
+  const now = NOW;
+  const ovState = baseState(now);
+  ovState.job.certs = ['驾照'];
+  ovState.gear = ['car_compact'];
+  ovState.equipPendingMaintain = ['car_compact'];
+  const ov = buildCareerOverview(ovState, now);
+  const driver = ov.jobs.find((j) => j.id === 'driver');
+  assert.ok(driver, '职业总览含网约车司机');
+  assert.ok(driver.missing.some((m) => /经济代步小车.*待保养/.test(m)), '总览按私家车欠费标记不可接');
+  assert.ok(!driver.missing.some((m) => /运营车辆|折叠自行车/.test(m)), '总览不再误用旧载具口径');
+
+  const planted = new Date(now.getTime() - 72 * H).toISOString();
+  const mature = new Date(now.getTime() + 72 * H).toISOString();
+  const pure = baseState(now);
+  pure.farm.plots = [plot('pw', planted, mature, { moistureAnchorAt: planted, withered: true })];
+  const cleared = applyHarvest(pure, 'pw', now, { byUser: true });
+  assert.equal(cleared.totalQty, 0);
+  assert.ok(!(pure.tellable || []).some((t) => /×0/.test(t.text)), '清理记忆不写 ×0');
+  assert.ok(!(pure.moodlets || []).some((m) => m.source === 'farm-harvest'), '纯清理不写收成心情');
+
+  const mixed = baseState(now);
+  mixed.farm.plots = [
+    plot('ripe', planted, new Date(now.getTime() - H).toISOString(), { moistureAnchorAt: planted }),
+    plot('dead', planted, mature, { moistureAnchorAt: planted, withered: true }),
+  ];
+  const both = applyHarvest(mixed, '', now, { byUser: true });
+  assert.ok(both.totalQty > 0);
+  const mood = mixed.moodlets.find((m) => m.source === 'farm-harvest');
+  assert.ok(mood);
+  assert.doesNotMatch(mood.text, /×0/, '混合批次心情文案不写 ×0');
+
+  const dir = mkdtempSync(join(tmpdir(), 'life-phase-a-clear-'));
+  try {
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin' },
+      dataDir: dir, botName: '大肥鱼', now: () => now,
+    });
+    await world.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => e, store: {}, drainPendingEvents: async () => [] });
+    world.state.farm.plots = [plot('pw', planted, mature, { moistureAnchorAt: planted, withered: true })];
+    const res = await world.panelInvoke('career', 'harvest', { plotId: 'pw' });
+    assert.match(res.message, /已清理枯萎的「小油菜」，空出地块可重新播种/);
+    assert.doesNotMatch(res.message, /储物篮|收成/);
+    await world.stop();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('P1 回归：脏 moistureAnchorAt 按老档宽限，不绕过 48h 直接瞬枯', () => {
+  const now = NOW;
+  const planted = new Date(now.getTime() - 72 * H).toISOString();
+  const mature = new Date(now.getTime() + 72 * H).toISOString();
+  const s = baseState(now);
+  s.farm.plots = normFarm({ plots: [plot('dirty', planted, mature, { moistureAnchorAt: 'not-a-date' })] }).plots;
+  assert.equal(s.farm.plots[0].moistureAnchorAt, undefined, '非法日期锚点被丢弃');
+  settleFarmMoisture(s, now, { isRaining: false, protectedFromNeglect: false });
+  assert.equal(s.farm.plots[0].withered, undefined, '老档首轮宽限，不瞬枯');
 });

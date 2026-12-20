@@ -927,7 +927,7 @@ export function normFarm(raw: unknown): FarmState {
           solarBonus: Boolean(p.solarBonus),
           source: p.source === 'leased' ? 'leased' : 'home',
           ...(fert ? { fertilizer: fert } : {}),
-          ...(typeof p.moistureAnchorAt === 'string' ? { moistureAnchorAt: p.moistureAnchorAt } : {}),
+          ...(typeof p.moistureAnchorAt === 'string' && Number.isFinite(Date.parse(p.moistureAnchorAt)) ? { moistureAnchorAt: p.moistureAnchorAt } : {}),
           ...(p.withered === true ? { withered: true } : {}),
         };
       })
@@ -1412,11 +1412,12 @@ export function farmPlotView(plot: FarmPlot, now: Date): FarmPlotView {
   const remMs = Math.max(0, endMs - nowMs);
   const hoursLeft = Math.round((remMs / 3_600_000) * 10) / 10;
   const daysLeft = Math.round((remMs / 86_400_000) * 10) / 10;
-  const ready = Number.isFinite(endMs) && nowMs >= endMs;
+  // 枯苗既非熟菜也非待浇水作物，只等清理，绝不能进收割/提醒链路。
+  const ready = !plot.withered && Number.isFinite(endMs) && nowMs >= endMs;
   const today = fmtLocalDay(now);
   const wateredToday = plot.wateredDay === today;
   const fert = plot.fertilizer ? findFertilizer(plot.fertilizer.id) : null;
-  const expectedYield = plot.baseYield + (plot.waterCount >= 2 ? 1 : 0) + (plot.solarBonus ? 1 : 0) + (fert?.extraYield ?? 0);
+  const expectedYield = plot.withered ? 0 : plot.baseYield + (plot.waterCount >= 2 ? 1 : 0) + (plot.solarBonus ? 1 : 0) + (fert?.extraYield ?? 0);
   return { ...plot, progress, hoursLeft, daysLeft, ready, wateredToday, expectedYield };
 }
 
@@ -2347,7 +2348,7 @@ export function applyHarvest(
     if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
   }
 
-  const sumStr = harvested.map((h) => `${h.name}×${h.qty}`).join('、');
+  const sumStr = harvested.filter((h) => h.qty > 0).map((h) => `${h.name}×${h.qty}`).join('、');
   if (realCount > 0) {
     const nextVegMs = now.getTime() + 24 * 3_600_000;
     const oldVegMs = state.freshVegUntil ? Date.parse(state.freshVegUntil) : 0;

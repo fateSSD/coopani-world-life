@@ -3255,7 +3255,7 @@ export function buildCareerOverview(
       const eq = findEquip(j.equip);
       missing.push(`缺${eq ? eq.name : j.equip}`);
     }
-    const mKey = jobMaintainKey(j.id, j.equip);
+    const mKey = jobMaintainKey(j.id, j.equip, state.gear);
     if (mKey && pendingMaintainSet.has(mKey)) {
       missing.push(`${equipMaintainName(mKey)}待保养(¥${EQUIP_MAINTAIN[mKey]?.cost ?? 0})`);
     }

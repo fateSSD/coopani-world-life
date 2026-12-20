@@ -6616,6 +6616,8 @@ export function applyAct(
       ...(journey.modeId ? { modeId: journey.modeId } : {}),
       ...(journey.seatId ? { seatId: journey.seatId } : {}),
       ...(journey.seat ? { seat: journey.seat } : {}),
+      ...(journey.weatherSky ? { weatherSky: journey.weatherSky } : {}),
+      ...(journey.cityName ? { currentCity: journey.cityName } : {}),
       ...(journey.townBuffs ? { townBuffs: journey.townBuffs } : {}),
       ...((journey.travelSleepSlice !== undefined || journey.roomTypeId !== undefined)
         ? {

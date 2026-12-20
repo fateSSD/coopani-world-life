@@ -1397,6 +1397,7 @@ export function countPendingFarmWork(
   let unwateredPlots = 0;
   let readyPlots = 0;
   for (const plot of state.farm.plots) {
+    if (plot.withered) continue;
     if (Date.parse(plot.matureAt) <= nowMs) {
       if (mode === 'full') readyPlots += 1;
     } else if (plot.wateredDay !== dayKey) {
@@ -1547,7 +1548,7 @@ function runHelperTasksForDate(
   // 1) 给当天未浇水且未成熟的菜地浇水（帮手代劳不扣她精力）
   let watered = 0;
   for (const plot of state.farm.plots) {
-    if (Date.parse(plot.matureAt) <= nowMs) continue;
+    if (plot.withered || Date.parse(plot.matureAt) <= nowMs) continue;
     if (plot.wateredDay === dayKey) continue;
     plot.waterCount += 1;
     plot.wateredAt = dayDate.toISOString();
@@ -1607,7 +1608,7 @@ function runHelperTasksForDate(
     const keepPlots: FarmState['plots'] = [];
     let vegHarvested = false;
     for (const plot of state.farm.plots) {
-      if (Date.parse(plot.matureAt) > nowMs) {
+      if (plot.withered || Date.parse(plot.matureAt) > nowMs) {
         keepPlots.push(plot);
         continue;
       }
