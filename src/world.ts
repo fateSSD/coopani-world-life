@@ -14331,7 +14331,7 @@ export class LifeWorld implements World {
       r.ok === true && r.complete !== false && r.incomplete !== true;
     const needListing = searchKind === 'listing' || searchKind === 'both';
     const needShop = searchKind === 'shop_item' || searchKind === 'both';
-    const listingRes = needListing ? await hubListMyStalls(hubUrl, auth.token, this.targetHubTownId()) : null;
+    const listingRes = needListing ? await hubListMyStalls(hubUrl, auth.token, this.targetHubTownId(), { petId: auth.petId }) : null;
     if (needListing) {
       if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
       if (!listingRes || !branchOk(listingRes)) {
@@ -14354,10 +14354,17 @@ export class LifeWorld implements World {
     type Hit = { id: string; name: string; price: number; stock: number; townId?: string };
     const listingHits: Hit[] = [];
     if (listingRes) {
+      /* 归属矛盾（isMine 与 sellerPetId 不一致）整次拒绝，绝不能只跳过该行继续投剩余自家货。 */
+      const conflicting = listingRes.stalls.some((s) =>
+        (s.isMine === true && !!s.sellerPetId && s.sellerPetId !== auth.petId)
+        || (s.isMine === false && s.sellerPetId === auth.petId));
+      if (conflicting) {
+        return { text: '总服返回的摊位归属字段矛盾（isMine 与 sellerPetId 不一致），已整次中止，未扣款未投广。' };
+      }
       this.applyMyStallsCache(listingRes.stalls, listingRes.complete);
       for (const s of listingRes.stalls) {
         /* 归属强校验：isMine 严格为 true 且 sellerPetId 不得指向他人（归一字段 stock，非 stockLeft）。 */
-        if (!(s.isMine === true && (!s.sellerPetId || s.sellerPetId === auth.petId))) continue;
+        if (s.isMine !== true || (s.sellerPetId && s.sellerPetId !== auth.petId)) continue;
         if (!matches(s.id, s.item)) continue;
         const price = Number(s.price) || 0;
         const st = Number(s.stock) || 0;

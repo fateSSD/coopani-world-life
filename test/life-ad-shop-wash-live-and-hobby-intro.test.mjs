@@ -454,6 +454,70 @@ test('招贴⑦：摊位 data={} / 自家店 items 缺失 / isMine 字符串 fal
   assert.equal(readWhaleLedger(dir).length, 1, '正常路径只扣一次鲸账');
 });
 
+/* ------------- 招贴⑧：归属矛盾 / 旧服缺省 isMine / 数值与分页严验 ------------- */
+test('招贴⑧：归属矛盾、旧服缺 isMine、stock=null、total=bad、分页漂移均零 POST 零鲸账；正常仅 1 POST', async (t) => {
+  const rowOf = (hub, id, itemName, over = {}) => ({
+    id, townId: 'lanzhou-reedpond', townName: '兰州·芦花塘', sellerName: '测试鱼',
+    sellerPetId: hub.petId, isMine: true, itemName, unitPrice: 18, stockLeft: 6,
+    category: 'food', expiresAt: new Date(T0 + 86_400_000).toISOString(), meta: {}, ...over,
+  });
+  const expectReject = async (mode, wrap) => {
+    const hub = makeHub();
+    t.after(() => hub.uninstall());
+    hub.shops = [shop({ items: [item('shi_1', '饼')] })];
+    const f = globalThis.fetch;
+    globalThis.fetch = async (u, o) => {
+      const s = String(u);
+      if (s.includes('/market/listings') || s.includes('/shops')) {
+        const r = wrap ? wrap(s, hub, f) : null;
+        if (r) return r;
+      }
+      return f(u, o);
+    };
+    const { call, dir } = makeAdWorld(t, hub);
+    const res = await call({ stall_id: '饼' });
+    assert.match(res.text, /残缺|中止|矛盾|PAGINATION|INVALID|未扣款未投广/, `${mode} 应整次拒绝：${res.text}`);
+    assert.equal(hub.campaignPosts.length, 0, `${mode} 必须零 POST`);
+    assert.equal(readWhaleLedger(dir).length, 0, `${mode} 必须零鲸账`);
+  };
+
+  // 1) 归属矛盾：isMine=true 但 sellerPetId=他人 → 整次拒绝
+  await expectReject('conflict', (s, hub) => s.includes('/market/listings')
+    ? ok({ total: 1, listings: [rowOf(hub, 'lst_x', '饼', { sellerPetId: 'other' })] }) : null);
+  // 1b) 反向矛盾：isMine=false 但 sellerPetId=本人 → 整次拒绝
+  await expectReject('conflictOwnFalse', (s, hub) => s.includes('/market/listings')
+    ? ok({ total: 1, listings: [rowOf(hub, 'lst_x', '饼', { isMine: false })] }) : null);
+  // 2) 旧服缺省 isMine（sellerPetId=本鱼）→ 按本人归属计入同支/跨支歧义 → 拒
+  await expectReject('missingMine', (s, hub) => s.includes('/market/listings')
+    ? ok({ total: 1, listings: [rowOf(hub, 'lst_x', '饼', { isMine: undefined })] }) : null);
+  // 3) 自家店 items[].stock=null → 数值严验拒绝
+  await expectReject('nullStock', (s, hub) => s.includes('/shops')
+    ? ok({ shops: [shop({ items: [item('shi_1', '饼'), { ...item('shi_2', '饼'), stock: null }] })] }) : null);
+  // 4) 显式 total='bad' → 拒绝而非当缺省
+  await expectReject('totalBad', (s) => s.includes('/market/listings')
+    ? ok({ total: 'bad', listings: [] }) : null);
+  // 5) 分页漂移：首页 200/total=201，次页空/total=0 → 拒绝
+  await expectReject('shrink', (s, hub) => {
+    if (!s.includes('/market/listings')) return null;
+    const url = new URL(s);
+    const offset = Number(url.searchParams.get('offset') || 0);
+    if (offset === 0) {
+      return ok({ total: 201, listings: Array.from({ length: 200 }, (_, i) => rowOf(hub, `lst_${i}`, `无关${i}`, { stockLeft: 1 })) });
+    }
+    return ok({ total: 0, listings: [] });
+  });
+
+  // good：正常仅 1 POST / 1 鲸账
+  const hub = makeHub();
+  t.after(() => hub.uninstall());
+  hub.shops = [shop({ items: [item('shi_1', '饼')] })];
+  const { call, dir } = makeAdWorld(t, hub);
+  const res = await call({ stall_id: '饼' });
+  assert.match(res.text, /招贴挂上了/);
+  assert.equal(hub.campaignPosts.length, 1);
+  assert.equal(readWhaleLedger(dir).length, 1);
+});
+
 /* ------------------- 睡眠仲裁同源（P1 / 非 P1） ------------------- */
 const sleepState = (now, session, decor = []) => {
   const s = freshState(now);
@@ -797,6 +861,155 @@ test('五维④：动作到期与 unmount 同停两类计时器，迟到回执�
     assert.equal(resolvers.length, 1, '到期后不再发新请求');
     pulse.dispose();
     assert.doesNotThrow(() => timers.fire(1_000));
+  } finally {
+    Date.now = prevNow;
+  }
+});
+
+test('五维④-b：同毫秒 cancel+study 替换后，旧 20s 洗澡回执不得把面板改回 wash', async () => {
+  const prevNow = Date.now;
+  const timers = makeTimers();
+  try {
+    const now = new Date(T0);
+    const w = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin' },
+      dataDir: mkdtempSync(join(tmpdir(), 'life-swap-')), botName: '鱼', now: () => new Date(T0),
+    });
+    w.state = freshState(now);
+    w.state.street = '';
+    w.state.vitals.clean = 20;
+    applyAct(w.state, 'wash', now);
+    const washSnap = await w.panelInvoke('now', 'snapshot', []);
+    assert.equal(washSnap.activity.id, 'wash');
+    Date.now = () => T0;
+    // 同毫秒取消洗澡并开始学习
+    assert.equal(applyAct(w.state, 'cancel', now).ok, true);
+    assert.equal(applyAct(w.state, 'study', now).ok, true);
+    const studySnap = await w.panelInvoke('now', 'snapshot', []);
+    assert.equal(studySnap.activity.id, 'study');
+    assert.equal(studySnap.snapshotAtMs, washSnap.snapshotAtMs, '边界：同毫秒快照');
+
+    const { doc } = makeDom();
+    const root = doc.createElement('div');
+    const header = doc.createElement('div');
+    const bar = doc.createElement('div');
+    bar.setAttribute('data-live-type', 'act');
+    bar.setAttribute('data-live-from', washSnap.activity.from);
+    bar.setAttribute('data-live-until', washSnap.activity.until);
+    header.append(bar);
+    const resolvers = [];
+    let current = washSnap;
+    const mod = await import(`../web/panel-3.7.0.js?swap=${Date.now()}`);
+    const pulse = mod.bindLiveTicker({
+      root, timeout: timers.timeout, clearTimeout: timers.clearTimeout,
+      invoke: () => new Promise((r) => resolvers.push(r)),
+    }, header, () => current, () => {});
+    pulse();
+    timers.fire(20_000);
+    assert.equal(resolvers.length, 1, '旧 20s 请求在途');
+
+    // 替换活动：render 产出新快照对象并再次 pulse
+    current = studySnap;
+    bar.setAttribute('data-live-from', studySnap.activity.from);
+    bar.setAttribute('data-live-until', studySnap.activity.until);
+    pulse();
+    // 旧洗澡回执迟到
+    resolvers[0](washSnap);
+    await flush();
+    assert.equal(current, studySnap);
+    assert.equal(current.activity.id, 'study', '旧回执不得把面板改回 wash');
+    pulse.dispose();
+  } finally {
+    Date.now = prevNow;
+  }
+});
+
+test('五维④-c：旧请求跨活动长期未决时换代释放 inFlight，新活动同步不被饿死', async () => {
+  const prevNow = Date.now;
+  const timers = makeTimers();
+  try {
+    const now = new Date(T0);
+    const w = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin' },
+      dataDir: mkdtempSync(join(tmpdir(), 'life-inflight-')), botName: '鱼', now: () => new Date(T0),
+    });
+    w.state = freshState(now);
+    w.state.street = '';
+    applyAct(w.state, 'wash', now);
+    const washSnap = await w.panelInvoke('now', 'snapshot', []);
+    Date.now = () => T0;
+    applyAct(w.state, 'cancel', now);
+    applyAct(w.state, 'study', now);
+    const studySnap = await w.panelInvoke('now', 'snapshot', []);
+    const { doc } = makeDom();
+    const root = doc.createElement('div');
+    const header = doc.createElement('div');
+    const bar = doc.createElement('div');
+    bar.setAttribute('data-live-type', 'act');
+    bar.setAttribute('data-live-from', washSnap.activity.from);
+    bar.setAttribute('data-live-until', washSnap.activity.until);
+    header.append(bar);
+    const resolvers = [];
+    let current = washSnap;
+    const mod = await import(`../web/panel-3.7.0.js?inflight=${Date.now()}`);
+    const pulse = mod.bindLiveTicker({
+      root, timeout: timers.timeout, clearTimeout: timers.clearTimeout,
+      invoke: () => new Promise((r) => resolvers.push(r)),
+    }, header, () => current, () => {});
+    pulse();
+    timers.fire(20_000);
+    assert.equal(resolvers.length, 1);
+    // 换活动（旧请求永不结算）
+    current = studySnap;
+    bar.setAttribute('data-live-from', studySnap.activity.from);
+    bar.setAttribute('data-live-until', studySnap.activity.until);
+    pulse();
+    // 新活动应在下一个 20s 周期独立发请求，即便旧请求仍悬挂
+    for (let i = 0; i < 3; i += 1) {
+      timers.fire(20_000);
+      if (resolvers.length >= 2) break;
+    }
+    assert.equal(resolvers.length, 2, '换代必须释放 inFlight 并按新活动独立调度');
+    // 新请求回执生效
+    resolvers[1](studySnap);
+    await flush();
+    assert.equal(current.activity.id, 'study');
+    pulse.dispose();
+  } finally {
+    Date.now = prevNow;
+  }
+});
+
+test('五维④-d：首次 pulse 即已到期时不再挂秒表或同步（expiredMount 0 定时器）', async () => {
+  const prevNow = Date.now;
+  const timers = makeTimers();
+  try {
+    const { doc } = makeDom();
+    const root = doc.createElement('div');
+    const header = doc.createElement('div');
+    const bar = doc.createElement('div');
+    bar.setAttribute('data-live-type', 'act');
+    bar.setAttribute('data-live-from', new Date(T0 - 1_800_000).toISOString());
+    bar.setAttribute('data-live-until', new Date(T0 - 1000).toISOString());
+    header.append(bar);
+    const snap = {
+      activity: {
+        kind: 'act', id: 'wash', from: new Date(T0 - 1_800_000).toISOString(),
+        until: new Date(T0 - 1000).toISOString(), vitalRatesPerSec: { clean: 0.1 },
+      },
+      asleep: null, vitalsExact: { clean: 20 }, snapshotAtMs: T0 - 2_000,
+    };
+    const resolvers = [];
+    Date.now = () => T0;
+    const mod = await import(`../web/panel-3.7.0.js?expiredmount=${Date.now()}`);
+    const pulse = mod.bindLiveTicker({
+      root, timeout: timers.timeout, clearTimeout: timers.clearTimeout,
+      invoke: () => new Promise((r) => resolvers.push(r)),
+    }, header, () => snap, () => {});
+    pulse();
+    assert.equal(timers.pending(), 0, '首次挂载即到期不得留下秒表/同步定时器');
+    assert.equal(resolvers.length, 0, '不得为已到期活动发起同步');
+    pulse.dispose();
   } finally {
     Date.now = prevNow;
   }

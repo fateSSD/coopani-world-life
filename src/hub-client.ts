@@ -1002,6 +1002,37 @@ export function safeStallDisplayName(raw: unknown, fallback = '未命名手作')
   return s;
 }
 
+/** 原始摊位行：兼容旧服字段别名，供严格形状/数值校验使用。 */
+type RawListingRow = {
+  id: string;
+  townId: string;
+  townName?: string;
+  sellerPetId?: string;
+  makerPetId?: string;
+  sellerName?: string;
+  makerName?: string;
+  isMine?: boolean;
+  category?: string;
+  itemCode?: string | null;
+  isSpecialty?: boolean;
+  itemName: string;
+  unitPrice?: number;
+  price?: number;
+  stockTotal?: number;
+  stockLeft?: number;
+  stock?: number;
+  isCrossTown?: boolean;
+  estimatedShippingFee?: number;
+  effects?: Record<string, unknown>;
+  meta?: Record<string, unknown>;
+  createdAt?: string;
+  expiresAt?: string;
+};
+const isValidAmount = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1e9;
+const isValidStock = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1e9;
+
 export async function hubListListings(
   hubUrl: string,
   token: string,
@@ -1009,6 +1040,8 @@ export async function hubListListings(
     townId?: string;
     category?: string;
     specialtyOnly?: boolean;
+    /** 调用方本人 petId：用于兼容旧服缺省 isMine 时按 sellerPetId 判归属与冲突校验。 */
+    petId?: string;
     /**
      * 只回我名下（`mine=1`）。
      *
@@ -1043,28 +1076,8 @@ export async function hubListListings(
   const res = await hubRequest<{
     buyerTownId: string | null;
     /** 服务端在截断前的总条数。老 Hub 不回这一项 —— 那时只能按「没截断」处理。 */
-    total?: number;
-    listings: Array<{
-      id: string;
-      townId: string;
-      townName: string;
-      sellerPetId: string;
-      sellerName: string;
-      isMine: boolean;
-      category: string;
-      itemCode: string | null;
-      isSpecialty: boolean;
-      itemName: string;
-      unitPrice: number;
-      stockTotal: number;
-      stockLeft: number;
-      isCrossTown: boolean;
-      estimatedShippingFee: number;
-      effects: Record<string, unknown>;
-      meta: Record<string, unknown>;
-      createdAt?: string;
-      expiresAt: string;
-    }>;
+    total?: number | string;
+    listings: RawListingRow[];
   }>(hubUrl, `/v1/market/listings${qs ? `?${qs}` : ''}`, {
     token,
     timeoutMs: opts.timeoutMs ?? 4000,
@@ -1077,46 +1090,61 @@ export async function hubListListings(
    * 绝不能把「查询残缺」伪装成「空市场」，更不能让分页兼容回退吞掉错误（单 40 验收阻塞 1）。
    */
   const rawListings: unknown = res.data.listings;
+  const petId = typeof opts.petId === 'string' && opts.petId.length > 0 ? opts.petId : null;
   /* 兼容旧服字段别名：sellerPetId/makerPetId、sellerName/makerName、unitPrice/price、stockLeft/stock。 */
-  const validListing = (x: any): boolean => Boolean(
-    x && typeof x === 'object'
-    && typeof x.id === 'string' && x.id.length > 0
-    && typeof (x.sellerPetId ?? x.makerPetId) === 'string'
-    && typeof (x.sellerName ?? x.makerName) === 'string'
+  const rowSellerId = (x: RawListingRow): unknown =>
+    x.sellerPetId !== undefined ? x.sellerPetId : x.makerPetId;
+  const rowSellerName = (x: RawListingRow): unknown =>
+    x.sellerName !== undefined ? x.sellerName : x.makerName;
+  const rowPrice = (x: RawListingRow): unknown => (x.unitPrice !== undefined ? x.unitPrice : x.price);
+  const rowStock = (x: RawListingRow): unknown => (x.stockLeft !== undefined ? x.stockLeft : x.stock);
+  const validListing = (x: any): boolean => {
+    if (!x || typeof x !== 'object') return false;
+    const sellerId = rowSellerId(x);
+    if (typeof x.id !== 'string' || x.id.length === 0) return false;
+    if (typeof sellerId !== 'string' || sellerId.length === 0) return false;
+    if (typeof rowSellerName(x) !== 'string') return false;
     /* 严格布尔：字符串 'false' 不得 Boolean 强转成本人；旧服缺该字段时按 false 处理。 */
-    && (x.isMine === undefined || typeof x.isMine === 'boolean')
-    && typeof x.itemName === 'string'
-    && Number.isFinite(Number(x.unitPrice ?? x.price))
-    && Number.isFinite(Number(x.stockLeft ?? x.stock))
-    && typeof x.townId === 'string',
-  );
+    if (!(x.isMine === undefined || typeof x.isMine === 'boolean')) return false;
+    /* 归属一致性：显式 isMine 必须与 sellerPetId 判定的归属一致，矛盾即整次残缺。 */
+    if (petId && x.isMine !== undefined && x.isMine !== (sellerId === petId)) return false;
+    if (typeof x.itemName !== 'string') return false;
+    /* 原始数值严验：null/空串/布尔/NaN 一律非法（不得 Number(null)=0 混过去）。 */
+    if (!isValidAmount(rowPrice(x))) return false;
+    if (!isValidStock(rowStock(x))) return false;
+    if (typeof x.townId !== 'string') return false;
+    return true;
+  };
   if (!Array.isArray(rawListings) || rawListings.some((x) => !validListing(x))) {
     return { ok: false, incomplete: true, buyerTownId: null, stalls: [], reason: 'INVALID_LISTINGS_PAYLOAD' };
   }
-  const stalls: TownStall[] = (rawListings as typeof res.data.listings).map((x) => {
+  const stalls: TownStall[] = (rawListings as RawListingRow[]).map((x) => {
     const rawCat = typeof x.category === 'string' ? x.category : '';
     const category = rawCat in STALL_CATEGORY_LABEL ? (rawCat as StallCategory) : undefined;
-    const price = Math.round(Number(x.unitPrice ?? x.price) || 1);
+    const price = Math.round(Number(rowPrice(x)) || 1);
     const effects = normStallEffects(x.effects, price);
     const meta = x.meta && typeof x.meta === 'object' ? x.meta : {};
+    const sellerId = String(rowSellerId(x));
+    /* 旧服缺省 isMine：有 petId 时按 sellerPetId 等值判归属；显式 false 不误认。 */
+    const isMine = x.isMine === undefined ? (petId ? sellerId === petId : false) : x.isMine === true;
     return {
       id: x.id,
-      seller: marketName(x.sellerName ?? x.makerName),
+      seller: marketName(String(rowSellerName(x))),
       quality: marketQuality(meta.quality),
       createdAt: x.createdAt,
       payCurrency: meta.payCurrency === 'whale' ? 'whale' : 'legacy',
       kind: 'goods',
       item: safeStallDisplayName(x.itemName, '未命名手作'),
       price,
-      stock: Math.round(Number(x.stockLeft ?? x.stock) || 0),
+      stock: Math.round(Number(rowStock(x)) || 0),
       freshVeg: Boolean((meta as any).freshVeg) || category === 'produce',
       ...(category ? { category } : {}),
       ...(typeof (meta as any).note === 'string' && (meta as any).note ? { note: (meta as any).note } : {}),
       ...(effects ? { effects } : {}),
       townId: x.townId,
       townName: x.townName,
-      sellerPetId: x.sellerPetId ?? x.makerPetId,
-      isMine: x.isMine === true,
+      sellerPetId: sellerId,
+      isMine,
       isCrossTown: Boolean(x.isCrossTown),
       estimatedShippingFee: Math.max(0, Math.round(Number(x.estimatedShippingFee) || 0)),
       isSpecialty: Boolean(x.isSpecialty),
@@ -1129,13 +1157,19 @@ export async function hubListListings(
     };
   });
   const rawTotal: unknown = res.data.total;
+  let totalVal: number | undefined;
+  if (rawTotal !== undefined && rawTotal !== null && rawTotal !== '') {
+    /* 显式 total 必须是有限非负整数；'bad'/布尔/小数等一律整次残缺，绝不当缺省。 */
+    if (typeof rawTotal !== 'number' || !Number.isFinite(rawTotal) || !Number.isInteger(rawTotal) || rawTotal < 0) {
+      return { ok: false, incomplete: true, buyerTownId: null, stalls: [], reason: 'INVALID_LISTINGS_TOTAL' };
+    }
+    totalVal = rawTotal;
+  }
   return {
     ok: true,
     buyerTownId: res.data.buyerTownId ?? null,
     stalls,
-    ...(rawTotal !== null && rawTotal !== undefined && rawTotal !== '' && Number.isFinite(Number(rawTotal))
-      ? { total: Math.max(0, Math.round(Number(rawTotal))) }
-      : {}),
+    ...(totalVal !== undefined ? { total: totalVal } : {}),
   };
 }
 
@@ -1182,6 +1216,8 @@ export async function hubListMyStalls(
     currency?: MarketCurrency;
     /** 命中「这个 Hub 不支持 mine=1」负缓存时仍强制重探一次（满格前强刷用）。 */
     bypassMineCache?: boolean;
+    /** 调用方本人 petId：旧服缺省 isMine 时按 sellerPetId 等值判归属。 */
+    petId?: string;
   } = {},
 ): Promise<{
   ok: boolean;
@@ -1201,7 +1237,7 @@ export async function hubListMyStalls(
   /* ---- 第一条路：服务端按 petId 精确回「我的」 ---- */
   const capability = hubMineCapability.get(capKey);
   if (opts.probeMine !== false && (capability !== false || opts.bypassMineCache === true)) {
-    const direct = await hubListListings(hubUrl, token, { mine: true, limit, ...tmo });
+    const direct = await hubListListings(hubUrl, token, { mine: true, limit, ...tmo, petId: opts.petId });
     /* 原始形状残缺必须原样上抛，禁止被分页兼容回退吞掉（单 40 验收阻塞 1）。 */
     if (direct.incomplete === true) {
       return { ok: false, incomplete: true, stalls: [], complete: false, mode: 'server', reason: direct.reason };
@@ -1217,42 +1253,51 @@ export async function hubListMyStalls(
         /* 服务端支持 mine=1：按 total 翻页拉齐，不能只拿第一页就当「我已满格」。 */
         const stalls = direct.stalls.filter((st) => st.isMine);
         const seen = new Set(stalls.map((st) => st.id));
-        let total = direct.total;
+        const directTotal = direct.total;
+        /* 旧服无 total：保留既有兼容规则（未满一页视为完整）。 */
+        if (directTotal === undefined) {
+          return { ok: true, stalls, complete: direct.stalls.length < limit, mode: 'server' };
+        }
+        /*
+         * 显式 total 必须靠完整分页兑现：跨页 total 稳定、无重复旧 id、无提前空页/截断，
+         * 且唯一去重行数与 total 严格相等；任一漂移即整次 incomplete（单 40 复验）。
+         */
+        let incomplete = false;
         let page = 1;
-        while (
-          total !== undefined && stalls.length < total && page < MAX_PAGES
-        ) {
+        while (stalls.length < directTotal && page < MAX_PAGES) {
           const more = await hubListListings(hubUrl, token, {
-            mine: true, limit, offset: page * limit, ...tmo,
+            mine: true, limit, offset: page * limit, ...tmo, petId: opts.petId,
           });
-          if (!more.ok) break;
-          let added = 0;
+          if (more.incomplete === true || !more.ok) { incomplete = true; break; }
+          if (more.total !== undefined && more.total !== directTotal) { incomplete = true; break; }
+          if (more.stalls.length === 0) { incomplete = true; break; }
           for (const st of more.stalls) {
-            if (!st.isMine || seen.has(st.id)) continue;
+            if (!st.isMine) { incomplete = true; break; }
+            if (seen.has(st.id)) { incomplete = true; break; }
             seen.add(st.id);
             stalls.push(st);
-            added += 1;
           }
-          total = more.total ?? total;
-          if (added === 0) break;
+          if (incomplete) break;
+          if (more.stalls.length < limit) break; /* 末页仍不足 total 时由下方长度校验判残缺 */
           page += 1;
         }
-        const complete = total === undefined
-          ? direct.stalls.length < limit
-          : stalls.length >= total;
+        const complete = !incomplete && stalls.length === directTotal && stalls.length === seen.size;
         return {
           ok: true,
           stalls,
           complete,
           mode: 'server',
-          ...(total !== undefined ? { total } : {}),
+          total: directTotal,
+          ...(incomplete ? { incomplete: true, reason: 'PAGINATION_INCOMPLETE' } : {}),
         };
       }
     }
   }
 
   /* ---- 第二条路：客户端自己凑（同样绝不按 currency 过滤 mine）---- */
-  const scoped = await hubListListings(hubUrl, token, { ...(townId ? { townId } : {}), limit, ...tmo });
+  const scoped = await hubListListings(hubUrl, token, {
+    ...(townId ? { townId } : {}), limit, ...tmo, petId: opts.petId,
+  });
   if (scoped.incomplete === true) {
     return { ok: false, incomplete: true, stalls: [], complete: false, mode: 'fallback', reason: scoped.reason };
   }
@@ -1270,7 +1315,7 @@ export async function hubListMyStalls(
       : scoped.stalls.length < pageCutoff
   );
   if (!complete && townId) {
-    const global = await hubListListings(hubUrl, token, { limit, ...tmo });
+    const global = await hubListListings(hubUrl, token, { limit, ...tmo, petId: opts.petId });
     if (global.incomplete === true) {
       return { ok: false, incomplete: true, stalls: [], complete: false, mode: 'fallback', reason: global.reason };
     }
@@ -2589,8 +2634,9 @@ export async function hubListFishShops(
       it && typeof it === 'object'
       && typeof it.id === 'string' && it.id.length > 0
       && typeof it.itemName === 'string'
-      && Number.isFinite(Number(it.unitPrice))
-      && Number.isFinite(Number(it.stock)),
+      /* 原始数值严验：stock:null 不得 Number(null)=0 混过去。 */
+      && isValidAmount(it.unitPrice)
+      && isValidStock(it.stock),
     )),
   );
   if (!Array.isArray(res.data.shops) || res.data.shops.some((s) => !validShop(s))) {

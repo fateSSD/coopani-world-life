@@ -1717,7 +1717,9 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
   let inFlight = null;
   let latestAppliedSeq = 0;
   let syncSeqCounter = 0;
+  let reqIdCounter = 0;
   let epoch = 0;
+  let lastActiveSig = '';
 
   const clearTimer = (id) => {
     if (id == null) return;
@@ -1729,16 +1731,29 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
     if (tickTimer != null) { clearTimer(tickTimer); tickTimer = null; }
     if (syncTimer != null) { clearTimer(syncTimer); syncTimer = null; }
   };
+  /* 活动标识/起止指纹：同毫秒替换活动也会变化，用于换代并解绑旧请求锁。 */
+  const activeSigOf = (snap) => {
+    if (!snap) return '';
+    const a = snap.activity;
+    const z = snap.asleep;
+    if (a) return `a|${a.kind || ''}|${a.id || ''}|${a.label || ''}|${a.from || ''}|${a.until || ''}`;
+    if (z) return `s|${z.from || ''}|${z.until || ''}`;
+    if (snap.travelWorkout) return `t|${snap.travelWorkout.mode || ''}|${snap.travelWorkout.label || ''}`;
+    if (snap.workoutCooldownUntil) return `c|${snap.workoutCooldownUntil}`;
+    return '';
+  };
 
   /*
-   * 20 秒同刻同步：发起时闭包捕获单调 seq 与代次，await 后才解锁；
-   * 旧 seq / 失效代次 / 已卸载的回执一律拒收，绝不回滚基点或重挂。
+   * 20 秒同刻同步：发起时闭包捕获单调 seq、代次与快照对象，await 后才解锁；
+   * 旧 seq / 失效代次 / 已被 render 替换的快照 / 已卸载的回执一律拒收。
    */
-  const applySync = (fresh, reqSeq, reqEpoch) => {
+  const applySync = (fresh, reqSeq, reqEpoch, reqSnap) => {
     if (disposed || halted || reqEpoch !== epoch) return false;
     if (!fresh || typeof fresh !== 'object') return false;
     if (typeof reqSeq === 'number' && reqSeq <= latestAppliedSeq) return false;
     const cur = typeof getSnap === 'function' ? getSnap() : null;
+    /* 回执按请求捕获的快照对象校验：render 已替换活动后，替换前的旧响应不得回写。 */
+    if (reqSnap && cur && reqSnap !== cur) return false;
     /* 双重保险：即便 seq 因宿主重排而失真，旧时点快照也不得覆盖新基点。 */
     if (cur && typeof cur === 'object' && Number.isFinite(cur.snapshotAtMs)
       && Number.isFinite(fresh.snapshotAtMs) && fresh.snapshotAtMs < cur.snapshotAtMs) return false;
@@ -1757,14 +1772,17 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
     syncTimer = ctx.timeout(() => {
       syncTimer = null;
       if (disposed || halted || inFlight) return;
+      const reqId = ++reqIdCounter;
       const reqSeq = ++syncSeqCounter;
       const reqEpoch = epoch;
-      inFlight = { seq: reqSeq, epoch: reqEpoch };
+      const reqSnap = typeof getSnap === 'function' ? getSnap() : null;
+      inFlight = { id: reqId, seq: reqSeq, epoch: reqEpoch };
       const settle = () => {
-        if (inFlight && inFlight.seq === reqSeq && inFlight.epoch === reqEpoch) inFlight = null;
+        /* 仅当仍是本次请求持锁时才解锁；换活动后旧请求永不结算也不能清掉新锁。 */
+        if (inFlight && inFlight.id === reqId) inFlight = null;
         if (!disposed && !halted) scheduleSync();
       };
-      const handle = (fresh) => { applySync(fresh, reqSeq, reqEpoch); };
+      const handle = (fresh) => { applySync(fresh, reqSeq, reqEpoch, reqSnap); };
       try {
         const req = ctx.invoke('snapshot');
         if (req && typeof req.then === 'function') {
@@ -1890,22 +1908,38 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
   const ensureLoop = () => {
     if (disposed) return;
     const snap = typeof getSnap === 'function' ? getSnap() : null;
-    if (!snap || (!snap.asleep && !snap.activity && !snap.travelWorkout && !snap.workoutCooldownUntil)) {
+    const active = Boolean(snap && (snap.asleep || snap.activity || snap.travelWorkout || snap.workoutCooldownUntil));
+    if (!active) {
+      lastActiveSig = '';
       halted = true;
       epoch += 1;
+      inFlight = null;
       cancelTimers();
       return;
     }
-    /* 新一轮活动（render 后再次 pulse）允许重启；旧代次回执仍被 epoch 拒绝。 */
+    const sig = activeSigOf(snap);
+    if (sig !== lastActiveSig) {
+      /*
+       * 活动替换/起止变化（含同毫秒 cancel+新活动）：旧代次失效并解绑 inFlight 锁，
+       * 清掉旧 20s 轮询后按新活动独立调度；旧请求即使永不结算也不饿死新同步。
+       */
+      lastActiveSig = sig;
+      epoch += 1;
+      inFlight = null;
+      if (syncTimer != null) { clearTimer(syncTimer); syncTimer = null; }
+    }
+    /* 新一轮活动允许重启；旧代次回执仍被 epoch/快照对象拒绝。 */
     halted = false;
     tickDom();
-    if (tickTimer != null) return;
+    /* 首次挂载即已到期：tickDom 停表后复查，禁止再挂秒表或同步。 */
+    if (halted || disposed) return;
     scheduleSync();
+    if (tickTimer != null) return;
     tickTimer = ctx.timeout(() => {
       tickTimer = null;
       if (disposed || halted) return;
       tickDom();
-      if (!halted) ensureLoop();
+      if (!halted && !disposed) ensureLoop();
     }, 1000);
   };
 
@@ -1920,6 +1954,7 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
     halted = true;
     epoch += 1;
     inFlight = null;
+    lastActiveSig = '';
     cancelTimers();
   };
   return pulse;
