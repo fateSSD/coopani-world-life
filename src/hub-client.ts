@@ -1156,12 +1156,20 @@ export async function hubListListings(
       expiresAt: x.expiresAt,
     };
   });
+  /* 每个查询范围先在过滤前拒重复行与超额行：重复 id / 超过 total 一律整次残缺。 */
+  const uniqueIds = new Set(stalls.map((st) => st.id));
+  if (uniqueIds.size !== stalls.length) {
+    return { ok: false, incomplete: true, buyerTownId: null, stalls: [], reason: 'INVALID_LISTINGS_DUPLICATE' };
+  }
   const rawTotal: unknown = res.data.total;
   let totalVal: number | undefined;
-  if (rawTotal !== undefined && rawTotal !== null && rawTotal !== '') {
-    /* 显式 total 必须是有限非负整数；'bad'/布尔/小数等一律整次残缺，绝不当缺省。 */
+  /* 只有真正缺少 total 字段才走旧服无总数兼容；显式 null/空串/非法一律拒绝。 */
+  if (rawTotal !== undefined) {
     if (typeof rawTotal !== 'number' || !Number.isFinite(rawTotal) || !Number.isInteger(rawTotal) || rawTotal < 0) {
       return { ok: false, incomplete: true, buyerTownId: null, stalls: [], reason: 'INVALID_LISTINGS_TOTAL' };
+    }
+    if (stalls.length > rawTotal) {
+      return { ok: false, incomplete: true, buyerTownId: null, stalls: [], reason: 'INVALID_LISTINGS_OVER_TOTAL' };
     }
     totalVal = rawTotal;
   }
@@ -1309,9 +1317,10 @@ export async function hubListMyStalls(
    * （Hub 默认单页上限）或指定了 townId（跨城迁居后旧城还有在售摊位），必须继续查全服并标截断。
    */
   const pageCutoff = Math.min(50, limit);
+  /* 每个查询范围各自核算：显式 total 必须与去重后的唯一 ID 数严格相等才算完整。 */
   let complete = !townId && (
     scoped.total !== undefined
-      ? scoped.stalls.length >= scoped.total
+      ? scoped.stalls.length === scoped.total && new Set(scoped.stalls.map((st) => st.id)).size === scoped.total
       : scoped.stalls.length < pageCutoff
   );
   if (!complete && townId) {
@@ -1320,9 +1329,10 @@ export async function hubListMyStalls(
       return { ok: false, incomplete: true, stalls: [], complete: false, mode: 'fallback', reason: global.reason };
     }
     if (global.ok) {
+      /* 城与全服各自完整性独立核算；自然重叠只在合并进 mine 时去重，不跨范围混算。 */
       pool = [...pool, ...global.stalls];
       complete = global.total !== undefined
-        ? global.stalls.length >= global.total
+        ? global.stalls.length === global.total && new Set(global.stalls.map((st) => st.id)).size === global.total
         : global.stalls.length < pageCutoff;
     }
   }

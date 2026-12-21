@@ -518,6 +518,64 @@ test('招贴⑧：归属矛盾、旧服缺 isMine、stock=null、total=bad、分
   assert.equal(readWhaleLedger(dir).length, 1);
 });
 
+/* -------- 招贴⑨：旧服忽略 mine 时重复/超额/显式 null/空串 total -------- */
+test('招贴⑨：旧服忽略 mine 时 dup/over/nil/blank 均零 POST 零鲸账；稳定 200+1 分页仍 1 POST', async (t) => {
+  const own = (hub, id, name, over = {}) => ({
+    id, townId: 'lanzhou-reedpond', townName: '兰州·芦花塘', sellerName: '测试鱼',
+    sellerPetId: hub.petId, isMine: true, itemName: name, unitPrice: 18, stockLeft: 6,
+    expiresAt: new Date(T0 + 86_400_000).toISOString(), meta: {}, ...over,
+  });
+  const expectReject = async (mode, wrap) => {
+    const hub = makeHub();
+    t.after(() => hub.uninstall());
+    hub.shops = [shop({ items: [item('shi_1', '茶')] })];
+    const f = globalThis.fetch;
+    globalThis.fetch = async (u, o) => {
+      if (String(u).includes('/market/listings')) {
+        const r = wrap(String(u), hub);
+        if (r) return r;
+      }
+      return f(u, o);
+    };
+    const { call, dir } = makeAdWorld(t, hub);
+    const res = await call({ stall_id: '茶' });
+    assert.match(res.text, /残缺|中止|INVALID|未扣款未投广/, `${mode} 应拒绝：${res.text}`);
+    assert.equal(hub.campaignPosts.length, 0, `${mode} 必须零 POST`);
+    assert.equal(readWhaleLedger(dir).length, 0, `${mode} 必须零鲸账`);
+  };
+  const other = (hub) => ({ ...own(hub, 'lst_o', '别家茶'), isMine: false, sellerPetId: 'other' });
+
+  // dup：total=2 但同一他人 ID 重复两行（唯一数 1）
+  await expectReject('dup', (s, hub) => ok({ total: 2, listings: [other(hub), other(hub)] }));
+  // over：total=0 却有一行
+  await expectReject('over', (s, hub) => ok({ total: 0, listings: [other(hub)] }));
+  // nil：空列表显式 total=null
+  await expectReject('nil', () => ok({ total: null, listings: [] }));
+  // blank：空列表显式 total=''
+  await expectReject('blank', () => ok({ total: '', listings: [] }));
+
+  // stable：200+1 稳定分页各页 total=201 → 仅 1 POST / 1 鲸账
+  const hub = makeHub();
+  t.after(() => hub.uninstall());
+  hub.shops = [shop({ items: [item('shi_1', '茶')] })];
+  const f = globalThis.fetch;
+  globalThis.fetch = async (u, o) => {
+    const s = String(u);
+    if (s.includes('/market/listings')) {
+      const url = new URL(s);
+      const offset = Number(url.searchParams.get('offset') || 0);
+      if (offset === 0) return ok({ total: 201, listings: Array.from({ length: 200 }, (_, i) => own(hub, `lst_${i}`, `无关${i}`)) });
+      return ok({ total: 201, listings: [own(hub, 'lst_x', '末项')] });
+    }
+    return f(u, o);
+  };
+  const { call, dir } = makeAdWorld(t, hub);
+  const res = await call({ stall_id: '茶' });
+  assert.match(res.text, /招贴挂上了/);
+  assert.equal(hub.campaignPosts.length, 1);
+  assert.equal(readWhaleLedger(dir).length, 1);
+});
+
 /* ------------------- 睡眠仲裁同源（P1 / 非 P1） ------------------- */
 const sleepState = (now, session, decor = []) => {
   const s = freshState(now);
