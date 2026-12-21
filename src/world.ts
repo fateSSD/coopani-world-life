@@ -21598,14 +21598,14 @@ export class LifeWorld implements World {
       pledge: pledge ? { ...pledge, dateLabel: pledge.targetDateKey ?? '日期待定' } : null,
       /** 今日出游事件的核对：按阶段取她此刻对应的城——在途看 leg.toName（目的地），停留看当前城。 */
       travelToday: (() => {
-        const currentCity = !j.installed ? ''
+        const currentCity = !j.installed || j.clockStale ? ''
           : j.phase === 'traveling' ? ((j.toName ?? '').trim() || (j.destinationCity ?? '').trim()) : j.cityName.trim();
         return day.events.filter((e) => e.kind === 'travel').map((e) => {
           const eventCity = (e.cityName ?? '').trim();
           return {
             id: e.id, title: e.title, cityName: e.cityName ?? null, done: e.doneAtMs != null,
             currentCity: currentCity || null,
-            traveling: j.installed && (j.phase === 'staying' || j.phase === 'traveling'),
+            traveling: j.installed && !j.clockStale && (j.phase === 'staying' || j.phase === 'traveling'),
             cityMatch: !eventCity || !j.installed ? null : isTravelEventMatched(e, j),
           };
         });

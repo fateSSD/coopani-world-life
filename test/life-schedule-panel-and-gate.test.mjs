@@ -377,7 +377,7 @@ test('⑤ setTravelGate(2500) 原子写 life-public.json（保留 ledger 与单 
 
 test('panelInvoke schedule 9 路由严格校验；先落盘广播再返快照', async () => {
   const dir = tmp('life-s43-panel-');
-  const w = makeWorld(dir);
+  const w = makeWorld(dir, {}, () => new Date('2026-12-21T04:00:00Z')); // 周一上海 12:00，固定避免真实时钟漂移
   w.host = makeHost();
   await w.start(makeHost());
   const call = (m, a) => w.panelInvoke('schedule', m, [a]);
@@ -780,6 +780,15 @@ test('返修 L3b：isTravelEventMatched 统一在途/停留匹配——已匹配
   assert.equal(review.pending.includes('去上海'), true, '不匹配出游仍进复盘');
   assert.equal(review.lines.join('').includes('去西安'), false);
   assert.equal(scheduleReview(nightDay, true).pending.includes('去西安'), false, '不传 journey 同样不进复盘');
+
+  const stale = { ...travel, clockStale: true };
+  assert.equal(sched.isTravelEventMatched(evXi, stale), false, '断更快照不得判出游匹配');
+  const s2 = freshState(T0);
+  s2.lastKnownTimezone = 'Asia/Shanghai';
+  s2.schedule.events.push({ id: 't_xi', dateKey: '2026-12-16', kind: 'travel', title: '去西安', cityName: '西安', remindTime: '09:00', doneAtMs: null, createdBy: 'user' });
+  const staleDay = scheduleDay(s2, T0, stale, { sick: false, tired: false, away: false });
+  assert.equal(staleDay.events.find((e) => e.id === 't_xi').done, false, '断更不得把出游算完成');
+  assert.equal(dueScheduleReminders(s2, staleDay, stale).some((x) => x.includes('去西安')), true, '断更不得静音出游提醒');
 });
 
 test('返修 L4：庄园只在真正生效时记完工——面板直接浇/喂记一条，排队后被面板代浇的全跳过读条不再记', async () => {

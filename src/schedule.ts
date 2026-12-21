@@ -378,7 +378,7 @@ export function isTravelEventMatched(
   event: Pick<ScheduleEvent, 'kind' | 'cityName'>,
   journey?: ScheduleJourney | null,
 ): boolean {
-  if (event.kind !== 'travel' || !journey || journey.installed === false) return false;
+  if (event.kind !== 'travel' || !journey || journey.installed === false || journey.clockStale) return false;
   const phase = journey.phase;
   if (phase !== 'traveling' && phase !== 'staying') return false;
   const current = phase === 'traveling'
