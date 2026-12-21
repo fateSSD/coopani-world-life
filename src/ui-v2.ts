@@ -23,7 +23,7 @@ import { MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS, type ActiveItemBuff } from '
 import { normalizeCityName } from './jobs.ts';
 import type { LifePhotoRecord } from './photo-book.ts';
 
-export type UiTabId = 'now' | 'home' | 'career' | 'growth' | 'mail' | 'extensions';
+export type UiTabId = 'now' | 'home' | 'career' | 'growth' | 'mail' | 'extensions' | 'schedule';
 
 export type UiModSlotPoint =
   | 'overview_widgets'
@@ -88,6 +88,15 @@ export interface UiSnapshotV2 {
   ledgerView?: unknown;
   courses?: unknown[];
   souvenirAllowance?: { used: number; limit: number; remaining: number };
+  /** 单 43：今日日程速览（此刻页只读卡片）。 */
+  scheduleToday?: {
+    dateKey: string;
+    weekdayLabel: string;
+    overrideLabel: string | null;
+    summary: string;
+    items: Array<{ title: string; status: 'done' | 'pending' | 'suspended'; label: string; suspendLabel: string | null }>;
+    travelGateLabel: string | null;
+  };
   workshopDir?: string;
   homeRooms?: {
     /** 当前生效值（离家时按严格居家规则归零；保留字段名兼容既有快照断言）。 */
@@ -168,6 +177,8 @@ export interface UiSnapshotV2 {
 }
 
 export interface BuildUiV2Input {
+  /** 单 43：「此刻」页今日日程速览卡片（只读）。 */
+  scheduleToday?: UiSnapshotV2['scheduleToday'];
   now: Date;
   dataDir: string;
   townName: string;
@@ -351,6 +362,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   return {
     schemaVersion: 2,
     generatedAtMs: nowMs,
+    ...(input.scheduleToday ? { scheduleToday: input.scheduleToday } : {}),
     header: {
       locationLabel,
       currentPlaceLabel,

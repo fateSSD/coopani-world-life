@@ -52,7 +52,7 @@ test('二期收尾：journey-public.json 四格对齐与 day/wants/relation 三�
     const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
     await world.start(silentHost);
     const ui = world.webUi();
-    assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
+    assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
 
     const careerSnap = await ui.invoke('career', 'snapshot');
     assert.equal(careerSnap.career.certs.length, 18);
@@ -1764,7 +1764,7 @@ test('1.4.2 面板自动化回归：无头 DOM 桩挂载全部 7 个页签无异
     await world.start(silentHost);
     const ui = world.webUi();
 
-    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions'];
+    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'];
     const legacyAliases = ['wants', 'relation', 'market', 'diary', 'library'];
     assert.deepEqual(ui.panels.map((p) => p.id), tabNames);
     assert.deepEqual(new Set(Object.keys(panels)), new Set([...tabNames, ...legacyAliases]));

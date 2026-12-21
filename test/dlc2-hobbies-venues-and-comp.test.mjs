@@ -1061,8 +1061,8 @@ test('判据4：无头 DOM 正式只读卡片、overview_widgets、配额区、�
     assert.equal((await tool.handler({ action: 'comp_submit', track: 'photo', workSummary: '河岸夜色的几张试拍' })).ok, true);
 
     const ui = world.webUi();
-    assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions'], '6 主导航不变');
-    assert.equal(ui.panels.length, 6);
+    assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'], '7 主导航不变');
+    assert.equal(ui.panels.length, 7);
 
     const growthSnap = await world.panelInvoke('growth', 'snapshot', []);
     assert.ok(growthSnap.uiV2.hobbiesAndCompetition, '开启后快照应包含 hobbiesAndCompetition');

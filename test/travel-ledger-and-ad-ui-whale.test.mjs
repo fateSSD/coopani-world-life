@@ -711,7 +711,7 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
     const panels = panelMod.default.panels;
 
     // 主导航保持不变（now/home/career/growth/mail/extensions 6 面板 + 5 旧别名）
-    assert.deepEqual(w.world.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
+    assert.deepEqual(w.world.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
     assert.ok(panels.wants && panels.relation && panels.market && panels.diary && panels.library);
 
     const snapNow = await w.world.panelInvoke('now', 'snapshot', []);

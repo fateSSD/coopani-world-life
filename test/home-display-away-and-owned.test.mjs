@@ -291,7 +291,7 @@ test('无头 DOM：家园总览离家提示居家值与展柜拥有态，展开�
   try {
     const world = setupWorld(dir, now);
     const uiBefore = world.webUi();
-    assert.deepEqual(uiBefore.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
+    assert.deepEqual(uiBefore.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
 
     writeJourney(dir, { phase: 'staying', city: { id: 'shenzhen', name: '深圳' }, home: { id: 'beijing', name: '北京' } }, now);
     const snapAway = await world.panelInvoke('home', 'snapshot');
@@ -355,7 +355,7 @@ test('无头 DOM：家园总览离家提示居家值与展柜拥有态，展开�
       assert.doesNotMatch(capsHome, /一键吃饭|替她上班|替她考证|立即去做菜|立即买卖股票|手动喂宠/);
     });
     const uiAfter = world.webUi();
-    assert.deepEqual(uiAfter.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
+    assert.deepEqual(uiAfter.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

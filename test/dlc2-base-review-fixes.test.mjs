@@ -695,7 +695,7 @@ test('澄清：过时 Refunded=0 快照冲突口径 + 二期 5 条动态硬约�
     assert.deepEqual(addedKeys, ['life.companionRules'], '关闭态零变化，开启只新增动态硬约束变量');
     assert.match(varsOn['life.companionRules'], /ownCash/);
     assert.match(varsOn['life.companionRules'], /7 天/);
-    assert.match(varsOn['life.companionRules'], /6 项/);
+    assert.match(varsOn['life.companionRules'], /7 项/);
     const ruleDeferred = on.host.deferred.find((d) => d.spec?.type === 'life.companion_rules');
     assert.ok(ruleDeferred, '开启态应通过 pushDeferred 注入动态硬约束');
     assert.equal(ruleDeferred.spec.senderKey, 'life:companion_rules:2026-12-10', '冷开 senderKey 日期须用注入逻辑日期');

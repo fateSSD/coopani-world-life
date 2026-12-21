@@ -1012,7 +1012,7 @@ test('Hub v1 断网降级不崩、清空 hubUrl 平滑退回单机、及无头 D
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     const panelMod = await import(`../${pkg.cortico.webUiClient}?hubtest=${Date.now()}`);
     const panels = panelMod.default.panels;
-    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions'];
+    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'];
     const mountedText = {};
     for (const tab of tabNames) {
       const root = new FakeNode(1, 'div');

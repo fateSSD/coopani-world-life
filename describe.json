@@ -790,155 +790,152 @@
       }
     },
     {
-      "name": "life_intent",
-      "description": "维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "topic"
-        ],
-        "properties": {
-          "topic": {
-            "type": "string",
-            "enum": [
-              "habit",
-              "watch",
-              "want",
-              "ask",
-              "pledge",
-              "rhythm",
-              "decline"
-            ],
-            "description": "意向板块"
-          },
-          "action": {
-            "type": "string",
-            "description": "want动作(add/drop)。"
-          },
-          "what": {
-            "type": "string",
-            "description": "事项内容。"
-          },
-          "when": {
-            "type": "string",
-            "description": "habit触发时机。"
-          },
-          "drop": {
-            "type": [
-              "boolean",
-              "string"
-            ],
-            "description": "删除habit/watch(true或条目id)。"
-          },
-          "scale": {
-            "type": "string",
-            "enum": [
-              "small",
-              "big"
-            ],
-            "description": "大小事。"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "thing",
-              "place",
-              "buy",
-              "go",
-              "do"
-            ],
-            "description": "want类别。"
-          },
-          "note": {
-            "type": "string",
-            "description": "备注。"
-          },
-          "blocked": {
-            "type": "string",
-            "enum": [
-              "money",
-              "time",
-              "ask",
-              "doubt",
-              "info",
-              "answer"
-            ],
-            "description": "ask卡点。"
-          },
-          "cost": {
-            "type": "number",
-            "description": "ask花费。"
-          },
-          "id": {
-            "type": "string",
-            "description": "ask/pledge条目id。"
-          },
-          "to": {
-            "type": "string",
-            "description": "pledge对象。"
-          },
-          "dueHours": {
-            "type": "number",
-            "description": "承诺期限小时。"
-          },
-          "said": {
-            "type": "string",
-            "description": "原话。"
-          },
-          "done": {
-            "type": "boolean",
-            "description": "兑现或逾期认账。"
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "off",
-              "random_rhythm",
-              "fixed_rhythm",
-              "self_rhythm"
-            ],
-            "description": "作息模式。"
-          },
-          "morning_bias": {
-            "type": "array",
-            "items": {
-              "type": "string"
+        "name": "life_intent",
+        "description": "维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝/日程",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "topic"
+          ],
+          "properties": {
+            "topic": {
+              "type": "string",
+              "enum": [
+                "habit",
+                "watch",
+                "want",
+                "ask",
+                "pledge",
+                "rhythm",
+                "decline",
+                "schedule"
+              ],
+              "description": "意向板块"
             },
-            "description": "上午偏向标签。"
-          },
-          "afternoon_bias": {
-            "type": "array",
-            "items": {
-              "type": "string"
+            "action": {
+              "type": "string",
+              "description": "want(add/drop)；日程add_event/postpone/done/drop。"
             },
-            "description": "下午偏向标签。"
-          },
-          "evening_bias": {
-            "type": "array",
-            "items": {
-              "type": "string"
+            "what": {
+              "type": "string",
+              "description": "事项内容。"
             },
-            "description": "晚间偏向标签。"
-          },
-          "preferred_bed_hour": {
-            "type": "number",
-            "description": "就寝小时(21-26)。"
-          },
-          "reset": {
-            "type": "boolean",
-            "description": "清空节律偏好。"
+            "when": {
+              "type": "string",
+              "description": "habit时机；日期。"
+            },
+            "drop": {
+              "type": [
+                "boolean",
+                "string"
+              ],
+              "description": "删habit/watch(true或id)。"
+            },
+            "scale": {
+              "type": "string",
+              "enum": [
+                "small",
+                "big"
+              ],
+              "description": "大小事。"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "thing",
+                "place",
+                "buy",
+                "go",
+                "do"
+              ],
+              "description": "want类别。"
+            },
+            "note": {
+              "type": "string",
+              "description": "备注。"
+            },
+            "blocked": {
+              "type": "string",
+              "enum": [
+                "money",
+                "time",
+                "ask",
+                "doubt",
+                "info",
+                "answer"
+              ],
+              "description": "ask卡点。"
+            },
+            "cost": {
+              "type": "number",
+              "description": "ask花费。"
+            },
+            "id": {
+              "type": "string",
+              "description": "ask/pledge/日程id。"
+            },
+            "to": {
+              "type": "string",
+              "description": "pledge对象。"
+            },
+            "dueHours": {
+              "type": "number",
+              "description": "承诺期限小时。"
+            },
+            "said": {
+              "type": "string",
+              "description": "原话。"
+            },
+            "done": {
+              "type": "boolean",
+              "description": "兑现或逾期认账。"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "off",
+                "random_rhythm",
+                "fixed_rhythm",
+                "self_rhythm"
+              ],
+              "description": "作息模式。"
+            },
+            "morning_bias": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "上午偏向。"
+            },
+            "afternoon_bias": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "下午偏向。"
+            },
+            "evening_bias": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "晚间偏向。"
+            },
+            "preferred_bed_hour": {
+              "type": "number",
+              "description": "就寝小时(21-26)。"
+            },
+            "reset": {
+              "type": "boolean",
+              "description": "清空节律。"
+            }
           }
-        }
+        },
+        "tags": [
+          "write"
+        ]
       },
-      "tags": [
-        "write"
-      ],
-      "summary": {
-        "zh": "管理自我意向账本（常态/留意/想要/悬着/承诺/软作息节律偏好）。",
-        "en": "Maintain personal habits, watches, wants, open questions, pledges, and daily rhythm preferences."
-      }
-    },
     {
       "name": "life_social",
       "description": "社交往来：出门逛逛(out)/收下礼物(gift)/邻里串门(visit)/Hub鱼间私信与街坊关系(mail)。",

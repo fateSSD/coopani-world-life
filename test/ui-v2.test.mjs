@@ -140,7 +140,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       });
 
       const ui = world.webUi();
-      assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
+      assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
 
       const { doc } = makeDom();
       globalThis.document = doc;

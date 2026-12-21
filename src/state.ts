@@ -232,6 +232,10 @@ import {
   type ValidSleepSegmentRecord,
 } from './sleep-arbitration.ts';
 import { normPendingReceiptRecords, type TerminalReceiptRecord } from './pending-receipts.ts';
+import {
+  emptySchedule, normalizeCompletedActivities, normalizeScheduleFor, recordCompletedActivity, stampActivityZone,
+  type CompletedActivity, type CompletedCategory, type ScheduleState,
+} from './schedule.ts';
 export {
   computeHomeNightDecayRelief,
   lifeIsAsleep,
@@ -785,6 +789,8 @@ export interface ActiveTask {
   skipActMoodFacetDelta?: boolean;
   /** 单 39：本城爱好场次（outing/shop）附带的任务元数据。 */
   hobbyTask?: HobbyTask;
+  /** 单 43：开工时所在时区（供完工时按当时时区独立归日）。 */
+  timezone?: string | null;
 }
 
 /** G 类轻载具/司机连续接单时段（§4.15）。 */
@@ -1267,6 +1273,14 @@ export interface LifeState {
   lastGiftPhotoTripKey?: string;
   /** 工坊外部扩展状态隔离存储（v2.0）。 */
   modData?: Record<string, unknown>;
+  /** 单 43：成功完工去重台账（近 14 天，仅真正结算时写入）。 */
+  completedActivities?: CompletedActivity[];
+  /** 单 43：日程与规划（日常/日历/出游资金门槛）。 */
+  schedule?: ScheduleState;
+  /** 单 43：最近一次从巡游世界读到的所在地时区；断更时沿用，不退回机器时区。 */
+  lastKnownTimezone?: string | null;
+  /** 单 43：居家时所在时区（兜底）。 */
+  homeTimezone?: string | null;
 }
 
 export interface SpecialtyBagItem {
@@ -2360,6 +2374,8 @@ export function freshState(now: Date = new Date()): LifeState {
     activeMealBuff: null,
     modData: {},
     rentLastDay: localDateKey(now),
+    completedActivities: [],
+    schedule: emptySchedule(),
   };
 }
 
@@ -3114,6 +3130,10 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     ...(typeof (s as Partial<LifeState>).ranchRentLastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test((s as Partial<LifeState>).ranchRentLastDay!)
       ? { ranchRentLastDay: (s as Partial<LifeState>).ranchRentLastDay }
       : {}),
+    ...(typeof (s as Partial<LifeState>).lastKnownTimezone === 'string' ? { lastKnownTimezone: (s as Partial<LifeState>).lastKnownTimezone } : {}),
+    ...(typeof (s as Partial<LifeState>).homeTimezone === 'string' ? { homeTimezone: (s as Partial<LifeState>).homeTimezone } : {}),
+    completedActivities: normalizeCompletedActivities((s as Partial<LifeState>).completedActivities, now.getTime()),
+    schedule: normalizeScheduleFor((s as Partial<LifeState>).schedule, now, (s as Partial<LifeState>).lastKnownTimezone),
   };
 }
 
@@ -4536,6 +4556,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   }
 
   reconcileExternalCashMutation(state.money);
+  /* 单 43：给手上这项活动盖上开工时区（tick 先把新鲜快照的时区存进 lastKnownTimezone，这里只补章）。 */
+  stampActivityZone(state);
   state.noticeBoard = normNoticeBoard(state.noticeBoard, to);
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, to);
   state.moodFacets = normMoodFacets(state.moodFacets);
@@ -4740,6 +4762,21 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
       if (to >= aUntil || choreStop || outOfCash || outOfEnergy || autoFinishFull) {
         const endAt = new Date(hi);
+        /* 单 43：只在真正到点完工时记台账（取消/打断/提前吃饱都不算），按完工瞬时 + 开工时区归日。 */
+        if (to >= aUntil && !choreStop && !outOfCash && !outOfEnergy) {
+          const doneCategory: CompletedCategory | null = actTask.kind === 'work' ? 'work'
+            : actTask.kind === 'act' && (actTask.id === 'wash' || actTask.id === 'nap' || actTask.id === 'rest')
+              ? (actTask.id === 'wash' ? 'wash' : 'rest')
+              : actTask.kind === 'act' && (actTask.courseAttend || actTask.id === 'study') ? 'study'
+                : actTask.kind === 'act' && actTask.hobbyTask ? 'hobby'
+                  : actTask.kind === 'act' && actTask.farmChore ? 'estate' : null;
+          if (doneCategory) {
+            recordCompletedActivity(
+              state, doneCategory, actTask.hobbyTask?.taskId ?? actTask.id, endAt,
+              actTask.timezone ?? state.lastKnownTimezone ?? state.homeTimezone ?? undefined,
+            );
+          }
+        }
         const totalPaid = actTask.costPaid ?? 0;
         if (actTask.kind === 'work') {
           const doneMins = Math.max(0, (hi - aFrom) / 60_000);

@@ -616,7 +616,7 @@ test('6. 面板 UI 稳态与无「芦花塘」/零遥控按钮审计', async () 
     await w.panelInvoke('extensions', 'importZip', [{ base64: zipB64, fileName: 'sample_chengdu_pack.zip' }]);
 
     const uiDecl = w.webUi();
-    assert.deepEqual(uiDecl.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
+    assert.deepEqual(uiDecl.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
 
     const { doc } = makeDom();
     globalThis.document = doc;

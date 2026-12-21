@@ -380,7 +380,7 @@ test('3. 帮助词典覆盖全 6 主导航主要卡片，标题带「？」按�
     });
 
     const uiDef = world.webUi();
-    assert.deepEqual(uiDef.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions'], '6 主导航不变');
+    assert.deepEqual(uiDef.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'], '7 主导航不变');
 
     const { doc } = makeDom();
     globalThis.document = doc;
@@ -388,7 +388,7 @@ test('3. 帮助词典覆盖全 6 主导航主要卡片，标题带「？」按�
 
     const mounted = {};
     const cleanups = [];
-    for (const tabId of ['now', 'home', 'career', 'growth', 'mail', 'extensions']) {
+    for (const tabId of ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']) {
       const root = doc.createElement('div');
       const stop = await panels[tabId].mount({
         root,

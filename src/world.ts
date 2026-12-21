@@ -33,7 +33,7 @@ import {
   lifeModuleRevision, LifePromptModuleService, SCENE_KEYS, validateLifeModuleDocument,
   type LifeModuleSceneContext, type PromptModuleDocument,
 } from './prompt-modules.ts';
-import { buildUiSnapshotV2 } from './ui-v2.ts';
+import { buildUiSnapshotV2, type UiSnapshotV2 } from './ui-v2.ts';
 import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, WorldLamp, TriggerMode, EventTag, EventEnvelope, StoragePart,
 } from 'cortico/core/types.ts';
@@ -53,7 +53,7 @@ import {
   RECIPES, WORKBENCH_RECIPES,
   EQUIP_MAINTAIN, equipMaintainName, CITY_SPECIALTIES, specialtiesForCity, normalizeCityName,
   advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
-  applyMaintainEquip, applyBuySpecialty, applyUseSpecialty,
+  applyMaintainEquip, applyBuySpecialty, applyUseSpecialty, activeSickCondition,
   applyPlaceTravelDisplay, applyRemoveTravelDisplay, travelDisplaySlotInfo, collectedSouvenirCatalogIds, resolveCatalogId,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
   beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, calcProfit20SellUnitPrice, solarTermOf,
@@ -138,8 +138,15 @@ import {
   completeHobbyArtifact, buildHobbiesCompetitionView,
   reconcileEntrantBinding, enterHobbyCompetition, submitHobbyCompetition,
   hasDueHobbyCompetitions, settleDueHobbyCompetitions, formatHobbyCompResultText,
-  type HobbyId, type CreativeReservation,
+  compCycleFor, type HobbyId, type CreativeReservation,
 } from './hobbies-comp.ts';
+import {
+  emptySchedule, scheduleDay, scheduleMorningSummary, dueScheduleReminders, scheduleReview, postponeDayEvents,
+  importantDates, dueImportantDateReminders, applyScheduleIntent, savingsForecast, resolveZone, shiftDateKey,
+  dateKeyForInstantInZone, EVENT_KIND_LABEL, routineSuspension, SCHEDULE_MAX_ROUTINES, SCHEDULE_MAX_EVENTS, SCHEDULE_KEEP_DAYS,
+  OVERRIDE_LABEL, CATEGORY_LABEL, SLOT_LABEL, WEEKDAY_LABEL, recordCompletedActivity,
+  type SuspensionInput, type PledgeSummaryInput, type ScheduleRoutine, type ScheduleEvent, type ScheduleEventKind, type ScheduleEventView,
+} from './schedule.ts';
 import {
   writeTerminalReceipt, terminalReceiptExists,
   type TerminalReceiptRecord, type PendingReceiptNightShare,
@@ -4280,6 +4287,18 @@ export class LifeWorld implements World {
     void this.maybePushStreetAdReminders(now, generation);
 
     this.journey = readJourney(this.opts.dataDir, now);
+    /* 单 43：记住所在地时区——快照断更后仍按已知时区归日，不退回机器时区。 */
+    {
+      const cityTz = this.journey.installed && !this.journey.clockStale ? this.journey.cityTz : null;
+      if (cityTz && this.state.lastKnownTimezone !== cityTz) {
+        this.state.lastKnownTimezone = cityTz;
+        this.stateSaveDirty = true;
+      }
+      if (cityTz && this.effectiveJourneyPhase(this.journey) === 'home' && this.state.homeTimezone !== cityTz) {
+        this.state.homeTimezone = cityTz;
+        this.stateSaveDirty = true;
+      }
+    }
     if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
       await this.syncJourneyReturnBundles(now);
     }
@@ -4379,6 +4398,7 @@ export class LifeWorld implements World {
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
+    this.tickSchedule(now, r.woke !== null, this.journey);
     this.applyRuntimeWorkshopCityFallback(tickWsCat, now);
     /*
      * 收旅行扩展递过来的花销条子必须放在 advance() 之后、r.hours <= 0 判退之前：
@@ -5574,6 +5594,18 @@ export class LifeWorld implements World {
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
     }
     this.journey = readJourney(this.opts.dataDir, now);
+    /* 单 43：记住所在地时区——快照断更后仍按已知时区归日，不退回机器时区。 */
+    {
+      const cityTz = this.journey.installed && !this.journey.clockStale ? this.journey.cityTz : null;
+      if (cityTz && this.state.lastKnownTimezone !== cityTz) {
+        this.state.lastKnownTimezone = cityTz;
+        this.stateSaveDirty = true;
+      }
+      if (cityTz && this.effectiveJourneyPhase(this.journey) === 'home' && this.state.homeTimezone !== cityTz) {
+        this.state.homeTimezone = cityTz;
+        this.stateSaveDirty = true;
+      }
+    }
     if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
       await this.syncJourneyReturnBundles(now);
     }
@@ -6243,6 +6275,12 @@ export class LifeWorld implements World {
         ackedReturnItemIds: [...(this.state.dlcCompanion?.ackedReturnItemIds ?? [])],
         updatedAt: now.toISOString(),
         updatedAtMs: now.getTime(),
+        /* 单 43：与 ledger.ownCash 同一次原子写入的出游门槛切片（0=不限制）。 */
+        travelGate: {
+          minOwnCash: Math.max(0, Math.round(this.state.schedule?.minOwnCashForTravel ?? 0)),
+          updatedAt: now.toISOString(),
+          updatedAtMs: now.getTime(),
+        },
         ledger: {
           cash: totalCash,
           ownCash,
@@ -9683,6 +9721,75 @@ export class LifeWorld implements World {
     return cat;
   }
 
+  /**
+   * 单 43：日程时区视图下的到点提醒、晨间醒后摘要与 21:00 后睡前复盘。零惩罚：只汇报，不动心情与五维。
+   */
+  private tickSchedule(now: Date, woke: boolean, journey: JourneyView): void {
+    if (!this.state.schedule) this.state.schedule = emptySchedule();
+    const day = scheduleDay(this.state, now, journey, this.scheduleGuard(journey));
+    const awake = !isAsleep(this.state, now);
+    const lines: string[] = [];
+    if (woke && awake) lines.push(scheduleMorningSummary(day));
+    if (awake) {
+      lines.push(...dueScheduleReminders(this.state, day));
+      const pledge = this.journeyPledgeSummary();
+      const dates = importantDates(this.state, pledge, compCycleFor(now.getTime()), resolveZone(this.state, journey));
+      lines.push(...dueImportantDateReminders(this.state, day.dateKey, dates));
+      const review = scheduleReview(day, awake);
+      if (review.due && this.state.schedule.reviewedDay !== day.dateKey) {
+        this.state.schedule.reviewedDay = day.dateKey;
+        lines.push(...review.lines);
+      }
+    }
+    if (!lines.length) return;
+    if (this.state.schedule.remindedKeys.length || this.state.schedule.reviewedDay) this.stateSaveDirty = true;
+    const text = lines.join('\n');
+    const host = this.host;
+    if (!host) return;
+    if (typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0) {
+      host.pushDeferred({
+        type: 'life.schedule',
+        senderKey: 'schedule:today',
+        tags: ['snapshot'],
+        render: () => ({ text }),
+      }, { trigger: 'piggyback' });
+    } else {
+      void host.pushEvent({
+        type: 'life.schedule', source: this.id, senderKey: 'schedule:today', ts: now.toISOString(), text, tags: ['snapshot'],
+      }, { trigger: 'piggyback' }).catch((e: unknown) => {
+        this.log?.warn(`模拟鱼生：日程提醒推不出去 ${(e as Error).message}`);
+      });
+    }
+  }
+
+  /** 单 43：状态护栏输入——生病 / 熬夜虚弱 / 外出旅游。 */
+  private scheduleGuard(journey: JourneyView): SuspensionInput {
+    const s = this.state;
+    const phase = this.effectiveJourneyPhase(journey);
+    return {
+      sick: activeSickCondition(s, this.now()) !== null,
+      tired: s.conditions.some((c) => c.id === 'sleep_deprived') || s.vitals.energy < 20,
+      away: journey.installed && (phase === 'staying' || phase === 'traveling'),
+    };
+  }
+
+  /** 单 43：巡游世界发布的进行中同行约定（无可证日期时 `targetDateKey` 为 null，面板只展示待定）。 */
+  journeyPledgeSummary(): PledgeSummaryInput | null {
+    try {
+      const p = readJourney(this.opts.dataDir, this.now()).pledgeSummary;
+      return p && typeof p === 'object' ? (p as PledgeSummaryInput) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 单 43：睡前复盘零惩罚一键顺延到明天。 */
+  private postponeScheduleDay(now: Date): { ok: boolean; message: string } {
+    const day = scheduleDay(this.state, now, this.journey, this.scheduleGuard(this.journey));
+    const moved = postponeDayEvents(this.state, day);
+    return { ok: true, message: moved ? `已把 ${moved} 项顺延到明天，安心休息～` : '今天没有需要顺延的安排，安心休息～' };
+  }
+
   private applyRuntimeWorkshopCityFallback(cat: WorkshopCatalog, now: Date): void {
     if (!this.state.workshopTownId) return;
     const fb = reconcileWorkshopCityFallback(this.state, cat, now.getTime());
@@ -9877,33 +9984,33 @@ export class LifeWorld implements World {
   private toolIntent(): ToolDef {
     return {
       name: 'life_intent',
-      description: '维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝',
+      description: '维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝/日程',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['topic'],
         properties: {
-          topic: { type: 'string', enum: ['habit', 'watch', 'want', 'ask', 'pledge', 'rhythm', 'decline'], description: '意向板块' },
-          action: { type: 'string', description: 'want动作(add/drop)。' },
+          topic: { type: 'string', enum: ['habit', 'watch', 'want', 'ask', 'pledge', 'rhythm', 'decline', 'schedule'], description: '意向板块' },
+          action: { type: 'string', description: 'want(add/drop)；日程add_event/postpone/done/drop。' },
           what: { type: 'string', description: '事项内容。' },
-          when: { type: 'string', description: 'habit触发时机。' },
-          drop: { type: ['boolean', 'string'], description: '删除habit/watch(true或条目id)。' },
+          when: { type: 'string', description: 'habit时机；日期。' },
+          drop: { type: ['boolean', 'string'], description: '删habit/watch(true或id)。' },
           scale: { type: 'string', enum: ['small', 'big'], description: '大小事。' },
           kind: { type: 'string', enum: ['thing', 'place', 'buy', 'go', 'do'], description: 'want类别。' },
           note: { type: 'string', description: '备注。' },
           blocked: { type: 'string', enum: ['money', 'time', 'ask', 'doubt', 'info', 'answer'], description: 'ask卡点。' },
           cost: { type: 'number', description: 'ask花费。' },
-          id: { type: 'string', description: 'ask/pledge条目id。' },
+          id: { type: 'string', description: 'ask/pledge/日程id。' },
           to: { type: 'string', description: 'pledge对象。' },
           dueHours: { type: 'number', description: '承诺期限小时。' },
           said: { type: 'string', description: '原话。' },
           done: { type: 'boolean', description: '兑现或逾期认账。' },
           mode: { type: 'string', enum: ['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm'], description: '作息模式。' },
-          morning_bias: { type: 'array', items: { type: 'string' }, description: '上午偏向标签。' },
-          afternoon_bias: { type: 'array', items: { type: 'string' }, description: '下午偏向标签。' },
-          evening_bias: { type: 'array', items: { type: 'string' }, description: '晚间偏向标签。' },
+          morning_bias: { type: 'array', items: { type: 'string' }, description: '上午偏向。' },
+          afternoon_bias: { type: 'array', items: { type: 'string' }, description: '下午偏向。' },
+          evening_bias: { type: 'array', items: { type: 'string' }, description: '晚间偏向。' },
           preferred_bed_hour: { type: 'number', description: '就寝小时(21-26)。' },
-          reset: { type: 'boolean', description: '清空节律偏好。' },
+          reset: { type: 'boolean', description: '清空节律。' },
         },
       },
       tags: ['write'],
@@ -9936,6 +10043,18 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
           const labels = keys.map((k) => VITAL_LABEL[k]).join('、');
           return { text: `记下了：今天不再跟进${labels}的低值提醒，由你自己按节奏来；等数值回升后这次拒绝记录会自动清掉。` };
+        }
+        if (topic === 'schedule') {
+          const now = this.now();
+          await this.settleBeforeTool(now);
+          const res = applyScheduleIntent(this.state, args, now, {
+            zone: resolveZone(this.state, this.journey),
+            ...this.scheduleGuard(this.journey),
+          });
+          if (!res.ok) return { text: res.text, isError: true };
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          return { text: res.text };
         }
         if (topic === 'habit') return this.toolHabit().handler(args);
         if (topic === 'watch') return this.toolWatch().handler(args);
@@ -18466,8 +18585,54 @@ export class LifeWorld implements World {
     const digest = this.recentLedgerDigest(now);
     if (digest) parts.push(`最近流水：${digest}`);
     if (this.bankInfo) parts.push(`家庭账本只计元，鲸联券另账（最近余额 ${this.bankInfo.balance} 鲸）。`);
+    parts.push(this.scheduleStatusLine(j, now));
 
     return parts.join('\n');
+  }
+
+  /** 单 43：「此刻」页今日日程速览卡片的数据（只读，全中文）。 */
+  scheduleTodayCard(now: Date): NonNullable<UiSnapshotV2['scheduleToday']> {
+    if (!this.state.schedule) this.state.schedule = emptySchedule();
+    const j = this.journey;
+    const day = scheduleDay(this.state, now, j, this.scheduleGuard(j));
+    const min = this.state.schedule.minOwnCashForTravel;
+    const ownCash = Math.round(this.state.money.ownCash ?? this.state.money.cash);
+    return {
+      dateKey: day.dateKey,
+      weekdayLabel: WEEKDAY_LABEL[day.weekday] ?? '',
+      overrideLabel: day.override?.label ?? null,
+      summary: scheduleMorningSummary(day),
+      items: [
+        ...day.routines.map((r) => ({ title: r.title, status: r.status, label: `${r.categoryLabel}·${r.slotLabel}`, suspendLabel: r.suspendLabel })),
+        ...day.events.map((e) => ({ title: e.title, status: e.done ? 'done' as const : 'pending' as const, label: e.kindLabel, suspendLabel: null })),
+      ],
+      travelGateLabel: min > 0 ? `出游资金门槛 ${min} 元（现有 ${ownCash} 元）` : null,
+    };
+  }
+
+  /** 单 43：life_status 里的紧凑「今日日程与近期计划」段。 */
+  scheduleStatusLine(j: JourneyView, now: Date): string {
+    if (!this.state.schedule) this.state.schedule = emptySchedule();
+    const day = scheduleDay(this.state, now, j, this.scheduleGuard(j));
+    const sched = this.state.schedule;
+    const lines = [scheduleMorningSummary(day)];
+    const last = shiftDateKey(day.dateKey, 14);
+    for (const e of sched.events
+      .filter((e) => (e.kind === 'travel' || e.kind === 'goal') && e.doneAtMs == null && e.dateKey > day.dateKey && e.dateKey <= last)
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
+      .slice(0, 3)) {
+      lines.push(`${e.dateKey} ${EVENT_KIND_LABEL[e.kind]}：${e.title}${e.cityName ? `（${e.cityName}）` : ''}`);
+    }
+    const pledge = j.pledgeSummary ?? this.journeyPledgeSummary();
+    if (pledge) {
+      const withTxt = pledge.withPets?.length ? `与${pledge.withPets.join('、')}` : '与同伴';
+      lines.push(`进行中同行约定：${withTxt}去${pledge.cityName}待 ${pledge.days} 天${pledge.targetDateKey ? `（${pledge.targetDateKey}）` : '（日期待定）'}`);
+    }
+    if (sched.minOwnCashForTravel > 0) {
+      const ownCash = Math.round(this.state.money.ownCash ?? this.state.money.cash);
+      lines.push(`自有资金出游门槛 ${sched.minOwnCashForTravel} 元（她现在 ${ownCash} 元${ownCash < sched.minOwnCashForTravel ? '，未到门槛，暂不出门）' : '）'}`);
+    }
+    return `今日日程与近期计划：${lines.join('；')}`;
   }
 
   private isStayingInHomeTown(j: JourneyView): boolean {
@@ -19352,6 +19517,10 @@ export class LifeWorld implements World {
           return this.runHobbySerialized(async () => {
             const backup = structuredClone(this.state);
             const res = practiceHobby(this.state, v.hobbyId!, now.getTime());
+            /* 单 43：爱好练习立即成功才算完工，按完工瞬时 + 当时所在时区归日。 */
+            if ((res as { ok?: boolean }).ok !== false) {
+              recordCompletedActivity(this.state, 'hobby', `practice:${v.hobbyId}`, now, resolveZone(this.state, this.journey));
+            }
             try {
               this.store.save(this.state);
               this.stateSaveDirty = false;
@@ -20413,7 +20582,7 @@ export class LifeWorld implements World {
       '2. 居家宠物 4 品种、零死亡、零弃养，最多同时领养 2 只；领养登记后永久保留，不因离线/托管/关闭开关消失。',
       '3. 宠物互动只温和调节惬意/疲惫与亲密度（0–100），绝不直接恢复精力；托管中或非严格居家仅允许 status 只读，领养/喂食/抚摸/买玩具硬拦截。',
       '4. 按趟托管同一 tripKey 累计 chargedDays 严格不超过 7 天，日粮扣自有资金不足自动降级邻里免费互助 ¥0；clockStale 不误退托管，长离线走免费互助，关开关不追扣。',
-      '5. 主导航固定 6 项（此刻/家园/生计/成长/信箱/扩展），新增卡片全部 readOnly:true 且零遥控按钮；二期工具仅在开关开启时按双层预算暴露。偏好风格可调 `life_style_note`（仅软参考，不改变自主决定）；爱好练习、本城场次、作品落盘与双周雅集用 `life_hobby_act`（仅扣自有资金）。',
+      '5. 主导航固定 7 项（此刻/家园/生计/成长/信箱/扩展/日程与规划），新增卡片全部 readOnly:true 且零遥控按钮；二期工具仅在开关开启时按双层预算暴露。偏好风格可调 `life_style_note`（仅软参考，不改变自主决定）；爱好练习、本城场次、作品落盘与双周雅集用 `life_hobby_act`（仅扣自有资金）。',
     ].join('\n');
   }
 
@@ -20834,6 +21003,11 @@ export class LifeWorld implements World {
           title: '扩展',
           description: '创意工坊与个人笔记本、生图与参考素材库、模块化提示词编辑器及官方生态插槽与偏好。',
         },
+        {
+          id: 'schedule',
+          title: '日程与规划',
+          description: '日常安排、日历规划与出门资金门槛',
+        },
       ],
       invoke: (panel, method, args) => this.panelInvoke(panel, method, args),
       config: lifeConfigGroups(),
@@ -21075,6 +21249,193 @@ export class LifeWorld implements World {
    *
    * 三条缺一条，这个口就该关掉。
    */
+  /**
+   * 单 43：「日程与规划」面板的 9 个入口。写入口严格校验类型，非法一律拒单零写入；
+   * 成功后先落盘 + 广播（门槛立刻进 `life-public.json`）再返回最新快照。
+   */
+  private schedulePanelInvoke(method: string, raw: Record<string, unknown> | undefined, now: Date): unknown {
+    const j = this.journey;
+    if (!this.state.schedule) this.state.schedule = emptySchedule();
+    const sched = this.state.schedule;
+    const snapshot = (message: string) => this.schedulePanelSnapshot(now, j, message);
+    const bad = (message: string) => ({ ...this.schedulePanelSnapshot(now, j), ok: false, message });
+    const commit = (message: string) => {
+      this.saveDeliveredState();
+      this.broadcastLife(now);
+      return snapshot(message);
+    };
+    const id = typeof raw?.id === 'string' ? raw.id.trim() : '';
+    const routineIdx = sched.routines.findIndex((r) => r.id === id);
+    const evIdx = sched.events.findIndex((e) => e.kind !== 'day_override' && e.id === id);
+    const dateKey = typeof raw?.dateKey === 'string' ? raw.dateKey.trim() : '';
+    const isDay = /^\d{4}-\d{2}-\d{2}$/.test(dateKey) && !Number.isNaN(Date.parse(`${dateKey}T00:00:00Z`));
+
+    if (method === 'snapshot' || method === 'list' || method === '') return snapshot('');
+    if (method === 'saveRoutine') {
+      const title = typeof raw?.title === 'string' ? raw.title.replace(/\s+/g, ' ').trim() : '';
+      const category = raw?.category as ScheduleRoutine['category'];
+      const slot = raw?.slot as ScheduleRoutine['slot'];
+      const weekdays = Array.isArray(raw?.weekdays) ? raw.weekdays.map(Number) : [];
+      const remindTime = raw?.remindTime;
+      if (!title || title.length > 40) return bad('日常名称需要是 1–40 字的文字。');
+      if (!['work', 'study', 'estate', 'hobby', 'wash', 'rest', 'custom'].includes(String(category))) return bad('请选择日常类别。');
+      if (!['morning', 'afternoon', 'evening', 'any'].includes(String(slot))) return bad('请选择时段。');
+      if (!weekdays.length || weekdays.length > 7 || weekdays.some((n) => !Number.isInteger(n) || n < 0 || n > 6)) return bad('请至少选择一个星期几。');
+      if (remindTime !== undefined && remindTime !== null && remindTime !== '' && !(typeof remindTime === 'string' && /^\d{2}:\d{2}$/.test(remindTime) && Number(remindTime.slice(0, 2)) < 24 && Number(remindTime.slice(3)) < 60)) {
+        return bad('提醒时间需要是「时:分」，例如 09:30。');
+      }
+      if (raw?.autoSuspendWhenAwayOrSick !== undefined && typeof raw.autoSuspendWhenAwayOrSick !== 'boolean') return bad('「外出或生病时自动暂挂」需要是开关。');
+      if (raw?.enabled !== undefined && typeof raw.enabled !== 'boolean') return bad('「启用」需要是开关。');
+      if (raw?.note !== undefined && raw.note !== null && typeof raw.note !== 'string') return bad('备注需要是文字。');
+      if (routineIdx < 0 && sched.routines.length >= SCHEDULE_MAX_ROUTINES) return bad(`日常最多 ${SCHEDULE_MAX_ROUTINES} 条。`);
+      const routine: ScheduleRoutine = {
+        id: routineIdx >= 0 ? sched.routines[routineIdx]!.id : `r${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`,
+        title,
+        category: category as ScheduleRoutine['category'],
+        slot: slot as ScheduleRoutine['slot'],
+        weekdays: [...new Set(weekdays)].sort(),
+        enabled: raw?.enabled === undefined ? true : raw.enabled as boolean,
+        autoSuspendWhenAwayOrSick: raw?.autoSuspendWhenAwayOrSick === undefined ? true : raw.autoSuspendWhenAwayOrSick as boolean,
+        ...(typeof remindTime === 'string' && remindTime ? { remindTime } : {}),
+        ...(typeof raw?.note === 'string' && raw.note.trim() ? { note: raw.note.trim().slice(0, 120) } : {}),
+      };
+      if (routineIdx >= 0) sched.routines[routineIdx] = routine;
+      else sched.routines.push(routine);
+      return commit('日常已保存。');
+    }
+    if (method === 'deleteRoutine') {
+      if (routineIdx < 0) return bad('找不到这条日常。');
+      sched.routines.splice(routineIdx, 1);
+      return commit('日常已删除。');
+    }
+    if (method === 'toggleRoutineCheck') {
+      if (routineIdx < 0) return bad('找不到这条日常。');
+      if (!isDay) return bad('日期格式不对。');
+      const list = sched.dailyChecks[dateKey] ?? [];
+      if (list.includes(id)) sched.dailyChecks[dateKey] = list.filter((x) => x !== id);
+      else sched.dailyChecks[dateKey] = [...list, id];
+      for (const k of Object.keys(sched.dailyChecks)) {
+        if (k < shiftDateKey(dateKeyForInstantInZone(now, resolveZone(this.state, j)), -SCHEDULE_KEEP_DAYS)) delete sched.dailyChecks[k];
+      }
+      return commit(list.includes(id) ? '已取消打勾。' : '已打勾。');
+    }
+    if (method === 'saveEvent') {
+      const title = typeof raw?.title === 'string' ? raw.title.replace(/\s+/g, ' ').trim() : '';
+      const kind = raw?.kind as ScheduleEventKind;
+      if (typeof raw?.kind === 'string' && raw.kind === 'day_override') {
+        if (!isDay) return bad('日期格式不对。');
+        const mode = raw?.overrideMode === 'rest' || raw?.overrideMode === 'clear' || !raw?.overrideMode ? raw?.overrideMode : raw?.overrideMode === 'travel' ? 'travel' : null;
+        if (mode === null) return bad('单日安排只能是「出游日」「彻底躺平日」或「照常」。');
+        const rest = sched.events.filter((e) => !(e.kind === 'day_override' && e.dateKey === dateKey));
+        if (mode === 'travel' || mode === 'rest') {
+          rest.push({ id: `o${Math.random().toString(36).slice(2, 10)}`, dateKey, kind: 'day_override', title: OVERRIDE_LABEL[mode], overrideMode: mode, doneAtMs: null, createdBy: 'user' });
+        }
+        sched.events = rest;
+        return commit(mode === 'rest' || mode === 'travel' ? `已设为${OVERRIDE_LABEL[mode]}。` : '已恢复照常。');
+      }
+      if (!title || title.length > 40) return bad('日程名称需要是 1–40 字的文字。');
+      if (!['travel', 'goal', 'task'].includes(String(kind))) return bad('请选择日程类别。');
+      if (!isDay) return bad('日期格式不对。');
+      const remindTime = raw?.remindTime;
+      if (remindTime !== undefined && remindTime !== null && remindTime !== '' && !(typeof remindTime === 'string' && /^\d{2}:\d{2}$/.test(remindTime))) return bad('提醒时间需要是「时:分」，例如 09:30。');
+      if (raw?.done !== undefined && typeof raw.done !== 'boolean') return bad('「完成」需要是开关。');
+      const cityName = typeof raw?.cityName === 'string' ? raw.cityName.trim().slice(0, 40) : '';
+      if (evIdx < 0 && sched.events.length >= SCHEDULE_MAX_EVENTS) return bad(`日程最多 ${SCHEDULE_MAX_EVENTS} 条。`);
+      const prev = evIdx >= 0 ? sched.events[evIdx]! : null;
+      const item: ScheduleEvent = {
+        id: prev?.id ?? `e${Math.random().toString(36).slice(2, 10)}`,
+        dateKey, kind: kind as ScheduleEventKind, title,
+        ...(cityName ? { cityName } : {}),
+        ...(typeof remindTime === 'string' && remindTime ? { remindTime } : {}),
+        ...(typeof raw?.note === 'string' && raw.note.trim() ? { note: raw.note.trim().slice(0, 200) } : {}),
+        doneAtMs: raw?.done === true ? now.getTime() : (prev?.doneAtMs ?? null),
+        ...(prev?.postponedFromDateKey ? { postponedFromDateKey: prev.postponedFromDateKey } : {}),
+        createdBy: prev?.createdBy ?? 'user',
+      };
+      if (prev) sched.events[evIdx] = item;
+      else sched.events.push(item);
+      return commit('日程已保存。');
+    }
+    if (method === 'deleteEvent') {
+      if (evIdx < 0) return bad('找不到这条日程。');
+      sched.events.splice(evIdx, 1);
+      return commit('日程已删除。');
+    }
+    if (method === 'postponeEvent') {
+      if (evIdx < 0) return bad('找不到这条日程。');
+      const e = sched.events[evIdx]!;
+      const to = isDay && raw?.dateKey !== undefined ? dateKey : shiftDateKey(e.dateKey, 1);
+      e.postponedFromDateKey = e.dateKey;
+      e.dateKey = to;
+      e.doneAtMs = null;
+      return commit(`已顺延到 ${to}。`);
+    }
+    if (method === 'setDayOverride') {
+      if (!isDay) return bad('日期格式不对。');
+      return this.schedulePanelInvoke('saveEvent', { kind: 'day_override', dateKey, overrideMode: raw?.mode }, now);
+    }
+    if (method === 'setTravelGate') {
+      const n = raw?.minOwnCashForTravel;
+      if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || Math.round(n) !== n || n > 1_000_000) {
+        return bad('出游资金门槛需要是 0–1000000 的整数（0 表示不限制）。');
+      }
+      sched.minOwnCashForTravel = n;
+      return commit(n > 0 ? `已设为自有资金满 ${n} 元才能出游。` : '已取消出游资金门槛。');
+    }
+    return bad('未知的面板操作。');
+  }
+
+  /** 单 43：日程面板只读快照（今日 / 周模板 / 日历 / 重要日期 / 门槛与攒钱预测 / 睡前复盘）。 */
+  schedulePanelSnapshot(now: Date, j: JourneyView, message = ''): Record<string, unknown> {
+    if (!this.state.schedule) this.state.schedule = emptySchedule();
+    const sched = this.state.schedule;
+    const guard = this.scheduleGuard(j);
+    const zone = resolveZone(this.state, j);
+    const day = scheduleDay(this.state, now, j, guard);
+    const ownCash = Math.round(this.state.money.ownCash ?? this.state.money.cash);
+    const pledge = j.pledgeSummary ?? this.journeyPledgeSummary();
+    const dates = importantDates(this.state, pledge, compCycleFor(now.getTime()), zone);
+    const forecast = sched.minOwnCashForTravel > 0
+      ? savingsForecast(summarizeLedger(readLedgerV2(this.opts.dataDir), { range: '7d', account: 'own', nowMs: now.getTime() }), ownCash, sched.minOwnCashForTravel, day.dateKey)
+      : null;
+    const first = shiftDateKey(day.dateKey, -3);
+    const last = shiftDateKey(day.dateKey, 40);
+    const calendar = sched.events
+      .filter((e) => e.kind !== 'day_override' && e.dateKey >= first && e.dateKey <= last)
+      .map((e) => ({ id: e.id, dateKey: e.dateKey, kind: e.kind, kindLabel: EVENT_KIND_LABEL[e.kind], title: e.title, cityName: e.cityName ?? null, remindTime: e.remindTime ?? null, note: e.note ?? null, done: e.doneAtMs != null }));
+    const overrides = sched.events
+      .filter((e) => e.kind === 'day_override' && e.dateKey >= first && e.dateKey <= last)
+      .map((e) => ({ dateKey: e.dateKey, mode: e.overrideMode, label: e.overrideMode ? OVERRIDE_LABEL[e.overrideMode] : '' }));
+    const dayEvent = (dateKey: string): ScheduleEventView | undefined => day.events.find((e) => e.dateKey === dateKey);
+    return {
+      ok: true,
+      message,
+      today: day,
+      minOwnCashForTravel: sched.minOwnCashForTravel,
+      ownCash,
+      savings: forecast,
+      routines: sched.routines.map((r) => ({
+        id: r.id, title: r.title, category: r.category, slot: r.slot, categoryLabel: CATEGORY_LABEL[r.category], slotLabel: SLOT_LABEL[r.slot],
+        weekdays: r.weekdays.map((n) => WEEKDAY_LABEL[n]).join('、'), enabled: r.enabled,
+        autoSuspendWhenAwayOrSick: r.autoSuspendWhenAwayOrSick, remindTime: r.remindTime ?? null, note: r.note ?? null,
+        suspended: routineSuspension(r, day.override?.mode ?? null, guard) !== null,
+        suspendLabel: routineSuspension(r, day.override?.mode ?? null, guard),
+      })),
+      calendar,
+      overrides,
+      importantDates: dates,
+      pledge: pledge ? { ...pledge, dateLabel: pledge.targetDateKey ?? '日期待定' } : null,
+      /** 今日出游事件的核对：巡游世界是否正处旅途、目的地是否匹配。 */
+      travelToday: day.events.filter((e) => e.kind === 'travel').map((e) => ({
+        id: e.id, title: e.title, cityName: e.cityName ?? null, done: e.done,
+        traveling: j.installed && (j.phase === 'staying' || j.phase === 'traveling'),
+        cityMatch: !e.cityName || !j.installed ? null : e.cityName === j.cityName,
+      })),
+      review: scheduleReview(day, !isAsleep(this.state, now)),
+      labels: { override: OVERRIDE_LABEL, weekday: WEEKDAY_LABEL },
+    };
+  }
+
   private async panelInvoke(panel: string, method: string, args?: unknown): Promise<unknown> {
     const now = this.now();
     const j = readJourney(this.opts.dataDir, now);
@@ -21105,6 +21466,8 @@ export class LifeWorld implements World {
       }
       return { ok: true, previews };
     }
+
+    if (panelNorm === 'schedule') return this.schedulePanelInvoke(method, (Array.isArray(args) ? args[0] : args) as Record<string, unknown> | undefined, now);
 
     if (panelNorm === 'home') {
       const raw = (Array.isArray(args) ? args[0] : args) as any;
@@ -23821,6 +24184,7 @@ export class LifeWorld implements World {
         })(),
         uiV2: buildUiSnapshotV2({
           now,
+          scheduleToday: this.scheduleTodayCard(now),
           modSlotCards: (() => {
             const cards: any[] = [];
             if (this.isHubMode() && this.bankInfo) cards.push(barometerCard(this.bankInfo, this.town.name, this.bankStatus()));

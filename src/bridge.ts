@@ -138,6 +138,8 @@ export interface JourneyView {
   lodgingRoomTypeId?: string;
   /** 单 37：Journey 侧多趟离线归途队列（只读原始数组，由 Life 侧归一化消费）。 */
   pendingReturnBundles?: unknown[];
+  /** 单 43：Journey 单写者只读切片（进行中同行约定；无可证日期时 `targetDateKey` 为 null）。 */
+  pledgeSummary?: { inviteId: string; cityId: string; cityName: string; meetCityName?: string | null; targetDateKey: string | null; days: number; withPets: string[] } | null;
   /** 单 38：Journey 计划路线快照（含用户排布景点，供 Life 侧 style event 幂等消费）。 */
   plannedRoute?: { toCity?: string; toCityId?: string; days?: number; transportMode?: string; userSpots?: string[] } | null;
 }
@@ -442,6 +444,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     lodgingRoomTypeId,
     pendingReturnBundles,
     plannedRoute,
+    pledgeSummary: raw.pledgeSummary && typeof raw.pledgeSummary === 'object' ? raw.pledgeSummary : null,
   };
 }
 
