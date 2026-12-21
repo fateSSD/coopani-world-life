@@ -9,7 +9,7 @@
  *   - 关闭 DLC 时暂停计时，重开时重置 lastSettledAtMs，不追扣关闭期间费用。
  */
 import { debitWallet, round2, syncCashMirror } from './wallet.ts';
-import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.ts';
+import { computeMoodBaselineOpts, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.ts';
 import {
   defaultDlcCompanionState,
   type DlcCompanionPetsState,
@@ -199,7 +199,7 @@ export function petInteractionBlockReason(
 function bumpPetMood(state: LifeState, delta: { cozy?: number; fatigue?: number }): void {
   const facets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), delta);
   state.moodFacets = facets;
-  state.mood = computeTotalMood(facets, { neighborCollectionBonus: neighborCollectionBonusOf(state) });
+  state.mood = computeTotalMood(facets, computeMoodBaselineOpts(state, true));
 }
 
 function findPet(state: LifeState, rawPetId?: unknown): PetRecord | null {

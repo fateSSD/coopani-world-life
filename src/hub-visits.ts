@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { addPantryItem, addCookedDish, addSpecialtyItem, isOutputQualityId } from './farm.js';
 import { OUTPUT_QUALITY_META, type OutputQualityId } from './town-life.js';
-import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.js';
+import { computeMoodBaselineOpts, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.js';
 import {
   remember,
   type HubVisitGiftReservation,
@@ -203,7 +203,7 @@ export function reserveVisitGift(state: LifeState, gift: HubVisitGift | null | u
     } else {
       for (let i = 0; i < (state.specialties ?? []).length && left > 0; i += 1) {
         const it = (state.specialties ?? [])[i];
-        if (it.name !== name || it.charges <= 0 || it.nonResellable) continue;
+        if (it.name !== name || it.charges <= 0 || it.nonResellable || it.lockedInCabinet) continue;
         const take = Math.min(it.charges, left);
         plan.push({ source, index: i, qty: take });
         left -= take;
@@ -710,7 +710,7 @@ export async function receiveHubVisitGift(
     cozy: 3,
     gloom: -2,
   });
-  state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, opts.atHome !== false) });
+  state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
   if (giftName) {
     remember(state, `收到${opts.visitorName || '同城街坊'}串门带来的${giftName}×${giftQty}，已单独收好（不可转卖）。`, now);
   }

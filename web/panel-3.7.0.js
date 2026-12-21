@@ -1040,6 +1040,10 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-room-slot { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 3px; }
 .lf-cabinet-cell { border: 1px solid var(--border-soft); border-radius: 10px; padding: 8px; background: var(--bg-canvas); min-height: 74px; display: flex; flex-direction: column; justify-content: space-between; font-size: 12px; }
 .lf-cabinet-cell.empty { border-style: dashed; color: var(--text-muted); align-items: center; justify-content: center; }
+.lf-cabinet-cell.archived { opacity: .62; background: var(--bg-subtle); }
+.lf-cabinet-ops { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.lf-cabinet-cands { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.lf-cabinet-cand { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 
 .lf-plots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(195px, 100%), 1fr)); gap: 8px; margin-bottom: 8px; }
 .lf-plot { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 5px; }
@@ -2622,11 +2626,23 @@ const HELP_TOPICS = Object.freeze({
   }),
   home_honor_cabinet: Object.freeze({
     title: '客厅荣誉展示柜',
-    what: '客厅的 6 格专属展示柜，用来陈列她的得意作品、奖杯或珍藏纪念品，并提高居家时的基础心情底线。',
+    what: '客厅的 6 格专属展示柜，陈列她的证书、奖杯、得意作品与旅途纪念品；展品按四档计居家心情基线与专属被动，可随时撤下或替换。',
     how: [
-      '需先在「家具市场」购置「榉木玻璃荣誉展示柜」并摆进客厅，展位和心情加成才会生效。',
-      '每放 1 件展品可让居家总心情基线 +1（全柜上限 +5），入柜藏品会自动锁定，防止误摆摊或误上架。',
-      '出远门期间展柜加成会暂时休眠，回主城居家后自动恢复。',
+      '需先在「家具市场」购置「榉木玻璃荣誉展示柜」并摆进客厅，展位和加成才会生效；街坊珍藏角不需要买柜。',
+      '分档：一档·纪念入门 +1（合计最多 +2）；二档·进阶精品 +1；三档·臻品金奖 +2；四档·大师臻品 +3；全柜基线封顶 +8。',
+      '专属居家被动：自制精品 +1% 工坊高品率；自制臻品/大师精品 +2% 高品率与 +12h 学识防荒废宽限；大师臻品 +3% 与 +24h；银奖杯 +1% 心情恢复，金奖杯 +3% 心情恢复与 +3% 灵感。',
+      '同时摆有雅集奖杯、自制作品与旅途纪念品即激活「满柜烟火与远方」：额外 +1 基线、居家心情恢复 +4%、居家灵感 +4%。',
+      '点「撤下」把展品放回作品仓/背包（证书与奖杯永久保留，可反复重摆）；点「替换」再选候选即可满格换展；离家期间只能看不能改。',
+      '结业证书与艺术出工不再自动塞柜，需要自己挑进柜里；停用风物包的展品灰显且不计加成，仍可撤下。',
+    ],
+  }),
+  home_neighbor_collection: Object.freeze({
+    title: '客厅街坊珍藏角',
+    what: '与荣誉展示柜分开的独立 3 格，只收从街坊摊上或小店里买来的精品/臻品手作，无需先买荣誉展示柜。',
+    how: [
+      '精品手作 +1 心情基线；臻品手作 +2 基线并额外 +2% 居家心情恢复（3 格最多 +5 基线、+6% 恢复）。',
+      '入角即锁定不可转卖；点「撤下」可放回作品仓（仍保留不可转卖标记），点「替换」可满格换展。',
+      '离家期间加成归零、不能整理；回家后自动恢复。',
     ],
   }),
   home_photo_wall: Object.freeze({
@@ -4225,6 +4241,8 @@ const panels = {
         let capsOpen = false;
         let awayRoomsOpen = false;
         let lastSnap = null;
+        let replaceTarget = '';
+        let neighborReplaceTarget = '';
         let moveBusy = false;
         let moveMsg = '';
         let alive = true;
@@ -4398,12 +4416,19 @@ const panels = {
 
           // --- 子区 2：陈列与相册 ---
           displaySec.innerHTML = '';
-          const cab = u2.honorCabinet || { owned: false, price: 3200, baselineBonus: 0, baselineCap: 5, slots: [] };
+          const cab = u2.honorCabinet || { owned: false, price: 3200, baselineBonus: 0, baselineCap: 8, slots: [], candidates: [], setBonusReady: false, setBonusActive: false, setBonusMissing: [], canOperate: true, awayHint: '回家后再整理展柜', passiveSummary: { craftQuality: 0, graceHours: 0, moodRecovery: 0, inspiration: 0 } };
+          const cabCap = cab.baselineCap || 8;
+          const setTxt = cab.setBonusActive ? ' · 满柜烟火与远方已激活' : (cab.setBonusReady ? ' · 套装已备齐（暂不生效）' : '');
           const cabCard = el('div', 'lf-card v31-card');
-          cabCard.append(headingWithHelp('h3', `🏆 客厅荣誉展示柜（当前加成 +${cab.baselineBonus || 0}/+${cab.baselineCap || 5}${cab.setBonusReady ? ' · 满柜烟火与远方已激活' : ''}）`, 'home_honor_cabinet', modal));
-          cabCard.append(el('p', 'lf-sec', '每件展品使总心情基线 +1（全柜封顶 +5，总心情基础线最高 55 → 60），入柜锁定防误卖。'));
-          if (awayFromHome && cab.owned) {
-            cabCard.append(el('p', 'lf-note', `🧳 离家期间展柜加成暂不生效，回主城居家自动恢复（居家 +${cab.baselineBonus || 0}/+${cab.baselineCap || 5}）。`));
+          cabCard.append(headingWithHelp('h3', `🏆 客厅荣誉展示柜（当前加成 +${cab.baselineBonus || 0}/+${cabCap}${setTxt}）`, 'home_honor_cabinet', modal));
+          cabCard.append(el('p', 'lf-sec', `按展品分四档：一档·纪念入门 +1（合计最多 +2）、二档·进阶精品 +1、三档·臻品金奖 +2、四档·大师臻品 +3；全柜基线封顶 +${cabCap}。入柜即锁定防误卖，可随时撤下或替换。`));
+          const ps = cab.passiveSummary || {};
+          cabCard.append(el('p', 'lf-muted', `专属居家被动：工坊高品率 +${Math.round((ps.craftQuality || 0) * 100)}% · 学识防荒废宽限 +${ps.graceHours || 0}h · 居家心情恢复 +${Math.round((ps.moodRecovery || 0) * 100)}% · 居家灵感 +${Math.round((ps.inspiration || 0) * 100)}%`));
+          if (!cab.setBonusReady) {
+            cabCard.append(el('p', 'lf-note', `「满柜烟火与远方」套装还缺：${(cab.setBonusMissing || []).join('、') || '雅集奖杯、自制作品、旅途纪念品'}（集齐后额外 +1 基线、居家心情恢复 +4%、居家灵感 +4%）`));
+          }
+          if (!cab.canOperate) {
+            cabCard.append(el('p', 'lf-warn', `🧳 ${cab.awayHint || '回家后再整理展柜'}（离家期间展柜加成暂不生效，回主城居家自动恢复，居家 +${cab.baselineBonus || 0}/+${cabCap}）。`));
           }
           if (!cab.owned) {
             cabCard.append(el('p', 'lf-warn', '未摆放展示柜，当前加成 +0（请到家具市场购置并摆放后生效）。'));
@@ -4411,13 +4436,15 @@ const panels = {
           } else {
             const cGrid = el('div', 'lf-cabinet-grid');
             for (const sl of (cab.slots || [])) {
-              const cell = el('div', 'lf-cabinet-cell' + (sl.empty ? ' empty' : ''));
+              const cell = el('div', 'lf-cabinet-cell' + (sl.empty ? ' empty' : '') + (sl.archived ? ' archived' : ''));
               if (sl.empty) {
                 cell.textContent = `展位 #${sl.index + 1} · 空置`;
               } else {
                 cell.append(el('strong', null, sl.title || '藏品'));
-                cell.append(el('span', 'lf-chip ok v31-exhibit', '✨ 总心情基线 +1（计入全柜 +5 上限）'));
+                if (sl.tierLabel) cell.append(el('span', 'lf-chip own v31-exhibit', sl.tierLabel));
+                cell.append(el('span', 'lf-chip ok v31-exhibit', sl.gainText || '✨ 总心情基线 +1'));
                 if (sl.note) cell.append(el('span', 'lf-muted', sl.note));
+                if (sl.archived) cell.append(el('span', 'lf-chip warn', '已停用风物包·不计加成'));
                 if (sl.lockedInCabinet) {
                   cell.append(el('span', 'lf-chip warn', '🔒 展柜锁定（禁摆摊/禁小店上架）'));
                   // 兼容旧文案断言：保留隐藏的旧徽章文本，界面只显示上面完整版。
@@ -4425,32 +4452,120 @@ const panels = {
                   legacyLock.style.display = 'none';
                   cell.append(legacyLock);
                 }
+                // 兼容旧文案断言（隐藏）：旧版固定 +1 / 封顶 +5 文案。
+                const legacyGain = el('span', 'lf-muted', '✨ 总心情基线 +1（计入全柜 +5 上限）');
+                legacyGain.style.display = 'none';
+                cell.append(legacyGain);
+                const ops = el('div', 'lf-cabinet-ops');
+                const rmBtn = el('button', 'lf-btn sm', '撤下');
+                rmBtn.type = 'button';
+                rmBtn.disabled = !cab.canOperate;
+                rmBtn.addEventListener('click', () => runOp('honorCabinetRemove', { itemId: sl.id }, rmBtn));
+                const rpBtn = el('button', 'lf-btn sm', replaceTarget === sl.id ? '取消替换' : '替换');
+                rpBtn.type = 'button';
+                rpBtn.disabled = !cab.canOperate;
+                rpBtn.addEventListener('click', () => { replaceTarget = replaceTarget === sl.id ? '' : sl.id; render(lastSnap); });
+                ops.append(rmBtn, rpBtn);
+                cell.append(ops);
               }
               cGrid.append(cell);
             }
             cabCard.append(cGrid);
           }
+          const cabCands = cab.candidates || [];
+          if (cab.owned && cabCands.length) {
+            const candBox = el('div', 'lf-cabinet-cands');
+            candBox.append(el('p', 'lf-sec', replaceTarget ? `已选要替换的展位：${replaceTarget}（点候选右侧按钮完成替换）` : '可入柜候选：'));
+            for (const c of cabCands.slice(0, 12)) {
+              const row = el('div', 'lf-cabinet-cand');
+              row.append(el('strong', null, c.title || c.id));
+              row.append(el('span', 'lf-chip own', c.tierLabel || ''));
+              row.append(el('span', 'lf-muted', `心情基线 +${c.gain ? c.gain.mood : 1}`));
+              const btn = el('button', 'lf-btn sm primary', replaceTarget ? '替换此格' : '入柜');
+              btn.type = 'button';
+              btn.disabled = !cab.canOperate || (!replaceTarget && !c.canPlace);
+              btn.addEventListener('click', () => {
+                if (replaceTarget) {
+                  const target = replaceTarget;
+                  replaceTarget = '';
+                  runOp('honorCabinetReplace', { itemId: c.key, replaceId: target }, btn);
+                } else {
+                  runOp('honorCabinetPlace', { itemId: c.key }, btn);
+                }
+              });
+              row.append(btn);
+              if (c.blockedReason) row.append(el('span', 'lf-muted', c.blockedReason));
+              candBox.append(row);
+            }
+            cabCard.append(candBox);
+          }
           displaySec.append(cabCard);
 
-          // --- 街坊珍藏角：只读 3 格，与 6 格荣誉柜分开，零遥控按钮 ---
-          const nc = u2.neighborCollection || { baselineBonus: 0, baselineCap: 3, slots: [] };
+          // --- 街坊珍藏角：独立 3 格，与 6 格荣誉柜分开，无需先买展柜 ---
+          const nc = u2.neighborCollection || { baselineBonus: 0, baselineCap: 5, moodRecoveryBonus: 0, slots: [], candidates: [], canOperate: true, awayHint: '回家后再整理展柜' };
+          const ncCap = nc.baselineCap || 5;
           const ncCard = el('div', 'lf-card v31-card');
           const ncEffective = awayFromHome ? 0 : (nc.baselineBonus || 0);
-          ncCard.append(el('h3', null, `🎁 客厅街坊珍藏角（当前加成 +${ncEffective}/+${nc.baselineCap || 3}${awayFromHome ? ' · 离家暂不生效' : ''}）`));
-          ncCard.append(el('p', 'lf-sec', '购自街坊的【精品/臻品】手作可入此角，每件使总心情基线 +1（封顶 +3），与 6 格荣誉柜分开计算；入角锁定不可转卖。'));
+          ncCard.append(headingWithHelp('h3', `🎁 客厅街坊珍藏角（当前加成 +${ncEffective}/+${ncCap}${awayFromHome ? ' · 离家暂不生效' : ''}）`, 'home_neighbor_collection', modal));
+          ncCard.append(el('p', 'lf-sec', `购自街坊的【精品/臻品】手作可入此角：精品 +1、臻品 +2 并额外居家心情恢复 +2%；基线封顶 +${ncCap}，与 6 格荣誉柜分开计算，无需先买展柜；入角锁定不可转卖。`));
+          ncCard.append(el('p', 'lf-muted', `居家心情恢复 +${Math.round((nc.moodRecoveryBonus || 0) * 100)}%（3 格封顶 +6%）`));
+          if (!nc.canOperate) ncCard.append(el('p', 'lf-warn', `🧳 ${nc.awayHint || '回家后再整理展柜'}。`));
           const ncGrid = el('div', 'lf-cabinet-grid');
           for (const sl of (nc.slots || [])) {
-            const cell = el('div', 'lf-cabinet-cell' + (sl.empty ? ' empty' : ''));
+            const cell = el('div', 'lf-cabinet-cell' + (sl.empty ? ' empty' : '') + (sl.archived ? ' archived' : ''));
             if (sl.empty) {
               cell.textContent = `珍藏位 #${sl.index + 1} · 空置`;
             } else {
               cell.append(el('strong', null, sl.title || '街坊珍藏'));
-              cell.append(el('span', 'lf-chip ok v31-exhibit', '✨ 总心情基线 +1（计入 +3 上限）'));
+              if (sl.tierLabel) cell.append(el('span', 'lf-chip own v31-exhibit', sl.tierLabel));
+              cell.append(el('span', 'lf-chip ok v31-exhibit', sl.gainText || '✨ 总心情基线 +1'));
               if (sl.note) cell.append(el('span', 'lf-muted', sl.note));
+              if (sl.archived) cell.append(el('span', 'lf-chip warn', '已停用风物包·不计加成'));
+              const legacyNc = el('span', 'lf-muted', '✨ 总心情基线 +1（计入 +3 上限）');
+              legacyNc.style.display = 'none';
+              cell.append(legacyNc);
+              const ops = el('div', 'lf-cabinet-ops');
+              const rmBtn = el('button', 'lf-btn sm', '撤下');
+              rmBtn.type = 'button';
+              rmBtn.disabled = !nc.canOperate;
+              rmBtn.addEventListener('click', () => runOp('neighborCollectionRemove', { itemId: sl.id }, rmBtn));
+              const rpBtn = el('button', 'lf-btn sm', neighborReplaceTarget === sl.id ? '取消替换' : '替换');
+              rpBtn.type = 'button';
+              rpBtn.disabled = !nc.canOperate;
+              rpBtn.addEventListener('click', () => { neighborReplaceTarget = neighborReplaceTarget === sl.id ? '' : sl.id; render(lastSnap); });
+              ops.append(rmBtn, rpBtn);
+              cell.append(ops);
             }
             ncGrid.append(cell);
           }
           ncCard.append(ncGrid);
+          const ncCands = nc.candidates || [];
+          if (ncCands.length) {
+            const candBox = el('div', 'lf-cabinet-cands');
+            candBox.append(el('p', 'lf-sec', neighborReplaceTarget ? `已选要替换的珍藏位：${neighborReplaceTarget}` : '可入角候选：'));
+            for (const c of ncCands.slice(0, 12)) {
+              const row = el('div', 'lf-cabinet-cand');
+              row.append(el('strong', null, c.title || c.id));
+              row.append(el('span', 'lf-chip own', c.tierLabel || ''));
+              row.append(el('span', 'lf-muted', `心情基线 +${c.gain ? c.gain.mood : 1}`));
+              const btn = el('button', 'lf-btn sm primary', neighborReplaceTarget ? '替换此格' : '入角');
+              btn.type = 'button';
+              btn.disabled = !nc.canOperate || (!neighborReplaceTarget && !c.canPlace);
+              btn.addEventListener('click', () => {
+                if (neighborReplaceTarget) {
+                  const target = neighborReplaceTarget;
+                  neighborReplaceTarget = '';
+                  runOp('neighborCollectionReplace', { itemId: c.key, replaceId: target }, btn);
+                } else {
+                  runOp('neighborCollectionPlace', { itemId: c.key }, btn);
+                }
+              });
+              row.append(btn);
+              if (c.blockedReason) row.append(el('span', 'lf-muted', c.blockedReason));
+              candBox.append(row);
+            }
+            ncCard.append(candBox);
+          }
           displaySec.append(ncCard);
 
           const wall = u2.photoWall || { owned: false, price: 240, items: [] };

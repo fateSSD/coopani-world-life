@@ -314,9 +314,11 @@ test('无头 DOM：家园总览离家提示居家值与展柜拥有态，展开�
       assert.doesNotMatch(awayText, /未摆放展示柜/);
       assert.doesNotMatch(awayText, /未购置/);
       assert.doesNotMatch(awayText, /请到家具市场购置并摆放后生效/);
-      assert.match(awayText, /离家期间展柜加成暂不生效，回主城居家自动恢复（居家 \+2\/\+5）/);
+      assert.match(awayText, /回家后再整理展柜/);
+      assert.match(awayText, /离家期间展柜加成暂不生效，回主城居家自动恢复，居家 \+2\/\+8/);
       assert.match(awayText, /城市手作奖杯/);
-      assert.match(awayText, /✨ 总心情基线 \+1（计入全柜 \+5 上限）/);
+      assert.match(awayText, /二档·进阶精品/);
+      assert.match(awayText, /一档·纪念入门/);
       assert.match(awayText, /桌宠睡眠联动已解锁/);
 
       const capsBtn = findOne(root, (n) => n.tagName === 'BUTTON' && /展开合并上限/.test(n.textContent));

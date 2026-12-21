@@ -9,11 +9,15 @@
 
 import { join } from 'node:path';
 import {
+  CABINET_CAPS,
+  CABINET_TIER_LABEL,
   HOME_DECOR_CATALOG,
   HOME_ITEM_TIER_LABEL,
   HOME_ROOM_LABEL,
   HOME_SLOT_LABEL,
+  cabinetSlotGain,
   computeHomePassiveBonuses,
+  type CabinetSlotGain,
   type HomeDecorItemDef,
   type HomeDecorState,
   type HomeRoomId,
@@ -22,6 +26,17 @@ import {
 import { MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS, type ActiveItemBuff } from './item-effects.ts';
 import { normalizeCityName } from './jobs.ts';
 import type { LifePhotoRecord } from './photo-book.ts';
+import type { CabinetCandidate } from './state.ts';
+
+/** 单格收益的中文摘要（面板直接展示，零英文枚举）。 */
+export function cabinetGainText(gain: CabinetSlotGain): string {
+  const parts = [`心情基线 +${gain.mood}`];
+  if (gain.craftQuality > 0) parts.push(`工坊高品率 +${Math.round(gain.craftQuality * 100)}%`);
+  if (gain.graceHours > 0) parts.push(`学识防荒废宽限 +${gain.graceHours}h`);
+  if (gain.moodRecovery > 0) parts.push(`居家心情恢复 +${Math.round(gain.moodRecovery * 100)}%`);
+  if (gain.inspiration > 0) parts.push(`居家灵感 +${Math.round(gain.inspiration * 100)}%`);
+  return parts.join(' · ');
+}
 
 export type UiTabId = 'now' | 'home' | 'career' | 'growth' | 'mail' | 'extensions' | 'schedule';
 
@@ -130,6 +145,13 @@ export interface UiSnapshotV2 {
     baselineBonus: number;
     baselineCap: number;
     setBonusReady: boolean;
+    /** 单 44：套装真正生效（离家或未摆柜时为 false）。 */
+    setBonusActive: boolean;
+    setBonusMissing: string[];
+    /** 单 44：当前是否可整理（离家禁用并提示「回家后再整理展柜」）。 */
+    canOperate: boolean;
+    awayHint: string;
+    passiveSummary: { craftQuality: number; graceHours: number; moodRecovery: number; inspiration: number };
     slots: Array<{
       index: number;
       empty: boolean;
@@ -138,12 +160,20 @@ export interface UiSnapshotV2 {
       title?: string;
       note?: string;
       lockedInCabinet?: boolean;
+      archived?: boolean;
+      tier?: 1 | 2 | 3 | 4;
+      tierLabel?: string;
+      gainText?: string;
     }>;
+    candidates: CabinetCandidate[];
   };
-  /** 客厅街坊珍藏角：只读，独立 3 格，与 6 格荣誉柜无关；离家由 homeRooms.homeEffectActive 标记。 */
+  /** 客厅街坊珍藏角：独立 3 格，与 6 格荣誉柜无关；离家由 homeRooms.homeEffectActive 标记。 */
   neighborCollection?: {
     baselineBonus: number;
-    baselineCap: 3;
+    baselineCap: number;
+    moodRecoveryBonus: number;
+    canOperate: boolean;
+    awayHint: string;
     slots: Array<{
       index: number;
       empty: boolean;
@@ -151,7 +181,11 @@ export interface UiSnapshotV2 {
       kind?: string;
       title?: string;
       note?: string;
+      archived?: boolean;
+      tierLabel?: string;
+      gainText?: string;
     }>;
+    candidates: CabinetCandidate[];
   };
   photoWall?: {
     owned: boolean;
@@ -216,7 +250,10 @@ export interface BuildUiV2Input {
     qualityLabel?: string;
     station?: string;
     lockedInCabinet?: boolean;
+    makerName?: string;
   }>;
+  /** 单 44：荣誉柜/珍藏角可入柜候选（由 state 侧按真实库存与互斥规则算出）。 */
+  cabinetCandidates?: { honor: CabinetCandidate[]; neighbor: CabinetCandidate[] };
   photos?: Array<LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean }>;
   /** 单 36：{dataDir}/artifacts/ 文本作品列表（含正文，面板可直接阅读或按需 RPC 刷新）。 */
   articles?: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>;
@@ -298,14 +335,19 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   const ownedSet = new Set(decor?.ownedIds ?? []);
   // 必须「真实拥有且已摆放」展示柜才算启用：仅买放进仓库、或只塞了证书，都不能虚标 +1/+5。
   const cabinetOwned = ownedSet.has('lr_cabinet_honor') && decor?.placed?.['living_room.furniture'] === 'lr_cabinet_honor';
-  const lockedOutputs = (input.workOutputs || []).filter((w) => w.lockedInCabinet);
+  const neighborRaw = decor?.neighborCollection ?? [];
+  const neighborIds = new Set(neighborRaw.map((e) => e.sourceId ?? e.id));
+  /* 单 44：老档 lockedInCabinet 补位必须排除街坊手作（makerName 或已在珍藏角），防串格显示。 */
+  const lockedOutputs = (input.workOutputs || []).filter((w) => w.lockedInCabinet && !w.makerName?.trim() && !neighborIds.has(w.id));
   const cabinetRaw = decor?.honorCabinet ?? [];
   const cabinetSlots: NonNullable<UiSnapshotV2['honorCabinet']>['slots'] = [];
+  const AWAY_HINT = '回家后再整理展柜';
   if (cabinetOwned) {
     for (let i = 0; i < 6; i += 1) {
       const entry = cabinetRaw[i];
       const work = !entry && lockedOutputs[i] ? lockedOutputs[i] : null;
       if (entry) {
+        const gain = cabinetSlotGain(entry);
         cabinetSlots.push({
           index: i,
           empty: false,
@@ -314,6 +356,10 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
           title: entry.title,
           note: entry.note,
           lockedInCabinet: true,
+          ...(entry.archived ? { archived: true } : {}),
+          tier: gain.tier,
+          tierLabel: CABINET_TIER_LABEL[gain.tier],
+          gainText: entry.archived ? '已停用风物包·不计加成' : cabinetGainText(gain),
         });
       } else if (work) {
         cabinetSlots.push({
@@ -324,25 +370,45 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
           title: work.name,
           note: work.qualityLabel || '',
           lockedInCabinet: true,
+          tier: 1,
+          tierLabel: CABINET_TIER_LABEL[1],
+          gainText: cabinetGainText(cabinetSlotGain({ id: work.id, kind: 'work_output', title: work.name })),
         });
       } else {
         cabinetSlots.push({ index: i, empty: true });
       }
     }
   }
-  const neighborRaw = decor?.neighborCollection ?? [];
   const neighborCollectionSlots: NonNullable<UiSnapshotV2['neighborCollection']>['slots'] = [];
   for (let i = 0; i < 3; i += 1) {
     const entry = neighborRaw[i];
-    neighborCollectionSlots.push(entry
-      ? { index: i, empty: false, id: entry.id, kind: entry.kind, title: entry.title, note: entry.note }
-      : { index: i, empty: true });
+    if (!entry) {
+      neighborCollectionSlots.push({ index: i, empty: true });
+      continue;
+    }
+    const exquisite = /臻品/.test(entry.title ?? '') || entry.quality === 'exquisite';
+    neighborCollectionSlots.push({
+      index: i,
+      empty: false,
+      id: entry.id,
+      kind: entry.kind,
+      title: entry.title,
+      note: entry.note,
+      ...(entry.archived ? { archived: true } : {}),
+      tierLabel: exquisite ? '臻品' : '精品',
+      gainText: entry.archived ? '已停用风物包·不计加成' : (exquisite ? '心情基线 +2 · 居家心情恢复 +2%' : '心情基线 +1'),
+    });
   }
-  const filledCabinet = cabinetSlots.filter((s) => !s.empty);
-  // 居家加成取真实摆放值（未摆为 0，绝不虚标 +1/+5）；离家期间仅展示，当前生效的合并值仍为 0。
+  // 居家加成取真实摆放值（未摆为 0，绝不虚标）；离家期间仅展示，当前生效的合并值仍为 0。
   const baselineBonus = homePassives.cabinetMoodBonus;
-  const kindsSet = new Set(filledCabinet.map((s) => s.kind).filter(Boolean));
-  const setBonusReady = kindsSet.has('trophy') && kindsSet.has('work_output') && kindsSet.has('souvenir');
+  const kindsSet = new Set(cabinetRaw.slice(0, 6).filter((e) => !e.archived).map((e) => e.kind));
+  const setBonusReady = homePassives.setBonusReady;
+  const setBonusMissing = [
+    ...(kindsSet.has('trophy') ? [] : ['雅集奖杯']),
+    ...(kindsSet.has('work_output') ? [] : ['自制作品']),
+    ...(kindsSet.has('souvenir') ? [] : ['旅途纪念品']),
+  ];
+  const candidates = input.cabinetCandidates ?? { honor: [], neighbor: [] };
 
   const wallOwned = ownedSet.has('lr_photo_wall') || Boolean((input.photos || []).some((p) => p.pinnedToWall));
   const wallPhotos = (input.photos || []).filter((p) => p.pinnedToWall).slice(0, 6).map((p) => ({
@@ -415,14 +481,29 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       owned: cabinetOwned,
       price: 3200,
       baselineBonus,
-      baselineCap: 5,
+      baselineCap: CABINET_CAPS.mood,
       setBonusReady,
+      setBonusActive: effectiveHomePassives.setBonusActive,
+      setBonusMissing,
+      canOperate: homeEffectActive,
+      awayHint: AWAY_HINT,
+      passiveSummary: {
+        craftQuality: homePassives.cabinetCraftQualityBonus,
+        graceHours: homePassives.cabinetGraceBonusHours,
+        moodRecovery: homePassives.cabinetMoodRecoveryBonus,
+        inspiration: homePassives.cabinetInspirationBonus,
+      },
       slots: cabinetSlots,
+      candidates: candidates.honor,
     },
     neighborCollection: {
       baselineBonus: homePassives.neighborCollectionBonus,
-      baselineCap: 3,
+      baselineCap: CABINET_CAPS.neighborMood,
+      moodRecoveryBonus: homePassives.neighborMoodRecoveryBonus,
+      canOperate: homeEffectActive,
+      awayHint: AWAY_HINT,
       slots: neighborCollectionSlots,
+      candidates: candidates.neighbor,
     },
     photoWall: {
       owned: wallOwned,

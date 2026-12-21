@@ -545,6 +545,9 @@ test('判据2：多趟归途不覆盖 + 实例/照片/目录去重 + 四线拆�
     assert.equal(inspect.queue.length, queueCount);
 
     // 满 6 格荣誉展柜：拒收并完整保留条目，腾位后可重试成功
+    // 单 44：display_cabinet 强校验购柜（未购报 CABINET_NOT_OWNED 不吞队列），故此处补购柜夹具。
+    w2.state.homeDecor.ownedIds.push('lr_cabinet_honor');
+    w2.state.homeDecor.placed['living_room.furniture'] = 'lr_cabinet_honor';
     w2.state.homeDecor.honorCabinet = Array.from({ length: 6 }, (_, i) => ({
       id: `occ-${i}`, kind: 'trophy', title: `旧奖杯 ${i}`,
     }));

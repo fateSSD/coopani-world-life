@@ -88,7 +88,7 @@ import {
   type MealFlavorFamily,
   type WorkbenchItemEffect,
 } from './item-effects.ts';
-import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
+import { computeMoodBaselineOpts, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets, resolveMoodProfile, type MoodFacets } from './mood-facets.ts';
 import {
   buildMealOverflowNote,
   computeMealBuffModifiers,
@@ -654,7 +654,7 @@ export function applyMainMealEffectOnEat(
         ? { cozy: 4, gloom: -6, fatigue: -5 }
         : { cozy: 2, gloom: -3, fatigue: -2 };
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, baseDelta);
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, atHome));
     moodHealNote = opts.tier === 'feast'
       ? `大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3${clearedBadMood ? `，并驱散负面情绪「${clearedBadMood}」` : ''}）`
       : opts.tier === 'chef'
@@ -681,7 +681,7 @@ export function applyMainMealEffectOnEat(
       notes.push('情绪低落吃热主菜享双倍心情安抚');
     }
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, delta);
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, atHome));
     healingBounceNote = notes.join('；');
   }
   return {

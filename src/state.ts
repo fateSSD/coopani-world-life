@@ -190,13 +190,13 @@ import { appendLedgerV2, readLedgerV2, type LedgerRecordV2 } from './ledger.ts';
 import {
   KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, COURSE_CATALOG,
   addKnowledgeProgress, allocateKnowledgePoints, canEnrollCourse, decayKnowledge,
-  extendPracticalCoursesOnTrip, findCourseDef, knowledgeDomainForAct, knowledgeDomainForJob,
-  normKnowledgeSystem, pruneExpiredCourses, refreshKnowledgeDomainActivity, resolveKnowledgeDomain,
+  extendPracticalCoursesOnTrip, findCourseDef, isKnownCourseId, knowledgeDomainForAct, knowledgeDomainForJob,
+  mergeCompletedCourseArchive, normKnowledgeSystem, pruneExpiredCourses, recordCompletedCourseArchive,
+  refreshKnowledgeDomainActivity, resolveKnowledgeDomain,
   type CourseDef, type CourseTier, type KnowledgeDomain, type KnowledgeSystemState,
 } from './knowledge.ts';
 import {
-  neighborCollectionBonusOf,
-  actMoodFacetDelta, applyMoodFacetDelta, applyTravelMoodDelta, computeTotalMood, defaultMoodFacets,
+  actMoodFacetDelta, applyMoodFacetDelta, applyTravelMoodDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets,
   driftMoodFacetsFromBody, moodDominantLabel, moodFacetModifiers, normMoodFacets, regressMoodFacets,
   resolveMoodProfile,
   type MoodFacets, type MoodProfileId,
@@ -207,10 +207,11 @@ import {
 } from './rhythm.ts';
 import {
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, HOME_ROOM_LABEL, HOME_SLOT_LABEL,
-  computeHomePassiveBonuses, findHomeDecorItem, freshHomeDecor, normHomeDecor, placeHomeItem,
+  CABINET_TIER_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, cabinetSlotGain, computeHomePassiveBonuses,
+  courseIdOfCertificate, findHomeDecorItem, freshHomeDecor, normHomeDecor, placeHomeItem, resolveWorkCraftTier,
   hasOwnedHonorCabinet,
   normTravelDisplaySlots, travelDisplaySlotsFor, TRAVEL_DISPLAY_BASE_SLOTS, TRAVEL_DISPLAY_MAX_SLOTS,
-  type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry, type TravelDisplayEntry,
+  type CabinetSlotGain, type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry, type TravelDisplayEntry,
 } from './home-decor.ts';
 import {
   evaluateJobEligibility, formatJobEligibilityList, jobCycleSpecOf, partitionAndSortJobs,
@@ -1909,7 +1910,7 @@ export function addWorkOutput(
     return hit;
   }
   const created: WorkOutputItem = {
-    id: `wo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: uniqueWorkOutputId(list, `wo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`),
     ...item,
     count: 1,
   };
@@ -2558,15 +2559,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
   const skills = normSkillMap(s.skills);
   const gear = arr<unknown>(s.gear).filter((x): x is string => typeof x === 'string' && x.length > 0);
   const homeDecor = normHomeDecor(s.homeDecor, gear);
-  const homeBonuses = computeHomePassiveBonuses(homeDecor);
   const moodFacets = normMoodFacets(s.moodFacets);
-  const mood = Number.isFinite(Number(s.mood))
-    ? clamp100(Number(s.mood))
-    : computeTotalMood(moodFacets, {
-      comfortTitleBonus: homeBonuses.comfortTitleMoodBonus,
-      cabinetBonus: homeBonuses.cabinetMoodBonus,
-      neighborCollectionBonus: homeBonuses.neighborCollectionBonus,
-    });
+  /* 老档缺 mood 时留 NaN，等 normalize 末尾的老档迁移跑完再统一重算（避免过早错算）。 */
+  const mood = Number.isFinite(Number(s.mood)) ? clamp100(Number(s.mood)) : NaN;
   const certExpiredPendingRenew: Record<string, { expiredAt: string; fee: number }> = {};
   if (s.certExpiredPendingRenew && typeof s.certExpiredPendingRenew === 'object' && !Array.isArray(s.certExpiredPendingRenew)) {
     for (const [k, v] of Object.entries(s.certExpiredPendingRenew as Record<string, unknown>)) {
@@ -2855,8 +2850,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     }
     return out;
   }
-  return {
-
+  const st: LifeState = {
     version: STATE_VERSION,
     updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : now.toISOString(),
     vitals: {
@@ -3135,6 +3129,139 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     completedActivities: normalizeCompletedActivities((s as Partial<LifeState>).completedActivities, now.getTime()),
     schedule: normalizeScheduleFor((s as Partial<LifeState>).schedule, now, (s as Partial<LifeState>).lastKnownTimezone),
   };
+  migrateHonorCabinet(st, s, now);
+  return st;
+}
+
+/**
+ * 单 44：老档荣誉柜/珍藏角迁移（必须在 workOutputs / specialties / knowledgeSystem / dlcCompanion 全部规范化之后执行）。
+ * 顺序：永久结业索引三源合并 → 雅集奖杯正名 → 实例锁回填/错锁修正/整堆锁拆分 → 残留错锁解除 → 展格 ID 去重 → mood 兜底重算。
+ */
+function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date): void {
+  const decor = st.homeDecor;
+  const honor = decor.honorCabinet ?? (decor.honorCabinet = []);
+  const neighbor = decor.neighborCollection ?? (decor.neighborCollection = []);
+
+  /* ① 永久结业课程索引三源合并（原始未截断 completedCourses 必须在这里读，早于任何截断）。 */
+  mergeCompletedCourseArchive(
+    st.knowledgeSystem,
+    (raw.knowledgeSystem as { completedCourses?: unknown } | undefined)?.completedCourses,
+    honor,
+    courseIdOfCertificate,
+  );
+
+  /* ② 老档误写 kind:'souvenir' 的 hc-* / hobby-comp-* 雅集奖杯正名为 trophy，并回填分数/等级。 */
+  const comp = st.dlcCompanion as unknown as Record<string, unknown> | undefined;
+  const comps = (Array.isArray(comp?.competitions) ? comp!.competitions : []) as Record<string, unknown>[];
+  const history = (Array.isArray(comp?.unpackedHistory) ? comp!.unpackedHistory : []) as Record<string, unknown>[];
+  const queue = (Array.isArray(comp?.unpackQueue) ? comp!.unpackQueue : []) as Record<string, unknown>[];
+  const isCompKey = (id: unknown): boolean => /^(hc-|hobby-comp)/.test(String(id ?? ''));
+  for (const e of honor) {
+    if (e.kind !== 'souvenir' || !(isCompKey(e.id) || isCompKey(e.sourceId) || isCompKey(e.catalogId))) continue;
+    e.kind = 'trophy';
+    const instanceId = String(e.id).startsWith('hc-') ? String(e.id) : '';
+    const c = comps.find((x) => {
+      const uid = String(x?.unpackItemId ?? '');
+      return uid && (uid === e.sourceId || uid === e.id
+        || (instanceId !== '' && `hc-${uid.slice('hobby-comp:'.length).replace(/:/g, '-')}` === instanceId));
+    });
+    const settleKey = String(c?.unpackItemId ?? e.sourceId ?? e.id);
+    const h = history.find((x) => String(x?.bundleItemId ?? '') === settleKey)
+      ?? queue.find((x) => String(x?.bundleItemId ?? '') === settleKey);
+    if (c?.unpackItemId) e.sourceId = String(c.unpackItemId);
+    const score = Number(c?.score ?? h?.score);
+    if (Number.isFinite(score)) {
+      e.awardScore = score;
+      e.awardGrade = score >= 80 ? 'gold' : score >= 65 ? 'silver' : 'bronze';
+    }
+    const track = c?.track ?? h?.track;
+    if (typeof track === 'string' && track) e.awardTrack = track;
+    const title = c?.trophyName ?? h?.name;
+    if (typeof title === 'string' && title) e.title = title;
+  }
+  /* 清理历史残留的 hc-* 镜像：奖杯绝不进 specialties / 旅行陈列角 / 纪念品收集册。 */
+  st.specialties = st.specialties.filter((x) => !(isCompKey(x.id) || isCompKey(x.tripId) || isCompKey(x.catalogId)));
+  if (decor.travelDisplaySlots) {
+    decor.travelDisplaySlots = decor.travelDisplaySlots.filter((x) => !(isCompKey(x.instanceId) || isCompKey(x.tripId) || isCompKey(x.catalogId)));
+  }
+  st.specialtyCollected = (st.specialtyCollected ?? []).filter((id) => !isCompKey(id));
+
+  /* ③ 作品仓实例锁回填（含 count > 1 拆件）与背包错锁/整堆锁修正。 */
+  const referencedWork = new Set<string>();
+  const lockWork = (e: HonorCabinetEntry, isNeighbor: boolean): void => {
+    if (e.kind !== 'work_output') return;
+    const w = st.workOutputs.find((x) => x.id === (e.sourceId ?? e.id));
+    if (!w) return; /* 悬空：保留展位记录，撤下时仅清格不造物 */
+    if (w.lockedInCabinet) { referencedWork.add(w.id); return; }
+    if (w.count > 1) {
+      w.count -= 1;
+      const locked: WorkOutputItem = {
+        ...w,
+        id: uniqueWorkOutputId(st.workOutputs, `${w.id}-cab-${cabinetUid8()}`),
+        count: 1,
+        lockedInCabinet: true,
+        ...(isNeighbor ? { nonResellable: true } : {}),
+      };
+      st.workOutputs.push(locked);
+      e.sourceId = locked.id;
+      referencedWork.add(locked.id);
+    } else {
+      w.lockedInCabinet = true;
+      if (isNeighbor) w.nonResellable = true;
+      referencedWork.add(w.id);
+    }
+  };
+  for (const e of honor) lockWork(e, false);
+  for (const e of neighbor) lockWork(e, true);
+
+  const referencedSpec = new Set<string>();
+  for (const e of honor) {
+    if (e.kind !== 'souvenir') continue;
+    let sp = st.specialties.find((x) => x.id === (e.sourceId ?? e.id) && x.lockedInCabinet);
+    if (!sp) {
+      /* 老档错锁：柜格指 A 却实际锁了同款唯一 B —— 仅在唯一可证时改绑，歧义绝不造物。 */
+      const cands = st.specialties.filter((x) => x.lockedInCabinet && !referencedSpec.has(x.id) && x.category === 'souvenir'
+        && (x.name === e.title || x.id === e.id || (e.catalogId ? x.catalogId === e.catalogId : false)));
+      if (cands.length === 1) {
+        sp = cands[0]!;
+        e.sourceId = sp.id;
+      }
+    }
+    if (!sp) sp = st.specialties.find((x) => x.id === (e.sourceId ?? e.id) && !referencedSpec.has(x.id));
+    if (!sp) continue;
+    if (sp.charges > 1) {
+      sp.charges -= 1;
+      const locked: SpecialtyBagItem = {
+        ...sp,
+        id: uniqueSpecialtyId(st.specialties, `${sp.id}-cab-${cabinetUid8()}`),
+        charges: 1,
+        lockedInCabinet: true,
+      };
+      st.specialties.push(locked);
+      sp.lockedInCabinet = false;
+      e.sourceId = locked.id;
+      referencedSpec.add(locked.id);
+    } else {
+      sp.lockedInCabinet = true;
+      referencedSpec.add(sp.id);
+    }
+  }
+
+  /* ④ 扫描完所有柜格后：未被任何柜格引用的残留错锁一律解除（无死锁、无重复 ID）。 */
+  for (const x of st.specialties) if (x.lockedInCabinet && !referencedSpec.has(x.id)) x.lockedInCabinet = false;
+  for (const x of st.workOutputs) if (x.lockedInCabinet && !referencedWork.has(x.id)) x.lockedInCabinet = false;
+
+  /* ⑤ 展格 ID 去重（老档重复 ID 另给后缀，底层 sourceId 不动）。 */
+  const seen = new Set<string>();
+  for (const e of [...honor, ...neighbor]) {
+    if (seen.has(e.id)) e.id = `${e.id}-${cabinetUid8()}`;
+    seen.add(e.id);
+  }
+
+  /* ⑥ 迁移完成后再做 mood 兜底重算（修复过早计算）。 */
+  if (!Number.isFinite(st.mood)) {
+    st.mood = computeTotalMood(st.moodFacets, computeMoodBaselineOpts(st, true));
+  }
 }
 
 function normSkillMap(v: unknown): Partial<Record<SkillDomain, number>> {
@@ -3814,7 +3941,7 @@ export function applyVisitNeighbor(
       state.cookedDishes = state.cookedDishes.filter((d) => d.qty > 0);
     } else {
       state.specialties = state.specialties ?? [];
-      const specHit = state.specialties.find((sp) => sp.charges > 0 && (sp.name === giftQ || sp.name.includes(giftQ) || giftQ.includes(sp.name)));
+      const specHit = state.specialties.find((sp) => sp.charges > 0 && !sp.lockedInCabinet && (sp.name === giftQ || sp.name.includes(giftQ) || giftQ.includes(sp.name)));
       if (specHit) {
         specHit.charges -= 1;
         giftName = specHit.name;
@@ -4092,8 +4219,9 @@ export function returnStallUnsoldStock(
       state.specialties = state.specialties ?? [];
       const instanceId = it.instanceId || it.specId || `spec-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const catalogId = it.catalogId || it.specId || resolveCatalogId({ name: it.name, city: it.city });
-      const existing = state.specialties.find((x) => x.id === instanceId)
+      const existing = state.specialties.find((x) => x.id === instanceId && !x.lockedInCabinet)
         ?? (catalogId ? state.specialties.find((x) => (x.catalogId ?? resolveCatalogId(x)) === catalogId
+          && !x.lockedInCabinet
           && Boolean(x.nonResellable) === Boolean(it.nonResellable)
           && (x.tripId ?? '') === (it.tripId ?? '')
           && (x.giftedPhotoId ?? '') === (it.giftedPhotoId ?? '')
@@ -4962,22 +5090,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
               value: Math.max(1, Math.round(outSpec.basePrice * q.valueMult)),
               createdAt: endAt.toISOString(),
             });
-            if (
-              def.domain === 'arts'
-              && (def.tier === 'skilled' || def.tier === 'certified' || def.tier === 'professional')
-              && (q.id === 'fine' || q.id === 'exquisite')
-              && state.homeDecor
-            ) {
-              const cab = state.homeDecor.honorCabinet;
-              if (hasOwnedHonorCabinet(state.homeDecor) && cab.length < 5 && !cab.some((x) => x.id === outputItem!.id)) {
-                cab.push({
-                  id: outputItem.id,
-                  kind: 'work_output',
-                  title: `【${q.label}】${outputItem.name}`,
-                  note: `${actTask.label}创作留存`,
-                });
-              }
-            }
+            /* 单 44：艺术出工副产不再自动塞柜（保留在作品仓不锁，由鱼或用户自行挑选陈列）。 */
           }
           if (!outOfCash && state.moodFacets) {
             const streakPhysical = (def?.streakTag === 'labor' || PHYSICAL_JOB_IDS.has(actTask.id) || actTask.workTier === 'odd' || actTask.workTier === 'skilled')
@@ -5267,15 +5380,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 completedAtMs: endMs,
                 certificateNote: `${enrolled.name}结业纪念`,
               });
-              if (state.homeDecor && hasOwnedHonorCabinet(state.homeDecor) && state.homeDecor.honorCabinet.length < 5) {
-                state.homeDecor.honorCabinet.push({
-                  id: `cert-${enrolled.courseId}-${endMs.toString(36)}`,
-                  kind: 'certificate',
-                  title: `${enrolled.name}结业证书`,
-                  note: '总心情基线 +1（摆放荣誉展示柜生效）',
-                });
-              }
-              remember(state, `把「${ca.courseName}」的课全部上完结业了，获得 ${res.pointsGained} 点待分配学识点数。`, endAt);
+              /* 单 44：结业同步写永久索引；证书不再自动塞柜（可随时去荣誉柜挑选陈列）。 */
+              recordCompletedCourseArchive(state.knowledgeSystem, enrolled.courseId, endMs);
+              remember(state, `把「${ca.courseName}」的课全部上完结业了，获得 ${res.pointsGained} 点待分配学识点数${state.homeDecor && hasOwnedHonorCabinet(state.homeDecor) ? '；结业证书已收好，想陈列时随时可放进客厅荣誉展示柜' : ''}。`, endAt);
             } else {
               remember(state, `上完了一节「${ca.courseName}」（还剩 ${sessionsLeft} 课时）。`, endAt);
             }
@@ -8689,7 +8796,10 @@ export function applyBuySpecialty(
 /** 已收集的不同 souvenir 目录 ID 去重集合（5/15 件扩槽与徽章统计均以此为准）。 */
 export function collectedSouvenirCatalogIds(state: LifeState): Set<string> {
   const out = new Set<string>();
+  /* 单 44：雅集奖杯（hobby-comp-* / tripId hobby-comp:）不属于旅途纪念品，一律隔离。 */
+  const isHobbyComp = (id: unknown): boolean => /^(hc-|hobby-comp)/.test(String(id ?? ''));
   const isSouvenirCatalog = (id: string): boolean => {
+    if (isHobbyComp(id)) return false;
     const def = CITY_SPECIALTIES.find((x) => x.id === id);
     return !def || def.category === 'souvenir';
   };
@@ -8697,14 +8807,14 @@ export function collectedSouvenirCatalogIds(state: LifeState): Set<string> {
     if (id && isSouvenirCatalog(id)) out.add(id);
   }
   for (const b of state.specialties ?? []) {
-    if (b.category !== 'souvenir') continue;
+    if (b.category !== 'souvenir' || isHobbyComp(b.id) || isHobbyComp(b.tripId) || isHobbyComp(b.catalogId)) continue;
     const cid = b.catalogId || resolveCatalogId(b);
-    if (cid) out.add(cid);
+    if (cid && !isHobbyComp(cid)) out.add(cid);
   }
   for (const e of state.homeDecor?.travelDisplaySlots ?? []) {
-    if (e.category !== 'souvenir') continue;
+    if (e.category !== 'souvenir' || isHobbyComp(e.instanceId) || isHobbyComp(e.tripId) || isHobbyComp(e.catalogId)) continue;
     const cid = e.catalogId || resolveCatalogId(e);
-    if (cid) out.add(cid);
+    if (cid && !isHobbyComp(cid)) out.add(cid);
   }
   return out;
 }
@@ -8734,22 +8844,27 @@ export function applyPlaceTravelDisplay(state: LifeState, instanceId: string, no
   state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
   const slots = state.homeDecor.travelDisplaySlots ?? (state.homeDecor.travelDisplaySlots = []);
   const iid = String(instanceId || '').trim();
-  const item = (state.specialties ?? []).find((x) => x.id === iid);
-  if (!item) return { ok: false, reason: '背包里没找到这件纪念品（可能在陈列角或已摆摊锁定）。', slots: [...slots] };
+  const item = (state.specialties ?? []).find((x) => x.id === iid && !x.lockedInCabinet);
+  if (!item) return { ok: false, reason: '背包里没找到这件纪念品（可能在荣誉展示柜、旅行陈列角或已摆摊锁定）。', slots: [...slots] };
   if (item.category !== 'souvenir') {
     return { ok: false, reason: `只允许 souvenir 纪念品上架旅行陈列角，「${item.name}」是 ${item.category}。`, slots: [...slots] };
+  }
+  if (/^(hc-|hobby-comp)/.test(item.id) || /^(hc-|hobby-comp)/.test(item.tripId ?? '') || /^(hc-|hobby-comp)/.test(item.catalogId ?? '')) {
+    return { ok: false, reason: `「${item.name}」是雅集奖杯，只能放进客厅荣誉展示柜，不能上旅行陈列角。`, slots: [...slots] };
   }
   const catalogId = item.catalogId || resolveCatalogId(item);
   if (slots.some((e) => e.instanceId === item.id || e.catalogId === catalogId)) {
     return { ok: false, reason: '同一件/同一款纪念品已在旅行陈列角上，相同目录 ID 不可重复占位。', slots: [...slots] };
   }
   const honor = state.homeDecor.honorCabinet ?? [];
+  /* 单 44：互斥按实例与同款（catalogId）判定；老档无 catalogId 时才按去前缀名称精确比对（不再用子串包含）。 */
   const inHonor = honor.some((h) => {
-    const title = String(h.title ?? '')
-      .replace(/^【[^】]*】/, '')
-      .trim();
-    return h.id === item.id || h.id === catalogId || h.id === item.name
-      || (title && (title === item.name || title.includes(item.name) || item.name.includes(title)));
+    if (h.archived) return false;
+    const key = h.sourceId ?? h.id;
+    if (key === item.id || h.id === item.id) return true;
+    if (h.catalogId) return h.catalogId === catalogId;
+    const title = String(h.title ?? '').replace(/^【[^】]*】/, '').trim();
+    return title !== '' && title === item.name;
   });
   if (inHonor) {
     return { ok: false, reason: `「${item.name}」正在客厅荣誉展示柜里，与旅行陈列角互斥，请先收入仓库再上架。`, slots: [...slots] };
@@ -8810,6 +8925,430 @@ export function applyRemoveTravelDisplay(state: LifeState, instanceId: string, n
   return { ok: true, entry, slots: [...slots], unlocked: travelDisplaySlotsFor(collectedSouvenirCatalogIds(state).size) };
 }
 
+/* ------------------------------------------------------------------ */
+/* 单 44：荣誉展示柜（6 格）与街坊珍藏角（3 格）放置 / 撤下 / 替换          */
+/* ------------------------------------------------------------------ */
+
+export type CabinetArea = 'honor' | 'neighbor';
+
+export interface CabinetOpResult {
+  ok: boolean;
+  reason?: string;
+  errorCode?: string;
+  message?: string;
+  slotId?: string;
+}
+
+export interface CabinetCandidate {
+  /** 传给工具/面板的入柜键：成品 id、cert:<courseId>、trophy:<unpackItemId> 或 souvenir:<id>。 */
+  key: string;
+  kind: HonorCabinetEntry['kind'];
+  id: string;
+  title: string;
+  canPlace: boolean;
+  blockedReason: string;
+  tier: 1 | 2 | 3 | 4;
+  tierLabel: string;
+  gain: CabinetSlotGain;
+}
+
+const cabinetUid8 = (): string => Math.random().toString(36).slice(2, 10);
+const cabinetAreaName = (area: CabinetArea): string => (area === 'honor' ? '荣誉展示柜' : '街坊珍藏角');
+const cabinetCapOf = (area: CabinetArea): number => (area === 'honor' ? 6 : NEIGHBOR_COLLECTION_MAX_SLOTS);
+
+export function uniqueSpecialtyId(list: readonly { id: string }[], base: string): string {
+  let id = base;
+  while (list.some((x) => x.id === id)) id = `${base}-ret-${cabinetUid8()}`;
+  return id;
+}
+
+export function uniqueWorkOutputId(list: readonly { id: string }[], base: string): string {
+  let id = base;
+  while (list.some((x) => x.id === id)) id = `${base}-ret-${cabinetUid8()}`;
+  return id;
+}
+
+function cabinetList(decor: HomeDecorState, area: CabinetArea): HonorCabinetEntry[] {
+  if (area === 'honor') return decor.honorCabinet ?? (decor.honorCabinet = []);
+  return decor.neighborCollection ?? (decor.neighborCollection = []);
+}
+
+function anyCabinetEntry(state: LifeState, pred: (e: HonorCabinetEntry) => boolean): boolean {
+  const decor = state.homeDecor;
+  if (!decor) return false;
+  return [...(decor.honorCabinet ?? []), ...(decor.neighborCollection ?? [])].some((e) => !e.archived && pred(e));
+}
+
+function trophySourceOf(state: LifeState, unpackItemId: string): { title: string; score?: number; track?: string } | null {
+  const comp = state.dlcCompanion as unknown as Record<string, unknown> | undefined;
+  const list = (key: string): Record<string, unknown>[] => (Array.isArray(comp?.[key]) ? comp![key] as Record<string, unknown>[] : []);
+  const c = list('competitions').find((e) => e && e.unpackItemId === unpackItemId);
+  const qi = list('unpackQueue').find((e) => e && e.bundleItemId === unpackItemId);
+  const hi = list('unpackedHistory').find((e) => e && e.bundleItemId === unpackItemId);
+  if (!c && !qi && !hi) return null;
+  const scoreRaw = Number(c?.score ?? qi?.score ?? hi?.score);
+  const track = c?.track ?? qi?.track ?? hi?.track;
+  return {
+    title: String(c?.trophyName ?? qi?.name ?? hi?.name ?? '雅集奖杯'),
+    ...(Number.isFinite(scoreRaw) ? { score: scoreRaw } : {}),
+    ...(typeof track === 'string' && track ? { track } : {}),
+  };
+}
+
+function findSouvenir(state: LifeState, idOrName: string): SpecialtyBagItem | undefined {
+  const q = idOrName.trim();
+  const bag = state.specialties ?? [];
+  return bag.find((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet && x.id === q)
+    ?? bag.find((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet && x.name === q)
+    ?? bag.find((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet && (x.name.includes(q) || q.includes(x.name)));
+}
+
+function placeWorkOutput(
+  state: LifeState,
+  area: CabinetArea,
+  list: HonorCabinetEntry[],
+  wo: WorkOutputItem,
+  nowMs: number,
+  customWorkbench?: readonly WorkbenchRecipeDef[],
+): CabinetOpResult {
+  if (area === 'neighbor' && !wo.makerName?.trim()) {
+    return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '街坊珍藏角只收购自街坊的手作（精品/臻品），自家作品请放荣誉展示柜。' };
+  }
+  const eff = resolveWorkOutputEffect(wo, customWorkbench);
+  if (!eff.displayableInCabinet) {
+    return { ok: false, errorCode: 'NOT_DISPLAYABLE', reason: `「${wo.name}」属于消耗/日常随身品，不适合放进${cabinetAreaName(area)}。` };
+  }
+  if (wo.quality !== 'fine' && wo.quality !== 'exquisite') {
+    return { ok: false, errorCode: 'QUALITY_TOO_LOW', reason: `只有【精品】或【臻品】品质才能摆进${cabinetAreaName(area)}（当前为【${wo.qualityLabel}】）。` };
+  }
+  const sourceId = wo.id;
+  if (anyCabinetEntry(state, (e) => (e.sourceId ?? e.id) === sourceId)) {
+    return { ok: false, errorCode: 'ALREADY_PLACED', reason: `「${wo.name}」已经摆在展示柜里了，不能重复占格。` };
+  }
+  let locked: WorkOutputItem;
+  if (wo.count > 1) {
+    wo.count -= 1;
+    locked = {
+      ...wo,
+      id: uniqueWorkOutputId(state.workOutputs ?? [], `${wo.id}-cab-${cabinetUid8()}`),
+      count: 1,
+      lockedInCabinet: true,
+      ...(area === 'neighbor' ? { nonResellable: true } : {}),
+    };
+    state.workOutputs = [...(state.workOutputs ?? []), locked];
+  } else {
+    wo.lockedInCabinet = true;
+    if (area === 'neighbor') wo.nonResellable = true;
+    locked = wo;
+  }
+  const entry: HonorCabinetEntry = {
+    id: locked.id,
+    kind: 'work_output',
+    sourceId: locked.id,
+    title: `【${locked.qualityLabel}】${locked.name}`,
+    note: area === 'neighbor' ? `购自「${locked.makerName}」珍藏` : `${locked.jobName}入柜典藏`,
+    quality: locked.quality === 'exquisite' ? 'exquisite' : 'fine',
+    craftTier: resolveWorkCraftTier({ jobId: locked.jobId, name: locked.name }, customWorkbench),
+    placedAtMs: nowMs,
+    ...(locked.nonResellable ? { nonResellable: true } : {}),
+    ...(locked.makerName ? { makerName: locked.makerName } : {}),
+  };
+  list.push(entry);
+  return { ok: true, slotId: entry.id, message: `已把「${entry.title}」放进${cabinetAreaName(area)}（${list.length}/${cabinetCapOf(area)} 格）。` };
+}
+
+function placeCertificate(state: LifeState, list: HonorCabinetEntry[], courseId: string, nowMs: number): CabinetOpResult {
+  if (!isKnownCourseId(courseId)) {
+    return { ok: false, errorCode: 'COURSE_NOT_FOUND', reason: `没找到课程「${courseId}」，无法核验证书。` };
+  }
+  if (!state.knowledgeSystem?.completedCourseArchive?.[courseId]) {
+    return { ok: false, errorCode: 'COURSE_NOT_COMPLETED', reason: '这门课还没有结业记录，证书无从摆放。' };
+  }
+  const def = COURSE_CATALOG.find((c) => c.id === courseId)!;
+  if (anyCabinetEntry(state, (e) => e.kind === 'certificate' && courseIdOfCertificate(e.sourceId ?? e.id, e.title) === courseId)) {
+    return { ok: false, errorCode: 'ALREADY_PLACED', reason: `「${def.name}结业证书」已经摆在展示柜里了。` };
+  }
+  const entry: HonorCabinetEntry = {
+    id: `cert-${courseId}-${nowMs.toString(36)}`,
+    kind: 'certificate',
+    sourceId: courseId,
+    courseTier: def.tier,
+    title: `${def.name}结业证书`,
+    note: '结业证书永久保留，可随时撤下重摆',
+    placedAtMs: nowMs,
+  };
+  list.push(entry);
+  return { ok: true, slotId: entry.id, message: `已把「${entry.title}」放进荣誉展示柜（${list.length}/6 格）。` };
+}
+
+function placeTrophy(state: LifeState, list: HonorCabinetEntry[], unpackItemId: string, nowMs: number): CabinetOpResult {
+  const src = trophySourceOf(state, unpackItemId);
+  if (!src) return { ok: false, errorCode: 'TROPHY_NOT_FOUND', reason: `没找到雅集奖杯「${unpackItemId}」。` };
+  if (anyCabinetEntry(state, (e) => e.kind === 'trophy' && (e.sourceId ?? e.id) === unpackItemId)) {
+    return { ok: false, errorCode: 'ALREADY_PLACED', reason: `「${src.title}」已经摆在展示柜里了。` };
+  }
+  const score = src.score;
+  const entry: HonorCabinetEntry = {
+    id: unpackItemId,
+    kind: 'trophy',
+    sourceId: unpackItemId,
+    title: src.title,
+    note: '双周雅集获奖纪念（永久保留，可随时撤下重摆）',
+    awardGrade: score !== undefined && score >= 80 ? 'gold' : score !== undefined && score >= 65 ? 'silver' : 'bronze',
+    ...(score !== undefined ? { awardScore: score } : {}),
+    ...(src.track ? { awardTrack: src.track } : {}),
+    placedAtMs: nowMs,
+  };
+  /* 若该奖杯仍在待拆箱队列里：陈列成功即同步结清队列并记入历史，防止拆箱与面板重复操作。 */
+  const comp = state.dlcCompanion as unknown as Record<string, unknown> | undefined;
+  if (comp && Array.isArray(comp.unpackQueue)) {
+    const queue = comp.unpackQueue as Record<string, unknown>[];
+    const idx = queue.findIndex((q) => q && q.bundleItemId === unpackItemId);
+    if (idx >= 0) {
+      const [queued] = queue.splice(idx, 1);
+      if (!Array.isArray(comp.unpackedHistory)) comp.unpackedHistory = [];
+      (comp.unpackedHistory as Record<string, unknown>[]).push({
+        bundleItemId: unpackItemId,
+        tripId: queued.tripId,
+        kind: queued.kind,
+        physicalKey: `souvenir:${String(queued.instanceId ?? queued.catalogId ?? unpackItemId)}`,
+        unpackAction: 'display_cabinet',
+        unpackedAtMs: nowMs,
+        instanceId: queued.instanceId,
+        name: queued.name,
+        score: queued.score,
+        track: queued.track,
+      });
+    }
+  }
+  list.push(entry);
+  return { ok: true, slotId: entry.id, message: `已把「${entry.title}」放进荣誉展示柜（${list.length}/6 格）。` };
+}
+
+function placeSouvenir(state: LifeState, area: CabinetArea, list: HonorCabinetEntry[], idOrName: string, nowMs: number): CabinetOpResult {
+  if (area === 'neighbor') {
+    return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '街坊珍藏角只收街坊手作，旅途纪念品请放荣誉展示柜。' };
+  }
+  const sp = findSouvenir(state, idOrName);
+  if (!sp) {
+    /* 该实例/同款正在旅行陈列角上：双向对称互斥（即使已不在背包里也明确报互斥）。 */
+    if ((state.homeDecor?.travelDisplaySlots ?? []).some((e) => e.instanceId === idOrName || e.catalogId === idOrName)) {
+      return { ok: false, errorCode: 'MUTUAL_EXCLUSION', reason: `「${idOrName}」正在旅行陈列角上，与荣誉展示柜互斥，请先从陈列角撤下。` };
+    }
+    return { ok: false, errorCode: 'SOUVENIR_NOT_FOUND', reason: `背包里没找到可入柜的纪念品「${idOrName}」。` };
+  }
+  const catalogId = sp.catalogId || resolveCatalogId(sp);
+  if ((state.homeDecor?.travelDisplaySlots ?? []).some((e) => e.instanceId === sp.id || e.catalogId === catalogId)) {
+    return { ok: false, errorCode: 'MUTUAL_EXCLUSION', reason: `「${sp.name}」正在旅行陈列角上，与荣誉展示柜互斥，请先从陈列角撤下。` };
+  }
+  if (anyCabinetEntry(state, (e) => (e.sourceId ?? e.id) === sp.id)) {
+    return { ok: false, errorCode: 'ALREADY_PLACED', reason: `「${sp.name}」已经摆在展示柜里了，不能重复占格。` };
+  }
+  let locked: SpecialtyBagItem;
+  if (sp.charges > 1) {
+    sp.charges -= 1;
+    locked = { ...sp, id: uniqueSpecialtyId(state.specialties ?? [], `${sp.id}-cab-${cabinetUid8()}`), charges: 1, lockedInCabinet: true };
+    state.specialties = [...(state.specialties ?? []), locked];
+  } else {
+    sp.lockedInCabinet = true;
+    locked = sp;
+  }
+  const def = CITY_SPECIALTIES.find((x) => x.id === catalogId);
+  const entry: HonorCabinetEntry = {
+    id: locked.id,
+    kind: 'souvenir',
+    sourceId: locked.id,
+    catalogId,
+    title: locked.name,
+    note: `来自${locked.city}的旅行纪念品`,
+    refPrice: def?.price ?? 0,
+    placedAtMs: nowMs,
+    ...(locked.nonResellable ? { nonResellable: true } : {}),
+  };
+  list.push(entry);
+  return { ok: true, slotId: entry.id, message: `已把「${entry.title}」锁进荣誉展示柜（${list.length}/6 格）。` };
+}
+
+/** 上架一件展品到荣誉展示柜 / 街坊珍藏角（满格返回 CABINET_FULL 并列出当前展位 ID）。 */
+export function applyCabinetPlace(
+  state: LifeState,
+  area: CabinetArea,
+  query: string,
+  now: Date = new Date(),
+  opts: { customWorkbench?: readonly WorkbenchRecipeDef[] } = {},
+): CabinetOpResult {
+  const decor = (state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []));
+  if (area === 'honor' && !hasOwnedHonorCabinet(decor)) {
+    return { ok: false, errorCode: 'CABINET_NOT_OWNED', reason: '家里客厅还没添置「榉木玻璃荣誉展示柜」（lr_cabinet_honor），先置办后再来陈列。' };
+  }
+  const list = cabinetList(decor, area);
+  const cap = cabinetCapOf(area);
+  if (list.length >= cap) {
+    return {
+      ok: false,
+      errorCode: 'CABINET_FULL',
+      reason: `${cabinetAreaName(area)}已满（${cap}/${cap} 格），可指定要替换的展位：${list.map((e) => e.id).join('、')}`,
+    };
+  }
+  const q = String(query ?? '').trim();
+  if (!q) return { ok: false, errorCode: 'MISSING_ITEM', reason: '请指定要入柜的展品（成品 ID/名、cert:<courseId>、trophy:<unpackItemId> 或 souvenir:<id>）。' };
+  const nowMs = now.getTime();
+  if (/^cert:/i.test(q)) return placeCertificate(state, list, q.slice(5).trim(), nowMs);
+  if (/^trophy:/i.test(q)) return placeTrophy(state, list, q.slice(7).trim(), nowMs);
+  if (/^souvenir:/i.test(q)) return placeSouvenir(state, area, list, q.slice(9).trim(), nowMs);
+  const wos = (state.workOutputs ?? []).filter((w) => w.count > 0 && !w.lockedInCabinet && !w.archived);
+  const wo = wos.find((w) => w.id === q || w.jobId === q || w.name === q) ?? wos.find((w) => w.name.includes(q));
+  if (wo) return placeWorkOutput(state, area, list, wo, nowMs, opts.customWorkbench);
+  if (area === 'neighbor') {
+    return { ok: false, errorCode: 'NOT_FOUND', reason: `街坊珍藏角只收购自街坊的手作，没找到「${q}」。` };
+  }
+  if (isKnownCourseId(q)) return placeCertificate(state, list, q, nowMs);
+  if (/^hobby-comp:/.test(q)) return placeTrophy(state, list, q, nowMs);
+  if (/^hc-/.test(q)) return placeTrophy(state, list, `hobby-comp:${q.slice(3).replace(/-/g, ':')}`, nowMs);
+  return placeSouvenir(state, area, list, q, nowMs);
+}
+
+/** 撤下一格展品：先摘展位，再解锁并只合入非锁堆（老档悬空无实体仅清格，绝不造物）。 */
+export function applyCabinetRemove(state: LifeState, area: CabinetArea, query: string, now: Date = new Date()): CabinetOpResult {
+  state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
+  const list = cabinetList(state.homeDecor, area);
+  const q = String(query ?? '').trim();
+  let idx = list.findIndex((e) => e.id === q || e.sourceId === q);
+  if (idx < 0) idx = list.findIndex((e) => e.title === q || e.title.includes(q) || q.includes(e.title));
+  if (idx < 0) return { ok: false, errorCode: 'SLOT_NOT_FOUND', reason: `${cabinetAreaName(area)}里没找到展位「${q}」。` };
+  const [entry] = list.splice(idx, 1);
+  if (entry.kind === 'work_output') {
+    const wos = state.workOutputs ?? [];
+    const w = wos.find((x) => x.id === (entry.sourceId ?? entry.id));
+    if (w) {
+      w.lockedInCabinet = false;
+      if (area === 'neighbor') w.nonResellable = true;
+      const other = wos.find((x) => x.id !== w.id && !x.lockedInCabinet && x.jobId === w.jobId && x.name === w.name
+        && x.quality === w.quality && Boolean(x.nonResellable) === Boolean(w.nonResellable)
+        && x.orderId === w.orderId && x.makerName === w.makerName);
+      if (other) {
+        other.count += w.count;
+        other.value = Math.max(other.value, w.value);
+        if (w.usedReceipt) other.usedReceipt = true;
+        state.workOutputs = wos.filter((x) => x.id !== w.id);
+      }
+    }
+  } else if (entry.kind === 'souvenir') {
+    const sps = state.specialties ?? [];
+    const sp = sps.find((x) => x.id === (entry.sourceId ?? entry.id));
+    if (sp) {
+      sp.lockedInCabinet = false;
+      const five = (x: SpecialtyBagItem): string => [
+        x.catalogId || resolveCatalogId(x), Boolean(x.nonResellable), x.tripId ?? '', x.giftedPhotoId ?? '', x.city ?? '',
+      ].join('|');
+      const other = sps.find((x) => x.id !== sp.id && !x.lockedInCabinet && five(x) === five(sp));
+      if (other) {
+        other.charges += sp.charges;
+        state.specialties = sps.filter((x) => x.id !== sp.id);
+      }
+    }
+  }
+  state.updatedAt = now.toISOString();
+  return { ok: true, slotId: entry.id, message: `已从${cabinetAreaName(area)}撤下「${entry.title}」。` };
+}
+
+/** 原子替换：先撤下指定展位再上架新展品（失败时由调用方的草稿事务整体回滚）。 */
+export function applyCabinetReplace(
+  state: LifeState,
+  area: CabinetArea,
+  replaceQuery: string,
+  query: string,
+  now: Date = new Date(),
+  opts: { customWorkbench?: readonly WorkbenchRecipeDef[] } = {},
+): CabinetOpResult {
+  const rm = applyCabinetRemove(state, area, replaceQuery, now);
+  if (!rm.ok) return rm;
+  const pl = applyCabinetPlace(state, area, query, now, opts);
+  return pl.ok ? { ...pl, message: `${rm.message ?? ''}${pl.message ?? ''}` } : pl;
+}
+
+/** 当前可入柜候选项（含 canPlace / blockedReason / 预计分档收益）。 */
+export function listCabinetCandidates(
+  state: LifeState,
+  area: CabinetArea,
+  customWorkbench?: readonly WorkbenchRecipeDef[],
+): CabinetCandidate[] {
+  const decor = state.homeDecor;
+  const list = cabinetList(decor ?? freshHomeDecor(), area);
+  const full = list.length >= cabinetCapOf(area);
+  const fullReason = `${cabinetAreaName(area)}已满，可先「撤下」或直接「替换」某一格`;
+  const out: CabinetCandidate[] = [];
+  const push = (key: string, entry: HonorCabinetEntry, blocked: string): void => {
+    const gain = cabinetSlotGain(entry);
+    out.push({
+      key,
+      kind: entry.kind,
+      id: entry.id,
+      title: entry.title,
+      canPlace: !blocked && !full,
+      blockedReason: blocked || (full ? fullReason : ''),
+      tier: gain.tier,
+      tierLabel: CABINET_TIER_LABEL[gain.tier],
+      gain,
+    });
+  };
+  for (const w of state.workOutputs ?? []) {
+    if (w.count <= 0 || w.lockedInCabinet || w.archived) continue;
+    if (area === 'neighbor' && !w.makerName?.trim()) continue;
+    const eff = resolveWorkOutputEffect(w, customWorkbench);
+    if (!eff.displayableInCabinet || (w.quality !== 'fine' && w.quality !== 'exquisite')) continue;
+    push(w.id, {
+      id: w.id,
+      kind: 'work_output',
+      title: `【${w.qualityLabel}】${w.name}`,
+      quality: w.quality === 'exquisite' ? 'exquisite' : 'fine',
+      craftTier: resolveWorkCraftTier({ jobId: w.jobId, name: w.name }, customWorkbench),
+    }, anyCabinetEntry(state, (e) => (e.sourceId ?? e.id) === w.id) ? '已在展示柜里' : '');
+  }
+  if (area === 'honor') {
+    for (const courseId of Object.keys(state.knowledgeSystem?.completedCourseArchive ?? {})) {
+      const def = COURSE_CATALOG.find((c) => c.id === courseId);
+      if (!def) continue;
+      push(`cert:${courseId}`, { id: courseId, kind: 'certificate', title: `${def.name}结业证书`, courseTier: def.tier },
+        anyCabinetEntry(state, (e) => e.kind === 'certificate' && courseIdOfCertificate(e.sourceId ?? e.id, e.title) === courseId) ? '证书已在展示柜里' : '');
+    }
+    const comp = state.dlcCompanion as unknown as Record<string, unknown> | undefined;
+    const ids = new Set<string>();
+    for (const key of ['competitions', 'unpackQueue', 'unpackedHistory']) {
+      for (const e of (Array.isArray(comp?.[key]) ? comp![key] as Record<string, unknown>[] : [])) {
+        const id = key === 'competitions' ? e?.unpackItemId : e?.bundleItemId;
+        if (typeof id === 'string' && id.startsWith('hobby-comp:')) ids.add(id);
+      }
+    }
+    for (const id of ids) {
+      const src = trophySourceOf(state, id);
+      if (!src) continue;
+      const score = src.score;
+      push(`trophy:${id}`, {
+        id,
+        kind: 'trophy',
+        title: src.title,
+        awardGrade: score !== undefined && score >= 80 ? 'gold' : score !== undefined && score >= 65 ? 'silver' : 'bronze',
+        ...(score !== undefined ? { awardScore: score } : {}),
+      }, anyCabinetEntry(state, (e) => e.kind === 'trophy' && (e.sourceId ?? e.id) === id) ? '奖杯已在展示柜里' : '');
+    }
+    for (const sp of state.specialties ?? []) {
+      if (sp.category !== 'souvenir' || sp.charges <= 0 || sp.lockedInCabinet) continue;
+      const catalogId = sp.catalogId || resolveCatalogId(sp);
+      const blocked = anyCabinetEntry(state, (e) => (e.sourceId ?? e.id) === sp.id) ? '已在展示柜里'
+        : (decor?.travelDisplaySlots ?? []).some((e) => e.instanceId === sp.id || e.catalogId === catalogId) ? '正在旅行陈列角上（互斥）' : '';
+      push(`souvenir:${sp.id}`, {
+        id: sp.id,
+        kind: 'souvenir',
+        title: sp.name,
+        catalogId,
+        refPrice: CITY_SPECIALTIES.find((x) => x.id === catalogId)?.price ?? 0,
+      }, blocked);
+    }
+  }
+  return out;
+}
+
 export interface UseSpecialtyResult {
   ok: boolean;
   reason?: string;
@@ -8829,7 +9368,8 @@ export function applyUseSpecialty(
 ): UseSpecialtyResult {
   if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '享用特产', wakeHm ? { wakeHm } : undefined) };
 
-  const bag = state.specialties ?? [];
+  const allBag = state.specialties ?? [];
+  const bag = allBag.filter((b) => !b.lockedInCabinet);
   const q = String(what || '').trim();
   const hit = !q
     ? bag[0]
@@ -8895,7 +9435,7 @@ export function applyUseSpecialty(
   if (hit) {
     hit.charges -= 1;
     remainingCharges = Math.max(0, hit.charges);
-    state.specialties = bag.filter((x) => x.charges > 0);
+    state.specialties = allBag.filter((x) => x.charges > 0);
   } else if (pantryHit) {
     pantryHit.qty -= 1;
     remainingCharges = Math.max(0, pantryHit.qty);
@@ -9796,7 +10336,7 @@ export function applyGift(
   if (state.moodFacets) {
     const gloomy = state.moodFacets.gloom >= 55;
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, gloomy ? { cozy: 6, gloom: -12 } : { cozy: 4, gloom: -6 });
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, atHome));
   }
   remember(state, `他留下了一样东西：${text}。`, now);
   state.updatedAt = now.toISOString();
@@ -10090,7 +10630,7 @@ export function snapshot(
     tripSouvenirAllowanceUsed: state.tripSouvenirAllowanceUsed ?? {},
     knowledgeSystem: normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, now.getTime()),
     moodFacets: normMoodFacets(state.moodFacets),
-    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets), { neighborCollectionBonus: neighborCollectionBonusOf(state, strictHomeForPassives) }),
+    mood: state.mood ?? computeTotalMood(normMoodFacets(state.moodFacets), computeMoodBaselineOpts(state, strictHomeForPassives)),
     rhythmPrefs: normRhythmPrefs(state.rhythmPrefs),
     homeDecor: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture),
     travelDisplaySlots: normHomeDecor(state.homeDecor, state.gear ?? [], opts?.extraFurniture).travelDisplaySlots ?? [],
@@ -10433,7 +10973,7 @@ export function applyAfterglow(
   state.afterglowSource = cleanSource;
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 4, gloom: -5 });
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, atHome));
   }
   state.updatedAt = now.toISOString();
   return { until, source: cleanSource, hours: clampedHours };

@@ -8,6 +8,7 @@
  */
 import { addKnowledgeProgress } from './knowledge.ts';
 import { CITY_SPECIALTIES } from './town-life.ts';
+import { applyCabinetPlace, uniqueSpecialtyId } from './state.ts';
 import type { LifeState, SpecialtyBagItem } from './state.ts';
 
 export type JourneyReturnKind = 'souvenir' | 'photo' | 'tasteNote' | 'specialtyPack';
@@ -382,6 +383,56 @@ function finishItem(state: LifeState, item: UnpackQueueItem, patch: Record<strin
   });
 }
 
+/**
+ * 单 44：归途纪念品上柜（按独立实例处理：已有同名未锁库存时只锁对应实例/拆出 1 件，
+ * 绝不按同名或 catalogId 错锁已有未锁库存；失败时零锁物、队列完整保留）。
+ */
+function placeQueueSouvenir(state: LifeState, item: UnpackQueueItem, nowMs: number): { ok: boolean; errorCode?: string; reason?: string; slotId?: string } {
+  const bag = state.specialties ?? [];
+  const cabId = item.instanceId ?? item.catalogId ?? item.bundleItemId;
+  let sp = bag.find((x) => specialtyMatches(x, item) && !x.lockedInCabinet);
+  let created = false;
+  if (!sp) {
+    const catDef = item.catalogId ? CITY_SPECIALTIES.find((x) => x.id === item.catalogId) : undefined;
+    sp = {
+      id: uniqueSpecialtyId(bag, cabId),
+      catalogId: item.catalogId ?? catDef?.id ?? cabId,
+      name: item.name ?? catDef?.name ?? '旅途纪念品',
+      city: item.city ?? '旅途',
+      category: 'souvenir',
+      charges: 1,
+      ...(item.nonResellable ? { nonResellable: true } : {}),
+      ...(item.tripId ? { tripId: item.tripId } : {}),
+      ...(catDef?.stallCategory ? { stallCategory: catDef.stallCategory } : {}),
+    };
+    state.specialties = [...bag, sp];
+    created = true;
+  }
+  const res = applyCabinetPlace(state, 'honor', `souvenir:${sp.id}`, new Date(nowMs));
+  if (res.ok) return res;
+  if (created) state.specialties = (state.specialties ?? []).filter((x) => x.id !== sp!.id);
+  /* 同一实例已在柜里：视为已陈列成功（只结清队列，不重复占格）。 */
+  if (res.errorCode === 'ALREADY_PLACED') {
+    const existing = (state.homeDecor?.honorCabinet ?? []).find((e) => e.kind === 'souvenir' && (e.sourceId ?? e.id) === sp!.id);
+    if (existing) return { ok: true, slotId: existing.id };
+  }
+  return res;
+}
+
+/**
+ * 单 44：雅集奖杯上柜一律写 kind:'trophy' + sourceId=unpackItemId（绝不进 state.specialties）；
+ * 奖杯当时仍在 unpackQueue 时由 applyCabinetPlace 同步结清队列并记入 unpackedHistory。
+ */
+function placeQueueTrophy(state: LifeState, bundleItemId: string, nowMs: number): { ok: boolean; errorCode?: string; reason?: string; slotId?: string } {
+  const res = applyCabinetPlace(state, 'honor', `trophy:${bundleItemId}`, new Date(nowMs));
+  if (res.ok) return res;
+  if (res.errorCode === 'ALREADY_PLACED') {
+    const existing = (state.homeDecor?.honorCabinet ?? []).find((e) => e.kind === 'trophy' && (e.sourceId ?? e.id) === bundleItemId);
+    if (existing) return { ok: true, slotId: existing.id };
+  }
+  return res;
+}
+
 /** `life_journey_unpack` 核心动作（纯状态操作，调用方负责落盘与广播）。 */
 export function unpackJourneyItem(
   state: LifeState,
@@ -414,55 +465,27 @@ export function unpackJourneyItem(
     if (item.kind !== 'souvenir') {
       return { ok: false, errorCode: 'WRONG_ITEM_KIND', text: `「${bundleItemId}」不是纪念品，不能锁进荣誉展柜。`, action };
     }
-    const decor = ensureHomeDecor(state);
-    const cabId = item.instanceId ?? item.catalogId ?? bundleItemId;
-    const existingCab = decor.honorCabinet.find((e) => e && e.id === cabId);
-    if (!existingCab && decor.honorCabinet.length >= 6) {
-      return {
-        ok: false,
-        errorCode: 'CABINET_FULL',
-        text: '荣誉展柜已满（6/6），请先腾出一个格位；该条目完整保留在待拆箱队列里，稍后可重试。',
-        action,
-        item: { ...item },
-        queue,
-      };
+    const isTrophy = /^(hc-|hobby-comp)/.test(String(item.tripId ?? ''))
+      || /^(hc-|hobby-comp)/.test(String(item.instanceId ?? item.catalogId ?? ''));
+    const res = isTrophy
+      ? placeQueueTrophy(state, bundleItemId, nowMs)
+      : placeQueueSouvenir(state, item, nowMs);
+    if (!res.ok) {
+      return { ok: false, errorCode: res.errorCode ?? 'CABINET_ERROR', text: res.reason ?? '这次没能放进荣誉展柜，条目完整保留在待拆箱队列里。', action, item: { ...item }, queue };
     }
-    let sp = (state.specialties ?? []).find((x) => specialtyMatches(x, item));
-    if (!sp) {
-      const catDef = item.catalogId ? CITY_SPECIALTIES.find((x) => x.id === item.catalogId) : undefined;
-      sp = {
-        id: cabId,
-        catalogId: item.catalogId ?? catDef?.id ?? cabId,
-        name: item.name ?? catDef?.name ?? '旅途纪念品',
-        city: item.city ?? '旅途',
-        category: 'souvenir',
-        charges: 1,
-        ...(item.nonResellable ? { nonResellable: true } : {}),
-        ...(item.tripId ? { tripId: item.tripId } : {}),
-        ...(catDef?.stallCategory ? { stallCategory: catDef.stallCategory } : {}),
-        lockedInCabinet: true,
-      };
-      state.specialties = state.specialties ?? [];
-      state.specialties.push(sp);
-    } else {
-      sp.lockedInCabinet = true;
-      if (item.nonResellable) sp.nonResellable = true;
-    }
-    if (!existingCab) {
-      decor.honorCabinet.push({
-        id: cabId,
-        kind: 'souvenir',
-        title: sp.name,
-        note: `来自${sp.city}的旅行纪念品（锁定不可转卖）`,
-        ...(sp.nonResellable ? { nonResellable: true } : {}),
-      } as any);
-    }
-    finishItem(state, item, { unpackAction: 'display_cabinet', lockedInCabinet: true }, pk, nowMs);
+    if (!isTrophy) finishItem(state, item, { unpackAction: 'display_cabinet', lockedInCabinet: true }, pk, nowMs);
+    const placed = (state.homeDecor?.honorCabinet ?? []).find((e) => e.id === res.slotId);
     return {
       ok: true,
       action,
-      text: `已把「${sp.name}」锁进荣誉展柜（${decor.honorCabinet.length}/6 格，保留不可转卖）。`,
-      item: { bundleItemId: item.bundleItemId, instanceId: cabId, lockedInCabinet: true, nonResellable: Boolean(sp.nonResellable), honorCabinetCount: decor.honorCabinet.length },
+      text: `已把「${placed?.title ?? item.name ?? bundleItemId}」锁进荣誉展柜（${state.homeDecor?.honorCabinet.length ?? 0}/6 格${item.nonResellable ? '，保留不可转卖' : ''}）。`,
+      item: {
+        bundleItemId: item.bundleItemId,
+        instanceId: res.slotId,
+        lockedInCabinet: true,
+        nonResellable: Boolean(placed?.nonResellable ?? item.nonResellable),
+        honorCabinetCount: state.homeDecor?.honorCabinet.length ?? 0,
+      },
       queue: queueOf(state),
     };
   }

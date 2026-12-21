@@ -27,7 +27,7 @@
     },
     {
       "name": "life_act",
-      "description": "开始一项活动（wake/cancel外按分钟结算，不可并发）：吃 feast/eat/instant/cook/supper；饮 tea/drink/cafe；休护动 sleep/nap/rest/wash/spa/sunbathe/tidy/workout/swim；闲学社 study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；医 see_doctor；控制 wake/cancel。",
+      "description": "开始一项活动（wake/cancel 外按分钟结算，不可并发）：吃/饮/休护动/闲学社/医/控制，动作 id 见 kind 枚举。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -358,7 +358,7 @@
           },
           "ack": {
             "type": "boolean",
-            "description": "deals 是否顺手标已读(默认true)。"
+            "description": "deals 标已读(默认true)。"
           },
           "stall_id": {
             "type": "string",
@@ -378,7 +378,7 @@
               "prime",
               "flagship"
             ],
-            "description": "booth档位：prime/flagship。"
+            "description": "booth档位。"
           },
           "item": {
             "type": "string",
@@ -386,7 +386,7 @@
           },
           "price": {
             "type": "number",
-            "description": "单价(1-999)：鲸市按鲸，元世界按元。"
+            "description": "单价(1-999)，鲸市按鲸。"
           },
           "stock": {
             "type": "number",
@@ -407,20 +407,20 @@
           },
           "shop": {
             "type": "object",
-            "description": "小店参数：op及商品/价格/场次字段；reprice传item_id+unit_price。",
+            "description": "小店参数(op/商品/价格/场次)；reprice 传 item_id+unit_price。",
             "additionalProperties": true
           },
           "use_pantry": {
             "type": "boolean",
-            "description": "是否优先耗储物篮鲜蔬（默认 true）。"
+            "description": "优先耗储物篮鲜蔬(默认true)。"
           },
           "fresh_veg": {
             "type": "boolean",
-            "description": "是否鲜蔬果品（默认 false）。"
+            "description": "鲜蔬果品(默认false)。"
           },
           "items": {
             "type": "array",
-            "description": "批量上架：元素同单品参数(item/price/stock等)，按成功去重品种扣精力。",
+            "description": "批量上架：元素同单品参数，按成功去重品种扣精力。",
             "items": {
               "type": "object"
             }
@@ -439,7 +439,7 @@
           },
           "effects": {
             "type": "object",
-            "description": "可选：自定义买家回复点数（总预算=定价×2）。",
+            "description": "自定义买家回复点数（总预算=定价×2）。",
             "additionalProperties": false,
             "properties": {
               "food": {
@@ -501,7 +501,7 @@
     },
     {
       "name": "life_item_use",
-      "description": "动用作品仓工坊成品：查清单与生效 Buff（list，默认）、自用（consume/enjoy/equip_buff，在途限便携）或放客厅展示柜（cabinet）。",
+      "description": "作品仓成品：list 查 Buff/成品/展柜与候选；consume/enjoy/equip_buff 自用（旅途限便携）；cabinet 入柜（满格传 replace_id）；uncabinet 撤下。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -513,13 +513,18 @@
               "consume",
               "enjoy",
               "equip_buff",
-              "cabinet"
+              "cabinet",
+              "uncabinet"
             ],
-            "description": "list(默认)/consume/enjoy/equip_buff/cabinet"
+            "description": "list(默认)/consume/enjoy/equip_buff/cabinet/uncabinet"
           },
           "item_id": {
             "type": "string",
-            "description": "成品 id/配方 id/名称（非 list 必填）。"
+            "description": "成品 id/名；cabinet 可传 cert:/trophy:/souvenir: 键；uncabinet 传展位。"
+          },
+          "replace_id": {
+            "type": "string",
+            "description": "换下的原展位 id/名。"
           }
         }
       },

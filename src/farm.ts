@@ -1076,7 +1076,8 @@ export function addSpecialtyItem<T extends {
       || x.name;
   };
   const hit = list.find((x) =>
-    normCatalog(x) === resolvedCatalogId
+    !x.lockedInCabinet
+    && normCatalog(x) === resolvedCatalogId
     && Boolean(x.nonResellable) === Boolean(item.nonResellable)
     && (x.tripId ?? '') === (item.tripId ?? '')
     && (x.giftedPhotoId ?? '') === (item.giftedPhotoId ?? '')
@@ -1085,9 +1086,12 @@ export function addSpecialtyItem<T extends {
     hit.charges += charges;
     return list;
   }
+  /* 同 ID 已被占用（尤其锁柜实例）时强制另分配唯一 ID，严禁复用锁定实例 ID 形成同 ID 双行。 */
+  let finalId = idStr || `spec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  while (list.some((x) => x.id === finalId)) finalId = `${finalId}-ret-${Math.random().toString(36).slice(2, 10)}`;
   list.push({
     ...item,
-    id: idStr || `spec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: finalId,
     catalogId: resolvedCatalogId,
     charges,
   } as T);
@@ -2653,6 +2657,7 @@ function countMatchingFinishedGoods(
     const specHit = (sp: { id: string; name: string }) => specIds?.length ? specIds.includes(sp.id) : matchName(sp.name);
     for (const sp of state.specialties ?? []) {
       if ((sp.charges ?? 0) > 0 && specHit(sp)) {
+        if (sp.lockedInCabinet) { lockedMatch = true; continue; }
         if (sp.nonResellable) { nonResellMatch = true; continue; }
         specAvail += sp.charges;
       }

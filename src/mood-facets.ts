@@ -6,6 +6,8 @@
  * - focus >= 70 学识转化 +5%；fatigue >= 75 工作高品质 -8%；gloom >= 70 高难单意向降温。
  */
 
+import { computeHomePassiveBonuses } from './home-decor.ts';
+
 export interface MoodFacets {
   cozy: number;
   focus: number;
@@ -35,12 +37,25 @@ export function normMoodFacets(raw: unknown): MoodFacets {
   };
 }
 
-/** 珍藏角居家加成（0–3）：所有心情重算点共用，离家传 atHome=false 归零。 */
+/** 珍藏角/荣誉柜/舒适称号的基线加成统一入口（单 44：11 处原漏传调用点共用，离家传 atHome=false 归零）。 */
+export function computeMoodBaselineOpts(
+  state: { homeDecor?: Parameters<typeof computeHomePassiveBonuses>[0] },
+  atHome = true,
+): { comfortTitleBonus: number; cabinetBonus: number; neighborCollectionBonus: number } {
+  const hb = computeHomePassiveBonuses(state.homeDecor, undefined, { atHome });
+  return {
+    comfortTitleBonus: hb.comfortTitleMoodBonus,
+    cabinetBonus: hb.cabinetMoodBonus,
+    neighborCollectionBonus: hb.neighborCollectionBonus,
+  };
+}
+
+/** 珍藏角居家加成（0–5）：所有心情重算点共用，离家传 atHome=false 归零。 */
 export function neighborCollectionBonusOf(
-  state: { homeDecor?: { neighborCollection?: readonly unknown[] } },
+  state: { homeDecor?: Parameters<typeof computeHomePassiveBonuses>[0] },
   atHome = true,
 ): number {
-  return atHome ? Math.min(3, state.homeDecor?.neighborCollection?.length ?? 0) : 0;
+  return computeMoodBaselineOpts(state, atHome).neighborCollectionBonus;
 }
 
 export function computeTotalMood(
@@ -48,8 +63,8 @@ export function computeTotalMood(
   opts?: { comfortTitleBonus?: number; cabinetBonus?: number; neighborCollectionBonus?: number },
 ): number {
   const titleBonus = Math.max(0, Math.min(3, Number(opts?.comfortTitleBonus) || 0));
-  const cabBonus = Math.max(0, Math.min(5, Number(opts?.cabinetBonus) || 0));
-  const neighborBonus = Math.max(0, Math.min(3, Number(opts?.neighborCollectionBonus) || 0));
+  const cabBonus = Math.max(0, Math.min(8, Number(opts?.cabinetBonus) || 0));
+  const neighborBonus = Math.max(0, Math.min(5, Number(opts?.neighborCollectionBonus) || 0));
   const baseline = 55 + titleBonus + cabBonus + neighborBonus;
   const raw = baseline
     + 0.35 * (facets.cozy - 50)

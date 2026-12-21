@@ -101,7 +101,7 @@ test('1.2 每周场次：单机逐字一致、Hub 真店槽位、消费打卡幂
   assert.equal(rec.drops.length, 1);
 });
 
-test('1.3a 街坊珍藏角：独立3格、居家+0~3、离家归零、精品手作入角锁定', () => {
+test('1.3a 街坊珍藏角：独立3格、精品+1/臻品+2并+2%恢复、封顶+5、离家归零、精品手作入角锁定', () => {
   assert.deepEqual(freshHomeDecor().neighborCollection, []);
   const decor = freshHomeDecor();
   decor.neighborCollection = [
@@ -115,6 +115,18 @@ test('1.3a 街坊珍藏角：独立3格、居家+0~3、离家归零、精品手�
   assert.equal(computeHomePassiveBonuses(decor, undefined, { atHome: false }).neighborCollectionBonus, 0, '离家归零');
   const mood0 = computeTotalMood(defaultMoodFacets());
   assert.equal(computeTotalMood(defaultMoodFacets(), { neighborCollectionBonus: 3 }) - mood0, 3, '独立加 3 不被荣誉柜封顶吞掉');
+
+  /* 单 44：臻品 +2 并额外 +2% 居家心情恢复；3 格封顶 +5 基线 / +6% 恢复。 */
+  const exq = freshHomeDecor();
+  exq.neighborCollection = [
+    { id: 'x', kind: 'work_output', title: '【臻品】街坊手作甲', quality: 'exquisite' },
+    { id: 'y', kind: 'work_output', title: '【臻品】街坊手作乙', quality: 'exquisite' },
+    { id: 'z', kind: 'work_output', title: '【精品】街坊手作丙', quality: 'fine' },
+  ];
+  const hbExq = computeHomePassiveBonuses(exq, undefined, { atHome: true });
+  assert.equal(hbExq.neighborCollectionBonus, 5, '臻品 2+2+精品 1 = 5');
+  assert.equal(hbExq.neighborMoodRecoveryBonus, 0.04, '两件臻品 +4% 恢复');
+  assert.equal(hbExq.neighborCollectionBonus, 5, '与荣誉柜无关（未买未摆 lr_cabinet_honor）');
 
   const s = freshState(NOW);
   s.workOutputs = [addWorkOutputEntry([], {

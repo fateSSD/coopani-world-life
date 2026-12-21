@@ -145,9 +145,73 @@ export interface KnowledgeSystemState {
   lastDecayAtMs?: Partial<Record<KnowledgeDomain, number>>;
   activeCourses: EnrolledCourse[];
   completedCourses: { courseId: string; name: string; domain: KnowledgeDomain; tier: CourseTier; completedAtMs: number; certificateNote?: string }[];
+  /** 单 44：永久结业课程索引（最多 12 门；绝不受 completedCourses.slice(-30) 截断影响，撤下证书后仍可重摆）。 */
+  completedCourseArchive?: Record<string, CompletedCourseArchiveEntry>;
   lastCourseAttendDate?: string;
   inspirationNotes: string[];
   decayWarnedDomains?: Partial<Record<KnowledgeDomain, string>>;
+}
+
+export interface CompletedCourseArchiveEntry {
+  courseId: string;
+  name: string;
+  domain: KnowledgeDomain;
+  tier: CourseTier;
+  firstCompletedAtMs: number;
+  latestCompletedAtMs: number;
+}
+
+/** 课程 ID 是否真实存在于 COURSE_CATALOG（无法核验的野串绝不补证）。 */
+export function isKnownCourseId(courseId: unknown): courseId is string {
+  return typeof courseId === 'string' && COURSE_CATALOG.some((c) => c.id === courseId);
+}
+
+/** 写入/更新永久结业索引（按 courseId 归并；课程信息一律以 COURSE_CATALOG 为准）。 */
+export function recordCompletedCourseArchive(
+  ks: KnowledgeSystemState,
+  courseId: string,
+  completedAtMs: number,
+): void {
+  const def = COURSE_CATALOG.find((c) => c.id === courseId);
+  if (!def) return;
+  const at = Number.isFinite(completedAtMs) && completedAtMs > 0 ? Math.round(completedAtMs) : Date.now();
+  const archive = (ks.completedCourseArchive ??= {});
+  const prev = archive[courseId];
+  archive[courseId] = {
+    courseId,
+    name: def.name,
+    domain: def.domain,
+    tier: def.tier,
+    firstCompletedAtMs: prev ? Math.min(prev.firstCompletedAtMs, at) : at,
+    latestCompletedAtMs: prev ? Math.max(prev.latestCompletedAtMs, at) : at,
+  };
+}
+
+/**
+ * 三源合并迁移（必须先于任何清理、截断或撤换执行）：
+ * ① 已有 completedCourseArchive、② 原始未截断 completedCourses、③ 老档 honorCabinet 中可核验的旧证书格。
+ */
+export function mergeCompletedCourseArchive(
+  ks: KnowledgeSystemState,
+  rawCompletedCourses: unknown,
+  certificateEntries: readonly { id?: unknown; sourceId?: unknown; title?: unknown; kind?: unknown }[],
+  courseIdOf: (id: unknown, title: unknown) => string | null,
+): void {
+  if (Array.isArray(rawCompletedCourses)) {
+    for (const x of rawCompletedCourses) {
+      if (!x || typeof x !== 'object') continue;
+      const o = x as { courseId?: unknown; completedAtMs?: unknown };
+      if (isKnownCourseId(o.courseId)) recordCompletedCourseArchive(ks, o.courseId, Number(o.completedAtMs));
+    }
+  }
+  for (const e of certificateEntries) {
+    if (!e || e.kind !== 'certificate') continue;
+    const courseId = courseIdOf(e.sourceId ?? e.id, e.title);
+    if (!courseId) continue;
+    const m = new RegExp(`^cert-${courseId}-([0-9a-z]+)$`).exec(String(e.id ?? ''));
+    const parsed = m ? parseInt(m[1]!, 36) : 0;
+    recordCompletedCourseArchive(ks, courseId, Number.isFinite(parsed) ? parsed : 0);
+  }
 }
 
 export function findCourseDef(domain: KnowledgeDomain, tier: CourseTier): CourseDef | null {
@@ -182,6 +246,28 @@ export function normKnowledgeSystem(
       ...(Object.keys(lastDecayAtMs).length > 0 ? { lastDecayAtMs } : {}),
       activeCourses: Array.isArray(o.activeCourses) ? o.activeCourses.slice(0, 4) : [],
       completedCourses: Array.isArray(o.completedCourses) ? o.completedCourses.slice(-30) : [],
+      ...(() => {
+        const raw = (o as { completedCourseArchive?: unknown }).completedCourseArchive;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+        const archive: Record<string, CompletedCourseArchiveEntry> = {};
+        for (const [key, v] of Object.entries(raw as Record<string, unknown>)) {
+          const o2 = v as Partial<CompletedCourseArchiveEntry> | null;
+          const id = isKnownCourseId(o2?.courseId) ? o2!.courseId : (isKnownCourseId(key) ? key : null);
+          const def = id ? COURSE_CATALOG.find((c) => c.id === id) : null;
+          if (!def) continue;
+          const first = Number(o2?.firstCompletedAtMs);
+          const latest = Number(o2?.latestCompletedAtMs);
+          archive[id!] = {
+            courseId: id!,
+            name: def.name,
+            domain: def.domain,
+            tier: def.tier,
+            firstCompletedAtMs: Number.isFinite(first) && first > 0 ? first : nowMs,
+            latestCompletedAtMs: Number.isFinite(latest) && latest > 0 ? latest : nowMs,
+          };
+        }
+        return Object.keys(archive).length ? { completedCourseArchive: archive } : {};
+      })(),
       ...(typeof o.lastCourseAttendDate === 'string' ? { lastCourseAttendDate: o.lastCourseAttendDate } : {}),
       inspirationNotes: Array.isArray(o.inspirationNotes) ? o.inspirationNotes.slice(-30) : [],
       decayWarnedDomains: o.decayWarnedDomains ?? {},

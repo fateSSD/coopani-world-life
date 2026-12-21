@@ -1356,7 +1356,11 @@ export function reconcileWorkshopCityFallback(
  */
 export function archiveMissingModReferences(
   state: {
-    homeDecor?: { photoWallIds?: string[]; honorCabinet?: { id: string; title: string; kind: string; archived?: boolean; note?: string }[] };
+    homeDecor?: {
+      photoWallIds?: string[];
+      honorCabinet?: { id: string; sourceId?: string; title: string; kind: string; archived?: boolean; note?: string }[];
+      neighborCollection?: { id: string; sourceId?: string; title: string; kind: string; archived?: boolean; note?: string }[];
+    };
     workOutputs?: { id: string; jobId?: string; recipeId?: string; name: string; archived?: boolean }[];
   },
   catalog: WorkshopCatalog,
@@ -1365,8 +1369,10 @@ export function archiveMissingModReferences(
   const liveRecipeIds = new Set(catalog.recipes.map((r) => r.nsId));
   const liveJobIds = new Set(catalog.jobs.map((j) => j.nsId));
 
-  if (state.homeDecor?.honorCabinet) {
-    for (const slot of state.homeDecor.honorCabinet) {
+  for (const key of ['honorCabinet', 'neighborCollection'] as const) {
+    const slots = state.homeDecor?.[key];
+    if (!Array.isArray(slots)) continue;
+    for (const slot of slots) {
       if (!slot.id.startsWith('mod:')) continue;
       const alive = livePhotoIds.has(slot.id) || liveRecipeIds.has(slot.id) || liveJobIds.has(slot.id);
       if (!alive) {
@@ -1393,6 +1399,19 @@ export function archiveMissingModReferences(
       if (!key) continue;
       const alive = liveRecipeIds.has(key) || liveJobIds.has(key);
       item.archived = !alive;
+    }
+    /* 单 44：荣誉柜/珍藏角展格按 sourceId||id 联动底层作品仓归档态（停用归零、重新启用同步恢复）。 */
+    for (const key of ['honorCabinet', 'neighborCollection'] as const) {
+      const slots = state.homeDecor?.[key];
+      if (!Array.isArray(slots)) continue;
+      for (const slot of slots) {
+        if (slot.id.startsWith('mod:') || slot.kind !== 'work_output') continue;
+        const under = state.workOutputs.find((w) => w.id === (slot.sourceId ?? slot.id));
+        if (!under) continue;
+        const modKey = under.jobId?.startsWith('mod:') ? under.jobId : (under.recipeId?.startsWith('mod:') ? under.recipeId : '');
+        if (!modKey) continue;
+        slot.archived = under.archived === true;
+      }
     }
   }
 }

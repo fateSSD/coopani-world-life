@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
-import { StateStore, freshState, advance as advanceState, isBusy } from '../src/state.ts';
+import { StateStore, freshState, advance as advanceState, isBusy, collectedSouvenirCatalogIds } from '../src/state.ts';
 import {
   HOBBY_IDS, HOBBY_LABEL, HOBBY_FLOOR, HOBBY_INITIAL_VALUE, HOBBY_OUTING_GAIN, HOBBY_SHOP_GAIN,
   hobbyWeekKey, weeklyVenueSchedule, getWeeklyVenueSchedule, formatWeeklyVenuePreview,
@@ -708,7 +708,9 @@ test('判据3：离线跨 2 周期×全 4 赛道 + 重复 advance + 关开 DLC +
     world.state.money.allowanceCash = 300;
     world.state.money.cash = 5300;
     world.state.knowledge = 22;
-    // 预置满 6 格荣誉柜
+    // 预置满 6 格荣誉柜（单 44：display_cabinet 强校验购柜，此处补购柜夹具）
+    world.state.homeDecor.ownedIds.push('lr_cabinet_honor');
+    world.state.homeDecor.placed['living_room.furniture'] = 'lr_cabinet_honor';
     world.state.homeDecor.honorCabinet = Array.from({ length: 6 }, (_, i) => ({
       id: `pre-cab-${i}`, kind: 'souvenir', title: `旧藏纪念 ${i + 1}`, note: '既有收藏',
     }));
@@ -841,6 +843,13 @@ test('判据3：离线跨 2 周期×全 4 赛道 + 重复 advance + 关开 DLC +
     assert.equal(world.state.dlcCompanion.unpackQueue.length, 7, '上柜成功后移出队列');
     assert.equal(world.state.homeDecor.honorCabinet.length, 6);
     assert.ok(world.state.homeDecor.honorCabinet.some((x) => x.title === firstTrophy.name), '奖杯应可上荣誉柜');
+    /* 单 44：雅集奖杯一律写 kind:'trophy' + sourceId=unpackItemId，绝不进 state.specialties，也不污染纪念品收集册。 */
+    const placedTrophy = world.state.homeDecor.honorCabinet.find((x) => x.title === firstTrophy.name);
+    assert.equal(placedTrophy.kind, 'trophy', '奖杯格 kind 必须是 trophy');
+    assert.equal(placedTrophy.sourceId, firstTrophy.bundleItemId, 'sourceId 复用结算键 unpackItemId');
+    assert.equal(world.state.specialties.some((s) => /^hc-/.test(s.id) || /^hobby-comp/.test(s.tripId ?? '')), false, '奖杯不得进 specialties');
+    assert.equal(collectedSouvenirCatalogIds(world.state).has(`hobby-comp-${firstTrophy.track}`), false, '奖杯不得计入纪念品收集册');
+    assert.ok(world.state.dlcCompanion.unpackedHistory.some((h) => h.bundleItemId === firstTrophy.bundleItemId), '入柜同步结清队列并记入历史');
 
     // 新周期可正常报名
     const cycleC = compCycleFor(TAfterB.getTime());

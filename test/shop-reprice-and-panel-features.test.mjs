@@ -230,7 +230,7 @@ test('判据1B 旧服 404 直达 hubUpdateFishShopItemPrice：只发 PATCH，不
 });
 
 /* ------------------------------- 判据 2 ---------------------------------- */
-test('判据2A 荣誉展示柜：未摆 baselineBonus=0 且面板显式提示；摆放后 +1、满柜 +5', async () => {
+test('判据2A 荣誉展示柜：未摆 baselineBonus=0 且面板显式提示；摆放后按四档计分、一档子上限 +2、全柜封顶 +8', async () => {
   const dir = mkDir('life-cabinet-');
   const now = new Date('2026-12-15T10:00:00+08:00');
   try {
@@ -272,8 +272,10 @@ test('判据2A 荣誉展示柜：未摆 baselineBonus=0 且面板显式提示；
     assert.equal(placed.honorCabinet.baselineBonus, 1);
     assert.equal(computeHomePassiveBonuses(placedInput.homeDecor).cabinetMoodBonus, 1);
 
+    /* 单 44：6 张证书全落一档，一档子上限 +2（第 6 格不再 +0 死格，但同档不叠加）。 */
     const full = buildUiSnapshotV2(mkInput({ 'living_room.furniture': 'lr_cabinet_honor' }, 7));
-    assert.equal(full.honorCabinet.baselineBonus, 5, '全柜封顶 +5');
+    assert.equal(full.honorCabinet.baselineBonus, 2, '一档子上限 +2');
+    assert.equal(full.honorCabinet.baselineCap, 8, '全柜封顶 +8');
 
     // 面板：未摆时显式提示；摆放后展品徽章齐全。
     const snap = await world.panelInvoke('home', 'snapshot', []);
@@ -285,14 +287,16 @@ test('判据2A 荣誉展示柜：未摆 baselineBonus=0 且面板显式提示；
       await panelMod.default.panels.home.mount({ root, language: 'zh', invoke: async () => snap, timeout: () => 0 });
       assert.match(root.textContent, /未摆放展示柜，当前加成 \+0/);
       assert.match(root.textContent, /请到家具市场购置并摆放后生效/);
-      assert.match(root.textContent, /每件展品使总心情基线 \+1/);
+      assert.match(root.textContent, /按展品分四档/);
 
       const root2 = doc.createElement('div');
       doc.body.append(root2);
       snap.uiV2 = placed;
       await panelMod.default.panels.home.mount({ root: root2, language: 'zh', invoke: async () => snap, timeout: () => 0 });
-      assert.match(root2.textContent, /✨ 总心情基线 \+1（计入全柜 \+5 上限）/);
+      assert.match(root2.textContent, /一档·纪念入门/);
+      assert.match(root2.textContent, /心情基线 \+1/);
       assert.match(root2.textContent, /🔒 展柜锁定（禁摆摊\/禁小店上架）/);
+      assert.match(root2.textContent, /撤下/);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

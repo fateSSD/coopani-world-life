@@ -10,6 +10,11 @@
  *   - 绝不直接无脑回精力，四大全局硬上限：基础/夜间衰减减免 <=25%、身心负荷减免 <=25%、学识效率 <=+20%、制作高品率 <=+18%。
  */
 
+/* eslint-disable import/no-cycle -- 分档纯函数只在调用时读静态目录；recipes 侧仅函数内引用本模块常量，模块顶层零调用。 */
+import { COURSE_CATALOG } from './knowledge.ts';
+import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG } from './town-life.ts';
+import { WORKBENCH_RECIPES } from './recipes.ts';
+
 export type HomeRoomId = 'living_room' | 'kitchen' | 'bathroom' | 'bedroom' | 'balcony';
 export type HomeSlotId = 'furniture' | 'appliance' | 'decor';
 export type HomeItemTier = 'starter' | 'advanced' | 'collector';
@@ -146,12 +151,208 @@ export const HOME_GLOBAL_CAPS = {
   pantryFreshnessBonus: 1.0,
 } as const;
 
+const CABINET_KINDS = ['trophy', 'work_output', 'certificate', 'souvenir', 'artifact'] as const;
+const CABINET_CRAFT_TIERS = ['entry', 'specialist', 'master'] as const;
+
+/** 显式 8 项大师工坊配方白名单（严禁按「unlockAny 任一分支含 cert」判大师，否则会误升 4 件可选证书解锁品）。 */
+export const MASTER_CABINET_RECIPE_IDS: ReadonlySet<string> = new Set([
+  'wb_tea_grand_tasting_box',
+  'wb_weave_reed_tapestry',
+  'wb_photo_city_photobook',
+  'wb_desk_gilded_anthology',
+  'wb_music_city_symphony',
+  'wb_music_theater_ost',
+  'wb_art_gallery_canvas',
+  'wb_art_concept_artbook',
+]);
+
+export type WorkCraftTier = 'entry' | 'specialist' | 'master';
+
+/**
+ * 工坊/出工成品的工艺分档（纯函数）。
+ * master：仅显式白名单 8 项，或风物包自定义配方 suggestedPrice >= 180；
+ * specialist：非大师工坊 suggestedPrice >= 80，或 JOB_OUTPUT_CATALOG / ARTS_OUTPUT_TYPES 的 basePrice >= 140；
+ * entry：其余（含 4 件可选证书解锁低档可摆品）。
+ */
+export function resolveWorkCraftTier(
+  wo: { jobId?: string; recipeId?: string; name?: string; suggestedPrice?: number },
+  customRecipes?: readonly { id: string; suggestedPrice: number }[],
+): WorkCraftTier {
+  const jobId = String(wo.jobId ?? '');
+  if (MASTER_CABINET_RECIPE_IDS.has(jobId)) return 'master';
+  const custom = customRecipes?.find((r) => r.id === jobId || (wo.recipeId ? r.id === wo.recipeId : false));
+  if (custom) return custom.suggestedPrice >= 180 ? 'master' : custom.suggestedPrice >= 80 ? 'specialist' : 'entry';
+  if (typeof wo.suggestedPrice === 'number') {
+    return wo.suggestedPrice >= 180 ? 'master' : wo.suggestedPrice >= 80 ? 'specialist' : 'entry';
+  }
+  const wb = WORKBENCH_RECIPES.find((r) => r.id === jobId) ?? WORKBENCH_RECIPES.find((r) => r.name === wo.name);
+  if (wb) return MASTER_CABINET_RECIPE_IDS.has(wb.id) ? 'master' : wb.suggestedPrice >= 80 ? 'specialist' : 'entry';
+  const name = String(wo.name ?? '');
+  const jobPrice = JOB_OUTPUT_CATALOG[jobId]?.basePrice;
+  if (typeof jobPrice === 'number') return jobPrice >= 140 ? 'specialist' : 'entry';
+  const byName = Object.values(JOB_OUTPUT_CATALOG).find((o) => o.name === name)
+    ?? Object.values(ARTS_OUTPUT_TYPES).find((o) => o.name === name);
+  return byName && byName.basePrice >= 140 ? 'specialist' : 'entry';
+}
+
+/** 证书格可核验的课程 ID（`cert-<courseId>-<base36Ms>` 或 `<课程名>结业证书`）；无法核验返回 null，绝不补证。 */
+export function courseIdOfCertificate(idOrTitle: unknown, title?: unknown): string | null {
+  const id = String(idOrTitle ?? '');
+  if (COURSE_CATALOG.some((c) => c.id === id)) return id;
+  if (id.startsWith('cert-')) {
+    const rest = id.slice('cert-'.length);
+    const hit = COURSE_CATALOG.find((c) => new RegExp(`^${c.id}-[0-9a-z]+$`).test(rest));
+    if (hit) return hit.id;
+  }
+  const t = String(title ?? '').trim();
+  const byTitle = COURSE_CATALOG.find((c) => `${c.name}结业证书` === t);
+  return byTitle ? byTitle.id : null;
+}
+
+export function qualityOfCabinetEntry(entry: Pick<HonorCabinetEntry, 'title' | 'quality'>): 'fine' | 'exquisite' | undefined {
+  if (entry.quality === 'fine' || entry.quality === 'exquisite') return entry.quality;
+  if (/^【[^】]*臻品[^】]*】/.test(entry.title ?? '')) return 'exquisite';
+  if (/^【[^】]*精品[^】]*】/.test(entry.title ?? '')) return 'fine';
+  return undefined;
+}
+
+export interface CabinetEntryMeta {
+  tier: 1 | 2 | 3 | 4;
+  quality?: 'fine' | 'exquisite';
+  craftTier?: WorkCraftTier;
+  courseTier?: 'basic' | 'advanced';
+  awardGrade?: 'bronze' | 'silver' | 'gold';
+  awardScore?: number;
+  refPrice?: number;
+}
+
+export const CABINET_TIER_LABEL: Record<1 | 2 | 3 | 4, string> = {
+  1: '一档·纪念入门',
+  2: '二档·进阶精品',
+  3: '三档·臻品金奖',
+  4: '四档·大师臻品',
+};
+
+/** 展品格的分档（纯函数：仅凭 entry 字段、标题前缀与静态目录推导，不依赖 state）。 */
+export function resolveCabinetEntryMeta(entry: HonorCabinetEntry): CabinetEntryMeta {
+  const quality = qualityOfCabinetEntry(entry);
+  if (entry.kind === 'certificate') {
+    const courseId = courseIdOfCertificate(entry.sourceId ?? entry.id, entry.title);
+    const courseTier = entry.courseTier === 'basic' || entry.courseTier === 'advanced'
+      ? entry.courseTier
+      : (COURSE_CATALOG.find((c) => c.id === courseId)?.tier ?? 'basic');
+    return { tier: courseTier === 'advanced' ? 2 : 1, courseTier };
+  }
+  if (entry.kind === 'trophy') {
+    const awardScore = Number.isFinite(Number(entry.awardScore)) ? Number(entry.awardScore) : undefined;
+    const awardGrade = entry.awardGrade === 'bronze' || entry.awardGrade === 'silver' || entry.awardGrade === 'gold'
+      ? entry.awardGrade
+      : (awardScore === undefined ? 'bronze' : awardScore >= 80 ? 'gold' : awardScore >= 65 ? 'silver' : 'bronze');
+    const tier = (awardScore !== undefined ? awardScore : (awardGrade === 'gold' ? 80 : 0)) >= 80 ? 3 : 2;
+    return { tier, awardGrade, ...(awardScore !== undefined ? { awardScore } : {}) };
+  }
+  if (entry.kind === 'souvenir') {
+    const def = CITY_SPECIALTIES.find((c) => c.id === (entry.catalogId ?? entry.sourceId ?? entry.id));
+    const refPrice = Number.isFinite(Number(entry.refPrice)) ? Number(entry.refPrice) : (def?.price ?? 0);
+    return { tier: refPrice > 80 ? 2 : 1, refPrice };
+  }
+  if (entry.kind === 'work_output') {
+    const craftTier = entry.craftTier && (CABINET_CRAFT_TIERS as readonly string[]).includes(entry.craftTier)
+      ? entry.craftTier
+      : resolveWorkCraftTier({ jobId: entry.sourceId ?? entry.id, name: entry.title.replace(/^【[^】]*】/, '') });
+    const tier = craftTier === 'master' && quality === 'exquisite' ? 4
+      : (quality === 'exquisite' || (craftTier === 'master' && quality === 'fine')) ? 3
+        : quality === 'fine' ? 2 : 1;
+    return { tier, quality, craftTier };
+  }
+  return { tier: 1 };
+}
+
+export interface CabinetSlotGain {
+  tier: 1 | 2 | 3 | 4;
+  mood: number;
+  craftQuality: number;
+  graceHours: number;
+  moodRecovery: number;
+  inspiration: number;
+}
+
+/** 单格精确收益（心情基线 + 专属居家被动；caps 在 computeHomePassiveBonuses 内统一封顶）。 */
+export function cabinetSlotGain(entry: HonorCabinetEntry): CabinetSlotGain {
+  const meta = resolveCabinetEntryMeta(entry);
+  const r = (v: number) => Math.round(v * 1000) / 1000;
+  if (meta.tier === 4) return { tier: 4, mood: 3, craftQuality: 0.03, graceHours: 24, moodRecovery: 0, inspiration: 0 };
+  if (meta.tier === 3) {
+    return entry.kind === 'trophy'
+      ? { tier: 3, mood: 2, craftQuality: 0, graceHours: 0, moodRecovery: 0.03, inspiration: 0.03 }
+      : { tier: 3, mood: 2, craftQuality: 0.02, graceHours: 12, moodRecovery: 0, inspiration: 0 };
+  }
+  if (meta.tier === 2) {
+    if (entry.kind === 'trophy') {
+      return { tier: 2, mood: 1, craftQuality: 0, graceHours: 0, moodRecovery: meta.awardGrade === 'silver' ? 0.01 : 0, inspiration: 0 };
+    }
+    return { tier: 2, mood: 1, craftQuality: entry.kind === 'work_output' ? 0.01 : 0, graceHours: 0, moodRecovery: 0, inspiration: 0 };
+  }
+  return { tier: 1, mood: r(1), craftQuality: 0, graceHours: 0, moodRecovery: 0, inspiration: 0 };
+}
+
+/** 荣誉柜/珍藏角各类子上限（单 44）。 */
+export const CABINET_CAPS = {
+  mood: 8,
+  entryTierMood: 2,
+  craftQuality: 0.08,
+  graceHours: 48,
+  moodRecovery: 0.08,
+  inspiration: 0.08,
+  neighborMood: 5,
+  neighborMoodRecovery: 0.06,
+  setMood: 1,
+  setMoodRecovery: 0.04,
+  setInspiration: 0.04,
+} as const;
+
+function normCabinetEntry(x: unknown): HonorCabinetEntry | null {
+  if (!x || typeof x !== 'object') return null;
+  const e = x as Record<string, unknown>;
+  if (typeof e.id !== 'string' || typeof e.title !== 'string') return null;
+  const kind = (CABINET_KINDS as readonly string[]).includes(String(e.kind)) ? e.kind as HonorCabinetEntry['kind'] : 'artifact';
+  const out: HonorCabinetEntry = { id: e.id, kind, title: e.title };
+  if (typeof e.note === 'string') out.note = e.note;
+  if (typeof e.archived === 'boolean') out.archived = e.archived;
+  if (typeof e.sourceId === 'string') out.sourceId = e.sourceId;
+  if (e.quality === 'fine' || e.quality === 'exquisite') out.quality = e.quality;
+  if ((CABINET_CRAFT_TIERS as readonly string[]).includes(String(e.craftTier))) out.craftTier = e.craftTier as WorkCraftTier;
+  if (e.courseTier === 'basic' || e.courseTier === 'advanced') out.courseTier = e.courseTier;
+  if (e.awardGrade === 'bronze' || e.awardGrade === 'silver' || e.awardGrade === 'gold') out.awardGrade = e.awardGrade;
+  if (Number.isFinite(Number(e.awardScore))) out.awardScore = Number(e.awardScore);
+  if (typeof e.awardTrack === 'string') out.awardTrack = e.awardTrack;
+  if (typeof e.catalogId === 'string') out.catalogId = e.catalogId;
+  if (Number.isFinite(Number(e.refPrice))) out.refPrice = Number(e.refPrice);
+  if (e.nonResellable === true) out.nonResellable = true;
+  if (typeof e.makerName === 'string') out.makerName = e.makerName;
+  if (Number.isFinite(Number(e.placedAtMs))) out.placedAtMs = Number(e.placedAtMs);
+  return out;
+}
+
 export interface HonorCabinetEntry {
   id: string;
   kind: 'trophy' | 'work_output' | 'certificate' | 'souvenir' | 'artifact';
   title: string;
   note?: string;
   archived?: boolean;
+  /** 底层实例 ID（作品仓/背包/雅集结算键）；无底层实体时仅作展位记录。 */
+  sourceId?: string;
+  quality?: 'fine' | 'exquisite';
+  craftTier?: WorkCraftTier;
+  courseTier?: 'basic' | 'advanced';
+  awardGrade?: 'bronze' | 'silver' | 'gold';
+  awardScore?: number;
+  awardTrack?: string;
+  catalogId?: string;
+  refPrice?: number;
+  nonResellable?: boolean;
+  makerName?: string;
+  placedAtMs?: number;
 }
 
 /** 单 22：居家「旅行陈列角」的一件纪念品（按实例批次原样保存，陈列中锁定不可挂摊）。 */
@@ -267,12 +468,14 @@ export function normHomeDecor(
   if (legacyGear.includes('oven')) legacyKitchenSlots.add('oven');
   if (legacyGear.includes('coffee_kit')) legacyKitchenSlots.add('coffee_kit');
 
-  const honorCabinet = Array.isArray(o.honorCabinet) ? o.honorCabinet.slice(0, 6) : [];
+  const honorCabinet = Array.isArray(o.honorCabinet)
+    ? o.honorCabinet.map(normCabinetEntry).filter((x): x is HonorCabinetEntry => Boolean(x)).slice(0, 6)
+    : [];
   const rawNeighborCollection = (o as { neighborCollection?: unknown }).neighborCollection;
   const neighborCollection = Array.isArray(rawNeighborCollection)
     ? rawNeighborCollection
-        .filter((x): x is HonorCabinetEntry => Boolean(x) && typeof x === 'object'
-          && typeof (x as HonorCabinetEntry).id === 'string' && typeof (x as HonorCabinetEntry).title === 'string')
+        .map(normCabinetEntry)
+        .filter((x): x is HonorCabinetEntry => Boolean(x))
         .slice(0, NEIGHBOR_COLLECTION_MAX_SLOTS)
     : [];
   const photoWallIds = Array.isArray(o.photoWallIds)
@@ -313,6 +516,8 @@ export function normTravelDisplaySlots(raw: unknown): TravelDisplayEntry[] {
     const name = typeof e.name === 'string' ? e.name.trim() : '';
     const city = typeof e.city === 'string' ? e.city.trim() : '';
     const charges = Math.max(0, Math.round(Number(e.charges) || 0));
+    /* 单 44：雅集奖杯（hobby-comp:* / hc-*）一律隔离，绝不进旅行陈列角。 */
+    if (/^(hc-|hobby-comp)/.test(instanceId) || /^(hc-|hobby-comp)/.test(catalogId) || /^(hc-|hobby-comp)/.test(String(e.tripId ?? ''))) continue;
     if (!instanceId || !catalogId || !name || charges <= 0) {
       try { console.error('模拟鱼生：homeDecor.travelDisplaySlots 条目缺关键字段，已丢弃。'); } catch { /* ignore */ }
       continue;
@@ -357,8 +562,16 @@ export interface ComputedHomePassives {
   comfortTitle: '温馨小窝' | '雅致居所' | '芦花塘梦想之家' | '';
   comfortTitleMoodBonus: number;
   cabinetMoodBonus: number;
-  /** 客厅街坊珍藏角：居家 0–3，离家归零；与荣誉柜 bonus 分开计算。 */
+  /** 客厅街坊珍藏角：居家 0–5，离家归零；与荣誉柜 bonus 分开计算。 */
   neighborCollectionBonus: number;
+  /** 单 44：荣誉柜与珍藏角的专属居家被动（已按 CABINET_CAPS 封顶并并入下方总项）。 */
+  cabinetCraftQualityBonus: number;
+  cabinetGraceBonusHours: number;
+  cabinetMoodRecoveryBonus: number;
+  cabinetInspirationBonus: number;
+  neighborMoodRecoveryBonus: number;
+  setBonusReady: boolean;
+  setBonusActive: boolean;
   decayRelief: number;
   nightDecayRelief: number;
   loadRelief: number;
@@ -479,12 +692,62 @@ export function computeHomePassiveBonuses(
     comfortTitleMoodBonus = 1;
   }
 
+  /*
+   * 单 44：荣誉柜 4 档分层（6 格全有效）与「满柜烟火与远方」套装；停用风物包（archived）严格不计。
+   * 荣誉柜要求 honorSlotsUnlocked > 0；街坊珍藏角完全独立，只需 atHome !== false。
+   */
+  let entryTierMood = 0;
+  let higherTierMood = 0;
+  let cabCraft = 0;
+  let cabGrace = 0;
+  let cabRecovery = 0;
+  let cabInspiration = 0;
+  let hasTrophy = false;
+  let hasWork = false;
+  let hasSouvenir = false;
+  if (honorSlotsUnlocked > 0) {
+    for (const e of safe.honorCabinet.slice(0, 6)) {
+      if (e.archived) continue;
+      const g = cabinetSlotGain(e);
+      if (g.tier === 1) entryTierMood += g.mood; else higherTierMood += g.mood;
+      cabCraft += g.craftQuality;
+      cabGrace += g.graceHours;
+      cabRecovery += g.moodRecovery;
+      cabInspiration += g.inspiration;
+      if (e.kind === 'trophy') hasTrophy = true;
+      else if (e.kind === 'work_output') hasWork = true;
+      else if (e.kind === 'souvenir') hasSouvenir = true;
+    }
+  }
+  const setBonusReady = hasTrophy && hasWork && hasSouvenir;
+  const setBonusActive = setBonusReady && honorSlotsUnlocked > 0;
   const cabinetMoodBonus = honorSlotsUnlocked > 0
-    ? Math.min(5, safe.honorCabinet.length)
+    ? Math.min(CABINET_CAPS.mood, Math.min(CABINET_CAPS.entryTierMood, entryTierMood) + higherTierMood
+      + (setBonusActive ? CABINET_CAPS.setMood : 0))
     : 0;
-  const neighborCollectionBonus = atHome
-    ? Math.min(NEIGHBOR_COLLECTION_MAX_SLOTS, (safe.neighborCollection ?? []).length)
-    : 0;
+  const cabinetCraftQualityBonus = Math.min(CABINET_CAPS.craftQuality, Math.round(cabCraft * 1000) / 1000);
+  const cabinetGraceBonusHours = Math.min(CABINET_CAPS.graceHours, cabGrace);
+  const cabinetMoodRecoveryBonus = Math.min(CABINET_CAPS.moodRecovery, Math.round((cabRecovery
+    + (setBonusActive ? CABINET_CAPS.setMoodRecovery : 0)) * 1000) / 1000);
+  const cabinetInspirationBonus = Math.min(CABINET_CAPS.inspiration, Math.round((cabInspiration
+    + (setBonusActive ? CABINET_CAPS.setInspiration : 0)) * 1000) / 1000);
+
+  let neighborMood = 0;
+  let neighborRecovery = 0;
+  if (atHome) {
+    for (const e of (safe.neighborCollection ?? []).slice(0, NEIGHBOR_COLLECTION_MAX_SLOTS)) {
+      if (e.archived) continue;
+      if (qualityOfCabinetEntry(e) === 'exquisite') {
+        neighborMood += 2;
+        neighborRecovery += 0.02;
+      } else {
+        neighborMood += 1;
+      }
+    }
+  }
+  const neighborCollectionBonus = Math.min(CABINET_CAPS.neighborMood, neighborMood);
+  const neighborMoodRecoveryBonus = Math.min(CABINET_CAPS.neighborMoodRecovery, Math.round(neighborRecovery * 1000) / 1000);
+  craftQualityBonus = Math.min(HOME_GLOBAL_CAPS.craftQualityBonus, Math.round((craftQualityBonus + cabinetCraftQualityBonus) * 1000) / 1000);
 
   return {
     comfortScore,
@@ -492,12 +755,19 @@ export function computeHomePassiveBonuses(
     comfortTitleMoodBonus,
     cabinetMoodBonus,
     neighborCollectionBonus,
+    cabinetCraftQualityBonus,
+    cabinetGraceBonusHours,
+    cabinetMoodRecoveryBonus,
+    cabinetInspirationBonus,
+    neighborMoodRecoveryBonus,
+    setBonusReady,
+    setBonusActive,
     decayRelief,
     nightDecayRelief,
     loadRelief,
     knowledgeEfficiency,
     craftQualityBonus,
-    moodRecoveryBonus: Math.min(HOME_GLOBAL_CAPS.moodRecoveryBonus, Math.round((moodRecoveryBonus + displayMoodRecovery) * 1000) / 1000),
+    moodRecoveryBonus: Math.min(HOME_GLOBAL_CAPS.moodRecoveryBonus, Math.round((moodRecoveryBonus + displayMoodRecovery + cabinetMoodRecoveryBonus + neighborMoodRecoveryBonus) * 1000) / 1000),
     foodEfficiencyBonus: Math.min(HOME_GLOBAL_CAPS.foodEfficiencyBonus, Math.round(foodEfficiencyBonus * 1000) / 1000),
     cookTimeRelief: Math.min(HOME_GLOBAL_CAPS.cookTimeRelief, Math.round(cookTimeRelief * 1000) / 1000),
     feastPriceBonus: Math.min(HOME_GLOBAL_CAPS.feastPriceBonus, Math.round(feastPriceBonus * 1000) / 1000),

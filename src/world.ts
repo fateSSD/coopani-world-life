@@ -33,7 +33,7 @@ import {
   lifeModuleRevision, LifePromptModuleService, SCENE_KEYS, validateLifeModuleDocument,
   type LifeModuleSceneContext, type PromptModuleDocument,
 } from './prompt-modules.ts';
-import { buildUiSnapshotV2, type UiSnapshotV2 } from './ui-v2.ts';
+import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
 import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, WorldLamp, TriggerMode, EventTag, EventEnvelope, StoragePart,
 } from 'cortico/core/types.ts';
@@ -55,6 +55,7 @@ import {
   advance, applyAct, applyMove, applyStreetMove, applySpend, applySwitchJob, applyWork, applyCert, applyRenewCert, applyLearn, applyGift, asleepRefusal, busyRefusal, freshState, isAsleep, isBusy, isCruiseJourney, isThemeCruiseJourney, isRiverCruiseJourney, isScenicTrainJourney, isCampervanJourney,
   applyMaintainEquip, applyBuySpecialty, applyUseSpecialty, activeSickCondition,
   applyPlaceTravelDisplay, applyRemoveTravelDisplay, travelDisplaySlotInfo, collectedSouvenirCatalogIds, resolveCatalogId,
+  applyCabinetPlace, applyCabinetRemove, applyCabinetReplace, listCabinetCandidates, type CabinetArea,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
   beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, calcProfit20SellUnitPrice, solarTermOf,
   inferIngredientId, consumeCookedDish, cookedDishCount,
@@ -193,7 +194,7 @@ import {
   type WorkshopCatalog,
 } from './workshop.ts';
 import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './rhythm.ts';
-import { computeTotalMood, moodDominantLabel } from './mood-facets.ts';
+import { computeMoodBaselineOpts, computeTotalMood, moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { pushNotice } from './notice-board.ts';
 import { cityTagOf } from './city-tags.ts';
@@ -1108,14 +1109,53 @@ export class LifeWorld implements World {
     this.log?.warn('模拟鱼生：现代 deferred 排队租约到期仍未 render，已释放闩锁等待重试；未消耗今日额度');
   }
 
-  private saveDeliveredState(): void {
+  private saveDeliveredState(): boolean {
     try {
       this.store.save(this.state);
       this.stateSaveDirty = false;
+      return true;
     } catch (e) {
       this.stateSaveDirty = true;
       this.log?.warn(`模拟鱼生：投递后状态落盘失败 ${(e as Error).message}；已置脏，下一跳或 stop() 会补存`);
+      return false;
     }
+  }
+
+  /**
+   * 单 44：草稿事务提交 —— 在 structuredClone 草稿上完整执行校验/变更/心情重算，
+   * 直接调用会抛错的 `this.store.save(draft)`；仅当持久化成功才提交 `this.state` 并广播。
+   * 保存抛错或校验失败时：不提交、不广播、重载后零变更，原样返回错误。
+   */
+  private commitStateMutation<T extends { ok: boolean; reason?: string }>(
+    now: Date,
+    mutator: (draft: LifeState) => T,
+  ): T & { errorCode?: string } {
+    const draft = structuredClone(this.state);
+    let res: T;
+    try {
+      res = mutator(draft);
+    } catch (e) {
+      this.log?.warn(`模拟鱼生：展柜草稿事务执行失败 ${(e as Error).message}`);
+      return { ok: false, errorCode: 'MUTATION_FAILED', reason: '这次整理没成功，存档未改动。' } as T & { errorCode?: string };
+    }
+    if (!res.ok) return res;
+    try {
+      this.store.save(draft);
+    } catch (e) {
+      this.stateSaveDirty = true;
+      this.log?.warn(`模拟鱼生：展柜草稿事务落盘失败 ${(e as Error).message}；原存档零变更`);
+      const msg = '存档写入失败，这次整理没有生效，请稍后重试。';
+      return { ...res, ok: false, errorCode: 'SAVE_FAILED', reason: msg, text: msg } as T & { errorCode?: string; text?: string };
+    }
+    this.state = draft;
+    this.stateSaveDirty = false;
+    this.broadcastLife(now);
+    return res;
+  }
+
+  /** 展柜/珍藏角变更后的即时心情重算（草稿内执行）。 */
+  private recomputeMoodOnDraft(draft: LifeState): void {
+    draft.mood = computeTotalMood(draft.moodFacets, computeMoodBaselineOpts(draft, this.isStrictlyAtHome(this.journey)));
   }
 
   /**
@@ -1601,7 +1641,7 @@ export class LifeWorld implements World {
       });
     }
     for (const sp of this.state.specialties ?? []) {
-      if ((sp.charges ?? 0) <= 0) continue;
+      if ((sp.charges ?? 0) <= 0 || sp.lockedInCabinet) continue;
       const catalogId = String(sp.catalogId || resolveCatalogId(sp) || sp.id || '').trim();
       const def = mergedSpecs.find((x) => x.id === catalogId)
         ?? mergedSpecs.find((x) => x.name === sp.name)
@@ -2700,6 +2740,7 @@ export class LifeWorld implements World {
           ? specIds.includes(sp.id)
           : (sp.name === ctx.item || sp.name.includes(ctx.item) || ctx.item.includes(sp.name));
         if (!idHit) continue;
+        if (sp.lockedInCabinet) continue;
         if (sp.charges > 0 && !sp.nonResellable) {
           const take = Math.min(remS, sp.charges);
           sp.charges -= take;
@@ -10452,12 +10493,7 @@ export class LifeWorld implements World {
   private toolAct(): ToolDef {
     return {
       name: 'life_act',
-      description:
-        '开始一项活动（wake/cancel外按分钟结算，不可并发）：'
-        + '吃 feast/eat/instant/cook/supper；饮 tea/drink/cafe；'
-        + '休护动 sleep/nap/rest/wash/spa/sunbathe/tidy/workout/swim；'
-        + '闲学社 study/play/live_show/craft_shop/glamping/miniature/meet/chat/mall/market/picnic/movie/karaoke/museum/paint/pond；'
-        + '医 see_doctor；控制 wake/cancel。',
+      description: '开始一项活动（wake/cancel 外按分钟结算，不可并发）：吃/饮/休护动/闲学社/医/控制，动作 id 见 kind 枚举。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -15691,16 +15727,16 @@ export class LifeWorld implements World {
           tier: { type: 'string', enum: ['chalkboard', 'headline_local', 'headline_global'], description: 'ad_post档位。' },
           slogan: { type: 'string', description: '招贴词1~30字。' },
           consign: { type: 'boolean', description: '单机post=true进寄售摊。' },
-          ack: { type: 'boolean', description: 'deals 是否顺手标已读(默认true)。' },
+          ack: { type: 'boolean', description: 'deals 标已读(默认true)。' },
           stall_id: { type: 'string', description: 'ad_post/delist/reprice/shop 摊位或小店货品 id/名。' },
           target_kind: { type: 'string', enum: ['listing', 'shop_item'], description: 'ad_post目标(摊位/小店)' },
           booth_tier: {
             type: 'string',
             enum: ['prime', 'flagship'],
-            description: 'booth档位：prime/flagship。',
+            description: 'booth档位。',
           },
           item: { type: 'string', description: '商品名（不填查摊位与备料）。' },
-          price: { type: 'number', description: '单价(1-999)：鲸市按鲸，元世界按元。' },
+          price: { type: 'number', description: '单价(1-999)，鲸市按鲸。' },
           stock: { type: 'number', description: '份数(1-99，默认3)。' },
           category: {
             type: 'string',
@@ -15709,14 +15745,14 @@ export class LifeWorld implements World {
           },
           shop: {
             type: 'object',
-            description: '小店参数：op及商品/价格/场次字段；reprice传item_id+unit_price。',
+            description: '小店参数(op/商品/价格/场次)；reprice 传 item_id+unit_price。',
             additionalProperties: true,
           },
-          use_pantry: { type: 'boolean', description: '是否优先耗储物篮鲜蔬（默认 true）。' },
-          fresh_veg: { type: 'boolean', description: '是否鲜蔬果品（默认 false）。' },
+          use_pantry: { type: 'boolean', description: '优先耗储物篮鲜蔬(默认true)。' },
+          fresh_veg: { type: 'boolean', description: '鲜蔬果品(默认false)。' },
           items: {
             type: 'array',
-            description: '批量上架：元素同单品参数(item/price/stock等)，按成功去重品种扣精力。',
+            description: '批量上架：元素同单品参数，按成功去重品种扣精力。',
             items: { type: 'object' },
           },
           title: { type: 'string', description: '创作标题' },
@@ -15724,7 +15760,7 @@ export class LifeWorld implements World {
           note: { type: 'string', description: '摊头一句话。' },
           effects: {
             type: 'object',
-            description: '可选：自定义买家回复点数（总预算=定价×2）。',
+            description: '自定义买家回复点数（总预算=定价×2）。',
             additionalProperties: false,
             properties: {
               food: { type: 'number', description: '饱腹(0-80)' },
@@ -16280,7 +16316,7 @@ export class LifeWorld implements World {
             })());
         const mergedSpecs = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog());
         const hasBagSpec = (this.state.specialties ?? []).some(
-          (sp) => sp.charges > 0 && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name)),
+          (sp) => sp.charges > 0 && !sp.lockedInCabinet && !sp.nonResellable && (sp.name === item || sp.name.includes(item) || item.includes(sp.name)),
         );
         const matchedSpecDef = identity.source === 'spec'
           ? (mergedSpecs.find((sp) => (identity.catalogId && sp.id === identity.catalogId) || sp.name === item) ?? null)
@@ -19485,12 +19521,27 @@ export class LifeWorld implements World {
           return { ok: false, errorCode: 'UNKNOWN_ACTION', text: `不支持的拆箱动作「${actionRaw}」，可用 inspect / display_cabinet / pin_photo / archive_note / unpack_specialty。`, queue: [] };
         }
         const bundleItemId = String(args?.bundleItemId ?? args?.bundle_item_id ?? args?.id ?? '').trim();
-        const res = unpackJourneyItem(this.state, actionRaw as JourneyUnpackAction, bundleItemId, now.getTime());
-        if (res.ok && actionRaw !== 'inspect') {
-          this.stateSaveDirty = true;
-          this.saveDeliveredState();
-          this.broadcastLife(now);
+        if (actionRaw === 'inspect') {
+          return unpackJourneyItem(this.state, 'inspect', bundleItemId, now.getTime());
         }
+        const generation = this.stateGeneration;
+        const j = readJourney(this.opts.dataDir, now);
+        this.journey = j;
+        if (actionRaw === 'display_cabinet' && !this.isStrictlyAtHome(j)) {
+          return {
+            ok: false,
+            errorCode: 'NOT_AT_HOME',
+            text: '人在旅途中没法整理家里的荣誉展柜，回家后再安放；该条目完整保留在待拆箱队列里。',
+            queue: this.state.dlcCompanion?.unpackQueue ?? [],
+          };
+        }
+        /* 单 44：全部写操作走草稿事务 —— 落盘成功才提交并广播，失败时零变更、队列不吞。 */
+        const res = this.commitStateMutation(now, (draft) => {
+          const r = unpackJourneyItem(draft, actionRaw as JourneyUnpackAction, bundleItemId, now.getTime());
+          if (r.ok) this.recomputeMoodOnDraft(draft);
+          return r;
+        });
+        if (generation !== this.stateGeneration) return { ok: false, errorCode: 'STATE_CLEARED', text: '生活档案刚刚被清理，本次操作已取消。', queue: [] };
         return res;
       },
     };
@@ -20515,19 +20566,23 @@ export class LifeWorld implements World {
   private toolItemUse(): ToolDef {
     return {
       name: 'life_item_use',
-      description: '动用作品仓工坊成品：查清单与生效 Buff（list，默认）、自用（consume/enjoy/equip_buff，在途限便携）或放客厅展示柜（cabinet）。',
+      description: '作品仓成品：list 查 Buff/成品/展柜与候选；consume/enjoy/equip_buff 自用（旅途限便携）；cabinet 入柜（满格传 replace_id）；uncabinet 撤下。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           mode: {
             type: 'string',
-            enum: ['list', 'consume', 'enjoy', 'equip_buff', 'cabinet'],
-            description: 'list(默认)/consume/enjoy/equip_buff/cabinet',
+            enum: ['list', 'consume', 'enjoy', 'equip_buff', 'cabinet', 'uncabinet'],
+            description: 'list(默认)/consume/enjoy/equip_buff/cabinet/uncabinet',
           },
           item_id: {
             type: 'string',
-            description: '成品 id/配方 id/名称（非 list 必填）。',
+            description: '成品 id/名；cabinet 可传 cert:/trophy:/souvenir: 键；uncabinet 传展位。',
+          },
+          replace_id: {
+            type: 'string',
+            description: '换下的原展位 id/名。',
           },
         },
       },
@@ -20537,7 +20592,7 @@ export class LifeWorld implements World {
         await this.settleBeforeTool(now);
         const generation = this.stateGeneration;
         const cleared = () => ({ text: '生活档案刚刚被清理，本次操作已取消。' });
-        const mode = (String(args?.mode ?? 'list').trim() || 'list') as 'list' | ItemUseMode;
+        const mode = (String(args?.mode ?? 'list').trim() || 'list') as 'list' | ItemUseMode | 'uncabinet';
         const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
 
         if (mode === 'list') {
@@ -20554,13 +20609,51 @@ export class LifeWorld implements World {
               return `- ${w.name}（id:${w.id} · 【${w.qualityLabel}】×${w.count} · 估¥${w.value}）：${formatEffectSummary(eff)}`;
             }).join('\n')
             : '作品仓暂无闲置成品（可用 life_cook(action="workbench") 或接商业/艺术工作产出）。';
-          return { text: `【生效中工坊 Buff（${wbCount}/${MAX_ACTIVE_ITEM_BUFFS}${hasMeal ? ' · 主菜正餐 1/1' : ''}）】\n${activeLines}\n\n【作品仓成品】\n${itemLines}` };
+          const decor = this.state.homeDecor;
+          const slotLines = (list: { id: string; title: string; note?: string }[] | undefined, cap: number, empty: string): string => (
+            (list ?? []).length
+              ? list!.map((e, i) => `- 展位#${i + 1}/${cap} id:${e.id}「${e.title}」${e.note ? `（${e.note}）` : ''}`).join('\n')
+              : empty
+          );
+          const honorLines = slotLines(decor?.honorCabinet, 6, '荣誉展示柜还是空的。');
+          const neighborLines = slotLines(decor?.neighborCollection, 3, '街坊珍藏角还是空的。');
+          const candLines = (area: CabinetArea): string => {
+            const cands = listCabinetCandidates(this.state, area, merged.workbenches).filter((c) => c.canPlace).slice(0, 12);
+            return cands.length
+              ? cands.map((c) => `- ${c.key}「${c.title}」→ ${c.tierLabel}（${cabinetGainText(c.gain)}）`).join('\n')
+              : '暂无新的可入柜候选。';
+          };
+          return {
+            text: `【生效中工坊 Buff（${wbCount}/${MAX_ACTIVE_ITEM_BUFFS}${hasMeal ? ' · 主菜正餐 1/1' : ''}）】\n${activeLines}\n\n【作品仓成品】\n${itemLines}\n\n【荣誉展示柜 6 格】\n${honorLines}\n可入柜：\n${candLines('honor')}\n\n【街坊珍藏角 3 格】\n${neighborLines}\n可入角：\n${candLines('neighbor')}`,
+          };
         }
 
         const itemQuery = String(args?.item_id ?? '').trim();
-        if (!itemQuery) return { text: '请指定要自用、赏玩或入柜的成品名称或 id（item_id）。' };
+        if (!itemQuery) return { text: '请指定要自用、赏玩、入柜或撤下的成品/展位名称或 id（item_id）。' };
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
+
+        if (mode === 'cabinet' || mode === 'uncabinet') {
+          if (!this.isStrictlyAtHome(j)) return { text: '人在旅途中没法整理家里的展柜，回家后再安放。' };
+          const replaceId = String(args?.replace_id ?? '').trim();
+          const res = this.commitStateMutation(now, (draft) => {
+            const q = itemQuery.toLowerCase();
+            const wo = (draft.workOutputs ?? []).find((w) => w.count > 0 && !w.lockedInCabinet && !w.archived
+              && (w.id === itemQuery || w.jobId === itemQuery || w.name.toLowerCase() === q));
+            const inHonor = (draft.homeDecor?.honorCabinet ?? []).some((e) => e.id === itemQuery || e.sourceId === itemQuery || e.title === itemQuery);
+            const area: CabinetArea = mode === 'uncabinet' ? (inHonor ? 'honor' : 'neighbor') : (wo?.makerName?.trim() ? 'neighbor' : 'honor');
+            const r = mode === 'uncabinet'
+              ? applyCabinetRemove(draft, area, itemQuery, now)
+              : replaceId
+                ? applyCabinetReplace(draft, area, replaceId, itemQuery, now, { customWorkbench: merged.workbenches })
+                : applyCabinetPlace(draft, area, itemQuery, now, { customWorkbench: merged.workbenches });
+            if (r.ok) this.recomputeMoodOnDraft(draft);
+            return r;
+          });
+          if (generation !== this.stateGeneration) return cleared();
+          return res.ok ? { ok: true, text: res.message ?? '已完成。' } : { ok: false, text: res.reason ?? '这次整理没成功。', errorCode: res.errorCode };
+        }
+
         const res = applyUseWorkOutput(this.state, itemQuery, mode as ItemUseMode, now, {
           inTrip: this.inJourneyTrip(j),
           customWorkbench: merged.workbenches,
@@ -20569,9 +20662,8 @@ export class LifeWorld implements World {
         if (!res.ok) return { text: res.reason ?? '这次没能使用该成品。' };
         const item = res.item;
         const summary = item ? (enrichWorkOutputForUi(item, merged.workbenches).buffSummary || res.effectText || '') : (res.effectText ?? '');
-        this.recordUsedPurchasedWorkOutput(item, now, j, summary, generation, mode !== 'cabinet');
-        this.saveDeliveredState();
-        this.broadcastLife(now);
+        this.recordUsedPurchasedWorkOutput(item, now, j, summary, generation, true);
+        if (this.saveDeliveredState()) this.broadcastLife(now);
         return { text: res.effectText ?? '已完成。' };
       },
     };
@@ -21540,6 +21632,28 @@ export class LifeWorld implements World {
         this.saveDeliveredState();
         this.broadcastLife(now);
         return { ok: true, message: `已摆放「${pr.item!.name}」✓`, ...this.panelSnapshot(now) };
+      }
+      if (method === 'honorCabinetPlace' || method === 'honorCabinetRemove' || method === 'honorCabinetReplace'
+        || method === 'neighborCollectionPlace' || method === 'neighborCollectionRemove' || method === 'neighborCollectionReplace') {
+        const area: CabinetArea = method.startsWith('honor') ? 'honor' : 'neighbor';
+        const isRemove = method.endsWith('Remove');
+        const isReplace = method.endsWith('Replace');
+        const query = String(raw?.itemId ?? raw?.id ?? raw?.item ?? raw?.key ?? '').trim();
+        const replaceId = String(raw?.replaceId ?? raw?.slotId ?? raw?.oldId ?? '').trim();
+        if (!query) return { ok: false, reason: '请指定要操作的展品或展位。', ...this.panelSnapshot(now) };
+        if (isReplace && !replaceId) return { ok: false, reason: '请指定要替换下来的原展位。', ...this.panelSnapshot(now) };
+        if (!this.isStrictlyAtHome(j)) return { ok: false, reason: '回家后再整理展柜。', ...this.panelSnapshot(now) };
+        const customWorkbench = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+        const res = this.commitStateMutation(now, (draft) => {
+          const r = isRemove
+            ? applyCabinetRemove(draft, area, query, now)
+            : isReplace
+              ? applyCabinetReplace(draft, area, replaceId, query, now, { customWorkbench })
+              : applyCabinetPlace(draft, area, query, now, { customWorkbench });
+          if (r.ok) this.recomputeMoodOnDraft(draft);
+          return r;
+        });
+        return { ok: res.ok, reason: res.reason, errorCode: res.errorCode, message: res.message, ...this.panelSnapshot(now) };
       }
       if (method === 'travelDisplayPlace') {
         const prev = structuredClone(this.state.specialties ?? []);
@@ -23656,9 +23770,11 @@ export class LifeWorld implements World {
     const honor = decor.honorCabinet ?? [];
     const cleanHonorTitle = (t: unknown) => String(t ?? '').replace(/^【[^】]*】/, '').trim();
     const honorBlocks = (b: { id: string; name: string }, cid: string): boolean => honor.some((h) => {
+      if (h.archived) return false;
+      if ((h.sourceId ?? h.id) === b.id || h.id === b.id) return true;
+      if (h.catalogId) return h.catalogId === cid;
       const title = cleanHonorTitle(h.title);
-      return h.id === b.id || h.id === cid || h.id === b.name
-        || (title !== '' && (title === b.name || title.includes(b.name) || b.name.includes(title)));
+      return title !== '' && title === b.name;
     });
     const displayedCatalog = new Set(slotsRaw.map((e) => e.catalogId));
     const photoSummary = (id?: string) => {
@@ -23673,7 +23789,8 @@ export class LifeWorld implements World {
       photo: photoSummary(e.giftedPhotoId),
     }));
     const candidates = this.styleRankSpecialties((s.specialties ?? [])
-      .filter((b) => b.category === 'souvenir' && b.charges > 0)
+      .filter((b) => b.category === 'souvenir' && b.charges > 0 && !b.lockedInCabinet
+        && !/^(hc-|hobby-comp)/.test(b.id) && !/^(hc-|hobby-comp)/.test(b.tripId ?? ''))
       .map((b) => {
         const cid = b.catalogId || resolveCatalogId(b);
         const blocked = displayedCatalog.has(cid) || honorBlocks(b, cid);
@@ -24271,6 +24388,10 @@ export class LifeWorld implements World {
           homeDecorCatalog: mergedFurniture,
           strictHome: strictHomePanel,
           workOutputs: s.workOutputs,
+          cabinetCandidates: {
+            honor: listCabinetCandidates(s, 'honor', getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches),
+            neighbor: listCabinetCandidates(s, 'neighbor', getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches),
+          },
           photos: this.albumSnapshot({ includeDataUrl: false }),
         }),
       };

@@ -20,7 +20,7 @@ import { defaultDlcCompanionState, type BusyLease } from './dlc-companion.ts';
 import { creditWallet, debitWallet, round2 } from './wallet.ts';
 import { recordStyleBehavior, styleEventIdOfHobby } from './style-profile.ts';
 import { stampActivityZone } from './schedule.ts';
-import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood } from './mood-facets.ts';
+import { computeMoodBaselineOpts, applyMoodFacetDelta, computeTotalMood } from './mood-facets.ts';
 import { listArtifacts, readArtifact, type ArtifactArticle } from './artifacts.ts';
 import type { LifeState, ActiveTask, HobbyTask } from './state.ts';
 
@@ -403,7 +403,7 @@ export function settleHobbyTaskOnComplete(
   });
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 2, pride: 2, gloom: -1 });
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, atHome) });
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, atHome));
   }
   recordHobbyStyleBehavior(state, `act:${taskId}`, hobbyId);
   ledger[taskId] = {
@@ -466,7 +466,7 @@ export function completeHobbyShopVenueFromPurchase(
   });
   if (state.moodFacets) {
     state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 2, pride: 2, gloom: -1 });
-    state.mood = computeTotalMood(state.moodFacets, { neighborCollectionBonus: neighborCollectionBonusOf(state, input.atHome !== false) });
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, input.atHome !== false));
   }
   ledger[taskId] = true;
   return {
