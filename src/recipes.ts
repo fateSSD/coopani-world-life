@@ -26,6 +26,8 @@ import {
   type StallCategory,
 } from './farm.ts';
 
+import { stampActivityZone } from './schedule.ts';
+import type { LifeState } from './state.ts';
 export const INGREDIENT_QUALITY_BONUS: Record<OutputQualityId, number> = {
   common: 0,
   good: 0.03,
@@ -1207,6 +1209,7 @@ export function applyCookRecipe(
     scene: `家里灶台前（用${usedSources.join('、')}做${recipe.name}）`,
     skipActMoodFacetDelta: true,
   };
+  stampActivityZone(state as unknown as LifeState);
   pushMemory(state, `用${usedSources.join('、')}开火做了【${cookQual.label}】「${recipe.name}」。`, now);
   if (state.knowledgeSystem) {
     refreshKnowledgeDomainActivity(state.knowledgeSystem, 'cooking', nowMs);
@@ -1348,6 +1351,7 @@ export function applyEatCookedDish(
     scene: `家里餐桌前（热吃自制${displayName}）`,
     skipActMoodFacetDelta: true,
   };
+  stampActivityZone(state as unknown as LifeState);
   pushMemory(state, `热了成品菜格里的「${displayName}」当一顿正餐。`, now);
   state.updatedAt = now.toISOString();
   return {
@@ -2499,6 +2503,7 @@ export function beginCraftActivity(
     ...(opts.pendingCraft ? { pendingCraft: opts.pendingCraft } : {}),
     ...(opts.mood ? { mood: opts.mood } : {}),
   };
+  stampActivityZone(state as unknown as LifeState);
   return m;
 }
 

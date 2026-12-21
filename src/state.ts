@@ -3339,6 +3339,7 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     ...(typeof o.scene === 'string' && o.scene ? { scene: o.scene } : {}),
     ...(cleanDynamicDishText(o.props, 40) ? { props: cleanDynamicDishText(o.props, 40) } : {}),
     ...(cleanDynamicDishText(o.dish, 40) ? { dish: cleanDynamicDishText(o.dish, 40) } : {}),
+    ...(typeof o.timezone === 'string' && o.timezone.trim() ? { timezone: o.timezone.trim().slice(0, 80) } : {}),
   };
 }
 
@@ -3874,6 +3875,7 @@ export function applyVisitNeighbor(
       ...(opts.isRealNeighbor ? { isRealNeighbor: true } : {}),
     },
   };
+  stampActivityZone(state);
   state.visitLog = { date: today, count: prevLog.count + 1, lastAt: from };
   state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), {
     cozy: giftName ? 3 : 2,
@@ -4363,6 +4365,7 @@ export function beginFarmChore(
     },
     farmChore: { domain, op, totalCount: count, doneCount: 0, steps, summaryLines: [] },
   };
+  stampActivityZone(state);
   state.updatedAt = now.toISOString();
   return { ok: true, text: `正在${label}，预计共 ${minutes} 分钟。每${farm ? '块' : '栏'}完成时才扣精力和用料，中途停下会保留已完成部分。` };
 }
@@ -4421,6 +4424,11 @@ function advanceFarmChore(state: LifeState, chore: FarmChore, hi: number, receip
     const paid = result.paid ?? 0;
     chore.summaryLines.push(`${step.label}已完成${paid ? `（${paid} 元）` : ''}。`);
     receipts.push({ domain: chore.domain, op: chore.op, targetId: step.targetId, label: step.label, at: step.doneAtMs, paid });
+    /* 单 43：只有真正生效的步骤才记庄园完工台账，按步骤到点时刻与开工时区归日。 */
+    recordCompletedActivity(
+      state, 'estate', 'farm_chore', new Date(step.doneAtMs),
+      state.activity?.timezone ?? state.lastKnownTimezone ?? state.homeTimezone ?? undefined,
+    );
   }
 }
 
@@ -4768,8 +4776,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             : actTask.kind === 'act' && (actTask.id === 'wash' || actTask.id === 'nap' || actTask.id === 'rest')
               ? (actTask.id === 'wash' ? 'wash' : 'rest')
               : actTask.kind === 'act' && (actTask.courseAttend || actTask.id === 'study') ? 'study'
-                : actTask.kind === 'act' && actTask.hobbyTask ? 'hobby'
-                  : actTask.kind === 'act' && actTask.farmChore ? 'estate' : null;
+                : actTask.kind === 'act' && actTask.hobbyTask ? 'hobby' : null;
           if (doneCategory) {
             recordCompletedActivity(
               state, doneCategory, actTask.hobbyTask?.taskId ?? actTask.id, endAt,
@@ -6015,6 +6022,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         perMin: ACTS.sleep.perMin,
         ...(sleepScene ? { scene: sleepScene } : {}),
       };
+      stampActivityZone(state);
       const sleepLocMsg = ext?.phase === 'traveling'
         ? '熬夜太狠累垮了，在路上靠着睡过去了。'
         : inTripNow
@@ -6470,6 +6478,8 @@ export interface ActJourneyContext {
   /** 单 37：旅行睡眠切片与房型（供 advance 共用睡眠仲裁）。 */
   travelSleepSlice?: TravelSleepSlice | null;
   roomTypeId?: string | null;
+  /** 单 43：当次旅程快照时区（供开工活动即盖上所在时区）。 */
+  cityTz?: string | null;
 }
 
 /** 是否正乘坐内河游轮航线。 */
@@ -7236,6 +7246,7 @@ export function applyAct(
       perMin: act.perMin,
       ...(sceneOverride ? { scene: sceneOverride } : {}),
     };
+    stampActivityZone(state, journey ? { clockStale: false, cityTz: journey.cityTz } : undefined);
     remember(state, '睡下了。', now);
     state.updatedAt = now.toISOString();
     return {
@@ -7483,6 +7494,7 @@ export function applyAct(
     ...(mealDish ? { dish: mealDish, props: mealDish } : {}),
     ...(state.vitals.food >= 98 ? { startedFull: true } : {}),
   };
+  stampActivityZone(state, journey ? { clockStale: false, cityTz: journey.cityTz } : undefined);
   state.updatedAt = now.toISOString();
   return {
     ok: true,
@@ -7750,6 +7762,7 @@ export function applyWork(
     ...(mat > 0 ? { workMaterialPaid: mat } : {}),
     ...(workStreetMods && Object.keys(workStreetMods).length > 0 ? { workStreetMods } : {}),
   };
+  stampActivityZone(state);
 
   const energyWarning = buildOverworkEnergyWarning(state, load.energy, now);
   state.updatedAt = now.toISOString();
@@ -8213,6 +8226,7 @@ export function applyCert(
       ...(moodNote ? { moodNote } : {}),
     },
   };
+  stampActivityZone(state);
   const energyWarning = buildOverworkEnergyWarning(state, 20, now);
   state.updatedAt = now.toISOString();
   return {
@@ -8394,6 +8408,7 @@ export function applyLearn(
         trainMult,
       },
     };
+    stampActivityZone(state);
     state.updatedAt = now.toISOString();
     return {
       ok: true,
@@ -10344,6 +10359,7 @@ export function applyAttendCourse(
       ...(prevDate ? { prevLastAttendDate: prevDate } : {}),
     },
   };
+  stampActivityZone(state);
   state.updatedAt = now.toISOString();
   return {
     ok: true,

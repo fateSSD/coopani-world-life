@@ -148,7 +148,18 @@ export function shiftDateKey(dateKey: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-const isDateKey = (v: unknown): v is string => typeof v === 'string' && DAY_RE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+/** 真实日历校验：拒绝 2027-02-29 这类会被 Date.parse 滚到下月的假日期。 */
+export const isDateKey = (v: unknown): v is string => {
+  if (typeof v !== 'string' || !DAY_RE.test(v)) return false;
+  const y = Number(v.slice(0, 4));
+  const m = Number(v.slice(5, 7));
+  const d = Number(v.slice(8, 10));
+  if (m < 1 || m > 12 || d < 1) return false;
+  const dt = new Date(0);
+  dt.setUTCHours(0, 0, 0, 0);
+  dt.setUTCFullYear(y, m - 1, d);
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+};
 const isTime = (v: unknown): v is string => typeof v === 'string' && TIME_RE.test(v) && Number(v.slice(0, 2)) < 24 && Number(v.slice(3)) < 60;
 const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
@@ -548,8 +559,9 @@ const DAY_MONTH_RE = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?$/;
 export function parseWhen(raw: unknown): { dateKey: string; remindTime?: string } | null {
   if (typeof raw !== 'string') return null;
   const m = DAY_MONTH_RE.exec(raw.trim());
-  if (!m || !isDateKey(m[1] && `${m[1]}-${m[2]}-${m[3]}`)) return null;
+  if (!m) return null;
   const dateKey = `${m[1]}-${m[2]}-${m[3]}`;
+  if (!isDateKey(dateKey)) return null;
   if (m[4] === undefined) return { dateKey };
   const remindTime = `${m[4]}:${m[5]}`;
   if (!isTime(remindTime)) return null;
@@ -578,10 +590,15 @@ export function applyScheduleIntent(
   }
   const action = args.action === undefined && args.drop === true ? 'drop' : String(args.action ?? 'list');
   const findEvent = (id: unknown): ScheduleEvent | undefined => typeof id === 'string' ? sched.events.find((e) => e.kind !== 'day_override' && e.id === id) : undefined;
-  const list = (): ScheduleIntentResult => ({
-    ok: true,
-    text: `${scheduleMorningSummary(scheduleDay(state, now, { clockStale: false, cityTz: ctx.zone }, ctx))}\n未来 7 天：${scheduleWeek(state, now, ctx.zone).join('；') || '暂无安排'}`,
-  });
+  const list = (): ScheduleIntentResult => {
+    const day = scheduleDay(state, now, { clockStale: false, cityTz: ctx.zone }, ctx);
+    const week = scheduleWeek(state, now, ctx.zone);
+    const todayIds = day.events.map((e) => `${e.title}（编号 ${e.id}）`).join('；');
+    return {
+      ok: true,
+      text: `${scheduleMorningSummary(day)}\n未来 7 天：${week.join('；') || '暂无安排'}${todayIds ? `\n今日日程编号：${todayIds}` : ''}`,
+    };
+  };
   switch (action) {
     case 'list': {
       // 只读摘要含当前门槛
@@ -596,13 +613,14 @@ export function applyScheduleIntent(
       if (args.note !== undefined && typeof args.note !== 'string') return fail('备注需要是文字。');
       if (sched.events.length >= SCHEDULE_MAX_EVENTS) return fail('日程已经排满了（上限 120 条）。');
       if (sched.events.some((e) => e.kind !== 'day_override' && e.dateKey === when.dateKey && e.title === what)) return fail('这一天已经有同名安排了。');
+      const id = newId('e', new Set(sched.events.map((e) => e.id)));
       sched.events.push({
-        id: newId('e', new Set(sched.events.map((e) => e.id))), dateKey: when.dateKey, kind: 'task', title: what,
+        id, dateKey: when.dateKey, kind: 'task', title: what,
         ...(when.remindTime ? { remindTime: when.remindTime } : {}),
         ...(typeof args.note === 'string' && args.note.trim() ? { note: args.note.trim().slice(0, 200) } : {}),
         doneAtMs: null, createdBy: 'pet',
       });
-      return { ok: true, text: `记下了：${when.dateKey}${when.remindTime ? ` ${when.remindTime}` : ''} ${what}。` };
+      return { ok: true, text: `记下了：${when.dateKey}${when.remindTime ? ` ${when.remindTime}` : ''} ${what}（编号 ${id}）。` };
     }
     case 'postpone': {
       const cur = findEvent(args.id);
@@ -645,5 +663,5 @@ function scheduleWeek(state: LifeState, now: Date, zone: string | undefined): st
   return sched.events
     .filter((e) => e.kind !== 'day_override' && e.dateKey >= today && e.dateKey <= last && e.doneAtMs == null)
     .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
-    .map((e) => `${e.dateKey}${e.remindTime ? ` ${e.remindTime}` : ''} ${e.title}`);
+    .map((e) => `${e.dateKey}${e.remindTime ? ` ${e.remindTime}` : ''} ${e.title}（编号 ${e.id}）`);
 }

@@ -3101,6 +3101,15 @@ const schedMonthDay = (dateKey) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ''));
   return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateKey || '');
 };
+const schedDateOk = (v) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || ''));
+  if (!m) return false;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1) return false;
+  const dt = new Date(Date.UTC(2000, mo - 1, d));
+  dt.setUTCFullYear(y);
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+};
 
 /* 「此刻」页顶部的只读「今日日程速览」卡片。 */
 function renderScheduleTodayCard(box, s, modal) {
@@ -9763,6 +9772,7 @@ const panels = {
         oSet.type = 'button';
         oSet.addEventListener('click', () => {
           if (!oDate.value) { notice = '请先选择日期'; noticeBad = true; render(lastSnap); return; }
+          if (!schedDateOk(oDate.value)) { notice = '那天不是真实存在的日期'; noticeBad = true; render(lastSnap); return; }
           act('setDayOverride', { dateKey: oDate.value, mode: oMode.value });
         });
         const overrideForm = el('div', 'lf-form-row');
@@ -9780,6 +9790,7 @@ const panels = {
         eAdd.type = 'button';
         eAdd.addEventListener('click', () => {
           if (!eTitle.value.trim() || !eDate.value) { notice = '请填写事项和日期'; noticeBad = true; render(lastSnap); return; }
+          if (!schedDateOk(eDate.value)) { notice = '那天不是真实存在的日期'; noticeBad = true; render(lastSnap); return; }
           act('saveEvent', { title: eTitle.value, dateKey: eDate.value, kind: eKind.value, cityName: eCity.value, remindTime: eTime.value || '' })
             .then((res) => { if (res && res.ok !== false) { eTitle.value = ''; eCity.value = ''; eTime.value = ''; } });
         });

@@ -19,6 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { defaultDlcCompanionState, type BusyLease } from './dlc-companion.ts';
 import { creditWallet, debitWallet, round2 } from './wallet.ts';
 import { recordStyleBehavior, styleEventIdOfHobby } from './style-profile.ts';
+import { stampActivityZone } from './schedule.ts';
 import { neighborCollectionBonusOf, applyMoodFacetDelta, computeTotalMood } from './mood-facets.ts';
 import { listArtifacts, readArtifact, type ArtifactArticle } from './artifacts.ts';
 import type { LifeState, ActiveTask, HobbyTask } from './state.ts';
@@ -1003,6 +1004,7 @@ export function startHobbyVenueActivity(
     hobbyTask,
   };
   state.activity = activity;
+  stampActivityZone(state);
   state.updatedAt = from;
   touchHobbyActivity(state, slot.hobbyId, nowMs, 0);
   return {

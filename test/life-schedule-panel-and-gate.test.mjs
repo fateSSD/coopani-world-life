@@ -15,7 +15,7 @@ import { join } from 'node:path';
 
 const { LifeWorld } = await import('../src/world.ts');
 const { LIFE_DEFAULTS } = await import('../src/config.ts');
-const { freshState, normalize, advance, applyAct, applyWork } = await import('../src/state.ts');
+const { freshState, normalize, advance, applyAct, applyWork, StateStore, applyPlant, applyBuyAnimal } = await import('../src/state.ts');
 const { readJourney } = await import('../src/bridge.ts');
 const sched = await import('../src/schedule.ts');
 const { compCycleFor } = await import('../src/hobbies-comp.ts');
@@ -593,4 +593,245 @@ test('⑤ 隔离双仓联动：Life setTravelGate(2500) → life-public.json →
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+/* ---------------- 8 · 单 43 复核返修回归 ---------------- */
+
+test('返修 L1：开工即持久化活动时区，真实 StateStore 存读后仍在；完工归日按东京不退回上海', async () => {
+  // 工具开工后立即有 timezone，且真实存读保留
+  {
+    const dir = tmp('life-s43-tzstart-');
+    const now = new Date('2026-12-15T02:00:00Z');
+    const w = makeWorld(dir, {}, () => now);
+    w.host = makeHost();
+    await w.start(makeHost());
+    w.state.lastKnownTimezone = 'Asia/Tokyo';
+    const r = await w.tools().find((t) => t.name === 'life_act').handler({ kind: 'wash' });
+    assert.notEqual(r.isError, true, r.text);
+    assert.equal(w.state.activity?.id, 'wash');
+    assert.equal(w.state.activity?.timezone, 'Asia/Tokyo', '活动开工即写入时区，不能等下次 advance 补盖');
+    const store = new StateStore(dir);
+    store.save(w.state);
+    const loaded = store.load(new Date(now.getTime() + 60_000));
+    assert.equal(loaded.recovered, 'ok');
+    assert.equal(loaded.state.activity?.timezone, 'Asia/Tokyo', 'normalize/reload 不得丢掉活动时区');
+  }
+  // 东京前日 23:50 开工、次日 00:20 完工；真实存读后把 lastKnownTimezone 改成上海，仍归东京的 12-17
+  {
+    const from = new Date('2026-12-16T14:50:00Z'); // 东京 23:50
+    const s = freshState(from);
+    s.lastKnownTimezone = 'Asia/Tokyo';
+    applyAct(s, 'wash', from);
+    assert.equal(s.activity?.timezone, 'Asia/Tokyo');
+    advance(s, new Date(from.getTime() + 60_000));
+    const dir = tmp('life-s43-tzreload-');
+    const store = new StateStore(dir);
+    store.save(s);
+    const loaded = store.load(new Date(from.getTime() + 60_000));
+    assert.equal(loaded.recovered, 'ok');
+    assert.equal(loaded.state.activity?.timezone, 'Asia/Tokyo');
+    loaded.state.lastKnownTimezone = 'Asia/Shanghai';
+    advance(loaded.state, new Date('2026-12-17T01:00:00Z'));
+    const rec = loaded.state.completedActivities.find((c) => c.category === 'wash');
+    assert.ok(rec, '到点完工应记 wash');
+    assert.equal(rec.day, '2026-12-17', '完工按开工时区东京归日，不回退成上海 12-16');
+  }
+});
+
+test('返修 L2：life_intent 回执带可引用编号，add→list→postpone/done/drop 全走工具；工具与面板严拒假日期', async () => {
+  const dir = tmp('life-s43-id-cal-');
+  const now = new Date('2026-12-16T02:00:00Z'); // 上海 10:00，12-16
+  const w = makeWorld(dir, {}, () => now);
+  w.host = makeHost();
+  await w.start(makeHost());
+  const intent = (a) => w.tools().find((t) => t.name === 'life_intent').handler({ topic: 'schedule', ...a });
+  const idOf = (r) => (/编号\s*([A-Za-z0-9_-]+)/.exec(String(r?.text ?? '')) ?? [])[1] ?? '';
+  // add 回执即带编号
+  const add = await intent({ action: 'add_event', what: '复习', when: '2026-12-17' });
+  assert.notEqual(add.isError, true, add.text);
+  const id = idOf(add);
+  assert.ok(id && w.state.schedule.events.some((e) => e.id === id && e.title === '复习'), `add 回执应含可引用编号：${add.text}`);
+  // list 回执也带同一编号
+  const list = await intent({ action: 'list' });
+  assert.match(list.text, new RegExp(id));
+  assert.match(list.text, /复习/);
+  // 后三动作仅凭工具回执编号闭环
+  const po = await intent({ action: 'postpone', id });
+  assert.notEqual(po.isError, true, po.text);
+  assert.equal(w.state.schedule.events.find((e) => e.id === id).dateKey, '2026-12-18');
+  const po2 = await intent({ action: 'postpone', id, when: '2028-02-29' }); // 闰年合法
+  assert.notEqual(po2.isError, true, po2.text);
+  assert.equal(w.state.schedule.events.find((e) => e.id === id).dateKey, '2028-02-29');
+  const done = await intent({ action: 'done', id });
+  assert.notEqual(done.isError, true, done.text);
+  assert.equal(typeof w.state.schedule.events.find((e) => e.id === id).doneAtMs, 'number');
+  const add2 = await intent({ action: 'add_event', what: '买牛奶', when: '2026-12-20' });
+  const id2 = idOf(add2);
+  assert.ok(id2);
+  const list2 = await intent({ action: 'list' });
+  assert.match(list2.text, new RegExp(id2));
+  const drop = await intent({ action: 'drop', id: id2 });
+  assert.notEqual(drop.isError, true, drop.text);
+  assert.equal(w.state.schedule.events.some((e) => e.id === id2), false);
+  // 假日期：工具拒收零写入
+  const beforeEvents = JSON.stringify(w.state.schedule.events);
+  for (const bad of ['2027-02-29', '2027-02-29 09:00', '2027-04-31', '2027-13-01']) {
+    const r1 = await intent({ action: 'add_event', what: '假日期', when: bad });
+    assert.equal(r1.isError, true, `工具 add_event 应拒绝 ${bad}`);
+  }
+  const evForPo = w.state.schedule.events.find((e) => e.id === id);
+  assert.equal((await intent({ action: 'postpone', id, when: '2027-02-29' })).isError, true, '工具 postpone 应拒绝 2027-02-29');
+  assert.equal(evForPo.dateKey, '2028-02-29');
+  assert.equal(JSON.stringify(w.state.schedule.events), beforeEvents, '非法日期一律零写入');
+  // 面板路由同拒
+  const poke = (m, a) => w.panelInvoke('schedule', m, [a]);
+  assert.equal((await poke('saveEvent', { title: '假', dateKey: '2027-02-29', kind: 'travel' })).ok, false);
+  assert.equal((await poke('saveEvent', { title: '假', dateKey: '2027-02-29 09:00', kind: 'travel' })).ok, false);
+  assert.equal((await poke('saveEvent', { title: '真', dateKey: '2027-03-01', kind: 'travel', remindTime: '25:00' })).ok, false);
+  assert.equal((await poke('postponeEvent', { id, dateKey: '2027-02-29' })).ok, false);
+  assert.equal(evForPo.dateKey, '2028-02-29');
+  assert.equal((await poke('setDayOverride', { dateKey: '2027-02-29', mode: 'rest' })).ok, false);
+  const rt = await poke('saveRoutine', { title: '假日常', category: 'work', slot: 'morning', weekdays: [1] });
+  assert.equal(rt.ok, true);
+  assert.equal((await poke('toggleRoutineCheck', { id: rt.routines[0].id, dateKey: '2027-02-29' })).ok, false);
+  assert.equal(JSON.stringify(w.state.schedule.events), beforeEvents, '面板非法日期零写入');
+});
+
+test('返修 L3：在途读取 leg.toName（目的地）核对今日出游；停留看当前城；done 同步', async () => {
+  const T0 = new Date('2026-12-16T02:00:00Z'); // 上海 10:00
+  const dir = tmp('life-s43-travel-');
+  writeJourney(dir, {
+    updatedAt: T0.toISOString(), phase: 'traveling',
+    city: { id: 'lanzhou', name: '兰州', timezone: 'Asia/Shanghai' },
+    leg: { toName: '西安', toId: 'xian' },
+  });
+  const w = makeWorld(dir, {}, () => T0);
+  w.host = makeHost();
+  await w.start(makeHost());
+  await w.panelInvoke('schedule', 'saveEvent', [{ kind: 'travel', dateKey: '2026-12-16', cityName: '西安', title: '去西安' }]);
+  const snap1 = await w.panelInvoke('schedule', 'snapshot');
+  const t1 = snap1.travelToday.find((x) => x.title === '去西安');
+  assert.ok(t1);
+  assert.equal(t1.traveling, true);
+  assert.equal(t1.cityMatch, true, '在途看 leg.toName=西安，不得拿出发地兰州误判不在西安');
+  assert.equal(t1.done, false);
+  // 到站停留：当前城西安同样匹配
+  writeJourney(dir, {
+    updatedAt: T0.toISOString(), phase: 'staying',
+    city: { id: 'xian', name: '西安', timezone: 'Asia/Shanghai' },
+  });
+  const snapStay = await w.panelInvoke('schedule', 'snapshot');
+  assert.equal(snapStay.travelToday.find((x) => x.title === '去西安').cityMatch, true);
+  // 在途目的地改成别处：不匹配
+  writeJourney(dir, {
+    updatedAt: T0.toISOString(), phase: 'traveling',
+    city: { id: 'lanzhou', name: '兰州', timezone: 'Asia/Shanghai' },
+    leg: { toName: '上海', toId: 'shanghai' },
+  });
+  const snapMiss = await w.panelInvoke('schedule', 'snapshot');
+  assert.equal(snapMiss.travelToday.find((x) => x.title === '去西安').cityMatch, false);
+  // 标完成：done 同步，匹配逻辑不变
+  const ev = w.state.schedule.events.find((e) => e.title === '去西安');
+  await w.panelInvoke('schedule', 'saveEvent', [{
+    id: ev.id, kind: ev.kind, dateKey: ev.dateKey, title: ev.title, cityName: ev.cityName || '', remindTime: ev.remindTime || '', done: true,
+  }]);
+  const snapDone = await w.panelInvoke('schedule', 'snapshot');
+  assert.equal(snapDone.travelToday.find((x) => x.title === '去西安').done, true);
+});
+
+test('返修 L4：庄园只在真正生效时记完工——面板直接浇/喂记一条，排队后被面板代浇的全跳过读条不再记', async () => {
+  const t0 = new Date('2026-12-15T02:00:00Z'); // 上海 10:00
+  const setup = async () => {
+    const dir = tmp('life-s43-farm-');
+    let now = t0;
+    const w = makeWorld(dir, {}, () => now);
+    w.host = makeHost();
+    await w.start(makeHost());
+    w.state.lastKnownTimezone = 'Asia/Shanghai';
+    w.state.home.tier = 'villa';
+    w.state.vitals.energy = 100;
+    w.state.money.ownCash = w.state.money.cash = 3000;
+    w.state.money.allowanceCash = 0;
+    const one = applyPlant(w.state, 'scallion', t0, '', { byUser: true });
+    assert.ok(one.ok, one.reason);
+    w.state.farm.plots = [{ ...one.plot, id: 'plot-0' }];
+    w.state.completedActivities = [];
+    return { w, setNow: (d) => { now = d; } };
+  };
+  // 面板单独浇水成功 → 记一条 estate
+  {
+    const { w } = await setup();
+    const r = await w.panelInvoke('career', 'water', { plotId: 'plot-0' });
+    assert.equal(r.ok, true, r.reason || r.message);
+    assert.equal(w.state.farm.plots[0].waterCount, 1);
+    assert.equal(w.state.completedActivities.length, 1, '面板浇水成功必须记完工');
+    assert.equal(w.state.completedActivities[0].category, 'estate');
+    assert.equal(w.state.completedActivities[0].day, '2026-12-15');
+    assert.equal(w.state.completedActivities[0].completedAtMs, t0.getTime());
+  }
+  // 工具正常排队浇完：走读条实际生效步骤记一条
+  {
+    const { w, setNow } = await setup();
+    const r = await w.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', action: 'water', plot_id: 'plot-0' });
+    assert.match(r.text, /正在/);
+    assert.equal(w.state.activity?.id, 'farm_chore');
+    assert.equal(w.state.completedActivities.length, 0, '刚排队不得提前记');
+    setNow(new Date(t0.getTime() + 6 * 60_000));
+    await w.settleBeforeTool(new Date(t0.getTime() + 6 * 60_000));
+    assert.equal(w.state.farm.plots[0].waterCount, 1);
+    assert.equal(w.state.completedActivities.length, 1);
+    assert.equal(w.state.completedActivities[0].category, 'estate');
+    assert.equal(w.state.completedActivities[0].completedAtMs, t0.getTime() + 5 * 60_000, '按实际生效步骤时刻记');
+  }
+  // 工具先排队、面板先代浇：读条全跳过，只留面板实际成功那一条且时间不被读条改写
+  {
+    const { w, setNow } = await setup();
+    await w.tools().find((t) => t.name === 'life_estate').handler({ domain: 'farm', action: 'water', plot_id: 'plot-0' });
+    const pr = await w.panelInvoke('career', 'water', { plotId: 'plot-0' });
+    assert.equal(pr.ok, true, pr.reason || pr.message);
+    assert.equal(w.state.completedActivities.length, 1);
+    assert.equal(w.state.completedActivities[0].completedAtMs, t0.getTime());
+    setNow(new Date(t0.getTime() + 6 * 60_000));
+    await w.settleBeforeTool(new Date(t0.getTime() + 6 * 60_000));
+    assert.equal(w.state.farm.plots[0].waterCount, 1);
+    assert.equal(w.state.completedActivities.length, 1, '全跳过的空读条不得再记一条');
+    assert.equal(w.state.completedActivities[0].completedAtMs, t0.getTime(), '保留面板真实生效时刻，不改写为读条结束时刻');
+  }
+  // 牧场面板喂食成功也记 estate（真实执行）
+  {
+    const { w } = await setup();
+    const pen = applyBuyAnimal(w.state, 'hen', t0, { byUser: true });
+    assert.ok(pen.ok, pen.reason);
+    w.state.ranch.pens = [{ ...pen.pen, id: 'pen-0' }];
+    w.state.completedActivities = [];
+    const r = await w.panelInvoke('career', 'ranchFeed', { penId: 'pen-0' });
+    assert.equal(r.ok, true, r.reason || r.message);
+    assert.equal(w.state.ranch.pens[0].feedCount, 1);
+    assert.equal(w.state.completedActivities.some((c) => c.category === 'estate'), true, '面板喂食成功应记 estate');
+  }
+});
+
+test('返修 L5：七日攒钱预测读全七天流水，追加 199 条纯零花支出不截断自有净赚', async () => {
+  const T0 = new Date('2026-12-16T02:00:00Z');
+  const dir = tmp('life-s43-ledger-');
+  const w = makeWorld(dir, {}, () => T0);
+  w.host = makeHost();
+  await w.start(makeHost());
+  const rows = [
+    { id: '1', ts: T0.toISOString(), amount: 1400, kind: 'income', ownDelta: 1400 },
+    { id: '2', ts: T0.toISOString(), amount: 2700, kind: 'expense', account: 'mixed', ownDelta: -700, allowanceDelta: -2000 },
+  ];
+  writeFileSync(join(dir, 'life-ledger.jsonl'), rows.map((x) => JSON.stringify(x)).join('\n') + '\n', 'utf8');
+  const first = (await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 4000 }])).savings;
+  assert.equal(first.dailyNet, 100);
+  assert.equal(first.days, 10);
+  assert.equal(first.dateKey, '2026-12-26');
+  const filler = Array.from({ length: 199 }, (_, i) => ({
+    id: `a${i}`, ts: T0.toISOString(), amount: 1, account: 'allowance', kind: 'expense',
+  }));
+  writeFileSync(join(dir, 'life-ledger.jsonl'), rows.concat(filler).map((x) => JSON.stringify(x)).join('\n') + '\n', 'utf8');
+  const second = (await w.panelInvoke('schedule', 'snapshot')).savings;
+  assert.deepEqual(second, first, '199 条纯零花流水不得把七日预测挤成 null');
+  assert.equal(second.dailyNet, 100);
+  assert.equal(Number.isFinite(second.days), true);
 });

@@ -144,7 +144,7 @@ import {
   emptySchedule, scheduleDay, scheduleMorningSummary, dueScheduleReminders, scheduleReview, postponeDayEvents,
   importantDates, dueImportantDateReminders, applyScheduleIntent, savingsForecast, resolveZone, shiftDateKey,
   dateKeyForInstantInZone, EVENT_KIND_LABEL, routineSuspension, SCHEDULE_MAX_ROUTINES, SCHEDULE_MAX_EVENTS, SCHEDULE_KEEP_DAYS,
-  OVERRIDE_LABEL, CATEGORY_LABEL, SLOT_LABEL, WEEKDAY_LABEL, recordCompletedActivity,
+  OVERRIDE_LABEL, CATEGORY_LABEL, SLOT_LABEL, WEEKDAY_LABEL, recordCompletedActivity, stampActivityZone, isDateKey,
   type SuspensionInput, type PledgeSummaryInput, type ScheduleRoutine, type ScheduleEvent, type ScheduleEventKind, type ScheduleEventView,
 } from './schedule.ts';
 import {
@@ -3423,6 +3423,7 @@ export class LifeWorld implements World {
       },
       scene: `${employer}家的农牧场`,
     };
+    stampActivityZone(this.state);
     this.otherStallsCache = this.otherStallsCache
       .map((st) => (st.id === match.id ? { ...st, stock: st.stock - 1 } : st))
       .filter((st) => st.stock > 0);
@@ -8142,7 +8143,8 @@ export class LifeWorld implements World {
       ? {
           phase: effSpendPhase,
           strictHome: spendStrictHome,
-          toName: jSpend.toName,
+          cityTz: jSpend!.cityTz,
+          toName: jSpend!.toName,
           cityName: spendCityName,
           modeId: jSpend.modeId,
           seatId: jSpend.seatId,
@@ -10493,6 +10495,7 @@ export class LifeWorld implements World {
         const r = applyAct(this.state, kindId, now, {
           phase: effActPhase,
           strictHome: this.isStrictlyAtHome(j),
+          cityTz: j.cityTz,
           toName: j.toName,
           cityName: actCityName,
           dish: typeof args?.dish === 'string' ? args.dish : undefined,
@@ -17773,6 +17776,7 @@ export class LifeWorld implements World {
               purpose: 'animal_clinic',
             });
           }
+          this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           return {
@@ -21268,7 +21272,7 @@ export class LifeWorld implements World {
     const routineIdx = sched.routines.findIndex((r) => r.id === id);
     const evIdx = sched.events.findIndex((e) => e.kind !== 'day_override' && e.id === id);
     const dateKey = typeof raw?.dateKey === 'string' ? raw.dateKey.trim() : '';
-    const isDay = /^\d{4}-\d{2}-\d{2}$/.test(dateKey) && !Number.isNaN(Date.parse(`${dateKey}T00:00:00Z`));
+    const isDay = isDateKey(dateKey);
 
     if (method === 'snapshot' || method === 'list' || method === '') return snapshot('');
     if (method === 'saveRoutine') {
@@ -21337,7 +21341,7 @@ export class LifeWorld implements World {
       if (!['travel', 'goal', 'task'].includes(String(kind))) return bad('请选择日程类别。');
       if (!isDay) return bad('日期格式不对。');
       const remindTime = raw?.remindTime;
-      if (remindTime !== undefined && remindTime !== null && remindTime !== '' && !(typeof remindTime === 'string' && /^\d{2}:\d{2}$/.test(remindTime))) return bad('提醒时间需要是「时:分」，例如 09:30。');
+      if (remindTime !== undefined && remindTime !== null && remindTime !== '' && !(typeof remindTime === 'string' && /^\d{2}:\d{2}$/.test(remindTime) && Number(remindTime.slice(0, 2)) < 24 && Number(remindTime.slice(3)) < 60)) return bad('提醒时间需要是「时:分」，例如 09:30。');
       if (raw?.done !== undefined && typeof raw.done !== 'boolean') return bad('「完成」需要是开关。');
       const cityName = typeof raw?.cityName === 'string' ? raw.cityName.trim().slice(0, 40) : '';
       if (evIdx < 0 && sched.events.length >= SCHEDULE_MAX_EVENTS) return bad(`日程最多 ${SCHEDULE_MAX_EVENTS} 条。`);
@@ -21364,7 +21368,9 @@ export class LifeWorld implements World {
     if (method === 'postponeEvent') {
       if (evIdx < 0) return bad('找不到这条日程。');
       const e = sched.events[evIdx]!;
-      const to = isDay && raw?.dateKey !== undefined ? dateKey : shiftDateKey(e.dateKey, 1);
+      const explicit = raw?.dateKey !== undefined && raw?.dateKey !== null && raw?.dateKey !== '';
+      if (explicit && !isDay) return bad('日期格式不对。');
+      const to = explicit ? dateKey : shiftDateKey(e.dateKey, 1);
       e.postponedFromDateKey = e.dateKey;
       e.dateKey = to;
       e.doneAtMs = null;
@@ -21385,6 +21391,11 @@ export class LifeWorld implements World {
     return bad('未知的面板操作。');
   }
 
+  /** 单 43：面板/工具直接生效的庄园照料成功时记完工台账（按实际操作时刻与时区归日）。 */
+  private recordEstateCompletion(now: Date): void {
+    recordCompletedActivity(this.state, 'estate', 'farm_chore', now, resolveZone(this.state, this.journey));
+  }
+
   /** 单 43：日程面板只读快照（今日 / 周模板 / 日历 / 重要日期 / 门槛与攒钱预测 / 睡前复盘）。 */
   schedulePanelSnapshot(now: Date, j: JourneyView, message = ''): Record<string, unknown> {
     if (!this.state.schedule) this.state.schedule = emptySchedule();
@@ -21396,7 +21407,7 @@ export class LifeWorld implements World {
     const pledge = j.pledgeSummary ?? this.journeyPledgeSummary();
     const dates = importantDates(this.state, pledge, compCycleFor(now.getTime()), zone);
     const forecast = sched.minOwnCashForTravel > 0
-      ? savingsForecast(summarizeLedger(readLedgerV2(this.opts.dataDir), { range: '7d', account: 'own', nowMs: now.getTime() }), ownCash, sched.minOwnCashForTravel, day.dateKey)
+      ? savingsForecast(summarizeLedger(readLedgerV2(this.opts.dataDir, 0), { range: '7d', account: 'own', nowMs: now.getTime() }), ownCash, sched.minOwnCashForTravel, day.dateKey)
       : null;
     const first = shiftDateKey(day.dateKey, -3);
     const last = shiftDateKey(day.dateKey, 40);
@@ -21425,12 +21436,20 @@ export class LifeWorld implements World {
       overrides,
       importantDates: dates,
       pledge: pledge ? { ...pledge, dateLabel: pledge.targetDateKey ?? '日期待定' } : null,
-      /** 今日出游事件的核对：巡游世界是否正处旅途、目的地是否匹配。 */
-      travelToday: day.events.filter((e) => e.kind === 'travel').map((e) => ({
-        id: e.id, title: e.title, cityName: e.cityName ?? null, done: e.done,
-        traveling: j.installed && (j.phase === 'staying' || j.phase === 'traveling'),
-        cityMatch: !e.cityName || !j.installed ? null : e.cityName === j.cityName,
-      })),
+      /** 今日出游事件的核对：按阶段取她此刻对应的城——在途看 leg.toName（目的地），停留看当前城。 */
+      travelToday: (() => {
+        const currentCity = !j.installed ? ''
+          : j.phase === 'traveling' ? j.toName.trim() : j.cityName.trim();
+        return day.events.filter((e) => e.kind === 'travel').map((e) => {
+          const eventCity = (e.cityName ?? '').trim();
+          return {
+            id: e.id, title: e.title, cityName: e.cityName ?? null, done: e.done,
+            currentCity: currentCity || null,
+            traveling: j.installed && (j.phase === 'staying' || j.phase === 'traveling'),
+            cityMatch: !eventCity || !j.installed ? null : normalizeCityName(eventCity) === normalizeCityName(currentCity),
+          };
+        });
+      })(),
       review: scheduleReview(day, !isAsleep(this.state, now)),
       labels: { override: OVERRIDE_LABEL, weekday: WEEKDAY_LABEL },
     };
@@ -22803,6 +22822,7 @@ export class LifeWorld implements World {
             payee: '种子摊',
             note: `面板买种子：${r.plot?.name ?? seedQ}`,
           });
+          this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           await this.push('life.farm', `他刚刚在面板上帮你播下了「${r.plot?.name}」（种子 ¥${r.paid}）。`, 'debounce');
@@ -22811,6 +22831,7 @@ export class LifeWorld implements World {
         if (method === 'water') {
           const r = applyWater(this.state, String(raw?.plotId ?? '').trim(), now, { byUser: true });
           if (!r.ok) return { ok: false, reason: r.reason || '浇水没成功。', ...marketPayload() };
+          this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           return { ok: true, message: r.watered > 1 ? `已帮忙浇完 ${r.watered} 块地 ✓` : '已帮忙浇水 ✓', ...marketPayload() };
@@ -22840,6 +22861,7 @@ export class LifeWorld implements World {
               purpose: 'fertilizer',
             });
           }
+          this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           return { ok: true, message: `已给「${r.plot?.name}」施用「${r.fert?.name}」✓`, ...marketPayload() };
@@ -22849,6 +22871,7 @@ export class LifeWorld implements World {
           const r = applyHarvest(this.state, String(raw?.plotId ?? '').trim(), now, { byUser: true, yieldBonus });
           if (!r.ok) return { ok: false, reason: r.reason || '还没熟呢。', ...marketPayload() };
           this.syncFarmReminderNags(now);
+          this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           if (r.totalQty === 0) {
@@ -22922,6 +22945,7 @@ export class LifeWorld implements World {
           const animalQ = String(raw?.animal ?? '').trim();
           const r = applyBuyAnimal(this.state, animalQ, now, { byUser: true });
           if (!r.ok) return { ok: false, reason: r.reason || '放养没成功。', ...marketPayload() };
+          this.recordEstateCompletion(now);
           appendLedger(this.opts.dataDir, {
             id: `ranch-buy-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
             ts: now.toISOString(),
@@ -22939,6 +22963,7 @@ export class LifeWorld implements World {
         if (method === 'ranchFeed') {
           const r = applyFeedAnimal(this.state, String(raw?.penId ?? '').trim(), now, { byUser: true });
           if (!r.ok) return { ok: false, reason: r.reason || '喂食没成功。', ...marketPayload() };
+          this.recordEstateCompletion(now);
           appendLedger(this.opts.dataDir, {
             id: `ranch-feed-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
             ts: now.toISOString(),
@@ -22961,6 +22986,7 @@ export class LifeWorld implements World {
             { byUser: true },
           );
           if (!r.ok) return { ok: false, reason: r.reason || '特种补料喂食没成功。', ...marketPayload() };
+          this.recordEstateCompletion(now);
           if (r.paid > 0) {
             appendLedgerV2(this.opts.dataDir, {
               id: `ranch-spfeed-panel-${now.getTime().toString(36)}`,
@@ -22986,6 +23012,7 @@ export class LifeWorld implements World {
           const r = applyCollectRanch(this.state, String(raw?.penId ?? '').trim(), now, { byUser: true, yieldBonus });
           if (!r.ok) return { ok: false, reason: r.reason || '暂无可收蛋奶。', ...marketPayload() };
           this.syncFarmReminderNags(now);
+          this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           const gotTxt = r.collected.map((c) => `${c.name}×${c.qty}`).join('、');
@@ -23001,6 +23028,7 @@ export class LifeWorld implements World {
           });
           if (!r.ok) return { ok: false, reason: r.reason || '暂不可起塘/出栏。', ...marketPayload() };
           this.syncFarmReminderNags(now);
+          this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.broadcastLife(now);
           const gotTxt = r.harvested.map((h) => `${h.name}×${h.qty}`).join('、');
