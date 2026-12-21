@@ -362,7 +362,15 @@
           },
           "stall_id": {
             "type": "string",
-            "description": "delist/reprice/shop 摊位/商品 id。"
+            "description": "ad_post/delist/reprice/shop 摊位或小店货品 id/名。"
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "listing",
+              "shop_item"
+            ],
+            "description": "ad_post目标(摊位/小店)"
           },
           "booth_tier": {
             "type": "string",
@@ -370,7 +378,7 @@
               "prime",
               "flagship"
             ],
-            "description": "booth 档位：prime(¥120/7天)/flagship(¥260/7天)。"
+            "description": "booth档位：prime/flagship。"
           },
           "item": {
             "type": "string",
@@ -399,7 +407,7 @@
           },
           "shop": {
             "type": "object",
-            "description": "小店参数：op(open/status/mine/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig)及商品/价格/场次字段；reprice传item_id+unit_price。",
+            "description": "小店参数：op及商品/价格/场次字段；reprice传item_id+unit_price。",
             "additionalProperties": true
           },
           "use_pantry": {
@@ -471,7 +479,7 @@
               "headline_local",
               "headline_global"
             ],
-            "description": "ad_post档位：chalkboard/headline_local/headline_global。"
+            "description": "ad_post档位。"
           },
           "slogan": {
             "type": "string",

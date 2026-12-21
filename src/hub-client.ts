@@ -2538,14 +2538,18 @@ export async function hubListFishShops(
   token: string,
   opts?: { townId?: string; mine?: boolean },
   timeoutMs = 4500,
-): Promise<{ ok: boolean; shops: HubFishShop[]; reason?: string }> {
+): Promise<{ ok: boolean; shops: HubFishShop[]; reason?: string; incomplete?: boolean }> {
   const qs = new URLSearchParams();
   if (opts?.townId) qs.set('townId', opts.townId);
   if (opts?.mine) qs.set('mine', '1');
   const qStr = qs.toString() ? `?${qs.toString()}` : '';
   const res = await hubRequest<{ shops: HubFishShop[] }>(hubUrl, `/v1/shops${qStr}`, { token, timeoutMs });
   if (!res.ok || !res.data) return { ok: false, shops: [], reason: res.errorMessage };
-  return { ok: true, shops: Array.isArray(res.data.shops) ? res.data.shops : [] };
+  /* 畸形 shops 绝不能静默吞成空数组——那会把「查询残缺」伪装成「没有货品」，误导招贴拒扣判断。 */
+  if (!Array.isArray(res.data.shops)) {
+    return { ok: false, incomplete: true, shops: [], reason: 'INVALID_SHOPS_PAYLOAD' };
+  }
+  return { ok: true, shops: res.data.shops };
 }
 
 export async function hubVisitFishShop(

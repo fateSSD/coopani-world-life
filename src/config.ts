@@ -396,6 +396,13 @@ export function lifeConfigGroups(): ConfigGroup[] {
           default: 3,
           'x-suffix': '张/天',
         },
+        'worlds.life.dlcCompanionEnabled': {
+          type: 'boolean',
+          title: '启用伴居与爱好系统（二期扩展）',
+          description: '打开后解锁 6 大爱好、才艺赛事、伴居小宠与旅行归来系统，并主动推送一次爱好引导；关闭后相关工具/面板插槽完全隐藏，已写下的爱好与作品数据原样保留。显式保存为关闭时不会被默认值覆盖。',
+          default: true,
+          'x-hot': true,
+        },
       },
     },
   }];

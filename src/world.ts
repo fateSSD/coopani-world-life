@@ -381,6 +381,10 @@ interface DeliveryAttempt {
   date?: string;
   renderedAt?: number;
   legacy?: boolean;
+  /** 爱好引导代次：同一引导周期的重试共用，迟到确认只落盘一次。 */
+  epoch?: string;
+  /** 15 分钟未 render 的排队项：放行下一轮重试，但保留回执识别能力。 */
+  pendingExpired?: boolean;
 }
 
 /**
@@ -1216,6 +1220,8 @@ export class LifeWorld implements World {
   /** 单 39：爱好/配额/赛事临界区串行链（并发 outing/shop 仅 1 笔成功、配额预占不双扣）。 */
   private hobbyOpChain: Promise<unknown> = Promise.resolve();
   private lastHobbyVenuePreviewKey = '';
+  /** 爱好引导代次：同一次引导周期的重试共用一个 epoch，迟到确认只幂等落盘一次。 */
+  private hobbyIntroEpoch = randomUUID();
 
   private runHobbySerialized<T>(fn: () => Promise<T>): Promise<T> {
     const prev = this.hobbyOpChain;
@@ -1855,8 +1861,11 @@ export class LifeWorld implements World {
   private marketPending(key: string): boolean {
     for (const a of this.deliveryAttempts.values()) {
       if (a.kind !== 'market' || a.marketKey !== key) continue;
-      if ((key === 'window' || key === 'guide') && !a.renderedAt && Date.now() - a.acceptedAt > 15 * 60_000) this.forgetAttempt(a);
-      else return true;
+      if ((key === 'window' || key === 'guide' || key === 'hobby:intro') && !a.renderedAt && Date.now() - a.acceptedAt > 15 * 60_000) {
+        /* 爱好引导：超时只放行重试，不清空 attempt #1 的识别能力，迟到 delivered 仍可幂等落盘。 */
+        if (key === 'hobby:intro') a.pendingExpired = true;
+        else this.forgetAttempt(a);
+      } else return true;
     }
     return false;
   }
@@ -3887,6 +3896,7 @@ export class LifeWorld implements World {
     if (this.cfg.dlcCompanionEnabled) {
       await this.settleHobbyCompetitionsAt(this.now(), this.stateGeneration);
       this.maybePushHobbyWeekPreview(this.now());
+      await this.maybePushHobbyIntro(this.now(), this.stateGeneration);
     }
     this.broadcastLife(new Date());
     /* 查最新版：不 await，面板不该等网络。 */
@@ -4024,8 +4034,19 @@ export class LifeWorld implements World {
 
     let dirty = false;
     if (attempt.kind === 'market') {
-      attempt.delivered?.();
-      dirty = true;
+      if (attempt.marketKey === 'hobby:intro') {
+        /* 代次去重：首次确认写键，随后清掉同代次全部在途 attempt；迟到回执静默去重、不双写也不吞确认。 */
+        if (!this.state.nagged['hobby:intro']) {
+          this.state.nagged['hobby:intro'] = '1';
+          dirty = true;
+        }
+        for (const other of [...this.deliveryAttempts.values()]) {
+          if (other.kind === 'market' && other.marketKey === 'hobby:intro' && other.epoch === attempt.epoch) this.forgetAttempt(other);
+        }
+      } else {
+        attempt.delivered?.();
+        dirty = true;
+      }
     } else if (attempt.kind === 'leisure') {
       attempt.delivered?.();
       dirty = true;
@@ -5602,6 +5623,7 @@ export class LifeWorld implements World {
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
       if (petSyncChanged) this.stateSaveDirty = true;
       this.maybePushHobbyWeekPreview(now);
+      await this.maybePushHobbyIntro(now, generation);
       await this.settleHobbyCompetitionsAt(now, generation);
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
     } else {
@@ -5892,11 +5914,40 @@ export class LifeWorld implements World {
       && sp.items.some((it) => it.stock > 0 && Number(it.unitPrice) > 0));
   }
 
+  /** 旧宿主降级：每周一次轻量 pushEvent，拒收不占持久键，跨重启不重刷。 */
+  private async pushHobbyWeekPreviewLegacy(now: Date): Promise<void> {
+    const host = this.host;
+    if (!host || typeof host.pushEvent !== 'function') return;
+    const weekKey = hobbyWeekKey(now.getTime());
+    const key = `hobby:week:${weekKey}`;
+    if (this.state.nagged[key]) return;
+    try {
+      const schedule = weeklyVenueSchedule(weekKey, this.town.name, this.liveHobbyVenueShops(now));
+      const envelope: unknown = await host.pushEvent({
+        type: 'life.hobby_venues',
+        source: this.id,
+        senderKey: `hobby-venues:${weekKey}:${this.town.name}`,
+        ts: new Date().toISOString(),
+        text: formatWeeklyVenuePreview(schedule),
+        tags: ['snapshot'],
+      }, { trigger: 'piggyback' });
+      const env: any = envelope;
+      const rejected = env === false || (env && typeof env === 'object'
+        && (env.ok === false || env.accepted === false || env.status === 'rejected'));
+      if (!rejected) {
+        this.state.nagged[key] = '1';
+        this.saveDeliveredState();
+      }
+    } catch { /* 预告推送失败不占键，下轮再试 */ }
+  }
+
   /** `pushDeferred` 每周预告：渲染时直接读取同一张 weeklyVenueSchedule 表。 */
   private pushHobbyWeekPreviewDeferred(now: Date): void {
     if (!this.cfg.dlcCompanionEnabled) return;
     const host = this.host;
-    if (!host || typeof host.pushDeferred !== 'function') return;
+    if (!host) return;
+    const modernDelivery = typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0;
+    if (!modernDelivery) { void this.pushHobbyWeekPreviewLegacy(now); return; }
     const weekKey = hobbyWeekKey(now.getTime());
     const townName = this.town.name;
     try {
@@ -5922,8 +5973,10 @@ export class LifeWorld implements World {
   }
 
   private async maybePushHobbyIntro(now: Date, generation = this.stateGeneration): Promise<void> {
-    if (!this.cfg.dlcCompanionEnabled || this.stateCleared || this.cfg.notify === 'off') return;
+    /* notify=off 只压低值提醒，不拦截二期引导；旅途中不推也不烧键，归家后再触达。 */
+    if (!this.cfg.dlcCompanionEnabled || this.stateCleared) return;
     if (this.state.nagged['hobby:intro'] || this.marketPending('hobby:intro')) return;
+    if (!this.isStrictlyAtHome(this.journey)) return;
     const tried = () =>
       peekHobbyRecords(this.state).some(
         (h) => h.lastActiveAtMs > 0 || h.value > HOBBY_FLOOR || h.drops.length > 0,
@@ -5931,15 +5984,16 @@ export class LifeWorld implements World {
     if (tried() || isAsleep(this.state, now) || isBusy(this.state, now)) return;
     const attempt = this.newAttempt('market', {
       marketKey: 'hobby:intro',
-      delivered: () => { this.state.nagged['hobby:intro'] = '1'; },
+      epoch: this.hobbyIntroEpoch,
     });
     await this.push('life.hobby_venues', '', 'debounce', {
       senderKey: 'hobby:intro',
       attempt,
       deferredRender: () => {
         const at = this.now();
-        if (!this.cfg.dlcCompanionEnabled || this.cfg.notify === 'off' || generation !== this.stateGeneration || this.stateCleared
-          || this.state.nagged['hobby:intro'] || tried() || isAsleep(this.state, at) || isBusy(this.state, at)) return null;
+        if (!this.cfg.dlcCompanionEnabled || generation !== this.stateGeneration || this.stateCleared
+          || this.state.nagged['hobby:intro'] || tried() || isAsleep(this.state, at) || isBusy(this.state, at)
+          || !this.isStrictlyAtHome(this.journey)) return null;
         const names = HOBBY_IDS.map((id) => `${HOBBY_LABEL[id]}(${id})`).join('、');
         const slots = weeklyVenueSchedule(hobbyWeekKey(at.getTime()), this.town.name, this.liveHobbyVenueShops(at)).slots
           .map((s) => `${s.venueName}(${s.shopId ? `${s.ticketPrice}鲸` : `¥${s.ticketPrice}`})`).join('、');
@@ -9495,6 +9549,14 @@ export class LifeWorld implements World {
         ...(opts?.tags?.length ? { tags: opts.tags } : {}),
         ...(meta ? { meta } : {}),
       }, { trigger });
+      /* 旧宿主显式拒绝（false / {ok:false} / {accepted:false} / {status:'rejected'}）一律按投递被拒处理：forgetAttempt，绝不写键。 */
+      const env: any = envelope;
+      const rejected = env === false || (env && typeof env === 'object'
+        && (env.ok === false || env.accepted === false || env.status === 'rejected'));
+      if (rejected) {
+        if (attempt) this.forgetAttempt(attempt);
+        return false;
+      }
       if (attempt) {
         if (attempt.generation !== this.stateGeneration || this.deliveryAttempts.get(attempt.id)?.id !== attempt.id) {
           this.forgetAttempt(attempt);
@@ -9506,8 +9568,10 @@ export class LifeWorld implements World {
         }
         attempt.cursor = envelope?.cursor;
         if (!modernDelivery) {
-          /* 旧宿主没有 settled：按技能契约明确假定 delivered，避免 outbox/额度闩锁永久阻塞。 */
-          this.log?.warn(`模拟鱼生：旧宿主无 deferred/settled，${type} 在 pushEvent 成功后按假定 delivered 降级提交`);
+          /* 旧宿主无 settled：仅在确认非拒收成功后按假定 delivered 降级提交。一次性市场引导不产生额度闩锁，无需刷该告警。 */
+          if (attempt?.kind !== 'market') {
+            this.log?.warn(`模拟鱼生：旧宿主无 deferred/settled，${type} 在 pushEvent 成功后按假定 delivered 降级提交`);
+          }
           this.settleDeliveryAttempt(attempt, 'delivered');
         }
         /* 现代宿主 resolve 仅表示 accepted，仍须等待匹配的真实 delivered。 */
@@ -14199,9 +14263,17 @@ export class LifeWorld implements World {
     const targetRaw = String(args?.stall_id ?? args?.targetId ?? args?.target_id ?? args?.itemId ?? args?.item ?? '').trim();
     if (!targetRaw) return { text: '请传 stall_id（摊位/货品 id 或商品名）告诉我要给哪一摊投招贴。' };
     const targetKindArg = String(args?.targetKind ?? args?.target_kind ?? '').trim();
-    const targetKind: AdTargetKind = targetKindArg === 'shop_item' || targetKindArg === 'shop'
-      ? 'shop_item'
-      : (targetKindArg === 'listing' ? 'listing' : (/^(shpi_|shi_|shp_)/.test(targetRaw) ? 'shop_item' : 'listing'));
+    /* 显式 target_kind 只认 listing / shop_item；任何别的值一律拒单零扣款。 */
+    if (targetKindArg && targetKindArg !== 'listing' && targetKindArg !== 'shop_item') {
+      return { text: `target_kind 只支持 "listing"（自己的在售摊位）或 "shop_item"（自家小店在售货品），收到「${targetKindArg}」已拒绝，未扣款未投广。` };
+    }
+    const idLike = /^(lst_|shi_|shpi_|shp_)/.test(targetRaw);
+    /* 显式 target_kind 优先；否则按 id 前缀；都没有则两分支都查，靠唯一性仲裁。 */
+    const searchKind: AdTargetKind | 'both' = targetKindArg === 'listing'
+      ? 'listing'
+      : targetKindArg === 'shop_item'
+        ? 'shop_item'
+        : (/^lst_/.test(targetRaw) ? 'listing' : (idLike ? 'shop_item' : 'both'));
 
     const hubUrl = this.activeHubUrl();
     const auth = await this.ensureHubReady(generation);
@@ -14222,62 +14294,92 @@ export class LifeWorld implements World {
     let stock = 0;
     let townId = this.targetHubTownId();
     let targetId = targetRaw;
+    let targetKind: AdTargetKind = 'listing';
     let resolved = false;
-    if (targetKind === 'listing') {
-      const mine = await hubListMyStalls(hubUrl, auth.token, this.targetHubTownId());
+    /*
+     * 残缺整次拒扣：必需分支必须 ok === true && complete !== false && !incomplete。
+     * 任一分支失败、畸形或截断立即中止，绝不降级猜另一分支。
+     */
+    const branchOk = (r: { ok: boolean; complete?: boolean; incomplete?: boolean }): boolean =>
+      r.ok === true && r.complete !== false && r.incomplete !== true;
+    const needListing = searchKind === 'listing' || searchKind === 'both';
+    const needShop = searchKind === 'shop_item' || searchKind === 'both';
+    const listingRes = needListing ? await hubListMyStalls(hubUrl, auth.token, this.targetHubTownId()) : null;
+    if (needListing) {
       if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
-      if (!mine.ok) {
-        return { text: `没能从总服读到你的在售摊位权威数据（${mine.reason || '网络/接口异常'}），未扣款未投广。` };
-      }
-      this.applyMyStallsCache(mine.stalls, mine.complete);
-      const hit = mine.stalls.find((s) => s.id === targetRaw || (!/^lst_/.test(targetRaw) && s.item === targetRaw));
-      if (hit) {
-        targetId = hit.id;
-        unitPrice = Number(hit.price) || 0;
-        stock = Number(hit.stock) || 0;
-        if (hit.townId) townId = hit.townId;
-        resolved = unitPrice > 0 && stock > 0;
-      }
-    } else {
-      const listRes = await hubListFishShops(hubUrl, auth.token, { townId: this.targetHubTownId() });
-      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
-      if (listRes.ok) {
-        this.townShopsCache = listRes.shops;
-        this.lastShopsFetchMs = Date.now();
-      }
-      const findShopItem = (shops: HubFishShop[]): { shop: HubFishShop; item: HubFishShop['items'][number] } | null => {
-        for (const shop of shops) {
-          const byId = (shop.items ?? []).find((x) => x.id === targetRaw);
-          if (byId) return { shop, item: byId };
-        }
-        for (const shop of shops) {
-          const byName = (shop.items ?? []).find((x) => x.itemName === targetRaw);
-          if (byName) return { shop, item: byName };
-        }
-        return null;
-      };
-      let found = listRes.ok ? findShopItem(listRes.shops) : null;
-      if (!found && listRes.ok) {
-        const mineShops = await hubListFishShops(hubUrl, auth.token, { mine: true });
-        if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
-        if (mineShops.ok) found = findShopItem(mineShops.shops);
-      }
-      if (!listRes.ok) {
-        return { text: `没能从总服读到小店货品权威数据（${listRes.reason || '网络/接口异常'}），未扣款未投广。` };
-      }
-      if (found) {
-        targetId = found.item.id;
-        unitPrice = Number(found.item.unitPrice) || 0;
-        stock = Number(found.item.stock) || 0;
-        if (found.shop.townId) townId = found.shop.townId;
-        resolved = unitPrice > 0 && stock > 0;
+      if (!listingRes || !branchOk(listingRes)) {
+        return { text: `没能从总服读到你的在售摊位完整权威数据（${listingRes?.reason || '查询残缺/网络异常'}），已整次中止，未扣款未投广。` };
       }
     }
-    if (!resolved || unitPrice <= 0 || stock <= 0) {
-      if (targetKind === 'shop_item') {
-        return { text: `没在总服权威数据里找到你在售的小店货品「${targetRaw}」（或报价/库存未知）；只能给自己的在售货品投招贴，未扣款未投广。` };
+    const shopRes = needShop ? await hubListFishShops(hubUrl, auth.token, { mine: true }) : null;
+    if (needShop) {
+      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return { text: '生活档案刚刚被清理，这次投广未开始。' };
+      if (!shopRes || !branchOk(shopRes)) {
+        return { text: `没能从总服读到自家小店的完整权威数据（${shopRes?.reason || '查询残缺/网络异常'}），已整次中止，未扣款未投广。` };
       }
-      return { text: `没在总服权威数据里找到你的在售摊位「${targetRaw}」（或报价/库存未知）。只能给自己的在售摊位投招贴，未扣款未投广。` };
+    }
+
+    const matches = (id: string, name: string): boolean =>
+      idLike ? id === targetRaw : (id === targetRaw || name === targetRaw);
+    const idLabel = (id: string, prefix: 'lst_' | 'shi_'): string =>
+      id.startsWith(prefix) ? id : `${prefix}${id}`;
+
+    type Hit = { id: string; name: string; price: number; stock: number; townId?: string };
+    const listingHits: Hit[] = [];
+    if (listingRes) {
+      this.applyMyStallsCache(listingRes.stalls, listingRes.complete);
+      for (const s of listingRes.stalls) {
+        /* 归属强校验：只认本人摊位（归一字段 stock，非 stockLeft）。 */
+        if (!(s.isMine === true || s.sellerPetId === auth.petId)) continue;
+        if (!matches(s.id, s.item)) continue;
+        const price = Number(s.price) || 0;
+        const st = Number(s.stock) || 0;
+        if (price > 0 && st > 0) listingHits.push({ id: s.id, name: s.item, price, stock: st, townId: s.townId });
+      }
+    }
+    const shopHits: Hit[] = [];
+    let shopNotOpen = false;
+    let shopSoldOut = false;
+    if (shopRes) {
+      for (const shop of shopRes.shops) {
+        /* 只认自家小店，其他人的店绝不参与招贴命中。 */
+        if (shop.ownerPetId !== auth.petId) continue;
+        for (const item of shop.items ?? []) {
+          if (!matches(item.id, item.itemName)) continue;
+          if (shop.status !== 'open') { shopNotOpen = true; continue; }
+          const price = Number(item.unitPrice) || 0;
+          const st = Number(item.stock) || 0;
+          if (price <= 0 || st <= 0) { shopSoldOut = true; continue; }
+          shopHits.push({ id: item.id, name: item.itemName, price, stock: st, townId: shop.townId });
+        }
+      }
+    }
+
+    const totalHits = listingHits.length + shopHits.length;
+    if (totalHits >= 2) {
+      const ids = [...listingHits.map((h) => idLabel(h.id, 'lst_')), ...shopHits.map((h) => idLabel(h.id, 'shi_'))];
+      return { text: `「${targetRaw}」在你的在售摊位与自家小店货架共命中 ${totalHits} 条在售同名货品（${ids.join('、')}），绝不盲选首条扣费。请改传精确 stall_id 或 target_kind:"listing"/"shop_item" 收窄到唯一一条，未扣款未投广。` };
+    }
+    if (totalHits === 1) {
+      const h = listingHits.length === 1 ? listingHits[0] : shopHits[0];
+      targetKind = listingHits.length === 1 ? 'listing' : 'shop_item';
+      targetId = h.id;
+      unitPrice = h.price;
+      stock = h.stock;
+      if (h.townId) townId = h.townId;
+      resolved = true;
+    }
+    if (!resolved) {
+      const usage = '可用精确 id 或类型收窄：摊位传 lst_… 或 target_kind:"listing"；自家小店货品传 shi_… 或 target_kind:"shop_item"。';
+      if (shopNotOpen) return { text: `自家小店「${targetRaw}」当前未营业（status ≠ open），不能投招贴，未扣款未投广。` };
+      if (shopSoldOut) return { text: `自家小店货品「${targetRaw}」已售罄（库存 0 或报价未知），不能投招贴，未扣款未投广。` };
+      if (searchKind === 'listing') {
+        return { text: `未在你的在售摊位查到「${targetRaw}」（可能已下架、已售罄或名称不符）。${usage}未扣款未投广。` };
+      }
+      if (searchKind === 'shop_item') {
+        return { text: `未在自家小店在售货架查到「${targetRaw}」（可能已下架、已售罄、名称不符或小店未营业）。${usage}未扣款未投广。` };
+      }
+      return { text: `未在你的在售摊位或自家小店在售货架查到「${targetRaw}」（可能已下架、已售罄或名称不符）。${usage}未扣款未投广。` };
     }
     // 调用方若同时传 price/unitPrice/stock，只允许与 Hub 权威值一致；不一致直接拒绝，绝不用来自报覆盖权威值。
     for (const key of ['unitPrice', 'price'] as const) {
@@ -15430,15 +15532,16 @@ export class LifeWorld implements World {
             enum: ['post', 'list', 'delist', 'booth', 'shop', 'deals', 'ad_post', 'consign', 'reprice'],
             description: '操作类型',
           },
-          tier: { type: 'string', enum: ['chalkboard', 'headline_local', 'headline_global'], description: 'ad_post档位：chalkboard/headline_local/headline_global。' },
+          tier: { type: 'string', enum: ['chalkboard', 'headline_local', 'headline_global'], description: 'ad_post档位。' },
           slogan: { type: 'string', description: '招贴词1~30字。' },
           consign: { type: 'boolean', description: '单机post=true进寄售摊。' },
           ack: { type: 'boolean', description: 'deals 是否顺手标已读(默认true)。' },
-          stall_id: { type: 'string', description: 'delist/reprice/shop 摊位/商品 id。' },
+          stall_id: { type: 'string', description: 'ad_post/delist/reprice/shop 摊位或小店货品 id/名。' },
+          target_kind: { type: 'string', enum: ['listing', 'shop_item'], description: 'ad_post目标(摊位/小店)' },
           booth_tier: {
             type: 'string',
             enum: ['prime', 'flagship'],
-            description: 'booth 档位：prime(¥120/7天)/flagship(¥260/7天)。',
+            description: 'booth档位：prime/flagship。',
           },
           item: { type: 'string', description: '商品名（不填查摊位与备料）。' },
           price: { type: 'number', description: '单价(1-999)：鲸市按鲸，元世界按元。' },
@@ -15450,7 +15553,7 @@ export class LifeWorld implements World {
           },
           shop: {
             type: 'object',
-            description: '小店参数：op(open/status/mine/item/remove_item/reprice/list/npc/create_gig/list_gigs/accept_gig/cancel_gig)及商品/价格/场次字段；reprice传item_id+unit_price。',
+            description: '小店参数：op及商品/价格/场次字段；reprice传item_id+unit_price。',
             additionalProperties: true,
           },
           use_pantry: { type: 'boolean', description: '是否优先耗储物篮鲜蔬（默认 true）。' },
@@ -23206,7 +23309,17 @@ export class LifeWorld implements World {
       cityArchetype: j.cityArchetype,
       transportMode: j.transportMode,
       modeId: j.modeId,
-    }, { extraFurniture: workshop.furniture, strictHome: strictHomePanel });
+    }, {
+      extraFurniture: workshop.furniture,
+      strictHome: strictHomePanel,
+      hotelTier: j.hotelTier,
+      /* 与 advance() 同源的真实睡眠仲裁视图：P1_travel 不再用 phase 近似。 */
+      journeySleep: {
+        phase: this.effectiveJourneyPhase(j),
+        travelSleepSlice: j.travelSleepSlice ?? null,
+        roomTypeId: j.lodgingRoomTypeId || null,
+      },
+    });
     const ledgerRecords = readLedgerV2(this.opts.dataDir, 200);
     const ledgerView = buildLedgerView(
       this.state,
@@ -23450,6 +23563,11 @@ export class LifeWorld implements World {
           (Object.keys(VITAL_LABEL) as VitalKey[])
             .map((k) => [k, { value: Math.round(s.vitals[k]), label: VITAL_LABEL[k] }]),
         ),
+        /* 未取整的同刻真值 + 结算时点：面板外推从它起算，避免与 vitals 取整值错位。 */
+        vitalsExact: Object.fromEntries(
+          (Object.keys(VITAL_LABEL) as VitalKey[]).map((k) => [k, s.vitals[k]]),
+        ),
+        snapshotAtMs: now.getTime(),
         low: s.low,
         conditions: this.inJourneyTrip(j)
           ? s.conditions.map((c) => ({ ...c, text: formatSickTextForScene(c.text, true) }))

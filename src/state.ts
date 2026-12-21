@@ -4423,6 +4423,105 @@ function advanceFarmChore(state: LifeState, chore: FarmChore, hi: number, receip
  * **跨时段必须分段** —— 一次推进跨了八小时睡眠加三天醒着，
  * 整段套一种规则会把后面那三天也算成在睡觉。
  */
+/** 五维每秒净速（正为增、负为减）。面板外推与 advance() 共用同一套倍率，杜绝两套算法漂移。 */
+export type VitalRatesPerSec = Partial<Record<VitalKey, number>>;
+
+/**
+ * 活动/上班期间五维每秒净速。与 advance() 活动段逐字共用倍率：
+ * condGainMult（宿醉/熬夜不叠乘）、心情 actGainMult、街道 gain/decay、居家 relief、
+ * 爱好火花 bonus（仅 fun 且特定动作）。`opts` 可注入 advance 已算好的同刻中间量，保证同源。
+ */
+export function effectiveActivityVitalRatesPerSec(
+  state: LifeState,
+  actTask: ActiveTask,
+  now: Date,
+  opts: {
+    activeMood?: ReturnType<typeof moodSummary>;
+    streetMods?: Parameters<typeof streetGainFactor>[0];
+    homeBonuses?: { hobbySparkBonus?: number } | null;
+  } = {},
+): VitalRatesPerSec {
+  const atMs = now.getTime();
+  const hasStomach = state.conditions.some((c) => c.id === 'stomach');
+  const hasHangover = state.conditions.some((c) => c.id === 'hangover');
+  const hasSleepDeprived = state.conditions.some((c) => c.id === 'sleep_deprived' && Date.parse(c.until) > atMs);
+  const condGainMult = Math.min(hasHangover ? 0.75 : 1, hasSleepDeprived ? 0.85 : 1);
+  const activeMood = opts.activeMood ?? moodSummary(state, now);
+  const reliefOf = (key: VitalKey): number => key === 'energy' ? 1 : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
+  const HOBBY_SPARK_ACTS = new Set(['paint', 'craft_shop', 'miniature', 'play', 'live_show', 'picnic', 'karaoke', 'walk', 'study']);
+  const out: VitalRatesPerSec = {};
+  for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
+    let perMin = actTask.perMin?.[key] ?? 0;
+    if (perMin > 0) {
+      if (key === 'food' && actTask.kind === 'act' && hasStomach) perMin *= 0.5;
+      perMin *= condGainMult;
+      perMin *= streetGainFactor(opts.streetMods, key) * (activeMood.actGainMult[key] ?? 1);
+      if (actTask.kind === 'act' && key === 'fun' && HOBBY_SPARK_ACTS.has(actTask.id)) {
+        perMin *= 1 + Math.min(0.45, (activeMood.hobbySparkBonus ?? 0) + (opts.homeBonuses?.hobbySparkBonus ?? 0));
+      }
+    } else if (perMin < 0) {
+      perMin *= reliefOf(key) * streetDecayFactor(opts.streetMods, key);
+    }
+    out[key] = perMin / 60;
+  }
+  return out;
+}
+
+/** 睡眠段五维每秒净速，与 advance() 睡眠段共用倍率；含居家卧室夜间加成与 P1_travel 归零规则。 */
+export function effectiveSleepVitalRatesPerSec(
+  state: LifeState,
+  now: Date,
+  opts: {
+    ext?: AdvanceExt;
+    streetMods?: Parameters<typeof streetGainFactor>[0];
+    homeBonuses?: ReturnType<typeof computeEffectivePassives>;
+    p1TravelSleep?: boolean;
+    atHomeTown?: boolean;
+  } = {},
+): Record<VitalKey, number> {
+  const ext = opts.ext;
+  const atHomeTown = opts.atHomeTown ?? (ext?.strictHome ?? (ext?.phase !== 'staying' && ext?.phase !== 'traveling'));
+  const homeBonuses = opts.homeBonuses
+    ?? computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), undefined, {
+      atHome: atHomeTown, activeMealBuff: state.activeMealBuff,
+    });
+  const sMods = opts.streetMods ?? (atHomeTown ? ext?.streetMods : undefined);
+  const stayingTier = ext?.phase === 'staying' && ext.hotelTier ? ext.hotelTier : null;
+  const themeCruise = isThemeCruiseJourney(ext);
+  const riverCruise = !themeCruise && isRiverCruiseJourney(ext);
+  const regularCruise = !themeCruise && !riverCruise && isCruiseJourney(ext);
+  const scenicTrain = isScenicTrainJourney(ext);
+  const campervan = isCampervanJourney(ext);
+  const hotelSleepBonus = stayingTier === 'luxury' ? 1.15 : stayingTier === 'view' ? 1.08 : 1;
+  const sleepPassiveBonus = 1 + (homeBonuses.sleepRegenBonus ?? 0);
+  const decayMood = moodSummary(state, now);
+  const energyRegenMult = fitnessEnergyRegenMult(state.fitness) * hotelSleepBonus * sleepPassiveBonus
+    * streetGainFactor(sMods, 'energy') * decayMood.sleepRegenMult;
+  const reliefOf = (key: VitalKey): number => {
+    if (key === 'energy') return 1;
+    if (stayingTier === 'luxury' && (key === 'fun' || key === 'social')) return 0;
+    if (themeCruise) return 0.7;
+    if (riverCruise) return 0.82;
+    if (regularCruise) return 0.85;
+    if (scenicTrain) return 0.8;
+    if (campervan) return 0.88;
+    return stayingTier ? HOTEL_TIER_RELIEF[stayingTier] : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
+  };
+  const out = {} as Record<VitalKey, number>;
+  for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
+    const sleepDelta = key === 'energy' ? SLEEP_ENERGY_PER_HOUR * energyRegenMult : -SLEEP_DECAY_PER_HOUR[key];
+    const relief = reliefOf(key);
+    /* P1_travel：卧室床具/家具夜间减免强制归零，绝不把居家加成带到旅途睡眠。 */
+    const bedNightRelief = opts.p1TravelSleep
+      ? 0
+      : (atHomeTown ? homeBonuses.nightDecayRelief : homeBonuses.rawItemDecayRelief + homeBonuses.rawItemNightDecayRelief);
+    const homeNightMult = sleepDelta < 0 ? Math.max(0.7, 1 - Math.min(0.3, bedNightRelief)) : 1;
+    const sleepStreet = sleepDelta > 0 ? 1 : streetDecayFactor(sMods, key);
+    out[key] = (sleepDelta * relief * homeNightMult * sleepStreet) / 3600;
+  }
+  return out;
+}
+
 export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceResult {
   const from = Date.parse(state.updatedAt);
   const to = now.getTime();
@@ -4562,30 +4661,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       actHours = Math.min(segMins / 60, Math.max(0, hours - sleepHours));
       const actualMins = actHours * 60;
 
-      const hasStomach = state.conditions.some((c) => c.id === 'stomach');
-      const hasHangover = state.conditions.some((c) => c.id === 'hangover');
-      const hasSleepDeprived = state.conditions.some((c) => c.id === 'sleep_deprived' && Date.parse(c.until) > now.getTime());
-      /* 轻量负面状态压低正向收益；与 hangover 并存取较低倍率，绝不叠乘。 */
-      const condGainMult = Math.min(hasHangover ? 0.75 : 1, hasSleepDeprived ? 0.85 : 1);
       const activeMood = moodSummary(state, new Date(fromMs));
-      const reliefOf = (key: VitalKey): number =>
-        key === 'energy' ? 1 : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
-
-      const HOBBY_SPARK_ACTS = new Set(['paint', 'craft_shop', 'miniature', 'play', 'live_show', 'picnic', 'karaoke', 'walk', 'study']);
       const INSPIRE_ACTS = new Set(['paint', 'craft_shop', 'miniature', 'study', 'cook', 'live_show']);
+      /* 与快照共用同一纯函数，面板外推的净速就是这里实际结算的净速。 */
+      const rates = effectiveActivityVitalRatesPerSec(state, actTask, now, {
+        activeMood, streetMods: sMods, homeBonuses,
+      });
       for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
-        const rate = actTask.perMin?.[key] ?? 0;
-        let delta = rate * actualMins;
-        if (delta > 0) {
-          if (key === 'food' && actTask.kind === 'act' && hasStomach) delta *= 0.5;
-          delta *= condGainMult;
-          delta *= streetGainFactor(sMods, key) * (activeMood.actGainMult[key] ?? 1);
-          if (actTask.kind === 'act' && key === 'fun' && HOBBY_SPARK_ACTS.has(actTask.id)) {
-            delta *= 1 + Math.min(0.45, (activeMood.hobbySparkBonus ?? 0) + (homeBonuses.hobbySparkBonus ?? 0));
-          }
-        } else if (delta < 0) {
-          delta *= reliefOf(key) * streetDecayFactor(sMods, key);
-        }
+        const delta = (rates[key] ?? 0) * actualMins * 60;
         state.vitals[key] = clamp100(state.vitals[key] + delta);
         if (delta > 0 && state.vitals[key] >= LOW + 15 && state.nagged) {
           delete state.nagged[key];
@@ -5363,9 +5446,6 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             ? { energy: 0.85, food: 1 }
             : (ext?.phase === 'traveling' && ext.modeId ? TRAVEL_MODE_DECAY_MULT[ext.modeId] : null);
   const decayMood = moodSummary(state, now);
-  const hotelSleepBonus = stayingTier === 'luxury' ? 1.15 : stayingTier === 'view' ? 1.08 : 1;
-  const sleepPassiveBonus = 1 + (homeBonuses.sleepRegenBonus ?? 0);
-  const energyRegenMult = fitnessEnergyRegenMult(state.fitness) * hotelSleepBonus * sleepPassiveBonus * streetGainFactor(sMods, 'energy') * decayMood.sleepRegenMult;
   const reliefOf = (key: VitalKey): number => {
     if (key === 'energy') return 1;
     if (stayingTier === 'luxury' && (key === 'fun' || key === 'social')) return 0;
@@ -5379,36 +5459,24 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
   /* 未截断的饱腹结算值：饭补要加在它上面。加在 clamp 之后，长离线会被「0 起点」放大成满值。 */
   let rawFoodAfterDecay = state.vitals.food;
+  /* 睡眠段净速同源：与面板快照共用 effectiveSleepVitalRatesPerSec，绝不另算一套倍率。 */
+  const sleepRates = effectiveSleepVitalRatesPerSec(state, now, {
+    ext, streetMods: sMods, homeBonuses, p1TravelSleep, atHomeTown,
+  });
   for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
-    /* 精力不衰减，是**另算回升** —— 锁死的话她睡八小时醒来还是原值。 */
-    const sleepDelta = key === 'energy'
-      ? SLEEP_ENERGY_PER_HOUR * energyRegenMult
-      : -SLEEP_DECAY_PER_HOUR[key];
-    const relief = reliefOf(key);
     const homeAwakeMult = atHomeTown
       ? Math.max(0.7, 1 - Math.min(0.3, homeBonuses.decayRelief))
       : Math.max(0.7, 1 - Math.min(0.3, homeBonuses.rawItemDecayRelief));
-    /* 单 37：P1 旅行睡眠强制 applyHomeBedBonus=false（卧室床具/家具 nightDecayRelief 归 0）。 */
-    const bedNightRelief = p1TravelSleep
-      ? 0
-      : (atHomeTown
-        ? homeBonuses.nightDecayRelief
-        : homeBonuses.rawItemDecayRelief + homeBonuses.rawItemNightDecayRelief);
-    const homeNightMult = sleepDelta < 0
-      ? Math.max(0.7, 1 - Math.min(0.3, bedNightRelief))
-      : 1;
     const modeFactor = key === 'energy'
       ? (travelMult?.energy ?? 1) * energyDecayMult
       : (key === 'food' ? (travelMult?.food ?? 1) : 1);
     const streetDecay = streetDecayFactor(sMods, key);
     const moodDecay = decayMood.decayMult[key] ?? 1;
-    /* 睡眠回精（sleepDelta > 0）的街道增益已计入 energyRegenMult，不再叠加衰减乘数 */
-    const sleepStreet = sleepDelta > 0 ? 1 : streetDecay;
     const awakeUsed = key === 'energy' ? awakeHours : effectiveAwakeHours;
     const sleepUsed = key === 'energy' ? sleepHours : (sleepHours + nightSlept);
     const v = state.vitals[key]
-      - DECAY_PER_HOUR[key] * relief * homeAwakeMult * modeFactor * streetDecay * moodDecay * awakeUsed
-      + sleepDelta * relief * homeNightMult * sleepStreet * sleepUsed;
+      - DECAY_PER_HOUR[key] * reliefOf(key) * homeAwakeMult * modeFactor * streetDecay * moodDecay * awakeUsed
+      + sleepRates[key] * sleepUsed * 3600;
     if (key === 'food') rawFoodAfterDecay = v;
     state.vitals[key] = clamp100(v);
   }
@@ -9446,6 +9514,8 @@ export interface Snapshot {
     from?: string;
     until?: string;
     energyAtWake: number;
+    /** 睡眠段五维每秒净速，与 advance() 同源；面板据此实时外推。 */
+    vitalRatesPerSec?: VitalRatesPerSec;
   } | null;
   /** 正在进行的动作或上班（非睡眠时也有）。 */
   activity: {
@@ -9462,6 +9532,8 @@ export interface Snapshot {
     gainLabel?: string;
     gainTotal?: number;
     gainPerSec?: number;
+    /** 活动段五维每秒净速，与 advance() 同源；面板据此实时外推。 */
+    vitalRatesPerSec?: VitalRatesPerSec;
   } | null;
   /** 见识（0–100）。考证的通过率由它决定。**不是第六条需求** —— 它只增不减。 */
   knowledge: number;
@@ -9729,7 +9801,16 @@ export function snapshot(
   now: Date,
   weatherOverride?: ExternalWeatherOverride | null,
   city?: CitySceneContext & { modeId?: string; phase?: string },
-  opts?: { sceneOpts?: CitySceneOptions; modeId?: string; extraFurniture?: readonly HomeDecorItemDef[]; strictHome?: boolean },
+  opts?: {
+    sceneOpts?: CitySceneOptions;
+    modeId?: string;
+    extraFurniture?: readonly HomeDecorItemDef[];
+    strictHome?: boolean;
+    /** 与 advance() 同源的只读睡眠视图；用于 P1_travel 净速仲裁，绝不用 phase 近似。 */
+    journeySleep?: JourneySleepViewLike;
+    /** 住店房型，决定 hotelSleepBonus / hotel tier relief，与 advance() 同源。 */
+    hotelTier?: AdvanceExt['hotelTier'];
+  },
 ): Snapshot {
   const low = (Object.keys(state.vitals) as VitalKey[])
     .filter((k) => state.vitals[k] < LOW)
@@ -9745,6 +9826,39 @@ export function snapshot(
    * `energyAtWake` 是**算术**：现在的精力 + 剩下的钟点 × 每小时回升，封顶 100。
    * 不是承诺 —— 中途醒了就没这么多。
    */
+  /* 同刻同源净速上下文：面板拿到的 rate 就是 advance() 用的那套倍率。 */
+  const ratePhase = typeof city === 'object' ? city?.phase : undefined;
+  const rateStrictHome = opts?.strictHome ?? (ratePhase !== 'staying' && ratePhase !== 'traveling');
+  const ratesExt: AdvanceExt = {
+    phase: ratePhase as AdvanceExt['phase'],
+    strictHome: opts?.strictHome,
+    hotelTier: opts?.hotelTier,
+    modeId: typeof city === 'object' ? city?.modeId : undefined,
+    transportMode: typeof city === 'object' ? city?.transportMode : undefined,
+    extraFurniture: opts?.extraFurniture,
+    journeySleep: opts?.journeySleep,
+  };
+  const ratesHomeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, {
+    atHome: rateStrictHome, activeMealBuff: state.activeMealBuff,
+  });
+  /*
+   * 与 advance() 同一仲裁：P1_travel 由真实 travelSleepSlice + 会话 + 有效期决定，
+   * 不能用 phase 近似，否则旅行/住宿睡眠的净速与 advance() 漂移。
+   */
+  const arbFromMs = Date.parse(state.asleepFrom);
+  const arbUntilMs = Date.parse(state.asleepUntil);
+  const hadSleepForArb = Number.isFinite(arbFromMs) && Number.isFinite(arbUntilMs) && arbUntilMs > arbFromMs;
+  const arbEvalMs = hadSleepForArb
+    ? Math.min(now.getTime(), Math.max(arbFromMs, arbUntilMs - 1))
+    : now.getTime();
+  const sleepArbForRates = resolveSleepArbitrationSlice(state, {
+    phase: opts?.journeySleep?.phase || ratePhase || (rateStrictHome ? 'home' : ''),
+    travelSleepSlice: opts?.journeySleep?.travelSleepSlice ?? null,
+    roomTypeId: opts?.journeySleep?.roomTypeId ?? null,
+    appliedSleepSessionIds: state.appliedSleepRecoverySessionIds ?? [],
+  }, arbEvalMs);
+  const p1TravelSleepForRates = sleepArbForRates.level === 'P1_travel';
+
   let asleep: Snapshot['asleep'] = null;
   if (isAsleep(state, now)) {
     const until = Date.parse(state.asleepUntil);
@@ -9762,6 +9876,10 @@ export function snapshot(
       ...(fromStr ? { from: fromStr } : {}),
       until: state.asleepUntil,
       energyAtWake: Math.round(clamp100(state.vitals.energy + SLEEP_ENERGY_PER_HOUR * left)),
+      vitalRatesPerSec: effectiveSleepVitalRatesPerSec(state, now, {
+        ext: ratesExt, homeBonuses: ratesHomeBonuses,
+        p1TravelSleep: p1TravelSleepForRates, atHomeTown: rateStrictHome,
+      }),
     };
   }
 
@@ -9799,6 +9917,9 @@ export function snapshot(
       from: state.activity.from,
       until: state.activity.until,
       ...gainMeta,
+      vitalRatesPerSec: effectiveActivityVitalRatesPerSec(state, state.activity, now, {
+        homeBonuses: ratesHomeBonuses,
+      }),
     };
   }
 

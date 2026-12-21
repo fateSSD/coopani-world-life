@@ -1473,6 +1473,8 @@ test('已有任一爱好痕迹或参赛记录则永久停发 hobby:intro', async
   try {
     const hostA = makeHost();
     const { world: a } = await startWorld(dirA, INTRO_TIME, {}, hostA);
+    /* 单 40：start() 也会尝试引导；本用例只判 tick 时「已有痕迹」是否停发，清掉启动期那一条。 */
+    hostA.deferred.length = 0;
     awakeIdle(a);
     const rec = ensureHobbyRecords(a.state)[0];
     rec.lastActiveAtMs = INTRO_TIME.getTime() - 1000;
@@ -1482,6 +1484,7 @@ test('已有任一爱好痕迹或参赛记录则永久停发 hobby:intro', async
 
     const hostC = makeHost();
     const { world: c } = await startWorld(dirC, INTRO_TIME, {}, hostC);
+    hostC.deferred.length = 0;
     awakeIdle(c);
     c.state.dlcCompanion.competitions = [{}];
     await c.tick();
@@ -1498,6 +1501,7 @@ test('睡着或忙碌时跳过 hobby:intro', async () => {
   try {
     const host = makeHost();
     const { world } = await startWorld(dir, INTRO_TIME, {}, host);
+    host.deferred.length = 0;
     world.state.asleepFrom = new Date(INTRO_TIME.getTime() - 60_000).toISOString();
     world.state.asleepUntil = new Date(INTRO_TIME.getTime() + 3_600_000).toISOString();
     await world.tick();

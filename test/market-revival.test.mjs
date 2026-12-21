@@ -278,7 +278,7 @@ test('预算红线：ENV_PROMPT 0 字节改动，四档工具预算与 1:1 描�
   const env = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
   assert.equal([...env].length, 3004);
   assert.equal(LIFE_DESCRIBE.tools.find((t) => t.name === 'life_buy').parameters.properties.action.description, '操作类型');
-  assert.equal(LIFE_DESCRIBE.tools.find((t) => t.name === 'life_stall').parameters.properties.stall_id.description, 'delist/reprice/shop 摊位/商品 id。');
+  assert.equal(LIFE_DESCRIBE.tools.find((t) => t.name === 'life_stall').parameters.properties.stall_id.description, 'ad_post/delist/reprice/shop 摊位或小店货品 id/名。');
   const comp = HOBBY_ACT_TOOL_PARAMETERS.oneOf.find((x) => x.properties?.action?.enum?.includes?.('comp_submit'));
   assert.ok(comp.properties.referenceItemId, 'comp_submit 带 referenceItemId');
   assert.equal(validateHobbyActArgs({ action: 'comp_submit', track: 'writing', referenceItemId: 'x' }).ok, true);

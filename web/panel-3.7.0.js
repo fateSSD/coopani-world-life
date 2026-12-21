@@ -1638,6 +1638,16 @@ function renderStickyHeader(wrap, d, lang, onBuffClick) {
         const rateTxt = typeof actInfo.gainPerSec === 'number' && actInfo.gainPerSec > 0 ? `+${actInfo.gainPerSec}/秒` : '';
         actTxt += ` · ${actInfo.gainLabel} ${rateTxt}（已 +${doneVal}/${actInfo.gainTotal}）`;
       }
+      /* 顶栏净恢复提示只用中文键名，绝不把英文需求键漏给用户。 */
+      const netRates = actInfo.vitalRatesPerSec || {};
+      const netHints = Object.keys(VITAL_CN)
+        .map((k) => {
+          const r = Number(netRates[k]) || 0;
+          if (Math.abs(r) < 1e-9) return null;
+          return `${VITAL_CN[k]} ${r > 0 ? '+' : ''}${Math.round(r * 1000) / 1000}/秒`;
+        })
+        .filter(Boolean);
+      if (netHints.length) actTxt += ` · 净恢复 ${netHints.join('、')}`;
       aBar.append(trk, el('span', 'lf-live-info', actTxt));
       statusRow.append(aBar);
     } else if (travelWork) {
@@ -1697,12 +1707,76 @@ function fmtSecClock(totalSec) {
 
 function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
   if (!ctx || typeof ctx.timeout !== 'function') return () => {};
+  const clamp100 = (v) => Math.max(0, Math.min(100, Number(v) || 0));
   let armed = false;
   let lastExpiredKey = '';
   let lastRefreshAt = 0;
+  let disposed = false;
+  let syncTimer = null;
+  let syncInFlight = false;
+  let latestAppliedSeq = 0;
+
+  /* 20 秒同刻同步：晚返回的旧请求（reqSeq < latestAppliedSeq）直接丢弃，不回滚、不并发重入。 */
+  const applySync = (fresh) => {
+    if (!fresh || typeof fresh !== 'object') return false;
+    const seq = Number(fresh.syncSeq || 0);
+    if (seq < latestAppliedSeq) return false;
+    latestAppliedSeq = seq;
+    const cur = typeof getSnap === 'function' ? getSnap() : null;
+    if (cur && typeof cur === 'object') {
+      if (fresh.vitalsExact) cur.vitalsExact = fresh.vitalsExact;
+      if (fresh.snapshotAtMs) cur.snapshotAtMs = fresh.snapshotAtMs;
+      if (fresh.activity !== undefined) cur.activity = fresh.activity;
+      if (fresh.asleep !== undefined) cur.asleep = fresh.asleep;
+      cur.syncSeq = seq;
+    }
+    return true;
+  };
+  const scheduleSync = () => {
+    if (disposed || syncTimer || typeof ctx.invoke !== 'function') return;
+    syncTimer = ctx.timeout(() => {
+      syncTimer = null;
+      if (disposed || syncInFlight) return;
+      syncInFlight = true;
+      try {
+        const req = ctx.invoke('snapshot');
+        const handle = (fresh) => { applySync(fresh); };
+        if (req && typeof req.then === 'function') req.then(handle, () => {});
+        else handle(req);
+      } catch { /* 同步失败不打断本地外推，下轮再试 */ }
+      finally { syncInFlight = false; if (!disposed) scheduleSync(); }
+    }, 20_000);
+  };
+
   const tickDom = () => {
     if (!headerSlot || typeof headerSlot.querySelectorAll !== 'function') return false;
     const bars = headerSlot.querySelectorAll('[data-live-type]');
+    const snap = typeof getSnap === 'function' ? getSnap() : null;
+    /* 五维平滑外推：与同刻 vitalsExact + vitalRatesPerSec 同源，到期/满点即停。 */
+    const vitalRoot = (ctx.root && typeof ctx.root.querySelectorAll === 'function') ? ctx.root : headerSlot;
+    const rows = vitalRoot.querySelectorAll ? vitalRoot.querySelectorAll('[data-live-vital]') : [];
+    if (snap && snap.vitalsExact && rows && rows.length) {
+      const nowMs = Date.now();
+      const atMs = Number(snap.snapshotAtMs || nowMs);
+      let elapsedSec = Math.max(0, (nowMs - atMs) / 1000);
+      const active = snap.activity || snap.asleep || null;
+      if (active && active.until) {
+        const untilMs = Date.parse(active.until);
+        if (Number.isFinite(untilMs)) elapsedSec = Math.min(elapsedSec, Math.max(0, (untilMs - atMs) / 1000));
+      }
+      const rates = (active && active.vitalRatesPerSec) || {};
+      for (const row of rows) {
+        const key = row.getAttribute('data-live-vital');
+        if (!key) continue;
+        const exact = Number(snap.vitalsExact[key]);
+        if (!Number.isFinite(exact)) continue;
+        const val = clamp100(exact + elapsedSec * (Number(rates[key]) || 0));
+        const fill = row.querySelector('.fill');
+        if (fill) fill.style.width = `${val}%`;
+        const nEl = row.querySelector('.n');
+        if (nEl) nEl.textContent = String(Math.round(val));
+      }
+    }
     if (!bars || !bars.length) return false;
     const nowMs = Date.now();
     const expiredKeys = [];
@@ -1788,15 +1862,29 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
     tickDom();
     if (armed) return;
     armed = true;
+    scheduleSync();
     ctx.timeout(() => {
       armed = false;
       if (tickDom()) ensureLoop();
     }, 1000);
   };
 
-  return () => {
+  const pulse = () => {
+    if (disposed) return;
     ensureLoop();
   };
+  /* 面板 cleanup / 动作结束调用 dispose：清定时器并作废在途回调，晚到回执零报错。 */
+  pulse.dispose = () => {
+    disposed = true;
+    armed = false;
+    if (syncTimer != null) {
+      if (typeof ctx.clearTimeout === 'function') ctx.clearTimeout(syncTimer);
+      else if (typeof clearTimeout === 'function') clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+  };
+  pulse.applySync = applySync;
+  return pulse;
 }
 
 /* ---------------- 城市特色识别辅助 ---------------- */
@@ -1835,6 +1923,7 @@ function createSubCapsules(tabs, activeId, onChange) {
 }
 
 /* ---------------- 单 29：街口招贴广场只读展示辅助 ---------------- */
+const VITAL_CN = { food: '饱腹', energy: '精力', clean: '清爽', fun: '娱乐', social: '社交' };
 const AD_TIER_LABEL = { headline_global: '全服头牌', headline_local: '本城头牌', chalkboard: '街口黑板', organic: '自然招贴' };
 const AD_TIER_ORDER = { headline_global: 0, headline_local: 1, chalkboard: 2, organic: 3 };
 const AD_SEAT_LIMIT_FALLBACK = { chalkboard: 2, headline_local: 5, headline_global: 10 };
@@ -3663,8 +3752,9 @@ const panels = {
           // 2) 基础需求与五维心情双联卡（只读）
           vitalsMoodCard.innerHTML = '';
           vitalsMoodCard.append(headingWithHelp('h3', '五条需求与五维心情（只读）', 'now_vitals_mood', modal));
-          for (const v of Object.values(d.vitals || {})) {
+          for (const [vitalKey, v] of Object.entries(d.vitals || {})) {
             const row = el('div', v.value < 30 ? 'lf-vital low' : 'lf-vital');
+            row.setAttribute('data-live-vital', vitalKey);
             row.append(el('span', 'k', v.label));
             const trk = el('div', 'track');
             const fl = el('div', 'fill');
@@ -3904,7 +3994,7 @@ const panels = {
           if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; modal.destroy(); };
+        return () => { alive = false; pulseNow.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -4460,7 +4550,7 @@ const panels = {
           if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; modal.destroy(); };
+        return () => { alive = false; pulseHome.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -6776,7 +6866,7 @@ const panels = {
           if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; hoverTip.destroy(); modal.destroy(); };
+        return () => { alive = false; pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); };
       },
     },
 
@@ -7406,7 +7496,7 @@ const panels = {
           if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; modal.destroy(); };
+        return () => { alive = false; pulseGrowth.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -9037,7 +9127,7 @@ const panels = {
           if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; wsConfirmUninstallId = ''; modal.destroy(); };
+        return () => { alive = false; pulseExt.dispose?.(); wsConfirmUninstallId = ''; modal.destroy(); };
       },
     },
 
@@ -9374,7 +9464,7 @@ const panels = {
           };
           loop();
         }
-        return () => { alive = false; modal.destroy(); };
+        return () => { alive = false; pulseMail.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -9409,6 +9499,7 @@ const panels = {
 };
 
 export {
+  bindLiveTicker,
   STYLE_AXIS_LABEL_MAP,
   STYLE_TAG_META,
   HOBBY_LABEL_MAP,
