@@ -3,8 +3,8 @@ import { NORDIC_CITY_SPECIALTIES } from './city-specialties.ts';
 
 /**
  * 全库城市伴手礼扩充数据（单 18，512 条 = journey-souvenirs-extra.json 250 城 ×2 + 日本 6 城 ×2；
- * 单 31 追加北欧四国 10 城 returnBundleV22 伴手礼 49 条，合计 575 条）。
- * 与城镇特产合并后共 575 条；单 18 的 512 条全部为 snack / tea_drink / souvenir，零 pantryId 依赖；
+ * 单 31 追加北欧四国 10 城 returnBundleV22 伴手礼 49 条，合计 577 条）。
+ * 与城镇特产合并后共 577 条；单 18 的 512 条全部为 snack / tea_drink / souvenir，零 pantryId 依赖；
  * 单 31 的 49 条同为 souvenir 类，带 returnBundleV22 归途分档元数据。
  */
 export const CITY_SPECIALTIES_EXTRA: readonly SpecialtyDef[] = [
@@ -520,5 +520,8 @@ export const CITY_SPECIALTIES_EXTRA: readonly SpecialtyDef[] = [
   { id: "nagoya_shachihoko_pin", city: "名古屋", category: "souvenir", name: "名古屋城金鯱金属胸针", price: 28, useMode: "collect_or_stall", knowFirst: 1, stallCategory: "craft", note: "首次获得见识 +1，亦可摆摊转卖。" },
   { id: "sendai_zunda_mochi", city: "仙台", category: "snack", name: "毛豆泥夹心小大福盒", price: 32, useMode: "snack", foodGain: 28, funGain: 15, charges: 2, stallCategory: "food", note: "仙台招牌青翠毛豆馅点心，清甜软糯。" },
   { id: "sendai_kokeshi_charm", city: "仙台", category: "souvenir", name: "东北木芥子彩绘挂件", price: 28, useMode: "collect_or_stall", knowFirst: 1, stallCategory: "craft", note: "首次获得见识 +1，亦可摆摊转卖。" },
+  /* 单 42：赛里木湖（sailimuhu）2 条专属伴手礼，分档口径同北欧表（<=80 小额档 / >80 高价档仅自有资金、可转售）。 */
+  { id: "sailimuhu_smoked_whitefish_box", city: "赛里木湖", category: "snack", name: "冷熏高白鲑鱼干礼盒", price: 68, useMode: "snack", foodGain: 26, funGain: 15, charges: 2, stallCategory: "food", bundleCategory: "travel_souvenir_small", payRule: "allowance_first", nonResellableIfAllowanceUsed: true, note: "湖区冷水鱼冷熏装盒，咸香耐放，可分 2 次享用。" },
+  { id: "sailimuhu_blue_ice_glass_paperweight", city: "赛里木湖", category: "souvenir", name: "赛湖蓝冰晶玻璃镇纸", price: 128, useMode: "collect_or_stall", knowFirst: 1, stallCategory: "craft", bundleCategory: "travel_shopping", payRule: "own_only", nonResellable: false, note: "仿冬季蓝冰裂纹的手工玻璃镇纸，首次获得见识 +1，自有资金购入后可在鱼市以鲸联券转售。" },
   ...NORDIC_CITY_SPECIALTIES,
 ];

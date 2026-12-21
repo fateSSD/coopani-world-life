@@ -1,5 +1,5 @@
 /**
- * 266 城静态标签表（与 `coopani-world-journey/src/geo/cities.ts` 同步生成）。
+ * 267 城静态标签表（与 `coopani-world-journey/src/geo/cities.ts` 同步生成）。
  *
  * - `isCoastal` 复用 journey `terrainOf(c).sea` 判定（非标签/子串猜测）；
  * - `isHistoric` 按「古都 / 古城」标签；
@@ -282,6 +282,7 @@ export const CITY_TAGS: Record<string, CityTagInfo> = {
   "特罗姆瑟": {"id":"tromso","country":"NO","tags":["北极之门","世界极光之都","无铁路海岛城","海达路德邮轮","峡湾缆车"],"isCoastal":true,"isHistoric":false},
   "赫尔辛基": {"id":"helsinki","country":"FI","tags":["波罗的海女儿","设计之都","滨海木屋桑拿","岩石教堂","姆明故乡"],"isCoastal":true,"isHistoric":false},
   "罗瓦涅米": {"id":"rovaniemi","country":"FI","tags":["圣诞老人故乡","北极圈跨越线","森林雪屋","极地夜火车","拉普兰秘境"],"isCoastal":false,"isHistoric":false},
+  "赛里木湖": {"id":"sailimuhu","country":"CN","tags":["高山湖泊","雪山环抱","环湖草原","冷水鱼","冬季蓝冰"],"isCoastal":false,"isHistoric":false},
 };
 
 /** 城市中文名归一化查表（兼容「XX市」后缀与首尾空白）。 */
@@ -304,4 +305,4 @@ export function isOverseasCity(name: string | undefined | null): boolean {
   return Boolean(t && t.country !== 'CN');
 }
 
-export const CITY_TAGS_COUNT = 266;
+export const CITY_TAGS_COUNT = 267;

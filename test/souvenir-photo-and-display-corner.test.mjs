@@ -585,7 +585,7 @@ test('判据2-D：原始 phase 硬隔离（同城 staying/异地 staying/traveli
   }
 });
 
-test('判据2-E：主题徽章（3 海滨/3 古都/3 海外）与 city-tags 覆盖 266 城零缺失', async (t) => {
+test('判据2-E：主题徽章（3 海滨/3 古都/3 海外）与 city-tags 覆盖 267 城零缺失', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'life-badges-'));
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; rmSync(dir, { recursive: true, force: true }); });
@@ -616,12 +616,12 @@ test('判据2-E：主题徽章（3 海滨/3 古都/3 海外）与 city-tags 覆�
   assert.ok(td.badges.historic.count >= 3 && td.badges.historic.lit === true, JSON.stringify(td.badges));
   assert.ok(td.badges.overseas.count >= 3 && td.badges.overseas.lit === true, JSON.stringify(td.badges));
 
-  // city-tags 266 城零缺失
-  assert.equal(CITY_TAGS_COUNT, 266);
-  assert.equal(Object.keys(CITY_TAGS).length, 266);
-  assert.equal(new Set(Object.values(CITY_TAGS).map((x) => x.id)).size, 266, 'city-tags 266 城 id 必须唯一');
+  // city-tags 267 城零缺失
+  assert.equal(CITY_TAGS_COUNT, 267);
+  assert.equal(Object.keys(CITY_TAGS).length, 267);
+  assert.equal(new Set(Object.values(CITY_TAGS).map((x) => x.id)).size, 267, 'city-tags 267 城 id 必须唯一');
   const cityNames = new Set(CITY_SPECIALTIES.map((s) => s.city).filter((c) => c !== '通用'));
-  assert.equal(cityNames.size, 266);
+  assert.equal(cityNames.size, 267);
   for (const name of cityNames) {
     assert.ok(CITY_TAGS[name], `city-tags 缺少 ${name}`);
     assert.ok(cityTagOf(name), `cityTagOf 查不到 ${name}`);
@@ -630,7 +630,7 @@ test('判据2-E：主题徽章（3 海滨/3 古都/3 海外）与 city-tags 覆�
   const journeyCities = new URL('../../../2026-10-31-11-15-27/coopani-world-journey/src/geo/cities.ts', import.meta.url);
   if (existsSync(journeyCities)) {
     const mod = await import(pathToFileURL(fileURLToPath(journeyCities)).href);
-    assert.equal(mod.CITIES.length, 266);
+    assert.equal(mod.CITIES.length, 267);
     for (const c of mod.CITIES) {
       const info = CITY_TAGS[c.name];
       assert.ok(info, `跨仓缺失 ${c.name}`);
