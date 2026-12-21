@@ -28,7 +28,7 @@ import { computeTotalMood, defaultMoodFacets, computeMoodBaselineOpts } from '..
 import { qualityOdds } from '../src/town-life.ts';
 import { decayKnowledge, COURSE_CATALOG } from '../src/knowledge.ts';
 import { archiveMissingModReferences } from '../src/workshop.ts';
-import { unpackJourneyItem } from '../src/journey-unpack.ts';
+import { unpackJourneyItem, ingestJourneyReturnBundles } from '../src/journey-unpack.ts';
 import { buildUiSnapshotV2 } from '../src/ui-v2.ts';
 
 const T = new Date('2026-12-21T10:00:00.000+08:00');
@@ -609,6 +609,7 @@ function makeDom() {
     querySelector() { return null; }
     querySelectorAll() { return []; }
     focus() {}
+    click() { for (const f of (listeners.get(this)?.click ?? [])) f({ preventDefault() {}, stopPropagation() {} }); }
     set innerHTML(v) { this.children = []; this._text = v ? String(v) : ''; }
     get innerHTML() { return this.textContent; }
     set textContent(v) { this.children = []; this._text = String(v ?? ''); }
@@ -724,4 +725,527 @@ test('3② 预算实测：life_item_use <= 548、整库净增 <= 0、OFF_18 <= 1
   const env = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url));
   assert.ok(env.length > 0);
   assert.equal(execFileSync('git', ['diff', '596faef', '--', 'ENV_PROMPT.md'], { cwd: new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), encoding: 'utf8' }).trim(), '', 'ENV_PROMPT.md 必须 0 字节差异');
+});
+
+/* ============================== 复审返修回归 ============================== */
+
+function reviewHost() {
+  const host = {
+    pushed: [],
+    log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+    pushEvent: async (e) => { host.pushed.push(e); return e; },
+    pushDeferred() {},
+    store: {},
+    drainPendingEvents: async () => [],
+  };
+  return host;
+}
+
+test('2⑨ 归途精确实例排锁：已锁幂等/消耗后不补造/禁售不错锁可售，真实工具与双重重载稳定', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hct-journey-'));
+  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true }, dataDir: dir, botName: '大肥鱼', now: () => T });
+  try {
+    await world.start(reviewHost());
+    const tool = world.tools().find((t) => t.name === 'life_journey_unpack');
+    const bundleItem = (extra = {}) => ({
+      kind: 'souvenir', instanceId: 'B', catalogId: 'jp_fukuoka_souv_1', name: '测试纪念品',
+      city: '福冈', tripId: 't', bundleItemId: 'bb', nonResellable: true, ...extra,
+    });
+    const reloadTwiceFromDisk = () => {
+      let disk = JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+      for (let i = 0; i < 2; i += 1) disk = normalize(JSON.parse(JSON.stringify(disk)), T);
+      return disk;
+    };
+
+    /* ① 同一实例已在柜里 → 幂等只留 1 件 1 格，不造 B-ret-*，队列结清 */
+    let s = cabinetState();
+    s.specialties = [souvenirRow('B', { nonResellable: true, tripId: 't' })];
+    ingestJourneyReturnBundles(s, [{ tripId: 't', souvenirs: [bundleItem()], photos: [], tasteNotes: [], specialtyPacks: [] }], +T);
+    assert.equal(s.dlcCompanion.unpackQueue[0].alreadyOwned, true);
+    assert.equal(applyCabinetPlace(s, 'honor', 'souvenir:B', T).ok, true);
+    world.state = s;
+    world.store.save(world.state);
+    let res = await tool.handler({ action: 'display_cabinet', bundleItemId: 'bb' });
+    assert.equal(res.ok, true, res.text);
+    assert.equal(world.state.specialties.length, 1);
+    assert.equal(world.state.specialties[0].id, 'B');
+    assert.equal(world.state.specialties[0].lockedInCabinet, true);
+    assert.equal(world.state.homeDecor.honorCabinet.length, 1);
+    assert.equal(world.state.homeDecor.honorCabinet[0].sourceId, 'B');
+    assert.equal(world.state.dlcCompanion.unpackQueue.length, 0);
+    assert.equal(world.state.dlcCompanion.unpackedHistory.length, 1);
+    let disk = reloadTwiceFromDisk();
+    assert.equal(disk.specialties.length, 1);
+    assert.equal(disk.specialties.filter((x) => x.lockedInCabinet).length, 1);
+    assert.equal(new Set(disk.specialties.map((x) => x.id)).size, 1);
+    assert.equal(disk.homeDecor.honorCabinet.length, 1);
+    assert.equal(disk.dlcCompanion.unpackQueue.length, 0);
+
+    /* ② 同款可售 A 在前，不得替禁售/带行程的 B 顶锁 */
+    s = cabinetState();
+    s.specialties = [souvenirRow('A'), souvenirRow('B', { nonResellable: true, tripId: 't' })];
+    ingestJourneyReturnBundles(s, [{ tripId: 't', souvenirs: [bundleItem()], photos: [], tasteNotes: [], specialtyPacks: [] }], +T);
+    world.state = s;
+    world.store.save(world.state);
+    res = await tool.handler({ action: 'display_cabinet', bundleItemId: 'bb' });
+    assert.equal(res.ok, true, res.text);
+    const aRow = world.state.specialties.find((x) => x.id === 'A');
+    const bRow = world.state.specialties.find((x) => x.id === 'B');
+    assert.equal(aRow.lockedInCabinet, undefined, 'A 不被错锁');
+    assert.equal(Boolean(aRow.nonResellable), false);
+    assert.equal(bRow.lockedInCabinet, true, '精确锁 B');
+    assert.equal(bRow.nonResellable, true);
+    assert.equal(world.state.homeDecor.honorCabinet.length, 1);
+    disk = reloadTwiceFromDisk();
+    assert.equal(disk.specialties.length, 2);
+    assert.equal(disk.specialties.find((x) => x.id === 'A').lockedInCabinet, undefined);
+    assert.equal(disk.specialties.find((x) => x.id === 'B').lockedInCabinet, true);
+    assert.equal(disk.dlcCompanion.unpackQueue.length, 0);
+
+    /* ③ 实物先被消耗/售出 → 绝不补造，队列保留 */
+    s = cabinetState();
+    s.specialties = [souvenirRow('B', { nonResellable: true, tripId: 't' })];
+    ingestJourneyReturnBundles(s, [{ tripId: 't', souvenirs: [bundleItem()], photos: [], tasteNotes: [], specialtyPacks: [] }], +T);
+    assert.equal(applyUseSpecialty(s, 'B', T).ok, true);
+    assert.equal(s.specialties.length, 0);
+    world.state = s;
+    world.store.save(world.state);
+    res = await tool.handler({ action: 'display_cabinet', bundleItemId: 'bb' });
+    assert.equal(res.ok, false);
+    assert.equal(res.errorCode, 'ALREADY_OWNED_MISSING');
+    assert.equal(world.state.specialties.length, 0, '绝不凭空再造');
+    assert.equal(world.state.homeDecor.honorCabinet.length, 0);
+    assert.equal(world.state.dlcCompanion.unpackQueue.length, 1, '条目完整保留');
+    disk = reloadTwiceFromDisk();
+    assert.equal(disk.specialties.length, 0);
+    assert.equal(disk.homeDecor.honorCabinet.length, 0);
+    assert.equal(disk.dlcCompanion.unpackQueue.length, 1);
+  } finally {
+    await world.stop?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2⑩ 雅集奖杯写入校验：普通照片伪造 trophy 必拒、真实奖杯可入柜且历史/归属一致', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hct-trophy-'));
+  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true }, dataDir: dir, botName: '大肥鱼', now: () => T });
+  try {
+    await world.start(reviewHost());
+    const tool = world.tools().find((t) => t.name === 'life_item_use');
+    const unpackTool = world.tools().find((t) => t.name === 'life_journey_unpack');
+    world.state.homeDecor = withCabinet();
+    ingestJourneyReturnBundles(world.state, [{
+      tripId: 't', souvenirs: [], photos: [{ kind: 'photo', bundleItemId: 'photo-123', photoId: 'p', tripId: 't' }], tasteNotes: [], specialtyPacks: [],
+    }], +T);
+    world.state.dlcCompanion.unpackedHistory = [{
+      bundleItemId: 'photo-123', kind: 'photo', tripId: 't', physicalKey: 'souvenir:photo-123', unpackAction: 'display_cabinet',
+    }];
+    world.store.save(world.state);
+    const fake = await tool.handler({ mode: 'cabinet', item_id: 'trophy:photo-123' });
+    assert.equal(fake.ok, false);
+    assert.equal(fake.errorCode, 'TROPHY_NOT_FOUND');
+    assert.equal(world.state.homeDecor.honorCabinet.length, 0, '不得凭照片造奖杯');
+    assert.equal(world.state.dlcCompanion.unpackQueue.length, 1, '照片队列不得被吞');
+    assert.equal(world.state.dlcCompanion.unpackedHistory[0].kind, 'photo');
+    assert.equal(applyCabinetPlace(world.state, 'honor', 'trophy:photo-123', T).ok, false, '写入口同样拒绝伪造历史');
+
+    /* 真实雅集结算：真实工具拆箱入柜并同步结清队列、历史键一致 */
+    const key = 'hobby-comp:hc-2:photo:ffff0000';
+    world.state.dlcCompanion.unpackQueue = [{
+      bundleItemId: key, kind: 'souvenir', instanceId: 'hc-hc-2-photo-ffff0000', catalogId: 'hobby-comp-photo',
+      name: '摄影赛道奖杯', city: '兰州', nonResellable: true, tripId: 'hobby-comp:hc-2', status: 'queued',
+      queuedAtMs: T.getTime(), score: 70, track: 'photo',
+    }];
+    world.state.dlcCompanion.competitions = [{
+      cycleId: 'hc-2', track: 'photo', entrantId: 'e1', score: 70, trophyName: '摄影赛道奖杯', unpackItemId: key,
+    }];
+    world.state.dlcCompanion.unpackedHistory = [];
+    world.store.save(world.state);
+    const real = await unpackTool.handler({ action: 'display_cabinet', bundleItemId: key });
+    assert.equal(real.ok, true, real.text);
+    const slot = world.state.homeDecor.honorCabinet[0];
+    assert.equal(slot.kind, 'trophy');
+    assert.equal(slot.sourceId, key);
+    assert.equal(slot.awardGrade, 'silver');
+    assert.equal(slot.awardScore, 70);
+    assert.equal(world.state.dlcCompanion.unpackQueue.length, 0);
+    const hist = world.state.dlcCompanion.unpackedHistory[0];
+    assert.equal(hist.kind, 'trophy');
+    assert.equal(hist.physicalKey, `trophy:${key}`);
+    assert.equal(world.state.specialties.some((x) => /^hc-/.test(x.id) || /hobby-comp/.test(x.tripId ?? '')), false);
+
+    /* 撤下后删掉 competitions 仅凭已写 history 重载两次仍可重摆 */
+    assert.equal(applyCabinetRemove(world.state, 'honor', slot.id, T).ok, true);
+    world.state.dlcCompanion.competitions = [];
+    world.store.save(world.state);
+    let disk = JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+    for (let i = 0; i < 2; i += 1) disk = normalize(JSON.parse(JSON.stringify(disk)), T);
+    const re = applyCabinetPlace(disk, 'honor', `trophy:${key}`, T);
+    assert.equal(re.ok, true, re.reason ?? '');
+    assert.equal(disk.homeDecor.honorCabinet[0].kind, 'trophy');
+  } finally {
+    await world.stop?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2①d 旧档同款两格与同 ID 双行迁移：全库独占分配、零悬空、零重复 ID、二次重载稳定', () => {
+  const base = freshState(T);
+  base.homeDecor = withCabinet();
+  const raw = JSON.parse(JSON.stringify(base));
+  raw.homeDecor.honorCabinet = [
+    { id: 'A', kind: 'souvenir', title: '测试纪念品' },
+    { id: 'B', kind: 'souvenir', title: '测试纪念品' },
+  ];
+  raw.specialties = [souvenirRow('A'), souvenirRow('B', { lockedInCabinet: true })];
+  let st = normalize(normalize(raw, T), T);
+  const refs = st.homeDecor.honorCabinet.map((e) => e.sourceId ?? e.id);
+  assert.deepEqual(refs, ['A', 'B'], '两格各绑本人实例，不抢占');
+  assert.equal(new Set(refs).size, 2);
+  assert.deepEqual(st.specialties.map((x) => [x.id, x.lockedInCabinet]), [['A', true], ['B', true]]);
+  assert.equal(applyCabinetRemove(st, 'honor', 'A', T).ok, true);
+  st = normalize(normalize(st, T), T);
+  assert.equal(new Set(st.homeDecor.honorCabinet.map((e) => e.sourceId)).size, 1);
+  assert.equal(st.homeDecor.honorCabinet[0].id, 'B');
+  const remainSp = st.specialties.find((x) => x.id === st.homeDecor.honorCabinet[0].sourceId);
+  assert.ok(remainSp, '格 B 不悬空');
+  assert.equal(remainSp.lockedInCabinet, true);
+  assert.equal(st.specialties.find((x) => x.id === 'A').lockedInCabinet, undefined, '撤 A 后 A 解锁');
+  assert.equal(new Set(st.specialties.map((x) => x.id)).size, st.specialties.length);
+
+  /* 同 ID 双行（一锁一自由）→ 拆唯一 ID、锁引用一致、重载不再重复 */
+  const raw2 = JSON.parse(JSON.stringify(base));
+  raw2.homeDecor.honorCabinet = [{ id: 'S', kind: 'souvenir', title: '测试纪念品' }];
+  raw2.specialties = [souvenirRow('S', { lockedInCabinet: true }), souvenirRow('S', { nonResellable: true })];
+  st = normalize(normalize(raw2, T), T);
+  assert.equal(st.specialties.length, 2);
+  assert.equal(new Set(st.specialties.map((x) => x.id)).size, 2, '同 ID 双行拆分为唯一 ID');
+  assert.equal(st.specialties.filter((x) => x.lockedInCabinet).length, 1);
+  const lockedRow = st.specialties.find((x) => x.lockedInCabinet);
+  assert.equal(st.homeDecor.honorCabinet[0].sourceId, lockedRow.id);
+  const freeRow = st.specialties.find((x) => !x.lockedInCabinet);
+  assert.equal(freeRow.charges, 1);
+  assert.equal(Boolean(freeRow.nonResellable), true);
+  const st2 = normalize(normalize(st, T), T);
+  assert.deepEqual(st2.specialties.map((x) => x.id), st.specialties.map((x) => x.id), '二载稳定');
+});
+
+test('2⑩b 双柜跨区准入：街坊臻品进不了荣誉柜、证书/奖杯/自家作品进不了珍藏角（面板+工具）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hct-dual-'));
+  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true }, dataDir: dir, botName: '大肥鱼', now: () => T });
+  try {
+    await world.start(reviewHost());
+    world.state.homeDecor = withCabinet();
+    world.state.workOutputs = [workRow('market', { makerName: '阿鱼', orderId: 'ord-1', nonResellable: true })];
+    world.store.save(world.state);
+
+    const honorCands = listCabinetCandidates(world.state, 'honor').map((c) => c.key);
+    const neighCands = listCabinetCandidates(world.state, 'neighbor');
+    assert.equal(honorCands.includes('market'), false, '街坊手作不得出现在荣誉柜候选');
+    const nc = neighCands.find((c) => c.key === 'market');
+    assert.ok(nc);
+    assert.equal(nc.gain.mood, 2);
+    assert.equal(nc.gain.moodRecovery, 0.02, '邻居候选按 +2/+2% 预告而非荣誉柜 +3');
+    assert.equal(/大师|四档/.test(nc.tierLabel), false);
+
+    let r = await world.panelInvoke('home', 'honorCabinetPlace', { itemId: 'market' });
+    assert.equal(r.ok, false);
+    assert.equal(r.errorCode, 'NEIGHBOR_ONLY');
+    assert.match(r.reason, /街坊珍藏角/);
+    assert.equal(world.state.homeDecor.honorCabinet.length, 0);
+    assert.equal(computeHomePassiveBonuses(world.state.homeDecor).cabinetMoodBonus, 0);
+
+    const tool = world.tools().find((t) => t.name === 'life_item_use');
+    r = await tool.handler({ mode: 'cabinet', item_id: 'market' });
+    assert.equal(r.ok, true, r.text);
+    assert.equal(world.state.homeDecor.honorCabinet.length, 0, '工具自动路由到珍藏角');
+    assert.equal(world.state.homeDecor.neighborCollection.length, 1);
+    const hb = computeHomePassiveBonuses(world.state.homeDecor, undefined, { atHome: true });
+    assert.equal(hb.neighborCollectionBonus, 2);
+    assert.equal(hb.neighborMoodRecoveryBonus, 0.02);
+    assert.equal(hb.cabinetMoodBonus, 0);
+
+    /* 反向：证书/奖杯不得进珍藏角；工具把证书路由进荣誉柜 */
+    world.state.homeDecor = withCabinet();
+    world.state.knowledgeSystem.completedCourseArchive = {
+      course_cooking_basic: { courseId: 'course_cooking_basic', name: '城里烟火厨艺基础班', domain: 'cooking', tier: 'basic', firstCompletedAtMs: 1, latestCompletedAtMs: 1 },
+    };
+    world.store.save(world.state);
+    r = await world.panelInvoke('home', 'neighborCollectionPlace', { itemId: 'cert:course_cooking_basic' });
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /荣誉展示柜/);
+    assert.equal(world.state.homeDecor.neighborCollection.length, 0);
+    assert.equal(applyCabinetPlace(world.state, 'neighbor', 'cert:course_cooking_basic', T).ok, false);
+    assert.equal(applyCabinetPlace(world.state, 'neighbor', 'trophy:hobby-comp:hc-1:craft:abcd1234', T).ok, false, '奖杯不得进角落');
+
+    r = await tool.handler({ mode: 'cabinet', item_id: 'cert:course_cooking_basic' });
+    assert.equal(r.ok, true, r.text);
+    assert.equal(world.state.homeDecor.honorCabinet.length, 1);
+    assert.equal(world.state.homeDecor.honorCabinet[0].kind, 'certificate');
+    assert.equal(world.state.homeDecor.neighborCollection.length, 0);
+
+    world.state.workOutputs = [workRow('own-1')];
+    world.store.save(world.state);
+    r = await world.panelInvoke('home', 'neighborCollectionPlace', { itemId: 'own-1' });
+    assert.equal(r.ok, false);
+    assert.equal(r.errorCode, 'NOT_NEIGHBOR');
+  } finally {
+    await world.stop?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2⑪ 工具失败事务：前置结算随草稿回滚、零变更零广播；成功才提交并广播一次', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-hct-tx-'));
+  let nowMs = +T;
+  const host = reviewHost();
+  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true }, dataDir: dir, botName: '大肥鱼', now: () => new Date(nowMs) });
+  try {
+    await world.start(host);
+    world.state.homeDecor = withCabinet();
+    world.state.workOutputs = [workRow('new')];
+    world.state.specialties = Array.from({ length: 6 }, (_, i) => souvenirRow(`id${i}`, { name: `纪念品${i}` }));
+    const tool = world.tools().find((t) => t.name === 'life_item_use');
+    for (let i = 0; i < 6; i += 1) {
+      const r = await tool.handler({ mode: 'cabinet', item_id: `souvenir:id${i}` });
+      assert.equal(r.ok, true, r.text);
+    }
+    nowMs += 60_000;
+    world.store.save(world.state);
+    const diskBefore = readFileSync(join(dir, 'life-state.json'), 'utf8');
+    const before = JSON.stringify(world.state);
+    let casts = 0;
+    const origBroadcast = world.broadcastLife;
+    const origSave = world.store.save;
+    world.broadcastLife = () => { casts += 1; };
+    let saves = 0;
+    world.store.save = () => { saves += 1; throw new Error('EIO'); };
+    try {
+      let r = await tool.handler({ mode: 'cabinet', item_id: 'new', replace_id: 'id4' });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, 'SAVE_FAILED');
+      assert.equal(casts, 0, '失败工具调用不得广播');
+      assert.ok(saves >= 1);
+      assert.equal(JSON.stringify(world.state), before, '前置结算与草稿一并回滚');
+      assert.equal(readFileSync(join(dir, 'life-state.json'), 'utf8'), diskBefore, '磁盘不变');
+      const delta = Object.keys(JSON.parse(before)).filter((k) => JSON.stringify(JSON.parse(before)[k]) !== JSON.stringify(world.state[k]));
+      assert.deepEqual(delta, [], 'updatedAt/vitals/fitness/moodFacets/homeDecor 零变更');
+
+      const p = await world.panelInvoke('home', 'honorCabinetReplace', { itemId: 'new', replaceId: 'id4' });
+      assert.equal(p.ok, false);
+      assert.equal(casts, 0);
+      assert.equal(JSON.stringify(world.state), before);
+      assert.equal(readFileSync(join(dir, 'life-state.json'), 'utf8'), diskBefore);
+    } finally {
+      world.store.save = origSave;
+      world.broadcastLife = origBroadcast;
+    }
+    world.broadcastLife = () => { casts += 1; };
+    const ok = await tool.handler({ mode: 'cabinet', item_id: 'new', replace_id: 'id4' });
+    assert.equal(ok.ok, true, ok.text);
+    assert.equal(casts, 1, '成功提交恰好广播一次');
+    assert.ok(world.state.homeDecor.honorCabinet.some((e) => /精装个人世界观/.test(e.title)));
+    const saved = JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+    assert.ok(saved.homeDecor.honorCabinet.some((e) => /精装个人世界观/.test(e.title)));
+
+    /* 非宿主拆箱：睡眠签名变化也不得在最终存盘失败时广播或改内存 */
+    const dir2 = mkdtempSync(join(tmpdir(), 'life-hct-tx2-'));
+    try {
+      const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true }, dataDir: dir2, botName: '大肥鱼', now: () => T });
+      w.state.homeDecor = withCabinet();
+      w.state.specialties = [souvenirRow('B', { nonResellable: true, tripId: 't' })];
+      ingestJourneyReturnBundles(w.state, [{
+        tripId: 't', souvenirs: [{ kind: 'souvenir', instanceId: 'B', catalogId: 'jp_fukuoka_souv_1', name: '测试纪念品', city: '福冈', tripId: 't', bundleItemId: 'bb', nonResellable: true }],
+        photos: [], tasteNotes: [], specialtyPacks: [],
+      }], +T);
+      w.store.save(w.state);
+      const disk2 = readFileSync(join(dir2, 'life-state.json'), 'utf8');
+      const before2 = JSON.stringify(w.state);
+      let casts2 = 0;
+      w.broadcastLife = () => { casts2 += 1; };
+      w.store.save = () => { throw new Error('EIO'); };
+      const res = await w.tools().find((t) => t.name === 'life_journey_unpack').handler({ action: 'display_cabinet', bundleItemId: 'bb' });
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, 'SAVE_FAILED');
+      assert.equal(casts2, 0, '非宿主拆箱失败也不广播');
+      assert.equal(JSON.stringify(w.state), before2);
+      assert.equal(readFileSync(join(dir2, 'life-state.json'), 'utf8'), disk2);
+      assert.equal(w.state.dlcCompanion.unpackQueue.length, 1);
+    } finally {
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  } finally {
+    await world.stop?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2⑫ 退摊同 ID 冲突保禁售：可售 S×1 + 禁售退回绝不并成 S×2，双向重载稳定', () => {
+  const s = freshState(T);
+  s.specialties = [souvenirRow('S')];
+  const r = returnStallUnsoldStock(s, {
+    id: 'st-1', item: '测试纪念品', category: 'craft', unitPrice: 20, qty: 1, stock: 1,
+    returnItems: [{ kind: 'spec', name: '测试纪念品', qty: 1, instanceId: 'S', specId: 'S', catalogId: 'jp_fukuoka_souv_1', city: '福冈', category: 'souvenir', nonResellable: true }],
+  }, T);
+  assert.equal(r.returned, 1);
+  let st = normalize(normalize(s, T), T);
+  assert.equal(st.specialties.length, 2);
+  assert.equal(new Set(st.specialties.map((x) => x.id)).size, 2);
+  const sell = st.specialties.find((x) => x.id === 'S');
+  assert.equal(sell.charges, 1);
+  assert.equal(Boolean(sell.nonResellable), false);
+  const non = st.specialties.find((x) => x.id !== 'S');
+  assert.equal(non.charges, 1);
+  assert.equal(non.nonResellable, true);
+  assert.equal(non.id.startsWith('S-ret-'), true);
+  assert.equal(st.specialties.reduce((n, x) => n + (x.nonResellable ? 0 : x.charges), 0), 1, '可售总数不膨胀');
+
+  const s2 = freshState(T);
+  s2.specialties = [souvenirRow('S', { nonResellable: true })];
+  const r2 = returnStallUnsoldStock(s2, {
+    id: 'st-2', item: '测试纪念品', category: 'craft', unitPrice: 20, qty: 1, stock: 1,
+    returnItems: [{ kind: 'spec', name: '测试纪念品', qty: 1, instanceId: 'S', specId: 'S', catalogId: 'jp_fukuoka_souv_1', city: '福冈', category: 'souvenir' }],
+  }, T);
+  assert.equal(r2.returned, 1);
+  const st2 = normalize(normalize(s2, T), T);
+  assert.equal(st2.specialties.length, 2);
+  assert.equal(new Set(st2.specialties.map((x) => x.id)).size, 2);
+  assert.equal(st2.specialties.find((x) => x.id === 'S').nonResellable, true);
+  assert.equal(Boolean(st2.specialties.find((x) => x.id !== 'S').nonResellable), false);
+});
+
+test('2⑬ 满柜候选可替换、模糊替换拒绝、候选完整列出与邻居收益预览', async () => {
+  const s = cabinetState();
+  s.homeDecor.honorCabinet = Array.from({ length: 6 }, (_, i) => ({ id: `id${i}`, kind: 'souvenir', title: `纪念品${i}` }));
+  s.workOutputs = [workRow('new')];
+  const cand = listCabinetCandidates(s, 'honor').find((c) => c.key === 'new');
+  assert.ok(cand, '满柜仍暴露可替换候选');
+  assert.equal(cand.canPlace, false);
+  assert.equal(cand.replaceable, true);
+  assert.equal(cand.needsReplace, true);
+  assert.match(cand.blockedReason, /已满/);
+  const amb = applyCabinetRemove(s, 'honor', '纪念品', T);
+  assert.equal(amb.ok, false);
+  assert.equal(amb.errorCode, 'AMBIGUOUS_SLOT');
+  assert.equal(s.homeDecor.honorCabinet.length, 6);
+  assert.equal(s.homeDecor.honorCabinet[0].id, 'id0', '模糊替换不得静默撤第 0 格');
+  assert.equal(applyCabinetReplace(s, 'honor', '纪念品', 'new', T).ok, false);
+  assert.equal(s.homeDecor.honorCabinet.length, 6);
+  assert.equal(applyCabinetReplace(s, 'honor', 'id4', 'new', T).ok, true);
+  assert.equal(s.homeDecor.honorCabinet.length, 6);
+  assert.ok(s.homeDecor.honorCabinet.some((e) => /精装个人世界观/.test(e.title)));
+
+  const dir = mkdtempSync(join(tmpdir(), 'life-hct-list-'));
+  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true }, dataDir: dir, botName: '大肥鱼', now: () => T });
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  try {
+    await world.start(reviewHost());
+    world.state.homeDecor = withCabinet();
+    world.state.homeDecor.honorCabinet = [{ id: 'wo-original-abc', sourceId: 'wo-original-abc', kind: 'work_output', title: '【臻品】已摆珍品', quality: 'exquisite', craftTier: 'master' }];
+    world.state.workOutputs = [
+      ...Array.from({ length: 14 }, (_, i) => workRow(`w${i}`, { name: `测试作品${i}` })),
+      workRow('market', { makerName: '阿鱼', orderId: 'ord', nonResellable: true, quality: 'exquisite', qualityLabel: '臻品', name: '街坊大师作品' }),
+    ];
+    world.store.save(world.state);
+    const tool = world.tools().find((t) => t.name === 'life_item_use');
+    const list = await tool.handler({ mode: 'list' });
+    assert.match(list.text, /测试作品0/);
+    assert.match(list.text, /测试作品13/, '工具 list 不得截断 12 项');
+    assert.match(list.text, /街坊大师作品/);
+    assert.match(list.text, /街坊臻品/);
+    assert.match(list.text, /居家心情恢复 \+2%/, '邻居候选预览真实恢复收益');
+    assert.doesNotMatch(list.text, /四档·大师臻品（[^）]*街坊大师作品/, '邻居候选不得套用荣誉柜四档');
+
+    const snap = await world.panelInvoke('home', 'snapshot', []);
+    const ncc = snap.uiV2.neighborCollection.candidates.find((c) => c.key === 'market');
+    assert.ok(ncc);
+    assert.equal(ncc.gain.mood, 2);
+    assert.equal(ncc.gain.moodRecovery, 0.02);
+    assert.equal(/大师|四档/.test(ncc.tierLabel), false);
+
+    const doc = makeDom();
+    globalThis.document = doc;
+    try {
+      globalThis.window = { document: doc, innerWidth: 1280, innerHeight: 800 };
+      const panelMod = await import(`../web/panel-3.7.0.js?hctFix=${Date.now()}`);
+      const root = doc.createElement('div');
+      doc.body.append(root);
+      await panelMod.default.panels.home.mount({ root, language: 'zh', invoke: async () => snap, timeout: () => 0 });
+      assert.match(root.textContent, /测试作品13/, '面板不得截断 12 项候选');
+      assert.match(root.textContent, /居家心情恢复 \+2%/);
+      const walk = (n) => [n, ...(n.children || []).flatMap(walk)];
+      const replaceBtn = walk(root).find((n) => n.tagName === 'BUTTON' && n.textContent === '替换');
+      assert.ok(replaceBtn);
+      replaceBtn.click();
+      assert.match(root.textContent, /已选要替换的展位：【臻品】已摆珍品/);
+      assert.doesNotMatch(root.textContent, /已选要替换的展位：wo-original-abc/, '替换目标显示中文标题而非裸 ID');
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+      if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+    }
+  } finally {
+    await world.stop?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2⑭ 旧证书补证收紧与套装 ready/active 语义（ui-v2 同口径）', () => {
+  const c = COURSE_CATALOG[0];
+  const raw = JSON.parse(JSON.stringify(freshState(T)));
+  raw.homeDecor = withCabinet();
+  raw.homeDecor.honorCabinet = [{ id: c.id, kind: 'certificate', title: '无效' }];
+  let st = normalize(raw, T);
+  assert.equal(st.knowledgeSystem.completedCourseArchive?.[c.id], undefined, '裸课程 ID/无效标题绝不补证');
+  assert.deepEqual(Object.keys(st.knowledgeSystem.completedCourseArchive ?? {}), []);
+  assert.equal(listCabinetCandidates(st, 'honor').some((x) => x.key.startsWith('cert:')), false);
+  st = normalize(normalize(st, T), T);
+  assert.equal(st.knowledgeSystem.completedCourseArchive?.[c.id], undefined);
+
+  const raw2 = JSON.parse(JSON.stringify(freshState(T)));
+  raw2.homeDecor = withCabinet();
+  raw2.homeDecor.honorCabinet = [{ id: `cert-${c.id}-abc`, kind: 'certificate', title: '旧首证' }];
+  assert.equal(normalize(raw2, T).knowledgeSystem.completedCourseArchive[c.id].courseId, c.id);
+
+  const raw3 = JSON.parse(JSON.stringify(freshState(T)));
+  raw3.homeDecor = withCabinet();
+  raw3.homeDecor.honorCabinet = [{ id: 'slot-x', kind: 'certificate', title: `${c.name}结业证书` }];
+  assert.equal(normalize(raw3, T).knowledgeSystem.completedCourseArchive[c.id].courseId, c.id);
+
+  const d = withCabinet();
+  d.honorCabinet = [
+    { id: 't', kind: 'trophy', title: '金奖杯', awardScore: 88 },
+    { id: 'w', kind: 'work_output', title: '【臻品】画集', quality: 'exquisite', sourceId: 'wb_art_concept_artbook', craftTier: 'master' },
+    { id: 's', kind: 'souvenir', title: '纪念章', refPrice: 16, catalogId: 'jp_fukuoka_souv_1' },
+  ];
+  const home = computeHomePassiveBonuses(d, undefined, { atHome: true });
+  assert.equal(home.setBonusReady, true);
+  assert.equal(home.setBonusActive, true);
+  assert.ok(home.cabinetMoodBonus >= 4);
+  const away = computeHomePassiveBonuses(d, undefined, { atHome: false });
+  assert.equal(away.setBonusReady, true, '离家仍保留 ready');
+  assert.equal(away.setBonusActive, false);
+  assert.deepEqual([
+    away.cabinetMoodBonus, away.cabinetCraftQualityBonus, away.cabinetGraceBonusHours,
+    away.cabinetMoodRecoveryBonus, away.cabinetInspirationBonus,
+  ], [0, 0, 0, 0, 0], '离家收益全零');
+  const unplaced = { ...d, placed: {} };
+  const up = computeHomePassiveBonuses(unplaced, undefined, { atHome: true });
+  assert.equal(up.setBonusReady, true, '未摆柜也保留 ready');
+  assert.equal(up.setBonusActive, false);
+  assert.deepEqual([up.cabinetMoodBonus, up.cabinetCraftQualityBonus, up.cabinetGraceBonusHours], [0, 0, 0]);
+  assert.equal(computeHomePassiveBonuses({ ...d, honorCabinet: d.honorCabinet.slice(0, 2) }, undefined, { atHome: true }).setBonusReady, false);
+
+  const baseInput = {
+    now: T, dataDir: tmpdir(), townName: '兰州', homeTierLabel: '城中村', inTrip: false, journeyPhase: 'home', journeyCity: '',
+    isSleeping: false, activeItemBuffs: [],
+    effectivePassives: { decayRelief: 0, loadRelief: 0, knowledgeEfficiency: 0, craftQualityBonus: 0 },
+    ownCash: 0, allowanceCash: 0, totalCash: 0, noticeBoard: [],
+  };
+  const snapAway = buildUiSnapshotV2({ ...baseInput, inTrip: true, journeyPhase: 'staying', journeyCity: '外地', homeDecor: { ...d }, strictHome: false });
+  assert.equal(snapAway.honorCabinet.setBonusReady, true);
+  assert.equal(snapAway.honorCabinet.setBonusActive, false);
+  const snapUnplaced = buildUiSnapshotV2({ ...baseInput, homeDecor: { ...unplaced }, strictHome: true });
+  assert.equal(snapUnplaced.honorCabinet.setBonusReady, true);
+  assert.equal(snapUnplaced.honorCabinet.setBonusActive, false);
 });

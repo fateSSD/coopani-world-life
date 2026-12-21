@@ -4243,6 +4243,15 @@ const panels = {
         let lastSnap = null;
         let replaceTarget = '';
         let neighborReplaceTarget = '';
+        const candGainText = (g) => {
+          const gain = g || { mood: 1 };
+          const parts = [`心情基线 +${gain.mood ?? 0}`];
+          if (gain.craftQuality > 0) parts.push(`工坊高品率 +${Math.round(gain.craftQuality * 100)}%`);
+          if (gain.graceHours > 0) parts.push(`学识防荒废宽限 +${gain.graceHours}h`);
+          if (gain.moodRecovery > 0) parts.push(`居家心情恢复 +${Math.round(gain.moodRecovery * 100)}%`);
+          if (gain.inspiration > 0) parts.push(`居家灵感 +${Math.round(gain.inspiration * 100)}%`);
+          return parts.join(' · ');
+        };
         let moveBusy = false;
         let moveMsg = '';
         let alive = true;
@@ -4475,12 +4484,15 @@ const panels = {
           const cabCands = cab.candidates || [];
           if (cab.owned && cabCands.length) {
             const candBox = el('div', 'lf-cabinet-cands');
-            candBox.append(el('p', 'lf-sec', replaceTarget ? `已选要替换的展位：${replaceTarget}（点候选右侧按钮完成替换）` : '可入柜候选：'));
-            for (const c of cabCands.slice(0, 12)) {
+            const replaceLabel = replaceTarget
+              ? ((cab.slots || []).find((s) => s.id === replaceTarget || s.title === replaceTarget)?.title || replaceTarget)
+              : '';
+            candBox.append(el('p', 'lf-sec', replaceTarget ? `已选要替换的展位：${replaceLabel}（点候选右侧按钮完成替换）` : '可入柜候选：'));
+            for (const c of cabCands) {
               const row = el('div', 'lf-cabinet-cand');
               row.append(el('strong', null, c.title || c.id));
               row.append(el('span', 'lf-chip own', c.tierLabel || ''));
-              row.append(el('span', 'lf-muted', `心情基线 +${c.gain ? c.gain.mood : 1}`));
+              row.append(el('span', 'lf-muted', candGainText(c.gain)));
               const btn = el('button', 'lf-btn sm primary', replaceTarget ? '替换此格' : '入柜');
               btn.type = 'button';
               btn.disabled = !cab.canOperate || (!replaceTarget && !c.canPlace);
@@ -4542,12 +4554,15 @@ const panels = {
           const ncCands = nc.candidates || [];
           if (ncCands.length) {
             const candBox = el('div', 'lf-cabinet-cands');
-            candBox.append(el('p', 'lf-sec', neighborReplaceTarget ? `已选要替换的珍藏位：${neighborReplaceTarget}` : '可入角候选：'));
-            for (const c of ncCands.slice(0, 12)) {
+            const ncReplaceLabel = neighborReplaceTarget
+              ? ((nc.slots || []).find((s) => s.id === neighborReplaceTarget || s.title === neighborReplaceTarget)?.title || neighborReplaceTarget)
+              : '';
+            candBox.append(el('p', 'lf-sec', neighborReplaceTarget ? `已选要替换的珍藏位：${ncReplaceLabel}` : '可入角候选：'));
+            for (const c of ncCands) {
               const row = el('div', 'lf-cabinet-cand');
               row.append(el('strong', null, c.title || c.id));
               row.append(el('span', 'lf-chip own', c.tierLabel || ''));
-              row.append(el('span', 'lf-muted', `心情基线 +${c.gain ? c.gain.mood : 1}`));
+              row.append(el('span', 'lf-muted', candGainText(c.gain)));
               const btn = el('button', 'lf-btn sm primary', neighborReplaceTarget ? '替换此格' : '入角');
               btn.type = 'button';
               btn.disabled = !nc.canOperate || (!neighborReplaceTarget && !c.canPlace);

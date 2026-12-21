@@ -197,8 +197,7 @@ export function resolveWorkCraftTier(
 
 /** 证书格可核验的课程 ID（`cert-<courseId>-<base36Ms>` 或 `<课程名>结业证书`）；无法核验返回 null，绝不补证。 */
 export function courseIdOfCertificate(idOrTitle: unknown, title?: unknown): string | null {
-  const id = String(idOrTitle ?? '');
-  if (COURSE_CATALOG.some((c) => c.id === id)) return id;
+  const id = String(idOrTitle ?? '').trim();
   if (id.startsWith('cert-')) {
     const rest = id.slice('cert-'.length);
     const hit = COURSE_CATALOG.find((c) => new RegExp(`^${c.id}-[0-9a-z]+$`).test(rest));
@@ -207,6 +206,20 @@ export function courseIdOfCertificate(idOrTitle: unknown, title?: unknown): stri
   const t = String(title ?? '').trim();
   const byTitle = COURSE_CATALOG.find((c) => `${c.name}结业证书` === t);
   return byTitle ? byTitle.id : null;
+}
+
+/** 街坊手作判定：凡带街坊制作者/订单号或禁转卖标记的成品只进街坊珍藏角，绝不能冒充自制进荣誉柜。 */
+export function isNeighborWork(wo: { makerName?: string; orderId?: string; nonResellable?: boolean } | null | undefined): boolean {
+  if (!wo) return false;
+  return Boolean(wo.makerName?.trim() || wo.orderId?.trim() || wo.nonResellable === true);
+}
+
+/** 街坊珍藏角单格收益预览（精品 +1；臻品 +2 基线 + 居家心情恢复 +2%），绝不套用荣誉柜四档。 */
+export function neighborSlotGain(entry: HonorCabinetEntry): CabinetSlotGain {
+  if (qualityOfCabinetEntry(entry) === 'exquisite') {
+    return { tier: 3, mood: 2, craftQuality: 0, graceHours: 0, moodRecovery: 0.02, inspiration: 0 };
+  }
+  return { tier: 2, mood: 1, craftQuality: 0, graceHours: 0, moodRecovery: 0, inspiration: 0 };
 }
 
 export function qualityOfCabinetEntry(entry: Pick<HonorCabinetEntry, 'title' | 'quality'>): 'fine' | 'exquisite' | undefined {
@@ -702,9 +715,6 @@ export function computeHomePassiveBonuses(
   let cabGrace = 0;
   let cabRecovery = 0;
   let cabInspiration = 0;
-  let hasTrophy = false;
-  let hasWork = false;
-  let hasSouvenir = false;
   if (honorSlotsUnlocked > 0) {
     for (const e of safe.honorCabinet.slice(0, 6)) {
       if (e.archived) continue;
@@ -714,13 +724,14 @@ export function computeHomePassiveBonuses(
       cabGrace += g.graceHours;
       cabRecovery += g.moodRecovery;
       cabInspiration += g.inspiration;
-      if (e.kind === 'trophy') hasTrophy = true;
-      else if (e.kind === 'work_output') hasWork = true;
-      else if (e.kind === 'souvenir') hasSouvenir = true;
     }
   }
-  const setBonusReady = hasTrophy && hasWork && hasSouvenir;
-  const setBonusActive = setBonusReady && honorSlotsUnlocked > 0;
+  /* 套装「齐备」只看荣誉柜内三类实体是否齐全（离家/未摆也保留 ready），「生效」才要求居家且已摆柜。 */
+  const honorSetKinds = (decor?.honorCabinet ?? []).slice(0, 6).filter((e) => !e.archived);
+  const setBonusReady = honorSetKinds.some((e) => e.kind === 'trophy')
+    && honorSetKinds.some((e) => e.kind === 'work_output')
+    && honorSetKinds.some((e) => e.kind === 'souvenir');
+  const setBonusActive = setBonusReady && atHome && honorSlotsUnlocked > 0;
   const cabinetMoodBonus = honorSlotsUnlocked > 0
     ? Math.min(CABINET_CAPS.mood, Math.min(CABINET_CAPS.entryTierMood, entryTierMood) + higherTierMood
       + (setBonusActive ? CABINET_CAPS.setMood : 0))

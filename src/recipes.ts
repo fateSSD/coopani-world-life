@@ -69,7 +69,7 @@ import {
   type KnowledgeDomain,
   type KnowledgeSystemState,
 } from './knowledge.ts';
-import { NEIGHBOR_COLLECTION_MAX_SLOTS } from './home-decor.ts';
+import { NEIGHBOR_COLLECTION_MAX_SLOTS, isNeighborWork, resolveWorkCraftTier } from './home-decor.ts';
 import type { HomeDecorItemDef, HomeDecorState } from './home-decor.ts';
 import {
   ITEM_BUFF_SLOT_LABEL,
@@ -2887,7 +2887,7 @@ export function applyUseWorkOutput(
     }
     const decor = (state.homeDecor = state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] });
     const makerName = wo.makerName?.trim();
-    if (makerName) {
+    if (isNeighborWork(wo)) {
       // 街坊购入的精品/臻品进独立「街坊珍藏角」3 格，无需先买荣誉柜；入角即锁定不可转卖。
       const collection = (decor.neighborCollection ??= []);
       if (collection.length >= NEIGHBOR_COLLECTION_MAX_SLOTS) {
@@ -2907,15 +2907,19 @@ export function applyUseWorkOutput(
         id: kept.id,
         kind: 'work_output',
         title: `【${wo.qualityLabel}】${wo.name}`,
-        note: `购自「${wo.makerName}」珍藏（基线+1）`,
+        note: `购自「${makerName || '街坊'}」珍藏（基线+1）`,
+        quality: wo.quality === 'exquisite' ? 'exquisite' : 'fine',
+        craftTier: resolveWorkCraftTier({ jobId: wo.jobId, name: wo.name }, opts.customWorkbench),
+        nonResellable: true,
+        ...(makerName ? { makerName } : {}),
       });
-      pushMemory(state, `把购自「${wo.makerName}」的【${wo.qualityLabel}】「${wo.name}」放进客厅街坊珍藏角，居家心情基线又稳了一格。`, now);
+      pushMemory(state, `把购自「${makerName || '街坊'}」的【${wo.qualityLabel}】「${wo.name}」放进客厅街坊珍藏角，居家心情基线又稳了一格。`, now);
       state.updatedAt = now.toISOString();
       return {
         ok: true,
         mode,
         item: wo,
-        effectText: `已将购自「${wo.makerName}」的【${wo.qualityLabel}】「${wo.name}」纳入客厅街坊珍藏角（当前 ${collection.length}/3 格，居家心情基线 +1，禁止摆摊转卖）。`,
+        effectText: `已将购自「${makerName || '街坊'}」的【${wo.qualityLabel}】「${wo.name}」纳入客厅街坊珍藏角（当前 ${collection.length}/3 格，居家心情基线 +1，禁止摆摊转卖）。`,
       };
     }
     const hasCabinet = Object.values(decor.placed ?? {}).includes('lr_cabinet_honor') || (decor.ownedIds ?? []).includes('lr_cabinet_honor');

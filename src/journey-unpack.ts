@@ -218,19 +218,23 @@ function physicalKey(item: JourneyReturnItem): string {
   return `specialty:${item.itemId ?? item.instanceId ?? item.bundleItemId}`;
 }
 
-function specialtyMatches(sp: SpecialtyBagItem, item: JourneyReturnItem): boolean {
+/** 归途实物精确匹配：精确实例 id 优先；否则五元组 (catalogId, nonResellable, tripId, giftedPhotoId, city) 全等。 */
+function exactSpecialtyMatch(sp: SpecialtyBagItem, item: JourneyReturnItem): boolean {
   const iid = item.instanceId ?? item.itemId;
   if (iid && sp.id === iid) return true;
-  const cat = item.catalogId ?? item.itemId ?? item.instanceId;
-  if (cat && (sp.catalogId ?? sp.id) === cat) {
-    const trip = item.tripId ?? '';
-    if (!trip || !sp.tripId || sp.tripId === trip) return true;
-  }
-  return false;
+  if (item.kind === 'souvenir' && sp.category !== 'souvenir') return false;
+  const cat = String(item.catalogId ?? item.itemId ?? item.instanceId ?? '').trim();
+  if (!cat) return false;
+  const spCat = String(sp.catalogId ?? '').trim() || sp.id;
+  if (spCat !== cat) return false;
+  if (Boolean(sp.nonResellable) !== Boolean(item.nonResellable)) return false;
+  if ((sp.tripId ?? '') !== (item.tripId ?? '')) return false;
+  if ((sp.giftedPhotoId ?? '') !== ((item as { giftedPhotoId?: string }).giftedPhotoId ?? '')) return false;
+  return (sp.city ?? '') === (item.city ?? '');
 }
 
 function hasSpecialty(state: LifeState, item: JourneyReturnItem): boolean {
-  return (state.specialties ?? []).some((sp) => specialtyMatches(sp, item));
+  return (state.specialties ?? []).some((sp) => exactSpecialtyMatch(sp, item));
 }
 
 export interface IngestReturnResult {
@@ -389,10 +393,40 @@ function finishItem(state: LifeState, item: UnpackQueueItem, patch: Record<strin
  */
 function placeQueueSouvenir(state: LifeState, item: UnpackQueueItem, nowMs: number): { ok: boolean; errorCode?: string; reason?: string; slotId?: string } {
   const bag = state.specialties ?? [];
-  const cabId = item.instanceId ?? item.catalogId ?? item.bundleItemId;
-  let sp = bag.find((x) => specialtyMatches(x, item) && !x.lockedInCabinet);
+  const slotOf = (id: string): string | undefined => (state.homeDecor?.honorCabinet ?? [])
+    .find((e) => e.kind === 'souvenir' && (e.sourceId ?? e.id) === id)?.id;
+  let sp: SpecialtyBagItem | undefined;
+  const exactId = item.instanceId ?? item.itemId;
+  if (exactId) {
+    const exact = bag.find((x) => x.id === exactId);
+    if (exact) {
+      if (exact.lockedInCabinet) {
+        const existingSlot = slotOf(exact.id);
+        if (existingSlot) return { ok: true, slotId: existingSlot };
+        exact.lockedInCabinet = false;
+      }
+      sp = exact;
+    }
+  }
+  if (!sp) sp = bag.find((x) => !x.lockedInCabinet && exactSpecialtyMatch(x, item));
+  if (!sp) {
+    const lockedMatches = bag.filter((x) => x.lockedInCabinet && exactSpecialtyMatch(x, item));
+    for (const cand of lockedMatches) {
+      const existingSlot = slotOf(cand.id);
+      if (existingSlot) return { ok: true, slotId: existingSlot };
+    }
+    if (lockedMatches.length > 0) {
+      sp = lockedMatches[0]!;
+      sp.lockedInCabinet = false;
+    }
+  }
   let created = false;
   if (!sp) {
+    if (item.alreadyOwned) {
+      /* 入队时已持有、如今实物已消耗/售出：绝不凭空造第二件。 */
+      return { ok: false, errorCode: 'ALREADY_OWNED_MISSING', reason: '这件归途纪念品入队时已确认在背包里，但对应实物已不在（可能已使用或售出），不能凭空再造一件。' };
+    }
+    const cabId = item.instanceId ?? item.catalogId ?? item.bundleItemId;
     const catDef = item.catalogId ? CITY_SPECIALTIES.find((x) => x.id === item.catalogId) : undefined;
     sp = {
       id: uniqueSpecialtyId(bag, cabId),
@@ -413,8 +447,8 @@ function placeQueueSouvenir(state: LifeState, item: UnpackQueueItem, nowMs: numb
   if (created) state.specialties = (state.specialties ?? []).filter((x) => x.id !== sp!.id);
   /* 同一实例已在柜里：视为已陈列成功（只结清队列，不重复占格）。 */
   if (res.errorCode === 'ALREADY_PLACED') {
-    const existing = (state.homeDecor?.honorCabinet ?? []).find((e) => e.kind === 'souvenir' && (e.sourceId ?? e.id) === sp!.id);
-    if (existing) return { ok: true, slotId: existing.id };
+    const existing = slotOf(sp.id);
+    if (existing) return { ok: true, slotId: existing };
   }
   return res;
 }
@@ -428,7 +462,37 @@ function placeQueueTrophy(state: LifeState, bundleItemId: string, nowMs: number)
   if (res.ok) return res;
   if (res.errorCode === 'ALREADY_PLACED') {
     const existing = (state.homeDecor?.honorCabinet ?? []).find((e) => e.kind === 'trophy' && (e.sourceId ?? e.id) === bundleItemId);
-    if (existing) return { ok: true, slotId: existing.id };
+    if (existing) {
+      /* 已锁在柜里：幂等结清仍滞留在队列里的同一条目，不重复占格。 */
+      const comp = state.dlcCompanion as unknown as Record<string, unknown> | undefined;
+      if (comp && Array.isArray(comp.unpackQueue)) {
+        const queue = comp.unpackQueue as Record<string, unknown>[];
+        const idx = queue.findIndex((q) => q && q.bundleItemId === bundleItemId
+          && (q.kind === 'souvenir' || q.kind === 'trophy'));
+        if (idx >= 0) {
+          const [queued] = queue.splice(idx, 1);
+          if (!Array.isArray(comp.unpackedHistory)) comp.unpackedHistory = [];
+          const hist = comp.unpackedHistory as Record<string, unknown>[];
+          if (!hist.some((h) => h && h.bundleItemId === bundleItemId)) {
+            const qScore = Number(queued.score);
+            hist.push({
+              bundleItemId,
+              tripId: queued.tripId,
+              kind: 'trophy',
+              sourceId: bundleItemId,
+              physicalKey: `trophy:${bundleItemId}`,
+              unpackAction: 'display_cabinet',
+              unpackedAtMs: nowMs,
+              instanceId: queued.instanceId,
+              name: queued.name,
+              ...(Number.isFinite(qScore) ? { score: qScore } : {}),
+              track: typeof queued.track === 'string' ? queued.track : '',
+            });
+          }
+        }
+      }
+      return { ok: true, slotId: existing.id };
+    }
   }
   return res;
 }
@@ -574,7 +638,8 @@ export function unpackJourneyItem(
       return { ok: false, errorCode: 'WRONG_ITEM_KIND', text: `「${bundleItemId}」不是便携特产包。`, action };
     }
     const iid = item.itemId ?? item.instanceId ?? bundleItemId;
-    const existing = (state.specialties ?? []).find((x) => specialtyMatches(x, { ...item, instanceId: iid }));
+    const existing = (state.specialties ?? []).find((x) => x.id === iid)
+      ?? (state.specialties ?? []).find((x) => exactSpecialtyMatch(x, { ...item, instanceId: iid }));
     let added = false;
     let target: SpecialtyBagItem;
     if (existing) {

@@ -90,7 +90,7 @@ import {
   recentVisits, remember, dropWant, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   refundPendingStallPostReservation,
-  HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
+  HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem, isNeighborWork,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
   type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
@@ -951,6 +951,8 @@ export class LifeWorld implements World {
   private lastBoothPaidAt: Partial<Record<'prime' | 'flagship', number>> = {};
   /** 当事件结算或推送写盘失败时置 true，确保下一跳/工具前重试补存。 */
   private stateSaveDirty = false;
+  /** 单 44：工具前结算的事务快照；该次工具落盘失败时整体回滚到调用前且不广播。 */
+  private pendingSettleTx: { backup: LifeState; dirtyBefore: boolean; generation: number } | null = null;
   /** 离线离开时长（毫秒）：仅在冷启动/睡眠唤醒检测到 >=4h 断档时记录，供下一次 advance() 触发白天地板与离线自理，消费后立即清零。 */
   private pendingAwayMs = 0;
 
@@ -1130,19 +1132,31 @@ export class LifeWorld implements World {
     now: Date,
     mutator: (draft: LifeState) => T,
   ): T & { errorCode?: string } {
+    const tx = this.pendingSettleTx;
+    this.pendingSettleTx = null;
+    const rollback = (): void => {
+      if (!tx) return;
+      this.state = tx.backup;
+      this.stateSaveDirty = tx.dirtyBefore;
+    };
     const draft = structuredClone(this.state);
     let res: T;
     try {
       res = mutator(draft);
     } catch (e) {
+      rollback();
       this.log?.warn(`模拟鱼生：展柜草稿事务执行失败 ${(e as Error).message}`);
       return { ok: false, errorCode: 'MUTATION_FAILED', reason: '这次整理没成功，存档未改动。' } as T & { errorCode?: string };
     }
-    if (!res.ok) return res;
+    if (!res.ok) {
+      rollback();
+      return res;
+    }
     try {
       this.store.save(draft);
     } catch (e) {
-      this.stateSaveDirty = true;
+      rollback();
+      if (!tx) this.stateSaveDirty = true;
       this.log?.warn(`模拟鱼生：展柜草稿事务落盘失败 ${(e as Error).message}；原存档零变更`);
       const msg = '存档写入失败，这次整理没有生效，请稍后重试。';
       return { ...res, ok: false, errorCode: 'SAVE_FAILED', reason: msg, text: msg } as T & { errorCode?: string; text?: string };
@@ -1151,6 +1165,15 @@ export class LifeWorld implements World {
     this.stateSaveDirty = false;
     this.broadcastLife(now);
     return res;
+  }
+
+  /** 工具在事务化前置结算后若未进入提交（参数/位置校验失败），回滚结算变更且不广播。 */
+  private discardPendingSettleIfUncommitted(): void {
+    const tx = this.pendingSettleTx;
+    this.pendingSettleTx = null;
+    if (!tx) return;
+    this.state = tx.backup;
+    this.stateSaveDirty = tx.dirtyBefore;
   }
 
   /** 展柜/珍藏角变更后的即时心情重算（草稿内执行）。 */
@@ -5605,7 +5628,39 @@ export class LifeWorld implements World {
     }
   }
 
-  private async settleBeforeTool(now: Date, opts?: { skipShopSync?: boolean }): Promise<void> {
+  private async settleBeforeTool(now: Date, opts?: { skipShopSync?: boolean; transactional?: boolean }): Promise<void> {
+    if (!opts?.transactional) {
+      await this.settleBeforeToolCore(now, opts);
+      return;
+    }
+    const generation = this.stateGeneration;
+    const backup = structuredClone(this.state);
+    const dirtyBefore = this.stateSaveDirty;
+    const hadOwnBroadcast = Object.prototype.hasOwnProperty.call(this, 'broadcastLife');
+    const origBroadcast = this.broadcastLife;
+    const origSave = this.store.save;
+    /* 事务化前置结算：结算期间不对外广播、不单独落盘；最终由草稿事务一次存盘成功后才提交/广播。 */
+    (this as unknown as { broadcastLife: (n: Date, o?: { strict?: boolean }) => void }).broadcastLife = () => {};
+    (this.store as unknown as { save: (s: LifeState) => void }).save = () => {};
+    try {
+      await this.settleBeforeToolCore(now, opts);
+    } catch (e) {
+      this.state = backup;
+      this.stateSaveDirty = dirtyBefore;
+      throw e;
+    } finally {
+      if (hadOwnBroadcast) {
+        (this as unknown as { broadcastLife: (n: Date, o?: { strict?: boolean }) => void }).broadcastLife = origBroadcast;
+      } else {
+        delete (this as unknown as { broadcastLife?: unknown }).broadcastLife;
+      }
+      (this.store as unknown as { save: (s: LifeState) => void }).save = origSave;
+    }
+    if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
+    this.pendingSettleTx = { backup, dirtyBefore, generation };
+  }
+
+  private async settleBeforeToolCore(now: Date, opts?: { skipShopSync?: boolean }): Promise<void> {
     const generation = this.stateGeneration;
     if (this.settleFlight) {
       await this.settleFlight;
@@ -19511,12 +19566,14 @@ export class LifeWorld implements World {
       optionalDlc: 'companion_phase2',
       handler: async (args: any) => {
         const now = this.now();
-        await this.settleBeforeTool(now);
+        const actionRaw = String(args?.action ?? 'inspect').trim();
+        const allowed: JourneyUnpackAction[] = ['inspect', 'display_cabinet', 'pin_photo', 'archive_note', 'unpack_specialty'];
+        const txMode = actionRaw !== 'inspect';
+        await this.settleBeforeTool(now, txMode ? { transactional: true } : undefined);
+        try {
         if (!this.cfg.dlcCompanionEnabled) {
           return { ok: false, errorCode: 'DLC_DISABLED', text: '二期扩展未开启，无法拆箱归途带回队列。', queue: [] };
         }
-        const actionRaw = String(args?.action ?? 'inspect').trim();
-        const allowed: JourneyUnpackAction[] = ['inspect', 'display_cabinet', 'pin_photo', 'archive_note', 'unpack_specialty'];
         if (!allowed.includes(actionRaw as JourneyUnpackAction)) {
           return { ok: false, errorCode: 'UNKNOWN_ACTION', text: `不支持的拆箱动作「${actionRaw}」，可用 inspect / display_cabinet / pin_photo / archive_note / unpack_specialty。`, queue: [] };
         }
@@ -19543,6 +19600,9 @@ export class LifeWorld implements World {
         });
         if (generation !== this.stateGeneration) return { ok: false, errorCode: 'STATE_CLEARED', text: '生活档案刚刚被清理，本次操作已取消。', queue: [] };
         return res;
+        } finally {
+          this.discardPendingSettleIfUncommitted();
+        }
       },
     };
   }
@@ -20589,12 +20649,13 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any) => {
         const now = this.now();
-        await this.settleBeforeTool(now);
+        const mode = (String(args?.mode ?? 'list').trim() || 'list') as 'list' | ItemUseMode | 'uncabinet';
+        const txMode = mode === 'cabinet' || mode === 'uncabinet';
+        await this.settleBeforeTool(now, txMode ? { transactional: true } : undefined);
         const generation = this.stateGeneration;
         const cleared = () => ({ text: '生活档案刚刚被清理，本次操作已取消。' });
-        const mode = (String(args?.mode ?? 'list').trim() || 'list') as 'list' | ItemUseMode | 'uncabinet';
         const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
-
+        try {
         if (mode === 'list') {
           const items = (this.state.workOutputs ?? []).filter((w) => w.count > 0 && !w.lockedInCabinet);
           const buffs = this.state.activeItemBuffs ?? [];
@@ -20618,9 +20679,9 @@ export class LifeWorld implements World {
           const honorLines = slotLines(decor?.honorCabinet, 6, '荣誉展示柜还是空的。');
           const neighborLines = slotLines(decor?.neighborCollection, 3, '街坊珍藏角还是空的。');
           const candLines = (area: CabinetArea): string => {
-            const cands = listCabinetCandidates(this.state, area, merged.workbenches).filter((c) => c.canPlace).slice(0, 12);
+            const cands = listCabinetCandidates(this.state, area, merged.workbenches).filter((c) => c.canPlace || c.replaceable);
             return cands.length
-              ? cands.map((c) => `- ${c.key}「${c.title}」→ ${c.tierLabel}（${cabinetGainText(c.gain)}）`).join('\n')
+              ? cands.map((c) => `- ${c.key}「${c.title}」→ ${c.tierLabel}（${cabinetGainText(c.gain)}）${c.needsReplace ? '（满格，可传 replace_id 替换）' : ''}`).join('\n')
               : '暂无新的可入柜候选。';
           };
           return {
@@ -20638,10 +20699,14 @@ export class LifeWorld implements World {
           const replaceId = String(args?.replace_id ?? '').trim();
           const res = this.commitStateMutation(now, (draft) => {
             const q = itemQuery.toLowerCase();
-            const wo = (draft.workOutputs ?? []).find((w) => w.count > 0 && !w.lockedInCabinet && !w.archived
-              && (w.id === itemQuery || w.jobId === itemQuery || w.name.toLowerCase() === q));
+            const avail = (draft.workOutputs ?? []).filter((w) => w.count > 0 && !w.lockedInCabinet && !w.archived);
+            const wo = avail.find((w) => w.id === itemQuery || w.jobId === itemQuery || w.name.toLowerCase() === q)
+              ?? (() => {
+                const inc = avail.filter((w) => w.name.toLowerCase().includes(q));
+                return inc.length === 1 ? inc[0] : undefined;
+              })();
             const inHonor = (draft.homeDecor?.honorCabinet ?? []).some((e) => e.id === itemQuery || e.sourceId === itemQuery || e.title === itemQuery);
-            const area: CabinetArea = mode === 'uncabinet' ? (inHonor ? 'honor' : 'neighbor') : (wo?.makerName?.trim() ? 'neighbor' : 'honor');
+            const area: CabinetArea = mode === 'uncabinet' ? (inHonor ? 'honor' : 'neighbor') : (isNeighborWork(wo) ? 'neighbor' : 'honor');
             const r = mode === 'uncabinet'
               ? applyCabinetRemove(draft, area, itemQuery, now)
               : replaceId
@@ -20665,6 +20730,9 @@ export class LifeWorld implements World {
         this.recordUsedPurchasedWorkOutput(item, now, j, summary, generation, true);
         if (this.saveDeliveredState()) this.broadcastLife(now);
         return { text: res.effectText ?? '已完成。' };
+        } finally {
+          this.discardPendingSettleIfUncommitted();
+        }
       },
     };
   }

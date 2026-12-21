@@ -208,8 +208,8 @@ import {
 import {
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, HOME_ROOM_LABEL, HOME_SLOT_LABEL,
   CABINET_TIER_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, cabinetSlotGain, computeHomePassiveBonuses,
-  courseIdOfCertificate, findHomeDecorItem, freshHomeDecor, normHomeDecor, placeHomeItem, resolveWorkCraftTier,
-  hasOwnedHonorCabinet,
+  courseIdOfCertificate, findHomeDecorItem, freshHomeDecor, isNeighborWork, neighborSlotGain, normHomeDecor,
+  placeHomeItem, resolveWorkCraftTier, hasOwnedHonorCabinet,
   normTravelDisplaySlots, travelDisplaySlotsFor, TRAVEL_DISPLAY_BASE_SLOTS, TRAVEL_DISPLAY_MAX_SLOTS,
   type CabinetSlotGain, type HomeDecorItemDef, type HomeDecorState, type HonorCabinetEntry, type TravelDisplayEntry,
 } from './home-decor.ts';
@@ -312,7 +312,7 @@ export {
   mealSlopeValue, mealTierFromRecipeTier, normActiveMealBuff, normalizeMealQuality, normalizeMealTier,
   projectActiveMealBuff, reallocateActiveMealBuff, resolveMealPresetForRecipe, validateMealAllocation,
   evaluateJobEligibility, partitionAndSortJobs, formatJobEligibilityList, jobCycleSpecOf,
-  HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem,
+  HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem, isNeighborWork,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
 };
 
@@ -3149,6 +3149,9 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
     honor,
     courseIdOfCertificate,
   );
+  if (!st.knowledgeSystem.completedCourseArchive && honor.some((e) => e.kind === 'certificate')) {
+    st.knowledgeSystem.completedCourseArchive = {};
+  }
 
   /* ② 老档误写 kind:'souvenir' 的 hc-* / hobby-comp-* 雅集奖杯正名为 trophy，并回填分数/等级。 */
   const comp = st.dlcCompanion as unknown as Record<string, unknown> | undefined;
@@ -3186,13 +3189,32 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
   }
   st.specialtyCollected = (st.specialtyCollected ?? []).filter((id) => !isCompKey(id));
 
-  /* ③ 作品仓实例锁回填（含 count > 1 拆件）与背包错锁/整堆锁修正。 */
+  /* ③ 先拆分同 ID 重复行：老档同一 ID 的锁/非锁双行必须在重载后成为两个唯一实例。 */
+  const dedupeRowIds = <T extends { id: string }>(list: T[], tag: string): void => {
+    const seen = new Set<string>();
+    for (const row of list) {
+      let id = row.id;
+      while (seen.has(id)) id = `${row.id}-${tag}-${cabinetUid8()}`;
+      row.id = id;
+      seen.add(id);
+    }
+  };
+  dedupeRowIds(st.specialties, 'dup');
+  dedupeRowIds(st.workOutputs, 'dup');
+
+  /* ④ 作品仓实例锁回填（按全局独占分配，避免同一实物承载两格；悬空展位不造物）。 */
   const referencedWork = new Set<string>();
   const lockWork = (e: HonorCabinetEntry, isNeighbor: boolean): void => {
     if (e.kind !== 'work_output') return;
-    const w = st.workOutputs.find((x) => x.id === (e.sourceId ?? e.id));
+    const ref = e.sourceId ?? e.id;
+    const titleName = String(e.title ?? '').replace(/^【[^】]*】/, '').trim();
+    let w = st.workOutputs.find((x) => x.id === ref && !referencedWork.has(x.id));
+    if (!w) {
+      const cands = st.workOutputs.filter((x) => !referencedWork.has(x.id)
+        && (x.name === titleName || (e.catalogId ? x.jobId === e.catalogId : false)));
+      if (cands.length === 1) w = cands[0];
+    }
     if (!w) return; /* 悬空：保留展位记录，撤下时仅清格不造物 */
-    if (w.lockedInCabinet) { referencedWork.add(w.id); return; }
     if (w.count > 1) {
       w.count -= 1;
       const locked: WorkOutputItem = {
@@ -3208,27 +3230,24 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
     } else {
       w.lockedInCabinet = true;
       if (isNeighbor) w.nonResellable = true;
+      e.sourceId = w.id;
       referencedWork.add(w.id);
     }
   };
   for (const e of honor) lockWork(e, false);
   for (const e of neighbor) lockWork(e, true);
 
+  /* ⑤ 背包实例分配：按柜格顺序全局独占（先显式 sourceId 精确绑定，再老档错锁唯一证据），绝不把同一实例分给两格。 */
   const referencedSpec = new Set<string>();
-  for (const e of honor) {
-    if (e.kind !== 'souvenir') continue;
-    let sp = st.specialties.find((x) => x.id === (e.sourceId ?? e.id) && x.lockedInCabinet);
-    if (!sp) {
-      /* 老档错锁：柜格指 A 却实际锁了同款唯一 B —— 仅在唯一可证时改绑，歧义绝不造物。 */
-      const cands = st.specialties.filter((x) => x.lockedInCabinet && !referencedSpec.has(x.id) && x.category === 'souvenir'
-        && (x.name === e.title || x.id === e.id || (e.catalogId ? x.catalogId === e.catalogId : false)));
-      if (cands.length === 1) {
-        sp = cands[0]!;
-        e.sourceId = sp.id;
-      }
-    }
-    if (!sp) sp = st.specialties.find((x) => x.id === (e.sourceId ?? e.id) && !referencedSpec.has(x.id));
-    if (!sp) continue;
+  const specTitleName = (t: unknown): string => String(t ?? '').replace(/^【[^】]*】/, '').trim();
+  const specMatchesEntry = (x: SpecialtyBagItem, e: HonorCabinetEntry): boolean => {
+    if (x.category !== 'souvenir') return false;
+    const name = specTitleName(e.title);
+    if (name && x.name === name) return true;
+    if (e.catalogId && (x.catalogId ?? resolveCatalogId(x)) === e.catalogId) return true;
+    return false;
+  };
+  const bindSpecialty = (e: HonorCabinetEntry, sp: SpecialtyBagItem): void => {
     if (sp.charges > 1) {
       sp.charges -= 1;
       const locked: SpecialtyBagItem = {
@@ -3243,15 +3262,45 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
       referencedSpec.add(locked.id);
     } else {
       sp.lockedInCabinet = true;
+      e.sourceId = sp.id;
       referencedSpec.add(sp.id);
+      if (sp.nonResellable) e.nonResellable = true;
     }
+  };
+  const honorSouvenirs = honor.filter((e) => e.kind === 'souvenir');
+  const assignedSpec = new Set<HonorCabinetEntry>();
+  /* 5a 新格式显式 sourceId 精确绑定（不再被同款锁定件抢占，保证二次重载稳定）。 */
+  for (const e of honorSouvenirs) {
+    if (!e.sourceId) continue;
+    const sp = st.specialties.find((x) => x.id === e.sourceId && !referencedSpec.has(x.id));
+    if (sp) { bindSpecialty(e, sp); assignedSpec.add(e); }
+  }
+  /* 5b 老档：按「已锁唯一证据 → 精确未锁实例 → 同款唯一未锁」顺序绑定，歧义留悬空不造物。 */
+  const claimedByOtherSlot = (self: HonorCabinetEntry, spId: string): boolean => honorSouvenirs
+    .some((o) => o !== self && (o.sourceId ?? o.id) === spId);
+  for (const e of honorSouvenirs) {
+    if (assignedSpec.has(e)) continue;
+    const ref = e.sourceId ?? e.id;
+    let sp = st.specialties.find((x) => x.id === ref && x.lockedInCabinet && !referencedSpec.has(x.id));
+    if (!sp) {
+      const cands = st.specialties.filter((x) => x.lockedInCabinet && !referencedSpec.has(x.id)
+        && !claimedByOtherSlot(e, x.id) && specMatchesEntry(x, e));
+      if (cands.length === 1) sp = cands[0];
+    }
+    if (!sp) sp = st.specialties.find((x) => x.id === ref && !referencedSpec.has(x.id));
+    if (!sp) {
+      const cands = st.specialties.filter((x) => !x.lockedInCabinet && !referencedSpec.has(x.id)
+        && !claimedByOtherSlot(e, x.id) && specMatchesEntry(x, e));
+      if (cands.length === 1) sp = cands[0];
+    }
+    if (sp) { bindSpecialty(e, sp); assignedSpec.add(e); }
   }
 
-  /* ④ 扫描完所有柜格后：未被任何柜格引用的残留错锁一律解除（无死锁、无重复 ID）。 */
+  /* ⑥ 扫描完所有柜格后：未被任何柜格引用的残留错锁一律解除（无死锁、无重复 ID）。 */
   for (const x of st.specialties) if (x.lockedInCabinet && !referencedSpec.has(x.id)) x.lockedInCabinet = false;
   for (const x of st.workOutputs) if (x.lockedInCabinet && !referencedWork.has(x.id)) x.lockedInCabinet = false;
 
-  /* ⑤ 展格 ID 去重（老档重复 ID 另给后缀，底层 sourceId 不动）。 */
+  /* ⑦ 展格 ID 去重（老档重复 ID 另给后缀，底层 sourceId 不动）。 */
   const seen = new Set<string>();
   for (const e of [...honor, ...neighbor]) {
     if (seen.has(e.id)) e.id = `${e.id}-${cabinetUid8()}`;
@@ -4219,32 +4268,22 @@ export function returnStallUnsoldStock(
       state.specialties = state.specialties ?? [];
       const instanceId = it.instanceId || it.specId || `spec-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const catalogId = it.catalogId || it.specId || resolveCatalogId({ name: it.name, city: it.city });
-      const existing = state.specialties.find((x) => x.id === instanceId && !x.lockedInCabinet)
-        ?? (catalogId ? state.specialties.find((x) => (x.catalogId ?? resolveCatalogId(x)) === catalogId
-          && !x.lockedInCabinet
-          && Boolean(x.nonResellable) === Boolean(it.nonResellable)
-          && (x.tripId ?? '') === (it.tripId ?? '')
-          && (x.giftedPhotoId ?? '') === (it.giftedPhotoId ?? '')
-          && x.city === (it.city || '兰州')) : undefined);
-      if (existing) {
-        existing.charges += take;
-      } else {
-        const stallCat = it.stallCategory === 'craft' || it.stallCategory === 'writing' || it.stallCategory === 'photo'
-          ? it.stallCategory
-          : undefined;
-        state.specialties = addSpecialtyItem(state.specialties, {
-          id: instanceId,
-          catalogId,
-          name: it.name,
-          city: it.city || '兰州',
-          category: (it.category as SpecialtyBagItem['category']) || 'souvenir',
-          charges: take,
-          ...(it.nonResellable ? { nonResellable: true } : {}),
-          ...(it.tripId ? { tripId: it.tripId } : {}),
-          ...(it.giftedPhotoId ? { giftedPhotoId: it.giftedPhotoId } : {}),
-          ...(stallCat ? { stallCategory: stallCat } : {}),
-        });
-      }
+      const stallCat = it.stallCategory === 'craft' || it.stallCategory === 'writing' || it.stallCategory === 'photo'
+        ? it.stallCategory
+        : undefined;
+      /* 统一走五元组分堆 + 同 ID 冲突另分配：绝不把禁售/不同行程的退回件并进可售堆。 */
+      state.specialties = addSpecialtyItem(state.specialties, {
+        id: instanceId,
+        catalogId,
+        name: it.name,
+        city: it.city || '兰州',
+        category: (it.category as SpecialtyBagItem['category']) || 'souvenir',
+        charges: take,
+        ...(it.nonResellable ? { nonResellable: true } : {}),
+        ...(it.tripId ? { tripId: it.tripId } : {}),
+        ...(it.giftedPhotoId ? { giftedPhotoId: it.giftedPhotoId } : {}),
+        ...(stallCat ? { stallCategory: stallCat } : {}),
+      });
       parts.push(`特产「${it.name}」×${take}`);
     }
   }
@@ -8946,6 +8985,10 @@ export interface CabinetCandidate {
   id: string;
   title: string;
   canPlace: boolean;
+  /** 满柜时是否可直接选中替换某个展位。 */
+  replaceable: boolean;
+  /** 当前展柜已满，入柜必须指定 replace_id。 */
+  needsReplace: boolean;
   blockedReason: string;
   tier: 1 | 2 | 3 | 4;
   tierLabel: string;
@@ -8979,28 +9022,51 @@ function anyCabinetEntry(state: LifeState, pred: (e: HonorCabinetEntry) => boole
   return [...(decor.honorCabinet ?? []), ...(decor.neighborCollection ?? [])].some((e) => !e.archived && pred(e));
 }
 
-function trophySourceOf(state: LifeState, unpackItemId: string): { title: string; score?: number; track?: string } | null {
-  const comp = state.dlcCompanion as unknown as Record<string, unknown> | undefined;
-  const list = (key: string): Record<string, unknown>[] => (Array.isArray(comp?.[key]) ? comp![key] as Record<string, unknown>[] : []);
-  const c = list('competitions').find((e) => e && e.unpackItemId === unpackItemId);
-  const qi = list('unpackQueue').find((e) => e && e.bundleItemId === unpackItemId);
-  const hi = list('unpackedHistory').find((e) => e && e.bundleItemId === unpackItemId);
-  if (!c && !qi && !hi) return null;
-  const scoreRaw = Number(c?.score ?? qi?.score ?? hi?.score);
-  const track = c?.track ?? qi?.track ?? hi?.track;
-  return {
-    title: String(c?.trophyName ?? qi?.name ?? hi?.name ?? '雅集奖杯'),
-    ...(Number.isFinite(scoreRaw) ? { score: scoreRaw } : {}),
-    ...(typeof track === 'string' && track ? { track } : {}),
-  };
+function certEntryCourseId(e: HonorCabinetEntry): string | null {
+  return courseIdOfCertificate(e.id, e.title) ?? courseIdOfCertificate(e.sourceId, e.title);
 }
 
-function findSouvenir(state: LifeState, idOrName: string): SpecialtyBagItem | undefined {
-  const q = idOrName.trim();
-  const bag = state.specialties ?? [];
-  return bag.find((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet && x.id === q)
-    ?? bag.find((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet && x.name === q)
-    ?? bag.find((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet && (x.name.includes(q) || q.includes(x.name)));
+/** 仅接受真实雅集结算记录（competitions 或带获奖字段的 unpackedHistory / 正规奖杯队列条目），拒绝任意 bundleItemId。 */
+function trophySourceOf(state: LifeState, unpackItemId: string): { title: string; score?: number; track?: string } | null {
+  const id = String(unpackItemId ?? '').trim();
+  if (!id.startsWith('hobby-comp:')) return null;
+  const comp = state.dlcCompanion as unknown as Record<string, unknown> | undefined;
+  const list = (key: string): Record<string, unknown>[] => (Array.isArray(comp?.[key]) ? comp![key] as Record<string, unknown>[] : []);
+  const pick = (rec: Record<string, unknown>): { title: string; score?: number; track?: string } => {
+    const scoreRaw = Number(rec.score);
+    const track = typeof rec.track === 'string' && rec.track ? rec.track : (typeof rec.trophyTrack === 'string' ? rec.trophyTrack : undefined);
+    const title = String(rec.trophyName ?? rec.name ?? '雅集奖杯');
+    return {
+      title,
+      ...(Number.isFinite(scoreRaw) ? { score: scoreRaw } : {}),
+      ...(track ? { track } : {}),
+    };
+  };
+  const c = list('competitions').find((e) => e && e.unpackItemId === id);
+  if (c) {
+    const score = Number(c.score);
+    if (Number.isFinite(score) || c.trophyName) return pick(c);
+  }
+  const h = list('unpackedHistory').find((e) => e && e.bundleItemId === id);
+  if (h && (h.kind === 'trophy' || h.kind === 'souvenir')) {
+    const hasAward = Number.isFinite(Number(h.score))
+      || (typeof h.track === 'string' && h.track.length > 0)
+      || (typeof h.awardGrade === 'string' && h.awardGrade.length > 0);
+    const keyed = h.kind === 'trophy'
+      || String(h.tripId ?? '').startsWith('hobby-comp:')
+      || String(h.instanceId ?? '').startsWith('hc-')
+      || /^souvenir:hc-/.test(String(h.physicalKey ?? ''));
+    if (hasAward && keyed) return pick(h);
+  }
+  const q = list('unpackQueue').find((e) => e && e.bundleItemId === id);
+  if (q && q.kind === 'souvenir'
+    && String(q.tripId ?? '').startsWith('hobby-comp:')
+    && String(q.catalogId ?? '').startsWith('hobby-comp-')) {
+    const score = Number(q.score);
+    const track = typeof q.track === 'string' && q.track;
+    if (Number.isFinite(score) && track) return pick(q);
+  }
+  return null;
 }
 
 function placeWorkOutput(
@@ -9011,8 +9077,12 @@ function placeWorkOutput(
   nowMs: number,
   customWorkbench?: readonly WorkbenchRecipeDef[],
 ): CabinetOpResult {
-  if (area === 'neighbor' && !wo.makerName?.trim()) {
+  const neighbor = isNeighborWork(wo);
+  if (area === 'neighbor' && !neighbor) {
     return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '街坊珍藏角只收购自街坊的手作（精品/臻品），自家作品请放荣誉展示柜。' };
+  }
+  if (area === 'honor' && neighbor) {
+    return { ok: false, errorCode: 'NEIGHBOR_ONLY', reason: '这是购自街坊的手作，只能摆进街坊珍藏角（3 格），不能放进荣誉展示柜。' };
   }
   const eff = resolveWorkOutputEffect(wo, customWorkbench);
   if (!eff.displayableInCabinet) {
@@ -9065,7 +9135,7 @@ function placeCertificate(state: LifeState, list: HonorCabinetEntry[], courseId:
     return { ok: false, errorCode: 'COURSE_NOT_COMPLETED', reason: '这门课还没有结业记录，证书无从摆放。' };
   }
   const def = COURSE_CATALOG.find((c) => c.id === courseId)!;
-  if (anyCabinetEntry(state, (e) => e.kind === 'certificate' && courseIdOfCertificate(e.sourceId ?? e.id, e.title) === courseId)) {
+  if (anyCabinetEntry(state, (e) => e.kind === 'certificate' && certEntryCourseId(e) === courseId)) {
     return { ok: false, errorCode: 'ALREADY_PLACED', reason: `「${def.name}结业证书」已经摆在展示柜里了。` };
   }
   const entry: HonorCabinetEntry = {
@@ -9103,21 +9173,25 @@ function placeTrophy(state: LifeState, list: HonorCabinetEntry[], unpackItemId: 
   const comp = state.dlcCompanion as unknown as Record<string, unknown> | undefined;
   if (comp && Array.isArray(comp.unpackQueue)) {
     const queue = comp.unpackQueue as Record<string, unknown>[];
-    const idx = queue.findIndex((q) => q && q.bundleItemId === unpackItemId);
+    const idx = queue.findIndex((q) => q && q.bundleItemId === unpackItemId
+      && (q.kind === 'souvenir' || q.kind === 'trophy'));
     if (idx >= 0) {
       const [queued] = queue.splice(idx, 1);
+      const qScore = Number(queued.score);
+      const qTrack = typeof queued.track === 'string' && queued.track ? queued.track : (src.track ?? '');
       if (!Array.isArray(comp.unpackedHistory)) comp.unpackedHistory = [];
       (comp.unpackedHistory as Record<string, unknown>[]).push({
         bundleItemId: unpackItemId,
         tripId: queued.tripId,
-        kind: queued.kind,
-        physicalKey: `souvenir:${String(queued.instanceId ?? queued.catalogId ?? unpackItemId)}`,
+        kind: 'trophy',
+        sourceId: unpackItemId,
+        physicalKey: `trophy:${unpackItemId}`,
         unpackAction: 'display_cabinet',
         unpackedAtMs: nowMs,
         instanceId: queued.instanceId,
-        name: queued.name,
-        score: queued.score,
-        track: queued.track,
+        name: queued.name ?? src.title,
+        score: Number.isFinite(qScore) ? qScore : src.score,
+        track: qTrack,
       });
     }
   }
@@ -9129,7 +9203,20 @@ function placeSouvenir(state: LifeState, area: CabinetArea, list: HonorCabinetEn
   if (area === 'neighbor') {
     return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '街坊珍藏角只收街坊手作，旅途纪念品请放荣誉展示柜。' };
   }
-  const sp = findSouvenir(state, idOrName);
+  const q = idOrName.trim();
+  const available = (state.specialties ?? []).filter((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet);
+  let sp = available.find((x) => x.id === q) ?? available.find((x) => x.name === q);
+  if (!sp) {
+    const matches = available.filter((x) => x.name.includes(q) || q.includes(x.name));
+    if (matches.length > 1) {
+      return {
+        ok: false,
+        errorCode: 'AMBIGUOUS_ITEM',
+        reason: `纪念品「${q}」匹配到多件（${matches.map((x) => `${x.name}（${x.id}）`).join('、')}），请用完整实例 id，未改动展柜。`,
+      };
+    }
+    sp = matches[0];
+  }
   if (!sp) {
     /* 该实例/同款正在旅行陈列角上：双向对称互斥（即使已不在背包里也明确报互斥）。 */
     if ((state.homeDecor?.travelDisplaySlots ?? []).some((e) => e.instanceId === idOrName || e.catalogId === idOrName)) {
@@ -9193,18 +9280,43 @@ export function applyCabinetPlace(
   const q = String(query ?? '').trim();
   if (!q) return { ok: false, errorCode: 'MISSING_ITEM', reason: '请指定要入柜的展品（成品 ID/名、cert:<courseId>、trophy:<unpackItemId> 或 souvenir:<id>）。' };
   const nowMs = now.getTime();
-  if (/^cert:/i.test(q)) return placeCertificate(state, list, q.slice(5).trim(), nowMs);
-  if (/^trophy:/i.test(q)) return placeTrophy(state, list, q.slice(7).trim(), nowMs);
+  if (/^cert:/i.test(q)) {
+    if (area === 'neighbor') return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '结业证书只能放进荣誉展示柜，不能摆进街坊珍藏角。' };
+    return placeCertificate(state, list, q.slice(5).trim(), nowMs);
+  }
+  if (/^trophy:/i.test(q)) {
+    if (area === 'neighbor') return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '雅集奖杯只能放进荣誉展示柜，不能摆进街坊珍藏角。' };
+    return placeTrophy(state, list, q.slice(7).trim(), nowMs);
+  }
   if (/^souvenir:/i.test(q)) return placeSouvenir(state, area, list, q.slice(9).trim(), nowMs);
   const wos = (state.workOutputs ?? []).filter((w) => w.count > 0 && !w.lockedInCabinet && !w.archived);
-  const wo = wos.find((w) => w.id === q || w.jobId === q || w.name === q) ?? wos.find((w) => w.name.includes(q));
+  let wo = wos.find((w) => w.id === q) ?? wos.find((w) => w.name === q);
+  if (!wo) {
+    const byJob = wos.filter((w) => w.jobId === q);
+    if (byJob.length > 1) {
+      return { ok: false, errorCode: 'AMBIGUOUS_ITEM', reason: `成品「${q}」匹配到多件（${byJob.map((w) => `${w.name}（${w.id}）`).join('、')}），请用完整成品 id，未改动展柜。` };
+    }
+    wo = byJob[0];
+  }
+  if (!wo) {
+    const inc = wos.filter((w) => w.name.includes(q));
+    if (inc.length > 1) {
+      return { ok: false, errorCode: 'AMBIGUOUS_ITEM', reason: `成品「${q}」匹配到多件（${inc.map((w) => `${w.name}（${w.id}）`).join('、')}），请用完整成品 id，未改动展柜。` };
+    }
+    wo = inc[0];
+  }
   if (wo) return placeWorkOutput(state, area, list, wo, nowMs, opts.customWorkbench);
+  if (isKnownCourseId(q)) {
+    if (area === 'neighbor') return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '结业证书只能放进荣誉展示柜，不能摆进街坊珍藏角。' };
+    return placeCertificate(state, list, q, nowMs);
+  }
+  if (/^hobby-comp:/.test(q) || /^hc-/.test(q)) {
+    if (area === 'neighbor') return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '雅集奖杯只能放进荣誉展示柜，不能摆进街坊珍藏角。' };
+    return placeTrophy(state, list, /^hobby-comp:/.test(q) ? q : `hobby-comp:${q.slice(3).replace(/-/g, ':')}`, nowMs);
+  }
   if (area === 'neighbor') {
     return { ok: false, errorCode: 'NOT_FOUND', reason: `街坊珍藏角只收购自街坊的手作，没找到「${q}」。` };
   }
-  if (isKnownCourseId(q)) return placeCertificate(state, list, q, nowMs);
-  if (/^hobby-comp:/.test(q)) return placeTrophy(state, list, q, nowMs);
-  if (/^hc-/.test(q)) return placeTrophy(state, list, `hobby-comp:${q.slice(3).replace(/-/g, ':')}`, nowMs);
   return placeSouvenir(state, area, list, q, nowMs);
 }
 
@@ -9213,8 +9325,19 @@ export function applyCabinetRemove(state: LifeState, area: CabinetArea, query: s
   state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? []);
   const list = cabinetList(state.homeDecor, area);
   const q = String(query ?? '').trim();
-  let idx = list.findIndex((e) => e.id === q || e.sourceId === q);
-  if (idx < 0) idx = list.findIndex((e) => e.title === q || e.title.includes(q) || q.includes(e.title));
+  const exactIdx = q ? list.findIndex((e) => e.id === q || e.sourceId === q || e.title === q) : -1;
+  let idx = exactIdx;
+  if (idx < 0 && q) {
+    const matches = list.filter((e) => e.title.includes(q) || q.includes(e.title));
+    if (matches.length > 1) {
+      return {
+        ok: false,
+        errorCode: 'AMBIGUOUS_SLOT',
+        reason: `展位「${q}」匹配到多个展位（${matches.map((e) => e.title).join('、')}），请用完整展位 id，未撤下任何展位。`,
+      };
+    }
+    if (matches.length === 1) idx = list.indexOf(matches[0]!);
+  }
   if (idx < 0) return { ok: false, errorCode: 'SLOT_NOT_FOUND', reason: `${cabinetAreaName(area)}里没找到展位「${q}」。` };
   const [entry] = list.splice(idx, 1);
   if (entry.kind === 'work_output') {
@@ -9278,23 +9401,29 @@ export function listCabinetCandidates(
   const full = list.length >= cabinetCapOf(area);
   const fullReason = `${cabinetAreaName(area)}已满，可先「撤下」或直接「替换」某一格`;
   const out: CabinetCandidate[] = [];
-  const push = (key: string, entry: HonorCabinetEntry, blocked: string): void => {
-    const gain = cabinetSlotGain(entry);
+  const push = (key: string, rawEntry: HonorCabinetEntry, blocked: string): void => {
+    const entry = area === 'neighbor' ? { ...rawEntry, kind: 'work_output' as const } : rawEntry;
+    const gain = area === 'neighbor' ? neighborSlotGain(entry) : cabinetSlotGain(entry);
+    const tierLabel = area === 'neighbor'
+      ? (gain.mood >= 2 ? '街坊臻品' : '街坊精品')
+      : CABINET_TIER_LABEL[gain.tier];
     out.push({
       key,
       kind: entry.kind,
       id: entry.id,
       title: entry.title,
       canPlace: !blocked && !full,
+      replaceable: !blocked && full,
+      needsReplace: full,
       blockedReason: blocked || (full ? fullReason : ''),
       tier: gain.tier,
-      tierLabel: CABINET_TIER_LABEL[gain.tier],
+      tierLabel,
       gain,
     });
   };
   for (const w of state.workOutputs ?? []) {
     if (w.count <= 0 || w.lockedInCabinet || w.archived) continue;
-    if (area === 'neighbor' && !w.makerName?.trim()) continue;
+    if (area === 'neighbor' ? !isNeighborWork(w) : isNeighborWork(w)) continue;
     const eff = resolveWorkOutputEffect(w, customWorkbench);
     if (!eff.displayableInCabinet || (w.quality !== 'fine' && w.quality !== 'exquisite')) continue;
     push(w.id, {
@@ -9310,7 +9439,7 @@ export function listCabinetCandidates(
       const def = COURSE_CATALOG.find((c) => c.id === courseId);
       if (!def) continue;
       push(`cert:${courseId}`, { id: courseId, kind: 'certificate', title: `${def.name}结业证书`, courseTier: def.tier },
-        anyCabinetEntry(state, (e) => e.kind === 'certificate' && courseIdOfCertificate(e.sourceId ?? e.id, e.title) === courseId) ? '证书已在展示柜里' : '');
+        anyCabinetEntry(state, (e) => e.kind === 'certificate' && certEntryCourseId(e) === courseId) ? '证书已在展示柜里' : '');
     }
     const comp = state.dlcCompanion as unknown as Record<string, unknown> | undefined;
     const ids = new Set<string>();
