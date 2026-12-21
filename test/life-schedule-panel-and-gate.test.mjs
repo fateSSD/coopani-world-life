@@ -459,7 +459,7 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const panelMod = await import(`../web/panel-3.7.0.js?s43=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.8.0.js?s43=${Date.now()}`);
     const panels = panelMod.default.panels;
     assert.deepEqual(Object.keys(panels).sort(), ['career', 'diary', 'extensions', 'growth', 'home', 'library', 'mail', 'market', 'now', 'relation', 'schedule', 'wants']);
     const mounts = {};
@@ -503,7 +503,7 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
 
 test('四档视口（1280 / 900 / 640 / 380）：日程样式均为自适应网格、子项可收缩、输入控件不超宽', async () => {
   const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../web/panel-3.7.0.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../web/panel-3.8.0.js', import.meta.url), 'utf8');
   const css = src.slice(src.indexOf('const SCHEDULE_STYLE_ID'), src.indexOf('const schedSelect'));
   assert.match(css, /grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(300px,\s*100%\),\s*1fr\)\)/, '卡片列随视口自适应且永不低于容器');
   assert.match(css, /\.lf-sch-grid > \* \{ min-width: 0; \}/, '网格子项可收缩，杜绝横向溢出');
