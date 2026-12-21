@@ -1022,7 +1022,7 @@ export async function hubListListings(
     offset?: number;
     timeoutMs?: number;
   } = {},
-): Promise<{ ok: boolean; buyerTownId: string | null; stalls: TownStall[]; total?: number; reason?: string }> {
+): Promise<{ ok: boolean; buyerTownId: string | null; stalls: TownStall[]; total?: number; reason?: string; incomplete?: boolean }> {
   const q = new URLSearchParams();
   if (opts.townId) q.set('town_id', opts.townId);
   if (opts.category) q.set('category', opts.category);
@@ -1072,30 +1072,51 @@ export async function hubListListings(
   if (!res.ok || !res.data) {
     return { ok: false, buyerTownId: null, stalls: [], reason: res.errorMessage };
   }
-  const stalls: TownStall[] = (res.data.listings ?? []).map((x) => {
+  /*
+   * 原始形状先验证，再归一化：data={} / listings 非数组 / 行缺必需字段一律整次 incomplete，
+   * 绝不能把「查询残缺」伪装成「空市场」，更不能让分页兼容回退吞掉错误（单 40 验收阻塞 1）。
+   */
+  const rawListings: unknown = res.data.listings;
+  /* 兼容旧服字段别名：sellerPetId/makerPetId、sellerName/makerName、unitPrice/price、stockLeft/stock。 */
+  const validListing = (x: any): boolean => Boolean(
+    x && typeof x === 'object'
+    && typeof x.id === 'string' && x.id.length > 0
+    && typeof (x.sellerPetId ?? x.makerPetId) === 'string'
+    && typeof (x.sellerName ?? x.makerName) === 'string'
+    /* 严格布尔：字符串 'false' 不得 Boolean 强转成本人；旧服缺该字段时按 false 处理。 */
+    && (x.isMine === undefined || typeof x.isMine === 'boolean')
+    && typeof x.itemName === 'string'
+    && Number.isFinite(Number(x.unitPrice ?? x.price))
+    && Number.isFinite(Number(x.stockLeft ?? x.stock))
+    && typeof x.townId === 'string',
+  );
+  if (!Array.isArray(rawListings) || rawListings.some((x) => !validListing(x))) {
+    return { ok: false, incomplete: true, buyerTownId: null, stalls: [], reason: 'INVALID_LISTINGS_PAYLOAD' };
+  }
+  const stalls: TownStall[] = (rawListings as typeof res.data.listings).map((x) => {
     const rawCat = typeof x.category === 'string' ? x.category : '';
     const category = rawCat in STALL_CATEGORY_LABEL ? (rawCat as StallCategory) : undefined;
-    const price = Math.round(Number(x.unitPrice) || 1);
+    const price = Math.round(Number(x.unitPrice ?? x.price) || 1);
     const effects = normStallEffects(x.effects, price);
     const meta = x.meta && typeof x.meta === 'object' ? x.meta : {};
     return {
       id: x.id,
-      seller: marketName(x.sellerName),
+      seller: marketName(x.sellerName ?? x.makerName),
       quality: marketQuality(meta.quality),
       createdAt: x.createdAt,
       payCurrency: meta.payCurrency === 'whale' ? 'whale' : 'legacy',
       kind: 'goods',
       item: safeStallDisplayName(x.itemName, '未命名手作'),
       price,
-      stock: Math.round(Number(x.stockLeft) || 0),
+      stock: Math.round(Number(x.stockLeft ?? x.stock) || 0),
       freshVeg: Boolean((meta as any).freshVeg) || category === 'produce',
       ...(category ? { category } : {}),
       ...(typeof (meta as any).note === 'string' && (meta as any).note ? { note: (meta as any).note } : {}),
       ...(effects ? { effects } : {}),
       townId: x.townId,
       townName: x.townName,
-      sellerPetId: x.sellerPetId,
-      isMine: Boolean(x.isMine),
+      sellerPetId: x.sellerPetId ?? x.makerPetId,
+      isMine: x.isMine === true,
       isCrossTown: Boolean(x.isCrossTown),
       estimatedShippingFee: Math.max(0, Math.round(Number(x.estimatedShippingFee) || 0)),
       isSpecialty: Boolean(x.isSpecialty),
@@ -1169,6 +1190,7 @@ export async function hubListMyStalls(
   mode: 'server' | 'fallback';
   total?: number;
   reason?: string;
+  incomplete?: boolean;
 }> {
   const limit = Math.max(40, Math.min(200, Math.round(Number(opts.limit) || 200)));
   const capKey = normHubUrl(hubUrl) || hubUrl;
@@ -1180,6 +1202,10 @@ export async function hubListMyStalls(
   const capability = hubMineCapability.get(capKey);
   if (opts.probeMine !== false && (capability !== false || opts.bypassMineCache === true)) {
     const direct = await hubListListings(hubUrl, token, { mine: true, limit, ...tmo });
+    /* 原始形状残缺必须原样上抛，禁止被分页兼容回退吞掉（单 40 验收阻塞 1）。 */
+    if (direct.incomplete === true) {
+      return { ok: false, incomplete: true, stalls: [], complete: false, mode: 'server', reason: direct.reason };
+    }
     if (direct.ok) {
       /*
        * 判据只有一个：**回执里出现了别人的摊位**，说明这个 Hub 把 `mine=1` 当空气。
@@ -1227,6 +1253,9 @@ export async function hubListMyStalls(
 
   /* ---- 第二条路：客户端自己凑（同样绝不按 currency 过滤 mine）---- */
   const scoped = await hubListListings(hubUrl, token, { ...(townId ? { townId } : {}), limit, ...tmo });
+  if (scoped.incomplete === true) {
+    return { ok: false, incomplete: true, stalls: [], complete: false, mode: 'fallback', reason: scoped.reason };
+  }
   if (!scoped.ok) return { ok: false, stalls: [], complete: false, mode: 'fallback', reason: scoped.reason };
 
   let pool = scoped.stalls;
@@ -1242,6 +1271,9 @@ export async function hubListMyStalls(
   );
   if (!complete && townId) {
     const global = await hubListListings(hubUrl, token, { limit, ...tmo });
+    if (global.incomplete === true) {
+      return { ok: false, incomplete: true, stalls: [], complete: false, mode: 'fallback', reason: global.reason };
+    }
     if (global.ok) {
       pool = [...pool, ...global.stalls];
       complete = global.total !== undefined
@@ -2546,7 +2578,22 @@ export async function hubListFishShops(
   const res = await hubRequest<{ shops: HubFishShop[] }>(hubUrl, `/v1/shops${qStr}`, { token, timeoutMs });
   if (!res.ok || !res.data) return { ok: false, shops: [], reason: res.errorMessage };
   /* 畸形 shops 绝不能静默吞成空数组——那会把「查询残缺」伪装成「没有货品」，误导招贴拒扣判断。 */
-  if (!Array.isArray(res.data.shops)) {
+  /* 先验证原始必需数组与每行必需字段；items 缺失/null 绝不当空列表成功（单 40 验收阻塞 1）。 */
+  const validShop = (s: any): boolean => Boolean(
+    s && typeof s === 'object'
+    && typeof s.id === 'string' && s.id.length > 0
+    && typeof s.ownerPetId === 'string' && s.ownerPetId.length > 0
+    && typeof s.status === 'string'
+    && Array.isArray(s.items)
+    && s.items.every((it: any) => Boolean(
+      it && typeof it === 'object'
+      && typeof it.id === 'string' && it.id.length > 0
+      && typeof it.itemName === 'string'
+      && Number.isFinite(Number(it.unitPrice))
+      && Number.isFinite(Number(it.stock)),
+    )),
+  );
+  if (!Array.isArray(res.data.shops) || res.data.shops.some((s) => !validShop(s))) {
     return { ok: false, incomplete: true, shops: [], reason: 'INVALID_SHOPS_PAYLOAD' };
   }
   return { ok: true, shops: res.data.shops };

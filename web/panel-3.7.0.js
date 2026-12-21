@@ -1708,47 +1708,74 @@ function fmtSecClock(totalSec) {
 function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
   if (!ctx || typeof ctx.timeout !== 'function') return () => {};
   const clamp100 = (v) => Math.max(0, Math.min(100, Number(v) || 0));
-  let armed = false;
   let lastExpiredKey = '';
   let lastRefreshAt = 0;
   let disposed = false;
+  let halted = false;
+  let tickTimer = null;
   let syncTimer = null;
-  let syncInFlight = false;
+  let inFlight = null;
   let latestAppliedSeq = 0;
+  let syncSeqCounter = 0;
+  let epoch = 0;
 
-  /* 20 秒同刻同步：晚返回的旧请求（reqSeq < latestAppliedSeq）直接丢弃，不回滚、不并发重入。 */
-  const applySync = (fresh) => {
+  const clearTimer = (id) => {
+    if (id == null) return;
+    if (typeof ctx.clearTimeout === 'function') ctx.clearTimeout(id);
+    else if (typeof clearTimeout === 'function') clearTimeout(id);
+  };
+  /* 到期 / 卸载：两类计时器一起清，并递增代次作废在途回调。 */
+  const cancelTimers = () => {
+    if (tickTimer != null) { clearTimer(tickTimer); tickTimer = null; }
+    if (syncTimer != null) { clearTimer(syncTimer); syncTimer = null; }
+  };
+
+  /*
+   * 20 秒同刻同步：发起时闭包捕获单调 seq 与代次，await 后才解锁；
+   * 旧 seq / 失效代次 / 已卸载的回执一律拒收，绝不回滚基点或重挂。
+   */
+  const applySync = (fresh, reqSeq, reqEpoch) => {
+    if (disposed || halted || reqEpoch !== epoch) return false;
     if (!fresh || typeof fresh !== 'object') return false;
-    const seq = Number(fresh.syncSeq || 0);
-    if (seq < latestAppliedSeq) return false;
-    latestAppliedSeq = seq;
+    if (typeof reqSeq === 'number' && reqSeq <= latestAppliedSeq) return false;
     const cur = typeof getSnap === 'function' ? getSnap() : null;
+    /* 双重保险：即便 seq 因宿主重排而失真，旧时点快照也不得覆盖新基点。 */
+    if (cur && typeof cur === 'object' && Number.isFinite(cur.snapshotAtMs)
+      && Number.isFinite(fresh.snapshotAtMs) && fresh.snapshotAtMs < cur.snapshotAtMs) return false;
+    if (typeof reqSeq === 'number') latestAppliedSeq = reqSeq;
     if (cur && typeof cur === 'object') {
       if (fresh.vitalsExact) cur.vitalsExact = fresh.vitalsExact;
       if (fresh.snapshotAtMs) cur.snapshotAtMs = fresh.snapshotAtMs;
       if (fresh.activity !== undefined) cur.activity = fresh.activity;
       if (fresh.asleep !== undefined) cur.asleep = fresh.asleep;
-      cur.syncSeq = seq;
+      cur.syncSeq = typeof reqSeq === 'number' ? reqSeq : cur.syncSeq;
     }
     return true;
   };
   const scheduleSync = () => {
-    if (disposed || syncTimer || typeof ctx.invoke !== 'function') return;
+    if (disposed || halted || syncTimer != null || inFlight || typeof ctx.invoke !== 'function') return;
     syncTimer = ctx.timeout(() => {
       syncTimer = null;
-      if (disposed || syncInFlight) return;
-      syncInFlight = true;
+      if (disposed || halted || inFlight) return;
+      const reqSeq = ++syncSeqCounter;
+      const reqEpoch = epoch;
+      inFlight = { seq: reqSeq, epoch: reqEpoch };
+      const settle = () => {
+        if (inFlight && inFlight.seq === reqSeq && inFlight.epoch === reqEpoch) inFlight = null;
+        if (!disposed && !halted) scheduleSync();
+      };
+      const handle = (fresh) => { applySync(fresh, reqSeq, reqEpoch); };
       try {
         const req = ctx.invoke('snapshot');
-        const handle = (fresh) => { applySync(fresh); };
-        if (req && typeof req.then === 'function') req.then(handle, () => {});
-        else handle(req);
-      } catch { /* 同步失败不打断本地外推，下轮再试 */ }
-      finally { syncInFlight = false; if (!disposed) scheduleSync(); }
+        if (req && typeof req.then === 'function') {
+          req.then((fresh) => { try { handle(fresh); } finally { settle(); } }, () => { settle(); });
+        } else { handle(req); settle(); }
+      } catch { settle(); }
     }, 20_000);
   };
 
   const tickDom = () => {
+    if (disposed) return false;
     if (!headerSlot || typeof headerSlot.querySelectorAll !== 'function') return false;
     const bars = headerSlot.querySelectorAll('[data-live-type]');
     const snap = typeof getSnap === 'function' ? getSnap() : null;
@@ -1848,24 +1875,37 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
       if (remSec <= 0) expiredKeys.push(`${kind}:${untilIso}`);
     }
     const expKey = expiredKeys.join('|');
-    if (expKey && expKey !== lastExpiredKey && (nowMs - lastRefreshAt) >= 3000 && typeof onFinished === 'function') {
+    if (expKey && expKey !== lastExpiredKey && (nowMs - lastRefreshAt) >= 3000) {
       lastExpiredKey = expKey;
       lastRefreshAt = nowMs;
-      onFinished();
+      /* 动作到期：立刻停两类计时器、换代次，晚到回执不得写入或重挂。 */
+      halted = true;
+      epoch += 1;
+      cancelTimers();
+      if (typeof onFinished === 'function') onFinished();
     }
     return true;
   };
 
   const ensureLoop = () => {
+    if (disposed) return;
     const snap = typeof getSnap === 'function' ? getSnap() : null;
-    if (!snap || (!snap.asleep && !snap.activity && !snap.travelWorkout && !snap.workoutCooldownUntil)) return;
+    if (!snap || (!snap.asleep && !snap.activity && !snap.travelWorkout && !snap.workoutCooldownUntil)) {
+      halted = true;
+      epoch += 1;
+      cancelTimers();
+      return;
+    }
+    /* 新一轮活动（render 后再次 pulse）允许重启；旧代次回执仍被 epoch 拒绝。 */
+    halted = false;
     tickDom();
-    if (armed) return;
-    armed = true;
+    if (tickTimer != null) return;
     scheduleSync();
-    ctx.timeout(() => {
-      armed = false;
-      if (tickDom()) ensureLoop();
+    tickTimer = ctx.timeout(() => {
+      tickTimer = null;
+      if (disposed || halted) return;
+      tickDom();
+      if (!halted) ensureLoop();
     }, 1000);
   };
 
@@ -1873,17 +1913,15 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
     if (disposed) return;
     ensureLoop();
   };
-  /* 面板 cleanup / 动作结束调用 dispose：清定时器并作废在途回调，晚到回执零报错。 */
+  /* 面板 unmount / cleanup：清两类计时器并作废在途回调，晚到回执零报错、零重挂。 */
   pulse.dispose = () => {
+    if (disposed) return;
     disposed = true;
-    armed = false;
-    if (syncTimer != null) {
-      if (typeof ctx.clearTimeout === 'function') ctx.clearTimeout(syncTimer);
-      else if (typeof clearTimeout === 'function') clearTimeout(syncTimer);
-      syncTimer = null;
-    }
+    halted = true;
+    epoch += 1;
+    inFlight = null;
+    cancelTimers();
   };
-  pulse.applySync = applySync;
   return pulse;
 }
 

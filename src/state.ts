@@ -9810,6 +9810,8 @@ export function snapshot(
     journeySleep?: JourneySleepViewLike;
     /** 住店房型，决定 hotelSleepBonus / hotel tier relief，与 advance() 同源。 */
     hotelTier?: AdvanceExt['hotelTier'];
+    /** 街道倍率，与 advance() 同口径：仅严格居家生效。 */
+    streetMods?: AdvanceExt['streetMods'];
   },
 ): Snapshot {
   const low = (Object.keys(state.vitals) as VitalKey[])
@@ -9837,6 +9839,8 @@ export function snapshot(
     transportMode: typeof city === 'object' ? city?.transportMode : undefined,
     extraFurniture: opts?.extraFurniture,
     journeySleep: opts?.journeySleep,
+    /* 与 advance() 一致：街道倍率只在严格居家时生效。 */
+    streetMods: rateStrictHome ? opts?.streetMods : undefined,
   };
   const ratesHomeBonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, now.getTime(), opts?.extraFurniture, {
     atHome: rateStrictHome, activeMealBuff: state.activeMealBuff,
@@ -9878,6 +9882,7 @@ export function snapshot(
       energyAtWake: Math.round(clamp100(state.vitals.energy + SLEEP_ENERGY_PER_HOUR * left)),
       vitalRatesPerSec: effectiveSleepVitalRatesPerSec(state, now, {
         ext: ratesExt, homeBonuses: ratesHomeBonuses,
+        streetMods: ratesExt.streetMods,
         p1TravelSleep: p1TravelSleepForRates, atHomeTown: rateStrictHome,
       }),
     };
@@ -9919,6 +9924,7 @@ export function snapshot(
       ...gainMeta,
       vitalRatesPerSec: effectiveActivityVitalRatesPerSec(state, state.activity, now, {
         homeBonuses: ratesHomeBonuses,
+        streetMods: ratesExt.streetMods,
       }),
     };
   }

@@ -12,10 +12,11 @@ import { LIFE_DEFAULTS, lifeConfigGroups } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
 import { writeHubAuthAtomic, hubListFishShops } from '../src/hub-client.ts';
 import {
-  freshState, advance, snapshot,
-  effectiveActivityVitalRatesPerSec, effectiveSleepVitalRatesPerSec, DECAY_PER_HOUR,
+  freshState, advance, snapshot, applyAct,
+  effectiveActivityVitalRatesPerSec, effectiveSleepVitalRatesPerSec, DECAY_PER_HOUR, SLEEP_DECAY_PER_HOUR,
   resolveSleepArbitrationSlice,
 } from '../src/state.ts';
+import { readWhaleLedger } from '../src/ledger.ts';
 import { computeAdFee, adCoveredCap } from '../src/street-ads.ts';
 
 const T0 = Date.parse('2026-12-21T04:00:00Z');
@@ -410,6 +411,49 @@ test('五维①：wash/sleep 及宿醉/熬夜/心情倍率下 rates 与 advance 
   }
 });
 
+/* ---------------- 招贴⑦：双向残缺零扣款（等价探针） ---------------- */
+test('招贴⑦：摊位 data={} / 自家店 items 缺失 / isMine 字符串 false 均零 POST 零鲸账；正常仅扣一次', async (t) => {
+  const run = async (mode) => {
+    const hub = makeHub();
+    t.after(() => hub.uninstall());
+    hub.listings = [{ id: 'lst_1', itemName: '饼', stockLeft: 4, unitPrice: 22 }];
+    hub.shops = [shop({ items: [item('shi_1', '饼')] })];
+    const f = globalThis.fetch;
+    globalThis.fetch = async (u, o) => {
+      const s = String(u);
+      if (mode === 'missingListings' && s.includes('/market/listings')) return ok({});
+      if (mode === 'missingItems' && s.includes('/shops')) return ok({ shops: [{ ...shop({}), items: undefined }] });
+      if (mode === 'nullItems' && s.includes('/shops')) return ok({ shops: [{ ...shop({}), items: null }] });
+      if (mode === 'isMineStringFalse' && s.includes('/market/listings')) {
+        return ok({ total: 1, listings: [{
+          id: 'lst_1', townId: 'lanzhou-reedpond', townName: '兰州·芦花塘', sellerPetId: 'other',
+          sellerName: '他人', isMine: 'false', itemName: '饼', unitPrice: 22, stockLeft: 4,
+          stockTotal: 4, expiresAt: new Date(T0 + 86_400_000).toISOString(),
+        }] });
+      }
+      return f(u, o);
+    };
+    const { call, dir } = makeAdWorld(t, hub);
+    const res = await call({ stall_id: '饼' });
+    assert.match(res.text, /残缺|中止|未扣款未投广/, `${mode} 应整次拒绝`);
+    assert.equal(hub.campaignPosts.length, 0, `${mode} 必须零 POST`);
+    assert.equal(readWhaleLedger(dir).length, 0, `${mode} 必须零鲸账`);
+  };
+  for (const mode of ['missingListings', 'missingItems', 'nullItems', 'isMineStringFalse']) await run(mode);
+
+  // 正常：同名自家店货恰好一条，按名命中并只扣一次
+  const hub = makeHub();
+  t.after(() => hub.uninstall());
+  hub.listings = [];
+  hub.shops = [shop({ items: [item('shi_1', '饼')] })];
+  const { call, dir } = makeAdWorld(t, hub);
+  const res = await call({ stall_id: '饼' });
+  assert.match(res.text, /招贴挂上了/);
+  assert.equal(hub.campaignPosts.length, 1);
+  assert.equal(hub.campaignPosts[0].targetId, 'shi_1');
+  assert.equal(readWhaleLedger(dir).length, 1, '正常路径只扣一次鲸账');
+});
+
 /* ------------------- 睡眠仲裁同源（P1 / 非 P1） ------------------- */
 const sleepState = (now, session, decor = []) => {
   const s = freshState(now);
@@ -486,6 +530,75 @@ test('五维①-b：非 P1（无有效 travelSleepSlice / 住店 hotel）与居�
   });
   assert.ok(homeRates.clean > plain.asleep.vitalRatesPerSec.clean, '居家卧室加成应让清爽衰减更慢（净速更大）');
   assert.ok(Number.isFinite(from));
+});
+
+/* ---------------- 街道倍率：panelSnapshot 同源透传 ---------------- */
+test('五维①-c：街道正/负倍率经 panelSnapshot 透传，wash 与 sleep 展示净速与 advance 实结 <1e-6（居家/住店）', async () => {
+  const now = new Date('2026-12-21T12:00:00Z');
+  const mk = (cfg = {}) => new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', ...cfg },
+    dataDir: mkdtempSync(join(tmpdir(), 'life-street-rate-')), botName: '大肥鱼', now: () => now,
+  });
+
+  // ① 居家皋兰路 clean +10：洗澡展示净速必须等于 advance 实结，且高于无街道
+  const w = mk();
+  const s = freshState(now);
+  s.vitals = { food: 50, energy: 40, clean: 20, fun: 50, social: 50 };
+  w.state = s;
+  w.state.street = '皋兰路';
+  applyAct(w.state, 'wash', now);
+  const mods = w.currentStreetMods();
+  assert.equal(mods?.clean, 10, '皋兰路 clean 倍率必须为 +10');
+  const snap = await w.panelInvoke('now', 'snapshot', []);
+  const rates = snap.activity.vitalRatesPerSec;
+  const before = { ...s.vitals };
+  advance(s, new Date(now.getTime() + 1000), { phase: 'home', strictHome: true, streetMods: mods });
+  for (const k of ['food', 'energy', 'clean', 'fun', 'social']) near(s.vitals[k] - before[k], rates[k], 1e-6);
+  assert.ok(rates.clean > 0.03055, `正街道倍率应抬高 clean 净速，实际 ${rates.clean}`);
+  const noStreet = effectiveActivityVitalRatesPerSec(s, s.activity, now);
+  assert.ok(rates.clean > noStreet.clean, '皋兰路 clean 净速应高于无街道');
+
+  // ② 负街道倍率 social -10：直接给 snapshot 传 streetMods，对照 advance
+  const s2 = freshState(now);
+  s2.vitals = { food: 50, energy: 40, clean: 50, fun: 50, social: 20 };
+  s2.activity = {
+    kind: 'act', id: 'chat', label: '闲聊', from: now.toISOString(),
+    until: new Date(now.getTime() + 20 * 60_000).toISOString(), minutes: 20,
+    perMin: { social: 0.9, fun: 0.2 },
+  };
+  const negMods = { social: -10 };
+  const snap2 = snapshot(s2, now, undefined, { phase: 'home' }, { strictHome: true, streetMods: negMods });
+  const rates2 = snap2.activity.vitalRatesPerSec;
+  const before2 = { ...s2.vitals };
+  advance(s2, new Date(now.getTime() + 1000), { phase: 'home', strictHome: true, streetMods: negMods });
+  for (const k of ['food', 'energy', 'clean', 'fun', 'social']) near(s2.vitals[k] - before2[k], rates2[k], 1e-6);
+  assert.ok(rates2.social < 0.9 / 60, `负街道倍率应压低 social 净速，实际 ${rates2.social}`);
+
+  // ③ 居家睡眠 clean +10：snapshot 净速与 advance 实结一致
+  const s3 = freshState(now);
+  s3.asleepFrom = new Date(now.getTime() - 3_600_000).toISOString();
+  s3.asleepUntil = new Date(now.getTime() + 7 * 3_600_000).toISOString();
+  const sleepSnap = snapshot(s3, now, undefined, { phase: 'home' }, {
+    strictHome: true, streetMods: mods, journeySleep: { phase: 'home', travelSleepSlice: null, roomTypeId: null },
+  });
+  const sleepRates = sleepSnap.asleep.vitalRatesPerSec;
+  const before3 = { ...s3.vitals };
+  advance(s3, new Date(now.getTime() + 1000), { phase: 'home', strictHome: true, streetMods: mods });
+  for (const k of ['food', 'energy', 'clean', 'fun', 'social']) near(s3.vitals[k] - before3[k], sleepRates[k], 1e-6);
+  assert.ok(sleepRates.clean > -SLEEP_DECAY_PER_HOUR.clean / 3600, '正街道倍率应让睡眠清爽衰减更慢');
+
+  // ④ 住店：街道倍率必须被 atHomeTown 过滤掉，与 advance（无 streetMods）一致
+  const s4 = freshState(now);
+  s4.vitals = { food: 50, energy: 40, clean: 20, fun: 50, social: 50 };
+  applyAct(s4, 'wash', now);
+  const staySnap = snapshot(s4, now, undefined, { phase: 'staying', modeId: 'hsr' }, {
+    strictHome: false, streetMods: mods, hotelTier: 'view',
+  });
+  const stayRates = staySnap.activity.vitalRatesPerSec;
+  const before4 = { ...s4.vitals };
+  advance(s4, new Date(now.getTime() + 1000), { phase: 'staying', strictHome: false, hotelTier: 'view' });
+  for (const k of ['food', 'energy', 'clean', 'fun', 'social']) near(s4.vitals[k] - before4[k], stayRates[k], 1e-6);
+  assert.equal(stayRates.clean, effectiveActivityVitalRatesPerSec(s4, s4.activity, now).clean, '住店不得叠加居家街道加成');
 });
 
 /* ------------------------- 无头 DOM 工具 ------------------------- */
@@ -591,48 +704,99 @@ test('五维②：无头 DOM bindLiveTicker 在 10s/60s 按净速平滑推进 cl
   }
 });
 
-test('五维③：20 秒同步乱序 req#1 晚于 req#2 返回被丢弃不回滚，且无并发重入', async (t) => {
-  const { doc } = makeDom();
-  const timers = makeTimers();
-  const { row, num } = vitalRow(doc, 'clean', 20);
-  const root = doc.createElement('div'); root.append(row);
-  const header = doc.createElement('div');
-  const snap = { activity: { until: new Date(T0 + 120_000).toISOString(), vitalRatesPerSec: { clean: 0.1 } }, vitalsExact: { clean: 20 }, snapshotAtMs: T0 };
-  const mod = await import(`../web/panel-3.7.0.js?sync=${Date.now()}`);
-  const pulse = mod.bindLiveTicker({ root, timeout: timers.timeout, clearTimeout: timers.clearTimeout, invoke: async () => snap }, header, () => snap, () => {});
-  pulse();
-  // req#2 先到（seq=2），再迟到的 req#1（seq=1）必须被丢弃
-  assert.equal(pulse.applySync({ syncSeq: 2, vitalsExact: { clean: 50 }, snapshotAtMs: T0 + 20_000, activity: snap.activity }), true);
-  assert.equal(snap.vitalsExact.clean, 50, '最新 seq 必须被应用');
-  assert.equal(pulse.applySync({ syncSeq: 1, vitalsExact: { clean: 5 }, snapshotAtMs: T0, activity: snap.activity }), false);
-  assert.equal(snap.vitalsExact.clean, 50, '晚到的旧 seq 绝不能回滚');
-  assert.equal(snap.syncSeq, 2);
-  pulse.dispose();
-});
-
-test('五维④：动作到期停止外推；unmount 清定时器且晚到回调零报错', async (t) => {
-  const prevNow = Date.now;
-  const timers = makeTimers();
-  try {
+/* 真实活动条 + 可控 20s Promise：不手填 seq、不直接调 applySync。 */
+function liveSyncFixture(suffix, untilMs, invoke, onFinished = () => {}) {
+  return (async () => {
+    const prevNow = Date.now;
+    const timers = makeTimers();
     const { doc } = makeDom();
-    const { row, num } = vitalRow(doc, 'clean', 20);
+    const { row, num, fill } = vitalRow(doc, 'clean', 20);
     const root = doc.createElement('div'); root.append(row);
     const header = doc.createElement('div');
-    const base = T0;
-    Date.now = () => base;
-    const snap = { activity: { until: new Date(base + 30_000).toISOString(), vitalRatesPerSec: { clean: 0.1 } }, vitalsExact: { clean: 20 }, snapshotAtMs: base };
-    const mod = await import(`../web/panel-3.7.0.js?stop=${Date.now()}`);
-    let finished = 0;
-    const pulse = mod.bindLiveTicker({ root, timeout: timers.timeout, clearTimeout: timers.clearTimeout, invoke: async () => snap }, header, () => snap, () => { finished++; });
+    const bar = doc.createElement('div');
+    bar.setAttribute('data-live-type', 'act');
+    bar.setAttribute('data-live-from', new Date(T0).toISOString());
+    bar.setAttribute('data-live-until', new Date(untilMs).toISOString());
+    header.append(bar);
+    const snap = {
+      activity: { until: new Date(untilMs).toISOString(), vitalRatesPerSec: { clean: 0.1 } },
+      vitalsExact: { clean: 20 }, snapshotAtMs: T0,
+    };
+    const mod = await import(`../web/panel-3.7.0.js?${suffix}=${Date.now()}`);
+    const pulse = mod.bindLiveTicker({
+      root, timeout: timers.timeout, clearTimeout: timers.clearTimeout, invoke,
+    }, header, () => snap, onFinished);
+    return { prevNow, timers, snap, pulse, num, fill };
+  })();
+}
+const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
+const freshSnap = (base, atMs, clean) => ({
+  activity: base.activity, asleep: null, vitalsExact: { clean }, snapshotAtMs: atMs,
+});
+
+test('五维③：真实 20s 定时链单在途；await 才解锁；旧时点响应不覆盖新基点', async (t) => {
+  const resolvers = [];
+  const f = await liveSyncFixture('sync', T0 + 120_000, () => new Promise((r) => resolvers.push(r)));
+  const { prevNow, timers, snap, pulse } = f;
+  try {
+    Date.now = () => T0;
     pulse();
-    Date.now = () => base + 60_000; // 已超过 until
-    timers.fire(1000);
-    assert.equal(num.textContent, '23', '外推必须停在动作到期的 30 秒（+3），不得继续到 +6');
-    const pending = timers.pending();
+    // req#1 发出后 await 未结束：再触发 20s 不得并发重入
+    timers.fire(20_000);
+    assert.equal(resolvers.length, 1);
+    timers.fire(20_000);
+    assert.equal(resolvers.length, 1, 'await 期间不得并发发第二个请求');
+    resolvers[0](freshSnap(snap, T0 + 20_000, 20.611));
+    await flush();
+    assert.equal(snap.snapshotAtMs, T0 + 20_000);
+    assert.equal(snap.vitalsExact.clean, 20.611);
+
+    // req#2 建立 40s/21.222 新基点
+    timers.fire(20_000);
+    assert.equal(resolvers.length, 2);
+    resolvers[1](freshSnap(snap, T0 + 40_000, 21.222));
+    await flush();
+    assert.equal(snap.snapshotAtMs, T0 + 40_000);
+
+    // 旧时点（20s）响应迟到：不得回滚到 20s/20.611
+    timers.fire(20_000);
+    assert.equal(resolvers.length, 3);
+    resolvers[2](freshSnap(snap, T0 + 20_000, 20.611));
+    await flush();
+    assert.equal(snap.snapshotAtMs, T0 + 40_000, '旧时点响应绝不能覆盖新基点');
+    assert.equal(snap.vitalsExact.clean, 21.222);
     pulse.dispose();
-    assert.equal(timers.pending(), 0, 'dispose 必须清掉所有定时器');
-    assert.doesNotThrow(() => timers.fire(1000)); // 晚到回调作废后零报错
-    assert.ok(pending >= 0);
+  } finally {
+    Date.now = prevNow;
+  }
+});
+
+test('五维④：动作到期与 unmount 同停两类计时器，迟到回执不写不重挂', async (t) => {
+  const resolvers = [];
+  let finished = 0;
+  const f = await liveSyncFixture('stop', T0 + 30_000, () => new Promise((r) => resolvers.push(r)), () => { finished += 1; });
+  const { prevNow, timers, snap, pulse, num } = f;
+  try {
+    Date.now = () => T0;
+    pulse();
+    assert.ok(timers.pending() >= 2, '活动期间应有 1s 与 20s 两类计时器');
+    timers.fire(20_000);
+    assert.equal(resolvers.length, 1);
+    // 到期：1s 秒表触发 onFinished
+    Date.now = () => T0 + 60_000;
+    timers.fire(1_000);
+    assert.equal(num.textContent, '23', '外推停在动作到期的 30 秒（+3）');
+    assert.equal(finished, 1);
+    assert.equal(timers.pending(), 0, '到期必须同时清掉两类计时器');
+    // 迟到回执：epoch 已换代次，既不写入也不重挂
+    resolvers[0](freshSnap(snap, T0 + 20_000, 40));
+    await flush();
+    assert.equal(snap.vitalsExact.clean, 20, '迟到回执不得写入');
+    assert.equal(timers.pending(), 0, '迟到回执不得重挂计时器');
+    for (let i = 0; i < 4; i += 1) timers.fire(20_000);
+    assert.equal(resolvers.length, 1, '到期后不再发新请求');
+    pulse.dispose();
+    assert.doesNotThrow(() => timers.fire(1_000));
   } finally {
     Date.now = prevNow;
   }
@@ -813,6 +977,64 @@ test('爱好⑤：旧宿主每周预告仅首推 1 次且拒收不占键，跨�
   await again.tick();
   assert.equal(pushes, 1, '跨重启不刷屏');
   await again.stop();
+});
+
+test('爱好⑦：旧宿主周预告首次拒收后释放内存在途键，下一轮重试且仅成功落持久键', async (t) => {
+  let weekCalls = 0;
+  const host = hobbyHost({
+    legacy: true,
+    pushEvent: async (e) => {
+      if (String(e.senderKey).startsWith('hobby-venues:')) {
+        weekCalls += 1;
+        return weekCalls === 1 ? false : { ...e, cursor: weekCalls };
+      }
+      return { ...e, cursor: weekCalls + 100 };
+    },
+  });
+  const { world } = await hobbyWorld(t, { host });
+  // start 阶段的第一次被拒；在途键必须释放
+  assert.equal(weekCalls, 1);
+  assert.equal(world.lastHobbyVenuePreviewKey, '', '拒收后内存在途键必须释放');
+  await world.tick();
+  assert.equal(weekCalls, 2, '下一轮必须重试');
+  const naggedWeeks = Object.keys(world.state.nagged).filter((k) => k.startsWith('hobby:week:'));
+  assert.equal(naggedWeeks.length, 1, '仅成功才落持久键');
+  await world.tick();
+  assert.equal(weekCalls, 2, '成功后同周同城不再重推');
+  await world.stop();
+});
+
+test('爱好⑧：await 投递期间切旅途，返回成功也不落 intro=1 并释放 attempt 待归家重试', async (t) => {
+  let introCalls = 0;
+  const dir = mkdtempSync(join(tmpdir(), 'life-hobby-away-'));
+  t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
+  const now = new Date('2026-12-21T10:00:00Z');
+  const world = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: true, weatherMode: 'builtin' },
+    dataDir: dir, botName: '大肥鱼', now: () => now,
+  });
+  const host = hobbyHost({
+    legacy: true,
+    pushEvent: async (e) => {
+      if (e.senderKey === 'hobby:intro') {
+        introCalls += 1;
+        /* 模拟 await 背后行程切 traveling */
+        world.journey = { installed: true, phase: 'traveling', cityName: '外地', modeId: 'hsr' };
+        writeFileSync(join(dir, 'journey-public.json'), JSON.stringify(world.journey), 'utf8');
+        return { ...e, cursor: 1 };
+      }
+      return { ...e, cursor: 1 };
+    },
+  });
+  await world.start(host);
+  assert.equal(introCalls, 1, '引导确实发起过');
+  assert.equal(world.state.nagged['hobby:intro'], undefined, '投递成功但已切旅途，不得落键');
+  assert.equal(world.deliveryAttempts.size, 0, '失效 attempt 必须释放');
+  // 归家后下一轮可重试
+  writeFileSync(join(dir, 'journey-public.json'), JSON.stringify({ installed: true, phase: 'home', cityName: '兰州' }), 'utf8');
+  await world.tick();
+  assert.equal(introCalls, 2, '归家后应重试');
+  await world.stop();
 });
 
 test('爱好⑥：全量回归零新增失败（由本文件之外 test/*.test.mjs 覆盖，本用例校验关键契约不回归）', async () => {

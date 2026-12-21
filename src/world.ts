@@ -5915,12 +5915,16 @@ export class LifeWorld implements World {
   }
 
   /** 旧宿主降级：每周一次轻量 pushEvent，拒收不占持久键，跨重启不重刷。 */
-  private async pushHobbyWeekPreviewLegacy(now: Date): Promise<void> {
+  private async pushHobbyWeekPreviewLegacy(now: Date, inFlightKey: string): Promise<void> {
     const host = this.host;
     if (!host || typeof host.pushEvent !== 'function') return;
     const weekKey = hobbyWeekKey(now.getTime());
     const key = `hobby:week:${weekKey}`;
     if (this.state.nagged[key]) return;
+    /* 拒收后释放内存在途键，下一轮可重试；只有确认成功才落持久键。 */
+    const release = () => {
+      if (this.lastHobbyVenuePreviewKey === inFlightKey) this.lastHobbyVenuePreviewKey = '';
+    };
     try {
       const schedule = weeklyVenueSchedule(weekKey, this.town.name, this.liveHobbyVenueShops(now));
       const envelope: unknown = await host.pushEvent({
@@ -5934,20 +5938,21 @@ export class LifeWorld implements World {
       const env: any = envelope;
       const rejected = env === false || (env && typeof env === 'object'
         && (env.ok === false || env.accepted === false || env.status === 'rejected'));
-      if (!rejected) {
+      if (rejected) release();
+      else {
         this.state.nagged[key] = '1';
         this.saveDeliveredState();
       }
-    } catch { /* 预告推送失败不占键，下轮再试 */ }
+    } catch { release(); /* 预告推送失败释放内存在途键，下轮再试 */ }
   }
 
   /** `pushDeferred` 每周预告：渲染时直接读取同一张 weeklyVenueSchedule 表。 */
-  private pushHobbyWeekPreviewDeferred(now: Date): void {
+  private pushHobbyWeekPreviewDeferred(now: Date, inFlightKey: string): void {
     if (!this.cfg.dlcCompanionEnabled) return;
     const host = this.host;
     if (!host) return;
     const modernDelivery = typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0;
-    if (!modernDelivery) { void this.pushHobbyWeekPreviewLegacy(now); return; }
+    if (!modernDelivery) { void this.pushHobbyWeekPreviewLegacy(now, inFlightKey); return; }
     const weekKey = hobbyWeekKey(now.getTime());
     const townName = this.town.name;
     try {
@@ -5961,15 +5966,32 @@ export class LifeWorld implements World {
           return { text: formatWeeklyVenuePreview(schedule) };
         },
       }, { trigger: 'piggyback' });
-    } catch { /* 预告推送失败不影响主流程 */ }
+    } catch {
+      if (this.lastHobbyVenuePreviewKey === inFlightKey) this.lastHobbyVenuePreviewKey = '';
+    }
   }
 
   private maybePushHobbyWeekPreview(now: Date): void {
     if (!this.cfg.dlcCompanionEnabled) return;
     const key = `${hobbyWeekKey(now.getTime())}|${this.town.name}`;
     if (this.lastHobbyVenuePreviewKey === key) return;
+    /* 先记在途；legacy 拒收/异常会释放，确认成功后才保留为已推送键。 */
     this.lastHobbyVenuePreviewKey = key;
-    this.pushHobbyWeekPreviewDeferred(now);
+    this.pushHobbyWeekPreviewDeferred(now, key);
+  }
+
+  /** 落键前复验：await 投递期间可能切旅途/睡着/忙碌/换代次，失效则释放 attempt 等归家重试。 */
+  private hobbyIntroStillValid(attempt: DeliveryAttempt): boolean {
+    if (!this.cfg.dlcCompanionEnabled || this.stateCleared) return false;
+    if (attempt.generation !== this.stateGeneration || this.state.nagged['hobby:intro']) return false;
+    if (attempt.epoch !== this.hobbyIntroEpoch) return false;
+    const at = this.now();
+    if (!this.isStrictlyAtHome(readJourney(this.opts.dataDir, at))) return false;
+    if (isAsleep(this.state, at) || isBusy(this.state, at)) return false;
+    const tried = peekHobbyRecords(this.state).some(
+      (h) => h.lastActiveAtMs > 0 || h.value > HOBBY_FLOOR || h.drops.length > 0,
+    ) || (this.state.dlcCompanion?.competitions?.length ?? 0) > 0;
+    return !tried;
   }
 
   private async maybePushHobbyIntro(now: Date, generation = this.stateGeneration): Promise<void> {
@@ -9563,6 +9585,11 @@ export class LifeWorld implements World {
           return false;
         }
         if (attempt.kind === 'market' && modernDelivery && (envelope?.cursor == null || envelope.contextDelivery === 'archive-only')) {
+          this.forgetAttempt(attempt);
+          return false;
+        }
+        /* 引导投递 await 期间状态可能已变：落键前复验在家/清醒/空闲/代次，失效则释放等归家重试。 */
+        if (attempt.marketKey === 'hobby:intro' && !this.hobbyIntroStillValid(attempt)) {
           this.forgetAttempt(attempt);
           return false;
         }
@@ -14329,8 +14356,8 @@ export class LifeWorld implements World {
     if (listingRes) {
       this.applyMyStallsCache(listingRes.stalls, listingRes.complete);
       for (const s of listingRes.stalls) {
-        /* 归属强校验：只认本人摊位（归一字段 stock，非 stockLeft）。 */
-        if (!(s.isMine === true || s.sellerPetId === auth.petId)) continue;
+        /* 归属强校验：isMine 严格为 true 且 sellerPetId 不得指向他人（归一字段 stock，非 stockLeft）。 */
+        if (!(s.isMine === true && (!s.sellerPetId || s.sellerPetId === auth.petId))) continue;
         if (!matches(s.id, s.item)) continue;
         const price = Number(s.price) || 0;
         const st = Number(s.stock) || 0;
@@ -23313,6 +23340,8 @@ export class LifeWorld implements World {
       extraFurniture: workshop.furniture,
       strictHome: strictHomePanel,
       hotelTier: j.hotelTier,
+      /* 与 advance() 同口径的街道倍率（内部按 atHomeTown 过滤）。 */
+      streetMods: this.currentStreetMods(),
       /* 与 advance() 同源的真实睡眠仲裁视图：P1_travel 不再用 phase 近似。 */
       journeySleep: {
         phase: this.effectiveJourneyPhase(j),
