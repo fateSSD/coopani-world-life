@@ -9,6 +9,7 @@
  * 3. 日历只读聚合，不双写；拿不到可证日期的一律 `null`，不拼假日期。
  */
 import type { LifeState } from './state.ts';
+import { normalizeCityName } from './jobs.ts';
 
 export const SCHEDULE_MAX_ROUTINES = 30;
 export const SCHEDULE_MAX_EVENTS = 120;
@@ -360,7 +361,36 @@ export interface ScheduleDay {
   events: ScheduleEventView[];
 }
 
-export function scheduleDay(state: LifeState, now: Date, journey: Parameters<typeof resolveZone>[1], guard: SuspensionInput): ScheduleDay {
+/** 日程判定所需的巡游视图子集（结构兼容 JourneyView）。 */
+export interface ScheduleJourney {
+  installed?: boolean;
+  phase?: '' | 'home' | 'staying' | 'traveling';
+  cityName?: string;
+  /** traveling 时的目的地（journey `leg.toName`）。 */
+  toName?: string;
+  destinationCity?: string | null;
+  clockStale?: boolean | null;
+  cityTz?: string | null;
+}
+
+/** 当日出游事件是否与她的巡游状态对上：在途看目的地，停留看当前停留城。 */
+export function isTravelEventMatched(
+  event: Pick<ScheduleEvent, 'kind' | 'cityName'>,
+  journey?: ScheduleJourney | null,
+): boolean {
+  if (event.kind !== 'travel' || !journey || journey.installed === false) return false;
+  const phase = journey.phase;
+  if (phase !== 'traveling' && phase !== 'staying') return false;
+  const current = phase === 'traveling'
+    ? ((journey.toName ?? '').trim() || (journey.destinationCity ?? '').trim())
+    : (journey.cityName ?? '').trim();
+  const target = (event.cityName ?? '').trim();
+  if (!current || !target) return false;
+  const a = normalizeCityName(target);
+  return Boolean(a) && a === normalizeCityName(current);
+}
+
+export function scheduleDay(state: LifeState, now: Date, journey: ScheduleJourney | null | undefined, guard: SuspensionInput): ScheduleDay {
   const zone = resolveZone(state, journey);
   const parts = zonedParts(now, zone);
   const sched = state.schedule ?? emptySchedule();
@@ -384,7 +414,7 @@ export function scheduleDay(state: LifeState, now: Date, journey: Parameters<typ
       }),
     events: sched.events
       .filter((e) => e.kind !== 'day_override' && e.dateKey === parts.dateKey)
-      .map((e) => ({ ...e, kindLabel: EVENT_KIND_LABEL[e.kind], done: e.doneAtMs != null })),
+      .map((e) => ({ ...e, kindLabel: EVENT_KIND_LABEL[e.kind], done: e.doneAtMs != null || isTravelEventMatched(e, journey) })),
   };
 }
 
@@ -403,14 +433,14 @@ function remember(state: LifeState, key: string): boolean {
 /**
  * 到点提醒：带 `remindTime` 且未完成/未暂挂的项推一句。返回要推的句子；已提醒过的不再返回。
  */
-export function dueScheduleReminders(state: LifeState, day: ScheduleDay): string[] {
+export function dueScheduleReminders(state: LifeState, day: ScheduleDay, journey?: ScheduleJourney | null): string[] {
   const out: string[] = [];
   for (const r of day.routines) {
     if (!r.remindTime || r.status !== 'pending' || day.hhmm < r.remindTime) continue;
     if (remember(state, `r:${r.id}:${day.dateKey}`)) out.push(`到点啦：${r.title}${r.slotLabel !== '随时' ? `（${r.slotLabel}）` : ''}，记得做一下～`);
   }
   for (const e of day.events) {
-    if (!e.remindTime || e.done || day.hhmm < e.remindTime) continue;
+    if (!e.remindTime || e.done || isTravelEventMatched(e, journey) || day.hhmm < e.remindTime) continue;
     if (remember(state, `e:${e.id}:${day.dateKey}`)) out.push(`到点啦：${e.title}（${e.kindLabel}）`);
   }
   return out;
@@ -428,10 +458,10 @@ export function scheduleMorningSummary(day: ScheduleDay): string {
 }
 
 /** 睡前复盘：未完成项零惩罚，只汇报；返回待顺延的日常 id。 */
-export function scheduleReview(day: ScheduleDay, awake: boolean): { due: boolean; pending: string[]; lines: string[] } {
+export function scheduleReview(day: ScheduleDay, awake: boolean, journey?: ScheduleJourney | null): { due: boolean; pending: string[]; lines: string[] } {
   if (!awake || day.hhmm < '21:00') return { due: false, pending: [], lines: [] };
   const open = day.routines.filter((r) => r.status === 'pending').map((r) => r.title);
-  const ev = day.events.filter((e) => !e.done).map((e) => e.title);
+  const ev = day.events.filter((e) => !e.done && !isTravelEventMatched(e, journey)).map((e) => e.title);
   return {
     due: true,
     pending: [...open, ...ev].map((t) => t),
@@ -447,8 +477,9 @@ export function scheduleReview(day: ScheduleDay, awake: boolean): { due: boolean
 export function postponeDayEvents(state: LifeState, day: ScheduleDay): number {
   let moved = 0;
   const tomorrow = shiftDateKey(day.dateKey, 1);
+  const effectiveDone = new Set(day.events.filter((e) => e.done).map((e) => e.id));
   for (const e of state.schedule!.events) {
-    if (e.kind === 'day_override' || e.dateKey !== day.dateKey || e.doneAtMs != null) continue;
+    if (e.kind === 'day_override' || e.dateKey !== day.dateKey || e.doneAtMs != null || effectiveDone.has(e.id)) continue;
     e.postponedFromDateKey = day.dateKey;
     e.dateKey = tomorrow;
     moved += 1;

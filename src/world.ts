@@ -145,7 +145,7 @@ import {
   emptySchedule, scheduleDay, scheduleMorningSummary, dueScheduleReminders, scheduleReview, postponeDayEvents,
   importantDates, dueImportantDateReminders, applyScheduleIntent, savingsForecast, resolveZone, shiftDateKey,
   dateKeyForInstantInZone, EVENT_KIND_LABEL, routineSuspension, SCHEDULE_MAX_ROUTINES, SCHEDULE_MAX_EVENTS, SCHEDULE_KEEP_DAYS,
-  OVERRIDE_LABEL, CATEGORY_LABEL, SLOT_LABEL, WEEKDAY_LABEL, recordCompletedActivity, stampActivityZone, isDateKey,
+  OVERRIDE_LABEL, CATEGORY_LABEL, SLOT_LABEL, WEEKDAY_LABEL, recordCompletedActivity, stampActivityZone, isDateKey, isTravelEventMatched,
   type SuspensionInput, type PledgeSummaryInput, type ScheduleRoutine, type ScheduleEvent, type ScheduleEventKind, type ScheduleEventView,
 } from './schedule.ts';
 import {
@@ -9829,11 +9829,11 @@ export class LifeWorld implements World {
     const lines: string[] = [];
     if (woke && awake) lines.push(scheduleMorningSummary(day));
     if (awake) {
-      lines.push(...dueScheduleReminders(this.state, day));
+      lines.push(...dueScheduleReminders(this.state, day, journey));
       const pledge = this.journeyPledgeSummary();
       const dates = importantDates(this.state, pledge, compCycleFor(now.getTime()), resolveZone(this.state, journey));
       lines.push(...dueImportantDateReminders(this.state, day.dateKey, dates));
-      const review = scheduleReview(day, awake);
+      const review = scheduleReview(day, awake, journey);
       if (review.due && this.state.schedule.reviewedDay !== day.dateKey) {
         this.state.schedule.reviewedDay = day.dateKey;
         lines.push(...review.lines);
@@ -21599,18 +21599,18 @@ export class LifeWorld implements World {
       /** 今日出游事件的核对：按阶段取她此刻对应的城——在途看 leg.toName（目的地），停留看当前城。 */
       travelToday: (() => {
         const currentCity = !j.installed ? ''
-          : j.phase === 'traveling' ? j.toName.trim() : j.cityName.trim();
+          : j.phase === 'traveling' ? ((j.toName ?? '').trim() || (j.destinationCity ?? '').trim()) : j.cityName.trim();
         return day.events.filter((e) => e.kind === 'travel').map((e) => {
           const eventCity = (e.cityName ?? '').trim();
           return {
-            id: e.id, title: e.title, cityName: e.cityName ?? null, done: e.done,
+            id: e.id, title: e.title, cityName: e.cityName ?? null, done: e.doneAtMs != null,
             currentCity: currentCity || null,
             traveling: j.installed && (j.phase === 'staying' || j.phase === 'traveling'),
-            cityMatch: !eventCity || !j.installed ? null : normalizeCityName(eventCity) === normalizeCityName(currentCity),
+            cityMatch: !eventCity || !j.installed ? null : isTravelEventMatched(e, j),
           };
         });
       })(),
-      review: scheduleReview(day, !isAsleep(this.state, now)),
+      review: scheduleReview(day, !isAsleep(this.state, now), j),
       labels: { override: OVERRIDE_LABEL, weekday: WEEKDAY_LABEL },
     };
   }

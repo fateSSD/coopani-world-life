@@ -739,6 +739,49 @@ test('返修 L3：在途读取 leg.toName（目的地）核对今日出游；停
   assert.equal(snapDone.travelToday.find((x) => x.title === '去西安').done, true);
 });
 
+test('返修 L3b：isTravelEventMatched 统一在途/停留匹配——已匹配今日出游算完成、静音逾期提醒且不进复盘', () => {
+  const T0 = new Date('2026-12-16T02:00:00Z'); // 上海 10:00
+  const travel = { installed: true, phase: 'traveling', cityName: '兰州', toName: '西安', destinationCity: '西安', clockStale: false, cityTz: 'Asia/Shanghai' };
+  const stay = { installed: true, phase: 'staying', cityName: '西安', toName: '', destinationCity: null, clockStale: false, cityTz: 'Asia/Shanghai' };
+  const evXi = { kind: 'travel', cityName: '西安' };
+  assert.equal(sched.isTravelEventMatched(evXi, travel), true, '在途看目的地');
+  assert.equal(sched.isTravelEventMatched({ ...evXi, cityName: '西安市' }, travel), true, '规范化城市名');
+  assert.equal(sched.isTravelEventMatched({ ...evXi, cityName: '兰州' }, travel), false, '不得拿出发地误判匹配');
+  assert.equal(sched.isTravelEventMatched({ ...evXi, cityName: '上海' }, travel), false);
+  assert.equal(sched.isTravelEventMatched({ ...evXi, kind: 'goal' }, travel), false, '只匹配出游事件');
+  assert.equal(sched.isTravelEventMatched(evXi, { ...travel, installed: false }), false, '未安装世界不匹配');
+  assert.equal(sched.isTravelEventMatched(evXi, { ...travel, phase: 'home' }), false, '居家不算出游匹配');
+  assert.equal(sched.isTravelEventMatched(evXi, stay), true, '停留看当前城');
+  assert.equal(sched.isTravelEventMatched({ ...evXi, cityName: '上海' }, stay), false);
+
+  const s = freshState(T0);
+  s.lastKnownTimezone = 'Asia/Shanghai';
+  s.schedule.events.push(
+    { id: 't_xi', dateKey: '2026-12-16', kind: 'travel', title: '去西安', cityName: '西安', remindTime: '09:00', doneAtMs: null, createdBy: 'user' },
+    { id: 't_sh', dateKey: '2026-12-16', kind: 'travel', title: '去上海', cityName: '上海', remindTime: '09:00', doneAtMs: null, createdBy: 'user' },
+  );
+  for (const [label, journey] of [['在途', travel], ['停留', stay]]) {
+    const guard = { sick: false, tired: false, away: true };
+    const day = scheduleDay(s, T0, journey, guard);
+    assert.equal(day.events.find((e) => e.id === 't_xi').done, true, `${label}：已匹配出游算完成`);
+    assert.equal(day.events.find((e) => e.id === 't_sh').done, false, `${label}：不匹配出游仍未完成`);
+    const day2 = scheduleDay(s, T0, journey, guard);
+    const due = dueScheduleReminders(s, day2, journey);
+    assert.equal(due.some((x) => x.includes('去西安')), false, `${label}：已匹配出游不得逾期催`);
+    assert.equal(due.some((x) => x.includes('去上海')), true, `${label}：不匹配出游照常催`);
+    s.schedule.remindedKeys = [];
+    assert.equal(dueScheduleReminders(s, scheduleDay(s, T0, journey, guard)).some((x) => x.includes('去西安')), false, `${label}：不传 journey 也不催`);
+    s.schedule.remindedKeys = [];
+  }
+  const night = new Date('2026-12-16T13:30:00Z'); // 上海 21:30
+  const nightDay = scheduleDay(s, night, travel, { sick: false, tired: false, away: true });
+  const review = scheduleReview(nightDay, true, travel);
+  assert.equal(review.pending.includes('去西安'), false, '已匹配出游不进复盘待顺延');
+  assert.equal(review.pending.includes('去上海'), true, '不匹配出游仍进复盘');
+  assert.equal(review.lines.join('').includes('去西安'), false);
+  assert.equal(scheduleReview(nightDay, true).pending.includes('去西安'), false, '不传 journey 同样不进复盘');
+});
+
 test('返修 L4：庄园只在真正生效时记完工——面板直接浇/喂记一条，排队后被面板代浇的全跳过读条不再记', async () => {
   const t0 = new Date('2026-12-15T02:00:00Z'); // 上海 10:00
   const setup = async () => {

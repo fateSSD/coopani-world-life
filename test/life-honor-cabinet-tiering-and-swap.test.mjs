@@ -701,7 +701,7 @@ test('3② 预算实测：life_item_use <= 548、整库净增 <= 0、OFF_18 <= 1
     assert.ok(estTokens(payload(off18)) <= 5_200, `OFF_18 tok ${estTokens(payload(off18))}`);
     assert.ok(on23Chars <= 20_000, `ON_23 chars ${on23Chars}`);
     assert.ok(estTokens(payload(on23)) <= 6_500, `ON_23 tok ${estTokens(payload(on23))}`);
-    /* 整库净增 <= 0（基线 596faef：OFF_18 15,377 / ON_23 19,524 / 全 26 工具 21,417 chars）。 */
+    /* 整库净增 <= 0（基线 ae22e61：OFF_18 15,377 / ON_23 19,524 / 全 26 工具 21,417 chars）。 */
     assert.ok(off18Chars <= 15_377, `OFF_18 净增必须 <= 0：${off18Chars}`);
     assert.ok(on23Chars <= 19_524, `ON_23 净增必须 <= 0：${on23Chars}`);
     assert.ok(payload(on26).length <= 21_417, `全 26 工具净增必须 <= 0：${payload(on26).length}`);
@@ -721,10 +721,10 @@ test('3② 预算实测：life_item_use <= 548、整库净增 <= 0、OFF_18 <= 1
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  /* ENV_PROMPT.md 0 字节差异（与基线 596faef 逐字节相同） */
+  /* ENV_PROMPT.md 0 字节差异（与基线 ae22e61 逐字节相同） */
   const env = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url));
   assert.ok(env.length > 0);
-  assert.equal(execFileSync('git', ['diff', '596faef', '--', 'ENV_PROMPT.md'], { cwd: new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), encoding: 'utf8' }).trim(), '', 'ENV_PROMPT.md 必须 0 字节差异');
+  assert.equal(execFileSync('git', ['diff', 'ae22e61', '--', 'ENV_PROMPT.md'], { cwd: new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), encoding: 'utf8' }).trim(), '', 'ENV_PROMPT.md 必须 0 字节差异');
 });
 
 /* ============================== 复审返修回归 ============================== */
