@@ -271,7 +271,7 @@ export function normalizeSchedule(raw: unknown): ScheduleState {
     s.events = out.slice(-SCHEDULE_MAX_EVENTS);
   }
   const min = Number(o.minOwnCashForTravel);
-  s.minOwnCashForTravel = Number.isFinite(min) && min > 0 ? Math.round(min) : 0;
+  s.minOwnCashForTravel = Number.isFinite(min) && min > 0 ? Math.round(min * 100) / 100 : 0;
   if (o.dailyChecks && typeof o.dailyChecks === 'object' && !Array.isArray(o.dailyChecks)) {
     for (const [k, list] of Object.entries(o.dailyChecks as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) {
       if (!isDateKey(k) || !Array.isArray(list)) continue;
@@ -381,11 +381,13 @@ export function isTravelEventMatched(
   if (event.kind !== 'travel' || !journey || journey.installed === false || journey.clockStale) return false;
   const phase = journey.phase;
   if (phase !== 'traveling' && phase !== 'staying') return false;
+  const target = (event.cityName ?? '').trim();
+  /* 策划口径：若填了 cityName 则严格比对；未填的可选出游在新鲜在途/停留一律视为匹配。 */
+  if (!target) return true;
   const current = phase === 'traveling'
     ? ((journey.toName ?? '').trim() || (journey.destinationCity ?? '').trim())
     : (journey.cityName ?? '').trim();
-  const target = (event.cityName ?? '').trim();
-  if (!current || !target) return false;
+  if (!current) return false;
   const a = normalizeCityName(target);
   return Boolean(a) && a === normalizeCityName(current);
 }
@@ -612,7 +614,7 @@ export function applyScheduleIntent(
   state: LifeState,
   args: ScheduleIntentInput,
   now: Date,
-  ctx: { zone: string | undefined; away: boolean; sick: boolean; tired: boolean },
+  ctx: { zone: string | undefined; away: boolean; sick: boolean; tired: boolean; journey?: ScheduleJourney | null },
 ): ScheduleIntentResult {
   const sched = state.schedule ?? (state.schedule = emptySchedule());
   const fail = (text: string): ScheduleIntentResult => ({ ok: false, text });
@@ -622,9 +624,10 @@ export function applyScheduleIntent(
   const action = args.action === undefined && args.drop === true ? 'drop' : String(args.action ?? 'list');
   const findEvent = (id: unknown): ScheduleEvent | undefined => typeof id === 'string' ? sched.events.find((e) => e.kind !== 'day_override' && e.id === id) : undefined;
   const list = (): ScheduleIntentResult => {
-    const day = scheduleDay(state, now, { clockStale: false, cityTz: ctx.zone }, ctx);
-    const week = scheduleWeek(state, now, ctx.zone);
-    const todayIds = day.events.map((e) => `${e.title}（编号 ${e.id}）`).join('；');
+    const journey = ctx.journey ?? null;
+    const day = scheduleDay(state, now, journey, ctx);
+    const week = scheduleWeek(state, now, ctx.zone, journey);
+    const todayIds = day.events.filter((e) => !e.done).map((e) => `${e.title}（编号 ${e.id}）`).join('；');
     return {
       ok: true,
       text: `${scheduleMorningSummary(day)}\n未来 7 天：${week.join('；') || '暂无安排'}${todayIds ? `\n今日日程编号：${todayIds}` : ''}`,
@@ -687,12 +690,12 @@ export function applyScheduleIntent(
   }
 }
 
-function scheduleWeek(state: LifeState, now: Date, zone: string | undefined): string[] {
+function scheduleWeek(state: LifeState, now: Date, zone: string | undefined, journey?: ScheduleJourney | null): string[] {
   const sched = state.schedule ?? emptySchedule();
   const today = dateKeyForInstantInZone(now, zone);
   const last = shiftDateKey(today, 7);
   return sched.events
-    .filter((e) => e.kind !== 'day_override' && e.dateKey >= today && e.dateKey <= last && e.doneAtMs == null)
+    .filter((e) => e.kind !== 'day_override' && e.dateKey >= today && e.dateKey <= last && e.doneAtMs == null && !isTravelEventMatched(e, journey))
     .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
     .map((e) => `${e.dateKey}${e.remindTime ? ` ${e.remindTime}` : ''} ${e.title}（编号 ${e.id}）`);
 }

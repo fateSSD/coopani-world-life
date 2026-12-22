@@ -48,6 +48,8 @@ export interface PendingPaymentRecord {
   nightShares?: Record<string, PendingPaymentNightShare>;
   compKey?: string;
   souvenirAllowanceUsed?: number;
+  /** 持久记录的原支付来源渠道（legacy_spend / journey / life-pending 等），用于跨 120 条判重与核账。 */
+  source?: string;
   atMs?: number;
 }
 

@@ -361,15 +361,18 @@ test('⑤ setTravelGate(2500) 原子写 life-public.json（保留 ledger 与单 
   assert.equal(res.ok, true, res.message);
   assert.equal(res.minOwnCashForTravel, 2500);
   assert.equal(res.ownCash, 3000);
+  const decimal = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 2500.25 }]);
+  assert.equal(decimal.ok, true, decimal.message);
+  assert.equal(decimal.minOwnCashForTravel, 2500.25, '门槛保留到分');
+  assert.equal(JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8')).travelGate.minOwnCash, 2500.25);
   const pub1 = JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8'));
-  assert.equal(pub1.travelGate.minOwnCash, 2500);
   assert.equal(pub1.travelGate.updatedAtMs, Date.parse(pub1.travelGate.updatedAt));
   assert.equal(pub1.updatedAtMs, pub1.travelGate.updatedAtMs, '与 ledger 同一次原子写入');
   for (const k of Object.keys(pub0)) assert.ok(k in pub1, `广播不得丢字段 ${k}`);
-  for (const bad of [-1, 1.5, '800', null, {}, Number.NaN, 1_000_001]) {
+  for (const bad of [-1, 1.234, '800', null, {}, Number.NaN, 1_000_001]) {
     const r = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: bad }]);
     assert.equal(r.ok, false, `${JSON.stringify(bad)} 应被拒`);
-    assert.equal(w.state.schedule.minOwnCashForTravel, 2500);
+    assert.equal(w.state.schedule.minOwnCashForTravel, 2500.25);
   }
   const zero = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 0 }]);
   assert.equal(zero.minOwnCashForTravel, 0);
@@ -714,7 +717,7 @@ test('返修 L3：在途读取 leg.toName（目的地）核对今日出游；停
   assert.ok(t1);
   assert.equal(t1.traveling, true);
   assert.equal(t1.cityMatch, true, '在途看 leg.toName=西安，不得拿出发地兰州误判不在西安');
-  assert.equal(t1.done, false);
+  assert.equal(t1.done, true, '指定城市新鲜在途与出游安排对上即视为完成');
   // 到站停留：当前城西安同样匹配
   writeJourney(dir, {
     updatedAt: T0.toISOString(), phase: 'staying',
