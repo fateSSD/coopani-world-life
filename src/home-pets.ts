@@ -6,7 +6,9 @@
  *   - 互动只温和调节 moodFacets.cozy / fatigue 与亲密度（0–100），绝不直接修改 vitals.energy；
  *   - 按趟持久化 `boarding`：同一 tripKey 下累计 chargedDays 严格 <= 7，
  *     在途 clockStale 期间不误判归家、不误退托管、仍拦居家互动；
- *   - 关闭 DLC 时暂停计时，重开时重置 lastSettledAtMs，不追扣关闭期间费用。
+ *   - 关闭 DLC 时暂停计时，重开时重置 lastSettledAtMs，不追扣关闭期间费用；
+ *   - 居家照看帮手（宠托）按只按天打包计费、只扣 ownCash：外出托管/邻里互助/主人已亲手照顾的日子
+ *     不重复收费，余额不够当天全套餐即自动停雇、绝不欠账。
  */
 import { debitWallet, round2, syncCashMirror } from './wallet.ts';
 import { computeMoodBaselineOpts, applyMoodFacetDelta, computeTotalMood, defaultMoodFacets } from './mood-facets.ts';
@@ -16,6 +18,7 @@ import {
   type DlcCompanionState,
   type PetBoardingState,
   type PetRecord,
+  type PetSitterState,
 } from './dlc-companion.ts';
 import type { LifeState } from './state.ts';
 
@@ -75,6 +78,19 @@ export const PET_MAX_COUNT = 2;
 export const PET_BOARDING_MAX_DAYS = 7;
 export const PET_BOARDING_DAILY_MULT = 1.2;
 export const PET_OFFLINE_MIN_AWAY_MS = 24 * 3_600_000;
+export const PET_SITTER_MAX_CATCHUP_DAYS = 7;
+
+export type PetSitterPlan = Exclude<PetSitterState['mode'], 'off'>;
+
+/** 每只每天 = 品种日粮价 + 打包加价（橘猫 10/12 · 土狗 12/14 · 仓鼠 5/7 · 鹦鹉 6/8）。 */
+export const PET_SITTER_PLANS: Record<PetSitterPlan, { id: PetSitterPlan; label: string; dailyAdd: number }> = {
+  feed: { id: 'feed', label: '日粮代喂', dailyAdd: 2 },
+  full: { id: 'full', label: '喂食陪玩全托', dailyAdd: 4 },
+};
+
+export function petSitterDailyFee(pet: PetRecord, plan: PetSitterPlan): number {
+  return (PET_BREEDS[pet.breed as PetBreedId]?.dailyFood ?? 0) + PET_SITTER_PLANS[plan].dailyAdd;
+}
 
 export interface PetToyDef {
   id: string;
@@ -227,6 +243,7 @@ export interface PetActionResult {
   paid?: number;
   breed?: PetBreedDef;
   toy?: PetToyDef;
+  plan?: PetSitterPlan;
   /** 优先消耗街坊购入的鲜货/手作，省下自有资金日粮/玩具费。 */
   consumedNeighborItem?: { name: string; fromSeller: string };
 }
@@ -268,6 +285,8 @@ export function adoptPet(
     toys: [],
   };
   pets.owned.push(pet);
+  // 首只宠物领养：宠托若留着陈旧锚点则归零，只从今天起算，不补扣领养前的空档。
+  if (pets.owned.length === 1 && pets.sitter && pets.sitter.mode !== 'off') pets.sitter.lastRunDay = '';
   bumpPetMood(state, { cozy: 2 });
   return { ok: true, pet, paid: breed.adoptPrice, breed };
 }
@@ -592,10 +611,188 @@ export function settlePetBoarding(
 }
 
 export function resumePetTracking(state: LifeState, now: Date): boolean {
-  const b = state.dlcCompanion?.pets?.boarding;
-  if (!b) return false;
-  b.lastSettledAtMs = now.getTime();
+  const pets = state.dlcCompanion?.pets;
+  const b = pets?.boarding;
+  const s = pets?.sitter;
+  if (!b && !s) return false;
+  if (b) b.lastSettledAtMs = now.getTime();
+  // 重开后宠托结算锚点同步到今天：关闭期间不追扣。
+  if (s && s.mode !== 'off') s.lastRunDay = localDayKey(now.getTime());
   return true;
+}
+
+/** ①② 居家宠托是否暂免（外出托管中 / 当日已走托管或邻里互助 / 非严格居家）。 */
+export function petSitterTakeover(state: LifeState, journey: PetJourneyView | null | undefined, nowMs: number): boolean {
+  const b = state.dlcCompanion?.pets?.boarding;
+  return Boolean(b?.active) || (b ? localDayKey(b.lastSettledAtMs) === localDayKey(nowMs) : false) || !isPetStrictHome(journey);
+}
+
+export function hirePetSitter(
+  state: LifeState,
+  plan: unknown,
+  now: Date,
+  opts?: { strictHome?: boolean },
+): PetActionResult {
+  const mode: PetSitterPlan | null = plan === 'feed' ? 'feed' : plan === 'full' ? 'full' : null;
+  if (!mode) return { ok: false, reason: '没有这种照看套餐，可选：日粮代喂 / 喂食陪玩全托。', code: 'INVALID_PLAN' };
+  const blocked = petInteractionBlockReason(state, opts?.strictHome !== false);
+  if (blocked) return { ok: false, reason: blocked, code: 'PET_BLOCKED' };
+  const pets = getPetsState(state);
+  if (!pets.owned.length) {
+    return { ok: false, reason: '还没有领养居家宠物，领养后才能雇用照看帮手。', code: 'PET_NOT_FOUND' };
+  }
+  const today = localDayKey(now.getTime());
+  const settledToday = pets.sitter?.lastRunDay === today;
+  // 当天已结算过（含停雇/自动停雇后再雇、换套餐）→ 沿用锚点，当天绝不二次收费、二次加亲密度。
+  if (!settledToday) {
+    const need = petSitterJobs(pets.owned, mode, today, true).reduce((sum, j) => sum + j.fee, 0);
+    const own = Math.max(0, round2(state.money.ownCash ?? 0));
+    if (own < need) {
+      return {
+        ok: false,
+        reason: `自有资金不够支付今天的居家宠物照看费（需要 ${need} 元，现有 ${own} 元，零花钱不能动用），这次没有雇用、没有扣钱。`,
+        code: 'INSUFFICIENT_OWN_CASH',
+      };
+    }
+  }
+  // 未结算过则从今天起算，不追扣停雇期间。
+  pets.sitter = { mode, hiredAtMs: now.getTime(), lastRunDay: settledToday ? today : '', lastSummary: '' };
+  return { ok: true, plan: mode };
+}
+
+export function unhirePetSitter(state: LifeState): PetActionResult {
+  const s = getPetsState(state).sitter;
+  if (!s || s.mode === 'off') return { ok: false, reason: '眼下没有雇居家宠物照看帮手。', code: 'SITTER_NOT_HIRED' };
+  s.mode = 'off';
+  s.lastSummary = '已停雇居家宠物照看帮手。';
+  return { ok: true };
+}
+
+export interface PetSitterResult {
+  changed: boolean;
+  paidTotal: number;
+  stopped: boolean;
+  events: PetSettlementEvent[];
+}
+
+function dayKeyMs(key: string): number {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, m - 1, d).getTime();
+}
+
+function dayKeyShift(key: string, deltaDays: number): string {
+  return localDayKey(dayKeyMs(key) + deltaDays * 86_400_000);
+}
+
+interface PetSitterJob { pet: PetRecord; fee: number; feed: boolean; play: boolean }
+
+/**
+ * 某天每只宠物的待办与应收：只算当天已领养的宠物；已喂过只补未完成的陪玩（只收陪玩加价），
+ * 往日无法核对抚摸记录，按「未喂即整单」处理。
+ */
+function petSitterJobs(owned: PetRecord[], plan: PetSitterPlan, day: string, isToday: boolean): PetSitterJob[] {
+  const add = PET_SITTER_PLANS[plan].dailyAdd;
+  const jobs: PetSitterJob[] = [];
+  for (const pet of owned) {
+    if (day < localDayKey(pet.adoptedAtMs)) continue;
+    const feed = !(pet.fedDays ?? []).includes(day);
+    const play = plan === 'full' && (isToday
+      ? pet.lastPetAtMs === undefined || localDayKey(pet.lastPetAtMs) !== day
+      : feed);
+    if (!feed && !play) continue;
+    jobs.push({ pet, fee: (feed ? (PET_BREEDS[pet.breed as PetBreedId]?.dailyFood ?? 0) : 0) + add, feed, play });
+  }
+  return jobs;
+}
+
+/**
+ * 居家宠托按日结算（必须在 settlePetBoarding 之后跑）。四道防重复扣费：
+ * ① 外出托管优先（含当日已托管/邻里互助、非严格居家）→ 暂免 ¥0；
+ * ② 无宠物 → 暂停 ¥0（DLC 关闭由调用方 enabled=false 拦截，重开走 resumePetTracking）；
+ * ③ 当日已喂过的宠物只补未完成的陪玩、不重复收日粮与喂食亲密度，全部已照顾则 ¥0；
+ * ④ 只扣 ownCash，最多补结 7 天，付不起当天全套餐即自动停雇、不欠账；
+ * 补结只算当天已领养的宠物，绝不追扣领养前的空档。
+ */
+export function settlePetSitter(
+  state: LifeState,
+  now: Date,
+  journey?: PetJourneyView | null,
+  opts?: { enabled?: boolean },
+): PetSitterResult {
+  const res: PetSitterResult = { changed: false, paidTotal: 0, stopped: false, events: [] };
+  if (opts?.enabled === false) return res;
+  const pets = getPetsState(state);
+  const s = pets.sitter;
+  if (!s || s.mode === 'off') return res;
+  const nowMs = now.getTime();
+  const today = localDayKey(nowMs);
+  if (!pets.owned.length || petSitterTakeover(state, journey, nowMs)) {
+    if (s.lastRunDay !== today) { s.lastRunDay = today; res.changed = true; }
+    return res;
+  }
+  const elapsed = s.lastRunDay ? Math.round((dayKeyMs(today) - dayKeyMs(s.lastRunDay)) / 86_400_000) : 1;
+  const days = Math.min(PET_SITTER_MAX_CATCHUP_DAYS, elapsed);
+  if (days <= 0) return res;
+  const plan = s.mode;
+  const names = (list: Iterable<PetRecord>) => [...list].map((p) => p.name).join('、');
+  const fedCount = new Map<PetRecord, number>();
+  const playCount = new Map<PetRecord, number>();
+  const fedToday = new Set<PetRecord>();
+  const playedToday = new Set<PetRecord>();
+  const bump = (map: Map<PetRecord, number>, p: PetRecord) => map.set(p, (map.get(p) ?? 0) + 1);
+  for (let back = days - 1; back >= 0; back -= 1) {
+    const isToday = back === 0;
+    const day = isToday ? today : dayKeyShift(today, -back);
+    const jobs = petSitterJobs(pets.owned, plan, day, isToday);
+    const fee = jobs.reduce((sum, j) => sum + j.fee, 0);
+    if (fee <= 0) continue;
+    if (Math.max(0, round2(state.money.ownCash ?? 0)) < fee) {
+      s.mode = 'off';
+      s.lastSummary = `自有资金不够支付${back > 0 ? '往日补结的' : '今日'}居家宠物照看费（需要 ${fee} 元），已自动停雇，不欠账、不动零花钱。`;
+      res.stopped = true;
+      res.events.push({ petId: jobs[0]!.pet.id, day: today, slot: 'sitter', text: `居家宠托：${s.lastSummary}`, trigger: 'debounce' });
+      break;
+    }
+    for (const j of jobs) {
+      debitWallet(state, { amount: j.fee, scope: 'own_only' });
+      if (j.feed) {
+        j.pet.fedDays = [...new Set([...(j.pet.fedDays ?? []), day])].slice(-30);
+        bump(fedCount, j.pet);
+        if (isToday) fedToday.add(j.pet);
+      }
+      if (j.play) {
+        bump(playCount, j.pet);
+        if (isToday) playedToday.add(j.pet);
+      }
+    }
+    res.paidTotal = round2(res.paidTotal + fee);
+  }
+  s.lastRunDay = today;
+  res.changed = true;
+  // 亲密度按实际做过的项目加：喂食 +3/次、陪玩 +6/次，已喂过的不再重复加。
+  for (const p of pets.owned) {
+    const gain = 3 * (fedCount.get(p) ?? 0) + 6 * (playCount.get(p) ?? 0);
+    if (gain > 0) p.intimacy = Math.min(100, Math.round((p.intimacy + gain) * 100) / 100);
+  }
+  if (res.stopped) return res;
+  const label = PET_SITTER_PLANS[plan].label;
+  const touched = new Set<PetRecord>([...fedToday, ...playedToday]);
+  for (const p of touched) {
+    if (fedToday.has(p)) p.lastFedAtMs = nowMs;
+    if (playedToday.has(p)) p.lastPetAtMs = nowMs;
+  }
+  if (touched.size) {
+    bumpPetMood(state, { cozy: 4 * fedToday.size + 6 * playedToday.size, fatigue: -(2 * fedToday.size + 3 * playedToday.size) });
+  }
+  const did = [fedToday.size ? '已喂食' : '', playedToday.size ? '已陪玩' : ''].filter(Boolean).join('并');
+  const text = `居家宠托（${label}）：${names(touched.size ? touched : pets.owned)}${did ? `今天${did}` : '今天已经喂过'}`
+    + (res.paidTotal > 0 ? `，付自有资金 ${res.paidTotal} 元${days > 1 ? '（含往日补结）' : ''}` : '，¥0 不重复收费') + '。';
+  s.lastSummary = text;
+  if (res.paidTotal > 0) {
+    const first = touched.values().next().value as PetRecord | undefined;
+    res.events.push({ petId: (first ?? pets.owned[0])!.id, day: today, slot: 'sitter', text, trigger: 'debounce' });
+  }
+  return res;
 }
 
 export function petDailyFoodCost(pet: PetRecord): number {
@@ -603,9 +800,10 @@ export function petDailyFoodCost(pet: PetRecord): number {
   return breed ? Math.round(breed.dailyFood * PET_BOARDING_DAILY_MULT) : 0;
 }
 
-export function formatPetStatus(state: LifeState): string {
+export function formatPetStatus(state: LifeState, now: Date = new Date()): string {
   const pets = state.dlcCompanion?.pets;
   const owned = pets?.owned ?? [];
+  const today = localDayKey(now.getTime());
   const lines: string[] = [];
   if (!owned.length) {
     lines.push('还没有领养居家宠物（可领养：橘猫 ¥180 / 中华田园犬 ¥200 / 布丁仓鼠 ¥60 / 虎皮鹦鹉 ¥90）。');
@@ -615,9 +813,17 @@ export function formatPetStatus(state: LifeState): string {
       const breed = PET_BREEDS[p.breed as PetBreedId];
       const toys = (p.toys ?? []).map((id) => PET_TOYS[id]?.name || id).join('、') || '暂无玩具';
       lines.push(
-        `- ${p.name}（${p.id} · ${breed?.label || p.breed}）亲密度 ${p.intimacy}/100 · 日粮 ${breed?.dailyFood ?? 0} 元 · 玩具：${toys}`,
+        `- ${p.name}（${p.id} · ${breed?.label || p.breed}）今日${(p.fedDays ?? []).includes(today) ? '已喂' : '未喂'} · 亲密度 ${p.intimacy}/100 · 日粮 ${breed?.dailyFood ?? 0} 元 · 玩具：${toys}`,
       );
     }
+  }
+  const s = pets?.sitter;
+  if (s && s.mode !== 'off') {
+    const plan: PetSitterPlan = s.mode;
+    const perPet = owned.map((p) => `${p.name} ¥${petSitterDailyFee(p, plan)}`).join(' / ');
+    lines.push(`居家宠托：${PET_SITTER_PLANS[plan].label}中（每只每天 ${perPet}，只扣自有资金）${s.lastSummary ? ` · ${s.lastSummary}` : ''}`);
+  } else {
+    lines.push('居家宠托：未雇用（可雇日粮代喂或喂食陪玩全托，每只每天按日粮价加 2 / 4 元）。');
   }
   const b = pets?.boarding;
   if (b) {

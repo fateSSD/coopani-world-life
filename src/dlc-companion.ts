@@ -37,10 +37,20 @@ export interface PetRecord {
   toys: string[];
 }
 
+/** 居家宠物照看帮手（按只按天计费，只扣自有资金；mode=off 表示已停雇）。 */
+export interface PetSitterState {
+  mode: 'off' | 'feed' | 'full';
+  hiredAtMs: number;
+  /** 结算锚点（本地日）；停免/关闭开关时推进，重开不追扣。 */
+  lastRunDay: string;
+  lastSummary: string;
+}
+
 export interface DlcCompanionPetsState {
   owned: PetRecord[];
   boarding: PetBoardingState | null;
   pushLog?: Record<string, { day: string; count: number }>;
+  sitter?: PetSitterState | null;
 }
 
 export interface CompanionArtifactRecord {
@@ -201,11 +211,21 @@ function normBoarding(raw: unknown): PetBoardingState | null {
   };
 }
 
+function normSitter(raw: unknown): PetSitterState | null {
+  if (!isPlainObject(raw) || (raw.mode !== 'off' && raw.mode !== 'feed' && raw.mode !== 'full')) return null;
+  return {
+    mode: raw.mode,
+    hiredAtMs: Number.isFinite(Number(raw.hiredAtMs)) ? Math.max(0, Math.round(Number(raw.hiredAtMs))) : 0,
+    lastRunDay: typeof raw.lastRunDay === 'string' ? raw.lastRunDay.trim().slice(0, 10) : '',
+    lastSummary: typeof raw.lastSummary === 'string' ? raw.lastSummary.trim().slice(0, 240) : '',
+  };
+}
+
 function normPetsState(raw: unknown): DlcCompanionPetsState {
   if (Array.isArray(raw)) {
     // 兼容早期仅存数组的形态：保留宠物数组，托管位为空。
     const owned = raw.map(normPetRecord).filter((x): x is PetRecord => Boolean(x));
-    return { owned, boarding: null, pushLog: {} };
+    return { owned, boarding: null, pushLog: {}, sitter: null };
   }
   if (!isPlainObject(raw)) return defaultDlcCompanionPetsState();
   const rawOwned = Array.isArray(raw.owned) ? raw.owned : Array.isArray(raw.list) ? raw.list : Array.isArray(raw.pets) ? raw.pets : [];
@@ -225,6 +245,7 @@ function normPetsState(raw: unknown): DlcCompanionPetsState {
     owned: owned.slice(0, 2),
     boarding: normBoarding(raw.boarding),
     pushLog,
+    sitter: normSitter(raw.sitter),
   };
 }
 
