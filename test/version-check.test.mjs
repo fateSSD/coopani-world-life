@@ -77,3 +77,104 @@ test('两个包各自的缓存互不覆盖', async () => {
   assert.equal(life2.state().latest, '9.9.9');
   assert.equal(journey2.state().latest, '1.0.0');
 });
+
+/* ---------------- Hub 清单优先、npm 兜底（2026-12-22） ---------------- */
+
+const HUB = 'https://hub.example.test/v1/releases';
+const NPM = 'https://registry.npmjs.org/-/package/coopani-world-life/dist-tags';
+const hubBody = (pkg = {}) => ({ ok: true, data: { packages: { 'coopani-world-life': { latest: '3.9.0', publishedAt: new Date(Date.now() - 26 * 3_600_000).toISOString(), highlights: ['日程与七日攒钱预测', '', 7, 'x'.repeat(81), '荣誉柜四档分层', '多余的第4条'], ...pkg } } } });
+const hubOk = (body = hubBody()) => ({ ok: true, status: 200, json: async () => body, headers: { get: (k) => (k.toLowerCase() === 'etag' ? '"rel-abc"' : null) } });
+
+test('不传 releasesUrl：保持单次 npm 请求（旧用法零改动）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vc3-'));
+  const calls = [];
+  const vc = new VersionCheck({
+    dataDir: dir, current: '1.0.0', fetchImpl: async (url) => { calls.push(String(url)); return fakeFetch(); },
+  });
+  await vc.refresh(true);
+  assert.equal(calls.length, 1, `应当只发 1 个请求，实际 ${calls.length}`);
+  assert.match(calls[0], /registry\.npmjs\.org/);
+});
+
+test('Hub 命中：拿到版本、发布时间与最多 3 条亮点；304 复用缓存不丢亮点', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vc4-'));
+  const calls = [];
+  let answer = () => hubOk();
+  const mk = () => new VersionCheck({
+    dataDir: dir, current: '3.8.0', releasesUrl: () => HUB,
+    fetchImpl: async (url, init = {}) => {
+      calls.push({ url: String(url), inm: init.headers?.['If-None-Match'] });
+      return answer();
+    },
+  });
+  const vc = mk();
+  const s = await vc.refresh(true);
+  assert.equal(calls.length, 1, 'Hub 命中后不该再打 npm');
+  assert.equal(s.latest, '3.9.0');
+  assert.equal(s.source, 'hub');
+  assert.equal(s.outdated, true);
+  assert.equal(s.marketReady, true, '发布已超过 24 小时');
+  assert.deepEqual(s.highlights, ['日程与七日攒钱预测', '荣誉柜四档分层', '多余的第4条'], '空串、非字符串、超 80 字的都不要');
+
+  answer = () => ({ ok: false, status: 304, json: async () => { throw new Error('304 没有响应体'); } });
+  const again = mk();
+  const s2 = await again.refresh(true);
+  assert.equal(calls[1].inm, '"rel-abc"', '重启后要带上缓存的 ETag');
+  assert.equal(s2.latest, '3.9.0');
+  assert.deepEqual(s2.highlights, s.highlights, '304 时沿用缓存里的亮点');
+  assert.equal(s2.source, 'hub');
+});
+
+test('Hub 500 / 超时 / 缺包：静默回退 npm，换版本时清掉旧版亮点', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vc5-'));
+  let answer = () => hubOk();
+  let npm = { ok: true, status: 200, json: async () => ({ latest: '3.9.0' }) };
+  let hubCalls = 0;
+  const mk = () => new VersionCheck({
+    dataDir: dir, current: '3.8.0', releasesUrl: HUB,
+    fetchImpl: async (url) => {
+      if (String(url) === HUB) { hubCalls++; return answer(); }
+      return npm;
+    },
+  });
+  await mk().refresh(true);
+  assert.equal(hubCalls, 1);
+
+  for (const fail of [
+    () => ({ ok: false, status: 500, json: async () => ({}) }),
+    () => { throw new Error('aborted'); },
+    () => hubOk(hubBody({ latest: '' })),
+    () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { packages: { 'coopani-world-journey': { latest: '9.9.9' } } } }) }),
+  ]) {
+    answer = fail;
+    const s = await mk().refresh(true);
+    assert.equal(s.latest, '3.9.0', 'npm 给的是同一个版本');
+    assert.equal(s.source, 'npm');
+  }
+
+  /* 缓存里是 Hub 给的 3.9.0；这次 Hub 不通，npm 说已经是 3.9.2 —— 旧版的亮点不能留给 3.9.2。 */
+  answer = () => ({ ok: false, status: 503 });
+  npm = { ok: true, status: 200, json: async () => ({ latest: '3.9.2' }) };
+  const moved = await mk().refresh(true);
+  assert.equal(moved.latest, '3.9.2');
+  assert.equal(moved.source, 'npm');
+  assert.deepEqual(moved.highlights, [], 'npm 报了别的版本：旧版的亮点必须清掉');
+  assert.equal(moved.publishedAt, '');
+
+  answer = () => ({ ok: false, status: 503 });
+  npm = { ok: false, status: 503, json: async () => ({}) };
+  const none = await mk().refresh(true);
+  assert.equal(none.latest, '3.9.2', '两边都不通：保留上次的结果，不抛错');
+});
+
+test('24 小时市场缓冲：刚发布未满一天 marketReady=false，满一天或不知道发布时间为 true', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vc6-'));
+  const mk = (publishedAt) => new VersionCheck({
+    dataDir: dir, current: '3.8.0', releasesUrl: HUB, fetchImpl: async () => hubOk(hubBody({ publishedAt })),
+  });
+  const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+  assert.equal((await mk(hoursAgo(1)).refresh(true)).marketReady, false);
+  assert.equal((await mk(hoursAgo(25)).refresh(true)).marketReady, true);
+  assert.equal((await mk('').refresh(true)).marketReady, true, '查不到发布时间时不瞎猜');
+  assert.equal((await mk('not-a-date').refresh(true)).marketReady, true);
+});

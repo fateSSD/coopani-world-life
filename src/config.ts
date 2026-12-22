@@ -96,6 +96,8 @@ export interface LifeConfigSection extends WorldSection {
   sleepPrefix: boolean;
   /** 是否启用生活日记（默认开；关闭后不再提示或写入生活日记，避免与其他插件日记重叠，已有日记仍可读）。 */
   diaryEnabled: boolean;
+  /** 扩展更新后是否主动提一句新变化、查到新版时是否温和提醒（默认开）。 */
+  updateNoticeEnabled: boolean;
   /** 生活日记保存目录。留空 = 存在本机 dataDir/life-diary；填了 = 存到指定目录（如同步盘）。 */
   diaryDir: string;
   /** 形象衣柜参考素材库保存目录。留空 = 存在本机 dataDir/image-library；填了 = 存到指定目录。 */
@@ -191,6 +193,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   speakOnDone: true,
   sleepPrefix: true,
   diaryEnabled: true,
+  updateNoticeEnabled: true,
   diaryDir: '',
   libraryDir: '',
   dailyGiftCap: 500,
@@ -335,6 +338,13 @@ export function lifeConfigGroups(): ConfigGroup[] {
           type: 'boolean',
           title: '启用生活日记',
           description: '关闭后不再提醒她写生活日记，也不再通过 life_diary(action="write") 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
+          default: true,
+          'x-hot': true,
+        },
+        'worlds.life.updateNoticeEnabled': {
+          type: 'boolean',
+          title: '主动播报扩展更新与新版本',
+          description: '打开后，扩展刚更新完会在下次聊天时顺嘴提一两句这次的新变化；查到有新版本时也会温和提醒一句，不催促。关闭期间错过的更新，重新打开后会在下次聊天时补说。',
           default: true,
           'x-hot': true,
         },
