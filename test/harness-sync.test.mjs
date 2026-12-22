@@ -1367,9 +1367,10 @@ test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 w
   assert.equal(existsSync(panelPath), true, `面板文件缺失：${expected}`);
 });
 
-test('测试网络硬哨兵：除 npm 版本探测与默认 Open-Meteo 天气外没有任何未打桩 URL', () => {
+test('测试网络硬哨兵：除 npm 版本探测、Hub 版本清单与默认 Open-Meteo 天气外没有任何未打桩 URL', () => {
   const unknown = networkCalls.filter((url) =>
     !url.startsWith('https://registry.npmjs.org/')
+    && !url.startsWith('https://hub.cooppetsjourney.top/v1/releases')
     && !url.startsWith('https://api.open-meteo.com/')
     && !url.startsWith('https://geocoding-api.open-meteo.com/'));
   assert.deepEqual(unknown, []);

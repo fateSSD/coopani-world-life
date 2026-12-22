@@ -2065,6 +2065,17 @@
       "tags": [
         "snapshot"
       ]
+    },
+    {
+      "type": "life.update",
+      "description": {
+        "zh": "扩展更新播报：本机刚更新完时顺嘴提一两句新变化，或查到新版本时温和提醒一次（只在真实对话中顺带送达，每个版本最多一次）。",
+        "en": "Extension update notice: a brief mention of recent changes after an update, or a gentle one-time heads-up when a newer version is found (piggybacked on a real conversation, at most once per version)."
+      },
+      "trigger": "piggyback",
+      "tags": [
+        "snapshot"
+      ]
     }
   ],
   "prompts": [

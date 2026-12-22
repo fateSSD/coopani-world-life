@@ -32,6 +32,22 @@ export interface VersionState {
   readonly checkedAt: string;
   /** 明确知道有新版才为 true —— 不知道的时候是 false。 */
   readonly outdated: boolean;
+  /** 新版的发布时间（ISO）；不知道就是空串。 */
+  readonly publishedAt: string;
+  /** 新版的 1–3 条人话亮点；只有 Hub 清单给得了，npm 回退时是空数组。 */
+  readonly highlights: readonly string[];
+  /** 这次结论是谁给的：`hub` / `npm`；还没查成功过就是空串。 */
+  readonly source: 'hub' | 'npm' | '';
+  /** 是否已过扩展市场的 24 小时安全缓冲；不知道发布时间时为 true（不瞎猜）。 */
+  readonly marketReady: boolean;
+}
+
+/** 扩展市场对新版本的最短缓冲：发布不满一天，市场里可能还刷不出更新按钮。 */
+export const MARKET_RELEASE_AGE_MS = 24 * 3_600_000;
+
+function isMarketReady(publishedAt: string, nowMs = Date.now()): boolean {
+  const pubMs = Date.parse(publishedAt);
+  return !publishedAt || !Number.isFinite(pubMs) || nowMs - pubMs >= MARKET_RELEASE_AGE_MS;
 }
 
 /** 三小时。同一天里反复开面板，不该反复打 npm。 */
@@ -46,6 +62,9 @@ const STARTUP_COOLDOWN_MS = 15 * 60_000;
 
 /** 查一次最多等这么久。面板不该为用户的一次网络抖动卡住。 */
 const FETCH_TIMEOUT_MS = 8_000;
+
+/** Hub 的版本清单只有一两 KB，给 4 秒足够；超了就回退 npm。 */
+const HUB_TIMEOUT_MS = 4_000;
 
 /**
  * 比版本号。只认 `x.y.z`，预发布后缀先剥掉。
@@ -76,6 +95,11 @@ export class VersionCheck {
   private readonly ttlMs: number;
   private latest = '';
   private checkedAt = '';
+  private publishedAt = '';
+  private highlights: string[] = [];
+  private source: 'hub' | 'npm' | '' = '';
+  private etag = '';
+  private readonly releasesUrl: string | (() => string) | undefined;
   /** 上一次真正去问的时间（内存），用来防连点。 */
   private lastAttempt = 0;
   private running: Promise<VersionState> | null = null;
@@ -89,11 +113,17 @@ export class VersionCheck {
     /** 测试时换成一个假的。 */
     fetchImpl?: typeof fetch;
     ttlMs?: number;
+    /**
+     * Hub 版本清单地址；给了就先问它（能多拿发布时间和亮点），不给就只走 npm。
+     * 可以传函数 —— Hub 地址是热改的配置，每次查的时候再解析。
+     */
+    releasesUrl?: string | (() => string);
   }) {
     this.current = String(opts.current || 'unknown');
     this.pkg = opts.pkg ?? 'coopani-world-life';
     this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as typeof fetch | undefined);
     this.ttlMs = opts.ttlMs ?? TTL_MS;
+    this.releasesUrl = opts.releasesUrl;
     /*
      * **缓存文件名必须带包名**（2026-11-17，Mr.Q 抓到的）。
      *
@@ -119,6 +149,10 @@ export class VersionCheck {
       checkedAt: this.checkedAt,
       /* 只有「确实知道有新版」才算过时；查不到时一律 false。 */
       outdated: !!this.latest && compareVersion(this.latest, this.current) > 0,
+      publishedAt: this.publishedAt,
+      highlights: this.highlights,
+      source: this.source,
+      marketReady: isMarketReady(this.publishedAt),
     };
   }
 
@@ -157,6 +191,8 @@ export class VersionCheck {
   private async doFetch(): Promise<VersionState> {
     this.lastAttempt = Date.now();
     if (!this.fetchImpl || this.current === 'unknown') return this.state();
+    const releasesUrl = typeof this.releasesUrl === 'function' ? this.releasesUrl() : this.releasesUrl;
+    if (releasesUrl && await this.fetchHub(releasesUrl)) return this.state();
     /*
      * `dist-tags` 只有几十个字节，比 `/<pkg>/latest` 那整份 manifest 轻得多 ——
      * 这个请求是「顺手查一下」，不该拉几十 KB 回来。
@@ -170,7 +206,13 @@ export class VersionCheck {
       const body = (await res.json()) as { latest?: unknown };
       const latest = typeof body.latest === 'string' ? body.latest.trim() : '';
       if (!latest) return this.state();
+      /* 版本变了，旧版的发布时间和亮点就不能再挂着 —— 否则会把上一版的亮点安到新版头上。 */
+      if (latest !== this.latest) {
+        this.publishedAt = '';
+        this.highlights = [];
+      }
       this.latest = latest;
+      this.source = 'npm';
       this.checkedAt = new Date().toISOString();
       this.save();
     } catch {
@@ -181,11 +223,53 @@ export class VersionCheck {
     return this.state();
   }
 
+  /** 问一次 Hub 清单。成功（含 304）返回 true；任何不对劲都返回 false，交给 npm 兜底。 */
+  private async fetchHub(url: string): Promise<boolean> {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), HUB_TIMEOUT_MS) : null;
+    try {
+      const res = await this.fetchImpl!(url, {
+        ...(ctl ? { signal: ctl.signal } : {}),
+        ...(this.etag ? { headers: { 'If-None-Match': this.etag } } : {}),
+      });
+      /* 清单没变：沿用缓存里的 latest 和亮点，只刷新时间。 */
+      if (res.status === 304) {
+        if (!this.latest) return false;
+        this.checkedAt = new Date().toISOString();
+        this.save();
+        return true;
+      }
+      if (!res.ok) return false;
+      const body = await res.json() as { data?: { packages?: Record<string, unknown> } };
+      const pkg = body?.data?.packages?.[this.pkg] as { latest?: unknown; publishedAt?: unknown; highlights?: unknown } | undefined;
+      const latest = typeof pkg?.latest === 'string' ? pkg.latest.trim() : '';
+      if (!latest) return false;
+      this.publishedAt = typeof pkg?.publishedAt === 'string' ? pkg.publishedAt : '';
+      this.highlights = Array.isArray(pkg?.highlights)
+        ? pkg.highlights.filter((h): h is string => typeof h === 'string').map((h) => h.trim()).filter((h) => h && h.length <= 80).slice(0, 3)
+        : [];
+      this.etag = res.headers?.get?.('etag') ?? '';
+      this.source = 'hub';
+      this.latest = latest;
+      this.checkedAt = new Date().toISOString();
+      this.save();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private load(): void {
     try {
-      const raw = JSON.parse(readFileSync(this.file, 'utf8')) as { latest?: unknown; checkedAt?: unknown };
+      const raw = JSON.parse(readFileSync(this.file, 'utf8')) as Record<string, unknown>;
       this.latest = typeof raw.latest === 'string' ? raw.latest : '';
       this.checkedAt = typeof raw.checkedAt === 'string' ? raw.checkedAt : '';
+      this.publishedAt = typeof raw.publishedAt === 'string' ? raw.publishedAt : '';
+      this.highlights = Array.isArray(raw.highlights) ? raw.highlights.filter((h): h is string => typeof h === 'string') : [];
+      this.source = raw.source === 'hub' || raw.source === 'npm' ? raw.source : '';
+      this.etag = typeof raw.etag === 'string' ? raw.etag : '';
       /* 缓存里的时间也要参与 TTL 判断，否则每次重启都会重查一遍。 */
       const at = Date.parse(this.checkedAt);
       this.lastAttempt = Number.isFinite(at) ? at : 0;
@@ -196,7 +280,10 @@ export class VersionCheck {
 
   private save(): void {
     try {
-      writeFileSync(this.file, `${JSON.stringify({ latest: this.latest, checkedAt: this.checkedAt }, null, 2)}\n`, 'utf8');
+      writeFileSync(this.file, `${JSON.stringify({
+        latest: this.latest, checkedAt: this.checkedAt, publishedAt: this.publishedAt,
+        highlights: this.highlights, source: this.source, etag: this.etag,
+      }, null, 2)}\n`, 'utf8');
     } catch {
       /* 写不进去不影响这次显示，下次再查一遍就是。 */
     }

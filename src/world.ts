@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VersionCheck } from './version-check.ts';
+import { UpdateNotice, type UpdateNoticeDraft } from './update-notice.ts';
 import { LifeDiaryStore } from './diary.ts';
 import {
   ImageLibrary, LIBRARY_CATEGORIES, LIBRARY_CATEGORY_LABEL,
@@ -696,7 +697,15 @@ export class LifeWorld implements World {
      * 面板要「立刻能画」，所以 `state()` 只读缓存，网络那一半异步跑。
      * 查不到就显示「不知道」，不显示「已是最新」—— 两回事。
      */
-    this.versionCheck = new VersionCheck({ dataDir: opts.dataDir, current: VERSION });
+    this.versionCheck = new VersionCheck({
+      dataDir: opts.dataDir, current: VERSION,
+      /* 先问 Hub 的版本清单（多拿发布时间和亮点）；没配 Hub 或 Hub 不通时自动退回 npm。 */
+      releasesUrl: () => `${this.activeHubUrl() || 'https://hub.cooppetsjourney.top'}/v1/releases`,
+    });
+    this.updateNotice = new UpdateNotice({
+      dataDir: opts.dataDir, pkg: 'coopani-world-life', displayName: '模拟鱼生', current: VERSION,
+      changelogPath: fileURLToPath(new URL('../CHANGELOG.md', import.meta.url)),
+    });
     const { state, recovered } = this.store.load(this.now());
     this.state = state;
     this.refreshPendingAwayMs(this.now());
@@ -3894,6 +3903,59 @@ export class LifeWorld implements World {
 
   /** 版本号与新版本检查。面板表头那个徽章读它。 */
   private readonly versionCheck: VersionCheck;
+  private readonly updateNotice: UpdateNotice;
+  private versionTimer: ReturnType<typeof setInterval> | null = null;
+  /** 待播报的更新草稿；本机刚更新（installed）没说出口之前，不挂线上有新版（available）。 */
+  private readonly updateDrafts: Record<'installed' | 'available', UpdateNoticeDraft | null> = { installed: null, available: null };
+  /** 已经交给宿主、还没轮到 render 的那条：有它在就不重复挂单。 */
+  private updateInFlight = false;
+
+  /**
+   * 更新播报：startup / 每拍 tick / 查到新版本时各对一次账。
+   *
+   * 草稿入队时**不落盘**，只有宿主在真实对话里 render 成功才记「这版说过了」。
+   * render 被睡眠 / 开关 / 冷却拦下时草稿原样留着，下一拍 tick 会重新挂上。
+   */
+  private syncUpdateNotices(): void {
+    /* 已 stop 的实例不再排草稿：它没有宿主可挂，更不该在这时往磁盘写基线。 */
+    if (!this.host) return;
+    /* 开关关着就别再挂：挂上去也只会 render 成 null，白占一次搭车。 */
+    if (this.cfg.updateNoticeEnabled === false) return;
+    this.updateDrafts.installed ??= this.updateNotice.planInstalledNotice({
+      enabled: true, hasExistingSave: this.recovered !== 'fresh', nowIso: this.now().toISOString(),
+    });
+    /* 云端预告每拍重新出稿：查到的版本号会变、24 小时缓冲会到期，不能抱着一版旧稿说到底。 */
+    this.updateDrafts.available = this.updateDrafts.installed
+      ? null
+      : this.updateNotice.planAvailableNotice({ enabled: true, v: this.versionCheck.state() });
+    if (this.updateInFlight) return;
+    const draft = this.updateDrafts.installed ?? this.updateDrafts.available;
+    const host = this.host;
+    // shortcut: 别的扩展刚说过更新时先不重挂，等冷却期满由下一拍 tick 补上；无 pushDeferred 的旧宿主不回落 pushEvent，免得睡眠/无 Key 时白烧一次推送
+    if (!draft || typeof host.pushDeferred !== 'function' || this.updateNotice.peerCooldownLeftMs(Date.now()) > 0) return;
+    this.updateInFlight = true;
+    try {
+      host.pushDeferred({
+        type: 'life.update',
+        senderKey: draft.senderKey,
+        tags: ['snapshot'],
+        render: () => {
+          /* 在途期间草稿可能已重新出过稿（比如查到了更新的版本号）：说最新那份，不说过时的。 */
+          const latest = this.updateDrafts[draft.kind] ?? draft;
+          const text = this.updateNotice.tryCommitRender(latest, {
+            isAllowed: () => this.cfg.updateNoticeEnabled !== false && !isAsleep(this.state, this.now()) && !this.stateCleared,
+            nowMs: Date.now(),
+          });
+          if (text) this.updateDrafts[latest.kind] = null;
+          /* 说没说成都释放在途标记，否则被拦下的那条会一直占着位、永远不再重挂。 */
+          this.updateInFlight = false;
+          return text ? { text } : null;
+        },
+      }, { trigger: 'piggyback' });
+    } catch {
+      this.updateInFlight = false;
+    }
+  }
 
   /** 配置是活引用：每次读都拿最新值，热改才能生效。 */
   private get cfg(): LifeConfigSection { return this.opts.cfg; }
@@ -3984,8 +4046,13 @@ export class LifeWorld implements World {
       await this.maybePushHobbyIntro(this.now(), this.stateGeneration);
     }
     this.emitLifeBroadcast(new Date());
-    /* 查最新版：不 await，面板不该等网络。 */
-    void this.versionCheck.startupRefresh();
+    /* 查最新版：不 await，面板不该等网络。查到了由 then 和每拍 tick 负责挂播报。 */
+    void this.versionCheck.startupRefresh().then(() => this.syncUpdateNotices());
+    /* 三小时再问一次：不重启也能知道有新版。比 3 小时 TTL 多等一分钟，免得卡在临界点上白等下一轮。 */
+    if (this.versionTimer) clearInterval(this.versionTimer);
+    this.versionTimer = setInterval(() => void this.versionCheck.refresh(), 3 * 3_600_000 + 60_000);
+    this.versionTimer.unref?.();
+    this.syncUpdateNotices();
     if (this.hasRemoteServer()) {
       void this.syncTownPresenceAndBulletin(new Date(), this.stateGeneration);
     }
@@ -4012,6 +4079,10 @@ export class LifeWorld implements World {
         throw e;
       }
     }
+    if (this.versionTimer) clearInterval(this.versionTimer);
+    this.versionTimer = null;
+    /* 宿主句柄马上作废，挂在它那里的那条也跟着没了；草稿留着，下次 start 再挂。 */
+    this.updateInFlight = false;
     this.unsubHubAuthFailure?.();
     this.unsubHubAuthFailure = null;
     this.hubNameSyncInFlight = null;
@@ -4262,6 +4333,7 @@ export class LifeWorld implements World {
     /* 先把热改接上：周期变了重排定时器，地址变了重读城名。 */
     const ms = Math.max(15_000, Number(this.cfg.tickMs) || 60_000);
     if (ms !== this.lastTickMs) this.restartTimer();
+    this.syncUpdateNotices();
     const townUrl = this.townUrlKey(this.cfg.townUrl);
     const hubUrl = this.activeHubUrl();
     const cfgHubTownId = String(this.cfg.hubTownId || '').trim() || 'lanzhou-reedpond';
