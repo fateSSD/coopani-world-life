@@ -126,6 +126,7 @@ import {
   PET_BREEDS, PET_MAX_COUNT, PET_BOARDING_MAX_DAYS, PET_TOYS,
   adoptPet, renamePet, feedPet, petCompanion, buyPetToy,
   settlePetBoarding, resumePetTracking, formatPetStatus, isPetStrictHome,
+  settlePetSitter, hirePetSitter, unhirePetSitter, petSitterTakeover, petSitterDailyFee, PET_SITTER_PLANS,
   type PetSettlementEvent,
 } from './home-pets.ts';
 import { listArtifacts, readArtifact, writeArtifact } from './artifacts.ts';
@@ -19403,17 +19404,18 @@ export class LifeWorld implements World {
   private toolPetManage(): ToolDef {
     return {
       name: 'life_pet_manage',
-      description: '照看居家宠物（adopt/rename/feed/pet/buy_toy/status）；只花自有资金，互动不恢复精力。',
+      description: '照看居家宠物（adopt/rename/feed/pet/buy_toy/status/hire_sitter/unhire_sitter）；只花自有资金，互动不恢复精力。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['action'],
         properties: {
-          action: { type: 'string', enum: ['adopt', 'rename', 'feed', 'pet', 'buy_toy', 'status'], description: '操作类型' },
+          action: { type: 'string', enum: ['adopt', 'rename', 'feed', 'pet', 'buy_toy', 'status', 'hire_sitter', 'unhire_sitter'], description: '操作类型' },
           petId: { type: 'string', description: '宠物编号（互动/改名）' },
           breed: { type: 'string', enum: ['pet_orange_cat', 'pet_local_dog', 'pet_hamster', 'pet_budgie'], description: '领养品种' },
           name: { type: 'string', description: '宠物名字' },
           toy: { type: 'string', enum: ['toy_ball', 'toy_catnip', 'toy_chew', 'toy_mirror'], description: '玩具编号' },
+          plan: { type: 'string', enum: ['feed', 'full'], description: '照看套餐' },
         },
       },
       tags: ['write'],
@@ -19429,7 +19431,7 @@ export class LifeWorld implements World {
           : rawAction === 'list' ? 'status'
           : rawAction;
         if (action === 'status') {
-          const text = formatPetStatus(this.state);
+          const text = formatPetStatus(this.state, now);
           this.pushPetRealtime(this.state.dlcCompanion?.pets?.owned?.[0]?.id || 'pets', text, now);
           return { text, pets: this.state.dlcCompanion?.pets ?? null };
         }
@@ -19438,6 +19440,21 @@ export class LifeWorld implements World {
         const strictHome = isPetStrictHome(jNow);
         const petRef = args?.petId ?? args?.pet_id ?? args?.id ?? args?.pet;
         const name = String(args?.name ?? args?.petName ?? '').trim();
+        if (action === 'hire_sitter' || action === 'unhire_sitter') {
+          const r = action === 'hire_sitter'
+            ? hirePetSitter(this.state, args?.plan ?? args?.planId ?? args?.plan_id, now, { strictHome })
+            : unhirePetSitter(this.state);
+          if (!r.ok) return { text: r.reason || '宠物操作没成功。' };
+          if (r.plan) await this.settlePetSitterAt(now);
+          this.stateSaveDirty = true;
+          this.saveDeliveredState();
+          this.broadcastLife(now);
+          const sitter = this.state.dlcCompanion?.pets?.sitter;
+          const head = r.plan
+            ? `已雇用居家宠物照看帮手「${PET_SITTER_PLANS[r.plan].label}」（每只每天按日粮价加 ${PET_SITTER_PLANS[r.plan].dailyAdd} 元，只扣自有资金）。${sitter?.lastSummary ?? ''}`
+            : '已停雇居家宠物照看帮手。';
+          return { text: head, pets: this.state.dlcCompanion?.pets ?? null };
+        }
         let res;
         if (action === 'adopt') {
           res = adoptPet(this.state, {
@@ -19457,7 +19474,7 @@ export class LifeWorld implements World {
             toy: args?.toy ?? args?.toyId ?? args?.toy_id ?? args?.toyName ?? args?.toy_name,
           }, now, { strictHome });
         } else {
-          return { text: '不支持的 action，可用 adopt / rename / feed / pet / buy_toy / status。' };
+          return { text: '不支持的 action，可用 adopt / rename / feed / pet / buy_toy / status / hire_sitter / unhire_sitter。' };
         }
         if (!res.ok || !res.pet) return { text: res.reason || '宠物操作没成功。' };
         if (res.paid && res.paid > 0) {
@@ -20057,7 +20074,55 @@ export class LifeWorld implements World {
       this.state.updatedAt = now.toISOString();
     }
     for (const ev of res.events) await this.recordAndPushPetEvent(now, ev);
+    if (await this.settlePetSitterAt(now)) {
+      changed = true;
+      this.stateSaveDirty = true;
+      this.state.updatedAt = now.toISOString();
+    }
     return changed;
+  }
+
+  /** 居家宠托结算：必须在 settlePetBoarding 之后（外出托管优先，不重复扣费）。 */
+  private async settlePetSitterAt(now: Date): Promise<boolean> {
+    const res = settlePetSitter(this.state, now, this.journey, { enabled: true });
+    if (res.paidTotal > 0) {
+      appendLedgerV2(this.opts.dataDir, {
+        id: `pet-sitter-${localDateKey(now)}-${Math.random().toString(36).slice(2, 8)}`,
+        ts: now.toISOString(),
+        kind: 'expense',
+        amount: res.paidTotal,
+        source: 'life_pet',
+        payee: '居家宠物照看帮手',
+        note: res.stopped ? '居家宠托补结后余额不足，已自动停雇' : '居家宠物照看帮手代喂/陪玩',
+        account: 'own',
+        ownDelta: -res.paidTotal,
+        allowanceDelta: 0,
+        category: 'pet_market',
+        purpose: 'pet_sitter',
+      });
+    }
+    for (const ev of res.events) await this.recordAndPushPetEvent(now, ev);
+    return res.changed;
+  }
+
+  private petSitterView(now: Date): Record<string, unknown> | null {
+    if (!this.cfg.dlcCompanionEnabled) return null;
+    const pets = this.state.dlcCompanion?.pets;
+    const owned = pets?.owned ?? [];
+    const s = pets?.sitter ?? null;
+    const hired = Boolean(s && s.mode !== 'off');
+    const paused = petSitterTakeover(this.state, this.journey, now.getTime());
+    const statusText = hired && paused
+      ? '外出托管接管中（居家宠托暂免）'
+      : !hired ? '未雇用' : s!.mode === 'full' ? '喂食陪玩全托中' : '日粮代喂中';
+    return {
+      hired,
+      paused,
+      noPets: owned.length === 0,
+      statusText,
+      summary: s?.lastSummary || '',
+      perPet: owned.map((p) => ({ name: p.name, feed: petSitterDailyFee(p, 'feed'), full: petSitterDailyFee(p, 'full') })),
+    };
   }
 
   private lastCompanionEnabled: boolean | null = null;
@@ -20105,12 +20170,17 @@ export class LifeWorld implements World {
       for (const p of owned) {
         const breed = PET_BREEDS[p.breed as keyof typeof PET_BREEDS];
         const stateTxt = b?.active ? '托管中' : '居家陪伴中';
+        const fedToday = (p.fedDays ?? []).includes(localDateKey(now));
         items.push({
           label: p.name,
-          value: `${breed?.label || p.breed} · 亲密度 ${Math.round(p.intimacy)}/100 · ${stateTxt}`,
+          value: `${breed?.label || p.breed} · 今日${fedToday ? '已喂' : '未喂'} · 亲密度 ${Math.round(p.intimacy)}/100 · ${stateTxt}`,
           tone: 'ok',
         });
       }
+    }
+    const sitter = pets?.sitter;
+    if (sitter && sitter.mode !== 'off') {
+      items.push({ label: '宠托', value: `照看帮手${PET_SITTER_PLANS[sitter.mode].label}中`, tone: 'own' });
     }
     const noteText = b?.active
       ? `当前在外托管第 ${Math.max(0, Math.min(PET_BOARDING_MAX_DAYS, b.chargedDays))}/${PET_BOARDING_MAX_DAYS} 天，归家后恢复居家互动。`
@@ -21661,6 +21731,21 @@ export class LifeWorld implements World {
           photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
           photoDir: this.photoBook.rootDir,
         };
+      }
+      if (method === 'hirePetSitter' || method === 'unhirePetSitter') {
+        await this.settleBeforeTool(now);
+        const r = method === 'hirePetSitter'
+          ? hirePetSitter(this.state, raw?.plan, now, { strictHome: isPetStrictHome(this.journey) })
+          : unhirePetSitter(this.state);
+        if (!r.ok) return { ok: false, reason: r.reason || '雇用没成功。', ...this.panelSnapshot(now) };
+        if (r.plan) await this.settlePetSitterAt(now);
+        this.stateSaveDirty = true;
+        this.saveDeliveredState();
+        this.broadcastLife(now);
+        const message = r.plan
+          ? `已雇用「${PET_SITTER_PLANS[r.plan].label}」。${this.state.dlcCompanion?.pets?.sitter?.lastSummary ?? ''}`
+          : '已停雇居家宠物照看帮手';
+        return { ok: true, message, ...this.panelSnapshot(now) };
       }
       if (method === 'buyHomeItem' || method === 'placeHomeItem') {
         const itemId = String(raw?.itemId ?? raw?.id ?? raw?.item ?? '').trim();
@@ -24334,6 +24419,7 @@ export class LifeWorld implements World {
           : null,
         sickCare: s.sickCare,
         dlcCompanion: this.companionStatus(),
+        petSitter: this.petSitterView(now),
         stallRecords: s.stallRecords,
         /*
          * 摊位档位（2026-12-05 读者反馈「付费摊位没有显示」）。

@@ -1436,7 +1436,7 @@
     },
     {
       "name": "life_pet_manage",
-      "description": "照看居家宠物（adopt/rename/feed/pet/buy_toy/status）；只花自有资金，互动不恢复精力。",
+      "description": "照看居家宠物（adopt/rename/feed/pet/buy_toy/status/hire_sitter/unhire_sitter）；只花自有资金，互动不恢复精力。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1452,7 +1452,9 @@
               "feed",
               "pet",
               "buy_toy",
-              "status"
+              "status",
+              "hire_sitter",
+              "unhire_sitter"
             ],
             "description": "操作类型"
           },
@@ -1483,6 +1485,14 @@
               "toy_mirror"
             ],
             "description": "玩具编号"
+          },
+          "plan": {
+            "type": "string",
+            "enum": [
+              "feed",
+              "full"
+            ],
+            "description": "照看套餐"
           }
         }
       },
