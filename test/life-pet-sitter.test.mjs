@@ -10,7 +10,7 @@ import { readLedgerV2 } from '../src/ledger.ts';
 import { normDlcCompanionState } from '../src/dlc-companion.ts';
 import {
   PET_BREEDS, PET_SITTER_PLANS, petSitterDailyFee, settlePetSitter, settlePetBoarding,
-  resumePetTracking, hirePetSitter, unhirePetSitter, feedPet, petCompanion, formatPetStatus,
+  resumePetTracking, hirePetSitter, unhirePetSitter, feedPet, petCompanion, adoptPet, formatPetStatus,
 } from '../src/home-pets.ts';
 
 const DAY = 86_400_000;
@@ -22,7 +22,7 @@ function petState(now, breeds = ['pet_orange_cat', 'pet_hamster'], ownCash = 100
   s.money.cash = ownCash + 500;
   s.money.allowanceCash = 500;
   s.dlcCompanion.pets.owned.push(...breeds.map((b, i) => ({
-    id: `pet_${i + 1}`, breed: b, name: `小${i + 1}`, adoptedAtMs: now.getTime() - DAY, intimacy: 10, toys: [],
+    id: `pet_${i + 1}`, breed: b, name: `小${i + 1}`, adoptedAtMs: now.getTime() - 30 * DAY, intimacy: 10, toys: [],
   })));
   return s;
 }
@@ -128,11 +128,14 @@ test('当天主人已亲手喂过/摸过 → ¥0；无宠物暂停 ¥0；补结�
   assert.equal(s.money.ownCash, 1000 - PET_BREEDS.pet_orange_cat.dailyFood, '只付了主人自己那顿日粮');
   assert.match(s.dlcCompanion.pets.sitter.lastSummary, /¥0 不重复收费/);
 
-  // 全托：喂过但没摸过仍要上门陪玩，按全托价收
+  // 全托：喂过但没摸过 → 只补陪玩，只收陪玩加价 4 元，亲密度只加陪玩的 +6
   const s2 = petState(now, ['pet_orange_cat']);
   feedPet(s2, { petId: 'pet_1' }, now);
   hire(s2, 'full', now);
-  assert.equal(settlePetSitter(s2, now, HOME, { enabled: true }).paidTotal, 12);
+  assert.equal(settlePetSitter(s2, now, HOME, { enabled: true }).paidTotal, 4);
+  assert.equal(s2.money.ownCash, 1000 - PET_BREEDS.pet_orange_cat.dailyFood - 4);
+  assert.equal(s2.dlcCompanion.pets.owned[0].intimacy, 19, '主人喂 +3，帮手陪玩 +6，喂食亲密度不重复加');
+  assert.equal(s2.dlcCompanion.pets.owned[0].lastPetAtMs, now.getTime());
   const s3 = petState(now, ['pet_orange_cat']);
   feedPet(s3, { petId: 'pet_1' }, now);
   petCompanion(s3, { petId: 'pet_1' }, now);
@@ -157,7 +160,8 @@ test('当天主人已亲手喂过/摸过 → ¥0；无宠物暂停 ¥0；补结�
 test('余额不够当天全套餐 → 自动停雇不欠账，零花钱不动，仅 1 条提醒', () => {
   const now = new Date('2026-12-22T10:00:00+08:00');
   const s = petState(now, ['pet_orange_cat', 'pet_hamster'], 12);
-  hire(s, 'feed', now);
+  // 雇用后被别处花光钱：结算时付不起 → 自动停雇（雇用入口本身的预检见复审返修用例）
+  s.dlcCompanion.pets.sitter = { mode: 'feed', hiredAtMs: now.getTime() - DAY, lastRunDay: '2026-12-21', lastSummary: '' };
   const r = settlePetSitter(s, now, HOME, { enabled: true });
   assert.equal(r.stopped, true);
   assert.equal(r.paidTotal, 0, '付不起两只的全套餐就整天不收，不拆单');
@@ -191,6 +195,53 @@ test('关闭 DLC 暂停不扣费，重开同步结算锚点、不追扣', () => 
   assert.equal(normDlcCompanionState({ ...base, pets: { owned: [], sitter: { mode: 'vip' } } }).pets.sitter, null);
   const kept = normDlcCompanionState({ ...base, pets: { owned: [], sitter: { mode: 'full', hiredAtMs: 5, lastRunDay: '2026-12-01', lastSummary: '好' } } }).pets.sitter;
   assert.deepEqual(kept, { mode: 'full', hiredAtMs: 5, lastRunDay: '2026-12-01', lastSummary: '好' });
+});
+
+test('复审返修：同日停雇再雇不二次收费、新领养不补扣领养前、雇用前余额预检', () => {
+  const now = new Date('2026-12-22T10:00:00+08:00');
+  // a) 同日 日粮代喂 → 停雇 → 全托：沿用当天锚点，不重复收日粮、不重复加亲密度
+  const s = petState(now, ['pet_orange_cat']);
+  hire(s, 'feed', now);
+  settlePetSitter(s, now, HOME, { enabled: true });
+  assert.equal(s.money.ownCash, 990);
+  const cozyAfterFeed = s.moodFacets.cozy;
+  assert.equal(unhirePetSitter(s).ok, true);
+  assert.equal(hirePetSitter(s, 'full', now).ok, true);
+  const r = settlePetSitter(s, now, HOME, { enabled: true });
+  assert.equal(r.paidTotal, 0, '当天已结算过，换套餐不再收 12 元');
+  assert.equal(s.money.ownCash, 990, '橘猫当天合计只付 10 元，不是 22 元');
+  assert.equal(s.dlcCompanion.pets.owned[0].intimacy, 13, '亲密度当天只加一次 +3，不是 +12');
+  assert.equal(s.moodFacets.cozy, cozyAfterFeed);
+  const next = new Date(now.getTime() + DAY);
+  assert.equal(settlePetSitter(s, next, HOME, { enabled: true }).paidTotal, 12, '次日起按全托正常收一次');
+  assert.equal(s.dlcCompanion.pets.owned[0].intimacy, 22);
+
+  // 自动停雇当天再雇：同样不重复结算
+  const s0 = petState(now, ['pet_orange_cat', 'pet_hamster'], 12);
+  s0.dlcCompanion.pets.sitter = { mode: 'feed', hiredAtMs: now.getTime() - DAY, lastRunDay: '2026-12-21', lastSummary: '' };
+  assert.equal(settlePetSitter(s0, now, HOME, { enabled: true }).stopped, true);
+  assert.equal(hirePetSitter(s0, 'full', now).ok, true);
+  assert.equal(settlePetSitter(s0, now, HOME, { enabled: true }).paidTotal, 0);
+
+  // b) 空档 5 天后新领养：只从领养当天起算，不补扣领养前的日子
+  const s3 = petState(now, []);
+  s3.dlcCompanion.pets.sitter = { mode: 'feed', hiredAtMs: now.getTime() - 10 * DAY, lastRunDay: '2026-12-17', lastSummary: '' };
+  assert.equal(adoptPet(s3, { breed: 'pet_orange_cat', name: '小橘' }, now).ok, true);
+  assert.equal(settlePetSitter(s3, now, HOME, { enabled: true }).paidTotal, 10, '只收领养当天 10 元');
+  assert.equal(s3.money.ownCash, 1000 - 180 - 10);
+  const s4 = petState(now, ['pet_orange_cat']);
+  s4.dlcCompanion.pets.owned[0].adoptedAtMs = now.getTime() - 2 * DAY;
+  s4.dlcCompanion.pets.sitter = { mode: 'feed', hiredAtMs: now.getTime() - 12 * DAY, lastRunDay: '2026-12-10', lastSummary: '' };
+  assert.equal(settlePetSitter(s4, now, HOME, { enabled: true }).paidTotal, 30, '补结只含领养后的 3 天');
+
+  // c) 雇用前余额预检：付不起当天费用直接拒绝，零扣费、零状态变化
+  const s5 = petState(now, ['pet_orange_cat'], 9);
+  const h = hirePetSitter(s5, 'feed', now);
+  assert.equal(h.ok, false);
+  assert.match(h.reason, /自有资金不够/);
+  assert.equal(s5.dlcCompanion.pets.sitter ?? null, null, '拒绝雇用不得留下宠托记录');
+  assert.equal(s5.money.ownCash, 9);
+  assert.equal(settlePetSitter(s5, now, HOME, { enabled: true }).changed, false);
 });
 
 function makeHost() {
@@ -275,6 +326,16 @@ test('工具入口：非法参数零副作用；雇用后落账本（自有账�
     await tool().handler({ action: 'hire_sitter', plan: 'feed' });
     await world.panelInvoke('extensions', 'toggleDlcCompanion', [{ enabled: false }]);
     assert.equal((await world.panelInvoke('home', 'snapshot', [])).petSitter, null, '关闭二期不出现宠托卡片数据');
+    // 关闭二期：面板直调雇用/停雇一律拒绝，零扣费、零状态变化
+    const ownBeforeOff = world.state.money.ownCash;
+    const sitterBeforeOff = JSON.stringify(world.state.dlcCompanion.pets.sitter);
+    const offHire = await world.panelInvoke('home', 'hirePetSitter', [{ plan: 'full' }]);
+    const offUnhire = await world.panelInvoke('home', 'unhirePetSitter', []);
+    assert.equal(offHire.ok, false);
+    assert.match(offHire.reason, /未开启/);
+    assert.equal(offUnhire.ok, false);
+    assert.equal(world.state.money.ownCash, ownBeforeOff);
+    assert.equal(JSON.stringify(world.state.dlcCompanion.pets.sitter), sitterBeforeOff);
     now = new Date(now.getTime() + 5 * DAY);
     await world.panelInvoke('extensions', 'toggleDlcCompanion', [{ enabled: true }]);
     assert.equal(world.state.dlcCompanion.pets.sitter.lastRunDay, '2026-12-27', '重开即把锚点同步到今天');
@@ -395,6 +456,18 @@ test('面板：照看帮手卡片中文渲染、帮助词条、置灰规则与�
     buttons = findAll(card, (n) => n.tagName === 'BUTTON');
     assert.deepEqual(buttons.map((b) => b.disabled), [false, false, false]);
     const homeCount = findAll(root, (n) => n.tagName === 'BUTTON').length;
+
+    // 长离线邻里互助当日：后端允许雇用，面板不得误显示「外出托管接管中」或置灰
+    world.state.dlcCompanion.pets.boarding = { active: false, mode: 'offline', tripKey: 'offline:2026-12-21', startedAtMs: now.getTime() - DAY, chargedDays: 0, lastSettledAtMs: now.getTime() };
+    const aidSnap = await world.panelInvoke('home', 'snapshot', []);
+    assert.equal(aidSnap.petSitter.paused, false);
+    assert.equal(aidSnap.petSitter.statusText, '日粮代喂中');
+    ({ root } = await mount());
+    card = cardOf(root);
+    assert.doesNotMatch(card.textContent, /外出托管接管中/);
+    assert.ok(findAll(card, (n) => n.tagName === 'BUTTON').every((b) => !b.disabled));
+    assert.equal((await world.panelInvoke('home', 'hirePetSitter', [{ plan: 'full' }])).ok, true, '邻里互助当日可换套餐');
+    world.state.dlcCompanion.pets.boarding = null;
 
     // 面板按钮点击走真实 invoke：停雇
     buttons[2].click();

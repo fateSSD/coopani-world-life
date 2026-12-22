@@ -126,7 +126,7 @@ import {
   PET_BREEDS, PET_MAX_COUNT, PET_BOARDING_MAX_DAYS, PET_TOYS,
   adoptPet, renamePet, feedPet, petCompanion, buyPetToy,
   settlePetBoarding, resumePetTracking, formatPetStatus, isPetStrictHome,
-  settlePetSitter, hirePetSitter, unhirePetSitter, petSitterTakeover, petSitterDailyFee, PET_SITTER_PLANS,
+  settlePetSitter, hirePetSitter, unhirePetSitter, petSitterDailyFee, PET_SITTER_PLANS,
   type PetSettlementEvent,
 } from './home-pets.ts';
 import { listArtifacts, readArtifact, writeArtifact } from './artifacts.ts';
@@ -20111,7 +20111,8 @@ export class LifeWorld implements World {
     const owned = pets?.owned ?? [];
     const s = pets?.sitter ?? null;
     const hired = Boolean(s && s.mode !== 'off');
-    const paused = petSitterTakeover(this.state, this.journey, now.getTime());
+    // 与雇用拦截同口径：仅在外出托管进行中或非严格居家时显示「接管中」；邻里互助/归家当日仍可雇用。
+    const paused = Boolean(pets?.boarding?.active) || !isPetStrictHome(this.journey);
     const statusText = hired && paused
       ? '外出托管接管中（居家宠托暂免）'
       : !hired ? '未雇用' : s!.mode === 'full' ? '喂食陪玩全托中' : '日粮代喂中';
@@ -21733,6 +21734,9 @@ export class LifeWorld implements World {
         };
       }
       if (method === 'hirePetSitter' || method === 'unhirePetSitter') {
+        if (!this.cfg.dlcCompanionEnabled) {
+          return { ok: false, reason: '二期居家宠物模块未开启（请在「扩展 → 官方生态包」开启）。' };
+        }
         await this.settleBeforeTool(now);
         const r = method === 'hirePetSitter'
           ? hirePetSitter(this.state, raw?.plan, now, { strictHome: isPetStrictHome(this.journey) })
