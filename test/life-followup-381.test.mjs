@@ -3,7 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LifeWorld } from '../src/world.ts';
@@ -362,25 +362,17 @@ test('44a 事务前置结算挂起期间，日程面板写门槛/日程各自落
     assert.ok(JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8')).schedule.events.some((e) => e.title === '去西安玩'));
     assert.deepEqual(publishedGates, [2500, 2500], '失败事务零广播，且不得用旧门槛覆盖公开投影');
 
-    /* 第二轮：同样的挂起，面板再改门槛 → 事务本可成功，但真实档案已被并发写过：不提交、不覆盖对方，提示重试。 */
-    const blocked = tool.handler({ mode: 'cabinet', item_id: 'souvenir:A' });
+    /* 第二轮：同样的挂起，面板再改门槛 → 合法入柜与并发日程写入都成功，互不覆盖。 */
+    const passing = tool.handler({ mode: 'cabinet', item_id: 'souvenir:A' });
     await flush();
     assert.equal(syncCalls, 2);
     const raised = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 3000 }]);
     assert.equal(raised.ok, true, raised.message);
     release();
-    const conflicted = await blocked;
-    assert.equal(conflicted.ok, false, '并发写入期间事务不得提交');
-    assert.match(conflicted.text, /重试/);
-    assert.equal(pubGate(), 3000, '被拦下的事务不得用旧草稿覆盖公开投影');
-    assert.equal(diskGate(), 3000);
-    assert.deepEqual(honorRefs(w.state), [], '未提交的草稿不得进内存');
-    /* 没有并发写入时同一操作照常成功，且不碰门槛。 */
-    w.syncShopStatusToHub = async () => {};
-    const retried = await tool.handler({ mode: 'cabinet', item_id: 'souvenir:A' });
-    assert.equal(retried.ok, true, retried.text);
+    const passed = await passing;
+    assert.equal(passed.ok, true, passed.text);
     assert.deepEqual(honorRefs(w.state), ['A']);
-    assert.equal(w.state.schedule.minOwnCashForTravel, 3000, '成功提交不得抹掉此前的并发写入');
+    assert.equal(w.state.schedule.minOwnCashForTravel, 3000, '成功提交不得抹掉结算期间的并发写入');
     assert.equal(diskGate(), 3000);
     assert.equal(pubGate(), 3000);
     await w.stop();
@@ -435,7 +427,7 @@ test('44b clear() 后排在队列里的旧事务不执行、不提交进新档�
   }
 });
 
-test('44c 事务内被压下的补存不得清掉真实档案的脏标记：并发写入落盘失败后仍会在下一跳补存', async () => {
+test('44c 结算期间并发写入落盘失败：之后的入柜失败不清脏标记，下一跳补存', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-381-txdirty-'));
   const host = makeHost();
   const w = cabinetWorld(dir);
@@ -515,4 +507,109 @@ test('41e 持久判重：分账 null/负数/非数不得洗成 0 后误判 match
   assert.equal(ask(rec({ ownPaid: null, allowancePaid: 100 })).status, 'unknown', 'null 不得当作 0');
   assert.equal(ask(rec({ ownPaid: -50, allowancePaid: 150 })).status, 'unknown', '负数不得与正数相抵后匹配');
   assert.equal(ask(rec({ ownPaid: 100, allowancePaid: '0' })).status, 'unknown', '字符串不得被强转');
+});
+
+/** 来票 + 入柜失败的共用夹具：真实余额 9950 自有 + 300 零花，一张 397 元票，然后入柜一个不存在的纪念品。 */
+async function ticketThenFailedCabinet(dir, writeTicket) {
+  const host = makeHost();
+  const w = cabinetWorld(dir);
+  try {
+    await w.start(host);
+    Object.assign(w.state.money, { ownCash: 9950, allowanceCash: 300, cash: 10250 });
+    w.store.save(w.state);
+    writeTicket();
+    const res = await w.tools().find((t) => t.name === 'life_item_use').handler({ mode: 'cabinet', item_id: 'souvenir:absent' });
+    assert.equal(res.ok, false, '入柜失败才会走到丢弃草稿的分支');
+    return w;
+  } catch (e) {
+    await w.stop?.().catch(() => {});
+    throw e;
+  }
+}
+
+test('1G life-pending 新票 + 入柜失败：票照常扣真实余额、留 pendingPayments、写 applied 回执，磁盘与内存一致', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-381-ticket-pending-'));
+  const id = 'lp-tr-buy-mx-xian';
+  const pendDir = join(dir, 'life-pending');
+  const w = await ticketThenFailedCabinet(dir, () => {
+    mkdirSync(pendDir, { recursive: true });
+    writeFileSync(join(pendDir, `${id}.json`), JSON.stringify({ id, at: T.toISOString(), source: 'journey', kind: 'travel_basic', amount: 397, note: '路费' }), 'utf8');
+  });
+  try {
+    const disk = JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+    assert.deepEqual([w.state.money.cash, w.state.money.ownCash, w.state.money.allowanceCash], [9853, 9853, 0], '先扣零花钱 300，再扣自有 97');
+    assert.deepEqual([disk.money.cash, disk.money.ownCash, disk.money.allowanceCash], [9853, 9853, 0], '磁盘余额必须已扣 397');
+    assert.equal(w.state.pendingPayments[id]?.ownPaid + w.state.pendingPayments[id]?.allowancePaid, 397, '内存保留持久支付台账');
+    assert.equal(disk.pendingPayments[id]?.ownPaid + disk.pendingPayments[id]?.allowancePaid, 397, '磁盘保留持久支付台账');
+    const receipt = JSON.parse(readFileSync(join(pendDir, 'receipts', `${id}.json`), 'utf8'));
+    assert.equal(receipt.status, 'applied');
+    assert.equal(receipt.ownPaid + receipt.allowancePaid, 397);
+    assert.equal(existsSync(join(pendDir, 'done', `${id}.json`)), true, '原票已归档');
+    assert.equal(existsSync(join(pendDir, `${id}.json`)), false, '原票不再留在待处理');
+  } finally {
+    await w.stop?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('1H 旧 life-spend 票 + 入柜失败：life-spend-settled.json 与真实余额、spendApplied 一致', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-381-ticket-spend-'));
+  const id = 'lp-tr-buy-legacy';
+  const w = await ticketThenFailedCabinet(dir, () => {
+    mkdirSync(join(dir, 'life-spend'), { recursive: true });
+    writeFileSync(join(dir, 'life-spend', `${id}.json`), JSON.stringify({ id, at: T.toISOString(), amount: 397, note: '路费' }), 'utf8');
+  });
+  try {
+    assert.equal(w.state.spendApplied.includes(id), true, '内存记为已入账');
+    assert.equal(w.state.money.cash, 9853);
+    const disk = JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+    assert.equal(disk.spendApplied.includes(id), true, '磁盘记为已入账');
+    assert.equal(disk.money.cash, 9853, '磁盘余额已扣 397');
+    assert.equal(readFileSync(join(dir, 'life-spend-settled.json'), 'utf8').includes(id), true, '已结票简表与真实入账一致');
+  } finally {
+    await w.stop?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('1I 只读日程快照的结算在途时并发合法入柜：不重跑结算、入柜成功、没有误报并发', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-381-snapcab-'));
+  const host = makeHost();
+  let nowMs = +T;
+  const w = cabinetWorld(dir, new Date(nowMs));
+  w.opts.now = () => new Date(nowMs);
+  let release = () => {};
+  try {
+    await w.start(host);
+    w.state.homeDecor = withCabinet();
+    w.state.specialties = [row('A')];
+    w.store.save(w.state);
+    const est = defaultDlcEstateState(false);
+    est.frozenAt = T.toISOString();
+    est.shop = { status: 'hibernating', shopId: 'shop-1', pendingSyncStatus: 'hibernating' };
+    w.state.dlcEstate = est;
+    /* 只读快照的结算停在一个真实的 await 上（Hub 小店状态同步）；期间时钟前进，结算会推进 updatedAt。 */
+    nowMs += 60_000;
+    w.syncShopStatusToHub = () => new Promise((r) => { release = r; });
+    let settles = 0;
+    const origInner = w.settleBeforeToolInner.bind(w);
+    w.settleBeforeToolInner = (now, generation, opts) => { settles += 1; return origInner(now, generation, opts); };
+    const snap = w.panelInvoke('schedule', 'snapshot');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(settles, 1, '快照已开始工具前结算');
+    const cab = w.tools().find((t) => t.name === 'life_item_use').handler({ mode: 'cabinet', item_id: 'souvenir:A' });
+    await new Promise((r) => setImmediate(r));
+    release();
+    const [snapRes, cabRes] = await Promise.all([snap, cab]);
+    assert.equal(snapRes.ok, true);
+    assert.equal(cabRes.ok, true, cabRes.text);
+    assert.equal(cabRes.errorCode, undefined);
+    assert.deepEqual(honorRefs(w.state), ['A']);
+    assert.deepEqual(diskRefs(dir), ['A']);
+    assert.equal(settles, 1, '入柜复用在途的结算，不重跑 settleBeforeToolInner');
+  } finally {
+    release();
+    await w.stop?.().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -995,7 +995,7 @@ test('2⑩b 双柜跨区准入：街坊臻品进不了荣誉柜、证书/奖杯/
   }
 });
 
-test('2⑪ 工具失败事务：前置结算随草稿回滚、零变更零广播；成功才提交并广播一次', async () => {
+test('2⑪ 工具失败事务：工具前结算是既成事实先做完；提交段失败零变更零广播，成功才提交并广播一次', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-hct-tx-'));
   let nowMs = +T;
   const host = reviewHost();
@@ -1011,6 +1011,8 @@ test('2⑪ 工具失败事务：前置结算随草稿回滚、零变更零广播
       assert.equal(r.ok, true, r.text);
     }
     nowMs += 60_000;
+    /* 工具前结算在真实档案上先行完成（时间推进/来票扣款不随提交段回滚）；下面只量提交段。 */
+    await world.settleBeforeTool(new Date(nowMs));
     world.store.save(world.state);
     const diskBefore = readFileSync(join(dir, 'life-state.json'), 'utf8');
     const before = JSON.stringify(world.state);
@@ -1026,7 +1028,7 @@ test('2⑪ 工具失败事务：前置结算随草稿回滚、零变更零广播
       assert.equal(r.errorCode, 'SAVE_FAILED');
       assert.equal(casts, 0, '失败工具调用不得广播');
       assert.ok(saves >= 1);
-      assert.equal(JSON.stringify(world.state), before, '前置结算与草稿一并回滚');
+      assert.equal(JSON.stringify(world.state), before, '提交段失败零变更');
       assert.equal(readFileSync(join(dir, 'life-state.json'), 'utf8'), diskBefore, '磁盘不变');
       const delta = Object.keys(JSON.parse(before)).filter((k) => JSON.stringify(JSON.parse(before)[k]) !== JSON.stringify(world.state[k]));
       assert.deepEqual(delta, [], 'updatedAt/vitals/fitness/moodFacets/homeDecor 零变更');
@@ -1058,6 +1060,8 @@ test('2⑪ 工具失败事务：前置结算随草稿回滚、零变更零广播
         tripId: 't', souvenirs: [{ kind: 'souvenir', instanceId: 'B', catalogId: 'jp_fukuoka_souv_1', name: '测试纪念品', city: '福冈', tripId: 't', bundleItemId: 'bb', nonResellable: true }],
         photos: [], tasteNotes: [], specialtyPacks: [],
       }], +T);
+      w.store.save(w.state);
+      await w.settleBeforeTool(T);
       w.store.save(w.state);
       const disk2 = readFileSync(join(dir2, 'life-state.json'), 'utf8');
       const before2 = JSON.stringify(w.state);
