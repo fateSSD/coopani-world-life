@@ -9939,9 +9939,11 @@ const panels = {
         const render = (d) => {
           if (!alive || !d) return;
           if (typeof document === 'undefined') { alive = false; return; }
+          lastSnap = d;
           msg.hidden = true;
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, 'zh');
+          pulse();
           const WEEK = (d.labels && d.labels.weekday) || ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
           noticeLine.hidden = !notice;

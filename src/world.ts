@@ -21634,6 +21634,8 @@ export class LifeWorld implements World {
       .map((e) => ({ dateKey: e.dateKey, mode: e.overrideMode, label: e.overrideMode ? OVERRIDE_LABEL[e.overrideMode] : '' }));
     const dayEvent = (dateKey: string): ScheduleEventView | undefined => day.events.find((e) => e.dateKey === dateKey);
     return {
+      /* 与其余 6 个导航同一份顶栏来源：uiV2.header / money / town / street / journey 全在这里，日程字段排在后面不被覆盖。 */
+      ...this.panelSnapshot(now),
       ok: true,
       message,
       today: day,
@@ -21702,7 +21704,11 @@ export class LifeWorld implements World {
       return { ok: true, previews };
     }
 
-    if (panelNorm === 'schedule') return this.schedulePanelInvoke(method, (Array.isArray(args) ? args[0] : args) as Record<string, unknown> | undefined, now);
+    if (panelNorm === 'schedule') {
+      // 只读快照前先结算，与其余导航同口径：顶栏金额/位置不会落后于真实档案
+      if (method === 'snapshot' || method === 'list' || method === '') await this.settleBeforeTool(now);
+      return this.schedulePanelInvoke(method, (Array.isArray(args) ? args[0] : args) as Record<string, unknown> | undefined, now);
+    }
 
     if (panelNorm === 'home') {
       const raw = (Array.isArray(args) ? args[0] : args) as any;
