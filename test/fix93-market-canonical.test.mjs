@@ -376,7 +376,7 @@ test('P0 旧 wo 型内部 ID 安全回退不直显；面板同源兜底', () => 
   assert.equal(safeStallDisplayName('123e4567-e89b-12d3-a456-426614174000'), '未命名手作');
   assert.equal(safeStallDisplayName(''), '未命名手作');
   assert.equal(safeStallDisplayName('软羊毛针织杯垫'), '软羊毛针织杯垫');
-  const panel = readFileSync(new URL('../web/panel-3.8.0.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.9.0.js', import.meta.url), 'utf8');
   assert.match(panel, /function safeStallDisplayName/);
   assert.match(panel, /safeStallDisplayName\(st\.item\)/);
 });

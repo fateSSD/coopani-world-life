@@ -4046,7 +4046,7 @@ const panels = {
             if (g.done) return `${g.what}（已达成 ✓）`;
             if (g.need > 0) {
               // 换家目标只看自有资金，零花不能凑数（单 17）
-              const own = Math.max(0, Math.round(((d.money && (d.money.ownCash ?? d.money.cash)) || 0) * 100) / 100);
+              const own = Math.max(0, Math.round((d.money && (d.money.ownCash ?? d.money.cash)) || 0));
               return `自有口径：${g.what}（${own}/${g.need}）`;
             }
             return String(g.what || '').trim();
@@ -9931,7 +9931,7 @@ const panels = {
         const gNum = schedInput('number', 0, 'lf-input lf-sch-num');
         gNum.min = '0';
         gNum.max = '1000000';
-        gNum.step = '0.01';
+        gNum.step = '1';
         const gSet = el('button', 'lf-btn primary', '保存门槛');
         gSet.type = 'button';
         gSet.addEventListener('click', () => act('setTravelGate', { minOwnCashForTravel: Number(gNum.value) }));
@@ -9939,11 +9939,9 @@ const panels = {
         const render = (d) => {
           if (!alive || !d) return;
           if (typeof document === 'undefined') { alive = false; return; }
-          lastSnap = d;
           msg.hidden = true;
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, 'zh');
-          pulse();
           const WEEK = (d.labels && d.labels.weekday) || ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
           noticeLine.hidden = !notice;
@@ -10081,7 +10079,7 @@ const panels = {
           boxGate.innerHTML = '';
           boxGate.append(headingWithHelp('h3', '出门资金门槛', 'schedule_gate', modal));
           gateText.textContent = d.minOwnCashForTravel > 0
-            ? `当前门槛：自有资金满 ${d.minOwnCashForTravel} 元才能出游（她现在 ${d.ownCash} 元${d.shortfall > 0 ? `，还差 ${d.shortfall} 元` : ''}）。`
+            ? `当前门槛：自有资金满 ${d.minOwnCashForTravel} 元才能出游（她现在 ${d.ownCash} 元）。`
             : '当前没有设出游资金门槛。';
           const sv = d.savings;
           savingText.textContent = !sv ? '' : (sv.dailyNet && sv.dailyNet > 0 && sv.dateKey)

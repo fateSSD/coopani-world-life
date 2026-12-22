@@ -296,7 +296,7 @@ test('无头 DOM：家园总览离家提示居家值与展柜拥有态，展开�
     writeJourney(dir, { phase: 'staying', city: { id: 'shenzhen', name: '深圳' }, home: { id: 'beijing', name: '北京' } }, now);
     const snapAway = await world.panelInvoke('home', 'snapshot');
     await withPanelDom(async (doc) => {
-      const panelMod = await import(`../web/panel-3.8.0.js?homeAway=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.9.0.js?homeAway=${Date.now()}`);
       const panels = panelMod.default.panels;
       assert.ok(panels.wants && panels.relation && panels.market && panels.diary && panels.library, '5 条旧别名保持');
 

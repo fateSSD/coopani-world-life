@@ -2624,17 +2624,6 @@ const HELP_TOPICS = Object.freeze({
       '若关闭二期陪伴模块，已有宠物档案会完整保留并暂停扣费，重开后原样接续。',
     ],
   }),
-  home_pet_sitter: Object.freeze({
-    title: '居家宠物照看帮手',
-    what: '她没空或不在键盘前时，雇人每天上门给居家宠物添日粮、陪玩；宠物照样零死亡、零弃养，只记录今日是否喂过、亲密度和照看状态。',
-    how: [
-      '「日粮代喂」每天自动喂食一次，每只每天在日粮价上加 2 元：橘猫 10 元、中华田园犬 12 元、布丁仓鼠 5 元、虎皮鹦鹉 6 元。',
-      '「喂食陪玩全托」每天自动喂食并抚摸陪玩，每只每天在日粮价上加 4 元：橘猫 12 元、中华田园犬 14 元、布丁仓鼠 7 元、虎皮鹦鹉 8 元。',
-      '外出旅行由托管照看、或离家超过一天由邻里免费互助的日子会自动交接，居家照看不重复收费。',
-      '当天她已经亲手喂过（全托还要求摸过）的宠物不再收费；只扣她的自有资金，余额不够付当天全部宠物的费用时会自动停雇并说明原因，不会欠账，也不动零花钱。',
-      '想换套餐直接点另一个「雇」按钮；随时点「停雇」即可结束，不收违约金。',
-    ],
-  }),
   home_honor_cabinet: Object.freeze({
     title: '客厅荣誉展示柜',
     what: '客厅的 6 格专属展示柜，陈列她的证书、奖杯、得意作品与旅途纪念品；展品按四档计居家心情基线与专属被动，可随时撤下或替换。',
@@ -4057,7 +4046,7 @@ const panels = {
             if (g.done) return `${g.what}（已达成 ✓）`;
             if (g.need > 0) {
               // 换家目标只看自有资金，零花不能凑数（单 17）
-              const own = Math.max(0, Math.round(((d.money && (d.money.ownCash ?? d.money.cash)) || 0) * 100) / 100);
+              const own = Math.max(0, Math.round((d.money && (d.money.ownCash ?? d.money.cash)) || 0));
               return `自有口径：${g.what}（${own}/${g.need}）`;
             }
             return String(g.what || '').trim();
@@ -4433,34 +4422,6 @@ const panels = {
           const extraSlot = el('div', null);
           renderModSlots(extraSlot, u2.modSlotCards, 'home_room_extra', modal);
           roomsSec.append(extraSlot);
-
-          // 居家宠物照看帮手（二期开启才出现）：离家/居家按钮数一致，不可用时置灰而非隐藏
-          if (d.petSitter) {
-            const ps = d.petSitter;
-            const sitterCard = el('div', 'lf-card action-zone');
-            sitterCard.setAttribute('data-pet-sitter-card', '1');
-            sitterCard.append(headingWithHelp('h3', '🐾 居家宠物照看帮手', 'home_pet_sitter', modal));
-            const psChips = el('div', 'lf-chips');
-            psChips.append(el('span', ps.hired ? (ps.paused ? 'lf-chip warn' : 'lf-chip good') : 'lf-chip', ps.statusText));
-            for (const pp of ps.perPet || []) psChips.append(el('span', 'lf-chip info', `${pp.name}：日粮代喂 ¥${pp.feed}/天 · 喂食陪玩全托 ¥${pp.full}/天`));
-            sitterCard.append(psChips);
-            const psRow = el('div', 'lf-chips');
-            const cannotHire = ps.noPets || ps.paused;
-            const hireTip = ps.noPets ? '领养宠物后可雇用' : (ps.paused ? '外出托管接管中，回家后再雇用' : '只扣自有资金，当天她已亲手照顾则免费');
-            const feedBtn = el('button', 'lf-btn sm farm-act', '雇日粮代喂');
-            feedBtn.type = 'button'; feedBtn.disabled = cannotHire; feedBtn.title = hireTip;
-            feedBtn.addEventListener('click', () => runOp('hirePetSitter', { plan: 'feed' }, feedBtn));
-            const fullBtn = el('button', 'lf-btn sm farm-act', '雇喂食陪玩全托');
-            fullBtn.type = 'button'; fullBtn.disabled = cannotHire; fullBtn.title = hireTip;
-            fullBtn.addEventListener('click', () => runOp('hirePetSitter', { plan: 'full' }, fullBtn));
-            const stopBtn = el('button', 'lf-btn sm danger', '停雇');
-            stopBtn.type = 'button'; stopBtn.disabled = !ps.hired; stopBtn.title = ps.hired ? '随时停雇，不收违约金' : '当前未雇用';
-            stopBtn.addEventListener('click', () => runOp('unhirePetSitter', {}, stopBtn));
-            psRow.append(feedBtn, fullBtn, stopBtn);
-            sitterCard.append(psRow);
-            sitterCard.append(el('p', 'lf-note-line', ps.noPets ? '领养宠物后可雇用。' : (ps.summary || '按只按天计费，只扣自有资金；外出托管自动交接不重复收费，随时可停雇。')));
-            roomsSec.append(sitterCard);
-          }
 
           // --- 子区 2：陈列与相册 ---
           displaySec.innerHTML = '';
@@ -9970,7 +9931,7 @@ const panels = {
         const gNum = schedInput('number', 0, 'lf-input lf-sch-num');
         gNum.min = '0';
         gNum.max = '1000000';
-        gNum.step = '0.01';
+        gNum.step = '1';
         const gSet = el('button', 'lf-btn primary', '保存门槛');
         gSet.type = 'button';
         gSet.addEventListener('click', () => act('setTravelGate', { minOwnCashForTravel: Number(gNum.value) }));
@@ -9978,11 +9939,9 @@ const panels = {
         const render = (d) => {
           if (!alive || !d) return;
           if (typeof document === 'undefined') { alive = false; return; }
-          lastSnap = d;
           msg.hidden = true;
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, 'zh');
-          pulse();
           const WEEK = (d.labels && d.labels.weekday) || ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
           noticeLine.hidden = !notice;
@@ -10120,7 +10079,7 @@ const panels = {
           boxGate.innerHTML = '';
           boxGate.append(headingWithHelp('h3', '出门资金门槛', 'schedule_gate', modal));
           gateText.textContent = d.minOwnCashForTravel > 0
-            ? `当前门槛：自有资金满 ${d.minOwnCashForTravel} 元才能出游（她现在 ${d.ownCash} 元${d.shortfall > 0 ? `，还差 ${d.shortfall} 元` : ''}）。`
+            ? `当前门槛：自有资金满 ${d.minOwnCashForTravel} 元才能出游（她现在 ${d.ownCash} 元）。`
             : '当前没有设出游资金门槛。';
           const sv = d.savings;
           savingText.textContent = !sv ? '' : (sv.dailyNet && sv.dailyNet > 0 && sv.dateKey)
