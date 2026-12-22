@@ -2634,6 +2634,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         ...(typeof o.souvenirAllowanceUsed === 'number' && Number.isFinite(o.souvenirAllowanceUsed)
           ? { souvenirAllowanceUsed: round2(o.souvenirAllowanceUsed) }
           : {}),
+        ...(typeof o.source === 'string' && o.source.trim() ? { source: o.source.trim().slice(0, 40) } : {}),
         ...(typeof o.atMs === 'number' && Number.isFinite(o.atMs) ? { atMs: Math.max(0, Math.round(o.atMs)) } : {}),
       };
     }
@@ -3295,6 +3296,22 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
     }
     if (sp) { bindSpecialty(e, sp); assignedSpec.add(e); }
   }
+
+  /* 5c 清除重复/失效引用：老档两格同指唯一实物时只保留首格有效绑定，其余展位与底层实物脱钩。 */
+  const detachDupRefs = <T extends { id: string }>(items: T[], kind: 'work_output' | 'souvenir'): void => {
+    const seen = new Set<string>();
+    for (const e of [...honor, ...neighbor]) {
+      if (e.kind !== kind || !e.sourceId) continue;
+      const ref = e.sourceId;
+      if (seen.has(ref) || !items.some((x) => x.id === ref)) {
+        delete e.sourceId;
+        continue;
+      }
+      seen.add(ref);
+    }
+  };
+  detachDupRefs(st.workOutputs, 'work_output');
+  detachDupRefs(st.specialties, 'souvenir');
 
   /* ⑥ 扫描完所有柜格后：未被任何柜格引用的残留错锁一律解除（无死锁、无重复 ID）。 */
   for (const x of st.specialties) if (x.lockedInCabinet && !referencedSpec.has(x.id)) x.lockedInCabinet = false;
@@ -9340,10 +9357,13 @@ export function applyCabinetRemove(state: LifeState, area: CabinetArea, query: s
   }
   if (idx < 0) return { ok: false, errorCode: 'SLOT_NOT_FOUND', reason: `${cabinetAreaName(area)}里没找到展位「${q}」。` };
   const [entry] = list.splice(idx, 1);
+  const stillReferenced = (ref: string): boolean => [...(state.homeDecor?.honorCabinet ?? []), ...(state.homeDecor?.neighborCollection ?? [])]
+    .some((e) => e !== entry && (e.sourceId ?? e.id) === ref);
   if (entry.kind === 'work_output') {
+    const ref = entry.sourceId ?? entry.id;
     const wos = state.workOutputs ?? [];
-    const w = wos.find((x) => x.id === (entry.sourceId ?? entry.id));
-    if (w) {
+    const w = wos.find((x) => x.id === ref);
+    if (w && !stillReferenced(ref)) {
       w.lockedInCabinet = false;
       if (area === 'neighbor') w.nonResellable = true;
       const other = wos.find((x) => x.id !== w.id && !x.lockedInCabinet && x.jobId === w.jobId && x.name === w.name
@@ -9357,9 +9377,10 @@ export function applyCabinetRemove(state: LifeState, area: CabinetArea, query: s
       }
     }
   } else if (entry.kind === 'souvenir') {
+    const ref = entry.sourceId ?? entry.id;
     const sps = state.specialties ?? [];
-    const sp = sps.find((x) => x.id === (entry.sourceId ?? entry.id));
-    if (sp) {
+    const sp = sps.find((x) => x.id === ref);
+    if (sp && !stillReferenced(ref)) {
       sp.lockedInCabinet = false;
       const five = (x: SpecialtyBagItem): string => [
         x.catalogId || resolveCatalogId(x), Boolean(x.nonResellable), x.tripId ?? '', x.giftedPhotoId ?? '', x.city ?? '',
@@ -9611,6 +9632,63 @@ export interface SpendSettle {
   allowanceAfter?: number;
 }
 
+export type DurablePaymentEvidence = 'none' | 'match' | 'conflict' | 'unknown';
+
+function isPaidShare(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+/**
+ * 单 41：用持久 pendingPayments 台账给来票做长期判重（不再只靠 120 条 spendApplied / 200 条简表）。
+ * 只有 ID 相同、实付金额一致且来源渠道可证时才认作已入账旧支付；冲突或渠道不明一律暂停待核账。
+ */
+export function classifyDurablePendingPayment(
+  rec: PendingPaymentRecord | null | undefined,
+  req: { amount: number; source?: string; channel?: 'life-pending' | 'legacy_spend' },
+): { status: DurablePaymentEvidence; reason?: string } {
+  if (!rec) return { status: 'none' };
+  const ownPaid = rec.ownPaid;
+  const allowancePaid = rec.allowancePaid;
+  /* 分账必须是非负有限数：null/负数不得洗成 0 后误判已付（与 Journey life-pending 同口径）。 */
+  if (!isPaidShare(ownPaid) || !isPaidShare(allowancePaid)) {
+    return { status: 'unknown', reason: '原支付分账字段缺失或非法' };
+  }
+  const paidTotal = round2(ownPaid + allowancePaid);
+  const reqAmount = round2(Number(req.amount));
+  if (!(paidTotal > 0)) return { status: 'conflict', reason: '原支付实付为 0' };
+  if (!Number.isFinite(reqAmount) || Math.abs(paidTotal - reqAmount) > 0.005) {
+    return { status: 'conflict', reason: `金额不一致（台账 ${paidTotal} / 来票 ${reqAmount}）` };
+  }
+  if (rec.kind === 'refund' || rec.kind === 'travel_refund' || rec.kind === 'invalid') {
+    return { status: 'conflict', reason: '台账记录不是扣款' };
+  }
+  const rawSource = typeof rec.source === 'string' ? rec.source.trim() : '';
+  const existingChannel = rawSource === 'legacy_spend' || rawSource === 'life-spend'
+    ? 'legacy'
+    : rawSource === 'journey' || rawSource === 'life-pending'
+      ? 'journey'
+      : rawSource
+        ? 'unknown'
+        : rec.kind === 'spend'
+          ? 'legacy'
+          : ['travel_basic', 'travel_souvenir_small', 'travel_shopping'].includes(String(rec.kind))
+            ? 'journey'
+            : 'unknown';
+  if (existingChannel !== 'legacy' && existingChannel !== 'journey') {
+    return { status: 'unknown', reason: `台账来源渠道不明（${existingChannel}）` };
+  }
+  const incomingRaw = req.channel === 'legacy_spend'
+    ? 'legacy'
+    : (() => {
+      const s = typeof req.source === 'string' ? req.source.trim() : '';
+      return s === 'journey' || s === 'life-pending' ? 'journey' : s === 'legacy_spend' || s === 'life-spend' ? 'legacy' : s || 'unknown';
+    })();
+  if (incomingRaw !== 'legacy' && incomingRaw !== 'journey') {
+    return { status: 'unknown', reason: `来票来源渠道不明（${incomingRaw}）` };
+  }
+  return { status: 'match' };
+}
+
 export function applySpend(
   state: LifeState,
   reqs: readonly { id: string; at?: string; kind?: 'spend' | 'refund'; ref?: string; dateKey?: string; refundKey?: string; compKey?: string; stayKey?: string; amount: number; note?: string; act?: 'nap' | 'wash'; invalid?: boolean; vitalsDelta?: Partial<Record<VitalKey, number>>; fitnessDelta?: number; moodlet?: { text: string; kind: 'good' | 'bad'; hours: number } }[],
@@ -9778,6 +9856,21 @@ export function applySpend(
       remember(state, `${rNote || '行程退差价'}退回 ${actualRefund} 元。`, now);
       continue;
     }
+    const durableRec = state.pendingPayments?.[id];
+    if (durableRec) {
+      const ev = classifyDurablePendingPayment(durableRec, { amount, channel: 'legacy_spend' });
+      if (ev.status === 'match') {
+        state.spendApplied.push(id);
+        done.add(id);
+        settled.push({
+          id, status: 'applied', paid: 0,
+          ownPaid: round2(durableRec.ownPaid), allowancePaid: round2(durableRec.allowancePaid),
+        });
+        changed = true;
+        continue;
+      }
+      if (ev.status === 'conflict' || ev.status === 'unknown') continue;
+    }
     const hasEffect = Boolean(r?.vitalsDelta || r?.fitnessDelta || r?.moodlet);
     if (r?.invalid || !Number.isFinite(amount) || amount < 0 || (amount === 0 && !hasEffect)) {
       state.spendApplied.push(id);
@@ -9856,6 +9949,7 @@ export function applySpend(
         id,
         kind: 'spend',
         scope: 'basic_living',
+        source: 'legacy_spend',
         ownPaid: Math.abs(deb.ownDelta),
         allowancePaid: Math.abs(deb.allowanceDelta),
         ownRefunded: 0,

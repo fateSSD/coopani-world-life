@@ -218,10 +218,10 @@ function physicalKey(item: JourneyReturnItem): string {
   return `specialty:${item.itemId ?? item.instanceId ?? item.bundleItemId}`;
 }
 
-/** 归途实物精确匹配：精确实例 id 优先；否则五元组 (catalogId, nonResellable, tripId, giftedPhotoId, city) 全等。 */
+/** 归途实物精确匹配：指定实例键时只认同一实例；仅无实例键的旧条目按五元组 (catalogId, nonResellable, tripId, giftedPhotoId, city) 全等回退。 */
 function exactSpecialtyMatch(sp: SpecialtyBagItem, item: JourneyReturnItem): boolean {
   const iid = item.instanceId ?? item.itemId;
-  if (iid && sp.id === iid) return true;
+  if (iid) return sp.id === iid;
   if (item.kind === 'souvenir' && sp.category !== 'souvenir') return false;
   const cat = String(item.catalogId ?? item.itemId ?? item.instanceId ?? '').trim();
   if (!cat) return false;
@@ -407,17 +407,18 @@ function placeQueueSouvenir(state: LifeState, item: UnpackQueueItem, nowMs: numb
       }
       sp = exact;
     }
-  }
-  if (!sp) sp = bag.find((x) => !x.lockedInCabinet && exactSpecialtyMatch(x, item));
-  if (!sp) {
-    const lockedMatches = bag.filter((x) => x.lockedInCabinet && exactSpecialtyMatch(x, item));
-    for (const cand of lockedMatches) {
-      const existingSlot = slotOf(cand.id);
-      if (existingSlot) return { ok: true, slotId: existingSlot };
-    }
-    if (lockedMatches.length > 0) {
-      sp = lockedMatches[0]!;
-      sp.lockedInCabinet = false;
+  } else {
+    sp = bag.find((x) => !x.lockedInCabinet && exactSpecialtyMatch(x, item));
+    if (!sp) {
+      const lockedMatches = bag.filter((x) => x.lockedInCabinet && exactSpecialtyMatch(x, item));
+      for (const cand of lockedMatches) {
+        const existingSlot = slotOf(cand.id);
+        if (existingSlot) return { ok: true, slotId: existingSlot };
+      }
+      if (lockedMatches.length > 0) {
+        sp = lockedMatches[0]!;
+        sp.lockedInCabinet = false;
+      }
     }
   }
   let created = false;
@@ -639,7 +640,7 @@ export function unpackJourneyItem(
     }
     const iid = item.itemId ?? item.instanceId ?? bundleItemId;
     const existing = (state.specialties ?? []).find((x) => x.id === iid)
-      ?? (state.specialties ?? []).find((x) => exactSpecialtyMatch(x, { ...item, instanceId: iid }));
+      ?? (state.specialties ?? []).find((x) => exactSpecialtyMatch(x, item));
     let added = false;
     let target: SpecialtyBagItem;
     if (existing) {

@@ -361,15 +361,18 @@ test('⑤ setTravelGate(2500) 原子写 life-public.json（保留 ledger 与单 
   assert.equal(res.ok, true, res.message);
   assert.equal(res.minOwnCashForTravel, 2500);
   assert.equal(res.ownCash, 3000);
+  const decimal = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 2500.25 }]);
+  assert.equal(decimal.ok, true, decimal.message);
+  assert.equal(decimal.minOwnCashForTravel, 2500.25, '门槛保留到分');
+  assert.equal(JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8')).travelGate.minOwnCash, 2500.25);
   const pub1 = JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8'));
-  assert.equal(pub1.travelGate.minOwnCash, 2500);
   assert.equal(pub1.travelGate.updatedAtMs, Date.parse(pub1.travelGate.updatedAt));
   assert.equal(pub1.updatedAtMs, pub1.travelGate.updatedAtMs, '与 ledger 同一次原子写入');
   for (const k of Object.keys(pub0)) assert.ok(k in pub1, `广播不得丢字段 ${k}`);
-  for (const bad of [-1, 1.5, '800', null, {}, Number.NaN, 1_000_001]) {
+  for (const bad of [-1, 1.234, '800', null, {}, Number.NaN, 1_000_001]) {
     const r = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: bad }]);
     assert.equal(r.ok, false, `${JSON.stringify(bad)} 应被拒`);
-    assert.equal(w.state.schedule.minOwnCashForTravel, 2500);
+    assert.equal(w.state.schedule.minOwnCashForTravel, 2500.25);
   }
   const zero = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 0 }]);
   assert.equal(zero.minOwnCashForTravel, 0);
@@ -714,7 +717,7 @@ test('返修 L3：在途读取 leg.toName（目的地）核对今日出游；停
   assert.ok(t1);
   assert.equal(t1.traveling, true);
   assert.equal(t1.cityMatch, true, '在途看 leg.toName=西安，不得拿出发地兰州误判不在西安');
-  assert.equal(t1.done, false);
+  assert.equal(t1.done, true, '指定城市新鲜在途与出游安排对上即视为完成');
   // 到站停留：当前城西安同样匹配
   writeJourney(dir, {
     updatedAt: T0.toISOString(), phase: 'staying',
@@ -886,4 +889,98 @@ test('返修 L5：七日攒钱预测读全七天流水，追加 199 条纯零花
   assert.deepEqual(second, first, '199 条纯零花流水不得把七日预测挤成 null');
   assert.equal(second.dailyNet, 100);
   assert.equal(Number.isFinite(second.days), true);
+});
+
+/* ---------------- 8 · 3.8.1 返修：日程顶栏与其余导航同源 ---------------- */
+
+async function headerWorld(extraJourney) {
+  const dir = tmp('life-381-sched-head-');
+  if (extraJourney) writeJourney(dir, extraJourney);
+  const w = makeWorld(dir, {}, () => new Date('2026-12-21T04:00:00Z'));
+  w.host = makeHost();
+  await w.start(makeHost());
+  w.state.money.ownCash = 1234.5;
+  w.state.money.allowanceCash = 1752;
+  w.state.money.cash = 2986.5;
+  w.state.street = '皋兰路';
+  return w;
+}
+
+test('3.8.1：日程快照顶栏与「此刻」同一来源（uiV2.header / money / town / street），主城兰州不再回落芦花塘；只读快照前先结算', async () => {
+  const w = await headerWorld();
+  let settled = 0;
+  const orig = w.settleBeforeTool.bind(w);
+  w.settleBeforeTool = async (n) => { settled += 1; await orig(n); };
+  const s = await w.panelInvoke('schedule', 'snapshot');
+  assert.equal(settled, 1, '只读快照须与其余导航一样先结算');
+  const n = await w.panelInvoke('now', 'snapshot');
+  for (const key of ['ownCash', 'allowanceCash', 'homeTownLabel', 'currentPlaceLabel', 'locationLabel']) {
+    assert.deepEqual(s.uiV2.header[key], n.uiV2.header[key], `uiV2.header.${key} 应与「此刻」页逐字一致`);
+  }
+  assert.equal(s.uiV2.header.ownCash, 1234.5);
+  assert.equal(s.uiV2.header.allowanceCash, 1752);
+  assert.match(s.uiV2.header.homeTownLabel, /主城：兰州/);
+  assert.match(s.uiV2.header.currentPlaceLabel, /在主城居家 · 皋兰路/);
+  assert.equal(s.town.name, '兰州');
+  assert.equal(s.street, '皋兰路');
+  assert.deepEqual(s.money, n.money);
+  for (const key of ['town', 'home', 'journey', 'asleep', 'activity', 'vitalsExact', 'snapshotAtMs']) {
+    assert.deepEqual(s[key], n[key], `${key} 应与「此刻」页同源`);
+  }
+  assert.doesNotMatch(JSON.stringify(s.uiV2.header), /芦花塘/);
+  assert.equal(s.ok, true, '日程自有字段排在后面不被覆盖');
+  assert.equal(s.minOwnCashForTravel, 0);
+  // 写回执同样带顶栏；写入口不额外结算
+  const ev = await w.panelInvoke('schedule', 'saveEvent', [{ title: '存钱一千', dateKey: '2026-12-25', kind: 'goal' }]);
+  assert.equal(ev.ok, true, ev.message);
+  assert.deepEqual(ev.uiV2.header, s.uiV2.header);
+  const gate = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 2000 }]);
+  assert.equal(gate.ok, true, gate.message);
+  assert.deepEqual(gate.uiV2.header, s.uiV2.header);
+  assert.equal(settled, 2, '「此刻」快照同样结算一次；两个写入口不额外结算');
+});
+
+test('3.8.1：在途（journey-public.json phase=traveling）时日程顶栏显示在途，不显示「在主城居家」', async () => {
+  const w = await headerWorld({
+    updatedAt: '2026-12-21T04:00:00Z', phase: 'traveling',
+    city: { id: 'lanzhou', name: '兰州', timezone: 'Asia/Shanghai' },
+    leg: { toName: '西安', toId: 'xian' },
+  });
+  const s = await w.panelInvoke('schedule', 'snapshot');
+  assert.match(s.uiV2.header.currentPlaceLabel, /在途 · 前往西安/);
+  assert.match(s.uiV2.header.locationLabel, /前往西安途中/);
+  assert.match(s.uiV2.header.homeTownLabel, /主城：兰州/, '常驻主城与此刻所在分开');
+  assert.doesNotMatch(s.uiV2.header.currentPlaceLabel, /在主城居家/);
+  assert.equal(s.journey.phase, 'traveling');
+});
+
+test('3.8.1：日程页首屏顶栏金额/主城正确；未做任何写操作前触发表单校验也能显示提示', async () => {
+  const w = await headerWorld();
+  assert.deepEqual(w.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'], '零新增顶层工具/面板');
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const doc = makeDom();
+  globalThis.document = doc;
+  globalThis.window = { document: doc };
+  try {
+    const panelMod = await import(`../web/panel-3.8.0.js?s381=${Date.now()}`);
+    const root = doc.createElement('div');
+    const stop = await panelMod.default.panels.schedule.mount({
+      root, language: 'zh', invoke: (m, a) => w.panelInvoke('schedule', m, a ?? []), timeout: () => 0,
+    });
+    const pill = (cls) => findAll(root, (n) => n.className === cls)[0];
+    assert.match(pill('lf-cash-pill own').textContent, /自有 ¥1234\.50/);
+    assert.match(pill('lf-cash-pill allow').textContent, /零花 ¥1752/);
+    assert.match(pill('lf-home-pill').textContent, /主城：兰州/);
+    // 首屏之后、任何写操作之前：表单校验失败也要有提示（原先 lastSnap 为空，提示被静默吞掉）
+    const addEvent = findAll(root, (n) => n.tagName === 'BUTTON' && n.textContent === '添加日程')[0];
+    addEvent.listeners.click();
+    const line = findAll(root, (n) => String(n.className).split(' ').includes('lf-note-line'))[0];
+    assert.equal(line.hidden, false, '校验提示应显示');
+    assert.equal(line.textContent, '请填写事项和日期');
+    if (typeof stop === 'function') stop();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
 });
