@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LifeWorld } from '../src/world.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
-import { StateStore, freshState, normalize, applyUseSpecialty, applyCabinetRemove } from '../src/state.ts';
+import { StateStore, freshState, normalize, applyUseSpecialty, applyCabinetRemove, classifyDurablePendingPayment } from '../src/state.ts';
 import { freshHomeDecor } from '../src/home-decor.ts';
+import { defaultDlcEstateState } from '../src/dlc-estate.ts';
 import { ingestJourneyReturnBundles, unpackJourneyItem } from '../src/journey-unpack.ts';
 import { scheduleDay, dueScheduleReminders } from '../src/schedule.ts';
 
@@ -313,4 +314,205 @@ test('43b 自有资金与门槛保留到分：快照/公开投影/面板文案�
     await w.stop?.();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('44a 事务前置结算挂起期间，日程面板写门槛/日程各自落盘并广播；失败的入柜事务不抹除、life-public.json 门槛不丢', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-381-txgate-'));
+  const host = makeHost();
+  const w = cabinetWorld(dir);
+  let release = () => {};
+  try {
+    await w.start(host);
+    w.state.homeDecor = withCabinet();
+    w.state.specialties = [row('A')];
+    w.store.save(w.state);
+    /* 让工具前结算停在一个真实的 await 上（Hub 小店状态同步），模拟慢网。 */
+    const est = defaultDlcEstateState(false);
+    est.frozenAt = T.toISOString();
+    est.shop = { status: 'hibernating', shopId: 'shop-1', pendingSyncStatus: 'hibernating' };
+    w.state.dlcEstate = est;
+    let syncCalls = 0;
+    w.syncShopStatusToHub = () => { syncCalls += 1; return new Promise((r) => { release = r; }); };
+    const pubGate = () => JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8')).travelGate?.minOwnCash;
+    const diskGate = () => JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8')).schedule?.minOwnCashForTravel ?? 0;
+    const origBroadcast = w.broadcastLife;
+    const publishedGates = [];
+    w.broadcastLife = function (now, opts) { const r = origBroadcast.call(w, now, opts); publishedGates.push(pubGate()); return r; };
+    const tool = w.tools().find((t) => t.name === 'life_item_use');
+    const flush = () => new Promise((r) => setImmediate(r));
+
+    /* 第一轮：事务挂起 → 面板写门槛 2500 + 存一条日程 → 事务失败（找不到成品）。 */
+    const failing = tool.handler({ mode: 'cabinet', item_id: 'souvenir:absent' });
+    await flush();
+    assert.equal(syncCalls, 1, '入柜事务已停在工具前结算的 await 上');
+    const gateRes = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 2500 }]);
+    const evRes = await w.panelInvoke('schedule', 'saveEvent', [{ kind: 'travel', dateKey: '2026-12-25', cityName: '西安', title: '去西安玩' }]);
+    assert.equal(gateRes.ok, true, gateRes.message);
+    assert.equal(evRes.ok, true, evRes.message);
+    assert.equal(pubGate(), 2500, '事务挂起期间门槛已进 life-public.json（Journey 跨仓读到的就是它）');
+    assert.equal(diskGate(), 2500, '事务挂起期间门槛已落盘');
+    assert.deepEqual(publishedGates, [2500, 2500], '两次写入各广播一次，且都带新门槛');
+    release();
+    const failed = await failing;
+    assert.equal(failed.ok, false);
+    assert.equal(w.state.schedule.minOwnCashForTravel, 2500, '失败事务的回滚不得抹掉门槛');
+    assert.equal(diskGate(), 2500, '失败事务后磁盘门槛不丢');
+    assert.equal(pubGate(), 2500, '失败事务后公开投影门槛不丢');
+    assert.ok(w.state.schedule.events.some((e) => e.title === '去西安玩'), '失败事务的回滚不得抹掉并发存入的日程');
+    assert.ok(JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8')).schedule.events.some((e) => e.title === '去西安玩'));
+    assert.deepEqual(publishedGates, [2500, 2500], '失败事务零广播，且不得用旧门槛覆盖公开投影');
+
+    /* 第二轮：同样的挂起，面板再改门槛 → 事务本可成功，但真实档案已被并发写过：不提交、不覆盖对方，提示重试。 */
+    const blocked = tool.handler({ mode: 'cabinet', item_id: 'souvenir:A' });
+    await flush();
+    assert.equal(syncCalls, 2);
+    const raised = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 3000 }]);
+    assert.equal(raised.ok, true, raised.message);
+    release();
+    const conflicted = await blocked;
+    assert.equal(conflicted.ok, false, '并发写入期间事务不得提交');
+    assert.match(conflicted.text, /重试/);
+    assert.equal(pubGate(), 3000, '被拦下的事务不得用旧草稿覆盖公开投影');
+    assert.equal(diskGate(), 3000);
+    assert.deepEqual(honorRefs(w.state), [], '未提交的草稿不得进内存');
+    /* 没有并发写入时同一操作照常成功，且不碰门槛。 */
+    w.syncShopStatusToHub = async () => {};
+    const retried = await tool.handler({ mode: 'cabinet', item_id: 'souvenir:A' });
+    assert.equal(retried.ok, true, retried.text);
+    assert.deepEqual(honorRefs(w.state), ['A']);
+    assert.equal(w.state.schedule.minOwnCashForTravel, 3000, '成功提交不得抹掉此前的并发写入');
+    assert.equal(diskGate(), 3000);
+    assert.equal(pubGate(), 3000);
+    await w.stop();
+    assert.equal(diskGate(), 3000, 'stop 后磁盘门槛仍为 3000');
+  } finally {
+    release();
+    await w.stop?.().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('44b clear() 后排在队列里的旧事务不执行、不提交进新档案', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-381-txclear-'));
+  const host = makeHost();
+  const w = cabinetWorld(dir);
+  let release = () => {};
+  try {
+    await w.start(host);
+    w.state.homeDecor = withCabinet();
+    w.state.specialties = [row('A')];
+    w.store.save(w.state);
+    const est = defaultDlcEstateState(false);
+    est.frozenAt = T.toISOString();
+    est.shop = { status: 'hibernating', shopId: 'shop-1', pendingSyncStatus: 'hibernating' };
+    w.state.dlcEstate = est;
+    let syncCalls = 0;
+    w.syncShopStatusToHub = () => { syncCalls += 1; return new Promise((r) => { release = r; }); };
+    const tool = w.tools().find((t) => t.name === 'life_item_use');
+    const flush = () => new Promise((r) => setImmediate(r));
+    /* 第一笔停在前置结算里占住写队列，第二笔只能排队。 */
+    const first = tool.handler({ mode: 'cabinet', item_id: 'souvenir:absent' });
+    await flush();
+    assert.equal(syncCalls, 1);
+    const queued = tool.handler({ mode: 'cabinet', item_id: 'souvenir:A' });
+    await flush();
+    w.webUi().storage.find((p) => p.key === 'life.state').clear();
+    const generation = w.stateGeneration;
+    release();
+    /* 结算中被清理的那一笔照旧抛错取消（既有行为）；这里只验排队的那一笔。 */
+    const [, r2] = await Promise.allSettled([first, queued]);
+    assert.equal(w.stateGeneration, generation, 'clear 之后不再有新的换代');
+    assert.equal(r2.status, 'fulfilled');
+    assert.match(r2.value.text ?? '', /清理/, '排队的旧请求不得在新档案上执行');
+    assert.equal(syncCalls, 1, '排队的旧请求连工具前结算都不再跑');
+    assert.equal(w.state.homeDecor.honorCabinet.length, 0, '旧请求不得把旧展品提交进新档案');
+    assert.deepEqual(honorRefs(w.state), []);
+    await w.stop();
+  } finally {
+    release();
+    await w.stop?.().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('44c 事务内被压下的补存不得清掉真实档案的脏标记：并发写入落盘失败后仍会在下一跳补存', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-381-txdirty-'));
+  const host = makeHost();
+  const w = cabinetWorld(dir);
+  let release = () => {};
+  try {
+    await w.start(host);
+    w.state.homeDecor = withCabinet();
+    w.store.save(w.state);
+    const est = defaultDlcEstateState(false);
+    est.frozenAt = T.toISOString();
+    est.shop = { status: 'hibernating', shopId: 'shop-1', pendingSyncStatus: 'hibernating' };
+    w.state.dlcEstate = est;
+    w.syncShopStatusToHub = () => new Promise((r) => { release = r; });
+    const tool = w.tools().find((t) => t.name === 'life_item_use');
+    const pending = tool.handler({ mode: 'cabinet', item_id: 'souvenir:absent' });
+    await new Promise((r) => setImmediate(r));
+    /* 事务挂起期间，面板写门槛但这次落盘失败：只剩内存 + 脏标记。 */
+    const realSave = w.store.save;
+    w.store.save = () => { throw new Error('EIO'); };
+    const res = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 1800 }]);
+    assert.equal(res.ok, true);
+    assert.equal(w.stateSaveDirty, true, '落盘失败必须留脏标记');
+    release();
+    assert.equal((await pending).ok, false);
+    assert.equal(w.stateSaveDirty, true, '事务内被压下的补存不得清掉真实档案的脏标记');
+    assert.equal(w.state.schedule.minOwnCashForTravel, 1800, '仅剩内存的并发写入不得被回滚抹掉');
+    /* 脏标记还在，恢复后下一跳补存，磁盘与内存一致。 */
+    w.store.save = realSave;
+    w.syncShopStatusToHub = async () => {};
+    await w.panelInvoke('schedule', 'snapshot');
+    assert.equal(JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8')).schedule.minOwnCashForTravel, 1800, '下一跳必须补存');
+    assert.equal(w.stateSaveDirty, false);
+  } finally {
+    release();
+    await w.stop?.().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('43c 今日在途/停留时，life_intent list 仍列出未来 7 天同城与未填城的出游日程（与日历 done:false 一致）', async () => {
+  const T0 = new Date('2026-12-16T02:00:00Z');
+  const dir = mkdtempSync(join(tmpdir(), 'life-381-week-'));
+  const host = makeHost();
+  const w = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, homeCity: '兰州', weatherMode: 'builtin' },
+    dataDir: dir, botName: '大肥鱼', log: () => {}, now: () => T0,
+  });
+  try {
+    writeJourney(dir, { phase: 'traveling', city: { id: 'lanzhou', name: '兰州', timezone: 'Asia/Shanghai' }, leg: { toName: '西安', toId: 'xian' } });
+    await w.start(host);
+    const save = (event) => w.panelInvoke('schedule', 'saveEvent', [event]);
+    assert.equal((await save({ kind: 'travel', dateKey: '2026-12-16', cityName: '西安', title: '今日去西安' })).ok, true);
+    assert.equal((await save({ kind: 'travel', dateKey: '2026-12-19', cityName: '西安', title: '再去西安' })).ok, true);
+    assert.equal((await save({ kind: 'travel', dateKey: '2026-12-21', title: '随便逛逛' })).ok, true);
+    assert.equal((await save({ kind: 'task', dateKey: '2026-12-20', title: '买特产' })).ok, true);
+    const snap = await w.panelInvoke('schedule', 'snapshot');
+    const done = (title) => snap.calendar.find((c) => c.title === title).done;
+    assert.equal(done('今日去西安'), true, '今日出游在途去西安：已完成');
+    assert.equal(done('再去西安'), false, '未来的同城出游不算完成');
+    assert.equal(done('随便逛逛'), false, '未来的未填城出游不算完成');
+    const list = await w.tools().find((t) => t.name === 'life_intent').handler({ topic: 'schedule', action: 'list' });
+    assert.equal(list.text.includes('今日去西安'), false, '今日已匹配的出游不再列出');
+    assert.equal(list.text.includes('再去西安'), true, '未来 7 天同城出游必须列出');
+    assert.equal(list.text.includes('随便逛逛'), true, '未来 7 天未填城出游必须列出');
+    assert.equal(list.text.includes('买特产'), true, '普通日程照常列出');
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('41e 持久判重：分账 null/负数/非数不得洗成 0 后误判 match', () => {
+  const rec = (extra) => ({ id: 'pay-x', kind: 'travel_basic', source: 'journey', ...extra });
+  const ask = (r) => classifyDurablePendingPayment(r, { amount: 100, source: 'journey', channel: 'life-pending' });
+  assert.equal(ask(rec({ ownPaid: 100, allowancePaid: 0 })).status, 'match');
+  assert.equal(ask(rec({ ownPaid: 100 })).status, 'unknown', '缺 allowancePaid');
+  assert.equal(ask(rec({ ownPaid: null, allowancePaid: 100 })).status, 'unknown', 'null 不得当作 0');
+  assert.equal(ask(rec({ ownPaid: -50, allowancePaid: 150 })).status, 'unknown', '负数不得与正数相抵后匹配');
+  assert.equal(ask(rec({ ownPaid: 100, allowancePaid: '0' })).status, 'unknown', '字符串不得被强转');
 });

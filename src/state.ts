@@ -9634,6 +9634,10 @@ export interface SpendSettle {
 
 export type DurablePaymentEvidence = 'none' | 'match' | 'conflict' | 'unknown';
 
+function isPaidShare(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
 /**
  * 单 41：用持久 pendingPayments 台账给来票做长期判重（不再只靠 120 条 spendApplied / 200 条简表）。
  * 只有 ID 相同、实付金额一致且来源渠道可证时才认作已入账旧支付；冲突或渠道不明一律暂停待核账。
@@ -9643,12 +9647,13 @@ export function classifyDurablePendingPayment(
   req: { amount: number; source?: string; channel?: 'life-pending' | 'legacy_spend' },
 ): { status: DurablePaymentEvidence; reason?: string } {
   if (!rec) return { status: 'none' };
-  const ownPaid = Number(rec.ownPaid);
-  const allowancePaid = Number(rec.allowancePaid);
-  if (!Number.isFinite(ownPaid) || !Number.isFinite(allowancePaid)) {
-    return { status: 'unknown', reason: '原支付分账字段缺失' };
+  const ownPaid = rec.ownPaid;
+  const allowancePaid = rec.allowancePaid;
+  /* 分账必须是非负有限数：null/负数不得洗成 0 后误判已付（与 Journey life-pending 同口径）。 */
+  if (!isPaidShare(ownPaid) || !isPaidShare(allowancePaid)) {
+    return { status: 'unknown', reason: '原支付分账字段缺失或非法' };
   }
-  const paidTotal = round2(Math.max(0, ownPaid) + Math.max(0, allowancePaid));
+  const paidTotal = round2(ownPaid + allowancePaid);
   const reqAmount = round2(Number(req.amount));
   if (!(paidTotal > 0)) return { status: 'conflict', reason: '原支付实付为 0' };
   if (!Number.isFinite(reqAmount) || Math.abs(paidTotal - reqAmount) > 0.005) {

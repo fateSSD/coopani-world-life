@@ -1,6 +1,7 @@
 import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VersionCheck } from './version-check.ts';
@@ -669,7 +670,8 @@ export class LifeWorld implements World {
   private photoGeneration = 1;
   private runtimeImageKey: string | null = null;
   private lastPhotoDir: string | null = null;
-  private state: LifeState;
+  /** 真实档案。事务期间 `this.state` 只在事务自己的异步链里解析为工作副本，其它入口照常拿到它。 */
+  private liveState!: LifeState;
   private journey: JourneyView;
   private town: TownView = { ...BUILTIN_TOWN };
   private workshopCatCache: { sig: string; cat: WorkshopCatalog; cachedAtMs: number } | null = null;
@@ -950,11 +952,33 @@ export class LifeWorld implements World {
   /** 按「成功付费的档位」分别计的 15 秒防连扣时间戳；失败/断网绝不写入。 */
   private lastBoothPaidAt: Partial<Record<'prime' | 'flagship', number>> = {};
   /** 当事件结算或推送写盘失败时置 true，确保下一跳/工具前重试补存。 */
-  private stateSaveDirty = false;
+  private liveStateSaveDirty = false;
+  /**
+   * 单 44：状态写事务的工作上下文。事务的前置结算只改工作副本 `working`，不碰真实档案；
+   * 上下文只跟随事务自己的异步链，并发的其它入口（面板、其它工具、tick）读写的是真实档案，
+   * 照常落盘和广播，不会被事务的回滚抹掉。`dirty` 同理按上下文隔离，事务内的补存标记不影响真实档案。
+   */
+  private readonly stateTx = new AsyncLocalStorage<{ working: LifeState; dirty: boolean; open: boolean }>();
+  private get state(): LifeState {
+    const tx = this.stateTx.getStore();
+    return tx?.open ? tx.working : this.liveState;
+  }
+  private set state(next: LifeState) {
+    const tx = this.stateTx.getStore();
+    if (tx?.open) tx.working = next;
+    else this.liveState = next;
+  }
+  private get stateSaveDirty(): boolean {
+    const tx = this.stateTx.getStore();
+    return tx?.open ? tx.dirty : this.liveStateSaveDirty;
+  }
+  private set stateSaveDirty(next: boolean) {
+    const tx = this.stateTx.getStore();
+    if (tx?.open) tx.dirty = next;
+    else this.liveStateSaveDirty = next;
+  }
   /** 按实例串行化状态写操作（队列锁），避免跨 await 交错覆盖。 */
   private stateWriteChain: Promise<unknown> = Promise.resolve();
-  /** 事务前置结算期间抑制自动落盘/广播；仅事务提交成功后统一保存并广播一次。 */
-  private stateTxSuppress = 0;
   private runStateWrite<T>(fn: () => Promise<T>): Promise<T> {
     const prev = this.stateWriteChain;
     let release!: () => void;
@@ -967,12 +991,13 @@ export class LifeWorld implements World {
       }
     });
   }
+  /** 落盘/广播的统一入口。只在状态写事务自己的上下文里静默（提交后统一保存并广播一次）；其它入口从不被压掉。 */
   private persistState(state: LifeState = this.state): void {
-    if (this.stateTxSuppress > 0) return;
+    if (this.stateTx.getStore()?.open) return;
     this.store.save(state);
   }
   private emitLifeBroadcast(now: Date, opts?: { strict?: boolean }): void {
-    if (this.stateTxSuppress > 0) return;
+    if (this.stateTx.getStore()?.open) return;
     this.broadcastLife(now, opts);
   }
   /** 离线离开时长（毫秒）：仅在冷启动/睡眠唤醒检测到 >=4h 断档时记录，供下一次 advance() 触发白天地板与离线自理，消费后立即清零。 */
@@ -1146,63 +1171,66 @@ export class LifeWorld implements World {
   }
 
   /**
-   * 单 44：串行写事务 —— 按实例排队，每请求独立备份/草稿；仅草稿校验与落盘都成功才提交内存并广播一次。
-   * 可选先做工具前结算（同样在事务内抑制自动落盘/广播），失败只丢弃本次结算与草稿，不影响其他请求。
+   * 单 44：串行写事务 —— 按实例排队，每请求独立草稿；仅草稿校验与落盘都成功才提交内存并广播一次。
+   * 可选先做工具前结算：结算只改工作副本（见 stateTx），失败只丢弃本次结算与草稿，不影响其它入口。
+   * 结算期间真实档案若被别的入口写过，本事务不提交（返回 CONCURRENT_WRITE 请重试），绝不覆盖对方的写入。
    */
   private runStateMutation<T extends { ok: boolean; reason?: string; errorCode?: string; text?: string }>(
     now: Date,
-    opts: { settle?: boolean; skipShopSync?: boolean },
+    opts: { settle?: boolean; skipShopSync?: boolean; expectedGeneration?: number },
     mutator: (draft: LifeState) => T,
   ): Promise<T & { errorCode?: string; text?: string }> {
+    type TxResult = T & { errorCode?: string; text?: string };
     return this.runStateWrite(async () => {
-      const generation = this.stateGeneration;
-      const backup = structuredClone(this.state);
-      const dirtyBefore = this.stateSaveDirty;
-      const prevSuppress = this.stateTxSuppress;
-      this.stateTxSuppress = prevSuppress + 1;
-      const rollback = (): void => {
-        if (!opts.settle) return;
-        this.state = backup;
-        this.stateSaveDirty = dirtyBefore;
-      };
-      try {
-        if (opts.settle) {
-          await this.settleBeforeToolCore(now, opts.skipShopSync ? { skipShopSync: true } : undefined);
-          if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
-        }
-        const draft = structuredClone(this.state);
-        let res: T;
-        try {
-          res = mutator(draft);
-        } catch (e) {
-          rollback();
-          this.log?.warn(`模拟鱼生：展柜草稿事务执行失败 ${(e as Error).message}`);
-          return { ok: false, errorCode: 'MUTATION_FAILED', reason: '这次整理没成功，存档未改动。', text: '这次整理没成功，存档未改动。' } as T & { errorCode?: string; text?: string };
-        }
-        if (!res.ok) {
-          rollback();
-          return res;
-        }
-        try {
-          this.store.save(draft);
-        } catch (e) {
-          rollback();
-          if (!opts.settle) this.stateSaveDirty = true;
-          this.log?.warn(`模拟鱼生：展柜草稿事务落盘失败 ${(e as Error).message}；原存档零变更`);
-          const msg = '存档写入失败，这次整理没有生效，请稍后重试。';
-          return { ...res, ok: false, errorCode: 'SAVE_FAILED', reason: msg, text: msg } as T & { errorCode?: string; text?: string };
-        }
-        this.state = draft;
-        this.stateSaveDirty = false;
-        this.stateTxSuppress = prevSuppress;
+      const stale = (): TxResult =>
+        ({ ok: false, errorCode: 'STATE_CLEARED', text: '生活档案刚刚被清理，本次操作已取消。' }) as TxResult;
+      const isStale = (): boolean => opts.expectedGeneration !== undefined && opts.expectedGeneration !== this.stateGeneration;
+      /* 排队与结算各跨一次 await：两处之后档案都可能已被 clear() 换代，旧请求不得执行、不得提交进新档案。 */
+      if (isStale()) return stale();
+      const liveAtStart = JSON.stringify(this.liveState);
+      const out = await this.stateTx.run(
+        { working: structuredClone(this.liveState), dirty: this.liveStateSaveDirty, open: true },
+        async (): Promise<{ res: TxResult; draft?: LifeState }> => {
+          const tx = this.stateTx.getStore()!;
+          try {
+            if (opts.settle) await this.settleBeforeToolCore(now, opts.skipShopSync ? { skipShopSync: true } : undefined);
+            if (isStale()) return { res: stale() };
+            /* 此后在同步段里完成草稿，工作副本不会被本链其它步骤交错。 */
+            const draft = structuredClone(this.state);
+            let res: T;
+            try {
+              res = mutator(draft);
+            } catch (e) {
+              this.log?.warn(`模拟鱼生：展柜草稿事务执行失败 ${(e as Error).message}`);
+              return { res: { ok: false, errorCode: 'MUTATION_FAILED', reason: '这次整理没成功，存档未改动。', text: '这次整理没成功，存档未改动。' } as TxResult };
+            }
+            if (!res.ok) return { res };
+            if (JSON.stringify(this.liveState) !== liveAtStart) {
+              const msg = '整理期间生活档案刚被别的操作更新，这次没有生效，请重试。';
+              return { res: { ok: false, errorCode: 'CONCURRENT_WRITE', reason: msg, text: msg } as TxResult };
+            }
+            try {
+              this.store.save(draft);
+            } catch (e) {
+              this.log?.warn(`模拟鱼生：展柜草稿事务落盘失败 ${(e as Error).message}；原存档零变更`);
+              const msg = '存档写入失败，这次整理没有生效，请稍后重试。';
+              return { res: { ...res, ok: false, errorCode: 'SAVE_FAILED', reason: msg, text: msg } as TxResult };
+            }
+            return { res, draft };
+          } finally {
+            /* 事务链上派生的迟到回调回落到真实档案，不再写已废弃的工作副本。 */
+            tx.open = false;
+          }
+        },
+      );
+      if (out.draft) {
+        this.liveState = out.draft;
+        this.liveStateSaveDirty = false;
         this.broadcastLife(now);
-        return res;
-      } catch (e) {
-        rollback();
-        throw e;
-      } finally {
-        this.stateTxSuppress = prevSuppress;
+      } else if (out.res.errorCode === 'SAVE_FAILED' && !opts.settle) {
+        this.liveStateSaveDirty = true;
       }
+      return out.res;
     });
   }
 
@@ -19629,7 +19657,7 @@ export class LifeWorld implements World {
           });
         }
         const generation = this.stateGeneration;
-        const res = await this.runStateMutation(now, { settle: true }, (draft) => {
+        const res = await this.runStateMutation(now, { settle: true, expectedGeneration: generation }, (draft) => {
           if (!this.cfg.dlcCompanionEnabled) {
             return { ok: false, errorCode: 'DLC_DISABLED', text: '二期扩展未开启，无法拆箱归途带回队列。', queue: [] as unknown[] };
           }
@@ -20706,7 +20734,7 @@ export class LifeWorld implements World {
           const cleared = () => ({ text: '生活档案刚刚被清理，本次操作已取消。' });
           const replaceId = String(args?.replace_id ?? '').trim();
           const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
-          const res = await this.runStateMutation(now, { settle: true }, (draft) => {
+          const res = await this.runStateMutation(now, { settle: true, expectedGeneration: generation }, (draft) => {
             const itemQuery = String(args?.item_id ?? '').trim();
             if (!itemQuery) return { ok: false, text: '请指定要自用、赏玩、入柜或撤下的成品/展位名称或 id（item_id）。' };
             const j = readJourney(this.opts.dataDir, now);
@@ -20730,7 +20758,8 @@ export class LifeWorld implements World {
             return r;
           });
           if (generation !== this.stateGeneration) return cleared();
-          return res.ok ? { ok: true, text: res.message ?? res.text ?? '已完成。' } : { ok: false, text: res.reason ?? res.text ?? '这次整理没成功。', errorCode: res.errorCode };
+          if (res.ok) return { ok: true, text: res.message ?? res.text ?? '已完成。' };
+          return { ok: false, text: ('reason' in res ? res.reason : undefined) ?? res.text ?? '这次整理没成功。', errorCode: res.errorCode };
         }
         return this.runStateWrite(async () => {
           await this.settleBeforeTool(now);

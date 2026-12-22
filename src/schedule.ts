@@ -694,8 +694,9 @@ function scheduleWeek(state: LifeState, now: Date, zone: string | undefined, jou
   const sched = state.schedule ?? emptySchedule();
   const today = dateKeyForInstantInZone(now, zone);
   const last = shiftDateKey(today, 7);
+  /* 出游匹配只认当天（与面板日历同口径）：今天在途/停留不替未来几天的出游日程销账。 */
   return sched.events
-    .filter((e) => e.kind !== 'day_override' && e.dateKey >= today && e.dateKey <= last && e.doneAtMs == null && !isTravelEventMatched(e, journey))
+    .filter((e) => e.kind !== 'day_override' && e.dateKey >= today && e.dateKey <= last && e.doneAtMs == null && !(e.dateKey === today && isTravelEventMatched(e, journey)))
     .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
     .map((e) => `${e.dateKey}${e.remindTime ? ` ${e.remindTime}` : ''} ${e.title}（编号 ${e.id}）`);
 }
