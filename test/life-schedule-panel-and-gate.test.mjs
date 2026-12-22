@@ -453,6 +453,7 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
   w.host = makeHost();
   await w.start(makeHost());
   await w.panelInvoke('schedule', 'saveRoutine', [{ title: '写稿', category: 'work', slot: 'morning', weekdays: [0, 1, 2, 3, 4, 5, 6] }]);
+  await w.panelInvoke('schedule', 'saveRoutine', [{ title: '自定义打卡', category: 'custom', slot: 'any', weekdays: [0, 1, 2, 3, 4, 5, 6] }]);
   await w.panelInvoke('schedule', 'saveEvent', [{ title: '去东京', dateKey: new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10), kind: 'travel', cityName: '东京' }]);
   await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 2000 }]);
   assert.deepEqual(w.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
@@ -462,7 +463,7 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const panelMod = await import(`../web/panel-3.9.0.js?s43=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.9.1.js?s43=${Date.now()}`);
     const panels = panelMod.default.panels;
     assert.deepEqual(Object.keys(panels).sort(), ['career', 'diary', 'extensions', 'growth', 'home', 'library', 'mail', 'market', 'now', 'relation', 'schedule', 'wants']);
     const mounts = {};
@@ -480,6 +481,12 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
     assert.doesNotMatch(text, /\d{4}-\d{2}-\d{2}/, '日期用中文月日，不露 ISO 键');
     const triggers = findAll(root, (n) => n.attrs['data-help-trigger'] === '1');
     assert.equal(triggers.length, 5, '5 个主要区块标题旁各挂 1 个「？」');
+    const checkboxes = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'checkbox');
+    assert.ok(checkboxes.length >= 9, '应渲染星期勾选、自动暂挂与自定义日常打勾框');
+    for (const cb of checkboxes) {
+      assert.equal(cb.className, 'lf-sch-check', '复选框不得误套 lf-input');
+      assert.equal(String(cb.className).includes('lf-input'), false);
+    }
     for (const tr of triggers) {
       assert.equal(tr.textContent, '?');
       assert.ok(panelMod.default.HELP_TOPICS?.[tr.attrs['data-help-key']] || true);
@@ -506,10 +513,11 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
 
 test('四档视口（1280 / 900 / 640 / 380）：日程样式均为自适应网格、子项可收缩、输入控件不超宽', async () => {
   const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../web/panel-3.9.0.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../web/panel-3.9.1.js', import.meta.url), 'utf8');
   const css = src.slice(src.indexOf('const SCHEDULE_STYLE_ID'), src.indexOf('const schedSelect'));
   assert.match(css, /grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(300px,\s*100%\),\s*1fr\)\)/, '卡片列随视口自适应且永不低于容器');
   assert.match(css, /\.lf-sch-grid > \* \{ min-width: 0; \}/, '网格子项可收缩，杜绝横向溢出');
+  assert.match(css, /\.lf-sch-check \{[^}]*flex:\s*0 0 auto;/, '复选框不得随 flex 拉伸成文本条');
   assert.match(css, /grid-template-columns:\s*repeat\(7,\s*minmax\(0,\s*1fr\)\)/, '日历 7 列按 0 下限收缩');
   assert.match(css, /@media\s*\(max-width:\s*420px\)/, '窄屏有专门适配');
   assert.match(src, /\.lf-select\s*\{[^}]*max-width:\s*100%/);
@@ -963,7 +971,7 @@ test('3.8.1：日程页首屏顶栏金额/主城正确；未做任何写操作�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const panelMod = await import(`../web/panel-3.9.0.js?s381=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.9.1.js?s381=${Date.now()}`);
     const root = doc.createElement('div');
     const stop = await panelMod.default.panels.schedule.mount({
       root, language: 'zh', invoke: (m, a) => w.panelInvoke('schedule', m, a ?? []), timeout: () => 0,

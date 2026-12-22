@@ -54,7 +54,7 @@ export { planRecipeIngredientConsumption, applyPlannedPantryConsumption };
 export type { ConsumedPantryDetail };
 import { ANIMALS } from './ranch.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
-import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, jobAllowedAt, jobCycleSpecOf, normalizeCityName, type JobDef, type JobTier } from './jobs.ts';
+import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, certSatisfies, checkCertRequirement, jobAllowedAt, jobCycleSpecOf, normalizeCityName, type JobDef, type JobTier } from './jobs.ts';
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
   jobMaintainKey, equipMaintainName,
@@ -3169,6 +3169,7 @@ export function buildCareerOverview(
     homeDecor?: HomeDecorState;
     activeItemBuffs?: ActiveItemBuff[];
     certVerifiedAt?: Record<string, string>;
+    certExpiredPendingRenew?: Record<string, { expiredAt: string; fee: number }>;
     skills?: Partial<Record<SkillDomain, number>>;
     trained?: Partial<Record<SkillDomain, number>>;
     gear?: string[];
@@ -3227,7 +3228,10 @@ export function buildCareerOverview(
       need: c.need,
       minutes: c.minutes,
       chancePct: Math.round(calcCertChance(prepScore, c.need, certMoodDelta) * 100),
-      unlockJobs: activeJobs.filter((j) => j.cert === c.name).map((j) => j.name),
+      unlockJobs: [
+        ...activeJobs.filter((j) => j.cert === c.name),
+        ...activeJobs.filter((j) => j.cert && j.cert !== c.name && certSatisfies(c.name, j.cert)),
+      ].map((j) => j.name),
       ...(owned && verifiedIso ? { verifiedAt: verifiedIso } : {}),
       ...(owned && daysLeft !== undefined ? { daysLeft, warnNeedKnow: prepScore < c.need } : {}),
     };
@@ -3290,9 +3294,16 @@ export function buildCareerOverview(
         missing.push('仅限常驻家本地');
       }
     }
-    if (j.cert && !ownedCerts.has(j.cert)) {
-      const c = certOf(j.cert);
-      missing.push(`缺${j.cert}${c ? `(¥${c.price})` : ''}`);
+    if (j.cert) {
+      const certCheck = checkCertRequirement(ownedCerts, j.cert, state.certExpiredPendingRenew);
+      if (!certCheck.ok) {
+        if (certCheck.missing) {
+          const c = certOf(j.cert);
+          missing.push(`缺${j.cert}${c ? `(¥${c.price})` : ''}`);
+        } else {
+          missing.push(`${certCheck.expiredCert}待续期(¥${certCheck.fee})`);
+        }
+      }
     }
     if (j.equip && !ownedGear.has(j.equip)) {
       const eq = findEquip(j.equip);

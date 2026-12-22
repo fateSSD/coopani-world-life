@@ -36,7 +36,7 @@ import { dirname, join } from 'node:path';
 import { normWhale } from './whale.ts';
 import type { AdTargetKind, AdTier, ConsignmentStall } from './street-ads.ts';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
-import { type JobDef, findJob, mergeJobList, defaultJob, certOf, certPrepScore, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
+import { type JobDef, findJob, mergeJobList, defaultJob, certOf, certPrepScore, checkCertRequirement, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
@@ -7792,7 +7792,8 @@ export function applyWork(
   if (def) {
     const gate = jobGate(state, def, phase, currentCity);
     if (gate) {
-      if (def.cert && !state.job.certs.includes(def.cert)) {
+      const certCheck = def.cert ? checkCertRequirement(state.job.certs, def.cert, state.certExpiredPendingRenew) : null;
+      if (def.cert && certCheck && !certCheck.ok && certCheck.missing) {
         const cObj = certOf(def.cert);
         const cPrice = cObj?.price ?? 0;
         const blocked: PendingBlock = (state.money.ownCash ?? 0) < cPrice
@@ -8118,13 +8119,16 @@ export function jobGate(
   if (state.conditions.some((c) => c.id === 'injury') && (def.tier === 'odd' || def.tier === 'skilled')) {
     return `身上还挂着扭伤，像「${def.name}」这种体力活暂时接不了，先歇一两天或干点轻省的。`;
   }
-  if (def.cert && !state.job.certs.includes(def.cert)) {
-    const c = certOf(def.cert);
-    return `「${def.name}」要${def.cert}，你手上没有。`
-      + (c ? `考一张 ${c.price} 元，用 \`life_growth(kind="cert")\`。` : '');
-  }
-  if (def.cert && state.certExpiredPendingRenew?.[def.cert]) {
-    return `你的「${def.cert}」在途期间已到期、目前处于待续期状态，先用 \`life_growth(kind="cert", action="renew")\` 线上续期才能接「${def.name}」。`;
+  if (def.cert) {
+    const certCheck = checkCertRequirement(state.job.certs, def.cert, state.certExpiredPendingRenew);
+    if (!certCheck.ok) {
+      if (certCheck.missing) {
+        const c = certOf(def.cert);
+        return `「${def.name}」要${def.cert}，你手上没有。`
+          + (c ? `考一张 ${c.price} 元，用 \`life_growth(kind="cert")\`。` : '');
+      }
+      return `你的「${certCheck.expiredCert}」在途期间已到期、目前处于待续期状态，先用 \`life_growth(kind="cert", action="renew")\` 线上续期才能接「${def.name}」。`;
+    }
   }
   if (def.equip && !state.gear.includes(def.equip)) {
     const eq = findEquip(def.equip);

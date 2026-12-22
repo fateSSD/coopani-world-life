@@ -305,8 +305,8 @@ test('43b 自有资金与门槛保留到分：快照/公开投影/面板文案�
     const card = w.scheduleTodayCard(T);
     assert.match(card.travelGateLabel, /1999\.75/);
     assert.match(card.travelGateLabel, /还差 0\.75/);
-    // 当前面板（web/panel-3.9.0.js）带出门资金门槛「还差」提示；3.7.0 / 3.8.0 旧面板已是冻结的历史文件，不再镜像
-    const panel = readFileSync(new URL('../web/panel-3.9.0.js', import.meta.url), 'utf8');
+    // 当前面板（web/panel-3.9.1.js）带出门资金门槛「还差」提示；3.7.0 / 3.8.0 旧面板已是冻结的历史文件，不再镜像
+    const panel = readFileSync(new URL('../web/panel-3.9.1.js', import.meta.url), 'utf8');
     assert.match(panel, /还差 \$\{d\.shortfall\} 元/);
   } finally {
     await w.stop?.();

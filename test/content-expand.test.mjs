@@ -154,7 +154,7 @@ test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作
 });
 
 test('101 项职业城市限定 + 四维工作成本 + 30 天证书轻续期费', () => {
-  assert.equal(JOBS.length, 107, 'JOBS 应扩充至 107 项（含 32 项艺术岗位与 6 项航空飞行岗位）');
+  assert.equal(JOBS.length, 114, 'JOBS 应扩充至 114 项（含 32 项艺术岗位、6 项航空飞行岗位与 7 项持证即接岗位）');
 
   const lzJob = findJob('lz_noodle_puller');
   const bjJob = findJob('bj_hutong_walk');
@@ -386,7 +386,7 @@ test('双城街市/特产总表（577 项：526 原有 + 49 北欧 returnBundleV
     // 验证 career 面板返回 workbench(56) 与 market 面板返回 3/3/3 & 14 特产 & 35 种子 & 20 动物
     const careerSnap = await world.panelInvoke('career', 'snapshot', []);
     assert.equal(careerSnap.career.workbench.length, 56);
-    assert.equal(careerSnap.career.jobs.length, 107);
+    assert.equal(careerSnap.career.jobs.length, 114);
     const marketSnap = await world.panelInvoke('market', 'snapshot', []);
     assert.equal(marketSnap.seeds.length, 35);
     assert.equal(marketSnap.animals.length, 20);
