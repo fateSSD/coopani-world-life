@@ -90,7 +90,8 @@ export function parseChangelog(markdown: string): ChangelogSection[] {
   const out: ChangelogSection[] = [];
   let cur: ChangelogSection | null = null;
   let skip = false;
-  for (const line of markdown.split('\n')) {
+  /* 按 CRLF 或 LF 都能切行：仓库里的 CHANGELOG.md 在 Windows 上是 \r\n，行尾的 \r 会让标题正则匹配不上。 */
+  for (const line of markdown.split(/\r?\n/)) {
     const m = HEADING_RE.exec(line);
     if (m) {
       cur = { version: m[1]!, headingNote: m[2]!.trim(), items: [] };

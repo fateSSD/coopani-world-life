@@ -51,10 +51,17 @@ test('更新日志：两种标题写法都认，跳过 Unreleased 与「兼容�
   assert.deepEqual(sections[0].items, ['第 5 版的重点：这是第 5 版新增的内容说明，写给听的人看', '第 5 版修复了一个小问题']);
   assert.equal(sections.some((s) => s.items.some((i) => /ENV_PROMPT|还没发布/.test(i))), false, '工程尾注与未发布条目不得进入播报');
 
-  const mixed = parseChangelog('## [3.8.0] - 2026-12-22\n- 带方括号\n\n## 2.1.20 — 2026-12-06（摘要）\n- 不带方括号\n');
+  const mixedSource = '## [3.8.0] - 2026-12-22\n- 带方括号\n\n## 2.1.20 — 2026-12-06（摘要）\n- 不带方括号\n';
+  const mixed = parseChangelog(mixedSource);
   assert.equal(mixed.length, 2, '同一份文件里的两种标题都要认');
   assert.equal(mixed[1].items[0], '不带方括号');
   assert.equal(mixed[1].headingNote, '（摘要）');
+
+  /* 仓库里的 CHANGELOG.md 在 Windows 上是 \r\n：带括号摘要的旧式标题最容易被行尾的 \r 弄丢。 */
+  const crlf = parseChangelog(mixedSource.replace(/\n/g, '\r\n'));
+  assert.deepEqual(crlf.map((s) => s.version), mixed.map((s) => s.version), 'CRLF 文件里的两种标题都要认');
+  assert.equal(crlf[1].headingNote, '（摘要）');
+  assert.equal(crlf[0].items[0], '带方括号');
 });
 
 test('更新日志：只读前 64 KiB，截断处不出现半个汉字的乱码', (t) => {
@@ -285,6 +292,9 @@ test('接入：热关闭开关时 render 返回 null 不落盘，重新打开后
   world.cfg.updateNoticeEnabled = false;
   assert.equal(updates(host)[0].spec.render(), null);
   assert.equal(existsSync(stateFile(dir)), false);
+  await world.tick();
+  await world.tick();
+  assert.equal(updates(host).length, 1, '开关关着期间不再把旧草稿反复挂上去空转');
   world.cfg.updateNoticeEnabled = true;
   await world.tick();
   assert.equal(updates(host).length, 2);
@@ -335,5 +345,32 @@ test('接入：本机刚更新与线上有新版同时待说时，先说更新�
   assert.equal(readState(dir).lastAnnouncedVersion, VERSION);
   await world.tick();
   assert.equal(updates(host).length, 2, '两条都说过之后不再挂');
+  await world.stop();
+});
+
+test('接入：新版预告挂着的时候又查到更新的版本，投递时说最新那份而不是旧稿', async (t) => {
+  const dir = tmpDir(t);
+  /* 先跑一遍全新首装留下「已说过当前版」的基线：这次启动就只剩新版预告这一层。 */
+  await (await startWorld(t, dir)).world.stop();
+  let latest = '9.9.9';
+  const { world, host } = await startWorld(t, dir, {}, async (input) => {
+    if (new URL(String(input)).pathname === '/v1/releases') {
+      return Response.json({ ok: true, data: { packages: { [PKG]: { latest, highlights: [`第 ${latest} 版的亮点`] } } } });
+    }
+    return Response.json({ latest: VERSION });
+  });
+  await world.versionCheck.refresh(true);
+  await world.tick();
+  assert.equal(updates(host).length, 1, '当前版已在首装时记过，这里只挂新版预告');
+  assert.equal(updates(host)[0].spec.senderKey, 'update:available:v9.9.9');
+
+  latest = '9.9.10';
+  await world.versionCheck.refresh(true);
+  await world.tick();
+  assert.equal(updates(host).length, 1, '已有在途的那条，不重复挂');
+  const text = updates(host)[0].spec.render().text;
+  assert.match(text, /发现了新版本 v9\.9\.10/);
+  assert.equal(text.includes('9.9.9'), false, '旧稿不能再说出口');
+  assert.equal(readState(dir).notifiedLatest, '9.9.10');
   await world.stop();
 });

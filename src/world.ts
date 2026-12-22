@@ -3905,14 +3905,17 @@ export class LifeWorld implements World {
    */
   private syncUpdateNotices(): void {
     /* 已 stop 的实例不再排草稿：它没有宿主可挂，更不该在这时往磁盘写基线。 */
-    if (this.updateInFlight || !this.host) return;
-    const enabled = this.cfg.updateNoticeEnabled !== false;
+    if (!this.host) return;
+    /* 开关关着就别再挂：挂上去也只会 render 成 null，白占一次搭车。 */
+    if (this.cfg.updateNoticeEnabled === false) return;
     this.updateDrafts.installed ??= this.updateNotice.planInstalledNotice({
-      enabled, hasExistingSave: this.recovered !== 'fresh', nowIso: this.now().toISOString(),
+      enabled: true, hasExistingSave: this.recovered !== 'fresh', nowIso: this.now().toISOString(),
     });
-    this.updateDrafts.available ??= this.updateDrafts.installed
+    /* 云端预告每拍重新出稿：查到的版本号会变、24 小时缓冲会到期，不能抱着一版旧稿说到底。 */
+    this.updateDrafts.available = this.updateDrafts.installed
       ? null
-      : this.updateNotice.planAvailableNotice({ enabled, v: this.versionCheck.state() });
+      : this.updateNotice.planAvailableNotice({ enabled: true, v: this.versionCheck.state() });
+    if (this.updateInFlight) return;
     const draft = this.updateDrafts.installed ?? this.updateDrafts.available;
     const host = this.host;
     // shortcut: 别的扩展刚说过更新时先不重挂，等冷却期满由下一拍 tick 补上；无 pushDeferred 的旧宿主不回落 pushEvent，免得睡眠/无 Key 时白烧一次推送
@@ -3924,11 +3927,13 @@ export class LifeWorld implements World {
         senderKey: draft.senderKey,
         tags: ['snapshot'],
         render: () => {
-          const text = this.updateNotice.tryCommitRender(draft, {
+          /* 在途期间草稿可能已重新出过稿（比如查到了更新的版本号）：说最新那份，不说过时的。 */
+          const latest = this.updateDrafts[draft.kind] ?? draft;
+          const text = this.updateNotice.tryCommitRender(latest, {
             isAllowed: () => this.cfg.updateNoticeEnabled !== false && !isAsleep(this.state, this.now()) && !this.stateCleared,
             nowMs: Date.now(),
           });
-          if (text) this.updateDrafts[draft.kind] = null;
+          if (text) this.updateDrafts[latest.kind] = null;
           /* 说没说成都释放在途标记，否则被拦下的那条会一直占着位、永远不再重挂。 */
           this.updateInFlight = false;
           return text ? { text } : null;
@@ -4030,9 +4035,9 @@ export class LifeWorld implements World {
     this.broadcastLife(new Date());
     /* 查最新版：不 await，面板不该等网络。查到了由 then 和每拍 tick 负责挂播报。 */
     void this.versionCheck.startupRefresh().then(() => this.syncUpdateNotices());
-    /* 三小时再问一次：不重启也能知道有新版。 */
+    /* 三小时再问一次：不重启也能知道有新版。比 3 小时 TTL 多等一分钟，免得卡在临界点上白等下一轮。 */
     if (this.versionTimer) clearInterval(this.versionTimer);
-    this.versionTimer = setInterval(() => void this.versionCheck.refresh(), 3 * 3_600_000);
+    this.versionTimer = setInterval(() => void this.versionCheck.refresh(), 3 * 3_600_000 + 60_000);
     this.versionTimer.unref?.();
     this.syncUpdateNotices();
     if (this.hasRemoteServer()) {
