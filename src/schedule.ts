@@ -439,11 +439,20 @@ export function dueScheduleReminders(state: LifeState, day: ScheduleDay, journey
   const out: string[] = [];
   for (const r of day.routines) {
     if (!r.remindTime || r.status !== 'pending' || day.hhmm < r.remindTime) continue;
-    if (remember(state, `r:${r.id}:${day.dateKey}`)) out.push(`到点啦：${r.title}${r.slotLabel !== '随时' ? `（${r.slotLabel}）` : ''}，记得做一下～`);
+    if (remember(state, `r:${r.id}:${day.dateKey}`)) {
+      const isCustom = state.schedule?.routines.find((x) => x.id === r.id)?.category === 'custom';
+      if (isCustom) {
+        out.push(`【日程提醒 ${r.remindTime}】到点啦：「${r.title}」（${r.slotLabel !== '随时' ? `${r.slotLabel}·` : ''}自定义日常，编号 ${r.id}）。这是为你设好的到点提醒，现在方便的话就先回应或动手安排（要写今天具体安排可用 life_intent(topic="schedule", action="add_event")，做完可用 action="done"、id="${r.id}" 勾掉；说话时不要念工具名和编号）。`);
+      } else {
+        out.push(`【日程提醒 ${r.remindTime}】到点啦：「${r.title}」（${r.categoryLabel}${r.slotLabel !== '随时' ? `·${r.slotLabel}` : ''}）。这是为你设好的到点提醒，现在方便的话可以去办或跟对方提一声（做完后会自动打勾，未完成也没有惩罚）。`);
+      }
+    }
   }
   for (const e of day.events) {
     if (!e.remindTime || e.done || isTravelEventMatched(e, journey) || day.hhmm < e.remindTime) continue;
-    if (remember(state, `e:${e.id}:${day.dateKey}`)) out.push(`到点啦：${e.title}（${e.kindLabel}）`);
+    if (remember(state, `e:${e.id}:${day.dateKey}`)) {
+      out.push(`【日程提醒 ${e.remindTime}】到点啦：「${e.title}」（${e.kindLabel}，编号 ${e.id}）。这是设好的到点日程提醒，现在方便的话可以按安排去做或跟对方提一声（办完可用 life_intent(topic="schedule", action="done", id="${e.id}") 标完成，来不及也能用 action="postpone" 顺延；说话时不要念工具名和编号）。`);
+    }
   }
   return out;
 }
@@ -628,9 +637,13 @@ export function applyScheduleIntent(
     const day = scheduleDay(state, now, journey, ctx);
     const week = scheduleWeek(state, now, ctx.zone, journey);
     const todayIds = day.events.filter((e) => !e.done).map((e) => `${e.title}（编号 ${e.id}）`).join('；');
+    const todayCustomIds = day.routines
+      .filter((r) => r.status === 'pending' && sched.routines.some((x) => x.id === r.id && x.category === 'custom'))
+      .map((r) => `${r.title}（自定义日常，编号 ${r.id}）`)
+      .join('；');
     return {
       ok: true,
-      text: `${scheduleMorningSummary(day)}\n未来 7 天：${week.join('；') || '暂无安排'}${todayIds ? `\n今日日程编号：${todayIds}` : ''}`,
+      text: `${scheduleMorningSummary(day)}\n未来 7 天：${week.join('；') || '暂无安排'}${todayIds ? `\n今日日程编号：${todayIds}` : ''}${todayCustomIds ? `\n今日可勾自定义日常：${todayCustomIds}` : ''}`,
     };
   };
   switch (action) {
@@ -674,10 +687,27 @@ export function applyScheduleIntent(
     }
     case 'done': {
       const cur = findEvent(args.id);
-      if (!cur) return fail(args.id === undefined ? '标完成需要这条日程的编号。' : '找不到这条日程。');
-      if (cur.doneAtMs != null) return fail('这条日程已经完成了。');
-      cur.doneAtMs = now.getTime();
-      return { ok: true, text: `「${cur.title}」完成啦。` };
+      if (cur) {
+        if (cur.doneAtMs != null) return fail('这条日程已经完成了。');
+        cur.doneAtMs = now.getTime();
+        return { ok: true, text: `「${cur.title}」完成啦。` };
+      }
+      if (args.id === undefined) return fail('标完成需要这条日程的编号。');
+      const r = typeof args.id === 'string' ? sched.routines.find((x) => x.id === args.id) : undefined;
+      if (!r) return fail('找不到这条日程。');
+      if (r.category !== 'custom') {
+        return fail(`「${r.title}」属于${CATEGORY_LABEL[r.category]}日常，得真正做完对应的事才会自动打勾，不能手动标完成。`);
+      }
+      const day = scheduleDay(state, now, ctx.journey ?? null, ctx);
+      const todayRoutine = day.routines.find((x) => x.id === r.id);
+      if (!todayRoutine) return fail(`「${r.title}」今天没有排班，不用勾选。`);
+      if (todayRoutine.status === 'done') return fail('这条日常今天已经勾过了。');
+      if (todayRoutine.status === 'suspended') {
+        return fail(`「${r.title}」今天已暂挂（${todayRoutine.suspendLabel}），不用硬完成。`);
+      }
+      const checks = sched.dailyChecks[day.dateKey] ?? (sched.dailyChecks[day.dateKey] = []);
+      if (!checks.includes(r.id)) checks.push(r.id);
+      return { ok: true, text: `「${r.title}」已勾上完成啦。` };
     }
     case 'drop': {
       const cur = findEvent(args.id);

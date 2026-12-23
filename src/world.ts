@@ -943,6 +943,9 @@ export class LifeWorld implements World {
   private stateGeneration = 0;
   /** 已入队但尚未收到宿主投递回执的白天提醒。 */
   private dayWorkPending: { id: string; date: string; generation: number } | null = null;
+  /** 单 43：尚未被宿主渲染消费的日程提醒缓冲（防同 senderKey 覆盖丢提醒）。 */
+  private pendingScheduleLines: string[] = [];
+  private pendingScheduleWake = false;
   /** 现代 resolve 仅表示接受；真实回执或旧宿主明确的假定 delivered 才能结清这些占位。 */
   private readonly deliveryAttempts = new Map<string, DeliveryAttempt>();
   /** 工具前结算单飞，防止同一病愈或越线被并发 flush 推两次。 */
@@ -4083,6 +4086,8 @@ export class LifeWorld implements World {
     this.versionTimer = null;
     /* 宿主句柄马上作废，挂在它那里的那条也跟着没了；草稿留着，下次 start 再挂。 */
     this.updateInFlight = false;
+    this.pendingScheduleLines = [];
+    this.pendingScheduleWake = false;
     this.unsubHubAuthFailure?.();
     this.unsubHubAuthFailure = null;
     this.hubNameSyncInFlight = null;
@@ -9923,22 +9928,28 @@ export class LifeWorld implements World {
     if (!this.state.schedule) this.state.schedule = emptySchedule();
     const day = scheduleDay(this.state, now, journey, this.scheduleGuard(journey));
     const awake = !isAsleep(this.state, now);
-    const lines: string[] = [];
-    if (woke && awake) lines.push(scheduleMorningSummary(day));
+    const passiveLines: string[] = [];
+    const activeLines: string[] = [];
+    if (woke && awake) passiveLines.push(scheduleMorningSummary(day));
     if (awake) {
-      lines.push(...dueScheduleReminders(this.state, day, journey));
+      activeLines.push(...dueScheduleReminders(this.state, day, journey));
       const pledge = this.journeyPledgeSummary();
       const dates = importantDates(this.state, pledge, compCycleFor(now.getTime()), resolveZone(this.state, journey));
-      lines.push(...dueImportantDateReminders(this.state, day.dateKey, dates));
+      passiveLines.push(...dueImportantDateReminders(this.state, day.dateKey, dates));
       const review = scheduleReview(day, awake, journey);
       if (review.due && this.state.schedule.reviewedDay !== day.dateKey) {
         this.state.schedule.reviewedDay = day.dateKey;
-        lines.push(...review.lines);
+        activeLines.push(...review.lines);
       }
     }
-    if (!lines.length) return;
+    const newLines = [...passiveLines, ...activeLines].filter(Boolean);
+    if (!newLines.length) return;
     if (this.state.schedule.remindedKeys.length || this.state.schedule.reviewedDay) this.stateSaveDirty = true;
-    const text = lines.join('\n');
+    for (const line of newLines) {
+      if (!this.pendingScheduleLines.includes(line)) this.pendingScheduleLines.push(line);
+    }
+    if (activeLines.length && this.cfg.notify !== 'off') this.pendingScheduleWake = true;
+    const trigger: TriggerMode = this.pendingScheduleWake ? 'debounce' : 'piggyback';
     const host = this.host;
     if (!host) return;
     if (typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0) {
@@ -9946,12 +9957,20 @@ export class LifeWorld implements World {
         type: 'life.schedule',
         senderKey: 'schedule:today',
         tags: ['snapshot'],
-        render: () => ({ text }),
-      }, { trigger: 'piggyback' });
+        render: () => {
+          const out = this.pendingScheduleLines.join('\n');
+          this.pendingScheduleLines = [];
+          this.pendingScheduleWake = false;
+          return out ? { text: out } : null;
+        },
+      }, { trigger });
     } else {
+      const text = this.pendingScheduleLines.join('\n');
+      this.pendingScheduleLines = [];
+      this.pendingScheduleWake = false;
       void host.pushEvent({
         type: 'life.schedule', source: this.id, senderKey: 'schedule:today', ts: now.toISOString(), text, tags: ['snapshot'],
-      }, { trigger: 'piggyback' }).catch((e: unknown) => {
+      }, { trigger }).catch((e: unknown) => {
         this.log?.warn(`模拟鱼生：日程提醒推不出去 ${(e as Error).message}`);
       });
     }
@@ -10260,7 +10279,7 @@ export class LifeWorld implements World {
         if (topic === 'ask') return this.toolAsk().handler(args);
         if (topic === 'pledge') return this.toolPledge().handler(args);
         if (topic === 'rhythm') return this.toolRhythmPrefer().handler(args);
-        return { text: `请指明意向板块 topic：habit / watch / want / ask / pledge / rhythm / decline。` };
+        return { text: `请指明意向板块 topic：habit / watch / want / ask / pledge / rhythm / decline / schedule。` };
       },
     };
   }
@@ -21426,6 +21445,8 @@ export class LifeWorld implements World {
               this.state = freshState(now);
               this.stateCleared = true;
               this.dayWorkPending = null;
+              this.pendingScheduleLines = [];
+              this.pendingScheduleWake = false;
               this.stateSaveDirty = false;
               this.lastTownFetchMs = 0;
               this.externalWeather = null;

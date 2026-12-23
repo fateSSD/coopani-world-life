@@ -992,3 +992,98 @@ test('3.8.1：日程页首屏顶栏金额/主城正确；未做任何写操作�
     globalThis.window = prevWin;
   }
 });
+
+/* ---------------- 9 · 日程提醒唤醒、防覆盖与自定义日常勾选回归 ---------------- */
+
+test('日程提醒触发分级：到点提醒与睡前复盘走 debounce，静音/晨间摘要/次日预告走 piggyback；未渲染前合并防覆盖', async () => {
+  const describe = JSON.parse(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'));
+  const schedEvt = describe.events.find((e) => e.type === 'life.schedule');
+  assert.ok(schedEvt, 'describe.json 必须登记 life.schedule 事件');
+  assert.equal(schedEvt.trigger, 'debounce');
+
+  const dir = tmp('life-s43-wake-');
+  let cur = new Date('2026-12-23T00:00:00Z'); // 上海 08:00 (周三)
+  const w = makeWorld(dir, { notify: 'once' }, () => cur);
+  await w.start(makeHost());
+  const calls = [];
+  w.host = {
+    ...makeHost(),
+    pushDeferred: (evt, opts) => {
+      calls.push({ evt, opts });
+      return { id: `d${calls.length}` };
+    },
+  };
+
+  // 1) 到点自定义日常提醒：必须 debounce 唤醒，文案含【日程提醒 HH:mm】与编号
+  const r1 = routine({ id: 'r_plan', title: '定自己一天的日程~', category: 'custom', weekdays: [3], remindTime: '07:30' });
+  const r2 = routine({ id: 'r_stretch', title: '拉伸十分钟', category: 'custom', weekdays: [3], remindTime: '08:10' });
+  w.state.schedule.routines.push(r1, r2);
+  w.tickSchedule(cur, false, { installed: false });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opts.trigger, 'debounce', '到点提醒在非静音下应主动 debounce 唤醒');
+  assert.equal(calls[0].evt.senderKey, 'schedule:today');
+
+  // 2) 未渲染前又到点第二条提醒 + 晨间被动摘要：两条合并输出，不丢失第一条，且不被 piggyback 降级
+  cur = new Date('2026-12-23T00:15:00Z'); // 上海 08:15
+  w.tickSchedule(cur, true, { installed: false });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].opts.trigger, 'debounce', '已有待唤醒主动项时不得被被动摘要降级');
+  const merged = calls[1].evt.render().text;
+  assert.match(merged, /【日程提醒 07:30】.*定自己一天的日程~.*编号 r_plan/);
+  assert.match(merged, /【日程提醒 08:10】.*拉伸十分钟.*编号 r_stretch/);
+  assert.match(merged, /今日日程：/);
+
+  // 3) 静音模式（notify: 'off'）到点提醒仅 piggyback，不主动打扰
+  const dirOff = tmp('life-s43-wake-off-');
+  const wOff = makeWorld(dirOff, { notify: 'off' }, () => cur);
+  await wOff.start(makeHost());
+  const offCalls = [];
+  wOff.host = { ...makeHost(), pushDeferred: (evt, opts) => { offCalls.push({ evt, opts }); return { id: 'o1' }; } };
+  wOff.state.schedule.routines.push(r1);
+  wOff.tickSchedule(cur, false, { installed: false });
+  assert.equal(offCalls.length, 1);
+  assert.equal(offCalls[0].opts.trigger, 'piggyback', 'notify=off 时应保持 piggyback');
+
+  // 4) 仅晨间醒后摘要（无到点提醒/复盘）：保持 piggyback
+  const dirWake = tmp('life-s43-wake-passive-');
+  const wWake = makeWorld(dirWake, { notify: 'once' }, () => cur);
+  await wWake.start(makeHost());
+  const wakeCalls = [];
+  wWake.host = { ...makeHost(), pushDeferred: (evt, opts) => { wakeCalls.push({ evt, opts }); return { id: 'w1' }; } };
+  wWake.tickSchedule(cur, true, { installed: false });
+  assert.equal(wakeCalls.length, 1);
+  assert.equal(wakeCalls[0].opts.trigger, 'piggyback', '纯晨间摘要应保持 piggyback');
+
+  // 5) 21:00 睡前复盘（非静音）：走 debounce
+  const night = new Date('2026-12-23T13:10:00Z'); // 上海 21:10
+  wWake.tickSchedule(night, false, { installed: false });
+  assert.equal(wakeCalls.length, 2);
+  assert.equal(wakeCalls[1].opts.trigger, 'debounce', '21:00 睡前复盘在非静音下应走 debounce');
+});
+
+test('life_intent schedule：list 展示待办自定义日常编号，done 可勾选 custom 日常并拒绝非 custom 日常', async () => {
+  const dir = tmp('life-s43-custom-done-');
+  const now = new Date('2026-12-23T00:00:00Z'); // 上海 08:00 (周三)
+  const w = makeWorld(dir, {}, () => now);
+  await w.start(makeHost());
+  const rCustom = routine({ id: 'r_c1', title: '定自己一天的日程~', category: 'custom', weekdays: [3], remindTime: '07:30' });
+  const rWork = routine({ id: 'r_w1', title: '去打工', category: 'work', weekdays: [3], remindTime: '09:00' });
+  w.state.schedule.routines.push(rCustom, rWork);
+
+  const intent = w.tools().find((t) => t.name === 'life_intent').handler;
+  const listed = await intent({ topic: 'schedule', action: 'list' });
+  assert.match(listed.text, /今日可勾自定义日常：定自己一天的日程~（自定义日常，编号 r_c1）/);
+  assert.doesNotMatch(listed.text, /r_w1/);
+
+  const workDeny = await intent({ topic: 'schedule', action: 'done', id: 'r_w1' });
+  assert.equal(workDeny.isError, true);
+  assert.match(workDeny.text, /不能手动标完成/);
+
+  const ok = await intent({ topic: 'schedule', action: 'done', id: 'r_c1' });
+  assert.ok(!ok.isError, ok.text);
+  assert.deepEqual(w.state.schedule.dailyChecks['2026-12-23'], ['r_c1']);
+
+  const dup = await intent({ topic: 'schedule', action: 'done', id: 'r_c1' });
+  assert.equal(dup.isError, true);
+  assert.match(dup.text, /已经勾过了/);
+});

@@ -2076,6 +2076,17 @@
       "tags": [
         "snapshot"
       ]
+    },
+    {
+      "type": "life.schedule",
+      "description": {
+        "zh": "日程提醒、晨间醒后摘要、重要日期预告与 21:00 睡前复盘（到点提醒与睡前复盘在非静音下以 debounce 主动唤醒，晨间摘要与次日预告随对话 piggyback 送达）。",
+        "en": "Schedule reminders, post-wake morning summary, important-date heads-up, and 21:00 bedtime review (timed reminders and bedtime review wake via debounce unless muted; morning summary and next-day heads-up piggyback)."
+      },
+      "trigger": "debounce",
+      "tags": [
+        "snapshot"
+      ]
     }
   ],
   "prompts": [
