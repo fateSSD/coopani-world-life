@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const panelSrc = readFileSync(new URL('../web/panel-3.9.1.js', import.meta.url), 'utf8');
+const panelSrc = readFileSync(new URL('../web/panel-3.9.3.js', import.meta.url), 'utf8');
 
 function hexToRgb(hex) {
   const h = String(hex).replace('#', '').trim();
@@ -150,7 +150,7 @@ test('① 面板实测：点击街口招贴横幅就地展开/收起，aria-expa
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const mod = await import(`../web/panel-3.9.1.js?vfix93=${Date.now()}`);
+    const mod = await import(`../web/panel-3.9.3.js?vfix93=${Date.now()}`);
     const root = makeNode('div');
     await mod.default.panels.now.mount({
       root, language: 'zh', timeout: () => 0,

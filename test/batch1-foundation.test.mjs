@@ -342,7 +342,7 @@ test('4. 主菜 Buff 强于饮品 + 常态回复坏心情 + 宴席大餐/feast �
   assert.ok(feastRecipe && feastRecipe.clearsBadMood && feastRecipe.mainMealSlot);
   assert.match(feastRecipe.effectSummary, /独立主菜槽/);
   assert.match(feastRecipe.effectSummary, /大餐抚平坏心情/);
-  const panelSrc = readFileSync(new URL('../web/panel-3.9.1.js', import.meta.url), 'utf8');
+  const panelSrc = readFileSync(new URL('../web/panel-3.9.3.js', import.meta.url), 'utf8');
   assert.match(panelSrc, /独立主菜槽·可叠饮品/);
   assert.match(panelSrc, /大餐抚平坏心情/);
 });

@@ -1360,7 +1360,7 @@ console.log('\n[49] 形象衣柜与提示词（3 胶囊）、留影策略与跨�
     globalThis.document = doc;
     globalThis.window = { document: doc };
     try {
-      const panelMod = await import(`../web/panel-3.9.1.js?smoke=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.9.3.js?smoke=${Date.now()}`);
       const root = mkNode('div');
       await panelMod.default.panels.extensions.mount({
         root, language: 'zh', initialSubTab: 'refs',
