@@ -7,6 +7,7 @@
 
 import {
   addPantryItem, consumePantryByIngredient, farmLocalDateKey, farmPlotView, findFertilizer, findSeed, pantryCountByIds,
+  formatEstateRemaining, formatEstateProgressPct,
   rollProduceQuality,
   type FarmHomeTier, type FarmState, type IngredientKind, type PantryItem,
 } from './farm.ts';
@@ -497,13 +498,19 @@ export interface RanchState {
 
 export interface RanchPenView extends RanchPen {
   progress: number;
+  progressPct: number;
   hoursLeft: number;
   daysLeft: number;
+  remainingText: string;
+  remainingShort: string;
   mature: boolean;
   fedToday: boolean;
   collectableCycles: number;
   collectableQty: number;
   nextCycleHours: number;
+  nextCycleRemainingText: string;
+  nextCycleRemainingShort: string;
+  nextCycleAt: string;
   collectProductName: string;
   harvestYield: number;
   harvestProductName: string;
@@ -675,16 +682,19 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
   const totalMs = Math.max(3_600_000, endMs - startMs);
   const elapsedMs = Math.max(0, nowMs - startMs);
   const progress = Math.max(0, Math.min(1, Number.isFinite(startMs) && Number.isFinite(endMs) ? elapsedMs / totalMs : 0));
-  const remMs = Math.max(0, endMs - nowMs);
-  const hoursLeft = Math.round((remMs / 3_600_000) * 10) / 10;
-  const daysLeft = Math.round((remMs / 86_400_000) * 10) / 10;
+  const remMs = Number.isFinite(endMs) ? Math.max(0, endMs - nowMs) : 0;
   const mature = Number.isFinite(endMs) && nowMs >= endMs;
+  const rem = formatEstateRemaining(remMs);
+  const progressPct = formatEstateProgressPct(progress, mature);
   const today = fmtLocalDay(now);
   const fedToday = pen.fedDay === today;
 
   let collectableCycles = 0;
   let collectableQty = 0;
   let nextCycleHours = 0;
+  let nextCycleRemainingText = '';
+  let nextCycleRemainingShort = '';
+  let nextCycleAt = '';
   if (def.cycleHours > 0) {
     const lastMs = Date.parse(pen.lastCollectedAt || pen.startedAt);
     if (Number.isFinite(lastMs)) {
@@ -699,6 +709,10 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
       } else {
         const remCycleMs = Math.max(0, (lastMs + cycleMs) - nowMs);
         nextCycleHours = Math.max(0.1, Math.round((remCycleMs / 3_600_000) * 10) / 10);
+        const cycleRem = formatEstateRemaining(remCycleMs);
+        nextCycleRemainingText = cycleRem.remainingText;
+        nextCycleRemainingShort = cycleRem.remainingShort;
+        nextCycleAt = new Date(lastMs + cycleMs).toISOString();
       }
     }
   }
@@ -708,13 +722,19 @@ export function ranchPenView(pen: RanchPen, now: Date): RanchPenView {
   return {
     ...pen,
     progress,
-    hoursLeft,
-    daysLeft,
+    progressPct,
+    hoursLeft: rem.hoursLeft,
+    daysLeft: rem.daysLeft,
+    remainingText: rem.remainingText,
+    remainingShort: rem.remainingShort,
     mature,
     fedToday,
     collectableCycles,
     collectableQty,
     nextCycleHours,
+    nextCycleRemainingText,
+    nextCycleRemainingShort,
+    nextCycleAt,
     collectProductName: def.cycleProductName ?? '',
     harvestYield,
     harvestProductName: def.harvestProductName,
@@ -1075,7 +1095,50 @@ export function applyCollectRanch(
       if (!def?.cycleHours) {
         return { ok: false, reason: `「${pickOne.name}」是育成后整批起塘的，不产日常蛋奶。`, collected: [], totalQty: 0 };
       }
-      return { ok: false, reason: `「${pickOne.name}」这批${def.cycleProductName}还没到时间，明天再来收。`, collected: [], totalQty: 0 };
+      const view = ranchPenView(pickOne, now);
+      if (!view.mature) {
+        return {
+          ok: false,
+          reason: `「${pickOne.name}」还在育成期，${view.remainingText || '还需要一段时间'}，育成后才有${def.cycleProductName}。`,
+          collected: [],
+          totalQty: 0,
+        };
+      }
+      return {
+        ok: false,
+        reason: `「${pickOne.name}」这批${def.cycleProductName}还没到采收时间，${view.nextCycleRemainingText || '还要再等等'}。`,
+        collected: [],
+        totalQty: 0,
+      };
+    }
+    const cycleViews = state.ranch.pens
+      .map((p) => ({ pen: p, view: ranchPenView(p, now), def: findAnimal(p.animalId) }))
+      .filter(({ def }) => (def?.cycleHours ?? 0) > 0);
+    const due = cycleViews
+      .filter(({ view }) => view.mature && view.nextCycleRemainingText)
+      .sort((a, b) => Date.parse(a.view.nextCycleAt) - Date.parse(b.view.nextCycleAt))[0];
+    if (due) {
+      return {
+        ok: false,
+        reason: `眼下还没有积攒出可收的蛋奶：「${due.pen.name}」这批${due.def?.cycleProductName ?? '产出'}${due.view.nextCycleRemainingText}。`,
+        collected: [],
+        totalQty: 0,
+      };
+    }
+    const growing = cycleViews
+      .filter(({ view }) => !view.mature)
+      .sort((a, b) => {
+        const am = Date.parse(a.pen.matureAt);
+        const bm = Date.parse(b.pen.matureAt);
+        return (Number.isFinite(am) ? am : Infinity) - (Number.isFinite(bm) ? bm : Infinity);
+      })[0];
+    if (growing) {
+      return {
+        ok: false,
+        reason: `眼下还没有可收的蛋奶：「${growing.pen.name}」还在育成期，${growing.view.remainingText || '还需要一段时间'}。`,
+        collected: [],
+        totalQty: 0,
+      };
     }
     return { ok: false, reason: '眼下还没有积攒出可收的鲜鸡蛋或鲜牛奶，过一天再来看看。', collected: [], totalQty: 0 };
   }
@@ -1152,12 +1215,17 @@ export function applyHarvestRanch(
   if (!candidates.length) {
     const earliest = state.ranch.pens
       .map((p) => ranchPenView(p, now))
-      .sort((a, b) => a.hoursLeft - b.hoursLeft)[0];
+      .filter((v) => !v.mature)
+      .sort((a, b) => {
+        const am = Date.parse(a.matureAt);
+        const bm = Date.parse(b.matureAt);
+        return (Number.isFinite(am) ? am : Infinity) - (Number.isFinite(bm) ? bm : Infinity);
+      })[0];
     return {
       ok: false,
       reason: earliest
-        ? `暂时没有可直接自动起塘的鱼塘（禽舍、畜棚及育珠池需指定栏位操作）。最近一期「${earliest.name}」育成还需 ${earliest.daysLeft} 天。`
-        : '暂时没有成熟可收获的养殖产出。',
+        ? `暂时没有可直接自动起塘的鱼塘（禽舍、畜棚及育珠池需指定栏位操作）。最近一期「${earliest.name}」${earliest.remainingText || '还需要一段时间'}。`
+        : '暂时没有可直接自动起塘的鱼塘（禽舍、畜棚及育珠池需指定栏位操作）。',
       harvested: [],
       totalQty: 0,
     };
@@ -1167,7 +1235,7 @@ export function applyHarvestRanch(
     const view = ranchPenView(target, now);
     return {
       ok: false,
-      reason: `「${target.name}」还在生长中，还要 ${view.daysLeft} 天（${view.hoursLeft} 小时）才育成。`,
+      reason: `「${target.name}」还在生长中，${view.remainingText || '还需要一段时间'}。`,
       harvested: [],
       totalQty: 0,
     };

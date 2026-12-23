@@ -1106,6 +1106,11 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-lib-thumbs { display: flex; gap: 5px; flex-wrap: wrap; }
 .lf-lib-thumbs img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border-soft); }
 .lf-form-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+.lf-goal-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; max-width: 100%; margin-bottom: 6px; }
+.lf-goal-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.lf-goal-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; max-width: 100%; }
+.lf-goal-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; max-width: 100%; margin: 4px 0 6px; }
+.lf-goal-form .lf-input { flex: 1 1 140px; min-width: 0; max-width: 100%; }
 .lf-input, .lf-textarea, .lf-select { font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--bg-card); color: var(--text-primary); }
 .lf-select { color-scheme: light; max-width: 100%; }
 :root[data-color-mode="dark"] .lf-select,
@@ -2579,6 +2584,15 @@ const HELP_TOPICS = Object.freeze({
       '软节律只是轻微的早晚体感倾向，绝不会变成打卡表或强制日程；如需切换模式可去「扩展 → 创作与偏好」。',
     ],
   }),
+  now_goals: Object.freeze({
+    title: '长期目标',
+    what: '展示她给自己定下的长期目标：换房目标会随住处档位与城市房租倍率自动升级和刷新押金，也可以手动添加自定义目标；进度只认自有资金，零花钱不计入。',
+    how: [
+      '点「＋ 新目标」填写目标内容和金额；金额留空或填 0 表示与钱无关的目标，每条目标最多 80 字、总计最多 8 条。',
+      '每条目标右侧可点「标记达成」「替换」「删除」：「替换」原地改写内容并重新开始，删除或替换掉换房目标后不会再自动补回。',
+      '换房目标搬家到同档或更高档会自动标记达成并清理过时提醒；迁入或迁回不同房租倍率的城市时，目标押金会自动跟着刷新。',
+    ],
+  }),
   ad_plaza: Object.freeze({
     title: '街口招贴广场',
     what: '只读浏览全服头牌、本城早晚市头牌、街口黑板报，以及你手上的 9 折熟客条和今日试吃余量。',
@@ -3654,6 +3668,8 @@ const panels = {
         let sponsorUrl = '';
         let sponsorLoaded = false;
         let sponsorErr = '';
+        let goalForm = null;
+        let goalMsg = '';
         const foldOpen = { help: false, sponsor: false, moodDetail: false, guide: false };
 
         const headerSlot = el('div', null);
@@ -4055,20 +4071,105 @@ const panels = {
             const scaleTxt = item.scale === 'big' ? '（长期）' : '';
             return `${whenTxt}${raw}${scaleTxt}`;
           };
-          const goalChips = (d.goals || []).map((g) => {
-            if (g.done) return `${g.what}（已达成 ✓）`;
-            if (g.need > 0) {
-              // 换家目标只看自有资金，零花不能凑数（单 17）
-              const own = Math.max(0, Math.round(((d.money && (d.money.ownCash ?? d.money.cash)) || 0) * 100) / 100);
-              return `自有口径：${g.what}（${own}/${g.need}）`;
-            }
-            return String(g.what || '').trim();
-          }).filter(Boolean);
+          const runGoalOp = (method, payload) => {
+            goalMsg = '';
+            Promise.resolve(ctx.invoke(method, [payload])).then((res) => {
+              if (!alive) return;
+              if (res && res.ok === false) {
+                goalMsg = res.reason || res.message || '这次操作没有成功。';
+                render(lastSnap || res);
+                return;
+              }
+              goalForm = null;
+              goalMsg = (res && (res.message || res.text)) || '已更新 ✓';
+              render(res && res.goals ? res : (lastSnap || res));
+            }).catch((e) => {
+              goalMsg = (e && e.message) ? e.message : '这次操作没有成功。';
+              if (lastSnap) render(lastSnap);
+            });
+          };
+          const buildGoalForm = () => {
+            const form = el('div', 'lf-goal-form');
+            const whatInp = el('input', 'lf-input');
+            whatInp.type = 'text';
+            whatInp.placeholder = '目标内容（1–80 字）';
+            whatInp.value = goalForm.what || '';
+            whatInp.setAttribute('data-goal-field', 'what');
+            const costInp = el('input', 'lf-input');
+            costInp.type = 'text';
+            costInp.placeholder = '金额（元，留空或 0 为非金钱目标）';
+            costInp.value = goalForm.cost || '';
+            costInp.setAttribute('data-goal-field', 'cost');
+            const submit = el('button', 'lf-btn sm primary', goalForm.mode === 'add' ? '确定添加' : '保存替换');
+            submit.type = 'button';
+            submit.setAttribute('data-goal-submit', '1');
+            submit.addEventListener('click', () => {
+              const payload = { what: String(whatInp.value || '').trim() };
+              const rawCost = String(costInp.value || '').trim();
+              if (rawCost !== '') payload.cost = Number(rawCost);
+              if (goalForm.mode === 'replace') runGoalOp('goalReplace', { id: goalForm.id, ...payload });
+              else runGoalOp('goalAdd', payload);
+            });
+            const cancel = el('button', 'lf-btn sm', '取消');
+            cancel.type = 'button';
+            cancel.addEventListener('click', () => { goalForm = null; goalMsg = ''; render(lastSnap); });
+            form.append(el('span', 'lf-muted', goalForm.mode === 'add' ? '新目标：' : '替换为：'), whatInp, costInp, submit, cancel);
+            return form;
+          };
+          const goalsArr = Array.isArray(d.goals) ? d.goals : [];
+          const own = Math.max(0, Math.round(((d.money && (d.money.ownCash ?? d.money.cash)) || 0) * 100) / 100);
+          const goalRow = el('div', 'lf-goal-row');
+          goalRow.append(el('span', 'lf-muted', '长期目标 goal：'));
+          const goalHelp = createHelpTrigger('now_goals', modal);
+          if (goalHelp) goalRow.append(goalHelp);
+          const addGoalBtn = el('button', 'lf-btn sm primary', '＋ 新目标');
+          addGoalBtn.type = 'button';
+          addGoalBtn.setAttribute('data-goal-action', 'add');
+          addGoalBtn.addEventListener('click', () => { goalForm = { mode: 'add', what: '', cost: '' }; goalMsg = ''; render(lastSnap); });
+          goalRow.append(addGoalBtn);
+          if (goalMsg) goalRow.append(el('span', 'lf-muted', goalMsg));
+          rhythmCard.append(goalRow);
+          if (goalForm && goalForm.mode === 'add') rhythmCard.append(buildGoalForm());
+          if (!goalsArr.length) {
+            const emptyRow = el('div', 'lf-form-row');
+            emptyRow.append(el('span', 'lf-muted', '暂无'));
+            rhythmCard.append(emptyRow);
+          }
+          for (const g of goalsArr) {
+            const gRow = el('div', 'lf-goal-row');
+            let chipText;
+            if (g.done) chipText = `${g.what}（已达成 ✓）`;
+            // 换家目标只看自有资金，零花不能凑数（单 17）
+            else if (g.need > 0) chipText = `自有口径：${g.what}（${own}/${g.need}）`;
+            else chipText = String(g.what || '').trim();
+            gRow.append(el('span', `lf-chip${g.done ? ' good' : ''}`, chipText));
+            const acts = el('div', 'lf-goal-actions');
+            const mDone = el('button', 'lf-btn sm', '标记达成');
+            mDone.type = 'button';
+            mDone.disabled = Boolean(g.done);
+            mDone.setAttribute('data-goal-action', 'done');
+            mDone.addEventListener('click', () => runGoalOp('goalDone', { id: g.id }));
+            const mRep = el('button', 'lf-btn sm', '替换');
+            mRep.type = 'button';
+            mRep.setAttribute('data-goal-action', 'replace');
+            mRep.addEventListener('click', () => {
+              goalForm = { mode: 'replace', id: g.id, what: String(g.what || ''), cost: g.need > 0 ? String(g.need) : '' };
+              goalMsg = '';
+              render(lastSnap);
+            });
+            const mDrop = el('button', 'lf-btn sm danger', '删除');
+            mDrop.type = 'button';
+            mDrop.setAttribute('data-goal-action', 'drop');
+            mDrop.addEventListener('click', () => runGoalOp('goalDrop', { id: g.id }));
+            acts.append(mDone, mRep, mDrop);
+            gRow.append(acts);
+            rhythmCard.append(gRow);
+            if (goalForm && goalForm.mode === 'replace' && goalForm.id === g.id) rhythmCard.append(buildGoalForm());
+          }
           const ownWants = (d.wants || []).map(intentText).filter(Boolean);
           const wishes = (d.journey && Array.isArray(d.journey.wishes) ? d.journey.wishes : [])
             .map(intentText).filter(Boolean).map((w) => `${w}（环游心愿）`);
           const intentRows = [
-            ['长期目标 goal', goalChips, 4],
             ['常态 habit', (d.habits || []).map(intentText).filter(Boolean), 6],
             ['在留意 watch', (d.watches || []).map(intentText).filter(Boolean), 6],
             ['生活想头 want', ownWants, 6],
@@ -6915,7 +7016,7 @@ const panels = {
           for (const p of (farm.plots || [])) {
             const pc = el('div', 'lf-plot' + (p.ready ? ' ready' : ''));
             const top = el('div', 'ptop');
-            top.append(el('span', null, p.name), el('span', 'ptag', p.withered ? '已枯萎·需清理' : p.ready ? '可收割' : `余 ${p.hoursLeft || 0}h`));
+            top.append(el('span', null, p.name), el('span', 'ptag', p.withered ? '已枯萎·需清理' : p.ready ? '可收割' : `余 ${p.remainingShort || `${(() => { const h = Number(p.hoursLeft); return Number.isFinite(h) && h > 0 ? h : 0.1; })()}h`}`));
             const meta = el('div', 'pmeta');
             const wc = Number(p.waterCount || 0);
             const fertObj = p.fertilizer || null;
@@ -7030,7 +7131,7 @@ const panels = {
             const pc = el('div', 'lf-plot' + ((pen.collectableQty > 0 || pen.mature) ? ' ready' : ''));
             const top = el('div', 'ptop');
             const grpMap = { chicken: '禽舍', cow: '畜棚', fish: '鱼塘' };
-            top.append(el('span', null, `${pen.name} (${grpMap[pen.group] || pen.group})`), el('span', 'ptag', pen.mature ? (pen.collectProductName ? '已育成·续产中' : '已育成') : `剩 ${pen.daysLeft || 0}天`));
+            top.append(el('span', null, `${pen.name} (${grpMap[pen.group] || pen.group})`), el('span', 'ptag', pen.mature ? (pen.collectProductName ? '已育成·续产中' : '已育成') : `剩 ${pen.remainingShort || `${Math.max(0.1, Number(pen.daysLeft) || 0.1)}天`}`));
             const prodTxt = pen.collectableQty > 0
               ? `可收 ${pen.collectProductName}×${pen.collectableQty}`
               : pen.collectProductName

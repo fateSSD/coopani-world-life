@@ -1397,10 +1397,56 @@ function pushMemory(state: { tellable: { id: string; text: string; at: string; s
   if (state.tellable.length > 20) state.tellable = state.tellable.slice(-20);
 }
 
-export interface FarmPlotView extends FarmPlot {
-  progress: number;
+export interface EstateRemaining {
+  minutesLeft: number;
   hoursLeft: number;
   daysLeft: number;
+  remainingText: string;
+  remainingShort: string;
+}
+
+/** 未成熟剩余时间统一格式化：>0ms 绝不产出 0 天/0 小时/0 分钟。 */
+export function formatEstateRemaining(remMs: number): EstateRemaining {
+  if (!Number.isFinite(remMs) || remMs <= 0) {
+    return { minutesLeft: 0, hoursLeft: 0, daysLeft: 0, remainingText: '', remainingShort: '' };
+  }
+  const minutesLeft = Math.max(1, Math.ceil(remMs / 60_000));
+  const hoursLeft = Math.max(0.1, Math.ceil((remMs / 3_600_000) * 10) / 10);
+  const daysLeft = Math.max(0.1, Math.ceil((remMs / 86_400_000) * 10) / 10);
+  let remainingText: string;
+  let remainingShort: string;
+  if (remMs >= 86_400_000) {
+    remainingText = `还差 ${daysLeft} 天`;
+    remainingShort = `${daysLeft}天`;
+  } else if (remMs >= 3_600_000) {
+    const h = Math.floor(minutesLeft / 60);
+    const m = minutesLeft % 60;
+    remainingText = m === 0 ? `还差 ${h} 小时` : `还差 ${h} 小时 ${m} 分钟`;
+    remainingShort = `${hoursLeft}小时`;
+  } else if (remMs >= 60_000) {
+    remainingText = `还差 ${minutesLeft} 分钟`;
+    remainingShort = `${minutesLeft}分钟`;
+  } else {
+    remainingText = '马上就好（不到 1 分钟）';
+    remainingShort = '<1分钟';
+  }
+  return { minutesLeft, hoursLeft, daysLeft, remainingText, remainingShort };
+}
+
+/** 未成熟进度百分比不得显示 100%。 */
+export function formatEstateProgressPct(progress: number, ready: boolean): number {
+  if (ready) return 100;
+  const p = Number.isFinite(progress) ? progress : 0;
+  return Math.min(99, Math.max(0, Math.floor(p * 100)));
+}
+
+export interface FarmPlotView extends FarmPlot {
+  progress: number;
+  progressPct: number;
+  hoursLeft: number;
+  daysLeft: number;
+  remainingText: string;
+  remainingShort: string;
   ready: boolean;
   wateredToday: boolean;
   expectedYield: number;
@@ -1413,16 +1459,27 @@ export function farmPlotView(plot: FarmPlot, now: Date): FarmPlotView {
   const totalMs = Math.max(3_600_000, endMs - startMs);
   const elapsedMs = Math.max(0, nowMs - startMs);
   const progress = Math.max(0, Math.min(1, Number.isFinite(startMs) && Number.isFinite(endMs) ? elapsedMs / totalMs : 0));
-  const remMs = Math.max(0, endMs - nowMs);
-  const hoursLeft = Math.round((remMs / 3_600_000) * 10) / 10;
-  const daysLeft = Math.round((remMs / 86_400_000) * 10) / 10;
+  const remMs = Number.isFinite(endMs) ? Math.max(0, endMs - nowMs) : 0;
   // 枯苗既非熟菜也非待浇水作物，只等清理，绝不能进收割/提醒链路。
   const ready = !plot.withered && Number.isFinite(endMs) && nowMs >= endMs;
+  const rem = formatEstateRemaining(remMs);
+  const progressPct = formatEstateProgressPct(progress, ready);
   const today = fmtLocalDay(now);
   const wateredToday = plot.wateredDay === today;
   const fert = plot.fertilizer ? findFertilizer(plot.fertilizer.id) : null;
   const expectedYield = plot.withered ? 0 : plot.baseYield + (plot.waterCount >= 2 ? 1 : 0) + (plot.solarBonus ? 1 : 0) + (fert?.extraYield ?? 0);
-  return { ...plot, progress, hoursLeft, daysLeft, ready, wateredToday, expectedYield };
+  return {
+    ...plot,
+    progress,
+    progressPct,
+    hoursLeft: rem.hoursLeft,
+    daysLeft: rem.daysLeft,
+    remainingText: rem.remainingText,
+    remainingShort: rem.remainingShort,
+    ready,
+    wateredToday,
+    expectedYield,
+  };
 }
 
 export function addPantryItem(
@@ -2288,11 +2345,15 @@ export function applyHarvest(
   if (!candidates.length) {
     const earliest = state.farm.plots
       .map((p) => farmPlotView(p, now))
-      .sort((a, b) => a.hoursLeft - b.hoursLeft)[0];
+      .sort((a, b) => {
+        const am = Date.parse(a.matureAt);
+        const bm = Date.parse(b.matureAt);
+        return (Number.isFinite(am) ? am : Infinity) - (Number.isFinite(bm) ? bm : Infinity);
+      })[0];
     return {
       ok: false,
       reason: earliest
-        ? `菜还没长成呢，最快的一批「${earliest.name}」大约还要 ${earliest.daysLeft} 天（${earliest.hoursLeft} 小时）熟。`
+        ? `菜还没长成呢，最快的一批「${earliest.name}」${earliest.remainingText || '还需要一段时间'}。`
         : '还没有成熟作物。',
       harvested: [],
       totalQty: 0,
@@ -2302,7 +2363,7 @@ export function applyHarvest(
     const view = farmPlotView(target, now);
     return {
       ok: false,
-      reason: `「${target.name}」还要 ${view.daysLeft} 天（${view.hoursLeft} 小时）才熟透，再等等。`,
+      reason: `「${target.name}」${view.remainingText || '还需要一段时间'}，再等等。`,
       harvested: [],
       totalQty: 0,
     };

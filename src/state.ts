@@ -1013,6 +1013,8 @@ export interface LifeState {
   job: Job;
   money: Money;
   goals: Goal[];
+  /** 手动删除/清空/替换掉住房目标后置 true，重载不再自动补下一档住房目标。 */
+  suppressAutoHomeGoal?: boolean;
   /** 今天已经提醒过哪几条 —— 用来实现「一天一次」。 */
   nagged: Record<string, string>;
   /**
@@ -2288,11 +2290,12 @@ export function freshState(now: Date = new Date()): LifeState {
      * 目标必须对应一个真能做的动作，否则它只是安慰。
      */
     goals: [{
-      id: 'g-home',
+      id: 'g-home-new',
       what: `攒够 ${HOME_TIER_COST.new * MOVING_DEPOSIT_MONTHS}，搬到新小区`,
       need: HOME_TIER_COST.new * MOVING_DEPOSIT_MONTHS,
       since: now.toISOString(),
     }],
+    suppressAutoHomeGoal: false,
     nagged: {},
     spendApplied: [],
     deferred: [],
@@ -2507,31 +2510,56 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
    * 已经住到别墅区的也不再立（没得搬了，立了就是个永远做不完的条）。
    */
   const rawGoals = arr<Goal>(s.goals).filter((g) => g && typeof g.id === 'string');
+  const nagged: Record<string, string> = (s.nagged && typeof s.nagged === 'object' && !Array.isArray(s.nagged))
+    ? { ...(s.nagged as Record<string, string>) }
+    : {};
+  const suppressAutoHomeGoal = s.suppressAutoHomeGoal === true;
   /*
-   * **已经搬到的档位，那条住房目标就作废**（2026-11-17，Mr.Q 抓到）。
-   *
-   * 现场：面板写着「攒够 2400，搬到老小区」，而她**已经住进老小区了**。
-   * 根因是 `fallbackGoal()` 只在 `goals` 为空时才跑 —— 她一开局在城中村立的那条，
-   * 搬完家还挂在存档里，没人去动它。
-   *
-   * 住房目标只能指向「**当前档位的上一档**」。指向当前或更低档的一律剔掉，让它重算。
-   * 认不出的 id（别的版本写的、或手改的）留着 —— 不是这一版能判断的东西，别乱删。
+   * 住房目标只能指向「**当前档位的上一档或更高**」。指向当前或更低档、以及已达成的一律剔掉；
+   * 历史裸 `g-home` 改走 resolveHomeGoalTier，低档留下的升级为 `g-home-<tier>`。
    */
-  const HOME_GOAL_PREFIX = 'g-home-';
   const hereIdx = TIER_ORDER.indexOf(home.tier);
-  const hadHomeGoal = rawGoals.some((g) => g.id.startsWith(HOME_GOAL_PREFIX));
-  const goals = rawGoals.filter((g) => {
-    if (!g.id.startsWith(HOME_GOAL_PREFIX)) return true;
-    const idx = TIER_ORDER.indexOf(g.id.slice(HOME_GOAL_PREFIX.length) as HomeTier);
-    return !(idx >= 0 && idx <= hereIdx);
-  });
+  const todayKey = localDateKey(now);
+  const hadHomeGoal = rawGoals.some((g) => resolveHomeGoalTier(g) !== null);
+  const goals: Goal[] = [];
+  for (const g of rawGoals) {
+    const targetTier = resolveHomeGoalTier(g);
+    if (targetTier === null) {
+      goals.push(g);
+      continue;
+    }
+    const idx = TIER_ORDER.indexOf(targetTier);
+    if (idx <= hereIdx || g.done === true) {
+      delete nagged['goal:' + g.id];
+      continue;
+    }
+    if (g.id === 'g-home') {
+      const oldKey = 'goal:g-home';
+      const stamp = nagged[oldKey];
+      delete nagged[oldKey];
+      const nextId = `g-home-${targetTier}`;
+      if (stamp === todayKey) nagged['goal:' + nextId] = stamp;
+      goals.push({ ...g, id: nextId });
+    } else {
+      goals.push(g);
+    }
+  }
   /*
    * 剔掉之后**必须补回来**：她可能还挂着别的愿望（买台相机之类），
    * 那就轮不到 `goals.length === 0` 那条兜底 —— 住房目标会静默消失，
    * 攒房钱这件事又没了由头。这正是这条 bug 的第二个坑。
    */
-  const stillHasHomeGoal = goals.some((g) => g.id.startsWith(HOME_GOAL_PREFIX));
+  const stillHasHomeGoal = goals.some((g) => resolveHomeGoalTier(g) !== null);
   const refillHome = hadHomeGoal && !stillHasHomeGoal;
+  /* 老档残留的住房目标提醒键：没有对应存活目标的 `goal:g-home*` 一并清掉。 */
+  const survivingGoalIds = new Set(goals.map((g) => g.id));
+  for (const key of Object.keys(nagged)) {
+    if (key === 'goal:g-home') {
+      delete nagged[key];
+    } else if (key.startsWith('goal:g-home-') && !survivingGoalIds.has(key.slice('goal:'.length))) {
+      delete nagged[key];
+    }
+  }
   const money = normMoney(s.money, now);
   const fallbackGoal = (): Goal[] => {
     let target = nextHomeTier(home.tier);
@@ -2882,9 +2910,10 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     home,
     job: normJob(s.job),
     money,
-    /* 两种时候要补：一条目标都没有了，或者住房目标刚被剔掉。 */
-    goals: (goals.length === 0 || refillHome) ? [...goals, ...fallbackGoal()] : goals,
-    nagged: (s.nagged && typeof s.nagged === 'object') ? s.nagged : {},
+    /* 两种时候要补：一条目标都没有了，或者住房目标刚被剔掉；手动删过则绝不复活。 */
+    goals: (!suppressAutoHomeGoal && (goals.length === 0 || refillHome)) ? [...goals, ...fallbackGoal()] : goals,
+    suppressAutoHomeGoal,
+    nagged,
     spendApplied: arr(s.spendApplied).filter((x) => typeof x === 'string').slice(-120),
     ...(() => {
       const raw = s.spendRejectedReasons;
@@ -4532,7 +4561,107 @@ export function beginFarmChore(
   }
   const count = targets.length;
   const farm = domain === 'farm';
-  if (!count) return { ok: false, text: `当前没有需要${action}的${farm ? '菜地' : '栏位'}${id ? `（指定 ${id}）` : ''}。` };
+  if (!count) {
+    const fmtLocal = opts.formatLocalTime ?? ((at: Date) => {
+      const p2 = (n: number) => String(n).padStart(2, '0');
+      return `${p2(at.getHours())}:${p2(at.getMinutes())}`;
+    });
+    const fmtAt = (ms: number): string => (Number.isFinite(ms) ? fmtLocal(new Date(ms)) : '--:--');
+    if (farm && op === 'harvest') {
+      const plots = state.farm.plots;
+      if (!plots.length) return { ok: false, text: '当前没有需要收成的菜地（菜地目前空着）。' };
+      if (id) {
+        const plot = plots.find((p) => p.id === id);
+        if (!plot) return { ok: false, text: `当前没有需要收成的菜地（未找到指定菜地 ${id}）。` };
+        const v = farmPlotView(plot, now);
+        return {
+          ok: false,
+          text: `当前没有需要收成的菜地：「${plot.name}」（${plot.id}）还没熟，${v.remainingText || '还需要一段时间'}（预计 ${fmtAt(Date.parse(plot.matureAt))} 成熟）。`,
+        };
+      }
+      const earliestPlot = plots
+        .filter((p) => !p.withered)
+        .map((p) => ({ plot: p, view: farmPlotView(p, now) }))
+        .sort((a, b) => {
+          const am = Date.parse(a.plot.matureAt);
+          const bm = Date.parse(b.plot.matureAt);
+          return (Number.isFinite(am) ? am : Infinity) - (Number.isFinite(bm) ? bm : Infinity);
+        })[0];
+      if (earliestPlot) {
+        return {
+          ok: false,
+          text: `当前没有需要收成的菜地：最快的一批「${earliestPlot.plot.name}」（${earliestPlot.plot.id}）${earliestPlot.view.remainingText || '还需要一段时间'}（预计 ${fmtAt(Date.parse(earliestPlot.plot.matureAt))} 成熟）。`,
+        };
+      }
+      return { ok: false, text: '当前没有需要收成的菜地（菜地目前空着）。' };
+    }
+    if (!farm && (op === 'harvest' || op === 'collect')) {
+      const pens = state.ranch.pens;
+      const opLabel = op === 'harvest' ? '起塘出栏' : '收蛋奶';
+      if (!pens.length) return { ok: false, text: `当前没有需要${opLabel}的栏位（栏位目前空着）。` };
+      const views = pens.map((p) => ({ pen: p, view: ranchPenView(p, now) }));
+      const sorted = [...views].sort((a, b) => {
+        const am = Date.parse(a.pen.matureAt);
+        const bm = Date.parse(b.pen.matureAt);
+        return (Number.isFinite(am) ? am : Infinity) - (Number.isFinite(bm) ? bm : Infinity);
+      });
+      if (id) {
+        const hit = views.find((x) => x.pen.id === id);
+        if (!hit) return { ok: false, text: `当前没有需要${opLabel}的栏位（未找到指定栏位 ${id}）。` };
+        if (op === 'harvest') {
+          if (hit.pen.keep) {
+            return { ok: false, text: `当前没有需要起塘出栏的栏位：「${hit.pen.name}」（${hit.pen.id}）已设为保留不出栏/不起塘，请先取消保留。` };
+          }
+          if (!hit.view.mature) {
+            return { ok: false, text: `当前没有需要起塘出栏的栏位：「${hit.pen.name}」（${hit.pen.id}）${hit.view.remainingText || '还需要一段时间'}（预计 ${fmtAt(Date.parse(hit.pen.matureAt))} 育成）。` };
+          }
+        } else {
+          if (!hit.view.mature) {
+            return { ok: false, text: `当前没有需要收蛋奶的栏位：「${hit.pen.name}」（${hit.pen.id}）育成${hit.view.remainingText || '还需要一段时间'}（预计 ${fmtAt(Date.parse(hit.pen.matureAt))} 育成）。` };
+          }
+          const def = findAnimal(hit.pen.animalId);
+          if (def?.cycleHours && hit.view.nextCycleRemainingText) {
+            return { ok: false, text: `当前没有需要收蛋奶的栏位：「${hit.pen.name}」（${hit.pen.id}）这批${def.cycleProductName}还没到采收点，${hit.view.nextCycleRemainingText}（预计 ${fmtAt(Date.parse(hit.view.nextCycleAt))} 可收）。` };
+          }
+        }
+        return { ok: false, text: `当前没有需要${opLabel}的栏位：「${hit.pen.name}」（${hit.pen.id}）暂时没有可${op === 'harvest' ? '出栏/起塘' : '收'}的产出。` };
+      }
+      if (op === 'harvest') {
+        const keptMature = views.find(({ pen, view }) => pen.keep && view.mature);
+        if (keptMature) {
+          return { ok: false, text: `当前没有需要起塘出栏的栏位：「${keptMature.pen.name}」（${keptMature.pen.id}）已设为保留不出栏/不起塘，请先取消保留。` };
+        }
+        const nextUp = sorted.find(({ pen, view }) => !pen.keep && !view.mature);
+        if (nextUp) {
+          return { ok: false, text: `当前没有需要起塘出栏的栏位：最快的一批「${nextUp.pen.name}」（${nextUp.pen.id}）${nextUp.view.remainingText || '还需要一段时间'}（预计 ${fmtAt(Date.parse(nextUp.pen.matureAt))} 育成）。` };
+        }
+        return { ok: false, text: '当前没有需要起塘出栏的栏位（禽舍、畜棚及育珠池需指定栏位操作）。' };
+      }
+      const due = views
+        .filter(({ pen, view }) => {
+          const def = findAnimal(pen.animalId);
+          return view.mature && (def?.cycleHours ?? 0) > 0 && view.nextCycleRemainingText;
+        })
+        .sort((a, b) => Date.parse(a.view.nextCycleAt) - Date.parse(b.view.nextCycleAt))[0];
+      if (due) {
+        const def = findAnimal(due.pen.animalId);
+        return { ok: false, text: `当前没有需要收蛋奶的栏位：最快的一批「${due.pen.name}」（${due.pen.id}）这批${def?.cycleProductName ?? '产出'}还没到采收点，${due.view.nextCycleRemainingText}（预计 ${fmtAt(Date.parse(due.view.nextCycleAt))} 可收）。` };
+      }
+      const growing = sorted.find(({ pen, view }) => {
+        const def = findAnimal(pen.animalId);
+        return !view.mature && (def?.cycleHours ?? 0) > 0;
+      });
+      if (growing) {
+        return { ok: false, text: `当前没有需要收蛋奶的栏位：最快的一批「${growing.pen.name}」（${growing.pen.id}）育成${growing.view.remainingText || '还需要一段时间'}（预计 ${fmtAt(Date.parse(growing.pen.matureAt))} 育成）。` };
+      }
+      const matureNoCycle = views.find(({ view }) => view.mature);
+      if (matureNoCycle) {
+        return { ok: false, text: `当前没有需要收蛋奶的栏位：「${matureNoCycle.pen.name}」是育成后整批起塘的，不产日常蛋奶。` };
+      }
+      return { ok: false, text: '当前没有需要收蛋奶的栏位。' };
+    }
+    return { ok: false, text: `当前没有需要${action}的${farm ? '菜地' : '栏位'}${id ? `（指定 ${id}）` : ''}。` };
+  }
   const minutes = Math.min(60, count * (farm ? 5 : 8));
   const steps = targets.map((t, i) => ({
     ...t, done: false, doneAtMs: now.getTime() + Math.round(minutes * 60_000 * (i + 1) / count),
@@ -10085,6 +10214,154 @@ export function readyGoals(state: LifeState): Goal[] {
 }
 
 /**
+ * 识别一条目标是不是住房目标、指向哪一档（单 45）。
+ * 历史裸 `g-home` 先按文案里的档位名认，再按押金数额推断；其他目标一律 null。
+ */
+export function resolveHomeGoalTier(g: Goal): HomeTier | null {
+  if (!g || typeof g.id !== 'string') return null;
+  if (g.id.startsWith('g-home-')) {
+    const suffix = g.id.slice('g-home-'.length) as HomeTier;
+    return TIER_ORDER.includes(suffix) ? suffix : null;
+  }
+  if (g.id !== 'g-home') return null;
+  const what = String(g.what ?? '');
+  for (const tier of ['villa', 'new', 'old', 'urban-village'] as const) {
+    if (what.includes(HOME_TIER_LABEL[tier])) return tier;
+  }
+  const need = Number(g.need);
+  if (Number.isFinite(need)) {
+    if (need >= HOME_TIER_COST.villa * MOVING_DEPOSIT_MONTHS) return 'villa';
+    if (need >= HOME_TIER_COST.new * MOVING_DEPOSIT_MONTHS) return 'new';
+    if (need >= HOME_TIER_COST.old * MOVING_DEPOSIT_MONTHS) return 'old';
+  }
+  return 'new';
+}
+
+const GOAL_WHAT_MAX = 80;
+const GOAL_MAX_COUNT = 8;
+const GOAL_COST_MAX = 100_000_000;
+
+function goalId(state: LifeState, now: Date): string {
+  const used = new Set(state.goals.map((g) => g.id));
+  for (;;) {
+    const id = `g-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    if (!used.has(id)) return id;
+  }
+}
+
+function readGoalCost(raw: unknown): { ok: true; value: number } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, value: 0 };
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > GOAL_COST_MAX) return { ok: false };
+  return { ok: true, value: raw };
+}
+
+function readGoalText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (!text || Array.from(text).length > GOAL_WHAT_MAX) return null;
+  return text;
+}
+
+function matchGoalForAction(state: LifeState, raw: Record<string, unknown>): { ok: true; goal: Goal } | { ok: false; text: string } {
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (id) {
+    const hit = state.goals.find((g) => g.id === id);
+    return hit ? { ok: true, goal: hit } : { ok: false, text: `没找到编号为「${id}」的长期目标。` };
+  }
+  const what = typeof raw.what === 'string' ? raw.what.trim() : '';
+  if (!what) return { ok: false, text: '请用 id 指定要操作的目标，或提供完整的目标内容。' };
+  const hits = state.goals.filter((g) => g.what === what);
+  if (!hits.length) return { ok: false, text: `没找到内容为「${what}」的长期目标。` };
+  if (hits.length > 1) return { ok: false, text: `有 ${hits.length} 条内容相同的目标「${what}」，请用 id 指定。` };
+  return { ok: true, goal: hits[0]! };
+}
+
+export interface GoalIntentResult {
+  ok: boolean;
+  action?: 'list' | 'add' | 'done' | 'drop' | 'replace';
+  text: string;
+  id?: string;
+  goal?: Goal;
+}
+
+/** life_intent(topic="goal") 与面板目标按钮共用的纯状态函数（非法/歧义零写入）。 */
+export function applyGoalIntent(state: LifeState, rawArgs: unknown, now: Date): GoalIntentResult {
+  const raw = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>;
+  const rawAction = typeof raw.action === 'string' ? raw.action.trim().toLowerCase() : '';
+  if (rawAction && !['list', 'add', 'done', 'drop', 'replace'].includes(rawAction)) {
+    return { ok: false, text: '目标操作只支持：list / add / done / drop / replace。' };
+  }
+  const action = (rawAction || (raw.done === true ? 'done' : raw.drop === true ? 'drop' : 'list')) as GoalIntentResult['action'] & string;
+  const own = state.money.ownCash ?? state.money.cash;
+  const formatList = (): GoalIntentResult => {
+    const lines = state.goals.map((g) => {
+      const status = g.done
+        ? '已达成'
+        : g.need > 0
+          ? `自有资金 ${Math.round(own * 100) / 100}/${g.need}${own >= g.need ? '（已攒够）' : `（还差 ${Math.round((g.need - own) * 100) / 100}）`}`
+          : '非金钱目标（进行中）';
+      return `- ${g.id}：「${g.what}」 ${status}`;
+    });
+    return {
+      ok: true,
+      action: 'list',
+      text: lines.length ? `长期目标（${lines.length} 条）：\n${lines.join('\n')}` : '当前还没有长期目标。',
+    };
+  };
+  if (action === 'list') return formatList();
+  if (action === 'add') {
+    const what = readGoalText(raw.what);
+    if (!what) return { ok: false, text: `目标内容需要是 1–${GOAL_WHAT_MAX} 字的文字。` };
+    const cost = readGoalCost(raw.cost);
+    if (!cost.ok) return { ok: false, text: `目标金额需要是 0 到 ${GOAL_COST_MAX} 的有限非负数。` };
+    if (state.goals.length >= GOAL_MAX_COUNT) return { ok: false, text: `长期目标最多 ${GOAL_MAX_COUNT} 条，先删掉或替换一条再加。` };
+    const goal: Goal = { id: goalId(state, now), what, need: cost.value, since: now.toISOString() };
+    state.goals.push(goal);
+    return { ok: true, action: 'add', id: goal.id, goal, text: `已添加长期目标「${what}」(${goal.id})${goal.need > 0 ? `，目标 ${goal.need} 元` : '（非金钱目标）'}。` };
+  }
+  if (action === 'done') {
+    const m = matchGoalForAction(state, raw);
+    if (!m.ok) return { ok: false, text: m.text };
+    const g = m.goal;
+    if (!g.done) {
+      g.done = true;
+      remember(state, `目标达成了：${g.what}。`, now);
+      if (state.nagged) delete state.nagged['goal:' + g.id];
+    }
+    return { ok: true, action: 'done', id: g.id, goal: g, text: `已把目标「${g.what}」(${g.id})标记为达成。` };
+  }
+  if (action === 'drop') {
+    const m = matchGoalForAction(state, raw);
+    if (!m.ok) return { ok: false, text: m.text };
+    const g = m.goal;
+    const wasHome = resolveHomeGoalTier(g) !== null;
+    state.goals = state.goals.filter((x) => x !== g);
+    if (state.nagged) delete state.nagged['goal:' + g.id];
+    if (wasHome || state.goals.length === 0) state.suppressAutoHomeGoal = true;
+    return { ok: true, action: 'drop', id: g.id, goal: g, text: `已删除长期目标「${g.what}」(${g.id})。` };
+  }
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) return { ok: false, text: '替换目标必须提供原目标编号 id。' };
+  const target = state.goals.find((g) => g.id === id);
+  if (!target) return { ok: false, text: `没找到编号为「${id}」的长期目标。` };
+  const what = readGoalText(raw.what);
+  if (!what) return { ok: false, text: `新目标内容需要是 1–${GOAL_WHAT_MAX} 字的文字。` };
+  const cost = readGoalCost(raw.cost);
+  if (!cost.ok) return { ok: false, text: `目标金额需要是 0 到 ${GOAL_COST_MAX} 的有限非负数。` };
+  const wasHome = resolveHomeGoalTier(target) !== null;
+  const oldId = target.id;
+  if (state.nagged) delete state.nagged['goal:' + oldId];
+  target.what = what;
+  target.need = cost.value;
+  target.done = false;
+  if (wasHome) {
+    target.id = goalId(state, now);
+    state.suppressAutoHomeGoal = true;
+  }
+  return { ok: true, action: 'replace', id: target.id, goal: target, text: `已把目标 (${oldId})替换为「${what}」(${target.id})${target.need > 0 ? `，目标 ${target.need} 元` : '（非金钱目标）'}。` };
+}
+
+/**
  * 往 tellable 池子里放一条。
  *
  * **上限 20 条，满了丢最旧的。** 它不是日志，是「她可以拿出来说的事」。
@@ -10221,15 +10498,16 @@ export function applyMove(state: LifeState, tier: HomeTier, now: Date, rentMult 
   clearMatchingWantAndPending(state, [`搬到${q.label}`]);
 
   /*
-   * 搬到位的目标标成达成。
-   *
-   * 判据是「新家的押金 ≤ 目标要攒的数」—— 不是硬编码 `tier === 'new'`。
-   * 这样加一档、改一次价，逻辑都不用动。
+   * 搬到位的目标标成达成：只有搬进档位 >= 目标指向档位才算达成（降档搬家绝不误标完成）。
    */
   for (const g of state.goals) {
-    if (!g.done && (g.id === 'g-home' || g.id.startsWith('g-home-')) && g.need >= q.deposit) {
+    if (g.done) continue;
+    const targetTier = resolveHomeGoalTier(g);
+    if (!targetTier) continue;
+    if (TIER_ORDER.indexOf(tier) >= TIER_ORDER.indexOf(targetTier)) {
       g.done = true;
       remember(state, `目标达成了：${g.what}。`, now);
+      if (state.nagged) delete state.nagged['goal:' + g.id];
     }
   }
 

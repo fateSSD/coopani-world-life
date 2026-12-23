@@ -796,7 +796,7 @@
     },
     {
         "name": "life_intent",
-        "description": "维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝/日程",
+        "description": "意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝/日程/目标(goal)",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -814,7 +814,8 @@
                 "pledge",
                 "rhythm",
                 "decline",
-                "schedule"
+                "schedule",
+                "goal"
               ],
               "description": "意向板块"
             },
@@ -824,11 +825,11 @@
             },
             "what": {
               "type": "string",
-              "description": "事项内容。"
+              "description": "内容。"
             },
             "when": {
               "type": "string",
-              "description": "habit时机；日期。"
+              "description": "时机/日期。"
             },
             "drop": {
               "type": [
@@ -886,7 +887,7 @@
             },
             "dueHours": {
               "type": "number",
-              "description": "承诺期限小时。"
+              "description": "期限小时。"
             },
             "said": {
               "type": "string",
@@ -894,7 +895,7 @@
             },
             "done": {
               "type": "boolean",
-              "description": "兑现或逾期认账。"
+              "description": "兑现/认账。"
             },
             "mode": {
               "type": "string",

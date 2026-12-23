@@ -196,7 +196,22 @@ test('判据 1b：readyGoals 不被零花触发，fallbackGoal 不因零花跳�
   setMoney(legacyGoal.money, 3000, 5000);
   const moveLegacy = applyMove(legacyGoal, 'old', now);
   assert.equal(moveLegacy.ok, true, moveLegacy.reason);
-  assert.equal(legacyGoal.goals[0].done, true, '初始 g-home 搬家后应标记完成');
+  assert.notEqual(legacyGoal.goals[0].done, true, '搬去更低的 old 不得把新小区目标误标完成');
+
+  const crossGoal = freshState(now);
+  crossGoal.home.tier = 'urban-village';
+  crossGoal.goals = [{
+    id: 'g-home',
+    what: '攒够 4400，搬到新小区',
+    need: 4400,
+    since: now.toISOString(),
+  }];
+  crossGoal.nagged['goal:g-home'] = '2026-12-16';
+  setMoney(crossGoal.money, 50_000, 0);
+  const moveCross = applyMove(crossGoal, 'villa', now);
+  assert.equal(moveCross.ok, true, moveCross.reason);
+  assert.equal(crossGoal.goals[0].done, true, '初始 g-home 跨档搬去 villa 应标记完成');
+  assert.equal(crossGoal.nagged['goal:g-home'], undefined, '达成后应清除对应 goal nagged');
 
   const fallbackGoal = freshState(now);
   fallbackGoal.home.tier = 'old';

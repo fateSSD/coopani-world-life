@@ -43,7 +43,7 @@ import {
   type ExternalWeatherOverride, type LifeConfigSection, type WeatherMode, type WeatherSky,
 } from './config.ts';
 import {
-  ACTS, CRITICAL, DECAY_PER_HOUR, FITNESS_MAX, HOME_TIER_COST, HOME_TIER_LABEL, HOME_TIER_RELIEF, KNOWLEDGE_MAX, LOW, MAX_PENDING, MAX_PLEDGES, NON_OCCUPYING_ACTS,
+  ACTS, CRITICAL, DECAY_PER_HOUR, FITNESS_MAX, HOME_TIER_COST, HOME_TIER_LABEL, HOME_TIER_RELIEF, KNOWLEDGE_MAX, LOW, MAX_PENDING, MAX_PLEDGES, NON_OCCUPYING_ACTS, TIER_ORDER,
   PENDING_BLOCK_LABEL, PENDING_TTL_DAYS, StateStore, VITAL_LABEL, SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG,
   FERTILIZER_CATALOG, findFertilizer, applyFertilizePlot,
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_MONTHLY_RENT, LEASE_SIGNUP_FEE, SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
@@ -83,7 +83,7 @@ import {
   quoteNpcRawBuyback, recordNpcRawSale,
   isProduceItemName, resolveCanonicalStallCategory,
   clampRentMult, effectiveHomeMonthly, normalizeMoodBonus,
-  jobGate, localDateKey, nextHomeTier, noteVisit, quoteMove, readyGoals,
+  jobGate, localDateKey, nextHomeTier, noteVisit, quoteMove, readyGoals, applyGoalIntent, resolveHomeGoalTier,
   isHouseboundSick, sickRefusal, formatSickTextForScene, applyUserCare, skillPayMultiplier, SICK_REST_IDS,
   DEFAULT_DAILY_GIFT_CAP, LOAN_PRODUCTS, LOAN_RESERVE_CASH,
   activeLoansTotalDue, applyBorrowLoan, applyRepayLoan, applyUserCashGift,
@@ -1470,27 +1470,68 @@ export class LifeWorld implements World {
       this.state.home.monthly = targetMonthly;
       this.stateSaveDirty = true;
     }
-    if (rentMult !== 1) {
-      for (const g of this.state.goals) {
-        if (!g.done && (g.id === 'g-home' || g.id.startsWith('g-home-'))) {
-          /*
-           * 老档的 g-home 没有档位后缀：优先按目标文案里写的档位认，
-           * 认不出再退回当前住处的上一档（单 17）。
-           */
-          const homeTierFromWhat = (Object.keys(HOME_TIER_COST) as HomeTier[])
-            .find((tier) => g.what.includes(HOME_TIER_LABEL[tier])) ?? null;
-          const t = (g.id === 'g-home'
-            ? (homeTierFromWhat ?? nextHomeTier(this.state.home.tier))
-            : g.id.slice('g-home-'.length)) as HomeTier | null;
-          if (t && t in HOME_TIER_COST) {
-            const q = quoteMove(this.state, t, rentMult);
-            if (g.need !== q.deposit) {
-              g.need = q.deposit;
-              g.what = `攒够 ${q.deposit}，搬到${HOME_TIER_LABEL[t]}`;
-              this.stateSaveDirty = true;
-            }
-          }
+    const hereIdx = TIER_ORDER.indexOf(this.state.home.tier);
+    const nagged = this.state.nagged;
+    const today = localDateKey(this.now());
+    const kept: LifeState['goals'] = [];
+    let hadHomeGoal = false;
+    let stillHasHomeGoal = false;
+    for (const g of this.state.goals) {
+      const targetTier = resolveHomeGoalTier(g);
+      if (!targetTier) {
+        kept.push(g);
+        continue;
+      }
+      hadHomeGoal = true;
+      if (TIER_ORDER.indexOf(targetTier) <= hereIdx || g.done === true) {
+        if (nagged && nagged['goal:' + g.id] !== undefined) {
+          delete nagged['goal:' + g.id];
+          this.stateSaveDirty = true;
         }
+        continue;
+      }
+      stillHasHomeGoal = true;
+      let next = g;
+      if (g.id === 'g-home') {
+        const nextId = `g-home-${targetTier}`;
+        if (nagged) {
+          const stamp = nagged['goal:g-home'];
+          delete nagged['goal:g-home'];
+          if (stamp === today) nagged['goal:' + nextId] = stamp;
+        }
+        next = { ...next, id: nextId };
+        this.stateSaveDirty = true;
+      }
+      const q = quoteMove(this.state, targetTier, rentMult);
+      const what = `攒够 ${q.deposit}，搬到${HOME_TIER_LABEL[targetTier]}`;
+      if (next.need !== q.deposit || next.what !== what) {
+        next = { ...next, need: q.deposit, what };
+        this.stateSaveDirty = true;
+      }
+      kept.push(next);
+    }
+    if (kept.length !== this.state.goals.length || kept.some((g, i) => g !== this.state.goals[i])) {
+      this.state.goals = kept;
+      this.stateSaveDirty = true;
+    }
+    if (!stillHasHomeGoal && this.state.suppressAutoHomeGoal !== true && (hadHomeGoal || this.state.goals.length === 0)) {
+      const target = nextHomeTier(this.state.home.tier);
+      if (target) {
+        const q = quoteMove(this.state, target, rentMult);
+        this.state.goals.push({
+          id: `g-home-${target}`,
+          what: `攒够 ${q.deposit}，搬到${HOME_TIER_LABEL[target]}`,
+          need: q.deposit,
+          since: this.now().toISOString(),
+        });
+        this.stateSaveDirty = true;
+      }
+    }
+    const surviving = new Set(this.state.goals.map((g) => g.id));
+    for (const key of Object.keys(nagged)) {
+      if (key === 'goal:g-home' || (key.startsWith('goal:g-home-') && !surviving.has(key.slice('goal:'.length)))) {
+        delete nagged[key];
+        this.stateSaveDirty = true;
       }
     }
   }
@@ -5537,7 +5578,9 @@ export class LifeWorld implements World {
       const key = `goal:${g.id}`;
       if (this.state.nagged[key] === today || this.hasAttempt('goal', key)) continue;
       const msg = `攒够了：「${g.what}」要的自有资金有了。${formatWalletBrief(this.state.money)}（目标是自有攒够 ${g.need} 元）。`
-        + '搬不搬、什么时候搬，你自己看 —— 这只是一个数到齐了。';
+        + (resolveHomeGoalTier(g)
+          ? '搬不搬、什么时候搬，你自己看 —— 这只是一个数到齐了。'
+          : `自有资金已够目标『${g.what}』，什么时候办由你自己决定。`);
       const attempt = this.newAttempt('goal', { nagKey: key, date: today });
       const sent = await this.push('life.goal', msg, 'debounce', { attempt });
       if (generation !== this.stateGeneration) return;
@@ -10198,16 +10241,16 @@ export class LifeWorld implements World {
   private toolIntent(): ToolDef {
     return {
       name: 'life_intent',
-      description: '维护自我意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝/日程',
+      description: '意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝/日程/目标(goal)',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['topic'],
         properties: {
-          topic: { type: 'string', enum: ['habit', 'watch', 'want', 'ask', 'pledge', 'rhythm', 'decline', 'schedule'], description: '意向板块' },
+          topic: { type: 'string', enum: ['habit', 'watch', 'want', 'ask', 'pledge', 'rhythm', 'decline', 'schedule', 'goal'], description: '意向板块' },
           action: { type: 'string', description: 'want(add/drop)；日程add_event/postpone/done/drop。' },
-          what: { type: 'string', description: '事项内容。' },
-          when: { type: 'string', description: 'habit时机；日期。' },
+          what: { type: 'string', description: '内容。' },
+          when: { type: 'string', description: '时机/日期。' },
           drop: { type: ['boolean', 'string'], description: '删habit/watch(true或id)。' },
           scale: { type: 'string', enum: ['small', 'big'], description: '大小事。' },
           kind: { type: 'string', enum: ['thing', 'place', 'buy', 'go', 'do'], description: 'want类别。' },
@@ -10216,9 +10259,9 @@ export class LifeWorld implements World {
           cost: { type: 'number', description: 'ask花费。' },
           id: { type: 'string', description: 'ask/pledge/日程id。' },
           to: { type: 'string', description: 'pledge对象。' },
-          dueHours: { type: 'number', description: '承诺期限小时。' },
+          dueHours: { type: 'number', description: '期限小时。' },
           said: { type: 'string', description: '原话。' },
-          done: { type: 'boolean', description: '兑现或逾期认账。' },
+          done: { type: 'boolean', description: '兑现/认账。' },
           mode: { type: 'string', enum: ['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm'], description: '作息模式。' },
           morning_bias: { type: 'array', items: { type: 'string' }, description: '上午偏向。' },
           afternoon_bias: { type: 'array', items: { type: 'string' }, description: '下午偏向。' },
@@ -10230,6 +10273,17 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any = {}) => {
         const topic = String(args?.topic ?? '').trim().toLowerCase();
+        if (topic === 'goal') {
+          const now = this.now();
+          await this.settleBeforeTool(now);
+          const res = applyGoalIntent(this.state, args, now);
+          if (!res.ok) return { text: res.text, isError: true };
+          if (res.action !== 'list') {
+            this.saveDeliveredState();
+            this.emitLifeBroadcast(now);
+          }
+          return { text: res.text };
+        }
         if (topic === 'decline') {
           const now = this.now();
           await this.settleBeforeTool(now);
@@ -10279,7 +10333,7 @@ export class LifeWorld implements World {
         if (topic === 'ask') return this.toolAsk().handler(args);
         if (topic === 'pledge') return this.toolPledge().handler(args);
         if (topic === 'rhythm') return this.toolRhythmPrefer().handler(args);
-        return { text: `请指明意向板块 topic：habit / watch / want / ask / pledge / rhythm / decline / schedule。` };
+        return { text: `请指明意向板块 topic：habit / watch / want / ask / pledge / rhythm / decline / schedule / goal。` };
       },
     };
   }
@@ -17459,8 +17513,7 @@ export class LifeWorld implements World {
           const landLine = `菜园总土地 ${f.usedSlots}/${f.totalSlots} 块（${HOME_TIER_LABEL[s.home.tier]}自带 ${f.homeSlots} 块${f.leased ? ` + 城郊租地 ${f.leasedSlots} 块，月租 ${f.leasedMonthly} 元` : `；还可花 ${LEASE_SIGNUP_FEE} 元签 ${LEASE_PLOT_COUNT} 块城郊菜地`}）。`;
           const plotLines = f.plots.length
             ? f.plots.map((p) => {
-              const pct = Math.round(p.progress * 100);
-              const stateStr = p.withered ? '【已枯萎·需清理】' : p.ready ? '【已成熟可收割】' : `还差 ${p.daysLeft} 天(${pct}%)`;
+              const stateStr = p.withered ? '【已枯萎·需清理】' : p.ready ? '【已成熟可收割】' : `${p.remainingText}(${p.progressPct}%)`;
               return `- ${p.name}(id:${p.id})：${stateStr} · 浇水 ${p.waterCount} 次${p.wateredToday ? '[今日已浇]' : ''}${p.solarBonus ? '[当季+1]' : ''}${p.withered ? ' · 调 life_estate(domain="farm", action="harvest") 清理后重种' : ` · 预计收 ${p.expectedYield} 份`}`;
             }).join('\n')
             : '地里眼下空着。';
@@ -17656,6 +17709,7 @@ export class LifeWorld implements World {
             growMult: Number(buffs.crop_grow_mult) || 1,
             yieldBonus: Number(buffs.crop_yield_bonus) || 0,
             wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+            formatLocalTime: (at: Date) => fmtHm(at, j),
           });
           if (result.ok) {
             this.saveDeliveredState();
@@ -17739,7 +17793,7 @@ export class LifeWorld implements World {
           const penLines = rn.pens.length
             ? rn.pens.map((p) => {
               const colStr = p.collectableQty > 0 ? ` · 【可收 ${p.collectProductName}×${p.collectableQty}】` : '';
-              const matStr = p.mature ? `【已育成可收获 ${p.harvestProductName}×${p.harvestYield}】` : `育成还差 ${p.daysLeft} 天`;
+              const matStr = p.mature ? `【已育成可收获 ${p.harvestProductName}×${p.harvestYield}】` : `育成${p.remainingText}(${p.progressPct}%)`;
               return `- ${p.name}[${ANIMAL_GROUP_LABEL[p.group]}](id:${p.id})：${matStr}${colStr} · 照料 ${p.feedCount} 次${p.fedToday ? '[今日已喂]' : ''}${p.keep ? '[已保留·防出栏]' : ''}`;
             }).join('\n')
             : '栏位眼下都空着。';
@@ -17958,6 +18012,7 @@ export class LifeWorld implements World {
             yieldBonus: Number(buffs.ranch_yield_bonus) || 0,
             fishYieldBonus: Number(buffs.fish_yield_bonus) || 0,
             wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+            formatLocalTime: (at: Date) => fmtHm(at, j),
           });
           if (result.ok) {
             this.saveDeliveredState();
@@ -18622,11 +18677,12 @@ export class LifeWorld implements World {
       /* 目标进度只看自有资金，零花不算（单 17）。 */
       const goalOwn = s.money.ownCash ?? s.money.cash;
       parts.push(`目标：${s.goals.map((g) => {
-        if (g.done) return `${g.what}（已经做到了）`;
-        if (g.need > 0 && goalOwn >= g.need) {
-          return `${g.what}（自有资金够了，还没办）`;
+        if (g.done) return `${g.what}（${g.id}）（已经做到了）`;
+        if (g.need <= 0) return `${g.what}（${g.id}）（进行中）`;
+        if (goalOwn >= g.need) {
+          return `${g.what}（${g.id}）（自有资金够了，还没办）`;
         }
-        return `${g.what}（自有资金还差 ${Math.max(0, g.need - goalOwn)}）`;
+        return `${g.what}（${g.id}）（自有资金还差 ${Math.max(0, g.need - goalOwn)}）`;
       }).join('；')}`);
     }
 
@@ -18757,7 +18813,9 @@ export class LifeWorld implements World {
     }
     const farmSummary = farmNotes.length
       ? `（${farmNotes.join('；')}）`
-      : (f.plots.length ? `（在长：${f.plots.map((p) => `${p.name}约${p.daysLeft}天`).join('、')}）` : '（土地空着）');
+      : (f.plots.length
+        ? `（在长：${f.plots.map((p) => `${p.name}${p.remainingShort ? `还差${p.remainingShort}` : `约${Math.max(0.1, Number(p.daysLeft) || 0.1)}天`}`).join('、')}）`
+        : '（土地空着）');
     parts.push(`菜园：在种 ${f.usedSlots}/${f.totalSlots} 块地${f.leased ? '（含城郊租地4块）' : ''}${farmSummary}`);
     const rn = s.ranch;
     const ranchTotal = rn.totalSlots.chicken + rn.totalSlots.cow + rn.totalSlots.fish;
@@ -21073,11 +21131,12 @@ export class LifeWorld implements World {
           const goalOwn = s.money.ownCash ?? s.money.cash;
           return s.goals.map((g) => {
             if (g.done) return `${g.what}（已经做到了）`;
+            if (g.need <= 0) return `${g.what}（进行中）`;
             /*
              * 攒够了的要**明说「够」**，不能还写「还差 0」。
              * 「还差 0」读起来像没到，而「钱够了，还没办」才是她该做的那个判断的入口。
              */
-            if (g.need > 0 && goalOwn >= g.need) {
+            if (goalOwn >= g.need) {
               return `${g.what}（自有资金够了，还没办 —— 自有 ${Math.round(goalOwn)}，要 ${g.need}）`;
             }
             return `${g.what}（自有资金还差 ${Math.max(0, g.need - goalOwn)}）`;
@@ -21830,6 +21889,21 @@ export class LifeWorld implements World {
       : panel === 'market' ? 'career'
       : panel === 'library' || panel === 'workshop' ? 'extensions'
       : panel;
+
+    if (panelNorm === 'now' && (method === 'goalAdd' || method === 'goalDone' || method === 'goalDrop' || method === 'goalReplace')) {
+      const raw = (Array.isArray(args) ? args[0] : args) as Record<string, unknown> | undefined;
+      const goalAction = method === 'goalAdd' ? 'add' : method === 'goalDone' ? 'done' : method === 'goalDrop' ? 'drop' : 'replace';
+      const res = await this.runStateMutation(now, {}, (draft) => {
+        const r = applyGoalIntent(draft, { ...(raw && typeof raw === 'object' ? raw : {}), action: goalAction }, now);
+        return r.ok
+          ? { ok: true, text: r.text, id: r.id, goal: r.goal }
+          : { ok: false, reason: r.text, text: r.text };
+      });
+      if (!res.ok) {
+        return { ok: false, reason: res.reason || res.text || '这次目标操作没有成功。', errorCode: res.errorCode };
+      }
+      return { ok: true, message: res.text, text: res.text, goalId: res.id, goal: res.goal, ...this.panelSnapshot(now) };
+    }
 
     if (method === 'readArtifact') {
       const rawArt = (Array.isArray(args) ? args[0] : args) as any;
