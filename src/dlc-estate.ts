@@ -54,6 +54,8 @@ export interface DlcNpcSalesLedger {
 export interface DlcShopState {
   status: 'none' | 'open' | 'hibernating';
   shopId?: string;
+  /** 小店当前挂在 Hub 的哪个城邦 townId（迁居同步与错位自愈核对用）。 */
+  townId?: string;
   shopType?: string;
   sizeTier?: 'small' | 'medium' | 'large';
   name?: string;
@@ -67,6 +69,8 @@ export interface DlcShopState {
   lastSyncedAt?: string;
   hibernatedByDlc?: boolean;
   pendingSyncStatus?: 'open' | 'hibernating' | null;
+  /** 最近一次换业态时间戳（ms），用于 7 天冷却校验。 */
+  lastTypeChangedAtMs?: number;
 }
 
 export interface DlcEstateState {

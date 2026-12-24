@@ -583,6 +583,28 @@ export function formatMainMealPreview(recipe: Pick<RecipeDef, 'id' | 'name' | 't
   return `独立主菜槽(可叠饮品) · ${durTxt} · ${ptsTxt}点五维调和(${preset.name}·亲和 ${affTxt}${tier3Txt}) · ${moodTxt}`;
 }
 
+const MEAL_TIER_RANK: Record<'simple' | 'chef' | 'feast', number> = {
+  simple: 1,
+  chef: 2,
+  feast: 3,
+};
+const PRESERVE_HIGHER_MEAL_MIN_REMAINING_MS = 4 * 3_600_000;
+
+export function shouldPreserveExistingMealBuff(
+  existing: ActiveMealBuff | null | undefined,
+  incomingTier: 'simple' | 'chef' | 'feast',
+  nowMs: number,
+  explicitAllocation: boolean,
+): boolean {
+  if (!existing) return false;
+  if (explicitAllocation) return false;
+  const remainingMs = existing.expiresAtMs - nowMs;
+  if (remainingMs <= PRESERVE_HIGHER_MEAL_MIN_REMAINING_MS) return false;
+  const existingRank = Number(existing.tier) || 1;
+  const incomingRank = MEAL_TIER_RANK[incomingTier] ?? 1;
+  return existingRank > incomingRank;
+}
+
 export function applyMainMealEffectOnEat(
   state: RecipeHostState,
   opts: {
@@ -606,32 +628,55 @@ export function applyMainMealEffectOnEat(
   healingBounceNote?: string;
   bouncedEnergyGain?: number;
   activeMealBuff?: ActiveMealBuff;
+  mealBuffPreserved?: boolean;
+  preservedMealName?: string;
 } {
   const nowMs = now.getTime();
   const recipeKey = opts.id ?? opts.recipeId;
-  const created = createActiveMealBuff({
-    recipeId: recipeKey,
-    recipeName: opts.name,
-    tier: opts.tier,
-    quality: opts.quality,
-    cuisineId: opts.cuisineId,
-    mealAllocation: opts.mealAllocation,
+  const preserveHigher = shouldPreserveExistingMealBuff(
+    state.activeMealBuff,
+    opts.tier,
     nowMs,
-  });
-  if (!created.ok || !created.activeMealBuff) {
-    return {
-      ok: false,
-      reason: `配点不合法：${created.reason ?? '参数错误'}`,
-      mainMealBuffSummary: '',
-    };
+    opts.mealAllocation !== undefined,
+  );
+
+  let activeMeal: ActiveMealBuff;
+  let mainMealBuffSummary: string;
+  let mealBuffPreserved: boolean | undefined;
+  let preservedMealName: string | undefined;
+
+  if (preserveHigher && state.activeMealBuff) {
+    activeMeal = state.activeMealBuff;
+    const remHours = Math.max(1, Math.round(((activeMeal.expiresAtMs - nowMs) / 3_600_000) * 10) / 10);
+    mainMealBuffSummary = `保留原高档正餐余韵「${activeMeal.recipeName}」（剩余约 ${remHours}h，未被本次清淡简餐顶掉）`;
+    mealBuffPreserved = true;
+    preservedMealName = activeMeal.recipeName;
+  } else {
+    const created = createActiveMealBuff({
+      recipeId: recipeKey,
+      recipeName: opts.name,
+      tier: opts.tier,
+      quality: opts.quality,
+      cuisineId: opts.cuisineId,
+      mealAllocation: opts.mealAllocation,
+      nowMs,
+    });
+    if (!created.ok || !created.activeMealBuff) {
+      return {
+        ok: false,
+        reason: `配点不合法：${created.reason ?? '参数错误'}`,
+        mainMealBuffSummary: '',
+      };
+    }
+    activeMeal = created.activeMealBuff;
+    state.activeMealBuff = activeMeal;
+    // 兼容只读投影槽：覆盖移除旧 main_meal（含老档旧条目），computeEffectivePassives 严格跳过投影不计数值。
+    const projected = projectActiveMealBuff(activeMeal);
+    state.activeItemBuffs = state.activeItemBuffs ?? [];
+    const { nextBuffs } = applyActiveItemBuff(state.activeItemBuffs, projected, nowMs);
+    state.activeItemBuffs = nextBuffs;
+    mainMealBuffSummary = created.mainMealBuffSummary ?? formatMainMealBuffSummary(activeMeal);
   }
-  const activeMeal = created.activeMealBuff;
-  state.activeMealBuff = activeMeal;
-  // 兼容只读投影槽：覆盖移除旧 main_meal（含老档旧条目），computeEffectivePassives 严格跳过投影不计数值。
-  const projected = projectActiveMealBuff(activeMeal);
-  const { nextBuffs } = applyActiveItemBuff(state.activeItemBuffs, projected, nowMs);
-  state.activeItemBuffs = nextBuffs;
-  const mainMealBuffSummary = created.mainMealBuffSummary ?? formatMainMealBuffSummary(activeMeal);
 
   // 在常态扣减前先采样极端疲惫/低落阈值，避免先拉低 gloom 漏掉加倍疗愈回弹
   const tired = Boolean(state.moodFacets && state.moodFacets.fatigue >= 65);
@@ -688,6 +733,7 @@ export function applyMainMealEffectOnEat(
     ok: true,
     mainMealBuffSummary,
     activeMealBuff: activeMeal,
+    ...(mealBuffPreserved ? { mealBuffPreserved, preservedMealName } : {}),
     ...(moodHealNote ? { moodHealNote } : {}),
     ...(clearedBadMood ? { clearedBadMood } : {}),
     ...(healingBounceNote ? { healingBounceNote } : {}),

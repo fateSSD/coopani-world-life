@@ -14,7 +14,7 @@ import type {
   WeatherCode,
 } from './bridge.ts';
 import { CITY_SPECIALTIES_EXTRA } from './town-specialties-extra.ts';
-import { findJob } from './jobs.ts';
+import { findJob, normalizeCityName } from './jobs.ts';
 
 export type SkillDomain =
   | 'cooking'
@@ -218,7 +218,7 @@ export function findSpecialty(
   const s = String(q || '').trim().toLowerCase();
   if (!s) return null;
   const merged = extraSpecialties?.length ? [...CITY_SPECIALTIES, ...extraSpecialties] : CITY_SPECIALTIES;
-  const norm = city ? String(city).trim().replace(/[市省区县]$/, '') : '';
+  const norm = city ? normalizeCityName(city) : '';
   const pool = norm
     ? merged.filter((x) => x.city === norm || x.city === '通用')
     : merged;
@@ -238,7 +238,7 @@ export function specialtiesForCity(
   if (route.tier === 2) {
     return merged.filter((x) => x.city === route.builtinCity || x.city === '通用');
   }
-  const cityName = route.city ? route.city.replace(/[市省区县]$/, '') : '';
+  const cityName = route.city ? normalizeCityName(route.city) : '';
   return merged.filter((x) => (cityName && x.city === cityName) || x.city === '通用');
 }
 
@@ -569,7 +569,7 @@ export function resolveCitySceneRoute(
     if (cityOrCtx.cityArchetype) {
       return {
         tier: 3,
-        city: rawCity.replace(/[市省区县]$/, ''),
+        city: normalizeCityName(rawCity),
         archetype: cityOrCtx.cityArchetype,
         seasonTag: cityOrCtx.seasonTag,
         weatherCode: cityOrCtx.weatherCode,
@@ -579,7 +579,7 @@ export function resolveCitySceneRoute(
     if (!rawCity && opts?.legacyDefaultCity === 'lanzhou') {
       return { tier: 2, builtinCity: '兰州' };
     }
-    return { tier: 4, city: rawCity.replace(/[市省区县]$/, '') };
+    return { tier: 4, city: normalizeCityName(rawCity) };
   }
 
   const rawStr = typeof cityOrCtx === 'string' ? cityOrCtx.trim() : '';
@@ -588,7 +588,7 @@ export function resolveCitySceneRoute(
   if (opts?.legacyDefaultCity === 'lanzhou') {
     return { tier: 2, builtinCity: '兰州' };
   }
-  return { tier: 4, city: rawStr.replace(/[市省区县]$/, '') };
+  return { tier: 4, city: normalizeCityName(rawStr) };
 }
 
 function pickArchetypeScene(route: Extract<CitySceneRoute, { tier: 3 }>): { place: string; hint: string } {

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CITY_TAGS, CITY_TAGS_COUNT, cityTagOf } from '../src/city-tags.ts';
 import { CITY_SPECIALTIES, specialtiesForCity } from '../src/town-life.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
@@ -38,7 +38,7 @@ test('单 42 Life：CITY_TAGS_COUNT === 267，赛里木湖标签与 Journey CITI
   const journeyRoot = process.env.JOURNEY_ROOT;
   const journeyCities = journeyRoot
     ? join(journeyRoot, 'src/geo/cities.ts')
-    : new URL('../../../2026-10-31-11-15-27/coopani-world-journey/src/geo/cities.ts', import.meta.url);
+    : fileURLToPath(new URL('../../../2026-10-31-11-15-27/coopani-world-journey/src/geo/cities.ts', import.meta.url));
   if (!existsSync(journeyCities)) {
     t.diagnostic('未找到 Journey src/geo/cities.ts（可设 JOURNEY_ROOT 指向 Journey 仓根），跳过跨仓逐城对读');
     t.skip('Journey 仓不可达');

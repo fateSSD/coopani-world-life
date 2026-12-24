@@ -105,7 +105,7 @@
               "list",
               "switch"
             ],
-            "description": "work(出工，默认)/list(查岗位)/switch(切换常做职业)。"
+            "description": "work(默认)/list/switch"
           },
           "what": {
             "type": "string",
@@ -127,7 +127,7 @@
     },
     {
       "name": "life_move",
-      "description": "搬换住处档位（押二，自有资金）、同城换街、Hub 跨城迁居，或选购/摆放家居物品；action=home_catalog 查45件家居目录。",
+      "description": "换房档/换街/跨城迁居或买摆家居；home_catalog 查家居目录。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -140,11 +140,11 @@
               "buy_home_item",
               "place_home_item"
             ],
-            "description": "move(搬家/换街/迁城，默认)/home_catalog(看家居目录)/buy_home_item(购置)/place_home_item(摆放)。"
+            "description": "move(默认)/home_catalog/buy_home_item/place_home_item"
           },
           "item": {
             "type": "string",
-            "description": "buy_home_item/place_home_item 时的家居 id 或名称。"
+            "description": "家居id或名称(buy/place用)"
           },
           "tier": {
             "type": "string",
@@ -173,7 +173,7 @@
               "study",
               "balcony"
             ],
-            "description": "home_catalog 房间筛选：living(客厅)/bedroom(卧室)/kitchen(厨房)/study(书房/盥洗间)/balcony(阳台)；不传则按 5 房间分组列出全部未购家具。"
+            "description": "房间筛选 living客厅/bedroom卧室/kitchen厨房/study书房/balcony阳台(默认全部)"
           }
         }
       },
@@ -268,7 +268,7 @@
     },
     {
       "name": "life_buy",
-      "description": "早晚市/鱼市街摊(stall)/小店(shop)买货；action=ad_board看招贴、taste试吃、claim_coupon领9折熟客条。",
+      "description": "早晚市/摊(stall)/跨城小店(shop)买货；ad_board/taste/claim_coupon见action；同名加shop_id。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -323,6 +323,10 @@
           "use_now": {
             "type": "boolean",
             "description": "买后即自用"
+          },
+          "shop_id": {
+            "type": "string",
+            "description": "店id(shp_)消歧"
           }
         }
       },
@@ -355,6 +359,23 @@
               "reprice"
             ],
             "description": "操作类型"
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "chalkboard",
+              "headline_local",
+              "headline_global"
+            ],
+            "description": "ad_post档位。"
+          },
+          "slogan": {
+            "type": "string",
+            "description": "招贴词1~30字。"
+          },
+          "consign": {
+            "type": "boolean",
+            "description": "单机post=true进寄售摊。"
           },
           "ack": {
             "type": "boolean",
@@ -407,7 +428,7 @@
           },
           "shop": {
             "type": "object",
-            "description": "小店参数(op/商品/价格/场次)；reprice 传 item_id+unit_price。",
+            "description": "小店参数(op/价格/库存等)；list默认全服跨城,可传town_id；reprice传item_id+unit_price。",
             "additionalProperties": true
           },
           "use_pantry": {
@@ -471,23 +492,6 @@
                 "description": "体质(0-5)"
               }
             }
-          },
-          "tier": {
-            "type": "string",
-            "enum": [
-              "chalkboard",
-              "headline_local",
-              "headline_global"
-            ],
-            "description": "ad_post档位。"
-          },
-          "slogan": {
-            "type": "string",
-            "description": "招贴词1~30字。"
-          },
-          "consign": {
-            "type": "boolean",
-            "description": "单机post=true进寄售摊。"
           }
         }
       },
@@ -516,7 +520,7 @@
               "cabinet",
               "uncabinet"
             ],
-            "description": "list(默认)/consume/enjoy/equip_buff/cabinet/uncabinet"
+            "description": "list(默认)"
           },
           "item_id": {
             "type": "string",
@@ -538,7 +542,7 @@
     },
     {
       "name": "life_estate",
-      "description": "打理菜园(farm)与牧场(ranch)：状态/清单/种浇肥收/养喂精料收蛋奶/保留(keep)/诊治/租地帮手代管/行商清仓；空参查状态。",
+      "description": "打理菜园与牧场：种浇肥收/养喂收蛋奶/租地帮手/行商清仓等；空参查状态。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -549,7 +553,7 @@
               "farm",
               "ranch"
             ],
-            "description": "领域(farm菜园/ranch牧场，可自动识别)。"
+            "description": "菜园/牧场(可自动识别)"
           },
           "action": {
             "type": "string",
@@ -678,7 +682,7 @@
           },
           "domain": {
             "type": "string",
-            "description": "学识或研修领域：cooking(厨艺)/agri(农牧)/craft(手作)/music(音乐)/art(艺术)/general(通识)，支持中英文。"
+            "description": "领域:cooking厨艺/agri农牧/craft手作/music音乐/art艺术/general通识(可中文)"
           },
           "points": {
             "type": "number",
@@ -710,7 +714,7 @@
     },
     {
       "name": "life_finance",
-      "description": "家庭账本收支明细查询(summary)，以及本地信用社额度查询(status)、微息借款(borrow)与还款(repay)。",
+      "description": "家庭账本(summary)、信用社额度(status)/借款(borrow)/还款(repay)。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -723,7 +727,7 @@
               "borrow",
               "repay"
             ],
-            "description": "summary(账本汇总，默认)/status(借贷额度)/borrow(借款)/repay(还款)。"
+            "description": "summary(默认)/status/borrow/repay"
           },
           "range": {
             "type": "string",
@@ -766,7 +770,7 @@
               14,
               30
             ],
-            "description": "借款期限(7/14/30天)。"
+            "description": "期限(天)"
           },
           "purpose": {
             "type": "string",
@@ -782,7 +786,7 @@
               "rmb",
               "whale"
             ],
-            "description": "账本币种：rmb 元账本（默认）| whale 鲸联券独立流水。"
+            "description": "rmb元(默认)/whale鲸券"
           }
         }
       },
@@ -795,156 +799,156 @@
       }
     },
     {
-        "name": "life_intent",
-        "description": "意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝/日程/目标(goal)",
-        "parameters": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "topic"
-          ],
-          "properties": {
-            "topic": {
-              "type": "string",
-              "enum": [
-                "habit",
-                "watch",
-                "want",
-                "ask",
-                "pledge",
-                "rhythm",
-                "decline",
-                "schedule",
-                "goal"
-              ],
-              "description": "意向板块"
+      "name": "life_intent",
+      "description": "意向账本：常态(habit)/留意(watch)/想要(want)/悬着(ask)/承诺(pledge)/节律/拒绝/日程/目标(goal)",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "topic"
+        ],
+        "properties": {
+          "topic": {
+            "type": "string",
+            "enum": [
+              "habit",
+              "watch",
+              "want",
+              "ask",
+              "pledge",
+              "rhythm",
+              "decline",
+              "schedule",
+              "goal"
+            ],
+            "description": "意向板块"
+          },
+          "action": {
+            "type": "string",
+            "description": "want(add/drop)；日程add_event/postpone/done/drop。"
+          },
+          "what": {
+            "type": "string",
+            "description": "内容。"
+          },
+          "when": {
+            "type": "string",
+            "description": "时机/日期。"
+          },
+          "drop": {
+            "type": [
+              "boolean",
+              "string"
+            ],
+            "description": "删habit/watch(true或id)。"
+          },
+          "scale": {
+            "type": "string",
+            "enum": [
+              "small",
+              "big"
+            ],
+            "description": "大小事。"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "thing",
+              "place",
+              "buy",
+              "go",
+              "do"
+            ],
+            "description": "want类别。"
+          },
+          "note": {
+            "type": "string",
+            "description": "备注。"
+          },
+          "blocked": {
+            "type": "string",
+            "enum": [
+              "money",
+              "time",
+              "ask",
+              "doubt",
+              "info",
+              "answer"
+            ],
+            "description": "ask卡点。"
+          },
+          "cost": {
+            "type": "number",
+            "description": "ask花费。"
+          },
+          "id": {
+            "type": "string",
+            "description": "ask/pledge/日程id。"
+          },
+          "to": {
+            "type": "string",
+            "description": "pledge对象。"
+          },
+          "dueHours": {
+            "type": "number",
+            "description": "期限小时。"
+          },
+          "said": {
+            "type": "string",
+            "description": "原话。"
+          },
+          "done": {
+            "type": "boolean",
+            "description": "兑现/认账。"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "random_rhythm",
+              "fixed_rhythm",
+              "self_rhythm"
+            ],
+            "description": "作息模式。"
+          },
+          "morning_bias": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "action": {
-              "type": "string",
-              "description": "want(add/drop)；日程add_event/postpone/done/drop。"
+            "description": "上午偏向。"
+          },
+          "afternoon_bias": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "what": {
-              "type": "string",
-              "description": "内容。"
+            "description": "下午偏向。"
+          },
+          "evening_bias": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "when": {
-              "type": "string",
-              "description": "时机/日期。"
-            },
-            "drop": {
-              "type": [
-                "boolean",
-                "string"
-              ],
-              "description": "删habit/watch(true或id)。"
-            },
-            "scale": {
-              "type": "string",
-              "enum": [
-                "small",
-                "big"
-              ],
-              "description": "大小事。"
-            },
-            "kind": {
-              "type": "string",
-              "enum": [
-                "thing",
-                "place",
-                "buy",
-                "go",
-                "do"
-              ],
-              "description": "want类别。"
-            },
-            "note": {
-              "type": "string",
-              "description": "备注。"
-            },
-            "blocked": {
-              "type": "string",
-              "enum": [
-                "money",
-                "time",
-                "ask",
-                "doubt",
-                "info",
-                "answer"
-              ],
-              "description": "ask卡点。"
-            },
-            "cost": {
-              "type": "number",
-              "description": "ask花费。"
-            },
-            "id": {
-              "type": "string",
-              "description": "ask/pledge/日程id。"
-            },
-            "to": {
-              "type": "string",
-              "description": "pledge对象。"
-            },
-            "dueHours": {
-              "type": "number",
-              "description": "期限小时。"
-            },
-            "said": {
-              "type": "string",
-              "description": "原话。"
-            },
-            "done": {
-              "type": "boolean",
-              "description": "兑现/认账。"
-            },
-            "mode": {
-              "type": "string",
-              "enum": [
-                "off",
-                "random_rhythm",
-                "fixed_rhythm",
-                "self_rhythm"
-              ],
-              "description": "作息模式。"
-            },
-            "morning_bias": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "上午偏向。"
-            },
-            "afternoon_bias": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "下午偏向。"
-            },
-            "evening_bias": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "晚间偏向。"
-            },
-            "preferred_bed_hour": {
-              "type": "number",
-              "description": "就寝小时(21-26)。"
-            },
-            "reset": {
-              "type": "boolean",
-              "description": "清空节律。"
-            }
+            "description": "晚间偏向。"
+          },
+          "preferred_bed_hour": {
+            "type": "number",
+            "description": "就寝小时(21-26)。"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "清空节律。"
           }
-        },
-        "tags": [
-          "write"
-        ]
+        }
       },
+      "tags": [
+        "write"
+      ]
+    },
     {
       "name": "life_social",
-      "description": "社交往来：出门逛逛(out)/收下礼物(gift)/邻里串门(visit)/Hub鱼间私信与街坊关系(mail)。",
+      "description": "社交往来：出门(out)/收礼(gift)/串门(visit)/鱼间私信(mail，travel卡片约旅游或取消)。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1002,6 +1006,11 @@
             "type": "string",
             "description": "私信正文。"
           },
+          "travel": {
+            "type": "object",
+            "description": "行程卡:{action:\"propose/counter/accept/cancel\",city,days,transportMode,meet,departAt,note,tripId}",
+            "additionalProperties": true
+          },
           "rel_type": {
             "type": "string",
             "enum": [
@@ -1024,7 +1033,7 @@
     },
     {
       "name": "life_photo",
-      "description": "拍生活瞬间入相册(shoot)/预览提示词(preview)/翻相册(list)/挂墙(pin_wall)/工坊照片回忆(interact)/只读看素材库目录(list_library)。",
+      "description": "在家拍生活照(shoot)/预览(preview)/相册(list)/挂墙(pin_wall)/回忆(interact)/素材(list_library)；旅途用journey_photo。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1039,7 +1048,7 @@
               "interact",
               "list_library"
             ],
-            "description": "shoot(默认)/preview/list/pin_wall/interact/list_library"
+            "description": "shoot(默认)"
           },
           "title": {
             "type": "string",
@@ -1072,11 +1081,11 @@
           },
           "props": {
             "type": "string",
-            "description": "手边物品名（匹配素材库）"
+            "description": "物品名(匹配素材)"
           },
           "scene": {
             "type": "string",
-            "description": "可选场景名或素材库 id（匹配 scenes）"
+            "description": "场景名或素材id"
           },
           "outfit": {
             "type": "string",
@@ -1096,7 +1105,7 @@
           },
           "ns_id": {
             "type": "string",
-            "description": "interact 工坊照片全局 id"
+            "description": "工坊照片全局id"
           },
           "query": {
             "type": "string",
@@ -1108,7 +1117,7 @@
               "view",
               "pin_wall"
             ],
-            "description": "interact 动作(view/pin_wall)"
+            "description": "interact动作"
           }
         }
       },
@@ -1133,7 +1142,7 @@
               "write",
               "read"
             ],
-            "description": "write/read(不填有body按write，否则read)。"
+            "description": "write/read"
           },
           "body": {
             "type": "string",

@@ -393,6 +393,8 @@ export interface HomeDecorState {
   travelDisplaySlots?: TravelDisplayEntry[];
   legacyKitchenSlots?: string[];
   archivedOwnedMeta?: Record<string, { name: string; room: HomeRoomId; slot: HomeSlotId; modId: string }>;
+  /** 合租公共四区搭子家具 id（运行时由 LifeWorld.syncSharedLease 同步；仅参与被动数值加成槽位取优，不含 bedroom，不抬高舒适称号或结构槽位）。 */
+  sharedPublicItemIds?: string[];
 }
 
 export const NEIGHBOR_COLLECTION_MAX_SLOTS = 3;
@@ -505,6 +507,9 @@ export function normHomeDecor(
     travelDisplaySlots,
     legacyKitchenSlots: [...legacyKitchenSlots],
     archivedOwnedMeta,
+    ...((Array.isArray(o.sharedPublicItemIds) && o.sharedPublicItemIds.length)
+      ? { sharedPublicItemIds: [...new Set(o.sharedPublicItemIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim().slice(0, 120)))].slice(0, 20) }
+      : {}),
   };
 }
 
@@ -645,8 +650,39 @@ export function computeHomePassiveBonuses(
   let photoWallSlotsUnlocked = 0;
   let petSlotsBonus = 0;
 
+  // 合租公共四区同槽位「取优共享」：仅公共四区、排除 bedroom；同槽位比较被动软数值贡献取更高者（同分保自家），
+  // 绝不解锁额外结构槽位（荣誉柜/照片墙/宠物位只按自家摆放计算），最终全部经过下方 HOME_GLOBAL_CAPS 单人封顶。
+  const passiveScore = (it: HomeDecorItemDef): number => {
+    const b = it.bonuses;
+    return (b.decayRelief ?? 0) + (b.nightDecayRelief ?? 0) + (b.loadRelief ?? 0) + (b.knowledgeEfficiency ?? 0)
+      + (b.craftQualityBonus ?? 0) + (b.moodRecoveryBonus ?? 0) + (b.foodEfficiencyBonus ?? 0) + (b.cookTimeRelief ?? 0)
+      + (b.feastPriceBonus ?? 0) + (b.pantryFreshnessBonus ?? 0);
+  };
+  const passiveItems: HomeDecorItemDef[] = [...placedItems];
+  if (atHome && Array.isArray(safe.sharedPublicItemIds) && safe.sharedPublicItemIds.length) {
+    const bestBySlot = new Map<string, HomeDecorItemDef>();
+    for (const it of placedItems) bestBySlot.set(`${it.room}.${it.slot}`, it);
+    for (const rawId of safe.sharedPublicItemIds) {
+      if (!rawId || !byId.has(rawId)) continue;
+      const cand = byId.get(rawId)!;
+      if (cand.room === 'bedroom' || !(['living_room', 'kitchen', 'bathroom', 'balcony'] as const).includes(cand.room as 'living_room')) continue;
+      const key = `${cand.room}.${cand.slot}`;
+      const cur = bestBySlot.get(key);
+      if (!cur || passiveScore(cand) > passiveScore(cur)) bestBySlot.set(key, cand);
+    }
+    passiveItems.length = 0;
+    passiveItems.push(...bestBySlot.values());
+  }
+
   for (const item of placedItems) {
     comfortScore += item.comfort;
+    const b = item.bonuses;
+    honorSlotsUnlocked = Math.max(honorSlotsUnlocked, b.honorSlots ?? 0);
+    photoWallSlotsUnlocked = Math.max(photoWallSlotsUnlocked, b.photoWallSlots ?? 0);
+    petSlotsBonus += b.petSlots ?? 0;
+  }
+
+  for (const item of passiveItems) {
     const b = item.bonuses;
     decayRelief += b.decayRelief ?? 0;
     nightDecayRelief += b.nightDecayRelief ?? 0;
@@ -658,9 +694,6 @@ export function computeHomePassiveBonuses(
     cookTimeRelief += b.cookTimeRelief ?? 0;
     feastPriceBonus += b.feastPriceBonus ?? 0;
     pantryFreshnessBonus += b.pantryFreshnessBonus ?? 0;
-    honorSlotsUnlocked = Math.max(honorSlotsUnlocked, b.honorSlots ?? 0);
-    photoWallSlotsUnlocked = Math.max(photoWallSlotsUnlocked, b.photoWallSlots ?? 0);
-    petSlotsBonus += b.petSlots ?? 0;
   }
 
   // 单 22：旅行陈列角三类居家被动（仅严格居家生效；同类最多 2 件，封顶 +10% / +10% / +8%）。

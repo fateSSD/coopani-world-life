@@ -251,6 +251,44 @@ export interface HubMessage {
   createdAt: string;
 }
 
+/** 信箱结伴行程卡（服务端 travel_trip_json / meta.travel 的只读视图，2026-12-24）。 */
+export interface HubMailTravelTrip {
+  schemaVersion?: 1;
+  tripId: string;
+  phase: 'DRAFTING' | 'LOCKED' | 'CANCELLED';
+  city: string;
+  cityId?: string;
+  days: number;
+  transportMode?: string;
+  meet?: string;
+  departureTsMs?: number;
+  proposerPetId?: string;
+  proposerName?: string;
+  lastOfferByPetId?: string;
+  lastOfferByName?: string;
+  note?: string;
+  revision?: number;
+  updatedAtMs?: number;
+  cancelledByPetId?: string;
+  actorPetId?: string;
+  action?: string;
+  summary?: string;
+}
+
+/** 发给 Hub 顶层 `travel` 字段的白名单参数（Hub 侧 .strict()，多传键会被拒）。 */
+export interface HubMailTravelInput {
+  action: 'propose' | 'counter' | 'accept' | 'cancel';
+  city?: string;
+  cityId?: string;
+  days?: number;
+  transportMode?: string;
+  meet?: string;
+  departAt?: string;
+  departureTsMs?: number;
+  note?: string;
+  tripId?: string;
+}
+
 export function hubAuthFilePath(dataDir: string): string {
   return join(dataDir, HUB_AUTH_FILENAME);
 }
@@ -863,6 +901,7 @@ export async function hubJoinTown(
   townName?: string;
   street?: string;
   streetName?: string;
+  shopRelocation?: { shopId: string; fromTownId: string; toTownId: string } | null;
   reason?: string;
 }> {
   const res = await hubRequest<{
@@ -870,6 +909,7 @@ export async function hubJoinTown(
     townName: string;
     street: string;
     streetName: string;
+    shopRelocation?: { shopId: string; fromTownId: string; toTownId: string } | null;
   }>(hubUrl, `/v1/towns/${encodeURIComponent(townId)}/join`, {
     method: 'POST',
     token,
@@ -885,6 +925,7 @@ export async function hubJoinTown(
     townName: res.data.townName,
     street: res.data.street,
     streetName: res.data.streetName,
+    shopRelocation: res.data.shopRelocation ?? null,
   };
 }
 
@@ -2159,6 +2200,7 @@ export async function hubGetMessages(
   ok: boolean;
   lastReadMsgId: number;
   messages: HubMessage[];
+  travelTrip?: HubMailTravelTrip | null;
   reason?: string;
   errorCode?: string;
   attempts?: number;
@@ -2171,7 +2213,7 @@ export async function hubGetMessages(
   const timeoutMs = opts.timeoutMs ?? HUB_MAIL_READ_TIMEOUTS.messages;
   const retry = hubReadRetryOpts(timeoutMs);
 
-  const res = await hubRequest<{ lastReadMsgId: number; messages: HubMessage[] }>(
+  const res = await hubRequest<{ lastReadMsgId: number; messages: HubMessage[]; travelTrip?: HubMailTravelTrip | null }>(
     hubUrl,
     `/v1/social/conversations/${encodeURIComponent(conversationId)}/messages${qs ? `?${qs}` : ''}`,
     {
@@ -2196,6 +2238,7 @@ export async function hubGetMessages(
     ok: true,
     lastReadMsgId: Number(res.data.lastReadMsgId ?? 0),
     messages: sortHubMessagesChronologically(Array.isArray(res.data.messages) ? res.data.messages : []),
+    travelTrip: res.data.travelTrip && typeof res.data.travelTrip === 'object' ? res.data.travelTrip : null,
     attempts: res.attempts,
   };
 }
@@ -2204,10 +2247,16 @@ export async function hubSendMessage(
   hubUrl: string,
   token: string,
   conversationId: string,
-  payload: { body: string; msgType?: 'text' | 'postcard' | 'gift_note'; clientMsgId: string },
+  payload: {
+    body: string;
+    msgType?: 'text' | 'postcard' | 'gift_note';
+    clientMsgId: string;
+    meta?: Record<string, unknown>;
+    travel?: HubMailTravelInput;
+  },
   timeoutMs = 4000,
-): Promise<{ ok: boolean; message?: HubMessage; reason?: string }> {
-  const res = await hubRequest<HubMessage>(
+): Promise<{ ok: boolean; message?: HubMessage; travelTrip?: HubMailTravelTrip | null; reason?: string; errorCode?: string }> {
+  const res = await hubRequest<HubMessage & { travelTrip?: HubMailTravelTrip | null }>(
     hubUrl,
     `/v1/social/conversations/${encodeURIComponent(conversationId)}/messages`,
     {
@@ -2216,14 +2265,20 @@ export async function hubSendMessage(
       body: {
         msgType: payload.msgType ?? 'text',
         body: payload.body,
-        meta: {},
+        meta: payload.meta ?? {},
         clientMsgId: payload.clientMsgId,
+        ...(payload.travel ? { travel: payload.travel } : {}),
       },
       timeoutMs,
     },
   );
-  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
-  return { ok: true, message: res.data };
+  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage, errorCode: res.errorCode };
+  return {
+    ok: true,
+    message: res.data,
+    travelTrip: res.data.travelTrip
+      ?? ((res.data.meta?.travel && typeof res.data.meta.travel === 'object') ? (res.data.meta.travel as unknown as HubMailTravelTrip) : null),
+  };
 }
 
 export async function hubMarkConversationRead(
@@ -2381,6 +2436,7 @@ export interface HubFishShop {
   ownerPetId: string;
   ownerName: string;
   townId: string;
+  townName?: string;
   shopType: string;
   shopTypeName: string;
   sizeTier: 'small' | 'medium' | 'large';
@@ -2469,6 +2525,63 @@ export async function hubSetFishShopStatus(
   );
   if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
   return { ok: true, status: res.data.status, starRating: res.data.starRating };
+}
+
+export async function hubUpdateFishShop(
+  hubUrl: string,
+  token: string,
+  shopId: string,
+  payload: {
+    name?: string;
+    shopType?: string;
+    autoRemoveIncompatible?: boolean;
+  },
+  timeoutMs = 5000,
+): Promise<{
+  ok: boolean;
+  shop?: HubFishShop;
+  feeChargedWhale?: number;
+  whaleBalance?: number;
+  removedItems?: Array<{ id: string; itemName: string; itemKind: string; quality: string; stock: number; unitPrice?: number; meta?: Record<string, unknown> }>;
+  reason?: string;
+  errorCode?: string;
+  unsupportedByHub?: boolean;
+}> {
+  const res = await hubRequest<any>(
+    hubUrl,
+    `/v1/shops/${encodeURIComponent(shopId)}`,
+    { method: 'PATCH', token, body: payload, timeoutMs },
+  );
+  if (!res.ok) {
+    const unsupportedByHub = res.status === 405 || (res.status === 404 && res.errorCode !== 'SHOP_NOT_FOUND');
+    return {
+      ok: false,
+      unsupportedByHub,
+      errorCode: res.errorCode,
+      reason: unsupportedByHub
+        ? '当前总服版本暂不支持改名/换业态，请升级总服后再试，未扣鲸联券。'
+        : res.errorMessage,
+    };
+  }
+  const rawShop = res.data?.shop ?? (res.data?.id ? res.data : undefined);
+  const removedItems = Array.isArray(res.data?.removedItems)
+    ? res.data.removedItems.map((it: any) => ({
+        id: String(it.id ?? ''),
+        itemName: String(it.itemName ?? ''),
+        itemKind: String(it.itemKind ?? 'drink'),
+        quality: String(it.quality ?? 'good'),
+        stock: Math.max(0, Number(it.stock ?? 0)),
+        ...(it.unitPrice !== undefined ? { unitPrice: Number(it.unitPrice) } : {}),
+        ...(it.meta && typeof it.meta === 'object' ? { meta: it.meta as Record<string, unknown> } : {}),
+      }))
+    : [];
+  return {
+    ok: true,
+    ...(rawShop ? { shop: rawShop as HubFishShop } : {}),
+    ...(res.data?.feeChargedWhale !== undefined ? { feeChargedWhale: Number(res.data.feeChargedWhale) } : {}),
+    ...(res.data?.whaleBalance !== undefined ? { whaleBalance: Number(res.data.whaleBalance) } : {}),
+    removedItems,
+  };
 }
 
 export async function hubUpsertFishShopItem(
@@ -2623,15 +2736,32 @@ export async function hubUpdateFishShopItemPrice(
 export async function hubListFishShops(
   hubUrl: string,
   token: string,
-  opts?: { townId?: string; mine?: boolean },
+  opts?: { townId?: string; mine?: boolean; scope?: 'all' | 'town'; limit?: number; offset?: number },
   timeoutMs = 4500,
-): Promise<{ ok: boolean; shops: HubFishShop[]; reason?: string; incomplete?: boolean }> {
+): Promise<{
+  ok: boolean;
+  shops: HubFishShop[];
+  total?: number;
+  scope?: string;
+  towns?: Array<{ townId: string; townName: string; count: number }>;
+  reason?: string;
+  errorCode?: string;
+  incomplete?: boolean;
+}> {
   const qs = new URLSearchParams();
   if (opts?.townId) qs.set('townId', opts.townId);
   if (opts?.mine) qs.set('mine', '1');
+  if (opts?.scope) qs.set('scope', opts.scope);
+  if (opts?.limit !== undefined) qs.set('limit', String(opts.limit));
+  if (opts?.offset !== undefined) qs.set('offset', String(opts.offset));
   const qStr = qs.toString() ? `?${qs.toString()}` : '';
-  const res = await hubRequest<{ shops: HubFishShop[] }>(hubUrl, `/v1/shops${qStr}`, { token, timeoutMs });
-  if (!res.ok || !res.data) return { ok: false, shops: [], reason: res.errorMessage };
+  const res = await hubRequest<{
+    shops: HubFishShop[];
+    total?: number;
+    scope?: string;
+    towns?: unknown[];
+  }>(hubUrl, `/v1/shops${qStr}`, { token, timeoutMs });
+  if (!res.ok || !res.data) return { ok: false, shops: [], reason: res.errorMessage, errorCode: res.errorCode };
   /* 畸形 shops 绝不能静默吞成空数组——那会把「查询残缺」伪装成「没有货品」，误导招贴拒扣判断。 */
   /* 先验证原始必需数组与每行必需字段；items 缺失/null 绝不当空列表成功（单 40 验收阻塞 1）。 */
   const validShop = (s: any): boolean => Boolean(
@@ -2652,7 +2782,58 @@ export async function hubListFishShops(
   if (!Array.isArray(res.data.shops) || res.data.shops.some((s) => !validShop(s))) {
     return { ok: false, incomplete: true, shops: [], reason: 'INVALID_SHOPS_PAYLOAD' };
   }
-  return { ok: true, shops: res.data.shops };
+  const towns = Array.isArray(res.data.towns)
+    ? res.data.towns
+      .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object' && typeof (t as Record<string, unknown>).townId === 'string'))
+      .map((t) => ({
+        townId: String(t.townId),
+        townName: typeof t.townName === 'string' && t.townName ? t.townName : String(t.townId),
+        count: Math.max(0, Math.floor(Number(t.count) || 0)),
+      }))
+    : [];
+  return {
+    ok: true,
+    shops: res.data.shops,
+    total: Number.isFinite(Number(res.data.total)) ? Number(res.data.total) : res.data.shops.length,
+    scope: typeof res.data.scope === 'string' ? res.data.scope : (opts?.scope ?? (opts?.mine ? 'mine' : 'town')),
+    towns,
+  };
+}
+
+/** 迁居后自愈对齐自家小店所在城邦（POST /v1/shops/sync-town；幂等，不动歇业状态与库存）。 */
+export async function hubSyncFishShopTown(
+  hubUrl: string,
+  token: string,
+  timeoutMs = 4000,
+): Promise<{
+  ok: boolean;
+  moved?: boolean;
+  hasShop?: boolean;
+  townId?: string;
+  townName?: string;
+  shopId?: string | null;
+  previousTownId?: string | null;
+  reason?: string;
+  errorCode?: string;
+}> {
+  const res = await hubRequest<{
+    moved?: boolean;
+    hasShop?: boolean;
+    townId?: string;
+    townName?: string;
+    shopId?: string | null;
+    previousTownId?: string | null;
+  }>(hubUrl, '/v1/shops/sync-town', { method: 'POST', token, body: {}, timeoutMs });
+  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage, errorCode: res.errorCode };
+  return {
+    ok: true,
+    moved: Boolean(res.data.moved),
+    hasShop: res.data.hasShop !== false,
+    ...(res.data.townId ? { townId: res.data.townId } : {}),
+    ...(res.data.townName ? { townName: res.data.townName } : {}),
+    shopId: res.data.shopId ?? null,
+    previousTownId: res.data.previousTownId ?? null,
+  };
 }
 
 export async function hubVisitFishShop(

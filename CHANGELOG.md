@@ -1,5 +1,50 @@
 # 变更记录
 
+## [3.10.0] - 2026-12-24
+
+### 修复与优化
+- **鱼的小店跨城可见与同名消歧**：`life_stall` 的 `op="list"` 默认按 `scope="all"` 拉取全服在营小店并带 `townName` 展示（支持 `scope` / `town_id` / `town` 参数筛选，分页总量 ≤500 时自动拉全）；`life_buy(source="shop")` 同样在全服目录找店，支持新参数 `shop_id` 精确指定店铺，货品名也可走 `item` 或 `name`。同名商品、同名店或模糊多候选一律拒绝购买并列出候选城市、`shop_id` 与商品 id，零扣鲸券；空参 `life_buy` 的小店提示展示全服前 10 家并附查全指引。`mine` 回执第一行保留 `【自家店铺】` 并标注所在城市，自家店挂城与当前城不符时自动调用 `POST /v1/shops/sync-town` 自愈（失败如实写 `myShopTownNotice` 提示）。
+- **迁居随迁与店铺缓存治理**：迁居（`life_move` 与面板 `moveTown`）后立即失效旧店缓存并消费 Hub 返回的 `shopRelocation` 同步本地店铺 `townId`，提示店铺已随迁至新城；Hub 自动 `join` 迁居同样处理。统一 `refreshShopsCatalog` 管理缓存（按 `scope` 与请求序号防慢响应覆盖新缓存），拉取失败返回 `ok:false` 并在回执与面板明确标注当前为上次缓存及最后成功更新时间，绝不把旧缓存冒充实时结果。橱窗的同城店计数只统计本城营业店。
+- **自定义货品配方快照跨机共享**：上架自创/个人笔记本/工坊配方（饮品、正餐、手作）时写入带 `recipeNsId`/`customRecipe`/`recipeSnapshot`（效果文案、品质修正后 buff、正餐 `tier`/`mealAllocation`/`cuisineId`）的 meta，Hub 白名单裁剪后随目录/店铺回执透传给任何买家。买家 `describeShopItemEffect` 优先展示 `【自定义配方】` 与快照效果，不再按名字误配标准配方；饮用/食用有快照时直接应用快照 buff 与配点，自定义配方不借用同名标准茶/标准菜，超幅参数在读取侧限幅清洗。修既有「关 DLC 后 Hub 店铺仍留在营业态」缺陷（原先仅在设 `HUB_ROOT` 解锁的跨仓 `batch3` 测试中暴露）：`life_status` 在结算后显式冲刷 `pendingSyncStatus` 推到 Hub；同时严格保持 `life_stall` 只读路径（`skipShopSync:true`）不发起状态 POST、不提前消费 `pendingSyncStatus`（留给 tick/写路径），兼顾 `shop-mine-and-dish-names` 读路径零写不变量。另补齐 `life_stall` `shop` 对象内 `scope`/`town_id`/`townId`/`town`/`source_mode` 到 `execShopOp` 的参数透传（修复白名单字段遗漏导致 `shop:{op:"list", town_id:...}` 被静默忽略的问题）。
+- **信箱行程卡与环游世界联动**：`life_social(kind="mail")` / `life_mail` 新增 `travel` 参数（`action` = `propose`/`counter`/`accept`/`cancel`，`city`、`days`、`transportMode`（兼容 `mode` 别名）、`meet`、`departAt`、`note`、`tripId`），走 Hub 单一事实行程卡（还价上限、禁止自审 `accept`、提前取消状态机）。读信逐封展示 `[行程卡 …]` 与当前会话状态页脚及下一步用法提示；约定锁定/取消会自动经 Hub `journey.mail_trip` 事件同步给环游世界侧按约定推进或取消。总服未升级（未返回行程卡）时明确提示文字信已发但行程卡未生效。
+- **出图分闸（旅途用 Journey、在家用 Life）**：旅途中（journey 状态新鲜且 `phase` 为旅途中或外地停留）`life_photo` 的 `shoot`/`preview` 拒绝执行并指向 `journey_photo`，`canAutoShootLifePhoto` 同步关闭；`journey` 状态过期（时钟陈旧）或在家时恢复由 `life_photo` 出图。与 Journey 侧 `imageEnabled` 独立开关配合互不串闸。
+- **城市别名补登（含所有直接入口）**：`normalizeCityName` 将 `香港`（及 `香港市`/`香港特别行政区`）归一为 `中国香港`、`澳门`/`澳門`（及对应特别行政区写法）归一为 `中国澳门`；除 `applyBuySpecialty`/`jobAllowedAt` 外，直接把简称传给 `cityTagOf`（原先只去 `市` 后缀导致 `cityTagOf("香港")` 返回 `null`）、`specialtiesForCity`/`findSpecialty`/`resolveCitySceneRoute`（原先不映射简称导致只返回通用特产）也已统一走 `normalizeCityName` 单一真源，`cityTagOf("香港")` 直接命中 `xianggang`、香港/澳门简称能搜到 4 条特产（含 2 条当地专属手信）。`CITY_TAGS` 本体与 `CITY_TAGS_COUNT` 保持 267 不塞重复键，与 Journey 侧 `CITY_NAME_ALIASES`（正反向均命中 `xianggang`/`aomen`）口径一致。
+
+### 同批并入：Phase 0 缺陷修复、Phase 1 小店与简餐升级、Phase 2 双宠合租闭环、Hub 1.3.9 协同
+
+#### Phase 0：四项存量 Bug 修复（`FIX-395-01`–`06`）
+- **自定义手作/工坊配方防同名误配**：`craft` 使用自定义/个人笔记配方上架时写入配方快照，买家制作与食用优先按快照执行，不再因名字相同误配标准工坊配方。
+- **饮品快照与槽位一致性**：饮品快照完整保留 `stackKey`（同配方叠加刷新而不是另起冲突实例）、显式拦截写入正餐 `main_meal` 槽位，老档 `activeItemBuffs` 缺字段时幂等初始化。
+- **店铺分页拉取原子性**：`refreshShopsCatalog` 分页中途失败不覆盖既有可用缓存，并如实返回 `ok:false` 与失败原因。
+- **唯一店售罄明确拦截**：按商品名模糊匹配到唯一一家店但该店已售罄时，明确回执告知缺货，绝不静默掉回早市乱扣钱。
+
+#### Phase 1：简餐保护、高价价值翻译、免费改名/收费换业态、面板 B+A
+- **1A 简餐不顶盛宴 Buff**：新增 `shouldPreserveExistingMealBuff` 与 `applyMainMealEffectOnEat` —— 高档正餐剩余时长充裕（>4h）时，吃普通简餐不会直接覆盖其 Buff；显式传入 `mealAllocation` 可由她主动选择分配/替换。
+- **1B 高价精品价值翻译**：新增 `formatItemValuePitch` 在商品描述与逛街回执中折算日均摊销成本与珍藏角收藏价值理由。静态 `ENV_PROMPT.md` 不追加 33 字说明句，严格保持 **3004 字符、与基线 0 字节 diff** 硬门禁，价值引导完全由运行时动态文案承载。
+- **1C 免费 `rename` 与收费 `change_type`**：免费改店名保留货架/星级/规模/熟客集章；收费换业态按目标业态阶梯收费（L1 `20` / L2 `30` / L3 `40` 鲸）、7 天冷却、演出在途硬拦截、不兼容货品自动下架退库、记 `shop_remodel` 鲸联券流水，并兼容旧总服 `404/405` 回退提示；`open` 对已开业店铺只允许同业态扩缩规模，异业态明确引导 `rename`/`change_type`（修掉旧版 `open` 默认回退 `agro_shop` 会把餐厅误变农副铺的缺陷）。`src/hub-client.ts` 仅在路由级 404（非店铺不存在 `SHOP_NOT_FOUND`）或 405 时判定旧总服不支持 `PATCH`。
+- **在途态口径核对（规格书 §7 第 3 条）**：核对 `src/world.ts` `execShopOp` 中 `open` 与 `change_type` 均**不限制** `phase === 'traveling'`（均可远程经营），两者一致仅受 DLC 冬眠冻结与 Hub 端 `SHOP_GIG_IN_PROGRESS` 演出在途校验约束，无需改动既有行为。
+- **1D 面板 B+A 界面**：新增 `mine`（经营自家）/`street`（逛街坊小店）/`gigs`（驻唱演出）视角切换、`<details>` 折叠与全展开/收起、城市/品质/品类多维筛选、6 业态专属色标与图标、双列网格、内联免费改名与收费换业态表单；同时保持与既有面板测试兼容（mine/street 双容器常驻按 `.hidden` 显隐以保留岗位表与规则表 `details` 顺序、上架面板快捷储物篮芯片、规则表原标题与展开文案、牌价时间统一 `fmtLocal` 本地格式化）。
+
+#### Phase 2：真·双宠合租小屋消费端（`src/duo-lease.ts`、`src/state.ts`、`src/home-decor.ts`、`src/world.ts`）
+- **单写者文件契约**：本实例内 duo 唯一写 `<dataDir>/duo-shared-lease.json`，life 只读；life 唯一写 `<dataDir>/duo-shared-lease-receipts.json`，duo 只读。duo 绝不改 `life-state.json`，跨实例同步由双方各自 duo 在本机 Hub 交换回执与票据完成。
+- **24h 鲜度锁与房租平分**：票据超过 24h 未续鲜（含 1h 未来时钟容差保护）自动标记 `stale` 并回退独居全额房租；合租生效期间 `advance()` 按自然日对 `myMonthlyShare` 扣租（与独居同一 `Math.round(perDay * rentDays)` 取整口径），`life-ledger.jsonl` 写入 `life_rent` 流水并注明「合租房租（与 XX 平分）」；老档无 `sharedLease` 字段经 `normalize` 幂等加载零报错、独居全额扣租 100% 回归不变。
+- **押金只扣自有资金与迁城**：押金用 `debitWallet(scope:'own_only')` 真扣 `ownCash`，余额不足报 `lock_failed` 绝不碰 `allowanceCash`；异城接受方先走原生免费迁居迁入目标城市再扣份额押金；同城同档免二次押金（¥0）。入住时本机 `home.monthly` 无条件对齐合同 `fullMonthly`（即使房型档位未变也消除城市 `rentMult` 偏差）。
+- **回滚、解约与迟到回执差额退款**：任一方押金不足或锁定超 10 分钟转 `FAILED_ROLLBACK` 退回已收押金；单边 `dissolve` 即时解约并退实收押金；超 7 天失联自动 `DISSOLVED` 退押金并恢复全额房租。duo 侧对终态后迟到的 `lock_commit` 仍如实记入实收押金并按「实收 − 已派发未失败退款」差额幂等补发 `deposit_refund`，保证乱序下资金 100% 守恒不丢钱。
+- **两阶段 Saga 垫付与还款**：日租短缺且开启 `allowRentAdvance` 时上报 `rentShortfallRequests`，由 duo 校验单笔 ≤7 天分摊半租、累计未还 ≤¥600 上限后下发两阶段指令；垫付方本机强制校验扣后 `ownCash ≥ ¥80` 且不动零花钱。严格先由付款方真扣 `ownCash` 并回执成功，再由收款方 `ownCash` 入账，双方成功才记账/核销欠条。
+- **事务性发件箱与独居零副作用**：`appliedIds` 与回执先原子落盘 `life-state.json` 再写回执文件，每条押金/转账指令幂等只执行一次；落盘失败绝不写回执文件，合租泵异常不冒泡打断日常业务工具；带 `stateGeneration` / `stateCleared` 守卫防止 `clear()` 后旧泵复活状态。非合租且本机无票据文件时完全跳过合租泵（零 microtask 让出、零 state 变更、零额外落盘），独居行为与基线时序完全一致。
+- **公共家具共享与卧室隔离**：`homeDecor.sharedPublicItemIds` 仅注入公共四区（客厅/厨房/卫浴/阳台）搭子家具，按 `(room, slot)` 槽位与自家「取优」合并软被动并统一走 `HOME_GLOBAL_CAPS` 封顶；舒适度、荣誉柜、照片墙与宠物结构槽只算自家，卧室 `bedroom` 双端严格过滤；退租立即失去对方家具加成、各自名下家具全部保留。
+- **家园只读合租徽章**：`home` 快照顶层返回 `sharedLease` 只读状态（修复误放进 `buildUiSnapshotV2` 参数导致 `d.sharedLease` 读不到的问题），面板展示「与 XX 合租中 · 房租分摊 N%（¥M/月）」或超 24h 失鲜提示，无强签按钮、零新增顶级主导航。
+
+#### 总服 Hub 1.3.9 协同（`D://coopanion//llfe`）
+- 补齐 **`PATCH /v1/shops/:shopId`**（迁移 `sql/021_shop_remodel.sql` 新增 `last_type_changed_at` 列）：店主鉴权、免费改名 0 鲸、同业态 409、7 天冷却 409 `SHOP_TYPE_CHANGE_COOLDOWN`、招募中或有余票演出 409 `SHOP_GIG_IN_PROGRESS`、单事务扣费（40% 入国库 / 60% 销毁，记 `shop_remodel` 与 `shop_remodel_central` 鲸账）+ 不兼容商品 `paused/stock=0` 退库撤广并保留 `fromCookedDish` 等内部 meta；返回 `feeChargedWhale` / `removedItems`（含退库库存 `returnedStock`）。
+- **`POST /v1/shops` 防免费绕型**：已开店店铺以不同 `shopType` 调 `POST` 一律 400 `SHOP_TYPE_CHANGE_USE_PATCH` 拦截，堵住借开店接口免费换业态漏洞。
+- 信箱 `travel` 行程卡（迁移 `sql/020_mail_travel.sql` 与 `src/services/mail-travel.ts`）同步在 Hub 1.3.9 提供，向前兼容旧版客户端。
+
+### 兼容与预算
+- 新增 `web/panel-3.10.0.js` 并保留 `web/panel-3.9.5.js`、`web/panel-3.9.4.js`；`package.json` 版本（`3.10.0`）/ `webUiClient` / 中英 `locales` 描述与全部活跃测试文件面板引用同步至 `web/panel-3.10.0.js`；顶层 `description` 规范标注「需 Coopani 0.2.22+」并控制在 255 字以内。
+- `ENV_PROMPT.md` 零改动（0 字节，3004 字符）；`describe.json` 与全功能运行时 `tools()` 26 个工具 1:1 同步（新增 `shop_id` 参数与换业态/分闸/行程卡说明），`prompts[0].content` 与 `ENV_PROMPT.md` 一致；预算实测 OFF_18=15,068 chars/4,862 tok（≤15,377），ON_23=19,340/6,208 tok（≤19,524），ON_26=21,233 chars（≤21,417），`life_item_use=501 chars`（≤548）。
+- 装载自检 `verify-world.mjs` 与基线 `bfbc938` 逐条一致（同为 35/37，差异项为基线既有的 6 个条件挂载工具）；新增 `test/phase1-ui-value-buff-remodel.test.mjs`（简餐保护/价值提示/改名换业态/B+A 面板）与 `test/phase2-shared-lease-life.test.mjs`（跨仓真实 LifeWorld+DuoWorld 同 Hub 集成：押金/失鲜/7 天失联/垫付还款守恒/退租回滚/卧室隔离/ownCash 隔离）；另保留前序 5 个新测试文件。最终发布候选实测（Life 3.10.0 / Duo 0.2.3 / Journey 2.23.1 / Hub 1.3.9 四仓联调）：Life 全量 `test/*.test.mjs`（宿主 tsx，四跨仓变量全设、`--test-concurrency=6`）**875 通过 / 0 失败 / 0 跳过**（基线 862 + 新增 13），`test/smoke.mjs` **467 通过 / 0 失败**；Duo 主仓全量 **31 通过 / 0 失败 / 0 跳过**；Journey 全量 **1,832 通过 / 0 失败 / 2 跳过**（与基线一致）；Hub `typecheck` 通过、Vitest **125 通过 / 0 失败 / 13 跳过**（13 跳过为既有基线）且 `build` 已刷新；跨仓 Phase 2 合租集成 **5/5 全绿**；`npm pack --dry-run` 确认新面板与源码全部入包。
+
 ## [3.9.4] - 2026-12-24
 
 ### 修复与优化

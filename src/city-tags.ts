@@ -6,6 +6,8 @@
  * - 仅用于面板徽章展示与 `envPromptVars` 陈列角摘要，不带任何运行期状态。
  */
 
+import { normalizeCityName } from './jobs.ts';
+
 export interface CityTagInfo {
   id: string;
   country: string;
@@ -289,7 +291,8 @@ export const CITY_TAGS: Record<string, CityTagInfo> = {
 export function cityTagOf(name: string | undefined | null): CityTagInfo | null {
   const raw = String(name ?? '').trim();
   if (!raw) return null;
-  return CITY_TAGS[raw] ?? CITY_TAGS[raw.replace(/市$/, '')] ?? null;
+  /* 简称别名（香港/澳门/特别行政区后缀等）统一归一到正式键（中国香港/中国澳门）再查，不往 CITY_TAGS 塞额外键以保 267 键口径。 */
+  return CITY_TAGS[raw] ?? CITY_TAGS[raw.replace(/市$/, '')] ?? CITY_TAGS[normalizeCityName(raw)] ?? null;
 }
 
 export function isCoastalCity(name: string | undefined | null): boolean {

@@ -11,7 +11,7 @@
 
 import { addPantryItem, inferIngredientId, isOutputQualityId, type PantryItem } from './farm.ts';
 import { computeMoodBaselineOpts, applyMoodFacetDelta, computeTotalMood, type MoodFacets } from './mood-facets.ts';
-import { DLC_CUISINE_RECIPES } from './cuisines.ts';
+import { DLC_CUISINE_RECIPES, type CuisineId } from './cuisines.ts';
 import {
   addWorkOutputEntry,
   applyMainMealEffectOnEat,
@@ -21,9 +21,18 @@ import {
   formatMainMealPreview,
   RECIPES,
   WORKBENCH_RECIPES,
+  type RecipeDef,
   type RecipeHostState,
   type WorkbenchRecipeDef,
 } from './recipes.ts';
+import { createActiveMealBuff } from './meal-buff.ts';
+import {
+  getMealMatrixEntry,
+  getMealPreset,
+  normalizeMealQuality,
+  normalizeMealTier,
+  validateMealAllocation,
+} from './meal-buff-presets.ts';
 import { applyActiveItemBuff, qualityBuff, type ActiveItemBuff } from './item-effects.ts';
 import {
   marketName,
@@ -142,6 +151,52 @@ export function sanitizeShopName(raw: unknown): string {
   return cleaned || '街角小店';
 }
 
+export const SHOP_TYPE_CHANGE_COOLDOWN_MS = 7 * 86_400_000;
+
+/** 按目标业态档位计算换业态所需鲸联券：L1: 20 鲸 / L2: 30 鲸 / L3: 40 鲸。 */
+export function calcShopTypeChangeFeeWhale(targetType: FishShopTypeId): number {
+  const def = FISH_SHOP_TYPES[targetType];
+  if (!def) return 40;
+  if (def.tierLabel === 'L1') return 20;
+  if (def.tierLabel === 'L2') return 30;
+  return 40;
+}
+
+export interface ItemValuePitchInput {
+  price: number;
+  currencyUnit: '鲸' | '元';
+  durationHours?: number;
+  slot?: string;
+  slotLabel?: string;
+  quality: OutputQualityId | string;
+  isNeighborCraft?: boolean;
+  canDisplayInCabinet?: boolean;
+}
+
+/**
+ * 高价物品价值翻译标签（供 life_buy 与小店商品描述共用）：
+ * - 长效（>=24h）折算天数与日均成本，非主菜/茶饮槽位提示可叠加；
+ * - 街坊精品/臻品手作显式高亮客厅珍藏角永久总心情+1（不消耗物品）。
+ */
+export function formatItemValuePitch(opts: ItemValuePitchInput): string {
+  const parts: string[] = [];
+  const dur = Number(opts.durationHours ?? 0);
+  const price = Number(opts.price ?? 0);
+  if (Number.isFinite(dur) && dur >= 24 && Number.isFinite(price) && price > 0) {
+    const days = Math.round((dur / 24) * 10) / 10;
+    const perDay = Math.max(1, Math.round(price / (dur / 24)));
+    const stackable = opts.slot && opts.slot !== 'main_meal' && opts.slot !== 'aroma_drink'
+      ? '·可叠正餐茶饮'
+      : '';
+    parts.push(`长效${Math.round(dur)}h(约${days}天·折合~${perDay}${opts.currencyUnit}/天${stackable})`);
+  }
+  const mq = marketQuality(opts.quality);
+  if ((opts.isNeighborCraft || opts.canDisplayInCabinet) && (mq === 'fine' || mq === 'exquisite')) {
+    parts.push('★可入客厅珍藏角(永久总心情+1·不消耗物品)');
+  }
+  return parts.join(' · ');
+}
+
 export function normalizeServerShopQuality(q: OutputQualityId | string): 'normal' | 'good' | 'fine' | 'masterwork' {
   const mq = marketQuality(q);
   if (mq === 'common') return 'normal';
@@ -186,19 +241,271 @@ export function isDrinkWorkbenchRecipe(wb: WorkbenchRecipeDef): boolean {
   return wb.station === 'tea' && wb.id !== 'wb_beeswax_candle' && wb.id !== 'wb_tea_osmanthus_cookie_tin';
 }
 
+export interface ShopRecipeSnapshotBuff {
+  buffId: string;
+  slot: ActiveItemBuff['slot'];
+  stackKey?: string;
+  durationHours: number;
+  summary: string;
+  modifiers: Record<string, number>;
+}
+
+export interface ShopRecipeSnapshot {
+  schemaVersion: 1;
+  kind: 'drink' | 'main_meal' | 'craft';
+  name: string;
+  effectSummary: string;
+  tier?: 'simple' | 'chef' | 'feast';
+  cuisineId?: string;
+  mealAllocation?: Record<string, number>;
+  stationLabel?: string;
+  domain?: string;
+  customRecipe?: boolean;
+  buff?: ShopRecipeSnapshotBuff;
+}
+
+const SNAP_BUFF_SLOTS = new Set<string>(['aroma_drink', 'wear_carry', 'media_read', 'care_agri']);
+
+/** 读取侧防御性清洗（Hub 写入时已裁过一次，这里仍限幅防旧服/伪造 meta 直接生效）。 */
+export function normalizeShopRecipeSnapshot(raw: unknown): ShopRecipeSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const kind = o.kind === 'drink' || o.kind === 'main_meal' || o.kind === 'craft' ? o.kind : null;
+  const name = String(o.name ?? '').trim().slice(0, 48);
+  if (!kind || !name) return null;
+  const out: ShopRecipeSnapshot = {
+    schemaVersion: 1,
+    kind,
+    name,
+    effectSummary: String(o.effectSummary ?? '').trim().slice(0, 240),
+    ...(o.customRecipe !== undefined ? { customRecipe: Boolean(o.customRecipe) } : {}),
+    ...(o.tier === 'simple' || o.tier === 'chef' || o.tier === 'feast' ? { tier: o.tier } : {}),
+    ...(String(o.cuisineId ?? '').trim() ? { cuisineId: String(o.cuisineId).trim().slice(0, 24) } : {}),
+    ...(String(o.stationLabel ?? '').trim() ? { stationLabel: String(o.stationLabel).trim().slice(0, 24) } : {}),
+    ...(String(o.domain ?? '').trim() ? { domain: String(o.domain).trim().slice(0, 24) } : {}),
+  };
+  if (o.mealAllocation && typeof o.mealAllocation === 'object' && !Array.isArray(o.mealAllocation)) {
+    const ma: Record<string, number> = {};
+    for (const k of ['decay_resist', 'work_load', 'study_gain', 'craft_quality', 'mood_buffer']) {
+      const v = Number((o.mealAllocation as Record<string, unknown>)[k]);
+      if (Number.isInteger(v) && v >= 0 && v <= 50) ma[k] = v;
+    }
+    if (Object.keys(ma).length === 5) out.mealAllocation = ma;
+  }
+  const rb = o.buff && typeof o.buff === 'object' && !Array.isArray(o.buff) ? (o.buff as Record<string, unknown>) : null;
+  if (rb) {
+    const buffId = String(rb.buffId ?? '').trim().slice(0, 64);
+    const slot = String(rb.slot ?? '').trim();
+    const dur = Number(rb.durationHours);
+    const modifiers: Record<string, number> = {};
+    if (rb.modifiers && typeof rb.modifiers === 'object' && !Array.isArray(rb.modifiers)) {
+      for (const [k, val] of Object.entries(rb.modifiers as Record<string, unknown>)) {
+        if (Object.keys(modifiers).length >= 12) break;
+        if (!/^[a-zA-Z0-9_]{1,40}$/.test(k)) continue;
+        const n = Number(val);
+        if (Number.isFinite(n)) modifiers[k] = Math.max(-0.5, Math.min(0.5, Math.round(n * 10000) / 10000));
+      }
+    }
+    const rawStackKey = typeof rb.stackKey === 'string' ? rb.stackKey.trim().slice(0, 48) : '';
+    const stackKey = rawStackKey && /^[a-zA-Z0-9_-]+$/.test(rawStackKey) ? rawStackKey : undefined;
+    if (buffId && SNAP_BUFF_SLOTS.has(slot) && Number.isFinite(dur) && dur > 0) {
+      out.buff = {
+        buffId,
+        slot: slot as ActiveItemBuff['slot'],
+        ...(stackKey ? { stackKey } : {}),
+        durationHours: Math.max(0.25, Math.min(72, Math.round(dur * 100) / 100)),
+        summary: String(rb.summary ?? '').trim().slice(0, 120),
+        modifiers,
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * 店主本机上架前生成不可变配方快照与来源标识（2026-12-24，反馈④）：
+ * - 自创/个人笔记本/外部工坊配方（`modId` / `nsId` 或本地查不到对应配方）标 `customRecipe: true`；
+ * - 在店主本机算好 `effectSummary`、品质折算后的 `buff`（drink）或 `tier`+`cuisineId`+`mealAllocation`（main_meal），
+ *   随 `meta` 一并存到 Hub，别的买家本机即使没有这份自创配方也能如实看到与生效，绝不按名字误借同名标准配方。
+ */
+export function buildShopListingRecipeMeta(opts: {
+  itemName: string;
+  itemKind: string;
+  quality: string;
+  itemMeta: Record<string, unknown>;
+  workbenchCatalog: readonly (WorkbenchRecipeDef & { modId?: string; nsId?: string })[];
+  dishCatalog: readonly (RecipeDef & { modId?: string; nsId?: string })[];
+  nowMs?: number;
+}): { sourceKind?: string; recipeNsId?: string; customRecipe?: boolean; recipeSnapshot?: ShopRecipeSnapshot } {
+  const kind = String(opts.itemKind || '').trim().toLowerCase();
+  if (kind !== 'drink' && kind !== 'main_meal' && kind !== 'craft') return {};
+  const quality = marketQuality(opts.quality);
+  const power = QUALITY_POWER[quality] ?? 1;
+  const meta = opts.itemMeta;
+  const foodGain = Math.min(55, Math.round(28 * power));
+  const energyGain = Math.round(12 * power);
+
+  if (kind === 'drink') {
+    const jobId = typeof meta.jobId === 'string' ? meta.jobId.trim() : '';
+    const wb = jobId
+      ? (opts.workbenchCatalog.find((x) => x.id === jobId || x.nsId === jobId) ?? undefined)
+      : opts.workbenchCatalog.find((x) => isDrinkWorkbenchRecipe(x) && (x.name === opts.itemName || x.aliases.includes(opts.itemName)));
+    const modId = wb?.modId;
+    const nsId = wb?.nsId || (wb && modId ? wb.id : undefined);
+    const customRecipe = Boolean(meta.customRecipe === true || modId || nsId || !wb);
+    const sourceKind = customRecipe
+      ? (modId === 'personal_notebook' ? 'custom_notebook' : 'custom_drink')
+      : 'standard_workbench';
+    const effectSummary = wb
+      ? describeShopItemEffect(
+          { itemName: opts.itemName, itemKind: 'drink', quality, meta: { ...meta, jobId: wb.id } },
+          opts.workbenchCatalog,
+        )
+      : describeShopItemEffect({ itemName: opts.itemName, itemKind: 'drink', quality, meta: { jobId: '__custom_unresolved__' } }, []);
+    let buff: ShopRecipeSnapshotBuff | undefined;
+    if (wb?.effect?.buff) {
+      const b = qualityBuff(wb.effect.buff, quality);
+      buff = {
+        buffId: b.buffId,
+        slot: b.slot,
+        ...(b.stackKey ? { stackKey: b.stackKey } : {}),
+        durationHours: b.durationHours,
+        summary: b.summary,
+        modifiers: { ...b.modifiers },
+      };
+    }
+    return {
+      sourceKind,
+      customRecipe,
+      ...(nsId ? { recipeNsId: nsId } : {}),
+      recipeSnapshot: {
+        schemaVersion: 1,
+        kind: 'drink',
+        name: opts.itemName,
+        effectSummary,
+        customRecipe,
+        ...(wb?.stationLabel ? { stationLabel: wb.stationLabel } : {}),
+        ...(wb?.domain ? { domain: String(wb.domain) } : {}),
+        ...(buff ? { buff } : {}),
+      },
+    };
+  }
+
+  if (kind === 'main_meal') {
+    const metaRecipeId = typeof meta.recipeId === 'string' ? meta.recipeId.trim() : '';
+    const rec = metaRecipeId
+      ? (findExactRecipe(metaRecipeId, opts.dishCatalog) as (RecipeDef & { modId?: string; nsId?: string }) | null)
+      : opts.dishCatalog.find((r) => r.name === opts.itemName);
+    const modId = rec?.modId;
+    const nsId = rec?.nsId || (rec && modId ? rec.id : undefined);
+    const customRecipe = Boolean(meta.customRecipe === true || modId || nsId || !rec);
+    const sourceKind = customRecipe
+      ? (modId === 'personal_notebook' ? 'custom_notebook' : 'custom_main_meal')
+      : 'standard_dish';
+    const tier: 'simple' | 'chef' | 'feast' = rec?.tier
+      ?? (meta.tier === 'simple' || meta.tier === 'chef' || meta.tier === 'feast'
+        ? meta.tier
+        : quality === 'exquisite' ? 'feast' : (quality === 'fine' || quality === 'good') ? 'chef' : 'simple');
+    const rawCuisineId = typeof rec?.cuisineId === 'string' ? rec.cuisineId : '';
+    const cuisineId = rawCuisineId && getMealPreset(rawCuisineId) ? rawCuisineId : undefined;
+    // 在店主本机用同一套 createActiveMealBuff 算出该 (tier, quality, cuisineId) 的合法配点，买家端可直接校验复用。
+    let mealAllocation: Record<string, number> | undefined;
+    const allocProbe = createActiveMealBuff({
+      recipeId: nsId || rec?.id || `shop-custom-meal-${opts.itemName}`,
+      recipeName: opts.itemName,
+      tier,
+      quality,
+      ...(cuisineId ? { cuisineId } : {}),
+      nowMs: opts.nowMs ?? Date.now(),
+    });
+    if (allocProbe.ok && allocProbe.activeMealBuff?.allocations) {
+      mealAllocation = { ...allocProbe.activeMealBuff.allocations };
+    }
+    const effectSummary = rec
+      ? `饱腹+${foodGain} 精力+${energyGain} · ${formatMainMealPreview(rec)}`
+      : `饱腹+${foodGain} 精力+${energyGain} · 自定义主菜（独立主菜槽，${tier === 'feast' ? '盛宴' : tier === 'chef' ? '功夫菜' : '简餐'}）`;
+    return {
+      sourceKind,
+      customRecipe,
+      ...(nsId ? { recipeNsId: nsId } : {}),
+      recipeSnapshot: {
+        schemaVersion: 1,
+        kind: 'main_meal',
+        name: opts.itemName,
+        effectSummary,
+        tier,
+        customRecipe,
+        ...(cuisineId ? { cuisineId } : {}),
+        ...(mealAllocation ? { mealAllocation } : {}),
+      },
+    };
+  }
+
+  // craft：补齐来源标识与不可变效果快照，避免自定义同名手作在买家端误配标准工坊。
+  const jobId = typeof meta.jobId === 'string' ? meta.jobId.trim() : '';
+  const wb = jobId ? opts.workbenchCatalog.find((x) => x.id === jobId || x.nsId === jobId) : undefined;
+  const nsId = wb?.nsId || (wb?.modId ? wb.id : undefined);
+  const customRecipe = Boolean(meta.customRecipe === true || wb?.modId || nsId);
+  const effectSummary = wb?.effect?.buff?.summary
+    ? `收入作品仓（可激活：${wb.effect.buff.summary}）· 逛店搭话 社交+4`
+    : '收入作品仓（可自用惬意放松）· 逛店搭话 社交+4';
+  return {
+    ...(customRecipe ? { sourceKind: wb?.modId === 'personal_notebook' ? 'custom_notebook' : 'custom_craft' } : {}),
+    ...(nsId ? { recipeNsId: nsId } : {}),
+    ...(customRecipe ? { customRecipe } : {}),
+    recipeSnapshot: {
+      schemaVersion: 1,
+      kind: 'craft',
+      name: opts.itemName,
+      effectSummary,
+      ...(customRecipe ? { customRecipe } : {}),
+      ...(wb?.stationLabel ? { stationLabel: wb.stationLabel } : {}),
+      ...(wb?.domain ? { domain: String(wb.domain) } : {}),
+    },
+  };
+}
+
 export function describeShopItemEffect(
-  item: { itemName: string; itemKind: string; quality: unknown; meta?: Record<string, unknown> },
+  item: { itemName: string; itemKind: string; quality: unknown; unitPrice?: number; meta?: Record<string, unknown> },
   workbenchCatalog: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES,
 ): string {
   const quality = marketQuality(item.quality);
   const power = QUALITY_POWER[quality] ?? 1;
   const meta = item.meta ?? {};
   const kind = String(item.itemKind || 'drink').trim().toLowerCase();
+  const unitPrice = Number(item.unitPrice ?? 0);
+
+  // 有快照优先用快照（买家无需本地持有该自创配方）；快照在时不按名字误借标准配方。
+  const snap = normalizeShopRecipeSnapshot(meta.recipeSnapshot);
+  const customFlag = meta.customRecipe === true || Boolean(snap?.customRecipe);
+  if (snap && (snap.kind === kind || (kind === 'drink' && snap.kind === 'drink'))) {
+    const body = snap.effectSummary || '按店主附带的配方快照生效';
+    const pitch = kind === 'craft'
+      ? formatItemValuePitch({ price: unitPrice, currencyUnit: '鲸', quality, isNeighborCraft: true, canDisplayInCabinet: true })
+      : '';
+    return `${customFlag ? '【自定义配方】' : ''}${body}${pitch ? ` · ${pitch}` : ''}`;
+  }
+  if (customFlag && (kind === 'drink' || kind === 'main_meal')) {
+    if (kind === 'drink') {
+      const baseTxt = `精力+${Math.round(9 * power)} 娱乐+${Math.round(7 * power)} 惬意+3 疲惫-5 · 逛店搭话 社交+4`;
+      return `${baseTxt} · 自定义配方（未附效果快照，仅基础饮品效果）`;
+    }
+    const foodGain = Math.min(55, Math.round(28 * power));
+    const energyGain = Math.round(12 * power);
+    const tierTxt = meta.tier === 'feast' || quality === 'exquisite'
+      ? '盛宴(可消坏心情)'
+      : meta.tier === 'chef' || quality === 'fine' || quality === 'good' ? '功夫菜' : '简餐';
+    return `饱腹+${foodGain} 精力+${energyGain} · 独立主菜槽(${tierTxt}) · 自定义配方（不套用同名标准菜）`;
+  }
 
   if (kind === 'produce') {
     return '每份入储物篮×2（自用原料）· 逛店搭话 社交+4';
   }
   if (kind === 'craft') {
+    const pitch = formatItemValuePitch({ price: unitPrice, currencyUnit: '鲸', quality, isNeighborCraft: true, canDisplayInCabinet: true });
+    if (customFlag) {
+      return `收入作品仓（可自用惬意放松）· 自定义配方（不套用同名标准工坊）· 逛店搭话 社交+4${pitch ? ` · ${pitch}` : ''}`;
+    }
     const metaJobId = typeof meta.jobId === 'string' ? meta.jobId.trim() : '';
     const isWbFlag = meta.isWorkbench;
     const wb = isWbFlag === false
@@ -207,9 +514,19 @@ export function describeShopItemEffect(
           ? workbenchCatalog.find((x) => x.id === metaJobId)
           : workbenchCatalog.find((x) => x.name === item.itemName));
     if (wb?.effect?.buff?.summary) {
-      return `收入作品仓（可激活：${wb.effect.buff.summary}）· 逛店搭话 社交+4`;
+      const qb = qualityBuff(wb.effect.buff, quality);
+      const fullPitch = formatItemValuePitch({
+        price: unitPrice,
+        currencyUnit: '鲸',
+        durationHours: qb.durationHours,
+        slot: qb.slot,
+        quality,
+        isNeighborCraft: true,
+        canDisplayInCabinet: true,
+      });
+      return `收入作品仓（可激活：${wb.effect.buff.summary}）· 逛店搭话 社交+4${fullPitch ? ` · ${fullPitch}` : ''}`;
     }
-    return '收入作品仓（可自用惬意放松）· 逛店搭话 社交+4';
+    return `收入作品仓（可自用惬意放松）· 逛店搭话 社交+4${pitch ? ` · ${pitch}` : ''}`;
   }
   if (kind === 'main_meal') {
     const allRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
@@ -342,10 +659,12 @@ export function applyShopVisitEffects(
     bumpVital('social', 4, '社交');
     summaryParts.push(`入储物篮+${stockIn}份（绑定自用，不可转卖）`, '逛店跟店主搭了几句话（社交+4）');
   } else if (kind === 'craft') {
+    const craftSnap = normalizeShopRecipeSnapshot(opts.meta?.recipeSnapshot);
+    const isCustomCraft = opts.meta?.customRecipe === true || Boolean(craftSnap?.customRecipe);
     const metaJobId = typeof opts.meta?.jobId === 'string' ? opts.meta.jobId.trim() : '';
     const isWorkbenchFlag = opts.meta?.isWorkbench;
     const catalog = opts.workbenchCatalog ?? [];
-    const wb = isWorkbenchFlag === false
+    const wb = (isCustomCraft || isWorkbenchFlag === false)
       ? undefined
       : metaJobId
         ? catalog.find((x) => x.id === metaJobId)
@@ -353,8 +672,8 @@ export function applyShopVisitEffects(
     state.workOutputs = state.workOutputs ?? [];
     const rec = addWorkOutputEntry(state.workOutputs, {
       jobId: wb?.id ?? `shop-souvenir-${opts.shopId}`,
-      jobName: wb?.stationLabel ?? opts.shopName,
-      domain: wb?.domain ?? 'craft',
+      jobName: wb?.stationLabel ?? craftSnap?.stationLabel ?? opts.shopName,
+      domain: wb?.domain ?? craftSnap?.domain ?? 'craft',
       name: wb?.name ?? opts.itemName,
       quality,
       qualityLabel,
@@ -372,21 +691,40 @@ export function applyShopVisitEffects(
     workOutputId = rec.id;
   } else if (kind === 'main_meal') {
     const baseEnergy = Math.round(12 * power);
-    const rawMetaRecipeId = typeof opts.meta?.recipeId === 'string' ? opts.meta.recipeId.trim() : '';
+    const rawMeta = opts.meta ?? {};
+    const mealSnap = normalizeShopRecipeSnapshot(rawMeta.recipeSnapshot);
+    const useSnap = Boolean(mealSnap && mealSnap.kind === 'main_meal');
+    const customMeal = rawMeta.customRecipe === true || Boolean(mealSnap?.customRecipe);
+    const rawMetaRecipeId = typeof rawMeta.recipeId === 'string' ? rawMeta.recipeId.trim() : '';
     const allRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
-    const matchedRecipe = (rawMetaRecipeId ? findExactRecipe(rawMetaRecipeId, allRecipes) : null) ?? findRecipe(opts.itemName, allRecipes);
+    // 自定义配方绝不借同名/同 recipeId 标准菜；标准配方保留本地 recipeId 预设（配点若快照带则按快照覆盖）。
+    const matchedRecipe = customMeal
+      ? null
+      : ((rawMetaRecipeId ? findExactRecipe(rawMetaRecipeId, allRecipes) : null) ?? findRecipe(opts.itemName, allRecipes));
+    const metaTier = rawMeta.tier === 'simple' || rawMeta.tier === 'chef' || rawMeta.tier === 'feast' ? rawMeta.tier : undefined;
     const mealTier: 'simple' | 'chef' | 'feast' = matchedRecipe
       ? matchedRecipe.tier
-      : (quality === 'exquisite' ? 'feast' : (quality === 'fine' || quality === 'good') ? 'chef' : 'simple');
+      : (mealSnap?.tier ?? metaTier ?? (quality === 'exquisite' ? 'feast' : (quality === 'fine' || quality === 'good') ? 'chef' : 'simple'));
+    let snapAllocation: unknown;
+    let snapCuisineId: string | undefined;
+    if (useSnap && mealSnap) {
+      if (mealSnap.mealAllocation) {
+        const totalPoints = getMealMatrixEntry(normalizeMealTier(mealTier), normalizeMealQuality(quality)).totalPoints;
+        const v = validateMealAllocation(mealSnap.mealAllocation, totalPoints);
+        if (v.ok) snapAllocation = v.allocations;
+      }
+      if (mealSnap.cuisineId && getMealPreset(mealSnap.cuisineId)) snapCuisineId = mealSnap.cuisineId;
+    }
     const mealRes = applyMainMealEffectOnEat(
       state,
       {
         recipeId: matchedRecipe?.id ?? `shop-meal-${opts.shopId}-${opts.itemName}`,
         name: opts.itemName,
-        ...(matchedRecipe?.cuisineId ? { cuisineId: matchedRecipe.cuisineId } : {}),
+        ...((matchedRecipe?.cuisineId || snapCuisineId) ? { cuisineId: (matchedRecipe?.cuisineId || snapCuisineId) as CuisineId } : {}),
         tier: mealTier,
         quality,
         baseEnergyGain: baseEnergy,
+        ...(snapAllocation !== undefined ? { mealAllocation: snapAllocation } : {}),
       },
       now,
       opts.atHome,
@@ -430,26 +768,55 @@ export function applyShopVisitEffects(
     }
     const metaJobId = typeof opts.meta?.jobId === 'string' ? opts.meta.jobId.trim() : '';
     const wbCatalog = opts.workbenchCatalog?.length ? opts.workbenchCatalog : WORKBENCH_RECIPES;
-    const matchedDrink = metaJobId
-      ? wbCatalog.find((x) => x.id === metaJobId)
-      : wbCatalog.find((x) => isDrinkWorkbenchRecipe(x) && (x.name === opts.itemName || x.aliases.includes(opts.itemName)));
-    if (matchedDrink?.effect?.buff && Array.isArray(state.activeItemBuffs)) {
-      const b = qualityBuff(matchedDrink.effect.buff, quality);
+    const drinkSnap = normalizeShopRecipeSnapshot(opts.meta?.recipeSnapshot);
+    const useDrinkSnap = Boolean(drinkSnap && drinkSnap.kind === 'drink');
+    const customDrink = opts.meta?.customRecipe === true || Boolean(drinkSnap?.customRecipe);
+    state.activeItemBuffs = state.activeItemBuffs ?? [];
+    if (useDrinkSnap && drinkSnap?.buff && drinkSnap.buff.slot !== 'main_meal') {
+      const b = drinkSnap.buff;
       const nowMs = now.getTime();
+      const snapItemId = (typeof opts.meta?.jobId === 'string' && opts.meta.jobId.trim())
+        ? opts.meta.jobId.trim()
+        : (typeof opts.meta?.recipeNsId === 'string' && opts.meta.recipeNsId.trim() ? opts.meta.recipeNsId.trim() : b.buffId);
       const buffRes = applyActiveItemBuff(state.activeItemBuffs, {
         buffId: b.buffId,
-        itemId: matchedDrink.id,
-        itemName: matchedDrink.name,
+        itemId: snapItemId,
+        itemName: opts.itemName,
         slot: b.slot,
         ...(b.stackKey ? { stackKey: b.stackKey } : {}),
         quality,
         appliedAtMs: nowMs,
         expiresAtMs: nowMs + b.durationHours * 3_600_000,
-        modifiers: b.modifiers,
+        modifiers: { ...b.modifiers },
         summary: b.summary,
       }, nowMs);
       state.activeItemBuffs = buffRes.nextBuffs;
       summaryParts.push(`饮品加成「${b.summary}」`);
+    } else if (customDrink) {
+      // 自定义配方：无 buff 快照时只给基础效果，绝不按名字误借本地同名标准茶饮 buff。
+      summaryParts.push('自定义配方（仅基础茶饮效果）');
+    } else {
+      const matchedDrink = metaJobId
+        ? wbCatalog.find((x) => x.id === metaJobId)
+        : wbCatalog.find((x) => isDrinkWorkbenchRecipe(x) && (x.name === opts.itemName || x.aliases.includes(opts.itemName)));
+      if (matchedDrink?.effect?.buff) {
+        const b = qualityBuff(matchedDrink.effect.buff, quality);
+        const nowMs = now.getTime();
+        const buffRes = applyActiveItemBuff(state.activeItemBuffs, {
+          buffId: b.buffId,
+          itemId: matchedDrink.id,
+          itemName: matchedDrink.name,
+          slot: b.slot,
+          ...(b.stackKey ? { stackKey: b.stackKey } : {}),
+          quality,
+          appliedAtMs: nowMs,
+          expiresAtMs: nowMs + b.durationHours * 3_600_000,
+          modifiers: b.modifiers,
+          summary: b.summary,
+        }, nowMs);
+        state.activeItemBuffs = buffRes.nextBuffs;
+        summaryParts.push(`饮品加成「${b.summary}」`);
+      }
     }
   }
 

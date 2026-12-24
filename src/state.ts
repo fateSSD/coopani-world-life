@@ -38,6 +38,7 @@ import type { AdTargetKind, AdTier, ConsignmentStall } from './street-ads.ts';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
 import { type JobDef, findJob, mergeJobList, defaultJob, certOf, certPrepScore, checkCertRequirement, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
+import { normSharedLeaseState, type SharedLeaseState } from './duo-lease.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
   freshGiftCash,
@@ -1248,6 +1249,8 @@ export interface LifeState {
   mood?: number;
   /** 按本地自然日结算房租的最近一次结算日期（YYYY-MM-DD，防碎片化单次取整丢钱）。 */
   rentLastDay?: string;
+  /** Phase 2A：来自 coopani-world-duo 的双宠合租只读状态投影（超过 24h 鲜度锁时自动回退个人全额房租）。 */
+  sharedLease?: SharedLeaseState | null;
   /** 按本地自然日结算城郊菜地月租的最近一次结算日期（YYYY-MM-DD）。 */
   farmRentLastDay?: string;
   /** 按本地自然日结算城郊农牧场月租的最近一次结算日期（YYYY-MM-DD）。 */
@@ -2587,6 +2590,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
   const skills = normSkillMap(s.skills);
   const gear = arr<unknown>(s.gear).filter((x): x is string => typeof x === 'string' && x.length > 0);
   const homeDecor = normHomeDecor(s.homeDecor, gear);
+  const sharedLease = normSharedLeaseState(s.sharedLease);
   const moodFacets = normMoodFacets(s.moodFacets);
   /* 老档缺 mood 时留 NaN，等 normalize 末尾的老档迁移跑完再统一重算（避免过早错算）。 */
   const mood = Number.isFinite(Number(s.mood)) ? clamp100(Number(s.mood)) : NaN;
@@ -3127,6 +3131,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     moodFacets,
     mood,
     rhythmPrefs: normRhythmPrefs(s.rhythmPrefs),
+    sharedLease,
     homeDecor,
     jobCycleProgress,
     activeItemBuffs: normActiveItemBuffs(s.activeItemBuffs, now.getTime()),
@@ -5935,8 +5940,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const rentDays = Math.min(7, Math.max(0, diffCalendarDays(anchorHomeDay, todayRentKey)));
   state.rentLastDay = storedHomeDay && storedHomeDay > todayRentKey ? storedHomeDay : todayRentKey;
 
-  const perDay = state.home.monthly / 30;
-  const rent = rentDays > 0 && state.home.monthly > 0 ? Math.round(perDay * rentDays) : 0;
+  const effectiveMonthlyRent = state.sharedLease?.active && !state.sharedLease.stale && state.sharedLease.myMonthlyShare > 0
+    ? state.sharedLease.myMonthlyShare
+    : state.home.monthly;
+  const perDay = effectiveMonthlyRent / 30;
+  const rent = rentDays > 0 && effectiveMonthlyRent > 0 ? Math.round(perDay * rentDays) : 0;
   let rentMissed = false;
   let rentPaidOwn = 0;
   let rentPaidAllowance = 0;
@@ -5958,6 +5966,20 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     rentMissed = paid + 1e-9 < rent;
     if (rentMissed) {
       remember(state, rentDays > 1 ? `最近 ${rentDays} 天的每日房租没凑够。` : '今天的每日房租没凑够。', now);
+      const slForAdv = state.sharedLease;
+      if (slForAdv?.active && !slForAdv.stale && slForAdv.allowRentAdvance) {
+        const reqId = `${slForAdv.leaseId}:${todayRentKey}`;
+        if (!slForAdv.rentShortfallRequests.some((r) => r.requestId === reqId)) {
+          slForAdv.rentShortfallRequests.push({
+            requestId: reqId,
+            leaseId: slForAdv.leaseId,
+            dateKey: todayRentKey,
+            shortfallCents: Math.max(1, Math.round((rent - paid) * 100)),
+            atMs: now.getTime(),
+          });
+          if (slForAdv.rentShortfallRequests.length > 60) slForAdv.rentShortfallRequests.splice(0, slForAdv.rentShortfallRequests.length - 60);
+        }
+      }
     }
   }
   let farmRentPaid = 0;
