@@ -212,7 +212,7 @@ import {
   isUncertainHubFailure,
   type HubAuthRecord, type HubAuthFailureEvent, type HubCatalogItem, type HubCatalogJob, type HubConversation,
   type HubFishShop, type HubFishShopGig, type HubResident, type HubTownMeta, type HubTownSummary,
-  hubGetResidentsExact, hubPostVisit, hubCancelVisit, hubGetVisit, hubClaimVisit, hubListUnclaimedVisits,
+  hubGetResidentsExact, hubGetResidentByPetId, hubPostVisit, hubCancelVisit, hubGetVisit, hubClaimVisit, hubListUnclaimedVisits,
   hubGetAdBoard, hubCreateAdCampaign, hubCancelAdRequest, hubAdTaste, hubClaimAdCoupon,
   type HubAdBoard, type HubAdCampaign, type HubAdCoupon,
   type HubVisitGiftPayload,
@@ -10507,12 +10507,14 @@ export class LifeWorld implements World {
           { name: '社区书屋邻居', street: streets[Math.min(1, streets.length - 1)] ?? this.state.street, blurb: '屋里堆满旧杂志和黑胶，适合坐着聊半小时' },
         ];
 
+        const whoQ = String(args?.who ?? '').trim();
+        const whoIsPetId = /^pet_/i.test(whoQ);
         let hubOthers: Array<{ petId: string; displayName: string; street: string }> = [];
         if (this.isHubMode()) {
           const auth = await this.ensureHubReady(generation);
           if (generation !== this.stateGeneration) return cleared();
           if (auth) {
-            if (!this.hubResidentsCache.length || !String(args?.who ?? '').trim()) {
+            if (!whoQ || (!whoIsPetId && !this.hubResidentsCache.length)) {
               const res = await hubGetResidents(this.activeHubUrl(), auth.token, this.targetHubTownId(), { limit: 30 });
               if (generation !== this.stateGeneration) return cleared();
               if (res.ok) {
@@ -10525,7 +10527,6 @@ export class LifeWorld implements World {
           }
         }
 
-        const whoQ = String(args?.who ?? '').trim();
         if (!whoQ || whoQ.toLowerCase() === 'list') {
           const today = localDateKey(now);
           const usedToday = this.state.visitLog?.date === today ? (this.state.visitLog.count ?? 0) : 0;
@@ -10552,31 +10553,62 @@ export class LifeWorld implements World {
           auth = await this.ensureHubReady(generation);
           if (generation !== this.stateGeneration) return cleared();
           if (auth) {
-            // 唯一 petId 直接命中；姓名一律走全城精确查重，禁用 includes 模糊匹配。
-            hubTarget = hubOthers.find((r) => r.petId === whoQ);
-            if (!hubTarget) {
-              const exact = await hubGetResidentsExact(hubUrl, auth.token, this.targetHubTownId(), whoQ);
-              if (generation !== this.stateGeneration) return cleared();
-              if (exact.ok) {
-                const candidates = exact.exactResidents.filter((r) => r.petId !== auth!.petId);
-                if (candidates.length > 1) {
-                  return { text: `同城有 ${candidates.length} 位叫「${whoQ}」的街坊（${candidates.map((c) => c.petId).join('、')}），请给出唯一 petId 再串门；本次未扣伴手礼。` };
+            if (whoIsPetId) {
+              // 显式 petId 只按本城居民目录精确查（不依赖 top30 缓存，也不 fallback 按名字查）。
+              if (whoQ !== auth.petId) {
+                const found = await hubGetResidentByPetId(hubUrl, auth.token, this.targetHubTownId(), whoQ);
+                if (generation !== this.stateGeneration) return cleared();
+                if (!found.ok) {
+                  return {
+                    text: `查不到本城街坊「${whoQ}」（${found.reason || '街坊名录读取失败'}），无法确认对方是否本城近期活跃街坊，本次未扣伴手礼，请稍后再试。`,
+                  };
                 }
-                if (candidates.length === 1) {
-                  const hit = candidates[0]!;
+                if (found.resident && found.resident.petId !== auth.petId) {
                   hubTarget = {
-                    petId: hit.petId,
-                    displayName: hit.displayName,
-                    street: this.hubStreetDisplay(hit.street),
+                    petId: found.resident.petId,
+                    displayName: found.resident.displayName,
+                    street: this.hubStreetDisplay(found.resident.street),
                   };
                 }
               }
-            }
-            // Hub 带礼：既非唯一真鱼、又非本地街坊时一律拒发，绝不扣礼。
-            if (!hubTarget && String(args?.gift ?? '').trim() && !localNeighbors.some((n) => n.name === whoQ)) {
-              return { text: `「${whoQ}」不是可确认的唯一同城街坊或本地街坊，带礼串门已取消，未扣伴手礼。` };
+            } else {
+              // 唯一 petId 直接命中；姓名一律走全城精确查重，禁用 includes 模糊匹配。
+              hubTarget = hubOthers.find((r) => r.petId === whoQ);
+              if (!hubTarget) {
+                const exact = await hubGetResidentsExact(hubUrl, auth.token, this.targetHubTownId(), whoQ);
+                if (generation !== this.stateGeneration) return cleared();
+                if (exact.ok) {
+                  const candidates = exact.exactResidents.filter((r) => r.petId !== auth!.petId);
+                  if (candidates.length > 1) {
+                    const shown = candidates.slice(0, 5).map((c) => {
+                      const st = this.hubStreetDisplay(c.street);
+                      return `${c.displayName}（${st ? `住${st}，` : ''}${c.petId}）`;
+                    }).join('、');
+                    return {
+                      text: `同城有 ${candidates.length} 位叫「${whoQ}」的街坊（${shown}${candidates.length > 5 ? ' 等' : ''}），请给出唯一 petId 再串门（可用信箱里对方的 petId 精确指定）；本次未扣伴手礼。`,
+                    };
+                  }
+                  if (candidates.length === 1) {
+                    const hit = candidates[0]!;
+                    hubTarget = {
+                      petId: hit.petId,
+                      displayName: hit.displayName,
+                      street: this.hubStreetDisplay(hit.street),
+                    };
+                  }
+                }
+              }
+              // Hub 带礼：既非唯一真鱼、又非本地街坊时一律拒发，绝不扣礼。
+              if (!hubTarget && String(args?.gift ?? '').trim() && !localNeighbors.some((n) => n.name === whoQ)) {
+                return { text: `「${whoQ}」不是可确认的唯一同城街坊或本地街坊，带礼串门已取消，未扣伴手礼。` };
+              }
             }
           }
+        }
+        if (whoIsPetId && !hubTarget) {
+          return {
+            text: `「${whoQ}」不是本城近期活跃街坊（不在此城或超过 30 天未上线，也可能就是你自己），带礼串门已取消，未扣伴手礼。`,
+          };
         }
 
         const localHit = !hubTarget
@@ -19209,14 +19241,33 @@ export class LifeWorld implements World {
           const q = peerRaw.trim();
           if (!q) return { ok: false, notFound: true, message: '' };
           if (/^pet_/i.test(q)) return { ok: true, petId: q, name: q };
-          const convHit = this.hubConversationsCache.find((c) => c.peer && (
-            c.peer.petId === q
-            || String(c.peer.displayName || '') === q
-            || String(c.peer.displayName || '').includes(q)
-          ));
-          if (convHit?.peer) return { ok: true, petId: convHit.peer.petId, name: convHit.peer.displayName || q };
-          const resHit = this.hubResidentsCache.find((r) => r.displayName === q || r.displayName.includes(q));
-          if (resHit) return { ok: true, petId: resHit.petId, name: resHit.displayName };
+          const ambiguous = (hits: Array<{ petId: string; displayName: string }>): TargetLookup => {
+            const shown = hits.slice(0, 5).map((h) => `${h.displayName || h.petId}（${h.petId}）`).join('、');
+            return {
+              ok: false,
+              notFound: false,
+              message: `找到 ${hits.length} 位叫「${q}」的街坊（${shown}${hits.length > 5 ? ' 等' : ''}），请用对方 petId 精确指定，${pendingText}。`,
+            };
+          };
+          const pick = (rows: Array<{ petId: string; displayName: string }>): TargetLookup | null => {
+            const uniq = [...new Map(rows.filter((r) => r.petId).map((r) => [r.petId, r])).values()];
+            const exact = uniq.filter((r) => r.displayName === q || r.petId === q);
+            const pool = exact.length
+              ? exact
+              : uniq.filter((r) => String(r.displayName || '').includes(q));
+            if (!pool.length) return null;
+            if (pool.length > 1) return ambiguous(pool);
+            const hit = pool[0]!;
+            return { ok: true, petId: hit.petId, name: hit.displayName || q };
+          };
+
+          const cached = pick([
+            ...this.hubConversationsCache
+              .filter((c) => c.peer)
+              .map((c) => ({ petId: c.peer!.petId, displayName: c.peer!.displayName })),
+            ...this.hubResidentsCache.map((r) => ({ petId: r.petId, displayName: r.displayName })),
+          ]);
+          if (cached) return cached;
 
           // 三个只读名录并行查询，避免 residents→relations→companions 串行等待拖成十几秒；
           // 每个查询内部自带有限重试，且只有全部成功且无匹配时才判「查无此人」。
@@ -19228,17 +19279,13 @@ export class LifeWorld implements World {
           if (generation !== this.stateGeneration) return { ok: false, notFound: true, message: '' };
           if (res.ok) {
             this.hubResidentsCache = res.residents.map((r) => ({ ...r, street: this.hubStreetDisplay(r.street) }));
-            const hit = this.hubResidentsCache.find((r) => r.displayName === q || r.displayName.includes(q));
-            if (hit) return { ok: true, petId: hit.petId, name: hit.displayName };
           }
-          if (relRes.ok) {
-            const hit = relRes.relations.find((r) => r.displayName === q || r.displayName.includes(q) || r.targetPetId === q);
-            if (hit) return { ok: true, petId: hit.targetPetId, name: hit.displayName || q };
-          }
-          if (compRes.ok) {
-            const hit = compRes.companions.find((c) => c.displayName === q || c.displayName.includes(q) || c.petId === q);
-            if (hit) return { ok: true, petId: hit.petId, name: hit.displayName || q };
-          }
+          const freshHit = pick([
+            ...(res.ok ? this.hubResidentsCache.map((r) => ({ petId: r.petId, displayName: r.displayName })) : []),
+            ...(relRes.ok ? relRes.relations.map((r) => ({ petId: r.targetPetId, displayName: r.displayName || '' })) : []),
+            ...(compRes.ok ? compRes.companions.map((c) => ({ petId: c.petId, displayName: c.displayName || '' })) : []),
+          ]);
+          if (freshHit) return freshHit;
           const firstFailure: { label: string; res: HubReadFailureLike } | null =
             !res.ok ? { label: '街坊名录', res }
               : !relRes.ok ? { label: '街坊关系列表', res: relRes }
@@ -19296,10 +19343,12 @@ export class LifeWorld implements World {
               const nm = c.peer?.displayName || c.title || c.id;
               const unread = c.unreadCount > 0 ? `[未读${c.unreadCount}]` : '';
               const last = c.lastMessage?.body ? `「${c.lastMessage.body}」` : '（暂无消息）';
-              return `${unread}${nm}(${c.id})：${last}`;
+              return `${unread}${nm}(${c.id}，对方petId: ${c.peer?.petId || '未知'})：${last}`;
             }).join('\n')
             : '信箱里暂时还没有对话。';
-          const neighNames = this.hubResidentsCache.filter((r) => r.petId !== auth.petId).map((r) => r.displayName);
+          const neighNames = this.hubResidentsCache
+            .filter((r) => r.petId !== auth.petId)
+            .map((r) => `${r.displayName}（${r.petId}）`);
           return {
             text: `鱼间信箱（共 ${this.hubUnreadMailCount} 条未读）：\n${convLine}`
               + (resFailNote
@@ -19363,9 +19412,11 @@ export class LifeWorld implements World {
             refreshNote = `（${detail}，未读数可能不是最新）`;
           }
           if (!msgRes.messages.length) return { text: '这个会话里还没有消息。' };
-          const peerName = this.hubConversationsCache.find((c) => c.id === convId)?.peer?.displayName || '对方';
+          const peerConv = this.hubConversationsCache.find((c) => c.id === convId);
+          const peerName = peerConv?.peer?.displayName || '对方';
+          const peerPetId = peerConv?.peer?.petId || '未知';
           return {
-            text: `和${peerName}的最近信件（已标为已读）：\n${msgRes.messages.map((m) => `${m.senderPetId === auth.petId ? '我' : peerName}：${m.body}`).join('\n')}${refreshNote}`,
+            text: `和${peerName}（${peerPetId}）的最近信件（已标为已读）：\n${msgRes.messages.map((m) => `${m.senderPetId === auth.petId ? '我' : peerName}：${m.body}`).join('\n')}${refreshNote}`,
           };
         }
 

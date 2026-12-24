@@ -3190,6 +3190,29 @@ export async function hubGetResidentsExact(
   };
 }
 
+/** 按 petId 精确查本城居民（同城、30 天活跃、非 banned，不受 30 条分页截断）。 */
+export async function hubGetResidentByPetId(
+  hubUrl: string,
+  token: string,
+  townId: string,
+  petId: string,
+  timeoutMs = 10_000,
+): Promise<{ ok: boolean; resident: HubResident | null; reason?: string; errorCode?: string }> {
+  const q = new URLSearchParams({ pet_id: petId });
+  const res = await hubRequest<{ exactPetId?: string; exactPetResidents?: HubResident[] }>(
+    hubUrl,
+    `/v1/towns/${encodeURIComponent(townId)}/residents?${q.toString()}`,
+    { token, timeoutMs },
+  );
+  if (!res.ok || !res.data) {
+    return { ok: false, resident: null, reason: res.errorMessage, errorCode: res.errorCode };
+  }
+  // 旧版 Hub 忽略 pet_id 且不返回 exactPetResidents：按未找到安全降级，绝不误放行。
+  const list = Array.isArray(res.data.exactPetResidents) ? res.data.exactPetResidents : [];
+  const resident = list.find((r) => r && r.petId === petId) ?? null;
+  return { ok: true, resident };
+}
+
 /** 提交串门；同 clientVisitId 由服务端 FOR UPDATE 行锁幂等。 */
 export function hubPostVisit(
   hubUrl: string,
