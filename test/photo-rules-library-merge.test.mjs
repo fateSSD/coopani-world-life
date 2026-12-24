@@ -666,7 +666,7 @@ test('复验返修R1：旧素材库入口指引清理，list_library 回执/工�
       ['src/prompt-modules.ts', new URL('../src/prompt-modules.ts', import.meta.url)],
       ['describe.json', new URL('../describe.json', import.meta.url)],
       ['ENV_PROMPT.md', new URL('../ENV_PROMPT.md', import.meta.url)],
-      ['web/panel-3.9.3.js', new URL('../web/panel-3.9.3.js', import.meta.url)],
+      ['web/panel-3.9.4.js', new URL('../web/panel-3.9.4.js', import.meta.url)],
     ].map(([label, url]) => [label, readFileSync(url, 'utf8')]);
     for (const [label, text] of activeTexts) {
       assert.equal(text.includes('四分类'), false, `${label} 仍残留旧口径「四分类」`);
@@ -674,7 +674,7 @@ test('复验返修R1：旧素材库入口指引清理，list_library 回执/工�
       assert.equal(text.includes('🧩 提示词规则'), false, `${label} 仍残留旧入口「🧩 提示词规则」`);
       assert.equal(text.includes('🗂️ 四分类素材库'), false, `${label} 仍残留旧入口「🗂️ 四分类素材库」`);
     }
-    const panelText = activeTexts.find(([label]) => label === 'web/panel-3.9.3.js')[1];
+    const panelText = activeTexts.find(([label]) => label === 'web/panel-3.9.4.js')[1];
     assert.equal(panelText.includes('「扩展 → 生图与素材」将照片'), false, '照片墙引导应指向具体相册胶囊');
     assert.ok(panelText.includes('扩展 → 📷 生图与素材 → 🖼️ 相册与拍照'), '相册/拍照引导应采用新 3 胶囊口径');
     await w.stop();
@@ -771,7 +771,7 @@ test('判据3：无头 DOM 3 胶囊契约、旧值归一化、固定核心只读
     const doc = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const mod = await import(`../web/panel-3.9.3.js?merge=${Date.now()}`);
+    const mod = await import(`../web/panel-3.9.4.js?merge=${Date.now()}`);
     const panels = mod.default.panels;
 
     for (const legacyTab of ['refs', 'rules']) {

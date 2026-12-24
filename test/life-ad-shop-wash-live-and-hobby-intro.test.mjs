@@ -806,7 +806,7 @@ test('五维②：无头 DOM bindLiveTicker 在 10s/60s 按净速平滑推进 cl
       activity: { until: new Date(T0 + 120_000).toISOString(), vitalRatesPerSec: { clean: 0.1 } },
       vitalsExact: { clean: 20 }, snapshotAtMs: base,
     };
-    const mod = await import(`../web/panel-3.9.3.js?live=${Date.now()}`);
+    const mod = await import(`../web/panel-3.9.4.js?live=${Date.now()}`);
     const pulse = mod.bindLiveTicker({ root, timeout: timers.timeout, clearTimeout: timers.clearTimeout, invoke: async () => snap }, header, () => snap, () => {});
     pulse();
     assert.equal(num.textContent, '20');
@@ -844,7 +844,7 @@ function liveSyncFixture(suffix, untilMs, invoke, onFinished = () => {}) {
       activity: { until: new Date(untilMs).toISOString(), vitalRatesPerSec: { clean: 0.1 } },
       vitalsExact: { clean: 20 }, snapshotAtMs: T0,
     };
-    const mod = await import(`../web/panel-3.9.3.js?${suffix}=${Date.now()}`);
+    const mod = await import(`../web/panel-3.9.4.js?${suffix}=${Date.now()}`);
     const pulse = mod.bindLiveTicker({
       root, timeout: timers.timeout, clearTimeout: timers.clearTimeout, invoke,
     }, header, () => snap, onFinished);
@@ -957,7 +957,7 @@ test('五维④-b：同毫秒 cancel+study 替换后，旧 20s 洗澡回执不�
     header.append(bar);
     const resolvers = [];
     let current = washSnap;
-    const mod = await import(`../web/panel-3.9.3.js?swap=${Date.now()}`);
+    const mod = await import(`../web/panel-3.9.4.js?swap=${Date.now()}`);
     const pulse = mod.bindLiveTicker({
       root, timeout: timers.timeout, clearTimeout: timers.clearTimeout,
       invoke: () => new Promise((r) => resolvers.push(r)),
@@ -1009,7 +1009,7 @@ test('五维④-c：旧请求跨活动长期未决时换代释放 inFlight，新
     header.append(bar);
     const resolvers = [];
     let current = washSnap;
-    const mod = await import(`../web/panel-3.9.3.js?inflight=${Date.now()}`);
+    const mod = await import(`../web/panel-3.9.4.js?inflight=${Date.now()}`);
     const pulse = mod.bindLiveTicker({
       root, timeout: timers.timeout, clearTimeout: timers.clearTimeout,
       invoke: () => new Promise((r) => resolvers.push(r)),
@@ -1059,7 +1059,7 @@ test('五维④-d：首次 pulse 即已到期时不再挂秒表或同步（expir
     };
     const resolvers = [];
     Date.now = () => T0;
-    const mod = await import(`../web/panel-3.9.3.js?expiredmount=${Date.now()}`);
+    const mod = await import(`../web/panel-3.9.4.js?expiredmount=${Date.now()}`);
     const pulse = mod.bindLiveTicker({
       root, timeout: timers.timeout, clearTimeout: timers.clearTimeout,
       invoke: () => new Promise((r) => resolvers.push(r)),
@@ -1074,14 +1074,14 @@ test('五维④-d：首次 pulse 即已到期时不再挂秒表或同步（expir
 });
 
 test('五维⑤：node --check 通过且顶栏净恢复提示零英文键名泄露', async () => {
-  const src = readFileSync(new URL('../web/panel-3.9.3.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../web/panel-3.9.4.js', import.meta.url), 'utf8');
   assert.match(src, /data-live-vital/);
   assert.match(src, /clamp100\(exact \+ elapsedSec/);
   assert.match(src, /VITAL_CN/);
   assert.match(src, /净恢复/);
   assert.doesNotMatch(src, /净恢复[^\n]*(food|clean|energy|fun|social)\b/);
   const { execFileSync: ex } = await import('node:child_process');
-  ex(process.execPath, ['--check', new URL('../web/panel-3.9.3.js', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')], { stdio: 'ignore' });
+  ex(process.execPath, ['--check', new URL('../web/panel-3.9.4.js', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')], { stdio: 'ignore' });
 });
 
 /* ------------------------------------------------------------------ *
