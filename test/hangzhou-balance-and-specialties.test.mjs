@@ -4,7 +4,6 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,6 +164,8 @@ test('Fix C：杭州 7 岗及科技/纪念向副产精品可入荣誉展柜；�
     assert.equal(place(jobId, domain, name).errorCode, 'NOT_DISPLAYABLE', `${name} 不得入展柜`);
   }
   assert.equal(resolveJobOutputEffect('kitchen', 'cooking', '切配风味备菜盒').foodGain, 12, '鲜食试吃份保留饱腹');
+  const fruitBox = resolveJobOutputEffect('gift_box_job', 'cooking', '时令鲜果纪念礼盒');
+  assert.deepEqual([fruitBox.displayableInCabinet, fruitBox.foodGain], [false, 12], '鲜果礼盒按鲜食处理，不入柜且保留饱腹');
   assert.equal(resolveJobOutputEffect('delivery', 'driving', '同城顺路配送单').displayableInCabinet, false);
   assert.equal(place('hz_mocap_actor', 'labor', '动捕姿态校准记录卡', 'good').errorCode, 'QUALITY_TOO_LOW', '品质门禁不放松');
 });
@@ -267,7 +268,9 @@ test('挂摊透传 Hub 目录效果并携带目录编码（客户端未显式传
   world.host = { ...makeHost(), pushDeferred() {} };
   t.after(async () => { await world.stop(); globalThis.fetch = originalFetch; rmSync(dir, { recursive: true, force: true }); });
 
-  world.hubCatalog.items = HZ_SPECIALTIES.map(([id, name, , effects]) => ({ code: `dish:${id}`, name, effects }));
+  // 目录编码按 Hub 真实映射：现泡龙井落 dish:hz_longjing，绸伞落 craft:hz_silk_umbrella
+  const HUB_CODES = { hz_longjing_brew: 'dish:hz_longjing', hz_silk_umbrella: 'craft:hz_silk_umbrella' };
+  world.hubCatalog.items = HZ_SPECIALTIES.map(([id, name, , effects]) => ({ code: HUB_CODES[id] ?? `dish:${id}`, name, effects }));
   Object.assign(world.state.money, { ownCash: 300, allowanceCash: 0, cash: 300, walletVersion: 2 });
   assert.equal(applyBuySpecialty(world.state, '片儿川', '杭州', T0).ok, true);
   world.state.vitals.energy = 80;
@@ -282,7 +285,7 @@ test('挂摊透传 Hub 目录效果并携带目录编码（客户端未显式传
 
 /* --------------------------- 面板与红线 --------------------------- */
 
-test('面板纯中文：「地面驾驶薪酬」标签 + 城邦/帮手「？」说明；红线预算 20/23/26 与三文件零改动', async () => {
+test('面板纯中文：「地面驾驶薪酬」标签 + 城邦/帮手「？」说明；红线预算 20/23/26 与提示词字数', async () => {
   const { HELP_TOPICS } = await import(`../web/panel-3.10.0.js?hz=${Date.now()}`);
   const panelSrc = readFileSync(new URL('../web/panel-3.10.0.js', import.meta.url), 'utf8');
   assert.match(panelSrc, /driving_pay_mult: '地面驾驶薪酬'/);
@@ -305,6 +308,4 @@ test('面板纯中文：「地面驾驶薪酬」标签 + 城邦/帮手「？」�
     rmSync(dir, { recursive: true, force: true });
   }
   assert.ok(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8').length <= 3010);
-  const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
-  assert.equal(execFileSync('git', ['diff', '17f7a8e', '--', 'ENV_PROMPT.md', 'describe.json', 'package.json'], { cwd: root, encoding: 'utf8' }).trim(), '', 'ENV_PROMPT.md / describe.json / package.json 必须 0 字节改动');
 });

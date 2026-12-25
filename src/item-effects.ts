@@ -669,7 +669,7 @@ export function resolveJobOutputEffect(
   // 科技/研发/纪念向副产可入荣誉展柜（展柜另有精品/臻品品质门禁）；日常消耗品与跑单台账维持不可陈列
   const techLabor = TECH_MEMORIAL_LABOR_JOBS.has(jobId) || /校准|路谱|规划册|设计单|纪念/.test(name);
   const memorialDriving = MEMORIAL_DRIVING_JOBS.has(jobId) || /安全志|路书|航拍|测绘图|纪念|徽章/.test(name);
-  const memorialCooking = !/汤|面|点心|酥|粥|饭|菜|肉|鱼|茶|特调|巢蜜|拼盘/.test(name)
+  const memorialCooking = !/汤|面|点心|酥|粥|饭|菜|肉|鱼|茶|果|特调|巢蜜|拼盘/.test(name)
     && /研发志|食谱志|配方手札|风味图谱|纪念礼盒/.test(name);
 
   // 其他商业工种按领域匹配差异化效果
