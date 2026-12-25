@@ -511,18 +511,31 @@ export function resumeDlcCareerTimers(state: { busyLease?: BusyLease | null; dlc
   c.pausedAtMs = null;
   if (delta > 0) {
     for (const e of c.school.enrollments) e.expiresAtMs += delta;
-    for (const e of Object.values(c.certs)) if (e && e.status !== 'unlicensed') e.expiresAtMs += delta;
+    for (const e of Object.values(c.certs)) {
+      if (!e || e.status === 'unlicensed') continue;
+      e.expiresAtMs += delta;
+      // 到期提醒的已提醒时刻随停表一起顺延，重开不会立刻重复提醒
+      if (e.warnedForExpiryMs !== undefined) e.warnedForExpiryMs += delta;
+    }
     if (c.school.activeClass) c.school.activeClass.endsAtMs += delta;
     if (c.school.activeSchoolExam) c.school.activeSchoolExam.endsAtMs += delta;
-    // 阶段 2：进行中的执照考试 / 正式班 / 兼职同样停表顺延
-    if (c.activeExam) c.activeExam.endsAtMs += delta;
+    // 阶段 2：进行中的执照考试 / 正式班 / 兼职同样停表顺延（起始时刻一并顺延，早退进度按真实工作时长算）
+    if (c.activeExam) {
+      c.activeExam.endsAtMs += delta;
+      c.activeExam.startedAtMs += delta;
+    }
     const shift = c.activeShift;
     if (shift) {
+      shift.startedAtMs += delta;
       shift.baseEndsAtMs += delta;
       if (shift.dutyBreakEndsAtMs !== undefined) shift.dutyBreakEndsAtMs += delta;
+      if (shift.overtimeStartedAtMs !== undefined) shift.overtimeStartedAtMs += delta;
       if (shift.overtimeEndsAtMs !== undefined) shift.overtimeEndsAtMs += delta;
     }
-    if (c.partTime.activeOffer) c.partTime.activeOffer.endsAtMs += delta;
+    if (c.partTime.activeOffer) {
+      c.partTime.activeOffer.endsAtMs += delta;
+      c.partTime.activeOffer.startedAtMs += delta;
+    }
   }
   c.fatigue.lastDecayDay = careerDayKey(nowMs);
   const cls = c.school.activeClass;

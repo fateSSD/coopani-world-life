@@ -20989,7 +20989,7 @@ export class LifeWorld implements World {
           else res = { ok: false, reason: `不支持的 action「${action}」。` };
           return { ...res, errorCode: res.ok ? undefined : 'CAREER_REJECTED', text: res.ok ? res.text : res.reason, ledger: res.ledger as CareerLedger[] | undefined };
         });
-        for (const entry of out.ledger ?? []) this.appendCareerLedger(entry, now);
+        if (out.ok) for (const entry of out.ledger ?? []) this.appendCareerLedger(entry, now);
         if (out.ok) this.pushCareerAcademyDeferred(now);
         const { ledger, paid, name, ...rest } = out;
         return rest;
