@@ -326,11 +326,22 @@ test('DLC3-4 报名仅扣 ownCash、课时加成、溢出折算、插班考、�
   assert.equal(over.skills.craft, 15);
   assert.equal(over.knowledgeSystem.allocated.craft, 15.8);
 
-  // 插班考：熟练 ≥30（enterSkill）免业余证直通专业级，通过率 -5%
+  // 插班考报名线：熟练 ≥28 或理论 ≥17（round(28 × 0.6)）免业余证直通专业级；通过率以本级 [enterSkill 30, enterInsight 28] 为分母再 -5%
   const place = mkState();
-  assert.match(startCareerPlacementExam(place, 'craft', 'professional', T0).reason, /熟练 ≥30/);
-  place.skills.craft = 30;
-  const base = Math.round(40 + 30 * Math.min(1, 30 / 34) + 30 * Math.min(1, 0 / 22));
+  assert.match(startCareerPlacementExam(place, 'craft', 'professional', T0).reason, /熟练 ≥28，或理论 ≥17/);
+  place.knowledgeSystem.allocated.craft = 16;
+  assert.match(startCareerPlacementExam(place, 'craft', 'professional', T0).reason, /现在还不够/, '理论 16 不到报名线');
+  place.knowledgeSystem.allocated.craft = 17;
+  const byTheory = startCareerPlacementExam(place, 'craft', 'professional', T0);
+  assert.equal(byTheory.ok, true, byTheory.reason);
+  assert.equal(place.dlcCareer.school.activeSchoolExam.passChance, Math.max(35, Math.round(40 + 30 * Math.min(1, 0 / 30) + 30 * Math.min(1, 0 / 28)) - 5));
+  place.dlcCareer.school.activeSchoolExam = null;
+  place.busyLease = null;
+  place.vitals.energy = 100;
+  place.knowledgeSystem.allocated.craft = 0;
+  assert.equal(startCareerPlacementExam(place, 'craft', 'professional', T0).ok, false, '理论不足时熟练也不够，仍拒绝');
+  place.skills.craft = 28;
+  const base = Math.round(40 + 30 * Math.min(1, 28 / 30) + 30 * Math.min(1, 0 / 28));
   const exam = startCareerPlacementExam(place, 'craft', 'professional', T0);
   assert.equal(exam.ok, true, exam.reason);
   assert.equal(place.dlcCareer.school.activeSchoolExam.passChance, Math.max(35, base - 5));

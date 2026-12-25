@@ -64,7 +64,7 @@ function tierSpec(tier: string): CareerSchoolTierSpec | undefined {
 }
 
 function majorSkill(state: LifeState, spec: CareerMajorSpec): number {
-  return (state.skills ?? {})[spec.skillKey as SkillDomain] ?? 0;
+  return state.dlcCareer?.extraSkills?.[spec.skillKey] ?? state.skills?.[spec.skillKey as SkillDomain] ?? 0;
 }
 
 /** 本专业理论 = 学识域点数（knowledgeSystem.allocated[domain]）。 */
@@ -322,17 +322,18 @@ export function startCareerPlacementExam(state: LifeState, major: string, tier: 
   if (prevTier && school?.diplomas[major]?.includes(prevTier)) return { ok: false, reason: `已经拿到${tierSpec(prevTier)?.label ?? ''}毕业证，可以直接报名，不用考插班考。` };
   const skill = majorSkill(state, spec);
   const theory = majorTheory(state, spec);
-  if (skill < t.enterSkill && theory < t.enterInsight) {
-    return { ok: false, reason: `插班考要求${spec.label}熟练 ≥${t.enterSkill}，或理论 ≥${t.enterInsight}，现在还不够。` };
+  // 报名线（免前置插线）：熟练 ≥ placementSkill 或理论 ≥ round(placementSkill × 0.6)
+  if (skill < t.placementSkill && theory < Math.round(t.placementSkill * 0.6)) {
+    return { ok: false, reason: `插班考要求${spec.label}熟练 ≥${t.placementSkill}，或理论 ≥${Math.round(t.placementSkill * 0.6)}，现在还不够。` };
   }
   if (state.vitals.energy < PLACEMENT_EXAM.energy) return { ok: false, reason: `精力不够参加插班考（需要 ${PLACEMENT_EXAM.energy}）。` };
-  const prev = tierSpec(prevTierOf(tier) as CareerSchoolTier) ?? t;
   state.vitals.energy = clamp100(state.vitals.energy - PLACEMENT_EXAM.energy);
   const endsAtMs = nowMs + PLACEMENT_EXAM.minutes * 60_000;
   const c = ensureDlcCareerState(state, nowMs);
   c.school.activeSchoolExam = {
     kind: 'placement', major, tier, startedAtMs: nowMs, endsAtMs, startedDay: careerDayKey(nowMs),
-    passChance: passChance(skill, state.knowledge, prev.gradSkill, prev.gradInsight, 5),
+    // 通过率以本级入门门槛 [enterSkill, enterInsight] 为分母目标
+    passChance: passChance(skill, state.knowledge, t.enterSkill, t.enterInsight, 5),
   };
   startLease(state, 'dlc_career_school_exam', `${spec.label}${t.label}插班考`, nowMs, endsAtMs);
   return { ok: true, text: `开始参加「${spec.label}${t.label}」插班考，约 ${PLACEMENT_EXAM.minutes} 分钟后出成绩。`, until: new Date(endsAtMs).toISOString() };
@@ -455,7 +456,7 @@ export function buildCareerCatalog(state: LifeState, now: Date): CareerCatalog {
         status = `可报名（¥${t.tuition}）`;
         if (liveEnrollments(c, nowMs).length < MAX_ENROLLMENTS && (state.money.ownCash ?? 0) >= t.tuition) tips.push(`自有资金够报名「${courseTitle(spec.id, t.tier)}」（¥${t.tuition}）。`);
       } else {
-        status = `¥${t.tuition} · 需${tierSpec(prevTierOf(t.tier) as CareerSchoolTier)?.label ?? ''}毕业证，或插班考（熟练 ≥${t.enterSkill} / 理论 ≥${t.enterInsight}）`;
+        status = `¥${t.tuition} · 需${tierSpec(prevTierOf(t.tier) as CareerSchoolTier)?.label ?? ''}毕业证，或插班考（熟练 ≥${t.placementSkill} / 理论 ≥${Math.round(t.placementSkill * 0.6)}）`;
       }
       lines.push(`  ${t.label} ${courseTitle(spec.id, t.tier)}：${status}`);
     }
