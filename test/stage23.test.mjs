@@ -2846,7 +2846,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
   const { join } = await import('node:path');
 
   // 1) 101 个职业与零鱼肉忌讳校验
-  assert.equal(JOBS.length, 121, 'JOBS 应扩充到 121 项');
+  assert.equal(JOBS.length, 135, 'JOBS 应扩充到 135 项');
   for (const jb of JOBS) {
     assert.doesNotMatch(jb.name, /鱼肉|生鱼|鱼排|鱼丸|烤鱼|鱼汤|水煮鱼|刺身/);
     assert.ok(jb.pay > 0 && jb.minutes > 0);
@@ -2889,7 +2889,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
   assert.equal(sHigh.cookedDishes[0].qualityLabel, '臻品');
 
   const overview = buildCareerOverview(sHigh);
-  assert.equal(overview.jobs.length, 121);
+  assert.equal(overview.jobs.length, 135);
   assert.equal(overview.workOutputs.length, 1);
 
   // 3) 过劳生病门禁（禁外出打工/逛街，放行在家休息与农牧照料）+ 每日照料与 World 广播
@@ -3022,7 +3022,7 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
     const careerRoot = fakeDoc.createElement('div');
     await panels.career.mount({ root: careerRoot, language: 'zh', invoke: async () => careerSnap, timeout: () => 0 });
     assert.match(careerRoot.textContent, /七大职业工坊与特色工作台/);
-    assert.match(careerRoot.textContent, /121 项/);
+    assert.match(careerRoot.textContent, /135 项/);
     for (const [sid, expectWord] of [
       ['photo', '暗房胶片冲印'],
       ['craft', '亚麻刺绣手作'],
@@ -3258,7 +3258,7 @@ test('1.7.0 全新特性：医疗系与看病、30天证书核验/25天预警、
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
 
-  assert.equal(JOBS.length, 121);
+  assert.equal(JOBS.length, 135);
   assert.equal(CERTS.length, 18);
   for (const id of ['pharmacy_clerk', 'clinic_assistant', 'rehab_therapist', 'community_doctor']) {
     assert.ok(JOBS.some((j) => j.id === id), `缺少医疗岗位 ${id}`);

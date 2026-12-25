@@ -154,7 +154,7 @@ test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作
 });
 
 test('101 项职业城市限定 + 四维工作成本 + 30 天证书轻续期费', () => {
-  assert.equal(JOBS.length, 121, 'JOBS 应扩充至 121 项（含 32 项艺术岗位、6 项航空飞行岗位与 7 项持证即接岗位）');
+  assert.equal(JOBS.length, 135, 'JOBS 应扩充至 135 项（含 32 项艺术岗位、6 项航空飞行岗位、7 项持证即接岗位与杭州/成都/广州特色岗）');
 
   const lzJob = findJob('lz_noodle_puller');
   const bjJob = findJob('bj_hutong_walk');
@@ -269,8 +269,8 @@ test('101 项职业城市限定 + 四维工作成本 + 30 天证书轻续期费'
   assert.equal(advRenewDef.certRenewDeferred?.[0]?.fee, 8);
 });
 
-test('双城街市/特产总表（582 项：526 原有 + 49 北欧 returnBundleV22 + 2 赛里木湖 + 5 杭州）与 LifeWorld 工具/账本/防在途泄漏集成闭环', async () => {
-  assert.equal(CITY_SPECIALTIES.length, 582, 'CITY_SPECIALTIES 应含 582 项特产');
+test('双城街市/特产总表（592 项：526 原有 + 49 北欧 returnBundleV22 + 2 赛里木湖 + 5 杭州 + 5 成都 + 5 广州）与 LifeWorld 工具/账本/防在途泄漏集成闭环', async () => {
+  assert.equal(CITY_SPECIALTIES.length, 592, 'CITY_SPECIALTIES 应含 592 项特产');
   assert.ok(specialtiesForCity('兰州').length >= 6);
   assert.ok(specialtiesForCity('北京').length >= 6);
 
@@ -386,7 +386,7 @@ test('双城街市/特产总表（582 项：526 原有 + 49 北欧 returnBundleV
     // 验证 career 面板返回 workbench(56) 与 market 面板返回 3/3/3 & 14 特产 & 35 种子 & 20 动物
     const careerSnap = await world.panelInvoke('career', 'snapshot', []);
     assert.equal(careerSnap.career.workbench.length, 56);
-    assert.equal(careerSnap.career.jobs.length, 121);
+    assert.equal(careerSnap.career.jobs.length, 135);
     const marketSnap = await world.panelInvoke('market', 'snapshot', []);
     assert.equal(marketSnap.seeds.length, 35);
     assert.equal(marketSnap.animals.length, 20);

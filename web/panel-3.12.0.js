@@ -2015,6 +2015,8 @@ function detectCityFeature(name, ingredients, note) {
   const all = `${txt} ${ingStr}`;
   if (/lz_gourd_blank|lily_dry|刻花小葫芦|刻葫芦|兰州|百合|三泡台|苦水玫瑰|黄河|金城/.test(all)) return '兰州';
   if (/bj_tuer_blank|sweet_sauce|兔儿爷|京八件|京式|中轴线|怀柔|北京/.test(all)) return '北京';
+  if (/cd_[a-z_]+|成都|蓉城|玉林|锦江|人民公园|天府|巴蜀|担担面|冰粉|竹叶青|竹编|藤椒|郫县|盖碗茶|蜀绣/.test(all)) return '成都';
+  if (/gz_[a-z_]+|广州|西关|岭南|珠江|永庆坊|沙面|东山口|琶洲|满洲窗|虾饺|双皮奶|艇仔粥|凤凰单丛|广彩|早茶|鸡仔饼|迎春花市/.test(all)) return '广州';
   return '';
 }
 

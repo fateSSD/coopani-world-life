@@ -1362,11 +1362,7 @@ export class LifeWorld implements World {
     const key = `${dateKey}:${top.def.id}`;
     const prev = this.state.festivalState?.notifiedKeys ?? [];
     if (prev.includes(key)) return;
-    this.state.festivalState = {
-      ...(this.state.festivalState ?? {}),
-      notifiedKeys: [...prev, key].slice(-32),
-    };
-    this.stateSaveDirty = true;
+    this.appendNotifiedKey(key);
     try {
       host.pushDeferred({
         type: 'life.festival',
@@ -1375,6 +1371,102 @@ export class LifeWorld implements World {
         render: () => (this.stateCleared ? null : { text: top.def.deferredHint }),
       }, { trigger: 'piggyback' });
     } catch { /* 搭车氛围提示失败不影响状态 */ }
+  }
+
+  private appendNotifiedKey(key: string): void {
+    const prev = this.state.festivalState?.notifiedKeys ?? [];
+    const uniq = [...new Set([...prev, key])];
+    const sticky = uniq.filter((k) => k.startsWith('city_echo:'));
+    const rolling = uniq.filter((k) => !k.startsWith('city_echo:')).slice(-32);
+    this.state.festivalState = {
+      ...(this.state.festivalState ?? {}),
+      notifiedKeys: [...sticky, ...rolling],
+    };
+    this.stateSaveDirty = true;
+  }
+
+  /** P2 轻量城市体感天气事件：直接复用 currentWeather，同日同事件限 1 次，走 pushDeferred 绝不轰炸。 */
+  private maybePushCityWeatherHint(now: Date, j: JourneyView): void {
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function' || this.stateCleared) return;
+    const city = normalizeCityName(this.weatherCityName(j));
+    if (city !== '成都' && city !== '广州') return;
+    const w = this.currentWeather(now, j);
+    const rawSky = w.rawWeather || '';
+    const sky = w.sky || '';
+    const weatherText = `${sky} ${rawSky}`.trim();
+    const dateKey = herLocalMoment(j, now).dateKey;
+    const mm = dateKey.slice(5, 7);
+    const mmdd = dateKey.slice(5, 10);
+    let hit: { id: string; text: string; cozy?: number; fun?: number } | null = null;
+    if (city === '成都' && (rawSky ? /晴/.test(rawSky) : /晴/.test(sky))) {
+      hit = {
+        id: 'cd_sunny',
+        text: '今天成都难得出了大太阳，适合去人民公园晒太阳喝盖碗茶。',
+        cozy: 3,
+        fun: 4,
+      };
+    } else if (city === '广州' && (mm === '03' || mm === '04') && /雨|阴|雾/.test(weatherText)) {
+      hit = {
+        id: 'gz_huinantian',
+        text: '广州回南天潮气重，屋里记得关窗除湿、喝碗老火祛湿汤。',
+      };
+    } else if (city === '广州' && mmdd >= '05-21' && mmdd <= '06-20' && /雨/.test(weatherText)) {
+      hit = {
+        id: 'gz_dragon_boat_rain',
+        text: '珠江进入龙舟水时节，出门带好伞，躲进骑楼底下吃碗艇仔粥最舒坦。',
+      };
+    }
+    if (!hit) return;
+    const key = `citywx:${dateKey}:${hit.id}`;
+    if ((this.state.festivalState?.notifiedKeys ?? []).includes(key)) return;
+    this.appendNotifiedKey(key);
+    if (hit.cozy) {
+      this.state.moodFacets = applyMoodFacetDelta(this.state.moodFacets ?? defaultMoodFacets(), { cozy: hit.cozy });
+      this.state.mood = computeTotalMood(this.state.moodFacets, computeMoodBaselineOpts(this.state, this.isStrictlyAtHome(j)));
+    }
+    if (hit.fun) {
+      this.state.vitals.fun = Math.min(100, this.state.vitals.fun + hit.fun);
+    }
+    try {
+      host.pushDeferred({
+        type: 'life.city_weather',
+        senderKey: key,
+        tags: ['snapshot'],
+        render: () => (this.stateCleared ? null : { text: hit!.text }),
+      }, { trigger: 'piggyback' });
+    } catch { /* 城市体感搭车提示失败不影响状态 */ }
+  }
+
+  /** P2 journey-public.json 归途回城互认成都/广州彩蛋（零改协议，一次性去重 + cozy +3）。 */
+  private maybeRecordCityEcho(now: Date, j: JourneyView): void {
+    if (this.stateCleared || !j.installed || j.clockStale || j.phase !== 'home') return;
+    const homeCity = normalizeCityName(String(this.cfg.homeCity || '').trim() || this.town.name || '');
+    if (homeCity !== '成都' && homeCity !== '广州') return;
+    const lastSet = new Set((j.lastTripCities ?? []).map((c) => normalizeCityName(c.name)).filter(Boolean));
+    if (!lastSet.size) return;
+    const peerCity = homeCity === '成都' ? '广州' : '成都';
+    let visitedCity = '';
+    let text = '';
+    if (lastSet.has(peerCity)) {
+      visitedCity = peerCity;
+      text = homeCity === '成都'
+        ? '刚从广州回到成都，骑楼早茶的温润与锦江竹椅的太阳都在心里落了地，两座城各有一番慢生活。'
+        : '刚从成都回到广州，锦江边盖碗茶的惬意与西关骑楼的晚风遥相呼应，两座城各有一番烟火气。';
+    } else if (lastSet.has(homeCity)) {
+      visitedCity = homeCity;
+      text = homeCity === '成都'
+        ? '绕了一圈回到成都家里，闻到巷口的花椒豆瓣香，心一下子踏实下来。'
+        : '绕了一圈回到广州家里，珠江风和煲汤香都在门口迎着，心一下子踏实下来。';
+    } else {
+      return;
+    }
+    const key = `city_echo:${homeCity}:${visitedCity}`;
+    if ((this.state.festivalState?.notifiedKeys ?? []).includes(key)) return;
+    this.appendNotifiedKey(key);
+    this.state.moodFacets = applyMoodFacetDelta(this.state.moodFacets ?? defaultMoodFacets(), { cozy: 3 });
+    this.state.mood = computeTotalMood(this.state.moodFacets, computeMoodBaselineOpts(this.state, this.isStrictlyAtHome(j)));
+    remember(this.state, text, now);
   }
 
   private careerAcademySnapshot(now: Date): Record<string, unknown> {
@@ -4409,7 +4501,7 @@ export class LifeWorld implements World {
       const unitPrice = this.resolveDealPrice(d);
       if (unitPrice <= 0) continue;
       const rawStallMult = Number(this.currentTownBuffs().stall_price_mult);
-      const stallMult = Number.isFinite(rawStallMult) && rawStallMult > 0 ? Math.max(0.5, Math.min(2.5, rawStallMult)) : 1;
+      const stallMult = Number.isFinite(rawStallMult) && rawStallMult > 0 ? Math.max(0.8, Math.min(1.2, rawStallMult)) : 1;
       const income = Math.max(1, Math.round(unitPrice * Math.max(1, d.qty) * stallMult));
       settled.add(d.id);
       this.state.settledDeals.push(d.id);
@@ -5208,6 +5300,8 @@ export class LifeWorld implements World {
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.tickSchedule(now, r.woke !== null, this.journey);
     this.maybePushFestivalHint(now, this.journey);
+    this.maybePushCityWeatherHint(now, this.journey);
+    this.maybeRecordCityEcho(now, this.journey);
     this.applyRuntimeWorkshopCityFallback(tickWsCat, now);
     /*
      * 收旅行扩展递过来的花销条子必须放在 advance() 之后、r.hours <= 0 判退之前：
@@ -6467,6 +6561,8 @@ export class LifeWorld implements World {
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.maybePushFestivalHint(now, this.journey);
+    this.maybePushCityWeatherHint(now, this.journey);
+    this.maybeRecordCityEcho(now, this.journey);
     this.applyRuntimeWorkshopCityFallback(preWsCat, now);
     const spentSettled = this.settleSpendRequests(now);
     if (spentSettled) this.stateSaveDirty = true;

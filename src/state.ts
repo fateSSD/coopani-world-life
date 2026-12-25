@@ -1573,7 +1573,12 @@ function normFestivalState(raw: unknown, nowMs: number): FestivalRuntimeState | 
   if (granted.size) out.stayUpGrantedDates = [...granted].slice(-8);
   if (Array.isArray(o.notifiedKeys)) {
     const keys = o.notifiedKeys.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 64);
-    if (keys.length) out.notifiedKeys = [...new Set(keys)].slice(-32);
+    if (keys.length) {
+      const uniq = [...new Set(keys)];
+      const sticky = uniq.filter((k) => k.startsWith('city_echo:'));
+      const rolling = uniq.filter((k) => !k.startsWith('city_echo:')).slice(-32);
+      out.notifiedKeys = [...sticky, ...rolling];
+    }
   }
   if (Array.isArray(o.reunionDoneDates)) {
     const days = o.reunionDoneDates.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
@@ -5889,18 +5894,21 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     ext, streetMods: sMods, homeBonuses, p1TravelSleep, atHomeTown,
   });
   for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
-    const homeAwakeMult = atHomeTown
-      ? Math.max(0.7, 1 - Math.min(0.3, homeBonuses.decayRelief))
-      : Math.max(0.7, 1 - Math.min(0.3, homeBonuses.rawItemDecayRelief));
+    const rawRelief = Math.min(0.3, atHomeTown ? homeBonuses.decayRelief : homeBonuses.rawItemDecayRelief);
+    const homeAwakeMult = Math.max(0.7, 1 - rawRelief);
+    // 城邦 energy_decay_mult（如成都 0.9）与居家/膳食 decayRelief 合并硬封顶总减耗 <= 30%，防止叠乘趋零
+    const combinedAwakeMult = key === 'energy'
+      ? Math.max(0.7, energyDecayMult * (1 - rawRelief))
+      : homeAwakeMult;
     const modeFactor = key === 'energy'
-      ? (travelMult?.energy ?? 1) * energyDecayMult
+      ? (travelMult?.energy ?? 1)
       : (key === 'food' ? (travelMult?.food ?? 1) : 1);
     const streetDecay = streetDecayFactor(sMods, key);
     const moodDecay = decayMood.decayMult[key] ?? 1;
     const awakeUsed = key === 'energy' ? awakeHours : effectiveAwakeHours;
     const sleepUsed = key === 'energy' ? sleepHours : (sleepHours + nightSlept);
     const v = state.vitals[key]
-      - DECAY_PER_HOUR[key] * reliefOf(key) * homeAwakeMult * modeFactor * streetDecay * moodDecay * awakeUsed
+      - DECAY_PER_HOUR[key] * reliefOf(key) * combinedAwakeMult * modeFactor * streetDecay * moodDecay * awakeUsed
       + sleepRates[key] * sleepUsed * 3600;
     if (key === 'food') rawFoodAfterDecay = v;
     state.vitals[key] = clamp100(v);

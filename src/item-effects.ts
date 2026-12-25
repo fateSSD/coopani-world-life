@@ -593,6 +593,7 @@ export function formatEffectSummary(eff: WorkbenchItemEffect): string {
 }
 
 const TECH_MEMORIAL_LABOR_JOBS = new Set(['hz_mocap_actor', 'hz_quadruped_tester', 'landscape_chief', 'agro_advisor']);
+const NON_EDIBLE_DISPLAY_OUTPUT_JOBS = new Set(['cd_teahouse_attendant', 'gz_dimsum_runner', 'gz_trade_merchandiser']);
 const MEMORIAL_DRIVING_JOBS = new Set([
   'hz_autonomous_safety', 'charter_captain',
   'light_plane_pilot', 'sightseeing_pilot', 'agri_crop_pilot',
@@ -672,8 +673,8 @@ export function resolveJobOutputEffect(
   const memorialCooking = !/汤|面|点心|酥|粥|饭|菜|肉|鱼|茶|果|特调|巢蜜|拼盘/.test(name)
     && /研发志|食谱志|配方手札|风味图谱|纪念礼盒/.test(name);
 
-  // 其他商业工种按领域匹配差异化效果
-  if (domain === 'cooking' || /茶|点心|酥|菜|面|蜜|果/.test(name)) {
+  // 其他商业工种按领域匹配差异化效果（排除名含茶/点心/面料但实为记录志/色卡册的副产）
+  if (domain === 'cooking' || (!NON_EDIBLE_DISPLAY_OUTPUT_JOBS.has(jobId) && /茶|点心|酥|菜|面|蜜|果/.test(name))) {
     return {
       moodDelta: { cozy: 4, fatigue: -3 },
       buff: {
@@ -733,6 +734,20 @@ export function resolveJobOutputEffect(
     };
   }
   if (domain === 'labor') {
+    if (jobId === 'gz_flower_market_helper') {
+      return {
+        moodDelta: { cozy: 4, pride: 2 },
+        buff: {
+          buffId: `job_out:${jobId}`,
+          slot: 'wear_carry',
+          durationHours: 36,
+          summary: '案头摆一束年桔水仙：craft 灵感 +5%，日常心情衰减 -4%',
+          modifiers: { inspirationBonus: 0.05, decayRelief: 0.04 },
+        },
+        portable: true,
+        displayableInCabinet: true,
+      };
+    }
     if (techLabor) {
       return {
         moodDelta: { focus: 4, pride: 3 },

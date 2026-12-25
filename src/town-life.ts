@@ -211,6 +211,18 @@ export const CITY_SPECIALTIES: readonly SpecialtyDef[] = [
   { id: 'hz_longjing_brew', city: '杭州', category: 'tea_drink', name: '虎跑泉现泡龙井', price: 24, useMode: 'drink', energyGain: 14, funGain: 4, knowFirst: 1, stallCategory: 'food', note: '明前茶芽在虎跑泉热水里打旋沉底，午后第二泡正好入口。' },
   { id: 'hz_silk_umbrella', city: '杭州', category: 'souvenir', name: '西湖绸伞', price: 36, useMode: 'collect_or_stall', knowFirst: 2, stallCategory: 'craft', note: '细竹撑起一幅绸面山水，雨落在伞上给断桥添了几圈涟漪。' },
 
+  { id: 'cd_dandan_noodle', city: '成都', category: 'snack', name: '红油担担面', price: 12, useMode: 'snack', foodGain: 24, funGain: 6, stallCategory: 'food', note: '肉臊脆香、红油麻辣鲜亮，拌开一碗趁热嗦完最解馋。' },
+  { id: 'cd_zhong_dumpling', city: '成都', category: 'snack', name: '红油甜辣水饺', price: 14, useMode: 'snack', foodGain: 26, funGain: 6, stallCategory: 'food', note: '皮薄馅足的水饺裹上复制酱油和红油，微甜带辣越吃越上头。' },
+  { id: 'cd_ice_jelly', city: '成都', category: 'snack', name: '手搓红糖冰粉', price: 9, useMode: 'snack', foodGain: 12, funGain: 10, stallCategory: 'food', note: '清凉滑嫩带细密气孔，浇上浓红糖、山楂碎和焙香花生碎。' },
+  { id: 'cd_gaiwan_tea', city: '成都', category: 'tea_drink', name: '川西竹叶青茶罐', price: 24, useMode: 'drink', energyGain: 14, funGain: 6, knowFirst: 1, stallCategory: 'food', note: '高山扁平嫩芽冲入沸水后竖立沉浮，茶汤清亮回甘。' },
+  { id: 'cd_bamboo_weave', city: '成都', category: 'souvenir', name: '崇州细竹编茶托', price: 34, useMode: 'collect_or_stall', knowFirst: 2, stallCategory: 'craft', note: '细如发丝的慈竹篾片密织而成，承托盖碗温润防烫。' },
+
+  { id: 'gz_shrimp_dumpling', city: '广州', category: 'snack', name: '西关晶莹虾饺', price: 15, useMode: 'snack', foodGain: 24, funGain: 8, stallCategory: 'food', note: '半透明澄面皮捏出细密褶纹，一口咬开是鲜甜爽弹的整虾仁。' },
+  { id: 'gz_double_skin_milk', city: '广州', category: 'snack', name: '顺德双皮奶', price: 11, useMode: 'snack', foodGain: 16, funGain: 9, stallCategory: 'food', note: '水牛奶凝出双层细滑奶皮，奶香醇厚，冷热皆宜。' },
+  { id: 'gz_boat_congee', city: '广州', category: 'snack', name: '荔湾艇仔粥', price: 13, useMode: 'snack', foodGain: 26, energyGain: 4, stallCategory: 'food', note: '米花熬得绵滑滚烫，现冲鱼片、浮皮、油条碎和脆花生。' },
+  { id: 'gz_fenghuang_tea', city: '广州', category: 'tea_drink', name: '岭南凤凰单丛茶', price: 26, useMode: 'drink', energyGain: 14, funGain: 6, knowFirst: 1, stallCategory: 'food', note: '条索紧结带天然山韵蜜兰香，沸水冲泡喉韵悠长。' },
+  { id: 'gz_canton_enamel', city: '广州', category: 'souvenir', name: '广彩花鸟小茶杯', price: 38, useMode: 'collect_or_stall', knowFirst: 2, stallCategory: 'craft', note: '白瓷胎上手绘金彩折枝花鸟，绚丽华贵不失清雅。' },
+
   { id: 'town_osmanthus', city: '通用', category: 'tea_drink', name: '手筛干金桂花罐', price: 18, useMode: 'pantry', pantryId: 'chamomile', pantryKind: 'herb', stallCategory: 'produce', note: '居家常备桂花香料，可替代洋甘菊桂花入茶入点心。' },
   { id: 'town_bamboo_dry', city: '通用', category: 'pantry_dry', name: '水乡手晒春笋干', price: 20, useMode: 'pantry', pantryId: 'wild_rice_stem', pantryKind: 'veg', stallCategory: 'produce', note: '跨季替代脆茭白入锅，缓解反季缺料。' },
   ...CITY_SPECIALTIES_EXTRA,
@@ -398,7 +410,7 @@ export interface CitySceneOptions {
 
 export type CitySceneRoute =
   | { tier: 1; mode: JourneyTransportMode | 'default' }
-  | { tier: 2; builtinCity: '兰州' | '北京' }
+  | { tier: 2; builtinCity: '兰州' | '北京' | '杭州' | '成都' | '广州' }
   | {
     tier: 3;
     city: string;
@@ -535,6 +547,21 @@ export const CITY_STREET_WINDOWS = {
     'night-clearance': { street: '什刹海沿岸', label: '晚市尾货', hint: '熟食京味点心半价', discount: 0.5 },
     'weekend-flea': { street: '琉璃厂', label: '周末旧书文玩集', hint: '有旧连环画与书签摆出来', discount: 1 },
   },
+  杭州: {
+    'morning-market': { street: '河坊街', label: '早市', hint: '鲜蔬早点 8 折', discount: 0.8 },
+    'night-clearance': { street: '河坊街', label: '晚市尾货', hint: '熟食点心半价', discount: 0.5 },
+    'weekend-flea': { street: '河坊街', label: '周末手作集', hint: '有手作与茶器摆出来', discount: 1 },
+  },
+  成都: {
+    'morning-market': { street: '玉林西路', label: '早市', hint: '鲜蔬豌豆尖与早点 8 折', discount: 0.8 },
+    'night-clearance': { street: '春熙东大街', label: '夜市尾货', hint: '熟食串串与甜点半价', discount: 0.5 },
+    'weekend-flea': { street: '人民公园片区', label: '周末坝坝茶集', hint: '旧书竹编与闲谈', discount: 1 },
+  },
+  广州: {
+    'morning-market': { street: '永庆坊恩宁路', label: '西关早茶晨集', hint: '茶点鲜菜 8 折', discount: 0.8 },
+    'night-clearance': { street: '北京路步行街', label: '晚市尾货', hint: '糖水熟食半价', discount: 0.5 },
+    'weekend-flea': { street: '永庆坊恩宁路', label: '周末骑楼花市集', hint: '鲜花手作与岭南小物件', discount: 1 },
+  },
 } as const;
 
 export const CITY_MARKET_SNACKS = {
@@ -551,13 +578,34 @@ export const CITY_MARKET_SNACKS = {
     { item: '老北京小碗干炸酱面', price: 22, unit: '碗', foodGain: 52, funGain: 15 },
     { item: '现烙门钉肉饼', price: 24, unit: '份', foodGain: 54, funGain: 14 },
   ],
+  杭州: [
+    { item: '片儿川', price: 14, unit: '碗', foodGain: 24, funGain: 6 },
+    { item: '定胜糕', price: 9, unit: '块', foodGain: 10, funGain: 8 },
+    { item: '西湖藕粉', price: 12, unit: '碗', foodGain: 16, funGain: 4 },
+    { item: '虎跑泉现泡龙井', price: 24, unit: '杯', foodGain: 4, funGain: 10 },
+  ],
+  成都: [
+    { item: '红油担担面', price: 12, unit: '碗', foodGain: 24, funGain: 6 },
+    { item: '红油甜辣水饺', price: 14, unit: '碗', foodGain: 26, funGain: 6 },
+    { item: '手搓红糖冰粉', price: 9, unit: '碗', foodGain: 12, funGain: 10 },
+    { item: '钟鼓楼锅盔', price: 10, unit: '个', foodGain: 22, funGain: 6 },
+  ],
+  广州: [
+    { item: '西关晶莹虾饺', price: 15, unit: '笼', foodGain: 24, funGain: 8 },
+    { item: '顺德双皮奶', price: 11, unit: '碗', foodGain: 16, funGain: 9 },
+    { item: '荔湾艇仔粥', price: 13, unit: '碗', foodGain: 26, funGain: 6 },
+    { item: '布拉肠粉', price: 12, unit: '份', foodGain: 24, funGain: 6 },
+  ],
 } as const;
 
-function normBuiltinCityName(raw?: string): '兰州' | '北京' | '' {
+export function normBuiltinCityName(raw?: string): '兰州' | '北京' | '杭州' | '成都' | '广州' | '' {
   const s = String(raw ?? '').trim().replace(/[市省区县]$/, '');
   const low = s.toLowerCase();
   if (s === '兰州' || low === 'lanzhou') return '兰州';
   if (s === '北京' || low === 'beijing') return '北京';
+  if (s === '杭州' || low === 'hangzhou') return '杭州';
+  if (s === '成都' || low === 'chengdu') return '成都';
+  if (s === '广州' || low === 'guangzhou') return '广州';
   return '';
 }
 
@@ -642,7 +690,9 @@ export function streetWindowOf(
     }
     if ((day === 0 || day === 6) && h >= 18 && h < 22) {
       const row = tbl['weekend-flea'];
-      return { id: 'weekend-flea', street: row.street, place: row.street, label: row.label, hint: row.hint, discount: row.discount, tier: 2 };
+      const month = now.getMonth() + 1;
+      const label = route.builtinCity === '广州' && (month === 1 || month === 2) ? '迎春花市集' : row.label;
+      return { id: 'weekend-flea', street: row.street, place: row.street, label, hint: row.hint, discount: row.discount, tier: 2 };
     }
     return null;
   }
@@ -760,9 +810,14 @@ export function marketCatalogOf(
   ];
 
   if (win?.id === 'night-clearance') {
-    const clearanceTag = route.tier === 2
-      ? (route.builtinCity === '北京' ? '什刹海尾货' : '张掖路尾货')
-      : '晚市尾货';
+    const nightTagByCity: Record<'兰州' | '北京' | '杭州' | '成都' | '广州', string> = {
+      兰州: '张掖路尾货',
+      北京: '什刹海尾货',
+      杭州: '河坊街尾货',
+      成都: '春熙东大街尾货',
+      广州: '北京路尾货',
+    };
+    const clearanceTag = route.tier === 2 ? nightTagByCity[route.builtinCity] : '晚市尾货';
     list.push({
       item: '酱卤豆干拼盘',
       price: 6,
@@ -852,9 +907,14 @@ export function buildDreamSlice(opts: {
     const tr = TRAVELING_SCENES[route.mode] ?? TRAVELING_SCENES.default;
     homePlace = `待在${tr.place}听着一路风声`;
   } else if (route.tier === 2) {
-    homePlace = route.builtinCity === '北京'
-      ? '沿着什刹海湖岸走过钟鼓楼下的老槐树'
-      : '沿着滨河路走到铁桥边看黄河水光';
+    const dreamByCity: Record<'兰州' | '北京' | '杭州' | '成都' | '广州', string> = {
+      兰州: '沿着滨河路走到铁桥边看黄河水光',
+      北京: '沿着什刹海湖岸走过钟鼓楼下的老槐树',
+      杭州: '沿着西湖岸边慢慢走过柳荫与断桥',
+      成都: '沿着锦江绿道走到竹椅茶馆边晒太阳',
+      广州: '沿着珠江岸边走过骑楼长廊与榕树荫',
+    };
+    homePlace = dreamByCity[route.builtinCity];
   } else if (route.tier === 3) {
     const scene = pickArchetypeScene(route);
     homePlace = `走过${scene.place}，${scene.hint}`;
@@ -1018,6 +1078,20 @@ export const JOB_OUTPUT_CATALOG: Record<string, { name: string; basePrice: numbe
   hz_autonomous_safety: { name: '无人配送车路测安全志', basePrice: 88, stallCategory: 'writing' },
   hz_crossborder_ops: { name: '海外选品运营复盘手册', basePrice: 90, stallCategory: 'writing' },
   hz_embodied_mech_master: { name: '具身关节精密装调纪念件', basePrice: 136, stallCategory: 'craft' },
+  cd_teahouse_attendant: { name: '竹椅盖碗茶席记', basePrice: 22, stallCategory: 'writing' },
+  cd_snack_prep: { name: '川味藤椒红油小罐', basePrice: 26, stallCategory: 'food' },
+  cd_bamboo_apprentice: { name: '青篾细编迷你花插', basePrice: 54, stallCategory: 'craft' },
+  cd_indie_sound_tech: { name: '小剧场民谣现场混音卡', basePrice: 56, stallCategory: 'music_media' },
+  cd_panda_photo_guide: { name: '竹林慢生活银盐明信片组', basePrice: 92, stallCategory: 'photo' },
+  cd_sichuan_chef: { name: '古法郫县风味秘制红油', basePrice: 90, stallCategory: 'food' },
+  cd_game_art_director: { name: '巴蜀风物数字插画签名集', basePrice: 138, stallCategory: 'art_print' },
+  gz_dimsum_runner: { name: '早茶一盅两件点心签', basePrice: 24, stallCategory: 'writing' },
+  gz_flower_market_helper: { name: '岭南年桔与水仙扎束', basePrice: 24, stallCategory: 'craft' },
+  gz_canton_porcelain: { name: '广彩折枝纹小瓷碟', basePrice: 56, stallCategory: 'craft' },
+  gz_trade_merchandiser: { name: '外贸广货面料色卡册', basePrice: 54, stallCategory: 'writing' },
+  gz_dimsum_master: { name: '手作虾饺皮与酥点品鉴盒', basePrice: 92, stallCategory: 'food' },
+  gz_xiguan_docent: { name: '满洲窗与骑楼手绘导览志', basePrice: 88, stallCategory: 'writing' },
+  gz_port_supply_lead: { name: '海上丝路商贸运筹图册', basePrice: 136, stallCategory: 'writing' },
 };
 
 /** 文化艺术系 2–4 档精良/传世产出 6 类文创（支持鱼市街摆摊或入荣誉展柜）。 */
