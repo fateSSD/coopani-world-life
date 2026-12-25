@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+// 三期（career_phase3）默认关闭：既有 26 工具契约按关闭态比对
+const DESCRIBE_TOOLS_DLC3_OFF = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
 import { StateStore, freshState, advance as advanceState, isBusy, collectedSouvenirCatalogIds } from '../src/state.ts';
 import {
   HOBBY_IDS, HOBBY_LABEL, HOBBY_FLOOR, HOBBY_INITIAL_VALUE, HOBBY_OUTING_GAIN, HOBBY_SHOP_GAIN,
@@ -955,10 +957,10 @@ test('判据4：6 动作严格判别联合 Schema 合法/缺必填/错位拒收 
     });
     const onDirTools = wOnDir.tools();
     assert.equal(onDirTools.length, 26);
-    assert.equal(LIFE_DESCRIBE.tools.length, onDirTools.length, '开启态完整集合应与 describe.json 1:1 同长');
+    assert.equal(DESCRIBE_TOOLS_DLC3_OFF.length, onDirTools.length, '开启态完整集合应与 describe.json 1:1 同长');
     for (let i = 0; i < onDirTools.length; i += 1) {
       const a = onDirTools[i];
-      const b = LIFE_DESCRIBE.tools[i];
+      const b = DESCRIBE_TOOLS_DLC3_OFF[i];
       assert.equal(b.name, a.name);
       assert.equal(b.description, a.description, `${a.name} description 不同步`);
       assert.deepEqual(b.parameters, a.parameters, `${a.name} parameters 不同步`);

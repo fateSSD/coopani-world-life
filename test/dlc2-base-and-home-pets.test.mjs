@@ -165,7 +165,7 @@ function findAll(node, pred, out = []) {
 test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；开启 +4 净荷与数据保留）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-dlc2-budget-'));
   try {
-    const coreTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2');
+    const coreTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2' && t.optionalDlc !== 'career_phase3');
     const phase2Tools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc === 'companion_phase2');
     assert.equal(phase2Tools.length, 5, 'describe.json 二期工具应为 5 个（单 36 两个 + 单 37 life_journey_unpack + 单 38 life_style_note + 单 39 life_hobby_act）');
     assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note', 'life_hobby_act']);
@@ -248,10 +248,12 @@ test('判据1：双层预算与 harness-sync 单源对齐（关闭 15/18/21；�
     });
     const onDirTools = wOnDir.tools();
     assert.equal(onDirTools.length, 26, '全目录+DLC 工具数应为 26');
-    assert.equal(LIFE_DESCRIBE.tools.length, onDirTools.length, '开启态完整集合应与 describe.json 同长');
+    // 三期（career_phase3）默认关闭：仅比对二期开启、三期关闭的 26 工具契约
+    const dlc2DescribeTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
+    assert.equal(dlc2DescribeTools.length, onDirTools.length, '开启态完整集合应与 describe.json 同长');
     for (let i = 0; i < onDirTools.length; i += 1) {
       const a = onDirTools[i];
-      const b = LIFE_DESCRIBE.tools[i];
+      const b = dlc2DescribeTools[i];
       assert.equal(b.name, a.name);
       assert.equal(b.description, a.description, `${a.name} description 不同步`);
       assert.deepEqual(b.parameters, a.parameters, `${a.name} parameters 不同步`);

@@ -182,6 +182,7 @@ import {
   defaultDlcCompanionState, normBusyLease, normDlcCompanionState,
   type BusyLease, type DlcCompanionState,
 } from './dlc-companion.ts';
+import { ensureDlcCareerState, normDlcCareerState, type DlcCareerState } from './dlc-career-types.ts';
 import {
   decayHobbiesOnAdvance, settleHobbyTaskOnComplete, isHobbyId,
   type HobbyId, type HobbyCompletionResult,
@@ -1241,6 +1242,8 @@ export interface LifeState {
   busyLease?: BusyLease | null;
   /** 二期大 DLC（伴居・寻味・本色）可选状态；关闭开关时完整保留存档不丢数据。 */
   dlcCompanion?: DlcCompanionState;
+  /** 三期职业拓展 DLC（职业学院）可选状态；开关关闭且从未启用时保持 undefined。 */
+  dlcCareer?: DlcCareerState;
   /** 六大学识领域点数制与报班学习状态（v2.0）。 */
   knowledgeSystem?: KnowledgeSystemState;
   /** 五维心情分类细化（v2.0）。 */
@@ -2801,6 +2804,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       }
     : null;
   const dlcCompanion = normDlcCompanionState((s as Partial<LifeState>).dlcCompanion);
+  const dlcCareer = normDlcCareerState((s as Partial<LifeState>).dlcCareer, now.getTime());
   const busyLease = (s as Partial<LifeState>).busyLease === undefined
     ? null
     : normBusyLease((s as Partial<LifeState>).busyLease, now.getTime());
@@ -3127,6 +3131,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     pendingReceiptRecords,
     busyLease,
     dlcCompanion,
+    ...(dlcCareer ? { dlcCareer } : {}),
     knowledgeSystem: normKnowledgeSystem(s.knowledgeSystem, knowledge, skills, now.getTime()),
     moodFacets,
     mood,
@@ -6676,6 +6681,9 @@ export function isAsleep(state: LifeState, now: Date): boolean {
   return Number.isFinite(f) && Number.isFinite(u) && u > f && u > now.getTime();
 }
 
+/** 值守工间（duty-break）仍放行的动作：吃饭与歇息不吃独占租约的闭门羹。 */
+export const DUTY_BREAK_ALLOWED_ACTS = new Set(['eat', 'instant', 'supper', 'tea', 'rest']);
+
 /** 单 39：顶层 busyLease 当前是否生效（exclusive 与 duty-break 同等硬拦截；过期自动失效）。 */
 export function activeBusyLease(state: LifeState, now: Date): BusyLease | null {
   const lease = state.busyLease;
@@ -6685,9 +6693,10 @@ export function activeBusyLease(state: LifeState, now: Date): BusyLease | null {
   return lease;
 }
 
-export function isBusy(state: LifeState, now: Date): boolean {
+export function isBusy(state: LifeState, now: Date, opts?: { allowDutyBreak?: boolean }): boolean {
   if (isAsleep(state, now)) return true;
-  if (activeBusyLease(state, now)) return true;
+  const lease = activeBusyLease(state, now);
+  if (lease && !(opts?.allowDutyBreak && lease.mode === 'duty-break')) return true;
   const a = state.activity;
   if (!a) return false;
   const f = Date.parse(a.from);
@@ -6742,6 +6751,39 @@ export function asleepRefusal(
     return base + '他随口一句不算叫你起来，起不起你自己定；暂不起来回话时直接自然回复即可。';
   }
   return base + `他随口一句不算叫你起来，起不起你自己定；如果暂不起来直接回他消息，务必在回复最开头带上「[💤 睡眠中 · 约 ${wakeHm} 醒] 」状态前缀，避免对方以为你卡住或坏掉。`;
+}
+
+/** 三期职业 DLC 受控成长写回：按 receiptId 幂等（200 条 FIFO），全部钳制在本体合法区间，反哺本体工坊品质概率。 */
+export function applyControlledCareerGrowth(
+  state: LifeState,
+  receiptId: string,
+  delta: {
+    skillDomain?: SkillDomain; skillDelta?: number; extraSkillKey?: string;
+    knowledgeDomain?: KnowledgeDomain; knowledgeDelta?: number; generalKnowledgeDelta?: number; jobDaysDelta?: number;
+  },
+  nowMs: number,
+): boolean {
+  const career = ensureDlcCareerState(state, nowMs);
+  const id = String(receiptId || '').trim();
+  if (!id || career.appliedGrowthIds.includes(id)) return false;
+  if (delta.skillDomain && Number.isFinite(delta.skillDelta)) {
+    state.skills ??= {};
+    state.skills[delta.skillDomain] = clamp100((state.skills[delta.skillDomain] ?? 0) + delta.skillDelta!);
+  }
+  if (delta.extraSkillKey && Number.isFinite(delta.skillDelta)) {
+    career.extraSkills = { ...(career.extraSkills ?? {}), [delta.extraSkillKey]: clamp100((career.extraSkills?.[delta.extraSkillKey] ?? 0) + delta.skillDelta!) };
+  }
+  if (delta.knowledgeDomain && Number.isFinite(delta.knowledgeDelta)) {
+    // 只在缺失时新建：不必每次写入前重跑 normKnowledgeSystem；写入值保留 1 位小数，与归一化口径一致。
+    if (!state.knowledgeSystem) state.knowledgeSystem = normKnowledgeSystem(undefined, state.knowledge, state.skills, nowMs);
+    const theory = clamp100((state.knowledgeSystem.allocated[delta.knowledgeDomain] ?? 0) + delta.knowledgeDelta!);
+    state.knowledgeSystem.allocated[delta.knowledgeDomain] = Math.round(theory * 10) / 10;
+    refreshKnowledgeDomainActivity(state.knowledgeSystem, delta.knowledgeDomain, nowMs);
+  }
+  if (Number.isFinite(delta.generalKnowledgeDelta)) state.knowledge = clamp100(state.knowledge + delta.generalKnowledgeDelta!);
+  if (Number.isFinite(delta.jobDaysDelta)) state.job.days += Math.max(0, Math.min(1.5, delta.jobDaysDelta!));
+  career.appliedGrowthIds = [...career.appliedGrowthIds, id].slice(-200);
+  return true;
 }
 
 export function busyRefusal(
@@ -7338,7 +7380,7 @@ export function applyAct(
   }
 
   /* 正在做别的动作或上班时，不能同时再开一个动作。 */
-  if (act.id !== 'wake' && isBusy(state, now)) {
+  if (act.id !== 'wake' && isBusy(state, now, { allowDutyBreak: DUTY_BREAK_ALLOWED_ACTS.has(act.id) })) {
     return {
       ok: false,
       reason: busyRefusal(state, now, act.label, journey?.wakeHm ? { wakeHm: journey.wakeHm } : undefined),
@@ -8889,7 +8931,7 @@ export function applyBuySpecialty(
   const inTrip = typeof inTripOrOpts === 'boolean' ? inTripOrOpts : Boolean(inTripOrOpts?.inTrip);
   const tripIdRaw = typeof inTripOrOpts === 'object' && inTripOrOpts?.tripId ? String(inTripOrOpts.tripId).trim() : '';
   const wakeHm = typeof inTripOrOpts === 'object' ? inTripOrOpts?.wakeHm : undefined;
-  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '买城里特产', wakeHm ? { wakeHm } : undefined), paid: 0, cash: state.money.cash };
+  if (isBusy(state, now, { allowDutyBreak: true })) return { ok: false, reason: busyRefusal(state, now, '买城里特产', wakeHm ? { wakeHm } : undefined), paid: 0, cash: state.money.cash };
   const sickR = sickRefusal(state, now, '出门买特产', inTrip);
   if (sickR) return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
 
@@ -9676,7 +9718,7 @@ export function applyUseSpecialty(
   extraSpecialties?: readonly SpecialtyDef[],
   wakeHm?: string,
 ): UseSpecialtyResult {
-  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '享用特产', wakeHm ? { wakeHm } : undefined) };
+  if (isBusy(state, now, { allowDutyBreak: true })) return { ok: false, reason: busyRefusal(state, now, '享用特产', wakeHm ? { wakeHm } : undefined) };
 
   const allBag = state.specialties ?? [];
   const bag = allBag.filter((b) => !b.lockedInCabinet);
@@ -11316,6 +11358,8 @@ export function applyEnrollCourse(
   now: Date,
 ): { ok: boolean; reason?: string; course?: CourseDef; paid: number; cash: number } {
   reconcileExternalCashMutation(state.money);
+  // 与上课一致：忙占期间（含 duty-break）不受理报班
+  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '报班'), paid: 0, cash: state.money.cash };
   const nowMs = now.getTime();
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
   const resolved = resolveKnowledgeDomain(domain);

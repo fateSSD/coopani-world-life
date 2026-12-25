@@ -44,7 +44,8 @@ export type UiModSlotPoint =
   | 'overview_widgets'
   | 'home_room_extra'
   | 'extensions_official'
-  | 'ledger_asset_extra';
+  | 'ledger_asset_extra'
+  | 'career_academy_extra';
 
 export type UiSlotTone = 'default' | 'ok' | 'warn' | 'danger' | 'own' | 'allow';
 

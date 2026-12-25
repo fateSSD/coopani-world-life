@@ -6,6 +6,8 @@ import { join } from 'node:path';
 
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+// 三期（career_phase3）默认关闭：既有 26 工具契约按关闭态比对
+const DESCRIBE_TOOLS_DLC3_OFF = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
 
 const NOW = new Date('2026-12-24T14:00:00+08:00');
 const HUB_URL = 'https://hub.mailguard.test';
@@ -70,17 +72,17 @@ test('describe.json 与运行时 tools() 保持 26 工具 1:1，新增参数 tra
     });
     const runtime = w.tools();
     assert.equal(runtime.length, 26);
-    assert.equal(LIFE_DESCRIBE.tools.length, 26);
+    assert.equal(DESCRIBE_TOOLS_DLC3_OFF.length, 26);
     for (let i = 0; i < runtime.length; i += 1) {
       const a = runtime[i];
-      const b = LIFE_DESCRIBE.tools[i];
+      const b = DESCRIBE_TOOLS_DLC3_OFF[i];
       assert.equal(a.name, b.name);
       assert.equal(a.description, b.description);
       assert.deepEqual(a.parameters, b.parameters);
       assert.deepEqual(a.tags, b.tags);
       assert.equal(a.optionalDlc, b.optionalDlc);
     }
-    const byName = new Map(LIFE_DESCRIBE.tools.map((t) => [t.name, t]));
+    const byName = new Map(DESCRIBE_TOOLS_DLC3_OFF.map((t) => [t.name, t]));
     assert.ok(byName.get('life_social').parameters.properties.travel, 'life_social 声明 travel 参数');
     assert.ok(byName.get('life_buy').parameters.properties.shop_id, 'life_buy 声明 shop_id 参数');
     assert.match(byName.get('life_photo').description, /journey_photo/, 'life_photo 描述注明旅途用 journey_photo');

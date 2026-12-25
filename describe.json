@@ -1839,6 +1839,156 @@
         "zh": "练习 6 大爱好、参加本城每周场次、写作品落盘（受每日配额约束）与报名/交稿双周雅集四赛道。",
         "en": "Practice six hobbies, join weekly town venues, write quota-limited artifacts, and enter/submit the biweekly four-track fair."
       }
+    },
+    {
+      "name": "life_school",
+      "description": "三期专业学校：catalog查课与建议；enroll报名(仅ownCash)；placement_exam插班考；attend上课(2课时)；grad_exam毕业考；buy_supply购教材器具(仅ownCash)；self_study在家自习(每日每本2次)。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "catalog",
+              "enroll",
+              "placement_exam",
+              "attend",
+              "grad_exam",
+              "buy_supply",
+              "self_study"
+            ],
+            "description": "学校动作"
+          },
+          "major": {
+            "type": "string",
+            "enum": [
+              "craft",
+              "cooking",
+              "writing",
+              "photo"
+            ],
+            "description": "专业"
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "basic",
+              "hobby",
+              "professional",
+              "research"
+            ],
+            "description": "课程阶梯"
+          },
+          "track": {
+            "type": "string",
+            "enum": [
+              "music",
+              "art"
+            ],
+            "description": "二批分轨预留"
+          },
+          "itemId": {
+            "type": "string",
+            "description": "教材/器具id"
+          }
+        }
+      },
+      "tags": [
+        "write"
+      ],
+      "optionalDlc": "career_phase3",
+      "summary": {
+        "zh": "三期独立专业学校：查课、报名、高熟手插班考、上课、毕业考、购教材器具与在家自习。",
+        "en": "Phase 3 Career Academy school: catalog, enroll, placement exam, lessons, graduation exam, supplies, and self-study."
+      }
+    },
+    {
+      "name": "life_career",
+      "description": "三期执业体系：board查三日考场/工单/兼职与建议；exam报考/复核/补考(全天可考,仅ownCash)；start_shift开班；overtime值守续班(60-120分)；end_shift结清/早退；equip_tools购装工具/桥接架；take_leave带薪休整(禁兼职)；part_time接兼职。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "board",
+              "exam",
+              "start_shift",
+              "overtime",
+              "end_shift",
+              "equip_tools",
+              "take_leave",
+              "part_time"
+            ],
+            "description": "职业动作"
+          },
+          "major": {
+            "type": "string",
+            "enum": [
+              "craft",
+              "cooking",
+              "writing",
+              "photo"
+            ],
+            "description": "专业"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "junior",
+              "mid",
+              "senior"
+            ],
+            "description": "证书等级"
+          },
+          "shiftId": {
+            "type": "string",
+            "description": "工单id"
+          },
+          "minutes": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 120,
+            "description": "续班分钟"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "finish",
+              "cancel"
+            ],
+            "description": "结算/早退"
+          },
+          "tools": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "string"
+            },
+            "description": "工具/桥接架id"
+          },
+          "offerId": {
+            "type": "string",
+            "description": "兼职id"
+          }
+        }
+      },
+      "tags": [
+        "write"
+      ],
+      "optionalDlc": "career_phase3",
+      "summary": {
+        "zh": "三期执业考场、4专业8档工单、值守续班、正交专业工具、带薪休整与每日兼职板。",
+        "en": "Phase 3 career exams, 4-major 8-tier shifts, duty overtime, orthogonal tools, paid leave, and daily part-time board."
+      }
     }
   ],
   "events": [
@@ -2094,6 +2244,17 @@
         "en": "Schedule reminders, post-wake morning summary, important-date heads-up, and 21:00 bedtime review (timed reminders and bedtime review wake via debounce unless muted; morning summary and next-day heads-up piggyback)."
       },
       "trigger": "debounce",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "life.career_academy",
+      "description": {
+        "zh": "三期职业学院到点播报：一节课下课（熟练/理论/见识收获）或插班考、毕业考出成绩。",
+        "en": "Phase 3 Career Academy notice: a lesson ended or a placement/graduation exam result is out."
+      },
+      "trigger": "flush",
       "tags": [
         "snapshot"
       ]

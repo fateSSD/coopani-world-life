@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+// 三期（career_phase3）默认关闭：既有 26 工具契约按关闭态比对
+const DESCRIBE_TOOLS_DLC3_OFF = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
 import { StateStore, freshState } from '../src/state.ts';
 import {
   STYLE_AXIS_TAGS, STYLE_EMA_ALPHA, STYLE_WEIGHT_MIN, STYLE_WEIGHT_MAX, STYLE_PROCESSED_LIMIT,
@@ -638,7 +640,7 @@ test('判据1：broadcastLife 单写合并 37 字段、关闭显式清零并保�
     assert.ok(world.tools().some((t) => t.name === 'life_style_note'));
 
     // 开启态 1:1 对齐 describe.json 与二期预算
-    const phase2Tools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc === 'companion_phase2');
+    const phase2Tools = DESCRIBE_TOOLS_DLC3_OFF.filter((t) => t.optionalDlc === 'companion_phase2');
     assert.equal(phase2Tools.length, 5);
     assert.deepEqual(phase2Tools.map((t) => t.name), ['life_pet_manage', 'life_artifact_read', 'life_journey_unpack', 'life_style_note', 'life_hobby_act']);
     const wDir = new LifeWorld({
@@ -648,10 +650,10 @@ test('判据1：broadcastLife 单写合并 37 字段、关闭显式清零并保�
     });
     const onDirTools = wDir.tools();
     assert.equal(onDirTools.length, 26);
-    assert.equal(LIFE_DESCRIBE.tools.length, onDirTools.length);
+    assert.equal(DESCRIBE_TOOLS_DLC3_OFF.length, onDirTools.length);
     for (let i = 0; i < onDirTools.length; i += 1) {
       const a = onDirTools[i];
-      const b = LIFE_DESCRIBE.tools[i];
+      const b = DESCRIBE_TOOLS_DLC3_OFF[i];
       assert.equal(b.name, a.name);
       assert.equal(b.description, a.description, `${a.name} description 不同步`);
       assert.deepEqual(b.parameters, a.parameters, `${a.name} parameters 不同步`);

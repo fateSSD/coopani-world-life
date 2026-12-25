@@ -2538,6 +2538,46 @@ const PROMPT_MOD_MODE_LABEL_MAP = Object.freeze({
   scene: '随场景变化',
 });
 
+/* 三期职业学院：12 组纯中文枚举词典（服务端卡片文案同源，禁止裸英文枚举上屏） */
+const DLC3_SCHOOL_TIER_LABEL_MAP = Object.freeze({
+  basic: '启蒙级', hobby: '业余级', professional: '专业级', research: '研修级',
+});
+const DLC3_CERT_STATUS_LABEL_MAP = Object.freeze({
+  formal: '正式有效', grace: '复核宽限期', unlicensed: '暂未持证',
+});
+const DLC3_CERT_LEVEL_LABEL_MAP = Object.freeze({
+  junior: '初级', mid: '中级', senior: '高级',
+});
+const DLC3_SHIFT_TIER_LABEL_MAP = Object.freeze({
+  unlicensed_odd: '无证零活', unlicensed_skilled: '无证熟手',
+  assist: '持证协助', typical: '独立典型', core: '核心专精',
+});
+const DLC3_SHIFT_MODE_LABEL_MAP = Object.freeze({
+  normal: '一般班', duty: '值守班', intense: '高强度班',
+});
+const DLC3_LEASE_MODE_LABEL_MAP = Object.freeze({
+  exclusive: '专注忙碌中', 'duty-break': '值守工间休整',
+});
+const DLC3_WORKDAY_LEDGER_LABEL_MAP = Object.freeze({
+  general: '通用工龄', domain: '本专业工龄', partTime: '兼职工龄',
+});
+const DLC3_QUALITY_LABEL_MAP = Object.freeze({
+  defect: '次品', qualified: '合格', good: '良品', fine: '精品', masterpiece: '臻品',
+});
+const DLC3_TOOL_AXIS_LABEL_MAP = Object.freeze({
+  time: '省时', effort: '省力', quality: '质量', stability: '稳定',
+});
+const DLC3_TOOL_TIER_LABEL_MAP = Object.freeze({
+  t1: '基础档', t2: '进阶档', bridge: '便携工具桥接架',
+});
+const DLC3_SHIFT_END_LABEL_MAP = Object.freeze({
+  finish: '正常结清', cancel: '取消早退',
+});
+const DLC3_MAJOR_LABEL_MAP = Object.freeze({
+  craft: '手作', cooking: '烹饪', writing: '文字', photo: '影像',
+  arts: '文化艺术', social: '交际', admin: '办事', labor: '体力', driving: '驾驶', coding: '编程开发',
+});
+
 function formatStyleTagLabel(tag) {
   const key = String(tag || '').trim();
   const meta = STYLE_TAG_META[key];
@@ -2585,6 +2625,10 @@ const MOD_SLOT_HELP_KEY = Object.freeze({
   'life.whale': 'whale_barometer',
   dlc_companion_hobbies: 'hobbies_overview',
   dlc_companion_pets: 'home_pets',
+  dlc_career_school: 'career_academy_school',
+  dlc_career_tools_leave: 'career_academy_tools_leave',
+  dlc_career_shift: 'career_academy_shift',
+  dlc_career_official_summary: 'dlc3_career_official',
 });
 
 const HELP_TOPICS = Object.freeze({
@@ -3041,6 +3085,42 @@ const HELP_TOPICS = Object.freeze({
       '当前版本默认开启，家园、成长和偏好页会自动呈现对应模块；如需轻量体验可随时点「关闭二期陪伴模块」。',
       '关闭时完整保留已养宠物、风格画像、爱好进度与作品存档，暂停扣费且不推事件，重开不追扣任何费用。',
       '开启后可在上方「创作与偏好」子页里调整风格初始种子和每日创作配额。',
+    ],
+  }),
+  career_academy_school: Object.freeze({
+    title: '专业学院与执业考场',
+    what: '展示首发四大专业（手作、烹饪、文字、影像）的在读课程进度、已获毕业证、三级执业资格状态，以及今起三日确定性考场排表与复核倒计时。',
+    how: [
+      '每阶课程修满 2 课时（理论课 + 实操课）即可参加毕业考；熟练度够高可直接免前置插班，溢出熟练度自动折算为本专业理论。',
+      '执业考场全天 24 小时随时可开考，次日零点自动滚动翻新三日排表；证书到期前 7 天复核与 7 天宽限期补考走绿色通道免排表。',
+      '本卡片严格只读，报名上课、报考复核与自习均由桌宠在聊天里自主决定，所有学费与考费仅从自有资金扣除。',
+    ],
+  }),
+  career_academy_tools_leave: Object.freeze({
+    title: '三账工龄、工具配置与休整额',
+    what: '分开展示通用、本专业与兼职三本独立工龄账，以及各专业疲劳值、效率/品控双正交工具配置与当前自然月带薪休整余额。',
+    how: [
+      '三本工龄互不加总；效率组（省时/省力）与品控组（质量/稳定）各自二选一，买下便携工具桥接架后可同时启用 1 效率 + 1 品控。',
+      '正式高级资格计 2 资质点、正式初/中级及中高级宽限期计 1 点，合计 2 / 3 / 5 点解锁每月 2 / 3 / 5 天带薪休整（全月硬顶 5 天）。',
+      '带薪休整日大幅降疲劳、回精力并顺延 5 班周期奖，但当日不可接正式班或兼职；本卡片纯只读，无手点遥控按钮。',
+    ],
+  }),
+  career_academy_shift: Object.freeze({
+    title: '当班进度与今日兼职板',
+    what: '展示当前进行中的正式班或值守工间休整进度、近期五档品质结算明细（拆列底薪、城邦与毕业证加成、津贴、加班与材料垫资）以及今日 4 项确定性兼职。',
+    how: [
+      '所有工单按独立次品率 + 正常四档（合格/良品/精品/臻品）两步结算；城邦与毕业证走折半加法封顶池（上限 +12%），避免收益失衡。',
+      '值守班完工后有 2 小时工间休整，期间可正常吃饭、歇息与买零食，也可自愿续班 1–2 小时（1.25 倍基础时薪、上限底薪 30%）。',
+      '跨午夜班次归属开工自然日，不占次日名额；本卡片严格只读。',
+    ],
+  }),
+  dlc3_career_official: Object.freeze({
+    title: '三期职业学院扩展包',
+    what: '官方可选生态包（默认关闭），开启后解锁手作、烹饪、文字、影像四大专业学院、三级执业资格、8 档工单体系、正交专业工具与带薪休整。',
+    how: [
+      '关闭态严格保持零工具、零提示词与零面板占位；已有的 121 项本体职业、18 张旧证与老装备 100% 完整共存不迁移。',
+      '随时可在下方切换关闭：关闭期间记录暂停时刻，所有在读学籍与证书有效期冻结停表，日后重开自动按停机时长顺延不作废。',
+      '老档持有电工证、厨师证、茶艺咖啡证、教师资格证或摄影证时，报考对应专业初级资格自动享报考费半价与通过率 +10% 优待。',
     ],
   }),
   ext_rhythm_config: Object.freeze({
@@ -3557,7 +3637,9 @@ function renderModSlots(container, cards, slotPoint, modal) {
         const deltaStr = `${blk.deltaPct >= 0 ? '+' : ''}${blk.deltaPct}%`;
         card.append(el('div', 'lf-sec lf-num', `${blk.label || '走势'}：${deltaStr}（采样 ${pts.split(' ').length} 点）`));
       } else if (blk.type === 'note') {
-        card.append(el('p', blk.tone === 'warn' ? 'lf-note' : 'lf-sec', blk.text || ''));
+        const noteEl = el('p', blk.tone === 'warn' ? 'lf-note' : 'lf-sec', blk.text || '');
+        if (String(blk.text || '').includes('\n')) noteEl.style.whiteSpace = 'pre-line';
+        card.append(noteEl);
       }
     }
     container.append(card);
@@ -5262,6 +5344,10 @@ const panels = {
 
           // --- 子区 1：职业与周期（资质/手艺/装备分块重整 + 城市特色专区） ---
           jobsSec.innerHTML = '';
+          // 三期职业学院只读卡片：扩展包关闭时服务端不产卡，这里零占位
+          const careerAcademySlot = el('div', null);
+          renderModSlots(careerAcademySlot, (d.uiV2 || {}).modSlotCards, 'career_academy_extra', modal);
+          if (!careerAcademySlot.hidden) jobsSec.append(careerAcademySlot);
           const warnCard = el('div', 'lf-card');
           const warnHd = el('div', 'lf-mkt-head');
           warnHd.append(headingWithHelp('h3', `资质、手艺、装备保养与周期进度（总 ${jList.length || 101} 项职业，全只读）`, 'career_profile', modal));
@@ -8532,6 +8618,8 @@ const panels = {
         let dlcFeedback = '';
         let dlcCompanionBusy = false;
         let dlcCompanionFeedback = '';
+        let dlcCareerBusy = false;
+        let dlcCareerFeedback = '';
         let styleFeedback = '';
         let quotaFeedback = '';
         let wsExpandedIds = new Set();
@@ -9735,6 +9823,59 @@ const panels = {
           compCard.append(compActRow);
           officialSec.append(compCard);
 
+          // 三期职业学院：官方区唯一可点的只有这一枚开关，其余全部只读
+          const ca = (st && st.careerAcademySnapshot) || { enabled: false };
+          const caOn = Boolean(ca.enabled);
+          const caCard = el('div', 'lf-card');
+          caCard.setAttribute('data-dlc3-career-card', '1');
+          const caHead = el('div', 'lf-mkt-head');
+          caHead.append(
+            headingWithHelp('h3', '三期职业学院扩展包（官方生态包）', 'dlc3_career_official', modal),
+            caOn ? el('span', 'lf-chip good', '🟢 已启用') : el('span', 'lf-chip', '⚪ 未启用'),
+          );
+          caCard.append(caHead);
+          caCard.append(el('p', 'lf-sec', '包含手作、烹饪、文字、影像四大专业学院、三级执业资格与考场、8 档工单、正交专业工具、带薪休整与每日兼职板；默认关闭，关闭时零工具、零提示词、零面板占位，已购资产与学籍完整保留。'));
+          const caStats = [];
+          if (ca.enrollments) caStats.push(`在读课程 ${ca.enrollments} 门`);
+          if (ca.diplomas) caStats.push(`毕业证 ${ca.diplomas} 张`);
+          if (ca.certs) caStats.push(`有效执业资格 ${ca.certs} 项`);
+          if (ca.tools) caStats.push(`已购工具 ${ca.tools} 件`);
+          if (ca.paused) caStats.push('已停表（重开按停机时长顺延）');
+          if (caStats.length) caCard.append(el('div', 'lf-muted', `当前档案：${caStats.join(' · ')}`));
+          if (caOn && Array.isArray(ca.recommendedActions) && ca.recommendedActions.length) {
+            for (const tip of ca.recommendedActions.slice(0, 2)) caCard.append(el('p', 'lf-muted', `建议：${tip}`));
+          }
+          const caActRow = el('div', 'lf-form-row');
+          const caToggleBtn = el('button', caOn ? 'lf-btn' : 'lf-btn primary', dlcCareerBusy ? '切换中…' : (caOn ? '关闭三期职业学院模块' : '开启三期职业学院模块'));
+          caToggleBtn.type = 'button';
+          caToggleBtn.disabled = dlcCareerBusy;
+          caToggleBtn.addEventListener('click', () => {
+            if (dlcCareerBusy) return;
+            dlcCareerBusy = true;
+            dlcCareerFeedback = '';
+            render(lastState);
+            ctx.invoke('toggleDlcCareerAcademy', [{ enabled: !caOn }]).then((nr) => {
+              dlcCareerBusy = false;
+              if (!alive) return;
+              if (nr && nr.ok === false) {
+                dlcCareerFeedback = (nr.error && nr.error.message) || nr.reason || '切换失败';
+                render(lastState);
+                return;
+              }
+              dlcCareerFeedback = nr && nr.enabled ? '已开启 ✓' : '已关闭并保留存档 ✓';
+              render(nr || lastState);
+            }).catch((e) => {
+              dlcCareerBusy = false;
+              if (!alive) return;
+              dlcCareerFeedback = (e && e.message) || '切换失败';
+              render(lastState);
+            });
+          });
+          caActRow.append(caToggleBtn);
+          if (dlcCareerFeedback) caActRow.append(el('span', 'lf-sec', dlcCareerFeedback));
+          caCard.append(caActRow);
+          officialSec.append(caCard);
+
           const offSlot = el('div', null);
           renderModSlots(offSlot, u2.modSlotCards, 'extensions_official', modal);
           if (!offSlot.hidden) officialSec.append(offSlot);
@@ -10831,6 +10972,18 @@ export {
   PROMPT_SOURCE_LABEL_MAP,
   PROMPT_NEG_ACTION_LABEL_MAP,
   PROMPT_MOD_MODE_LABEL_MAP,
+  DLC3_SCHOOL_TIER_LABEL_MAP,
+  DLC3_CERT_STATUS_LABEL_MAP,
+  DLC3_CERT_LEVEL_LABEL_MAP,
+  DLC3_SHIFT_TIER_LABEL_MAP,
+  DLC3_SHIFT_MODE_LABEL_MAP,
+  DLC3_LEASE_MODE_LABEL_MAP,
+  DLC3_WORKDAY_LEDGER_LABEL_MAP,
+  DLC3_QUALITY_LABEL_MAP,
+  DLC3_TOOL_AXIS_LABEL_MAP,
+  DLC3_TOOL_TIER_LABEL_MAP,
+  DLC3_SHIFT_END_LABEL_MAP,
+  DLC3_MAJOR_LABEL_MAP,
   MOD_SLOT_HELP_KEY,
   HELP_TOPICS,
   formatStyleTagLabel,

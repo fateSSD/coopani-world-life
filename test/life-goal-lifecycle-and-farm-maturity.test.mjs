@@ -17,6 +17,8 @@ import {
 import { formatEstateRemaining, formatEstateProgressPct, farmPlotView } from '../src/farm.ts';
 import { ranchPenView } from '../src/ranch.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+// 三期（career_phase3）默认关闭：既有 26 工具契约按关闭态比对
+const DESCRIBE_TOOLS_DLC3_OFF = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const NOW = new Date('2026-12-23T00:00:00Z');
@@ -526,17 +528,17 @@ test('判据 1⑧ 预算与零 diff 硬门：OFF_18 <= 15380、ON_23 <= 20000/65
 
     const all = mk({ dlcCompanionEnabled: true, allowModelManageMedia: true });
     assert.equal(all.length, 26, '全目录工具数应保持 26');
-    assert.equal(LIFE_DESCRIBE.tools.length, all.length);
+    assert.equal(DESCRIBE_TOOLS_DLC3_OFF.length, all.length);
     for (let i = 0; i < all.length; i++) {
       const a = all[i];
-      const b = LIFE_DESCRIBE.tools[i];
+      const b = DESCRIBE_TOOLS_DLC3_OFF[i];
       assert.equal(b.name, a.name);
       assert.equal(b.description, a.description, `${a.name} description 未同步`);
       assert.deepEqual(b.parameters, a.parameters, `${a.name} parameters 未同步`);
       assert.deepEqual(b.tags, [...a.tags], `${a.name} tags 未同步`);
     }
     const runtimeIntent = all.find((x) => x.name === 'life_intent');
-    const descIntent = LIFE_DESCRIBE.tools.find((x) => x.name === 'life_intent');
+    const descIntent = DESCRIBE_TOOLS_DLC3_OFF.find((x) => x.name === 'life_intent');
     assert.ok(runtimeIntent.parameters.properties.topic.enum.includes('goal'));
     assert.ok(descIntent.parameters.properties.topic.enum.includes('goal'));
     assert.deepEqual(runtimeIntent.parameters.properties.topic.enum, descIntent.parameters.properties.topic.enum);
