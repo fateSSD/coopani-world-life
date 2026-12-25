@@ -78,7 +78,7 @@ function mkWorld(dir, now, cfgPatch = {}) {
 
 /* ---------------------------------------------------------------- 1. 预算与开关正反态 ---------------------------------------------------------------- */
 
-test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT/package.json 零字节回退；开启态 21/24/27 与 describe.json 1:1 对齐', () => {
+test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT 零字节回退；开启态 21/24/27 与 describe.json 1:1 对齐', () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-dlc3-budget-'));
   try {
     const mk = (extra) => new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, ...extra }, dataDir: dir, botName: '大肥鱼' }).tools();
@@ -120,9 +120,8 @@ test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT/package.json 零字节回退；�
     }
     assert.ok(LIFE_DESCRIBE.events.some((e) => e.type === 'life.career_academy'));
 
-    // 静态提示词与版本清单零字节变动（d816952 的 LF 归一哈希）
+    // 静态提示词零字节变动（d816952 的 LF 归一哈希）；版本清单随发版更新，不在此冻结
     assert.equal(sha1(lf(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8'))), 'f23c4b0d2659899a3d931b4360022dde5ff1e512');
-    assert.equal(sha1(lf(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))), 'f7905725a5851efc0f8780e1444e9ab25abcb067');
     assert.doesNotMatch(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'), /她|\b(she|her|hers)\b|芦花塘|🪙/i);
 
     // 静态数据表完整性

@@ -406,7 +406,7 @@ test('面板：照看帮手卡片中文渲染、帮助词条、置灰规则与�
     city: phase === 'home' ? { id: 'beijing', name: '北京' } : { id: 'shenzhen', name: '深圳' },
   }), 'utf8');
   try {
-    const panelMod = await import(`../web/panel-3.11.0.js?sitter=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.12.0.js?sitter=${Date.now()}`);
     const { panels } = panelMod.default;
     const { HELP_TOPICS } = panelMod;
     const topic = HELP_TOPICS.home_pet_sitter;

@@ -337,8 +337,8 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     assert.equal(LIFE_DESCRIBE.tools.at(-1).name, 'life_career');
     assert.equal(LIFE_DESCRIBE.tools.at(-1).optionalDlc, 'career_phase3');
     assert.doesNotMatch(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'), FORBIDDEN);
-    // 红线：静态提示词 / 版本清单 / 预算守门测试 与 d816952 逐字节一致（当前面板自阶段 3 起允许迭代，改由 dlc3-stage3 守门）
-    for (const file of ['ENV_PROMPT.md', 'package.json', 'test/token-budget.test.mjs']) {
+    // 红线：静态提示词 / 预算守门测试 与 d816952 逐字节一致（版本清单随发版更新；当前面板自阶段 3 起允许迭代，改由 dlc3-stage3 守门）
+    for (const file of ['ENV_PROMPT.md', 'test/token-budget.test.mjs']) {
       assert.equal(sha1(lf(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'))), sha1(lf(gitShow('d816952', file))), `${file} 必须 0 字节变动`);
     }
   } finally {
