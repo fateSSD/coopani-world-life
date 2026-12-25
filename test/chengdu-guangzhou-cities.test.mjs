@@ -335,6 +335,56 @@ test('轻量城市体感天气事件（同日去重）与 journey-public.json �
   await gzEchoWorld.start(makeHost());
   gzEchoWorld.maybeRecordCityEcho(dragonDate, gzEchoWorld.journey);
   assert.ok(gzEchoWorld.state.festivalState.notifiedKeys.includes('city_echo:广州:成都'));
+
+  // P1-1 负向门控：installed 且处于 traveling / staying 空城名 / clockStale 时不得误推老家天气也不得加 cozy/fun
+  const gateDir = mkdtempSync(join(tmpdir(), 'life-p2-wx-gates-'));
+  const gateDeferred = [];
+  const gateWorld = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, homeCity: '成都', weatherMode: 'auto' },
+    dataDir: gateDir, botName: '大肥鱼', now: () => cdDate,
+  });
+  t.after(async () => { await gateWorld.stop(); rmSync(gateDir, { recursive: true, force: true }); });
+  await gateWorld.start(makeHost(gateDeferred));
+  gateWorld.externalWeather = {
+    city: '成都', sky: '晴', note: '大太阳', icon: '☀', fetchedAt: Date.now(), source: 'Open-Meteo', rawWeather: '晴',
+  };
+  const gateCozy0 = gateWorld.state.moodFacets.cozy;
+  const gateFun0 = gateWorld.state.vitals.fun;
+  for (const badJ of [
+    { installed: true, clockStale: false, phase: 'traveling', cityName: '重庆' },
+    { installed: true, clockStale: false, phase: 'staying', cityName: '   ' },
+    { installed: true, clockStale: true, phase: 'home', cityName: '成都' },
+  ]) {
+    gateWorld.maybePushCityWeatherHint(cdDate, badJ);
+  }
+  assert.equal(gateDeferred.filter((x) => x.type === 'life.city_weather').length, 0, '异常/在途旅居态不得误推老家天气');
+  assert.equal(gateWorld.state.moodFacets.cozy, gateCozy0, '异常/在途旅居态不得误加 cozy');
+  assert.equal(gateWorld.state.vitals.fun, gateFun0, '异常/在途旅居态不得误加 fun');
+
+  // P1-2 双向冲突：cfg.homeCity 与 Hub town.name 冲突时，server town.name 严格优先
+  const hubDirA = mkdtempSync(join(tmpdir(), 'life-p2-echo-hub-a-'));
+  const hubWorldA = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, homeCity: '成都', weatherMode: 'builtin' },
+    dataDir: hubDirA, botName: '大肥鱼', now: () => dragonDate,
+  });
+  t.after(async () => { await hubWorldA.stop(); rmSync(hubDirA, { recursive: true, force: true }); });
+  await hubWorldA.start(makeHost());
+  hubWorldA.town = { ...hubWorldA.town, id: 'guangzhou', name: '广州', source: 'server' };
+  hubWorldA.maybeRecordCityEcho(dragonDate, { installed: true, clockStale: false, phase: 'home', cityName: '广州', lastTripCities: [{ name: '成都市' }] });
+  assert.ok(hubWorldA.state.festivalState.notifiedKeys.includes('city_echo:广州:成都'), 'cfg=成都、Hub=广州 时应按广州记双城互认');
+  assert.equal(hubWorldA.state.festivalState.notifiedKeys.includes('city_echo:成都:广州'), false);
+
+  const hubDirB = mkdtempSync(join(tmpdir(), 'life-p2-echo-hub-b-'));
+  const hubWorldB = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, homeCity: '广州', weatherMode: 'builtin' },
+    dataDir: hubDirB, botName: '大肥鱼', now: () => cdDate,
+  });
+  t.after(async () => { await hubWorldB.stop(); rmSync(hubDirB, { recursive: true, force: true }); });
+  await hubWorldB.start(makeHost());
+  hubWorldB.town = { ...hubWorldB.town, id: 'chengdu', name: '成都', source: 'server' };
+  hubWorldB.maybeRecordCityEcho(cdDate, { installed: true, clockStale: false, phase: 'home', cityName: '成都', lastTripCities: [{ name: '广州市' }] });
+  assert.ok(hubWorldB.state.festivalState.notifiedKeys.includes('city_echo:成都:广州'), 'cfg=广州、Hub=成都 时应按成都记双城互认');
+  assert.equal(hubWorldB.state.festivalState.notifiedKeys.includes('city_echo:广州:成都'), false);
 });
 
 test('panel-3.12.0.js 中文 Buff 标签全覆盖且 detectCityFeature 识别成都与广州', () => {
@@ -359,4 +409,27 @@ test('panel-3.12.0.js 中文 Buff 标签全覆盖且 detectCityFeature 识别成
   assert.equal(box.detectCityFeature('西关晶莹虾饺', null, ''), '广州');
   assert.equal(box.detectCityFeature('广彩花鸟小茶杯', null, ''), '广州');
   assert.equal(box.detectCityFeature('迎春花市鲜花理货员', null, ''), '广州');
+  // P2-1 补齐词条与 itemId 兜底识别
+  assert.equal(box.detectCityFeature('川西竹叶青茶罐', null, ''), '成都');
+  assert.equal(box.detectCityFeature('崇州细竹编茶托', null, ''), '成都');
+  assert.equal(box.detectCityFeature('红油甜辣水饺', null, ''), '成都');
+  assert.equal(box.detectCityFeature('钟鼓楼锅盔', null, ''), '成都');
+  assert.equal(box.detectCityFeature('青篾细编迷你花插', null, ''), '成都');
+  assert.equal(box.detectCityFeature('小剧场民谣现场混音卡', null, ''), '成都');
+  assert.equal(box.detectCityFeature('竹林慢生活银盐明信片组', null, ''), '成都');
+  assert.equal(box.detectCityFeature('川派私房炒菜掌勺', null, ''), '成都');
+  assert.equal(box.detectCityFeature('巷口冷锅串串备料员', null, ''), '成都');
+  assert.equal(box.detectCityFeature('露天茶馆添水伙计', null, ''), '成都');
+  assert.equal(box.detectCityFeature('盖碗茉莉飘雪茶包', null, ''), '成都');
+  assert.equal(box.detectCityFeature('无名小物', null, 'chengdu_panda_mark'), '成都');
+  assert.equal(box.detectCityFeature('顺德双皮奶', null, ''), '广州');
+  assert.equal(box.detectCityFeature('荔湾艇仔粥', null, ''), '广州');
+  assert.equal(box.detectCityFeature('布拉肠粉', null, ''), '广州');
+  assert.equal(box.detectCityFeature('广式茶点手艺点心师', null, ''), '广州');
+  assert.equal(box.detectCityFeature('湾区跨境供应链主管', null, ''), '广州');
+  assert.equal(box.detectCityFeature('海上丝路商贸运筹图册', null, ''), '广州');
+  assert.equal(box.detectCityFeature('外贸广货面料色卡册', null, ''), '广州');
+  assert.equal(box.detectCityFeature('老字号茶楼点心推车员', null, ''), '广州');
+  assert.equal(box.detectCityFeature('无名小物', null, 'gz_boat_congee'), '广州');
+  assert.match(src, /detectCityFeature\(st\.item \|\| st\.title \|\| '', st\.category, `\$\{st\.note \|\| ''\} \$\{st\.itemId \|\| ''\}`\)/, '鱼市街筛选应传 st.itemId 兜底');
 });

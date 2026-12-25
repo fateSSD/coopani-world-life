@@ -1389,6 +1389,7 @@ export class LifeWorld implements World {
   private maybePushCityWeatherHint(now: Date, j: JourneyView): void {
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function' || this.stateCleared) return;
+    if (j.installed && (j.clockStale || j.phase === 'traveling' || (j.phase === 'staying' && !j.cityName.trim()))) return;
     const city = normalizeCityName(this.weatherCityName(j));
     if (city !== '成都' && city !== '广州') return;
     const w = this.currentWeather(now, j);
@@ -1441,7 +1442,7 @@ export class LifeWorld implements World {
   /** P2 journey-public.json 归途回城互认成都/广州彩蛋（零改协议，一次性去重 + cozy +3）。 */
   private maybeRecordCityEcho(now: Date, j: JourneyView): void {
     if (this.stateCleared || !j.installed || j.clockStale || j.phase !== 'home') return;
-    const homeCity = normalizeCityName(String(this.cfg.homeCity || '').trim() || this.town.name || '');
+    const homeCity = this.settledCityName(j);
     if (homeCity !== '成都' && homeCity !== '广州') return;
     const lastSet = new Set((j.lastTripCities ?? []).map((c) => normalizeCityName(c.name)).filter(Boolean));
     if (!lastSet.size) return;
