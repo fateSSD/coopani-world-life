@@ -101,9 +101,10 @@ test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT/package.json 零字节回退；�
       full: mk({ ...on, dlcCareerAcademyEnabled: true, dlcEstateEnabled: true, ...hub, imageEnabled: true, diaryEnabled: true }),
       all: mk({ ...on, dlcCareerAcademyEnabled: true, ...hub, allowModelManageMedia: true }),
     };
-    assert.deepEqual(Object.values(open).map((t) => t.length), [21, 24, 27]);
-    assert.deepEqual(Object.values(open).map((t) => payloadOf(t).length), [19_009, 20_060, 21_953]);
-    const single = payloadOf([open.all.at(-1)]);
+    // 阶段 2 追加 life_career 后：开启态 22 / 25 / 28，净荷同步 +1,952 字符（关闭态断言不变）
+    assert.deepEqual(Object.values(open).map((t) => t.length), [22, 25, 28]);
+    assert.deepEqual(Object.values(open).map((t) => payloadOf(t).length), [19_961, 21_012, 22_905]);
+    const single = payloadOf([open.all.at(-2)]);
     assert.equal(single.length, 721, `life_school 净荷 chars ${single.length}`);
     assert.equal(estTokens(single), 230);
     assert.equal(open.def.at(-1).optionalDlc, 'career_phase3');

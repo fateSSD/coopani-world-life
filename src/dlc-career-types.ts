@@ -119,6 +119,10 @@ export interface CareerActiveShift {
   effectiveEnergyCost: number;                    // 工具修正后总耗精
   effectiveFatigueGain: number;                   // 工具修正后疲劳增量
   townPayMultSnapshot: number;                    // 开班锁定城邦倍率
+  /** 开班前的本体 job.lastAt；不满 30 分钟取消时据此还原当日出工名额 */
+  prevLastAt?: string;
+  /** 开班时的本专业疲劳（折薪与次品率按开工时锁定） */
+  startFatigue?: number;
 }
 
 export interface CareerToolsState {
@@ -197,6 +201,10 @@ export interface DlcCareerState {
   partTime: CareerPartTimeState;
   /** 受控成长写回本体幂等单据队列（上限 200 条 FIFO） */
   appliedGrowthIds: string[];
+  /** 阶段 2：考场考位「已用」记录（`${major}-${level}` -> 开考本地日；跨午夜归属开考日，不占次日考位） */
+  examDayUsed?: Record<string, string>;
+  /** 阶段 2：已用掉旧证半价优待的专业（每专业仅首次初级考试触发 1 次） */
+  legacyJuniorDiscountMajors?: string[];
   /** 预留第十专业 coding 等未入本体 SkillDomain 的熟练度（0..100） */
   extraSkills?: Partial<Record<string, number>>;
   history: CareerShiftHistoryItem[];              // 保留最近 30 条供面板只读展示
@@ -469,6 +477,8 @@ export function normDlcCareerState(raw: unknown, nowMs: number): DlcCareerState 
       activeOffer: isPlainObject(ptRaw.activeOffer) ? ptRaw.activeOffer as CareerPartTimeState['activeOffer'] : null,
     },
     appliedGrowthIds: strArr(raw.appliedGrowthIds).slice(-200),
+    ...(isPlainObject(raw.examDayUsed) ? { examDayUsed: Object.fromEntries(Object.entries(raw.examDayUsed).filter(([, d]) => typeof d === 'string')) as Record<string, string> } : {}),
+    ...(Array.isArray(raw.legacyJuniorDiscountMajors) ? { legacyJuniorDiscountMajors: strArr(raw.legacyJuniorDiscountMajors) } : {}),
     monthlyFormalShifts: {
       monthKey: typeof monthlyRaw.monthKey === 'string' ? monthlyRaw.monthKey.slice(0, 7) : '',
       byMajor: numMap(monthlyRaw.byMajor, 0, 1e9),
@@ -504,25 +514,61 @@ export function resumeDlcCareerTimers(state: { busyLease?: BusyLease | null; dlc
     for (const e of Object.values(c.certs)) if (e && e.status !== 'unlicensed') e.expiresAtMs += delta;
     if (c.school.activeClass) c.school.activeClass.endsAtMs += delta;
     if (c.school.activeSchoolExam) c.school.activeSchoolExam.endsAtMs += delta;
+    // 阶段 2：进行中的执照考试 / 正式班 / 兼职同样停表顺延
+    if (c.activeExam) c.activeExam.endsAtMs += delta;
+    const shift = c.activeShift;
+    if (shift) {
+      shift.baseEndsAtMs += delta;
+      if (shift.dutyBreakEndsAtMs !== undefined) shift.dutyBreakEndsAtMs += delta;
+      if (shift.overtimeEndsAtMs !== undefined) shift.overtimeEndsAtMs += delta;
+    }
+    if (c.partTime.activeOffer) c.partTime.activeOffer.endsAtMs += delta;
   }
   c.fatigue.lastDecayDay = careerDayKey(nowMs);
   const cls = c.school.activeClass;
   const exam = c.school.activeSchoolExam;
   const live = cls && cls.endsAtMs > nowMs ? cls : null;
   const liveExam = !live && exam && exam.endsAtMs > nowMs ? exam : null;
-  if ((live || liveExam) && !state.busyLease) {
-    const pending = live ?? liveExam!;
-    const major = CAREER_MAJOR_LABEL[pending.major as keyof typeof CAREER_MAJOR_LABEL] ?? pending.major;
-    const course = careerCourseName(major, pending.tier);
-    const tierLabel = CAREER_SCHOOL_TIER_SPECS.find((t) => t.tier === pending.tier)?.label ?? '';
-    state.busyLease = {
-      leaseId: `dlc-career-resume-${nowMs.toString(36)}`,
-      kind: live ? 'dlc_career_class' : 'dlc_career_school_exam',
-      mode: 'exclusive',
-      until: new Date(pending.endsAtMs).toISOString(),
-      label: live ? `${course}第 ${live.lessonIndex} 节` : (liveExam!.kind === 'placement' ? `${major}${tierLabel}插班考` : `${course}毕业考`),
-      startedAt: new Date(pending.startedAtMs).toISOString(),
-    };
+  const shift = c.activeShift && (c.activeShift.phase === 'overtime' ? c.activeShift.overtimeEndsAtMs : c.activeShift.phase === 'duty_break' ? c.activeShift.dutyBreakEndsAtMs : c.activeShift.baseEndsAtMs)! > nowMs ? c.activeShift : null;
+  const careerExam = !live && !liveExam && c.activeExam && c.activeExam.endsAtMs > nowMs ? c.activeExam : null;
+  const offer = !live && !liveExam && !shift && !careerExam && c.partTime.activeOffer && c.partTime.activeOffer.endsAtMs > nowMs ? c.partTime.activeOffer : null;
+  if ((live || liveExam || shift || careerExam || offer) && !state.busyLease) {
+    if (shift) {
+      // 阶段 2 正式班：按当班阶段恢复 独占 / 值守工间 / 续班 租约
+      const inBreak = shift.phase === 'duty_break';
+      const major = CAREER_MAJOR_LABEL[shift.major as keyof typeof CAREER_MAJOR_LABEL] ?? shift.major;
+      state.busyLease = {
+        leaseId: `dlc-career-resume-${nowMs.toString(36)}`,
+        kind: inBreak ? 'dlc_career_duty_break' : 'dlc_career_shift',
+        mode: inBreak ? 'duty-break' : 'exclusive',
+        until: new Date((shift.phase === 'overtime' ? shift.overtimeEndsAtMs : inBreak ? shift.dutyBreakEndsAtMs : shift.baseEndsAtMs) ?? shift.baseEndsAtMs).toISOString(),
+        label: `${major}当班`,
+        startedAt: new Date(shift.startedAtMs).toISOString(),
+      };
+    } else if (careerExam || offer) {
+      const p = careerExam ?? offer!;
+      state.busyLease = {
+        leaseId: `dlc-career-resume-${nowMs.toString(36)}`,
+        kind: careerExam ? 'dlc_career_exam' : 'dlc_career_part_time',
+        mode: 'exclusive',
+        until: new Date(p.endsAtMs).toISOString(),
+        label: careerExam ? '执业资格考试' : offer!.name,
+        startedAt: new Date(p.startedAtMs).toISOString(),
+      };
+    } else {
+      const pending = live ?? liveExam!;
+      const major = CAREER_MAJOR_LABEL[pending.major as keyof typeof CAREER_MAJOR_LABEL] ?? pending.major;
+      const course = careerCourseName(major, pending.tier);
+      const tierLabel = CAREER_SCHOOL_TIER_SPECS.find((t) => t.tier === pending.tier)?.label ?? '';
+      state.busyLease = {
+        leaseId: `dlc-career-resume-${nowMs.toString(36)}`,
+        kind: live ? 'dlc_career_class' : 'dlc_career_school_exam',
+        mode: 'exclusive',
+        until: new Date(pending.endsAtMs).toISOString(),
+        label: live ? `${course}第 ${live.lessonIndex} 节` : (liveExam!.kind === 'placement' ? `${major}${tierLabel}插班考` : `${course}毕业考`),
+        startedAt: new Date(pending.startedAtMs).toISOString(),
+      };
+    }
   }
   return true;
 }

@@ -1,0 +1,1078 @@
+/**
+ * 三期职业拓展 DLC · 执业状态机（阶段 2）。
+ *
+ * 纯业务模块：不碰 IO。考费 / 工具 / 材料垫资只扣 ownCash，发薪 / 休整工资入 ownCash。
+ * 成长写回全部走 applyControlledCareerGrowth（回执幂等）；到点结算由 world.ts 在时间推进与工具前调用。
+ * 薪资绝不叠乘 skillPayMultiplier：城邦加成折半 + 毕业证加成是加法池，封顶 +12%，只作用于基本班底薪。
+ */
+import { createHash } from 'node:crypto';
+import {
+  CAREER_LAUNCH_MAJORS, CAREER_LEGACY_JUNIOR_DISCOUNT, CAREER_MAJOR_LABEL, CAREER_MAJOR_SPECS,
+  CAREER_PART_TIME_TEMPLATES, CAREER_SCHOOL_TIER_SPECS, CAREER_TOOL_BRIDGE, CAREER_TOOLS,
+  type CareerMajorSpec, type CareerPartTimeTemplate, type CareerShiftTemplate, type CareerToolSpec,
+} from './dlc-career-data.ts';
+import {
+  CAREER_SCHOOL_TIERS, careerDayKey, ensureDlcCareerState,
+  type CareerActiveExam, type CareerActiveShift, type CareerCertLevel, type CareerCertRecord, type CareerCertStatus,
+  type CareerIdentity, type CareerQualityGrade, type DlcCareerState,
+} from './dlc-career-types.ts';
+import type { CareerActionResult } from './dlc-career-school.ts';
+import { applyControlledCareerGrowth, busyRefusal, isBusy, type LifeState, type SkillDomain } from './state.ts';
+import { creditWallet, debitWallet } from './wallet.ts';
+
+const MIN_MS = 60_000;
+const HOUR_MS = 60 * MIN_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** 三级执业资格考试：首考 / 复核 / 宽限期补考考费（自有资金）、有效期、时长与耗精。 */
+export const CAREER_EXAM_SPECS = {
+  junior: { fee: 300, reviewFee: 30, makeupFee: 300, validDays: 30, minutes: 30, energy: 6 },
+  mid: { fee: 500, reviewFee: 50, makeupFee: 350, validDays: 30, minutes: 45, energy: 9 },
+  senior: { fee: 800, reviewFee: 80, makeupFee: 500, validDays: 45, minutes: 60, energy: 12 },
+} as const;
+
+const LEVELS: readonly CareerCertLevel[] = ['junior', 'mid', 'senior'];
+const LEVEL_LABEL: Record<CareerCertLevel, string> = { junior: '初级', mid: '中级', senior: '高级' };
+const STATUS_LABEL: Record<CareerCertStatus, string> = { formal: '正式有效', grace: '宽限期', unlicensed: '暂未持证' };
+const IDENTITY_OF: Record<CareerCertLevel, CareerIdentity> = { junior: 'intern', mid: 'skilled', senior: 'expert' };
+
+const GRACE_DAYS = 7;
+const GRACE_RETAKES = 2;
+/** 到期前 7 天进入复核窗口；到期前 3 天发 1 次防重提醒。 */
+const REVIEW_WINDOW_DAYS = 7;
+const EXPIRY_WARN_DAYS = 3;
+/** 三日确定性考场：本地自然日全天可考，每日最多 10 类。 */
+const EXAM_BOARD_DAYS = 3;
+const EXAM_BOARD_PER_DAY = 10;
+/** 通过率分母目标（熟练 / 理论）。 */
+const EXAM_TARGET: Record<CareerCertLevel, { skill: number; theory: number }> = {
+  junior: { skill: 25, theory: 10 }, mid: { skill: 45, theory: 25 }, senior: { skill: 65, theory: 40 },
+};
+
+/** 值守续班：60–120 分钟，每小时耗精 12、疲劳 +5，1.25 倍基础时薪且不超过底薪 30%。 */
+const OVERTIME = { min: 60, max: 120, energyPerHour: 12, fatiguePerHour: 5, rate: 1.25, cap: 0.3 };
+/** 值守班基础班完工后的非阻塞工间休整时长。 */
+const DUTY_BREAK_MS = 120 * MIN_MS;
+/** 早退：不满 30 分钟全额退垫资并释放当日名额；满 30 分钟按进度六折结算。 */
+const CANCEL_FREE_MS = 30 * MIN_MS;
+const CANCEL_PRORATE = 0.6;
+
+const DAILY_FATIGUE_DECAY = 15;
+const MAX_FATIGUE_DECAY_DAYS = 7;
+
+const CYCLE_LEN = 5;
+/** 满 5 班周期奖（单班次品不扣减；工龄替代道不发）。 */
+const CYCLE_BONUS: Record<string, number> = { unlicensed_odd: 80, unlicensed_skilled: 80, assist: 120, typical: 150, core: 200 };
+
+const BASE_DEFECT = 0.065;
+const INTENSE_DEFECT = 0.015;
+/** 非次品四档：合格 / 良品 / 精品 / 臻品。 */
+const GRADES: readonly CareerQualityGrade[] = ['qualified', 'good', 'fine', 'masterpiece'];
+const GRADE_LABEL: Record<CareerQualityGrade, string> = { defect: '次品', qualified: '合格', good: '良品', fine: '精品', masterpiece: '臻品' };
+/** 两步五档的条件权重 [合格, 良品, 精品, 臻品]，按工单目标品质二选一。 */
+const GRADE_WEIGHTS = { '合格': [0.55, 0.35, 0.08, 0.02], '良品': [0.05, 0.2, 0.4, 0.35] } as const;
+/** 品质倍率（只作用于基本班底薪）。 */
+const GRADE_MULT = [1, 1.12, 1.24, 1.25] as const;
+/** 完工津贴：良品 ¥18 / 精品 ¥35 / 臻品 ¥60，按工单底薪相对 ¥330 等比缩放。 */
+const ALLOWANCE = [0, 18, 35, 60] as const;
+const ALLOWANCE_BASE_PAY = 330;
+
+const LEAVE = { pay: 200, fatigue: 25, energy: 20, moodHours: 6, minHeldDays: 7, minDomainDays: 5 };
+/** 资质点达到 5 / 3 / 2 时，每月可带薪休整 5 / 3 / 2 天（全专业自然月硬顶 5 天）。 */
+const LEAVE_TIERS: readonly (readonly [number, number])[] = [[5, 5], [3, 3], [2, 2]];
+const PART_TIME_DAILY = 2;
+const PART_TIME_DAILY_AFTER_SHIFT = 1;
+
+/** 阶段 2 自己登记的 4 类忙占租约；学校租约（dlc_career_class / dlc_career_school_exam）不归这里释放。 */
+export const CAREER_ENGINE_LEASE_KINDS: ReadonlySet<string> = new Set([
+  'dlc_career_shift', 'dlc_career_duty_break', 'dlc_career_exam', 'dlc_career_part_time',
+]);
+
+export interface CareerOptions {
+  /** 确定性测试用随机源；缺省 Math.random。 */
+  rng?: () => number;
+  /** 本城薪酬加成表（world.ts 传 currentTownBuffs()）；缺省无城邦加成。 */
+  townPayMults?: Record<string, number>;
+}
+
+/** 需要落 v2 账本的流水（world.ts 在事务成功后追加）。 */
+export interface CareerLedger {
+  kind: 'income' | 'expense';
+  amount: number;
+  payee: string;
+  note: string;
+  purpose: string;
+}
+
+export interface CareerNote {
+  text: string;
+  trigger: 'flush' | 'debounce';
+  ledger?: CareerLedger;
+}
+
+const round1 = (n: number): number => Math.round(n * 10) / 10;
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
+const clamp100 = (n: number): number => clamp(n, 0, 100);
+const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
+const fail = (reason: string): CareerActionResult => ({ ok: false, reason });
+
+/* ------------------------------------------------------------------ */
+/* 基础读取                                                            */
+/* ------------------------------------------------------------------ */
+
+function majorSpec(major: string): CareerMajorSpec | undefined {
+  return CAREER_MAJOR_SPECS.find((m) => m.id === major && m.enabledInPhase !== 'reserved');
+}
+
+function majorLabel(major: string): string {
+  return CAREER_MAJOR_LABEL[major as keyof typeof CAREER_MAJOR_LABEL] ?? major;
+}
+
+function shiftTemplate(major: string, shiftId: string): CareerShiftTemplate | undefined {
+  return majorSpec(major)?.shifts.find((s) => s.id === shiftId);
+}
+
+function toolOf(id: string): CareerToolSpec | undefined {
+  return CAREER_TOOLS.find((t) => t.id === id);
+}
+
+function majorSkill(state: LifeState, spec: CareerMajorSpec): number {
+  return state.dlcCareer?.extraSkills?.[spec.skillKey] ?? state.skills?.[spec.skillKey as SkillDomain] ?? 0;
+}
+
+function majorTheory(state: LifeState, spec: CareerMajorSpec): number {
+  return state.knowledgeSystem?.allocated?.[spec.knowledgeDomain] ?? 0;
+}
+
+function domainDays(c: DlcCareerState, major: string): number {
+  return c.domainWorkdays[major] ?? 0;
+}
+
+function fatigueOf(c: DlcCareerState, major: string): number {
+  return c.fatigue.byMajor[major] ?? 0;
+}
+
+/** 同专业已获毕业证里的最高一阶在课表中的下标（毕业证加成取最高）；没有毕业证返回 -1。 */
+function bestDiploma(c: DlcCareerState, major: string): number {
+  let best = -1;
+  for (const t of c.school.diplomas[major] ?? []) best = Math.max(best, CAREER_SCHOOL_TIERS.indexOf(t));
+  return best;
+}
+
+/** 资格的实际执业档位：正式 = 本级；宽限期 = 低一档；无证 / 初级宽限 = 无。 */
+function effectiveLevel(cert: CareerCertRecord | undefined): CareerCertLevel | null {
+  if (!cert || cert.status === 'unlicensed' || !cert.level) return null;
+  const i = LEVELS.indexOf(cert.level);
+  return cert.status === 'grace' && i === 0 ? null : LEVELS[Math.max(0, cert.status === 'grace' ? i - 1 : i)];
+}
+
+function setLease(state: LifeState, kind: string, mode: 'exclusive' | 'duty-break', label: string, nowMs: number, untilMs: number): void {
+  state.busyLease = {
+    leaseId: `dlc-career-${nowMs.toString(36)}-${kind}`,
+    kind,
+    mode,
+    until: new Date(untilMs).toISOString(),
+    label,
+    startedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+/** 只释放阶段 2 自己的 4 类租约；学校课程 / 考试租约原样保留。 */
+function releaseLease(state: LifeState): void {
+  if (state.busyLease && CAREER_ENGINE_LEASE_KINDS.has(String(state.busyLease.kind))) state.busyLease = null;
+}
+
+function careerBusyReason(state: LifeState, now: Date, what: string): string | null {
+  if (isBusy(state, now)) return busyRefusal(state, now, what);
+  const c = state.dlcCareer;
+  return c && (c.activeShift || c.activeExam || c.partTime.activeOffer) ? '手头还有三期的事没结束，等它收尾后再安排。' : null;
+}
+
+/** 动作前到点结算产生的播报并入回执、账本并入结果，保证事务回滚时两者一致。 */
+function withNotes(notes: CareerNote[], res: CareerActionResult): CareerActionResult {
+  if (notes.length === 0) return res;
+  const ledgers = notes.flatMap((n) => (n.ledger ? [n.ledger] : []));
+  return {
+    ...res,
+    ...(ledgers.length ? { ledger: [...ledgers, ...(Array.isArray(res.ledger) ? res.ledger : [])] } : {}),
+    text: [...notes.map((n) => n.text), res.text ?? res.reason ?? ''].join('\n'),
+  };
+}
+
+function addDays(dayKey: string, n: number): string {
+  const [y, m, d] = dayKey.split('-').map(Number);
+  const t = new Date(y, m - 1, d + n);
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+}
+
+function dayDiff(fromKey: string, toKey: string): number {
+  const ms = (k: string): number => {
+    const [y, m, d] = k.split('-').map(Number);
+    return new Date(y, m - 1, d).getTime();
+  };
+  return Math.round((ms(toKey) - ms(fromKey)) / DAY_MS);
+}
+
+/* ------------------------------------------------------------------ */
+/* 确定性排表：三日考场 / 每日兼职                                      */
+/* ------------------------------------------------------------------ */
+
+const EXAM_TAGS: readonly string[] = CAREER_LAUNCH_MAJORS.flatMap((m) => LEVELS.map((l) => `${m}-${l}`));
+const BOARD_DAY_NAMES = ['今天', '明天', '后天'] as const;
+
+/**
+ * 今起三日考场排表：每日按 sha256("${dateKey}|${tag}") 升序取前 10 类；
+ * 再用固定替换位补底——任一三日窗口内，每个首发专业至少出现 1 次初中级位与 1 次高级位。
+ */
+export function careerExamBoard(today: string): string[][] {
+  const byHash = (a: { tag: string; h: string }, b: { tag: string; h: string }): number =>
+    a.h < b.h ? -1 : a.h > b.h ? 1 : a.tag < b.tag ? -1 : 1;
+  const board = Array.from({ length: EXAM_BOARD_DAYS }, (_, i) => {
+    const day = addDays(today, i);
+    return EXAM_TAGS.map((tag) => ({ tag, h: sha256(`${day}|${tag}`) })).sort(byHash).slice(0, EXAM_BOARD_PER_DAY).map((x) => x.tag);
+  });
+  const seats = [[0, 9], [0, 8], [1, 9], [1, 8], [2, 9], [2, 8], [0, 7], [1, 7], [2, 7], [0, 6], [1, 6], [2, 6]];
+  let next = 0;
+  for (;;) {
+    const flat = board.flat();
+    const missing = CAREER_LAUNCH_MAJORS.find((m) => LEVELS.some((l) => !flat.includes(`${m}-${l}`)));
+    if (!missing || next >= seats.length) break;
+    const level = LEVELS.find((l) => !flat.includes(`${missing}-${l}`))!;
+    const [d, i] = seats[next++];
+    board[d][i] = `${missing}-${level}`;
+  }
+  return board;
+}
+
+/** 每日兼职板：专业兼职按 sha256("${dateKey}|partTime|${id}") 取前 3（保底覆盖 ≥2 个专业）+ 通用 1 项。 */
+export function careerPartTimeBoard(today: string): CareerPartTimeTemplate[] {
+  const byHash = (a: CareerPartTimeTemplate, b: CareerPartTimeTemplate): number => {
+    const ha = sha256(`${today}|partTime|${a.id}`);
+    const hb = sha256(`${today}|partTime|${b.id}`);
+    return ha < hb ? -1 : ha > hb ? 1 : a.id < b.id ? -1 : 1;
+  };
+  const majorOffers = CAREER_PART_TIME_TEMPLATES.filter((t) => t.major).sort(byHash);
+  const picked = majorOffers.slice(0, 3);
+  const covered = new Set(picked.map((t) => t.major));
+  if (covered.size < 2) {
+    const swap = majorOffers.find((t) => !covered.has(t.major));
+    if (swap) picked[picked.length - 1] = swap;
+  }
+  return [...picked, ...CAREER_PART_TIME_TEMPLATES.filter((t) => !t.major).sort(byHash).slice(0, 1)];
+}
+
+/* ------------------------------------------------------------------ */
+/* 资格：通过率 / 旧证优待 / 报考                                       */
+/* ------------------------------------------------------------------ */
+
+function passChanceOf(state: LifeState, c: DlcCareerState, spec: CareerMajorSpec, level: CareerCertLevel, legacyBonus: boolean): number {
+  const target = EXAM_TARGET[level];
+  const raw = 45 + 25 * Math.min(1, majorSkill(state, spec) / target.skill) + 20 * Math.min(1, majorTheory(state, spec) / target.theory);
+  const diploma = bestDiploma(c, spec.id);
+  return clamp(Math.round(raw) + (diploma >= 0 ? Math.round(CAREER_SCHOOL_TIER_SPECS[diploma].diploma.examBonus * 100) : 0) + (legacyBonus ? 10 : 0), 35, 96);
+}
+
+/** 老档持有对应有效旧证（不在待续期名单）时，该专业首次初级考试享半价 + 通过率 +10%；同专业多证不叠加。 */
+function legacyDiscount(state: LifeState, major: string): boolean {
+  if (state.dlcCareer?.legacyJuniorDiscountMajors?.includes(major)) return false;
+  return CAREER_LEGACY_JUNIOR_DISCOUNT[major as keyof typeof CAREER_LEGACY_JUNIOR_DISCOUNT]
+    ?.some((name) => state.job.certs.includes(name) && !state.certExpiredPendingRenew?.[name]) ?? false;
+}
+
+/** 首考（逐级报考）的拦截原因；复核与补考走绿色通道不经过这里。 */
+function initialExamBlock(state: LifeState, c: DlcCareerState, spec: CareerMajorSpec, level: CareerCertLevel, today: string, nowMs: number): string | null {
+  const held = c.certs[spec.id]?.status === 'unlicensed' ? undefined : c.certs[spec.id];
+  const prev: CareerCertLevel | null = LEVELS[LEVELS.indexOf(level) - 1] ?? null;
+  if (effectiveLevel(held) !== prev) {
+    return prev
+      ? `报考${LEVEL_LABEL[level]}执业资格需要先拿到有效的${LEVEL_LABEL[prev]}执业资格。`
+      : '已经持有这个专业的执业资格，不能重复报考初级。';
+  }
+  const domain = domainDays(c, spec.id);
+  const skill = majorSkill(state, spec);
+  const theory = majorTheory(state, spec);
+  if (level === 'mid' && !(domain >= 20 && (theory >= 10 || skill >= 35))) {
+    return `报考中级执业资格需要本专业工龄 ≥20 天（现 ${round1(domain)}），且理论 ≥10（现 ${round1(theory)}）或熟练 ≥35（现 ${round1(skill)}）。`;
+  }
+  if (level === 'senior') {
+    const need = Math.max(15, 30 - Math.floor(Math.max(0, skill - 70) / 2));
+    if (!(domain >= 45 && theory >= need)) {
+      return `报考高级执业资格需要本专业工龄 ≥45 天（现 ${round1(domain)}），且理论 ≥${need}（现 ${round1(theory)}）。`;
+    }
+  }
+  // 考位按开考日归属：跨午夜到次日的考试不占次日考位
+  const tag = `${spec.id}-${level}`;
+  if (!careerExamBoard(today)[0].includes(tag) || c.examDayUsed?.[tag] === today) {
+    return `今天的考场没有${spec.label}${LEVEL_LABEL[level]}考位（或今天已经用过），零点会翻新三日排表。`;
+  }
+  return null;
+}
+
+/** 报考 / 复核 / 宽限期补考。本地自然日全天可考（零钟点锁）；复核与补考免排表。 */
+export function startCareerExam(state: LifeState, major: string, level: CareerCertLevel, now: Date, opts: CareerOptions = {}): CareerActionResult {
+  const nowMs = now.getTime();
+  const notes = settleDlcCareerAt(state, now, opts);
+  const spec = majorSpec(major);
+  const examSpec = CAREER_EXAM_SPECS[level];
+  if (!spec || !examSpec) return withNotes(notes, fail('专业或证书等级不合法。'));
+  const busy = careerBusyReason(state, now, '参加执业资格考试');
+  if (busy) return withNotes(notes, fail(busy));
+  const c = ensureDlcCareerState(state, nowMs);
+  const cert = c.certs[major];
+  const today = careerDayKey(nowMs);
+  // 自动判定考试类型：宽限期 → 补考；正式且进入 7 天复核窗口 → 复核；其余 → 首考。
+  let kind: CareerActiveExam['examKind'];
+  let fee: number;
+  if (cert?.status === 'grace' && cert.level) {
+    if (cert.level !== level) return withNotes(notes, fail(`${spec.label}资格正在宽限期内，只能参加${LEVEL_LABEL[cert.level]}补考。`));
+    kind = 'retake';
+    fee = examSpec.makeupFee;
+  } else if (cert?.status === 'formal' && cert.level === level && cert.expiresAtMs - nowMs <= REVIEW_WINDOW_DAYS * DAY_MS) {
+    kind = 'renew';
+    fee = examSpec.reviewFee;
+  } else {
+    const blocked = initialExamBlock(state, c, spec, level, today, nowMs);
+    if (blocked) return withNotes(notes, fail(blocked));
+    kind = 'initial';
+    fee = examSpec.fee;
+  }
+  const legacy = kind === 'initial' && level === 'junior' && legacyDiscount(state, major);
+  if (legacy) fee = fee / 2;
+  if (state.vitals.energy < examSpec.energy) return withNotes(notes, fail(`精力不够参加考试（需要 ${examSpec.energy}），先歇一歇。`));
+  if (!debitWallet(state, { amount: fee, scope: 'own_only' }).ok) {
+    return withNotes(notes, fail(`自有资金不够交考费（¥${fee}），考费只能用自有资金。`));
+  }
+  state.vitals.energy = clamp100(state.vitals.energy - examSpec.energy);
+  const endsAtMs = nowMs + examSpec.minutes * MIN_MS;
+  if (kind === 'initial') c.examDayUsed = { ...(c.examDayUsed ?? {}), [`${major}-${level}`]: today };
+  if (legacy) c.legacyJuniorDiscountMajors = [...(c.legacyJuniorDiscountMajors ?? []), major];
+  c.activeExam = {
+    examId: `dlc-career-exam-${nowMs.toString(36)}-${major}-${level}`,
+    major, level, examKind: kind, startedAtMs: nowMs, endsAtMs, startedDay: today,
+    passChance: passChanceOf(state, c, spec, level, legacy), paidFee: fee, usedLegacyDiscount: legacy,
+  };
+  setLease(state, 'dlc_career_exam', 'exclusive', `${spec.label}${LEVEL_LABEL[level]}执业资格考试`, nowMs, endsAtMs);
+  const kindText = kind === 'initial' ? '执业资格考试' : kind === 'renew' ? '资格复核' : '宽限期补考';
+  const title = `${spec.label}${LEVEL_LABEL[level]}${kindText}`;
+  return withNotes(notes, {
+    ok: true, paid: fee, name: title,
+    text: `开始参加${title}，考费 ¥${fee}${legacy ? '（老证优待半价）' : ''}，约 ${examSpec.minutes} 分钟后出成绩。`,
+    until: new Date(endsAtMs).toISOString(),
+    ledger: [{ kind: 'expense', amount: fee, payee: '执业考场', note: `考费：${title}`, purpose: 'career_exam' }],
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 时间推进结算                                                        */
+/* ------------------------------------------------------------------ */
+
+function toGrace(cert: CareerCertRecord, nowMs: number): void {
+  cert.status = 'grace';
+  cert.expiresAtMs = nowMs + GRACE_DAYS * DAY_MS;
+  cert.retakesLeft = GRACE_RETAKES;
+  delete cert.warnedForExpiryMs;
+}
+
+/** 宽限期用尽或补考机会用完：降一级正式资格（初级 → 无证）。三账工龄 / 理论 / 熟练度从不触碰。 */
+function downgrade(c: DlcCareerState, major: string, cert: CareerCertRecord, nowMs: number): string {
+  const from = LEVEL_LABEL[cert.level as CareerCertLevel];
+  const i = LEVELS.indexOf(cert.level as CareerCertLevel);
+  const kept = '工龄、理论和熟练度都还在。';
+  if (i <= 0) {
+    Object.assign(cert, { status: 'unlicensed', level: null, expiresAtMs: 0, retakesLeft: 0 });
+    delete cert.warnedForExpiryMs;
+    return `${majorLabel(major)}${from}执业资格没能保住，现在是暂未持证；${kept}`;
+  }
+  const to = LEVELS[i - 1];
+  Object.assign(cert, { level: to, status: 'formal', expiresAtMs: nowMs + CAREER_EXAM_SPECS[to].validDays * DAY_MS, retakesLeft: 0 });
+  delete cert.warnedForExpiryMs;
+  return `${majorLabel(major)}${from}执业资格降为正式有效的${LEVEL_LABEL[to]}资格（${CAREER_EXAM_SPECS[to].validDays} 天）；${kept}`;
+}
+
+function settleExam(state: LifeState, c: DlcCareerState, nowMs: number, rng: () => number, notes: CareerNote[]): void {
+  const exam = c.activeExam;
+  if (!exam || exam.endsAtMs > nowMs) return;
+  const spec = CAREER_EXAM_SPECS[exam.level];
+  const name = `${majorLabel(exam.major)}${LEVEL_LABEL[exam.level]}执业资格`;
+  const passed = rng() * 100 < exam.passChance;
+  const cert = c.certs[exam.major];
+  const say = (text: string): void => { notes.push({ text, trigger: 'flush' }); };
+  if (exam.examKind === 'initial') {
+    if (passed) {
+      c.certs[exam.major] = { status: 'formal', level: exam.level, obtainedAtMs: nowMs, expiresAtMs: nowMs + spec.validDays * DAY_MS, retakesLeft: 0 };
+      say(`${name}考试通过了，拿到正式资格，${spec.validDays} 天内有效。`);
+    } else say(`${name}考试没过，考费不退；零点考场排表翻新后可以再考。`);
+  } else if (exam.examKind === 'renew') {
+    if (passed && cert) {
+      // 复核通过：在原到期时刻上顺延一个有效期，首次取得时间不变
+      cert.expiresAtMs += spec.validDays * DAY_MS;
+      delete cert.warnedForExpiryMs;
+      say(`${name}复核通过，有效期顺延 ${spec.validDays} 天。`);
+    } else if (cert) {
+      toGrace(cert, nowMs);
+      say(`${name}复核没过，进入 ${GRACE_DAYS} 天宽限期（有 ${GRACE_RETAKES} 次补考机会，期间按低一档资格接活）。`);
+    }
+  } else if (cert) {
+    if (passed) {
+      // 补考通过：恢复正式有效；首次取得时间不变
+      Object.assign(cert, { status: 'formal', expiresAtMs: nowMs + spec.validDays * DAY_MS, retakesLeft: 0 });
+      delete cert.warnedForExpiryMs;
+      say(`${name}补考通过，恢复正式有效，${spec.validDays} 天内有效。`);
+    } else {
+      cert.retakesLeft = Math.max(0, cert.retakesLeft - 1);
+      say(cert.retakesLeft > 0
+        ? `${name}补考没过，还剩 ${cert.retakesLeft} 次补考机会，宽限期结束前都可以再考。`
+        : `${name}的补考机会用完了。${downgrade(c, exam.major, cert, nowMs)}`);
+    }
+  }
+  c.activeExam = null;
+  releaseLease(state);
+}
+
+function settleCerts(c: DlcCareerState, nowMs: number, notes: CareerNote[]): void {
+  for (const [major, cert] of Object.entries(c.certs)) {
+    if (!cert || cert.status === 'unlicensed' || !cert.level) continue;
+    const name = `${majorLabel(major)}${LEVEL_LABEL[cert.level]}执业资格`;
+    if (cert.expiresAtMs <= nowMs) {
+      if (cert.status === 'formal') {
+        toGrace(cert, nowMs);
+        notes.push({ text: `${name}到期了，进入 ${GRACE_DAYS} 天宽限期：有 ${GRACE_RETAKES} 次补考机会，期间只能按低一档资格接活。`, trigger: 'flush' });
+      } else notes.push({ text: `${name}的宽限期结束了。${downgrade(c, major, cert, nowMs)}`, trigger: 'flush' });
+      continue;
+    }
+    // 到期前 3 天提醒 1 次：以本次有效期的提醒窗口起点去重
+    const warnFrom = cert.expiresAtMs - EXPIRY_WARN_DAYS * DAY_MS;
+    if (cert.status === 'formal' && nowMs >= warnFrom && !((cert.warnedForExpiryMs ?? -1) >= warnFrom)) {
+      cert.warnedForExpiryMs = nowMs;
+      notes.push({
+        text: `${name}还有 ${Math.ceil((cert.expiresAtMs - nowMs) / DAY_MS)} 天到期，记得参加复核（¥${CAREER_EXAM_SPECS[cert.level].reviewFee}），通过后有效期顺延。`,
+        trigger: 'debounce',
+      });
+    }
+  }
+}
+
+/** 疲劳按本地自然日衰减，每日 15，最多补扣 7 天。 */
+function settleFatigue(c: DlcCareerState, today: string): void {
+  if (!c.fatigue.lastDecayDay) {
+    c.fatigue.lastDecayDay = today;
+    return;
+  }
+  const days = dayDiff(c.fatigue.lastDecayDay, today);
+  if (days <= 0) return;
+  const decay = Math.min(days, MAX_FATIGUE_DECAY_DAYS) * DAILY_FATIGUE_DECAY;
+  for (const major of Object.keys(c.fatigue.byMajor)) c.fatigue.byMajor[major] = clamp100((c.fatigue.byMajor[major] ?? 0) - decay);
+  c.fatigue.lastDecayDay = today;
+}
+
+/** 疲劳折薪：开工疲劳 ≥60 按 0.90，≥80 按 0.85。 */
+function fatiguePayMult(fatigue: number): number {
+  return fatigue >= 80 ? 0.85 : fatigue >= 60 ? 0.9 : 1;
+}
+
+/** 两步五档 + 防通胀结算：先掷独立次品率，非次品再按条件权重分四档；返回工钱明细。 */
+function settleShiftPay(c: DlcCareerState, shift: CareerActiveShift, roll: number, prorate = 1) {
+  const tpl = shiftTemplate(shift.major, shift.shiftId)!;
+  const tools = shift.equippedToolIds.map(toolOf).filter((t): t is CareerToolSpec => Boolean(t));
+  const fatigue = shift.startFatigue ?? fatigueOf(c, shift.major);
+  const diploma = bestDiploma(c, shift.major);
+  const diplomaDefect = diploma >= 0 ? -CAREER_SCHOOL_TIER_SPECS[diploma].diploma.defectDelta : 0;
+  const diplomaPay = diploma >= 0 ? CAREER_SCHOOL_TIER_SPECS[diploma].diploma.basePayBonus : 0;
+  const defectRate = clamp(
+    BASE_DEFECT + Math.max(0, fatigue - 35) * 0.0022 + (shift.mode === 'intense' ? INTENSE_DEFECT : 0)
+      + tools.reduce((n, t) => n + t.defectRateDelta, 0) - diplomaDefect,
+    0.05, 0.35,
+  );
+  // 质量工具把权重从合格 / 良品挪给精品 / 臻品
+  const add = tools.reduce((n, t) => n + t.fineWeightAdd, 0);
+  const base = GRADE_WEIGHTS[tpl.qualityTarget];
+  const w = add > 0 ? [Math.max(0, base[0] - add / 2), Math.max(0, base[1] - add / 2), base[2] + add / 2, base[3] + add / 2] : [...base];
+  const total = w[0] + w[1] + w[2] + w[3];
+  let gi = -1;
+  if (roll >= defectRate) {
+    const u = ((roll - defectRate) / (1 - defectRate)) * total;
+    let acc = 0;
+    for (let i = 0; i < GRADES.length; i += 1) {
+      acc += w[i];
+      if (u < acc) {
+        gi = i;
+        break;
+      }
+    }
+    if (gi < 0) gi = GRADES.length - 1;
+  }
+  const grade: CareerQualityGrade = gi < 0 ? 'defect' : GRADES[gi];
+  // 稳定工具压低精品 / 臻品的超额溢价
+  const premiumMult = gi >= 2 ? tools.reduce((n, t) => n * t.premiumMult, 1) : 1;
+  // 城邦加成折半 + 毕业证底薪加成：加法池封顶 +12%，只作用于基本班底薪
+  const extraMult = 1 + Math.min(0.12, Math.max(0, (shift.townPayMultSnapshot - 1) * 0.5) + diplomaPay);
+  const basePay = round2(tpl.basePay * fatiguePayMult(fatigue) * (gi < 0 ? 0 : 1 + (GRADE_MULT[gi] - 1) * premiumMult) * prorate);
+  const allowance = gi < 0 || shift.viaExperienceAlt ? 0 : round2(ALLOWANCE[gi] * (tpl.basePay / ALLOWANCE_BASE_PAY) * premiumMult * prorate);
+  return { grade, basePay, extraBonus: round2(basePay * (extraMult - 1)), allowance };
+}
+
+function incomeNote(text: string, amount: number, payee: string, note: string, purpose: string): CareerNote {
+  return { text, trigger: 'flush', ...(amount > 0 ? { ledger: { kind: 'income' as const, amount, payee, note, purpose } } : {}) };
+}
+
+function shiftTitle(shift: CareerActiveShift): string {
+  return `${majorLabel(shift.major)}·${shiftTemplate(shift.major, shift.shiftId)!.name}`;
+}
+
+/** 基础班完工：结算工钱、幂等写回成长、计周期奖与当月正式班数、加疲劳。 */
+function completeShiftBase(state: LifeState, c: DlcCareerState, shift: CareerActiveShift, nowMs: number, rng: () => number, notes: CareerNote[]): void {
+  const tpl = shiftTemplate(shift.major, shift.shiftId)!;
+  const spec = majorSpec(shift.major)!;
+  const pay = settleShiftPay(c, shift, rng(), 1);
+  const major = shift.major;
+  applyControlledCareerGrowth(state, `dlc-career:shift:${shift.shiftInstanceId}`, {
+    skillDomain: spec.skillKey as SkillDomain,
+    skillDelta: round1(0.6 * tpl.domainWorkdays),
+    knowledgeDomain: spec.knowledgeDomain,
+    knowledgeDelta: round1(0.3 * tpl.domainWorkdays),
+    jobDaysDelta: tpl.generalWorkdays,
+  }, nowMs);
+  c.domainWorkdays[major] = round2(domainDays(c, major) + tpl.domainWorkdays);
+  c.fatigue.byMajor[major] = clamp100(fatigueOf(c, major) + Math.max(0, shift.effectiveFatigueGain));
+  let cycleBonus = 0;
+  if (!shift.viaExperienceAlt) {
+    const n = (c.cycleCountByMajor[major] ?? 0) + 1;
+    if (n >= CYCLE_LEN) {
+      cycleBonus = CYCLE_BONUS[shift.tier];
+      c.cycleCountByMajor[major] = 0;
+    } else c.cycleCountByMajor[major] = n;
+  }
+  const monthKey = careerDayKey(nowMs).slice(0, 7);
+  if (c.monthlyFormalShifts.monthKey !== monthKey) c.monthlyFormalShifts = { monthKey, byMajor: {} };
+  c.monthlyFormalShifts.byMajor[major] = (c.monthlyFormalShifts.byMajor[major] ?? 0) + 1;
+  const credit = round2(pay.basePay + pay.extraBonus + pay.allowance + cycleBonus);
+  if (credit > 0) creditWallet(state, credit, 'own', { countAsEarned: true });
+  c.history = [...c.history, {
+    id: shift.shiftInstanceId, dateKey: shift.startedDay, major, shiftId: shift.shiftId, shiftName: tpl.name, mode: shift.mode,
+    endMode: 'finish' as const, grade: pay.grade, basePay: pay.basePay, extraBonus: pay.extraBonus, allowance: pay.allowance,
+    overtimePay: 0, cycleBonus, materialCost: shift.materialPaid, netPay: round2(credit - shift.materialPaid), settledAtMs: nowMs,
+  }].slice(-30);
+  notes.push(incomeNote(
+    `「${shiftTitle(shift)}」完工：${GRADE_LABEL[pay.grade]}，底薪 ¥${pay.basePay}＋城邦毕业证加成 ¥${pay.extraBonus}＋完工津贴 ¥${pay.allowance}`
+      + `${cycleBonus ? `＋满 ${CYCLE_LEN} 班周期奖 ¥${cycleBonus}` : ''}，扣除材料垫资 ¥${shift.materialPaid}，净入 ¥${round2(credit - shift.materialPaid)}。`,
+    credit, '雇主', `正式班工钱：${shiftTitle(shift)}`, 'career_shift',
+  ));
+}
+
+/** 续班完工：1.25 倍基础时薪、不超过底薪 30%；工龄按续班时长占基础班名义时长的比例追加。 */
+function completeOvertime(state: LifeState, c: DlcCareerState, shift: CareerActiveShift, nowMs: number, minutes: number, notes: CareerNote[]): void {
+  const tpl = shiftTemplate(shift.major, shift.shiftId)!;
+  const major = shift.major;
+  const hourly = tpl.basePay / (tpl.minutes / 60);
+  const pay = round2(Math.min(tpl.basePay * OVERTIME.cap, hourly * (minutes / 60) * fatiguePayMult(fatigueOf(c, major)) * OVERTIME.rate));
+  if (minutes > 0) {
+    // 缩时工具不加倍续班工龄：分母用名义基础工时
+    const ratio = minutes / tpl.minutes;
+    applyControlledCareerGrowth(state, `dlc-career:overtime:${shift.shiftInstanceId}`, { jobDaysDelta: ratio }, nowMs);
+    c.domainWorkdays[major] = round2(domainDays(c, major) + ratio);
+    c.fatigue.byMajor[major] = clamp100(fatigueOf(c, major) + OVERTIME.fatiguePerHour * (minutes / 60));
+  }
+  if (pay > 0) creditWallet(state, pay, 'own', { countAsEarned: true });
+  const item = c.history.find((h) => h.id === shift.shiftInstanceId);
+  if (item) {
+    item.overtimePay = pay;
+    item.netPay = round2(item.netPay + pay);
+  }
+  notes.push(incomeNote(`续班 ${minutes} 分钟结束，续班工钱 ¥${pay}（不超过底薪的 30%），本次值守班收工。`, pay, '雇主', `续班工钱：${shiftTitle(shift)}`, 'career_overtime'));
+}
+
+function settleShift(state: LifeState, c: DlcCareerState, nowMs: number, rng: () => number, notes: CareerNote[]): void {
+  const shift = c.activeShift;
+  if (!shift) return;
+  if (shift.phase === 'working' && shift.baseEndsAtMs <= nowMs) {
+    completeShiftBase(state, c, shift, nowMs, rng, notes);
+    if (shift.mode === 'duty') {
+      shift.phase = 'duty_break';
+      shift.dutyBreakEndsAtMs = shift.baseEndsAtMs + DUTY_BREAK_MS;
+      setLease(state, 'dlc_career_duty_break', 'duty-break', `${majorLabel(shift.major)}值守工间休整`, nowMs, shift.dutyBreakEndsAtMs);
+      notes.push({ text: `进入 ${DUTY_BREAK_MS / MIN_MS} 分钟工间休整：可以吃饭、歇息，也可以续班 ${OVERTIME.min}–${OVERTIME.max} 分钟。`, trigger: 'flush' });
+    } else {
+      c.activeShift = null;
+      releaseLease(state);
+    }
+  }
+  const cur = c.activeShift;
+  if (!cur) return;
+  if (cur.phase === 'duty_break' && (cur.dutyBreakEndsAtMs ?? 0) <= nowMs) {
+    c.activeShift = null;
+    releaseLease(state);
+    notes.push({ text: '工间休整结束，本次值守班收工。', trigger: 'flush' });
+  } else if (cur.phase === 'overtime' && (cur.overtimeEndsAtMs ?? 0) <= nowMs) {
+    completeOvertime(state, c, cur, nowMs, cur.overtimeMinutesPlanned ?? 0, notes);
+    c.activeShift = null;
+    releaseLease(state);
+  }
+}
+
+function settlePartTime(state: LifeState, c: DlcCareerState, nowMs: number, notes: CareerNote[]): void {
+  const offer = c.partTime.activeOffer;
+  if (!offer || offer.endsAtMs > nowMs) return;
+  const spec = offer.major ? majorSpec(offer.major) : undefined;
+  creditWallet(state, offer.pay, 'own', { countAsEarned: true });
+  applyControlledCareerGrowth(state, `dlc-career:part:${offer.offerId}:${offer.startedAtMs}`, {
+    jobDaysDelta: 0.5,
+    ...(spec ? { skillDomain: spec.skillKey as SkillDomain, skillDelta: 0.35, knowledgeDomain: spec.knowledgeDomain, knowledgeDelta: 0.1 } : {}),
+  }, nowMs);
+  c.partTimeWorkdays = round2(c.partTimeWorkdays + 1);
+  if (spec) {
+    c.domainWorkdays[spec.id] = round2(domainDays(c, spec.id) + 0.35);
+    c.fatigue.byMajor[spec.id] = clamp100(fatigueOf(c, spec.id) + offer.fatigueGain);
+  }
+  if (c.partTime.dateKey === offer.startedDay) c.partTime.completedIds = [...c.partTime.completedIds, offer.offerId];
+  c.partTime.activeOffer = null;
+  releaseLease(state);
+  notes.push(incomeNote(`兼职「${offer.name}」做完了，收入 ¥${offer.pay}。`, offer.pay, '兼职雇主', `兼职：${offer.name}`, 'career_part_time'));
+}
+
+/**
+ * 到点自动结算：疲劳按日衰减 → 考试出成绩 → 证书到期转宽限 / 降级 / 到期提醒
+ * → 正式班完工（值守班转工间休整、续班完工）→ 兼职完工。停表期间（pausedAtMs 非空）不结算。
+ */
+export function settleDlcCareerAt(state: LifeState, now: Date, opts: CareerOptions = {}): CareerNote[] {
+  const c = state.dlcCareer;
+  if (!c || c.pausedAtMs !== null) return [];
+  const nowMs = now.getTime();
+  const rng = opts.rng ?? Math.random;
+  const notes: CareerNote[] = [];
+  settleFatigue(c, careerDayKey(nowMs));
+  settleExam(state, c, nowMs, rng, notes);
+  settleCerts(c, nowMs, notes);
+  settleShift(state, c, nowMs, rng, notes);
+  settlePartTime(state, c, nowMs, notes);
+  if (!c.activeShift && !c.activeExam && !c.partTime.activeOffer) releaseLease(state);
+  return notes;
+}
+
+/* ------------------------------------------------------------------ */
+/* 正式班：准入 / 开班 / 续班 / 结清                                    */
+/* ------------------------------------------------------------------ */
+
+export interface CareerShiftAccess {
+  ok: boolean;
+  reason?: string;
+  /** 是否走工龄替代通道（不发完工津贴与周期奖；值守典型 / 高强度 / 核心值守不可用） */
+  viaAlt: boolean;
+  level: CareerCertLevel | null;
+  status: CareerCertStatus;
+  identity: CareerIdentity;
+}
+
+/** 双通道准入：资格通道按实际执业档位；工龄替代通道只开放给一般班。 */
+export function careerShiftAccess(state: LifeState, major: string, tpl: CareerShiftTemplate): CareerShiftAccess {
+  const c = state.dlcCareer;
+  const cert = c?.certs[major];
+  const eff = effectiveLevel(cert);
+  const rank = eff ? LEVELS.indexOf(eff) + 1 : 0;
+  const general = state.job.days;
+  const domain = c ? domainDays(c, major) : 0;
+  const base = { level: cert?.level ?? null, status: (cert?.status ?? 'unlicensed') as CareerCertStatus, identity: eff ? IDENTITY_OF[eff] : 'unlicensed' };
+  const deny = (reason: string): CareerShiftAccess => ({ ...base, ok: false, reason, viaAlt: false });
+  const ok = (viaAlt = false): CareerShiftAccess => ({ ...base, ok: true, viaAlt });
+  if (tpl.tier === 'unlicensed_odd') return ok();
+  if (tpl.tier === 'unlicensed_skilled') return general >= 5 || domain >= 3 ? ok() : deny('需要通用工龄 ≥5 天，或本专业工龄 ≥3 天');
+  if (tpl.tier === 'assist') return rank >= 1 && general >= 15 ? ok() : deny('需要有效初级资格，且通用工龄 ≥15 天');
+  if (tpl.tier === 'typical') {
+    if (rank >= 2) return ok();
+    if (tpl.mode === 'normal' && rank >= 1 && domain >= 30) return ok(true);
+    return deny(tpl.mode === 'duty' ? '需要有效中级及以上资格（工龄替代通道不能接值守班）' : '需要有效中级资格，或有效初级资格 + 本专业工龄 ≥30 天');
+  }
+  if (tpl.mode === 'intense') return cert?.status === 'formal' && cert.level === 'senior' ? ok() : deny('仅限正式有效的高级资格（宽限期与工龄替代通道都不能接）');
+  if (rank >= 3) return ok();
+  if (tpl.mode === 'normal' && rank >= 2 && domain >= 60) return ok(true);
+  return deny(tpl.mode === 'duty' ? '需要有效高级资格（工龄替代通道不能接核心值守班）' : '需要有效高级资格，或有效中级资格 + 本专业工龄 ≥60 天');
+}
+
+/** 开班：锁定开工日、资格、工具与城邦倍率快照；先扣材料垫资（自有资金），并与本体出工共享当日名额。 */
+export function startCareerShift(state: LifeState, major: string, shiftId: string, now: Date, opts: CareerOptions = {}): CareerActionResult {
+  const nowMs = now.getTime();
+  const notes = settleDlcCareerAt(state, now, opts);
+  const spec = majorSpec(major);
+  const tpl = shiftTemplate(major, shiftId);
+  if (!spec || !tpl) return withNotes(notes, fail('专业或工单不合法。'));
+  const busy = careerBusyReason(state, now, '开工');
+  if (busy) return withNotes(notes, fail(busy));
+  const today = careerDayKey(nowMs);
+  if (state.job.lastAt === today) return withNotes(notes, fail('今天已经出过工了，正式班每天只能开一次，明天再来。'));
+  const access = careerShiftAccess(state, major, tpl);
+  if (!access.ok) return withNotes(notes, fail(`「${tpl.name}」还接不了：${access.reason}。`));
+  const tools = (state.dlcCareer?.tools.equippedByMajor[major] ?? []).map(toolOf).filter((t): t is CareerToolSpec => Boolean(t));
+  const effectiveMinutes = Math.round(tpl.minutes * tools.reduce((n, t) => n * t.minutesMult, 1));
+  const effectiveEnergyCost = Math.round(tpl.energyCost * tools.reduce((n, t) => n * t.energyMult, 1));
+  const effectiveFatigueGain = tpl.fatigueGain + tools.reduce((n, t) => n + t.fatigueDelta, 0);
+  if (state.vitals.energy < effectiveEnergyCost) return withNotes(notes, fail(`精力不够开这个班（需要 ${effectiveEnergyCost}），先歇一歇。`));
+  if (!debitWallet(state, { amount: tpl.materialCost, scope: 'own_only' }).ok) {
+    return withNotes(notes, fail(`自有资金不够垫付材料费（¥${tpl.materialCost}），材料垫资只能用自有资金。`));
+  }
+  state.vitals.energy = clamp100(state.vitals.energy - effectiveEnergyCost);
+  const c = ensureDlcCareerState(state, nowMs);
+  const baseEndsAtMs = nowMs + effectiveMinutes * MIN_MS;
+  c.activeShift = {
+    shiftInstanceId: `dlc-career-shift-${nowMs.toString(36)}-${shiftId}`,
+    major, shiftId, tier: tpl.tier, mode: tpl.mode, phase: 'working',
+    startedAtMs: nowMs, baseEndsAtMs, startedDay: today,
+    lockedCertLevel: access.level, lockedCertStatus: access.status, lockedIdentity: access.identity,
+    viaExperienceAlt: access.viaAlt, equippedToolIds: tools.map((t) => t.id), materialPaid: tpl.materialCost,
+    effectiveMinutes, effectiveEnergyCost, effectiveFatigueGain,
+    townPayMultSnapshot: opts.townPayMults?.[spec.townPayBuffKey ?? ''] ?? 1,
+    prevLastAt: state.job.lastAt,
+    startFatigue: fatigueOf(c, major),
+  };
+  state.job.lastAt = today;
+  setLease(state, 'dlc_career_shift', 'exclusive', `${spec.label}·${tpl.name}`, nowMs, baseEndsAtMs);
+  return withNotes(notes, {
+    ok: true, paid: tpl.materialCost, name: `${tpl.name}材料垫资`, until: new Date(baseEndsAtMs).toISOString(),
+    text: `接下了「${tpl.name}」：垫付材料费 ¥${tpl.materialCost}，约 ${Math.round(effectiveMinutes / 10) * 10} 分钟完工${tpl.dutyBreakMinutes ? '，之后有 2 小时工间休整' : ''}。`,
+    ledger: [{ kind: 'expense', amount: tpl.materialCost, payee: '材料铺', note: `材料垫资：${tpl.name}`, purpose: 'career_material' }],
+  });
+}
+
+/** 值守工间休整期间续班 60–120 分钟：转为独占忙碌，每小时耗精 12。 */
+export function startCareerOvertime(state: LifeState, minutes: number, now: Date, opts: CareerOptions = {}): CareerActionResult {
+  const nowMs = now.getTime();
+  const notes = settleDlcCareerAt(state, now, opts);
+  const shift = state.dlcCareer?.activeShift;
+  if (!shift || shift.phase !== 'duty_break') return withNotes(notes, fail('现在不在值守班的工间休整里，不能续班。'));
+  if (!Number.isFinite(minutes) || minutes < OVERTIME.min || minutes > OVERTIME.max) {
+    return withNotes(notes, fail(`续班时长要在 ${OVERTIME.min}–${OVERTIME.max} 分钟之间。`));
+  }
+  const energy = OVERTIME.energyPerHour * (minutes / 60);
+  if (state.vitals.energy < energy) return withNotes(notes, fail(`精力不够续班（需要 ${energy}），先吃点东西。`));
+  state.vitals.energy = clamp100(state.vitals.energy - energy);
+  const endsAtMs = nowMs + minutes * MIN_MS;
+  shift.phase = 'overtime';
+  shift.overtimeStartedAtMs = nowMs;
+  shift.overtimeEndsAtMs = endsAtMs;
+  shift.overtimeMinutesPlanned = minutes;
+  setLease(state, 'dlc_career_shift', 'exclusive', `${majorLabel(shift.major)}值守续班`, nowMs, endsAtMs);
+  return withNotes(notes, { ok: true, text: `开始续班 ${minutes} 分钟，耗精 ${energy}，结束后一并结清。`, until: new Date(endsAtMs).toISOString() });
+}
+
+/**
+ * 结清 / 早退：基础班完工后（工间休整或续班中）finish 无惩罚结清；
+ * 基础班进行中 cancel：不满 30 分钟全额退垫资并释放当日出工名额，满 30 分钟按进度六折结算且名额保留。
+ */
+export function endCareerShift(state: LifeState, mode: 'finish' | 'cancel', now: Date, opts: CareerOptions = {}): CareerActionResult {
+  const nowMs = now.getTime();
+  const notes = settleDlcCareerAt(state, now, opts);
+  const c = state.dlcCareer;
+  const shift = c?.activeShift;
+  if (!c || !shift) {
+    // 结算时这一班刚好到点自动结清：直接把结清播报当回执
+    if (notes.length) return { ok: true, text: notes.map((n) => n.text).join('\n'), ledger: notes.flatMap((n) => (n.ledger ? [n.ledger] : [])) };
+    return withNotes(notes, fail('现在没有进行中的正式班。'));
+  }
+  if (shift.phase === 'overtime') {
+    // 续班中提前结束：按实际续班时长结清
+    const otNotes: CareerNote[] = [];
+    completeOvertime(state, c, shift, nowMs, clamp(Math.floor((nowMs - (shift.overtimeStartedAtMs ?? nowMs)) / MIN_MS), 0, shift.overtimeMinutesPlanned ?? 0), otNotes);
+    c.activeShift = null;
+    releaseLease(state);
+    return withNotes(notes, {
+      ok: true,
+      text: [...otNotes.map((n) => n.text), '续班提前结束，本次值守班收工。'].join('\n'),
+      ledger: otNotes.flatMap((n) => (n.ledger ? [n.ledger] : [])),
+    });
+  }
+  if (shift.phase === 'duty_break') {
+    c.activeShift = null;
+    releaseLease(state);
+    return withNotes(notes, { ok: true, text: '工间休整提前结束，本次值守班收工。' });
+  }
+  if (mode !== 'cancel') return withNotes(notes, fail('基础班还没做完；要提前离开请用 cancel。'));
+  const elapsed = nowMs - shift.startedAtMs;
+  const tpl = shiftTemplate(shift.major, shift.shiftId)!;
+  const done = (grade: CareerQualityGrade, pay: { basePay: number; extraBonus: number; allowance: number }, ledger: CareerLedger[], text: string): CareerActionResult => {
+    c.history = [...c.history, {
+      id: shift.shiftInstanceId, dateKey: shift.startedDay, major: shift.major, shiftId: shift.shiftId, shiftName: tpl.name, mode: shift.mode,
+      endMode: 'cancel' as const, grade, basePay: pay.basePay, extraBonus: pay.extraBonus, allowance: pay.allowance, overtimePay: 0, cycleBonus: 0,
+      materialCost: shift.materialPaid, netPay: round2(pay.basePay + pay.extraBonus + pay.allowance - shift.materialPaid), settledAtMs: nowMs,
+    }].slice(-30);
+    c.activeShift = null;
+    releaseLease(state);
+    return { ok: true, text, ledger };
+  };
+  if (elapsed < CANCEL_FREE_MS) {
+    creditWallet(state, shift.materialPaid, 'own');
+    state.job.lastAt = shift.prevLastAt ?? '';
+    return withNotes(notes, done('defect', { basePay: 0, extraBonus: 0, allowance: 0 },
+      [{ kind: 'income', amount: shift.materialPaid, payee: '材料铺', note: `取消开班退回材料垫资：${tpl.name}`, purpose: 'career_material_refund' }],
+      `开工不满 30 分钟，取消了「${tpl.name}」这一班：材料垫资 ¥${shift.materialPaid} 全额退回，今天的出工名额也还回来。`));
+  }
+  const pay = settleShiftPay(c, shift, opts.rng?.() ?? Math.random(), (elapsed / MIN_MS / shift.effectiveMinutes) * CANCEL_PRORATE);
+  const credit = round2(pay.basePay + pay.extraBonus + pay.allowance);
+  if (credit > 0) creditWallet(state, credit, 'own', { countAsEarned: true });
+  return withNotes(notes, done(pay.grade, pay,
+    credit > 0 ? [{ kind: 'income', amount: credit, payee: '雇主', note: `早退六折结算：${tpl.name}`, purpose: 'career_shift' }] : [],
+    `开工满 30 分钟后提前离开，「${tpl.name}」这一班按进度六折结算：${GRADE_LABEL[pay.grade]}，到手 ¥${credit}（材料垫资 ¥${shift.materialPaid} 不退），今天的出工名额不退还。`));
+}
+
+/* ------------------------------------------------------------------ */
+/* 正交专业工具                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 购装工具：传入的 id 若未持有先买入（自有资金），再把该专业启用列表整体替换为这组 id；
+ * 传入 `tool-bridge` 买下便携工具桥接架，解锁全专业「1 效率 + 1 品控」双槽；升进阶档保留基础档可随时切回。
+ */
+export function equipCareerTools(state: LifeState, major: string, toolIds: string[], now: Date): CareerActionResult {
+  const c = ensureDlcCareerState(state, now.getTime());
+  const wantsBridge = toolIds.includes(CAREER_TOOL_BRIDGE.id);
+  const ids = [...new Set(toolIds)].filter((id) => id !== CAREER_TOOL_BRIDGE.id);
+  const specs = ids.map((id) => toolOf(id));
+  if (ids.length && !majorSpec(major)) return fail('装备专业工具需要指定专业。');
+  if (specs.some((t) => !t || t.major !== major)) return fail('有不认识的工具，或工具不属于这个专业。');
+  const bridge = c.tools.bridgeOwned || wantsBridge;
+  const eff = specs.filter((t) => t!.group === 'efficiency').length;
+  if (ids.length > 2) return fail('每个专业最多同时启用 2 件工具。');
+  if (!bridge && ids.length > 1) return fail('没有便携工具桥接架时，每个专业只能启用 1 件工具。');
+  if (eff > 1 || ids.length - eff > 1) return fail('效率组（省时 / 省力）与品控组（质量 / 稳定）各自只能启用 1 件。');
+  const toBuy = specs.filter((t) => !c.tools.ownedIds.includes(t!.id)) as CareerToolSpec[];
+  const bridgeCost = wantsBridge && !c.tools.bridgeOwned ? CAREER_TOOL_BRIDGE.price : 0;
+  const total = toBuy.reduce((n, t) => n + t.price, 0) + bridgeCost;
+  if (total > 0 && !debitWallet(state, { amount: total, scope: 'own_only' }).ok) {
+    return fail(`自有资金不够（需要 ¥${total}），工具只能用自有资金购买。`);
+  }
+  c.tools.ownedIds = [...c.tools.ownedIds, ...toBuy.map((t) => t.id)];
+  c.tools.bridgeOwned = bridge;
+  if (ids.length) c.tools.equippedByMajor[major] = ids;
+  else delete c.tools.equippedByMajor[major];
+  const bought = [...toBuy.map((t) => t.name), ...(bridgeCost ? [CAREER_TOOL_BRIDGE.name] : [])];
+  return {
+    ok: true, paid: total, name: bought.join('、'),
+    text: `${bought.length ? `买下了${bought.join('、')}（¥${total}）。` : ''}${majorSpec(major) ? `「${majorLabel(major)}」现在启用：${specs.map((t) => t!.name).join('、') || '无'}。` : ''}`,
+    ledger: total > 0 ? [{ kind: 'expense', amount: total, payee: '工具铺', note: `购置：${bought.join('、')}`, purpose: 'career_tool' }] : [],
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 资质点与带薪休整                                                    */
+/* ------------------------------------------------------------------ */
+
+/** 资质点：正式高级 2 分；正式初 / 中级与中 / 高级宽限期 1 分；初级宽限与无证 0 分。 */
+export function careerLeaveQuota(state: LifeState): { points: number; days: number } {
+  let points = 0;
+  for (const cert of Object.values(state.dlcCareer?.certs ?? {})) {
+    if (!cert?.level || cert.status === 'unlicensed') continue;
+    points += cert.status === 'formal' ? (cert.level === 'senior' ? 2 : 1) : cert.level === 'junior' ? 0 : 1;
+  }
+  return { points, days: LEAVE_TIERS.find(([need]) => points >= need)?.[1] ?? 0 };
+}
+
+/** 某专业此刻能否请带薪休整：正式资格已持有 ≥7 天、本专业工龄 ≥5 天、当月已完成 ≥1 个该专业正式班。 */
+function leaveEligible(c: DlcCareerState, major: string, monthKey: string, nowMs: number): boolean {
+  const cert = c.certs[major];
+  return Boolean(cert?.level) && cert!.status === 'formal' && nowMs - cert!.obtainedAtMs >= LEAVE.minHeldDays * DAY_MS
+    && domainDays(c, major) >= LEAVE.minDomainDays
+    && (c.monthlyFormalShifts.monthKey === monthKey ? c.monthlyFormalShifts.byMajor[major] ?? 0 : 0) >= 1;
+}
+
+/** 带薪休整：¥200 入自有资金、疲劳 −25、精力 +20、6 小时好心情，5 班周期奖计数顺延不清零；当日与正式班 / 续班 / 兼职硬互斥。 */
+export function takeCareerLeave(state: LifeState, major: string, now: Date, opts: CareerOptions = {}): CareerActionResult {
+  const nowMs = now.getTime();
+  const notes = settleDlcCareerAt(state, now, opts);
+  const c = ensureDlcCareerState(state, nowMs);
+  const today = careerDayKey(nowMs);
+  const monthKey = today.slice(0, 7);
+  const busy = careerBusyReason(state, now, '带薪休整');
+  if (busy) return withNotes(notes, fail(busy));
+  if (c.leave.leaveDays.includes(today)) return withNotes(notes, fail('今天已经是带薪休整日了。'));
+  const partToday = c.partTime.dateKey === today ? c.partTime.completedIds.length : 0;
+  if (state.job.lastAt === today || partToday > 0) return withNotes(notes, fail('今天已经出过正式班或做过兼职，不能再请带薪休整。'));
+  const quota = careerLeaveQuota(state);
+  const used = c.leave.monthKey === monthKey ? c.leave.usedTotal : 0;
+  if (quota.days === 0 || used >= quota.days || used >= 5) {
+    return withNotes(notes, fail(`本月的带薪休整治额度不够了（资质点 ${quota.points}，每月 ${quota.days} 天，已休 ${used} 天）。`));
+  }
+  const eligible = major || CAREER_LAUNCH_MAJORS.find((m) => leaveEligible(c, m, monthKey, nowMs)) || '';
+  if (!leaveEligible(c, eligible, monthKey, nowMs)) {
+    return withNotes(notes, fail('请带薪休整需要对应专业的正式资格已持有 ≥7 天、本专业工龄 ≥5 天，并且本月已经完成至少 1 个该专业的正式班。'));
+  }
+  state.job.lastAt = today;
+  // 跨专业自然月累计：已休天数不追缴，升级后按新额度补差
+  c.leave = {
+    monthKey, usedTotal: used + 1,
+    usedByMajor: { ...(c.leave.monthKey === monthKey ? c.leave.usedByMajor : {}), [eligible]: (c.leave.monthKey === monthKey ? c.leave.usedByMajor[eligible] ?? 0 : 0) + 1 },
+    leaveDays: [...c.leave.leaveDays, today].slice(-40),
+    activeMajorKey: eligible,
+  };
+  creditWallet(state, LEAVE.pay, 'own', { countAsEarned: true });
+  c.fatigue.byMajor[eligible] = clamp100(fatigueOf(c, eligible) - LEAVE.fatigue);
+  state.vitals.energy = clamp100(state.vitals.energy + LEAVE.energy);
+  state.moodlets = [...state.moodlets, {
+    id: `m-career-leave-${today}`, source: 'career_leave', text: '带薪休整了一天，松快多了', kind: 'good',
+    expiresAt: new Date(nowMs + LEAVE.moodHours * HOUR_MS).toISOString(),
+  }];
+  return withNotes(notes, {
+    ok: true,
+    text: `在「${majorLabel(eligible)}」名下请了 1 天带薪休整：收入 ¥${LEAVE.pay}，疲劳 −${LEAVE.fatigue}，精力 +${LEAVE.energy}。今天不能再接正式班或兼职；本月已休 ${used + 1}/${Math.min(quota.days, 5)} 天。`,
+    ledger: [{ kind: 'income', amount: LEAVE.pay, payee: '雇主', note: `带薪休整：${majorLabel(eligible)}`, purpose: 'career_leave' }],
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 每日兼职                                                            */
+/* ------------------------------------------------------------------ */
+
+/** 今日还能接几单兼职：带薪休整日 0；已出正式班 1；普通日 2。 */
+function partTimeLeft(state: LifeState, c: DlcCareerState | undefined, today: string): number {
+  if (c?.leave.leaveDays.includes(today)) return 0;
+  const done = c && c.partTime.dateKey === today ? c.partTime.completedIds.length : 0;
+  return Math.max(0, (state.job.lastAt === today ? PART_TIME_DAILY_AFTER_SHIFT : PART_TIME_DAILY) - done);
+}
+
+/** 接兼职：定额直给薪资（无任何倍率），进行期间独占忙碌；跨午夜归属 startedDay。 */
+export function startCareerPartTime(state: LifeState, offerId: string, now: Date, opts: CareerOptions = {}): CareerActionResult {
+  const nowMs = now.getTime();
+  const notes = settleDlcCareerAt(state, now, opts);
+  const busy = careerBusyReason(state, now, '做兼职');
+  if (busy) return withNotes(notes, fail(busy));
+  const today = careerDayKey(nowMs);
+  if (state.dlcCareer?.leave.leaveDays.includes(today)) return withNotes(notes, fail('今天是带薪休整日，不能接兼职。'));
+  const offer = careerPartTimeBoard(today).find((t) => t.id === offerId);
+  if (!offer) return withNotes(notes, fail('今天的兼职板没有这一单，零点会翻新。'));
+  if (partTimeLeft(state, state.dlcCareer, today) <= 0) {
+    return withNotes(notes, fail(state.job.lastAt === today ? '今天已经出过正式班，最多再接 1 单兼职。' : '今天的 2 单兼职都做完了，明天再来。'));
+  }
+  if (state.vitals.energy < offer.energyCost) return withNotes(notes, fail(`精力不够做这单兼职（需要 ${offer.energyCost}）。`));
+  state.vitals.energy = clamp100(state.vitals.energy - offer.energyCost);
+  const c = ensureDlcCareerState(state, nowMs);
+  if (c.partTime.dateKey !== today) c.partTime = { dateKey: today, completedIds: [], activeOffer: null };
+  const endsAtMs = nowMs + offer.minutes * MIN_MS;
+  c.partTime.activeOffer = {
+    offerId: offer.id, name: offer.name, major: offer.major, pay: offer.pay, minutes: offer.minutes,
+    energyCost: offer.energyCost, fatigueGain: offer.fatigueGain, startedAtMs: nowMs, endsAtMs, startedDay: today,
+  };
+  setLease(state, 'dlc_career_part_time', 'exclusive', offer.name, nowMs, endsAtMs);
+  return withNotes(notes, { ok: true, text: `接下了兼职「${offer.name}」，约 ${offer.minutes} 分钟后完工，收入 ¥${offer.pay}。`, until: new Date(endsAtMs).toISOString() });
+}
+
+/* ------------------------------------------------------------------ */
+/* 预计算看板与动态摘要（纯中文）                                       */
+/* ------------------------------------------------------------------ */
+
+export interface CareerBoard {
+  text: string;
+  recommendedActions: string[];
+}
+
+/** 执业看板：资格 / 工单准入 / 三日考场 / 复核补考通道 / 今日兼职 / 休整额度 / 工具，附 1–2 条纯中文建议。 */
+export function buildCareerBoard(state: LifeState, now: Date): CareerBoard {
+  const nowMs = now.getTime();
+  const c = state.dlcCareer;
+  const today = careerDayKey(nowMs);
+  const tips: string[] = [];
+  const lines = [`【三期执业体系】自有资金 ¥${Math.round(state.money.ownCash ?? 0)} · 精力 ${Math.round(state.vitals.energy)} · 今日出工名额 ${state.job.lastAt === today ? '已用' : '可用'}`];
+  const shift = c?.activeShift;
+  if (shift) {
+    lines.push(shift.phase === 'working' ? `进行中：「${shiftTitle(shift)}」，约 ${Math.max(1, Math.ceil((shift.baseEndsAtMs - nowMs) / MIN_MS))} 分钟后完工。`
+      : shift.phase === 'duty_break' ? `「${shiftTitle(shift)}」基础班已完工，正在工间休整（可吃饭歇息，也可续班）。`
+        : `「${shiftTitle(shift)}」正在续班，约 ${Math.max(1, Math.ceil(((shift.overtimeEndsAtMs ?? nowMs) - nowMs) / MIN_MS))} 分钟后结束。`);
+    tips.push(`有一班正式工还没收尾，先等它结束。`);
+  }
+  const exam = c?.activeExam;
+  if (exam) {
+    lines.push(`进行中：${majorLabel(exam.major)}${LEVEL_LABEL[exam.level]}资格考试，约 ${Math.max(1, Math.ceil((exam.endsAtMs - nowMs) / MIN_MS))} 分钟后出成绩。`);
+    if (tips.length === 0) tips.push(`正在考试，等成绩出来再安排下一步。`);
+  }
+  const offer = c?.partTime.activeOffer;
+  if (offer) {
+    lines.push(`进行中：兼职「${offer.name}」，约 ${Math.max(1, Math.ceil((offer.endsAtMs - nowMs) / MIN_MS))} 分钟后完工。`);
+    if (tips.length === 0) tips.push(`正在做兼职，做完再看别的安排。`);
+  }
+
+  const board = careerExamBoard(today);
+  let openShift: string | null = null;
+  for (const spec of CAREER_MAJOR_SPECS) {
+    const cert = c?.certs[spec.id];
+    const certText = cert?.level && cert.status !== 'unlicensed'
+      ? `${LEVEL_LABEL[cert.level]}${STATUS_LABEL[cert.status]}（剩 ${Math.max(0, Math.ceil((cert.expiresAtMs - nowMs) / DAY_MS))} 天）`
+      : STATUS_LABEL.unlicensed;
+    lines.push(`■ ${spec.label}：${spec.certLineName} ${certText} · 疲劳 ${Math.round(c ? fatigueOf(c, spec.id) : 0)} · 本专业工龄 ${round1(c ? domainDays(c, spec.id) : 0)} · 熟练 ${round1(majorSkill(state, spec))} · 理论 ${round1(majorTheory(state, spec))}`);
+    for (const tpl of spec.shifts) {
+      const access = careerShiftAccess(state, spec.id, tpl);
+      lines.push(`  ${tpl.id} ${tpl.name}：底薪 ¥${tpl.basePay}／${tpl.minutes} 分钟／耗精 ${tpl.energyCost}／材料 ¥${tpl.materialCost}${access.ok ? (access.viaAlt ? '（工龄替代通道可接，无完工津贴与周期奖）' : ' 可接') : `（${access.reason}）`}`);
+      if (!openShift && access.ok && state.job.lastAt !== today && state.vitals.energy >= tpl.energyCost && (state.money.ownCash ?? 0) >= tpl.materialCost) {
+        openShift = `「${tpl.name}」（约 ${Math.round(tpl.minutes / 30) / 2} 小时，材料垫资 ¥${tpl.materialCost}）`;
+      }
+    }
+  }
+
+  lines.push('■ 三日考场（全天可考，零点翻新）：');
+  board.forEach((tags, i) => lines.push(`  ${BOARD_DAY_NAMES[i]}：${tags.join('、')}`));
+  const green: string[] = [];
+  let examTip: string | null = null;
+  for (const spec of CAREER_MAJOR_SPECS) {
+    const cert = c?.certs[spec.id];
+    if (!c || !cert?.level) continue;
+    if (cert.status === 'grace') {
+      green.push(`${spec.label}${LEVEL_LABEL[cert.level]}补考 ¥${CAREER_EXAM_SPECS[cert.level].makeupFee}（剩 ${cert.retakesLeft} 次机会，${Math.max(0, Math.ceil((cert.expiresAtMs - nowMs) / DAY_MS))} 天内）`);
+      examTip ??= `${spec.label}${LEVEL_LABEL[cert.level]}资格在宽限期，可以花 ¥${CAREER_EXAM_SPECS[cert.level].makeupFee} 参加补考。`;
+    } else if (cert.expiresAtMs - nowMs <= REVIEW_WINDOW_DAYS * DAY_MS) {
+      green.push(`${spec.label}${LEVEL_LABEL[cert.level]}复核 ¥${CAREER_EXAM_SPECS[cert.level].reviewFee}`);
+      examTip ??= `${spec.label}${LEVEL_LABEL[cert.level]}资格快到期了，可以花 ¥${CAREER_EXAM_SPECS[cert.level].reviewFee} 参加复核。`;
+    }
+  }
+  if (green.length) lines.push(`  绿色通道（免排表）：${green.join('；')}`);
+  if (tips.length === 0 && examTip) tips.push(examTip);
+  if (tips.length < 2 && !exam && c) {
+    for (const spec of CAREER_MAJOR_SPECS) {
+      // 下一级：无有效资格 → 初级；否则在实际执业档位之上一级
+      const held = effectiveLevel(c.certs[spec.id]);
+      const lvl = held ? LEVELS[LEVELS.indexOf(held) + 1] : 'junior';
+      if (lvl && !initialExamBlock(state, c, spec, lvl, today, nowMs)) {
+        tips.push(`今天考场有${spec.label}${LEVEL_LABEL[lvl]}考位，考费 ¥${CAREER_EXAM_SPECS[lvl].fee}，可以去考。`);
+        break;
+      }
+    }
+  }
+
+  const offers = careerPartTimeBoard(today);
+  const left = partTimeLeft(state, c, today);
+  lines.push(`■ 今日兼职（${c?.leave.leaveDays.includes(today) ? '带薪休整日不能接' : `今天还能接 ${left} 单`}）：`);
+  for (const t of offers) lines.push(`  ${t.id} ${t.name}：¥${t.pay}／${t.minutes} 分钟／耗精 ${t.energyCost}`);
+  if (tips.length < 2 && left > 0 && !offer) tips.push(`今天还能接 ${left} 单兼职，比如「${offers[0].name}」。`);
+
+  const quota = careerLeaveQuota(state);
+  const used = c && c.leave.monthKey === today.slice(0, 7) ? c.leave.usedTotal : 0;
+  lines.push(`■ 带薪休整：资质点 ${quota.points}，本月可用 ${quota.days} 天（已休 ${used} 天，全月硬顶 5 天）`);
+  const owned = c?.tools.ownedIds ?? [];
+  lines.push(`■ 专业工具：${c?.tools.bridgeOwned ? '已有便携工具桥接架（全专业双槽）' : '未购桥接架（每专业 1 槽）'}${owned.length ? `；已购 ${owned.length} 件` : ''}`);
+  for (const spec of CAREER_MAJOR_SPECS) {
+    const equipped = c?.tools.equippedByMajor[spec.id] ?? [];
+    if (equipped.length) lines.push(`  ${spec.label}启用：${equipped.map((id) => toolOf(id)?.name ?? id).join('、')}`);
+  }
+  if (tips.length === 0 && openShift && !shift) tips.push(`今天还没出工，可以去接${openShift}。`);
+  if (tips.length === 0 && Object.values(c?.fatigue.byMajor ?? {}).some((f) => (f ?? 0) >= 60)) tips.push('有专业的疲劳已经偏高，接活会按九折折薪，先歇一歇或做点兼职。');
+  if (tips.length < 2 && !shift && !exam && !offer && !c?.leave.leaveDays.includes(today) && quota.days > used && state.job.lastAt !== today) {
+    if (CAREER_LAUNCH_MAJORS.some((m) => c && leaveEligible(c, m, today.slice(0, 7), nowMs))) tips.push(`本月还能带薪休整 ${Math.min(quota.days, 5) - used} 天，休整日有 ¥${LEAVE.pay} 工资并大幅降疲劳。`);
+  }
+  if (tips.length < 2 && state.vitals.energy < 12) tips.push('精力偏低，先吃点东西或歇一歇。');
+  if (tips.length === 0) tips.push('眼下一时没有合适的执业安排，可以去挣钱、上学或歇一歇。');
+  return { text: lines.join('\n'), recommendedActions: tips.slice(0, 2) };
+}
+
+/** 动态摘要（≤180 字）：纯中文状态概括 + 1 条预计算建议。 */
+export function buildCareerAcademySummary(state: LifeState, now: Date): string {
+  const board = buildCareerBoard(state, now);
+  const c = state.dlcCareer;
+  const today = careerDayKey(now.getTime());
+  const certs = CAREER_MAJOR_SPECS.map((spec) => {
+    const cert = c?.certs[spec.id];
+    return cert?.level && cert.status !== 'unlicensed' ? `${spec.label}${LEVEL_LABEL[cert.level]}${STATUS_LABEL[cert.status]}` : null;
+  }).filter((x): x is string => Boolean(x));
+  const parts = [
+    certs.length ? certs.join('；') : '四大专业都还没有执业资格',
+    state.job.lastAt === today ? '今日已出工' : '今日未出工',
+    `考场今日 ${careerExamBoard(today)[0].length} 类考位`,
+    `兼职还能接 ${partTimeLeft(state, c, today)} 单`,
+  ];
+  const quota = careerLeaveQuota(state);
+  parts.push(`本月休整可用 ${quota.days} 天`);
+  return `【三期职业】${parts.join('，')}。建议：${board.recommendedActions[0]}`.slice(0, 180);
+}

@@ -137,11 +137,17 @@ import {
   settlePetSitter, hirePetSitter, unhirePetSitter, petSitterDailyFee, PET_SITTER_PLANS,
   type PetSettlementEvent,
 } from './home-pets.ts';
-import { pauseDlcCareerTimers, resumeDlcCareerTimers, type CareerSchoolTier } from './dlc-career-types.ts';
+import { pauseDlcCareerTimers, resumeDlcCareerTimers, type CareerCertLevel, type CareerSchoolTier } from './dlc-career-types.ts';
 import {
   attendCareerClass, buildCareerCatalog, buyCareerSupply, enrollCareerSchool,
   settleDlcCareerSchoolAt, startCareerGradExam, startCareerPlacementExam, studyCareerBookAtHome,
+  type CareerActionResult,
 } from './dlc-career-school.ts';
+import {
+  buildCareerAcademySummary, buildCareerBoard, endCareerShift, equipCareerTools, settleDlcCareerAt,
+  startCareerExam, startCareerOvertime, startCareerPartTime, startCareerShift, takeCareerLeave,
+  type CareerLedger,
+} from './dlc-career-engine.ts';
 import { listArtifacts, readArtifact, writeArtifact } from './artifacts.ts';
 import {
   HOBBY_IDS, HOBBY_LABEL, HOBBY_FLOOR, HOBBY_ACT_TOOL_PARAMETERS, HOBBY_ACT_ACTIONS,
@@ -1278,17 +1284,58 @@ export class LifeWorld implements World {
       return;
     }
     if (resumeDlcCareerTimers(this.state, now.getTime())) this.stateSaveDirty = true;
-    const notes = settleDlcCareerSchoolAt(this.state, now, this.opts.rnd);
+    const schoolNotes = settleDlcCareerSchoolAt(this.state, now, this.opts.rnd);
+    const notes: Array<{ text: string; trigger: 'flush' | 'debounce'; ledger?: CareerLedger }> = [
+      ...(schoolNotes.length ? [{ text: schoolNotes.join('\n'), trigger: 'flush' as const }] : []),
+      ...settleDlcCareerAt(this.state, now, { rng: this.opts.rnd }),
+    ];
     if (notes.length === 0) return;
     this.stateSaveDirty = true;
+    for (const note of notes) if (note.ledger) this.appendCareerLedger(note.ledger, now);
     const host = this.host;
     if (!host || typeof host.pushEvent !== 'function') return;
-    void Promise.resolve(host.pushEvent({
-      type: 'life.career_academy', source: this.id, senderKey: `career-academy:${now.getTime()}`,
-      ts: now.toISOString(), text: notes.join('\n'), tags: ['snapshot'],
-    }, { trigger: 'flush' })).catch((e: unknown) => {
-      this.log?.warn(`模拟鱼生：三期职业学院播报失败 ${(e as Error).message}`);
+    // 完工 / 出成绩 / 降级即时播报；到期提醒走 debounce 防刷屏
+    for (const note of notes) {
+      void Promise.resolve(host.pushEvent({
+        type: 'life.career_academy', source: this.id, senderKey: `career-academy:${note.trigger === 'debounce' ? 'warn' : 'note'}:${now.getTime()}:${note.text}`,
+        ts: now.toISOString(), text: note.text, tags: ['snapshot'],
+      }, { trigger: note.trigger })).catch((e: unknown) => {
+        this.log?.warn(`模拟鱼生：三期职业学院播报失败 ${(e as Error).message}`);
+      });
+    }
+  }
+
+  /** 三期执业的工资 / 退垫资 / 考费 / 工具流水落 v2 账本（全部记自有资金账户）。 */
+  private appendCareerLedger(entry: CareerLedger, now: Date): void {
+    appendLedgerV2(this.opts.dataDir, {
+      id: `dlc-career-${entry.purpose}-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      ts: now.toISOString(),
+      kind: entry.kind,
+      amount: entry.amount,
+      source: 'life_career',
+      payee: entry.payee,
+      note: entry.note,
+      account: 'own',
+      ownDelta: entry.kind === 'income' ? entry.amount : -entry.amount,
+      allowanceDelta: 0,
+      category: entry.kind === 'income' ? 'work' : 'gear_cert_course',
+      purpose: entry.purpose,
     });
+  }
+
+  /** 三期执业动态摘要：随下一次对话搭车推送（<= 180 字纯中文状态 + 1 条预计算建议）；关闭 DLC3 时渲染为空。 */
+  private pushCareerAcademyDeferred(now: Date): void {
+    if (!this.cfg.dlcCareerAcademyEnabled) return;
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function') return;
+    try {
+      host.pushDeferred({
+        type: 'life.career_academy',
+        senderKey: `career-academy:summary:${now.getTime()}`,
+        tags: ['snapshot'],
+        render: () => (this.cfg.dlcCareerAcademyEnabled && !this.stateCleared ? { text: buildCareerAcademySummary(this.state, this.now()) } : null),
+      }, { trigger: 'piggyback' });
+    } catch { /* 摘要只是搭车提示，宿主拒收不影响状态 */ }
   }
 
   /**
@@ -11131,6 +11178,7 @@ export class LifeWorld implements World {
       this.toolStyleNote(),
       this.toolHobbyAct(),
       this.toolSchool(),
+      this.toolCareer(),
     ];
     let activeList = list;
     if (!this.cfg.dlcCompanionEnabled) activeList = activeList.filter((t) => (t as ToolDef & { optionalDlc?: string }).optionalDlc !== 'companion_phase2');
@@ -20886,6 +20934,65 @@ export class LifeWorld implements World {
           });
         }
         return out;
+      },
+    };
+  }
+
+  /** 三期执业体系：查板只读；其余动作全部走串行写事务，账本在事务成功后追加。 */
+  private toolCareer(): ToolDef {
+    return {
+      name: 'life_career',
+      description: '三期执业体系：board查三日考场/工单/兼职与建议；exam报考/复核/补考(全天可考,仅ownCash)；start_shift开班；overtime值守续班(60-120分)；end_shift结清/早退；equip_tools购装工具/桥接架；take_leave带薪休整(禁兼职)；part_time接兼职。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['board', 'exam', 'start_shift', 'overtime', 'end_shift', 'equip_tools', 'take_leave', 'part_time'], description: '职业动作' },
+          major: { type: 'string', enum: ['craft', 'cooking', 'writing', 'photo'], description: '专业' },
+          level: { type: 'string', enum: ['junior', 'mid', 'senior'], description: '证书等级' },
+          shiftId: { type: 'string', description: '工单id' },
+          minutes: { type: 'integer', minimum: 60, maximum: 120, description: '续班分钟' },
+          mode: { type: 'string', enum: ['finish', 'cancel'], description: '结算/早退' },
+          tools: { type: 'array', maxItems: 2, items: { type: 'string' }, description: '工具/桥接架id' },
+          offerId: { type: 'string', description: '兼职id' },
+        },
+      },
+      tags: ['write'],
+      optionalDlc: 'career_phase3',
+      handler: async (args: any = {}) => {
+        const now = this.now();
+        if (!this.cfg.dlcCareerAcademyEnabled) return { text: '三期执业体系模块未开启。' };
+        const action = String(args?.action ?? '').trim();
+        if (action === 'board') {
+          const board = buildCareerBoard(this.state, now);
+          return { text: board.text, recommendedActions: board.recommendedActions };
+        }
+        const str = (v: unknown): string => String(v ?? '').trim();
+        const major = str(args?.major);
+        const level = str(args?.level);
+        const shiftId = str(args?.shiftId);
+        const mode = str(args?.mode);
+        const offerId = str(args?.offerId);
+        const minutes = Number(args?.minutes);
+        const tools = Array.isArray(args?.tools) ? args.tools.map((x: unknown) => String(x)) : [];
+        const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
+          const opts = { rng: this.opts.rnd, townPayMults: this.currentTownBuffs() };
+          let res: CareerActionResult;
+          if (action === 'exam') res = startCareerExam(draft, major, level as CareerCertLevel, now, opts);
+          else if (action === 'start_shift') res = startCareerShift(draft, major, shiftId, now, opts);
+          else if (action === 'overtime') res = startCareerOvertime(draft, minutes, now, opts);
+          else if (action === 'end_shift') res = endCareerShift(draft, mode === 'cancel' ? 'cancel' : 'finish', now, opts);
+          else if (action === 'equip_tools') res = equipCareerTools(draft, major, tools, now);
+          else if (action === 'take_leave') res = takeCareerLeave(draft, major, now, opts);
+          else if (action === 'part_time') res = startCareerPartTime(draft, offerId, now, opts);
+          else res = { ok: false, reason: `不支持的 action「${action}」。` };
+          return { ...res, errorCode: res.ok ? undefined : 'CAREER_REJECTED', text: res.ok ? res.text : res.reason, ledger: res.ledger as CareerLedger[] | undefined };
+        });
+        for (const entry of out.ledger ?? []) this.appendCareerLedger(entry, now);
+        if (out.ok) this.pushCareerAcademyDeferred(now);
+        const { ledger, paid, name, ...rest } = out;
+        return rest;
       },
     };
   }
