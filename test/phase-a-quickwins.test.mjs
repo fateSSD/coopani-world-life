@@ -119,7 +119,7 @@ test('A1 无头 DOM：离家态原生 details 默认折叠 + 未生效徽章与�
     writeJourney({ phase: 'staying', city: { id: 'shenzhen', name: '深圳' }, home: { id: 'beijing', name: '北京' } });
     const snapAway = await world.panelInvoke('home', 'snapshot');
     await withDom(async (doc) => {
-      const panelMod = await import(`../web/panel-3.12.0.js?phaseA=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.13.0.js?phaseA=${Date.now()}`);
       const panels = panelMod.default.panels;
       const awayRoot = doc.createElement('div'); doc.body.append(awayRoot);
       await panels.home.mount({ root: awayRoot, language: 'zh', invoke: async () => snapAway, timeout: () => 0 });

@@ -387,8 +387,8 @@ test('轻量城市体感天气事件（同日去重）与 journey-public.json �
   assert.equal(hubWorldB.state.festivalState.notifiedKeys.includes('city_echo:广州:成都'), false);
 });
 
-test('panel-3.12.0.js 中文 Buff 标签全覆盖且 detectCityFeature 识别成都与广州', () => {
-  const src = readFileSync('web/panel-3.12.0.js', 'utf8');
+test('panel-3.13.0.js 中文 Buff 标签全覆盖且 detectCityFeature 识别成都与广州', () => {
+  const src = readFileSync('web/panel-3.13.0.js', 'utf8');
   const startLabel = src.indexOf('const TOWN_BUFF_LABEL = {');
   const endLabel = src.indexOf('};', startLabel) + 2;
   const startDetect = src.indexOf('function detectCityFeature(');

@@ -286,8 +286,8 @@ test('挂摊透传 Hub 目录效果并携带目录编码（客户端未显式传
 /* --------------------------- 面板与红线 --------------------------- */
 
 test('面板纯中文：「地面驾驶薪酬」标签 + 城邦/帮手「？」说明；红线预算 20/23/26 与提示词字数', async () => {
-  const { HELP_TOPICS } = await import(`../web/panel-3.12.0.js?hz=${Date.now()}`);
-  const panelSrc = readFileSync(new URL('../web/panel-3.12.0.js', import.meta.url), 'utf8');
+  const { HELP_TOPICS } = await import(`../web/panel-3.13.0.js?hz=${Date.now()}`);
+  const panelSrc = readFileSync(new URL('../web/panel-3.13.0.js', import.meta.url), 'utf8');
   assert.match(panelSrc, /driving_pay_mult: '地面驾驶薪酬'/);
   const notes = [...HELP_TOPICS.career_profile.how, ...HELP_TOPICS.career_farm_helper.how].join('|');
   assert.match(notes, /地面驾驶薪酬仅适用于配送、网约车、代驾、路测与定制包车，不含航空飞行岗/);

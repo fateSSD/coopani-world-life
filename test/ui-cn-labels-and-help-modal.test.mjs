@@ -116,7 +116,7 @@ test('1. 风格画像 4 维全部 15 个枚举均有清晰中文名称与释义�
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   try {
-    const panelMod = await import(`../web/panel-3.12.0.js?stylecn=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.13.0.js?stylecn=${Date.now()}`);
     const { STYLE_TAG_META, formatStyleTagLabel, formatStyleTagOption } = panelMod;
     const { panels } = panelMod.default;
 
@@ -230,7 +230,7 @@ test('2. 爱好 / 双周雅集赛道 / 每日创作配额 / 水印等其他枚�
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   try {
-    const panelMod = await import(`../web/panel-3.12.0.js?othercn=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.13.0.js?othercn=${Date.now()}`);
     const { HOBBY_LABEL_MAP, COMP_TRACK_LABEL_MAP, formatHobbyLabel, formatCompTrackLabel } = panelMod;
     const { panels } = panelMod.default;
 
@@ -330,7 +330,7 @@ test('3. 帮助词典覆盖全 6 主导航主要卡片，标题带「？」按�
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   try {
-    const panelMod = await import(`../web/panel-3.12.0.js?help=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.13.0.js?help=${Date.now()}`);
     const { HELP_TOPICS } = panelMod;
     const { panels } = panelMod.default;
 
@@ -358,7 +358,7 @@ test('3. 帮助词典覆盖全 6 主导航主要卡片，标题带「？」按�
     }
 
     // 2) CSS 样式与窄屏 380px 适配校验
-    const panelSrc = readFileSync(new URL('../web/panel-3.12.0.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-3.13.0.js', import.meta.url), 'utf8');
     assert.match(panelSrc, /\.lf-help-btn\s*\{/);
     assert.match(panelSrc, /\.lf-help-btn:hover\s*\{/);
     assert.match(panelSrc, /\.lf-help-btn:focus-visible\s*\{/);

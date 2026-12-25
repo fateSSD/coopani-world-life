@@ -84,7 +84,7 @@ function findAll(node, pred, out = []) {
   return out;
 }
 
-test('面板 panel-3.12.0 店铺区：城市分面筛选本地收窄且跨 render/刷新保持，报错明示非实时旧缓存、自定义配方透传', async (t) => {
+test('面板 panel-3.13.0 店铺区：城市分面筛选本地收窄且跨 render/刷新保持，报错明示非实时旧缓存、自定义配方透传', async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), 'life-panel-shop-'));
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -142,7 +142,7 @@ test('面板 panel-3.12.0 店铺区：城市分面筛选本地收窄且跨 rende
   const { doc } = makeDom();
   globalThis.document = doc;
   globalThis.window = { document: doc };
-  const panelMod = await import(`../web/panel-3.12.0.js?shopfilter=${Date.now()}`);
+  const panelMod = await import(`../web/panel-3.13.0.js?shopfilter=${Date.now()}`);
   const root = doc.createElement('div');
   doc.body.append(root);
 
