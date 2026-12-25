@@ -219,6 +219,7 @@ export interface UiSnapshotV2 {
     featuredRecipes: Array<{ name: string; tierLabel: string; cityTag: string | null }>;
     readOnly: true;
   };
+  partySummary?: unknown;
   modSlotCards?: UiSlotCardPayload[];
 }
 
@@ -273,6 +274,8 @@ export interface BuildUiV2Input {
   hobbiesAndCompetition?: unknown;
   /** P1 岁末年味只读提示卡片；非节庆窗口期保持 undefined（零占位）。 */
   festivalBanner?: UiSnapshotV2['festivalBanner'];
+  /** P3 邻里聚会只读摘要。 */
+  partySummary?: unknown;
   modSlotCards?: UiSlotCardPayload[];
 }
 
@@ -530,6 +533,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     },
     hobbiesAndCompetition: input.hobbiesAndCompetition,
     ...(input.festivalBanner ? { festivalBanner: input.festivalBanner } : {}),
+    ...(input.partySummary ? { partySummary: input.partySummary } : {}),
     modSlotCards: input.modSlotCards ?? [],
   };
 }

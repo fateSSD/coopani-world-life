@@ -1,0 +1,716 @@
+/**
+ * 本体异步接龙式联机/单机聚会引擎（life_social kind="party"）。
+ *
+ * 严格遵循 SPEC-P3-CORE-PARTY-AND-FESTIVALS.md §3 与 llfe @ 3fe4cc3:src/routes/party.ts：
+ * - 主办费（常规 ¥30 / 节庆 ¥50）仅扣 ownCash（own_only）销毁；仅无宾客取消凭终态墓碑原路退回 ownCash（幂等防双退）；
+ * - 伴手礼估值 >= ¥15 且 nonResellable !== true（封死零花手信洗白），消耗后绝不进入主办可转卖库存；
+ * - 新手豁免：state.job.days < 7 && ownCash < 100；
+ * - 72h 边际递减：100% -> 60% -> 30%；
+ * - 7 类单次原子民俗彩蛋（0-LLM、零印钱、零可转卖实物，moodFacets 正面增量受封顶保护）；
+ * - 离线单机或 npcFallback: true 自动补 2 位本地熟脸 NPC 并落盘 history（上限 20，按 partyId 去重）。
+ */
+
+import { createHash } from 'node:crypto';
+import { creditWallet, type MoneyState } from './wallet.ts';
+import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, type MoodFacets } from './mood-facets.ts';
+import type { UiSlotCardPayload } from './ui-v2.ts';
+
+export const PARTY_REGULAR_FEE = 30;
+export const PARTY_FESTIVAL_FEE = 50;
+export const PARTY_MIN_GIFT_VALUE = 15;
+export const PARTY_NEWBIE_MAX_DAYS = 7;
+export const PARTY_NEWBIE_MAX_OWN_CASH = 100;
+export const PARTY_DECAY_WINDOW_MS = 72 * 3_600_000;
+export const PARTY_HISTORY_LIMIT = 20;
+export const PARTY_TTL_MS = 24 * 3_600_000;
+export const PARTY_MAX_POS_FACET_SUM = 10;
+
+export const LOCAL_PARTY_NPCS: readonly string[] = [
+  '街口茶铺阿婆',
+  '对门爱种菜的街坊',
+  '社区书屋邻居',
+];
+
+export type PartyScope = 'same_town' | 'global';
+
+export type PartyEggType =
+  | 'coin_dumpling'
+  | 'lantern_riddle'
+  | 'mooncake_dice'
+  | 'barmbrack'
+  | 'wishbone'
+  | 'gift_swap'
+  | 'tea_toast';
+
+export interface PartyEggResult {
+  outcome: string;
+  label: string;
+  text: string;
+  effects?: { cozy?: number; pride?: number; know?: number };
+}
+
+export interface PartyGuestRecord {
+  guestPetId: string;
+  displayName: string;
+  townId?: string;
+  giftName: string;
+  giftValue: number;
+  giftKind?: string;
+  newbieExempt?: boolean;
+  note?: string;
+  eggType: PartyEggType;
+  eggResult: PartyEggResult;
+  joinedAt: string;
+  isNpc?: boolean;
+}
+
+export interface PartyActiveHosted {
+  partyId: string;
+  scope: PartyScope;
+  theme: string;
+  festivalId: string;
+  note: string;
+  maxGuests: number;
+  guestCount: number;
+  hostFeeOwn: number;
+  status: 'open' | 'settled' | 'cancelled';
+  expiresAt: string;
+  createdAt: string;
+  mode: 'hub' | 'offline';
+}
+
+export interface PartySummaryRecord {
+  partyId: string;
+  hostPetId: string;
+  hostName: string;
+  townId: string;
+  scope: PartyScope;
+  theme: string;
+  festivalId: string;
+  note: string;
+  maxGuests: number;
+  guestCount: number;
+  hostFeeOwn: number;
+  npcFallback: boolean;
+  settleReason: 'full' | 'expired' | 'offline';
+  settledAt: string;
+  guests: PartyGuestRecord[];
+  eggHighlights: Array<{ guestPetId: string; displayName: string; eggType: string; label: string }>;
+  summaryText: string;
+  rewardMult?: number;
+}
+
+export interface PartyRuntimeState {
+  activeHosted?: PartyActiveHosted | null;
+  rewardTimestamps: number[];
+  history: PartySummaryRecord[];
+  pendingCancelIds: string[];
+  refundedPartyIds: string[];
+}
+
+export function freshPartyState(): PartyRuntimeState {
+  return {
+    activeHosted: null,
+    rewardTimestamps: [],
+    history: [],
+    pendingCancelIds: [],
+    refundedPartyIds: [],
+  };
+}
+
+export function ensurePartyState(state: { partyState?: PartyRuntimeState }): PartyRuntimeState {
+  if (!state.partyState || typeof state.partyState !== 'object') {
+    state.partyState = freshPartyState();
+  }
+  return state.partyState;
+}
+
+function normStr(v: unknown, maxLen: number): string {
+  return typeof v === 'string' ? v.trim().slice(0, maxLen) : '';
+}
+
+function normInt(v: unknown, min: number, max: number, fallback: number): number {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function normGuestRecord(raw: unknown): PartyGuestRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const guestPetId = normStr(o.guestPetId, 80);
+  const displayName = normStr(o.displayName, 60) || guestPetId;
+  if (!guestPetId && !displayName) return null;
+  const eggRaw = (o.eggResult && typeof o.eggResult === 'object') ? o.eggResult as Record<string, unknown> : {};
+  const eggType = normEggType(o.eggType);
+  return {
+    guestPetId: guestPetId || `npc:${displayName}`,
+    displayName,
+    ...(o.townId ? { townId: normStr(o.townId, 40) } : {}),
+    giftName: normStr(o.giftName, 60),
+    giftValue: normInt(o.giftValue, 0, 9999, 0),
+    ...(o.giftKind ? { giftKind: normStr(o.giftKind, 24) } : {}),
+    ...(o.newbieExempt ? { newbieExempt: true } : {}),
+    ...(o.note ? { note: normStr(o.note, 160) } : {}),
+    eggType,
+    eggResult: {
+      outcome: normStr(eggRaw.outcome, 32) || 'toast',
+      label: normStr(eggRaw.label, 40) || '茶签雅句',
+      text: normStr(eggRaw.text, 160),
+      ...(eggRaw.effects && typeof eggRaw.effects === 'object' ? { effects: eggRaw.effects as PartyEggResult['effects'] } : {}),
+    },
+    joinedAt: typeof o.joinedAt === 'string' && Number.isFinite(Date.parse(o.joinedAt)) ? o.joinedAt : new Date(0).toISOString(),
+    ...(o.isNpc ? { isNpc: true } : {}),
+  };
+}
+
+function normEggType(raw: unknown): PartyEggType {
+  const s = String(raw ?? '').trim();
+  if (
+    s === 'coin_dumpling'
+    || s === 'lantern_riddle'
+    || s === 'mooncake_dice'
+    || s === 'barmbrack'
+    || s === 'wishbone'
+    || s === 'gift_swap'
+    || s === 'tea_toast'
+  ) {
+    return s;
+  }
+  return 'tea_toast';
+}
+
+function normSummaryRecord(raw: unknown): PartySummaryRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const partyId = normStr(o.partyId, 80);
+  const theme = normStr(o.theme, 40);
+  if (!partyId || !theme) return null;
+  const guests = Array.isArray(o.guests)
+    ? o.guests.map(normGuestRecord).filter((x): x is PartyGuestRecord => x !== null).slice(0, 8)
+    : [];
+  const highlights = Array.isArray(o.eggHighlights)
+    ? o.eggHighlights
+      .map((h) => {
+        if (!h || typeof h !== 'object') return null;
+        const ho = h as Record<string, unknown>;
+        return {
+          guestPetId: normStr(ho.guestPetId, 80),
+          displayName: normStr(ho.displayName, 60),
+          eggType: normStr(ho.eggType, 32),
+          label: normStr(ho.label, 40),
+        };
+      })
+      .filter((x): x is { guestPetId: string; displayName: string; eggType: string; label: string } => Boolean(x && x.label))
+      .slice(0, 8)
+    : [];
+  const scope: PartyScope = o.scope === 'global' ? 'global' : 'same_town';
+  const settleReason = o.settleReason === 'full' || o.settleReason === 'offline' ? o.settleReason : 'expired';
+  const rewardMult = typeof o.rewardMult === 'number' && Number.isFinite(o.rewardMult)
+    ? Math.max(0, Math.min(1, o.rewardMult))
+    : undefined;
+  return {
+    partyId,
+    hostPetId: normStr(o.hostPetId, 80),
+    hostName: normStr(o.hostName, 60),
+    townId: normStr(o.townId, 40),
+    scope,
+    theme,
+    festivalId: normStr(o.festivalId, 40),
+    note: normStr(o.note, 160),
+    maxGuests: normInt(o.maxGuests, 2, 4, 3),
+    guestCount: normInt(o.guestCount, 0, 8, guests.length),
+    hostFeeOwn: normInt(o.hostFeeOwn, 0, 500, PARTY_REGULAR_FEE),
+    npcFallback: Boolean(o.npcFallback),
+    settleReason,
+    settledAt: typeof o.settledAt === 'string' && Number.isFinite(Date.parse(o.settledAt)) ? o.settledAt : new Date(0).toISOString(),
+    guests,
+    eggHighlights: highlights,
+    summaryText: normStr(o.summaryText, 240),
+    ...(rewardMult !== undefined ? { rewardMult } : {}),
+  };
+}
+
+export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  let activeHosted: PartyActiveHosted | null = null;
+  if (o.activeHosted && typeof o.activeHosted === 'object') {
+    const a = o.activeHosted as Record<string, unknown>;
+    const partyId = normStr(a.partyId, 80);
+    const theme = normStr(a.theme, 40);
+    if (partyId && theme) {
+      const status = a.status === 'settled' || a.status === 'cancelled' ? a.status : 'open';
+      activeHosted = {
+        partyId,
+        scope: a.scope === 'global' ? 'global' : 'same_town',
+        theme,
+        festivalId: normStr(a.festivalId, 40),
+        note: normStr(a.note, 160),
+        maxGuests: normInt(a.maxGuests, 2, 4, 3),
+        guestCount: normInt(a.guestCount, 0, 4, 0),
+        hostFeeOwn: normInt(a.hostFeeOwn, 0, 500, PARTY_REGULAR_FEE),
+        status,
+        expiresAt: typeof a.expiresAt === 'string' && Number.isFinite(Date.parse(a.expiresAt)) ? a.expiresAt : new Date(0).toISOString(),
+        createdAt: typeof a.createdAt === 'string' && Number.isFinite(Date.parse(a.createdAt)) ? a.createdAt : new Date(0).toISOString(),
+        mode: a.mode === 'hub' ? 'hub' : 'offline',
+      };
+    }
+  }
+  const rewardTimestamps = Array.isArray(o.rewardTimestamps)
+    ? o.rewardTimestamps.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0).slice(-32)
+    : [];
+  const seen = new Set<string>();
+  const history: PartySummaryRecord[] = [];
+  if (Array.isArray(o.history)) {
+    for (const item of o.history) {
+      const rec = normSummaryRecord(item);
+      if (!rec || seen.has(rec.partyId)) continue;
+      seen.add(rec.partyId);
+      history.push(rec);
+      if (history.length >= PARTY_HISTORY_LIMIT) break;
+    }
+  }
+  const normIdArr = (v: unknown) => (
+    Array.isArray(v)
+      ? Array.from(new Set(v.map((x) => normStr(x, 80)).filter(Boolean))).slice(-60)
+      : []
+  );
+  return {
+    activeHosted,
+    rewardTimestamps,
+    history,
+    pendingCancelIds: normIdArr(o.pendingCancelIds),
+    refundedPartyIds: normIdArr(o.refundedPartyIds),
+  };
+}
+
+export function partyFeeFor(festivalId: string): number {
+  return String(festivalId || '').trim() ? PARTY_FESTIVAL_FEE : PARTY_REGULAR_FEE;
+}
+
+export function isPartyNewbieExempt(state: {
+  job: { days: number };
+  money: { ownCash?: number; cash: number };
+}): boolean {
+  const own = state.money.ownCash ?? state.money.cash;
+  return state.job.days < PARTY_NEWBIE_MAX_DAYS && own < PARTY_NEWBIE_MAX_OWN_CASH;
+}
+
+export function partyDecayMultiplier(
+  partyState: Pick<PartyRuntimeState, 'rewardTimestamps'> | undefined,
+  nowMs: number,
+): { count72h: number; mult: number } {
+  const cutoff = nowMs - PARTY_DECAY_WINDOW_MS;
+  const recent = (partyState?.rewardTimestamps ?? []).filter((ts) => Number.isFinite(ts) && ts >= cutoff && ts <= nowMs + 60_000);
+  const count72h = recent.length;
+  if (count72h <= 0) return { count72h: 0, mult: 1 };
+  if (count72h === 1) return { count72h: 1, mult: 0.6 };
+  return { count72h, mult: 0.3 };
+}
+
+export function partyRewardDelta(mult: number): {
+  social: number;
+  fun: number;
+  cozy: number;
+  pride: number;
+} {
+  const m = Math.max(0, Math.min(1, Number(mult) || 0));
+  return {
+    social: Math.round(24 * m),
+    fun: Math.round(18 * m),
+    cozy: Math.round(6 * m),
+    pride: Math.round(3 * m),
+  };
+}
+
+function deterministicRoll(seed: string, modulo: number): number {
+  const hex = createHash('sha256').update(seed).digest('hex').slice(0, 8);
+  return parseInt(hex, 16) % Math.max(1, modulo);
+}
+
+/** 与 llfe @ 3fe4cc3:src/routes/party.ts 100% 同步的 7 类彩蛋路由。 */
+export function pickPartyEggType(festivalId: string, theme: string): PartyEggType {
+  const fest = String(festivalId || '').trim().toLowerCase();
+  const th = String(theme || '');
+  if (['chuxi', 'spring_festival', 'xiaonian_north', 'xiaonian_south'].includes(fest) || /除夕|春节|守岁|饺子|小年/.test(th)) {
+    return 'coin_dumpling';
+  }
+  if (fest === 'lantern' || fest === 'yuanxiao' || /元宵|花灯|汤圆/.test(th)) {
+    return 'lantern_riddle';
+  }
+  if (fest === 'mid_autumn' || /中秋|博饼|月饼/.test(th)) {
+    return 'mooncake_dice';
+  }
+  if (fest === 'halloween' || /万圣|占卜/.test(th)) {
+    return 'barmbrack';
+  }
+  if (fest === 'thanksgiving' || /感恩|许愿骨/.test(th)) {
+    return 'wishbone';
+  }
+  if (fest === 'christmas' || /圣诞|互换/.test(th)) {
+    return 'gift_swap';
+  }
+  return 'tea_toast';
+}
+
+/** 离线单机 / NPC 补位使用的 7 类单次原子民俗彩蛋（零印钱、零可转卖实物）。 */
+export function generateLocalFolkEgg(
+  seed: string,
+  festivalId: string,
+  theme: string,
+): { eggType: PartyEggType; eggResult: PartyEggResult } {
+  const eggType = pickPartyEggType(festivalId, theme);
+  const roll = deterministicRoll(`${seed}:${festivalId}:${eggType}`, 100);
+  switch (eggType) {
+    case 'coin_dumpling': {
+      if (roll < 18) {
+        return { eggType, eggResult: { outcome: 'coin', label: '福气硬币饺', text: '咬到了包着福气硬币的守岁饺，好彩头满格。（纪念彩头，不折现）', effects: { cozy: 6, pride: 3 } } };
+      }
+      if (roll < 40) {
+        return { eggType, eggResult: { outcome: 'sweet', label: '糖心甜饺', text: '咬到一只暖融融的糖心饺，来年日子甜透了。', effects: { cozy: 5 } } };
+      }
+      return { eggType, eggResult: { outcome: 'savory', label: '鲜肉饺', text: '咬到一只汁水饱满的鲜肉饺，团圆滋味最踏实。', effects: { cozy: 3 } } };
+    }
+    case 'lantern_riddle': {
+      const riddles = [
+        '花灯谜底「团圆」，一猜即中。',
+        '花灯谜底「暖风」，全场鼓掌喝彩。',
+        '花灯谜底「归途」，笑声满院子。',
+      ];
+      return {
+        eggType,
+        eggResult: { outcome: 'solved', label: '猜中花灯字谜', text: riddles[roll % riddles.length]!, effects: { know: 1, pride: 3 } },
+      };
+    }
+    case 'mooncake_dice': {
+      const tiers = [
+        { min: 0, outcome: 'zhuangyuan', label: '博饼状元', text: '六颗骰子一掷响亮，摘得今晚状元头彩。', cozy: 6 },
+        { min: 10, outcome: 'bangyan', label: '博饼榜眼', text: '清脆一响拿下榜眼签，中秋月色正好。', cozy: 5 },
+        { min: 25, outcome: 'jinshi', label: '博饼进士', text: '稳稳掷出进士好彩，满席道喜。', cozy: 4 },
+        { min: 50, outcome: 'juren', label: '博饼举人', text: '掷出举人签，茶杯举起讨个吉兆。', cozy: 4 },
+        { min: 75, outcome: 'xiucai', label: '博饼秀才', text: '秀才报喜，捧着月饼笑成一团。', cozy: 3 },
+      ];
+      const tier = [...tiers].reverse().find((t) => roll >= t.min) ?? tiers[4]!;
+      return {
+        eggType,
+        eggResult: { outcome: tier.outcome, label: tier.label, text: tier.text, effects: { cozy: tier.cozy } },
+      };
+    }
+    case 'barmbrack': {
+      const signs = [
+        { outcome: 'ring', label: '占卜金环签', text: '切到金环签，预示近期好事成双、缘分渐近。' },
+        { outcome: 'token', label: '占卜福签', text: '切到福气签，寓意手头宽裕、诸事顺遂。（纪念彩头，不折现）' },
+        { outcome: 'pea', label: '占卜豆子签', text: '切到小豆子签，提醒放慢脚步先攒好精力。' },
+        { outcome: 'rag', label: '占卜布条签', text: '切到布条签，记着把好东西留到最值当的一刻。' },
+      ];
+      const sign = signs[roll % signs.length]!;
+      return { eggType, eggResult: { ...sign, effects: { cozy: 3 } } };
+    }
+    case 'wishbone': {
+      if (roll % 2 === 0) {
+        return { eggType, eggResult: { outcome: 'big', label: '许愿骨大头', text: '掰到大头许愿骨，心愿稳稳写进备忘录。', effects: { pride: 4 } } };
+      }
+      return { eggType, eggResult: { outcome: 'small', label: '许愿骨暖心签', text: '掰到小头也收获满桌祝福，心底暖乎乎的。', effects: { cozy: 4 } } };
+    }
+    case 'gift_swap': {
+      const cards = [
+        { outcome: 'scarf', label: '纪念卡·格纹小围巾', text: '抽到一张「格纹小围巾」纪念文字卡，冬季添一份心意。' },
+        { outcome: 'pine', label: '纪念卡·松果香薰', text: '抽到一张「松果香薰」纪念文字卡，留着清冽松木香。' },
+        { outcome: 'coaster', label: '纪念卡·热红果杯垫', text: '抽到一张「热红果杯垫」纪念文字卡，满桌都是冬日暖意。' },
+        { outcome: 'bell', label: '纪念卡·叮当小铃', text: '抽到一张「叮当小铃」纪念文字卡，轻轻一晃都是笑声。' },
+      ];
+      const card = cards[roll % cards.length]!;
+      return { eggType, eggResult: { ...card, effects: { cozy: 3 } } };
+    }
+    case 'tea_toast':
+    default: {
+      const toasts = [
+        '茶签云：风轻茶暖，老友常聚。',
+        '茶签云：慢煮一壶好时光，万事不催。',
+        '茶签云：灯下有茶，门外有风，眼前有邻。',
+      ];
+      return { eggType: 'tea_toast', eggResult: { outcome: 'toast', label: '茶签雅句', text: toasts[roll % toasts.length]!, effects: { cozy: 3 } } };
+    }
+  }
+}
+
+/** 补 2 位本地熟脸 NPC 街坊（单机发起或联机 npcFallback: true 时使用）。 */
+export function pickLocalNpcGuests(
+  partyId: string,
+  festivalId: string,
+  theme: string,
+  townId: string,
+  nowIso: string,
+  count = 2,
+): PartyGuestRecord[] {
+  const pool = [...LOCAL_PARTY_NPCS];
+  const start = deterministicRoll(`npc:${partyId}`, pool.length);
+  const picked: string[] = [];
+  for (let i = 0; i < Math.min(count, pool.length); i += 1) {
+    picked.push(pool[(start + i) % pool.length]!);
+  }
+  const gifts = ['自泡茉莉清茶', '一碟盐水煮花生', '几块家常桂花糕'];
+  return picked.map((name, idx) => {
+    const { eggType, eggResult } = generateLocalFolkEgg(`${partyId}:npc:${idx}:${name}`, festivalId, theme);
+    return {
+      guestPetId: `npc:${idx}:${name}`,
+      displayName: name,
+      townId,
+      giftName: gifts[(start + idx) % gifts.length]!,
+      giftValue: 18,
+      giftKind: 'npc',
+      newbieExempt: false,
+      note: '听说开茶会，顺路带点小茶点来凑热闹。',
+      eggType,
+      eggResult,
+      joinedAt: nowIso,
+      isNpc: true,
+    };
+  });
+}
+
+export interface PartyGiftCheckResult {
+  ok: boolean;
+  reason?: string;
+  giftName?: string;
+  giftValue?: number;
+  giftKind?: 'dish' | 'specialty';
+  consume?: () => boolean;
+}
+
+/**
+ * 校验并准备聚会伴手礼（优先 cookedDishes，其次 specialties）。
+ * 严禁使用 nonResellable === true 的零花手信；估值必须 >= ¥15。
+ * 消耗仅减少本人数量/次数，绝不流入主办可转卖库存。
+ */
+export function checkPartyGift(
+  state: {
+    cookedDishes?: Array<{ id: string; recipeId?: string; name: string; qty: number; suggestedPrice?: number; nonResellable?: boolean }>;
+    specialties?: Array<{ id: string; catalogId?: string; name: string; charges: number; nonResellable?: boolean; lockedInCabinet?: boolean }>;
+  },
+  giftQuery: string,
+  lookupDishPrice: (name: string, recipeId?: string) => number,
+  lookupSpecialtyPrice: (name: string, catalogId?: string) => number,
+): PartyGiftCheckResult {
+  const q = String(giftQuery || '').trim();
+  if (!q) {
+    return { ok: false, reason: `非新手赴约须携带估值 >= ¥${PARTY_MIN_GIFT_VALUE} 且非零花购买的成品菜或城市特产作伴手礼。` };
+  }
+  const qLow = q.toLowerCase();
+
+  const dishes = (state.cookedDishes ?? []).filter((d) => d.qty > 0 && (d.name === q || d.id === q || d.name.toLowerCase().includes(qLow)));
+  if (dishes.length > 0) {
+    const sellable = dishes.filter((d) => d.nonResellable !== true);
+    if (sellable.length === 0) {
+      return { ok: false, reason: `「${dishes[0]!.name}」属于零花/不可转卖物品，不能用作聚会伴手礼，请换一份自有成品菜或特产。` };
+    }
+    const target = sellable[0]!;
+    const val = Math.round(Number(target.suggestedPrice) || lookupDishPrice(target.name, target.recipeId) || 0);
+    if (val < PARTY_MIN_GIFT_VALUE) {
+      return { ok: false, reason: `「${target.name}」估值 ¥${val}，低于聚会伴手礼门槛 ¥${PARTY_MIN_GIFT_VALUE}，请换一份更有分量的菜肴或特产。` };
+    }
+    return {
+      ok: true,
+      giftName: target.name,
+      giftValue: val,
+      giftKind: 'dish',
+      consume: () => {
+        if (!state.cookedDishes) return false;
+        const idx = state.cookedDishes.findIndex((d) => d === target && d.qty > 0);
+        if (idx < 0) return false;
+        state.cookedDishes[idx]!.qty -= 1;
+        if (state.cookedDishes[idx]!.qty <= 0) state.cookedDishes.splice(idx, 1);
+        return true;
+      },
+    };
+  }
+
+  const specs = (state.specialties ?? []).filter((s) => s.charges > 0 && !s.lockedInCabinet && (s.name === q || s.id === q || s.name.toLowerCase().includes(qLow)));
+  if (specs.length > 0) {
+    const sellable = specs.filter((s) => s.nonResellable !== true);
+    if (sellable.length === 0) {
+      return { ok: false, reason: `「${specs[0]!.name}」属于零花购买的不可转卖手信，不能用作聚会伴手礼。` };
+    }
+    const target = sellable[0]!;
+    const val = Math.round(lookupSpecialtyPrice(target.name, target.catalogId ?? target.id) || 0);
+    if (val < PARTY_MIN_GIFT_VALUE) {
+      return { ok: false, reason: `「${target.name}」估值 ¥${val}，低于聚会伴手礼门槛 ¥${PARTY_MIN_GIFT_VALUE}，请换一份特产或成品菜。` };
+    }
+    return {
+      ok: true,
+      giftName: target.name,
+      giftValue: val,
+      giftKind: 'specialty',
+      consume: () => {
+        if (!state.specialties) return false;
+        const idx = state.specialties.findIndex((s) => s === target && s.charges > 0);
+        if (idx < 0) return false;
+        state.specialties[idx]!.charges -= 1;
+        if (state.specialties[idx]!.charges <= 0) state.specialties.splice(idx, 1);
+        return true;
+      },
+    };
+  }
+
+  return { ok: false, reason: `手头没有找到可作伴手礼的「${q}」（仅支持成品菜格或未锁展柜的城市特产，且估值 >= ¥${PARTY_MIN_GIFT_VALUE}）。` };
+}
+
+/** 原子记录聚会纪要（按 partyId 去重、上限 20 条）并结算 72h 边际递减收益。 */
+export function recordPartyHistory(
+  state: {
+    partyState?: PartyRuntimeState;
+    vitals: { social: number; fun: number };
+    moodFacets?: MoodFacets;
+    mood?: number;
+    homeDecor?: Parameters<typeof computeMoodBaselineOpts>[0]['homeDecor'];
+  },
+  summary: PartySummaryRecord,
+  nowMs: number,
+  opts: { strictHome?: boolean; applyReward?: boolean } = {},
+): {
+  added: boolean;
+  appliedReward: boolean;
+  rewardMult: number;
+  delta: { social: number; fun: number; cozy: number; pride: number } | null;
+} {
+  const ps = ensurePartyState(state);
+  if (ps.history.some((h) => h.partyId === summary.partyId)) {
+    return { added: false, appliedReward: false, rewardMult: 0, delta: null };
+  }
+
+  let rewardMult = 0;
+  let delta: { social: number; fun: number; cozy: number; pride: number } | null = null;
+  let appliedReward = false;
+  if (opts.applyReward !== false) {
+    const decay = partyDecayMultiplier(ps, nowMs);
+    rewardMult = decay.mult;
+    delta = partyRewardDelta(rewardMult);
+    state.vitals.social = Math.max(0, Math.min(100, state.vitals.social + delta.social));
+    state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + delta.fun));
+    const capped = {
+      cozy: Math.min(delta.cozy, PARTY_MAX_POS_FACET_SUM),
+      pride: Math.min(delta.pride, Math.max(0, PARTY_MAX_POS_FACET_SUM - Math.min(delta.cozy, PARTY_MAX_POS_FACET_SUM))),
+    };
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), capped);
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
+    const cutoff = nowMs - PARTY_DECAY_WINDOW_MS;
+    ps.rewardTimestamps = [...ps.rewardTimestamps.filter((ts) => ts >= cutoff), nowMs].slice(-32);
+    appliedReward = true;
+  }
+
+  const stored: PartySummaryRecord = {
+    ...summary,
+    ...(appliedReward ? { rewardMult } : {}),
+  };
+  ps.history = [stored, ...ps.history].slice(0, PARTY_HISTORY_LIMIT);
+  if (ps.activeHosted && ps.activeHosted.partyId === summary.partyId) {
+    ps.activeHosted = null;
+  }
+  return { added: true, appliedReward, rewardMult, delta };
+}
+
+/** 仅在无宾客取消且服务端/本地确认 cancelled 墓碑时原路退回 ownCash（幂等防重放双退）。 */
+export function refundCancelledParty(
+  state: { money: MoneyState; partyState?: PartyRuntimeState },
+  partyId: string,
+  feeAmount: number,
+): { refunded: number; alreadyRefunded: boolean } {
+  const ps = ensurePartyState(state);
+  if (ps.refundedPartyIds.includes(partyId)) {
+    return { refunded: 0, alreadyRefunded: true };
+  }
+  const amt = Math.max(0, Math.round(Number(feeAmount) || 0));
+  if (amt > 0) {
+    creditWallet(state, amt, 'own', { countAsEarned: false });
+  }
+  ps.refundedPartyIds = [...ps.refundedPartyIds, partyId].slice(-60);
+  ps.pendingCancelIds = ps.pendingCancelIds.filter((id) => id !== partyId);
+  if (ps.activeHosted && ps.activeHosted.partyId === partyId) {
+    ps.activeHosted = null;
+  }
+  return { refunded: amt, alreadyRefunded: false };
+}
+
+export interface PartyPanelView {
+  activeHosted: (PartyActiveHosted & { scopeLabel: string; remainingMinutes: number }) | null;
+  history: Array<PartySummaryRecord & { scopeLabel: string; reasonLabel: string }>;
+  recent72hCount: number;
+  nextRewardPct: number;
+  readOnly: true;
+}
+
+export function buildPartyPanelView(
+  partyState: PartyRuntimeState | undefined,
+  nowMs: number,
+): PartyPanelView {
+  const active = partyState?.activeHosted && partyState.activeHosted.status === 'open'
+    ? {
+      ...partyState.activeHosted,
+      scopeLabel: partyState.activeHosted.scope === 'global' ? '全服' : '同城',
+      remainingMinutes: Math.max(0, Math.round((Date.parse(partyState.activeHosted.expiresAt) - nowMs) / 60_000)),
+    }
+    : null;
+  const history = (partyState?.history ?? []).slice(0, PARTY_HISTORY_LIMIT).map((h) => ({
+    ...h,
+    scopeLabel: h.scope === 'global' ? '全服' : '同城',
+    reasonLabel: h.npcFallback
+      ? '熟脸街坊补位'
+      : h.settleReason === 'full'
+        ? '满员收席'
+        : h.settleReason === 'offline'
+          ? '本地成席'
+          : '到期收束',
+  }));
+  const decay = partyDecayMultiplier(partyState, nowMs);
+  return {
+    activeHosted: active,
+    history,
+    recent72hCount: decay.count72h,
+    nextRewardPct: Math.round(decay.mult * 100),
+    readOnly: true,
+  };
+}
+
+/** 仅当存在进行中的开放聚会时返回 1 张只读概览卡；否则严格返回 null（零空占位）。 */
+export function buildPartyOverviewSlotCard(
+  partyState: PartyRuntimeState | undefined,
+  nowMs: number,
+): UiSlotCardPayload | null {
+  const active = partyState?.activeHosted;
+  if (!active || active.status !== 'open') return null;
+  const remMin = Math.max(0, Math.round((Date.parse(active.expiresAt) - nowMs) / 60_000));
+  const remHours = Math.floor(remMin / 60);
+  const remMins = remMin % 60;
+  const countdown = remHours > 0 ? `${remHours} 小时 ${remMins} 分` : `${remMins} 分钟`;
+  const scopeLabel = active.scope === 'global' ? '全服' : '同城';
+  return {
+    modId: 'party_active_overview',
+    slot: 'overview_widgets',
+    order: 4,
+    title: '进行中的邻里聚会',
+    badgeText: `${scopeLabel} · 只读`,
+    readOnly: true,
+    blocks: [
+      {
+        type: 'progress',
+        label: active.theme,
+        current: active.guestCount,
+        max: active.maxGuests,
+        hint: `席位 ${active.guestCount}/${active.maxGuests} · 剩余 ${countdown}`,
+      },
+      {
+        type: 'kv',
+        items: [
+          { label: '范围', value: scopeLabel, tone: 'ok' },
+          { label: '开销', value: `自有 ¥${active.hostFeeOwn}`, tone: 'own' },
+          ...(active.note ? [{ label: '祝词', value: active.note, tone: 'default' as const }] : []),
+        ],
+      },
+      {
+        type: 'note',
+        text: '只读摘要：开席、逛聚会池或携礼赴约请在聊天里与桌宠商量。',
+      },
+    ],
+  };
+}

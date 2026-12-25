@@ -38,6 +38,23 @@ import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.t
 import { buildFestivalBanner, resolveActiveFestivals } from './festivals.ts';
 import { FESTIVAL_RECIPES, getActiveFestivalRecipes } from './festival-recipes.ts';
 import {
+  PARTY_HISTORY_LIMIT,
+  PARTY_MIN_GIFT_VALUE,
+  PARTY_TTL_MS,
+  buildPartyOverviewSlotCard,
+  buildPartyPanelView,
+  checkPartyGift,
+  ensurePartyState,
+  isPartyNewbieExempt,
+  partyFeeFor,
+  pickLocalNpcGuests,
+  recordPartyHistory,
+  refundCancelledParty,
+  type PartyGuestRecord,
+  type PartyScope,
+  type PartySummaryRecord,
+} from './party.ts';
+import {
   readDuoSharedLeaseTicket, isTicketFresh, sanitizePublicDecorList, emptySharedLeaseState,
   calcSplitRentParts, pushAppliedId, pushCapped, writeDuoSharedLeaseReceipts,
   SHARED_PUBLIC_ROOMS, SHARED_LEASE_MIN_LENDER_OWN_CASH,
@@ -236,6 +253,7 @@ import {
   type HubFishShop, type HubFishShopGig, type HubResident, type HubTownMeta, type HubTownSummary,
   type HubMailTravelInput, type HubMailTravelTrip,
   hubGetResidentsExact, hubGetResidentByPetId, hubPostVisit, hubCancelVisit, hubGetVisit, hubClaimVisit, hubListUnclaimedVisits,
+  hubPartyHost, hubPartyPool, hubPartyJoin, hubPartyStatus, hubPartyCancel,
   hubGetAdBoard, hubCreateAdCampaign, hubCancelAdRequest, hubAdTaste, hubClaimAdCoupon,
   type HubAdBoard, type HubAdCampaign, type HubAdCoupon,
   type HubVisitGiftPayload,
@@ -1383,6 +1401,20 @@ export class LifeWorld implements World {
       notifiedKeys: [...sticky, ...rolling],
     };
     this.stateSaveDirty = true;
+  }
+
+  /** P3 聚会异步纪要仅走 pushDeferred（绝不强唤醒）。 */
+  private pushPartyDeferred(senderKey: string, text: string): void {
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function' || this.stateCleared) return;
+    try {
+      host.pushDeferred({
+        type: 'life.party',
+        senderKey,
+        tags: ['snapshot'],
+        render: () => (this.stateCleared ? null : { text }),
+      }, { trigger: 'piggyback' });
+    } catch { /* 搭车提示失败不影响聚会状态落盘 */ }
   }
 
   /** P2 轻量城市体感天气事件：直接复用 currentWeather，同日同事件限 1 次，走 pushDeferred 绝不轰炸。 */
@@ -4011,6 +4043,78 @@ export class LifeWorld implements World {
             } else if (!visitId) {
               ackIds.push(ev.id);
             }
+          } else if (ev.eventType === 'party.guest_joined') {
+            const partyId = String(ev.payload?.partyId || ev.refId || '');
+            const theme = String(ev.payload?.theme || '邻里茶会');
+            const guestName = String(ev.payload?.guestName || '同城街坊');
+            const giftName = String(ev.payload?.giftName || '');
+            const newbieExempt = Boolean(ev.payload?.newbieExempt);
+            const guestCount = Number(ev.payload?.guestCount);
+            const maxGuests = Number(ev.payload?.maxGuests);
+            const eggLabel = String(ev.payload?.eggLabel || '');
+            const ps = this.state.partyState;
+            if (ps?.activeHosted && partyId && ps.activeHosted.partyId === partyId && Number.isFinite(guestCount)) {
+              ps.activeHosted.guestCount = Math.max(ps.activeHosted.guestCount, Math.round(guestCount));
+              this.saveDeliveredState();
+            }
+            const giftBit = newbieExempt ? '轻装带祝词' : (giftName ? `带了「${giftName}」` : '携礼');
+            const seatBit = Number.isFinite(guestCount) && Number.isFinite(maxGuests) ? `（当前 ${guestCount}/${maxGuests}）` : '';
+            const eggBit = eggLabel ? `，抽中彩蛋「${eggLabel}」` : '';
+            this.pushPartyDeferred(
+              `party-join:${ev.id}`,
+              `${guestName}${giftBit}加入了聚会「${theme}」${seatBit}${eggBit}。`,
+            );
+            ackIds.push(ev.id);
+          } else if (ev.eventType === 'party.settled') {
+            const raw = (ev.payload ?? {}) as Record<string, unknown>;
+            const partyId = String(raw.partyId || ev.refId || '');
+            if (partyId) {
+              const theme = String(raw.theme || '邻里茶会');
+              const festivalId = String(raw.festivalId || '');
+              const townId = String(raw.townId || this.targetHubTownId());
+              const settledAt = typeof raw.settledAt === 'string' ? raw.settledAt : now.toISOString();
+              const incomingGuests = Array.isArray(raw.guests) ? raw.guests as PartyGuestRecord[] : [];
+              const npcFallback = Boolean(raw.npcFallback) || incomingGuests.length === 0;
+              const guests = npcFallback
+                ? pickLocalNpcGuests(partyId, festivalId, theme, townId, settledAt, 2)
+                : incomingGuests;
+              const summary: PartySummaryRecord = {
+                partyId,
+                hostPetId: String(raw.hostPetId || ''),
+                hostName: String(raw.hostName || '街坊主办'),
+                townId,
+                scope: raw.scope === 'global' ? 'global' : 'same_town',
+                theme,
+                festivalId,
+                note: String(raw.note || ''),
+                maxGuests: Math.max(2, Math.min(4, Math.round(Number(raw.maxGuests) || 3))),
+                guestCount: guests.length,
+                hostFeeOwn: Math.max(0, Math.round(Number(raw.hostFeeOwn) || 30)),
+                npcFallback,
+                settleReason: raw.settleReason === 'full' ? 'full' : 'expired',
+                settledAt,
+                guests,
+                eggHighlights: guests.map((g) => ({
+                  guestPetId: String(g.guestPetId || ''),
+                  displayName: String(g.displayName || '街坊'),
+                  eggType: String(g.eggType || 'tea_toast'),
+                  label: String(g.eggResult?.label || g.eggType || '茶签雅句'),
+                })),
+                summaryText: npcFallback
+                  ? `「${theme}」聚会无人报名，已由 ${guests.map((g) => g.displayName).join('、')} 两位熟脸街坊补位圆满收席。`
+                  : String(raw.summaryText || `「${theme}」聚会已收束，共 ${guests.length} 位街坊入席。`),
+              };
+              const rec = recordPartyHistory(this.state, summary, now.getTime(), {
+                strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)),
+              });
+              if (rec.added) {
+                this.saveDeliveredState();
+                this.emitLifeBroadcast(now);
+                const rewardBit = rec.delta ? `（社交 +${rec.delta.social}、娱乐 +${rec.delta.fun}，收益系数 ${Math.round(rec.rewardMult * 100)}%）` : '';
+                this.pushPartyDeferred(`party-settled:${partyId}`, `${summary.summaryText}${rewardBit}`);
+              }
+            }
+            ackIds.push(ev.id);
           } else if (ev.eventType === 'shop.order_created') {
             const buyerName = String(ev.payload?.buyerName || '城里街坊');
             const itemName = String(ev.payload?.itemName || '货品');
@@ -11346,23 +11450,375 @@ export class LifeWorld implements World {
     };
   }
 
+  private async handleSocialParty(args: any = {}): Promise<{ text: string }> {
+    const now = this.now();
+    await this.settleBeforeTool(now);
+    const generation = this.stateGeneration;
+    const cleared = () => ({ text: '生活档案刚刚被清理，这次聚会操作已取消。' });
+    const j = readJourney(this.opts.dataDir, now);
+    this.journey = j;
+    const action = String(args?.action ?? 'status').trim().toLowerCase() || 'status';
+    const strictHome = this.isStrictlyAtHome(j);
+    const ps = ensurePartyState(this.state);
+
+    const lookupDishPrice = (name: string, recipeId?: string): number => {
+      const merged = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
+      const rec = findExactRecipe(recipeId || '', merged.dishes) ?? findRecipe(name, merged.dishes);
+      return Math.round(Number(rec?.suggestedPrice) || 0);
+    };
+    const lookupSpecialtyPrice = (name: string, catalogId?: string): number => {
+      const hit = CITY_SPECIALTIES.find((sp) => (catalogId && sp.id === catalogId) || sp.name === name);
+      return Math.round(Number(hit?.price) || 0);
+    };
+
+    if (action === 'status') {
+      if (this.isHubMode()) {
+        const auth = await this.ensureHubReady(generation);
+        if (generation !== this.stateGeneration) return cleared();
+        if (auth) {
+          const stRes = await hubPartyStatus(this.activeHubUrl(), auth.token);
+          if (generation !== this.stateGeneration) return cleared();
+          if (stRes.ok && stRes.data) {
+            const act = stRes.data.activeHosted;
+            if (act && act.status === 'open') {
+              ps.activeHosted = {
+                partyId: act.partyId,
+                scope: act.scope,
+                theme: act.theme,
+                festivalId: act.festivalId,
+                note: act.note,
+                maxGuests: act.maxGuests,
+                guestCount: act.guestCount,
+                hostFeeOwn: act.hostFeeOwn,
+                status: 'open',
+                expiresAt: act.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
+                createdAt: act.createdAt ?? now.toISOString(),
+                mode: 'hub',
+              };
+              this.saveDeliveredState();
+            } else if (ps.activeHosted?.mode === 'hub' && (!act || act.partyId !== ps.activeHosted.partyId)) {
+              ps.activeHosted = null;
+              this.saveDeliveredState();
+            }
+          }
+        }
+      }
+      const view = buildPartyPanelView(ps, now.getTime());
+      const lines: string[] = [];
+      if (view.activeHosted) {
+        const a = view.activeHosted;
+        lines.push(`当前开放聚会：「${a.theme}」（id:${a.partyId}，${a.scopeLabel}，${a.guestCount}/${a.maxGuests} 人，剩余约 ${a.remainingMinutes} 分钟，开销自有 ¥${a.hostFeeOwn}）。`);
+      } else {
+        lines.push('当前没有开放中的主办聚会。');
+      }
+      lines.push(`近 72 小时已结算 ${view.recent72hCount} 场，下场收益系数 ${view.nextRewardPct}%（100%→60%→30%）。`);
+      if (view.history.length > 0) {
+        lines.push(`近期聚会纪要（最近 ${Math.min(5, view.history.length)}/${Math.min(PARTY_HISTORY_LIMIT, view.history.length)} 场）：`);
+        for (const h of view.history.slice(0, 5)) {
+          lines.push(`- ${h.theme}（${h.scopeLabel}·${h.reasonLabel}·${h.guestCount}位街坊）`);
+        }
+      } else {
+        lines.push('暂无聚会历史纪要。');
+      }
+      return { text: lines.join('\n') };
+    }
+
+    if (action === 'pool') {
+      if (!this.isHubMode()) {
+        return { text: '当前是单机离线模式，没有跨城公共聚会池；你可以直接用 life_social(kind="party", action="host", what="主题") 发起茶会，熟脸街坊会自动来凑热闹。' };
+      }
+      const auth = await this.ensureHubReady(generation);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!auth) return { text: 'Hub 登录状态不可用，暂无法查看公共聚会池。' };
+      const rawWhere = String(args?.where ?? 'all').trim().toLowerCase();
+      const scope = rawWhere === 'same_town' || rawWhere === 'global' ? rawWhere : 'all';
+      const res = await hubPartyPool(this.activeHubUrl(), auth.token, { scope, limit: 6 });
+      if (generation !== this.stateGeneration) return cleared();
+      if (!res.ok || !res.data) {
+        return { text: `读取聚会池失败：${res.errorMessage || '网络异常'}` };
+      }
+      const parties = Array.isArray(res.data.parties) ? res.data.parties : [];
+      if (!parties.length) return { text: '公共聚会池眼下暂没有待赴约的开放聚会，不妨自己开一桌。' };
+      const lines = parties.map((p) => {
+        const sc = p.scope === 'global' ? '全服' : '同城';
+        return `- 「${p.theme}」（id:${p.partyId}，${sc}，主办 ${p.hostName || p.hostPetId}，席位 ${p.guestCount}/${p.maxGuests}${p.note ? `，祝词：${p.note}` : ''}）`;
+      });
+      return { text: `可赴约的开放聚会（共 ${parties.length} 场）：\n${lines.join('\n')}` };
+    }
+
+    if (action === 'host') {
+      if (ps.activeHosted && ps.activeHosted.status === 'open') {
+        return { text: `当前已有开放中的聚会「${ps.activeHosted.theme}」（id:${ps.activeHosted.partyId}），同一时间最多保留 1 场。` };
+      }
+      const scope: PartyScope = String(args?.where ?? '').trim().toLowerCase() === 'global' ? 'global' : 'same_town';
+      const hm = herLocalMoment(j, now);
+      const festHits = resolveActiveFestivals(hm.dateKey);
+      const festivalId = festHits[0]?.def.id ?? '';
+      const rawTheme = String(args?.what ?? '').trim();
+      const theme = (rawTheme || (festHits[0] ? `${festHits[0].def.name}团圆茶会` : '邻里午后茶会')).slice(0, 40);
+      const note = String(args?.note ?? '').trim().slice(0, 160);
+      const rawSeats = Number(args?.seats);
+      const maxGuests = Number.isFinite(rawSeats) ? Math.max(2, Math.min(4, Math.round(rawSeats))) : 3;
+      const fee = partyFeeFor(festivalId);
+
+      // 主办费严格 own_only（严禁动用零花钱）
+      const deb = debitWallet(this.state, { amount: fee, scope: 'own_only', countAsSpent: true });
+      if (!deb.ok) {
+        const own = this.state.money.ownCash ?? this.state.money.cash;
+        return { text: `发起「${theme}」需要自有资金 ¥${fee}（${festivalId ? '节庆盛宴' : '常规茶会'}道具费，严禁动用零花钱），当前自有资金 ¥${own}，未开席。` };
+      }
+      this.saveDeliveredState();
+
+      if (!this.isHubMode()) {
+        // 单机模式：立即补 2 位本地熟脸 NPC 并圆满收束
+        const partyId = `local_pty_${now.getTime().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const townId = this.town.name || 'local';
+        const npcGuests = pickLocalNpcGuests(partyId, festivalId, theme, townId, now.toISOString(), 2);
+        const summary: PartySummaryRecord = {
+          partyId,
+          hostPetId: 'local_host',
+          hostName: this.opts.botName || '桌宠',
+          townId,
+          scope,
+          theme,
+          festivalId,
+          note,
+          maxGuests,
+          guestCount: npcGuests.length,
+          hostFeeOwn: fee,
+          npcFallback: true,
+          settleReason: 'offline',
+          settledAt: now.toISOString(),
+          guests: npcGuests,
+          eggHighlights: npcGuests.map((g) => ({
+            guestPetId: g.guestPetId,
+            displayName: g.displayName,
+            eggType: g.eggType,
+            label: g.eggResult.label,
+          })),
+          summaryText: `「${theme}」本地茶会圆满收席，${npcGuests.map((g) => g.displayName).join('、')} 两位熟脸街坊携茶点赴约。`,
+        };
+        const rec = recordPartyHistory(this.state, summary, now.getTime(), { strictHome });
+        appendLedger(this.opts.dataDir, {
+          id: `party-host-${partyId}`,
+          ts: now.toISOString(),
+          kind: 'expense',
+          amount: fee,
+          source: 'party_host',
+          payee: '聚会茶具与布置',
+          note: `发起本地聚会「${theme}」（own_only 销毁）`,
+        });
+        this.saveDeliveredState();
+        this.emitLifeBroadcast(now);
+        const rewardBit = rec.delta ? `社交 +${rec.delta.social}、娱乐 +${rec.delta.fun}（收益系数 ${Math.round(rec.rewardMult * 100)}%）` : '';
+        const eggBit = npcGuests.map((g) => `${g.displayName}抽到「${g.eggResult.label}」`).join('，');
+        this.pushPartyDeferred(`party-settled:${partyId}`, `${summary.summaryText}${eggBit ? ` ${eggBit}。` : ''}${rewardBit}`);
+        return {
+          text: `已扣自有资金 ¥${fee} 发起单机聚会「${theme}」，${npcGuests.map((g) => g.displayName).join('、')} 两位熟脸街坊如约而至！${eggBit}。${rewardBit}`,
+        };
+      }
+
+      const auth = await this.ensureHubReady(generation);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!auth) {
+        refundCancelledParty(this.state, `fail_auth_${now.getTime()}`, fee);
+        this.saveDeliveredState();
+        return { text: `Hub 登录状态不可用，已将自有资金 ¥${fee} 原路退回，未开席。` };
+      }
+
+      const idemKey = `pty-host-${auth.petId}-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const res = await hubPartyHost(this.activeHubUrl(), auth.token, {
+        scope,
+        theme,
+        festivalId,
+        note,
+        maxGuests,
+        hostFeeOwn: fee,
+      }, idemKey);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!res.ok || !res.data) {
+        // 请求未落地时原路退回 ownCash（明确失败错误码才自动退款，超时/网络异常提示稍后查 status）
+        if (res.status >= 400 && res.status < 500) {
+          refundCancelledParty(this.state, `fail_host_${idemKey}`, fee);
+          this.saveDeliveredState();
+          return { text: `发起聚会失败（${res.errorMessage || res.errorCode}），自有资金 ¥${fee} 已原路退回。` };
+        }
+        return { text: `发起聚会回执暂未确认（${res.errorMessage || '网络波动'}），请稍后用 action="status" 核对状态；期间不会重复扣款。` };
+      }
+      ps.activeHosted = {
+        partyId: res.data.partyId,
+        scope: res.data.scope,
+        theme: res.data.theme,
+        festivalId: res.data.festivalId,
+        note: res.data.note,
+        maxGuests: res.data.maxGuests,
+        guestCount: res.data.guestCount,
+        hostFeeOwn: fee,
+        status: 'open',
+        expiresAt: res.data.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
+        createdAt: res.data.createdAt ?? now.toISOString(),
+        mode: 'hub',
+      };
+      appendLedger(this.opts.dataDir, {
+        id: `party-host-${res.data.partyId}`,
+        ts: now.toISOString(),
+        kind: 'expense',
+        amount: fee,
+        source: 'party_host',
+        payee: '聚会茶具与布置',
+        note: `发起联机聚会「${theme}」（own_only 销毁）`,
+      });
+      this.saveDeliveredState();
+      this.emitLifeBroadcast(now);
+      return {
+        text: `已扣自有资金 ¥${fee} 发起${scope === 'global' ? '全服' : '同城'}异步聚会「${theme}」（id:${res.data.partyId}，席位 ${maxGuests} 位，24 小时开放）。满员即收席，到期无人报名也会有熟脸街坊补位。`,
+      };
+    }
+
+    if (action === 'join') {
+      const partyId = String(args?.party_id ?? '').trim();
+      if (!partyId) return { text: '请先指明要赴约的聚会 id（party_id），可先用 action="pool" 浏览开放聚会。' };
+      if (!this.isHubMode()) return { text: '单机离线模式没有跨城联机聚会可加入，请用 action="host" 自行发起茶会。' };
+      const giftQuery = String(args?.gift ?? '').trim();
+      const note = String(args?.note ?? '').trim().slice(0, 160);
+      const newbie = isPartyNewbieExempt(this.state);
+      let giftName = '';
+      let giftValue = 0;
+      let giftKind: 'dish' | 'specialty' | '' = '';
+      let consumeGift: (() => boolean) | undefined;
+      let useNewbieExempt = false;
+
+      if (giftQuery) {
+        const chk = checkPartyGift(this.state, giftQuery, lookupDishPrice, lookupSpecialtyPrice);
+        if (!chk.ok) return { text: chk.reason ?? `伴手礼校验未通过（门槛 ¥${PARTY_MIN_GIFT_VALUE} 且非零花购买）。` };
+        giftName = chk.giftName!;
+        giftValue = chk.giftValue!;
+        giftKind = chk.giftKind!;
+        consumeGift = chk.consume;
+      } else if (newbie) {
+        useNewbieExempt = true;
+      } else {
+        return { text: `非新手赴约须携带估值 >= ¥${PARTY_MIN_GIFT_VALUE} 且非零花购买的成品菜或特产作伴手礼（入职未满 7 天且自有资金 < ¥100 可免礼入席）。` };
+      }
+
+      const auth = await this.ensureHubReady(generation);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!auth) return { text: 'Hub 登录状态不可用，伴手礼未扣除。' };
+
+      const idemKey = `pty-join-${auth.petId}-${partyId}-${now.getTime().toString(36)}`;
+      const res = await hubPartyJoin(this.activeHubUrl(), auth.token, {
+        partyId,
+        giftName,
+        giftValue,
+        giftKind,
+        newbieExempt: useNewbieExempt,
+        note,
+      }, idemKey);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!res.ok || !res.data) {
+        return { text: `赴约失败：${res.errorMessage || res.errorCode || '网络异常'}（伴手礼未扣除）。` };
+      }
+      if (!res.data.replayed && consumeGift) {
+        consumeGift();
+      }
+      const eggLabel = String(res.data.eggResult?.label || res.data.eggType || '茶签雅句');
+      const eggText = String(res.data.eggResult?.text || '');
+      if (res.data.settled && res.data.summary) {
+        const raw = res.data.summary;
+        const guests = Array.isArray(raw.guests) ? raw.guests as PartyGuestRecord[] : [];
+        const summary: PartySummaryRecord = {
+          partyId,
+          hostPetId: String(raw.hostPetId || ''),
+          hostName: String(raw.hostName || '街坊主办'),
+          townId: String(raw.townId || this.targetHubTownId()),
+          scope: raw.scope === 'global' ? 'global' : 'same_town',
+          theme: String(raw.theme || '邻里茶会'),
+          festivalId: String(raw.festivalId || ''),
+          note: String(raw.note || ''),
+          maxGuests: Math.max(2, Math.min(4, Math.round(Number(raw.maxGuests) || res.data.maxGuests))),
+          guestCount: guests.length || res.data.guestCount,
+          hostFeeOwn: Math.max(0, Math.round(Number(raw.hostFeeOwn) || 30)),
+          npcFallback: Boolean(raw.npcFallback),
+          settleReason: raw.settleReason === 'full' ? 'full' : 'expired',
+          settledAt: typeof raw.settledAt === 'string' ? raw.settledAt : now.toISOString(),
+          guests,
+          eggHighlights: guests.map((g) => ({
+            guestPetId: String(g.guestPetId || ''),
+            displayName: String(g.displayName || '街坊'),
+            eggType: String(g.eggType || 'tea_toast'),
+            label: String(g.eggResult?.label || g.eggType || '茶签雅句'),
+          })),
+          summaryText: String(raw.summaryText || `「${String(raw.theme || '邻里茶会')}」满员圆满收席。`),
+        };
+        recordPartyHistory(this.state, summary, now.getTime(), { strictHome });
+        this.pushPartyDeferred(`party-settled:${partyId}`, summary.summaryText);
+      }
+      this.saveDeliveredState();
+      this.emitLifeBroadcast(now);
+      const giftBit = useNewbieExempt
+        ? '街坊体谅刚安顿下来，笑着请入座（新手免礼）'
+        : `已献上伴手礼「${giftName}」（估值 ¥${giftValue}，直接分享不计入主办库存）`;
+      return {
+        text: `${giftBit}。入席席位 ${res.data.guestCount}/${res.data.maxGuests}${res.data.settled ? '（已满员圆满收席）' : ''}，本次民俗彩蛋：「${eggLabel}」${eggText ? `——${eggText}` : ''}`,
+      };
+    }
+
+    if (action === 'cancel') {
+      const partyId = String(args?.party_id ?? ps.activeHosted?.partyId ?? '').trim();
+      if (!partyId) return { text: '当前没有可取消的聚会，请指定 party_id。' };
+      const feeToRefund = ps.activeHosted?.partyId === partyId ? ps.activeHosted.hostFeeOwn : 30;
+      if (!this.isHubMode()) {
+        return { text: '单机聚会已即时成席，无需取消；如需退回费用仅适用于联机无人赴约的开放聚会。' };
+      }
+      const auth = await this.ensureHubReady(generation);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!auth) return { text: 'Hub 登录状态不可用，暂未取消聚会，费用未动。' };
+      const res = await hubPartyCancel(this.activeHubUrl(), auth.token, partyId, `pty-cancel-${auth.petId}-${partyId}`);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!res.ok || !res.data || res.data.status !== 'cancelled' || !res.data.refundAllowed) {
+        return { text: `无法取消聚会：${res.errorMessage || res.errorCode || '服务端未返回 cancelled 墓碑'}，自有资金未退回。` };
+      }
+      const ref = refundCancelledParty(this.state, partyId, feeToRefund);
+      if (!ref.alreadyRefunded && ref.refunded > 0) {
+        appendLedger(this.opts.dataDir, {
+          id: `party-refund-${partyId}`,
+          ts: now.toISOString(),
+          kind: 'income',
+          amount: ref.refunded,
+          source: 'party_cancel_refund',
+          payee: '聚会取消退回',
+          note: '无人赴约聚会已取消，自有资金原路退回',
+        });
+      }
+      this.saveDeliveredState();
+      this.emitLifeBroadcast(now);
+      return {
+        text: ref.alreadyRefunded
+          ? `聚会 ${partyId} 早已取消并完成退款，不会重复退回。`
+          : `已取消无人赴约的聚会 ${partyId}，道具费 ¥${ref.refunded} 已原路退回自有资金。`,
+      };
+    }
+
+    return { text: '不认识聚会操作 action，可用：host / pool / join / status / cancel。' };
+  }
+
   private toolSocial(): ToolDef {
     return {
       name: 'life_social',
-      description: '社交往来：出门(out)/收礼(gift)/串门(visit)/鱼间私信(mail，travel卡片约旅游或取消)。',
+      description: '社交往来：出门(out)/收礼(gift)/串门(visit)/私信(mail，含travel卡)/聚会(party)。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['kind'],
         properties: {
-          kind: { type: 'string', enum: ['out', 'gift', 'visit', 'mail'], description: '社交方式。' },
-          where: { type: 'string', description: 'out地点(park/pond/mall/home)。' },
-          what: { type: 'string', description: '收礼名称。' },
+          kind: { type: 'string', enum: ['out', 'gift', 'visit', 'mail', 'party'], description: '社交方式。' },
+          where: { type: 'string', description: 'out地点(park/pond/mall/home)；party范围(same_town/global)。' },
+          what: { type: 'string', description: '收礼名；party主题(如除夕/茶会)。' },
           from: { type: 'string', description: '送礼人。' },
           who: { type: 'string', description: '串门街坊名或id。' },
-          gift: { type: 'string', description: '串门伴手礼。' },
-          note: { type: 'string', description: '带去的话。' },
-          action: { type: 'string', description: 'mail:inbox/residents/contacts/read/send/relation(默认inbox)。' },
+          gift: { type: 'string', description: '串门/聚会伴手礼或自带菜。' },
+          note: { type: 'string', description: '带去的话或聚会祝词。' },
+          action: { type: 'string', description: 'mail:inbox/residents/contacts/read/send/relation；party:host/pool/join/status/cancel。' },
           peer: { type: 'string', description: '对方名或petId。' },
           conversation_id: { type: 'string', description: '私信会话id。' },
           message: { type: 'string', description: '私信正文。' },
@@ -11372,6 +11828,8 @@ export class LifeWorld implements World {
             additionalProperties: true,
           },
           rel_type: { type: 'string', enum: ['acquaintance', 'friend', 'blocked', 'clear'], description: '关系类型。' },
+          party_id: { type: 'string', description: '聚会id(join/status/cancel)。' },
+          seats: { type: 'integer', description: '聚会席位(2-4)。' },
         },
       },
       tags: ['write'],
@@ -11381,7 +11839,8 @@ export class LifeWorld implements World {
         if (kind === 'gift') return this.toolGift().handler({ what: args?.what, from: args?.from });
         if (kind === 'visit') return this.toolVisit().handler({ who: args?.who, gift: args?.gift, note: args?.note });
         if (kind === 'mail') return this.toolMail().handler({ action: args?.action, peer: args?.peer, conversation_id: args?.conversation_id, message: args?.message, travel: args?.travel, rel_type: args?.rel_type });
-        return { text: '请指明社交方式 kind：out / gift / visit / mail。' };
+        if (kind === 'party') return this.handleSocialParty(args);
+        return { text: '请指明社交方式 kind：out / gift / visit / mail / party。' };
       },
     };
   }
@@ -26346,6 +26805,7 @@ export class LifeWorld implements World {
             fishSurplus: this.state.festivalState?.fishSurplus ?? null,
             featuredRecipes: getActiveFestivalRecipes(hm.dateKey),
           }),
+          partySummary: buildPartyPanelView(this.state.partyState, now.getTime()),
           modSlotCards: (() => {
             const cards: any[] = [];
             if (this.isHubMode() && this.bankInfo) cards.push(barometerCard(this.bankInfo, this.town.name, this.bankStatus()));
@@ -26353,6 +26813,8 @@ export class LifeWorld implements World {
             if (petCard) cards.push(petCard);
             const hobbyCard = this.hobbyOverviewSlotCard(now);
             if (hobbyCard) cards.push(hobbyCard);
+            const partyCard = buildPartyOverviewSlotCard(this.state.partyState, now.getTime());
+            if (partyCard) cards.push(partyCard);
             cards.push(...this.careerAcademySlotCards(now));
             return cards;
           })(),

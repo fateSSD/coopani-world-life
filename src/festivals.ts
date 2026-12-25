@@ -357,7 +357,7 @@ export function resolveActiveFestivals(
   const parsed = parseDateKey(dateKey);
   if (!parsed) return [];
   const year = parsed[0];
-  const maxPhase = opts.maxPhase ?? 'p1';
+  const maxPhase = opts.maxPhase ?? 'p3';
   const hits: ActiveFestivalHit[] = [];
 
   for (const def of FESTIVALS) {

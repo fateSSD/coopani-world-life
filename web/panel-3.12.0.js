@@ -178,6 +178,10 @@ const t = (lang, key, vars) => {
   return s;
 };
 
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (ch) => (
+  ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+));
+
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -2631,6 +2635,7 @@ const MOD_SLOT_HELP_KEY = Object.freeze({
   dlc_career_tools_leave: 'career_academy_tools_leave',
   dlc_career_shift: 'career_academy_shift',
   dlc_career_official_summary: 'dlc3_career_official',
+  party_active_overview: 'growth_social_party',
 });
 
 const HELP_TOPICS = Object.freeze({
@@ -2980,6 +2985,15 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '只要当天有互动来访就会自动记录，不需要额外点击签到。',
       '经常来看看她，她的社交与陪伴心情会更稳定踏实。',
+    ],
+  }),
+  growth_social_party: Object.freeze({
+    title: '邻里聚会与贺岁茶会',
+    what: '只读记录桌宠发起或参加的同城/全服异步接龙聚会、伴手礼往来与民俗彩蛋纪要。',
+    how: [
+      '本页仅作只读留档，想开茶会、逛聚会池或带菜赴约，请在聊天里与桌宠商量。',
+      '主办道具费（常规 30 元 / 节庆 50 元）仅扣自有资金；赴约需带估值 15 元以上且非零花购买的菜肴或特产（入职未满 7 天且自有资金不足 100 元的新手可免礼参会）。',
+      '聚会窗口 24 小时满员即收席；若到期无人赴约，本地熟脸街坊会自动来凑热闹，不冷场。',
     ],
   }),
   growth_journey_link: Object.freeze({
@@ -8419,6 +8433,59 @@ const panels = {
             visCard.append(pChips);
           }
           socialSec.append(visCard);
+
+          // P3 只读聚会卡片（零操作按钮，所有动态字段均经 esc() 转义）
+          const pCard = el('div', 'lf-card');
+          pCard.append(headingWithHelp('h3', '邻里聚会与贺岁茶会', 'growth_social_party', modal));
+          const pView = (d.uiV2 && d.uiV2.partySummary) || null;
+          if (!pView || (!pView.activeHosted && !(Array.isArray(pView.history) && pView.history.length))) {
+            pCard.append(el('p', 'lf-muted', '暂无活跃聚会或历史纪要。想开茶会或带菜赴约，请在聊天里与桌宠商量。'));
+          } else {
+            if (pView.activeHosted) {
+              const ap = pView.activeHosted;
+              const remMin = Math.max(0, Math.round(Number(ap.remainingMinutes) || 0));
+              const remTxt = remMin >= 60 ? `${Math.floor(remMin / 60)} 小时 ${remMin % 60} 分` : `${remMin} 分钟`;
+              const actBox = el('div', 'lf-chips');
+              actBox.style.marginBottom = '6px';
+              actBox.append(
+                el('span', 'lf-chip good', `进行中：${esc(ap.theme)}`),
+                el('span', 'lf-chip info', esc(ap.scopeLabel || (ap.scope === 'global' ? '全服' : '同城'))),
+                el('span', 'lf-chip', `席位 ${Number(ap.guestCount) || 0}/${Number(ap.maxGuests) || 3}`),
+                el('span', 'lf-chip', `剩余 ${remTxt}`),
+              );
+              pCard.append(actBox);
+              if (ap.note) pCard.append(el('p', 'lf-muted', `祝词：${esc(ap.note)}`));
+            }
+            const hist = Array.isArray(pView.history) ? pView.history.slice(0, 20) : [];
+            if (hist.length) {
+              const hList = el('ul', 'lf-list');
+              for (const h of hist) {
+                const guests = Array.isArray(h.guests) ? h.guests : [];
+                const guestSummary = guests.length
+                  ? guests.map((g) => `${esc(g.displayName || '街坊')}${g.giftName ? `（${esc(g.giftName)}）` : ''}`).join('、')
+                  : '';
+                const eggSummary = Array.isArray(h.eggHighlights) && h.eggHighlights.length
+                  ? h.eggHighlights.map((e) => esc(e.label || '')).filter(Boolean).join(' / ')
+                  : '';
+                const bits = [
+                  `【${esc(h.theme)}】`,
+                  esc(h.scopeLabel || (h.scope === 'global' ? '全服' : '同城')),
+                  esc(h.reasonLabel || (h.npcFallback ? '熟脸街坊补位' : '已收束')),
+                  h.settledAt ? fmtLocal(h.settledAt, 'mdhm') : '',
+                ].filter(Boolean);
+                const detail = [
+                  bits.join(' · '),
+                  guestSummary ? `宾客：${guestSummary}` : '',
+                  eggSummary ? `彩蛋：${eggSummary}` : '',
+                  h.summaryText ? esc(h.summaryText) : '',
+                ].filter(Boolean).join(' ｜ ');
+                hList.append(el('li', null, detail));
+              }
+              pCard.append(hList);
+            }
+          }
+          pCard.append(el('p', 'lf-note-line', '本页仅作只读留档，不提供任何操作按钮；开席与赴约均在聊天中由桌宠决定。'));
+          socialSec.append(pCard);
 
           const jCard = el('div', 'lf-card');
           jCard.append(headingWithHelp('h3', '生活 × 旅行与近况', 'growth_journey_link', modal));

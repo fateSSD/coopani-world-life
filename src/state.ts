@@ -40,6 +40,7 @@ import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from '
 import { type JobDef, findJob, mergeJobList, defaultJob, certOf, certPrepScore, checkCertRequirement, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
 import { normSharedLeaseState, type SharedLeaseState } from './duo-lease.ts';
+import { normPartyState, type PartyRuntimeState } from './party.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
   freshGiftCash,
@@ -1204,6 +1205,8 @@ export interface LifeState {
   hubVisitsClaimedIds?: string[];
   /** 总服已部署串门接口（首次成功提交/收到串门事件后置位）；旧服不再探测新接口。 */
   hubVisitsApiReady?: boolean;
+  /** 本体异步接龙式聚会状态（P3，默认 undefined）。 */
+  partyState?: PartyRuntimeState;
   /** 最近一次跑步锻炼结束/有效取消时刻（ISO，用于 4 小时冷却）。 */
   workoutLastAt?: string;
   /** 最近一次便携茶饮触发途中回精的时刻（ISO，4 小时冷却）。 */
@@ -3131,6 +3134,10 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       : (s as Partial<LifeState>).hubVisitsApiReady === false
         ? { hubVisitsApiReady: false as const }
         : {}),
+    ...(() => {
+      const ps = normPartyState((s as Partial<LifeState>).partyState);
+      return ps ? { partyState: ps } : {};
+    })(),
     workoutLastAt: typeof s.workoutLastAt === 'string' && Number.isFinite(Date.parse(s.workoutLastAt)) ? s.workoutLastAt : '',
     drinkEnergyLastAt: typeof s.drinkEnergyLastAt === 'string' && Number.isFinite(Date.parse(s.drinkEnergyLastAt)) ? s.drinkEnergyLastAt : '',
     drinkEnergyActivityKey: typeof s.drinkEnergyActivityKey === 'string' ? s.drinkEnergyActivityKey : '',

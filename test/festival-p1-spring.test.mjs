@@ -109,8 +109,9 @@ test('① 2027 除夕/春节/元宵紫金山天文台静态历法精确命中（
 
   // 非窗口期为空
   assert.deepEqual(resolveActiveFestivals('2027-05-10'), []);
-  // P3 节点默认不激活
-  assert.deepEqual(resolveActiveFestivals('2027-09-15'), []);
+  // P1 隔离态显式传 maxPhase: 'p1'；默认 'p3' 已激活全部 23 节庆
+  assert.deepEqual(resolveActiveFestivals('2027-09-15', { maxPhase: 'p1' }), []);
+  assert.equal(resolveActiveFestivals('2027-09-15')[0]?.def.id, 'mid_autumn');
   assert.equal(resolveActiveFestivals('2027-09-15', { maxPhase: 'p3' })[0]?.def.id, 'mid_autumn');
   assert.equal(diffDateKeys('2027-02-06', '2027-02-05'), 1);
 });
@@ -131,8 +132,9 @@ test('② 跨时区验证：同一 UTC 时刻按 herLocalMoment 分别判定当�
   assert.equal(isChuxiStayUpWindow(la.dateKey, la.hour).active, false);
 });
 
-test('③ 12 道岁末年菜查重 0 冲突，全部 anyOf 食材 ID 在 farm/ranch/recipes/town-life 中真实存在', () => {
-  assert.equal(FESTIVAL_RECIPES.length, 12);
+test('③ 29 道全年节庆与双城年菜（P1 12 + P3 17）查重 0 冲突，全部 anyOf 食材 ID 真实存在', () => {
+  assert.equal(FESTIVAL_RECIPES.length, 29);
+  assert.equal(FESTIVAL_RECIPES.filter((r) => !['fest_cd_cured_pork_pot', 'fest_gz_poon_choi', 'fest_epiphany_king_cake', 'fest_valentine_berry_mousse', 'fest_qingming_qingtuan', 'fest_easter_hot_cross_bun', 'fest_dragon_boat_zongzi', 'fest_gz_dragon_boat_rice', 'fest_qixi_qiaoguo', 'fest_mid_autumn_mooncake', 'fest_chongyang_cake', 'fest_halloween_barmbrack', 'fest_thanksgiving_roast_poultry', 'fest_winter_solstice_mutton_soup', 'fest_christmas_mulled_wine_cake', 'fest_nye_toshikoshi_soba', 'fest_nye_twelve_grapes'].includes(r.id)).length, 12);
   const existingIds = new Set([...RECIPES, ...DLC_CUISINE_RECIPES].map((r) => r.id));
   const existingNames = new Set([...RECIPES, ...DLC_CUISINE_RECIPES].map((r) => r.name));
   const seenFestIds = new Set();
