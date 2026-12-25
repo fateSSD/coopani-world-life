@@ -91,9 +91,9 @@ test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT 零字节回退；开启态 21/24
     };
     assert.deepEqual(Object.values(closed).map((t) => t.length), [20, 23, 26]);
     for (const tools of Object.values(closed)) assert.equal(tools.some((t) => t.name === 'life_school'), false, '关闭 DLC3 时不得暴露 life_school');
-    // d816952 关闭态实测基线（严格 0 字节变动）
-    assert.deepEqual(Object.values(closed).map((t) => payloadOf(t).length), [18_289, 19_340, 21_233]);
-    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(t))), [5847, 6208, 6823]);
+    // P3 life_social(kind="party") 合法扩展 +214 chars 后关闭态实测基线
+    assert.deepEqual(Object.values(closed).map((t) => payloadOf(t).length), [18_503, 19_554, 21_447]);
+    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(t))), [5916, 6277, 6893]);
     assert.equal(LIFE_DEFAULTS().dlcCareerAcademyEnabled, false, '默认必须关闭');
 
     const open = {
@@ -101,9 +101,9 @@ test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT 零字节回退；开启态 21/24
       full: mk({ ...on, dlcCareerAcademyEnabled: true, dlcEstateEnabled: true, ...hub, imageEnabled: true, diaryEnabled: true }),
       all: mk({ ...on, dlcCareerAcademyEnabled: true, ...hub, allowModelManageMedia: true }),
     };
-    // 阶段 2 追加 life_career 后：开启态 22 / 25 / 28，净荷同步 +1,952 字符（关闭态断言不变）
+    // 阶段 2 追加 life_career 且 P3 扩展 life_social 后：开启态 22 / 25 / 28
     assert.deepEqual(Object.values(open).map((t) => t.length), [22, 25, 28]);
-    assert.deepEqual(Object.values(open).map((t) => payloadOf(t).length), [19_961, 21_012, 22_905]);
+    assert.deepEqual(Object.values(open).map((t) => payloadOf(t).length), [20_175, 21_226, 23_119]);
     const single = payloadOf([open.all.at(-2)]);
     assert.equal(single.length, 721, `life_school 净荷 chars ${single.length}`);
     assert.equal(estTokens(single), 230);

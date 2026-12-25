@@ -8448,13 +8448,13 @@ const panels = {
               const actBox = el('div', 'lf-chips');
               actBox.style.marginBottom = '6px';
               actBox.append(
-                el('span', 'lf-chip good', `进行中：${esc(ap.theme)}`),
-                el('span', 'lf-chip info', esc(ap.scopeLabel || (ap.scope === 'global' ? '全服' : '同城'))),
+                el('span', 'lf-chip good', `进行中：${ap.theme || ''}`),
+                el('span', 'lf-chip info', ap.scopeLabel || (ap.scope === 'global' ? '全服' : '同城')),
                 el('span', 'lf-chip', `席位 ${Number(ap.guestCount) || 0}/${Number(ap.maxGuests) || 3}`),
                 el('span', 'lf-chip', `剩余 ${remTxt}`),
               );
               pCard.append(actBox);
-              if (ap.note) pCard.append(el('p', 'lf-muted', `祝词：${esc(ap.note)}`));
+              if (ap.note) pCard.append(el('p', 'lf-muted', `祝词：${ap.note}`));
             }
             const hist = Array.isArray(pView.history) ? pView.history.slice(0, 20) : [];
             if (hist.length) {
@@ -8462,22 +8462,22 @@ const panels = {
               for (const h of hist) {
                 const guests = Array.isArray(h.guests) ? h.guests : [];
                 const guestSummary = guests.length
-                  ? guests.map((g) => `${esc(g.displayName || '街坊')}${g.giftName ? `（${esc(g.giftName)}）` : ''}`).join('、')
+                  ? guests.map((g) => `${g.displayName || '街坊'}${g.giftName ? `（${g.giftName}）` : ''}`).join('、')
                   : '';
                 const eggSummary = Array.isArray(h.eggHighlights) && h.eggHighlights.length
-                  ? h.eggHighlights.map((e) => esc(e.label || '')).filter(Boolean).join(' / ')
+                  ? h.eggHighlights.map((e) => String(e.label || '')).filter(Boolean).join(' / ')
                   : '';
                 const bits = [
-                  `【${esc(h.theme)}】`,
-                  esc(h.scopeLabel || (h.scope === 'global' ? '全服' : '同城')),
-                  esc(h.reasonLabel || (h.npcFallback ? '熟脸街坊补位' : '已收束')),
+                  `【${h.theme || ''}】`,
+                  h.scopeLabel || (h.scope === 'global' ? '全服' : '同城'),
+                  h.reasonLabel || (h.npcFallback ? '熟脸街坊补位' : '已收束'),
                   h.settledAt ? fmtLocal(h.settledAt, 'mdhm') : '',
                 ].filter(Boolean);
                 const detail = [
                   bits.join(' · '),
                   guestSummary ? `宾客：${guestSummary}` : '',
                   eggSummary ? `彩蛋：${eggSummary}` : '',
-                  h.summaryText ? esc(h.summaryText) : '',
+                  h.summaryText ? String(h.summaryText) : '',
                 ].filter(Boolean).join(' ｜ ');
                 hList.append(el('li', null, detail));
               }

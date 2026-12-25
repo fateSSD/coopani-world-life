@@ -35,6 +35,7 @@ import {
   FISH_SURPLUS_TTL_MS,
   WHOLE_FISH_RECIPE_ID,
   capPositiveFacetDelta,
+  clampCombinedPositiveFacets,
   isFishSurplusEligibleDate,
   matchesFishSurplusQuery,
   rollDumplingFortune,
@@ -1229,6 +1230,7 @@ export function applyCookRecipe(
   // mode === 'eat'：进入耗时烹饪活动，按分钟渐进结算高饱腹高心情，并写入 activeMealBuff（兼容槽只读投影）
   absorbPlannedPantry();
   gainCookingExperience(state, recipe);
+  const facetsBeforeMeal = { ...(state.moodFacets ?? defaultMoodFacets()) };
   const mealRes = applyMainMealEffectOnEat(state, {
     id: recipe.id,
     recipeId: recipe.id,
@@ -1293,11 +1295,16 @@ export function applyCookRecipe(
         expiresAt: new Date(nowMs + f.moodlet.hours * 3_600_000).toISOString(),
       });
     }
-    const capped = capPositiveFacetDelta(f.facetDelta, 10);
+    const curFacets = state.moodFacets ?? defaultMoodFacets();
+    const usedPos = Math.max(0, curFacets.cozy - facetsBeforeMeal.cozy)
+      + Math.max(0, curFacets.focus - facetsBeforeMeal.focus)
+      + Math.max(0, curFacets.pride - facetsBeforeMeal.pride);
+    const capped = capPositiveFacetDelta(f.facetDelta, Math.max(0, 10 - usedPos));
     if (capped) {
-      state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), capped);
-      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
+      state.moodFacets = applyMoodFacetDelta(curFacets, capped);
     }
+    state.moodFacets = clampCombinedPositiveFacets(facetsBeforeMeal, state.moodFacets ?? defaultMoodFacets(), 10);
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
     if (f.extraFun > 0) {
       state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + f.extraFun));
     }
@@ -1333,11 +1340,16 @@ export function applyCookRecipe(
         kind: egg.moodlet.kind,
         expiresAt: new Date(nowMs + egg.moodlet.hours * 3_600_000).toISOString(),
       });
-      const capped = capPositiveFacetDelta(egg.facetDelta, 10);
+      const curFacets = state.moodFacets ?? defaultMoodFacets();
+      const usedPos = Math.max(0, curFacets.cozy - facetsBeforeMeal.cozy)
+        + Math.max(0, curFacets.focus - facetsBeforeMeal.focus)
+        + Math.max(0, curFacets.pride - facetsBeforeMeal.pride);
+      const capped = capPositiveFacetDelta(egg.facetDelta, Math.max(0, 10 - usedPos));
       if (capped) {
-        state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), capped);
-        state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
+        state.moodFacets = applyMoodFacetDelta(curFacets, capped);
       }
+      state.moodFacets = clampCombinedPositiveFacets(facetsBeforeMeal, state.moodFacets ?? defaultMoodFacets(), 10);
+      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
       pushMemory(state, egg.note, now);
     }
   }
@@ -1477,6 +1489,7 @@ export function applyEatCookedDish(
   consumeCookedDish(dishes, 1, target.id);
   const matchedDishRecipe = resolveLegacyRecipe(target.recipeId) ?? resolveLegacyRecipe(target.name);
   const effectRecipeId = matchedDishRecipe?.id ?? target.recipeId;
+  const facetsBeforeEat = { ...(state.moodFacets ?? defaultMoodFacets()) };
   const mealRes = applyMainMealEffectOnEat(state, {
     id: effectRecipeId,
     recipeId: effectRecipeId,
@@ -1537,11 +1550,16 @@ export function applyEatCookedDish(
         expiresAt: new Date(nowMs + f.moodlet.hours * 3_600_000).toISOString(),
       });
     }
-    const capped = capPositiveFacetDelta(f.facetDelta, 10);
+    const curFacets = state.moodFacets ?? defaultMoodFacets();
+    const usedPos = Math.max(0, curFacets.cozy - facetsBeforeEat.cozy)
+      + Math.max(0, curFacets.focus - facetsBeforeEat.focus)
+      + Math.max(0, curFacets.pride - facetsBeforeEat.pride);
+    const capped = capPositiveFacetDelta(f.facetDelta, Math.max(0, 10 - usedPos));
     if (capped) {
-      state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), capped);
-      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
+      state.moodFacets = applyMoodFacetDelta(curFacets, capped);
     }
+    state.moodFacets = clampCombinedPositiveFacets(facetsBeforeEat, state.moodFacets ?? defaultMoodFacets(), 10);
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
     if (f.extraFun > 0) {
       state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + f.extraFun));
     }
@@ -1577,11 +1595,16 @@ export function applyEatCookedDish(
         kind: egg.moodlet.kind,
         expiresAt: new Date(nowMs + egg.moodlet.hours * 3_600_000).toISOString(),
       });
-      const capped = capPositiveFacetDelta(egg.facetDelta, 10);
+      const curFacets = state.moodFacets ?? defaultMoodFacets();
+      const usedPos = Math.max(0, curFacets.cozy - facetsBeforeEat.cozy)
+        + Math.max(0, curFacets.focus - facetsBeforeEat.focus)
+        + Math.max(0, curFacets.pride - facetsBeforeEat.pride);
+      const capped = capPositiveFacetDelta(egg.facetDelta, Math.max(0, 10 - usedPos));
       if (capped) {
-        state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), capped);
-        state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
+        state.moodFacets = applyMoodFacetDelta(curFacets, capped);
       }
+      state.moodFacets = clampCombinedPositiveFacets(facetsBeforeEat, state.moodFacets ?? defaultMoodFacets(), 10);
+      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
       pushMemory(state, egg.note, now);
     }
   }

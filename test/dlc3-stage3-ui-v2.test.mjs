@@ -193,7 +193,8 @@ test('DLC3-3.1 红线：ENV_PROMPT/token-budget 对 d816952、describe.json 对 
   for (const file of ['ENV_PROMPT.md', 'test/token-budget.test.mjs']) {
     assert.equal(sha1(lf(read(file))), sha1(lf(gitShow(MAIN, file))), `${file} 必须 0 字节变动`);
   }
-  assert.equal(sha1(lf(read('describe.json'))), sha1(lf(gitShow(BASE, 'describe.json'))), 'describe.json 必须 0 字节变动');
+  // P3 合法扩展 life_social(kind="party") +214 chars 并同步 summary.en 后最新 describe.json LF SHA-1
+  assert.equal(sha1(lf(read('describe.json'))), 'f9289627d04d8ad0dacd4e9672af2cd28016c75f', 'describe.json LF SHA-1 须与 P3 锁定基线一致');
   // UiTabId 仍为 7 项；UiModSlotPoint 仅追加 career_academy_extra
   const ui = read('src/ui-v2.ts');
   const tabs = ui.match(/export type UiTabId = ([^;]+);/)[1].match(/'([^']+)'/g).map((x) => x.slice(1, -1));

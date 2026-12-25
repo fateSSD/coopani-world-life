@@ -4106,11 +4106,13 @@ export class LifeWorld implements World {
               };
               const rec = recordPartyHistory(this.state, summary, now.getTime(), {
                 strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)),
+                selfPetId: this.currentAuthPetId(),
               });
               if (rec.added) {
                 this.saveDeliveredState();
                 this.emitLifeBroadcast(now);
-                const rewardBit = rec.delta ? `（社交 +${rec.delta.social}、娱乐 +${rec.delta.fun}，收益系数 ${Math.round(rec.rewardMult * 100)}%）` : '';
+                const knowBit = rec.delta?.know ? `、见识 +${rec.delta.know}` : '';
+                const rewardBit = rec.delta ? `（社交 +${rec.delta.social}、娱乐 +${rec.delta.fun}${knowBit}，收益系数 ${Math.round(rec.rewardMult * 100)}%）` : '';
                 this.pushPartyDeferred(`party-settled:${partyId}`, `${summary.summaryText}${rewardBit}`);
               }
             }
@@ -11471,7 +11473,82 @@ export class LifeWorld implements World {
       return Math.round(Number(hit?.price) || 0);
     };
 
+    // P1-3：pendingHost 闭环对账纯辅助方法（命中服务端已落库则同步 activeHosted 并补记未写账本；确未落库则幂等原路退费）
+    const reconcilePendingHost = (
+      stData: { activeHosted: any; openParties: any[]; recentParties: any[] },
+      selfPetId: string,
+    ): { settled: 'matched' | 'refunded' | 'none'; note: string } => {
+      const ph = ps.pendingHost;
+      if (!ph) return { settled: 'none', note: '' };
+      const allHosted = [
+        ...(stData.activeHosted ? [stData.activeHosted] : []),
+        ...(Array.isArray(stData.openParties) ? stData.openParties : []),
+        ...(Array.isArray(stData.recentParties) ? stData.recentParties : []),
+      ];
+      const matched = allHosted.find((p) => {
+        if (!p || p.status === 'cancelled') return false;
+        const isMine = p.role === 'host' || (selfPetId && p.hostPetId === selfPetId);
+        if (!isMine) return false;
+        if (p.theme !== ph.theme || p.scope !== ph.scope || Number(p.maxGuests) !== ph.maxGuests) return false;
+        if (String(p.festivalId || '') !== ph.festivalId) return false;
+        const createdMs = p.createdAt ? Date.parse(p.createdAt) : NaN;
+        if (Number.isFinite(createdMs) && createdMs < ph.ts - 5 * 60_000) return false;
+        return true;
+      });
+      if (matched) {
+        if (matched.status === 'open') {
+          ps.activeHosted = {
+            partyId: matched.partyId,
+            scope: matched.scope,
+            theme: matched.theme,
+            festivalId: matched.festivalId || '',
+            note: matched.note || '',
+            maxGuests: matched.maxGuests,
+            guestCount: matched.guestCount,
+            hostFeeOwn: matched.hostFeeOwn ?? ph.fee,
+            status: 'open',
+            expiresAt: matched.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
+            createdAt: matched.createdAt ?? new Date(ph.ts).toISOString(),
+            mode: 'hub',
+          };
+        }
+        const ledgerId = `party-host-${matched.partyId}`;
+        if (!readLedger(this.opts.dataDir, 200).some((r) => r.id === ledgerId)) {
+          appendLedger(this.opts.dataDir, {
+            id: ledgerId,
+            ts: matched.createdAt ?? now.toISOString(),
+            kind: 'expense',
+            amount: matched.hostFeeOwn ?? ph.fee,
+            source: 'party_host',
+            payee: '聚会茶具与布置',
+            note: `发起联机聚会「${ph.theme}」（对账补记，own_only 销毁）`,
+          });
+        }
+        ps.pendingHost = null;
+        this.saveDeliveredState();
+        this.emitLifeBroadcast(now);
+        return { settled: 'matched', note: `已对账确认此前发起的聚会「${ph.theme}」（id:${matched.partyId}）已在服务端开席，账本已补齐。` };
+      }
+      const ref = refundCancelledParty(this.state, `pending_host_${ph.idemKey}`, ph.fee);
+      if (!ref.alreadyRefunded && ref.refunded > 0) {
+        appendLedger(this.opts.dataDir, {
+          id: `party-refund-pending-${ph.idemKey}`,
+          ts: now.toISOString(),
+          kind: 'income',
+          amount: ref.refunded,
+          source: 'party_cancel_refund',
+          payee: '聚会未开席退回',
+          note: `联机发起「${ph.theme}」经服务端对账确未落库，自有资金原路退回`,
+        });
+      }
+      ps.pendingHost = null;
+      this.saveDeliveredState();
+      this.emitLifeBroadcast(now);
+      return { settled: 'refunded', note: `经服务端对账，此前「${ph.theme}」确未开席，预扣自有资金 ¥${ref.refunded} 已原路退回。` };
+    };
+
     if (action === 'status') {
+      let reconcileNote = '';
       if (this.isHubMode()) {
         const auth = await this.ensureHubReady(generation);
         if (generation !== this.stateGeneration) return cleared();
@@ -11479,6 +11556,8 @@ export class LifeWorld implements World {
           const stRes = await hubPartyStatus(this.activeHubUrl(), auth.token);
           if (generation !== this.stateGeneration) return cleared();
           if (stRes.ok && stRes.data) {
+            const rc = reconcilePendingHost(stRes.data, auth.petId);
+            if (rc.note) reconcileNote = rc.note;
             const act = stRes.data.activeHosted;
             if (act && act.status === 'open') {
               ps.activeHosted = {
@@ -11505,6 +11584,10 @@ export class LifeWorld implements World {
       }
       const view = buildPartyPanelView(ps, now.getTime());
       const lines: string[] = [];
+      if (reconcileNote) lines.push(reconcileNote);
+      if (ps.pendingHost) {
+        lines.push(`存在待对账聚会发起凭据：「${ps.pendingHost.theme}」（预扣自有 ¥${ps.pendingHost.fee}，稍后重试对账）。`);
+      }
       if (view.activeHosted) {
         const a = view.activeHosted;
         lines.push(`当前开放聚会：「${a.theme}」（id:${a.partyId}，${a.scopeLabel}，${a.guestCount}/${a.maxGuests} 人，剩余约 ${a.remainingMinutes} 分钟，开销自有 ¥${a.hostFeeOwn}）。`);
@@ -11547,6 +11630,22 @@ export class LifeWorld implements World {
     }
 
     if (action === 'host') {
+      if (ps.pendingHost && this.isHubMode()) {
+        const preAuth = await this.ensureHubReady(generation);
+        if (generation !== this.stateGeneration) return cleared();
+        if (preAuth) {
+          const stRes = await hubPartyStatus(this.activeHubUrl(), preAuth.token);
+          if (generation !== this.stateGeneration) return cleared();
+          if (stRes.ok && stRes.data) {
+            const rc = reconcilePendingHost(stRes.data, preAuth.petId);
+            if (rc.settled === 'matched') {
+              return { text: rc.note };
+            }
+          } else {
+            return { text: `上一笔聚会「${ps.pendingHost.theme}」发起回执待确认（预扣自有 ¥${ps.pendingHost.fee}），暂无法连接服务端对账，本次不重复扣款。` };
+          }
+        }
+      }
       if (ps.activeHosted && ps.activeHosted.status === 'open') {
         return { text: `当前已有开放中的聚会「${ps.activeHosted.theme}」（id:${ps.activeHosted.partyId}），同一时间最多保留 1 场。` };
       }
@@ -11566,6 +11665,18 @@ export class LifeWorld implements World {
       if (!deb.ok) {
         const own = this.state.money.ownCash ?? this.state.money.cash;
         return { text: `发起「${theme}」需要自有资金 ¥${fee}（${festivalId ? '节庆盛宴' : '常规茶会'}道具费，严禁动用零花钱），当前自有资金 ¥${own}，未开席。` };
+      }
+      if (this.isHubMode()) {
+        const preIdem = `pty-host-${this.currentAuthPetId() || 'me'}-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        ps.pendingHost = {
+          idemKey: preIdem,
+          fee,
+          theme,
+          festivalId,
+          scope,
+          maxGuests,
+          ts: now.getTime(),
+        };
       }
       this.saveDeliveredState();
 
@@ -11621,12 +11732,13 @@ export class LifeWorld implements World {
       const auth = await this.ensureHubReady(generation);
       if (generation !== this.stateGeneration) return cleared();
       if (!auth) {
+        ps.pendingHost = null;
         refundCancelledParty(this.state, `fail_auth_${now.getTime()}`, fee);
         this.saveDeliveredState();
         return { text: `Hub 登录状态不可用，已将自有资金 ¥${fee} 原路退回，未开席。` };
       }
 
-      const idemKey = `pty-host-${auth.petId}-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const idemKey = ps.pendingHost?.idemKey || `pty-host-${auth.petId}-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const res = await hubPartyHost(this.activeHubUrl(), auth.token, {
         scope,
         theme,
@@ -11637,14 +11749,16 @@ export class LifeWorld implements World {
       }, idemKey);
       if (generation !== this.stateGeneration) return cleared();
       if (!res.ok || !res.data) {
-        // 请求未落地时原路退回 ownCash（明确失败错误码才自动退款，超时/网络异常提示稍后查 status）
+        // 4xx 确定性失败：立刻原路退回 ownCash 并清 pendingHost；5xx/超时保留 pendingHost 待 status/重试闭环对账
         if (res.status >= 400 && res.status < 500) {
+          ps.pendingHost = null;
           refundCancelledParty(this.state, `fail_host_${idemKey}`, fee);
           this.saveDeliveredState();
           return { text: `发起聚会失败（${res.errorMessage || res.errorCode}），自有资金 ¥${fee} 已原路退回。` };
         }
-        return { text: `发起聚会回执暂未确认（${res.errorMessage || '网络波动'}），请稍后用 action="status" 核对状态；期间不会重复扣款。` };
+        return { text: `发起聚会回执暂未确认（${res.errorMessage || '网络波动'}），已保留对账凭据（预扣自有 ¥${fee}），请稍后用 action="status" 核对；若服务端未开席将自动原路退回。` };
       }
+      ps.pendingHost = null;
       ps.activeHosted = {
         partyId: res.data.partyId,
         scope: res.data.scope,
@@ -11750,7 +11864,7 @@ export class LifeWorld implements World {
           })),
           summaryText: String(raw.summaryText || `「${String(raw.theme || '邻里茶会')}」满员圆满收席。`),
         };
-        recordPartyHistory(this.state, summary, now.getTime(), { strictHome });
+        recordPartyHistory(this.state, summary, now.getTime(), { strictHome, selfPetId: auth.petId });
         this.pushPartyDeferred(`party-settled:${partyId}`, summary.summaryText);
       }
       this.saveDeliveredState();
@@ -11766,13 +11880,36 @@ export class LifeWorld implements World {
     if (action === 'cancel') {
       const partyId = String(args?.party_id ?? ps.activeHosted?.partyId ?? '').trim();
       if (!partyId) return { text: '当前没有可取消的聚会，请指定 party_id。' };
-      const feeToRefund = ps.activeHosted?.partyId === partyId ? ps.activeHosted.hostFeeOwn : 30;
       if (!this.isHubMode()) {
         return { text: '单机聚会已即时成席，无需取消；如需退回费用仅适用于联机无人赴约的开放聚会。' };
       }
       const auth = await this.ensureHubReady(generation);
       if (generation !== this.stateGeneration) return cleared();
       if (!auth) return { text: 'Hub 登录状态不可用，暂未取消聚会，费用未动。' };
+      // P1-1：若 activeHosted 缺失或 partyId 不匹配，退款前先从服务端拉取真实 hostFeeOwn
+      let feeToRefund: number | null = ps.activeHosted?.partyId === partyId ? ps.activeHosted.hostFeeOwn : null;
+      let fallbackFestId = ps.activeHosted?.partyId === partyId ? ps.activeHosted.festivalId : '';
+      if (feeToRefund === null) {
+        const stRes = await hubPartyStatus(this.activeHubUrl(), auth.token);
+        if (generation !== this.stateGeneration) return cleared();
+        if (stRes.ok && stRes.data) {
+          const allP = [
+            ...(stRes.data.activeHosted ? [stRes.data.activeHosted] : []),
+            ...(Array.isArray(stRes.data.openParties) ? stRes.data.openParties : []),
+            ...(Array.isArray(stRes.data.recentParties) ? stRes.data.recentParties : []),
+          ];
+          const found = allP.find((p) => p && p.partyId === partyId);
+          if (found) {
+            if (typeof found.hostFeeOwn === 'number' && Number.isFinite(found.hostFeeOwn) && found.hostFeeOwn >= 0) {
+              feeToRefund = Math.round(found.hostFeeOwn);
+            }
+            if (found.festivalId) fallbackFestId = String(found.festivalId);
+          }
+        }
+      }
+      if (feeToRefund === null) {
+        feeToRefund = partyFeeFor(fallbackFestId);
+      }
       const res = await hubPartyCancel(this.activeHubUrl(), auth.token, partyId, `pty-cancel-${auth.petId}-${partyId}`);
       if (generation !== this.stateGeneration) return cleared();
       if (!res.ok || !res.data || res.data.status !== 'cancelled' || !res.data.refundAllowed) {

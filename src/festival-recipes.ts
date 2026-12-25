@@ -686,6 +686,29 @@ export function capPositiveFacetDelta(
   return any ? out : null;
 }
 
+/**
+ * 将「正餐基础 + 节庆彩蛋」整次食用的正面 moodFacets 总增量联合封顶至 maxSum（默认 10）。
+ * 不影响其它未超限彩蛋或非节庆正餐。
+ */
+export function clampCombinedPositiveFacets(
+  before: { cozy: number; focus: number; pride: number; fatigue: number; gloom: number },
+  after: { cozy: number; focus: number; pride: number; fatigue: number; gloom: number },
+  maxSum = 10,
+): { cozy: number; focus: number; pride: number; fatigue: number; gloom: number } {
+  const keys: Array<'cozy' | 'focus' | 'pride'> = ['cozy', 'focus', 'pride'];
+  let remaining = Math.max(0, Math.floor(maxSum));
+  const out = { ...after };
+  for (const k of keys) {
+    const diff = after[k] - before[k];
+    if (diff > 0) {
+      const keep = Math.min(diff, remaining);
+      out[k] = before[k] + keep;
+      remaining -= keep;
+    }
+  }
+  return out;
+}
+
 export interface FestivalDishEggResult {
   eggId: string;
   label: string;

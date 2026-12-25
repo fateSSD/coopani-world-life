@@ -100,8 +100,19 @@ export interface PartySummaryRecord {
   rewardMult?: number;
 }
 
+export interface PartyPendingHost {
+  idemKey: string;
+  fee: number;
+  theme: string;
+  festivalId: string;
+  scope: PartyScope;
+  maxGuests: number;
+  ts: number;
+}
+
 export interface PartyRuntimeState {
   activeHosted?: PartyActiveHosted | null;
+  pendingHost?: PartyPendingHost | null;
   rewardTimestamps: number[];
   history: PartySummaryRecord[];
   pendingCancelIds: string[];
@@ -111,6 +122,7 @@ export interface PartyRuntimeState {
 export function freshPartyState(): PartyRuntimeState {
   return {
     activeHosted: null,
+    pendingHost: null,
     rewardTimestamps: [],
     history: [],
     pendingCancelIds: [],
@@ -257,6 +269,24 @@ export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
       };
     }
   }
+  let pendingHost: PartyPendingHost | null = null;
+  if (o.pendingHost && typeof o.pendingHost === 'object' && !Array.isArray(o.pendingHost)) {
+    const p = o.pendingHost as Record<string, unknown>;
+    const idemKey = normStr(p.idemKey, 100);
+    const theme = normStr(p.theme, 40);
+    const ts = Number(p.ts);
+    if (idemKey && theme && Number.isFinite(ts) && ts > 0) {
+      pendingHost = {
+        idemKey,
+        fee: normInt(p.fee, 0, 500, PARTY_REGULAR_FEE),
+        theme,
+        festivalId: normStr(p.festivalId, 40),
+        scope: p.scope === 'global' ? 'global' : 'same_town',
+        maxGuests: normInt(p.maxGuests, 2, 4, 3),
+        ts: Math.round(ts),
+      };
+    }
+  }
   const rewardTimestamps = Array.isArray(o.rewardTimestamps)
     ? o.rewardTimestamps.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0).slice(-32)
     : [];
@@ -278,6 +308,7 @@ export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
   );
   return {
     activeHosted,
+    pendingHost,
     rewardTimestamps,
     history,
     pendingCancelIds: normIdArr(o.pendingCancelIds),
@@ -561,18 +592,19 @@ export function recordPartyHistory(
   state: {
     partyState?: PartyRuntimeState;
     vitals: { social: number; fun: number };
+    knowledge?: number;
     moodFacets?: MoodFacets;
     mood?: number;
     homeDecor?: Parameters<typeof computeMoodBaselineOpts>[0]['homeDecor'];
   },
   summary: PartySummaryRecord,
   nowMs: number,
-  opts: { strictHome?: boolean; applyReward?: boolean } = {},
+  opts: { strictHome?: boolean; applyReward?: boolean; selfPetId?: string } = {},
 ): {
   added: boolean;
   appliedReward: boolean;
   rewardMult: number;
-  delta: { social: number; fun: number; cozy: number; pride: number } | null;
+  delta: { social: number; fun: number; cozy: number; pride: number; know?: number } | null;
 } {
   const ps = ensurePartyState(state);
   if (ps.history.some((h) => h.partyId === summary.partyId)) {
@@ -580,19 +612,48 @@ export function recordPartyHistory(
   }
 
   let rewardMult = 0;
-  let delta: { social: number; fun: number; cozy: number; pride: number } | null = null;
+  let delta: { social: number; fun: number; cozy: number; pride: number; know?: number } | null = null;
   let appliedReward = false;
   if (opts.applyReward !== false) {
     const decay = partyDecayMultiplier(ps, nowMs);
     rewardMult = decay.mult;
-    delta = partyRewardDelta(rewardMult);
+    const base = partyRewardDelta(rewardMult);
+    // P2-2：应用单次原子民俗彩蛋效果（严禁印钱；正面 moodFacets 与基础奖励合并封顶 <= 10）
+    const selfId = String(opts.selfPetId || '').trim();
+    const matchedGuests = selfId
+      ? summary.guests.filter((g) => g.guestPetId === selfId)
+      : summary.guests;
+    const eggPool = matchedGuests.length > 0 ? matchedGuests : summary.guests;
+    let eggCozy = 0;
+    let eggPride = 0;
+    let eggKnow = 0;
+    for (const g of eggPool) {
+      const eff = g.eggResult?.effects;
+      if (!eff || typeof eff !== 'object') continue;
+      const ec = Number(eff.cozy);
+      const ep = Number(eff.pride);
+      const ek = Number(eff.know);
+      if (Number.isFinite(ec) && ec > eggCozy) eggCozy = Math.min(6, Math.round(ec));
+      if (Number.isFinite(ep) && ep > eggPride) eggPride = Math.min(6, Math.round(ep));
+      if (Number.isFinite(ek) && ek > eggKnow) eggKnow = Math.min(2, Math.round(ek));
+    }
+    const rawCozy = Math.max(0, base.cozy + eggCozy);
+    const rawPride = Math.max(0, base.pride + eggPride);
+    const capCozy = Math.min(rawCozy, PARTY_MAX_POS_FACET_SUM);
+    const capPride = Math.min(rawPride, Math.max(0, PARTY_MAX_POS_FACET_SUM - capCozy));
+    if (eggKnow > 0 && typeof state.knowledge === 'number' && Number.isFinite(state.knowledge)) {
+      state.knowledge = Math.round(Math.min(100, state.knowledge + eggKnow) * 100) / 100;
+    }
+    delta = {
+      social: base.social,
+      fun: base.fun,
+      cozy: capCozy,
+      pride: capPride,
+      ...(eggKnow > 0 ? { know: eggKnow } : {}),
+    };
     state.vitals.social = Math.max(0, Math.min(100, state.vitals.social + delta.social));
     state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + delta.fun));
-    const capped = {
-      cozy: Math.min(delta.cozy, PARTY_MAX_POS_FACET_SUM),
-      pride: Math.min(delta.pride, Math.max(0, PARTY_MAX_POS_FACET_SUM - Math.min(delta.cozy, PARTY_MAX_POS_FACET_SUM))),
-    };
-    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), capped);
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { cozy: capCozy, pride: capPride });
     state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
     const cutoff = nowMs - PARTY_DECAY_WINDOW_MS;
     ps.rewardTimestamps = [...ps.rewardTimestamps.filter((ts) => ts >= cutoff), nowMs].slice(-32);

@@ -309,8 +309,8 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     };
     const closedTools = Object.values(closed);
     assert.deepEqual(closedTools.map((t) => t.length), [20, 23, 26]);
-    assert.deepEqual(closedTools.map((t) => payloadOf(t).length), [18_289, 19_340, 21_233], '关闭态字符数与 d816952 完全一致');
-    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(t))), [5847, 6208, 6823]);
+    assert.deepEqual(closedTools.map((t) => payloadOf(t).length), [18_503, 19_554, 21_447], '关闭态字符数与 P3 合法扩展基线一致');
+    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(t))), [5916, 6277, 6893]);
     for (const tools of closedTools) assert.equal(tools.some((t) => t.name === 'life_career' || t.name === 'life_school'), false);
     const open = {
       def: mk({ ...on, dlcCareerAcademyEnabled: true }),
@@ -319,8 +319,8 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     };
     const openTools = Object.values(open);
     assert.deepEqual(openTools.map((t) => t.length), [22, 25, 28]);
-    assert.deepEqual(openTools.map((t) => payloadOf(t).length), [19_961, 21_012, 22_905]);
-    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(t))), [6382, 6744, 7359]);
+    assert.deepEqual(openTools.map((t) => payloadOf(t).length), [20_175, 21_226, 23_119]);
+    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(t))), [6452, 6813, 7428]);
     const single = payloadOf([open.all.at(-1)]);
     assert.equal(single.length, 953, `life_career 净荷 chars ${single.length}`);
     assert.equal(estTokens(single), 306);
