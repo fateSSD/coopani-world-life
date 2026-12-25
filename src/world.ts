@@ -137,14 +137,16 @@ import {
   settlePetSitter, hirePetSitter, unhirePetSitter, petSitterDailyFee, PET_SITTER_PLANS,
   type PetSettlementEvent,
 } from './home-pets.ts';
-import { pauseDlcCareerTimers, resumeDlcCareerTimers, type CareerCertLevel, type CareerSchoolTier } from './dlc-career-types.ts';
+import { CAREER_MAJOR_LABEL, CAREER_MAJOR_SPECS, CAREER_SCHOOL_TIER_SPECS, CAREER_TOOLS, CAREER_TOOL_BRIDGE, careerCourseName } from './dlc-career-data.ts';
+import { careerDayKey, pauseDlcCareerTimers, resumeDlcCareerTimers, type CareerCertLevel, type CareerSchoolTier } from './dlc-career-types.ts';
 import {
   attendCareerClass, buildCareerCatalog, buyCareerSupply, enrollCareerSchool,
   settleDlcCareerSchoolAt, startCareerGradExam, startCareerPlacementExam, studyCareerBookAtHome,
   type CareerActionResult,
 } from './dlc-career-school.ts';
 import {
-  buildCareerAcademySummary, buildCareerBoard, endCareerShift, equipCareerTools, settleDlcCareerAt,
+  buildCareerAcademySummary, buildCareerBoard, careerExamBoard, careerLeaveQuota, careerPartTimeBoard, endCareerShift,
+  equipCareerTools, settleDlcCareerAt,
   startCareerExam, startCareerOvertime, startCareerPartTime, startCareerShift, takeCareerLeave,
   type CareerLedger,
 } from './dlc-career-engine.ts';
@@ -1336,6 +1338,131 @@ export class LifeWorld implements World {
         render: () => (this.cfg.dlcCareerAcademyEnabled && !this.stateCleared ? { text: buildCareerAcademySummary(this.state, this.now()) } : null),
       }, { trigger: 'piggyback' });
     } catch { /* 摘要只是搭车提示，宿主拒收不影响状态 */ }
+  }
+
+  /** 三期职业学院只读快照（面板展示用）：关闭时只回报开关；开启时附计数与 1–2 条纯中文建议，不含任何可执行入口。 */
+  private careerAcademySnapshot(now: Date): Record<string, unknown> {
+    if (!this.cfg.dlcCareerAcademyEnabled) return { enabled: false };
+    const c = this.state.dlcCareer;
+    return {
+      enabled: true,
+      paused: c?.pausedAtMs != null,
+      enrollments: c?.school.enrollments.length ?? 0,
+      diplomas: Object.values(c?.school.diplomas ?? {}).reduce((n, tiers) => n + (tiers?.length ?? 0), 0),
+      certs: Object.values(c?.certs ?? {}).filter((x) => x && x.status !== 'unlicensed').length,
+      tools: c?.tools.ownedIds.length ?? 0,
+      recommendedActions: buildCareerBoard(this.state, now).recommendedActions,
+    };
+  }
+
+  /** 三期职业学院只读卡片：关闭时零卡片；开启时 3 张挂在职业页 + 1 张挂在官方生态区，全部 readOnly、纯中文。 */
+  private careerAcademySlotCards(now: Date): Record<string, unknown>[] {
+    if (!this.cfg.dlcCareerAcademyEnabled) return [];
+    const c = this.state.dlcCareer;
+    const nowMs = now.getTime();
+    const today = careerDayKey(nowMs);
+    const L: Record<string, string> = {
+      junior: '初级', mid: '中级', senior: '高级', formal: '正式有效', grace: '复核宽限期', unlicensed: '暂未持证',
+      normal: '一般班', duty: '值守班', intense: '高强度班', finish: '正常结清', cancel: '取消早退',
+      defect: '次品', qualified: '合格', good: '良品', fine: '精品', masterpiece: '臻品',
+      placement: '插班考', graduation: '毕业考', working: '进行中', duty_break: '工间休整中', overtime: '续班中',
+    };
+    const tierLabel = Object.fromEntries(CAREER_SCHOOL_TIER_SPECS.map((t) => [t.tier, t.label]));
+    const dayLeft = (ms: number) => Math.max(0, Math.ceil((ms - nowMs) / 86_400_000));
+    const minsLeft = (ms: number) => Math.max(1, Math.ceil((ms - nowMs) / 60_000));
+    const specs = CAREER_MAJOR_SPECS;
+
+    const certText = (major: string): string => {
+      const cert = c?.certs[major];
+      return cert?.level && cert.status !== 'unlicensed'
+        ? `${L[cert.level]}${L[cert.status]}（剩 ${dayLeft(cert.expiresAtMs)} 天）`
+        : L.unlicensed;
+    };
+    const schoolCard = {
+      modId: 'dlc_career_school', slot: 'career_academy_extra', order: 1, title: '专业学院与执业考场', badgeText: '三期 · 只读', readOnly: true,
+      blocks: [
+        { type: 'kv', items: (c?.school.enrollments ?? []).map((e) => ({
+          label: `${CAREER_MAJOR_LABEL[e.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}在读课程`,
+          value: `${careerCourseName(CAREER_MAJOR_LABEL[e.major as keyof typeof CAREER_MAJOR_LABEL] ?? '', e.tier)} · 已修 ${e.lessonsDone}/2 课时 · 剩 ${dayLeft(e.expiresAtMs)} 天`,
+        })) },
+        { type: 'kv', items: [
+          { label: '毕业证', value: specs.flatMap((s) => (c?.school.diplomas[s.id] ?? []).map((t) => `${s.label}${tierLabel[t] ?? t}`)).join('、') || '暂无' },
+          ...specs.map((s) => ({ label: `${s.label}资格`, value: certText(s.id) })),
+        ] },
+        { type: 'note', text: `三日考场（全天可考，零点翻新）：\n${careerExamBoard(today).map((tags, i) => `${['今天', '明天', '后天'][i]}：${tags.map((tag) => {
+          const [m, lv] = tag.split('-');
+          return `${CAREER_MAJOR_LABEL[m as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${L[lv] ?? ''}`;
+        }).join('、')}`).join('\n')}` },
+        { type: 'note', text: '只读展示：报名、上课、报考、复核与自习均由桌宠在对话里自主决定，不提供任何遥控按钮。', tone: 'info' },
+      ],
+    };
+
+    const toolName = (id: string) => CAREER_TOOLS.find((t) => t.id === id)?.name ?? (id === CAREER_TOOL_BRIDGE.id ? CAREER_TOOL_BRIDGE.name : '');
+    const owned = c?.tools.ownedIds ?? [];
+    const quota = careerLeaveQuota(this.state);
+    const used = c && c.leave.monthKey === today.slice(0, 7) ? c.leave.usedTotal : 0;
+    const toolsLeaveCard = {
+      modId: 'dlc_career_tools_leave', slot: 'career_academy_extra', order: 2, title: '三账工龄、工具配置与休整额', badgeText: '三期 · 只读', readOnly: true,
+      blocks: [
+        { type: 'kv', items: [
+          { label: '通用工龄', value: `${Math.round((this.state.job.days ?? 0) * 10) / 10} 天` },
+          { label: '兼职工龄', value: `${Math.round((c?.partTimeWorkdays ?? 0) * 10) / 10} 天` },
+          ...specs.map((s) => ({
+            label: `${s.label}工龄`,
+            value: `${Math.round((c?.domainWorkdays[s.id] ?? 0) * 10) / 10} 天 · 疲劳 ${Math.round(c?.fatigue.byMajor[s.id] ?? 0)}`,
+          })),
+        ] },
+        { type: 'kv', items: [
+          { label: '便携工具桥接架', value: c?.tools.bridgeOwned ? '已拥有（全专业双槽）' : '未购买（每专业 1 槽）' },
+          { label: '已购专业工具', value: `${owned.length} 件` },
+          ...specs.filter((s) => (c?.tools.equippedByMajor[s.id] ?? []).length)
+            .map((s) => ({ label: `${s.label}启用工具`, value: (c?.tools.equippedByMajor[s.id] ?? []).map(toolName).join('、') })),
+        ] },
+        { type: 'progress', label: '本月带薪休整', current: used, max: quota.days, hint: `资质点 ${quota.points} 点 · 本月已休 ${used} 天（全月硬顶 5 天）` },
+        { type: 'note', text: '只读展示：购工具、换装备与带薪休整均由桌宠在对话里自主决定，不提供任何遥控按钮。', tone: 'info' },
+      ],
+    };
+
+    const shift = c?.activeShift;
+    const exam = c?.activeExam;
+    const cls = c?.school.activeClass;
+    const schoolExam = c?.school.activeSchoolExam;
+    const offer = c?.partTime.activeOffer;
+    const shiftTpl = shift ? specs.flatMap((s) => s.shifts).find((t) => t.id === shift.shiftId) : undefined;
+    const activeText = shift
+      ? `${shiftTpl?.name ?? ''} · ${L[shift.mode]} · ${L[shift.phase]} · 约 ${minsLeft((shift.phase === 'overtime' ? shift.overtimeEndsAtMs : shift.phase === 'duty_break' ? shift.dutyBreakEndsAtMs : shift.baseEndsAtMs) ?? shift.baseEndsAtMs)} 分钟后结束`
+      : exam ? `${CAREER_MAJOR_LABEL[exam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${L[exam.level]}资格考试 · 约 ${minsLeft(exam.endsAtMs)} 分钟后出成绩`
+        : cls ? `${careerCourseName(CAREER_MAJOR_LABEL[cls.major as keyof typeof CAREER_MAJOR_LABEL] ?? '', cls.tier)}第 ${cls.lessonIndex} 节课 · 约 ${minsLeft(cls.endsAtMs)} 分钟后下课`
+          : schoolExam ? `${CAREER_MAJOR_LABEL[schoolExam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${tierLabel[schoolExam.tier] ?? ''}${L[schoolExam.kind]} · 约 ${minsLeft(schoolExam.endsAtMs)} 分钟后出成绩`
+            : offer ? `兼职「${offer.name}」· 约 ${minsLeft(offer.endsAtMs)} 分钟后完工`
+              : '此刻没有进行中的班次、课程或考试';
+    const shiftCard = {
+      modId: 'dlc_career_shift', slot: 'career_academy_extra', order: 3, title: '当班进度与今日兼职板', badgeText: '三期 · 只读', readOnly: true,
+      blocks: [
+        { type: 'kv', items: [
+          { label: '当前进度', value: activeText },
+          { label: '今日出工', value: this.state.job.lastAt === today ? '已出工' : '尚未出工' },
+          { label: '今日已完成兼职', value: `${c?.partTime.dateKey === today ? c.partTime.completedIds.length : 0} 单` },
+        ] },
+        { type: 'kv', items: careerPartTimeBoard(today).map((t) => ({ label: t.name, value: `¥${t.pay}／${t.minutes} 分钟／耗精 ${t.energyCost}` })) },
+        { type: 'note', text: (c?.history ?? []).slice(-5).reverse().map((h) => `${h.dateKey.slice(5)} ${h.shiftName} · ${L[h.mode]} · ${L[h.endMode]} · ${h.grade ? L[h.grade] : '未结算'} · 净得 ¥${Math.round(h.netPay)}`).join('\n') || '暂无正式班结算记录' },
+        { type: 'note', text: '只读展示：开班、续班、早退与接兼职均由桌宠在对话里自主决定，不提供任何遥控按钮。', tone: 'info' },
+      ],
+    };
+
+    const summaryCard = {
+      modId: 'dlc_career_official_summary', slot: 'extensions_official', order: 1, title: '三期职业学院档案摘要', badgeText: '三期 · 只读', readOnly: true,
+      blocks: [
+        { type: 'kv', items: [
+          { label: '在读课程', value: `${c?.school.enrollments.length ?? 0} 门` },
+          { label: '毕业证', value: `${Object.values(c?.school.diplomas ?? {}).reduce((n, tiers) => n + (tiers?.length ?? 0), 0)} 张` },
+          { label: '有效执业资格', value: `${Object.values(c?.certs ?? {}).filter((x) => x && x.status !== 'unlicensed').length} 项` },
+          { label: '已购专业工具', value: `${owned.length} 件` },
+        ] },
+        { type: 'note', text: '只读摘要：报名、报考、开班、续班、休整与购工具均由桌宠在对话里自主决定，详细进度见「职业与周期」页。', tone: 'info' },
+      ],
+    };
+    return [schoolCard, toolsLeaveCard, shiftCard, summaryCard];
   }
 
   /**
@@ -23505,6 +23632,30 @@ export class LifeWorld implements World {
           ...libraryPayload(),
         };
       }
+      if (method === 'toggleDlcCareerAcademy') {
+        await this.settleBeforeTool(now);
+        const prev = this.cfg.dlcCareerAcademyEnabled;
+        const next = Boolean(raw?.enabled);
+        // 关闭只停表并释放三期自己的忙占租约；重开按停机时长顺延学籍与证书，已购资产不清空
+        const res = await this.runStateMutation<{ ok: boolean; reason?: string }>(now, { expectedGeneration: this.stateGeneration }, (draft) => {
+          this.cfg.dlcCareerAcademyEnabled = next;
+          (next ? resumeDlcCareerTimers : pauseDlcCareerTimers)(draft, now.getTime());
+          return { ok: true };
+        });
+        if (!res.ok) {
+          this.cfg.dlcCareerAcademyEnabled = prev;
+          return { ok: false, reason: res.reason || res.text || '三期职业学院开关切换失败。', ...this.panelSnapshot(now), ...libraryPayload() };
+        }
+        this.opts.persist?.({ dlcCareerAcademyEnabled: next });
+        this.emitLifeBroadcast(now);
+        this.pushCareerAcademyDeferred(now);
+        return {
+          ok: true,
+          enabled: next,
+          ...this.panelSnapshot(now),
+          ...libraryPayload(),
+        };
+      }
       if (method === 'setStyleSeed') {
         await this.settleBeforeTool(now);
         if (!this.cfg.dlcCompanionEnabled) {
@@ -25948,6 +26099,7 @@ export class LifeWorld implements World {
           : null,
         sickCare: s.sickCare,
         dlcCompanion: this.companionStatus(),
+        careerAcademySnapshot: this.careerAcademySnapshot(now),
         petSitter: this.petSitterView(now),
         stallRecords: s.stallRecords,
         /*
@@ -26021,6 +26173,7 @@ export class LifeWorld implements World {
             if (petCard) cards.push(petCard);
             const hobbyCard = this.hobbyOverviewSlotCard(now);
             if (hobbyCard) cards.push(hobbyCard);
+            cards.push(...this.careerAcademySlotCards(now));
             return cards;
           })(),
           ...(this.cfg.dlcCompanionEnabled ? { hobbiesAndCompetition: this.buildHobbyView(now) } : {}),
