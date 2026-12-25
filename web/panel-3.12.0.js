@@ -2641,6 +2641,15 @@ const HELP_TOPICS = Object.freeze({
       '本卡片纯只读，她日常做什么、怎么安排都由她在对话里自己决定。',
     ],
   }),
+  now_festival_banner: Object.freeze({
+    title: '岁末年味与除夕守岁',
+    what: '在腊八、小年、立春、除夕、春节、破五、人日与元宵窗口期内，展示当期节庆提示、限定年菜与除夕守岁保护状态。',
+    how: [
+      '本卡片仅供只读查看，桌宠会按自己的作息决定是否下厨做年菜或带礼串门拜年。',
+      '除夕 22:00 至初一 02:00 守岁期间，桌宠精力最低托底 25，不会被系统强制按去睡觉或判定熬夜生病；次日补睡效率提升 25%（24 小时内有效）。',
+      '除夕或春节做了年年有余红烧整鱼后，会留半尾到次日免耗材热吃，讨个好彩头。',
+    ],
+  }),
   now_vitals_mood: Object.freeze({
     title: '五条需求与五维心情',
     what: '展示她的饱腹、精力、清爽、娱乐、社交五项身体需求，以及由惬意、专注、成就感、疲惫、郁闷合成的综合心情。',
@@ -3809,6 +3818,9 @@ const panels = {
         lightCondBox.hidden = true;
         const note = el('p', 'lf-note');
         note.hidden = true;
+        const festivalCard = el('div', 'lf-card');
+        festivalCard.hidden = true;
+        festivalCard.setAttribute('data-lf-card', 'festival-banner');
 
         const whoCard = el('div', 'lf-card');
         const bodyGrid = el('div', 'lf-grid2');
@@ -3821,7 +3833,7 @@ const panels = {
         const scheduleTodayBox = el('div', 'lf-card');
         scheduleTodayBox.hidden = true;
         scheduleTodayBox.setAttribute('data-lf-card', 'schedule-today');
-        wrap.append(headerSlot, subLine, scheduleTodayBox, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, adBanner, adPlazaInline, careBanner, lightCondBox, note, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
+        wrap.append(headerSlot, subLine, scheduleTodayBox, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, adBanner, adPlazaInline, careBanner, lightCondBox, note, festivalCard, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
 
         const drawBuffPopover = () => {
           buffPopBox.innerHTML = '';
@@ -4007,6 +4019,26 @@ const panels = {
           if (notes.length) {
             note.hidden = false;
             note.textContent = notes.join(' · ');
+          }
+
+          // 岁末年味只读提示卡（非节庆窗口期严格隐藏，零空占位、零操作按钮）
+          festivalCard.innerHTML = '';
+          const fb = d.uiV2 && d.uiV2.festivalBanner;
+          if (fb && fb.name) {
+            festivalCard.hidden = false;
+            festivalCard.append(headingWithHelp('h3', `🏮 岁末年味 · ${fb.name}（${fb.phaseLabel || '节庆'}）`, 'now_festival_banner', modal));
+            const fbChips = el('div', 'lf-chips');
+            if (fb.countdownText) fbChips.append(el('span', 'lf-chip warn', fb.countdownText));
+            if (fb.stayUpGuardActive) fbChips.append(el('span', 'lf-chip good', '除夕守岁护盾生效中（精力托底 25）'));
+            if (fb.stayUpRecoveryActive) fbChips.append(el('span', 'lf-chip info', '次日补睡效率 +25% 生效中'));
+            if (fb.fishSurplusText) fbChips.append(el('span', 'lf-chip good', fb.fishSurplusText));
+            if (fbChips.children.length) festivalCard.append(fbChips);
+            if (Array.isArray(fb.featuredRecipes) && fb.featuredRecipes.length) {
+              const recLine = el('div', 'lf-sec', `当期限定年菜：${fb.featuredRecipes.map((r) => `${r.name}（${r.tierLabel}${r.cityTag ? `·${r.cityTag}` : ''}）`).join('、')}`);
+              festivalCard.append(recLine);
+            }
+          } else {
+            festivalCard.hidden = true;
           }
 
           // 此刻概览卡（补回见识/体质悬停解释、陪伴天数、已持证书与未读私信摘要）
@@ -5891,6 +5923,7 @@ const panels = {
                   if (rc.tier === 'feast') rcBadges.append(el('span', 'lf-chip good', '💖 大餐抚平坏心情'));
                   else if (rc.tier === 'chef') rcBadges.append(el('span', 'lf-chip good', '♨️ 热菜安抚坏心情'));
                   if (rc.cityTag) rcBadges.append(el('span', 'lf-chip city', `🏙️ ${rc.cityTag}风味`));
+                  if (Array.isArray(rc.festivalIds) && rc.festivalIds.length) rcBadges.append(el('span', 'lf-chip warn', '🏮 节庆限定'));
                   if (rc.source && String(rc.source).startsWith('mod:')) rcBadges.append(el('span', 'lf-chip warn', `✨ ${rc.source}`));
                   if (rcBadges.children.length) card.append(rcBadges);
                   if (rc.note) card.append(el('div', 'lf-muted', rc.note));

@@ -35,6 +35,8 @@ import {
   type LifeModuleSceneContext, type PromptModuleDocument,
 } from './prompt-modules.ts';
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
+import { buildFestivalBanner, resolveActiveFestivals } from './festivals.ts';
+import { FESTIVAL_RECIPES, getActiveFestivalRecipes } from './festival-recipes.ts';
 import {
   readDuoSharedLeaseTicket, isTicketFresh, sanitizePublicDecorList, emptySharedLeaseState,
   calcSplitRentParts, pushAppliedId, pushCapped, writeDuoSharedLeaseReceipts,
@@ -216,7 +218,7 @@ import {
   type WorkshopCatalog,
 } from './workshop.ts';
 import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './rhythm.ts';
-import { computeMoodBaselineOpts, computeTotalMood, moodDominantLabel } from './mood-facets.ts';
+import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { pushNotice } from './notice-board.ts';
 import { cityTagOf } from './city-tags.ts';
@@ -1341,6 +1343,40 @@ export class LifeWorld implements World {
   }
 
   /** 三期职业学院只读快照（面板展示用）：关闭时只回报开关；开启时附计数与 1–2 条纯中文建议，不含任何可执行入口。 */
+  private activeDishesWithFestivals(base: readonly RecipeDef[], dateKey: string): readonly RecipeDef[] {
+    const fest = getActiveFestivalRecipes(dateKey);
+    if (!fest.length) return base;
+    const seen = new Set(base.map((r) => r.id));
+    const extra = fest.filter((r) => !seen.has(r.id));
+    return extra.length ? [...base, ...extra] : base;
+  }
+
+  /** P1 岁末年味氛围搭车提醒：每日每节严格最多 1 条，绝不主动 pushEvent 惊醒桌宠。 */
+  private maybePushFestivalHint(now: Date, j: JourneyView): void {
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function' || this.stateCleared) return;
+    const dateKey = herLocalMoment(j, now).dateKey;
+    const hits = resolveActiveFestivals(dateKey);
+    if (!hits.length) return;
+    const top = hits[0]!;
+    const key = `${dateKey}:${top.def.id}`;
+    const prev = this.state.festivalState?.notifiedKeys ?? [];
+    if (prev.includes(key)) return;
+    this.state.festivalState = {
+      ...(this.state.festivalState ?? {}),
+      notifiedKeys: [...prev, key].slice(-32),
+    };
+    this.stateSaveDirty = true;
+    try {
+      host.pushDeferred({
+        type: 'life.festival',
+        senderKey: `festival:${key}`,
+        tags: ['snapshot'],
+        render: () => (this.stateCleared ? null : { text: top.def.deferredHint }),
+      }, { trigger: 'piggyback' });
+    } catch { /* 搭车氛围提示失败不影响状态 */ }
+  }
+
   private careerAcademySnapshot(now: Date): Record<string, unknown> {
     if (!this.cfg.dlcCareerAcademyEnabled) return { enabled: false };
     const c = this.state.dlcCareer;
@@ -5171,6 +5207,7 @@ export class LifeWorld implements World {
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.tickSchedule(now, r.woke !== null, this.journey);
+    this.maybePushFestivalHint(now, this.journey);
     this.applyRuntimeWorkshopCityFallback(tickWsCat, now);
     /*
      * 收旅行扩展递过来的花销条子必须放在 advance() 之后、r.hours <= 0 判退之前：
@@ -11577,6 +11614,7 @@ export class LifeWorld implements World {
         }
         if (generation !== this.stateGeneration) return cleared();
 
+        const preDishNames = new Set((this.state.cookedDishes ?? []).filter((d) => d.qty > 0).map((d) => d.name));
         const r = applyVisitNeighbor(this.state, {
           target: targetName,
           targetPetId: hubTarget?.petId,
@@ -11592,6 +11630,25 @@ export class LifeWorld implements World {
           if (pendingVisitId) abortHubVisit(this.state, pendingVisitId, () => this.hubVisitSave(), now);
           return { text: r.reason ?? '眼下没法出门串门。' };
         }
+        let reunionBit = '';
+        const visitDateKey = herLocalMoment(j, now).dateKey;
+        const reunionHits = resolveActiveFestivals(visitDateKey).filter((f) => f.def.reunionEligible);
+        const giftIsDish = Boolean(r.giftName && (preDishNames.has(r.giftName) || FESTIVAL_RECIPES.some((fr) => r.giftName!.includes(fr.name))));
+        if (reunionHits.length && giftIsDish && (localHit || hubTarget)) {
+          const doneDates = this.state.festivalState?.reunionDoneDates ?? [];
+          if (!doneDates.includes(visitDateKey)) {
+            this.state.moodFacets = applyMoodFacetDelta(this.state.moodFacets ?? defaultMoodFacets(), { cozy: 5, pride: 3 });
+            this.state.mood = computeTotalMood(this.state.moodFacets, computeMoodBaselineOpts(this.state, this.isStrictlyAtHome(this.journey)));
+            this.state.festivalState = {
+              ...(this.state.festivalState ?? {}),
+              reunionDoneDates: [...doneDates, visitDateKey].slice(-16),
+            };
+            const festName = reunionHits[0]!.def.name;
+            const reunionMem = `${festName}带了「${r.giftName}」去「${r.target}」家围炉拜年，热热闹闹聊了一阵。`;
+            remember(this.state, reunionMem, now);
+            reunionBit = `（${festName}围炉拜年彩头已记下：惬意 +5、成就感 +3）`;
+          }
+        }
         this.saveDeliveredState();
         this.emitLifeBroadcast(now);
 
@@ -11599,7 +11656,7 @@ export class LifeWorld implements World {
         const noteBit = noteText ? `（想着顺口聊聊：${noteText}）` : '';
         const realBit = hubTarget ? '（同城真鱼邻居）' : '';
         return {
-          text: `动身去${targetStreet ? `${targetStreet}的` : ''}「${r.target}」家${realBit}串门了${giftBit}${noteBit}${deliveryBit}，大概坐上 ${r.minutes} 分钟（到 ${fmtHm(new Date(r.until!), j)} 回屋）。今天第 ${r.todayCount}/${VISIT_DAILY_LIMIT} 次串门。`,
+          text: `动身去${targetStreet ? `${targetStreet}的` : ''}「${r.target}」家${realBit}串门了${giftBit}${noteBit}${deliveryBit}${reunionBit}，大概坐上 ${r.minutes} 分钟（到 ${fmtHm(new Date(r.until!), j)} 回屋）。今天第 ${r.todayCount}/${VISIT_DAILY_LIMIT} 次串门。`,
         };
       },
     };
@@ -19365,7 +19422,8 @@ export class LifeWorld implements World {
         }
         const cookWsCat = this.getWorkshopCatalog();
         const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, cookWsCat);
-        const activeDishes = getActiveRecipePool(this.state, merged.dishes);
+        const cookMenuDateKey = herLocalMoment(this.journey, now).dateKey;
+        const activeDishes = this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), cookMenuDateKey);
         const _readIngredientChoices = (raw: unknown): Record<string, string> | undefined => {
           if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
           const out: Record<string, string> = {};
@@ -19564,12 +19622,16 @@ export class LifeWorld implements World {
         if (action === 'cook') {
           const mode = args?.mode === 'store' ? 'store' : 'eat';
           const buffs = this.currentTownBuffs();
+          const cookDateKey = herLocalMoment(j, now).dateKey;
+          const cookPool = this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), cookDateKey);
           const r = applyCookRecipe(this.state, String(args?.recipe ?? '').trim(), mode, now, {
             noodleBonus: Number(buffs.noodle_craft_bonus) || 0,
             foodMoodBonus: Number(buffs.food_mood_bonus) || 0,
             craftMoodBonus: Number(buffs.craft_mood_bonus) || 0,
             luckBonus: Number(buffs.quality_luck_bonus) || 0,
-            customRecipes: activeDishes,
+            rnd: this.opts.rnd,
+            dateKey: cookDateKey,
+            customRecipes: cookPool,
             extraFurniture: cookWsCat.furniture,
             ingredientChoices: _ingredientChoices,
             strictHome: this.isStrictlyAtHome(j),
@@ -19603,6 +19665,7 @@ export class LifeWorld implements World {
               + (r.mainMealBuffSummary ? `；${r.mainMealBuffSummary}` : '')
               + (r.moodHealNote ? `；${r.moodHealNote}` : '')
               + '）。'
+              + (r.festivalNote ? `\n${r.festivalNote}` : '')
               + (r.mealOverflowNote ? `\n${r.mealOverflowNote}` : '')
               + (r.healingBounceNote ? `\n（${r.healingBounceNote}）` : ''),
           };
@@ -19610,10 +19673,13 @@ export class LifeWorld implements World {
 
         if (action === 'eat_dish') {
           if (isBusy(this.state, now, { allowDutyBreak: true })) return { text: busyRefusal(this.state, now, '热饭') };
+          const eatDateKey = herLocalMoment(j, now).dateKey;
           const r = applyEatCookedDish(this.state, String(args?.dish ?? '').trim(), now, {
             foodMoodBonus: Number(this.currentTownBuffs().food_mood_bonus) || 0,
             mealAllocation: args?.mealAllocation,
             atHome: this.isStrictlyAtHome(j),
+            rnd: this.opts.rnd,
+            dateKey: eatDateKey,
           });
           if (!r.ok) return { text: r.reason ?? '没热成成品菜。' };
           if (generation !== this.stateGeneration) return cleared();
@@ -19626,6 +19692,7 @@ export class LifeWorld implements World {
               + (r.moodHealNote ? `${r.mainMealBuffSummary ? '；' : '（'}${r.moodHealNote}` : '')
               + ((r.mainMealBuffSummary || r.moodHealNote) ? '）' : '')
               + '。'
+              + (r.festivalNote ? `\n${r.festivalNote}` : '')
               + (r.mealOverflowNote ? `\n${r.mealOverflowNote}` : '')
               + (r.healingBounceNote ? `\n（${r.healingBounceNote}）` : ''),
           };
@@ -22660,7 +22727,11 @@ export class LifeWorld implements World {
       'life.tellable': s.unsaid.length
         ? s.unsaid.map((t) => `- ${t.text}`).join('\n')
         : '（这会儿没有攒着想说的）',
-      'life.weather': `${s.weather.sky}　·　${s.weather.seasonNote}${s.streetWindow ? `　·　${s.streetWindow.place}${s.streetWindow.label}` : ''}`,
+      'life.weather': (() => {
+        const festHits = resolveActiveFestivals(hm.dateKey);
+        const festTail = festHits.length ? `　·　年味：${festHits[0]!.def.name}（${festHits[0]!.def.shortBanner}）` : '';
+        return `${s.weather.sky}　·　${s.weather.seasonNote}${s.streetWindow ? `　·　${s.streetWindow.place}${s.streetWindow.label}` : ''}${festTail}`;
+      })(),
       'life.skills': [
         (Object.keys(SKILL_DOMAIN_LABEL) as SkillDomain[])
           .filter((k) => (s.skills[k] ?? 0) > 0)
@@ -24428,7 +24499,7 @@ export class LifeWorld implements World {
           equipPriceMult: Number(tb.equip_price_mult) || 1,
           currentCity: cCity,
           phase: cPhase,
-          recipes: getActiveRecipePool(this.state, merged.dishes),
+          recipes: this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), herLocalMoment(this.journey, now).dateKey),
           workbench: merged.workbenches,
           jobs: getMergedJobs(JOBS, wsCatCareer),
           extraFurniture: wsCatCareer.furniture,
@@ -25681,7 +25752,7 @@ export class LifeWorld implements World {
     const mergedJobs = getMergedJobs(JOBS, workshop);
     const mergedSpecialties = getMergedSpecialties(CITY_SPECIALTIES, workshop);
     const mergedCities = getMergedCities(workshop);
-    const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES], WORKBENCH_RECIPES, workshop);
+    const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, workshop);
     const strictHomePanel = this.isStrictlyAtHome(j);
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',
@@ -26171,6 +26242,12 @@ export class LifeWorld implements World {
         uiV2: buildUiSnapshotV2({
           now,
           scheduleToday: this.scheduleTodayCard(now),
+          festivalBanner: buildFestivalBanner(hm.dateKey, hm.hour, {
+            nowMs: now.getTime(),
+            stayUpRecoveryExpiresAtMs: this.state.festivalState?.stayUpRecovery?.expiresAtMs ?? null,
+            fishSurplus: this.state.festivalState?.fishSurplus ?? null,
+            featuredRecipes: getActiveFestivalRecipes(hm.dateKey),
+          }),
           modSlotCards: (() => {
             const cards: any[] = [];
             if (this.isHubMode() && this.bankInfo) cards.push(barometerCard(this.bankInfo, this.town.name, this.bankStatus()));

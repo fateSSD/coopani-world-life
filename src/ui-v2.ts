@@ -208,6 +208,17 @@ export interface UiSnapshotV2 {
     photos: Array<LifePhotoRecord & { previewUrl: string | null; hasImage?: boolean }>;
   };
   hobbiesAndCompetition?: unknown;
+  festivalBanner?: {
+    id: string;
+    name: string;
+    phaseLabel: string;
+    countdownText: string;
+    stayUpGuardActive: boolean;
+    stayUpRecoveryActive: boolean;
+    fishSurplusText: string | null;
+    featuredRecipes: Array<{ name: string; tierLabel: string; cityTag: string | null }>;
+    readOnly: true;
+  };
   modSlotCards?: UiSlotCardPayload[];
 }
 
@@ -260,6 +271,8 @@ export interface BuildUiV2Input {
   articles?: Array<{ id: string; title: string; dateKey: string; summary: string; body: string }>;
   /** 单 39：二期爱好/每周场次/双周赛只读视图；未开二期 DLC 时保持 undefined（零占位）。 */
   hobbiesAndCompetition?: unknown;
+  /** P1 岁末年味只读提示卡片；非节庆窗口期保持 undefined（零占位）。 */
+  festivalBanner?: UiSnapshotV2['festivalBanner'];
   modSlotCards?: UiSlotCardPayload[];
 }
 
@@ -516,6 +529,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       photos: input.photos || [],
     },
     hobbiesAndCompetition: input.hobbiesAndCompetition,
+    ...(input.festivalBanner ? { festivalBanner: input.festivalBanner } : {}),
     modSlotCards: input.modSlotCards ?? [],
   };
 }

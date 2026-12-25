@@ -33,6 +33,7 @@
  */
 import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isChuxiStayUpWindow, localMomentFromMs } from './festivals.ts';
 import { normWhale } from './whale.ts';
 import type { AdTargetKind, AdTier, ConsignmentStall } from './street-ads.ts';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
@@ -1288,6 +1289,8 @@ export interface LifeState {
   schedule?: ScheduleState;
   /** 单 43：最近一次从巡游世界读到的所在地时区；断更时沿用，不退回机器时区。 */
   lastKnownTimezone?: string | null;
+  /** P1 岁末年味运行时状态（留余整鱼、除夕守岁次日补睡乘子、氛围推送去重、围炉日期）。 */
+  festivalState?: FestivalRuntimeState;
   /** 单 43：居家时所在时区（兜底）。 */
   homeTimezone?: string | null;
 }
@@ -1513,10 +1516,67 @@ export const NIGHT_SLEEP_MIN_HOURS = 4;
  * 逐小时数而不是按区间切：跨天、跨多天、时钟跳变都只是同一个循环，
  * 不用为「起点在夜里、终点在白天」再写一套分支。中国没有夏令时，逐小时不会有空洞。
  */
+export interface FestivalRuntimeState {
+  fishSurplus?: {
+    dateKey: string;
+    dishName: string;
+    quality: OutputQualityId;
+    expiresAtMs: number;
+  } | null;
+  stayUpRecovery?: {
+    /** 对应春节正日 YYYY-MM-DD（防同年重复写入）。 */
+    springDateKey: string;
+    /** 睡眠回精乘子，固定 1.25。 */
+    mult: number;
+    /** 24h 自动失效时间戳（ms）。 */
+    expiresAtMs: number;
+  } | null;
+  /** 已推送过的节日氛围去重键，形如 "2027-02-05:chuxi"，滚动最多保留 32 条。 */
+  notifiedKeys?: string[];
+  /** 已完成围炉年夜饭/拜年情绪加成的本地日期列表，滚动最多保留 16 条。 */
+  reunionDoneDates?: string[];
+}
+
+function normFestivalState(raw: unknown, nowMs: number): FestivalRuntimeState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const out: FestivalRuntimeState = {};
+  const fsRaw = o.fishSurplus;
+  if (fsRaw && typeof fsRaw === 'object' && !Array.isArray(fsRaw)) {
+    const f = fsRaw as Record<string, unknown>;
+    const dateKey = typeof f.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f.dateKey) ? f.dateKey : '';
+    const dishName = typeof f.dishName === 'string' && f.dishName.trim() ? f.dishName.trim().slice(0, 60) : '';
+    const expiresAtMs = Number(f.expiresAtMs);
+    const quality = isOutputQualityId(f.quality) ? f.quality : 'common';
+    if (dateKey && dishName && Number.isFinite(expiresAtMs) && expiresAtMs > nowMs) {
+      out.fishSurplus = { dateKey, dishName, quality, expiresAtMs };
+    }
+  }
+  const srRaw = o.stayUpRecovery;
+  if (srRaw && typeof srRaw === 'object' && !Array.isArray(srRaw)) {
+    const r = srRaw as Record<string, unknown>;
+    const springDateKey = typeof r.springDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.springDateKey) ? r.springDateKey : '';
+    const mult = Number(r.mult);
+    const expiresAtMs = Number(r.expiresAtMs);
+    if (springDateKey && Number.isFinite(mult) && Number.isFinite(expiresAtMs) && expiresAtMs > nowMs) {
+      out.stayUpRecovery = { springDateKey, mult: Math.min(1.5, Math.max(1, mult)), expiresAtMs };
+    }
+  }
+  if (Array.isArray(o.notifiedKeys)) {
+    const keys = o.notifiedKeys.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 64);
+    if (keys.length) out.notifiedKeys = [...new Set(keys)].slice(-32);
+  }
+  if (Array.isArray(o.reunionDoneDates)) {
+    const days = o.reunionDoneDates.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
+    if (days.length) out.reunionDoneDates = [...new Set(days)].slice(-16);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function offlineNightHours(
   fromMs: number,
   toMs: number,
-  opts: { skip?: { from: number; to: number }; fullNightOnly?: boolean; tzOffsetMin?: number } = {},
+  opts: { skip?: { from: number; to: number }; fullNightOnly?: boolean; tzOffsetMin?: number; skipChuxiStayUp?: boolean } = {},
 ): number {
   if (!(toMs > fromMs)) return 0;
   /* 整夜 = 23→7 的全部小时。有睡眠记录时按这个门槛，少一分钟都不算。 */
@@ -1541,6 +1601,7 @@ export function offlineNightHours(
     const shifted = new Date(start + shift);
     const h = shifted.getHours();
     if (!(h >= NIGHT_FROM_HOUR || h < NIGHT_TO_HOUR)) continue;
+    if (opts.skipChuxiStayUp && isChuxiStayUpWindow(localDateKey(shifted), h).active) continue;
     let overlap = Math.min(toMs, end) - Math.max(fromMs, start);
     /*
      * 挖掉已经结算过的显式睡眠。
@@ -3168,6 +3229,10 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     ...(typeof (s as Partial<LifeState>).homeTimezone === 'string' ? { homeTimezone: (s as Partial<LifeState>).homeTimezone } : {}),
     completedActivities: normalizeCompletedActivities((s as Partial<LifeState>).completedActivities, now.getTime()),
     schedule: normalizeScheduleFor((s as Partial<LifeState>).schedule, now, (s as Partial<LifeState>).lastKnownTimezone),
+    ...((() => {
+      const fs = normFestivalState((s as Partial<LifeState>).festivalState, now.getTime());
+      return fs ? { festivalState: fs } : {};
+    })()),
   };
   migrateHonorCabinet(st, s, now);
   return st;
@@ -4846,8 +4911,12 @@ export function effectiveSleepVitalRatesPerSec(
   const hotelSleepBonus = stayingTier === 'luxury' ? 1.15 : stayingTier === 'view' ? 1.08 : 1;
   const sleepPassiveBonus = 1 + (homeBonuses.sleepRegenBonus ?? 0);
   const decayMood = moodSummary(state, now);
+  const stayUpRec = state.festivalState?.stayUpRecovery;
+  const stayUpRecoveryMult = stayUpRec && Number.isFinite(stayUpRec.expiresAtMs) && now.getTime() < stayUpRec.expiresAtMs
+    ? Math.min(1.5, Math.max(1, Number(stayUpRec.mult) || 1))
+    : 1;
   const energyRegenMult = fitnessEnergyRegenMult(state.fitness) * hotelSleepBonus * sleepPassiveBonus
-    * streetGainFactor(sMods, 'energy') * decayMood.sleepRegenMult;
+    * streetGainFactor(sMods, 'energy') * decayMood.sleepRegenMult * stayUpRecoveryMult;
   const reliefOf = (key: VitalKey): number => {
     if (key === 'energy') return 1;
     if (stayingTier === 'luxury' && (key === 'fun' || key === 'social')) return 0;
@@ -5762,6 +5831,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     offlineNightHours(fromMs, to, {
       ...(sleepSeg ? { skip: sleepSeg, fullNightOnly: true } : {}),
       ...(ext?.tzOffsetMin ? { tzOffsetMin: ext.tzOffsetMin } : {}),
+      skipChuxiStayUp: true,
     }),
     awakeHours,
   );
@@ -6249,6 +6319,37 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     state.conditions = state.conditions.filter((c) => c.id !== 'sleep_deprived');
   }
 
+  /* 岁末年味：清理过期留余与守岁补睡乘子；除夕 22:00–初一 02:00 精力锁底 25，绕开熬夜生病与强制入睡。 */
+  const stayUpMoment = localMomentFromMs(to, ext?.tzOffsetMin);
+  const stayUp = isChuxiStayUpWindow(stayUpMoment.dateKey, stayUpMoment.hour);
+  const fromStayUpMoment = Number.isFinite(fromMs) ? localMomentFromMs(fromMs, ext?.tzOffsetMin) : null;
+  const fromStayUp = fromStayUpMoment ? isChuxiStayUpWindow(fromStayUpMoment.dateKey, fromStayUpMoment.hour) : { active: false };
+  if (state.festivalState) {
+    if (state.festivalState.fishSurplus && now.getTime() >= state.festivalState.fishSurplus.expiresAtMs) {
+      state.festivalState.fishSurplus = null;
+    }
+    if (state.festivalState.stayUpRecovery && now.getTime() >= state.festivalState.stayUpRecovery.expiresAtMs) {
+      state.festivalState.stayUpRecovery = null;
+    }
+  }
+  const stayUpSpringDate = stayUp.active ? stayUp.springDate : (fromStayUp.active ? fromStayUp.springDate : undefined);
+  if (stayUpSpringDate && !isAsleep(state, now)) {
+    const prevRec = state.festivalState?.stayUpRecovery;
+    if (prevRec?.springDateKey !== stayUpSpringDate) {
+      state.festivalState = {
+        ...(state.festivalState ?? {}),
+        stayUpRecovery: {
+          springDateKey: stayUpSpringDate,
+          mult: 1.25,
+          expiresAtMs: now.getTime() + 24 * 3_600_000,
+        },
+      };
+    }
+  }
+  if (stayUp.active && !isAsleep(state, now) && state.vitals.energy < 25) {
+    state.vitals.energy = 25;
+  }
+
   /* 新得的病。 */
   const caught: Condition[] = [];
   for (const wc of workCaught) {
@@ -6275,7 +6376,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const isSleepingNow = Boolean(state.asleepUntil && Date.parse(state.asleepUntil) > now.getTime());
   const lastRollMs = typeof state.lastExhaustRollAt === 'string' ? Date.parse(state.lastExhaustRollAt) : NaN;
   const rollCooldownReady = !Number.isFinite(lastRollMs) || now.getTime() - lastRollMs >= EXHAUST_ROLL_COOLDOWN_MS;
-  if (!isSleepingNow && !has('exhausted') && !has('overwork') && state.vitals.energy <= CRITICAL && rollCooldownReady) {
+  if (!stayUp.active && !isSleepingNow && !has('exhausted') && !has('overwork') && state.vitals.energy <= CRITICAL && rollCooldownReady) {
     state.lastExhaustRollAt = iso;
     const herHour = new Date(to + (Number(ext?.tzOffsetMin) || 0) * 60_000).getHours();
     const depr = state.conditions.find((c) => c.id === 'sleep_deprived' && Date.parse(c.until) > now.getTime());
@@ -6306,7 +6407,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       caught.push(c);
     }
   }
-  if ((state.vitals.energy <= CRITICAL || has('exhausted') || has('overwork')) && !isAsleep(state, now) && (!state.activity || state.activity.farmChore) && state.vitals.food > CRITICAL) {
+  if (!stayUp.active && (state.vitals.energy <= CRITICAL || has('exhausted') || has('overwork')) && !isAsleep(state, now) && (!state.activity || state.activity.farmChore) && state.vitals.food > CRITICAL) {
     const herHour = new Date(to + (Number(ext?.tzOffsetMin) || 0) * 60_000).getHours();
     const isNightHour = herHour >= NIGHT_FROM_HOUR || herHour < 6;
     const isSoftTravelBlocked = ext?.phase === 'traveling'
