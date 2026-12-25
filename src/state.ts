@@ -1533,6 +1533,8 @@ export interface FestivalRuntimeState {
   } | null;
   /** 已推送过的节日氛围去重键，形如 "2027-02-05:chuxi"，滚动最多保留 32 条。 */
   notifiedKeys?: string[];
+  /** 已签发过次日守岁补睡乘子的春节正日（YYYY-MM-DD），防止过期后同年重复签发，滚动最多保留 8 条。 */
+  stayUpGrantedDates?: string[];
   /** 已完成围炉年夜饭/拜年情绪加成的本地日期列表，滚动最多保留 16 条。 */
   reunionDoneDates?: string[];
 }
@@ -1541,6 +1543,11 @@ function normFestivalState(raw: unknown, nowMs: number): FestivalRuntimeState | 
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const o = raw as Record<string, unknown>;
   const out: FestivalRuntimeState = {};
+  const granted = new Set<string>(
+    Array.isArray(o.stayUpGrantedDates)
+      ? o.stayUpGrantedDates.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+      : [],
+  );
   const fsRaw = o.fishSurplus;
   if (fsRaw && typeof fsRaw === 'object' && !Array.isArray(fsRaw)) {
     const f = fsRaw as Record<string, unknown>;
@@ -1558,10 +1565,12 @@ function normFestivalState(raw: unknown, nowMs: number): FestivalRuntimeState | 
     const springDateKey = typeof r.springDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.springDateKey) ? r.springDateKey : '';
     const mult = Number(r.mult);
     const expiresAtMs = Number(r.expiresAtMs);
+    if (springDateKey) granted.add(springDateKey);
     if (springDateKey && Number.isFinite(mult) && Number.isFinite(expiresAtMs) && expiresAtMs > nowMs) {
       out.stayUpRecovery = { springDateKey, mult: Math.min(1.5, Math.max(1, mult)), expiresAtMs };
     }
   }
+  if (granted.size) out.stayUpGrantedDates = [...granted].slice(-8);
   if (Array.isArray(o.notifiedKeys)) {
     const keys = o.notifiedKeys.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 64);
     if (keys.length) out.notifiedKeys = [...new Set(keys)].slice(-32);
@@ -6329,13 +6338,23 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
       state.festivalState.fishSurplus = null;
     }
     if (state.festivalState.stayUpRecovery && now.getTime() >= state.festivalState.stayUpRecovery.expiresAtMs) {
+      const oldSpring = state.festivalState.stayUpRecovery.springDateKey;
+      if (oldSpring) {
+        const prevGranted = state.festivalState.stayUpGrantedDates ?? [];
+        state.festivalState.stayUpGrantedDates = [...new Set([...prevGranted, oldSpring])].slice(-8);
+      }
       state.festivalState.stayUpRecovery = null;
     }
   }
-  const stayUpSpringDate = stayUp.active ? stayUp.springDate : (fromStayUp.active ? fromStayUp.springDate : undefined);
+  const stayUpSpringDate = stayUp.active
+    ? stayUp.springDate
+    : (fromStayUp.active && Number.isFinite(fromMs) && now.getTime() < fromMs + 24 * 3_600_000
+      ? fromStayUp.springDate
+      : undefined);
   if (stayUpSpringDate && !isAsleep(state, now)) {
     const prevRec = state.festivalState?.stayUpRecovery;
-    if (prevRec?.springDateKey !== stayUpSpringDate) {
+    const prevGranted = state.festivalState?.stayUpGrantedDates ?? [];
+    if (prevRec?.springDateKey !== stayUpSpringDate && !prevGranted.includes(stayUpSpringDate)) {
       state.festivalState = {
         ...(state.festivalState ?? {}),
         stayUpRecovery: {
@@ -6343,6 +6362,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           mult: 1.25,
           expiresAtMs: now.getTime() + 24 * 3_600_000,
         },
+        stayUpGrantedDates: [...new Set([...prevGranted, stayUpSpringDate])].slice(-8),
       };
     }
   }

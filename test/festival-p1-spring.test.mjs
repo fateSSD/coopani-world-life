@@ -436,3 +436,126 @@ test('⑨ 面板只读卡片、帮助弹窗、节庆徽章与非窗口期零空�
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
   assert.equal(envMd.length, 3004);
 });
+
+test('⑩ 返修回归：离线 25h/3 天绝不重签 stayUpRecovery', () => {
+  const enter = new Date('2027-02-05T23:30:00+08:00');
+  const after25h = new Date(enter.getTime() + 25 * 3_600_000);
+  const after3d = new Date(enter.getTime() + 72 * 3_600_000);
+
+  // 场景 A：已在守岁窗签发过 → 离线 25h → 过期清空但 stayUpGrantedDates 保留，绝不重签
+  const stA = freshState(new Date('2027-02-05T23:20:00+08:00'));
+  stA.vitals.energy = 10;
+  advance(stA, enter);
+  assert.equal(stA.festivalState?.stayUpRecovery?.springDateKey, '2027-02-06');
+  assert.deepEqual(stA.festivalState?.stayUpGrantedDates, ['2027-02-06']);
+
+  advance(stA, after25h);
+  assert.equal(stA.festivalState?.stayUpRecovery ?? null, null, '超过 24h 后必须清空过期补睡乘子且不重签');
+  assert.deepEqual(stA.festivalState?.stayUpGrantedDates, ['2027-02-06']);
+
+  advance(stA, after3d);
+  assert.equal(stA.festivalState?.stayUpRecovery ?? null, null, '离线 3 天后同一年绝不重签');
+
+  // 场景 B：未曾签发过，直接从除夕守岁窗一跳跨过 25h（now >= fromMs + 24h）→ 绝不签发
+  const stB = freshState(enter);
+  stB.vitals.energy = 40;
+  advance(stB, after25h);
+  assert.equal(stB.festivalState?.stayUpRecovery ?? null, null, '跨度 >= 24h 的离线跳变不应补签守岁乘子');
+
+  // 场景 C：老档仅有已过期 stayUpRecovery 无 stayUpGrantedDates → normalize 保留去重键
+  const stC = freshState(after25h);
+  stC.festivalState = {
+    stayUpRecovery: {
+      springDateKey: '2027-02-06',
+      mult: 1.25,
+      expiresAtMs: enter.getTime() + 1000,
+    },
+  };
+  const normC = normalize(stC, after25h);
+  assert.equal(normC.festivalState?.stayUpRecovery ?? undefined, undefined);
+  assert.deepEqual(normC.festivalState?.stayUpGrantedDates, ['2027-02-06']);
+});
+
+test('⑪ 返修回归：窗口内外年菜省略单价摆摊（life_stall）自动取参考价', async () => {
+  for (const iso of ['2027-02-05T19:00:00+08:00', '2027-05-10T12:00:00+08:00']) {
+    const ctx = makeWorld({ nowIso: iso });
+    try {
+      await ctx.world.start(ctx.host);
+      ctx.world.state.money.cash = 200;
+      ctx.world.state.money.ownCash = 200;
+      ctx.world.state.vitals.energy = 80;
+      ctx.world.state.cookedDishes = [
+        {
+          id: 'fest-dish-1',
+          recipeId: DUMPLING_RECIPE_ID,
+          name: '守岁福气水饺',
+          qty: 2,
+          unitCost: 10,
+          foodGain: 58,
+          funGain: 18,
+          tier: 'chef',
+          quality: 'common',
+          qualityLabel: '普通',
+          cookedAt: iso,
+        },
+      ];
+      const stallTool = ctx.world.tools().find((t) => t.name === 'life_stall');
+      assert.ok(stallTool);
+      const res = await stallTool.handler({ item: '守岁福气水饺', stock: 1 });
+      assert.match(res.text, /守岁福气水饺/, `${iso} 摆摊回执应包含菜名：${res.text}`);
+      assert.match(res.text, /44/, `${iso} 省略单价应自动匹配参考价 44 元：${res.text}`);
+    } finally {
+      ctx.cleanup();
+    }
+  }
+});
+
+test('⑫ 返修回归：settleBeforeTool 触发年味 pushDeferred 且同日每节最多 1 条', async () => {
+  const ctx = makeWorld({ nowIso: '2027-02-05T20:00:00+08:00' });
+  try {
+    await ctx.world.start(ctx.host);
+    const statusTool = ctx.world.tools().find((t) => t.name === 'life_status');
+    assert.ok(statusTool);
+    await statusTool.handler({});
+    const fest1 = ctx.deferred.filter((d) => d.spec?.type === 'life.festival');
+    assert.equal(fest1.length, 1, '首次调工具应经 settleBeforeTool 推送 1 条年味搭车提示');
+    const rendered = fest1[0].spec.render();
+    assert.ok(rendered && rendered.text.includes('除夕'));
+
+    // 同日再次调工具不得重复推送
+    ctx.setNow('2027-02-05T21:00:00+08:00');
+    await statusTool.handler({});
+    const fest2 = ctx.deferred.filter((d) => d.spec?.type === 'life.festival');
+    assert.equal(fest2.length, 1, '同日每节最多推送 1 条');
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('⑬ 返修回归：水饺彩蛋叠加正餐基础 moodFacets 总正增益 <= 10', () => {
+  for (const [rndVal, expectedKind, expectedPosSum] of [
+    [0.05, 'coin', 10],
+    [0.25, 'sweet', 9],
+    [0.80, 'plain', 4],
+  ]) {
+    const st = freshState(new Date('2027-02-05T19:00:00+08:00'));
+    st.job.certs.push('厨师证');
+    st.money.cash = 100;
+    st.money.ownCash = 100;
+    st.vitals.food = 40;
+    st.moodFacets = { cozy: 50, focus: 50, pride: 50, fatigue: 40, gloom: 40 };
+    st.pantry = makePantry(['wheat', 'pork', 'cabbage']);
+    const res = applyCookRecipe(st, DUMPLING_RECIPE_ID, 'eat', new Date('2027-02-05T19:00:00+08:00'), {
+      customRecipes: FESTIVAL_RECIPES,
+      rnd: () => rndVal,
+      dateKey: '2027-02-05',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.dumplingFortune, expectedKind);
+    const posSum = Math.max(0, st.moodFacets.cozy - 50)
+      + Math.max(0, st.moodFacets.focus - 50)
+      + Math.max(0, st.moodFacets.pride - 50);
+    assert.equal(posSum, expectedPosSum, `${expectedKind} 分支正面 moodFacets 合计应为 ${expectedPosSum}，实际 ${posSum}`);
+    assert.ok(posSum <= 10, `${expectedKind} 分支正面 moodFacets 不得超过 10`);
+  }
+});

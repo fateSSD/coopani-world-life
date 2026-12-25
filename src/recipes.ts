@@ -3295,7 +3295,8 @@ export interface CareerOverview {
     id: string;
     name: string;
     tier: 'simple' | 'chef' | 'feast';
-    cityTag?: '兰州' | '北京';
+    festivalIds?: readonly string[];
+    cityTag?: '兰州' | '北京' | '杭州' | '成都' | '广州';
     unlocked: boolean;
     lockReason: string;
     canCook: boolean;

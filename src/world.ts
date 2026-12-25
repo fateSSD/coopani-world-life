@@ -6466,6 +6466,7 @@ export class LifeWorld implements World {
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
+    this.maybePushFestivalHint(now, this.journey);
     this.applyRuntimeWorkshopCityFallback(preWsCat, now);
     const spentSettled = this.settleSpendRequests(now);
     if (spentSettled) this.stateSaveDirty = true;
@@ -14812,7 +14813,7 @@ export class LifeWorld implements World {
         delete itemMeta.sourceKind;
         delete itemMeta.recipeNsId;
         if (itemKind === 'drink' || itemKind === 'main_meal' || itemKind === 'craft') {
-          const mergedSnap = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
+          const mergedSnap = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
           Object.assign(itemMeta, buildShopListingRecipeMeta({
             itemName,
             itemKind,
@@ -16938,7 +16939,7 @@ export class LifeWorld implements World {
               boughtRawCat = bought.category ?? match.category;
               boughtFreshFlag = Boolean(bought.freshVeg ?? match.freshVeg);
             }
-            const merged = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
+            const merged = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
             const resolved = this.resolveStallCanonical(item, merged.dishes, merged.workbenches);
             purchasedWb = resolved.wb;
             purchasedJobOutput = resolved.jobOutput;
@@ -17762,7 +17763,7 @@ export class LifeWorld implements World {
                 : `${boothLine}鱼市街上目前还没有你挂着的摊子。${panLine}想摆摊就传 item 和 price。`,
             };
           }
-          const mergedStallUi = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
+          const mergedStallUi = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
           return {
             text: `${boothLine}鱼市街你现在挂着的摊子：${mine.map((s) => {
               const dec = this.decorateStallForUi(s, mergedStallUi.workbenches, mergedStallUi.dishes);
@@ -17808,7 +17809,7 @@ export class LifeWorld implements World {
          */
         const sickR = sickRefusal(this.state, now, '出门摆摊', this.inJourneyTrip(this.journey));
         if (sickR) return { text: sickR };
-        const mergedStall = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
+        const mergedStall = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
         const rawWoArg = (args as Record<string, unknown>)?.workOutputId
           ?? (args as Record<string, unknown>)?.work_output_id
           ?? (args as Record<string, unknown>)?._workOutputId;

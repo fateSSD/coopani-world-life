@@ -294,7 +294,7 @@ export function rollDumplingFortune(rnd: () => number = Math.random): DumplingFo
         kind: 'good',
         hours: 24,
       },
-      facetDelta: { pride: 4, cozy: 3 },
+      facetDelta: { pride: 4, cozy: 2 },
       extraFun: 0,
       note: '咬到一枚洗净的福气硬币，新年手气准旺！（纪念彩头，不折现）',
     };
