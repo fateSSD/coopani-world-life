@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+// 三期（career_phase3）默认关闭：既有 26 工具契约按关闭态比对
+const DESCRIBE_TOOLS_DLC3_OFF = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
 import {
   freshState, advance, applyAct, resolveSleepArbitrationSlice, computeHomeNightDecayRelief,
   TRAVEL_SLEEP_TTL_MS,
@@ -644,10 +646,10 @@ test('判据2：多趟归途不覆盖 + 实例/照片/目录去重 + 四线拆�
       dataDir: dir, botName: '大肥鱼',
     });
     assert.equal(onAll.tools().length, 26);
-    assert.equal(LIFE_DESCRIBE.tools.length, 26);
+    assert.equal(DESCRIBE_TOOLS_DLC3_OFF.length, 26);
     for (let i = 0; i < onAll.tools().length; i += 1) {
       const a = onAll.tools()[i];
-      const b = LIFE_DESCRIBE.tools[i];
+      const b = DESCRIBE_TOOLS_DLC3_OFF[i];
       assert.equal(a.name, b.name);
       assert.equal(a.description, b.description);
       assert.deepEqual(a.parameters, b.parameters);
@@ -684,7 +686,7 @@ test('判据2补充：normalizeReturnBundles/纯函数拆箱与清单校验（�
   const missingId = unpackJourneyItem(st, 'pin_photo', '', Date.now());
   assert.equal(missingId.errorCode, 'MISSING_BUNDLE_ITEM_ID');
   // 预算实测：二期 5 工具累计净荷 <= 4,600 chars / 1,550 tok
-  const p2 = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc === 'companion_phase2');
+  const p2 = DESCRIBE_TOOLS_DLC3_OFF.filter((t) => t.optionalDlc === 'companion_phase2');
   assert.equal(p2.length, 5);
   const payload = JSON.stringify(p2.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
   assert.ok(payload.length <= 4_600, `chars ${payload.length}`);

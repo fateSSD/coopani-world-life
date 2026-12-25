@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS, lifeConfigGroups } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+// 三期（career_phase3）默认关闭：既有 26 工具契约按关闭态比对
+const DESCRIBE_TOOLS_DLC3_OFF = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
 import { writeHubAuthAtomic, hubListFishShops } from '../src/hub-client.ts';
 import {
   freshState, advance, snapshot, applyAct,
@@ -322,12 +324,12 @@ test('招贴⑤：预算门禁 OFF_18<=15380 / ON_23<=20000·6500tok / describe 
 
   const all = new LifeWorld({ cfg: budgetCfg({ dlcCompanionEnabled: true, allowModelManageMedia: true }), dataDir: mkdtempSync(join(tmpdir(), 'life-ad-all-')), botName: '大肥鱼' }).tools();
   assert.equal(all.length, 26);
-  assert.equal(LIFE_DESCRIBE.tools.length, all.length);
+  assert.equal(DESCRIBE_TOOLS_DLC3_OFF.length, all.length);
   for (let i = 0; i < all.length; i += 1) {
-    assert.equal(LIFE_DESCRIBE.tools[i].name, all[i].name);
-    assert.deepEqual(LIFE_DESCRIBE.tools[i].parameters, all[i].parameters, `${all[i].name} parameters 不同步`);
+    assert.equal(DESCRIBE_TOOLS_DLC3_OFF[i].name, all[i].name);
+    assert.deepEqual(DESCRIBE_TOOLS_DLC3_OFF[i].parameters, all[i].parameters, `${all[i].name} parameters 不同步`);
   }
-  const stall = LIFE_DESCRIBE.tools.find((t) => t.name === 'life_stall');
+  const stall = DESCRIBE_TOOLS_DLC3_OFF.find((t) => t.name === 'life_stall');
   assert.deepEqual(stall.parameters.properties.target_kind, {
     type: 'string', enum: ['listing', 'shop_item'], description: 'ad_post目标(摊位/小店)',
   });

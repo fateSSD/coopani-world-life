@@ -90,7 +90,7 @@ import {
   isProduceItemName, resolveCanonicalStallCategory,
   clampRentMult, effectiveHomeMonthly, normalizeMoodBonus,
   jobGate, localDateKey, nextHomeTier, noteVisit, quoteMove, readyGoals, applyGoalIntent, resolveHomeGoalTier,
-  isHouseboundSick, sickRefusal, formatSickTextForScene, applyUserCare, skillPayMultiplier, SICK_REST_IDS,
+  isHouseboundSick, sickRefusal, formatSickTextForScene, applyUserCare, skillPayMultiplier, SICK_REST_IDS, activeBusyLease,
   DEFAULT_DAILY_GIFT_CAP, LOAN_PRODUCTS, LOAN_RESERVE_CASH,
   activeLoansTotalDue, applyBorrowLoan, applyRepayLoan, applyUserCashGift,
   availableCredit, computeCreditLimit, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
@@ -137,6 +137,11 @@ import {
   settlePetSitter, hirePetSitter, unhirePetSitter, petSitterDailyFee, PET_SITTER_PLANS,
   type PetSettlementEvent,
 } from './home-pets.ts';
+import { pauseDlcCareerTimers, resumeDlcCareerTimers, type CareerSchoolTier } from './dlc-career-types.ts';
+import {
+  attendCareerClass, buildCareerCatalog, buyCareerSupply, enrollCareerSchool,
+  settleDlcCareerSchoolAt, startCareerGradExam, startCareerPlacementExam, studyCareerBookAtHome,
+} from './dlc-career-school.ts';
 import { listArtifacts, readArtifact, writeArtifact } from './artifacts.ts';
 import {
   HOBBY_IDS, HOBBY_LABEL, HOBBY_FLOOR, HOBBY_ACT_TOOL_PARAMETERS, HOBBY_ACT_ACTIONS,
@@ -1264,6 +1269,27 @@ export class LifeWorld implements World {
       this.log?.warn(`模拟鱼生：投递后状态落盘失败 ${(e as Error).message}；已置脏，下一跳或 stop() 会补存`);
       return false;
     }
+  }
+
+  /**
+  /** 三期职业学院：开关切换时停表/顺延（关闭即释放三期忙占租约）；开启时到点自动下课、出成绩并播报。 */
+  private syncDlcCareerAt(now: Date): void {
+    if (!this.cfg.dlcCareerAcademyEnabled) {
+      if (pauseDlcCareerTimers(this.state, now.getTime())) this.stateSaveDirty = true;
+      return;
+    }
+    if (resumeDlcCareerTimers(this.state, now.getTime())) this.stateSaveDirty = true;
+    const notes = settleDlcCareerSchoolAt(this.state, now, this.opts.rnd);
+    if (notes.length === 0) return;
+    this.stateSaveDirty = true;
+    const host = this.host;
+    if (!host || typeof host.pushEvent !== 'function') return;
+    void Promise.resolve(host.pushEvent({
+      type: 'life.career_academy', source: this.id, senderKey: `career-academy:${now.getTime()}`,
+      ts: now.toISOString(), text: notes.join('\n'), tags: ['snapshot'],
+    }, { trigger: 'flush' })).catch((e: unknown) => {
+      this.log?.warn(`模拟鱼生：三期职业学院播报失败 ${(e as Error).message}`);
+    });
   }
 
   /**
@@ -4743,6 +4769,7 @@ export class LifeWorld implements World {
     this.recoverDayWorkLatch();
     const dlcSyncChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
     if (dlcSyncChanged) this.stateSaveDirty = true;
+    this.syncDlcCareerAt(now);
     if (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus) {
       void this.syncShopStatusToHub(now, generation);
     }
@@ -6165,6 +6192,7 @@ export class LifeWorld implements World {
     this.lastTickAt = Date.now();
     const dlcSyncChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
     if (dlcSyncChanged) this.stateSaveDirty = true;
+    this.syncDlcCareerAt(now);
     if (!opts?.skipShopSync && (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus)) {
       await this.syncShopStatusToHub(now, generation);
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
@@ -7198,8 +7226,9 @@ export class LifeWorld implements World {
             },
           };
         })(),
+        busyLease: activeBusyLease(this.state, now),
         activity: (() => {
-          const a = this.activeActivityAt(now);
+          const a = this.activeActivityAt(now) ?? this.projectedLeaseActivity(now);
           if (!a) return null;
           const def = ACTS[a.id];
           const scene = a.scene ?? def?.scene ?? (a.kind === 'work'
@@ -7329,6 +7358,13 @@ export class LifeWorld implements World {
     const f = Date.parse(a.from);
     const u = Date.parse(a.until);
     return Number.isFinite(f) && Number.isFinite(u) && u > f && u > now.getTime() ? a : null;
+  }
+
+  /** 三期课程/考试只占 busyLease 不写 state.activity；独占租约投影为活动，让读 life-public 的扩展（如环游世界）自动避让。 */
+  private projectedLeaseActivity(now: Date): { id: string; kind: 'work'; label: string; from: string; until: string; occupiesPlace: boolean; scene?: null; props?: null; dish?: null } | null {
+    const lease = activeBusyLease(this.state, now);
+    if (!lease || lease.mode !== 'exclusive') return null;
+    return { id: lease.kind, kind: 'work', label: lease.label || lease.kind, from: String(lease.startedAt ?? now.toISOString()), until: lease.until, occupiesPlace: true };
   }
 
   private isExternalActivity(a: NonNullable<LifeState['activity']>): boolean {
@@ -11095,10 +11131,11 @@ export class LifeWorld implements World {
       this.toolJourneyUnpack(),
       this.toolStyleNote(),
       this.toolHobbyAct(),
+      this.toolSchool(),
     ];
-    const activeList = this.cfg.dlcCompanionEnabled
-      ? list
-      : list.filter((t) => (t as ToolDef & { optionalDlc?: string }).optionalDlc !== 'companion_phase2');
+    let activeList = list;
+    if (!this.cfg.dlcCompanionEnabled) activeList = activeList.filter((t) => (t as ToolDef & { optionalDlc?: string }).optionalDlc !== 'companion_phase2');
+    if (!this.cfg.dlcCareerAcademyEnabled) activeList = activeList.filter((t) => (t as ToolDef & { optionalDlc?: string }).optionalDlc !== 'career_phase3');
     return activeList.map((t) => ({
       ...t,
       handler: async (args) => {
@@ -19393,6 +19430,7 @@ export class LifeWorld implements World {
         }
 
         if (action === 'eat_dish') {
+          if (isBusy(this.state, now, { allowDutyBreak: true })) return { text: busyRefusal(this.state, now, '热饭') };
           const r = applyEatCookedDish(this.state, String(args?.dish ?? '').trim(), now, {
             foodMoodBonus: Number(this.currentTownBuffs().food_mood_bonus) || 0,
             mealAllocation: args?.mealAllocation,
@@ -20786,6 +20824,69 @@ export class LifeWorld implements World {
           pet: res.pet,
           ...(typeof res.paid === 'number' ? { paid: res.paid } : {}),
         };
+      },
+    };
+  }
+
+  private toolSchool(): ToolDef {
+    return {
+      name: 'life_school',
+      description: '三期专业学校：catalog查课与建议；enroll报名(仅ownCash)；placement_exam插班考；attend上课(2课时)；grad_exam毕业考；buy_supply购教材器具(仅ownCash)；self_study在家自习(每日每本2次)。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['catalog', 'enroll', 'placement_exam', 'attend', 'grad_exam', 'buy_supply', 'self_study'], description: '学校动作' },
+          major: { type: 'string', enum: ['craft', 'cooking', 'writing', 'photo'], description: '专业' },
+          tier: { type: 'string', enum: ['basic', 'hobby', 'professional', 'research'], description: '课程阶梯' },
+          track: { type: 'string', enum: ['music', 'art'], description: '二批分轨预留' },
+          itemId: { type: 'string', description: '教材/器具id' },
+        },
+      },
+      tags: ['write'],
+      optionalDlc: 'career_phase3',
+      handler: async (args: any = {}) => {
+        const now = this.now();
+        if (!this.cfg.dlcCareerAcademyEnabled) return { text: '三期专业学校模块未开启。' };
+        const action = String(args?.action ?? '').trim();
+        if (action === 'catalog') {
+          const cat = buildCareerCatalog(this.state, now);
+          return { text: cat.text, recommendedActions: cat.recommendedActions };
+        }
+        const major = String(args?.major ?? '').trim();
+        const tier = String(args?.tier ?? '').trim();
+        const itemId = String(args?.itemId ?? '').trim();
+        const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
+          const rnd = this.opts.rnd;
+          const atHome = this.isStrictlyAtHome(readJourney(this.opts.dataDir, now));
+          let res;
+          if (action === 'enroll') res = enrollCareerSchool(draft, major, tier as CareerSchoolTier, now);
+          else if (action === 'placement_exam') res = startCareerPlacementExam(draft, major, tier as CareerSchoolTier, now, { rnd });
+          else if (action === 'attend') res = attendCareerClass(draft, now, { rnd });
+          else if (action === 'grad_exam') res = startCareerGradExam(draft, now, { rnd });
+          else if (action === 'buy_supply') res = buyCareerSupply(draft, itemId, now);
+          else if (action === 'self_study') res = studyCareerBookAtHome(draft, itemId, now, { rnd, atHome });
+          else res = { ok: false, reason: `不支持的 action「${action}」。` };
+          return { ...res, errorCode: res.ok ? undefined : 'CAREER_SCHOOL_REJECTED', text: res.ok ? res.text : res.reason };
+        });
+        if (out.ok && typeof out.paid === 'number' && out.paid > 0) {
+          appendLedgerV2(this.opts.dataDir, {
+            id: `dlc-career-${action}-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            ts: now.toISOString(),
+            kind: 'expense',
+            amount: out.paid,
+            source: 'life_school',
+            payee: action === 'enroll' ? '专业学校' : '教材器具铺',
+            note: action === 'enroll' ? `学费：${out.name ?? ''}` : `购置：${out.name ?? itemId}`,
+            account: 'own',
+            ownDelta: -out.paid,
+            allowanceDelta: 0,
+            category: 'gear_cert_course',
+            purpose: action === 'enroll' ? 'career_tuition' : 'career_supply',
+          });
+        }
+        return out;
       },
     };
   }

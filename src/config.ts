@@ -155,6 +155,8 @@ export interface LifeConfigSection extends WorldSection {
   dlcEstateEnabled: boolean;
   /** 二期大 DLC（伴居・寻味・本色）可选开关；默认 true，关闭保留存档不扣费不推事件。 */
   dlcCompanionEnabled: boolean;
+  /** 三期职业拓展 DLC（职业学院）可选开关；默认 false，关闭时零工具增量、零提示词增量。 */
+  dlcCareerAcademyEnabled: boolean;
   /** 单 39：每日文章创作配额（0 = 关闭，默认 2；管 life_hobby_act(write_artifact) 落盘 .md）。 */
   dailyArticleQuota: number;
   /** 单 39：每日爱好生图配额（0 = 关闭，默认 3；管二期爱好生图触发）。 */
@@ -221,6 +223,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   workshopCatalogUrl: 'https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/catalog.json',
   dlcEstateEnabled: false,
   dlcCompanionEnabled: true,
+  dlcCareerAcademyEnabled: false,
   dailyArticleQuota: 2,
   dailyImageQuota: 3,
 });
@@ -411,6 +414,13 @@ export function lifeConfigGroups(): ConfigGroup[] {
           title: '启用伴居与爱好系统（二期扩展）',
           description: '打开后解锁 6 大爱好、才艺赛事、伴居小宠与旅行归来系统，并主动推送一次爱好引导；关闭后相关工具/面板插槽完全隐藏，已写下的爱好与作品数据原样保留。显式保存为关闭时不会被默认值覆盖。',
           default: true,
+          'x-hot': true,
+        },
+        'worlds.life.dlcCareerAcademyEnabled': {
+          type: 'boolean',
+          title: '启用三期职业学院（三期职业拓展）',
+          description: '打开后解锁手作、烹饪、文字、影像四大专业的报名、上课、毕业考、教材器具与在家自习；关闭后相关工具完全隐藏，已购资产与学籍原样保留并在重开时顺延有效期。',
+          default: false,
           'x-hot': true,
         },
       },

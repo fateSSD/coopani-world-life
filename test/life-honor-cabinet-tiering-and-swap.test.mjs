@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+// 三期（career_phase3）默认关闭：既有 26 工具契约按关闭态比对
+const DESCRIBE_TOOLS_DLC3_OFF = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
 import {
   freshState, normalize, addWorkOutputEntry, applyVisitNeighbor,
   applyCabinetPlace, applyCabinetRemove, applyCabinetReplace, listCabinetCandidates,
@@ -711,12 +713,12 @@ test('3② 预算实测：life_item_use <= 548、整库净增 <= 0、OFF_18 <= 1
     assert.deepEqual(item.parameters.properties.mode.enum, ['list', 'consume', 'enjoy', 'equip_buff', 'cabinet', 'uncabinet']);
     assert.equal(typeof item.parameters.properties.replace_id, 'object');
     /* describe.json 1:1 */
-    assert.equal(LIFE_DESCRIBE.tools.length, on26.length);
+    assert.equal(DESCRIBE_TOOLS_DLC3_OFF.length, on26.length);
     for (let i = 0; i < on26.length; i += 1) {
-      assert.equal(LIFE_DESCRIBE.tools[i].name, on26[i].name);
-      assert.equal(LIFE_DESCRIBE.tools[i].description, on26[i].description, `${on26[i].name} description 不同步`);
-      assert.deepEqual(LIFE_DESCRIBE.tools[i].parameters, on26[i].parameters, `${on26[i].name} parameters 不同步`);
-      assert.deepEqual(LIFE_DESCRIBE.tools[i].tags, [...on26[i].tags]);
+      assert.equal(DESCRIBE_TOOLS_DLC3_OFF[i].name, on26[i].name);
+      assert.equal(DESCRIBE_TOOLS_DLC3_OFF[i].description, on26[i].description, `${on26[i].name} description 不同步`);
+      assert.deepEqual(DESCRIBE_TOOLS_DLC3_OFF[i].parameters, on26[i].parameters, `${on26[i].name} parameters 不同步`);
+      assert.deepEqual(DESCRIBE_TOOLS_DLC3_OFF[i].tags, [...on26[i].tags]);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

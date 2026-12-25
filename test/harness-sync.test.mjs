@@ -32,7 +32,7 @@ test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单�
     const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false, allowModelManageMedia: true, hubUrl: 'https://hub.example.test' }, dataDir: dir, botName: '大肥鱼' });
     const tools = world.tools();
 
-    const coreDescribeTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2');
+    const coreDescribeTools = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'companion_phase2' && t.optionalDlc !== 'career_phase3');
     assert.equal(coreDescribeTools.length, tools.length, '关闭二期开关时核心工具数量与 describe 核心子集不一致');
     assert.equal(tools.some((t) => t.name === 'life_pet_manage' || t.name === 'life_artifact_read'), false, '关闭二期开关时不应暴露二期工具');
     for (let i = 0; i < tools.length; i++) {

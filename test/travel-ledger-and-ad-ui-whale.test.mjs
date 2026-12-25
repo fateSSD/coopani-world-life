@@ -13,6 +13,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+// 三期（career_phase3）默认关闭：既有 26 工具契约按关闭态比对
+const DESCRIBE_TOOLS_DLC3_OFF = LIFE_DESCRIBE.tools.filter((t) => t.optionalDlc !== 'career_phase3');
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { writeHubAuthAtomic } from '../src/hub-client.ts';
 import { appendLedgerV2, readWhaleLedger } from '../src/ledger.ts';
@@ -835,7 +837,7 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
   });
   const allTools = worldAll.tools();
   assert.equal(allTools.length, 26);
-  const allDescribeTools = LIFE_DESCRIBE.tools;
+  const allDescribeTools = DESCRIBE_TOOLS_DLC3_OFF;
   assert.equal(allDescribeTools.length, allTools.length);
   for (let i = 0; i < allTools.length; i++) {
     assert.equal(allDescribeTools[i].name, allTools[i].name);
