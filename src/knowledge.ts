@@ -230,7 +230,8 @@ export function normKnowledgeSystem(
     const lastActiveAtMs = {} as Record<KnowledgeDomain, number>;
     const lastDecayAtMs: Partial<Record<KnowledgeDomain, number>> = {};
     for (const d of KNOWLEDGE_DOMAINS) {
-      allocated[d] = Math.max(0, Math.min(100, Math.round(Number(o.allocated[d]) || 0)));
+      // 保留 1 位小数：三期课程 / 自习按 0.1 精度发放理论点数，取整会把小数增量当场抹掉
+      allocated[d] = Math.max(0, Math.min(100, Math.round((Number(o.allocated[d]) || 0) * 10) / 10));
       const t = Number(o.lastActiveAtMs?.[d]);
       lastActiveAtMs[d] = Number.isFinite(t) && t > 0 ? t : nowMs;
       const td = Number(o.lastDecayAtMs?.[d]);

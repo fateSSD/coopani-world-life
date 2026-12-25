@@ -56,6 +56,8 @@ export interface CareerMajorSpec {
 interface ShiftSkeletonRow {
   tier: CareerShiftTier;
   mode: CareerShiftMode;
+  /** 工单 id 后缀：无证两档为 `unlicensed-odd` / `unlicensed-skilled`，其余为 `${tier}-${mode}`（规格 §2.2） */
+  idSuffix: string;
   basePay: number;
   materialCost: number;
   minutes: number;
@@ -72,14 +74,14 @@ interface ShiftSkeletonRow {
 const ALT_MID = '有效高级，或有效中级 + 本专业工龄 ≥60 天（替代道无高级津贴/周期奖）';
 
 const SHIFT_SKELETON: readonly ShiftSkeletonRow[] = [
-  { tier: 'unlicensed_odd', mode: 'normal', basePay: 55, materialCost: 4, minutes: 90, energyCost: 12, fatigueGain: 8, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 0.5, generalWorkdays: 1, qualityTarget: '合格', accessNote: '无证可接' },
-  { tier: 'unlicensed_skilled', mode: 'normal', basePay: 105, materialCost: 8, minutes: 150, energyCost: 20, fatigueGain: 8, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 0.75, generalWorkdays: 1, qualityTarget: '合格', accessNote: '通用工龄 ≥5 天，或本专业工龄 ≥3 天' },
-  { tier: 'assist', mode: 'normal', basePay: 245, materialCost: 12, minutes: 360, energyCost: 40, fatigueGain: 10, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '合格', accessNote: '有效初级资格（或中级宽限期按初级）且通用工龄 ≥15 天' },
-  { tier: 'typical', mode: 'normal', basePay: 330, materialCost: 16, minutes: 420, energyCost: 48, fatigueGain: 13, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '良品', accessNote: '有效中级（含高级宽限期），或有效初级 + 本专业工龄 ≥30 天（替代道无中级津贴/周期奖）' },
-  { tier: 'typical', mode: 'duty', basePay: 330, materialCost: 16, minutes: 420, energyCost: 48, fatigueGain: 13, dutyBreakMinutes: 120, maxOvertimeMinutes: 120, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '良品', accessNote: '有效中级及以上（含高级宽限期；工龄替代通道不可接）' },
-  { tier: 'core', mode: 'normal', basePay: 455, materialCost: 24, minutes: 480, energyCost: 56, fatigueGain: 16, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '良品', accessNote: ALT_MID },
-  { tier: 'core', mode: 'duty', basePay: 455, materialCost: 24, minutes: 480, energyCost: 56, fatigueGain: 16, dutyBreakMinutes: 120, maxOvertimeMinutes: 120, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '良品', accessNote: ALT_MID },
-  { tier: 'core', mode: 'intense', basePay: 650, materialCost: 34, minutes: 510, energyCost: 68, fatigueGain: 28, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 1.35, generalWorkdays: 1.35, qualityTarget: '良品', accessNote: '仅有效正式高级资格（宽限期与工龄替代道均不可接）' },
+  { tier: 'unlicensed_odd', mode: 'normal', idSuffix: 'unlicensed-odd', basePay: 55, materialCost: 4, minutes: 90, energyCost: 12, fatigueGain: 8, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 0.5, generalWorkdays: 1, qualityTarget: '合格', accessNote: '无证可接' },
+  { tier: 'unlicensed_skilled', mode: 'normal', idSuffix: 'unlicensed-skilled', basePay: 105, materialCost: 8, minutes: 150, energyCost: 20, fatigueGain: 8, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 0.75, generalWorkdays: 1, qualityTarget: '合格', accessNote: '通用工龄 ≥5 天，或本专业工龄 ≥3 天' },
+  { tier: 'assist', mode: 'normal', idSuffix: 'assist-normal', basePay: 245, materialCost: 12, minutes: 360, energyCost: 40, fatigueGain: 10, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '合格', accessNote: '有效初级资格（或中级宽限期按初级）且通用工龄 ≥15 天' },
+  { tier: 'typical', mode: 'normal', idSuffix: 'typical-normal', basePay: 330, materialCost: 16, minutes: 420, energyCost: 48, fatigueGain: 13, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '良品', accessNote: '有效中级（含高级宽限期），或有效初级 + 本专业工龄 ≥30 天（替代道无中级津贴/周期奖）' },
+  { tier: 'typical', mode: 'duty', idSuffix: 'typical-duty', basePay: 330, materialCost: 16, minutes: 420, energyCost: 48, fatigueGain: 13, dutyBreakMinutes: 120, maxOvertimeMinutes: 120, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '良品', accessNote: '有效中级及以上（含高级宽限期；工龄替代通道不可接）' },
+  { tier: 'core', mode: 'normal', idSuffix: 'core-normal', basePay: 455, materialCost: 24, minutes: 480, energyCost: 56, fatigueGain: 16, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '良品', accessNote: ALT_MID },
+  { tier: 'core', mode: 'duty', idSuffix: 'core-duty', basePay: 455, materialCost: 24, minutes: 480, energyCost: 56, fatigueGain: 16, dutyBreakMinutes: 120, maxOvertimeMinutes: 120, domainWorkdays: 1, generalWorkdays: 1, qualityTarget: '良品', accessNote: ALT_MID },
+  { tier: 'core', mode: 'intense', idSuffix: 'core-intense', basePay: 650, materialCost: 34, minutes: 510, energyCost: 68, fatigueGain: 28, dutyBreakMinutes: 0, maxOvertimeMinutes: 0, domainWorkdays: 1.35, generalWorkdays: 1.35, qualityTarget: '良品', accessNote: '仅有效正式高级资格（宽限期与工龄替代道均不可接）' },
 ];
 
 /** 4 专业 × 8 档纯中文工单名，顺序与八档骨架一致。 */
@@ -91,9 +93,9 @@ const SHIFT_NAMES: Record<LaunchCareerMajorId, readonly string[]> = {
 };
 
 function buildShifts(major: LaunchCareerMajorId): CareerShiftTemplate[] {
-  return SHIFT_SKELETON.map((row, i) => ({
+  return SHIFT_SKELETON.map(({ idSuffix, ...row }, i) => ({
     ...row,
-    id: `${major}-${row.tier}-${row.mode}`,
+    id: `${major}-${idSuffix}`,
     name: SHIFT_NAMES[major][i],
   }));
 }

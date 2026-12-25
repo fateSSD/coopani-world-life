@@ -11,7 +11,7 @@ import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
 import { CERTS } from '../src/jobs.ts';
 import {
-  freshState, normalize, applyAct, applyWork, applyCert, applyMove, applyAttendCourse, applyBuySpecialty, applyUseSpecialty,
+  freshState, normalize, advance, applyAct, applyWork, applyCert, applyMove, applyEnrollCourse, applyAttendCourse, applyBuySpecialty, applyUseSpecialty,
   applyControlledCareerGrowth, isBusy, localDateKey,
 } from '../src/state.ts';
 import { activeBusyLeaseAt } from '../src/hobbies-comp.ts';
@@ -326,11 +326,11 @@ test('DLC3-4 报名仅扣 ownCash、课时加成、溢出折算、插班考、�
   assert.equal(over.skills.craft, 15);
   assert.equal(over.knowledgeSystem.allocated.craft, 15.8);
 
-  // 插班考：熟练 ≥28 免业余证直通专业级，通过率 -5%
+  // 插班考：熟练 ≥30（enterSkill）免业余证直通专业级，通过率 -5%
   const place = mkState();
-  assert.match(startCareerPlacementExam(place, 'craft', 'professional', T0).reason, /熟练 ≥28/);
-  place.skills.craft = 28;
-  const base = Math.round(40 + 30 * Math.min(1, 28 / 34) + 30 * Math.min(1, 0 / 22));
+  assert.match(startCareerPlacementExam(place, 'craft', 'professional', T0).reason, /熟练 ≥30/);
+  place.skills.craft = 30;
+  const base = Math.round(40 + 30 * Math.min(1, 30 / 34) + 30 * Math.min(1, 0 / 22));
   const exam = startCareerPlacementExam(place, 'craft', 'professional', T0);
   assert.equal(exam.ok, true, exam.reason);
   assert.equal(place.dlcCareer.school.activeSchoolExam.passChance, Math.max(35, base - 5));
@@ -436,13 +436,20 @@ test('DLC3-5 关停释放 busyLease 并停表、重开顺延学籍；life_school
     assert.equal(world.state.dlcCareer.school.enrollments[0].expiresAtMs, frozenExp + 5 * DAY - 10 * MIN);
     assert.equal(world.state.dlcCareer.school.activeClass?.endsAtMs ?? 0, frozenEnds + 5 * DAY - 10 * MIN);
     assert.equal(world.state.dlcCareer.fatigue.lastDecayDay, localDateKey(clock));
-    assert.equal(world.state.busyLease, null, '重开不补发已到期的忙占租约');
+    // 重开：顺延后仍未下课的课程补回独占租约，标签与原课程一致
+    assert.equal(world.state.busyLease?.kind, 'dlc_career_class');
+    assert.equal(world.state.busyLease?.label, '手作启蒙班第 1 节');
+    assert.equal(Date.parse(world.state.busyLease?.until ?? ''), frozenEnds + 5 * DAY - 10 * MIN);
+    assert.equal(isBusy(world.state, clock), true, '重开后未下课的课程继续独占');
     assert.equal(world.state.dlcCareer.school.activeClass?.lessonIndex, 1, '顺延后课程尚未到点，不提前结算');
     assert.equal(host.pushed.some((e) => e.type === 'life.career_academy'), false);
     clock = at(5 * DAY + 40 * MIN);
     await world.settleBeforeTool(clock);
     assert.equal(world.state.dlcCareer.school.enrollments[0].lessonsDone, 1);
     assert.ok(world.state.dlcCareer.school.activeClass === null);
+    assert.equal(world.state.busyLease, null, '下课后释放租约');
+    // world 链路（经 advance 归一化）小数理论不丢
+    assert.equal(world.state.knowledgeSystem.allocated.craft, 7.3);
     assert.equal(host.pushed.filter((e) => e.type === 'life.career_academy').length, 1);
     assert.match(host.pushed.filter((e) => e.type === 'life.career_academy').at(-1).text, /第 1 节理论课下课了/);
 
@@ -455,4 +462,189 @@ test('DLC3-5 关停释放 busyLease 并停表、重开顺延学籍；life_school
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/* ---------------------------------------------------------------- 6. 审计回归 ---------------------------------------------------------------- */
+
+test('DLC3-6 审计回归：小数理论、关停/重开租约、自习上限与回执、插班考守卫、学籍保留、工单 id', () => {
+  const study = (s, bookId, now) => studyCareerBookAtHome(s, bookId, now, { atHome: true });
+
+  // P1-1 理论点数保留 1 位小数：归一化与 advance 都不再把 7.3 抹成 7
+  const dec = mkState();
+  dec.knowledgeSystem.allocated.craft = 7.3;
+  assert.equal(normalize(JSON.parse(JSON.stringify(dec)), T0).knowledgeSystem.allocated.craft, 7.3);
+  advance(dec, at(5 * MIN), { dlcCompanionEnabled: false });
+  assert.equal(dec.knowledgeSystem.allocated.craft, 7.3);
+  for (const [raw, want] of [[120.04, 100], [-3, 0], [7.26, 7.3]]) {
+    const r = JSON.parse(JSON.stringify(dec));
+    r.knowledgeSystem.allocated.craft = raw;
+    assert.equal(normalize(r, T0).knowledgeSystem.allocated.craft, want);
+  }
+
+  // P1-2 ① 关停只释放三期自己的租约，二期爱好外出的 duty-break 租约不动
+  const other = mkState();
+  other.dlcCareer = freshDlcCareerState(T0.getTime());
+  other.busyLease = { leaseId: 'l-outing', kind: 'hobby_outing', mode: 'duty-break', until: at(30 * MIN).toISOString() };
+  assert.equal(pauseDlcCareerTimers(other, T0.getTime()), true);
+  assert.equal(other.busyLease?.kind, 'hobby_outing');
+  assert.equal(resumeDlcCareerTimers(other, T0.getTime()), true);
+  assert.equal(other.busyLease?.kind, 'hobby_outing', '重开也不覆盖别的模块的租约');
+
+  // P1-2 ② 重开：顺延后仍未下课 / 未出成绩的，补回同类独占租约；已到期的不再补
+  const reopen = mkState();
+  enrollCareerSchool(reopen, 'craft', 'basic', T0);
+  attendCareerClass(reopen, T0);
+  pauseDlcCareerTimers(reopen, at(10 * MIN).getTime());
+  assert.equal(reopen.busyLease, null);
+  assert.equal(isBusy(reopen, at(10 * MIN)), false, '关停后不卡忙');
+  resumeDlcCareerTimers(reopen, at(DAY).getTime());
+  assert.equal(reopen.busyLease?.kind, 'dlc_career_class');
+  assert.equal(reopen.busyLease?.mode, 'exclusive');
+  assert.equal(reopen.busyLease?.label, '手作启蒙班第 1 节');
+  assert.equal(Date.parse(reopen.busyLease.until), T0.getTime() + 45 * MIN + DAY - 10 * MIN);
+  assert.equal(isBusy(reopen, at(DAY)), true);
+  const examReopen = mkState();
+  examReopen.skills.craft = 30;
+  startCareerPlacementExam(examReopen, 'craft', 'professional', T0);
+  pauseDlcCareerTimers(examReopen, at(1 * MIN).getTime());
+  resumeDlcCareerTimers(examReopen, at(2 * MIN).getTime());
+  assert.equal(examReopen.busyLease?.kind, 'dlc_career_school_exam');
+  assert.equal(examReopen.busyLease?.label, '手作专业级插班考');
+  const late = mkState();
+  enrollCareerSchool(late, 'craft', 'basic', T0);
+  attendCareerClass(late, T0);
+  pauseDlcCareerTimers(late, at(60 * MIN).getTime());
+  resumeDlcCareerTimers(late, at(60 * MIN).getTime());
+  assert.equal(late.busyLease, null, '顺延后已到点的课程不补发租约，交给到点结算');
+
+  // P1-2 ③ 课程 / 考试进行中时，上课、插班考、毕业考、自习全部拒绝（即使租约丢失），零变更
+  const locked = mkState();
+  enrollCareerSchool(locked, 'craft', 'basic', T0);
+  buyCareerSupply(locked, 'book-craft-base', at(1 * MIN));
+  assert.equal(attendCareerClass(locked, at(2 * MIN)).ok, true);
+  locked.busyLease = null;
+  locked.skills.craft = 60;
+  locked.skills.photo = 60;
+  const lockedSnap = snap(locked);
+  const rejections = [
+    attendCareerClass(locked, at(3 * MIN)),
+    startCareerPlacementExam(locked, 'photo', 'hobby', at(3 * MIN)),
+    startCareerGradExam(locked, at(3 * MIN)),
+    study(locked, 'book-craft-base', at(3 * MIN)),
+  ];
+  for (const r of rejections) {
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /还没结束/);
+  }
+  assert.equal(snap(locked), lockedSnap);
+
+  // P1-3 自习：基础教材 + 器具最多把熟练补到 15，到 15 后不再长熟练；同一毫秒连读两次两次都生效
+  const cap = mkState();
+  buyCareerSupply(cap, 'book-cooking-base', T0);
+  buyCareerSupply(cap, 'kit-cooking-base', T0);
+  cap.skills.cooking = 14.2;
+  const capFirst = study(cap, 'book-cooking-base', T0);
+  assert.equal(capFirst.ok, true, capFirst.reason);
+  assert.equal(cap.skills.cooking, 15, '熟练只补到 15');
+  assert.equal(cap.knowledgeSystem.allocated.cooking, 1.6);
+  const capSecond = study(cap, 'book-cooking-base', T0);
+  assert.equal(capSecond.ok, true, capSecond.reason);
+  assert.doesNotMatch(capSecond.text, /熟练/);
+  assert.equal(cap.skills.cooking, 15, '熟练 ≥15 后自习不再长熟练');
+  assert.equal(cap.knowledgeSystem.allocated.cooking, 3.2, '第二次自习的成长不被回执去重吞掉');
+  // 进阶器具向下兼容基础教材；进阶教材 + 进阶器具只涨理论
+  const advKit = mkState();
+  buyCareerSupply(advKit, 'book-cooking-base', T0);
+  buyCareerSupply(advKit, 'kit-cooking-adv', T0);
+  assert.equal(study(advKit, 'book-cooking-base', T0).ok, true);
+  assert.equal(advKit.skills.cooking, 2);
+  assert.equal(advKit.knowledgeSystem.allocated.cooking, 1.6);
+  const adv = mkState();
+  buyCareerSupply(adv, 'book-cooking-adv', T0);
+  buyCareerSupply(adv, 'kit-cooking-adv', T0);
+  assert.equal(study(adv, 'book-cooking-adv', T0).ok, true);
+  assert.equal(adv.skills.cooking, 0);
+  assert.equal(adv.knowledgeSystem.allocated.cooking, 2);
+
+  // P1-4 插班考守卫：已有本级毕业证 / 上一级毕业证 / 本级在读，都不扣精力直接拒绝
+  const guards = mkState();
+  guards.dlcCareer = freshDlcCareerState(T0.getTime());
+  guards.skills.craft = 60;
+  guards.skills.photo = 60;
+  guards.dlcCareer.school.diplomas.craft = ['basic', 'hobby', 'professional'];
+  assert.match(startCareerPlacementExam(guards, 'craft', 'professional', T0).reason, /毕业证已经拿到/);
+  assert.match(startCareerPlacementExam(guards, 'craft', 'research', T0).reason, /可以直接报名/);
+  guards.dlcCareer.school.diplomas.photo = ['basic', 'hobby'];
+  assert.equal(enrollCareerSchool(guards, 'photo', 'professional', T0).ok, true);
+  assert.match(startCareerPlacementExam(guards, 'photo', 'professional', T0).reason, /已经在读了/);
+  assert.equal(guards.vitals.energy, 100);
+  assert.equal(guards.dlcCareer.school.activeSchoolExam, null);
+
+  // P1-5 报名先清过期学籍；归一化优先保留未过期的在读学籍
+  const stale = mkState();
+  stale.dlcCareer = freshDlcCareerState(T0.getTime());
+  assert.equal(enrollCareerSchool(stale, 'craft', 'basic', T0).ok, true);
+  stale.dlcCareer.school.diplomas.craft = ['basic'];
+  const later = at(22 * DAY);
+  assert.equal(enrollCareerSchool(stale, 'craft', 'hobby', later).ok, true, '过期学籍不占「同时在读 2 门」的名额');
+  assert.equal(stale.dlcCareer.school.enrollments.length, 1);
+  const rawStale = JSON.parse(JSON.stringify(stale));
+  rawStale.dlcCareer.school.enrollments = [
+    { ...stale.dlcCareer.school.enrollments[0], enrollmentId: 'e-old', tier: 'basic', expiresAtMs: 1 },
+    { ...stale.dlcCareer.school.enrollments[0], enrollmentId: 'e-live-a' },
+    { ...stale.dlcCareer.school.enrollments[0], enrollmentId: 'e-live-b' },
+  ];
+  assert.deepEqual(normalize(rawStale, later).dlcCareer.school.enrollments.map((e) => e.enrollmentId), ['e-live-a', 'e-live-b']);
+  // P2-4 catalog 的「可报名」名额按未过期学籍算
+  assert.ok(buildCareerCatalog(stale, later).recommendedActions.some((t) => /够报名/.test(t)));
+  const full = mkState();
+  enrollCareerSchool(full, 'craft', 'basic', T0);
+  enrollCareerSchool(full, 'cooking', 'basic', T0);
+  assert.doesNotMatch(buildCareerCatalog(full, T0).recommendedActions.join(''), /够报名/);
+
+  // P1-6 工单 id 与规格 §2.2 逐字一致
+  const expectedIds = ['unlicensed-odd', 'unlicensed-skilled', 'assist-normal', 'typical-normal', 'typical-duty', 'core-normal', 'core-duty', 'core-intense'];
+  const allIds = CAREER_MAJOR_SPECS.flatMap((m) => m.shifts.map((s) => s.id));
+  assert.equal(new Set(allIds).size, 32);
+  for (const m of CAREER_MAJOR_SPECS) {
+    assert.deepEqual(m.shifts.map((s) => s.id), expectedIds.map((suffix) => `${m.id}-${suffix}`));
+    for (const s of m.shifts) assert.equal('idSuffix' in s, false);
+  }
+
+  // P2-3 到点结算只释放学校自己的课程 / 学校考试租约，不碰阶段 2 的排班、执照考试租约
+  const stage2 = mkState();
+  stage2.dlcCareer = freshDlcCareerState(T0.getTime());
+  for (const kind of ['dlc_career_shift', 'dlc_career_exam']) {
+    stage2.busyLease = { leaseId: `l-${kind}`, kind, mode: 'exclusive', until: at(60 * MIN).toISOString() };
+    settleDlcCareerSchoolAt(stage2, T0, () => 0);
+    assert.equal(stage2.busyLease?.kind, kind);
+  }
+
+  // P2-2 同时在读 2 门时，上课 / 毕业考按传入的专业 + 阶梯精确选课
+  const two = mkState();
+  two.dlcCareer = freshDlcCareerState(T0.getTime());
+  assert.equal(enrollCareerSchool(two, 'craft', 'basic', T0).ok, true);
+  two.dlcCareer.school.diplomas.craft = ['basic'];
+  assert.equal(enrollCareerSchool(two, 'craft', 'hobby', T0).ok, true);
+  assert.match(attendCareerClass(two, T0, { major: 'photo' }).reason, /没有指定的在读课程/);
+  assert.equal(attendCareerClass(two, T0, { tier: 'basic' }).ok, true);
+  assert.equal(two.dlcCareer.school.activeClass.tier, 'basic');
+  settleDlcCareerSchoolAt(two, at(45 * MIN), () => 0);
+  assert.equal(attendCareerClass(two, at(46 * MIN), { major: 'craft', tier: 'basic' }).ok, true);
+  settleDlcCareerSchoolAt(two, at(92 * MIN), () => 0);
+  assert.equal(two.dlcCareer.school.enrollments.find((e) => e.tier === 'hobby').lessonsDone, 0, '精确选课不会误上另一门');
+  const wrongExam = startCareerGradExam(two, at(93 * MIN), { major: 'craft', tier: 'hobby' });
+  assert.equal(wrongExam.ok, false);
+  assert.match(wrongExam.reason, /还没修满 2 节课/);
+  const rightExam = startCareerGradExam(two, at(93 * MIN), { tier: 'basic' });
+  assert.equal(rightExam.ok, true, rightExam.reason);
+  assert.equal(two.dlcCareer.school.activeSchoolExam.tier, 'basic');
+  settleDlcCareerSchoolAt(two, at(124 * MIN), () => 0);
+  assert.equal(attendCareerClass(two, at(DAY), { tier: 'hobby' }).ok, true);
+  assert.equal(two.dlcCareer.school.activeClass.tier, 'hobby');
+
+  // P2-1 本体报班在 duty-break 下同样被拒
+  const dutyEnroll = mkState();
+  dutyEnroll.busyLease = { leaseId: 'l-duty', kind: 'shift', mode: 'duty-break', until: at(30 * MIN).toISOString() };
+  assert.match(applyEnrollCourse(dutyEnroll, 'craft', 'basic', T0).reason, /占用/);
 });

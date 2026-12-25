@@ -1271,7 +1271,6 @@ export class LifeWorld implements World {
     }
   }
 
-  /**
   /** 三期职业学院：开关切换时停表/顺延（关闭即释放三期忙占租约）；开启时到点自动下课、出成绩并播报。 */
   private syncDlcCareerAt(now: Date): void {
     if (!this.cfg.dlcCareerAcademyEnabled) {
@@ -20863,8 +20862,8 @@ export class LifeWorld implements World {
           let res;
           if (action === 'enroll') res = enrollCareerSchool(draft, major, tier as CareerSchoolTier, now);
           else if (action === 'placement_exam') res = startCareerPlacementExam(draft, major, tier as CareerSchoolTier, now, { rnd });
-          else if (action === 'attend') res = attendCareerClass(draft, now, { rnd });
-          else if (action === 'grad_exam') res = startCareerGradExam(draft, now, { rnd });
+          else if (action === 'attend') res = attendCareerClass(draft, now, { rnd, major, tier: tier as CareerSchoolTier });
+          else if (action === 'grad_exam') res = startCareerGradExam(draft, now, { rnd, major, tier: tier as CareerSchoolTier });
           else if (action === 'buy_supply') res = buyCareerSupply(draft, itemId, now);
           else if (action === 'self_study') res = studyCareerBookAtHome(draft, itemId, now, { rnd, atHome });
           else res = { ok: false, reason: `不支持的 action「${action}」。` };

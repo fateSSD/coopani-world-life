@@ -6767,15 +6767,17 @@ export function applyControlledCareerGrowth(
   const id = String(receiptId || '').trim();
   if (!id || career.appliedGrowthIds.includes(id)) return false;
   if (delta.skillDomain && Number.isFinite(delta.skillDelta)) {
+    state.skills ??= {};
     state.skills[delta.skillDomain] = clamp100((state.skills[delta.skillDomain] ?? 0) + delta.skillDelta!);
   }
   if (delta.extraSkillKey && Number.isFinite(delta.skillDelta)) {
     career.extraSkills = { ...(career.extraSkills ?? {}), [delta.extraSkillKey]: clamp100((career.extraSkills?.[delta.extraSkillKey] ?? 0) + delta.skillDelta!) };
   }
   if (delta.knowledgeDomain && Number.isFinite(delta.knowledgeDelta)) {
-    // 只在缺失时新建：normKnowledgeSystem 会把点数取整，写入前重跑会把本次小数增量前的存量先抹成整数。
+    // 只在缺失时新建：不必每次写入前重跑 normKnowledgeSystem；写入值保留 1 位小数，与归一化口径一致。
     if (!state.knowledgeSystem) state.knowledgeSystem = normKnowledgeSystem(undefined, state.knowledge, state.skills, nowMs);
-    state.knowledgeSystem.allocated[delta.knowledgeDomain] = clamp100((state.knowledgeSystem.allocated[delta.knowledgeDomain] ?? 0) + delta.knowledgeDelta!);
+    const theory = clamp100((state.knowledgeSystem.allocated[delta.knowledgeDomain] ?? 0) + delta.knowledgeDelta!);
+    state.knowledgeSystem.allocated[delta.knowledgeDomain] = Math.round(theory * 10) / 10;
     refreshKnowledgeDomainActivity(state.knowledgeSystem, delta.knowledgeDomain, nowMs);
   }
   if (Number.isFinite(delta.generalKnowledgeDelta)) state.knowledge = clamp100(state.knowledge + delta.generalKnowledgeDelta!);
@@ -11356,6 +11358,8 @@ export function applyEnrollCourse(
   now: Date,
 ): { ok: boolean; reason?: string; course?: CourseDef; paid: number; cash: number } {
   reconcileExternalCashMutation(state.money);
+  // 与上课一致：忙占期间（含 duty-break）不受理报班
+  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '报班'), paid: 0, cash: state.money.cash };
   const nowMs = now.getTime();
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
   const resolved = resolveKnowledgeDomain(domain);

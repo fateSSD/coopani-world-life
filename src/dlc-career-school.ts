@@ -9,7 +9,7 @@ import {
   type CareerMajorSpec, type CareerSchoolTierSpec, type CareerSupplySpec,
 } from './dlc-career-data.ts';
 import {
-  CAREER_LEASE_KIND_PREFIX, CAREER_SCHOOL_TIERS, careerDayKey, ensureDlcCareerState,
+  CAREER_SCHOOL_TIERS, careerDayKey, ensureDlcCareerState,
   type CareerActiveClass, type CareerActiveSchoolExam, type CareerSchoolEnrollment,
   type CareerSchoolTier, type DlcCareerState,
 } from './dlc-career-types.ts';
@@ -36,12 +36,19 @@ export interface CareerActionResult {
   ok: boolean;
   reason?: string;
   text?: string;
+  /** 报名 / 购置成功时的实付金额与名称（world.ts 据此记 own 账本） */
+  paid?: number;
+  name?: string;
+  until?: string;
   [key: string]: unknown;
 }
 
 interface SchoolOptions {
   rnd?: () => number;
   atHome?: boolean;
+  /** 指定专业 / 阶梯：上课、毕业考按此精确选课（同时在读 2 门时用） */
+  major?: string;
+  tier?: CareerSchoolTier;
 }
 
 /* ------------------------------------------------------------------ */
@@ -57,7 +64,7 @@ function tierSpec(tier: string): CareerSchoolTierSpec | undefined {
 }
 
 function majorSkill(state: LifeState, spec: CareerMajorSpec): number {
-  return state.dlcCareer?.extraSkills?.[spec.skillKey] ?? state.skills[spec.skillKey as SkillDomain] ?? 0;
+  return (state.skills ?? {})[spec.skillKey as SkillDomain] ?? 0;
 }
 
 /** 本专业理论 = 学识域点数（knowledgeSystem.allocated[domain]）。 */
@@ -73,12 +80,23 @@ function liveEnrollments(c: DlcCareerState | undefined, nowMs: number): CareerSc
   return (c?.school.enrollments ?? []).filter((e) => e.expiresAtMs > nowMs);
 }
 
-/** 同时在读多门时优先上课时少的那门，再按到期先后，确定性；修满 2 节的课不再排课。 */
-function nextEnrollment(c: DlcCareerState, nowMs: number): CareerSchoolEnrollment | undefined {
-  return liveEnrollments(c, nowMs)
-    .filter((e) => e.lessonsDone < 2)
+/**
+ * 选课：传入 major / tier 时精确匹配，对不上返回 null；都不传时自动排课——
+ * 优先上课时少的那门，再按到期先后，确定性。
+ */
+function pickEnrollment(
+  c: DlcCareerState, nowMs: number, opts: SchoolOptions, canTake: (e: CareerSchoolEnrollment) => boolean,
+): CareerSchoolEnrollment | null | undefined {
+  const live = liveEnrollments(c, nowMs);
+  if (opts.major || opts.tier) {
+    return live.find((e) => e.major === (opts.major || e.major) && e.tier === (opts.tier || e.tier) && canTake(e)) ?? null;
+  }
+  return live.filter(canTake)
     .sort((a, b) => a.lessonsDone - b.lessonsDone || a.expiresAtMs - b.expiresAtMs || a.enrollmentId.localeCompare(b.enrollmentId))[0];
 }
+
+/** 学校阶段 1 自己登记的两类忙占租约；阶段 2 的排班 / 执照考试租约不归这里释放。 */
+const SCHOOL_LEASE_KINDS: ReadonlySet<string> = new Set(['dlc_career_class', 'dlc_career_school_exam']);
 
 function startLease(state: LifeState, kind: string, label: string, nowMs: number, endsAtMs: number): void {
   state.busyLease = {
@@ -92,7 +110,12 @@ function startLease(state: LifeState, kind: string, label: string, nowMs: number
 }
 
 function releaseLease(state: LifeState): void {
-  if (state.busyLease && String(state.busyLease.kind).startsWith(CAREER_LEASE_KIND_PREFIX)) state.busyLease = null;
+  if (state.busyLease && SCHOOL_LEASE_KINDS.has(String(state.busyLease.kind))) state.busyLease = null;
+}
+
+/** 课程或考试进行中（到点结算后仍未结束）时所有学校写动作一律拒绝，防止重开后租约丢失时重复进入。 */
+function schoolInProgress(c: DlcCareerState | undefined): string | null {
+  return c?.school.activeClass || c?.school.activeSchoolExam ? '课程或考试还没结束，等下课、出成绩后再来。' : null;
 }
 
 /** 通过率：clamp(round(40 + 30·min(1, 熟练/目标) + 30·min(1, 见识/目标)) - penalty, 35, 95)。 */
@@ -235,7 +258,10 @@ export function enrollCareerSchool(state: LifeState, major: string, tier: Career
   }
   const debit = debitWallet(state, { amount: t.tuition, scope: 'own_only' });
   if (!debit.ok) return { ok: false, reason: `自有资金不够交「${courseTitle(major, tier)}」的学费（¥${t.tuition}），学费只能用自有资金。` };
-  ensureDlcCareerState(state, nowMs).school.enrollments.push({
+  const created = ensureDlcCareerState(state, nowMs);
+  // 已过期的学籍不再占「同时在读 2 门」的名额（仍在上课的那门保留给到点结算）
+  created.school.enrollments = created.school.enrollments.filter((e) => e.expiresAtMs > nowMs || e.enrollmentId === created.school.activeClass?.enrollmentId);
+  created.school.enrollments.push({
     enrollmentId: `dlc-career-enroll-${nowMs.toString(36)}-${major}-${tier}`,
     major,
     tier,
@@ -251,9 +277,13 @@ export function enrollCareerSchool(state: LifeState, major: string, tier: Career
 export function attendCareerClass(state: LifeState, now: Date, opts: SchoolOptions = {}): CareerActionResult {
   const nowMs = now.getTime();
   settleDlcCareerSchoolAt(state, now, opts.rnd);
+  const inProgress = schoolInProgress(state.dlcCareer);
+  if (inProgress) return { ok: false, reason: inProgress };
   const c = state.dlcCareer;
-  const target = c && nextEnrollment(c, nowMs);
-  if (!c || !target) return { ok: false, reason: liveEnrollments(c, nowMs).length ? '在读课程的 2 节课都修满了，可以去参加毕业考。' : '现在没有在读的课程，先用 enroll 报名。' };
+  const target = c ? pickEnrollment(c, nowMs, opts, (e) => e.lessonsDone < 2) : undefined;
+  if (!c || !target) {
+    return { ok: false, reason: target === null ? '没有指定的在读课程，或这门课的 2 节已修满。' : liveEnrollments(c, nowMs).length ? '在读课程的 2 节课都修满了，可以去参加毕业考。' : '现在没有在读的课程，先用 enroll 报名。' };
+  }
   const busy = busyReason(state, now, '去上课');
   if (busy) return { ok: false, reason: busy };
   const t = tierSpec(target.tier)!;
@@ -282,11 +312,18 @@ export function startCareerPlacementExam(state: LifeState, major: string, tier: 
   settleDlcCareerSchoolAt(state, now, opts.rnd);
   const busy = busyReason(state, now, '参加插班考');
   if (busy) return { ok: false, reason: busy };
-  if (state.dlcCareer?.school.placementPassed?.[major]?.includes(tier)) return { ok: false, reason: '这一级的插班考已经通过了，直接报名即可。' };
+  const inProgress = schoolInProgress(state.dlcCareer);
+  if (inProgress) return { ok: false, reason: inProgress };
+  const school = state.dlcCareer?.school;
+  if (school?.placementPassed?.[major]?.includes(tier)) return { ok: false, reason: '这一级的插班考已经通过了，直接报名即可。' };
+  if (school?.diplomas[major]?.includes(tier)) return { ok: false, reason: `「${courseTitle(major, tier)}」的毕业证已经拿到了，不用再考插班考。` };
+  if (liveEnrollments(state.dlcCareer, nowMs).some((e) => e.major === major && e.tier === tier)) return { ok: false, reason: `「${courseTitle(major, tier)}」已经在读了，直接上课就行。` };
+  const prevTier = prevTierOf(tier);
+  if (prevTier && school?.diplomas[major]?.includes(prevTier)) return { ok: false, reason: `已经拿到${tierSpec(prevTier)?.label ?? ''}毕业证，可以直接报名，不用考插班考。` };
   const skill = majorSkill(state, spec);
   const theory = majorTheory(state, spec);
-  if (skill < t.placementSkill && theory < Math.round(t.placementSkill * 0.6)) {
-    return { ok: false, reason: `插班考要求${spec.label}熟练 ≥${t.placementSkill}，或理论 ≥${Math.round(t.placementSkill * 0.6)}，现在还不够。` };
+  if (skill < t.enterSkill && theory < t.enterInsight) {
+    return { ok: false, reason: `插班考要求${spec.label}熟练 ≥${t.enterSkill}，或理论 ≥${t.enterInsight}，现在还不够。` };
   }
   if (state.vitals.energy < PLACEMENT_EXAM.energy) return { ok: false, reason: `精力不够参加插班考（需要 ${PLACEMENT_EXAM.energy}）。` };
   const prev = tierSpec(prevTierOf(tier) as CareerSchoolTier) ?? t;
@@ -305,9 +342,13 @@ export function startCareerPlacementExam(state: LifeState, major: string, tier: 
 export function startCareerGradExam(state: LifeState, now: Date, opts: SchoolOptions = {}): CareerActionResult {
   const nowMs = now.getTime();
   settleDlcCareerSchoolAt(state, now, opts.rnd);
+  const inProgress = schoolInProgress(state.dlcCareer);
+  if (inProgress) return { ok: false, reason: inProgress };
   const c = state.dlcCareer;
-  const target = c && liveEnrollments(c, nowMs).find((e) => e.lessonsDone >= 2);
-  if (!c || !target) return { ok: false, reason: '还没有修满 2 节课的在读课程，先去上课。' };
+  const target = c ? pickEnrollment(c, nowMs, opts, (e) => e.lessonsDone >= 2) : undefined;
+  if (!c || !target) {
+    return { ok: false, reason: target === null ? '指定的在读课程还没修满 2 节课，先去上课。' : '还没有修满 2 节课的在读课程，先去上课。' };
+  }
   const busy = busyReason(state, now, '参加毕业考');
   if (busy) return { ok: false, reason: busy };
   if (state.vitals.energy < GRAD_EXAM.energy) return { ok: false, reason: `精力不够参加毕业考（需要 ${GRAD_EXAM.energy}）。` };
@@ -330,6 +371,8 @@ export function studyCareerBookAtHome(state: LifeState, bookId: string, now: Dat
   settleDlcCareerSchoolAt(state, now, opts.rnd);
   const busy = busyReason(state, now, '在家自习');
   if (busy) return { ok: false, reason: busy };
+  const inProgress = schoolInProgress(state.dlcCareer);
+  if (inProgress) return { ok: false, reason: inProgress };
   const c = state.dlcCareer;
   if (!c || !c.school.ownedSupplies.includes(bookId)) return { ok: false, reason: '手里没有这本教材，先用 buy_supply 买下。' };
   const book = CAREER_SUPPLIES.find((s) => s.id === bookId && s.kind === 'book');
@@ -342,24 +385,28 @@ export function studyCareerBookAtHome(state: LifeState, bookId: string, now: Dat
   if (used >= DAILY_SELF_STUDY_PER_BOOK) return { ok: false, reason: `《${book.name.replace(/^《|》$/g, '')}》今天已经读过 2 遍了。` };
   if (state.vitals.energy < SELF_STUDY.energy) return { ok: false, reason: `精力不够自习（需要 ${SELF_STUDY.energy}），先歇一歇。` };
   const skill = majorSkill(state, spec);
-  const hasKit = c.school.ownedSupplies.includes(`kit-${book.major}-${book.level}`);
+  // 进阶器具向下兼容：读基础教材时同样算配齐器具
+  const hasKit = c.school.ownedSupplies.includes(`kit-${book.major}-${book.level}`)
+    || (book.level === 'base' && c.school.ownedSupplies.includes(`kit-${book.major}-adv`));
   let theory = book.level === 'adv' ? 1.5 : (skill < 15 ? 1.5 : 1.2);
   let skillGain = 0;
   if (hasKit) {
     theory = book.level === 'adv' ? 2.0 : 1.6;
-    skillGain = 2.0;
+    // 只有「基础教材 + 器具」长熟练，且最多把熟练补到 15；进阶教材 / 器具只涨理论
+    if (book.level === 'base' && skill < 15) skillGain = round1(Math.min(2.0, 15 - skill));
   }
   state.vitals.energy = clamp100(state.vitals.energy - SELF_STUDY.energy);
   state.vitals.fun = clamp100(state.vitals.fun + SELF_STUDY.fun);
   c.school.selfStudyToday = { dateKey: today, counts: { ...counts, [bookId]: used + 1 } };
   state.moodlets = [...state.moodlets, {
-    id: `m-career-study-${nowMs.toString(36)}`,
+    id: `m-career-study-${bookId}-${today}-${used + 1}`,
     source: 'career_study',
     text: '翻了一会儿教材，学进去了，心里踏实',
     kind: 'good',
     expiresAt: new Date(nowMs + SELF_STUDY.moodHours * 3_600_000).toISOString(),
   }];
-  applyControlledCareerGrowth(state, `dlc-career:study:${bookId}:${nowMs}`, {
+  // 回执按「书 + 日 + 当日第几次」唯一：同一毫秒连读两次也不会被幂等去重吞掉第二次成长
+  applyControlledCareerGrowth(state, `dlc-career:study:${bookId}:${today}:${used + 1}`, {
     skillDomain: spec.skillKey as SkillDomain,
     skillDelta: skillGain,
     knowledgeDomain: spec.knowledgeDomain,
@@ -406,9 +453,9 @@ export function buildCareerCatalog(state: LifeState, now: Date): CareerCatalog {
       } else if (passed) status = '插班考已通过，可直接报名';
       else if (t.tier === 'basic') {
         status = `可报名（¥${t.tuition}）`;
-        if ((school?.enrollments.length ?? 0) < MAX_ENROLLMENTS && (state.money.ownCash ?? 0) >= t.tuition) tips.push(`自有资金够报名「${courseTitle(spec.id, t.tier)}」（¥${t.tuition}）。`);
+        if (liveEnrollments(c, nowMs).length < MAX_ENROLLMENTS && (state.money.ownCash ?? 0) >= t.tuition) tips.push(`自有资金够报名「${courseTitle(spec.id, t.tier)}」（¥${t.tuition}）。`);
       } else {
-        status = `¥${t.tuition} · 需${tierSpec(prevTierOf(t.tier) as CareerSchoolTier)?.label ?? ''}毕业证，或插班考（熟练 ≥${t.placementSkill} / 理论 ≥${Math.round(t.placementSkill * 0.6)}）`;
+        status = `¥${t.tuition} · 需${tierSpec(prevTierOf(t.tier) as CareerSchoolTier)?.label ?? ''}毕业证，或插班考（熟练 ≥${t.enterSkill} / 理论 ≥${t.enterInsight}）`;
       }
       lines.push(`  ${t.label} ${courseTitle(spec.id, t.tier)}：${status}`);
     }

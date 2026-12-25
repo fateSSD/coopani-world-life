@@ -3,10 +3,11 @@
  *
  * 开关由配置 `dlcCareerAcademyEnabled`（默认 false）控制；关闭态存档不写入本结构
  * （首次动作时由 `ensureDlcCareerState` 懒创建），老档缺省保持 undefined。
- * 本文件零运行时依赖，被 `state.ts` / `dlc-career-data.ts` / `dlc-career-school.ts` 共用。
+ * 本文件仅依赖静态数据表取课程名，被 `state.ts` / `dlc-career-data.ts`（仅类型）/ `dlc-career-school.ts` 共用。
  */
 import type { KnowledgeDomain } from './knowledge.ts';
 import type { BusyLease } from './dlc-companion.ts';
+import { CAREER_MAJOR_LABEL, CAREER_SCHOOL_TIER_SPECS, careerCourseName } from './dlc-career-data.ts';
 
 export type CareerSchoolTier = 'basic' | 'hobby' | 'professional' | 'research';
 export type CareerCertLevel = 'junior' | 'mid' | 'senior';
@@ -312,8 +313,10 @@ function normEnrollment(raw: unknown): CareerSchoolEnrollment | null {
   };
 }
 
-function normEnrollments(raw: unknown): CareerSchoolEnrollment[] {
-  return (Array.isArray(raw) ? raw : []).map(normEnrollment).filter((x): x is CareerSchoolEnrollment => Boolean(x)).slice(-2);
+/** 最多保留 2 门；未过期的在读学籍优先保留，过期学籍只在不挤占在读名额时才留着（到点结算 / 顺延用）。 */
+function normEnrollments(raw: unknown, nowMs: number): CareerSchoolEnrollment[] {
+  const all = (Array.isArray(raw) ? raw : []).map(normEnrollment).filter((x): x is CareerSchoolEnrollment => Boolean(x));
+  return [...all.filter((e) => e.expiresAtMs <= nowMs), ...all.filter((e) => e.expiresAtMs > nowMs)].slice(-2);
 }
 
 function normDiplomaTiers(raw: unknown): Partial<Record<string, CareerSchoolTier[]>> {
@@ -425,7 +428,7 @@ export function normDlcCareerState(raw: unknown, nowMs: number): DlcCareerState 
     version: 1,
     pausedAtMs: raw.pausedAtMs === null || raw.pausedAtMs === undefined || !Number.isFinite(pausedRaw) ? null : Math.max(0, Math.round(pausedRaw)),
     school: {
-      enrollments: normEnrollments(schoolRaw.enrollments),
+      enrollments: normEnrollments(schoolRaw.enrollments, nowMs),
       diplomas: normDiplomaTiers(schoolRaw.diplomas),
       ...(isPlainObject(schoolRaw.placementPassed) && Object.keys(schoolRaw.placementPassed).length
         ? { placementPassed: normDiplomaTiers(schoolRaw.placementPassed) } : {}),
@@ -476,22 +479,22 @@ export function normDlcCareerState(raw: unknown, nowMs: number): DlcCareerState 
 
 /**
  * 关停保档：开关 true→false 时记录停机时刻；在读课程/考试仅冻结计时，重开按停机时长顺延。
- * 防卡死：只要三期正在占用忙占租约（或课程/考试进行中），关停即释放 busyLease。
+ * 防卡死：关停时只释放三期自己登记的忙占租约（dlc_career_ 前缀）；别的模块（如二期爱好外出）的租约不动。
  */
 export function pauseDlcCareerTimers(state: { busyLease?: BusyLease | null; dlcCareer?: DlcCareerState }, nowMs: number): boolean {
   const c = state.dlcCareer;
   if (!c || c.pausedAtMs !== null) return false;
   c.pausedAtMs = nowMs;
   const lease = state.busyLease;
-  const schoolActive = Boolean(c.school.activeClass || c.school.activeSchoolExam);
-  if (lease && (String(lease.kind).startsWith(CAREER_LEASE_KIND_PREFIX) || schoolActive)) state.busyLease = null;
+  if (lease && String(lease.kind).startsWith(CAREER_LEASE_KIND_PREFIX)) state.busyLease = null;
   return true;
 }
 
 /**
  * 重开顺延：学籍、证书与进行中课程/考试的到期时刻整体 += 停机时长，并重置疲劳衰减日，避免重开瞬间误扣离线天数。
+ * 关停时被释放的课程 / 学校考试租约，若顺延后仍未结束且当前没有别的租约，则补回，保证重开后继续独占。
  */
-export function resumeDlcCareerTimers(state: { dlcCareer?: DlcCareerState }, nowMs: number): boolean {
+export function resumeDlcCareerTimers(state: { busyLease?: BusyLease | null; dlcCareer?: DlcCareerState }, nowMs: number): boolean {
   const c = state.dlcCareer;
   if (!c || c.pausedAtMs === null) return false;
   const delta = Math.max(0, nowMs - c.pausedAtMs);
@@ -503,5 +506,23 @@ export function resumeDlcCareerTimers(state: { dlcCareer?: DlcCareerState }, now
     if (c.school.activeSchoolExam) c.school.activeSchoolExam.endsAtMs += delta;
   }
   c.fatigue.lastDecayDay = careerDayKey(nowMs);
+  const cls = c.school.activeClass;
+  const exam = c.school.activeSchoolExam;
+  const live = cls && cls.endsAtMs > nowMs ? cls : null;
+  const liveExam = !live && exam && exam.endsAtMs > nowMs ? exam : null;
+  if ((live || liveExam) && !state.busyLease) {
+    const pending = live ?? liveExam!;
+    const major = CAREER_MAJOR_LABEL[pending.major as keyof typeof CAREER_MAJOR_LABEL] ?? pending.major;
+    const course = careerCourseName(major, pending.tier);
+    const tierLabel = CAREER_SCHOOL_TIER_SPECS.find((t) => t.tier === pending.tier)?.label ?? '';
+    state.busyLease = {
+      leaseId: `dlc-career-resume-${nowMs.toString(36)}`,
+      kind: live ? 'dlc_career_class' : 'dlc_career_school_exam',
+      mode: 'exclusive',
+      until: new Date(pending.endsAtMs).toISOString(),
+      label: live ? `${course}第 ${live.lessonIndex} 节` : (liveExam!.kind === 'placement' ? `${major}${tierLabel}插班考` : `${course}毕业考`),
+      startedAt: new Date(pending.startedAtMs).toISOString(),
+    };
+  }
   return true;
 }
