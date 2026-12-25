@@ -2155,6 +2155,8 @@ export function applyPlant(
       fertilized = true;
     }
   }
+  // 城邦 crop_grow_mult（如广州 1.15）与肥料加速合并受农田全局加速上限 -25% 硬封顶（耗时不低于基础 75%）
+  effectiveHours = Math.max(seed.growHours * (1 - MAX_GROWTH_REDUCTION), effectiveHours);
   const plot: FarmPlot = {
     id: `plot-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     seedId: seed.id,

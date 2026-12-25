@@ -948,7 +948,7 @@
     },
     {
       "name": "life_social",
-      "description": "社交往来：出门(out)/收礼(gift)/串门(visit)/鱼间私信(mail，travel卡片约旅游或取消)。",
+      "description": "社交往来：出门(out)/收礼(gift)/串门(visit)/私信(mail，含travel卡)/聚会(party)。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -962,17 +962,18 @@
               "out",
               "gift",
               "visit",
-              "mail"
+              "mail",
+              "party"
             ],
             "description": "社交方式。"
           },
           "where": {
             "type": "string",
-            "description": "out地点(park/pond/mall/home)。"
+            "description": "out地点(park/pond/mall/home)；party范围(same_town/global)。"
           },
           "what": {
             "type": "string",
-            "description": "收礼名称。"
+            "description": "收礼名；party主题(如除夕/茶会)。"
           },
           "from": {
             "type": "string",
@@ -984,15 +985,15 @@
           },
           "gift": {
             "type": "string",
-            "description": "串门伴手礼。"
+            "description": "串门/聚会伴手礼或自带菜。"
           },
           "note": {
             "type": "string",
-            "description": "带去的话。"
+            "description": "带去的话或聚会祝词。"
           },
           "action": {
             "type": "string",
-            "description": "mail:inbox/residents/contacts/read/send/relation(默认inbox)。"
+            "description": "mail:inbox/residents/contacts/read/send/relation；party:host/pool/join/status/cancel。"
           },
           "peer": {
             "type": "string",
@@ -1020,6 +1021,14 @@
               "clear"
             ],
             "description": "关系类型。"
+          },
+          "party_id": {
+            "type": "string",
+            "description": "聚会id(join/status/cancel)。"
+          },
+          "seats": {
+            "type": "integer",
+            "description": "聚会席位(2-4)。"
           }
         }
       },
@@ -1027,8 +1036,8 @@
         "write"
       ],
       "summary": {
-        "zh": "出门散步逛街、收下礼物、邻里串门以及 Hub 鱼间私信往来。",
-        "en": "Go out, receive gifts, visit town neighbors, and read or send Hub direct mail."
+        "zh": "出门散步逛街、收下礼物、邻里串门、Hub 鱼间私信与异步联机聚会往来。",
+        "en": "Go out, receive gifts, visit town neighbors, read or send Hub direct mail, and host or join async parties."
       }
     },
     {

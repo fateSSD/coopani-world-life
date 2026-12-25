@@ -31,19 +31,29 @@ test('TC-P1-01~03：四级城景路由绝不错误回落兰州（在途禁用外
   const winT1 = streetWindowOf(morning, { phase: 'traveling', transportMode: 'ship', city: '兰州' });
   assert.ok(winT1 && (winT1.place.includes('客轮') || winT1.place.includes('甲板')) && !winT1.place.includes('南滨河路'));
 
-  // Tier 2: 内置 Lanzhou / Beijing
-  assert.equal(resolveCitySceneRoute('兰州').tier, 2);
-  assert.equal(resolveCitySceneRoute('北京').tier, 2);
-  assert.equal(streetWindowOf(morning, '兰州')?.street, '南滨河路');
-  assert.equal(streetWindowOf(morning, '北京')?.street, '鼓楼西大街');
+  // Tier 2: 内置 5 主城（兰州 / 北京 / 杭州 / 成都 / 广州），均命中内置且不误回落兰州
+  for (const [city, street] of [
+    ['兰州', '南滨河路'],
+    ['北京', '鼓楼西大街'],
+    ['杭州', '河坊街'],
+    ['成都', '玉林西路'],
+    ['广州', '永庆坊恩宁路'],
+  ]) {
+    assert.equal(resolveCitySceneRoute(city).tier, 2, `${city} 应命中 Tier 2 内置城`);
+    const win = streetWindowOf(morning, city);
+    assert.equal(win?.street, street, `${city} 晨集街道`);
+    if (city !== '兰州') {
+      assert.ok(!JSON.stringify(win).includes('兰州') && !JSON.stringify(win).includes('南滨河路') && !JSON.stringify(win).includes('张掖路'), `${city} 不得回落兰州`);
+    }
+  }
 
-  // Tier 3: 第三城与城景原型，不回落兰州或张掖路
-  const winHangzhou = streetWindowOf(morning, { phase: 'staying', city: '杭州', cityArchetype: 'watertown' });
-  assert.ok(winHangzhou && winHangzhou.tier === 3);
-  assert.ok(!JSON.stringify(winHangzhou).includes('兰州') && !JSON.stringify(winHangzhou).includes('张掖路'));
-  const mktHangzhou = fullMarketPrices(morning, { phase: 'staying', city: '杭州', cityArchetype: 'watertown' });
-  assert.ok(mktHangzhou.length >= 3);
-  assert.ok(mktHangzhou.every((m) => !m.item.includes('牛肉面') && m.tag !== '张掖路'));
+  // Tier 3: 第三城（非内置城，如苏州）与城景原型，不回落兰州或张掖路
+  const winSuzhou = streetWindowOf(morning, { phase: 'staying', city: '苏州', cityArchetype: 'watertown' });
+  assert.ok(winSuzhou && winSuzhou.tier === 3);
+  assert.ok(!JSON.stringify(winSuzhou).includes('兰州') && !JSON.stringify(winSuzhou).includes('张掖路'));
+  const mktSuzhou = fullMarketPrices(morning, { phase: 'staying', city: '苏州', cityArchetype: 'watertown' });
+  assert.ok(mktSuzhou.length >= 3);
+  assert.ok(mktSuzhou.every((m) => !m.item.includes('牛肉面') && m.tag !== '张掖路'));
 
   // Tier 4: 未知小城通用兜底，除非显式传 legacyDefaultCity: 'lanzhou'
   const routeT4 = resolveCitySceneRoute({ phase: 'staying', city: '不知名小驿站' });

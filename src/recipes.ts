@@ -27,7 +27,21 @@ import {
 } from './farm.ts';
 
 import { stampActivityZone } from './schedule.ts';
-import type { LifeState } from './state.ts';
+import type { LifeState, FestivalRuntimeState } from './state.ts';
+import {
+  DUMPLING_RECIPE_ID,
+  FESTIVAL_RECIPES,
+  FISH_SURPLUS_DISH_NAME,
+  FISH_SURPLUS_TTL_MS,
+  WHOLE_FISH_RECIPE_ID,
+  capPositiveFacetDelta,
+  clampCombinedPositiveFacets,
+  isFishSurplusEligibleDate,
+  matchesFishSurplusQuery,
+  rollDumplingFortune,
+  rollFestivalDishEgg,
+} from './festival-recipes.ts';
+import { localMomentFromMs } from './festivals.ts';
 export const INGREDIENT_QUALITY_BONUS: Record<OutputQualityId, number> = {
   common: 0,
   good: 0.03,
@@ -129,7 +143,8 @@ export interface RecipeDef {
   aliases: readonly string[];
   tier: 'simple' | 'chef' | 'feast';
   cuisineId?: CuisineId;
-  cityTag?: '兰州' | '北京';
+  festivalIds?: readonly string[];
+  cityTag?: '兰州' | '北京' | '杭州' | '成都' | '广州';
   minutes: number;
   fuelCost: number;
   foodGain: number;
@@ -539,6 +554,7 @@ export interface RecipeHostState {
   mood?: number;
   moodFacets?: MoodFacets;
   dlcEstate?: DlcEstateState;
+  festivalState?: FestivalRuntimeState;
   workOutputs?: WorkOutputItem[];
   drinkEnergyLastAt?: string | null;
   drinkEnergyActivityKey?: string | null;
@@ -1002,7 +1018,7 @@ export function applyCookRecipe(
   recipeQuery: string,
   mode: 'eat' | 'store',
   now: Date,
-  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean; mealAllocation?: unknown } = {},
+  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; rnd?: () => number; dateKey?: string; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean; mealAllocation?: unknown } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -1023,6 +1039,8 @@ export function applyCookRecipe(
   clearedBadMood?: string;
   healingBounceNote?: string;
   mealOverflowNote?: string;
+  festivalNote?: string;
+  dumplingFortune?: 'coin' | 'sweet' | 'plain';
 } {
   const pool = opts.customRecipes ?? RECIPES;
   const recipe = findRecipe(recipeQuery, pool);
@@ -1212,6 +1230,7 @@ export function applyCookRecipe(
   // mode === 'eat'：进入耗时烹饪活动，按分钟渐进结算高饱腹高心情，并写入 activeMealBuff（兼容槽只读投影）
   absorbPlannedPantry();
   gainCookingExperience(state, recipe);
+  const facetsBeforeMeal = { ...(state.moodFacets ?? defaultMoodFacets()) };
   const mealRes = applyMainMealEffectOnEat(state, {
     id: recipe.id,
     recipeId: recipe.id,
@@ -1260,6 +1279,80 @@ export function applyCookRecipe(
   if (state.knowledgeSystem) {
     refreshKnowledgeDomainActivity(state.knowledgeSystem, 'cooking', nowMs);
   }
+  let festivalNote: string | undefined;
+  let dumplingFortune: 'coin' | 'sweet' | 'plain' | undefined;
+  let festivalEgg: string | undefined;
+  const curDateKey = opts.dateKey || localMomentFromMs(nowMs).dateKey;
+  if (recipe.id === DUMPLING_RECIPE_ID) {
+    const f = rollDumplingFortune(opts.rnd);
+    dumplingFortune = f.kind;
+    if (f.moodlet) {
+      state.moodlets.push({
+        id: `m-${f.moodlet.source}-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        source: f.moodlet.source,
+        text: f.moodlet.text,
+        kind: f.moodlet.kind,
+        expiresAt: new Date(nowMs + f.moodlet.hours * 3_600_000).toISOString(),
+      });
+    }
+    const curFacets = state.moodFacets ?? defaultMoodFacets();
+    const usedPos = Math.max(0, curFacets.cozy - facetsBeforeMeal.cozy)
+      + Math.max(0, curFacets.focus - facetsBeforeMeal.focus)
+      + Math.max(0, curFacets.pride - facetsBeforeMeal.pride);
+    const capped = capPositiveFacetDelta(f.facetDelta, Math.max(0, 10 - usedPos));
+    if (capped) {
+      state.moodFacets = applyMoodFacetDelta(curFacets, capped);
+    }
+    state.moodFacets = clampCombinedPositiveFacets(facetsBeforeMeal, state.moodFacets ?? defaultMoodFacets(), 10);
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
+    if (f.extraFun > 0) {
+      state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + f.extraFun));
+    }
+    if (f.note) {
+      festivalNote = f.note;
+      pushMemory(state, f.note, now);
+    }
+  } else if (recipe.id === WHOLE_FISH_RECIPE_ID && isFishSurplusEligibleDate(curDateKey)) {
+    const prevFs = state.festivalState?.fishSurplus;
+    const hasActiveFs = Boolean(prevFs && Number.isFinite(prevFs.expiresAtMs) && nowMs < prevFs.expiresAtMs);
+    if (!hasActiveFs) {
+      state.festivalState = {
+        ...(state.festivalState ?? {}),
+        fishSurplus: {
+          dateKey: curDateKey,
+          dishName: FISH_SURPLUS_DISH_NAME,
+          quality: cookQual.id,
+          expiresAtMs: nowMs + FISH_SURPLUS_TTL_MS,
+        },
+      };
+      festivalNote = '特意留了半尾在砂锅里，明天热一热就是年年有余。';
+      pushMemory(state, festivalNote, now);
+    }
+  } else {
+    const egg = rollFestivalDishEgg(recipe.id, opts.rnd);
+    if (egg) {
+      festivalEgg = egg.eggId;
+      festivalNote = egg.note;
+      state.moodlets.push({
+        id: `m-${egg.moodlet.source}-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        source: egg.moodlet.source,
+        text: egg.moodlet.text,
+        kind: egg.moodlet.kind,
+        expiresAt: new Date(nowMs + egg.moodlet.hours * 3_600_000).toISOString(),
+      });
+      const curFacets = state.moodFacets ?? defaultMoodFacets();
+      const usedPos = Math.max(0, curFacets.cozy - facetsBeforeMeal.cozy)
+        + Math.max(0, curFacets.focus - facetsBeforeMeal.focus)
+        + Math.max(0, curFacets.pride - facetsBeforeMeal.pride);
+      const capped = capPositiveFacetDelta(egg.facetDelta, Math.max(0, 10 - usedPos));
+      if (capped) {
+        state.moodFacets = applyMoodFacetDelta(curFacets, capped);
+      }
+      state.moodFacets = clampCombinedPositiveFacets(facetsBeforeMeal, state.moodFacets ?? defaultMoodFacets(), 10);
+      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
+      pushMemory(state, egg.note, now);
+    }
+  }
   state.updatedAt = now.toISOString();
   return {
     ok: true,
@@ -1275,8 +1368,11 @@ export function applyCookRecipe(
     mainMealBuffSummary: mealRes.mainMealBuffSummary,
     ...(mealOverflowNote ? { mealOverflowNote } : {}),
     ...(mealRes.moodHealNote ? { moodHealNote: mealRes.moodHealNote } : {}),
+    ...(festivalEgg ? { festivalEgg } : {}),
     ...(mealRes.clearedBadMood ? { clearedBadMood: mealRes.clearedBadMood } : {}),
     ...(mealRes.healingBounceNote ? { healingBounceNote: mealRes.healingBounceNote } : {}),
+    ...(festivalNote ? { festivalNote } : {}),
+    ...(dumplingFortune ? { dumplingFortune } : {}),
   };
 }
 
@@ -1284,24 +1380,63 @@ export function applyEatCookedDish(
   state: RecipeHostState,
   dishQuery: string,
   now: Date,
-  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean } = {},
-): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string } {
+  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean; rnd?: () => number; dateKey?: string } = {},
+): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string; isFishSurplus?: boolean; festivalNote?: string; dumplingFortune?: 'coin' | 'sweet' | 'plain' } {
+  const nowMs = now.getTime();
+  const curDateKey = opts.dateKey || localMomentFromMs(nowMs).dateKey;
+  const rawFs = state.festivalState?.fishSurplus;
+  const validFs = rawFs && Number.isFinite(rawFs.expiresAtMs) && nowMs < rawFs.expiresAtMs ? rawFs : null;
+  if (rawFs && !validFs && state.festivalState) {
+    state.festivalState.fishSurplus = null;
+  }
   const dishes = state.cookedDishes ?? [];
-  if (!dishes.length) {
+  const wantsSurplus = Boolean(validFs && curDateKey > validFs.dateKey && matchesFishSurplusQuery(dishQuery));
+  if (!wantsSurplus && !dishes.length) {
     return { ok: false, reason: '成品菜格里眼下空着呢，先用储物篮原料做一道菜存着吧。' };
   }
   const busyUntil = Math.max(
     state.asleepUntil ? Date.parse(state.asleepUntil) : 0,
     state.activity ? Date.parse(state.activity.until) : 0,
   );
-  if (Number.isFinite(busyUntil) && busyUntil > now.getTime()) {
+  if (Number.isFinite(busyUntil) && busyUntil > nowMs) {
     return { ok: false, reason: `这会儿正忙着「${state.activity?.label ?? '休息'}」，腾出手再热饭吃。` };
   }
   if (state.vitals.food >= 98) {
     return { ok: false, reason: '你已经吃得很饱了（饱腹已满），这会儿实在吃不下了，先把菜收在格子里留着下顿吧。' };
   }
+  if (wantsSurplus && validFs) {
+    const m = 15;
+    state.festivalState = { ...(state.festivalState ?? {}), fishSurplus: null };
+    state.asleepFrom = '';
+    state.asleepUntil = '';
+    state.activity = {
+      kind: 'act',
+      id: 'eat',
+      label: `热吃「${validFs.dishName}」`,
+      from: now.toISOString(),
+      until: new Date(nowMs + m * 60_000).toISOString(),
+      minutes: m,
+      perMin: { food: 34 / m, fun: 14 / m },
+      mood: { text: '把砂锅里留的半尾红烧鱼热透吃了，讨个年年有余的好彩头', kind: 'good', hours: 4 },
+      scene: '家里餐桌前（热吃留余整鱼）',
+      skipActMoodFacetDelta: true,
+    };
+    stampActivityZone(state as unknown as LifeState);
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { cozy: 4, pride: 3 });
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
+    const note = '把除夕留下的半尾红烧鱼热透吃了，讨个年年有余的好彩头。';
+    pushMemory(state, note, now);
+    state.updatedAt = now.toISOString();
+    return {
+      ok: true,
+      dishName: validFs.dishName,
+      minutes: m,
+      isFishSurplus: true,
+      festivalNote: note,
+    };
+  }
   const qRank = (qual?: string) => (qual === 'exquisite' ? 3 : qual === 'fine' ? 2 : qual === 'good' ? 1 : 0);
-  const allDishRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
+  const allDishRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES];
   const resolveLegacyRecipe = (query: string): RecipeDef | null => {
     const raw = String(query || '').trim();
     if (!raw) return null;
@@ -1354,6 +1489,7 @@ export function applyEatCookedDish(
   consumeCookedDish(dishes, 1, target.id);
   const matchedDishRecipe = resolveLegacyRecipe(target.recipeId) ?? resolveLegacyRecipe(target.name);
   const effectRecipeId = matchedDishRecipe?.id ?? target.recipeId;
+  const facetsBeforeEat = { ...(state.moodFacets ?? defaultMoodFacets()) };
   const mealRes = applyMainMealEffectOnEat(state, {
     id: effectRecipeId,
     recipeId: effectRecipeId,
@@ -1399,6 +1535,79 @@ export function applyEatCookedDish(
   };
   stampActivityZone(state as unknown as LifeState);
   pushMemory(state, `热了成品菜格里的「${displayName}」当一顿正餐。`, now);
+  let festivalNote: string | undefined;
+  let dumplingFortune: 'coin' | 'sweet' | 'plain' | undefined;
+  let festivalEgg: string | undefined;
+  if (effectRecipeId === DUMPLING_RECIPE_ID) {
+    const f = rollDumplingFortune(opts.rnd);
+    dumplingFortune = f.kind;
+    if (f.moodlet) {
+      state.moodlets.push({
+        id: `m-${f.moodlet.source}-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        source: f.moodlet.source,
+        text: f.moodlet.text,
+        kind: f.moodlet.kind,
+        expiresAt: new Date(nowMs + f.moodlet.hours * 3_600_000).toISOString(),
+      });
+    }
+    const curFacets = state.moodFacets ?? defaultMoodFacets();
+    const usedPos = Math.max(0, curFacets.cozy - facetsBeforeEat.cozy)
+      + Math.max(0, curFacets.focus - facetsBeforeEat.focus)
+      + Math.max(0, curFacets.pride - facetsBeforeEat.pride);
+    const capped = capPositiveFacetDelta(f.facetDelta, Math.max(0, 10 - usedPos));
+    if (capped) {
+      state.moodFacets = applyMoodFacetDelta(curFacets, capped);
+    }
+    state.moodFacets = clampCombinedPositiveFacets(facetsBeforeEat, state.moodFacets ?? defaultMoodFacets(), 10);
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
+    if (f.extraFun > 0) {
+      state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + f.extraFun));
+    }
+    if (f.note) {
+      festivalNote = f.note;
+      pushMemory(state, f.note, now);
+    }
+  } else if (effectRecipeId === WHOLE_FISH_RECIPE_ID && isFishSurplusEligibleDate(curDateKey)) {
+    const prevFs = state.festivalState?.fishSurplus;
+    const hasActiveFs = Boolean(prevFs && Number.isFinite(prevFs.expiresAtMs) && nowMs < prevFs.expiresAtMs);
+    if (!hasActiveFs) {
+      state.festivalState = {
+        ...(state.festivalState ?? {}),
+        fishSurplus: {
+          dateKey: curDateKey,
+          dishName: FISH_SURPLUS_DISH_NAME,
+          quality: dishQuality,
+          expiresAtMs: nowMs + FISH_SURPLUS_TTL_MS,
+        },
+      };
+      festivalNote = '特意留了半尾在砂锅里，明天热一热就是年年有余。';
+      pushMemory(state, festivalNote, now);
+    }
+  } else {
+    const egg = rollFestivalDishEgg(effectRecipeId, opts.rnd);
+    if (egg) {
+      festivalEgg = egg.eggId;
+      festivalNote = egg.note;
+      state.moodlets.push({
+        id: `m-${egg.moodlet.source}-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        source: egg.moodlet.source,
+        text: egg.moodlet.text,
+        kind: egg.moodlet.kind,
+        expiresAt: new Date(nowMs + egg.moodlet.hours * 3_600_000).toISOString(),
+      });
+      const curFacets = state.moodFacets ?? defaultMoodFacets();
+      const usedPos = Math.max(0, curFacets.cozy - facetsBeforeEat.cozy)
+        + Math.max(0, curFacets.focus - facetsBeforeEat.focus)
+        + Math.max(0, curFacets.pride - facetsBeforeEat.pride);
+      const capped = capPositiveFacetDelta(egg.facetDelta, Math.max(0, 10 - usedPos));
+      if (capped) {
+        state.moodFacets = applyMoodFacetDelta(curFacets, capped);
+      }
+      state.moodFacets = clampCombinedPositiveFacets(facetsBeforeEat, state.moodFacets ?? defaultMoodFacets(), 10);
+      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
+      pushMemory(state, egg.note, now);
+    }
+  }
   state.updatedAt = now.toISOString();
   return {
     ok: true,
@@ -1409,6 +1618,9 @@ export function applyEatCookedDish(
     ...(mealRes.moodHealNote ? { moodHealNote: mealRes.moodHealNote } : {}),
     ...(mealRes.clearedBadMood ? { clearedBadMood: mealRes.clearedBadMood } : {}),
     ...(mealRes.healingBounceNote ? { healingBounceNote: mealRes.healingBounceNote } : {}),
+    ...(festivalNote ? { festivalNote } : {}),
+    ...(dumplingFortune ? { dumplingFortune } : {}),
+    ...(festivalEgg ? { festivalEgg } : {}),
   };
 }
 
@@ -3152,7 +3364,8 @@ export interface CareerOverview {
     id: string;
     name: string;
     tier: 'simple' | 'chef' | 'feast';
-    cityTag?: '兰州' | '北京';
+    festivalIds?: readonly string[];
+    cityTag?: '兰州' | '北京' | '杭州' | '成都' | '广州';
     unlocked: boolean;
     lockReason: string;
     canCook: boolean;
@@ -3408,6 +3621,7 @@ export function buildCareerOverview(
       name: ev.recipe.name,
       tier: ev.recipe.tier,
       ...(ev.recipe.cuisineId ? { cuisineId: ev.recipe.cuisineId } : {}),
+      ...(ev.recipe.festivalIds?.length ? { festivalIds: ev.recipe.festivalIds } : {}),
       ...(ev.recipe.cityTag ? { cityTag: ev.recipe.cityTag } : {}),
       unlocked: ev.unlocked,
       lockReason: ev.lockReason,

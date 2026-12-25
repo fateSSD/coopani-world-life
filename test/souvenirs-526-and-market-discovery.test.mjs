@@ -65,20 +65,25 @@ function bankInfo(balance) {
   };
 }
 
-test('单 18 + 单 31：全库 582 条伴手礼（526 原有 + 北欧 10 城 49 + 赛里木湖 2 + 杭州 5）与 267 城每城命中 ≥2 条', () => {
-  assert.equal(CITY_SPECIALTIES.length, 582, 'CITY_SPECIALTIES 应含 582 条特产（526 原有 + 北欧 49 + 赛里木湖 2 + 杭州 5）');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 582, '582 条 id 必须全局唯一');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 582, '582 条名称必须全局唯一');
+test('单 18 + 单 31：全库 592 条伴手礼（526 原有 + 北欧 10 城 49 + 赛里木湖 2 + 杭州 5 + 成都 5 + 广州 5）与 267 城每城命中 ≥2 条', () => {
+  assert.equal(CITY_SPECIALTIES.length, 592, 'CITY_SPECIALTIES 应含 592 条特产（526 原有 + 北欧 49 + 赛里木湖 2 + 杭州 5 + 成都 5 + 广州 5）');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 592, '592 条 id 必须全局唯一');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 592, '592 条名称必须全局唯一');
 
   const nordicExtras = CITY_SPECIALTIES.filter((s) => s.sourceBundle === 'returnBundleV22');
   assert.equal(nordicExtras.length, 49, '北欧 10 城 returnBundleV22 伴手礼应恰好 49 条');
   // 单 42：赛里木湖 2 条单独核对其分档，不计入单 18 的 512 条小额手信。
   const sailimuhu = CITY_SPECIALTIES.filter((s) => s.city === '赛里木湖');
   assert.equal(sailimuhu.length, 2, '赛里木湖专属伴手礼应恰好 2 条');
-  // 杭州 5 件首发特产同样单独核对（价格 9–36 元），不计入单 18 的 512 条小额手信。
+  // 杭州 5 件、成都 5 件、广州 5 件首发特产同样单独核对，不计入单 18 的 512 条小额手信。
   const hzFirst = ['hz_pianerchuan', 'hz_dingshenggao', 'hz_oufen', 'hz_longjing_brew', 'hz_silk_umbrella'];
   assert.equal(CITY_SPECIALTIES.filter((s) => hzFirst.includes(s.id)).length, 5, '杭州首发特产应恰好 5 条');
-  const extras = CITY_SPECIALTIES.filter((s) => !OLD_14_IDS.has(s.id) && s.sourceBundle !== 'returnBundleV22' && s.city !== '赛里木湖' && !hzFirst.includes(s.id));
+  const cdGzFirst = [
+    'cd_dandan_noodle', 'cd_zhong_dumpling', 'cd_ice_jelly', 'cd_gaiwan_tea', 'cd_bamboo_weave',
+    'gz_shrimp_dumpling', 'gz_double_skin_milk', 'gz_boat_congee', 'gz_fenghuang_tea', 'gz_canton_enamel',
+  ];
+  assert.equal(CITY_SPECIALTIES.filter((s) => cdGzFirst.includes(s.id)).length, 10, '成都与广州首发特产应恰好 10 条');
+  const extras = CITY_SPECIALTIES.filter((s) => !OLD_14_IDS.has(s.id) && s.sourceBundle !== 'returnBundleV22' && s.city !== '赛里木湖' && !hzFirst.includes(s.id) && !cdGzFirst.includes(s.id));
   assert.equal(extras.length, 512, '单 18 新增伴手礼应恰好 512 条');
   for (const sp of extras) {
     assert.ok(sp.price >= 18 && sp.price <= 44, `${sp.id} 价格 ${sp.price} 应在 18–44 元`);
@@ -163,9 +168,9 @@ test('单 18 + 单 31：全库 582 条伴手礼（526 原有 + 北欧 10 城 49 
   assert.equal(denied.ok, false);
   assert.equal(poor.money.allowanceCash, 500, '零花钱不得被特产购买扣走');
 
-  // 强守卫对齐：582 条全部 stallCategory 与 inferStallCategory(name,false) 一致
+  // 强守卫对齐：592 条全部 stallCategory 与 inferStallCategory(name,false) 一致
   for (const sp of CITY_SPECIALTIES) {
-    assert.equal(inferStallCategory(sp.name, false), sp.stallCategory, `582 强守卫错位：${sp.name}`);
+    assert.equal(inferStallCategory(sp.name, false), sp.stallCategory, `592 强守卫错位：${sp.name}`);
   }
 
   // 既有 windowSlots 规则保持原状（仅回归确认独立冷却未改动 whale window）

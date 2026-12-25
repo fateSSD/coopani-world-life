@@ -3489,3 +3489,176 @@ export function hubClaimVisit(
     { method: 'POST', token, headers: { 'Idempotency-Key': `claim:${visitId}` }, body: {}, timeoutMs },
   );
 }
+
+// ---------- P3 本体异步接龙式联机聚会（严格对齐 llfe @ 3fe4cc3:src/routes/party.ts） ----------
+
+export interface HubPartyGuestItem {
+  guestId?: string;
+  guestPetId: string;
+  displayName: string;
+  townId: string;
+  giftName: string;
+  giftValue: number;
+  giftKind: string;
+  newbieExempt: boolean;
+  note: string;
+  eggType: string;
+  eggResult: Record<string, unknown>;
+  joinedAt: string | null;
+}
+
+export interface HubPartyItem {
+  partyId: string;
+  hostPetId: string;
+  hostName?: string;
+  hostAvatarTag?: string;
+  townId: string;
+  townName?: string;
+  scope: 'same_town' | 'global';
+  theme: string;
+  festivalId: string;
+  note: string;
+  maxGuests: number;
+  guestCount: number;
+  remainingSeats: number;
+  status: 'open' | 'settled' | 'cancelled';
+  hostFeeOwn: number;
+  summary: Record<string, unknown>;
+  expiresAt: string | null;
+  settledAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  guests: HubPartyGuestItem[];
+  role?: 'host' | 'guest';
+  replayed?: boolean;
+}
+
+export interface HubPartyJoinResult {
+  replayed: boolean;
+  partyId: string;
+  guestId: string;
+  guestCount: number;
+  maxGuests: number;
+  partyStatus: 'open' | 'settled' | 'cancelled';
+  settled: boolean;
+  eggType: string;
+  eggResult: Record<string, unknown>;
+  summary: Record<string, unknown> | null;
+}
+
+export interface HubPartyCancelResult {
+  partyId: string;
+  status: 'cancelled';
+  refundAllowed: boolean;
+  replayed: boolean;
+}
+
+/** 发起异步联机聚会（POST /v1/party/host，写接口必带 Idempotency-Key）。 */
+export function hubPartyHost(
+  hubUrl: string,
+  token: string,
+  payload: {
+    scope?: 'same_town' | 'global';
+    theme: string;
+    festivalId?: string;
+    note?: string;
+    maxGuests?: number;
+    hostFeeOwn?: number;
+  },
+  idempotencyKey: string,
+  timeoutMs = 8_000,
+): Promise<HubRequestResult<HubPartyItem>> {
+  return hubRequest<HubPartyItem>(hubUrl, '/v1/party/host', {
+    method: 'POST',
+    token,
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: {
+      scope: payload.scope ?? 'same_town',
+      theme: payload.theme,
+      festivalId: payload.festivalId ?? '',
+      note: payload.note ?? '',
+      maxGuests: payload.maxGuests ?? 3,
+      hostFeeOwn: payload.hostFeeOwn ?? 30,
+    },
+    timeoutMs,
+  });
+}
+
+/** 查询公共聚会池（GET /v1/party/pool）。 */
+export function hubPartyPool(
+  hubUrl: string,
+  token: string,
+  opts: { scope?: 'same_town' | 'global' | 'all'; limit?: number } = {},
+  timeoutMs = 8_000,
+): Promise<HubRequestResult<{ parties: HubPartyItem[] }>> {
+  const q = new URLSearchParams();
+  if (opts.scope) q.set('scope', opts.scope);
+  if (opts.limit !== undefined) q.set('limit', String(opts.limit));
+  const qs = q.toString();
+  return hubRequest<{ parties: HubPartyItem[] }>(
+    hubUrl,
+    `/v1/party/pool${qs ? `?${qs}` : ''}`,
+    { token, timeoutMs },
+  );
+}
+
+/** 携礼赴约并抽取单次原子民俗彩蛋（POST /v1/party/join，写接口必带 Idempotency-Key）。 */
+export function hubPartyJoin(
+  hubUrl: string,
+  token: string,
+  payload: {
+    partyId: string;
+    giftName?: string;
+    giftValue?: number;
+    giftKind?: string;
+    newbieExempt?: boolean;
+    note?: string;
+  },
+  idempotencyKey: string,
+  timeoutMs = 8_000,
+): Promise<HubRequestResult<HubPartyJoinResult>> {
+  return hubRequest<HubPartyJoinResult>(hubUrl, '/v1/party/join', {
+    method: 'POST',
+    token,
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: {
+      partyId: payload.partyId,
+      giftName: payload.giftName ?? '',
+      giftValue: payload.giftValue ?? 0,
+      giftKind: payload.giftKind ?? '',
+      newbieExempt: Boolean(payload.newbieExempt),
+      note: payload.note ?? '',
+    },
+    timeoutMs,
+  });
+}
+
+/** 查询本人开放中与近 7 天聚会纪要（GET /v1/party/status）。 */
+export function hubPartyStatus(
+  hubUrl: string,
+  token: string,
+  timeoutMs = 8_000,
+): Promise<HubRequestResult<{
+  activeHosted: HubPartyItem | null;
+  openParties: HubPartyItem[];
+  recentParties: HubPartyItem[];
+}>> {
+  return hubRequest(hubUrl, '/v1/party/status', { token, timeoutMs });
+}
+
+/** 取消无人赴约的开放聚会（POST /v1/party/cancel，写接口必带 Idempotency-Key）。 */
+export function hubPartyCancel(
+  hubUrl: string,
+  token: string,
+  partyId: string,
+  idempotencyKey: string,
+  timeoutMs = 8_000,
+): Promise<HubRequestResult<HubPartyCancelResult>> {
+  return hubRequest<HubPartyCancelResult>(hubUrl, '/v1/party/cancel', {
+    method: 'POST',
+    token,
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: { partyId },
+    timeoutMs,
+  });
+}

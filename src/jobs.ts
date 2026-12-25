@@ -282,6 +282,24 @@ export const JOBS: readonly JobDef[] = [
   def('hz_autonomous_safety', '无人配送车路测安全员', 'certified', 305, 'driving', { cert: '驾照', place: 'home', cities: ['杭州'], materialCost: 12, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { clean: 14, know: 1.5 } }),
   def('hz_crossborder_ops', '跨境电商海外运营专员', 'certified', 304, 'social', { equip: 'computer', days: 30, place: 'destination', cities: ['杭州'], materialCost: 14, minutes: 360, hasVariance: true, streakTag: 'social', loadOverride: { clean: 14, know: 1.5 } }),
   def('hz_embodied_mech_master', '具身机器人整机装调师', 'professional', 438, 'craft', { cert: '电工证', equip: 'computer', days: 30, place: 'home', cities: ['杭州'], materialCost: 24, minutes: 420, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 44, clean: 18, know: 2 } }),
+
+  // 成都特色职业（P2 官方直建：慢生活茶馆 + 川味餐饮 + 非遗竹编 + 民谣影像 + 数字文创；0 新证/0 新装备/0 新手艺域）
+  def('cd_teahouse_attendant', '露天茶馆添水伙计', 'odd', 112, 'social', { place: 'destination', cities: ['成都'], minutes: 210, streakTag: 'social' }),
+  def('cd_snack_prep', '巷口冷锅串串备料员', 'odd', 114, 'cooking', { place: 'destination', cities: ['成都'], minutes: 210, streakTag: 'focus' }),
+  def('cd_bamboo_apprentice', '非遗竹编织造学徒', 'skilled', 188, 'craft', { days: 30, place: 'destination', cities: ['成都'], materialCost: 12, minutes: 270, hasVariance: true, streakTag: 'focus' }),
+  def('cd_indie_sound_tech', '玉林小剧场调音助手', 'skilled', 192, 'arts', { equip: 'vocal_rig', place: 'home', cities: ['成都'], materialCost: 12, minutes: 270, hasVariance: true, streakTag: 'focus' }),
+  def('cd_panda_photo_guide', '蓉城绿道风物跟拍师', 'certified', 304, 'photo', { cert: '摄影证', equip: 'camera', place: 'destination', cities: ['成都'], materialCost: 18, minutes: 360, hasVariance: true, streakTag: 'focus' }),
+  def('cd_sichuan_chef', '川派私房炒菜掌勺', 'certified', 306, 'cooking', { cert: '厨师证', place: 'home', cities: ['成都'], materialCost: 18, minutes: 330, hasVariance: true, streakTag: 'focus' }),
+  def('cd_game_art_director', '天府数字文创主美', 'professional', 440, 'arts', { cert: '美术执业证', equip: 'drawing_tablet', days: 30, place: 'home', cities: ['成都'], materialCost: 28, minutes: 420, hasVariance: true, streakTag: 'focus' }),
+
+  // 广州特色职业（P2 官方直建：早茶餐饮 + 迎春花市 + 广彩手作 + 骑楼文史 + 跨境商贸；0 新证/0 新装备/0 新手艺域）
+  def('gz_dimsum_runner', '老字号茶楼点心推车员', 'odd', 114, 'social', { place: 'destination', cities: ['广州'], minutes: 210, streakTag: 'social' }),
+  def('gz_flower_market_helper', '迎春花市鲜花理货员', 'odd', 112, 'labor', { place: 'destination', cities: ['广州'], minutes: 210, fitnessGain: 0.2, streakTag: 'labor' }),
+  def('gz_canton_porcelain', '广彩描金手绘学徒', 'skilled', 190, 'craft', { days: 30, place: 'destination', cities: ['广州'], materialCost: 14, minutes: 270, hasVariance: true, streakTag: 'focus' }),
+  def('gz_trade_merchandiser', '珠江商贸选品跟单员', 'skilled', 192, 'admin', { equip: 'computer', days: 30, place: 'home', cities: ['广州'], materialCost: 10, minutes: 270, hasVariance: true, streakTag: 'focus' }),
+  def('gz_dimsum_master', '广式茶点手艺点心师', 'certified', 308, 'cooking', { cert: '厨师证', place: 'destination', cities: ['广州'], materialCost: 18, minutes: 330, hasVariance: true, streakTag: 'focus' }),
+  def('gz_xiguan_docent', '西关骑楼风物讲解员', 'certified', 302, 'social', { cert: '导游证', place: 'destination', cities: ['广州'], materialCost: 14, minutes: 360, hasVariance: true, streakTag: 'social' }),
+  def('gz_port_supply_lead', '湾区跨境供应链主管', 'professional', 442, 'admin', { cert: '会计证', equip: 'computer', days: 30, place: 'home', cities: ['广州'], materialCost: 22, minutes: 420, hasVariance: true, streakTag: 'focus' }),
 ];
 
 /** 航空飞行 6 岗（暂归 driving 域，不享受城邦地面驾驶 driving_pay_mult 加成）。 */

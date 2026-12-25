@@ -178,6 +178,10 @@ const t = (lang, key, vars) => {
   return s;
 };
 
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (ch) => (
+  ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+));
+
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -2015,6 +2019,8 @@ function detectCityFeature(name, ingredients, note) {
   const all = `${txt} ${ingStr}`;
   if (/lz_gourd_blank|lily_dry|刻花小葫芦|刻葫芦|兰州|百合|三泡台|苦水玫瑰|黄河|金城/.test(all)) return '兰州';
   if (/bj_tuer_blank|sweet_sauce|兔儿爷|京八件|京式|中轴线|怀柔|北京/.test(all)) return '北京';
+  if (/cd_[a-z_]+|chengdu_|成都|蓉城|玉林|锦江|人民公园|天府|巴蜀|川西|崇州|担担面|甜辣水饺|锅盔|冰粉|竹叶青|竹编|青篾|藤椒|郫县|盖碗茶|蜀绣|小剧场民谣|竹林慢生活|川派|冷锅串串|露天茶馆|茉莉飘雪/.test(all)) return '成都';
+  if (/gz_[a-z_]+|广州|西关|岭南|珠江|顺德|荔湾|永庆坊|沙面|东山口|琶洲|满洲窗|虾饺|双皮奶|艇仔粥|布拉肠粉|凤凰单丛|广彩|广式|湾区|海上丝路|外贸广货|茶楼点心|早茶|鸡仔饼|迎春花市/.test(all)) return '广州';
   return '';
 }
 
@@ -2629,6 +2635,7 @@ const MOD_SLOT_HELP_KEY = Object.freeze({
   dlc_career_tools_leave: 'career_academy_tools_leave',
   dlc_career_shift: 'career_academy_shift',
   dlc_career_official_summary: 'dlc3_career_official',
+  party_active_overview: 'growth_social_party',
 });
 
 const HELP_TOPICS = Object.freeze({
@@ -2639,6 +2646,15 @@ const HELP_TOPICS = Object.freeze({
       '把鼠标移到「见识 / 体质」或城市特产标签上，可看对应说明与作用。',
       '若出现未读私信或街口招贴提示，可点击横幅就地展开，或切到「信箱 / 生计」查看详情。',
       '本卡片纯只读，她日常做什么、怎么安排都由她在对话里自己决定。',
+    ],
+  }),
+  now_festival_banner: Object.freeze({
+    title: '岁末年味与除夕守岁',
+    what: '在腊八、小年、立春、除夕、春节、破五、人日与元宵窗口期内，展示当期节庆提示、限定年菜与除夕守岁保护状态。',
+    how: [
+      '本卡片仅供只读查看，桌宠会按自己的作息决定是否下厨做年菜或带礼串门拜年。',
+      '除夕 22:00 至初一 02:00 守岁期间，桌宠精力最低托底 25，不会被系统强制按去睡觉或判定熬夜生病；次日补睡效率提升 25%（24 小时内有效）。',
+      '除夕或春节做了年年有余红烧整鱼后，会留半尾到次日免耗材热吃，讨个好彩头。',
     ],
   }),
   now_vitals_mood: Object.freeze({
@@ -2969,6 +2985,15 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '只要当天有互动来访就会自动记录，不需要额外点击签到。',
       '经常来看看她，她的社交与陪伴心情会更稳定踏实。',
+    ],
+  }),
+  growth_social_party: Object.freeze({
+    title: '邻里聚会与贺岁茶会',
+    what: '只读记录桌宠发起或参加的同城/全服异步接龙聚会、伴手礼往来与民俗彩蛋纪要。',
+    how: [
+      '本页仅作只读留档，想开茶会、逛聚会池或带菜赴约，请在聊天里与桌宠商量。',
+      '主办道具费（常规 30 元 / 节庆 50 元）仅扣自有资金；赴约需带估值 15 元以上且非零花购买的菜肴或特产（入职未满 7 天且自有资金不足 100 元的新手可免礼参会）。',
+      '聚会窗口 24 小时满员即收席；若到期无人赴约，本地熟脸街坊会自动来凑热闹，不冷场。',
     ],
   }),
   growth_journey_link: Object.freeze({
@@ -3809,6 +3834,9 @@ const panels = {
         lightCondBox.hidden = true;
         const note = el('p', 'lf-note');
         note.hidden = true;
+        const festivalCard = el('div', 'lf-card');
+        festivalCard.hidden = true;
+        festivalCard.setAttribute('data-lf-card', 'festival-banner');
 
         const whoCard = el('div', 'lf-card');
         const bodyGrid = el('div', 'lf-grid2');
@@ -3821,7 +3849,7 @@ const panels = {
         const scheduleTodayBox = el('div', 'lf-card');
         scheduleTodayBox.hidden = true;
         scheduleTodayBox.setAttribute('data-lf-card', 'schedule-today');
-        wrap.append(headerSlot, subLine, scheduleTodayBox, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, adBanner, adPlazaInline, careBanner, lightCondBox, note, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
+        wrap.append(headerSlot, subLine, scheduleTodayBox, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, adBanner, adPlazaInline, careBanner, lightCondBox, note, festivalCard, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
 
         const drawBuffPopover = () => {
           buffPopBox.innerHTML = '';
@@ -4007,6 +4035,26 @@ const panels = {
           if (notes.length) {
             note.hidden = false;
             note.textContent = notes.join(' · ');
+          }
+
+          // 岁末年味只读提示卡（非节庆窗口期严格隐藏，零空占位、零操作按钮）
+          festivalCard.innerHTML = '';
+          const fb = d.uiV2 && d.uiV2.festivalBanner;
+          if (fb && fb.name) {
+            festivalCard.hidden = false;
+            festivalCard.append(headingWithHelp('h3', `🏮 岁末年味 · ${fb.name}（${fb.phaseLabel || '节庆'}）`, 'now_festival_banner', modal));
+            const fbChips = el('div', 'lf-chips');
+            if (fb.countdownText) fbChips.append(el('span', 'lf-chip warn', fb.countdownText));
+            if (fb.stayUpGuardActive) fbChips.append(el('span', 'lf-chip good', '除夕守岁护盾生效中（精力托底 25）'));
+            if (fb.stayUpRecoveryActive) fbChips.append(el('span', 'lf-chip info', '次日补睡效率 +25% 生效中'));
+            if (fb.fishSurplusText) fbChips.append(el('span', 'lf-chip good', fb.fishSurplusText));
+            if (fbChips.children.length) festivalCard.append(fbChips);
+            if (Array.isArray(fb.featuredRecipes) && fb.featuredRecipes.length) {
+              const recLine = el('div', 'lf-sec', `当期限定年菜：${fb.featuredRecipes.map((r) => `${r.name}（${r.tierLabel}${r.cityTag ? `·${r.cityTag}` : ''}）`).join('、')}`);
+              festivalCard.append(recLine);
+            }
+          } else {
+            festivalCard.hidden = true;
           }
 
           // 此刻概览卡（补回见识/体质悬停解释、陪伴天数、已持证书与未读私信摘要）
@@ -5891,6 +5939,7 @@ const panels = {
                   if (rc.tier === 'feast') rcBadges.append(el('span', 'lf-chip good', '💖 大餐抚平坏心情'));
                   else if (rc.tier === 'chef') rcBadges.append(el('span', 'lf-chip good', '♨️ 热菜安抚坏心情'));
                   if (rc.cityTag) rcBadges.append(el('span', 'lf-chip city', `🏙️ ${rc.cityTag}风味`));
+                  if (Array.isArray(rc.festivalIds) && rc.festivalIds.length) rcBadges.append(el('span', 'lf-chip warn', '🏮 节庆限定'));
                   if (rc.source && String(rc.source).startsWith('mod:')) rcBadges.append(el('span', 'lf-chip warn', `✨ ${rc.source}`));
                   if (rcBadges.children.length) card.append(rcBadges);
                   if (rc.note) card.append(el('div', 'lf-muted', rc.note));
@@ -6537,7 +6586,7 @@ const panels = {
                 const matchLocal = (curStallTownId && stTown === curStallTownId) || (curStallCityName && stTown.includes(curStallCityName));
                 if (!matchLocal) return false;
               }
-              if (stallBrowse.onlySpecialty && !detectCityFeature(st.item || st.title || '', st.category, st.note)) return false;
+              if (stallBrowse.onlySpecialty && !detectCityFeature(st.item || st.title || '', st.category, `${st.note || ''} ${st.itemId || ''}`)) return false;
               if (minQRank > 0 && (qRankSt[normStallQ(st.quality)] || 1) < minQRank) return false;
               return true;
             });
@@ -8384,6 +8433,59 @@ const panels = {
             visCard.append(pChips);
           }
           socialSec.append(visCard);
+
+          // P3 只读聚会卡片（零操作按钮，所有动态字段均经 esc() 转义）
+          const pCard = el('div', 'lf-card');
+          pCard.append(headingWithHelp('h3', '邻里聚会与贺岁茶会', 'growth_social_party', modal));
+          const pView = (d.uiV2 && d.uiV2.partySummary) || null;
+          if (!pView || (!pView.activeHosted && !(Array.isArray(pView.history) && pView.history.length))) {
+            pCard.append(el('p', 'lf-muted', '暂无活跃聚会或历史纪要。想开茶会或带菜赴约，请在聊天里与桌宠商量。'));
+          } else {
+            if (pView.activeHosted) {
+              const ap = pView.activeHosted;
+              const remMin = Math.max(0, Math.round(Number(ap.remainingMinutes) || 0));
+              const remTxt = remMin >= 60 ? `${Math.floor(remMin / 60)} 小时 ${remMin % 60} 分` : `${remMin} 分钟`;
+              const actBox = el('div', 'lf-chips');
+              actBox.style.marginBottom = '6px';
+              actBox.append(
+                el('span', 'lf-chip good', `进行中：${ap.theme || ''}`),
+                el('span', 'lf-chip info', ap.scopeLabel || (ap.scope === 'global' ? '全服' : '同城')),
+                el('span', 'lf-chip', `席位 ${Number(ap.guestCount) || 0}/${Number(ap.maxGuests) || 3}`),
+                el('span', 'lf-chip', `剩余 ${remTxt}`),
+              );
+              pCard.append(actBox);
+              if (ap.note) pCard.append(el('p', 'lf-muted', `祝词：${ap.note}`));
+            }
+            const hist = Array.isArray(pView.history) ? pView.history.slice(0, 20) : [];
+            if (hist.length) {
+              const hList = el('ul', 'lf-list');
+              for (const h of hist) {
+                const guests = Array.isArray(h.guests) ? h.guests : [];
+                const guestSummary = guests.length
+                  ? guests.map((g) => `${g.displayName || '街坊'}${g.giftName ? `（${g.giftName}）` : ''}`).join('、')
+                  : '';
+                const eggSummary = Array.isArray(h.eggHighlights) && h.eggHighlights.length
+                  ? h.eggHighlights.map((e) => String(e.label || '')).filter(Boolean).join(' / ')
+                  : '';
+                const bits = [
+                  `【${h.theme || ''}】`,
+                  h.scopeLabel || (h.scope === 'global' ? '全服' : '同城'),
+                  h.reasonLabel || (h.npcFallback ? '熟脸街坊补位' : '已收束'),
+                  h.settledAt ? fmtLocal(h.settledAt, 'mdhm') : '',
+                ].filter(Boolean);
+                const detail = [
+                  bits.join(' · '),
+                  guestSummary ? `宾客：${guestSummary}` : '',
+                  eggSummary ? `彩蛋：${eggSummary}` : '',
+                  h.summaryText ? String(h.summaryText) : '',
+                ].filter(Boolean).join(' ｜ ');
+                hList.append(el('li', null, detail));
+              }
+              pCard.append(hList);
+            }
+          }
+          pCard.append(el('p', 'lf-note-line', '本页仅作只读留档，不提供任何操作按钮；开席与赴约均在聊天中由桌宠决定。'));
+          socialSec.append(pCard);
 
           const jCard = el('div', 'lf-card');
           jCard.append(headingWithHelp('h3', '生活 × 旅行与近况', 'growth_journey_link', modal));

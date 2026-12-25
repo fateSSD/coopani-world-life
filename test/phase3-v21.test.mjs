@@ -95,10 +95,11 @@ test('phase3: 舒适度称号档位（80/180/320）与仅用私房钱购买约�
   assert.ok(titlesAt[0].bonus <= titlesAt[1].bonus && titlesAt[1].bonus <= titlesAt[2].bonus);
 });
 
-test('phase3: 文艺线 32 岗位（JOBS=121）、18 证书与工作台/装备扩展', () => {
-  assert.equal(JOBS.length, 121);
+test('phase3: 文艺线 32 岗位（JOBS=135，含成都 2 项艺术岗共 34）、18 证书与工作台/装备扩展', () => {
+  assert.equal(JOBS.length, 135);
   const artsJobs = JOBS.filter((j) => j.domain === 'arts');
-  assert.equal(artsJobs.length, 32);
+  assert.equal(artsJobs.filter((j) => j.id.startsWith('arts_')).length, 32);
+  assert.equal(artsJobs.length, 34);
 
   assert.equal(CERTS.length, 18);
   assert.ok(CERTS.some((c) => c.name === '音乐执业证'));
