@@ -254,7 +254,7 @@ test('DLC3-3.3 开启态：3 + 1 张卡片齐全、全部 readOnly、纯中文�
     const shift = visibleText(extra[2]);
     assert.match(shift, /街坊缝补服务点值守/);
     assert.match(shift, /值守班 · 进行中/);
-    assert.match(shift, /独立改衣与日常定制修补 · 一般班 · 正常结清 · 臻品 · 净得 ¥359/);
+    assert.match(shift, /独立改衣与日常定制修补 · 一般班 · 正常结清 · 臻品 底薪 ¥330/);
     assert.match(shift, /定制工坊交付驻点值守 · 值守班 · 取消早退 · 次品/);
     assert.match(shift, /今日已完成兼职 1 单/);
     assert.match(shift, /今日出工 已出工/);
@@ -465,4 +465,62 @@ test('DLC3-3.8 零生活决策遥控：面板与服务端都不存在报名 / �
   const readBlock = worldSrc.slice(worldSrc.indexOf('private careerAcademySnapshot('), worldSrc.indexOf('private runStateMutation'));
   assert.doesNotMatch(readBlock, /startCareer|enrollCareer|takeCareerLeave|equipCareerTools|endCareerShift|buyCareerSupply|studyCareerBook|debitWallet|creditWallet/);
   assert.equal(worldSrc.includes("'career_academy_extra'"), true);
+});
+
+/* --------------------------------------------------------------- 4. 发布前打磨 --------------------------------------------------------------- */
+
+test('DLC3-3.9 打磨回归：多行说明保留换行、结算逐项拆列、休整日文案、无在读课程零空占位、开关严格布尔', async () => {
+  const { world, dir, persisted } = await mkWorld(true);
+  try {
+    // 结算明细拆列：底薪 / 城邦与毕业证加成 / 津贴 / 加班 / 材料垫资 / 净得，与帮助文案口径一致
+    seedRichState(world);
+    const snap = await world.panelInvoke('career', 'snapshot', []);
+    const shiftCard = cardsOf(snap, 'career_academy_extra')[2];
+    assert.match(visibleText(shiftCard), /城邦与毕业证加成 ¥10 · 津贴 ¥35 · 加班 ¥0 · 材料垫资 ¥16 · 净得 ¥359/);
+    assert.doesNotMatch(visibleText(shiftCard), ASCII_WORD);
+
+    // 多行说明保留换行；单行说明不加样式
+    const career = await mountPanel('career', snap, world, 'career');
+    const historyNotes = findAll(career.root, (n) => n.tagName === 'P' && n.textContent.includes('底薪 ¥'));
+    assert.equal(historyNotes.length, 1, '结算明细是 1 段多行说明');
+    assert.equal(historyNotes[0].style.whiteSpace, 'pre-line');
+    const boardNotes = findAll(career.root, (n) => n.tagName === 'P' && n.textContent.includes('三日考场'));
+    assert.equal(boardNotes.length, 1);
+    assert.equal(boardNotes[0].style.whiteSpace, 'pre-line');
+    const plainNotes = findAll(career.root, (n) => n.tagName === 'P' && n.textContent.includes('只读展示：开班'));
+    assert.equal(plainNotes.length, 1);
+    assert.notEqual(plainNotes[0].style.whiteSpace, 'pre-line');
+
+    // 休整日文案
+    world.state.busyLease = null;
+    world.state.dlcCareer.activeShift = null;
+    world.state.dlcCareer.leave.leaveDays.push('2026-12-25');
+    const leaveText = visibleText(cardsOf(await world.panelInvoke('career', 'snapshot', []), 'career_academy_extra')[2]);
+    assert.match(leaveText, /今日出工 今日带薪休整/);
+    world.state.dlcCareer.leave.leaveDays = [];
+    world.state.job.lastAt = '2026-12-25';
+    assert.match(visibleText(cardsOf(await world.panelInvoke('career', 'snapshot', []), 'career_academy_extra')[2]), /今日出工 已出工/);
+
+    // 无在读课程时不产空 kv
+    world.state.dlcCareer.school.enrollments = [];
+    for (const card of cardsOf(await world.panelInvoke('career', 'snapshot', []), 'career_academy_extra')) {
+      assert.equal((card.blocks || []).some((b) => b.type === 'kv' && b.items.length === 0), false, `${card.modId} 不应有空 kv`);
+    }
+    assert.match(visibleText(cardsOf(snap, 'career_academy_extra')[0]), /手作在读课程/);
+
+    // 开关严格布尔：缺参与非布尔都拒绝且不改状态
+    const persistBase = persisted.length;
+    for (const args of [[{}], [null], [{ enabled: 'true' }], [{ enabled: 1 }], []]) {
+      const bad = await world.panelInvoke('extensions', 'toggleDlcCareerAcademy', args);
+      assert.equal(bad.ok, false);
+      assert.equal(bad.reason, '缺少有效的开关布尔参数');
+    }
+    assert.equal(persisted.length, persistBase, '拒绝的请求不落配置');
+    assert.equal(world.cfg.dlcCareerAcademyEnabled, true);
+    assert.equal(world.state.dlcCareer.pausedAtMs, null);
+  } finally {
+    restoreAll();
+    await world.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -1381,10 +1381,12 @@ export class LifeWorld implements World {
     const schoolCard = {
       modId: 'dlc_career_school', slot: 'career_academy_extra', order: 1, title: '专业学院与执业考场', badgeText: '三期 · 只读', readOnly: true,
       blocks: [
-        { type: 'kv', items: (c?.school.enrollments ?? []).map((e) => ({
-          label: `${CAREER_MAJOR_LABEL[e.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}在读课程`,
-          value: `${careerCourseName(CAREER_MAJOR_LABEL[e.major as keyof typeof CAREER_MAJOR_LABEL] ?? '', e.tier)} · 已修 ${e.lessonsDone}/2 课时 · 剩 ${dayLeft(e.expiresAtMs)} 天`,
-        })) },
+        ...(c?.school.enrollments.length
+          ? [{ type: 'kv', items: c.school.enrollments.map((e) => ({
+              label: `${CAREER_MAJOR_LABEL[e.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}在读课程`,
+              value: `${careerCourseName(CAREER_MAJOR_LABEL[e.major as keyof typeof CAREER_MAJOR_LABEL] ?? '', e.tier)} · 已修 ${e.lessonsDone}/2 课时 · 剩 ${dayLeft(e.expiresAtMs)} 天`,
+            })) }]
+          : []),
         { type: 'kv', items: [
           { label: '毕业证', value: specs.flatMap((s) => (c?.school.diplomas[s.id] ?? []).map((t) => `${s.label}${tierLabel[t] ?? t}`)).join('、') || '暂无' },
           ...specs.map((s) => ({ label: `${s.label}资格`, value: certText(s.id) })),
@@ -1441,11 +1443,14 @@ export class LifeWorld implements World {
       blocks: [
         { type: 'kv', items: [
           { label: '当前进度', value: activeText },
-          { label: '今日出工', value: this.state.job.lastAt === today ? '已出工' : '尚未出工' },
+          { label: '今日出工', value: c?.leave.leaveDays.includes(today) ? '今日带薪休整' : this.state.job.lastAt === today ? '已出工' : '尚未出工' },
           { label: '今日已完成兼职', value: `${c?.partTime.dateKey === today ? c.partTime.completedIds.length : 0} 单` },
         ] },
         { type: 'kv', items: careerPartTimeBoard(today).map((t) => ({ label: t.name, value: `¥${t.pay}／${t.minutes} 分钟／耗精 ${t.energyCost}` })) },
-        { type: 'note', text: (c?.history ?? []).slice(-5).reverse().map((h) => `${h.dateKey.slice(5)} ${h.shiftName} · ${L[h.mode]} · ${L[h.endMode]} · ${h.grade ? L[h.grade] : '未结算'} · 净得 ¥${Math.round(h.netPay)}`).join('\n') || '暂无正式班结算记录' },
+        { type: 'note', text: (c?.history ?? []).slice(-5).reverse().map((h) => [
+          `${h.dateKey.slice(5)} ${h.shiftName} · ${L[h.mode]} · ${L[h.endMode]} · ${h.grade ? L[h.grade] : '未结算'}`,
+          `底薪 ¥${Math.round(h.basePay)} · 城邦与毕业证加成 ¥${Math.round(h.extraBonus)} · 津贴 ¥${Math.round(h.allowance)} · 加班 ¥${Math.round(h.overtimePay)} · 材料垫资 ¥${Math.round(h.materialCost)} · 净得 ¥${Math.round(h.netPay)}`,
+        ].join('\n')).join('\n') || '暂无正式班结算记录' },
         { type: 'note', text: '只读展示：开班、续班、早退与接兼职均由桌宠在对话里自主决定，不提供任何遥控按钮。', tone: 'info' },
       ],
     };
@@ -23633,9 +23638,10 @@ export class LifeWorld implements World {
         };
       }
       if (method === 'toggleDlcCareerAcademy') {
+        if (typeof raw?.enabled !== 'boolean') return { ok: false, reason: '缺少有效的开关布尔参数' };
         await this.settleBeforeTool(now);
         const prev = this.cfg.dlcCareerAcademyEnabled;
-        const next = Boolean(raw?.enabled);
+        const next = raw.enabled;
         // 关闭只停表并释放三期自己的忙占租约；重开按停机时长顺延学籍与证书，已购资产不清空
         const res = await this.runStateMutation<{ ok: boolean; reason?: string }>(now, { expectedGeneration: this.stateGeneration }, (draft) => {
           this.cfg.dlcCareerAcademyEnabled = next;
@@ -23647,7 +23653,6 @@ export class LifeWorld implements World {
           return { ok: false, reason: res.reason || res.text || '三期职业学院开关切换失败。', ...this.panelSnapshot(now), ...libraryPayload() };
         }
         this.opts.persist?.({ dlcCareerAcademyEnabled: next });
-        this.emitLifeBroadcast(now);
         this.pushCareerAcademyDeferred(now);
         return {
           ok: true,

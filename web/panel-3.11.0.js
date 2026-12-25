@@ -3637,7 +3637,9 @@ function renderModSlots(container, cards, slotPoint, modal) {
         const deltaStr = `${blk.deltaPct >= 0 ? '+' : ''}${blk.deltaPct}%`;
         card.append(el('div', 'lf-sec lf-num', `${blk.label || '走势'}：${deltaStr}（采样 ${pts.split(' ').length} 点）`));
       } else if (blk.type === 'note') {
-        card.append(el('p', blk.tone === 'warn' ? 'lf-note' : 'lf-sec', blk.text || ''));
+        const noteEl = el('p', blk.tone === 'warn' ? 'lf-note' : 'lf-sec', blk.text || '');
+        if (String(blk.text || '').includes('\n')) noteEl.style.whiteSpace = 'pre-line';
+        card.append(noteEl);
       }
     }
     container.append(card);
