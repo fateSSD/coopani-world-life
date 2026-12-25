@@ -273,7 +273,30 @@ export const JOBS: readonly JobDef[] = [
   def('arts_digital_2', '周边立牌与海报约稿师', 'skilled', 162, 'arts', { equip: 'drawing_tablet', place: 'home', materialCost: 12, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 28, clean: 10, fun: 4, social: 0, food: 18, know: 0.6 } }),
   def('arts_digital_3', '商业插画与封面主美', 'certified', 265, 'arts', { cert: '美术执业证', equip: 'drawing_tablet', place: 'home', materialCost: 28, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 33, clean: 12, fun: 4, social: 0, food: 21, know: 1.1 } }),
   def('arts_digital_4', '全案概念设定首席画师', 'professional', 388, 'arts', { cert: '美术执业证', equip: 'drawing_tablet', days: 25, place: 'home', materialCost: 52, minutes: 390, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 37, clean: 14, fun: 5, social: 0, food: 24, know: 1.5 } }),
+
+  // 杭州特色职业（先行版：新一线科技主导 + 跨境电商 + 江南非遗手作；0 新手艺/0 新证/0 新工具）
+  def('hz_mocap_actor', '机器人动作采集员', 'odd', 116, 'labor', { place: 'destination', cities: ['杭州'], minutes: 210, fitnessGain: 0.25, streakTag: 'labor' }),
+  def('hz_crossborder_clerk', '跨境电商选品录入员', 'odd', 112, 'admin', { place: 'destination', cities: ['杭州'], minutes: 210, streakTag: 'focus', loadOverride: { clean: 12, know: 0.5 } }),
+  def('hz_silk_umbrella', '西湖绸伞裱绘学徒', 'skilled', 190, 'craft', { days: 30, place: 'destination', cities: ['杭州'], materialCost: 14, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { clean: 16, social: 4 } }),
+  def('hz_quadruped_tester', '四足机器人外场测试员', 'skilled', 194, 'labor', { days: 30, place: 'home', cities: ['杭州'], materialCost: 8, minutes: 270, hasVariance: true, fitnessGain: 0.35, streakTag: 'labor', loadOverride: { know: 1 } }),
+  def('hz_autonomous_safety', '无人配送车路测安全员', 'certified', 305, 'driving', { cert: '驾照', place: 'home', cities: ['杭州'], materialCost: 12, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { clean: 14, know: 1.5 } }),
+  def('hz_crossborder_ops', '跨境电商海外运营专员', 'certified', 304, 'social', { equip: 'computer', days: 30, place: 'destination', cities: ['杭州'], materialCost: 14, minutes: 360, hasVariance: true, streakTag: 'social', loadOverride: { clean: 14, know: 1.5 } }),
+  def('hz_embodied_mech_master', '具身机器人整机装调师', 'professional', 438, 'craft', { cert: '电工证', equip: 'computer', days: 30, place: 'home', cities: ['杭州'], materialCost: 24, minutes: 420, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 44, clean: 18, know: 2 } }),
 ];
+
+/** 航空飞行 6 岗（暂归 driving 域，不享受城邦地面驾驶 driving_pay_mult 加成）。 */
+export const AVIATION_JOB_IDS: ReadonlySet<string> = new Set([
+  'light_plane_pilot',
+  'sightseeing_pilot',
+  'agri_crop_pilot',
+  'airline_pilot',
+  'cargo_captain',
+  'fighter_pilot',
+]);
+
+export function isAviationJob(def?: Pick<JobDef, 'id' | 'cert'> | null): boolean {
+  return Boolean(def && (AVIATION_JOB_IDS.has(def.id) || def.cert === '私用飞行执照' || def.cert === '商用飞行执照'));
+}
 
 export function normalizeCityName(city?: string): string {
   const base = String(city ?? '').trim().replace(/(?:特别行政区|自治州|地区|盟|[市省区县])$/u, '').trim();

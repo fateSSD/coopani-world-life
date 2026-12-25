@@ -205,6 +205,12 @@ export const CITY_SPECIALTIES: readonly SpecialtyDef[] = [
   { id: 'bj_tuer_blank', city: '北京', category: 'craft_mat', name: '素坯兔儿爷彩绘套', price: 26, useMode: 'pantry', pantryId: 'bj_tuer_blank', pantryKind: 'craft_mat', stallCategory: 'craft', note: '进织造手作台加工为手绘金线兔儿爷摆件。' },
   { id: 'bj_axis_cards', city: '北京', category: 'souvenir', name: '中轴线铜版明信片套', price: 20, useMode: 'collect_or_stall', knowFirst: 1, stallCategory: 'photo', note: '首次获得见识 +1，亦可挂影像摊转卖。' },
 
+  { id: 'hz_pianerchuan', city: '杭州', category: 'snack', name: '片儿川', price: 14, useMode: 'snack', foodGain: 24, energyGain: 4, stallCategory: 'food', note: '雪菜、笋片和瘦肉片在汤里打了个滚，鲜得眉毛都要掉下来。' },
+  { id: 'hz_dingshenggao', city: '杭州', category: 'snack', name: '定胜糕', price: 9, useMode: 'snack', foodGain: 10, funGain: 8, stallCategory: 'food', note: '粉红米糕裹着细豆沙，临考前吃一块讨个好彩头。' },
+  { id: 'hz_oufen', city: '杭州', category: 'snack', name: '西湖藕粉', price: 12, useMode: 'snack', foodGain: 16, energyGain: 6, funGain: 2, stallCategory: 'food', note: '凉水调匀滚水冲开，小勺转上几圈，碗底透出一朵青花。' },
+  { id: 'hz_longjing_brew', city: '杭州', category: 'tea_drink', name: '虎跑泉现泡龙井', price: 24, useMode: 'drink', energyGain: 14, funGain: 4, knowFirst: 1, stallCategory: 'food', note: '明前茶芽在虎跑泉热水里打旋沉底，午后第二泡正好入口。' },
+  { id: 'hz_silk_umbrella', city: '杭州', category: 'souvenir', name: '西湖绸伞', price: 36, useMode: 'collect_or_stall', knowFirst: 2, stallCategory: 'craft', note: '细竹撑起一幅绸面山水，雨落在伞上给断桥添了几圈涟漪。' },
+
   { id: 'town_osmanthus', city: '通用', category: 'tea_drink', name: '手筛干金桂花罐', price: 18, useMode: 'pantry', pantryId: 'chamomile', pantryKind: 'herb', stallCategory: 'produce', note: '居家常备桂花香料，可替代洋甘菊桂花入茶入点心。' },
   { id: 'town_bamboo_dry', city: '通用', category: 'pantry_dry', name: '水乡手晒春笋干', price: 20, useMode: 'pantry', pantryId: 'wild_rice_stem', pantryKind: 'veg', stallCategory: 'produce', note: '跨季替代脆茭白入锅，缓解反季缺料。' },
   ...CITY_SPECIALTIES_EXTRA,
@@ -1005,6 +1011,13 @@ export const JOB_OUTPUT_CATALOG: Record<string, { name: string; basePrice: numbe
   airline_pilot: { name: '民航万米云海摄影集', basePrice: 158, stallCategory: 'photo' },
   cargo_captain: { name: '跨洲货运航图纪念章', basePrice: 166, stallCategory: 'craft' },
   fighter_pilot: { name: '超音速飞行纪念徽章', basePrice: 188, stallCategory: 'craft' },
+  hz_mocap_actor: { name: '动捕姿态校准记录卡', basePrice: 24, stallCategory: 'writing' },
+  hz_crossborder_clerk: { name: '跨境选品热词手账页', basePrice: 24, stallCategory: 'writing' },
+  hz_silk_umbrella: { name: '绸伞竹骨裱绘工坊样', basePrice: 56, stallCategory: 'craft' },
+  hz_quadruped_tester: { name: '四足机器人外场路谱志', basePrice: 52, stallCategory: 'writing' },
+  hz_autonomous_safety: { name: '无人配送车路测安全志', basePrice: 88, stallCategory: 'writing' },
+  hz_crossborder_ops: { name: '海外选品运营复盘手册', basePrice: 90, stallCategory: 'writing' },
+  hz_embodied_mech_master: { name: '具身关节精密装调纪念件', basePrice: 136, stallCategory: 'craft' },
 };
 
 /** 文化艺术系 2–4 档精良/传世产出 6 类文创（支持鱼市街摆摊或入荣誉展柜）。 */

@@ -117,7 +117,8 @@ import {
   type PaidAdTier,
 } from './street-ads.ts';
 import { pendingCraftRefusal } from './farm.ts';
-import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
+import type { HelperYieldBonuses } from './ranch.ts';
+import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
   BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPartOfHour, herNow, herLocalMoment, herLocalClockOf, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
@@ -1581,6 +1582,15 @@ export class LifeWorld implements World {
       return this.hubTownMeta?.buffs ?? this.town.buffs ?? {};
     }
     return this.town.buffs ?? {};
+  }
+
+  private helperYieldBonuses(): HelperYieldBonuses {
+    const b = this.currentTownBuffs();
+    return {
+      cropYieldBonus: Number(b.crop_yield_bonus) || 0,
+      ranchYieldBonus: Number(b.ranch_yield_bonus) || 0,
+      fishYieldBonus: Number(b.fish_yield_bonus) || 0,
+    };
   }
 
   private currentRentMult(): number {
@@ -3590,7 +3600,7 @@ export class LifeWorld implements World {
             const workerName = String(ev.payload?.workerName || '同城街坊');
             const pe = this.state.farmHelper.pendingErrand;
             if (pe && (!errandId || pe.stallId === errandId)) {
-              const comp = applyNeighborErrandCompleted(this.state, workerName, now, { stallId: pe.stallId });
+              const comp = applyNeighborErrandCompleted(this.state, workerName, now, { stallId: pe.stallId, yieldBonuses: this.helperYieldBonuses() });
               if (comp.feedPaid > 0) {
                 appendLedger(this.opts.dataDir, {
                   id: `errand-feed-${ev.id}`,
@@ -4135,7 +4145,7 @@ export class LifeWorld implements World {
         errandCompleted += 1;
         const pe = this.state.farmHelper.pendingErrand;
         if (pe && pe.stallId === d.stallId) {
-          const comp = applyNeighborErrandCompleted(this.state, d.buyerPet, now, { stallId: d.stallId });
+          const comp = applyNeighborErrandCompleted(this.state, d.buyerPet, now, { stallId: d.stallId, yieldBonuses: this.helperYieldBonuses() });
           if (comp.feedPaid > 0) {
             appendLedger(this.opts.dataDir, {
               id: `errand-feed-${d.id}`,
@@ -11727,7 +11737,7 @@ export class LifeWorld implements World {
 
         const buffs = this.currentTownBuffs();
         const def = (resolvedWhat ? findJob(resolvedWhat, allJobs) : (this.state.job.id ? findJob(this.state.job.id, allJobs) : null));
-        const multKey = def ? `${def.domain}_pay_mult` : '';
+        const multKey = def && !(def.domain === 'driving' && isAviationJob(def)) ? `${def.domain}_pay_mult` : '';
         const mult = multKey && Number(buffs[multKey]) > 0 ? Number(buffs[multKey]) : 1;
         let expectedPay = r.expectedPay ?? 0;
         let buffNote = '';
@@ -17685,8 +17695,11 @@ export class LifeWorld implements World {
           ? args.title
           : (typeof args?.custom_title === 'string' ? args.custom_title : '');
         const customTitle = Array.from(rawTitleArg.replace(/[\r\n\t\x00-\x1f]/g, ' ').trim()).slice(0, 40).join('').trim();
+        const specHit = this.hubCatalog.items.find((ci) => ci.name === item);
         const explicitEffects = normStallEffects(args?.effects, price);
+        const catalogEffects = specHit?.effects ? normStallEffects(specHit.effects, price) : undefined;
         const effects = explicitEffects
+          ?? catalogEffects
           ?? ((matchedWb || isNonEdibleStallCategory(plan.category)) ? defaultStallEffects(price, plan.category) : undefined);
 
         let postedId = '';
@@ -17745,7 +17758,6 @@ export class LifeWorld implements World {
           const totalEconomicCost = plan.cashCost + pantryUnitCostSum;
           const cashCostTotal = plan.cashCost + cashOutlaySum;
           const cashUnitCost = cashCostTotal > 0 ? Math.round((cashCostTotal / Math.max(1, stock)) * 100) / 100 : 0;
-          const specHit = this.hubCatalog.items.find((ci) => ci.name === item);
           const clientRequestId = `stall-${randomUUID()}`;
           const requestFingerprint = createHash('sha256')
             .update([this.targetHubTownId(), plan.category, specHit?.code ?? '', item, price, stock, currency].join('|'))
@@ -18414,7 +18426,7 @@ export class LifeWorld implements World {
       }
     }
 
-    const r = applyHireHelper(this.state, mode, now, { byUser: opts.byUser, preferNeighbor });
+    const r = applyHireHelper(this.state, mode, now, { byUser: opts.byUser, preferNeighbor, yieldBonuses: this.helperYieldBonuses() });
     if (!r.ok) {
       return { ok: false, mode: r.mode, paid: 0, feedPaid: 0, summary: '', message: r.reason ?? '没雇上帮手。', cash: r.cash };
     }

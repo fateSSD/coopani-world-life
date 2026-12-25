@@ -6042,8 +6042,13 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   } else {
     state.ranchRentLastDay = todayRentKey;
   }
+  const helperYieldBonuses = ext?.townBuffs ? {
+    cropYieldBonus: Number(ext.townBuffs.crop_yield_bonus) || 0,
+    ranchYieldBonus: Number(ext.townBuffs.ranch_yield_bonus) || 0,
+    fishYieldBonus: Number(ext.townBuffs.fish_yield_bonus) || 0,
+  } : undefined;
   const helperRun = (state.farmHelper.mode !== 'off' || Boolean(state.farmHelper.pendingErrand))
-    ? runFarmHelperCatchup(state, now)
+    ? runFarmHelperCatchup(state, now, { yieldBonuses: helperYieldBonuses })
     : null;
   let dlcSettlement: SettleDlcEstateResult | null = null;
   if (state.dlcEstate && !isDlcEstateFrozen(state)) {

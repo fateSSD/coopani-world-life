@@ -592,6 +592,13 @@ export function formatEffectSummary(eff: WorkbenchItemEffect): string {
   return bits.join(' · ') || '普通日用制品';
 }
 
+const TECH_MEMORIAL_LABOR_JOBS = new Set(['hz_mocap_actor', 'hz_quadruped_tester', 'landscape_chief', 'agro_advisor']);
+const MEMORIAL_DRIVING_JOBS = new Set([
+  'hz_autonomous_safety', 'charter_captain',
+  'light_plane_pilot', 'sightseeing_pilot', 'agri_crop_pilot',
+  'airline_pilot', 'cargo_captain', 'fighter_pilot',
+]);
+
 /**
  * 为商业/艺术职业精良/传世出工副产（JOB_OUTPUT_CATALOG / ARTS_OUTPUT_TYPES）
  * 统一映射 WorkbenchItemEffect，消除工坊制品与打工副产的制度割裂。
@@ -659,6 +666,12 @@ export function resolveJobOutputEffect(
     };
   }
 
+  // 科技/研发/纪念向副产可入荣誉展柜（展柜另有精品/臻品品质门禁）；日常消耗品与跑单台账维持不可陈列
+  const techLabor = TECH_MEMORIAL_LABOR_JOBS.has(jobId) || /校准|路谱|规划册|设计单|纪念/.test(name);
+  const memorialDriving = MEMORIAL_DRIVING_JOBS.has(jobId) || /安全志|路书|航拍|测绘图|纪念|徽章/.test(name);
+  const memorialCooking = !/汤|面|点心|酥|粥|饭|菜|肉|鱼|茶|特调|巢蜜|拼盘/.test(name)
+    && /研发志|食谱志|配方手札|风味图谱|纪念礼盒/.test(name);
+
   // 其他商业工种按领域匹配差异化效果
   if (domain === 'cooking' || /茶|点心|酥|菜|面|蜜|果/.test(name)) {
     return {
@@ -672,8 +685,9 @@ export function resolveJobOutputEffect(
         modifiers: { know_cooking: 0.05, decayRelief: 0.05 },
       },
       portable: true,
-      displayableInCabinet: false,
-      foodGain: 12,
+      // 鲜食试吃份不可入展柜；研发/纪念向食谱手札可陈列且不带试吃饱腹
+      displayableInCabinet: memorialCooking,
+      ...(memorialCooking ? {} : { foodGain: 12 }),
     };
   }
   if (domain === 'photo') {
@@ -719,6 +733,20 @@ export function resolveJobOutputEffect(
     };
   }
   if (domain === 'labor') {
+    if (techLabor) {
+      return {
+        moodDelta: { focus: 4, pride: 3 },
+        buff: {
+          buffId: `job_out:${jobId || 'labor_tech'}`,
+          slot: 'media_read',
+          durationHours: 36,
+          summary: '翻看实地研发与校准手记：通识学识 +6%，体力工作负荷 -6%',
+          modifiers: { know_general: 0.06, loadRelief: 0.06 },
+        },
+        portable: true,
+        displayableInCabinet: true,
+      };
+    }
     return {
       moodDelta: { cozy: 3, fatigue: -4 },
       buff: {
@@ -743,7 +771,7 @@ export function resolveJobOutputEffect(
         modifiers: { travelFatigueRelief: 0.12 },
       },
       portable: true,
-      displayableInCabinet: false,
+      displayableInCabinet: memorialDriving,
     };
   }
 

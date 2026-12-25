@@ -1562,11 +1562,18 @@ interface HelperDayStep {
   pausedByLowCash: boolean;
 }
 
+/** 城邦收成加成：帮手代收与手动收成同享（缺省/0 时原样返回基础份数）。 */
+export interface HelperYieldBonuses {
+  cropYieldBonus?: number;
+  ranchYieldBonus?: number;
+  fishYieldBonus?: number;
+}
+
 function runHelperTasksForDate(
   state: HelperHostState,
   mode: Exclude<HelperMode, 'off'>,
   dayDate: Date,
-  opts: { skipWage: boolean },
+  opts: { skipWage: boolean; yieldBonuses?: HelperYieldBonuses },
 ): HelperDayStep {
   const dayKey = fmtLocalDay(dayDate);
   const nowMs = dayDate.getTime();
@@ -1647,7 +1654,8 @@ function runHelperTasksForDate(
     if (!def || !def.cycleHours || !def.cycleProductId || !def.cycleProductName) continue;
     const view = ranchPenView(pen, dayDate);
     if (view.collectableQty <= 0) continue;
-    const unitCost = calcCycleProductUnitCost(def, pen, view.collectableQty);
+    const qty = applyYieldBonus(view.collectableQty, opts.yieldBonuses?.ranchYieldBonus);
+    const unitCost = calcCycleProductUnitCost(def, pen, qty);
     const activeFeed = pen.feed && pen.feed.expiresAtMs > nowMs ? findSpecialFeed(pen.feed.id) : null;
     const rollQ = rollProduceQuality({
       kind: 'ranch',
@@ -1658,7 +1666,7 @@ function runHelperTasksForDate(
       itemId: def.cycleProductId,
       kind: def.cycleProductKind ?? 'egg_dairy',
       name: def.cycleProductName,
-      qty: view.collectableQty,
+      qty,
       freshVeg: true,
       origin: 'ranch',
       unitCost,
@@ -1668,7 +1676,7 @@ function runHelperTasksForDate(
     });
     pen.lastCollectedAt = dayDate.toISOString();
     pen.fedCycleBonus = false;
-    collectedItems.set(def.cycleProductName, (collectedItems.get(def.cycleProductName) ?? 0) + view.collectableQty);
+    collectedItems.set(def.cycleProductName, (collectedItems.get(def.cycleProductName) ?? 0) + qty);
   }
 
   // 4) 全托管模式：收割成熟蔬菜与起塘成熟鱼塘（绝不擅自出栏产蛋产奶的鸡牛）
@@ -1681,7 +1689,7 @@ function runHelperTasksForDate(
         continue;
       }
       const view = farmPlotView(plot, dayDate);
-      const qty = view.expectedYield;
+      const qty = applyYieldBonus(view.expectedYield, opts.yieldBonuses?.cropYieldBonus);
       const sd = findSeed(plot.seedId);
       const unitCost = Math.max(1, Math.round((sd?.price ?? 8) / Math.max(1, qty)));
       const plotFert = plot.fertilizer ? findFertilizer(plot.fertilizer.id)?.qualityBonus ?? 0 : 0;
@@ -1723,7 +1731,7 @@ function runHelperTasksForDate(
       }
       const defUse = def ?? ANIMALS[0];
       const view = ranchPenView(pen, dayDate);
-      const qty = view.harvestYield;
+      const qty = applyYieldBonus(view.harvestYield, opts.yieldBonuses?.fishYieldBonus);
       const unitCost = calcHarvestProductUnitCost(defUse, pen, qty);
       const activeFeed = pen.feed && pen.feed.expiresAtMs > nowMs ? findSpecialFeed(pen.feed.id) : null;
       const peakBonus = Math.max(activeFeed?.qualityBonus ?? 0, pen.fedQualityBonus ?? 0);
@@ -1861,12 +1869,12 @@ export function applyNeighborErrandCompleted(
   state: HelperHostState,
   buyerPet: string,
   now: Date,
-  opts: { stallId?: string; mode?: Exclude<HelperMode, 'off'> } = {},
+  opts: { stallId?: string; mode?: Exclude<HelperMode, 'off'>; yieldBonuses?: HelperYieldBonuses } = {},
 ): { ok: boolean; feedPaid: number; summary: string } {
   const pe = state.farmHelper.pendingErrand;
   const mode: Exclude<HelperMode, 'off'> = opts.mode ?? pe?.mode ?? (state.farmHelper.mode === 'full' ? 'full' : 'care');
   const wage = pe?.wage ?? 0;
-  const step = runHelperTasksForDate(state, mode, now, { skipWage: true });
+  const step = runHelperTasksForDate(state, mode, now, { skipWage: true, yieldBonuses: opts.yieldBonuses });
   state.farmHelper.pendingErrand = null;
 
   const segs: string[] = [];
@@ -1919,7 +1927,11 @@ export function refundExpiredErrand(
   return { refunded: pe.wage, day: pe.day, mode: pe.mode };
 }
 
-export function runFarmHelperCatchup(state: HelperHostState, now: Date): HelperRunSummary | null {
+export function runFarmHelperCatchup(
+  state: HelperHostState,
+  now: Date,
+  opts?: { yieldBonuses?: HelperYieldBonuses },
+): HelperRunSummary | null {
   const expired = refundExpiredErrand(state, now);
   const refundedAmt = expired?.refunded ?? 0;
 
@@ -2026,7 +2038,7 @@ export function runFarmHelperCatchup(state: HelperHostState, now: Date): HelperR
   const harvested = new Map<string, number>();
 
   for (const d of dates) {
-    const step = runHelperTasksForDate(state, mode, d, { skipWage: false });
+    const step = runHelperTasksForDate(state, mode, d, { skipWage: false, yieldBonuses: opts?.yieldBonuses });
     wagePaid += step.wagePaid;
     feedPaid += step.feedPaid;
     watered += step.watered;
@@ -2079,7 +2091,7 @@ export function applyHireHelper(
   state: HelperHostState,
   modeQuery: string,
   now: Date,
-  opts: { byUser?: boolean; preferNeighbor?: boolean; deferTodayForNeighbor?: boolean } = {},
+  opts: { byUser?: boolean; preferNeighbor?: boolean; deferTodayForNeighbor?: boolean; yieldBonuses?: HelperYieldBonuses } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -2194,7 +2206,7 @@ export function applyHireHelper(
       }
       paid += needToday;
     }
-    const step = runHelperTasksForDate(state, mode, now, { skipWage: prevWagePaidToday > 0 });
+    const step = runHelperTasksForDate(state, mode, now, { skipWage: prevWagePaidToday > 0, yieldBonuses: opts.yieldBonuses });
     paid += step.wagePaid;
     feedPaid += step.feedPaid;
     summary = buildHelperReport(
