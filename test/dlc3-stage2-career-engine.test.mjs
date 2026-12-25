@@ -131,9 +131,9 @@ test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦�
     // 高强度核心：确定性扫 N 个随机点。期望净薪按「周期奖 /5 摊薄」计入；峰值（臻品单班）不计周期奖
     const T = (axis, tier) => `tool-${spec.id}-${axis}-${tier}`;
     const measure = (item) => item.netPay - item.cycleBonus + 200 / 5;
-    const sums = { plain: 0, town: 0, cap: 0, stability: 0, quality: 0 };
-    const peaks = { plain: 0, town: 0, cap: 0, stability: 0, quality: 0 };
-    const toolIds = { plain: [], stability: [T('stability', 't2')], quality: [T('quality', 't2')] };
+    const sums = { plain: 0, town: 0, cap: 0, research: 0, stability: 0, quality: 0, quality1: 0 };
+    const peaks = { plain: 0, town: 0, cap: 0, research: 0, stability: 0, quality: 0, quality1: 0 };
+    const toolIds = { plain: [], stability: [T('stability', 't2')], quality: [T('quality', 't2')], quality1: [T('quality', 't1')] };
     for (let i = 0; i < N; i += 1) {
       const a = (i + 0.5) / N;
       const sweep = (ids, town, diploma) => {
@@ -143,8 +143,8 @@ test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦�
         return runShift(st, spec.id, `${spec.id}-core-intense`, T0, () => a, { townPayMults: { [spec.townPayBuffKey]: town } }).item;
       };
       const runs = {
-        plain: sweep([], 1, false), town: sweep([], 1.2, false), cap: sweep([], 1.2, true),
-        stability: sweep(toolIds.stability, 1.2, true), quality: sweep(toolIds.quality, 1.2, true),
+        plain: sweep([], 1, false), town: sweep([], 1.2, false), research: sweep([], 1, true), cap: sweep([], 1.2, true),
+        stability: sweep(toolIds.stability, 1.2, true), quality: sweep(toolIds.quality, 1.2, true), quality1: sweep(toolIds.quality1, 1.2, true),
       };
       for (const [k, item] of Object.entries(runs)) {
         sums[k] += measure(item);
@@ -158,15 +158,14 @@ test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦�
     const mean = (k) => sums[k] / N;
     // 无城邦无毕业证时按审计给出的三张表实算约 ¥715，低于规格表的 ¥750（档 3–8 同样偏低 ¥7–35），这里只锁不失控
     assert.ok(mean('plain') >= 700 && mean('plain') <= 820, `${spec.label}高强度期望净薪(plain) ${mean('plain').toFixed(1)}`);
-    for (const k of ['town', 'cap', 'stability']) {
+    for (const k of ['town', 'research', 'cap', 'stability', 'quality', 'quality1']) {
       assert.ok(mean(k) >= 750 && mean(k) <= 820, `${spec.label}高强度期望净薪(${k}) ${mean(k).toFixed(1)} 应落 ¥750–820`);
     }
-    // 质量进阶把权重挪向精品 / 臻品，叠加 +12% 封顶后高于 ¥750–820 区间（实测约 ¥847）；这里只锁它不失控
-    assert.ok(mean('quality') < 870, `${spec.label}高强度期望净薪(quality) ${mean('quality').toFixed(1)}`);
-    for (const k of ['plain', 'town', 'cap', 'stability', 'quality']) {
+    // 质量工具按比例挪权重（不是加减绝对百分点），叠加 +12% 封顶后仍在 ¥750–820 防通胀锚内
+    for (const k of ['plain', 'town', 'research', 'cap', 'stability', 'quality', 'quality1']) {
       assert.ok(peaks[k] < 1000, `${spec.label}高强度臻品峰值(${k}) ${peaks[k]} 必须 < ¥1,000`);
     }
-    assert.ok(peaks.stability <= peaks.cap && peaks.quality <= peaks.cap, '稳定 / 质量进阶工具不抬高臻品峰值');
+    assert.ok(peaks.stability <= peaks.cap && peaks.quality <= peaks.cap && peaks.quality1 <= peaks.cap, '稳定 / 质量进阶工具不抬高臻品峰值');
   }
   for (const e of expectations) assert.equal(e, expectations[0], '4 专业同档数值完全一致，杜绝跨专业套利');
 
@@ -493,6 +492,12 @@ test('DLC3-2.3 三日考场 sha256 确定性排表：每日 ≤10 类、任一�
     const tomorrow = careerExamBoard(keyOf(at((i + 1) * DAY)));
     assert.deepEqual(today[1], tomorrow[0]);
     assert.deepEqual(today[2], tomorrow[1]);
+  }
+  // 审计 P1-B：365 天内每天公示的排表零漂移，且任一连续三日窗口四个专业都各有高级位与初中级位
+  const firstDays = Array.from({ length: 367 }, (_, i) => careerExamBoard(keyOf(at(i * DAY)))[0]);
+  for (let i = 0; i < 365; i += 1) {
+    assert.deepEqual(careerExamBoard(keyOf(at(i * DAY))), firstDays.slice(i, i + 3), `第 ${i} 天公示的三日排表与逐日结果不一致`);
+    check(firstDays.slice(i, i + 3));
   }
   const h = (s) => createHash('sha256').update(s).digest('hex');
   board.forEach((day, i) => {

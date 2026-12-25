@@ -257,6 +257,7 @@ export function careerExamBoard(today: string): string[][] {
     let next = seats.length - 1;
     for (const tag of guaranteed) {
       if (seats.includes(tag)) continue;
+      while (next >= 0 && guaranteed.includes(seats[next])) next -= 1;
       seats[next--] = tag;
     }
     return seats;
@@ -507,7 +508,7 @@ function settleShiftPay(c: DlcCareerState, shift: CareerActiveShift, roll: numbe
   // 质量工具把权重从合格 / 良品挪给精品 / 臻品
   const add = tools.reduce((n, t) => n + t.fineWeightAdd, 0);
   const base = TIER_GRADE_WEIGHTS[shift.tier] ?? TIER_GRADE_WEIGHTS.core;
-  const w = add > 0 ? [Math.max(0, base[0] - add / 2), Math.max(0, base[1] - add / 2), base[2] + add / 2, base[3] + add / 2] : [...base];
+  const w = add > 0 ? [base[0] * (1 - add), base[1] * (1 - add), base[2] * (1 + add), base[3] * (1 + add)] : [...base];
   const total = w[0] + w[1] + w[2] + w[3];
   let gi = 0;
   if (roll >= defectRate) {
