@@ -210,9 +210,9 @@ test('单 31 Life：北欧 10 城 49 条 returnBundleV22 伴手礼唯一 ID、�
   assert.equal(SOUVENIR_TRIP_ALLOWANCE_CAP, 150);
   assert.equal(NORDIC_CITY_SPECIALTY_COUNT, 49);
   assert.equal(NORDIC_CITY_SPECIALTIES.length, 49);
-  assert.equal(CITY_SPECIALTIES.length, 577);
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 577, '全目录 577 条 id 全局唯一');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 577, '全目录 577 条名称全局唯一');
+  assert.equal(CITY_SPECIALTIES.length, 582);
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 582, '全目录 582 条 id 全局唯一');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 582, '全目录 582 条名称全局唯一');
 
   // 10 城映射与标签表中文名一致
   assert.equal(NORDIC_CITY_SPECIALTY_CITIES.length, 10);

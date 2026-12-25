@@ -61,10 +61,10 @@ test('单 42 Life：CITY_TAGS_COUNT === 267，赛里木湖标签与 Journey CITI
   for (const id of lifeIds) assert.ok(journeyIds.has(id), `Life city-tags 多出 Journey 不存在的城 ${id}`);
 });
 
-test('单 42 Life：CITY_SPECIALTIES.length === 577，赛里木湖 2 条专属伴手礼分档与价格', () => {
-  assert.equal(CITY_SPECIALTIES.length, 577);
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 577, 'id 全局唯一');
-  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 577, '名称全局唯一');
+test('单 42 Life：CITY_SPECIALTIES.length === 582，赛里木湖 2 条专属伴手礼分档与价格', () => {
+  assert.equal(CITY_SPECIALTIES.length, 582);
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.id)).size, 582, 'id 全局唯一');
+  assert.equal(new Set(CITY_SPECIALTIES.map((s) => s.name)).size, 582, '名称全局唯一');
   const own = CITY_SPECIALTIES.filter((s) => s.city === '赛里木湖');
   assert.equal(own.length, 2, '赛里木湖应恰好 2 条专属伴手礼');
   assert.deepEqual(specialtiesForCity('赛里木湖').filter((s) => s.city === '赛里木湖').length, 2);

@@ -25,8 +25,8 @@ function baseState(certs = [], days = 0, gear = []) {
   return s;
 }
 
-test('总量与禁鱼肉口径：JOBS=114, CERTS=18，新增岗位均无鱼肉屠宰表述', () => {
-  assert.equal(JOBS.length, 114);
+test('总量与禁鱼肉口径：JOBS=121, CERTS=18，新增岗位均无鱼肉屠宰表述', () => {
+  assert.equal(JOBS.length, 121);
   assert.equal(CERTS.length, 18);
   for (const id of [
     'chef_helper',

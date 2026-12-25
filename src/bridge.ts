@@ -1441,7 +1441,8 @@ export function normStallEffects(raw: unknown, price = 15): StallEffects | undef
   const origCost: Partial<Record<StallEffectKey, number>> = {};
   let totalCost = 0;
   for (const [k, rule] of Object.entries(STALL_EFFECT_LIMITS) as [StallEffectKey, { max: number; weight: number; step: number }][]) {
-    const v = quantizeEffect(Number(src[k] ?? 0), rule.step, 'round');
+    const rawVal = k === 'knowledge' ? (src.knowledge ?? src.know ?? 0) : (src[k] ?? 0);
+    const v = quantizeEffect(Number(rawVal), rule.step, 'round');
     if (v <= 0) continue;
     const clamped = Math.min(rule.max, v);
     picked[k] = clamped;
