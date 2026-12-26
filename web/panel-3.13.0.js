@@ -5628,7 +5628,7 @@ const panels = {
             cabCard.append(el('p', 'lf-muted', `当前被动：${psActiveParts.join(' · ')}`));
           }
           if (!cab.setBonusReady) {
-            cabCard.append(el('p', 'lf-note', `套装还缺：${(cab.setBonusMissing || []).join('、') || '雅集奖杯、自制作品、旅途纪念品'}`));
+            cabCard.append(el('p', 'lf-note', `「满柜烟火与远方」套装还缺：${(cab.setBonusMissing || []).join('、') || '雅集奖杯、自制作品、旅途纪念品'} · 入柜后可随时撤下或替换`));
           }
           if (!cab.canOperate) {
             cabCard.append(el('p', 'lf-warn', `🧳 ${cab.awayHint || '回家后再整理展柜'}（离家期间展柜加成暂不生效，回主城居家自动恢复，居家 +${cab.baselineBonus || 0}/+${cabCap}）。`));
