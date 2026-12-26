@@ -231,6 +231,7 @@ export interface HubConversation {
   kind: string;
   title: string;
   peer: { petId: string; displayName: string; avatarTag: string } | null;
+  peerBanned?: boolean;
   lastReadMsgId: number;
   unreadCount: number;
   lastMessage: {
@@ -2121,14 +2122,16 @@ export async function hubOpenDirectConversation(
   token: string,
   targetPetId: string,
   timeoutMs = 4000,
-): Promise<{ ok: boolean; id?: string; reason?: string }> {
+): Promise<{ ok: boolean; id?: string; reason?: string; errorCode?: string; status?: number }> {
   const res = await hubRequest<{ id: string }>(hubUrl, '/v1/social/conversations/direct', {
     method: 'POST',
     token,
     body: { targetPetId },
     timeoutMs,
   });
-  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
+  if (!res.ok || !res.data) {
+    return { ok: false, reason: res.errorMessage, errorCode: res.errorCode, status: res.status };
+  }
   return { ok: true, id: res.data.id };
 }
 
@@ -2255,7 +2258,7 @@ export async function hubSendMessage(
     travel?: HubMailTravelInput;
   },
   timeoutMs = 4000,
-): Promise<{ ok: boolean; message?: HubMessage; travelTrip?: HubMailTravelTrip | null; reason?: string; errorCode?: string }> {
+): Promise<{ ok: boolean; message?: HubMessage; travelTrip?: HubMailTravelTrip | null; reason?: string; errorCode?: string; status?: number }> {
   const res = await hubRequest<HubMessage & { travelTrip?: HubMailTravelTrip | null }>(
     hubUrl,
     `/v1/social/conversations/${encodeURIComponent(conversationId)}/messages`,
@@ -2272,7 +2275,9 @@ export async function hubSendMessage(
       timeoutMs,
     },
   );
-  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage, errorCode: res.errorCode };
+  if (!res.ok || !res.data) {
+    return { ok: false, reason: res.errorMessage, errorCode: res.errorCode, status: res.status };
+  }
   return {
     ok: true,
     message: res.data,
