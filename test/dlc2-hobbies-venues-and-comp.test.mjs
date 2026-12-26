@@ -1099,7 +1099,7 @@ test('判据4：无头 DOM 正式只读卡片、overview_widgets、配额区、�
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-3.14.1.js?hb=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.14.2.js?hb=${Date.now()}`);
     const panels = panelMod.default.panels;
     const growthRoot = doc.createElement('div');
     await panels.growth.mount({

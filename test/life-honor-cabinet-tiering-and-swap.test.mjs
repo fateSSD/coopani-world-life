@@ -631,8 +631,8 @@ function makeDom() {
 }
 
 test('3① 无头 DOM：中文分档徽章/单格收益/套装态/入柜替换撤下/「？」帮助，零英文枚举，1280/900/640/380 零横向溢出', async () => {
-  execFileSync(process.execPath, ['--check', new URL('../web/panel-3.14.1.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], { stdio: 'pipe' });
-  const panelSrc = readFileSync(new URL('../web/panel-3.14.1.js', import.meta.url), 'utf8');
+  execFileSync(process.execPath, ['--check', new URL('../web/panel-3.14.2.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], { stdio: 'pipe' });
+  const panelSrc = readFileSync(new URL('../web/panel-3.14.2.js', import.meta.url), 'utf8');
   /* 零横向溢出的 CSS 守卫：根容器裁切、展柜网格 minmax(0,1fr)、候选行可换行、归档格灰显。 */
   assert.match(panelSrc, /overflow-x: clip/);
   assert.match(panelSrc, /\.lf-cabinet-grid \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
@@ -652,7 +652,7 @@ test('3① 无头 DOM：中文分档徽章/单格收益/套装态/入柜替换�
     const doc = makeDom();
     globalThis.document = doc;
     try {
-      const panelMod = await import(`../web/panel-3.14.1.js?hct=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.14.2.js?hct=${Date.now()}`);
       for (const vw of [1280, 900, 640, 380]) {
         globalThis.window = { document: doc, innerWidth: vw, innerHeight: 800 };
         const root = doc.createElement('div');
@@ -1174,7 +1174,7 @@ test('2⑬ 满柜候选可替换、模糊替换拒绝、候选完整列出与邻
     globalThis.document = doc;
     try {
       globalThis.window = { document: doc, innerWidth: 1280, innerHeight: 800 };
-      const panelMod = await import(`../web/panel-3.14.1.js?hctFix=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.14.2.js?hctFix=${Date.now()}`);
       const root = doc.createElement('div');
       doc.body.append(root);
       await panelMod.default.panels.home.mount({ root, language: 'zh', invoke: async () => snap, timeout: () => 0 });

@@ -380,12 +380,12 @@ test('4. host/status/概览卡/面板文案均声明异步挂起不占时间与�
     assert.match(JSON.stringify(card1), /异步挂起不占时间/);
     assert.match(JSON.stringify(card1), /提前开席/);
 
-    // web/panel-3.14.1.js 帮助抽屉与卡片文案
-    const panelMod = await import(`../web/panel-3.14.1.js?early=${Date.now()}`);
+    // web/panel-3.14.2.js 帮助抽屉与卡片文案
+    const panelMod = await import(`../web/panel-3.14.2.js?early=${Date.now()}`);
     const helpTxt = JSON.stringify(panelMod.HELP_TOPICS.growth_social_party);
     assert.match(helpTxt, /异步挂起不占桌宠时间/);
     assert.match(helpTxt, /现在提前开席/);
-    const panelSrc = readFileSync(new URL('../web/panel-3.14.1.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-3.14.2.js', import.meta.url), 'utf8');
     assert.match(panelSrc, /异步挂起不占桌宠时间，等待期间可照常打工、出门、吃饭或串门/);
     assert.match(panelSrc, /现在提前开席/);
     await ctx.world.stop();

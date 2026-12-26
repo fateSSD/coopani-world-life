@@ -13,10 +13,10 @@ import { weeklyVenueSchedule } from '../src/hobbies-comp.ts';
 import { barometerCard } from '../src/whale.ts';
 import { buildPartyOverviewSlotCard } from '../src/party.ts';
 import { buildUiSnapshotV2 } from '../src/ui-v2.ts';
-import panelMod, { HELP_TOPICS } from '../web/panel-3.14.1.js';
+import panelMod, { HELP_TOPICS } from '../web/panel-3.14.2.js';
 
 const { panels } = panelMod;
-const panelSrc = readFileSync(new URL('../web/panel-3.14.1.js', import.meta.url), 'utf8');
+const panelSrc = readFileSync(new URL('../web/panel-3.14.2.js', import.meta.url), 'utf8');
 const FORBIDDEN = /她|\b(she|her|hers)\b|芦花塘|\u{1FA99}/iu;
 
 function makeDom() {

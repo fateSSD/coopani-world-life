@@ -649,8 +649,8 @@ function findAll(node, pred, out = []) {
 const sleep = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
 test('判据 1⑨ 无头 DOM：now 页长期目标增/成/换/删按钮、HELP_TOPICS.now_goals 弹窗、零英文枚举与四档视口零横向溢出', async (t) => {
-  execFileSync(process.execPath, ['--check', join(ROOT, 'web/panel-3.14.1.js')], { stdio: 'pipe' });
-  const panelSrc = readFileSync(join(ROOT, 'web/panel-3.14.1.js'), 'utf8');
+  execFileSync(process.execPath, ['--check', join(ROOT, 'web/panel-3.14.2.js')], { stdio: 'pipe' });
+  const panelSrc = readFileSync(join(ROOT, 'web/panel-3.14.2.js'), 'utf8');
   assert.match(panelSrc, /\.lf\s*\{[^}]*overflow-x:\s*clip/s, '根容器需裁切横向溢出');
   assert.match(panelSrc, /\.lf-goal-row\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.match(panelSrc, /\.lf-goal-actions\s*\{[^}]*flex-wrap:\s*wrap/s);
@@ -675,7 +675,7 @@ test('判据 1⑨ 无头 DOM：now 页长期目标增/成/换/删按钮、HELP_T
   globalThis.document = doc;
   globalThis.window = { document: doc, innerWidth: 1280, innerHeight: 800 };
   try {
-    const panelMod = await import(`../web/panel-3.14.1.js?goal45=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.14.2.js?goal45=${Date.now()}`);
     assert.ok(panelMod.HELP_TOPICS.now_goals);
     const panels = panelMod.default.panels;
     const mountNow = async () => {
@@ -1011,7 +1011,7 @@ test('判据 2④ life_status 菜园摘要不报约0天；applyHarvest/applyHarv
 });
 
 test('判据 2⑤ 面板菜地与牧场胶囊在 2m/8m/30m 显示 余/剩 X分钟，彻底消灭 余 0h 与 剩 0天；node --check 通过', async (t) => {
-  execFileSync(process.execPath, ['--check', join(ROOT, 'web/panel-3.14.1.js')], { stdio: 'pipe' });
+  execFileSync(process.execPath, ['--check', join(ROOT, 'web/panel-3.14.2.js')], { stdio: 'pipe' });
   const { world } = makeWorld(t, { now: NOW });
   const offsets = [2 * 60_000, 8 * 60_000, 30 * 60_000];
   world.state.farm.plots = offsets.map((off, i) => makePlot(NOW, {
@@ -1028,7 +1028,7 @@ test('判据 2⑤ 面板菜地与牧场胶囊在 2m/8m/30m 显示 余/剩 X分�
   globalThis.document = doc;
   globalThis.window = { document: doc, innerWidth: 1280, innerHeight: 800 };
   try {
-    const panelMod = await import(`../web/panel-3.14.1.js?farm45=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.14.2.js?farm45=${Date.now()}`);
     const root = doc.createElement('div');
     doc.body.append(root);
     await panelMod.default.panels.home.mount({ root, language: 'zh', initialSubTab: 'farm', invoke: async () => careerSnap, timeout: () => 0 });
