@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { LifeWorld } from '../src/world.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { freshState, normalize, applySpend, classifyDurablePendingPayment } from '../src/state.ts';
+import { readLedgerPaymentHistory } from '../src/ledger.ts';
 
 const T = new Date('2026-12-21T10:00:00+08:00');
 const quietLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {} };
@@ -562,6 +563,106 @@ test('41L⑩ 损坏终态逐账户退足校验：under/over/partial 冲突暂停
         await w?.stop?.();
         rmSync(dir, { recursive: true, force: true });
       }
+    }
+  }
+});
+
+test('41L⑪ 账本历史证据：重复退款标识/支出身份矛盾/非法来源冲突保票，不同退款 ID 合法分退仍可累加', async () => {
+  const buyId = 'lp-tr-buy-hist2';
+  const charge = {
+    id: `spend-${buyId}`, ts: T.toISOString(), kind: 'expense', amount: 397, source: 'journey',
+    ownDelta: -97, allowanceDelta: -300, ownAfter: 9853, allowanceAfter: 0,
+    tripId: 'legacy-hist2', category: 'travel_basic', purpose: 'travel_basic',
+  };
+  const refund = {
+    id: 'pending-refund-lp-tr-refund-hist2', ts: T.toISOString(), kind: 'income', amount: 397, source: 'journey',
+    ownDelta: 97, allowanceDelta: 300, pendingId: 'lp-tr-refund-hist2', refPendingId: buyId,
+    category: 'travel_basic', purpose: 'travel_refund',
+  };
+  const half = { ...refund, ownDelta: 48.5, allowanceDelta: 150, amount: 198.5 };
+  const variants = [
+    ['full', [charge, refund], 'refunded'],
+    ['distinct', [charge, half, { ...half, id: 'pending-refund-other', pendingId: 'other' }], 'refunded'],
+    ['legacy-no-source', [{ ...charge, source: undefined }, refund], 'refunded'],
+    ['twicehalf', [charge, half, half], 'conflict'],
+    ['wrongid-pending', [{ ...charge, pendingId: 'other' }, refund], 'conflict'],
+    ['wrongid-rowid', [{ ...charge, id: 'spend-other', pendingId: buyId }, refund], 'conflict'],
+    ['badsource', [{ ...charge, source: 'mystery' }, refund], 'conflict'],
+    ['nullsource', [{ ...charge, source: null }, refund], 'conflict'],
+    ['missing-refund-id', [charge, { ...refund, id: undefined }], 'conflict'],
+    ['dup-refund-pending', [charge, half, { ...half, id: 'pending-refund-other' }], 'conflict'],
+  ];
+  for (const [label, rows, expected] of variants) {
+    const dir = mkdtempSync(join(tmpdir(), `life-41-hist2-${label}-`));
+    let w = null;
+    try {
+      const s = freshState(T);
+      Object.assign(s.money, { ownCash: 9745, allowanceCash: 299, cash: 10044 });
+      s.pendingPayments = {};
+      delete s.pendingPaymentTerminals;
+      writeJson(join(dir, 'life-state.json'), s);
+      writeFileSync(join(dir, 'life-ledger.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+      const hist = readLedgerPaymentHistory(dir, buyId);
+      assert.equal(hist.status, expected, `${label} 历史读取 => ${JSON.stringify(hist)}`);
+      if (expected === 'refunded') {
+        assert.equal(hist.ownPaid, 97);
+        assert.equal(hist.allowancePaid, 300);
+        assert.equal(hist.ownRefunded, 97);
+        assert.equal(hist.allowanceRefunded, 300);
+      }
+      for (const channel of ['life-pending', 'life-spend']) {
+        const cdir = mkdtempSync(join(tmpdir(), `life-41-hist2-${label}-${channel}-`));
+        let cw = null;
+        try {
+          writeJson(join(cdir, 'life-state.json'), s);
+          writeFileSync(join(cdir, 'life-ledger.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+          cw = makeWorld(cdir);
+          await cw.start(makeHost());
+          const ticketDir = join(cdir, channel);
+          mkdirSync(ticketDir, { recursive: true });
+          const ticket = channel === 'life-pending'
+            ? { id: buyId, at: T.toISOString(), amount: 397, note: '原票', source: 'journey', kind: 'travel_basic' }
+            : { id: buyId, at: T.toISOString(), amount: 397, note: '原票' };
+          writeJson(join(ticketDir, `${buyId}.json`), ticket);
+          writeJson(join(ticketDir, 'zz-ok.json'), channel === 'life-pending'
+            ? { id: 'zz-ok', at: T.toISOString(), amount: 2, note: '独立2元', source: 'journey', kind: 'travel_basic' }
+            : { id: 'zz-ok', at: T.toISOString(), amount: 2, note: '独立2元' });
+          await cw.tools().find((t) => t.name === 'life_status').handler({});
+          assert.equal(cw.state.money.cash, 10042, `${label}/${channel} 只扣独立 2 元`);
+          if (channel === 'life-pending') {
+            assert.equal(existsSync(join(ticketDir, 'zz-ok.json')), false, `${label}/life-pending 正常票应归档`);
+          } else {
+            assert.equal(readFileSync(join(cdir, 'life-spend-settled.json'), 'utf8').includes('zz-ok'), true, `${label}/life-spend 正常票记 applied`);
+          }
+          if (expected === 'conflict') {
+            assert.equal(existsSync(join(ticketDir, `${buyId}.json`)), true, `${label}/${channel} 冲突保留原票`);
+            assert.equal(cw.state.pendingPayments?.[buyId], undefined, `${label}/${channel} 不建新扣款`);
+            if (channel === 'life-pending') {
+              assert.equal(existsSync(join(ticketDir, 'receipts', `${buyId}.json`)), false, `${label} 不写成功回执`);
+            } else {
+              const settled = readFileSync(join(cdir, 'life-spend-settled.json'), 'utf8');
+              assert.equal(settled.includes(buyId), false, `${label} 旧通道不记 applied`);
+            }
+          } else {
+            if (channel === 'life-pending') {
+              assert.equal(existsSync(join(ticketDir, `${buyId}.json`)), false, `${label}/life-pending 合法历史终态应归档`);
+              const rc = JSON.parse(readFileSync(join(ticketDir, 'receipts', `${buyId}.json`), 'utf8'));
+              assert.equal(rc.status, 'applied');
+              assert.equal(rc.ownPaid, 97);
+              assert.equal(rc.allowancePaid, 300);
+            } else {
+              assert.equal(existsSync(join(ticketDir, 'zz-ok.json')), true, `${label}/life-spend 票文件由 Journey 清理，Life 不删`);
+              assert.equal(readFileSync(join(cdir, 'life-spend-settled.json'), 'utf8').includes(buyId), true, `${label} 旧通道记 applied`);
+            }
+          }
+        } finally {
+          await cw?.stop?.();
+          rmSync(cdir, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      await w?.stop?.();
+      rmSync(dir, { recursive: true, force: true });
     }
   }
 });
