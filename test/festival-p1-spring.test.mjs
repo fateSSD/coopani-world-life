@@ -422,7 +422,7 @@ test('⑨ 面板只读卡片、帮助弹窗、节庆徽章与非窗口期零空�
   });
   assert.equal(bannerOut, undefined);
 
-  const panelJs = readFileSync(new URL('../web/panel-3.13.0.js', import.meta.url), 'utf8');
+  const panelJs = readFileSync(new URL('../web/panel-3.14.0.js', import.meta.url), 'utf8');
   assert.match(panelJs, /now_festival_banner:/);
   assert.match(panelJs, /data-lf-card', 'festival-banner'/);
   assert.match(panelJs, /🏮 节庆/);

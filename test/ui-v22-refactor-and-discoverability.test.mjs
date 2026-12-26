@@ -13,10 +13,10 @@ import { weeklyVenueSchedule } from '../src/hobbies-comp.ts';
 import { barometerCard } from '../src/whale.ts';
 import { buildPartyOverviewSlotCard } from '../src/party.ts';
 import { buildUiSnapshotV2 } from '../src/ui-v2.ts';
-import panelMod, { HELP_TOPICS } from '../web/panel-3.13.0.js';
+import panelMod, { HELP_TOPICS } from '../web/panel-3.14.0.js';
 
 const { panels } = panelMod;
-const panelSrc = readFileSync(new URL('../web/panel-3.13.0.js', import.meta.url), 'utf8');
+const panelSrc = readFileSync(new URL('../web/panel-3.14.0.js', import.meta.url), 'utf8');
 const FORBIDDEN = /她|\b(she|her|hers)\b|芦花塘|\u{1FA99}/iu;
 
 function makeDom() {
@@ -315,8 +315,8 @@ test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚
   assert.doesNotMatch(festSrc, /\bIntl\b/);
 
   // LifeState.lastFeatureGuideVer normalize 校验
-  const norm = normalize({ ...freshState(new Date()), lastFeatureGuideVer: ' 3.13.0 ' }, new Date());
-  assert.equal(norm.lastFeatureGuideVer, '3.13.0');
+  const norm = normalize({ ...freshState(new Date()), lastFeatureGuideVer: ' 3.14.0 ' }, new Date());
+  assert.equal(norm.lastFeatureGuideVer, '3.14.0');
 
   // 桌宠侧一次性 pushDeferred 上新备忘（<= 180 字纯中文无禁词，记版本不刷屏）
   const { world, host, pushed, dir } = mkWorld({ dlcCompanionEnabled: true }, '2026-12-29T10:00:00+08:00');

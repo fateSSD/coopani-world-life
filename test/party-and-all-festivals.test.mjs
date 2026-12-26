@@ -570,7 +570,7 @@ test('6. 只读面板防 XSS（esc）、聚会卡与「？」弹窗、零操作�
 
     const doc = makeDom();
     globalThis.document = doc;
-    const panelMod = await import(`../web/panel-3.13.0.js?party=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.14.0.js?party=${Date.now()}`);
     assert.equal(panelMod.MOD_SLOT_HELP_KEY.party_active_overview, 'growth_social_party');
     assert.ok(panelMod.HELP_TOPICS.growth_social_party);
     const root = doc.createElement('div');
@@ -595,7 +595,7 @@ test('6. 只读面板防 XSS（esc）、聚会卡与「？」弹窗、零操作�
     assert.ok(fullText.includes('宾客"引号"'), '正常引号应原样渲染');
     assert.ok(fullText.includes('茶会<img src=x onerror=1>'), '动态文本经 textContent 安全原样显示');
     // 确认 innerHTML 路径仍保留 esc() 防 XSS（静态检查 panel 源代码）
-    const panelSrc = readFileSync(new URL('../web/panel-3.13.0.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-3.14.0.js', import.meta.url), 'utf8');
     assert.match(panelSrc, /const esc = \(v\) =>/, '保留 esc() 辅助函数供 innerHTML 路径使用');
     // 检查聚会卡本身零操作按钮（仅保留标题旁「？」帮助按钮）
     const pCardNode = findAll(root, (n) => n.className === 'lf-card' && n.textContent.includes('邻里聚会与贺岁茶会'))[0];

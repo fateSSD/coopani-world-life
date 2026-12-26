@@ -975,7 +975,7 @@ test('R3 + N1 无头 DOM 实测：账本币种双向切换、原生 0 余额守�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const panelMod = await import(`../web/panel-3.13.0.js?r3dom=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.14.0.js?r3dom=${Date.now()}`);
     const panels = panelMod.panels || panelMod.default?.panels || panelMod.default;
     assert.ok(panels && panels.growth && panels.career);
 
@@ -1116,7 +1116,7 @@ test('R3 + N1 无头 DOM 实测：账本币种双向切换、原生 0 余额守�
 });
 
 test('判据4/面板引用全量升级与占位删除（静态源码断言）', () => {
-  const panel = readFileSync(new URL('../web/panel-3.13.0.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.14.0.js', import.meta.url), 'utf8');
   assert.equal(panel.includes('官方生态扩展包插槽（5 期就绪）'), false);
   assert.equal(panel.includes('4 期真实文章/成品图生成配额'), false);
   assert.ok(panel.includes('typeof wBal === \'number\' && Number.isFinite(wBal)'), '原生数字余额守卫');
