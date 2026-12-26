@@ -636,6 +636,10 @@ test('FIX3141-5 关停态 careerActivity 为 null，重开顺延 30 分钟后课
     pauseDlcCareerTimers(world.state, nowMs);
     const pausedSnap = await world.panelInvoke('career', 'snapshot', []);
     assert.equal(pausedSnap.careerActivity, null, '停表暂停态 careerActivity 必须为 null');
+    const pausedShiftCard = (pausedSnap.uiV2?.modSlotCards || []).find((x) => x.modId === 'dlc_career_shift');
+    assert.ok(pausedShiftCard);
+    const pausedProgressKv = pausedShiftCard.blocks.flatMap((b) => (b.type === 'kv' ? b.items : [])).find((it) => it.label === '当前进度');
+    assert.equal(pausedProgressKv?.value, '已暂停', '停表暂停态 KV 当前进度应显示已暂停');
 
     resumeDlcCareerTimers(world.state, nowMs + 30 * MIN);
     assert.equal(c.school.activeClass.startedAtMs, origStart + 30 * MIN);
@@ -698,6 +702,102 @@ test('FIX3141-5 关停态 careerActivity 为 null，重开顺延 30 分钟后课
       rmSync(offDir, { recursive: true, force: true });
     }
   } finally {
+    await world.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FIX3141-7 20s 同步变更 careerActivity 触发完整重绘（working→duty_break 与 working→null）', async () => {
+  const realNow = Date.now;
+  let fakeNowMs = T0.getTime();
+  Date.now = () => fakeNowMs;
+  const { world, dir } = await mkWorld({ dlcCareerAcademyEnabled: true });
+  try {
+    const baseStart = fakeNowMs - 10 * MIN;
+    const baseEnd = fakeNowMs + 20 * MIN;
+    const breakEnd = fakeNowMs + 50 * MIN;
+
+    // 场景 A：working -> duty_break
+    world.state.activity = null;
+    world.state.dlcCareer = freshDlcCareerState(fakeNowMs);
+    world.state.dlcCareer.activeShift = {
+      shiftInstanceId: 'sh-sync-a', major: 'craft', shiftId: 'craft-typical-duty', tier: 'typical', mode: 'duty', phase: 'working',
+      startedAtMs: baseStart, baseEndsAtMs: baseEnd, startedDay: '2026-12-26',
+      lockedCertLevel: 'mid', lockedCertStatus: 'formal', lockedIdentity: 'skilled', viaExperienceAlt: false,
+      equippedToolIds: [], materialPaid: 0, effectiveMinutes: 30, effectiveEnergyCost: 10, effectiveFatigueGain: 8,
+    };
+    const workingSnap = await world.panelInvoke('career', 'snapshot', []);
+    world.state.dlcCareer.activeShift.phase = 'duty_break';
+    world.state.dlcCareer.activeShift.baseEndsAtMs = fakeNowMs + 10_000;
+    world.state.dlcCareer.activeShift.dutyBreakEndsAtMs = breakEnd;
+    const breakSnap = await world.panelInvoke('career', 'snapshot', []);
+    assert.equal(workingSnap.careerActivity?.mode, 'exclusive');
+    assert.equal(breakSnap.careerActivity?.mode, 'duty-break');
+
+    const timersA = createFakeTimers();
+    let callsA = 0;
+    const workingSnapA = structuredClone(workingSnap);
+    const { doc: docA, panels: panelsA } = await loadPanel('sync-switch');
+    const rootA = docA.createElement('div');
+    const unmountA = await panelsA.career.mount({
+      root: rootA,
+      invoke: () => {
+        callsA += 1;
+        return Promise.resolve(callsA === 1 ? workingSnapA : breakSnap);
+      },
+      timeout: (fn, ms) => timersA.timeout(fn, ms),
+      clearTimeout: (id) => timersA.clearTimeout(id),
+    });
+    assert.ok(findOne(rootA, (n) => n.attrs && n.attrs['data-live-type'] === 'career'), '初始应渲染 career 独占条');
+    assert.equal(findOne(rootA, (n) => n.attrs && n.attrs['data-live-type'] === 'career-break'), null);
+
+    fakeNowMs += 20_000;
+    timersA.runOnce(20_000);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(callsA, 3, '同步返回切换后应仅补拉 1 次完整重绘，无风暴');
+    assert.equal(findOne(rootA, (n) => n.attrs && n.attrs['data-live-type'] === 'career'), null, '重绘后旧 career 条必须消失');
+    assert.ok(findOne(rootA, (n) => n.attrs && n.attrs['data-live-type'] === 'career-break'), '重绘后新 career-break 条必须出现');
+    const cardA = findOne(rootA, (n) => n.attrs && n.attrs['data-live-type'] === 'career-card');
+    assert.ok(cardA && cardA.getAttribute('data-live-mode') === 'duty-break', '三期卡片也应切到 duty-break');
+    assert.equal(timersA.byDelay(1000).length, 1, '新 duty_break 活动应重新挂起 1s 秒表');
+    assert.equal(timersA.byDelay(20_000).length, 1, '新 duty_break 活动应重新挂起 20s 同步');
+    if (typeof unmountA === 'function') unmountA();
+
+    // 场景 B：working -> null（提前取消/结束）
+    world.state.dlcCareer.activeShift = null;
+    const idleSnap = await world.panelInvoke('career', 'snapshot', []);
+    assert.equal(idleSnap.careerActivity, null);
+
+    const timersB = createFakeTimers();
+    let callsB = 0;
+    const workingSnapB = structuredClone(workingSnap);
+    const { doc: docB, panels: panelsB } = await loadPanel('sync-cancel');
+    const rootB = docB.createElement('div');
+    const unmountB = await panelsB.career.mount({
+      root: rootB,
+      invoke: () => {
+        callsB += 1;
+        return Promise.resolve(callsB === 1 ? workingSnapB : idleSnap);
+      },
+      timeout: (fn, ms) => timersB.timeout(fn, ms),
+      clearTimeout: (id) => timersB.clearTimeout(id),
+    });
+    assert.ok(findOne(rootB, (n) => n.attrs && n.attrs['data-live-type'] === 'career'));
+    assert.ok(findOne(rootB, (n) => n.attrs && n.attrs['data-live-type'] === 'career-card'));
+
+    fakeNowMs += 20_000;
+    timersB.runOnce(20_000);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(callsB, 3, '提前取消后仅触发 1 次重绘刷新，无额外请求风暴');
+    assert.equal(findOne(rootB, (n) => n.attrs && n.attrs['data-live-type'] === 'career'), null, '顶栏旧 career 条必须彻底消失');
+    assert.equal(findOne(rootB, (n) => n.attrs && n.attrs['data-live-type'] === 'career-card'), null, '卡片旧 career-card 条必须彻底消失');
+    assert.equal(timersB.byDelay(1000).length, 0, '归零/取消后 1s 秒表必须停表');
+    assert.equal(timersB.byDelay(20_000).length, 0, '归零/取消后 20s 同步必须停表');
+    if (typeof unmountB === 'function') unmountB();
+  } finally {
+    Date.now = realNow;
     await world.stop();
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1943,6 +1943,8 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
   const clamp100 = (v) => Math.max(0, Math.min(100, Number(v) || 0));
   let lastExpiredKey = '';
   let lastRefreshAt = 0;
+  let lastSigRefreshKey = '';
+  let lastSigRefreshAt = 0;
   let disposed = false;
   let halted = false;
   let tickTimer = null;
@@ -2019,7 +2021,25 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
         if (inFlight && inFlight.id === reqId) inFlight = null;
         if (!disposed && !halted) scheduleSync();
       };
-      const handle = (fresh) => { applySync(fresh, reqSeq, reqEpoch, reqSnap); };
+      const handle = (fresh) => {
+        const curBefore = typeof getSnap === 'function' ? getSnap() : null;
+        const prevSig = activeSigOf(curBefore);
+        if (!applySync(fresh, reqSeq, reqEpoch, reqSnap)) return;
+        const nextSig = activeSigOf(typeof getSnap === 'function' ? getSnap() : null);
+        if (nextSig !== prevSig && !disposed && !halted && typeof onFinished === 'function') {
+          const nowMs = Date.now();
+          const transKey = `${prevSig}=>${nextSig}`;
+          if (transKey === lastSigRefreshKey && (nowMs - lastSigRefreshAt) < 3000) return;
+          lastSigRefreshKey = transKey;
+          lastSigRefreshAt = nowMs;
+          /* 活动签名变化（切换/提前结束/新增）：立刻停表换代次并清锁，交由完整重绘刷新 DOM，避免旧条冻结或请求风暴。 */
+          halted = true;
+          epoch += 1;
+          if (inFlight && inFlight.id === reqId) inFlight = null;
+          cancelTimers();
+          onFinished();
+        }
+      };
       try {
         const req = ctx.invoke('snapshot');
         if (req && typeof req.then === 'function') {

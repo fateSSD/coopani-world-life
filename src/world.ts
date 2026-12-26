@@ -1733,13 +1733,15 @@ export class LifeWorld implements World {
     const schoolExam = c?.school.activeSchoolExam;
     const offer = c?.partTime.activeOffer;
     const shiftTpl = shift ? specs.flatMap((s) => s.shifts).find((t) => t.id === shift.shiftId) : undefined;
-    const activeText = shift
-      ? `${shiftTpl?.name ?? ''} · ${L[shift.mode]} · ${L[shift.phase]} · 约 ${minsLeft((shift.phase === 'overtime' ? shift.overtimeEndsAtMs : shift.phase === 'duty_break' ? shift.dutyBreakEndsAtMs : shift.baseEndsAtMs) ?? shift.baseEndsAtMs)} 分钟后结束`
-      : exam ? `${CAREER_MAJOR_LABEL[exam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${L[exam.level]}资格考试 · 约 ${minsLeft(exam.endsAtMs)} 分钟后出成绩`
-        : cls ? `${careerCourseName(CAREER_MAJOR_LABEL[cls.major as keyof typeof CAREER_MAJOR_LABEL] ?? '', cls.tier)}第 ${cls.lessonIndex} 节课 · 约 ${minsLeft(cls.endsAtMs)} 分钟后下课`
-          : schoolExam ? `${CAREER_MAJOR_LABEL[schoolExam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${tierLabel[schoolExam.tier] ?? ''}${L[schoolExam.kind]} · 约 ${minsLeft(schoolExam.endsAtMs)} 分钟后出成绩`
-            : offer ? `兼职「${offer.name}」· 约 ${minsLeft(offer.endsAtMs)} 分钟后完工`
-              : '此刻没有进行中的班次、课程或考试';
+    const activeText = c?.pausedAtMs != null
+      ? '已暂停'
+      : shift
+        ? `${shiftTpl?.name ?? ''} · ${L[shift.mode]} · ${L[shift.phase]} · 约 ${minsLeft((shift.phase === 'overtime' ? shift.overtimeEndsAtMs : shift.phase === 'duty_break' ? shift.dutyBreakEndsAtMs : shift.baseEndsAtMs) ?? shift.baseEndsAtMs)} 分钟后结束`
+        : exam ? `${CAREER_MAJOR_LABEL[exam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${L[exam.level]}资格考试 · 约 ${minsLeft(exam.endsAtMs)} 分钟后出成绩`
+          : cls ? `${careerCourseName(CAREER_MAJOR_LABEL[cls.major as keyof typeof CAREER_MAJOR_LABEL] ?? '', cls.tier)}第 ${cls.lessonIndex} 节课 · 约 ${minsLeft(cls.endsAtMs)} 分钟后下课`
+            : schoolExam ? `${CAREER_MAJOR_LABEL[schoolExam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${tierLabel[schoolExam.tier] ?? ''}${L[schoolExam.kind]} · 约 ${minsLeft(schoolExam.endsAtMs)} 分钟后出成绩`
+              : offer ? `兼职「${offer.name}」· 约 ${minsLeft(offer.endsAtMs)} 分钟后完工`
+                : '此刻没有进行中的班次、课程或考试';
     const activeCareer = this.projectCareerActivity(now);
     const shiftCard = {
       modId: 'dlc_career_shift', slot: 'career_academy_extra', order: 3, title: '当班进度与今日兼职板', badgeText: '班次与兼职', readOnly: true,
