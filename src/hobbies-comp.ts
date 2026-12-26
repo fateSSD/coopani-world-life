@@ -850,13 +850,17 @@ export function weeklyVenueSchedule(weekKey: string, townNameRaw: string, liveSh
     if (!priced.length) continue;
     const d = createHash('sha256').update(`${seed}|shop:${shop.id}`).digest();
     const cheapest = priced.reduce((a, b) => Number(b.unitPrice) < Number(a.unitPrice) ? b : a);
+    const safeShopName = (() => {
+      const raw = typeof shop.name === 'string' ? shop.name.trim() : '';
+      return !raw || /待定|未命名/.test(raw) ? '街坊小店' : raw;
+    })();
     slots.push({
       venueId: `shop:${shop.id}`,
-      venueName: shop.name,
+      venueName: safeShopName,
       hobbyId: mapped.hobbyId,
       hobbyLabel: HOBBY_LABEL[mapped.hobbyId],
       kind: mapped.kind,
-      title: `${shop.name} · ${mapped.kind === 'outing' ? '街坊真店串门' : '街坊真店逛店'}`,
+      title: `${safeShopName} · ${mapped.kind === 'outing' ? '街坊真店串门' : '街坊真店逛店'}`,
       ticketPrice: Math.min(...priced.map((it) => Number(it.unitPrice))),
       durationMin: 30 + (d[0]! % 4) * 15,
       lootItem: mapped.loot,

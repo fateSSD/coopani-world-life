@@ -466,3 +466,32 @@ export function buildFestivalBanner(
     readOnly: true,
   };
 }
+
+export interface UpcomingFestivalPreview {
+  id: FestivalId;
+  name: string;
+  dateKey: string;
+  daysLeft: number;
+}
+
+/** 基于静态公历表计算距今最近的未来节庆（纯整数 UTC 日差，绝不使用 Intl）。 */
+export function getUpcomingFestivals(dateKey: string, limit = 2): UpcomingFestivalPreview[] {
+  const parsed = parseDateKey(dateKey);
+  if (!parsed || limit <= 0) return [];
+  const year = parsed[0];
+  const seen = new Set<string>();
+  const list: UpcomingFestivalPreview[] = [];
+  for (const def of FESTIVALS) {
+    const table = FESTIVAL_DATES[def.id];
+    for (const y of [year, year + 1]) {
+      const target = table[y];
+      if (!target || seen.has(`${def.id}:${target}`)) continue;
+      const diff = diffDateKeys(target, dateKey);
+      if (!Number.isFinite(diff) || diff <= 0) continue;
+      seen.add(`${def.id}:${target}`);
+      list.push({ id: def.id, name: def.name, dateKey: target, daysLeft: diff });
+    }
+  }
+  list.sort((a, b) => a.daysLeft - b.daysLeft || priorityRank(a.id) - priorityRank(b.id));
+  return list.slice(0, limit);
+}

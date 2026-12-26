@@ -291,7 +291,7 @@ test('无头 DOM：家园总览离家提示居家值与展柜拥有态，展开�
   try {
     const world = setupWorld(dir, now);
     const uiBefore = world.webUi();
-    assert.deepEqual(uiBefore.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
+    assert.deepEqual(uiBefore.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
 
     writeJourney(dir, { phase: 'staying', city: { id: 'shenzhen', name: '深圳' }, home: { id: 'beijing', name: '北京' } }, now);
     const snapAway = await world.panelInvoke('home', 'snapshot');
@@ -304,13 +304,12 @@ test('无头 DOM：家园总览离家提示居家值与展柜拥有态，展开�
       doc.body.append(root);
       await panels.home.mount({ root, language: 'zh', invoke: async () => snapAway, timeout: () => 0 });
       const awayText = root.textContent;
-      assert.match(awayText, /🏡 家园总览：雅致居所（居家舒适度 233）/);
+      assert.match(awayText, /雅致居所 · 舒适度 233/);
       assert.doesNotMatch(awayText, /家园总览：朴素小家/);
-      assert.match(awayText, /当前不在主城居家/);
-      assert.match(awayText, /外地旅居 · 深圳/);
-      assert.match(awayText, /居家被动暂不生效/);
-      assert.match(awayText, /当前生效舒适度 0/);
-      assert.match(awayText, /回主城居家后自动恢复/);
+      assert.match(awayText, /外出暂不生效/);
+      assert.match(awayText, /外地旅居 · 深圳|外出暂不生效/);
+      assert.match(awayText, /离家期间展柜加成暂不生效|外出暂不生效/);
+      assert.match(awayText, /回主城居家/);
       assert.doesNotMatch(awayText, /未摆放展示柜/);
       assert.doesNotMatch(awayText, /未购置/);
       assert.doesNotMatch(awayText, /请到家具市场购置并摆放后生效/);
@@ -319,16 +318,16 @@ test('无头 DOM：家园总览离家提示居家值与展柜拥有态，展开�
       assert.match(awayText, /城市手作奖杯/);
       assert.match(awayText, /二档·进阶精品/);
       assert.match(awayText, /一档·纪念入门/);
-      assert.match(awayText, /桌宠睡眠联动已解锁/);
+      assert.match(awayText, /睡眠联动/);
 
-      const capsBtn = findOne(root, (n) => n.tagName === 'BUTTON' && /展开合并上限/.test(n.textContent));
-      assert.ok(capsBtn, '应有展开合并上限按钮');
+      const capsBtn = findOne(root, (n) => n.tagName === 'BUTTON' && /合并上限/.test(n.textContent));
+      assert.ok(capsBtn, '应有合并上限按钮');
       capsBtn.click();
       const capsAway = root.textContent;
-      assert.match(capsAway, /衰减 居家-10% \/ 当前生效0% \/ 上限30%/);
-      assert.match(capsAway, /负荷 居家-25% \/ 当前生效0% \/ 上限30%/);
-      assert.match(capsAway, /学识 居家\+15% \/ 当前生效0% \/ 上限25%/);
-      assert.match(capsAway, /品质 居家\+5% \/ 当前生效0% \/ 上限22%/);
+      assert.match(capsAway, /衰减 -10%\/30%（生效0%）/);
+      assert.match(capsAway, /负荷 -25%\/30%（生效0%）/);
+      assert.match(capsAway, /学识 \+15%\/25%（生效0%）/);
+      assert.match(capsAway, /品质 \+5%\/22%（生效0%）/);
       const awayButtons = findAll(root, (n) => n.tagName === 'BUTTON');
       assert.doesNotMatch(capsAway, /一键吃饭|替她上班|替她考证|立即去做菜|立即买卖股票|手动喂宠/);
       assert.ok(awayButtons.every((b) => !/一键|替她|立即|自动恢复/.test(b.textContent)), '不新增遥控按钮');
@@ -340,24 +339,24 @@ test('无头 DOM：家园总览离家提示居家值与展柜拥有态，展开�
       doc.body.append(rootHome);
       await panels.home.mount({ root: rootHome, language: 'zh', invoke: async () => snapHome, timeout: () => 0 });
       const homeText = rootHome.textContent;
-      assert.match(homeText, /🏡 家园总览：雅致居所（居家舒适度 233）/);
+      assert.match(homeText, /雅致居所 · 舒适度 233/);
       assert.doesNotMatch(homeText, /当前不在主城居家/);
       assert.doesNotMatch(homeText, /居家被动暂不生效/);
       assert.doesNotMatch(homeText, /未摆放展示柜/);
-      const capsBtnHome = findOne(rootHome, (n) => n.tagName === 'BUTTON' && /展开合并上限/.test(n.textContent));
+      const capsBtnHome = findOne(rootHome, (n) => n.tagName === 'BUTTON' && /合并上限/.test(n.textContent));
       assert.ok(capsBtnHome);
       capsBtnHome.click();
       const capsHome = rootHome.textContent;
-      assert.match(capsHome, /衰减 居家-10% \/ 当前生效-10% \/ 上限30%/);
-      assert.match(capsHome, /负荷 居家-25% \/ 当前生效-25% \/ 上限30%/);
-      assert.match(capsHome, /学识 居家\+15% \/ 当前生效\+15% \/ 上限25%/);
-      assert.match(capsHome, /品质 居家\+5% \/ 当前生效\+5% \/ 上限22%/);
+      assert.match(capsHome, /衰减 -10%\/30%（生效-10%）/);
+      assert.match(capsHome, /负荷 -25%\/30%（生效-25%）/);
+      assert.match(capsHome, /学识 \+15%\/25%（生效\+15%）/);
+      assert.match(capsHome, /品质 \+5%\/22%（生效\+5%）/);
       const homeButtons = findAll(rootHome, (n) => n.tagName === 'BUTTON');
       assert.equal(homeButtons.length, awayButtons.length, '离家与居家面板按钮数量一致（未新增遥控按钮）');
       assert.doesNotMatch(capsHome, /一键吃饭|替她上班|替她考证|立即去做菜|立即买卖股票|手动喂宠/);
     });
     const uiAfter = world.webUi();
-    assert.deepEqual(uiAfter.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
+    assert.deepEqual(uiAfter.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -425,7 +425,7 @@ test('⑨ 面板只读卡片、帮助弹窗、节庆徽章与非窗口期零空�
   const panelJs = readFileSync(new URL('../web/panel-3.13.0.js', import.meta.url), 'utf8');
   assert.match(panelJs, /now_festival_banner:/);
   assert.match(panelJs, /data-lf-card', 'festival-banner'/);
-  assert.match(panelJs, /🏮 节庆限定/);
+  assert.match(panelJs, /🏮 节庆/);
 
   const festSrc = readFileSync(new URL('../src/festivals.ts', import.meta.url), 'utf8');
   const festRecSrc = readFileSync(new URL('../src/festival-recipes.ts', import.meta.url), 'utf8');

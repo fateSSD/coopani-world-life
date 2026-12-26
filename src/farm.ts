@@ -1755,7 +1755,7 @@ export function findStallSingleQuality(
   }
   return {
     ok: false,
-    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${groups.length ? groups.map((g) => `${g.qualityKey || '旧无品质'}×${g.qty}`).join('、') : '0'}）。`,
+    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${groups.length ? groups.map((g) => `${g.qualityKey || '普通'}×${g.qty}`).join('、') : '0'}）。`,
     groups,
   };
 }

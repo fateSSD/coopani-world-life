@@ -228,6 +228,7 @@ test('L2/L3/L4/L5/L6：render 零副作用与 onEventsSettled 提交、handoff �
       until: new Date(nowDate.getTime() - 3600_000).toISOString(),
       workEarned: 88,
     };
+    deferred.length = 0; // 清空 start() 投递的一次性版本上新备忘，仅测 handoff
     const stateBeforeHandoff = JSON.stringify(world.state);
     world.onHandoffEnded(); // 故意不 await，验证同步入队！
     assert.equal(deferred.length, 1);

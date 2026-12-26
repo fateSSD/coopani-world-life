@@ -868,7 +868,7 @@ function summarizeIngredientStocks(pantry: readonly PantryItem[] | undefined, an
     if (cur) cur.qty += p.qty;
     else qMap.set(key, {
       ...(p.quality ? { quality: p.quality } : {}),
-      qualityLabel: p.quality ? OUTPUT_QUALITY_META[p.quality].label : '旧无品质',
+      qualityLabel: p.quality ? OUTPUT_QUALITY_META[p.quality].label : '普通',
       qty: p.qty,
     });
   }

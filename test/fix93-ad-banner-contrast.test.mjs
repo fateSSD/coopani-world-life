@@ -96,8 +96,8 @@ test('① 展开/收起：横幅按钮 aria-expanded 与内联广场 hidden/data
   assert.match(panelSrc, /jumpBtn\.addEventListener\('click', \(\) => \{\s*adPlazaOpen = !adPlazaOpen;\s*syncAdPlazaInline\(\);\s*\}\);/);
   assert.match(panelSrc, /if \(!adPlazaOpen \|\| !currentAdBoard\) \{\s*adPlazaInline\.hidden = true;[\s\S]*?adPlazaInline\.setAttribute\('data-ad-plaza-open', '0'\);\s*if \(adBannerJumpBtn\) adBannerJumpBtn\.setAttribute\('aria-expanded', 'false'\);/);
   assert.match(panelSrc, /adPlazaInline\.hidden = false;\s*adPlazaInline\.setAttribute\('data-ad-plaza-open', '1'\);\s*if \(adBannerJumpBtn\) adBannerJumpBtn\.setAttribute\('aria-expanded', 'true'\);/);
-  assert.match(panelSrc, /点击就地展开「📢 街口招贴广场」/);
-  assert.match(panelSrc, /点击收起「📢 街口招贴广场」/);
+  assert.match(panelSrc, /点击就地展开「街口招贴广场」/);
+  assert.match(panelSrc, /点击收起「街口招贴广场」/);
 });
 
 function makeFakeDom() {
@@ -187,20 +187,20 @@ test('① 面板实测：点击街口招贴横幅就地展开/收起，aria-expa
     assert.ok(inline);
     assert.equal(inline.hidden, true);
     assert.equal(inline.getAttribute('data-ad-plaza-open'), '0');
-    assert.match(btn.textContent, /点击就地展开「📢 街口招贴广场」/);
+    assert.match(btn.textContent, /点击就地展开「街口招贴广场」/);
 
     btn.click();
     assert.equal(inline.hidden, false, '点击后应就地展开广场');
     assert.equal(inline.getAttribute('data-ad-plaza-open'), '1');
     assert.equal(btn.getAttribute('aria-expanded'), 'true');
-    assert.match(btn.textContent, /点击收起「📢 街口招贴广场」/);
-    assert.match(inline.textContent, /街口招贴广场（只读）/);
+    assert.match(btn.textContent, /点击收起「街口招贴广场」/);
+    assert.match(inline.textContent, /街口招贴广场/);
 
     btn.click();
     assert.equal(inline.hidden, true, '再次点击应收起广场');
     assert.equal(inline.getAttribute('data-ad-plaza-open'), '0');
     assert.equal(btn.getAttribute('aria-expanded'), 'false');
-    assert.match(btn.textContent, /点击就地展开「📢 街口招贴广场」/);
+    assert.match(btn.textContent, /点击就地展开「街口招贴广场」/);
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;

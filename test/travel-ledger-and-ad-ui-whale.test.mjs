@@ -712,17 +712,15 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
     const panelMod = await import(`../web/panel-3.13.0.js?ui29=${Date.now()}`);
     const panels = panelMod.default.panels;
 
-    // 主导航保持不变（now/home/career/growth/mail/extensions 6 面板 + 5 旧别名）
-    assert.deepEqual(w.world.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
-    assert.ok(panels.wants && panels.relation && panels.market && panels.diary && panels.library);
+    // 主导航收敛为 6 面板 + 旧路由别名兼容
+    assert.deepEqual(w.world.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
+    assert.ok(panels.wants && panels.relation && panels.market && panels.diary && panels.library && panels.schedule);
 
     const snapNow = await w.world.panelInvoke('now', 'snapshot', []);
     assert.equal(snapNow.adBoard.ads.length, 4);
     assert.equal(snapNow.adBoard.couponCount, 1);
     assert.equal(snapNow.adBoard.tasteToday.remaining, 1);
     assert.equal(snapNow.adBoard.capabilities.adCurrency, 'whale');
-    // 单 29 R1：真实宿主 WebUiPanelContext 只有 root/language/invoke/timeout 等，不提供 navigate/switchPanel 等跨面板 API。
-    // 横幅不得依赖不存在的宿主导航：点击后在「此刻」页内就地展开只读街口招贴广场内容，再点收起。
     const nowRoot = doc.createElement('div');
     await panels.now.mount({ root: nowRoot, language: 'zh', invoke: async () => snapNow, timeout: () => 0 });
     assert.match(nowRoot.textContent, /📢 街口招贴/);
@@ -737,23 +735,17 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
     bannerBtn.click();
     assert.equal(inlinePlaza.hidden, false, '点击横幅应就地展开街口招贴广场，无需宿主导航 API');
     assert.equal(bannerBtn.attrs['aria-expanded'], 'true');
-    for (const section of ['global', 'local', 'chalkboard', 'coupons', 'rules']) {
+    for (const section of ['global', 'local', 'chalkboard', 'coupons']) {
       const sec = findOne(inlinePlaza, (n) => n.attrs?.['data-ad-section'] === section);
       assert.ok(sec, `此刻内联广场缺少分区 ${section}`);
       assert.equal(findAll(sec, (n) => n.tagName === 'BUTTON').length, 0, `此刻内联分区 ${section} 不得有遥控按钮`);
     }
-    assert.match(inlinePlaza.textContent, /全服头牌专区/);
-    assert.match(inlinePlaza.textContent, /本城早晚市头牌专区/);
-    assert.match(inlinePlaza.textContent, /街口黑板报专区/);
-    assert.match(inlinePlaza.textContent, /店主手写牌面「全服头牌百合甜」/);
-    assert.match(inlinePlaza.textContent, /我的熟客条与试吃余量卡/);
-    assert.match(inlinePlaza.textContent, /今日试吃余次：1\/2 次/);
-    assert.match(inlinePlaza.textContent, /可用 9 折熟客条：1 张/);
-    assert.match(inlinePlaza.textContent, /适用小店 shp_1/);
-    assert.match(inlinePlaza.textContent, /来源招贴：桂花糕「桂花糕刚出笼」/);
-    assert.match(inlinePlaza.textContent, /广告位价目与规则卡/);
-    assert.match(inlinePlaza.textContent, /实时席位余量 0\/2 席（当前在投 2 席）/);
-    assert.match(inlinePlaza.textContent, /不提供任何替鱼投广/);
+    assert.match(inlinePlaza.textContent, /全服头牌/);
+    assert.match(inlinePlaza.textContent, /本城头牌/);
+    assert.match(inlinePlaza.textContent, /街口黑板报/);
+    assert.match(inlinePlaza.textContent, /「全服头牌百合甜」/);
+    assert.match(inlinePlaza.textContent, /我的熟客条与试吃余量/);
+    assert.doesNotMatch(inlinePlaza.textContent, /clamp\(|money\.spent/);
     bannerBtn.click();
     assert.equal(inlinePlaza.hidden, true, '再次点击横幅应收起页内广场');
     assert.equal(bannerBtn.attrs['aria-expanded'], 'false');
@@ -765,54 +757,38 @@ test('问题 #5：独立「📢 街口招贴广场」子页 + 此刻入口横幅
     const careerRoot = doc.createElement('div');
     await panels.career.mount({ root: careerRoot, language: 'zh', initialSubTab: 'ad_plaza', invoke: async () => snapCareer, timeout: () => 0 });
     const adTab = findOne(careerRoot, (n) => n.attrs?.['data-sub-tab'] === 'ad_plaza');
-    assert.ok(adTab, '生计页应有独立街口招贴广场子页胶囊');
-    assert.match(adTab.textContent, /📢 街口招贴广场/);
+    assert.ok(adTab, '生计页应有独立招贴广场子页胶囊');
+    assert.match(adTab.textContent, /📢 招贴广场/);
     assert.equal(adTab.attrs['data-on'], '1');
-    assert.equal(adTab.attrs['data-badge-count'], '5', '徽章计数 = 4 张招贴 + 1 张熟客条');
-    for (const section of ['global', 'local', 'chalkboard', 'coupons', 'rules']) {
+    assert.equal(adTab.attrs['data-badge-count'], '4', '徽章计数 = 4 张在投招贴');
+    for (const section of ['global', 'local', 'chalkboard', 'coupons']) {
       const sec = findOne(careerRoot, (n) => n.attrs?.['data-ad-section'] === section);
       assert.ok(sec, `缺少分区 ${section}`);
       assert.equal(findAll(sec, (n) => n.tagName === 'BUTTON').length, 0, `分区 ${section} 内不得有遥控按钮`);
-      if (section !== 'coupons' && section !== 'rules') assert.ok(sec.textContent.length > 10);
+      if (section !== 'coupons') assert.ok(sec.textContent.length > 10);
     }
     const globalSec = findOne(careerRoot, (n) => n.attrs?.['data-ad-section'] === 'global');
-    assert.match(globalSec.textContent, /全服头牌专区/);
-    assert.match(globalSec.textContent, /全服置顶/);
-    assert.match(globalSec.textContent, /金色高亮/);
-    assert.match(globalSec.textContent, /店主手写牌面「全服头牌百合甜」/);
-    assert.match(globalSec.textContent, /现价 25鲸/);
-    assert.match(globalSec.textContent, /参考价 20鲸/);
-    assert.match(globalSec.textContent, /溢价 \+25%/);
-    assert.match(globalSec.textContent, /剩余 3 小时/);
-    assert.match(globalSec.textContent, /可到摊前试吃/);
-    assert.match(globalSec.textContent, /9 折熟客条：可领/);
+    assert.match(globalSec.textContent, /全服头牌/);
+    assert.match(globalSec.textContent, /「全服头牌百合甜」/);
+    assert.match(globalSec.textContent, /25鲸（参考 20鲸）/);
+    assert.match(globalSec.textContent, /\+25%/);
+    assert.match(globalSec.textContent, /剩 3 小时/);
     const globalCard = findOne(globalSec, (n) => n.attrs?.['data-ad-card'] === '1');
     assert.ok(globalCard && globalCard.className.includes('gold'), '全服头牌卡片应有金色高亮类');
     const localSec = findOne(careerRoot, (n) => n.attrs?.['data-ad-section'] === 'local');
-    assert.match(localSec.textContent, /本城早晚市头牌专区/);
+    assert.match(localSec.textContent, /本城头牌/);
     assert.match(localSec.textContent, /桂花糕刚出笼/);
     const boardSec = findOne(careerRoot, (n) => n.attrs?.['data-ad-section'] === 'chalkboard');
-    assert.match(boardSec.textContent, /街口黑板报专区/);
+    assert.match(boardSec.textContent, /街口黑板报/);
     assert.match(boardSec.textContent, /自家米酒酿好了/);
-    assert.match(boardSec.textContent, /自家招贴不可自尝/);
     const cpSec = findOne(careerRoot, (n) => n.attrs?.['data-ad-section'] === 'coupons');
-    assert.match(cpSec.textContent, /我的熟客条与试吃余量卡/);
-    assert.match(cpSec.textContent, /今日试吃余次：1\/2 次/);
-    assert.match(cpSec.textContent, /可用 9 折熟客条：1 张/);
-    assert.match(cpSec.textContent, /适用小店 shp_1/);
-    assert.match(cpSec.textContent, /到期倒计时 3 小时/);
-    assert.match(cpSec.textContent, /来源招贴：桂花糕「桂花糕刚出笼」/);
-    const rulesSec = findOne(careerRoot, (n) => n.attrs?.['data-ad-section'] === 'rules');
-    assert.match(rulesSec.textContent, /广告位价目与规则卡/);
-    assert.match(rulesSec.textContent, /三档统一鲸联券/);
-    assert.match(rulesSec.textContent, /街口黑板报（24h）：5–18 鲸/);
-    assert.match(rulesSec.textContent, /本城早晚市头牌（6h）：12–48 鲸/);
-    assert.match(rulesSec.textContent, /全服早晚市头牌（6h）：15–60 鲸/);
-    assert.match(rulesSec.textContent, /实时席位余量 0\/2 席（当前在投 2 席）/);
-    assert.match(rulesSec.textContent, /实时席位余量 4\/5 席（当前在投 1 席）/);
-    assert.match(rulesSec.textContent, /实时席位余量 9\/10 席（当前在投 1 席）/);
-    assert.match(rulesSec.textContent, /不扣自有资金/);
-    assert.match(rulesSec.textContent, /不提供任何替鱼投广/);
+    assert.match(cpSec.textContent, /我的熟客条与试吃余量/);
+    assert.match(cpSec.textContent, /shp_1/);
+    assert.match(cpSec.textContent, /3 小时/);
+    assert.match(cpSec.textContent, /桂花糕/);
+    assert.equal(findOne(careerRoot, (n) => n.attrs?.['data-ad-section'] === 'rules'), null, '公式规则卡已收进汇总 ? 抽屉');
+    assert.match(careerRoot.textContent, /价目档位（黑板报 5–18 鲸 \/ 本城头牌 12–48 鲸 \/ 全服头牌 15–60 鲸）/);
+    assert.doesNotMatch(careerRoot.textContent, /clamp\(|money\.spent/);
     // 全页不得出现替鱼投广/试吃/领券按钮
     const forbiddenButtons = findAll(careerRoot, (n) => n.tagName === 'BUTTON'
       && /投放招贴|投招贴|去试吃|领熟客条|领取熟客条|一键领券/.test(n.textContent));

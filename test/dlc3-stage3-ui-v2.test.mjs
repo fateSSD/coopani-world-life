@@ -198,7 +198,7 @@ test('DLC3-3.1 红线：ENV_PROMPT/token-budget 对 d816952、describe.json 对 
   // UiTabId 仍为 7 项；UiModSlotPoint 仅追加 career_academy_extra
   const ui = read('src/ui-v2.ts');
   const tabs = ui.match(/export type UiTabId = ([^;]+);/)[1].match(/'([^']+)'/g).map((x) => x.slice(1, -1));
-  assert.deepEqual(tabs, ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
+  assert.deepEqual(tabs, ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
   const slots = ui.match(/export type UiModSlotPoint =([^;]+);/)[1].match(/'([^']+)'/g).map((x) => x.slice(1, -1));
   assert.deepEqual(slots, ['overview_widgets', 'home_room_extra', 'extensions_official', 'ledger_asset_extra', 'career_academy_extra']);
 });
@@ -389,43 +389,44 @@ test('DLC3-3.7 面板渲染：3 张卡片带「？」帮助、零业务按钮；
     seedRichState(world);
     const snap = await world.panelInvoke('career', 'snapshot', []);
 
-    // 职业页
+    // 职业页：三期卡片本身零业务按钮，右上角汇总 ? 抽屉保留 3 词条可查
     const career = await mountPanel('career', snap, world, 'career');
     const nodes = findAll(career.root, (n) => n.attrs['data-mod-slot'] === 'career_academy_extra');
     assert.equal(nodes.length, 3, '开启态渲染 3 张三期卡片');
     const slotWrap = nodes[0].parentNode;
     assert.equal(findAll(slotWrap, (n) => n.tagName === 'BUTTON').length, 0, '三期卡片区零业务按钮');
-    assert.deepEqual(findAll(slotWrap, (n) => n.attrs['data-help-key']).map((n) => n.attrs['data-help-key']).sort(),
-      ['career_academy_school', 'career_academy_shift', 'career_academy_tools_leave']);
     const visible = slotWrap.textContent;
     assert.match(visible, /专业学院与执业考场/);
     assert.doesNotMatch(visible, ASCII_WORD, '上屏文本零裸英文枚举');
     assert.doesNotMatch(visible, FORBIDDEN);
 
-    // 逐一点开「？」：弹窗展示纯中文 title + what + how
+    const careerDrawerTrigger = findOne(career.root, (n) => n.attrs['data-help-drawer-trigger'] === 'career_jobs');
+    assert.ok(careerDrawerTrigger, '职业页右上角应有 1 个汇总 ? 抽屉按钮');
+    careerDrawerTrigger.click();
+    const modal = findOne(career.root, (n) => n.attrs['data-modal-viewer'] === '1');
+    assert.equal(modal.hidden, false, '汇总 ? 抽屉应打开');
+    assert.equal(modal.attrs['data-help-drawer'], 'career_jobs');
+    // 逐一点开目录项：展示纯中文 title + what + how
     for (const key of ['career_academy_school', 'career_academy_tools_leave', 'career_academy_shift']) {
-      const trigger = findAll(slotWrap, (n) => n.attrs['data-help-key'] === key)[0];
-      trigger.click();
-      const modal = findOne(career.root, (n) => n.attrs['data-modal-viewer'] === '1');
-      assert.equal(modal.hidden, false, `${key} 弹窗应打开`);
-      assert.equal(modal.attrs['data-help-modal-open'], key);
+      const dirItem = findOne(modal, (n) => n.attrs['data-help-dir-item'] === key);
+      assert.ok(dirItem, `抽屉目录应包含 ${key}`);
+      dirItem.click();
       const topic = (await import(panelUrl('topic'))).HELP_TOPICS[key];
       assert.ok(modal.textContent.includes(topic.title));
       assert.ok(modal.textContent.includes(topic.what));
       for (const line of topic.how) assert.ok(modal.textContent.includes(line), `${key} 缺少说明行`);
-      assert.doesNotMatch(modal.textContent, FORBIDDEN);
-      // 关闭方式 1：Esc
-      career.doc.fire('keydown', { key: 'Escape', preventDefault() {} });
-      assert.equal(modal.hidden, true, `${key} Esc 应关闭`);
+      const detailNode = findOne(modal, (n) => n.attrs['data-help-modal-key'] === key);
+      assert.ok(detailNode);
+      assert.doesNotMatch(detailNode.textContent, FORBIDDEN);
     }
-    // 关闭方式 2：点遮罩；关闭方式 3：关闭按钮
-    const again = findAll(slotWrap, (n) => n.attrs['data-help-key'] === 'career_academy_school')[0];
-    const modal = findOne(career.root, (n) => n.attrs['data-modal-viewer'] === '1');
-    again.click();
+    // 关闭方式 1：Esc；关闭方式 2：点遮罩；关闭方式 3：关闭按钮
+    career.doc.fire('keydown', { key: 'Escape', preventDefault() {} });
+    assert.equal(modal.hidden, true, 'Esc 应关闭');
+    careerDrawerTrigger.click();
     assert.equal(modal.hidden, false);
     modal.click();
     assert.equal(modal.hidden, true, '点遮罩应关闭');
-    again.click();
+    careerDrawerTrigger.click();
     assert.equal(modal.hidden, false);
     findAll(modal, (n) => n.tagName === 'BUTTON' && n.textContent.includes('关闭'))[0].click();
     assert.equal(modal.hidden, true, '关闭按钮应关闭');
@@ -437,7 +438,12 @@ test('DLC3-3.7 面板渲染：3 张卡片带「？」帮助、零业务按钮；
     assert.match(card.textContent, /已启用/);
     assert.match(card.textContent, /在读课程 1 门/);
     assert.equal(findAll(card, (n) => n.tagName === 'BUTTON').length, 1, '官方区三期卡仅 1 枚开关按钮');
-    assert.ok(findOne(card, (n) => n.attrs['data-help-key'] === 'dlc3_career_official'), '开关卡绑定「？」帮助');
+    const extDrawerTrigger = findOne(ext.root, (n) => n.attrs['data-help-drawer-trigger'] === 'ext_official');
+    assert.ok(extDrawerTrigger, '官方生态区右上角应有汇总 ? 抽屉按钮');
+    extDrawerTrigger.click();
+    const extModal = findOne(ext.root, (n) => n.attrs['data-modal-viewer'] === '1');
+    assert.ok(findOne(extModal, (n) => n.attrs['data-help-dir-item'] === 'dlc3_career_official'), '抽屉目录包含 dlc3_career_official');
+    extModal.click();
     const summary = findAll(ext.root, (n) => n.attrs['data-mod-slot'] === 'extensions_official');
     assert.equal(summary.length, 1, '保留 extensions_official 插槽并渲染 1 张摘要卡');
     assert.equal(findAll(summary[0].parentNode, (n) => n.tagName === 'BUTTON').length, 0, '摘要卡零按钮');
@@ -486,12 +492,11 @@ test('DLC3-3.9 打磨回归：多行说明保留换行、结算逐项拆列、�
     const historyNotes = findAll(career.root, (n) => n.tagName === 'P' && n.textContent.includes('底薪 ¥'));
     assert.equal(historyNotes.length, 1, '结算明细是 1 段多行说明');
     assert.equal(historyNotes[0].style.whiteSpace, 'pre-line');
-    const boardNotes = findAll(career.root, (n) => n.tagName === 'P' && n.textContent.includes('三日考场'));
+    const boardNotes = findAll(career.root, (n) => n.tagName === 'P' && n.textContent.includes('今日考场'));
     assert.equal(boardNotes.length, 1);
-    assert.equal(boardNotes[0].style.whiteSpace, 'pre-line');
-    const plainNotes = findAll(career.root, (n) => n.tagName === 'P' && n.textContent.includes('只读展示：开班'));
-    assert.equal(plainNotes.length, 1);
-    assert.notEqual(plainNotes[0].style.whiteSpace, 'pre-line');
+    const futureFold = findAll(career.root, (n) => n.tagName === 'DETAILS' && n.textContent.includes('查看明后日排期'));
+    assert.equal(futureFold.length, 1, '明后日考场应折叠');
+    assert.equal(findAll(career.root, (n) => n.tagName === 'P' && n.textContent.includes('只读展示：开班')).length, 0, '重复免责声明已移除');
 
     // 休整日文案
     world.state.busyLease = null;

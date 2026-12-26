@@ -750,7 +750,7 @@ export function buildPartyOverviewSlotCard(
     slot: 'overview_widgets',
     order: 4,
     title: '进行中的邻里聚会',
-    badgeText: `${scopeLabel} · 只读`,
+    badgeText: scopeLabel,
     readOnly: true,
     blocks: [
       {
@@ -770,7 +770,7 @@ export function buildPartyOverviewSlotCard(
       },
       {
         type: 'note',
-        text: '只读摘要：开席、逛聚会池或携礼赴约请在聊天里与桌宠商量。',
+        text: '开席、逛聚会池或携礼赴约请在聊天里与桌宠商量；也可直接说「开个同城茶会」。',
       },
     ],
   };

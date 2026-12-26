@@ -456,7 +456,7 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
   await w.panelInvoke('schedule', 'saveRoutine', [{ title: '自定义打卡', category: 'custom', slot: 'any', weekdays: [0, 1, 2, 3, 4, 5, 6] }]);
   await w.panelInvoke('schedule', 'saveEvent', [{ title: '去东京', dateKey: new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10), kind: 'travel', cityName: '东京' }]);
   await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 2000 }]);
-  assert.deepEqual(w.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
+  assert.deepEqual(w.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   const doc = makeDom();
@@ -479,21 +479,15 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
     const text = root.textContent;
     assert.doesNotMatch(text, CODE_WORDS, '界面不得露出英文代码名');
     assert.doesNotMatch(text, /\d{4}-\d{2}-\d{2}/, '日期用中文月日，不露 ISO 键');
-    const triggers = findAll(root, (n) => n.attrs['data-help-trigger'] === '1');
-    assert.equal(triggers.length, 5, '5 个主要区块标题旁各挂 1 个「？」');
     const checkboxes = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'checkbox');
     assert.ok(checkboxes.length >= 9, '应渲染星期勾选、自动暂挂与自定义日常打勾框');
     for (const cb of checkboxes) {
       assert.equal(cb.className, 'lf-sch-check', '复选框不得误套 lf-input');
       assert.equal(String(cb.className).includes('lf-input'), false);
     }
-    for (const tr of triggers) {
-      assert.equal(tr.textContent, '?');
-      assert.ok(panelMod.default.HELP_TOPICS?.[tr.attrs['data-help-key']] || true);
-    }
     for (const key of ['schedule_today', 'schedule_routines', 'schedule_calendar', 'schedule_gate', 'schedule_review']) {
-      const topic = panelMod.default.HELP_TOPICS ? panelMod.default.HELP_TOPICS[key] : null;
-      if (topic) { assert.ok(topic.what.length >= 10 && topic.how.length >= 2, `${key} 帮助说明不完整`); }
+      const topic = panelMod.HELP_TOPICS ? panelMod.HELP_TOPICS[key] : null;
+      assert.ok(topic && topic.what.length >= 10 && topic.how.length >= 2, `${key} 帮助说明不完整`);
     }
     // 此刻页速览
     const nowRoot = mounts.now.root;
@@ -964,7 +958,7 @@ test('3.8.1：在途（journey-public.json phase=traveling）时日程顶栏显�
 
 test('3.8.1：日程页首屏顶栏金额/主城正确；未做任何写操作前触发表单校验也能显示提示', async () => {
   const w = await headerWorld();
-  assert.deepEqual(w.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'], '零新增顶层工具/面板');
+  assert.deepEqual(w.webUi().panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions'], '零新增顶层工具/面板');
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   const doc = makeDom();
@@ -979,7 +973,7 @@ test('3.8.1：日程页首屏顶栏金额/主城正确；未做任何写操作�
     const pill = (cls) => findAll(root, (n) => n.className === cls)[0];
     assert.match(pill('lf-cash-pill own').textContent, /自有 ¥1234\.50/);
     assert.match(pill('lf-cash-pill allow').textContent, /零花 ¥1752/);
-    assert.match(pill('lf-home-pill').textContent, /主城：兰州/);
+    assert.match(pill('lf-sticky-seg lf-loc-pill').textContent, /兰州/);
     // 首屏之后、任何写操作之前：表单校验失败也要有提示（原先 lastSnap 为空，提示被静默吞掉）
     const addEvent = findAll(root, (n) => n.tagName === 'BUTTON' && n.textContent === '添加日程')[0];
     addEvent.listeners.click();

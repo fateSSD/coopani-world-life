@@ -489,23 +489,25 @@ export function barometerCard(info: BankInfo, town: string, status?: BankStatus)
     ? `（国库${b.treasuryBelowAlert ? '低于' : '不低于'} ${r.treasuryAlertWhale} 鲸警戒线按${b.treasuryBelowAlert ? '低档' : '常档'}）`
     : '';
   const updated = b.updatedAt || status?.fetchedAt || '';
-  const statusText = status?.error
-    ? `上次刷新失败：${status.error}${status.cached ? '（显示上次缓存）' : ''}`
-    : (status?.cached ? '当前显示缓存牌价' : '最近刷新成功');
+  const items: Array<{ label: string; value: string; tone?: 'default' | 'ok' | 'warn' | 'danger' | 'own' | 'allow' }> = [
+    { label: '我的鲸联券', value: `${info.balance} 鲸` },
+    { label: '配置牌价（鲸联储配置）', value: `1 ¥ = ${r.exchangeRate} 鲸 · 购汇 ${pct(r.buyFeeRate)} · 结汇 ${pct(r.sellFeeRate)}${b.configUpdatedAt ? ` · 配置更新 ${fmtStamp(b.configUpdatedAt)}` : ''}` },
+    { label: '配置定存利率', value: rates(b) },
+    { label: '动态物价指数（基准 100）', value: `${b.cpiIndex}（日变动 ${b.cpiDeltaPct > 0 ? '+' : ''}${b.cpiDeltaPct}%）· ${b.marketTemp}` },
+    { label: '动态市场热度', value: `${b.marketTemp} · 昨日全服成交 ${b.yesterdayGmv} 鲸 / ${b.yesterdayCount} 笔` },
+    { label: '动态托底档率', value: `${r.buybackRatePct}% · 鲸联储国库 ${b.centralTreasury} 鲸${tier}` },
+    { label: '规模与国库', value: `全服流通 ${b.circulatingSupply} 鲸 · ${b.townName || town}城邦金库 ${b.townTreasury} 鲸` },
+    { label: '更新时间', value: updated ? fmtStamp(updated) : '旧版总服未提供' },
+  ];
+  if (status?.error) {
+    items.push({ label: '刷新提示', value: `上次刷新失败：${status.error}${status.cached ? '（显示上次缓存）' : ''}`, tone: 'warn' });
+  } else if (status?.cached) {
+    items.push({ label: '刷新提示', value: '当前显示缓存牌价', tone: 'warn' });
+  }
   return {
     modId: 'life.whale', slot: 'overview_widgets', order: 0, readOnly: true,
     title: '鲸联储晴雨表', badgeText: `全服流通：${b.circulatingSupply} 鲸`,
-    blocks: [{ type: 'kv', items: [
-      { label: '我的鲸联券', value: `${info.balance} 鲸` },
-      { label: '配置牌价（鲸联储配置）', value: `1 ¥ = ${r.exchangeRate} 鲸 · 购汇 ${pct(r.buyFeeRate)} · 结汇 ${pct(r.sellFeeRate)}${b.configUpdatedAt ? ` · 配置更新 ${fmtStamp(b.configUpdatedAt)}` : ''}` },
-      { label: '配置定存利率', value: rates(b) },
-      { label: '动态物价指数（基准 100）', value: `${b.cpiIndex}（日变动 ${b.cpiDeltaPct > 0 ? '+' : ''}${b.cpiDeltaPct}%）· ${b.marketTemp}` },
-      { label: '动态市场热度', value: `${b.marketTemp} · 昨日全服成交 ${b.yesterdayGmv} 鲸 / ${b.yesterdayCount} 笔` },
-      { label: '动态托底档率', value: `${r.buybackRatePct}%${r.buybackRateBps !== undefined ? `（${r.buybackRateBps} bps）` : ''} · 鲸联储国库 ${b.centralTreasury} 鲸${tier}` },
-      { label: '规模与国库', value: `全服流通 ${b.circulatingSupply} 鲸 · ${b.townName || town}城邦金库 ${b.townTreasury} 鲸` },
-      { label: '更新时间', value: updated ? fmtStamp(updated) : '旧版总服未提供' },
-      { label: '刷新状态', value: statusText },
-    ] }],
+    blocks: [{ type: 'kv', items }],
   };
 }
 
@@ -613,7 +615,7 @@ export function queueReceipts(state: WhaleState, events: HubInboxEvent[], townNa
       const ratePct = Number(p.buybackRatePct);
       const rateBps = Number(p.rateBps ?? p.buybackRateBps);
       const detail = Number.isFinite(base) && base > 0 && Number.isFinite(ratePct)
-        ? `（来源：指导价/锁定基价 ${base} 鲸 × ${qty} 份 × 结算档率 ${ratePct}%${Number.isFinite(rateBps) ? `（${rateBps} bps）` : ''}，整单舍分${typeof p.treasuryBelowAlert === 'boolean' ? `；国库${p.treasuryBelowAlert ? '低于' : '不低于'}警戒线按${p.treasuryBelowAlert ? '低档' : '常档'}` : ''}）`
+        ? `（来源：指导价/锁定基价 ${base} 鲸 × ${qty} 份 × 结算档率 ${ratePct}%，整单舍分${typeof p.treasuryBelowAlert === 'boolean' ? `；国库${p.treasuryBelowAlert ? '低于' : '不低于'}警戒线按${p.treasuryBelowAlert ? '低档' : '常档'}` : ''}）`
         : '';
       queue.push({ key: `stall_buyback:${p.listingId}`, batch: false,
         text: `[鱼市街结算] 你挂满 72 小时的「${item}」×${p.qty} 暂无人买走，已由鲸联储平准基金按托底价收回${detail}，实收 ${p.buybackAmount} 鲸联券。` });
