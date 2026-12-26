@@ -3172,8 +3172,9 @@ const HELP_TOPICS = Object.freeze({
     what: '只读记录桌宠发起或参加的同城/全服异步接龙聚会、伴手礼往来与民俗彩蛋纪要。',
     how: [
       '本页仅作只读留档，想开茶会、逛聚会池或带菜赴约，请在聊天里与桌宠商量。',
+      '聚会异步挂起不占桌宠时间，等待期间可照常打工、出门、吃饭或串门。',
       '主办道具费（常规 30 元 / 节庆 50 元）仅扣自有资金；赴约需带估值 15 元以上且非零花购买的菜肴或特产（入职未满 7 天且自有资金不足 100 元的新手可免礼参会）。',
-      '聚会窗口 24 小时满员即收席；若到期无人赴约，本地熟脸街坊会自动来凑热闹，不冷场。',
+      '无人入席可随时取消退费；已有街坊入席后不可单方取消，但可随时对桌宠说“现在提前开席”，满员或 24 小时到期也会自动收束。若到期无人赴约，本地熟脸街坊会自动来凑热闹，不冷场。',
     ],
   }),
   growth_journey_link: Object.freeze({
@@ -8984,6 +8985,11 @@ const panels = {
               );
               pCard.append(actBox);
               if (ap.note) pCard.append(el('p', 'lf-muted', `祝词：${ap.note}`));
+              const gCount = Number(ap.guestCount) || 0;
+              const waitHint = gCount >= 1
+                ? '异步挂起不占桌宠时间，等待期间可照常打工、出门、吃饭或串门。已有街坊入席后不可单方取消，但可随时对桌宠说“现在提前开席”，满员或 24 小时到期也会自动收束。'
+                : '异步挂起不占桌宠时间，等待期间可照常打工、出门、吃饭或串门。无人入席可随时取消退费；有街坊入席后不可单方取消，但可随时对桌宠说“现在提前开席”，满员或 24 小时到期也会自动收束。';
+              pCard.append(el('p', 'lf-muted', waitHint));
             }
             const hist = Array.isArray(pView.history) ? pView.history.slice(0, 20) : [];
             if (hist.length) {
@@ -9013,7 +9019,7 @@ const panels = {
               pCard.append(hList);
             }
           }
-          pCard.append(el('p', 'lf-note-line', '本页仅作只读留档，不提供任何操作按钮；开席与赴约均在聊天中由桌宠决定。'));
+          pCard.append(el('p', 'lf-note-line', '本页仅作只读留档，不提供任何操作按钮；异步挂起不占桌宠时间，等待期间可照常打工、出门、吃饭或串门。无人入席可随时取消退费；已有街坊入席后不可单方取消，但可随时对桌宠说“现在提前开席”，满员或 24 小时到期也会自动收束。'));
           socialSec.append(pCard);
 
           const jCard = el('div', 'lf-card');
