@@ -1530,6 +1530,13 @@ test('㉑ 旧城服 4xx 矛盾/超时/载荷类型校验矩阵：408空体、409
   };
   try {
     const base = { ok: true, item: '番茄鸡蛋汤', price: 24, seller: '阿汤', stallId: 'st-old' };
+    await runCase('processing', JSON.stringify({ ok: false, code: 'PROCESSING', message: 'order pending' }), 409);
+    await runCase('timeout-msg', JSON.stringify({ ok: false, message: 'upstream timeout, result unknown' }), 200);
+    await runCase('id-null', JSON.stringify({ ...base, stallId: null }), 200);
+    await runCase('null-item-id', JSON.stringify({ ...base, itemId: null }), 200);
+    await runCase('item-snake', JSON.stringify({ ...base, item_id: 'other' }), 200);
+    await runCase('half', JSON.stringify({ ...base, price: 24.005 }), 200);
+    await runCase('price-array2', JSON.stringify({ ...base, price: [24] }), 200);
     await runCase('408-empty', '{}', 408);
     await runCase('409-oktrue', JSON.stringify(base), 409);
     await runCase('409-okfalse-noerr', JSON.stringify({ ok: false }), 409);
@@ -1566,6 +1573,92 @@ test('㉒ 旧城服按分保留报价精度：目录与回执同报 24.25 成功
     assert.equal(ledger[0].amount, 24.25);
   } finally {
     globalThis.fetch = savedFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('㉓ 旧城服明确拒绝码白名单：sold_out/out_of_stock/shop_closed/own_stall/pair_limit/not_found 才解锁待核对', async () => {
+  const savedFetch = globalThis.fetch;
+  try {
+    for (const code of ['sold out', 'sold_out', 'out_of_stock', 'shop_closed', 'own_stall', 'pair_limit', 'not_found']) {
+      const dir = mkdtempSync(join(tmpdir(), 'life-old-whitelist-'));
+      try {
+        let posts = 0;
+        const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 6, freshVeg: false };
+        globalThis.fetch = async (input) => {
+          const u = new URL(String(input));
+          if (u.pathname === '/town/buy') {
+            posts += 1;
+            return new Response(JSON.stringify({ ok: false, code }), { status: 409, headers: { 'content-type': 'application/json' } });
+          }
+          return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+        };
+        const w = makeLegacyTownWorld(dir);
+        const r = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1, use_now: true });
+        assert.doesNotMatch(r.text, /待核对/, `${code} 应识别为明确拒绝`);
+        assert.equal(w.state.pendingTownStall, undefined, `${code} 明确拒绝才解除挂单`);
+        assert.equal(posts, 1);
+        assert.equal(w.state.money.ownCash, 3000);
+        assert.equal((w.state.cookedDishes ?? []).length, 0);
+        assert.equal(w.state.activity ?? null, null);
+        assert.equal(readLedgerV2(dir, 10).length, 0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('㉔ 超时覆盖响应体读取：头立即发、体延迟 3100ms（默认 2500ms 截止）按 uncertain 保留待核对', async () => {
+  const { createServer } = await import('node:http');
+  const dir = mkdtempSync(join(tmpdir(), 'life-old-slowbody-'));
+  const savedFetch = globalThis.fetch;
+  let srv;
+  try {
+    const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 6, freshVeg: false };
+    let posts = 0;
+    srv = createServer((req, res) => {
+      if (!req.url?.startsWith('/town/buy')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }));
+        return;
+      }
+      posts += 1;
+      st.stock -= 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.flushHeaders();
+      const bodyTimer = setTimeout(() => {
+        try { res.end(JSON.stringify({ ok: true, ...st })); } catch { /* client aborted */ }
+      }, 3100);
+      res.on('close', () => clearTimeout(bodyTimer));
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    globalThis.fetch = nativeFetch;
+    const w = makeLegacyTownWorld(dir, `http://127.0.0.1:${port}`);
+    const started = Date.now();
+    const r = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1, use_now: true });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 2200 && elapsed < 3100, `应在默认 2500ms 截止而非等到 3100ms 体（耗 ${elapsed}ms）`);
+    assert.match(r.text, /待核对/);
+    assert.equal(posts, 1, '超时只发 1 POST');
+    assert.equal(st.stock, 5);
+    assert.equal(w.state.pendingTownStall?.stallId, 'st-old');
+    assert.equal(w.state.money.ownCash, 3000);
+    assert.equal((w.state.cookedDishes ?? []).length, 0);
+    assert.equal(w.state.activity ?? null, null);
+    assert.equal(readLedgerV2(dir, 10).length, 0);
+    const b = new LifeWorld({ ...w.opts, dataDir: dir, now: () => NOW });
+    b.host = silentHost;
+    const retry = await b.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+    assert.match(retry.text, /待核对/);
+    assert.equal(posts, 1, '重启重试不新增 POST');
+  } finally {
+    globalThis.fetch = savedFetch;
+    try { srv?.closeAllConnections?.(); srv?.close(); } catch { /* ignore */ }
     rmSync(dir, { recursive: true, force: true });
   }
 });

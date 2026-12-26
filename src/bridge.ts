@@ -1702,6 +1702,55 @@ export async function fetchTownStalls(
   }
 }
 
+/**
+ * 旧城服 /town/buy 无幂等键：
+ * - 固定首个配置地址；redirect: manual，任何 3xx/重定向都视为 uncertain；
+ * - 超时/AbortController 覆盖到响应体读取完成（不因只收到头就撤 timeout）；
+ * - 仅白名单明确保证未成交的拒绝码/旧服短语（sold_out/out_of_stock/shop_closed 等）才解除待核对；
+ *   PROCESSING/timeout/unknown/pending/坏 JSON/缺字段/矛盾状态一律 uncertain 保留挂单；
+ * - 成功回执必须是原生有限正数价格（至多两位小数，按分精确比较）、商品/金额/摊位标识全一致。
+ */
+const TOWN_BUY_REJECT_REASONS = new Set<string>([
+  'pair limit', 'pairlimit',
+  'sold out', 'soldout',
+  'out of stock', 'outofstock', 'insufficient stock',
+  'own stall', 'ownstall',
+  'not found', 'notfound',
+  'shop closed', 'stall closed',
+  'listing expired', 'stall expired', 'expired',
+  'invalid stall', 'invalid listing',
+  'stall not found', 'listing not found', 'shop not found',
+  'item not found', 'product not found',
+]);
+const TOWN_BUY_AMBIGUOUS_RE = /timeout|timed\s*out|unknown|pending|processing|in[\s_-]*progress|uncertain|unconfirmed|retry|maybe|perhaps|待核对|处理中|未知|超时|可能|重试|稍后|不确定/i;
+const canonTownBuyReason = (v: unknown): string =>
+  String(v ?? '').trim().toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ');
+
+function townBuyRejectionOf(obj: any): { reject: boolean; rawErr: string; rawMsg: string } {
+  const codes: string[] = [];
+  const msgs: string[] = [];
+  const push = (arr: string[], v: unknown): void => {
+    if (typeof v === 'string' && v.trim()) arr.push(v.trim());
+  };
+  if (typeof obj?.error === 'string') push(codes, obj.error);
+  else if (obj?.error && typeof obj.error === 'object') {
+    push(codes, obj.error.code);
+    push(msgs, obj.error.message);
+  }
+  push(codes, obj?.code);
+  push(msgs, obj?.message);
+  if (!codes.length && !msgs.length) return { reject: false, rawErr: '', rawMsg: '' };
+  if (msgs.some((m) => TOWN_BUY_AMBIGUOUS_RE.test(m))) return { reject: false, rawErr: codes[0] ?? '', rawMsg: msgs[0] ?? '' };
+  if (codes.length) {
+    const allKnown = codes.every((c) => TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(c)));
+    if (!allKnown) return { reject: false, rawErr: codes[0] ?? '', rawMsg: msgs[0] ?? '' };
+    return { reject: true, rawErr: codes[0] ?? '', rawMsg: msgs[0] ?? '' };
+  }
+  if (!msgs.every((m) => TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(m)))) {
+    return { reject: false, rawErr: '', rawMsg: msgs[0] ?? '' };
+  }
+  return { reject: true, rawErr: '', rawMsg: msgs[0] ?? '' };
+}
 export async function buyTownStall(
   townUrl: string | readonly string[],
   stallId: string,
@@ -1712,10 +1761,43 @@ export async function buyTownStall(
   if (!roots.length) return { ok: false, reason: '没配城服务器地址' };
   const isErrand = Boolean(opts.isErrand);
   const netFailReason = isErrand ? '鱼市街委托板暂时连不上，稍后再试（没有误买任何摊货）。' : '市集连不上';
-  const { res, uncertain: fetchUncertain } = await tryTownFetch(
-    roots,
-    '/town/buy',
-    {
+  const errMap: Record<string, string> = isErrand
+    ? {
+        'pair limit': '今天和这位街坊在鱼市街的往来（买摊货与接委托合计）已达每日 2 单上限，明天再来帮忙吧。',
+        'sold out': '这单农牧代管委托刚好被别的街坊抢先接走了。',
+        'own stall': '这是你自己发出去的农牧代管委托，不能自己接自己的单哦。',
+        'not found': '没在鱼市街找到这单委托（可能已过期或刚被接走）。',
+        'out of stock': '这单农牧代管委托刚好被别的街坊抢先接走了。',
+        'shop closed': '街坊的摊子这会儿没开张，明天再来吧。',
+        'stall closed': '街坊的摊子这会儿没开张，明天再来吧。',
+        'expired': '这单委托已经过期了，换一单试试吧。',
+        'listing expired': '这单委托已经过期了，换一单试试吧。',
+        'stall expired': '这单委托已经过期了，换一单试试吧。',
+      }
+    : {
+        'pair limit': '今天已经在这位街坊摊上买过两单了，明天再来逛吧。',
+        'sold out': '这样货刚好被人买光了。',
+        'own stall': '不能自己买自己挂出去的摊货哦。',
+        'not found': '鱼市街上没找着这个摊位（可能已卖光或过期下架）。',
+        'out of stock': '这样货刚好被人买光了。',
+        'shop closed': '这家店这会儿打烊了，明天再来逛吧。',
+        'stall closed': '这个摊位这会儿收摊了，明天再来逛吧。',
+        'expired': '这个摊位已经过期下架了，换一家看看吧。',
+        'listing expired': '这个摊位已经过期下架了，换一家看看吧。',
+        'stall expired': '这个摊位已经过期下架了，换一家看看吧。',
+      };
+  const mapReason = (rawErr: string, rawMsg: string, status: number): string => {
+    const ce = canonTownBuyReason(rawErr);
+    const cm = canonTownBuyReason(rawMsg);
+    return errMap[ce] || errMap[cm] || rawMsg || rawErr || `市集返回 ${status}`;
+  };
+  const root = roots[0].replace(/\/+$/, '').replace(/\/town\/info$/, '');
+  const timeoutMs = opts.timeoutMs ?? 2500;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${root}/town/buy`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({
@@ -1724,129 +1806,117 @@ export async function buyTownStall(
         ...(opts.buyerUid ? { buyerUid: opts.buyerUid } : {}),
         ...(opts.note ? { note: opts.note } : {}),
       }),
-    },
-    opts.timeoutMs ?? 2500,
-    { singleAddress: true },
-  );
-  if (!res || fetchUncertain) return { ok: false, uncertain: true, reason: netFailReason };
-  const errMap: Record<string, string> = isErrand
-    ? {
-        'pair limit': '今天和这位街坊在鱼市街的往来（买摊货与接委托合计）已达每日 2 单上限，明天再来帮忙吧。',
-        'sold out': '这单农牧代管委托刚好被别的街坊抢先接走了。',
-        'own stall': '这是你自己发出去的农牧代管委托，不能自己接自己的单哦。',
-        'not found': '没在鱼市街找到这单委托（可能已过期或刚被接走）。',
-      }
-    : {
-        'pair limit': '今天已经在这位街坊摊上买过两单了，明天再来逛吧。',
-        'sold out': '这样货刚好被人买光了。',
-        'own stall': '不能自己买自己挂出去的摊货哦。',
-        'not found': '鱼市街上没找着这个摊位（可能已卖光或过期下架）。',
-      };
-  const errorInfoOf = (obj: any): { rawErr: string; rawMsg: string; explicit: boolean } => {
-    let rawErr = '';
-    let rawMsg = '';
-    if (typeof obj?.error === 'string') rawErr = obj.error.trim();
-    else if (obj?.error && typeof obj.error === 'object') {
-      if (typeof obj.error.code === 'string') rawErr = obj.error.code.trim();
-      if (typeof obj.error.message === 'string') rawMsg = obj.error.message.trim();
+      redirect: 'manual',
+      signal: ctrl.signal,
+    });
+  } catch {
+    clearTimeout(timer);
+    return { ok: false, uncertain: true, reason: netFailReason };
+  }
+  try {
+    if (!res || res.redirected || (res.status >= 300 && res.status < 400)) {
+      return { ok: false, uncertain: true, reason: `市集返回重定向（HTTP ${res?.status ?? '?'}），已保留待核对` };
     }
-    if (!rawErr && typeof obj?.code === 'string') rawErr = obj.code.trim();
-    if (!rawMsg && typeof obj?.message === 'string') rawMsg = obj.message.trim();
-    return { rawErr, rawMsg, explicit: Boolean(rawErr || rawMsg) };
-  };
-  const mapReason = (rawErr: string, rawMsg: string, status: number): string =>
-    errMap[rawErr] || errMap[rawMsg] || rawMsg || rawErr || `市集返回 ${status}`;
-  let parsed: any = null;
-  let parsedOk = false;
-  let readFailed = false;
-  if (typeof (res as any).text === 'function') {
-    let rawText = '';
-    try {
-      rawText = await res.text();
-    } catch {
-      readFailed = true;
-    }
-    if (!readFailed) {
+    if (res.status >= 500) return { ok: false, uncertain: true, reason: netFailReason };
+    let parsed: any = null;
+    let parsedOk = false;
+    let readFailed = false;
+    if (typeof (res as any).text === 'function') {
+      let rawText = '';
       try {
-        parsed = JSON.parse(rawText);
+        rawText = await res.text();
+      } catch {
+        readFailed = true;
+      }
+      if (!readFailed) {
+        try {
+          parsed = JSON.parse(rawText);
+          parsedOk = true;
+        } catch {
+          parsedOk = false;
+        }
+      }
+    } else if (typeof (res as any).json === 'function') {
+      try {
+        parsed = await (res as any).json();
         parsedOk = true;
       } catch {
-        parsedOk = false;
+        readFailed = true;
       }
-    }
-  } else if (typeof (res as any).json === 'function') {
-    try {
-      parsed = await (res as any).json();
-      parsedOk = true;
-    } catch {
+    } else {
       readFailed = true;
     }
-  } else {
-    readFailed = true;
-  }
-  if (readFailed) {
-    /* 读取中断：回执状态未知，不得当作明确拒绝解锁 */
-    return { ok: false, uncertain: true, reason: netFailReason };
-  }
-  if (res.redirected || (res.status >= 300 && res.status < 400)) {
-    return { ok: false, uncertain: true, reason: `市集返回重定向（HTTP ${res.status}），已保留待核对` };
-  }
-  if (res.status >= 500) {
-    return { ok: false, uncertain: true, reason: netFailReason };
-  }
-  const parsedObject = parsedOk && parsed && typeof parsed === 'object' && !Array.isArray(parsed);
-  if (!res.ok) {
-    /* 仅协议明确且自洽的拒绝：4xx + 合法对象 + ok:false + 明确 error code/message；408/空对象/矛盾 ok:true 一律 uncertain。 */
-    if (res.status >= 400 && res.status < 500 && res.status !== 408 && parsedObject && parsed.ok === false) {
-      const { rawErr, rawMsg, explicit } = errorInfoOf(parsed);
-      if (explicit) return { ok: false, reason: mapReason(rawErr, rawMsg, res.status) };
+    /* 超时/abort 覆盖到响应体读取完成：读体期间被 abort 或已中止都保留待核对。 */
+    if (readFailed || ctrl.signal.aborted) {
+      return { ok: false, uncertain: true, reason: netFailReason };
     }
-    return { ok: false, uncertain: true, reason: `市集回执状态无法确认（HTTP ${res.status}），已保留待核对` };
-  }
-  if (!parsedObject) {
-    return { ok: false, uncertain: true, reason: '市集回执内容不完整，已保留待核对' };
-  }
-  if (parsed.ok === false) {
-    const { rawErr, rawMsg, explicit } = errorInfoOf(parsed);
-    if (explicit) return { ok: false, reason: mapReason(rawErr, rawMsg, res.status) };
-    return { ok: false, uncertain: true, reason: '市集回执拒绝信息不明确，已保留待核对' };
-  }
-  if (parsed.ok !== true) {
-    return { ok: false, uncertain: true, reason: '市集回执状态无法识别，已保留待核对' };
-  }
-  const item = typeof parsed.item === 'string' ? parsed.item.trim() : '';
-  const priceRaw = parsed.price;
-  if (!item || typeof priceRaw !== 'number' || !Number.isFinite(priceRaw) || priceRaw <= 0) {
-    return { ok: false, uncertain: true, reason: '市集回执缺少商品或金额，已保留待核对' };
-  }
-  for (const key of ['stallId', 'stall_id', 'itemId']) {
-    if (Object.prototype.hasOwnProperty.call(parsed, key) && parsed[key] !== undefined && parsed[key] !== null) {
-      if (typeof parsed[key] !== 'string' || parsed[key].trim() !== stallId) {
-        return { ok: false, uncertain: true, reason: '市集回执商品标识与摊位不一致，已保留待核对' };
+    const parsedObject = parsedOk && parsed && typeof parsed === 'object' && !Array.isArray(parsed);
+    if (!res.ok) {
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && parsedObject && parsed.ok === false) {
+        const verdict = townBuyRejectionOf(parsed);
+        if (verdict.reject) return { ok: false, reason: mapReason(verdict.rawErr, verdict.rawMsg, res.status) };
+      }
+      return { ok: false, uncertain: true, reason: `市集回执状态无法确认（HTTP ${res.status}），已保留待核对` };
+    }
+    if (!parsedObject) {
+      return { ok: false, uncertain: true, reason: '市集回执内容不完整，已保留待核对' };
+    }
+    if (parsed.ok === false) {
+      const verdict = townBuyRejectionOf(parsed);
+      if (verdict.reject) return { ok: false, reason: mapReason(verdict.rawErr, verdict.rawMsg, res.status) };
+      return { ok: false, uncertain: true, reason: '市集回执拒绝信息不明确，已保留待核对' };
+    }
+    if (parsed.ok !== true) {
+      return { ok: false, uncertain: true, reason: '市集回执状态无法识别，已保留待核对' };
+    }
+    const item = typeof parsed.item === 'string' ? parsed.item.trim() : '';
+    const priceRaw = parsed.price;
+    if (!item || typeof priceRaw !== 'number' || !Number.isFinite(priceRaw) || priceRaw <= 0) {
+      return { ok: false, uncertain: true, reason: '市集回执缺少商品或金额，已保留待核对' };
+    }
+    const priceCentsF = priceRaw * 100;
+    if (!Number.isFinite(priceCentsF) || Math.abs(priceCentsF - Math.round(priceCentsF)) > 1e-6) {
+      return { ok: false, uncertain: true, reason: '市集回执金额精度超过分，已保留待核对' };
+    }
+    const priceCents = Math.round(priceCentsF);
+    if (priceCents <= 0) return { ok: false, uncertain: true, reason: '市集回执缺少商品或金额，已保留待核对' };
+    for (const key of ['stallId', 'stall_id', 'itemId', 'item_id']) {
+      if (Object.prototype.hasOwnProperty.call(parsed, key) && parsed[key] !== undefined) {
+        const v = parsed[key];
+        if (typeof v !== 'string' || v.trim() !== String(stallId).trim()) {
+          return { ok: false, uncertain: true, reason: '市集回执商品标识与摊位不一致，已保留待核对' };
+        }
       }
     }
+    if (opts.expectedItem !== undefined && item !== String(opts.expectedItem).trim()) {
+      return { ok: false, uncertain: true, reason: '市集回执商品与摊位不一致，已保留待核对' };
+    }
+    if (opts.expectedPrice !== undefined) {
+      const ep = Number(opts.expectedPrice);
+      const epCentsF = ep * 100;
+      if (!Number.isFinite(ep) || !Number.isFinite(epCentsF) || Math.abs(epCentsF - Math.round(epCentsF)) > 1e-6
+        || Math.round(epCentsF) !== priceCents) {
+        return { ok: false, uncertain: true, reason: '市集回执金额与摊位不一致，已保留待核对' };
+      }
+    }
+    const price = priceCents / 100;
+    const effects = normStallEffects(parsed.effects, price || 15);
+    const rawCat = typeof parsed.category === 'string' ? parsed.category : '';
+    const category = rawCat in STALL_CATEGORY_LABEL ? (rawCat as StallCategory) : undefined;
+    const kind = parsed.kind === 'errand' ? 'errand' : undefined;
+    return {
+      ok: true,
+      ...(kind ? { kind } : {}),
+      item,
+      price,
+      seller: typeof parsed.seller === 'string' ? parsed.seller : '街坊',
+      freshVeg: Boolean(parsed.freshVeg),
+      ...(category ? { category } : {}),
+      ...(effects ? { effects } : {}),
+    };
+  } finally {
+    clearTimeout(timer);
   }
-  if (opts.expectedItem !== undefined && item !== String(opts.expectedItem).trim()) {
-    return { ok: false, uncertain: true, reason: '市集回执商品与摊位不一致，已保留待核对' };
-  }
-  if (opts.expectedPrice !== undefined && (!Number.isFinite(Number(opts.expectedPrice)) || Math.abs(priceRaw - Number(opts.expectedPrice)) > 0.005)) {
-    return { ok: false, uncertain: true, reason: '市集回执金额与摊位不一致，已保留待核对' };
-  }
-  const price = Math.round(priceRaw * 100) / 100;
-  const effects = normStallEffects(parsed.effects, price || 15);
-  const rawCat = typeof parsed.category === 'string' ? parsed.category : '';
-  const category = rawCat in STALL_CATEGORY_LABEL ? (rawCat as StallCategory) : undefined;
-  const kind = parsed.kind === 'errand' ? 'errand' : undefined;
-  return {
-    ok: true,
-    ...(kind ? { kind } : {}),
-    item,
-    price,
-    seller: typeof parsed.seller === 'string' ? parsed.seller : '街坊',
-    freshVeg: Boolean(parsed.freshVeg),
-    ...(category ? { category } : {}),
-    ...(effects ? { effects } : {}),
-  };
 }
 
 export async function postTownStall(
