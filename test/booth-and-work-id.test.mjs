@@ -499,7 +499,7 @@ test('A6 面板铺租首击只弹二次确认（0 次 rentBooth），再点确�
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-3.14.0.js?confirm=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.14.1.js?confirm=${Date.now()}`);
     const calls = [];
     const invoke = async (method, args) => {
       calls.push({ method, args });

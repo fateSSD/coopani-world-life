@@ -411,7 +411,7 @@ test('UI-01~06: 摆摊与小店 B+A 视角切换、折叠展开、库存品类�
   const { doc } = makeDom();
   globalThis.document = doc;
   globalThis.window = { document: doc };
-  const panelMod = await import(`../web/panel-3.14.0.js?ui_ba=${Date.now()}`);
+  const panelMod = await import(`../web/panel-3.14.1.js?ui_ba=${Date.now()}`);
   const root = doc.createElement('div');
   doc.body.append(root);
 
