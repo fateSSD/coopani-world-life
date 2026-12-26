@@ -1774,3 +1774,121 @@ test('㉖ 旧城服目录原始报价请求前严格校验：数组/字符串/�
     globalThis.fetch = savedFetch;
   }
 });
+
+test('㉗ 旧城服拒绝载荷正向白名单：嵌套成交/未知字段/数组/error:null 保留挂单；数字码与 HTTP 一致+文本、clean 结构、身份嵌套正例解锁', async () => {
+  const savedFetch = globalThis.fetch;
+  const run = async (name, body, status, expectUnlock) => {
+    const dir = mkdtempSync(join(tmpdir(), `life-old-schema-${name}-`));
+    try {
+      let posts = 0;
+      const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 6, freshVeg: false };
+      globalThis.fetch = async (input, init = {}) => {
+        const u = new URL(String(input));
+        if (u.pathname === '/town/buy') {
+          posts += 1;
+          const b = typeof body === 'function' ? body(st) : body;
+          return new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+      };
+      const w = makeLegacyTownWorld(dir);
+      const r = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1, use_now: true });
+      if (expectUnlock) {
+        assert.doesNotMatch(r.text, /待核对/, `${name}: ${r.text}`);
+        assert.equal(w.state.pendingTownStall, undefined, `${name} 解锁挂单`);
+      } else {
+        assert.match(r.text, /待核对/, `${name}: ${r.text}`);
+        assert.equal(w.state.pendingTownStall?.stallId, 'st-old', `${name} 保挂单`);
+      }
+      assert.equal(posts, 1);
+      assert.equal(w.state.money.ownCash, 3000);
+      assert.equal((w.state.cookedDishes ?? []).length, 0);
+      assert.equal(w.state.activity ?? null, null);
+      assert.equal(readLedgerV2(dir, 10).length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  try {
+    const base = (st) => ({ ok: false, code: 'SOLD_OUT', message: 'sold out' });
+    // 负例：正向结构白名单之外字段/数组/矛盾类型
+    await run('nested-fulfilled', { ok: false, code: 'SOLD_OUT', data: { result: 'ORDER_FULFILLED' } }, 409, false);
+    await run('nested-amount', { ok: false, code: 'SOLD_OUT', data: { amountCharged: 24, stockDeducted: 1 } }, 409, false);
+    await run('nested-array-true', { ok: false, code: 'SOLD_OUT', data: { successes: [true] } }, 409, false);
+    await run('nested-array-qty', { ok: false, code: 'SOLD_OUT', data: { deductions: [24] } }, 409, false);
+    await run('nested-bool', { ok: false, code: 'SOLD_OUT', data: [{ success: true }] }, 409, false);
+    await run('nested-reason', { ok: false, code: 'SOLD_OUT', data: [{ reason: 'PAYMENT_PENDING' }] }, 409, false);
+    await run('extra-array', { ok: false, code: 'SOLD_OUT', extra: [true] }, 409, false);
+    await run('nil-error', { ok: false, code: 'SOLD_OUT', error: null }, 409, false);
+    await run('same-id-result', { ok: false, code: 'SOLD_OUT', item_id: 'st-old', result: 'ORDER_FULFILLED' }, 409, false);
+    await run('sub-status', { ok: false, code: 'SOLD_OUT', data: { payment_status: 'PAYMENT_ACCEPTED' } }, 409, false);
+    await run('num-mismatch', { ok: false, code: 409, message: 'sold out' }, 200, false);
+    await run('num-unknown', { ok: false, code: 999, message: 'sold out' }, 999, false);
+    // 正例：数字白名单 + HTTP 一致 + 明确文本；clean 结构；身份嵌套
+    for (const code of [400, 403, 404, 409, 410, 422, 429]) {
+      await run(`num-${code}`, { ok: false, code, message: 'sold out' }, code, true);
+    }
+    await run('clean-nested', { ok: false, error: { code: 'OUT_OF_STOCK', message: 'sold out' } }, 409, true);
+    await run('clean-message', { ok: false, message: 'Shop-Closed' }, 200, true);
+    await run('clean-identity-data', { ok: false, code: 'SOLD_OUT', data: [{ stall_id: 'st-old', itemId: 'st-old' }] }, 409, true);
+    void base;
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('㉘ 旧城服成功载荷正向白名单：正常/effects/身份 data 成功；success:false+error、嵌套拒绝/未知字段/矛盾 code 一律 uncertain 保挂单零交货', async () => {
+  const savedFetch = globalThis.fetch;
+  const run = async (name, extra, expectOk) => {
+    const dir = mkdtempSync(join(tmpdir(), `life-old-success-${name}-`));
+    try {
+      let posts = 0;
+      const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 6, freshVeg: false };
+      globalThis.fetch = async (input) => {
+        const u = new URL(String(input));
+        if (u.pathname === '/town/buy') {
+          posts += 1;
+          st.stock -= 1;
+          return new Response(JSON.stringify({
+            ok: true, ...st, ...extra,
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+      };
+      const w = makeLegacyTownWorld(dir);
+      const r = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+      if (expectOk) {
+        assert.match(r.text, /买了番茄鸡蛋汤/, `${name}: ${r.text}`);
+        assert.equal(w.state.pendingTownStall, undefined, `${name} 成功清挂单`);
+        assert.equal(w.state.money.ownCash, 2976);
+        assert.equal((w.state.cookedDishes ?? []).length, 1);
+        assert.equal(readLedgerV2(dir, 10).length, 1);
+      } else {
+        assert.match(r.text, /待核对/, `${name}: ${r.text}`);
+        assert.equal(w.state.pendingTownStall?.stallId, 'st-old', `${name} 保挂单`);
+        assert.equal(w.state.money.ownCash, 3000);
+        assert.equal((w.state.cookedDishes ?? []).length, 0);
+        assert.equal(w.state.activity ?? null, null);
+        assert.equal(readLedgerV2(dir, 10).length, 0);
+      }
+      assert.equal(posts, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  try {
+    await run('normal', {}, true);
+    await run('effects', { effects: { fun: 14, social: 18 } }, true);
+    await run('identity-data', { data: [{ stallId: 'st-old', item_id: 'st-old' }] }, true);
+    await run('success-true', { success: true }, true);
+    await run('success-false-error', { success: false, error: 'SOLD_OUT' }, false);
+    await run('nested-reject', { data: { ok: false, status: 'REJECTED' } }, false);
+    await run('both-conflict', { code: 'PROCESSING', message: 'result unknown' }, false);
+    await run('unknown-extra', { extra: 'x' }, false);
+    await run('nested-unknown', { data: { orderId: 'ord1' } }, false);
+    await run('bad-effects-key', { effects: { hacked: 1 } }, false);
+    await run('bad-category', { category: 'unknown_cat' }, false);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});

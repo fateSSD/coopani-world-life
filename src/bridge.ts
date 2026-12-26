@@ -1728,18 +1728,31 @@ const TOWN_BUY_REJECT_REASONS = new Set<string>([
   'item not found', 'product not found',
   'failed', 'rejected', 'declined', 'cancelled', 'canceled',
 ]);
-/* 已知数字拒绝码白名单：仅明确表示未成交/拒绝的 HTTP 风格状态；未知数字码（如 999）一律 uncertain。 */
+/* 已知数字拒绝码白名单：必须与 HTTP 状态一致且带明确未成交文本，才可解除待核对。 */
 const TOWN_BUY_REJECT_NUMERIC_CODES = new Set<number>([400, 403, 404, 409, 410, 422, 429]);
-const TOWN_BUY_CODE_KEYS = new Set<string>(['code', 'errorcode', 'status', 'state']);
-const TOWN_BUY_MESSAGE_KEYS = new Set<string>(['message', 'msg', 'errormessage', 'note', 'detail', 'details', 'reason', 'description', 'text']);
-const TOWN_BUY_ID_KEYS = new Set<string>(['stallId', 'stall_id', 'itemId', 'item_id']);
-/* 任何位置出现“已成交/已扣款/处理中/结果未知/超时/可能重试”等肯定或含混语义，均不得解除待核对。 */
+const TOWN_BUY_ALLOWED_SUCCESS_CODES = new Set<string>([
+  'ok', 'success', 'succeeded', 'completed', 'complete', 'done', 'created', 'accepted', 'paid', 'fulfilled',
+]);
+const TOWN_BUY_ALLOWED_SUCCESS_STATUS = new Set<string>([
+  'ok', 'success', 'succeeded', 'completed', 'complete', 'done', 'created', 'accepted', 'confirmed', 'settled',
+  'paid', 'fulfilled', 'delivered', 'captured',
+]);
+/* 拒绝语义中不得出现的肯定成交/已扣款/处理中/结果未知/超时/含混文本（正向结构白名单之外的额外防线）。 */
 const TOWN_BUY_CONTRADICTION_RE = /\b(?:fulfilled?|already|received?|accepted?|payment|paid|charged|deducted|debited|completed?|succeeded|confirmed|settled|captured|shipped|delivered|processed|processing|pending|in[\s_-]*progress|timeout|timed[\s_-]*out|unknown|uncertain|unconfirmed|retry|retryable|maybe|perhaps|not[\s_-]*yet|unavailable)\b|成交|已扣|扣款|已付款|已支付|已收款|已受理|已接受|已确认|已处理|已完成|成功|处理中|待处理|排队|结果未知|未知|超时|可能|重试|稍后|待核对|不确定|未确认|已出库|已发货/i;
+/* 成功包冲突扫描（递归）：拒绝/失败/处理中/未知/超时等语义或矛盾状态。 */
+const TOWN_BUY_SUCCESS_CONFLICT_RE = /\b(?:error|failed?|failure|reject(?:ed)?|declin(?:ed)?|cancel(?:led|ed)?|den(?:y|ied)|invalid|sold[\s_-]*out|out[\s_-]*of[\s_-]*stock|not[\s_-]*found|closed|expired|processing|pending|in[\s_-]*progress|timeout|timed[\s_-]*out|unknown|uncertain|unconfirmed|retry|retryable|maybe|perhaps|not[\s_-]*yet|unavailable)\b|待核对|处理中|待处理|未知|超时|不确定|未确认|失败|拒绝|取消|售罄|卖光|打烊|收摊|过期/i;
+const TOWN_BUY_ID_KEYS = new Set<string>(['stallId', 'stall_id', 'itemId', 'item_id']);
+const TOWN_BUY_EFFECT_KEYS = new Set<string>(['food', 'energy', 'clean', 'fun', 'social', 'knowledge', 'fitness']);
 const canonTownBuyReason = (v: unknown): string =>
   String(v ?? '').trim().toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ');
 const canonKey = (k: string): string => k.toLowerCase().replace(/[-_]/g, '');
+const isExactCents = (v: unknown): v is number => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return false;
+  const cents = v * 100;
+  return Number.isFinite(cents) && Math.abs(cents - Math.round(cents)) <= 1e-6 && Math.round(cents) > 0;
+};
 
-/** 四个身份别名只要出现（非 undefined）即必须是原生字符串且等于请求 stallId；递归检查嵌套对象。 */
+/** 四个身份别名只要出现（非 undefined）即必须是原生字符串且等于请求 stallId；递归检查嵌套对象/数组。 */
 function townBuyIdentityMismatch(obj: any, stallId: string): boolean {
   const expected = String(stallId).trim();
   const seen = new Set<unknown>();
@@ -1763,112 +1776,226 @@ function townBuyIdentityMismatch(obj: any, stallId: string): boolean {
   return visit(obj, 0);
 }
 
+/** 身份容器（成功/拒绝中的 data 等）：仅允许递归的身份别名对象/数组，且值均等于请求 stallId。 */
+function townBuyIdentityContainerOk(v: any, stallId: string, depth = 0): boolean {
+  const expected = String(stallId).trim();
+  if (depth > 6) return false;
+  if (Array.isArray(v)) return v.every((x) => townBuyIdentityContainerOk(x, stallId, depth + 1));
+  if (!v || typeof v !== 'object') return false;
+  let keys = 0;
+  for (const [k, val] of Object.entries(v)) {
+    if (!TOWN_BUY_ID_KEYS.has(k)) return false;
+    keys += 1;
+    if (val !== undefined && (typeof val !== 'string' || val.trim() !== expected)) return false;
+  }
+  return keys > 0;
+}
+
 /**
- * 拒绝载荷全字段/嵌套一致性校验：
- * - 所有 code/errorCode/status/error 字符串或已知数字码、所有 message/msg/errorMessage/note/detail 文本必须均为白名单；
- * - 任意对象里出现 ok/success 非 false、未知类型/未知码、或任何位置出现成交/已扣/处理中/未知/超时等含混或肯定语义，
- *   以及码与消息互相矛盾，一律返回 reject=false（保留待核对挂单）。
+ * 拒绝载荷正向白名单校验（递归）：
+ * - 仅允许已知 rejection 字段（ok/success:false、error、code/errorCode、message/msg/errorMessage/note/detail/reason/description、
+ *   status/state、身份别名、data/order/result 身份容器/已知拒绝文本）及其合法类型/取值；
+ * - 未知字段、额外嵌套对象/数组、null、布尔真值、未知数值、身份不符、成交/已扣/处理中等语义一律失败；
+ * - 数字 code/status 仅允许已知集合且必须与 HTTP 状态一致，并要求至少一条明确未成交文本；
+ * - 字符串码/消息全部必须整词命中拒绝白名单且不含相反/含混语义。
  */
-function townBuyRejectionOf(obj: any): { reject: boolean; rawErr: string; rawMsg: string } {
-  const codes: string[] = [];
-  const msgs: string[] = [];
+function townBuyRejectionOf(obj: any, stallId: string, httpStatus: number): { reject: boolean; rawErr: string; rawMsg: string } {
   let bad = false;
-  let hasEvidence = false;
+  let evidence = false;
+  let textEvidence = 0;
+  let numericCodeSeen = false;
   let firstCode = '';
   let firstMsg = '';
-  const pushCode = (v: unknown): void => {
-    hasEvidence = true;
-    if (typeof v === 'string') {
-      const t = v.trim();
-      if (!t) { bad = true; return; }
-      if (!firstCode) firstCode = t;
-      codes.push(t);
+  const expectedId = String(stallId).trim();
+  const messageString = (v: unknown): boolean => {
+    if (typeof v !== 'string') return false;
+    const t = v.trim();
+    if (!t) return false;
+    if (TOWN_BUY_CONTRADICTION_RE.test(t)) return false;
+    return TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(t));
+  };
+  const codeLeaf = (val: unknown): void => {
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val) || !TOWN_BUY_REJECT_NUMERIC_CODES.has(val) || val !== httpStatus) { bad = true; return; }
+      numericCodeSeen = true;
+      evidence = true;
+      if (!firstCode) firstCode = String(val);
       return;
     }
-    if (typeof v === 'number') {
-      if (!Number.isFinite(v) || !TOWN_BUY_REJECT_NUMERIC_CODES.has(v)) { bad = true; return; }
-      if (!firstCode) firstCode = String(v);
-      codes.push(String(v));
+    if (typeof val === 'string') {
+      const t = val.trim();
+      if (!t || TOWN_BUY_CONTRADICTION_RE.test(t) || !TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(t))) { bad = true; return; }
+      evidence = true;
+      if (!firstCode) firstCode = t;
       return;
     }
     bad = true;
   };
-  const pushMsg = (v: unknown): void => {
-    hasEvidence = true;
-    if (typeof v !== 'string') { bad = true; return; }
-    const t = v.trim();
-    if (!t) { bad = true; return; }
-    if (!firstMsg) firstMsg = t;
-    msgs.push(t);
-  };
-  const visit = (v: any, depth: number): void => {
-    if (depth > 10) { bad = true; return; }
-    if (typeof v === 'string') {
-      if (TOWN_BUY_CONTRADICTION_RE.test(v)) bad = true;
-      return;
-    }
-    if (typeof v === 'number') {
-      if (!Number.isFinite(v) || !TOWN_BUY_REJECT_NUMERIC_CODES.has(v)) bad = true;
-      return;
-    }
-    if (typeof v !== 'object' || v === null) return;
-    if (Array.isArray(v)) {
-      for (const item of v) {
-        if (typeof item === 'string' && TOWN_BUY_CONTRADICTION_RE.test(item)) { bad = true; continue; }
-        if (item && typeof item === 'object') visit(item, depth + 1);
+  const validateArray = (arr: any[], depth: number): void => {
+    if (depth > 6) { bad = true; return; }
+    for (const item of arr) {
+      if (item === null || item === undefined) { bad = true; continue; }
+      if (typeof item === 'string') {
+        if (messageString(item)) { evidence = true; textEvidence += 1; if (!firstMsg) firstMsg = item.trim(); }
+        else bad = true;
+        continue;
       }
-      return;
+      if (typeof item !== 'object' || Array.isArray(item)) { bad = true; continue; }
+      validateObject(item, depth + 1);
     }
-    for (const [k, val] of Object.entries(v)) {
+  };
+  const validateObject = (o: any, depth: number): void => {
+    if (depth > 6 || !o || typeof o !== 'object' || Array.isArray(o)) { bad = true; return; }
+    for (const [k, val] of Object.entries(o)) {
       const ck = canonKey(k);
       if (ck === 'ok' || ck === 'success') {
         if (val !== false) bad = true;
         continue;
       }
-      if (TOWN_BUY_CODE_KEYS.has(ck)) {
-        pushCode(val);
-        continue;
-      }
-      if (TOWN_BUY_MESSAGE_KEYS.has(ck)) {
-        pushMsg(val);
-        continue;
-      }
-      if (ck === 'error' && typeof val === 'string') {
-        pushCode(val);
-        continue;
-      }
-      if (ck === 'error' && (typeof val === 'number' || typeof val === 'boolean')) {
+      if (ck === 'error') {
+        if (typeof val === 'string') {
+          if (messageString(val)) { evidence = true; textEvidence += 1; if (!firstCode) firstCode = val.trim(); }
+          else bad = true;
+          continue;
+        }
+        if (val && typeof val === 'object' && !Array.isArray(val)) { validateObject(val, depth + 1); continue; }
         bad = true;
         continue;
       }
-      if (typeof val === 'string') {
-        if (TOWN_BUY_CONTRADICTION_RE.test(val)) bad = true;
+      if (ck === 'code' || ck === 'errorcode') {
+        codeLeaf(val);
         continue;
       }
-      if (typeof val === 'number') {
-        if (!Number.isFinite(val)) bad = true;
+      if (ck === 'message' || ck === 'msg' || ck === 'errormessage' || ck === 'note' || ck === 'detail' || ck === 'details' || ck === 'reason' || ck === 'description' || ck === 'text') {
+        if (messageString(val)) { evidence = true; textEvidence += 1; if (!firstMsg) firstMsg = String(val).trim(); }
+        else bad = true;
         continue;
       }
-      if (typeof val === 'boolean') {
-        if (val === true) bad = true;
+      if (ck === 'status' || ck === 'state') {
+        codeLeaf(val);
         continue;
       }
-      if (val && typeof val === 'object') visit(val, depth + 1);
+      if (ck === 'stallid' || ck === 'itemid') {
+        if (val !== undefined) {
+          if (typeof val !== 'string' || val.trim() !== expectedId) bad = true;
+        }
+        continue;
+      }
+      if (ck === 'data' || ck === 'order') {
+        if (Array.isArray(val)) { validateArray(val, depth + 1); continue; }
+        if (val && typeof val === 'object') { validateObject(val, depth + 1); continue; }
+        bad = true;
+        continue;
+      }
+      if (ck === 'result') {
+        if (typeof val === 'string') {
+          if (messageString(val)) { evidence = true; textEvidence += 1; if (!firstMsg) firstMsg = val.trim(); }
+          else bad = true;
+          continue;
+        }
+        if (Array.isArray(val)) { validateArray(val, depth + 1); continue; }
+        if (val && typeof val === 'object') { validateObject(val, depth + 1); continue; }
+        bad = true;
+        continue;
+      }
+      /* 未识别字段（如 extra/data 内成交字段等）一律不得作为明确拒绝依据。 */
+      bad = true;
     }
   };
-  visit(obj, 0);
-  if (bad || !hasEvidence || (!codes.length && !msgs.length)) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
-  if (codes.some((c) => TOWN_BUY_CONTRADICTION_RE.test(c))) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
-  if (msgs.some((m) => TOWN_BUY_CONTRADICTION_RE.test(m))) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
-  if (codes.length && !codes.every((c) => TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(c)))) {
-    return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
-  }
-  if (msgs.length && !msgs.every((m) => TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(m)))) {
-    return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
-  }
-  if (!codes.length && !msgs.length) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { reject: false, rawErr: '', rawMsg: '' };
+  validateObject(obj, 0);
+  if (bad || !evidence || (numericCodeSeen && textEvidence === 0)) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
   return { reject: true, rawErr: firstCode, rawMsg: firstMsg };
 }
+
+/**
+ * 成功载荷正向白名单校验（递归）：
+ * 仅允许协议已知成交字段与类型/取值：
+ *   ok:true；success?:true；item:string；price:原生有限正数且整数分；seller?:string；category?:已知类目；
+ *   freshVeg?:boolean；id?:string；kind?:'goods'|'errand'；stock?:有限>=0；qty?:有限>0；note?:string；
+ *   effects?:仅已知效果键且值有限>=0；stallId/stall_id/itemId/item_id:string 匹配请求；data?:仅身份别名容器。
+ * 未知字段（包括 error/code/status/message/result/amountCharged/stockDeducted 等矛盾或额外字段）一律返回 invalid。
+ */
+function townBuySuccessPayloadInvalid(obj: any, stallId: string): boolean {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return true;
+  let hasOk = false;
+  let hasItem = false;
+  let hasPrice = false;
+  for (const [k, val] of Object.entries(obj)) {
+    const ck = canonKey(k);
+    if (ck === 'ok') {
+      if (val !== true) return true;
+      hasOk = true;
+      continue;
+    }
+    if (ck === 'success') {
+      if (val !== true) return true;
+      continue;
+    }
+    if (ck === 'item') {
+      if (typeof val !== 'string' || !val.trim()) return true;
+      hasItem = true;
+      continue;
+    }
+    if (ck === 'price') {
+      if (!isExactCents(val)) return true;
+      hasPrice = true;
+      continue;
+    }
+    if (ck === 'seller') {
+      if (typeof val !== 'string') return true;
+      continue;
+    }
+    if (ck === 'category') {
+      if (typeof val !== 'string' || !Object.prototype.hasOwnProperty.call(STALL_CATEGORY_LABEL, val)) return true;
+      continue;
+    }
+    if (ck === 'freshveg') {
+      if (typeof val !== 'boolean') return true;
+      continue;
+    }
+    if (ck === 'id') {
+      if (typeof val !== 'string') return true;
+      continue;
+    }
+    if (ck === 'kind') {
+      if (val !== 'goods' && val !== 'errand') return true;
+      continue;
+    }
+    if (ck === 'stock' || ck === 'stockleft') {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return true;
+      continue;
+    }
+    if (ck === 'qty') {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return true;
+      continue;
+    }
+    if (ck === 'note') {
+      if (typeof val !== 'string') return true;
+      continue;
+    }
+    if (ck === 'effects') {
+      if (!val || typeof val !== 'object' || Array.isArray(val)) return true;
+      for (const [ek, ev] of Object.entries(val)) {
+        if (!TOWN_BUY_EFFECT_KEYS.has(ek)) return true;
+        if (typeof ev !== 'number' || !Number.isFinite(ev) || ev < 0) return true;
+      }
+      continue;
+    }
+    if (ck === 'stallid' || ck === 'itemid') {
+      if (val !== undefined && (typeof val !== 'string' || val.trim() !== String(stallId).trim())) return true;
+      continue;
+    }
+    if (ck === 'data') {
+      if (!townBuyIdentityContainerOk(val, stallId)) return true;
+      continue;
+    }
+    /* 未识别字段、成交矛盾字段或额外嵌套对象一律 invalid。 */
+    return true;
+  }
+  return !(hasOk && hasItem && hasPrice);
+}
+
 export async function buyTownStall(
   townUrl: string | readonly string[],
   stallId: string,
@@ -1972,9 +2099,12 @@ export async function buyTownStall(
     if (parsedObject && townBuyIdentityMismatch(parsed, stallId)) {
       return { ok: false, uncertain: true, reason: '市集回执商品标识与摊位不一致，已保留待核对' };
     }
+    if (res.ok && parsedObject && parsed.ok === true && townBuySuccessPayloadInvalid(parsed, stallId)) {
+      return { ok: false, uncertain: true, reason: '市集回执成功状态与协议字段矛盾或含未识别字段，已保留待核对' };
+    }
     if (!res.ok) {
       if (res.status >= 400 && res.status < 500 && res.status !== 408 && parsedObject && parsed.ok === false) {
-        const verdict = townBuyRejectionOf(parsed);
+        const verdict = townBuyRejectionOf(parsed, stallId, res.status);
         if (verdict.reject) return { ok: false, reason: mapReason(verdict.rawErr, verdict.rawMsg, res.status) };
       }
       return { ok: false, uncertain: true, reason: `市集回执状态无法确认（HTTP ${res.status}），已保留待核对` };
@@ -1983,7 +2113,7 @@ export async function buyTownStall(
       return { ok: false, uncertain: true, reason: '市集回执内容不完整，已保留待核对' };
     }
     if (parsed.ok === false) {
-      const verdict = townBuyRejectionOf(parsed);
+      const verdict = townBuyRejectionOf(parsed, stallId, res.status);
       if (verdict.reject) return { ok: false, reason: mapReason(verdict.rawErr, verdict.rawMsg, res.status) };
       return { ok: false, uncertain: true, reason: '市集回执拒绝信息不明确，已保留待核对' };
     }
