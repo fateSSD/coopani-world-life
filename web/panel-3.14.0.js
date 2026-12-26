@@ -1731,11 +1731,18 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
   segs.append(cashSeg);
 
   const actInfoQuick = d.activity || null;
+  const careerActQuick = d.careerActivity || null;
   if (hd.isSleeping || d.asleep) {
     segs.append(el('span', 'lf-sticky-sep', '|'), el('span', 'lf-sticky-seg', '💤 睡眠中'));
   } else if (actInfoQuick && actInfoQuick.label) {
     const qPct = Math.max(0, Math.min(100, Math.round(Number(actInfoQuick.progress || 0) * 100)));
     segs.append(el('span', 'lf-sticky-sep', '|'), el('span', 'lf-sticky-seg', `⏱ 正在：${actInfoQuick.label} (${qPct}%)`));
+  } else if (careerActQuick && careerActQuick.mode === 'exclusive' && careerActQuick.label) {
+    const cm = careerProgressMeta(careerActQuick);
+    segs.append(el('span', 'lf-sticky-sep', '|'), el('span', 'lf-sticky-seg', `⏱ 正在：${careerActQuick.label} (${cm.rawPct}%)`));
+  }
+  if (!hd.isSleeping && !d.asleep && careerActQuick && careerActQuick.mode === 'duty-break' && careerActQuick.label) {
+    segs.append(el('span', 'lf-sticky-sep', '|'), el('span', 'lf-sticky-seg', `☕ 工间休整：${careerActQuick.label}`));
   }
 
   const guideBtn = el('button', 'lf-guide-trigger');
@@ -1762,9 +1769,12 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
 
   const asleepInfo = d.asleep || null;
   const actInfo = d.activity || null;
+  const careerAct = d.careerActivity || null;
+  const hasCareerExclusive = Boolean(careerAct && careerAct.mode === 'exclusive' && !hd.isSleeping && !asleepInfo && !actInfo);
+  const hasCareerBreak = Boolean(careerAct && careerAct.mode === 'duty-break' && !hd.isSleeping && !asleepInfo);
   const travelWork = d.travelWorkout || null;
   const workoutCdMins = Number(d.workoutCooldownMinutes || 0);
-  const hasStatusExtras = Boolean(hd.roomTypeLabel || hd.isSleeping || asleepInfo || actInfo || travelWork || workoutCdMins > 0 || (hd.activeBuffs && hd.activeBuffs.length));
+  const hasStatusExtras = Boolean(hd.roomTypeLabel || hd.isSleeping || asleepInfo || actInfo || hasCareerExclusive || hasCareerBreak || travelWork || workoutCdMins > 0 || (hd.activeBuffs && hd.activeBuffs.length));
   if (hasStatusExtras) {
     const statusRow = el('div', 'lf-sticky-status');
     if (hd.roomTypeLabel) statusRow.append(el('span', 'lf-chip info', hd.roomTypeLabel));
@@ -1834,6 +1844,20 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
       if (netHints.length) actTxt += ` · 净恢复 ${netHints.join('、')}`;
       aBar.append(trk, el('span', 'lf-live-info', actTxt));
       statusRow.append(aBar);
+    } else if (hasCareerExclusive) {
+      const cm = careerProgressMeta(careerAct);
+      const cBar = el('div', 'lf-act-bar');
+      cBar.setAttribute('data-live-type', 'career');
+      cBar.setAttribute('data-live-mode', 'exclusive');
+      if (careerAct.from) cBar.setAttribute('data-live-from', careerAct.from);
+      if (careerAct.until) cBar.setAttribute('data-live-until', careerAct.until);
+      cBar.append(el('strong', null, `⏱️ 正在：${careerAct.label || '职业活动'}`));
+      const trk = el('div', 'lf-sleep-track');
+      const fl = el('div', 'lf-act-fill');
+      fl.style.width = `${cm.pct}%`;
+      trk.append(fl);
+      cBar.append(trk, el('span', 'lf-live-info', `还剩 ${fmtSecClock(cm.remSec)} · ${cm.rawPct}%`));
+      statusRow.append(cBar);
     } else if (travelWork) {
       const tBar = el('div', 'lf-act-bar');
       tBar.setAttribute('data-live-type', 'travel-fit');
@@ -1852,6 +1876,21 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
       trk.append(fl);
       tBar.append(trk, el('span', 'lf-live-info', `体质 +${travelWork.ratePerHour}/时（已 +${acc.toFixed(2)}/${cap}）`));
       statusRow.append(tBar);
+    }
+    if (hasCareerBreak) {
+      const bm = careerProgressMeta(careerAct);
+      const bBar = el('div', 'lf-act-bar');
+      bBar.setAttribute('data-live-type', 'career-break');
+      bBar.setAttribute('data-live-mode', 'duty-break');
+      if (careerAct.from) bBar.setAttribute('data-live-from', careerAct.from);
+      if (careerAct.until) bBar.setAttribute('data-live-until', careerAct.until);
+      bBar.append(el('strong', null, `☕ 工间休整中：${careerAct.label || '值守工间休整'}`));
+      const trk = el('div', 'lf-sleep-track');
+      const fl = el('div', 'lf-act-fill');
+      fl.style.width = `${bm.pct}%`;
+      trk.append(fl);
+      bBar.append(trk, el('span', 'lf-live-info', `还剩 ${fmtSecClock(bm.remSec)} · ${bm.rawPct}%（可吃饭歇息）`));
+      statusRow.append(bBar);
     }
     if (workoutCdMins > 0) {
       const cdH = Math.floor(workoutCdMins / 60);
@@ -1889,6 +1928,16 @@ function fmtSecClock(totalSec) {
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
+function careerProgressMeta(ca) {
+  const nowMs = Date.now();
+  const untilMs = ca && ca.until ? Date.parse(ca.until) : NaN;
+  const fromMs = ca && ca.from ? Date.parse(ca.from) : NaN;
+  const remSec = Number.isFinite(untilMs) ? Math.max(0, Math.ceil((untilMs - nowMs) / 1000)) : 0;
+  const validSpan = Number.isFinite(untilMs) && Number.isFinite(fromMs) && untilMs > fromMs;
+  const p = validSpan ? Math.max(0, Math.min(1, (nowMs - fromMs) / (untilMs - fromMs))) : 0;
+  return { remSec, p, pct: Math.max(4, Math.min(100, Math.round(p * 100))), rawPct: Math.round(p * 100) };
+}
+
 function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
   if (!ctx || typeof ctx.timeout !== 'function') return () => {};
   const clamp100 = (v) => Math.max(0, Math.min(100, Number(v) || 0));
@@ -1920,11 +1969,14 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
     if (!snap) return '';
     const a = snap.activity;
     const z = snap.asleep;
-    if (a) return `a|${a.kind || ''}|${a.id || ''}|${a.label || ''}|${a.from || ''}|${a.until || ''}`;
-    if (z) return `s|${z.from || ''}|${z.until || ''}`;
-    if (snap.travelWorkout) return `t|${snap.travelWorkout.mode || ''}|${snap.travelWorkout.label || ''}`;
-    if (snap.workoutCooldownUntil) return `c|${snap.workoutCooldownUntil}`;
-    return '';
+    const ca = snap.careerActivity;
+    const parts = [];
+    if (a) parts.push(`a|${a.kind || ''}|${a.id || ''}|${a.label || ''}|${a.from || ''}|${a.until || ''}`);
+    if (z) parts.push(`s|${z.from || ''}|${z.until || ''}`);
+    if (ca) parts.push(`ca|${ca.kind || ''}|${ca.phase || ''}|${ca.mode || ''}|${ca.label || ''}|${ca.from || ''}|${ca.until || ''}`);
+    if (snap.travelWorkout) parts.push(`t|${snap.travelWorkout.mode || ''}|${snap.travelWorkout.label || ''}`);
+    if (snap.workoutCooldownUntil) parts.push(`c|${snap.workoutCooldownUntil}`);
+    return parts.join(';');
   };
 
   /*
@@ -1946,6 +1998,7 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
       if (fresh.vitalsExact) cur.vitalsExact = fresh.vitalsExact;
       if (fresh.snapshotAtMs) cur.snapshotAtMs = fresh.snapshotAtMs;
       if (fresh.activity !== undefined) cur.activity = fresh.activity;
+      if (fresh.careerActivity !== undefined) cur.careerActivity = fresh.careerActivity ?? null;
       if (fresh.asleep !== undefined) cur.asleep = fresh.asleep;
       cur.syncSeq = typeof reqSeq === 'number' ? reqSeq : cur.syncSeq;
     }
@@ -1978,8 +2031,14 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
 
   const tickDom = () => {
     if (disposed) return false;
-    if (!headerSlot || typeof headerSlot.querySelectorAll !== 'function') return false;
-    const bars = headerSlot.querySelectorAll('[data-live-type]');
+    const barSet = new Set();
+    if (headerSlot && typeof headerSlot.querySelectorAll === 'function') {
+      for (const b of headerSlot.querySelectorAll('[data-live-type]')) barSet.add(b);
+    }
+    if (ctx.root && typeof ctx.root.querySelectorAll === 'function') {
+      for (const b of ctx.root.querySelectorAll('[data-live-type]')) barSet.add(b);
+    }
+    const bars = Array.from(barSet);
     const snap = typeof getSnap === 'function' ? getSnap() : null;
     /* 五维平滑外推：与同刻 vitalsExact + vitalRatesPerSec 同源，到期/满点即停。 */
     const vitalRoot = (ctx.root && typeof ctx.root.querySelectorAll === 'function') ? ctx.root : headerSlot;
@@ -2062,6 +2121,8 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
           const eTxt = eVal ? ` · 精力约 ${eVal}` : '';
           const sp = bar.getAttribute('data-live-sleep-prefix') !== '0';
           infoEl.textContent = `还剩 ${fmtSecClock(remSec)} · 约 ${fmtLocal(untilIso, 'hm')} 醒${eTxt} · ${Math.round(p * 100)}%${sp ? ' · 聊天带睡眠前缀' : ''}`;
+        } else if (kind === 'career-break' || (kind === 'career-card' && bar.getAttribute('data-live-mode') === 'duty-break')) {
+          infoEl.textContent = `还剩 ${fmtSecClock(remSec)} · ${Math.round(p * 100)}%（可吃饭歇息）`;
         } else {
           let txt = `还剩 ${fmtSecClock(remSec)} · ${Math.round(p * 100)}%`;
           const gLabel = bar.getAttribute('data-live-gain-label');
@@ -2092,7 +2153,7 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
   const ensureLoop = () => {
     if (disposed) return;
     const snap = typeof getSnap === 'function' ? getSnap() : null;
-    const active = Boolean(snap && (snap.asleep || snap.activity || snap.travelWorkout || snap.workoutCooldownUntil));
+    const active = Boolean(snap && (snap.asleep || snap.activity || snap.careerActivity || snap.travelWorkout || snap.workoutCooldownUntil));
     if (!active) {
       lastActiveSig = '';
       halted = true;
@@ -3847,6 +3908,22 @@ function renderModSlots(container, cards, slotPoint, modal, opts) {
           row.append(el('span', `lf-chip ${mapTone}`.trim(), `${it.label}：${it.value}`));
         }
         card.append(row);
+      } else if (blk.type === 'live' && blk.until) {
+        const lm = careerProgressMeta(blk);
+        const lBar = el('div', 'lf-act-bar');
+        lBar.setAttribute('data-live-type', 'career-card');
+        lBar.setAttribute('data-live-mode', blk.mode || 'exclusive');
+        if (blk.from) lBar.setAttribute('data-live-from', blk.from);
+        lBar.setAttribute('data-live-until', blk.until);
+        lBar.style.marginBottom = '8px';
+        lBar.append(el('strong', null, `${blk.mode === 'duty-break' ? '☕ 工间休整' : '⏱️ 进行中'}：${blk.label || ''}`));
+        const trk = el('div', 'lf-sleep-track');
+        const fl = el('div', 'lf-act-fill');
+        fl.style.width = `${lm.pct}%`;
+        trk.append(fl);
+        const suffix = blk.mode === 'duty-break' ? '（可吃饭歇息）' : '';
+        lBar.append(trk, el('span', 'lf-live-info', `还剩 ${fmtSecClock(lm.remSec)} · ${lm.rawPct}%${suffix}`));
+        card.append(lBar);
       } else if (blk.type === 'progress') {
         const pWrap = el('div', 'lf-vital');
         pWrap.append(el('span', 'k', blk.label || ''));
@@ -4215,7 +4292,7 @@ function renderFarmSection(farmSec, d, modal, runOp, fUi, rerender) {
             fBtns.append(hb);
           }
           if (!farm.leased) {
-            const rb = el('button', 'lf-btn sm farm-act', `签城郊菜地 ¥${(d.leaseConfig && d.leaseConfig.signupFee) || 120}`);
+            const rb = el('button', 'lf-btn sm farm-act', `签城郊菜地 ¥${(d.leaseConfig && d.leaseConfig.signupFee) || 100}`);
             rb.type = 'button';
             rb.addEventListener('click', () => runOp('rentFarm', {}, rb));
             fBtns.append(rb);
@@ -4506,7 +4583,7 @@ function renderFarmSection(farmSec, d, modal, runOp, fUi, rerender) {
           const gBody = el('div', null);
           gBody.append(
             el('p', 'lf-sec', '1. 蔬菜需每日浇水且可每季施 1 次肥：累计浇水 ≥2 次产量 +1，应季节气再 +1，有机堆肥/钾肥/营养液各自提速或增产。'),
-            el('p', 'lf-sec', '2. 鸡牛育成后持续产蛋奶（留栏越久越划算）；育珠蚌持续产珠受自动保护；城郊菜地月租 ¥100、农牧场月租 ¥180。'),
+            el('p', 'lf-sec', '2. 鸡牛育成后持续产蛋奶（留栏越久越划算）；育珠蚌持续产珠受自动保护；城郊菜地首签 ¥100 / 月租 ¥150，城郊牧场首签 ¥180 / 月租 ¥240。'),
           );
           gFold.append(gSum, gBody);
           bindFoldState(gFold, fUi.foldOpen, 'guide', gHint, '点击展开攻略', '点击收起');
@@ -5403,7 +5480,7 @@ const panels = {
         };
 
         // 面板家居操作防连点：同类方法在途时丢弃重复点击并禁用触发按钮。
-        const inflightOps = new Set();
+        const inflightOps = fUi.inflightOps;
         const runOp = (method, payload, triggerBtn) => {
           if (inflightOps.has(method)) return false;
           inflightOps.add(method);
