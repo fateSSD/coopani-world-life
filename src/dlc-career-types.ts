@@ -7,7 +7,7 @@
  */
 import type { KnowledgeDomain } from './knowledge.ts';
 import type { BusyLease } from './dlc-companion.ts';
-import { CAREER_MAJOR_LABEL, CAREER_SCHOOL_TIER_SPECS, careerCourseName } from './dlc-career-data.ts';
+import { CAREER_MAJOR_LABEL, CAREER_MAJOR_SPECS, CAREER_SCHOOL_TIER_SPECS, careerCourseName } from './dlc-career-data.ts';
 
 export type CareerSchoolTier = 'basic' | 'hobby' | 'professional' | 'research';
 export type CareerCertLevel = 'junior' | 'mid' | 'senior';
@@ -517,8 +517,14 @@ export function resumeDlcCareerTimers(state: { busyLease?: BusyLease | null; dlc
       // 到期提醒的已提醒时刻随停表一起顺延，重开不会立刻重复提醒
       if (e.warnedForExpiryMs !== undefined) e.warnedForExpiryMs += delta;
     }
-    if (c.school.activeClass) c.school.activeClass.endsAtMs += delta;
-    if (c.school.activeSchoolExam) c.school.activeSchoolExam.endsAtMs += delta;
+    if (c.school.activeClass) {
+      c.school.activeClass.endsAtMs += delta;
+      c.school.activeClass.startedAtMs += delta;
+    }
+    if (c.school.activeSchoolExam) {
+      c.school.activeSchoolExam.endsAtMs += delta;
+      c.school.activeSchoolExam.startedAtMs += delta;
+    }
     // 阶段 2：进行中的执照考试 / 正式班 / 兼职同样停表顺延（起始时刻一并顺延，早退进度按真实工作时长算）
     if (c.activeExam) {
       c.activeExam.endsAtMs += delta;
@@ -549,23 +555,42 @@ export function resumeDlcCareerTimers(state: { busyLease?: BusyLease | null; dlc
     if (shift) {
       // 阶段 2 正式班：按当班阶段恢复 独占 / 值守工间 / 续班 租约
       const inBreak = shift.phase === 'duty_break';
+      const isOvertime = shift.phase === 'overtime';
       const major = CAREER_MAJOR_LABEL[shift.major as keyof typeof CAREER_MAJOR_LABEL] ?? shift.major;
+      const shiftTplName = CAREER_MAJOR_SPECS.find((s) => s.id === shift.major)?.shifts.find((t) => t.id === shift.shiftId)?.name;
+      const startMs = isOvertime
+        ? (shift.overtimeStartedAtMs ?? shift.baseEndsAtMs)
+        : inBreak ? shift.baseEndsAtMs : shift.startedAtMs;
+      const endMs = (isOvertime ? shift.overtimeEndsAtMs : inBreak ? shift.dutyBreakEndsAtMs : shift.baseEndsAtMs) ?? shift.baseEndsAtMs;
+      const label = isOvertime
+        ? `${major}值守续班`
+        : inBreak
+          ? `${major}值守工间休整`
+          : shiftTplName ? `${major}·${shiftTplName}` : `${major}当班`;
       state.busyLease = {
         leaseId: `dlc-career-resume-${nowMs.toString(36)}`,
         kind: inBreak ? 'dlc_career_duty_break' : 'dlc_career_shift',
         mode: inBreak ? 'duty-break' : 'exclusive',
-        until: new Date((shift.phase === 'overtime' ? shift.overtimeEndsAtMs : inBreak ? shift.dutyBreakEndsAtMs : shift.baseEndsAtMs) ?? shift.baseEndsAtMs).toISOString(),
-        label: `${major}当班`,
-        startedAt: new Date(shift.startedAtMs).toISOString(),
+        until: new Date(endMs).toISOString(),
+        label,
+        startedAt: new Date(startMs).toISOString(),
       };
     } else if (careerExam || offer) {
       const p = careerExam ?? offer!;
+      const examLabel = careerExam
+        ? (() => {
+            const major = CAREER_MAJOR_LABEL[careerExam.major as keyof typeof CAREER_MAJOR_LABEL] ?? careerExam.major;
+            const lvMap: Record<CareerCertLevel, string> = { junior: '初级', mid: '中级', senior: '高级' };
+            const kindMap: Record<CareerActiveExam['examKind'], string> = { initial: '首考', renew: '复核', retake: '补考' };
+            return `${major}${lvMap[careerExam.level] ?? ''}执业资格${kindMap[careerExam.examKind] ?? '考试'}`;
+          })()
+        : offer!.name;
       state.busyLease = {
         leaseId: `dlc-career-resume-${nowMs.toString(36)}`,
         kind: careerExam ? 'dlc_career_exam' : 'dlc_career_part_time',
         mode: 'exclusive',
         until: new Date(p.endsAtMs).toISOString(),
-        label: careerExam ? '执业资格考试' : offer!.name,
+        label: examLabel,
         startedAt: new Date(p.startedAtMs).toISOString(),
       };
     } else {

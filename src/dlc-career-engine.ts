@@ -613,7 +613,7 @@ function settleShift(state: LifeState, c: DlcCareerState, nowMs: number, rng: ()
     if (shift.mode === 'duty') {
       shift.phase = 'duty_break';
       shift.dutyBreakEndsAtMs = shift.baseEndsAtMs + DUTY_BREAK_MS;
-      setLease(state, 'dlc_career_duty_break', 'duty-break', `${majorLabel(shift.major)}值守工间休整`, nowMs, shift.dutyBreakEndsAtMs);
+      setLease(state, 'dlc_career_duty_break', 'duty-break', `${majorLabel(shift.major)}值守工间休整`, shift.baseEndsAtMs, shift.dutyBreakEndsAtMs);
       notes.push({ text: `进入 ${DUTY_BREAK_MS / MIN_MS} 分钟工间休整：可以吃饭、歇息，也可以续班 ${OVERTIME.min}–${OVERTIME.max} 分钟。`, trigger: 'flush' });
     } else {
       c.activeShift = null;

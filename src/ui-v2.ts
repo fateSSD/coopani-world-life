@@ -52,8 +52,21 @@ export type UiSlotTone = 'default' | 'ok' | 'warn' | 'danger' | 'own' | 'allow';
 export type UiSlotBlock =
   | { type: 'kv'; items: Array<{ label: string; value: string; tone?: UiSlotTone }> }
   | { type: 'progress'; label: string; current: number; max: number; hint?: string }
+  | { type: 'live'; label: string; mode: 'exclusive' | 'duty-break'; kind: string; phase: string; from: string; until: string }
   | { type: 'sparkline'; label: string; points: number[]; deltaPct: number }
   | { type: 'note'; text: string; tone?: 'info' | 'warn' };
+
+export interface UiCareerActivity {
+  id: string;
+  kind: 'dlc_career_school_exam' | 'dlc_career_class' | 'dlc_career_exam' | 'dlc_career_shift' | 'dlc_career_duty_break' | 'dlc_career_part_time';
+  mode: 'exclusive' | 'duty-break';
+  label: string;
+  phase: string;
+  from: string;
+  until: string;
+  startedAtMs: number;
+  endsAtMs: number;
+}
 
 export interface UiSlotCardPayload {
   modId: string;

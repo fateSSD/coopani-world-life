@@ -1516,6 +1516,144 @@ export class LifeWorld implements World {
     };
   }
 
+  /** 三期职业学院独立实时进度投影（不覆盖 snapshot.activity，不影响 life-public.json 避让契约）。 */
+  private projectCareerActivity(now: Date): {
+    id: string;
+    kind: 'dlc_career_school_exam' | 'dlc_career_class' | 'dlc_career_exam' | 'dlc_career_shift' | 'dlc_career_duty_break' | 'dlc_career_part_time';
+    mode: 'exclusive' | 'duty-break';
+    label: string;
+    phase: string;
+    from: string;
+    until: string;
+    startedAtMs: number;
+    endsAtMs: number;
+  } | null {
+    if (!this.cfg.dlcCareerAcademyEnabled) return null;
+    const c = this.state.dlcCareer;
+    if (!c || c.pausedAtMs !== null) return null;
+    const nowMs = now.getTime();
+    const majorText = (m: string) => CAREER_MAJOR_LABEL[m as keyof typeof CAREER_MAJOR_LABEL] ?? m;
+    const tierText = (t: string) => CAREER_SCHOOL_TIER_SPECS.find((x) => x.tier === t)?.label ?? '';
+    const lvMap: Record<string, string> = { junior: '初级', mid: '中级', senior: '高级' };
+    const examKindMap: Record<string, string> = { initial: '首考', renew: '复核', retake: '补考' };
+
+    const schoolExam = c.school.activeSchoolExam;
+    if (schoolExam && schoolExam.endsAtMs > nowMs) {
+      const major = majorText(schoolExam.major);
+      const label = schoolExam.kind === 'placement'
+        ? `${major}${tierText(schoolExam.tier)}插班考`
+        : `${careerCourseName(major, schoolExam.tier)}毕业考`;
+      return {
+        id: 'dlc_career_school_exam',
+        kind: 'dlc_career_school_exam',
+        mode: 'exclusive',
+        label,
+        phase: schoolExam.kind,
+        from: new Date(schoolExam.startedAtMs).toISOString(),
+        until: new Date(schoolExam.endsAtMs).toISOString(),
+        startedAtMs: schoolExam.startedAtMs,
+        endsAtMs: schoolExam.endsAtMs,
+      };
+    }
+
+    const cls = c.school.activeClass;
+    if (cls && cls.endsAtMs > nowMs) {
+      const major = majorText(cls.major);
+      const lessonLabel = cls.lessonIndex === 1 ? '理论课' : '实操课';
+      return {
+        id: 'dlc_career_class',
+        kind: 'dlc_career_class',
+        mode: 'exclusive',
+        label: `${careerCourseName(major, cls.tier)}第 ${cls.lessonIndex} 节${lessonLabel}`,
+        phase: cls.lessonIndex === 1 ? 'theory' : 'practice',
+        from: new Date(cls.startedAtMs).toISOString(),
+        until: new Date(cls.endsAtMs).toISOString(),
+        startedAtMs: cls.startedAtMs,
+        endsAtMs: cls.endsAtMs,
+      };
+    }
+
+    const exam = c.activeExam;
+    if (exam && exam.endsAtMs > nowMs) {
+      const major = majorText(exam.major);
+      return {
+        id: 'dlc_career_exam',
+        kind: 'dlc_career_exam',
+        mode: 'exclusive',
+        label: `${major}${lvMap[exam.level] ?? ''}执业资格${examKindMap[exam.examKind] ?? '考试'}`,
+        phase: exam.examKind,
+        from: new Date(exam.startedAtMs).toISOString(),
+        until: new Date(exam.endsAtMs).toISOString(),
+        startedAtMs: exam.startedAtMs,
+        endsAtMs: exam.endsAtMs,
+      };
+    }
+
+    const shift = c.activeShift;
+    if (shift) {
+      const major = majorText(shift.major);
+      if (shift.phase === 'working' && shift.baseEndsAtMs > nowMs) {
+        const shiftTpl = CAREER_MAJOR_SPECS.flatMap((s) => s.shifts).find((t) => t.id === shift.shiftId);
+        return {
+          id: 'dlc_career_shift',
+          kind: 'dlc_career_shift',
+          mode: 'exclusive',
+          label: shiftTpl ? `${major}·${shiftTpl.name}` : `${major}当班`,
+          phase: 'working',
+          from: new Date(shift.startedAtMs).toISOString(),
+          until: new Date(shift.baseEndsAtMs).toISOString(),
+          startedAtMs: shift.startedAtMs,
+          endsAtMs: shift.baseEndsAtMs,
+        };
+      }
+      if (shift.phase === 'duty_break' && (shift.dutyBreakEndsAtMs ?? 0) > nowMs) {
+        const endMs = shift.dutyBreakEndsAtMs!;
+        return {
+          id: 'dlc_career_duty_break',
+          kind: 'dlc_career_duty_break',
+          mode: 'duty-break',
+          label: `${major}值守工间休整`,
+          phase: 'duty_break',
+          from: new Date(shift.baseEndsAtMs).toISOString(),
+          until: new Date(endMs).toISOString(),
+          startedAtMs: shift.baseEndsAtMs,
+          endsAtMs: endMs,
+        };
+      }
+      if (shift.phase === 'overtime' && (shift.overtimeEndsAtMs ?? 0) > nowMs) {
+        const startMs = shift.overtimeStartedAtMs ?? shift.baseEndsAtMs;
+        const endMs = shift.overtimeEndsAtMs!;
+        return {
+          id: 'dlc_career_shift',
+          kind: 'dlc_career_shift',
+          mode: 'exclusive',
+          label: `${major}值守续班`,
+          phase: 'overtime',
+          from: new Date(startMs).toISOString(),
+          until: new Date(endMs).toISOString(),
+          startedAtMs: startMs,
+          endsAtMs: endMs,
+        };
+      }
+    }
+
+    const offer = c.partTime.activeOffer;
+    if (offer && offer.endsAtMs > nowMs) {
+      return {
+        id: 'dlc_career_part_time',
+        kind: 'dlc_career_part_time',
+        mode: 'exclusive',
+        label: offer.name,
+        phase: 'working',
+        from: new Date(offer.startedAtMs).toISOString(),
+        until: new Date(offer.endsAtMs).toISOString(),
+        startedAtMs: offer.startedAtMs,
+        endsAtMs: offer.endsAtMs,
+      };
+    }
+    return null;
+  }
+
   /** 三期职业学院只读卡片：关闭时零卡片；开启时 3 张挂在职业页 + 1 张挂在官方生态区，全部 readOnly、纯中文。 */
   private careerAcademySlotCards(now: Date): Record<string, unknown>[] {
     if (!this.cfg.dlcCareerAcademyEnabled) return [];
@@ -1595,16 +1733,30 @@ export class LifeWorld implements World {
     const schoolExam = c?.school.activeSchoolExam;
     const offer = c?.partTime.activeOffer;
     const shiftTpl = shift ? specs.flatMap((s) => s.shifts).find((t) => t.id === shift.shiftId) : undefined;
-    const activeText = shift
-      ? `${shiftTpl?.name ?? ''} · ${L[shift.mode]} · ${L[shift.phase]} · 约 ${minsLeft((shift.phase === 'overtime' ? shift.overtimeEndsAtMs : shift.phase === 'duty_break' ? shift.dutyBreakEndsAtMs : shift.baseEndsAtMs) ?? shift.baseEndsAtMs)} 分钟后结束`
-      : exam ? `${CAREER_MAJOR_LABEL[exam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${L[exam.level]}资格考试 · 约 ${minsLeft(exam.endsAtMs)} 分钟后出成绩`
-        : cls ? `${careerCourseName(CAREER_MAJOR_LABEL[cls.major as keyof typeof CAREER_MAJOR_LABEL] ?? '', cls.tier)}第 ${cls.lessonIndex} 节课 · 约 ${minsLeft(cls.endsAtMs)} 分钟后下课`
-          : schoolExam ? `${CAREER_MAJOR_LABEL[schoolExam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${tierLabel[schoolExam.tier] ?? ''}${L[schoolExam.kind]} · 约 ${minsLeft(schoolExam.endsAtMs)} 分钟后出成绩`
-            : offer ? `兼职「${offer.name}」· 约 ${minsLeft(offer.endsAtMs)} 分钟后完工`
-              : '此刻没有进行中的班次、课程或考试';
+    const activeText = c?.pausedAtMs != null
+      ? '已暂停'
+      : shift
+        ? `${shiftTpl?.name ?? ''} · ${L[shift.mode]} · ${L[shift.phase]} · 约 ${minsLeft((shift.phase === 'overtime' ? shift.overtimeEndsAtMs : shift.phase === 'duty_break' ? shift.dutyBreakEndsAtMs : shift.baseEndsAtMs) ?? shift.baseEndsAtMs)} 分钟后结束`
+        : exam ? `${CAREER_MAJOR_LABEL[exam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${L[exam.level]}资格考试 · 约 ${minsLeft(exam.endsAtMs)} 分钟后出成绩`
+          : cls ? `${careerCourseName(CAREER_MAJOR_LABEL[cls.major as keyof typeof CAREER_MAJOR_LABEL] ?? '', cls.tier)}第 ${cls.lessonIndex} 节课 · 约 ${minsLeft(cls.endsAtMs)} 分钟后下课`
+            : schoolExam ? `${CAREER_MAJOR_LABEL[schoolExam.major as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${tierLabel[schoolExam.tier] ?? ''}${L[schoolExam.kind]} · 约 ${minsLeft(schoolExam.endsAtMs)} 分钟后出成绩`
+              : offer ? `兼职「${offer.name}」· 约 ${minsLeft(offer.endsAtMs)} 分钟后完工`
+                : '此刻没有进行中的班次、课程或考试';
+    const activeCareer = this.projectCareerActivity(now);
     const shiftCard = {
       modId: 'dlc_career_shift', slot: 'career_academy_extra', order: 3, title: '当班进度与今日兼职板', badgeText: '班次与兼职', readOnly: true,
       blocks: [
+        ...(activeCareer
+          ? [{
+              type: 'live',
+              label: activeCareer.label,
+              mode: activeCareer.mode,
+              kind: activeCareer.kind,
+              phase: activeCareer.phase,
+              from: activeCareer.from,
+              until: activeCareer.until,
+            }]
+          : []),
         { type: 'kv', items: [
           { label: '当前进度', value: activeText },
           { label: '今日出工', value: c?.leave.leaveDays.includes(today) ? '今日带薪休整' : this.state.job.lastAt === today ? '已出工' : '尚未出工' },
@@ -24203,6 +24355,7 @@ export class LifeWorld implements World {
         }
         return {
           ...this.panelSnapshot(now),
+          ...this.farmRanchPayload(now),
           photos: this.albumSnapshot({ includeDataUrl: false }),
           photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
           photoDir: this.photoBook.rootDir,
@@ -25273,11 +25426,6 @@ export class LifeWorld implements World {
         const wsCatMarket = this.getWorkshopCatalog();
         const mergedMarket = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, wsCatMarket);
         const activeRecipes = getActiveRecipePool(this.state, mergedMarket.dishes);
-        const curMode: Exclude<HelperMode, 'off'> = this.state.farmHelper.mode === 'full' ? 'full' : 'care';
-        const pendingWork = countPendingFarmWork(this.state, curMode, now);
-        const qPlots = pendingWork.total > 0 ? pendingWork.workPlots : this.state.farm.plots.length;
-        const qPens = pendingWork.total > 0 ? pendingWork.workPens : this.state.ranch.pens.length;
-        const coreProf = this.state.coreProficiency ?? { agriExp: 0, ranchExp: 0, agriHours: 0, ranchHours: 0 };
         const shopIdentity = this.currentHubShopIdentity();
         const validDlcShop = this.getValidDlcShop(shopIdentity);
         const validMyShopCache = this.getValidMyShopCache(shopIdentity);
@@ -25419,27 +25567,12 @@ export class LifeWorld implements World {
             Math.round(Number(this.state.skills?.arts ?? 0)),
           ),
         };
+        const farmRanch = this.farmRanchPayload(now, { myShopSummary });
         return {
           ...this.panelSnapshot(now),
           career: buildCareerField(),
-          seeds: SEEDS,
-          animals: ANIMALS,
+          ...farmRanch,
           recipes: activeRecipes,
-          coreProficiency: {
-            ...coreProf,
-            agriLevel: computeCoreProficiencyLevel(coreProf.agriExp),
-            ranchLevel: computeCoreProficiencyLevel(coreProf.ranchExp),
-          },
-          dlcEstate: {
-            enabled: !isDlcEstateFrozen(this.state),
-            farmLeases: this.state.dlcEstate?.farmLeases ?? [],
-            staffContracts: this.state.dlcEstate?.staffContracts ?? [],
-            cuisines: this.state.dlcEstate?.cuisines ?? { primary: null, secondary: null, unlockedIds: [], masteryExp: {} },
-            cuisineCatalog: CUISINES.map((c) => ({ id: c.id, name: c.name, flavorFamily: c.flavorFamily })),
-            npcSalesQuota: getNpcSalesQuota(this.state, now),
-            npcSellablePantry: buildNpcSellablePantry(this.state.pantry),
-            myShop: myShopSummary,
-          },
           fishShopCatalog: Object.values(FISH_SHOP_TYPES),
           fishShopTiers: FISH_SHOP_SIZE_TIERS,
           myShop: {
@@ -25463,32 +25596,10 @@ export class LifeWorld implements World {
           shopGigs: [...this.townShopGigsCache],
           shopGigGenres: [...SHOP_GIG_GENRES],
           shopPickers,
-          fertilizers: FERTILIZER_CATALOG,
-          feeds: FEED_CATALOG,
           stallRules: STALL_RULES_GUIDE,
           stallCategoryLabels: STALL_CATEGORY_LABEL,
-          leaseConfig: {
-            slots: LEASE_PLOT_COUNT,
-            signupFee: LEASE_SIGNUP_FEE,
-            monthly: LEASE_MONTHLY_RENT,
-          },
-          homeSlotsMap: HOME_FARM_SLOTS,
-          ranchLeaseConfig: {
-            slots: RANCH_LEASE_SLOTS,
-            signupFee: RANCH_SIGNUP_FEE,
-            monthly: RANCH_MONTHLY_RENT,
-          },
-          homeRanchSlotsMap: HOME_RANCH_SLOTS,
-          animalGroupLabels: ANIMAL_GROUP_LABEL,
           citySpecialties: getMergedSpecialties(CITY_SPECIALTIES, wsCatMarket),
           currentCity: this.settledCityName(this.journey),
-          helperPlans: Object.values(HELPER_PLANS),
-          pendingWork,
-          neighborQuotes: {
-            care: calcNeighborErrandQuote(qPlots, qPens, 'care'),
-            full: calcNeighborErrandQuote(qPlots, qPens, 'full'),
-          },
-          errandTtlHours: NEIGHBOR_ERRAND_TTL_HOURS,
           townConnected: this.hasRemoteServer(),
           marketQuote: this.marketQuote(),
         };
@@ -26496,6 +26607,73 @@ export class LifeWorld implements World {
     };
   }
 
+  /** 家园与生计共用农牧场只读字段（单一数据源，避免迁页后快照漏字段）。 */
+  private farmRanchPayload(now: Date, opts?: { myShopSummary?: DlcShopState }): Record<string, unknown> {
+    const curMode: Exclude<HelperMode, 'off'> = this.state.farmHelper.mode === 'full' ? 'full' : 'care';
+    const pendingWork = countPendingFarmWork(this.state, curMode, now);
+    const qPlots = pendingWork.total > 0 ? pendingWork.workPlots : this.state.farm.plots.length;
+    const qPens = pendingWork.total > 0 ? pendingWork.workPens : this.state.ranch.pens.length;
+    const coreProf = this.state.coreProficiency ?? { agriExp: 0, ranchExp: 0, agriHours: 0, ranchHours: 0 };
+    const myShopSummary: DlcShopState = opts?.myShopSummary ?? (() => {
+      const shopIdentity = this.currentHubShopIdentity();
+      if (this.getValidDlcShop(shopIdentity)) return buildMyShopSummary(this.state.dlcEstate);
+      const validMyShopCache = this.getValidMyShopCache(shopIdentity);
+      if (validMyShopCache) {
+        return {
+          status: validMyShopCache.status === 'hibernating' ? 'hibernating' : 'open',
+          shopId: validMyShopCache.id,
+          shopType: validMyShopCache.shopType,
+          sizeTier: validMyShopCache.sizeTier,
+          name: validMyShopCache.name,
+          starRating: validMyShopCache.starRating,
+          itemCount: validMyShopCache.items?.length ?? 0,
+        };
+      }
+      return { status: 'none' };
+    })();
+    return {
+      seeds: SEEDS,
+      animals: ANIMALS,
+      coreProficiency: {
+        ...coreProf,
+        agriLevel: computeCoreProficiencyLevel(coreProf.agriExp),
+        ranchLevel: computeCoreProficiencyLevel(coreProf.ranchExp),
+      },
+      dlcEstate: {
+        enabled: !isDlcEstateFrozen(this.state),
+        farmLeases: this.state.dlcEstate?.farmLeases ?? [],
+        staffContracts: this.state.dlcEstate?.staffContracts ?? [],
+        cuisines: this.state.dlcEstate?.cuisines ?? { primary: null, secondary: null, unlockedIds: [], masteryExp: {} },
+        cuisineCatalog: CUISINES.map((c) => ({ id: c.id, name: c.name, flavorFamily: c.flavorFamily })),
+        npcSalesQuota: getNpcSalesQuota(this.state, now),
+        npcSellablePantry: buildNpcSellablePantry(this.state.pantry),
+        myShop: myShopSummary,
+      },
+      fertilizers: FERTILIZER_CATALOG,
+      feeds: FEED_CATALOG,
+      leaseConfig: {
+        slots: LEASE_PLOT_COUNT,
+        signupFee: LEASE_SIGNUP_FEE,
+        monthly: LEASE_MONTHLY_RENT,
+      },
+      homeSlotsMap: HOME_FARM_SLOTS,
+      ranchLeaseConfig: {
+        slots: RANCH_LEASE_SLOTS,
+        signupFee: RANCH_SIGNUP_FEE,
+        monthly: RANCH_MONTHLY_RENT,
+      },
+      homeRanchSlotsMap: HOME_RANCH_SLOTS,
+      animalGroupLabels: ANIMAL_GROUP_LABEL,
+      helperPlans: Object.values(HELPER_PLANS),
+      pendingWork,
+      neighborQuotes: {
+        care: calcNeighborErrandQuote(qPlots, qPens, 'care'),
+        full: calcNeighborErrandQuote(qPlots, qPens, 'full'),
+      },
+      errandTtlHours: NEIGHBOR_ERRAND_TTL_HOURS,
+    };
+  }
+
   /** 面板要的那一份快照。抽出来是为了 `move` 之后能直接回同一份，前端只画一次。 */
   private panelSnapshot(now: Date): Record<string, unknown> {
     this.flushPendingWhaleLedger();
@@ -26650,6 +26828,8 @@ export class LifeWorld implements World {
         asleep: s.asleep,
         /* 正在进行的非睡眠动作/上班，空闲或睡眠中是 null。 */
         activity: s.activity,
+        /* 三期职业学院与执业体系独立实时进度（与 activity/asleep 并存不互相覆盖）。 */
+        careerActivity: this.projectCareerActivity(now),
         workoutCooldownUntil: s.workoutCooldownUntil,
         workoutCooldownMinutes: s.workoutCooldownMinutes,
         travelWorkout: s.travelWorkout,
