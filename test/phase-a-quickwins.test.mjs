@@ -139,7 +139,7 @@ test('A1 无头 DOM：离家态原生 details 默认折叠 + 未生效徽章与�
       assert.ok(again, '切房间后仍是 details');
       assert.equal(again.open, true, '切 rTabs 后保持展开');
       assert.match(awayRoot.textContent, /名下住所/);
-      assert.match(awayRoot.textContent, /未生效（外出中）/);
+      assert.match(awayRoot.textContent, /外出暂不生效/);
       assert.ok(findOne(awayRoot, (n) => n.tagName === 'BUTTON'), 'rTabs 等既有按钮仍在 DOM');
       const awayButtons = findAll(awayRoot, (n) => n.tagName === 'BUTTON');
 
@@ -147,8 +147,8 @@ test('A1 无头 DOM：离家态原生 details 默认折叠 + 未生效徽章与�
       const snapHome = await world.panelInvoke('home', 'snapshot');
       const homeRoot = doc.createElement('div'); doc.body.append(homeRoot);
       await panels.home.mount({ root: homeRoot, language: 'zh', invoke: async () => snapHome, timeout: () => 0 });
-      assert.equal(findOne(homeRoot, (n) => n.tagName === 'DETAILS'), null, '居家态不得出现 details');
-      assert.doesNotMatch(homeRoot.textContent, /未生效（外出中）/);
+      assert.equal(findOne(homeRoot, (n) => n.attrs?.['data-away-rooms'] === '1'), null, '居家态房间卡不得折叠为 details');
+      assert.doesNotMatch(homeRoot.textContent, /外出暂不生效/);
       assert.equal(findAll(homeRoot, (n) => n.tagName === 'BUTTON').length, awayButtons.length, '按钮数一致');
     });
     await world.stop();

@@ -135,9 +135,9 @@ test('③ 非默认费率：配置牌价/动态项分开、更新时间与缓存
   const card = barometerCard({ balance: 80, deposits: [], barometer: b }, '北京', statusOk);
   const kv = Object.fromEntries(card.blocks[0].items.map((it) => [it.label, it.value]));
   assert.match(kv['配置牌价（鲸联储配置）'], /1 ¥ = 0\.975 鲸 · 购汇 2\.5% · 结汇 12\.5%/);
-  assert.match(kv['动态托底档率'], /41\.5%（4150 bps）.*国库低于 500 鲸警戒线按低档/);
+  assert.match(kv['动态托底档率'], /41\.5%.*国库低于 500 鲸警戒线按低档/);
   assert.equal(kv['更新时间'], '2026-12-19 03:00:00');
-  assert.equal(kv['刷新状态'], '最近刷新成功');
+  assert.equal(kv['刷新状态'], undefined, '刷新成功时不显示冗余调试状态行');
   assert.match(bankStatusText(b, statusOk), /晴雨表更新/);
 
   // 刷新失败：保留上次缓存并明确失败/缓存状态；交易门禁仍返回 unknown（fail-closed）
@@ -152,7 +152,7 @@ test('③ 非默认费率：配置牌价/动态项分开、更新时间与缓存
   assert.match(bulletinFail, /最近刷新失败：牌价服务暂时不可用（当前显示上次缓存）/);
   const cardFail = barometerCard({ balance: 80, deposits: [], barometer: world.bankInfo.barometer }, '北京', statusFail);
   const kvFail = Object.fromEntries(cardFail.blocks[0].items.map((it) => [it.label, it.value]));
-  assert.match(kvFail['刷新状态'], /上次刷新失败：牌价服务暂时不可用（显示上次缓存）/);
+  assert.match(kvFail['刷新提示'], /上次刷新失败：牌价服务暂时不可用（显示上次缓存）/);
 
   // 恢复刷新（非默认费率改为另一组配置）：缓存标记清除，报价与成交精度随新 bps 更新
   failMode = false;
@@ -185,5 +185,5 @@ test('③ 非默认费率：配置牌价/动态项分开、更新时间与缓存
   assert.doesNotMatch(bulletinDirectFail, /最近刷新成功/);
   const cardDirectFail = barometerCard({ balance: 80, deposits: [], barometer: world.bankInfo.barometer }, '北京', statusDirectFail);
   const kvDirectFail = Object.fromEntries(cardDirectFail.blocks[0].items.map((it) => [it.label, it.value]));
-  assert.match(kvDirectFail['刷新状态'], /上次刷新失败：牌价服务暂时不可用（显示上次缓存）/);
+  assert.match(kvDirectFail['刷新提示'], /上次刷新失败：牌价服务暂时不可用（显示上次缓存）/);
 });

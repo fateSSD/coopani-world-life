@@ -2815,7 +2815,7 @@ const HELP_TOPICS = Object.freeze({
     what: '展示主城住处的居家舒适度、五分区（客厅/厨房/盥洗间/卧室/阳台）摆放状态，以及所有居家被动的合并总上限。',
     how: [
       '点「展开合并上限」可查看衰减缓释、工作减负、学识效率、品质提升的当前值与上限；点「查看已购仓库」可看名下全部家具。',
-      '外出旅行或住外地酒店时，房间区会自动折叠并标注「未生效（外出中）」，但已购与摆放记录全部保留，回家立即恢复。',
+      '外出旅行或住外地酒店时，房间区会自动折叠并标注「外出暂不生效」，但已购与摆放记录全部保留，回家立即恢复。',
       '想买新家具或摆放家具，切到上方「家具市场」子页即可操作。',
     ],
   }),
@@ -4780,7 +4780,7 @@ const panels = {
             const left = el('div', null);
             const dot = el('span', 'lf-dot');
             dot.style.background = latest.category === 'market' ? 'var(--cash-own)' : latest.category === 'ledger' ? 'var(--cash-allow)' : 'var(--action-farm)';
-            left.append(dot, document.createTextNode(`${latest.title || latest.summary || ''}`));
+            left.append(dot, el('span', null, `${latest.title || latest.summary || ''}`));
             const moreBtn = el('button', 'lf-btn sm', `共 ${nb.length} 条 ▾`);
             moreBtn.type = 'button';
             moreBtn.addEventListener('click', () => {
@@ -5617,11 +5617,18 @@ const panels = {
           const setTxt = cab.setBonusActive ? ' · 满柜烟火与远方已激活' : (cab.setBonusReady ? ' · 套装已备齐（暂不生效）' : '');
           const cabCard = el('div', 'lf-card v31-card');
           cabCard.append(headingWithHelp('h3', `🏆 客厅荣誉展示柜（当前加成 +${cab.baselineBonus || 0}/+${cabCap}${setTxt}）`, 'home_honor_cabinet', modal));
-          cabCard.append(el('p', 'lf-sec', `按展品分四档：一档·纪念入门 +1（合计最多 +2）、二档·进阶精品 +1、三档·臻品金奖 +2、四档·大师臻品 +3；全柜基线封顶 +${cabCap}。入柜即锁定防误卖，可随时撤下或替换。`));
           const ps = cab.passiveSummary || {};
-          cabCard.append(el('p', 'lf-muted', `专属居家被动：工坊高品率 +${Math.round((ps.craftQuality || 0) * 100)}% · 学识防荒废宽限 +${ps.graceHours || 0}h · 居家心情恢复 +${Math.round((ps.moodRecovery || 0) * 100)}% · 居家灵感 +${Math.round((ps.inspiration || 0) * 100)}%`));
+          const psActiveParts = [
+            ps.craftQuality ? `高品率 +${Math.round(ps.craftQuality * 100)}%` : '',
+            ps.graceHours ? `防荒废宽限 +${ps.graceHours}h` : '',
+            ps.moodRecovery ? `心情恢复 +${Math.round(ps.moodRecovery * 100)}%` : '',
+            ps.inspiration ? `灵感 +${Math.round(ps.inspiration * 100)}%` : '',
+          ].filter(Boolean);
+          if (psActiveParts.length) {
+            cabCard.append(el('p', 'lf-muted', `当前被动：${psActiveParts.join(' · ')}`));
+          }
           if (!cab.setBonusReady) {
-            cabCard.append(el('p', 'lf-note', `「满柜烟火与远方」套装还缺：${(cab.setBonusMissing || []).join('、') || '雅集奖杯、自制作品、旅途纪念品'}（集齐后额外 +1 基线、居家心情恢复 +4%、居家灵感 +4%）`));
+            cabCard.append(el('p', 'lf-note', `套装还缺：${(cab.setBonusMissing || []).join('、') || '雅集奖杯、自制作品、旅途纪念品'}`));
           }
           if (!cab.canOperate) {
             cabCard.append(el('p', 'lf-warn', `🧳 ${cab.awayHint || '回家后再整理展柜'}（离家期间展柜加成暂不生效，回主城居家自动恢复，居家 +${cab.baselineBonus || 0}/+${cabCap}）。`));
@@ -5721,8 +5728,9 @@ const panels = {
           const ncCard = el('div', 'lf-card v31-card');
           const ncEffective = awayFromHome ? 0 : (nc.baselineBonus || 0);
           ncCard.append(headingWithHelp('h3', `🎁 客厅街坊珍藏角（当前加成 +${ncEffective}/+${ncCap}${awayFromHome ? ' · 离家暂不生效' : ''}）`, 'home_neighbor_collection', modal));
-          ncCard.append(el('p', 'lf-sec', `购自街坊的【精品/臻品】手作可入此角：精品 +1、臻品 +2 并额外居家心情恢复 +2%；基线封顶 +${ncCap}，与 6 格荣誉柜分开计算，无需先买展柜；入角锁定不可转卖。`));
-          ncCard.append(el('p', 'lf-muted', `居家心情恢复 +${Math.round((nc.moodRecoveryBonus || 0) * 100)}%（3 格封顶 +6%）`));
+          if ((nc.moodRecoveryBonus || 0) > 0) {
+            ncCard.append(el('p', 'lf-muted', `当前心情恢复 +${Math.round(nc.moodRecoveryBonus * 100)}%`));
+          }
           if (!nc.canOperate) ncCard.append(el('p', 'lf-warn', `🧳 ${nc.awayHint || '回家后再整理展柜'}。`));
           const ncGrid = el('div', 'lf-cabinet-grid');
           for (const sl of (nc.slots || [])) {
@@ -5814,7 +5822,6 @@ const panels = {
           const tdCard = el('div', 'lf-card v31-card');
           const tdCount = td.slotCount || { unlocked: 3, used: 0, max: 5, collected: 0 };
           tdCard.append(headingWithHelp('h3', `🧳 旅行陈列角（${(td.slots || []).length}/${tdCount.unlocked || 3} 槽 · 已收集 ${tdCount.collected || 0} 件不同纪念品）`, 'home_travel_corner', modal));
-          tdCard.append(el('p', 'lf-sec', '仅旅行纪念品可上架，与客厅荣誉展示柜互斥；满 5 / 15 件不同纪念品自动解锁第 4 / 5 槽。居家时按主题提供被动加成（手作增惬意、写作阅读增见识与灵感、影像助情绪恢复，同类最多叠 2 件）；在途或外地住宿（含同城酒店）时全部归零。'));
           const tdBadges = el('div', 'lf-chips');
           for (const bk of ['coastal', 'historic', 'overseas']) {
             const b = (td.badges || {})[bk] || { label: TRAVEL_BADGE_LABEL_MAP[bk] || bk, count: 0, lit: false, need: 3 };
@@ -5823,7 +5830,7 @@ const panels = {
           tdBadges.append(el('span', `lf-chip${td.autoGiftPhoto ? ' info' : ''}`, td.autoGiftPhoto ? '归途自动赠礼合照：开' : '归途自动赠礼合照：关'));
           tdCard.append(tdBadges);
           if (!(td.slots || []).length) {
-            tdCard.append(el('p', 'lf-muted', '旅行陈列角还空着，可从下方随身纪念品卡里选一件上架（仅旅行纪念品可上架，与荣誉展示柜互斥）。'));
+            tdCard.append(el('p', 'lf-muted', '旅行陈列角还空着，可从下方挑选上架。'));
           } else {
             const tdRows = el('div', null);
             for (const sl of td.slots) {

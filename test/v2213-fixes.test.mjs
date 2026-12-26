@@ -79,6 +79,7 @@ function makeFakeDom() {
       n.ownerDocument = doc;
       return n;
     },
+    createTextNode: (txt) => ({ tagName: '#text', children: [], textContent: String(txt ?? '') }),
     getElementById: () => null,
   };
   return { doc, makeNode };
@@ -368,7 +369,12 @@ test('4. 鲸联券主面板晴雨表 + 全服流通文案 + 顶栏与账本内�
     assert.match(whalePill.textContent, /鲸 80/);
     const ico = walk(whalePill, (n) => typeof n.className === 'string' && n.className.includes('lf-whale-ico'))[0];
     assert.ok(ico && String(ico.innerHTML).includes('<svg'), '鲸联券图标必须为内联 SVG');
-    assert.match(nowRoot.textContent, /全服流通：1520 鲸/);
+    const baroBtn = walk(nowRoot, (n) => n.attrs && n.attrs['data-barometer-trigger'] === '1')[0];
+    assert.ok(baroBtn, '顶栏鲸联券胶囊应支持点击打开晴雨表浮层');
+    baroBtn.click();
+    const modal = walk(nowRoot, (n) => n.attrs && n.attrs['data-modal-viewer'] === '1')[0];
+    assert.ok(modal && modal.hidden === false, '点击鲸联券应打开晴雨表浮层');
+    assert.match(modal.textContent, /全服流通：1520 鲸/);
     assert.equal(nowRoot.textContent.includes('🪙'), false);
   } finally {
     globalThis.document = prevDoc;

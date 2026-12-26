@@ -20,7 +20,7 @@ test('⑤ 托底结算回执讲清来源/数量/基价/档率/实付（整单舍
   assert.equal(state.receipts.length, 1);
   const txt = state.receipts[0].text;
   assert.match(txt, /挂满 72 小时/);
-  assert.match(txt, /来源：指导价\/锁定基价 38 鲸 × 2 份 × 结算档率 60%（6000 bps）/);
+  assert.match(txt, /来源：指导价\/锁定基价 38 鲸 × 2 份 × 结算档率 60%/);
   assert.match(txt, /国库不低于警戒线按常档/);
   assert.match(txt, /实收 45\.6 鲸联券/);
 
@@ -33,7 +33,7 @@ test('⑤ 托底结算回执讲清来源/数量/基价/档率/实付（整单舍
       rateBps: 4000, buybackRatePct: 40, buybackAmount: 7.2, treasuryBelowAlert: true,
     },
   }], '北京');
-  assert.match(lowState.receipts[0].text, /指导价\/锁定基价 9 鲸 × 2 份 × 结算档率 40%（4000 bps）/);
+  assert.match(lowState.receipts[0].text, /指导价\/锁定基价 9 鲸 × 2 份 × 结算档率 40%/);
   assert.match(lowState.receipts[0].text, /国库低于警戒线按低档/);
   assert.match(lowState.receipts[0].text, /实收 7\.2 鲸联券/);
 });
