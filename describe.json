@@ -993,7 +993,7 @@
           },
           "action": {
             "type": "string",
-            "description": "mail:inbox/residents/contacts/read/send/relation；party:host/pool/join/status/cancel。"
+            "description": "mail:inbox/residents/contacts/read/send/relation；party:host/pool/join/status/settle/cancel。"
           },
           "peer": {
             "type": "string",

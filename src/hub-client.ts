@@ -3531,6 +3531,9 @@ export interface HubPartyItem {
   guests: HubPartyGuestItem[];
   role?: 'host' | 'guest';
   replayed?: boolean;
+  canEarlySettle?: boolean;
+  canCancel?: boolean;
+  blocksActions?: boolean;
 }
 
 export interface HubPartyJoinResult {
@@ -3550,6 +3553,13 @@ export interface HubPartyCancelResult {
   partyId: string;
   status: 'cancelled';
   refundAllowed: boolean;
+  replayed: boolean;
+}
+
+export interface HubPartySettleResult {
+  partyId: string;
+  status: 'settled';
+  summary: Record<string, unknown>;
   replayed: boolean;
 }
 
@@ -3644,6 +3654,23 @@ export function hubPartyStatus(
   recentParties: HubPartyItem[];
 }>> {
   return hubRequest(hubUrl, '/v1/party/status', { token, timeoutMs });
+}
+
+/** 提前开席（POST /v1/party/settle，至少 1 位街坊入席，写接口必带 Idempotency-Key）。 */
+export function hubPartySettle(
+  hubUrl: string,
+  token: string,
+  partyId: string,
+  idempotencyKey: string,
+  timeoutMs = 8_000,
+): Promise<HubRequestResult<HubPartySettleResult>> {
+  return hubRequest<HubPartySettleResult>(hubUrl, '/v1/party/settle', {
+    method: 'POST',
+    token,
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: { partyId },
+    timeoutMs,
+  });
 }
 
 /** 取消无人赴约的开放聚会（POST /v1/party/cancel，写接口必带 Idempotency-Key）。 */

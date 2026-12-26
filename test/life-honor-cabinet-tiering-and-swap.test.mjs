@@ -703,10 +703,10 @@ test('3② 预算实测：life_item_use <= 548、整库净增 <= 0、OFF_18 <= 1
     assert.ok(estTokens(payload(off18)) <= 5_200, `OFF_18 tok ${estTokens(payload(off18))}`);
     assert.ok(on23Chars <= 20_000, `ON_23 chars ${on23Chars}`);
     assert.ok(estTokens(payload(on23)) <= 6_500, `ON_23 tok ${estTokens(payload(on23))}`);
-    /* P3 life_social(kind="party") 合法扩展 +214 chars（OFF_18 15,282 / ON_23 19,554 / 全 26 工具 21,447 chars）。 */
+    /* P3 提前开席扩展：life_social action 描述追加 settle/（+7 chars；ON_23 19,561 / 全 26 工具 21,454 chars）。 */
     assert.ok(off18Chars <= 15_377, `OFF_18 净增必须 <= 0：${off18Chars}`);
-    assert.ok(on23Chars <= 19_554, `ON_23 不得超过 P3 基线：${on23Chars}`);
-    assert.ok(payload(on26).length <= 21_447, `全 26 工具不得超过 P3 基线：${payload(on26).length}`);
+    assert.ok(on23Chars <= 19_561, `ON_23 不得超过提前开席基线：${on23Chars}`);
+    assert.ok(payload(on26).length <= 21_454, `全 26 工具不得超过提前开席基线：${payload(on26).length}`);
     const item = on26.find((t) => t.name === 'life_item_use');
     const itemChars = JSON.stringify({ name: item.name, description: item.description, parameters: item.parameters }).length;
     assert.ok(itemChars <= 548, `life_item_use ${itemChars}`);

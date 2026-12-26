@@ -92,7 +92,7 @@ export interface PartySummaryRecord {
   guestCount: number;
   hostFeeOwn: number;
   npcFallback: boolean;
-  settleReason: 'full' | 'expired' | 'offline';
+  settleReason: 'full' | 'expired' | 'offline' | 'early';
   settledAt: string;
   guests: PartyGuestRecord[];
   eggHighlights: Array<{ guestPetId: string; displayName: string; eggType: string; label: string }>;
@@ -217,7 +217,9 @@ function normSummaryRecord(raw: unknown): PartySummaryRecord | null {
       .slice(0, 8)
     : [];
   const scope: PartyScope = o.scope === 'global' ? 'global' : 'same_town';
-  const settleReason = o.settleReason === 'full' || o.settleReason === 'offline' ? o.settleReason : 'expired';
+  const settleReason = o.settleReason === 'full' || o.settleReason === 'offline' || o.settleReason === 'early'
+    ? o.settleReason
+    : 'expired';
   const rewardMult = typeof o.rewardMult === 'number' && Number.isFinite(o.rewardMult)
     ? Math.max(0, Math.min(1, o.rewardMult))
     : undefined;
@@ -719,9 +721,11 @@ export function buildPartyPanelView(
       ? '熟脸街坊补位'
       : h.settleReason === 'full'
         ? '满员收席'
-        : h.settleReason === 'offline'
-          ? '本地成席'
-          : '到期收束',
+        : h.settleReason === 'early'
+          ? '提前开席'
+          : h.settleReason === 'offline'
+            ? '本地成席'
+            : '到期收束',
   }));
   const decay = partyDecayMultiplier(partyState, nowMs);
   return {
@@ -770,7 +774,9 @@ export function buildPartyOverviewSlotCard(
       },
       {
         type: 'note',
-        text: '开席、逛聚会池或携礼赴约请在聊天里与桌宠商量；也可直接说「开个同城茶会」。',
+        text: active.guestCount >= 1
+          ? `异步挂起不占时间，等待期间可照常打工/出门/吃饭/串门；已有 ${active.guestCount} 位街坊入席，可随时对桌宠说「现在提前开席」，满员或 24h 到期也会自动收束。`
+          : '异步挂起不占时间，等待期间可照常打工/出门/吃饭/串门；当前无人入座，可随时取消退费，满员或 24h 到期也会自动收束。',
       },
     ],
   };

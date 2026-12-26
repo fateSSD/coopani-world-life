@@ -253,7 +253,8 @@ import {
   type HubFishShop, type HubFishShopGig, type HubResident, type HubTownMeta, type HubTownSummary,
   type HubMailTravelInput, type HubMailTravelTrip,
   hubGetResidentsExact, hubGetResidentByPetId, hubPostVisit, hubCancelVisit, hubGetVisit, hubClaimVisit, hubListUnclaimedVisits,
-  hubPartyHost, hubPartyPool, hubPartyJoin, hubPartyStatus, hubPartyCancel,
+  hubPartyHost, hubPartyPool, hubPartyJoin, hubPartyStatus, hubPartySettle, hubPartyCancel,
+  type HubPartyItem,
   hubGetAdBoard, hubCreateAdCampaign, hubCancelAdRequest, hubAdTaste, hubClaimAdCoupon,
   type HubAdBoard, type HubAdCampaign, type HubAdCoupon,
   type HubVisitGiftPayload,
@@ -4246,7 +4247,7 @@ export class LifeWorld implements World {
                 guestCount: guests.length,
                 hostFeeOwn: Math.max(0, Math.round(Number(raw.hostFeeOwn) || 30)),
                 npcFallback,
-                settleReason: raw.settleReason === 'full' ? 'full' : 'expired',
+                settleReason: raw.settleReason === 'full' ? 'full' : raw.settleReason === 'early' ? 'early' : 'expired',
                 settledAt,
                 guests,
                 eggHighlights: guests.map((g) => ({
@@ -11716,6 +11717,7 @@ export class LifeWorld implements World {
 
     if (action === 'status') {
       let reconcileNote = '';
+      let hubActiveHosted: HubPartyItem | null = null;
       if (this.isHubMode()) {
         const auth = await this.ensureHubReady(generation);
         if (generation !== this.stateGeneration) return cleared();
@@ -11726,6 +11728,7 @@ export class LifeWorld implements World {
             const rc = reconcilePendingHost(stRes.data, auth.petId);
             if (rc.note) reconcileNote = rc.note;
             const act = stRes.data.activeHosted;
+            hubActiveHosted = act && act.status === 'open' ? act : null;
             if (act && act.status === 'open') {
               ps.activeHosted = {
                 partyId: act.partyId,
@@ -11757,9 +11760,12 @@ export class LifeWorld implements World {
       }
       if (view.activeHosted) {
         const a = view.activeHosted;
-        lines.push(`当前开放聚会：「${a.theme}」（id:${a.partyId}，${a.scopeLabel}，${a.guestCount}/${a.maxGuests} 人，剩余约 ${a.remainingMinutes} 分钟，开销自有 ¥${a.hostFeeOwn}）。`);
+        const canEarlySettle = typeof hubActiveHosted?.canEarlySettle === 'boolean' ? hubActiveHosted.canEarlySettle : a.guestCount >= 1;
+        const canCancel = typeof hubActiveHosted?.canCancel === 'boolean' ? hubActiveHosted.canCancel : a.guestCount === 0;
+        lines.push(`当前开放聚会：「${a.theme}」（id:${a.partyId}，${a.scopeLabel}，${a.guestCount}/${a.maxGuests} 人，剩余约 ${a.remainingMinutes} 分钟，开销自有 ¥${a.hostFeeOwn}，canEarlySettle=${canEarlySettle}，canCancel=${canCancel}）。`);
+        lines.push('异步挂起不占用桌宠时间，等待期间可照常打工/出门/吃饭/串门；无人入座时可随时取消退费，有 ≥1 位街坊入座后可随时提前开席（action="settle"），满员或 24h 到期也会自动收束。');
       } else {
-        lines.push('当前没有开放中的主办聚会。');
+        lines.push('当前没有开放中的主办聚会。聚会异步挂起不占用桌宠时间，等待期间可照常打工/出门/吃饭/串门；无人入座时可随时取消退费，有 ≥1 位街坊入座后可随时提前开席（action="settle"），满员或 24h 到期也会自动收束。');
       }
       lines.push(`近 72 小时已结算 ${view.recent72hCount} 场，下场收益系数 ${view.nextRewardPct}%（100%→60%→30%）。`);
       if (view.history.length > 0) {
@@ -11954,8 +11960,10 @@ export class LifeWorld implements World {
       });
       this.saveDeliveredState();
       this.emitLifeBroadcast(now);
+      const canEarlySettle = typeof res.data.canEarlySettle === 'boolean' ? res.data.canEarlySettle : res.data.guestCount >= 1;
+      const canCancel = typeof res.data.canCancel === 'boolean' ? res.data.canCancel : res.data.guestCount === 0;
       return {
-        text: `已扣自有资金 ¥${fee} 发起${scope === 'global' ? '全服' : '同城'}异步聚会「${theme}」（id:${res.data.partyId}，席位 ${maxGuests} 位，24 小时开放）。满员即收席，到期无人报名也会有熟脸街坊补位。`,
+        text: `已扣自有资金 ¥${fee} 发起${scope === 'global' ? '全服' : '同城'}异步聚会「${theme}」（id:${res.data.partyId}，席位 ${maxGuests} 位，24 小时开放，canEarlySettle=${canEarlySettle}，canCancel=${canCancel}）。异步挂起不占用桌宠时间，等待期间可照常打工/出门/吃饭/串门；无人入座时可随时取消退费，有 ≥1 位街坊入座后可随时提前开席（action="settle"），满员或 24h 到期也会自动收束。`,
       };
     }
 
@@ -12023,7 +12031,7 @@ export class LifeWorld implements World {
           guestCount: guests.length || res.data.guestCount,
           hostFeeOwn: Math.max(0, Math.round(Number(raw.hostFeeOwn) || 30)),
           npcFallback: Boolean(raw.npcFallback),
-          settleReason: raw.settleReason === 'full' ? 'full' : 'expired',
+          settleReason: raw.settleReason === 'full' ? 'full' : raw.settleReason === 'early' ? 'early' : 'expired',
           settledAt: typeof raw.settledAt === 'string' ? raw.settledAt : now.toISOString(),
           guests,
           eggHighlights: guests.map((g) => ({
@@ -12044,6 +12052,81 @@ export class LifeWorld implements World {
         : `已献上伴手礼「${giftName}」（估值 ¥${giftValue}，直接分享不计入主办库存）`;
       return {
         text: `${giftBit}。入席席位 ${res.data.guestCount}/${res.data.maxGuests}${res.data.settled ? '（已满员圆满收席）' : ''}，本次民俗彩蛋：「${eggLabel}」${eggText ? `——${eggText}` : ''}`,
+      };
+    }
+
+    if (action === 'settle' || action === 'start') {
+      const partyId = String(args?.party_id ?? args?.partyId ?? ps.activeHosted?.partyId ?? '').trim();
+      if (!partyId) return { text: '当前没有可提前开席的聚会，请指定 party_id。' };
+      if (!this.isHubMode()) {
+        return { text: '单机聚会已即时成席，无需提前开席。' };
+      }
+      const auth = await this.ensureHubReady(generation);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!auth) return { text: 'Hub 登录状态不可用，暂无法提前开席，聚会状态未动。' };
+      // 严禁按本地缓存 guestCount === 0 短路拦截（上次拉取后可能已有街坊入座）
+      const res = await hubPartySettle(this.activeHubUrl(), auth.token, partyId, `pty-settle-${auth.petId}-${partyId}`);
+      if (generation !== this.stateGeneration) return cleared();
+      if (!res.ok || !res.data || res.data.status !== 'settled') {
+        if (res.status === 400 && res.errorCode === 'PARTY_NO_GUESTS') {
+          return { text: '尚无街坊入席，暂不能提前开席；如需结束可直接取消聚会（action="cancel"）并退回主办费。' };
+        }
+        return { text: `无法提前开席：${res.errorMessage || res.errorCode || '服务端未返回 settled 状态'}。` };
+      }
+      const raw = (res.data.summary && typeof res.data.summary === 'object') ? res.data.summary : {};
+      const guests = Array.isArray(raw.guests) ? raw.guests as PartyGuestRecord[] : [];
+      const fallbackActive = ps.activeHosted?.partyId === partyId ? ps.activeHosted : null;
+      const theme = String(raw.theme || fallbackActive?.theme || '邻里茶会');
+      const settleReason: PartySummaryRecord['settleReason'] = raw.settleReason === 'full'
+        ? 'full'
+        : raw.settleReason === 'expired'
+          ? 'expired'
+          : 'early';
+      const summary: PartySummaryRecord = {
+        partyId,
+        hostPetId: String(raw.hostPetId || auth.petId),
+        hostName: String(raw.hostName || this.opts.botName || '街坊主办'),
+        townId: String(raw.townId || this.targetHubTownId()),
+        scope: raw.scope === 'global' || fallbackActive?.scope === 'global' ? 'global' : 'same_town',
+        theme,
+        festivalId: String(raw.festivalId || fallbackActive?.festivalId || ''),
+        note: String(raw.note || fallbackActive?.note || ''),
+        maxGuests: Math.max(2, Math.min(4, Math.round(Number(raw.maxGuests) || fallbackActive?.maxGuests || 3))),
+        guestCount: guests.length || Math.max(0, Math.round(Number(raw.guestCount) || 0)),
+        hostFeeOwn: Math.max(0, Math.round(Number(raw.hostFeeOwn) || fallbackActive?.hostFeeOwn || 30)),
+        npcFallback: Boolean(raw.npcFallback),
+        settleReason,
+        settledAt: typeof raw.settledAt === 'string' ? raw.settledAt : now.toISOString(),
+        guests,
+        eggHighlights: Array.isArray(raw.eggHighlights) && raw.eggHighlights.length > 0
+          ? raw.eggHighlights.map((e: any) => ({
+            guestPetId: String(e?.guestPetId || ''),
+            displayName: String(e?.displayName || '街坊'),
+            eggType: String(e?.eggType || 'tea_toast'),
+            label: String(e?.label || e?.eggType || '茶签雅句'),
+          }))
+          : guests.map((g) => ({
+            guestPetId: String(g.guestPetId || ''),
+            displayName: String(g.displayName || '街坊'),
+            eggType: String(g.eggType || 'tea_toast'),
+            label: String(g.eggResult?.label || g.eggType || '茶签雅句'),
+          })),
+        summaryText: String(raw.summaryText || `「${theme}」已提前开席，共 ${guests.length || Math.max(0, Math.round(Number(raw.guestCount) || 0))} 位街坊入座。`),
+      };
+      const rec = recordPartyHistory(this.state, summary, now.getTime(), { strictHome, selfPetId: auth.petId });
+      if (ps.activeHosted && ps.activeHosted.partyId === partyId) {
+        ps.activeHosted = null;
+      }
+      const giftList = guests.map((g) => (g.giftName ? `${g.displayName || '街坊'}（${g.giftName}）` : (g.displayName || '街坊'))).join('、');
+      const knowBit = rec.delta?.know ? `、见识 +${rec.delta.know}` : '';
+      const rewardBit = rec.delta ? `（社交 +${rec.delta.social}、娱乐 +${rec.delta.fun}${knowBit}，收益系数 ${Math.round(rec.rewardMult * 100)}%）` : '';
+      if (!res.data.replayed && rec.added) {
+        this.pushPartyDeferred(`party-settled:${partyId}`, `${summary.summaryText}${rewardBit}`);
+      }
+      this.saveDeliveredState();
+      this.emitLifeBroadcast(now);
+      return {
+        text: `「${summary.theme}」已提前开席（id:${partyId}，入座 ${summary.guestCount} 人）${giftList ? `，伴手礼与宾客：${giftList}` : ''}。${res.data.replayed ? '（此前已结算，本次为幂等回放）' : ''}${rewardBit}`,
       };
     }
 
@@ -12083,6 +12166,9 @@ export class LifeWorld implements World {
       const res = await hubPartyCancel(this.activeHubUrl(), auth.token, partyId, `pty-cancel-${auth.petId}-${partyId}`);
       if (generation !== this.stateGeneration) return cleared();
       if (!res.ok || !res.data || res.data.status !== 'cancelled' || !res.data.refundAllowed) {
+        if (res.errorCode === 'PARTY_HAS_GUESTS') {
+          return { text: `已有街坊携礼入席，不能单方取消聚会；如需立刻结束等待，可直接调用 life_social(kind="party", action="settle", party_id="${partyId}") 按当前入座人数提前开席。` };
+        }
         return { text: `无法取消聚会：${res.errorMessage || res.errorCode || '服务端未返回 cancelled 墓碑'}，自有资金未退回。` };
       }
       const ref = refundCancelledParty(this.state, partyId, feeToRefund);
@@ -12106,7 +12192,7 @@ export class LifeWorld implements World {
       };
     }
 
-    return { text: '不认识聚会操作 action，可用：host / pool / join / status / cancel。' };
+    return { text: '不认识聚会操作 action，可用：host / pool / join / status / settle / cancel。' };
   }
 
   private toolSocial(): ToolDef {
@@ -12125,7 +12211,7 @@ export class LifeWorld implements World {
           who: { type: 'string', description: '串门街坊名或id。' },
           gift: { type: 'string', description: '串门/聚会伴手礼或自带菜。' },
           note: { type: 'string', description: '带去的话或聚会祝词。' },
-          action: { type: 'string', description: 'mail:inbox/residents/contacts/read/send/relation；party:host/pool/join/status/cancel。' },
+          action: { type: 'string', description: 'mail:inbox/residents/contacts/read/send/relation；party:host/pool/join/status/settle/cancel。' },
           peer: { type: 'string', description: '对方名或petId。' },
           conversation_id: { type: 'string', description: '私信会话id。' },
           message: { type: 'string', description: '私信正文。' },
