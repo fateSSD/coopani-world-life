@@ -10479,7 +10479,8 @@ export function isPaymentFullyRefunded(rec: PendingPaymentRecord | null | undefi
   if (!(paidTotal > 0)) return false;
   const ownRef = Number(rec.ownRefunded) || 0;
   const allowRef = Number(rec.allowanceRefunded) || 0;
-  return ownRef >= round2(rec.ownPaid) - 0.005 && allowRef >= round2(rec.allowancePaid) - 0.005 && round2(ownRef + allowRef) >= paidTotal - 0.005;
+  return Math.round(ownRef * 100) === Math.round(round2(rec.ownPaid) * 100)
+    && Math.round(allowRef * 100) === Math.round(round2(rec.allowancePaid) * 100);
 }
 
 /** 把完全退款/撤销的原支付写入独立持久终态台账（不受 pendingPayments 120 条裁切）。 */
@@ -10583,6 +10584,9 @@ export function validatePaymentTerminalAgainstCharge(
     const v = terminal[k];
     const cap = round2(k === 'ownRefunded' ? ownPaid : allowancePaid);
     if (!isPaidShare(v) || v > cap + 0.005) return { ok: false, reason: `终态已退分账非法（${k}）` };
+    if (terminal.status === 'refunded' && Math.round(v * 100) !== Math.round(cap * 100)) {
+      return { ok: false, reason: `终态已退分账未逐账户退足（${k} ${v} / ${cap}）` };
+    }
   }
   const reqAmount = round2(Number(req.amount));
   if (!Number.isFinite(reqAmount) || Math.abs(paidTotal - reqAmount) > 0.005) {

@@ -211,7 +211,7 @@ import {
   type StyleAxis, type StyleBehaviorInput,
 } from './style-profile.ts';
 import {
-  appendLedgerV2, appendLedgerV2Strict, buildLedgerView, readLedgerV2, summarizeLedger, type LedgerRange,
+  appendLedgerV2, appendLedgerV2Strict, buildLedgerView, readLedgerV2, readLedgerPaymentHistory, summarizeLedger, type LedgerRange,
   appendWhaleLedger, readWhaleLedger, summarizeWhaleLedger,
   type WhaleLedgerRecord,
 } from './ledger.ts';
@@ -9944,6 +9944,29 @@ export class LifeWorld implements World {
       const knownBefore = new Set(this.state.spendApplied);
       txLedgerAppends = [];
       try {
+        if (req.kind !== 'refund' && req.amount > 0
+          && !this.state.pendingPayments?.[req.id] && !this.state.pendingPaymentTerminals?.[req.id]) {
+          const hist = readLedgerPaymentHistory(this.opts.dataDir, req.id);
+          if (hist.status === 'conflict') {
+            this.log?.warn(`模拟鱼生：旧花销票据 ${req.id} 账本历史证据冲突/不完整（${hist.reason || '未知'}），暂停结算并保留原票待核账。`);
+            continue;
+          }
+          if (hist.status === 'refunded') {
+            const paid = round2((hist.ownPaid ?? 0) + (hist.allowancePaid ?? 0));
+            if (Math.abs(paid - round2(req.amount)) > 0.005) {
+              this.log?.warn(`模拟鱼生：旧花销票据 ${req.id} 账本历史金额 ${paid} 与来票 ${req.amount} 不一致，暂停结算并保留原票待核账。`);
+              continue;
+            }
+            if (!this.state.spendApplied.includes(req.id)) this.state.spendApplied.push(req.id);
+            this.state.spendApplied = this.state.spendApplied.slice(-120);
+            this.persistState(this.state);
+            anyChanged = true;
+            const histSettled = { id: req.id, status: 'applied' as const };
+            allSettled.push(histSettled);
+            this.writeSpendSettled([histSettled]);
+            continue;
+          }
+        }
         const { settled, changed } = applySpend(this.state, [req], now, {
           strictHome: spendStrictHome,
           journey: spendJourney,
@@ -10228,10 +10251,12 @@ export class LifeWorld implements World {
        */
       if (reqKind !== 'travel_refund') {
         const payTerm = this.state.pendingPaymentTerminals?.[req.id];
+        let payTermChk: ReturnType<typeof validatePaymentTerminalAgainstCharge> | null = null;
         if (payTerm) {
           const termChk = validatePaymentTerminalAgainstCharge(payTerm, {
             id: req.id, amount: req.amount, kind: reqKind, source: reqSource, channel: 'life-pending',
           });
+          payTermChk = termChk;
           if (!termChk.ok) {
             this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 与持久已退终态不一致（${termChk.reason}），暂停入账并保留原票待核账。`);
             continue;
@@ -10247,8 +10272,11 @@ export class LifeWorld implements World {
             continue;
           }
           if (payTerm) {
+            const savedTerm = payTermChk;
             const dChk = validatePendingPaymentRecord(durable, req.id);
-            if (!dChk.ok || Math.abs(dChk.ownPaid - termChk.ownPaid) > 0.005 || Math.abs(dChk.allowancePaid - termChk.allowancePaid) > 0.005) {
+            if (!savedTerm || !savedTerm.ok || !dChk.ok
+              || Math.abs(dChk.ownPaid - savedTerm.ownPaid) > 0.005
+              || Math.abs(dChk.allowancePaid - savedTerm.allowancePaid) > 0.005) {
               this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 持久支付台账与已退终态分账不一致，暂停入账并保留原票待核账。`);
               continue;
             }
@@ -10331,6 +10359,32 @@ export class LifeWorld implements World {
           }
         }
       }
+      if (reqKind !== 'travel_refund') {
+        /* 单 41 退修：升级前已被裁切且无 pendingPayments/终态的旧票，按持久账本历史证明已全退则视为终态。 */
+        const hist = readLedgerPaymentHistory(this.opts.dataDir, req.id);
+        if (hist.status === 'conflict') {
+          this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 账本历史证据冲突/不完整（${hist.reason || '未知'}），暂停入账并保留原票待核账。`);
+          continue;
+        }
+        if (hist.status === 'refunded') {
+          const paid = round2((hist.ownPaid ?? 0) + (hist.allowancePaid ?? 0));
+          if (Math.abs(paid - round2(req.amount)) > 0.005) {
+            this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 账本历史金额 ${paid} 与来票 ${req.amount} 不一致，暂停入账并保留原票待核账。`);
+            continue;
+          }
+          commitPending(req, () => {
+            if (!this.state.spendApplied.includes(req.id)) {
+              this.state.spendApplied.push(req.id);
+              if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
+            }
+            return {
+              status: 'applied',
+              receipt: { ownPaid: round2(hist.ownPaid ?? 0), allowancePaid: round2(hist.allowancePaid ?? 0) },
+            };
+          });
+          continue;
+        }
+      }
       if (this.state.spendApplied.includes(req.id)) {
         const pp = this.state.pendingPayments?.[req.id];
         const legacyShares = pp?.nightShares
@@ -10365,6 +10419,11 @@ export class LifeWorld implements World {
           if (!refRec) {
             if (this.state.pendingPaymentTerminals?.[pid]) {
               refConflict = `原支付 ${pid} 台账已裁切但仍有持久已退终态`;
+              break;
+            }
+            const refHist = readLedgerPaymentHistory(this.opts.dataDir, pid);
+            if (refHist.status !== 'none') {
+              refConflict = `原支付 ${pid} 台账已裁切但账本历史${refHist.status === 'refunded' ? '证明已全退' : `证据冲突（${refHist.reason || '不完整'}）`}`;
               break;
             }
             continue;

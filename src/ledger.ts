@@ -580,3 +580,113 @@ export function buildLedgerView(
     },
   };
 }
+
+/** 单 41 退修：从持久账本历史识别已全退原支付的终态证据（仅按当前支付 ID 过滤相关行）。 */
+export interface LedgerPaymentHistoryEvidence {
+  status: 'none' | 'refunded' | 'conflict';
+  ownPaid?: number;
+  allowancePaid?: number;
+  ownRefunded?: number;
+  allowanceRefunded?: number;
+  amount?: number;
+  reason?: string;
+}
+
+let ledgerHistoryLinesCache: { file: string; mtimeMs: number; size: number; lines: string[] } | null = null;
+
+function readLedgerLinesCached(dataDir: string): string[] | null {
+  const file = join(dataDir, 'life-ledger.jsonl');
+  try {
+    const st = statSync(file);
+    if (ledgerHistoryLinesCache && ledgerHistoryLinesCache.file === file
+      && ledgerHistoryLinesCache.mtimeMs === st.mtimeMs && ledgerHistoryLinesCache.size === st.size) {
+      return ledgerHistoryLinesCache.lines;
+    }
+    const raw = readFileSync(file, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    ledgerHistoryLinesCache = { file, mtimeMs: st.mtimeMs, size: st.size, lines };
+    return lines;
+  } catch {
+    return null;
+  }
+}
+
+export function readLedgerPaymentHistory(dataDir: string, id: string): LedgerPaymentHistoryEvidence {
+  if (!id) return { status: 'none' };
+  const lines = readLedgerLinesCached(dataDir);
+  if (!lines) return { status: 'none' };
+  const charges: { rowId: string; own: number; allow: number; amount: number }[] = [];
+  const refunds: { own: number; allow: number }[] = [];
+  let invalid = false;
+  const cents = (v: unknown): number | null => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+    const c = Math.round(v * 100);
+    return Number.isSafeInteger(c) ? c : null;
+  };
+  for (const line of lines) {
+    if (!line || !line.includes(id)) continue;
+    let row: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(line);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      row = parsed as Record<string, unknown>;
+    } catch {
+      invalid = true;
+      continue;
+    }
+    const kind = row.kind;
+    const rowId = typeof row.id === 'string' ? row.id : '';
+    const pendingId = typeof row.pendingId === 'string' ? row.pendingId : '';
+    const refPendingId = typeof row.refPendingId === 'string' ? row.refPendingId : '';
+    const isCharge = kind === 'expense'
+      && (pendingId === id || rowId === `spend-${id}` || rowId === `pending-out-${id}`);
+    if (isCharge) {
+      const ownDelta = cents(row.ownDelta);
+      const allowDelta = cents(row.allowanceDelta);
+      const amount = cents(row.amount);
+      if (ownDelta === null || allowDelta === null || amount === null
+        || ownDelta > 0 || allowDelta > 0 || !(amount > 0)
+        || -ownDelta + -allowDelta !== amount) {
+        invalid = true;
+        continue;
+      }
+      charges.push({ rowId, own: -ownDelta, allow: -allowDelta, amount });
+      continue;
+    }
+    const isRefund = kind === 'income' && refPendingId === id;
+    if (isRefund) {
+      const ownDelta = cents(row.ownDelta);
+      const allowDelta = cents(row.allowanceDelta);
+      const amount = cents(row.amount);
+      if (ownDelta === null || allowDelta === null || amount === null
+        || ownDelta < 0 || allowDelta < 0 || !(amount > 0)
+        || ownDelta + allowDelta !== amount) {
+        invalid = true;
+        continue;
+      }
+      refunds.push({ own: ownDelta, allow: allowDelta });
+    }
+  }
+  if (invalid) return { status: 'conflict', reason: '相关账本行损坏或金额不自洽' };
+  if (!charges.length && !refunds.length) return { status: 'none' };
+  if (!charges.length) return { status: 'conflict', reason: '只有退款入账记录，缺少原支付支出记录' };
+  if (charges.length > 1) return { status: 'conflict', reason: '同一支付存在多条原支出记录' };
+  const charge = charges[0];
+  let ownRefC = 0;
+  let allowRefC = 0;
+  for (const r of refunds) { ownRefC += r.own; allowRefC += r.allow; }
+  if (ownRefC > charge.own || allowRefC > charge.allow) {
+    return { status: 'conflict', reason: '历史退款超过原支付分账' };
+  }
+  if (ownRefC === charge.own && allowRefC === charge.allow && (ownRefC + allowRefC) > 0) {
+    return {
+      status: 'refunded',
+      ownPaid: charge.own / 100,
+      allowancePaid: charge.allow / 100,
+      ownRefunded: ownRefC / 100,
+      allowanceRefunded: allowRefC / 100,
+      amount: charge.amount / 100,
+    };
+  }
+  return { status: 'conflict', reason: '历史退款未按原分账逐账户退足' };
+}
