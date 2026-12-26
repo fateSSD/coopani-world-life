@@ -725,19 +725,19 @@ export function applyShopVisitEffects(
     const recipeId = matchedRecipe?.id ?? `shop-custom-meal-${slug}`;
     const rawFood = Number(rawMeta.foodGain);
     const foodGain = rawMeta.foodGain !== undefined && Number.isFinite(rawFood) && rawFood >= 0
-      ? Math.round(rawFood)
+      ? rawFood
       : Math.min(55, Math.round(28 * power));
     const rawFun = Number(rawMeta.funGain);
     const funGain = rawMeta.funGain !== undefined && Number.isFinite(rawFun) && rawFun >= 0
-      ? Math.round(rawFun)
+      ? rawFun
       : Math.round(6 * power);
     const rawEnergy = Number(rawMeta.energyGain);
     const energyGain = rawMeta.energyGain !== undefined && Number.isFinite(rawEnergy) && rawEnergy >= 0
-      ? Math.round(rawEnergy)
+      ? rawEnergy
       : baseEnergy;
     const rawClean = Number(rawMeta.cleanGain);
     const cleanGain = rawMeta.cleanGain !== undefined && Number.isFinite(rawClean) && rawClean >= 0
-      ? Math.round(rawClean)
+      ? rawClean
       : undefined;
     state.cookedDishes = state.cookedDishes ?? [];
     const entry = addCookedDishEntry(state.cookedDishes, {

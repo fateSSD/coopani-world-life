@@ -137,7 +137,7 @@ import {
   type ConsignmentStall,
   type PaidAdTier,
 } from './street-ads.ts';
-import { addCookedDishEntry, cookedDishStackKey, pendingCraftRefusal } from './farm.ts';
+import { addCookedDishEntry, cookedDishStackKey, pendingCraftRefusal, type CookedDishItem } from './farm.ts';
 import type { HelperYieldBonuses } from './ranch.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
@@ -1970,14 +1970,15 @@ export class LifeWorld implements World {
   private flushPendingCashLedger(batchLimit = 100): void {
     const queue = this.state.pendingCashLedger;
     if (!queue?.length) return;
-    const limit = Math.min(queue.length, Math.max(1, Math.floor(batchLimit)));
+    const limit = Math.max(1, Math.floor(batchLimit));
     const kept: LedgerRecordV2[] = [];
+    let effective = 0;
     let ioBlocked = false;
     for (let i = 0; i < queue.length; i++) {
       const rec = queue[i];
-      if (ioBlocked || i >= limit) { kept.push(rec); continue; }
+      if (ioBlocked || effective >= limit) { kept.push(rec); continue; }
       const res = appendLedgerV2Strict(this.opts.dataDir, rec);
-      if (res.ok) continue;
+      if (res.ok) { effective += 1; continue; }
       if (res.errorCode === 'LEDGER_ID_CONFLICT') { kept.push(rec); continue; }
       ioBlocked = true;
       kept.push(rec);
@@ -15520,6 +15521,10 @@ export class LifeWorld implements World {
         const itemMeta: Record<string, unknown> = existingItem && existingStock > 0 && existingItem.meta
           ? { ...existingItem.meta }
           : {};
+        const preserveExistingMainMealMeta = Boolean(
+          itemKind === 'main_meal' && existingItem && existingStock > 0 && existingItem.meta
+          && Object.keys(existingItem.meta).length > 0,
+        );
         const rb: NonNullable<PendingShopRestock['rollback']> = {};
         const namedWb = itemKind === 'craft'
           ? (findExactWorkbenchRecipe(itemName, mergedWb) ?? findWorkbenchRecipe(itemName, mergedWb))
@@ -15844,24 +15849,62 @@ export class LifeWorld implements World {
               const hasLockedCost = typeof existingItem.meta?.sourceUnitCost === 'number' && Number.isFinite(existingItem.meta.sourceUnitCost);
               const lockedMealCost = hasLockedCost ? Math.round(Number(existingItem.meta!.sourceUnitCost)) : undefined;
               const lockedMeta = existingItem.meta as Record<string, unknown> | undefined;
-              const metaMatchesDish = (d: typeof matchedDishes[number]): boolean => {
-                if (!lockedMeta) return true;
-                if (typeof lockedMeta.sourceName === 'string' && lockedMeta.sourceName && d.name !== lockedMeta.sourceName) return false;
-                if (typeof lockedMeta.tier === 'string' && lockedMeta.tier && d.tier !== lockedMeta.tier) return false;
-                if (typeof lockedMeta.foodGain === 'number' && Number.isFinite(lockedMeta.foodGain) && d.foodGain !== lockedMeta.foodGain) return false;
-                if (typeof lockedMeta.funGain === 'number' && Number.isFinite(lockedMeta.funGain) && d.funGain !== lockedMeta.funGain) return false;
-                if (typeof lockedMeta.energyGain === 'number' && Number.isFinite(lockedMeta.energyGain) && (d.energyGain ?? 0) !== lockedMeta.energyGain) return false;
-                if (typeof lockedMeta.cleanGain === 'number' && Number.isFinite(lockedMeta.cleanGain) && (d.cleanGain ?? 0) !== lockedMeta.cleanGain) return false;
-                if (typeof lockedMeta.makerName === 'string' && (d.makerName ?? '') !== lockedMeta.makerName) return false;
-                if (typeof lockedMeta.source === 'string' && (d.source ?? '') !== lockedMeta.source) return false;
-                if (typeof lockedMeta.owner === 'string' && (d.owner ?? '') !== lockedMeta.owner) return false;
-                if (lockedMeta.skipMealBuff === true && d.skipMealBuff !== true) return false;
-                if (lockedMeta.customRecipe === true && d.customRecipe !== true) return false;
-                return true;
+              const metaNum = (v: unknown): number => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
+              const validSource = (v: unknown): CookedDishItem['source'] | undefined =>
+                v === 'shop' || v === 'stall' || v === 'market' || v === 'cook' ? v : undefined;
+              const normalizeDishForSlotKey = (d: Partial<CookedDishItem>): Omit<CookedDishItem, 'id'> => ({
+                recipeId: String(d.recipeId ?? ''),
+                name: String(d.name ?? ''),
+                qty: 1,
+                unitCost: metaNum(d.unitCost),
+                foodGain: metaNum(d.foodGain),
+                funGain: metaNum(d.funGain),
+                energyGain: metaNum(d.energyGain),
+                cleanGain: metaNum(d.cleanGain),
+                tier: d.tier === 'chef' || d.tier === 'feast' ? d.tier : 'simple',
+                quality: marketQuality(d.quality) as CookedDishItem['quality'],
+                cookedAt: '',
+                nonResellable: d.nonResellable === true,
+                customRecipe: d.customRecipe === true,
+                ...(typeof d.cuisineId === 'string' && d.cuisineId ? { cuisineId: d.cuisineId as CookedDishItem['cuisineId'] } : {}),
+                ...(d.mealAllocation ? { mealAllocation: d.mealAllocation } : {}),
+                skipMealBuff: d.skipMealBuff === true,
+                ...(typeof d.fromShop === 'string' && d.fromShop ? { fromShop: d.fromShop } : {}),
+                ...(typeof d.makerName === 'string' && d.makerName ? { makerName: d.makerName } : {}),
+                ...(typeof d.orderId === 'string' && d.orderId ? { orderId: d.orderId } : {}),
+                ...(validSource(d.source) ? { source: validSource(d.source) } : {}),
+                ...(typeof d.owner === 'string' && d.owner ? { owner: d.owner } : {}),
+              });
+              const lockedDishForSlot: Omit<CookedDishItem, 'id'> = {
+                recipeId: lockedRecipeId || (typeof lockedMeta?.recipeId === 'string' ? lockedMeta.recipeId : ''),
+                name: lockedMealName || itemName,
+                qty: 1,
+                unitCost: lockedMealCost ?? metaNum(lockedMeta?.sourceUnitCost),
+                foodGain: metaNum(lockedMeta?.foodGain),
+                funGain: metaNum(lockedMeta?.funGain),
+                energyGain: metaNum(lockedMeta?.energyGain),
+                cleanGain: metaNum(lockedMeta?.cleanGain),
+                tier: lockedMeta?.tier === 'chef' || lockedMeta?.tier === 'feast' ? lockedMeta.tier : 'simple',
+                quality: lockedQuality,
+                cookedAt: '',
+                nonResellable: lockedMeta?.nonResellable === true,
+                customRecipe: lockedMeta?.customRecipe === true,
+                ...(typeof lockedMeta?.cuisineId === 'string' && lockedMeta.cuisineId ? { cuisineId: lockedMeta.cuisineId as CookedDishItem['cuisineId'] } : {}),
+                ...(lockedMeta?.mealAllocation && typeof lockedMeta.mealAllocation === 'object' && !Array.isArray(lockedMeta.mealAllocation)
+                  ? { mealAllocation: lockedMeta.mealAllocation as CookedDishItem['mealAllocation'] } : {}),
+                skipMealBuff: lockedMeta?.skipMealBuff === true,
+                ...(typeof lockedMeta?.fromShop === 'string' && lockedMeta.fromShop ? { fromShop: lockedMeta.fromShop } : {}),
+                ...(typeof lockedMeta?.makerName === 'string' && lockedMeta.makerName ? { makerName: lockedMeta.makerName } : {}),
+                ...(typeof lockedMeta?.orderId === 'string' && lockedMeta.orderId ? { orderId: lockedMeta.orderId } : {}),
+                ...(validSource(lockedMeta?.source) ? { source: validSource(lockedMeta?.source) } : {}),
+                ...(typeof lockedMeta?.owner === 'string' && lockedMeta.owner ? { owner: lockedMeta.owner } : {}),
               };
+              const lockedDishKey = cookedDishStackKey(normalizeDishForSlotKey(lockedDishForSlot));
+              const metaMatchesDish = (d: typeof matchedDishes[number]): boolean => (
+                cookedDishStackKey(normalizeDishForSlotKey(d)) === lockedDishKey
+              );
               const slotDishes = matchedDishes.filter((d) =>
                 !d.nonResellable
-                && (!lockedRecipeId || d.recipeId === lockedRecipeId)
                 && d.name === lockedMealName
                 && marketQuality(d.quality) === lockedQuality
                 && (lockedMealCost === undefined || Math.round(d.unitCost) === lockedMealCost)
@@ -15915,26 +15958,29 @@ export class LifeWorld implements World {
                 const { id: _dishChunkId, qty: _dishChunkQty, ...dishRest } = d;
                 dishChunks.push({ ...dishRest, qty: take });
               }
-              itemMeta.fromCookedDish = true;
-              itemMeta.recipeId = primaryDish.recipeId;
-              itemMeta.sourceName = primaryDish.name;
-              itemMeta.tier = primaryDish.tier;
-              itemMeta.sourceUnitCost = primaryDish.unitCost;
-              itemMeta.cookedAt = primaryDish.cookedAt;
-              itemMeta.foodGain = primaryDish.foodGain;
-              itemMeta.funGain = primaryDish.funGain;
-              if (primaryDish.energyGain !== undefined) itemMeta.energyGain = primaryDish.energyGain;
-              if (primaryDish.cleanGain !== undefined) itemMeta.cleanGain = primaryDish.cleanGain;
-              if (primaryDish.nonResellable !== undefined) itemMeta.nonResellable = primaryDish.nonResellable;
-              if (primaryDish.customRecipe !== undefined) itemMeta.customRecipe = primaryDish.customRecipe;
-              if (primaryDish.cuisineId !== undefined) itemMeta.cuisineId = primaryDish.cuisineId;
-              if (primaryDish.mealAllocation !== undefined) itemMeta.mealAllocation = primaryDish.mealAllocation;
-              if (primaryDish.skipMealBuff !== undefined) itemMeta.skipMealBuff = primaryDish.skipMealBuff;
-              if (primaryDish.fromShop !== undefined) itemMeta.fromShop = primaryDish.fromShop;
-              if (primaryDish.makerName !== undefined) itemMeta.makerName = primaryDish.makerName;
-              if (primaryDish.orderId !== undefined) itemMeta.orderId = primaryDish.orderId;
-              if (primaryDish.source !== undefined) itemMeta.source = primaryDish.source;
-              if (primaryDish.owner !== undefined) itemMeta.owner = primaryDish.owner;
+              /* 补货匹配已锁定货位时保留原货位属性，不让新批 field 覆盖旧槽位（效果键已严格一致）。 */
+              if (!preserveExistingMainMealMeta) {
+                itemMeta.fromCookedDish = true;
+                itemMeta.recipeId = primaryDish.recipeId;
+                itemMeta.sourceName = primaryDish.name;
+                itemMeta.tier = primaryDish.tier;
+                itemMeta.sourceUnitCost = primaryDish.unitCost;
+                itemMeta.cookedAt = primaryDish.cookedAt;
+                itemMeta.foodGain = primaryDish.foodGain;
+                itemMeta.funGain = primaryDish.funGain;
+                if (primaryDish.energyGain !== undefined) itemMeta.energyGain = primaryDish.energyGain;
+                if (primaryDish.cleanGain !== undefined) itemMeta.cleanGain = primaryDish.cleanGain;
+                if (primaryDish.nonResellable !== undefined) itemMeta.nonResellable = primaryDish.nonResellable;
+                if (primaryDish.customRecipe !== undefined) itemMeta.customRecipe = primaryDish.customRecipe;
+                if (primaryDish.cuisineId !== undefined) itemMeta.cuisineId = primaryDish.cuisineId;
+                if (primaryDish.mealAllocation !== undefined) itemMeta.mealAllocation = primaryDish.mealAllocation;
+                if (primaryDish.skipMealBuff !== undefined) itemMeta.skipMealBuff = primaryDish.skipMealBuff;
+                if (primaryDish.fromShop !== undefined) itemMeta.fromShop = primaryDish.fromShop;
+                if (primaryDish.makerName !== undefined) itemMeta.makerName = primaryDish.makerName;
+                if (primaryDish.orderId !== undefined) itemMeta.orderId = primaryDish.orderId;
+                if (primaryDish.source !== undefined) itemMeta.source = primaryDish.source;
+                if (primaryDish.owner !== undefined) itemMeta.owner = primaryDish.owner;
+              }
               this.state.cookedDishes = (this.state.cookedDishes ?? []).filter((d) => d.qty > 0);
               rb.cookedDishes = dishChunks;
               resolvedClientQuality = marketQuality(primaryDish.quality);
@@ -16114,20 +16160,22 @@ export class LifeWorld implements World {
 
         const serverQuality = normalizeServerShopQuality(resolvedClientQuality);
         // 配方快照（反馈④）：上架前在店主本机算好不可变效果摘要与限幅 buff/配点，跨机买家无需本地有自创配方。
-        delete itemMeta.recipeSnapshot;
-        delete itemMeta.customRecipe;
-        delete itemMeta.sourceKind;
-        delete itemMeta.recipeNsId;
-        if (itemKind === 'drink' || itemKind === 'main_meal' || itemKind === 'craft') {
-          const mergedSnap = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
-          Object.assign(itemMeta, buildShopListingRecipeMeta({
-            itemName,
-            itemKind,
-            quality: serverQuality,
-            itemMeta,
-            workbenchCatalog: mergedSnap.workbenches,
-            dishCatalog: mergedSnap.dishes,
-          }));
+        if (!preserveExistingMainMealMeta) {
+          delete itemMeta.recipeSnapshot;
+          delete itemMeta.customRecipe;
+          delete itemMeta.sourceKind;
+          delete itemMeta.recipeNsId;
+          if (itemKind === 'drink' || itemKind === 'main_meal' || itemKind === 'craft') {
+            const mergedSnap = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
+            Object.assign(itemMeta, buildShopListingRecipeMeta({
+              itemName,
+              itemKind,
+              quality: serverQuality,
+              itemMeta,
+              workbenchCatalog: mergedSnap.workbenches,
+              dishCatalog: mergedSnap.dishes,
+            }));
+          }
         }
         const payload: PendingShopRestock['payload'] = {
           ...(params.itemId ? { itemId: params.itemId } : {}),
@@ -18556,7 +18604,11 @@ export class LifeWorld implements World {
                 return { ok: true };
               });
               if (!preTown.ok) return { text: preTown.text ?? '无法保存旧城服购买待核对记录，未下单。' };
-              const bought = await buyTownStall(this.cfg.townUrl, match.id, myName, { buyerUid });
+              const bought = await buyTownStall(this.cfg.townUrl, match.id, myName, {
+                buyerUid,
+                expectedItem: match.item,
+                expectedPrice: match.price,
+              });
               if (generation !== this.stateGeneration) return cleared();
               if (!bought.ok) {
                 if (bought.uncertain) {

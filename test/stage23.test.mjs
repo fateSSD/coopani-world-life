@@ -314,6 +314,8 @@ test('三期服务端多值容灾与 L2 报到/黑板报/带 uid 下单全链路
     const rel = await world.webUi().invoke('relation', 'snapshot');
     assert.equal(rel.bulletin.length, 2);
 
+    // 只读容灾已由启动 join/stalls 验证；旧城服 /town/buy 无幂等键固定单一地址，购买阶段指向有效单址
+    world.cfg.townUrl = `http://127.0.0.1:${port}`;
     // 调 life_buy 工具购买应透传 buyerUid
     const buyTool = world.tools().find((t) => t.name === 'life_buy');
     const bought = await buyTool.handler({ stall_id: 'st-9' });

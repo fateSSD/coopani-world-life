@@ -1060,6 +1060,7 @@ function cookedMealAllocationKey(a?: Record<MealBuffDimension, number>): string 
 }
 
 export function cookedDishStackKey(d: Omit<CookedDishItem, 'id'>): string {
+  const num = (v: unknown): string => String(typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
   return [
     d.recipeId,
     d.name,
@@ -1073,10 +1074,10 @@ export function cookedDishStackKey(d: Omit<CookedDishItem, 'id'>): string {
     d.fromShop ?? '',
     d.makerName ?? '',
     d.source ?? '',
-    String(d.foodGain),
-    String(d.funGain),
-    String(d.energyGain ?? 0),
-    String(d.cleanGain ?? 0),
+    num(d.foodGain),
+    num(d.funGain),
+    num(d.energyGain),
+    num(d.cleanGain),
     d.nonResellable && d.orderId ? d.orderId : '',
     !d.nonResellable ? String(Math.max(0, Math.round(d.unitCost))) : '',
     d.owner ?? '',

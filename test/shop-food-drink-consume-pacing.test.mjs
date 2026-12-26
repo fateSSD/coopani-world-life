@@ -16,7 +16,7 @@ import {
   buildOverworkEnergyWarning, evaluateStallPlan, applyActiveItemBuff,
 } from '../src/state.ts';
 import { applyCookRecipe, applyWorkbenchCraft } from '../src/recipes.ts';
-import { addCookedDishEntry, normCookedDishes } from '../src/farm.ts';
+import { addCookedDishEntry, cookedDishStackKey, normCookedDishes } from '../src/farm.ts';
 import { qualityBuff, scaleItemMoodDelta } from '../src/item-effects.ts';
 import { marketCatalogOf, marketQuality, OUTPUT_QUALITY_META } from '../src/town-life.ts';
 import { readWhaleLedger, readLedgerV2, appendLedgerV2Strict } from '../src/ledger.ts';
@@ -1218,4 +1218,216 @@ test('⑭ 复验反例：旧城服数量/待核对、同毫秒元账唯一ID、o
     });
   }
   assert.equal(effectRows.length, 3, '同成本异效果/异档不串堆');
+});
+
+
+function makeLegacyTownWorld(dir, townUrl = 'http://127.0.0.1:39271') {
+  const w = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl, weatherMode: 'builtin' },
+    dataDir: dir, botName: '测试鱼', now: () => NOW,
+  });
+  w.host = silentHost;
+  return w;
+}
+
+test('⑮ 旧城服多地址固定单址：/town/buy 无幂等不故障转移、异常只留待核对挂单、重启不重发且只 1 POST', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-old-backup-'));
+  const savedFetch = globalThis.fetch;
+  try {
+    const posts = [];
+    const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 6, freshVeg: false };
+    globalThis.fetch = async (input, init = {}) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/town/buy') {
+        posts.push(u.port);
+        st.stock -= 1;
+        if (posts.length === 1) throw new Error('lost response after deduct');
+        return new Response(JSON.stringify({ ok: true, ...st }), { headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+    };
+    const w = makeLegacyTownWorld(dir, 'http://127.0.0.1:39271,http://127.0.0.1:39272');
+    const r = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1, use_now: true });
+    assert.match(r.text, /待核对/);
+    assert.deepEqual(posts, ['39271'], '只发首个城服地址，不在丢响应后自动重试备用地址');
+    assert.equal(st.stock, 5, '仅首个地址扣 1 份');
+    assert.equal(w.state.pendingTownStall?.stallId, 'st-old');
+    assert.equal(w.state.money.ownCash, 3000);
+    assert.equal((w.state.cookedDishes ?? []).length, 0);
+    assert.equal(w.state.activity ?? null, null);
+    assert.equal(readLedgerV2(dir, 10).length, 0);
+    const b = new LifeWorld({ ...w.opts, dataDir: dir, now: () => NOW });
+    b.host = silentHost;
+    const retry = await b.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+    assert.match(retry.text, /待核对/);
+    assert.deepEqual(posts, ['39271'], '重启后仍累计仅 1 POST');
+    assert.equal(st.stock, 5);
+    assert.equal(b.state.money.ownCash, 3000);
+    assert.equal((b.state.cookedDishes ?? []).length, 0);
+  } finally {
+    globalThis.fetch = savedFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑯ 旧城服回执协议矩阵：坏JSON/缺字段/商品金额不符/5xx 保留待核对不重发，仅明确 4xx/ok:false 解锁', async () => {
+  const savedFetch = globalThis.fetch;
+  const runCase = async (name, respond, expect) => {
+    const dir = mkdtempSync(join(tmpdir(), `life-old-${name}-`));
+    try {
+      let posts = 0;
+      const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 6, freshVeg: false };
+      globalThis.fetch = async (input, init = {}) => {
+        const u = new URL(String(input));
+        if (u.pathname === '/town/buy') {
+          posts += 1;
+          const r = respond(posts, st, JSON.parse(String(init.body || '{}')));
+          if (r instanceof Error) throw r;
+          return r;
+        }
+        return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+      };
+      const w = makeLegacyTownWorld(dir);
+      const r = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1, use_now: true });
+      await expect(r, w, posts, dir);
+      const b = new LifeWorld({ ...w.opts, dataDir: dir, now: () => NOW });
+      b.host = silentHost;
+      const retry = await b.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+      if (b.state.pendingTownStall) {
+        assert.match(retry.text, /待核对/);
+        assert.equal(posts, 1, '待核对跨重启累计仍仅 1 POST');
+        assert.equal((b.state.cookedDishes ?? []).length, 0);
+        assert.equal(b.state.money.ownCash, 3000);
+      }
+      return { w, b, retry, posts, st, dir };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  try {
+    const write = (body, status = 200) => () => new Response(body, { status, headers: { 'content-type': 'application/json' } });
+    const cases = [
+      ['broken', write('{"ok": '), (r, w, posts, dir) => {
+        assert.match(r.text, /待核对/);
+        assert.equal(posts, 1); assert.ok(w.state.pendingTownStall); assert.equal(readLedgerV2(dir, 10).length, 0);
+        assert.equal((w.state.cookedDishes ?? []).length, 0); assert.equal(w.state.activity ?? null, null);
+      }],
+      ['missing', write('{"ok":true}'), (r, w, posts) => {
+        assert.match(r.text, /待核对/); assert.equal(posts, 1); assert.ok(w.state.pendingTownStall);
+        assert.equal((w.state.cookedDishes ?? []).length, 0); assert.equal(w.state.activity ?? null, null);
+      }],
+      ['item-mismatch', write(JSON.stringify({ ok: true, item: '其他汤', price: 24, seller: '阿汤' })), (r, w, posts) => {
+        assert.match(r.text, /待核对/); assert.equal(posts, 1); assert.ok(w.state.pendingTownStall);
+        assert.equal((w.state.cookedDishes ?? []).length, 0);
+      }],
+      ['price-mismatch', write(JSON.stringify({ ok: true, item: '番茄鸡蛋汤', price: 30, seller: '阿汤' })), (r, w, posts) => {
+        assert.match(r.text, /待核对/); assert.equal(posts, 1); assert.ok(w.state.pendingTownStall);
+        assert.equal((w.state.cookedDishes ?? []).length, 0);
+      }],
+      ['http500', write(JSON.stringify({ ok: false, error: 'boom' }), 500), (r, w, posts) => {
+        assert.match(r.text, /待核对/); assert.equal(posts, 1); assert.ok(w.state.pendingTownStall);
+        assert.equal((w.state.cookedDishes ?? []).length, 0);
+      }],
+      ['http400-malformed', write('not-json', 400), (r, w, posts) => {
+        assert.match(r.text, /待核对/); assert.equal(posts, 1); assert.ok(w.state.pendingTownStall);
+      }],
+      ['http409-soldout', write(JSON.stringify({ ok: false, error: 'sold out' }), 409), (r, w, posts) => {
+        assert.match(r.text, /买光|卖光|没买成/); assert.equal(posts, 1); assert.equal(w.state.pendingTownStall, undefined, '明确 4xx 拒绝才解锁');
+        assert.equal((w.state.cookedDishes ?? []).length, 0); assert.equal(w.state.activity ?? null, null);
+      }],
+      ['okfalse', write(JSON.stringify({ ok: false, error: 'sold out' })), (r, w, posts) => {
+        assert.match(r.text, /买光|卖光|没买成/); assert.equal(posts, 1); assert.equal(w.state.pendingTownStall, undefined, '合法 ok:false 明确拒绝解锁');
+        assert.equal((w.state.cookedDishes ?? []).length, 0); assert.equal(w.state.activity ?? null, null);
+      }],
+    ];
+    for (const [name, respond, expect] of cases) {
+      await runCase(name, respond, expect);
+    }
+    // 明确 4xx 解锁后允许下一次新单再发（累计 2 POST），不因坏响应误锁死
+    const dir = mkdtempSync(join(tmpdir(), 'life-old-unlock-'));
+    try {
+      let posts = 0;
+      const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 6, freshVeg: false };
+      globalThis.fetch = async (input, init = {}) => {
+        const u = new URL(String(input));
+        if (u.pathname === '/town/buy') {
+          posts += 1;
+          if (posts === 1) return new Response(JSON.stringify({ ok: false, error: 'sold out' }), { status: 409, headers: { 'content-type': 'application/json' } });
+          return new Response(JSON.stringify({ ok: true, ...st }), { headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+      };
+      const w = makeLegacyTownWorld(dir);
+      const r1 = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+      assert.match(r1.text, /买光|卖光|没买成/);
+      assert.equal(w.state.pendingTownStall, undefined);
+      const r2 = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+      assert.match(r2.text, /买了番茄鸡蛋汤/);
+      assert.equal(posts, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('⑰ 熟食完整规范化栈键：营养缺值按 0 比对、同成本异效果/异信息不匹配，锁定货位补货键规则', () => {
+  const base = {
+    recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 8, foodGain: 40, funGain: 9,
+    tier: 'simple', quality: 'fine', qualityLabel: '精品', cookedAt: NOW.toISOString(),
+  };
+  const k0 = cookedDishStackKey(base);
+  assert.equal(cookedDishStackKey({ ...base, energyGain: 0, cleanGain: 0 }), k0, '四项营养缺值按 0 同键比对');
+  assert.notEqual(cookedDishStackKey({ ...base, energyGain: 55 }), k0, 'energyGain 55 不得并入缺值批次');
+  assert.notEqual(cookedDishStackKey({ ...base, cleanGain: 1 }), k0, 'cleanGain 差异不同键');
+  assert.notEqual(cookedDishStackKey({ ...base, tier: 'chef' }), k0, 'tier 参与键');
+  assert.notEqual(cookedDishStackKey({ ...base, quality: 'good' }), k0, 'quality 参与键');
+  assert.notEqual(cookedDishStackKey({ ...base, cuisineId: 'sichuan' }), k0, 'cuisine 参与键');
+  assert.notEqual(cookedDishStackKey({ ...base, mealAllocation: { decay_resist: 1, work_load: 1, study_gain: 1, craft_quality: 1, mood_buffer: 1 } }), k0, '配点参与键');
+  assert.notEqual(cookedDishStackKey({ ...base, nonResellable: true }), k0, '绑定参与键');
+  assert.notEqual(cookedDishStackKey({ ...base, source: 'market' }), k0, '来源参与键');
+  assert.notEqual(cookedDishStackKey({ ...base, recipeId: 'other_soup' }), k0, 'recipeId 参与键');
+});
+
+test('⑱ 真实小店购买入口保留四项营养小数：两条 0.1/0.4 订单入仓并重载仍保真', async (t) => {
+  const ctx = makeHubWorld(t);
+  const item = ctx.state.shops[0].items[0];
+  for (const foodGain of [0.1, 0.4]) {
+    item.meta = { foodGain, funGain: 0.2, energyGain: 0.3, cleanGain: 0.4 };
+    const r = await ctx.buy({ source: 'shop', itemId: item.id });
+    assert.match(r.text, /番茄鸡蛋汤/);
+    ctx.world.townShopsCache = [];
+  }
+  const dishes = ctx.world.state.cookedDishes.filter((d) => d.name === '番茄鸡蛋汤');
+  assert.equal(dishes.length, 2, '0.1/0.4 两单不同堆');
+  assert.deepEqual(dishes.map((d) => [d.foodGain, d.funGain, d.energyGain, d.cleanGain]), [[0.1, 0.2, 0.3, 0.4], [0.4, 0.2, 0.3, 0.4]]);
+  const reload = normalize(JSON.parse(JSON.stringify(ctx.world.state)), NOW);
+  assert.deepEqual(
+    reload.cookedDishes.filter((d) => d.name === '番茄鸡蛋汤').map((d) => [d.foodGain, d.funGain, d.energyGain, d.cleanGain]),
+    [[0.1, 0.2, 0.3, 0.4], [0.4, 0.2, 0.3, 0.4]],
+    '重载仍保真',
+  );
+});
+
+test('⑲ 元账冲突达批上限：冲突不占有效批额且不堵后续正常票落账', async (t) => {
+  const ctx = makeHubWorld(t);
+  await ctx.buy({ source: 'market', stall_id: '青菜豆腐', quantity: 1 });
+  const seed = readLedgerV2(ctx.dir, 10)[0];
+  assert.ok(seed);
+  const conflicts = [];
+  for (let i = 0; i < 100; i++) {
+    const row = { ...seed, id: `conflict${i}` };
+    assert.equal(appendLedgerV2Strict(ctx.dir, row).ok, true);
+    conflicts.push({ ...row, ownAfter: 123 });
+  }
+  ctx.world.state.pendingCashLedger = [...conflicts, { ...seed, id: 'next100' }];
+  ctx.world.persistState(ctx.world.state);
+  Object.getPrototypeOf(ctx.world).flushPendingCashLedger.call(ctx.world, 100);
+  assert.equal(readLedgerV2(ctx.dir, 300).filter((r) => r.id === 'next100').length, 1, '冲突后正常票首刷即落账');
+  assert.equal(ctx.world.state.pendingCashLedger?.length, 100, '冲突条目保留待核对但不占有效批额');
+  assert.equal(ctx.world.state.pendingCashLedger?.every((r) => r.id.startsWith('conflict')), true);
+  Object.getPrototypeOf(ctx.world).flushPendingCashLedger.call(ctx.world, 100);
+  assert.equal(readLedgerV2(ctx.dir, 300).filter((r) => r.id === 'next100').length, 1, '再刷不重复追加正常票');
+  assert.equal(ctx.world.state.pendingCashLedger?.length, 100);
 });
