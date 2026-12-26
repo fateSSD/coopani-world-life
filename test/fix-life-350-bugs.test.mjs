@@ -404,6 +404,7 @@ test('Bug-6 D: 剩余参数宿主 (...args) 的 pushDeferred 不被 .length 误�
   const ctx = await bootWorld({ host });
   t.after(ctx.cleanup);
   assert.equal(host.pushDeferred.length, 0, 'fixture: 剩余参数函数 .length === 0');
+  deferred.length = 0; // 清空 start() 投递的一次性上新备忘，仅测自然醒注册
   ctx.world.state.asleepFrom = '';
   ctx.world.state.asleepUntil = '';
   await ctx.world.settleAdvanceEffects({

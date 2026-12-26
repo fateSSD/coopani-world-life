@@ -140,7 +140,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       });
 
       const ui = world.webUi();
-      assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
+      assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
 
       const { doc } = makeDom();
       globalThis.document = doc;
@@ -225,8 +225,8 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       assert.match(styleTag.textContent, /@media \(min-width:\s*560px\)/);
 
       // 验证双账户顶栏、Buff 弹窗、公告抽屉与插槽安全隔离
-      assert.match(nowRoot.textContent, /💰 自有/);
-      assert.match(nowRoot.textContent, /🫧 零花/);
+      assert.match(nowRoot.textContent, /自有 ¥/);
+      assert.match(nowRoot.textContent, /零花 ¥/);
       assert.match(nowRoot.textContent, /居家小宠近况/);
       assert.doesNotMatch(nowRoot.textContent, /SHOULD_NOT_RENDER/);
 
@@ -240,10 +240,10 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       // 2) 验证 home：睡眠联动徽章、6 格展柜锁定、已购仓库抽屉、home_room_extra 插槽、搬家 .farm-act 交互区
       const homeRoot = doc.createElement('div');
       await panels.home.mount({ root: homeRoot, language: 'zh', invoke: async () => injectedSnap, timeout: () => 0 });
-      assert.match(homeRoot.textContent, /🛏️ 桌宠睡眠联动已解锁/);
-      assert.match(homeRoot.textContent, /🔒 展柜锁定（禁摆摊）/);
+      assert.match(homeRoot.textContent, /🛏️ 睡眠联动/);
+      assert.match(homeRoot.textContent, /🔒 展柜锁定（禁摆摊\/禁小店上架）/);
       assert.match(homeRoot.textContent, /阳台宠物角/);
-      const ownedDrawerBtn = findAll(homeRoot, (n) => n.tagName === 'BUTTON' && n.textContent.includes('查看已购仓库'))[0];
+      const ownedDrawerBtn = findAll(homeRoot, (n) => n.tagName === 'BUTTON' && n.textContent.includes('已购 ('))[0];
       assert.ok(ownedDrawerBtn);
       ownedDrawerBtn.click();
       const homeModal = findOne(homeRoot, (n) => n.attrs?.['data-modal-viewer'] === '1');
@@ -291,7 +291,7 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       const allText = nowRoot.textContent + homeRoot.textContent + growthRichRoot.textContent + extRoot.textContent;
       assert.doesNotMatch(allText, /一键吃饭|替她上班|替她考证|立即去做菜|立即买卖股票|手动喂宠/);
       assert.doesNotMatch(nowRoot.textContent, /仅保留「搬家」与「农牧场代劳」两处/);
-      assert.match(nowRoot.textContent, /发零花钱/);
+      assert.match(growthRichRoot.textContent, /发零花钱/);
       const pVars = world.envPromptVars();
       assert.equal(Object.keys(pVars).some((k) => k.includes('uiV2') || k.includes('modSlot')), false);
       const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
@@ -393,10 +393,9 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       assert.equal(v2Home.header.currentPlaceLabel, '📍 在主城居家 · 南滨河路');
       assert.equal(v2Home.header.homeTownLabel, '🏡 主城：签城（老小区）');
 
-      // 8) 验证新版三区顶栏结构、双位置胶囊、真实持证计数 (0/16 vs 2/16)、菜地已施肥、城市特色职业/特产高亮与独立 mail 面板
-      assert.ok(findAll(nowRoot, (n) => n.className.includes('lf-sticky-grid')).length >= 1);
+      // 8) 验证新版单行顶栏结构、位置胶囊、真实持证计数 (0/18)、菜地已施肥（在家园农牧场）、城市特色职业/特产高亮与独立 mail 面板
+      assert.ok(findAll(nowRoot, (n) => n.className.includes('lf-sticky-line')).length >= 1);
       assert.ok(findAll(nowRoot, (n) => n.className.includes('lf-loc-pill')).length >= 1);
-      assert.ok(findAll(nowRoot, (n) => n.className.includes('lf-home-pill')).length >= 1);
       assert.ok(findAll(nowRoot, (n) => n.className.includes('lf-cash-pill') && n.className.includes('own')).length >= 1);
       assert.ok(findAll(nowRoot, (n) => n.className.includes('lf-cash-pill') && n.className.includes('allow')).length >= 1);
 
@@ -417,12 +416,14 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       await panels.career.mount({ root: careerZeroRoot, language: 'zh', invoke: async () => careerSnap0, timeout: () => 0 });
       assert.match(careerZeroRoot.textContent, /已持 0\/18 证/);
       assert.doesNotMatch(careerZeroRoot.textContent, /已持 18\/18 证/);
-      assert.match(careerZeroRoot.textContent, /已施肥（农家有机堆肥）/);
-      assert.doesNotMatch(careerZeroRoot.textContent, /未施肥/);
+      const homeFarmRoot = doc.createElement('div');
+      await panels.home.mount({ root: homeFarmRoot, language: 'zh', initialSubTab: 'farm', invoke: async () => careerSnap0, timeout: () => 0 });
+      assert.match(homeFarmRoot.textContent, /已施肥（农家有机堆肥）/);
+      assert.doesNotMatch(homeFarmRoot.textContent, /未施肥/);
       assert.doesNotMatch(careerZeroRoot.textContent, /undefined天/);
       assert.match(careerZeroRoot.textContent, /本城特色职业与城市限定特产/);
       assert.match(careerZeroRoot.textContent, /兰州真空甜百合干/);
-      const warnCardNode = findOne(careerZeroRoot, (n) => n.className === 'lf-card' && n.textContent.includes('资质、手艺、装备保养与周期进度'));
+      const warnCardNode = findOne(careerZeroRoot, (n) => n.className === 'lf-card' && n.textContent.includes('执业资质、手艺与周期'));
       assert.ok(warnCardNode);
       assert.doesNotMatch(warnCardNode.textContent, /88 键重锤便携舞台电钢/);
       assert.ok(findAll(careerZeroRoot, (n) => n.className.includes('lf-skill-grid')).length >= 1);
@@ -610,8 +611,8 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       const teaCards = findAll(careerRoot13, (n) => typeof n.className === 'string' && n.className.includes('lf-studio-card') && n.textContent.includes('辅料费 ¥'));
       assert.equal(teaCards.length, 8);
       const teaTxt = teaCards.map((n) => n.textContent).join('\n');
-      assert.match(teaTxt, /辅料费 ¥3（自有）· 精-5 · 30分 · 建议摊价 ¥34/);
-      assert.match(teaTxt, /辅料费 ¥16（自有）/);
+      assert.match(teaTxt, /辅料费 ¥3 · 精-5 · 建议价 ¥34/);
+      assert.match(teaTxt, /辅料费 ¥16/);
       assert.match(teaTxt, /清凉薄荷 0\/1/);
       assert.match(teaTxt, /洋甘菊与桂花 0\/1/);
       assert.match(teaTxt, /门槛：/);

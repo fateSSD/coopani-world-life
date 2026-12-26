@@ -35,7 +35,7 @@ import {
   type LifeModuleSceneContext, type PromptModuleDocument,
 } from './prompt-modules.ts';
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
-import { buildFestivalBanner, resolveActiveFestivals } from './festivals.ts';
+import { buildFestivalBanner, getUpcomingFestivals, resolveActiveFestivals } from './festivals.ts';
 import { FESTIVAL_RECIPES, getActiveFestivalRecipes } from './festival-recipes.ts';
 import {
   PARTY_HISTORY_LIMIT,
@@ -1540,7 +1540,7 @@ export class LifeWorld implements World {
         : L.unlicensed;
     };
     const schoolCard = {
-      modId: 'dlc_career_school', slot: 'career_academy_extra', order: 1, title: '专业学院与执业考场', badgeText: '三期 · 只读', readOnly: true,
+      modId: 'dlc_career_school', slot: 'career_academy_extra', order: 1, title: '专业学院与执业考场', badgeText: '学院与考场', readOnly: true,
       blocks: [
         ...(c?.school.enrollments.length
           ? [{ type: 'kv', items: c.school.enrollments.map((e) => ({
@@ -1556,7 +1556,6 @@ export class LifeWorld implements World {
           const [m, lv] = tag.split('-');
           return `${CAREER_MAJOR_LABEL[m as keyof typeof CAREER_MAJOR_LABEL] ?? ''}${L[lv] ?? ''}`;
         }).join('、')}`).join('\n')}` },
-        { type: 'note', text: '只读展示：报名、上课、报考、复核与自习均由桌宠在对话里自主决定，不提供任何遥控按钮。', tone: 'info' },
       ],
     };
 
@@ -1564,16 +1563,21 @@ export class LifeWorld implements World {
     const owned = c?.tools.ownedIds ?? [];
     const quota = careerLeaveQuota(this.state);
     const used = c && c.leave.monthKey === today.slice(0, 7) ? c.leave.usedTotal : 0;
+    const activeMajorRows = specs
+      .map((s) => ({ label: s.label, days: Math.round((c?.domainWorkdays[s.id] ?? 0) * 10) / 10, fatigue: Math.round(c?.fatigue.byMajor[s.id] ?? 0) }))
+      .filter((m) => m.days > 0 || m.fatigue > 0);
+    const zeroMajorCount = specs.length - activeMajorRows.length;
     const toolsLeaveCard = {
-      modId: 'dlc_career_tools_leave', slot: 'career_academy_extra', order: 2, title: '三账工龄、工具配置与休整额', badgeText: '三期 · 只读', readOnly: true,
+      modId: 'dlc_career_tools_leave', slot: 'career_academy_extra', order: 2, title: '三账工龄、工具配置与休整额', badgeText: '工龄与休整', readOnly: true,
       blocks: [
         { type: 'kv', items: [
           { label: '通用工龄', value: `${Math.round((this.state.job.days ?? 0) * 10) / 10} 天` },
           { label: '兼职工龄', value: `${Math.round((c?.partTimeWorkdays ?? 0) * 10) / 10} 天` },
-          ...specs.map((s) => ({
-            label: `${s.label}工龄`,
-            value: `${Math.round((c?.domainWorkdays[s.id] ?? 0) * 10) / 10} 天 · 疲劳 ${Math.round(c?.fatigue.byMajor[s.id] ?? 0)}`,
+          ...activeMajorRows.map((m) => ({
+            label: `${m.label}工龄`,
+            value: `${m.days} 天 · 疲劳 ${m.fatigue}`,
           })),
+          ...(zeroMajorCount > 0 ? [{ label: '其余专业', value: `${zeroMajorCount} 项工龄与疲劳均为 0` }] : []),
         ] },
         { type: 'kv', items: [
           { label: '便携工具桥接架', value: c?.tools.bridgeOwned ? '已拥有（全专业双槽）' : '未购买（每专业 1 槽）' },
@@ -1582,7 +1586,6 @@ export class LifeWorld implements World {
             .map((s) => ({ label: `${s.label}启用工具`, value: (c?.tools.equippedByMajor[s.id] ?? []).map(toolName).join('、') })),
         ] },
         { type: 'progress', label: '本月带薪休整', current: used, max: quota.days, hint: `资质点 ${quota.points} 点 · 本月已休 ${used} 天（全月硬顶 5 天）` },
-        { type: 'note', text: '只读展示：购工具、换装备与带薪休整均由桌宠在对话里自主决定，不提供任何遥控按钮。', tone: 'info' },
       ],
     };
 
@@ -1600,7 +1603,7 @@ export class LifeWorld implements World {
             : offer ? `兼职「${offer.name}」· 约 ${minsLeft(offer.endsAtMs)} 分钟后完工`
               : '此刻没有进行中的班次、课程或考试';
     const shiftCard = {
-      modId: 'dlc_career_shift', slot: 'career_academy_extra', order: 3, title: '当班进度与今日兼职板', badgeText: '三期 · 只读', readOnly: true,
+      modId: 'dlc_career_shift', slot: 'career_academy_extra', order: 3, title: '当班进度与今日兼职板', badgeText: '班次与兼职', readOnly: true,
       blocks: [
         { type: 'kv', items: [
           { label: '当前进度', value: activeText },
@@ -1612,12 +1615,11 @@ export class LifeWorld implements World {
           `${h.dateKey.slice(5)} ${h.shiftName} · ${L[h.mode]} · ${L[h.endMode]} · ${h.grade ? L[h.grade] : '未结算'}`,
           `底薪 ¥${Math.round(h.basePay)} · 城邦与毕业证加成 ¥${Math.round(h.extraBonus)} · 津贴 ¥${Math.round(h.allowance)} · 加班 ¥${Math.round(h.overtimePay)} · 材料垫资 ¥${Math.round(h.materialCost)} · 净得 ¥${Math.round(h.netPay)}`,
         ].join('\n')).join('\n') || '暂无正式班结算记录' },
-        { type: 'note', text: '只读展示：开班、续班、早退与接兼职均由桌宠在对话里自主决定，不提供任何遥控按钮。', tone: 'info' },
       ],
     };
 
     const summaryCard = {
-      modId: 'dlc_career_official_summary', slot: 'extensions_official', order: 1, title: '三期职业学院档案摘要', badgeText: '三期 · 只读', readOnly: true,
+      modId: 'dlc_career_official_summary', slot: 'extensions_official', order: 1, title: '职业学院档案摘要', badgeText: '职业学院', readOnly: true,
       blocks: [
         { type: 'kv', items: [
           { label: '在读课程', value: `${c?.school.enrollments.length ?? 0} 门` },
@@ -1625,7 +1627,7 @@ export class LifeWorld implements World {
           { label: '有效执业资格', value: `${Object.values(c?.certs ?? {}).filter((x) => x && x.status !== 'unlicensed').length} 项` },
           { label: '已购专业工具', value: `${owned.length} 件` },
         ] },
-        { type: 'note', text: '只读摘要：报名、报考、开班、续班、休整与购工具均由桌宠在对话里自主决定，详细进度见「职业与周期」页。', tone: 'info' },
+        { type: 'note', text: '报名、报考、开班、续班、休整与购工具均由桌宠在对话里自主决定，详细进度见「生计 → 职业档案」。', tone: 'info' },
       ],
     };
     return [schoolCard, toolsLeaveCard, shiftCard, summaryCard];
@@ -1805,6 +1807,7 @@ export class LifeWorld implements World {
   /** 单 39：爱好/配额/赛事临界区串行链（并发 outing/shop 仅 1 笔成功、配额预占不双扣）。 */
   private hobbyOpChain: Promise<unknown> = Promise.resolve();
   private lastHobbyVenuePreviewKey = '';
+  private lastFeatureGuidePushedVer = '';
   /** 爱好引导代次：同一次引导周期的重试共用一个 epoch，迟到确认只幂等落盘一次。 */
   private hobbyIntroEpoch = randomUUID();
 
@@ -3912,7 +3915,7 @@ export class LifeWorld implements World {
               const ratePct = Number(ev.payload?.buybackRatePct);
               const rateBps = Number(ev.payload?.rateBps ?? ev.payload?.buybackRateBps);
               const note = Number.isFinite(base) && base > 0 && Number.isFinite(ratePct)
-                ? `鱼市街托底收回（独立鲸账）：指导价 ${base} 鲸 × ${Number(ev.payload?.qty) || 0} 份 × 档率 ${ratePct}%${Number.isFinite(rateBps) ? `/${rateBps} bps` : ''}，实付 ${amount} 鲸`
+                ? `鱼市街托底收回（独立鲸账）：指导价 ${base} 鲸 × ${Number(ev.payload?.qty) || 0} 份 × 档率 ${ratePct}%，实付 ${amount} 鲸`
                 : '鱼市街托底收回（独立鲸账）';
               gateWhaleLedger(ev, {
                 id: `whale-inbox-${ev.id}`, ts: ev.createdAt || now.toISOString(), kind: 'income',
@@ -4893,6 +4896,7 @@ export class LifeWorld implements World {
     }
     this.lastTickAt = Date.now();
     this.pushCompanionRulesDeferred(this.now());
+    this.maybePushFeatureGuideDeferred(this.now());
     if (this.cfg.dlcCompanionEnabled) {
       await this.settleHobbyCompetitionsAt(this.now(), this.stateGeneration);
       this.maybePushHobbyWeekPreview(this.now());
@@ -6964,9 +6968,15 @@ export class LifeWorld implements World {
     if (!this.isHubMode()) return [];
     const myPetId = this.currentAuthPetId();
     const townId = this.targetHubTownId();
-    return this.townShopsCache.filter((sp) => sp.townId === townId && sp.status === 'open'
-      && (!myPetId || sp.ownerPetId !== myPetId)
-      && sp.items.some((it) => it.stock > 0 && Number(it.unitPrice) > 0));
+    return this.townShopsCache
+      .filter((sp) => sp.townId === townId && sp.status === 'open'
+        && (!myPetId || sp.ownerPetId !== myPetId)
+        && sp.items.some((it) => it.stock > 0 && Number(it.unitPrice) > 0))
+      .map((sp) => {
+        const rawName = typeof sp.name === 'string' ? sp.name.trim() : '';
+        const safeName = !rawName || /待定|未命名/.test(rawName) ? '街坊小店' : rawName;
+        return safeName === sp.name ? sp : { ...sp, name: safeName };
+      });
   }
 
   /** 旧宿主降级：每周一次轻量 pushEvent，拒收不占持久键，跨重启不重刷。 */
@@ -7116,7 +7126,7 @@ export class LifeWorld implements World {
       slot: 'overview_widgets',
       order: 3,
       title: '爱好与赛事速览',
-      badgeText: '二期 · 只读',
+      badgeText: '爱好与赛事',
       readOnly: true,
       blocks: [
         {
@@ -7131,7 +7141,12 @@ export class LifeWorld implements World {
           items: [
             {
               label: '本周场次',
-              value: view.weeklyVenues.map((v) => `${v.venueName} ¥${v.ticketPrice}`).join(' / '),
+              value: view.weeklyVenues.map((v) => {
+                const rawName = typeof v.venueName === 'string' ? v.venueName.trim() : '';
+                const safeName = !rawName || /待定|未命名/.test(rawName) ? '街坊小店' : rawName;
+                const priceText = v.currency === 'whale' ? `${v.ticketPrice} 鲸` : `¥${v.ticketPrice}`;
+                return `${safeName} ${priceText}`;
+              }).join(' / '),
               tone: 'default',
             },
             {
@@ -7148,7 +7163,7 @@ export class LifeWorld implements World {
         },
         {
           type: 'note',
-          text: '只读摘要：练习/出门/逛店/写作品/报名交稿请由她在对话里自主决定，不提供任何遥控按钮。',
+          text: '练习、出门、逛店、写作品与参赛请在对话里与桌宠商量。',
           tone: 'info',
         },
       ],
@@ -11603,6 +11618,9 @@ export class LifeWorld implements World {
       } else {
         lines.push('暂无聚会历史纪要。');
       }
+      if (!view.activeHosted && view.history.length === 0) {
+        lines.push('可用参数：action="host"(what="主题", where="same_town|global") 开茶会、action="pool" 逛聚会池、action="join"(party_id="...") 赴约。');
+      }
       return { text: lines.join('\n') };
     }
 
@@ -13219,8 +13237,9 @@ export class LifeWorld implements World {
           const tierQuotes = (Object.keys(HOME_TIER_COST) as HomeTier[])
             .map((t) => `${HOME_TIER_LABEL[t]}押 ${quoteMove(this.state, t, this.currentRentMult()).deposit}`)
             .join('、');
+          const cityGuide = '官方五城亮点：兰州（黄河面食与烟火早市）、北京（胡同古建与文化考证）、杭州（江南茶韵与科技手作）、成都（盖碗茶慢生活与川味竹编）、广州（早茶花市与广彩骑楼）。传入 town="城市名" 即可免押金迁居。';
           return {
-            text: `当前住处档位：${curTier}，当前所在城市与街道：${this.town.name} · ${this.state.street || '未定'}。${streetDesc ? `\n本城街道：\n${streetDesc}` : ''}${townsTxt}`
+            text: `当前住处档位：${curTier}，当前所在城市与街道：${this.town.name} · ${this.state.street || '未定'}。${streetDesc ? `\n本城街道：\n${streetDesc}` : ''}${townsTxt}\n${cityGuide}`
               + `\n换家押金（只走自有资金）：${tierQuotes}。当前${formatWalletBrief(this.state.money)}，零花严禁用来换家。`,
           };
         }
@@ -18834,7 +18853,7 @@ export class LifeWorld implements World {
                 ? ` 官方指导价 ${hubRes.guidePrice} 鲸（来源：${String(hubRes.guideSource || 'official')}）。`
                 : '';
               const estTxt = currency === 'whale' && est
-                ? ` 72h 未售托底预估：${est.qty} 份 × 指导价 ${est.baseUnitPrice} 鲸 × ${est.ratePct}% = ${est.payoutWhale} 鲸（携带税档率 ${est.rateBps} bps，${est.treasuryBelowAlert ? '国库低于警戒线按低档' : '国库不低于警戒线按常档'}；实际以到期结算回执为准）。`
+                ? ` 72h 未售托底预估：${est.qty} 份 × 指导价 ${est.baseUnitPrice} 鲸 × ${est.ratePct}% = ${est.payoutWhale} 鲸（${est.treasuryBelowAlert ? '国库低于警戒线按低档' : '国库不低于警戒线按常档'}；实际以到期结算回执为准）。`
                 : '';
               const titleTxt = customTitle ? `（创作标题「${customTitle}」，与规范品名分开记录）` : '';
               remember(
@@ -20127,7 +20146,7 @@ export class LifeWorld implements World {
           return Object.keys(out).length ? out : undefined;
         };
         const _pantryQualityText = (): string => (this.state.pantry.length
-          ? this.state.pantry.map((p) => `${p.name}${p.quality ? `[${p.qualityLabel ?? OUTPUT_QUALITY_META[p.quality].label}]` : '[旧无品质]'}×${p.qty}`).join('、')
+          ? this.state.pantry.map((p) => `${p.name}${p.quality ? `[${p.qualityLabel ?? OUTPUT_QUALITY_META[p.quality].label}]` : ''}×${p.qty}`).join('、')
           : '空着');
         const _pantryQualitySummary = (): string => {
           if (!this.state.pantry.length) return '储物篮分品质余量：空着。';
@@ -20856,6 +20875,13 @@ export class LifeWorld implements World {
     const digest = this.recentLedgerDigest(now);
     if (digest) parts.push(`最近流水：${digest}`);
     if (this.bankInfo) parts.push(`家庭账本只计元，鲸联券另账（最近余额 ${this.bankInfo.balance} 鲸）。`);
+    const nextFest = getUpcomingFestivals(hm.dateKey, 1)[0];
+    if (nextFest && nextFest.daysLeft <= 3) {
+      parts.push(`节庆提示：距「${nextFest.name}」还有 ${nextFest.daysLeft} 天，窗口期可用 life_cook 做节庆限定菜或开贺岁聚会。`);
+    }
+    if ((s.vitals.social ?? 100) < 35 && !this.state.partyState?.activeHosted) {
+      parts.push('聚会提示：眼下社交偏低且未开聚会，可用 life_social(kind="party", action="host"|"pool") 开茶会或逛聚会池。');
+    }
     parts.push(this.scheduleStatusLine(j, now));
 
     return parts.join('\n');
@@ -22553,13 +22579,13 @@ export class LifeWorld implements World {
       ? `当前在外托管第 ${Math.max(0, Math.min(PET_BOARDING_MAX_DAYS, b.chargedDays))}/${PET_BOARDING_MAX_DAYS} 天，归家后恢复居家互动。`
       : b?.mode === 'offline'
         ? '有过一次长离线邻里免费互助照看记录（扣 ¥0），平安归家。'
-        : `今日 ${localDateKey(now)} · 居家摸宠/喂食/添玩具请在我的对话里决定，本卡片只读展示。`;
+        : `今日 ${localDateKey(now)} · 居家摸宠、喂食与添玩具请在对话里与桌宠商量。`;
     return {
       modId: 'dlc_companion_pets',
       slot: 'home_room_extra',
       order: 2,
       title: '居家宠物角',
-      badgeText: '二期 · 只读',
+      badgeText: '居家宠物',
       readOnly: true,
       blocks: [
         { type: 'kv', items },
@@ -23192,8 +23218,35 @@ export class LifeWorld implements World {
       '2. 居家宠物 4 品种、零死亡、零弃养，最多同时领养 2 只；领养登记后永久保留，不因离线/托管/关闭开关消失。',
       '3. 宠物互动只温和调节惬意/疲惫与亲密度（0–100），绝不直接恢复精力；托管中或非严格居家仅允许 status 只读，领养/喂食/抚摸/买玩具硬拦截。',
       '4. 按趟托管同一 tripKey 累计 chargedDays 严格不超过 7 天，日粮扣自有资金不足自动降级邻里免费互助 ¥0；clockStale 不误退托管，长离线走免费互助，关开关不追扣。',
-      '5. 主导航固定 7 项（此刻/家园/生计/成长/信箱/扩展/日程与规划），新增卡片全部 readOnly:true 且零遥控按钮；二期工具仅在开关开启时按双层预算暴露。偏好风格可调 `life_style_note`（仅软参考，不改变自主决定）；爱好练习、本城场次、作品落盘与双周雅集用 `life_hobby_act`（仅扣自有资金）。',
+      '5. 主导航固定 6 项（此刻/家园/生计/成长/信箱/扩展），新增卡片全部 readOnly:true 且零遥控按钮；二期工具仅在开关开启时按双层预算暴露。偏好风格可调 `life_style_note`（仅软参考，不改变自主决定）；爱好练习、本城场次、作品落盘与双周雅集用 `life_hobby_act`（仅扣自有资金）。',
     ].join('\n');
+  }
+
+  /** UI V2.2：版本升级后一次性向桌宠投递上新速览备忘（<= 180 字纯中文，零静态 Token 开销）。 */
+  private maybePushFeatureGuideDeferred(now: Date): void {
+    if (this.stateCleared) return;
+    if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
+    const host = this.host;
+    if (!host || typeof host.pushDeferred !== 'function') return;
+    const guideText = '【模拟鱼生上新速览】已上线：①全年23节庆与29道限定菜（临近窗口用 life_cook 下厨，除夕夜可守岁）；②成都、广州新主城（life_move 查城邦列表与迁居）；③异步邻里聚会（life_social 设 kind="party" 查池、开茶会或赴约）。有兴致可主动提议或体验。';
+    const generation = this.stateGeneration;
+    this.lastFeatureGuidePushedVer = VERSION;
+    try {
+      host.pushDeferred({
+        type: 'life.feature_guide',
+        senderKey: `life:feature_guide:${VERSION}`,
+        tags: ['snapshot'],
+        render: () => {
+          if (this.stateCleared || generation !== this.stateGeneration) return null;
+          if (this.state.lastFeatureGuideVer === VERSION) return null;
+          this.state.lastFeatureGuideVer = VERSION;
+          this.saveDeliveredState();
+          return { text: guideText };
+        },
+      }, { trigger: 'piggyback' });
+    } catch {
+      if (this.lastFeatureGuidePushedVer === VERSION) this.lastFeatureGuidePushedVer = '';
+    }
   }
 
   private pushCompanionRulesDeferred(now: Date): void {
@@ -23591,17 +23644,17 @@ export class LifeWorld implements World {
         {
           id: 'now',
           title: '此刻',
-          description: '此刻态势总览：只读公告栏、五条需求与五维心情、意向与软节律、生效 Buff 与扩展动态小卡。',
+          description: '此刻概览与日程规划：五条需求、五维心情、意向与软节律、岁时预告、周常态与出门资金门槛。',
         },
         {
           id: 'home',
           title: '家园',
-          description: '五分区房间与合并上限、荣誉展柜与软木照片墙，以及用户可手点的住处搬迁/换街/迁城。',
+          description: '五分区房间、陈列与相册、家具市场、农牧场与住处搬迁。',
         },
         {
           id: 'career',
           title: '生计',
-          description: '101 职业两段式清单与周期奖金、七大工坊 56 产出、七赛道摆摊与可手点农牧场。',
+          description: '职业档案、菜谱工坊、鱼市街、招贴广场与鱼的小店。',
         },
         {
           id: 'growth',
@@ -23611,17 +23664,12 @@ export class LifeWorld implements World {
         {
           id: 'mail',
           title: '信箱',
-          description: 'Hub 同城街坊名录、鱼间私信收件箱与通信记录（只读查看与标记已读）。',
+          description: 'Hub 同城街坊名录、鱼间私信收件箱与通信记录（查看与标记已读）。',
         },
         {
           id: 'extensions',
           title: '扩展',
           description: '创意工坊与个人笔记本、生图与参考素材库、模块化提示词编辑器及官方生态插槽与偏好。',
-        },
-        {
-          id: 'schedule',
-          title: '日程与规划',
-          description: '日常安排、日历规划与出门资金门槛',
         },
       ],
       invoke: (panel, method, args) => this.panelInvoke(panel, method, args),
@@ -24117,6 +24165,27 @@ export class LifeWorld implements World {
         previews[pid] = this.readPhotoPreviewById(pid);
       }
       return { ok: true, previews };
+    }
+
+    const SCHEDULE_FORWARD_METHODS = new Set([
+      'scheduleSnapshot', 'saveRoutine', 'deleteRoutine', 'toggleRoutineCheck',
+      'saveEvent', 'deleteEvent', 'postponeEvent', 'setDayOverride', 'setTravelGate',
+    ]);
+    if (panelNorm === 'now' && SCHEDULE_FORWARD_METHODS.has(method)) {
+      const targetMethod = method === 'scheduleSnapshot' ? 'snapshot' : method;
+      if (targetMethod === 'snapshot') await this.settleBeforeTool(now);
+      return this.schedulePanelInvoke(targetMethod, (Array.isArray(args) ? args[0] : args) as Record<string, unknown> | undefined, now);
+    }
+
+    const HOME_TO_CAREER_FARM_METHODS = new Set([
+      'plant', 'water', 'fertilize', 'harvest', 'rentFarm', 'unrentFarm',
+      'ranchBuy', 'ranchFeed', 'specialFeed', 'ranchCollect', 'ranchHarvest',
+      'toggleKeepPen', 'rentRanch', 'unrentRanch', 'hireHelper', 'postErrand',
+      'cancelErrand', 'setHelperPref', 'unhireHelper', 'treatAnimal', 'sellNpc',
+      'rentDlcLease', 'hireDlcStaff', 'dismissDlcStaff', 'selectCuisine',
+    ]);
+    if (panelNorm === 'home' && HOME_TO_CAREER_FARM_METHODS.has(method)) {
+      return this.panelInvoke('career', method, args);
     }
 
     if (panelNorm === 'schedule') {
@@ -26942,6 +27011,7 @@ export class LifeWorld implements World {
             fishSurplus: this.state.festivalState?.fishSurplus ?? null,
             featuredRecipes: getActiveFestivalRecipes(hm.dateKey),
           }),
+          upcomingFestivals: getUpcomingFestivals(hm.dateKey, 2),
           partySummary: buildPartyPanelView(this.state.partyState, now.getTime()),
           modSlotCards: (() => {
             const cards: any[] = [];

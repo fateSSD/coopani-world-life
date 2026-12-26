@@ -52,7 +52,7 @@ test('二期收尾：journey-public.json 四格对齐与 day/wants/relation 三�
     const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
     await world.start(silentHost);
     const ui = world.webUi();
-    assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']);
+    assert.deepEqual(ui.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions']);
 
     const careerSnap = await ui.invoke('career', 'snapshot');
     assert.equal(careerSnap.career.certs.length, 18);
@@ -1360,7 +1360,7 @@ test('经济闭环与 UI（P2.5）：种菜进储物篮 → 五赛道扣本摆�
     assert.match(panelSrc, /career:\s*\{/, '面板必须包含 career 页签');
     assert.match(panelSrc, /growth:\s*\{/, '面板必须包含 growth 页签');
     assert.match(panelSrc, /extensions:\s*\{/, '面板必须包含 extensions 页签');
-    assert.match(panelSrc, /农牧场（支持下方直接点击种菜与养殖）/);
+    assert.match(panelSrc, /农牧场：可直接种菜与养殖/);
     assert.match(panelSrc, /七大赛道门槛、本钱明细与常用对话示范/);
     assert.doesNotMatch(panelSrc, /\.slice\(11,\s*16\)|\.slice\(0,\s*16\)/);
     assert.doesNotMatch(panelSrc, /createElement\([^)]*,/, '不得把 className 作为第二参数误传给 document.createElement');
@@ -1764,8 +1764,8 @@ test('1.4.2 面板自动化回归：无头 DOM 桩挂载全部 7 个页签无异
     await world.start(silentHost);
     const ui = world.webUi();
 
-    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'];
-    const legacyAliases = ['wants', 'relation', 'market', 'diary', 'library'];
+    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions'];
+    const legacyAliases = ['wants', 'relation', 'market', 'diary', 'library', 'schedule'];
     assert.deepEqual(ui.panels.map((p) => p.id), tabNames);
     assert.deepEqual(new Set(Object.keys(panels)), new Set([...tabNames, ...legacyAliases]));
 
@@ -1898,17 +1898,16 @@ test('面板折叠栏在刷新重绘后保持展开状态并同步提示文案',
     assert.ok(careerFold1.textContent.includes('点击收起岗位表'));
 
     // 2) career 中的赛道规则表折叠栏刷新后保持状态
-    const careerFolds1All = findAll(careerRoot, (n) => n.tagName === 'details');
-    assert.ok(careerFolds1All.length >= 2, 'career 应含暂不可接与摆摊赛道两处折叠栏');
-    assert.equal(careerFolds1All[0].open, true, 'career 第一个折叠栏刷新后保持展开');
-    assert.equal(careerFolds1All[1].open, false, 'career 未展开的规则表保持收起');
-    careerFolds1All[1].open = true;
-    for (const fn of careerFolds1All[1].listeners.toggle || []) fn();
+    const ruleFold1 = findAll(careerRoot, (n) => n.tagName === 'details' && n.textContent.includes('规则表'))[0];
+    assert.ok(ruleFold1, 'career 应含摆摊赛道规则表折叠栏');
+    assert.equal(ruleFold1.open, false, 'career 未展开的规则表保持收起');
+    ruleFold1.open = true;
+    for (const fn of ruleFold1.listeners.toggle || []) fn();
     for (const fn of reloadCareerBtn.listeners.click || []) await fn();
     await new Promise((r) => setTimeout(r, 20));
-    const careerFolds2All = findAll(careerRoot, (n) => n.tagName === 'details');
-    assert.equal(careerFolds2All[1].open, true, '规则表折叠栏刷新后保持展开');
-    assert.ok(careerFolds2All[1].textContent.includes('点击收起规则表'));
+    const ruleFold2 = findAll(careerRoot, (n) => n.tagName === 'details' && n.textContent.includes('规则表'))[0];
+    assert.equal(ruleFold2.open, true, '规则表折叠栏刷新后保持展开');
+    assert.ok(ruleFold2.textContent.includes('点击收起规则表'));
 
     await world.stop();
   } finally {
@@ -2516,9 +2515,10 @@ test('1.4.5 在家醒着产蛋/熟货主动提醒（life.farm + life.who）、�
         ],
       },
     };
-    await panelMod.default.panels.career.mount({
+    await panelMod.default.panels.home.mount({
       root,
       language: 'zh',
+      initialSubTab: 'farm',
       invoke: async () => mockSnap,
       timeout: () => 0,
     });

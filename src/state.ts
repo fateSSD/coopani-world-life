@@ -1294,6 +1294,8 @@ export interface LifeState {
   lastKnownTimezone?: string | null;
   /** P1 岁末年味运行时状态（留余整鱼、除夕守岁次日补睡乘子、氛围推送去重、围炉日期）。 */
   festivalState?: FestivalRuntimeState;
+  /** UI V2.2：已向桌宠投递过上新速览备忘的版本号（同版本只推一次，防刷屏）。 */
+  lastFeatureGuideVer?: string;
   /** 单 43：居家时所在时区（兜底）。 */
   homeTimezone?: string | null;
 }
@@ -3254,6 +3256,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       const fs = normFestivalState((s as Partial<LifeState>).festivalState, now.getTime());
       return fs ? { festivalState: fs } : {};
     })()),
+    ...(typeof (s as Partial<LifeState>).lastFeatureGuideVer === 'string' && (s as Partial<LifeState>).lastFeatureGuideVer!.trim()
+      ? { lastFeatureGuideVer: (s as Partial<LifeState>).lastFeatureGuideVer!.trim().slice(0, 32) }
+      : {}),
   };
   migrateHonorCabinet(st, s, now);
   return st;

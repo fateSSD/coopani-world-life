@@ -369,8 +369,8 @@ export const ANIMALS: readonly AnimalDef[] = [
   },
   {
     id: 'reed_beehive',
-    name: '芦花木蜂箱',
-    aliases: ['蜂箱', '蜜蜂', '蜂蜜'],
+    name: '杉木蜂箱',
+    aliases: ['蜂箱', '蜜蜂', '蜂蜜', '芦花木蜂箱'],
     group: 'chicken',
     price: 42,
     feedCost: 1,

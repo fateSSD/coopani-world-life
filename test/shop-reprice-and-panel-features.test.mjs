@@ -285,9 +285,9 @@ test('判据2A 荣誉展示柜：未摆 baselineBonus=0 且面板显式提示；
       doc.body.append(root);
       snap.uiV2 = unplaced;
       await panelMod.default.panels.home.mount({ root, language: 'zh', invoke: async () => snap, timeout: () => 0 });
-      assert.match(root.textContent, /未摆放展示柜，当前加成 \+0/);
-      assert.match(root.textContent, /请到家具市场购置并摆放后生效/);
-      assert.match(root.textContent, /按展品分四档/);
+      assert.ok(findOne(root, (n) => n.attrs?.['data-display-empty-grid'] === '1'), '四项全空时应显示 2×2 紧凑灰卡');
+      assert.match(root.textContent, /荣誉展示柜/);
+      assert.match(root.textContent, /未置办/);
 
       const root2 = doc.createElement('div');
       doc.body.append(root2);
@@ -468,7 +468,7 @@ test('判据2G 面板接线：改价 RPC、家具市场与 6 钮配置均已接�
   for (const frag of [
     'repriceShopItem', '已调价', '🛋️ 家具市场', 'buyHomeItem', 'placeHomeItem',
     'setRhythmMode', '日常节律模式与创作配置', '自然随缘', '夜猫创作型',
-    '✨ 总心情基线 +1（计入全柜 +5 上限）', '🔒 展柜锁定（禁摆摊/禁小店上架）',
+    '✨ 总心情基线 +1', '🔒 展柜锁定（禁摆摊/禁小店上架）',
     '.v31-goods-row > .lf-row-main { grid-column: 1 / -1;',
     '.v31-goods-row > .lf-muted { grid-column: 1 / -1;',
     '.v31-goods-row > .lf-chips, .v31-goods-row > .v31-row-actions { grid-column: 1; justify-self: start;',

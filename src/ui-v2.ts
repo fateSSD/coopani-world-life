@@ -38,7 +38,7 @@ export function cabinetGainText(gain: CabinetSlotGain): string {
   return parts.join(' · ');
 }
 
-export type UiTabId = 'now' | 'home' | 'career' | 'growth' | 'mail' | 'extensions' | 'schedule';
+export type UiTabId = 'now' | 'home' | 'career' | 'growth' | 'mail' | 'extensions';
 
 export type UiModSlotPoint =
   | 'overview_widgets'
@@ -219,6 +219,8 @@ export interface UiSnapshotV2 {
     featuredRecipes: Array<{ name: string; tierLabel: string; cityTag: string | null }>;
     readOnly: true;
   };
+  /** UI V2.2：非节庆窗口期展示的单行「下一站岁时」预告（静态表计算）。 */
+  upcomingFestivals?: Array<{ id: string; name: string; dateKey: string; daysLeft: number }>;
   partySummary?: unknown;
   modSlotCards?: UiSlotCardPayload[];
 }
@@ -274,6 +276,8 @@ export interface BuildUiV2Input {
   hobbiesAndCompetition?: unknown;
   /** P1 岁末年味只读提示卡片；非节庆窗口期保持 undefined（零占位）。 */
   festivalBanner?: UiSnapshotV2['festivalBanner'];
+  /** UI V2.2：未来最近节庆预告列表。 */
+  upcomingFestivals?: UiSnapshotV2['upcomingFestivals'];
   /** P3 邻里聚会只读摘要。 */
   partySummary?: unknown;
   modSlotCards?: UiSlotCardPayload[];
@@ -344,7 +348,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
         itemName: item?.name ?? '空槽位',
         tierLabel: item ? HOME_ITEM_TIER_LABEL[item.tier] : '',
         comfort: item?.comfort ?? 0,
-        effectText: item?.effectText ?? '尚未摆放家居（由她积攒自有资金购置）',
+        effectText: item?.effectText ?? '尚未摆放家居（可由桌宠添置，也可在家具市场协助挑选）',
       };
     }),
   }));
@@ -533,6 +537,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     },
     hobbiesAndCompetition: input.hobbiesAndCompetition,
     ...(input.festivalBanner ? { festivalBanner: input.festivalBanner } : {}),
+    ...(input.upcomingFestivals?.length ? { upcomingFestivals: input.upcomingFestivals } : {}),
     ...(input.partySummary ? { partySummary: input.partySummary } : {}),
     modSlotCards: input.modSlotCards ?? [],
   };

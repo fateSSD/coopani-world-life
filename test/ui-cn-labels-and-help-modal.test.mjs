@@ -380,7 +380,7 @@ test('3. 帮助词典覆盖全 6 主导航主要卡片，标题带「？」按�
     });
 
     const uiDef = world.webUi();
-    assert.deepEqual(uiDef.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'], '7 主导航不变');
+    assert.deepEqual(uiDef.panels.map((p) => p.id), ['now', 'home', 'career', 'growth', 'mail', 'extensions'], '6 主导航');
 
     const { doc } = makeDom();
     globalThis.document = doc;
@@ -388,7 +388,7 @@ test('3. 帮助词典覆盖全 6 主导航主要卡片，标题带「？」按�
 
     const mounted = {};
     const cleanups = [];
-    for (const tabId of ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule']) {
+    for (const tabId of ['now', 'home', 'career', 'growth', 'mail', 'extensions']) {
       const root = doc.createElement('div');
       const stop = await panels[tabId].mount({
         root,
@@ -398,96 +398,54 @@ test('3. 帮助词典覆盖全 6 主导航主要卡片，标题带「？」按�
       });
       mounted[tabId] = root;
       if (typeof stop === 'function') cleanups.push(stop);
-      const triggers = findAll(root, (n) => n.attrs?.['data-help-trigger'] === '1');
-      assert.ok(triggers.length >= 1, `${tabId} 面板应至少渲染 1 个「？」帮助按钮`);
-      for (const tr of triggers) {
-        assert.equal(tr.textContent, '?');
-        assert.equal(tr.attrs?.role, 'button');
-        assert.equal(tr.attrs?.tabindex, '0');
-        assert.ok(tr.attrs?.['aria-label'] && tr.attrs['aria-label'].includes('帮助说明'));
-        assert.ok(HELP_TOPICS[tr.attrs?.['data-help-key']], `未知帮助词条 ${tr.attrs?.['data-help-key']}`);
-      }
+      const triggers = findAll(root, (n) => Boolean(n.attrs?.['data-help-drawer-trigger']));
+      assert.equal(triggers.length, 1, `${tabId} 面板右上角应保留 1 个汇总「？」抽屉按钮`);
+      assert.equal(triggers[0].textContent, '?');
+      assert.equal(triggers[0].attrs?.['aria-haspopup'], 'dialog');
     }
-
-    // 关键功能卡片均已挂上「？」
-    const assertHasHelp = (tabId, key) => {
-      const found = findOne(mounted[tabId], (n) => n.attrs?.['data-help-key'] === key);
-      assert.ok(found, `${tabId} 面板应挂载帮助图标 ${key}`);
-      return found;
-    };
-    assertHasHelp('now', 'now_overview');
-    assertHasHelp('now', 'now_vitals_mood');
-    assertHasHelp('now', 'now_intent_rhythm');
-    assertHasHelp('now', 'hobbies_overview');
-    assertHasHelp('home', 'home_overview');
-    const petHelp = assertHasHelp('home', 'home_pets');
-    assertHasHelp('home', 'home_honor_cabinet');
-    assertHasHelp('home', 'home_photo_wall');
-    assertHasHelp('home', 'home_travel_corner');
-    assertHasHelp('home', 'home_furniture_market');
-    assertHasHelp('home', 'home_moves');
-    assertHasHelp('career', 'career_profile');
-    assertHasHelp('career', 'career_studios');
-    assertHasHelp('career', 'career_kitchen_recipes');
-    assertHasHelp('career', 'career_market_stall');
-    assertHasHelp('career', 'career_fish_shop');
-    assertHasHelp('career', 'career_estate_dlc');
-    assertHasHelp('career', 'career_farm_plots');
-    assertHasHelp('career', 'career_ranch_pens');
-    assertHasHelp('career', 'career_farm_helper');
-    assertHasHelp('growth', 'growth_knowledge');
-    assertHasHelp('growth', 'growth_assets');
-    assertHasHelp('growth', 'growth_ledger');
-    assertHasHelp('growth', 'growth_loan');
-    assertHasHelp('growth', 'growth_diary');
-    assertHasHelp('growth', 'growth_artifacts');
-    assertHasHelp('growth', 'growth_allowance');
-    assertHasHelp('growth', 'growth_hobbies_comp');
-    assertHasHelp('mail', 'mail_inbox');
-    assertHasHelp('extensions', 'ext_workshop');
-    assertHasHelp('extensions', 'ext_image_config');
-    assertHasHelp('extensions', 'ext_prompt_center');
-    assertHasHelp('extensions', 'ext_local_prompts');
-    assertHasHelp('extensions', 'ext_album_manual');
-    assertHasHelp('extensions', 'ext_ref_library');
-    assertHasHelp('extensions', 'ext_dlc_estate');
-    assertHasHelp('extensions', 'ext_dlc_companion');
-    assertHasHelp('extensions', 'ext_rhythm_config');
-    const styleHelp = assertHasHelp('extensions', 'ext_style_profile');
-    const quotaHelp = assertHasHelp('extensions', 'ext_creative_quota');
 
     // 验证每日配额文案不含裸代码 write_artifact
     const quotaCard = findOne(mounted.extensions, (n) => n.attrs?.['data-creative-quota-card'] === '1');
     assert.ok(quotaCard);
     assert.equal(quotaCard.textContent.includes('write_artifact'), false, '每日配额卡片不得暴露 write_artifact');
 
-    // 4) 弹窗交互：点击打开 → Escape 关闭 → Enter 打开 → 遮罩关闭 → Space 打开 → 关闭按钮关闭
+    // 4) 汇总 ? 抽屉目录齐全（全部 64 词条可查）+ Esc / 遮罩 / 关闭按钮关闭
+    const extTrigger = findOne(mounted.extensions, (n) => Boolean(n.attrs?.['data-help-drawer-trigger']));
     const extModal = findOne(mounted.extensions, (n) => n.attrs?.['data-modal-viewer'] === '1');
     assert.equal(extModal.hidden, true);
-    styleHelp.click();
-    assert.equal(extModal.hidden, false, '点击「？」应弹出帮助弹窗');
-    assert.equal(extModal.attrs?.['data-help-modal-open'], 'ext_style_profile');
+    extTrigger.click();
+    assert.equal(extModal.hidden, false, '点击汇总「？」应弹出帮助抽屉');
+    assert.ok(extModal.attrs?.['data-help-drawer']);
+    const dirItems = findAll(extModal, (n) => Boolean(n.attrs?.['data-help-dir-item']));
+    assert.equal(dirItems.length, Object.keys(HELP_TOPICS).length, '汇总抽屉应保留全部 64 个帮助词条目录');
+    const styleItem = findOne(extModal, (n) => n.attrs?.['data-help-dir-item'] === 'ext_style_profile');
+    assert.ok(styleItem);
+    styleItem.click();
     assert.match(extModal.textContent, /这是干嘛的/);
     assert.match(extModal.textContent, /该怎么做/);
     assert.match(extModal.textContent, /风格画像与初始种子/);
     doc.dispatchDoc('keydown', { key: 'Escape' });
-    assert.equal(extModal.hidden, true, '按 Esc 应关闭帮助弹窗');
+    assert.equal(extModal.hidden, true, '按 Esc 应关闭帮助抽屉');
 
-    quotaHelp.dispatch('keydown', { key: 'Enter' });
-    assert.equal(extModal.hidden, false, '按 Enter 应打开帮助弹窗');
-    assert.equal(extModal.attrs?.['data-help-modal-open'], 'ext_creative_quota');
+    extTrigger.click();
+    assert.equal(extModal.hidden, false);
+    const quotaItem = findOne(extModal, (n) => n.attrs?.['data-help-dir-item'] === 'ext_creative_quota');
+    quotaItem.click();
     assert.match(extModal.textContent, /每日创作配额/);
     extModal.dispatch('click', { target: extModal });
-    assert.equal(extModal.hidden, true, '点击遮罩层应关闭帮助弹窗');
+    assert.equal(extModal.hidden, true, '点击遮罩层应关闭帮助抽屉');
 
+    const homeTrigger = findOne(mounted.home, (n) => Boolean(n.attrs?.['data-help-drawer-trigger']));
     const homeModal = findOne(mounted.home, (n) => n.attrs?.['data-modal-viewer'] === '1');
-    petHelp.dispatch('keydown', { key: ' ' });
-    assert.equal(homeModal.hidden, false, '按 Space 应打开居家宠物帮助弹窗');
-    assert.equal(homeModal.attrs?.['data-help-modal-open'], 'home_pets');
+    homeTrigger.click();
+    assert.equal(homeModal.hidden, false);
+    const petItem = findOne(homeModal, (n) => n.attrs?.['data-help-dir-item'] === 'home_pets');
+    assert.ok(petItem);
+    petItem.click();
     assert.match(homeModal.textContent, /居家宠物角/);
     const closeBtn = findOne(homeModal, (n) => n.tagName === 'BUTTON' && n.textContent.includes('关闭'));
     closeBtn.click();
-    assert.equal(homeModal.hidden, true, '点击关闭按钮应关闭弹窗');
+    assert.equal(homeModal.hidden, true, '点击关闭按钮应关闭抽屉');
 
     // 5) 只读红线复核：居家宠物角、首页爱好速览零写按钮；成长爱好与赛事仅允许阅读全文按钮
     const homePetSlot = findOne(mounted.home, (n) => n.attrs?.['data-mod-slot'] === 'home_room_extra');

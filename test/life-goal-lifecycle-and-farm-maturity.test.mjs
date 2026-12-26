@@ -700,12 +700,15 @@ test('判据 1⑨ 无头 DOM：now 页长期目标增/成/换/删按钮、HELP_T
     assert.equal(/goal(Add|Done|Drop|Replace)/.test(allButtonText), false, '按钮文案不得出现英文枚举/代码选项');
     assert.equal(/goal(Add|Done|Drop|Replace)/.test(root.textContent), false, '可见文本不得露出英文方法名');
 
-    const helpTrigger = findOne(root, (n) => n.attrs?.['data-help-key'] === 'now_goals');
-    assert.ok(helpTrigger, '长期目标区应挂可点「？」帮助按钮');
+    const helpTrigger = findOne(root, (n) => Boolean(n.attrs?.['data-help-drawer-trigger']));
+    assert.ok(helpTrigger, '右上角应挂汇总「？」抽屉按钮');
     helpTrigger.click();
     const modalBd = findOne(root, (n) => n.attrs?.['data-modal-viewer'] === '1');
     assert.equal(modalBd.hidden, false);
-    assert.equal(modalBd.attrs?.['data-help-modal-open'], 'now_goals');
+    assert.ok(modalBd.attrs?.['data-help-drawer']);
+    const goalDirItem = findOne(modalBd, (n) => n.attrs?.['data-help-dir-item'] === 'now_goals');
+    assert.ok(goalDirItem, '汇总抽屉目录应包含 now_goals');
+    goalDirItem.click();
     assert.match(modalBd.textContent, /长期目标/);
     assert.match(modalBd.textContent, /自有资金/);
     assert.match(modalBd.textContent, /换房目标/);
@@ -759,7 +762,7 @@ test('判据 1⑨ 无头 DOM：now 页长期目标增/成/换/删按钮、HELP_T
       const vText = vRoot.textContent;
       assert.match(vText, /长期目标 goal/, `视口 ${vw} 应保留长期目标区`);
       assert.ok(findAll(vRoot, (n) => n.tagName === 'BUTTON' && n.textContent.includes('＋ 新目标')).length >= 1);
-      assert.ok(findAll(vRoot, (n) => n.attrs?.['data-help-key'] === 'now_goals').length >= 1);
+      assert.ok(findAll(vRoot, (n) => Boolean(n.attrs?.['data-help-drawer-trigger'])).length === 1);
       assert.equal(/goal(Add|Done|Drop|Replace)/.test(vText), false, `视口 ${vw} 不得出现英文枚举`);
       vRoot.remove?.();
     }
@@ -1028,7 +1031,7 @@ test('判据 2⑤ 面板菜地与牧场胶囊在 2m/8m/30m 显示 余/剩 X分�
     const panelMod = await import(`../web/panel-3.13.0.js?farm45=${Date.now()}`);
     const root = doc.createElement('div');
     doc.body.append(root);
-    await panelMod.default.panels.career.mount({ root, language: 'zh', invoke: async () => careerSnap, timeout: () => 0 });
+    await panelMod.default.panels.home.mount({ root, language: 'zh', initialSubTab: 'farm', invoke: async () => careerSnap, timeout: () => 0 });
     const txt = root.textContent;
     for (const m of [2, 8, 30]) {
       assert.match(txt, new RegExp(`余 ${m}分钟`), `菜地胶囊应显示 余 ${m}分钟`);

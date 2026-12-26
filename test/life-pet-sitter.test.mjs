@@ -425,23 +425,15 @@ test('面板：照看帮手卡片中文渲染、帮助词条、置灰规则与�
     };
     const cardOf = (root) => findAll(root, (n) => n.attrs['data-pet-sitter-card'] === '1')[0];
 
-    // 无宠物：三个按钮保留但全部置灰，给人话提示
+    // 无宠物：折叠宠物角为单行提示并隐藏整张居家宠物照看帮手卡片（UI V2.2）
     writeJourney('home');
     let { root } = await mount();
     let card = cardOf(root);
-    assert.ok(card, '居家宠物角下方应有照看帮手卡片');
-    assert.match(card.textContent, /🐾 居家宠物照看帮手/);
-    assert.match(card.textContent, /未雇用/);
-    assert.match(card.textContent, /领养宠物后可雇用/);
-    let buttons = findAll(card, (n) => n.tagName === 'BUTTON');
-    assert.deepEqual(buttons.map((b) => b.textContent), ['雇日粮代喂', '雇喂食陪玩全托', '停雇']);
-    assert.ok(buttons.every((b) => b.disabled), '无宠物时全部置灰');
-    const help = findAll(card, (n) => n.attrs['data-help-trigger'] === '1')[0];
-    assert.equal(help.attrs['data-help-key'], 'home_pet_sitter');
-    assert.doesNotMatch(card.textContent, /hire|sitter|feed|full|off|mode/);
-    // 只读宠物角卡片仍零按钮
-    const petSlot = findAll(root, (n) => n.attrs['data-mod-slot'] === 'home_room_extra')[0];
-    assert.equal(findAll(petSlot, (n) => n.tagName === 'BUTTON').length, 0);
+    assert.equal(card, undefined, '无宠物时应隐藏整张居家宠物照看帮手卡片');
+    const emptyHint = findAll(root, (n) => n.attrs['data-pet-empty-hint'] === '1')[0];
+    assert.ok(emptyHint, '无宠物时应显示单行宠物空态提示');
+    assert.match(emptyHint.textContent, /尚未领养宠物/);
+    assert.equal(findAll(root, (n) => n.attrs['data-mod-id'] === 'dlc_companion_pets').length, 0, '无宠物时隐藏宠物角大卡片');
 
     // 领养后雇用：状态芯片与按只价格
     world.state.money.ownCash = 300;
@@ -452,6 +444,8 @@ test('面板：照看帮手卡片中文渲染、帮助词条、置灰规则与�
     card = cardOf(root);
     assert.match(card.textContent, /日粮代喂中/);
     assert.match(card.textContent, /小橘：日粮代喂 ¥10\/天 · 喂食陪玩全托 ¥12\/天/);
+    let buttons = findAll(card, (n) => n.tagName === 'BUTTON');
+    assert.deepEqual(buttons.map((b) => b.textContent), ['雇日粮代喂', '雇喂食陪玩全托', '停雇']);
     assert.match(card.textContent, /付自有资金 10 元/);
     buttons = findAll(card, (n) => n.tagName === 'BUTTON');
     assert.deepEqual(buttons.map((b) => b.disabled), [false, false, false]);

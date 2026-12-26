@@ -505,9 +505,8 @@ test('v2.2.4 #3 & #4：成品品质标签、悬停明细浮层、下拉栏/点�
     assert.equal(priceIn.value, '84');
     assert.equal(stockIn.value, '2');
 
-    // 再点一下摆摊卡里可点击的储物篮香葱芯片 -> 自动覆盖填入
-    const stallCard = picker.parentNode.parentNode;
-    const panChip = findOne(stallCard, (n) => typeof n.className === 'string' && n.className.includes('clickable') && n.textContent.includes('香葱×3'));
+    // 再点一下上方储物篮香葱芯片 -> 自动覆盖填入
+    const panChip = findOne(root, (n) => typeof n.className === 'string' && n.className.includes('clickable') && n.textContent.includes('香葱×3'));
     assert.ok(panChip);
     panChip.click();
     assert.equal(itemIn.value, '香葱');
@@ -517,8 +516,8 @@ test('v2.2.4 #3 & #4：成品品质标签、悬停明细浮层、下拉栏/点�
     picker.dispatchEvent('change');
     stockIn.value = '1';
 
-    const postBtn = findOne(root, (n) => n.tagName === 'BUTTON' && n.textContent === '按20%净利单机卖出');
-    assert.ok(postBtn, '未连总服时按钮应显示「按20%净利单机卖出」');
+    const postBtn = findOne(root, (n) => n.tagName === 'BUTTON' && n.textContent === '单机卖出');
+    assert.ok(postBtn, '未连总服时按钮应显示「单机卖出」');
     const ownBefore = world.state.money.ownCash;
     postBtn.click();
     await flushMicrotasks();

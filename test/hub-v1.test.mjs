@@ -1012,7 +1012,7 @@ test('Hub v1 断网降级不崩、清空 hubUrl 平滑退回单机、及无头 D
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     const panelMod = await import(`../${pkg.cortico.webUiClient}?hubtest=${Date.now()}`);
     const panels = panelMod.default.panels;
-    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions', 'schedule'];
+    const tabNames = ['now', 'home', 'career', 'growth', 'mail', 'extensions'];
     const mountedText = {};
     for (const tab of tabNames) {
       const root = new FakeNode(1, 'div');
@@ -1068,6 +1068,7 @@ test('ensureHubAuth 409 竞态自愈 + panel-1.5.0 独立报错区 lf-alert 与 
       this.className = '';
       this.hidden = false;
       this.attrs = {};
+      this.listeners = {};
       this.style = {};
       this._text = '';
       this.id = '';
@@ -1078,7 +1079,7 @@ test('ensureHubAuth 409 竞态自愈 + panel-1.5.0 独立报错区 lf-alert 与 
     append(...ns) { for (const n of ns) if (n) this.children.push(typeof n === 'string' ? { textContent: n } : n); }
     prepend(...ns) { this.children = [...ns.filter(Boolean).map((n) => (typeof n === 'string' ? { textContent: n } : n)), ...this.children]; }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); }
-    addEventListener() {}
+    addEventListener(ev, fn) { (this.listeners[ev] ??= []).push(fn); }
     find(pred) {
       if (pred(this)) return this;
       for (const c of this.children) {
@@ -1202,6 +1203,11 @@ test('ensureHubAuth 409 竞态自愈 + panel-1.5.0 独立报错区 lf-alert 与 
     assert.match(alertEl.textContent, /总服连接报错/);
     assert.match(alertEl.textContent, /78797e52/);
     assert.ok(noteEl && !noteEl.textContent.includes('78797e52'), 'lf-note 城门公告不得混入总服报错');
+    const buffToggle = root.find((n) => n.className === 'lf-buff-toggle');
+    if (buffToggle) {
+      const fns = (buffToggle.listeners && buffToggle.listeners.click) || (buffToggle._listeners && buffToggle._listeners.click) || [];
+      for (const fn of fns) fn();
+    }
     assert.match(heroChipsEl.textContent, /农作收成 \+10%/);
     assert.match(heroChipsEl.textContent, /面食手作 \+15%/);
     assert.match(heroChipsEl.textContent, /手作心情加成 \+2/);
@@ -1871,6 +1877,17 @@ test('城市 Buff 全量生效：rent_mult 房价调控、7 项 _bonus 数值结
       invoke: async () => uiSnap,
       timeout: () => 0,
     });
+    const findRec = (node, pred) => {
+      if (!node) return null;
+      if (pred(node)) return node;
+      for (const c of (node.children || [])) { const r = findRec(c, pred); if (r) return r; }
+      return null;
+    };
+    const buffToggle2 = findRec(nowRoot, (n) => n.className === 'lf-buff-toggle');
+    if (buffToggle2) {
+      const fns = (buffToggle2.listeners && buffToggle2.listeners.click) || (buffToggle2._listeners && buffToggle2._listeners.click) || [];
+      for (const fn of fns) fn();
+    }
     assert.match(nowRoot.textContent, /房价倍率 \+20%/);
     assert.match(nowRoot.textContent, /体力薪酬 \+10%/);
     assert.match(nowRoot.textContent, /驾驶薪酬 -10%/);

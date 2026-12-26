@@ -1095,11 +1095,14 @@ test('R3 + N1 无头 DOM 实测：账本币种双向切换、原生 0 余额守�
       assert.equal(npcBtnAfter.disabled, false, '请求结束后按钮恢复可用');
     });
 
-    await t.test('R3c 跨城摊位清晰展示单份标价与单份预估含运及成交回执提示', () => {
-      const stallSubBtn = findOne(careerRoot, (n) => n.tagName === 'BUTTON' && n.textContent.includes('鱼市街摆摊'));
-      assert.ok(stallSubBtn);
-      stallSubBtn.click();
-      const stallRow = findOne(careerRoot, (n) => n.className === 'lf-stall' && n.textContent.includes('芦花桂花糕'));
+    await t.test('R3c 跨城摊位清晰展示单份标价与单份预估含运及成交回执提示', async () => {
+      const stallRoot = doc.createElement('div');
+      await panels.career.mount({
+        root: stallRoot, language: 'zh', initialSubTab: 'stalls',
+        invoke: () => Promise.resolve(careerSnap),
+        timeout: () => 0,
+      });
+      const stallRow = findOne(stallRoot, (n) => n.className === 'lf-stall' && n.textContent.includes('芦花桂花糕'));
       assert.ok(stallRow, '应渲染跨城摊位行');
       const rowTxt = stallRow.textContent;
       assert.ok(rowTxt.includes('单份标价') && rowTxt.includes('3 鲸'), `须区分单份标价，实际：${rowTxt}`);
