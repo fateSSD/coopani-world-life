@@ -182,7 +182,7 @@ export { applyMainMealEffectOnEat } from './recipes.ts';
 import {
   creditWallet, debitWallet, migrateWallet, reconcileExternalCashMutation, resolveWalletDebit, resolveWalletRefund,
   round2, syncCashMirror, applyNightShareRefundAllocation,
-  type MoneyState, type PendingPaymentRecord, type WalletAccount,
+  type MoneyState, type PendingPaymentRecord, type PendingPaymentTerminalRecord, type WalletAccount,
 } from './wallet.ts';
 import {
   defaultDlcCompanionState, normBusyLease, normDlcCompanionState,
@@ -273,7 +273,7 @@ export type {
   WorkbenchStation, WorkbenchRecipeDef, WorkbenchEvalResult, ItemUseMode,
   ActiveItemBuff, ActiveMealBuff, ComputedEffectivePassives, ItemBuffSlot, ItemBuffStackKey, WorkbenchItemEffect,
   MealBuffDimension, MealBuffPreset, MealFlavorFamily, MealPresetId, MealQualityId, MealTier,
-  MoneyState, PendingPaymentRecord, NoticeBoardItem, NoticeCategory, LedgerRecordV2,
+  MoneyState, PendingPaymentRecord, PendingPaymentTerminalRecord, NoticeBoardItem, NoticeCategory, LedgerRecordV2,
   CourseDef, CourseTier, KnowledgeDomain, KnowledgeSystemState,
   MoodFacets, ActivityBiasTag, RhythmMode, RhythmPrefs,
   HomeDecorItemDef, HomeDecorState, HonorCabinetEntry,
@@ -1247,6 +1247,8 @@ export interface LifeState {
   tripSouvenirAllowanceUsed?: Record<string, number>;
   /** 旅途条子实付构成台账（按 pendingId 记，用于原路退费防洗白）。 */
   pendingPayments?: Record<string, PendingPaymentRecord>;
+  /** 单 41：已全退/撤销原支付的持久终态台账（跨通道可查，不受 120 条裁切）。 */
+  pendingPaymentTerminals?: Record<string, PendingPaymentTerminalRecord>;
   /**
    * 已处理退差业务键（refundKey || 请求 id）。独立顶层持久化，
    * 不受 spendApplied 120 条裁切影响，换新请求 ID 重投同 refundKey 零复退。
@@ -2497,6 +2499,7 @@ export function freshState(now: Date = new Date()): LifeState {
     certExpiredPendingRenew: {},
     tripSouvenirAllowanceUsed: {},
     pendingPayments: {},
+    pendingPaymentTerminals: {},
     processedRefundKeys: [],
     processedChargeKeys: [],
     pendingCashLedger: [],
@@ -2785,7 +2788,8 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       }
       pendingPayments[k] = {
         id: typeof o.id === 'string' && o.id ? o.id : k,
-        kind: typeof o.kind === 'string' && o.kind ? o.kind : 'travel_basic',
+        /* 单 41：完全缺失 kind 不得默默补成 travel_basic，保留缺失供来源校验暂停核账。 */
+        kind: typeof o.kind === 'string' && o.kind.trim() ? o.kind.trim() : '',
         scope: scopeRaw as PendingPaymentRecord['scope'],
         ownPaid,
         allowancePaid,
@@ -2874,6 +2878,39 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     };
   })();
   const pendingReceiptRecords = normPendingReceiptRecords((s as Partial<LifeState>).pendingReceiptRecords);
+  const pendingPaymentTerminals: Record<string, PendingPaymentTerminalRecord> = {};
+  if (s.pendingPaymentTerminals && typeof s.pendingPaymentTerminals === 'object' && !Array.isArray(s.pendingPaymentTerminals)) {
+    for (const [k, v] of Object.entries(s.pendingPaymentTerminals as Record<string, unknown>)) {
+      if (!k || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const o = v as Record<string, unknown>;
+      const num = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? round2(x) : 0);
+      const ownPaid = num(o.ownPaid);
+      const allowancePaid = num(o.allowancePaid);
+      const ownRefunded = num(o.ownRefunded);
+      const allowanceRefunded = num(o.allowanceRefunded);
+      const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 160) : k;
+      if (!id) continue;
+      const status = o.status === 'cancelled' || o.status === 'rejected' ? o.status : 'refunded';
+      const amountRaw = typeof o.amount === 'number' && Number.isFinite(o.amount) && o.amount >= 0
+        ? round2(o.amount)
+        : round2(ownPaid + allowancePaid);
+      pendingPaymentTerminals[k] = {
+        id,
+        kind: typeof o.kind === 'string' ? o.kind.trim() : '',
+        ...(typeof o.source === 'string' && o.source.trim() ? { source: o.source.trim().slice(0, 40) } : {}),
+        ownPaid,
+        allowancePaid,
+        ownRefunded,
+        allowanceRefunded,
+        totalRefunded: round2(ownRefunded + allowanceRefunded),
+        amount: amountRaw,
+        status,
+        ...(typeof o.atMs === 'number' && Number.isFinite(o.atMs) ? { atMs: Math.max(0, Math.round(o.atMs)) } : {}),
+        settledAtMs: typeof o.settledAtMs === 'number' && Number.isFinite(o.settledAtMs) ? Math.max(0, Math.round(o.settledAtMs)) : 0,
+        ...(Array.isArray(o.refundKeys) ? { refundKeys: o.refundKeys.filter((x): x is string => typeof x === 'string' && !!x).slice(-120) } : {}),
+      };
+    }
+  }
   const appliedSleepRecoverySessionIds = normKeyList((s as Partial<LifeState>).appliedSleepRecoverySessionIds).slice(-200);
   const normSleepSegment = (raw: unknown): SleepSegmentRecord | null => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -3317,6 +3354,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     certExpiredPendingRenew,
     tripSouvenirAllowanceUsed,
     pendingPayments,
+    pendingPaymentTerminals,
     processedRefundKeys,
     processedChargeKeys,
     pendingCashLedger,
@@ -10365,55 +10403,201 @@ function isPaidShare(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0;
 }
 
+export type PaymentOriginResult =
+  | { ok: true; channel: 'legacy' | 'journey'; kind: string; source?: string }
+  | { ok: false; status: 'unknown' | 'conflict'; reason: string };
+
+/** 单 41：扣票/退款/终态共用来源校验；仅带合法旧 kind 且缺 source 时按旧渠道兼容。 */
+export function resolvePaymentOrigin(kindRaw: unknown, sourceRaw: unknown): PaymentOriginResult {
+  const kind = typeof kindRaw === 'string' ? kindRaw.trim() : '';
+  const source = typeof sourceRaw === 'string' ? sourceRaw.trim() : '';
+  let sourceChannel: 'legacy' | 'journey' | null = null;
+  if (source) {
+    if (source === 'legacy_spend' || source === 'life-spend') sourceChannel = 'legacy';
+    else if (source === 'journey' || source === 'life-pending') sourceChannel = 'journey';
+    else return { ok: false, status: 'unknown', reason: `来源渠道不明（${source}）` };
+  }
+  if (!kind) {
+    return { ok: false, status: 'unknown', reason: source ? `支付缺少可靠 kind（来源 ${source}）` : '支付来源与 kind 均缺失' };
+  }
+  if (kind === 'refund' || kind === 'travel_refund' || kind === 'invalid') {
+    return { ok: false, status: 'conflict', reason: '台账记录不是扣款' };
+  }
+  let kindChannel: 'legacy' | 'journey';
+  if (kind === 'spend') kindChannel = 'legacy';
+  else if (kind === 'travel_basic' || kind === 'travel_souvenir_small' || kind === 'travel_shopping') kindChannel = 'journey';
+  else return { ok: false, status: 'unknown', reason: `支付 kind 不明（${kind}）` };
+  if (sourceChannel && sourceChannel !== kindChannel) {
+    return { ok: false, status: 'conflict', reason: `来源 ${source} 与 kind ${kind} 不一致` };
+  }
+  return { ok: true, channel: sourceChannel ?? kindChannel, kind, ...(source ? { source } : {}) };
+}
+
+export type PendingPaymentRecordCheck =
+  | { ok: true; channel: 'legacy' | 'journey'; kind: string; source?: string; ownPaid: number; allowancePaid: number; paidTotal: number }
+  | { ok: false; status: 'unknown' | 'conflict'; reason: string };
+
+export function validatePendingPaymentRecord(
+  rec: PendingPaymentRecord | null | undefined,
+  expectedId?: string,
+  expectedAmount?: number,
+): PendingPaymentRecordCheck {
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+    return { ok: false, status: 'conflict', reason: '支付台账记录损坏' };
+  }
+  if (expectedId !== undefined && (typeof rec.id !== 'string' || rec.id !== expectedId)) {
+    return { ok: false, status: 'conflict', reason: `记录内 ID 与键不一致（记录 ${String(rec.id)} / 键 ${expectedId}）` };
+  }
+  const origin = resolvePaymentOrigin(rec.kind, rec.source);
+  if (!origin.ok) return origin;
+  if (!isPaidShare(rec.ownPaid) || !isPaidShare(rec.allowancePaid)) {
+    return { ok: false, status: 'unknown', reason: '原支付分账字段缺失或非法' };
+  }
+  const ownPaid = round2(rec.ownPaid);
+  const allowancePaid = round2(rec.allowancePaid);
+  const paidTotal = round2(ownPaid + allowancePaid);
+  if (!(paidTotal > 0)) return { ok: false, status: 'conflict', reason: '原支付实付为 0' };
+  if (expectedAmount !== undefined) {
+    const reqAmount = round2(Number(expectedAmount));
+    if (!Number.isFinite(reqAmount) || Math.abs(paidTotal - reqAmount) > 0.005) {
+      return { ok: false, status: 'conflict', reason: `金额不一致（台账 ${paidTotal} / 来票 ${reqAmount}）` };
+    }
+  }
+  for (const k of ['ownRefunded', 'allowanceRefunded'] as const) {
+    const v = rec[k];
+    if (v !== undefined && (!isPaidShare(v) || v > round2((k === 'ownRefunded' ? ownPaid : allowancePaid) + 0.005))) {
+      return { ok: false, status: 'conflict', reason: `已退分账字段非法（${k}）` };
+    }
+  }
+  return { ok: true, channel: origin.channel, kind: origin.kind, ...(origin.source ? { source: origin.source } : {}), ownPaid, allowancePaid, paidTotal };
+}
+
+export function isPaymentFullyRefunded(rec: PendingPaymentRecord | null | undefined): boolean {
+  if (!rec || typeof rec !== 'object') return false;
+  if (!isPaidShare(rec.ownPaid) || !isPaidShare(rec.allowancePaid)) return false;
+  const paidTotal = round2(rec.ownPaid + rec.allowancePaid);
+  if (!(paidTotal > 0)) return false;
+  const ownRef = Number(rec.ownRefunded) || 0;
+  const allowRef = Number(rec.allowanceRefunded) || 0;
+  return ownRef >= round2(rec.ownPaid) - 0.005 && allowRef >= round2(rec.allowancePaid) - 0.005 && round2(ownRef + allowRef) >= paidTotal - 0.005;
+}
+
+/** 把完全退款/撤销的原支付写入独立持久终态台账（不受 pendingPayments 120 条裁切）。 */
+export function recordPaymentTerminal(
+  state: LifeState,
+  id: string,
+  rec: PendingPaymentRecord,
+  status: PendingPaymentTerminalRecord['status'],
+  nowMs: number,
+): void {
+  const ownPaid = round2(Number(rec.ownPaid) || 0);
+  const allowancePaid = round2(Number(rec.allowancePaid) || 0);
+  const ownRefunded = round2(Number(rec.ownRefunded) || 0);
+  const allowanceRefunded = round2(Number(rec.allowanceRefunded) || 0);
+  state.pendingPaymentTerminals = state.pendingPaymentTerminals ?? {};
+  state.pendingPaymentTerminals[id] = {
+    id,
+    kind: typeof rec.kind === 'string' ? rec.kind : '',
+    ...(typeof rec.source === 'string' && rec.source ? { source: rec.source } : {}),
+    ownPaid,
+    allowancePaid,
+    ownRefunded,
+    allowanceRefunded,
+    totalRefunded: round2(ownRefunded + allowanceRefunded),
+    amount: round2(ownPaid + allowancePaid),
+    status,
+    ...(typeof rec.atMs === 'number' && Number.isFinite(rec.atMs) ? { atMs: Math.max(0, Math.round(rec.atMs)) } : {}),
+    settledAtMs: Math.max(0, Math.round(nowMs)),
+    ...(Array.isArray(rec.refundKeys) && rec.refundKeys.length ? { refundKeys: rec.refundKeys.filter((x) => typeof x === 'string' && !!x).slice(-120) } : {}),
+  };
+}
+
+export function markFullyRefundedTerminal(state: LifeState, id: string, rec: PendingPaymentRecord, nowMs: number): boolean {
+  if (!isPaymentFullyRefunded(rec)) return false;
+  recordPaymentTerminal(state, id, rec, 'refunded', nowMs);
+  return true;
+}
+
 /**
  * 单 41：用持久 pendingPayments 台账给来票做长期判重（不再只靠 120 条 spendApplied / 200 条简表）。
- * 只有 ID 相同、实付金额一致且来源渠道可证时才认作已入账旧支付；冲突或渠道不明一律暂停待核账。
+ * 同时核对请求 ID == 记录内层 ID == 台账键、金额、来源/kind 与原分账合法性；冲突或渠道不明一律暂停待核账。
  */
 export function classifyDurablePendingPayment(
   rec: PendingPaymentRecord | null | undefined,
-  req: { amount: number; source?: string; channel?: 'life-pending' | 'legacy_spend' },
+  req: { amount: number; source?: string; kind?: string; channel?: 'life-pending' | 'legacy_spend'; expectedId?: string },
 ): { status: DurablePaymentEvidence; reason?: string } {
   if (!rec) return { status: 'none' };
-  const ownPaid = rec.ownPaid;
-  const allowancePaid = rec.allowancePaid;
-  /* 分账必须是非负有限数：null/负数不得洗成 0 后误判已付（与 Journey life-pending 同口径）。 */
-  if (!isPaidShare(ownPaid) || !isPaidShare(allowancePaid)) {
-    return { status: 'unknown', reason: '原支付分账字段缺失或非法' };
-  }
-  const paidTotal = round2(ownPaid + allowancePaid);
-  const reqAmount = round2(Number(req.amount));
-  if (!(paidTotal > 0)) return { status: 'conflict', reason: '原支付实付为 0' };
-  if (!Number.isFinite(reqAmount) || Math.abs(paidTotal - reqAmount) > 0.005) {
-    return { status: 'conflict', reason: `金额不一致（台账 ${paidTotal} / 来票 ${reqAmount}）` };
-  }
-  if (rec.kind === 'refund' || rec.kind === 'travel_refund' || rec.kind === 'invalid') {
-    return { status: 'conflict', reason: '台账记录不是扣款' };
-  }
-  const rawSource = typeof rec.source === 'string' ? rec.source.trim() : '';
-  const existingChannel = rawSource === 'legacy_spend' || rawSource === 'life-spend'
-    ? 'legacy'
-    : rawSource === 'journey' || rawSource === 'life-pending'
-      ? 'journey'
-      : rawSource
-        ? 'unknown'
-        : rec.kind === 'spend'
-          ? 'legacy'
-          : ['travel_basic', 'travel_souvenir_small', 'travel_shopping'].includes(String(rec.kind))
-            ? 'journey'
-            : 'unknown';
-  if (existingChannel !== 'legacy' && existingChannel !== 'journey') {
-    return { status: 'unknown', reason: `台账来源渠道不明（${existingChannel}）` };
-  }
-  const incomingRaw = req.channel === 'legacy_spend'
-    ? 'legacy'
-    : (() => {
+  const check = validatePendingPaymentRecord(rec, req.expectedId, req.amount);
+  if (!check.ok) return { status: check.status, reason: check.reason };
+  if (req.channel === 'life-pending') {
+    if (req.kind === undefined) {
+      /* 兼容旧调用方只给 source 的表单；显式空 kind 仍按缺失暂停。 */
       const s = typeof req.source === 'string' ? req.source.trim() : '';
-      return s === 'journey' || s === 'life-pending' ? 'journey' : s === 'legacy_spend' || s === 'life-spend' ? 'legacy' : s || 'unknown';
-    })();
-  if (incomingRaw !== 'legacy' && incomingRaw !== 'journey') {
-    return { status: 'unknown', reason: `来票来源渠道不明（${incomingRaw}）` };
+      if (!s) return { status: 'unknown', reason: '来票来源与 kind 均缺失' };
+      if (s !== 'journey' && s !== 'life-pending' && s !== 'legacy_spend' && s !== 'life-spend') {
+        return { status: 'unknown', reason: `来票来源渠道不明（${s}）` };
+      }
+    } else {
+      const incoming = resolvePaymentOrigin(req.kind, req.source ?? '');
+      if (!incoming.ok) return { status: incoming.status, reason: incoming.reason };
+    }
+  } else if (req.channel === 'legacy_spend') {
+    if (typeof req.source === 'string' && req.source.trim()) {
+      const s = req.source.trim();
+      if (s !== 'legacy_spend' && s !== 'life-spend' && s !== 'journey' && s !== 'life-pending') {
+        return { status: 'unknown', reason: `来票来源渠道不明（${s}）` };
+      }
+    }
+    if (req.kind !== undefined) {
+      const incoming = resolvePaymentOrigin(req.kind, req.source ?? 'legacy_spend');
+      if (!incoming.ok) return { status: incoming.status, reason: incoming.reason };
+    }
   }
   return { status: 'match' };
+}
+
+export function validatePaymentTerminalAgainstCharge(
+  terminal: PendingPaymentTerminalRecord | null | undefined,
+  req: { id: string; amount: number; kind?: string; source?: string; channel: 'life-pending' | 'legacy_spend' },
+): { ok: true; ownPaid: number; allowancePaid: number } | { ok: false; reason: string } {
+  if (!terminal || typeof terminal !== 'object' || Array.isArray(terminal)) {
+    return { ok: false, reason: '终态记录损坏' };
+  }
+  if (terminal.id !== req.id) return { ok: false, reason: `终态 ID 不一致（${String(terminal.id)} / ${req.id}）` };
+  if (terminal.status !== 'refunded' && terminal.status !== 'cancelled' && terminal.status !== 'rejected') {
+    return { ok: false, reason: `终态状态非法（${String(terminal.status)}）` };
+  }
+  const origin = resolvePaymentOrigin(terminal.kind, terminal.source);
+  if (!origin.ok) return { ok: false, reason: origin.reason };
+  if (!isPaidShare(terminal.ownPaid) || !isPaidShare(terminal.allowancePaid)) {
+    return { ok: false, reason: '终态原支付分账非法' };
+  }
+  const ownPaid = round2(terminal.ownPaid);
+  const allowancePaid = round2(terminal.allowancePaid);
+  const paidTotal = round2(ownPaid + allowancePaid);
+  if (!(paidTotal > 0)) return { ok: false, reason: '终态原支付实付为 0' };
+  if (typeof terminal.amount === 'number' && Number.isFinite(terminal.amount) && Math.abs(round2(terminal.amount) - paidTotal) > 0.005) {
+    return { ok: false, reason: '终态金额与分账不一致' };
+  }
+  for (const k of ['ownRefunded', 'allowanceRefunded'] as const) {
+    const v = terminal[k];
+    const cap = round2(k === 'ownRefunded' ? ownPaid : allowancePaid);
+    if (!isPaidShare(v) || v > cap + 0.005) return { ok: false, reason: `终态已退分账非法（${k}）` };
+  }
+  const reqAmount = round2(Number(req.amount));
+  if (!Number.isFinite(reqAmount) || Math.abs(paidTotal - reqAmount) > 0.005) {
+    return { ok: false, reason: `金额不一致（终态 ${paidTotal} / 来票 ${reqAmount}）` };
+  }
+  if (req.channel === 'life-pending') {
+    const incoming = resolvePaymentOrigin(req.kind, req.source ?? '');
+    if (!incoming.ok) return { ok: false, reason: incoming.reason };
+  } else if (typeof req.source === 'string' && req.source.trim()) {
+    const s = req.source.trim();
+    if (s !== 'legacy_spend' && s !== 'life-spend' && s !== 'journey' && s !== 'life-pending') {
+      return { ok: false, reason: `来票来源渠道不明（${s}）` };
+    }
+  }
+  return { ok: true, ownPaid, allowancePaid };
 }
 
 export function applySpend(
@@ -10489,6 +10673,15 @@ export function applySpend(
     }
     if (r?.kind === 'refund' && amount > 0 && !r?.invalid && Number.isFinite(amount)) {
       state.pendingPayments = state.pendingPayments ?? {};
+      if (r.ref) {
+        const refRec = state.pendingPayments[r.ref];
+        if (state.pendingPaymentTerminals?.[r.ref]) continue;
+        if (refRec) {
+          const refCheck = validatePendingPaymentRecord(refRec, r.ref);
+          if (!refCheck.ok) continue;
+          if (isPaymentFullyRefunded(refRec)) continue;
+        }
+      }
       const bizKey = String((r as { refundKey?: string }).refundKey ?? '').trim() || id;
       const seenRefundKeys = new Set<string>([
         ...(state.processedRefundKeys ?? []),
@@ -10513,6 +10706,9 @@ export function applySpend(
         if (rem <= 0) break;
         const rec = state.pendingPayments[cid];
         if (!rec) continue;
+        const recChk = validatePendingPaymentRecord(rec, cid);
+        if (!recChk.ok) continue;
+        if (state.pendingPaymentTerminals?.[cid]) continue;
         const recOwnRef = Math.max(0, round2(Number(rec.ownRefunded) || 0));
         const recAllowRef = Math.max(0, round2(Number(rec.allowanceRefunded) || 0));
         const parentOwnAvail = Math.max(0, round2((rec.ownPaid || 0) - recOwnRef));
@@ -10552,6 +10748,7 @@ export function applySpend(
         rec.totalRefunded = round2((Number(rec.totalRefunded) || 0) + split.ownBack + split.allowBack);
         rec.refundKeys = Array.from(new Set([...(rec.refundKeys ?? []), bizKey]));
         if (nextShares) rec.nightShares = nextShares;
+        if (isPaymentFullyRefunded(rec)) recordPaymentTerminal(state, cid, rec, 'refunded', now.getTime());
         rem = round2(rem - take);
       }
       const actualRefund = round2(ownBack + allowBack);
@@ -10583,10 +10780,28 @@ export function applySpend(
       remember(state, `${rNote || '行程退差价'}退回 ${actualRefund} 元。`, now);
       continue;
     }
+    const terminal = state.pendingPaymentTerminals?.[id];
+    if (terminal) {
+      const durableChk = state.pendingPayments?.[id]
+        ? validatePendingPaymentRecord(state.pendingPayments[id], id, amount)
+        : null;
+      if (durableChk && !durableChk.ok) continue;
+      const termChk = validatePaymentTerminalAgainstCharge(terminal, { id, amount, channel: 'legacy_spend' });
+      if (!termChk.ok) continue;
+      state.spendApplied.push(id);
+      done.add(id);
+      settled.push({
+        id, status: 'applied', paid: 0,
+        ownPaid: termChk.ownPaid, allowancePaid: termChk.allowancePaid,
+      });
+      changed = true;
+      continue;
+    }
     const durableRec = state.pendingPayments?.[id];
     if (durableRec) {
-      const ev = classifyDurablePendingPayment(durableRec, { amount, channel: 'legacy_spend' });
+      const ev = classifyDurablePendingPayment(durableRec, { amount, channel: 'legacy_spend', expectedId: id });
       if (ev.status === 'match') {
+        if (isPaymentFullyRefunded(durableRec)) recordPaymentTerminal(state, id, durableRec, 'refunded', now.getTime());
         state.spendApplied.push(id);
         done.add(id);
         settled.push({
@@ -10697,6 +10912,7 @@ export function applySpend(
           const hasRemaining = remOwn + remAllow > 0.005;
           const hasActiveTrip = Boolean(rec.tripId) || (rec.refundKeys?.length ?? 0) > 0 && (Number(rec.totalRefunded) || 0) < round2((rec.ownPaid || 0) + (rec.allowancePaid || 0));
           if (hasRemaining || hasActiveTrip) continue;
+          markFullyRefundedTerminal(state, k, rec, now.getTime());
           delete state.pendingPayments[k];
           excess -= 1;
         }

@@ -116,6 +116,8 @@ import {
   recentVisits, remember, dropWant, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   refundPendingStallPostReservation, classifyDurablePendingPayment,
+  resolvePaymentOrigin, validatePendingPaymentRecord, validatePaymentTerminalAgainstCharge,
+  isPaymentFullyRefunded, recordPaymentTerminal, markFullyRefundedTerminal,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem, isNeighborWork,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
   type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
@@ -798,6 +800,93 @@ export function buildLifeThoughts(state: {
     }
   }
   return out;
+}
+
+/** 单 41：已有持久终态复用/补写/归档前，先核对本次请求与原终态完全一致；冲突暂停保留原票。 */
+function validateExistingReceiptTerminal(
+  rec: TerminalReceiptRecord,
+  req: { id: string; kind: string; source: string; amount: number; refundKey?: string; stayKey?: string; changeVersion?: number; compKey?: string },
+): { ok: true } | { ok: false; reason: string } {
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return { ok: false, reason: '终态记录损坏' };
+  if (rec.pendingId !== req.id) return { ok: false, reason: `终态 ID 不一致（${String(rec.pendingId)} / ${req.id}）` };
+  if (rec.status !== 'applied' && rec.status !== 'rejected') return { ok: false, reason: `终态状态非法（${String(rec.status)}）` };
+  const reqAmt = round2(Number(req.amount));
+  if (!Number.isFinite(reqAmt) || reqAmt < 0) return { ok: false, reason: '来票金额非法' };
+  const validShare = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  if (req.kind === 'travel_refund') {
+    if (rec.kind !== 'travel_refund') return { ok: false, reason: `事件类型不一致（终态 ${rec.kind} / 来票 ${req.kind}）` };
+    const recSource = typeof rec.source === 'string' ? rec.source.trim() : '';
+    if (recSource && recSource !== 'journey' && recSource !== 'life-pending') {
+      return { ok: false, reason: `终态来源渠道不明（${recSource}）` };
+    }
+    const reqSource = typeof req.source === 'string' ? req.source.trim() : '';
+    if (reqSource && reqSource !== 'journey' && reqSource !== 'life-pending') {
+      return { ok: false, reason: `来票来源渠道不明（${reqSource}）` };
+    }
+    const hasBack = rec.ownBack !== undefined || rec.allowBack !== undefined;
+    if (hasBack) {
+      if (!validShare(rec.ownBack ?? 0) || !validShare(rec.allowBack ?? 0)) return { ok: false, reason: '终态退款分账非法' };
+    }
+    let recorded: number | undefined;
+    if (typeof rec.amount === 'number' && Number.isFinite(rec.amount)) recorded = round2(rec.amount);
+    else if (typeof rec.totalRefund === 'number' && Number.isFinite(rec.totalRefund)) recorded = round2(rec.totalRefund);
+    else if (hasBack) recorded = round2((rec.ownBack ?? 0) + (rec.allowBack ?? 0));
+    if (recorded !== undefined) {
+      if (Math.abs(recorded - reqAmt) > 0.005) return { ok: false, reason: `金额不一致（终态 ${recorded} / 来票 ${reqAmt}）` };
+      if (hasBack && rec.totalRefund !== undefined && Number.isFinite(rec.totalRefund)
+        && Math.abs(round2(rec.totalRefund) - round2((rec.ownBack ?? 0) + (rec.allowBack ?? 0))) > 0.005) {
+        return { ok: false, reason: '终态退款总账与分账不一致' };
+      }
+    } else if (rec.status === 'applied') {
+      return { ok: false, reason: '终态缺少金额' };
+    }
+    if (typeof rec.amount === 'number' && Number.isFinite(rec.amount) && rec.status === 'applied') {
+      if (hasBack && Math.abs(round2(rec.amount) - round2((rec.ownBack ?? 0) + (rec.allowBack ?? 0))) > 0.005) {
+        return { ok: false, reason: '终态金额与分账不一致' };
+      }
+    }
+    if (rec.refundKey && req.refundKey && rec.refundKey !== req.refundKey) {
+      return { ok: false, reason: 'refundKey 不一致' };
+    }
+    if (rec.stayKey && req.stayKey && rec.stayKey !== req.stayKey) return { ok: false, reason: 'stayKey 不一致' };
+    if (typeof rec.changeVersion === 'number' && typeof req.changeVersion === 'number' && rec.changeVersion !== req.changeVersion) {
+      return { ok: false, reason: 'changeVersion 不一致' };
+    }
+    return { ok: true };
+  }
+  if (req.kind === 'travel_basic' || req.kind === 'travel_souvenir_small' || req.kind === 'travel_shopping') {
+    if (rec.kind !== req.kind) return { ok: false, reason: `事件类型不一致（终态 ${rec.kind} / 来票 ${req.kind}）` };
+    const recOrigin = resolvePaymentOrigin(rec.kind, rec.source ?? '');
+    if (!recOrigin.ok) return { ok: false, reason: `终态来源非法：${recOrigin.reason}` };
+    const reqOrigin = resolvePaymentOrigin(req.kind, req.source ?? '');
+    if (!reqOrigin.ok) return { ok: false, reason: `来票来源非法：${reqOrigin.reason}` };
+    const hasOwn = rec.ownPaid !== undefined;
+    const hasAllow = rec.allowancePaid !== undefined;
+    if (hasOwn !== hasAllow) return { ok: false, reason: '终态分账字段不完整' };
+    if (hasOwn) {
+      if (!validShare(rec.ownPaid) || !validShare(rec.allowancePaid)) return { ok: false, reason: '终态分账非法' };
+      const sum = round2(rec.ownPaid! + rec.allowancePaid!);
+      if (Math.abs(sum - reqAmt) > 0.005) return { ok: false, reason: `金额不一致（终态 ${sum} / 来票 ${reqAmt}）` };
+      if (typeof rec.amount === 'number' && Number.isFinite(rec.amount) && Math.abs(round2(rec.amount) - sum) > 0.005) {
+        return { ok: false, reason: '终态金额与分账不一致' };
+      }
+    } else {
+      if (rec.status === 'applied') return { ok: false, reason: '终态缺少分账' };
+      if (typeof rec.amount === 'number' && Number.isFinite(rec.amount) && Math.abs(round2(rec.amount) - reqAmt) > 0.005) {
+        return { ok: false, reason: `金额不一致（终态 ${round2(rec.amount)} / 来票 ${reqAmt}）` };
+      }
+    }
+    if (typeof rec.amount === 'number' && Number.isFinite(rec.amount) && Math.abs(round2(rec.amount) - reqAmt) > 0.005) {
+      return { ok: false, reason: `金额不一致（终态 ${round2(rec.amount)} / 来票 ${reqAmt}）` };
+    }
+    if (rec.stayKey && req.stayKey && rec.stayKey !== req.stayKey) return { ok: false, reason: 'stayKey 不一致' };
+    if (typeof rec.changeVersion === 'number' && typeof req.changeVersion === 'number' && rec.changeVersion !== req.changeVersion) {
+      return { ok: false, reason: 'changeVersion 不一致' };
+    }
+    if (rec.compKey && req.compKey && rec.compKey !== req.compKey) return { ok: false, reason: 'compKey 不一致' };
+    return { ok: true };
+  }
+  return { ok: false, reason: `来票事件类型不明（${req.kind || '缺失'}）` };
 }
 
 export class LifeWorld implements World {
@@ -9945,6 +10034,8 @@ export class LifeWorld implements World {
     ): TerminalReceiptRecord => ({
       pendingId: req.id,
       kind: req.kind,
+      ...(req.source ? { source: req.source } : {}),
+      amount: req.amount,
       status,
       ...(req.stayKey ? { stayKey: req.stayKey } : {}),
       ...(req.changeVersion !== undefined ? { changeVersion: req.changeVersion } : {}),
@@ -10114,24 +10205,102 @@ export class LifeWorld implements World {
         commitPending(req, () => ({ status: 'rejected', failedReason: 'INVALID_PENDING_TICKET' }));
         continue;
       }
+      const reqKind = typeof req.kind === 'string' ? req.kind : '';
+      const reqSource = typeof req.source === 'string' ? req.source : '';
+      if (reqKind === 'travel_refund') {
+        if (reqSource && reqSource !== 'journey' && reqSource !== 'life-pending') {
+          this.log?.warn(`模拟鱼生：旅途退款票据 ${req.id} 来源渠道不明（${reqSource}），暂停退款并保留原票待核账。`);
+          continue;
+        }
+      } else if (reqKind !== 'travel_basic' && reqKind !== 'travel_souvenir_small' && reqKind !== 'travel_shopping') {
+        this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 的 kind 缺失或不明（${reqKind || '缺失'}），暂停入账并保留原票待核账。`);
+        continue;
+      } else {
+        const origin = resolvePaymentOrigin(reqKind, reqSource);
+        if (!origin.ok) {
+          this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 来源/kind 校验未通过（${origin.reason}），暂停入账并保留原票待核账。`);
+          continue;
+        }
+      }
       /*
-       * 已有持久化终态：严禁重算/重扣，只先幂等补写回执，成功后归档原票。
+       * 单 41：先核对持久终态/持久支付台账与本次请求的一致性（ID/金额/来源/kind/原分账）。
+       * 任一冲突暂停核账，绝不复用或复写终态成功，保留原票。
+       */
+      if (reqKind !== 'travel_refund') {
+        const payTerm = this.state.pendingPaymentTerminals?.[req.id];
+        if (payTerm) {
+          const termChk = validatePaymentTerminalAgainstCharge(payTerm, {
+            id: req.id, amount: req.amount, kind: reqKind, source: reqSource, channel: 'life-pending',
+          });
+          if (!termChk.ok) {
+            this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 与持久已退终态不一致（${termChk.reason}），暂停入账并保留原票待核账。`);
+            continue;
+          }
+        }
+        const durable = this.state.pendingPayments?.[req.id];
+        if (durable) {
+          const ev = classifyDurablePendingPayment(durable, {
+            amount: req.amount, source: reqSource, kind: reqKind, channel: 'life-pending', expectedId: req.id,
+          });
+          if (ev.status === 'conflict' || ev.status === 'unknown') {
+            this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 命中持久支付台账但${ev.reason || '证据不一致'}，暂停入账并保留原票待核账。`);
+            continue;
+          }
+          if (payTerm) {
+            const dChk = validatePendingPaymentRecord(durable, req.id);
+            if (!dChk.ok || Math.abs(dChk.ownPaid - termChk.ownPaid) > 0.005 || Math.abs(dChk.allowancePaid - termChk.allowancePaid) > 0.005) {
+              this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 持久支付台账与已退终态分账不一致，暂停入账并保留原票待核账。`);
+              continue;
+            }
+          }
+        }
+      }
+      /*
+       * 已有持久化终态：先校验本次请求与终态完全一致，再幂等补写回执/归档原票。
        * 必须放在 spendApplied / 判重键之前 —— 跨 >120 条裁切后仍凭 pendingReceiptRecords 恢复。
        */
       const existingTerminal = pendingReceiptsNow()[req.id];
       if (existingTerminal) {
+        const termChk = validateExistingReceiptTerminal(existingTerminal, req);
+        if (!termChk.ok) {
+          this.log?.warn(`模拟鱼生：旅途票据 ${req.id} 与已有持久终态不一致（${termChk.reason}），暂停处理并保留原票与终态待核账。`);
+          continue;
+        }
         if (ensureReceiptAndArchive(req, existingTerminal)) {
           anyChanged = true;
           allSettled.push({ id: req.id, status: existingTerminal.status });
         }
         continue;
       }
-      /* 单 41：先按持久 pendingPayments 中的长期支付 ID / 来源渠道 / 金额判重，跨 120 条裁切与 200 条简表仍可恢复原分账。 */
-      if (req.kind !== 'travel_refund') {
+      /* 单 41：已全退/撤销原支付终态仍在而活跃台账已删时，按终态原分账幂等收口，绝不重扣。 */
+      if (reqKind !== 'travel_refund') {
+        const payTerm = this.state.pendingPaymentTerminals?.[req.id];
+        if (payTerm) {
+          const termChk = validatePaymentTerminalAgainstCharge(payTerm, {
+            id: req.id, amount: req.amount, kind: reqKind, source: reqSource, channel: 'life-pending',
+          });
+          if (!termChk.ok) continue;
+          commitPending(req, () => {
+            if (!this.state.spendApplied.includes(req.id)) {
+              this.state.spendApplied.push(req.id);
+              if (this.state.spendApplied.length > 120) this.state.spendApplied = this.state.spendApplied.slice(-120);
+            }
+            return {
+              status: 'applied',
+              receipt: { ownPaid: termChk.ownPaid, allowancePaid: termChk.allowancePaid },
+            };
+          });
+          continue;
+        }
+      }
+      if (reqKind !== 'travel_refund') {
         const durable = this.state.pendingPayments?.[req.id];
         if (durable) {
-          const ev = classifyDurablePendingPayment(durable, { amount: req.amount, source: req.source, channel: 'life-pending' });
+          const ev = classifyDurablePendingPayment(durable, {
+            amount: req.amount, source: reqSource, kind: reqKind, channel: 'life-pending', expectedId: req.id,
+          });
           if (ev.status === 'match') {
+            if (isPaymentFullyRefunded(durable)) recordPaymentTerminal(this.state, req.id, durable, 'refunded', now.getTime());
             const legacyShares = durable.nightShares
               ? Object.fromEntries(Object.entries(durable.nightShares).map(([dk, sh]) => [dk, {
                   ownPaid: round2(sh.ownPaid),
@@ -10183,6 +10352,33 @@ export class LifeWorld implements World {
       }
 
       if (req.kind === 'travel_refund') {
+        const refIds = new Set<string>();
+        if (typeof req.refPendingId === 'string' && req.refPendingId.trim()) refIds.add(req.refPendingId.trim());
+        for (const pr of req.paymentRefs ?? []) {
+          if (!pr || (pr as { invalid?: boolean }).invalid) continue;
+          const pid = String(pr.pendingId || pr.id || '').trim();
+          if (pid) refIds.add(pid);
+        }
+        let refConflict: string | null = null;
+        for (const pid of refIds) {
+          const refRec = this.state.pendingPayments?.[pid];
+          if (!refRec) {
+            if (this.state.pendingPaymentTerminals?.[pid]) {
+              refConflict = `原支付 ${pid} 台账已裁切但仍有持久已退终态`;
+              break;
+            }
+            continue;
+          }
+          const refChk = validatePendingPaymentRecord(refRec, pid);
+          if (!refChk.ok) {
+            refConflict = `原支付 ${pid} 台账校验未通过（${refChk.reason}）`;
+            break;
+          }
+        }
+        if (refConflict) {
+          this.log?.warn(`模拟鱼生：旅途退款票据 ${req.id} 核账未通过（${refConflict}），暂停退款并保留原票待核账。`);
+          continue;
+        }
         const bizKey = req.refundKey || req.id;
         commitPending(req, () => {
           const storedKeys = new Set<string>(this.state.processedRefundKeys ?? []);
@@ -10422,6 +10618,10 @@ export class LifeWorld implements World {
                 }
               }
             }
+          }
+          for (const rid of new Set(plan.updates.map((u) => u.id))) {
+            const rec = this.state.pendingPayments[rid];
+            if (rec) markFullyRefundedTerminal(this.state, rid, rec, now.getTime());
           }
           if (!Object.keys(refundNightShares).length && req.nightDateKeys?.length && (planOwnC + planAllowC > 0)) {
             const alloc = buildNightShares(plan.ownBack, plan.allowBack, req.nightDateKeys);

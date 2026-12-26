@@ -55,6 +55,23 @@ export interface PendingPaymentRecord {
 
 export type PendingPaymentStateRecord = PendingPaymentRecord;
 
+/** 单 41：完全退款/撤销后的原支付跨通道终态（不被 pendingPayments 120 条裁切清理）。 */
+export interface PendingPaymentTerminalRecord {
+  id: string;
+  kind: string;
+  source?: string;
+  ownPaid: number;
+  allowancePaid: number;
+  ownRefunded: number;
+  allowanceRefunded: number;
+  totalRefunded?: number;
+  amount: number;
+  status: 'refunded' | 'cancelled' | 'rejected';
+  atMs?: number;
+  settledAtMs: number;
+  refundKeys?: string[];
+}
+
 export interface WalletDebitInput {
   ownCash: number;
   allowanceCash: number;

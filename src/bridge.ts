@@ -1194,7 +1194,7 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
       const amount = Math.round(Number(raw?.amount ?? 0) * 100) / 100;
       const earned = Math.round(Number(raw?.earned ?? 0) * 100) / 100;
       const worldHours = Math.max(0, Number(raw?.worldHours ?? 0));
-      const kind = typeof raw?.kind === 'string' && raw.kind ? raw.kind : 'travel_basic';
+      const kind = typeof raw?.kind === 'string' && raw.kind.trim() ? raw.kind.trim() : '';
       const isRefund = kind === 'travel_refund';
       if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(earned) || earned < 0 || (!isRefund && amount === 0 && earned === 0) || (isRefund && amount <= 0)) {
         out.push({ id, file: name, source: 'unknown', kind: 'invalid', amount: 0, earned: 0, worldHours: 0, payee: '', note: '数不对', invalid: true });
@@ -1320,7 +1320,7 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
       out.push({
         id,
         file: name,
-        source: typeof raw?.source === 'string' && raw.source ? raw.source : 'external',
+        source: typeof raw?.source === 'string' && raw.source.trim() ? raw.source.trim() : '',
         kind,
         ...(validScope ? { scope: validScope } : {}),
         ...(typeof raw?.tripId === 'string' && raw.tripId ? { tripId: raw.tripId } : {}),

@@ -26,6 +26,9 @@ export interface PendingReceiptNightShare {
 export interface TerminalReceiptRecord {
   pendingId: string;
   kind: string;
+  /** 单 41：原票来源与票面金额，供幂等复用前比对请求一致性。 */
+  source?: string;
+  amount?: number;
   status: 'applied' | 'rejected';
   stayKey?: string;
   changeVersion?: number;
@@ -115,6 +118,8 @@ export function normPendingReceiptRecords(raw: unknown): Record<string, Terminal
     const rec: TerminalReceiptRecord = {
       pendingId,
       kind: typeof val.kind === 'string' && val.kind ? val.kind : 'travel_basic',
+      ...(typeof val.source === 'string' && val.source.trim() ? { source: val.source.trim().slice(0, 40) } : {}),
+      ...(num('amount') !== undefined ? { amount: num('amount') } : {}),
       status,
       settledAtMs,
       archived: val.archived === true,
