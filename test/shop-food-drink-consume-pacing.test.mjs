@@ -960,8 +960,9 @@ test('⑫ 独立消费回执与持久去重：无配方菜零 Buff 单次上报�
 
   // 世界上报队列：失败保留重试，成功移除仅一次；shpo_ 绝不请求
   const ctx = makeHubWorld(t);
-  ctx.world.state.usageReceiptRecordedKeys = ['pet_me|stall|ord_stall_use_1', '|shop|shpo_1'];
-  ctx.world.state.pendingUsageReports = [{ dedupKey: 'pet_me|stall|ord_stall_use_1', owner: 'pet_me', source: 'stall', orderId: 'ord_stall_use_1', itemName: '摊位熟食' }];
+  const fullOwner = `${HUB_URL}|pet_me`;
+  ctx.world.state.usageReceiptRecordedKeys = [`${fullOwner}|stall|ord_stall_use_1`, '|shop|shpo_1'];
+  ctx.world.state.pendingUsageReports = [{ dedupKey: `${fullOwner}|stall|ord_stall_use_1`, owner: fullOwner, source: 'stall', orderId: 'ord_stall_use_1', itemName: '摊位熟食' }];
   ctx.state.failUsed = true;
   await ctx.world.flushPendingUsageReports(NOW);
   assert.equal(ctx.state.usedCalls.length, 0);
@@ -1020,4 +1021,201 @@ test('⑬ 逐字节冻结与语法门禁：ENV_PROMPT.md / describe.json 对 d75
   const panel = readFileSync(new URL('../web/panel-3.14.2.js', import.meta.url), 'utf8');
   assert.ok(panel.length > 1000);
   assert.equal(existsSync(new URL('../web/panel-3.14.2.js', import.meta.url)), true);
+});
+
+test('⑭ 复验反例：旧城服数量/待核对、同毫秒元账唯一ID、owner 固化隔离、脏存档零上报、值班窗仅特产短吃、小数与异效果不串堆', async (t) => {
+  // ① 旧城服 /town/buy：只卖 1 份，quantity=3 零请求零扣款；成功回执后本地落盘失败保待核对且不盲重发
+  const oldDir = mkdtempSync(join(tmpdir(), 'life-old-town-'));
+  const savedFetch = globalThis.fetch;
+  try {
+    const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 4, freshVeg: false };
+    const requests = [];
+    globalThis.fetch = async (input, init = {}) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/town/buy') {
+        requests.push(JSON.parse(String(init.body || '{}')));
+        st.stock -= 1;
+        return new Response(JSON.stringify({ ok: true, ...st }), { headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+    };
+    const makeOld = (dir) => {
+      const w = new LifeWorld({
+        cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: 'http://127.0.0.1:39271', weatherMode: 'builtin' },
+        dataDir: dir, botName: '测试鱼', now: () => NOW,
+      });
+      w.host = silentHost;
+      return w;
+    };
+    const old1 = makeOld(oldDir);
+    const r3 = await old1.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 3, use_now: true });
+    assert.match(r3.text, /旧城服每次只能买一份/);
+    assert.equal(requests.length, 0, '旧城服 quantity!=1 请求前拒绝');
+    assert.equal(st.stock, 4);
+    assert.equal(old1.state.money.ownCash, 3000);
+    assert.equal((old1.state.cookedDishes ?? []).length, 0);
+    assert.equal(readLedgerV2(oldDir, 10).length, 0);
+
+    const oldDir2 = mkdtempSync(join(tmpdir(), 'life-old-town-disk-'));
+    const old2 = makeOld(oldDir2);
+    const realPersist = old2.persistState.bind(old2);
+    old2.persistState = (s) => {
+      if ((s.cookedDishes?.length ?? 0) > 0 || s.pendingCashLedger?.length) throw new Error('disk full');
+      return realPersist(s);
+    };
+    const fail = await old2.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1, use_now: true });
+    assert.match(fail.text, /待核对/);
+    assert.equal(requests.length, 1);
+    assert.equal(st.stock, 3);
+    assert.equal(old2.state.money.ownCash, 3000, '落盘失败回滚本地扣款');
+    assert.equal((old2.state.cookedDishes ?? []).length, 0, '落盘失败不入仓');
+    assert.equal(old2.state.activity ?? null, null, '落盘失败不进入事务2即用');
+    assert.equal(old2.state.moodlets.some((m) => m.source === 'town-buy'), false, '熟食购买不挂 town-buy 3 小时好心情');
+    assert.equal(readLedgerV2(oldDir2, 10).length, 0);
+    assert.equal(old2.state.pendingTownStall?.stallId, 'st-old', '请求前待核对已持久化并回滚保留');
+    old2.persistState = realPersist;
+    const retry = await old2.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+    assert.match(retry.text, /待核对/);
+    assert.equal(requests.length, 1, '待核对期间不得自动重发旧城服请求');
+    const reloadOld = new LifeWorld({ ...old2.opts, dataDir: oldDir2, now: () => NOW });
+    reloadOld.host = silentHost;
+    assert.equal(reloadOld.state.pendingTownStall?.stallId, 'st-old', '重启后待核对仍在');
+    assert.equal(reloadOld.state.money.ownCash, 3000);
+    assert.equal((reloadOld.state.cookedDishes ?? []).length, 0);
+  } finally {
+    globalThis.fetch = savedFetch;
+    rmSync(oldDir, { recursive: true, force: true });
+  }
+
+  // ② 同毫秒同品同价元账 ID 唯一；冲突条目隔离保留但不堵后续补刷
+  const mkCtx = makeHubWorld(t);
+  const m1 = await mkCtx.buy({ source: 'market', stall_id: '青菜豆腐', quantity: 3 });
+  const m2 = await mkCtx.buy({ source: 'market', stall_id: '青菜豆腐', quantity: 3 });
+  assert.match(m1.text, /青菜豆腐/);
+  assert.match(m2.text, /青菜豆腐/);
+  assert.equal(mkCtx.world.state.pendingCashLedger, undefined);
+  const marketLedger = readLedgerV2(mkCtx.dir, 20);
+  assert.equal(marketLedger.length, 2, '同毫秒两笔元账均落账本');
+  assert.notEqual(marketLedger[0].id, marketLedger[1].id, '交易时分配稳定唯一 ID');
+  assert.deepEqual(marketLedger.map((r) => r.ownAfter), [2979, 2958]);
+  const conflict = { ...marketLedger[0], ownAfter: 1 };
+  const later = { ...marketLedger[1], id: 'buy-later-entry', ownAfter: 1234 };
+  mkCtx.world.state.pendingCashLedger = [conflict, later];
+  Object.getPrototypeOf(mkCtx.world).flushPendingCashLedger.call(mkCtx.world, 100);
+  assert.equal(mkCtx.world.state.pendingCashLedger?.length, 1, '冲突条目保留待核对');
+  assert.equal(mkCtx.world.state.pendingCashLedger[0].id, marketLedger[0].id);
+  assert.ok(readLedgerV2(mkCtx.dir, 20).some((r) => r.id === 'buy-later-entry'), '冲突不堵后续条目补刷');
+
+  // ③ 熟食购买固化 owner：即用与重载后手动热吃同单只上报一次；归属不符隔离不报不删；旧档无 owner 隔离
+  const dedupCtx = makeHubWorld(t);
+  dedupCtx.world.state.vitals.food = 10;
+  dedupCtx.state.listing.itemName = '番茄鸡蛋汤';
+  dedupCtx.state.listing.payCurrency = 'whale';
+  const bought3 = await dedupCtx.buy({ source: 'stall', stall_id: 'lst_leg', quantity: 2, use_now: true });
+  assert.match(bought3.text, /番茄鸡蛋汤/);
+  const baked = dedupCtx.world.state.cookedDishes[0];
+  assert.equal(baked.owner, `${HUB_URL}|pet_me`, '购买时固化完整 owner');
+  let tm = new Date(dedupCtx.world.state.activity.until);
+  advance(dedupCtx.world.state, tm);
+  dedupCtx.world.persistState(dedupCtx.world.state);
+  await dedupCtx.world.flushPendingUsageReports(tm);
+  dedupCtx.world.state = normalize(JSON.parse(JSON.stringify(dedupCtx.world.state)), tm);
+  dedupCtx.world.now = () => tm;
+  const manualEat = await dedupCtx.world.tools().find((x) => x.name === 'life_cook').handler({ action: 'eat_dish' });
+  assert.match(manualEat.text, /热好端上桌/);
+  tm = new Date(dedupCtx.world.state.activity.until);
+  advance(dedupCtx.world.state, tm);
+  dedupCtx.world.persistState(dedupCtx.world.state);
+  await dedupCtx.world.flushPendingUsageReports(tm);
+  assert.deepEqual(dedupCtx.state.usedCalls, ['ord_stall_1'], '同单即用+手动热吃只上报一次');
+  assert.deepEqual(dedupCtx.world.state.usageReceiptRecordedKeys, [`${HUB_URL}|pet_me|stall|ord_stall_1`]);
+
+  const ownerCtx = makeHubWorld(t);
+  recordUsageReceiptOnComplete(ownerCtx.world.state, {
+    source: 'stall', owner: 'https://other.test|other', orderId: 'ord_other', itemName: '汤',
+  }, NOW);
+  ownerCtx.world.persistState(ownerCtx.world.state);
+  await ownerCtx.world.flushPendingUsageReports(NOW);
+  assert.deepEqual(ownerCtx.state.usedCalls, [], '归属不符不发送');
+  assert.equal(ownerCtx.world.state.pendingUsageReports?.length, 1, '归属不符不删除');
+  const legacySt = freshState(NOW);
+  legacySt.cookedDishes = [{
+    id: 'old-dish', recipeId: 'stall-food-old', name: '旧档熟食', qty: 1, unitCost: 10, foodGain: 20, funGain: 5,
+    tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString(),
+    nonResellable: true, skipMealBuff: true, source: 'stall', orderId: 'ord_old_no_owner',
+  }];
+  const legacyEat = applyEatCookedDish(legacySt, '', NOW, { exactDishId: 'old-dish' });
+  assert.equal(legacyEat.ok, true, legacyEat.reason);
+  advance(legacySt, new Date(Date.parse(legacySt.activity.until)));
+  assert.equal(legacySt.pendingUsageReports?.length, 1, '旧档无归属入隔离队列');
+  assert.equal(legacySt.pendingUsageReports[0].owner, '', '旧档不伪造当前归属');
+  const oldOwnerCtx = makeHubWorld(t);
+  oldOwnerCtx.world.state.pendingUsageReports = legacySt.pendingUsageReports;
+  oldOwnerCtx.world.persistState(oldOwnerCtx.world.state);
+  await oldOwnerCtx.world.flushPendingUsageReports(NOW);
+  assert.deepEqual(oldOwnerCtx.state.usedCalls, [], '旧档未确认归属隔离不上报');
+  assert.equal(oldOwnerCtx.world.state.pendingUsageReports?.length, 1);
+
+  // ④ 完工存档失败（脏状态）不触发 used HTTP；队列保留到真正落盘
+  const dirtyCtx = makeHubWorld(t);
+  dirtyCtx.world.state.vitals.food = 10;
+  dirtyCtx.state.listing.itemName = '番茄鸡蛋汤';
+  dirtyCtx.state.listing.payCurrency = 'whale';
+  await dirtyCtx.buy({ source: 'stall', stall_id: 'lst_leg', quantity: 1, use_now: true });
+  const dirtyAt = new Date(dirtyCtx.world.state.activity.until);
+  dirtyCtx.world.now = () => dirtyAt;
+  const realDirtyPersist = dirtyCtx.world.persistState.bind(dirtyCtx.world);
+  dirtyCtx.world.persistState = () => { throw new Error('disk'); };
+  for (let i = 0; i < 2; i++) {
+    await dirtyCtx.world.settleBeforeTool(new Date(dirtyAt.getTime() + i * 1000));
+    await dirtyCtx.world.usageReportFlight;
+    assert.equal(dirtyCtx.state.usedCalls.length, 0, '未落盘快照不得发 used');
+    assert.equal(dirtyCtx.world.state.pendingUsageReports?.length, 1, '未落盘期间队列保留');
+  }
+  dirtyCtx.world.persistState = realDirtyPersist;
+  await dirtyCtx.world.settleBeforeTool(new Date(dirtyAt.getTime() + 5000));
+  await dirtyCtx.world.usageReportFlight;
+  assert.deepEqual(dirtyCtx.state.usedCalls, ['ord_stall_1'], '重新落盘成功后才首次外发');
+
+  // ⑤ 值班休息窗只有 use_specialty 短吃放行；life_item_use 冷萃不扣货不开吃
+  const wbCold = WORKBENCH_RECIPES.find((r) => r.id === 'wb_fruit_coldbrew');
+  const dutySt = freshState(NOW);
+  dutySt.vitals.energy = 80;
+  dutySt.vitals.food = 10;
+  addWorkOutputEntry(dutySt.workOutputs, {
+    jobId: wbCold.id, jobName: wbCold.name, domain: 'cooking', name: wbCold.name, quality: 'good', qualityLabel: '良品',
+    value: 38, count: 2, createdAt: NOW.toISOString(), nonResellable: true, source: 'stall', orderId: 'ord_duty',
+    owner: `${HUB_URL}|pet_me`,
+  });
+  dutySt.busyLease = { leaseId: 'duty', kind: 'shift', mode: 'duty-break', until: new Date(NOW.getTime() + 30 * 60_000).toISOString() };
+  const dutyDrink = applyUseWorkOutput(dutySt, wbCold.id, 'consume', NOW, {});
+  assert.equal(dutyDrink.ok, false, '值班休息窗不放行 item_use 饮品');
+  assert.equal(dutySt.workOutputs[0].count, 2, '被拒不扣货');
+  assert.equal(dutySt.activity ?? null, null, '被拒不开 snack_drink');
+  const dutySpec = freshState(NOW);
+  dutySpec.specialties = [{ id: 'hz_longjing_brew', catalogId: 'hz_longjing_brew', name: '虎跑泉现泡龙井', city: '杭州', category: 'tea_drink', charges: 1 }];
+  dutySpec.busyLease = { leaseId: 'duty', kind: 'shift', mode: 'duty-break', until: new Date(NOW.getTime() + 30 * 60_000).toISOString() };
+  const specialtyOk = applyUseSpecialty(dutySpec, '虎跑泉现泡龙井', NOW);
+  assert.equal(specialtyOk.ok, true, specialtyOk.reason);
+  assert.equal(dutySpec.activity?.id, 'snack_drink');
+
+  // ⑥ 合法非负小数保真：0.1/0.4 不合堆不取整；同成本异效果分堆
+  const decimalRows = [];
+  for (const foodGain of [0.1, 0.4]) {
+    addCookedDishEntry(decimalRows, {
+      recipeId: 'test_decimal', name: '小数汤', qty: 1, unitCost: 2, foodGain, funGain: 0.2,
+      tier: 'simple', quality: 'good', cookedAt: NOW.toISOString(),
+    });
+  }
+  assert.equal(decimalRows.length, 2, '0.1/0.4 不合堆');
+  assert.deepEqual(decimalRows.map((d) => [d.foodGain, d.funGain, d.qty]), [[0.1, 0.2, 1], [0.4, 0.2, 1]]);
+  assert.deepEqual(normCookedDishes(JSON.parse(JSON.stringify(decimalRows))).map((d) => [d.foodGain, d.funGain, d.qty]), [[0.1, 0.2, 1], [0.4, 0.2, 1]]);
+  const effectRows = [];
+  for (const [tier, foodGain] of [['simple', 10], ['chef', 10], ['simple', 11]]) {
+    addCookedDishEntry(effectRows, {
+      recipeId: 'test_effect', name: '同价汤', qty: 1, unitCost: 5, foodGain, funGain: 0,
+      tier, quality: 'good', cookedAt: NOW.toISOString(),
+    });
+  }
+  assert.equal(effectRows.length, 3, '同成本异效果/异档不串堆');
 });

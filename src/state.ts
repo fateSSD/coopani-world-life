@@ -1260,6 +1260,17 @@ export interface LifeState {
   usageReceiptRecordedKeys?: string[];
   /** 单 47：街坊摊位消费回执待发送队列（持久化，状态落盘成功后异步重试 used）。 */
   pendingUsageReports?: PendingUsageReport[];
+  /** 单 47：旧城服（无幂等键）摊位购买请求前预存的待核对标记；存在时禁止自动重发，成功回执事务清除。 */
+  pendingTownStall?: {
+    owner: string;
+    stallId: string;
+    itemName: string;
+    price: number;
+    seller: string;
+    qty: number;
+    createdAt: string;
+    generation: number;
+  };
   /** 单 36/39 预留：统一忙占租约（顶层共享，不嵌套 DLC 状态）。 */
   busyLease?: BusyLease | null;
   /** 二期大 DLC（伴居・寻味・本色）可选状态；关闭开关时完整保留存档不丢数据。 */
@@ -2015,6 +2026,7 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       ...(snap && snap.kind === 'drink' ? { shopDrinkSnapshot: snap } : {}),
       ...(consumeEffect ? { consumeEffect } : {}),
       ...(source ? { source } : {}),
+      ...(typeof o.owner === 'string' && o.owner ? { owner: o.owner.slice(0, 160) } : {}),
     });
   }
   return out;
@@ -2844,6 +2856,23 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     }
     return out.slice(-200);
   })();
+  const pendingTownStall = (() => {
+    const o = (s as Partial<LifeState>).pendingTownStall;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return undefined;
+    const stallId = typeof o.stallId === 'string' ? o.stallId.trim() : '';
+    const price = Number(o.price);
+    if (!stallId || !Number.isFinite(price) || price < 0) return undefined;
+    return {
+      owner: typeof o.owner === 'string' ? o.owner.slice(0, 160) : '',
+      stallId: stallId.slice(0, 120),
+      itemName: typeof o.itemName === 'string' ? o.itemName.slice(0, 80) : '',
+      price,
+      seller: typeof o.seller === 'string' ? o.seller.slice(0, 80) : '',
+      qty: Math.max(1, Math.min(99, Math.round(Number(o.qty) || 1))),
+      createdAt: typeof o.createdAt === 'string' ? o.createdAt : '',
+      generation: Number.isFinite(Number(o.generation)) ? Math.max(0, Math.floor(Number(o.generation))) : 0,
+    };
+  })();
   const pendingReceiptRecords = normPendingReceiptRecords((s as Partial<LifeState>).pendingReceiptRecords);
   const appliedSleepRecoverySessionIds = normKeyList((s as Partial<LifeState>).appliedSleepRecoverySessionIds).slice(-200);
   const normSleepSegment = (raw: unknown): SleepSegmentRecord | null => {
@@ -3293,6 +3322,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     pendingCashLedger,
     usageReceiptRecordedKeys,
     pendingUsageReports,
+    ...(pendingTownStall ? { pendingTownStall } : {}),
     pendingReceiptRecords,
     busyLease,
     dlcCompanion,
@@ -10197,6 +10227,7 @@ export function applyUseSpecialty(
       minutes,
       isUseNow: false,
       portableEnergyWork: false,
+      allowDutyBreak: true,
     });
     if (!guard.ok) {
       return { ok: false, reason: guard.reason ?? '这会儿不方便享用特产。' };

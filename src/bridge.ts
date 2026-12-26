@@ -1689,7 +1689,7 @@ export async function buyTownStall(
   stallId: string,
   buyer: string,
   opts: { timeoutMs?: number; buyerUid?: string; note?: string; isErrand?: boolean } = {},
-): Promise<{ ok: boolean; kind?: 'goods' | 'errand'; item?: string; price?: number; seller?: string; freshVeg?: boolean; category?: StallCategory; effects?: StallEffects; reason?: string }> {
+): Promise<{ ok: boolean; kind?: 'goods' | 'errand'; item?: string; price?: number; seller?: string; freshVeg?: boolean; category?: StallCategory; effects?: StallEffects; reason?: string; uncertain?: boolean }> {
   const roots = parseTownUrls(townUrl);
   if (!roots.length) return { ok: false, reason: '没配城服务器地址' };
   const isErrand = Boolean(opts.isErrand);
@@ -1709,7 +1709,7 @@ export async function buyTownStall(
     },
     opts.timeoutMs ?? 2500,
   );
-  if (!res) return { ok: false, reason: netFailReason };
+  if (!res) return { ok: false, uncertain: true, reason: netFailReason };
   try {
     const j: any = await res.json().catch(() => ({}));
     if (!res.ok || !j?.ok) {

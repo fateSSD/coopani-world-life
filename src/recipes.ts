@@ -660,6 +660,8 @@ export function checkConsumeGuards(
     minutes: number;
     isUseNow?: boolean;
     portableEnergyWork?: boolean;
+    /** 仅值班休息窗短吃特产（use_specialty）显式放行；其它入口不得占用值班休息窗。 */
+    allowDutyBreak?: boolean;
   },
 ): ConsumeGuardResult {
   const nowMs = opts.now.getTime();
@@ -673,6 +675,9 @@ export function checkConsumeGuards(
     return { ok: false, reason: '你当前被独占占用，忙完这一阵再吃喝吧。' };
   }
   if (lease?.mode === 'duty-break') {
+    if (opts.allowDutyBreak !== true) {
+      return { ok: false, reason: '你正在值班休息占用中，这会儿不能享用这类吃喝，等休息窗结束再说。' };
+    }
     const leftMs = Date.parse(lease.until!) - nowMs;
     if (leftMs < Math.max(1, opts.minutes) * 60_000) {
       return { ok: false, reason: `工间休息只剩 ${Math.max(1, Math.ceil(leftMs / 60_000))} 分钟，不够 ${opts.minutes} 分钟吃喝，等手上这班结束再说。` };
@@ -2109,7 +2114,7 @@ export function applyEatCookedDish(
   state.asleepUntil = '';
   const pendingUsageReceipt: PendingUsageReceipt | undefined = target.orderId && (target.source === 'shop' || target.source === 'stall')
     ? {
-        owner: String(opts.usageOwner ?? ''),
+        owner: String(target.owner ?? opts.usageOwner ?? ''),
         source: target.source,
         orderId: target.orderId,
         itemName: target.name,
@@ -3898,7 +3903,7 @@ export function applyUseWorkOutput(
   }
   const receipt: PendingUsageReceipt | undefined = wo.orderId && (wo.source === 'shop' || wo.source === 'stall' || wo.orderId.startsWith('shpo_'))
     ? {
-        owner: String(opts.owner ?? ''),
+        owner: String(wo.owner ?? ''),
         source: wo.source === 'shop' || wo.orderId.startsWith('shpo_') ? 'shop' : 'stall',
         orderId: wo.orderId,
         itemName: wo.name,

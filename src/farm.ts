@@ -622,6 +622,8 @@ export interface CookedDishItem {
   makerName?: string;
   orderId?: string;
   source?: 'shop' | 'stall' | 'market' | 'cook';
+  /** 单47：购买时固化的归属（url|petId），消费回执只认货品自身归属。 */
+  owner?: string;
 }
 
 const COOKED_CUISINE_IDS = new Set<string>([
@@ -1013,9 +1015,9 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
     const tier: 'simple' | 'chef' | 'feast' = o.tier === 'feast' ? 'feast' : (o.tier === 'chef' ? 'chef' : 'simple');
     const quality = o.quality && ['common', 'good', 'fine', 'exquisite'].includes(o.quality) ? o.quality : undefined;
     const foodGain = typeof o.foodGain === 'number' && Number.isFinite(o.foodGain) && o.foodGain >= 0
-      ? Math.round(o.foodGain) : 35;
+      ? o.foodGain : 35;
     const funGain = typeof o.funGain === 'number' && Number.isFinite(o.funGain) && o.funGain >= 0
-      ? Math.round(o.funGain) : 6;
+      ? o.funGain : 6;
     let mealAllocation: Record<MealBuffDimension, number> | undefined;
     if (o.mealAllocation && typeof o.mealAllocation === 'object' && !Array.isArray(o.mealAllocation)) {
       const totalPoints = getMealMatrixEntry(normalizeMealTier(tier), normalizeMealQuality(quality ?? 'common')).totalPoints;
@@ -1030,8 +1032,8 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
       unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
       foodGain,
       funGain,
-      ...(typeof o.energyGain === 'number' && Number.isFinite(o.energyGain) && o.energyGain >= 0 ? { energyGain: Math.round(o.energyGain) } : {}),
-      ...(typeof o.cleanGain === 'number' && Number.isFinite(o.cleanGain) && o.cleanGain >= 0 ? { cleanGain: Math.round(o.cleanGain) } : {}),
+      ...(typeof o.energyGain === 'number' && Number.isFinite(o.energyGain) && o.energyGain >= 0 ? { energyGain: o.energyGain } : {}),
+      ...(typeof o.cleanGain === 'number' && Number.isFinite(o.cleanGain) && o.cleanGain >= 0 ? { cleanGain: o.cleanGain } : {}),
       tier,
       ...(quality ? { quality } : {}),
       ...(typeof o.qualityLabel === 'string' && o.qualityLabel ? { qualityLabel: o.qualityLabel } : {}),
@@ -1045,6 +1047,7 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
       ...(typeof o.makerName === 'string' && o.makerName.trim() ? { makerName: o.makerName.trim().slice(0, 40) } : {}),
       ...(typeof o.orderId === 'string' && o.orderId.trim() ? { orderId: o.orderId.trim().slice(0, 120) } : {}),
       ...(o.source === 'shop' || o.source === 'stall' || o.source === 'market' || o.source === 'cook' ? { source: o.source } : {}),
+      ...(typeof o.owner === 'string' && o.owner ? { owner: o.owner.slice(0, 160) } : {}),
     });
   }
   return out;
@@ -1056,13 +1059,8 @@ function cookedMealAllocationKey(a?: Record<MealBuffDimension, number>): string 
     .map((k) => `${k}:${Math.round(Number(a[k]) || 0)}`).join(',');
 }
 
-export function addCookedDishEntry(
-  dishes: CookedDishItem[],
-  item: Omit<CookedDishItem, 'id'> & { id?: string },
-): CookedDishItem {
-  const qty = Math.max(0, Math.round(item.qty));
-  const itemQual = item.quality ?? 'common';
-  const keyOf = (d: Omit<CookedDishItem, 'id'>): string => [
+export function cookedDishStackKey(d: Omit<CookedDishItem, 'id'>): string {
+  return [
     d.recipeId,
     d.name,
     d.quality ?? 'common',
@@ -1075,15 +1073,24 @@ export function addCookedDishEntry(
     d.fromShop ?? '',
     d.makerName ?? '',
     d.source ?? '',
-    String(Math.round(d.foodGain)),
-    String(Math.round(d.funGain)),
-    String(Math.round(d.energyGain ?? 0)),
-    String(Math.round(d.cleanGain ?? 0)),
+    String(d.foodGain),
+    String(d.funGain),
+    String(d.energyGain ?? 0),
+    String(d.cleanGain ?? 0),
     d.nonResellable && d.orderId ? d.orderId : '',
     !d.nonResellable ? String(Math.max(0, Math.round(d.unitCost))) : '',
+    d.owner ?? '',
   ].join('|');
-  const key = keyOf(item);
-  const hit = dishes.find((x) => keyOf(x) === key);
+}
+
+export function addCookedDishEntry(
+  dishes: CookedDishItem[],
+  item: Omit<CookedDishItem, 'id'> & { id?: string },
+): CookedDishItem {
+  const qty = Math.max(0, Math.round(item.qty));
+  const itemQual = item.quality ?? 'common';
+  const key = cookedDishStackKey(item);
+  const hit = dishes.find((x) => cookedDishStackKey(x) === key && (x.quality ?? 'common') === itemQual);
   if (hit) {
     if (qty > 0) hit.qty += qty;
     hit.cookedAt = item.cookedAt;

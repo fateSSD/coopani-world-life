@@ -587,6 +587,8 @@ export interface ApplyShopVisitOpts {
   workbenchCatalog?: readonly WorkbenchRecipeDef[];
   /** 严格居家才计街坊珍藏角心情；旅居/在途为 false。 */
   atHome?: boolean;
+  /** 单47：本次消费归属（url|petId），固化到货品上供消费回执核对。 */
+  owner?: string;
 }
 
 export interface ApplyShopVisitResult {
@@ -684,6 +686,7 @@ export function applyShopVisitEffects(
       makerName: maker,
       nonResellable: true,
       orderId: opts.orderId,
+      ...(opts.owner ? { owner: opts.owner } : {}),
       value: Math.max(1, Math.round((opts.totalWhale / qty) * 100) / 100),
       createdAt: now.toISOString(),
     });
@@ -754,6 +757,7 @@ export function applyShopVisitEffects(
       source: 'shop',
       fromShop: opts.shopId,
       makerName: maker,
+      ...(opts.owner ? { owner: opts.owner } : {}),
       ...(opts.orderId ? { orderId: opts.orderId } : {}),
       ...(customMeal ? { customRecipe: true } : {}),
       ...(!matchedRecipe && !useSnap ? { skipMealBuff: true } : {}),
@@ -840,6 +844,7 @@ export function applyShopVisitEffects(
       createdAt: now.toISOString(),
       nonResellable: true,
       makerName: maker,
+      ...(opts.owner ? { owner: opts.owner } : {}),
       ...(opts.orderId ? { orderId: opts.orderId } : {}),
       ...(customDrink ? { customRecipe: true } : {}),
       ...(snapOut ? { shopDrinkSnapshot: snapOut } : {}),

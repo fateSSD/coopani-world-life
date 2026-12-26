@@ -1037,10 +1037,12 @@ export interface WorkOutputItem {
     moodGloom?: number;
   };
   source?: 'shop' | 'stall' | 'market' | 'craft';
+  /** 单47：购买时固化的归属（url|petId），消费回执只认货品自身归属。 */
+  owner?: string;
 }
 
 export function workOutputStackKey(w: Pick<WorkOutputItem,
-  'jobId' | 'name' | 'quality' | 'nonResellable' | 'orderId' | 'makerName' | 'customRecipe' | 'shopDrinkSnapshot' | 'consumeEffect' | 'source' | 'archived'
+  'jobId' | 'name' | 'quality' | 'nonResellable' | 'orderId' | 'makerName' | 'customRecipe' | 'shopDrinkSnapshot' | 'consumeEffect' | 'source' | 'archived' | 'owner'
 >): string {
   const snap = w.shopDrinkSnapshot ? JSON.stringify(w.shopDrinkSnapshot) : '';
   const ce = w.consumeEffect ? JSON.stringify(w.consumeEffect) : '';
@@ -1049,7 +1051,7 @@ export function workOutputStackKey(w: Pick<WorkOutputItem,
     String(Boolean(w.nonResellable)),
     w.orderId ?? '', w.makerName ?? '',
     String(Boolean(w.customRecipe)), snap, ce,
-    w.source ?? '', String(Boolean(w.archived)),
+    w.source ?? '', String(Boolean(w.archived)), w.owner ?? '',
   ].join('|');
 }
 

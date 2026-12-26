@@ -135,7 +135,7 @@ import {
   type ConsignmentStall,
   type PaidAdTier,
 } from './street-ads.ts';
-import { addCookedDishEntry, pendingCraftRefusal } from './farm.ts';
+import { addCookedDishEntry, cookedDishStackKey, pendingCraftRefusal } from './farm.ts';
 import type { HelperYieldBonuses } from './ranch.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
@@ -1877,54 +1877,68 @@ export class LifeWorld implements World {
     this.saveDeliveredState();
   }
 
-  /** 元账（RMB）待记流水刷盘：固定原 ID/时间戳/余额快照，成功或幂等即清队列，io_error 保留待补刷。 */
+  /** 元账（RMB）待记流水刷盘：固定原 ID/时间戳/余额快照，成功或幂等即清队列；ID 冲突隔离保留但不堵后续，io_error 起保留剩余待补刷。 */
   private flushPendingCashLedger(batchLimit = 100): void {
     const queue = this.state.pendingCashLedger;
     if (!queue?.length) return;
     const limit = Math.min(queue.length, Math.max(1, Math.floor(batchLimit)));
-    let processed = 0;
-    for (let i = 0; i < limit; i++) {
-      const res = appendLedgerV2Strict(this.opts.dataDir, queue[i]);
-      if (!res.ok) break;
-      processed = i + 1;
+    const kept: LedgerRecordV2[] = [];
+    let ioBlocked = false;
+    for (let i = 0; i < queue.length; i++) {
+      const rec = queue[i];
+      if (ioBlocked || i >= limit) { kept.push(rec); continue; }
+      const res = appendLedgerV2Strict(this.opts.dataDir, rec);
+      if (res.ok) continue;
+      if (res.errorCode === 'LEDGER_ID_CONFLICT') { kept.push(rec); continue; }
+      ioBlocked = true;
+      kept.push(rec);
     }
-    if (processed === 0) return;
-    const next = queue.slice(processed);
-    if (next.length) this.state.pendingCashLedger = next;
+    if (kept.length === queue.length) return;
+    if (kept.length) this.state.pendingCashLedger = kept;
     else delete this.state.pendingCashLedger;
     this.saveDeliveredState();
   }
 
   private usageReportFlight: Promise<void> | null = null;
 
-  /** 街坊摊位消费回执异步上报 used（仅 source==='stall'；状态落盘成功后重试，成功才移出队列）。 */
+  /** 街坊摊位消费回执异步上报 used（仅已落盘快照、source==='stall' 且归属与当前总服/身份一致；不符隔离不报不删；成功移除经串行落盘）。 */
   private flushPendingUsageReports(now: Date): Promise<void> {
     if (this.usageReportFlight) return this.usageReportFlight;
-    const queue = this.state.pendingUsageReports;
-    if (!queue?.length) return Promise.resolve();
+    if (this.stateSaveDirty) return Promise.resolve();
+    const initial = this.state.pendingUsageReports;
+    if (!initial?.length) return Promise.resolve();
     if (!this.isHubMode()) return Promise.resolve();
     const generation = this.stateGeneration;
     const url = this.activeHubUrl();
     const flight = (async () => {
+      await Promise.resolve();
       try {
-        for (const rep of [...queue]) {
+        for (const rep of [...initial]) {
           if (generation !== this.stateGeneration || url !== this.activeHubUrl()) return;
+          if (this.stateSaveDirty) return;
+          const cur = this.state.pendingUsageReports;
+          if (!cur?.some((r) => r.dedupKey === rep.dedupKey)) continue;
+          /* 归属不明/不符、非摊位或本地 shpo_：隔离待核对，不发送也不移除。 */
+          if (rep.source !== 'stall' || !rep.owner || rep.orderId.startsWith('shpo_')) continue;
           const auth = await this.ensureHubReady(generation);
           if (generation !== this.stateGeneration || url !== this.activeHubUrl()) return;
           if (!auth) return;
+          if (rep.owner !== `${url}|${auth.petId}`) continue;
+          if (this.stateSaveDirty) return;
           try {
             const usedRes = await hubRequest<any>(url, `/v1/market/orders/${encodeURIComponent(rep.orderId)}/used`, { token: auth.token, body: {} });
             if (!usedRes || usedRes.ok === false) return;
           } catch {
             return;
           }
-          if (generation !== this.stateGeneration) return;
-          const cur = this.state.pendingUsageReports ?? [];
-          const next = cur.filter((r) => r.dedupKey !== rep.dedupKey);
-          if (next.length !== cur.length) {
-            this.state.pendingUsageReports = next;
-            this.saveDeliveredState();
-          }
+          if (generation !== this.stateGeneration || url !== this.activeHubUrl()) return;
+          const removed = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+            const q = draft.pendingUsageReports;
+            if (!q?.some((r) => r.dedupKey === rep.dedupKey)) return { ok: true as const, removed: false };
+            draft.pendingUsageReports = q.filter((r) => r.dedupKey !== rep.dedupKey);
+            return { ok: true as const, removed: true };
+          });
+          if (!removed.ok) return;
         }
       } finally {
         if (this.usageReportFlight === flight) this.usageReportFlight = null;
@@ -1932,7 +1946,6 @@ export class LifeWorld implements World {
     })();
     this.usageReportFlight = flight;
     void flight.catch(() => {});
-    void now;
     return flight;
   }
 
@@ -5073,8 +5086,8 @@ export class LifeWorld implements World {
     this.syncSharedLease(new Date());
     this.flushPendingWhaleLedger();
     this.flushPendingCashLedger();
-    void this.flushPendingUsageReports(new Date());
     if (this.stateSaveDirty && !this.stateCleared) this.saveDeliveredState();
+    if (!this.stateSaveDirty) void this.flushPendingUsageReports(new Date());
     this.lastWeatherCfgKey = this.weatherCfgKey();
     this.lastDiaryDir = String(this.cfg.diaryDir || '').trim();
     const dh = this.diary.configure(this.lastDiaryDir);
@@ -5395,7 +5408,6 @@ export class LifeWorld implements World {
     this.pruneLeisureTracking(now);
     this.flushPendingWhaleLedger();
     this.flushPendingCashLedger();
-    void this.flushPendingUsageReports(now);
     /* 若上一次 tick 距离现在超过 4 小时（如电脑睡眠/合盖恢复），记下断档时长。 */
     if (this.lastTickAt > 0 && Date.now() - this.lastTickAt >= 4 * 3_600_000) {
       this.refreshPendingAwayMs(now);
@@ -6832,7 +6844,6 @@ export class LifeWorld implements World {
     this.pruneLeisureTracking(now);
     this.flushPendingWhaleLedger();
     this.flushPendingCashLedger();
-    void this.flushPendingUsageReports(now);
     if (this.lastTickAt > 0 && Date.now() - this.lastTickAt >= 4 * 3_600_000) {
       this.refreshPendingAwayMs(now);
     }
@@ -6945,6 +6956,7 @@ export class LifeWorld implements World {
       try {
         this.persistState(this.state);
         this.stateSaveDirty = false;
+        void this.flushPendingUsageReports(now);
       } catch (e) {
         this.stateSaveDirty = true;
         this.log?.warn(`模拟鱼生：工具前补存失败 ${(e as Error).message}`);
@@ -15099,36 +15111,36 @@ export class LifeWorld implements World {
         const tierRaw = String(meta?.tier ?? '');
         const tier: 'simple' | 'chef' | 'feast' = tierRaw === 'feast' ? 'feast' : tierRaw === 'chef' ? 'chef' : 'simple';
         const origCost = typeof meta?.sourceUnitCost === 'number' && Number.isFinite(meta.sourceUnitCost) && meta.sourceUnitCost >= 0
-          ? Math.round(meta.sourceUnitCost)
+          ? meta.sourceUnitCost
           : Math.max(1, Math.round((priceVal || 12) * 0.6));
         const recipeId = typeof meta?.recipeId === 'string' && meta.recipeId ? meta.recipeId : `shop-ret-${shopId}`;
         const dishes = this.state.cookedDishes ??= [];
-        const hit = dishes.find((d) =>
-          !d.nonResellable
-          && d.recipeId === recipeId
-          && d.name === sourceName
-          && marketQuality(d.quality) === q
-          && Math.round(d.unitCost) === origCost,
-        );
-        if (hit) {
-          hit.qty += qty;
-        } else {
-          dishes.push({
-            id: `dish-ret-${now.getTime().toString(36)}-${randomUUID().slice(0, 6)}`,
-            recipeId,
-            name: sourceName,
-            qty,
-            unitCost: origCost,
-            foodGain: typeof meta?.foodGain === 'number' && Number.isFinite(meta.foodGain) ? meta.foodGain : 30,
-            funGain: typeof meta?.funGain === 'number' && Number.isFinite(meta.funGain) ? meta.funGain : 10,
-            ...(typeof meta?.energyGain === 'number' && Number.isFinite(meta.energyGain) ? { energyGain: meta.energyGain } : {}),
-            ...(typeof meta?.cleanGain === 'number' && Number.isFinite(meta.cleanGain) ? { cleanGain: meta.cleanGain } : {}),
-            tier,
-            quality: q,
-            qualityLabel: qLabel,
-            cookedAt: now.toISOString(),
-          });
-        }
+        const safeNum = (v: unknown, fallback?: number): number | undefined => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+        const restored: Omit<import('./farm.ts').CookedDishItem, 'id'> = {
+          recipeId,
+          name: sourceName,
+          qty,
+          unitCost: origCost,
+          foodGain: safeNum(meta?.foodGain, 30)!,
+          funGain: safeNum(meta?.funGain, 10)!,
+          ...(safeNum(meta?.energyGain) !== undefined ? { energyGain: safeNum(meta?.energyGain) } : {}),
+          ...(safeNum(meta?.cleanGain) !== undefined ? { cleanGain: safeNum(meta?.cleanGain) } : {}),
+          tier,
+          quality: q,
+          qualityLabel: qLabel,
+          cookedAt: typeof meta?.cookedAt === 'string' && meta.cookedAt ? meta.cookedAt : now.toISOString(),
+          ...(meta?.nonResellable === true ? { nonResellable: true } : {}),
+          ...(meta?.customRecipe === true ? { customRecipe: true } : {}),
+          ...(typeof meta?.cuisineId === 'string' && meta.cuisineId ? { cuisineId: meta.cuisineId } : {}),
+          ...(meta?.mealAllocation && typeof meta.mealAllocation === 'object' && !Array.isArray(meta.mealAllocation) ? { mealAllocation: meta.mealAllocation } : {}),
+          ...(meta?.skipMealBuff === true ? { skipMealBuff: true } : {}),
+          ...(typeof meta?.fromShop === 'string' && meta.fromShop ? { fromShop: meta.fromShop } : {}),
+          ...(typeof meta?.makerName === 'string' && meta.makerName ? { makerName: meta.makerName } : {}),
+          ...(typeof meta?.orderId === 'string' && meta.orderId ? { orderId: meta.orderId } : {}),
+          ...(meta?.source === 'shop' || meta?.source === 'stall' || meta?.source === 'market' || meta?.source === 'cook' ? { source: meta.source } : {}),
+          ...(typeof meta?.owner === 'string' && meta.owner ? { owner: meta.owner } : {}),
+        };
+        addCookedDishEntry(dishes, restored as Omit<import('./farm.ts').CookedDishItem, 'id'>);
         return qty;
       }
       return 0;
@@ -15170,21 +15182,10 @@ export class LifeWorld implements World {
         }
         for (const d of rb.cookedDishes ?? []) {
           const dishes = this.state.cookedDishes ??= [];
-          const hit = dishes.find((x) =>
-            !x.nonResellable
-            && x.recipeId === d.recipeId
-            && x.name === d.name
-            && marketQuality(x.quality) === marketQuality(d.quality)
-            && Math.round(x.unitCost) === Math.round(d.unitCost),
-          );
-          if (hit) {
-            hit.qty += d.qty;
-          } else {
-            dishes.push({
-              id: `dish-rb-${now.getTime().toString(36)}-${randomUUID().slice(0, 6)}`,
-              ...d,
-            });
-          }
+          addCookedDishEntry(dishes, {
+            ...d,
+            cookedAt: d.cookedAt || now.toISOString(),
+          } as Omit<import('./farm.ts').CookedDishItem, 'id'>);
         }
         if (rb.prepCost && rb.prepCost > 0) {
           creditWallet(this.state, rb.prepCost, 'own', { countAsEarned: false });
@@ -15583,12 +15584,29 @@ export class LifeWorld implements World {
               const lockedQuality = marketQuality(existingItem.quality);
               const hasLockedCost = typeof existingItem.meta?.sourceUnitCost === 'number' && Number.isFinite(existingItem.meta.sourceUnitCost);
               const lockedMealCost = hasLockedCost ? Math.round(Number(existingItem.meta!.sourceUnitCost)) : undefined;
+              const lockedMeta = existingItem.meta as Record<string, unknown> | undefined;
+              const metaMatchesDish = (d: typeof matchedDishes[number]): boolean => {
+                if (!lockedMeta) return true;
+                if (typeof lockedMeta.sourceName === 'string' && lockedMeta.sourceName && d.name !== lockedMeta.sourceName) return false;
+                if (typeof lockedMeta.tier === 'string' && lockedMeta.tier && d.tier !== lockedMeta.tier) return false;
+                if (typeof lockedMeta.foodGain === 'number' && Number.isFinite(lockedMeta.foodGain) && d.foodGain !== lockedMeta.foodGain) return false;
+                if (typeof lockedMeta.funGain === 'number' && Number.isFinite(lockedMeta.funGain) && d.funGain !== lockedMeta.funGain) return false;
+                if (typeof lockedMeta.energyGain === 'number' && Number.isFinite(lockedMeta.energyGain) && (d.energyGain ?? 0) !== lockedMeta.energyGain) return false;
+                if (typeof lockedMeta.cleanGain === 'number' && Number.isFinite(lockedMeta.cleanGain) && (d.cleanGain ?? 0) !== lockedMeta.cleanGain) return false;
+                if (typeof lockedMeta.makerName === 'string' && (d.makerName ?? '') !== lockedMeta.makerName) return false;
+                if (typeof lockedMeta.source === 'string' && (d.source ?? '') !== lockedMeta.source) return false;
+                if (typeof lockedMeta.owner === 'string' && (d.owner ?? '') !== lockedMeta.owner) return false;
+                if (lockedMeta.skipMealBuff === true && d.skipMealBuff !== true) return false;
+                if (lockedMeta.customRecipe === true && d.customRecipe !== true) return false;
+                return true;
+              };
               const slotDishes = matchedDishes.filter((d) =>
                 !d.nonResellable
                 && (!lockedRecipeId || d.recipeId === lockedRecipeId)
                 && d.name === lockedMealName
                 && marketQuality(d.quality) === lockedQuality
-                && (lockedMealCost === undefined || Math.round(d.unitCost) === lockedMealCost),
+                && (lockedMealCost === undefined || Math.round(d.unitCost) === lockedMealCost)
+                && metaMatchesDish(d),
               );
               const availSlotDishes = slotDishes.reduce((s, d) => s + d.qty, 0);
               if (availSlotDishes < needQty) {
@@ -15613,7 +15631,7 @@ export class LifeWorld implements World {
               }
               const mealBatches = new Map<string, typeof batchPool>();
               for (const d of batchPool) {
-                const mk = `${d.recipeId}|${marketQuality(d.quality)}|${Math.round(d.unitCost)}`;
+                const mk = cookedDishStackKey(d);
                 const arr = mealBatches.get(mk) ?? [];
                 arr.push(d);
                 mealBatches.set(mk, arr);
@@ -15635,30 +15653,29 @@ export class LifeWorld implements World {
                 const take = Math.min(rem, d.qty);
                 d.qty -= take;
                 rem -= take;
-                dishChunks.push({
-                  recipeId: d.recipeId,
-                  name: d.name,
-                  qty: take,
-                  unitCost: d.unitCost,
-                  foodGain: d.foodGain,
-                  funGain: d.funGain,
-                  ...(d.energyGain !== undefined ? { energyGain: d.energyGain } : {}),
-                  ...(d.cleanGain !== undefined ? { cleanGain: d.cleanGain } : {}),
-                  tier: d.tier,
-                  ...(d.quality ? { quality: d.quality } : {}),
-                  ...(d.qualityLabel ? { qualityLabel: d.qualityLabel } : {}),
-                  cookedAt: d.cookedAt,
-                });
+                const { id: _dishChunkId, qty: _dishChunkQty, ...dishRest } = d;
+                dishChunks.push({ ...dishRest, qty: take });
               }
               itemMeta.fromCookedDish = true;
               itemMeta.recipeId = primaryDish.recipeId;
               itemMeta.sourceName = primaryDish.name;
               itemMeta.tier = primaryDish.tier;
-              itemMeta.sourceUnitCost = Math.round(primaryDish.unitCost);
+              itemMeta.sourceUnitCost = primaryDish.unitCost;
+              itemMeta.cookedAt = primaryDish.cookedAt;
               itemMeta.foodGain = primaryDish.foodGain;
               itemMeta.funGain = primaryDish.funGain;
               if (primaryDish.energyGain !== undefined) itemMeta.energyGain = primaryDish.energyGain;
               if (primaryDish.cleanGain !== undefined) itemMeta.cleanGain = primaryDish.cleanGain;
+              if (primaryDish.nonResellable !== undefined) itemMeta.nonResellable = primaryDish.nonResellable;
+              if (primaryDish.customRecipe !== undefined) itemMeta.customRecipe = primaryDish.customRecipe;
+              if (primaryDish.cuisineId !== undefined) itemMeta.cuisineId = primaryDish.cuisineId;
+              if (primaryDish.mealAllocation !== undefined) itemMeta.mealAllocation = primaryDish.mealAllocation;
+              if (primaryDish.skipMealBuff !== undefined) itemMeta.skipMealBuff = primaryDish.skipMealBuff;
+              if (primaryDish.fromShop !== undefined) itemMeta.fromShop = primaryDish.fromShop;
+              if (primaryDish.makerName !== undefined) itemMeta.makerName = primaryDish.makerName;
+              if (primaryDish.orderId !== undefined) itemMeta.orderId = primaryDish.orderId;
+              if (primaryDish.source !== undefined) itemMeta.source = primaryDish.source;
+              if (primaryDish.owner !== undefined) itemMeta.owner = primaryDish.owner;
               this.state.cookedDishes = (this.state.cookedDishes ?? []).filter((d) => d.qty > 0);
               rb.cookedDishes = dishChunks;
               resolvedClientQuality = marketQuality(primaryDish.quality);
@@ -17519,6 +17536,7 @@ export class LifeWorld implements World {
         meta: chosenMeta,
         workbenchCatalog: mergedWb,
         atHome: atHomeNow,
+        owner,
       }, now);
       fx = applied;
       const ledger = draft.whale ??= {};
@@ -17829,6 +17847,7 @@ export class LifeWorld implements World {
         let localTag = '';
         let isRemote = false;
         let isFreshVeg = false;
+        let legacyTownBuy = false;
         let purchasedWb: WorkbenchRecipeDef | null = null;
         let purchasedJobOutput: JobOutputNameHit | null = null;
         let resolvedRecipeForMeal: RecipeDef | null = null;
@@ -18064,6 +18083,7 @@ export class LifeWorld implements World {
                     count: quantity,
                     createdAt: now.toISOString(),
                     source: 'stall',
+                    owner,
                   } : {
                     jobId: hubJob!.jobId,
                     jobName: hubJob!.jobName,
@@ -18078,6 +18098,7 @@ export class LifeWorld implements World {
                     count: quantity,
                     createdAt: now.toISOString(),
                     source: 'stall',
+                    owner,
                   });
                   hubWorkOutputId = rec.id;
                   draft.vitals.social = Math.min(100, draft.vitals.social + 4);
@@ -18121,6 +18142,7 @@ export class LifeWorld implements World {
                     ...(hubRecipe?.cuisineId ? { cuisineId: hubRecipe.cuisineId } : {}),
                     ...(hubRecipe ? {} : { skipMealBuff: true }),
                     orderId: hubOrderId,
+                    owner,
                   });
                   hubCookedDishId = entry.id;
                   draft.vitals.social = Math.min(100, draft.vitals.social + 4);
@@ -18238,8 +18260,8 @@ export class LifeWorld implements World {
                 text: `买了${hubItem}，共花了 ${hubPrice} 元${couponApplied ? '（已用 9 折熟客条，按折后价结算）' : ''}（${hubSeller}）${gainSummary}。${storageNote}${useNowNote}手上还剩 ${Math.round(this.state.money.cash)} 元。`,
               };
             } else {
-              // 无 Hub 幂等键的旧城服边界：仅保证收到成功回执后本地「事务1 交货 / 事务2 即用」隔离；断网后无法承诺远端精准重放。
-              /* 远端摊位先扣库存再本地扣款：发请求前必须按自有资金预检，绝不吞货（单 17）。 */
+              // 无 Hub 幂等键的旧城服边界：旧城服每次只卖 1 份；请求前预存待核对标记，收到明确失败才清，断网/存档失败保留待核对且不得自动重发。
+              if (quantity !== 1) return { text: '旧城服每次只能买一份。' };
               reconcileExternalCashMutation(this.state.money);
               const buyOwnCash = this.state.money.ownCash ?? this.state.money.cash;
               if (buyOwnCash < match.price) {
@@ -18249,9 +18271,45 @@ export class LifeWorld implements World {
               if (!buyerUid) {
                 return { text: '缺少本机 uid（先跟城里连一次碰面生成 uid 后再在鱼市街摊位买东西）。' };
               }
+              const existingPending = this.state.pendingTownStall;
+              if (existingPending) {
+                return { text: `旧城服摊位「${existingPending.itemName || existingPending.stallId}」有一笔待核对购买（摊位 ${existingPending.stallId} ×${existingPending.qty}，约 ${existingPending.price} 元），远端可能已扣款/扣库存；本次未重复下单，请先核对到货与账本后再处理。` };
+              }
+              const preTown = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+                if (draft.pendingTownStall) {
+                  return { ok: false, text: '旧城服摊位有一笔待核对购买，本次未重复下单，请先核对到货与账本后再处理。' };
+                }
+                reconcileExternalCashMutation(draft.money);
+                const own = draft.money.ownCash ?? draft.money.cash;
+                if (own < match.price) {
+                  return { ok: false, text: `「${match.item}」要 ${match.price} 元，自有资金只有 ${Math.round(own)} 元（零花不能买摊货），未下单。` };
+                }
+                draft.pendingTownStall = {
+                  owner: this.hubAuth?.petId ? `${this.activeHubUrl()}|${this.hubAuth.petId}` : '',
+                  stallId: match.id,
+                  itemName: match.item,
+                  price: match.price,
+                  seller: match.seller,
+                  qty: 1,
+                  createdAt: now.toISOString(),
+                  generation,
+                };
+                return { ok: true };
+              });
+              if (!preTown.ok) return { text: preTown.text ?? '无法保存旧城服购买待核对记录，未下单。' };
               const bought = await buyTownStall(this.cfg.townUrl, match.id, myName, { buyerUid });
               if (generation !== this.stateGeneration) return cleared();
-              if (!bought.ok) return { text: bought.reason ?? '没买成。' };
+              if (!bought.ok) {
+                if (bought.uncertain) {
+                  return { text: `旧城服摊位「${match.item}」购买回执未确认（远端可能已扣款/扣库存），已保留本地待核对记录，不会自动重发；请核对到货与账本后再处理。` };
+                }
+                await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+                  if (draft.pendingTownStall && draft.pendingTownStall.stallId === match.id) delete draft.pendingTownStall;
+                  return { ok: true };
+                });
+                return { text: bought.reason ?? '没买成。' };
+              }
+              legacyTownBuy = true;
               isRemote = true;
               item = bought.item || match.item;
               price = bought.price || match.price;
@@ -18374,197 +18432,223 @@ export class LifeWorld implements World {
         }
 
         if (generation !== this.stateGeneration) return cleared();
-        const whaleTrade = isRemote && tradeCurrencyUsed === 'whale';
-        const buyDeb = whaleTrade ? null : prepaidOwn ? {
-          ok: true as const, account: 'own' as const, ownDelta: -prepaidOwn, allowanceDelta: 0,
-          ownAfter: this.state.money.ownCash, allowanceAfter: this.state.money.allowanceCash,
-        } : debitWallet(this.state, {
-          amount: price,
-          scope: isRemote ? 'own_only' : 'basic_living',
-        });
-        if (buyDeb && !buyDeb.ok) {
-          return {
-            text: `买「${item}」需要 ${price} 元${isRemote ? '（仅限自有资金 ownCash）' : ''}，余额差 ${buyDeb.shortfall} 元。`,
-          };
-        }
-        const forceNonResellable = Boolean(couponApplied || couponId || fromAdId
-          || buyDeb?.account === 'allowance' || buyDeb?.account === 'mixed'
-          || (buyDeb?.allowanceDelta ?? 0) < 0);
-        const gainParts: string[] = [];
-        for (const k of ['food', 'energy', 'clean', 'fun', 'social'] as VitalKey[]) {
-          const mult = (k === 'social' && (isRemote || localMarketKind || stallPackFood)) ? 1 : quantity;
-          const d = Math.round(Number(vitalDeltas[k] ?? 0) * mult);
-          if (d > 0) {
-            this.state.vitals[k] = Math.min(100, this.state.vitals[k] + d);
-            gainParts.push(`${VITAL_LABEL[k]}+${d}`);
-            if (this.state.vitals[k] >= LOW + 15 && this.state.nagged) {
-              delete this.state.nagged[k];
-              delete this.state.nagged[`crit:${k}`];
-              delete this.state.nagged[`zero:${k}`];
+        const purchaseOwner = this.hubAuth?.petId ? `${this.activeHubUrl()}|${this.hubAuth.petId}` : '';
+        const deliveryTxn = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+          const whaleTrade = isRemote && tradeCurrencyUsed === 'whale';
+          const buyDeb = whaleTrade ? null : prepaidOwn ? {
+            ok: true as const, account: 'own' as const, ownDelta: -prepaidOwn, allowanceDelta: 0,
+            ownAfter: draft.money.ownCash, allowanceAfter: draft.money.allowanceCash,
+          } : debitWallet(draft, {
+            amount: price,
+            scope: isRemote ? 'own_only' : 'basic_living',
+          });
+          if (buyDeb && !buyDeb.ok) {
+            return {
+              ok: false as const,
+              text: `买「${item}」需要 ${price} 元${isRemote ? '（仅限自有资金 ownCash）' : ''}，余额差 ${buyDeb.shortfall} 元。`,
+            };
+          }
+          const forceNonResellable = Boolean(couponApplied || couponId || fromAdId
+            || buyDeb?.account === 'allowance' || buyDeb?.account === 'mixed'
+            || (buyDeb?.allowanceDelta ?? 0) < 0);
+          const gainParts: string[] = [];
+          for (const k of ['food', 'energy', 'clean', 'fun', 'social'] as VitalKey[]) {
+            const mult = (k === 'social' && (isRemote || localMarketKind || stallPackFood)) ? 1 : quantity;
+            const d = Math.round(Number(vitalDeltas[k] ?? 0) * mult);
+            if (d > 0) {
+              draft.vitals[k] = Math.min(100, draft.vitals[k] + d);
+              gainParts.push(`${VITAL_LABEL[k]}+${d}`);
+              if (draft.vitals[k] >= LOW + 15 && draft.nagged) {
+                delete draft.nagged[k];
+                delete draft.nagged[`crit:${k}`];
+                delete draft.nagged[`zero:${k}`];
+              }
             }
           }
-        }
-        if (this.state.vitals.social >= LOW) {
-          this.state.moodlets = this.state.moodlets.filter((m) => m.source !== 'lonely');
-        }
-        if (knowGain > 0) {
-          this.state.knowledge = Math.round(Math.min(KNOWLEDGE_MAX, this.state.knowledge + knowGain) * 100) / 100;
-          gainParts.push(`见识+${knowGain}`);
-        }
-        if (fitGain > 0) {
-          this.state.fitness = Math.round(Math.min(FITNESS_MAX, this.state.fitness + fitGain) * 100) / 100;
-          gainParts.push(`体质+${fitGain}`);
-        }
-        if (isRemote) {
-          this.state.moodlets = this.state.moodlets.filter((m) => m.source !== 'town-buy');
-          this.state.moodlets.push({
-            id: `m-townbuy-${now.getTime().toString(36)}`,
-            source: 'town-buy',
-            text: (purchasedWb || purchasedJobOutput)
-              ? (shippingFee > 0
-                ? `从${sellerTownName || '外城'}的${seller}那儿邮购了「${item}」，仔仔细细收进作品仓里`
-                : `在鱼市街跟${seller}买了「${item}」，仔细收进作品仓里`)
-              : (shippingFee > 0
-                ? `从${sellerTownName || '外城'}的${seller}那儿邮购了「${item}」，拆箱吃得蛮开心`
-                : `在鱼市街跟${seller}买了「${item}」，边逛边聊心情很舒畅`),
-            kind: 'good',
-            expiresAt: new Date(now.getTime() + 3 * 3_600_000).toISOString(),
-          });
-        }
-        let boughtWorkOutputId: string | undefined;
-        let boughtCookedDishId: string | undefined;
-        const slugOf = (txt: string): string => Array.from(txt).map((ch) => (ch.codePointAt(0) ?? 0).toString(36)).join('').slice(0, 24) || 'x';
-        if (purchasedWb) {
-          this.state.workOutputs = this.state.workOutputs ?? [];
-          const received = addWorkOutputEntry(this.state.workOutputs, {
-            jobId: purchasedWb.id,
-            jobName: purchasedWb.stationLabel,
-            domain: purchasedWb.domain,
-            name: purchasedWb.name,
-            quality,
-            qualityLabel: OUTPUT_QUALITY_META[quality].label,
-            makerName: marketName(seller),
-            nonResellable: true,
-            orderId,
-            value: Math.max(1, (itemSubtotal || price) / quantity),
-            createdAt: now.toISOString(),
-          });
-          received.count += quantity - 1;
-          boughtWorkOutputId = received.id;
-        } else if (purchasedJobOutput) {
-          this.state.workOutputs = this.state.workOutputs ?? [];
-          const received = addWorkOutputEntry(this.state.workOutputs, {
-            jobId: purchasedJobOutput.jobId,
-            jobName: purchasedJobOutput.jobName,
-            domain: purchasedJobOutput.domain,
-            name: purchasedJobOutput.name,
-            quality,
-            qualityLabel: OUTPUT_QUALITY_META[quality].label,
-            makerName: marketName(seller),
-            nonResellable: true,
-            orderId,
-            value: Math.max(1, (itemSubtotal || price) / quantity),
-            createdAt: now.toISOString(),
-          });
-          received.count += quantity - 1;
-          boughtWorkOutputId = received.id;
-        } else if ((isFreshVeg && !localMarketKind) || localMarketKind === 'produce') {
-          this.state.freshVegUntil = new Date(now.getTime() + 24 * 3_600_000).toISOString();
-          const stockIntoPantry = quantity * (isRemote ? 2 : 1);
-          const boughtQuality = isRemote ? boughtQualityExplicit : undefined;
-          this.state.pantry = addPantryItem(this.state.pantry, {
-            name: item,
-            qty: stockIntoPantry,
-            freshVeg: true,
-            origin: isRemote ? 'town-buy' : 'market',
-            unitCost: Math.max(1, Math.round((itemSubtotal || price) / stockIntoPantry)),
-            ...(isRemote ? { fromSeller: seller } : {}),
-            ...(whaleTrade || forceNonResellable ? { nonResellable: true } : {}),
-            acquiredAt: now.toISOString(),
-            ...(boughtQuality ? { quality: boughtQuality, qualityLabel: OUTPUT_QUALITY_META[boughtQuality].label } : {}),
-          });
-          boughtAsRawMaterial = true;
-        } else if (localMarketKind === 'meal' || stallPackFood) {
-          const useLocalMarket = localMarketKind === 'meal';
-          const recipe = resolvedRecipeForMeal;
-          const entry = addCookedDishEntry(this.state.cookedDishes ??= [], {
-            recipeId: useLocalMarket ? `market-meal-${slugOf(item)}` : (recipe?.id ?? `stall-food-${slugOf(item)}`),
-            name: useLocalMarket ? item : (recipe?.name ?? item),
-            qty: quantity,
-            unitCost: Math.max(1, Math.round((itemSubtotal || price) / quantity)),
-            foodGain: Math.max(0, Math.round(useLocalMarket ? localMarketFood : Number(stallPackEffects?.food ?? 0))),
-            funGain: Math.max(0, Math.round(useLocalMarket ? localMarketFun : Number(stallPackEffects?.fun ?? 0))),
-            ...(Number.isFinite(Number(useLocalMarket ? 0 : stallPackEffects?.energy)) ? { energyGain: Math.round(Number(useLocalMarket ? 0 : stallPackEffects?.energy)) } : {}),
-            ...(Number.isFinite(Number(useLocalMarket ? 0 : stallPackEffects?.clean)) ? { cleanGain: Math.round(Number(useLocalMarket ? 0 : stallPackEffects?.clean)) } : {}),
-            tier: useLocalMarket ? 'simple' : (recipe?.tier ?? 'simple'),
-            quality,
-            qualityLabel: OUTPUT_QUALITY_META[quality].label,
-            cookedAt: now.toISOString(),
-            nonResellable: Boolean(useLocalMarket ? forceNonResellable : (forceNonResellable || isRemote)),
-            source: useLocalMarket ? 'market' : 'stall',
-            makerName: useLocalMarket ? (localTag || '早市摊主') : marketName(seller),
-            ...(useLocalMarket || !recipe ? { skipMealBuff: true } : {}),
-            ...(recipe?.cuisineId ? { cuisineId: recipe.cuisineId } : {}),
-            ...(orderId ? { orderId } : {}),
-          });
-          boughtCookedDishId = entry.id;
-        } else if (localMarketKind === 'snack' || localMarketKind === 'drink') {
-          this.state.workOutputs = this.state.workOutputs ?? [];
-          const rec = addWorkOutputEntry(this.state.workOutputs, {
-            jobId: `market-${localMarketKind}-${slugOf(item)}`,
-            jobName: localTag || '本地早晚市',
-            domain: 'cooking',
-            name: item,
-            quality: 'good',
-            qualityLabel: OUTPUT_QUALITY_META.good.label,
-            value: Math.max(1, Math.round((itemSubtotal || price) / quantity)),
-            count: quantity,
-            createdAt: now.toISOString(),
-            nonResellable: forceNonResellable,
-            makerName: localTag || '早市摊主',
-            consumeEffect: {
-              kind: localMarketKind,
-              foodGain: localMarketFood,
-              funGain: localMarketFun,
-              portable: true,
-            },
-            source: 'market',
-          });
-          boughtWorkOutputId = rec.id;
-        }
-        const placePhrase = isRemote
-          ? (shippingFee > 0 ? `从${sellerTownName || '外城'}${seller}那儿` : `在${seller}那儿`)
-          : (localTag ? `在${localTag}的摊子上` : '在早市');
-        const shipDetail = shippingFee > 0 ? `（含货款 ${itemSubtotal} 元 + 跨城快递费 ${shippingFee} 元）` : '';
-        if (buyDeb) {
-          remember(this.state, `${placePhrase}买了${item}（${price} 元${shippingFee > 0 ? `，含快递 ${shippingFee} 元` : ''}）。`, now);
-          const cashRec = {
-            id: `buy-${now.getTime().toString(36)}-${slugOf(item)}-${price}`,
-            ts: now.toISOString(),
-            kind: 'expense' as const,
-            amount: price,
-            source: 'life_buy',
-            payee: isRemote ? seller : '早市摊主',
-            note: `${purchasedWb ? '购置工坊成品' : (boughtCookedDishId ? '熟食打包' : (isFreshVeg ? '买菜' : '早市买小吃'))}：${item}${shipDetail}`,
-            account: buyDeb.account,
-            ownDelta: buyDeb.ownDelta,
-            allowanceDelta: buyDeb.allowanceDelta,
-            ownAfter: buyDeb.ownAfter,
-            allowanceAfter: buyDeb.allowanceAfter,
+          if (draft.vitals.social >= LOW) {
+            draft.moodlets = draft.moodlets.filter((m) => m.source !== 'lonely');
+          }
+          if (knowGain > 0) {
+            draft.knowledge = Math.round(Math.min(KNOWLEDGE_MAX, draft.knowledge + knowGain) * 100) / 100;
+            gainParts.push(`见识+${knowGain}`);
+          }
+          if (fitGain > 0) {
+            draft.fitness = Math.round(Math.min(FITNESS_MAX, draft.fitness + fitGain) * 100) / 100;
+            gainParts.push(`体质+${fitGain}`);
+          }
+          // 熟食购买（含旧城服）只加社交，不再挂 town-buy 3 小时好心情。
+          if (isRemote && !stallPackFood) {
+            draft.moodlets = draft.moodlets.filter((m) => m.source !== 'town-buy');
+            draft.moodlets.push({
+              id: `m-townbuy-${now.getTime().toString(36)}`,
+              source: 'town-buy',
+              text: (purchasedWb || purchasedJobOutput)
+                ? (shippingFee > 0
+                  ? `从${sellerTownName || '外城'}的${seller}那儿邮购了「${item}」，仔仔细细收进作品仓里`
+                  : `在鱼市街跟${seller}买了「${item}」，仔细收进作品仓里`)
+                : (shippingFee > 0
+                  ? `从${sellerTownName || '外城'}的${seller}那儿邮购了「${item}」，拆箱吃得蛮开心`
+                  : `在鱼市街跟${seller}买了「${item}」，边逛边聊心情很舒畅`),
+              kind: 'good',
+              expiresAt: new Date(now.getTime() + 3 * 3_600_000).toISOString(),
+            });
+          }
+          let boughtWorkOutputId: string | undefined;
+          let boughtCookedDishId: string | undefined;
+          const slugOf = (txt: string): string => Array.from(txt).map((ch) => (ch.codePointAt(0) ?? 0).toString(36)).join('').slice(0, 24) || 'x';
+          if (purchasedWb) {
+            draft.workOutputs = draft.workOutputs ?? [];
+            const received = addWorkOutputEntry(draft.workOutputs, {
+              jobId: purchasedWb.id,
+              jobName: purchasedWb.stationLabel,
+              domain: purchasedWb.domain,
+              name: purchasedWb.name,
+              quality,
+              qualityLabel: OUTPUT_QUALITY_META[quality].label,
+              makerName: marketName(seller),
+              nonResellable: true,
+              orderId,
+              ...(purchaseOwner ? { owner: purchaseOwner } : {}),
+              value: Math.max(1, (itemSubtotal || price) / quantity),
+              createdAt: now.toISOString(),
+            });
+            received.count += quantity - 1;
+            boughtWorkOutputId = received.id;
+          } else if (purchasedJobOutput) {
+            draft.workOutputs = draft.workOutputs ?? [];
+            const received = addWorkOutputEntry(draft.workOutputs, {
+              jobId: purchasedJobOutput.jobId,
+              jobName: purchasedJobOutput.jobName,
+              domain: purchasedJobOutput.domain,
+              name: purchasedJobOutput.name,
+              quality,
+              qualityLabel: OUTPUT_QUALITY_META[quality].label,
+              makerName: marketName(seller),
+              nonResellable: true,
+              orderId,
+              ...(purchaseOwner ? { owner: purchaseOwner } : {}),
+              value: Math.max(1, (itemSubtotal || price) / quantity),
+              createdAt: now.toISOString(),
+            });
+            received.count += quantity - 1;
+            boughtWorkOutputId = received.id;
+          } else if ((isFreshVeg && !localMarketKind) || localMarketKind === 'produce') {
+            draft.freshVegUntil = new Date(now.getTime() + 24 * 3_600_000).toISOString();
+            const stockIntoPantry = quantity * (isRemote ? 2 : 1);
+            const boughtQuality = isRemote ? boughtQualityExplicit : undefined;
+            draft.pantry = addPantryItem(draft.pantry, {
+              name: item,
+              qty: stockIntoPantry,
+              freshVeg: true,
+              origin: isRemote ? 'town-buy' : 'market',
+              unitCost: Math.max(1, Math.round((itemSubtotal || price) / stockIntoPantry)),
+              ...(isRemote ? { fromSeller: seller } : {}),
+              ...(whaleTrade || forceNonResellable ? { nonResellable: true } : {}),
+              acquiredAt: now.toISOString(),
+              ...(boughtQuality ? { quality: boughtQuality, qualityLabel: OUTPUT_QUALITY_META[boughtQuality].label } : {}),
+            });
+            boughtAsRawMaterial = true;
+          } else if (localMarketKind === 'meal' || stallPackFood) {
+            const useLocalMarket = localMarketKind === 'meal';
+            const recipe = resolvedRecipeForMeal;
+            const entry = addCookedDishEntry(draft.cookedDishes ??= [], {
+              recipeId: useLocalMarket ? `market-meal-${slugOf(item)}` : (recipe?.id ?? `stall-food-${slugOf(item)}`),
+              name: useLocalMarket ? item : (recipe?.name ?? item),
+              qty: quantity,
+              unitCost: Math.max(1, Math.round((itemSubtotal || price) / quantity)),
+              foodGain: Math.max(0, useLocalMarket ? localMarketFood : Number(stallPackEffects?.food ?? 0)),
+              funGain: Math.max(0, useLocalMarket ? localMarketFun : Number(stallPackEffects?.fun ?? 0)),
+              ...(Number.isFinite(Number(useLocalMarket ? 0 : stallPackEffects?.energy)) ? { energyGain: Number(useLocalMarket ? 0 : stallPackEffects?.energy) } : {}),
+              ...(Number.isFinite(Number(useLocalMarket ? 0 : stallPackEffects?.clean)) ? { cleanGain: Number(useLocalMarket ? 0 : stallPackEffects?.clean) } : {}),
+              tier: useLocalMarket ? 'simple' : (recipe?.tier ?? 'simple'),
+              quality,
+              qualityLabel: OUTPUT_QUALITY_META[quality].label,
+              cookedAt: now.toISOString(),
+              nonResellable: Boolean(useLocalMarket ? forceNonResellable : (forceNonResellable || isRemote)),
+              source: useLocalMarket ? 'market' : 'stall',
+              makerName: useLocalMarket ? (localTag || '早市摊主') : marketName(seller),
+              ...(purchaseOwner ? { owner: purchaseOwner } : {}),
+              ...(useLocalMarket || !recipe ? { skipMealBuff: true } : {}),
+              ...(recipe?.cuisineId ? { cuisineId: recipe.cuisineId } : {}),
+              ...(orderId ? { orderId } : {}),
+            });
+            boughtCookedDishId = entry.id;
+          } else if (localMarketKind === 'snack' || localMarketKind === 'drink') {
+            draft.workOutputs = draft.workOutputs ?? [];
+            const rec = addWorkOutputEntry(draft.workOutputs, {
+              jobId: `market-${localMarketKind}-${slugOf(item)}`,
+              jobName: localTag || '本地早晚市',
+              domain: 'cooking',
+              name: item,
+              quality: 'good',
+              qualityLabel: OUTPUT_QUALITY_META.good.label,
+              value: Math.max(1, Math.round((itemSubtotal || price) / quantity)),
+              count: quantity,
+              createdAt: now.toISOString(),
+              nonResellable: forceNonResellable,
+              makerName: localTag || '早市摊主',
+              ...(purchaseOwner ? { owner: purchaseOwner } : {}),
+              consumeEffect: {
+                kind: localMarketKind,
+                foodGain: localMarketFood,
+                funGain: localMarketFun,
+                portable: true,
+              },
+              source: 'market',
+            });
+            boughtWorkOutputId = rec.id;
+          }
+          const placePhrase = isRemote
+            ? (shippingFee > 0 ? `从${sellerTownName || '外城'}${seller}那儿` : `在${seller}那儿`)
+            : (localTag ? `在${localTag}的摊子上` : '在早市');
+          const shipDetail = shippingFee > 0 ? `（含货款 ${itemSubtotal} 元 + 跨城快递费 ${shippingFee} 元）` : '';
+          if (buyDeb) {
+            remember(draft, `${placePhrase}买了${item}（${price} 元${shippingFee > 0 ? `，含快递 ${shippingFee} 元` : ''}）。`, now);
+            const cashRec = {
+              id: `buy-${now.getTime().toString(36)}-${slugOf(item)}-${price}-${randomUUID().slice(0, 8)}`,
+              ts: now.toISOString(),
+              kind: 'expense' as const,
+              amount: price,
+              source: 'life_buy',
+              payee: isRemote ? seller : '早市摊主',
+              note: `${purchasedWb ? '购置工坊成品' : (boughtCookedDishId ? '熟食打包' : (isFreshVeg ? '买菜' : '早市买小吃'))}：${item}${shipDetail}`,
+              account: buyDeb.account,
+              ownDelta: buyDeb.ownDelta,
+              allowanceDelta: buyDeb.allowanceDelta,
+              ownAfter: buyDeb.ownAfter,
+              allowanceAfter: buyDeb.allowanceAfter,
+            };
+            draft.pendingCashLedger = [...(draft.pendingCashLedger ?? []), cashRec];
+          }
+          if (legacyTownBuy) delete draft.pendingTownStall;
+          return {
+            ok: true as const,
+            boughtWorkOutputId,
+            boughtCookedDishId,
+            gainParts,
+            whaleTrade,
+            cashAfter: draft.money.cash,
+            shipDetail,
+            placePhrase,
           };
-          this.state.pendingCashLedger = [...(this.state.pendingCashLedger ?? []).filter((x) => x.id !== cashRec.id), cashRec];
+        });
+        if (!deliveryTxn.ok) {
+          if (legacyTownBuy) {
+            return { text: `旧城服摊位已收到成交回执，但本地交货未成（${deliveryTxn.text ?? '存档写入失败'}）；原单已保留待核对，不会自动重发，请核对到货与账本后再处理。` };
+          }
+          return { text: deliveryTxn.text ?? '存档写入失败，这次购买没有生效，请稍后重试。' };
         }
-        this.saveDeliveredState();
-        this.flushPendingCashLedger();
-        this.flushPendingWhaleLedger();
-        this.emitLifeBroadcast(now);
+        const boughtWorkOutputId = deliveryTxn.boughtWorkOutputId;
+        const boughtCookedDishId = deliveryTxn.boughtCookedDishId;
         let useNowNote = '';
         if (useNow && (boughtCookedDishId || boughtWorkOutputId)) {
           useNowNote = boughtCookedDishId
-            ? await this.applyBuyAndUseNow({ cookedDishId: boughtCookedDishId }, now, generation)
-            : await this.applyBuyAndUseNow({ workOutputId: boughtWorkOutputId! }, now, generation);
+            ? await this.applyBuyAndUseNow({ cookedDishId: boughtCookedDishId }, now, generation, purchaseOwner)
+            : await this.applyBuyAndUseNow({ workOutputId: boughtWorkOutputId! }, now, generation, purchaseOwner);
         }
-        const gainSummary = gainParts.length ? `（${gainParts.join('、')}${isRemote ? '，带 3 小时好心情' : ''}）` : '';
+        const gainSummary = deliveryTxn.gainParts.length
+          ? `（${deliveryTxn.gainParts.join('、')}${isRemote && !stallPackFood ? '，带 3 小时好心情' : ''}）`
+          : '';
         const storageNote = (purchasedWb || purchasedJobOutput)
           ? `已收入作品仓（【${OUTPUT_QUALITY_META[quality].label}】，可用 life_item_use 自用享真实 Buff，禁止转卖）。`
           : (boughtCookedDishId
@@ -18576,15 +18660,15 @@ export class LifeWorld implements World {
                   ? `新鲜水灵，已收入储物篮（+${quantity * (isRemote ? 2 : 1)} 份），下厨或摆料理摊可省下原料钱。**这会儿只是买回来了，还没下肚** —— 饱腹要等做成菜或洗了吃的时候才涨。`
                   : `新鲜水灵，已收入储物篮（+${quantity * (isRemote ? 2 : 1)} 份），下厨或摆料理摊可省下原料钱。`)
                 : '')));
-        if (whaleTrade) {
+        if (deliveryTxn.whaleTrade) {
           const ship = shippingFee > 0 ? `（货款 ${itemSubtotal} 鲸 + 跨城快递费 ${shippingFee} 鲸）` : '';
           const balanceText = typeof whaleBalance === 'number' && Number.isFinite(whaleBalance) ? `余 ${whaleBalance} 鲸。` : '';
           const couponTxt = couponApplied ? '（已用 9 折熟客条，按折后价结算）' : '';
           return { text: `在「${seller}」摊位买了${item}×${quantity}，实付 ${price} 鲸联券${couponTxt}${ship}${gainSummary}。${storageNote}${useNowNote}${balanceText}` };
         }
         return {
-          text: `买了${item}，共花了 ${price} 元${couponApplied ? '（已用 9 折熟客条，按折后价结算）' : ''}${shipDetail}（${isRemote ? seller : (localTag || '早市摊主')}）${gainSummary}。`
-            + `${storageNote}${useNowNote}手上还剩 ${Math.round(this.state.money.cash)} 元。`,
+          text: `买了${item}，共花了 ${price} 元${couponApplied ? '（已用 9 折熟客条，按折后价结算）' : ''}${deliveryTxn.shipDetail}（${isRemote ? seller : (localTag || '早市摊主')}）${gainSummary}。`
+            + `${storageNote}${useNowNote}手上还剩 ${Math.round(deliveryTxn.cashAfter ?? this.state.money.cash)} 元。`,
         };
       },
     };
@@ -23717,6 +23801,13 @@ export class LifeWorld implements World {
       const jNow = readJourney(this.opts.dataDir, txnNow);
       this.journey = jNow;
       if (opts.cookedDishId) {
+        /* 复用手动 life_cook eat_dish 的完整检查：位置/在途、忙占/租约/读条、饱腹与睡眠由 applyEatCookedDish 再检。 */
+        if (this.inJourneyTrip(jNow) && !isCampervanJourney(jNow)) {
+          return { ok: false, text: `这会儿人在${jNow.cityName || '外面'}旅行，没法用家里灶台开火做菜（房车在途可做便携餐或回家后再做吧）。` };
+        }
+        if (isBusy(draft, txnNow, { allowDutyBreak: true })) {
+          return { ok: false, text: busyRefusal(draft, txnNow, '热饭') };
+        }
         const eatDateKey = herLocalMoment(jNow, txnNow).dateKey;
         const r = applyEatCookedDish(draft, '', txnNow, {
           foodMoodBonus: Number(this.currentTownBuffs().food_mood_bonus) || 0,
@@ -23727,6 +23818,7 @@ export class LifeWorld implements World {
           usageOwner: owner,
         });
         if (!r.ok) return { ok: false, text: r.reason ?? '暂时没法热吃', reason: r.reason };
+        this.recordMealStyle(txnNow, r.dishName ?? '', 'eat_dish');
         return { ok: true, text: `已开始热吃「${r.dishName}」（约 ${r.minutes} 分钟吃完）` };
       }
       if (opts.workOutputId) {
@@ -23740,7 +23832,7 @@ export class LifeWorld implements World {
         if (!r.started && r.item?.orderId) {
           const source = r.item.source === 'shop' || r.item.orderId.startsWith('shpo_') ? 'shop' : 'stall';
           recordUsageReceiptOnComplete(draft, {
-            owner,
+            owner: String(r.item.owner ?? ''),
             source,
             orderId: r.item.orderId,
             itemName: r.item.name,
@@ -23835,7 +23927,7 @@ export class LifeWorld implements World {
             if (!r.started && wo?.orderId) {
               const source = wo.source === 'shop' || wo.orderId.startsWith('shpo_') ? 'shop' : 'stall';
               recordUsageReceiptOnComplete(draft, {
-                owner,
+                owner: String(wo.owner ?? ''),
                 source,
                 orderId: wo.orderId,
                 itemName: wo.name,

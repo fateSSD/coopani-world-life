@@ -95,6 +95,16 @@ export interface ShopRestockRollbackDish {
   quality?: 'common' | 'good' | 'fine' | 'exquisite';
   qualityLabel?: string;
   cookedAt: string;
+  nonResellable?: boolean;
+  customRecipe?: boolean;
+  cuisineId?: string;
+  mealAllocation?: Record<string, number>;
+  skipMealBuff?: boolean;
+  fromShop?: string;
+  makerName?: string;
+  orderId?: string;
+  source?: 'shop' | 'stall' | 'market' | 'cook';
+  owner?: string;
 }
 
 export interface PendingShopRestock {
