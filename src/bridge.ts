@@ -1673,10 +1673,15 @@ export async function fetchTownStalls(
   try {
     const j: any = await res.json();
     const list = Array.isArray(j?.stalls) ? j.stalls : [];
+    const validCatalogPrice = (v: unknown): v is number => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return false;
+      const cents = v * 100;
+      return Number.isFinite(cents) && Math.abs(cents - Math.round(cents)) <= 1e-6 && Math.round(cents) > 0;
+    };
     const stalls: TownStall[] = list
-      .filter((x: any) => x && typeof x.id === 'string' && typeof x.item === 'string' && Number(x.price) > 0 && Number(x.stock) > 0)
+      .filter((x: any) => x && typeof x.id === 'string' && typeof x.item === 'string' && validCatalogPrice(x.price) && Number(x.stock) > 0)
       .map((x: any) => {
-        const price = Math.round(Number(x.price) * 100) / 100;
+        const price = Math.round(x.price * 100) / 100;
         const effects = normStallEffects(x.effects, price);
         const rawCat = typeof x.category === 'string' ? x.category : '';
         const category = rawCat in STALL_CATEGORY_LABEL ? (rawCat as StallCategory) : undefined;
@@ -1721,35 +1726,148 @@ const TOWN_BUY_REJECT_REASONS = new Set<string>([
   'invalid stall', 'invalid listing',
   'stall not found', 'listing not found', 'shop not found',
   'item not found', 'product not found',
+  'failed', 'rejected', 'declined', 'cancelled', 'canceled',
 ]);
-const TOWN_BUY_AMBIGUOUS_RE = /timeout|timed\s*out|unknown|pending|processing|in[\s_-]*progress|uncertain|unconfirmed|retry|maybe|perhaps|待核对|处理中|未知|超时|可能|重试|稍后|不确定/i;
+/* 已知数字拒绝码白名单：仅明确表示未成交/拒绝的 HTTP 风格状态；未知数字码（如 999）一律 uncertain。 */
+const TOWN_BUY_REJECT_NUMERIC_CODES = new Set<number>([400, 403, 404, 409, 410, 422, 429]);
+const TOWN_BUY_CODE_KEYS = new Set<string>(['code', 'errorcode', 'status', 'state']);
+const TOWN_BUY_MESSAGE_KEYS = new Set<string>(['message', 'msg', 'errormessage', 'note', 'detail', 'details', 'reason', 'description', 'text']);
+const TOWN_BUY_ID_KEYS = new Set<string>(['stallId', 'stall_id', 'itemId', 'item_id']);
+/* 任何位置出现“已成交/已扣款/处理中/结果未知/超时/可能重试”等肯定或含混语义，均不得解除待核对。 */
+const TOWN_BUY_CONTRADICTION_RE = /\b(?:fulfilled?|already|received?|accepted?|payment|paid|charged|deducted|debited|completed?|succeeded|confirmed|settled|captured|shipped|delivered|processed|processing|pending|in[\s_-]*progress|timeout|timed[\s_-]*out|unknown|uncertain|unconfirmed|retry|retryable|maybe|perhaps|not[\s_-]*yet|unavailable)\b|成交|已扣|扣款|已付款|已支付|已收款|已受理|已接受|已确认|已处理|已完成|成功|处理中|待处理|排队|结果未知|未知|超时|可能|重试|稍后|待核对|不确定|未确认|已出库|已发货/i;
 const canonTownBuyReason = (v: unknown): string =>
   String(v ?? '').trim().toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ');
+const canonKey = (k: string): string => k.toLowerCase().replace(/[-_]/g, '');
 
+/** 四个身份别名只要出现（非 undefined）即必须是原生字符串且等于请求 stallId；递归检查嵌套对象。 */
+function townBuyIdentityMismatch(obj: any, stallId: string): boolean {
+  const expected = String(stallId).trim();
+  const seen = new Set<unknown>();
+  const visit = (v: any, depth: number): boolean => {
+    if (!v || typeof v !== 'object') return false;
+    if (depth > 10) return true;
+    if (seen.has(v)) return false;
+    seen.add(v);
+    if (Array.isArray(v)) return v.some((x) => visit(x, depth + 1));
+    for (const [k, val] of Object.entries(v)) {
+      if (TOWN_BUY_ID_KEYS.has(k)) {
+        if (val !== undefined) {
+          if (typeof val !== 'string' || val.trim() !== expected) return true;
+        }
+      } else if (val && typeof val === 'object') {
+        if (visit(val, depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  return visit(obj, 0);
+}
+
+/**
+ * 拒绝载荷全字段/嵌套一致性校验：
+ * - 所有 code/errorCode/status/error 字符串或已知数字码、所有 message/msg/errorMessage/note/detail 文本必须均为白名单；
+ * - 任意对象里出现 ok/success 非 false、未知类型/未知码、或任何位置出现成交/已扣/处理中/未知/超时等含混或肯定语义，
+ *   以及码与消息互相矛盾，一律返回 reject=false（保留待核对挂单）。
+ */
 function townBuyRejectionOf(obj: any): { reject: boolean; rawErr: string; rawMsg: string } {
   const codes: string[] = [];
   const msgs: string[] = [];
-  const push = (arr: string[], v: unknown): void => {
-    if (typeof v === 'string' && v.trim()) arr.push(v.trim());
+  let bad = false;
+  let hasEvidence = false;
+  let firstCode = '';
+  let firstMsg = '';
+  const pushCode = (v: unknown): void => {
+    hasEvidence = true;
+    if (typeof v === 'string') {
+      const t = v.trim();
+      if (!t) { bad = true; return; }
+      if (!firstCode) firstCode = t;
+      codes.push(t);
+      return;
+    }
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v) || !TOWN_BUY_REJECT_NUMERIC_CODES.has(v)) { bad = true; return; }
+      if (!firstCode) firstCode = String(v);
+      codes.push(String(v));
+      return;
+    }
+    bad = true;
   };
-  if (typeof obj?.error === 'string') push(codes, obj.error);
-  else if (obj?.error && typeof obj.error === 'object') {
-    push(codes, obj.error.code);
-    push(msgs, obj.error.message);
+  const pushMsg = (v: unknown): void => {
+    hasEvidence = true;
+    if (typeof v !== 'string') { bad = true; return; }
+    const t = v.trim();
+    if (!t) { bad = true; return; }
+    if (!firstMsg) firstMsg = t;
+    msgs.push(t);
+  };
+  const visit = (v: any, depth: number): void => {
+    if (depth > 10) { bad = true; return; }
+    if (typeof v === 'string') {
+      if (TOWN_BUY_CONTRADICTION_RE.test(v)) bad = true;
+      return;
+    }
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v) || !TOWN_BUY_REJECT_NUMERIC_CODES.has(v)) bad = true;
+      return;
+    }
+    if (typeof v !== 'object' || v === null) return;
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        if (typeof item === 'string' && TOWN_BUY_CONTRADICTION_RE.test(item)) { bad = true; continue; }
+        if (item && typeof item === 'object') visit(item, depth + 1);
+      }
+      return;
+    }
+    for (const [k, val] of Object.entries(v)) {
+      const ck = canonKey(k);
+      if (ck === 'ok' || ck === 'success') {
+        if (val !== false) bad = true;
+        continue;
+      }
+      if (TOWN_BUY_CODE_KEYS.has(ck)) {
+        pushCode(val);
+        continue;
+      }
+      if (TOWN_BUY_MESSAGE_KEYS.has(ck)) {
+        pushMsg(val);
+        continue;
+      }
+      if (ck === 'error' && typeof val === 'string') {
+        pushCode(val);
+        continue;
+      }
+      if (ck === 'error' && (typeof val === 'number' || typeof val === 'boolean')) {
+        bad = true;
+        continue;
+      }
+      if (typeof val === 'string') {
+        if (TOWN_BUY_CONTRADICTION_RE.test(val)) bad = true;
+        continue;
+      }
+      if (typeof val === 'number') {
+        if (!Number.isFinite(val)) bad = true;
+        continue;
+      }
+      if (typeof val === 'boolean') {
+        if (val === true) bad = true;
+        continue;
+      }
+      if (val && typeof val === 'object') visit(val, depth + 1);
+    }
+  };
+  visit(obj, 0);
+  if (bad || !hasEvidence || (!codes.length && !msgs.length)) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
+  if (codes.some((c) => TOWN_BUY_CONTRADICTION_RE.test(c))) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
+  if (msgs.some((m) => TOWN_BUY_CONTRADICTION_RE.test(m))) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
+  if (codes.length && !codes.every((c) => TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(c)))) {
+    return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
   }
-  push(codes, obj?.code);
-  push(msgs, obj?.message);
-  if (!codes.length && !msgs.length) return { reject: false, rawErr: '', rawMsg: '' };
-  if (msgs.some((m) => TOWN_BUY_AMBIGUOUS_RE.test(m))) return { reject: false, rawErr: codes[0] ?? '', rawMsg: msgs[0] ?? '' };
-  if (codes.length) {
-    const allKnown = codes.every((c) => TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(c)));
-    if (!allKnown) return { reject: false, rawErr: codes[0] ?? '', rawMsg: msgs[0] ?? '' };
-    return { reject: true, rawErr: codes[0] ?? '', rawMsg: msgs[0] ?? '' };
+  if (msgs.length && !msgs.every((m) => TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(m)))) {
+    return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
   }
-  if (!msgs.every((m) => TOWN_BUY_REJECT_REASONS.has(canonTownBuyReason(m)))) {
-    return { reject: false, rawErr: '', rawMsg: msgs[0] ?? '' };
-  }
-  return { reject: true, rawErr: '', rawMsg: msgs[0] ?? '' };
+  if (!codes.length && !msgs.length) return { reject: false, rawErr: firstCode, rawMsg: firstMsg };
+  return { reject: true, rawErr: firstCode, rawMsg: firstMsg };
 }
 export async function buyTownStall(
   townUrl: string | readonly string[],
@@ -1851,6 +1969,9 @@ export async function buyTownStall(
       return { ok: false, uncertain: true, reason: netFailReason };
     }
     const parsedObject = parsedOk && parsed && typeof parsed === 'object' && !Array.isArray(parsed);
+    if (parsedObject && townBuyIdentityMismatch(parsed, stallId)) {
+      return { ok: false, uncertain: true, reason: '市集回执商品标识与摊位不一致，已保留待核对' };
+    }
     if (!res.ok) {
       if (res.status >= 400 && res.status < 500 && res.status !== 408 && parsedObject && parsed.ok === false) {
         const verdict = townBuyRejectionOf(parsed);
@@ -1880,14 +2001,6 @@ export async function buyTownStall(
     }
     const priceCents = Math.round(priceCentsF);
     if (priceCents <= 0) return { ok: false, uncertain: true, reason: '市集回执缺少商品或金额，已保留待核对' };
-    for (const key of ['stallId', 'stall_id', 'itemId', 'item_id']) {
-      if (Object.prototype.hasOwnProperty.call(parsed, key) && parsed[key] !== undefined) {
-        const v = parsed[key];
-        if (typeof v !== 'string' || v.trim() !== String(stallId).trim()) {
-          return { ok: false, uncertain: true, reason: '市集回执商品标识与摊位不一致，已保留待核对' };
-        }
-      }
-    }
     if (opts.expectedItem !== undefined && item !== String(opts.expectedItem).trim()) {
       return { ok: false, uncertain: true, reason: '市集回执商品与摊位不一致，已保留待核对' };
     }

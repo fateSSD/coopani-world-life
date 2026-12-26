@@ -1662,3 +1662,115 @@ test('㉔ 超时覆盖响应体读取：头立即发、体延迟 3100ms（默认
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('㉕ 旧城服拒绝语义全字段一致性：白名单码+成交/含混/嵌套冲突/未知数字码/拒绝体身份不符均保留挂单，明确 clean 形态才解锁', async () => {
+  const savedFetch = globalThis.fetch;
+  const runCase = async (name, body, status, expectReject = false) => {
+    const dir = mkdtempSync(join(tmpdir(), `life-old-deep-${name}-`));
+    try {
+      let posts = 0;
+      const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24, stock: 6, freshVeg: false };
+      globalThis.fetch = async (input) => {
+        const u = new URL(String(input));
+        if (u.pathname === '/town/buy') {
+          posts += 1;
+          return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+      };
+      const w = makeLegacyTownWorld(dir);
+      const r = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+      if (expectReject) {
+        assert.doesNotMatch(r.text, /待核对/, `${name}: ${r.text}`);
+        assert.equal(w.state.pendingTownStall, undefined, `${name} 应解锁挂单`);
+      } else {
+        assert.match(r.text, /待核对/, `${name}: ${r.text}`);
+        assert.equal(w.state.pendingTownStall?.stallId, 'st-old', `${name} 保留挂单`);
+      }
+      assert.equal(posts, 1);
+      assert.equal(w.state.money.ownCash, 3000);
+      assert.equal((w.state.cookedDishes ?? []).length, 0);
+      assert.equal(w.state.activity ?? null, null);
+      assert.equal(readLedgerV2(dir, 10).length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  try {
+    await runCase('soldout-cn-fulfilled', JSON.stringify({ ok: false, code: 'SOLD_OUT', message: '库存已扣，订单已成交' }), 409);
+    await runCase('nested-accepted', JSON.stringify({ ok: false, error: { code: 'SOLD_OUT', message: 'payment received, order accepted' } }), 200);
+    await runCase('done-fulfilled', JSON.stringify({ ok: false, code: 'SOLD_OUT', message: 'order already fulfilled' }), 409);
+    await runCase('check-not-yet', JSON.stringify({ ok: false, error: 'sold out', message: 'result not yet available' }), 409);
+    await runCase('mixed-processing', JSON.stringify({ ok: false, code: 'SOLD_OUT', error: { code: 'PROCESSING' } }), 409);
+    await runCase('nested-pending', JSON.stringify({ ok: false, code: 'SOLD_OUT', error: { message: 'order pending' } }), 409);
+    await runCase('numeric-999', JSON.stringify({ ok: false, code: 999, error: 'sold out' }), 409);
+    await runCase('unknown-code', JSON.stringify({ ok: false, code: 'NO_RESULT', message: 'sold out' }), 409);
+    await runCase('nested-success-true', JSON.stringify({ ok: false, code: 'SOLD_OUT', data: { success: true } }), 409);
+    await runCase('wrong-reject-id', JSON.stringify({ ok: false, code: 'SOLD_OUT', stallId: 'other' }), 409);
+    await runCase('null-reject-id', JSON.stringify({ ok: false, code: 'SOLD_OUT', stallId: null }), 409);
+    await runCase('snake-null', JSON.stringify({ ok: true, item: '番茄鸡蛋汤', price: 24, stallId: 'st-old', item_id: null }), 200);
+    await runCase('conflict-id', JSON.stringify({ ok: true, item: '番茄鸡蛋汤', price: 24, stallId: 'st-old', item_id: 'other' }), 200);
+    await runCase('clean-nested', JSON.stringify({ ok: false, error: { code: 'OUT_OF_STOCK', message: 'sold out' } }), 409, true);
+    await runCase('clean-message', JSON.stringify({ ok: false, message: 'Shop-Closed' }), 200, true);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('㉖ 旧城服目录原始报价请求前严格校验：数组/字符串/对象/24.005/24.001 零 POST 零扣款；24.1 合法成交', async () => {
+  const savedFetch = globalThis.fetch;
+  try {
+    for (const bad of [24.005, 24.001, [24], '24', { amount: 24 }]) {
+      const dir = mkdtempSync(join(tmpdir(), 'life-old-catalog-'));
+      try {
+        let posts = 0;
+        globalThis.fetch = async (input) => {
+          const u = new URL(String(input));
+          if (u.pathname === '/town/buy') {
+            posts += 1;
+            return new Response(JSON.stringify({ ok: true, item: '番茄鸡蛋汤', price: 24, seller: '阿汤' }), { headers: { 'content-type': 'application/json' } });
+          }
+          return new Response(JSON.stringify({ ok: true, stalls: [{ id: 'st-old', item: '番茄鸡蛋汤', price: bad, stock: 6, freshVeg: false }], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+        };
+        const w = makeLegacyTownWorld(dir);
+        await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1, use_now: true });
+        assert.equal(posts, 0, `非法目录报价 ${JSON.stringify(bad)} 不得发起购买 POST`);
+        assert.equal(w.state.pendingTownStall, undefined);
+        assert.equal(w.state.money.ownCash, 3000);
+        assert.equal((w.state.cookedDishes ?? []).length, 0);
+        assert.equal(w.state.activity ?? null, null);
+        assert.equal(readLedgerV2(dir, 10).length, 0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    // 合法小数 24.1 正常成交并精确入账
+    const dir = mkdtempSync(join(tmpdir(), 'life-old-catalog-ok-'));
+    try {
+      const st = { id: 'st-old', seller: '阿汤', item: '番茄鸡蛋汤', kind: 'goods', category: 'food', price: 24.1, stock: 6, freshVeg: false };
+      let posts = 0;
+      globalThis.fetch = async (input) => {
+        const u = new URL(String(input));
+        if (u.pathname === '/town/buy') {
+          posts += 1;
+          return new Response(JSON.stringify({ ok: true, ...st }), { headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true, stalls: [st], bulletin: [], deals: [] }), { headers: { 'content-type': 'application/json' } });
+      };
+      const w = makeLegacyTownWorld(dir);
+      const r = await w.tools().find((x) => x.name === 'life_buy').handler({ stall_id: 'st-old', quantity: 1 });
+      assert.match(r.text, /买了番茄鸡蛋汤/);
+      assert.equal(posts, 1);
+      assert.equal(w.state.pendingTownStall, undefined);
+      assert.equal(w.state.money.ownCash, 2975.9);
+      assert.equal(w.state.cookedDishes.length, 1);
+      const ledger = readLedgerV2(dir, 10);
+      assert.equal(ledger.length, 1);
+      assert.equal(ledger[0].amount, 24.1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
