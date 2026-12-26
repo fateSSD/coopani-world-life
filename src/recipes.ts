@@ -72,7 +72,7 @@ import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, certSatisfies, checkCer
 import {
   applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
   jobMaintainKey, equipMaintainName,
-  jobOutputOf, OUTPUT_QUALITY_META, qualityOdds, rollWorkQuality, skillPayMultiplier,
+  jobOutputOf, OUTPUT_QUALITY_META, qualityOdds, rollWorkQuality, skillPayMultiplier, workOutputStackKey,
   type OutputQualityId, type SkillDomain, type WorkOutputItem,
 } from './town-life.ts';
 import {
@@ -513,6 +513,65 @@ export type PendingCraft = {
   | { kind: 'cooked_dish'; cookedDish: Omit<CookedDishItem, 'id'>; cuisineId?: CuisineId; fitnessGain: number; knowledgeGain: number; funBonus: number }
 );
 
+export interface PendingMealReward {
+  mealBuff?: {
+    recipeId: string;
+    name: string;
+    tier: 'simple' | 'chef' | 'feast';
+    quality: OutputQualityId;
+    cuisineId?: CuisineId;
+    mealAllocation?: Record<MealBuffDimension, number>;
+  };
+  moodFacetsDelta?: Partial<Record<'cozy' | 'focus' | 'pride' | 'fatigue' | 'gloom', number>>;
+  moodletSpecs?: Array<{ source: string; text: string; kind: 'good' | 'bad'; hours: number }>;
+  clearBadMood?: boolean;
+  extraEnergyGain?: number;
+  extraFun?: number;
+  festivalNote?: string;
+  dumplingFortune?: 'coin' | 'sweet' | 'plain';
+  festivalEgg?: string;
+  fishSurplus?: { dateKey: string; dishName: string; quality: OutputQualityId };
+  clearFishSurplus?: boolean;
+  atHome?: boolean;
+  dumplingApplied?: boolean;
+  memoryTexts?: string[];
+}
+
+export interface PendingConsumeReward {
+  foodGain?: number;
+  funGain?: number;
+  energyGain?: number;
+  energyBoost?: number;
+  skipEnergyBoost?: boolean;
+  moodFacetsDelta?: Partial<MoodFacets>;
+  buff?: WorkbenchItemEffect['buff'];
+  buffQuality?: OutputQualityId;
+  buffSourceItemId?: string;
+  buffItemName?: string;
+  knowGain?: number;
+  knowledgeProgress?: { amount: number; domain: KnowledgeDomain; efficiency: number };
+  skillExp?: { domain: SkillDomain; amount: number };
+  moodlet?: { source: string; text: string; hours: number };
+  farmBoost?: 'fertilizer' | 'fish_bait' | 'fert_compost' | 'feed_grain_mix';
+  farmBoostItemName?: string;
+  farmBoostMaterialCost?: number;
+  atHome?: boolean;
+  memoryTexts?: string[];
+}
+
+export interface PendingUsageReceipt {
+  owner: string;
+  source: 'shop' | 'stall';
+  orderId: string;
+  itemName: string;
+  makerName?: string;
+  itemId?: string;
+}
+
+export interface PendingUsageReport extends PendingUsageReceipt {
+  dedupKey: string;
+}
+
 export interface RecipeHostState {
   home: { tier: FarmHomeTier };
   job: { what: string; id: string; daily: number; certs: string[]; lastAt: string; days: number };
@@ -532,6 +591,7 @@ export interface RecipeHostState {
   activeMealBuff?: ActiveMealBuff | null;
   asleepFrom: string;
   asleepUntil: string;
+  busyLease?: { mode?: string; until?: string } | null;
   activity?: {
     kind: 'act' | 'work';
     id: string;
@@ -546,8 +606,12 @@ export interface RecipeHostState {
     costPaid?: number;
     mood?: { text: string; kind: 'good' | 'bad'; hours: number };
     scene?: string;
+    startedFull?: boolean;
     skipActMoodFacetDelta?: boolean;
     pendingCraft?: PendingCraft;
+    pendingMeal?: PendingMealReward;
+    pendingConsume?: PendingConsumeReward;
+    pendingUsageReceipt?: PendingUsageReceipt;
   } | null;
   tellable: { id: string; text: string; at: string; said: boolean }[];
   moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
@@ -555,11 +619,594 @@ export interface RecipeHostState {
   moodFacets?: MoodFacets;
   dlcEstate?: DlcEstateState;
   festivalState?: FestivalRuntimeState;
+  farm?: { plots: FarmPlot[] };
   workOutputs?: WorkOutputItem[];
   drinkEnergyLastAt?: string | null;
   drinkEnergyActivityKey?: string | null;
   nagged?: Record<string, string>;
+  usageReceiptRecordedKeys?: string[];
+  pendingUsageReports?: PendingUsageReport[];
   updatedAt: string;
+}
+
+export function checkDrinkEnergyCooldown(
+  state: { activity?: { id: string; from: string; until?: string } | null; drinkEnergyLastAt?: string | null; drinkEnergyActivityKey?: string | null },
+  now: Date,
+): { ok: boolean; usedThisShift: boolean; cooldownLeftMs: number; actKey: string } {
+  const nowMs = now.getTime();
+  const act = state.activity;
+  const actActive = Boolean(act && (act.until === undefined || Date.parse(act.until) > nowMs));
+  const actKey = actActive && act ? `${act.id}:${act.from}` : '';
+  const usedThisShift = Boolean(actKey && state.drinkEnergyActivityKey === actKey);
+  const lastMs = state.drinkEnergyLastAt ? Date.parse(state.drinkEnergyLastAt) : NaN;
+  const cooldownLeftMs = Number.isFinite(lastMs) ? Math.max(0, lastMs + DRINK_ENERGY_COOLDOWN_MS - nowMs) : 0;
+  return { ok: !usedThisShift && cooldownLeftMs <= 0, usedThisShift, cooldownLeftMs, actKey };
+}
+
+export interface ConsumeGuardResult {
+  ok: boolean;
+  reason?: string;
+  emergencyWorkSip?: boolean;
+  skipEnergyBoost?: boolean;
+}
+
+export function checkConsumeGuards(
+  state: RecipeHostState,
+  opts: {
+    now: Date;
+    foodGain: number;
+    energyBoost: number;
+    hasOtherEffects: boolean;
+    minutes: number;
+    isUseNow?: boolean;
+    portableEnergyWork?: boolean;
+  },
+): ConsumeGuardResult {
+  const nowMs = opts.now.getTime();
+  const asleepUntil = state.asleepUntil ? Date.parse(state.asleepUntil) : NaN;
+  if (Number.isFinite(asleepUntil) && asleepUntil > nowMs) {
+    return { ok: false, reason: '你这会儿正睡着，起来之后再吃喝吧。' };
+  }
+  const lease = state.busyLease && state.busyLease.until && Date.parse(state.busyLease.until) > nowMs
+    ? state.busyLease : null;
+  if (lease && lease.mode !== 'duty-break') {
+    return { ok: false, reason: '你当前被独占占用，忙完这一阵再吃喝吧。' };
+  }
+  if (lease?.mode === 'duty-break') {
+    const leftMs = Date.parse(lease.until!) - nowMs;
+    if (leftMs < Math.max(1, opts.minutes) * 60_000) {
+      return { ok: false, reason: `工间休息只剩 ${Math.max(1, Math.ceil(leftMs / 60_000))} 分钟，不够 ${opts.minutes} 分钟吃喝，等手上这班结束再说。` };
+    }
+  }
+  const act = state.activity && Date.parse(state.activity.until) > nowMs ? state.activity : null;
+  let emergencyWorkSip = false;
+  if (act) {
+    const realWork = act.kind === 'work' && !lease;
+    if (opts.portableEnergyWork && realWork && opts.energyBoost > 0 && act.id !== 'sleep') {
+      emergencyWorkSip = true;
+    } else {
+      return { ok: false, reason: `你正在「${act.label}」，这会儿腾不出手来吃喝，等这段结束再享用。` };
+    }
+  }
+  if (opts.foodGain > 0 && state.vitals.food >= 98) {
+    return { ok: false, reason: '你已经吃得很饱了（饱腹已满），这会儿实在吃不下了，先收着下顿再吃吧。' };
+  }
+  let skipEnergyBoost = false;
+  if (opts.energyBoost > 0) {
+    const cd = checkDrinkEnergyCooldown(state, opts.now);
+    if (!cd.ok) {
+      if (opts.isUseNow || emergencyWorkSip) {
+        const why = cd.usedThisShift ? '本班已经喝过 1 次提神饮品' : `回精冷却还剩约 ${Math.max(1, Math.ceil(cd.cooldownLeftMs / 60_000))} 分钟`;
+        return { ok: false, reason: `茶饮提神${why}，这杯先留着晚点再喝。` };
+      }
+      if (opts.hasOtherEffects) {
+        skipEnergyBoost = true;
+      } else {
+        const why = cd.usedThisShift ? '本班已经喝过 1 次提神饮品' : `回精冷却还剩约 ${Math.max(1, Math.ceil(cd.cooldownLeftMs / 60_000))} 分钟`;
+        return { ok: false, reason: `茶饮提神${why}，这杯纯回精饮品先留着晚点再喝。` };
+      }
+    }
+  }
+  return { ok: true, ...(emergencyWorkSip ? { emergencyWorkSip: true } : {}), ...(skipEnergyBoost ? { skipEnergyBoost: true } : {}) };
+}
+
+export function startSnackDrinkActivity(
+  state: RecipeHostState,
+  opts: {
+    name: string;
+    minutes: number;
+    now: Date;
+    pendingConsume: PendingConsumeReward;
+    pendingUsageReceipt?: PendingUsageReceipt;
+    label?: string;
+    scene?: string;
+  },
+): number {
+  const m = Math.max(1, Math.round(opts.minutes || 3));
+  state.asleepFrom = '';
+  state.asleepUntil = '';
+  state.activity = {
+    kind: 'act',
+    id: 'snack_drink',
+    label: opts.label ?? `享用「${opts.name}」`,
+    from: opts.now.toISOString(),
+    until: new Date(opts.now.getTime() + m * 60_000).toISOString(),
+    minutes: m,
+    perMin: { food: 0, fun: 0, energy: 0, clean: 0, social: 0 },
+    scene: opts.scene ?? '家里餐桌前',
+    skipActMoodFacetDelta: true,
+    pendingConsume: opts.pendingConsume,
+    ...(opts.pendingUsageReceipt ? { pendingUsageReceipt: opts.pendingUsageReceipt } : {}),
+  };
+  stampActivityZone(state as unknown as LifeState);
+  state.updatedAt = opts.now.toISOString();
+  return m;
+}
+
+export function recordUsageReceiptOnComplete(
+  state: { usageReceiptRecordedKeys?: string[]; pendingUsageReports?: PendingUsageReport[]; tellable?: Array<{ id: string; text: string; at: string; said: boolean }> },
+  receipt: PendingUsageReceipt | undefined,
+  now: Date,
+): { recorded: boolean; dedupKey?: string } {
+  if (!receipt || !receipt.orderId) return { recorded: false };
+  const owner = String(receipt.owner ?? '');
+  const source = receipt.source === 'stall' ? 'stall' : 'shop';
+  const orderId = String(receipt.orderId).trim();
+  if (!orderId) return { recorded: false };
+  const dedupKey = `${owner}|${source}|${orderId}`;
+  const keys = state.usageReceiptRecordedKeys ?? (state.usageReceiptRecordedKeys = []);
+  if (keys.includes(dedupKey)) return { recorded: false, dedupKey };
+  keys.push(dedupKey);
+  if (keys.length > 500) state.usageReceiptRecordedKeys = keys.slice(-500);
+  if (Array.isArray(state.tellable)) {
+    const maker = receipt.makerName || (source === 'shop' ? '街坊小店' : '街坊摊位');
+    pushMemory(state as { tellable: Array<{ id: string; text: string; at: string; said: boolean }> }, `享用了从「${maker}」买来的「${receipt.itemName || '熟食'}」（${source === 'shop' ? '小店' : '摊位'}订单 ${orderId}）。`, now);
+  }
+  if (source === 'stall') {
+    const queue = state.pendingUsageReports ?? (state.pendingUsageReports = []);
+    if (!queue.some((r) => r.dedupKey === dedupKey)) {
+      queue.push({ dedupKey, ...receipt, owner, source, orderId });
+      if (queue.length > 200) state.pendingUsageReports = queue.slice(-200);
+    }
+  }
+  return { recorded: true, dedupKey };
+}
+
+function scaleMoodFacetDeltaForPending(delta: WorkbenchItemEffect['moodDelta'] | undefined, quality: OutputQualityId): Partial<MoodFacets> {
+  if (!delta) return {};
+  const scaled = scaleItemMoodDelta(delta, quality);
+  const out: Partial<MoodFacets> = {};
+  for (const k of ['cozy', 'focus', 'pride', 'fatigue', 'gloom'] as const) {
+    const v = Number(scaled[k] ?? 0);
+    if (Number.isFinite(v) && v !== 0) out[k] = v;
+  }
+  return out;
+}
+
+export function finishPendingMeal(state: RecipeHostState, pending: PendingMealReward | undefined, end: Date): void {
+  if (!pending) return;
+  const endMs = end.getTime();
+  const atHome = pending.atHome !== false;
+  if (pending.clearFishSurplus && state.festivalState?.fishSurplus) {
+    state.festivalState.fishSurplus = null;
+  }
+  if (pending.mealBuff) {
+    const mb = pending.mealBuff;
+    const preserve = shouldPreserveExistingMealBuff(
+      state.activeMealBuff ?? null,
+      mb.tier,
+      endMs,
+      mb.mealAllocation !== undefined,
+    );
+    if (!preserve) {
+      const created = createActiveMealBuff({
+        recipeId: mb.recipeId,
+        recipeName: mb.name,
+        tier: mb.tier,
+        quality: mb.quality,
+        ...(mb.cuisineId ? { cuisineId: mb.cuisineId } : {}),
+        ...(mb.mealAllocation ? { mealAllocation: mb.mealAllocation } : {}),
+        nowMs: endMs,
+      });
+      if (created.ok && created.activeMealBuff) {
+        state.activeMealBuff = created.activeMealBuff;
+        const projected = projectActiveMealBuff(created.activeMealBuff);
+        state.activeItemBuffs = state.activeItemBuffs ?? [];
+        const buffRes = applyActiveItemBuff(state.activeItemBuffs, projected, endMs);
+        state.activeItemBuffs = buffRes.nextBuffs;
+      }
+    }
+  }
+  if (pending.clearBadMood && Array.isArray(state.moodlets)) {
+    const idx = state.moodlets.findIndex((m) => m && m.kind === 'bad' && Date.parse(m.expiresAt) > endMs);
+    if (idx >= 0) state.moodlets.splice(idx, 1);
+  }
+  if (pending.moodFacetsDelta && Object.keys(pending.moodFacetsDelta).length > 0) {
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), pending.moodFacetsDelta);
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, atHome));
+  }
+  if (pending.moodletSpecs?.length) {
+    for (const m of pending.moodletSpecs) {
+      state.moodlets.push({
+        id: `m-${m.source}-${endMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        source: m.source,
+        text: m.text,
+        kind: m.kind,
+        expiresAt: new Date(endMs + Math.max(0, m.hours) * 3_600_000).toISOString(),
+      });
+    }
+  }
+  if (pending.extraEnergyGain && pending.extraEnergyGain > 0) {
+    state.vitals.energy = Math.min(100, Math.round((state.vitals.energy + pending.extraEnergyGain) * 100) / 100);
+  }
+  if (pending.extraFun && pending.extraFun > 0) {
+    state.vitals.fun = Math.min(100, state.vitals.fun + pending.extraFun);
+  }
+  if (pending.fishSurplus) {
+    const prev = state.festivalState?.fishSurplus;
+    const hasActive = Boolean(prev && Number.isFinite(prev.expiresAtMs) && endMs < (prev.expiresAtMs as number));
+    if (!hasActive) {
+      state.festivalState = {
+        ...(state.festivalState ?? {}),
+        fishSurplus: {
+          dateKey: pending.fishSurplus.dateKey,
+          dishName: pending.fishSurplus.dishName,
+          quality: pending.fishSurplus.quality,
+          expiresAtMs: endMs + FISH_SURPLUS_TTL_MS,
+        },
+      };
+    }
+  }
+  if (pending.festivalNote) pushMemory(state, pending.festivalNote, end);
+  if (pending.memoryTexts?.length) {
+    for (const t of pending.memoryTexts) pushMemory(state, t, end);
+  }
+  state.updatedAt = end.toISOString();
+}
+
+export function finishPendingConsume(
+  state: RecipeHostState,
+  pending: PendingConsumeReward | undefined,
+  end: Date,
+  actKey: string,
+): void {
+  if (!pending) return;
+  const endMs = end.getTime();
+  const atHome = pending.atHome !== false;
+  if (pending.foodGain && pending.foodGain > 0) {
+    state.vitals.food = Math.min(100, state.vitals.food + pending.foodGain);
+  }
+  if (pending.funGain && pending.funGain > 0) {
+    state.vitals.fun = Math.min(100, state.vitals.fun + pending.funGain);
+  }
+  if (pending.energyGain && pending.energyGain > 0) {
+    state.vitals.energy = Math.min(100, Math.round((state.vitals.energy + pending.energyGain) * 100) / 100);
+  }
+  if (!pending.skipEnergyBoost && pending.energyBoost && pending.energyBoost > 0) {
+    const tired = Boolean(state.moodFacets && state.moodFacets.fatigue >= 65);
+    const amt = tired ? Math.round(pending.energyBoost * 1.4) : pending.energyBoost;
+    state.vitals.energy = Math.min(100, Math.round((state.vitals.energy + amt) * 100) / 100);
+    state.drinkEnergyLastAt = end.toISOString();
+    if (actKey) state.drinkEnergyActivityKey = actKey;
+  }
+  if (pending.moodFacetsDelta && Object.keys(pending.moodFacetsDelta).length > 0) {
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), pending.moodFacetsDelta);
+    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, atHome));
+  }
+  if (pending.buff) {
+    const spec = pending.buff.buffAlreadyQualityScaled
+      ? { ...pending.buff }
+      : qualityBuff(pending.buff, pending.buffQuality ?? 'common');
+    const nextBuff: ActiveItemBuff = {
+      buffId: spec.buffId,
+      itemId: pending.buffSourceItemId ?? spec.buffId,
+      itemName: pending.buffItemName ?? spec.summary,
+      slot: spec.slot,
+      ...(spec.stackKey ? { stackKey: spec.stackKey } : {}),
+      quality: pending.buffQuality ?? 'common',
+      appliedAtMs: endMs,
+      expiresAtMs: endMs + spec.durationHours * 3_600_000,
+      modifiers: { ...spec.modifiers },
+      summary: spec.summary,
+    };
+    state.activeItemBuffs = state.activeItemBuffs ?? [];
+    const res = applyActiveItemBuff(state.activeItemBuffs, nextBuff, endMs);
+    state.activeItemBuffs = res.nextBuffs;
+    if (state.knowledgeSystem) {
+      for (const dom of ['cooking', 'agri', 'craft', 'music', 'art', 'general'] as const) {
+        if ((spec.modifiers[`know_${dom}`] ?? 0) > 0) {
+          refreshKnowledgeDomainActivity(state.knowledgeSystem, dom, endMs);
+        }
+      }
+    }
+  }
+  if (pending.knowGain && pending.knowGain > 0) {
+    state.knowledge = Math.min(100, state.knowledge + pending.knowGain);
+  }
+  if (pending.knowledgeProgress && state.knowledgeSystem) {
+    addKnowledgeProgress(state.knowledgeSystem, pending.knowledgeProgress.amount, pending.knowledgeProgress.domain, endMs, {
+      homeEfficiencyBonus: pending.knowledgeProgress.efficiency,
+    });
+  }
+  if (pending.skillExp) {
+    state.skills ??= {};
+    state.skills[pending.skillExp.domain] = Math.min(100, (state.skills[pending.skillExp.domain] ?? 0) + pending.skillExp.amount);
+  }
+  if (pending.moodlet) {
+    state.moodlets = state.moodlets.filter((m) => m.source !== pending.moodlet!.source);
+    state.moodlets.push({
+      id: `m-${pending.moodlet.source}-${endMs.toString(36)}`,
+      source: pending.moodlet.source,
+      text: pending.moodlet.text,
+      kind: 'good',
+      expiresAt: new Date(endMs + pending.moodlet.hours * 3_600_000).toISOString(),
+    });
+  }
+  if (pending.farmBoost) {
+    const itemName = pending.farmBoostItemName ?? '自制农资';
+    const matCost = Math.max(1, Math.round(Number(pending.farmBoostMaterialCost) || 1));
+    if (pending.farmBoost === 'fertilizer') {
+      const plots = state.farm?.plots ?? [];
+      let boosted = 0;
+      for (const p of plots) {
+        const mMs = Date.parse(p.matureAt);
+        if (Number.isFinite(mMs) && mMs > endMs) {
+          p.matureAt = new Date(endMs + Math.round((mMs - endMs) * 0.85)).toISOString();
+          boosted += 1;
+        }
+      }
+      if (boosted === 0) {
+        addPantryItem(state.pantry, {
+          itemId: 'organic_fertilizer',
+          kind: 'craft_mat',
+          name: itemName,
+          qty: 1,
+          freshVeg: false,
+          origin: 'home-grown',
+          unitCost: matCost,
+          acquiredAt: end.toISOString(),
+        });
+      }
+    } else if (pending.farmBoost === 'fish_bait') {
+      addPantryItem(state.pantry, {
+        itemId: 'fish_bait', kind: 'craft_mat', name: itemName, qty: 2, freshVeg: false,
+        origin: 'home-grown', unitCost: Math.max(1, Math.round(matCost / 2)), acquiredAt: end.toISOString(),
+      });
+    } else if (pending.farmBoost === 'fert_compost') {
+      addPantryItem(state.pantry, {
+        itemId: 'fert_compost', kind: 'craft_mat', name: '农家有机堆肥', qty: 1, freshVeg: false,
+        origin: 'home-grown', unitCost: matCost, acquiredAt: end.toISOString(),
+      });
+    } else if (pending.farmBoost === 'feed_grain_mix') {
+      addPantryItem(state.pantry, {
+        itemId: 'feed_grain_mix', kind: 'craft_mat', name: '五谷精拌料', qty: 1, freshVeg: false,
+        origin: 'home-grown', unitCost: matCost, acquiredAt: end.toISOString(),
+      });
+    }
+  }
+  if (pending.memoryTexts?.length) {
+    for (const t of pending.memoryTexts) pushMemory(state, t, end);
+  }
+  state.updatedAt = end.toISOString();
+}
+
+function applyMealBuffPreview(
+  state: RecipeHostState,
+  opts: { recipeId: string; name: string; tier: 'simple' | 'chef' | 'feast'; quality: OutputQualityId; cuisineId?: CuisineId; mealAllocation?: Record<MealBuffDimension, number> },
+  nowMs: number,
+): { ok: boolean; reason?: string; summary: string; preserved: boolean; preservedName?: string; activeMealBuff?: ActiveMealBuff } {
+  const preserve = shouldPreserveExistingMealBuff(state.activeMealBuff ?? null, opts.tier, nowMs, opts.mealAllocation !== undefined);
+  if (preserve && state.activeMealBuff) {
+    const remHours = Math.max(1, Math.round(((state.activeMealBuff.expiresAtMs - nowMs) / 3_600_000) * 10) / 10);
+    return {
+      ok: true,
+      summary: `保留原高档正餐余韵「${state.activeMealBuff.recipeName}」（剩余约 ${remHours}h，未被本次清淡简餐顶掉）`,
+      preserved: true,
+      preservedName: state.activeMealBuff.recipeName,
+      activeMealBuff: state.activeMealBuff,
+    };
+  }
+  const created = createActiveMealBuff({
+    recipeId: opts.recipeId,
+    recipeName: opts.name,
+    tier: opts.tier,
+    quality: opts.quality,
+    ...(opts.cuisineId ? { cuisineId: opts.cuisineId } : {}),
+    ...(opts.mealAllocation ? { mealAllocation: opts.mealAllocation } : {}),
+    nowMs,
+  });
+  if (!created.ok || !created.activeMealBuff) {
+    return { ok: false, reason: created.reason ?? '配点不合法', summary: '', preserved: false };
+  }
+  return {
+    ok: true,
+    summary: created.mainMealBuffSummary ?? formatMainMealBuffSummary(created.activeMealBuff),
+    preserved: false,
+    activeMealBuff: created.activeMealBuff,
+  };
+}
+
+function buildMealPendingReward(
+  state: RecipeHostState,
+  opts: {
+    recipeKey: string;
+    name: string;
+    tier: 'simple' | 'chef' | 'feast';
+    quality: OutputQualityId;
+    cuisineId?: CuisineId;
+    baseEnergyGain: number;
+    mealAllocation?: Record<MealBuffDimension, number>;
+    skipMealBuff?: boolean;
+    atHome: boolean;
+    rnd?: () => number;
+    dateKey: string;
+    nowMs: number;
+    /** 现吃成品菜（eat）也允许触发节庆蛋/饺子/整鱼；全同口径 */
+  },
+): {
+  ok: boolean;
+  reason?: string;
+  pending: PendingMealReward;
+  mainMealBuffSummary: string;
+  foodMoodHealNote?: string;
+  healingBounceNote?: string;
+  clearedBadMood?: string;
+  festivalNote?: string;
+  dumplingFortune?: 'coin' | 'sweet' | 'plain';
+  festivalEgg?: string;
+  bouncedEnergyGain: number;
+  mealBuffPreserved?: boolean;
+  preservedMealName?: string;
+  mealOverflowNote?: string;
+} {
+  const before = { ...(state.moodFacets ?? defaultMoodFacets()) };
+  const pending: PendingMealReward = { atHome: opts.atHome, moodletSpecs: [] };
+  let summary = '';
+  let mealBuffPreserved: boolean | undefined;
+  let preservedMealName: string | undefined;
+  let mealOverflowNote: string | undefined;
+  if (!opts.skipMealBuff) {
+    const preview = applyMealBuffPreview(state, {
+      recipeId: opts.recipeKey,
+      name: opts.name,
+      tier: opts.tier,
+      quality: opts.quality,
+      ...(opts.cuisineId ? { cuisineId: opts.cuisineId } : {}),
+      ...(opts.mealAllocation ? { mealAllocation: opts.mealAllocation } : {}),
+    }, opts.nowMs);
+    if (!preview.ok) return { ok: false, reason: `配点不合法：${preview.reason ?? '参数错误'}`, pending, mainMealBuffSummary: '', bouncedEnergyGain: opts.baseEnergyGain };
+    summary = preview.summary;
+    if (preview.preserved) {
+      mealBuffPreserved = true;
+      preservedMealName = preview.preservedName;
+    } else {
+      pending.mealBuff = {
+        recipeId: opts.recipeKey,
+        name: opts.name,
+        tier: opts.tier,
+        quality: opts.quality,
+        ...(opts.cuisineId ? { cuisineId: opts.cuisineId } : {}),
+        ...(opts.mealAllocation ? { mealAllocation: opts.mealAllocation } : {}),
+      };
+      if (preview.activeMealBuff) {
+        const amb = preview.activeMealBuff;
+        const mealMods = computeMealBuffModifiers(amb.allocations, amb.affinities, amb.flavorFamily, amb.tier);
+        const mergedPass = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, opts.nowMs, undefined, { atHome: opts.atHome, activeMealBuff: amb });
+        const basePass = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, opts.nowMs, undefined, { atHome: opts.atHome, activeMealBuff: null });
+        mealOverflowNote = buildMealOverflowNote(mealMods, mergedPass, basePass) || undefined;
+      }
+    }
+  }
+  const tier = opts.tier;
+  const baseDelta: Partial<MoodFacets> = tier === 'feast'
+    ? { cozy: 5, pride: 3, gloom: -10, fatigue: -8 }
+    : tier === 'chef'
+      ? { cozy: 4, gloom: -6, fatigue: -5 }
+      : { cozy: 2, gloom: -3, fatigue: -2 };
+  const tired = before.fatigue >= 65;
+  const gloomy = before.gloom >= 55;
+  let bouncedEnergyGain = opts.baseEnergyGain;
+  let healingBounceNote: string | undefined;
+  if ((tier === 'chef' || tier === 'feast') && (tired || gloomy)) {
+    const notes: string[] = [];
+    const delta: Partial<MoodFacets> = {};
+    if (tired) {
+      delta.fatigue = -8;
+      const baseE = Math.max(4, Number(opts.baseEnergyGain) || 0);
+      bouncedEnergyGain = Math.round(baseE * 1.4);
+      notes.push('疲惫吃热主菜触发疗愈回弹（精力与状态恢复 ×1.4）');
+    }
+    if (gloomy) {
+      delta.gloom = -8;
+      delta.cozy = 3;
+      notes.push('情绪低落吃热主菜享双倍心情安抚');
+    }
+    for (const [k, v] of Object.entries(delta) as Array<[keyof MoodFacets, number]>) {
+      if (v) (baseDelta as Record<string, number>)[k] = (Number((baseDelta as Record<string, number>)[k] ?? 0) + v);
+    }
+    healingBounceNote = notes.join('；');
+  }
+  let clearedBadMood: string | undefined;
+  if (tier === 'feast' && Array.isArray(state.moodlets)) {
+    const bad = state.moodlets.find((m) => m && m.kind === 'bad' && Date.parse(m.expiresAt) > opts.nowMs);
+    if (bad) {
+      clearedBadMood = bad.text;
+      pending.clearBadMood = true;
+    }
+  }
+  if (opts.skipMealBuff) {
+    // 未命中菜谱的绑定熟食：不挂正餐 Buff/疗愈，仅以基础营养在 perMin 消耗。
+  }
+  const afterHeal = applyMoodFacetDelta(before, baseDelta);
+  let afterFestival = afterHeal;
+  const usedPos = Math.max(0, afterHeal.cozy - before.cozy)
+    + Math.max(0, afterHeal.focus - before.focus)
+    + Math.max(0, afterHeal.pride - before.pride);
+  if (!opts.skipMealBuff) {
+    let festivalFacet: { pride?: number; cozy?: number; focus?: number } | null = null;
+    let rnd = opts.rnd;
+    const recipeKey = opts.recipeKey;
+    if (recipeKey === DUMPLING_RECIPE_ID) {
+      const f = rollDumplingFortune(rnd);
+      pending.dumplingFortune = f.kind;
+      if (f.moodlet) pending.moodletSpecs!.push({ ...f.moodlet });
+      if (f.extraFun > 0) pending.extraFun = f.extraFun;
+      if (f.facetDelta) festivalFacet = f.facetDelta;
+      if (f.note) {
+        pending.festivalNote = f.note;
+        pending.memoryTexts = [...(pending.memoryTexts ?? []), f.note];
+      }
+    } else if (recipeKey === WHOLE_FISH_RECIPE_ID && isFishSurplusEligibleDate(opts.dateKey)) {
+      const prevFs = state.festivalState?.fishSurplus;
+      const hasActiveFs = Boolean(prevFs && Number.isFinite(prevFs.expiresAtMs) && opts.nowMs < (prevFs.expiresAtMs as number));
+      if (!hasActiveFs) {
+        pending.fishSurplus = { dateKey: opts.dateKey, dishName: FISH_SURPLUS_DISH_NAME, quality: opts.quality };
+        pending.festivalNote = '特意留了半尾在砂锅里，明天热一热就是年年有余。';
+        pending.memoryTexts = [...(pending.memoryTexts ?? []), pending.festivalNote];
+      }
+    } else {
+      const egg = rollFestivalDishEgg(recipeKey, rnd);
+      if (egg) {
+        pending.festivalEgg = egg.eggId;
+        pending.festivalNote = egg.note;
+        pending.moodletSpecs!.push({ ...egg.moodlet });
+        if (egg.facetDelta) festivalFacet = egg.facetDelta;
+        pending.memoryTexts = [...(pending.memoryTexts ?? []), egg.note];
+      }
+    }
+    if (festivalFacet) {
+      const capped = capPositiveFacetDelta(festivalFacet, Math.max(0, 10 - usedPos));
+      if (capped) afterFestival = applyMoodFacetDelta(afterHeal, capped);
+    }
+    const clamped = clampCombinedPositiveFacets(before, afterFestival, 10);
+    const delta: Partial<Record<'cozy' | 'focus' | 'pride' | 'fatigue' | 'gloom', number>> = {};
+    for (const k of ['cozy', 'focus', 'pride', 'fatigue', 'gloom'] as const) {
+      const diff = Math.round((clamped[k] - before[k]) * 10000) / 10000;
+      if (diff !== 0) delta[k] = diff;
+    }
+    if (Object.keys(delta).length > 0) pending.moodFacetsDelta = delta;
+  }
+  if (bouncedEnergyGain > opts.baseEnergyGain) {
+    pending.extraEnergyGain = bouncedEnergyGain - opts.baseEnergyGain;
+  }
+  const foodMoodHealNote = opts.skipMealBuff ? undefined
+    : tier === 'feast' ? `大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3${clearedBadMood ? `，并驱散负面情绪「${clearedBadMood}」` : ''}）`
+      : tier === 'chef' ? '热菜安抚坏心情（郁闷-6、疲惫-5、惬意+4）'
+        : '暖胃舒心（郁闷-3、疲惫-2、惬意+2）';
+  return {
+    ok: true,
+    pending,
+    mainMealBuffSummary: summary,
+    ...(foodMoodHealNote ? { foodMoodHealNote } : {}),
+    ...(healingBounceNote ? { healingBounceNote } : {}),
+    ...(clearedBadMood ? { clearedBadMood } : {}),
+    ...(pending.festivalNote ? { festivalNote: pending.festivalNote } : {}),
+    ...(pending.dumplingFortune ? { dumplingFortune: pending.dumplingFortune } : {}),
+    ...(pending.festivalEgg ? { festivalEgg: pending.festivalEgg } : {}),
+    bouncedEnergyGain,
+    ...(mealBuffPreserved ? { mealBuffPreserved, preservedMealName } : {}),
+    ...(mealOverflowNote ? { mealOverflowNote } : {}),
+  };
 }
 
 export function inferRecipeFlavorFamily(recipe: Pick<RecipeDef, 'id' | 'name' | 'tier' | 'cuisineId'>): MealFlavorFamily {
@@ -1227,28 +1874,26 @@ export function applyCookRecipe(
     return { ok: true, recipe, mode: 'store', paid: recipe.fuelCost, cash: state.money.cash, usedSources, dishQty: yieldQty, foodGain: effFoodGain, funGain: effBaseFunGain, quality: cookQual.id, qualityLabel: cookQual.label, minutes: storeMins };
   }
 
-  // mode === 'eat'：进入耗时烹饪活动，按分钟渐进结算高饱腹高心情，并写入 activeMealBuff（兼容槽只读投影）
-  absorbPlannedPantry();
-  gainCookingExperience(state, recipe);
-  const facetsBeforeMeal = { ...(state.moodFacets ?? defaultMoodFacets()) };
-  const mealRes = applyMainMealEffectOnEat(state, {
-    id: recipe.id,
-    recipeId: recipe.id,
+  // mode === 'eat'：进入耗时烹饪活动；正餐 Buff/疗愈/节庆彩头/回弹精力差额全部延后至完工一次发放。
+  const curDateKey = opts.dateKey || localMomentFromMs(nowMs).dateKey;
+  const mealPlan = buildMealPendingReward(state, {
+    recipeKey: recipe.id,
     name: recipe.name,
-    cuisineId: recipe.cuisineId,
     tier: recipe.tier,
     quality: cookQual.id,
+    ...(recipe.cuisineId ? { cuisineId: recipe.cuisineId } : {}),
     baseEnergyGain: recipe.energyGain ?? -2,
     ...(validatedMealAllocation ? { mealAllocation: validatedMealAllocation } : {}),
-  }, now, opts.strictHome !== false);
-  const mealOverflowNote = (() => {
-    const amb = state.activeMealBuff;
-    if (!amb) return undefined;
-    const mealMods = computeMealBuffModifiers(amb.allocations, amb.affinities, amb.flavorFamily, amb.tier);
-    const merged = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false, activeMealBuff: amb });
-    const baseOnly = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, opts.extraFurniture, { atHome: opts.strictHome !== false, activeMealBuff: null });
-    return buildMealOverflowNote(mealMods, merged, baseOnly) || undefined;
-  })();
+    atHome: opts.strictHome !== false,
+    rnd: opts.rnd,
+    dateKey: curDateKey,
+    nowMs,
+  });
+  if (!mealPlan.ok) {
+    return { ok: false, reason: mealPlan.reason ?? '配点不合法（未扣原料）', paid: 0, cash: state.money.cash, usedSources: [] };
+  }
+  absorbPlannedPantry();
+  gainCookingExperience(state, recipe);
   const effFunGain = Math.max(1, effBaseFunGain + foodMoodDelta + craftMoodDelta);
   const m = Math.max(10, recipe.minutes);
   const untilIso = new Date(now.getTime() + m * 60_000).toISOString();
@@ -1264,7 +1909,7 @@ export function applyCookRecipe(
     perMin: {
       food: effFoodGain / m,
       fun: effFunGain / m,
-      energy: ((mealRes.bouncedEnergyGain ?? recipe.energyGain ?? -2) / m),
+      energy: ((recipe.energyGain ?? -2) / m),
       clean: ((recipe.cleanGain ?? -1) / m),
     },
     costPerMin: recipe.fuelCost > 0 ? recipe.fuelCost / m : 0,
@@ -1273,85 +1918,12 @@ export function applyCookRecipe(
     mood: { text: recipe.moodText, kind: 'good', hours: 4 },
     scene: `家里灶台前（用${usedSources.join('、')}做${recipe.name}）`,
     skipActMoodFacetDelta: true,
+    pendingMeal: mealPlan.pending,
   };
   stampActivityZone(state as unknown as LifeState);
   pushMemory(state, `用${usedSources.join('、')}开火做了【${cookQual.label}】「${recipe.name}」。`, now);
   if (state.knowledgeSystem) {
     refreshKnowledgeDomainActivity(state.knowledgeSystem, 'cooking', nowMs);
-  }
-  let festivalNote: string | undefined;
-  let dumplingFortune: 'coin' | 'sweet' | 'plain' | undefined;
-  let festivalEgg: string | undefined;
-  const curDateKey = opts.dateKey || localMomentFromMs(nowMs).dateKey;
-  if (recipe.id === DUMPLING_RECIPE_ID) {
-    const f = rollDumplingFortune(opts.rnd);
-    dumplingFortune = f.kind;
-    if (f.moodlet) {
-      state.moodlets.push({
-        id: `m-${f.moodlet.source}-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        source: f.moodlet.source,
-        text: f.moodlet.text,
-        kind: f.moodlet.kind,
-        expiresAt: new Date(nowMs + f.moodlet.hours * 3_600_000).toISOString(),
-      });
-    }
-    const curFacets = state.moodFacets ?? defaultMoodFacets();
-    const usedPos = Math.max(0, curFacets.cozy - facetsBeforeMeal.cozy)
-      + Math.max(0, curFacets.focus - facetsBeforeMeal.focus)
-      + Math.max(0, curFacets.pride - facetsBeforeMeal.pride);
-    const capped = capPositiveFacetDelta(f.facetDelta, Math.max(0, 10 - usedPos));
-    if (capped) {
-      state.moodFacets = applyMoodFacetDelta(curFacets, capped);
-    }
-    state.moodFacets = clampCombinedPositiveFacets(facetsBeforeMeal, state.moodFacets ?? defaultMoodFacets(), 10);
-    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
-    if (f.extraFun > 0) {
-      state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + f.extraFun));
-    }
-    if (f.note) {
-      festivalNote = f.note;
-      pushMemory(state, f.note, now);
-    }
-  } else if (recipe.id === WHOLE_FISH_RECIPE_ID && isFishSurplusEligibleDate(curDateKey)) {
-    const prevFs = state.festivalState?.fishSurplus;
-    const hasActiveFs = Boolean(prevFs && Number.isFinite(prevFs.expiresAtMs) && nowMs < prevFs.expiresAtMs);
-    if (!hasActiveFs) {
-      state.festivalState = {
-        ...(state.festivalState ?? {}),
-        fishSurplus: {
-          dateKey: curDateKey,
-          dishName: FISH_SURPLUS_DISH_NAME,
-          quality: cookQual.id,
-          expiresAtMs: nowMs + FISH_SURPLUS_TTL_MS,
-        },
-      };
-      festivalNote = '特意留了半尾在砂锅里，明天热一热就是年年有余。';
-      pushMemory(state, festivalNote, now);
-    }
-  } else {
-    const egg = rollFestivalDishEgg(recipe.id, opts.rnd);
-    if (egg) {
-      festivalEgg = egg.eggId;
-      festivalNote = egg.note;
-      state.moodlets.push({
-        id: `m-${egg.moodlet.source}-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        source: egg.moodlet.source,
-        text: egg.moodlet.text,
-        kind: egg.moodlet.kind,
-        expiresAt: new Date(nowMs + egg.moodlet.hours * 3_600_000).toISOString(),
-      });
-      const curFacets = state.moodFacets ?? defaultMoodFacets();
-      const usedPos = Math.max(0, curFacets.cozy - facetsBeforeMeal.cozy)
-        + Math.max(0, curFacets.focus - facetsBeforeMeal.focus)
-        + Math.max(0, curFacets.pride - facetsBeforeMeal.pride);
-      const capped = capPositiveFacetDelta(egg.facetDelta, Math.max(0, 10 - usedPos));
-      if (capped) {
-        state.moodFacets = applyMoodFacetDelta(curFacets, capped);
-      }
-      state.moodFacets = clampCombinedPositiveFacets(facetsBeforeMeal, state.moodFacets ?? defaultMoodFacets(), 10);
-      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.strictHome !== false));
-      pushMemory(state, egg.note, now);
-    }
   }
   state.updatedAt = now.toISOString();
   return {
@@ -1365,14 +1937,14 @@ export function applyCookRecipe(
     funGain: effFunGain,
     quality: cookQual.id,
     qualityLabel: cookQual.label,
-    mainMealBuffSummary: mealRes.mainMealBuffSummary,
-    ...(mealOverflowNote ? { mealOverflowNote } : {}),
-    ...(mealRes.moodHealNote ? { moodHealNote: mealRes.moodHealNote } : {}),
-    ...(festivalEgg ? { festivalEgg } : {}),
-    ...(mealRes.clearedBadMood ? { clearedBadMood: mealRes.clearedBadMood } : {}),
-    ...(mealRes.healingBounceNote ? { healingBounceNote: mealRes.healingBounceNote } : {}),
-    ...(festivalNote ? { festivalNote } : {}),
-    ...(dumplingFortune ? { dumplingFortune } : {}),
+    ...(mealPlan.mainMealBuffSummary ? { mainMealBuffSummary: mealPlan.mainMealBuffSummary } : {}),
+    ...(mealPlan.mealOverflowNote ? { mealOverflowNote: mealPlan.mealOverflowNote } : {}),
+    ...(mealPlan.foodMoodHealNote ? { moodHealNote: mealPlan.foodMoodHealNote } : {}),
+    ...(mealPlan.healingBounceNote ? { healingBounceNote: mealPlan.healingBounceNote } : {}),
+    ...(mealPlan.clearedBadMood ? { clearedBadMood: mealPlan.clearedBadMood } : {}),
+    ...(mealPlan.festivalNote ? { festivalNote: mealPlan.festivalNote } : {}),
+    ...(mealPlan.dumplingFortune ? { dumplingFortune: mealPlan.dumplingFortune } : {}),
+    ...(mealPlan.festivalEgg ? { festivalEgg: mealPlan.festivalEgg } : {}),
   };
 }
 
@@ -1380,8 +1952,8 @@ export function applyEatCookedDish(
   state: RecipeHostState,
   dishQuery: string,
   now: Date,
-  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean; rnd?: () => number; dateKey?: string } = {},
-): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string; isFishSurplus?: boolean; festivalNote?: string; dumplingFortune?: 'coin' | 'sweet' | 'plain' } {
+  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean; rnd?: () => number; dateKey?: string; exactDishId?: string; usageOwner?: string } = {},
+): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string; isFishSurplus?: boolean; festivalNote?: string; dumplingFortune?: 'coin' | 'sweet' | 'plain'; festivalEgg?: string; pending?: boolean } {
   const nowMs = now.getTime();
   const curDateKey = opts.dateKey || localMomentFromMs(nowMs).dateKey;
   const rawFs = state.festivalState?.fishSurplus;
@@ -1390,7 +1962,7 @@ export function applyEatCookedDish(
     state.festivalState.fishSurplus = null;
   }
   const dishes = state.cookedDishes ?? [];
-  const wantsSurplus = Boolean(validFs && curDateKey > validFs.dateKey && matchesFishSurplusQuery(dishQuery));
+  const wantsSurplus = !opts.exactDishId && Boolean(validFs && curDateKey > validFs.dateKey && matchesFishSurplusQuery(dishQuery));
   if (!wantsSurplus && !dishes.length) {
     return { ok: false, reason: '成品菜格里眼下空着呢，先用储物篮原料做一道菜存着吧。' };
   }
@@ -1406,9 +1978,9 @@ export function applyEatCookedDish(
   }
   if (wantsSurplus && validFs) {
     const m = 15;
-    state.festivalState = { ...(state.festivalState ?? {}), fishSurplus: null };
     state.asleepFrom = '';
     state.asleepUntil = '';
+    const note = '把除夕留下的半尾红烧鱼热透吃了，讨个年年有余的好彩头。';
     state.activity = {
       kind: 'act',
       id: 'eat',
@@ -1420,12 +1992,15 @@ export function applyEatCookedDish(
       mood: { text: '把砂锅里留的半尾红烧鱼热透吃了，讨个年年有余的好彩头', kind: 'good', hours: 4 },
       scene: '家里餐桌前（热吃留余整鱼）',
       skipActMoodFacetDelta: true,
+      pendingMeal: {
+        clearFishSurplus: true,
+        moodFacetsDelta: { cozy: 4, pride: 3 },
+        atHome: opts.atHome !== false,
+        festivalNote: note,
+        memoryTexts: [note],
+      },
     };
     stampActivityZone(state as unknown as LifeState);
-    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(), { cozy: 4, pride: 3 });
-    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
-    const note = '把除夕留下的半尾红烧鱼热透吃了，讨个年年有余的好彩头。';
-    pushMemory(state, note, now);
     state.updatedAt = now.toISOString();
     return {
       ok: true,
@@ -1433,6 +2008,7 @@ export function applyEatCookedDish(
       minutes: m,
       isFishSurplus: true,
       festivalNote: note,
+      pending: true,
     };
   }
   const qRank = (qual?: string) => (qual === 'exquisite' ? 3 : qual === 'fine' ? 2 : qual === 'good' ? 1 : 0);
@@ -1449,6 +2025,11 @@ export function applyEatCookedDish(
   const q = rawQ === 'eat_dish' ? '' : rawQ;
   const qRecipe = q ? resolveLegacyRecipe(q) : null;
   const dishMatchesQuery = (d: CookedDishItem): boolean => {
+    if (d.customRecipe) {
+      // 自定义配方绝不按菜名/别名反查标准 RECIPES
+      if (!q) return true;
+      return d.name.toLowerCase() === q || d.recipeId.toLowerCase() === q || d.name.toLowerCase().includes(q);
+    }
     if (!q) return true;
     if (d.name.toLowerCase() === q || d.recipeId.toLowerCase() === q) return true;
     const dishRecipe = resolveLegacyRecipe(d.recipeId) ?? resolveLegacyRecipe(d.name);
@@ -1458,24 +2039,30 @@ export function applyEatCookedDish(
     const dNames = [d.name, d.recipeId].map((x) => x.toLowerCase());
     return dNames.some((dn) => qNames.some((qn) => dn === qn || dn.includes(qn)));
   };
-  const matching = dishes
-    .filter((d) => d.qty > 0 && dishMatchesQuery(d))
-    .sort((a, b) => {
-      if (q) {
-        const ae = a.name.toLowerCase() === q || a.recipeId.toLowerCase() === q ? 0 : 1;
-        const be = b.name.toLowerCase() === q || b.recipeId.toLowerCase() === q ? 0 : 1;
-        if (ae !== be) return ae - be;
-      }
-      return qRank(b.quality) - qRank(a.quality);
-    });
+  const matching = opts.exactDishId
+    ? dishes.filter((d) => d.id === opts.exactDishId && d.qty > 0)
+    : dishes
+      .filter((d) => d.qty > 0 && dishMatchesQuery(d))
+      .sort((a, b) => {
+        if (q) {
+          const ae = a.name.toLowerCase() === q || a.recipeId.toLowerCase() === q ? 0 : 1;
+          const be = b.name.toLowerCase() === q || b.recipeId.toLowerCase() === q ? 0 : 1;
+          if (ae !== be) return ae - be;
+        }
+        return qRank(b.quality) - qRank(a.quality);
+      });
   const target = matching[0];
   if (!target) {
+    if (opts.exactDishId) {
+      return { ok: false, reason: `成品菜格里没找到本次买入的精确批次 ${opts.exactDishId}（可能已吃完或已被挪动）。` };
+    }
     return { ok: false, reason: `成品菜格里没找到「${dishQuery}」，现有：${dishes.map((d) => `${d.qualityLabel ? `【${d.qualityLabel}】` : ''}${d.name}×${d.qty}`).join('、')}。` };
   }
 
   // 单 23：热吃成品菜先校验配点合法性（总点/单维上限/整数非负），通过后才扣成品菜与写入正餐状态。
   const dishTier: 'simple' | 'chef' | 'feast' = (target.tier === 'feast' || target.tier === 'chef') ? target.tier : 'simple';
   const dishQuality = normalizeMealQuality(target.quality ?? 'common') as OutputQualityId;
+  const skipMealBuff = target.skipMealBuff === true;
   let validatedMealAllocation: Record<MealBuffDimension, number> | undefined;
   if (opts.mealAllocation !== undefined && opts.mealAllocation !== null) {
     const totalPoints = getMealMatrixEntry(mealTierFromRecipeTier(dishTier), normalizeMealQuality(dishQuality)).totalPoints;
@@ -1485,30 +2072,34 @@ export function applyEatCookedDish(
     }
     validatedMealAllocation = v.allocations;
   }
+  const effectiveAllocation = validatedMealAllocation ?? (skipMealBuff ? undefined : target.mealAllocation);
+
+  const matchedDishRecipe = target.customRecipe
+    ? null
+    : (resolveLegacyRecipe(target.recipeId) ?? resolveLegacyRecipe(target.name));
+  const effectRecipeId = target.customRecipe ? target.recipeId : (matchedDishRecipe?.id ?? target.recipeId);
+  const mealPlan = skipMealBuff
+    ? null
+    : buildMealPendingReward(state, {
+      recipeKey: effectRecipeId,
+      name: target.customRecipe ? target.name : (matchedDishRecipe?.name ?? target.name),
+      tier: dishTier,
+      quality: dishQuality,
+      ...(target.customRecipe
+        ? (target.cuisineId ? { cuisineId: target.cuisineId } : {})
+        : ((matchedDishRecipe?.cuisineId ?? target.cuisineId) ? { cuisineId: (matchedDishRecipe?.cuisineId ?? target.cuisineId) } : {})),
+      baseEnergyGain: target.energyGain ?? 0,
+      ...(effectiveAllocation ? { mealAllocation: effectiveAllocation } : {}),
+      atHome: opts.atHome !== false,
+      rnd: opts.rnd,
+      dateKey: curDateKey,
+      nowMs,
+    });
+  if (mealPlan && !mealPlan.ok) {
+    return { ok: false, reason: mealPlan.reason ?? '配点不合法（成品菜未动）' };
+  }
 
   consumeCookedDish(dishes, 1, target.id);
-  const matchedDishRecipe = resolveLegacyRecipe(target.recipeId) ?? resolveLegacyRecipe(target.name);
-  const effectRecipeId = matchedDishRecipe?.id ?? target.recipeId;
-  const facetsBeforeEat = { ...(state.moodFacets ?? defaultMoodFacets()) };
-  const mealRes = applyMainMealEffectOnEat(state, {
-    id: effectRecipeId,
-    recipeId: effectRecipeId,
-    name: matchedDishRecipe?.name ?? target.name,
-    ...(matchedDishRecipe?.cuisineId ? { cuisineId: matchedDishRecipe.cuisineId } : {}),
-    tier: dishTier,
-    quality: dishQuality,
-    baseEnergyGain: target.energyGain ?? 0,
-    ...(validatedMealAllocation ? { mealAllocation: validatedMealAllocation } : {}),
-  }, now, opts.atHome);
-  const mealOverflowNote = (() => {
-    const amb = state.activeMealBuff;
-    if (!amb) return undefined;
-    const nowMs = now.getTime();
-    const mealMods = computeMealBuffModifiers(amb.allocations, amb.affinities, amb.flavorFamily, amb.tier);
-    const merged = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, undefined, { activeMealBuff: amb });
-    const baseOnly = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, nowMs, undefined, { activeMealBuff: null });
-    return buildMealOverflowNote(mealMods, merged, baseOnly) || undefined;
-  })();
   const qualTag = target.qualityLabel ? `【${target.qualityLabel}】` : '';
   const displayName = `${qualTag}${target.name}`;
   const foodMoodDelta = normalizeMoodBonus(opts.foodMoodBonus);
@@ -1516,6 +2107,16 @@ export function applyEatCookedDish(
   const m = 20;
   state.asleepFrom = '';
   state.asleepUntil = '';
+  const pendingUsageReceipt: PendingUsageReceipt | undefined = target.orderId && (target.source === 'shop' || target.source === 'stall')
+    ? {
+        owner: String(opts.usageOwner ?? ''),
+        source: target.source,
+        orderId: target.orderId,
+        itemName: target.name,
+        ...(target.makerName ? { makerName: target.makerName } : {}),
+        itemId: target.recipeId,
+      }
+    : undefined;
   state.activity = {
     kind: 'act',
     id: 'eat',
@@ -1526,108 +2127,34 @@ export function applyEatCookedDish(
     perMin: {
       food: target.foodGain / m,
       fun: effFunGain / m,
-      energy: (mealRes.bouncedEnergyGain ?? target.energyGain ?? 0) / m,
+      energy: (target.energyGain ?? 0) / m,
       clean: (target.cleanGain ?? 0) / m,
     },
     mood: { text: `热了一碗之前做的「${displayName}」，省事又合胃口`, kind: 'good', hours: 3 },
     scene: `家里餐桌前（热吃自制${displayName}）`,
     skipActMoodFacetDelta: true,
+    ...(mealPlan ? { pendingMeal: mealPlan.pending } : {}),
+    ...(pendingUsageReceipt ? { pendingUsageReceipt } : {}),
   };
   stampActivityZone(state as unknown as LifeState);
   pushMemory(state, `热了成品菜格里的「${displayName}」当一顿正餐。`, now);
-  let festivalNote: string | undefined;
-  let dumplingFortune: 'coin' | 'sweet' | 'plain' | undefined;
-  let festivalEgg: string | undefined;
-  if (effectRecipeId === DUMPLING_RECIPE_ID) {
-    const f = rollDumplingFortune(opts.rnd);
-    dumplingFortune = f.kind;
-    if (f.moodlet) {
-      state.moodlets.push({
-        id: `m-${f.moodlet.source}-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        source: f.moodlet.source,
-        text: f.moodlet.text,
-        kind: f.moodlet.kind,
-        expiresAt: new Date(nowMs + f.moodlet.hours * 3_600_000).toISOString(),
-      });
-    }
-    const curFacets = state.moodFacets ?? defaultMoodFacets();
-    const usedPos = Math.max(0, curFacets.cozy - facetsBeforeEat.cozy)
-      + Math.max(0, curFacets.focus - facetsBeforeEat.focus)
-      + Math.max(0, curFacets.pride - facetsBeforeEat.pride);
-    const capped = capPositiveFacetDelta(f.facetDelta, Math.max(0, 10 - usedPos));
-    if (capped) {
-      state.moodFacets = applyMoodFacetDelta(curFacets, capped);
-    }
-    state.moodFacets = clampCombinedPositiveFacets(facetsBeforeEat, state.moodFacets ?? defaultMoodFacets(), 10);
-    state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
-    if (f.extraFun > 0) {
-      state.vitals.fun = Math.max(0, Math.min(100, state.vitals.fun + f.extraFun));
-    }
-    if (f.note) {
-      festivalNote = f.note;
-      pushMemory(state, f.note, now);
-    }
-  } else if (effectRecipeId === WHOLE_FISH_RECIPE_ID && isFishSurplusEligibleDate(curDateKey)) {
-    const prevFs = state.festivalState?.fishSurplus;
-    const hasActiveFs = Boolean(prevFs && Number.isFinite(prevFs.expiresAtMs) && nowMs < prevFs.expiresAtMs);
-    if (!hasActiveFs) {
-      state.festivalState = {
-        ...(state.festivalState ?? {}),
-        fishSurplus: {
-          dateKey: curDateKey,
-          dishName: FISH_SURPLUS_DISH_NAME,
-          quality: dishQuality,
-          expiresAtMs: nowMs + FISH_SURPLUS_TTL_MS,
-        },
-      };
-      festivalNote = '特意留了半尾在砂锅里，明天热一热就是年年有余。';
-      pushMemory(state, festivalNote, now);
-    }
-  } else {
-    const egg = rollFestivalDishEgg(effectRecipeId, opts.rnd);
-    if (egg) {
-      festivalEgg = egg.eggId;
-      festivalNote = egg.note;
-      state.moodlets.push({
-        id: `m-${egg.moodlet.source}-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        source: egg.moodlet.source,
-        text: egg.moodlet.text,
-        kind: egg.moodlet.kind,
-        expiresAt: new Date(nowMs + egg.moodlet.hours * 3_600_000).toISOString(),
-      });
-      const curFacets = state.moodFacets ?? defaultMoodFacets();
-      const usedPos = Math.max(0, curFacets.cozy - facetsBeforeEat.cozy)
-        + Math.max(0, curFacets.focus - facetsBeforeEat.focus)
-        + Math.max(0, curFacets.pride - facetsBeforeEat.pride);
-      const capped = capPositiveFacetDelta(egg.facetDelta, Math.max(0, 10 - usedPos));
-      if (capped) {
-        state.moodFacets = applyMoodFacetDelta(curFacets, capped);
-      }
-      state.moodFacets = clampCombinedPositiveFacets(facetsBeforeEat, state.moodFacets ?? defaultMoodFacets(), 10);
-      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
-      pushMemory(state, egg.note, now);
-    }
-  }
   state.updatedAt = now.toISOString();
   return {
     ok: true,
     dishName: displayName,
     minutes: m,
-    mainMealBuffSummary: mealRes.mainMealBuffSummary,
-    ...(mealOverflowNote ? { mealOverflowNote } : {}),
-    ...(mealRes.moodHealNote ? { moodHealNote: mealRes.moodHealNote } : {}),
-    ...(mealRes.clearedBadMood ? { clearedBadMood: mealRes.clearedBadMood } : {}),
-    ...(mealRes.healingBounceNote ? { healingBounceNote: mealRes.healingBounceNote } : {}),
-    ...(festivalNote ? { festivalNote } : {}),
-    ...(dumplingFortune ? { dumplingFortune } : {}),
-    ...(festivalEgg ? { festivalEgg } : {}),
+    pending: true,
+    ...(mealPlan?.mainMealBuffSummary ? { mainMealBuffSummary: mealPlan.mainMealBuffSummary } : {}),
+    ...(mealPlan?.mealOverflowNote ? { mealOverflowNote: mealPlan.mealOverflowNote } : {}),
+    ...(mealPlan?.foodMoodHealNote ? { moodHealNote: mealPlan.foodMoodHealNote } : {}),
+    ...(mealPlan?.clearedBadMood ? { clearedBadMood: mealPlan.clearedBadMood } : {}),
+    ...(mealPlan?.healingBounceNote ? { healingBounceNote: mealPlan.healingBounceNote } : {}),
+    ...(mealPlan?.festivalNote ? { festivalNote: mealPlan.festivalNote } : {}),
+    ...(mealPlan?.dumplingFortune ? { dumplingFortune: mealPlan.dumplingFortune } : {}),
+    ...(mealPlan?.festivalEgg ? { festivalEgg: mealPlan.festivalEgg } : {}),
   };
 }
 
-/**
- * 单 23：正餐配点重配（每餐限 1 次、0 精力、expiresAtMs 严禁顺延续时）。
- * 校验失败时 activeMealBuff / activeItemBuffs 零变更。
- */
 export function applyMealAllocate(
   state: RecipeHostState & { homeDecor?: HomeDecorState },
   rawAllocations: unknown,
@@ -1677,18 +2204,19 @@ function makeWorkOutput(item: Omit<WorkOutputItem, 'id' | 'count'>): WorkOutputI
 
 export function addWorkOutputEntry(
   outputs: WorkOutputItem[],
-  item: Omit<WorkOutputItem, 'id' | 'count'>,
+  item: Omit<WorkOutputItem, 'id' | 'count'> & { count?: number },
 ): WorkOutputItem {
-  const hit = outputs.find((x) => x.jobId === item.jobId && x.name === item.name && x.quality === item.quality
-    && Boolean(x.nonResellable) === Boolean(item.nonResellable) && x.orderId === item.orderId
-    && x.makerName === item.makerName && !x.lockedInCabinet);
+  const qty = Math.max(1, Math.round(Number(item.count) || 1));
+  const key = workOutputStackKey({ ...item, archived: false });
+  const hit = outputs.find((x) => !x.archived && !x.lockedInCabinet && workOutputStackKey(x) === key);
   if (hit) {
-    hit.count += 1;
+    hit.count += qty;
     hit.value = Math.max(hit.value, item.value);
     hit.createdAt = item.createdAt;
     return hit;
   }
-  const row = makeWorkOutput(item);
+  const row = makeWorkOutput({ ...item, count: qty });
+  row.count = qty;
   outputs.push(row);
   return row;
 }
@@ -2630,17 +3158,93 @@ export function evaluateAllWorkbenchRecipes(
   return list.map((wb) => evaluateWorkbenchRecipe(state, wb));
 }
 
+export function isTeaDrinkWorkbenchRecipe(wb: Pick<WorkbenchRecipeDef, 'id' | 'station'>): boolean {
+  return wb.station === 'tea' && wb.id !== 'wb_beeswax_candle' && wb.id !== 'wb_tea_osmanthus_cookie_tin';
+}
+
+export function classifyWorkOutputConsume(
+  wo: Pick<WorkOutputItem, 'jobId' | 'name' | 'source'> & Partial<WorkOutputItem>,
+  eff: WorkbenchItemEffect,
+): 'non_edible' | 'drink' | 'snack' {
+  // 负例优先：纪念品/蜡烛/抱枕/穿戴/媒体/照护/非食品先判非食用，0 分钟即时。
+  if (eff.nonEdible === true) return 'non_edible';
+  if (wo.jobId === 'wb_beeswax_candle' || wo.jobId === 'wb_goose_pillow') return 'non_edible';
+  if (wo.jobId.startsWith('shop-souvenir-') || wo.jobId.startsWith('shop-craft-')) return 'non_edible';
+  if (eff.buff?.stackKey === 'aroma' || eff.buff?.stackKey === 'bedding') return 'non_edible';
+  const slot = eff.buff?.slot;
+  if (slot === 'wear_carry' || slot === 'media_read' || slot === 'care_agri') return 'non_edible';
+  const ce = wo.consumeEffect;
+  if (ce?.kind === 'drink') return 'drink';
+  if (ce?.kind === 'snack') return 'snack';
+  if (wo.jobId.startsWith('market-drink-') || wo.jobId.startsWith('shop-drink-')) return 'drink';
+  if (wo.jobId.startsWith('market-snack-')) return 'snack';
+  const wb = WORKBENCH_RECIPES.find((r) => r.id === wo.jobId);
+  if (wb && isTeaDrinkWorkbenchRecipe(wb)) return 'drink';
+  if (wb && (wb.id === 'wb_tea_osmanthus_cookie_tin' || wb.id === 'wb_cured_delicacy' || wb.id === 'wb_agri_dried_fruit_jar')) return 'snack';
+  // 非纪念品普通厨艺试吃（带 foodGain 的职业副产）
+  if (eff.foodGain && eff.foodGain > 0) return 'snack';
+  if (eff.energyBoost && eff.energyBoost > 0) return 'drink';
+  return 'non_edible';
+}
+
 export function resolveWorkOutputEffect(
-  item: Pick<WorkOutputItem, 'jobId' | 'domain' | 'name'>,
+  item: Pick<WorkOutputItem, 'jobId' | 'domain' | 'name'> & Partial<WorkOutputItem>,
   customWorkbenches: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES,
 ): WorkbenchItemEffect {
+  if (item.consumeEffect) {
+    const ce = item.consumeEffect;
+    const snapBuff = item.shopDrinkSnapshot?.buff;
+    return {
+      moodDelta: {
+        ...(ce.moodCozy ? { cozy: ce.moodCozy } : {}),
+        ...(ce.moodFatigue ? { fatigue: ce.moodFatigue } : {}),
+        ...(ce.moodGloom ? { gloom: ce.moodGloom } : {}),
+      },
+      ...(snapBuff ? {
+        buff: {
+          buffId: snapBuff.buffId,
+          slot: snapBuff.slot,
+          ...(snapBuff.stackKey ? { stackKey: snapBuff.stackKey } : {}),
+          durationHours: snapBuff.durationHours,
+          summary: snapBuff.summary,
+          modifiers: { ...snapBuff.modifiers },
+          buffAlreadyQualityScaled: true,
+        },
+      } : {}),
+      portable: ce.portable !== false,
+      displayableInCabinet: false,
+      ...(ce.foodGain !== undefined ? { foodGain: ce.foodGain } : {}),
+      ...(ce.funGain !== undefined ? { funGain: ce.funGain } : {}),
+      ...(ce.energyBoost !== undefined ? { energyBoost: ce.energyBoost } : {}),
+    };
+  }
+  if (item.shopDrinkSnapshot?.buff) {
+    const b = item.shopDrinkSnapshot.buff;
+    return {
+      moodDelta: {},
+      buff: {
+        buffId: b.buffId,
+        slot: b.slot,
+        ...(b.stackKey ? { stackKey: b.stackKey } : {}),
+        durationHours: b.durationHours,
+        summary: b.summary,
+        modifiers: { ...b.modifiers },
+        buffAlreadyQualityScaled: true,
+      },
+      portable: true,
+      displayableInCabinet: false,
+    };
+  }
   if (item.jobId.startsWith('shop-souvenir-') || item.jobId.startsWith('shop-craft-')) {
     return { moodDelta: { cozy: 2 }, portable: true };
   }
   const wb = customWorkbenches.find((r) => r.id === item.jobId)
     ?? WORKBENCH_RECIPES.find((r) => r.id === item.jobId)
-    ?? WORKBENCH_RECIPES.find((r) => r.name === item.name);
+    ?? (item.customRecipe ? undefined : WORKBENCH_RECIPES.find((r) => r.name === item.name));
   if (wb?.effect) return wb.effect;
+  if (item.customRecipe) {
+    return { moodDelta: {}, portable: true, displayableInCabinet: false };
+  }
   return resolveJobOutputEffect(item.jobId, item.domain, item.name);
 }
 
@@ -2739,6 +3343,7 @@ export function beginCraftActivity(
   opts: {
     id: string; label: string; minutes: number; now: Date; scene?: string;
     pendingCraft?: PendingCraft;
+    pendingConsume?: PendingConsumeReward;
     mood?: NonNullable<RecipeHostState['activity']>['mood'];
   },
 ): number {
@@ -2759,6 +3364,7 @@ export function beginCraftActivity(
     costPaid: 0,
     ...(opts.scene ? { scene: opts.scene } : {}),
     ...(opts.pendingCraft ? { pendingCraft: opts.pendingCraft } : {}),
+    ...(opts.pendingConsume ? { pendingConsume: opts.pendingConsume } : {}),
     ...(opts.mood ? { mood: opts.mood } : {}),
   };
   stampActivityZone(state as unknown as LifeState);
@@ -2856,6 +3462,34 @@ export function applyWorkbenchCraft(
   const wbChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
     ? opts.ingredientChoices
     : undefined;
+  let useSkipEnergyBoost = false;
+  if (mode === 'use' && (wb.selfUse || wb.effect)) {
+    const effGuard = wb.effect;
+    const foodGuard = effGuard?.foodGain ?? wb.selfUse?.foodGain ?? 0;
+    const energyGuard = effGuard?.energyBoost ?? 0;
+    const hasOtherGuard = Boolean(
+      (Number(foodGuard) || 0) > 0
+      || (wb.selfUse?.funGain ?? 0) > 0
+      || wb.selfUse?.farmBoost
+      || wb.selfUse?.knowGain
+      || wb.selfUse?.moodText
+      || effGuard?.buff
+      || Object.values(effGuard?.moodDelta ?? {}).some((v) => Number(v) !== 0),
+    );
+    const guardRes = checkConsumeGuards(state, {
+      now,
+      foodGain: Number(foodGuard) || 0,
+      energyBoost: Number(energyGuard) || 0,
+      hasOtherEffects: hasOtherGuard,
+      minutes: wb.minutes,
+      isUseNow: false,
+      portableEnergyWork: false,
+    });
+    if (!guardRes.ok) {
+      return { ok: false, reason: guardRes.reason ?? '这会儿不方便享用。', paid: 0, cash: state.money.cash, usedSources: [] };
+    }
+    useSkipEnergyBoost = Boolean(guardRes.skipEnergyBoost);
+  }
   const wbPlan = planRecipeIngredientConsumption(state.pantry, wb.ingredients, wbChoices);
   if (!wbPlan.ok) {
     return { ok: false, reason: wbPlan.reason, paid: 0, cash: state.money.cash, usedSources: [] };
@@ -2881,121 +3515,84 @@ export function applyWorkbenchCraft(
   });
   const kd = knowledgeDomainForWorkbench(wb.station, wb.domain);
   const craftMoodDelta = wb.domain === 'craft' ? normalizeMoodBonus(opts.craftMoodBonus) : 0;
-
   if (mode === 'use' && (wb.selfUse || wb.effect)) {
-    gainWorkbenchExperience(state, wb.domain, kd, passives.knowledgeEfficiency, now);
     const su = wb.selfUse ?? {};
+    const pending: PendingConsumeReward = { atHome: opts.strictHome !== false };
     const notes: string[] = [];
+    const effectFoodGain = Math.max(0, Math.round(Number(wb.effect?.foodGain ?? 0) || 0));
+    const suFoodGain = Math.max(0, Math.round(Number(su.foodGain ?? 0) || 0));
     if (wb.effect) {
-      const fx = applyWorkbenchItemEffectToState(state, wb.id, wb.name, wb.effect, q.id, now);
-      if (fx.foodGain > 0) notes.push(`饱腹+${fx.foodGain}`);
-      if (fx.moodNotes.length) notes.push(fx.moodNotes.join(' '));
-      if (fx.buffNote) notes.push(fx.buffNote);
-      /*
-       * **做完当场喝掉，也得回精**（2026-12-11 反馈）。
-       *
-       * 原来 `energyBoost` 只在 `applyUseWorkOutput`（作品仓取用）里结算，
-       * 这一支绕过去了 —— 回执把饱腹、心情、Buff、娱乐逐项播报，唯独精力没动，
-       * 玩家没有对照组，只会以为「这杯本来就只回 Buff」。
-       * 现在两条路共用 `applyDrinkEnergyBoost`（本班 1 次 + 4h 冷却），结果也照实播报。
-       */
-      const drink = applyDrinkEnergyBoost(state, wb.effect, now);
-      if (drink.note) notes.push(drink.note);
-    } else if (su.foodGain) {
-      state.vitals.food = Math.min(100, state.vitals.food + su.foodGain);
-      notes.push(`饱腹+${su.foodGain}`);
+      const scaledMood = scaleMoodFacetDeltaForPending(wb.effect.moodDelta, q.id);
+      if (Object.keys(scaledMood).length) pending.moodFacetsDelta = scaledMood;
+      if (scaledMood) {
+        const parts: string[] = [];
+        if (scaledMood.cozy) parts.push(`惬意+${scaledMood.cozy}`);
+        if (scaledMood.focus) parts.push(`专注+${scaledMood.focus}`);
+        if (scaledMood.pride) parts.push(`自豪+${scaledMood.pride}`);
+        if (scaledMood.fatigue) parts.push(`疲惫${scaledMood.fatigue}`);
+        if (scaledMood.gloom) parts.push(`郁闷${scaledMood.gloom}`);
+        if (parts.length) notes.push(parts.join(' '));
+      }
+      if (effectFoodGain > 0) {
+        pending.foodGain = effectFoodGain;
+        notes.push(`饱腹+${effectFoodGain}`);
+      }
+      if ((wb.effect.funGain ?? 0) > 0) {
+        pending.funGain = Math.round(wb.effect.funGain!);
+      }
+      if (wb.effect.buff) {
+        const scaledBuff = qualityBuff(wb.effect.buff, q.id);
+        pending.buff = { ...scaledBuff, buffAlreadyQualityScaled: true };
+        pending.buffQuality = q.id;
+        pending.buffSourceItemId = wb.id;
+        pending.buffItemName = wb.name;
+        notes.push(`[${scaledBuff.durationHours}h 生效] ${scaledBuff.summary}`);
+      }
+      if ((wb.effect.energyBoost ?? 0) > 0) {
+        pending.energyBoost = wb.effect.energyBoost;
+        if (useSkipEnergyBoost) {
+          pending.skipEnergyBoost = true;
+          notes.push('茶饮提神回精冷却中，本次仅享心情与 Buff（不刷新冷却）');
+        } else notes.push(`精力回精+${wb.effect.energyBoost}`);
+      }
+    } else if (suFoodGain > 0) {
+      pending.foodGain = suFoodGain;
+      notes.push(`饱腹+${suFoodGain}`);
     }
-    if (su.funGain || craftMoodDelta !== 0) {
-      const df = Math.max(0, (su.funGain ?? 0) + craftMoodDelta);
-      state.vitals.fun = Math.min(100, state.vitals.fun + df);
-      if (df > 0) notes.push(`娱乐+${df}`);
+    const df = Math.max(0, (su.funGain ?? 0) + craftMoodDelta);
+    if (df > 0) {
+      pending.funGain = Math.max(0, Math.round(pending.funGain ?? 0)) + df;
+      notes.push(`娱乐+${df}`);
     }
     if (su.knowGain) {
-      state.knowledge = Math.min(100, state.knowledge + su.knowGain);
+      pending.knowGain = su.knowGain;
       notes.push(`见识+${su.knowGain}`);
     }
     if (su.moodText && su.moodHours) {
-      state.moodlets = state.moodlets.filter((m) => m.source !== wb.id);
-      state.moodlets.push({
-        id: `m-wb-${nowMs.toString(36)}`,
-        source: wb.id,
-        text: su.moodText,
-        kind: 'good',
-        expiresAt: new Date(nowMs + su.moodHours * 3_600_000).toISOString(),
-      });
+      pending.moodlet = { source: wb.id, text: su.moodText, hours: su.moodHours };
     }
-    if (su.farmBoost === 'fertilizer') {
-      const plots = state.farm?.plots ?? [];
-      let boosted = 0;
-      for (const p of plots) {
-        const mMs = Date.parse(p.matureAt);
-        if (Number.isFinite(mMs) && mMs > nowMs) {
-          p.matureAt = new Date(nowMs + Math.round((mMs - nowMs) * 0.85)).toISOString();
-          boosted += 1;
-        }
-      }
-      if (boosted > 0) {
-        notes.push(`已给 ${boosted} 块在种菜地施用（熟期缩短 15%）`);
-      } else {
-        addPantryItem(state.pantry, {
-          itemId: 'organic_fertilizer',
-          kind: 'craft_mat',
-          name: wb.name,
-          qty: 1,
-          freshVeg: false,
-          origin: 'home-grown',
-          unitCost: Math.max(1, matCost),
-          acquiredAt: now.toISOString(),
-        });
-        notes.push('菜地空着，已存入储物篮备用');
-      }
-    } else if (su.farmBoost === 'fish_bait') {
-      addPantryItem(state.pantry, {
-        itemId: 'fish_bait',
-        kind: 'craft_mat',
-        name: wb.name,
-        qty: 2,
-        freshVeg: false,
-        origin: 'home-grown',
-        unitCost: Math.max(1, Math.round(wb.materialCost / 2)),
-        acquiredAt: now.toISOString(),
-      });
-      notes.push('制出 2 份复合鱼饵入储物篮，喂养鱼塘或禽舍可免现金饲料费');
-    } else if (su.farmBoost === 'fert_compost') {
-      addPantryItem(state.pantry, {
-        itemId: 'fert_compost',
-        kind: 'craft_mat',
-        name: '农家有机堆肥',
-        qty: 1,
-        freshVeg: false,
-        origin: 'home-grown',
-        unitCost: Math.max(1, matCost),
-        acquiredAt: now.toISOString(),
-      });
-      notes.push('制出 1 袋农家有机堆肥（fert_compost）存入储物篮，可直接用于菜地施肥');
-    } else if (su.farmBoost === 'feed_grain_mix') {
-      addPantryItem(state.pantry, {
-        itemId: 'feed_grain_mix',
-        kind: 'craft_mat',
-        name: '五谷精拌料',
-        qty: 1,
-        freshVeg: false,
-        origin: 'home-grown',
-        unitCost: Math.max(1, matCost),
-        acquiredAt: now.toISOString(),
-      });
-      notes.push('制出 1 袋五谷精拌料（feed_grain_mix）存入储物篮，可直接投喂禽舍/畜棚');
+    if (su.farmBoost) {
+      pending.farmBoost = su.farmBoost;
+      pending.farmBoostItemName = wb.name;
+      pending.farmBoostMaterialCost = Math.max(1, Math.round(Number(wb.materialCost) || 1));
+      if (su.farmBoost === 'fertilizer') notes.push('菜地施用后熟期缩短 15%');
+      else if (su.farmBoost === 'fish_bait') notes.push('制出 2 份复合鱼饵入储物篮，喂养鱼塘或禽舍可免现金饲料费');
+      else if (su.farmBoost === 'fert_compost') notes.push('制出 1 袋农家有机堆肥（fert_compost）存入储物篮，可直接用于菜地施肥');
+      else if (su.farmBoost === 'feed_grain_mix') notes.push('制出 1 袋五谷精拌料（feed_grain_mix）存入储物篮，可直接投喂禽舍/畜棚');
     }
+    pending.knowledgeProgress = { amount: 0.12, domain: kd, efficiency: passives.knowledgeEfficiency };
+    pending.skillExp = { domain: wb.domain, amount: 1.2 };
     const effectText = notes.join('，') || '自用完成';
-    /* 做出来再喝掉，也得先把那 `minutes` 花掉（原来这一支是瞬时的）。 */
+    pending.memoryTexts = [`在${wb.stationLabel}亲手做了【${q.label}】「${wb.name}」（${effectText}）。`];
+    /* 做出来再喝掉/用掉，也要占满 minutes，全部效果延后至完工一次发放。 */
     const useMins = beginCraftActivity(state, {
       id: 'workbench',
       label: `在「${wb.stationLabel}」做「${wb.name}」并自用`,
       minutes: wb.minutes,
       now,
       scene: wb.stationLabel,
+      pendingConsume: pending,
     });
-    pushMemory(state, `在${wb.stationLabel}亲手做了【${q.label}】「${wb.name}」（${effectText}），前后 ${useMins} 分钟。`, now);
     state.updatedAt = now.toISOString();
     return { ok: true, recipe: wb, mode: 'use', paid: matCost, cash: state.money.cash, usedSources, qualityLabel: q.label, effectText, minutes: useMins };
   }
@@ -3058,19 +3655,13 @@ export function applyDrinkEnergyBoost(
   const tiredBounce = Boolean(state.moodFacets && state.moodFacets.fatigue >= 65);
   const effectiveAmt = tiredBounce ? Math.round(amt * 1.4) : amt;
 
-  const nowMs = now.getTime();
-  const hasActiveTask = Boolean(state.activity && Date.parse(state.activity.until) > nowMs);
-  const actKey = hasActiveTask && state.activity ? `${state.activity.id}:${state.activity.from}` : '';
-  const usedThisShift = Boolean(actKey && state.drinkEnergyActivityKey === actKey);
-  const lastMs = state.drinkEnergyLastAt ? Date.parse(state.drinkEnergyLastAt) : NaN;
-  const cooldownLeftMs = Number.isFinite(lastMs) ? (lastMs + DRINK_ENERGY_COOLDOWN_MS - nowMs) : 0;
-
-  if (!usedThisShift && cooldownLeftMs <= 0) {
+  const cd = checkDrinkEnergyCooldown(state, now);
+  if (cd.ok) {
     const beforeE = state.vitals.energy;
     state.vitals.energy = Math.min(100, Math.round((beforeE + effectiveAmt) * 100) / 100);
     const gained = Math.max(0, Math.round((state.vitals.energy - beforeE) * 10) / 10);
     state.drinkEnergyLastAt = now.toISOString();
-    if (actKey) state.drinkEnergyActivityKey = actKey;
+    if (cd.actKey) state.drinkEnergyActivityKey = cd.actKey;
     if (state.vitals.energy >= 45 && state.nagged) {
       delete state.nagged.energy;
       delete state.nagged['crit:energy'];
@@ -3083,10 +3674,10 @@ export function applyDrinkEnergyBoost(
         : '精力已满（本次记入 4h 回精冷却）',
     };
   }
-  if (usedThisShift) {
+  if (cd.usedThisShift) {
     return { gained: 0, note: '本班任务已喝过 1 次提神饮品回精，本次仅享心情与 Buff' };
   }
-  const remMins = Math.max(1, Math.ceil(cooldownLeftMs / 60_000));
+  const remMins = Math.max(1, Math.ceil(cd.cooldownLeftMs / 60_000));
   const remTxt = remMins >= 60
     ? `${Math.floor(remMins / 60)}小时${remMins % 60 ? `${remMins % 60}分钟` : ''}`
     : `${remMins}分钟`;
@@ -3103,7 +3694,7 @@ export function applyUseWorkOutput(
   query: string,
   mode: ItemUseMode,
   now: Date,
-  opts: { inTrip?: boolean; customWorkbench?: readonly WorkbenchRecipeDef[] } = {},
+  opts: { inTrip?: boolean; customWorkbench?: readonly WorkbenchRecipeDef[]; owner?: string; isUseNow?: boolean } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -3111,6 +3702,8 @@ export function applyUseWorkOutput(
   mode: ItemUseMode;
   effectText?: string;
   energyGained?: number;
+  started?: boolean;
+  pending?: boolean;
 } {
   const q = String(query || '').trim().toLowerCase();
   const list = state.workOutputs ?? [];
@@ -3231,22 +3824,127 @@ export function applyUseWorkOutput(
     };
   }
 
-  const fx = applyWorkbenchItemEffectToState(state, wo.jobId, wo.name, eff, wo.quality, now);
-  const drink = applyDrinkEnergyBoost(state, eff, now);
-  const energyGained = drink.gained;
-  const energyNote = drink.note;
+  const cls = classifyWorkOutputConsume(wo, eff);
+  if (cls === 'non_edible') {
+    const fx = applyWorkbenchItemEffectToState(state, wo.jobId, wo.name, eff, wo.quality, now);
+    const drink = applyDrinkEnergyBoost(state, eff, now);
+    const energyGained = drink.gained;
+    const energyNote = drink.note;
+    wo.count -= 1;
+    state.workOutputs = state.workOutputs!.filter((w) => w.count > 0 || w.lockedInCabinet);
+    const notes: string[] = [];
+    if (energyNote) notes.push(energyNote);
+    if (fx.foodGain > 0) notes.push(`饱腹+${fx.foodGain}`);
+    if (fx.moodNotes.length) notes.push(fx.moodNotes.join(' '));
+    if (fx.buffNote) notes.push(fx.buffNote);
+    const effectText = notes.join('，') || '已完成自用赏玩';
+    pushMemory(state, `取用作品仓里的【${wo.qualityLabel}】「${wo.name}」（${effectText}）。`, now);
+    state.updatedAt = now.toISOString();
+    return { ok: true, mode, item: wo, effectText, ...(energyGained > 0 ? { energyGained } : {}) };
+  }
+
+  // 可吃喝（饮品 5 分钟 / 零食 3 分钟）：扣货前统一守卫（忙占/打工便携应急/饱腹/冷却前置）。
+  const wbDef = (opts.customWorkbench ?? WORKBENCH_RECIPES).find((r) => r.id === wo.jobId)
+    ?? WORKBENCH_RECIPES.find((r) => r.id === wo.jobId);
+  const directFood = Math.max(0, Number(eff.foodGain ?? 0) || 0);
+  const directFun = Math.max(0, Number(eff.funGain ?? 0) || 0);
+  const baseFoodGain = wo.consumeEffect ? directFood : Math.max(directFood, Math.max(0, Number(wbDef?.selfUse?.foodGain ?? 0) || 0));
+  const baseFunGain = directFun + (wo.consumeEffect ? 0 : Math.max(0, Number(wbDef?.selfUse?.funGain ?? 0) || 0));
+  const energyBoost = Math.max(0, Number(eff.energyBoost ?? 0) || 0);
+  const moodDelta = eff.moodDelta ?? {};
+  const hasOtherEffects = Boolean(
+    baseFoodGain > 0 || baseFunGain > 0 || eff.buff
+    || Object.values(moodDelta).some((v) => Number(v) !== 0),
+  );
+  const minutes = cls === 'drink' ? 5 : 3;
+  const guard = checkConsumeGuards(state, {
+    now,
+    foodGain: baseFoodGain,
+    energyBoost,
+    hasOtherEffects,
+    minutes,
+    isUseNow: opts.isUseNow === true,
+    portableEnergyWork: eff.portable === true && energyBoost > 0,
+  });
+  if (!guard.ok) {
+    return { ok: false, mode, item: wo, reason: guard.reason ?? '这会儿不方便享用。' };
+  }
+
+  const pending: PendingConsumeReward = { atHome: opts.inTrip ? false : true };
+  if (baseFoodGain > 0) pending.foodGain = Math.round(baseFoodGain);
+  if (baseFunGain > 0) pending.funGain = Math.round(baseFunGain);
+  if (energyBoost > 0) {
+    pending.energyBoost = energyBoost;
+    if (guard.skipEnergyBoost) pending.skipEnergyBoost = true;
+  }
+  let moodDeltaPending: Partial<MoodFacets> = {};
+  if (wo.consumeEffect) {
+    const ce = wo.consumeEffect;
+    if (ce.moodCozy) moodDeltaPending.cozy = ce.moodCozy;
+    if (ce.moodFatigue) moodDeltaPending.fatigue = ce.moodFatigue;
+    if (ce.moodGloom) moodDeltaPending.gloom = ce.moodGloom;
+  } else {
+    moodDeltaPending = scaleMoodFacetDeltaForPending(eff.moodDelta, wo.quality);
+  }
+  if (Object.keys(moodDeltaPending).length) pending.moodFacetsDelta = moodDeltaPending;
+  if (eff.buff) {
+    const finalBuff = eff.buff.buffAlreadyQualityScaled
+      ? { ...eff.buff, buffAlreadyQualityScaled: true }
+      : { ...qualityBuff(eff.buff, wo.quality), buffAlreadyQualityScaled: true };
+    pending.buff = finalBuff;
+    pending.buffQuality = wo.quality;
+    pending.buffSourceItemId = wo.jobId;
+    pending.buffItemName = wo.name;
+  }
+  const receipt: PendingUsageReceipt | undefined = wo.orderId && (wo.source === 'shop' || wo.source === 'stall' || wo.orderId.startsWith('shpo_'))
+    ? {
+        owner: String(opts.owner ?? ''),
+        source: wo.source === 'shop' || wo.orderId.startsWith('shpo_') ? 'shop' : 'stall',
+        orderId: wo.orderId,
+        itemName: wo.name,
+        ...(wo.makerName ? { makerName: wo.makerName } : {}),
+        itemId: wo.jobId,
+      }
+    : undefined;
+
+  if (guard.emergencyWorkSip && state.activity) {
+    // 打工中便携提神茶饮应急啜饮：绝不替换当前 activity，本班 1 次 + 4h 冷却。
+    const actKey = `${state.activity.id}:${state.activity.from}`;
+    const beforeEnergy = state.vitals.energy;
+    finishPendingConsume(state, pending, now, actKey);
+    wo.count -= 1;
+    state.workOutputs = state.workOutputs!.filter((w) => w.count > 0 || w.lockedInCabinet);
+    recordUsageReceiptOnComplete(state, receipt, now);
+    const gain = Math.max(0, Math.round((state.vitals.energy - beforeEnergy) * 10) / 10);
+    const bits: string[] = [];
+    if (gain > 0) bits.push(`精力+${gain}`);
+    if (pending.foodGain) bits.push(`饱腹+${pending.foodGain}`);
+    if (pending.funGain) bits.push(`娱乐+${pending.funGain}`);
+    if (pending.buff) bits.push(`Buff「${pending.buff.summary}」`);
+    const effectText = `${bits.length ? bits.join('、') : '精力已满'}（打工应急啜饮，不打断工作）`;
+    pushMemory(state, `一边忙手头的事一边啜了口【${wo.qualityLabel}】「${wo.name}」，${effectText}。`, now);
+    return { ok: true, mode, item: wo, effectText, ...(gain > 0 ? { energyGained: gain } : {}) };
+  }
+
+  // 空闲（或合法工间窗内）：扣 1 份并启动 3/5 分钟轻量短读条，全部效果入 pendingConsume 完工发放。
   wo.count -= 1;
   state.workOutputs = state.workOutputs!.filter((w) => w.count > 0 || w.lockedInCabinet);
-
-  const notes: string[] = [];
-  if (energyNote) notes.push(energyNote);
-  if (fx.foodGain > 0) notes.push(`饱腹+${fx.foodGain}`);
-  if (fx.moodNotes.length) notes.push(fx.moodNotes.join(' '));
-  if (fx.buffNote) notes.push(fx.buffNote);
-  const effectText = notes.join('，') || '已完成自用赏玩';
-  pushMemory(state, `取用作品仓里的【${wo.qualityLabel}】「${wo.name}」（${effectText}）。`, now);
-  state.updatedAt = now.toISOString();
-  return { ok: true, mode, item: wo, effectText, ...(energyGained > 0 ? { energyGained } : {}) };
+  startSnackDrinkActivity(state, {
+    name: wo.name,
+    minutes,
+    now,
+    pendingConsume: pending,
+    ...(receipt ? { pendingUsageReceipt: receipt } : {}),
+    label: `享用「${wo.name}」`,
+    scene: cls === 'drink' ? '家里餐桌前（慢慢喝一杯）' : '家里餐桌前（吃点小食）',
+  });
+  const previewBits: string[] = [];
+  if (pending.foodGain) previewBits.push(`饱腹+${pending.foodGain}`);
+  if (pending.funGain) previewBits.push(`娱乐+${pending.funGain}`);
+  if (pending.energyBoost && !pending.skipEnergyBoost) previewBits.push(`回精+${pending.energyBoost}`);
+  if (pending.buff) previewBits.push(`Buff「${pending.buff.summary}」`);
+  const effectText = `开始享用【${wo.qualityLabel}】「${wo.name}」，约 ${minutes} 分钟完成${previewBits.length ? `（完工后：${previewBits.join('、')}）` : ''}。`;
+  return { ok: true, mode, item: wo, effectText, started: true, pending: true };
 }
 
 function calcCertChance(knowledge: number, need: number, moodDelta = 0): number {

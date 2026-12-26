@@ -555,7 +555,8 @@ test('2⑥ 荣誉柜与旅行陈列角双向互斥；未购荣誉柜拆箱报 CA
 });
 
 test('2⑦ 11 处原漏传 computeTotalMood 调用点统一走 computeMoodBaselineOpts：保留舒适称号与柜加成，离家归零', () => {
-  const expect = { 'fish-shop.ts': 2, 'hobbies-comp.ts': 2, 'home-pets.ts': 1, 'hub-visits.ts': 1, 'recipes.ts': 2, 'state.ts': 4 };
+  // 单 47：小店 main_meal/drink 不再当场改心情 facets（打包延后到消费完工），fish-shop 仅保留 lounge_ticket 即时夜色余韵一处。
+  const expect = { 'fish-shop.ts': 1, 'hobbies-comp.ts': 2, 'home-pets.ts': 1, 'hub-visits.ts': 1, 'recipes.ts': 2, 'state.ts': 4 };
   for (const [file, n] of Object.entries(expect)) {
     const src = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
     assert.ok((src.match(/computeMoodBaselineOpts\(/g) || []).length >= n, `${file} 至少 ${n} 处统一入口`);

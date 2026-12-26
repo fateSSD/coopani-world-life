@@ -733,6 +733,17 @@ export interface MarketItem {
   funGain?: number;
   freshVeg?: boolean;
   discounted?: boolean;
+  itemKind?: 'produce' | 'meal' | 'snack' | 'drink' | 'novelty';
+}
+
+function inferMarketItemKind(item: string, foodGain?: number, funGain?: number): NonNullable<MarketItem['itemKind']> {
+  if (item === '青菜豆腐' || item === '番茄鸡蛋面料') return 'produce';
+  if (/磁带|书签|连环画|盲盒/.test(item)) return 'novelty';
+  if (/龙井|绿豆汤|灰豆|醪糟|酸奶|甜醅/.test(item)) return 'drink';
+  if (/香椿青团|冰粉|定胜糕|冰糖葫芦|豆干|栗子|藕粉|双皮奶|驴打滚|豌豆黄/.test(item)) return 'snack';
+  if (/片儿川|面|水饺|锅盔|虾饺|艇仔粥|肠粉|肉饼|小鱼干|红薯|糖藕/.test(item)) return 'meal';
+  if ((foodGain ?? 0) <= 0 && (funGain ?? 0) > 0) return 'novelty';
+  return 'snack';
 }
 
 /**
@@ -778,6 +789,7 @@ export function marketCatalogOf(
       funGain: 6,
       freshVeg: win?.id === 'morning-market',
       discounted: win?.id === 'morning-market',
+      itemKind: 'produce',
     },
     {
       item: '番茄鸡蛋面料',
@@ -788,6 +800,7 @@ export function marketCatalogOf(
       funGain: 6,
       freshVeg: win?.id === 'morning-market',
       discounted: win?.id === 'morning-market',
+      itemKind: 'produce',
     },
     {
       item: '小鱼干配菜',
@@ -797,6 +810,7 @@ export function marketCatalogOf(
       foodGain: 32,
       funGain: 8,
       discounted: win?.id === 'night-clearance',
+      itemKind: 'meal',
     },
     {
       item: sea.item,
@@ -806,6 +820,7 @@ export function marketCatalogOf(
       foodGain: sea.food,
       funGain: sea.fun,
       discounted: win?.id === 'night-clearance',
+      itemKind: inferMarketItemKind(sea.item, sea.food, sea.fun),
     },
   ];
 
@@ -826,18 +841,19 @@ export function marketCatalogOf(
       foodGain: 34,
       funGain: 10,
       discounted: true,
+      itemKind: 'snack',
     });
   }
   if (win?.id === 'weekend-flea') {
     if (route.tier === 2 && route.builtinCity === '北京') {
       list.push(
-        { item: '琉璃厂旧连环画', price: 14, unit: '本', tag: '周末旧书文玩集', foodGain: 0, funGain: 26 },
-        { item: '老胡同铜纹书签', price: 8, unit: '枚', tag: '周末集市', foodGain: 0, funGain: 20 },
+        { item: '琉璃厂旧连环画', price: 14, unit: '本', tag: '周末旧书文玩集', foodGain: 0, funGain: 26, itemKind: 'novelty' },
+        { item: '老胡同铜纹书签', price: 8, unit: '枚', tag: '周末集市', foodGain: 0, funGain: 20, itemKind: 'novelty' },
       );
     } else {
       list.push(
-        { item: '旧磁带随身听小带', price: 14, unit: '盘', tag: '周末旧货集', foodGain: 0, funGain: 26 },
-        { item: '街口扭蛋机盲盒', price: 5, unit: '颗', tag: '周末集市', foodGain: 0, funGain: 20 },
+        { item: '旧磁带随身听小带', price: 14, unit: '盘', tag: '周末旧货集', foodGain: 0, funGain: 26, itemKind: 'novelty' },
+        { item: '街口扭蛋机盲盒', price: 5, unit: '颗', tag: '周末集市', foodGain: 0, funGain: 20, itemKind: 'novelty' },
       );
     }
   }
@@ -852,6 +868,7 @@ export function marketCatalogOf(
         foodGain: sk.foodGain,
         funGain: sk.funGain,
         discounted: win?.id === 'night-clearance',
+        itemKind: inferMarketItemKind(sk.item, sk.foodGain, sk.funGain),
       });
     }
   }
@@ -1007,6 +1024,33 @@ export interface WorkOutputItem {
   orderId?: string;
   usedReceipt?: boolean;
   archived?: boolean;
+  customRecipe?: boolean;
+  shopDrinkSnapshot?: import('./fish-shop.ts').ShopRecipeSnapshot;
+  consumeEffect?: {
+    kind: 'drink' | 'snack';
+    foodGain?: number;
+    funGain?: number;
+    energyBoost?: number;
+    portable?: boolean;
+    moodCozy?: number;
+    moodFatigue?: number;
+    moodGloom?: number;
+  };
+  source?: 'shop' | 'stall' | 'market' | 'craft';
+}
+
+export function workOutputStackKey(w: Pick<WorkOutputItem,
+  'jobId' | 'name' | 'quality' | 'nonResellable' | 'orderId' | 'makerName' | 'customRecipe' | 'shopDrinkSnapshot' | 'consumeEffect' | 'source' | 'archived'
+>): string {
+  const snap = w.shopDrinkSnapshot ? JSON.stringify(w.shopDrinkSnapshot) : '';
+  const ce = w.consumeEffect ? JSON.stringify(w.consumeEffect) : '';
+  return [
+    w.jobId, w.name, w.quality,
+    String(Boolean(w.nonResellable)),
+    w.orderId ?? '', w.makerName ?? '',
+    String(Boolean(w.customRecipe)), snap, ce,
+    w.source ?? '', String(Boolean(w.archived)),
+  ].join('|');
 }
 
 export const JOB_OUTPUT_CATALOG: Record<string, { name: string; basePrice: number; stallCategory: TownStallCategory }> = {

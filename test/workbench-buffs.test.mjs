@@ -165,17 +165,24 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
     assert.equal(s.activeItemBuffs[0].buffId, 'wb_music_city_symphony');
     assert.equal(Math.round((s.activeItemBuffs[0].expiresAtMs - t1.getTime()) / 3_600_000), 144);
 
-    // 3. 依次使用 drink + aroma + snack -> 与 media_read 共 4 槽满（异类不互顶）
+    // 3. 依次使用 drink（短读条完工）+ aroma + snack（短读条完工） -> 与 media_read 共 4 槽满（异类不互顶）
+    const finishDrink = (at) => {
+      assert.ok(s.activity && s.activity.id === 'snack_drink');
+      advance(s, new Date(s.activity.until));
+      return new Date(s.updatedAt);
+    };
     const t2 = new Date(t1.getTime() + 60_000);
     assert.equal(applyUseWorkOutput(s, 'w-tea-box', 'consume', t2).ok, true);
-    const t2b = new Date(t2.getTime() + 60_000);
+    const t2a = finishDrink(t2);
+    const t2b = new Date(t2a.getTime() + 60_000);
     assert.equal(applyUseWorkOutput(s, 'w-candle', 'consume', t2b).ok, true);
     const t2c = new Date(t2b.getTime() + 60_000);
     assert.equal(applyUseWorkOutput(s, 'w-cookie', 'consume', t2c).ok, true);
+    const t2d = finishDrink(t2c);
     assert.equal(s.activeItemBuffs.length, MAX_ACTIVE_ITEM_BUFFS);
 
     // 校验合并后全局硬上限：哪怕满家具 + 高品制品，仍然严卡 0.30 / 0.30 / 0.25 / 0.22
-    const mergedPass = computeEffectivePassives(s.homeDecor, s.activeItemBuffs, t2c.getTime());
+    const mergedPass = computeEffectivePassives(s.homeDecor, s.activeItemBuffs, t2d.getTime());
     assert.ok(mergedPass.decayRelief <= 0.30);
     assert.ok(mergedPass.nightDecayRelief <= 0.30);
     assert.ok(mergedPass.loadRelief <= 0.30);
@@ -183,7 +190,7 @@ describe('七大职业工坊 56 项产出、统一 Buff/心情引擎、出工复
     assert.ok(mergedPass.craftQualityBonus <= 0.22);
 
     // 4. 再穿戴第 5 个不同类制品 wear_carry（真丝团扇）-> 淘汰最早的 media_read（w-music-symph），仍保持 <= 4 槽
-    const t3 = new Date(t2c.getTime() + 60_000);
+    const t3 = new Date(t2d.getTime() + 60_000);
     const u4 = applyUseWorkOutput(s, 'w-fan', 'equip_buff', t3);
     assert.equal(u4.ok, true);
     assert.equal(s.activeItemBuffs.length, MAX_ACTIVE_ITEM_BUFFS);

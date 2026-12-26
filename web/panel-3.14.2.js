@@ -7297,16 +7297,19 @@ const panels = {
             }
           }
           if (showCat('dish') && dishList.length) {
-            const filteredDish = dishList.filter((ds) => passInvQ(ds.quality));
+            const filteredDish = dishList.filter((ds) => (!stallBrowse.onlySellable || !ds.nonResellable) && passInvQ(ds.quality));
             if (filteredDish.length) {
               renderedInvAny = true;
               invBody.append(el('div', 'lf-subh', `成品菜格 (${filteredDish.length})`));
               const dChips = el('div', 'lf-chips');
               for (const ds of filteredDish) {
                 const qBadge = ds.qualityLabel ? `【${ds.qualityLabel}】` : '';
-                const dChip = el('span', 'lf-chip good clickable', `${qBadge}${ds.name}×${ds.qty}`);
-                hoverTip.attach(dChip, buildCookedDishTipSpec(ds, true, showAsk));
-                dChip.addEventListener('click', () => fillStallInputs(ds.name, ds.suggestedPrice || Math.max(12, (ds.unitCost || 5) * 3), ds.qty));
+                const sellable = !ds.nonResellable;
+                const dChip = el('span', sellable ? 'lf-chip good clickable' : 'lf-chip warn', `${qBadge}${ds.name}×${ds.qty}${sellable ? '' : ' · 🚫禁转卖'}`);
+                hoverTip.attach(dChip, buildCookedDishTipSpec(ds, sellable, showAsk));
+                if (sellable) {
+                  dChip.addEventListener('click', () => fillStallInputs(ds.name, ds.suggestedPrice || Math.max(12, (ds.unitCost || 5) * 3), ds.qty));
+                }
                 dChips.append(dChip);
               }
               invBody.append(dChips);
@@ -7359,7 +7362,15 @@ const panels = {
               invBody.append(spChips);
             }
           }
-          if (!renderedInvAny) invBody.append(el('p', 'lf-muted', '当前筛选条件下暂无库存物品。'));
+          if (!renderedInvAny) {
+            const allBoundDishesOnly = dishList.length > 0 && dishList.every((d) => d.nonResellable)
+              && (stallBrowse.invCat === 'dish' || stallBrowse.invCat === 'all');
+            invBody.append(el('p', 'lf-muted', allBoundDishesOnly
+              ? '成品菜格里的菜品全部为绑定自用（禁转卖），无法摆摊；仅可在家里热吃享用。'
+              : (stallBrowse.onlySellable
+                ? '已开启仅看可摆摊：当前没有可摆摊库存（绑定/禁转卖成品不参与摆摊）。'
+                : '当前筛选条件下暂无库存物品。')));
+          }
           invFold.append(invSum, invBody);
           bindFoldState(invFold, foldOpen, 'stallInv', invHint, '点击展开库存', '点击收起');
           stallMineBox.append(invFold);
@@ -7474,13 +7485,14 @@ const panels = {
           addPickerGroup('成品菜格', dishList.map((ds, idx) => {
             const qLab = ds.qualityLabel ? `【${ds.qualityLabel}】` : '';
             const sp = ds.suggestedPrice || Math.max(12, (ds.unitCost || 5) * 3);
+            const dis = Boolean(ds.nonResellable);
             return {
               key: `dish:${idx}`,
               name: ds.name,
               price: sp,
               qty: ds.qty ?? 1,
-              disabled: false,
-              label: `${qLab}${ds.name}×${ds.qty ?? 1} (${ask(sp)}${marketUnit})`,
+              disabled: dis,
+              label: `${qLab}${ds.name}×${ds.qty ?? 1} (${ask(sp)}${marketUnit})${dis ? ' (🚫禁摆摊)' : ''}`,
             };
           }));
           addPickerGroup('储物篮原料', pantryList.map((pi, idx) => {

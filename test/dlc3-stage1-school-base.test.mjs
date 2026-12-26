@@ -152,7 +152,9 @@ test('DLC3-2 duty-break 放行饮食休息与热饭、硬拦截出工搬家考�
     duty.activity = null;
   }
   assert.doesNotMatch(applyBuySpecialty(duty, '买特产', '杭州', T0, undefined, { inTrip: false }).reason ?? '', /占用/, 'duty-break 下买特产应放行');
-  assert.doesNotMatch(applyUseSpecialty(duty, '享用特产', T0).reason ?? '', /占用/, 'duty-break 下享用特产应放行');
+  const dutySpec = applyUseSpecialty(duty, '享用特产', T0);
+  assert.doesNotMatch(dutySpec.reason ?? '', /占用/, 'duty-break 下享用特产应放行');
+  duty.activity = null;
   // duty-break 仍硬拦截：出工 / 考证 / 搬家 / 本体上课 / 爱好外出
   assert.match(applyWork(duty, '出工', T0).reason ?? '', /占用/, 'duty-break 下出工应硬拦截');
   assert.match(applyCert(duty, '健康证', T0).reason ?? '', /占用/);

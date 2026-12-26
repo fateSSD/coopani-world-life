@@ -160,6 +160,8 @@ export interface WhaleState {
   pending?: { owner: string; key: string; path: string; body: Record<string, unknown> };
   purchase?: { owner: string; key: string; stallId: string; qty: number; currency?: MarketCurrency;
     shopId?: string; reservedOwn?: number; makerName?: string; quality?: string;
+    /** 单 47：请求前挂单所属进程清理代次，进程重启后重试须重新捕获。 */
+    generation?: number;
     /** 单 24：带券购买挂起单持久化券号与来源招贴，重试复用同券同单。 */
     couponId?: string; fromAdId?: string };
   shopRestock?: PendingShopRestock;
@@ -224,6 +226,7 @@ export function normWhale(raw: unknown): WhaleState | undefined {
   const t = raw.purchase;
   if (record(t) && str(t.owner) && str(t.key) && str(t.stallId) && nat(t.qty) && t.qty >= 1 && t.qty <= 99) {
     const common = { owner: t.owner, key: t.key, stallId: t.stallId, qty: t.qty,
+      ...(nat(t.generation) ? { generation: t.generation } : {}),
       ...(typeof t.couponId === 'string' && t.couponId.trim() ? { couponId: t.couponId.trim() } : {}),
       ...(typeof t.fromAdId === 'string' && t.fromAdId.trim() ? { fromAdId: t.fromAdId.trim() } : {}) };
     if (t.currency === 'legacy' && nat(t.reservedOwn) && t.reservedOwn > 0) {

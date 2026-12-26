@@ -241,9 +241,16 @@ test('3. 饮品店优先消耗作品仓现货（0 自有现金/0 精力、下架
     stall_id: freshShelfItem.id,
     quantity: 1,
   });
+  const boughtDrink = buyer.world.state.workOutputs.find((w) => w.name === drinkWb.name && w.source === 'shop');
+  assert.ok(boughtDrink, '买家购入小店饮品先打包入作品仓');
+  const { applyUseWorkOutput, advance } = await import('../src/state.ts');
+  const usedDrink = applyUseWorkOutput(buyer.world.state, boughtDrink.id, 'consume', now, {});
+  assert.equal(usedDrink.ok, true, usedDrink.reason);
+  advance(buyer.world.state, new Date(now.getTime() + 6 * 60_000));
+  buyer.world.state.activity = null;
   assert.ok(
     Array.isArray(buyer.world.state.activeItemBuffs) && buyer.world.state.activeItemBuffs.some((b) => b.itemId === drinkWb.id),
-    '买家饮用小店饮品后应真实写入 activeItemBuffs',
+    '买家饮用小店饮品完工后应真实写入 activeItemBuffs',
   );
 });
 

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld } from '../src/world.ts';
-import { WORKBENCH_RECIPES, addWorkOutputEntry } from '../src/state.ts';
+import { WORKBENCH_RECIPES, addWorkOutputEntry, applyUseWorkOutput, advance } from '../src/state.ts';
 
 const HAS_HUB = Boolean(process.env.HUB_ROOT);
 const JOURNEY_ROOT = process.env.JOURNEY_ROOT
@@ -284,7 +284,13 @@ test('真实 Hub 鱼的小店：跨城 scope=all 看得到买得到他城店；�
     const buyRes = await bBuy({ source: 'shop', itemId: itemId });
     assert.match(buyRes.text, /京城海棠茶寮/, `跨城购买成功：${buyRes.text}`);
     assert.match(buyRes.text, /店铺所在城市：北京/);
-    assert.ok((b.world.state.activeItemBuffs || []).some((bf) => bf.itemId === wb.id), '买家喝下跨城买来的茶写入真实 buff');
+    const boughtTea = b.world.state.workOutputs.find((w) => w.name === wb.name && w.source === 'shop');
+    assert.ok(boughtTea, '跨城购入茶饮先打包入作品仓');
+    const usedTea = applyUseWorkOutput(b.world.state, boughtTea.id, 'consume', NOW, {});
+    assert.equal(usedTea.ok, true, usedTea.reason);
+    advance(b.world.state, new Date(NOW.getTime() + 6 * 60_000));
+    b.world.state.activity = null;
+    assert.ok((b.world.state.activeItemBuffs || []).some((bf) => bf.itemId === wb.id), '买家喝下跨城买来的茶完工后写入真实 buff');
 
     // 4) 北京店主迁居兰州：Hub join 事务自动把 fish_shops.town_id 迁到 lanzhou-reedpond，shopNote 明确提示
     const shopId = s.world.myShopCache.id;

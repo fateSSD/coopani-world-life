@@ -20,6 +20,10 @@ import { LifeWorld } from '../src/world.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 
 const NOW = new Date('2026-12-17T10:00:00+08:00');
+const finishEat = (st, base = NOW, mins = 25) => {
+  advance(st, new Date(base.getTime() + mins * 60_000));
+  st.activity = null;
+};
 const silentHost = {
   log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
   pushEvent: async (e) => e,
@@ -139,6 +143,7 @@ test('ML-01 默认落位与全 78 菜覆盖：矩阵/预设/52 道正回精与 2
   }];
   const r = applyEatCookedDish(s, '西红柿炖牛腩', NOW);
   assert.equal(r.ok, true);
+  finishEat(s);
   assert.ok(s.activeMealBuff);
   assert.equal(s.activeMealBuff.tier, 2);
   assert.equal(s.activeMealBuff.totalPoints, 8);
@@ -159,6 +164,7 @@ test('ML-07 粤菜 3 档臻品 15 点精确落位锚点', () => {
   }];
   const r = applyEatCookedDish(s, yueFeast.name, NOW);
   assert.equal(r.ok, true);
+  finishEat(s);
   assert.deepEqual(s.activeMealBuff.allocations, anchor);
   assert.equal(s.activeMealBuff.totalPoints, 15);
   assert.equal((s.activeMealBuff.expiresAtMs - s.activeMealBuff.startedAtMs) / 3_600_000, 96);
@@ -182,6 +188,8 @@ test('ML-02 非法配点零扣料：cook(eat)/eat_dish/meal_allocate 硬拒且�
   const probe = JSON.parse(JSON.stringify(baseState));
   const okProbe = applyCookRecipe(probe, 'roast_sweet_potato', 'eat', NOW, { roll: 0.99 });
   assert.equal(okProbe.ok, true);
+  advance(probe, new Date(NOW.getTime() + 31 * 60_000));
+  probe.activity = null;
   assert.equal(probe.activeMealBuff.totalPoints, 5, '探针：本餐总点 5');
 
   const illegalCases = [
@@ -243,6 +251,8 @@ test('ML-02 非法配点零扣料：cook(eat)/eat_dish/meal_allocate 硬拒且�
     // 4) meal_allocate：先合法吃一顿 5 点餐，再验证非法重配零变更
     const sEat = await call('life_cook', { action: 'eat_dish', dish: '炭烤红薯' });
     assert.equal((sEat.text || '').includes('热好端上桌'), true);
+    advance(world.state, new Date(NOW.getTime() + 25 * 60_000));
+    world.state.activity = null;
     // 等吃完再重配（工具 0 精力、动作本身不检查忙闲）
     const beforeAlloc = snapMealState(world.state);
     const energyBeforeAlloc = world.state.vitals.energy;
@@ -283,6 +293,7 @@ test('ML-03 亲和×1.20 + 全局硬封顶 + 防双叠 + mood_buffer 缓释', as
   // 家常预设亲和含 work_load；10 点餐投 8 点 work_load（裸 18%×1.2 = 21.6%）
   const r = applyEatCookedDish(s, '西红柿炖牛腩', NOW, { mealAllocation: { work_load: 8 } });
   assert.equal(r.ok, true);
+  finishEat(s);
   assert.ok(s.activeMealBuff.affinities.includes('work_load'));
   const mealMods = computeMealBuffModifiers(s.activeMealBuff.allocations, s.activeMealBuff.affinities, s.activeMealBuff.flavorFamily, s.activeMealBuff.tier);
   assert.ok(Math.abs(mealMods.loadRelief - 0.216) < 1e-9, '亲和 work_load 8 点裸值 -21.6%');
@@ -306,6 +317,7 @@ test('ML-03 亲和×1.20 + 全局硬封顶 + 防双叠 + mood_buffer 缓释', as
     quality: 'exquisite', qualityLabel: '臻品', qty: 1, unitCost: 30, foodGain: 68, funGain: 20, cookedAt: NOW.toISOString(),
   }];
   applyEatCookedDish(cState, yueFeast.name, NOW);
+  finishEat(cState);
   assert.equal(cState.activeItemBuffs.some((b) => b.slot === MAIN_MEAL_SLOT && b.projectedFromActiveMeal === true), true);
   const epC = computeEffectivePassives(undefined, cState.activeItemBuffs, NOW.getTime(), undefined, { activeMealBuff: cState.activeMealBuff });
   assert.ok(Math.abs(epC.decayRelief - 0.216) < 1e-9, '投影槽不计，仅 activeMealBuff 计一次');
@@ -316,7 +328,8 @@ test('ML-03 亲和×1.20 + 全局硬封顶 + 防双叠 + mood_buffer 缓释', as
   ];
   const epLegacyWithMeal = computeEffectivePassives(undefined, withLegacy, NOW.getTime(), undefined, { activeMealBuff: cState.activeMealBuff });
   assert.ok(Math.abs(epLegacyWithMeal.decayRelief - 0.216) < 1e-9, '已有 activeMealBuff 时旧 main_meal 槽也不计');
-  const epLegacyNoMeal = computeEffectivePassives(undefined, withLegacy, NOW.getTime(), undefined, { activeMealBuff: null });
+  const legacyOnly = withLegacy.filter((b) => !b.projectedFromActiveMeal);
+  const epLegacyNoMeal = computeEffectivePassives(undefined, legacyOnly, NOW.getTime(), undefined, { activeMealBuff: null });
   assert.ok(Math.abs(epLegacyNoMeal.decayRelief - 0.12) < 1e-9, '无 activeMealBuff 时老档 main_meal 按旧逻辑生效');
 
   // mood_buffer：6 点亲和 25.2%，叠加后硬封顶 +30%；实际缓释 fatigue/gloom
@@ -327,6 +340,7 @@ test('ML-03 亲和×1.20 + 全局硬封顶 + 防双叠 + mood_buffer 缓释', as
     quality: 'exquisite', qualityLabel: '臻品', qty: 1, unitCost: 30, foodGain: 68, funGain: 20, cookedAt: NOW.toISOString(),
   }];
   applyEatCookedDish(ms, yueFeast.name, NOW, { mealAllocation: { mood_buffer: 6 } });
+  finishEat(ms);
   const epMood = computeEffectivePassives(undefined, ms.activeItemBuffs, NOW.getTime(), undefined, { activeMealBuff: ms.activeMealBuff });
   assert.ok(Math.abs(epMood.moodBuffer - 0.252) < 1e-9);
   const buffsCapped = [
@@ -361,7 +375,7 @@ test('ML-03 亲和×1.20 + 全局硬封顶 + 防双叠 + mood_buffer 缓释', as
     }];
     world.state.activity = null;
     applyEatCookedDish(world.state, '西红柿炖牛腩', NOW, { mealAllocation: { decay_resist: 2 } });
-    world.state.activity = null;
+    finishEat(world.state);
     const res = await call('life_cook', { action: 'meal_allocate', allocations: { work_load: 8 } });
     assert.match(res.text || '', /已重配/);
     assert.match(res.text || '', /合并生效/);
@@ -381,7 +395,7 @@ test('ML-04 单餐限重配 1 次且不续时，吃新餐重置', async () => {
       quality: 'exquisite', qualityLabel: '臻品', qty: 2, unitCost: 30, foodGain: 68, funGain: 20, cookedAt: NOW.toISOString(),
     }];
     applyEatCookedDish(world.state, yueFeast.name, NOW);
-    world.state.activity = null;
+    finishEat(world.state);
     const first = JSON.parse(JSON.stringify(world.state.activeMealBuff));
     assert.equal(first.reallocUsedCount, 0);
     assert.equal(first.totalPoints, 15);
@@ -413,14 +427,17 @@ test('ML-04 单餐限重配 1 次且不续时，吃新餐重置', async () => {
     const later = new Date(NOW.getTime() + 60_000);
     const s2 = JSON.parse(JSON.stringify(world.state));
     s2.activity = null;
+    s2.vitals.food = 50;
     const eat2 = applyEatCookedDish(s2, yueFeast.name, later);
     assert.equal(eat2.ok, true);
+    advance(s2, new Date(later.getTime() + 25 * 60_000));
+    s2.activity = null;
     assert.notEqual(s2.activeMealBuff.mealInstanceId, first.mealInstanceId);
     assert.equal(s2.activeMealBuff.reallocUsedCount, 0);
-    const re = applyMealAllocate(s2, { work_load: 5 }, later);
+    const re = applyMealAllocate(s2, { work_load: 5 }, new Date(later.getTime() + 20 * 60_000));
     assert.equal(re.ok, true);
     assert.equal(s2.activeMealBuff.reallocUsedCount, 1);
-    assert.equal(s2.activeMealBuff.expiresAtMs, later.getTime() + 96 * 3_600_000, '重配后保持新餐原到期时刻');
+    assert.equal(s2.activeMealBuff.expiresAtMs, later.getTime() + 20 * 60_000 + 96 * 3_600_000, '重配后保持新餐原到期时刻');
   } finally {
     await cleanup();
   }
@@ -435,6 +452,7 @@ test('ML-05 旅途在途/重载随身生效不双叠、与 aroma_drink 共存、
     quality: 'exquisite', qualityLabel: '臻品', qty: 1, unitCost: 30, foodGain: 68, funGain: 20, cookedAt: t0.toISOString(),
   }];
   applyEatCookedDish(s, yueFeast.name, t0);
+  finishEat(s, t0);
   s.activity = null;
   const mealId = s.activeMealBuff.mealInstanceId;
   // 与工坊饮品 aroma_drink 共存
@@ -480,7 +498,12 @@ test('ML-05 旅途在途/重载随身生效不双叠、与 aroma_drink 共存、
     shopId: 'shi_cui_1', shopName: '粤味轩', ownerName: '阿粤', itemName: yueFeast.name, itemKind: 'main_meal',
     quality: 'exquisite', qty: 1, totalWhale: 20, orderId: 'shpo_1', meta: { recipeId: yueFeast.id },
   }, t0);
-  assert.ok(shopRes.mainMealBuffSummary?.includes('96h'));
+  assert.ok(shopRes.cookedDishId, '小店正餐打包入成品菜格');
+  assert.equal(sShop.activeMealBuff ?? null, null, '购买时未写正餐 Buff');
+  const shopEat = applyEatCookedDish(sShop, '', t0, { exactDishId: shopRes.cookedDishId });
+  assert.equal(shopEat.ok, true, shopEat.reason);
+  assert.ok(shopEat.mainMealBuffSummary?.includes('96h'));
+  finishEat(sShop, t0);
   assert.ok(sShop.activeMealBuff);
   assert.deepEqual(sShop.activeMealBuff.allocations, { decay_resist: 8, mood_buffer: 6, study_gain: 1, work_load: 0, craft_quality: 0 });
   assert.equal(sShop.activeItemBuffs.some((b) => b.slot === MAIN_MEAL_SLOT && b.projectedFromActiveMeal), true);
@@ -582,6 +605,7 @@ test('ML-06 老档幂等归一化与旧 main_meal 过渡/自然到期', () => {
     modifiers: { decayRelief: 0.12 }, summary: '旧逻辑正餐',
   }];
   applyEatCookedDish(s2, '西红柿炖牛腩', NOW);
+  finishEat(s2);
 
   const mainEntries = s2.activeItemBuffs.filter((b) => b.slot === MAIN_MEAL_SLOT);
   assert.equal(mainEntries.length, 1, '旧 main_meal 被新餐覆盖移除');
@@ -598,7 +622,7 @@ test('ML-06 老档幂等归一化与旧 main_meal 过渡/自然到期', () => {
     quality: 'common', qualityLabel: '普通', qty: 1, unitCost: 3, foodGain: 38, funGain: 10, cookedAt: NOW.toISOString(),
   }];
   applyEatCookedDish(s3, '炭烤红薯', NOW);
-  s3.activity = null;
+  finishEat(s3);
   advance(s3, new Date(NOW.getTime() + 13 * 3_600_000), { phase: 'home' });
   assert.equal(s3.activeMealBuff, null, '过期正餐归一化为 null');
   assert.equal(s3.activeItemBuffs.some((b) => b.slot === MAIN_MEAL_SLOT), false, '过期投影槽被清理');
@@ -721,6 +745,7 @@ test('复验 R1 DLC 菜系摘要/投影/meal_allocate 显示真实菜系名（�
     }];
     const eatRes = applyEatCookedDish(s, r.name, NOW);
     assert.equal(eatRes.ok, true, eatRes.reason);
+    finishEat(s);
     assert.ok((eatRes.mainMealBuffSummary || '').includes(label), `eat_dish 摘要含「${label}」：${eatRes.mainMealBuffSummary}`);
     assert.equal((eatRes.mainMealBuffSummary || '').includes('家常风味'), false, '不再误显家常风味');
     const projEat = s.activeItemBuffs.find((b) => b.slot === MAIN_MEAL_SLOT);
@@ -747,6 +772,8 @@ test('复验 R1 DLC 菜系摘要/投影/meal_allocate 显示真实菜系名（�
     }));
     const cookRes = applyCookRecipe(cs, r.id, 'eat', NOW, { customRecipes: DLC_CUISINE_RECIPES, roll: 0.99 });
     assert.equal(cookRes.ok, true, cookRes.reason);
+    advance(cs, new Date(NOW.getTime() + 61 * 60_000));
+    cs.activity = null;
     assert.ok((cookRes.mainMealBuffSummary || '').includes(label), `cook(eat) 摘要含「${label}」：${cookRes.mainMealBuffSummary}`);
     assert.equal((cookRes.mainMealBuffSummary || '').includes('家常风味'), false, 'cook(eat) 不再误显家常风味');
     const projCook = cs.activeItemBuffs.find((b) => b.slot === MAIN_MEAL_SLOT);

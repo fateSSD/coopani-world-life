@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { freshState } = await import('../src/state.ts');
+const { freshState, advance } = await import('../src/state.ts');
 const { applyWorkbenchCraft, applyDrinkEnergyBoost } = await import('../src/recipes.ts');
 
 const T0 = new Date('2026-12-01T10:00:00+08:00');
@@ -36,19 +36,25 @@ function ready(now = T0) {
   return s;
 }
 
-test('mode="use" 当场喝完：精力 34 → 43，回执里明写回精', () => {
+test('mode="use" 完工发放：精力 34 → 43，回执预览明写回精', () => {
   const s = ready();
   const r = applyWorkbenchCraft(s, 'wb_tea_spiced_oat_latte', 'use', T0);
   assert.equal(r.ok, true, `该能做完：${r.reason}`);
-  assert.equal(Math.round(s.vitals.energy), 43, `34 − 6（制作）+ 15（回精）= 43，实际 ${s.vitals.energy}`);
-  assert.match(String(r.effectText ?? ''), /精力\+15（茶饮应急回精）/, `回执得播报：${r.effectText}`);
-  assert.equal(s.drinkEnergyLastAt, T0.toISOString(), '回精触发过就要盖章（存档侧可核）');
+  assert.equal(Math.round(s.vitals.energy), 28, '开工只扣制作精力 6；回精延后到完工');
+  assert.match(String(r.effectText ?? ''), /精力回精\+15/, `回执预览得播报：${r.effectText}`);
+  assert.ok(!s.drinkEnergyLastAt, '完工前不盖回精冷却章');
+  const untilIso = s.activity.until;
+  advance(s, new Date(untilIso));
+  assert.ok(Math.abs(s.vitals.energy - 41) <= 1, `34 − 6（制作）− 制作期自然衰减 + 15（回精）≈ 41，实际 ${s.vitals.energy}`);
+  assert.equal(s.drinkEnergyLastAt, untilIso, '完工触发回精后盖章（存档侧可核）');
 });
 
 test('4h 冷却内再喝：不加精力，但必须说清是在冷却', () => {
   const s = ready();
   applyWorkbenchCraft(s, 'wb_tea_spiced_oat_latte', 'use', T0);
+  advance(s, new Date(s.activity.until));
   const afterFirst = s.vitals.energy;
+  assert.ok(Math.abs(afterFirst - 41) <= 1);
 
   s.pantry = [{
     id: 'p-milk2', itemId: 'milk', name: '鲜牛奶', qty: 5,
@@ -57,9 +63,10 @@ test('4h 冷却内再喝：不加精力，但必须说清是在冷却', () => {
   const t2 = new Date(T0.getTime() + 60 * 60_000);
   const r2 = applyWorkbenchCraft(s, 'wb_tea_spiced_oat_latte', 'use', t2);
   assert.equal(r2.ok, true, `该能再做一杯：${r2.reason}`);
-  // 第二杯只扣制作成本（-6），不加那 15 —— 冷却里加了的话会是 43 + 15 − 6 = 52
-  assert.equal(Math.round(s.vitals.energy), Math.round(afterFirst - 6), '冷却里不该再加精力');
   assert.match(String(r2.effectText ?? ''), /冷却/, `得说清在冷却：${r2.effectText}`);
+  const untilIso = s.activity.until;
+  advance(s, new Date(untilIso));
+  assert.ok(s.vitals.energy <= afterFirst - 6, '冷却里不加那 15；只扣制作与自然衰减');
 });
 
 test('本班已经喝过一次：第二次只享心情与 Buff，并说明原因', () => {

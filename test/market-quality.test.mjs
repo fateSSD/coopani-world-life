@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { freshState, normalize, applyUseWorkOutput, evaluateStallPlan } from '../src/state.ts';
+import { freshState, normalize, applyUseWorkOutput, advance, evaluateStallPlan } from '../src/state.ts';
 import { qualityBuff, resolveItemBuffDurationHours } from '../src/item-effects.ts';
 import { enrichWorkOutputForUi, addWorkOutputEntry, WORKBENCH_RECIPES } from '../src/recipes.ts';
 import { marketQuality, OUTPUT_QUALITY_META } from '../src/town-life.ts';
@@ -20,6 +20,8 @@ test('四档时长、面板与实际入槽共用倍率，归档重读不重复�
     assert.ok(ui.effectSummary.includes(`学识效率 +${efficiency * 100}%`));
     const used = applyUseWorkOutput(state, item.id, 'consume', now);
     assert.ok(used.effectText.includes(ui.buffSummary));
+    assert.ok(state.activity && state.activity.id === 'snack_drink', '饮品消费应启动 5 分钟短读条');
+    advance(state, new Date(state.activity.until));
     const [buff] = normalize(JSON.parse(JSON.stringify(state)), now).activeItemBuffs;
     assert.equal(buff.modifiers.knowledgeEfficiency, efficiency);
     assert.equal(buff.expiresAtMs - buff.appliedAtMs, hours * 2 * 3600000);

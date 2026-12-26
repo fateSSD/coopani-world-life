@@ -13,6 +13,7 @@ const {
   isDlcEstateFrozen,
   moodSummary,
   normalize,
+  finishPendingMeal,
   resumeDlcEstate,
   syncDlcEstateToggle,
 } = await import('../src/state.ts');
@@ -201,6 +202,8 @@ test('2. main_meal 独立第 5 正餐槽位：与 4 个工坊 Buff 共存不互�
   const rHome = applyCookRecipe(sCook, '炭烤红薯', 'eat', t0);
   assert.equal(rHome.ok, true);
   assert.match(rHome.mainMealBuffSummary || '', /主菜正餐 12h/);
+  finishPendingMeal(sCook, sCook.activity?.pendingMeal, t0);
+  sCook.activity = null;
   const homeMealDur = (sCook.activeItemBuffs?.find((b) => b.slot === MAIN_MEAL_SLOT)?.expiresAtMs ?? 0) - t0.getTime();
   assert.equal(Math.round(homeMealDur / 3_600_000), 12, '1 档家常菜四品质统一 12h');
   assert.ok(sCook.activeMealBuff, '新吃正餐必须写入 activeMealBuff 唯一生效源');
@@ -254,6 +257,8 @@ test('3. §3.5 心情轻柔化 + 疗愈回弹 + afterglow(2-4h) + mood_heal 橱�
   const eatRes = applyEatCookedDish(sGloom, '西红柿炖牛腩', t0);
   assert.equal(eatRes.ok, true);
   assert.match(eatRes.healingBounceNote || '', /双倍心情安抚/);
+  finishPendingMeal(sGloom, sGloom.activity?.pendingMeal, t0);
+  sGloom.activity = null;
   assert.ok(sGloom.moodFacets.gloom <= 58);
 
   sGloom.moodFacets.gloom = 65;
@@ -317,6 +322,8 @@ test('4. 主菜 Buff 强于饮品 + 常态回复坏心情 + 宴席大餐/feast �
   assert.equal(eatFeast.ok, true);
   assert.equal(eatFeast.clearedBadMood, '凑合一口，心里有点不是滋味');
   assert.match(eatFeast.moodHealNote || '', /大餐抚平坏心情.*驱散负面情绪/);
+  finishPendingMeal(sFeast, sFeast.activity?.pendingMeal, t0);
+  sFeast.activity = null;
   assert.equal(sFeast.moodFacets.gloom, 25);
   assert.equal(sFeast.moodFacets.fatigue, 22);
   assert.equal(sFeast.moodlets.length, 1, '应驱散 1 条负面情绪，保留另 1 条');

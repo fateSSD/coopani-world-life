@@ -9,6 +9,13 @@ import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, OUTPUT_QUALITY
 import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
 import { addCoreProficiency, computeCoreProficiencyLevel, type CoreProficiency } from './dlc-estate.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
+import {
+  getMealMatrixEntry,
+  normalizeMealQuality,
+  normalizeMealTier,
+  validateMealAllocation,
+  type MealBuffDimension,
+} from './meal-buff-presets.ts';
 
 function farmLocalDateKey(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0');
@@ -606,7 +613,21 @@ export interface CookedDishItem {
   quality?: 'common' | 'good' | 'fine' | 'exquisite';
   qualityLabel?: string;
   cookedAt: string;
+  nonResellable?: boolean;
+  cuisineId?: 'cantonese' | 'fujian' | 'huaiyang' | 'sichuan' | 'hunan' | 'shandong' | 'korean' | 'japanese' | 'french' | 'italian' | 'southeast_asian';
+  customRecipe?: boolean;
+  mealAllocation?: Record<MealBuffDimension, number>;
+  skipMealBuff?: boolean;
+  fromShop?: string;
+  makerName?: string;
+  orderId?: string;
+  source?: 'shop' | 'stall' | 'market' | 'cook';
 }
+
+const COOKED_CUISINE_IDS = new Set<string>([
+  'cantonese', 'fujian', 'huaiyang', 'sichuan', 'hunan', 'shandong',
+  'korean', 'japanese', 'french', 'italian', 'southeast_asian',
+]);
 
 export type StallCategory = 'produce' | 'food' | 'craft' | 'writing' | 'photo' | 'music_media' | 'art_print';
 
@@ -989,51 +1010,100 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
       : rawName;
     const qty = Math.max(0, Math.round(Number(o.qty) || 0));
     if (!name || !recipeId || qty <= 0) continue;
+    const tier: 'simple' | 'chef' | 'feast' = o.tier === 'feast' ? 'feast' : (o.tier === 'chef' ? 'chef' : 'simple');
+    const quality = o.quality && ['common', 'good', 'fine', 'exquisite'].includes(o.quality) ? o.quality : undefined;
+    const foodGain = typeof o.foodGain === 'number' && Number.isFinite(o.foodGain) && o.foodGain >= 0
+      ? Math.round(o.foodGain) : 35;
+    const funGain = typeof o.funGain === 'number' && Number.isFinite(o.funGain) && o.funGain >= 0
+      ? Math.round(o.funGain) : 6;
+    let mealAllocation: Record<MealBuffDimension, number> | undefined;
+    if (o.mealAllocation && typeof o.mealAllocation === 'object' && !Array.isArray(o.mealAllocation)) {
+      const totalPoints = getMealMatrixEntry(normalizeMealTier(tier), normalizeMealQuality(quality ?? 'common')).totalPoints;
+      const v = validateMealAllocation(o.mealAllocation, totalPoints);
+      if (v.ok) mealAllocation = v.allocations;
+    }
     out.push({
       id: typeof o.id === 'string' && o.id ? o.id : `dish-${out.length + 1}`,
       recipeId,
       name,
       qty,
       unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
-      foodGain: Math.max(10, Math.round(Number(o.foodGain) || 35)),
-      funGain: Math.max(0, Math.round(Number(o.funGain) || 6)),
-      ...(Number.isFinite(Number(o.energyGain)) ? { energyGain: Math.round(Number(o.energyGain)) } : {}),
-      ...(Number.isFinite(Number(o.cleanGain)) ? { cleanGain: Math.round(Number(o.cleanGain)) } : {}),
-      tier: o.tier === 'feast' ? 'feast' : (o.tier === 'chef' ? 'chef' : 'simple'),
-      ...(o.quality && ['common', 'good', 'fine', 'exquisite'].includes(o.quality) ? { quality: o.quality } : {}),
+      foodGain,
+      funGain,
+      ...(typeof o.energyGain === 'number' && Number.isFinite(o.energyGain) && o.energyGain >= 0 ? { energyGain: Math.round(o.energyGain) } : {}),
+      ...(typeof o.cleanGain === 'number' && Number.isFinite(o.cleanGain) && o.cleanGain >= 0 ? { cleanGain: Math.round(o.cleanGain) } : {}),
+      tier,
+      ...(quality ? { quality } : {}),
       ...(typeof o.qualityLabel === 'string' && o.qualityLabel ? { qualityLabel: o.qualityLabel } : {}),
       cookedAt: typeof o.cookedAt === 'string' ? o.cookedAt : '',
       ...(o.nonResellable === true ? { nonResellable: true } : {}),
+      ...(typeof o.cuisineId === 'string' && COOKED_CUISINE_IDS.has(o.cuisineId) ? { cuisineId: o.cuisineId } : {}),
+      ...(o.customRecipe === true ? { customRecipe: true } : {}),
+      ...(mealAllocation ? { mealAllocation } : {}),
+      ...(o.skipMealBuff === true ? { skipMealBuff: true } : {}),
+      ...(typeof o.fromShop === 'string' && o.fromShop.trim() ? { fromShop: o.fromShop.trim().slice(0, 80) } : {}),
+      ...(typeof o.makerName === 'string' && o.makerName.trim() ? { makerName: o.makerName.trim().slice(0, 40) } : {}),
+      ...(typeof o.orderId === 'string' && o.orderId.trim() ? { orderId: o.orderId.trim().slice(0, 120) } : {}),
+      ...(o.source === 'shop' || o.source === 'stall' || o.source === 'market' || o.source === 'cook' ? { source: o.source } : {}),
     });
   }
   return out;
+}
+
+function cookedMealAllocationKey(a?: Record<MealBuffDimension, number>): string {
+  if (!a) return '';
+  return (['decay_resist', 'work_load', 'study_gain', 'craft_quality', 'mood_buffer'] as const)
+    .map((k) => `${k}:${Math.round(Number(a[k]) || 0)}`).join(',');
+}
+
+export function addCookedDishEntry(
+  dishes: CookedDishItem[],
+  item: Omit<CookedDishItem, 'id'> & { id?: string },
+): CookedDishItem {
+  const qty = Math.max(0, Math.round(item.qty));
+  const itemQual = item.quality ?? 'common';
+  const keyOf = (d: Omit<CookedDishItem, 'id'>): string => [
+    d.recipeId,
+    d.name,
+    d.quality ?? 'common',
+    d.tier,
+    String(Boolean(d.nonResellable)),
+    String(Boolean(d.customRecipe)),
+    d.cuisineId ?? '',
+    String(Boolean(d.skipMealBuff)),
+    cookedMealAllocationKey(d.mealAllocation),
+    d.fromShop ?? '',
+    d.makerName ?? '',
+    d.source ?? '',
+    String(Math.round(d.foodGain)),
+    String(Math.round(d.funGain)),
+    String(Math.round(d.energyGain ?? 0)),
+    String(Math.round(d.cleanGain ?? 0)),
+    d.nonResellable && d.orderId ? d.orderId : '',
+    !d.nonResellable ? String(Math.max(0, Math.round(d.unitCost))) : '',
+  ].join('|');
+  const key = keyOf(item);
+  const hit = dishes.find((x) => keyOf(x) === key);
+  if (hit) {
+    if (qty > 0) hit.qty += qty;
+    hit.cookedAt = item.cookedAt;
+    return hit;
+  }
+  const created: CookedDishItem = {
+    id: `dish-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    ...item,
+    qty: Math.max(1, qty),
+  };
+  dishes.push(created);
+  return created;
 }
 
 export function addCookedDish(
   dishes: CookedDishItem[],
   item: Omit<CookedDishItem, 'id'>,
 ): CookedDishItem[] {
-  const qty = Math.max(0, Math.round(item.qty));
-  if (!item.name.trim() || !item.recipeId.trim() || qty <= 0) return dishes;
-  const itemQual = item.quality ?? 'common';
-  const hit = dishes.find((x) =>
-    x.recipeId === item.recipeId
-    && x.name === item.name
-    && (x.quality ?? 'common') === itemQual
-    && Boolean(x.nonResellable) === Boolean(item.nonResellable));
-  if (hit) {
-    hit.qty += qty;
-    hit.unitCost = Math.max(0, Math.round(item.unitCost));
-    hit.foodGain = Math.max(hit.foodGain, item.foodGain);
-    hit.funGain = Math.max(hit.funGain, item.funGain);
-    hit.cookedAt = item.cookedAt;
-    return dishes;
-  }
-  dishes.push({
-    id: `dish-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    ...item,
-    qty,
-  });
+  if (!item.name.trim() || !item.recipeId.trim() || Math.max(0, Math.round(item.qty)) <= 0) return dishes;
+  addCookedDishEntry(dishes, item);
   return dishes;
 }
 
@@ -2698,6 +2768,13 @@ function countMatchingFinishedGoods(
   let workOutAvail = 0;
   let lockedMatch = false;
   let nonResellMatch = false;
+  let cookedSellableAvail = 0;
+  for (const d of state.cookedDishes ?? []) {
+    if (!(d.qty > 0) || !q) continue;
+    if (!(d.name === q || d.name.includes(q) || q.includes(d.name))) continue;
+    if (d.nonResellable) nonResellMatch = true;
+    else cookedSellableAvail += d.qty;
+  }
   for (const w of state.workOutputs ?? []) {
     if (targetWoId) {
       if (w.id !== targetWoId) continue;
@@ -2731,7 +2808,7 @@ function countMatchingFinishedGoods(
       }
     }
   }
-  if (workOutAvail === 0 && specAvail === 0 && nonResellMatch) {
+  if (workOutAvail === 0 && specAvail === 0 && cookedSellableAvail === 0 && nonResellMatch) {
     return {
       workOutAvail: 0,
       specAvail: 0,

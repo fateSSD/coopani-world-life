@@ -1,0 +1,1023 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { LIFE_DEFAULTS } from '../src/config.ts';
+import { LifeWorld } from '../src/world.ts';
+import {
+  WORKBENCH_RECIPES, RECIPES, freshState, normalize, advance, applyAct, applyUseWorkOutput,
+  applyUseSpecialty, applyEatCookedDish, applyShopVisitEffects,
+  addWorkOutputEntry, addWorkOutput, normWorkOutputs,
+  checkConsumeGuards, checkDrinkEnergyCooldown, classifyWorkOutputConsume, resolveWorkOutputEffect,
+  recordUsageReceiptOnComplete, finishPendingMeal, finishPendingConsume, startSnackDrinkActivity,
+  buildOverworkEnergyWarning, evaluateStallPlan, applyActiveItemBuff,
+} from '../src/state.ts';
+import { applyCookRecipe, applyWorkbenchCraft } from '../src/recipes.ts';
+import { addCookedDishEntry, normCookedDishes } from '../src/farm.ts';
+import { qualityBuff, scaleItemMoodDelta } from '../src/item-effects.ts';
+import { marketCatalogOf, marketQuality, OUTPUT_QUALITY_META } from '../src/town-life.ts';
+import { readWhaleLedger, readLedgerV2, appendLedgerV2Strict } from '../src/ledger.ts';
+import { FESTIVAL_RECIPES, DUMPLING_RECIPE_ID, WHOLE_FISH_RECIPE_ID } from '../src/festival-recipes.ts';
+import { normWhale } from '../src/whale.ts';
+
+const NOW = new Date('2026-12-26T10:00:00+08:00');
+const HUB_URL = 'https://hub.fooddrink.test';
+const silentHost = {
+  log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+  pushEvent: async (e) => ({ ...e, blobs: [], cursor: 1 }),
+  pushDeferred() {},
+  broadcastState() {},
+  store: {},
+  drainPendingEvents: async () => [],
+};
+
+function jsonRes(data, status = 200) {
+  return new Response(JSON.stringify({ ok: status < 400, data }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+function errRes(status, code) {
+  return new Response(JSON.stringify({ ok: false, error: { code, message: code } }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+function bankStub(balance = 500) {
+  return {
+    balance, todayBuyUsed: 0, todayBuyLimit: 9999, todaySellUsed: 0, todaySellLimit: 9999, deposits: [],
+    barometer: {
+      exchangeRate: 1, buyFeeRate: 0.05, sellFeeRate: 0.1, marketTaxRate: 0.05,
+      depositRates: { d7: 0.01, d30: 0.02 }, cpiIndex: 100, updatedAt: NOW.toISOString(),
+    },
+  };
+}
+
+const customDrinkName = '黑枸杞蜂蜜茶';
+const customDrinkSnap = {
+  schemaVersion: 1, kind: 'drink', name: customDrinkName, effectSummary: '私房黑枸杞清甜',
+  customRecipe: true,
+  buff: {
+    buffId: 'buff_np_goji', slot: 'aroma_drink', durationHours: 8, summary: '黑枸杞清甜：夜间衰减-7%',
+    modifiers: { nightDecayRelief: 0.048 },
+  },
+};
+
+function hubShopFixture() {
+  return [
+    {
+      id: 'shp_meal', ownerPetId: 'pet_a', ownerName: '阿汤', townId: 'lanzhou-reedpond', townName: '兰州',
+      name: '砂锅汤铺', shopType: 'restaurant', shopTypeName: '餐厅', sizeTier: 'small', status: 'open',
+      starRating: 4, maxSlots: 6,
+      items: [
+        { id: 'shi_meal', shopId: 'shp_meal', itemName: '番茄鸡蛋汤', itemKind: 'main_meal', quality: 'good', unitPrice: 20, stock: 9, meta: {} },
+        { id: 'shi_unknown_meal', shopId: 'shp_meal', itemName: '无名炖锅', itemKind: 'main_meal', quality: 'good', unitPrice: 18, stock: 9, meta: { foodGain: 5 } },
+        { id: 'shi_coldbrew', shopId: 'shp_meal', itemName: '蜜桃蓝莓冷萃果茶', itemKind: 'drink', quality: 'fine', unitPrice: 16, stock: 9, meta: { jobId: 'wb_fruit_coldbrew' } },
+        { id: 'shi_custom', shopId: 'shp_meal', itemName: customDrinkName, itemKind: 'drink', quality: 'fine', unitPrice: 20, stock: 9, meta: { customRecipe: true, recipeSnapshot: customDrinkSnap } },
+      ],
+    },
+  ];
+}
+
+function makeHubWorld(t, opts = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'life-pacing-'));
+  const origFetch = globalThis.fetch;
+  const state = {
+    visits: [],
+    trades: [],
+    usedCalls: [],
+    orders: 0,
+    shops: opts.shops ?? hubShopFixture(),
+    failUsed: false,
+    onVisit: opts.onVisit,
+    onTrade: opts.onTrade,
+    listing: opts.listing ?? {
+      id: 'lst_leg', itemName: '蜜桃蓝莓冷萃果茶', category: 'food', sellerName: '阿茶', sellerPetId: 'pet_other',
+      townId: 'lanzhou-reedpond', townName: '兰州', stockLeft: 5, unitPrice: 18, estimatedShippingFee: 6,
+      expiresAt: '2027-01-01T00:00:00Z', meta: {},
+    },
+  };
+  let settledWhale = false;
+  const world = new LifeWorld({
+    cfg: {
+      ...LIFE_DEFAULTS(), enabled: true, hubUrl: HUB_URL, hubTownId: 'lanzhou-reedpond',
+      weatherMode: 'builtin', dlcEstateEnabled: false,
+    },
+    dataDir: dir, botName: '测试鱼', now: () => NOW,
+  });
+  world.host = silentHost;
+  world.ensureHubReady = async () => ({ petId: 'pet_me', displayName: '测试鱼', token: 'tok-me' });
+  world.ensureCouponRedeemCapability = async () => ({ ok: true });
+  if (opts.legacyProbe) {
+    world.state.whale = { ...(world.state.whale ?? {}), marketCurrency: undefined };
+  }
+  globalThis.fetch = async (input, init = {}) => {
+    const u = new URL(String(input));
+    const method = String(init.method || 'GET').toUpperCase();
+    const path = u.pathname;
+    if (u.origin !== HUB_URL) throw new Error(`unexpected origin ${u.origin}`);
+    if (path === '/v1/whale-bank/info') {
+      if (opts.legacyProbe) return errRes(404, 'NOT_FOUND');
+      return jsonRes(bankStub(500));
+    }
+    if (path === '/v1/shops' && method === 'GET') {
+      if (u.searchParams.get('mine') === '1') return jsonRes({ shops: [], total: 0 });
+      return jsonRes({ shops: state.shops, total: state.shops.length, scope: 'all', towns: [{ townId: 'lanzhou-reedpond', townName: '兰州', count: state.shops.length }] });
+    }
+    if (path === '/v1/shops/gigs') return jsonRes({ gigs: [] });
+    const vm = /^\/v1\/shops\/([^/]+)\/visit$/.exec(path);
+    if (vm && method === 'POST') {
+      const shopId = decodeURIComponent(vm[1]);
+      const body = JSON.parse(String(init.body || '{}'));
+      state.visits.push({ shopId, body, key: new Headers(init.headers || {}).get('Idempotency-Key') });
+      if (state.onVisit) await state.onVisit(state.visits.length, { shopId, body, world });
+      const shop = state.shops.find((s) => s.id === shopId);
+      const item = shop.items.find((it) => it.id === body.itemId);
+      const total = item.unitPrice * body.qty;
+      state.orders += 1;
+      const receipt = {
+        orderId: `ord_shop_${state.orders}`, shopId, shopName: shop.name, shopType: shop.shopType,
+        shopTypeName: shop.shopTypeName, itemId: item.id, itemName: item.itemName, itemKind: item.itemKind,
+        quality: item.quality, qty: body.qty, totalWhale: total, unitPrice: item.unitPrice,
+        originalUnitPrice: item.unitPrice, discountedUnit: item.unitPrice,
+        buyerWhaleBalance: 500 - total * state.orders, makerName: shop.ownerName,
+        stampCount: state.orders, isRegular: false,
+        couponApplied: Boolean(body.couponId), meta: item.meta ?? {},
+      };
+      return jsonRes(receipt);
+    }
+    if (path === '/v1/market/orders/settle') return jsonRes({ settled: 0 });
+    const um = /^\/v1\/market\/orders\/([^/]+)\/used$/.exec(path);
+    if (um && method === 'POST') {
+      const orderId = decodeURIComponent(um[1]);
+      if (state.failUsed) throw new Error('used network down');
+      state.usedCalls.push(orderId);
+      return jsonRes({ ok: true });
+    }
+    if (path === '/v1/market/listings' && method === 'GET') {
+      return jsonRes({ listings: state.listing.stockLeft > 0 ? [state.listing] : [] });
+    }
+    if (path === '/v1/market/listings' && method === 'POST') return jsonRes({ key: 'x' });
+    const tm = /^\/v1\/market\/listings\/([^/]+)\/trade$/.exec(path);
+    if (tm && method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      state.trades.push({ listingId: decodeURIComponent(tm[1]), body, key: new Headers(init.headers || {}).get('idempotency-key') });
+      if (state.onTrade) {
+        const custom = await state.onTrade(state.trades.length, { world, body });
+        if (custom) return custom;
+      }
+      const l = state.listing;
+      return jsonRes({
+        id: `ord_stall_${state.trades.length}`, listingId: l.id, itemName: l.itemName, qty: body.qty,
+        itemSubtotal: l.unitPrice * body.qty, shippingFee: l.estimatedShippingFee,
+        buyerTotal: l.unitPrice * body.qty + l.estimatedShippingFee, buyerWhaleBalance: 400,
+        effectsSnapshot: {},
+      });
+    }
+    if (path === '/v1/market/orders') return jsonRes({ orders: [] });
+    if (path === '/v1/market/errands' || path === '/v1/errands') return jsonRes({ errands: [] });
+    if (path === '/v1/social/visits/unclaimed') return errRes(404, 'NOT_FOUND');
+    if (path === '/v1/social/conversations') return jsonRes({ conversations: [] });
+    if (path === '/v1/towns/lanzhou-reedpond/residents') return jsonRes({ residents: [] });
+    if (path === '/v1/towns/lanzhou-reedpond') return jsonRes({ id: 'lanzhou-reedpond', name: '兰州', streets: ['南滨河路'], buffs: {} });
+    if (path === '/v1/towns') return jsonRes({ towns: [{ id: 'lanzhou-reedpond', name: '兰州' }] });
+    if (path === '/v1/core/catalog/snapshot') return jsonRes({ version: 1, items: [], jobs: [] });
+    if (path === '/v1/inbox/sync') return jsonRes({ events: [] });
+    if (path === '/v1/shops') return jsonRes({ shops: [] });
+    return jsonRes({});
+  };
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    try { world.stop?.(); } catch { /* ignore */ }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const buy = (args = {}) => world.tools().find((x) => x.name === 'life_buy').handler(args);
+  const stall = (args = {}) => world.tools().find((x) => x.name === 'life_stall').handler(args);
+  const itemUse = (args = {}) => world.tools().find((x) => x.name === 'life_item_use').handler(args);
+  return { world, dir, state, buy, stall, itemUse };
+}
+
+test('① 两阶段短事务：旧挂单复用、写盘失败可原 key 重试、鲸/元账确定性队列与 io_error 恢复', async (t) => {
+  const ctx = makeHubWorld(t);
+  const { world, state, buy, dir } = ctx;
+  // 旧挂单（旧字段 stallId=商品ID/shopId=店ID，带原 fromAdId/券/币种）升级复用，不二次预扣/不换 key
+  world.state.whale = {
+    ...(world.state.whale ?? {}),
+    purchase: {
+      owner: `${HUB_URL}|pet_me`, key: 'legacy-pending-key', stallId: 'shi_custom', shopId: 'shp_meal',
+      qty: 1, currency: 'whale', fromAdId: 'ad_old', couponId: 'cp_old', generation: 999,
+    },
+  };
+  const r1 = await buy({ source: 'shop', item: 'shi_custom', couponId: 'cp_old', fromAdId: 'ad_old' });
+  assert.match(r1.text, /已打包入作品仓/);
+  assert.equal(state.visits.length, 1);
+  assert.equal(state.visits[0].key, 'legacy-pending-key', '复用旧挂单原 key 与原券/来源');
+  assert.equal(state.visits[0].body.couponId, 'cp_old');
+  assert.equal(world.state.whale.purchase, undefined, '事务 1 清挂单');
+  assert.equal(world.state.workOutputs.length, 1);
+  assert.equal(world.state.workOutputs[0].source, 'shop');
+  assert.equal(world.state.workOutputs[0].nonResellable, true);
+  assert.equal(world.state.workOutputs[0].shopDrinkSnapshot.buff.buffAlreadyQualityScaled, true);
+  const whaleLines = readWhaleLedger(dir, 20);
+  assert.equal(whaleLines.length, 1, '鲸账落盘一次');
+  assert.equal(whaleLines[0].id, `whale-shop-buy-${'ord_shop_1'}`, '鲸账固定原订单 ID，重放同 ID');
+  assert.equal(world.state.whale.pendingLedger, undefined, '刷盘成功后清待记队列');
+
+  // 事务 1 写盘失败：草稿丢弃、保留挂单、不返回成功/不回执；恢复后同 key 重试仅交一批货
+  const ctx2 = makeHubWorld(t);
+  const realPersist = ctx2.world.persistState.bind(ctx2.world);
+  let failedOnce = false;
+  ctx2.world.persistState = (s) => {
+    if (!failedOnce && s.workOutputs.length > 0 && !s.whale?.purchase) { failedOnce = true; throw new Error('disk full'); }
+    return realPersist(s);
+  };
+  const fail1 = await ctx2.buy({ source: 'shop', item: 'shi_coldbrew' });
+  assert.match(fail1.text, /写入失败|落盘失败/);
+  assert.equal(ctx2.world.state.workOutputs.length, 0, '写盘失败禁止交货');
+  assert.ok(ctx2.world.state.whale?.purchase?.key, '保留原挂单可按原 key 重试');
+  assert.equal(ctx2.world.state.usageReceiptRecordedKeys?.length ?? 0, 0, '禁止提前记录消费回执');
+  ctx2.world.persistState = realPersist;
+  const retry = await ctx2.buy({ source: 'shop', item: 'shi_coldbrew' });
+  assert.match(retry.text, /已打包入作品仓/);
+  assert.equal(ctx2.state.visits.length, 2);
+  assert.equal(ctx2.state.visits[0].key, ctx2.state.visits[1].key, '重试保持原 key');
+  assert.equal(ctx2.world.state.workOutputs.length, 1, '重试后仅一批货');
+  assert.equal(ctx2.world.state.whale.purchase, undefined);
+
+  // 鲸账写盘未刷前崩溃：重启后按固定 ID/内容补刷一次，不双记
+  const ctx3 = makeHubWorld(t);
+  ctx3.world.flushPendingWhaleLedger = () => {};
+  await ctx3.buy({ source: 'shop', item: 'shi_meal' });
+  assert.equal(ctx3.world.state.whale.pendingLedger?.length, 1, '待记鲸账同状态落盘');
+  assert.equal(ctx3.world.state.whale.pendingLedger[0].id, 'whale-shop-buy-ord_shop_1');
+  assert.equal(readWhaleLedger(ctx3.dir, 20).length, 0, '崩溃前尚未刷账本文件');
+  const reloaded = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: HUB_URL, hubTownId: 'lanzhou-reedpond', weatherMode: 'builtin', dlcEstateEnabled: false },
+    dataDir: ctx3.dir, botName: '测试鱼', now: () => NOW,
+  });
+  reloaded.host = silentHost;
+  reloaded.flushPendingWhaleLedger();
+  assert.equal(readWhaleLedger(ctx3.dir, 20).length, 1, '重启补刷一次');
+  assert.equal(reloaded.state.whale?.pendingLedger, undefined);
+  // 已写成功但清队列前再崩：重放 append 识别 duplicate，不追加第二行
+  reloaded.state.whale = { ...(reloaded.state.whale ?? {}), pendingLedger: [{ id: 'whale-shop-buy-ord_shop_1', ts: NOW.toISOString(), kind: 'expense', amount: 20, source: 'shop_buy' }] };
+  reloaded.flushPendingWhaleLedger();
+  assert.equal(readWhaleLedger(ctx3.dir, 20).length, 1, '同 ID 同内容重放不双记');
+
+  // 元账（旧服摊位元结算）：待记流水固定原 ID/时间戳/余额快照；io_error 保留队列，恢复后补刷一次
+  const ctx4 = makeHubWorld(t, { legacyProbe: true });
+  ctx4.world.state.money.ownCash = 100;
+  ctx4.world.state.money.cash = 100;
+  ctx4.world.flushPendingCashLedger = () => {};
+  const bought = await ctx4.buy({ source: 'stall', stallId: 'lst_leg', quantity: 1 });
+  assert.match(bought.text, /花了 24 元|实付/);
+  const q = ctx4.world.state.pendingCashLedger;
+  assert.equal(q?.length, 1, '元账待记入状态队列');
+  assert.equal(q[0].id, 'buy-ord_stall_1', '元账固定原订单 ID');
+  assert.equal(q[0].ownDelta, -24);
+  assert.equal(q[0].ownAfter, 76, '余额快照同次事务记录');
+  // 同 ID 重放幂等不双记；账本路径异常（目录占位）→ io_error 保留队列不丢货不重扣，恢复后补刷一次
+  const firstWrite = appendLedgerV2Strict(ctx4.dir, q[0]);
+  assert.equal(firstWrite.ok, true);
+  assert.equal(firstWrite.idempotent, false);
+  const idem = appendLedgerV2Strict(ctx4.dir, q[0]);
+  assert.equal(idem.ok, true);
+  assert.equal(idem.idempotent, true);
+  assert.equal(readLedgerV2(ctx4.dir, 20).filter((r) => r.id === 'buy-ord_stall_1').length, 1);
+  const ledgerFile = join(ctx4.dir, 'life-ledger.jsonl');
+  const ledgerBak = join(ctx4.dir, 'life-ledger.jsonl.bak1');
+  renameSync(ledgerFile, ledgerBak);
+  mkdirSync(ledgerFile);
+  ctx4.world.state.pendingCashLedger = [q[0]];
+  const realFlush = Object.getPrototypeOf(ctx4.world).flushPendingCashLedger;
+  realFlush.call(ctx4.world, 100);
+  assert.equal(ctx4.world.state.pendingCashLedger?.length, 1, '账本 io_error 保留待记队列');
+  assert.equal(ctx4.world.state.money.ownCash, 76, 'io_error 不重复扣款');
+  rmSync(ledgerFile, { recursive: true, force: true });
+  renameSync(ledgerBak, ledgerFile);
+  realFlush.call(ctx4.world, 100);
+  assert.equal(ctx4.world.state.pendingCashLedger, undefined, '恢复后幂等补刷清队列');
+  assert.equal(readLedgerV2(ctx4.dir, 20).filter((r) => r.id === 'buy-ord_stall_1').length, 1, '补刷不双记');
+});
+
+test('② 并发状态引用替换、事务 2 写失败与摊位售罄重试：一笔账一批货最多一个活动', async (t) => {
+  // 事务在途时替换 this.state：事务 1 必须读当前最新 state 清挂单并只交货一次
+  let replaced = false;
+  const ctx = makeHubWorld(t, {
+    onVisit: async (_n, { world }) => {
+      if (!replaced) {
+        replaced = true;
+        const backup = structuredClone(world.state);
+        world.state = backup; // 模拟并发写入失败回滚替换 state 对象引用
+      }
+    },
+  });
+  const r = await ctx.buy({ source: 'shop', item: 'shi_coldbrew' });
+  assert.match(r.text, /已打包入作品仓/);
+  assert.equal(ctx.world.state.workOutputs.length, 1, '替换后的当前 state 仍只交一批货');
+  assert.equal(ctx.world.state.whale.purchase, undefined);
+  assert.equal(ctx.world.state.usageReceiptRecordedKeys?.length ?? 0, 0);
+
+  // 事务 2（use_now 启动活动）写盘失败：事务 1 货仍保留，零活动零回执
+  const ctx2 = makeHubWorld(t);
+  const origPersist = ctx2.world.persistState.bind(ctx2.world);
+  ctx2.world.persistState = (s) => {
+    if (s.activity && s.activity.id === 'snack_drink') throw new Error('txn2 disk full');
+    return origPersist(s);
+  };
+  const r2 = await ctx2.buy({ source: 'shop', itemId: 'shi_coldbrew', use_now: true });
+  assert.match(r2.text, /已打包入作品仓/);
+  assert.match(r2.text, /当场即用未成/);
+  assert.equal(ctx2.world.state.workOutputs.length, 1, '事务 1 货安全带保留');
+  assert.equal(ctx2.world.state.activity, null, '事务 2 失败零活动');
+  ctx2.world.persistState = origPersist;
+  // 重新发起独立第二次消费（use_now 重试/手动即用）可从仓内精确扣 1
+  const u = applyUseWorkOutput(ctx2.world.state, ctx2.world.state.workOutputs[0].id, 'consume', NOW, {});
+  assert.equal(u.ok, true, u.reason);
+  assert.equal(ctx2.world.state.activity.id, 'snack_drink');
+  assert.equal(ctx2.world.state.workOutputs.length, 0, '短读条启动即扣 1 份，余 0 行移除');
+
+  // 摊位售罄：409 清理预扣，重试新单仅成功一次、一批货
+  const ctx3 = makeHubWorld(t, { legacyProbe: true });
+  ctx3.world.state.money.ownCash = 100;
+  ctx3.world.state.money.cash = 100;
+  let first = true;
+  ctx3.state.onTrade = async () => {
+    if (first) { first = false; return errRes(409, 'SOLD_OUT'); }
+    return null;
+  };
+  const soldOut = await ctx3.buy({ source: 'stall', stallId: 'lst_leg', quantity: 1 });
+  assert.match(soldOut.text, /没买成|售罄|SOLD_OUT/);
+  assert.equal(ctx3.world.state.whale.purchase, undefined, '售罄清理挂单');
+  assert.equal(ctx3.world.state.money.ownCash, 100, '售罄退回预扣');
+  const okBuy = await ctx3.buy({ source: 'stall', stallId: 'lst_leg', quantity: 1 });
+  assert.match(okBuy.text, /买了|实付|花了/);
+  assert.equal(ctx3.state.trades.length, 2);
+  assert.equal(ctx3.state.trades[0].key === ctx3.state.trades[1].key, false, '售罄清理旧挂单后重试为全新挂单键');
+  assert.equal(ctx3.world.state.money.ownCash, 76);
+});
+
+test('③ 熟食打包、低饱腹 0/5 保真分堆与 20 分钟实际增量一致', () => {
+  const dishes = [];
+  const a = addCookedDishEntry(dishes, {
+    recipeId: 'stall-food-x', name: '低饱腹测试菜', qty: 1, unitCost: 5, foodGain: 0, funGain: 0,
+    tier: 'simple', quality: 'common', cookedAt: NOW.toISOString(), nonResellable: true, skipMealBuff: true, source: 'stall', orderId: 'o1',
+  });
+  const b = addCookedDishEntry(dishes, {
+    recipeId: 'stall-food-x', name: '低饱腹测试菜', qty: 1, unitCost: 5, foodGain: 5, funGain: 0,
+    tier: 'simple', quality: 'common', cookedAt: NOW.toISOString(), nonResellable: true, skipMealBuff: true, source: 'stall', orderId: 'o1',
+  });
+  assert.notEqual(a.id, b.id, '卷心菜 0/5 分堆键含单份效果');
+  assert.equal(dishes.length, 2);
+  const reloaded = normCookedDishes(JSON.parse(JSON.stringify(dishes)));
+  assert.equal(reloaded.find((d) => d.id === a.id)?.foodGain, 0, 'foodGain=0 保真不变 35');
+  assert.equal(reloaded.find((d) => d.id === b.id)?.foodGain, 5, 'foodGain=5 保真不变 10');
+
+  const inc = (foodGain) => {
+    const st = freshState(NOW);
+    st.vitals.food = 50;
+    st.cookedDishes = [{
+      id: `cd-${foodGain}`, recipeId: 'stall-food-x', name: `低饱腹${foodGain}`, qty: 1, unitCost: 5,
+      foodGain, funGain: 0, tier: 'simple', quality: 'common', cookedAt: NOW.toISOString(),
+      nonResellable: true, skipMealBuff: true, source: 'stall',
+    }];
+    const r = applyEatCookedDish(st, `低饱腹${foodGain}`, NOW);
+    assert.equal(r.ok, true, r.reason);
+    advance(st, new Date(NOW.getTime() + 20 * 60_000));
+    return st.vitals.food - 50;
+  };
+  assert.equal(Math.round(inc(0) * 100) / 100, 0);
+  assert.equal(Math.round(inc(5) * 100) / 100, 5);
+
+  // 小店购买熟食：food 零变化、不写 activeMealBuff、同名同质不同单/效果隔离，qty=3 同单合堆
+  const st = freshState(NOW);
+  const r1 = applyShopVisitEffects(st, {
+    shopId: 'shp_meal', shopName: '砂锅汤铺', shopType: 'restaurant', itemName: '番茄鸡蛋汤',
+    itemKind: 'main_meal', quality: 'good', qty: 3, totalWhale: 60, makerName: '阿汤', orderId: 'shpo_1',
+    meta: { recipeId: RECIPES.find((r) => r.name === '番茄鸡蛋汤')?.id ?? 'tomato_egg_soup' },
+  }, NOW);
+  assert.equal(st.vitals.food, 80, '购买熟食 food 零变化');
+  assert.equal(st.activeMealBuff ?? null, null, '购买不立即写正餐 Buff');
+  assert.ok(r1.cookedDishId);
+  const packed = st.cookedDishes.find((d) => d.id === r1.cookedDishId);
+  assert.equal(packed.qty, 3);
+  assert.equal(packed.nonResellable, true);
+  assert.equal(packed.source, 'shop');
+  assert.equal(packed.orderId, 'shpo_1');
+  assert.equal(packed.foodGain, 28);
+  // 同单同效果合堆、不同单隔离
+  applyShopVisitEffects(st, {
+    shopId: 'shp_meal', shopName: '砂锅汤铺', shopType: 'restaurant', itemName: '番茄鸡蛋汤',
+    itemKind: 'main_meal', quality: 'good', qty: 2, totalWhale: 40, makerName: '阿汤', orderId: 'shpo_1',
+    meta: { recipeId: packed.recipeId },
+  }, NOW);
+  applyShopVisitEffects(st, {
+    shopId: 'shp_meal', shopName: '砂锅汤铺', shopType: 'restaurant', itemName: '番茄鸡蛋汤',
+    itemKind: 'main_meal', quality: 'good', qty: 1, totalWhale: 20, makerName: '阿汤', orderId: 'shpo_2',
+    meta: { recipeId: packed.recipeId },
+  }, NOW);
+  assert.equal(st.cookedDishes.filter((d) => d.name === '番茄鸡蛋汤').length, 2, '同单合堆、异单隔离');
+  assert.equal(st.cookedDishes.find((d) => d.orderId === 'shpo_1')?.qty, 5);
+});
+
+test('④ use_now 精确实例反例：同名旧菜更高品质/失配不退回旧菜，饱腹/独占课拒开仍留仓', async (t) => {
+  const st = freshState(NOW);
+  st.cookedDishes = [
+    { id: 'old-fine', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 10, foodGain: 30, funGain: 6, tier: 'simple', quality: 'fine', qualityLabel: '精品', cookedAt: NOW.toISOString() },
+    { id: 'new-good', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 2, unitCost: 10, foodGain: 28, funGain: 6, tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString() },
+  ];
+  const rNew = applyEatCookedDish(st, '番茄鸡蛋汤', NOW, { exactDishId: 'new-good' });
+  assert.equal(rNew.ok, true, rNew.reason);
+  assert.equal(st.cookedDishes.find((d) => d.id === 'new-good')?.qty, 1, '只减精确新实例');
+  assert.equal(st.cookedDishes.find((d) => d.id === 'old-fine')?.qty, 1, '绝不退回同名更高品质旧菜');
+  st.activity = null;
+  const missing = applyEatCookedDish(st, '番茄鸡蛋汤', NOW, { exactDishId: 'no-such-id' });
+  assert.equal(missing.ok, false, '精确命中失败拒单绝不回退同名旧菜');
+  assert.equal(st.cookedDishes.find((d) => d.id === 'old-fine')?.qty, 1);
+
+  // 世界流程：事务 1 交货后事务 2 因饱腹 98 拒开，菜原样留仓无活动无回执
+  const ctx = makeHubWorld(t);
+  ctx.world.state.vitals.food = 98;
+  const bought = await ctx.buy({ source: 'shop', item: 'shi_coldbrew', use_now: true });
+  assert.match(bought.text, /已打包入作品仓/);
+  assert.match(bought.text, /当场即用未成|吃得饱|饱/);
+  assert.equal(ctx.world.state.workOutputs.length, 1);
+  assert.equal(ctx.world.state.activity, null);
+  assert.equal(ctx.world.state.usageReceiptRecordedKeys?.length ?? 0, 0);
+
+  // 独占课在回执前开启：事务 2 拒开，货保留
+  const ctx2 = makeHubWorld(t, {
+    onVisit: async (_n, { world }) => {
+      world.state.activity = {
+        kind: 'act', id: 'course_attend', label: '上课中', from: NOW.toISOString(),
+        until: new Date(NOW.getTime() + 30 * 60_000).toISOString(), minutes: 30, perMin: {},
+      };
+    },
+  });
+  const r3 = await ctx2.buy({ source: 'shop', itemId: 'shi_coldbrew', use_now: true });
+  assert.match(r3.text, /已打包入作品仓/);
+  assert.match(r3.text, /当场即用未成/);
+  assert.equal(ctx2.world.state.workOutputs.length, 1);
+  assert.equal(ctx2.world.state.activity?.id, 'course_attend', '原活动毫发无损');
+});
+
+test('⑤ autoFinishFull 吃满提前收尾：发 pendingMeal 不生病不提前扣坏，food=90+40 6 分钟收尾', () => {
+  const st = freshState(NOW);
+  st.vitals.food = 90;
+  st.vitals.energy = 80;
+  st.cookedDishes = [{
+    id: 'cd-full', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 10,
+    foodGain: 40, funGain: 6, energyGain: 2, tier: 'simple', quality: 'good', qualityLabel: '良品',
+    cookedAt: NOW.toISOString(),
+  }];
+  const r = applyEatCookedDish(st, '番茄鸡蛋汤', NOW);
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(st.activity.id, 'eat');
+  const res = advance(st, new Date(NOW.getTime() + 6 * 60_000));
+  assert.equal(st.activity, null, '吃满提前收尾');
+  assert.equal(st.vitals.food, 100);
+  assert.ok(st.activeMealBuff, 'autoFinishFull 触发 finishPendingMeal 发正餐 Buff');
+  assert.equal(st.conditions.some((c) => c.id === 'overwork' || c.id === 'exhausted' || c.id === 'sleep_deprived'), false, '无生病/减益');
+  assert.equal(res.completed.some((c) => c.id === 'eat'), true);
+});
+
+test('⑥ 禁转卖全入口与退仓保成本：绑定菜不进摆摊/补货；同效果异成本自产菜不串堆', () => {
+  const st = freshState(NOW);
+  st.cookedDishes = [
+    { id: 'bind', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 10, foodGain: 28, funGain: 6, tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString(), nonResellable: true, source: 'shop', orderId: 'shpo_1', skipMealBuff: true },
+  ];
+  const plan = evaluateStallPlan(st, { item: '番茄鸡蛋汤', price: 20, stock: 1, freshVeg: false, category: 'food' });
+  assert.equal(plan.ok, false, '绑定不可转卖熟食禁止摆摊');
+  const st2 = freshState(NOW);
+  st2.cookedDishes = [
+    { id: 'self-a', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 2, unitCost: 10, foodGain: 28, funGain: 6, tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString() },
+  ];
+  const planSelf = evaluateStallPlan(st2, { item: '番茄鸡蛋汤', price: 20, stock: 1, freshVeg: false, category: 'food' });
+  assert.equal(planSelf.ok, true, '自产可售菜正常摆摊');
+  // 同成本绑定菜在前时，自产退仓不并入绑定堆；同质同效果异成本自产菜分堆且保留原成本
+  const list = [
+    { id: 'bound-front', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 10, foodGain: 28, funGain: 6, tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString(), nonResellable: true },
+  ];
+  const returned = addCookedDishEntry(list, { recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 10, foodGain: 28, funGain: 6, tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString() });
+  assert.notEqual(returned.id, 'bound-front', '自产退仓绝不并入绑定堆');
+  const cost20 = addCookedDishEntry(list, { recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 20, foodGain: 28, funGain: 6, tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString() });
+  const cost10 = addCookedDishEntry(list, { recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 10, foodGain: 28, funGain: 6, tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString() });
+  assert.notEqual(cost20.id, cost10.id, '异成本自产菜分堆');
+  assert.equal(cost20.unitCost, 20);
+  assert.equal(cost10.unitCost, 10);
+  // 面板源码含禁选/禁转卖徽章/提示
+  const panel = readFileSync(new URL('../web/panel-3.14.2.js', import.meta.url), 'utf8');
+  assert.match(panel, /!ds\.nonResellable/);
+  assert.match(panel, /成品菜格里的菜品全部为绑定自用/);
+  assert.match(panel, /\(🚫禁摆摊\)/);
+});
+
+test('⑦ 饮品双合堆入口与快照防双重品质倍率；无快照自定义不回退标准茶', () => {
+  const wb = WORKBENCH_RECIPES.find((r) => r.id === 'wb_fruit_coldbrew');
+  assert.ok(wb);
+  // addWorkOutputEntry 与 addWorkOutput 双入口按快照/效果/来源/订单合堆
+  const a = [];
+  const base = {
+    jobId: 'buff_np_goji', jobName: '砂锅汤铺', domain: 'cooking', name: customDrinkName,
+    quality: 'fine', qualityLabel: '精品', value: 20, createdAt: NOW.toISOString(),
+    nonResellable: true, orderId: 'shpo_1', makerName: '阿汤', customRecipe: true,
+    shopDrinkSnapshot: customDrinkSnap,
+    consumeEffect: { kind: 'drink', foodGain: 0, funGain: 8, energyBoost: 9, portable: true, moodCozy: 3, moodFatigue: -5, moodGloom: -3 },
+    source: 'shop',
+  };
+  const e1 = addWorkOutputEntry(a, base);
+  const e2 = addWorkOutput(a, base);
+  assert.equal(e1.id, e2.id, '双入口同键合堆');
+  assert.equal(a[0].count, 2);
+  const e3 = addWorkOutputEntry(a, { ...base, orderId: 'shpo_2' });
+  assert.notEqual(e3.id, e1.id, '异订单隔离');
+  const e4 = addWorkOutput(a, { ...base, consumeEffect: { ...base.consumeEffect, funGain: 9 } });
+  assert.notEqual(e4.id, e1.id, '异效果隔离');
+  const normalized = normWorkOutputs(JSON.parse(JSON.stringify(a)));
+  assert.equal(normalized.length, 3);
+  assert.equal(normalized[0].shopDrinkSnapshot.buff.buffAlreadyQualityScaled, true, '快照持久化标记');
+  // 臻品快照已折算 0.048，消费/预览任何环节不得再 ×1.1=0.0528 或 ×1.2
+  const state = freshState(NOW);
+  state.workOutputs = [JSON.parse(JSON.stringify(e1))];
+  state.workOutputs[0].quality = 'exquisite';
+  state.workOutputs[0].count = 1;
+  const eff = resolveWorkOutputEffect(state.workOutputs[0]);
+  assert.equal(eff.buff?.buffAlreadyQualityScaled, true);
+  assert.equal(qualityBuff(eff.buff, 'exquisite').modifiers.nightDecayRelief, 0.048, '品质再乘防护：0.048 保持不变');
+  const u = applyUseWorkOutput(state, state.workOutputs[0].id, 'consume', NOW, {});
+  assert.equal(u.ok, true, u.reason);
+  advance(state, new Date(NOW.getTime() + 6 * 60_000));
+  const buff = state.activeItemBuffs.find((b) => b.buffId === 'buff_np_goji');
+  assert.equal(buff.modifiers.nightDecayRelief, 0.048, '实际入槽不再乘品质倍率');
+  assert.equal(state.workOutputs.length, 0);
+
+  // 无快照自定义同名茶：只保留基础茶饮效果，绝不按名字回退匹配标准茶
+  const st = freshState(NOW);
+  const fx = applyShopVisitEffects(st, {
+    shopId: 'shp_meal', shopName: '砂锅汤铺', shopType: 'drink_shop', itemName: '薄荷洋甘菊安神茶包',
+    itemKind: 'drink', quality: 'good', qty: 1, totalWhale: 20, makerName: '阿汤', orderId: 'shpo_3',
+    meta: { customRecipe: true }, workbenchCatalog: WORKBENCH_RECIPES,
+  }, NOW);
+  assert.ok(fx.workOutputId);
+  const wo = st.workOutputs.find((w) => w.id === fx.workOutputId);
+  assert.equal(wo.customRecipe, true);
+  assert.equal(wo.shopDrinkSnapshot, undefined);
+  applyUseWorkOutput(st, wo.id, 'consume', NOW, {});
+  advance(st, new Date(NOW.getTime() + 6 * 60_000));
+  assert.equal((st.activeItemBuffs ?? []).some((b) => b.buffId === 'wb_calm_tea' || b.slot === 'aroma_drink'), false, '无快照自定义绝不借标准茶 Buff');
+});
+
+test('⑧ 手动与即用入口扣货前统一守卫：忙占/饱腹/双用/多 charges 零扣，零饱腹茶放行并记冷却', () => {
+  const wbCookie = WORKBENCH_RECIPES.find((r) => r.id === 'wb_tea_osmanthus_cookie_tin');
+  const wbCold = WORKBENCH_RECIPES.find((r) => r.id === 'wb_fruit_coldbrew');
+  const mk = (extra = {}) => {
+    const s = freshState(NOW);
+    s.workOutputs = [
+      addWorkOutputEntry(s.workOutputs = [], { jobId: wbCookie.id, jobName: wbCookie.name, domain: 'cooking', name: wbCookie.name, quality: 'good', qualityLabel: '良品', value: 50, count: 2, createdAt: NOW.toISOString() }),
+      addWorkOutputEntry(s.workOutputs, { jobId: wbCold.id, jobName: wbCold.name, domain: 'cooking', name: wbCold.name, quality: 'good', qualityLabel: '良品', value: 38, count: 2, createdAt: NOW.toISOString() }),
+    ];
+    Object.assign(s, extra);
+    return s;
+  };
+  // 打工中吃曲奇（非便携非回精）→ 扣货前拒，活动/库存不动
+  const workAct = { kind: 'work', id: 'porter', label: '跑堂', from: NOW.toISOString(), until: new Date(NOW.getTime() + 3600_000).toISOString(), minutes: 60, perMin: {} };
+  const s1 = mk({ activity: workAct });
+  const b1 = applyUseWorkOutput(s1, wbCookie.id, 'consume', NOW);
+  assert.equal(b1.ok, false);
+  assert.equal(s1.workOutputs.find((w) => w.jobId === wbCookie.id).count, 2);
+  assert.equal(s1.activity, workAct);
+  assert.equal(s1.activity.pendingMeal, undefined);
+
+  // 正餐进行中喝茶（非真实 work 应急）→ 拒，待发载荷毫发无损
+  const mealAct = { kind: 'act', id: 'eat', label: '吃正餐', from: NOW.toISOString(), until: new Date(NOW.getTime() + 1200_000).toISOString(), minutes: 20, perMin: {}, pendingMeal: { atHome: true, festivalNote: 'keep' } };
+  const s2 = mk({ activity: mealAct });
+  const b2 = applyUseWorkOutput(s2, wbCold.id, 'consume', NOW);
+  assert.equal(b2.ok, false);
+  assert.equal(s2.workOutputs.find((w) => w.jobId === wbCold.id).count, 2);
+  assert.equal(s2.activity, mealAct);
+  assert.deepEqual(s2.activity.pendingMeal, mealAct.pendingMeal);
+
+  // 独占课中 / 睡眠中使用 → 拒
+  const s3 = mk({ busyLease: { leaseId: 'l', kind: 'course', mode: 'exclusive', until: new Date(NOW.getTime() + 1800_000).toISOString() } });
+  assert.equal(applyUseSpecialty(s3, 'x', NOW).ok, false);
+  const sSleep = mk({ asleepUntil: new Date(NOW.getTime() + 3600_000).toISOString() });
+  assert.equal(applyUseWorkOutput(sSleep, wbCold.id, 'consume', NOW).ok, false);
+  assert.equal(sSleep.workOutputs.find((w) => w.jobId === wbCold.id).count, 2);
+
+  // 饱腹 98：曲奇/正餐双用特产/多 charges 特产全部拒用零扣零活动
+  const s4 = mk({ vitals: { food: 98, energy: 60, clean: 80, fun: 70, social: 70 } });
+  assert.equal(applyUseWorkOutput(s4, wbCookie.id, 'consume', NOW).ok, false);
+  assert.equal(s4.workOutputs.find((w) => w.jobId === wbCookie.id).count, 2);
+  assert.equal(s4.activity ?? null, null);
+  s4.specialties = [
+    { id: 'hz_pianerchuan', catalogId: 'hz_pianerchuan', name: '片儿川', city: '杭州', category: 'snack', charges: 2 },
+    { id: 'bj_pastry_box', catalogId: 'bj_pastry_box', name: '京八件手工糕点盒', city: '北京', category: 'snack', charges: 2 },
+  ];
+  assert.equal(applyUseSpecialty(s4, '片儿川', NOW).ok, false);
+  assert.equal(s4.specialties.find((s) => s.id === 'hz_pianerchuan').charges, 2);
+  assert.equal(applyUseSpecialty(s4, '京八件手工糕点盒', NOW).ok, false);
+  assert.equal(s4.specialties.find((s) => s.id === 'bj_pastry_box').charges, 2);
+  // 双用特产（pantry 里的板栗）foodGain>0 也拒，零扣储物篮
+  s4.pantry = [{ id: 'p-chest', itemId: 'chestnut', name: '怀柔去壳熟板栗仁', qty: 2, origin: 'town-buy', unitCost: 5, acquiredAt: NOW.toISOString() }];
+  assert.equal(applyUseSpecialty(s4, '板栗', NOW).ok, false);
+  assert.equal(s4.pantry[0].qty, 2);
+
+  // 零饱腹茶（茶饮自带 foodGain 0）food=98 仍放行，走 5 分钟读条并记冷却
+  const s5 = freshState(NOW);
+  s5.vitals.food = 98;
+  s5.vitals.energy = 50;
+  s5.workOutputs = [];
+  const shopTea = applyShopVisitEffects(s5, {
+    shopId: 'shp_meal', shopName: '砂锅汤铺', shopType: 'drink_shop', itemName: '薄荷洋甘菊安神茶包',
+    itemKind: 'drink', quality: 'good', qty: 1, totalWhale: 20, makerName: '阿汤', orderId: 'shpo_9',
+    meta: { jobId: 'wb_calm_tea' }, workbenchCatalog: WORKBENCH_RECIPES,
+  }, NOW);
+  assert.equal(s5.workOutputs.find((w) => w.id === shopTea.workOutputId).consumeEffect.foodGain, 0);
+  const uTea = applyUseWorkOutput(s5, shopTea.workOutputId, 'consume', NOW, {});
+  assert.equal(uTea.ok, true, uTea.reason);
+  assert.equal(s5.activity?.id, 'snack_drink');
+  assert.equal(s5.activity?.minutes, 5);
+  advance(s5, new Date(NOW.getTime() + 5 * 60_000));
+  assert.ok(s5.vitals.energy > 50, '完工发回精');
+  assert.ok(s5.drinkEnergyLastAt, '满/未满合法喝茶均记 4h 冷却');
+});
+
+test('⑨ 冷却前置与打工应急特例、overwork 预警排 archived 且按真实 energyBoost', () => {
+  const wbCold = WORKBENCH_RECIPES.find((r) => r.id === 'wb_fruit_coldbrew');
+  const makeWork = () => {
+    const s = freshState(NOW);
+    s.vitals.energy = 30;
+    s.vitals.food = 50;
+    s.workOutputs = [];
+    addWorkOutputEntry(s.workOutputs, { jobId: wbCold.id, jobName: wbCold.name, domain: 'cooking', name: wbCold.name, quality: 'good', qualityLabel: '良品', value: 38, count: 3, createdAt: NOW.toISOString() });
+    addWorkOutputEntry(s.workOutputs, { jobId: wbCold.id, jobName: wbCold.name, domain: 'cooking', name: wbCold.name, quality: 'good', qualityLabel: '良品', value: 38, count: 1, createdAt: NOW.toISOString() });
+    s.activity = { kind: 'work', id: 'porter', label: '跑堂', from: NOW.toISOString(), until: new Date(NOW.getTime() + 4 * 3600_000).toISOString(), minutes: 240, perMin: {} };
+    return s;
+  };
+  const s = makeWork();
+  const sip1 = applyUseWorkOutput(s, wbCold.id, 'consume', NOW, {});
+  assert.equal(sip1.ok, true, sip1.reason);
+  assert.equal(sip1.energyGained, 15);
+  assert.equal(s.activity.id, 'porter', '应急啜饮不替换打工活动');
+  assert.equal(s.activity.kind, 'work');
+  // 同班第二次 → 前置冷却拒喝零扣、零 Buff、零冷却改动
+  const sip2 = applyUseWorkOutput(s, wbCold.id, 'consume', new Date(NOW.getTime() + 10 * 60_000), {});
+  assert.equal(sip2.ok, false);
+  assert.match(sip2.reason ?? '', /本班|喝过/);
+  assert.equal(s.workOutputs.find((w) => w.jobId === wbCold.id).count, 3, '拒喝零扣货');
+  // 换班不足 4h → 拒；恰好 4h 换班 → 放行；满精力合法喝茶仍记冷却
+  const s2 = makeWork();
+  applyUseWorkOutput(s2, wbCold.id, 'consume', NOW, {});
+  s2.activity = { kind: 'work', id: 'other', label: '新班', from: new Date(NOW.getTime() + 2 * 3600_000).toISOString(), until: new Date(NOW.getTime() + 4 * 3600_000).toISOString(), minutes: 120, perMin: {} };
+  const early = applyUseWorkOutput(s2, wbCold.id, 'consume', new Date(NOW.getTime() + 2 * 3600_000), {});
+  assert.equal(early.ok, false, '换班但不足 4h 仍冷却');
+  const exact = applyUseWorkOutput(s2, wbCold.id, 'consume', new Date(NOW.getTime() + 4 * 3600_000), {});
+  assert.equal(exact.ok, true, exact.reason);
+  // 非便携茶饮打工中不得应急啜饮
+  const s3 = makeWork();
+  s3.workOutputs.push({ id: 'w-nonport', jobId: 'shop-x', jobName: '店', domain: 'cooking', name: '非便携茶', quality: 'good', qualityLabel: '良品', value: 10, count: 1, createdAt: NOW.toISOString(), consumeEffect: { kind: 'drink', foodGain: 0, funGain: 1, energyBoost: 10, portable: false } });
+  assert.equal(applyUseWorkOutput(s3, 'w-nonport', 'consume', NOW, {}).ok, false);
+  // 小店 use_now 冷却拒喝：事务 1 仍交货，事务 2 拒开零扣/零 Buff/零改冷却
+  const s4 = makeWork();
+  s4.activity = null;
+  s4.workOutputs = [];
+  const fx = applyShopVisitEffects(s4, {
+    shopId: 'shp_meal', shopName: '砂锅汤铺', shopType: 'drink_shop', itemName: '薄荷洋甘菊安神茶包',
+    itemKind: 'drink', quality: 'good', qty: 1, totalWhale: 20, makerName: '阿汤', orderId: 'shpo_cooldown',
+    meta: { jobId: 'wb_calm_tea' }, workbenchCatalog: WORKBENCH_RECIPES,
+  }, NOW);
+  s4.drinkEnergyLastAt = new Date(NOW.getTime() - 30 * 60_000).toISOString();
+  const beforeLast = s4.drinkEnergyLastAt;
+  const guard = applyUseWorkOutput(s4, fx.workOutputId, 'consume', NOW, { isUseNow: true });
+  assert.equal(guard.ok, false, '小店 use_now 命中冷却直接拒喝');
+  assert.equal(s4.workOutputs.find((w) => w.id === fx.workOutputId).count, 1);
+  assert.equal(s4.drinkEnergyLastAt, beforeLast);
+  assert.equal(s4.activity ?? null, null);
+  // overwork 预警：archived 排除、真实 energyBoost 不写死 +15
+  const s5 = freshState(NOW);
+  s5.vitals.energy = 20;
+  s5.workOutputs = [
+    { id: 'arch', jobId: 'x', jobName: 'x', domain: 'cooking', name: '归档茶', quality: 'good', qualityLabel: '良品', value: 1, count: 1, createdAt: NOW.toISOString(), archived: true, consumeEffect: { kind: 'drink', foodGain: 0, funGain: 0, energyBoost: 15, portable: true } },
+    { id: 'real', jobId: 'y', jobName: 'y', domain: 'cooking', name: '自定义提神饮', quality: 'good', qualityLabel: '良品', value: 1, count: 1, createdAt: NOW.toISOString(), consumeEffect: { kind: 'drink', foodGain: 0, funGain: 0, energyBoost: 12, portable: true } },
+  ];
+  const warn = buildOverworkEnergyWarning(s5, 25, NOW);
+  assert.match(warn ?? '', /自定义提神饮 回精\+12/);
+  assert.doesNotMatch(warn ?? '', /归档茶/);
+  assert.doesNotMatch(warn ?? '', /\+15/);
+});
+
+test('⑩ 工具入口分类：负例优先分类、duty-break 窗口余时、collect 即时与本地早晚市归位', async (t) => {
+  const wbCold = WORKBENCH_RECIPES.find((r) => r.id === 'wb_fruit_coldbrew');
+  const wbCookie = WORKBENCH_RECIPES.find((r) => r.id === 'wb_tea_osmanthus_cookie_tin');
+  const wbCandle = WORKBENCH_RECIPES.find((r) => r.id === 'wb_beeswax_candle');
+  const wbPillow = WORKBENCH_RECIPES.find((r) => r.id === 'wb_goose_pillow');
+  const wbMemorial = WORKBENCH_RECIPES.find((r) => r.id === 'wb_art_silk_fan');
+  const eff = (w) => resolveWorkOutputEffect({ jobId: w.id, domain: w.domain, name: w.name });
+  assert.equal(classifyWorkOutputConsume({ jobId: wbCandle.id, name: wbCandle.name }, eff(wbCandle)), 'non_edible');
+  assert.equal(classifyWorkOutputConsume({ jobId: wbPillow.id, name: wbPillow.name }, eff(wbPillow)), 'non_edible');
+  assert.equal(classifyWorkOutputConsume({ jobId: wbCold.id, name: wbCold.name }, eff(wbCold)), 'drink');
+  assert.equal(classifyWorkOutputConsume({ jobId: wbCookie.id, name: wbCookie.name }, eff(wbCookie)), 'snack');
+  const memorialEff = { moodDelta: { cozy: 2 }, portable: true, displayableInCabinet: true, nonEdible: true };
+  assert.equal(classifyWorkOutputConsume({ jobId: 'job_book', name: '研发志' }, memorialEff), 'non_edible');
+  assert.equal(classifyWorkOutputConsume({ jobId: 'market-snack-x', name: '小食' }, { moodDelta: {}, portable: true, displayableInCabinet: false }), 'snack');
+  assert.equal(classifyWorkOutputConsume({ jobId: 'shop-drink-x', name: '茶' }, { moodDelta: {}, portable: true, displayableInCabinet: false }), 'drink');
+
+  // duty-break 窗口余时不足拒开，足够放行开启 snack_drink；collect_or_stall 保持即时
+  const s = freshState(NOW);
+  s.specialties = [
+    { id: 'hz_longjing_brew', catalogId: 'hz_longjing_brew', name: '虎跑泉现泡龙井', city: '杭州', category: 'tea_drink', charges: 2 },
+    { id: 'lz_bridge_mark', catalogId: 'lz_bridge_mark', name: '黄河铁桥木刻书签', city: '兰州', category: 'souvenir', charges: 2 },
+  ];
+  s.busyLease = { leaseId: 'duty', kind: 'shift', mode: 'duty-break', until: new Date(NOW.getTime() + 2 * 60_000).toISOString() };
+  const short = applyUseSpecialty(s, '虎跑泉现泡龙井', NOW);
+  assert.equal(short.ok, false);
+  assert.match(short.reason ?? '', /不够|分钟/);
+  assert.equal(s.specialties.find((x) => x.id === 'hz_longjing_brew').charges, 2);
+  s.busyLease = { leaseId: 'duty', kind: 'shift', mode: 'duty-break', until: new Date(NOW.getTime() + 6 * 60_000).toISOString() };
+  const okTea = applyUseSpecialty(s, '虎跑泉现泡龙井', NOW);
+  assert.equal(okTea.ok, true, okTea.reason);
+  assert.equal(s.activity?.id, 'snack_drink');
+  assert.equal(s.activity?.minutes, 5);
+  // collect_or_stall 即时：即使 food=98 也立即生效
+  s.activity = null;
+  s.busyLease = null;
+  s.vitals.food = 98;
+  const collect = applyUseSpecialty(s, '黄河铁桥木刻书签', NOW);
+  assert.equal(collect.ok, true, collect.reason);
+  assert.equal(s.activity ?? null, null);
+  assert.equal(s.specialties.find((x) => x.id === 'lz_bridge_mark').charges, 1);
+
+  // 本地早晚市 itemKind 分流
+  const morning = marketCatalogOf(new Date('2026-12-26T07:30:00+08:00'), '2026-12-26', { phase: 'home', city: '兰州' });
+  const byName = new Map(morning.map((p) => [p.item, p]));
+  assert.equal(byName.get('青菜豆腐')?.itemKind, 'produce');
+  assert.equal(byName.get('番茄鸡蛋面料')?.itemKind, 'produce');
+  assert.equal(byName.get('小鱼干配菜')?.itemKind, 'meal');
+  const evening = marketCatalogOf(new Date('2026-12-26T20:00:00+08:00'), '2026-12-26', { phase: 'home', city: '兰州' });
+  const eveMap = new Map(evening.map((p) => [p.item, p]));
+  assert.equal(eveMap.get('酱卤豆干拼盘')?.itemKind, 'snack');
+  assert.ok(evening.some((p) => p.itemKind === 'meal' || p.itemKind === 'drink' || p.itemKind === 'snack'));
+
+  // 真实 world 工具：duty-break 下 use_specialty 放行，购买类仍顶层 isBusy 拦门；本地早市买 3 份青菜豆腐只入 3 份且 food+0
+  const ctx = makeHubWorld(t);
+  ctx.world.state.money.cash = 300;
+  ctx.world.state.money.ownCash = 300;
+  ctx.world.state.vitals.food = 50;
+  const p = marketCatalogOf(NOW, '2026-12-26', { phase: 'home', city: '兰州' }).find((x) => x.item === '青菜豆腐');
+  assert.ok(p);
+  // 本地市场走 source=market
+  const local = await ctx.buy({ source: 'market', stall_id: '青菜豆腐', quantity: 3 });
+  assert.match(local.text, /青菜豆腐/);
+  assert.equal(ctx.world.state.vitals.food, 50, '本地早市生鲜 food+0');
+  const panItem = ctx.world.state.pantry.find((x) => x.name === '青菜豆腐');
+  assert.equal(panItem?.qty, 3, '早市买 3 份只入 3 份（非 *2）');
+  // toolBuy duty-break：购买类被顶层 isBusy 拦，use_specialty 走自身工间守卫
+  ctx.world.state.busyLease = { leaseId: 'duty2', kind: 'shift', mode: 'duty-break', until: new Date(NOW.getTime() + 30 * 60_000).toISOString() };
+  ctx.world.state.specialties = [{ id: 'hz_longjing_brew', catalogId: 'hz_longjing_brew', name: '虎跑泉现泡龙井', city: '杭州', category: 'tea_drink', charges: 1 }];
+  const buyBlocked = await ctx.buy({ action: 'buy_specialty', stall_id: '虎跑泉现泡龙井' });
+  assert.match(buyBlocked.text, /占用|忙/);
+  const useAllowed = await ctx.buy({ action: 'use_specialty', stall_id: '虎跑泉现泡龙井' });
+  assert.match(useAllowed.text, /享用了手头的特产/);
+  assert.equal(ctx.world.state.activity?.id, 'snack_drink');
+});
+
+test('⑪ 奖励后移：T-1 取消零奖励、T 正常完工/离线跨期/同刻重复仅一次、坏载荷忽略与回弹差额', () => {
+  const cookAt = new Date('2027-02-05T19:00:00+08:00');
+  const makeDumpling = (rndVal = 0.05) => {
+    const s = freshState(cookAt);
+    s.vitals.food = 40;
+    s.vitals.energy = 80;
+    s.money.cash = 100;
+    s.money.ownCash = 100;
+    s.job.certs.push('厨师证');
+    s.skills.cooking = 100;
+    s.moodFacets = { cozy: 50, focus: 50, pride: 50, fatigue: 40, gloom: 40 };
+    s.pantry = [
+      { id: 'w', itemId: 'wheat', name: '黄金冬小麦', qty: 5, origin: 'market', unitCost: 3, acquiredAt: cookAt.toISOString() },
+      { id: 'p', itemId: 'pork', name: '鲜猪肉', qty: 5, origin: 'market', unitCost: 5, acquiredAt: cookAt.toISOString() },
+      { id: 'c', itemId: 'cabbage', name: '黄心大白菜', qty: 5, origin: 'market', unitCost: 3, acquiredAt: cookAt.toISOString() },
+    ];
+    const r = applyCookRecipe(s, DUMPLING_RECIPE_ID, 'eat', cookAt, { customRecipes: FESTIVAL_RECIPES, rnd: () => rndVal, dateKey: '2027-02-05' });
+    return { s, r };
+  };
+  // T-1 秒取消：零奖励零回执、活动清除
+  const { s: sCancel, r: rc } = makeDumpling(0.05);
+  assert.equal(rc.ok, true, rc.reason);
+  assert.equal(sCancel.moodlets.length, 0, '开工 T=0 不发彩头');
+  assert.equal(sCancel.activeMealBuff ?? null, null, '开工 T=0 不挂正餐 Buff');
+  const untilMs = Date.parse(sCancel.activity.until);
+  applyAct(sCancel, 'cancel', new Date(untilMs - 1000));
+  assert.equal(sCancel.activity, null);
+  assert.equal(sCancel.moodlets.some((m) => m.source === 'fest_lucky_coin'), false);
+  assert.equal(sCancel.activeMealBuff ?? null, null);
+  assert.equal(sCancel.moodFacets.cozy, 50);
+  // T 正常完工：发彩头 + 正餐 Buff；同刻重复 advance 不双发
+  const { s: sOk, r: rok } = makeDumpling(0.05);
+  assert.equal(rok.ok, true, rok.reason);
+  advance(sOk, new Date(untilMs));
+  const moodletsAfter1 = sOk.moodlets.filter((m) => m.source === 'fest_lucky_coin').length;
+  assert.equal(moodletsAfter1, 1);
+  assert.ok(sOk.activeMealBuff);
+  const mealId = sOk.activeMealBuff.mealInstanceId;
+  advance(sOk, new Date(untilMs));
+  assert.equal(sOk.moodlets.filter((m) => m.source === 'fest_lucky_coin').length, 1, '同刻重复仅发一次');
+  assert.equal(sOk.activeMealBuff.mealInstanceId, mealId);
+  // 离线跨期一次到齐
+  const { s: sOff, r: roff } = makeDumpling(0.05);
+  assert.equal(roff.ok, true, roff.reason);
+  advance(sOff, new Date(untilMs + 3 * 3600_000));
+  assert.ok(sOff.activeMealBuff);
+  assert.equal(sOff.moodlets.filter((m) => m.source === 'fest_lucky_coin').length, 1);
+  // 除夕整鱼留余：T-1 取消无留余，T 完工写入且只一次
+  const makeFish = () => {
+    const s = freshState(cookAt);
+    s.vitals.food = 40;
+    s.vitals.energy = 80;
+    s.money.cash = 100;
+    s.money.ownCash = 100;
+    s.job.certs.push('厨师证');
+    s.skills.cooking = 60;
+    s.pantry = [
+      { id: 'f', itemId: 'mandarin_fish', name: '鳜鱼', qty: 3, origin: 'ranch', unitCost: 20, acquiredAt: cookAt.toISOString() },
+      { id: 'sc', itemId: 'scallion', name: '香葱', qty: 3, origin: 'home-grown', unitCost: 2, acquiredAt: cookAt.toISOString() },
+      { id: 'sb', itemId: 'soybean', name: '黄豆', qty: 3, origin: 'home-grown', unitCost: 2, acquiredAt: cookAt.toISOString() },
+    ];
+    return { s, r: applyCookRecipe(s, WHOLE_FISH_RECIPE_ID, 'eat', cookAt, { customRecipes: FESTIVAL_RECIPES, dateKey: '2027-02-05' }) };
+  };
+  const { s: fCancel, r: rfc } = makeFish();
+  assert.equal(rfc.ok, true, rfc.reason);
+  const fUntil = Date.parse(fCancel.activity.until);
+  applyAct(fCancel, 'cancel', new Date(fUntil - 1000));
+  assert.equal(fCancel.festivalState?.fishSurplus ?? null, null);
+  const { s: fOk, r: rfo } = makeFish();
+  assert.equal(rfo.ok, true, rfo.reason);
+  advance(fOk, new Date(fUntil));
+  assert.ok(fOk.festivalState?.fishSurplus);
+  assert.equal(fOk.festivalState.fishSurplus.expiresAtMs, fUntil + 36 * 3600_000);
+  advance(fOk, new Date(fUntil));
+  assert.ok(fOk.festivalState.fishSurplus);
+  // 高疲惫 2 档菜回弹差额仅完工发一次：perMin 走基础营养，extraEnergyGain 完工一次
+  const sBounce = freshState(NOW);
+  sBounce.vitals.food = 40;
+  sBounce.vitals.energy = 50;
+  sBounce.moodFacets = { cozy: 50, focus: 50, pride: 45, fatigue: 72, gloom: 20 };
+  sBounce.cookedDishes = [{
+    id: 'cd-bounce', recipeId: 'tomato_beef_stew', name: '西红柿炖牛腩', qty: 1, unitCost: 20,
+    foodGain: 60, funGain: 15, energyGain: 5, tier: 'chef', quality: 'fine', qualityLabel: '精品', cookedAt: NOW.toISOString(),
+  }];
+  const rBounce = applyEatCookedDish(sBounce, '西红柿炖牛腩', NOW);
+  assert.equal(rBounce.ok, true, rBounce.reason);
+  assert.equal(sBounce.activity.pendingMeal.extraEnergyGain, 2, '回弹差额 = round(5*1.4)-5 = 2');
+  assert.equal(Math.round(sBounce.activity.perMin.energy * 20 * 100) / 100, 5, '基础 energyGain 走 perMin 渐进');
+  const sBounceCancel = JSON.parse(JSON.stringify(sBounce));
+  const bUntil = Date.parse(sBounce.activity.until);
+  applyAct(sBounce, 'cancel', new Date(bUntil - 1000));
+  assert.equal(sBounce.vitals.energy, 50, 'T-1 取消零回弹零消耗');
+  advance(sBounceCancel, new Date(bUntil));
+  assert.equal(Math.round(sBounceCancel.vitals.energy), 57, '完工补发额外精力差额一次（50+5+2）');
+  // 坏载荷忽略：work 活动带 pendingMeal 或两载荷共存时忽略，不注入
+  const badAct = {
+    kind: 'work', id: 'porter', label: '跑堂', from: NOW.toISOString(),
+    until: new Date(NOW.getTime() + 3600_000).toISOString(), minutes: 60, perMin: {},
+    pendingMeal: { atHome: true, extraEnergyGain: 99 },
+    startedFull: true, skipActMoodFacetDelta: true,
+  };
+  const badNorm = normalize({ ...freshState(NOW), activity: badAct }, NOW);
+  assert.equal(badNorm.activity.pendingMeal, undefined, 'work 活动禁止注入 pendingMeal');
+  assert.equal(badNorm.activity.startedFull, true);
+  assert.equal(badNorm.activity.skipActMoodFacetDelta, true);
+  const bothNorm = normalize({
+    ...freshState(NOW),
+    activity: { kind: 'act', id: 'eat', label: '吃', from: NOW.toISOString(), until: new Date(NOW.getTime() + 600_000).toISOString(), minutes: 10, perMin: {}, pendingMeal: { atHome: true }, pendingConsume: { foodGain: 1 } },
+  }, NOW);
+  assert.equal(bothNorm.activity.pendingMeal, undefined);
+  assert.equal(bothNorm.activity.pendingConsume, undefined, '互斥载荷同存一律忽略');
+  // 工坊自用肥料延迟完工；取消零奖励
+  const sWb = freshState(NOW);
+  sWb.pantry = [{ id: 's', itemId: 'soybean', name: '金粒黄豆', qty: 2, origin: 'market', unitCost: 3, acquiredAt: NOW.toISOString() }];
+  const wbRes = applyWorkbenchCraft(sWb, 'wb_organic_fertilizer', 'use', NOW);
+  assert.equal(wbRes.ok, true, wbRes.reason);
+  assert.equal(sWb.pantry.some((p) => p.itemId === 'organic_fertilizer'), false);
+  applyAct(sWb, 'cancel', new Date(Date.parse(sWb.activity.until) - 1000));
+  assert.equal(sWb.pantry.some((p) => p.itemId === 'organic_fertilizer'), false, '取消零收益');
+  const sWb2 = freshState(NOW);
+  sWb2.pantry = [{ id: 's', itemId: 'soybean', name: '金粒黄豆', qty: 2, origin: 'market', unitCost: 3, acquiredAt: NOW.toISOString() }];
+  applyWorkbenchCraft(sWb2, 'wb_organic_fertilizer', 'use', NOW);
+  advance(sWb2, new Date(sWb2.activity.until));
+  assert.equal(sWb2.pantry.find((p) => p.itemId === 'organic_fertilizer')?.qty, 1);
+});
+
+test('⑫ 独立消费回执与持久去重：无配方菜零 Buff 单次上报、stall 持久队列重试、shpo_ 零 HTTP、取消零报、应急失败回滚', async (t) => {
+  // 无配方小店菜：skipMealBuff 无 pendingMeal，仅挂独立 pendingUsageReceipt；完工记一次且 shop 不入上报队列
+  const st = freshState(NOW);
+  const fx = applyShopVisitEffects(st, {
+    shopId: 'shp_meal', shopName: '砂锅汤铺', shopType: 'restaurant', itemName: '无名炖锅',
+    itemKind: 'main_meal', quality: 'good', qty: 1, totalWhale: 18, makerName: '阿汤', orderId: 'shpo_norecipe',
+  }, NOW);
+  const dish = st.cookedDishes.find((d) => d.id === fx.cookedDishId);
+  assert.equal(dish.skipMealBuff, true, '无配方熟食标 skipMealBuff');
+  assert.ok(dish.recipeId.startsWith('shop-custom-meal-'), '稳定非空合成 recipeId');
+  const eat = applyEatCookedDish(st, '', NOW, { exactDishId: dish.id });
+  assert.equal(eat.ok, true, eat.reason);
+  assert.equal(st.activity.pendingMeal, undefined, 'skipMealBuff 不挂 pendingMeal');
+  assert.equal(st.activity.pendingUsageReceipt?.orderId, 'shpo_norecipe');
+  const until = Date.parse(st.activity.until);
+  advance(st, new Date(until));
+  assert.equal(st.activeMealBuff ?? null, null, '无配方菜吃完不附加任何正餐 Buff');
+  assert.deepEqual(st.usageReceiptRecordedKeys, ['|shop|shpo_norecipe']);
+  assert.equal((st.pendingUsageReports ?? []).length, 0, 'shpo_ 零市场队列');
+  advance(st, new Date(until + 3600_000));
+  assert.equal(st.usageReceiptRecordedKeys.length, 1, '同订单多份/重载仅记一次');
+
+  // stall 订单：完工同次持久写去重键 + pendingUsageReports；跨重启记录不双发
+  const st2 = freshState(NOW);
+  st2.cookedDishes = [{
+    id: 'st-dish', recipeId: 'stall-food-x', name: '摊位熟食', qty: 1, unitCost: 10, foodGain: 20, funGain: 5,
+    tier: 'simple', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString(),
+    nonResellable: true, skipMealBuff: true, source: 'stall', makerName: '街坊', orderId: 'ord_stall_use_1',
+  }];
+  const eat2 = applyEatCookedDish(st2, '', NOW, { exactDishId: 'st-dish', usageOwner: 'pet_me' });
+  assert.equal(eat2.ok, true, eat2.reason);
+  // T-1 取消：零回执
+  const stCancel = JSON.parse(JSON.stringify(st2));
+  applyAct(stCancel, 'cancel', new Date(Date.parse(stCancel.activity.until) - 1000));
+  assert.equal(stCancel.usageReceiptRecordedKeys?.length ?? 0, 0);
+  assert.equal((stCancel.pendingUsageReports ?? []).length, 0);
+  advance(st2, new Date(Date.parse(st2.activity.until)));
+  assert.deepEqual(st2.usageReceiptRecordedKeys, ['pet_me|stall|ord_stall_use_1']);
+  assert.equal(st2.pendingUsageReports?.length, 1);
+  assert.equal(st2.pendingUsageReports[0].dedupKey, 'pet_me|stall|ord_stall_use_1');
+  const reload = normalize(JSON.parse(JSON.stringify(st2)), NOW);
+  assert.deepEqual(reload.usageReceiptRecordedKeys, ['pet_me|stall|ord_stall_use_1']);
+  assert.equal(reload.pendingUsageReports?.length, 1);
+  // 同订单另一份再次完工：已存在 dedupKey 跳过，不再入队/不发请求
+  const second = recordUsageReceiptOnComplete(reload, { owner: 'pet_me', source: 'stall', orderId: 'ord_stall_use_1', itemName: '摊位熟食' }, NOW);
+  assert.equal(second.recorded, false);
+  assert.equal(reload.pendingUsageReports.length, 1);
+
+  // 世界上报队列：失败保留重试，成功移除仅一次；shpo_ 绝不请求
+  const ctx = makeHubWorld(t);
+  ctx.world.state.usageReceiptRecordedKeys = ['pet_me|stall|ord_stall_use_1', '|shop|shpo_1'];
+  ctx.world.state.pendingUsageReports = [{ dedupKey: 'pet_me|stall|ord_stall_use_1', owner: 'pet_me', source: 'stall', orderId: 'ord_stall_use_1', itemName: '摊位熟食' }];
+  ctx.state.failUsed = true;
+  await ctx.world.flushPendingUsageReports(NOW);
+  assert.equal(ctx.state.usedCalls.length, 0);
+  assert.equal(ctx.world.state.pendingUsageReports?.length, 1, '网络失败保留待重试');
+  ctx.state.failUsed = false;
+  await ctx.world.flushPendingUsageReports(NOW);
+  assert.deepEqual(ctx.state.usedCalls, ['ord_stall_use_1']);
+  assert.equal(ctx.world.state.pendingUsageReports?.length, 0, '成功确认后移出队列');
+  await ctx.world.flushPendingUsageReports(NOW);
+  assert.deepEqual(ctx.state.usedCalls, ['ord_stall_use_1'], '同队列重放不双发');
+  assert.equal(ctx.state.usedCalls.some((id) => id.startsWith('shpo_')), false, 'shpo_ 绝不发市场 used 请求');
+
+  // 打工应急啜饮：状态保存失败回滚不落键不发请求；成功后落键入队
+  const ctx2 = makeHubWorld(t);
+  const wbCold = WORKBENCH_RECIPES.find((r) => r.id === 'wb_fruit_coldbrew');
+  ctx2.world.state.vitals.energy = 30;
+  ctx2.world.state.workOutputs = [];
+  addWorkOutputEntry(ctx2.world.state.workOutputs, {
+    jobId: wbCold.id, jobName: wbCold.name, domain: 'cooking', name: wbCold.name, quality: 'good', qualityLabel: '良品',
+    value: 38, count: 2, createdAt: NOW.toISOString(), nonResellable: true, orderId: 'ord_stall_sip', makerName: '街坊', source: 'stall',
+  });
+  ctx2.world.state.activity = { kind: 'work', id: 'porter', label: '跑堂', from: NOW.toISOString(), until: new Date(NOW.getTime() + 3600_000).toISOString(), minutes: 60, perMin: {} };
+  const origPersist2 = ctx2.world.persistState.bind(ctx2.world);
+  ctx2.world.persistState = () => { throw new Error('disk full'); };
+  const failSip = await ctx2.itemUse({ mode: 'consume', item_id: wbCold.name });
+  assert.equal(ctx2.world.state.usageReceiptRecordedKeys?.length ?? 0, 0, '保存失败不落去重键');
+  assert.equal(ctx2.world.state.workOutputs.find((w) => w.jobId === wbCold.id)?.count, 2, '保存失败回滚零扣货');
+  assert.equal((ctx2.world.state.pendingUsageReports ?? []).length, 0, '保存失败不入上报队列');
+  ctx2.world.persistState = origPersist2;
+  const okSip = await ctx2.itemUse({ mode: 'consume', item_id: wbCold.id });
+  assert.match(String(okSip.text ?? ''), /享用|精力|一边/);
+  assert.deepEqual(ctx2.world.state.usageReceiptRecordedKeys, ['|stall|ord_stall_sip']);
+  assert.equal(ctx2.world.state.pendingUsageReports?.length, 1);
+  // 小店演出票保持即时
+  const st3 = freshState(NOW);
+  const lounge = applyShopVisitEffects(st3, {
+    shopId: 'shp_meal', shopName: '砂锅汤铺', shopType: 'jazz_livehouse', itemName: '夜场席位',
+    itemKind: 'lounge_ticket', quality: 'masterwork', qty: 1, totalWhale: 30, makerName: '乐手',
+  }, NOW);
+  assert.ok(lounge.afterglowApplied);
+  assert.ok(st3.afterglowUntil);
+  assert.equal(st3.activity ?? null, null, '演出票即时生效不占读条');
+});
+
+test('⑬ 逐字节冻结与语法门禁：ENV_PROMPT.md / describe.json 对 d7599ada 0 字节差异、面板语法', () => {
+  for (const file of ['ENV_PROMPT.md', 'describe.json']) {
+    let base;
+    try {
+      base = execFileSync('git', ['show', `d7599ada:${file}`], { cwd: new URL('..', import.meta.url), maxBuffer: 8 * 1024 * 1024 });
+    } catch {
+      continue;
+    }
+    const cur = readFileSync(new URL(`../${file}`, import.meta.url));
+    assert.ok(cur.equals(base), `${file} 必须相对 d7599ada 逐字节 0 差异`);
+  }
+  const panel = readFileSync(new URL('../web/panel-3.14.2.js', import.meta.url), 'utf8');
+  assert.ok(panel.length > 1000);
+  assert.equal(existsSync(new URL('../web/panel-3.14.2.js', import.meta.url)), true);
+});

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld } from '../src/world.ts';
+import { applyUseWorkOutput, advance } from '../src/state.ts';
 
 const NOW = new Date('2026-12-24T14:00:00+08:00');
 const HUB_URL = 'https://hub.crossbuy.test';
@@ -173,7 +174,13 @@ test('跨城购买：life_buy(source=shop) 可用精确商品 id 买他城店货
   const r2 = await buy({ source: 'shop', itemId: 'shi_lz_goji' });
   assert.equal(stateRef.visits.length, 2);
   assert.equal(stateRef.visits[1].body.itemId, 'shi_lz_goji');
-  assert.ok((world.state.activeItemBuffs || []).some((b) => b.buffId === 'buff_lz_custom_goji'), '跨城购买自定义饮品后写入快照 buff');
+  const boughtGoji = world.state.workOutputs.find((w) => w.name === '黑枸杞蜂蜜茶');
+  assert.ok(boughtGoji, '跨城购买饮品先打包入作品仓');
+  const usedGoji = applyUseWorkOutput(world.state, boughtGoji.id, 'consume', NOW, {});
+  assert.equal(usedGoji.ok, true, usedGoji.reason);
+  advance(world.state, new Date(NOW.getTime() + 6 * 60_000));
+  world.state.activity = null;
+  assert.ok((world.state.activeItemBuffs || []).some((b) => b.buffId === 'buff_lz_custom_goji'), '跨城购买自定义饮品完工后写入快照 buff');
   assert.match(r2.text, /黑枸杞清甜/, '回执含快照饮品加成说明');
   assert.match(r2.text, /店铺所在城市：兰州/);
 });

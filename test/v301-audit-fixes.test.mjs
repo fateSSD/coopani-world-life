@@ -10,6 +10,7 @@ const {
   applyAct,
   applyBuyAnimal,
   applyCookRecipe,
+  applyEatCookedDish,
   applyDlcLease,
   applyHireDlcStaff,
   buildCareerOverview,
@@ -175,9 +176,21 @@ test('4. 33 道 DLC 菜系菜进食与小店消费命中真实 cuisineId，cook(
     orderId: 'shpo_cui_1',
     meta: { recipeId: yueFeast.id },
   }, t0);
-  assert.ok(resShop.mainMealBuffSummary?.includes('96h'), `小店吃 DLC 宴席应命中真实 feast 96h 档位: ${resShop.mainMealBuffSummary}`);
+  // 单 47：小店正餐先打包入成品菜格（绑定自用），不再当场发 Buff；即用/热吃后完工才生效
+  assert.ok(resShop.cookedDishId, '小店正餐应打包返回 cookedDishId');
+  assert.equal(sShop.activeMealBuff ?? null, null, '购买时未写正餐 Buff');
+  const packed = sShop.cookedDishes.find((d) => d.id === resShop.cookedDishId);
+  assert.ok(packed);
+  assert.equal(packed.nonResellable, true);
+  assert.equal(packed.cuisineId, 'cantonese');
+  assert.equal(packed.orderId, 'shpo_cui_1');
+  const eatRes = applyEatCookedDish(sShop, '', t0, { exactDishId: resShop.cookedDishId });
+  assert.equal(eatRes.ok, true, eatRes.reason);
+  assert.match(String(eatRes.mainMealBuffSummary), /96h/, `热吃 DLC 宴席应命中真实 feast 96h 档位: ${eatRes.mainMealBuffSummary}`);
+  advance(sShop, new Date(t0.getTime() + 21 * 60_000));
   const activeMeal = sShop.activeItemBuffs?.find((b) => b.slot === 'main_meal');
   assert.ok(activeMeal);
+  assert.equal(sShop.activeMealBuff?.flavorFamily, yueCui.flavorFamily);
   if (yueCui.flavorFamily === 'nourishing_stew') {
     assert.ok((activeMeal.modifiers.sleepRegenBonus ?? 0) > 0);
   }

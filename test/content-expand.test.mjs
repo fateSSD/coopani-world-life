@@ -146,7 +146,9 @@ test('三档 45 道菜谱与五大工作台 20 项配方：宴席门槛、制作
 
   const craftBait = applyWorkbenchCraft(s, 'wb_fish_bait', 'use', new Date(s.updatedAt));
   assert.equal(craftBait.ok, true, craftBait.reason);
-  assert.ok(s.pantry.some((p) => p.itemId === 'fish_bait'), '农牧自制台 use 模式制作复合鱼饵应写入储物篮');
+  assert.equal(s.pantry.some((p) => p.itemId === 'fish_bait'), false, '完工前尚未入储物篮');
+  advance(s, new Date(s.activity.until));
+  assert.ok(s.pantry.some((p) => p.itemId === 'fish_bait'), '农牧自制台 use 模式制作完工后复合鱼饵写入储物篮');
 
   const ov = buildCareerOverview(s, t0, { currentCity: '兰州' });
   assert.equal(ov.workbench.length, 56);
@@ -356,8 +358,10 @@ test('双城街市/特产总表（592 项：526 原有 + 49 北欧 returnBundleV
     assert.match(buyBjSpec.text, /买下了「京八件手工糕点盒」/);
     const use1 = await buyTool.handler({ action: 'use_specialty', stall_id: '京八件' });
     assert.match(use1.text, /还剩 1 次/);
+    applyAct(world.state, 'cancel', morning);
     const use2 = await buyTool.handler({ action: 'use_specialty', stall_id: '京八件' });
     assert.match(use2.text, /用完了/);
+    applyAct(world.state, 'cancel', morning);
 
     // 回到家里后测试 life_cook(action="workbench") 与 life_learn(action="maintain")
     writeFileSync(join(dir, 'journey-public.json'), JSON.stringify({
@@ -443,6 +447,7 @@ test('复核 11 项问题全量回归（P0 #1-3 / P1 #4-8 / P2 #9-11）', async 
   });
   const makeFert = applyWorkbenchCraft(sFert, 'wb_organic_fertilizer', 'use', t0);
   assert.equal(makeFert.ok, true);
+  advance(sFert, new Date(sFert.activity.until));
   assert.equal(sFert.pantry.find((p) => p.itemId === 'organic_fertilizer')?.qty, 1);
   const pl = applyPlant(sFert, 'scallion', t0); // 96h -> fertilized * 0.85 = 81.6h
   assert.equal(pl.ok && pl.fertilized, true);
@@ -530,7 +535,8 @@ test('复核 11 项问题全量回归（P0 #1-3 / P1 #4-8 / P2 #9-11）', async 
       itemId: 'soybean', name: '金粒黄豆', kind: 'veg', qty: 2, freshVeg: true, origin: 'home-grown', unitCost: 3, acquiredAt: t0.toISOString(),
     });
     const wbDefaultUse = await cookTool.handler({ action: 'workbench', recipe: 'wb_organic_fertilizer' });
-    assert.match(wbDefaultUse.text, /储物篮备用/);
+    assert.match(wbDefaultUse.text, /菜地施用|熟期缩短/);
+    advance(world.state, new Date(world.state.activity.until));
     assert.ok(world.state.pantry.some((p) => p.itemId === 'organic_fertilizer'));
 
     // workOutputs 进 stall 计划（含 wb_solar_zine / wb_calm_tea 与 collect_or_stall 特产）

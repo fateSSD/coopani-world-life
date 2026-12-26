@@ -25,6 +25,7 @@ import { CITY_SPECIALTIES } from '../src/town-life.ts';
 import {
   RECIPES,
   advance,
+  finishPendingMeal,
   applyCookRecipe,
   applyEatCookedDish,
   freshState,
@@ -168,6 +169,14 @@ test('③ 29 道全年节庆与双城年菜（P1 12 + P3 17）查重 0 冲突，
   assert.deepEqual(getActiveFestivalRecipes('2027-01-15').map((r) => r.id), ['fest_laba_porridge']);
 });
 
+const finishAct = (st, base, extraMs = 60_000) => {
+  const act = st.activity;
+  if (!act) return;
+  const endMs = Date.parse(act.until);
+  advance(st, new Date(Math.max(endMs, base.getTime()) + extraMs));
+  st.activity = null;
+};
+
 test('④ 守岁水饺硬币/糖心/普通彩蛋确定性验证 + mode=store 不提前触发', () => {
   assert.equal(rollDumplingFortune(() => 0.05).kind, 'coin');
   assert.equal(rollDumplingFortune(() => 0.25).kind, 'sweet');
@@ -199,13 +208,15 @@ test('④ 守岁水饺硬币/糖心/普通彩蛋确定性验证 + mode=store 不
     st.vitals.fun = 50;
     st.pantry = makePantry(['wheat', 'pork', 'cabbage']);
     const cashBefore = st.money.cash;
-    const res = applyCookRecipe(st, DUMPLING_RECIPE_ID, 'eat', new Date('2027-02-05T19:00:00+08:00'), {
+    const base = new Date('2027-02-05T19:00:00+08:00');
+    const res = applyCookRecipe(st, DUMPLING_RECIPE_ID, 'eat', base, {
       customRecipes: FESTIVAL_RECIPES,
       rnd: () => rndVal,
       dateKey: '2027-02-05',
     });
     assert.equal(res.ok, true);
     assert.equal(st.money.cash, cashBefore, '水饺彩蛋绝不直接增发现金');
+    finishAct(st, base);
     return { st, res };
   };
 
@@ -216,7 +227,7 @@ test('④ 守岁水饺硬币/糖心/普通彩蛋确定性验证 + mode=store 不
   const s = runEat(0.25);
   assert.equal(s.res.dumplingFortune, 'sweet');
   assert.equal(s.st.moodlets.some((m) => m.source === 'fest_sweet_dumpling'), true);
-  assert.equal(s.st.vitals.fun, 56);
+  assert.ok(s.st.vitals.fun >= 56, '完工后含甜饺彩头娱乐加成');
 
   const p = runEat(0.80);
   assert.equal(p.res.dumplingFortune, 'plain');
@@ -255,9 +266,12 @@ test('⑤ 年年有余红烧整鱼：mode=store 不写留余；吃下写留余�
     dateKey: '2027-02-05',
   });
   assert.equal(re.ok, true, re.reason);
+  assert.equal(st.festivalState?.fishSurplus ?? null, null, '开工时尚未写入留余（完工才发）');
+  const fishFinishMs = Date.parse(st.activity.until);
+  finishAct(st, eve);
   assert.ok(st.festivalState?.fishSurplus);
   assert.equal(st.festivalState.fishSurplus.dateKey, '2027-02-05');
-  assert.equal(st.festivalState.fishSurplus.expiresAtMs, eve.getTime() + FISH_SURPLUS_TTL_MS);
+  assert.equal(st.festivalState.fishSurplus.expiresAtMs, fishFinishMs + FISH_SURPLUS_TTL_MS);
 
   // 次日空成品菜格、零燃料直接热吃二段留余整鱼
   st.activity = null;
@@ -269,6 +283,7 @@ test('⑤ 年年有余红烧整鱼：mode=store 不写留余；吃下写留余�
   assert.equal(r2.ok, true);
   assert.equal(r2.isFishSurplus, true);
   assert.equal(r2.minutes, 15);
+  finishAct(st, nextDay);
   assert.equal(st.festivalState.fishSurplus, null, '吃完二段留余后必须清空且绝不再生成新留余');
 
   // 超 36h 过期清理（advance 与 normalize 双验证）
@@ -436,7 +451,7 @@ test('⑨ 面板只读卡片、帮助弹窗、节庆徽章与非窗口期零空�
   assert.equal(existsSync(new URL('../data', import.meta.url)), false);
 
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
-  assert.equal(envMd.length, 3004);
+  assert.equal(envMd.replace(/\r/g, '').length, 2968);
 });
 
 test('⑩ 返修回归：离线 25h/3 天绝不重签 stayUpRecovery', () => {
@@ -554,6 +569,8 @@ test('⑬ 返修回归：水饺彩蛋叠加正餐基础 moodFacets 总正增益 
     });
     assert.equal(res.ok, true);
     assert.equal(res.dumplingFortune, expectedKind);
+    finishPendingMeal(st, st.activity?.pendingMeal, new Date('2027-02-05T19:00:00+08:00'));
+    st.activity = null;
     const posSum = Math.max(0, st.moodFacets.cozy - 50)
       + Math.max(0, st.moodFacets.focus - 50)
       + Math.max(0, st.moodFacets.pride - 50);

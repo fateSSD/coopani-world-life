@@ -429,7 +429,7 @@ test('Bug-6 C: life.state 睡眠分支保留令牌并带醒点过期边界；ENV
   assert.match(text, /life_status/);
 
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
-  assert.equal(envMd.length, 3004, 'ENV_PROMPT.md 静态预算必须为 3004 字符');
+  assert.equal(envMd.replace(/\r/g, '').length, 2968, 'ENV_PROMPT.md 静态预算必须与 d7599ada LF 基线 2968 字符一致');
   assert.ok(envMd.length <= 3010);
   const descRaw = readFileSync(new URL('../describe.json', import.meta.url), 'utf8');
   assert.equal(JSON.parse(descRaw).prompts[0].content.replace(/\r\n/g, '\n').trim(), envMd.replace(/\r\n/g, '\n').trim());

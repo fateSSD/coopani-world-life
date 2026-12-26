@@ -9,7 +9,7 @@
  * - 零导入 state.ts，防止循环依赖（由 state.ts 统一 re-export）。
  */
 
-import { addPantryItem, inferIngredientId, isOutputQualityId, type PantryItem } from './farm.ts';
+import { addCookedDishEntry, addPantryItem, inferIngredientId, isOutputQualityId, type PantryItem } from './farm.ts';
 import { computeMoodBaselineOpts, applyMoodFacetDelta, computeTotalMood, type MoodFacets } from './mood-facets.ts';
 import { DLC_CUISINE_RECIPES, type CuisineId } from './cuisines.ts';
 import {
@@ -248,6 +248,7 @@ export interface ShopRecipeSnapshotBuff {
   durationHours: number;
   summary: string;
   modifiers: Record<string, number>;
+  buffAlreadyQualityScaled?: boolean;
 }
 
 export interface ShopRecipeSnapshot {
@@ -316,6 +317,7 @@ export function normalizeShopRecipeSnapshot(raw: unknown): ShopRecipeSnapshot | 
         durationHours: Math.max(0.25, Math.min(72, Math.round(dur * 100) / 100)),
         summary: String(rb.summary ?? '').trim().slice(0, 120),
         modifiers,
+        buffAlreadyQualityScaled: true,
       };
     }
   }
@@ -595,6 +597,7 @@ export interface ApplyShopVisitResult {
   mainMealBuffSummary?: string;
   /** craft 入库作品 id，供 life_buy(use_now) 当场自用。 */
   workOutputId?: string;
+  cookedDishId?: string;
   nonResellable: true;
 }
 
@@ -627,6 +630,7 @@ export function applyShopVisitEffects(
   let afterglowApplied: { until: string; source: string; hours: number } | undefined;
   let mainMealBuffSummary: string | undefined;
   let workOutputId: string | undefined;
+  let cookedDishId: string | undefined;
 
   const bumpVital = (k: keyof ShopVisitHostState['vitals'], delta: number, label: string) => {
     const add = Math.round(delta);
@@ -697,7 +701,6 @@ export function applyShopVisitEffects(
     const customMeal = rawMeta.customRecipe === true || Boolean(mealSnap?.customRecipe);
     const rawMetaRecipeId = typeof rawMeta.recipeId === 'string' ? rawMeta.recipeId.trim() : '';
     const allRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
-    // 自定义配方绝不借同名/同 recipeId 标准菜；标准配方保留本地 recipeId 预设（配点若快照带则按快照覆盖）。
     const matchedRecipe = customMeal
       ? null
       : ((rawMetaRecipeId ? findExactRecipe(rawMetaRecipeId, allRecipes) : null) ?? findRecipe(opts.itemName, allRecipes));
@@ -705,7 +708,7 @@ export function applyShopVisitEffects(
     const mealTier: 'simple' | 'chef' | 'feast' = matchedRecipe
       ? matchedRecipe.tier
       : (mealSnap?.tier ?? metaTier ?? (quality === 'exquisite' ? 'feast' : (quality === 'fine' || quality === 'good') ? 'chef' : 'simple'));
-    let snapAllocation: unknown;
+    let snapAllocation: Record<string, number> | undefined;
     let snapCuisineId: string | undefined;
     if (useSnap && mealSnap) {
       if (mealSnap.mealAllocation) {
@@ -715,30 +718,51 @@ export function applyShopVisitEffects(
       }
       if (mealSnap.cuisineId && getMealPreset(mealSnap.cuisineId)) snapCuisineId = mealSnap.cuisineId;
     }
-    const mealRes = applyMainMealEffectOnEat(
-      state,
-      {
-        recipeId: matchedRecipe?.id ?? `shop-meal-${opts.shopId}-${opts.itemName}`,
-        name: opts.itemName,
-        ...((matchedRecipe?.cuisineId || snapCuisineId) ? { cuisineId: (matchedRecipe?.cuisineId || snapCuisineId) as CuisineId } : {}),
-        tier: mealTier,
-        quality,
-        baseEnergyGain: baseEnergy,
-        ...(snapAllocation !== undefined ? { mealAllocation: snapAllocation } : {}),
-      },
-      now,
-      opts.atHome,
-    );
-    mainMealBuffSummary = mealRes.mainMealBuffSummary;
-    const foodGain = Math.min(55, Math.round(28 * power * qty));
-    const energyGain = mealRes.bouncedEnergyGain ?? baseEnergy;
-    bumpVital('food', foodGain, '饱腹');
-    bumpVital('energy', energyGain, '精力');
-    bumpVital('fun', Math.round(6 * power), '娱乐');
+    const slug = Array.from(opts.itemName).map((ch) => (ch.codePointAt(0) ?? 0).toString(36)).join('').slice(0, 24) || 'meal';
+    const recipeId = matchedRecipe?.id ?? `shop-custom-meal-${slug}`;
+    const rawFood = Number(rawMeta.foodGain);
+    const foodGain = rawMeta.foodGain !== undefined && Number.isFinite(rawFood) && rawFood >= 0
+      ? Math.round(rawFood)
+      : Math.min(55, Math.round(28 * power));
+    const rawFun = Number(rawMeta.funGain);
+    const funGain = rawMeta.funGain !== undefined && Number.isFinite(rawFun) && rawFun >= 0
+      ? Math.round(rawFun)
+      : Math.round(6 * power);
+    const rawEnergy = Number(rawMeta.energyGain);
+    const energyGain = rawMeta.energyGain !== undefined && Number.isFinite(rawEnergy) && rawEnergy >= 0
+      ? Math.round(rawEnergy)
+      : baseEnergy;
+    const rawClean = Number(rawMeta.cleanGain);
+    const cleanGain = rawMeta.cleanGain !== undefined && Number.isFinite(rawClean) && rawClean >= 0
+      ? Math.round(rawClean)
+      : undefined;
+    state.cookedDishes = state.cookedDishes ?? [];
+    const entry = addCookedDishEntry(state.cookedDishes, {
+      recipeId,
+      name: opts.itemName,
+      qty,
+      unitCost: Math.max(1, Math.round(opts.totalWhale / qty)),
+      foodGain,
+      funGain,
+      ...(energyGain !== undefined ? { energyGain } : {}),
+      ...(cleanGain !== undefined ? { cleanGain } : {}),
+      tier: mealTier,
+      quality,
+      qualityLabel,
+      cookedAt: now.toISOString(),
+      nonResellable: true,
+      source: 'shop',
+      fromShop: opts.shopId,
+      makerName: maker,
+      ...(opts.orderId ? { orderId: opts.orderId } : {}),
+      ...(customMeal ? { customRecipe: true } : {}),
+      ...(!matchedRecipe && !useSnap ? { skipMealBuff: true } : {}),
+      ...((matchedRecipe?.cuisineId || snapCuisineId) ? { cuisineId: (matchedRecipe?.cuisineId || snapCuisineId) as CuisineId } : {}),
+      ...(snapAllocation !== undefined ? { mealAllocation: snapAllocation as Record<'decay_resist' | 'work_load' | 'study_gain' | 'craft_quality' | 'mood_buffer', number> } : {}),
+    });
+    cookedDishId = entry.id;
     bumpVital('social', 5, '社交');
-    summaryParts.push(mealRes.mainMealBuffSummary);
-    if (mealRes.moodHealNote) summaryParts.push(mealRes.moodHealNote);
-    if (mealRes.healingBounceNote) summaryParts.push(mealRes.healingBounceNote);
+    summaryParts.push(`已打包收入成品菜格【${qualityLabel}】「${opts.itemName}」×${qty}（绑定自用，不可转卖；可用 use_now 或之后热吃）`);
   } else if (kind === 'lounge_ticket') {
     const hours = quality === 'exquisite' ? 4 : quality === 'fine' ? 3.5 : 3;
     const until = new Date(now.getTime() + hours * 3_600_000).toISOString();
@@ -757,77 +781,98 @@ export function applyShopVisitEffects(
     bumpVital('social', Math.round(7 * power), '社交');
     bumpVital('energy', Math.round(4 * power), '精力');
     summaryParts.push(`触发${hours}小时「夜色余韵」${performer ? `（${performer}现场演出）` : ''}`);
-  } else {
-    // drink 或其它小店即时享用
-    bumpVital('energy', Math.round(9 * power * Math.min(2, qty)), '精力');
-    bumpVital('fun', Math.round(7 * power * Math.min(2, qty)), '娱乐');
-    bumpVital('social', 4, '社交');
-    if (state.moodFacets) {
-      state.moodFacets = applyMoodFacetDelta(state.moodFacets, { cozy: 3, fatigue: -5, gloom: -3 });
-      state.mood = computeTotalMood(state.moodFacets, computeMoodBaselineOpts(state, opts.atHome !== false));
-    }
-    const metaJobId = typeof opts.meta?.jobId === 'string' ? opts.meta.jobId.trim() : '';
+  } else if (kind === 'drink') {
+    const rawMeta = opts.meta ?? {};
+    const metaJobId = typeof rawMeta.jobId === 'string' ? rawMeta.jobId.trim() : '';
     const wbCatalog = opts.workbenchCatalog?.length ? opts.workbenchCatalog : WORKBENCH_RECIPES;
-    const drinkSnap = normalizeShopRecipeSnapshot(opts.meta?.recipeSnapshot);
+    const drinkSnap = normalizeShopRecipeSnapshot(rawMeta.recipeSnapshot);
     const useDrinkSnap = Boolean(drinkSnap && drinkSnap.kind === 'drink');
-    const customDrink = opts.meta?.customRecipe === true || Boolean(drinkSnap?.customRecipe);
-    state.activeItemBuffs = state.activeItemBuffs ?? [];
-    if (useDrinkSnap && drinkSnap?.buff && drinkSnap.buff.slot !== 'main_meal') {
-      const b = drinkSnap.buff;
-      const nowMs = now.getTime();
-      const snapItemId = (typeof opts.meta?.jobId === 'string' && opts.meta.jobId.trim())
-        ? opts.meta.jobId.trim()
-        : (typeof opts.meta?.recipeNsId === 'string' && opts.meta.recipeNsId.trim() ? opts.meta.recipeNsId.trim() : b.buffId);
-      const buffRes = applyActiveItemBuff(state.activeItemBuffs, {
-        buffId: b.buffId,
-        itemId: snapItemId,
-        itemName: opts.itemName,
-        slot: b.slot,
-        ...(b.stackKey ? { stackKey: b.stackKey } : {}),
-        quality,
-        appliedAtMs: nowMs,
-        expiresAtMs: nowMs + b.durationHours * 3_600_000,
-        modifiers: { ...b.modifiers },
-        summary: b.summary,
-      }, nowMs);
-      state.activeItemBuffs = buffRes.nextBuffs;
-      summaryParts.push(`饮品加成「${b.summary}」`);
-    } else if (customDrink) {
-      // 自定义配方：无 buff 快照时只给基础效果，绝不按名字误借本地同名标准茶饮 buff。
-      summaryParts.push('自定义配方（仅基础茶饮效果）');
-    } else {
-      const matchedDrink = metaJobId
+    const customDrink = rawMeta.customRecipe === true || Boolean(drinkSnap?.customRecipe);
+    const matchedDrink = customDrink
+      ? undefined
+      : (metaJobId
         ? wbCatalog.find((x) => x.id === metaJobId)
-        : wbCatalog.find((x) => isDrinkWorkbenchRecipe(x) && (x.name === opts.itemName || x.aliases.includes(opts.itemName)));
-      if (matchedDrink?.effect?.buff) {
-        const b = qualityBuff(matchedDrink.effect.buff, quality);
-        const nowMs = now.getTime();
-        const buffRes = applyActiveItemBuff(state.activeItemBuffs, {
-          buffId: b.buffId,
-          itemId: matchedDrink.id,
-          itemName: matchedDrink.name,
-          slot: b.slot,
-          ...(b.stackKey ? { stackKey: b.stackKey } : {}),
-          quality,
-          appliedAtMs: nowMs,
-          expiresAtMs: nowMs + b.durationHours * 3_600_000,
-          modifiers: b.modifiers,
-          summary: b.summary,
-        }, nowMs);
-        state.activeItemBuffs = buffRes.nextBuffs;
-        summaryParts.push(`饮品加成「${b.summary}」`);
-      }
-    }
+        : wbCatalog.find((x) => isDrinkWorkbenchRecipe(x) && (x.name === opts.itemName || x.aliases.includes(opts.itemName))));
+    const snapBuffRaw = drinkSnap?.buff && drinkSnap.buff.slot !== 'main_meal' ? drinkSnap.buff : undefined;
+    const snapshotBuff: ShopRecipeSnapshot['buff'] | undefined = snapBuffRaw
+      ? { ...snapBuffRaw, buffAlreadyQualityScaled: true }
+      : (!customDrink && matchedDrink?.effect?.buff
+        ? { ...qualityBuff(matchedDrink.effect.buff, quality), buffAlreadyQualityScaled: true }
+        : undefined);
+    const slug = Array.from(opts.itemName).map((ch) => (ch.codePointAt(0) ?? 0).toString(36)).join('').slice(0, 24) || 'drink';
+    const snapItemId = metaJobId
+      || matchedDrink?.id
+      || (drinkSnap?.buff?.buffId ?? `shop-drink-${slug}`);
+    const snapOut: ShopRecipeSnapshot | undefined = useDrinkSnap && drinkSnap
+      ? {
+          ...drinkSnap,
+          customRecipe: customDrink,
+          ...(snapshotBuff ? { buff: snapshotBuff } : {}),
+        }
+      : (snapshotBuff
+        ? {
+            schemaVersion: 1,
+            kind: 'drink',
+            name: opts.itemName,
+            effectSummary: snapshotBuff.summary,
+            customRecipe: customDrink,
+            ...(matchedDrink?.stationLabel ? { stationLabel: matchedDrink.stationLabel } : {}),
+            ...(matchedDrink?.domain ? { domain: matchedDrink.domain } : {}),
+            buff: snapshotBuff,
+          }
+        : (useDrinkSnap && drinkSnap ? { ...drinkSnap, customRecipe: customDrink } : undefined));
+    const rawFood = Number(rawMeta.foodGain);
+    const foodGain = rawMeta.foodGain !== undefined && Number.isFinite(rawFood) && rawFood >= 0
+      ? Math.round(rawFood)
+      : Math.max(0, Math.round(Number(matchedDrink?.effect?.foodGain ?? 0) || 0));
+    const energyBoost = Math.max(0, Math.round(9 * power));
+    const funGain = Math.max(0, Math.round(7 * power));
+    state.workOutputs = state.workOutputs ?? [];
+    const entry = addWorkOutputEntry(state.workOutputs, {
+      jobId: snapItemId,
+      jobName: matchedDrink?.stationLabel ?? opts.shopName,
+      domain: 'cooking',
+      name: opts.itemName,
+      quality,
+      qualityLabel,
+      value: Math.max(1, Math.round((opts.totalWhale / qty) * 100) / 100),
+      count: qty,
+      createdAt: now.toISOString(),
+      nonResellable: true,
+      makerName: maker,
+      ...(opts.orderId ? { orderId: opts.orderId } : {}),
+      ...(customDrink ? { customRecipe: true } : {}),
+      ...(snapOut ? { shopDrinkSnapshot: snapOut } : {}),
+      consumeEffect: {
+        kind: 'drink',
+        foodGain,
+        funGain,
+        energyBoost,
+        portable: matchedDrink?.effect?.portable !== false,
+        moodCozy: 3,
+        moodFatigue: -5,
+        moodGloom: -3,
+      },
+      source: 'shop',
+    });
+    workOutputId = entry.id;
+    bumpVital('social', 4, '社交');
+    const buffNote = snapshotBuff ? ` · 饮品加成「${snapshotBuff.summary}」` : (customDrink ? ' · 自定义配方（仅基础茶饮效果）' : '');
+    summaryParts.push(`已打包收入作品仓【${qualityLabel}】「${opts.itemName}」×${qty}（自助饮用，绑定自用，不可转卖${buffNote}）`);
+  } else {
+    // 其它未知类目：仅保留逛店社交，不做即时吃喝。
+    bumpVital('social', 4, '社交');
   }
-
-  state.moodlets = state.moodlets.filter((m) => m.source !== 'shop-visit');
-  state.moodlets.push({
-    id: `m-shop-${now.getTime().toString(36)}`,
-    source: 'shop-visit',
-    text: `在「${opts.shopName}」享用了${qualityLabel}「${opts.itemName}」${opts.isRegular ? '（老熟客待遇）' : ''}`,
-    kind: 'good',
-    expiresAt: new Date(now.getTime() + 3 * 3_600_000).toISOString(),
-  });
+  if (kind !== 'main_meal' && kind !== 'drink') {
+    state.moodlets = state.moodlets.filter((m) => m.source !== 'shop-visit');
+    state.moodlets.push({
+      id: `m-shop-${now.getTime().toString(36)}`,
+      source: 'shop-visit',
+      text: `在「${opts.shopName}」享用了${qualityLabel}「${opts.itemName}」${opts.isRegular ? '（老熟客待遇）' : ''}`,
+      kind: 'good',
+      expiresAt: new Date(now.getTime() + 3 * 3_600_000).toISOString(),
+    });
+  }
   state.updatedAt = now.toISOString();
 
   return {
@@ -837,6 +882,7 @@ export function applyShopVisitEffects(
     ...(afterglowApplied ? { afterglowApplied } : {}),
     ...(mainMealBuffSummary ? { mainMealBuffSummary } : {}),
     ...(workOutputId ? { workOutputId } : {}),
+    ...(cookedDishId ? { cookedDishId } : {}),
     nonResellable: true,
   };
 }

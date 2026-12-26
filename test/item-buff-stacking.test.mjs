@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { freshState, normalize } from '../src/state.ts';
+import { advance, freshState, normalize } from '../src/state.ts';
 import {
   MAX_ACTIVE_ITEM_BUFFS,
   MAIN_MEAL_SLOT,
@@ -29,7 +29,13 @@ test('1-5. 异类共存、同款刷新、同类不同款互斥、第 5 条上限
     { id: 'w-pillow', jobId: 'wb_goose_pillow', jobName: '织造手作台', domain: 'craft', name: '鹅绒绵软小抱枕', quality: 'common', qualityLabel: '普通', value: 72, count: 1, createdAt: t0.toISOString() },
   );
 
-  // 1) 异类共存：蜡烛(aroma) + 果醋(drink) + 曲奇(snack) + 抱枕(bedding) -> 4 条全部共存且无替换
+  // 1) 异类共存：蜡烛(aroma) 即时 + 果醋/曲奇走短读条完工发 Buff + 抱枕(bedding) 即时
+  const completeDrink = (at) => {
+    assert.ok(s.activity && s.activity.id === 'snack_drink', '饮品/零食应启动短读条');
+    const end = new Date(s.activity.until);
+    advance(s, end);
+    return end;
+  };
   const t1 = new Date(t0.getTime() + 1_000);
   const r1 = applyUseWorkOutput(s, 'w-candle', 'consume', t0);
   assert.equal(r1.ok, true);
@@ -37,14 +43,16 @@ test('1-5. 异类共存、同款刷新、同类不同款互斥、第 5 条上限
 
   const r2 = applyUseWorkOutput(s, 'w-vinegar', 'consume', t1);
   assert.equal(r2.ok, true);
-  assert.doesNotMatch(r2.effectText, /已替换/, '果醋(drink)不得顶掉蜡烛(aroma)');
+  const end2 = completeDrink(t1);
+  assert.doesNotMatch(r2.effectText, /已替换/, '果醋(drink)不得顶掉蜡烛(aroma)；完工才发 Buff');
 
-  const t2 = new Date(t0.getTime() + 2_000);
+  const t2 = new Date(end2.getTime() + 1_000);
   const r3 = applyUseWorkOutput(s, 'w-cookie', 'consume', t2);
   assert.equal(r3.ok, true);
+  const end3 = completeDrink(t2);
   assert.doesNotMatch(r3.effectText, /已替换/, '曲奇(snack)不得顶掉蜡烛/果醋');
 
-  const t3 = new Date(t0.getTime() + 3_000);
+  const t3 = new Date(end3.getTime() + 1_000);
   const r4 = applyUseWorkOutput(s, 'w-pillow', 'consume', t3);
   assert.equal(r4.ok, true);
   assert.doesNotMatch(r4.effectText, /已替换/, '抱枕(bedding)不得顶掉上述三条');
@@ -56,40 +64,41 @@ test('1-5. 异类共存、同款刷新、同类不同款互斥、第 5 条上限
   );
 
   // 2) 同款刷新：再用一次果醋 -> 仍为 4 条，果醋时长刷新且数值不翻倍
+  s.vitals.food = 20;
   const vinegarBefore = s.activeItemBuffs.find((b) => b.buffId === 'wb_fruit_vinegar');
-  const t4 = new Date(t0.getTime() + 3_600_000);
+  const t4 = new Date(t3.getTime() + 3_600_000);
   const rDup = applyUseWorkOutput(s, 'w-vinegar', 'consume', t4);
   assert.equal(rDup.ok, true);
-  assert.match(rDup.effectText, /已替换旧状态「杨梅紫葡萄手工果醋」/);
+  const end4 = completeDrink(t4);
   assert.equal(s.activeItemBuffs.length, 4);
   const vinegarAfter = s.activeItemBuffs.find((b) => b.buffId === 'wb_fruit_vinegar');
   assert.ok(vinegarAfter.expiresAtMs > vinegarBefore.expiresAtMs);
   assert.equal(vinegarAfter.modifiers.decayRelief, vinegarBefore.modifiers.decayRelief);
 
-  // 3) 同类不同款互斥：冷萃果茶(drink) 替换 杨梅果醋(drink)，其余三类不受影响
-  const t5 = new Date(t0.getTime() + 7_200_000);
+  // 3) 同类不同款互斥：冷萃果茶(drink) 完工后替换 杨梅果醋(drink)，其余三类不受影响
+  const t5 = new Date(end4.getTime() + 3_600_000);
   const rSameKind = applyUseWorkOutput(s, 'w-cold', 'consume', t5);
   assert.equal(rSameKind.ok, true);
-  assert.match(rSameKind.effectText, /已替换旧状态「杨梅紫葡萄手工果醋」/);
+  const end5 = completeDrink(t5);
   assert.equal(s.activeItemBuffs.some((b) => b.buffId === 'wb_fruit_vinegar'), false);
   assert.equal(s.activeItemBuffs.some((b) => b.buffId === 'wb_beeswax_candle'), true);
 
   // 5) 合并封顶：4 条衰减制品叠加后 decayRelief 不超过 0.30
-  const passives = computeEffectivePassives(undefined, s.activeItemBuffs, t5.getTime());
+  const passives = computeEffectivePassives(undefined, s.activeItemBuffs, end5.getTime());
   assert.ok(passives.decayRelief <= MERGED_GLOBAL_CAPS.decayRelief);
   assert.ok(passives.nightDecayRelief <= MERGED_GLOBAL_CAPS.decayRelief);
 
   // 4) 上限淘汰：加入 main_meal 后共 5 条，再加第 5 个不同 stackKey 工坊 Buff (wear_carry) 淘汰最早工坊 Buff (w-candle)，保留 main_meal
   const mealRes = applyActiveItemBuff(s.activeItemBuffs, {
     buffId: 'meal:hotpot', itemId: 'hotpot', itemName: '暖锅', slot: MAIN_MEAL_SLOT, quality: 'fine',
-    appliedAtMs: t5.getTime() + 500, expiresAtMs: t5.getTime() + 48 * 3_600_000, modifiers: { decayRelief: 0.2 }, summary: '暖胃',
-  }, t5.getTime() + 500);
+    appliedAtMs: end5.getTime() + 500, expiresAtMs: end5.getTime() + 48 * 3_600_000, modifiers: { decayRelief: 0.2 }, summary: '暖胃',
+  }, end5.getTime() + 500);
   assert.equal(mealRes.nextBuffs.length, 5);
 
   const fifthRes = applyActiveItemBuff(mealRes.nextBuffs, {
     buffId: 'wb_silk_fan', itemId: 'wb_silk_fan', itemName: '团扇', slot: 'wear_carry', quality: 'good',
-    appliedAtMs: t5.getTime() + 1000, expiresAtMs: t5.getTime() + 36 * 3_600_000, modifiers: { loadRelief: 0.08 }, summary: '负荷 -8%',
-  }, t5.getTime() + 1000);
+    appliedAtMs: end5.getTime() + 1000, expiresAtMs: end5.getTime() + 36 * 3_600_000, modifiers: { loadRelief: 0.08 }, summary: '负荷 -8%',
+  }, end5.getTime() + 1000);
   assert.equal(fifthRes.replaced?.buffId, 'wb_beeswax_candle');
   assert.equal(fifthRes.nextBuffs.length, 5);
   assert.ok(fifthRes.nextBuffs.some((b) => b.slot === MAIN_MEAL_SLOT));

@@ -8,6 +8,8 @@ import { LIFE_DEFAULTS } from '../src/config.ts';
 import {
   FISH_SHOP_TYPES,
   applyShopVisitEffects,
+  applyEatCookedDish,
+  advance,
   calcNpcFillRate,
   calcNpcShopCashCap,
   normalizeServerShopQuality,
@@ -117,7 +119,15 @@ test('Batch3 单元测试：跨鱼消费 5 类品落地（臻品透传、nonRese
     totalWhale: 28,
     makerName: '大厨鱼',
   }, now);
-  assert.ok(rMeal.mainMealBuffSummary);
+  // 单 47：小店熟食先打包入成品菜格（绑定自用），不再当场发正餐 Buff；热吃完工才挂第 3 槽且不被普通工坊 Buff 顶掉
+  assert.ok(rMeal.cookedDishId);
+  assert.equal(st.activeItemBuffs.some((b) => b.slot === 'main_meal'), false);
+  const packedMeal = st.cookedDishes.find((d) => d.id === rMeal.cookedDishId);
+  assert.ok(packedMeal);
+  assert.equal(packedMeal.nonResellable, true);
+  const eatMeal = applyEatCookedDish(st, '', now, { exactDishId: rMeal.cookedDishId });
+  assert.equal(eatMeal.ok, true, eatMeal.reason);
+  advance(st, new Date(now.getTime() + 21 * 60_000));
   assert.equal(st.activeItemBuffs.some((b) => b.slot === 'main_meal'), true);
   assert.equal(st.activeItemBuffs.length, 3);
 

@@ -84,7 +84,7 @@ import {
   CITY_SPECIALTIES, findSpecialty, specialtiesForCity,
   rollWorkGrade, solarTermOf, streetWindowOf, marketCatalogOf, isLateNightQuiet, buildDreamSlice,
   applyYieldBonus, normalizeMoodBonus,
-  OUTPUT_QUALITY_META, jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier,
+  OUTPUT_QUALITY_META, jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier, workOutputStackKey,
   type CitySceneContext, type CitySceneOptions, type EquipMaintainRule, type JobDomain, type SpecialtyDef,
   type OutputQualityId, type SkillDomain, type SolarTermInfo, type StreetWindow, type MarketItem, type WorkOutputItem,
 } from './town-life.ts';
@@ -127,9 +127,12 @@ import {
   findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
+  finishPendingMeal, finishPendingConsume, checkConsumeGuards, checkDrinkEnergyCooldown, startSnackDrinkActivity,
+  recordUsageReceiptOnComplete, classifyWorkOutputConsume,
   buildCareerOverview, calcIngredientQualityBonus, INGREDIENT_QUALITY_BONUS,
   type RecipeDef, type RecipeIngredientReq, type RecipeEvalResult, type CareerOverview, type UiWorkOutputItem,
   type WorkbenchStation, type WorkbenchRecipeDef, type WorkbenchEvalResult, type ItemUseMode,
+  type PendingMealReward, type PendingConsumeReward, type PendingUsageReceipt, type PendingUsageReport,
 } from './recipes.ts';
 import {
   ITEM_BUFF_SLOT_LABEL, ITEM_BUFF_STACK_LABEL, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
@@ -174,6 +177,7 @@ import {
   settleDlcEstateDaily, type EstateHostState, type NpcSalesQuotaView, type SettleDlcEstateResult,
 } from './estate-farming.ts';
 export * from './fish-shop.ts';
+import { normalizeShopRecipeSnapshot } from './fish-shop.ts';
 export { applyMainMealEffectOnEat } from './recipes.ts';
 import {
   creditWallet, debitWallet, migrateWallet, reconcileExternalCashMutation, resolveWalletDebit, resolveWalletRefund,
@@ -190,7 +194,7 @@ import {
   type HobbyId, type HobbyCompletionResult,
 } from './hobbies-comp.ts';
 import { normNoticeBoard, pushNotice, type NoticeBoardItem, type NoticeCategory } from './notice-board.ts';
-import { appendLedgerV2, readLedgerV2, type LedgerRecordV2 } from './ledger.ts';
+import { appendLedgerV2, readLedgerV2, normLedgerRecordV2, type LedgerRecordV2 } from './ledger.ts';
 import {
   KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, COURSE_CATALOG,
   addKnowledgeProgress, allocateKnowledgePoints, canEnrollCourse, decayKnowledge,
@@ -280,7 +284,7 @@ export {
   SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG, EQUIP_MAINTAIN, equipMaintainName, jobMaintainKey,
   CITY_SPECIALTIES, findSpecialty, specialtiesForCity, normalizeCityName, jobAllowedAt,
   solarTermOf, streetWindowOf, rollWorkGrade,
-  OUTPUT_QUALITY_META, jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier,
+  OUTPUT_QUALITY_META, jobOutputOf, qualityOdds, rollWorkQuality, skillPayMultiplier, workOutputStackKey,
   applyYieldBonus, normalizeMoodBonus,
   FERTILIZER_CATALOG, findFertilizer, applyFertilizePlot,
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_SIGNUP_FEE, LEASE_MONTHLY_RENT,
@@ -305,6 +309,8 @@ export {
   findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi,
+  finishPendingMeal, finishPendingConsume, checkConsumeGuards, checkDrinkEnergyCooldown, startSnackDrinkActivity,
+  recordUsageReceiptOnComplete, classifyWorkOutputConsume,
   buildCareerOverview, calcIngredientQualityBonus, INGREDIENT_QUALITY_BONUS,
   ITEM_BUFF_SLOT_LABEL, ITEM_BUFF_STACK_LABEL, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
   applyActiveItemBuff, computeEffectivePassives, formatEffectSummary, inferItemBuffStackKey, itemBuffSlotDisplayLabel, normActiveItemBuffs,
@@ -796,6 +802,12 @@ export interface ActiveTask {
   hobbyTask?: HobbyTask;
   /** 单 43：开工时所在时区（供完工时按当时时区独立归日）。 */
   timezone?: string | null;
+  /** 单 47：正餐 Buff/疗愈/节庆彩头等延迟到完工一次发放（仅 cook/eat，且不与 pendingCraft 共存）。 */
+  pendingMeal?: PendingMealReward;
+  /** 单 47：工坊自用/饮品零食短读条延迟到完工一次发放（仅 workbench/snack_drink）。 */
+  pendingConsume?: PendingConsumeReward;
+  /** 单 47：独立消费回执凭据（可单独挂于 eat/snack_drink/workbench，不与正餐 Buff 绑定）。 */
+  pendingUsageReceipt?: PendingUsageReceipt;
 }
 
 /** G 类轻载具/司机连续接单时段（§4.15）。 */
@@ -1242,6 +1254,12 @@ export interface LifeState {
   processedRefundKeys?: string[];
   /** 已处理补偿扣款业务键（compKey）。独立持久化，不受 spendApplied 裁切影响。 */
   processedChargeKeys?: string[];
+  /** 单 47：元账（RMB）独立可重载待记流水队列（固定原 ID/时间戳/余额快照，落盘成功后刷账本并清队列）。 */
+  pendingCashLedger?: LedgerRecordV2[];
+  /** 单 47：消费回执本地持久去重键（owner|source|orderId，有界）。 */
+  usageReceiptRecordedKeys?: string[];
+  /** 单 47：街坊摊位消费回执待发送队列（持久化，状态落盘成功后异步重试 used）。 */
+  pendingUsageReports?: PendingUsageReport[];
   /** 单 36/39 预留：统一忙占租约（顶层共享，不嵌套 DLC 状态）。 */
   busyLease?: BusyLease | null;
   /** 二期大 DLC（伴居・寻味・本色）可选状态；关闭开关时完整保留存档不丢数据。 */
@@ -1962,6 +1980,20 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       : 'common';
     if (!jobId || !name) continue;
     const meta = OUTPUT_QUALITY_META[quality];
+    const consumeRaw = o.consumeEffect && typeof o.consumeEffect === 'object' && !Array.isArray(o.consumeEffect)
+      ? (o.consumeEffect as Record<string, unknown>) : null;
+    let consumeEffect: WorkOutputItem['consumeEffect'];
+    if (consumeRaw && (consumeRaw.kind === 'drink' || consumeRaw.kind === 'snack')) {
+      const ce: NonNullable<WorkOutputItem['consumeEffect']> = { kind: consumeRaw.kind };
+      for (const k of ['foodGain', 'funGain', 'energyBoost', 'moodCozy', 'moodFatigue', 'moodGloom'] as const) {
+        const v = Number(consumeRaw[k]);
+        if (Number.isFinite(v)) ce[k] = v;
+      }
+      if (typeof consumeRaw.portable === 'boolean') ce.portable = consumeRaw.portable;
+      consumeEffect = ce;
+    }
+    const snap = normalizeShopRecipeSnapshot(o.shopDrinkSnapshot);
+    const source = o.source === 'shop' || o.source === 'stall' || o.source === 'market' || o.source === 'craft' ? o.source : undefined;
     out.push({
       id: typeof o.id === 'string' && o.id ? o.id : `wo-${out.length + 1}`,
       jobId,
@@ -1979,6 +2011,10 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       ...(typeof o.orderId === 'string' ? { orderId: o.orderId } : {}),
       ...(o.usedReceipt === true ? { usedReceipt: true } : {}),
       ...(o.archived === true ? { archived: true } : {}),
+      ...(o.customRecipe === true ? { customRecipe: true } : {}),
+      ...(snap && snap.kind === 'drink' ? { shopDrinkSnapshot: snap } : {}),
+      ...(consumeEffect ? { consumeEffect } : {}),
+      ...(source ? { source } : {}),
     });
   }
   return out;
@@ -1986,13 +2022,13 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
 
 export function addWorkOutput(
   list: WorkOutputItem[],
-  item: Omit<WorkOutputItem, 'id' | 'count'>,
+  item: Omit<WorkOutputItem, 'id' | 'count'> & { count?: number },
 ): WorkOutputItem {
-  const hit = list.find((x) => x.jobId === item.jobId && x.name === item.name && x.quality === item.quality
-    && Boolean(x.nonResellable) === Boolean(item.nonResellable) && x.orderId === item.orderId
-    && x.makerName === item.makerName && !x.lockedInCabinet);
+  const qty = Math.max(1, Math.round(Number(item.count) || 1));
+  const key = workOutputStackKey({ ...item, archived: false });
+  const hit = list.find((x) => !x.archived && !x.lockedInCabinet && workOutputStackKey(x) === key);
   if (hit) {
-    hit.count += 1;
+    hit.count += qty;
     hit.value = Math.max(hit.value, item.value);
     hit.createdAt = item.createdAt;
     return hit;
@@ -2000,7 +2036,7 @@ export function addWorkOutput(
   const created: WorkOutputItem = {
     id: uniqueWorkOutputId(list, `wo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`),
     ...item,
-    count: 1,
+    count: qty,
   };
   list.push(created);
   return created;
@@ -2451,6 +2487,9 @@ export function freshState(now: Date = new Date()): LifeState {
     pendingPayments: {},
     processedRefundKeys: [],
     processedChargeKeys: [],
+    pendingCashLedger: [],
+    usageReceiptRecordedKeys: [],
+    pendingUsageReports: [],
     pendingReceiptRecords: {},
     busyLease: null,
     dlcCompanion: defaultDlcCompanionState(),
@@ -2766,6 +2805,45 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
   };
   const processedRefundKeys = normKeyList((s as Partial<LifeState>).processedRefundKeys);
   const processedChargeKeys = normKeyList((s as Partial<LifeState>).processedChargeKeys);
+  const pendingCashLedger = (() => {
+    const raw = (s as Partial<LifeState>).pendingCashLedger;
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: LedgerRecordV2[] = [];
+    for (const item of raw) {
+      const rec = normLedgerRecordV2(item);
+      if (!rec || seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      out.push(rec);
+    }
+    return out;
+  })();
+  const usageReceiptRecordedKeys = normKeyList((s as Partial<LifeState>).usageReceiptRecordedKeys).slice(-500);
+  const pendingUsageReports = (() => {
+    const raw = (s as Partial<LifeState>).pendingUsageReports;
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: PendingUsageReport[] = [];
+    for (const x of raw) {
+      if (!x || typeof x !== 'object') continue;
+      const o = x as Partial<PendingUsageReport>;
+      if (typeof o.dedupKey !== 'string' || !o.dedupKey.trim()) continue;
+      if (o.source !== 'shop' && o.source !== 'stall') continue;
+      if (typeof o.orderId !== 'string' || !o.orderId.trim()) continue;
+      if (seen.has(o.dedupKey)) continue;
+      seen.add(o.dedupKey);
+      out.push({
+        dedupKey: o.dedupKey.trim(),
+        owner: typeof o.owner === 'string' ? o.owner : '',
+        source: o.source,
+        orderId: o.orderId.trim(),
+        itemName: typeof o.itemName === 'string' ? o.itemName : '',
+        ...(typeof o.makerName === 'string' && o.makerName ? { makerName: o.makerName } : {}),
+        ...(typeof o.itemId === 'string' && o.itemId ? { itemId: o.itemId } : {}),
+      });
+    }
+    return out.slice(-200);
+  })();
   const pendingReceiptRecords = normPendingReceiptRecords((s as Partial<LifeState>).pendingReceiptRecords);
   const appliedSleepRecoverySessionIds = normKeyList((s as Partial<LifeState>).appliedSleepRecoverySessionIds).slice(-200);
   const normSleepSegment = (raw: unknown): SleepSegmentRecord | null => {
@@ -3212,6 +3290,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     pendingPayments,
     processedRefundKeys,
     processedChargeKeys,
+    pendingCashLedger,
+    usageReceiptRecordedKeys,
+    pendingUsageReports,
     pendingReceiptRecords,
     busyLease,
     dlcCompanion,
@@ -3568,6 +3649,164 @@ function normHobbyTask(raw: unknown): HobbyTask | undefined {
   };
 }
 
+function normPendingMeal(raw: unknown): PendingMealReward | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const out: PendingMealReward = {};
+  if (o.mealBuff && typeof o.mealBuff === 'object' && !Array.isArray(o.mealBuff)) {
+    const mb = o.mealBuff as Record<string, unknown>;
+    const tier = mb.tier === 'feast' ? 'feast' : mb.tier === 'chef' ? 'chef' : mb.tier === 'simple' ? 'simple' : null;
+    const quality = mb.quality === 'common' || mb.quality === 'good' || mb.quality === 'fine' || mb.quality === 'exquisite' ? mb.quality : null;
+    if (typeof mb.recipeId === 'string' && mb.recipeId && typeof mb.name === 'string' && mb.name && tier && quality) {
+      let mealAllocation: PendingMealReward['mealBuff'] extends infer T ? T extends { mealAllocation?: infer A } ? A : never : never;
+      if (mb.mealAllocation && typeof mb.mealAllocation === 'object' && !Array.isArray(mb.mealAllocation)) {
+        const total = getMealMatrixEntry(mealTierFromRecipeTier(tier), normalizeMealQuality(quality)).totalPoints;
+        const v = validateMealAllocation(mb.mealAllocation, total);
+        if (v.ok) mealAllocation = v.allocations;
+      }
+      out.mealBuff = {
+        recipeId: mb.recipeId,
+        name: mb.name,
+        tier,
+        quality,
+        ...(typeof mb.cuisineId === 'string' && mb.cuisineId ? { cuisineId: mb.cuisineId as CuisineId } : {}),
+        ...(mealAllocation ? { mealAllocation } : {}),
+      };
+    }
+  }
+  if (o.moodFacetsDelta && typeof o.moodFacetsDelta === 'object' && !Array.isArray(o.moodFacetsDelta)) {
+    const m: Partial<Record<'cozy' | 'focus' | 'pride' | 'fatigue' | 'gloom', number>> = {};
+    for (const k of ['cozy', 'focus', 'pride', 'fatigue', 'gloom'] as const) {
+      const v = Number((o.moodFacetsDelta as Record<string, unknown>)[k]);
+      if (Number.isFinite(v) && v !== 0) m[k] = v;
+    }
+    if (Object.keys(m).length) out.moodFacetsDelta = m;
+  }
+  if (Array.isArray(o.moodletSpecs)) {
+    const specs = o.moodletSpecs.filter((x): x is { source: string; text: string; kind: 'good' | 'bad'; hours: number } => {
+      if (!x || typeof x !== 'object') return false;
+      const r = x as Record<string, unknown>;
+      return typeof r.source === 'string' && typeof r.text === 'string' && (r.kind === 'good' || r.kind === 'bad') && Number.isFinite(Number(r.hours));
+    }).map((x) => ({ source: x.source, text: x.text, kind: x.kind, hours: Math.max(0, Number(x.hours) || 0) }));
+    if (specs.length) out.moodletSpecs = specs;
+  }
+  if (o.clearBadMood === true) out.clearBadMood = true;
+  if (o.clearFishSurplus === true) out.clearFishSurplus = true;
+  if (o.dumplingApplied === true) out.dumplingApplied = true;
+  for (const k of ['extraEnergyGain', 'extraFun'] as const) {
+    const v = Number(o[k]);
+    if (Number.isFinite(v) && v > 0) out[k] = v;
+  }
+  if (typeof o.festivalNote === 'string' && o.festivalNote) out.festivalNote = o.festivalNote;
+  if (o.dumplingFortune === 'coin' || o.dumplingFortune === 'sweet' || o.dumplingFortune === 'plain') out.dumplingFortune = o.dumplingFortune;
+  if (typeof o.festivalEgg === 'string' && o.festivalEgg) out.festivalEgg = o.festivalEgg;
+  if (o.fishSurplus && typeof o.fishSurplus === 'object' && !Array.isArray(o.fishSurplus)) {
+    const f = o.fishSurplus as Record<string, unknown>;
+    const quality = f.quality === 'common' || f.quality === 'good' || f.quality === 'fine' || f.quality === 'exquisite' ? f.quality : null;
+    if (typeof f.dateKey === 'string' && typeof f.dishName === 'string' && quality) {
+      out.fishSurplus = { dateKey: f.dateKey, dishName: f.dishName, quality };
+    }
+  }
+  if (typeof o.atHome === 'boolean') out.atHome = o.atHome;
+  if (Array.isArray(o.memoryTexts)) {
+    const texts = o.memoryTexts.filter((x): x is string => typeof x === 'string' && x.length > 0);
+    if (texts.length) out.memoryTexts = texts;
+  }
+  return out;
+}
+
+function normPendingConsume(raw: unknown): PendingConsumeReward | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const out: PendingConsumeReward = {};
+  for (const k of ['foodGain', 'funGain', 'energyGain', 'energyBoost', 'knowGain'] as const) {
+    const v = Number(o[k]);
+    if (Number.isFinite(v) && v > 0) out[k] = v;
+  }
+  if (o.skipEnergyBoost === true) out.skipEnergyBoost = true;
+  if (o.moodFacetsDelta && typeof o.moodFacetsDelta === 'object' && !Array.isArray(o.moodFacetsDelta)) {
+    const m: Partial<MoodFacets> = {};
+    for (const k of ['cozy', 'focus', 'pride', 'fatigue', 'gloom'] as const) {
+      const v = Number((o.moodFacetsDelta as Record<string, unknown>)[k]);
+      if (Number.isFinite(v) && v !== 0) m[k] = v;
+    }
+    if (Object.keys(m).length) out.moodFacetsDelta = m;
+  }
+  if (o.buff && typeof o.buff === 'object' && !Array.isArray(o.buff)) {
+    const b = o.buff as Record<string, unknown>;
+    const validSlots = new Set(['wear_carry', 'aroma_drink', 'media_read', 'care_agri']);
+    if (typeof b.buffId === 'string' && b.buffId && typeof b.slot === 'string' && validSlots.has(b.slot) && Number.isFinite(Number(b.durationHours))) {
+      const mods: Record<string, number> = {};
+      if (b.modifiers && typeof b.modifiers === 'object' && !Array.isArray(b.modifiers)) {
+        for (const [mk, mv] of Object.entries(b.modifiers as Record<string, unknown>)) {
+          const n = Number(mv);
+          if (/^[a-zA-Z0-9_]{1,40}$/.test(mk) && Number.isFinite(n)) mods[mk] = n;
+        }
+      }
+      out.buff = {
+        buffId: b.buffId,
+        slot: b.slot as WorkbenchItemEffect['buff'] extends infer T ? T extends { slot: infer S } ? S : never : never,
+        ...(typeof b.stackKey === 'string' && b.stackKey ? { stackKey: b.stackKey as NonNullable<NonNullable<WorkbenchItemEffect['buff']>['stackKey']> } : {}),
+        durationHours: Math.max(0.25, Math.min(120, Number(b.durationHours))),
+        summary: typeof b.summary === 'string' ? b.summary : '',
+        modifiers: mods,
+        ...(b.buffAlreadyQualityScaled === true ? { buffAlreadyQualityScaled: true } : {}),
+      };
+    }
+  }
+  if (o.buffQuality === 'common' || o.buffQuality === 'good' || o.buffQuality === 'fine' || o.buffQuality === 'exquisite') out.buffQuality = o.buffQuality;
+  if (typeof o.buffSourceItemId === 'string' && o.buffSourceItemId) out.buffSourceItemId = o.buffSourceItemId;
+  if (typeof o.buffItemName === 'string' && o.buffItemName) out.buffItemName = o.buffItemName;
+  if (o.knowledgeProgress && typeof o.knowledgeProgress === 'object' && !Array.isArray(o.knowledgeProgress)) {
+    const kp = o.knowledgeProgress as Record<string, unknown>;
+    if (Number.isFinite(Number(kp.amount)) && typeof kp.domain === 'string' && KNOWLEDGE_DOMAINS.includes(kp.domain as KnowledgeDomain)) {
+      out.knowledgeProgress = {
+        amount: Math.max(0, Number(kp.amount)),
+        domain: kp.domain as KnowledgeDomain,
+        efficiency: Number.isFinite(Number(kp.efficiency)) ? Number(kp.efficiency) : 0,
+      };
+    }
+  }
+  if (o.skillExp && typeof o.skillExp === 'object' && !Array.isArray(o.skillExp)) {
+    const se = o.skillExp as Record<string, unknown>;
+    if (Number.isFinite(Number(se.amount)) && typeof se.domain === 'string' && Object.hasOwn(SKILL_DOMAIN_LABEL, se.domain)) {
+      out.skillExp = { domain: se.domain as SkillDomain, amount: Math.max(0, Number(se.amount)) };
+    }
+  }
+  if (o.moodlet && typeof o.moodlet === 'object' && !Array.isArray(o.moodlet)) {
+    const mo = o.moodlet as Record<string, unknown>;
+    if (typeof mo.source === 'string' && typeof mo.text === 'string' && Number.isFinite(Number(mo.hours))) {
+      out.moodlet = { source: mo.source, text: mo.text, hours: Math.max(0, Number(mo.hours)) };
+    }
+  }
+  if (o.farmBoost === 'fertilizer' || o.farmBoost === 'fish_bait' || o.farmBoost === 'fert_compost' || o.farmBoost === 'feed_grain_mix') {
+    out.farmBoost = o.farmBoost;
+    if (typeof o.farmBoostItemName === 'string') out.farmBoostItemName = o.farmBoostItemName;
+    if (Number.isFinite(Number(o.farmBoostMaterialCost))) out.farmBoostMaterialCost = Math.max(1, Number(o.farmBoostMaterialCost));
+  }
+  if (typeof o.atHome === 'boolean') out.atHome = o.atHome;
+  if (Array.isArray(o.memoryTexts)) {
+    const texts = o.memoryTexts.filter((x): x is string => typeof x === 'string' && x.length > 0);
+    if (texts.length) out.memoryTexts = texts;
+  }
+  return out;
+}
+
+function normPendingUsageReceipt(raw: unknown): PendingUsageReceipt | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  if (o.source !== 'shop' && o.source !== 'stall') return undefined;
+  if (typeof o.orderId !== 'string' || !o.orderId.trim()) return undefined;
+  return {
+    owner: typeof o.owner === 'string' ? o.owner : '',
+    source: o.source,
+    orderId: o.orderId.trim(),
+    itemName: typeof o.itemName === 'string' ? o.itemName : '',
+    ...(typeof o.makerName === 'string' && o.makerName ? { makerName: o.makerName } : {}),
+    ...(typeof o.itemId === 'string' && o.itemId ? { itemId: o.itemId } : {}),
+  };
+}
+
 function normActivity(a: unknown, now: Date): ActiveTask | null {
   if (!a || typeof a !== 'object') return null;
   const o = a as Partial<ActiveTask>;
@@ -3578,6 +3817,15 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
   const pendingCraft = o.kind === 'act' ? normPendingCraft(o.pendingCraft, o.id) : undefined;
   const farmChore = o.kind === 'act' && o.id === 'farm_chore' ? normFarmChore(o.farmChore, f, u) : undefined;
   if ((o.pendingCraft && !pendingCraft) || (o.id === 'farm_chore' && !farmChore)) return null;
+  const rawMeal = o.pendingMeal;
+  const rawConsume = o.pendingConsume;
+  const bothPayloads = Boolean(rawMeal && typeof rawMeal === 'object' && rawConsume && typeof rawConsume === 'object');
+  const pendingMeal = !bothPayloads && o.kind === 'act' && (o.id === 'cook' || o.id === 'eat') && !pendingCraft
+    ? normPendingMeal(rawMeal) : undefined;
+  const pendingConsume = !bothPayloads && o.kind === 'act' && (o.id === 'workbench' || o.id === 'snack_drink') && !pendingCraft
+    ? normPendingConsume(rawConsume) : undefined;
+  const pendingUsageReceipt = o.kind === 'act' && !pendingCraft && (o.id === 'eat' || o.id === 'snack_drink' || o.id === 'workbench')
+    ? normPendingUsageReceipt(o.pendingUsageReceipt) : undefined;
   const workStreetMods = o.kind === 'work' && o.workStreetMods ? normStreetMods(o.workStreetMods) : undefined;
   return {
     kind: o.kind,
@@ -3602,7 +3850,12 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
       : {}),
     ...(workStreetMods && Object.keys(workStreetMods).length > 0 ? { workStreetMods } : {}),
     ...(pendingCraft ? { pendingCraft } : {}),
+    ...(pendingMeal ? { pendingMeal } : {}),
+    ...(pendingConsume ? { pendingConsume } : {}),
+    ...(pendingUsageReceipt ? { pendingUsageReceipt } : {}),
     ...(farmChore ? { farmChore } : {}),
+    ...(o.startedFull === true ? { startedFull: true } : {}),
+    ...(o.skipActMoodFacetDelta === true ? { skipActMoodFacetDelta: true } : {}),
     ...(o.certExam && typeof o.certExam === 'object' && typeof o.certExam.cert === 'string' && o.certExam.cert
       ? {
           certExam: {
@@ -5806,6 +6059,17 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             const sceneBit = finalScene ? `在${finalScene}` : '';
             const propText = actTask.dish || actTask.props || actDef?.props;
             const propBit = propText ? `（${propText}）` : '';
+            const normalFinish = hi >= aUntil && !choreStop && !outOfCash && !outOfEnergy;
+            const mealOrAuto = normalFinish || (autoFinishFull && !choreStop && !outOfCash && !outOfEnergy);
+            if (actTask.pendingMeal && mealOrAuto) {
+              finishPendingMeal(state, actTask.pendingMeal, endAt);
+            }
+            if (actTask.pendingConsume && normalFinish) {
+              finishPendingConsume(state, actTask.pendingConsume, endAt, `${actTask.id}:${actTask.from}`);
+            }
+            if (actTask.pendingUsageReceipt && mealOrAuto) {
+              recordUsageReceiptOnComplete(state, actTask.pendingUsageReceipt, endAt);
+            }
             const craft = actTask.pendingCraft;
             const completion = craft && hi >= aUntil && !outOfCash ? finishPendingCraft(state, craft, endAt) : undefined;
             remember(
@@ -7312,6 +7576,23 @@ export function applyAct(
   /* 中途打断 / 早退（cancel）：在睡觉就等价 wake；在做别的就结算到此刻并挂惩罚。 */
   if (act.id === 'cancel') {
     const before = state.activity;
+    if (before && (before.pendingMeal || before.pendingConsume || before.pendingUsageReceipt)) {
+      const aUntilMs = Date.parse(before.until);
+      if (Number.isFinite(aUntilMs) && now.getTime() >= aUntilMs) {
+        const settledDue = advance(state, now, advanceExt());
+        const result = settledDue.completed.find((c) => c.id === before.id);
+        return {
+          ok: true, vitals: state.vitals, mood: null, cost: 0, cash: state.money.cash, advanced: settledDue,
+          interruptionNote: result?.choreSummary ?? '这段吃喝正好到点，已按正常完工结算。',
+        };
+      }
+      state.activity = null;
+      state.updatedAt = now.toISOString();
+      return {
+        ok: true, vitals: state.vitals, mood: null, cost: 0, cash: state.money.cash,
+        interruptionNote: '已取消这段吃喝：奖励与消费回执一并清除（零奖励、零回执，已扣份数不退）。',
+      };
+    }
     const settled = before?.farmChore || before?.pendingCraft ? advance(state, now, advanceExt()) : undefined;
     if (settled && state.activity !== before) {
       const result = settled.completed.find((c) => c.id === before?.id);
@@ -8033,7 +8314,7 @@ export interface WorkResult {
 
 /** 开工/开考前按预计耗精粗算收工落点，低于 18（逼近 15 过劳线）时返回预警文案。 */
 export function buildOverworkEnergyWarning(
-  state: Pick<LifeState, 'vitals' | 'workOutputs' | 'drinkEnergyLastAt'>,
+  state: Pick<LifeState, 'vitals' | 'workOutputs' | 'drinkEnergyLastAt'> & Partial<Pick<LifeState, 'activity' | 'drinkEnergyActivityKey'>>,
   energyCost: number,
   now?: Date,
   customWorkbench?: readonly WorkbenchRecipeDef[],
@@ -8044,15 +8325,15 @@ export function buildOverworkEnergyWarning(
   const projectedEnd = Math.max(0, curE - cost);
   if (projectedEnd >= 18) return undefined;
   const nowMs = (now ?? new Date()).getTime();
-  const drinks = (state.workOutputs ?? []).filter((w) => {
-    if (w.count <= 0 || w.lockedInCabinet) return false;
+  const drinks = (state.workOutputs ?? []).flatMap((w) => {
+    if (w.count <= 0 || w.lockedInCabinet || w.archived) return [];
     const eff = resolveWorkOutputEffect(w, customWorkbench);
-    return Boolean(eff.portable && eff.energyBoost && eff.energyBoost > 0);
+    return eff.portable && eff.energyBoost && eff.energyBoost > 0 ? [{ name: w.name, boost: Math.round(eff.energyBoost) }] : [];
   });
   const lastDrinkMs = state.drinkEnergyLastAt ? Date.parse(state.drinkEnergyLastAt) : NaN;
   const canDrinkNow = !Number.isFinite(lastDrinkMs) || nowMs - lastDrinkMs >= 4 * 3_600_000;
   const tail = drinks.length > 0 && canDrinkNow
-    ? `行囊里有便携提神茶饮（${drinks.map((d) => d.name).join('、')}），途中撑不住可调 life_item_use 喝 1 份回精 +15。`
+    ? `行囊里有便携提神茶饮（${drinks.map((d) => `${d.name} 回精+${d.boost}`).join('、')}），途中撑不住可调 life_item_use 喝 1 份应急啜饮。`
     : '建议先用 life_act(cancel) 在 5 分钟内无损撤回休息补精力，否则收工跌到 15 及以下会触发 36 小时过劳静养。';
   return `⚠ 过劳落点预警：当前精力 ${curE}，干完这一趟预计耗精 ${cost}（收工精力约 ${projectedEnd}，逼近 ${CRITICAL} 过劳线）。${tail}`;
 }
@@ -9849,6 +10130,8 @@ export interface UseSpecialtyResult {
   remainingCharges?: number;
   appliedParts?: string[];
   vitals?: Vitals;
+  started?: boolean;
+  pending?: boolean;
 }
 
 /** 使用随身背包里的城市特产（每次消耗 1 格可用次数）。 */
@@ -9859,8 +10142,9 @@ export function applyUseSpecialty(
   extraSpecialties?: readonly SpecialtyDef[],
   wakeHm?: string,
 ): UseSpecialtyResult {
-  if (isBusy(state, now, { allowDutyBreak: true })) return { ok: false, reason: busyRefusal(state, now, '享用特产', wakeHm ? { wakeHm } : undefined) };
-
+  if (isBusy(state, now, { allowDutyBreak: true })) {
+    return { ok: false, reason: busyRefusal(state, now, '享用特产', wakeHm ? { wakeHm } : undefined) };
+  }
   const allBag = state.specialties ?? [];
   const bag = allBag.filter((b) => !b.lockedInCabinet);
   const q = String(what || '').trim();
@@ -9894,6 +10178,73 @@ export function applyUseSpecialty(
 
   const itemId = hit?.id ?? spec?.id ?? pantryHit!.itemId;
   const itemName = hit?.name ?? pantryHit!.name;
+  const isCollect = spec?.useMode === 'collect_or_stall';
+  const isConsumable = !isCollect && Boolean(spec && (spec.useMode === 'snack' || spec.useMode === 'drink' || spec.useMode === 'snack_or_pantry'));
+  if (!isConsumable && isBusy(state, now, { allowDutyBreak: true })) {
+    return { ok: false, reason: busyRefusal(state, now, '享用特产', wakeHm ? { wakeHm } : undefined) };
+  }
+  const foodGain = Math.max(0, Number(spec?.foodGain ?? 0) || 0);
+  const funGain = Math.max(0, Number(spec?.funGain ?? 0) || 0);
+  const energyGain = Math.max(0, Number(spec?.energyGain ?? 0) || 0);
+  const isDrinkKind = spec?.useMode === 'drink' || spec?.category === 'tea_drink';
+  const minutes = isDrinkKind ? 5 : 3;
+  if (isConsumable) {
+    const guard = checkConsumeGuards(state, {
+      now,
+      foodGain,
+      energyBoost: 0,
+      hasOtherEffects: true,
+      minutes,
+      isUseNow: false,
+      portableEnergyWork: false,
+    });
+    if (!guard.ok) {
+      return { ok: false, reason: guard.reason ?? '这会儿不方便享用特产。' };
+    }
+    let remainingCharges = 0;
+    if (hit) {
+      hit.charges -= 1;
+      remainingCharges = Math.max(0, hit.charges);
+      state.specialties = allBag.filter((x) => x.charges > 0);
+    } else if (pantryHit) {
+      pantryHit.qty -= 1;
+      remainingCharges = Math.max(0, pantryHit.qty);
+      state.pantry = state.pantry.filter((x) => x.qty > 0);
+    }
+    const pending: PendingConsumeReward = { atHome: true };
+    if (foodGain > 0) pending.foodGain = foodGain;
+    if (funGain > 0) pending.funGain = funGain;
+    if (energyGain > 0) pending.energyGain = energyGain;
+    pending.moodlet = {
+      source: `spec-${itemId}`,
+      text: `品味「${itemName}」，${spec?.note ?? '满口地方风味'}`,
+      hours: 4,
+    };
+    const texts: string[] = [`享用了手头的特产「${itemName}」。`];
+    pending.memoryTexts = texts;
+    startSnackDrinkActivity(state, {
+      name: itemName,
+      minutes,
+      now,
+      pendingConsume: pending,
+      label: `享用特产「${itemName}」`,
+      scene: isDrinkKind ? '家里餐桌前（慢慢品一杯故乡茶饮）' : '家里餐桌前（尝尝随身特产）',
+    });
+    const preview: string[] = [];
+    if (foodGain > 0) preview.push(`饱腹+${foodGain}`);
+    if (funGain > 0) preview.push(`娱乐+${funGain}`);
+    if (energyGain > 0) preview.push(`精力+${energyGain}`);
+    return {
+      ok: true,
+      name: itemName,
+      remainingCharges,
+      appliedParts: preview,
+      vitals: state.vitals,
+      started: true,
+      pending: true,
+    };
+  }
+
   const parts: string[] = [];
   const gains: Partial<Record<'food' | 'fun' | 'energy', number>> = {
     food: spec?.foodGain,
@@ -9944,6 +10295,8 @@ export function applyUseSpecialty(
     vitals: state.vitals,
   };
 }
+
+
 
 /**
  * 收一笔外部递来的花销（旅行扩展的 `life-spend/<id>.json`）。

@@ -148,6 +148,7 @@ test('单 18 + 单 31：全库 592 条伴手礼（526 原有 + 北欧 10 城 49 
   assert.equal(st.money.allowanceCash, 80, '买特产只动自有资金，不动零花钱');
   const useSnack = applyUseSpecialty(st, snack.name, t0);
   assert.equal(useSnack.ok, true, useSnack.reason);
+  st.activity = null;
   const buyDrink = applyBuySpecialty(st, drink.name, drink.city, t0);
   assert.equal(buyDrink.ok, true, buyDrink.reason);
   const knowBefore = st.knowledge;

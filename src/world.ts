@@ -91,7 +91,7 @@ import {
   findRecipe, findExactRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, buildCareerOverview,
   calcBatchListingEnergy, computeEffectivePassives, applyActiveItemBuff,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
-  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
+  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, recordUsageReceiptOnComplete, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
   applyMainMealEffectOnEat,
   FISH_SHOP_TYPES, FISH_SHOP_SIZE_TIERS, SHOP_GIG_GENRES, findFishShopType, sanitizeShopName, normalizeServerShopQuality,
   applyShopVisitEffects, buildMyShopSummary, describeShopItemEffect, isDrinkWorkbenchRecipe, buildShopListingRecipeMeta,
@@ -135,7 +135,7 @@ import {
   type ConsignmentStall,
   type PaidAdTier,
 } from './street-ads.ts';
-import { pendingCraftRefusal } from './farm.ts';
+import { addCookedDishEntry, pendingCraftRefusal } from './farm.ts';
 import type { HelperYieldBonuses } from './ranch.ts';
 import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
@@ -1829,6 +1829,9 @@ export class LifeWorld implements World {
       }
       this.stateSaveDirty = false;
       this.emitLifeBroadcast(now);
+      this.flushPendingWhaleLedger();
+      this.flushPendingCashLedger();
+      void this.flushPendingUsageReports(now);
       return res;
     });
   }
@@ -1872,6 +1875,65 @@ export class LifeWorld implements World {
     if (next.length) whale.pendingLedger = next;
     else delete whale.pendingLedger;
     this.saveDeliveredState();
+  }
+
+  /** 元账（RMB）待记流水刷盘：固定原 ID/时间戳/余额快照，成功或幂等即清队列，io_error 保留待补刷。 */
+  private flushPendingCashLedger(batchLimit = 100): void {
+    const queue = this.state.pendingCashLedger;
+    if (!queue?.length) return;
+    const limit = Math.min(queue.length, Math.max(1, Math.floor(batchLimit)));
+    let processed = 0;
+    for (let i = 0; i < limit; i++) {
+      const res = appendLedgerV2Strict(this.opts.dataDir, queue[i]);
+      if (!res.ok) break;
+      processed = i + 1;
+    }
+    if (processed === 0) return;
+    const next = queue.slice(processed);
+    if (next.length) this.state.pendingCashLedger = next;
+    else delete this.state.pendingCashLedger;
+    this.saveDeliveredState();
+  }
+
+  private usageReportFlight: Promise<void> | null = null;
+
+  /** 街坊摊位消费回执异步上报 used（仅 source==='stall'；状态落盘成功后重试，成功才移出队列）。 */
+  private flushPendingUsageReports(now: Date): Promise<void> {
+    if (this.usageReportFlight) return this.usageReportFlight;
+    const queue = this.state.pendingUsageReports;
+    if (!queue?.length) return Promise.resolve();
+    if (!this.isHubMode()) return Promise.resolve();
+    const generation = this.stateGeneration;
+    const url = this.activeHubUrl();
+    const flight = (async () => {
+      try {
+        for (const rep of [...queue]) {
+          if (generation !== this.stateGeneration || url !== this.activeHubUrl()) return;
+          const auth = await this.ensureHubReady(generation);
+          if (generation !== this.stateGeneration || url !== this.activeHubUrl()) return;
+          if (!auth) return;
+          try {
+            const usedRes = await hubRequest<any>(url, `/v1/market/orders/${encodeURIComponent(rep.orderId)}/used`, { token: auth.token, body: {} });
+            if (!usedRes || usedRes.ok === false) return;
+          } catch {
+            return;
+          }
+          if (generation !== this.stateGeneration) return;
+          const cur = this.state.pendingUsageReports ?? [];
+          const next = cur.filter((r) => r.dedupKey !== rep.dedupKey);
+          if (next.length !== cur.length) {
+            this.state.pendingUsageReports = next;
+            this.saveDeliveredState();
+          }
+        }
+      } finally {
+        if (this.usageReportFlight === flight) this.usageReportFlight = null;
+      }
+    })();
+    this.usageReportFlight = flight;
+    void flight.catch(() => {});
+    void now;
+    return flight;
   }
 
   /** 串门一致性内核的落盘回调：返回 false 表示失败且内存已由内核回滚。 */
@@ -5009,6 +5071,9 @@ export class LifeWorld implements World {
       this.syncTownRent();
     }
     this.syncSharedLease(new Date());
+    this.flushPendingWhaleLedger();
+    this.flushPendingCashLedger();
+    void this.flushPendingUsageReports(new Date());
     if (this.stateSaveDirty && !this.stateCleared) this.saveDeliveredState();
     this.lastWeatherCfgKey = this.weatherCfgKey();
     this.lastDiaryDir = String(this.cfg.diaryDir || '').trim();
@@ -5329,6 +5394,8 @@ export class LifeWorld implements World {
     if (this.shouldPumpSharedLease()) await this.pumpSharedLease(now).catch(() => {});
     this.pruneLeisureTracking(now);
     this.flushPendingWhaleLedger();
+    this.flushPendingCashLedger();
+    void this.flushPendingUsageReports(now);
     /* 若上一次 tick 距离现在超过 4 小时（如电脑睡眠/合盖恢复），记下断档时长。 */
     if (this.lastTickAt > 0 && Date.now() - this.lastTickAt >= 4 * 3_600_000) {
       this.refreshPendingAwayMs(now);
@@ -5724,11 +5791,16 @@ export class LifeWorld implements World {
       try {
         this.persistState(this.state);
         this.stateSaveDirty = false;
+        this.flushPendingWhaleLedger();
+        this.flushPendingCashLedger();
+        void this.flushPendingUsageReports(now);
       } catch (e) {
         this.stateSaveDirty = true;
         /* 存不进去要说，但**不能把 tick 搞挂** —— 下一跳还会再来一次。 */
         this.log?.warn(`模拟鱼生：存档失败 ${(e as Error).message}`);
       }
+    } else {
+      void this.flushPendingUsageReports(now);
     }
   }
 
@@ -6759,6 +6831,8 @@ export class LifeWorld implements World {
     if (this.shouldPumpSharedLease()) await this.pumpSharedLease(now).catch(() => {});
     this.pruneLeisureTracking(now);
     this.flushPendingWhaleLedger();
+    this.flushPendingCashLedger();
+    void this.flushPendingUsageReports(now);
     if (this.lastTickAt > 0 && Date.now() - this.lastTickAt >= 4 * 3_600_000) {
       this.refreshPendingAwayMs(now);
     }
@@ -6884,6 +6958,9 @@ export class LifeWorld implements World {
     try {
       this.persistState(this.state);
       this.stateSaveDirty = false;
+      this.flushPendingWhaleLedger();
+      this.flushPendingCashLedger();
+      void this.flushPendingUsageReports(now);
     } catch (e) {
       this.stateSaveDirty = true;
       this.log?.warn(`模拟鱼生：工具前存档失败 ${(e as Error).message}`);
@@ -7956,7 +8033,7 @@ export class LifeWorld implements World {
 
   private isExternalActivity(a: NonNullable<LifeState['activity']>): boolean {
     if (a.kind === 'work') return true;
-    const homeIds = new Set(['sleep', 'nap', 'wash', 'tidy', 'cook', 'instant', 'play', 'study', 'miniature', 'eat']);
+    const homeIds = new Set(['sleep', 'nap', 'wash', 'tidy', 'cook', 'instant', 'play', 'study', 'miniature', 'eat', 'snack_drink']);
     if (a.id === 'course_attend') return !String(a.scene ?? '').includes('线上');
     return !homeIds.has(a.id);
   }
@@ -7966,7 +8043,7 @@ export class LifeWorld implements World {
     if (isAsleep(this.state, now) || activeAct?.kind === 'sleep' || activeAct?.id === 'sleep') return 'home';
     if (activeAct) {
       if (activeAct.id === 'neighbor_errand') return 'farm';
-      if (['feast', 'eat', 'instant', 'cook', 'supper', 'tea'].includes(activeAct.id)) return 'meal';
+      if (['feast', 'eat', 'instant', 'cook', 'supper', 'tea', 'snack_drink'].includes(activeAct.id)) return 'meal';
       if (['study', 'paint', 'craft_shop', 'miniature', 'museum', 'movie', 'live_show', 'cert_exam', 'train_course', 'course_attend'].includes(activeAct.id)) {
         return 'hobby';
       }
@@ -15027,7 +15104,8 @@ export class LifeWorld implements World {
         const recipeId = typeof meta?.recipeId === 'string' && meta.recipeId ? meta.recipeId : `shop-ret-${shopId}`;
         const dishes = this.state.cookedDishes ??= [];
         const hit = dishes.find((d) =>
-          d.recipeId === recipeId
+          !d.nonResellable
+          && d.recipeId === recipeId
           && d.name === sourceName
           && marketQuality(d.quality) === q
           && Math.round(d.unitCost) === origCost,
@@ -15093,7 +15171,8 @@ export class LifeWorld implements World {
         for (const d of rb.cookedDishes ?? []) {
           const dishes = this.state.cookedDishes ??= [];
           const hit = dishes.find((x) =>
-            x.recipeId === d.recipeId
+            !x.nonResellable
+            && x.recipeId === d.recipeId
             && x.name === d.name
             && marketQuality(x.quality) === marketQuality(d.quality)
             && Math.round(x.unitCost) === Math.round(d.unitCost),
@@ -15481,7 +15560,7 @@ export class LifeWorld implements World {
           } else if (itemKind === 'main_meal') {
             const dishesPool = params.sourceMode === 'recipe' && !isCookedDishSlot
               ? []
-              : (this.state.cookedDishes ?? []).filter((d) => d.qty > 0);
+              : (this.state.cookedDishes ?? []).filter((d) => d.qty > 0 && !d.nonResellable);
             let matchedDishes = dishesPool.filter((d) => d.name === itemName);
             if (matchedDishes.length === 0) {
               matchedDishes = dishesPool.filter((d) => d.name.includes(itemName) || itemName.includes(d.name));
@@ -15505,7 +15584,8 @@ export class LifeWorld implements World {
               const hasLockedCost = typeof existingItem.meta?.sourceUnitCost === 'number' && Number.isFinite(existingItem.meta.sourceUnitCost);
               const lockedMealCost = hasLockedCost ? Math.round(Number(existingItem.meta!.sourceUnitCost)) : undefined;
               const slotDishes = matchedDishes.filter((d) =>
-                (!lockedRecipeId || d.recipeId === lockedRecipeId)
+                !d.nonResellable
+                && (!lockedRecipeId || d.recipeId === lockedRecipeId)
                 && d.name === lockedMealName
                 && marketQuality(d.quality) === lockedQuality
                 && (lockedMealCost === undefined || Math.round(d.unitCost) === lockedMealCost),
@@ -17175,9 +17255,13 @@ export class LifeWorld implements World {
         : { handled: false };
     }
 
-    const ledger = this.state.whale ??= {};
     const owner = `${url}|${auth.petId}`;
-    const retry = ledger.purchase;
+    const existing = this.state.whale?.purchase;
+    const directRetry = Boolean(existing && existing.owner === owner && existing.shopId
+      && (existing.stallId === pick || existing.shopId === pick) && existing.qty === quantity);
+    if (existing && ((existing.couponId ?? '') !== (couponId ?? '') || (existing.fromAdId ?? '') !== (fromAdId ?? ''))) {
+      return { handled: true, text: `上一笔进店消费待核对（券号/来源招贴不一致），请按原单 ${existing.stallId} ×${existing.qty}${existing.couponId ? `（couponId:${existing.couponId}）` : ''} 重试，未重复扣款。` };
+    }
     if (couponId) {
       const cap = await this.ensureCouponRedeemCapability(url, auth.token, generation);
       if (generation !== this.stateGeneration || url !== this.activeHubUrl()) {
@@ -17185,12 +17269,9 @@ export class LifeWorld implements World {
       }
       if (!cap.ok) return { handled: true, text: cap.reason ?? '当前总服不支持熟客条核销，未下单。' };
     }
-    const directRetry = Boolean(retry && retry.owner === owner && retry.shopId
-      && (retry.stallId === pick || retry.shopId === pick) && retry.qty === quantity);
-    if (retry && ((retry.couponId ?? '') !== (couponId ?? '') || (retry.fromAdId ?? '') !== (fromAdId ?? ''))) {
-      return { handled: true, text: `上一笔进店消费待核对（券号/来源招贴不一致），请按原单 ${retry.stallId} ×${retry.qty}${retry.couponId ? `（couponId:${retry.couponId}）` : ''} 重试，未重复扣款。` };
-    }
 
+    let targetShop: HubFishShop | undefined;
+    let targetItem: HubFishShop['items'][number] | undefined;
     if (!directRetry) {
       // 全服跨城拉取 + 统一缓存写入（内部含序号防旧覆盖与失败保留旧缓存，绝不裸写 townShopsCache）。
       const listRes = await this.refreshShopsCatalog({ scope: 'all', fetchAllPages: true });
@@ -17205,19 +17286,15 @@ export class LifeWorld implements World {
       }
 
       const otherShops = listRes.shops.filter((s) => s.ownerPetId !== auth.petId && s.status === 'open');
-      let targetShop: HubFishShop | undefined;
-      let targetItem: HubFishShop['items'][number] | undefined;
       const cleanPick = String(pick || '').trim();
       const cleanShopHint = String(shopIdHint || '').trim();
       const shopDesc = (s: HubFishShop) => `「${s.name}」（${this.shopTownLabel(s)}，shop_id:${s.id}）`;
       const candDesc = (s: HubFishShop, it: HubFishShop['items'][number]) =>
         `${shopDesc(s)} 的「${it.itemName}」（${it.unitPrice}鲸×${it.stock}，商品id:${it.id}）`;
 
-      // 预告引导带的是精确商品 id：该商品售罄时禁止偷偷换成同店别件（会多扣鲸券）。
       if (otherShops.some((s) => s.items.some((it) => it.id === cleanPick && it.stock <= 0))) {
         return { handled: true, text: `商品 ${cleanPick} 已售罄，未换成同店其他商品，未扣鲸联券。` };
       }
-
       const explicitShopId = cleanShopHint
         || (/^shp_/i.test(cleanPick) ? cleanPick : '')
         || (otherShops.some((s) => s.id === cleanPick) ? cleanPick : '');
@@ -17245,7 +17322,7 @@ export class LifeWorld implements World {
             return { handled: true, text: `在 ${shopDesc(targetShop)} 内有多件货品都能匹配「${cleanPick}」（${cands}），未擅自挑选，请用商品 id 指定后再买，未扣鲸联券。` };
           }
           if (!targetItem) {
-            const soldHint = byId && byId.stock <= 0 ? `该商品已售罄` : `店内没有名为「${cleanPick}」的在售商品`;
+            const soldHint = byId && byId.stock <= 0 ? '该商品已售罄' : `店内没有名为「${cleanPick}」的在售商品`;
             return { handled: true, text: `${shopDesc(targetShop)}：${soldHint}，未扣鲸联券。店内现有：${avail.map((it) => `${it.itemName}(id:${it.id},${it.unitPrice}鲸)`).join('、') || '无'}。` };
           }
         }
@@ -17260,7 +17337,6 @@ export class LifeWorld implements World {
           const shopExact = otherShops.filter((s) => s.name === cleanPick);
 
           if (itemExactPairs.length > 1) {
-            // 同名商品分布在多家店（尤其跨城）：绝不默默挑第一家买错店。
             return {
               handled: true,
               text: `全服有 ${itemExactPairs.length} 家店卖同名「${cleanPick}」（${itemExactPairs.slice(0, 8).map(({ s, it }) => candDesc(s, it)).join('；')}${itemExactPairs.length > 8 ? `；等共 ${itemExactPairs.length} 处` : ''}）。为避免跨城买错店，本次未下单、未扣鲸联券 —— 请传商品 id（itemId="shi_..."）或同时带 shop_id（shp_...）指定店铺。`,
@@ -17315,31 +17391,66 @@ export class LifeWorld implements World {
           : '此刻全服暂时没有街坊小店在开门营业。';
         return { handled: true, text: `鱼的小店里没找着「${cleanPick}」，未扣鲸联券。${openHint}` };
       }
-
-      if (retry && (retry.owner !== owner || retry.stallId !== targetItem.id || retry.qty !== quantity)) {
-        return { handled: true, text: `上一笔消费待核对，请先重试编号 ${retry.stallId} ×${retry.qty}。` };
-      }
-      if (!retry) {
-        ledger.purchase = {
-          owner,
-          key: `shop-visit-${randomUUID()}`,
-          stallId: targetItem.id,
-          shopId: targetShop.id,
-          qty: quantity,
-          currency: 'whale',
-          ...(couponId ? { couponId } : {}),
-          ...(fromAdId ? { fromAdId } : {}),
-        };
-        try { this.persistState(this.state); } catch {
-          delete ledger.purchase;
-          return { handled: true, text: '无法保存消费记录，未发起进店消费。' };
-        }
-      }
     }
 
-    const pending = ledger.purchase!;
-    const targetShopId = pending.shopId!;
-    const visit = await hubVisitFishShop(url, auth.token, targetShopId, {
+    // 请求前短写事务：复用同归属既有未结挂单（保留原 fromAdId/券/币种/预扣），或新建挂单并记录 generation。
+    const pre = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+      const led = draft.whale ??= {};
+      const cur = led.purchase;
+      if (cur) {
+        if (cur.owner !== owner || !cur.shopId) {
+          return { ok: false, text: '上一笔进店消费待核对，请先按原单重试，未发起新的消费。' };
+        }
+        const reqItemId = targetItem?.id ?? (pick === cur.stallId || pick === cur.shopId ? cur.stallId : pick);
+        const reqShopId = targetShop?.id ?? cur.shopId;
+        if (cur.stallId !== reqItemId || cur.shopId !== reqShopId || cur.qty !== quantity
+          || (cur.couponId ?? '') !== (couponId ?? '') || (cur.fromAdId ?? '') !== (fromAdId ?? '')) {
+          return { ok: false, text: `上一笔消费待核对，请先重试编号 ${cur.stallId} ×${cur.qty}（原 fromAdId/券/币种/预扣金额保持不变）。` };
+        }
+        cur.generation = generation;
+        return { ok: true };
+      }
+      if (!targetShop || !targetItem) {
+        return { ok: false, text: '未找到可下单的商品，未发起进店消费。' };
+      }
+      led.purchase = {
+        owner,
+        key: `shop-visit-${randomUUID()}`,
+        stallId: targetItem.id,
+        shopId: targetShop.id,
+        qty: quantity,
+        currency: 'whale',
+        generation,
+        ...(couponId ? { couponId } : {}),
+        ...(fromAdId ? { fromAdId } : {}),
+      };
+      return { ok: true };
+    });
+    if (!pre.ok) return { handled: true, text: pre.text ?? '无法保存消费记录，未发起进店消费。' };
+
+    const pendingNow = this.state.whale?.purchase;
+    if (!pendingNow || pendingNow.owner !== owner || !pendingNow.shopId) {
+      return { handled: true, text: '消费挂单丢失或被并发改动，未发起进店消费。' };
+    }
+    const pending = {
+      owner: pendingNow.owner,
+      key: pendingNow.key,
+      stallId: pendingNow.stallId,
+      shopId: pendingNow.shopId,
+      qty: pendingNow.qty,
+      generation: pendingNow.generation,
+      ...(pendingNow.couponId ? { couponId: pendingNow.couponId } : {}),
+      ...(pendingNow.fromAdId ? { fromAdId: pendingNow.fromAdId } : {}),
+    };
+    const samePending = (p: typeof pendingNow | undefined): boolean => Boolean(
+      p && p.owner === pending.owner && p.key === pending.key && p.stallId === pending.stallId
+      && p.shopId === pending.shopId && p.qty === pending.qty
+      && (p.couponId ?? '') === (pending.couponId ?? '')
+      && (p.fromAdId ?? '') === (pending.fromAdId ?? '')
+      && p.generation === pending.generation,
+    );
+
+    const visit = await hubVisitFishShop(url, auth.token, pending.shopId!, {
       itemId: pending.stallId,
       qty: pending.qty,
       idempotencyKey: pending.key,
@@ -17348,14 +17459,17 @@ export class LifeWorld implements World {
     if (generation !== this.stateGeneration || owner !== `${this.activeHubUrl()}|${auth.petId}`) {
       return { handled: true, text: '生活档案刚刚被清理，这次旧消费已停止。' };
     }
-    if (ledger.purchase !== pending) {
+    if (!samePending(this.state.whale?.purchase)) {
       return { handled: true, text: '同一笔进店消费已在另一请求中处理，未重复入仓。' };
     }
     if (!visit.ok || !visit.receipt) {
       if (visit.errorCode === 'SOLD_OUT') this.windowRevision++;
       if (!visit.uncertain) {
-        delete ledger.purchase;
-        this.saveDeliveredState();
+        await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+          const cur = draft.whale?.purchase;
+          if (cur && cur.key === pending.key && cur.owner === pending.owner) delete draft.whale!.purchase;
+          return { ok: true };
+        });
       }
       return {
         handled: true,
@@ -17369,78 +17483,96 @@ export class LifeWorld implements World {
     if (pending.couponId && r.couponApplied !== true) {
       return { handled: true, text: '进店消费回执未体现熟客条核销（疑似被降级原价），已保留原单待核对，未入仓。' };
     }
-    delete ledger.purchase;
     const couponApplied = Boolean(r.couponApplied || pending.couponId);
+    const jNow = readJourney(this.opts.dataDir, now);
+    this.journey = jNow;
+    const mergedWb = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+    const shopMeta = (this.townShopsCache.find((sp) => sp.id === r.shopId)?.items.find((it) => it.id === r.itemId)?.meta ?? r.meta);
+    const chosenMeta = (r.meta && (r.meta.recipeSnapshot || r.meta.customRecipe !== undefined)) ? r.meta : shopMeta;
+    const atHomeNow = this.isStrictlyAtHome(jNow);
+    let fx: ApplyShopVisitResult | undefined;
+    let venueNote = '';
+
+    // 回执后事务 1：交货入仓 + 清挂单/核销券 + 同次状态持久化写待记鲸账流水。
+    const txn1 = await this.runStateMutation(now, { expectedGeneration: generation, settle: false, skipShopSync: true }, (draft) => {
+      const cur = draft.whale?.purchase;
+      if (!cur || cur.key !== pending.key || cur.owner !== pending.owner || cur.stallId !== pending.stallId
+        || cur.shopId !== pending.shopId || cur.qty !== pending.qty
+        || (cur.couponId ?? '') !== (pending.couponId ?? '')
+        || (cur.fromAdId ?? '') !== (pending.fromAdId ?? '')
+        || cur.generation !== pending.generation) {
+        return { ok: false, text: '原挂单已被清空或身份失配，未重复交货。' };
+      }
+      const applied = applyShopVisitEffects(draft as unknown as Parameters<typeof applyShopVisitEffects>[0], {
+        shopId: r.shopId,
+        shopName: r.shopName,
+        shopType: r.shopType,
+        itemName: r.itemName,
+        itemKind: r.itemKind,
+        quality: r.quality,
+        qty: r.qty,
+        totalWhale: r.totalWhale,
+        makerName: r.makerName,
+        orderId: r.orderId,
+        stampCount: r.stampCount,
+        isRegular: r.isRegular,
+        meta: chosenMeta,
+        workbenchCatalog: mergedWb,
+        atHome: atHomeNow,
+      }, now);
+      fx = applied;
+      const ledger = draft.whale ??= {};
+      delete ledger.purchase;
+      purchasedWindow(ledger, r.itemId);
+      enqueuePendingWhaleLedger(ledger, {
+        id: `whale-shop-buy-${r.orderId}`,
+        ts: now.toISOString(),
+        kind: 'expense',
+        amount: r.totalWhale,
+        source: 'shop_buy',
+        itemName: r.itemName,
+        qty: r.qty,
+        taxOrFee: r.taxAmount,
+        balanceAfter: r.buyerWhaleBalance,
+        note: `${r.shopName} 进店消费「${r.itemName}」`,
+        orderId: r.orderId,
+      });
+      const line = `[鱼的小店] 在「${r.shopName}」花了 ${r.totalWhale} 鲸联券买了${applied.qualityLabel}「${r.itemName}」${r.isRegular ? '（老熟客）' : ''}。`;
+      addDiaryLine(ledger, now, this.inJourneyTrip(jNow), line);
+      remember(draft, `逛「${r.shopName}」（${r.shopTypeName}）买了${applied.qualityLabel}「${r.itemName}」（${r.totalWhale}鲸）。`, now);
+      if (this.cfg.dlcCompanionEnabled && draft.whale?.purchase === undefined) {
+        const mapped = SHOP_TYPE_TO_HOBBY[r.shopType];
+        if (mapped && r.shopId) {
+          const venueRes = completeHobbyShopVenueFromPurchase(draft, {
+            weekKey: hobbyWeekKey(now.getTime()),
+            shopId: r.shopId,
+            shopName: r.shopName,
+            hobbyId: mapped.hobbyId,
+            nowMs: now.getTime(),
+            loot: mapped.loot,
+            kind: mapped.kind,
+            atHome: atHomeNow,
+          });
+          if (venueRes.settled) venueNote = `；${venueRes.text}`;
+        }
+      }
+      return { ok: true };
+    });
+    if (!txn1.ok) {
+      return { handled: true, text: txn1.text ?? '进店消费落盘失败，货未入仓，请按原单重试。' };
+    }
     if (pending.couponId) this.markCouponUsedInCache(pending.couponId);
     this.windowRevision++;
-    purchasedWindow(ledger, r.itemId);
     if (this.bankInfo && typeof r.buyerWhaleBalance === 'number' && Number.isFinite(r.buyerWhaleBalance)) {
       this.bankInfo.balance = r.buyerWhaleBalance;
     }
-    this.recordWhaleLedger({
-      id: `whale-shop-buy-${r.orderId}`,
-      ts: now.toISOString(),
-      kind: 'expense',
-      amount: r.totalWhale,
-      source: 'shop_buy',
-      itemName: r.itemName,
-      qty: r.qty,
-      taxOrFee: r.taxAmount,
-      balanceAfter: r.buyerWhaleBalance,
-      note: `${r.shopName} 进店消费「${r.itemName}」`,
-      orderId: r.orderId,
-    });
-
-    const mergedWb = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
-    const fx = applyShopVisitEffects(this.state, {
-      shopId: r.shopId,
-      shopName: r.shopName,
-      shopType: r.shopType,
-      itemName: r.itemName,
-      itemKind: r.itemKind,
-      quality: r.quality,
-      qty: r.qty,
-      totalWhale: r.totalWhale,
-      makerName: r.makerName,
-      orderId: r.orderId,
-      stampCount: r.stampCount,
-      isRegular: r.isRegular,
-      meta: (r.meta && (r.meta.recipeSnapshot || r.meta.customRecipe !== undefined))
-        ? r.meta
-        : (this.townShopsCache.find((sp) => sp.id === r.shopId)?.items.find((it) => it.id === r.itemId)?.meta ?? r.meta),
-      workbenchCatalog: mergedWb,
-      atHome: this.isStrictlyAtHome(this.journey),
-    }, now);
-
-    // 买后即自用：只消费已入作品仓的工坊手作；在途非便携等失败保留物品、订单不回滚。
-    const useNowNote = useNow && fx.workOutputId
-      ? this.applyBuyAndUseNow(fx.workOutputId, now, generation)
-      : '';
-    // 真鱼小店消费自动完成本周场次打卡（week-shop 幂等，同周同店不重复掉票根）。
-    let venueNote = '';
-    if (this.cfg.dlcCompanionEnabled && targetShopId) {
-      const mapped = SHOP_TYPE_TO_HOBBY[r.shopType];
-      if (mapped) {
-        const venueRes = completeHobbyShopVenueFromPurchase(this.state, {
-          weekKey: hobbyWeekKey(now.getTime()),
-          shopId: targetShopId,
-          shopName: r.shopName,
-          hobbyId: mapped.hobbyId,
-          nowMs: now.getTime(),
-          loot: mapped.loot,
-          kind: mapped.kind,
-          atHome: this.isStrictlyAtHome(this.journey),
-        });
-        if (venueRes.settled) venueNote = `；${venueRes.text}`;
-      }
+    // 事务 1 已持久化；仅 use_now 时独立第二次 runStateMutation 启动即用（失败货仍留存）。
+    let useNowNote = '';
+    if (useNow && fx) {
+      if (fx.cookedDishId) useNowNote = await this.applyBuyAndUseNow({ cookedDishId: fx.cookedDishId }, now, generation, owner);
+      else if (fx.workOutputId) useNowNote = await this.applyBuyAndUseNow({ workOutputId: fx.workOutputId }, now, generation, owner);
     }
-    const line = `[鱼的小店] 在「${r.shopName}」花了 ${r.totalWhale} 鲸联券买了${fx.qualityLabel}「${r.itemName}」${r.isRegular ? '（老熟客）' : ''}。`;
-    addDiaryLine(ledger, now, this.inJourneyTrip(this.journey), line);
-    remember(this.state, `逛「${r.shopName}」（${r.shopTypeName}）买了${fx.qualityLabel}「${r.itemName}」（${r.totalWhale}鲸）。`, now);
-    this.saveDeliveredState();
-    this.emitLifeBroadcast(now);
-
-    const fxNote = fx.summaryParts.length ? `（${fx.summaryParts.join('、')}）` : '';
+    const fxNote = fx && fx.summaryParts.length ? `（${fx.summaryParts.join('、')}）` : '';
     const stampNote = r.isRegular
       ? `老熟客印章第 ${r.stampCount} 次`
       : `集章 ${r.stampCount}/3`;
@@ -17449,9 +17581,10 @@ export class LifeWorld implements World {
       : '';
     const boughtShopMeta = this.townShopsCache.find((sp) => sp.id === r.shopId);
     const cityTail = boughtShopMeta ? `，店铺所在城市：${this.shopTownLabel(boughtShopMeta)}` : '';
+    const packed = fx?.cookedDishId ? '已打包入成品菜格' : (fx?.workOutputId ? '已打包入作品仓' : '已入包');
     return {
       handled: true,
-      text: `在「${r.shopName}」[${r.shopTypeName}]享用了${fx.qualityLabel}「${r.itemName}」×${r.qty}，花 ${r.totalWhale} 鲸联券${couponApplied ? `（已用 9 折熟客条，原单价 ${r.originalUnitPrice ?? r.unitPrice}→折后 ${r.discountedUnit ?? r.unitPrice} 鲸）` : ''}${fxNote}；${stampNote}${balNote}${venueNote}${useNowNote}${cityTail}。`,
+      text: `在「${r.shopName}」[${r.shopTypeName}]买了${fx?.qualityLabel ?? ''}「${r.itemName}」×${r.qty}，花 ${r.totalWhale} 鲸联券${couponApplied ? `（已用 9 折熟客条，原单价 ${r.originalUnitPrice ?? r.unitPrice}→折后 ${r.discountedUnit ?? r.unitPrice} 鲸）` : ''}${fxNote}；${packed}（绑定自用，不可转卖）；${stampNote}${balNote}${venueNote}${useNowNote}${cityTail}。`,
     };
   }
 
@@ -17466,15 +17599,15 @@ export class LifeWorld implements World {
         const cleared = () => ({ text: '生活档案刚刚被清理，这次旧购买操作已停止，未写入新档案。' });
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
-        if (isBusy(this.state, now)) {
+        const settledCity = this.settledCityName(j);
+        const action = String(args?.action ?? 'market').trim() || 'market';
+        if (action !== 'use_specialty' && isBusy(this.state, now)) {
           return {
             text: busyRefusal(this.state, now, '去鱼市街', {
               wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
             }),
           };
         }
-        const settledCity = this.settledCityName(j);
-        const action = String(args?.action ?? 'market').trim() || 'market';
         if (action === 'ad_board') return this.toolAdBoard(now, generation, j);
         if (action === 'taste') return this.toolAdTaste(args, now, generation);
         if (action === 'claim_coupon') return this.toolAdClaimCoupon(args, now, generation);
@@ -17712,6 +17845,11 @@ export class LifeWorld implements World {
         let fitGain = 0;
         /* 这一趟买的是「进篮子的原料」而不是「当场吃掉的熟食」—— 回执文案要用，故提到块外。 */
         let boughtAsRawMaterial = false;
+        let localMarketKind: string | undefined;
+        let localMarketFood = 0;
+        let localMarketFun = 0;
+        let stallPackFood = false;
+        let stallPackEffects: { food?: number; fun?: number; energy?: number; clean?: number } | undefined;
         let remote: { ok: boolean; stalls: TownStall[]; bulletin: string[] } = { ok: false, stalls: [], bulletin: [] };
         if (hasServer) {
           remote = await fetchAllRemoteStalls();
@@ -17754,67 +17892,105 @@ export class LifeWorld implements World {
               const auth = await this.ensureHubReady(generation);
               if (generation !== this.stateGeneration) return cleared();
               if (!auth) return { text: this.hubAuthError || 'Hub 身份认证未就绪。' };
-              /*
-               * 按**摊子自己的币种**结算，不按全服币种拦（2026-12-12 事故）。
-               *
-               * 总服切到鲸市那一刻，街上存量摊全是旧「元」标价；一律要求 whale 就等于把整条街
-               * 变成「看得见、买不了」。摊是 legacy 就走元（自有资金预扣），摊是 whale 才要鲸联券。
-               * 只有「鲸摊 + 我们拿不到鲸联状态」这一种才必须停手。
-               */
               const stallCurrency: MarketCurrency = match.payCurrency === 'whale' ? 'whale' : 'legacy';
               if (stallCurrency === 'whale' && currency !== 'whale') {
                 return { text: currency === 'legacy'
                   ? '这个摊用鲸联券标价，当前总服还没启用鲸联储，未发起购买。'
                   : '总服暂时无法确认鲸联券状态，请刷新后再买，未发起购买。' };
               }
-              if (marketUrl !== this.activeHubUrl() || (retry && (retry.currency ?? 'whale') !== stallCurrency)) {
-                return { text: '摊位与总服结算币种不符，请刷新后核对，未发起购买。' };
+              if (marketUrl !== this.activeHubUrl()) {
+                return { text: '摊位与总服结算币种不符，请刷新后再买，未发起购买。' };
               }
               const owner = `${this.activeHubUrl()}|${auth.petId}`;
-              const ledger = this.state.whale ??= {};
               if (couponId) {
                 const cap = await this.ensureCouponRedeemCapability(marketUrl, auth.token, generation);
                 if (generation !== this.stateGeneration || marketUrl !== this.activeHubUrl()) return cleared();
                 if (!cap.ok) return { text: cap.reason ?? '当前总服不支持熟客条核销，未下单。' };
               }
-              if (retry && (retry.owner !== owner || retry.stallId !== match.id || retry.qty !== quantity)) {
-                return { text: `上一笔交易待核对，请先重试摊位 ${retry.stallId} ×${retry.qty}。` };
+              // 无旧挂单且旧服预扣金额不足时前置只读拒单（零事务、不改 state 引用）。
+              if (!this.state.whale?.purchase && stallCurrency === 'legacy') {
+                const reservePre = round2(match.price * quantity + (match.estimatedShippingFee ?? 0));
+                const ownPre = this.state.money.ownCash ?? this.state.money.cash;
+                if (reservePre > 0 && ownPre < reservePre) {
+                  return { text: `这个摊用元结算，需自有资金 ${reservePre} 元（含运费），余额不足，未下单。` };
+                }
               }
-              if (retry && ((retry.couponId ?? '') !== (couponId ?? '') || (retry.fromAdId ?? '') !== (fromAdId ?? ''))) {
-                return { text: `上一笔交易待核对（券号/来源招贴不一致），请按原单 ${retry.stallId} ×${retry.qty}${retry.couponId ? `（couponId:${retry.couponId}）` : ''} 重试。` };
-              }
-              if (!retry) {
+              // 请求前短写事务：复用既有挂单（保留原 fromAdId/券/币种/预扣金额），或新建挂单并记录 generation。
+              const pre = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+                const led = draft.whale ??= {};
+                const cur = led.purchase;
+                if (cur) {
+                  if (cur.owner !== owner || cur.stallId !== match.id || cur.qty !== quantity
+                    || (cur.currency ?? 'whale') !== stallCurrency
+                    || (cur.couponId ?? '') !== (couponId ?? '')
+                    || (cur.fromAdId ?? '') !== (fromAdId ?? '')) {
+                    return { ok: false, text: `上一笔交易待核对，请先重试摊位 ${cur.stallId} ×${cur.qty}（原 fromAdId/券/币种/预扣金额保持不变）。` };
+                  }
+                  cur.generation = generation;
+                  return { ok: true };
+                }
                 if (stallCurrency === 'legacy' && match.isCrossTown && quantity > 1) {
-                  return { text: '旧服只提供单份跨城运费报价，请每次购买一份。' };
+                  return { ok: false, text: '旧服只提供单份跨城运费报价，请每次购买一份。' };
                 }
                 const reserve = stallCurrency === 'legacy' ? match.price * quantity + (match.estimatedShippingFee ?? 0) : 0;
-                if (reserve && !debitWallet(this.state, { amount: reserve, scope: 'own_only', countAsSpent: false }).ok) {
-                  return { text: `这个摊用元结算，需自有资金 ${reserve} 元（含运费），余额不足，未下单。` };
+                if (reserve && !debitWallet(draft, { amount: reserve, scope: 'own_only', countAsSpent: false }).ok) {
+                  return { ok: false, text: `这个摊用元结算，需自有资金 ${reserve} 元（含运费），余额不足，未下单。` };
                 }
-                ledger.purchase = { owner, key: `trade-${randomUUID()}`, stallId: match.id, qty: quantity, currency: stallCurrency,
+                led.purchase = {
+                  owner,
+                  key: `trade-${randomUUID()}`,
+                  stallId: match.id,
+                  qty: quantity,
+                  currency: stallCurrency,
+                  generation,
                   ...(reserve ? { reservedOwn: reserve, makerName: marketName(match.seller), quality: match.quality } : {}),
                   ...(couponId ? { couponId } : {}),
-                  ...(fromAdId ? { fromAdId } : {}) };
-                try { this.persistState(this.state); } catch {
-                  if (reserve) creditWallet(this.state, reserve, 'own', { countAsEarned: false });
-                  delete ledger.purchase;
-                  return { text: '无法保存交易记录，未发起新交易。' };
-                }
-              }
-              const pending = ledger.purchase!;
+                  ...(fromAdId ? { fromAdId } : {}),
+                };
+                return { ok: true };
+              });
+              if (!pre.ok) return { text: pre.text ?? '无法保存交易记录，未发起新交易。' };
+              const pendingNow = this.state.whale?.purchase;
+              if (!pendingNow) return { text: '交易挂单丢失，未发起新交易。' };
+              const pending = {
+                owner: pendingNow.owner,
+                key: pendingNow.key,
+                stallId: pendingNow.stallId,
+                qty: pendingNow.qty,
+                currency: pendingNow.currency,
+                generation: pendingNow.generation,
+                ...(pendingNow.reservedOwn !== undefined ? { reservedOwn: pendingNow.reservedOwn } : {}),
+                ...(pendingNow.couponId ? { couponId: pendingNow.couponId } : {}),
+                ...(pendingNow.fromAdId ? { fromAdId: pendingNow.fromAdId } : {}),
+              };
+              const samePending = (p: typeof pendingNow | undefined): boolean => Boolean(
+                p && p.owner === pending.owner && p.key === pending.key && p.stallId === pending.stallId
+                && p.qty === pending.qty && (p.currency ?? 'whale') === (pending.currency ?? 'whale')
+                && (p.couponId ?? '') === (pending.couponId ?? '') && (p.fromAdId ?? '') === (pending.fromAdId ?? '')
+                && p.generation === pending.generation,
+              );
               const trade = await hubTradeListing(marketUrl, auth.token, match.id, {
-                currency: stallCurrency, qty: quantity, idempotencyKey: pending.key,
+                currency: stallCurrency,
+                qty: quantity,
+                idempotencyKey: pending.key,
                 ...(pending.couponId ? { couponId: pending.couponId } : {}),
               });
               tradeCurrencyUsed = stallCurrency;
               if (generation !== this.stateGeneration || owner !== `${this.activeHubUrl()}|${auth.petId}`) return cleared();
-              if (ledger.purchase !== pending) return { text: '同一笔交易已在另一请求中处理，未重复入仓。' };
+              if (!samePending(this.state.whale?.purchase)) {
+                return { text: '同一笔交易已在另一请求中处理，未重复入仓。' };
+              }
               if (!trade.ok || !trade.order) {
                 if (trade.errorCode === 'SOLD_OUT') this.windowRevision++;
                 if (!trade.uncertain) {
-                  if (pending.reservedOwn) creditWallet(this.state, pending.reservedOwn, 'own', { countAsEarned: false });
-                  delete ledger.purchase;
-                  this.saveDeliveredState();
+                  await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+                    const c = draft.whale?.purchase;
+                    if (c && c.key === pending.key && c.owner === pending.owner) {
+                      if (c.reservedOwn) creditWallet(draft, c.reservedOwn, 'own', { countAsEarned: false });
+                      delete draft.whale!.purchase;
+                    }
+                    return { ok: true };
+                  });
                 }
                 return { text: trade.uncertain ? `回执未确认，请按摊位 ${match.id} ×${quantity} 重试，原单不会重复扣款。`
                   : trade.reason ?? '没买成。' };
@@ -17822,51 +17998,247 @@ export class LifeWorld implements World {
               if (pending.couponId && trade.order.couponApplied !== true) {
                 return { text: '成交回执未体现熟客条核销（疑似被降级原价），已保留原单与预扣款待核对，未入仓。' };
               }
+              const order = trade.order;
+              const hubCurrency = stallCurrency;
+              const hubItem = order.itemName || match.item;
+              const hubItemSubtotal = order.itemSubtotal;
+              const hubShippingFee = order.shippingFee;
+              const hubPrice = order.buyerTotal;
+              const hubSeller = marketName(order.makerName || match.seller);
+              const hubQuality = marketQuality(order.metaSnapshot?.quality ?? order.quality ?? match.quality);
+              const snapMeta = order.metaSnapshot as Record<string, unknown> | undefined;
+              const hasSnapSrc = Boolean(snapMeta && Object.prototype.hasOwnProperty.call(snapMeta, 'sourceQuality'));
+              const rawSrcQ = hasSnapSrc ? snapMeta?.sourceQuality : (snapMeta?.quality ?? undefined);
+              const hubQualityExplicit = rawSrcQ === 'common' || rawSrcQ === 'good' || rawSrcQ === 'fine' || rawSrcQ === 'exquisite'
+                ? rawSrcQ : undefined;
+              const hubOrderId = order.id;
+              const hubSellerTown = match.townName || order.sellerTownId;
+              const hubRawEffects = Object.keys(order.effectsSnapshot || {}).length ? order.effectsSnapshot : match.effects;
+              const hubRawCat = (order.metaSnapshot?.category as StallCategory) || match.category;
+              const hubFreshFlag = Boolean(match.freshVeg || match.category === 'produce');
+              const merged = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
+              const resolved = this.resolveStallCanonical(hubItem, merged.dishes, merged.workbenches);
+              const hubWb = resolved.wb;
+              const hubJob = resolved.jobOutput;
+              const hubRecipe = resolved.recipe;
+              const hubRawSafeCat = (hubRawCat && hubRawCat in STALL_CATEGORY_LABEL) ? hubRawCat : undefined;
+              const hubCategory: StallCategory | undefined = resolved.category ?? hubRawSafeCat;
+              const safeEffects = this.sanitizeRepairedStallEffects(hubRawEffects, hubRawSafeCat, hubCategory);
+              const hubFresh = Boolean(!hubWb && !hubJob && (hubCategory === 'produce' || (!hubCategory && hubFreshFlag) || (!resolved.category && isProduceItemName(hubItem))));
+              let hubWorkOutputId: string | undefined;
+              let hubCookedDishId: string | undefined;
+              let hubBalance: number | undefined;
+              let hubGainParts: string[] = [];
+              const jHub = this.journey;
+              const actualTotal = hubCurrency === 'legacy' ? round2(Number(order.buyerTotal)) : hubPrice;
+              if (hubCurrency === 'legacy') {
+                if (!Number.isFinite(actualTotal) || actualTotal < 0) {
+                  return { text: '旧服成交金额与报价不同，已保留原单和预扣款，需核对成交回执。' };
+                }
+              }
+              const txn1 = await this.runStateMutation(now, { expectedGeneration: generation, settle: false, skipShopSync: true }, (draft) => {
+                const cur = draft.whale?.purchase;
+                if (!cur || cur.key !== pending.key || cur.owner !== pending.owner || cur.stallId !== pending.stallId
+                  || cur.qty !== pending.qty || (cur.currency ?? 'whale') !== (pending.currency ?? 'whale')
+                  || (cur.couponId ?? '') !== (pending.couponId ?? '')
+                  || (cur.fromAdId ?? '') !== (pending.fromAdId ?? '')
+                  || cur.generation !== pending.generation) {
+                  return { ok: false, text: '原挂单已被清空或身份失配，未重复交货。' };
+                }
+                const ledger = draft.whale ??= {};
+                delete ledger.purchase;
+                const gains: string[] = [];
+                if (hubWb || hubJob) {
+                  draft.workOutputs = draft.workOutputs ?? [];
+                  const rec = addWorkOutputEntry(draft.workOutputs, hubWb ? {
+                    jobId: hubWb.id,
+                    jobName: hubWb.stationLabel,
+                    domain: hubWb.domain,
+                    name: hubWb.name,
+                    quality: hubQuality,
+                    qualityLabel: OUTPUT_QUALITY_META[hubQuality].label,
+                    makerName: hubSeller,
+                    nonResellable: true,
+                    orderId: hubOrderId,
+                    value: Math.max(1, (hubItemSubtotal || hubPrice) / quantity),
+                    count: quantity,
+                    createdAt: now.toISOString(),
+                    source: 'stall',
+                  } : {
+                    jobId: hubJob!.jobId,
+                    jobName: hubJob!.jobName,
+                    domain: hubJob!.domain,
+                    name: hubJob!.name,
+                    quality: hubQuality,
+                    qualityLabel: OUTPUT_QUALITY_META[hubQuality].label,
+                    makerName: hubSeller,
+                    nonResellable: true,
+                    orderId: hubOrderId,
+                    value: Math.max(1, (hubItemSubtotal || hubPrice) / quantity),
+                    count: quantity,
+                    createdAt: now.toISOString(),
+                    source: 'stall',
+                  });
+                  hubWorkOutputId = rec.id;
+                  draft.vitals.social = Math.min(100, draft.vitals.social + 4);
+                  gains.push('社交+4');
+                } else if (hubFresh) {
+                  draft.freshVegUntil = new Date(now.getTime() + 24 * 3_600_000).toISOString();
+                  const stockQty = quantity * 2;
+                  draft.pantry = addPantryItem(draft.pantry, {
+                    name: hubItem,
+                    qty: stockQty,
+                    freshVeg: true,
+                    origin: 'town-buy',
+                    unitCost: Math.max(1, Math.round((hubItemSubtotal || hubPrice) / stockQty)),
+                    fromSeller: hubSeller,
+                    nonResellable: true,
+                    acquiredAt: now.toISOString(),
+                    ...(hubQualityExplicit ? { quality: hubQualityExplicit, qualityLabel: OUTPUT_QUALITY_META[hubQualityExplicit].label } : {}),
+                  });
+                  draft.vitals.social = Math.min(100, draft.vitals.social + 4);
+                  gains.push('社交+4');
+                } else if (hubCategory === 'food' && !hubWb && !hubJob) {
+                  const unitEffects = resolveStallEffects(safeEffects, (hubItemSubtotal || hubPrice) / quantity, hubCategory);
+                  const slug = Array.from(hubItem).map((ch) => (ch.codePointAt(0) ?? 0).toString(36)).join('').slice(0, 24) || 'food';
+                  draft.cookedDishes = draft.cookedDishes ?? [];
+                  const entry = addCookedDishEntry(draft.cookedDishes, {
+                    recipeId: hubRecipe?.id ?? `stall-food-${slug}`,
+                    name: hubRecipe?.name ?? hubItem,
+                    qty: quantity,
+                    unitCost: Math.max(1, Math.round((hubItemSubtotal || hubPrice) / quantity)),
+                    foodGain: Math.max(0, Math.round(Number(unitEffects.food ?? 0) || 0)),
+                    funGain: Math.max(0, Math.round(Number(unitEffects.fun ?? 0) || 0)),
+                    ...(Number.isFinite(Number(unitEffects.energy)) ? { energyGain: Math.round(Number(unitEffects.energy)) } : {}),
+                    ...(Number.isFinite(Number(unitEffects.clean)) ? { cleanGain: Math.round(Number(unitEffects.clean)) } : {}),
+                    tier: hubRecipe?.tier ?? 'simple',
+                    quality: hubQuality,
+                    qualityLabel: OUTPUT_QUALITY_META[hubQuality].label,
+                    cookedAt: now.toISOString(),
+                    nonResellable: true,
+                    source: 'stall',
+                    makerName: hubSeller,
+                    ...(hubRecipe?.cuisineId ? { cuisineId: hubRecipe.cuisineId } : {}),
+                    ...(hubRecipe ? {} : { skipMealBuff: true }),
+                    orderId: hubOrderId,
+                  });
+                  hubCookedDishId = entry.id;
+                  draft.vitals.social = Math.min(100, draft.vitals.social + 4);
+                  gains.push('社交+4');
+                } else {
+                  const stallEffects = resolveStallEffects(safeEffects, (hubItemSubtotal || hubPrice) / quantity, hubCategory);
+                  const deltas: Array<[VitalKey, number]> = [
+                    ['food', stallEffects.food ?? 0],
+                    ['energy', stallEffects.energy ?? 0],
+                    ['clean', stallEffects.clean ?? 0],
+                    ['fun', stallEffects.fun ?? 0],
+                    ['social', Math.min(80, (stallEffects.social ?? 0) + 4)],
+                  ];
+                  for (const [k, raw] of deltas) {
+                    const d = Math.round(raw);
+                    if (d > 0) {
+                      draft.vitals[k] = Math.min(100, draft.vitals[k] + d);
+                      gains.push(`${VITAL_LABEL[k]}+${d}`);
+                    }
+                  }
+                  const know = Number((stallEffects.knowledge ?? 0).toFixed(2));
+                  if (know > 0) {
+                    draft.knowledge = Math.round(Math.min(KNOWLEDGE_MAX, draft.knowledge + know) * 100) / 100;
+                    gains.push(`见识+${know}`);
+                  }
+                  const fit = Number((stallEffects.fitness ?? 0).toFixed(2));
+                  if (fit > 0) {
+                    draft.fitness = Math.round(Math.min(FITNESS_MAX, draft.fitness + fit) * 100) / 100;
+                    gains.push(`体质+${fit}`);
+                  }
+                }
+                if (draft.vitals.social >= LOW) {
+                  draft.moodlets = draft.moodlets.filter((m) => m.source !== 'lonely');
+                }
+                if (hubCurrency === 'legacy') {
+                  // 结算预扣差额：少扣退回自有资金，多扣补扣差额（不足则整笔事务回滚保留原单）。
+                  const refundDiff = round2((pending.reservedOwn ?? 0) - actualTotal);
+                  if (refundDiff > 0) creditWallet(draft, refundDiff, 'own', { countAsEarned: false });
+                  else if (refundDiff < 0) {
+                    const extraDeb = debitWallet(draft, { amount: -refundDiff, scope: 'own_only', countAsSpent: false });
+                    if (!extraDeb.ok) return { ok: false, text: '旧服成交金额高于预扣，自有资金不足以补扣差额，已保留原单待核对。' };
+                  }
+                  draft.money.spent = round2((draft.money.spent ?? 0) + actualTotal);
+                  const cashRec = {
+                    id: `buy-${hubOrderId ?? pending.key}`,
+                    ts: now.toISOString(),
+                    kind: 'expense' as const,
+                    amount: actualTotal,
+                    source: 'life_buy',
+                    payee: hubSeller,
+                    note: `${hubWb ? '购置工坊成品' : (hubCookedDishId ? '熟食打包' : (hubFresh ? '买菜' : '摊位购买'))}：${hubItem}`,
+                    account: 'own' as const,
+                    ownDelta: -actualTotal,
+                    allowanceDelta: 0,
+                    ownAfter: draft.money.ownCash,
+                    allowanceAfter: draft.money.allowanceCash,
+                  };
+                  draft.pendingCashLedger = [...(draft.pendingCashLedger ?? []), cashRec];
+                } else {
+                  purchasedWindow(ledger, match.id);
+                  hubBalance = order.buyerWhaleBalance;
+                  const line = `[鱼市街] 在「${hubSeller}」摊位花了 ${hubPrice} 鲸联券买了${OUTPUT_QUALITY_META[hubQuality].label}「${hubItem}」。`;
+                  addDiaryLine(ledger, now, this.inJourneyTrip(jHub), line);
+                  enqueuePendingWhaleLedger(ledger, {
+                    id: `whale-buy-${hubOrderId ?? pending.key}`,
+                    ts: now.toISOString(),
+                    kind: 'expense',
+                    amount: hubPrice,
+                    source: 'stall_buy',
+                    itemName: hubItem,
+                    qty: quantity,
+                    itemSubtotal: hubItemSubtotal,
+                    shippingFee: hubShippingFee,
+                    balanceAfter: hubBalance,
+                    note: `鱼市街摊位买入「${hubItem}」`,
+                    orderId: hubOrderId,
+                  });
+                }
+                hubGainParts = gains;
+                return { ok: true };
+              });
+              if (!txn1.ok) return { text: txn1.text ?? '摊位成交落盘失败，货未入仓，请按原单重试。' };
               if (pending.couponId) {
                 this.markCouponUsedInCache(pending.couponId);
                 couponApplied = true;
               }
-              if (stallCurrency === 'legacy') {
-                const actualTotal = round2(Number(trade.order.buyerTotal));
-                if (!pending.reservedOwn || !Number.isFinite(actualTotal) || actualTotal > pending.reservedOwn + 0.005) {
-                  return { text: '旧服成交金额与报价不同，已保留原单和预扣款，需核对成交回执。' };
-                }
-                if (pending.couponId || trade.order.couponApplied) {
-                  couponApplied = true;
-                }
-                const refundDiff = round2(pending.reservedOwn - actualTotal);
-                if (refundDiff > 0) creditWallet(this.state, refundDiff, 'own', { countAsEarned: false });
+              if (hubCurrency === 'legacy') {
                 prepaidOwn = actualTotal;
-                this.state.money.spent = round2((this.state.money.spent ?? 0) + prepaidOwn);
               } else {
                 this.windowRevision++;
-                purchasedWindow(ledger, match.id);
               }
-              delete ledger.purchase;
-              whaleBalance = trade.order.buyerWhaleBalance;
-              if (this.bankInfo && whaleBalance !== undefined) this.bankInfo.balance = whaleBalance;
-              boughtRawCat = (trade.order.metaSnapshot?.category as StallCategory) || match.category;
-              isRemote = true;
-              item = trade.order.itemName || match.item;
-              itemSubtotal = trade.order.itemSubtotal;
-              shippingFee = trade.order.shippingFee;
-              price = trade.order.buyerTotal;
-              seller = marketName(trade.order.makerName || match.seller);
-              quality = marketQuality(trade.order.metaSnapshot?.quality ?? trade.order.quality ?? match.quality);
-              {
-                const snap = trade.order.metaSnapshot as Record<string, unknown> | undefined;
-                const hasSnapSrc = Boolean(snap && Object.prototype.hasOwnProperty.call(snap, 'sourceQuality'));
-                const rawSrcQ = hasSnapSrc ? snap?.sourceQuality : (snap?.quality ?? undefined);
-                boughtQualityExplicit = rawSrcQ === 'common' || rawSrcQ === 'good' || rawSrcQ === 'fine' || rawSrcQ === 'exquisite'
-                  ? rawSrcQ
-                  : undefined;
+              whaleBalance = hubBalance;
+              if (this.bankInfo && hubBalance !== undefined) this.bankInfo.balance = hubBalance;
+              const useNowNote = useNow
+                ? (hubCookedDishId
+                  ? await this.applyBuyAndUseNow({ cookedDishId: hubCookedDishId }, now, generation, owner)
+                  : (hubWorkOutputId ? await this.applyBuyAndUseNow({ workOutputId: hubWorkOutputId }, now, generation, owner) : ''))
+                : '';
+              const gainSummary = hubGainParts.length ? `（${hubGainParts.join('、')}）` : '';
+              const ship = hubCurrency === 'whale' && hubShippingFee > 0
+                ? `（货款 ${hubItemSubtotal} 鲸 + 跨城快递费 ${hubShippingFee} 鲸）` : '';
+              const storageNote = (hubWb || hubJob)
+                ? `已收入作品仓（【${OUTPUT_QUALITY_META[hubQuality].label}】，可用 life_item_use 自用享真实 Buff，禁止转卖）。`
+                : (hubCookedDishId
+                  ? `已打包入成品菜格（【${OUTPUT_QUALITY_META[hubQuality].label}】×${quantity}，绑定自用，不可转卖；可用 use_now 或之后热吃）。`
+                  : (hubFresh
+                    ? `新鲜水灵，已收入储物篮（+${quantity * 2} 份），下厨或摆料理摊可省下原料钱。**这会儿只是买回来了，还没下肚** —— 饱腹要等做成菜或洗了吃的时候才涨。`
+                    : ''));
+              if (hubCurrency === 'whale') {
+                const balanceText = typeof whaleBalance === 'number' && Number.isFinite(whaleBalance) ? `余 ${whaleBalance} 鲸。` : '';
+                const couponTxt = couponApplied ? '（已用 9 折熟客条，按折后价结算）' : '';
+                return { text: `在「${hubSeller}」摊位买了${hubItem}×${quantity}，实付 ${hubPrice} 鲸联券${couponTxt}${ship}${gainSummary}。${storageNote}${useNowNote}${balanceText}` };
               }
-              orderId = stallCurrency === 'whale' ? trade.order.id : undefined;
-              sellerTownName = match.townName || trade.order.sellerTownId;
-              boughtRawEffects = Object.keys(trade.order.effectsSnapshot || {}).length ? trade.order.effectsSnapshot : match.effects;
-              boughtFreshFlag = Boolean(match.freshVeg || match.category === 'produce');
+              return {
+                text: `买了${hubItem}，共花了 ${hubPrice} 元${couponApplied ? '（已用 9 折熟客条，按折后价结算）' : ''}（${hubSeller}）${gainSummary}。${storageNote}${useNowNote}手上还剩 ${Math.round(this.state.money.cash)} 元。`,
+              };
             } else {
-              if (quantity !== 1) return { text: '旧城服每次只能买一份。' };
+              // 无 Hub 幂等键的旧城服边界：仅保证收到成功回执后本地「事务1 交货 / 事务2 即用」隔离；断网后无法承诺远端精准重放。
               /* 远端摊位先扣库存再本地扣款：发请求前必须按自有资金预检，绝不吞货（单 17）。 */
               reconcileExternalCashMutation(this.state.money);
               const buyOwnCash = this.state.money.ownCash ?? this.state.money.cash;
@@ -17919,6 +18291,18 @@ export class LifeWorld implements World {
               knowGain = 0;
               fitGain = 0;
               boughtAsRawMaterial = true;
+            } else if (boughtCategory === 'food' || resolvedRecipeForMeal) {
+              const stallEffects = resolveStallEffects(safeRawEffects, (itemSubtotal || price) / quantity, boughtCategory);
+              stallPackFood = true;
+              stallPackEffects = {
+                food: stallEffects.food ?? 0,
+                fun: stallEffects.fun ?? 0,
+                energy: stallEffects.energy ?? 0,
+                clean: stallEffects.clean ?? 0,
+              };
+              vitalDeltas = { social: 4 };
+              knowGain = 0;
+              fitGain = 0;
             } else {
               const stallEffects = resolveStallEffects(safeRawEffects, (itemSubtotal || price) / quantity, boughtCategory);
               vitalDeltas = {
@@ -17974,11 +18358,19 @@ export class LifeWorld implements World {
           price = hit.price * quantity;
           itemSubtotal = price;
           localTag = hit.tag ?? '';
-          isFreshVeg = Boolean(hit.freshVeg);
-          vitalDeltas = {
-            food: typeof hit.foodGain === 'number' ? hit.foodGain : 28,
-            fun: typeof hit.funGain === 'number' ? hit.funGain : 6,
-          };
+          localMarketKind = hit.itemKind ?? 'snack';
+          localMarketFood = typeof hit.foodGain === 'number' ? hit.foodGain : 28;
+          localMarketFun = typeof hit.funGain === 'number' ? hit.funGain : 6;
+          if (localMarketKind === 'produce') {
+            isFreshVeg = true;
+            vitalDeltas = { social: 4 };
+          } else if (localMarketKind === 'novelty') {
+            isFreshVeg = false;
+            vitalDeltas = { food: 0, fun: localMarketFun };
+          } else {
+            isFreshVeg = false;
+            vitalDeltas = { social: 4 };
+          }
         }
 
         if (generation !== this.stateGeneration) return cleared();
@@ -18000,7 +18392,8 @@ export class LifeWorld implements World {
           || (buyDeb?.allowanceDelta ?? 0) < 0);
         const gainParts: string[] = [];
         for (const k of ['food', 'energy', 'clean', 'fun', 'social'] as VitalKey[]) {
-          const d = Math.round(Number(vitalDeltas[k] ?? 0) * (isRemote && k === 'social' ? 1 : quantity));
+          const mult = (k === 'social' && (isRemote || localMarketKind || stallPackFood)) ? 1 : quantity;
+          const d = Math.round(Number(vitalDeltas[k] ?? 0) * mult);
           if (d > 0) {
             this.state.vitals[k] = Math.min(100, this.state.vitals[k] + d);
             gainParts.push(`${VITAL_LABEL[k]}+${d}`);
@@ -18039,6 +18432,8 @@ export class LifeWorld implements World {
           });
         }
         let boughtWorkOutputId: string | undefined;
+        let boughtCookedDishId: string | undefined;
+        const slugOf = (txt: string): string => Array.from(txt).map((ch) => (ch.codePointAt(0) ?? 0).toString(36)).join('').slice(0, 24) || 'x';
         if (purchasedWb) {
           this.state.workOutputs = this.state.workOutputs ?? [];
           const received = addWorkOutputEntry(this.state.workOutputs, {
@@ -18057,7 +18452,6 @@ export class LifeWorld implements World {
           received.count += quantity - 1;
           boughtWorkOutputId = received.id;
         } else if (purchasedJobOutput) {
-          /* 职业产出与自产同路进作品仓：可自用享真实 Buff、禁转卖，不再落进「其余」静默丢物分支。 */
           this.state.workOutputs = this.state.workOutputs ?? [];
           const received = addWorkOutputEntry(this.state.workOutputs, {
             jobId: purchasedJobOutput.jobId,
@@ -18074,7 +18468,7 @@ export class LifeWorld implements World {
           });
           received.count += quantity - 1;
           boughtWorkOutputId = received.id;
-        } else if (isFreshVeg) {
+        } else if ((isFreshVeg && !localMarketKind) || localMarketKind === 'produce') {
           this.state.freshVegUntil = new Date(now.getTime() + 24 * 3_600_000).toISOString();
           const stockIntoPantry = quantity * (isRemote ? 2 : 1);
           const boughtQuality = isRemote ? boughtQualityExplicit : undefined;
@@ -18089,39 +18483,54 @@ export class LifeWorld implements World {
             acquiredAt: now.toISOString(),
             ...(boughtQuality ? { quality: boughtQuality, qualityLabel: OUTPUT_QUALITY_META[boughtQuality].label } : {}),
           });
-        } else if (whaleTrade && resolvedRecipeForMeal) {
-          const mealRes = applyMainMealEffectOnEat(this.state, {
-            id: resolvedRecipeForMeal.id,
-            recipeId: resolvedRecipeForMeal.id,
-            name: resolvedRecipeForMeal.name,
-            ...(resolvedRecipeForMeal.cuisineId ? { cuisineId: resolvedRecipeForMeal.cuisineId } : {}),
-            tier: resolvedRecipeForMeal.tier,
-            quality,
-            baseEnergyGain: resolvedRecipeForMeal.energyGain ?? 10,
-          }, now, this.isStrictlyAtHome(j));
-          if (mealRes.mainMealBuffSummary) gainParts.push(mealRes.mainMealBuffSummary);
-        }
-        const useNowNote = useNow && boughtWorkOutputId
-          ? this.applyBuyAndUseNow(boughtWorkOutputId, now, generation)
-          : '';
-        if (whaleTrade) {
-          const line = `[鱼市街] 在「${seller}」摊位花了 ${price} 鲸联券买了${OUTPUT_QUALITY_META[quality].label}「${item}」。`;
-          addDiaryLine(this.state.whale ??= {}, now, this.inJourneyTrip(j), line);
-          // 鲸联券消费记入独立账本（与元账物理隔离）；货到/ receipt 异常已在前置校验拦截。
-          this.recordWhaleLedger({
-            id: `whale-buy-${orderId ?? randomUUID()}`,
-            ts: now.toISOString(),
-            kind: 'expense',
-            amount: price,
-            source: 'stall_buy',
-            itemName: item,
+          boughtAsRawMaterial = true;
+        } else if (localMarketKind === 'meal' || stallPackFood) {
+          const useLocalMarket = localMarketKind === 'meal';
+          const recipe = resolvedRecipeForMeal;
+          const entry = addCookedDishEntry(this.state.cookedDishes ??= [], {
+            recipeId: useLocalMarket ? `market-meal-${slugOf(item)}` : (recipe?.id ?? `stall-food-${slugOf(item)}`),
+            name: useLocalMarket ? item : (recipe?.name ?? item),
             qty: quantity,
-            itemSubtotal,
-            shippingFee,
-            balanceAfter: whaleBalance,
-            note: `鱼市街摊位买入「${item}」`,
-            orderId,
+            unitCost: Math.max(1, Math.round((itemSubtotal || price) / quantity)),
+            foodGain: Math.max(0, Math.round(useLocalMarket ? localMarketFood : Number(stallPackEffects?.food ?? 0))),
+            funGain: Math.max(0, Math.round(useLocalMarket ? localMarketFun : Number(stallPackEffects?.fun ?? 0))),
+            ...(Number.isFinite(Number(useLocalMarket ? 0 : stallPackEffects?.energy)) ? { energyGain: Math.round(Number(useLocalMarket ? 0 : stallPackEffects?.energy)) } : {}),
+            ...(Number.isFinite(Number(useLocalMarket ? 0 : stallPackEffects?.clean)) ? { cleanGain: Math.round(Number(useLocalMarket ? 0 : stallPackEffects?.clean)) } : {}),
+            tier: useLocalMarket ? 'simple' : (recipe?.tier ?? 'simple'),
+            quality,
+            qualityLabel: OUTPUT_QUALITY_META[quality].label,
+            cookedAt: now.toISOString(),
+            nonResellable: Boolean(useLocalMarket ? forceNonResellable : (forceNonResellable || isRemote)),
+            source: useLocalMarket ? 'market' : 'stall',
+            makerName: useLocalMarket ? (localTag || '早市摊主') : marketName(seller),
+            ...(useLocalMarket || !recipe ? { skipMealBuff: true } : {}),
+            ...(recipe?.cuisineId ? { cuisineId: recipe.cuisineId } : {}),
+            ...(orderId ? { orderId } : {}),
           });
+          boughtCookedDishId = entry.id;
+        } else if (localMarketKind === 'snack' || localMarketKind === 'drink') {
+          this.state.workOutputs = this.state.workOutputs ?? [];
+          const rec = addWorkOutputEntry(this.state.workOutputs, {
+            jobId: `market-${localMarketKind}-${slugOf(item)}`,
+            jobName: localTag || '本地早晚市',
+            domain: 'cooking',
+            name: item,
+            quality: 'good',
+            qualityLabel: OUTPUT_QUALITY_META.good.label,
+            value: Math.max(1, Math.round((itemSubtotal || price) / quantity)),
+            count: quantity,
+            createdAt: now.toISOString(),
+            nonResellable: forceNonResellable,
+            makerName: localTag || '早市摊主',
+            consumeEffect: {
+              kind: localMarketKind,
+              foodGain: localMarketFood,
+              funGain: localMarketFun,
+              portable: true,
+            },
+            source: 'market',
+          });
+          boughtWorkOutputId = rec.id;
         }
         const placePhrase = isRemote
           ? (shippingFee > 0 ? `从${sellerTownName || '外城'}${seller}那儿` : `在${seller}那儿`)
@@ -18129,35 +18538,44 @@ export class LifeWorld implements World {
         const shipDetail = shippingFee > 0 ? `（含货款 ${itemSubtotal} 元 + 跨城快递费 ${shippingFee} 元）` : '';
         if (buyDeb) {
           remember(this.state, `${placePhrase}买了${item}（${price} 元${shippingFee > 0 ? `，含快递 ${shippingFee} 元` : ''}）。`, now);
-          appendLedgerV2(this.opts.dataDir, {
-            id: `buy-${now.getTime().toString(36)}-${randomUUID()}`,
+          const cashRec = {
+            id: `buy-${now.getTime().toString(36)}-${slugOf(item)}-${price}`,
             ts: now.toISOString(),
-            kind: 'expense',
+            kind: 'expense' as const,
             amount: price,
             source: 'life_buy',
             payee: isRemote ? seller : '早市摊主',
-            note: `${purchasedWb ? '购置工坊成品' : '买菜'}：${item}${shipDetail}`,
+            note: `${purchasedWb ? '购置工坊成品' : (boughtCookedDishId ? '熟食打包' : (isFreshVeg ? '买菜' : '早市买小吃'))}：${item}${shipDetail}`,
             account: buyDeb.account,
             ownDelta: buyDeb.ownDelta,
             allowanceDelta: buyDeb.allowanceDelta,
             ownAfter: buyDeb.ownAfter,
             allowanceAfter: buyDeb.allowanceAfter,
-          });
+          };
+          this.state.pendingCashLedger = [...(this.state.pendingCashLedger ?? []).filter((x) => x.id !== cashRec.id), cashRec];
         }
         this.saveDeliveredState();
+        this.flushPendingCashLedger();
+        this.flushPendingWhaleLedger();
         this.emitLifeBroadcast(now);
+        let useNowNote = '';
+        if (useNow && (boughtCookedDishId || boughtWorkOutputId)) {
+          useNowNote = boughtCookedDishId
+            ? await this.applyBuyAndUseNow({ cookedDishId: boughtCookedDishId }, now, generation)
+            : await this.applyBuyAndUseNow({ workOutputId: boughtWorkOutputId! }, now, generation);
+        }
         const gainSummary = gainParts.length ? `（${gainParts.join('、')}${isRemote ? '，带 3 小时好心情' : ''}）` : '';
         const storageNote = (purchasedWb || purchasedJobOutput)
           ? `已收入作品仓（【${OUTPUT_QUALITY_META[quality].label}】，可用 life_item_use 自用享真实 Buff，禁止转卖）。`
-          : (isFreshVeg
-            ? (boughtAsRawMaterial
-              /*
-               * 把「买回来 ≠ 吃过了」说在明面上：这一句是 2026-12-11 那份反馈的直接诉求 ——
-               * 玩家看到「买了没吃却饱了」，回执却只写「买菜：巨峰紫葡萄」。
-               */
-              ? `新鲜水灵，已收入储物篮（+${quantity * (isRemote ? 2 : 1)} 份），下厨或摆料理摊可省下原料钱。**这会儿只是买回来了，还没下肚** —— 饱腹要等做成菜或洗了吃的时候才涨。`
-              : `新鲜水灵，已收入储物篮（+${quantity * (isRemote ? 2 : 1)} 份），下厨或摆料理摊可省下原料钱。`)
-            : '');
+          : (boughtCookedDishId
+            ? `已打包入成品菜格（【${OUTPUT_QUALITY_META[quality].label}】×${quantity}，绑定自用，不可转卖；可用 use_now 或之后热吃）。`
+            : ((localMarketKind === 'snack' || localMarketKind === 'drink')
+              ? `已打包入作品仓（【${OUTPUT_QUALITY_META.good.label}】×${quantity}，可 life_item_use 享用，绑定自用）。`
+              : (isFreshVeg
+                ? (boughtAsRawMaterial
+                  ? `新鲜水灵，已收入储物篮（+${quantity * (isRemote ? 2 : 1)} 份），下厨或摆料理摊可省下原料钱。**这会儿只是买回来了，还没下肚** —— 饱腹要等做成菜或洗了吃的时候才涨。`
+                  : `新鲜水灵，已收入储物篮（+${quantity * (isRemote ? 2 : 1)} 份），下厨或摆料理摊可省下原料钱。`)
+                : '')));
         if (whaleTrade) {
           const ship = shippingFee > 0 ? `（货款 ${itemSubtotal} 鲸 + 跨城快递费 ${shippingFee} 鲸）` : '';
           const balanceText = typeof whaleBalance === 'number' && Number.isFinite(whaleBalance) ? `余 ${whaleBalance} 鲸。` : '';
@@ -23285,49 +23703,57 @@ export class LifeWorld implements World {
     };
   }
 
-  /** 已购工坊成品自用回执：日记 + 异步上报 orders/:id/used；life_item_use 与 life_buy(use_now) 共用。 */
-  /** 买后即自用共用收尾：成交后重读行程，复用 useRes.item（耗尽行已删）写日记/上报；失败只保留入仓与扣款。 */
-  private applyBuyAndUseNow(itemId: string, now: Date, generation: number): string {
-    const jNow = readJourney(this.opts.dataDir, now);
-    this.journey = jNow;
-    const mergedWb = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
-    const useRes = applyUseWorkOutput(this.state, itemId, 'consume', now, {
-      inTrip: this.inJourneyTrip(jNow), customWorkbench: mergedWb,
-    });
-    if (!useRes.ok) {
-      return `；当场自用未成（${useRes.reason ?? '在途非便携'}），物品仍在作品仓，订单不回滚`;
-    }
-    const used = useRes.item;
-    const summary = used ? (enrichWorkOutputForUi(used, mergedWb).buffSummary || useRes.effectText || '') : (useRes.effectText ?? '');
-    this.recordUsedPurchasedWorkOutput(used, now, jNow, summary, generation, true);
-    return `；已当场自用（${summary}）`;
-  }
-
-  private recordUsedPurchasedWorkOutput(
-    item: WorkOutputItem | undefined,
+  /** 买后即用（事务 2）：独立 runStateMutation，复检守卫与精确实例；失败货仍留存、订单不回滚。 */
+  private async applyBuyAndUseNow(
+    itemIdOrOpts: string | { cookedDishId?: string; workOutputId?: string },
     now: Date,
-    j: JourneyView,
-    summary: string,
     generation: number,
-    allowReceipt: boolean,
-  ): void {
-    if (!allowReceipt || !item?.orderId || !item.makerName || item.usedReceipt) return;
-    item.usedReceipt = true;
-    const trip = this.inJourneyTrip(j);
-    const city = j.phase === 'traveling' ? `前往${j.toName || '下一站'}的路上` : this.settledCityName(j);
-    const product = `${item.qualityLabel}「${item.name}」`;
-    const fromShop = item.orderId.startsWith('shpo_');
-    addDiaryLine(this.state.whale ??= {}, now, trip, trip
-      ? `[旅途带物] 在${city}用上了出发前从「${item.makerName}」${fromShop ? '小店' : '摊位'}备的${product}（${summary}）。`
-      : `[街坊手作] 拆开了从「${item.makerName}」${fromShop ? '小店' : '摊上'}买的${product}，生效：${summary}。`);
-    if (this.isHubMode() && !fromShop) {
-      const url = this.activeHubUrl();
-      void this.ensureHubReady(generation).then(auth => {
-        if (auth && generation === this.stateGeneration && url === this.activeHubUrl()) {
-          return hubRequest(url, `/v1/market/orders/${encodeURIComponent(item.orderId!)}/used`, { token: auth.token, body: {} });
+    owner = '',
+  ): Promise<string> {
+    const opts = typeof itemIdOrOpts === 'string' ? { workOutputId: itemIdOrOpts } : itemIdOrOpts;
+    const mergedWb = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+    const txnNow = this.now();
+    const res = await this.runStateMutation(txnNow, { settle: true, expectedGeneration: generation }, (draft) => {
+      const jNow = readJourney(this.opts.dataDir, txnNow);
+      this.journey = jNow;
+      if (opts.cookedDishId) {
+        const eatDateKey = herLocalMoment(jNow, txnNow).dateKey;
+        const r = applyEatCookedDish(draft, '', txnNow, {
+          foodMoodBonus: Number(this.currentTownBuffs().food_mood_bonus) || 0,
+          atHome: this.isStrictlyAtHome(jNow),
+          rnd: this.opts.rnd,
+          dateKey: eatDateKey,
+          exactDishId: opts.cookedDishId,
+          usageOwner: owner,
+        });
+        if (!r.ok) return { ok: false, text: r.reason ?? '暂时没法热吃', reason: r.reason };
+        return { ok: true, text: `已开始热吃「${r.dishName}」（约 ${r.minutes} 分钟吃完）` };
+      }
+      if (opts.workOutputId) {
+        const r = applyUseWorkOutput(draft, opts.workOutputId, 'consume', txnNow, {
+          inTrip: this.inJourneyTrip(jNow),
+          customWorkbench: mergedWb,
+          owner,
+          isUseNow: true,
+        });
+        if (!r.ok) return { ok: false, text: r.reason ?? '暂时没法使用', reason: r.reason };
+        if (!r.started && r.item?.orderId) {
+          const source = r.item.source === 'shop' || r.item.orderId.startsWith('shpo_') ? 'shop' : 'stall';
+          recordUsageReceiptOnComplete(draft, {
+            owner,
+            source,
+            orderId: r.item.orderId,
+            itemName: r.item.name,
+            ...(r.item.makerName ? { makerName: r.item.makerName } : {}),
+            itemId: r.item.jobId,
+          }, txnNow);
         }
-      }).catch(() => {});
-    }
+        return { ok: true, text: r.effectText ?? '已使用' };
+      }
+      return { ok: false, text: '没有可当场即用的目标。' };
+    });
+    if (!res.ok) return `；当场即用未成（${res.text ?? res.reason ?? '此时不方便'}），物品仍在仓内，订单不回滚`;
+    return `；${res.text}`;
   }
 
   private toolItemUse(): ToolDef {
@@ -23389,6 +23815,40 @@ export class LifeWorld implements World {
           if (res.ok) return { ok: true, text: res.message ?? res.text ?? '已完成。' };
           return { ok: false, text: ('reason' in res ? res.reason : undefined) ?? res.text ?? '这次整理没成功。', errorCode: res.errorCode };
         }
+        if (mode !== 'list') {
+          const generation = this.stateGeneration;
+          const cleared = () => ({ text: '生活档案刚刚被清理，本次操作已取消。' });
+          const itemQuery = String(args?.item_id ?? '').trim();
+          if (!itemQuery) return { text: '请指定要自用、赏玩、入柜或撤下的成品/展位名称或 id（item_id）。' };
+          const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
+          const owner = this.hubAuth?.petId ? `${this.activeHubUrl()}|${this.hubAuth.petId}` : '';
+          const res = await this.runStateMutation(now, { settle: true, expectedGeneration: generation }, (draft) => {
+            const j = readJourney(this.opts.dataDir, now);
+            this.journey = j;
+            const r = applyUseWorkOutput(draft, itemQuery, mode as ItemUseMode, now, {
+              inTrip: this.inJourneyTrip(j),
+              customWorkbench: merged.workbenches,
+              owner,
+            });
+            if (!r.ok) return { ok: false, text: r.reason ?? '这次没能使用该成品。', reason: r.reason };
+            const wo = r.item;
+            if (!r.started && wo?.orderId) {
+              const source = wo.source === 'shop' || wo.orderId.startsWith('shpo_') ? 'shop' : 'stall';
+              recordUsageReceiptOnComplete(draft, {
+                owner,
+                source,
+                orderId: wo.orderId,
+                itemName: wo.name,
+                ...(wo.makerName ? { makerName: wo.makerName } : {}),
+                itemId: wo.jobId,
+              }, now);
+            }
+            return { ok: true, text: r.effectText ?? '已完成。' };
+          });
+          if (generation !== this.stateGeneration) return cleared();
+          if (!res.ok) return { text: res.text ?? '这次没能使用该成品。' };
+          return { text: res.text };
+        }
         return this.runStateWrite(async () => {
           await this.settleBeforeTool(now);
           const generation = this.stateGeneration;
@@ -23427,21 +23887,6 @@ export class LifeWorld implements World {
             };
           }
 
-          const itemQuery = String(args?.item_id ?? '').trim();
-          if (!itemQuery) return { text: '请指定要自用、赏玩、入柜或撤下的成品/展位名称或 id（item_id）。' };
-          const j = readJourney(this.opts.dataDir, now);
-          this.journey = j;
-          const res = applyUseWorkOutput(this.state, itemQuery, mode as ItemUseMode, now, {
-            inTrip: this.inJourneyTrip(j),
-            customWorkbench: merged.workbenches,
-          });
-          if (generation !== this.stateGeneration) return cleared();
-          if (!res.ok) return { text: res.reason ?? '这次没能使用该成品。' };
-          const item = res.item;
-          const summary = item ? (enrichWorkOutputForUi(item, merged.workbenches).buffSummary || res.effectText || '') : (res.effectText ?? '');
-          this.recordUsedPurchasedWorkOutput(item, now, j, summary, generation, true);
-          if (this.saveDeliveredState()) this.emitLifeBroadcast(now);
-          return { text: res.effectText ?? '已完成。' };
         });
       },
     };
@@ -25615,7 +26060,7 @@ export class LifeWorld implements World {
               sourceMode: 'recipe' as const,
             })),
           mealInventory: (this.state.cookedDishes ?? [])
-            .filter((d) => d.qty > 0)
+            .filter((d) => d.qty > 0 && !d.nonResellable)
             .map((d) => ({
               recipeId: d.recipeId,
               name: d.name,

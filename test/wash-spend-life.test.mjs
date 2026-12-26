@@ -160,7 +160,7 @@ test('§5-3 traveling bus 场景 wash 仍按在途规则拒绝（清 atSpot/onWa
 test('§5-4 ENV_PROMPT.md 字符数守门 + tools() 预算未增加', async () => {
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
   assert.ok(envMd.length <= 3010, `ENV_PROMPT.md 应 <=3010 字符，实际 ${envMd.length}`);
-  assert.equal(envMd.length, 3004, '本次改动应保持 ENV_PROMPT.md 为 3004 字符（零字节改动）');
+  assert.equal(envMd.replace(/\r/g, '').length, 2968, '本次改动应保持 ENV_PROMPT.md 为 d7599ada LF 基线 2968 字符（零字节改动）');
 
   const dir = mkdtempSync(join(tmpdir(), 'life-wash-budget-'));
   try {

@@ -47,6 +47,8 @@ export interface WorkbenchItemBuffSpec {
   summary: string;
   /** 数值修饰表（例如 decayRelief / loadRelief / knowledgeEfficiency / craftQualityBonus / gloomResist 等）。 */
   modifiers: Record<string, number>;
+  /** 卖端快照已按品质折算过的最终 Buff：任何消费路径都不得再乘品质倍率。 */
+  buffAlreadyQualityScaled?: boolean;
 }
 
 export interface WorkbenchItemEffect {
@@ -60,8 +62,12 @@ export interface WorkbenchItemEffect {
   displayableInCabinet: boolean;
   /** 仅点心/果干类可选附带轻度饱腹。 */
   foodGain?: number;
+  /** 小吃/饮品自用附带娱乐（成品消费统一进 pendingConsume）。 */
+  funGain?: number;
   /** 仅茶饮焙香台便携提神饮品可选附带限量回精（受每班/4h限1次硬锁约束）。 */
   energyBoost?: number;
+  /** 负例优先分类：研发志/食谱志/配方手札/风味图谱/纪念礼盒等非食用纪念品。 */
+  nonEdible?: boolean;
 }
 
 export interface ActiveItemBuff {
@@ -225,6 +231,7 @@ const modifierLabels: Record<string, string> = {
 
 /** 从同一份配方计算预览和实际入槽值，已生效的存档不二次放大。 */
 export function qualityBuff(spec: WorkbenchItemBuffSpec, quality: BuffQuality): WorkbenchItemBuffSpec {
+  if (spec.buffAlreadyQualityScaled) return { ...spec };
   const factor = quality === 'fine' ? 1.1 : quality === 'exquisite' || quality === 'masterwork' ? 1.2 : 1;
   const modifiers: Record<string, number> = {};
   const parts: string[] = [];
@@ -688,7 +695,7 @@ export function resolveJobOutputEffect(
       portable: true,
       // 鲜食试吃份不可入展柜；研发/纪念向食谱手札可陈列且不带试吃饱腹
       displayableInCabinet: memorialCooking,
-      ...(memorialCooking ? {} : { foodGain: 12 }),
+      ...(memorialCooking ? { nonEdible: true } : { foodGain: 12 }),
     };
   }
   if (domain === 'photo') {

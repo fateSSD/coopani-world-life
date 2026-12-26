@@ -677,10 +677,10 @@ test('2.1.8：鲜鸡蛋归鲜蔬农产、拍立得非食用默认与买家入作
   assert.equal(u1.energyGained, 15);
   assert.equal(sDrink.vitals.energy, eBefore + 15);
   const u2 = applyUseWorkOutput(sDrink, '蜜桃蓝莓冷萃果茶', 'consume', new Date(t0.getTime() + 60 * 60_000), { inTrip: true });
-  assert.equal(u2.ok, true);
-  assert.equal(u2.energyGained, undefined);
-  assert.match(u2.effectText ?? '', /本班任务已喝过 1 次/);
+  assert.equal(u2.ok, false, '同班冷却期内打工特例直接拒喝');
+  assert.match(u2.reason ?? '', /本班|已经喝过/);
   assert.equal(sDrink.vitals.energy, eBefore + 15);
+  assert.equal(sDrink.workOutputs.find((w) => w.name === '蜜桃蓝莓冷萃果茶')?.count, 1, '拒喝零扣货');
 
   // 结束当前班次，1 小时后新开考证且未满 4h 仍走冷却提示
   advance(sDrink, new Date(t0.getTime() + 300 * 60_000));
@@ -991,7 +991,10 @@ test('2.1.10：全目录摊位品类精准归类、禁错误 craft 覆盖、禁�
     // 购买误标 craft 且含脏 {fun:14, social:18} 的热牛奶配水煮蛋：饱腹应真实 +22
     const foodBefore = world.state.vitals.food;
     await buyTool.handler({ stall_id: 'st-milk-dirty' });
-    assert.equal(Math.round(world.state.vitals.food - foodBefore), 22);
+    assert.equal(Math.round(world.state.vitals.food - foodBefore), 0, '摊位熟食先打包不即时加饱腹');
+    const packedMilk = world.state.cookedDishes.find((d) => d.name === '热牛奶配水煮蛋');
+    assert.ok(packedMilk && packedMilk.source === 'stall' && packedMilk.nonResellable === true);
+    assert.ok(packedMilk.foodGain > 0, '脏 effects 纠偏后单份营养保留');
 
     // 购买误标 craft 的鲜蓝莓：进入储物篮 pantry 而非 workOutputs 作品仓
     const workOutCountBefore = world.state.workOutputs.length;

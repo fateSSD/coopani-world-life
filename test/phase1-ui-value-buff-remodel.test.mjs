@@ -201,7 +201,7 @@ test('VAL-01~03: formatItemValuePitch 折算日均/槽位价值、小店描述�
 
   // VAL-03: ENV_PROMPT 含高价精品价值引导语
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
-  assert.equal(envMd.length, 3004, '静态 ENV_PROMPT.md 必须保持 3004 字符与 0 字节 diff 硬门禁；高价价值引导由 formatItemValuePitch 商品描述与逛街回执承载');
+  assert.equal(envMd.replace(/\r/g, '').length, 2968, '静态 ENV_PROMPT.md 必须保持 d7599ada LF 基线 2968 字符与 0 字节 diff 硬门禁；高价价值引导由 formatItemValuePitch 商品描述与逛街回执承载');
 });
 
 // ============================================================================

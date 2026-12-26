@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld } from '../src/world.ts';
-import { WORKBENCH_RECIPES, RECIPES, freshState } from '../src/state.ts';
+import { WORKBENCH_RECIPES, RECIPES, freshState, applyUseWorkOutput, applyEatCookedDish, advance } from '../src/state.ts';
 import {
   buildShopListingRecipeMeta,
   normalizeShopRecipeSnapshot,
@@ -20,6 +20,18 @@ import { specialtiesForCity, findSpecialty } from '../src/town-life.ts';
 import { applyBuySpecialty } from '../src/state.ts';
 
 const NOW = new Date('2026-12-24T14:00:00+08:00');
+const drinkNow = (st, fx) => {
+  const u = applyUseWorkOutput(st, fx.workOutputId, 'consume', NOW, {});
+  assert.equal(u.ok, true, u.reason);
+  advance(st, new Date(NOW.getTime() + 6 * 60_000));
+  st.activity = null;
+};
+const eatNow = (st, fx) => {
+  const e = applyEatCookedDish(st, '', NOW, { exactDishId: fx.cookedDishId });
+  assert.equal(e.ok, true, e.reason);
+  advance(st, new Date(NOW.getTime() + 21 * 60_000));
+  st.activity = null;
+};
 const HUB_URL = 'https://hub.shop-unit.test';
 
 function jsonRes(data, status = 200) {
@@ -183,11 +195,13 @@ test('配方快照：个人笔记本饮品生成 customRecipe 快照，买家无
   assert.ok(desc.includes('黑枸杞花青素'), '展示快照 summary');
 
   const st = freshState(NOW);
-  applyShopVisitEffects(st, {
+  const fxGoji = applyShopVisitEffects(st, {
     shopId: 'shp_1', shopName: '兰州茶铺', shopType: 'drink_shop',
     itemName: '黑枸杞蜂蜜茶', itemKind: 'drink', quality: 'fine', qty: 1, totalWhale: 24, makerName: '店主',
     meta: { ...metaBuilt, jobId: customWb.id }, workbenchCatalog: buyerCatalog, atHome: true,
   }, NOW);
+  assert.ok(fxGoji.workOutputId, '饮品打包入作品仓');
+  drinkNow(st, fxGoji);
   const applied = (st.activeItemBuffs || []).find((b) => b.buffId === 'buff_custom_goji');
   assert.ok(applied, '买家 activeItemBuffs 真实写入快照 buffId');
   assert.equal(applied.itemId, customWb.id, 'itemId 取 meta.jobId（兼容按 itemId 查配方的下游逻辑）');
@@ -214,11 +228,12 @@ test('配方快照：个人笔记本饮品生成 customRecipe 快照，买家无
   assert.ok(!descClash.includes('夜间入睡基础消耗'), '同名标准茶的 summary 不得串入快照描述');
 
   const stClash = freshState(NOW);
-  applyShopVisitEffects(stClash, {
+  const fxClash = applyShopVisitEffects(stClash, {
     shopId: 'shp_2', shopName: '另一家店', shopType: 'drink_shop',
     itemName: std.name, itemKind: 'drink', quality: 'good', qty: 1, totalWhale: 20, makerName: '店主',
     meta: clashSnapMeta, workbenchCatalog: buyerCatalog, atHome: true,
   }, NOW);
+  drinkNow(stClash, fxClash);
   assert.ok((stClash.activeItemBuffs || []).some((b) => b.buffId === 'buff_nb_clash_only'), '挂的是自定义快照 buff');
   assert.ok(!(stClash.activeItemBuffs || []).some((b) => b.buffId === std.id), '绝不借标准 wb_calm_tea buff');
 
@@ -233,15 +248,17 @@ test('配方快照：个人笔记本饮品生成 customRecipe 快照，买家无
     meta: noSnapMeta, workbenchCatalog: buyerCatalog, atHome: true,
   }, NOW);
   assert.ok(rNoSnap.summaryParts.some((s) => s.includes('自定义配方（仅基础茶饮效果）')));
+  drinkNow(stNoSnap, rNoSnap);
   assert.equal((stNoSnap.activeItemBuffs || []).filter((b) => b.slot === 'aroma_drink').length, 0, '无快照自定义饮品不挂标准茶 buff');
 
   // 标准配方无 customRecipe 时保持原行为（仍按本地目录匹配标准茶 buff）
   const stStd = freshState(NOW);
-  applyShopVisitEffects(stStd, {
+  const fxStd = applyShopVisitEffects(stStd, {
     shopId: 'shp_std', shopName: '标准茶铺', shopType: 'drink_shop',
     itemName: std.name, itemKind: 'drink', quality: 'good', qty: 1, totalWhale: 20, makerName: '店主',
     meta: { jobId: std.id }, workbenchCatalog: buyerCatalog, atHome: true,
   }, NOW);
+  drinkNow(stStd, fxStd);
   assert.ok((stStd.activeItemBuffs || []).some((b) => b.buffId === std.id && b.itemId === std.id), '标准配方仍正常挂标准 buff');
 });
 
@@ -291,21 +308,24 @@ test('自定义正餐快照：故意与标准菜同名也不借标准菜 recipeI
   assert.equal(metaCustom.customRecipe, true, 'meta.customRecipe=true 强制标记自定义，即使名字撞上标准菜');
 
   const stCustom = freshState(NOW);
-  applyShopVisitEffects(stCustom, {
+  const fxCustomMeal = applyShopVisitEffects(stCustom, {
     shopId: 'shp_meal', shopName: '私房菜馆', shopType: 'restaurant',
     itemName: stdMeal.name, itemKind: 'main_meal', quality: 'good', qty: 1, totalWhale: 35, makerName: '店主',
     meta: metaCustom, workbenchCatalog: [], atHome: true,
   }, NOW);
+  assert.ok(fxCustomMeal.cookedDishId, '正餐打包入成品菜格');
+  eatNow(stCustom, fxCustomMeal);
   assert.ok(stCustom.activeMealBuff, '正餐 buff 已写入');
   assert.notEqual(stCustom.activeMealBuff.recipeId, stdMeal.id, '自定义正餐不得挂标准菜 recipeId');
   assert.deepEqual(stCustom.activeMealBuff.allocations, metaCustom.recipeSnapshot.mealAllocation, '配点精确复现快照配点');
 
   const stStd = freshState(NOW);
-  applyShopVisitEffects(stStd, {
+  const fxStdMeal = applyShopVisitEffects(stStd, {
     shopId: 'shp_meal', shopName: '家常菜馆', shopType: 'restaurant',
     itemName: stdMeal.name, itemKind: 'main_meal', quality: 'good', qty: 1, totalWhale: 35, makerName: '店主',
     meta: { recipeId: stdMeal.id }, workbenchCatalog: [], atHome: true,
   }, NOW);
+  eatNow(stStd, fxStdMeal);
   assert.equal(stStd.activeMealBuff.recipeId, stdMeal.id, '非自定义标准菜仍按本地 recipeId 落 buff');
 });
 
@@ -680,7 +700,7 @@ test('FIX-395-02/03/04: 饮品快照保留 stackKey、拦截 main_meal 槽位、
   // FIX-395-04: 老档 activeItemBuffs === undefined 时快照分支与标准分支均自动初始化并写入
   const oldStateSnap = freshState();
   delete oldStateSnap.activeItemBuffs;
-  applyShopVisitEffects(oldStateSnap, {
+  const oldFx1 = applyShopVisitEffects(oldStateSnap, {
     shopId: 'shp_drink_1',
     shopName: '街角茶铺',
     makerName: '阿白',
@@ -694,6 +714,7 @@ test('FIX-395-02/03/04: 饮品快照保留 stackKey、拦截 main_meal 槽位、
     meta: { customRecipe: true, recipeSnapshot: norm },
     workbenchCatalog: WORKBENCH_RECIPES,
   }, NOW);
+  drinkNow(oldStateSnap, oldFx1);
   assert.ok(Array.isArray(oldStateSnap.activeItemBuffs) && oldStateSnap.activeItemBuffs.length === 1);
   assert.equal(oldStateSnap.activeItemBuffs[0].stackKey, 'coffee_boost_1');
 
@@ -701,7 +722,7 @@ test('FIX-395-02/03/04: 饮品快照保留 stackKey、拦截 main_meal 槽位、
   assert.ok(stdDrink, '应存在标准茶饮配方');
   const oldStateStd = freshState();
   delete oldStateStd.activeItemBuffs;
-  applyShopVisitEffects(oldStateStd, {
+  const oldFx2 = applyShopVisitEffects(oldStateStd, {
     shopId: 'shp_drink_2',
     shopName: '街角茶铺',
     makerName: '阿白',
@@ -715,6 +736,7 @@ test('FIX-395-02/03/04: 饮品快照保留 stackKey、拦截 main_meal 槽位、
     meta: { jobId: stdDrink.id },
     workbenchCatalog: WORKBENCH_RECIPES,
   }, NOW);
+  drinkNow(oldStateStd, oldFx2);
   assert.ok(Array.isArray(oldStateStd.activeItemBuffs) && oldStateStd.activeItemBuffs.length === 1);
 });
 
