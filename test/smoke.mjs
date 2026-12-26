@@ -899,7 +899,7 @@ console.log('\n[37] 二期：统一账本流水与 life-pending 结算 + 公共�
 
   mkdirSync(join(dir, 'life-pending'), { recursive: true });
   writeFileSync(join(dir, 'life-pending', 'trip-1.json'), JSON.stringify({
-    schema: 1, id: 'journey-trip-1', source: 'journey', kind: 'trip-settle',
+    schema: 1, id: 'journey-trip-1', source: 'journey', kind: 'travel_basic',
     worldHours: 10, amount: 200, earned: 50, payee: '旅途', note: '西安三日',
   }));
   const cfg = { ...LIFE_DEFAULTS(), enabled: true };
