@@ -436,7 +436,7 @@ test('4. Hub 联机契约实码对齐：host/pool/join/status/cancel 与 inbox_e
   }
 });
 
-test('5. 全年 23 节庆 + 29 道节庆/双城菜查重、食材验证、llfe 指导价逐字对齐、彩蛋菜仅在食用时触发', () => {
+test('5. 全年 23 节庆 149 道（旧 29 保留 + 每节 ≥7 + 冬至/元宵各 8 道）查重、可食食材验证、旧 29 道 llfe 指导价对齐、彩蛋菜仅在食用时触发', () => {
   // 全部 23 节庆默认激活（不再需要显式传 maxPhase: 'p3'）
   assert.equal(FESTIVALS.length, 23);
   const sampleChecks = [
@@ -460,38 +460,61 @@ test('5. 全年 23 节庆 + 29 道节庆/双城菜查重、食材验证、llfe �
     assert.ok(resolveActiveFestivals(dateKey).some((h) => h.def.id === fid), `${dateKey} 未激活 ${fid}`);
   }
 
-  // 29 道节庆菜查重 & 食材真实存在
-  assert.equal(FESTIVAL_RECIPES.length, 29);
+  // 149 道节庆菜查重 & 严格可食食材真实存在（不含两种 craft_mat）
+  assert.equal(FESTIVAL_RECIPES.length, 149);
+  assert.equal(new Set(FESTIVAL_RECIPES.map((r) => r.id)).size, 149);
   const existingIds = new Set([...RECIPES, ...DLC_CUISINE_RECIPES].map((r) => r.id));
   const existingNames = new Set([...RECIPES, ...DLC_CUISINE_RECIPES].map((r) => r.name));
   const validIngredients = new Set([
     ...SEEDS.map((s) => s.id),
     ...ANIMALS.flatMap((a) => [a.cycleProductId, a.harvestProductId].filter(Boolean)),
-    ...CITY_SPECIALTIES.map((sp) => sp.pantryId).filter(Boolean),
-    ...RECIPES.flatMap((r) => r.ingredients.flatMap((ing) => ing.anyOf)),
+    'chestnut', 'lily_dry', 'sweet_sauce', 'spice_pack',
   ]);
   for (const r of FESTIVAL_RECIPES) {
     assert.equal(existingIds.has(r.id), false);
     assert.equal(existingNames.has(r.name), false);
     for (const ing of r.ingredients) {
-      for (const id of ing.anyOf) assert.ok(validIngredients.has(id), `${r.id} 缺失食材 ${id}`);
+      for (const id of ing.anyOf) {
+        assert.notEqual(id, 'lz_gourd_blank');
+        assert.notEqual(id, 'bj_tuer_blank');
+        assert.ok(validIngredients.has(id), `${r.id} 缺失食材 ${id}`);
+      }
     }
   }
+  for (const f of FESTIVALS) {
+    assert.ok(FESTIVAL_RECIPES.filter((r) => r.festivalIds?.includes(f.id)).length >= 7, `${f.id} 不足 7 道`);
+  }
+  assert.equal(FESTIVAL_RECIPES.filter((r) => r.festivalIds?.includes('winter_solstice')).length, 8);
+  assert.equal(FESTIVAL_RECIPES.filter((r) => r.festivalIds?.includes('lantern')).length, 8);
+  assert.ok(FESTIVAL_RECIPES.some((r) => r.name === '冬至白菜豆腐羊肉暖锅'));
+  assert.ok(FESTIVAL_RECIPES.some((r) => r.name === '江南鲜肉汤圆'));
   // 城市限定菜 tag 检查
   assert.equal(FESTIVAL_RECIPES.find((r) => r.id === 'fest_cd_cured_pork_pot')?.cityTag, '成都');
   assert.equal(FESTIVAL_RECIPES.find((r) => r.id === 'fest_gz_poon_choi')?.cityTag, '广州');
   assert.equal(FESTIVAL_RECIPES.find((r) => r.id === 'fest_gz_dragon_boat_rice')?.cityTag, '广州');
   assert.ok(getActiveFestivalRecipes('2027-06-09').some((r) => r.id === 'fest_gz_dragon_boat_rice'));
 
-  // 跨仓逐字对齐 llfe @ 3fe4cc3:src/services/item-guides.ts（若本机存在 D:/coopanion/llfe）
+  // 跨仓逐字对齐 llfe @ 3fe4cc3:src/services/item-guides.ts 的旧 29 道基准（若本机存在 HUB_ROOT）
+  const OLD_29_IDS = [
+    'fest_laba_porridge', 'fest_spring_pancake', 'fest_fortune_dumplings', 'fest_whole_fish_surplus',
+    'fest_golden_niangao', 'fest_eight_treasure_rice', 'fest_braised_pork_hocks', 'fest_seven_veg_soup',
+    'fest_osmanthus_tangyuan', 'fest_lz_zaorou_platter', 'fest_bj_mustard_cabbage_pot', 'fest_hz_winter_bamboo_duck',
+    'fest_cd_cured_pork_pot', 'fest_gz_poon_choi', 'fest_epiphany_king_cake', 'fest_valentine_berry_mousse',
+    'fest_qingming_qingtuan', 'fest_easter_hot_cross_bun', 'fest_dragon_boat_zongzi', 'fest_gz_dragon_boat_rice',
+    'fest_qixi_qiaoguo', 'fest_mid_autumn_mooncake', 'fest_chongyang_cake', 'fest_halloween_barmbrack',
+    'fest_thanksgiving_roast_poultry', 'fest_winter_solstice_mutton_soup', 'fest_christmas_mulled_wine_cake',
+    'fest_nye_toshikoshi_soba', 'fest_nye_twelve_grapes',
+  ];
   const hubRoot = process.env.HUB_ROOT || 'D:/coopanion/llfe';
   if (existsSync(hubRoot)) {
     const src = execFileSync('git', ['-C', hubRoot, 'show', '3fe4cc3:src/services/item-guides.ts'], { encoding: 'utf8' });
     const guideMap = new Map();
     const re = /\["([^"]+)",\s*(\d+)\]/g;
     for (const m of src.matchAll(re)) guideMap.set(m[1], Number(m[2]));
-    for (const r of FESTIVAL_RECIPES) {
-      assert.equal(guideMap.get(r.name), r.suggestedPrice, `与 llfe item-guides.ts 不一致：${r.name} life=${r.suggestedPrice} llfe=${guideMap.get(r.name)}`);
+    for (const id of OLD_29_IDS) {
+      const r = FESTIVAL_RECIPES.find((x) => x.id === id);
+      assert.ok(r, `旧 29 道节庆菜缺失：${id}`);
+      assert.equal(guideMap.get(r.name), r.suggestedPrice, `与 llfe item-guides.ts 旧 29 基准不一致：${r.name} life=${r.suggestedPrice} llfe=${guideMap.get(r.name)}`);
     }
   }
 

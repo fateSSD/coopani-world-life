@@ -126,7 +126,7 @@ import {
 } from './ranch.ts';
 import {
   RECIPES, WORKBENCH_RECIPES, finishPendingCraft, type PendingCraft,
-  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
+  findRecipe, findExactRecipe, resolveRecipeInCatalog, formatAmbiguousRecipeReason, buildFullOfficialDishCatalog, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
   finishPendingMeal, finishPendingConsume, checkConsumeGuards, checkDrinkEnergyCooldown, startSnackDrinkActivity,
@@ -135,6 +135,9 @@ import {
   type RecipeDef, type RecipeIngredientReq, type RecipeEvalResult, type CareerOverview, type UiWorkOutputItem,
   type WorkbenchStation, type WorkbenchRecipeDef, type WorkbenchEvalResult, type ItemUseMode,
   type PendingMealReward, type PendingConsumeReward, type PendingUsageReceipt, type PendingUsageReport,
+} from './recipes.ts';
+export type {
+  CatalogRecipeDef, RecipeResolutionLayer, RecipeCatalogCandidate, ResolveRecipeResult, ResolveRecipeOptions,
 } from './recipes.ts';
 import {
   ITEM_BUFF_SLOT_LABEL, ITEM_BUFF_STACK_LABEL, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, MERGED_GLOBAL_CAPS,
@@ -308,7 +311,7 @@ export {
   recordPostedNeighborErrand, applyNeighborErrandCompleted, refundExpiredErrand,
   runFarmHelperCatchup, applyHireHelper, applyUnhireHelper,
   RECIPES, WORKBENCH_RECIPES, WORKBENCH_STATION_LABEL,
-  findRecipe, findExactRecipe, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
+  findRecipe, findExactRecipe, resolveRecipeInCatalog, formatAmbiguousRecipeReason, buildFullOfficialDishCatalog, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi,
   finishPendingMeal, finishPendingConsume, checkConsumeGuards, checkDrinkEnergyCooldown, startSnackDrinkActivity,

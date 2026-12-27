@@ -243,7 +243,7 @@ test('需求 1：农产同名绑定堆不连坐 + 早市混存反例必拦截 + 
   assert.doesNotMatch(mergedCommonQ.reason ?? '', /普通×20|普通×10、普通×10|common|good/);
 });
 
-test('需求 2：2026 跨年夜补齐 + 非节庆期显式拒绝烹饪 + 14 天双侧预告与 29 道图鉴', async () => {
+test('需求 2：2026 跨年夜补齐 + 非节庆期显式拒绝烹饪 + 14 天双侧预告与 149 道图鉴（旧 29 保留 + 节窗/菜窗分列）', async () => {
   // 2a) 2026 跨年夜历法与窗口
   assert.equal(FESTIVAL_DATES.new_years_eve[2026], '2026-12-31');
   const winNye = resolveFestivalWindowForIds(['new_years_eve', 'new_year'], '2026-12-27');
@@ -272,12 +272,16 @@ test('需求 2：2026 跨年夜补齐 + 非节庆期显式拒绝烹饪 + 14 天�
   assert.equal(cookRefused.ok, false);
   assert.match(cookRefused.reason ?? '', /是节庆限定菜，仅在 12-30～01-02 开放烹饪，现在可以先提前备齐材料/);
 
-  // 2c) 14 天预告与全部 29 道图鉴
+  // 2c) 14 天预告与全部 149 道图鉴（旧 29 子集仍在）
   const upcoming = buildUpcomingFestivalRecipePreviews(s, '2026-12-27', 14);
   assert.ok(upcoming.some((r) => r.id === 'fest_nye_twelve_grapes' && r.openForCooking === false));
   const groups = buildAllFestivalRecipeGroups(s, '2026-12-27');
   const totalCount = groups.reduce((acc, g) => acc + g.recipes.length, 0);
-  assert.equal(totalCount, 29, `全年节庆图鉴总数应严格为 29，实际 ${totalCount}`);
+  assert.equal(totalCount, 149, `全年节庆图鉴总数应严格为 149，实际 ${totalCount}`);
+  const allGroupDishIds = new Set(groups.flatMap((g) => g.recipes.map((r) => r.id)));
+  for (const oldId of ['fest_laba_porridge', 'fest_nye_twelve_grapes', 'fest_winter_solstice_mutton_soup']) {
+    assert.ok(allGroupDishIds.has(oldId), `旧 29 子集应保留：${oldId}`);
+  }
 
   // 2d) LifeWorld 端到端：status / menu / browse(festivals) / cook 拒单 / career 快照不混入 c.recipes
   const { world, host, cleanup } = mkWorld('2026-12-27T12:00:00+08:00');
@@ -292,8 +296,14 @@ test('需求 2：2026 跨年夜补齐 + 非节庆期显式拒绝烹饪 + 14 天�
     assert.match(menuRes.text, /跨年十二颗紫葡萄许愿饮/);
 
     const browseRes = await tools.find((t) => t.name === 'life_cook').handler({ action: 'browse', category: 'festivals' });
-    assert.match(browseRes.text, /共 29 道/);
+    assert.match(browseRes.text, /独立共 149 道/);
+    assert.match(browseRes.text, /◆ 跨年夜\(new_years_eve\) 7道｜节窗12-30～01-01\[距正日4天\]｜跨节菜窗12-30～01-02\[未开\]/);
     assert.match(browseRes.text, /跨年十二颗紫葡萄许愿饮/);
+    const browseDetail = await tools.find((t) => t.name === 'life_cook').handler({ action: 'browse', category: 'festivals:new_years_eve' });
+    assert.match(browseDetail.text, /【节庆菜谱详情 · 跨年夜（new_years_eve）· 本节 7 道 \/ 全年独立共 149 道】/);
+    assert.match(browseDetail.text, /^节庆组窗口：/m);
+    assert.match(browseDetail.text, /^跨节共享菜窗口：/m);
+    assert.match(browseDetail.text, /跨年十二颗紫葡萄许愿饮\[家常\]/);
 
     const cookToolRes = await tools.find((t) => t.name === 'life_cook').handler({ action: 'cook', recipe: '跨年十二颗紫葡萄许愿饮' });
     assert.match(cookToolRes.text, /是节庆限定菜，仅在 12-30～01-02 开放烹饪/);
@@ -303,7 +313,7 @@ test('需求 2：2026 跨年夜补齐 + 非节庆期显式拒绝烹饪 + 14 天�
     const c = snapCareer.career;
     assert.ok(Array.isArray(c.upcomingFestivalRecipes) && c.upcomingFestivalRecipes.length > 0);
     assert.equal(c.recipes.some((r) => r.id === 'fest_nye_twelve_grapes'), false, '未开放节庆菜严禁混入 c.recipes');
-    assert.equal(c.allFestivalRecipes.reduce((acc, g) => acc + g.recipes.length, 0), 29);
+    assert.equal(c.allFestivalRecipes.reduce((acc, g) => acc + g.recipes.length, 0), 149);
     assert.ok(snapNow.uiV2.upcomingFestivals[0].recipeCount >= 2);
   } finally {
     await world.stop();

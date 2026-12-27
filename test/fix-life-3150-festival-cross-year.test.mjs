@@ -210,10 +210,17 @@ test('2027-01-02 图鉴/菜单/门禁一致：跨年组开放、窗口不拼明�
     assert.equal(drink.windowText.includes('/'), false, '窗口不得混入下一年度窗口');
     assert.equal(drink.missingLabels.length, 0);
     const browse = buildFestivalBrowseText(world.state, '2027-01-02');
-    assert.match(browse, /主节日：跨年夜（组内开放窗口 12-30～01-02 · 组内菜谱窗口开放中）/);
-    assert.match(browse, /跨年十二颗紫葡萄许愿饮 \[材料齐·可做\]/);
-    assert.match(browse, /跨年清汤荞麦长寿面 \[缺料待备\]/);
+    assert.match(browse, /独立共 149 道/);
+    assert.match(browse, /◆ 元旦\(new_year\) 7道｜节窗12-31～01-02\[开放中\]｜跨节菜窗12-30～01-02\[共享开放中\]/);
+    assert.match(browse, /◆ 跨年夜\(new_years_eve\) 7道｜节窗12-30～01-01\[本节已闭\]｜跨节菜窗12-30～01-02\[跨节开放2道\]/);
     assert.doesNotMatch(browse, /当前可做|距今 \d+ 天|363 天/);
+    const detail = buildFestivalBrowseText(world.state, '2027-01-02', 'new_years_eve');
+    assert.match(detail, /【节庆菜谱详情 · 跨年夜（new_years_eve）· 本节 7 道 \/ 全年独立共 149 道】/);
+    assert.match(detail, /^节庆组窗口：12-30～01-01（本节庆窗口未开，组内跨节共享菜开放中）$/m);
+    assert.match(detail, /^跨节共享菜窗口：12-30～01-02（跨节共享菜开放中，共 2 道）$/m);
+    assert.match(detail, /跨年十二颗紫葡萄许愿饮\[家常\]\[材料齐·可做\]（菜窗 12-30～01-02·跨节:跨年夜\/元旦）/);
+    assert.match(detail, /跨年清汤荞麦长寿面\[家常\]\[缺料待备\]/);
+    assert.doesNotMatch(detail, /当前可做|距今 \d+ 天|2028/);
   } finally {
     await cleanup();
   }
@@ -226,9 +233,9 @@ test('2027-01-02 图鉴/菜单/门禁一致：跨年组开放、窗口不拼明�
     const drink = grp.recipes.find((r) => r.name === NYE_DISH);
     assert.equal(drink.openForCooking, true, '空仓时窗口开放仍应为真');
     assert.ok(drink.missingLabels.length > 0, '空仓应明确缺料');
-    const browse = buildFestivalBrowseText(empty.world.state, '2027-01-02');
-    assert.match(browse, /跨年十二颗紫葡萄许愿饮 \[缺料待备\]/);
-    assert.doesNotMatch(browse, /跨年十二颗紫葡萄许愿饮 \[材料齐·可做\]/);
+    const detailEmpty = buildFestivalBrowseText(empty.world.state, '2027-01-02', 'new_years_eve');
+    assert.match(detailEmpty, /跨年十二颗紫葡萄许愿饮\[家常\]\[缺料待备\]/);
+    assert.doesNotMatch(detailEmpty, /跨年十二颗紫葡萄许愿饮\[家常\]\[材料齐·可做\]/);
   } finally {
     await empty.cleanup();
   }
@@ -248,9 +255,14 @@ test('2027-02-06 北方小年/南方小年/除夕组状态一致，且 2029-12-2
       assert.equal(grp.windowText.includes('01-18') || grp.windowText.includes('01-19'), false, `${name}组窗口不得混入下一年度`);
     }
     const browse = buildFestivalBrowseText(world.state, '2027-02-06');
-    assert.match(browse, /主节日：北方小年（组内开放窗口 01-29～02-01 \/ 02-03～02-14 · 组内菜谱窗口开放中）/);
-    assert.match(browse, /主节日：除夕（组内开放窗口 02-03～02-14 · 组内菜谱窗口开放中）/);
-    assert.doesNotMatch(browse, /当前可做|距今 \d+ 天/);
+    assert.match(browse, /◆ 北方小年\(xiaonian_north\) 7道｜节窗01-29～01-31\[本节已闭\]｜跨节菜窗01-29～02-01 \/ 02-03～02-14\[跨节开放\d+道\]/);
+    assert.match(browse, /◆ 除夕\(chuxi\) 12道｜节窗02-03～02-05\[本节已闭\]｜跨节菜窗01-29～02-01 \/ 02-03～02-14\[跨节开放\d+道\]/);
+    const detailChuxi = buildFestivalBrowseText(world.state, '2027-02-06', 'chuxi');
+    assert.match(detailChuxi, /【节庆菜谱详情 · 除夕（chuxi）· 本节 12 道 \/ 全年独立共 149 道】/);
+    assert.match(detailChuxi, /^节庆组窗口：02-03～02-05（本节庆窗口未开，组内跨节共享菜开放中）$/m);
+    assert.match(detailChuxi, /^跨节共享菜窗口：01-29～02-01 \/ 02-03～02-14（跨节共享菜开放中，共 12 道）$/m);
+    assert.doesNotMatch(browse, /当前可做|距今 \d+ 天|2028|01-18|01-19/);
+    assert.doesNotMatch(detailChuxi, /2028|01-18|01-19/);
   } finally {
     await cleanup();
   }
@@ -272,6 +284,11 @@ test('2027-02-06 北方小年/南方小年/除夕组状态一致，且 2029-12-2
   const cook = applyCookRecipe(s, NYE_DISH, 'store', now, { customRecipes: [recipe], dateKey: '2029-12-27', roll: 0.5 });
   assert.equal(cook.ok, false);
   assert.match(cook.reason ?? '', /仅在 12-30～01-02 开放烹饪/, '12-29/27 门禁仍应拒绝起锅');
+  const browse2029 = buildFestivalBrowseText(s, '2029-12-27');
+  assert.match(browse2029, /独立共 149 道/);
+  assert.match(browse2029, /◆ 跨年夜\(new_years_eve\) 7道｜节窗12-30～01-01\[距正日4天\]｜跨节菜窗12-30～01-02\[未开\]/);
+  assert.match(browse2029, /【14 天内将开预告/);
+  assert.match(browse2029, /跨年十二颗紫葡萄许愿饮/);
 });
 
 test('panel-3.15.1.js 图鉴状态区分：主节日/开放窗口/材料齐备，不再误标当前可做', async () => {

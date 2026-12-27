@@ -1437,6 +1437,39 @@ export interface RecipeEvalResult {
   missingLabels: string[];
 }
 
+export type CatalogRecipeDef = RecipeDef & { modId?: string; nsId?: string };
+
+export type RecipeResolutionLayer = 'explicit_id' | 'exact_name' | 'exact_alias' | 'fuzzy';
+
+export interface RecipeCatalogCandidate {
+  id: string;
+  name: string;
+  sourceLabel: string;
+  recipe: CatalogRecipeDef;
+}
+
+export type ResolveRecipeResult =
+  | { status: 'matched'; recipe: CatalogRecipeDef; recipeId: string; layer: RecipeResolutionLayer }
+  | { status: 'ambiguous'; query: string; layer: RecipeResolutionLayer; candidates: RecipeCatalogCandidate[] }
+  | { status: 'not_found'; query: string };
+
+export interface ResolveRecipeOptions {
+  recipeId?: string;
+}
+
+/** 延迟汇总官方全量菜谱目录（基础 + 11 菜系 + 全年节庆），严禁在模块顶层展开循环导入常量。 */
+export function buildFullOfficialDishCatalog(extra: readonly CatalogRecipeDef[] = []): CatalogRecipeDef[] {
+  const seen = new Set<string>();
+  const out: CatalogRecipeDef[] = [];
+  for (const r of [...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES, ...extra] as CatalogRecipeDef[]) {
+    const key = normRecipeIdKey(canonicalRecipeIdOf(r));
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
+}
+
 /**
  * 老档/旧调用遗留的菜名或菜谱 id 映射（旧名已改，旧名继续可查到对应菜谱）。
  * 新菜谱改名时同步在这里补一行，applyEatCookedDish 与 findRecipe/findExactRecipe 均会查询。
@@ -1445,41 +1478,197 @@ export const RECIPE_LEGACY_ALIASES: Readonly<Record<string, string>> = {
   '清蒸芦花肥鳜鱼': 'steamed_mandarin_fish',
 };
 
+function normRecipeIdKey(s: string): string {
+  return String(s || '').trim().toLowerCase();
+}
+
+function normRecipeNameKey(s: string): string {
+  return String(s || '').trim().replace(/\s+/g, '').toLowerCase();
+}
+
+function canonicalRecipeIdOf(r: CatalogRecipeDef): string {
+  return String(r.nsId || r.id || '').trim();
+}
+
+function recipeSourceLabel(r: CatalogRecipeDef): string {
+  const id = canonicalRecipeIdOf(r);
+  if (r.modId === 'personal_notebook' || id.startsWith('mod:personal_notebook:')) return '个人笔记本自创菜';
+  if (r.modId || id.startsWith('mod:')) {
+    const modTag = r.modId || id.split(':')[1] || 'mod';
+    return `工坊扩展(${modTag})`;
+  }
+  if (r.festivalIds?.length) return '官方节庆菜';
+  if (r.cuisineId) return '官方菜系菜';
+  return '官方基础菜';
+}
+
+function toCandidate(r: CatalogRecipeDef): RecipeCatalogCandidate {
+  return {
+    id: canonicalRecipeIdOf(r),
+    name: r.name,
+    sourceLabel: recipeSourceLabel(r),
+    recipe: r,
+  };
+}
+
 function legacyRecipeIdOf(q: string): string {
   const raw = String(q || '').trim();
   if (!raw) return '';
-  return RECIPE_LEGACY_ALIASES[raw] ?? RECIPE_LEGACY_ALIASES[raw.toLowerCase()] ?? '';
+  const compact = raw.replace(/\s+/g, '');
+  return RECIPE_LEGACY_ALIASES[raw]
+    ?? RECIPE_LEGACY_ALIASES[raw.toLowerCase()]
+    ?? RECIPE_LEGACY_ALIASES[compact]
+    ?? RECIPE_LEGACY_ALIASES[compact.toLowerCase()]
+    ?? '';
 }
 
-export function findExactRecipe(q: string, list: readonly RecipeDef[] = RECIPES): RecipeDef | null {
-  const s = String(q || '').trim().toLowerCase();
-  if (!s) return null;
-  const direct = list.find((r) =>
-    r.id.toLowerCase() === s
-    || r.name.toLowerCase() === s
-    || r.aliases.some((a) => a.toLowerCase() === s),
-  ) ?? null;
-  if (direct) return direct;
-  const legacy = legacyRecipeIdOf(q).toLowerCase();
-  if (!legacy) return null;
-  return list.find((r) =>
-    r.id.toLowerCase() === legacy
-    || r.name.toLowerCase() === legacy
-    || r.aliases.some((a) => a.toLowerCase() === legacy),
-  ) ?? null;
+function dedupeCatalogById(list: readonly CatalogRecipeDef[]): CatalogRecipeDef[] {
+  const seen = new Set<string>();
+  const out: CatalogRecipeDef[] = [];
+  for (const r of list) {
+    const key = normRecipeIdKey(canonicalRecipeIdOf(r));
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
 }
 
-export function findRecipe(q: string, list: readonly RecipeDef[] = RECIPES): RecipeDef | null {
-  const s = String(q || '').trim().toLowerCase();
-  if (!s) return null;
-  const direct = list.find((r) =>
-    r.id.toLowerCase() === s
-    || r.name.toLowerCase() === s
-    || r.name.toLowerCase().includes(s)
-    || r.aliases.some((a) => a.toLowerCase() === s || s.includes(a.toLowerCase())),
-  ) ?? null;
-  if (direct) return direct;
-  return findExactRecipe(q, list);
+function matchByExactId(idQuery: string, list: readonly CatalogRecipeDef[]): CatalogRecipeDef[] {
+  const target = normRecipeIdKey(idQuery);
+  if (!target) return [];
+  return list.filter((r) =>
+    normRecipeIdKey(r.id) === target
+    || (r.nsId ? normRecipeIdKey(r.nsId) === target : false),
+  );
+}
+
+/**
+ * 全目录 + 运行时工坊/个人配方统一 5 层菜名解析器：
+ * 0. 显式 ID 优先（opts.recipeId / `id:<exactId>` 前缀 / 精确命中唯一 r.id 或 r.nsId），防个人菜以他方 nsId 为菜名制造假歧义；
+ * 1. 规范全名（trim + 去空白 + 小写）；多 ID 同名返回 ambiguous（零消耗）；
+ * 2. 唯一精确旧名（RECIPE_LEGACY_ALIASES）或精确别名（aliases）；多 ID 返回 ambiguous；
+ * 3. 唯一模糊包含；多 ID 返回 ambiguous；
+ * 4. 未命中返回 not_found。
+ */
+export function resolveRecipeInCatalog(
+  query: string,
+  fullMergedCatalog: readonly CatalogRecipeDef[],
+  opts: ResolveRecipeOptions = {},
+): ResolveRecipeResult {
+  const catalog = dedupeCatalogById(fullMergedCatalog);
+  const rawQuery = String(query || '').trim();
+
+  // 第 0a 层：调用方传入独立 opts.recipeId（最高优先级，未命中不降级）
+  const rawOptId = typeof opts.recipeId === 'string' ? opts.recipeId.trim() : '';
+  if (rawOptId) {
+    const stripped = rawOptId.replace(/^id:/i, '').trim();
+    const hits = matchByExactId(stripped, catalog);
+    if (hits.length === 1) {
+      return { status: 'matched', recipe: hits[0]!, recipeId: canonicalRecipeIdOf(hits[0]!), layer: 'explicit_id' };
+    }
+    if (hits.length > 1) {
+      return { status: 'ambiguous', query: rawOptId, layer: 'explicit_id', candidates: hits.map(toCandidate) };
+    }
+    return { status: 'not_found', query: rawOptId };
+  }
+
+  if (!rawQuery) return { status: 'not_found', query: '' };
+
+  // 第 0b 层：显式 `id:<exactId>` 前缀（未命中不降级）
+  if (/^id:/i.test(rawQuery)) {
+    const stripped = rawQuery.slice(3).trim();
+    const hits = matchByExactId(stripped, catalog);
+    if (hits.length === 1) {
+      return { status: 'matched', recipe: hits[0]!, recipeId: canonicalRecipeIdOf(hits[0]!), layer: 'explicit_id' };
+    }
+    if (hits.length > 1) {
+      return { status: 'ambiguous', query: rawQuery, layer: 'explicit_id', candidates: hits.map(toCandidate) };
+    }
+    return { status: 'not_found', query: rawQuery };
+  }
+
+  // 第 0c 层：查询词精确命中唯一 r.id / r.nsId（优先于 r.name，避免他菜把菜名起成该 nsId 制造截胡/假歧义）
+  const idHits = matchByExactId(rawQuery, catalog);
+  if (idHits.length === 1) {
+    return { status: 'matched', recipe: idHits[0]!, recipeId: canonicalRecipeIdOf(idHits[0]!), layer: 'explicit_id' };
+  }
+  if (idHits.length > 1) {
+    return { status: 'ambiguous', query: rawQuery, layer: 'explicit_id', candidates: idHits.map(toCandidate) };
+  }
+
+  const qNorm = normRecipeNameKey(rawQuery);
+  if (!qNorm) return { status: 'not_found', query: rawQuery };
+
+  // 第 1 层：规范全名（r.name）
+  const exactNameHits = catalog.filter((r) => normRecipeNameKey(r.name) === qNorm);
+  if (exactNameHits.length === 1) {
+    return { status: 'matched', recipe: exactNameHits[0]!, recipeId: canonicalRecipeIdOf(exactNameHits[0]!), layer: 'exact_name' };
+  }
+  if (exactNameHits.length > 1) {
+    return { status: 'ambiguous', query: rawQuery, layer: 'exact_name', candidates: exactNameHits.map(toCandidate) };
+  }
+
+  // 第 2 层：唯一精确旧名（RECIPE_LEGACY_ALIASES）或精确别名（aliases），按规范化 recipeId 去重
+  const legacyTarget = normRecipeIdKey(legacyRecipeIdOf(rawQuery));
+  const exactAliasMap = new Map<string, CatalogRecipeDef>();
+  for (const r of catalog) {
+    const cid = normRecipeIdKey(canonicalRecipeIdOf(r));
+    const hitLegacy = Boolean(legacyTarget && (normRecipeIdKey(r.id) === legacyTarget || (r.nsId ? normRecipeIdKey(r.nsId) === legacyTarget : false)));
+    const hitAlias = (r.aliases ?? []).some((a) => normRecipeNameKey(a) === qNorm);
+    if (hitLegacy || hitAlias) exactAliasMap.set(cid, r);
+  }
+  const exactAliasHits = Array.from(exactAliasMap.values());
+  if (exactAliasHits.length === 1) {
+    return { status: 'matched', recipe: exactAliasHits[0]!, recipeId: canonicalRecipeIdOf(exactAliasHits[0]!), layer: 'exact_alias' };
+  }
+  if (exactAliasHits.length > 1) {
+    return { status: 'ambiguous', query: rawQuery, layer: 'exact_alias', candidates: exactAliasHits.map(toCandidate) };
+  }
+
+  // 第 3 层：唯一模糊包含（按规范化 recipeId 去重）
+  const fuzzyMap = new Map<string, CatalogRecipeDef>();
+  for (const r of catalog) {
+    const cid = normRecipeIdKey(canonicalRecipeIdOf(r));
+    const nameHit = normRecipeNameKey(r.name).includes(qNorm);
+    const aliasHit = (r.aliases ?? []).some((a) => {
+      const na = normRecipeNameKey(a);
+      return na.length > 0 && (na.includes(qNorm) || qNorm.includes(na));
+    });
+    if (nameHit || aliasHit) fuzzyMap.set(cid, r);
+  }
+  const fuzzyHits = Array.from(fuzzyMap.values());
+  if (fuzzyHits.length === 1) {
+    return { status: 'matched', recipe: fuzzyHits[0]!, recipeId: canonicalRecipeIdOf(fuzzyHits[0]!), layer: 'fuzzy' };
+  }
+  if (fuzzyHits.length > 1) {
+    return { status: 'ambiguous', query: rawQuery, layer: 'fuzzy', candidates: fuzzyHits.map(toCandidate) };
+  }
+
+  // 第 4 层：未命中
+  return { status: 'not_found', query: rawQuery };
+}
+
+export function formatAmbiguousRecipeReason(
+  res: Extract<ResolveRecipeResult, { status: 'ambiguous' }>,
+): string {
+  const listTxt = res.candidates
+    .slice(0, 8)
+    .map((c) => `「${c.name}」[${c.sourceLabel} · id:${c.id}]`)
+    .join('；');
+  const more = res.candidates.length > 8 ? ` 等共 ${res.candidates.length} 项` : '';
+  return `菜名「${res.query}」匹配到多道菜谱，本次未扣料未扣钱未耗体力：${listTxt}${more}。请改用精确 id:<菜谱id> 重新点选。`;
+}
+
+export function findExactRecipe(q: string, list: readonly CatalogRecipeDef[] = RECIPES): RecipeDef | null {
+  const res = resolveRecipeInCatalog(q, list);
+  if (res.status === 'matched' && res.layer !== 'fuzzy') return res.recipe;
+  return null;
+}
+
+export function findRecipe(q: string, list: readonly CatalogRecipeDef[] = RECIPES): RecipeDef | null {
+  const res = resolveRecipeInCatalog(q, list);
+  return res.status === 'matched' ? res.recipe : null;
 }
 
 /**
@@ -1721,7 +1910,7 @@ export function applyCookRecipe(
   recipeQuery: string,
   mode: 'eat' | 'store',
   now: Date,
-  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; rnd?: () => number; dateKey?: string; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean; mealAllocation?: unknown } = {},
+  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; rnd?: () => number; dateKey?: string; recipeId?: string; customRecipes?: readonly CatalogRecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean; mealAllocation?: unknown } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -1746,11 +1935,15 @@ export function applyCookRecipe(
   dumplingFortune?: 'coin' | 'sweet' | 'plain';
 } {
   const pool = opts.customRecipes ?? RECIPES;
-  const recipe = findRecipe(recipeQuery, pool);
-  if (!recipe) {
-    const sample = pool.slice(0, 6).map((r) => r.name).join('、');
-    return { ok: false, reason: `没找到叫「${recipeQuery || '空白'}」的菜谱。可以试试：${sample} 等（调 action=menu 看全部 ${pool.length} 道菜谱）。`, paid: 0, cash: state.money.cash, usedSources: [] };
+  const resolved = resolveRecipeInCatalog(recipeQuery, pool, { recipeId: opts.recipeId });
+  if (resolved.status === 'ambiguous') {
+    return { ok: false, reason: formatAmbiguousRecipeReason(resolved), paid: 0, cash: state.money.cash, usedSources: [] };
   }
+  if (resolved.status !== 'matched') {
+    const sample = pool.slice(0, 6).map((r) => r.name).join('、');
+    return { ok: false, reason: `没找到叫「${opts.recipeId || recipeQuery || '空白'}」的菜谱。可以试试：${sample} 等（调 action=menu 看全部 ${pool.length} 道菜谱）。`, paid: 0, cash: state.money.cash, usedSources: [] };
+  }
+  const recipe = resolved.recipe;
 
   const busyUntil = Math.max(
     state.asleepUntil ? Date.parse(state.asleepUntil) : 0,
@@ -2085,13 +2278,10 @@ export function applyEatCookedDish(
     };
   }
   const qRank = (qual?: string) => (qual === 'exquisite' ? 3 : qual === 'fine' ? 2 : qual === 'good' ? 1 : 0);
-  const allDishRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES];
+  const allDishRecipes = buildFullOfficialDishCatalog();
   const resolveLegacyRecipe = (query: string): RecipeDef | null => {
-    const raw = String(query || '').trim();
-    if (!raw) return null;
-    const legacy = legacyRecipeIdOf(raw);
-    const key = legacy || raw;
-    return findExactRecipe(key, allDishRecipes) ?? findRecipe(key, allDishRecipes);
+    const res = resolveRecipeInCatalog(query, allDishRecipes);
+    return res.status === 'matched' ? res.recipe : null;
   };
   const rawQ = String(dishQuery || '').trim().toLowerCase();
   // 旧动作名 eat_dish 作为老档查询别名：等价于老版不传菜名（从成品菜格里选一份热吃）
