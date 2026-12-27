@@ -58,6 +58,51 @@ export const SHARED_STUDIO_GEAR_RENTAL: Readonly<Record<string, SharedStudioGear
   camera: { equipId: 'camera', venueName: '共享影棚', dailyFeeByTier: { skilled: 20, certified: 38, professional: 60 } },
 };
 
+/** 仅四轮驾照驾驶岗吃私家车加成；货运机长与电动车配送一律不沾。 */
+export const CAR_BOOST_JOB_IDS = new Set(['driver', 'designated_driver', 'charter_captain']);
+/** 两档私家车按从低到高排列，换购只允许升级。 */
+export const CAR_EQUIP_IDS = ['car_compact', 'car_sedan'] as const;
+
+export interface EquipMaintainRule {
+  every: number;
+  cost: number;
+  label: string;
+}
+
+export const EQUIP_MAINTAIN: Record<string, EquipMaintainRule> = {
+  garden_kit: { every: 8, cost: 22, label: '磨剪防锈油与园艺手套换新' },
+  folding_bike: { every: 10, cost: 20, label: '链条上油与胎压刹车微调' },
+  coffee_kit: { every: 8, cost: 28, label: '滤纸耗材与磨芯除垢清理' },
+  sewing: { every: 10, cost: 25, label: '缝纫机上油、梭芯与换针' },
+  oven: { every: 8, cost: 25, label: '烤盘垫纸与炉膛清垢校温' },
+  camera: { every: 10, cost: 40, label: '传感器除尘与防潮保养耗材' },
+  ebike: { every: 8, cost: 35, label: '补胎换刹片与充电耗损维护' },
+  computer: { every: 12, cost: 30, label: '散热清灰与外设耗损维护' },
+  vehicle_car: { every: 6, cost: 55, label: '洗车保养与机油里程分摊' },
+  car_compact: { every: 8, cost: 65, label: '代步小车例行保养与机油胎压检修' },
+  car_sedan: { every: 8, cost: 90, label: '家用轿车全面保养与制动油液检修' },
+  // 文化艺术系 7 套装备阶梯保养
+  vocal_rig: { every: 10, cost: 32, label: '防喷网换洗与电容麦防潮校准' },
+  piano_stage: { every: 8, cost: 48, label: '琴键阻尼校准与延音踏板养护' },
+  guitar_amp: { every: 8, cost: 36, label: '换弦品丝抛光与音箱电位器清灰' },
+  percussion_strings: { every: 8, cost: 42, label: '鼓皮调音松香护理与弓毛保养' },
+  drawing_tablet: { every: 10, cost: 34, label: '压感笔芯换新与色域校色维护' },
+  easel_oil: { every: 6, cost: 44, label: '松节油洗笔润毛与画架紧固保养' },
+  calligraphy_desk: { every: 8, cost: 30, label: '狼毫兼毫洗笔养护与宣纸防潮' },
+};
+
+export function jobMaintainKey(jobId: string, equip?: string, gear?: readonly string[]): string | null {
+  if (CAR_BOOST_JOB_IDS.has(jobId) && gear) {
+    // 持有私家车时按车计保养，未持车时完全走原来的运营车辆/折叠车口径。
+    for (const id of [...CAR_EQUIP_IDS].reverse()) {
+      if (gear.includes(id)) return id;
+    }
+  }
+  if (jobId === 'driver' || jobId === 'charter_captain') return 'vehicle_car';
+  if (equip && Object.prototype.hasOwnProperty.call(EQUIP_MAINTAIN, equip)) return equip;
+  return null;
+}
+
 export function hasSharedStudioGear(equipId?: string | null): boolean {
   return Boolean(equipId && Object.prototype.hasOwnProperty.call(SHARED_STUDIO_GEAR_RENTAL, equipId));
 }
@@ -731,8 +776,8 @@ export function evaluateJobEligibility(
   if (job.equip && !ownsEquip && !usingSharedRental) {
     blockReasons.push(`缺装备(${job.equip})`);
   }
-  const mKey = job.equip && !job.equip.includes('/') ? job.equip : '';
-  if (!usingSharedRental && mKey && (state.equipPendingMaintain ?? []).includes(mKey)) {
+  const mKey = usingSharedRental ? null : jobMaintainKey(job.id, job.equip, state.gear);
+  if (mKey && (state.equipPendingMaintain ?? []).includes(mKey)) {
     blockReasons.push(`装备(${mKey})待保养`);
   }
   if (job.days && state.job.days < job.days) {
