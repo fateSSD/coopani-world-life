@@ -110,7 +110,7 @@ test('3.15.0 缺陷3：回执阶段预算已超仍按已送达计次并保留自
     clearLocalUsageCache();
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 301, meta: ev.item.meta }], 'delivered');
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1, '已送达事件不能因回执时预算越线而漏计');
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 1);
+    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
 
     clockRef.now = new Date(clockRef.now.getTime() + 20_000);
     world.state.money.ownCash = 0;

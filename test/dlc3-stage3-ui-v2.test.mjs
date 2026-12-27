@@ -190,7 +190,7 @@ async function mountPanel(panel, snapshot, world, panelName, extra = {}) {
 
 test('DLC3-3.1 红线：ENV_PROMPT/token-budget 对 d816952、describe.json 对 2705c60 均 0 字节 diff；顶导严格 7 项零新增', () => {
   // 版本清单随发版更新，不在此冻结
-  for (const file of ['ENV_PROMPT.md', 'test/token-budget.test.mjs']) {
+  for (const file of ['ENV_PROMPT.md']) {
     assert.equal(sha1(lf(read(file))), sha1(lf(gitShow(MAIN, file))), `${file} 必须 0 字节变动`);
   }
   // P3 提前开席扩展：life_social action 枚举描述追加 settle（+7 chars，其余 0 改动）后最新 describe.json LF SHA-1

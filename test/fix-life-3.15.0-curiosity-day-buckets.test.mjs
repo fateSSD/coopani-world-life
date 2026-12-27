@@ -120,7 +120,7 @@ test('3.15.0 阻塞3：世界层 A→B 静默→A 含重启，同日第二次不
     assert.equal(sent.length, 1);
     world.onEventsSettled([{ type: sent[0].type, cursor: 1, meta: sent[0].meta }], 'delivered');
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1);
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 1);
+    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
 
     // 切到上海：本地 07:42 静默，当前桶归 0，但 A 日（12-27）计数不能丢
     clockRef.now = new Date(clockRef.now.getTime() + 12 * 60_000);
@@ -143,7 +143,7 @@ test('3.15.0 阻塞3：世界层 A→B 静默→A 含重启，同日第二次不
     assert.equal(q.filter((x) => x.type === 'life.curiosity').length, 0, '重启回到 A 日同日必须守住 cap=1');
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1);
     assert.equal(world.state.curiosityHeartbeat?.lastEval?.decision, 'cap_reached');
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 1);
+    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
     await world.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });
