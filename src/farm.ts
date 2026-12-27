@@ -1831,9 +1831,17 @@ export function findStallSingleQuality(
     const k = p.quality ?? '';
     if ((groupMap.get(k) ?? 0) >= need) return { ok: true, qualityKey: k };
   }
+  const mergedLabels = new Map<string, number>();
+  for (const g of groups) {
+    const lab = (g.qualityKey && (OUTPUT_QUALITY_META as Record<string, { label: string }>)[g.qualityKey]?.label) || '普通';
+    mergedLabels.set(lab, (mergedLabels.get(lab) ?? 0) + g.qty);
+  }
+  const mergedText = mergedLabels.size
+    ? Array.from(mergedLabels.entries()).map(([lab, q]) => `${lab}×${q}`).join('、')
+    : '0';
   return {
     ok: false,
-    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${groups.length ? groups.map((g) => `${(g.qualityKey && (OUTPUT_QUALITY_META as Record<string, { label: string }>)[g.qualityKey]?.label) || '普通'}×${g.qty}`).join('、') : '0'}）。`,
+    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${mergedText}）。`,
     groups,
   };
 }
@@ -3017,7 +3025,13 @@ export function evaluateStallPlan(
       );
     }
     const avail = remNeed > 0 && usePantry ? pantryCount(state.pantry, { edibleOnly: true, resellableOnly: true }) : 0;
-    if (cookedUsed === 0 && finishedUsed === 0 && avail === 0 && matchedNonResellPantry) {
+    const matchedSellablePantry = matchedNonResellPantry
+      ? (state.pantry ?? []).reduce(
+          (sum, pan) => (pan.qty > 0 && !pan.nonResellable && (pan.name === qItem || pan.name.includes(qItem) || qItem.includes(pan.name)) ? sum + pan.qty : sum),
+          0,
+        )
+      : 0;
+    if (cookedUsed === 0 && finishedUsed === 0 && matchedSellablePantry === 0 && matchedNonResellPantry) {
       return fail(`「${qItem}」已绑定为仅限自用，不可二次转卖。`, 0);
     }
     const fromPantry = Math.min(remNeed, avail);

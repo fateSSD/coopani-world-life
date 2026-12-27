@@ -780,7 +780,7 @@ export function applyRentRanch(
   if (!deb.ok) {
     return {
       ok: false,
-      reason: `签约城郊农牧场需要 ${RANCH_SIGNUP_FEE} 元起租费（仅限自有资金 ownCash，之后月租 ${RANCH_MONTHLY_RENT} 元），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
+      reason: `签约城郊农牧场需要 ${RANCH_SIGNUP_FEE} 元起租费（仅限自有资金，之后月租 ${RANCH_MONTHLY_RENT} 元），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -860,7 +860,7 @@ export function applyBuyAnimal(
   if (!deb.ok) {
     return {
       ok: false,
-      reason: `放养「${def.name}」要 ${def.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
+      reason: `放养「${def.name}」要 ${def.price} 元（仅限自有资金），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -938,7 +938,7 @@ export function applyFeedAnimal(
       : -1;
     const useBait = baitIdx >= 0;
     if (!useBait && (state.money.ownCash ?? state.money.cash) < def.feedCost) {
-      stopReason = `给「${target.name}」买饲料要 ${def.feedCost} 元（仅限自有资金 ownCash），当前自有资金不够了。`;
+      stopReason = `给「${target.name}」买饲料要 ${def.feedCost} 元（仅限自有资金），当前自有资金不够了。`;
       break;
     }
     if (!opts.byUser && state.vitals.energy < 5) {
@@ -1036,7 +1036,7 @@ export function applySpecialFeedPen(
     if (!deb.ok) {
       return {
         ok: false,
-        reason: `购买「${feed.name}」需要 ${feed.price} 元自有资金（ownCash），当前自有资金不足。`,
+        reason: `购买「${feed.name}」需要 ${feed.price} 元自有资金，当前自有资金不足。`,
         paid: 0,
         usedPantry: false,
         cash: state.money.cash,

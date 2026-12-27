@@ -142,7 +142,81 @@ test('需求 1：农产同名绑定堆不连坐 + 早市混存反例必拦截 + 
   assert.equal(foodBlocked.ok, false);
   assert.match(foodBlocked.reason ?? '', /已绑定为仅限自用，不可二次转卖/);
 
-  // 1d) findStallSingleQuality 映射中文品质名，绝不吐 common×2/good×3
+  // 1c-2) P1 对抗回归：1 份绑定「街坊桂花糕」+ 1 份无关可售「有机小青菜」在元摊位 food 分支必须拦截
+  const sFoodBypass = freshState(now);
+  sFoodBypass.money.cash = 500;
+  sFoodBypass.money.ownCash = 500;
+  sFoodBypass.vitals.energy = 90;
+  sFoodBypass.pantry = [
+    {
+      id: 'p-cake-bound',
+      itemId: 'osmanthus_cake',
+      name: '街坊桂花糕',
+      qty: 1,
+      kind: 'snack',
+      origin: 'town-buy',
+      nonResellable: true,
+      unitCost: 6,
+      acquiredAt: now.toISOString(),
+    },
+    {
+      id: 'p-veg-unrelated',
+      itemId: 'bok_choy',
+      name: '有机小青菜',
+      qty: 1,
+      kind: 'veg',
+      origin: 'home-grown',
+      freshVeg: true,
+      unitCost: 2,
+      acquiredAt: now.toISOString(),
+    },
+  ];
+  const foodBypassBlocked = evaluateStallPlan(sFoodBypass, {
+    item: '街坊桂花糕',
+    price: 12,
+    stock: 1,
+    freshVeg: false,
+    category: 'food',
+  });
+  assert.equal(foodBypassBlocked.ok, false, '无关可售食材不得绕过绑定商品拦截');
+  assert.match(foodBypassBlocked.reason ?? '', /已绑定为仅限自用，不可二次转卖/);
+  assert.doesNotMatch(foodBypassBlocked.reason ?? '', /nonResellable/);
+
+  // 1c-3) 同名可售成品菜 / 同名可售储物篮堆 + 同名绑定堆仍正常放行不连坐
+  const sFoodWithCooked = structuredClone(sFoodBypass);
+  sFoodWithCooked.cookedDishes = [
+    { id: 'cd-cake-1', recipeId: 'osmanthus_cake', name: '街坊桂花糕', qty: 1, foodGain: 20, funGain: 10, unitCost: 5, suggestedPrice: 12, cookedAt: now.toISOString() },
+  ];
+  const foodCookedOk = evaluateStallPlan(sFoodWithCooked, {
+    item: '街坊桂花糕',
+    price: 12,
+    stock: 1,
+    freshVeg: false,
+    category: 'food',
+  });
+  assert.equal(foodCookedOk.ok, true, '同名可售成品菜不应被绑定堆连坐');
+
+  const sFoodWithSellablePan = structuredClone(sFoodBypass);
+  sFoodWithSellablePan.pantry.push({
+    id: 'p-cake-sellable',
+    itemId: 'osmanthus_cake',
+    name: '街坊桂花糕',
+    qty: 1,
+    kind: 'snack',
+    origin: 'home-grown',
+    unitCost: 5,
+    acquiredAt: now.toISOString(),
+  });
+  const foodPanOk = evaluateStallPlan(sFoodWithSellablePan, {
+    item: '街坊桂花糕',
+    price: 12,
+    stock: 1,
+    freshVeg: false,
+    category: 'food',
+  });
+  assert.equal(foodPanOk.ok, true, '同名可售储物篮堆不应被绑定堆连坐');
+
+  // 1d) findStallSingleQuality 映射中文品质名且合并无品质 + common，绝不吐 common×2/good×3 或普通×10、普通×10
   const multiQ = findStallSingleQuality(
     [
       { id: 'q1', itemId: 'grape', name: '巨峰紫葡萄', qty: 2, origin: 'home-grown', quality: 'common', unitCost: 3, acquiredAt: now.toISOString() },
@@ -154,6 +228,18 @@ test('需求 1：农产同名绑定堆不连坐 + 早市混存反例必拦截 + 
   assert.equal(multiQ.ok, false);
   assert.match(multiQ.reason ?? '', /普通×2、良品×3/);
   assert.doesNotMatch(multiQ.reason ?? '', /common|good/);
+
+  const mergedCommonQ = findStallSingleQuality(
+    [
+      { id: 'qm1', itemId: 'grape', name: '巨峰紫葡萄', qty: 10, origin: 'home-grown', unitCost: 3, acquiredAt: now.toISOString() },
+      { id: 'qm2', itemId: 'grape', name: '巨峰紫葡萄', qty: 10, origin: 'home-grown', quality: 'common', unitCost: 3, acquiredAt: now.toISOString() },
+    ],
+    15,
+    { homeOnly: true, resellableOnly: true, ingredientIds: ['grape'] },
+  );
+  assert.equal(mergedCommonQ.ok, false);
+  assert.match(mergedCommonQ.reason ?? '', /普通×20/);
+  assert.doesNotMatch(mergedCommonQ.reason ?? '', /普通×10、普通×10/);
 });
 
 test('需求 2：2026 跨年夜补齐 + 非节庆期显式拒绝烹饪 + 14 天双侧预告与 29 道图鉴', async () => {
@@ -255,6 +341,11 @@ test('需求 3：panel-3.14.4.js 与 src/ui-v2.ts 零裸英文/禁词残留回�
     'gig_id:${g.id}',
     'shop_id:${sp.id}',
     'tripId:${tripIdNow}',
+    '{dataDir}/mods',
+    '同步 homeCity ',
+    '设置 homeCity ',
+    '正餐独立增益 和膳食点数',
+    'from ownCash',
   ];
   const nonCommentPanel = lines
     .filter((l, idx) => {

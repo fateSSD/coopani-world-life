@@ -7806,7 +7806,7 @@ export class LifeWorld implements World {
                 remember(this.state, `已用自有资金 ¥${depYuan} 缴付与 ${ticket.partnerName} 合租的押金。`, now);
               } else {
                 lockOk = false;
-                lockReason = deb.reason || `自有资金（ownCash）不足（需 ¥${depYuan}），未扣押金且不动用零花钱`;
+                lockReason = deb.reason || `自有资金不足（需 ¥${depYuan}），未扣押金且不动用零花钱`;
               }
             } else {
               pushCapped(sl.leaseReceipts, {

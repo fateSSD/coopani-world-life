@@ -3494,7 +3494,7 @@ export function applyWorkbenchCraft(
   const effEnergyCost = Math.max(1, Math.round(wb.energyCost * (1 - passives.loadRelief)));
   reconcileExternalCashMutation(state.money);
   if ((state.money.ownCash ?? state.money.cash) < matCost) {
-    return { ok: false, reason: `制作「${wb.name}」需要 ${matCost} 元自有资金辅料费（ownCash），当前自有资金不够。`, paid: 0, cash: state.money.cash, usedSources: [] };
+    return { ok: false, reason: `制作「${wb.name}」需要 ${matCost} 元自有资金辅料费，当前自有资金不够。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
   if (state.vitals.energy < effEnergyCost) {
     return { ok: false, reason: `精力只剩 ${Math.round(state.vitals.energy)} 点，做「${wb.name}」要 ${effEnergyCost} 点精力，先歇会儿。`, paid: 0, cash: state.money.cash, usedSources: [] };

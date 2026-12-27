@@ -145,7 +145,7 @@ const TEXT = {
     moveTo: 'Move',
     cantMove: 'short',
     moving: 'moving…',
-    moveNote: 'Two months deposit upfront from ownCash; better housing gives more garden slots & ranch pens.',
+    moveNote: 'Two months deposit upfront from own funds; better housing gives more garden slots & ranch pens.',
     noGoal: 'No goal set.',
     left: '¥{n} left',
     canNow: 'ready',
@@ -2841,7 +2841,8 @@ const formatPanelOpError = (resOrErr, fallback = '操作未成功。') => {
     const code = String(resOrErr.errorCode || '').trim();
     if (resOrErr.reason && String(resOrErr.reason).trim()) {
       return String(resOrErr.reason)
-        .replace(/\s*[（(]?(?:clientRequestId|ownCash|workOutputId|itemId)[:：]?\s*[A-Za-z0-9_-]*[）)]?/g, '')
+        .replace(/\s*[（(]\s*(?:clientRequestId|ownCash|workOutputId|itemId)(?:\s*[:：]\s*[A-Za-z0-9_-]*)?\s*[）)]/g, '')
+        .replace(/\s*(?:clientRequestId|ownCash|workOutputId|itemId)(?:\s*[:：]\s*[A-Za-z0-9_-]*)?/g, '')
         .trim() || fallback;
     }
     if (code && PANEL_ERROR_CODE_MAP[code]) return PANEL_ERROR_CODE_MAP[code];
@@ -3146,7 +3147,7 @@ const HELP_TOPICS = Object.freeze({
     what: '浏览所有家常菜谱与一期庄园解锁的 11 大菜系专精菜品，查看哪些菜眼下材料齐全、可以直接下厨。',
     how: [
       '用筛选栏切换「全部菜谱 / 材料齐可做 / 零门槛简食」或按 11 个菜系过滤；主修与辅修菜系会标出徽章。',
-      '缺料时下方会自动给出处提示（早市买、菜地种或牧场产）；下厨成品还能提供正餐独立增益 和膳食点数。',
+      '缺料时下方会自动给出处提示（早市买、菜地种或牧场产）；下厨成品还能提供正餐独立增益和膳食点数。',
       '下厨本身由桌宠在聊天里自主决定，你只需在农牧场帮桌宠备好新鲜食材即可。',
     ],
   }),
@@ -3309,7 +3310,7 @@ const HELP_TOPICS = Object.freeze({
     what: '桥接展示桌宠当前和「巡游世界」扩展联动的位置、天气地貌、交通舱位、同行伙伴与旅途休整状态。',
     how: [
       '只读同步旅行状态：在家时显示主城街道，在途或旅居时显示出发地、目的地与当地气候。',
-      '如果提示环游出发地与生活主城不一致，可在旅行扩展里同步 homeCity 保持统一。',
+      '如果提示环游出发地与生活主城不一致，可在旅行扩展里同步常住主城保持统一。',
       '未安装旅行扩展时也不影响本地过日子。',
     ],
   }),
@@ -9283,7 +9284,7 @@ const panels = {
                 ? `🧳 外地旅居（${j.city || '外地'}）`
                 : `📍 在主城居家${d.street ? `（${d.street}）` : ''}`;
             const journeyHomeMismatch = j.homeName && j.homeName !== lifeHomeName
-              ? `环游出发地：${j.homeName}（与主城不一致，可在环游设置 homeCity 同步）`
+              ? `环游出发地：${j.homeName}（与主城不一致，可在环游设置「常住主城」同步）`
               : '';
             for (const rowTxt of [
               `此刻所在：${hereLabel}`,
@@ -10438,7 +10439,7 @@ const panels = {
           const packs = Array.isArray(ws.installedPacks) ? ws.installedPacks : [];
           const externalPacks = packs.filter((p) => !p.isBuiltinNotebook);
           const enabledCount = externalPacks.filter((p) => p.enabled && p.status !== 'error').length;
-          const modDir = st.workshopDir || ws.workshopDir || u2.workshopDir || '{dataDir}/mods';
+          const modDir = st.workshopDir || ws.workshopDir || u2.workshopDir || '本地存档目录的扩展包目录';
 
           wsHeadTitle.textContent = `创意工坊 · 已启用 ${enabledCount} / 共 ${externalPacks.length} 个风物包 · 个人笔记本 ${(ws.notebook || []).length}/40`;
           wsTopBar.innerHTML = '';
