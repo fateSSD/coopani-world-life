@@ -1388,8 +1388,10 @@ export class LifeWorld implements World {
   private sessionIno = 0;
   /** 已读过的会话记录指纹（有界），reset 尾部回溯时只把未见过的新记录当新增。 */
   private sessionSeenSigs = new Set<string>();
-  /** 最近一次确认的人类会话输入时间（ms）；助手写入不算。 */
+  /** 最近一次确认的人类会话输入时间（ms），只用于可支付来源与授权判定；助手写入/旧无时点行 mtime 不算。 */
   private lastHumanSessionMs = 0;
+  /** 旧会话无时点人类行按文件 mtime 得到的互动避让时点（ms）；只供好奇心冷却等避让，绝不作付款授权。 */
+  private lastHumanAvoidanceMs = 0;
   /** 最近一次轮询发现新人类记录时的会话文件 mtime（ms），仅用于还原写入时点，不扩大授权。 */
   private sessionPollHumanAtMs = 0;
 
@@ -5849,8 +5851,11 @@ export class LifeWorld implements World {
       }
     }
     // 启动基线只认文件里实际存在的人类记录；纯 assistant/工具输出/临时帧文件不得把 mtime 当成真人互动。
-    // 无时点旧人类行只有仍是文件末尾记录时才允许回退它的文件 mtime；后续助手/世界帧追加后的 mtime 不得充当真人时点。
-    this.lastHumanSessionMs = baselineHuman.hasHuman
+    // 可支付来源只认记录自身携带的可信时点（context.ts / 帧 ts / timestamp）；旧无时点人类行不得用整文件 mtime
+    // （重写、清理临时行、追加空行等都会刷新它）充当发起前真人接管时点，旧历史无确证时保守拒付。
+    this.lastHumanSessionMs = baselineHuman.hasHuman ? baselineHuman.humanAtMs : 0;
+    // 避让另记：末尾旧无时点人类行的文件 mtime 只用于互动避让（好奇心冷却等），不进入付款授权。
+    this.lastHumanAvoidanceMs = baselineHuman.hasHuman
       ? Math.max(baselineHuman.humanAtMs, baselineHuman.trailingUndatedHuman ? this.sessionMtime : 0)
       : 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
@@ -6053,7 +6058,8 @@ export class LifeWorld implements World {
         nowMs,
       );
       const renderedAt = attempt.curiosityRenderedAtMs ?? 0;
-      const humanSinceRender = humanDetected || (renderedAt > 0 && this.lastHumanSessionMs >= renderedAt);
+      const humanSinceRender = humanDetected
+        || (renderedAt > 0 && Math.max(this.lastHumanSessionMs, this.lastHumanAvoidanceMs) >= renderedAt);
       if (!humanSinceRender) {
         const hb = this.state.curiosityHeartbeat;
         if (hb.idleTurnStartedAtMs && hb.idleTurnStartedAtMs > 0) {
@@ -6364,6 +6370,7 @@ export class LifeWorld implements World {
     // 无可信 mtime 或 mtime 在将来时仍按当前发现时刻，保守不放宽发起后接管。
     const t = Math.round(polledAt > 0 && Number.isFinite(polledAt) ? Math.min(nowMs, polledAt) : nowMs);
     this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, t);
+    this.lastHumanAvoidanceMs = Math.max(this.lastHumanAvoidanceMs, t);
     this.recentConversation = [...this.recentConversation.slice(-2), t];
     this.curiosityIdleTurnActive = false;
     this.curiosityIdleTurnStartedMs = 0;
@@ -8161,6 +8168,7 @@ export class LifeWorld implements World {
     const lastUserMs = Math.max(
       this.recentConversation[this.recentConversation.length - 1] ?? 0,
       this.lastHumanSessionMs,
+      this.lastHumanAvoidanceMs,
     );
     return Math.max(this.lastToolInteractionMs, lastUserMs);
   }
@@ -27599,6 +27607,7 @@ export class LifeWorld implements World {
               this.bankInfo = undefined;
               this.marketCurrency = undefined;
               this.recentConversation = [];
+              this.lastHumanAvoidanceMs = 0;
               this.curiosityIdleTurnActive = false;
               this.curiosityIdleTurnStartedMs = 0;
               this.state = freshState(now);
