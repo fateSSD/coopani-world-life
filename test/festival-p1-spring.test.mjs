@@ -133,19 +133,48 @@ test('② 跨时区验证：同一 UTC 时刻按 herLocalMoment 分别判定当�
   assert.equal(isChuxiStayUpWindow(la.dateKey, la.hour).active, false);
 });
 
-test('③ 29 道全年节庆与双城年菜（P1 12 + P3 17）查重 0 冲突，全部 anyOf 食材 ID 真实存在', () => {
-  assert.equal(FESTIVAL_RECIPES.length, 29);
-  assert.equal(FESTIVAL_RECIPES.filter((r) => !['fest_cd_cured_pork_pot', 'fest_gz_poon_choi', 'fest_epiphany_king_cake', 'fest_valentine_berry_mousse', 'fest_qingming_qingtuan', 'fest_easter_hot_cross_bun', 'fest_dragon_boat_zongzi', 'fest_gz_dragon_boat_rice', 'fest_qixi_qiaoguo', 'fest_mid_autumn_mooncake', 'fest_chongyang_cake', 'fest_halloween_barmbrack', 'fest_thanksgiving_roast_poultry', 'fest_winter_solstice_mutton_soup', 'fest_christmas_mulled_wine_cake', 'fest_nye_toshikoshi_soba', 'fest_nye_twelve_grapes'].includes(r.id)).length, 12);
+const OLD_29_FESTIVAL_IDS = [
+  'fest_laba_porridge', 'fest_spring_pancake', 'fest_fortune_dumplings', 'fest_whole_fish_surplus',
+  'fest_golden_niangao', 'fest_eight_treasure_rice', 'fest_braised_pork_hocks', 'fest_seven_veg_soup',
+  'fest_osmanthus_tangyuan', 'fest_lz_zaorou_platter', 'fest_bj_mustard_cabbage_pot', 'fest_hz_winter_bamboo_duck',
+  'fest_cd_cured_pork_pot', 'fest_gz_poon_choi', 'fest_epiphany_king_cake', 'fest_valentine_berry_mousse',
+  'fest_qingming_qingtuan', 'fest_easter_hot_cross_bun', 'fest_dragon_boat_zongzi', 'fest_gz_dragon_boat_rice',
+  'fest_qixi_qiaoguo', 'fest_mid_autumn_mooncake', 'fest_chongyang_cake', 'fest_halloween_barmbrack',
+  'fest_thanksgiving_roast_poultry', 'fest_winter_solstice_mutton_soup', 'fest_christmas_mulled_wine_cake',
+  'fest_nye_toshikoshi_soba', 'fest_nye_twelve_grapes',
+];
+
+test('③ 全年 23 节庆扩容至 149 道（旧 29 道完整保留、每节 ≥7 道、冬至/元宵各 8 道逐名）查重 0 冲突且食材真实可食', () => {
+  assert.equal(FESTIVAL_RECIPES.length, 149);
+  assert.equal(new Set(FESTIVAL_RECIPES.map((r) => r.id)).size, 149);
+  for (const id of OLD_29_FESTIVAL_IDS) {
+    assert.ok(FESTIVAL_RECIPES.some((r) => r.id === id), `旧 29 道节庆菜缺失：${id}`);
+  }
   const existingIds = new Set([...RECIPES, ...DLC_CUISINE_RECIPES].map((r) => r.id));
   const existingNames = new Set([...RECIPES, ...DLC_CUISINE_RECIPES].map((r) => r.name));
   const seenFestIds = new Set();
   const seenFestNames = new Set();
+  const festivalIdSet = new Set(FESTIVALS.map((f) => f.id));
 
+  // 严格食用原料白名单：35 种子 + 19 项可食养殖产出（按 cycleProductKind / harvestProductKind 排除 6 项 craft_mat）+ 4 种可食干货/调料
+  const edibleAnimalIds = new Set(
+    ANIMALS.flatMap((a) => [
+      [a.cycleProductId, a.cycleProductKind],
+      [a.harvestProductId, a.harvestProductKind],
+    ])
+      .filter(([id, kind]) => Boolean(id) && kind !== 'craft_mat')
+      .map(([id]) => id),
+  );
+  const craftAnimalIds = ANIMALS.flatMap((a) => [
+    [a.cycleProductId, a.cycleProductKind],
+    [a.harvestProductId, a.harvestProductKind],
+  ]).filter(([id, kind]) => Boolean(id) && kind === 'craft_mat').map(([id]) => id);
+  assert.equal(edibleAnimalIds.size, 19);
+  assert.deepEqual([...new Set(craftAnimalIds)].sort(), ['beeswax', 'goose_down', 'pearl', 'rabbit_fur', 'silk_cocoon', 'wool']);
   const validIngredients = new Set([
     ...SEEDS.map((s) => s.id),
-    ...ANIMALS.flatMap((a) => [a.cycleProductId, a.harvestProductId].filter(Boolean)),
-    ...CITY_SPECIALTIES.map((sp) => sp.pantryId).filter(Boolean),
-    ...RECIPES.flatMap((r) => r.ingredients.flatMap((ing) => ing.anyOf)),
+    ...edibleAnimalIds,
+    'chestnut', 'lily_dry', 'sweet_sauce', 'spice_pack',
   ]);
 
   for (const r of FESTIVAL_RECIPES) {
@@ -156,17 +185,37 @@ test('③ 29 道全年节庆与双城年菜（P1 12 + P3 17）查重 0 冲突，
     seenFestIds.add(r.id);
     seenFestNames.add(r.name);
     assert.ok(r.festivalIds && r.festivalIds.length > 0, `年菜缺少 festivalIds：${r.id}`);
+    for (const fid of r.festivalIds) assert.ok(festivalIdSet.has(fid), `年菜 ${r.id} 未知节庆 ${fid}`);
     for (const ing of r.ingredients) {
       for (const id of ing.anyOf) {
-        assert.ok(validIngredients.has(id), `年菜 ${r.id} 的食材 ID 不存在：${id}`);
+        assert.notEqual(id, 'lz_gourd_blank', '严禁把葫芦坯 craft_mat 当食材');
+        assert.notEqual(id, 'bj_tuer_blank', '严禁把兔儿爷素坯 craft_mat 当食材');
+        assert.ok(validIngredients.has(id), `年菜 ${r.id} 的食材 ID 不可食或不存在：${id}`);
       }
     }
   }
 
+  // 全部 23 节逐节 >= 7 道，且冬至极少/元宵逐名硬断言
+  for (const f of FESTIVALS) {
+    const list = FESTIVAL_RECIPES.filter((r) => r.festivalIds?.includes(f.id));
+    assert.ok(list.length >= 7, `${f.id} 节庆菜不足 7 道：${list.length}`);
+  }
+  assert.deepEqual(
+    FESTIVAL_RECIPES.filter((r) => r.festivalIds?.includes('winter_solstice')).map((r) => r.name),
+    ['冬至当归萝卜暖羊汤', '冬至三鲜白菜猪肉饺', '冬至羊肉胡萝卜暖饺', '冬至红糖酒酿糯米圆', '冬至板栗香菇糯米饭', '冬至白菜豆腐羊肉暖锅', '冬至赤豆甜粥', '冬至姜枣桂花暖饮'],
+  );
+  assert.deepEqual(
+    FESTIVAL_RECIPES.filter((r) => r.festivalIds?.includes('lantern')).map((r) => r.name),
+    ['桂花酒酿黑芝麻汤圆', '滚雪球五仁甜元宵', '红糖豆沙软糯元宵', '江南鲜肉汤圆', '金酥脆皮炸元宵', '金桔桂花酒酿小圆子', '花灯鸡丝彩蔬什锦羹', '元宵蜜枣八宝甜汤'],
+  );
+
   // 非窗口期不列出任何年菜
   assert.equal(getActiveFestivalRecipes('2027-05-10').length, 0);
-  // 腊八仅命中腊八粥
-  assert.deepEqual(getActiveFestivalRecipes('2027-01-15').map((r) => r.id), ['fest_laba_porridge']);
+  // 腊八窗口（2027-01-15）应列出腊八全组 7 道并保留旧腊八粥
+  const labaActive = getActiveFestivalRecipes('2027-01-15');
+  const labaExpected = FESTIVAL_RECIPES.filter((r) => r.festivalIds?.includes('laba')).map((r) => r.id);
+  assert.deepEqual(labaActive.map((r) => r.id).sort(), [...labaExpected].sort());
+  assert.ok(labaActive.some((r) => r.id === 'fest_laba_porridge'));
 });
 
 const finishAct = (st, base, extraMs = 60_000) => {

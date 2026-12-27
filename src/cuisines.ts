@@ -1082,7 +1082,7 @@ export function buildCuisineBrowseIndex(
   const dlcHint = isDlcEstateFrozen(state)
     ? '（当前「一期庄园扩展」未开启或处于冬眠，专精菜系暂未开放解锁；请在「扩展 → 官方生态包」开启后再设主/辅修菜系）\n'
     : '';
-  return `${dlcHint}11 菜系专精索引（当前主修：${priName} ｜ 辅修：${secName}；传 category="<菜系名或id>" 查看该系菜谱清单，传 category="festivals" 可查全年 29 道节庆限定菜与备料缺口）：\n${lines.join('\n')}`;
+  return `${dlcHint}11 菜系专精索引（当前主修：${priName} ｜ 辅修：${secName}；传 category="<菜系名或id>" 查看该系菜谱清单，传 category="festivals" 可查全年 23 节庆限定菜与备料缺口）：\n${lines.join('\n')}`;
 }
 
 export function buildCuisineCategorySummary(

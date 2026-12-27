@@ -36,8 +36,8 @@ import {
 } from './prompt-modules.ts';
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
 import { buildFestivalBanner, getUpcomingFestivals, resolveActiveFestivals } from './festivals.ts';
-import { FESTIVAL_RECIPES, buildAllFestivalRecipeGroups, buildFestivalBrowseText, buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes } from './festival-recipes.ts';
-import { ingredientDisplayName, craftMaterialCostOf } from './recipes.ts';
+import { FESTIVAL_RECIPES, buildAllFestivalRecipeGroups, buildFestivalBrowseText, buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes, parseFestivalBrowseQuery } from './festival-recipes.ts';
+import { ingredientDisplayName, craftMaterialCostOf, resolveCookRequest, applyResolvedCookRecipe } from './recipes.ts';
 import {
   appendGuardrailAudit,
   checkCuriositySpendGate,
@@ -116,7 +116,7 @@ import {
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, applyToggleKeepPen, ranchPenView, isAutoHarvestFishPen,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
   applyNeighborErrandCompleted, refundExpiredErrand, applyHireHelper, applyUnhireHelper,
-  findRecipe, findExactRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, buildCareerOverview,
+  findRecipe, findExactRecipe, evaluateAllRecipes, applyEatCookedDish, applyMealAllocate, buildCareerOverview,
   calcBatchListingEnergy, computeEffectivePassives, applyActiveItemBuff,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, recordUsageReceiptOnComplete, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
@@ -22442,11 +22442,14 @@ export class LifeWorld implements World {
 
         if (action === 'browse') {
           const catQ = String(args?.category ?? '').trim();
+          const recQ = String(args?.recipe ?? '').trim();
           if (!catQ) {
+            if (recQ) return { text: buildFestivalBrowseText(this.state, cookMenuDateKey, { recipeFilter: recQ }) };
             return { text: buildCuisineBrowseIndex(this.state, activeDishes) };
           }
-          if (/^(festivals?|节庆|年菜|节庆菜|节庆限定菜)$/i.test(catQ)) {
-            return { text: buildFestivalBrowseText(this.state, cookMenuDateKey) };
+          const festReq = parseFestivalBrowseQuery(catQ, recQ);
+          if (festReq.isFestivalQuery) {
+            return { text: buildFestivalBrowseText(this.state, cookMenuDateKey, festReq.filter) };
           }
           const sum = buildCuisineCategorySummary(this.state, catQ, activeDishes);
           return { text: sum.text };
@@ -22516,12 +22519,17 @@ export class LifeWorld implements World {
             .map((e) => `${e.recipe.name}(缺${e.missingLabels.join('、')})`)
             .join('；');
           const candStr = _multiCandidateText(activeDishes);
-          const upcomingFest = buildUpcomingFestivalRecipePreviews(this.state, cookMenuDateKey, 14);
+          const upcomingFestAll = buildUpcomingFestivalRecipePreviews(this.state, cookMenuDateKey, 14);
+          const upcomingFestCap = 8;
+          const upcomingFest = upcomingFestAll.slice(0, upcomingFestCap);
           const festPreviewStr = upcomingFest.length
             ? `\n【即将到来节庆菜谱·可提前备料（过节开放烹饪）】\n${upcomingFest.map((r) => {
                 const ingTxt = r.ingredients.map((i) => `${i.label} ${i.have}/${i.need}${!i.ok && i.hint ? `(${i.hint})` : ''}`).join('、');
                 return `- ${r.name}（${r.festivalNames.join('/')}，开放窗口 ${r.windowText}，距节日本日 ${r.daysLeft} 天 · ${r.unlocked ? '资质已就绪' : r.lockReason}）：${ingTxt}`;
               }).join('\n')}`
+              + (upcomingFestAll.length > upcomingFestCap
+                ? `\n  …其余 ${upcomingFestAll.length - upcomingFestCap} 道可调 life_cook(action="browse", category="festivals:<节名或ID>") 查看。`
+                : '')
             : '';
           return {
             text: `储物篮原料：${panTxt}。\n` + (candStr ? `${candStr}\n` : '')
@@ -22609,17 +22617,18 @@ export class LifeWorld implements World {
           const mode = args?.mode === 'store' ? 'store' : 'eat';
           const buffs = this.currentTownBuffs();
           const cookDateKey = herLocalMoment(j, now).dateKey;
-          const cookPoolBase = this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), cookDateKey);
+          const cookPool = getMergedRecipes(
+            [...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES],
+            WORKBENCH_RECIPES,
+            cookWsCat,
+          ).dishes;
           const cookReqName = String(args?.recipe ?? '').trim();
-          const inactiveFestMatch = !findRecipe(cookReqName, cookPoolBase)
-            ? findRecipe(cookReqName, FESTIVAL_RECIPES)
-            : null;
-          // 仅把未开放节庆菜传给 applyCookRecipe 触发显式窗口拒绝提示，绝不放行下厨
-          const cookPool = inactiveFestMatch ? [...cookPoolBase, inactiveFestMatch] : cookPoolBase;
+          const cookReqId = typeof args?.recipeId === 'string' ? args.recipeId.trim() : undefined;
+          const request = resolveCookRequest(cookReqName, cookPool, cookReqId);
+          if (!request.ok) return { text: request.reason };
           const checkedCookChoices = _validateChoicesForAction();
           if (!checkedCookChoices.ok) return { text: checkedCookChoices.reason };
-          const cookDefForGuard = findRecipe(cookReqName, cookPool);
-          const plannedCookFuel = Math.max(0, Number(cookDefForGuard?.fuelCost) || 0);
+          const plannedCookFuel = Math.max(0, Number(request.recipe.fuelCost) || 0);
           const idleCookWindow = this.isInCuriosityIdleWindow(now);
           let cookSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           let cookFuelReservation: { reservationId: string; dateKey: string } | undefined;
@@ -22633,14 +22642,13 @@ export class LifeWorld implements World {
               if (!cookSpendGuard.ok) return { text: cookSpendGuard.reason };
             }
           }
-          const r = applyCookRecipe(this.state, cookReqName, mode, now, {
+          const r = applyResolvedCookRecipe(this.state, request.recipe, mode, now, {
             noodleBonus: Number(buffs.noodle_craft_bonus) || 0,
             foodMoodBonus: Number(buffs.food_mood_bonus) || 0,
             craftMoodBonus: Number(buffs.craft_mood_bonus) || 0,
             luckBonus: Number(buffs.quality_luck_bonus) || 0,
             rnd: this.opts.rnd,
             dateKey: cookDateKey,
-            customRecipes: cookPool,
             extraFurniture: cookWsCat.furniture,
             ingredientChoices: checkedCookChoices.choices,
             strictHome: this.isStrictlyAtHome(j),
