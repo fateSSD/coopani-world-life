@@ -16356,6 +16356,11 @@ export class LifeWorld implements World {
           if (params.produceBatchKey !== undefined && (itemKind !== 'produce' || !params.produceBatchKey || params.sourceMode === 'recipe')) {
             return { ok: false, text: '所选农产批次与货源不符，请刷新小店后重新选择。未扣货或备料。' };
           }
+          // 旧页只传菜名和品质。即使现在只剩一锅，也无法证明它就是选中时的那锅。
+          if (opts?.fromPanel && itemKind === 'main_meal' && params.sourceMode !== 'recipe'
+            && !params.mealBatchKey && !isCookedDishSlot && !(originalBatch && source === false)) {
+            return { ok: false, text: '成品菜选批已更新，请重新加载界面并重新选批。未扣库存，也未扣钱或精力。' };
+          }
           if (params.mealBatchKey !== undefined && (itemKind !== 'main_meal' || !params.mealBatchKey
             || params.sourceMode === 'recipe' || params.workOutputId || isFreshPrepMealSlot || source === false)) {
             return { ok: false, text: '所选成品菜批次与货源不符，请刷新小店后重新选择或另开货位。未扣货或备料。' };
