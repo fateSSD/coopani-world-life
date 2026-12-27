@@ -77,6 +77,11 @@ for (const dish of [false, true]) {
     w.ensureHubReady = async () => ({ petId: 'owner', token: 'stub' });
     const requests = [];
     t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url).includes('/v1/shops?')) {
+        return Response.json({ ok: true, data: { shops: [
+          { id: 'test-shop', ownerPetId: 'owner', shopType: 'restaurant', status: 'open', items: [] },
+        ] } });
+      }
       assert.match(String(url), /\/v1\/shops\/test-shop\/items$/);
       const payload = JSON.parse(init.body);
       requests.push(payload);

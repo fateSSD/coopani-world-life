@@ -57,6 +57,7 @@ export interface BankInfo {
 }
 
 export interface ShopRestockRollbackWorkOutput {
+  id?: string;
   jobId: string;
   jobName: string;
   domain: string;
@@ -70,6 +71,8 @@ export interface ShopRestockRollbackWorkOutput {
 }
 
 export interface ShopRestockRollbackPantry {
+  id?: string;
+  qualityLabel?: string;
   itemId?: string;
   kind?: string;
   name: string;
@@ -83,6 +86,7 @@ export interface ShopRestockRollbackPantry {
 }
 
 export interface ShopRestockRollbackDish {
+  id?: string;
   recipeId: string;
   name: string;
   qty: number;
@@ -125,6 +129,7 @@ export interface PendingShopRestock {
     stock: number;
     stockDelta?: number;
     portable?: boolean;
+    buffSlot?: string;
     meta?: Record<string, unknown>;
   };
   prepCost?: number;
@@ -176,6 +181,7 @@ export interface WhaleState {
     couponId?: string; fromAdId?: string };
   shopRestock?: PendingShopRestock;
   shopRemove?: PendingShopRemove;
+  shopRemodel?: { owner: string; key: string; shopId: string; target: string; startedAtMs: number };
   shopGigCreate?: PendingShopGigCreate;
   acceptedShopGigs?: string[];
   /** 落盘失败但业务有效的鲸联券流水，等待分批刷盘；无数量上限。 */
@@ -272,6 +278,7 @@ export function normWhale(raw: unknown): WhaleState | undefined {
       stock: sr.payload.stock,
       ...(typeof sr.payload.stockDelta === 'number' && Number.isInteger(sr.payload.stockDelta) ? { stockDelta: sr.payload.stockDelta } : {}),
       ...(typeof sr.payload.portable === 'boolean' ? { portable: sr.payload.portable } : {}),
+      ...(str(sr.payload.buffSlot) ? { buffSlot: sr.payload.buffSlot } : {}),
       ...(record(sr.payload.meta) ? { meta: { ...sr.payload.meta } } : {}),
     };
     const nextSr: PendingShopRestock = {
@@ -302,6 +309,8 @@ export function normWhale(raw: unknown): WhaleState | undefined {
             || typeof x.freshVeg !== 'boolean' || typeof x.unitCost !== 'number' || !str(x.acquiredAt)
           ) return [];
           return [{
+            ...(str(x.id) ? { id: x.id } : {}),
+            ...(str(x.qualityLabel) ? { qualityLabel: x.qualityLabel } : {}),
             ...(str(x.itemId) ? { itemId: x.itemId } : {}),
             ...(str(x.kind) ? { kind: x.kind } : {}),
             name: x.name,
@@ -326,6 +335,13 @@ export function normWhale(raw: unknown): WhaleState | undefined {
       nextSr.rollback = rb;
     }
     out.shopRestock = nextSr;
+  }
+  const remodel = raw.shopRemodel;
+  if (record(remodel) && str(remodel.owner) && str(remodel.key) && str(remodel.shopId) && str(remodel.target) && nat(remodel.startedAtMs)) {
+    out.shopRemodel = {
+      owner: remodel.owner, key: remodel.key, shopId: remodel.shopId,
+      target: remodel.target, startedAtMs: remodel.startedAtMs,
+    };
   }
   const srm = raw.shopRemove;
   if (record(srm) && str(srm.owner) && str(srm.key) && str(srm.shopId) && str(srm.itemId)) {

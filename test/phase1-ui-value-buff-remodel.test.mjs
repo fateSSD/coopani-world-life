@@ -228,18 +228,25 @@ test('SH-01~06: 免费改名、换业态收费表/7天冷却/在途演出拦截/
 
   // 端到端测试 SH-01~05（Mock Hub PATCH）
   let lastPatchBody = null;
+  const tea = {
+    id: 'it_1', itemKind: 'drink', itemName: '手工冷泡茶', quality: 'fine', stock: 3, unitPrice: 25,
+    meta: { fromWorkOutput: true, jobId: 'wb_tea', sourceName: '手工冷泡茶', sourceValue: 12 },
+  };
+  const shop = { id: 'shp_my_1', ownerPetId: 'pet_1', name: '旧茶摊', shopType: 'drink_shop', status: 'open', items: [tea] };
   globalThis.fetch = async (url, init) => {
     const u = String(url);
+    if (u.includes('/v1/shops?')) return Response.json({ ok: true, shops: [shop], towns: [] });
     if (u.includes('/v1/shops/shp_my_1') && init?.method === 'PATCH') {
       lastPatchBody = JSON.parse(String(init.body || '{}'));
       const changing = Boolean(lastPatchBody.shopType && lastPatchBody.shopType !== 'drink_shop');
-      const removedItems = changing
-        ? [{ id: 'it_1', itemKind: 'drink', itemName: '手工冷泡茶', quality: 'fine', stock: 3, sourceMode: 'inventory' }]
-        : [];
+      const removedItems = changing ? [tea] : [];
+      if (changing) Object.assign(shop, { items: [], shopType: lastPatchBody.shopType });
+      if (lastPatchBody.name) shop.name = lastPatchBody.name;
       return new Response(JSON.stringify({
         ok: true,
         shop: {
           id: 'shp_my_1',
+          ownerPetId: 'pet_1',
           name: lastPatchBody.name || '旧茶摊',
           shopType: lastPatchBody.shopType || 'drink_shop',
           sizeTier: 'small',
@@ -313,6 +320,7 @@ test('SH-01~06: 免费改名、换业态收费表/7天冷却/在途演出拦截/
   assert.equal(world.state.dlcEstate.shop.shopType, 'agro_shop');
   assert.equal(world.bankInfo.balance, 80, '换 L1 农副铺应扣 20 鲸联券');
   assert.ok(world.state.dlcEstate.shop.lastTypeChangedAtMs > 0, '应记录换业态时间戳');
+  assert.equal(world.state.workOutputs.find(w => w.jobId === 'wb_tea')?.count, 3);
 
   // SH-03: 7 天冷却期内再次换业态被拦截
   currentNow = new Date(currentNow.getTime() + 2 * 86_400_000);
@@ -323,6 +331,83 @@ test('SH-01~06: 免费改名、换业态收费表/7天冷却/在途演出拦截/
 });
 
 // ============================================================================
+test('六店面板沿用原货源入口，缺目录不开放新增，旧货确认前告知退货和成本', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-shop-ui-'));
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  t.after(() => {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { doc } = makeDom();
+  globalThis.document = doc;
+  globalThis.window = { document: doc };
+  const world = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcEstateEnabled: true, weatherMode: 'builtin' },
+    dataDir: dir, botName: '合成店主', now: () => new Date('2026-12-24T15:00:00+08:00'),
+  });
+  world.host = makeHost();
+  const base = structuredClone(await world.panelInvoke('career', 'snapshot'));
+  const mod = await import('../web/panel-3.15.1.js?shop-kind-ui');
+  const old = { id: 'drink', itemKind: 'drink', itemName: '原批拿铁', quality: 'good', unitPrice: 17, stock: 3, returnable: false };
+  const items = [old, { ...old, id: 'dish', itemKind: 'main_meal', itemName: '现货拌面', returnable: true }];
+  async function mount(shopType, overrides = {}, catalog = base.fishShopCatalog) {
+    const root = doc.createElement('div');
+    doc.body.append(root);
+    const calls = [];
+    const snap = { ...base, dlcEstate: { ...base.dlcEstate, enabled: true }, fishShopCatalog: catalog,
+      myShop: { shopId: 'shop', name: '无关招牌', status: 'open', shopType, shelfReady: true, items, ...overrides } };
+    await mod.default.panels.career.mount({
+      root, language: 'zh', initialSubTab: 'stalls', timeout: () => 0,
+      invoke: async (method, args) => {
+        if (method === 'snapshot') return structuredClone(snap);
+        calls.push({ method, args });
+        return { ok: true };
+      },
+    });
+    const button = label => findOne(root, n => n.tagName === 'BUTTON' && n.textContent.includes(label));
+    button('鱼的小店').click();
+    const picker = findOne(root, n => n.tagName === 'SELECT'
+      && n.children.some(x => ['drink', 'craft', 'produce', 'main_meal', 'lounge_ticket'].includes(x.value)));
+    return { root, button, calls, kinds: picker?.children.map(n => n.value) };
+  }
+  for (const def of base.fishShopCatalog) {
+    const { kinds } = await mount(def.id);
+    assert.deepEqual(kinds, def.supportedItemKinds.filter(kind => kind !== 'lounge_ticket'), def.id);
+  }
+  const missing = await mount('agro_shop', { pendingShopOps: [
+    { method: 'changeShopType', label: '核对转行回执', shopId: 'shop', shopType: 'restaurant' },
+  ] }, []);
+  assert.equal(missing.kinds, undefined);
+  assert.ok(missing.button('改价') && missing.button('下架'));
+  missing.button('核对转行回执').click();
+  assert.equal(missing.calls[0].args[0].reconcile, true);
+  assert.equal((await mount('restaurant', { shelfReady: false })).kinds, undefined);
+  const farm = await mount('agro_shop');
+  assert.match(farm.root.textContent, /旧货可原样卖完.*不能补货/);
+  farm.button('下架').click();
+  assert.equal(farm.calls.length, 0);
+  assert.match(farm.root.textContent, /来源不明的旧货无法保证退回/);
+  farm.button('确认下架').click();
+  assert.deepEqual(farm.calls[0], { method: 'removeShopItem', args: [{ shopId: 'shop', itemId: 'drink' }] });
+  const reduce = await mount('agro_shop');
+  reduce.button('减量').click();
+  assert.equal(reduce.calls.length, 0);
+  reduce.button('确认减量').click();
+  assert.equal(reduce.calls[0].args[0].stockDelta, -1);
+  assert.equal(reduce.calls[0].args[0].unitPrice, undefined);
+  const remodel = await mount('restaurant');
+  remodel.button('换业态（收费）').click();
+  remodel.button('农副铺 (20鲸)').click();
+  assert.ok(remodel.button('确认支付').disabled);
+  assert.match(remodel.root.textContent, /原批拿铁.*先卖完或自愿下架/);
+  assert.match(remodel.root.textContent, /退回未售现货.*现货拌面/);
+  remodel.button('饮品铺 (30鲸)').click();
+  assert.equal(remodel.button('确认支付').disabled, false);
+  assert.equal(remodel.calls.length, 0);
+});
+
 // UI-01 ~ UI-06: B+A 面板重构验证（视角切换、折叠、筛选、业态色标、改名/换业态按钮）
 // ============================================================================
 

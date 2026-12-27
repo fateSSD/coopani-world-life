@@ -134,9 +134,59 @@ export const FISH_SHOP_SIZE_TIERS: Record<FishShopSizeTier, { slots: number; lic
   large: { slots: 20, licenseFeeWhale: 80, label: '大型独栋工坊（20格）' },
 };
 
+export const SHOP_KIND_LABELS: Record<FishShopItemKind, string> = {
+  produce: '农产', craft: '手工艺品', drink: '饮品', main_meal: '主菜', lounge_ticket: '门票',
+};
+
+/** 远端业态只认原表的 id。招牌、业态显示名和商品名均不能决定准入。 */
+export function registeredShopType(id: unknown): FishShopTypeDef | undefined {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(FISH_SHOP_TYPES, id)
+    ? FISH_SHOP_TYPES[id as FishShopTypeId] : undefined;
+}
+
+export function isShopItemKind(value: unknown): value is FishShopItemKind {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SHOP_KIND_LABELS, value);
+}
+
+/** 缺省才允许取默认品类。两个入口都保留显式空值、类型错误和别名冲突。 */
+export function shopListingArgs(raw: Record<string, unknown>, outer: Record<string, unknown> = {}) {
+  const field = (...values: unknown[]) => {
+    const inputs = values.filter(v => v !== undefined);
+    return inputs.every(v => v === inputs[0]) ? inputs[0] : null;
+  };
+  const number = (v: unknown) => v === undefined ? undefined : typeof v === 'number' ? v : NaN;
+  const kind = field(raw.itemKind, raw.item_kind, outer.itemKind, outer.item_kind);
+  const id = field(raw.itemId, raw.item_id, outer.stall_id);
+  return {
+    itemKind: kind === undefined ? undefined : typeof kind === 'string' ? kind.trim().toLowerCase() : '',
+    itemId: id === undefined ? undefined : typeof id === 'string' ? id.trim() : '',
+    stock: number(field(raw.stock, outer.stock)),
+    stockDelta: number(field(raw.stockDelta, raw.stock_delta, outer.stockDelta, outer.stock_delta)),
+  };
+}
+
+/** 自动清退比主动下架保守。旧批次来源不明时不推定可退，也不以售价折算成本。 */
+export function canReturnShopStock(item: { itemKind: string; meta?: Record<string, unknown> }): boolean {
+  const m = item.meta;
+  if (!m || typeof m.sourceName !== 'string' || !m.sourceName.trim()) return false;
+  const validCost = typeof m.sourceUnitCost === 'number' && Number.isFinite(m.sourceUnitCost) && m.sourceUnitCost >= 0;
+  switch (item.itemKind) {
+    case 'produce':
+      return (m.origin === 'home-grown' || m.origin === 'ranch') && validCost && typeof m.itemId === 'string' && !!m.itemId;
+    case 'drink':
+    case 'craft':
+      return (item.itemKind === 'craft' || m.fromWorkOutput === true)
+        && typeof m.jobId === 'string' && !!m.jobId && typeof m.sourceValue === 'number' && Number.isFinite(m.sourceValue) && m.sourceValue > 0;
+    case 'main_meal':
+      return m.fromCookedDish === true && typeof m.recipeId === 'string' && !!m.recipeId && validCost;
+    default:
+      return false;
+  }
+}
+
 export function findFishShopType(raw: unknown): FishShopTypeDef | null {
   const key = String(raw ?? '').trim().toLowerCase();
-  if (key in FISH_SHOP_TYPES) return FISH_SHOP_TYPES[key as FishShopTypeId];
+  if (Object.prototype.hasOwnProperty.call(FISH_SHOP_TYPES, key)) return FISH_SHOP_TYPES[key as FishShopTypeId];
   return (Object.values(FISH_SHOP_TYPES).find((d) => d.label === String(raw ?? '').trim()) ?? null);
 }
 

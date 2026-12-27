@@ -269,6 +269,8 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
         : {}),
       ...(Array.isArray(rawShop.frozenListingIds) ? { frozenListingIds: rawShop.frozenListingIds.filter((x): x is string => typeof x === 'string') } : {}),
       ...(typeof rawShop.lastSyncedAt === 'string' ? { lastSyncedAt: rawShop.lastSyncedAt } : {}),
+      ...(typeof rawShop.lastTypeChangedAtMs === 'number' && Number.isFinite(rawShop.lastTypeChangedAtMs)
+        ? { lastTypeChangedAtMs: rawShop.lastTypeChangedAtMs } : {}),
       ...(typeof rawShop.hibernatedByDlc === 'boolean' ? { hibernatedByDlc: rawShop.hibernatedByDlc } : {}),
       ...(rawShop.pendingSyncStatus === 'open' || rawShop.pendingSyncStatus === 'hibernating'
         ? { pendingSyncStatus: rawShop.pendingSyncStatus }
