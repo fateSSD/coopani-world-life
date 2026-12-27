@@ -188,6 +188,8 @@ export interface LifeCoopContext {
     authMs: number;
     scope: string;
     opId: string;
+    /** 票据是否携带可信原始发起时点；缺可靠首发时点时 Life 不得默认按真人放行。 */
+    authTimeExplicit?: boolean;
   }) => { ok: true; idle: false } | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string } | { ok: false; reason: string; code?: string };
   /** 延迟/即时预授权护栏调用（旧接口保留，仅兼容旧调用方；新付费预占走 authorizeSpend）。 */
   reserveSpend?: (amountYuan: number, scope: string, opId: string) => { ok: true; idle?: boolean; reservationId?: string } | { ok: false; reason: string };
@@ -359,10 +361,12 @@ function paidAmountFor(actionType: CoopActionType, params: Record<string, unknow
   return 0;
 }
 
-function authTimeOf(raw: any, nowMs: number): number {
+function authTimeOf(raw: any, nowMs: number): { ms: number; explicit: boolean } {
   const t = Number(raw?.createdAtMs);
-  if (Number.isFinite(t) && t > 0 && t <= nowMs + 3_600_000 && nowMs - t <= 86_400_000) return Math.min(t, nowMs);
-  return nowMs;
+  if (Number.isFinite(t) && t > 0 && t <= nowMs + 3_600_000 && nowMs - t <= 86_400_000) {
+    return { ms: Math.min(t, nowMs), explicit: true };
+  }
+  return { ms: nowMs, explicit: false };
 }
 
 function sameEnvelope(a: any, b: any): boolean {
@@ -638,7 +642,8 @@ export function requestCoopPreauth(
     if (!dr.ok) return { ok: false, reason: dr.reason, code: 'COOP_DAILY_LIMIT' };
   }
   // 可信授权时固化：来源、原日、授权金额、实际入桶金额；付费发起方在授权时点按真实闲暇窗裁决并预占。
-  const authMs = authTimeOf(raw, ctx.now.getTime());
+  const authTime = authTimeOf(raw, ctx.now.getTime());
+  const authMs = authTime.ms;
   const frozen: CoopFrozenAuthorization = {
     source: 'duo_bridge',
     authAtMs: authMs,
@@ -658,6 +663,7 @@ export function requestCoopPreauth(
       authMs,
       scope: `coop_preauth:${actionType}`,
       opId: pk,
+      authTimeExplicit: authTime.explicit,
     });
     if (!g.ok) {
       releaseDailyByRef(state, pk);

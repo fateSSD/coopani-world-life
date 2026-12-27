@@ -68,6 +68,11 @@ export interface CuriosityDailyCounts {
   filteredToday: number;
 }
 
+export interface CuriosityIdleTurnRecord {
+  startedAtMs: number;
+  endedAtMs?: number;
+}
+
 export interface CuriosityHeartbeatState {
   dayKey: string;
   deliveredToday: number;
@@ -80,9 +85,14 @@ export interface CuriosityHeartbeatState {
   /** 惰性空闲回合记录（持久化最小事实）：用于跨重启/延迟预授权按可信发起时点复核是否处于自主窗口。 */
   idleTurnStartedAtMs?: number;
   idleTurnEndedAtMs?: number;
+  /** 历史空闲回合时间段（仅时间戳，不含聊天内容）：多次唤醒后仍可核对原发起时点归属，保留至核销。 */
+  idleTurns?: CuriosityIdleTurnRecord[];
   lastHumanAtMs?: number;
   lastEval?: CuriosityEvalSummary;
 }
+
+export const CURIOSITY_IDLE_TURNS_MAX = 256;
+export const CURIOSITY_IDLE_TURNS_KEEP_MS = 7 * 86_400_000;
 
 const CURIOSITY_DAY_BUCKET_KEEP = 14;
 
@@ -446,6 +456,22 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
       };
     }
   }
+  const idleTurnMap = new Map<number, CuriosityIdleTurnRecord>();
+  if (Array.isArray(o.idleTurns)) {
+    for (const item of o.idleTurns) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const startedAtMs = Math.round(Number(rec.startedAtMs) || 0);
+      if (!(startedAtMs > 0)) continue;
+      const endRaw = Number(rec.endedAtMs);
+      const endedAtMs = Number.isFinite(endRaw) && endRaw > 0 ? Math.max(startedAtMs, Math.round(endRaw)) : undefined;
+      const prev = idleTurnMap.get(startedAtMs);
+      if (!prev || (endedAtMs && endedAtMs > (prev.endedAtMs ?? 0))) {
+        idleTurnMap.set(startedAtMs, { startedAtMs, ...(endedAtMs ? { endedAtMs } : {}) });
+      }
+    }
+  }
+  const idleTurns = [...idleTurnMap.values()].sort((a, b) => a.startedAtMs - b.startedAtMs).slice(-CURIOSITY_IDLE_TURNS_MAX);
   /* 旧档没有 dailyCounts：用顶层旧字段补建当前日桶；当前顶层计数始终为 dayKey 的权威值。 */
   if (isValidDateKey(dayKey)) {
     dailyCounts[dayKey] = { deliveredToday, shadowHitsToday, filteredToday };
@@ -467,11 +493,39 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
     ...(Number.isFinite(Number(o.idleTurnEndedAtMs)) && Number(o.idleTurnEndedAtMs) > 0
       ? { idleTurnEndedAtMs: Math.round(Number(o.idleTurnEndedAtMs)) }
       : {}),
+    ...(idleTurns.length ? { idleTurns } : {}),
     ...(Number.isFinite(Number(o.lastHumanAtMs)) && Number(o.lastHumanAtMs) > 0
       ? { lastHumanAtMs: Math.round(Number(o.lastHumanAtMs)) }
       : {}),
     ...(lastEval ? { lastEval } : {}),
   };
+}
+
+/** 归档一次历史空闲回合时间段（只存时间戳）：多次唤醒/重启后仍可核对原发起时点归属。 */
+export function archiveCuriosityIdleTurn(
+  state: CuriosityHeartbeatState,
+  startedAtMs: number,
+  endedAtMs: number | undefined,
+  nowMs: number,
+): void {
+  const start = Math.round(Number(startedAtMs) || 0);
+  if (!(start > 0)) return;
+  const endRaw = Number(endedAtMs);
+  const end = Number.isFinite(endRaw) && endRaw > 0 ? Math.max(start, Math.round(endRaw)) : undefined;
+  const map = new Map<number, CuriosityIdleTurnRecord>();
+  for (const item of Array.isArray(state.idleTurns) ? state.idleTurns : []) {
+    if (!item || !(item.startedAtMs > 0)) continue;
+    map.set(item.startedAtMs, { startedAtMs: item.startedAtMs, ...(item.endedAtMs ? { endedAtMs: item.endedAtMs } : {}) });
+  }
+  const prev = map.get(start);
+  map.set(start, { startedAtMs: start, ...(end || prev?.endedAtMs ? { endedAtMs: Math.max(end ?? 0, prev?.endedAtMs ?? 0) || undefined } : {}) });
+  const now = Math.max(0, Math.round(Number(nowMs) || 0));
+  const cutoff = now > 0 ? now - CURIOSITY_IDLE_TURNS_KEEP_MS : 0;
+  const kept = [...map.values()]
+    .filter((x) => x.startedAtMs === start || x.startedAtMs >= cutoff)
+    .sort((a, b) => a.startedAtMs - b.startedAtMs)
+    .slice(-CURIOSITY_IDLE_TURNS_MAX);
+  state.idleTurns = kept;
 }
 
 export function rolloverCuriosityDay(state: CuriosityHeartbeatState, localDateKey: string, nowMs: number): void {

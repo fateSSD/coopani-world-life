@@ -182,6 +182,7 @@ import {
   CURIOSITY_IDLE_SPEND_WINDOW_MS,
   CURIOSITY_INTERACTION_COOLDOWN_MS,
   appendCuriosityShadowLog,
+  archiveCuriosityIdleTurn,
   buildCuriosityPanelSummary,
   bumpCuriosityDayCount,
   commitCuriosityDelivered,
@@ -5664,10 +5665,19 @@ export class LifeWorld implements World {
       const renderedAt = attempt.curiosityRenderedAtMs ?? 0;
       const humanSinceRender = humanDetected || (renderedAt > 0 && this.lastHumanSessionMs >= renderedAt);
       if (!humanSinceRender) {
+        const hb = this.state.curiosityHeartbeat;
+        if (hb.idleTurnStartedAtMs && hb.idleTurnStartedAtMs > 0) {
+          archiveCuriosityIdleTurn(
+            hb,
+            hb.idleTurnStartedAtMs,
+            hb.idleTurnEndedAtMs ?? Math.min(nowMs, hb.idleTurnStartedAtMs + CURIOSITY_IDLE_SPEND_WINDOW_MS),
+            nowMs,
+          );
+        }
         this.curiosityIdleTurnActive = true;
         this.curiosityIdleTurnStartedMs = nowMs;
-        this.state.curiosityHeartbeat.idleTurnStartedAtMs = nowMs;
-        delete this.state.curiosityHeartbeat.idleTurnEndedAtMs;
+        hb.idleTurnStartedAtMs = nowMs;
+        delete hb.idleTurnEndedAtMs;
       }
       dirty = true;
     } else if (attempt.kind === 'day') {
@@ -8932,7 +8942,9 @@ export class LifeWorld implements World {
       journey: j,
       companionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
       idleWindow,
-      authorizeSpend: (input) => this.authorizeAutonomousSpend(input.amountYuan, input.authMs, input.scope, input.opId),
+      authorizeSpend: (input) => this.authorizeAutonomousSpend(input.amountYuan, input.authMs, input.scope, input.opId, {
+        authTimeExplicit: input.authTimeExplicit,
+      }),
       reserveSpend: (amountYuan, scope, opId) => {
         const r = this.reserveAutonomousSpend(amountYuan, now, scope, { opId });
         if (!r.ok) return { ok: false, reason: r.reason };
@@ -8954,28 +8966,61 @@ export class LifeWorld implements World {
   /** 可信授权时点冻结：按 authMs 当时的闲暇窗口/原日/四闸裁决并预占，绝不按延迟处理时窗口放宽。 */
   /**
    * 按持久化的空闲回合事实复核「历史某时点」是否处于闲暇自主窗口：
-   * - 发起时在回合区间内且当时无更新真人消息 → idle；
+   * - 归入任一已记录空闲回合区间（当前或历史时间段）且回合内无更新真人消息 → idle；
    * - 发起后、执行前真人接管 → takeoverAfter（不得当作真人或非闲暇放行）；
-   * - 发起前就已被真人接管/不在回合内 → 非自主（正常真人操作放行）。
-   * 跨重启仍可判定所需最小事实：lastDeliveredAtMs / idleTurnStartedAtMs / idleTurnEndedAtMs / lastHumanAtMs。
+   * - 发起前就已被真人接管/不在回合内 → 非自主（正常真人操作放行）；
+   * - 有闲暇投递记录但缺少可靠原回合依据（旧档/被截断等）→ missingEvidence，不得默认放行。
+   * 跨多次唤醒/重启仍可判定所需最小事实：历史 idleTurns 时间段 + lastHumanAtMs（仅时间戳，不含聊天内容）。
    */
-  private idleTurnStatusAt(atMs: number): { idle: boolean; takeoverAfter: boolean } {
+  private idleTurnStatusAt(atMs: number): { idle: boolean; takeoverAfter: boolean; missingEvidence?: boolean } {
     if (!Number.isFinite(atMs)) return { idle: false, takeoverAfter: false };
     const cfg = normalizeCuriosityConfig(this.cfg);
     if (cfg.mode !== 'active') return { idle: false, takeoverAfter: false };
     const hb = this.state.curiosityHeartbeat;
-    const lastDelivered = hb?.lastDeliveredAtMs ?? 0;
+    const humanAt = Math.max(hb?.lastHumanAtMs ?? 0, this.lastHumanSessionMs ?? 0);
+    const turns: Array<{ startedAtMs: number; endedAtMs?: number }> = [];
+    for (const rec of Array.isArray(hb?.idleTurns) ? hb!.idleTurns! : []) {
+      if (rec && Number.isFinite(Number(rec.startedAtMs)) && Number(rec.startedAtMs) > 0) {
+        turns.push({
+          startedAtMs: Math.round(Number(rec.startedAtMs)),
+          ...(Number.isFinite(Number(rec.endedAtMs)) && Number(rec.endedAtMs) > 0
+            ? { endedAtMs: Math.round(Number(rec.endedAtMs)) } : {}),
+        });
+      }
+    }
     const startedAt = hb?.idleTurnStartedAtMs
       ?? (this.curiosityIdleTurnActive ? this.curiosityIdleTurnStartedMs : 0);
-    if (!(lastDelivered > 0) || !(startedAt > 0)) return { idle: false, takeoverAfter: false };
-    const turnEnd = Math.min(hb?.idleTurnEndedAtMs ?? Infinity, startedAt + CURIOSITY_IDLE_SPEND_WINDOW_MS);
-    if (atMs < startedAt || atMs > turnEnd) return { idle: false, takeoverAfter: false };
-    const humanAt = Math.max(hb?.lastHumanAtMs ?? 0, this.lastHumanSessionMs);
-    if (humanAt > lastDelivered) {
-      if (humanAt <= atMs) return { idle: false, takeoverAfter: false };
-      return { idle: false, takeoverAfter: true };
+    if (startedAt && startedAt > 0 && !turns.some((t) => t.startedAtMs === startedAt)) {
+      turns.push({
+        startedAtMs: Math.round(startedAt),
+        ...(hb?.idleTurnEndedAtMs && hb.idleTurnEndedAtMs > 0 ? { endedAtMs: Math.round(hb.idleTurnEndedAtMs) } : {}),
+      });
     }
-    return { idle: true, takeoverAfter: false };
+    let matched: { startedAtMs: number; endMs: number } | null = null;
+    for (const turn of turns) {
+      const start = turn.startedAtMs;
+      const explicitEnd = Number.isFinite(Number(turn.endedAtMs)) && Number(turn.endedAtMs) > 0 ? Number(turn.endedAtMs) : Infinity;
+      const end = Math.min(explicitEnd, start + CURIOSITY_IDLE_SPEND_WINDOW_MS);
+      if (atMs >= start && atMs <= end) {
+        matched = { startedAtMs: start, endMs: end };
+        break;
+      }
+    }
+    if (matched) {
+      if (humanAt > matched.startedAtMs) {
+        if (humanAt <= atMs) return { idle: false, takeoverAfter: false };
+        return { idle: false, takeoverAfter: true };
+      }
+      return { idle: true, takeoverAfter: false };
+    }
+    const hasTurnEvidence = turns.length > 0;
+    const earliestTurnStart = hasTurnEvidence ? Math.min(...turns.map((t) => t.startedAtMs)) : 0;
+    const humanBefore = humanAt > 0 && humanAt <= atMs;
+    const anyIdleRecord = hasTurnEvidence || Number(hb?.lastDeliveredAtMs) > 0 || Number(hb?.deliveredToday) > 0;
+    if (anyIdleRecord && !humanBefore && (!hasTurnEvidence || atMs < earliestTurnStart)) {
+      return { idle: false, takeoverAfter: false, missingEvidence: true };
+    }
+    return { idle: false, takeoverAfter: false };
   }
 
   private authorizeAutonomousSpend(
@@ -8983,11 +9028,19 @@ export class LifeWorld implements World {
     authMs: number,
     scope: string,
     opId: string,
+    opts?: { authTimeExplicit?: boolean },
   ):
     | { ok: true; idle: false }
     | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string }
     | { ok: false; reason: string; code?: string } {
     if (!(amountYuan > 0)) return { ok: true, idle: false };
+    if (opts?.authTimeExplicit === false) {
+      return {
+        ok: false,
+        code: 'COOP_UNTRUSTED_SOURCE',
+        reason: '缺可信首发时点（票据未携带有效原始发起时间），不得默认按真人/非闲暇放行（未预占、未写日桶）。',
+      };
+    }
     if (this.pollSessionHumanInput()) this.noteHumanSessionInput(this.now());
     const turnAtAuth = this.idleTurnStatusAt(authMs);
     if (turnAtAuth.takeoverAfter) {
@@ -8995,6 +9048,13 @@ export class LifeWorld implements World {
         ok: false,
         code: 'COOP_UNTRUSTED_SOURCE',
         reason: '预授权发起后已被真人接管，不再按闲暇自主授权执行（未预占、未写日桶）。',
+      };
+    }
+    if (turnAtAuth.missingEvidence) {
+      return {
+        ok: false,
+        code: 'COOP_UNTRUSTED_SOURCE',
+        reason: '缺少可信原会话时间段依据，无法核对首发时点是否在闲暇自主窗口内，拒绝默认放行（未预占、未写日桶）。',
       };
     }
     if (!turnAtAuth.idle) return { ok: true, idle: false };
@@ -13374,6 +13434,21 @@ export class LifeWorld implements World {
     const action = String(args?.action ?? 'status').trim().toLowerCase() || 'status';
     const strictHome = this.isStrictlyAtHome(j);
     const ps = ensurePartyState(this.state);
+    const rememberPartySpendKey = (partyId: string, key: string | undefined): void => {
+      const pid = String(partyId || '').trim();
+      const k = String(key || '').trim();
+      if (!pid || !k) return;
+      const next = { ...(ps.partySpendKeys ?? {}), [pid]: k };
+      const entries = Object.entries(next).slice(-60);
+      ps.partySpendKeys = Object.fromEntries(entries);
+    };
+    const partySpendKeyFor = (partyId: string): string => {
+      const pid = String(partyId || '').trim();
+      if (!pid) return '';
+      if (ps.activeHosted?.partyId === pid && ps.activeHosted.curiositySpendKey) return ps.activeHosted.curiositySpendKey;
+      const mapped = ps.partySpendKeys?.[pid];
+      return typeof mapped === 'string' ? mapped : '';
+    };
 
     const lookupDishPrice = (name: string, recipeId?: string): number => {
       const merged = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, this.getWorkshopCatalog());
@@ -13424,6 +13499,7 @@ export class LifeWorld implements World {
             mode: 'hub',
             ...(ph.curiositySpendKey ? { curiositySpendKey: ph.curiositySpendKey } : {}),
           };
+          if (ph.curiositySpendKey) rememberPartySpendKey(matched.partyId, ph.curiositySpendKey);
         }
         const ledgerId = `party-host-${matched.partyId}`;
         if (!readLedger(this.opts.dataDir, 200).some((r) => r.id === ledgerId)) {
@@ -13476,6 +13552,7 @@ export class LifeWorld implements World {
             const act = stRes.data.activeHosted;
             hubActiveHosted = act && act.status === 'open' ? act : null;
             if (act && act.status === 'open') {
+              const inheritedKey = partySpendKeyFor(act.partyId);
               ps.activeHosted = {
                 partyId: act.partyId,
                 scope: act.scope,
@@ -13489,7 +13566,10 @@ export class LifeWorld implements World {
                 expiresAt: act.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
                 createdAt: act.createdAt ?? now.toISOString(),
                 mode: 'hub',
+                // 状态刷新重建同一场聚会时保留本地原支付身份；不同聚会绝不继承旧键。
+                ...(inheritedKey ? { curiositySpendKey: inheritedKey } : {}),
               };
+              if (inheritedKey) rememberPartySpendKey(act.partyId, inheritedKey);
               this.saveDeliveredState();
             } else if (ps.activeHosted?.mode === 'hub' && (!act || act.partyId !== ps.activeHosted.partyId)) {
               ps.activeHosted = null;
@@ -13707,6 +13787,7 @@ export class LifeWorld implements World {
         mode: 'hub',
         ...(hostSpendKey ? { curiositySpendKey: hostSpendKey } : {}),
       };
+      if (hostSpendKey) rememberPartySpendKey(res.data.partyId, hostSpendKey);
       appendLedger(this.opts.dataDir, {
         id: `party-host-${res.data.partyId}`,
         ts: now.toISOString(),
@@ -13875,6 +13956,7 @@ export class LifeWorld implements World {
       if (ps.activeHosted && ps.activeHosted.partyId === partyId) {
         ps.activeHosted = null;
       }
+      if (ps.partySpendKeys && ps.partySpendKeys[partyId]) delete ps.partySpendKeys[partyId];
       const giftList = guests.map((g) => (g.giftName ? `${g.displayName || '街坊'}（${g.giftName}）` : (g.displayName || '街坊'))).join('、');
       const knowBit = rec.delta?.know ? `、见识 +${rec.delta.know}` : '';
       const rewardBit = rec.delta ? `（社交 +${rec.delta.social}、娱乐 +${rec.delta.fun}${knowBit}，收益系数 ${Math.round(rec.rewardMult * 100)}%）` : '';
@@ -13929,10 +14011,11 @@ export class LifeWorld implements World {
         }
         return { text: `无法取消聚会：${res.errorMessage || res.errorCode || '服务端未返回 cancelled 墓碑'}，自有资金未退回。` };
       }
-      const cancelSpendKey = ps.activeHosted?.partyId === partyId ? ps.activeHosted.curiositySpendKey : '';
+      const cancelSpendKey = partySpendKeyFor(partyId);
       const ref = refundCancelledParty(this.state, partyId, feeToRefund);
-      if (!ref.alreadyRefunded && ref.refunded > 0 && cancelSpendKey) {
-        this.refundAutonomousOp(cancelSpendKey);
+      if (!ref.alreadyRefunded && ref.refunded > 0) {
+        if (cancelSpendKey) this.refundAutonomousOp(cancelSpendKey);
+        if (ps.partySpendKeys && ps.partySpendKeys[partyId]) delete ps.partySpendKeys[partyId];
       }
       if (!ref.alreadyRefunded && ref.refunded > 0) {
         appendLedger(this.opts.dataDir, {
@@ -16998,9 +17081,16 @@ export class LifeWorld implements World {
         }
         if (rb.prepCost && rb.prepCost > 0) {
           creditWallet(this.state, rb.prepCost, 'own', { countAsEarned: false });
-          // 明确拒绝/本地失败：只释放本单预占（原桶从未计入，不冲任何别的账）；旧无预占单不碰日桶。
+          // 明确拒绝/本地失败：新预占只释放本单预占（原桶从未计入，不冲任何别的账）；
+          // 旧快照待单恢复的可信旧键仅按原单匹配冲回一次；两者并存只走新机制，绝不双退。
           if (rb.curiosityReservationId) {
             releaseCuriosityReservation(this.state as unknown as CuriositySpendStateSlice, rb.curiosityReservationId, now.getTime());
+          } else if (rb.curiositySpendKey && rb.prepCost && rb.prepCost > 0) {
+            const op = this.state.curiositySpendOps?.[rb.curiositySpendKey];
+            const expectedCents = Math.round(rb.prepCost * 100);
+            if (op && !op.reversed && op.cents === expectedCents) {
+              this.refundAutonomousOp(rb.curiositySpendKey);
+            }
           }
         }
         if (rb.energyCost && rb.energyCost > 0) {

@@ -24,6 +24,8 @@ import { freshState, normalize } from '../src/state.ts';
 import { adoptPet, settlePetSitter } from '../src/home-pets.ts';
 import { applyPlant } from '../src/farm.ts';
 import { settleDlcEstateDaily } from '../src/estate-farming.ts';
+import { normWhale } from '../src/whale.ts';
+import { normPartyState } from '../src/party.ts';
 
 const NOW = new Date('2026-12-27T15:00:00+08:00');
 
@@ -441,4 +443,84 @@ test('出游临托未使用解约只释放原日未消费额度一次：无现�
     assert.equal(f2.world.state.money.ownCash, 390, '实际已付不退');
     assert.deepEqual(f2.world.state.curiositySpendBuckets, { '2026-12-27': 1000 }, '已实付部分不释放');
   } finally { await f2.cleanup(); }
+});
+
+test('多次闲暇唤醒后原回合证据保留：越限按原首发日拒绝、合法单入原日、接管/缺证据不放行', async () => {
+  const T = NOW.getTime();
+  const f = await mkWorld({ curiosityDailySpendCap: 60, curiositySingleSpendCap: 30 });
+  try {
+    f.money(3000);
+    const st = f.world.state;
+    const hbBase = {
+      dayKey: '2026-12-27', deliveredToday: 2, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+      lastDeliveredAtMs: T + 3_600_000, idleTurnStartedAtMs: T + 3_600_000,
+      idleTurns: [{ startedAtMs: T, endedAtMs: T + 3000 }],
+    };
+    f.clockRef.now = new Date(T + 3_600_000 + 5000);
+    st.curiosityHeartbeat = structuredClone(hbBase);
+    st.curiositySpendBuckets = { '2026-12-27': 4000 };
+    st.curiositySpendReservations = [];
+    const blocked = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-multi-over');
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, 'CURIOSITY_GUARD_BLOCKED');
+    assert.equal(st.money.ownCash, 3000);
+    assert.deepEqual(st.curiositySpendBuckets, { '2026-12-27': 4000 });
+    assert.equal((st.curiositySpendReservations ?? []).length, 0);
+
+    st.curiositySpendBuckets = { '2026-12-27': 1000 };
+    const valid = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-multi-ok');
+    assert.equal(valid.ok, true);
+    assert.equal(valid.idle, true);
+    assert.equal(valid.dateKey, '2026-12-27');
+    const rsv = st.curiositySpendReservations.find((x) => x.reservationId === valid.reservationId);
+    assert.ok(rsv && rsv.status === 'active' && rsv.amountCents === 2800);
+    assert.deepEqual(st.curiositySpendBuckets, { '2026-12-27': 1000 }, '预占期不写桶');
+    consumeCuriosityReservationCents(st, valid.reservationId, 2800, T + 3000);
+    assert.deepEqual(st.curiositySpendBuckets, { '2026-12-27': 3800 }, '合法单只入原日一次');
+    consumeCuriosityReservationCents(st, valid.reservationId, 2800, T + 4000);
+    assert.deepEqual(st.curiositySpendBuckets, { '2026-12-27': 3800 }, '不重复入账');
+
+    st.curiosityHeartbeat = { ...structuredClone(hbBase), lastHumanAtMs: T + 1500 };
+    st.curiositySpendReservations = [];
+    const takeover = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-multi-takeover');
+    assert.equal(takeover.ok, false);
+    assert.equal(takeover.code, 'COOP_UNTRUSTED_SOURCE');
+    assert.equal((st.curiositySpendReservations ?? []).length, 0);
+
+    // 有投递记录但原回合证据缺失：不得默认当真人放行
+    st.curiosityHeartbeat = { ...structuredClone(hbBase), idleTurns: [] };
+    st.curiositySpendBuckets = { '2026-12-27': 4000 };
+    const missing = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-multi-missing');
+    assert.equal(missing.ok, false);
+    assert.equal(missing.code, 'COOP_UNTRUSTED_SOURCE');
+    assert.equal(st.money.ownCash, 3000);
+    assert.deepEqual(st.curiositySpendBuckets, { '2026-12-27': 4000 });
+    assert.equal((st.curiositySpendReservations ?? []).length, 0);
+
+    // 票据缺可信原始发起时点：不得默认放行
+    const noOrigin = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-no-origin', { authTimeExplicit: false });
+    assert.equal(noOrigin.ok, false);
+    assert.equal(noOrigin.code, 'COOP_UNTRUSTED_SOURCE');
+    assert.equal((st.curiositySpendReservations ?? []).length, 0);
+  } finally { await f.cleanup(); }
+});
+
+test('聚会支付身份与旧备货单凭据在状态归一化后保留', () => {
+  const ps = normPartyState({
+    activeHosted: { partyId: 'pty_a', theme: '茶会', curiositySpendKey: 'party_host:a' },
+    partySpendKeys: { pty_a: 'party_host:a', '': 'bad', pty_b: 42 },
+  });
+  assert.equal(ps.activeHosted.curiositySpendKey, 'party_host:a');
+  assert.deepEqual(ps.partySpendKeys, { pty_a: 'party_host:a' });
+  const baseRestock = {
+    owner: 'o', key: 'shop-item-1', shopId: 's', itemName: '票', itemKind: 'lounge_ticket',
+    stock: 1, unitPrice: 20,
+    payload: { itemName: '票', itemKind: 'lounge_ticket', quality: 'good', unitPrice: 20, stock: 1 },
+    prepCost: 11,
+  };
+  const legacy = normWhale({ shopRestock: { ...baseRestock, rollback: { prepCost: 11, curiositySpendKey: 'shop_item:old' } } });
+  assert.equal(legacy.shopRestock.rollback.curiositySpendKey, 'shop_item:old');
+  const both = normWhale({ shopRestock: { ...baseRestock, rollback: { prepCost: 11, curiosityReservationId: 'shopres:new', curiosityOriginDateKey: '2026-12-27', curiositySpendKey: 'shop_item:old' } } });
+  assert.equal(both.shopRestock.rollback.curiosityReservationId, 'shopres:new');
+  assert.equal(both.shopRestock.rollback.curiositySpendKey, 'shop_item:old', '并存时仍保留旧键但运行期优先新预占，不双退');
 });
