@@ -235,6 +235,11 @@ test('SH-01~06: 免费改名、换业态收费表/7天冷却/在途演出拦截/
   const shop = { id: 'shp_my_1', ownerPetId: 'pet_1', name: '旧茶摊', shopType: 'drink_shop', status: 'open', items: [tea] };
   globalThis.fetch = async (url, init) => {
     const u = String(url);
+    if (u.includes('/v1/whale-bank/info') && shop.shopType === 'agro_shop') {
+      return Response.json({ ok: true, data: { balance: 80, barometer: {
+        exchangeRateBps: 10000, buyFeeBps: 0, sellFeeBps: 1000, marketTaxBps: 300, depositRates: { d7: 0.01, d30: 0.05 },
+      } } });
+    }
     if (u.includes('/v1/shops?')) return Response.json({ ok: true, shops: [shop], towns: [] });
     if (u.includes('/v1/shops/shp_my_1') && init?.method === 'PATCH') {
       lastPatchBody = JSON.parse(String(init.body || '{}'));
