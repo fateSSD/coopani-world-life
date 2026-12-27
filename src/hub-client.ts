@@ -1810,7 +1810,7 @@ export async function hubTradeListing(
         reason: res.errorMessage || '成交总价超过本次预留上限，原交易键已封单不再成交。',
       };
     }
-    if (opts.capped && res.status === 404 && (!errorCode || errorCode === 'HTTP_404')) {
+    if (opts.capped && res.status === 404 && (!errorCode || errorCode === 'HTTP_404' || errorCode === 'NOT_FOUND')) {
       return {
         ok: false,
         unsupported: true,
@@ -1954,19 +1954,42 @@ export async function hubListErrands(
   return { ok: true, townId: res.data.townId ?? null, errands };
 }
 
+export interface HubErrandPayload {
+  townId: string;
+  errandKind: 'farm_care' | 'farm_full' | 'delivery' | 'custom' | string;
+  title: string;
+  rewardPrice: number;
+  estMinutes: number;
+  payload?: Record<string, unknown>;
+}
+
+export interface HubErrandRecord {
+  id: string;
+  townId: string;
+  requesterPetId: string;
+  errandKind: string;
+  title: string;
+  rewardPrice: number;
+  estMinutes: number;
+  status: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export async function hubCreateErrand(
   hubUrl: string,
   token: string,
-  payload: {
-    townId: string;
-    errandKind: 'farm_care' | 'farm_full' | 'delivery' | 'custom';
-    title: string;
-    rewardPrice: number;
-    estMinutes: number;
-    payload?: Record<string, unknown>;
-  },
+  payload: HubErrandPayload,
   timeoutMs = 4000,
-): Promise<{ ok: boolean; id?: string; expiresAt?: string; reason?: string }> {
+): Promise<{
+  ok: boolean;
+  id?: string;
+  expiresAt?: string;
+  reason?: string;
+  status?: number;
+  errorCode?: string;
+  uncertain?: boolean;
+}> {
   const res = await hubRequest<{ id: string; expiresAt: string }>(hubUrl, '/v1/errands', {
     method: 'POST',
     token,
@@ -1980,8 +2003,178 @@ export async function hubCreateErrand(
     },
     timeoutMs,
   });
-  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      reason: res.errorMessage,
+      status: res.status,
+      errorCode: res.errorCode,
+      uncertain: isUncertainHubFailure(res),
+    };
+  }
   return { ok: true, id: res.data.id, expiresAt: res.data.expiresAt };
+}
+
+function normHubErrandRecord(raw: unknown): HubErrandRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const id = typeof o.id === 'string' ? o.id.trim() : '';
+  const status = typeof o.status === 'string' ? o.status.trim() : '';
+  if (!id || !status) return null;
+  const title = typeof o.title === 'string' ? o.title : '';
+  const rewardPrice = Math.max(0, Math.round(Number(o.rewardPrice) || 0));
+  const estMinutes = Math.max(1, Math.round(Number(o.estMinutes) || 0));
+  return {
+    id,
+    townId: typeof o.townId === 'string' ? o.townId : '',
+    requesterPetId: typeof o.requesterPetId === 'string' ? o.requesterPetId : '',
+    errandKind: typeof o.errandKind === 'string' ? o.errandKind : '',
+    title,
+    rewardPrice,
+    estMinutes,
+    status,
+    expiresAt: typeof o.expiresAt === 'string' ? o.expiresAt : '',
+    createdAt: typeof o.createdAt === 'string' ? o.createdAt : '',
+  };
+}
+
+export interface HubErrandKeyedResult {
+  ok: boolean;
+  errand?: HubErrandRecord;
+  status?: number;
+  errorCode?: string;
+  reason?: string;
+  /** 明确 409 ERRAND_REQUEST_SEALED：原键已封且确认未创建。 */
+  sealed?: boolean;
+  /** 明确 409 ERRAND_REQUEST_CONFLICT：同键异参，非未成交。 */
+  conflict?: boolean;
+  /** 查无 404 ERRAND_REQUEST_NOT_FOUND：非终态（查询接口）。 */
+  notFound?: boolean;
+  /** 旧服不认识 keyed 路由（HTTP_404）：不代表未创建。 */
+  unsupported?: boolean;
+  uncertain?: boolean;
+}
+
+/** keyed 邻里委托：POST /v1/errands/keyed（201 创建 / 200 回放原单；sealIfAbsent 只回放或封住未创建键）。 */
+export async function hubCreateErrandKeyed(
+  hubUrl: string,
+  token: string,
+  payload: HubErrandPayload,
+  idempotencyKey: string,
+  opts: { sealIfAbsent?: boolean; timeoutMs?: number } = {},
+): Promise<HubErrandKeyedResult> {
+  const key = String(idempotencyKey || '').trim();
+  if (!key) return { ok: false, status: 400, errorCode: 'MISSING_IDEMPOTENCY_KEY', reason: '缺少委托幂等键。' };
+  const res = await hubRequest<any>(hubUrl, '/v1/errands/keyed', {
+    method: 'POST',
+    token,
+    headers: { 'Idempotency-Key': key },
+    body: {
+      townId: payload.townId,
+      errandKind: payload.errandKind,
+      title: payload.title,
+      rewardPrice: Math.round(payload.rewardPrice),
+      estMinutes: Math.max(5, Math.min(480, Math.round(payload.estMinutes))),
+      payload: payload.payload ?? {},
+      ...(opts.sealIfAbsent === true ? { sealIfAbsent: true } : {}),
+    },
+    timeoutMs: opts.timeoutMs ?? 4000,
+  });
+  if (!res.ok || !res.data) {
+    const code = res.errorCode;
+    if (res.status === 409 && code === 'ERRAND_REQUEST_SEALED') {
+      return {
+        ok: false, sealed: true, conflict: false, status: 409, errorCode: code,
+        reason: res.errorMessage || '原委托键已封存且确认未创建。',
+      };
+    }
+    if (res.status === 409 && code === 'ERRAND_REQUEST_CONFLICT') {
+      return {
+        ok: false, conflict: true, sealed: false, status: 409, errorCode: code,
+        reason: res.errorMessage || '同一委托键的原始意图不一致（非未成交）。',
+      };
+    }
+    if (res.status === 404 && (!code || code === 'HTTP_404' || code === 'NOT_FOUND')) {
+      return {
+        ok: false, unsupported: true, status: 404, errorCode: 'ERRAND_KEYED_UNSUPPORTED',
+        reason: res.errorMessage || '当前总服尚不支持 keyed 邻里委托接口。',
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: code,
+      reason: res.errorMessage || '城服委托请求未成功。',
+      uncertain: isUncertainHubFailure(res),
+    };
+  }
+  const errand = normHubErrandRecord(res.data);
+  if (!errand) {
+    return {
+      ok: false, uncertain: true, status: res.status, errorCode: 'ERRAND_RESPONSE_INVALID',
+      reason: '委托回执字段异常，保留原请求与预扣待核对。',
+    };
+  }
+  return { ok: true, errand, status: res.status };
+}
+
+/** keyed 委托原键核对：GET /v1/errands/keyed（仅本人；200 回放当前状态，404 NOT_FOUND 非终态）。 */
+export async function hubGetErrandKeyed(
+  hubUrl: string,
+  token: string,
+  idempotencyKey: string,
+  timeoutMs = 4000,
+): Promise<HubErrandKeyedResult> {
+  const key = String(idempotencyKey || '').trim();
+  if (!key) return { ok: false, status: 400, errorCode: 'MISSING_IDEMPOTENCY_KEY', reason: '缺少委托幂等键。' };
+  const res = await hubRequest<any>(hubUrl, '/v1/errands/keyed', {
+    method: 'GET',
+    token,
+    headers: { 'Idempotency-Key': key },
+    timeoutMs,
+  });
+  if (!res.ok || !res.data) {
+    const code = res.errorCode;
+    if (res.status === 404 && code === 'ERRAND_REQUEST_NOT_FOUND') {
+      return {
+        ok: false, notFound: true, status: 404, errorCode: code,
+        reason: res.errorMessage || '原委托键尚未查到创建记录（非终态）。',
+      };
+    }
+    if (res.status === 409 && code === 'ERRAND_REQUEST_SEALED') {
+      return {
+        ok: false, sealed: true, status: 409, errorCode: code,
+        reason: res.errorMessage || '原委托键已封存且确认未创建。',
+      };
+    }
+    if (res.status === 409 && code === 'ERRAND_REQUEST_CONFLICT') {
+      return {
+        ok: false, conflict: true, status: 409, errorCode: code,
+        reason: res.errorMessage || '同一委托键的原始意图不一致（非未成交）。',
+      };
+    }
+    if (res.status === 404 && (!code || code === 'HTTP_404' || code === 'NOT_FOUND')) {
+      return {
+        ok: false, unsupported: true, status: 404, errorCode: 'ERRAND_KEYED_UNSUPPORTED',
+        reason: res.errorMessage || '当前总服尚不支持 keyed 邻里委托接口。',
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: code,
+      reason: res.errorMessage || '核对原委托未成功。',
+      uncertain: isUncertainHubFailure(res),
+    };
+  }
+  const errand = normHubErrandRecord(res.data);
+  if (!errand) {
+    return {
+      ok: false, uncertain: true, status: res.status, errorCode: 'ERRAND_RESPONSE_INVALID',
+      reason: '原委托核对回执字段异常，保留原请求与预扣待核对。',
+    };
+  }
+  return { ok: true, errand, status: res.status };
 }
 
 export async function hubClaimErrand(
@@ -2026,14 +2219,22 @@ export async function hubCancelErrand(
   token: string,
   errandId: string,
   timeoutMs = 4000,
-): Promise<{ ok: boolean; reason?: string }> {
+): Promise<{ ok: boolean; reason?: string; status?: number; errorCode?: string; uncertain?: boolean }> {
   const res = await hubRequest(hubUrl, `/v1/errands/${encodeURIComponent(errandId)}/cancel`, {
     method: 'POST',
     token,
     body: {},
     timeoutMs,
   });
-  return res.ok ? { ok: true } : { ok: false, reason: res.errorMessage };
+  return res.ok
+    ? { ok: true, status: res.status }
+    : {
+        ok: false,
+        reason: res.errorMessage,
+        status: res.status,
+        errorCode: res.errorCode,
+        uncertain: isUncertainHubFailure(res),
+      };
 }
 
 export async function hubSyncInbox(
