@@ -135,7 +135,9 @@ export interface PendingShopRestock {
     cookedDishes?: ShopRestockRollbackDish[];
     prepCost?: number;
     energyCost?: number;
-    curiositySpendKey?: string;
+    /** 小店现备按原请求号/原日/分数持久预占的凭据（拒绝释放、未知保留、成功仅结算一次）。 */
+    curiosityReservationId?: string;
+    curiosityOriginDateKey?: string;
   };
 }
 
@@ -337,7 +339,8 @@ export function normWhale(raw: unknown): WhaleState | undefined {
       }
       if (nat(sr.rollback.prepCost) && sr.rollback.prepCost > 0) rb.prepCost = sr.rollback.prepCost;
       if (nat(sr.rollback.energyCost) && sr.rollback.energyCost > 0) rb.energyCost = sr.rollback.energyCost;
-      if (str(sr.rollback.curiositySpendKey)) rb.curiositySpendKey = sr.rollback.curiositySpendKey.slice(0, 160);
+      if (str(sr.rollback.curiosityReservationId)) rb.curiosityReservationId = sr.rollback.curiosityReservationId.slice(0, 160);
+      if (dayKey(sr.rollback.curiosityOriginDateKey)) rb.curiosityOriginDateKey = sr.rollback.curiosityOriginDateKey;
       nextSr.rollback = rb;
     }
     out.shopRestock = nextSr;

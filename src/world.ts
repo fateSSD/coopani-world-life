@@ -7597,7 +7597,7 @@ export class LifeWorld implements World {
   }
 
   /** 延迟扣款（分时活动/烹饪燃料等）先预占整笔额度，实际分时消费由 state.advance 记入原日桶，中断只退余量。 */
-  private reserveAutonomousSpend(amountYuan: number, now: Date, scope: string, opts?: { opId?: string }): (
+  private reserveAutonomousSpend(amountYuan: number, now: Date, scope: string, opts?: { opId?: string; walletDebited?: boolean; reservationId?: string }): (
     | { ok: true; idle: false }
     | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string }
     | { ok: false; reason: string }
@@ -7628,11 +7628,13 @@ export class LifeWorld implements World {
       return { ok: false, reason: gate.reason || '闲暇自主消费护栏拦截本次支出。' };
     }
     const reservation = reserveCuriositySpend(this.state as unknown as CuriositySpendStateSlice, {
+      ...(opts?.reservationId ? { reservationId: opts.reservationId } : {}),
       dateKey: hm.dateKey,
       amountCents,
       nowMs: now.getTime(),
       scope,
       ...(opts?.opId ? { opId: opts.opId } : {}),
+      ...(opts?.walletDebited === true ? { walletDebited: true } : {}),
     });
     this.writeGuardrailAudit({
       kind: 'reserve', scope, dateKey: hm.dateKey, amountCents, reservationId: reservation.reservationId,
@@ -7641,6 +7643,24 @@ export class LifeWorld implements World {
       dailySpentCents: gate.dailySpentCents, dailyReservedCents: gate.dailyReservedCents + amountCents,
     });
     return { ok: true, idle: true, dateKey: hm.dateKey, amountCents, reservationId: reservation.reservationId };
+  }
+
+  /** 小店现备：睡眠窗内按请求号/原日/整数分先持久预占一次（钱包已实扣故 walletDebited=true，不重复算可用余额）。 */
+  private reserveShopPrepSpend(prepCost: number, now: Date, requestKey: string):
+    | { ok: true; idle: false }
+    | { ok: true; idle: true; dateKey: string; reservationId: string }
+    | { ok: false; reason: string } {
+    const peek = this.peekAutonomousSpend(prepCost, now, 'shop_item');
+    if (!peek.ok) return { ok: false, reason: peek.reason };
+    if (!peek.idle) return { ok: true, idle: false };
+    const rsv = this.reserveAutonomousSpend(prepCost, now, 'shop_item', {
+      opId: requestKey,
+      walletDebited: true,
+      reservationId: `shopres:${requestKey}`,
+    });
+    if (!rsv.ok) return { ok: false, reason: rsv.reason };
+    if (!rsv.idle) return { ok: true, idle: false };
+    return { ok: true, idle: true, dateKey: rsv.dateKey, reservationId: rsv.reservationId };
   }
 
   private releaseAutonomousReservation(reservationId: string | undefined, now: Date, opts?: { refundConsumed?: boolean }): void {
@@ -16977,7 +16997,10 @@ export class LifeWorld implements World {
         }
         if (rb.prepCost && rb.prepCost > 0) {
           creditWallet(this.state, rb.prepCost, 'own', { countAsEarned: false });
-          if (rb.curiositySpendKey) this.refundAutonomousOp(rb.curiositySpendKey);
+          // 明确拒绝/本地失败：只释放本单预占（原桶从未计入，不冲任何别的账）；旧无预占单不碰日桶。
+          if (rb.curiosityReservationId) {
+            releaseCuriosityReservation(this.state as unknown as CuriositySpendStateSlice, rb.curiosityReservationId, now.getTime());
+          }
         }
         if (rb.energyCost && rb.energyCost > 0) {
           this.state.vitals.energy = Math.min(100, this.state.vitals.energy + rb.energyCost);
@@ -16986,6 +17009,7 @@ export class LifeWorld implements World {
 
       const pending = ledger.shopRestock;
       let activePending: PendingShopRestock | undefined;
+      const requestKey = pending?.key ?? `shop-item-${randomUUID()}`;
 
       if (pending) {
         const reqStock = params.stock === undefined ? pending.stock : Math.max(0, Math.min(99, Math.round(Number(params.stock))));
@@ -17520,16 +17544,16 @@ export class LifeWorld implements World {
               if (this.state.vitals.energy < energyCost) {
                 return { ok: false, text: `现备「${itemName}」×${needQty} 需要精力 ${energyCost}，先歇会儿再来备菜吧。` };
               }
-              const shopPrepSpendKey = `shop_item:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
-              const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item', { opKey: shopPrepSpendKey });
-              if (!shopPrepGuard.ok) return { ok: false, text: shopPrepGuard.reason };
+              const shopPrepAuth = this.reserveShopPrepSpend(prepCost, now, requestKey);
+              if (!shopPrepAuth.ok) return { ok: false, text: shopPrepAuth.reason };
               const deb = debitWallet(this.state, { amount: prepCost, scope: 'own_only' });
               if (!deb.ok) {
+                if (shopPrepAuth.idle) this.releaseAutonomousReservation(shopPrepAuth.reservationId, now);
                 return { ok: false, text: `现备「${itemName}」×${needQty} 需自有资金 ¥${prepCost} 采购食材，余额不足（缺 ¥${deb.shortfall}）。` };
               }
-              if (shopPrepGuard.idle) {
-                shopPrepGuard.commit(this.state);
-                rb.curiositySpendKey = shopPrepSpendKey;
+              if (shopPrepAuth.idle) {
+                rb.curiosityReservationId = shopPrepAuth.reservationId;
+                rb.curiosityOriginDateKey = shopPrepAuth.dateKey;
               }
               this.state.vitals.energy = Math.max(0, this.state.vitals.energy - energyCost);
               rb.prepCost = prepCost;
@@ -17648,16 +17672,16 @@ export class LifeWorld implements World {
               if (this.state.vitals.energy < energyCost) {
                 return { ok: false, text: `现制「${itemName}」×${needQty} 需要精力 ${energyCost}，先歇会儿或吃点东西再营业吧。` };
               }
-              const shopPrepSpendKey = `shop_item:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
-              const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item', { opKey: shopPrepSpendKey });
-              if (!shopPrepGuard.ok) return { ok: false, text: shopPrepGuard.reason };
+              const shopPrepAuth = this.reserveShopPrepSpend(prepCost, now, requestKey);
+              if (!shopPrepAuth.ok) return { ok: false, text: shopPrepAuth.reason };
               const deb = debitWallet(this.state, { amount: prepCost, scope: 'own_only' });
               if (!deb.ok) {
+                if (shopPrepAuth.idle) this.releaseAutonomousReservation(shopPrepAuth.reservationId, now);
                 return { ok: false, text: `现制「${itemName}」×${needQty} 需自有资金 ¥${prepCost} 备料成本，余额不足（缺 ¥${deb.shortfall}）。` };
               }
-              if (shopPrepGuard.idle) {
-                shopPrepGuard.commit(this.state);
-                rb.curiositySpendKey = shopPrepSpendKey;
+              if (shopPrepAuth.idle) {
+                rb.curiosityReservationId = shopPrepAuth.reservationId;
+                rb.curiosityOriginDateKey = shopPrepAuth.dateKey;
               }
               this.state.vitals.energy = Math.max(0, this.state.vitals.energy - energyCost);
               rb.prepCost = prepCost;
@@ -17682,16 +17706,16 @@ export class LifeWorld implements World {
             if (this.state.vitals.energy < energyCost) {
               return { ok: false, text: `备货「${itemName}」×${needQty} 需要精力 ${energyCost}，先歇会儿或吃点东西再营业吧。` };
             }
-            const shopPrepSpendKey = `shop_item:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
-            const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item', { opKey: shopPrepSpendKey });
-            if (!shopPrepGuard.ok) return { ok: false, text: shopPrepGuard.reason };
+            const shopPrepAuth = this.reserveShopPrepSpend(prepCost, now, requestKey);
+            if (!shopPrepAuth.ok) return { ok: false, text: shopPrepAuth.reason };
             const deb = debitWallet(this.state, { amount: prepCost, scope: 'own_only' });
             if (!deb.ok) {
+              if (shopPrepAuth.idle) this.releaseAutonomousReservation(shopPrepAuth.reservationId, now);
               return { ok: false, text: `备货「${itemName}」×${needQty} 需自有资金 ¥${prepCost} 备料成本，余额不足（缺 ¥${deb.shortfall}）。` };
             }
-            if (shopPrepGuard.idle) {
-              shopPrepGuard.commit(this.state);
-              rb.curiositySpendKey = shopPrepSpendKey;
+            if (shopPrepAuth.idle) {
+              rb.curiosityReservationId = shopPrepAuth.reservationId;
+              rb.curiosityOriginDateKey = shopPrepAuth.dateKey;
             }
             this.state.vitals.energy = Math.max(0, this.state.vitals.energy - energyCost);
             rb.prepCost = prepCost;
@@ -17740,7 +17764,7 @@ export class LifeWorld implements World {
         };
         activePending = {
           owner,
-          key: `shop-item-${randomUUID()}`,
+          key: requestKey,
           shopId,
           ...(params.itemId ? { itemId: params.itemId } : {}),
           itemName,
@@ -17784,6 +17808,18 @@ export class LifeWorld implements World {
       }
 
       delete ledger.shopRestock;
+      // 成功仅结算一次：把原请求号的持久预占按原日实际分数转入日桶（保留未知期间额度占用，不重复计）。
+      {
+        const settledRsvId = activePending.rollback?.curiosityReservationId;
+        if (settledRsvId && activePending.prepCost && activePending.prepCost > 0) {
+          consumeCuriosityReservationCents(
+            this.state as unknown as CuriositySpendStateSlice,
+            settledRsvId,
+            Math.round(activePending.prepCost * 100),
+            now.getTime(),
+          );
+        }
+      }
       const retStock = Math.max(0, Number(res.returnedStock ?? 0));
       let restoredQty = 0;
       if (retStock > 0) {
