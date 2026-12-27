@@ -87,6 +87,12 @@ export interface UiHomeRoomSlotView {
   tierLabel: string;
   comfort: number;
   effectText: string;
+  /** 室友共享家具（只读展示；仅公共四区，严格排除卧室）。 */
+  shared?: boolean;
+  sharedItemId?: string;
+  sharedItemName?: string;
+  sharedComfort?: number;
+  sharedEffectText?: string;
 }
 
 export interface UiHomeRoomView {
@@ -137,6 +143,12 @@ export interface UiSnapshotV2 {
     homeComfortTitle: string;
     effectiveComfortScore: number;
     effectiveComfortTitle: string;
+    /** 室友共享舒适度贡献（公共 12 槽逐槽取高，封顶 261，不削自家）。 */
+    sharedComfortScore?: number;
+    sharedComfortCap?: number;
+    sharedPassiveItems?: Array<{ id: string; name: string }>;
+    selfPassiveItems?: Array<{ id: string; name: string }>;
+    sharedComfortItemIds?: string[];
     sleepLinkUnlocked: boolean;
     ownedIds: string[];
     ownedCount: number;
@@ -347,6 +359,15 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   const bedPlaced = decor?.placed?.['bedroom.furniture'];
   const sleepLinkUnlocked = bedPlaced === 'bd_bed_single' || bedPlaced === 'bd_bed_whale';
 
+  const sharedPublicItems = (decor?.sharedPublicItemIds ?? [])
+    .map((id) => byId.get(id))
+    .filter((x): x is HomeDecorItemDef => Boolean(x && x.room !== 'bedroom'));
+  const sharedBySlot = new Map<string, HomeDecorItemDef>();
+  for (const it of sharedPublicItems) {
+    const key = `${it.room}.${it.slot}`;
+    const prev = sharedBySlot.get(key);
+    if (!prev || it.comfort > prev.comfort) sharedBySlot.set(key, it);
+  }
   const rooms: UiHomeRoomView[] = ROOM_ORDER.map((rid) => ({
     id: rid,
     label: HOME_ROOM_LABEL[rid],
@@ -354,14 +375,22 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     slots: SLOT_ORDER.map((sid) => {
       const itemId = decor?.placed?.[`${rid}.${sid}`] ?? null;
       const item = itemId ? byId.get(itemId) : undefined;
+      const sharedItem = !item && rid !== 'bedroom' ? sharedBySlot.get(`${rid}.${sid}`) : undefined;
       return {
         slot: sid,
         slotLabel: HOME_SLOT_LABEL[sid],
         itemId: item?.id ?? null,
-        itemName: item?.name ?? '空槽位',
+        itemName: item?.name ?? (sharedItem ? sharedItem.name : '空槽位'),
         tierLabel: item ? HOME_ITEM_TIER_LABEL[item.tier] : '',
         comfort: item?.comfort ?? 0,
-        effectText: item?.effectText ?? '尚未摆放家居（可由桌宠添置，也可在家具市场协助挑选）',
+        effectText: item?.effectText ?? (sharedItem ? sharedItem.effectText : '尚未摆放家居（可由桌宠添置，也可在家具市场协助挑选）'),
+        ...(sharedItem ? {
+          shared: true,
+          sharedItemId: sharedItem.id,
+          sharedItemName: sharedItem.name,
+          sharedComfort: sharedItem.comfort,
+          sharedEffectText: sharedItem.effectText,
+        } : {}),
       };
     }),
   }));
@@ -495,6 +524,17 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       homeComfortTitle: homePassives.comfortTitle || '朴素小家',
       effectiveComfortScore: effectiveHomePassives.comfortScore,
       effectiveComfortTitle: effectiveHomePassives.comfortTitle || '朴素小家',
+      sharedComfortScore: homePassives.sharedComfortScore,
+      sharedComfortCap: homePassives.sharedComfortCap,
+      sharedPassiveItems: homePassives.sharedPassiveItemIds
+        .map((id) => byId.get(id))
+        .filter((x): x is HomeDecorItemDef => Boolean(x))
+        .map((x) => ({ id: x.id, name: x.name })),
+      selfPassiveItems: homePassives.selfPassiveItemIds
+        .map((id) => byId.get(id))
+        .filter((x): x is HomeDecorItemDef => Boolean(x))
+        .map((x) => ({ id: x.id, name: x.name })),
+      sharedComfortItemIds: [...homePassives.sharedComfortItemIds],
       sleepLinkUnlocked,
       ownedIds: [...(decor?.ownedIds ?? [])],
       ownedCount: (decor?.ownedIds ?? []).length,

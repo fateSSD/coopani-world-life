@@ -1933,8 +1933,98 @@ export interface FailedPantryPlan {
 
 export type PantryConsumptionPlan = PlannedPantryConsumption | FailedPantryPlan;
 
-function parseQualityToken(tok: string): OutputQualityId | undefined {
+export type PantryQualityFilter = OutputQualityId | 'ungraded';
+
+export interface PlannedDefaultPickItem {
+  itemId: string;
+  name: string;
+  origin: PantryItem['origin'];
+  quality?: OutputQualityId;
+  qualityLabel: string;
+  qty: number;
+}
+
+const FARM_EXTRA_INGREDIENT_NAMES: Readonly<Record<string, string>> = {
+  egg: '鲜鸡蛋',
+  milk: '鲜牛奶',
+  quail_egg: '鹌鹑蛋',
+  duck_egg: '鸭蛋',
+  pigeon_egg: '鸽蛋',
+  goose_egg: '鹅蛋',
+  goat_milk: '鲜羊奶',
+  chicken_meat: '土鸡肉',
+  beef: '牛肉',
+  duck_meat: '鸭肉',
+  pigeon_meat: '鸽肉',
+  mutton: '羊肉',
+  pork: '猪肉',
+  fresh_fish: '鲜鱼',
+  crucian_fish: '嫩鲫鱼',
+  river_shrimp: '鲜河虾',
+  black_carp: '青鱼',
+  mandarin_fish: '肥鳜鱼',
+  pearl: '淡水珍珠',
+  goose_down: '落羽鹅绒',
+  rabbit_fur: '白兔绒',
+  beeswax: '天然蜂蜡',
+  silk_cocoon: '羽化空蚕茧',
+  wool: '细羊毛',
+  lz_gourd_blank: '葫芦坯',
+  bj_tuer_blank: '素坯兔儿爷',
+  organic_fertilizer: '有机花肥',
+  fish_bait: '鱼饵',
+  honey: '百花蜂蜜',
+  spice_pack: '花椒料包',
+  sweet_sauce: '京式甜面酱',
+  lily_dry: '兰州甜百合干',
+  wild_rice_stem: '春笋',
+  chestnut: '怀柔板栗仁',
+};
+
+export function farmIngredientDisplayName(id: string): string {
+  const raw = String(id || '').trim();
+  const low = raw.toLowerCase();
+  if (!low) return '';
+  const seed = SEEDS.find((s) => s.id.toLowerCase() === low);
+  if (seed) return seed.name;
+  return FARM_EXTRA_INGREDIENT_NAMES[low] ?? raw;
+}
+
+const CHOICE_NEGATION_RE = /^(?:不要|不用|别用|不选|排除|去掉|除了|非|not\b|no\b|exclude\b|without\b|except\b)|(?:不要|不用|别用|不选|排除)/i;
+
+export function validateRawIngredientChoices(
+  raw: unknown,
+): { ok: true; choices?: Record<string, string> } | { ok: false; reason: string } {
+  if (raw === undefined || raw === null) return { ok: true, choices: undefined };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, reason: 'ingredientChoices 必须是键值对对象（例如 {"主料": "spinach:good"}），已拒绝本次选料（零扣料）。' };
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) return { ok: true, choices: undefined };
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    const key = String(k ?? '').trim();
+    if (!key) {
+      return { ok: false, reason: 'ingredientChoices 包含空白键名，已拒绝本次选料（零扣料）。' };
+    }
+    if (typeof v !== 'string' || !v.trim()) {
+      return { ok: false, reason: `ingredientChoices 键「${key}」的值为空或非字符串，已拒绝本次选料（零扣料）。` };
+    }
+    const val = v.trim();
+    if (CHOICE_NEGATION_RE.test(val)) {
+      return { ok: false, reason: `ingredientChoices 键「${key}」的值「${val}」包含否定/排除写法，请直接指定要使用的原料名或 id（零扣料）。` };
+    }
+    if (Object.prototype.hasOwnProperty.call(out, key) && out[key] !== val) {
+      return { ok: false, reason: `ingredientChoices 键「${key}」存在冲突取值，已拒绝本次选料（零扣料）。` };
+    }
+    out[key] = val;
+  }
+  return { ok: true, choices: out };
+}
+
+function parseQualityToken(tok: string): PantryQualityFilter | undefined {
   const t = String(tok ?? '').trim().toLowerCase();
+  if (t === 'ungraded' || t === 'none' || t === '无级' || t === '老档') return 'ungraded';
   if (t === 'common' || t === 'normal' || t === '普通') return 'common';
   if (t === 'good' || t === '良品' || t === '良好') return 'good';
   if (t === 'fine' || t === '精品') return 'fine';
@@ -1942,7 +2032,19 @@ function parseQualityToken(tok: string): OutputQualityId | undefined {
   return undefined;
 }
 
-function parseChoiceQuery(raw: string): { head: string; quality?: OutputQualityId; badSuffix?: string } {
+function formatQualityFilterLabel(q?: PantryQualityFilter): string {
+  if (!q) return '';
+  if (q === 'ungraded') return '无级';
+  return OUTPUT_QUALITY_META[q].label;
+}
+
+function matchesQualityFilter(itemQuality: OutputQualityId | undefined, filter?: PantryQualityFilter): boolean {
+  if (!filter) return true;
+  if (filter === 'ungraded') return itemQuality === undefined;
+  return itemQuality === filter;
+}
+
+function parseChoiceQuery(raw: string): { head: string; quality?: PantryQualityFilter; badSuffix?: string } {
   const s = String(raw ?? '').trim();
   const m = s.match(/^(.+?)[:：]([^:：]+)$/);
   if (m) {
@@ -1952,33 +2054,6 @@ function parseChoiceQuery(raw: string): { head: string; quality?: OutputQualityI
     return { head: s, badSuffix: suffix };
   }
   return { head: s };
-}
-
-function resolveSlotChoice(req: RecipeIngredientNeed, index: number, choices?: Record<string, string>): string | undefined {
-  if (!choices) return undefined;
-  const direct = choices[String(req.label ?? '')] ?? choices[String(index)];
-  if (typeof direct === 'string' && direct.trim()) {
-    const dv = direct.trim();
-    const dq = parseQualityToken(dv);
-    if (dq && req.anyOf.length === 1) return `${req.anyOf[0]}:${dv}`;
-    return direct;
-  }
-  for (const [k, v] of Object.entries(choices)) {
-    if (typeof v !== 'string' || !v.trim()) continue;
-    const key = String(k).trim();
-    const keyHit = req.anyOf.some((id) => id.toLowerCase() === key.toLowerCase());
-    if (!keyHit) continue;
-    const val = v.trim();
-    const q = parseQualityToken(val);
-    if (q) return `${key}:${val}`;
-    const parsed = parseChoiceQuery(val);
-    // 带冒号（合法品质约束或非法后缀）必须原样交给 parseChoiceQuery，不能因单候选槽跳过
-    if (parsed.quality || parsed.badSuffix !== undefined) return val;
-    // 避免重叠槽用 itemId 作键时误命中单候选固定槽：仅当值是不带品质的另一个候选名才跳过
-    if (req.anyOf.length <= 1 && !resolveChoiceCandidate(val, req.anyOf) && inferIngredientId(val).matched) continue;
-    return v;
-  }
-  return undefined;
 }
 
 function resolveChoiceCandidate(head: string, anyOf: readonly string[]): string | undefined {
@@ -1993,23 +2068,104 @@ function resolveChoiceCandidate(head: string, anyOf: readonly string[]): string 
   return undefined;
 }
 
+interface MatchedSlotChoice {
+  key: string;
+  rawValue: string;
+  candidateId?: string;
+  quality?: PantryQualityFilter;
+  badSuffix?: string;
+  badCandidateHead?: string;
+}
+
+function resolveCandidateKeyExact(rawKey: string, anyOf: readonly string[]): string | undefined {
+  const q = String(rawKey ?? '').trim().toLowerCase();
+  if (!q) return undefined;
+  for (const id of anyOf) {
+    const low = id.toLowerCase();
+    if (low === q) return id;
+    const seed = SEEDS.find((s) => s.id.toLowerCase() === low);
+    if (seed && (seed.name.toLowerCase() === q || seed.aliases.some((a) => a.toLowerCase() === q))) return id;
+    const extra = FARM_EXTRA_INGREDIENT_NAMES[low];
+    if (extra && extra.toLowerCase() === q) return id;
+  }
+  return undefined;
+}
+
+function collectSlotChoices(
+  req: RecipeIngredientNeed,
+  index: number,
+  choices?: Record<string, string>,
+): MatchedSlotChoice[] {
+  if (!choices) return [];
+  const labelKey = String(req.label ?? '').trim();
+  const idxKey = String(index);
+  const matched: MatchedSlotChoice[] = [];
+
+  for (const [rawKey, rawVal] of Object.entries(choices)) {
+    const key = String(rawKey).trim();
+    const val = String(rawVal).trim();
+    const isLabel = Boolean(labelKey && key === labelKey);
+    const isIdx = key === idxKey;
+    let keyCandidateId: string | undefined;
+    if (!isLabel && !isIdx) {
+      keyCandidateId = resolveCandidateKeyExact(key, req.anyOf);
+      if (!keyCandidateId) continue;
+    }
+
+    const bareQ = parseQualityToken(val);
+    if (bareQ) {
+      const targetCand = keyCandidateId ?? (req.anyOf.length === 1 ? req.anyOf[0] : undefined);
+      matched.push({ key, rawValue: val, ...(targetCand ? { candidateId: targetCand } : {}), quality: bareQ });
+      continue;
+    }
+
+    const parsed = parseChoiceQuery(val);
+    if (parsed.badSuffix !== undefined) {
+      matched.push({ key, rawValue: val, badSuffix: parsed.badSuffix });
+      continue;
+    }
+
+    const cand = resolveChoiceCandidate(parsed.head, req.anyOf);
+    // 保留 { sweet_potato: 'spinach' } 兼容：当以候选 id/别名作键且值为另一个合法原料（不带品质后缀）时，单候选固定槽跳过，交给重叠多候选槽消费
+    if (!isLabel && !isIdx && !parsed.quality && req.anyOf.length <= 1 && !cand && inferIngredientId(val).matched) {
+      continue;
+    }
+    if (!cand) {
+      matched.push({ key, rawValue: val, badCandidateHead: parsed.head });
+      continue;
+    }
+    matched.push({ key, rawValue: val, candidateId: cand, ...(parsed.quality ? { quality: parsed.quality } : {}) });
+  }
+  return matched;
+}
+
 export function planRecipeIngredientConsumption(
   pantry: readonly PantryItem[],
   ingredients: readonly RecipeIngredientNeed[],
-  choices?: Record<string, string>,
+  choices?: unknown,
 ): PantryConsumptionPlan {
+  const checkedChoices = validateRawIngredientChoices(choices);
+  if (!checkedChoices.ok) {
+    return { ok: false, reason: checkedChoices.reason, candidates: [] };
+  }
+  const cleanChoices = checkedChoices.choices;
   const rem = pantry.map((p) => Math.max(0, Math.round(Number(p.qty) || 0)));
   const itemOf = (i: number) => pantry[i]!;
   const idOf = (p: PantryItem) => p.itemId || inferIngredientId(p.name).itemId;
+  const originGroupOf = (o: PantryItem['origin']): 'home' | 'buy' => (o === 'home-grown' || o === 'ranch' ? 'home' : 'buy');
+  const originGroupRank = (g: 'home' | 'buy') => (g === 'home' ? 0 : 1);
   const originRank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
+  const batchQualityRank = (q?: OutputQualityId) => (
+    q === undefined ? 0 : q === 'common' ? 1 : q === 'good' ? 2 : q === 'fine' ? 3 : 4
+  );
 
-  const collectRemainders = (ids: readonly string[], qFilter?: OutputQualityId): FailedPantryPlanCandidate[] => {
+  const collectRemainders = (ids: readonly string[], qFilter?: PantryQualityFilter): FailedPantryPlanCandidate[] => {
     const agg = new Map<string, FailedPantryPlanCandidate>();
     for (let i = 0; i < pantry.length; i++) {
       const p = itemOf(i);
       const id = idOf(p);
       if (!ids.some((x) => x.toLowerCase() === id.toLowerCase())) continue;
-      if (qFilter && p.quality !== qFilter) continue;
+      if (!matchesQualityFilter(p.quality, qFilter)) continue;
       const k = `${id}|${p.quality ?? ''}`;
       const cur = agg.get(k);
       const avail = rem[i] ?? 0;
@@ -2019,7 +2175,7 @@ export function planRecipeIngredientConsumption(
     const out = Array.from(agg.values());
     for (const id of ids) {
       if (!out.some((x) => x.itemId.toLowerCase() === id.toLowerCase())) {
-        out.push({ itemId: id, name: id, qty: 0 });
+        out.push({ itemId: id, name: farmIngredientDisplayName(id), qty: 0 });
       }
     }
     return out;
@@ -2034,47 +2190,158 @@ export function planRecipeIngredientConsumption(
     anyOf: readonly string[];
     fixed: boolean;
     candidateId?: string;
-    quality?: OutputQualityId;
+    quality?: PantryQualityFilter;
     takes?: PlannedConsumptionTake[];
   };
   const slots: SlotPlan[] = [];
+  const consumedKeys = new Set<string>();
   for (let index = 0; index < ingredients.length; index++) {
     const req = ingredients[index]!;
     const label = req.label ?? `槽位${index + 1}`;
     const qty = Math.max(0, Math.round(Number(req.qty) || 0));
-    const rawChoice = resolveSlotChoice(req, index, choices);
-    if (rawChoice !== undefined) {
-      const parsed = parseChoiceQuery(rawChoice);
-      if (parsed.badSuffix !== undefined) {
-        const candidates = collectRemainders(req.anyOf);
-        return {
-          ok: false,
-          reason: `槽位「${label}」指定的品质后缀「${parsed.badSuffix}」不在合法品质（普通/良品/精品/臻品）内，已拒绝选料。各候选余量：${fmtRemain(candidates)}`,
-          candidates,
-        };
+    const matches = collectSlotChoices(req, index, cleanChoices);
+    if (matches.length > 0) {
+      for (const m of matches) {
+        if (m.badSuffix !== undefined) {
+          const candidates = collectRemainders(req.anyOf);
+          return {
+            ok: false,
+            reason: `槽位「${label}」指定的品质后缀「${m.badSuffix}」不在合法品质（普通/良品/精品/臻品/无级）内，已拒绝选料。各候选余量：${fmtRemain(candidates)}`,
+            candidates,
+          };
+        }
+        if (m.badCandidateHead !== undefined) {
+          const candidates = collectRemainders(req.anyOf);
+          const allowedNames = req.anyOf.map((id) => farmIngredientDisplayName(id)).join('/');
+          return {
+            ok: false,
+            reason: `槽位「${label}」指定的原料「${m.badCandidateHead}」不在可选范围内（需为：${allowedNames}）。各候选余量：${fmtRemain(candidates)}`,
+            candidates,
+          };
+        }
       }
-      const cand = resolveChoiceCandidate(parsed.head, req.anyOf);
-      if (!cand) {
-        const candidates = collectRemainders(req.anyOf);
-        return {
-          ok: false,
-          reason: `槽位「${label}」指定的原料「${parsed.head}」不在可选范围内（需为：${req.anyOf.join('/')}）。各候选余量：${fmtRemain(candidates)}`,
-          candidates,
-        };
+      // 同一槽位若被多个键命中，必须指向一致的候选与品质，冲突一律零扣拒收
+      let chosenCand: string | undefined;
+      let chosenQuality: PantryQualityFilter | undefined;
+      for (const m of matches) {
+        if (m.candidateId) {
+          if (chosenCand && chosenCand.toLowerCase() !== m.candidateId.toLowerCase()) {
+            const candidates = collectRemainders(req.anyOf);
+            return {
+              ok: false,
+              reason: `槽位「${label}」收到冲突的选料指定（${matches.map((x) => `${x.key}=${x.rawValue}`).join(' vs ')}），已拒绝选料（零扣料）。各候选余量：${fmtRemain(candidates)}`,
+              candidates,
+            };
+          }
+          chosenCand = m.candidateId;
+        }
+        if (m.quality) {
+          if (chosenQuality && chosenQuality !== m.quality) {
+            const candidates = collectRemainders(req.anyOf);
+            return {
+              ok: false,
+              reason: `槽位「${label}」收到冲突的品质指定（${matches.map((x) => `${x.key}=${x.rawValue}`).join(' vs ')}），已拒绝选料（零扣料）。各候选余量：${fmtRemain(candidates)}`,
+              candidates,
+            };
+          }
+          chosenQuality = m.quality;
+        }
+        consumedKeys.add(m.key);
       }
-      slots.push({ index, label, qty, anyOf: req.anyOf, fixed: true, candidateId: cand, ...(parsed.quality ? { quality: parsed.quality } : {}) });
+      const fixedId = chosenCand ?? (req.anyOf.length === 1 ? req.anyOf[0] : undefined);
+      slots.push({
+        index,
+        label,
+        qty,
+        anyOf: req.anyOf,
+        fixed: Boolean(fixedId),
+        ...(fixedId ? { candidateId: fixedId } : {}),
+        ...(chosenQuality ? { quality: chosenQuality } : {}),
+      });
     } else {
       const fixedId = req.anyOf.length === 1 ? req.anyOf[0] : undefined;
       slots.push({ index, label, qty, anyOf: req.anyOf, fixed: Boolean(fixedId), ...(fixedId ? { candidateId: fixedId } : {}) });
     }
   }
 
-  const batchSort = (a: number, b: number) => {
+  if (cleanChoices) {
+    const unconsumed = Object.keys(cleanChoices).filter((k) => !consumedKeys.has(k));
+    if (unconsumed.length > 0) {
+      return {
+        ok: false,
+        reason: `存在未匹配到任何配方槽位的选料键：${unconsumed.join('、')}，已拒绝选料（零扣料）。`,
+        candidates: [],
+      };
+    }
+  }
+
+  const sameGroupBatchSort = (a: number, b: number) => {
     const pa = itemOf(a);
     const pb = itemOf(b);
-    return qualityRank(pa.quality) - qualityRank(pb.quality)
+    return batchQualityRank(pa.quality) - batchQualityRank(pb.quality)
       || originRank(pa.origin) - originRank(pb.origin)
+      || String(pa.acquiredAt || '').localeCompare(String(pb.acquiredAt || ''))
+      || String(pa.id || '').localeCompare(String(pb.id || ''))
       || a - b;
+  };
+
+  const refPriceForGroup = (itemId: string, batchIndices: readonly number[]): number => {
+    let minUnit = Infinity;
+    for (const idx of batchIndices) {
+      const uc = Number(itemOf(idx).unitCost);
+      if (Number.isFinite(uc) && uc > 0 && uc < minUnit) minUnit = uc;
+    }
+    if (Number.isFinite(minUnit)) return minUnit;
+    const sd = SEEDS.find((s) => s.id.toLowerCase() === itemId.toLowerCase());
+    if (sd && Number.isFinite(sd.price)) return sd.price;
+    return Infinity;
+  };
+
+  const orderIndicesByOriginGroup = (slot: SlotPlan, rawIndices: readonly number[]): number[] => {
+    type GroupEntry = {
+      itemId: string;
+      originGroup: 'home' | 'buy';
+      remQty: number;
+      refPrice: number;
+      declIndex: number;
+      indices: number[];
+    };
+    const groups = new Map<string, GroupEntry>();
+    for (const idx of rawIndices) {
+      const p = itemOf(idx);
+      const id = idOf(p).toLowerCase();
+      const og = originGroupOf(p.origin);
+      const gk = `${id}|${og}`;
+      let g = groups.get(gk);
+      if (!g) {
+        const declIndex = slot.anyOf.findIndex((x) => x.toLowerCase() === id);
+        g = {
+          itemId: id,
+          originGroup: og,
+          remQty: 0,
+          refPrice: Infinity,
+          declIndex: declIndex >= 0 ? declIndex : 999,
+          indices: [],
+        };
+        groups.set(gk, g);
+      }
+      g.remQty += rem[idx] ?? 0;
+      g.indices.push(idx);
+    }
+    const list = Array.from(groups.values());
+    for (const g of list) {
+      g.indices.sort(sameGroupBatchSort);
+      g.refPrice = refPriceForGroup(g.itemId, g.indices);
+    }
+    list.sort((a, b) =>
+      originGroupRank(a.originGroup) - originGroupRank(b.originGroup)
+      || b.remQty - a.remQty
+      || a.refPrice - b.refPrice
+      || a.declIndex - b.declIndex
+      || a.itemId.localeCompare(b.itemId));
+    const ordered: number[] = [];
+    for (const g of list) ordered.push(...g.indices);
+    return ordered;
   };
 
   // 1) 约束更紧优先：固定单候选 / 显式指定槽先分配；带指定品质的固定槽优先
@@ -2085,15 +2352,15 @@ export function planRecipeIngredientConsumption(
     .map((x) => x.slot);
   for (const slot of fixedOrder) {
     const candId = slot.candidateId!;
-    const indices: number[] = [];
+    const rawIndices: number[] = [];
     for (let i = 0; i < pantry.length; i++) {
       const p = itemOf(i);
       if ((rem[i] ?? 0) <= 0) continue;
       if (idOf(p).toLowerCase() !== candId.toLowerCase()) continue;
-      if (slot.quality && p.quality !== slot.quality) continue;
-      indices.push(i);
+      if (!matchesQualityFilter(p.quality, slot.quality)) continue;
+      rawIndices.push(i);
     }
-    indices.sort(batchSort);
+    const indices = orderIndicesByOriginGroup(slot, rawIndices);
     let need = slot.qty;
     const takes: PlannedConsumptionTake[] = [];
     for (const idx of indices) {
@@ -2111,34 +2378,39 @@ export function planRecipeIngredientConsumption(
       const candidates = collectRemainders(slot.anyOf, slot.quality);
       const chosen = slot.anyOf.find((id) => id.toLowerCase() === candId.toLowerCase()) ?? candId;
       const avail = candidates.filter((c) => c.itemId.toLowerCase() === chosen.toLowerCase()).reduce((s, c) => s + c.qty, 0);
-      const explicitTag = slot.quality ? `【${OUTPUT_QUALITY_META[slot.quality].label}】` : '';
+      const explicitTag = slot.quality ? `【${formatQualityFilterLabel(slot.quality)}】` : '';
       return {
         ok: false,
-        reason: `槽位「${slot.label}」指定原料「${chosen}${explicitTag}」不足（需 ${slot.qty}，仅余 ${avail}；绝不混扣其他候选）。各候选余量：${fmtRemain(candidates)}`,
+        reason: `槽位「${slot.label}」指定原料「${farmIngredientDisplayName(chosen)}${explicitTag}」不足（需 ${slot.qty}，仅余 ${avail}；绝不混扣其他候选）。各候选余量：${fmtRemain(candidates)}`,
         candidates,
       };
     }
     slot.takes = takes;
   }
 
-  // 2) 多候选灵活槽：必要时回溯保证重叠候选可满足
-  const flexible = slots.filter((s) => !s.fixed);
+  // 2) 多候选灵活槽（显式品质灵活槽先于无品质灵活槽）：按 (itemId, originGroup) 排序后回溯求解
+  const flexible = slots
+    .filter((s) => !s.fixed)
+    .map((slot, order) => ({ slot, order }))
+    .sort((a, b) => Number(Boolean(b.slot.quality)) - Number(Boolean(a.slot.quality)) || a.order - b.order)
+    .map((x) => x.slot);
   const availFor = (slot: SlotPlan): number[] => {
     const out: number[] = [];
     for (let i = 0; i < pantry.length; i++) {
       const p = itemOf(i);
       if ((rem[i] ?? 0) <= 0) continue;
       if (!slot.anyOf.some((id) => id.toLowerCase() === idOf(p).toLowerCase())) continue;
+      if (!matchesQualityFilter(p.quality, slot.quality)) continue;
       out.push(i);
     }
-    return out;
+    return orderIndicesByOriginGroup(slot, out);
   };
   let failedFlex: { slot: SlotPlan; candidates: FailedPantryPlanCandidate[]; availMap: Array<{ itemId: string; qty: number }> } | undefined;
 
   const solveFlex = (fi: number): boolean => {
     if (fi >= flexible.length) return true;
     const slot = flexible[fi]!;
-    const allowed = availFor(slot).sort(batchSort);
+    const allowed = availFor(slot);
     const allowedBefore = allowed.map((idx) => ({ itemId: idOf(itemOf(idx)), qty: rem[idx] ?? 0 }));
     const chosen: PlannedConsumptionTake[] = [];
     const rec = (k: number, need: number): boolean => {
@@ -2168,7 +2440,7 @@ export function planRecipeIngredientConsumption(
     if (!ok) {
       const candidates: FailedPantryPlanCandidate[] = slot.anyOf.map((id) => {
         const a = allowedBefore.filter((x) => x.itemId.toLowerCase() === id.toLowerCase());
-        return { itemId: id, name: pantry.find((p) => idOf(p).toLowerCase() === id.toLowerCase())?.name ?? id, qty: a.reduce((s, x) => s + x.qty, 0) };
+        return { itemId: id, name: pantry.find((p) => idOf(p).toLowerCase() === id.toLowerCase())?.name ?? farmIngredientDisplayName(id), qty: a.reduce((s, x) => s + x.qty, 0) };
       });
       failedFlex = { slot, candidates, availMap: allowedBefore };
     }
@@ -2176,9 +2448,10 @@ export function planRecipeIngredientConsumption(
   };
   if (flexible.length && !solveFlex(0)) {
     const fail = failedFlex!;
+    const qNote = fail.slot.quality ? `【${formatQualityFilterLabel(fail.slot.quality)}】` : '';
     return {
       ok: false,
-      reason: `槽位「${fail.slot.label}」原料不足或与其它槽位冲突（需 ${fail.slot.qty} 份，无法在不重复扣料下凑齐）。各候选余量：${fmtRemain(fail.candidates)}`,
+      reason: `槽位「${fail.slot.label}」${qNote}原料不足或与其它槽位冲突（需 ${fail.slot.qty} 份，无法在不重复扣料下凑齐）。各候选余量：${fmtRemain(fail.candidates)}`,
       candidates: fail.candidates,
     };
   }
@@ -2193,6 +2466,26 @@ export function planRecipeIngredientConsumption(
       takes: s.takes ?? [],
     })),
   };
+}
+
+export function describePlannedSlotPick(
+  pantry: readonly PantryItem[],
+  takes: readonly PlannedConsumptionTake[],
+): PlannedDefaultPickItem[] {
+  const out: PlannedDefaultPickItem[] = [];
+  for (const t of takes) {
+    const p = pantry[t.pantryIndex];
+    if (!p || t.qty <= 0) continue;
+    out.push({
+      itemId: p.itemId || inferIngredientId(p.name).itemId,
+      name: p.name,
+      origin: p.origin,
+      ...(p.quality ? { quality: p.quality } : {}),
+      qualityLabel: p.quality ? (p.qualityLabel ?? OUTPUT_QUALITY_META[p.quality].label) : '无级',
+      qty: t.qty,
+    });
+  }
+  return out;
 }
 
 export function applyPlannedPantryConsumption(
@@ -2214,7 +2507,8 @@ export function applyPlannedPantryConsumption(
       refundItems?.push({ ...item, qty: actual });
       consumed += actual;
       totalUnitCost += actual * item.unitCost;
-      sources.push(`${item.name}×${actual}`);
+      const qTag = item.quality ? `[${item.qualityLabel ?? OUTPUT_QUALITY_META[item.quality].label}]` : '';
+      sources.push(`${item.name}${qTag}×${actual}`);
       consumedDetails.push({
         itemId: item.itemId || inferIngredientId(item.name).itemId,
         name: item.name,

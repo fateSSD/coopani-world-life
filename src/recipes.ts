@@ -14,6 +14,7 @@ import {
   applyPlannedPantryConsumption,
   consumeCookedDish,
   consumePantryByIngredient,
+  describePlannedSlotPick,
   inferIngredientId,
   pantryCountByIds,
   planRecipeIngredientConsumption,
@@ -1429,10 +1430,12 @@ export interface RecipeEvalResult {
     ok: boolean;
     /** 缺的时候去哪弄；不缺、或查不到来源时为空串。 */
     hint: string;
-    /** 多选一：各候选 itemId 的当前库存（只读展示）。 */
-    candidateStocks?: { itemId: string; name: string; qty: number }[];
-    /** 候选原料的分品质余量（只读展示：undefined 与 common 分列）。 */
+    /** 多选一：各候选 itemId 的当前库存（只读展示，含分品质库存）。 */
+    candidateStocks?: { itemId: string; name: string; qty: number; qualityStocks?: { quality?: OutputQualityId; qualityLabel: string; qty: number }[] }[];
+    /** 候选原料的分品质余量（只读展示：undefined=无级 与 common=普通 分列）。 */
     qualityStocks?: { quality?: OutputQualityId; qualityLabel: string; qty: number }[];
+    /** 整方最终扣料计划在本槽默认将取用的批次（与实扣单一真值）。 */
+    defaultPick?: import('./farm.ts').PlannedDefaultPickItem[];
   }[];
   missingLabels: string[];
 }
@@ -1553,12 +1556,28 @@ export function prepIngredientHint(anyOf: readonly string[]): string {
 function summarizeIngredientStocks(pantry: readonly PantryItem[] | undefined, anyOf: readonly string[]) {
   const list = Array.isArray(pantry) ? pantry : [];
   const lowSet = new Set(anyOf.map((id) => String(id || '').toLowerCase()));
+  const batchQualityStocks = (batches: readonly PantryItem[]) => {
+    const qMap = new Map<string, { quality?: OutputQualityId; qualityLabel: string; qty: number }>();
+    for (const p of batches) {
+      if (p.qty <= 0) continue;
+      const key = p.quality ?? '';
+      const cur = qMap.get(key);
+      if (cur) cur.qty += p.qty;
+      else qMap.set(key, {
+        ...(p.quality ? { quality: p.quality } : {}),
+        qualityLabel: p.quality ? OUTPUT_QUALITY_META[p.quality].label : '无级',
+        qty: p.qty,
+      });
+    }
+    return Array.from(qMap.values());
+  };
   const candidateStocks = anyOf.map((id) => {
     const batches = list.filter((p) => p.qty > 0 && (p.itemId || inferIngredientId(p.name).itemId).toLowerCase() === id.toLowerCase());
     return {
       itemId: id,
       name: batches[0]?.name ?? ingredientDisplayName(id),
       qty: batches.reduce((s, p) => s + p.qty, 0),
+      qualityStocks: batchQualityStocks(batches),
     };
   });
   const qMap = new Map<string, { quality?: OutputQualityId; qualityLabel: string; qty: number }>();
@@ -1571,11 +1590,48 @@ function summarizeIngredientStocks(pantry: readonly PantryItem[] | undefined, an
     if (cur) cur.qty += p.qty;
     else qMap.set(key, {
       ...(p.quality ? { quality: p.quality } : {}),
-      qualityLabel: p.quality ? OUTPUT_QUALITY_META[p.quality].label : '普通',
+      qualityLabel: p.quality ? OUTPUT_QUALITY_META[p.quality].label : '无级',
       qty: p.qty,
     });
   }
   return { candidateStocks, qualityStocks: Array.from(qMap.values()) };
+}
+
+/** 整方最终扣料计划驱动的原料评估行（单一真值：canCook/canCraft、ok、defaultPick 共用）。 */
+function buildIngredientEvalRows(
+  pantry: readonly PantryItem[] | undefined,
+  ingredients: readonly { label?: string; anyOf: readonly string[]; qty: number }[],
+  choices?: unknown,
+): { rows: RecipeEvalResult['ingredients']; planOk: boolean; planReason?: string } {
+  const safePantry = Array.isArray(pantry) ? pantry : [];
+  const plan = planRecipeIngredientConsumption(safePantry, ingredients, choices);
+  const failedLabels = new Set<string>();
+  if (!plan.ok) {
+    for (const m of String(plan.reason ?? '').matchAll(/槽位「([^」]+)」/g)) failedLabels.add(m[1]!);
+  }
+  const rows: RecipeEvalResult['ingredients'] = ingredients.map((req, idx) => {
+    const slot = plan.ok ? plan.slots[idx] : undefined;
+    const have = pantryCountByIds(safePantry, req.anyOf);
+    const defaultPick = slot ? describePlannedSlotPick(safePantry, slot.takes) : [];
+    const slotConsumed = slot ? slot.takes.reduce((sum, t) => sum + t.qty, 0) : 0;
+    const ok = plan.ok
+      ? slotConsumed >= req.qty
+      : (have >= req.qty && failedLabels.size > 0 && !failedLabels.has(String(req.label ?? '')));
+    const stockDetail = summarizeIngredientStocks(safePantry, req.anyOf);
+    /* 只有缺的时候才去算来源 —— 不缺就不必查表，也不给面板塞无用字段。 */
+    return {
+      label: String(req.label ?? ''),
+      anyOf: req.anyOf,
+      need: req.qty,
+      have,
+      ok,
+      hint: ok ? '' : materialHint(req.anyOf),
+      candidateStocks: stockDetail.candidateStocks,
+      qualityStocks: stockDetail.qualityStocks,
+      ...(defaultPick.length ? { defaultPick } : {}),
+    };
+  });
+  return { rows, planOk: plan.ok, planReason: plan.ok ? undefined : plan.reason };
 }
 
 export function evaluateRecipe(
@@ -1588,7 +1644,11 @@ export function evaluateRecipe(
     dlcEstate?: DlcEstateState;
   },
   recipe: RecipeDef,
+  opts?: { ingredientChoices?: unknown } | unknown,
 ): RecipeEvalResult {
+  const rawChoices = opts && typeof opts === 'object' && !Array.isArray(opts) && 'ingredientChoices' in (opts as Record<string, unknown>)
+    ? (opts as { ingredientChoices?: unknown }).ingredientChoices
+    : opts;
   const certs = state.job?.certs ?? [];
   const cookExp = Number(state.skills?.cooking ?? 0);
   const gear = Array.isArray(state.gear) ? state.gear : [];
@@ -1633,23 +1693,12 @@ export function evaluateRecipe(
     }
   }
 
-  const ingredients = recipe.ingredients.map((req) => {
-    const have = pantryCountByIds(state.pantry, req.anyOf);
-    const ok = have >= req.qty;
-    const stockDetail = summarizeIngredientStocks(state.pantry, req.anyOf);
-    /* 只有缺的时候才去算来源 —— 不缺就不必查表，也不给面板塞无用字段。 */
-    return {
-      label: req.label,
-      anyOf: req.anyOf,
-      need: req.qty,
-      have,
-      ok,
-      hint: ok ? '' : materialHint(req.anyOf),
-      ...stockDetail,
-    };
-  });
-  const missingLabels = ingredients.filter((i) => !i.ok).map((i) => `${i.label}（差 ${i.need - i.have}）`);
-  const canCook = unlocked && missingLabels.length === 0;
+  const { rows: ingredients, planOk, planReason } = buildIngredientEvalRows(state.pantry, recipe.ingredients, rawChoices);
+  const missingLabels = planOk ? [] : ingredients.filter((i) => !i.ok).map((i) => (
+    i.have < i.need ? `${i.label}（差 ${i.need - i.have}）` : `${i.label}（整方计划冲突：${planReason ?? '不可用'}）`
+  ));
+  if (!planOk && missingLabels.length === 0) missingLabels.push(planReason ?? '整方扣料计划不可用');
+  const canCook = unlocked && planOk && ingredients.every((i) => i.ok);
 
   return { recipe, unlocked, lockReason, canCook, ingredients, missingLabels };
 }
@@ -1721,7 +1770,7 @@ export function applyCookRecipe(
   recipeQuery: string,
   mode: 'eat' | 'store',
   now: Date,
-  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; rnd?: () => number; dateKey?: string; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean; mealAllocation?: unknown } = {},
+  opts: { noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number; roll?: number; rnd?: () => number; dateKey?: string; customRecipes?: readonly RecipeDef[]; extraFurniture?: readonly HomeDecorItemDef[]; ingredientChoices?: Record<string, string>; strictHome?: boolean; mealAllocation?: unknown; walletScope?: 'own_only'; curiosityReservationId?: string; curiosityOriginDateKey?: string } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -1777,7 +1826,10 @@ export function applyCookRecipe(
     }
   }
 
-  const ev = evaluateRecipe(state, recipe);
+  const cookChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
+    ? opts.ingredientChoices
+    : undefined;
+  const ev = evaluateRecipe(state, recipe, { ingredientChoices: cookChoices });
   if (!ev.unlocked) {
     return { ok: false, reason: `「${recipe.name}」是进阶菜谱，${ev.lockReason}。（像炭烤红薯、番茄鸡蛋汤、葱油拌面等家常简食无需厨师证就能做！）`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
@@ -1797,9 +1849,6 @@ export function applyCookRecipe(
     }
   }
 
-  const cookChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
-    ? opts.ingredientChoices
-    : undefined;
   const cookPlan = planRecipeIngredientConsumption(state.pantry, recipe.ingredients, cookChoices);
   if (!cookPlan.ok) {
     return { ok: false, reason: cookPlan.reason, paid: 0, cash: state.money.cash, usedSources: [] };
@@ -1988,6 +2037,9 @@ export function applyCookRecipe(
     costPerMin: recipe.fuelCost > 0 ? recipe.fuelCost / m : 0,
     costAcc: 0,
     costPaid: 0,
+    ...(opts.walletScope === 'own_only' ? { walletScope: 'own_only' as const } : {}),
+    ...(opts.curiosityReservationId ? { curiosityReservationId: opts.curiosityReservationId } : {}),
+    ...(opts.curiosityOriginDateKey ? { curiosityOriginDateKey: opts.curiosityOriginDateKey } : {}),
     mood: { text: recipe.moodText, kind: 'good', hours: 4 },
     scene: `家里灶台前（用${usedSources.join('、')}做${recipe.name}）`,
     skipActMoodFacetDelta: true,
@@ -2025,7 +2077,7 @@ export function applyEatCookedDish(
   state: RecipeHostState,
   dishQuery: string,
   now: Date,
-  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean; rnd?: () => number; dateKey?: string; exactDishId?: string; usageOwner?: string } = {},
+  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean; rnd?: () => number; dateKey?: string; exactDishId?: string; usageOwner?: string; noAutoFinish?: boolean } = {},
 ): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string; isFishSurplus?: boolean; festivalNote?: string; dumplingFortune?: 'coin' | 'sweet' | 'plain'; festivalEgg?: string; pending?: boolean } {
   const nowMs = now.getTime();
   const curDateKey = opts.dateKey || localMomentFromMs(nowMs).dateKey;
@@ -2206,6 +2258,7 @@ export function applyEatCookedDish(
     mood: { text: `热了一碗之前做的「${displayName}」，省事又合胃口`, kind: 'good', hours: 3 },
     scene: `家里餐桌前（热吃自制${displayName}）`,
     skipActMoodFacetDelta: true,
+    ...(opts.noAutoFinish ? { noAutoFinish: true } : {}),
     ...(mealPlan ? { pendingMeal: mealPlan.pending } : {}),
     ...(pendingUsageReceipt ? { pendingUsageReceipt } : {}),
   };
@@ -3153,7 +3206,11 @@ export function evaluateWorkbenchRecipe(
     knowledgeSystem?: Pick<KnowledgeSystemState, 'allocated'>;
   },
   wb: WorkbenchRecipeDef,
+  opts?: { ingredientChoices?: unknown } | unknown,
 ): WorkbenchEvalResult {
+  const rawChoices = opts && typeof opts === 'object' && !Array.isArray(opts) && 'ingredientChoices' in (opts as Record<string, unknown>)
+    ? (opts as { ingredientChoices?: unknown }).ingredientChoices
+    : opts;
   const certs = state.job?.certs ?? [];
   const gear = Array.isArray(state.gear) ? state.gear : [];
   const exp = Number(state.skills?.[wb.domain] ?? 0);
@@ -3201,20 +3258,12 @@ export function evaluateWorkbenchRecipe(
       return bits.join(' + ');
     }).join(' / ')}`);
 
-  const ingredients = wb.ingredients.map((req) => {
-    const have = pantryCountByIds(state.pantry, req.anyOf);
-    const stockDetail = summarizeIngredientStocks(state.pantry, req.anyOf);
-    return {
-      label: req.label,
-      anyOf: req.anyOf,
-      need: req.qty,
-      have,
-      ok: have >= req.qty,
-      ...stockDetail,
-    };
-  });
-  const missingLabels = ingredients.filter((i) => !i.ok).map((i) => `${i.label}（差 ${i.need - i.have}）`);
-  const canCraft = unlocked && missingLabels.length === 0;
+  const { rows: ingredients, planOk, planReason } = buildIngredientEvalRows(state.pantry, wb.ingredients, rawChoices);
+  const missingLabels = planOk ? [] : ingredients.filter((i) => !i.ok).map((i) => (
+    i.have < i.need ? `${i.label}（差 ${i.need - i.have}）` : `${i.label}（整方计划冲突：${planReason ?? '不可用'}）`
+  ));
+  if (!planOk && missingLabels.length === 0) missingLabels.push(planReason ?? '整方扣料计划不可用');
+  const canCraft = unlocked && planOk && ingredients.every((i) => i.ok);
   return { recipe: wb, unlocked, lockReason, canCraft, ingredients, missingLabels };
 }
 
@@ -3513,7 +3562,10 @@ export function applyWorkbenchCraft(
   if (Number.isFinite(busyUntil) && busyUntil > nowMs) {
     return { ok: false, reason: `你这会儿正忙着「${state.activity?.label ?? '休息'}」，腾出手再在工作台动手。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
-  const ev = evaluateWorkbenchRecipe(state, wb);
+  const wbChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
+    ? opts.ingredientChoices
+    : undefined;
+  const ev = evaluateWorkbenchRecipe(state, wb, { ingredientChoices: wbChoices });
   if (!ev.unlocked) {
     return { ok: false, reason: `「${wb.name}」（${wb.stationLabel}）还没解锁：${ev.lockReason}。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
@@ -3532,9 +3584,6 @@ export function applyWorkbenchCraft(
 
   const usedSources: string[] = [];
   const refundItems: PantryItem[] = [];
-  const wbChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
-    ? opts.ingredientChoices
-    : undefined;
   let useSkipEnergyBoost = false;
   if (mode === 'use' && (wb.selfUse || wb.effect)) {
     const effGuard = wb.effect;
