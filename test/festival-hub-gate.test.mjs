@@ -437,8 +437,8 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
 
       const guidePath = join(cloneDir, 'dist', 'services', 'item-guides.js');
       const origGuide = readFileSync(guidePath, 'utf8');
-      const rowText = `["${newDish.name}", ${newDish.price}],`;
-      assert.ok(origGuide.includes(rowText), '编译产物应包含新增菜同价行用于重复行故障注入');
+      const rowText = `["${newDish.name}", ${newDish.suggestedPrice ?? newDish.price}],`;
+      assert.ok(origGuide.includes(rowText), `编译产物应包含新增菜同价行用于重复行故障注入：${rowText}`);
       writeFileSync(guidePath, origGuide.replace(rowText, `${rowText}\n    ${rowText}`), 'utf8');
       assertGateErrorCode(() => rebuildAndCompareHubDist(cloneDir, envInfo.expectSha), 'HUB_DIST_CONTENT_MISMATCH');
       writeFileSync(guidePath, origGuide);
