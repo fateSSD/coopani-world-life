@@ -5,7 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LifeWorld } from '../src/world.ts';
@@ -503,6 +503,94 @@ test('多次闲暇唤醒后原回合证据保留：越限按原首发日拒绝�
     assert.equal(noOrigin.code, 'COOP_UNTRUSTED_SOURCE');
     assert.equal((st.curiositySpendReservations ?? []).length, 0);
   } finally { await f.cleanup(); }
+});
+
+test('延迟轮询按会话文件可信 mtime 还原人类消息时点：写入早于发起不误拒，写入晚于发起仍封', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'w1-human-clock-'));
+  const f = await mkWorld({ curiosityDailySpendCap: 60, curiositySingleSpendCap: 30 }, dir);
+  try {
+    f.money(400);
+    const T = NOW.getTime();
+    const st = f.world.state;
+    f.clockRef.now = new Date(T + 3000);
+    st.curiositySpendBuckets = {};
+    st.curiositySpendReservations = [];
+    const resetTurn = () => {
+      st.curiosityHeartbeat = {
+        dayKey: '2026-12-27', deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+        lastDeliveredAtMs: T, idleTurnStartedAtMs: T,
+      };
+      f.world.curiosityIdleTurnActive = true;
+      f.world.curiosityIdleTurnStartedMs = T;
+      f.world.lastHumanSessionMs = 0;
+      f.world.recentConversation = [];
+    };
+    resetTurn();
+    const session = join(dir, 'session-main.jsonl');
+    // 消息在发起前写入（mtime=T+1000），但直到预占处理时才被轮询发现（检测时钟 T+3000）
+    appendFileSync(session, JSON.stringify({ version: 2, item: { type: 'message', role: 'user', content: 'Synthetic early request' }, context: { frame: { events: [] } }, id: 'u1' }) + '\n');
+    utimesSync(session, new Date(T + 1000), new Date(T + 1000));
+    const early = f.world.authorizeAutonomousSpend(10, T + 2000, 'coop_preauth:gift_roommate', 'op-early');
+    assert.equal(early.ok, true, early.reason);
+    assert.equal(early.idle, false, '消息实际写入早于发起，应按人工/非自主放行，不误判为发起后接管');
+    assert.equal(f.world.lastHumanSessionMs, T + 1000, '采用会话文件可信 mtime 而非发现时刻');
+    assert.equal((st.curiositySpendReservations ?? []).length, 0, '人工裁定不占闲暇预占');
+
+    // 消息在发起之后写入（mtime=T+2500，检测 T+3000）：仍必须按发起后接管拒绝并封键
+    resetTurn();
+    appendFileSync(session, JSON.stringify({ version: 2, item: { type: 'message', role: 'user', content: 'Synthetic late request' }, context: { frame: { events: [] } }, id: 'u2' }) + '\n');
+    utimesSync(session, new Date(T + 2500), new Date(T + 2500));
+    const late = f.world.authorizeAutonomousSpend(10, T + 2000, 'coop_preauth:gift_roommate', 'op-late');
+    assert.equal(late.ok, false);
+    assert.equal(late.code, 'COOP_UNTRUSTED_SOURCE');
+    assert.equal((st.curiositySpendReservations ?? []).length, 0);
+    assert.deepEqual(st.curiositySpendBuckets, {});
+    assert.equal(st.money.ownCash, 400);
+  } finally { await f.cleanup(); }
+});
+
+test('当前模式切到 shadow 后历史自主票仍按原回合裁定，不得当人工放行；真实无回合人工仍可用', async () => {
+  const T = NOW.getTime();
+  const f = await mkWorld({ curiosityHeartbeatMode: 'shadow', curiosityDailySpendCap: 0 });
+  try {
+    f.money(400);
+    const st = f.world.state;
+    st.curiosityHeartbeat = {
+      dayKey: '2026-12-27', deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+      lastDeliveredAtMs: T, idleTurnStartedAtMs: T,
+    };
+    st.curiositySpendBuckets = {};
+    st.curiositySpendReservations = [];
+    const blocked = f.world.authorizeAutonomousSpend(10, T + 20000, 'coop_preauth:gift_roommate', 'op-shadow-0');
+    assert.equal(blocked.ok, false, '原 active 回合的历史自主票在 shadow 下日限 0 必须拦截');
+    assert.equal(blocked.code, 'CURIOSITY_GUARD_BLOCKED');
+    assert.equal(st.money.ownCash, 400);
+    assert.deepEqual(st.curiositySpendBuckets, {});
+    assert.equal((st.curiositySpendReservations ?? []).length, 0);
+
+    // 没有历史回合证据的真实人工请求在 shadow 下仍按人工放行
+    st.curiosityHeartbeat = undefined;
+    const manual = f.world.authorizeAutonomousSpend(10, T + 20000, 'coop_preauth:gift_roommate', 'op-shadow-manual');
+    assert.equal(manual.ok, true);
+    assert.equal(manual.idle, false);
+  } finally { await f.cleanup(); }
+
+  const f2 = await mkWorld({ curiosityHeartbeatMode: 'shadow', curiosityDailySpendCap: 60, curiositySingleSpendCap: 30 });
+  try {
+    f2.money(400);
+    const st = f2.world.state;
+    st.curiosityHeartbeat = {
+      dayKey: '2026-12-27', deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+      lastDeliveredAtMs: T, idleTurnStartedAtMs: T,
+    };
+    st.curiositySpendBuckets = {};
+    st.curiositySpendReservations = [];
+    const ok = f2.world.authorizeAutonomousSpend(10, T + 20000, 'coop_preauth:gift_roommate', 'op-shadow-ok');
+    assert.equal(ok.ok, true, ok.reason);
+    assert.equal(ok.idle, true, '原 active 回合的历史自主票仍占原日额度，不当人工');
+    assert.equal(ok.dateKey, '2026-12-27');
+    assert.equal(st.curiositySpendReservations.find((x) => x.reservationId === ok.reservationId)?.amountCents, 1000);
+  } finally { await f2.cleanup(); }
 });
 
 test('聚会支付身份与旧备货单凭据在状态归一化后保留', () => {

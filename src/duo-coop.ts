@@ -182,6 +182,8 @@ export interface LifeCoopContext {
   journey?: unknown;
   companionEnabled?: boolean;
   idleWindow?: boolean;
+  /** 当前权威 Hub SQLite 显示该票租约已非 ACTIVE 时的只读快照（首次执行前冻结，不推进 ACK）。 */
+  authoritativeHubLease?: { leaseId: string; status: string } | null;
   /** 可信授权时冻结来源/原日/授权金额/入桶金额；在 authMs 时点按真实闲暇窗与四闸裁决并预占。 */
   authorizeSpend?: (input: {
     amountYuan: number;
@@ -1522,6 +1524,14 @@ export function applyCoopTicket(
   if (stage === 'out' || stage === 'in') {
     const execRole: CoopExecutorRole = stage === 'out' ? 'initiator' : 'target';
     const leaseId = String(ticket.leaseId ?? ticket.preauthEnvelope?.leaseId ?? '').trim();
+    const authLease = ctx.authoritativeHubLease;
+    if (authLease && authLease.leaseId === leaseId && authLease.status !== 'ACTIVE') {
+      if (backup) restoreStateInPlace(state, backup);
+      stateRef = state;
+      throw new CoopAuthoritativeLeaseHold(
+        'Hub 权威租约 ' + leaseId + ' 状态为 ' + authLease.status + '（非 ACTIVE），暂停首次执行，不落资产/不实扣、不推进 ACK。',
+      );
+    }
     const peer = execRole === 'initiator'
       ? String(ticket.preauthEnvelope?.targetDuoId ?? '')
       : String(ticket.preauthEnvelope?.initiatorDuoId ?? '');
@@ -2446,27 +2456,16 @@ function collectCoopActionSaveKeys(
   return keys;
 }
 
-/**
- * 执行前新鲜隔离核验：Duo 的本地 actions 文件可能尚未在下一次同步写回 hold，
- * Life 从 duo-coop-save-floors.json 的 hubDir 只读打开本地 Hub SQLite，核对相关存档是否存在
- * duo_coop_save_holds（隔离）或 Hub 水位下界领先，读到即冻结不执行、不推进 ACK。
- * 读不到/旧环境无该文件时不做额外阻断（由 actions/guard 既有核对负责）。
- */
-function evaluateFreshHubCoopHold(
-  dataDir: string,
-  id: { saveInstanceId: string; saveGeneration: number },
-  tickets: readonly any[],
-  localSeq: number,
-  currentHubUuid?: string,
-): { hold: boolean; reason?: string } {
+/** 从 duo-coop-save-floors.json 解析当前权威 Hub 的本地只读 SQLite 目录（按 hubUuid 限定当前 Hub）。 */
+function authorityHubDirsFromFloors(dataDir: string, currentHubUuid?: string): string[] {
   try {
     const floorsPath = join(dataDir, 'duo-coop-save-floors.json');
-    if (!existsSync(floorsPath)) return { hold: false };
+    if (!existsSync(floorsPath)) return [];
     const raw = JSON.parse(readFileSync(floorsPath, 'utf8')) as any;
     const hubEntries: Array<{ dir: string; uuid: string }> = [];
     let hasUuid = false;
     const saves = raw?.saves && typeof raw.saves === 'object' && !Array.isArray(raw.saves) ? raw.saves : null;
-    if (!saves) return { hold: false };
+    if (!saves) return [];
     for (const rec of Object.values(saves)) {
       const hubs = rec && typeof rec === 'object' && (rec as any).hubs && typeof (rec as any).hubs === 'object' ? (rec as any).hubs : null;
       if (!hubs) continue;
@@ -2486,10 +2485,75 @@ function evaluateFreshHubCoopHold(
     const wantedUuid = String(currentHubUuid || '').trim();
     // 只核当前连接/权威 actions 所属 Hub：换库残留的旧库隔离不得阻塞已返回的原库；
     // 当前 Hub 的真实隔离仍严格阻断，绝不清空或忽略。
-    const hubDirs = (wantedUuid && hasUuid
+    return (wantedUuid && hasUuid
       ? hubEntries.filter((x) => x.uuid === wantedUuid).map((x) => x.dir)
       : hubEntries.map((x) => x.dir)
     ).filter((dir, i, arr) => dir && arr.indexOf(dir) === i);
+  } catch {
+    return [];
+  }
+}
+
+/** 首次执行前读取当前权威 Hub 的 shared_leases：票租约已不在 ACTIVE 时冻结 out/in，不落资产/不实扣。 */
+function evaluateFreshHubLeaseInactive(
+  dataDir: string,
+  ticket: any,
+  currentHubUuid?: string,
+): { leaseId: string; status: string } | null {
+  try {
+    const stage = String(ticket?.stage ?? '');
+    if (stage !== 'out' && stage !== 'in') return null;
+    const leaseId = String(ticket?.leaseId ?? ticket?.preauthEnvelope?.leaseId ?? '').trim();
+    if (!leaseId) return null;
+    const hubDirs = authorityHubDirsFromFloors(dataDir, currentHubUuid);
+    if (!hubDirs.length) return null;
+    const sqliteMod = (process as unknown as { getBuiltinModule?: (n: string) => any }).getBuiltinModule?.('node:sqlite');
+    const DatabaseSync = sqliteMod?.DatabaseSync;
+    if (typeof DatabaseSync !== 'function') return null;
+    for (const hubDir of hubDirs) {
+      const dbPath = join(hubDir, 'duo-hub.sqlite');
+      if (!existsSync(dbPath)) continue;
+      let db: any = null;
+      try {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          const row = db.prepare('SELECT status FROM shared_leases WHERE lease_id = ?').get(leaseId) as any;
+          const status = row && typeof row.status === 'string' ? row.status : '';
+          if (status && status !== 'ACTIVE') return { leaseId, status };
+        } catch { /* 旧库无 shared_leases 表：忽略 */ }
+      } catch { /* 读不到/被锁：由本地租约票据兜底 */ }
+      finally {
+        try { db?.close?.(); } catch { /* ignore */ }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+class CoopAuthoritativeLeaseHold extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'CoopAuthoritativeLeaseHold';
+  }
+}
+
+/**
+ * 执行前新鲜隔离核验：Duo 的本地 actions 文件可能尚未在下一次同步写回 hold，
+ * Life 从 duo-coop-save-floors.json 的 hubDir 只读打开本地 Hub SQLite，核对相关存档是否存在
+ * duo_coop_save_holds（隔离）或 Hub 水位下界领先，读到即冻结不执行、不推进 ACK。
+ * 读不到/旧环境无该文件时不做额外阻断（由 actions/guard 既有核对负责）。
+ */
+function evaluateFreshHubCoopHold(
+  dataDir: string,
+  id: { saveInstanceId: string; saveGeneration: number },
+  tickets: readonly any[],
+  localSeq: number,
+  currentHubUuid?: string,
+): { hold: boolean; reason?: string } {
+  try {
+    const hubDirs = authorityHubDirsFromFloors(dataDir, currentHubUuid);
     if (!hubDirs.length) return { hold: false };
     const keys = collectCoopActionSaveKeys(id, tickets);
     const ownKey = `${id.saveInstanceId}:${id.saveGeneration}`;
@@ -2645,6 +2709,7 @@ export function processCoopActionsFile(
     if (ackedAlready) continue;
     // 首次执行前重读最新权威 actions/hold：若文件已换/出现隔离/相关存档在 Hub 被 hold，则保留冻结不执行。
     let ticketToApply: any = t;
+    let latestHubUuid: string | undefined;
     {
       const latestActions = readCoopActionsFile(dataDir);
       if (!latestActions) {
@@ -2653,6 +2718,7 @@ export function processCoopActionsFile(
           reason: '执行前重读最新 duo-coop-actions.json 失败（文件缺失），保留冻结不执行。',
         };
       }
+      latestHubUuid = typeof (latestActions as any).hubUuid === 'string' ? (latestActions as any).hubUuid : undefined;
       const latestGuard = evaluateLifeCoopGuard(state, dataDir, { actionsFile: latestActions });
       if (latestGuard.hold) {
         return {
@@ -2679,11 +2745,18 @@ export function processCoopActionsFile(
       }
       ticketToApply = latestTicket;
     }
+    const authoritativeHubLease = evaluateFreshHubLeaseInactive(dataDir, ticketToApply, latestHubUuid);
     try {
-      const res = applyCoopTicket(state, ticketToApply, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration });
+      const res = applyCoopTicket(state, ticketToApply, {
+        ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration,
+        ...(authoritativeHubLease ? { authoritativeHubLease } : {}),
+      });
       processed += 1;
       receipts.push(res.receipt);
     } catch (e) {
+      if (e instanceof CoopAuthoritativeLeaseHold) {
+        return { changed, processed, hold: true, receipts, actionsFound: true, reason: e.message };
+      }
       stateRef = state;
       const rec = ticketBaseReceipt(ticketToApply, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration }, 'rejected', {
         reason: `票据处理异常：${e instanceof Error ? e.message : String(e)}`,
