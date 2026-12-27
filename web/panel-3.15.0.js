@@ -7537,7 +7537,7 @@ const panels = {
                   );
                   uc.append(ut);
                   const fNames = Array.isArray(rc.festivalNames) && rc.festivalNames.length ? rc.festivalNames.join('/') : '节庆';
-                  uc.append(el('div', 'lf-sec lf-num', `${fNames} · 开放窗口 ${rc.windowText || '节庆期间'} · 距今 ${rc.daysLeft} 天`));
+                  uc.append(el('div', 'lf-sec lf-num', `${fNames} · 开放窗口 ${rc.windowText || '节庆期间'} · 距节日本日 ${rc.daysLeft} 天`));
                   if (!rc.unlocked && rc.lockReason) uc.append(el('div', 'lf-lock-line', `门槛：${rc.lockReason}`));
                   const ingRow = renderIngRow(rc.ingredients);
                   if (ingRow) uc.append(ingRow);
@@ -7627,9 +7627,12 @@ const panels = {
                   const gBox = el('div', 'lf-subsec');
                   gBox.style.marginTop = '8px';
                   const gHead = el('div', 'lf-mkt-head');
+                  const gStatusTxt = grp.openForCooking
+                    ? '组内菜谱窗口开放中'
+                    : (grp.daysLeft >= 999 ? '下一年度历法待更新' : `窗口未开 · 距节日本日 ${grp.daysLeft} 天`);
                   gHead.append(
-                    el('strong', null, `${grp.festivalName}（${grp.windowText || '节庆期间'}）`),
-                    el('span', 'lf-chip ' + (grp.openForCooking ? 'good' : 'warn'), grp.openForCooking ? '当前可做' : `节庆开放烹饪 · 距今 ${grp.daysLeft} 天`),
+                    el('strong', null, `主节日：${grp.festivalName}（组内开放窗口 ${grp.windowText || '节庆期间'}）`),
+                    el('span', 'lf-chip ' + (grp.openForCooking ? 'good' : 'warn'), gStatusTxt),
                   );
                   gBox.append(gHead);
                   const gGrid = el('div', 'lf-grid2');
@@ -7637,9 +7640,19 @@ const panels = {
                   for (const rc of (grp.recipes || [])) {
                     const gc = el('div', 'lf-studio-card');
                     const gt = el('div', 'lf-mkt-head');
+                    const rcMissing = Array.isArray(rc.missingLabels) && rc.missingLabels.length > 0;
+                    const rcReady = rc.openForCooking && rc.unlocked && !rcMissing;
+                    const rcBadgeTxt = rc.openForCooking
+                      ? (!rc.unlocked ? '未解锁' : (rcMissing ? '缺料待备' : '材料齐·可做'))
+                      : (rc.unlocked
+                          ? (rc.daysLeft >= 999 ? '窗口待更新' : `窗口未开 · 距节日本日 ${rc.daysLeft} 天`)
+                          : `未解锁`);
+                    const rcBadgeCls = rc.openForCooking
+                      ? (rcReady ? 'good' : 'info')
+                      : 'warn';
                     gt.append(
                       el('strong', null, `${rc.name}${rc.cityTag ? ` · ${rc.cityTag}` : ''}`),
-                      el('span', 'lf-chip ' + (rc.openForCooking ? (rc.unlocked && !(rc.missingLabels && rc.missingLabels.length) ? 'good' : 'info') : 'warn'), rc.openForCooking ? '当前可做' : '节庆开放烹饪'),
+                      el('span', 'lf-chip ' + rcBadgeCls, rcBadgeTxt),
                     );
                     gc.append(gt);
                     if (!rc.unlocked && rc.lockReason) gc.append(el('div', 'lf-lock-line', `门槛：${rc.lockReason}`));

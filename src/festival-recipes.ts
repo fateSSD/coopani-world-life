@@ -709,52 +709,68 @@ export function buildUpcomingFestivalRecipePreviews(
   return out;
 }
 
-/** 按主节庆分组的全部 29 道节庆限定菜只读图鉴（每道菜仅归入主组，总数严格 === 29）。 */
+/** 按主节庆分组的全部 29 道节庆限定菜只读图鉴（每道菜仅归入主组，总数严格 === 29）。
+ * 组标题表示图鉴归属的主节日；组窗口/开放状态按组内菜谱实际涉及的全部节庆窗口汇总，避免主节日单一窗口与组内菜开放状态矛盾。 */
 export function buildAllFestivalRecipeGroups(
   state: FestivalPreviewHostState,
   dateKey: string,
 ): FestivalRecipeGroup[] {
   const map = new Map<string, FestivalRecipeGroup>();
+  const groupIds = new Map<string, Set<string>>();
   for (const r of FESTIVAL_RECIPES) {
     const primaryId = r.festivalIds?.[0] ?? 'festival';
     const def = FESTIVAL_BY_ID[primaryId as FestivalId];
     const item = toFestivalPreviewItem(state, r, dateKey);
     let grp = map.get(primaryId);
     if (!grp) {
-      const grpWin = resolveFestivalWindowForIds([primaryId], dateKey);
       grp = {
         festivalId: primaryId,
         festivalName: def?.name ?? primaryId,
         region: def?.region ?? 'cn',
-        windowText: grpWin.windowText,
-        daysLeft: grpWin.daysLeft,
-        isActive: grpWin.isActive,
-        openForCooking: grpWin.isActive,
+        windowText: '',
+        daysLeft: 999,
+        isActive: false,
+        openForCooking: false,
         recipes: [],
       };
       map.set(primaryId, grp);
+      groupIds.set(primaryId, new Set());
     }
+    for (const fid of r.festivalIds ?? []) groupIds.get(primaryId)!.add(fid);
     grp.recipes.push(item);
+  }
+  for (const [primaryId, grp] of map) {
+    const ids = [...(groupIds.get(primaryId) ?? new Set([primaryId]))];
+    const grpWin = resolveFestivalWindowForIds(ids, dateKey);
+    grp.windowText = grpWin.windowText;
+    grp.daysLeft = grpWin.daysLeft;
+    grp.isActive = grpWin.isActive;
+    grp.openForCooking = grpWin.isActive;
   }
   const list = Array.from(map.values());
   list.sort((a, b) => (a.isActive === b.isActive ? a.daysLeft - b.daysLeft : (a.isActive ? -1 : 1)));
   return list;
 }
 
-/** 生成 life_cook(action="browse", category="festivals") 纯中文分组图鉴文本。 */
+/** 生成 life_cook(action="browse", category="festivals") 纯中文分组图鉴文本（区分主节日归属/开放窗口/材料齐备）。 */
 export function buildFestivalBrowseText(state: FestivalPreviewHostState, dateKey: string): string {
   const groups = buildAllFestivalRecipeGroups(state, dateKey);
   const total = groups.reduce((s, g) => s + g.recipes.length, 0);
   const blocks = groups.map((g) => {
-    const status = g.openForCooking ? '当前可做' : `节庆开放烹饪（距今 ${g.daysLeft} 天）`;
+    const status = g.openForCooking
+      ? '组内菜谱窗口开放中'
+      : (g.daysLeft >= 999 ? '下一年度历法待更新' : `节庆窗口未开（距节日本日 ${g.daysLeft} 天）`);
     const rows = g.recipes.map((r) => {
+      const material = r.unlocked ? (r.missingLabels.length === 0 ? '材料齐·可做' : '缺料待备') : `未解锁(${r.lockReason})`;
       const rStat = r.openForCooking
-        ? (r.unlocked ? (r.missingLabels.length === 0 ? '材料齐·可做' : '缺料待备') : `未解锁(${r.lockReason})`)
-        : (r.unlocked ? '节庆开放烹饪' : `需资质:${r.lockReason}`);
+        ? material
+        : (r.unlocked
+            ? (r.daysLeft >= 999 ? '窗口待更新' : `窗口未开（距节日本日 ${r.daysLeft} 天）`)
+            : `未解锁(${r.lockReason})`);
       const ingTxt = r.ingredients.map((i) => `${i.label} ${i.have}/${i.need}${!i.ok && i.hint ? `(${i.hint})` : ''}`).join('、');
       return `  - ${r.name}${r.cityTag ? `·${r.cityTag}` : ''} [${rStat}]（窗口 ${r.windowText}）：${ingTxt}`;
     });
-    return `◆ ${g.festivalName}（${g.windowText} · ${status}）\n${rows.join('\n')}`;
+    return `◆ 主节日：${g.festivalName}（组内开放窗口 ${g.windowText || '节庆期间'} · ${status}）\n${rows.join('\n')}`;
   });
   return `【全年节庆限定菜谱图鉴 · 共 ${total} 道】（节庆菜严格仅在对应节庆窗口开放烹饪，非节庆期可提前备齐材料）：\n${blocks.join('\n')}`;
 }

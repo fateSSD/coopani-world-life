@@ -1483,6 +1483,31 @@ export function findRecipe(q: string, list: readonly RecipeDef[] = RECIPES): Rec
 }
 
 /**
+ * 原料 ID 的中文展示名：优先种子/养殖产出真名，其次固定通用料名；查不到时才退回原 ID。
+ * 用于空仓候选库存等提示，绝不把 bokchoy/mint 之类内部 ID 直接裸露给玩家。
+ */
+const EXTRA_INGREDIENT_NAMES: Readonly<Record<string, string>> = {
+  chestnut: '怀柔板栗仁',
+  lily_dry: '兰州甜百合干',
+  sweet_sauce: '京式甜面酱',
+  spice_pack: '花椒料包',
+  lz_gourd_blank: '葫芦坯',
+  bj_tuer_blank: '素坯兔儿爷',
+};
+export function ingredientDisplayName(id: string): string {
+  const raw = String(id || '').trim();
+  const low = raw.toLowerCase();
+  if (!low) return '';
+  const seed = SEEDS.find((s) => s.id.toLowerCase() === low);
+  if (seed) return seed.name;
+  for (const a of ANIMALS) {
+    if (a.cycleProductId?.toLowerCase() === low && a.cycleProductName) return a.cycleProductName;
+    if (a.harvestProductId?.toLowerCase() === low && a.harvestProductName) return a.harvestProductName;
+  }
+  return EXTRA_INGREDIENT_NAMES[low] ?? raw;
+}
+
+/**
  * 缺这一样，从哪儿弄。（2026-12-05，Mr.Q：「加上吧」）
  *
  * 起因：菜谱卡片只写「鲜羊奶 0/1」，不说这奶哪来 —— 他看见篮里有「鲜牛奶」，
@@ -1532,7 +1557,7 @@ function summarizeIngredientStocks(pantry: readonly PantryItem[] | undefined, an
     const batches = list.filter((p) => p.qty > 0 && (p.itemId || inferIngredientId(p.name).itemId).toLowerCase() === id.toLowerCase());
     return {
       itemId: id,
-      name: batches[0]?.name ?? id,
+      name: batches[0]?.name ?? ingredientDisplayName(id),
       qty: batches.reduce((s, p) => s + p.qty, 0),
     };
   });

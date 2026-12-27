@@ -37,6 +37,7 @@ import {
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
 import { buildFestivalBanner, getUpcomingFestivals, resolveActiveFestivals } from './festivals.ts';
 import { FESTIVAL_RECIPES, buildAllFestivalRecipeGroups, buildFestivalBrowseText, buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes } from './festival-recipes.ts';
+import { ingredientDisplayName } from './recipes.ts';
 import {
   PARTY_HISTORY_LIMIT,
   PARTY_MIN_GIFT_VALUE,
@@ -2788,7 +2789,7 @@ export class LifeWorld implements World {
           if (names.length === 1) canonical = names[0]!;
         }
       }
-      const category = (resolveCanonicalStallCategory(canonical) ?? 'produce') as StallCategory;
+      const category = resolveCanonicalStallCategory(canonical) ?? undefined;
       const catalogId = String(p.itemId ?? inferIngredientId(p.name).itemId ?? canonical).trim();
       const terms = [p.name, canonical, p.itemId, catalogId]
         .map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
@@ -2880,9 +2881,14 @@ export class LifeWorld implements World {
       return { ok: true, item: q, lockedFromInventory: false };
     }
 
+    // 绑定/仅自用候选不可售，不得与同名可售候选争抢商品身份；仅在存在可售候选时排除，
+    // 全部绑定时仍保留原候选交给扣货计划拦截（绝不因过滤把绑定货当可卖）。
+    const sellablePool = pool.filter((c) => c.resellable);
+    const identityPool = sellablePool.length ? sellablePool : pool;
     const identities: InvCand[][] = [];
-    for (const c of pool) {
-      const group = identities.find((g) => sameIdentity(g[0]!, c));
+    for (const c of identityPool) {
+      const group = identities.find((g) => sameIdentity(g[0]!, c)
+        || (!sellablePool.length && g[0]!.canonical === c.canonical));
       if (group) group.push(c);
       else identities.push([c]);
     }
@@ -20439,6 +20445,20 @@ export class LifeWorld implements World {
             return { text: reserved.reason };
           }
           const { consumedSources, returnItems, pantryUnitCostSum, cashOutlaySum } = reserved;
+          const cookedQualities = [...new Set(returnItems.filter((it) => it.kind === 'cooked').map((it) => String(it.quality ?? '')))];
+          if (plan.cookedUsed > 0 && cookedQualities.length > 1) {
+            this.restoreStallReserveSnapshot(snap);
+            return { text: '成品菜存在不同品质批次，同一摊只能挂单一品质，本次未扣库存。' };
+          }
+          const actualCookedQuality = plan.cookedUsed > 0 && cookedQualities.length === 1 ? cookedQualities[0]! : '';
+          const listingQuality = plan.cookedUsed > 0
+            ? (isOutputQualityId(actualCookedQuality) ? actualCookedQuality : 'good')
+            : plan.workOutputUsed && matchedWorkOut
+              ? matchedWorkOut.quality
+              : (isOutputQualityId(stallPantryQuality) ? stallPantryQuality : 'good');
+          const listingSourceQuality = plan.cookedUsed > 0
+            ? (isOutputQualityId(actualCookedQuality) ? actualCookedQuality : '')
+            : (stallPantryQuality ?? '');
           const totalEconomicCost = plan.cashCost + pantryUnitCostSum;
           const cashCostTotal = plan.cashCost + cashOutlaySum;
           const cashUnitCost = cashCostTotal > 0 ? Math.round((cashCostTotal / Math.max(1, stock)) * 100) / 100 : 0;
@@ -20506,10 +20526,8 @@ export class LifeWorld implements World {
               freshVeg: plan.freshVeg,
               note,
               effects,
-              quality: plan.workOutputUsed && matchedWorkOut
-                ? matchedWorkOut.quality
-                : (isOutputQualityId(stallPantryQuality) ? stallPantryQuality : 'good'),
-              sourceQuality: stallPantryQuality ?? '',
+              quality: listingQuality,
+              sourceQuality: listingSourceQuality,
               buffSlot: matchedWb?.effect?.buff?.slot,
               portable: matchedWb?.effect?.portable,
               boothTier: boothInfo.tier,
@@ -21861,7 +21879,7 @@ export class LifeWorld implements World {
               seen.add(key);
               const stocks = req.anyOf.map((id) => {
                 const hits = this.state.pantry.filter((p) => p.qty > 0 && (p.itemId || inferIngredientId(p.name).itemId).toLowerCase() === id.toLowerCase());
-                const label = hits[0]?.name ?? id;
+                const label = hits[0]?.name ?? ingredientDisplayName(id);
                 return `${label}×${hits.reduce((s, p) => s + p.qty, 0)}`;
               });
               parts.push(`${req.label}(${stocks.join('、')})`);
@@ -21966,12 +21984,12 @@ export class LifeWorld implements World {
           const festPreviewStr = upcomingFest.length
             ? `\n【即将到来节庆菜谱·可提前备料（过节开放烹饪）】\n${upcomingFest.map((r) => {
                 const ingTxt = r.ingredients.map((i) => `${i.label} ${i.have}/${i.need}${!i.ok && i.hint ? `(${i.hint})` : ''}`).join('、');
-                return `- ${r.name}（${r.festivalNames.join('/')}，${r.windowText} 开放，${r.daysLeft} 天后 · ${r.unlocked ? '资质已就绪' : r.lockReason}）：${ingTxt}`;
+                return `- ${r.name}（${r.festivalNames.join('/')}，开放窗口 ${r.windowText}，距节日本日 ${r.daysLeft} 天 · ${r.unlocked ? '资质已就绪' : r.lockReason}）：${ingTxt}`;
               }).join('\n')}`
             : '';
           return {
             text: `储物篮原料：${panTxt}。\n` + (candStr ? `${candStr}\n` : '')
-              + `成品菜格：${dishTxt}（正餐主菜占独立第 5 槽可与饮品叠加；宴席大餐还可大幅回复坏心情并驱散负面情绪）。\n现在能开火做（共 ${evals.length} 道）：${readyStr}。`
+              + `成品菜格：${dishTxt}（正餐主菜占独立第 5 槽可与饮品叠加；宴席大餐还可大幅回复坏心情并驱散负面情绪）。\n菜谱共 ${evals.length} 道，材料齐备可做 ${ready.length} 道：${readyStr}。`
               + (lockedReady.length ? `\n材料齐但缺厨师资质：${lockedReady.map((e) => `${e.recipe.name}(${e.lockReason})`).join('、')}。` : '')
               + wbStr
               + (lackPreview ? `\n已解锁但缺料示例：${lackPreview}。` : '')
