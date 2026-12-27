@@ -1009,7 +1009,8 @@ function isHumanFrameEvent(raw: unknown): boolean {
   const source = String(ev.source ?? '');
   if (!HUMAN_FRAME_EVENT_TYPES.has(type)) return false;
   const expectedSource = type.startsWith('console.') ? 'console' : 'desktop-pet';
-  return !source || source === expectedSource;
+  // 旧版/未知来源不得凭事件类型单独认作真人；必须带匹配的来源字段。
+  return source === expectedSource;
 }
 
 /** 记录自身写入时点：真实 v2 会话用 context.ts（外部帧事件 ts 兜底）；无则为 0，由调用方决定是否回退 mtime。 */
@@ -5836,7 +5837,7 @@ export class LifeWorld implements World {
     this.sessionBaselineSet = this.sessionMtime > 0;
     this.sessionReadOffset = 0;
     this.sessionIno = 0;
-    let baselineHuman: { hasHuman: boolean; humanAtMs: number } = { hasHuman: false, humanAtMs: 0 };
+    let baselineHuman: { hasHuman: boolean; humanAtMs: number; trailingUndatedHuman: boolean } = { hasHuman: false, humanAtMs: 0, trailingUndatedHuman: false };
     if (this.sessionBaselineSet) {
       try {
         const st = statSync(join(this.opts.dataDir, 'session-main.jsonl'));
@@ -5848,8 +5849,9 @@ export class LifeWorld implements World {
       }
     }
     // 启动基线只认文件里实际存在的人类记录；纯 assistant/工具输出/临时帧文件不得把 mtime 当成真人互动。
+    // 无时点旧人类行只有仍是文件末尾记录时才允许回退它的文件 mtime；后续助手/世界帧追加后的 mtime 不得充当真人时点。
     this.lastHumanSessionMs = baselineHuman.hasHuman
-      ? (baselineHuman.humanAtMs > 0 ? baselineHuman.humanAtMs : this.sessionMtime)
+      ? Math.max(baselineHuman.humanAtMs, baselineHuman.trailingUndatedHuman ? this.sessionMtime : 0)
       : 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
     this.journey = readJourney(this.opts.dataDir, this.now());
@@ -6195,20 +6197,28 @@ export class LifeWorld implements World {
     return { consumedEnd };
   }
 
-  private seedSessionSeenSigs(size: number): { hasHuman: boolean; humanAtMs: number } {
+  private seedSessionSeenSigs(size: number): { hasHuman: boolean; humanAtMs: number; trailingUndatedHuman: boolean } {
     let hasHuman = false;
     let humanAtMs = 0;
+    let trailingUndatedHuman = false;
     try {
       this.readSessionTailWindow(size, (obj, sig) => {
         this.rememberSessionSig(sig);
         if (isHumanSessionRecord(obj)) {
           hasHuman = true;
           const t = sessionRecordTimeMs(obj);
-          if (t > humanAtMs) humanAtMs = t;
+          if (t > 0) {
+            if (t > humanAtMs) humanAtMs = t;
+            trailingUndatedHuman = false;
+          } else {
+            trailingUndatedHuman = true;
+          }
+        } else {
+          trailingUndatedHuman = false;
         }
       });
     } catch { /* 读不到就当没有历史指纹，后续有界尾部仍可识别新消息 */ }
-    return { hasHuman, humanAtMs };
+    return { hasHuman, humanAtMs, trailingUndatedHuman };
   }
 
   /** 文件被重置/整体替换或增量起点落在行中时，回溯有界尾部窗口找最后已知记录之后的新真人输入。 */
@@ -6239,8 +6249,8 @@ export class LifeWorld implements World {
     this.sessionIno = stat.ino || 0;
     this.sessionMtime = stat.mtimeMs;
     const rescanMtimeMs = Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? Math.round(stat.mtimeMs) : 0;
-    // 文件被重写/缩容后的回溯：mtime 可能来自新重写，取较新者保持保守（不把重置后的旧记录时间当更早的放行依据）。
-    this.sessionPollHumanAtMs = human ? Math.max(humanAtMs, rescanMtimeMs) : 0;
+    // 文件被重写/缩容后的回溯：有记录时点的真人取较新文件时点保持既有避让；无时点旧行不再回退重写 mtime（由后续检测时刻保守处理）。
+    this.sessionPollHumanAtMs = human ? (humanAtMs > 0 ? Math.max(humanAtMs, rescanMtimeMs) : 0) : 0;
     return human;
   }
 
@@ -6272,6 +6282,7 @@ export class LifeWorld implements World {
     }
     let human = false;
     let humanAtMs = 0;
+    let trailingUndatedHuman = false;
     let consumed = this.sessionReadOffset;
     let aborted = false;
     let firstNonEmpty = false;
@@ -6293,7 +6304,14 @@ export class LifeWorld implements World {
           if (isHumanSessionRecord(parsed.obj)) {
             human = true;
             const t = sessionRecordTimeMs(parsed.obj);
-            if (t > humanAtMs) humanAtMs = t;
+            if (t > 0) {
+              if (t > humanAtMs) humanAtMs = t;
+              trailingUndatedHuman = false;
+            } else {
+              trailingUndatedHuman = true;
+            }
+          } else {
+            trailingUndatedHuman = false;
           }
           this.rememberSessionSig(parsed.sig);
         });
@@ -6308,7 +6326,14 @@ export class LifeWorld implements World {
             if (isHumanSessionRecord(parsed.obj)) {
               human = true;
               const t = sessionRecordTimeMs(parsed.obj);
-              if (t > humanAtMs) humanAtMs = t;
+              if (t > 0) {
+                if (t > humanAtMs) humanAtMs = t;
+                trailingUndatedHuman = false;
+              } else {
+                trailingUndatedHuman = true;
+              }
+            } else {
+              trailingUndatedHuman = false;
             }
             this.rememberSessionSig(parsed.sig);
             consumed = res.end;
@@ -6324,9 +6349,10 @@ export class LifeWorld implements World {
     this.sessionReadOffset = consumed;
     this.sessionMtime = stat.mtimeMs;
     this.sessionIno = stat.ino || 0;
-    this.sessionPollHumanAtMs = human
-      ? (humanAtMs > 0 ? humanAtMs : (Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? Math.round(stat.mtimeMs) : 0))
-      : 0;
+    const undatedMtimeMs = trailingUndatedHuman && Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0
+      ? Math.round(stat.mtimeMs) : 0;
+    // 增量：有记录时点用记录时点；无时点新行仅在其仍是末尾记录时回退 mtime，后面已有非人追加时不再用文件 mtime。
+    this.sessionPollHumanAtMs = human ? (humanAtMs > 0 ? humanAtMs : undatedMtimeMs) : 0;
     return human;
   }
 
