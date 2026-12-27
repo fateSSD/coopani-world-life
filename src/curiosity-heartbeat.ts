@@ -116,6 +116,8 @@ export interface CuriosityEvalInput {
   state: CuriosityHeartbeatState;
   config: CuriosityHeartbeatConfig;
   dailyUsageUsd: number;
+  /** 同实例同自然日已入队但尚未回执的投递数，计入日频次上限防排队期超发。 */
+  pendingToday?: number;
 }
 
 export interface CuriosityEvalResult {
@@ -751,12 +753,15 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
     };
   }
 
-  // 日频次上限检查（仅按已 delivered 计数）
+  // 日频次上限检查（按已 delivered + 排队未回执计数，防排队期间替换主题重复入队）
   const deliveredToday = input.state.dayKey === input.localMoment.dateKey ? input.state.deliveredToday : 0;
-  if (deliveredToday >= input.config.dailyCap) {
+  const pendingToday = Math.max(0, Math.floor(Number(input.pendingToday) || 0));
+  if (deliveredToday + pendingToday >= input.config.dailyCap) {
     return {
       code: 'CAP_REACHED',
-      reason: `今日闲暇唤醒已达上限（${input.config.dailyCap} 次）`,
+      reason: pendingToday > 0
+        ? `今日闲暇唤醒已达上限（${input.config.dailyCap} 次，含排队待回执 ${pendingToday} 次）`
+        : `今日闲暇唤醒已达上限（${input.config.dailyCap} 次）`,
       comfortScore,
       curiosityScore,
       topicKey: primary.topicKey,

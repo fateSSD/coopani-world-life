@@ -142,6 +142,7 @@ import type { HelperYieldBonuses } from './ranch.ts';
 import { CERTS, JOBS, certEffectiveQuote, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
   CURIOSITY_IDLE_SPEND_WINDOW_MS,
+  CURIOSITY_INTERACTION_COOLDOWN_MS,
   appendCuriosityShadowLog,
   buildCuriosityPanelSummary,
   commitCuriosityDelivered,
@@ -5483,8 +5484,18 @@ export class LifeWorld implements World {
       dirty = true;
     } else if (attempt.kind === 'curiosity' && attempt.date && attempt.curiosityTopicKey) {
       if (attempt.curiosityInstanceId && attempt.curiosityInstanceId !== this.instanceUuid) return;
-      const nowMs = this.now().getTime();
-      this.state.curiosityHeartbeat = this.state.curiosityHeartbeat ?? freshCuriosityHeartbeatState(attempt.date);
+      const now = this.now();
+      const nowMs = now.getTime();
+      const cfg = normalizeCuriosityConfig(this.cfg);
+      const prevState = this.state.curiosityHeartbeat;
+      const deliveredToday = prevState?.dayKey === attempt.date ? prevState.deliveredToday : 0;
+      if (deliveredToday >= cfg.dailyCap) return;
+      if (cfg.dailyBudgetUsd > 0) {
+        const j = readJourney(this.opts.dataDir, now);
+        const hm = herLocalMoment(j, now);
+        if (hm.dateKey === attempt.date && this.curiosityUsageNow(now, hm, j).spentUsd >= cfg.dailyBudgetUsd) return;
+      }
+      this.state.curiosityHeartbeat = prevState ?? freshCuriosityHeartbeatState(attempt.date);
       commitCuriosityDelivered(this.state.curiosityHeartbeat, attempt.date, attempt.curiosityTopicKey, nowMs);
       this.curiosityIdleTurnActive = true;
       this.curiosityIdleTurnStartedMs = nowMs;
@@ -7132,11 +7143,24 @@ export class LifeWorld implements World {
     return { ok: false, reason: guard.reason || '闲暇自主消费护栏拦截本次支出。' };
   }
 
+  /** 日预算与频次在入队、送达、回执三处共用同一读取口径。 */
+  private curiosityUsageNow(now: Date, hm: HerLocalMoment, _j: JourneyView) {
+    const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
+    return readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
+  }
+
+  private curiosityInteractionMs(): number {
+    const lastUserMs = Math.max(
+      this.recentConversation[this.recentConversation.length - 1] ?? 0,
+      this.lastHumanSessionMs,
+    );
+    return Math.max(this.lastToolInteractionMs, lastUserMs);
+  }
+
   private curiosityHeartbeatSummary(now: Date): CuriosityPanelSummary {
     const hm = herLocalMoment(this.journey, now);
     const cfg = normalizeCuriosityConfig(this.cfg);
-    const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
-    const usage = readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
+    const usage = this.curiosityUsageNow(now, hm, this.journey);
     return buildCuriosityPanelSummary(this.state.curiosityHeartbeat, cfg, usage, hm.dateKey, now.getTime());
   }
 
@@ -7156,10 +7180,12 @@ export class LifeWorld implements World {
     const phase: 'home' | 'staying' | 'traveling' = effPhase === 'traveling' ? 'traveling' : effPhase === 'staying' ? 'staying' : 'home';
     const cityName = this.settledCityName(j) || this.town.name || '兰州';
     const weather = this.currentWeather(now, j);
-    const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
-    const usage = readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
-    const lastUserMs = Math.max(this.recentConversation[this.recentConversation.length - 1] ?? 0, this.lastHumanSessionMs);
-    const lastInteractionMs = Math.max(this.lastToolInteractionMs, lastUserMs);
+    const usage = this.curiosityUsageNow(now, hm, j);
+    const lastInteractionMs = this.curiosityInteractionMs();
+    let pendingToday = 0;
+    for (const a of this.deliveryAttempts.values()) {
+      if (a.generation === this.stateGeneration && a.kind === 'curiosity' && a.date === hm.dateKey) pendingToday += 1;
+    }
     const upcomingFest = getUpcomingFestivals(hm.dateKey, 1)[0] ?? null;
     const counts = this.isHubMode() ? this.marketDiscoveryCounts(now) : { stallCount: 0, shopCount: 0 };
     const localSpecs = specialtiesForCity(cityName).filter((sp) => sp.city === normalizeCityName(cityName));
@@ -7191,6 +7217,7 @@ export class LifeWorld implements World {
       state: cState,
       config: cfg,
       dailyUsageUsd: usage.spentUsd,
+      pendingToday,
     });
 
     const localClock = `${String(hm.hour).padStart(2, '0')}:${String(hm.minute).padStart(2, '0')}`;
@@ -7266,12 +7293,23 @@ export class LifeWorld implements World {
       const renderCuriosity = (): string | null => {
         const cur = this.now();
         if (this.stateCleared || attempt.generation !== this.stateGeneration) return null;
-        if (normalizeCuriosityConfig(this.cfg).mode !== 'active') return null;
+        const curCfg = normalizeCuriosityConfig(this.cfg);
+        if (curCfg.mode !== 'active') return null;
         if (isAsleep(this.state, cur) || isBusy(this.state, cur) || Boolean(activeSickCondition(this.state, cur))) {
           return null;
         }
-        const curHm = herLocalMoment(readJourney(this.opts.dataDir, cur), cur);
+        const curJ = readJourney(this.opts.dataDir, cur);
+        const curHm = herLocalMoment(curJ, cur);
         if (curHm.dateKey !== hm.dateKey || curHm.hour >= 23 || curHm.hour < 8) return null;
+        const cState = this.state.curiosityHeartbeat;
+        const deliveredToday = cState?.dayKey === hm.dateKey ? cState.deliveredToday : 0;
+        if (deliveredToday >= curCfg.dailyCap) return null;
+        if (curCfg.dailyBudgetUsd > 0) {
+          const curUsage = this.curiosityUsageNow(cur, curHm, curJ);
+          if (curUsage.spentUsd >= curCfg.dailyBudgetUsd) return null;
+        }
+        const lastInteraction = this.curiosityInteractionMs();
+        if (lastInteraction > 0 && cur.getTime() - lastInteraction < CURIOSITY_INTERACTION_COOLDOWN_MS) return null;
         return observationText;
       };
       const sent = await this.push('life.curiosity', '', 'debounce', {
