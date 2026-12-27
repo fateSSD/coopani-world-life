@@ -1012,6 +1012,31 @@ function isHumanFrameEvent(raw: unknown): boolean {
   return !source || source === expectedSource;
 }
 
+/** 记录自身写入时点：真实 v2 会话用 context.ts（外部帧事件 ts 兜底）；无则为 0，由调用方决定是否回退 mtime。 */
+function sessionRecordTimeMs(raw: unknown): number {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 0;
+  const rec = raw as Record<string, unknown>;
+  const ctx = rec.context && typeof rec.context === 'object' && !Array.isArray(rec.context)
+    ? rec.context as Record<string, unknown> : null;
+  const direct = typeof ctx?.ts === 'string' ? ctx.ts : (typeof rec.timestamp === 'string' ? rec.timestamp : '');
+  if (direct) {
+    const ms = Date.parse(direct);
+    if (Number.isFinite(ms) && ms > 0) return Math.round(ms);
+  }
+  const frame = ctx?.frame && typeof ctx.frame === 'object' && !Array.isArray(ctx.frame)
+    ? ctx.frame as Record<string, unknown> : null;
+  const events = frame && Array.isArray(frame.events) ? frame.events : [];
+  let best = 0;
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
+    const ts = (ev as Record<string, unknown>).ts;
+    if (typeof ts !== 'string') continue;
+    const ms = Date.parse(ts);
+    if (Number.isFinite(ms) && ms > 0) best = Math.max(best, Math.round(ms));
+  }
+  return best;
+}
+
 /** 宿主会话行里是否是人类输入：裸 user message、带真人事件帧的 user/工具帧，或 user 模式下外部块前有真人正文。 */
 function isHumanSessionRecord(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
@@ -5818,17 +5843,21 @@ export class LifeWorld implements World {
     this.sessionBaselineSet = this.sessionMtime > 0;
     this.sessionReadOffset = 0;
     this.sessionIno = 0;
+    let baselineHuman: { hasHuman: boolean; humanAtMs: number } = { hasHuman: false, humanAtMs: 0 };
     if (this.sessionBaselineSet) {
       try {
         const st = statSync(join(this.opts.dataDir, 'session-main.jsonl'));
         this.sessionReadOffset = st.size;
         this.sessionIno = st.ino || 0;
-        this.seedSessionSeenSigs(st.size);
+        baselineHuman = this.seedSessionSeenSigs(st.size);
       } catch {
         this.sessionReadOffset = 0;
       }
     }
-    this.lastHumanSessionMs = this.sessionBaselineSet ? this.sessionMtime : 0;
+    // 启动基线只认文件里实际存在的人类记录；纯 assistant/工具输出/临时帧文件不得把 mtime 当成真人互动。
+    this.lastHumanSessionMs = baselineHuman.hasHuman
+      ? (baselineHuman.humanAtMs > 0 ? baselineHuman.humanAtMs : this.sessionMtime)
+      : 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
     this.journey = readJourney(this.opts.dataDir, this.now());
     if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
@@ -6173,10 +6202,20 @@ export class LifeWorld implements World {
     return { consumedEnd };
   }
 
-  private seedSessionSeenSigs(size: number): void {
+  private seedSessionSeenSigs(size: number): { hasHuman: boolean; humanAtMs: number } {
+    let hasHuman = false;
+    let humanAtMs = 0;
     try {
-      this.readSessionTailWindow(size, (_obj, sig) => this.rememberSessionSig(sig));
+      this.readSessionTailWindow(size, (obj, sig) => {
+        this.rememberSessionSig(sig);
+        if (isHumanSessionRecord(obj)) {
+          hasHuman = true;
+          const t = sessionRecordTimeMs(obj);
+          if (t > humanAtMs) humanAtMs = t;
+        }
+      });
     } catch { /* 读不到就当没有历史指纹，后续有界尾部仍可识别新消息 */ }
+    return { hasHuman, humanAtMs };
   }
 
   /** 文件被重置/整体替换或增量起点落在行中时，回溯有界尾部窗口找最后已知记录之后的新真人输入。 */
@@ -6194,14 +6233,21 @@ export class LifeWorld implements World {
       if (this.sessionSeenSigs.has(records[i].sig)) { lastKnown = i; break; }
     }
     let human = false;
+    let humanAtMs = 0;
     for (let i = lastKnown + 1; i < records.length; i++) {
-      if (isHumanSessionRecord(records[i].obj)) human = true;
+      if (isHumanSessionRecord(records[i].obj)) {
+        human = true;
+        const t = sessionRecordTimeMs(records[i].obj);
+        if (t > humanAtMs) humanAtMs = t;
+      }
     }
     for (const r of records) this.rememberSessionSig(r.sig);
     this.sessionReadOffset = consumedEnd;
     this.sessionIno = stat.ino || 0;
     this.sessionMtime = stat.mtimeMs;
-    this.sessionPollHumanAtMs = human && Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? stat.mtimeMs : 0;
+    const rescanMtimeMs = Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? Math.round(stat.mtimeMs) : 0;
+    // 文件被重写/缩容后的回溯：mtime 可能来自新重写，取较新者保持保守（不把重置后的旧记录时间当更早的放行依据）。
+    this.sessionPollHumanAtMs = human ? Math.max(humanAtMs, rescanMtimeMs) : 0;
     return human;
   }
 
@@ -6232,6 +6278,7 @@ export class LifeWorld implements World {
       }
     }
     let human = false;
+    let humanAtMs = 0;
     let consumed = this.sessionReadOffset;
     let aborted = false;
     let firstNonEmpty = false;
@@ -6250,7 +6297,11 @@ export class LifeWorld implements World {
             }
           }
           if (!parsed.ok || !parsed.sig) return;
-          if (isHumanSessionRecord(parsed.obj)) human = true;
+          if (isHumanSessionRecord(parsed.obj)) {
+            human = true;
+            const t = sessionRecordTimeMs(parsed.obj);
+            if (t > humanAtMs) humanAtMs = t;
+          }
           this.rememberSessionSig(parsed.sig);
         });
         consumed = res.consumedEnd;
@@ -6261,7 +6312,11 @@ export class LifeWorld implements World {
             aborted = true;
           } else if (parsed.ok && parsed.sig) {
             firstNonEmpty = true;
-            if (isHumanSessionRecord(parsed.obj)) human = true;
+            if (isHumanSessionRecord(parsed.obj)) {
+              human = true;
+              const t = sessionRecordTimeMs(parsed.obj);
+              if (t > humanAtMs) humanAtMs = t;
+            }
             this.rememberSessionSig(parsed.sig);
             consumed = res.end;
           }
@@ -6276,7 +6331,9 @@ export class LifeWorld implements World {
     this.sessionReadOffset = consumed;
     this.sessionMtime = stat.mtimeMs;
     this.sessionIno = stat.ino || 0;
-    this.sessionPollHumanAtMs = human && Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? stat.mtimeMs : 0;
+    this.sessionPollHumanAtMs = human
+      ? (humanAtMs > 0 ? humanAtMs : (Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? Math.round(stat.mtimeMs) : 0))
+      : 0;
     return human;
   }
 
