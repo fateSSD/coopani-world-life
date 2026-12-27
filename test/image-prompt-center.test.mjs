@@ -415,7 +415,7 @@ test('13. 黄金用例 cases.json（life 相关条目）与编译引擎完全对
   }
 });
 
-test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只读锁定 / 双模式重拍', async () => {
+test('14. UI 整合：成长 6 张只读预览条 + 扩展 3 胶囊 / center 只读锁定 / 双模式重拍', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'life-ipc-ui-'));
   const makeNode = (tag) => {
     const attrs = {};
@@ -467,9 +467,20 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只
   const prevWin = globalThis.window;
   globalThis.document = doc;
   globalThis.window = { document: doc };
+  let w;
   try {
     seedCenter(dir);
-    const w = await makeWorld(dir, { imagePromptSource: 'center', imageEnabled: true });
+    // 只替代图片服务，预览、相册和重拍均走真实面板调用。
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      if (!String(url).startsWith('https://image.test/')) return new Response(null, { status: 404 });
+      return Response.json({
+        data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }],
+      });
+    });
+    w = await makeWorld(dir, {
+      imagePromptSource: 'center', imageEnabled: true,
+      imageApi: 'https://image.test/v1', imageKey: 'test', imageModel: 'm',
+    });
     const mod = await import(`../web/panel-3.15.1.js?ipcui=${Date.now()}`);
     const panels = mod.default.panels;
 
@@ -487,12 +498,21 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只
     assert.match(gRoot.textContent, /相册与拍照/);
 
     // extensions -> 生图与素材 3 胶囊 + center 锁定 + 预览/导出
+    const shot = await w.panelInvoke('extensions', 'photoShoot', [{ title: '重拍测试', subject: 'home' }]);
+    assert.equal(shot.ok, true, shot.reason);
     const extRoot = makeNode('div');
+    let preview;
+    const retakes = [];
     await panels.extensions.mount({
       root: extRoot,
       language: 'zh',
       initialSubTab: 'library_rules',
-      invoke: (m, a) => w.panelInvoke('extensions', m, a),
+      invoke: (m, a) => {
+        const result = w.panelInvoke('extensions', m, a);
+        if (m === 'imagePromptPreview') preview = result;
+        if (m === 'photoRegen') retakes.push({ args: a, result });
+        return result;
+      },
       timeout: () => 0,
     });
     const txt = extRoot.textContent;
@@ -513,19 +533,42 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 4 胶囊 / center 只
     for (const card of lockedCards) {
       assert.equal(walk(card, (n) => ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(n.tagName)).length, 0, '固定核心卡不得含编辑/删除/禁用控件');
     }
-    assert.ok(txt.includes('外部「生图提示词中心」（center）'));
+    const center = walk(extRoot, (n) => n.attrs?.['data-ipc-card'] === '1')[0];
+    assert.equal(center.hidden, false);
+    const banner = walk(center, (n) => n.attrs?.['data-ipc-lock-banner'] === '1')[0];
+    assert.equal(banner.hidden, false);
+    assert.match(banner.textContent, /当前提示词来源为外部「生图提示词中心」：下方本地模块化编辑已锁定，仅可只读预览发布包/);
+    assert.match(center.textContent, /当前提示词来源：外部中心 · 已接入/);
     const saveModBtn = walk(extRoot, (n) => n.tagName === 'BUTTON' && n.textContent === '保存提示词模块')[0];
     assert.equal(saveModBtn.disabled, true);
     const prevBtn = walk(extRoot, (n) => n.tagName === 'BUTTON' && n.attrs && n.attrs['data-ipc-preview-btn'] === '1')[0];
     assert.ok(prevBtn);
     assert.match(prevBtn.textContent, /只读预览中心提示词/);
     prevBtn.click();
-    await new Promise((r) => setTimeout(r, 20));
+    assert.equal((await preview).source, 'center');
+    assert.match(center.textContent, /只读预览已更新/);
+    assert.match(center.textContent, /\[来源\] 外部中心/);
     assert.match(extRoot.textContent, /Room:/);
-    await w.stop();
+    assert.equal(saveModBtn.disabled, true);
+
+    tabBtns.find((b) => b.attrs['data-sub-tab'] === 'album').click();
+    for (const [label, mode] of [['按当前规则重拍', 'current'], ['按原记录重拍', 'recorded']]) {
+      const btn = walk(extRoot, (n) => n.tagName === 'BUTTON' && n.textContent === label)[0];
+      assert.equal(btn.disabled, false);
+      const count = retakes.length;
+      btn.click();
+      assert.equal(retakes.length, count + 1);
+      assert.deepEqual(retakes[count].args, [{ id: shot.photos[0].id, mode }]);
+      const res = await retakes[count].result;
+      assert.equal(res.ok, true, res.reason);
+      assert.equal(res.photo.id, shot.photos[0].id);
+      assert.equal(res.photo.generations.length, count + 1);
+      assert.ok(extRoot.textContent.includes(`已${label} ✓`));
+    }
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
+    await w?.stop();
     rmSync(dir, { recursive: true, force: true });
   }
 });

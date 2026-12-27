@@ -852,16 +852,47 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   owner.world.state.workOutputs = prevWoSnapshot;
 
   await stockAs('cozy_bar');
-  // 4d) P0-1 店主同日重复调用 NPC 补位结算：第二次被单日上限 409 拦截
-  const npcSettleRes = await owner.world.panelInvoke('career', 'settleShopNpc', { shopId, penetrationOverride: 0.6 });
-  assert.equal(npcSettleRes.ok, true);
-  assert.match(npcSettleRes.message, /店铺星级/);
-  const npcDupRes = await app.request(`${hubUrl}/v1/shops/${shopId}/npc-settle`, {
+  // 4d) 普通店主不能指定渗透率。仅本进程的两次模拟结算临时启用测试入口。
+  const npcRequest = (key, penetrationOverride) => app.request(`${hubUrl}/v1/shops/${shopId}/npc-settle`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'another-key-same-day' },
-    body: JSON.stringify({ penetrationOverride: 0.05 }),
+    headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify({ penetrationOverride }),
   });
-  assert.equal(npcDupRes.status, 409, '同自然日不允许换 key 连刷 NPC 补位');
+  const npcState = async () => (await pool.query(`
+    SELECT s.star_exp, s.star_rating, s.last_npc_settled_day, s.last_npc_idempotency_key, s.last_npc_settle_json,
+           a.balance_cents, a.total_earned_cents, b.central_treasury_cents,
+           (SELECT jsonb_object_agg(id, stock) FROM fish_shop_items WHERE shop_id = s.id) AS stock,
+           (SELECT COUNT(*) FROM whale_ledger WHERE ref_id = s.id) AS ledger
+    FROM fish_shops s JOIN whale_accounts a ON a.pet_id = s.owner_pet_id
+    JOIN whale_bank_config b ON b.id = 'default' WHERE s.id = $1`, [shopId])).rows[0];
+  const beforeNpc = await npcState();
+  assert.ok(beforeNpc?.stock);
+  const { VITEST, ALLOW_SHOP_TEST_OVERRIDES } = process.env;
+  try {
+    delete process.env.VITEST;
+    delete process.env.ALLOW_SHOP_TEST_OVERRIDES;
+    const denied = await npcRequest('no-override-permission', 0.6);
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json()).error.code, 'FORBIDDEN');
+    assert.deepEqual(await npcState(), beforeNpc, '越权指定渗透率不得改变库存、星级、结算记录或资金');
+
+    process.env.ALLOW_SHOP_TEST_OVERRIDES = '1';
+    const npcSettleRes = await owner.world.panelInvoke('career', 'settleShopNpc', { shopId, penetrationOverride: 0.6 });
+    assert.equal(npcSettleRes.ok, true);
+    assert.match(npcSettleRes.message, /店铺星级/);
+    const settled = await npcState();
+    assert.equal(settled.last_npc_settle_json.penetration, 0.6);
+    assert.ok(settled.last_npc_settle_json.settledCount > 0);
+    const npcDupRes = await npcRequest('another-key-same-day', 0.05);
+    assert.equal(npcDupRes.status, 409, '同自然日不允许换 key 连刷 NPC 补位');
+    assert.equal((await npcDupRes.json()).error.code, 'NPC_SETTLE_DAILY_LIMIT');
+    assert.deepEqual(await npcState(), settled, '换键重试不得再次结算');
+  } finally {
+    for (const [key, value] of Object.entries({ VITEST, ALLOW_SHOP_TEST_OVERRIDES })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 
   // 5) 店主关闭 DLC -> 同步 total server `hibernating` 并从对外列表中隐藏
   owner.world.cfg.dlcEstateEnabled = false;

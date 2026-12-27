@@ -2,7 +2,7 @@
  * 单 8 v3：摊位铺租双入口共享锁 / 分档 15 秒防连扣、摊位列表全口径对齐、
  * life_work 的 job_id 直连与工钱拆项。
  */
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,22 +26,47 @@ function makeHost() {
 async function boot(opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'life-booth-work-'));
   let clock = new Date(T0);
-  const world = new LifeWorld({
-    cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: 'https://town.test', weatherMode: 'builtin', ...(opts.cfg || {}) },
-    dataDir: dir,
-    botName: '大肥鱼',
-    now: () => clock,
+  // 版本检查在构造时捕获 fetch。须先接管网络，等真实启动同步完成后才计业务请求。
+  let world;
+  let sync;
+  let startupProbes = 0;
+  const restoreFetch = mockTownFetch(async () => {
+    startupProbes += 1;
+    return okTown();
   });
-  await world.start(makeHost());
+  const cleanup = async () => {
+    try { await world?.stop(); } finally {
+      restoreFetch();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  try {
+    world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, townUrl: 'https://town.test', weatherMode: 'builtin', ...(opts.cfg || {}) },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => clock,
+    });
+    sync = mock.method(world, 'syncTownPresenceAndBulletin');
+    await world.start(makeHost());
+    assert.equal(sync.mock.callCount(), 1, '应触发一次启动同步');
+    await sync.mock.calls[0].result;
+  } catch (error) {
+    await cleanup();
+    throw error;
+  } finally {
+    sync?.mock.restore();
+  }
   world.state.money.ownCash = 100000;
   world.state.money.cash = 100000;
   return {
     world,
     dir,
+    startupProbes,
     setClock: (ms) => { clock = new Date(ms); },
     getClock: () => clock.getTime(),
     advance: (ms) => { clock = new Date(clock.getTime() + ms); },
-    cleanup: async () => { await world.stop(); rmSync(dir, { recursive: true, force: true }); },
+    cleanup,
   };
 }
 
@@ -108,12 +133,15 @@ test('A1 跨入口并发：工具 + 面板同时铺租，严格仅 1 次成功�
     return okTown();
   });
   try {
+    assert.equal(ctx.startupProbes, 1, '启动行情请求应已独立完成');
     const cashBefore = ctx.world.state.money.ownCash;
     const pTool = ctx.world.tools().find((t) => t.name === 'life_stall')
       .handler({ action: 'booth', booth_tier: 'prime' });
     const pPanel = ctx.world.panelInvoke('career', 'rentBooth', [{ tier: 'prime' }]);
     await entered; // 确认第一路已经持锁并进入网络探测
     await new Promise((r) => setImmediate(r));
+    assert.equal(probeCalls, 1, '首笔仍在途中时，被锁入口不得并发探测');
+    assert.equal(ctx.world.state.money.ownCash, cashBefore, '探测回包前不扣款');
     release();
     const [toolRes, panelRes] = await Promise.all([pTool, pPanel]);
     const toolTxt = String((toolRes && toolRes.text) || '');

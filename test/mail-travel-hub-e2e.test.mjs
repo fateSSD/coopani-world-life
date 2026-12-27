@@ -13,7 +13,6 @@ const HAS_HUB = Boolean(process.env.HUB_ROOT);
 const JOURNEY_ROOT = process.env.JOURNEY_ROOT
   || 'C:/Users/Administrator/WorkBuddy/2026-10-31-11-15-27/coopani-world-journey';
 const HAS_JOURNEY = existsSync(join(JOURNEY_ROOT, 'src/world.ts'));
-const NOW = new Date('2026-12-24T14:00:00+08:00'); // UTC 2026-12-24T06:00:00Z
 
 async function bootRealHub(t, tmp, tag) {
   const hubRoot = process.env.HUB_ROOT;
@@ -45,14 +44,14 @@ async function bootRealHub(t, tmp, tag) {
   return { pool, app, hubUrl };
 }
 
-async function makeLifeFish(tmp, hubUrl, name, townId, streetId) {
+async function makeLifeFish(tmp, hubUrl, name, townId, streetId, now) {
   const dataDir = join(tmp, name);
   mkdirSync(dataDir, { recursive: true });
   const w = new LifeWorld({
     cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl, hubTownId: townId, dlcEstateEnabled: true, weatherMode: 'builtin' },
     botName: name,
     dataDir,
-    now: () => new Date(NOW),
+    now: () => new Date(now),
   });
   w.host = {
     log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
@@ -85,7 +84,7 @@ async function makeJourneyForFish(tmp, hubUrl, auth, name, clockRef, JourneyWorl
   const dataDir = join(tmp, `journey-${name}`);
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(join(dataDir, 'coopanion-hub-auth.json'), JSON.stringify({
-    schema: 1, hubUrl, petId: auth.petId, token: auth.token, displayName: name, updatedAt: NOW.toISOString(),
+    schema: 1, hubUrl, petId: auth.petId, token: auth.token, displayName: name, updatedAt: new Date(clockRef.nowMs).toISOString(),
   }), 'utf8');
 
   const pushed = [];
@@ -126,19 +125,33 @@ test('真实 Hub 三端联动：life 信箱 travel 提议/自审拒绝/还价/�
     const { JOURNEY_DEFAULTS } = await import(pathToFileURL(join(JOURNEY_ROOT, 'src/config.ts')).href);
     const { mailTripInviteId } = await import(pathToFileURL(join(JOURNEY_ROOT, 'src/mail-trip.ts')).href);
 
-    const a = await makeLifeFish(tmp, hubUrl, '阿甲', 'beijing', 'qianmen');
-    const b = await makeLifeFish(tmp, hubUrl, '阿乙', 'beijing', 'qianmen');
-    const clockRef = { nowMs: NOW.getTime() };
+    const startMs = Date.now(); // Life 与两边 Journey 共用起点，Hub 保留真实系统时钟。
+    const a = await makeLifeFish(tmp, hubUrl, '阿甲', 'beijing', 'qianmen', startMs);
+    const b = await makeLifeFish(tmp, hubUrl, '阿乙', 'beijing', 'qianmen', startMs);
+    const clockRef = { nowMs: startMs };
     const ja = await makeJourneyForFish(tmp, hubUrl, a.auth, '阿甲', clockRef, JourneyWorld, JOURNEY_DEFAULTS);
     const jb = await makeJourneyForFish(tmp, hubUrl, b.auth, '阿乙', clockRef, JourneyWorld, JOURNEY_DEFAULTS);
 
     const aSocial = (args) => a.world.tools().find((x) => x.name === 'life_social').handler({ kind: 'mail', ...args });
     const bSocial = (args) => b.world.tools().find((x) => x.name === 'life_social').handler({ kind: 'mail', ...args });
 
-    // 1) A 向 B 发起行程卡提议（ departAt 明天 10:00，未到期不应提前物化 ）
+    // 先验证 Hub 仍拒绝过去的行程，且未写入信件。
+    const messageCount = async () => (await pool.query('SELECT COUNT(*)::int AS n FROM messages')).rows[0].n;
+    const beforeExpired = await messageCount();
+    const expired = await aSocial({
+      action: 'send', peer: b.auth.petId, message: '过期行程',
+      travel: { action: 'propose', city: '杭州', days: 3, departAt: new Date(startMs - 30 * 60_000).toISOString() },
+    });
+    assert.match(expired.text, /出发时间已过去超过 10 分钟/);
+    assert.equal(await messageCount(), beforeExpired);
+
+    // 1) 北京时间明天 10 点，距起点至少 10 小时，避免午夜或跨年时越过 Hub 的有效窗口。
+    const tomorrow = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(startMs + 86_400_000);
+    const departAt = `${tomorrow}T10:00:00+08:00`;
+    const departureMs = Date.parse(departAt);
     const proposeRes = await aSocial({
       action: 'send', peer: b.auth.petId, message: '明天一起去杭州逛逛？',
-      travel: { action: 'propose', city: '杭州', days: 3, transportMode: '高铁', departAt: '2026-12-25T10:00:00+08:00' },
+      travel: { action: 'propose', city: '杭州', days: 3, transportMode: '高铁', departAt },
     });
     assert.match(proposeRes.text, /行程卡已随信寄出/, `propose 成功：${proposeRes.text}`);
 
@@ -189,7 +202,7 @@ test('真实 Hub 三端联动：life 信箱 travel 提议/自审拒绝/还价/�
     // 5) B 还价 counter 后自己 accept 仍被拒（lastOfferByPetId 变成 B），随后 A accept 成功锁 LOCKED
     const counterRes = await bSocial({
       action: 'send', conversation_id: convId,
-      travel: { action: 'counter', tripId, city: '杭州', days: 2, transportMode: '高铁', departAt: '2026-12-25T10:00:00+08:00', note: '两天够玩西湖了' },
+      travel: { action: 'counter', tripId, city: '杭州', days: 2, transportMode: '高铁', departAt, note: '两天够玩西湖了' },
     });
     assert.match(counterRes.text, /行程卡已随信寄出/);
     const bSelfAcc = await bSocial({ action: 'send', conversation_id: convId, travel: { action: 'accept', tripId } });
@@ -206,8 +219,14 @@ test('真实 Hub 三端联动：life 信箱 travel 提议/自审拒绝/还价/�
     assert.equal(ja.w.st.mailTrips[tripId].days, 2, '同步到的是 B 还价后 A 确认的最新方案 days=2');
     assert.ok(!ja.w.st.pledge || ja.w.st.pledge.inviteId !== mailTripInviteId(tripId), '未到达 departAt 前不提前物化 Pledge');
 
-    // 6) 时间推进到约定出发时刻（2026-12-25 10:00:01 +08:00）-> 到期真实物化为原生 Pledge 且 modeId 映射合法
-    clockRef.nowMs = Date.parse('2026-12-25T10:00:01+08:00');
+    // 6) 仅推进两边 Journey 时钟，出发前一秒不能物化，到期后一秒同步生成原生 Pledge。
+    clockRef.nowMs = departureMs - 1_000;
+    for (const { w } of [ja, jb]) {
+      assert.equal(w.st.mailTrips[tripId].departureTsMs, departureMs);
+      await w.materializeMailTripIfDue(tripId, new Date(clockRef.nowMs), { drive: false });
+      assert.equal(w.st.pledge, null, '未到出发时刻不得生成 Pledge');
+    }
+    clockRef.nowMs = departureMs + 1_000;
     await ja.w.materializeMailTripIfDue(tripId, new Date(clockRef.nowMs), { drive: false });
     await jb.w.materializeMailTripIfDue(tripId, new Date(clockRef.nowMs), { drive: false });
     assert.ok(ja.w.st.pledge, '到期后 jA 物化出 st.pledge');
@@ -250,8 +269,9 @@ test('真实 Hub 鱼的小店：跨城 scope=all 看得到买得到他城店；�
   { skip: !HAS_HUB }, async (t) => {
     const tmp = mkdtempSync(join(tmpdir(), 'life-shop-e2e-'));
     const { pool, hubUrl } = await bootRealHub(t, tmp, 'shopcross');
-    const s = await makeLifeFish(tmp, hubUrl, '京城店主', 'beijing', 'qianmen');
-    const b = await makeLifeFish(tmp, hubUrl, '兰州买家', 'lanzhou-reedpond', 'nanbinhe');
+    const NOW = new Date('2026-12-24T14:00:00+08:00');
+    const s = await makeLifeFish(tmp, hubUrl, '京城店主', 'beijing', 'qianmen', NOW);
+    const b = await makeLifeFish(tmp, hubUrl, '兰州买家', 'lanzhou-reedpond', 'nanbinhe', NOW);
 
     const sStall = (args) => s.world.tools().find((x) => x.name === 'life_stall').handler(args);
     const bStall = (args) => b.world.tools().find((x) => x.name === 'life_stall').handler(args);
