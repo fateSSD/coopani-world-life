@@ -5633,6 +5633,13 @@ export class LifeWorld implements World {
     }
   }
 
+  /** 仅在确有到期/跨日的城服邻里委托时才需要异步核对，避免无委托时提前让出执行权。 */
+  private shouldReconcileDueErrandBeforeAdvance(now: Date): boolean {
+    const pe = this.state.farmHelper?.pendingErrand;
+    if (!pe || !pe.requestKey || !this.isHubMode()) return false;
+    return pe.day !== localDateKey(now) || !(Date.parse(pe.expiresAt) > now.getTime());
+  }
+
   /** 本地 6h/跨日到期前先读镇服原键真实状态：已完成/已接单不得退；已取消/已过期才退；404/不确定保留待核。 */
   private async reconcileDueErrandBeforeAdvance(now: Date, generation: number): Promise<void> {
     const pe = this.state.farmHelper.pendingErrand;
@@ -6518,8 +6525,10 @@ export class LifeWorld implements World {
      * 否则跨夜睡眠恢复与离线时间差会被算成 0 小时直接吞掉。
      */
     const tickToday = localDateKey(now);
-    await this.reconcileDueErrandBeforeAdvance(now, generation);
-    if (generation !== this.stateGeneration) return;
+    if (this.shouldReconcileDueErrandBeforeAdvance(now)) {
+      await this.reconcileDueErrandBeforeAdvance(now, generation);
+      if (generation !== this.stateGeneration) return;
+    }
     if (
       !this.stateCleared
       && this.state.farmHelper.mode !== 'off'
@@ -8392,8 +8401,10 @@ export class LifeWorld implements World {
     }
     if (this.cfg.dlcCompanionEnabled && this.syncStyleProfileFromJourney(now)) this.stateSaveDirty = true;
     this.tickOfflineConsignmentNpc(now);
-    await this.reconcileDueErrandBeforeAdvance(now, generation);
-    if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
+    if (this.shouldReconcileDueErrandBeforeAdvance(now)) {
+      await this.reconcileDueErrandBeforeAdvance(now, generation);
+      if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
+    }
     const preWsCat = this.getWorkshopCatalog();
     const preUpdatedMsTool = Date.parse(this.state.updatedAt);
     const petAwayMs = Math.max(
