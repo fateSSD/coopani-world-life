@@ -15,6 +15,7 @@
  * 5. 日配额与主题冷却仅在宿主 `onEventsSettled(..., 'delivered')` 后提交，并绑定实例 UUID 防重载串号。
  */
 
+import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SKILL_DOMAIN_LABEL, type SkillDomain } from './town-life.ts';
@@ -142,10 +143,148 @@ export function getCuriosityDayCounts(
 
 export interface CuriosityCandidate {
   topicKey: string;
-  category: 'intent' | 'leisure' | 'festival_city' | 'craft';
+  category: 'intent' | 'leisure' | 'festival_city' | 'craft' | 'duo_clue';
   label: string;
   fact: string;
   weight: number;
+  /** M_duo_clue：渲染投递前须复验真实 expiresAtMs > now。 */
+  expiresAtMs?: number | null;
+  clueType?: string;
+  stableEventId?: string;
+}
+
+export interface DuoPublicClueCandidate {
+  topicKey: string;
+  clueType: string;
+  stableEventId: string;
+  label: string;
+  fact: string;
+  weight: number;
+  expiresAtMs?: number | null;
+}
+
+/** 24h 冷却锁：按 (roomUuid, roomGeneration, partnerPetId, clueType, stableEventId) 做定长 SHA-256 短哈希（<=40 字符）。 */
+export function buildDuoClueTopicKey(parts: {
+  roomUuid: string;
+  roomGeneration: number;
+  partnerPetId: string;
+  clueType: string;
+  stableEventId: string;
+}): string {
+  const raw = [
+    String(parts.roomUuid || ''),
+    String(Number(parts.roomGeneration) || 0),
+    String(parts.partnerPetId || ''),
+    String(parts.clueType || ''),
+    String(parts.stableEventId || ''),
+  ].join('|');
+  return createHash('sha256').update(raw).digest('hex').slice(0, 40);
+}
+
+/**
+ * 仅消费 duo-public.json 的结构化白名单元数据（便签含真实 expiresAtMs、零原文、零令牌/私密摘要）。
+ * 后台空轮询读取本文件绝不刷新 lastToolInteractionMs。
+ */
+export function readDuoPublicClues(dataDir: string, nowMs: number): DuoPublicClueCandidate[] {
+  if (!dataDir) return [];
+  try {
+    const file = join(dataDir, 'duo-public.json');
+    if (!existsSync(file)) return [];
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const roomUuid = typeof parsed.roomUuid === 'string' ? parsed.roomUuid : '';
+    const roomGeneration = Number.isInteger(Number(parsed.roomGeneration)) ? Number(parsed.roomGeneration) : 0;
+    const partnerPetId = typeof parsed.partnerPetId === 'string' ? parsed.partnerPetId : '';
+    const out: DuoPublicClueCandidate[] = [];
+    const pushClue = (clueType: string, stableEventId: string, label: string, fact: string, weight: number, expiresAtMs?: number | null) => {
+      if (!stableEventId) return;
+      if (expiresAtMs !== undefined && expiresAtMs !== null && (!Number.isFinite(Number(expiresAtMs)) || Number(expiresAtMs) <= nowMs)) return;
+      const topicKey = buildDuoClueTopicKey({ roomUuid, roomGeneration, partnerPetId, clueType, stableEventId });
+      out.push({
+        topicKey,
+        clueType,
+        stableEventId,
+        label,
+        fact,
+        weight,
+        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+      });
+    };
+
+    // 1) 未读冰箱贴：仅白名单字段，便签正文绝不存在于 duo-public.json；必须真实 expiresAtMs > now 才排队。
+    const notes = Array.isArray(parsed.unreadFridgeNotes) ? parsed.unreadFridgeNotes : [];
+    let noteAdded = 0;
+    for (const n of notes) {
+      if (noteAdded >= 2) break;
+      if (!n || typeof n !== 'object' || Array.isArray(n)) continue;
+      const o = n as Record<string, unknown>;
+      if (o.eligible !== true) continue;
+      const noteId = typeof o.noteId === 'string' ? o.noteId.trim().slice(0, 120) : '';
+      if (!noteId) continue;
+      const rawExp = o.expiresAtMs;
+      const expiresAtMs = rawExp !== null && rawExp !== undefined && Number.isFinite(Number(rawExp)) ? Number(rawExp) : null;
+      if (expiresAtMs === null || expiresAtMs <= nowMs) continue;
+      const author = o.authorKind === 'human' ? '你' : '室友';
+      pushClue('fridge_note', noteId, '客厅冰箱便签', `${author}在客厅冰箱上贴了一张便签，还没顾上看`, 0.62, expiresAtMs);
+      noteAdded += 1;
+    }
+
+    // 2) 室友病次结构化投影（无诊断原文）
+    const sick = parsed.partnerSick && typeof parsed.partnerSick === 'object' && !Array.isArray(parsed.partnerSick)
+      ? parsed.partnerSick as Record<string, unknown>
+      : null;
+    if (sick && sick.isSick === true && typeof sick.sickEpisodeId === 'string' && sick.sickEpisodeId.trim()) {
+      pushClue('partner_sick', sick.sickEpisodeId.trim().slice(0, 120), '室友在静养', '室友这两天身体不太舒服，正在静养，屋里安静了不少', 0.58, null);
+    }
+
+    // 3) 双宠纪要：仅键/态/到期日白名单，零正文
+    const digests = parsed.digests && typeof parsed.digests === 'object' && !Array.isArray(parsed.digests)
+      ? parsed.digests as Record<string, unknown>
+      : null;
+    if (digests) {
+      const pendingCount = Math.max(0, Math.floor(Number(digests.pendingSecondCount) || 0));
+      const items = Array.isArray(digests.items) ? digests.items : [];
+      let added = 0;
+      for (const it of items) {
+        if (added >= 2) break;
+        if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+        const o = it as Record<string, unknown>;
+        const key = typeof o.digestKey === 'string' ? o.digestKey.trim().slice(0, 120) : '';
+        if (!key) continue;
+        if (pendingCount <= 0 && o.tier !== 'second') continue;
+        pushClue('digest', key, '双宠纪要待附议', '双宠纪要里有一条约定还悬着，等着附议或接话', 0.60, null);
+        added += 1;
+      }
+      if (added === 0 && pendingCount > 0) {
+        pushClue('digest', 'pending_second', '双宠纪要待附议', '双宠纪要里有一条约定还悬着，等着附议或接话', 0.60, null);
+      }
+    }
+
+    // 4) 待核/进行中协作单龄与阶段（仅 opId/动作/阶段/角色白名单）
+    const ops = Array.isArray(parsed.pendingCoopOps) ? parsed.pendingCoopOps : [];
+    const actionZh: Record<string, string> = {
+      share_meal: '拼桌共食', care_sick: '生病照料', gift_roommate: '同居互赠', help_farm: '帮浇菜地', help_pet: '代照宠物',
+    };
+    const stateZh: Record<string, string> = {
+      OUT_PENDING: '等发起方确认', OUT_CANCEL_PENDING: '撤销核对中', IN_PENDING: '等室友接收', IN_CANCEL_PENDING: '超时核对中',
+      REFUND_PENDING: '原路退回中', REWARD_PENDING: '互助奖励结算中', FROZEN_RECONCILE: '暂停待核对',
+    };
+    let opAdded = 0;
+    for (const it of ops) {
+      if (opAdded >= 1) break;
+      if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+      const o = it as Record<string, unknown>;
+      const opId = typeof o.opId === 'string' ? o.opId.trim().slice(0, 120) : '';
+      if (!opId) continue;
+      const act = actionZh[String(o.actionType || '')] || '同居协作';
+      const st = stateZh[String(o.state || '')] || '进行中';
+      pushClue('coop_op', opId, '同居协作动态', `有一件${act}的小事「${st}」，还留着个尾巴`, 0.58, null);
+      opAdded += 1;
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 export interface LocalUsageSummary {
@@ -179,9 +318,19 @@ export interface CuriosityEvalInput {
   watches: ReadonlyArray<{ id: string; what: string; since: string }>;
   asks: ReadonlyArray<{ id: string; what: string; since: string; blocked?: string }>;
   skills: Partial<Record<SkillDomain, number>>;
-  upcomingFestival?: { id: string; name: string; daysLeft: number; recipeCount?: number } | null;
+  upcomingFestival?: {
+    id: string;
+    name: string;
+    daysLeft: number;
+    recipeCount?: number;
+    countdownText?: string;
+    cityDishes?: string[];
+    isActiveWindow?: boolean;
+  } | null;
   localSpecialtyCount?: number;
   marketOpenCount?: number;
+  /** M_duo_clue：来自 duo-public.json 的结构化白名单元数据。 */
+  duoClues?: DuoPublicClueCandidate[];
   state: CuriosityHeartbeatState;
   config: CuriosityHeartbeatConfig;
   dailyUsageUsd: number;
@@ -196,6 +345,10 @@ export interface CuriosityEvalResult {
   curiosityScore: number;
   topicKey?: string;
   topicLabel?: string;
+  /** 实际展示的主/次主题键（全部须在真实 delivered 后锁定 24h 冷却）。 */
+  topicKeys?: string[];
+  /** 本次实际用到的 M_duo_clue 结构化线索（渲染前须复验 expiresAtMs > now）。 */
+  duoCluesUsed?: Array<{ topicKey: string; clueType: string; stableEventId: string; expiresAtMs?: number | null }>;
   observation?: string;
   dailyUsdSpent: number;
 }
@@ -705,17 +858,21 @@ function collectCuriosityCandidates(input: CuriosityEvalInput): CuriosityCandida
     });
   }
 
-  // 3) 即将到来的节庆备料 / 本城特色与鱼市线索
-  if (input.upcomingFestival && input.upcomingFestival.daysLeft >= 0 && input.upcomingFestival.daysLeft <= 14) {
-    const uf = input.upcomingFestival;
-    const dayTxt = uf.daysLeft === 0 ? '今天正值' : `再过 ${uf.daysLeft} 天就是`;
+  // 3) 节庆备料（正日/活跃窗口优先，沿用 diffDays 与 countdownText）/ 本城风物与鱼市线索（互不排斥）
+  const uf = input.upcomingFestival;
+  if (uf && ((uf.isActiveWindow && uf.daysLeft >= -14 && uf.daysLeft <= 14) || (!uf.isActiveWindow && uf.daysLeft >= 1 && uf.daysLeft <= 14))) {
+    const dayTxt = uf.daysLeft === 0
+      ? '今天正值'
+      : (uf.countdownText || `再过 ${Math.abs(uf.daysLeft)} 天就是`);
     const recTxt = uf.recipeCount && uf.recipeCount > 0 ? `，节庆菜谱里收着 ${uf.recipeCount} 道应景吃食` : '';
+    const dishes = Array.isArray(uf.cityDishes) ? uf.cityDishes.filter((x) => typeof x === 'string' && x.trim()).slice(0, 3) : [];
+    const dishTxt = dishes.length ? `，本城应景的有${dishes.map((x) => `「${sanitizeFactSnippet(x)}」`).join('')}` : '';
     out.push({
       topicKey: `festival:${topicSlug(uf.id)}`,
       category: 'festival_city',
       label: `节庆备料：${uf.name}`,
-      fact: `${dayTxt}「${sanitizeFactSnippet(uf.name)}」${recTxt}`,
-      weight: uf.daysLeft <= 3 ? 0.42 : 0.34,
+      fact: `${dayTxt}「${sanitizeFactSnippet(uf.name)}」${recTxt}${dishTxt}`,
+      weight: uf.daysLeft === 0 ? 0.46 : (Math.abs(uf.daysLeft) <= 3 ? 0.42 : 0.34),
     });
   }
   const city = sanitizeFactSnippet(input.cityName || '兰州');
@@ -727,13 +884,32 @@ function collectCuriosityCandidates(input: CuriosityEvalInput): CuriosityCandida
       fact: `${city}鱼市街眼下有 ${input.marketOpenCount} 处摊位与小店正开着`,
       weight: 0.30,
     });
-  } else if ((input.localSpecialtyCount ?? 0) > 0) {
+  }
+  if ((input.localSpecialtyCount ?? 0) > 0) {
     out.push({
       topicKey: `city:${topicSlug(city)}`,
       category: 'festival_city',
       label: `${city}风物特产`,
       fact: `${city}本地有 ${input.localSpecialtyCount} 样特色风物与特产摆在街面上`,
       weight: 0.28,
+    });
+  }
+
+  // 3.5) M_duo_clue：duo-public.json 结构化白名单元数据（零原文、零间接互醒）
+  for (const clue of input.duoClues ?? []) {
+    if (!clue || !clue.topicKey) continue;
+    if (clue.expiresAtMs !== undefined && clue.expiresAtMs !== null) {
+      if (!Number.isFinite(Number(clue.expiresAtMs)) || Number(clue.expiresAtMs) <= nowMs) continue;
+    }
+    out.push({
+      topicKey: clue.topicKey,
+      category: 'duo_clue',
+      label: clue.label,
+      fact: clue.fact,
+      weight: clue.weight,
+      ...(clue.expiresAtMs !== undefined ? { expiresAtMs: clue.expiresAtMs } : {}),
+      clueType: clue.clueType,
+      stableEventId: clue.stableEventId,
     });
   }
 
@@ -908,6 +1084,15 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
     primary,
     secondary,
   });
+  const displayedTopicKeys = [primary.topicKey, ...(secondary && secondary.category !== primary.category ? [secondary.topicKey] : [])];
+  const duoCluesUsed = [primary, secondary]
+    .filter((c) => c && c.category === 'duo_clue')
+    .map((c) => ({
+      topicKey: c.topicKey,
+      clueType: c.clueType || '',
+      stableEventId: c.stableEventId || '',
+      ...(c.expiresAtMs !== undefined ? { expiresAtMs: c.expiresAtMs } : {}),
+    }));
 
   if (input.config.mode === 'shadow') {
     return {
@@ -917,6 +1102,8 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
       curiosityScore,
       topicKey: primary.topicKey,
       topicLabel: primary.label,
+      topicKeys: displayedTopicKeys,
+      ...(duoCluesUsed.length ? { duoCluesUsed } : {}),
       observation,
       dailyUsdSpent: spentUsd,
     };
@@ -929,6 +1116,8 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
     curiosityScore,
     topicKey: primary.topicKey,
     topicLabel: primary.label,
+    topicKeys: displayedTopicKeys,
+    ...(duoCluesUsed.length ? { duoCluesUsed } : {}),
     observation,
     dailyUsdSpent: spentUsd,
   };
@@ -938,12 +1127,15 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
 export function commitCuriosityDelivered(
   state: CuriosityHeartbeatState,
   localDateKey: string,
-  topicKey: string,
+  topicKey: string | readonly string[],
   nowMs: number,
 ): void {
   rolloverCuriosityDay(state, localDateKey, nowMs);
   bumpCuriosityDayCount(state, 'deliveredToday');
-  state.topicCooldowns[topicKey] = nowMs + CURIOSITY_TOPIC_COOLDOWN_MS;
+  const keys = Array.isArray(topicKey) ? topicKey : [topicKey];
+  for (const k of keys) {
+    if (typeof k === 'string' && k) state.topicCooldowns[k] = nowMs + CURIOSITY_TOPIC_COOLDOWN_MS;
+  }
   state.lastDeliveredAtMs = nowMs;
 }
 
