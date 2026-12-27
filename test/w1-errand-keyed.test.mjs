@@ -6,6 +6,9 @@ import {
   applyNeighborErrandCompleted, applyBuyAnimal,
 } from '../src/ranch.ts';
 import { freshState } from '../src/state.ts';
+import {
+  curiosityWalletReservedCents, consumeCuriosityReservationCents,
+} from '../src/curiosity-guardrails.ts';
 
 const REC = {
   id: 'err_1', townId: 'beijing', requesterPetId: 'me', errandKind: 'farm_care', title: '农牧代管',
@@ -347,4 +350,20 @@ test('委托饲料费总承诺：签单保留可预见饲料预占，完成按�
   assert.equal(runFarmHelperCatchup(cross, midnight), null, '跨日待核委托覆盖日与今日不叠扣本地工资');
   assert.equal(cross.money.ownCash, 382);
   assert.equal(cross.farm.plots[0].wateredDay, '');
+});
+
+test('委托预占区分已扣工钱与未扣饲料：未扣部分计入可用余额，核销先工钱后饲料', () => {
+  const st = freshState(new Date('2026-12-27T15:00:00+08:00'));
+  st.curiositySpendBuckets = {};
+  st.curiositySpendReservations = [{
+    reservationId: 'errandreq:k', dateKey: '2026-12-27', amountCents: 800, remainingCents: 800, consumedCents: 0,
+    status: 'active', ownOnly: true, createdAtMs: 1, updatedAtMs: 1, scope: 'farm_errand_post', opId: 'k',
+    walletDebited: true, walletPendingCents: 200,
+  }];
+  assert.equal(curiosityWalletReservedCents(st), 200, '仅未实扣饲料费占用可用余额，已扣工资不重复占');
+  assert.equal(consumeCuriosityReservationCents(st, 'errandreq:k', 600, 2), 600, '开单核销已扣工资');
+  assert.equal(curiosityWalletReservedCents(st), 200, '核销工钱后未扣饲料仍占用余额');
+  assert.equal(consumeCuriosityReservationCents(st, 'errandreq:k', 200, 3), 200, '完成核销饲料');
+  assert.equal(curiosityWalletReservedCents(st), 0, '全部核销后不再占用');
+  assert.equal(st.curiositySpendBuckets['2026-12-27'], 800, '工钱+实扣饲料都记入原日桶');
 });

@@ -5321,7 +5321,8 @@ export class LifeWorld implements World {
         now,
         walletAlreadyDebited: true,
         requestKey: cur.key,
-        localAutoExpire: !this.isHubMode(),
+        // 是否 keyed-Hub 原单按发起时冻结的原服判断，不按回执落账时是否已临时离线误降级为本地到期。
+        localAutoExpire: !cur.originHubUrl,
         ...(cur.originHubUrl ? { originHubUrl: cur.originHubUrl } : {}),
         ...(cur.originPetId ? { originPetId: cur.originPetId } : {}),
         ...(cur.reservationId ? { reservationId: cur.reservationId } : {}),
@@ -5552,6 +5553,7 @@ export class LifeWorld implements World {
               scope: 'farm_errand_post',
               opId: key,
               walletDebited: true,
+              ...(feedReserveCents > 0 ? { walletPendingCents: feedReserveCents } : {}),
             });
           }
           const deb = debitWallet(draft, { amount: quote.wage, scope: 'own_only' });
@@ -5717,12 +5719,12 @@ export class LifeWorld implements World {
   }
 
   /** 本地 6h/跨日到期前先读镇服原键真实状态：已完成/已接单不得退；已取消/已过期才退；404/不确定保留待核。 */
-  private async reconcileDueErrandBeforeAdvance(now: Date, generation: number): Promise<void> {
+  private async reconcileDueErrandBeforeAdvance(now: Date, generation: number, force = false): Promise<void> {
     const pe = this.state.farmHelper.pendingErrand;
     if (!pe || !pe.requestKey) return;
     const todayKey = localDateKey(now);
     const due = pe.day !== todayKey || !(Date.parse(pe.expiresAt) > now.getTime());
-    if (!due || !this.isHubMode()) return;
+    if ((!due && !force) || !this.isHubMode()) return;
     // 原委托冻结了原服/原发单人：换服/换人后不得用新身份核对、领取、退款或清单，保留原委托待原身份恢复。
     if (pe.originHubUrl && pe.originPetId
       && (pe.originHubUrl !== this.activeHubUrl() || pe.originPetId !== this.currentAuthPetId())) {
@@ -5740,6 +5742,12 @@ export class LifeWorld implements World {
     const cur = this.state.farmHelper.pendingErrand;
     if (!cur || cur.stallId !== pe.stallId) return;
     if (lk.ok && lk.errand) {
+      // 回执号必须与本单原号一致：同名键在另一服/另一发单人可能指向不同订单，不得据错号完成/退款/延期。
+      if (String(lk.errand.id ?? '') !== pe.stallId) {
+        cur.expiresAt = new Date(now.getTime() + 60_000).toISOString();
+        this.saveDeliveredState();
+        return;
+      }
       const st = String(lk.errand.status || '').trim().toLowerCase();
       if (st === 'completed') {
         const comp = applyNeighborErrandCompleted(this.state, '街坊', now, {
@@ -8694,7 +8702,12 @@ export class LifeWorld implements World {
     }
     if (this.cfg.dlcCompanionEnabled && this.syncStyleProfileFromJourney(now)) this.stateSaveDirty = true;
     this.tickOfflineConsignmentNpc(now);
-    if (this.shouldReconcileDueErrandBeforeAdvance(now)) {
+    // 工具前结算：仍有带键邻里委托时先核对当前真实状态（已领单/完成/取消/过期），把饲料实扣与核销及时落账；
+    // 无在挂 keyed 委托时保持原有同步时序，不额外 await/网络。
+    if (this.isHubMode() && this.state.farmHelper.pendingErrand?.requestKey) {
+      await this.reconcileDueErrandBeforeAdvance(now, generation, true);
+      if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
+    } else if (this.shouldReconcileDueErrandBeforeAdvance(now)) {
       await this.reconcileDueErrandBeforeAdvance(now, generation);
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
     }
@@ -30536,7 +30549,7 @@ export class LifeWorld implements World {
             if (peLookup && peLookup.stallId === errandId && peLookup.requestKey) {
               const lk = await hubGetErrandKeyed(this.activeHubUrl(), auth.token, peLookup.requestKey);
               if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
-              if (lk.ok && lk.errand) {
+              if (lk.ok && lk.errand && String(lk.errand.id ?? '') === errandId) {
                 const st = String(lk.errand.status || '').trim().toLowerCase();
                 if (st === 'cancelled' || st === 'expired') cancelConfirmed = true;
                 else if (st === 'completed') {
