@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
@@ -5729,7 +5729,7 @@ export class LifeWorld implements World {
   }
 
   /** 文件被重置/整体替换或增量起点落在行中时，回溯有界尾部窗口找最后已知记录之后的新真人输入。 */
-  private rescanSessionTailForHuman(stat: ReturnType<typeof statSync>): boolean {
+  private rescanSessionTailForHuman(stat: { size: number; ino: number; mtimeMs: number }): boolean {
     const records: Array<{ obj: unknown; sig: string }> = [];
     let consumedEnd = stat.size;
     try {
@@ -5759,7 +5759,7 @@ export class LifeWorld implements World {
    */
   private pollSessionHumanInput(): boolean {
     const path = join(this.opts.dataDir, 'session-main.jsonl');
-    let stat: ReturnType<typeof statSync>;
+    let stat: Stats;
     try {
       stat = statSync(path);
     } catch {
