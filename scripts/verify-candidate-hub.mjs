@@ -299,14 +299,7 @@ export function validateGuideDataset({ parsed, lookup, manifest, label = '候选
   }
   if (new Set(toAddNames).size !== toAddNames.length) fail('MANIFEST_TOADD_DUPLICATE', '清单 toAddToDishGuides 存在重名');
 
-  const count = parsed.ordered.size;
   const addedCount = manifest.toAddToDishGuides.length;
-  let mode;
-  if (count === BASE_HUB_GUIDE_COUNT) mode = 'pre';
-  else if (count === BASE_HUB_GUIDE_COUNT + addedCount) mode = 'post';
-  else {
-    fail('COUNT_MISMATCH', `${label} 指导价条目总数 ${count} 既非基线 ${BASE_HUB_GUIDE_COUNT}，也非追加后 ${BASE_HUB_GUIDE_COUNT + addedCount}`);
-  }
 
   // 旧手工别名（第 818 行）：清蒸芦花肥鳜鱼 68，必须仍是 food/dish 且无后表覆盖
   const manualOrdered = parsed.ordered.get(MANUAL_LEGACY_ALIAS.name);
@@ -329,6 +322,14 @@ export function validateGuideDataset({ parsed, lookup, manifest, label = '候选
     if (entry.price !== dish.suggestedPrice) fail('PRICE_MISMATCH', `${label} 旧节庆菜「${dish.name}」价格不符：表值 ${entry.price}，期望 ${dish.suggestedPrice}`);
     if (entry.category !== 'food' || entry.kind !== 'dish') fail('KIND_MISMATCH', `${label} 旧节庆菜「${dish.name}」应为 food/dish，实际 ${entry.category}/${entry.kind}`);
     checkLookupEntry(lookup, dish.name, { category: 'food', kind: 'dish', price: dish.suggestedPrice }, label, 'OLD_DISH');
+  }
+
+  const count = parsed.ordered.size;
+  let mode;
+  if (count === BASE_HUB_GUIDE_COUNT) mode = 'pre';
+  else if (count === BASE_HUB_GUIDE_COUNT + addedCount) mode = 'post';
+  else {
+    fail('COUNT_MISMATCH', `${label} 指导价条目总数 ${count} 既非基线 ${BASE_HUB_GUIDE_COUNT}，也非追加后 ${BASE_HUB_GUIDE_COUNT + addedCount}`);
   }
 
   const allNames = parsed.ordered;
