@@ -42,6 +42,7 @@ import {
   appendGuardrailAudit,
   checkCuriositySpendGate,
   consumeCuriosityReservationCents,
+  curiosityWalletReservedCents,
   normalizeCuriositySpendState,
   recordCuriositySpendCents,
   recordCuriositySpendOp,
@@ -20404,6 +20405,7 @@ export class LifeWorld implements World {
               // 自主元摊走 /trade-capped：含运费报价变化且当前仍可补足、原授权允许时，同键先补预留再成交；否则以原预留上限交镇服回放或封单。
               const pendingAuth = pending.tradeAuth;
               const useCappedTrade = stallCurrency === 'legacy' && pendingAuth?.idle === true;
+              const legacyUnverifiedTrade = stallCurrency === 'legacy' && Boolean(existingPurchase) && !pendingAuth;
               if (useCappedTrade && pendingAuth && match.price > 0 && pending.reservedOwn !== undefined) {
                 const freshQuoteYuan = round2(match.price * quantity + (match.estimatedShippingFee ?? 0));
                 const curReservedCents = Math.round(round2(pending.reservedOwn) * 100);
@@ -20437,7 +20439,9 @@ export class LifeWorld implements World {
                       if (!ownRsv) return { ok: false as const };
                       if (totalCents > dailyCapCents - bucketCents - otherReservedCents) return { ok: false as const };
                       const ownCashNow = round2(draft.money.ownCash ?? 0);
-                      if (round2(ownCashNow - extraYuan) < 50) return { ok: false as const };
+                      // 50 底线必须扣除其它尚未实扣的活跃预占（如在途餐费/协作预占），但不再重复扣本单已预付的预留。
+                      const otherWalletReservedYuan = round2(curiosityWalletReservedCents(draft as unknown as CuriositySpendStateSlice) / 100);
+                      if (round2(ownCashNow - otherWalletReservedYuan - extraYuan) < 50) return { ok: false as const };
                       const debExtra = debitWallet(draft, { amount: extraYuan, scope: 'own_only', countAsSpent: false });
                       if (!debExtra.ok) return { ok: false as const };
                       c.reservedOwn = round2((c.reservedOwn ?? 0) + extraYuan);
@@ -20464,11 +20468,13 @@ export class LifeWorld implements World {
                 qty: quantity,
                 idempotencyKey: pending.key,
                 ...(pending.couponId ? { couponId: pending.couponId } : {}),
-                ...(useCappedTrade ? { capped: true, maxBuyerTotal: maxBuyerTotal ?? 0 } : {}),
+                ...(useCappedTrade || legacyUnverifiedTrade ? { capped: true, maxBuyerTotal: maxBuyerTotal ?? 0 } : {}),
               });
-              let trade = useCappedTrade
-                ? await callStallTrade(Math.max(0, Math.round(round2(Number(pending.reservedOwn) || 0))))
-                : await callStallTrade();
+              let trade = legacyUnverifiedTrade
+                ? await callStallTrade(0)
+                : useCappedTrade
+                  ? await callStallTrade(Math.max(0, Math.round(round2(Number(pending.reservedOwn) || 0))))
+                  : await callStallTrade();
               tradeCurrencyUsed = stallCurrency;
               if (generation !== this.stateGeneration || owner !== `${this.activeHubUrl()}|${auth.petId}`) return cleared();
               if (!samePending(this.state.whale?.purchase)) {
@@ -20476,6 +20482,13 @@ export class LifeWorld implements World {
               }
               if (!trade.ok || !trade.order) {
                 if (trade.errorCode === 'SOLD_OUT') this.windowRevision++;
+                if (legacyUnverifiedTrade) {
+                  // 旧开发档缺 tradeAuth：只允许用成交上限 0 核对已成交回放或封住未创建键，绝不走无上限 /trade 或盲退。
+                  if (trade.sealed) {
+                    return { text: `旧开发档待确认交易缺少可信授权来源；已用成交上限 0 向总服核对，原键确认未成交并已封存；原挂单与预扣 ¥${pending.reservedOwn ?? 0} 保留待核对，不盲退、不改用无上限交易。` };
+                  }
+                  return { text: `旧开发档待确认交易缺少可信授权来源，无法确认是否已成交（${trade.unsupported ? '当前总服不支持带成交上限接口' : trade.reason || '回执未确认'}）；原挂单与预扣 ¥${pending.reservedOwn ?? 0} 保留待核对，不盲退、不改用无上限交易。` };
+                }
                 if (trade.sealed) {
                   await rollbackPendingPurchase();
                   return { text: `成交总价超过本次已预留上限（含运费），该交易键已封单不会再成交；预扣自有资金 ¥${pending.reservedOwn ?? 0} 已退回，未入仓。` };
