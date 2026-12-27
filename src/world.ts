@@ -17863,6 +17863,12 @@ export class LifeWorld implements World {
           }
         }
         if (needQty > 0) {
+          // 旧页会显示农产成本，却不传所选批次。只有仍在售且来源可核实的原货位能无键续补。
+          if (opts?.fromPanel && itemKind === 'produce' && !params.produceBatchKey
+            && (!originalBatch || !canReturnShopStock(originalBatch) || originalBatch.meta?.itemId !== lockedProdItemId
+              || typeof originalBatch.meta?.sourceQuality !== 'string')) {
+            return { ok: false, text: '农产选批已更新，请重新加载界面并重新选批。未扣库存，也未扣钱或精力。' };
+          }
           if (params.produceBatchKey !== undefined && (itemKind !== 'produce' || !params.produceBatchKey || params.sourceMode === 'recipe')) {
             return { ok: false, text: '所选农产批次与货源不符，请刷新小店后重新选择。未扣货或备料。' };
           }
@@ -17984,17 +17990,19 @@ export class LifeWorld implements World {
             rb.workOutputs = woChunks;
           } else if (itemKind === 'produce') {
             const ing = inferIngredientId(itemName);
-            // 指定批次先锁定真实库存行，再按原货位的来源和成本校验。旧调用仍按原规则自动选批。
+            // 指定批次先锁定真实库存行，再按原货位的来源和成本校验。无键工具调用仍按原规则自动选批。
             const pantryPool = (this.state.pantry ?? []).filter((p) =>
               p.qty > 0 && (p.origin === 'home-grown' || p.origin === 'ranch') && !p.nonResellable
               && (params.produceBatchKey === undefined || shopProduceBatchKey(p) === params.produceBatchKey),
             );
+            const matchesProduceSlot = (p: typeof pantryPool[number]) =>
+              (!originalBatch?.meta?.kind || originalBatch.meta.kind === p.kind)
+              && (typeof originalBatch?.meta?.freshVeg !== 'boolean' || originalBatch.meta.freshVeg === p.freshVeg);
             if (params.produceBatchKey !== undefined) {
               const selected = pantryPool[0];
               if (pantryPool.length !== 1 || !selected || selected.name !== itemName
                 || (params.quality !== undefined && params.quality !== (selected.quality ?? ''))
-                || (originalBatch && (originalBatch.meta?.kind && originalBatch.meta.kind !== selected.kind
-                  || typeof originalBatch.meta?.freshVeg === 'boolean' && originalBatch.meta.freshVeg !== selected.freshVeg))) {
+                || !matchesProduceSlot(selected)) {
                 return { ok: false, text: '所选农产批次已变化或与货位不符，请刷新后重新选择。未扣货。' };
               }
               if (selected.qty < needQty) {
@@ -18012,7 +18020,8 @@ export class LifeWorld implements World {
                 && p.name === lockedProdName
                 && (!lockedOrigin || p.origin === lockedOrigin)
                 && (lockedCost === undefined || Math.round(p.unitCost) === lockedCost)
-                && (p.quality ?? '') === lockedSourceQuality,
+                && (p.quality ?? '') === lockedSourceQuality
+                && (!opts?.fromPanel || matchesProduceSlot(p)),
               );
             } else if (params.produceBatchKey !== undefined) {
               matchedPantry = pantryPool;
