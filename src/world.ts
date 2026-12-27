@@ -37,6 +37,7 @@ import {
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
 import { buildFestivalBanner, getUpcomingFestivals, resolveActiveFestivals } from './festivals.ts';
 import { FESTIVAL_RECIPES, buildAllFestivalRecipeGroups, buildFestivalBrowseText, buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes } from './festival-recipes.ts';
+import { ingredientDisplayName } from './recipes.ts';
 import {
   PARTY_HISTORY_LIMIT,
   PARTY_MIN_GIFT_VALUE,
@@ -21573,7 +21574,7 @@ export class LifeWorld implements World {
               seen.add(key);
               const stocks = req.anyOf.map((id) => {
                 const hits = this.state.pantry.filter((p) => p.qty > 0 && (p.itemId || inferIngredientId(p.name).itemId).toLowerCase() === id.toLowerCase());
-                const label = hits[0]?.name ?? id;
+                const label = hits[0]?.name ?? ingredientDisplayName(id);
                 return `${label}×${hits.reduce((s, p) => s + p.qty, 0)}`;
               });
               parts.push(`${req.label}(${stocks.join('、')})`);
@@ -21683,7 +21684,7 @@ export class LifeWorld implements World {
             : '';
           return {
             text: `储物篮原料：${panTxt}。\n` + (candStr ? `${candStr}\n` : '')
-              + `成品菜格：${dishTxt}（正餐主菜占独立第 5 槽可与饮品叠加；宴席大餐还可大幅回复坏心情并驱散负面情绪）。\n现在能开火做（共 ${evals.length} 道）：${readyStr}。`
+              + `成品菜格：${dishTxt}（正餐主菜占独立第 5 槽可与饮品叠加；宴席大餐还可大幅回复坏心情并驱散负面情绪）。\n菜谱共 ${evals.length} 道，材料齐备可做 ${ready.length} 道：${readyStr}。`
               + (lockedReady.length ? `\n材料齐但缺厨师资质：${lockedReady.map((e) => `${e.recipe.name}(${e.lockReason})`).join('、')}。` : '')
               + wbStr
               + (lackPreview ? `\n已解锁但缺料示例：${lackPreview}。` : '')
