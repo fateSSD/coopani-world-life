@@ -5665,16 +5665,25 @@ const panels = {
         let moveBusy = false;
         let moveMsg = '';
         let alive = true;
+        const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+        const isValidProfLevel = (lv) => isPlainObject(lv)
+          && Number.isFinite(lv.level) && Number.isFinite(lv.bonusPct);
         const isCompleteHomeSnap = (d) => {
-          if (!d || typeof d !== 'object') return false;
-          const keys = [
-            'seeds', 'animals', 'coreProficiency', 'dlcEstate', 'fertilizers', 'feeds',
-            'leaseConfig', 'homeSlotsMap', 'ranchLeaseConfig', 'homeRanchSlotsMap',
-            'animalGroupLabels', 'helperPlans', 'pendingWork', 'neighborQuotes', 'errandTtlHours',
-            'farm', 'ranch',
-          ];
-          return keys.every((k) => d[k] !== undefined)
-            && Boolean(d.coreProficiency && d.coreProficiency.agriLevel && d.coreProficiency.ranchLevel);
+          if (!isPlainObject(d)) return false;
+          if (!Array.isArray(d.seeds) || !Array.isArray(d.animals)
+            || !Array.isArray(d.fertilizers) || !Array.isArray(d.feeds)
+            || !Array.isArray(d.helperPlans)) return false;
+          if (!isPlainObject(d.coreProficiency)
+            || !isValidProfLevel(d.coreProficiency.agriLevel)
+            || !isValidProfLevel(d.coreProficiency.ranchLevel)) return false;
+          if (!isPlainObject(d.farm) || !Array.isArray(d.farm.plots)
+            || !isPlainObject(d.ranch) || !Array.isArray(d.ranch.pens)) return false;
+          if (!isPlainObject(d.dlcEstate) || !isPlainObject(d.leaseConfig)
+            || !isPlainObject(d.homeSlotsMap) || !isPlainObject(d.ranchLeaseConfig)
+            || !isPlainObject(d.homeRanchSlotsMap) || !isPlainObject(d.animalGroupLabels)
+            || !isPlainObject(d.pendingWork) || !isPlainObject(d.neighborQuotes)
+            || !isPlainObject(d.uiV2)) return false;
+          return Number.isFinite(d.errandTtlHours);
         };
         const nextSnapSeq = () => ++snapReqSeq;
         const refreshHomeSnapshot = () => {
@@ -5726,7 +5735,12 @@ const panels = {
           const seq = nextSnapSeq();
           ctx.invoke(method, payload !== undefined ? [payload] : undefined).then((res) => {
             release();
-            if (!alive || seq < appliedSnapSeq) return;
+            if (!alive) return;
+            if (seq < appliedSnapSeq) {
+              /* 写操作可能排队晚提交：不直接应用旧回包，重取权威快照合并最终状态。 */
+              if (res && res.ok !== false) refreshHomeSnapshot();
+              return;
+            }
             appliedSnapSeq = seq;
             if (res && res.ok === false) {
               moveMsg = res.reason || '操作失败';
@@ -5743,10 +5757,11 @@ const panels = {
             }
           }).catch((e) => {
             release();
-            if (!alive) return;
+            if (!alive || seq < appliedSnapSeq) return;
+            appliedSnapSeq = seq;
             moveMsg = (e && e.message) || '操作失败';
             fUi.opErr = true; fUi.opMsg = moveMsg;
-            render(lastSnap);
+            if (lastSnap) render(lastSnap);
           });
           return true;
         };
@@ -6301,7 +6316,11 @@ const panels = {
               : ctx.invoke('move', [street ? { street } : { tier }]);
             p.then((res) => {
               moveBusy = false;
-              if (!alive || seq < appliedSnapSeq) return;
+              if (!alive) return;
+              if (seq < appliedSnapSeq) {
+                if (res && res.ok !== false) refreshHomeSnapshot();
+                return;
+              }
               appliedSnapSeq = seq;
               moveMsg = res && res.reason ? res.reason : '办理完成 ✓';
               if (res && isCompleteHomeSnap(res)) render(res);
@@ -6311,9 +6330,10 @@ const panels = {
               }
             }).catch((e) => {
               moveBusy = false;
-              if (!alive) return;
+              if (!alive || seq < appliedSnapSeq) return;
+              appliedSnapSeq = seq;
               moveMsg = (e && e.message) || '操作失败';
-              render(lastSnap);
+              if (lastSnap) render(lastSnap);
             });
           };
           for (const q of (d.moveQuotes || [])) {
@@ -6426,7 +6446,7 @@ const panels = {
           render(s);
           if (!isCompleteHomeSnap(s)) refreshHomeSnapshot();
         }).catch((e) => {
-          if (!alive) return;
+          if (!alive || bootSeq < appliedSnapSeq) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
         return () => { alive = false; pulseHome.dispose?.(); modal.destroy(); };
