@@ -37,6 +37,11 @@ export type { JobDomain, SkillDomain };
 /** 艺术三系（音乐/美术/影像）自有器材提效加成比例（免日租并额外享 +8% 收益）。 */
 export const OWNED_ARTS_GEAR_BONUS_RATE = 0.08;
 
+export function skillPayMultiplier(domainExp: number): number {
+  const clamped = Math.min(100, Math.max(0, Number.isFinite(domainExp) ? domainExp : 0));
+  return Math.round((1 + (clamped / 100) * 0.5) * 100) / 100;
+}
+
 export interface SharedStudioGearSpec {
   equipId: string;
   venueName: string;
@@ -676,6 +681,7 @@ export interface JobEligibilityStateLike {
   certExpiredPendingRenew?: Record<string, { expiredAt: string; fee: number }>;
   jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
   money?: { ownCash?: number; cash?: number };
+  skills?: Partial<Record<SkillDomain, number>>;
 }
 
 export interface JobEligibilityJourneyLike {
@@ -798,8 +804,13 @@ export function evaluateJobEligibility(
     blockReasons.push(`自有资金不足（需垫付 ${matCost} 元，当前 ${Math.floor(ownCash)} 元）`);
   }
 
-  const dailyPay = job.pay;
-  const netPay = Math.max(0, job.pay - (job.materialCost ?? 0) - (usingSharedRental && sharedRental ? sharedRental.fee : 0));
+  const domainExp = Number(state.skills?.[job.domain] ?? 0);
+  const baseEffPay = Math.max(1, Math.round(job.pay * skillPayMultiplier(domainExp)));
+  const ownedGearBonus = sharedRental && ownsEquip
+    ? Math.max(1, Math.round(baseEffPay * OWNED_ARTS_GEAR_BONUS_RATE))
+    : 0;
+  const dailyPay = baseEffPay + ownedGearBonus;
+  const netPay = Math.max(0, dailyPay - (job.materialCost ?? 0) - (usingSharedRental && sharedRental ? sharedRental.fee : 0));
   const spec = jobCycleSpecOf(job);
   let cycleSummary = '';
   if (spec) {

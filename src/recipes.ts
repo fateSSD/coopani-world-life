@@ -4583,7 +4583,7 @@ export function buildCareerOverview(
           equipPrice: eqInfo ? Math.max(1, Math.round(eqInfo.price * eqMult)) : 0,
           venueName: sharedRentalSpec.venueName,
           fee: sharedRentalSpec.fee,
-          netPay: Math.max(1, baseEffPay - sharedRentalSpec.fee),
+          netPay: Math.max(1, baseEffPay - sharedRentalSpec.fee - (j.materialCost ?? 0)),
           ownedPayCompare: baseEffPay + ownedGearBonusAmount,
           ownedGearBonusAmount,
         },

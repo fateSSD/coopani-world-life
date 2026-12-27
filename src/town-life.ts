@@ -17,12 +17,12 @@ import { CITY_SPECIALTIES_EXTRA } from './town-specialties-extra.ts';
 import {
   findJob, normalizeCityName,
   OWNED_ARTS_GEAR_BONUS_RATE, SHARED_STUDIO_GEAR_RENTAL, hasSharedStudioGear, sharedStudioRentalOf,
-  CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS, EQUIP_MAINTAIN, jobMaintainKey,
+  CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS, EQUIP_MAINTAIN, jobMaintainKey, skillPayMultiplier,
   type SharedStudioGearSpec, type EquipMaintainRule,
 } from './jobs.ts';
 export {
   OWNED_ARTS_GEAR_BONUS_RATE, SHARED_STUDIO_GEAR_RENTAL, hasSharedStudioGear, sharedStudioRentalOf,
-  CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS, EQUIP_MAINTAIN, jobMaintainKey,
+  CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS, EQUIP_MAINTAIN, jobMaintainKey, skillPayMultiplier,
   type SharedStudioGearSpec, type EquipMaintainRule,
 };
 
@@ -1179,11 +1179,6 @@ export function jobOutputOf(jobId: string): { id?: string; name: string; basePri
 }
 
 /** 熟练度对工钱与时薪的倍率：0 级 1.00x，50 级 1.25x，100 级 1.50x。 */
-export function skillPayMultiplier(domainExp: number): number {
-  const clamped = Math.min(100, Math.max(0, Number.isFinite(domainExp) ? domainExp : 0));
-  return Math.round((1 + (clamped / 100) * 0.5) * 100) / 100;
-}
-
 /** 根据领域熟练度与培训/心情算四档品质出率（百分比之和严格为 100）。 */
 export function qualityOdds(
   domainExp: number,

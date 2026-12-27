@@ -13797,7 +13797,7 @@ export class LifeWorld implements World {
             breakdown.push(`${this.town.name}倍率 ×${mult}（${delta >= 0 ? '+' : ''}${delta} 元）`);
           }
           const rentalStartTxt = r.sharedRental
-            ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，预计净得 ${Math.max(1, expectedPay - r.sharedRental.fee)} 元；自有买断后免租并享 +8% 收益）`
+            ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，预计净得 ${Math.max(1, expectedPay - r.sharedRental.fee - (r.materialPaid ?? 0))} 元；自有买断后免租并享 +8% 收益）`
             : '';
           const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 预计 ${expectedPay} 元`
             + rentalStartTxt
