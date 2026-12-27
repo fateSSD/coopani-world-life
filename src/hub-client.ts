@@ -414,6 +414,8 @@ export async function hubRequest<T = any>(
     timeoutMs?: number;
     /** 严格成功信封：仅接受 HTTP 2xx 且原始 JSON ok===true 且 data 为非数组对象；默认 false 保持通用客户端兼容。 */
     strictEnvelope?: boolean;
+    /** 可选重定向策略：健康能力探测固定用 manual，跳转视为未知，不跟随到其他目标。 */
+    redirect?: RequestRedirect;
   } & HubRequestRetryOptions = {},
 ): Promise<HubRequestResult<T>> {
   const root = normHubUrl(hubUrl);
@@ -472,6 +474,7 @@ export async function hubRequest<T = any>(
         headers,
         body: rawBody,
         cache: 'no-store',
+        ...(opts.redirect ? { redirect: opts.redirect } : {}),
         signal: ctrl.signal,
       });
       const etag = res.headers.get('etag') ?? undefined;
@@ -785,7 +788,10 @@ export async function hubGetHealthCapabilities(
   hubUrl: string,
   timeoutMs = 4000,
 ): Promise<{ ok: boolean; capabilities: { marketTradeCapped: boolean; errandsKeyed: boolean }; status?: number; reason?: string }> {
-  const res = await hubRequest<{ capabilities?: unknown }>(hubUrl, '/health', { timeoutMs, retries: 0, strictEnvelope: true });
+  // 只直接命中配置目标服的 /health：禁止跟随 302/307 等跳转（跳转/失败按未知处理，不沿用其他服能力）。
+  const res = await hubRequest<{ capabilities?: unknown }>(hubUrl, '/health', {
+    timeoutMs, retries: 0, strictEnvelope: true, redirect: 'manual',
+  });
   if (!res.ok || !res.data || typeof res.data !== 'object' || Array.isArray(res.data)) {
     return {
       ok: false,

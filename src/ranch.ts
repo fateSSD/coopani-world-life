@@ -15,6 +15,10 @@ import { applyYieldBonus } from './town-life.ts';
 import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
 import { addCoreProficiency, isDlcEstateFrozen, type CoreProficiency, type DlcEstateState } from './dlc-estate.ts';
 import { creditWallet, debitWallet, reconcileExternalCashMutation, syncCashMirror, type MoneyState } from './wallet.ts';
+import {
+  consumeCuriosityReservationCents, recordCuriositySpendOp, releaseCuriosityReservation,
+  type CuriositySpendStateSlice,
+} from './curiosity-guardrails.ts';
 
 export interface SpecialFeedDef {
   id: 'feed_grain_mix' | 'feed_herbal_care' | 'feed_pond_pellet';
@@ -1342,6 +1346,24 @@ export interface PendingFarmErrand {
   requestKey?: string;
   /** 仅本地 Town/无 keyed 旧临时委托允许本地到期退预扣；Hub keyed 委托必须等服务器终态/原子取消。 */
   localAutoExpire?: boolean;
+  /** 预扣/发单时冻结的原服与原发单人；换服/换人后保留原单待原身份核对。 */
+  originHubUrl?: string;
+  originPetId?: string;
+  /** 原预占凭据：工钱与可预见饲料等总承诺在发单时原日预占，未消费部分在完成/取消时释放。 */
+  reservationId?: string;
+  originDateKey?: string;
+}
+
+/** 发单前可预见饲料总承诺（未喂栏位按今日饲料费计），用于签单日预占与 50 底线核算。 */
+export function estimateNeighborErrandFeedCents(state: Pick<HelperHostState, 'ranch'>, now: Date): number {
+  const dayKey = fmtLocalDay(now);
+  let cents = 0;
+  for (const pen of state.ranch.pens) {
+    if (pen.fedDay === dayKey) continue;
+    const def = findAnimal(pen.animalId) ?? ANIMALS[0];
+    cents += Math.max(0, Math.round(Number(def.feedCost) || 0) * 100);
+  }
+  return cents;
 }
 
 /** 发单前持久化的原意图与预扣凭据：跨重启/丢回包保持同一 Idempotency-Key 与原始业务字段。 */
@@ -1360,6 +1382,9 @@ export interface PendingErrandRequest {
   route?: 'legacy';
   reservationId?: string;
   originDateKey?: string;
+  /** 预扣时冻结的原服与原发单人：换身份/换服后不得在新身份下重发，保留原键待原身份核对。 */
+  originHubUrl?: string;
+  originPetId?: string;
 }
 
 export interface NeighborErrandQuote {
@@ -1453,6 +1478,10 @@ function normPendingErrand(raw: unknown): PendingFarmErrand | null {
     expiresAt,
     ...(typeof o.requestKey === 'string' && o.requestKey.trim() ? { requestKey: o.requestKey.trim().slice(0, 120) } : {}),
     ...(o.localAutoExpire === true ? { localAutoExpire: true } : {}),
+    ...(typeof o.originHubUrl === 'string' && o.originHubUrl.trim() ? { originHubUrl: o.originHubUrl.trim().slice(0, 300) } : {}),
+    ...(typeof o.originPetId === 'string' && o.originPetId.trim() ? { originPetId: o.originPetId.trim().slice(0, 120) } : {}),
+    ...(typeof o.reservationId === 'string' && o.reservationId.trim() ? { reservationId: o.reservationId.trim().slice(0, 160) } : {}),
+    ...(typeof o.originDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.originDateKey) ? { originDateKey: o.originDateKey } : {}),
   };
 }
 
@@ -1486,6 +1515,8 @@ function normPendingErrandRequest(raw: unknown): PendingErrandRequest | null {
     ...(o.route === 'legacy' ? { route: 'legacy' as const } : {}),
     ...(typeof o.reservationId === 'string' && o.reservationId.trim() ? { reservationId: o.reservationId.trim().slice(0, 160) } : {}),
     ...(typeof o.originDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.originDateKey) ? { originDateKey: o.originDateKey } : {}),
+    ...(typeof o.originHubUrl === 'string' && o.originHubUrl.trim() ? { originHubUrl: o.originHubUrl.trim().slice(0, 300) } : {}),
+    ...(typeof o.originPetId === 'string' && o.originPetId.trim() ? { originPetId: o.originPetId.trim().slice(0, 120) } : {}),
   };
 }
 
@@ -1900,6 +1931,10 @@ export function recordPostedNeighborErrand(
     expiresAt?: string;
     requestKey?: string;
     localAutoExpire?: boolean;
+    originHubUrl?: string;
+    originPetId?: string;
+    reservationId?: string;
+    originDateKey?: string;
   },
 ): { ok: boolean; reason?: string; errand?: PendingFarmErrand } {
   const wage = Math.round(Number(opts.wage));
@@ -1929,6 +1964,10 @@ export function recordPostedNeighborErrand(
       : new Date(opts.now.getTime() + NEIGHBOR_ERRAND_TTL_HOURS * 3_600_000).toISOString(),
     ...(typeof opts.requestKey === 'string' && opts.requestKey.trim() ? { requestKey: opts.requestKey.trim().slice(0, 120) } : {}),
     ...(opts.localAutoExpire === true ? { localAutoExpire: true } : {}),
+    ...(typeof opts.originHubUrl === 'string' && opts.originHubUrl.trim() ? { originHubUrl: opts.originHubUrl.trim().slice(0, 300) } : {}),
+    ...(typeof opts.originPetId === 'string' && opts.originPetId.trim() ? { originPetId: opts.originPetId.trim().slice(0, 120) } : {}),
+    ...(typeof opts.reservationId === 'string' && opts.reservationId.trim() ? { reservationId: opts.reservationId.trim().slice(0, 160) } : {}),
+    ...(typeof opts.originDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(opts.originDateKey) ? { originDateKey: opts.originDateKey } : {}),
   };
   state.farmHelper.pendingErrand = errand;
   const ids = state.farmHelper.errandStallIds ?? (state.farmHelper.errandStallIds = []);
@@ -1950,8 +1989,22 @@ export function applyNeighborErrandCompleted(
   const pe = state.farmHelper.pendingErrand;
   const mode: Exclude<HelperMode, 'off'> = opts.mode ?? pe?.mode ?? (state.farmHelper.mode === 'full' ? 'full' : 'care');
   const wage = pe?.wage ?? 0;
+  const errandReservationId = pe?.reservationId;
+  const errandOriginDateKey = pe?.originDateKey;
+  const errandStallId = pe?.stallId ?? opts.stallId ?? '';
   const step = runHelperTasksForDate(state, mode, now, { skipWage: true, yieldBonuses: opts.yieldBonuses });
   state.farmHelper.pendingErrand = null;
+  // 完成结算：实际发生的饲料费从原日总承诺预占里核销并记入原日桶，其余未消费部分释放（自喂/无需喂食时不扣）。
+  if (errandReservationId) {
+    const slice = state as unknown as CuriositySpendStateSlice;
+    const feedCents = Math.max(0, Math.round(Number(step.feedPaid) || 0) * 100);
+    let consumed = 0;
+    if (feedCents > 0) consumed = consumeCuriosityReservationCents(slice, errandReservationId, feedCents, now.getTime());
+    if (consumed > 0 && errandOriginDateKey && errandStallId) {
+      recordCuriositySpendOp(slice, `errand-feed:${errandStallId}`, errandOriginDateKey, consumed, now.getTime());
+    }
+    releaseCuriosityReservation(slice, errandReservationId, now.getTime());
+  }
 
   const segs: string[] = [];
   if (step.watered > 0) segs.push(`浇菜 ${step.watered} 次`);
@@ -1999,6 +2052,10 @@ export function refundExpiredErrand(
 
   creditWallet(state, pe.wage, 'own', { countAsEarned: false });
   state.money.spent = Math.max(0, state.money.spent - pe.wage);
+  // 取消/过期/原子撤回：只释放原日总承诺预占里未消费的余量（已入桶的工钱由世界层按原单凭据冲正一次）。
+  if (pe.reservationId) {
+    releaseCuriosityReservation(state as unknown as CuriositySpendStateSlice, pe.reservationId, now.getTime());
+  }
   state.farmHelper.pendingErrand = null;
   state.farmHelper.lastSummary = opts.reason
     || `鱼市街农牧代管委托无人接单已到期，预扣 ¥${pe.wage} 原路退回${state.farmHelper.mode !== 'off' ? '，已转系统自动照料兜底' : ''}。`;
@@ -2038,6 +2095,10 @@ export function runFarmHelperCatchup(
   const todayKey = fmtLocalDay(now);
   // 任何未终结的委托（含跨日 open/claimed/待核）或未完成的原意图请求都占用今日代管承诺，不能再叠扣本地帮手工资或干两次活。
   const hasActiveErrandToday = Boolean(state.farmHelper.pendingErrand || state.farmHelper.pendingErrandRequest);
+  // 逐服务日排除已由邻里委托/待核请求覆盖的日期（含跨日仍待核的昨日委托），其他日期正常履约。
+  const coveredByErrand = new Set<string>();
+  if (state.farmHelper.pendingErrand?.day) coveredByErrand.add(state.farmHelper.pendingErrand.day);
+  if (state.farmHelper.pendingErrandRequest?.day) coveredByErrand.add(state.farmHelper.pendingErrandRequest.day);
 
   if (state.farmHelper.lastRunDay === todayKey) {
     if (refundedAmt > 0) {
@@ -2088,7 +2149,9 @@ export function runFarmHelperCatchup(
     const startOffset = diffDays - span + 1;
     for (let i = startOffset; i <= diffDays; i++) {
       if (i === diffDays && hasActiveErrandToday) continue;
-      dates.push(i === diffDays ? now : addLocalDays(lastDay, i));
+      const dayDate = i === diffDays ? now : addLocalDays(lastDay, i);
+      if (coveredByErrand.has(fmtLocalDay(dayDate))) continue;
+      dates.push(dayDate);
     }
   }
 

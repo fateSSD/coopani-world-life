@@ -5,7 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LifeWorld } from '../src/world.ts';
@@ -700,7 +700,7 @@ test('真实 v2 会话按 context.ts 与人类记录类型判定：工具/助手
   } finally { rmSync(dir2, { recursive: true, force: true }); }
 });
 
-test('旧无时点人类行后跟助手追加重启：不得用新 mtime 当真人；仅末尾无时点人类行保留旧版先发兼容', async () => {
+test('旧无时点人类行重启：不得用新 mtime 当可支付来源（含仅末尾行）；文件 mtime 只作避让', async () => {
   const T = NOW.getTime();
   const cfg0 = {
     ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active',
@@ -733,6 +733,16 @@ test('旧无时点人类行后跟助手追加重启：不得用新 mtime 当真�
       return w.authorizeAutonomousSpend(10, authAt, 'coop_preauth:gift_roommate', 'op-history');
     } finally { await w.stop(); }
   };
+  const bootAndAuthDetailed = async (dir, authAt) => {
+    const w = new LifeWorld({ cfg: cfg0, dataDir: dir, botName: '测试鱼', now: () => new Date(T + 3000), rnd: () => 0.5 });
+    await w.start(mkHost());
+    try {
+      const payableAtBoot = w.lastHumanSessionMs;
+      const avoidanceAtBoot = w.lastHumanAvoidanceMs;
+      const result = w.authorizeAutonomousSpend(10, authAt, 'coop_preauth:gift_roommate', 'op-history');
+      return { result, payableAtBoot, avoidanceAtBoot };
+    } finally { await w.stop(); }
+  };
   const dir = mkdtempSync(join(tmpdir(), 'w1-history-old-'));
   try {
     await prep(dir);
@@ -750,10 +760,162 @@ test('旧无时点人类行后跟助手追加重启：不得用新 mtime 当真�
     const sess = join(dir2, 'session-main.jsonl');
     writeFileSync(sess, row('old-u2', 'user', null));
     utimesSync(sess, new Date(T + 1500), new Date(T + 1500));
-    const manual = await bootAndAuth(dir2, T + 2600);
-    assert.equal(manual.ok, true, manual.reason);
-    assert.equal(manual.idle, false, '仅末尾无时点人类行保留旧版先发人工兼容');
+    const booted = await bootAndAuthDetailed(dir2, T + 2600);
+    assert.equal(booted.result.ok, false, '仅末尾无时点旧行同样不得以整文件 mtime 授权付款');
+    assert.equal(booted.result.code, 'CURIOSITY_GUARD_BLOCKED');
+    assert.equal(booted.payableAtBoot, 0, '可支付来源不得取旧行文件 mtime');
+    assert.ok(booted.avoidanceAtBoot >= T + 1500 - 1, '文件 mtime 仅进入闲暇避让，不进入付款授权');
   } finally { rmSync(dir2, { recursive: true, force: true }); }
+});
+
+test('旧无时点尾行原样重写/替换/追加空行/清临时行后重启：整文件 mtime 不得提供新付款授权', async () => {
+  const T = NOW.getTime();
+  const cfg0 = {
+    ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active',
+    curiosityDailyCap: 5, curiosityDailyBudgetUsd: 0.35, curiositySingleSpendCap: 30,
+    curiosityDailySpendCap: 0, dlcEstateEnabled: true, dlcCareerAcademyEnabled: true, dlcCompanionEnabled: true,
+  };
+  const msg = (id, role, ts, extra = {}) => JSON.stringify({
+    version: 2,
+    item: role === 'user'
+      ? { type: 'message', id, role: 'user', status: 'completed', content: [{ type: 'input_text', text: '早安' }] }
+      : { type: 'message', id, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '早' }] },
+    context: ts === null ? { ...extra } : { ts: new Date(ts).toISOString(), ...extra },
+  }) + '\n';
+  const oldUser = msg('old_user', 'user', null);
+  const ephemeral = msg('temporary', 'user', T + 800, { ephemeral: true });
+  const prepDir = async (dir) => {
+    const f = await mkWorld({ curiosityDailySpendCap: 0 }, dir);
+    f.money(400);
+    f.clockRef.now = new Date(T + 500);
+    f.world.state.curiosityHeartbeat = {
+      dayKey: '2026-12-27', deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+      lastDeliveredAtMs: T + 1000, idleTurnStartedAtMs: T + 1000,
+    };
+    f.world.state.curiositySpendBuckets = {};
+    f.world.state.curiositySpendReservations = [];
+    f.world.saveDeliveredState();
+    await f.world.stop();
+  };
+  const bootCheck = async (dir, label, opts = {}) => {
+    const w = new LifeWorld({ cfg: cfg0, dataDir: dir, botName: '测试鱼', now: () => new Date(T + 3000), rnd: () => 0.5 });
+    await w.start(mkHost());
+    try {
+      const payable = w.lastHumanSessionMs;
+      const avoid = w.lastHumanAvoidanceMs;
+      const r = w.authorizeAutonomousSpend(10, T + 2600, 'coop_preauth:gift_roommate', 'op-tail-rewrite');
+      assert.equal(r.ok, false, `${label}：无时点旧行重写后的重启不得放行付款`);
+      assert.equal(r.code, 'CURIOSITY_GUARD_BLOCKED', label);
+      assert.equal(payable, 0, `${label}：可支付来源不得取整文件 mtime`);
+      if (opts.trailingHuman !== false) {
+        assert.ok(avoid >= T + 1500 - 1, `${label}：避让时点仍可记录文件 mtime`);
+        assert.ok(w.curiosityInteractionMs() >= T + 1500 - 1, `${label}：好奇心避让仍读取避让时点`);
+      } else {
+        assert.equal(avoid, 0, `${label}：非人类尾随行不把文件 mtime 当真人避让`);
+      }
+      assert.equal(w.state.money.ownCash, 400, label);
+      assert.equal((w.state.curiositySpendReservations ?? []).length, 0, label);
+    } finally { await w.stop(); }
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'w1-tail-rewrite-'));
+  try {
+    await prepDir(dir);
+    const f = join(dir, 'session-main.jsonl');
+    // 1) 原样重写同字节同散列
+    writeFileSync(f, oldUser);
+    utimesSync(f, new Date(T + 1500), new Date(T + 1500));
+    await bootCheck(dir, 'same-bytes');
+    // 2) 替换为新 inode 同内容
+    writeFileSync(f + '.next', oldUser);
+    renameSync(f + '.next', f);
+    utimesSync(f, new Date(T + 1600), new Date(T + 1600));
+    await bootCheck(dir, 'replace-inode');
+    // 3) 清掉尾随临时行，只剩旧无时点行留在末尾
+    writeFileSync(f, oldUser + ephemeral);
+    utimesSync(f, new Date(T + 1700), new Date(T + 1700));
+    await bootCheck(dir, 'with-temp', { trailingHuman: false });
+    writeFileSync(f, oldUser);
+    utimesSync(f, new Date(T + 1800), new Date(T + 1800));
+    await bootCheck(dir, 'drop-temp');
+    // 4) 追加空行/空白行（内容无新人类记录）
+    appendFileSync(f, '\n');
+    utimesSync(f, new Date(T + 1900), new Date(T + 1900));
+    await bootCheck(dir, 'blank-line');
+    appendFileSync(f, '  \r\n');
+    utimesSync(f, new Date(T + 2000), new Date(T + 2000));
+    await bootCheck(dir, 'space-line');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // 对照：带可信记录时点的真人先接管仍按人工放行；发起后才接管仍封（不放宽已接管对照）
+  const dirDated = mkdtempSync(join(tmpdir(), 'w1-tail-dated-'));
+  try {
+    await prepDir(dirDated);
+    const f = join(dirDated, 'session-main.jsonl');
+    writeFileSync(f, msg('dated_before', 'user', T + 2000));
+    utimesSync(f, new Date(T + 2500), new Date(T + 2500));
+    const w1 = new LifeWorld({ cfg: cfg0, dataDir: dirDated, botName: '测试鱼', now: () => new Date(T + 3000), rnd: () => 0.5 });
+    await w1.start(mkHost());
+    try {
+      const manual = w1.authorizeAutonomousSpend(10, T + 2600, 'coop_preauth:gift_roommate', 'op-dated-before');
+      assert.equal(manual.ok, true, manual.reason);
+      assert.equal(manual.idle, false, '带时点的真人消息在发起前接管仍按人工放行');
+    } finally { await w1.stop(); }
+
+    writeFileSync(f, msg('dated_after', 'user', T + 2700));
+    utimesSync(f, new Date(T + 2700), new Date(T + 2700));
+    const w2 = new LifeWorld({ cfg: cfg0, dataDir: dirDated, botName: '测试鱼', now: () => new Date(T + 3000), rnd: () => 0.5 });
+    await w2.start(mkHost());
+    try {
+      const late = w2.authorizeAutonomousSpend(10, T + 2600, 'coop_preauth:gift_roommate', 'op-dated-after');
+      assert.equal(late.ok, false, '带时点真人消息在发起后接管仍必须拒绝');
+      assert.equal(late.code, 'COOP_UNTRUSTED_SOURCE');
+    } finally { await w2.stop(); }
+  } finally { rmSync(dirDated, { recursive: true, force: true }); }
+});
+
+test('异步发起来源冻结：晚到真人/切 shadow 不改判为人工放行，冻结上限回落按当前余额与在途重核', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'w1-source-freeze-'));
+  const f = await mkWorld({ curiosityDailySpendCap: 60, curiositySingleSpendCap: 30 }, dir);
+  const T = NOW.getTime();
+  try {
+    f.clockRef.now = new Date(T);
+    f.money(80);
+    const st = f.world.state;
+    st.curiosityHeartbeat = {
+      dayKey: '2026-12-27', deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+      lastDeliveredAtMs: T, idleTurnStartedAtMs: T,
+    };
+    st.curiositySpendBuckets = {};
+    st.curiositySpendReservations = [];
+    f.world.curiosityIdleTurnActive = true;
+    f.world.curiosityIdleTurnStartedMs = T;
+
+    const source = f.world.captureSpendSource(new Date(T));
+    assert.equal(source.idle, true, '发起处应冻结为闲暇自主来源');
+    const init = f.world.recheckSpendSource(source, 12, 'freeze-test');
+    assert.equal(init.ok, true, init.reason);
+    assert.equal(init.idle, true);
+    assert.equal(init.authorizedMaxCents, 1200, '自有 80 元、单次 30、15%/留 50 约束下的原授权上限');
+
+    // 冻结上限回落：即使原授权含 12 元，当前并发支出后余额 56 元跌破 50 底线必须拒绝
+    f.money(56);
+    const low = f.world.recheckFrozenSpendSource(source, init.authorizedMaxCents, 12);
+    assert.equal(low.ok, false, '余额 56 再付 12 会跌破 50 底线，不得借原授权放行');
+    // 余额充足时保留原授权，正常回落
+    f.money(86);
+    const enough = f.world.recheckFrozenSpendSource(source, init.authorizedMaxCents, 12);
+    assert.equal(enough.ok, true, enough.reason);
+
+    // 后到真人接管 + 同时切 shadow：只能收紧拒绝，不得改判为人工放行
+    f.world.noteHumanSessionInput(new Date(T + 500));
+    f.world.opts.cfg.curiosityHeartbeatMode = 'shadow';
+    const lateFrozen = f.world.recheckFrozenSpendSource(source, init.authorizedMaxCents, 12);
+    assert.equal(lateFrozen.ok, false);
+    assert.equal(lateFrozen.code, 'COOP_UNTRUSTED_SOURCE');
+    const latePeer = f.world.recheckSpendSource(source, 12, 'freeze-test');
+    assert.equal(latePeer.ok, false);
+    assert.equal(latePeer.code, 'COOP_UNTRUSTED_SOURCE');
+  } finally { await f.cleanup(); }
 });
 
 test('聚会支付身份与旧备货单凭据在状态归一化后保留', () => {

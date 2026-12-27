@@ -40,11 +40,13 @@ import {
   FESTIVAL_RECIPES, FESTIVAL_DISH_COUNT, FESTIVAL_MENU_PREVIEW_LIMIT, buildFestivalPanelData, buildFestivalBrowseText,
   buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes, parseFestivalBrowseQuery,
 } from './festival-recipes.ts';
+import { estimateNeighborErrandFeedCents } from './ranch.ts';
 import { ingredientDisplayName, craftMaterialCostOf, resolveCookRequest, applyResolvedCookRecipe } from './recipes.ts';
 import {
   appendGuardrailAudit,
   checkCuriositySpendGate,
   consumeCuriosityReservationCents,
+  curiosityDailyReservedCents,
   curiosityWalletReservedCents,
   normalizeCuriositySpendState,
   recordCuriositySpendCents,
@@ -1393,8 +1395,10 @@ export class LifeWorld implements World {
   private sessionIno = 0;
   /** 已读过的会话记录指纹（有界），reset 尾部回溯时只把未见过的新记录当新增。 */
   private sessionSeenSigs = new Set<string>();
-  /** 最近一次确认的人类会话输入时间（ms）；助手写入不算。 */
+  /** 最近一次确认的人类会话输入时间（ms），只用于可支付来源与授权判定；助手写入/旧无时点行 mtime 不算。 */
   private lastHumanSessionMs = 0;
+  /** 旧会话无时点人类行按文件 mtime 得到的互动避让时点（ms）；只供好奇心冷却等避让，绝不作付款授权。 */
+  private lastHumanAvoidanceMs = 0;
   /** 最近一次轮询发现新人类记录时的会话文件 mtime（ms），仅用于还原写入时点，不扩大授权。 */
   private sessionPollHumanAtMs = 0;
 
@@ -5351,6 +5355,10 @@ export class LifeWorld implements World {
         walletAlreadyDebited: true,
         requestKey: cur.key,
         localAutoExpire: !this.isHubMode(),
+        ...(cur.originHubUrl ? { originHubUrl: cur.originHubUrl } : {}),
+        ...(cur.originPetId ? { originPetId: cur.originPetId } : {}),
+        ...(cur.reservationId ? { reservationId: cur.reservationId } : {}),
+        ...(cur.originDateKey ? { originDateKey: cur.originDateKey } : {}),
       });
       if (!posted.ok) {
         this.refundErrandRequestHoldDraft(draft, cur, now.getTime());
@@ -5380,6 +5388,21 @@ export class LifeWorld implements World {
           payee: '鱼市街委托托管',
           note: `发出委托：${req.title}`,
         });
+      }
+      // 取消/过期在回放前已发生：预扣确曾支出且已退回，同一原单补记一出一入各一次（确定性 ID 去重），净额为零。
+      if (res.refunded && res.refunded > 0) {
+        const refundId = `errand-refund-${record.id}`;
+        if (!readLedger(this.opts.dataDir, 400).some((r) => r.id === refundId)) {
+          appendLedger(this.opts.dataDir, {
+            id: refundId,
+            ts: now.toISOString(),
+            kind: 'income',
+            amount: res.refunded,
+            source: 'farm_errand_refund',
+            payee: '鱼市街托管退回',
+            note: `原委托 ${record.id} 取消或过期，预扣工钱原路退回`,
+          });
+        }
       }
       if (res.completedNow && res.feedPaid && res.feedPaid > 0) {
         const feedId = `errand-feed-${record.id}`;
@@ -5419,6 +5442,19 @@ export class LifeWorld implements World {
       return { ok: false, noWork: true, reason: '今天菜地和牧场的活都已照料完毕，不用发邻里委托。' };
     }
     const todayKey = localDateKey(now);
+    const originHubUrl = this.activeHubUrl();
+    const originPetId = this.currentAuthPetId();
+    const freshSource = this.captureSpendSource(now);
+    const reqOriginMatches = (r: PendingErrandRequest): boolean => {
+      if (!this.isHubMode()) return true;
+      return Boolean(
+        r.originHubUrl && r.originPetId
+        && r.originHubUrl === originHubUrl && r.originPetId === originPetId
+        && this.activeHubUrl() === originHubUrl
+        && this.currentAuthPetId() === originPetId,
+      );
+    };
+    const originChangedText = '当前总服地址或活动身份与原委托请求不一致，未发新单、未改挂、未退款，原请求与预扣保留待原身份核对。';
     let existing = this.state.farmHelper.pendingErrand;
     const legacyLocalAutoExpire = Boolean(existing && (!existing.requestKey || existing.localAutoExpire === true));
     if (existing && legacyLocalAutoExpire && !(existing.day === todayKey && Date.parse(existing.expiresAt) > now.getTime())) {
@@ -5453,25 +5489,32 @@ export class LifeWorld implements World {
     }
     let req = this.state.farmHelper.pendingErrandRequest ?? null;
     let wasFresh = false;
+    if (req && !reqOriginMatches(req)) {
+      return { ok: false, capabilityBlocked: true, uncertain: true, reason: originChangedText };
+    }
     if (!req) {
       let quote = calcNeighborErrandQuote(pending.workPlots, pending.workPens, mode);
-      const preCheck = (): { ok: true } | { ok: false; reason: string } => {
-        const errandSpendAuth = this.peekAutonomousSpend(quote.wage, now, 'farm_errand_post');
+      let feedReserveCents = estimateNeighborErrandFeedCents(this.state, now);
+      const commitCentsNow = (): number => Math.round(quote.wage * 100) + feedReserveCents;
+      const preCheck = (): { ok: true; idle: boolean; dateKey: string } | { ok: false; reason: string } => {
+        const errandSpendAuth = this.recheckSpendSource(freshSource, commitCentsNow() / 100, 'farm_errand_post');
         if (!errandSpendAuth.ok) return { ok: false, reason: errandSpendAuth.reason };
         reconcileExternalCashMutation(this.state.money);
         const errandOwnCash = this.state.money.ownCash ?? this.state.money.cash;
         if (errandOwnCash < quote.wage) {
           return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${quote.wage}，自有资金只有 ${Math.round(errandOwnCash)} 元。` };
         }
-        return { ok: true };
+        return { ok: true, idle: errandSpendAuth.idle, dateKey: errandSpendAuth.dateKey };
       };
       const preLocal = preCheck();
-      if (!preLocal.ok) return { ok: false, reason: preLocal.reason };
+      if (!preLocal.ok) return { ok: false, capabilityBlocked: true, reason: preLocal.reason };
       if (this.isHubMode()) {
-        const hubUrl = this.activeHubUrl();
+        const hubUrl = originHubUrl;
         const cap = await hubGetHealthCapabilities(hubUrl, 4000);
         if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理' };
-        if (hubUrl !== this.activeHubUrl()) return { ok: false, capabilityBlocked: true, reason: '总服地址已变化，本次未发单、未预扣，请重试。' };
+        if (hubUrl !== this.activeHubUrl() || (originPetId && this.currentAuthPetId() !== originPetId)) {
+          return { ok: false, capabilityBlocked: true, uncertain: true, reason: originChangedText };
+        }
         if (this.state.farmHelper.pendingErrand || this.state.farmHelper.pendingErrandRequest) {
           return { ok: false, capabilityBlocked: true, reason: '鱼市街已有或正在核对邻里代管委托，未重复发单或预扣。' };
         }
@@ -5484,8 +5527,9 @@ export class LifeWorld implements World {
         }
         pending = pendingAfterCap;
         quote = calcNeighborErrandQuote(pending.workPlots, pending.workPens, mode);
+        feedReserveCents = estimateNeighborErrandFeedCents(this.state, now);
         const preAfter = preCheck();
-        if (!preAfter.ok) return { ok: false, reason: preAfter.reason };
+        if (!preAfter.ok) return { ok: false, capabilityBlocked: true, reason: preAfter.reason };
       }
       const key = `errand-${randomUUID()}`;
       const baseReq: PendingErrandRequest = {
@@ -5499,39 +5543,73 @@ export class LifeWorld implements World {
         estMinutes: Math.max(5, Math.min(480, Math.round(quote.minutes))),
         payload: { workPlots: pending.workPlots, workPens: pending.workPens },
         createdAt: now.toISOString(),
+        originHubUrl,
+        originPetId: originPetId || this.currentAuthPetId(),
       };
       let createdReq: PendingErrandRequest | null = null;
-      const pre = await this.runStateMutation<{ ok: boolean; reason?: string; text?: string }>(
+      const pre = await this.runStateMutation<{ ok: boolean; reason?: string; text?: string; errorCode?: string }>(
         now,
         { expectedGeneration: generation, settle: false, skipBroadcast: true },
         (draft) => {
           if (draft.farmHelper.pendingErrandRequest) {
-            return { ok: false, reason: '已有一笔邻里委托请求待核对。' };
+            return { ok: false, errorCode: 'ERRAND_REQUEST_PENDING', reason: '已有一笔邻里委托请求待核对。' };
           }
-          const rsv = this.reserveAutonomousSpend(quote.wage, now, 'farm_errand_post', {
-            reservationId: `errandreq:${key}`,
-            opId: key,
-            walletDebited: true,
-          });
-          if (!rsv.ok) return { ok: false, reason: rsv.reason };
+          if (freshSource.idle) {
+            // 写事务内按当前状态重核原日额度/并发（工钱 + 可预见饲料总承诺），竞争失败或额度不足不得写入请求/预扣。
+            const cfgNow = normalizeCuriosityConfig(this.cfg);
+            const dailyCapNow = Number((this.cfg as { curiosityDailySpendCap?: unknown }).curiosityDailySpendCap ?? 60);
+            const amountCents = commitCentsNow();
+            const gateNow = checkCuriositySpendGate({
+              state: draft as unknown as CuriositySpendStateSlice,
+              ownCash: draft.money.ownCash ?? draft.money.cash ?? 0,
+              amountCents,
+              dateKey: freshSource.dateKey,
+              singleSpendCap: cfgNow.singleSpendCap,
+              dailySpendCap: dailyCapNow,
+            });
+            if (!gateNow.allowed) {
+              return { ok: false, errorCode: 'ERRAND_SOURCE_CAP', reason: gateNow.reason || '闲暇自主消费护栏拦截本次支出。' };
+            }
+            const stNow = this.idleTurnStatusAt(freshSource.authAtMs);
+            if (!stNow.idle) {
+              return { ok: false, errorCode: 'ERRAND_SOURCE', reason: '原闲暇自主授权已失效，未发单、未预扣。' };
+            }
+          }
+          if (freshSource.idle) {
+            const amountCents = commitCentsNow();
+            reserveCuriositySpend(draft as unknown as CuriositySpendStateSlice, {
+              reservationId: `errandreq:${key}`,
+              dateKey: freshSource.dateKey,
+              amountCents,
+              nowMs: now.getTime(),
+              scope: 'farm_errand_post',
+              opId: key,
+              walletDebited: true,
+            });
+          }
           const deb = debitWallet(draft, { amount: quote.wage, scope: 'own_only' });
           if (!deb.ok) {
             return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${quote.wage} 工钱（仅限自有资金），当前自有资金不足。` };
           }
           createdReq = {
             ...baseReq,
-            ...(rsv.idle ? { reservationId: rsv.reservationId, originDateKey: rsv.dateKey } : {}),
+            ...(freshSource.idle ? { reservationId: `errandreq:${key}`, originDateKey: freshSource.dateKey } : {}),
           };
           draft.farmHelper.pendingErrandRequest = createdReq;
           return { ok: true };
         },
       );
-      if (!pre.ok) return { ok: false, reason: pre.reason || pre.text || '无法保存邻里委托请求，未发单。' };
+      if (!pre.ok) {
+        return { ok: false, capabilityBlocked: true, reason: pre.reason || pre.text || '无法保存邻里委托请求，未发单。' };
+      }
       req = createdReq;
       wasFresh = true;
     }
     if (!req) return { ok: false, reason: '无法保存邻里委托请求，未发单。' };
     const activeReq: PendingErrandRequest = req;
+    if (!reqOriginMatches(activeReq)) {
+      return { ok: false, capabilityBlocked: true, uncertain: true, reason: originChangedText };
+    }
     this.errandPostingInFlight = true;
     try {
       let record: any = null;
@@ -5541,6 +5619,10 @@ export class LifeWorld implements World {
         if (!auth) {
           if (wasFresh) await this.discardErrandRequest(activeReq, now, generation);
           return { ok: false, reason: this.hubAuthError || 'Hub 身份认证未就绪' };
+        }
+        const reqHubUrl = activeReq.originHubUrl || this.activeHubUrl();
+        if (!reqOriginMatches(activeReq) || auth.petId !== activeReq.originPetId || reqHubUrl !== this.activeHubUrl()) {
+          return { ok: false, capabilityBlocked: true, uncertain: true, reason: originChangedText };
         }
         const payload = {
           townId: activeReq.townId,
@@ -5553,7 +5635,7 @@ export class LifeWorld implements World {
         if (activeReq.route === 'legacy') {
           return { ok: false, uncertain: true, reason: '上一笔旧服委托回执尚待核对，已保留原请求与预扣，不会重复发单或改用自动付费回落。' };
         }
-        const res = await hubCreateErrandKeyed(this.activeHubUrl(), auth.token, payload, activeReq.key);
+        const res = await hubCreateErrandKeyed(reqHubUrl, auth.token, payload, activeReq.key);
         if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理' };
         if (res.ok && res.errand) {
           record = res.errand;
@@ -5566,7 +5648,7 @@ export class LifeWorld implements World {
         } else if (res.conflict) {
           return { ok: false, uncertain: true, reason: '同一委托键的原始意图不一致（ERRAND_REQUEST_CONFLICT），未重复发单，保留原请求与预扣待核对。' };
         } else if (res.uncertain) {
-          const lookup = await hubGetErrandKeyed(this.activeHubUrl(), auth.token, activeReq.key);
+          const lookup = await hubGetErrandKeyed(reqHubUrl, auth.token, activeReq.key);
           if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理' };
           if (lookup.ok && lookup.errand) {
             record = lookup.errand;
@@ -5578,7 +5660,7 @@ export class LifeWorld implements World {
           }
         } else {
           // 普通拒绝未封键：用原意图 + sealIfAbsent 核对既有成交或原子封住未创建键，再决定是否可退。
-          const seal = await hubCreateErrandKeyed(this.activeHubUrl(), auth.token, payload, activeReq.key, { sealIfAbsent: true });
+          const seal = await hubCreateErrandKeyed(reqHubUrl, auth.token, payload, activeReq.key, { sealIfAbsent: true });
           if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理' };
           if (seal.ok && seal.errand) {
             record = seal.errand;
@@ -5674,6 +5756,16 @@ export class LifeWorld implements World {
     const todayKey = localDateKey(now);
     const due = pe.day !== todayKey || !(Date.parse(pe.expiresAt) > now.getTime());
     if (!due || !this.isHubMode()) return;
+    // 原委托冻结了原服/原发单人：换服/换人后不得用新身份核对、领取、退款或清单，保留原委托待原身份恢复。
+    if (pe.originHubUrl && pe.originPetId
+      && (pe.originHubUrl !== this.activeHubUrl() || pe.originPetId !== this.currentAuthPetId())) {
+      const cur = this.state.farmHelper.pendingErrand;
+      if (cur && cur.stallId === pe.stallId) {
+        cur.expiresAt = new Date(now.getTime() + 60_000).toISOString();
+        this.saveDeliveredState();
+      }
+      return;
+    }
     const auth = await this.ensureHubReady(generation);
     if (generation !== this.stateGeneration || !auth) return;
     const lk = await hubGetErrandKeyed(this.activeHubUrl(), auth.token, pe.requestKey);
@@ -5886,8 +5978,11 @@ export class LifeWorld implements World {
       }
     }
     // 启动基线只认文件里实际存在的人类记录；纯 assistant/工具输出/临时帧文件不得把 mtime 当成真人互动。
-    // 无时点旧人类行只有仍是文件末尾记录时才允许回退它的文件 mtime；后续助手/世界帧追加后的 mtime 不得充当真人时点。
-    this.lastHumanSessionMs = baselineHuman.hasHuman
+    // 可支付来源只认记录自身携带的可信时点（context.ts / 帧 ts / timestamp）；旧无时点人类行不得用整文件 mtime
+    // （重写、清理临时行、追加空行等都会刷新它）充当发起前真人接管时点，旧历史无确证时保守拒付。
+    this.lastHumanSessionMs = baselineHuman.hasHuman ? baselineHuman.humanAtMs : 0;
+    // 避让另记：末尾旧无时点人类行的文件 mtime 只用于互动避让（好奇心冷却等），不进入付款授权。
+    this.lastHumanAvoidanceMs = baselineHuman.hasHuman
       ? Math.max(baselineHuman.humanAtMs, baselineHuman.trailingUndatedHuman ? this.sessionMtime : 0)
       : 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
@@ -6089,7 +6184,8 @@ export class LifeWorld implements World {
         nowMs,
       );
       const renderedAt = attempt.curiosityRenderedAtMs ?? 0;
-      const humanSinceRender = humanDetected || (renderedAt > 0 && this.lastHumanSessionMs >= renderedAt);
+      const humanSinceRender = humanDetected
+        || (renderedAt > 0 && Math.max(this.lastHumanSessionMs, this.lastHumanAvoidanceMs) >= renderedAt);
       if (!humanSinceRender) {
         const hb = this.state.curiosityHeartbeat;
         if (hb.idleTurnStartedAtMs && hb.idleTurnStartedAtMs > 0) {
@@ -6400,6 +6496,7 @@ export class LifeWorld implements World {
     // 无可信 mtime 或 mtime 在将来时仍按当前发现时刻，保守不放宽发起后接管。
     const t = Math.round(polledAt > 0 && Number.isFinite(polledAt) ? Math.min(nowMs, polledAt) : nowMs);
     this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, t);
+    this.lastHumanAvoidanceMs = Math.max(this.lastHumanAvoidanceMs, t);
     this.recentConversation = [...this.recentConversation.slice(-2), t];
     this.curiosityIdleTurnActive = false;
     this.curiosityIdleTurnStartedMs = 0;
@@ -7960,6 +8057,138 @@ export class LifeWorld implements World {
     return true;
   }
 
+  /**
+   * 在工具/自主操作发起处冻结来源：是否处于闲暇自主窗口、原授权日与原发起时点。
+   * 之后所有异步等待（列表、/health、模式/并发时序）只能保留或收紧该来源，不得把原自主改成人工或改走无上限路。
+   */
+  private captureSpendSource(now: Date): { idle: boolean; dateKey: string; authAtMs: number } {
+    const j = readJourney(this.opts.dataDir, now);
+    const hm = herLocalMoment(j, now);
+    const idle = this.isInCuriosityIdleWindow(now);
+    return { idle, dateKey: hm.dateKey, authAtMs: now.getTime() };
+  }
+
+  private refreshSessionHumanBeforeDecision(): void {
+    if (this.pollSessionHumanInput()) this.noteHumanSessionInput(this.now());
+  }
+
+  /** 异步返回后按冻结来源复核：原自主票只可保持/收紧（后到真人接管、模式变化、额度不足均拒绝），绝不当人工放行。 */
+  private recheckSpendSource(
+    source: { idle: boolean; dateKey: string; authAtMs: number },
+    amountYuan: number,
+    scope: string,
+  ): { ok: true; idle: false; dateKey: string }
+    | { ok: true; idle: true; dateKey: string; amountCents: number; authorizedMaxCents: number }
+    | { ok: false; reason: string; code?: string } {
+    if (!(amountYuan > 0)) return { ok: true, idle: false, dateKey: source.dateKey };
+    if (!source.idle) return { ok: true, idle: false, dateKey: source.dateKey };
+    this.refreshSessionHumanBeforeDecision();
+    const st = this.idleTurnStatusAt(source.authAtMs);
+    if (st.takeoverAfter) {
+      return {
+        ok: false,
+        code: 'COOP_UNTRUSTED_SOURCE',
+        reason: '发起后已被真人接管，原闲暇自主操作不再继续（未预扣、未发新单）。',
+      };
+    }
+    if (st.missingEvidence) {
+      return {
+        ok: false,
+        code: 'COOP_UNTRUSTED_SOURCE',
+        reason: '缺少可信原会话时间段依据，拒绝继续原自主操作（未预扣、未发新单）。',
+      };
+    }
+    if (!st.idle) {
+      return {
+        ok: false,
+        code: 'COOP_UNTRUSTED_SOURCE',
+        reason: '原闲暇自主授权已失效，未继续原自主操作（未预扣、未发新单）。',
+      };
+    }
+    const cfg = normalizeCuriosityConfig(this.cfg);
+    const dailySpendCap = Number((this.cfg as { curiosityDailySpendCap?: unknown }).curiosityDailySpendCap ?? 60);
+    const amountCents = Math.round(amountYuan * 100);
+    const gate = checkCuriositySpendGate({
+      state: this.state as unknown as CuriositySpendStateSlice,
+      ownCash: this.state.money.ownCash ?? 0,
+      amountCents,
+      dateKey: source.dateKey,
+      singleSpendCap: cfg.singleSpendCap,
+      dailySpendCap,
+    });
+    if (!gate.allowed) {
+      return { ok: false, code: 'CURIOSITY_GUARD_BLOCKED', reason: gate.reason || '闲暇自主消费护栏拦截本次支出。' };
+    }
+    return {
+      ok: true,
+      idle: true,
+      dateKey: source.dateKey,
+      amountCents,
+      authorizedMaxCents: Math.max(0, Math.min(gate.effectiveCapCents, gate.dailyRemainingCents)),
+    };
+  }
+
+  /**
+   * 异步回包后的本地替代全额复核：沿用发起处冻结的原授权上限，同时按当前并发支出/在途预占/余额/50 底线重核，
+   * 不能借已退额度或在途变化重新签约/触发实际服务。
+   */
+  private recheckFrozenSpendSource(
+    source: { idle: boolean; dateKey: string; authAtMs: number },
+    authorizedMaxCents: number,
+    amountYuan: number,
+  ): { ok: true; idle: true; dateKey: string; authorizedMaxCents: number; amountCents: number }
+    | { ok: true; idle: false; dateKey: string }
+    | { ok: false; reason: string; code?: string } {
+    if (!source.idle) return { ok: true, idle: false, dateKey: source.dateKey };
+    if (!(amountYuan > 0)) return { ok: true, idle: true, dateKey: source.dateKey, authorizedMaxCents, amountCents: 0 };
+    this.refreshSessionHumanBeforeDecision();
+    const st = this.idleTurnStatusAt(source.authAtMs);
+    if (st.takeoverAfter) {
+      return { ok: false, code: 'COOP_UNTRUSTED_SOURCE', reason: '发起后已被真人接管，原闲暇自主操作不再继续（未扣款、未签约）。' };
+    }
+    if (st.missingEvidence) {
+      return { ok: false, code: 'COOP_UNTRUSTED_SOURCE', reason: '缺少可信原会话时间段依据，拒绝继续原自主操作（未扣款、未签约）。' };
+    }
+    if (!st.idle) {
+      return { ok: false, code: 'COOP_UNTRUSTED_SOURCE', reason: '原闲暇自主授权已失效，未继续原自主操作（未扣款、未签约）。' };
+    }
+    const amountCents = Math.round(amountYuan * 100);
+    const capMax = Math.max(0, Math.round(Number(authorizedMaxCents) || 0));
+    if (amountCents > capMax) {
+      return { ok: false, code: 'CURIOSITY_GUARD_BLOCKED', reason: '本次需要金额超过原授权上限，未继续本地替代支出。' };
+    }
+    const cfg = normalizeCuriosityConfig(this.cfg);
+    const capRaw = Number((this.cfg as { curiosityDailySpendCap?: unknown }).curiosityDailySpendCap ?? 60);
+    const dailyCapCents = Math.max(0, Math.min(Number.isFinite(capRaw) ? Math.floor(capRaw) : 60, 60)) * 100;
+    const slice = this.state as unknown as CuriositySpendStateSlice;
+    normalizeCuriositySpendState(slice);
+    const bucketCents = Math.max(0, Math.round(Number(slice.curiositySpendBuckets?.[source.dateKey] ?? 0) || 0));
+    const dailyReservedCents = curiosityDailyReservedCents(slice, source.dateKey);
+    const dailyRemainingCents = Math.max(0, dailyCapCents - bucketCents - dailyReservedCents);
+    if (amountCents > dailyRemainingCents) {
+      return {
+        ok: false,
+        code: 'CURIOSITY_GUARD_BLOCKED',
+        reason: `闲暇自主消费护栏拦截：本次支出 ¥${(amountCents / 100).toFixed(2)} 超过当前原日剩余额度 ¥${(dailyRemainingCents / 100).toFixed(2)}（含并发支出与在途预占）。`,
+      };
+    }
+    const ownCash = round2(Number(this.state.money.ownCash ?? this.state.money.cash ?? 0) || 0);
+    const walletReservedYuan = round2(curiosityWalletReservedCents(slice) / 100);
+    if (round2(ownCash - walletReservedYuan - amountYuan) < 50) {
+      return {
+        ok: false,
+        code: 'CURIOSITY_GUARD_BLOCKED',
+        reason: '闲暇自主消费护栏拦截：当前并发支出与在途预占下，本次替代支出会跌破 50 元生存底线。',
+      };
+    }
+    // 单次上限沿用原授权（原授权已含 min(cfg,30)），不再放宽。
+    const singleCapCents = Math.min(cfg.singleSpendCap, 30) * 100;
+    if (amountCents > singleCapCents) {
+      return { ok: false, code: 'CURIOSITY_GUARD_BLOCKED', reason: '本次金额超过单次自主消费上限，未继续本地替代支出。' };
+    }
+    return { ok: true, idle: true, dateKey: source.dateKey, authorizedMaxCents: capMax, amountCents };
+  }
+
   private writeGuardrailAudit(entry: Record<string, unknown>): boolean {
     const res = appendGuardrailAudit(this.opts.dataDir, entry);
     if (!res.ok) {
@@ -8216,6 +8445,7 @@ export class LifeWorld implements World {
     const lastUserMs = Math.max(
       this.recentConversation[this.recentConversation.length - 1] ?? 0,
       this.lastHumanSessionMs,
+      this.lastHumanAvoidanceMs,
     );
     return Math.max(this.lastToolInteractionMs, lastUserMs);
   }
@@ -20556,6 +20786,19 @@ export class LifeWorld implements World {
 
         let currency: MarketCurrency | undefined;
         const marketUrl = this.activeHubUrl();
+        const intentSource = this.captureSpendSource(now);
+        let intentPetId = this.currentAuthPetId();
+        const currentPetIdIfKnown = (): string => {
+          const live = this.currentAuthPetId();
+          return live || this.hubAuth?.petId || '';
+        };
+        const identityOrHubChanged = (): boolean => {
+          if (this.activeHubUrl() !== marketUrl) return true;
+          if (!intentPetId) return false;
+          const live = currentPetIdIfKnown();
+          return Boolean(live) && live !== intentPetId;
+        };
+        const identityLostText = '当前总服地址或活动身份已变化，本次未下单、未预扣，请确认当前身份后重试。';
         const fetchAllRemoteStalls = async (): Promise<{
           ok: boolean;
           stalls: TownStall[];
@@ -20566,15 +20809,17 @@ export class LifeWorld implements World {
             const auth = await this.ensureHubReady(generation);
             if (generation !== this.stateGeneration) return { ok: false, stalls: [], bulletin: [] };
             if (!auth) return { ok: false, stalls: [], bulletin: [] };
+            if (!intentPetId) intentPetId = auth.petId;
+            if (intentPetId && auth.petId !== intentPetId) return { ok: false, stalls: [], bulletin: [] };
             currency = await this.checkMarket(marketUrl, auth.token, generation);
-            if (generation !== this.stateGeneration || marketUrl !== this.activeHubUrl()) return { ok: false, stalls: [], bulletin: [] };
+            if (generation !== this.stateGeneration || identityOrHubChanged()) return { ok: false, stalls: [], bulletin: [] };
             const [lstRes, errRes, mineRes] = await Promise.all([
               hubListListings(marketUrl, auth.token, { limit: 40, currency }),
               hubListErrands(this.activeHubUrl(), auth.token, { limit: 30 }),
               /* 自己的摊位单独问一次：全服前 40 条里完全可能没有我（2026-12-05）。 */
               hubListMyStalls(marketUrl, auth.token, this.targetHubTownId(), { currency }),
             ]);
-            if (generation !== this.stateGeneration || marketUrl !== this.activeHubUrl()) return { ok: false, stalls: [], bulletin: [] };
+            if (generation !== this.stateGeneration || identityOrHubChanged()) return { ok: false, stalls: [], bulletin: [] };
             const stalls = [...errRes.errands, ...lstRes.stalls];
             const ok = lstRes.ok || errRes.ok;
             return {
@@ -20715,7 +20960,8 @@ export class LifeWorld implements World {
         let remote: { ok: boolean; stalls: TownStall[]; bulletin: string[] } = { ok: false, stalls: [], bulletin: [] };
         if (hasServer) {
           remote = await fetchAllRemoteStalls();
-          if (generation !== this.stateGeneration || marketUrl !== this.activeHubUrl()) return cleared();
+          if (generation !== this.stateGeneration) return cleared();
+          if (identityOrHubChanged()) return { text: identityLostText };
           if (isHub && !currency && stallOnly) {
             return { text: '总服暂时无法确认结算币种，未发起购买，请稍后重试。' };
           }
@@ -20753,7 +20999,10 @@ export class LifeWorld implements World {
             if (isHub) {
               const auth = await this.ensureHubReady(generation);
               if (generation !== this.stateGeneration) return cleared();
+              if (identityOrHubChanged()) return { text: identityLostText };
               if (!auth) return { text: this.hubAuthError || 'Hub 身份认证未就绪。' };
+              if (!intentPetId) intentPetId = auth.petId;
+              if (intentPetId && auth.petId !== intentPetId) return { text: identityLostText };
               const stallCurrency: MarketCurrency = match.payCurrency === 'whale' ? 'whale' : 'legacy';
               if (stallCurrency === 'whale' && currency !== 'whale') {
                 return { text: currency === 'legacy'
@@ -20786,27 +21035,39 @@ export class LifeWorld implements World {
               if (!existingPurchase && stallCurrency === 'legacy') {
                 const reservePreQuote = round2(match.price * quantity + (match.estimatedShippingFee ?? 0));
                 if (reservePreQuote > 0) {
-                  const tradePre = this.authorizeTradePrepay(reservePreQuote, now);
+                  // 用发起处冻结的来源复核，不按等待后的模式/人类消息改判为人工或走无上限 /trade。
+                  const tradePre = this.recheckSpendSource(intentSource, reservePreQuote, 'stall_buy_pending');
                   if (!tradePre.ok) return { text: tradePre.reason };
                   if (tradePre.idle) {
                     const cap = await hubGetHealthCapabilities(marketUrl, 4000);
-                    if (generation !== this.stateGeneration || marketUrl !== this.activeHubUrl() || owner !== `${this.activeHubUrl()}|${auth.petId}`) return cleared();
+                    if (generation !== this.stateGeneration) return cleared();
+                    if (identityOrHubChanged()) return { text: identityLostText };
                     const curPurchase = this.state.whale?.purchase;
                     if (curPurchase) {
                       return { text: `上一笔交易待核对，请先重试摊位 ${curPurchase.stallId} ×${curPurchase.qty}（原金额/币种保持不变），本次未下单。` };
                     }
-                    const tradePreAfter = this.authorizeTradePrepay(reservePreQuote, now);
+                    const tradePreAfter = this.recheckSpendSource(intentSource, reservePreQuote, 'stall_buy_pending');
                     if (!tradePreAfter.ok) return { text: tradePreAfter.reason };
                     if (tradePreAfter.idle && (!cap.ok || cap.capabilities.marketTradeCapped !== true)) {
                       return { text: `当前总服未提供自主元摊成交上限支持（GET /health 的 capabilities.marketTradeCapped 未严格返回 true${cap.ok ? '' : '，或能力探测失败'}），本次未下单、未预扣；请升级总服或稍后重试（人工元摊与鲸联券购买不受影响）。` };
                     }
-                    tradePreAuth = tradePreAfter;
+                    if (!tradePreAfter.idle) {
+                      return { text: '原闲暇自主授权已失效，本次未下单、未预扣。' };
+                    }
+                    tradePreAuth = {
+                      ok: true,
+                      idle: true,
+                      dateKey: tradePreAfter.dateKey,
+                      authorizedMaxCents: tradePreAfter.authorizedMaxCents,
+                      reserveCents: Math.round(reservePreQuote * 100),
+                    };
                   } else {
-                    tradePreAuth = tradePre;
+                    tradePreAuth = { ok: true, idle: false, dateKey: tradePre.dateKey };
                   }
                 }
               }
               // 请求前短写事务：复用既有挂单（保留原 fromAdId/券/币种/预扣金额），或新建挂单并记录 generation。
+              let authMaxCents = tradePreAuth?.idle ? tradePreAuth.authorizedMaxCents : 0;
               const pre = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
                 const led = draft.whale ??= {};
                 const cur = led.purchase;
@@ -20824,23 +21085,40 @@ export class LifeWorld implements World {
                   return { ok: false, text: '旧服只提供单份跨城运费报价，请每次购买一份。' };
                 }
                 const reserve = stallCurrency === 'legacy' ? match.price * quantity + (match.estimatedShippingFee ?? 0) : 0;
+                const reserveCents = Math.round(reserve * 100);
+                if (reserveCents > 0 && tradePreAuth?.idle) {
+                  // 实际占款前在写事务内按当前并发/在途/余额重核，竞争失败或额度不足不得写入挂单/预扣。
+                  const cfgNow = normalizeCuriosityConfig(this.cfg);
+                  const dailyCapNow = Number((this.cfg as { curiosityDailySpendCap?: unknown }).curiosityDailySpendCap ?? 60);
+                  const gateNow = checkCuriositySpendGate({
+                    state: draft as unknown as CuriositySpendStateSlice,
+                    ownCash: draft.money.ownCash ?? draft.money.cash ?? 0,
+                    amountCents: reserveCents,
+                    dateKey: tradePreAuth.dateKey,
+                    singleSpendCap: cfgNow.singleSpendCap,
+                    dailySpendCap: dailyCapNow,
+                  });
+                  if (!gateNow.allowed) {
+                    return { ok: false, text: gateNow.reason || '闲暇自主消费护栏拦截本次支出。' };
+                  }
+                  authMaxCents = Math.max(0, Math.min(gateNow.effectiveCapCents, gateNow.dailyRemainingCents));
+                }
                 if (reserve) {
                   if (!debitWallet(draft, { amount: reserve, scope: 'own_only', countAsSpent: false }).ok) {
                     return { ok: false, text: `这个摊用元结算，需自有资金 ${reserve} 元（含运费），余额不足，未下单。` };
                   }
                 }
                 const newKey = `trade-${randomUUID()}`;
-                const reserveCents = Math.round(reserve * 100);
                 const bindAuth = reserve && tradePreAuth
                   ? {
                       idle: tradePreAuth.idle,
                       dateKey: tradePreAuth.dateKey,
-                      authAtMs: now.getTime(),
-                      authorizedMaxCents: tradePreAuth.idle ? tradePreAuth.authorizedMaxCents : 0,
+                      authAtMs: intentSource.authAtMs,
+                      authorizedMaxCents: tradePreAuth.idle ? authMaxCents : 0,
                       reservedCents: reserveCents,
                     }
                   : undefined;
-                if (reserve && tradePreAuth?.ok && tradePreAuth.idle) {
+                if (reserve && tradePreAuth?.idle) {
                   reserveCuriositySpend(draft as unknown as CuriositySpendStateSlice, {
                     reservationId: `buyres_${newKey}`,
                     dateKey: tradePreAuth.dateKey,
@@ -20943,13 +21221,19 @@ export class LifeWorld implements World {
                       // 50 底线必须扣除其它尚未实扣的活跃预占（如在途餐费/协作预占），但不再重复扣本单已预付的预留。
                       const otherWalletReservedYuan = round2(curiosityWalletReservedCents(draft as unknown as CuriositySpendStateSlice) / 100);
                       if (round2(ownCashNow - otherWalletReservedYuan - extraYuan) < 50) return { ok: false as const };
+                      // normalize/curiosityWalletReservedCents 会重建预占数组：必须按原键重新取当前活记录再补差，不能写旧引用。
+                      const ownRsvLive = (draft.curiositySpendReservations ?? []).find((rr) => (
+                        rr.status === 'active'
+                        && (rr.reservationId === `buyres_${pending.key}` || rr.opId === pending.key)
+                      ));
+                      if (!ownRsvLive) return { ok: false as const };
                       const debExtra = debitWallet(draft, { amount: extraYuan, scope: 'own_only', countAsSpent: false });
                       if (!debExtra.ok) return { ok: false as const };
                       c.reservedOwn = round2((c.reservedOwn ?? 0) + extraYuan);
                       if (c.tradeAuth) c.tradeAuth = { ...c.tradeAuth, reservedCents: totalCents };
-                      ownRsv.amountCents = Math.max(0, Math.round(Number(ownRsv.amountCents) || 0)) + extraCents;
-                      ownRsv.remainingCents = Math.max(0, Math.round(Number(ownRsv.remainingCents) || 0)) + extraCents;
-                      ownRsv.updatedAtMs = now.getTime();
+                      ownRsvLive.amountCents = Math.max(0, Math.round(Number(ownRsvLive.amountCents) || 0)) + extraCents;
+                      ownRsvLive.remainingCents = Math.max(0, Math.round(Number(ownRsvLive.remainingCents) || 0)) + extraCents;
+                      ownRsvLive.updatedAtMs = now.getTime();
                       return { ok: true as const };
                     });
                     if (!topUp.ok) {
@@ -23208,6 +23492,7 @@ export class LifeWorld implements World {
     generation: number,
     opts: { byUser?: boolean; ledgerPrefix: string } = { ledgerPrefix: 'farm-hire' },
   ): Promise<{ ok: boolean; cleared?: boolean; mode: HelperMode; paid: number; feedPaid: number; summary: string; message: string; cash: number }> {
+    const intentSource = this.captureSpendSource(now);
     const raw = String(modeQuery || 'care').trim().toLowerCase();
     const mode: Exclude<HelperMode, 'off'> = (raw === 'full' || /全|托管|收/.test(raw)) ? 'full' : 'care';
     const preferNeighbor = typeof preferNeighborArg === 'boolean' ? preferNeighborArg : this.state.farmHelper.preferNeighbor;
@@ -23224,10 +23509,10 @@ export class LifeWorld implements World {
     let hasUnresolvedErrand = computeUnresolvedErrand();
     const useNeighborPath = preferNeighbor && pending.total > 0 && !alreadyPaidToday;
     let hireAuth: { idle: boolean; dateKey?: string } | null = null;
+    let frozenAuth: { source: { idle: boolean; dateKey: string; authAtMs: number }; authorizedMaxCents: number } | null = null;
     const prevHelperMode = this.state.farmHelper.mode;
     const isNewCommitment = prevHelperMode === 'off' || prevHelperMode !== mode;
     const authorizeAutoPath = (): { ok: boolean; reason?: string } => {
-      if (hireAuth) return { ok: true };
       // 只有旧有同档合同才可沿用既有承诺；新签/换档即便今日已有委托也须按完整日薪校验。
       if (hasUnresolvedErrand && !isNewCommitment) return { ok: true };
       const hireQuote = this.quoteState((draft) => applyHireHelper(draft, mode, now, {
@@ -23237,11 +23522,45 @@ export class LifeWorld implements World {
       // 新签/换档即新的付费承诺：即便今日无活/已干完今日 0 元，也要先按完整日薪验证可授权成本；
       // 授权通过后日桶只记今天真实实付（未实付绝不记成已付）。
       const authAmt = Math.max(hireQuoteAmt, isNewCommitment ? HELPER_PLANS[mode].dailyWage : 0);
-      if (authAmt > 0) {
-        const hirePeek = this.peekAutonomousSpend(authAmt, now, 'farm_helper_hire');
-        if (!hirePeek.ok) return { ok: false, reason: hirePeek.reason };
-        if (hirePeek.idle) hireAuth = { idle: true, dateKey: hirePeek.dateKey };
+      if (!frozenAuth) {
+        if (!intentSource.idle) {
+          frozenAuth = { source: intentSource, authorizedMaxCents: 0 };
+          hireAuth = { idle: false, dateKey: intentSource.dateKey };
+          return { ok: true };
+        }
+        if (authAmt <= 0) {
+          hireAuth = { idle: true, dateKey: intentSource.dateKey };
+          return { ok: true };
+        }
+        const init = this.recheckSpendSource(intentSource, authAmt, 'farm_helper_hire');
+        if (!init.ok) return { ok: false, reason: init.reason };
+        if (!init.idle) {
+          frozenAuth = { source: intentSource, authorizedMaxCents: 0 };
+          hireAuth = { idle: false, dateKey: intentSource.dateKey };
+          return { ok: true };
+        }
+        frozenAuth = { source: intentSource, authorizedMaxCents: init.authorizedMaxCents };
+        hireAuth = { idle: true, dateKey: init.dateKey };
+        return { ok: true };
       }
+      // 异步回包后的回落/重验：保留原授权上限，但按当前并发支出、在途预占、余额与原日剩余额度重核全额授权。
+      if (!frozenAuth.source.idle) {
+        hireAuth = { idle: false, dateKey: frozenAuth.source.dateKey };
+        return { ok: true };
+      }
+      if (authAmt <= 0) {
+        const re0 = this.recheckFrozenSpendSource(frozenAuth.source, frozenAuth.authorizedMaxCents, 0);
+        if (!re0.ok) return { ok: false, reason: re0.reason };
+        hireAuth = { idle: true, dateKey: frozenAuth.source.dateKey };
+        return { ok: true };
+      }
+      const re = this.recheckFrozenSpendSource(frozenAuth.source, frozenAuth.authorizedMaxCents, authAmt);
+      if (!re.ok) return { ok: false, reason: re.reason };
+      if (!re.idle) {
+        hireAuth = { idle: false, dateKey: frozenAuth.source.dateKey };
+        return { ok: true };
+      }
+      hireAuth = { idle: true, dateKey: re.dateKey };
       return { ok: true };
     };
     // 先核对/落定已有原委托请求（同一原键，不重复扣款），再单独校验本次是否可新签/换档承诺；不得把旧键核销当新签成功。
@@ -27997,6 +28316,7 @@ export class LifeWorld implements World {
               this.bankInfo = undefined;
               this.marketCurrency = undefined;
               this.recentConversation = [];
+              this.lastHumanAvoidanceMs = 0;
               this.curiosityIdleTurnActive = false;
               this.curiosityIdleTurnStartedMs = 0;
               this.state = freshState(now);
@@ -30684,9 +31004,18 @@ export class LifeWorld implements World {
           const errandId = String(raw?.errandId ?? this.state.farmHelper.pendingErrand?.stallId ?? '').trim();
           if (!this.isHubMode()) return { ok: false, reason: '仅 Hub v1 模式支持撤回委托', ...marketPayload() };
           if (!errandId) return { ok: false, reason: '当前没有可撤回的在挂委托', ...marketPayload() };
+          const peOrigin = this.state.farmHelper.pendingErrand;
+          if (peOrigin && peOrigin.stallId === errandId && peOrigin.originHubUrl && peOrigin.originPetId
+            && (peOrigin.originHubUrl !== this.activeHubUrl() || peOrigin.originPetId !== this.currentAuthPetId())) {
+            return { ok: false, reason: '当前总服地址或活动身份与原委托发单人不同，未取消原委托（保留原委托待原身份核对）。', ...marketPayload() };
+          }
           const auth = await this.ensureHubReady(generation);
           if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
           if (!auth) return { ok: false, reason: this.hubAuthError || 'Hub 身份未就绪', ...marketPayload() };
+          const peBeforeNet = this.state.farmHelper.pendingErrand;
+          if (peBeforeNet && peBeforeNet.stallId === errandId && peBeforeNet.originPetId && peBeforeNet.originPetId !== auth.petId) {
+            return { ok: false, reason: '当前活动身份与原委托发单人不同，未取消原委托（保留原委托待原身份核对）。', ...marketPayload() };
+          }
           const res = await hubCancelErrand(this.activeHubUrl(), auth.token, errandId);
           if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
           let cancelConfirmed = res.ok;
@@ -30721,8 +31050,22 @@ export class LifeWorld implements World {
             }
           }
           if (!cancelConfirmed) return { ok: false, reason: res.reason || '撤回委托失败', ...marketPayload() };
-          const pe = this.state.farmHelper.pendingErrand;
           let refunded = 0;
+          const pe = this.state.farmHelper.pendingErrand;
+          if (!pe) {
+            const preq = this.state.farmHelper.pendingErrandRequest;
+            const reqOwnerOk = !preq || !preq.originHubUrl
+              || (preq.originHubUrl === this.activeHubUrl() && preq.originPetId === this.currentAuthPetId());
+            if (preq && preq.key && reqOwnerOk) {
+              const lk = await hubGetErrandKeyed(this.activeHubUrl(), auth.token, preq.key);
+              if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+              if (lk.ok && lk.errand && String(lk.errand.id) === errandId) {
+                const fin = await this.finalizeErrandRecord(preq, lk.errand, now, generation);
+                if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
+                if (fin.ok && fin.refunded && fin.refunded > 0) refunded = fin.refunded;
+              }
+            }
+          }
           if (pe && pe.stallId === errandId) {
             const ref = refundExpiredErrand(this.state, now, {
               force: true,
