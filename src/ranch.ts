@@ -1843,7 +1843,7 @@ export function recordPostedNeighborErrand(
   reconcileExternalCashMutation(state.money);
   const deb = debitWallet(state, { amount: wage, scope: 'own_only' });
   if (!deb.ok) {
-    return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${wage} 工钱（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。` };
+    return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${wage} 工钱（仅限自有资金），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。` };
   }
   const errand: PendingFarmErrand = {
     stallId,

@@ -309,8 +309,10 @@ test('UI-V2.2 4) 脱敏零残留 + 防 XSS 且无双重转义', () => {
 test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚会提示、5 城邦亮点、一次性 pushDeferred 备忘', async () => {
   // 静态公历下一站岁时（绝不用 Intl）
   const nexts = getUpcomingFestivals('2026-12-26', 2);
-  assert.equal(nexts[0].id, 'new_year');
-  assert.equal(nexts[0].daysLeft, 6);
+  assert.equal(nexts[0].id, 'new_years_eve');
+  assert.equal(nexts[0].daysLeft, 5);
+  assert.equal(nexts[1].id, 'new_year');
+  assert.equal(nexts[1].daysLeft, 6);
   const festSrc = readFileSync(new URL('../src/festivals.ts', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
   assert.doesNotMatch(festSrc, /\bIntl\b/);
 
@@ -346,7 +348,7 @@ test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚
     // life_status 临近节庆 <= 3 天 + 低社交提示
     world.state.vitals.social = 20;
     const stRes = await world.tools().find((t) => t.name === 'life_status').handler({});
-    assert.match(stRes.text, /节庆提示：距「元旦」还有 3 天/);
+    assert.match(stRes.text, /节庆提示：距「跨年夜」还有 2 天/);
     assert.match(stRes.text, /聚会提示：/);
 
     // life_social(kind="party", action="status") 空态参数指引
@@ -374,7 +376,7 @@ test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚
     });
     const prevBar = findOne(nowRoot, (n) => n.attrs?.['data-lf-festival-preview'] === '1');
     assert.ok(prevBar && prevBar.hidden === false);
-    assert.match(prevBar.textContent, /下一站岁时：元旦（6 天后）/);
+    assert.match(prevBar.textContent, /下一站岁时：跨年夜（5 天后） · 元旦（6 天后）/);
     const guideBtn = findOne(nowRoot, (n) => n.attrs?.['data-feature-guide-trigger'] === '1');
     assert.ok(guideBtn);
     assert.ok(findOne(guideBtn, (n) => n.attrs?.['data-unread'] === '1'), '未读态应显示红点');

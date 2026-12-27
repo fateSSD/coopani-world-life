@@ -233,7 +233,7 @@ export interface UiSnapshotV2 {
     readOnly: true;
   };
   /** UI V2.2：非节庆窗口期展示的单行「下一站岁时」预告（静态表计算）。 */
-  upcomingFestivals?: Array<{ id: string; name: string; dateKey: string; daysLeft: number }>;
+  upcomingFestivals?: Array<{ id: string; name: string; dateKey: string; daysLeft: number; recipeCount?: number }>;
   partySummary?: unknown;
   modSlotCards?: UiSlotCardPayload[];
 }
@@ -311,13 +311,13 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     ? `🚄 前往${dest}途中`
     : effPhase === 'staying'
       ? `🧳 ${input.journeyCity || '外地'}`
-      : `🏡 ${input.townName || '芦花塘'} · ${input.homeTierLabel}`;
+      : `🏡 ${input.townName || '本城'} · ${input.homeTierLabel}`;
   const currentPlaceLabel = effPhase === 'traveling'
     ? `🚄 在途 · 前往${dest}`
     : effPhase === 'staying'
       ? `🧳 外地旅居 · ${input.journeyCity || '外地'}`
       : `📍 在主城居家${input.streetName ? ` · ${input.streetName}` : ''}`;
-  const homeTownLabel = `🏡 主城：${input.townName || '芦花塘'}${input.homeTierLabel ? `（${input.homeTierLabel}）` : ''}`;
+  const homeTownLabel = `🏡 主城：${input.townName || '本城'}${input.homeTierLabel ? `（${input.homeTierLabel}）` : ''}`;
 
   const activeBuffs = (input.activeItemBuffs || []).slice(0, MAX_ACTIVE_ITEM_BUFFS + 1).map((b) => ({
     buffId: b.buffId,

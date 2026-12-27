@@ -36,7 +36,7 @@ import {
 } from './prompt-modules.ts';
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
 import { buildFestivalBanner, getUpcomingFestivals, resolveActiveFestivals } from './festivals.ts';
-import { FESTIVAL_RECIPES, getActiveFestivalRecipes } from './festival-recipes.ts';
+import { FESTIVAL_RECIPES, buildAllFestivalRecipeGroups, buildFestivalBrowseText, buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes } from './festival-recipes.ts';
 import {
   PARTY_HISTORY_LIMIT,
   PARTY_MIN_GIFT_VALUE,
@@ -2675,7 +2675,7 @@ export class LifeWorld implements World {
 
     if (woId) {
       const target = cands.find((c) => c.source === 'work' && c.instanceId === woId);
-      if (!target) return { ok: false, reason: `没有找到指定的作品仓批次（workOutputId:${woId}），本次未扣库存。` };
+      if (!target) return { ok: false, reason: '没有找到指定的作品仓批次，本次未扣库存。' };
       if (ql && !exactHit(target, ql)) {
         if (!containsHit(target, ql)) {
           const other = cands.find((c) => !sameIdentity(c, target) && exactHit(c, ql))
@@ -2683,7 +2683,7 @@ export class LifeWorld implements World {
           return {
             ok: false,
             reason: other
-              ? `商品名「${q}」更像「${other.canonical}」而不是指定的作品仓批次「${target.canonical}」（ID 冲突），本次未扣库存。`
+              ? `商品名「${q}」更像「${other.canonical}」而不是指定的作品仓批次「${target.canonical}」（批次冲突），本次未扣库存。`
               : `商品名「${q}」与指定的作品仓批次「${target.canonical}」不一致，本次未扣库存。`,
           };
         }
@@ -2753,7 +2753,7 @@ export class LifeWorld implements World {
       const names = identities.map((g) => g[0]!.canonical);
       return {
         ok: false,
-        reason: `${mode === 'abbrev' ? `简称「${q}」` : `商品「${q}」`}同时对上了多件库存（${names.slice(0, 6).join('、')}${names.length > 6 ? ' 等' : ''}），有歧义，本次未扣库存；请填完整规范名或指定 workOutputId。`,
+        reason: `${mode === 'abbrev' ? `简称「${q}」` : `商品「${q}」`}同时对上了多件库存（${names.slice(0, 6).join('、')}${names.length > 6 ? ' 等' : ''}），有歧义，本次未扣库存；请填完整规范名或指定作品仓批次。`,
       };
     }
     const group = identities[0]!;
@@ -2763,7 +2763,7 @@ export class LifeWorld implements World {
       if (resellable.length > 1) {
         return {
           ok: false,
-          reason: `「${head.canonical}」在作品仓有 ${resellable.length} 个可售批次，请先用 workOutputId 指定具体批次（本次未扣库存）。`,
+          reason: `「${head.canonical}」在作品仓有 ${resellable.length} 个可售批次，请先指定具体作品仓批次（本次未扣库存）。`,
         };
       }
       if (resellable.length === 1) {
@@ -14665,7 +14665,7 @@ export class LifeWorld implements World {
           if (!ledger.pending) {
             const before = { ...this.state.money };
             if (buy && !debitWallet(this.state, { amount, scope: 'own_only', countAsSpent: false }).ok) {
-              return { text: '自有资金 ownCash 不足，购汇不能动用零花钱。' };
+              return { text: '自有资金不足，购汇不能动用零花钱。' };
             }
             ledger.pending = { owner, key: randomUUID(), path, body };
             try { this.persistState(this.state); } catch {
@@ -17280,7 +17280,7 @@ export class LifeWorld implements World {
     const hubShortPending = (this.state.pendingAdPosts ?? []).find((p) =>
       p.petId === auth.petId && normHubUrl(p.hubUrl) === normHubUrl(hubUrl) && p.spentRecorded === true);
     if (hubShortPending) {
-      return { text: `上一笔投广请求 ${hubShortPending.clientRequestId} 仍处于补扣未决状态（尚欠自有资金 ${hubShortPending.shortfallOwnCash ?? 0} 元），结清前禁止再次投广；请先补足自有资金等待终态对账。` };
+      return { text: `上一笔投广请求仍处于补扣未决状态（尚欠自有资金 ${hubShortPending.shortfallOwnCash ?? 0} 元），结清前禁止再次投广；请先补足自有资金等待终态对账。` };
     }
 
     // 先刷新看板（推送/席位占用参考）；目标单价与库存一律取 Hub 权威数据，绝不采信调用方 price/stock。
@@ -17477,7 +17477,7 @@ export class LifeWorld implements World {
     try { this.persistState(this.state); this.stateSaveDirty = false; } catch { this.stateSaveDirty = true; }
     this.log?.warn(`模拟鱼生：投招贴回执未确认（${res.reason ?? res.errorCode ?? '网络异常'}），已保留幂等键 ${clientRequestId}，不会重复 POST 也不会盲扣；稍后仅凭总服终态回执转正或释放。`);
     return {
-      text: `投招贴请求已发出但结果未确认（${res.reason ?? res.errorCode ?? '网络异常'}）：已保留请求号 ${clientRequestId}，不会重复投广也不会盲扣；稍后只凭总服终态取消回执决定转正或取消（鲸联券支出只在确认 committed 后记入独立鲸账）。`,
+      text: `投招贴请求已发出但结果未确认（${res.reason || (res.errorCode ? '网络或服务异常' : '网络异常')}）：已保留待核对单，不会重复投广也不会盲扣；稍后只凭总服终态取消回执决定转正或取消（鲸联券支出只在确认入账后记入独立鲸账）。`,
     };
   }
 
@@ -18797,7 +18797,7 @@ export class LifeWorld implements World {
           if (buyDeb && !buyDeb.ok) {
             return {
               ok: false as const,
-              text: `买「${item}」需要 ${price} 元${isRemote ? '（仅限自有资金 ownCash）' : ''}，余额差 ${buyDeb.shortfall} 元。`,
+              text: `买「${item}」需要 ${price} 元${isRemote ? '（仅限自有资金）' : ''}，余额差 ${buyDeb.shortfall} 元。`,
             };
           }
           const forceNonResellable = Boolean(couponApplied || couponId || fromAdId
@@ -19978,7 +19978,7 @@ export class LifeWorld implements World {
               }
               this.log?.warn(`模拟鱼生：挂摊请求结果未确认（${hubRes.reason ?? hubRes.errorCode ?? '网络异常'}），已保留本地预留并标记 uncertain=true 等待终态对账，未退货。`);
               return {
-                text: `挂摊请求已发出但结果未确认（${hubRes.reason ?? hubRes.errorCode ?? '网络异常'}）：本地预留库存与资金保持在待核对单（${clientRequestId}），暂不退款、不会重复挂单；稍后对账只会凭总服终态回执转正或原路退回。`,
+                text: `挂摊请求已发出但结果未确认（${hubRes.reason || (hubRes.errorCode ? '网络或服务异常' : '网络异常')}）：本地预留库存与资金保持在待核对单，暂不退款、不会重复挂单；稍后对账只会凭总服终态回执转正或原路退回。`,
               };
             }
             // 首发明确业务拒单（未落单）：原子退回本地预留并清 pending，精力未扣
@@ -21285,6 +21285,9 @@ export class LifeWorld implements World {
           if (!catQ) {
             return { text: buildCuisineBrowseIndex(this.state, activeDishes) };
           }
+          if (/^(festivals?|节庆|年菜|节庆菜|节庆限定菜)$/i.test(catQ)) {
+            return { text: buildFestivalBrowseText(this.state, cookMenuDateKey) };
+          }
           const sum = buildCuisineCategorySummary(this.state, catQ, activeDishes);
           return { text: sum.text };
         }
@@ -21353,12 +21356,20 @@ export class LifeWorld implements World {
             .map((e) => `${e.recipe.name}(缺${e.missingLabels.join('、')})`)
             .join('；');
           const candStr = _multiCandidateText(activeDishes);
+          const upcomingFest = buildUpcomingFestivalRecipePreviews(this.state, cookMenuDateKey, 14);
+          const festPreviewStr = upcomingFest.length
+            ? `\n【即将到来节庆菜谱·可提前备料（过节开放烹饪）】\n${upcomingFest.map((r) => {
+                const ingTxt = r.ingredients.map((i) => `${i.label} ${i.have}/${i.need}${!i.ok && i.hint ? `(${i.hint})` : ''}`).join('、');
+                return `- ${r.name}（${r.festivalNames.join('/')}，${r.windowText} 开放，${r.daysLeft} 天后 · ${r.unlocked ? '资质已就绪' : r.lockReason}）：${ingTxt}`;
+              }).join('\n')}`
+            : '';
           return {
             text: `储物篮原料：${panTxt}。\n` + (candStr ? `${candStr}\n` : '')
               + `成品菜格：${dishTxt}（正餐主菜占独立第 5 槽可与饮品叠加；宴席大餐还可大幅回复坏心情并驱散负面情绪）。\n现在能开火做（共 ${evals.length} 道）：${readyStr}。`
               + (lockedReady.length ? `\n材料齐但缺厨师资质：${lockedReady.map((e) => `${e.recipe.name}(${e.lockReason})`).join('、')}。` : '')
               + wbStr
-              + (lackPreview ? `\n已解锁但缺料示例：${lackPreview}。` : ''),
+              + (lackPreview ? `\n已解锁但缺料示例：${lackPreview}。` : '')
+              + festPreviewStr,
           };
         }
 
@@ -21428,8 +21439,14 @@ export class LifeWorld implements World {
           const mode = args?.mode === 'store' ? 'store' : 'eat';
           const buffs = this.currentTownBuffs();
           const cookDateKey = herLocalMoment(j, now).dateKey;
-          const cookPool = this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), cookDateKey);
-          const r = applyCookRecipe(this.state, String(args?.recipe ?? '').trim(), mode, now, {
+          const cookPoolBase = this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), cookDateKey);
+          const cookReqName = String(args?.recipe ?? '').trim();
+          const inactiveFestMatch = !findRecipe(cookReqName, cookPoolBase)
+            ? findRecipe(cookReqName, FESTIVAL_RECIPES)
+            : null;
+          // 仅把未开放节庆菜传给 applyCookRecipe 触发显式窗口拒绝提示，绝不放行下厨
+          const cookPool = inactiveFestMatch ? [...cookPoolBase, inactiveFestMatch] : cookPoolBase;
+          const r = applyCookRecipe(this.state, cookReqName, mode, now, {
             noodleBonus: Number(buffs.noodle_craft_bonus) || 0,
             foodMoodBonus: Number(buffs.food_mood_bonus) || 0,
             craftMoodBonus: Number(buffs.craft_mood_bonus) || 0,
@@ -21968,8 +21985,14 @@ export class LifeWorld implements World {
     if (digest) parts.push(`最近流水：${digest}`);
     if (this.bankInfo) parts.push(`家庭账本只计元，鲸联券另账（最近余额 ${this.bankInfo.balance} 鲸）。`);
     const nextFest = getUpcomingFestivals(hm.dateKey, 1)[0];
-    if (nextFest && nextFest.daysLeft <= 3) {
-      parts.push(`节庆提示：距「${nextFest.name}」还有 ${nextFest.daysLeft} 天，窗口期可用 life_cook 做节庆限定菜或开贺岁聚会。`);
+    if (nextFest && nextFest.daysLeft <= 14) {
+      const festDishCount = countFestivalRecipesById(nextFest.id);
+      const dishHint = festDishCount > 0 ? `，含 ${festDishCount} 道节庆限定菜，可调 life_cook 查菜单备齐材料` : '';
+      if (nextFest.daysLeft <= 3) {
+        parts.push(`节庆提示：距「${nextFest.name}」还有 ${nextFest.daysLeft} 天，即将开席${dishHint}。`);
+      } else {
+        parts.push(`节庆预告：距「${nextFest.name}」还有 ${nextFest.daysLeft} 天，可提前备料${dishHint}。`);
+      }
     }
     if ((s.vitals.social ?? 100) < 35 && !this.state.partyState?.activeHosted) {
       parts.push('聚会提示：眼下社交偏低且未开聚会，可用 life_social(kind="party", action="host"|"pool") 开茶会或逛聚会池。');
@@ -26398,18 +26421,23 @@ export class LifeWorld implements World {
           : 'home';
         const wsCatCareer = this.getWorkshopCatalog();
         const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, wsCatCareer);
-        return buildCareerOverview(this.state, now, {
+        const careerDateKey = herLocalMoment(this.journey, now).dateKey;
+        const careerOverview = buildCareerOverview(this.state, now, {
           certPassBonus: Number(tb.cert_pass_bonus) || 0,
           qualityLuckBonus: Number(tb.quality_luck_bonus) || 0,
           equipPriceMult: Number(tb.equip_price_mult) || 1,
           currentCity: cCity,
           phase: cPhase,
-          recipes: this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), herLocalMoment(this.journey, now).dateKey),
+          recipes: this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), careerDateKey),
           workbench: merged.workbenches,
           jobs: getMergedJobs(JOBS, wsCatCareer),
           extraFurniture: wsCatCareer.furniture,
           strictHome: this.isStrictlyAtHome(this.journey),
         });
+        // 只读节庆预告与全年 29 道图鉴，绝不混入 recipes 可做列表
+        careerOverview.upcomingFestivalRecipes = buildUpcomingFestivalRecipePreviews(this.state, careerDateKey, 14);
+        careerOverview.allFestivalRecipes = buildAllFestivalRecipeGroups(this.state, careerDateKey);
+        return careerOverview;
       };
       const marketPayload = () => {
         const wsCatMarket = this.getWorkshopCatalog();
@@ -28189,7 +28217,10 @@ export class LifeWorld implements World {
             fishSurplus: this.state.festivalState?.fishSurplus ?? null,
             featuredRecipes: getActiveFestivalRecipes(hm.dateKey),
           }),
-          upcomingFestivals: getUpcomingFestivals(hm.dateKey, 2),
+          upcomingFestivals: getUpcomingFestivals(hm.dateKey, 2).map((u) => ({
+            ...u,
+            recipeCount: countFestivalRecipesById(u.id),
+          })),
           partySummary: buildPartyPanelView(this.state.partyState, now.getTime()),
           modSlotCards: (() => {
             const cards: any[] = [];

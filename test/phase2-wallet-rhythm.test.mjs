@@ -107,7 +107,7 @@ test('TC-P2W-05~09：travel_basic 先扣零花后自有；小额手信 <=80/单�
     category: 'craft',
   });
   assert.equal(stallPlan.ok, false);
-  assert.match(stallPlan.reason || '', /nonResellable|严禁上架鱼市街摆摊转卖/);
+  assert.match(stallPlan.reason || '', /已绑定为仅限自用，不可二次转卖/);
 
   // 4) 原路按比例退款与超额拦截
   const refOk = resolveWalletRefund({ origOwnPaid: 40, origAllowancePaid: 60, refundAmount: 50 });

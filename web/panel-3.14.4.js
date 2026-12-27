@@ -12,7 +12,7 @@ const QQ_GROUP = '284525159';
 
 const TEXT = {
   zh: {
-    loading: '正在翻开她的手账…',
+    loading: '正在翻开生活手账…',
     empty: '暂无记录。',
     helpTitle: '状态灯说明',
     helpOn: '绿',
@@ -25,7 +25,7 @@ const TEXT = {
     fbLead: '问题反馈与建议',
     fbBug: '复制诊断',
     fbWant: '复制建议模板',
-    fbOpenBug: '报 bug ↗',
+    fbOpenBug: '问题反馈 ↗',
     fbOpenWant: '提需求 ↗',
     fbCopied: '已复制 ✓',
     fbAddr: '仓库：',
@@ -59,9 +59,9 @@ const TEXT = {
     streetsTitle: '本城街道（换街不收押金）',
     townsTitle: 'Hub 多城迁居（开放城市免押金切换）',
     moveTownTo: '迁居此城',
-    townMoveNote: '迁城免押金并自动切换本城风貌、行业加成、同城委托与免邮鱼市街；与 life_move 共用同一本账。',
+    townMoveNote: '迁城免押金并自动切换本城风貌、行业加成、同城委托与免邮鱼市街；与对话迁居共用同一本账。',
     moveStreetTo: '搬去这里',
-    streetMoveNote: '换街免押金，仅在本城生效；与 life_move 共用同一本账。',
+    streetMoveNote: '换街免押金，仅在本城生效；与对话搬家共用同一本账。',
     livingHere: '现居',
     moveTo: '搬过去',
     cantMove: '自有资金不足',
@@ -91,7 +91,7 @@ const TEXT = {
     recoveredFresh: '新档案启动（已读取服务器设定）。',
   },
   en: {
-    loading: 'Opening her journal…',
+    loading: 'Opening life journal…',
     empty: 'Nothing yet.',
     helpTitle: 'Status lamps',
     helpOn: 'Green',
@@ -2722,7 +2722,134 @@ const PROMPT_NEG_ACTION_LABEL_MAP = Object.freeze({
 const PROMPT_MOD_MODE_LABEL_MAP = Object.freeze({
   fixed: '常驻生效',
   scene: '随场景变化',
+  modules: '模块化模式',
+  classic: '经典模式',
 });
+
+const IMAGE_KEY_SOURCE_LABEL_MAP = Object.freeze({
+  life: '生活扩展专属密钥',
+  config: '界面手填配置',
+  journey: '沿用环游扩展密钥',
+  none: '未配置',
+});
+
+const COURSE_TIER_LABEL_MAP = Object.freeze({
+  basic: '启蒙班',
+  hobby: '兴趣班',
+  intro: '入门班',
+  intermediate: '进阶班',
+  advanced: '高阶班',
+  professional: '专业班',
+  research: '研修班',
+  master: '精研班',
+});
+
+const LEDGER_SOURCE_LABEL_MAP = Object.freeze({
+  farm_errand_post: '农牧委托预扣',
+  farm_errand_refund: '农牧委托退款',
+  farm_helper: '雇工代劳',
+  job_cycle_bonus: '岗位周期奖金',
+  life_act: '日常活动',
+  life_buy: '集市采买',
+  life_career: '执业进修',
+  life_cert: '考证报名',
+  life_cert_refund: '考证退费',
+  life_cert_renew: '证书续期',
+  life_cook: '下厨开火',
+  life_course_enroll: '报班学费',
+  life_errand_earn: '委托赚取',
+  life_estate: '庄园打理',
+  life_farm: '菜园农务',
+  life_farm_fertilize: '菜园施肥',
+  life_home_decor: '家居购置',
+  life_learn: '学习培训',
+  life_loan_in: '信用社借款',
+  life_loan_repay: '信用社还款',
+  life_maintain: '装备保养',
+  life_move: '搬家迁居',
+  life_pet: '宠物开销',
+  life_ranch: '牧场养殖',
+  life_ranch_special_feed: '牧场精料',
+  life_rent: '房租支出',
+  life_school: '学院缴费',
+  life_shop_restock: '小店补货',
+  life_specialty: '城市特产',
+  life_stall_booth: '摊位铺租',
+  life_stall_cost: '摆摊备货',
+  life_stall_sale: '摆摊售出',
+  life_work: '出工收入',
+  life_workbench: '工坊制作',
+  npc_raw_buyback: '原料收购',
+  party_cancel_refund: '聚会退费',
+  party_host: '举办聚会',
+  shared_lease_deposit: '合租押金',
+  stall_buy: '摊位购入',
+  stall_buyback: '摊位收购',
+  stall_offline_sale: '单机直卖',
+  stall_sell: '摊位售出',
+  street_ad_fee: '招贴费用',
+  shop_buy: '小店消费',
+  shop_license: '开店牌照',
+  shop_npc_settle: '行商补位结算',
+  shop_remodel: '小店装修改型',
+  shop_sell: '小店售出',
+  gig_performer_fee: '驻唱出场费',
+  gig_recruit_escrow: '驻唱招募托管',
+  gig_recruit_refund: '驻唱招募退回',
+  gig_royalty: '驻唱售票分成',
+  journey_refund: '旅途退款',
+  career_leave: '带薪休整',
+  career_study: '职业研修',
+  loan_overdue: '逾期罚息',
+  user_gift: '零花钱赠与',
+  workshop: '工坊事务',
+  stall: '鱼市街摊位',
+});
+
+const ledgerSourceLabel = (src) => {
+  const k = String(src || '').trim();
+  return LEDGER_SOURCE_LABEL_MAP[k] || '日常收支';
+};
+
+const formatModSourceLabel = (src) => {
+  const s = String(src || '').trim();
+  if (!s) return '';
+  if (s.startsWith('mod:')) {
+    const id = s.slice(4).trim();
+    return /[\u4e00-\u9fff]/.test(id) ? `风物包·${id}` : '扩展包';
+  }
+  return s;
+};
+
+const PANEL_ERROR_CODE_MAP = Object.freeze({
+  STALL_LIMIT_REACHED: '已达当前同时摆摊上限，请先收摊或升级摊位档位。',
+  TIMEOUT: '请求超时，请稍后重试。',
+  ABORTED: '请求已取消，请稍后重试。',
+  NETWORK_ERROR: '网络连接异常，请稍后重试。',
+  UNAUTHORIZED: '身份凭证失效，请重新连接总服。',
+  FORBIDDEN: '当前无权执行该操作。',
+  SOLD_OUT: '商品刚刚售罄。',
+  INSUFFICIENT_FUNDS: '自有资金不足。',
+  INSUFFICIENT_STOCK: '可用库存不足。',
+  RATE_LIMITED: '操作过于频繁，请稍后再试。',
+  STATE_CLEARED: '生活档案已重置，本次操作已取消。',
+  HUB_UNAVAILABLE: '总服暂时不可用，请稍后重试。',
+});
+
+const formatPanelOpError = (resOrErr, fallback = '操作未成功。') => {
+  if (resOrErr && typeof resOrErr === 'object') {
+    const code = String(resOrErr.errorCode || '').trim();
+    if (resOrErr.reason && String(resOrErr.reason).trim()) {
+      return String(resOrErr.reason)
+        .replace(/\s*[（(]?(?:clientRequestId|ownCash|workOutputId|itemId)[:：]?\s*[A-Za-z0-9_-]*[）)]?/g, '')
+        .trim() || fallback;
+    }
+    if (code && PANEL_ERROR_CODE_MAP[code]) return PANEL_ERROR_CODE_MAP[code];
+    if (resOrErr.message && String(resOrErr.message).trim()) return String(resOrErr.message).trim();
+  }
+  if (typeof resOrErr === 'string' && resOrErr.trim()) return resOrErr.trim();
+  return fallback;
+};
 
 /* 三期职业学院：12 组纯中文枚举词典（服务端卡片文案同源，禁止裸英文枚举上屏） */
 const DLC3_SCHOOL_TIER_LABEL_MAP = Object.freeze({
@@ -2821,11 +2948,11 @@ const MOD_SLOT_HELP_KEY = Object.freeze({
 const HELP_TOPICS = Object.freeze({
   now_overview: Object.freeze({
     title: '此刻概览',
-    what: '汇总她当前的职业、住处、陪伴天数、见识体质、已持证书与行囊特产，一眼看清她眼下在过什么日子。',
+    what: '汇总桌宠当前的职业、住处、陪伴天数、见识体质、已持证书与行囊特产，一眼看清桌宠眼下在过什么日子。',
     how: [
       '把鼠标移到「见识 / 体质」或城市特产标签上，可看对应说明与作用。',
       '若出现未读私信或街口招贴提示，可点击横幅就地展开，或切到「信箱 / 生计」查看详情。',
-      '本卡片纯只读，她日常做什么、怎么安排都由她在对话里自己决定。',
+      '本卡片纯只读，桌宠日常做什么、怎么安排都由桌宠在对话里自己决定。',
     ],
   }),
   now_festival_banner: Object.freeze({
@@ -2839,25 +2966,25 @@ const HELP_TOPICS = Object.freeze({
   }),
   now_vitals_mood: Object.freeze({
     title: '五条需求与五维心情',
-    what: '展示她的饱腹、精力、清爽、娱乐、社交五项身体需求，以及由惬意、专注、成就感、疲惫、郁闷合成的综合心情。',
+    what: '展示桌宠的饱腹、精力、清爽、娱乐、社交五项身体需求，以及由惬意、专注、成就感、疲惫、郁闷合成的综合心情。',
     how: [
-      '需求会随真实时间自然缓慢回落；数值偏低变红时，她在聊天或日常中会更倾向先吃饭、洗澡或补觉。',
+      '需求会随真实时间自然缓慢回落；数值偏低变红时，桌宠在聊天或日常中会更倾向先吃饭、洗澡或补觉。',
       '点右上角「展开五维」可以查看各维度拆分，以及当前好心情加成或低落影响。',
-      '本区严格只读，不提供「一键喂饭/强行睡觉」按钮，顺着聊天关心她就好。',
+      '本区严格只读，不提供「一键喂饭/强行睡觉」按钮，顺着聊天关心桌宠就好。',
     ],
   }),
   now_intent_rhythm: Object.freeze({
     title: '意向与软节律',
-    what: '记录她自己定下的长期目标、生活习惯、在留意的事、近期想头和答应过你的承诺，以及温和的作息倾向。',
+    what: '记录桌宠自己定下的长期目标、生活习惯、在留意的事、近期想头和答应过你的承诺，以及温和的作息倾向。',
     how: [
-      '「长期目标」中的换房进度只认她自己挣的自有资金，零花钱不会拿来凑数。',
-      '「悬着 / 说好了」是她挂在心上的未完事项，聊到相关话题时她会自己惦记着推进。',
+      '「长期目标」中的换房进度只认桌宠自己挣的自有资金，零花钱不会拿来凑数。',
+      '「悬着 / 说好了」是桌宠挂在心上的未完事项，聊到相关话题时桌宠会自己惦记着推进。',
       '软节律只是轻微的早晚体感倾向，绝不会变成打卡表或强制日程；如需切换模式可去「扩展 → 创作与偏好」。',
     ],
   }),
   now_goals: Object.freeze({
     title: '长期目标',
-    what: '展示她给自己定下的长期目标：换房目标会随住处档位与城市房租倍率自动升级和刷新押金，也可以手动添加自定义目标；进度只认自有资金，零花钱不计入。',
+    what: '展示桌宠给自己定下的长期目标：换房目标会随住处档位与城市房租倍率自动升级和刷新押金，也可以手动添加自定义目标；进度只认自有资金，零花钱不计入。',
     how: [
       '点「＋ 新目标」填写目标内容和金额；金额留空或填 0 表示与钱无关的目标，每条目标最多 80 字、总计最多 8 条。',
       '每条目标右侧可点「标记达成」「替换」「删除」：「替换」原地改写内容并重新开始，删除或替换掉换房目标后不会再自动补回。',
@@ -2870,7 +2997,7 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '三大专区按档位展示街坊店主手写的推荐语与当前标价；若某商品溢价过高会自动熔断标示。',
       '试吃单日限 2 次，领到的 9 折熟客条随身最多留 2 张，收摊或当日 24:00 较早者到期。',
-      '想发招贴、试吃或用券购物，直接在聊天里跟她说，由她自行决定；三档广告费统一用鲸联券结算。',
+      '想发招贴、试吃或用券购物，直接在聊天里和桌宠说，由桌宠自行决定；三档广告费统一用鲸联券结算。',
     ],
   }),
   whale_barometer: Object.freeze({
@@ -2884,11 +3011,11 @@ const HELP_TOPICS = Object.freeze({
   }),
   hobbies_overview: Object.freeze({
     title: '爱好与赛事速览',
-    what: '二期陪伴模块开启后的首页精简卡片，快速汇总她的 6 大爱好均值、本周城镇场次、双周雅集倒计时和今日创作配额。',
+    what: '二期陪伴模块开启后的首页精简卡片，快速汇总桌宠的 6 大爱好均值、本周城镇场次、双周雅集倒计时和今日创作配额。',
     how: [
       '想看每项爱好分值、四赛道状态与历史落盘作品，请前往「成长 → 爱好与赛事」。',
       '想调整每日文章与爱好生图上限，请前往「扩展 → 创作与偏好 → 每日创作配额」。',
-      '本卡片严格只读，练习、出门逛店或报名参赛都由她在聊天里自主决定。',
+      '本卡片严格只读，练习、出门逛店或报名参赛都由桌宠在聊天里自主决定。',
     ],
   }),
   home_overview: Object.freeze({
@@ -2902,27 +3029,27 @@ const HELP_TOPICS = Object.freeze({
   }),
   home_pets: Object.freeze({
     title: '居家宠物角',
-    what: '二期陪伴模块开启后展示她领养的居家宠物（橘猫、中华田园犬、布丁仓鼠、虎皮鹦鹉），最多 2 只，零死亡、零弃养。',
+    what: '二期陪伴模块开启后展示桌宠领养的居家宠物（橘猫、中华田园犬、布丁仓鼠、虎皮鹦鹉），最多 2 只，零死亡、零弃养。',
     how: [
-      '本卡片严格只读：领养、起名、日常喂食互动和出游按趟托管都由她在对话里自主打理。',
-      '宠物日粮与托管费只从她的自有资金扣除，不影响你的零花钱。',
+      '本卡片严格只读：领养、起名、日常喂食互动和出游按趟托管都由桌宠在对话里自主打理。',
+      '宠物日粮与托管费只从桌宠的自有资金扣除，不影响你的零花钱。',
       '若关闭二期陪伴模块，已有宠物档案会完整保留并暂停扣费，重开后原样接续。',
     ],
   }),
   home_pet_sitter: Object.freeze({
     title: '居家宠物照看帮手',
-    what: '她没空或不在键盘前时，雇人每天上门给居家宠物添日粮、陪玩；宠物照样零死亡、零弃养，只记录今日是否喂过、亲密度和照看状态。',
+    what: '桌宠没空或不在键盘前时，雇人每天上门给居家宠物添日粮、陪玩；宠物照样零死亡、零弃养，只记录今日是否喂过、亲密度和照看状态。',
     how: [
       '「日粮代喂」每天自动喂食一次，每只每天在日粮价上加 2 元：橘猫 10 元、中华田园犬 12 元、布丁仓鼠 5 元、虎皮鹦鹉 6 元。',
       '「喂食陪玩全托」每天自动喂食并抚摸陪玩，每只每天在日粮价上加 4 元：橘猫 12 元、中华田园犬 14 元、布丁仓鼠 7 元、虎皮鹦鹉 8 元。',
       '外出旅行由托管照看、或离家超过一天由邻里免费互助的日子会自动交接，居家照看不重复收费。',
-      '当天她已经亲手喂过（全托还要求摸过）的宠物不再收费；只扣她的自有资金，余额不够付当天全部宠物的费用时会自动停雇并说明原因，不会欠账，也不动零花钱。',
+      '当天桌宠已经亲手喂过（全托还要求摸过）的宠物不再收费；只扣桌宠的自有资金，余额不够付当天全部宠物的费用时会自动停雇并说明原因，不会欠账，也不动零花钱。',
       '想换套餐直接点另一个「雇」按钮；随时点「停雇」即可结束，不收违约金。',
     ],
   }),
   home_honor_cabinet: Object.freeze({
     title: '客厅荣誉展示柜',
-    what: '客厅的 6 格专属展示柜，陈列她的证书、奖杯、得意作品与旅途纪念品；展品按四档计居家心情基线与专属被动，可随时撤下或替换。',
+    what: '客厅的 6 格专属展示柜，陈列桌宠的证书、奖杯、得意作品与旅途纪念品；展品按四档计居家心情基线与专属被动，可随时撤下或替换。',
     how: [
       '需先在「家具市场」购置「榉木玻璃荣誉展示柜」并摆进客厅，展位和加成才会生效；街坊珍藏角不需要买柜。',
       '分档：一档·纪念入门 +1（合计最多 +2）；二档·进阶精品 +1；三档·臻品金奖 +2；四档·大师臻品 +3；全柜基线封顶 +8。',
@@ -2943,7 +3070,7 @@ const HELP_TOPICS = Object.freeze({
   }),
   home_photo_wall: Object.freeze({
     title: '客厅软木照片墙',
-    what: '在客厅展示最多 6 张她最喜欢的生活留影，点开缩略图就能放大看高清原图与拍摄故事。',
+    what: '在客厅展示最多 6 张桌宠最喜欢的生活留影，点开缩略图就能放大看高清原图与拍摄故事。',
     how: [
       '需先在「家具市场」置办软木照片墙，或在「扩展 → 生图与素材 → 相册与拍照」中把照片点「上墙」。',
       '点击任意照片卡片或「打开阅览」按钮可查看大图、图注和拍摄记录。',
@@ -2964,7 +3091,7 @@ const HELP_TOPICS = Object.freeze({
     what: '浏览全量 45 件分房间家具与摆件，查看价格、舒适度与被动加成，并直接购置或摆放到对应房间槽位。',
     how: [
       '用上方房间筛选按钮按客厅、卧室、厨房、书房/盥洗间、阳台快速定位所需家具。',
-      '购置仅扣她的自有资金；买下后处于「已购在仓」状态，再点一次「摆放」入槽才会正式生效。',
+      '购置仅扣桌宠的自有资金；买下后处于「已购在仓」状态，再点一次「摆放」入槽才会正式生效。',
       '同一房间同槽位摆放新家具会自动替换旧家具，旧家具退回仓库不会丢失。',
     ],
   }),
@@ -2974,16 +3101,16 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '升级换房采用押二付一且只扣自有资金（旧房押金不退）；房子越好，日常体力消耗越慢、家里菜地和畜棚槽位也越多。',
       '本城换街和开放主城迁居均免押金，迁城后会自动切换当地特色职业、街景风貌和免邮鱼市街。',
-      '若自有资金还不够，按钮会提示缺口；攒够后由你在这里代办或由她自己提出搬家。',
+      '若自有资金还不够，按钮会提示缺口；攒够后由你在这里代办或由桌宠自己提出搬家。',
     ],
   }),
   career_profile: Object.freeze({
     title: '资质、手艺、装备保养与周期进度',
-    what: '汇总她当前的执业证书、九大手艺熟练度、已购专业装备与保养耐久度，以及连续上班的周期奖金进度。',
+    what: '汇总桌宠当前的执业证书、九大手艺熟练度、已购专业装备与保养耐久度，以及连续上班的周期奖金进度。',
     how: [
       '证书影响高薪岗位准入，到期前可轻额续期；装备与私家车使用多次后需保养才能保持最佳状态。',
-      '把手艺熟练度和装备进度折算进来，决定她在工坊与出工时出「良品 / 精品 / 臻品」的概率。',
-      '本区为只读总览，考证、买装备、保养和出工都由她在聊天中按自身条件自主安排。',
+      '把手艺熟练度和装备进度折算进来，决定桌宠在工坊与出工时出「良品 / 精品 / 臻品」的概率。',
+      '本区为只读总览，考证、买装备、保养和出工都由桌宠在聊天中按自身条件自主安排。',
       '城邦加成里的地面驾驶薪酬仅适用于配送、网约车、代驾、路测与定制包车，不含航空飞行岗。',
     ],
   }),
@@ -2991,26 +3118,26 @@ const HELP_TOPICS = Object.freeze({
     title: '本城特色职业与城市限定特产',
     what: '高亮当前所在城市的限定营生和本地特色风物、非遗坯料，方便一眼看懂这座城独有的玩法。',
     how: [
-      '标有「可接」的城市特色职业满足当前资质，她身处这座城时就能直接接活。',
+      '标有「可接」的城市特色职业满足当前资质，桌宠身处这座城时就能直接接活。',
       '点右上角「展开跨城特产总录」可以提前浏览其他城市的特色风物，方便规划迁居或旅途顺路采购。',
       '已持有的特色特产会标注持有次数，可自用、陈列或作工坊原料。',
     ],
   }),
   career_available_jobs: Object.freeze({
     title: '当前可接职业列表',
-    what: '按日薪从高到低筛选展示她现在就能干的营生，以及尚未满足条件、暂不能接的岗位及具体缺口。',
+    what: '按日薪从高到低筛选展示桌宠现在就能干的营生，以及尚未满足条件、暂不能接的岗位及具体缺口。',
     how: [
       '可用上方胶囊按「全部领域 / 城市特色 / 原八大域 / 文化艺术」或「仅看带周期奖金」快速过滤。',
       '每张岗位卡标明了日薪、城市限定与周期绩效；若某岗位在下方未解锁列表里，会直接写清差什么证书或装备。',
-      '面板不提供代上班按钮，想建议她尝试某份工作，在聊天里提一句即可。',
+      '面板不提供代上班按钮，想建议桌宠尝试某份工作，在聊天里提一句即可。',
     ],
   }),
   career_studios: Object.freeze({
     title: '七大职业工坊与特色工作台',
-    what: '查看厨房茶饮、声乐录编、丹青画案、影像暗房、织造手作、书案装帧、农牧自制等 7 座工坊的 56 项配方与当前生效 Buff。',
+    what: '查看厨房茶饮、声乐录编、丹青画案、影像暗房、织造手作、书案装帧、农牧自制等 7 座工坊的 56 项配方与当前生效增益。',
     how: [
       '切换上方 8 个领域页签查看各工作台配方、所需原料和缺料获取来源（只标缺的，不缺不打扰）。',
-      '做出的成品支持四选一：自用激活 24–144h Buff（最多 4 槽）、旅途便携、上架摆摊卖钱，或放进客厅荣誉展示柜。',
+      '做出的成品支持四选一：自用激活 24–144h增益（最多 4 槽）、旅途便携、上架摆摊卖钱，或放进客厅荣誉展示柜。',
       '离家旅居时不能使用居家实体工作台，但已装进随身行囊的便携成品依然可以随时使用。',
     ],
   }),
@@ -3019,17 +3146,17 @@ const HELP_TOPICS = Object.freeze({
     what: '浏览所有家常菜谱与一期庄园解锁的 11 大菜系专精菜品，查看哪些菜眼下材料齐全、可以直接下厨。',
     how: [
       '用筛选栏切换「全部菜谱 / 材料齐可做 / 零门槛简食」或按 11 个菜系过滤；主修与辅修菜系会标出徽章。',
-      '缺料时下方会自动给出处提示（早市买、菜地种或牧场产）；下厨成品还能提供正餐独立 Buff 和膳食点数。',
-      '下厨本身由她在聊天里自主决定，你只需在农牧场帮她备好新鲜食材即可。',
+      '缺料时下方会自动给出处提示（早市买、菜地种或牧场产）；下厨成品还能提供正餐独立增益 和膳食点数。',
+      '下厨本身由桌宠在聊天里自主决定，你只需在农牧场帮桌宠备好新鲜食材即可。',
     ],
   }),
   career_market_stall: Object.freeze({
     title: '鱼市街摆摊与单机集市直卖',
-    what: '管理她的出摊摊位、查看作品仓成品与成交回执，连网时与全服鱼互通买卖，单机时走集市直卖变现。',
+    what: '管理桌宠的出摊摊位、查看作品仓成品与成交回执，连网时与全服鱼互通买卖，单机时走集市直卖变现。',
     how: [
       '从下拉框或点击任意可售成品，可自动填入商品名、建议价和库存；确认后即可协助上架或下架。',
       '在售摊位满格时可租更大档位（首击先弹出二次确认，不会误点扣款）；下架商品原数退回库存。',
-      '想逛街坊摊位买东西，直接在聊天里让她去逛鱼市街；面板里街坊摊位区仅作只读浏览。',
+      '想逛街坊摊位买东西，直接在聊天里让桌宠去逛鱼市街；面板里街坊摊位区仅作只读浏览。',
     ],
   }),
   career_fish_shop: Object.freeze({
@@ -3038,7 +3165,7 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '开启一期庄园模块后，可先选业态与铺面规模注册自家小店，再把真实库存或已解锁配方上架售卖。',
       '鲜产、手作和作品仓现货优先直扣库存（0 现金、0 精力，下架原数退库）；现制菜饮才扣自有资金与精力。',
-      '下方「城邦在营业小店」为只读目录，带熟客 3 次集章进度；逛店消费由她在对话里自主前往。',
+      '下方「城邦在营业小店」为只读目录，带熟客 3 次集章进度；逛店消费由桌宠在对话里自主前往。',
     ],
   }),
   career_live_house: Object.freeze({
@@ -3046,7 +3173,7 @@ const HELP_TOPICS = Object.freeze({
     what: '只读展示全服 Live House 与小酒馆发布的驻唱招募，写明音乐门槛、托管出场费和门票分成比例。',
     how: [
       '若自家开了 Live House 或小酒馆，可在上方「演出排期」里选择自演卖票或托管出场费招募别的鱼来唱。',
-      '看到合适的驻唱招募，可以在对话里告诉她店名或演出编号，由她自主决定是否去应征。',
+      '看到合适的驻唱招募，可以在对话里告诉桌宠店名或演出编号，由桌宠自主决定是否去应征。',
       '每场演出都会给购票观众附带 3–4 小时「夜色余韵」好心情加成。',
     ],
   }),
@@ -3063,7 +3190,7 @@ const HELP_TOPICS = Object.freeze({
     title: '菜地地块',
     what: '种菜收粮的实体田地，收获的新鲜果蔬可直接进储物篮下厨、做工坊原料或摆摊售卖。',
     how: [
-      '在这里点播种、浇水、施肥、收菜或清理枯苗，属于「你帮忙代劳」：即时生效且不耗她精力（买种子/肥料扣自有资金），但不涨她的农植熟练度。',
+      '在这里点播种、浇水、施肥、收菜或清理枯苗，属于「你帮忙代劳」：即时生效且不耗桌宠精力（买种子/肥料扣自有资金），但不涨桌宠的农植熟练度。',
       '连续超过 48 小时未浇水会枯萎（小雨天自动润田、雇托管可豁免），枯苗点「清理枯苗」即可腾出空地重种。',
       '每块地累计浇水满 2 次产量 +1，每季还可施 1 次肥提速或增产；地不够可点右上角签城郊菜地。',
     ],
@@ -3074,7 +3201,7 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '在空闲栏位选品种放养后，可手动喂食、投特种精料、收蛋奶或成熟起塘；栏位不够可签城郊农牧场扩栏。',
       '鸡牛育成后继续留栏可以源源不断产蛋产奶，育珠蚌也会受自动保护不轻易误起塘。',
-      '与菜地一样，这里手动照料免耗她精力但零熟练度成长；想涨她自己的养殖熟练度，可以在聊天里让她亲自照料。',
+      '与菜地一样，这里手动照料免耗桌宠精力但零熟练度成长；想涨桌宠自己的养殖熟练度，可以在聊天里让桌宠亲自照料。',
     ],
   }),
   career_farm_helper: Object.freeze({
@@ -3091,26 +3218,26 @@ const HELP_TOPICS = Object.freeze({
     title: '六大学识与生疏状态',
     what: '展示厨艺、农牧、手作、音乐、艺术、通识六大领域的学识点数、积累进度、独立见识以及是否快生疏。',
     how: [
-      '她读书、进修、做工或亲自照料农牧时会积累学识点，学识越高，考证通过率和精品产出率越高。',
+      '桌宠读书、进修、做工或亲自照料农牧时会积累学识点，学识越高，考证通过率和精品产出率越高。',
       '某领域超过 60 小时没碰会提示「即将生疏」，超过 72 小时按周期缓慢回落；出游期间会自动放缓至 96 小时/点。',
-      '本区为只读展示，加点方向与进修节奏由她按自己的目标决定。',
+      '本区为只读展示，加点方向与进修节奏由桌宠按自己的目标决定。',
     ],
   }),
   growth_courses: Object.freeze({
     title: '在读研修班',
-    what: '显示她目前报名的进修课程与剩余课时，最多同时在读 2 门。',
+    what: '显示桌宠目前报名的进修课程与剩余课时，最多同时在读 2 门。',
     how: [
       '听完对应课时可稳定提升该领域的学识与实操水平。',
       '出远门旅行时，厨艺/农牧/手作类实操班会自动顺延不浪费课时，音乐/艺术/通识类则可线上照常听课。',
-      '报班与上课均由她在对话里自主安排，本卡只读展示进度。',
+      '报班与上课均由桌宠在对话里自主安排，本卡只读展示进度。',
     ],
   }),
   growth_assets: Object.freeze({
     title: '双账户资产总览与手信额度',
-    what: '清晰分账展示她的自有资金、你给的零花钱、鲸联券余额，以及本趟旅行已用的小额手信零花额度。',
+    what: '清晰分账展示桌宠的自有资金、你给的零花钱、鲸联券余额，以及本趟旅行已用的小额手信零花额度。',
     how: [
-      '自有资金是她自己挣的，可用于换房、考证、买家具、投农牧和还贷；零花钱专供吃饭、基础路费和小额手信，两本账严格隔离不混用。',
-      '单趟旅行用零花钱买 ≤¥80 的小手信上限为 ¥150，超出或更贵的纪念品只能动她自有资金。',
+      '自有资金是桌宠自己挣的，可用于换房、考证、买家具、投农牧和还贷；零花钱专供吃饭、基础路费和小额手信，两本账严格隔离不混用。',
+      '单趟旅行用零花钱买 ≤¥80 的小手信上限为 ¥150，超出或更贵的纪念品只能动桌宠自有资金。',
       '鲸联券独立核算，不并入元账户余额。',
     ],
   }),
@@ -3134,25 +3261,25 @@ const HELP_TOPICS = Object.freeze({
   }),
   growth_loan: Object.freeze({
     title: '信用借款与应急周转',
-    what: '展示她当前的信用授信额度、可用额度与未结清借款记录，用于临时周转、考证或凑搬家押金。',
+    what: '展示桌宠当前的信用授信额度、可用额度与未结清借款记录，用于临时周转、考证或凑搬家押金。',
     how: [
-      '借不借、借多少、什么时候提前还清全由她自己拍板，面板只读不代操作。',
+      '借不借、借多少、什么时候提前还清全由桌宠自己拍板，面板只读不代操作。',
       '系统强制保底留 ¥80 过日子；若借款逾期，后续进账会自动抵扣一半直到还清。',
       '按时还款有助于维持良好信用额度。',
     ],
   }),
   growth_diary: Object.freeze({
     title: '第一人称手账日记',
-    what: '收录她以第一人称写下的日常手账与旅途随笔，可按全部、本城日常或巡游手记分类翻阅。',
+    what: '收录桌宠以第一人称写下的日常手账与旅途随笔，可按全部、本城日常或巡游手记分类翻阅。',
     how: [
       '左侧点日期切换条目，点「在 Markdown 弹窗阅读全文」可舒展开来细读整篇手账。',
       '若你装了其他日记类扩展担心重复写，可点右上角「日记：已开启/已关闭」开关；关闭后不再新写，但旧日记仍完整保留可读。',
-      '她在家写生活日记、在外写旅行日记，会自动分流不打架。',
+      '桌宠在家写生活日记、在外写旅行日记，会自动分流不打架。',
     ],
   }),
   growth_artifacts: Object.freeze({
     title: '真实作品集与独立相册',
-    what: '集中只读预览她落盘保存的文本作品与生活照片，支持分页翻看和点开全文/高清原图。',
+    what: '集中只读预览桌宠落盘保存的文本作品与生活照片，支持分页翻看和点开全文/高清原图。',
     how: [
       '点文本作品旁的「阅读全文」可在弹窗里阅读完整文章；点照片的「高清阅览」可看大图与拍摄故事。',
       '如需手动拍照、重拍、钉上客厅照片墙或删图，请前往「扩展 → 生图与素材 → 相册与拍照」。',
@@ -3161,10 +3288,10 @@ const HELP_TOPICS = Object.freeze({
   }),
   growth_social_visits: Object.freeze({
     title: '陪伴天数',
-    what: '统计最近 7 天里你来陪她说话、一起度过的日子，并按日期列出打卡脚印。',
+    what: '统计最近 7 天里你来陪桌宠说话、一起度过的日子，并按日期列出打卡脚印。',
     how: [
       '只要当天有互动来访就会自动记录，不需要额外点击签到。',
-      '经常来看看她，她的社交与陪伴心情会更稳定踏实。',
+      '经常来看看桌宠，桌宠的社交与陪伴心情会更稳定踏实。',
     ],
   }),
   growth_social_party: Object.freeze({
@@ -3179,7 +3306,7 @@ const HELP_TOPICS = Object.freeze({
   }),
   growth_journey_link: Object.freeze({
     title: '生活 × 旅行与近况',
-    what: '桥接展示她当前和「巡游世界」扩展联动的位置、天气地貌、交通舱位、同行伙伴与旅途休整状态。',
+    what: '桥接展示桌宠当前和「巡游世界」扩展联动的位置、天气地貌、交通舱位、同行伙伴与旅途休整状态。',
     how: [
       '只读同步旅行状态：在家时显示主城街道，在途或旅居时显示出发地、目的地与当地气候。',
       '如果提示环游出发地与生活主城不一致，可在旅行扩展里同步 homeCity 保持统一。',
@@ -3187,30 +3314,30 @@ const HELP_TOPICS = Object.freeze({
     ],
   }),
   growth_allowance: Object.freeze({
-    title: '给她发零花钱',
-    what: '由你主动给她转一笔赞助零花钱，受每日限额保护，专门用于她的饮食、旅途基础开销和小额手信。',
+    title: '给桌宠发零花钱',
+    what: '由你主动给桌宠转一笔赞助零花钱，受每日限额保护，专门用于桌宠的饮食、旅途基础开销和小额手信。',
     how: [
       '输入金额（受今日剩余上限限制）和一句附言，点击「转入零花钱」即可立即到账。',
-      '零花钱独立入账，绝不会混入她的自有资金，也不会拿去替她换房、买家具或还贷。',
-      '附言会递给她的对话记忆，至于具体买什么、怎么花，依然由她自己决定。',
+      '零花钱独立入账，绝不会混入桌宠的自有资金，也不会拿去替桌宠换房、买家具或还贷。',
+      '附言会递给桌宠的对话记忆，至于具体买什么、怎么花，依然由桌宠自己决定。',
     ],
   }),
   growth_hobbies_comp: Object.freeze({
     title: '爱好与双周雅集赛事',
-    what: '二期陪伴模块专属只读手账卡：展示她的 6 大爱好亲和度、本周城镇场次预告、14 天四赛道双周雅集和历史爱好作品。',
+    what: '二期陪伴模块专属只读手账卡：展示桌宠的 6 大爱好亲和度、本周城镇场次预告、14 天四赛道双周雅集和历史爱好作品。',
     how: [
       '6 大爱好保底 20 分，连续 14 天以上没碰才会按周小幅回落；平时练习、出门、逛店、写作品都会稳步涨分。',
       '本周城镇预告标明了票价、耗时和可带回的小物件；双周雅集每 14 天结算一次，按烹饪/手作/摄影/写作四赛道发奖金与奖杯。',
-      '本页严格只读（仅历史作品可点「阅读全文」），一切练习、逛店与参赛都由她在聊天里自主决定。',
+      '本页严格只读（仅历史作品可点「阅读全文」），一切练习、逛店与参赛都由桌宠在聊天里自主决定。',
     ],
   }),
   mail_inbox: Object.freeze({
     title: 'Hub 同城街坊与鱼间信箱',
-    what: '查看已连接城服的同城街坊名录，以及她和街坊小鱼之间往来的站内私信记录。',
+    what: '查看已连接城服的同城街坊名录，以及桌宠和街坊小鱼之间往来的站内私信记录。',
     how: [
       '点「刷新信箱」可手动拉取最新信件，点左侧任意会话就能在右侧查看往来全文并标记已读。',
       '可切换「新消息在前 / 旧消息在前」调整阅读顺序；若网络超时会保留上次缓存并给出明确提示。',
-      '本页只做阅读与已读管理，想写信、回信、拜访或拉黑街坊，请在聊天里跟她说，由她自主联络。',
+      '本页只做阅读与已读管理，想写信、回信、拜访或拉黑街坊，请在聊天里和桌宠说，由桌宠自主联络。',
     ],
   }),
   ext_workshop: Object.freeze({
@@ -3233,7 +3360,7 @@ const HELP_TOPICS = Object.freeze({
   }),
   ext_auto_photo_policy: Object.freeze({
     title: '自动留影策略',
-    what: '控制她在日常生活里多久自动拍一张留影照，以及两次自动拍照之间的最短冷却间隔。',
+    what: '控制桌宠在日常生活里多久自动拍一张留影照，以及两次自动拍照之间的最短冷却间隔。',
     how: [
       '「静默」仅在你手动点拍或聊天明确要求时出图；「重要时刻」在迁居、升职等节点自动拍；「积极留影」日常也会拍。',
       '「冷却分钟」默认 60 分钟，可防止短时间连续生图消耗过多额度；选好后点「保存留影策略」生效。',
@@ -3250,7 +3377,7 @@ const HELP_TOPICS = Object.freeze({
   }),
   ext_local_prompts: Object.freeze({
     title: '本地模块化生图提示词',
-    what: '按「场景变化 / 画面构图 / 画质细节」拆分管理内置生图提示词，并支持审阅她或 AI 提交的草稿修改。',
+    what: '按「场景变化 / 画面构图 / 画质细节」拆分管理内置生图提示词，并支持审阅桌宠或 AI 提交的草稿修改。',
     how: [
       '顶部「固定核心规则」保护角色身份与画风一致性，严格只读不可删改；下方普通模块可勾选开关并修改提示词。',
       '改完先点「实时预览生活场景提示词」确认拼装效果，满意再点「保存提示词模块」，不满意随时可「恢复默认」。',
@@ -3259,11 +3386,11 @@ const HELP_TOPICS = Object.freeze({
   }),
   ext_album_manual: Object.freeze({
     title: '独立生活相册与手动拍照',
-    what: '手动帮她立刻拍一张生活照，并集中浏览、放大、钉上客厅照片墙、按原记录/当前规则重拍或删除照片。',
+    what: '手动帮桌宠立刻拍一张生活照，并集中浏览、放大、钉上客厅照片墙、按原记录/当前规则重拍或删除照片。',
     how: [
       '填可选标题、挑主题场景和补充景别描述，可先点「预览本张提示词」检查，再点「立即拍一张」。',
       '每张照片卡片都支持「高清」看大图、「上墙/撤墙」联动客厅照片墙，以及「按当前规则重拍 / 按原记录重拍」。',
-      '照片保存在独立生活相册目录中，她只通过文字摘要感知画面。',
+      '照片保存在独立生活相册目录中，桌宠只通过文字摘要感知画面。',
     ],
   }),
   ext_ref_library: Object.freeze({
@@ -3331,18 +3458,18 @@ const HELP_TOPICS = Object.freeze({
   }),
   ext_rhythm_config: Object.freeze({
     title: '日常节律模式与创作配置',
-    what: '为她的日常作息设定柔和的早/午/晚/夜活跃偏好，让她的生活节奏更贴合你的陪伴时段。',
+    what: '为桌宠的日常作息设定柔和的早/午/晚/夜活跃偏好，让桌宠的生活节奏更贴合你的陪伴时段。',
     how: [
       '直接点选 6 种模式之一即可切换：「自然随缘」完全随心，「每日随机」每天抽一种日型，其余 4 种对应不同活跃时段。',
-      '节律只在 0.85–1.15 之间做温和权重浮动，绝不会生成强制打卡表或剥夺她的自主权。',
+      '节律只在 0.85–1.15 之间做温和权重浮动，绝不会生成强制打卡表或剥夺桌宠的自主权。',
       '下方高亮的「早 / 午 / 晚 / 夜」徽章直观标出当前偏活跃的时段。',
     ],
   }),
   ext_style_profile: Object.freeze({
     title: '风格画像与初始种子',
-    what: '在穿搭、居家、口味、旅行四个维度温和记录她的偏好倾向，仅作选品排序与生图氛围的软参考，绝不锁死她的选择。',
+    what: '在穿搭、居家、口味、旅行四个维度温和记录桌宠的偏好倾向，仅作选品排序与生图氛围的软参考，绝不锁死桌宠的选择。',
     how: [
-      '四个维度的「初始种子」都可以全部留空让她在日常里自然养成，也可以任选一项给个温和初始倾向，再点「保存种子」。',
+      '四个维度的「初始种子」都可以全部留空让桌宠在日常里自然养成，也可以任选一项给个温和初始倾向，再点「保存种子」。',
       '选「（无 / 清除）」保存即可立即撤销该维度种子；如果该维还没有真实行为样本，会立刻恢复中性空白。',
       '底部「偏好手记」可写一句自然语言备忘（留空保存即清除）；须先开启二期陪伴模块才能修改。',
     ],
@@ -3354,14 +3481,14 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '取消勾选或把数字设为 0 并点击「保存每日配额」，即可关闭对应通道；填 1–50 可自定义每日上限。',
       '采用「预占 → 成功扣用 / 失败释放」机制，生图或写盘失败不会白白浪费名额，跨过本地零点自动清零。',
-      '配额只是上限护栏，不是每日打卡任务；今天写不写、拍不拍仍完全由她自己决定。',
+      '配额只是上限护栏，不是每日打卡任务；今天写不写、拍不拍仍完全由桌宠自己决定。',
     ],
   }),
   schedule_today: Object.freeze({
     title: '今日日常清单',
-    what: '按当地星期自动列出今天该做的日常。她真正做完一件事（打工收工、上完课、洗漱休息、照料庄园、练了爱好）会自动打勾；自己加的「自定义」日常可以手动点勾。',
+    what: '按当地星期自动列出今天该做的日常。桌宠真正做完一件事（打工收工、上完课、洗漱休息、照料庄园、练了爱好）会自动打勾；自己加的「自定义」日常可以手动点勾。',
     how: [
-      '带提醒时间的项目到了点会温和提醒她一次，不会反复催；她生病、熬夜虚弱或在旅途时，相应日常会显示「已暂挂」，康复或回家后自动恢复。',
+      '带提醒时间的项目到了点会温和提醒桌宠一次，不会反复催；桌宠生病、熬夜虚弱或在旅途时，相应日常会显示「已暂挂」，康复或回家后自动恢复。',
       '中途取消或被打断的事不算完成，不会打勾；今天没做完也不扣心情、不扣任何数值。',
       '想改一周里哪几天做、几点提醒，到「每周常态模板」里调整。',
     ],
@@ -3371,7 +3498,7 @@ const HELP_TOPICS = Object.freeze({
     what: '把固定的日常按「星期几」排进一周模板，比如周一到周五打工、周六练爱好；也可以给某一天单独设成「出游日」或「彻底躺平日」。',
     how: [
       '在下方填写名称、选类别、时段和星期几，可填提醒时间，点「添加日常」保存；每条日常右侧可停用或删除。',
-      '勾选「外出或生病时自动暂挂」后，她在旅途、生病或熬夜虚弱时，这条日常会先搁置并静音提醒。',
+      '勾选「外出或生病时自动暂挂」后，桌宠在旅途、生病或熬夜虚弱时，这条日常会先搁置并静音提醒。',
       '选一个日期并选「出游日」「彻底躺平日」或「照常」，点「设置这一天」即可单独覆盖那一天的安排。',
     ],
   }),
@@ -3379,23 +3506,23 @@ const HELP_TOPICS = Object.freeze({
     title: '日历与重要日期',
     what: '在这里写下出游、目标或待办并指定日期，日历格会标出来；庄园租约的到期与扣费日、双周雅集的截稿与揭晓日也会自动出现在同一张日历上。',
     how: [
-      '填写事项、日期（可选提醒时间）和类别后点「添加日程」；也可以直接在聊天里和她商量，让她帮你记下来。',
+      '填写事项、日期（可选提醒时间）和类别后点「添加日程」；也可以直接在聊天里和桌宠商量，让桌宠帮你记下来。',
       '已经排好的事项可以「标完成」「顺延到明天」或「删除」；重要日期会在前一天提醒一次。',
       '如果有进行中的同行约定但日期还没定，这里会显示「日期待定」，不会在日历上乱标。',
     ],
   }),
   schedule_gate: Object.freeze({
     title: '出门资金门槛',
-    what: '给她的自有资金设一条底线：钱没攒够就不出门旅游、也不接同行邀请；回家的路不受影响。',
+    what: '给桌宠的自有资金设一条底线：钱没攒够就不出门旅游、也不接同行邀请；回家的路不受影响。',
     how: [
-      '填一个金额（0 表示不限制）并点「保存门槛」，下次她准备出发或接约时会按当时的自有资金检查，差多少会明确告诉她。',
-      '门槛只有主人能在这里修改，她自己改不了；零花钱不算在内，只看自有资金。',
+      '填一个金额（0 表示不限制）并点「保存门槛」，下次桌宠准备出发或接约时会按当时的自有资金检查，差多少会明确告诉桌宠。',
+      '门槛只有主人能在这里修改，桌宠自己改不了；零花钱不算在内，只看自有资金。',
       '下方会按最近 7 天自有资金的日均净赚，估算大概哪天能攒到门槛；没有净结余时暂不估算。',
     ],
   }),
   schedule_review: Object.freeze({
     title: '睡前复盘',
-    what: '当地 21:00 以后、她醒着时，这里会出现今天的复盘：哪些安排没做完、哪些已经合理暂挂。未完成不扣心情、不扣任何数值。',
+    what: '当地 21:00 以后、桌宠醒着时，这里会出现今天的复盘：哪些安排没做完、哪些已经合理暂挂。未完成不扣心情、不扣任何数值。',
     how: [
       '看看今天的完成情况即可，不需要做任何操作。',
       '想把今天没做完的事项挪到明天，点「一键顺延到明天」，它们会带着「由哪天顺延」的记录移到明天。',
@@ -5002,7 +5129,21 @@ const panels = {
             if (upcomingList.length) {
               festivalPreviewBar.hidden = false;
               const txt = upcomingList.slice(0, 2).map((u) => `${u.name}（${u.daysLeft} 天后）`).join(' · ');
-              festivalPreviewBar.append(el('span', null, `🏮 下一站岁时：${txt}｜23 个中外节庆与 29 道限定菜已就绪`));
+              const firstDishCount = Number(upcomingList[0]?.recipeCount) || 0;
+              const dishMeta = firstDishCount > 0 ? ` · 含 ${firstDishCount} 道限定菜` : '';
+              festivalPreviewBar.append(el('span', null, `🏮 下一站岁时：${txt}${dishMeta}｜23 个中外节庆与 29 道限定菜已就绪`));
+              if (firstDishCount > 0) {
+                const goCookBtn = el('button', 'lf-btn sm', '看菜谱');
+                goCookBtn.type = 'button';
+                goCookBtn.setAttribute('data-fest-jump-cook', '1');
+                goCookBtn.style.marginLeft = '8px';
+                goCookBtn.addEventListener('click', () => {
+                  if (ctx && typeof ctx.onSelectTab === 'function') {
+                    ctx.onSelectTab('career', { initialSubTab: 'workbenches', initialStudioTab: 'cooking' });
+                  }
+                });
+                festivalPreviewBar.append(goCookBtn);
+              }
             } else {
               festivalPreviewBar.hidden = true;
             }
@@ -5139,11 +5280,11 @@ const panels = {
           }
           if (foldOpen.moodDetail) {
             const axes = [
-              ['惬意 cozy', mf.cozy ?? 50, 'var(--mood-cozy)'],
-              ['专注 focus', mf.focus ?? 50, 'var(--mood-focus)'],
-              ['成就感 pride', mf.pride ?? 50, 'var(--mood-pride)'],
-              ['疲惫 fatigue', mf.fatigue ?? 20, 'var(--mood-fatigue)'],
-              ['郁闷 gloom', mf.gloom ?? 15, 'var(--mood-gloom)'],
+              ['惬意', mf.cozy ?? 50, 'var(--mood-cozy)'],
+              ['专注', mf.focus ?? 50, 'var(--mood-focus)'],
+              ['成就感', mf.pride ?? 50, 'var(--mood-pride)'],
+              ['疲惫', mf.fatigue ?? 20, 'var(--mood-fatigue)'],
+              ['郁闷', mf.gloom ?? 15, 'var(--mood-gloom)'],
             ];
             for (const [label, val, col] of axes) {
               const mr = el('div', 'lf-mood-row');
@@ -5220,7 +5361,7 @@ const panels = {
           const goalsArr = Array.isArray(d.goals) ? d.goals : [];
           const own = Math.max(0, Math.round(((d.money && (d.money.ownCash ?? d.money.cash)) || 0) * 100) / 100);
           const goalRow = el('div', 'lf-goal-row');
-          goalRow.append(el('span', 'lf-muted', '长期目标 goal：'));
+          goalRow.append(el('span', 'lf-muted', '长期目标：'));
           const addGoalBtn = el('button', 'lf-btn sm primary', '＋ 新目标');
           addGoalBtn.type = 'button';
           addGoalBtn.setAttribute('data-goal-action', 'add');
@@ -5269,9 +5410,9 @@ const panels = {
           const wishes = (d.journey && Array.isArray(d.journey.wishes) ? d.journey.wishes : [])
             .map(intentText).filter(Boolean).map((w) => `${w}（环游心愿）`);
           const intentRows = [
-            ['常态 habit', (d.habits || []).map(intentText).filter(Boolean), 6],
-            ['在留意 watch', (d.watches || []).map(intentText).filter(Boolean), 6],
-            ['生活想头 want', ownWants, 6],
+            ['常态', (d.habits || []).map(intentText).filter(Boolean), 6],
+            ['在留意', (d.watches || []).map(intentText).filter(Boolean), 6],
+            ['生活想头', ownWants, 6],
             ...(wishes.length ? [['环游心愿', wishes, 6]] : []),
           ];
           for (const [lab, arr, limit] of intentRows) {
@@ -5318,8 +5459,8 @@ const panels = {
           const hasMealAb = ab.some((b) => b.slot === 'main_meal');
           const ep = d.effectivePassives;
           const activeTxt = ab.length
-            ? `生效中制品 Buff（${wbAb.length}/4${hasMealAb ? ' + 正餐 1/1' : ''}）：${ab.map((b) => `「${b.itemName}」余${b.remainingHours}h`).join('；')}`
-            : '制品 Buff 槽空余（最多 4 槽工坊 + 1 槽正餐）。';
+            ? `生效中制品增益（${wbAb.length}/4${hasMealAb ? ' + 正餐 1/1' : ''}）：${ab.map((b) => `「${b.itemName}」余${b.remainingHours}h`).join('；')}`
+            : '制品增益槽空余（最多 4 槽工坊 + 1 槽正餐）。';
           const mealLabels = { decay_resist: '暖胃缓耗', work_load: '筋骨减负', study_gain: '神清勤学', craft_quality: '巧手提质', mood_buffer: '舒心润绪' };
           const ambCard = d.activeMealBuff;
           const mealAllocTxt = ambCard && ambCard.allocations
@@ -6043,7 +6184,7 @@ const panels = {
             const row = el('div', 'lf-home-market-row');
             row.append(
               el('strong', null, it.name || it.id),
-              el('span', 'lf-chip', tierLabelsHome[it.tier] || it.tier || ''),
+              el('span', 'lf-chip', tierLabelsHome[it.tier] || '默认'),
               el('span', 'lf-muted', `${roomLabelsHome[it.room] || it.room || ''} · ${slotLabelsHome[it.slot] || it.slot || ''}`),
               el('span', 'lf-chip own', `¥${it.price}`),
               el('span', 'lf-muted', `舒适+${it.comfort}`),
@@ -6225,7 +6366,7 @@ const panels = {
         let jobFilter = 'all';
         let onlyCycle = false;
         let blockedOpen = false;
-        let studioTab = 'cooking';
+        let studioTab = (ctx && ctx.initialStudioTab) || 'cooking';
         let recipeTab = 'all';
         let onlyUnlockedRecipes = false;
         let onlyUnlockedWbs = false;
@@ -6338,7 +6479,7 @@ const panels = {
             if (!alive) return;
             if (res && res.ok === false) {
               opErr = true;
-              opMsg = res.reason || '操作未成功。';
+              opMsg = formatPanelOpError(res, '操作未成功。');
             } else if (res && res.message) {
               opErr = false;
               opMsg = res.message;
@@ -6356,7 +6497,7 @@ const panels = {
             releaseOp();
             if (!alive) return;
             opErr = true;
-            opMsg = (e && e.message) || '操作失败';
+            opMsg = formatPanelOpError(e, '操作失败');
             if (lastSnap) render(lastSnap);
           });
           return true;
@@ -6469,7 +6610,7 @@ const panels = {
           }
           const jp = d.jobCycleProgress || c.jobCycleProgress;
           if (jp && jp.jobId) {
-            wChips.append(el('span', 'lf-chip good', `当前周期：${jp.jobLabel || jp.jobId} · ${jp.shiftsDone || 0}/${jp.requiredShifts || 3} 班（奖 ¥${jp.bonusAmount || 0}）`));
+            wChips.append(el('span', 'lf-chip good', `当前周期：${jp.jobLabel || '当前岗位'} · ${jp.shiftsDone || 0}/${jp.requiredShifts || 3} 班（奖 ¥${jp.bonusAmount || 0}）`));
           } else if (jp && typeof jp === 'object') {
             const nowMs = Date.now();
             for (const [gKey, entry] of Object.entries(jp)) {
@@ -6757,7 +6898,7 @@ const panels = {
           const showAsk = value => whaleMarket ? `${ask(value)}鲸` : `¥${value}`;
           studioSec.innerHTML = '';
           const studioCard = el('div', 'lf-card');
-          studioCard.append(headingWithHelp('h3', '七大职业工坊与特色工作台（56 项产出 · 心情与 Buff 四选一）', 'career_studios', modal));
+          studioCard.append(headingWithHelp('h3', '七大职业工坊与特色工作台（56 项产出 · 心情与增益四选一）', 'career_studios', modal));
           if (isPanelInTrip(d)) {
             const homeLabel = (d.town && d.town.name) || '主城';
             studioCard.append(el('p', 'lf-note', `当前不在${homeLabel}，暂不可使用居家实体工坊；已带在行囊的便携成品可随时自用。`));
@@ -6793,8 +6934,8 @@ const panels = {
           const effPass = c.effectivePassives || d.effectivePassives;
           if (activeBuffs.length || effPass) {
             const bLine = activeBuffs.length
-              ? `生效中 Buff（${wbBuffs.length}/4 槽${hasMealBuff ? ' + 正餐 1/1' : ''}）：${activeBuffs.map((b) => `「${b.itemName}」余${b.remainingHours}h·${b.summary}`).join('；')}`
-              : '生效中制品 Buff（0/4 槽）：做成成品或打工副产后可用 life_item_use 自用激活 24–144h Buff。';
+              ? `生效中增益（${wbBuffs.length}/4 槽${hasMealBuff ? ' + 正餐 1/1' : ''}）：${activeBuffs.map((b) => `「${b.itemName}」余${b.remainingHours}h·${b.summary}`).join('；')}`
+              : '生效中制品增益（0/4 槽）：做成成品或打工副产后，可在聊天里自用激活 24–144 小时状态加成。';
             const cCap = effPass
               ? ` ｜ 合并总上限：衰减-${Math.round((effPass.decayRelief || 0) * 100)}%/30% · 负荷-${Math.round((effPass.loadRelief || 0) * 100)}%/30% · 学识+${Math.round((effPass.knowledgeEfficiency || 0) * 100)}%/25% · 品质+${Math.round((effPass.craftQualityBonus || 0) * 100)}%/22%`
               : '';
@@ -6926,6 +7067,38 @@ const panels = {
                 cookSec.append(cuiRow);
               }
 
+              const upFest = Array.isArray(c.upcomingFestivalRecipes) ? c.upcomingFestivalRecipes : [];
+              if (upFest.length) {
+                const ufCard = el('div', 'lf-studio-card');
+                ufCard.setAttribute('data-upcoming-fest-recipes', '1');
+                ufCard.style.marginBottom = '10px';
+                const ufHead = el('div', 'lf-mkt-head');
+                ufHead.append(
+                  el('strong', null, `🏮 即将到来节庆菜谱 · 可提前备料（${upFest.length} 道）`),
+                  el('span', 'lf-chip warn', '🔒 过节开放烹饪'),
+                );
+                ufCard.append(ufHead);
+                const ufGrid = el('div', 'lf-grid2');
+                ufGrid.style.marginTop = '8px';
+                for (const rc of upFest) {
+                  const uc = el('div', 'lf-studio-card');
+                  const ut = el('div', 'lf-mkt-head');
+                  ut.append(
+                    el('strong', null, `${rc.name}${rc.cityTag ? ` · ${rc.cityTag}` : ''}`),
+                    el('span', 'lf-chip warn', '过节开放烹饪'),
+                  );
+                  uc.append(ut);
+                  const fNames = Array.isArray(rc.festivalNames) && rc.festivalNames.length ? rc.festivalNames.join('/') : '节庆';
+                  uc.append(el('div', 'lf-sec lf-num', `${fNames} · 开放窗口 ${rc.windowText || '节庆期间'} · 距今 ${rc.daysLeft} 天`));
+                  if (!rc.unlocked && rc.lockReason) uc.append(el('div', 'lf-lock-line', `门槛：${rc.lockReason}`));
+                  const ingRow = renderIngRow(rc.ingredients);
+                  if (ingRow) uc.append(ingRow);
+                  ufGrid.append(uc);
+                }
+                ufCard.append(ufGrid);
+                cookSec.append(ufCard);
+              }
+
               const fTabs = el('div', 'lf-tabs');
               for (const [tid, tlab] of [
                 ['all', `全部菜谱 (${allRecipes.length})`],
@@ -6979,7 +7152,7 @@ const panels = {
                   if (rc.tier === 'feast') rRow3.append(el('span', 'lf-chip own', '宴席硬菜'));
                   if (Array.isArray(rc.festivalIds) && rc.festivalIds.length) rRow3.append(el('span', 'lf-chip warn', '🏮 节庆'));
                   if (rc.cityTag) rRow3.append(el('span', 'lf-chip city', rc.cityTag));
-                  if (rc.source && String(rc.source).startsWith('mod:')) rRow3.append(el('span', 'lf-chip warn', String(rc.source)));
+                  if (rc.source && String(rc.source).startsWith('mod:')) rRow3.append(el('span', 'lf-chip warn', formatModSourceLabel(rc.source)));
                   card.append(rRow3);
                   if ((!rc.unlocked && rc.lockReason) || (Array.isArray(rc.ingredients) && rc.ingredients.length) || rc.note) {
                     const det = el('details', 'lf-fold');
@@ -6993,6 +7166,43 @@ const panels = {
                   rGrid.append(card);
                 }
                 cookSec.append(rGrid);
+              }
+
+              const allFestGroups = Array.isArray(c.allFestivalRecipes) ? c.allFestivalRecipes : [];
+              const allFestTotal = allFestGroups.reduce((s, g) => s + (Array.isArray(g.recipes) ? g.recipes.length : 0), 0);
+              if (allFestGroups.length && allFestTotal > 0) {
+                const festFold = el('details', 'lf-fold');
+                festFold.setAttribute('data-all-fest-recipes', '1');
+                festFold.style.marginTop = '12px';
+                festFold.append(el('summary', null, `🏮 全年节庆菜谱图鉴（${allFestTotal} 道）`));
+                for (const grp of allFestGroups) {
+                  const gBox = el('div', 'lf-subsec');
+                  gBox.style.marginTop = '8px';
+                  const gHead = el('div', 'lf-mkt-head');
+                  gHead.append(
+                    el('strong', null, `${grp.festivalName}（${grp.windowText || '节庆期间'}）`),
+                    el('span', 'lf-chip ' + (grp.openForCooking ? 'good' : 'warn'), grp.openForCooking ? '当前可做' : `节庆开放烹饪 · 距今 ${grp.daysLeft} 天`),
+                  );
+                  gBox.append(gHead);
+                  const gGrid = el('div', 'lf-grid2');
+                  gGrid.style.marginTop = '6px';
+                  for (const rc of (grp.recipes || [])) {
+                    const gc = el('div', 'lf-studio-card');
+                    const gt = el('div', 'lf-mkt-head');
+                    gt.append(
+                      el('strong', null, `${rc.name}${rc.cityTag ? ` · ${rc.cityTag}` : ''}`),
+                      el('span', 'lf-chip ' + (rc.openForCooking ? (rc.unlocked && !(rc.missingLabels && rc.missingLabels.length) ? 'good' : 'info') : 'warn'), rc.openForCooking ? '当前可做' : '节庆开放烹饪'),
+                    );
+                    gc.append(gt);
+                    if (!rc.unlocked && rc.lockReason) gc.append(el('div', 'lf-lock-line', `门槛：${rc.lockReason}`));
+                    const ingRow = renderIngRow(rc.ingredients);
+                    if (ingRow) gc.append(ingRow);
+                    gGrid.append(gc);
+                  }
+                  gBox.append(gGrid);
+                  festFold.append(gBox);
+                }
+                cookSec.append(festFold);
               }
               studioCard.append(cookSec);
             }
@@ -7019,7 +7229,7 @@ const panels = {
               if (isPortable) badges.append(el('span', 'lf-chip info', '🎒 便携'));
               if (isDisplayable) badges.append(el('span', 'lf-chip own', '🖼️ 可入展柜'));
               if (cityFeat) badges.append(el('span', 'lf-chip city', cityFeat));
-              if (w.source && String(w.source).startsWith('mod:')) badges.append(el('span', 'lf-chip warn', String(w.source)));
+              if (w.source && String(w.source).startsWith('mod:')) badges.append(el('span', 'lf-chip warn', formatModSourceLabel(w.source)));
               wc.append(badges);
               if ((!w.unlocked && w.lockReason) || (Array.isArray(w.ingredients) && w.ingredients.length) || w.note) {
                 const det = el('details', 'lf-fold');
@@ -7062,7 +7272,7 @@ const panels = {
               studioCard.append(jChips);
             }
           }
-          studioCard.append(el('p', 'lf-note-line', '工坊产出四选一取舍：自用触发临时 Buff（同槽覆盖、最多挂 2 槽）、旅途随身带便携款、摆摊出售，或将自制臻品放入客厅展柜。对话示例：「去拍照接单」「写一篇随笔」「缝亚麻茶垫」「做份安神茶包」「去烤个红薯」。'));
+          studioCard.append(el('p', 'lf-note-line', '工坊产出四选一取舍：自用触发临时增益（同槽覆盖、最多挂 4 槽）、旅途随身带便携款、摆摊出售，或将自制臻品放入客厅展柜。对话示例：「去拍照接单」「写一篇随笔」「缝亚麻茶垫」「做份安神茶包」「去烤个红薯」。'));
           studioSec.append(studioCard);
 
           // --- 子区 3：鱼市街摆摊（7 赛道 + 72h 收购 + 单机 20% 净利直卖） ---
@@ -7324,20 +7534,24 @@ const panels = {
               for (const pi of filteredPan.slice(0, 24)) {
                 const piCity = detectCityFeature(pi.name, null, pi.itemId);
                 const estPanPrice = Math.max(8, Math.round((Number(pi.unitCost) || 3) * 3));
-                const panCls = `${piCity ? 'lf-chip city' : 'lf-chip'}${pi.nonResellable ? ' warn' : ' clickable'}`;
+                const isNonHomePantry = pi.origin !== 'home-grown' && pi.origin !== 'ranch';
+                const nonHomeWhaleBlock = quote?.currency === 'whale' && isNonHomePantry && !pi.nonResellable;
+                const blockedPan = Boolean(pi.nonResellable) || nonHomeWhaleBlock;
+                const panCls = `${piCity ? 'lf-chip city' : 'lf-chip'}${blockedPan ? ' warn' : ' clickable'}`;
                 const piQTag = pi.qualityLabel && pi.qualityLabel !== '普通' ? `[${pi.qualityLabel}]` : '';
-                const pChip = el('span', panCls, `${piCity ? `🎁${piCity}·` : ''}${piQTag}${pi.name}×${pi.qty}${pi.nonResellable ? ' · 禁摆摊' : ''}`);
+                const blockSuffix = pi.nonResellable ? ' · 禁摆摊' : (nonHomeWhaleBlock ? ' · 非自产不可直挂农产鲸摊' : '');
+                const pChip = el('span', panCls, `${piCity ? `🎁${piCity}·` : ''}${piQTag}${pi.name}×${pi.qty}${blockSuffix}`);
                 hoverTip.attach(pChip, {
                   title: pi.name,
                   metaLines: [
-                    `来源：${ORIGIN_LABEL[pi.origin] || pi.origin || '储物'} · 库存 ×${pi.qty}${piQTag ? ` · 品质 ${piQTag}` : ''}`,
+                    `来源：${ORIGIN_LABEL[pi.origin] || '储物'} · 库存 ×${pi.qty}${piQTag ? ` · 品质 ${piQTag}` : ''}`,
                     pi.unitCost ? `成本约 ¥${pi.unitCost}/份（参考摊价约 ${ask(estPanPrice)}${marketUnit}）` : `参考摊价约 ${ask(estPanPrice)}${marketUnit}`,
-                    pi.nonResellable ? '🚫 零花手信禁摆摊转卖' : '',
+                    pi.nonResellable ? '🚫 已绑定仅限自用，禁摆摊转卖' : (nonHomeWhaleBlock ? '⚠️ 早市采买非自产，不可直接挂农产鲸摊（可用于下厨）' : ''),
                   ].filter(Boolean),
                   effectText: KIND_LABEL[pi.kind] ? `品类：${KIND_LABEL[pi.kind]}${pi.freshVeg ? ' · 鲜蔬' : ''}` : '',
-                  hintLine: pi.nonResellable ? '' : '点击可直接填入卖物栏',
+                  hintLine: blockedPan ? '' : '点击可直接填入卖物栏',
                 });
-                if (!pi.nonResellable) {
+                if (!blockedPan) {
                   pChip.addEventListener('click', () => fillStallInputs(pi.name, estPanPrice, pi.qty));
                 }
                 pChips.append(pChip);
@@ -7363,13 +7577,20 @@ const panels = {
             }
           }
           if (!renderedInvAny) {
-            const allBoundDishesOnly = dishList.length > 0 && dishList.every((d) => d.nonResellable)
+            const allBoundDishesOnly = dishList.length > 0 && dishList.every((ds) => ds.nonResellable)
               && (stallBrowse.invCat === 'dish' || stallBrowse.invCat === 'all');
-            invBody.append(el('p', 'lf-muted', allBoundDishesOnly
-              ? '成品菜格里的菜品全部为绑定自用（禁转卖），无法摆摊；仅可在家里热吃享用。'
-              : (stallBrowse.onlySellable
-                ? '已开启仅看可摆摊：当前没有可摆摊库存（绑定/禁转卖成品不参与摆摊）。'
-                : '当前筛选条件下暂无库存物品。')));
+            const allBoundPantryOnly = pantryList.length > 0 && pantryList.every((pi) => pi.nonResellable)
+              && (stallBrowse.invCat === 'pantry' || stallBrowse.invCat === 'all');
+            const emptyHint = (allBoundDishesOnly && allBoundPantryOnly)
+              ? '成品菜格与储物篮里的物品全部为绑定自用（禁转卖），无法摆摊；仅可在家里自用或下厨。'
+              : allBoundPantryOnly
+                ? '储物篮里的原料全部为绑定自用（禁转卖），无法摆摊；仅可在家里自用或下厨。'
+                : allBoundDishesOnly
+                  ? '成品菜格里的菜品全部为绑定自用（禁转卖），无法摆摊；仅可在家里热吃享用。'
+                  : (stallBrowse.onlySellable
+                    ? '已开启仅看可摆摊：当前没有可摆摊库存（绑定/禁转卖成品不参与摆摊）。'
+                    : '当前筛选条件下暂无库存物品。');
+            invBody.append(el('p', 'lf-muted', emptyHint));
           }
           invFold.append(invSum, invBody);
           bindFoldState(invFold, foldOpen, 'stallInv', invHint, '点击展开库存', '点击收起');
@@ -7497,14 +7718,17 @@ const panels = {
           }));
           addPickerGroup('储物篮原料', pantryList.map((pi, idx) => {
             const estP = Math.max(8, Math.round((Number(pi.unitCost) || 3) * 3));
-            const dis = Boolean(pi.nonResellable);
+            const isNonHome = pi.origin !== 'home-grown' && pi.origin !== 'ranch';
+            const nonHomeWhale = quote?.currency === 'whale' && isNonHome && !pi.nonResellable;
+            const dis = Boolean(pi.nonResellable) || nonHomeWhale;
+            const disTag = pi.nonResellable ? '·🚫禁摆摊' : (nonHomeWhale ? '·非自产不可直挂农产鲸摊' : '');
             return {
               key: `pan:${idx}`,
               name: pi.name,
               price: estP,
               qty: pi.qty ?? 1,
               disabled: dis,
-              label: `${pi.qualityLabel ? `[${pi.qualityLabel}]` : ''}${pi.name}×${pi.qty ?? 1} (${ORIGIN_LABEL[pi.origin] || pi.origin || '储物'}${dis ? '·🚫禁摆摊' : ''})`,
+              label: `${pi.qualityLabel ? `[${pi.qualityLabel}]` : ''}${pi.name}×${pi.qty ?? 1} (${ORIGIN_LABEL[pi.origin] || '储物'}${disTag})`,
             };
           }));
           addPickerGroup('随身特产', ownedSpecs.map((sp, idx) => {
@@ -7744,7 +7968,7 @@ const panels = {
             const shopTypeMap = {};
             for (const def of shopCatalog) shopTypeMap[def.id] = def;
             if (!myShop.shopId) {
-              ownerBox.append(el('h3', null, '自家店铺 · 开店注册（DLC 店主）'));
+              ownerBox.append(el('h3', null, '自家店铺 · 开店注册（扩展包店主）'));
               const openRow = el('div', 'lf-stall-post');
               const nameInp = el('input', 'lf-input');
               nameInp.type = 'text';
@@ -7783,7 +8007,7 @@ const panels = {
               const typeMeta = SHOP_TYPE_META[myShop.shopType] || { icon: '🏪', label: typeDef.label || myShop.shopType, tier: typeDef.tierLabel || 'L1', fee: 40 };
               ownerBox.style.borderLeft = `4px solid var(--shop-${myShop.shopType}-accent, var(--action-farm))`;
               const statusTxt = myShop.status === 'open' ? '营业中' : '歇业休整';
-              ownerBox.append(el('h3', null, `${typeMeta.icon} 自家小店：「${myShop.name || myShop.shopId}」[${typeDef.tierLabel || typeMeta.tier}·${typeDef.label || typeMeta.label}] · ${myShop.starRating || 3}★ · ${statusTxt}`));
+              ownerBox.append(el('h3', null, `${typeMeta.icon} 自家小店：「${myShop.name || '我的小店'}」[${typeDef.tierLabel || typeMeta.tier}·${typeDef.label || typeMeta.label}] · ${myShop.starRating || 3}★ · ${statusTxt}`));
               if (typeDef.summary) ownerBox.append(el('p', 'lf-muted', typeDef.summary));
               const ctrlRow = el('div', 'lf-chips');
               ctrlRow.style.margin = '8px 0';
@@ -8266,7 +8490,7 @@ const panels = {
             }
             shopCard.append(ownerBox);
           } else {
-            shopCard.append(el('p', 'lf-muted', '「田园与小店 DLC」当前未启用（或处于冬眠停业），开启后可经营自家小店；已开设的店铺历史星级与熟客印章会完整保留。'));
+            shopCard.append(el('p', 'lf-muted', '「田园与小店扩展包」当前未启用（或处于冬眠停业），开启后可经营自家小店；已开设的店铺历史星级与熟客印章会完整保留。'));
           }
           }
 
@@ -8278,7 +8502,7 @@ const panels = {
               const gRow = el('div', 'lf-row');
               gRow.append(
                 el('div', 'lf-row-main', `「${g.shopName}」《${g.theme}》[${g.genre}] · 门槛音乐≥${g.minMusicLevel} · 出场费 ${g.feeWhale} 鲸 + 售票 ${Math.round((g.revShareBps || 0) / 100)}% 分成`),
-                el('div', 'lf-muted', `店主：${g.ownerName} · 门票 ${g.ticketPrice} 鲸×${g.seatCount} 席 · 对话中对肥鱼说「去应征 ${g.shopName} 的驻唱（gig_id:${g.id}）」即可`),
+                el('div', 'lf-muted', `店主：${g.ownerName} · 门票 ${g.ticketPrice} 鲸×${g.seatCount} 席 · 对话中对肥鱼说「去应征 ${g.shopName} 的驻唱（驻唱编号 ${g.id}）」即可`),
               );
               shopCard.append(gRow);
             }
@@ -8436,9 +8660,9 @@ const panels = {
               head.style.borderLeftColor = `var(--shop-${sp.shopType}-accent, var(--action-farm))`;
               const titleRow = el('div', 'v310-shop-title-row');
               titleRow.append(el('span', 'v310-shop-name', `${tm.icon} 「${sp.name}」【${cityTxt}${isLocal ? '·本城' : ''}】`));
-              const copyShopBtn = el('button', 'v310-copy-id', `📋 shop_id:${sp.id}`);
+              const copyShopBtn = el('button', 'v310-copy-id', '📋 复制店号');
               copyShopBtn.type = 'button';
-              copyShopBtn.title = `复制 shop_id:${sp.id}`;
+              copyShopBtn.title = `复制小店编号：${sp.id}`;
               copyShopBtn.addEventListener('click', () => copyText(String(sp.id || ''), copyShopBtn));
               titleRow.append(copyShopBtn);
               head.append(titleRow, el('div', 'lf-muted', `[${tierTxt}·${sp.shopTypeName || tm.label}] · ${sp.starRating}★ · ${stampBadge} · 店主:${sp.ownerName}`));
@@ -8487,7 +8711,7 @@ const panels = {
             shopCard.append(shopGrid);
           }
           }
-          shopCard.append(el('p', 'lf-note-line', '街坊小店与驻唱招募仅供查看；跨鱼消费与驻唱由桌宠在对话中自主前往（支持 life_buy 的 source="shop" 与 life_stall 的 accept_gig）。'));
+          shopCard.append(el('p', 'lf-note-line', '街坊小店与驻唱招募仅供查看；跨鱼消费与驻唱由桌宠在对话中自主前往（对桌宠说「去小店逛逛」或「去应征驻唱」即可）。'));
           shopSec.append(shopCard);
 
           // 农牧场已正式迁入「家园 → 农牧场」
@@ -8635,15 +8859,15 @@ const panels = {
           const cCard = el('div', 'lf-card');
           cCard.append(headingWithHelp('h3', `在读研修班（至多 2 个，当前 ${activeCourses.length}）`, 'growth_courses', modal));
           if (!activeCourses.length) {
-            cCard.append(el('p', 'lf-muted', '暂无在读研修班（由她根据意愿自主报班）。'));
+            cCard.append(el('p', 'lf-muted', '暂无在读研修班（由桌宠根据意愿自主报班）。'));
           } else {
             for (const co of activeCourses) {
               const row = el('div', 'lf-move');
-              row.append(el('span', 'nm', co.name || co.title || co.courseId));
+              row.append(el('span', 'nm', co.name || co.title || '研修班'));
               const totalSessions = co.sessionsTotal ?? co.totalSessions ?? 0;
               const isPractical = co.domain === 'cooking' || co.domain === 'agri' || co.domain === 'craft';
               const tripHint = inTrip ? (isPractical ? ' · ⏸️ 旅途自动顺延中' : ' · 🌐 旅途可线上听课') : '';
-              row.append(el('span', 'cost', `${co.tier || ''} · 余 ${co.sessionsLeft ?? 0}/${totalSessions} 课时${tripHint}`));
+              row.append(el('span', 'cost', `${COURSE_TIER_LABEL_MAP[co.tier] || '常规班'} · 余 ${co.sessionsLeft ?? 0}/${totalSessions} 课时${tripHint}`));
               cCard.append(row);
             }
           }
@@ -8747,7 +8971,7 @@ const panels = {
               sb.addEventListener('click', () => { ledgerTripScope = sk; render(lastSnap); });
               scopeBar.append(sb);
             }
-            flowCard.append(el('span', 'lf-muted', `旅行流水范围（本趟 tripId：${tripIdNow}）`));
+            flowCard.append(el('span', 'lf-muted', `旅行流水范围（本趟编号：${tripIdNow}）`));
             flowCard.append(scopeBar);
           }
           let inSum = 0; let outSum = 0;
@@ -8761,9 +8985,9 @@ const panels = {
           fullBtn.style.margin = '6px 0';
           fullBtn.addEventListener('click', () => {
             modal.openDrawerList('家庭账本流水明细（只读）', filteredRows.map((e) => ({
-              title: `${e.kind === 'income' ? '+' : '-'}¥${e.amount} · ${e.note || e.payee || e.source}`,
+              title: `${e.kind === 'income' ? '+' : '-'}¥${e.amount} · ${e.note || e.payee || ledgerSourceLabel(e.source)}`,
               badge: e.account === 'allowance' ? '零花' : e.account === 'mixed' ? '混合' : '自有',
-              sub: `${fmtLocal(e.ts, 'mdhm')}${e.purpose ? ` · ${e.purpose}` : ''}`,
+              sub: `${fmtLocal(e.ts, 'mdhm')}`,
             })));
           });
           flowCard.append(fullBtn);
@@ -8773,7 +8997,7 @@ const panels = {
             const accCls = e.account === 'allowance' ? 'info' : e.account === 'mixed' ? 'warn' : 'own';
             const accLabel = e.account === 'allowance' ? '零花' : e.account === 'mixed' ? '混合' : '自有';
             li.append(el('span', `lf-chip ${accCls}`, accLabel));
-            li.append(document.createTextNode(` ${e.kind === 'income' ? '+' : '-'}¥${e.amount} · ${e.note || e.payee || e.source} `));
+            li.append(document.createTextNode(` ${e.kind === 'income' ? '+' : '-'}¥${e.amount} · ${e.note || e.payee || ledgerSourceLabel(e.source)} `));
             if (e.nonResellable) li.append(el('span', 'lf-chip warn', '禁转卖'));
             li.append(el('span', 'lf-muted', fmtLocal(e.ts, 'mdhm')));
             ulL.append(li);
@@ -8793,7 +9017,7 @@ const panels = {
             wBtn.type = 'button';
             wBtn.addEventListener('click', () => {
               modal.openDrawerList('鲸联券流水明细（只读）', wEntries.map((e) => ({
-                title: `${e.kind === 'income' ? '+' : '-'}${e.amount} 鲸 · ${e.note || e.itemName || e.source}`,
+                title: `${e.kind === 'income' ? '+' : '-'}${e.amount} 鲸 · ${e.note || e.itemName || ledgerSourceLabel(e.source)}`,
                 badge: '鲸',
                 sub: `${fmtLocal(e.ts, 'mdhm')}${typeof e.itemSubtotal === 'number' && Number.isFinite(e.itemSubtotal) ? ` · 货款 ${e.itemSubtotal} 鲸` : ''}${typeof e.shippingFee === 'number' && Number.isFinite(e.shippingFee) ? ` · 快递 ${e.shippingFee} 鲸` : ''}${typeof e.balanceAfter === 'number' && Number.isFinite(e.balanceAfter) ? ` · 余额 ${e.balanceAfter} 鲸` : ''}`,
               })));
@@ -8808,7 +9032,7 @@ const panels = {
                 typeof e.balanceAfter === 'number' && Number.isFinite(e.balanceAfter) ? `余 ${e.balanceAfter} 鲸` : '',
               ].filter(Boolean).join(' · ');
               li.append(el('span', 'lf-chip info', e.kind === 'income' ? '收' : '支'));
-              li.append(document.createTextNode(` ${e.kind === 'income' ? '+' : '-'}${e.amount} 鲸 · ${e.note || e.source || ''}${detail ? `（${detail}）` : ''}`));
+              li.append(document.createTextNode(` ${e.kind === 'income' ? '+' : '-'}${e.amount} 鲸 · ${e.note || ledgerSourceLabel(e.source)}${detail ? `（${detail}）` : ''}`));
               li.append(el('span', 'lf-muted', fmtLocal(e.ts, 'mdhm')));
               wUl.append(li);
             }
@@ -8828,9 +9052,9 @@ const panels = {
             }
             loanCard.append(lUl);
           } else {
-            loanCard.append(el('p', 'lf-muted', '名下暂无未结清借款。手头急需周转、考证或凑搬家押金时，她会自己决定要不要借。'));
+            loanCard.append(el('p', 'lf-muted', '名下暂无未结清借款。手头急需周转、考证或凑搬家押金时，桌宠会自己决定要不要借。'));
           }
-          loanCard.append(el('p', 'lf-note-line', '借不借、借多少、什么时候提前还清全部由她自己拍板，面板仅作只读展示（保底留 ¥80 过日子，逾期进账自动抵一半）。'));
+          loanCard.append(el('p', 'lf-note-line', '借不借、借多少、什么时候提前还清全部由桌宠自己拍板，面板仅作只读展示（保底留 ¥80 过日子，逾期进账自动抵一半）。'));
           ledgerSec.append(loanCard);
 
           // --- 子区 3：手账与作品 ---
@@ -8878,7 +9102,7 @@ const panels = {
             const dWrap = el('div', 'lf-diary-wrap');
             const dl = el('div', 'lf-dlist');
             for (const dayItem of daysList.slice(0, 14)) {
-              const db = el('button', 'lf-ditem', `${dayItem.dateKey} · ${dayItem.town || '芦花塘'}`);
+              const db = el('button', 'lf-ditem', `${dayItem.dateKey} · ${dayItem.town || '本城'}`);
               db.type = 'button';
               if (dayItem.dateKey === activeDate) db.setAttribute('data-on', '1');
               db.addEventListener('click', () => { activeDate = dayItem.dateKey; render(lastSnap); });
@@ -8886,7 +9110,7 @@ const panels = {
             }
             const curD = daysList.find((x) => x.dateKey === activeDate) || daysList[0];
             const dv = el('div', 'lf-dview');
-            dv.append(el('h3', null, `${curD.dateKey} · ${curD.town || '芦花塘'}${curD.street ? ` · ${curD.street}` : ''}`));
+            dv.append(el('h3', null, `${curD.dateKey} · ${curD.town || '本城'}${curD.street ? ` · ${curD.street}` : ''}`));
             dv.append(el('p', 'lf-dp', curD.body || curD.summary || '（无正文）'));
             const openMdBtn = el('button', 'lf-btn sm primary', '在 Markdown 弹窗阅读全文');
             openMdBtn.type = 'button';
@@ -9149,7 +9373,7 @@ const panels = {
               for (const s of slots) {
                 const kindTxt = s.kind === 'outing' ? '出门' : '逛店';
                 const priceTxt = s.currency === 'whale' ? `${s.ticketPrice}鲸` : `¥${s.ticketPrice}`;
-                ul.append(el('li', null, `${s.title || s.venueName || s.venueId}（${formatHobbyLabel(s.hobbyId, s.hobbyLabel)} · ${kindTxt} · 票价 ${priceTxt} · ${s.durationMin} 分钟 · 可带回「${s.lootItem}」）`));
+                ul.append(el('li', null, `${s.title || s.venueName || '活动场馆'}（${formatHobbyLabel(s.hobbyId, s.hobbyLabel)} · ${kindTxt} · 票价 ${priceTxt} · ${s.durationMin} 分钟 · 可带回「${s.lootItem}」）`));
               }
               venueCard.append(ul);
             } else {
@@ -9160,7 +9384,7 @@ const panels = {
             const comp = hb.competition || {};
             const compCard = el('div', 'lf-sec');
             compCard.setAttribute('data-competition-card', '1');
-            compCard.append(el('strong', null, `${comp.title || '双周雅集'}${comp.cycleId ? `（${comp.cycleId}）` : ''}`));
+            compCard.append(el('strong', null, `${comp.title || '双周雅集'}${comp.cycleId ? `（第 ${String(comp.cycleId).replace(/^cycle[-_]?/i, '')} 期）` : ''}`));
             if (Number.isFinite(Number(comp.daysLeft))) {
               compCard.append(el('p', 'lf-muted', `距揭晓还有 ${Number(comp.daysLeft)} 天 · 报名费 ¥${comp.entryFee ?? 30}（仅自有资金）`));
             }
@@ -9204,7 +9428,7 @@ const panels = {
               worksCard.append(el('p', 'lf-muted', '还没有落盘的爱好作品。'));
             }
             hbCard.append(worksCard);
-            hbCard.append(el('p', 'lf-note-line', '本页严格只读：练习、出门、逛店、报名与交稿都由她在对话里自主决定，不提供任何遥控按钮；未开二期 DLC 时本页零占位。'));
+            hbCard.append(el('p', 'lf-note-line', '本页严格只读：练习、出门、逛店、报名与交稿都由桌宠在对话里自主决定，不提供任何遥控按钮；未开二期扩展包时本页零占位。'));
             hobbySec.append(hbCard);
           }
         };
@@ -9436,7 +9660,7 @@ const panels = {
                     : el('span', 'lf-chip warn', '⏸️ 已停用');
                 mBadges.append(stChip);
               }
-              mBadges.append(el('span', 'lf-chip good', '+0 tok'));
+              mBadges.append(el('span', 'lf-chip good', '零额外词元'));
               mTop.append(
                 el('strong', null, `${mp.name} v${mp.version}${mp.author ? ` · ${mp.author}` : ''}`),
                 mBadges,
@@ -9537,7 +9761,7 @@ const panels = {
         const wsCard = el('div', 'lf-card');
         const wsHead = el('div', 'lf-mkt-head');
         const wsHeadTitle = el('h3', null, '创意工坊');
-        wsHead.append(wsHeadTitle, el('span', 'lf-chip good', '+0 tok（纯 JSON 数据包）'));
+        wsHead.append(wsHeadTitle, el('span', 'lf-chip good', '零额外词元（纯 JSON 数据包）'));
         const wsTopBar = el('div', 'lf-form-row');
         const wsFeedbackLine = el('p', 'lf-sec', '');
         wsFeedbackLine.hidden = true;
@@ -9573,7 +9797,7 @@ const panels = {
         guideCard.innerHTML = '<strong>生活生图与模块化提示词上手 3 步</strong>';
         const guideUl = el('ul');
         guideUl.append(
-          el('li', null, '① 在「⚙️ 生图设置」启用并选定服务商或本地 ComfyUI（留空 Key 自动沿用环游 `JOURNEY_IMAGE_KEY`），同步设定自动留影频率。'),
+          el('li', null, '① 在「⚙️ 生图设置」启用并选定服务商或本地 ComfyUI（留空密钥自动沿用环游扩展密钥），同步设定自动留影频率。'),
           el('li', null, '② 在「🎨 形象衣柜与提示词」上半区参考素材库录入人物与服饰单品（上衣、裤裙、鞋袜、围巾等可自由搭配），并上传 1–4 张参考图；中心模式下由发布包参考策略统一裁定携带数量。'),
           el('li', null, '③ 在同页下半区「场景与画风提示词规则 + 提示词中心」查看固定核心只读规则或接入中心只读发布包，随后到「🖼️ 相册与拍照」预览提示词、手动拍照或按当前/原记录重拍。'),
         );
@@ -9621,15 +9845,15 @@ const panels = {
         }
         const icCenterState = el('span', 'lf-chip info', '');
         const icCapsLine = el('p', 'lf-muted', '');
-        const icApi = document.createElement('input'); icApi.className = 'lf-input'; icApi.placeholder = '接口 URL（ComfyUI 如 http://127.0.0.1:8188）';
+        const icApi = document.createElement('input'); icApi.className = 'lf-input'; icApi.placeholder = '接口地址（ComfyUI 如 http://127.0.0.1:8188）';
         const icModel = document.createElement('input'); icModel.className = 'lf-input'; icModel.placeholder = '模型名';
         const icSize = document.createElement('input'); icSize.className = 'lf-input'; icSize.placeholder = '尺寸（如 2048x2048）';
         const icKey = document.createElement('input'); icKey.className = 'lf-input'; icKey.type = 'password'; icKey.placeholder = '生图密钥（留空保留）';
-        const icWorkflow = document.createElement('textarea'); icWorkflow.className = 'lf-textarea'; icWorkflow.placeholder = 'ComfyUI API Format workflow JSON（留空保留）';
-        const icPromptNode = document.createElement('input'); icPromptNode.className = 'lf-input'; icPromptNode.placeholder = '正向节点 ID（留空自动定位）';
-        const icNegativeNode = document.createElement('input'); icNegativeNode.className = 'lf-input'; icNegativeNode.placeholder = '负向节点 ID（留空自动定位）';
+        const icWorkflow = document.createElement('textarea'); icWorkflow.className = 'lf-textarea'; icWorkflow.placeholder = 'ComfyUI 工作流 JSON（留空保留）';
+        const icPromptNode = document.createElement('input'); icPromptNode.className = 'lf-input'; icPromptNode.placeholder = '正向节点编号（留空自动定位）';
+        const icNegativeNode = document.createElement('input'); icNegativeNode.className = 'lf-input'; icNegativeNode.placeholder = '负向节点编号（留空自动定位）';
         const icComfyProbeLine = el('div', 'lf-muted', '');
-        const icPhotoDir = document.createElement('input'); icPhotoDir.className = 'lf-input'; icPhotoDir.placeholder = '独立相册路径（默认 <dataDir>/life-photos）';
+        const icPhotoDir = document.createElement('input'); icPhotoDir.className = 'lf-input'; icPhotoDir.placeholder = '独立相册路径（默认：数据目录下生活相册）';
         const icSaveBtn = el('button', 'lf-btn sm primary', '保存生图设置'); icSaveBtn.type = 'button';
         const icMsg = el('span', 'lf-muted', '');
         const icR0 = el('div', 'lf-form-row'); icR0.append(icSource, icCenterState);
@@ -9672,11 +9896,11 @@ const panels = {
         ipcCard.setAttribute('data-ipc-card', '1');
         const ipcCardTitle = el('h3', null, '提示词中心 IPC/1（预览与迁移导出）');
         ipcCard.append(ipcCardTitle);
-        const ipcLockBanner = el('div', 'lf-diff-box', '🔒 当前提示词来源为外部「生图提示词中心」（center）：下方本地模块化编辑已锁定，仅可只读预览发布包或导出旧版提示词 JSON。');
+        const ipcLockBanner = el('div', 'lf-diff-box', '🔒 当前提示词来源为外部「生图提示词中心」：下方本地模块化编辑已锁定，仅可只读预览发布包或导出旧版提示词 JSON。');
         ipcLockBanner.hidden = true;
         ipcLockBanner.setAttribute('data-ipc-lock-banner', '1');
         const ipcStatusLine = el('p', 'lf-muted', '');
-        const ipcDirIn = document.createElement('input'); ipcDirIn.className = 'lf-input'; ipcDirIn.placeholder = '中心预览补充描述（direction，可选）';
+        const ipcDirIn = document.createElement('input'); ipcDirIn.className = 'lf-input'; ipcDirIn.placeholder = '中心预览补充描述（可选）';
         const ipcPrevBtn = el('button', 'lf-btn sm primary', '只读预览中心提示词'); ipcPrevBtn.type = 'button';
         ipcPrevBtn.setAttribute('data-ipc-preview-btn', '1');
         const ipcExpBtn = el('button', 'lf-btn sm', '导出旧版提示词 JSON'); ipcExpBtn.type = 'button';
@@ -9934,7 +10158,7 @@ const panels = {
             chk.addEventListener('change', () => { m.enabled = chk.checked; modCaptureKey = ''; });
             const ta = document.createElement('textarea'); ta.className = 'lf-textarea'; ta.value = m.prompt || ''; ta.disabled = isCenter;
             ta.addEventListener('input', () => { m.prompt = ta.value; modCaptureKey = ''; });
-            top.append(chk, el('strong', null, m.name), el('span', 'lf-muted', PROMPT_MOD_MODE_LABEL_MAP[m.mode] || m.mode || ''));
+            top.append(chk, el('strong', null, m.name), el('span', 'lf-muted', PROMPT_MOD_MODE_LABEL_MAP[m.mode] || '默认'));
             mc.append(top, ta);
             modListBox.append(mc);
           }
@@ -10086,7 +10310,7 @@ const panels = {
             const stateTxt = pc.status === 'current'
               ? `已接入 · ${pc.activeRevision || ''}`
               : pc.status === 'cached'
-                ? `发布不可用，使用 LKG ${pc.lastGoodRevision || ''}`
+                ? `发布不可用，使用上次可用版本 ${pc.lastGoodRevision || ''}`
                 : pc.status === 'blocked'
                   ? `未找到可用发布包${pc.error ? `（${pc.error.code}）` : ''}`
                   : '内置来源，不读取中心';
@@ -10094,16 +10318,17 @@ const panels = {
             const bc = ic.backendCaps || {};
             const negCapText = bc.negative ? '负向:支持替换/清空' : '负向:不支持';
             const refCapText = bc.maxRefs ? `参考图上限:${bc.maxRefs}张` : '参考图:不发送';
-            icCapsLine.textContent = `当前后端能力：${negCapText} ｜ ${refCapText}${ic.keySource ? ` ｜ 密钥来源:${ic.keySource}` : ''}`;
+            const keySrcLabel = ic.keySource ? (IMAGE_KEY_SOURCE_LABEL_MAP[ic.keySource] || '其他配置') : '';
+            icCapsLine.textContent = `当前后端能力：${negCapText} ｜ ${refCapText}${keySrcLabel ? ` ｜ 密钥来源:${keySrcLabel}` : ''}`;
             if (ic.protocol === 'comfyui') {
               const pr = ic.comfyProbe || {};
               icComfyProbeLine.textContent = pr.ok
                 ? `ComfyUI 负向节点已探测：#${pr.nodeId}${pr.existingText ? '（含默认负向文本）' : ''}`
-                : `ComfyUI 负向节点未就绪：${pr.reason || '未找到可写的 negative 节点'}`;
+                : `ComfyUI 负向节点未就绪：${pr.reason || '未找到可写的负向节点'}`;
             } else {
               icComfyProbeLine.textContent = '';
             }
-            ipcStatusLine.textContent = `当前提示词来源：${ic.promptSource === 'center' ? '外部中心 (center)' : '内置 (builtin)'} · ${stateTxt} · ${negCapText} · ${refCapText}`;
+            ipcStatusLine.textContent = `当前提示词来源：${ic.promptSource === 'center' ? '外部中心' : '内置'} · ${stateTxt} · ${negCapText} · ${refCapText}`;
             ipcPrevBtn.textContent = ic.promptSource === 'center' ? '只读预览中心提示词' : '只读预览中心提示词（试预览发布包）';
           }
           if (st.settings) {
@@ -10344,7 +10569,7 @@ const panels = {
 
                 if (mf.description) pCard.append(el('div', 'lf-sec', mf.description));
                 const sm = p.summary || {};
-                const countText = `${sm.cities || 0} 城 · ${sm.jobs || 0} 职 · ${sm.recipes || 0} 配方 · ${sm.furniture || 0} 家具 · ${sm.photos || 0} 照片 · +0 tok`;
+                const countText = `${sm.cities || 0} 城 · ${sm.jobs || 0} 职 · ${sm.recipes || 0} 配方 · ${sm.furniture || 0} 家具 · ${sm.photos || 0} 照片 · 零额外词元`;
                 pCard.append(el('div', 'lf-muted', countText));
 
                 const btnRow = el('div', 'lf-form-row');
@@ -10442,7 +10667,7 @@ const panels = {
           const compHead = el('div', 'lf-mkt-head');
           compHead.append(headingWithHelp('h3', '二期伴居・寻味・本色扩展模块（官方生态包）', 'ext_dlc_companion', modal), compOn ? el('span', 'lf-chip good', '🟢 已启用') : el('span', 'lf-chip', '⚪ 未启用'));
           compCard.append(compHead);
-          compCard.append(el('p', 'lf-sec', '包含居家宠物（4 品种、零死亡、自有资金日粮与按趟托管）、{dataDir}/artifacts/ 文本作品底座与后续风格/爱好/赛事扩展；关闭时完整保留已养宠物与作品存档，暂停扣费且不推送事件，重开不追扣关闭期间费用。'));
+          compCard.append(el('p', 'lf-sec', '包含居家宠物（4 品种、零死亡、自有资金日粮与按趟托管）、本地数据目录下的文本作品底座与后续风格/爱好/赛事扩展；关闭时完整保留已养宠物与作品存档，暂停扣费且不推送事件，重开不追扣关闭期间费用。'));
           const compStats = [];
           if (compInfo.petsCount) compStats.push(`宠物 ${compInfo.petsCount}/${compInfo.maxPets || 2}`);
           if (compInfo.artifactsCount) compStats.push(`文本作品 ${compInfo.artifactsCount} 篇`);
@@ -10541,7 +10766,7 @@ const panels = {
           const pCard = el('div', 'lf-card');
           pCard.append(headingWithHelp('h3', '日常节律模式与创作配置', 'ext_rhythm_config', modal));
           const ry = st.rhythm || u2.rhythm || { mode: 'off', modeLabel: '自然随缘', summaryText: '' };
-          pCard.append(el('p', 'lf-sec', `当前节律模式：${ry.modeLabel || RHYTHM_MODE_LABEL_MAP[ry.mode] || ry.mode}${ry.summaryText ? ` — ${ry.summaryText}` : '（完全由她自己决定今日做什么，绝不生成打卡日历表）'}`));
+          pCard.append(el('p', 'lf-sec', `当前节律模式：${ry.modeLabel || RHYTHM_MODE_LABEL_MAP[ry.mode] || '自然随缘'}${ry.summaryText ? ` — ${ry.summaryText}` : '（完全由桌宠自己决定今日做什么，绝不生成打卡日历表）'}`));
           const rhythmBtns = el('div', 'lf-hero-chips v31-rhythm-grid');
           const rhythmChoices = [
             { mode: 'off', label: '自然随缘', hint: '不设节律，今日做什么全随心意。' },
@@ -10722,7 +10947,7 @@ const panels = {
             qSaveRow.append(qSaveBtn);
             if (quotaFeedback) qSaveRow.append(el('span', 'lf-sec', quotaFeedback));
             qCard.append(qSaveRow);
-            qCard.append(el('p', 'lf-note-line', '配额只限制「写作品落盘」与「爱好生图」，不设打卡或强制日程；写不写、拍不拍仍由她自己决定。'));
+            qCard.append(el('p', 'lf-note-line', '配额只限制「写作品落盘」与「爱好生图」，不设打卡或强制日程；写不写、拍不拍仍由桌宠自己决定。'));
             prefsSec.append(qCard);
           }
         };
@@ -11110,7 +11335,7 @@ const panels = {
                 ? `上次成功更新（${mailUpdatedAtTxt}）时信箱里没有对话；这次刷新失败，暂时看不到最新对话列表。`
                 : '信箱这次没有刷新成功，暂时看不到对话列表，不代表信箱为空。'));
             } else {
-              mailCard.append(el('p', 'lf-muted', '鱼间信箱里暂时还没有对话。在聊天里对她说「看看城里有哪些街坊 / 给 XX 寄封信」即可由她主动联络。'));
+              mailCard.append(el('p', 'lf-muted', '鱼间信箱里暂时还没有对话。在聊天里对桌宠说「看看城里有哪些街坊 / 给 XX 寄封信」即可主动联络。'));
             }
             mailCard.append(el('p', 'lf-obs-foot', '本页仅供查看与标记已读，写信或回信请在聊天里与桌宠商量。'));
             return;
@@ -11451,8 +11676,8 @@ const panels = {
           }
           for (const t of d.travelToday || []) {
             list.append(el('li', 'lf-sch-item', t.traveling
-              ? (t.cityMatch === false ? `出游核对：她正在旅途，但不在${t.cityName}` : '出游核对：她正在旅途，与安排对上了')
-              : '出游核对：她还没出门，这条出游安排尚未开始'));
+              ? (t.cityMatch === false ? `出游核对：桌宠正在旅途，但不在${t.cityName}` : '出游核对：桌宠正在旅途，与安排对上了')
+              : '出游核对：桌宠还没出门，这条出游安排尚未开始'));
           }
           boxToday.append(list);
 
@@ -11540,7 +11765,7 @@ const panels = {
           boxGate.innerHTML = '';
           boxGate.append(headingWithHelp('h3', '出门资金门槛', 'schedule_gate', modal));
           gateText.textContent = d.minOwnCashForTravel > 0
-            ? `当前门槛：自有资金满 ${d.minOwnCashForTravel} 元才能出游（她现在 ${d.ownCash} 元${d.shortfall > 0 ? `，还差 ${d.shortfall} 元` : ''}）。`
+            ? `当前门槛：自有资金满 ${d.minOwnCashForTravel} 元才能出游（现在 ${d.ownCash} 元${d.shortfall > 0 ? `，还差 ${d.shortfall} 元` : ''}）。`
             : '当前没有设出游资金门槛。';
           const sv = d.savings;
           savingText.textContent = !sv ? '' : (sv.dailyNet && sv.dailyNet > 0 && sv.dateKey)
@@ -11549,7 +11774,7 @@ const panels = {
           if (gNum.value === '' || gNum.value === '0') gNum.value = String(d.minOwnCashForTravel);
           const gateForm = el('div', 'lf-form-row');
           gateForm.append(gNum, el('span', 'lf-muted', '元'), gSet);
-          boxGate.append(gateText, savingText, gateForm, el('p', 'lf-note-line', '只有主人能修改门槛，她自己改不了；零花钱不计入，只看自有资金。'));
+          boxGate.append(gateText, savingText, gateForm, el('p', 'lf-note-line', '只有主人能修改门槛，桌宠自己改不了；零花钱不计入，只看自有资金。'));
 
           /* 5 睡前复盘 */
           boxReview.innerHTML = '';
@@ -11572,7 +11797,7 @@ const panels = {
             }
             boxReview.append(reviewText, reviewRow);
           } else {
-            boxReview.append(el('p', 'lf-muted', '当地 21:00 以后、她醒着时，这里会出现今天的复盘；未完成不扣心情、不扣任何数值。'));
+            boxReview.append(el('p', 'lf-muted', '当地 21:00 以后、桌宠醒着时，这里会出现今天的复盘；未完成不扣心情、不扣任何数值。'));
           }
         };
 

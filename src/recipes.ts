@@ -40,8 +40,10 @@ import {
   matchesFishSurplusQuery,
   rollDumplingFortune,
   rollFestivalDishEgg,
+  type FestivalRecipeGroup,
+  type FestivalRecipePreviewItem,
 } from './festival-recipes.ts';
-import { localMomentFromMs } from './festivals.ts';
+import { describeFestivalWindowForIds, localMomentFromMs, resolveActiveFestivals } from './festivals.ts';
 export const INGREDIENT_QUALITY_BONUS: Record<OutputQualityId, number> = {
   common: 0,
   good: 0.03,
@@ -1499,6 +1501,25 @@ export function materialHint(anyOf: readonly string[]): string {
   return '';
 }
 
+/** 节庆备料提示：将 ≥24 小时的生长周期折算为「需种 N 天」，便于提前规划。 */
+export function prepIngredientHint(anyOf: readonly string[]): string {
+  const ids = anyOf.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+  if (!ids.length) return '';
+  for (const a of ANIMALS) {
+    if (!a.cycleProductId || !ids.includes(a.cycleProductId.toLowerCase())) continue;
+    const every = a.cycleHours > 0
+      ? (a.cycleHours >= 24 ? `每 ${Math.ceil(a.cycleHours / 24)} 天` : `每 ${a.cycleHours} 小时`)
+      : '按周期';
+    return `${a.name} ¥${a.price} · ${every}产${a.cycleProductName ?? ''} ×${a.cycleYield}`;
+  }
+  for (const s of SEEDS) {
+    if (!ids.includes(s.id.toLowerCase())) continue;
+    const cycle = s.growHours >= 24 ? `需种 ${Math.ceil(s.growHours / 24)} 天` : `约 ${s.growHours} 小时成熟`;
+    return `种「${s.name}」· ${cycle}（¥${s.price}）`;
+  }
+  return '';
+}
+
 function summarizeIngredientStocks(pantry: readonly PantryItem[] | undefined, anyOf: readonly string[]) {
   const list = Array.isArray(pantry) ? pantry : [];
   const lowSet = new Set(anyOf.map((id) => String(id || '').toLowerCase()));
@@ -1707,6 +1728,23 @@ export function applyCookRecipe(
   );
   if (Number.isFinite(busyUntil) && busyUntil > now.getTime()) {
     return { ok: false, reason: `你这会儿正忙着「${state.activity?.label ?? '休息'}」，腾出手再下厨。`, paid: 0, cash: state.money.cash, usedSources: [] };
+  }
+
+  // 节庆限定菜门禁：任何情况下在非节庆窗口一律拒绝下厨（保持「过节才能做」铁律）
+  if (recipe.festivalIds?.length) {
+    const cookDay = opts.dateKey
+      ?? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const activeFestIds = new Set<string>(resolveActiveFestivals(cookDay).map((h) => h.def.id));
+    if (!recipe.festivalIds.some((fid) => activeFestIds.has(fid))) {
+      const winText = describeFestivalWindowForIds(recipe.festivalIds, cookDay) || '对应节庆期间';
+      return {
+        ok: false,
+        reason: `「${recipe.name}」是节庆限定菜，仅在 ${winText} 开放烹饪，现在可以先提前备齐材料。`,
+        paid: 0,
+        cash: state.money.cash,
+        usedSources: [],
+      };
+    }
   }
 
   const ev = evaluateRecipe(state, recipe);
@@ -4083,6 +4121,10 @@ export interface CareerOverview {
     note: string;
     source?: string;
   }[];
+  /** 未来 14 天将开放、但当前窗口未激活的节庆限定菜（只读备料预告，不混入 recipes 可做数）。 */
+  upcomingFestivalRecipes?: FestivalRecipePreviewItem[];
+  /** 按主节庆分组的全部 29 道节庆限定菜（只读图鉴）。 */
+  allFestivalRecipes?: FestivalRecipeGroup[];
   workbench: {
     id: string;
     station: WorkbenchStation;

@@ -4,8 +4,8 @@
  * 全部复用现存 35 种子 / 20 养殖 / 通用料包 ID，新增种子 = 0、新增养殖 = 0。
  */
 
-import type { RecipeDef } from './recipes.ts';
-import { resolveActiveFestivals } from './festivals.ts';
+import { evaluateRecipe, prepIngredientHint, type RecipeDef } from './recipes.ts';
+import { FESTIVAL_BY_ID, resolveActiveFestivals, resolveFestivalWindowForIds, type FestivalId } from './festivals.ts';
 
 export const DUMPLING_RECIPE_ID = 'fest_fortune_dumplings';
 export const WHOLE_FISH_RECIPE_ID = 'fest_whole_fish_surplus';
@@ -607,6 +607,156 @@ export function getActiveFestivalRecipes(
   if (!hits.length) return [];
   const activeIds = new Set<string>(hits.map((h) => h.def.id));
   return FESTIVAL_RECIPES.filter((r) => (r.festivalIds ?? []).some((fid) => activeIds.has(fid)));
+}
+
+export function countFestivalRecipesById(festivalId: string): number {
+  return FESTIVAL_RECIPES.filter((r) => (r.festivalIds ?? []).includes(festivalId)).length;
+}
+
+export interface FestivalRecipePreviewItem {
+  id: string;
+  name: string;
+  tier: 'simple' | 'chef' | 'feast';
+  festivalIds: readonly string[];
+  festivalNames: string[];
+  cityTag?: '兰州' | '北京' | '杭州' | '成都' | '广州';
+  windowText: string;
+  daysLeft: number;
+  openDateKey: string;
+  isActive: boolean;
+  openForCooking: boolean;
+  unlocked: boolean;
+  lockReason: string;
+  fuelCost: number;
+  minutes: number;
+  suggestedPrice: number;
+  ingredients: Array<{
+    label: string;
+    anyOf: readonly string[];
+    need: number;
+    have: number;
+    ok: boolean;
+    hint: string;
+  }>;
+  missingLabels: string[];
+  note: string;
+}
+
+export interface FestivalRecipeGroup {
+  festivalId: string;
+  festivalName: string;
+  region: string;
+  windowText: string;
+  daysLeft: number;
+  isActive: boolean;
+  openForCooking: boolean;
+  recipes: FestivalRecipePreviewItem[];
+}
+
+type FestivalPreviewHostState = Parameters<typeof evaluateRecipe>[0];
+
+function toFestivalPreviewItem(
+  state: FestivalPreviewHostState,
+  recipe: RecipeDef,
+  dateKey: string,
+): FestivalRecipePreviewItem {
+  const win = resolveFestivalWindowForIds(recipe.festivalIds ?? [], dateKey);
+  const ev = evaluateRecipe(state, recipe);
+  const ingredients = ev.ingredients.map((ing) => ({
+    label: ing.label,
+    anyOf: ing.anyOf,
+    need: ing.need,
+    have: ing.have,
+    ok: ing.ok,
+    hint: ing.ok ? '' : prepIngredientHint(ing.anyOf),
+  }));
+  return {
+    id: recipe.id,
+    name: recipe.name,
+    tier: recipe.tier,
+    festivalIds: recipe.festivalIds ?? [],
+    festivalNames: win.festivalNames,
+    ...(recipe.cityTag ? { cityTag: recipe.cityTag } : {}),
+    windowText: win.windowText,
+    daysLeft: win.daysLeft,
+    openDateKey: win.openDateKey,
+    isActive: win.isActive,
+    openForCooking: win.isActive,
+    unlocked: ev.unlocked,
+    lockReason: ev.lockReason,
+    fuelCost: recipe.fuelCost,
+    minutes: recipe.minutes,
+    suggestedPrice: recipe.suggestedPrice,
+    ingredients,
+    missingLabels: ev.missingLabels,
+    note: recipe.note,
+  };
+}
+
+/** 未来 withinDays 天内即将开放、但当前窗口尚未激活的节庆限定菜（供提前备料，不混入可做列表）。 */
+export function buildUpcomingFestivalRecipePreviews(
+  state: FestivalPreviewHostState,
+  dateKey: string,
+  withinDays = 14,
+): FestivalRecipePreviewItem[] {
+  const out: FestivalRecipePreviewItem[] = [];
+  for (const r of FESTIVAL_RECIPES) {
+    const item = toFestivalPreviewItem(state, r, dateKey);
+    if (item.isActive) continue;
+    if (item.daysLeft > 0 && item.daysLeft <= withinDays) out.push(item);
+  }
+  out.sort((a, b) => a.daysLeft - b.daysLeft || a.name.localeCompare(b.name, 'zh'));
+  return out;
+}
+
+/** 按主节庆分组的全部 29 道节庆限定菜只读图鉴（每道菜仅归入主组，总数严格 === 29）。 */
+export function buildAllFestivalRecipeGroups(
+  state: FestivalPreviewHostState,
+  dateKey: string,
+): FestivalRecipeGroup[] {
+  const map = new Map<string, FestivalRecipeGroup>();
+  for (const r of FESTIVAL_RECIPES) {
+    const primaryId = r.festivalIds?.[0] ?? 'festival';
+    const def = FESTIVAL_BY_ID[primaryId as FestivalId];
+    const item = toFestivalPreviewItem(state, r, dateKey);
+    let grp = map.get(primaryId);
+    if (!grp) {
+      const grpWin = resolveFestivalWindowForIds([primaryId], dateKey);
+      grp = {
+        festivalId: primaryId,
+        festivalName: def?.name ?? primaryId,
+        region: def?.region ?? 'cn',
+        windowText: grpWin.windowText,
+        daysLeft: grpWin.daysLeft,
+        isActive: grpWin.isActive,
+        openForCooking: grpWin.isActive,
+        recipes: [],
+      };
+      map.set(primaryId, grp);
+    }
+    grp.recipes.push(item);
+  }
+  const list = Array.from(map.values());
+  list.sort((a, b) => (a.isActive === b.isActive ? a.daysLeft - b.daysLeft : (a.isActive ? -1 : 1)));
+  return list;
+}
+
+/** 生成 life_cook(action="browse", category="festivals") 纯中文分组图鉴文本。 */
+export function buildFestivalBrowseText(state: FestivalPreviewHostState, dateKey: string): string {
+  const groups = buildAllFestivalRecipeGroups(state, dateKey);
+  const total = groups.reduce((s, g) => s + g.recipes.length, 0);
+  const blocks = groups.map((g) => {
+    const status = g.openForCooking ? '当前可做' : `节庆开放烹饪（距今 ${g.daysLeft} 天）`;
+    const rows = g.recipes.map((r) => {
+      const rStat = r.openForCooking
+        ? (r.unlocked ? (r.missingLabels.length === 0 ? '材料齐·可做' : '缺料待备') : `未解锁(${r.lockReason})`)
+        : (r.unlocked ? '节庆开放烹饪' : `需资质:${r.lockReason}`);
+      const ingTxt = r.ingredients.map((i) => `${i.label} ${i.have}/${i.need}${!i.ok && i.hint ? `(${i.hint})` : ''}`).join('、');
+      return `  - ${r.name}${r.cityTag ? `·${r.cityTag}` : ''} [${rStat}]（窗口 ${r.windowText}）：${ingTxt}`;
+    });
+    return `◆ ${g.festivalName}（${g.windowText} · ${status}）\n${rows.join('\n')}`;
+  });
+  return `【全年节庆限定菜谱图鉴 · 共 ${total} 道】（节庆菜严格仅在对应节庆窗口开放烹饪，非节庆期可提前备齐材料）：\n${blocks.join('\n')}`;
 }
 
 export interface DumplingFortuneResult {

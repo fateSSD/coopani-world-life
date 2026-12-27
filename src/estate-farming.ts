@@ -412,7 +412,7 @@ export function applyTreatAnimal(
     if (!deb.ok) {
       return {
         ok: false,
-        reason: `轻诊药费需要 ¥${fee} 自有资金（ownCash），当前自有资金不足（也可由主人从玄关赠药草搭把手）。`,
+        reason: `轻诊药费需要 ¥${fee} 自有资金，当前自有资金不足（也可由主人从玄关赠药草搭把手）。`,
         paid: 0,
         cash: state.money.cash,
       };
@@ -787,7 +787,7 @@ export function applySellPantryToNpc(
     const names = Array.from(new Set(sellable.map((p) => p.name))).join('、');
     return {
       ok: false,
-      reason: `名称「${itemQuery}」同时匹配到多种储物篮原料（${names}），请指定精确名称或 itemId。`,
+      reason: `名称「${itemQuery}」同时匹配到多种储物篮原料（${names}），请指定精确名称或原料编号。`,
       soldQty: 0,
       unitPrice: 0,
       totalRevenue: 0,
