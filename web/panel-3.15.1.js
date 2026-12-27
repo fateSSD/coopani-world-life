@@ -1433,9 +1433,12 @@ body.dark .lf-select,
   background: var(--bg-canvas); box-shadow: var(--shadow-1);
 }
 .v31-goods-row > .lf-row-main { grid-column: 1 / -1; min-width: 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.v31-goods-row > .lf-note { grid-column: 1 / -1; }
 .v31-goods-row > .lf-muted { grid-column: 1 / -1; min-width: 0; line-height: 1.55; overflow-wrap: anywhere; }
 .v31-goods-row > .lf-chips, .v31-goods-row > .v31-row-actions { grid-column: 1; justify-self: start; min-width: 0; }
 .v31-goods-row > .lf-btn { grid-column: 2; justify-self: end; white-space: nowrap; }
+.v31-goods-row > .lf-chips[hidden] { display: none; }
+.v31-goods-row .lf-note, .v310-remodel-box .lf-note { overflow-wrap: anywhere; min-width: 0; }
 .v31-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lf-sp-1); }
 .v31-row-actions > .lf-input { flex: 0 0 auto; }
 .v31-row-actions > span, .v31-row-actions > .lf-btn { flex: 0 0 auto; white-space: nowrap; }
@@ -3212,7 +3215,7 @@ const HELP_TOPICS = Object.freeze({
     what: '一期庄园扩展的跨鱼开店系统：可开农副铺、饮品铺、餐厅、手工艺坊、Live House 或街角小酒馆，用鲸联券结算。',
     how: [
       '开启一期庄园模块后，可先选业态与铺面规模注册自家小店，再把真实库存或已解锁配方上架售卖。',
-      '鲜产、手作和作品仓现货优先直扣库存（0 现金、0 精力，下架原数退库）；现制菜饮才扣自有资金与精力。',
+      '减量或下架只按未售现货退回，现备不退实物、备料费和精力。旧品类可继续卖完，不能补货。',
       '下方「城邦在营业小店」为只读目录，带熟客 3 次集章进度；逛店消费由桌宠在对话里自主前往。',
     ],
   }),
@@ -8405,8 +8408,8 @@ const panels = {
           const shopGuideHint = el('span', 'hint');
           shopGuideSum.append(shopGuideHint);
           shopGuideFold.append(shopGuideSum, el('div', 'lf-note',
-            '• 6 大业态各司其职：农副铺卖自产果蔬蛋奶、饮品铺卖茶饮特调、餐厅卖热菜主菜、手工艺坊卖匠心手作，爵士 Live House / 街角小酒馆主打现场演出与酒水。'
-            + '\n• 货源扣减更实在：农副鲜产、工坊手作品、现成热菜及作品仓茶饮优先直接消耗自家库存（0 自有币、0 精力，下架原数退库）；只有手头没提前备货、选择「按解锁配方现制」的饮品/热菜，才会花自有资金与精力现做。'
+            '• 农副铺卖农产，饮品铺卖饮品，餐厅卖主菜和饮品，手工艺坊卖手作。爵士 Live House 可售门票和饮品，街角小酒馆还可售主菜。'
+            + '\n• 以前上架的其他品类可以继续卖完、改价、减量或自行下架，不能补货。减量和下架只按剩余现货退回。现备货不退实物、备料费和精力。'
             + '\n• Live House 拒绝空印票：门票由「自己登台自演」或「托管出场费招募全服别的鱼驻唱」自动生成，顾客消费后按设定比例实时分账给驻唱歌手，并获得 3–4 小时「夜色余韵」。',
           ));
           bindFoldState(shopGuideFold, foldOpen, 'shopGuide', shopGuideHint, '点击展开说明', '点击收起');
@@ -8417,7 +8420,8 @@ const panels = {
           shopHead.append(headingWithHelp('h3', '🏪 自家小店与城邦街坊店铺（鲸联券结算 · 熟客 3 次集章）', 'career_fish_shop', modal));
           shopCard.append(shopHead);
 
-          const shopCatalog = Array.isArray(d.fishShopCatalog) ? d.fishShopCatalog : [];
+          const shopCatalog = Array.isArray(d.fishShopCatalog)
+            ? d.fishShopCatalog.filter(def => def && Object.hasOwn(SHOP_TYPE_META, def.id)) : [];
           const shopGigGenres = Array.isArray(d.shopGigGenres) && d.shopGigGenres.length
             ? d.shopGigGenres
             : ['爵士蓝调', '民谣弹唱', '原声吉他', '夜色钢琴', '城郊微醺R&B'];
@@ -8426,8 +8430,21 @@ const panels = {
           if (dlcEnabledShop) {
             const ownerBox = el('div', 'lf-card action-zone');
             ownerBox.style.marginBottom = '10px';
-            const shopTypeMap = {};
+            const shopTypeMap = Object.create(null);
             for (const def of shopCatalog) shopTypeMap[def.id] = def;
+            const pending = Array.isArray(myShop.pendingShopOps) ? myShop.pendingShopOps : [];
+            if (pending.length) {
+              ownerBox.append(el('p', 'lf-note', '上次操作的结果待确认，请先核对原单。核对转行只查询回执，不会再次发起收费。'));
+              const retryRow = el('div', 'lf-chips');
+              for (const { method, label, ...original } of pending) {
+                if (!['upsertShopItem', 'removeShopItem', 'changeShopType'].includes(method)) continue;
+                const retryBtn = el('button', 'lf-btn sm', label);
+                retryBtn.type = 'button';
+                retryBtn.addEventListener('click', () => runOp(method, { ...original, reconcile: true }, retryBtn));
+                retryRow.append(retryBtn);
+              }
+              ownerBox.append(retryRow);
+            }
             if (!myShop.shopId) {
               ownerBox.append(el('h3', null, '自家店铺 · 开店注册（扩展包店主）'));
               const openRow = el('div', 'lf-stall-post');
@@ -8450,6 +8467,8 @@ const panels = {
               }
               const openBtn = el('button', 'lf-btn primary', '开张营业');
               openBtn.type = 'button';
+              openBtn.disabled = !shopCatalog.length || !!pending.length;
+              if (!shopCatalog.length) ownerBox.append(el('p', 'lf-note', '店铺目录尚未加载，请刷新小店。'));
               openBtn.addEventListener('click', () => runOp('openShop', {
                 name: nameInp.value.trim(),
                 shopType: typeSel.value,
@@ -8465,6 +8484,10 @@ const panels = {
               ownerBox.append(openRow, typeHint);
             } else {
               const typeDef = shopTypeMap[myShop.shopType] || {};
+              const myItems = Array.isArray(myShop.items) ? myShop.items : [];
+              const supported = myShop.shelfReady === true && Array.isArray(myShop.items) && Array.isArray(typeDef.supportedItemKinds)
+                ? typeDef.supportedItemKinds : [];
+              if (!supported.length) ownerBox.append(el('p', 'lf-note', '店铺或品类信息不全，暂不能上架或转行。请刷新小店，原有商品仍可售卖、调价或下架。'));
               const typeMeta = SHOP_TYPE_META[myShop.shopType] || { icon: '🏪', label: typeDef.label || myShop.shopType, tier: typeDef.tierLabel || 'L1', fee: 40 };
               ownerBox.style.borderLeft = `4px solid var(--shop-${myShop.shopType}-accent, var(--action-farm))`;
               const statusTxt = myShop.status === 'open' ? '营业中' : '歇业休整';
@@ -8491,6 +8514,7 @@ const panels = {
               });
               const changeTypeBtn = el('button', 'lf-btn', '🔄 换业态（收费）');
               changeTypeBtn.type = 'button';
+              changeTypeBtn.disabled = !supported.length || !!pending.length;
               changeTypeBtn.addEventListener('click', () => {
                 shopBrowse.changeTypeOpen = !shopBrowse.changeTypeOpen;
                 shopBrowse.changeTypeTarget = '';
@@ -8521,26 +8545,37 @@ const panels = {
                 rBox.append(el('div', 'lf-muted', '改店名免费，货架、星级、规模与熟客集章全部保留。'), rRow);
                 ownerBox.append(rBox);
               }
-              if (shopBrowse.changeTypeOpen) {
+              if (shopBrowse.changeTypeOpen && !changeTypeBtn.disabled) {
                 const cBox = el('div', 'v310-remodel-box');
-                cBox.append(el('div', 'lf-muted', '选择新业态（7 天冷却；保留星级、货架规模与老熟客集章；不兼容货品自动安全退库）：'));
+                cBox.append(el('div', 'lf-muted', '换业态后保留星级、货架规模和熟客集章，7 天内不能再换。进行中的演出需先结束。'));
                 const cRow = el('div', 'lf-chips');
                 cRow.style.margin = '6px 0';
                 for (const [tid, tm] of Object.entries(SHOP_TYPE_META)) {
                   const isCur = tid === myShop.shopType;
                   const btn = el('button', shopBrowse.changeTypeTarget === tid ? 'lf-btn sm primary' : 'lf-btn sm', `${tm.icon} ${tm.label} (${tm.fee}鲸)${isCur ? '·当前' : ''}`);
                   btn.type = 'button';
-                  btn.disabled = isCur;
+                  btn.disabled = isCur || !shopTypeMap[tid]?.supportedItemKinds?.length;
                   btn.addEventListener('click', () => { shopBrowse.changeTypeTarget = tid; render(lastSnap || d); });
                   cRow.append(btn);
                 }
                 cBox.append(cRow);
                 if (shopBrowse.changeTypeTarget && SHOP_TYPE_META[shopBrowse.changeTypeTarget]) {
                   const tm = SHOP_TYPE_META[shopBrowse.changeTypeTarget];
+                  const kinds = shopTypeMap[shopBrowse.changeTypeTarget]?.supportedItemKinds;
+                  const ready = Array.isArray(kinds) && kinds.length > 0;
+                  const affected = ready ? myItems.filter(it => it.stock > 0 && !kinds.includes(it.itemKind)) : [];
+                  const blocked = affected.filter(it => !it.returnable);
+                  const describe = items => items.map(it => `「${it.itemName}」×${it.stock}`).join('、');
+                  const returns = affected.filter(it => it.returnable);
+                  if (returns.length) cBox.append(el('div', 'lf-note', `转行时将下架并退回未售现货，当前有${describe(returns)}。以实际未售数量为准。`));
+                  if (blocked.length) cBox.append(el('div', 'lf-note', `${describe(blocked)} 无法确认能原样退回，暂不能转行。可先卖完或自愿下架，现备货不退实物、备料费和精力。`));
+                  if (!ready) cBox.append(el('div', 'lf-note', '请刷新目标业态的品类信息。'));
                   const confRow = el('div', 'lf-chips');
                   const okBtn = el('button', 'lf-btn sm primary', `确认支付 ${tm.fee} 鲸并改造为「${tm.label}」`);
                   okBtn.type = 'button';
+                  okBtn.disabled = !ready || !!blocked.length || shopBrowse.changeTypeTarget === myShop.shopType;
                   okBtn.addEventListener('click', () => {
+                    if (okBtn.disabled) return;
                     const target = shopBrowse.changeTypeTarget;
                     shopBrowse.changeTypeOpen = false;
                     shopBrowse.changeTypeTarget = '';
@@ -8550,17 +8585,16 @@ const panels = {
                   cancelBtn.type = 'button';
                   cancelBtn.addEventListener('click', () => { shopBrowse.changeTypeOpen = false; shopBrowse.changeTypeTarget = ''; render(lastSnap || d); });
                   confRow.append(okBtn, cancelBtn);
-                  cBox.append(el('div', 'lf-note', `确认改造：扣 ${tm.fee} 鲸联券，保留星级/规模/熟客章；不兼容在售货品自动安全退库；Live House/小酒馆有未结演出时自动拦截。`), confRow);
+                  cBox.append(el('div', 'lf-muted', `转行费用为 ${tm.fee} 鲸联券，符合新业态的商品保留在架。`), confRow);
                 }
                 ownerBox.append(cBox);
               }
 
               // 自家在售货架
-              const myItems = Array.isArray(myShop.items) ? myShop.items : [];
               ownerBox.append(el('div', 'lf-subh', `自家在售货架（${myItems.length} 格）`));
               ownerBox.append(el('p', 'lf-muted', '行内改价成功后会提示「已调价 X 鲸 → Y 鲸」，只改单价不动库存。'));
               if (!myItems.length) {
-                ownerBox.append(el('p', 'lf-muted', '货架空空如也，从下方选择真实库存或已解锁配方即可摆上货架。'));
+                if (supported.length) ownerBox.append(el('p', 'lf-muted', '货架空空如也，从下方选择真实库存或已解锁配方即可摆上货架。'));
               } else {
                 const qMapMine = { masterwork: '臻品', exquisite: '臻品', fine: '精品', good: '良品', normal: '普通', common: '普通' };
                 for (const it of myItems) {
@@ -8588,10 +8622,56 @@ const panels = {
                     runOp('repriceShopItem', { shopId: myShop.shopId, itemId: it.id, unitPrice: nextPrice }, repriceBtn);
                   });
                   repriceRow.append(el('span', 'lf-muted', '鲸单价'), priceInp, repriceBtn);
-                  const rmBtn = el('button', 'lf-btn sm danger', '下架退库');
+                  row.append(main, eff);
+                  if (supported.length && !supported.includes(it.itemKind)) {
+                    row.append(el('div', 'lf-note', '旧货可原样卖完、调价、减量或下架，当前业态不能补货。'));
+                  }
+                  const hint = it.returnable
+                    ? '只退回实际未售的现货，已售部分不退。'
+                    : '现备货不退实物、备料费和精力。来源不明的旧货无法保证退回，建议先卖完。';
+                  const confirmRow = el('div', 'lf-chips');
+                  confirmRow.hidden = true;
+                  const confirm = (qty) => {
+                    confirmRow.textContent = '';
+                    const remove = qty === null;
+                    const yes = el('button', 'lf-btn sm danger', remove ? '确认下架' : `确认减量 ${qty} 份`);
+                    const no = el('button', 'lf-btn sm', '取消');
+                    yes.type = no.type = 'button';
+                    no.addEventListener('click', () => { confirmRow.hidden = true; confirmRow.textContent = ''; });
+                    yes.addEventListener('click', () => {
+                      const ids = { shopId: myShop.shopId, itemId: it.id };
+                      if (remove) runOp('removeShopItem', ids, yes);
+                      else runOp('upsertShopItem', { ...ids, itemName: it.itemName, itemKind: it.itemKind, stockDelta: -qty }, yes);
+                    });
+                    confirmRow.append(el('span', 'lf-note', hint), yes, no);
+                    confirmRow.hidden = false;
+                  };
+                  if (it.stock > 1) {
+                    const less = el('button', 'lf-btn sm', '减量');
+                    const count = el('input', 'lf-input');
+                    count.type = 'number';
+                    count.min = '1';
+                    count.max = String(it.stock - 1);
+                    count.value = '1';
+                    count.style.width = '68px';
+                    count.setAttribute('aria-label', '减少份数');
+                    less.type = 'button';
+                    less.addEventListener('click', () => {
+                      const qty = Number(count.value);
+                      if (!Number.isInteger(qty) || qty < 1 || qty >= it.stock) {
+                        msg.hidden = false;
+                        msg.textContent = '请至少保留 1 份。全部撤下请用下架。';
+                        return;
+                      }
+                      confirm(qty);
+                    });
+                    repriceRow.append(el('span', 'lf-muted', '减少份数'), count, less);
+                  }
+                  const rmBtn = el('button', 'lf-btn sm danger', '下架');
                   rmBtn.type = 'button';
-                  rmBtn.addEventListener('click', () => runOp('removeShopItem', { shopId: myShop.shopId, itemId: it.id }, rmBtn));
-                  row.append(main, eff, repriceRow, rmBtn);
+                  rmBtn.addEventListener('click', () => confirm(null));
+                  repriceRow.append(rmBtn);
+                  row.append(repriceRow, confirmRow);
                   ownerBox.append(row);
                 }
               }
@@ -8603,10 +8683,7 @@ const panels = {
                 drink: '茶饮特调（库存优先 / 配方现制）',
                 main_meal: '正餐热菜（成品优先 / 菜谱现制）',
               };
-              const supportedRaw = Array.isArray(typeDef.supportedItemKinds) && typeDef.supportedItemKinds.length
-                ? typeDef.supportedItemKinds
-                : ['drink', 'main_meal', 'craft', 'produce'];
-              const shelfKinds = supportedRaw.filter((k) => k !== 'lounge_ticket' && Boolean(kindLabels[k]));
+              const shelfKinds = supported.filter(k => Object.hasOwn(kindLabels, k));
 
               if (shelfKinds.length) {
                 if (!shelfKinds.includes(shopDraft.kind)) shopDraft.kind = shelfKinds[0];
@@ -8634,7 +8711,7 @@ const panels = {
                         quality: p.quality || '',
                         suggestedPrice: p.suggestedPrice || 14,
                         maxStock: p.qty,
-                        costHint: `直接扣减储物篮「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」真实库存，不扣自有资金与精力；下架原数退库。`,
+                        costHint: `直接扣减储物篮「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」真实库存，不扣自有资金与精力；下架按未售数量退回。`,
                         effectSummary: p.effectSummary,
                       });
                     }
@@ -8664,7 +8741,7 @@ const panels = {
                         quality: w.quality,
                         suggestedPrice: w.suggestedPrice || 18,
                         maxStock: w.count,
-                        costHint: `优先划扣作品仓已有【${w.qualityLabel}】「${w.name}」，0 自有资金、0 精力，下架原样退回作品仓。`,
+                        costHint: `优先划扣作品仓已有【${w.qualityLabel}】「${w.name}」，0 自有资金、0 精力，下架按未售数量退回作品仓。`,
                         effectSummary: w.effectSummary,
                       });
                     }
@@ -8691,7 +8768,7 @@ const panels = {
                         quality: m.quality,
                         suggestedPrice: m.suggestedPrice || 22,
                         maxStock: m.qty,
-                        costHint: `直接消耗成品菜格【${m.qualityLabel}】「${m.name}」，不扣自有资金；下架退回菜格。`,
+                        costHint: `直接消耗成品菜格【${m.qualityLabel}】「${m.name}」，不扣自有资金；下架按未售数量退回菜格。`,
                         effectSummary: m.effectSummary,
                       });
                     }

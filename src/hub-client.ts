@@ -2425,6 +2425,7 @@ export async function hubListCompanions(
 
 export interface HubFishShopItem {
   id: string;
+  status?: string;
   shopId: string;
   itemName: string;
   itemKind: 'produce' | 'craft' | 'drink' | 'main_meal' | 'lounge_ticket' | string;
@@ -2542,9 +2543,12 @@ export async function hubUpdateFishShop(
     autoRemoveIncompatible?: boolean;
   },
   timeoutMs = 5000,
+  remodel?: { key: string; receiptOnly: boolean },
 ): Promise<{
   ok: boolean;
   shop?: HubFishShop;
+  requestId?: string;
+  uncertain?: boolean;
   feeChargedWhale?: number;
   whaleBalance?: number;
   removedItems?: Array<{ id: string; itemName: string; itemKind: string; quality: string; stock: number; unitPrice?: number; meta?: Record<string, unknown> }>;
@@ -2552,40 +2556,42 @@ export async function hubUpdateFishShop(
   errorCode?: string;
   unsupportedByHub?: boolean;
 }> {
-  const res = await hubRequest<any>(
-    hubUrl,
-    `/v1/shops/${encodeURIComponent(shopId)}`,
-    { method: 'PATCH', token, body: payload, timeoutMs },
-  );
+  const path = `/v1/shops/${encodeURIComponent(shopId)}`;
+  const headers = remodel ? { 'Idempotency-Key': remodel.key } : undefined;
+  const res = remodel?.receiptOnly
+    ? await hubRequest<any>(hubUrl, `${path}/remodel-receipt`, { method: 'GET', token, headers, timeoutMs })
+    : await hubRequest<any>(hubUrl, path, { method: 'PATCH', token, headers, body: payload, timeoutMs });
   if (!res.ok) {
     const unsupportedByHub = res.status === 405 || (res.status === 404 && res.errorCode !== 'SHOP_NOT_FOUND');
     return {
       ok: false,
       unsupportedByHub,
       errorCode: res.errorCode,
+      uncertain: remodel?.receiptOnly || isUncertainHubFailure(res),
       reason: unsupportedByHub
         ? '当前总服版本暂不支持改名/换业态，请升级总服后再试，未扣鲸联券。'
         : res.errorMessage,
     };
   }
   const rawShop = res.data?.shop ?? (res.data?.id ? res.data : undefined);
-  const removedItems = Array.isArray(res.data?.removedItems)
-    ? res.data.removedItems.map((it: any) => ({
-        id: String(it.id ?? ''),
-        itemName: String(it.itemName ?? ''),
-        itemKind: String(it.itemKind ?? 'drink'),
-        quality: String(it.quality ?? 'good'),
-        stock: Math.max(0, Number(it.stock ?? 0)),
-        ...(it.unitPrice !== undefined ? { unitPrice: Number(it.unitPrice) } : {}),
-        ...(it.meta && typeof it.meta === 'object' ? { meta: it.meta as Record<string, unknown> } : {}),
-      }))
-    : [];
+  const removedItems = res.data?.removedItems;
+  if (remodel && (!res.data?.shop || rawShop?.id !== shopId || rawShop.shopType !== payload.shopType
+    || ((remodel.receiptOnly || res.data.requestId !== undefined) && res.data.requestId !== remodel.key)
+    || !isValidAmount(res.data.feeChargedWhale) || !Array.isArray(removedItems)
+    || (res.data.whaleBalance !== undefined && !isValidAmount(res.data.whaleBalance))
+    || removedItems.some((it: any) => !it || typeof it.id !== 'string' || !it.id || !isValidStock(it.stock)
+      || it.stock > 99 || typeof it.itemName !== 'string' || !it.itemName || typeof it.itemKind !== 'string'
+      || typeof it.quality !== 'string' || !it.quality || !isValidAmount(it.unitPrice))
+    || new Set(removedItems.map((it: any) => it.id)).size !== removedItems.length)) {
+    return { ok: false, uncertain: true };
+  }
   return {
     ok: true,
     ...(rawShop ? { shop: rawShop as HubFishShop } : {}),
     ...(res.data?.feeChargedWhale !== undefined ? { feeChargedWhale: Number(res.data.feeChargedWhale) } : {}),
     ...(res.data?.whaleBalance !== undefined ? { whaleBalance: Number(res.data.whaleBalance) } : {}),
-    removedItems,
+    requestId: res.data?.requestId,
+    removedItems: Array.isArray(removedItems) ? removedItems : [],
   };
 }
 
@@ -2627,7 +2633,18 @@ export async function hubUpsertFishShopItem(
     },
   );
   const rawItem = res.data?.item ?? (res.data?.id ? res.data : null);
-  if (!res.ok || !rawItem || !rawItem.id) {
+  const returned = res.data?.returnedStock ?? rawItem?.returnedStock;
+  const previous = res.data?.previousStock ?? rawItem?.previousStock;
+  const reduction = Math.max(0, -(payload.stockDelta ?? 0));
+  if (!res.ok || !rawItem || typeof rawItem.id !== 'string' || !rawItem.id
+    || (payload.itemId && rawItem.id !== payload.itemId) || (rawItem.shopId !== undefined && rawItem.shopId !== shopId)
+    || rawItem.itemKind !== payload.itemKind || rawItem.itemName !== payload.itemName
+    || typeof rawItem.quality !== 'string' || !rawItem.quality
+    || !isValidStock(rawItem.stock) || rawItem.stock > 99 || !isValidAmount(rawItem.unitPrice) || rawItem.unitPrice < 1
+    || (returned > 0 && (!rawItem.meta || typeof rawItem.meta !== 'object' || Array.isArray(rawItem.meta)))
+    || (returned !== undefined && (!isValidStock(returned) || returned > reduction))
+    || (reduction && (!isValidStock(returned) || !isValidStock(previous)
+      || returned !== Math.min(previous, reduction) || rawItem.stock !== previous - returned))) {
     return {
       ok: false,
       uncertain: isUncertainHubFailure(res),
@@ -2638,7 +2655,7 @@ export async function hubUpsertFishShopItem(
   return {
     ok: true,
     item: rawItem,
-    returnedStock: Number(res.data?.returnedStock ?? rawItem.returnedStock ?? 0),
+    returnedStock: returned ?? 0,
   };
 }
 
@@ -2671,7 +2688,10 @@ export async function hubRemoveFishShopItem(
       timeoutMs,
     },
   );
-  if (!res.ok || !res.data) {
+  if (!res.ok || !res.data || res.data.id !== itemId
+    || !isValidStock(res.data.returnedStock) || res.data.returnedStock > 99
+    || (res.data.returnedStock > 0 && (!res.data.itemName || !res.data.itemKind || !res.data.quality
+      || !res.data.meta || typeof res.data.meta !== 'object' || Array.isArray(res.data.meta)))) {
     return {
       ok: false,
       uncertain: isUncertainHubFailure(res),
@@ -2681,7 +2701,7 @@ export async function hubRemoveFishShopItem(
   }
   return {
     ok: true,
-    returnedStock: Number(res.data.returnedStock ?? 0),
+    returnedStock: res.data.returnedStock,
     itemName: typeof res.data.itemName === 'string' ? res.data.itemName : undefined,
     itemKind: typeof res.data.itemKind === 'string' ? res.data.itemKind : undefined,
     quality: typeof res.data.quality === 'string' ? res.data.quality : undefined,
@@ -2719,7 +2739,7 @@ export async function hubUpdateFishShopItemPrice(
       ok: false,
       unsupported: true,
       errorCode: res.errorCode,
-      reason: '当前总服暂不支持在线调价，请升级 Hub 或下架重挂',
+      reason: '当前总服暂不支持在线调价，请升级 Hub 或下架重挂符合当前业态的现货。其他品类的旧货下架后不能重挂，现备不退成本和精力。',
     };
   }
   if (!res.ok || !res.data) {

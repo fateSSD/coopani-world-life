@@ -95,6 +95,7 @@ import {
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, recordUsageReceiptOnComplete, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
   applyMainMealEffectOnEat,
   FISH_SHOP_TYPES, FISH_SHOP_SIZE_TIERS, SHOP_GIG_GENRES, findFishShopType, sanitizeShopName, normalizeServerShopQuality,
+  SHOP_KIND_LABELS, registeredShopType, isShopItemKind, shopListingArgs, canReturnShopStock,
   applyShopVisitEffects, buildMyShopSummary, describeShopItemEffect, isDrinkWorkbenchRecipe, buildShopListingRecipeMeta,
   syncDlcEstateToggle,
   defaultDlcEstateState,
@@ -15409,6 +15410,7 @@ export class LifeWorld implements World {
     const freezeProtected = isDlcEstateFrozen(this.state) || (sameIdentity && prevShop?.pendingSyncStatus === 'hibernating');
     dlc.shop = {
       ...(sameIdentity && prevShop?.hibernatedByDlc !== undefined ? { hibernatedByDlc: prevShop.hibernatedByDlc } : {}),
+      ...(sameIdentity && prevShop.lastTypeChangedAtMs ? { lastTypeChangedAtMs: prevShop.lastTypeChangedAtMs } : {}),
       ...(sameIdentity && prevShop?.pendingSyncStatus ? { pendingSyncStatus: prevShop.pendingSyncStatus } : {}),
       status: freezeProtected ? 'hibernating' : (shop.status === 'hibernating' ? 'hibernating' : 'open'),
       shopId: shop.id,
@@ -15433,8 +15435,14 @@ export class LifeWorld implements World {
     const sizeLabel = shop.sizeTier === 'large' ? '大店' : shop.sizeTier === 'medium' ? '中店' : '小店';
     const items = shop.items ?? [];
     const mergedWbDetail = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+    const type = registeredShopType(shop.shopType);
+    const stockNote = (it: HubFishShop['items'][number]) => {
+      const legacy = type && (!isShopItemKind(it.itemKind) || !type.supportedItemKinds.includes(it.itemKind));
+      return (legacy ? '，旧货可卖完、调价、减量或下架，不可补货' : '')
+        + (canReturnShopStock(it) ? '，减量或下架按未售现货退回' : '，现备货不退实物、备料费和精力，来源不明请先核对');
+    };
     const itemLines = items.length
-      ? items.map((it) => `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}「${it.itemName}」${it.unitPrice}鲸×${it.stock}(item_id:${it.id}，${describeShopItemEffect(it, mergedWbDetail)})`).join('；')
+      ? items.map((it) => `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}「${it.itemName}」${it.unitPrice}鲸×${it.stock}(item_id:${it.id}，${describeShopItemEffect(it, mergedWbDetail)}${stockNote(it)})`).join('；')
       : '暂无在架货品';
     const warn = (shop.townId && this.targetHubTownId() && shop.townId !== this.targetHubTownId())
       ? `\n⚠ 注意：自家店挂城（${this.shopTownLabel(shop)}，townId:${shop.townId}）与当前居住城市不一致。${this.myShopTownNotice || '正在尝试自动对齐到当前城市。'}`
@@ -15457,6 +15465,8 @@ export class LifeWorld implements World {
       price?: number;
       unitPrice?: number;
       stock?: number;
+      stockDelta?: number;
+      reconcile?: boolean;
       workOutputId?: string;
       sourceMode?: 'inventory' | 'recipe';
       penetrationOverride?: number;
@@ -15498,6 +15508,8 @@ export class LifeWorld implements World {
       price?: number;
       unitPrice?: number;
       stock?: number;
+      stockDelta?: number;
+      reconcile?: boolean;
       workOutputId?: string;
       sourceMode?: 'inventory' | 'recipe';
       penetrationOverride?: number;
@@ -15747,6 +15759,7 @@ export class LifeWorld implements World {
       dlc.shop = {
         status: res.shop.status === 'hibernating' ? 'hibernating' : 'open',
         shopId: res.shop.id,
+        ...(priorShop?.shopId === res.shop.id && priorShop.lastTypeChangedAtMs ? { lastTypeChangedAtMs: priorShop.lastTypeChangedAtMs } : {}),
         shopType: res.shop.shopType,
         sizeTier: res.shop.sizeTier,
         name: res.shop.name,
@@ -15773,7 +15786,15 @@ export class LifeWorld implements World {
 
     const shopIdentity = { hubUrl: url, petId: auth.petId };
     const validDlcShop = this.getValidDlcShop(shopIdentity);
-    const shopId = String(params.shopId || validDlcShop?.shopId || '').trim();
+    const shopOwner = `${url}|${auth.petId}`;
+    const outstanding = op === 'item' ? this.state.whale?.shopRestock
+      : op === 'remove_item' ? this.state.whale?.shopRemove
+      : op === 'change_type' ? this.state.whale?.shopRemodel : undefined;
+    const retry = outstanding?.owner === shopOwner ? outstanding : undefined;
+    if (params.reconcile && !retry) return { ok: false, text: '原单已核对或已切换身份，请刷新小店。' };
+    const shopId = String(params.shopId || retry?.shopId || validDlcShop?.shopId || '').trim();
+    const ownerChanged = () => generation !== this.stateGeneration || url !== this.activeHubUrl()
+      || shopOwner !== `${url}|${auth.petId}` || (this.hubAuth?.hubUrl === url && this.hubAuth.petId !== auth.petId);
     if (!shopId) {
       return { ok: false, text: '你名下还没有已注册的「鱼的小店」，请先执行 open 开店。' };
     }
@@ -15855,8 +15876,20 @@ export class LifeWorld implements World {
     }
 
     const shopLedger = this.state.whale ??= {};
-    const shopOwner = `${url}|${auth.petId}`;
     const mergedWbAll = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+    // 只为新意图读权威货架，旧键核对不能被新业态或缺失的缓存挡住。
+    const loadManagedShop = async (): Promise<HubFishShop | undefined> => {
+      const mine = await hubListFishShops(url, auth.token, { mine: true });
+      if (ownerChanged() || !mine.ok || mine.incomplete
+        || mine.shops.length !== 1 || this.state.whale !== shopLedger) return;
+      const shop = mine.shops[0];
+      if (!shop || shop.id !== shopId || shop.ownerPetId !== auth.petId
+        || (shop.status !== 'open' && shop.status !== 'hibernating')
+        || new Set(shop.items.map(it => it.id)).size !== shop.items.length
+        || shop.items.some(it => it.shopId && it.shopId !== shopId)) return;
+      return shop;
+    };
+    const unavailable = { ok: false, text: '暂时无法确认自家小店的业态或库存，请刷新自家小店再试。未扣货或收费，仍可核对原单、单独调价或下架。' };
 
     const pushWorkOutputBatch = (opts: {
       jobId: string;
@@ -16048,13 +16081,9 @@ export class LifeWorld implements World {
     if (op === 'item') {
       const itemName = String(params.itemName ?? '').trim();
       if (!itemName) return { ok: false, text: '请填写要上架到小店的商品名称。' };
-      const unitPrice = Math.max(1, Math.min(999, Math.round(Number(params.price) || 12)));
-      const shopDef = findFishShopType(validDlcShop?.shopType || 'agro_shop');
-      const fallbackKind = shopDef?.supportedItemKinds[0] ?? 'drink';
-      const itemKindRaw = String(params.itemKind ?? fallbackKind).trim().toLowerCase();
-      const itemKind = ['produce', 'craft', 'drink', 'main_meal', 'lounge_ticket'].includes(itemKindRaw)
-        ? itemKindRaw
-        : fallbackKind;
+      let unitPrice = Math.max(1, Math.min(999, Math.round(Number(params.price) || 12)));
+      const requestedKind = params.itemKind;
+      if (params.itemId === '') return { ok: false, text: '货位编号无效或不一致，请刷新后选择原货位。' };
 
       const ledger = shopLedger;
       const owner = shopOwner;
@@ -16063,6 +16092,13 @@ export class LifeWorld implements World {
       const rollbackShopRestock = (rb?: PendingShopRestock['rollback']): void => {
         if (!rb) return;
         for (const wo of rb.workOutputs ?? []) {
+          const list = this.state.workOutputs ??= [];
+          const prior = wo.id && list.find(x => x.id === wo.id);
+          if (prior) { prior.count += wo.count; continue; }
+          if (wo.id) {
+            list.push({ ...wo, id: wo.id, domain: wo.domain as SkillDomain, quality: marketQuality(wo.quality) });
+            continue;
+          }
           pushWorkOutputBatch({
             jobId: wo.jobId,
             jobName: wo.jobName,
@@ -16077,17 +16113,25 @@ export class LifeWorld implements World {
           });
         }
         for (const p of rb.pantry ?? []) {
-          pushPantryBatch(p);
+          const list = this.state.pantry ??= [];
+          const prior = p.id && list.find(x => x.id === p.id);
+          if (prior) prior.qty += p.qty;
+          else if (p.id) list.push(p as (typeof list)[number]);
+          else pushPantryBatch(p);
         }
         for (const d of rb.cookedDishes ?? []) {
           const dishes = this.state.cookedDishes ??= [];
-          addCookedDishEntry(dishes, {
+          const prior = d.id && dishes.find(x => x.id === d.id);
+          if (prior) prior.qty += d.qty;
+          else if (d.id) dishes.push(d as (typeof dishes)[number]);
+          else addCookedDishEntry(dishes, {
             ...d,
             cookedAt: d.cookedAt || now.toISOString(),
           } as Omit<import('./farm.ts').CookedDishItem, 'id'>);
         }
         if (rb.prepCost && rb.prepCost > 0) {
           creditWallet(this.state, rb.prepCost, 'own', { countAsEarned: false });
+          this.state.money.spent = Math.max(0, Math.round(((this.state.money.spent ?? 0) - rb.prepCost) * 100) / 100);
         }
         if (rb.energyCost && rb.energyCost > 0) {
           this.state.vitals.energy = Math.min(100, this.state.vitals.energy + rb.energyCost);
@@ -16098,13 +16142,14 @@ export class LifeWorld implements World {
       let activePending: PendingShopRestock | undefined;
 
       if (pending) {
-        const reqStock = params.stock === undefined ? pending.stock : Math.max(0, Math.min(99, Math.round(Number(params.stock))));
+        const reqStock = params.stock ?? pending.stock;
         const reqPrice = params.price === undefined ? pending.unitPrice : unitPrice;
         const matchesPending = pending.owner === owner
           && pending.shopId === shopId
           && (pending.itemId ?? '') === (params.itemId ?? '')
           && pending.itemName === itemName
-          && pending.itemKind === itemKind
+          && (requestedKind === undefined || pending.itemKind === requestedKind)
+          && (params.stockDelta === undefined || pending.payload.stockDelta === params.stockDelta)
           && pending.stock === reqStock
           && pending.unitPrice === reqPrice;
         if (!matchesPending) {
@@ -16121,30 +16166,38 @@ export class LifeWorld implements World {
             text: `货品 ${params.itemId} 尚有待核对的下架记录，请先重试下架确认后再重新上架或改价。`,
           };
         }
-        let existingItem: HubFishShop['items'][number] | undefined;
-        let existingStock = 0;
-        if (params.itemId) {
-          const mineRes = await hubListFishShops(url, auth.token, { mine: true });
-          if (generation !== this.stateGeneration || url !== this.activeHubUrl()) {
-            return { ok: false, text: '生活档案刚刚被清理。' };
-          }
-          if (!mineRes.ok) {
-            return { ok: false, text: mineRes.reason || '未能核对货架现有库存，未改价或划扣库存。' };
-          }
-          const mineShop = mineRes.shops.find((s) => s.id === shopId) ?? mineRes.shops[0];
-          existingItem = mineShop?.items?.find((it) => it.id === params.itemId);
-          existingStock = existingItem ? Math.max(0, Number(existingItem.stock) || 0) : 0;
+        const mine = await loadManagedShop();
+        if (!mine) return unavailable;
+        const shopDef = registeredShopType(mine.shopType);
+        const existingItem = params.itemId ? mine.items.find(it => it.id === params.itemId) : undefined;
+        if (params.price === undefined && existingItem) unitPrice = existingItem.unitPrice;
+        const existingStock = existingItem?.stock ?? 0;
+        const itemKind = requestedKind ?? (existingItem ? existingItem.itemKind : shopDef?.supportedItemKinds[0]);
+        if (!isShopItemKind(itemKind)) {
+          return !shopDef && requestedKind === undefined ? unavailable
+            : { ok: false, text: '无效的商品品类，请按小店业态选用品类。未扣货或备料。' };
         }
-
-        const stock = params.itemId && params.stock === undefined
-          ? Math.max(0, existingStock)
-          : Math.max(0, Math.min(99, Math.round(params.stock === undefined ? 5 : Number(params.stock))));
-        if (stock < 1) {
-          return { ok: false, text: '上架库存须至少 1 份；如需下架商品请传 remove_item。' };
+        if (params.stockDelta !== undefined && (!params.itemId || !Number.isSafeInteger(params.stockDelta)
+          || (params.stock !== undefined && params.stock !== existingStock + params.stockDelta))) {
+          return { ok: false, text: '增减量须为整数并指定原货位，且与目标库存一致。请刷新库存后重试。' };
         }
-
-        const stockDelta = params.itemId ? stock - existingStock : stock;
+        const stock = params.stock ?? (params.itemId ? existingStock + (params.stockDelta ?? 0) : 5);
+        const stockDelta = stock - existingStock;
         const needQty = Math.max(0, stockDelta);
+        const originalBatch = existingItem && existingStock > 0 ? existingItem : undefined;
+        if (!originalBatch || needQty > 0) {
+          if (!shopDef) return unavailable;
+          if (!shopDef.supportedItemKinds.includes(itemKind)
+            || (existingItem && (!isShopItemKind(existingItem.itemKind) || !shopDef.supportedItemKinds.includes(existingItem.itemKind)))) {
+            return { ok: false, text: `「${shopDef.label}」只可上架${shopDef.supportedItemKinds.map(k => SHOP_KIND_LABELS[k]).join('、')}，不支持该货位新增、补货或恢复。旧货可原样卖完、调价、减量或自行下架。未扣货或备料。` };
+          }
+        }
+        if (params.itemId && (!existingItem || existingItem.status === 'paused')) {
+          return { ok: false, text: '未查到该在售货位，不能用已下架的货号恢复或换货，请刷新后另开合规货位。' };
+        }
+        if (!Number.isSafeInteger(stock) || stock < 1 || stock > 99) {
+          return { ok: false, text: '上架库存须为 1 至 99 的整数；如需下架商品请传 remove_item。' };
+        }
 
         const capQualityByTier = (reqQ: string, maxQ: 'good' | 'fine' | 'exquisite'): OutputQualityId => {
           const rank: Record<OutputQualityId, number> = { common: 0, good: 1, fine: 2, exquisite: 3 };
@@ -16172,7 +16225,7 @@ export class LifeWorld implements World {
         if (existingItem && existingStock > 0 && existingItem.itemKind !== itemKind) {
           return {
             ok: false,
-            text: `货位「${existingItem.itemName}」仍有 ${existingStock} 份在售（品类：${existingItem.itemKind}），请先用 remove_item 下架退库后再改以 ${itemKind} 上架。`,
+            text: `货位「${existingItem.itemName}」仍有 ${existingStock} 份在售，不能换货。可先卖完或自愿下架（现备成本和精力不退），再另开合规货位。`,
           };
         }
 
@@ -16220,6 +16273,20 @@ export class LifeWorld implements World {
           };
         }
 
+        // 原货位不能借改价、减量或补回覆盖另一批商品。减量只沿用总服的原批次。
+        if (existingItem && !existingStock && (existingItem.itemKind !== itemKind || existingItem.itemName !== itemName)) {
+          return { ok: false, text: '已售空的货位不能改作其他商品，请另开合规货位。' };
+        }
+        if (originalBatch) {
+          const source = itemKind === 'drink' ? originalBatch.meta?.fromWorkOutput
+            : itemKind === 'main_meal' ? originalBatch.meta?.fromCookedDish : undefined;
+          if (itemName !== originalBatch.itemName
+            || (params.quality !== undefined && marketQuality(params.quality) !== marketQuality(originalBatch.quality))
+            || (!needQty && (params.workOutputId || params.sourceMode !== undefined && (source === undefined || (params.sourceMode === 'inventory') !== source)))
+            || (source === false && (params.sourceMode === 'inventory' || params.workOutputId))) {
+            return { ok: false, text: '原货位禁止改名、改品质或更换来源混补。请原样调价或减量，换货请另开合规货位。' };
+          }
+        }
         if (needQty > 0) {
           const refusal = pendingCraftRefusal(this.state, itemName);
           if (itemKind === 'craft') {
@@ -16249,6 +16316,7 @@ export class LifeWorld implements World {
               wos = matchedWos.filter((w) =>
                 w.quality === lockedQuality
                 && (!prevJobId || w.jobId === prevJobId)
+                && (!existingItem.meta?.sourceName || w.name === existingItem.meta.sourceName)
                 && (lockedValue === undefined || Math.abs(w.value - lockedValue) < 1e-6),
               );
               const sameSlotAvail = wos.reduce((s, w) => s + w.count, 0);
@@ -16293,6 +16361,10 @@ export class LifeWorld implements World {
             }
 
             const primaryWo = wos[0]!;
+            const wb = mergedWb.find(r => r.id === primaryWo.jobId);
+            if (wb && isDrinkWorkbenchRecipe(wb)) {
+              return { ok: false, text: '这批作品是饮品，不能按手工艺品上架。请在可售饮品的店铺选择饮品货源。' };
+            }
             if (namedWb && primaryWo.jobId !== namedWb.id) {
               return {
                 ok: false,
@@ -16312,18 +16384,7 @@ export class LifeWorld implements World {
               const take = Math.min(rem, w.count);
               w.count -= take;
               rem -= take;
-              woChunks.push({
-                jobId: w.jobId,
-                jobName: w.jobName,
-                domain: w.domain,
-                name: w.name,
-                quality: w.quality,
-                qualityLabel: w.qualityLabel,
-                ...(w.makerName ? { makerName: w.makerName } : {}),
-                count: take,
-                value: w.value,
-                createdAt: w.createdAt,
-              });
+              woChunks.push({ ...w, count: take });
             }
             itemMeta.jobId = primaryWo.jobId;
             itemMeta.jobName = primaryWo.jobName;
@@ -16429,17 +16490,7 @@ export class LifeWorld implements World {
               const take = Math.min(rem, p.qty);
               p.qty -= take;
               rem -= take;
-              pantryChunks.push({
-                ...(p.itemId ? { itemId: p.itemId } : {}),
-                ...(p.kind ? { kind: p.kind } : {}),
-                name: p.name,
-                qty: take,
-                origin: p.origin === 'ranch' ? 'ranch' : 'home-grown',
-                freshVeg: p.freshVeg,
-                unitCost: p.unitCost,
-                acquiredAt: p.acquiredAt,
-                ...(p.quality ? { quality: p.quality } : {}),
-              });
+              pantryChunks.push({ ...p, qty: take, origin: p.origin === 'ranch' ? 'ranch' : 'home-grown' });
             }
             itemMeta.origin = primaryP.origin;
             itemMeta.sourceName = primaryP.name;
@@ -16594,8 +16645,7 @@ export class LifeWorld implements World {
                 const take = Math.min(rem, d.qty);
                 d.qty -= take;
                 rem -= take;
-                const { id: _dishChunkId, qty: _dishChunkQty, ...dishRest } = d;
-                dishChunks.push({ ...dishRest, qty: take });
+                dishChunks.push({ ...d, qty: take });
               }
               /* 补货匹配已锁定货位时保留原货位属性，不让新批 field 覆盖旧槽位（效果键已严格一致）。 */
               if (!preserveExistingMainMealMeta) {
@@ -16675,6 +16725,7 @@ export class LifeWorld implements World {
               matchedDrinkWos = matchedDrinkWos.filter((w) =>
                 w.quality === lockedQuality
                 && w.jobId === prevJobId
+                && (!existingItem!.meta?.sourceName || w.name === existingItem!.meta.sourceName)
                 && (lockedValue === undefined || Math.abs(w.value - lockedValue) < 1e-6),
               );
             }
@@ -16711,18 +16762,7 @@ export class LifeWorld implements World {
                 const take = Math.min(rem, w.count);
                 w.count -= take;
                 rem -= take;
-                woChunks.push({
-                  jobId: w.jobId,
-                  jobName: w.jobName,
-                  domain: w.domain,
-                  name: w.name,
-                  quality: w.quality,
-                  qualityLabel: w.qualityLabel,
-                  ...(w.makerName ? { makerName: w.makerName } : {}),
-                  count: take,
-                  value: w.value,
-                  createdAt: w.createdAt,
-                });
+                woChunks.push({ ...w, count: take });
               }
               itemMeta.fromWorkOutput = true;
               itemMeta.jobId = primaryWo.jobId;
@@ -16799,7 +16839,7 @@ export class LifeWorld implements World {
 
         const serverQuality = normalizeServerShopQuality(resolvedClientQuality);
         // 配方快照（反馈④）：上架前在店主本机算好不可变效果摘要与限幅 buff/配点，跨机买家无需本地有自创配方。
-        if (!preserveExistingMainMealMeta) {
+        if (needQty > 0 && !preserveExistingMainMealMeta) {
           delete itemMeta.recipeSnapshot;
           delete itemMeta.customRecipe;
           delete itemMeta.sourceKind;
@@ -16820,12 +16860,13 @@ export class LifeWorld implements World {
           ...(params.itemId ? { itemId: params.itemId } : {}),
           itemName,
           itemKind,
-          quality: serverQuality,
+          quality: originalBatch?.quality ?? serverQuality,
           unitPrice,
           stock,
           ...(params.itemId ? { stockDelta } : {}),
-          portable: itemKind === 'drink' || itemKind === 'craft',
-          ...(Object.keys(itemMeta).length ? { meta: itemMeta } : {}),
+          portable: originalBatch ? originalBatch.portable : itemKind === 'drink' || itemKind === 'craft',
+          ...(originalBatch?.buffSlot ? { buffSlot: originalBatch.buffSlot } : {}),
+          ...(originalBatch ? { meta: originalBatch.meta } : Object.keys(itemMeta).length ? { meta: itemMeta } : {}),
         };
         activePending = {
           owner,
@@ -16852,8 +16893,8 @@ export class LifeWorld implements World {
       }
 
       const res = await hubUpsertFishShopItem(url, auth.token, activePending.shopId, activePending.payload, activePending.key);
-      if (generation !== this.stateGeneration || owner !== `${this.activeHubUrl()}|${auth.petId}`) {
-        return { ok: false, text: '生活档案刚刚被清理。' };
+      if (ownerChanged() || this.state.whale !== ledger) {
+        return { ok: false, text: '档案或店主已切换，请回原档核对上架结果。' };
       }
       if (ledger.shopRestock !== activePending) {
         return { ok: false, text: '同一笔小店上架已在另一请求中处理，未重复扣货。' };
@@ -16869,7 +16910,9 @@ export class LifeWorld implements World {
         delete ledger.shopRestock;
         rollbackShopRestock(activePending.rollback);
         this.saveDeliveredState();
-        return { ok: false, text: res.reason || '小店商品上架没成功，已退回备货成本与库存。' };
+        return { ok: false, text: res.errorCode === 'SHOP_ITEM_KIND_UNSUPPORTED'
+          ? '总服确认该业态不支持这类商品。本次预扣已退回，旧货可原样卖完、调价、减量或自行下架。'
+          : res.reason || '小店商品上架没成功，已退回备货成本与库存。' };
       }
 
       delete ledger.shopRestock;
@@ -16882,12 +16925,12 @@ export class LifeWorld implements World {
           res.item.itemName,
           res.item.quality,
           res.item.unitPrice,
-          activePending.payload.meta ?? res.item.meta,
+          res.item.meta,
         );
       }
       if (activePending.prepCost && activePending.prepCost > 0) {
         appendLedgerV2(this.opts.dataDir, {
-          id: `shop-restock-${now.getTime().toString(36)}-${randomUUID().slice(0, 6)}`,
+          id: activePending.key,
           ts: now.toISOString(),
           kind: 'expense',
           amount: activePending.prepCost,
@@ -16965,51 +17008,91 @@ export class LifeWorld implements World {
         return { ok: false, text: `未知的目标业态「${rawTarget}」，可选：${allLabels}；本次未扣鲸联券。` };
       }
       const targetType = targetDef.id as FishShopTypeId;
-      const curType = String(validDlcShop?.shopType || this.myShopCache?.shopType || '').trim();
-      if (targetType === curType) {
-        return { ok: false, text: `小店当前已经是「${targetDef.label}」，无需重复换业态，未扣鲸联券。` };
+      const feeWhale = calcShopTypeChangeFeeWhale(targetType);
+      const prior = shopLedger.shopRemodel;
+      const risk = '转行会撤下无法安全退回的库存。可先卖完或自愿下架，现备货不退实物、备料费和精力。本次未扣鲸联券。';
+      if (prior && (prior.owner !== shopOwner || prior.shopId !== shopId || prior.target !== targetType)) {
+        return { ok: false, text: '上次转行结果待核对，请用原店主、原店号和原目标业态核对回执。未发起新转行。' };
       }
-      const lastChanged = Number(dlc.shop.lastTypeChangedAtMs ?? 0);
-      if (lastChanged > 0 && now.getTime() - lastChanged < SHOP_TYPE_CHANGE_COOLDOWN_MS) {
-        const remMs = SHOP_TYPE_CHANGE_COOLDOWN_MS - (now.getTime() - lastChanged);
-        const remDays = Math.floor(remMs / 86_400_000);
-        const remHours = Math.max(1, Math.ceil((remMs % 86_400_000) / 3_600_000));
-        return {
-          ok: false,
-          text: `换业态 7 天冷却中（还剩约 ${remDays > 0 ? `${remDays}天${remHours}小时` : `${remHours}小时`}），本次未扣鲸联券。`,
-        };
-      }
-      if (curType === 'jazz_livehouse' || curType === 'cozy_bar') {
-        const gigCheck = await hubListShopGigs(url, auth.token, { shopId }).catch(() => ({
-          ok: false,
-          gigs: this.townShopGigsCache.filter((g) => g.shopId === shopId),
-        }));
-        const activeGigs = (gigCheck.gigs ?? []).filter((g) =>
-          g.shopId === shopId && (g.status === 'recruiting' || (g.status === 'scheduled' && Number(g.remainingSeats ?? 0) > 0)),
-        );
-        if (activeGigs.length > 0) {
+      if (!prior) {
+        if ([shopLedger.shopRestock, shopLedger.shopRemove].some(p => p?.owner === shopOwner && p.shopId === shopId)) {
+          return { ok: false, text: '有在途的上架或下架，请先核对原单，再决定是否转行。未扣鲸联券。' };
+        }
+        const mine = await loadManagedShop();
+        if (!mine || !registeredShopType(mine.shopType)) return unavailable;
+        const curType = mine.shopType;
+        const unsafe = mine.items.filter(it => it.stock > 0
+          && (!isShopItemKind(it.itemKind) || !targetDef.supportedItemKinds.includes(it.itemKind))
+          && !canReturnShopStock(it));
+        if (targetType !== curType && unsafe.length) {
+          const names = unsafe.map(it => `「${it.itemName}」×${it.stock}`).join('、');
+          return { ok: false, text: `${names} 暂不能随店转行。${risk}` };
+        }
+        if (targetType === curType) {
+          return { ok: false, text: `小店当前已经是「${targetDef.label}」，无需重复换业态，未扣鲸联券。` };
+        }
+        const lastChanged = Number(validDlcShop?.shopId === shopId ? validDlcShop.lastTypeChangedAtMs ?? 0 : 0);
+        if (lastChanged > 0 && now.getTime() - lastChanged < SHOP_TYPE_CHANGE_COOLDOWN_MS) {
+          const remMs = SHOP_TYPE_CHANGE_COOLDOWN_MS - (now.getTime() - lastChanged);
+          const remDays = Math.floor(remMs / 86_400_000);
+          const remHours = Math.max(1, Math.ceil((remMs % 86_400_000) / 3_600_000));
           return {
             ok: false,
-            text: '店里还有进行中的驻唱招募或演出排期，请先撤回招募或待演出结束后再换业态，未扣鲸联券。',
+            text: `换业态 7 天冷却中（还剩约 ${remDays > 0 ? `${remDays}天${remHours}小时` : `${remHours}小时`}），本次未扣鲸联券。`,
           };
         }
+        if (curType === 'jazz_livehouse' || curType === 'cozy_bar') {
+          const gigCheck = await hubListShopGigs(url, auth.token, { shopId }).catch(() => ({
+            ok: false,
+            gigs: this.townShopGigsCache.filter((g) => g.shopId === shopId),
+          }));
+          const activeGigs = (gigCheck.gigs ?? []).filter((g) =>
+            g.shopId === shopId && (g.status === 'recruiting' || (g.status === 'scheduled' && Number(g.remainingSeats ?? 0) > 0)),
+          );
+          if (activeGigs.length > 0) {
+            return {
+              ok: false,
+              text: '店里还有进行中的驻唱招募或演出排期，请先撤回招募或待演出结束后再换业态，未扣鲸联券。',
+            };
+          }
+        }
+        const knownBal = typeof this.bankInfo?.balance === 'number' ? this.bankInfo.balance : undefined;
+        if (knownBal !== undefined && knownBal < feeWhale) {
+          return {
+            ok: false,
+            text: `鲸联券余额不足（转行「${targetDef.label}」需 ${feeWhale} 鲸，当前仅 ${knownBal} 鲸），本次未扣鲸联券。`,
+          };
+        }
+        if (ownerChanged() || this.state.whale !== shopLedger) return unavailable;
       }
-      const feeWhale = calcShopTypeChangeFeeWhale(targetType);
-      const knownBal = typeof this.bankInfo?.balance === 'number' ? this.bankInfo.balance : undefined;
-      if (knownBal !== undefined && knownBal < feeWhale) {
-        return {
-          ok: false,
-          text: `鲸联券余额不足（转行「${targetDef.label}」需 ${feeWhale} 鲸，当前仅 ${knownBal} 鲸），本次未扣鲸联券。`,
-        };
+      const pending = prior ?? { owner: shopOwner, key: `shop-remodel-${randomUUID()}`, shopId, target: targetType, startedAtMs: now.getTime() };
+      if (!prior) {
+        shopLedger.shopRemodel = pending;
+        try {
+          this.persistState();
+        } catch {
+          delete shopLedger.shopRemodel;
+          return { ok: false, text: '无法保存转行请求号，未发起转行，未扣鲸联券。' };
+        }
       }
-      const upd = await hubUpdateFishShop(url, auth.token, shopId, { shopType: targetType, autoRemoveIncompatible: true });
-      if (generation !== this.stateGeneration || url !== this.activeHubUrl()) {
-        return { ok: false, text: '生活档案刚刚被清理或总服地址已切换，本次换业态已取消。' };
+      // 发出后结果未知，只读原键回执。旧服 404/405 或查无记录均不得再次 PATCH。
+      const upd = await hubUpdateFishShop(url, auth.token, shopId, { shopType: targetType, autoRemoveIncompatible: true },
+        5000, { key: pending.key, receiptOnly: !!prior });
+      if (ownerChanged() || this.state.whale !== shopLedger || shopLedger.shopRemodel !== pending) {
+        return { ok: false, text: '档案或店主已切换，请回原档核对转行结果。' };
       }
-      if (!upd.ok) {
-        return { ok: false, text: upd.reason || '换业态失败，未扣鲸联券。' };
+      if (!upd.ok && !prior && !upd.uncertain) {
+        delete shopLedger.shopRemodel;
+        this.saveDeliveredState();
+        return { ok: false, text: upd.errorCode === 'SHOP_REMODEL_UNRETURNABLE_STOCK' ? risk
+          : upd.reason || '换业态失败，未扣鲸联券。' };
       }
-      const removedItems = upd.removedItems ?? [];
+      if (!upd.ok || upd.shop?.ownerPetId !== auth.petId || upd.feeChargedWhale !== feeWhale || !upd.removedItems
+        || upd.removedItems.some(it => !isShopItemKind(it.itemKind) || targetDef.supportedItemKinds.includes(it.itemKind)
+          || (it.stock > 0 && !canReturnShopStock(it)))) {
+        return { ok: false, text: '转行回执未确认，原单已保留。请在原服核对回执，旧服可能暂不支持查询。不会再次发起收费转行，也不会猜测退货数量。' };
+      }
+      const removedItems = upd.removedItems;
       let restoredTotal = 0;
       const removedNames: string[] = [];
       for (const it of removedItems) {
@@ -17025,36 +17108,43 @@ export class LifeWorld implements World {
           );
         }
       }
-      const charged = typeof upd.feeChargedWhale === 'number' ? upd.feeChargedWhale : feeWhale;
-      if (typeof upd.whaleBalance === 'number' && this.bankInfo) {
-        this.bankInfo.balance = upd.whaleBalance;
+      const charged = upd.feeChargedWhale;
+      delete shopLedger.shopRemodel;
+      // 余额和店况是回执发生时的快照。迟到的回执只补库存和流水。
+      if (!prior) {
+        if (typeof upd.whaleBalance === 'number' && this.bankInfo) this.bankInfo.balance = upd.whaleBalance;
+        if (validDlcShop?.shopId === shopId) {
+          dlc.shop.shopType = targetType;
+          dlc.shop.lastTypeChangedAtMs = pending.startedAtMs;
+          dlc.shop.lastSyncedAt = now.toISOString();
+        }
+        this.touchShopCache(shopIdentity, shopId, {
+          shopType: targetType,
+          shopTypeName: targetDef.label,
+          ...(removedItems.length ? { mutateItems: (items) => items.filter((x) => !removedItems.some((r) => r.id === x.id)) } : {}),
+        }, now);
       }
-      dlc.shop.shopType = targetType;
-      dlc.shop.lastTypeChangedAtMs = now.getTime();
-      dlc.shop.lastSyncedAt = now.toISOString();
-      this.recordWhaleLedger({
-        id: `whale-shop-remodel-${shopId}-${now.getTime().toString(36)}`,
-        ts: now.toISOString(),
+      // 退货、清待办、待记流水一次落盘。按原请求号幂等刷账。
+      enqueuePendingWhaleLedger(shopLedger, {
+        id: pending.key,
+        ts: new Date(pending.startedAtMs).toISOString(),
         kind: 'expense',
         amount: charged,
         source: 'shop_remodel',
         balanceAfter: upd.whaleBalance,
         note: `小店换业态为「${targetDef.label}」`,
       });
-      this.touchShopCache(shopIdentity, shopId, {
-        shopType: targetType,
-        shopTypeName: targetDef.label,
-        ...(removedItems.length ? { mutateItems: (items) => items.filter((x) => !removedItems.some((r) => r.id === x.id)) } : {}),
-      }, now);
-      this.saveDeliveredState();
-      await this.execShopOpInner('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
+      if (this.saveDeliveredState()) this.flushPendingWhaleLedger();
+      if (!prior) await this.execShopOpInner('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.emitLifeBroadcast(now);
       const retNote = removedItems.length
-        ? `；原货架上 ${removedItems.length} 件不兼容商品（${removedNames.slice(0, 4).join('、')}${removedNames.length > 4 ? '等' : ''}）已自动下架并安全退库 ${restoredTotal} 份`
+        ? `，原货架不兼容商品（${removedNames.slice(0, 4).join('、')}）已下架，按回执退回现货 ${restoredTotal} 份`
         : '';
       return {
         ok: true,
-        text: `已支付 ${charged} 鲸将「${dlc.shop.name || shopId}」改造为「${targetDef.label}」（原有星级、货架规模与熟客集章已完整保留，7 天内不可再次换业态${retNote}）。`,
+        text: prior
+          ? `已核对原转行回执，当时转为「${targetDef.label}」共支付 ${charged} 鲸${retNote}。未重复收费，请刷新查看当前店况。`
+          : `已支付 ${charged} 鲸将「${dlc.shop.name || shopId}」改造为「${targetDef.label}」（保留星级、货架规模与熟客集章，7 天内不可再次换业态${retNote}）。`,
       };
     }
 
@@ -17072,6 +17162,9 @@ export class LifeWorld implements World {
         }
         activeRm = prevRm;
       } else {
+        if (shopLedger.shopRestock?.owner === shopOwner && shopLedger.shopRestock.itemId === itemId) {
+          return { ok: false, text: '该货位上次变更尚待核对，请先按原参数核对，再决定是否下架。' };
+        }
         activeRm = { owner: shopOwner, key: `shop-del-${randomUUID()}`, shopId, itemId };
         shopLedger.shopRemove = activeRm;
         try {
@@ -17083,8 +17176,8 @@ export class LifeWorld implements World {
       }
 
       const res = await hubRemoveFishShopItem(url, auth.token, activeRm.shopId, activeRm.itemId, activeRm.key);
-      if (generation !== this.stateGeneration || shopOwner !== `${this.activeHubUrl()}|${auth.petId}`) {
-        return { ok: false, text: '生活档案刚刚被清理。' };
+      if (ownerChanged() || this.state.whale !== shopLedger) {
+        return { ok: false, text: '档案或店主已切换，请回原档核对下架结果。' };
       }
       if (shopLedger.shopRemove !== activeRm) {
         return { ok: false, text: '同一笔下架已在另一请求中处理，未重复退库。' };
@@ -19736,6 +19829,7 @@ export class LifeWorld implements World {
             price?: number;
             unitPrice?: number;
             stock?: number;
+            stockDelta?: number;
             workOutputId?: string;
             gigId?: string;
             mode?: string;
@@ -19800,6 +19894,7 @@ export class LifeWorld implements World {
               status: statusVal,
               shopId: typeof shopArgs.shop_id === 'string'
                 ? shopArgs.shop_id
+                : typeof shopArgs.shopId === 'string' ? shopArgs.shopId
                 : (op !== 'item' && op !== 'remove_item' && op !== 'reprice' && typeof args?.stall_id === 'string' ? args.stall_id : undefined),
               itemId: typeof shopArgs.item_id === 'string' ? shopArgs.item_id : (typeof args?.stall_id === 'string' ? args.stall_id : undefined),
               itemName: item
@@ -19807,7 +19902,7 @@ export class LifeWorld implements World {
                 || (typeof shopArgs.itemName === 'string' ? shopArgs.itemName : undefined)
                 || (typeof shopArgs.item === 'string' ? shopArgs.item : undefined)
                 || (typeof shopArgs.name === 'string' ? shopArgs.name : undefined),
-              itemKind: typeof shopArgs.item_kind === 'string' ? shopArgs.item_kind : undefined,
+              ...(op === 'item' ? shopListingArgs(shopArgs, args) : {}),
               quality: typeof shopArgs.quality === 'string' ? shopArgs.quality : undefined,
               price: typeof args?.price === 'number'
                 ? args.price
@@ -19819,9 +19914,6 @@ export class LifeWorld implements World {
                 : (typeof shopArgs.unitPrice === 'number'
                   ? shopArgs.unitPrice
                   : (typeof args?.price === 'number' ? args.price : undefined)),
-              stock: typeof args?.stock === 'number'
-                ? args.stock
-                : (typeof shopArgs.stock === 'number' ? shopArgs.stock : undefined),
               workOutputId: typeof args?._workOutputId === 'string' ? args._workOutputId : (typeof shopArgs.work_output_id === 'string' ? shopArgs.work_output_id : undefined),
               gigId: typeof shopArgs.gig_id === 'string' ? shopArgs.gig_id : undefined,
               mode: typeof shopArgs.mode === 'string' ? shopArgs.mode : undefined,
@@ -27082,11 +27174,24 @@ export class LifeWorld implements World {
                 itemCount: validMyShopCache.items?.length ?? 0,
               }
             : { status: 'none' };
-        const myShopRemote = validMyShopCache
+        const myShopRemote = (validMyShopCache?.id === myShopSummary.shopId ? validMyShopCache : undefined)
           ?? (shopIdentity && myShopSummary.shopId
             ? this.townShopsCache.find((sp) => sp.id === myShopSummary.shopId && sp.ownerPetId === shopIdentity.petId)
             : undefined)
           ?? null;
+        const myOwner = shopIdentity && `${shopIdentity.hubUrl}|${shopIdentity.petId}`;
+        const { shopRestock, shopRemove, shopRemodel } = this.state.whale ?? {};
+        const pendingShopOps = [];
+        if (shopRestock && shopRestock.owner === myOwner) {
+          const { shopId, itemId, itemName, itemKind, unitPrice, stock } = shopRestock;
+          pendingShopOps.push({ method: 'upsertShopItem', label: `核对「${itemName}」上架或减量`, shopId, itemId, itemName, itemKind, unitPrice, stock });
+        }
+        if (shopRemove && shopRemove.owner === myOwner) {
+          pendingShopOps.push({ method: 'removeShopItem', label: '核对下架退货', shopId: shopRemove.shopId, itemId: shopRemove.itemId });
+        }
+        if (shopRemodel && shopRemodel.owner === myOwner) {
+          pendingShopOps.push({ method: 'changeShopType', label: '核对转行回执', shopId: shopRemodel.shopId, shopType: shopRemodel.target });
+        }
         const enrichShopItems = (items: HubFishShop['items']) => items.map((it) => ({
           ...it,
           effectSummary: describeShopItemEffect(it, mergedMarket.workbenches),
@@ -27217,7 +27322,10 @@ export class LifeWorld implements World {
           fishShopTiers: FISH_SHOP_SIZE_TIERS,
           myShop: {
             ...myShopSummary,
-            items: myShopRemote ? enrichShopItems(myShopRemote.items) : [],
+            pendingShopOps,
+            shelfReady: !!registeredShopType(myShopRemote?.shopType),
+            ...(myShopRemote ? { shopType: myShopRemote.shopType } : {}),
+            items: myShopRemote ? enrichShopItems(myShopRemote.items).map(it => ({ ...it, returnable: canReturnShopStock(it) })) : [],
           },
           townShops: this.townShopsCache.map((sp) => ({
             ...sp,
@@ -27804,11 +27912,11 @@ export class LifeWorld implements World {
               shopId: typeof raw?.shopId === 'string' ? raw.shopId : undefined,
               itemId: typeof raw?.itemId === 'string' ? raw.itemId : undefined,
               itemName: typeof raw?.itemName === 'string' ? raw.itemName : undefined,
-              itemKind: typeof raw?.itemKind === 'string' ? raw.itemKind : undefined,
+              ...(op === 'item' ? shopListingArgs(raw ?? {}) : {}),
+              reconcile: raw?.reconcile === true,
               quality: typeof raw?.quality === 'string' ? raw.quality : undefined,
               price: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : (raw?.price !== undefined ? Number(raw.price) : undefined),
               unitPrice: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : undefined,
-              stock: raw?.stock !== undefined ? Number(raw.stock) : undefined,
               workOutputId: typeof raw?.workOutputId === 'string' ? raw.workOutputId : undefined,
               sourceMode: raw?.sourceMode === 'inventory' || raw?.sourceMode === 'recipe' ? raw.sourceMode : undefined,
               penetrationOverride: typeof raw?.penetrationOverride === 'number' ? raw.penetrationOverride : undefined,

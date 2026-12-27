@@ -284,8 +284,13 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.match(openRes.text, /已开门营业/);
   const shopId = owner.world.state.dlcEstate.shop.shopId;
   assert.ok(shopId);
+  // 独立构造历史混售档。每组上新在合法业态进行，买家、NPC 和冬眠沿用含旧货的小酒馆。
+  const stockAs = async (shopType) => {
+    await pool.query('UPDATE fish_shops SET shop_type = $1 WHERE id = $2', [shopType, shopId]);
+  };
 
   // P0-1 防护：无库存禁止凭空上架 craft / produce，无钱禁止备货 lounge_ticket
+  await stockAs('craft_studio');
   const dryCraft = await owner.call('life_stall', {
     action: 'shop',
     item: '琉璃小风铃',
@@ -294,6 +299,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
     shop: { op: 'item', item_kind: 'craft', quality: 'exquisite' },
   });
   assert.match(dryCraft.text, /库存不足/);
+  await stockAs('agro_shop');
   const dryProd = await owner.call('life_stall', {
     action: 'shop',
     item: '甜霜番茄',
@@ -303,21 +309,21 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   });
   assert.match(dryProd.text, /不足/);
 
-  // 给店主注入真实工坊臻品（薄荷洋甘菊安神茶包）、真实自产番茄、足够自有资金与技艺熟练度
+  // 给店主注入真实工坊臻品（拍立得木框风光摆件）、真实自产番茄、足够自有资金与技艺熟练度
   owner.world.state.money.ownCash = 1200;
   owner.world.state.money.cash = 1200;
   owner.world.state.vitals.energy = 100;
   owner.world.state.skills.arts = 55;
   owner.world.state.skills.cook = 55;
-  const teaWb = WORKBENCH_RECIPES.find((w) => w.id === 'wb_calm_tea');
+  const craftWb = WORKBENCH_RECIPES.find((w) => w.id === 'wb_polaroid_frame');
   const realWo = addWorkOutputEntry(owner.world.state.workOutputs, {
-    jobId: teaWb.id,
-    jobName: teaWb.stationLabel,
-    domain: teaWb.domain,
-    name: teaWb.name,
+    jobId: craftWb.id,
+    jobName: craftWb.stationLabel,
+    domain: craftWb.domain,
+    name: craftWb.name,
     quality: 'exquisite',
     qualityLabel: '臻品',
-    value: teaWb.suggestedPrice,
+    value: craftWb.suggestedPrice,
     createdAt: now.toISOString(),
   });
   realWo.count = 6;
@@ -351,14 +357,15 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   });
   assert.match(badOp.text, /无效/);
 
+  await stockAs('craft_studio');
   const upCraft = await owner.call('life_stall', {
     action: 'shop',
-    item: teaWb.name,
+    item: craftWb.name,
     price: 18,
     stock: 6,
     shop: { op: 'item', item_kind: 'craft', quality: 'exquisite' },
   });
-  assert.match(upCraft.text, new RegExp(`臻品.*${teaWb.name}`));
+  assert.match(upCraft.text, new RegExp(`臻品.*${craftWb.name}`));
   assert.equal(owner.world.state.workOutputs.some((w) => w.id === realWo.id), false, '上架后必须实扣作品仓库存');
 
   const upSouvenir = await owner.call('life_stall', {
@@ -370,6 +377,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   });
   assert.match(upSouvenir.text, /手工流星小纸盒/);
 
+  await stockAs('agro_shop');
   const upProduce = await owner.call('life_stall', {
     action: 'shop',
     item: '甜霜番茄',
@@ -380,6 +388,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.match(upProduce.text, /甜霜番茄/);
   assert.equal(owner.world.state.pantry.some((p) => p.name === '甜霜番茄'), false, '上架后必须实扣储物篮自产鲜蔬');
 
+  await stockAs('cozy_bar');
   const cashBeforeLounge = owner.world.state.money.ownCash;
   const upLounge = await owner.call('life_stall', {
     action: 'shop',
@@ -397,7 +406,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.equal(panelList.fishShopCatalog.length, 6);
   const shopView = panelList.townShops.find((s) => s.id === shopId);
   assert.ok(shopView);
-  const craftItem = shopView.items.find((it) => it.itemName === teaWb.name);
+  const craftItem = shopView.items.find((it) => it.itemName === craftWb.name);
   const souvenirItem = shopView.items.find((it) => it.itemName === '手工流星小纸盒');
   const prodItem = shopView.items.find((it) => it.itemName === '甜霜番茄');
   const loungeItem = shopView.items.find((it) => it.itemName === '夜航微醺座');
@@ -416,12 +425,12 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
 
   // 4) 顾客通过 life_buy(source="shop") 消费：第1次买臻品 craft、第2次买 produce、第3次买 lounge_ticket 变老熟客
   const b1 = await guest.call('life_buy', { source: 'shop', stall_id: craftItem.id, quantity: 1 });
-  assert.match(b1.text, new RegExp(`臻品.*${teaWb.name}.*集章 1\\/3`));
-  const boughtCraft = guest.world.state.workOutputs.find((w) => w.name === teaWb.name);
+  assert.match(b1.text, new RegExp(`臻品.*${craftWb.name}.*集章 1\\/3`));
+  const boughtCraft = guest.world.state.workOutputs.find((w) => w.name === craftWb.name);
   assert.ok(boughtCraft);
   assert.equal(boughtCraft.quality, 'exquisite');
   assert.equal(boughtCraft.nonResellable, true);
-  const resellCraft = await guest.call('life_stall', { action: 'post', item: teaWb.name, _workOutputId: boughtCraft.id, price: 30, stock: 1 });
+  const resellCraft = await guest.call('life_stall', { action: 'post', item: craftWb.name, _workOutputId: boughtCraft.id, price: 30, stock: 1 });
   assert.match(resellCraft.text, /nonResellable|不可二次|禁/);
 
   const b2 = await guest.call('life_buy', { source: 'shop', stall_id: prodItem.id, quantity: 1 });
@@ -458,6 +467,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.doesNotMatch(useSouvenir.text, /激活加成/);
   assert.equal(guestRetry.world.state.activeItemBuffs?.length ?? 0, 0, '自由命名小店商品严禁给予工坊持久 Buff');
 
+  await stockAs('craft_studio');
   // 4c-2) 纪念品借用正式配方名称上架应被拦截（不扣库存且无 Buff）
   const disguiseSouvenir = addWorkOutputEntry(owner.world.state.workOutputs, {
     jobId: 'craft_clay',
@@ -471,7 +481,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   });
   const badRename = await owner.call('life_stall', {
     action: 'shop',
-    item: teaWb.name,
+    item: craftWb.name,
     price: 5,
     stock: 1,
     _workOutputId: disguiseSouvenir.id,
@@ -482,10 +492,10 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
 
   // 4c-3) 上架 201 断线重放 + 只改价 + 下架退库，全链路库存守恒
   const safeWo = addWorkOutputEntry(owner.world.state.workOutputs, {
-    jobId: teaWb.id,
-    jobName: teaWb.stationLabel,
-    domain: teaWb.domain,
-    name: teaWb.name,
+    jobId: craftWb.id,
+    jobName: craftWb.stationLabel,
+    domain: craftWb.domain,
+    name: craftWb.name,
     quality: 'fine',
     qualityLabel: '精品',
     value: 15,
@@ -495,7 +505,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   dropItemUpsertOnce = true;
   const dropPost = await owner.call('life_stall', {
     action: 'shop',
-    item: teaWb.name,
+    item: craftWb.name,
     price: 16,
     stock: 2,
     shop: { op: 'item', item_kind: 'craft' },
@@ -503,41 +513,41 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.match(dropPost.text, /回执未确认/);
   const replayPost = await owner.call('life_stall', {
     action: 'shop',
-    item: teaWb.name,
+    item: craftWb.name,
     price: 16,
     stock: 2,
     shop: { op: 'item', item_kind: 'craft' },
   });
   assert.match(replayPost.text, /摆进/);
-  const invLeftAfterPost = owner.world.state.workOutputs.filter((w) => w.jobId === teaWb.id).reduce((s, w) => s + w.count, 0);
+  const invLeftAfterPost = owner.world.state.workOutputs.filter((w) => w.jobId === craftWb.id).reduce((s, w) => s + w.count, 0);
   assert.equal(invLeftAfterPost, 2);
 
   const listMid = await owner.world.panelInvoke('career', 'listShops');
   const myItems = listMid.townShops.find((s) => s.id === shopId).items;
-  const fineTeaShelf = myItems.find((it) => it.itemName === teaWb.name && it.unitPrice === 16);
-  assert.ok(fineTeaShelf);
+  const fineCraftShelf = myItems.find((it) => it.itemName === craftWb.name && it.unitPrice === 16);
+  assert.ok(fineCraftShelf);
   const priceOnlyUpd = await owner.call('life_stall', {
     action: 'shop',
-    item: teaWb.name,
+    item: craftWb.name,
     price: 21,
     stock: 2,
-    shop: { op: 'item', item_kind: 'craft', item_id: fineTeaShelf.id },
+    shop: { op: 'item', item_kind: 'craft', item_id: fineCraftShelf.id },
   });
   assert.match(priceOnlyUpd.text, /21鲸×2/);
-  assert.equal(owner.world.state.workOutputs.filter((w) => w.jobId === teaWb.id).reduce((s, w) => s + w.count, 0), 2);
+  assert.equal(owner.world.state.workOutputs.filter((w) => w.jobId === craftWb.id).reduce((s, w) => s + w.count, 0), 2);
 
   const delistBack = await owner.call('life_stall', {
     action: 'shop',
-    shop: { op: 'remove_item', item_id: fineTeaShelf.id },
+    shop: { op: 'remove_item', item_id: fineCraftShelf.id },
   });
   assert.match(delistBack.text, /退回本地仓库/);
-  assert.equal(owner.world.state.workOutputs.filter((w) => w.jobId === teaWb.id).reduce((s, w) => s + w.count, 0), 4);
-  assert.ok(owner.world.state.workOutputs.filter((w) => w.jobId === teaWb.id).every((w) => w.value === 15), '下架退库不得按 21 鲸售价污染原估值 15');
+  assert.equal(owner.world.state.workOutputs.filter((w) => w.jobId === craftWb.id).reduce((s, w) => s + w.count, 0), 4);
+  assert.ok(owner.world.state.workOutputs.filter((w) => w.jobId === craftWb.id).every((w) => w.value === 15), '下架退库不得按 21 鲸售价污染原估值 15');
 
   // 4c-4) 第三轮巩固：下架断线/截断同键重放退库 + 禁混补品质 + 禁模糊多配方 + 牧场退库保原成本
   await owner.call('life_stall', {
     action: 'shop',
-    item: teaWb.name,
+    item: craftWb.name,
     price: 35,
     stock: 4,
     shop: { op: 'item', item_kind: 'craft' },
@@ -548,10 +558,10 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
 
   // 精品库存已清空，尝试往精品货位混补 1 件臻品 -> 必须拒绝
   const exqOne = addWorkOutputEntry(owner.world.state.workOutputs, {
-    jobId: teaWb.id,
-    jobName: teaWb.stationLabel,
-    domain: teaWb.domain,
-    name: teaWb.name,
+    jobId: craftWb.id,
+    jobName: craftWb.stationLabel,
+    domain: craftWb.domain,
+    name: craftWb.name,
     quality: 'exquisite',
     qualityLabel: '臻品',
     value: 15,
@@ -559,7 +569,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   });
   const mixQualRes = await owner.call('life_stall', {
     action: 'shop',
-    item: teaWb.name,
+    item: craftWb.name,
     price: 35,
     stock: 5,
     shop: { op: 'item', item_kind: 'craft', item_id: slot35.id },
@@ -567,13 +577,13 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.match(mixQualRes.text, /禁止将不同品质|不同品质或估值/);
   assert.equal(owner.world.state.workOutputs.find((w) => w.id === exqOne.id)?.count, 1);
 
-  // 模糊名「茶」同时命中两种配方 -> 必须拒绝
-  const fruitWb = WORKBENCH_RECIPES.find((w) => w.id === 'wb_fruit_coldbrew');
-  const fruitOne = addWorkOutputEntry(owner.world.state.workOutputs, {
-    jobId: fruitWb.id,
-    jobName: fruitWb.stationLabel,
-    domain: fruitWb.domain,
-    name: fruitWb.name,
+  // 模糊名「拍立得」同时命中两种配方 -> 必须拒绝
+  const albumWb = WORKBENCH_RECIPES.find((w) => w.id === 'wb_photo_polaroid_journal');
+  const albumOne = addWorkOutputEntry(owner.world.state.workOutputs, {
+    jobId: albumWb.id,
+    jobName: albumWb.stationLabel,
+    domain: albumWb.domain,
+    name: albumWb.name,
     quality: 'fine',
     qualityLabel: '精品',
     value: 14,
@@ -581,13 +591,13 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   });
   const fuzzyRes = await owner.call('life_stall', {
     action: 'shop',
-    item: '茶',
+    item: '拍立得',
     price: 25,
     stock: 2,
     shop: { op: 'item', item_kind: 'craft' },
   });
   assert.match(fuzzyRes.text, /禁止模糊混装/);
-  assert.equal(owner.world.state.workOutputs.find((w) => w.id === fruitOne.id)?.count, 1);
+  assert.equal(owner.world.state.workOutputs.find((w) => w.id === albumOne.id)?.count, 1);
 
   // 下架截断丢回执 -> 重试复用同一幂等键完整退回 4 件并保原估值 15
   truncateItemRemoveOnce = true;
@@ -604,10 +614,11 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.match(delReplay.text, /退回本地仓库/);
   assert.equal(owner.world.state.whale?.shopRemove, undefined);
   assert.equal(
-    owner.world.state.workOutputs.filter((w) => w.jobId === teaWb.id && w.quality === 'fine' && w.value === 15).reduce((s, w) => s + w.count, 0),
+    owner.world.state.workOutputs.filter((w) => w.jobId === craftWb.id && w.quality === 'fine' && w.value === 15).reduce((s, w) => s + w.count, 0),
     4,
   );
 
+  await stockAs('agro_shop');
   // 牧场羊毛(unitCost:3) 高价上架后下架 -> 原成本 3 与 origin=ranch 不变
   owner.world.state.pantry = addPantryItem(owner.world.state.pantry, {
     itemId: 'wool',
@@ -635,15 +646,16 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.equal(woolBatch?.unitCost, 3);
   assert.equal(woolBatch?.origin, 'ranch');
 
+  await stockAs('craft_studio');
   // 4c-5) 第四轮巩固：并发调整库存守恒（6->3 与 98->99）+ 农产品锁 itemId + 餐厅熟食锁 recipeId/品质/成本
-  const concPoolWo = owner.world.state.workOutputs.filter((w) => w.jobId === teaWb.id && w.quality === 'fine' && w.value === 15);
+  const concPoolWo = owner.world.state.workOutputs.filter((w) => w.jobId === craftWb.id && w.quality === 'fine' && w.value === 15);
   const concBaseInv = concPoolWo.reduce((s, w) => s + w.count, 0);
   assert.equal(concBaseInv, 4);
   concPoolWo[0].count += 96; // 补到 100 份便于同时测 6->3 与 98->99
 
   await owner.call('life_stall', {
     action: 'shop',
-    item: teaWb.name,
+    item: craftWb.name,
     price: 22,
     stock: 6,
     shop: { op: 'item', item_kind: 'craft' },
@@ -652,23 +664,24 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   const concSlot = concList1.townShops.find((s) => s.id === shopId).items.find((it) => it.unitPrice === 22);
   assert.ok(concSlot);
   await Promise.all([
-    owner.call('life_stall', { action: 'shop', item: teaWb.name, price: 22, stock: 3, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } }),
-    owner.call('life_stall', { action: 'shop', item: teaWb.name, price: 22, stock: 3, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } }),
+    owner.call('life_stall', { action: 'shop', item: craftWb.name, price: 22, stock: 3, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } }),
+    owner.call('life_stall', { action: 'shop', item: craftWb.name, price: 22, stock: 3, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } }),
   ]);
   const concList2 = await owner.world.panelInvoke('career', 'listShops');
   assert.equal(concList2.townShops.find((s) => s.id === shopId).items.find((it) => it.id === concSlot.id)?.stock, 3);
-  assert.equal(owner.world.state.workOutputs.filter((w) => w.jobId === teaWb.id && w.quality === 'fine' && w.value === 15).reduce((s, w) => s + w.count, 0), 97);
+  assert.equal(owner.world.state.workOutputs.filter((w) => w.jobId === craftWb.id && w.quality === 'fine' && w.value === 15).reduce((s, w) => s + w.count, 0), 97);
 
-  await owner.call('life_stall', { action: 'shop', item: teaWb.name, price: 22, stock: 98, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } });
+  await owner.call('life_stall', { action: 'shop', item: craftWb.name, price: 22, stock: 98, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } });
   await Promise.all([
-    owner.call('life_stall', { action: 'shop', item: teaWb.name, price: 22, stock: 99, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } }),
-    owner.call('life_stall', { action: 'shop', item: teaWb.name, price: 22, stock: 99, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } }),
+    owner.call('life_stall', { action: 'shop', item: craftWb.name, price: 22, stock: 99, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } }),
+    owner.call('life_stall', { action: 'shop', item: craftWb.name, price: 22, stock: 99, shop: { op: 'item', item_kind: 'craft', item_id: concSlot.id } }),
   ]);
   const concList3 = await owner.world.panelInvoke('career', 'listShops');
   assert.equal(concList3.townShops.find((s) => s.id === shopId).items.find((it) => it.id === concSlot.id)?.stock, 99);
-  assert.equal(owner.world.state.workOutputs.filter((w) => w.jobId === teaWb.id && w.quality === 'fine' && w.value === 15).reduce((s, w) => s + w.count, 0), 1);
+  assert.equal(owner.world.state.workOutputs.filter((w) => w.jobId === craftWb.id && w.quality === 'fine' && w.value === 15).reduce((s, w) => s + w.count, 0), 1);
   await owner.call('life_stall', { action: 'shop', shop: { op: 'remove_item', item_id: concSlot.id } });
 
+  await stockAs('agro_shop');
   // 农产品补货锁定 itemId：同成本胡萝卜不得混入土豆货位
   owner.world.state.pantry = addPantryItem(owner.world.state.pantry, {
     itemId: 'potato', name: '黄心土豆', qty: 5, origin: 'home-grown', unitCost: 2, freshVeg: true, acquiredAt: now.toISOString(),
@@ -688,6 +701,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.equal(owner.world.state.pantry.find((p) => p.itemId === 'potato')?.qty, 5);
   assert.equal(owner.world.state.pantry.find((p) => p.itemId === 'carrot')?.qty, 1);
 
+  await stockAs('restaurant');
   // 餐厅熟食严格按 (recipeId, quality, unitCost) 单批隔离
   owner.world.state.cookedDishes = addCookedDish(owner.world.state.cookedDishes ?? [], {
     name: '番茄鸡蛋汤', recipeId: 'tomato_egg_soup', qty: 5, quality: 'fine', qualityLabel: '精品',
@@ -798,6 +812,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   }));
   assert.equal(normPantry(manyPantry).length, 55);
 
+  await stockAs('agro_shop');
   // 4c-8) 第七轮巩固：农作物精确匹配优先、别名上架、跨鱼购买透传 meta.itemId、面板完整展示超过 40 批作品
   assert.equal(inferIngredientId('甜脆胡萝卜').itemId, 'carrot');
   assert.equal(inferIngredientId('红萝卜').itemId, 'carrot');
@@ -836,6 +851,7 @@ test('Batch3 跨仓 E2E：开店、mood_heal 橱窗、臻品透传、nonResellab
   assert.equal(fullSnap.career.workOutputs.length, 45);
   owner.world.state.workOutputs = prevWoSnapshot;
 
+  await stockAs('cozy_bar');
   // 4d) P0-1 店主同日重复调用 NPC 补位结算：第二次被单日上限 409 拦截
   const npcSettleRes = await owner.world.panelInvoke('career', 'settleShopNpc', { shopId, penetrationOverride: 0.6 });
   assert.equal(npcSettleRes.ok, true);

@@ -566,7 +566,7 @@ test('小店品质双记录 E2E：显式 common 锁等级、老档兼容、双�
 
   const owner = await makeFish('店主鱼');
   const openRes = await owner.call('life_stall', {
-    action: 'shop', shop: { op: 'open', name: '品质测试小店', shop_type: 'cozy_bar', size_tier: 'medium' },
+    action: 'shop', shop: { op: 'open', name: '品质测试小店', shop_type: 'agro_shop', size_tier: 'medium' },
   });
   assert.match(openRes.text, /已开门营业/);
   const shopId = owner.world.state.dlcEstate.shop.shopId;
@@ -620,7 +620,7 @@ test('小店品质双记录 E2E：显式 common 锁等级、老档兼容、双�
   const before3a = structuredClone(owner.world.state.pantry);
   const restockCommonWithOld = await owner.call('life_stall', {
     action: 'shop', item: '香葱与罗勒', price: 8, stock: 3,
-    shop: { op: 'item', item_kind: 'produce', quality: 'fine', item_id: explicitItem.id },
+    shop: { op: 'item', item_kind: 'produce', quality: explicitItem.quality, item_id: explicitItem.id },
   });
   assert.ok(!/摆进/.test(restockCommonWithOld.text), `显式 common 货位不应接受老无品质补货：${restockCommonWithOld.text}`);
   assert.deepEqual(owner.world.state.pantry, before3a, '拒绝补货零扣料');
@@ -632,7 +632,7 @@ test('小店品质双记录 E2E：显式 common 锁等级、老档兼容、双�
   const before3b = structuredClone(owner.world.state.pantry);
   const restockOldWithCommon = await owner.call('life_stall', {
     action: 'shop', item: '沙瓤西红柿', price: 8, stock: 3,
-    shop: { op: 'item', item_kind: 'produce', quality: 'fine', item_id: legacyItem.id },
+    shop: { op: 'item', item_kind: 'produce', quality: legacyItem.quality, item_id: legacyItem.id },
   });
   assert.ok(!/摆进/.test(restockOldWithCommon.text), `老档货位不应接受显式 common 补货：${restockOldWithCommon.text}`);
   assert.deepEqual(owner.world.state.pantry, before3b, '拒绝补货零扣料');
@@ -971,7 +971,7 @@ test('历史无 sourceQuality 键小店货位：补货锁空串拒绝、上传�
       const before = structuredClone(env.world.state.pantry);
       const r = await env.call('life_stall', {
         action: 'shop', item: '沙瓤西红柿', price: 8, stock: 3,
-        shop: { op: 'item', item_kind: 'produce', quality: 'fine', item_id: 'item_legacy' },
+        shop: { op: 'item', item_kind: 'produce', quality: legacyShelf.quality, item_id: 'item_legacy' },
       });
       assert.equal(/摆进/.test(r.text), false, `旧货位缺 sourceQuality 应按空串锁定并拒补：${r.text}`);
       assert.equal(env.state.itemPosts.length, 0, '拒绝补货不应发起上传');
@@ -994,7 +994,7 @@ test('历史无 sourceQuality 键小店货位：补货锁空串拒绝、上传�
       env.state.failItemPost = { status: 400, code: 'SIM_FAIL', message: '模拟上传失败' };
       const r = await env.call('life_stall', {
         action: 'shop', item: '沙瓤西红柿', price: 8, stock: 3,
-        shop: { op: 'item', item_kind: 'produce', quality: 'fine', item_id: 'item_legacy' },
+        shop: { op: 'item', item_kind: 'produce', quality: legacyShelf.quality, item_id: 'item_legacy' },
       });
       assert.equal(/摆进/.test(r.text), false, r.text);
       assert.equal(env.state.itemPosts.length, 1, '应尝试过上传后失败');
@@ -1014,7 +1014,7 @@ test('历史无 sourceQuality 键小店货位：补货锁空串拒绝、上传�
     const env = makeHubEnv({
       shops: [stubShop([structuredClone(legacyShelf)])],
       deleteResponse: {
-        returnedStock: 2, itemName: '沙瓤西红柿', itemKind: 'produce', quality: 'good', unitPrice: 8,
+        id: 'item_legacy', returnedStock: 2, itemName: '沙瓤西红柿', itemKind: 'produce', quality: 'good', unitPrice: 8,
         meta: { origin: 'home-grown', sourceName: '沙瓤西红柿', sourceUnitCost: 4, itemId: 'tomato' },
       },
     });
