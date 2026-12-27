@@ -2808,13 +2808,17 @@ export async function hubSetFishShopStatus(
   shopId: string,
   status: 'open' | 'hibernating',
   timeoutMs = 4000,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; status?: 'open' | 'hibernating'; starRating?: number; reason?: string }> {
   const res = await hubRequest<{ id: string; status: 'open' | 'hibernating'; starRating: number }>(
     hubUrl,
     `/v1/shops/${encodeURIComponent(shopId)}/status`,
-    { method: 'POST', token, body: { status }, timeoutMs },
+    { method: 'POST', token, body: { status }, timeoutMs, signal, strictEnvelope: true },
   );
-  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
+  if (!res.ok) return { ok: false, reason: res.errorMessage };
+  if (res.data?.id !== shopId || res.data.status !== status) {
+    return { ok: false, reason: '小店营业状态回执与本次操作不符，请刷新自家店况核对。' };
+  }
   return { ok: true, status: res.data.status, starRating: res.data.starRating };
 }
 
