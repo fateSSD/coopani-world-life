@@ -33,6 +33,7 @@ import {
   type DlcStaffContract,
 } from './dlc-estate.ts';
 import { creditWallet, debitWallet, reconcileExternalCashMutation } from './wallet.ts';
+import { consumeCuriositySpendOp, type CuriositySpendStateSlice } from './curiosity-guardrails.ts';
 
 export const ANNUAL_LEASE_DISCOUNT = 0.20;
 export const FARM_ANNUAL_MONTHLY_RENT = Math.round(LEASE_MONTHLY_RENT * (1 - ANNUAL_LEASE_DISCOUNT)); // 120
@@ -506,7 +507,12 @@ export function settleDlcEstateDaily(
         const pay = Math.min(staff.payPerHalfMonth, ownAvail);
         if (pay > 0) {
           const deb = debitWallet(state, { amount: pay, scope: 'own_only' });
-          if (deb.ok) staffPaid = round2(staffPaid + Math.abs(deb.ownDelta));
+          if (deb.ok) {
+            staffPaid = round2(staffPaid + Math.abs(deb.ownDelta));
+            if (staff.curiositySpendKey) {
+              consumeCuriositySpendOp(state as unknown as CuriositySpendStateSlice, staff.curiositySpendKey, Math.round(Math.abs(deb.ownDelta) * 100));
+            }
+          }
         }
         curMs += HALF_MONTH_MS;
         guard++;
@@ -532,7 +538,12 @@ export function settleDlcEstateDaily(
           const pay = Math.min(staff.payPerHalfMonth, ownAvail);
           if (pay > 0) {
             const deb = debitWallet(state, { amount: pay, scope: 'own_only' });
-            if (deb.ok) tripCaretakerPaid = round2(tripCaretakerPaid + Math.abs(deb.ownDelta));
+            if (deb.ok) {
+              tripCaretakerPaid = round2(tripCaretakerPaid + Math.abs(deb.ownDelta));
+              if (staff.curiositySpendKey) {
+                consumeCuriositySpendOp(state as unknown as CuriositySpendStateSlice, staff.curiositySpendKey, Math.round(Math.abs(deb.ownDelta) * 100));
+              }
+            }
           }
         }
         curMs += 86_400_000;

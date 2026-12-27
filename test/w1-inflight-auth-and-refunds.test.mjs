@@ -23,6 +23,7 @@ import { RECIPES, WORKBENCH_RECIPES, evaluateRecipe, evaluateWorkbenchRecipe, ap
 import { freshState, normalize } from '../src/state.ts';
 import { adoptPet, settlePetSitter } from '../src/home-pets.ts';
 import { applyPlant } from '../src/farm.ts';
+import { settleDlcEstateDaily } from '../src/estate-farming.ts';
 
 const NOW = new Date('2026-12-27T15:00:00+08:00');
 
@@ -396,4 +397,48 @@ test('取消返钱原桶冲正一次：团扇 store 未满 5 分钟取消后钱�
     assert.equal(again, 0);
     assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 800 });
   } finally { await f.cleanup(); }
+});
+
+test('出游临托未使用解约只释放原日未消费额度一次：无现金退款、不误冲其他消费、已实付不退', async () => {
+  // 原日有其他消费（20 元日限内先占 10 元临托，再买 8 元菜），解约只释放原合同的 1000 分
+  const f = await mkWorld({ curiosityDailySpendCap: 20 });
+  try {
+    f.money(400);
+    f.enterIdle();
+    const hired = await f.panel('hireDlcStaff', { role: 'trip_caretaker' });
+    assert.equal(hired.ok, true, hired.reason || '签约应通过护栏并占额');
+    assert.equal(f.world.state.money.ownCash, 400);
+    assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 1000 }, '签约先占原日额度');
+    const bought = await f.call('buy', { source: 'market', itemId: '青菜豆腐' });
+    assert.match(bought.text, /青菜豆腐/);
+    assert.equal(f.world.state.money.ownCash, 392);
+    assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 1800 });
+    const dismissed = await f.panel('dismissDlcStaff', { role: 'trip_caretaker' });
+    assert.equal(dismissed.ok, true);
+    assert.equal(f.world.state.money.ownCash, 392, '解约不得退现金');
+    assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 800 }, '只释放未消费 1000，不误冲 800 其他消费');
+    assert.equal(f.world.state.dlcEstate?.staffContracts?.length ?? 0, 0);
+    const again = await f.panel('dismissDlcStaff', { role: 'trip_caretaker' });
+    assert.equal(again.ok, false);
+    assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 800 }, '重复解约不得再次冲桶');
+  } finally { await f.cleanup(); }
+
+  // 实际已付的日费不退：到期出游扣 10 元后解约，原日桶仍记 1000
+  const f2 = await mkWorld({ curiosityDailySpendCap: 10 });
+  try {
+    f2.money(400);
+    f2.enterIdle();
+    const hired = await f2.panel('hireDlcStaff', { role: 'trip_caretaker' });
+    assert.equal(hired.ok, true, hired.reason || '签约应通过');
+    const staff = f2.world.state.dlcEstate?.staffContracts?.find((x) => x.role === 'trip_caretaker');
+    assert.ok(staff?.curiositySpendKey, '合同应绑定原日占用凭据');
+    const due = new Date(f2.clockRef.now.getTime() + 86_400_000 + 240_000);
+    const settled = settleDlcEstateDaily(f2.world.state, due, { inTrip: true });
+    assert.equal(settled.tripCaretakerPaid, 10);
+    assert.equal(f2.world.state.money.ownCash, 390);
+    const dismissed = await f2.panel('dismissDlcStaff', { role: 'trip_caretaker' });
+    assert.equal(dismissed.ok, true);
+    assert.equal(f2.world.state.money.ownCash, 390, '实际已付不退');
+    assert.deepEqual(f2.world.state.curiositySpendBuckets, { '2026-12-27': 1000 }, '已实付部分不释放');
+  } finally { await f2.cleanup(); }
 });

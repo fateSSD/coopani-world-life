@@ -48,6 +48,7 @@ import {
   refundCuriositySpendCents,
   refundCuriositySpendOp,
   releaseCuriosityReservation,
+  releaseUnusedCuriositySpendOp,
   reserveCuriositySpend,
   type CuriositySpendStateSlice,
 } from './curiosity-guardrails.ts';
@@ -22388,8 +22389,14 @@ export class LifeWorld implements World {
         if (action === 'unhire') {
           const staffRole = String(args?.staff_role ?? args?.role ?? '').trim().toLowerCase();
           if (staffRole === 'estate_hand' || staffRole === 'trip_caretaker') {
+            const staffSpendKeys = (this.state.dlcEstate?.staffContracts ?? [])
+              .filter((s) => s.role === staffRole && typeof s.curiositySpendKey === 'string')
+              .map((s) => s.curiositySpendKey as string);
             const dr = applyDismissDlcStaff(this.state, staffRole, now);
             if (!dr.ok) return { text: dr.reason ?? '当前未签约该项庄园雇员/临托服务。' };
+            for (const key of staffSpendKeys) {
+              releaseUnusedCuriositySpendOp(this.state as unknown as CuriositySpendStateSlice, key);
+            }
             if (generation !== this.stateGeneration) return cleared();
             this.saveDeliveredState();
             this.emitLifeBroadcast(now);
@@ -22700,8 +22707,14 @@ export class LifeWorld implements World {
         if (action === 'unhire') {
           const staffRole = String(args?.staff_role ?? args?.role ?? '').trim().toLowerCase();
           if (staffRole === 'estate_hand' || staffRole === 'trip_caretaker') {
+            const staffSpendKeys = (this.state.dlcEstate?.staffContracts ?? [])
+              .filter((s) => s.role === staffRole && typeof s.curiositySpendKey === 'string')
+              .map((s) => s.curiositySpendKey as string);
             const dr = applyDismissDlcStaff(this.state, staffRole, now);
             if (!dr.ok) return { text: dr.reason ?? '当前未签约该项庄园雇员/临托服务。' };
+            for (const key of staffSpendKeys) {
+              releaseUnusedCuriositySpendOp(this.state as unknown as CuriositySpendStateSlice, key);
+            }
             if (generation !== this.stateGeneration) return cleared();
             this.saveDeliveredState();
             this.emitLifeBroadcast(now);
@@ -29237,22 +29250,32 @@ export class LifeWorld implements World {
         if (method === 'hireDlcStaff') {
           const role = raw?.role === 'trip_caretaker' ? 'trip_caretaker' : 'estate_hand';
           const staffQuote = role === 'trip_caretaker' ? TRIP_CARETAKER_DAILY_FEE : STAFF_HALF_MONTH_PAY;
+          const staffOpKey = `dlcstaff:${randomUUID()}`;
           let staffGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           if (staffQuote > 0) {
-            staffGuard = this.guardAutonomousSpend(staffQuote, now, `hire_dlc_staff_${role}`);
+            staffGuard = this.guardAutonomousSpend(staffQuote, now, `hire_dlc_staff_${role}`, { opKey: staffOpKey });
             if (!staffGuard.ok) return { ok: false, reason: staffGuard.reason, ...marketPayload() };
           }
           const r = applyHireDlcStaff(this.state, role, now, { byUser: true });
           if (!r.ok) return { ok: false, reason: r.reason || '雇佣没成功。', ...marketPayload() };
-          if (staffGuard?.ok && staffGuard.idle) staffGuard.commit(this.state);
+          if (staffGuard?.ok && staffGuard.idle) {
+            if (r.contract) r.contract.curiositySpendKey = staffOpKey;
+            staffGuard.commit(this.state);
+          }
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
           return { ok: true, message: `已签约${role === 'trip_caretaker' ? '出游短期临托（¥10/天，在家 ¥0）' : '庄园半月后付雇员（¥120/15天）'} ✓`, ...marketPayload() };
         }
         if (method === 'dismissDlcStaff') {
           const role = raw?.role === 'trip_caretaker' ? 'trip_caretaker' : 'estate_hand';
+          const staffSpendKeys = (this.state.dlcEstate?.staffContracts ?? [])
+            .filter((s) => s.role === role && typeof s.curiositySpendKey === 'string')
+            .map((s) => s.curiositySpendKey as string);
           const r = applyDismissDlcStaff(this.state, role, now);
           if (!r.ok) return { ok: false, reason: r.reason || '解约没成功。', ...marketPayload() };
+          for (const key of staffSpendKeys) {
+            releaseUnusedCuriositySpendOp(this.state as unknown as CuriositySpendStateSlice, key);
+          }
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
           return { ok: true, message: `已解约${role === 'trip_caretaker' ? '出游短期临托' : '庄园半月后付雇员'} ✓`, ...marketPayload() };
