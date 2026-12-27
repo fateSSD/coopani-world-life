@@ -5327,6 +5327,7 @@ export class LifeWorld implements World {
         ...(cur.originPetId ? { originPetId: cur.originPetId } : {}),
         ...(cur.reservationId ? { reservationId: cur.reservationId } : {}),
         ...(cur.originDateKey ? { originDateKey: cur.originDateKey } : {}),
+        ...(typeof cur.feedReserveCents === 'number' ? { feedReserveCents: cur.feedReserveCents } : {}),
       });
       if (!posted.ok) {
         this.refundErrandRequestHoldDraft(draft, cur, now.getTime());
@@ -5513,6 +5514,7 @@ export class LifeWorld implements World {
         createdAt: now.toISOString(),
         originHubUrl,
         originPetId: originPetId || this.currentAuthPetId(),
+        feedReserveCents,
       };
       let createdReq: PendingErrandRequest | null = null;
       const pre = await this.runStateMutation<{ ok: boolean; reason?: string; text?: string; errorCode?: string }>(
@@ -16902,9 +16904,23 @@ export class LifeWorld implements World {
         const generation = this.stateGeneration;
         const url = this.activeHubUrl();
         const stale = () => generation !== this.stateGeneration || url !== this.activeHubUrl();
+        const isBankWrite = name !== 'life_whale_bank_info';
+        // 银行写入在发起处冻结来源/原日（用于购汇自主护栏），异步后只允许保留或收紧，不能因晚到真人/切模式改判人工。
+        const intentSource = isBankWrite ? this.captureSpendSource(now) : null;
+        let bankIntentPetId = isBankWrite ? this.currentAuthPetId() : '';
+        const bankIdentityChanged = (authPetId: string): boolean => {
+          if (!bankIntentPetId) return false;
+          if (authPetId && authPetId !== bankIntentPetId) return true;
+          const live = this.currentAuthPetId() || this.hubAuth?.petId || '';
+          return Boolean(live) && live !== bankIntentPetId;
+        };
         await this.settleBeforeTool(now);
         const auth = await this.ensureHubReady(generation);
         if (!auth || stale()) return { text: '总服身份未就绪。' };
+        if (isBankWrite) {
+          if (!bankIntentPetId) bankIntentPetId = auth.petId;
+          else if (bankIdentityChanged(auth.petId)) return { text: '总服身份已变化，本次未发起鲸联储业务。' };
+        }
         if (name === 'life_whale_bank_info') {
           this.bankInfoLastAttemptAt = this.now().toISOString();
           const res = await hubRequest<BankInfo>(url, `/v1/whale-bank/info?includeDeposits=${args.includeDeposits === false ? 0 : 1}`, { token: auth.token });
@@ -16951,7 +16967,8 @@ export class LifeWorld implements World {
         this.bankWriting = true;
         try {
           const currency = await this.checkMarket(url, auth.token, generation);
-          if (stale() || currency !== 'whale') {
+          if (stale() || bankIdentityChanged(auth.petId) || currency !== 'whale') {
+            if (stale() || bankIdentityChanged(auth.petId)) return { text: '当前总服地址或活动身份已变化，本次未发起鲸联储业务。' };
             return { text: currency === 'legacy' ? '当前总服使用元结算，尚未启用鲸联储。' : '暂时无法确认鲸联储状态，未发起新业务。' };
           }
           const exchange = name === 'life_whale_exchange';
@@ -16973,10 +16990,11 @@ export class LifeWorld implements World {
           // 四类银行写入（购汇/结汇/开存/支取）都必须在首次请求前持久化非空幂等键，重载重试沿用原键。
           const exchangeKeyForOp = ledger.pending ? ledger.pending.key : randomUUID();
           const exchangeOpKey = buy ? `exchange:${exchangeKeyForOp}` : '';
-          let exchangeGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
+          let exchangeIdleAuth: { dateKey: string; amountCents: number } | null = null;
           if (buy && !ledger.pending) {
-            exchangeGuard = this.guardAutonomousSpend(amount, now, 'whale_exchange', { opKey: exchangeOpKey });
-            if (!exchangeGuard.ok) return { text: exchangeGuard.reason };
+            const re = this.recheckSpendSource(intentSource!, amount, 'whale_exchange');
+            if (!re.ok) return { text: re.reason };
+            if (re.idle) exchangeIdleAuth = { dateKey: re.dateKey, amountCents: re.amountCents };
           }
           const owner = `${url}|${auth.petId}`;
           if (ledger.pending && (ledger.pending.owner !== owner || ledger.pending.path !== path
@@ -16988,7 +17006,10 @@ export class LifeWorld implements World {
             if (buy && !debitWallet(this.state, { amount, scope: 'own_only', countAsSpent: false }).ok) {
               return { text: '自有资金不足，购汇不能动用零花钱。' };
             }
-            if (exchangeGuard?.ok && exchangeGuard.idle) exchangeGuard.commit(this.state);
+            if (exchangeIdleAuth) {
+              recordCuriositySpendCents(this.state as unknown as CuriositySpendStateSlice, exchangeIdleAuth.dateKey, exchangeIdleAuth.amountCents, exchangeIdleAuth.dateKey);
+              recordCuriositySpendOp(this.state as unknown as CuriositySpendStateSlice, exchangeOpKey, exchangeIdleAuth.dateKey, exchangeIdleAuth.amountCents, now.getTime());
+            }
             ledger.pending = { owner, key: exchangeKeyForOp, path, body };
             try { this.persistState(this.state); } catch {
               this.state.money = before;

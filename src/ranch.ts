@@ -1352,6 +1352,8 @@ export interface PendingFarmErrand {
   /** 原预占凭据：工钱与可预见饲料等总承诺在发单时原日预占，未消费部分在完成/取消时释放。 */
   reservationId?: string;
   originDateKey?: string;
+  /** 发单时按原工作范围/栏位可预见并冻结的饲料上限（分）：跨日完成也不得超过它去喂新一天未约任务。 */
+  feedReserveCents?: number;
 }
 
 /** 发单前可预见饲料总承诺（未喂栏位按今日饲料费计），用于签单日预占与 50 底线核算。 */
@@ -1385,6 +1387,8 @@ export interface PendingErrandRequest {
   /** 预扣时冻结的原服与原发单人：换身份/换服后不得在新身份下重发，保留原键待原身份核对。 */
   originHubUrl?: string;
   originPetId?: string;
+  /** 发单时冻结的可预见饲料总承诺（分），完成时按原范围/上限核销。 */
+  feedReserveCents?: number;
 }
 
 export interface NeighborErrandQuote {
@@ -1482,6 +1486,7 @@ function normPendingErrand(raw: unknown): PendingFarmErrand | null {
     ...(typeof o.originPetId === 'string' && o.originPetId.trim() ? { originPetId: o.originPetId.trim().slice(0, 120) } : {}),
     ...(typeof o.reservationId === 'string' && o.reservationId.trim() ? { reservationId: o.reservationId.trim().slice(0, 160) } : {}),
     ...(typeof o.originDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.originDateKey) ? { originDateKey: o.originDateKey } : {}),
+    ...(Number.isFinite(Number(o.feedReserveCents)) && Number(o.feedReserveCents) >= 0 ? { feedReserveCents: Math.round(Number(o.feedReserveCents)) } : {}),
   };
 }
 
@@ -1517,6 +1522,7 @@ function normPendingErrandRequest(raw: unknown): PendingErrandRequest | null {
     ...(typeof o.originDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.originDateKey) ? { originDateKey: o.originDateKey } : {}),
     ...(typeof o.originHubUrl === 'string' && o.originHubUrl.trim() ? { originHubUrl: o.originHubUrl.trim().slice(0, 300) } : {}),
     ...(typeof o.originPetId === 'string' && o.originPetId.trim() ? { originPetId: o.originPetId.trim().slice(0, 120) } : {}),
+    ...(Number.isFinite(Number(o.feedReserveCents)) && Number(o.feedReserveCents) >= 0 ? { feedReserveCents: Math.round(Number(o.feedReserveCents)) } : {}),
   };
 }
 
@@ -1666,7 +1672,7 @@ function runHelperTasksForDate(
   state: HelperHostState,
   mode: Exclude<HelperMode, 'off'>,
   dayDate: Date,
-  opts: { skipWage: boolean; yieldBonuses?: HelperYieldBonuses },
+  opts: { skipWage: boolean; yieldBonuses?: HelperYieldBonuses; feedBudgetCents?: number },
 ): HelperDayStep {
   const dayKey = fmtLocalDay(dayDate);
   const nowMs = dayDate.getTime();
@@ -1727,13 +1733,20 @@ function runHelperTasksForDate(
   // 2) 给当天未喂食的鸡/牛/鱼喂食（实扣对应饲料费，钱不够时跳过喂食）
   let fed = 0;
   let feedPaid = 0;
+  let feedSpentCents = 0;
+  const feedBudgetCents = typeof opts.feedBudgetCents === 'number' && Number.isFinite(opts.feedBudgetCents)
+    ? Math.max(0, Math.round(opts.feedBudgetCents)) : undefined;
   reconcileExternalCashMutation(state.money);
   for (const pen of state.ranch.pens) {
     if (pen.fedDay === dayKey) continue;
     const def = findAnimal(pen.animalId) ?? ANIMALS[0];
+    const costCents = Math.max(0, Math.round((Number(def.feedCost) || 0) * 100));
+    // 邻里委托跨日完成：只在发单时冻结的原工作范围/饲料授权上限内喂食，不扩大到新一天未约任务。
+    if (feedBudgetCents !== undefined && feedSpentCents + costCents > feedBudgetCents) continue;
     const debFeed = debitWallet(state, { amount: def.feedCost, scope: 'own_only' });
     if (!debFeed.ok) continue;
     feedPaid += def.feedCost;
+    feedSpentCents += costCents;
     pen.feedCount += 1;
     pen.fedAt = dayDate.toISOString();
     pen.fedDay = dayKey;
@@ -1935,6 +1948,7 @@ export function recordPostedNeighborErrand(
     originPetId?: string;
     reservationId?: string;
     originDateKey?: string;
+    feedReserveCents?: number;
   },
 ): { ok: boolean; reason?: string; errand?: PendingFarmErrand } {
   const wage = Math.round(Number(opts.wage));
@@ -1968,6 +1982,7 @@ export function recordPostedNeighborErrand(
     ...(typeof opts.originPetId === 'string' && opts.originPetId.trim() ? { originPetId: opts.originPetId.trim().slice(0, 120) } : {}),
     ...(typeof opts.reservationId === 'string' && opts.reservationId.trim() ? { reservationId: opts.reservationId.trim().slice(0, 160) } : {}),
     ...(typeof opts.originDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(opts.originDateKey) ? { originDateKey: opts.originDateKey } : {}),
+    ...(Number.isFinite(Number(opts.feedReserveCents)) && Number(opts.feedReserveCents) >= 0 ? { feedReserveCents: Math.round(Number(opts.feedReserveCents)) } : {}),
   };
   state.farmHelper.pendingErrand = errand;
   const ids = state.farmHelper.errandStallIds ?? (state.farmHelper.errandStallIds = []);
@@ -1992,7 +2007,11 @@ export function applyNeighborErrandCompleted(
   const errandReservationId = pe?.reservationId;
   const errandOriginDateKey = pe?.originDateKey;
   const errandStallId = pe?.stallId ?? opts.stallId ?? '';
-  const step = runHelperTasksForDate(state, mode, now, { skipWage: true, yieldBonuses: opts.yieldBonuses });
+  const step = runHelperTasksForDate(state, mode, now, {
+    skipWage: true,
+    yieldBonuses: opts.yieldBonuses,
+    ...(typeof pe?.feedReserveCents === 'number' ? { feedBudgetCents: pe.feedReserveCents } : {}),
+  });
   state.farmHelper.pendingErrand = null;
   // 完成结算：实际发生的饲料费从原日总承诺预占里核销并记入原日桶，其余未消费部分释放（自喂/无需喂食时不扣）。
   if (errandReservationId) {
