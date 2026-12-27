@@ -188,13 +188,12 @@ async function mountPanel(panel, snapshot, world, panelName, extra = {}) {
 
 /* --------------------------------------------------------------- 1. 红线与结构 --------------------------------------------------------------- */
 
-test('DLC3-3.1 红线：ENV_PROMPT/token-budget 对 d816952、describe.json 对 2705c60 均 0 字节 diff；顶导严格 7 项零新增', () => {
-  // 版本清单随发版更新，不在此冻结
+test('DLC3-3.1 红线：日程版 ENV_PROMPT 和 describe.json、d816952 的 token-budget 均 0 字节 diff。顶导零新增', () => {
   for (const file of ['ENV_PROMPT.md', 'test/token-budget.test.mjs']) {
-    assert.equal(sha1(lf(read(file))), sha1(lf(gitShow(MAIN, file))), `${file} 必须 0 字节变动`);
+    const expected = file === 'ENV_PROMPT.md' ? '21f4e5b762ebc76c248abc1b1f579a114a4af144' : sha1(lf(gitShow(MAIN, file)));
+    assert.equal(sha1(lf(read(file))), expected, `${file} 必须 0 字节变动`);
   }
-  // P3 提前开席扩展：life_social action 枚举描述追加 settle（+7 chars，其余 0 改动）后最新 describe.json LF SHA-1
-  assert.equal(sha1(lf(read('describe.json'))), '77f5e2e06a02fe235966c723eda3e73c08e5c114', 'describe.json LF SHA-1 须与提前开席锁定基线一致');
+  assert.equal(sha1(lf(read('describe.json'))), 'c696978c293a11d55fa83b8af8247ea7a638e6db', 'describe.json LF SHA-1 须与日程与规划版一致');
   // UiTabId 仍为 7 项；UiModSlotPoint 仅追加 career_academy_extra
   const ui = read('src/ui-v2.ts');
   const tabs = ui.match(/export type UiTabId = ([^;]+);/)[1].match(/'([^']+)'/g).map((x) => x.slice(1, -1));

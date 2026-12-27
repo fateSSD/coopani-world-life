@@ -1081,3 +1081,87 @@ test('life_intent schedule：list 展示待办自定义日常编号，done 可�
   assert.equal(dup.isError, true);
   assert.match(dup.text, /已经勾过了/);
 });
+
+test('当前面板外部写入同步空闲概览、子页和跨月列表，较早的读回迟到不覆盖新快照', async (t) => {
+  const dir = tmp('life-schedule-live-');
+  const w = makeWorld(dir, {}, () => new Date(2026, 11, 31, 10));
+  const previous = { document: globalThis.document, window: globalThis.window };
+  const doc = makeDom();
+  const create = doc.createElement;
+  doc.createElement = (tag) => Object.assign(create(tag), {
+    style: { setProperty() {} }, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+  });
+  doc.createTextNode = (textContent) => ({ textContent, children: [], attrs: {} });
+  globalThis.document = doc;
+  globalThis.window = { document: doc };
+  let dispose;
+  t.after(() => {
+    dispose?.();
+    Object.assign(globalThis, previous);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { default: { panels } } = await import('../web/panel-3.15.1.js?schedule-live');
+  const root = doc.createElement('div');
+  const timers = new Set();
+  const add = async (what, when) => {
+    const res = await w.tools().find((x) => x.name === 'life_intent').handler({ topic: 'schedule', action: 'add_event', what, when });
+    assert.match(res.text, /已写入/);
+  };
+  const delayed = Promise.withResolvers();
+  let delayNext = false;
+  const tick = async () => {
+    const timer = [...timers].find((x) => x.ms === 30000);
+    assert.ok(timer);
+    timers.delete(timer);
+    await timer.fn();
+  };
+  const get = (key, value) => findAll(root, (e) => e.attrs?.[key] === value)[0];
+  const switchTo = async (tab) => {
+    get('data-sub-tab', tab).listeners.click();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  dispose = await panels.now.mount({
+    root, language: 'zh',
+    invoke: (method, args) => {
+      if (delayNext && method === 'scheduleSnapshot') { delayNext = false; return delayed.promise; }
+      return w.webUi().invoke('now', method, args ?? []);
+    },
+    timeout: (fn, ms) => { const timer = { fn, ms }; timers.add(timer); return timer; },
+    clearTimeout: (timer) => timers.delete(timer),
+  });
+  const card = get('data-lf-card', 'schedule-today');
+  await add('今日外部', '2026-12-31 18:00');
+  await tick();
+  assert.match(card.textContent, /18:00 今日外部/);
+  await switchTo('schedule');
+  const sub = get('data-now-schedule-sec', '1');
+  assert.match(sub.textContent, /今日外部/);
+  const old = await w.webUi().invoke('now', 'scheduleSnapshot', []);
+  delayNext = true;
+  const waiting = tick();
+  await add('写入更晚', '2026-12-31 20:00');
+  for (let i = 0; i < 14; i++) await add('靠后' + i, '2027-01-16');
+  await add('跨月散步', '2027-01-01 19:00');
+  await add('很远一条', '2027-06-30 15:30');
+  await switchTo('overview');
+  await switchTo('schedule');
+  assert.match(sub.textContent, /2027年1月1日 19:00 · 跨月散步/);
+  assert.match(card.textContent, /20:00 写入更晚/);
+  delayed.resolve(old);
+  await waiting;
+  assert.match(card.textContent, /20:00 写入更晚/);
+  assert.match(sub.textContent, /2027年1月1日 19:00 · 跨月散步/);
+  assert.doesNotMatch(sub.textContent, /很远一条/);
+  const more = findAll(sub, (e) => e.tagName === 'BUTTON' && e.textContent.startsWith('显示更多'))[0];
+  more.listeners.click();
+  assert.match(sub.textContent, /2027年6月30日 15:30 · 很远一条/);
+  await add('轮询外部', '2026-12-31 22:00');
+  await tick();
+  assert.match(card.textContent, /22:00 轮询外部/);
+  assert.match(sub.textContent, /轮询外部/);
+  assert.match(sub.textContent, /很远一条/);
+  assert.equal([...timers].filter((x) => x.ms === 30000).length, 1);
+  dispose();
+  dispose = null;
+  assert.equal(timers.size, 0);
+});

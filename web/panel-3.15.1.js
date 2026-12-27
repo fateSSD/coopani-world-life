@@ -3545,7 +3545,7 @@ const HELP_TOPICS = Object.freeze({
     title: '每周常态模板',
     what: '把固定的日常按「星期几」排进一周模板，比如周一到周五打工、周六练爱好；也可以给某一天单独设成「出游日」或「彻底躺平日」。',
     how: [
-      '在下方填写名称、选类别、时段和星期几，可填提醒时间，点「添加日常」保存；每条日常右侧可停用或删除。',
+      '填写名称、类别、时段和星期几，点「添加日常」。也可说“把每周一、三晚上七点散步记进日程与规划”。桌宠记录为自定义日常，可在这里停用或删除。',
       '勾选「外出或生病时自动暂挂」后，桌宠在旅途、生病或熬夜虚弱时，这条日常会先搁置并静音提醒。',
       '选一个日期并选「出游日」「彻底躺平日」或「照常」，点「设置这一天」即可单独覆盖那一天的安排。',
     ],
@@ -3554,7 +3554,7 @@ const HELP_TOPICS = Object.freeze({
     title: '日历与重要日期',
     what: '在这里写下出游、目标或待办并指定日期，日历格会标出来；庄园租约的到期与扣费日、双周雅集的截稿与揭晓日也会自动出现在同一张日历上。',
     how: [
-      '填写事项、日期（可选提醒时间）和类别后点「添加日程」；也可以直接在聊天里和桌宠商量，让桌宠帮你记下来。',
+      '例如说“把明晚七点散步记进日程与规划”。单次待办按当地时间显示，备忘、闹钟和愿望单各自独立。跨月或远期安排请看下方列表，点「显示更多」继续查看。',
       '已经排好的事项可以「标完成」「顺延到明天」或「删除」；重要日期会在前一天提醒一次。',
       '如果有进行中的同行约定但日期还没定，这里会显示「日期待定」，不会在日历上乱标。',
     ],
@@ -3588,7 +3588,7 @@ function ensureScheduleStyle(root) {
   const s = doc.createElement('style');
   s.id = SCHEDULE_STYLE_ID;
   s.textContent = `
-.lf-sch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
+.lf-sch-grid { display: grid; align-items: start; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
 .lf-sch-grid > * { min-width: 0; }
 .lf-sch-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 .lf-sch-cal > * { min-width: 0; }
@@ -3599,6 +3599,15 @@ function ensureScheduleStyle(root) {
 .lf-sch-day .m { font-size: 10.5px; line-height: 1.3; overflow-wrap: anywhere; }
 .lf-sch-item { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px dashed var(--border-soft); }
 .lf-sch-item:last-child { border-bottom: 0; }
+.lf-sch-item > span { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.lf-sch-grid .lf-input, .lf-sch-grid select { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.lf-sch-grid .lf-form-row { flex-wrap: wrap; }
+.lf-sch-grid .lf-card { overflow-wrap: anywhere; }
+.lf-sch-cal .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lf-sch-day .m.time { font-size: 10px; line-height: 1.4; font-variant-numeric: tabular-nums; letter-spacing: -0.4px; }
+.lf-sch-grid .lf-sch-events { max-height: 26rem; overflow-y: auto; }
+:root[data-theme="dark"] .lf-sch-grid input,
+:root[data-color-mode="dark"] .lf-sch-grid input { color-scheme: dark; }
 .lf-sch-num { flex: 0 0 9em; width: 9em; }
 .lf-sch-check { flex: 0 0 auto; width: 16px; height: 16px; min-width: 16px; margin: 2px 0 0; padding: 0; accent-color: var(--accent); cursor: pointer; vertical-align: middle; }
 .lf-chip > .lf-sch-check { margin-top: 0; width: 14px; height: 14px; min-width: 14px; }
@@ -3638,6 +3647,14 @@ const schedMonthDay = (dateKey) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ''));
   return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateKey || '');
 };
+const schedFullDate = (key) => `${key.slice(0, 4)}年${schedMonthDay(key)}`;
+const schedZone = (zone) => {
+  if (zone === '本机时区') return zone;
+  try {
+    return new Intl.DateTimeFormat('zh-CN', { timeZone: zone, timeZoneName: 'longGeneric' })
+      .formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value || '当地时间';
+  } catch { return '当地时间'; }
+};
 const schedDateOk = (v) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || ''));
   if (!m) return false;
@@ -3657,10 +3674,11 @@ function renderScheduleTodayCard(box, s, modal) {
   const chips = el('div', 'lf-chips');
   const dayLine = el('p', 'lf-muted', `${schedMonthDay(s.dateKey)} ${s.weekdayLabel || ''}${s.overrideLabel ? ` · 今天是${s.overrideLabel}` : ''}`);
   box.append(dayLine);
-  if (!s.items || !s.items.length) chips.append(el('span', 'lf-chip', '今天没有排安排'));
+  if (!s.items || !s.items.length) chips.append(el('span', 'lf-chip', '今天没有安排'));
   for (const it of s.items || []) {
+    const title = it.time ? `${it.time} ${it.title}` : it.title;
     chips.append(el('span', it.status === 'done' ? 'lf-chip good' : it.status === 'suspended' ? 'lf-chip warn' : 'lf-chip',
-      it.status === 'done' ? `已完成：${it.title}` : it.status === 'suspended' ? `已暂挂：${it.title}（${it.suspendLabel || ''}）` : `待做：${it.title}`));
+      it.status === 'done' ? `已完成：${title}` : it.status === 'suspended' ? `已暂挂：${title}（${it.suspendLabel || ''}）` : `待做：${title}`));
   }
   box.append(chips);
   if (s.travelGateLabel) box.append(el('p', 'lf-note-line', s.travelGateLabel));
@@ -4873,6 +4891,15 @@ const panels = {
         scheduleSec.setAttribute('data-now-schedule-sec', '1');
         let scheduleUnmount = null;
         let scheduleMounted = false;
+        let refreshSchedule = null;
+        let currentToday = null;
+        let overviewRead = 0;
+        const acceptToday = (snap) => {
+          const today = snap?.uiV2?.scheduleToday;
+          if (!alive || !today || (currentToday?.revision ?? 0) > (today.revision ?? 0)) return;
+          currentToday = today;
+          renderScheduleTodayCard(scheduleTodayBox, today, modal);
+        };
         const subLine = el('p', 'lf-sub', '实时观察需求、五维心情、意向与软节律；日常作息与去向由桌宠自己拿主意。');
         const heroChipsBox = el('div', 'lf-hero-chips');
         heroChipsBox.hidden = true;
@@ -4919,6 +4946,7 @@ const panels = {
           if (targetPanel === 'now') {
             subTab = targetSubTab === 'schedule' ? 'schedule' : 'overview';
             render(lastSnap);
+            refreshSchedule?.();
             return;
           }
           if (ctx && typeof ctx.onSelectTab === 'function') {
@@ -4933,6 +4961,8 @@ const panels = {
             ...ctx,
             root: scheduleSec,
             embedded: true,
+            onReady: (refresh) => { refreshSchedule = refresh; overviewRead++; },
+            onSnapshot: acceptToday,
             invoke: (method, args) => {
               const mapped = method === 'snapshot' || method === 'list' || method === '' ? 'scheduleSnapshot' : method;
               return ctx.invoke(mapped, args);
@@ -4974,6 +5004,7 @@ const panels = {
 
         let pulseNow = () => {};
         const render = (d) => {
+          if (!alive || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           note.hidden = true; note.textContent = '';
@@ -4985,15 +5016,16 @@ const panels = {
             { id: 'schedule', label: '日程与规划' },
           ], subTab, (next) => {
             subTab = next;
-            if (next === 'schedule') ensureScheduleMounted();
+            const refresh = refreshSchedule;
             render(lastSnap);
+            refresh?.();
           }));
           helpBtnSlot.innerHTML = '';
           helpBtnSlot.append(createSectionHelpBtn(subTab === 'schedule' ? 'now_schedule' : 'now_overview', modal));
           overviewSec.hidden = subTab !== 'overview';
           scheduleSec.hidden = subTab !== 'schedule';
           if (subTab === 'schedule') ensureScheduleMounted();
-          renderScheduleTodayCard(scheduleTodayBox, (d.uiV2 || {}).scheduleToday, modal);
+          if (!currentToday || (d.uiV2?.scheduleToday?.revision ?? -1) > (currentToday.revision ?? 0)) acceptToday(d);
           renderStickyHeader(headerSlot, d, lang, (bf) => {
             buffDetail = buffDetail && buffDetail.buffId === bf.buffId ? null : bf;
             drawBuffPopover();
@@ -5619,7 +5651,32 @@ const panels = {
           if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; if (scheduleUnmount) scheduleUnmount(); pulseNow.dispose?.(); modal.destroy(); };
+        // 嵌入后共用一次轮询，只更新速览，不重绘整个概览或打断输入。
+        let timer;
+        const pollToday = () => {
+          if (!alive || typeof ctx.timeout !== 'function') return;
+          timer = ctx.timeout(async () => {
+            if (!alive) return;
+            const seq = ++overviewRead;
+            try {
+              if (refreshSchedule) await refreshSchedule();
+              else {
+                const d = await ctx.invoke('snapshot');
+                if (seq === overviewRead && !scheduleMounted) acceptToday(d);
+              }
+            } catch { /* 保留上次成功快照 */ }
+            pollToday();
+          }, 30_000);
+        };
+        pollToday();
+        return () => {
+          alive = false;
+          if (timer?.dispose) timer.dispose();
+          else if (timer != null) ctx.clearTimeout?.(timer);
+          if (scheduleUnmount) scheduleUnmount();
+          pulseNow.dispose?.();
+          modal.destroy();
+        };
       },
     },
 
@@ -12024,20 +12081,45 @@ const panels = {
         }
         wrap.append(noticeLine, grid, boxReview);
 
-        const act = (method, args) => ctx.invoke(method, [args]).then((res) => {
-          if (!alive) return res;
-          if (res && res.today) lastSnap = res;
-          notice = res && res.message ? res.message : '';
-          noticeBad = Boolean(res && res.ok === false);
-          render(lastSnap);
-          return res;
-        }).catch((e) => {
-          if (!alive) return null;
-          notice = (e && e.message) ? e.message : '操作失败，请稍后再试';
-          noticeBad = true;
-          render(lastSnap);
-          return null;
-        });
+        let request = 0;
+        let writing = false;
+        let visibleCount = 14;
+        let showEarlier = false;
+        const refresh = async () => {
+          if (!alive || writing) return;
+          const seq = ++request;
+          try {
+            const snap = await ctx.invoke('snapshot');
+            if (alive && seq === request && snap?.today) render(snap);
+          } catch {
+            if (alive && seq === request) {
+              msg.hidden = false;
+              msg.textContent = '日程读取失败，请稍后刷新';
+            }
+          }
+        };
+        const act = async (method, args) => {
+          if (!alive || writing) return null;
+          writing = true;
+          ++request; // 作废操作之前发出的快照，包括活动结束触发的重读。
+          try {
+            const res = await ctx.invoke(method, [args]);
+            if (!alive) return null;
+            noticeBad = res?.ok !== true;
+            notice = res?.message || (noticeBad ? '未确认保存，请刷新核对' : '');
+            render(res?.today ? res : lastSnap);
+            return res?.ok === true ? res : null;
+          } catch {
+            if (alive) {
+              notice = '未收到回执，请先刷新核对';
+              noticeBad = true;
+              render(lastSnap);
+            }
+            return null;
+          } finally {
+            writing = false;
+          }
+        };
 
         const routineList = el('div', null);
         const eventList = el('div', null);
@@ -12128,7 +12210,12 @@ const panels = {
         const render = (d) => {
           if (!alive || !d) return;
           if (typeof document === 'undefined') { alive = false; return; }
+          if ((lastSnap?.uiV2?.scheduleToday?.revision ?? 0) > (d.uiV2?.scheduleToday?.revision ?? 0)) return;
+          const focused = document.activeElement;
+          const editing = focused && grid.contains?.(focused) && ['INPUT', 'SELECT'].includes(focused.tagName);
+          const overridesOpen = eventList.querySelector('details')?.open;
           lastSnap = d;
+          ctx.onSnapshot?.(d);
           msg.hidden = true;
           if (!ctx.embedded) {
             headerSlot.innerHTML = '';
@@ -12138,7 +12225,7 @@ const panels = {
           const WEEK = (d.labels && d.labels.weekday) || ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
           noticeLine.hidden = !notice;
-          noticeLine.textContent = notice;
+          noticeLine.textContent = notice.replace(/\d{4}-\d{2}-\d{2}/g, schedFullDate);
           noticeLine.className = noticeBad ? 'lf-note-line lf-chip bad' : 'lf-note-line';
           notice = '';
           noticeBad = false;
@@ -12146,9 +12233,10 @@ const panels = {
           /* 1 今日日常清单 */
           boxToday.innerHTML = '';
           boxToday.append(headingWithHelp('h3', '今日日常清单', 'schedule_today', modal));
-          boxToday.append(el('p', 'lf-muted', `${schedMonthDay(d.today.dateKey)} ${WEEK[d.today.weekday] || ''}${d.today.override ? ` · 今天是${d.today.override.label}` : ''}`));
+          const zone = schedZone(d.timezone);
+          boxToday.append(el('p', 'lf-muted', `${schedFullDate(d.today.dateKey)} ${WEEK[d.today.weekday] || ''} · ${zone}${d.today.override ? ` · 今天是${d.today.override.label}` : ''}`));
           const list = el('ul', 'lf-list');
-          if (!d.today.routines.length && !d.today.events.length) list.append(el('li', null, '今天没有排安排，轻松过。'));
+          if (!d.today.routines.length && !d.today.events.length) list.append(el('li', null, '今天没有安排，轻松过。'));
           for (const r of d.today.routines) {
             const li = el('li', 'lf-sch-item');
             const def = (d.routines || []).find((x) => x.id === r.id) || {};
@@ -12196,12 +12284,12 @@ const panels = {
           for (const r of d.routines || []) {
             const li = el('li', 'lf-sch-item');
             li.append(el('span', r.enabled ? 'lf-chip good' : 'lf-chip', r.enabled ? '启用中' : '已停用'));
-            li.append(el('span', null, `${r.title} · ${r.categoryLabel} · ${r.slotLabel} · ${r.weekdays}${r.remindTime ? ` · ${r.remindTime} 提醒` : ''}`));
+            li.append(el('span', null, `${r.title} · ${r.sourceLabel || '原有安排'} · ${r.categoryLabel} · ${r.slotLabel} · ${r.weekdays}${r.remindTime ? ` · ${r.remindTime} 提醒` : ''}`));
             if (r.suspendLabel) li.append(el('span', 'lf-muted', `今天：${r.suspendLabel}`));
             const toggleBtn = el('button', 'lf-btn sm', r.enabled ? '停用' : '启用');
             toggleBtn.type = 'button';
             toggleBtn.addEventListener('click', () => act('saveRoutine', {
-              id: r.id, title: r.title, category: r.category, slot: r.slot, weekdays: r.weekdays, enabled: !r.enabled,
+              id: r.id, title: r.title, category: r.category, slot: r.slot, weekdays: r.weekdayNumbers, enabled: !r.enabled,
               remindTime: r.remindTime || '', autoSuspendWhenAwayOrSick: r.autoSuspendWhenAwayOrSick, note: r.note || '',
             }));
             const delBtn = el('button', 'lf-btn sm danger', '删除');
@@ -12223,50 +12311,103 @@ const panels = {
           for (const w of WEEK) calGrid.append(el('div', 'wd', w));
           for (let i = 0; i < first.getUTCDay(); i += 1) calGrid.append(el('div'));
           const marks = new Map();
-          const addMark = (dateKey, text, cls) => {
+          const addMark = (dateKey, text, time) => {
             const arr = marks.get(dateKey) || [];
-            arr.push({ text, cls });
+            arr.push({ text, time });
             marks.set(dateKey, arr);
           };
-          for (const o of d.overrides || []) addMark(o.dateKey, o.label, 'lf-chip info');
-          for (const c of d.calendar || []) addMark(c.dateKey, c.done ? `✓ ${c.title}` : `${c.kindLabel}：${c.title}`, c.done ? 'lf-chip good' : 'lf-chip');
-          for (const it of d.importantDates || []) addMark(it.dateKey, it.title, 'lf-chip warn');
+          for (const o of d.overrides || []) addMark(o.dateKey, o.label);
+          for (const c of d.calendar || []) addMark(c.dateKey, `${c.done ? '✓ ' : ''}${c.title}`, c.remindTime);
+          for (const it of d.importantDates || []) addMark(it.dateKey, it.title);
           for (let day = 1; day <= daysInMonth; day += 1) {
             const dateKey = `${month}-${String(day).padStart(2, '0')}`;
             const cell = el('div', `lf-sch-day${dateKey === d.today.dateKey ? ' today' : ''}`);
             cell.append(el('div', 'n', String(day)));
-            for (const m of marks.get(dateKey) || []) cell.append(el('div', 'm', m.text));
+            const entries = marks.get(dateKey) || [];
+            for (const m of entries.slice(0, 2)) {
+              if (m.time) cell.append(el('div', 'm time', m.time));
+              const mark = el('div', 'm', m.text);
+              mark.title = m.time ? `${m.time} ${m.text}` : m.text;
+              cell.append(mark);
+            }
+            if (entries.length > 2) cell.append(el('div', 'm', `+${entries.length - 2}`));
             calGrid.append(cell);
           }
-          boxCal.append(calGrid, pledgeLine, eventList, eventForm);
+          const monthLabel = `${first.getUTCFullYear()}年${first.getUTCMonth() + 1}月`;
+          boxCal.append(el('p', 'lf-muted', `${monthLabel} · ${zone} · 已用 ${d.eventCount ?? d.calendar.length}/${d.eventLimit || 120}（含单日覆盖）`), calGrid, pledgeLine, eventList, eventForm);
           pledgeLine.hidden = !d.pledge;
           if (d.pledge) {
             pledgeLine.textContent = `进行中同行约定：与${(d.pledge.withPets || []).join('、') || '同伴'}一起去${d.pledge.cityName}，待 ${d.pledge.days} 天 · ${d.pledge.targetDateKey ? schedMonthDay(d.pledge.targetDateKey) : '日期待定'}`;
           }
+          const listScroll = eventList.querySelector('.lf-sch-events')?.scrollTop || 0;
           eventList.innerHTML = '';
-          const upcoming = (d.calendar || []).filter((c) => c.dateKey >= d.today.dateKey).slice(0, 14);
-          const evUl = el('ul', 'lf-list');
-          if (!upcoming.length) evUl.append(el('li', null, '近 40 天没有日程。'));
-          for (const c of upcoming) {
+          const upcoming = (d.calendar || []).filter((c) => c.dateKey >= d.today.dateKey);
+          const earlier = (d.calendar || []).filter((c) => c.dateKey < d.today.dateKey).reverse();
+          const entries = showEarlier ? earlier : upcoming;
+          const evUl = el('ul', 'lf-list lf-sch-events');
+          const toggleEarlier = el('button', 'lf-btn sm', showEarlier ? '返回近期安排' : `查看往日（${earlier.length}）`);
+          toggleEarlier.type = 'button';
+          toggleEarlier.addEventListener('click', () => {
+            evUl.scrollTop = 0;
+            showEarlier = !showEarlier;
+            visibleCount = 14;
+            render(lastSnap);
+          });
+          eventList.append(el('p', 'lf-note-line', showEarlier ? '往日安排' : '今天及以后（含跨月安排）'));
+          if (earlier.length || showEarlier) eventList.append(toggleEarlier);
+          if (!entries.length) evUl.append(el('li', null, '暂无安排。'));
+          for (const c of entries.slice(0, visibleCount)) {
             const li = el('li', 'lf-sch-item');
             li.append(el('span', c.done ? 'lf-chip good' : 'lf-chip', c.kindLabel));
-            li.append(el('span', null, `${schedMonthDay(c.dateKey)} ${c.title}${c.done ? ' · 已完成' : ''}`));
+            li.append(el('span', null, `${schedFullDate(c.dateKey)} ${c.remindTime || '未定时'} · ${c.title} · ${c.sourceLabel || '原有安排'}${c.done ? ' · 已完成' : ''}`));
             if (!c.done) {
               const doneBtn = el('button', 'lf-btn sm', '标完成');
               doneBtn.type = 'button';
               doneBtn.addEventListener('click', () => act('saveEvent', { id: c.id, kind: c.kind, dateKey: c.dateKey, title: c.title, cityName: c.cityName || '', remindTime: c.remindTime || '', note: c.note || '', done: true }));
-              const delBtn = el('button', 'lf-btn sm danger', '删除');
-              delBtn.type = 'button';
-              delBtn.addEventListener('click', () => act('deleteEvent', { id: c.id }));
-              li.append(doneBtn, delBtn);
+              li.append(doneBtn);
             }
+            const delBtn = el('button', 'lf-btn sm danger', '删除');
+            delBtn.type = 'button';
+            delBtn.addEventListener('click', () => act('deleteEvent', { id: c.id }));
+            li.append(delBtn);
             evUl.append(li);
           }
-          const impUl = el('ul', 'lf-list');
-          for (const it of (d.importantDates || []).filter((x) => x.dateKey >= d.today.dateKey).sort((a, b) => a.dateKey.localeCompare(b.dateKey)).slice(0, 6)) {
-            impUl.append(el('li', null, `${schedMonthDay(it.dateKey)} ${it.title}`));
+          eventList.append(evUl);
+          evUl.scrollTop = listScroll;
+          if (entries.length > visibleCount) {
+            const more = el('button', 'lf-btn sm', `显示更多（余 ${entries.length - visibleCount} 条）`);
+            more.type = 'button';
+            more.addEventListener('click', () => {
+              const firstNew = visibleCount;
+              visibleCount += 14;
+              render(lastSnap);
+              const list = eventList.querySelector('.lf-sch-events');
+              const row = list?.children?.[firstNew];
+              if (row?.getBoundingClientRect) {
+                list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+              }
+            });
+            eventList.append(more);
           }
-          eventList.append(evUl, el('p', 'lf-note-line', '重要日期（自动汇总，提前一天提醒）：'), impUl);
+          if (d.overrides?.length) {
+            const overrides = el('details', null);
+            overrides.open = Boolean(overridesOpen);
+            overrides.append(el('summary', null, `单日覆盖（${d.overrides.length}）`));
+            for (const o of d.overrides) {
+              const row = el('div', 'lf-sch-item');
+              const clear = el('button', 'lf-btn sm', '恢复照常');
+              clear.type = 'button';
+              clear.addEventListener('click', () => act('setDayOverride', { dateKey: o.dateKey, mode: 'clear' }));
+              row.append(el('span', null, `${schedFullDate(o.dateKey)} · ${o.label}`), clear);
+              overrides.append(row);
+            }
+            eventList.append(overrides);
+          }
+          const impUl = el('ul', 'lf-list');
+          for (const it of (d.importantDates || []).filter((x) => x.dateKey >= d.today.dateKey).sort((a, b) => a.dateKey.localeCompare(b.dateKey))) {
+            impUl.append(el('li', null, `${schedFullDate(it.dateKey)} ${it.title}`));
+          }
+          eventList.append(el('p', 'lf-note-line', '重要日期（自动汇总，提前一天提醒）：'), impUl);
 
           /* 4 出门资金门槛 */
           boxGate.innerHTML = '';
@@ -12278,10 +12419,11 @@ const panels = {
           savingText.textContent = !sv ? '' : (sv.dailyNet && sv.dailyNet > 0 && sv.dateKey)
             ? `最近 7 天自有资金日均净赚约 ${sv.dailyNet} 元，预计 ${schedMonthDay(sv.dateKey)} 能攒到门槛。`
             : '最近 7 天自有资金没有净结余，暂不估算攒到门槛的日期。';
-          if (gNum.value === '' || gNum.value === '0') gNum.value = String(d.minOwnCashForTravel);
+          if (focused !== gNum && (gNum.value === '' || gNum.value === '0')) gNum.value = String(d.minOwnCashForTravel);
           const gateForm = el('div', 'lf-form-row');
           gateForm.append(gNum, el('span', 'lf-muted', '元'), gSet);
           boxGate.append(gateText, savingText, gateForm, el('p', 'lf-note-line', '只有主人能修改门槛，桌宠自己改不了；零花钱不计入，只看自有资金。'));
+          if (editing && focused.isConnected) focused.focus({ preventScroll: true });
 
           /* 5 睡前复盘 */
           boxReview.innerHTML = '';
@@ -12296,7 +12438,7 @@ const panels = {
               postponeAll.addEventListener('click', () => {
                 const step = (i) => {
                   if (i >= pendingIds.length || !alive) return;
-                  act('postponeEvent', { id: pendingIds[i] }).then(() => step(i + 1));
+                  act('postponeEvent', { id: pendingIds[i] }).then((res) => { if (res?.ok) step(i + 1); });
                 };
                 step(0);
               });
@@ -12309,24 +12451,22 @@ const panels = {
         };
 
         let pulse = () => {};
-        pulse = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
-        });
-        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
-          if (!alive) return;
-          msg.textContent = (e && e.message) ? e.message : '日程读取失败';
-        });
-        if (typeof ctx.timeout === 'function') {
-          const loop = () => {
-            if (!alive) return;
-            ctx.timeout(() => {
-              if (!alive) return;
-              ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {}).finally(loop);
-            }, 30_000);
-          };
-          loop();
-        }
-        return () => { alive = false; pulse.dispose?.(); modal.destroy(); };
+        pulse = bindLiveTicker(ctx, headerSlot, () => lastSnap, refresh);
+        ctx.onReady?.(refresh);
+        await refresh();
+        let timer;
+        const loop = () => {
+          if (!alive || typeof ctx.timeout !== 'function') return;
+          timer = ctx.timeout(() => { if (alive) refresh().finally(loop); }, 30_000);
+        };
+        if (!ctx.embedded) loop();
+        return () => {
+          alive = false;
+          if (timer?.dispose) timer.dispose();
+          else if (timer != null) ctx.clearTimeout?.(timer);
+          pulse.dispose?.();
+          modal.destroy();
+        };
       },
     },
 

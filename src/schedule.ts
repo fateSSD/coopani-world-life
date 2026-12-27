@@ -26,6 +26,9 @@ export interface CompletedActivity {
 }
 
 export interface ScheduleRoutine {
+  /** 旧模板没有来源，不能据此推断为双方约定。 */
+  createdBy?: 'user' | 'pet';
+  source?: ScheduleSource;
   id: string;
   title: string;
   category: CompletedCategory | 'custom';
@@ -39,6 +42,7 @@ export interface ScheduleRoutine {
   note?: string;
 }
 
+export type ScheduleSource = 'agreement' | 'self';
 export type ScheduleEventKind = 'travel' | 'goal' | 'task' | 'day_override';
 export type ScheduleOverrideMode = 'travel' | 'rest';
 
@@ -54,6 +58,7 @@ export interface ScheduleEvent {
   doneAtMs?: number | null;
   postponedFromDateKey?: string | null;
   createdBy: 'user' | 'pet';
+  source?: ScheduleSource;
 }
 
 export interface ScheduleState {
@@ -228,7 +233,7 @@ export function normalizeSchedule(raw: unknown): ScheduleState {
   const o = raw as Record<string, unknown>;
   if (Array.isArray(o.routines)) {
     for (const v of o.routines) {
-      if (s.routines.length >= SCHEDULE_MAX_ROUTINES) break;
+      // 与单日安排一样，容量只限制新增，已有的有效模板必须能在面板逐条管理。
       if (!v || typeof v !== 'object') continue;
       const r = v as Record<string, unknown>;
       const title = clip(r.title, 40);
@@ -237,6 +242,8 @@ export function normalizeSchedule(raw: unknown): ScheduleState {
       if (!ID_RE.test(id) || !title || !weekdays.length) continue;
       if (!CATEGORIES.includes(r.category as CompletedCategory) && r.category !== 'custom') continue;
       s.routines.push({
+        ...(r.createdBy === 'pet' || r.createdBy === 'user' ? { createdBy: r.createdBy } : {}),
+        ...(r.source === 'agreement' || r.source === 'self' ? { source: r.source } : {}),
         id, title, category: r.category as ScheduleRoutine['category'],
         slot: (SLOTS as readonly string[]).includes(r.slot as string) ? r.slot as ScheduleRoutine['slot'] : 'any',
         weekdays, enabled: r.enabled !== false,
@@ -264,11 +271,13 @@ export function normalizeSchedule(raw: unknown): ScheduleState {
         ...(clip(e.note, 200) ? { note: clip(e.note, 200) } : {}),
         doneAtMs,
         ...(isDateKey(e.postponedFromDateKey) ? { postponedFromDateKey: e.postponedFromDateKey } : {}),
+        ...(e.source === 'agreement' || e.source === 'self' ? { source: e.source } : {}),
         createdBy: e.createdBy === 'pet' ? 'pet' : 'user',
       };
       out.push(item);
     }
-    s.events = out.slice(-SCHEDULE_MAX_EVENTS);
+    // 旧版单日覆盖曾允许突破上限。只在新增时限额，不能在读档时按插入顺序挤掉未办事项。
+    s.events = out;
   }
   const min = Number(o.minOwnCashForTravel);
   s.minOwnCashForTravel = Number.isFinite(min) && min > 0 ? Math.round(min * 100) / 100 : 0;
@@ -283,10 +292,12 @@ export function normalizeSchedule(raw: unknown): ScheduleState {
   return s;
 }
 
-/** normalize 用的整入口：过期已结事件按「今天」裁，其余照校验。 */
+/** 读档早于 Journey 刷新。仅清理在本机和上次所在地都已过期的已结事件。 */
 export function normalizeScheduleFor(raw: unknown, now: Date, timezone?: string | null): ScheduleState {
   const s = normalizeSchedule(raw);
-  const today = dateKeyForInstantInZone(now, timezone);
+  const local = machineDay(now);
+  const last = dateKeyForInstantInZone(now, timezone);
+  const today = local < last ? local : last;
   s.events = s.events.filter((e) => e.doneAtMs === null || e.dateKey >= today);
   return s;
 }
@@ -308,6 +319,7 @@ export interface RoutineView {
   id: string;
   title: string;
   categoryLabel: string;
+  sourceLabel: string;
   slotLabel: string;
   weekdays: number[];
   remindTime: string | null;
@@ -392,9 +404,25 @@ export function isTravelEventMatched(
   return Boolean(a) && a === normalizeCityName(current);
 }
 
+/** 未来安排跟随 ENV 的当地钟。历史完工仍由 resolveZone 和开工时的时区归日。 */
+export function planningZone(state: LifeState, journey?: ScheduleJourney | null): string | undefined {
+  if (journey?.installed === false || journey?.clockStale) return undefined;
+  return journey?.installed ? journey.cityTz?.trim() || undefined : resolveZone(state, journey);
+}
+
+export function compareScheduled(a: ScheduleEvent, b: ScheduleEvent): number {
+  return a.dateKey.localeCompare(b.dateKey) || (a.remindTime || '24:00').localeCompare(b.remindTime || '24:00')
+    || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+}
+
+export function scheduleSource(item: { source?: ScheduleSource; createdBy?: string }): string {
+  if (item.source === 'agreement') return '用户约定';
+  if (item.source === 'self') return '桌宠自订';
+  return item.createdBy === 'pet' ? '桌宠记录' : item.createdBy === 'user' ? '用户添加' : '原有安排';
+}
+
 export function scheduleDay(state: LifeState, now: Date, journey: ScheduleJourney | null | undefined, guard: SuspensionInput): ScheduleDay {
-  const zone = resolveZone(state, journey);
-  const parts = zonedParts(now, zone);
+  const parts = zonedParts(now, planningZone(state, journey));
   const sched = state.schedule ?? emptySchedule();
   const ov = sched.events.find((e) => e.kind === 'day_override' && e.dateKey === parts.dateKey && e.overrideMode);
   const override = ov?.overrideMode ? { mode: ov.overrideMode, label: OVERRIDE_LABEL[ov.overrideMode] } : null;
@@ -408,7 +436,7 @@ export function scheduleDay(state: LifeState, now: Date, journey: ScheduleJourne
       .map((r) => {
         const suspendLabel = routineSuspension(r, override?.mode ?? null, guard);
         return {
-          id: r.id, title: r.title, categoryLabel: CATEGORY_LABEL[r.category], slotLabel: SLOT_LABEL[r.slot],
+          id: r.id, title: r.title, sourceLabel: scheduleSource(r), categoryLabel: CATEGORY_LABEL[r.category], slotLabel: SLOT_LABEL[r.slot],
           weekdays: [...r.weekdays], remindTime: r.remindTime ?? null, note: r.note ?? null,
           status: suspendLabel ? 'suspended' : routineDone(state, r, parts.dateKey) ? 'done' : 'pending',
           suspendLabel,
@@ -416,6 +444,7 @@ export function scheduleDay(state: LifeState, now: Date, journey: ScheduleJourne
       }),
     events: sched.events
       .filter((e) => e.kind !== 'day_override' && e.dateKey === parts.dateKey)
+      .sort(compareScheduled)
       .map((e) => ({ ...e, kindLabel: EVENT_KIND_LABEL[e.kind], done: e.doneAtMs != null || isTravelEventMatched(e, journey) })),
   };
 }
@@ -442,16 +471,16 @@ export function dueScheduleReminders(state: LifeState, day: ScheduleDay, journey
     if (remember(state, `r:${r.id}:${day.dateKey}`)) {
       const isCustom = state.schedule?.routines.find((x) => x.id === r.id)?.category === 'custom';
       if (isCustom) {
-        out.push(`【日程提醒 ${r.remindTime}】到点啦：「${r.title}」（${r.slotLabel !== '随时' ? `${r.slotLabel}·` : ''}自定义日常，编号 ${r.id}）。这是为你设好的到点提醒，现在方便的话就先回应或动手安排（要写今天具体安排可用 life_intent(topic="schedule", action="add_event")，做完可用 action="done"、id="${r.id}" 勾掉；说话时不要念工具名和编号）。`);
+        out.push(`【日程提醒 ${r.remindTime}】「${r.title}」（${r.sourceLabel}·自定义日常，编号 ${r.id}）。自行安排，做完可用 life_intent(topic="schedule", action="done", id="${r.id}") 勾掉。`);
       } else {
-        out.push(`【日程提醒 ${r.remindTime}】到点啦：「${r.title}」（${r.categoryLabel}${r.slotLabel !== '随时' ? `·${r.slotLabel}` : ''}）。这是为你设好的到点提醒，现在方便的话可以去办或跟对方提一声（做完后会自动打勾，未完成也没有惩罚）。`);
+        out.push(`【日程提醒 ${r.remindTime}】「${r.title}」（${r.categoryLabel}）。按状态安排，做完自动打勾。`);
       }
     }
   }
   for (const e of day.events) {
     if (!e.remindTime || e.done || isTravelEventMatched(e, journey) || day.hhmm < e.remindTime) continue;
     if (remember(state, `e:${e.id}:${day.dateKey}`)) {
-      out.push(`【日程提醒 ${e.remindTime}】到点啦：「${e.title}」（${e.kindLabel}，编号 ${e.id}）。这是设好的到点日程提醒，现在方便的话可以按安排去做或跟对方提一声（办完可用 life_intent(topic="schedule", action="done", id="${e.id}") 标完成，来不及也能用 action="postpone" 顺延；说话时不要念工具名和编号）。`);
+      out.push(`【日程提醒 ${e.remindTime}】「${e.title}」（${scheduleSource(e)}·${e.kindLabel}，编号 ${e.id}）。自行决定，办完或顺延用 life_intent(topic="schedule", action="done" 或 "postpone", id="${e.id}")。`);
     }
   }
   return out;
@@ -463,9 +492,24 @@ export function scheduleMorningSummary(day: ScheduleDay): string {
   const parts: string[] = [];
   if (day.override) parts.push(`今天是${day.override.label}`);
   if (done) parts.push(`日常已完成 ${done} 项`);
-  for (const r of open) parts.push(r.status === 'suspended' ? `${r.title}（${r.suspendLabel}）` : `${r.title}${r.remindTime ? ` ${r.remindTime}` : ''}`);
-  for (const e of day.events.filter((x) => !x.done)) parts.push(`${e.kindLabel}：${e.title}${e.cityName ? `·去${e.cityName}` : ''}${e.remindTime ? ` ${e.remindTime}` : ''}`);
-  return parts.length ? `今日日程：${parts.join('；')}` : '今日日程：没有排安排，轻松过一天。';
+  const events = day.events.filter((e) => !e.done).map((e) =>
+    `${scheduleSource(e)}·${e.kindLabel}「${e.title}」${e.cityName ? '去' + e.cityName : ''}${e.remindTime ? ' ' + e.remindTime : ''}`);
+  const routines = open.map((r) => r.status === 'suspended' ? `${r.title}（${r.suspendLabel}）`
+    : `${r.sourceLabel}「${r.title}」${r.remindTime ? ' ' + r.remindTime : ''}`);
+  parts.push(...events.slice(0, 2), ...routines.slice(0, 2), ...events.slice(2), ...routines.slice(2));
+  return parts.length ? `今日日程：${brief(parts, 6)}` : '今日日程：没有安排，轻松过一天。';
+}
+
+/** 早晨只借用已有的醒来通知。当天再醒不重发，已有到点提醒的条目不复述。 */
+export function morningOnce(state: LifeState, day: ScheduleDay): string {
+  if (day.hhmm >= '21:00' || !remember(state, 'morning:' + day.dateKey)) return '';
+  const sent = (kind: string, id: string) => state.schedule!.remindedKeys.includes(`${kind}:${id}:${day.dateKey}`);
+  const routines = day.routines.filter((r) => !sent('r', r.id));
+  const events = day.events.filter((e) => !sent('e', e.id));
+  const summary = !events.length && !routines.length && !day.override && (day.events.length || day.routines.length)
+    ? '今日日程：到点事项已单独提醒。'
+    : scheduleMorningSummary({ ...day, routines, events });
+  return summary + scheduleFocus(state, day, false);
 }
 
 /** 睡前复盘：未完成项零惩罚，只汇报；返回待顺延的日常 id。 */
@@ -475,13 +519,45 @@ export function scheduleReview(day: ScheduleDay, awake: boolean, journey?: Sched
   const ev = day.events.filter((e) => !e.done && !isTravelEventMatched(e, journey)).map((e) => e.title);
   return {
     due: true,
-    pending: [...open, ...ev].map((t) => t),
+    pending: [...open, ...ev],
     lines: [
       open.length || ev.length
-        ? `今天的复盘：${[...open, ...ev].join('、')}没做完——没关系，不扣任何东西，好好睡一觉，要不要顺延到明天？`
+        ? `今天的复盘：${brief([...new Set([...ev, ...open])], 5)}没做完。没有惩罚，按状态决定是否顺延。`
         : '今天的复盘：安排都完成了（或已合理暂挂），今天过得不错，早点休息～',
     ],
   };
+}
+
+function brief(items: string[], max: number): string {
+  return items.slice(0, max).map((item) => clip(item, 56)).join('；') + (items.length > max ? `等${items.length}项` : '');
+}
+
+/** 只搭载在现有决策/复盘上。各留一个位置给当前、临近和逾期，长清单由 list 查询。 */
+export function scheduleFocus(state: LifeState, day: ScheduleDay, includeToday = true): string {
+  const near = shiftDateKey(day.dateKey, 2);
+  const open = (state.schedule?.events ?? []).filter((e) => e.kind !== 'day_override' && e.doneAtMs == null && e.dateKey <= near).sort(compareScheduled);
+  const today = day.events.filter((e) => !e.done);
+  const future = open.find((e) => e.dateKey > day.dateKey);
+  const overdue = open.filter((e) => e.dateKey < day.dateKey).at(-1);
+  const parts: string[] = [];
+  const add = (date: string, title: string, source: string, time?: string | null) => {
+    parts.push(`${date}${time ? ' ' + time : ''}·${source}「${clip(title, 18)}」`);
+  };
+  if (includeToday) {
+    const next = today.find((e) => e.remindTime && e.remindTime >= day.hhmm) ?? today[0];
+    const routine = day.routines.find((r) => r.status === 'pending');
+    if (next) add('今天', next.title, scheduleSource(next), next.remindTime);
+    if (routine) add('今天', routine.title, routine.sourceLabel, routine.remindTime);
+  }
+  if (future) add(future.dateKey, future.title, scheduleSource(future), future.remindTime);
+  else {
+    // 预览下一次轮到的周模板。届时仍按出游、体力和单日覆盖判断是否暂挂。
+    const nextDay = (day.weekday + 1) % 7;
+    const template = state.schedule?.routines.find((r) => r.enabled && r.weekdays.includes(nextDay) && !r.weekdays.includes(day.weekday));
+    if (template) add('明日周模板', template.title, scheduleSource(template), template.remindTime);
+  }
+  if (overdue) add('未完' + overdue.dateKey, overdue.title, scheduleSource(overdue), overdue.remindTime);
+  return parts.length ? ` 日程参考（自主安排）${[...new Set(parts)].join('；')}。` : '';
 }
 
 /** 一键顺延：当日未完成的事件挪到次日并记 `postponedFromDateKey`；日常按周模板自然轮到下周，不双写。 */
@@ -593,6 +669,7 @@ export type ScheduleIntentInput = Record<string, unknown>;
 export interface ScheduleIntentResult {
   ok: boolean;
   text: string;
+  readOnly?: boolean;
 }
 
 const DAY_MONTH_RE = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?$/;
@@ -618,56 +695,123 @@ function newId(prefix: string, existing: Set<string>): string {
   return `${prefix}${Date.now().toString(36)}`;
 }
 
-/** `life_intent({ topic: 'schedule' })`：5 个动作，严格校验，缺必填/非法类型一律拒单零写入。 */
+export function routineConflict(sched: ScheduleState, title: string, weekdays: number[], exceptId?: string): ScheduleRoutine | undefined {
+  return sched.routines.find((r) => r.id !== exceptId && r.title === title && r.weekdays.some((n) => weekdays.includes(n)));
+}
+
+export function eventStamp(e: Pick<ScheduleEvent, 'dateKey' | 'remindTime' | 'id'>): string {
+  return `${e.dateKey} ${e.remindTime ?? '未定时'}（编号 ${e.id}）`;
+}
+
+function routineStamp(r: ScheduleRoutine): string {
+  return `${r.weekdays.map((n) => WEEKDAY_LABEL[n]).join('、')} ${r.remindTime ?? SLOT_LABEL[r.slot]}（编号 ${r.id}）`;
+}
+
+export function eventConflict(sched: ScheduleState, title: string, dateKey: string, exceptId?: string): string {
+  const prev = sched.events.find((e) => e.id !== exceptId && e.kind !== 'day_override' && e.title === title && e.dateKey === dateKey);
+  return prev ? `当天已有同名安排 ${eventStamp(prev)}，未重复写入。` : '';
+}
+
+export const FULL_CALENDAR = `日程已满（含单日覆盖共 ${SCHEDULE_MAX_EVENTS} 条），请先在日历清理旧项。`;
+const WRITE_HELP = '单次用 action=add_event，传 what 和当地 when=YYYY-MM-DD[ HH:mm]。每周用 action=add_routine，when 如 1,3 19:00（周日为 0）。';
+
+/** 只改日程。宿主确认保存成功后才能交付成功回执。 */
 export function applyScheduleIntent(
   state: LifeState,
   args: ScheduleIntentInput,
   now: Date,
-  ctx: { zone: string | undefined; away: boolean; sick: boolean; tired: boolean; journey?: ScheduleJourney | null },
+  ctx: { zone: string | undefined; clock?: Date; away: boolean; sick: boolean; tired: boolean; journey?: ScheduleJourney | null },
 ): ScheduleIntentResult {
   const sched = state.schedule ?? (state.schedule = emptySchedule());
-  const fail = (text: string): ScheduleIntentResult => ({ ok: false, text });
+  const fail = (text: string): ScheduleIntentResult => ({ ok: false, text: `日程未受理。${text}` });
   if (args.minOwnCashForTravel !== undefined || args.travelGate !== undefined || args.minOwnCash !== undefined) {
-    return fail('出游资金门槛只有主人能在面板里改，这条我不能替你改。');
+    return fail('出游资金门槛只有主人能在面板里改。');
   }
-  const action = args.action === undefined && args.drop === true ? 'drop' : String(args.action ?? 'list');
-  const findEvent = (id: unknown): ScheduleEvent | undefined => typeof id === 'string' ? sched.events.find((e) => e.kind !== 'day_override' && e.id === id) : undefined;
-  const list = (): ScheduleIntentResult => {
-    const journey = ctx.journey ?? null;
-    const day = scheduleDay(state, now, journey, ctx);
-    const week = scheduleWeek(state, now, ctx.zone, journey);
-    const todayIds = day.events.filter((e) => !e.done).map((e) => `${e.title}（编号 ${e.id}）`).join('；');
-    const todayCustomIds = day.routines
-      .filter((r) => r.status === 'pending' && sched.routines.some((x) => x.id === r.id && x.category === 'custom'))
-      .map((r) => `${r.title}（自定义日常，编号 ${r.id}）`)
-      .join('；');
-    return {
-      ok: true,
-      text: `${scheduleMorningSummary(day)}\n未来 7 天：${week.join('；') || '暂无安排'}${todayIds ? `\n今日日程编号：${todayIds}` : ''}${todayCustomIds ? `\n今日可勾自定义日常：${todayCustomIds}` : ''}`,
-    };
-  };
+  // 兼容旧版 drop:true + id；混有新增字段时只给写法，绝不误删。
+  const legacyDrop = args.action === undefined && args.drop === true && Object.keys(args).every((k) => ['topic', 'drop', 'id'].includes(k));
+  const action = legacyDrop ? 'drop' : args.action ?? 'list';
+  const findEvent = (id: unknown) => sched.events.find((e) => e.kind !== 'day_override' && e.id === id);
+  const query = (text: string): ScheduleIntentResult => ({ ok: true, readOnly: true, text: `仅查询，未新增。${text}` });
   switch (action) {
     case 'list': {
-      // 只读摘要含当前门槛
-      const txt = list().text + `\n当前自有资金出游门槛：${sched.minOwnCashForTravel > 0 ? `${sched.minOwnCashForTravel} 元` : '不限制'}。`;
-      return { ok: true, text: txt };
+      if (Object.keys(args).some((key) => !['topic', 'action', 'when', 'id'].includes(key))
+        || (args.action == null && args.when !== undefined)) return query(WRITE_HELP);
+      const day = scheduleDay(state, ctx.clock ?? now, ctx.journey, ctx);
+      const clock = `当地 ${day.dateKey} ${day.hhmm}（${ctx.zone || '本机时区'}）`;
+      const eventLine = (e: ScheduleEvent) => {
+        const done = e.doneAtMs != null || (e.dateKey === day.dateKey && isTravelEventMatched(e, ctx.journey));
+        return `${eventStamp(e)} ${e.title}·${scheduleSource(e)}${done ? '·已完成' : ''}`;
+      };
+      const routineLine = (r: ScheduleRoutine) => `${r.title} ${routineStamp(r)}·${scheduleSource(r)}${r.enabled ? '' : '·已停用'}`;
+      if (args.id !== undefined) {
+        if (typeof args.id !== 'string' || !args.id || args.when !== undefined) return fail('请按编号 id 或日期 when 单独查询。');
+        const ev = findEvent(args.id);
+        const r = sched.routines.find((x) => x.id === args.id);
+        return query(`${clock}。${ev ? eventLine(ev) : r ? routineLine(r) : '找不到这条日程。'}`);
+      }
+      if (args.when !== undefined) {
+        const key = parseWhen(args.when)?.dateKey;
+        if (!key) return fail('查询日期请用当地 YYYY-MM-DD。');
+        const wd = new Date(`${key}T00:00:00Z`).getUTCDay();
+        const rows = sched.events.filter((e) => e.dateKey === key).sort(compareScheduled).map(eventLine);
+        const weekly = sched.routines.filter((r) => r.enabled && r.weekdays.includes(wd)).map(routineLine);
+        return query(`${clock}。${key}：${rows.join('；') || '无单日安排'}${weekly.length ? '\n周模板（实际按当日状态暂挂）：' + weekly.join('；') : ''}`);
+      }
+      const week = scheduleWeek(state, day.dateKey, ctx.journey);
+      const todayCustomIds = day.routines
+        .filter((r) => r.status === 'pending' && sched.routines.some((x) => x.id === r.id && x.category === 'custom'))
+        .map((r) => `${r.title}（自定义日常，编号 ${r.id}）`).join('；');
+      const templates = sched.routines.filter((r) => r.createdBy === 'pet' && !day.routines.some((x) => x.id === r.id));
+      return query([
+        clock, scheduleMorningSummary(day), `今天至未来 7 天未完：${week.slice(0, 16).join('；') || '暂无安排'}${week.length > 16 ? '（仅列前16项）' : ''}`,
+        todayCustomIds && `今日可勾自定义日常：${todayCustomIds}`,
+        templates.length ? `其他自定义周模板：${brief(templates.map(routineLine), 6)}` : '',
+        '其他日期或编号用 action=list 加 when=YYYY-MM-DD 或 id。',
+        `当前自有资金出游门槛：${sched.minOwnCashForTravel > 0 ? `${sched.minOwnCashForTravel} 元` : '不限制'}。`,
+      ].filter(Boolean).join('\n'));
     }
+    case 'add_routine':
     case 'add_event': {
+      if (Object.keys(args).some((k) => !['topic', 'action', 'what', 'when', 'source', 'note'].includes(k))) {
+        return fail('仅可新增待办或每周自定义日常，不能覆盖已有安排、设置单日覆盖或修改自动打勾规则。' + WRITE_HELP);
+      }
       const what = typeof args.what === 'string' ? args.what.replace(/\s+/g, ' ').trim() : '';
-      const when = parseWhen(args.when);
-      if (!what || what.length > 40) return fail('新增日程需要「事项」（40 字以内）与合法的「日期」（YYYY-MM-DD 或 YYYY-MM-DD HH:mm）。');
-      if (!when) return fail('新增日程需要合法的日期：YYYY-MM-DD 或 YYYY-MM-DD HH:mm。');
+      if (!what || what.length > 40) return fail('事项 what 需要 1–40 字。' + WRITE_HELP);
       if (args.note !== undefined && typeof args.note !== 'string') return fail('备注需要是文字。');
-      if (sched.events.length >= SCHEDULE_MAX_EVENTS) return fail('日程已经排满了（上限 120 条）。');
-      if (sched.events.some((e) => e.kind !== 'day_override' && e.dateKey === when.dateKey && e.title === what)) return fail('这一天已经有同名安排了。');
-      const id = newId('e', new Set(sched.events.map((e) => e.id)));
-      sched.events.push({
-        id, dateKey: when.dateKey, kind: 'task', title: what,
-        ...(when.remindTime ? { remindTime: when.remindTime } : {}),
-        ...(typeof args.note === 'string' && args.note.trim() ? { note: args.note.trim().slice(0, 200) } : {}),
-        doneAtMs: null, createdBy: 'pet',
-      });
-      return { ok: true, text: `记下了：${when.dateKey}${when.remindTime ? ` ${when.remindTime}` : ''} ${what}（编号 ${id}）。` };
+      const source = args.source;
+      if (source !== undefined && source !== 'agreement' && source !== 'self') return fail('用户约定用 agreement，自订安排用 self。');
+      const origin = source === 'agreement' || source === 'self' ? { source: source as ScheduleSource } : {};
+      const note = clip(args.note, action === 'add_routine' ? 120 : 200);
+      const ids = new Set([...sched.events, ...sched.routines].map((x) => x.id));
+      if (action === 'add_routine') {
+        const m = typeof args.when === 'string' && /^([0-6](?:,[0-6]){0,6})(?: (\d{2}:\d{2}))?$/.exec(args.when.trim());
+        if (!m || (m[2] && !isTime(m[2]))) return fail('每周请给星期数字 0–6（0 周日），英文逗号分隔，可加当地时间，如 1,3,5 19:00。');
+        const weekdays = m[1]!.split(',').map(Number).sort();
+        if (new Set(weekdays).size !== weekdays.length) return fail('同一星期几只填一次。');
+        const prev = routineConflict(sched, what, weekdays);
+        if (prev) return fail(`已有同名且星期重叠的周模板 ${routineStamp(prev)}，请在面板核对。`);
+        if (sched.routines.length >= SCHEDULE_MAX_ROUTINES) return fail(`周模板已满（含停用共 ${SCHEDULE_MAX_ROUTINES} 条），请先清理。`);
+        const time = m[2];
+        const r: ScheduleRoutine = {
+          id: newId('r', ids), title: what, category: 'custom', weekdays, enabled: true,
+          slot: !time ? 'any' : time < '12:00' ? 'morning' : time < '18:00' ? 'afternoon' : 'evening',
+          autoSuspendWhenAwayOrSick: true, createdBy: 'pet', ...origin,
+          ...(time ? { remindTime: time } : {}), ...(note ? { note } : {}),
+        };
+        sched.routines.push(r);
+        return { ok: true, text: `已写入 Life 日程与规划·每周常态模板。${routineStamp(r)} ${r.title}·${scheduleSource(r)}。` };
+      }
+      const when = parseWhen(args.when);
+      if (!when) return fail('日期 when 请用当地 YYYY-MM-DD 或 YYYY-MM-DD HH:mm。');
+      const conflict = eventConflict(sched, what, when.dateKey);
+      if (conflict) return fail(conflict);
+      if (sched.events.length >= SCHEDULE_MAX_EVENTS) return fail(FULL_CALENDAR);
+      const item: ScheduleEvent = {
+        id: newId('e', ids), ...when, kind: 'task', title: what, ...(note ? { note } : {}),
+        doneAtMs: null, createdBy: 'pet', ...origin,
+      };
+      sched.events.push(item);
+      return { ok: true, text: `已写入 Life 日程与规划·待办。${eventStamp(item)} ${what}·${scheduleSource(item)}。` };
     }
     case 'postpone': {
       const cur = findEvent(args.id);
@@ -680,17 +824,20 @@ export function applyScheduleIntent(
         if (!when || when.remindTime) return fail('顺延的日期需要是 YYYY-MM-DD。');
         dateKey = when.dateKey;
       }
+      if (!isDateKey(dateKey)) return fail('顺延日期超出有效范围。');
+      const conflict = eventConflict(sched, cur.title, dateKey, cur.id);
+      if (conflict) return fail(conflict);
       cur.postponedFromDateKey = cur.dateKey;
       cur.dateKey = dateKey;
       cur.doneAtMs = null;
-      return { ok: true, text: `好的，把「${cur.title}」顺延到 ${dateKey}。` };
+      return { ok: true, text: `已顺延到 ${eventStamp(cur)} ${cur.title}。` };
     }
     case 'done': {
       const cur = findEvent(args.id);
       if (cur) {
         if (cur.doneAtMs != null) return fail('这条日程已经完成了。');
         cur.doneAtMs = now.getTime();
-        return { ok: true, text: `「${cur.title}」完成啦。` };
+        return { ok: true, text: `已标完成。${eventStamp(cur)} ${cur.title}。` };
       }
       if (args.id === undefined) return fail('标完成需要这条日程的编号。');
       const r = typeof args.id === 'string' ? sched.routines.find((x) => x.id === args.id) : undefined;
@@ -698,7 +845,7 @@ export function applyScheduleIntent(
       if (r.category !== 'custom') {
         return fail(`「${r.title}」属于${CATEGORY_LABEL[r.category]}日常，得真正做完对应的事才会自动打勾，不能手动标完成。`);
       }
-      const day = scheduleDay(state, now, ctx.journey ?? null, ctx);
+      const day = scheduleDay(state, ctx.clock ?? now, ctx.journey, ctx);
       const todayRoutine = day.routines.find((x) => x.id === r.id);
       if (!todayRoutine) return fail(`「${r.title}」今天没有排班，不用勾选。`);
       if (todayRoutine.status === 'done') return fail('这条日常今天已经勾过了。');
@@ -707,26 +854,25 @@ export function applyScheduleIntent(
       }
       const checks = sched.dailyChecks[day.dateKey] ?? (sched.dailyChecks[day.dateKey] = []);
       if (!checks.includes(r.id)) checks.push(r.id);
-      return { ok: true, text: `「${r.title}」已勾上完成啦。` };
+      return { ok: true, text: `已勾选 ${day.dateKey} ${routineStamp(r)} ${r.title}。` };
     }
     case 'drop': {
       const cur = findEvent(args.id);
       if (!cur) return fail(args.id === undefined ? '删除需要这条日程的编号。' : '找不到这条日程。');
       sched.events = sched.events.filter((e) => e !== cur);
-      return { ok: true, text: `已删除「${cur.title}」。` };
+      return { ok: true, text: `已删除 ${eventStamp(cur)} ${cur.title}。` };
     }
     default:
-      return fail(`不认识的日程动作：${action}。可用：list / add_event / postpone / done / drop。`);
+      return fail('可用 list / add_event / add_routine / postpone / done / drop。' + WRITE_HELP);
   }
 }
 
-function scheduleWeek(state: LifeState, now: Date, zone: string | undefined, journey?: ScheduleJourney | null): string[] {
+function scheduleWeek(state: LifeState, today: string, journey?: ScheduleJourney | null): string[] {
   const sched = state.schedule ?? emptySchedule();
-  const today = dateKeyForInstantInZone(now, zone);
   const last = shiftDateKey(today, 7);
   /* 出游匹配只认当天（与面板日历同口径）：今天在途/停留不替未来几天的出游日程销账。 */
   return sched.events
     .filter((e) => e.kind !== 'day_override' && e.dateKey >= today && e.dateKey <= last && e.doneAtMs == null && !(e.dateKey === today && isTravelEventMatched(e, journey)))
-    .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
-    .map((e) => `${e.dateKey}${e.remindTime ? ` ${e.remindTime}` : ''} ${e.title}（编号 ${e.id}）`);
+    .sort(compareScheduled)
+    .map((e) => `${eventStamp(e)} ${e.title}·${scheduleSource(e)}`);
 }
