@@ -139,6 +139,31 @@ test('GET /health data.capabilities 仅严格布尔 true 视为支持：两项�
     assert.equal(down.ok, false);
     assert.deepEqual(down.capabilities, { marketTradeCapped: false, errandsKeyed: false });
 
+    // 严格信封：必须 HTTP 成功且原始 ok===true 且 data 为对象且 data.capabilities 下对应字段 true；缺 data 不得回落顶层
+    const fullCaps = { marketTradeCapped: true, errandsKeyed: true };
+    const badEnvelopes = [
+      ['root', { ok: true, capabilities: fullCaps }],
+      ['nullRoot', { ok: true, data: null, capabilities: fullCaps }],
+      ['noOk', { data: fullCaps }],
+      ['stringOk', { ok: 'false', data: { capabilities: fullCaps } }],
+      ['zeroOk', { ok: 0, data: { capabilities: fullCaps } }],
+      ['nullOk', { ok: null, data: { capabilities: fullCaps } }],
+      ['falseOk', { ok: false, data: { capabilities: fullCaps } }],
+      ['wrongSlot', { ok: true, data: fullCaps }],
+      ['partialRoot', { ok: true, capabilities: fullCaps, data: {} }],
+      ['noData', { ok: true }],
+      ['badArray', { ok: true, data: { capabilities: [fullCaps] } }],
+    ];
+    for (const [label, body] of badEnvelopes) {
+      next = () => Response.json(body, { status: 200 });
+      const r = await hubGetHealthCapabilities('https://hub.invalid');
+      assert.deepEqual(r.capabilities, { marketTradeCapped: false, errandsKeyed: false }, label + ' 不得放行');
+    }
+    next = () => Response.json({ ok: true, data: { capabilities: fullCaps } }, { status: 503 });
+    assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: false, errandsKeyed: false });
+    next = () => new Response(null, { status: 204 });
+    assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: false, errandsKeyed: false });
+
     // 不缓存：同一地址两次探测按本次响应变化（不沿用旧值）
     const before = calls.length;
     next = health({ marketTradeCapped: false, errandsKeyed: false });
