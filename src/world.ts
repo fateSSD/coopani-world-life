@@ -17425,7 +17425,7 @@ export class LifeWorld implements World {
     }
 
     const shopLedger = this.state.whale ??= {};
-    const mergedWbAll = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
+    const { workbenches: mergedWbAll, dishes: shopDishes } = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
     // 只为新意图读权威货架，旧键核对不能被新业态或缺失的缓存挡住。
     const loadManagedShop = async (): Promise<HubFishShop | undefined> => {
       const mine = await hubListFishShops(url, auth.token, { mine: true });
@@ -18206,9 +18206,25 @@ export class LifeWorld implements World {
                 ...(typeof lockedMeta?.owner === 'string' && lockedMeta.owner ? { owner: lockedMeta.owner } : {}),
               };
               const lockedDishKey = cookedDishStackKey(normalizeDishForSlotKey(lockedDishForSlot));
-              const metaMatchesDish = (d: typeof matchedDishes[number]): boolean => (
-                cookedDishStackKey(normalizeDishForSlotKey(d)) === lockedDishKey
-              );
+              const snapshot = lockedMeta?.recipeSnapshot as Record<string, unknown> | undefined;
+              const notebookSlot = lockedMeta?.fromCookedDish === true && lockedMeta.customRecipe === true
+                && lockedMeta.sourceKind === 'custom_notebook' && lockedMeta.sourceName === lockedMealName
+                && lockedMeta.recipeId === lockedRecipeId && lockedMeta.recipeNsId === lockedRecipeId
+                && snapshot?.schemaVersion === 1 && snapshot.kind === 'main_meal' && snapshot.customRecipe === true
+                && snapshot.name === lockedMealName && snapshot.tier === lockedMeta.tier
+                && shopDishes.some(r => r.modId === PERSONAL_NOTEBOOK_MOD_ID && r.nsId === lockedRecipeId
+                  && r.id === lockedRecipeId && r.name === lockedMealName && r.tier === lockedMeta.tier);
+              const metaMatchesDish = (d: typeof matchedDishes[number]): boolean => {
+                const candidate = normalizeDishForSlotKey(d);
+                // 旧私房菜入仓未写标志，但上架时已由笔记本补齐。只在能核实同一锅时调整比较副本。
+                if (d.customRecipe !== true && lockedRecipeId.startsWith(`mod:${PERSONAL_NOTEBOOK_MOD_ID}:`)) {
+                  if (d.customRecipe !== undefined || !notebookSlot || d.recipeId !== lockedRecipeId
+                    || d.unitCost !== lockedMeta?.sourceUnitCost || d.cookedAt !== lockedMeta?.cookedAt
+                    || !Number.isFinite(Date.parse(d.cookedAt))) return false;
+                  candidate.customRecipe = true;
+                }
+                return cookedDishStackKey(candidate) === lockedDishKey;
+              };
               const slotDishes = matchedDishes.filter((d) =>
                 !d.nonResellable
                 && d.name === lockedMealName

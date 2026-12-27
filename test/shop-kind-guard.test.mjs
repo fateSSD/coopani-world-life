@@ -407,6 +407,71 @@ test('同价不同效果不混批，等价库存可合并，补货锁原批次�
   assert.deepEqual(e.assets().cashLog, before.cashLog);
 });
 
+test('旧私房成品只在原货位证据齐全时兼容缺失标记，不串官方菜或不同效果，拒单退原件', async t => {
+  const e = setup(t, 'restaurant');
+  const name = names.main_meal;
+  const saved = await e.w.tools().find(x => x.name === 'life_cook').handler({ action: 'save_custom', custom: {
+    id: 'golden_two', name, kind: 'dish', tier: 'simple', ingredients: [{ id: 'scallion', qty: 1 }, { id: 'wheat', qty: 1 }],
+    material_cost: 2, hunger: 35, cozy: 4,
+  } });
+  assert.match(saved.text, /个人笔记本/);
+  const recipeId = 'mod:personal_notebook:golden_two';
+  const dish = { ...soba('old', 4, 2, 35), name, recipeId, funGain: 4 };
+  e.w.state.cookedDishes = [dish];
+  const post = { ...sobaPost, itemName: name, unitPrice: 14, mealBatchKey: (await mealOptions(e))[0].batchKey };
+  assert.equal((await e.post(post)).ok, true);
+  const first = { ...e.requests[0].body, id: 'slot', shopId, status: 'active' };
+  const meta = first.meta;
+  assert.deepEqual([meta.sourceKind, meta.recipeNsId, meta.customRecipe], ['custom_notebook', recipeId, true]);
+  e.shop.items = [first];
+  e.reload();
+  const [old] = e.w.state.cookedDishes;
+  assert.equal(old.customRecipe, undefined);
+  const plus = { ...post, itemId: first.id, stock: undefined, stockDelta: 1 };
+  const reject = async (row, changes = {}) => {
+    e.w.state.cookedDishes = [row];
+    e.shop.items = [{ ...first, meta: { ...meta, ...changes } }];
+    const [option] = await mealOptions(e);
+    const before = e.assets();
+    const r = await e.post({ ...plus, mealBatchKey: option?.batchKey ?? plus.mealBatchKey });
+    assert.equal(r.ok, false, JSON.stringify({ row, changes }));
+    assert.deepEqual(e.assets(), before);
+    assert.equal(e.requests.length, 1);
+  };
+  for (const change of [{ recipeId: 'duck_egg_gold_noodle' }, { customRecipe: false }, { foodGain: 36 },
+    { energyGain: 3 }, { unitCost: 5 }, { skipMealBuff: true }, { nonResellable: true },
+    { mealAllocation: { decay_resist: 2, work_load: 0, craft_quality: 0, study_gain: 0, mood_buffer: 0 } },
+    { cookedAt: '2026-12-24T01:00:00.000Z' }]) await reject({ ...old, ...change });
+  for (const change of [{ recipeNsId: undefined }, { recipeId: undefined }, { sourceKind: 'standard_dish' },
+    { fromCookedDish: false }, { fromCookedDish: undefined }, { recipeSnapshot: undefined }, { sourceUnitCost: undefined },
+    { customRecipe: false }, { recipeSnapshot: { ...meta.recipeSnapshot, customRecipe: false } }]) {
+    await reject(old, change);
+  }
+  const missing = 'mod:personal_notebook:missing';
+  await reject({ ...old, recipeId: missing }, { recipeId: missing, recipeNsId: missing });
+  e.w.state.cookedDishes = [old];
+  e.shop.items = [first];
+  const before = e.assets();
+  e.handle = () => fail('SHOP_ITEM_KIND_UNSUPPORTED');
+  assert.match((await e.post(plus)).reason, /总服确认.*退回/);
+  assert.deepEqual(e.assets(), before);
+  e.handle = ({ body }) => good({ ...body, id: first.id, shopId });
+  const result = await e.post(plus);
+  assert.equal(result.ok, true, result.reason);
+  const filled = { ...first, stock: 2 };
+  assert.deepEqual(e.requests.at(-1).body.meta, meta);
+  assert.equal(e.requests.at(-1).body.stock, 2);
+  assert.equal(e.reload().state.cookedDishes.length, 0);
+  e.shop.items = [filled];
+  e.handle = () => good({ ...filled, status: 'paused', returnedStock: 2 });
+  assert.equal((await e.panel('removeShopItem', { shopId, itemId: first.id })).ok, true);
+  e.reload();
+  assert.deepEqual(mealStock(e), [[4, 35, 2]]);
+  assert.equal(e.w.state.cookedDishes[0].recipeId, recipeId);
+  assert.deepEqual(e.assets().money, before.money);
+  assert.equal(e.assets().energy, before.energy);
+});
+
 function seedProduce(e) {
   seed(e.w, 6);
   const cheap = e.w.state.pantry[0];
