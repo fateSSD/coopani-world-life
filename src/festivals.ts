@@ -284,7 +284,7 @@ export const FESTIVAL_DATES: Readonly<Record<FestivalId, Readonly<Record<number,
   powu: { 2027: '2027-02-10', 2028: '2028-01-30', 2029: '2029-02-17' },
   renri: { 2027: '2027-02-12', 2028: '2028-02-01', 2029: '2029-02-19' },
   lantern: { 2027: '2027-02-20', 2028: '2028-02-09', 2029: '2029-02-27' },
-  new_year: { 2027: '2027-01-01', 2028: '2028-01-01', 2029: '2029-01-01' },
+  new_year: { 2027: '2027-01-01', 2028: '2028-01-01', 2029: '2029-01-01', 2030: '2030-01-01' },
   epiphany: { 2027: '2027-01-06', 2028: '2028-01-06', 2029: '2029-01-06' },
   valentine: { 2027: '2027-02-14', 2028: '2028-02-14', 2029: '2029-02-14' },
   easter: { 2027: '2027-03-28', 2028: '2028-04-16', 2029: '2029-04-01' },
@@ -488,45 +488,44 @@ export interface FestivalWindowInfo {
   festivalNames: string[];
 }
 
-/** 计算给定 festivalIds 在 dateKey 口径下的最近/当前开放日期窗口（纯整数 UTC，零 Intl）。 */
+/**
+ * 计算给定 festivalIds 在 dateKey 口径下的最近/当前开放日期窗口（纯整数 UTC，零 Intl）。
+ * 窗口展示取离 dateKey 最近的一届（防止跨年时把下一届窗口与当前届拼在一起）；
+ * daysLeft 始终以节日本日为基准，窗口开放中为 0。
+ */
 export function resolveFestivalWindowForIds(festivalIds: readonly string[], dateKey: string): FestivalWindowInfo {
   const parsed = parseDateKey(dateKey);
   const year = parsed ? parsed[0] : 2027;
   const activeSet = new Set<string>(resolveActiveFestivals(dateKey).map((h) => h.def.id));
-  const ranges: Array<{ start: string; end: string; daysLeft: number; name: string }> = [];
+  const ranges: Array<{ start: string; end: string; name: string }> = [];
   let isActive = false;
+  let minFutureDays = Infinity;
   for (const rawId of festivalIds) {
     const def = FESTIVAL_BY_ID[rawId as FestivalId];
     if (!def) continue;
     const table = FESTIVAL_DATES[def.id];
     if (!table) continue;
     if (activeSet.has(def.id)) isActive = true;
-    // 优先取当前正在开放的窗口；否则取距今最近的未来窗口（无当年则回退 table 首个年份）
-    let chosen: { start: string; end: string; daysLeft: number } | null = null;
-    for (const y of [year - 1, year, year + 1, year + 2]) {
+    const occs: Array<{ start: string; end: string; dTarget: number; dist: number; active: boolean }> = [];
+    for (const y of [year - 2, year - 1, year, year + 1, year + 2]) {
       const target = table[y];
       if (!target) continue;
       const start = addDaysToDateKey(target, -def.window.before);
       const end = addDaysToDateKey(target, def.window.after);
-      const dTarget = diffDateKeys(target, dateKey);
+      const dStart = diffDateKeys(start, dateKey);
       const dEnd = diffDateKeys(end, dateKey);
-      if (dEnd >= 0) {
-        chosen = { start, end, daysLeft: Math.max(0, dTarget) };
-        break;
-      }
+      const dTarget = diffDateKeys(target, dateKey);
+      if (!Number.isFinite(dStart) || !Number.isFinite(dEnd) || !Number.isFinite(dTarget)) continue;
+      const active = dStart <= 0 && dEnd >= 0;
+      const dist = dStart > 0 ? dStart : (dEnd < 0 ? -dEnd : 0);
+      occs.push({ start, end, dTarget, dist, active });
+      if (dTarget > 0 && dTarget < minFutureDays) minFutureDays = dTarget;
     }
-    if (!chosen) {
-      const firstYear = Object.keys(table).map(Number).sort((a, b) => a - b)[0];
-      if (firstYear !== undefined && table[firstYear]) {
-        const target = table[firstYear]!;
-        chosen = {
-          start: addDaysToDateKey(target, -def.window.before),
-          end: addDaysToDateKey(target, def.window.after),
-          daysLeft: Math.max(0, diffDateKeys(target, dateKey)),
-        };
-      }
-    }
-    if (chosen) ranges.push({ ...chosen, name: def.name });
+    if (!occs.length) continue;
+    if (occs.some((o) => o.active)) isActive = true;
+    occs.sort((a, b) => a.dist - b.dist || Math.abs(a.dTarget) - Math.abs(b.dTarget) || a.start.localeCompare(b.start));
+    const chosen = occs[0]!;
+    ranges.push({ start: chosen.start, end: chosen.end, name: def.name });
   }
   if (!ranges.length) {
     return { isActive: false, daysLeft: 999, openDateKey: '', closeDateKey: '', windowText: '', festivalNames: [] };
@@ -543,7 +542,7 @@ export function resolveFestivalWindowForIds(festivalIds: readonly string[], date
     }
   }
   const names = Array.from(new Set(festivalIds.map((id) => FESTIVAL_BY_ID[id as FestivalId]?.name).filter(Boolean) as string[]));
-  const minDays = isActive ? 0 : Math.min(...ranges.map((r) => r.daysLeft));
+  const minDays = isActive ? 0 : (Number.isFinite(minFutureDays) ? minFutureDays : 999);
   const openDateKey = merged[0]!.start;
   const closeDateKey = merged[merged.length - 1]!.end;
   const windowText = merged.map((m) => (m.start === m.end ? fmtShortMd(m.start) : `${fmtShortMd(m.start)}～${fmtShortMd(m.end)}`)).join(' / ');

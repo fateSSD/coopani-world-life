@@ -21678,7 +21678,7 @@ export class LifeWorld implements World {
           const festPreviewStr = upcomingFest.length
             ? `\n【即将到来节庆菜谱·可提前备料（过节开放烹饪）】\n${upcomingFest.map((r) => {
                 const ingTxt = r.ingredients.map((i) => `${i.label} ${i.have}/${i.need}${!i.ok && i.hint ? `(${i.hint})` : ''}`).join('、');
-                return `- ${r.name}（${r.festivalNames.join('/')}，${r.windowText} 开放，${r.daysLeft} 天后 · ${r.unlocked ? '资质已就绪' : r.lockReason}）：${ingTxt}`;
+                return `- ${r.name}（${r.festivalNames.join('/')}，开放窗口 ${r.windowText}，距节日本日 ${r.daysLeft} 天 · ${r.unlocked ? '资质已就绪' : r.lockReason}）：${ingTxt}`;
               }).join('\n')}`
             : '';
           return {
