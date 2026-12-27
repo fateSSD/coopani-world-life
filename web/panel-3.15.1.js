@@ -9079,7 +9079,10 @@ const panels = {
               const myItems = Array.isArray(myShop.items) ? myShop.items : [];
               const supported = myShop.shelfReady === true && Array.isArray(myShop.items) && Array.isArray(typeDef.supportedItemKinds)
                 ? typeDef.supportedItemKinds : [];
-              if (!supported.length) ownerBox.append(el('p', 'lf-note', '店铺或品类信息不全，暂不能上架或转行。请刷新小店，原有商品仍可售卖、调价或下架。'));
+              if (!supported.length) ownerBox.append(el('p', 'lf-note', pending.some(p => p.method === 'changeShopType')
+                ? '转行后的店况待确认，请核对原单或刷新小店。确认当前业态后可继续供货或挂票。'
+                : '店铺或品类信息不全，暂不能上架或转行。请刷新小店，原有商品仍可售卖、调价或下架。'));
+              if (myShop.bankRefreshNeeded) ownerBox.append(el('p', 'lf-note', '鲸余额待刷新，请到鲸联储查账。'));
               const typeMeta = SHOP_TYPE_META[myShop.shopType] || { icon: '🏪', label: typeDef.label || myShop.shopType, tier: typeDef.tierLabel || 'L1', fee: 40 };
               ownerBox.style.borderLeft = `4px solid var(--shop-${myShop.shopType}-accent, var(--action-farm))`;
               const statusTxt = myShop.status === 'open' ? '营业中' : '歇业休整';
@@ -9184,7 +9187,8 @@ const panels = {
               }
 
               // 自家在售货架
-              ownerBox.append(el('div', 'lf-subh', `自家在售货架（${myItems.length} 格）`));
+              const shelfTitle = !supported.length && myItems.length ? '上次货架（待刷新）' : '自家在售货架';
+              ownerBox.append(el('div', 'lf-subh', `${shelfTitle}（${myItems.length} 格）`));
               ownerBox.append(el('p', 'lf-muted', '行内改价成功后会提示「已调价 X 鲸 → Y 鲸」，只改单价不动库存。'));
               if (!myItems.length) {
                 if (supported.length) ownerBox.append(el('p', 'lf-muted', '货架空空如也，从下方选择真实库存或已解锁配方即可摆上货架。'));
@@ -9306,7 +9310,7 @@ const panels = {
                         quality: p.quality || '',
                         suggestedPrice: p.suggestedPrice || 14,
                         maxStock: p.qty,
-                        costHint: `只从所选「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」每份成本 ¥${Math.round(p.unitCost)} 的批次扣货。数量不足不混批，下架按未售数量退回。`,
+                        costHint: `只从所选「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」每份成本 ¥${Math.round(p.unitCost)} 的批次扣货。本批可供 ${p.qty} 份，数量不足不混批，下架按未售数量退回。`,
                         effectSummary: p.effectSummary,
                       });
                     }
@@ -9516,7 +9520,7 @@ const panels = {
               }
 
               // Live House / 小酒馆专属演出排期与驻唱招募卡片
-              if (myShop.shopType === 'jazz_livehouse' || myShop.shopType === 'cozy_bar') {
+              if (supported.includes('lounge_ticket')) {
                 ownerBox.append(el('div', 'lf-subh', '🎤 Live House / 小酒馆 · 演出排期与驻唱招募'));
                 const mySkill = Number(shopPickers.myMusicSkill || 0);
                 const selfTierTxt = mySkill >= 60 ? '臻品现场（4h夜色余韵）' : mySkill >= 30 ? '精品现场（3.5h夜色余韵）' : '良品现场（3h夜色余韵）';
@@ -9613,7 +9617,9 @@ const panels = {
                 });
                 gigRow.append(gigModeSel, genreSel, themeInp, tPriceInp, seatsInp, gigBtn);
                 ownerBox.append(gigRow, recRow);
+              }
 
+              if (myShop.shopType === 'jazz_livehouse' || myShop.shopType === 'cozy_bar') {
                 const myGigs = shopGigs.filter((g) => g.shopId === myShop.shopId);
                 for (const g of myGigs) {
                   const gRow = el('div', 'lf-row');

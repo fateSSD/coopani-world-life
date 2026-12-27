@@ -803,6 +803,87 @@ test('已确认转行后目录及查账失败，旧货架和旧余额失效，�
   assert.equal(e.requests.length, 1);
 });
 
+for (const viaReceipt of [false, true]) {
+  for (const income of [false, true]) {
+    test('转行前的查账在回执前才返回，附带查账失败 · ' + (viaReceipt ? 'GET' : 'PATCH') + (income ? ' · 有新入账' : ''), async t => {
+      const e = setup(t, 'restaurant');
+      e.bank.balance = e.w.bankInfo.balance = 80;
+      const old = holdFirstRead(e, 'bank');
+      const early = queryBank(e);
+      await old.started;
+      let receipt, stale;
+      e.handle = async ({ key, method }) => {
+        if (method === 'PATCH') {
+          receipt = commitRemodel(e, key, 'drink_shop');
+          if (viaReceipt) throw Error('lost after commit');
+        }
+        if (income) {
+          e.bank.balance = 61.4;
+          await queryBank(e);
+        }
+        old.release();
+        stale = await early;
+        e.flags.bankDown = true;
+        return good(receipt);
+      };
+      if (viaReceipt) assert.equal((await e.change({ shopType: 'drink_shop' })).ok, false);
+      const result = await e.change({ shopType: 'drink_shop', reconcile: viaReceipt });
+      assert.equal(result.ok, true, result.reason);
+      assert.equal(stale.balance, undefined);
+      assert.equal(result.money.whaleBalance, income ? 61.4 : null);
+      assert.equal(result.myShop.bankRefreshNeeded, !income);
+      assert.match(await status(e), income ? /最近余额 61\.4 鲸/ : /鲸余额待刷新/);
+      assert.equal((await e.panel('listShops')).money.whaleBalance, income ? 61.4 : null);
+      e.flags.bankDown = false;
+      assert.equal((await queryBank(e)).balance, income ? 61.4 : 50);
+      assert.equal((await e.panel('listShops')).myShop.bankRefreshNeeded, false);
+      e.reload().bankInfo = undefined;
+      assert.match(await status(e), /鲸余额待刷新/);
+      e.w.hubAuth = { ...e.w.hubAuth, petId: 'other' };
+      assert.doesNotMatch(await status(e), /鲸余额待刷新/);
+      e.w.hubAuth = { ...e.w.hubAuth, petId: 'me' };
+      assert.equal((await queryBank(e)).balance, income ? 61.4 : 50);
+      assert.deepEqual(e.requests.map(q => q.method), viaReceipt ? ['PATCH', 'GET'] : ['PATCH']);
+      assert.deepEqual(readWhaleLedger(e.dir).map(q => [q.amount, q.balanceAfter]), [[30, 50]]);
+    });
+  }
+}
+
+test('转行待核时先收起供货，刷新后按当前业态供货并保留原键核对', async t => {
+  const e = setup(t, 'jazz_livehouse', [stockedDrink(3)]);
+  seed(e.w);
+  const old = (await e.panel('listShops')).myShop;
+  let receipt;
+  e.handle = ({ key }) => {
+    receipt = commitRemodel(e, key);
+    throw Error('dropped');
+  };
+  const lost = await e.change();
+  assert.equal(lost.ok, false);
+  assert.equal(lost.myShop.shelfReady, false);
+  assert.deepEqual(lost.shopPickers, {});
+  assert.equal(lost.myShop.pendingShopOps[0].method, 'changeShopType');
+  assert.equal(lost.myShop.items[0].stock, 3, '待核时保留旧货的核查与下架入口');
+  const args = { itemName: names.produce, itemKind: 'produce', stock: 1, unitPrice: 17 };
+  assert.equal((await e.post({ ...args, shelfRevision: old.shelfRevision })).ok, false);
+  assert.equal(e.requests.length, 1);
+  const current = await e.panel('listShops');
+  assert.equal(current.myShop.shopType, 'agro_shop');
+  assert.equal(current.myShop.shelfReady, true);
+  assert.equal(current.myShop.pendingShopOps.length, 1);
+  delete e.handle;
+  const added = await e.post({ ...args, shelfRevision: current.myShop.shelfRevision,
+    produceBatchKey: current.shopPickers.produce[0].batchKey });
+  assert.equal(added.ok, true, added.reason);
+  assert.equal(e.w.state.pantry[0].qty, 1);
+  assert.equal(e.w.state.whale.shopRemodel.key, receipt.requestId);
+  e.handle = () => good(receipt);
+  assert.equal((await e.change({ reconcile: true })).ok, true);
+  assert.deepEqual(e.requests.map(q => q.method), ['PATCH', 'POST', 'GET']);
+  assert.equal(e.requests.at(-1).key, receipt.requestId);
+  assert.equal(readWhaleLedger(e.dir).length, 1);
+});
+
 test('核销前在途的查账丢弃，核销后在途的自动查账不得覆盖后来手动查账', async t => {
   const e = setup(t, 'restaurant');
   const old = holdFirstRead(e, 'bank');
