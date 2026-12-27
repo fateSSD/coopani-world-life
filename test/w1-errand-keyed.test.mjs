@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hubCreateErrandKeyed, hubGetErrandKeyed, hubListListings } from '../src/hub-client.ts';
+import { hubCreateErrandKeyed, hubGetErrandKeyed, hubGetHealthCapabilities } from '../src/hub-client.ts';
 import { normFarmHelper, refundExpiredErrand, runFarmHelperCatchup } from '../src/ranch.ts';
 import { freshState } from '../src/state.ts';
 
@@ -96,24 +96,56 @@ test('委托原意图/原键与待单请求在归一化后保留', () => {
   assert.deepEqual(h.pendingErrandRequest.payload, { workPlots: 2, workPens: 1 });
 });
 
-test('listings supportsTradeCapped 仅在严格布尔 true 时视为支持，旧服缺省/非布尔一律 false', async () => {
+test('GET /health data.capabilities 仅严格布尔 true 视为支持：两项独立、无缓存、失败/缺失/旧服均为 false', async () => {
   const orig = globalThis.fetch;
+  const calls = [];
+  let next = null;
+  globalThis.fetch = async (input, init = {}) => {
+    calls.push({ url: String(input), method: init.method || 'GET', cache: init.cache, headers: new Headers(init.headers) });
+    if (typeof next === 'function') return next();
+    return next;
+  };
   try {
-    const body = {
-      buyerTownId: 'beijing', total: 1, supportsTradeCapped: true,
-      listings: [{ id: 'lst_1', townId: 'beijing', sellerPetId: 'p1', sellerName: '卖家', itemName: '香葱', unitPrice: 3, stockLeft: 1, isMine: false }],
-    };
-    globalThis.fetch = async () => Response.json({ ok: true, data: body });
-    const ok = await hubListListings('https://hub.invalid', 'tok', { limit: 40 });
-    assert.equal(ok.ok, true);
-    assert.equal(ok.supportsTradeCapped, true);
-    for (const bad of [false, 'true', 1, null, undefined]) {
-      if (bad === undefined) delete body.supportsTradeCapped;
-      else body.supportsTradeCapped = bad;
-      const r = await hubListListings('https://hub.invalid', 'tok', { limit: 40 });
+    const health = (caps) => Response.json({ ok: true, data: { service: 'coopanion-hub', version: '1.3.0', status: 'healthy', ...(caps === undefined ? {} : { capabilities: caps }) } });
+    next = health({ marketTradeCapped: true, errandsKeyed: true });
+    const both = await hubGetHealthCapabilities('https://hub.invalid');
+    assert.equal(both.ok, true);
+    assert.deepEqual(both.capabilities, { marketTradeCapped: true, errandsKeyed: true });
+    assert.equal(calls.at(-1).url, 'https://hub.invalid/health');
+    assert.equal(calls.at(-1).cache, 'no-store');
+    assert.equal(calls.at(-1).headers.get('authorization'), null, '健康检查免鉴权');
+
+    // 两项能力独立
+    next = health({ marketTradeCapped: true });
+    assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: true, errandsKeyed: false });
+    next = health({ marketTradeCapped: false, errandsKeyed: true });
+    assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: false, errandsKeyed: true });
+
+    // 非严格 true / 缺失 / 旧服缺字段 / 错误类型
+    for (const caps of [{}, { marketTradeCapped: 'true', errandsKeyed: 1 }, { marketTradeCapped: null, errandsKeyed: true }, undefined]) {
+      next = health(caps);
+      const r = await hubGetHealthCapabilities('https://hub.invalid');
       assert.equal(r.ok, true);
-      assert.equal(r.supportsTradeCapped, false, '非严格 true 不得视为支持：' + String(bad));
+      assert.deepEqual(r.capabilities, { marketTradeCapped: false, errandsKeyed: caps?.errandsKeyed === true }, '非严格布尔不得放行');
     }
+
+    // 旧服 404 / 500 / 网络异常 / 坏 JSON -> 不支持
+    next = () => Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'no health' } }, { status: 404 });
+    assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: false, errandsKeyed: false });
+    next = () => new Response('boom', { status: 500 });
+    assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: false, errandsKeyed: false });
+    next = () => { throw new Error('network down'); };
+    const down = await hubGetHealthCapabilities('https://hub.invalid');
+    assert.equal(down.ok, false);
+    assert.deepEqual(down.capabilities, { marketTradeCapped: false, errandsKeyed: false });
+
+    // 不缓存：同一地址两次探测按本次响应变化（不沿用旧值）
+    const before = calls.length;
+    next = health({ marketTradeCapped: false, errandsKeyed: false });
+    assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: false, errandsKeyed: false });
+    next = health({ marketTradeCapped: true, errandsKeyed: true });
+    assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: true, errandsKeyed: true });
+    assert.equal(calls.length - before, 2, '每次新意图都重新 GET /health，不缓存');
   } finally {
     globalThis.fetch = orig;
   }

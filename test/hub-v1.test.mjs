@@ -225,6 +225,11 @@ function startMockHub(handlers = {}) {
         if (handled) return;
       }
 
+      if (path === '/health' && method === 'GET') {
+        send(200, { ok: true, data: { service: 'coopanion-hub', version: '1.3.0', status: 'healthy', capabilities: { marketTradeCapped: true, errandsKeyed: true } } });
+        return;
+      }
+
       if (path === '/v1/core/pets/register' && method === 'POST') {
         state.registerCount += 1;
         if (handlers.conflict409) {
@@ -420,10 +425,10 @@ function startMockHub(handlers = {}) {
         return;
       }
 
-      if (path === '/v1/errands' && method === 'POST') {
+      if ((path === '/v1/errands/keyed' || path === '/v1/errands') && method === 'POST') {
         const id = `err_new_${Date.now().toString(36)}`;
         const exp = new Date(Date.now() + 6 * 3_600_000).toISOString();
-        state.errands.push({
+        const rec = {
           id,
           townId: body.townId,
           requesterPetId: 'pet_self_01',
@@ -432,9 +437,21 @@ function startMockHub(handlers = {}) {
           title: body.title,
           rewardPrice: body.rewardPrice,
           estMinutes: body.estMinutes,
+          status: 'open',
           expiresAt: exp,
-        });
-        send(200, { ok: true, data: { id, expiresAt: exp } });
+          createdAt: new Date().toISOString(),
+        };
+        state.errands.push(rec);
+        if (path.endsWith('/keyed')) send(201, { ok: true, data: rec });
+        else send(200, { ok: true, data: { id, expiresAt: exp } });
+        return;
+      }
+
+      if (path === '/v1/errands/keyed' && method === 'GET') {
+        const key = req.headers['idempotency-key'] || '';
+        const rec = state.errands.find((e) => e.requestKey === key || e.id === key);
+        if (rec) send(200, { ok: true, data: rec });
+        else send(404, { ok: false, error: { code: 'ERRAND_REQUEST_NOT_FOUND', message: 'missing' } });
         return;
       }
 

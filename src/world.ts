@@ -300,8 +300,8 @@ import { pushNotice } from './notice-board.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
-  hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubCancelListingRequest, hubRepriceListing, hubSettleWhaleBuybacks, hubTradeListing, resetHubMineCapability,
-  hubListOrders, hubSettleOrders, hubListErrands, hubCreateErrand, hubCreateErrandKeyed, hubGetErrandKeyed, hubClaimErrand, hubCancelErrand,
+  hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubCancelListingRequest, hubRepriceListing, hubSettleWhaleBuybacks, hubTradeListing, resetHubMineCapability, hubGetHealthCapabilities,
+  hubListOrders, hubSettleOrders, hubListErrands, hubCreateErrandKeyed, hubGetErrandKeyed, hubClaimErrand, hubCancelErrand,
   hubSyncInbox, hubAckInbox, hubListRelations, hubSetRelation, hubOpenDirectConversation,
   hubListConversations, hubListCompanions, hubGetMessages, hubSendMessage, hubMarkConversationRead,
   hubUpsertFishShop, hubSetFishShopStatus, hubUpdateFishShop, hubUpsertFishShopItem, hubRemoveFishShopItem, hubUpdateFishShopItemPrice,
@@ -5374,8 +5374,8 @@ export class LifeWorld implements World {
     mode: Exclude<HelperMode, 'off'>,
     generation: number,
     opts?: { touchUpdatedAt?: boolean },
-  ): Promise<{ ok: boolean; noWork?: boolean; reason?: string; stallId?: string; wage?: number; minutes?: number; itemLabel?: string; completedNow?: boolean; uncertain?: boolean }> {
-    const pending = countPendingFarmWork(this.state, mode, now);
+  ): Promise<{ ok: boolean; noWork?: boolean; reason?: string; stallId?: string; wage?: number; minutes?: number; itemLabel?: string; completedNow?: boolean; uncertain?: boolean; capabilityBlocked?: boolean }> {
+    let pending = countPendingFarmWork(this.state, mode, now);
     // 已有未完成的原意图请求时，即使今天已无待干活/已被雨水照料也要先按原键核对旧单，不能以 noWork 跳过而让未决键悬空。
     if (pending.total === 0 && !this.state.farmHelper.pendingErrandRequest) {
       return { ok: false, noWork: true, reason: '今天菜地和牧场的活都已照料完毕，不用发邻里委托。' };
@@ -5413,19 +5413,41 @@ export class LifeWorld implements World {
     if (!this.hasRemoteServer()) {
       return { ok: false, reason: '未连接城服务器或 Hub v1' };
     }
-    const quote = calcNeighborErrandQuote(pending.workPlots, pending.workPens, mode);
     let req = this.state.farmHelper.pendingErrandRequest ?? null;
     let wasFresh = false;
     if (!req) {
-      const errandSpendAuth = this.peekAutonomousSpend(quote.wage, now, 'farm_errand_post');
-      // fallthrough unreachable null guard keeps activeReq non-null below
-      if (!errandSpendAuth.ok) {
-        return { ok: false, reason: errandSpendAuth.reason };
-      }
-      reconcileExternalCashMutation(this.state.money);
-      const errandOwnCash = this.state.money.ownCash ?? this.state.money.cash;
-      if (errandOwnCash < quote.wage) {
-        return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${quote.wage}，自有资金只有 ${Math.round(errandOwnCash)} 元。` };
+      let quote = calcNeighborErrandQuote(pending.workPlots, pending.workPens, mode);
+      const preCheck = (): { ok: true } | { ok: false; reason: string } => {
+        const errandSpendAuth = this.peekAutonomousSpend(quote.wage, now, 'farm_errand_post');
+        if (!errandSpendAuth.ok) return { ok: false, reason: errandSpendAuth.reason };
+        reconcileExternalCashMutation(this.state.money);
+        const errandOwnCash = this.state.money.ownCash ?? this.state.money.cash;
+        if (errandOwnCash < quote.wage) {
+          return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${quote.wage}，自有资金只有 ${Math.round(errandOwnCash)} 元。` };
+        }
+        return { ok: true };
+      };
+      const preLocal = preCheck();
+      if (!preLocal.ok) return { ok: false, reason: preLocal.reason };
+      if (this.isHubMode()) {
+        const hubUrl = this.activeHubUrl();
+        const cap = await hubGetHealthCapabilities(hubUrl, 4000);
+        if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理' };
+        if (hubUrl !== this.activeHubUrl()) return { ok: false, capabilityBlocked: true, reason: '总服地址已变化，本次未发单、未预扣，请重试。' };
+        if (this.state.farmHelper.pendingErrand || this.state.farmHelper.pendingErrandRequest) {
+          return { ok: false, capabilityBlocked: true, reason: '鱼市街已有或正在核对邻里代管委托，未重复发单或预扣。' };
+        }
+        if (!cap.ok || cap.capabilities.errandsKeyed !== true) {
+          return { ok: false, capabilityBlocked: true, reason: `当前总服未提供带键邻里委托支持（GET /health 的 capabilities.errandsKeyed 未严格返回 true${cap.ok ? '' : '，或能力探测失败'}），本次未发单、未预扣；请升级总服或稍后重试。` };
+        }
+        const pendingAfterCap = countPendingFarmWork(this.state, mode, now);
+        if (pendingAfterCap.total === 0) {
+          return { ok: false, noWork: true, reason: '今天菜地和牧场的活都已照料完毕，不用发邻里委托。' };
+        }
+        pending = pendingAfterCap;
+        quote = calcNeighborErrandQuote(pending.workPlots, pending.workPens, mode);
+        const preAfter = preCheck();
+        if (!preAfter.ok) return { ok: false, reason: preAfter.reason };
       }
       const key = `errand-${randomUUID()}`;
       const baseReq: PendingErrandRequest = {
@@ -5498,37 +5520,8 @@ export class LifeWorld implements World {
         if (res.ok && res.errand) {
           record = res.errand;
         } else if (res.unsupported) {
-          if (!wasFresh) {
-            return { ok: false, uncertain: true, reason: '当前城服版本不支持幂等委托接口，原请求与预扣保留待核对。' };
-          }
-          await this.runStateMutation(now, { expectedGeneration: generation, settle: false, skipBroadcast: true }, (draft) => {
-            if (draft.farmHelper.pendingErrandRequest?.key === activeReq.key) {
-              const legacyReq: PendingErrandRequest = { ...activeReq, route: 'legacy' };
-              draft.farmHelper.pendingErrandRequest = legacyReq;
-            }
-            return { ok: true };
-          });
-          const oldRes = await hubCreateErrand(this.activeHubUrl(), auth.token, payload);
-          if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理' };
-          if (oldRes.ok && oldRes.id) {
-            record = {
-              id: oldRes.id,
-              townId: activeReq.townId,
-              requesterPetId: auth.petId,
-              errandKind: activeReq.errandKind,
-              title: activeReq.title,
-              rewardPrice: activeReq.rewardPrice,
-              estMinutes: activeReq.estMinutes,
-              status: 'open',
-              expiresAt: oldRes.expiresAt || new Date(now.getTime() + NEIGHBOR_ERRAND_TTL_HOURS * 3_600_000).toISOString(),
-              createdAt: now.toISOString(),
-            };
-          } else if (oldRes.uncertain) {
-            return { ok: false, uncertain: true, reason: '回执未确认，已保留原委托请求与预扣待核对（不会重复发单）。' };
-          } else {
-            await this.discardErrandRequest(activeReq, now, generation);
-            return { ok: false, reason: oldRes.reason || '城服委托请求未成功。' };
-          }
+          // 请求已可能写出：404/缺路由不能证明未创建，保留原键与预扣待核对，绝不悄悄回落旧 /v1/errands。
+          return { ok: false, uncertain: true, reason: '当前总服未确认带键委托接口支持，不能单凭 404 判定未成交；原请求与预扣已保留待同键核对或明确封单（不回落旧发单）。' };
         } else if (res.sealed) {
           await this.discardErrandRequest(activeReq, now, generation);
           return { ok: false, reason: res.reason || '该委托键已封存且确认未创建，预扣已退回。' };
@@ -20155,7 +20148,6 @@ export class LifeWorld implements World {
         }
 
         let currency: MarketCurrency | undefined;
-        const marketTradeCap = { supported: false };
         const marketUrl = this.activeHubUrl();
         const fetchAllRemoteStalls = async (): Promise<{
           ok: boolean;
@@ -20176,7 +20168,6 @@ export class LifeWorld implements World {
               hubListMyStalls(marketUrl, auth.token, this.targetHubTownId(), { currency }),
             ]);
             if (generation !== this.stateGeneration || marketUrl !== this.activeHubUrl()) return { ok: false, stalls: [], bulletin: [] };
-            marketTradeCap.supported = lstRes.supportsTradeCapped === true;
             const stalls = [...errRes.errands, ...lstRes.stalls];
             const ok = lstRes.ok || errRes.ok;
             return {
@@ -20390,10 +20381,22 @@ export class LifeWorld implements World {
                 if (reservePreQuote > 0) {
                   const tradePre = this.authorizeTradePrepay(reservePreQuote, now);
                   if (!tradePre.ok) return { text: tradePre.reason };
-                  if (tradePre.idle && marketTradeCap.supported !== true) {
-                    return { text: '当前总服未提供自主元摊交易支持信号（GET /v1/market/listings 的 supportsTradeCapped 未严格返回 true），本次未下单、未预扣；请升级总服或稍后重试（人工元摊与鲸联券购买不受影响）。' };
+                  if (tradePre.idle) {
+                    const cap = await hubGetHealthCapabilities(marketUrl, 4000);
+                    if (generation !== this.stateGeneration || marketUrl !== this.activeHubUrl() || owner !== `${this.activeHubUrl()}|${auth.petId}`) return cleared();
+                    const curPurchase = this.state.whale?.purchase;
+                    if (curPurchase) {
+                      return { text: `上一笔交易待核对，请先重试摊位 ${curPurchase.stallId} ×${curPurchase.qty}（原金额/币种保持不变），本次未下单。` };
+                    }
+                    const tradePreAfter = this.authorizeTradePrepay(reservePreQuote, now);
+                    if (!tradePreAfter.ok) return { text: tradePreAfter.reason };
+                    if (tradePreAfter.idle && (!cap.ok || cap.capabilities.marketTradeCapped !== true)) {
+                      return { text: `当前总服未提供自主元摊成交上限支持（GET /health 的 capabilities.marketTradeCapped 未严格返回 true${cap.ok ? '' : '，或能力探测失败'}），本次未下单、未预扣；请升级总服或稍后重试（人工元摊与鲸联券购买不受影响）。` };
+                    }
+                    tradePreAuth = tradePreAfter;
+                  } else {
+                    tradePreAuth = tradePre;
                   }
-                  tradePreAuth = tradePre;
                 }
               }
               // 请求前短写事务：复用既有挂单（保留原 fromAdId/券/币种/预扣金额），或新建挂单并记录 generation。
@@ -22885,8 +22888,8 @@ export class LifeWorld implements World {
         const msg = `已启用「${HELPER_PLANS[mode].label}」，并已先在鱼市街挂出邻里代管委托（${errRes.itemLabel}，预扣 ¥${errRes.wage} 托管），等其他真鱼接单帮你照看；${NEIGHBOR_ERRAND_TTL_HOURS} 小时无人接单会自动退还 ¥${errRes.wage} 并无缝转为系统自动照料。`;
         return { ok: true, mode, paid: errRes.wage ?? 0, feedPaid: 0, summary: msg, message: msg, cash: this.state.money.cash };
       }
-      // 回执未确认/原键待核对：绝不回落自动照料另扣费；保留原请求与预扣待重试。
-      if (errRes.uncertain) {
+      // 回执未确认/原键待核对或能力不可用：绝不回落自动照料另扣费；保留原请求与预扣待重试。
+      if (errRes.uncertain || errRes.capabilityBlocked) {
         return { ok: false, mode, paid: 0, feedPaid: 0, summary: '', message: errRes.reason ?? '邻里代管回执未确认，已保留原委托请求待核对。', cash: this.state.money.cash };
       }
       // 邻里路径明确失败且原键已确认未创建：允许回落系统自动帮手，并重新按真实成本校验。
