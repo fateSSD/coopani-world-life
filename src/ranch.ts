@@ -1338,6 +1338,26 @@ export interface PendingFarmErrand {
   minutes: number;
   postedAt: string;
   expiresAt: string;
+  /** keyed 委托原请求幂等键：撤单/到期核对原单时复用。 */
+  requestKey?: string;
+}
+
+/** 发单前持久化的原意图与预扣凭据：跨重启/丢回包保持同一 Idempotency-Key 与原始业务字段。 */
+export interface PendingErrandRequest {
+  key: string;
+  day: string;
+  mode: Exclude<HelperMode, 'off'>;
+  townId: string;
+  errandKind: string;
+  title: string;
+  rewardPrice: number;
+  estMinutes: number;
+  payload: Record<string, unknown>;
+  createdAt: string;
+  /** 已降级到旧发单路由（未确认回执，保留预扣不重复建单）。 */
+  route?: 'legacy';
+  reservationId?: string;
+  originDateKey?: string;
 }
 
 export interface NeighborErrandQuote {
@@ -1370,6 +1390,8 @@ export interface FarmHelperState {
   preferNeighbor: boolean;
   /** 当前挂在鱼市街等待街坊接单的农牧代管委托。 */
   pendingErrand: PendingFarmErrand | null;
+  /** 发单前已持久化的原意图/预扣请求（未拿到确定回执前保留，互斥复用同键）。 */
+  pendingErrandRequest?: PendingErrandRequest | null;
   /** 本机发过的农牧委托摊位 ID 历史（防超时后成交回执重复给雇主进账）。 */
   errandStallIds: string[];
 }
@@ -1384,6 +1406,7 @@ export interface HelperRunSummary {
   harvestedQty: number;
   pausedByLowCash: boolean;
   errandRefunded?: number;
+  errandRefundedId?: string;
   summary: string;
 }
 
@@ -1402,6 +1425,7 @@ export function freshFarmHelper(): FarmHelperState {
     lastSummary: '',
     preferNeighbor: true,
     pendingErrand: null,
+    pendingErrandRequest: null,
     errandStallIds: [],
   };
 }
@@ -1425,6 +1449,40 @@ function normPendingErrand(raw: unknown): PendingFarmErrand | null {
     minutes: Number.isFinite(minutes) && minutes > 0 ? minutes : 25,
     postedAt,
     expiresAt,
+    ...(typeof o.requestKey === 'string' && o.requestKey.trim() ? { requestKey: o.requestKey.trim().slice(0, 120) } : {}),
+  };
+}
+
+function normPendingErrandRequest(raw: unknown): PendingErrandRequest | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Partial<PendingErrandRequest>;
+  const key = typeof o.key === 'string' ? o.key.trim().slice(0, 120) : '';
+  const day = typeof o.day === 'string' ? o.day.trim() : '';
+  const townId = typeof o.townId === 'string' ? o.townId.trim().slice(0, 80) : '';
+  const errandKind = typeof o.errandKind === 'string' ? o.errandKind.trim().slice(0, 40) : '';
+  const title = typeof o.title === 'string' ? o.title.trim().slice(0, 120) : '';
+  const rewardPrice = Math.round(Number(o.rewardPrice));
+  const estMinutes = Math.round(Number(o.estMinutes));
+  const createdAt = typeof o.createdAt === 'string' && Number.isFinite(Date.parse(o.createdAt)) ? o.createdAt : '';
+  if (!key || !day || !townId || !errandKind || !title || !Number.isFinite(rewardPrice) || rewardPrice <= 0
+    || !Number.isFinite(estMinutes) || estMinutes <= 0 || !createdAt) return null;
+  const payload = o.payload && typeof o.payload === 'object' && !Array.isArray(o.payload)
+    ? { ...(o.payload as Record<string, unknown>) } : {};
+  const mode: Exclude<HelperMode, 'off'> = o.mode === 'full' ? 'full' : 'care';
+  return {
+    key,
+    day,
+    mode,
+    townId,
+    errandKind,
+    title,
+    rewardPrice,
+    estMinutes,
+    payload,
+    createdAt,
+    ...(o.route === 'legacy' ? { route: 'legacy' as const } : {}),
+    ...(typeof o.reservationId === 'string' && o.reservationId.trim() ? { reservationId: o.reservationId.trim().slice(0, 160) } : {}),
+    ...(typeof o.originDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.originDateKey) ? { originDateKey: o.originDateKey } : {}),
   };
 }
 
@@ -1449,6 +1507,7 @@ export function normFarmHelper(raw: unknown): FarmHelperState {
     lastSummary: typeof o.lastSummary === 'string' ? o.lastSummary : '',
     preferNeighbor: typeof o.preferNeighbor === 'boolean' ? o.preferNeighbor : true,
     pendingErrand: normPendingErrand(o.pendingErrand),
+    pendingErrandRequest: normPendingErrandRequest(o.pendingErrandRequest),
     errandStallIds,
   };
 }
@@ -1832,6 +1891,11 @@ export function recordPostedNeighborErrand(
     minutes: number;
     now: Date;
     touchUpdatedAt?: boolean;
+    /** 发单前已由持久预扣事务从钱包扣除工钱：成功登记时不再二次扣款。 */
+    walletAlreadyDebited?: boolean;
+    postedAt?: string;
+    expiresAt?: string;
+    requestKey?: string;
   },
 ): { ok: boolean; reason?: string; errand?: PendingFarmErrand } {
   const wage = Math.round(Number(opts.wage));
@@ -1841,18 +1905,25 @@ export function recordPostedNeighborErrand(
     return { ok: false, reason: '委托编号或工钱无效。' };
   }
   reconcileExternalCashMutation(state.money);
-  const deb = debitWallet(state, { amount: wage, scope: 'own_only' });
-  if (!deb.ok) {
-    return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${wage} 工钱（仅限自有资金），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。` };
+  if (!opts.walletAlreadyDebited) {
+    const deb = debitWallet(state, { amount: wage, scope: 'own_only' });
+    if (!deb.ok) {
+      return { ok: false, reason: `发邻里代管委托需先托管预扣 ¥${wage} 工钱（仅限自有资金），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。` };
+    }
   }
+  const expiresAtMs = opts.expiresAt ? Date.parse(opts.expiresAt) : NaN;
+  const postedAtMs = opts.postedAt ? Date.parse(opts.postedAt) : NaN;
   const errand: PendingFarmErrand = {
     stallId,
     day: fmtLocalDay(opts.now),
     mode: opts.mode,
     wage,
     minutes: Math.max(15, Math.min(90, minutes || 25)),
-    postedAt: opts.now.toISOString(),
-    expiresAt: new Date(opts.now.getTime() + NEIGHBOR_ERRAND_TTL_HOURS * 3_600_000).toISOString(),
+    postedAt: Number.isFinite(postedAtMs) ? new Date(postedAtMs).toISOString() : opts.now.toISOString(),
+    expiresAt: Number.isFinite(expiresAtMs)
+      ? new Date(expiresAtMs).toISOString()
+      : new Date(opts.now.getTime() + NEIGHBOR_ERRAND_TTL_HOURS * 3_600_000).toISOString(),
+    ...(typeof opts.requestKey === 'string' && opts.requestKey.trim() ? { requestKey: opts.requestKey.trim().slice(0, 120) } : {}),
   };
   state.farmHelper.pendingErrand = errand;
   const ids = state.farmHelper.errandStallIds ?? (state.farmHelper.errandStallIds = []);
@@ -1909,7 +1980,7 @@ export function refundExpiredErrand(
   state: HelperHostState,
   now: Date,
   opts: { force?: boolean; reason?: string; touchUpdatedAt?: boolean } = {},
-): { refunded: number; day: string; mode: Exclude<HelperMode, 'off'> } | null {
+): { refunded: number; day: string; mode: Exclude<HelperMode, 'off'>; stallId: string } | null {
   const pe = state.farmHelper.pendingErrand;
   if (!pe) return null;
   const todayKey = fmtLocalDay(now);
@@ -1924,7 +1995,7 @@ export function refundExpiredErrand(
     || `鱼市街农牧代管委托无人接单已到期，预扣 ¥${pe.wage} 原路退回${state.farmHelper.mode !== 'off' ? '，已转系统自动照料兜底' : ''}。`;
   pushMemory(state, state.farmHelper.lastSummary, now);
   if (opts.touchUpdatedAt !== false) state.updatedAt = now.toISOString();
-  return { refunded: pe.wage, day: pe.day, mode: pe.mode };
+  return { refunded: pe.wage, day: pe.day, mode: pe.mode, stallId: pe.stallId };
 }
 
 export function runFarmHelperCatchup(
@@ -1947,6 +2018,7 @@ export function runFarmHelperCatchup(
         harvestedQty: 0,
         pausedByLowCash: false,
         errandRefunded: refundedAmt,
+        errandRefundedId: expired?.stallId,
         summary: state.farmHelper.lastSummary,
       };
     }
@@ -1971,6 +2043,7 @@ export function runFarmHelperCatchup(
         harvestedQty: 0,
         pausedByLowCash: false,
         errandRefunded: refundedAmt,
+        errandRefundedId: expired?.stallId,
         summary: state.farmHelper.lastSummary,
       };
     }
@@ -1997,6 +2070,7 @@ export function runFarmHelperCatchup(
           harvestedQty: 0,
           pausedByLowCash: false,
           errandRefunded: refundedAmt,
+        errandRefundedId: expired?.stallId,
           summary: state.farmHelper.lastSummary,
         };
       }
@@ -2022,6 +2096,7 @@ export function runFarmHelperCatchup(
         harvestedQty: 0,
         pausedByLowCash: false,
         errandRefunded: refundedAmt,
+        errandRefundedId: expired?.stallId,
         summary: state.farmHelper.lastSummary,
       };
     }
@@ -2082,7 +2157,7 @@ export function runFarmHelperCatchup(
     collectedQty,
     harvestedQty,
     pausedByLowCash,
-    ...(refundedAmt > 0 ? { errandRefunded: refundedAmt } : {}),
+    ...(refundedAmt > 0 ? { errandRefunded: refundedAmt, ...(expired?.stallId ? { errandRefundedId: expired.stallId } : {}) } : {}),
     summary,
   };
 }
