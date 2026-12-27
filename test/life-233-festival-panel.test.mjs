@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { advance } from '../src/state.ts';
+import { applyCookRecipe, applyResolvedCookRecipe } from '../src/recipes.ts';
 import { FESTIVAL_RECIPES } from '../src/festival-recipes.ts';
 import { DRINK, SOBA, openKitchen } from './life-233-kitchen-fixture.mjs';
 
@@ -160,5 +161,60 @@ for (const mode of ['store', 'eat']) {
     assert.equal(world.state.curiositySpendBuckets['2027-01-02'], 100);
     if (mode === 'store') assert.equal(world.state.cookedDishes[0].recipeId, DRINK);
     else assert.equal(world.state.activeMealBuff.recipeId, DRINK);
+  });
+}
+
+for (const mode of ['eat', 'store']) {
+  test('跨节共享菜 ' + mode + ' · 空值、错误类型和冲突在预占和扣料前拒绝，指定品质按显式 ID 落地', async (t) => {
+    const { world, now, deferred, call, close } = await openKitchen('2027-01-02', {
+      stocked: true, cfg: { curiosityHeartbeatMode: 'active', curiositySingleSpendCap: 1 },
+    });
+    t.after(close);
+    world.state.wants = [{ id: 'idle', what: '去拍照', scale: 'small', kind: 'thing', since: new Date(now - 36e6).toISOString(), note: '' }];
+    await world.tick();
+    const event = deferred.find(item => item.type === 'life.curiosity');
+    assert.ok(event?.render());
+    world.onEventsSettled([{ type: event.type, cursor: 1, meta: event.meta }], 'delivered');
+    assert.ok(world.isInCuriosityIdleWindow(now));
+    const state = world.state;
+    const recipe = FESTIVAL_RECIPES.find(r => r.id === DRINK);
+    const before = structuredClone(state.pantry);
+    const choose = ingredientChoices => call({ action: 'cook', recipe: SOBA, recipeId: DRINK, mode, ingredientChoices });
+    for (const ingredientChoices of [null, '普通', 1, [], {}, { 1: null }, { 1: 'mint:错误' }, { 1: 'mint:精品', mint: 'honey' }]) {
+      const opts = { ingredientChoices, dateKey: '2027-01-02', strictHome: true };
+      const direct = applyCookRecipe(state, SOBA, mode, now, { ...opts, recipeId: DRINK, customRecipes: FESTIVAL_RECIPES });
+      const resolved = applyResolvedCookRecipe(state, recipe, mode, now, opts);
+      for (const r of [direct, resolved]) {
+        assert.equal(r.ok, false);
+        assert.equal(r.paid, 0);
+        assert.match(r.reason, /ingredientChoices|选料|品质|冲突/);
+      }
+      assert.match(await choose(ingredientChoices), /ingredientChoices|选料|品质|冲突/);
+      assert.deepEqual(world.state.pantry, before);
+      assert.equal(world.state.activity ?? null, null);
+      assert.equal(world.state.money.ownCash, 400);
+      assert.equal(world.state.money.allowanceCash, 500);
+      assert.deepEqual(world.state.curiositySpendBuckets ?? {}, {});
+      assert.deepEqual(world.state.curiositySpendReservations ?? [], []);
+      assert.equal(world.state.cookedDishes?.length ?? 0, 0);
+    }
+    const text = await choose({ 1: 'honey:普通' });
+    assert.match(text, /百花蜜/);
+    assert.deepEqual(world.state.pantry.map(p => p.itemId), ['mint']);
+    const act = world.state.activity;
+    if (mode === 'eat') {
+      assert.equal(act.pendingMeal.mealBuff.recipeId, DRINK);
+      assert.equal(world.state.money.ownCash, 400);
+      assert.equal(world.state.curiositySpendReservations.find(r => r.reservationId === act.curiosityReservationId).amountCents, 100);
+    } else {
+      assert.equal(act.pendingCraft.cookedDish.recipeId, DRINK);
+      assert.equal(act.pendingCraft.cookedDish.unitCost, 4);
+      assert.equal(world.state.money.ownCash, 399);
+    }
+    advance(world.state, new Date(Date.parse(act.until) + 1000));
+    assert.equal(world.state.money.ownCash, 399);
+    assert.equal(world.state.money.allowanceCash, 500);
+    assert.equal(world.state.curiositySpendBuckets['2027-01-02'], 100);
+    assert.equal(mode === 'eat' ? world.state.activeMealBuff.recipeId : world.state.cookedDishes[0].recipeId, DRINK);
   });
 }

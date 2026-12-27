@@ -174,7 +174,7 @@ import {
   type ConsignmentStall,
   type PaidAdTier,
 } from './street-ads.ts';
-import { addCookedDishEntry, cookedDishStackKey, pantryCountByIds, pendingCraftRefusal, validateRawIngredientChoices, type CookedDishItem } from './farm.ts';
+import { addCookedDishEntry, cookedDishStackKey, pantryCountByIds, pendingCraftRefusal, validateIngredientChoicesForRecipe, validateRawIngredientChoices, type CookedDishItem } from './farm.ts';
 import type { HelperYieldBonuses } from './ranch.ts';
 import { CERTS, JOBS, certEffectiveQuote, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
@@ -22830,7 +22830,7 @@ export class LifeWorld implements World {
         const activeDishes = this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), cookMenuDateKey);
         const _rawIngredientChoices = args?.ingredientChoices;
         const _validateChoicesForAction = () => {
-          if (_rawIngredientChoices === undefined || _rawIngredientChoices === null) return { ok: true as const, choices: undefined };
+          if (_rawIngredientChoices === undefined) return { ok: true as const, choices: undefined };
           return validateRawIngredientChoices(_rawIngredientChoices);
         };
         const _pantryQualityText = (): string => (this.state.pantry.length
@@ -23019,7 +23019,9 @@ export class LifeWorld implements World {
           const wbMode: 'store' | 'use' = (args?.mode === 'use' || args?.mode === 'eat')
             ? 'use'
             : (args?.mode === 'store' ? 'store' : (wbDef?.selfUse?.farmBoost ? 'use' : 'store'));
-          const checkedWbChoices = _validateChoicesForAction();
+          const checkedWbChoices = wbDef
+            ? validateIngredientChoicesForRecipe(wbDef.ingredients, _rawIngredientChoices)
+            : _validateChoicesForAction();
           if (!checkedWbChoices.ok) return { text: checkedWbChoices.reason };
           const wbMatCost = wbDef ? craftMaterialCostOf(wbDef) : 0;
           let wbSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
@@ -23076,7 +23078,7 @@ export class LifeWorld implements World {
           const cookReqId = typeof args?.recipeId === 'string' ? args.recipeId.trim() : undefined;
           const request = resolveCookRequest(cookReqName, cookPool, cookReqId);
           if (!request.ok) return { text: request.reason };
-          const checkedCookChoices = _validateChoicesForAction();
+          const checkedCookChoices = validateIngredientChoicesForRecipe(request.recipe.ingredients, _rawIngredientChoices);
           if (!checkedCookChoices.ok) return { text: checkedCookChoices.reason };
           const plannedCookFuel = Math.max(0, Number(request.recipe.fuelCost) || 0);
           const idleCookWindow = this.isInCuriosityIdleWindow(now);

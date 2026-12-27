@@ -2153,6 +2153,58 @@ function collectSlotChoices(
   return matched;
 }
 
+/**
+ * 选料与配方槽位的纯校验（不读库存、不扣料）：原始类型/否定/冲突/未消费键/非法后缀/非法候选。
+ * 供工具入口在护栏、预占与任何支出之前统一拒绝；与 planRecipeIngredientConsumption 同口径。
+ */
+export function validateIngredientChoicesForRecipe(
+  ingredients: readonly RecipeIngredientNeed[],
+  choices?: unknown,
+): { ok: true; choices?: Record<string, string> } | { ok: false; reason: string } {
+  const checked = validateRawIngredientChoices(choices);
+  if (!checked.ok) return checked;
+  const clean = checked.choices;
+  if (!clean) return { ok: true, choices: undefined };
+  const consumedKeys = new Set<string>();
+  for (let index = 0; index < ingredients.length; index++) {
+    const req = ingredients[index]!;
+    const label = req.label ?? `槽位${index + 1}`;
+    const matches = collectSlotChoices(req, index, clean);
+    if (matches.length === 0) continue;
+    for (const m of matches) {
+      if (m.badSuffix !== undefined) {
+        return { ok: false, reason: `槽位「${label}」指定的品质后缀「${m.badSuffix}」不在合法品质（普通/良品/精品/臻品/无级）内，已拒绝选料。` };
+      }
+      if (m.badCandidateHead !== undefined) {
+        const allowedNames = req.anyOf.map((id) => farmIngredientDisplayName(id)).join('/');
+        return { ok: false, reason: `槽位「${label}」指定的原料「${m.badCandidateHead}」不在可选范围内（需为：${allowedNames}）。已拒绝选料（零扣料）。` };
+      }
+    }
+    let chosenCand: string | undefined;
+    let chosenQuality: PantryQualityFilter | undefined;
+    for (const m of matches) {
+      if (m.candidateId) {
+        if (chosenCand && chosenCand.toLowerCase() !== m.candidateId.toLowerCase()) {
+          return { ok: false, reason: `槽位「${label}」收到冲突的选料指定（${matches.map((x) => `${x.key}=${x.rawValue}`).join(' vs ')}），已拒绝选料（零扣料）。` };
+        }
+        chosenCand = m.candidateId;
+      }
+      if (m.quality) {
+        if (chosenQuality && chosenQuality !== m.quality) {
+          return { ok: false, reason: `槽位「${label}」收到冲突的品质指定（${matches.map((x) => `${x.key}=${x.rawValue}`).join(' vs ')}），已拒绝选料（零扣料）。` };
+        }
+        chosenQuality = m.quality;
+      }
+      consumedKeys.add(m.key);
+    }
+  }
+  const unconsumed = Object.keys(clean).filter((k) => !consumedKeys.has(k));
+  if (unconsumed.length > 0) {
+    return { ok: false, reason: `存在未匹配到任何配方槽位的选料键：${unconsumed.join('、')}，已拒绝选料（零扣料）。` };
+  }
+  return { ok: true, choices: clean };
+}
+
 export function planRecipeIngredientConsumption(
   pantry: readonly PantryItem[],
   ingredients: readonly RecipeIngredientNeed[],

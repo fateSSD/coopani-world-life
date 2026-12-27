@@ -18,6 +18,8 @@ import {
   inferIngredientId,
   pantryCountByIds,
   planRecipeIngredientConsumption,
+  validateIngredientChoicesForRecipe,
+  validateRawIngredientChoices,
   registerStallCategoryCatalog,
   type ConsumedPantryDetail,
   type CookedDishItem,
@@ -1960,7 +1962,7 @@ export function finishPendingCraft(state: RecipeHostState, pending: PendingCraft
 type CookOptions = {
   noodleBonus?: number; foodMoodBonus?: number; craftMoodBonus?: number; luckBonus?: number;
   roll?: number; rnd?: () => number; dateKey?: string; extraFurniture?: readonly HomeDecorItemDef[];
-  ingredientChoices?: Record<string, string>; strictHome?: boolean; mealAllocation?: unknown;
+  ingredientChoices?: unknown; strictHome?: boolean; mealAllocation?: unknown;
   walletScope?: 'own_only'; curiosityReservationId?: string; curiosityOriginDateKey?: string;
 };
 
@@ -1984,9 +1986,11 @@ export function applyCookRecipe(
   now: Date,
   opts: CookOptions & { recipeId?: string; customRecipes?: readonly CatalogRecipeDef[] } = {},
 ): ReturnType<typeof applyResolvedCookRecipe> {
+  const checked = validateRawIngredientChoices(opts.ingredientChoices);
+  if (!checked.ok) return { ok: false, reason: checked.reason, paid: 0, cash: state.money.cash, usedSources: [] };
   const request = resolveCookRequest(recipeQuery, opts.customRecipes ?? RECIPES, opts.recipeId);
   if (!request.ok) return { ...request, paid: 0, cash: state.money.cash, usedSources: [] };
-  return applyResolvedCookRecipe(state, request.recipe, mode, now, opts);
+  return applyResolvedCookRecipe(state, request.recipe, mode, now, { ...opts, ingredientChoices: checked.choices });
 }
 
 /** 窗口、资格、整方扣料和入库在同一路径执行，不再以名字重新选择。 */
@@ -2019,6 +2023,12 @@ export function applyResolvedCookRecipe(
   festivalNote?: string;
   dumplingFortune?: 'coin' | 'sweet' | 'plain';
 } {
+  // 两个下厨入口最终都在此按同一配方校验原始类型和槽位，先于任何消耗或活动。
+  const checkedCookChoices = validateIngredientChoicesForRecipe(recipe.ingredients, opts.ingredientChoices);
+  if (!checkedCookChoices.ok) {
+    return { ok: false, reason: checkedCookChoices.reason, paid: 0, cash: state.money.cash, usedSources: [] };
+  }
+
   const busyUntil = Math.max(
     state.asleepUntil ? Date.parse(state.asleepUntil) : 0,
     state.activity ? Date.parse(state.activity.until) : 0,
@@ -2044,9 +2054,7 @@ export function applyResolvedCookRecipe(
     }
   }
 
-  const cookChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
-    ? opts.ingredientChoices
-    : undefined;
+  const cookChoices = checkedCookChoices.choices;
   const ev = evaluateRecipe(state, recipe, { ingredientChoices: cookChoices });
   if (!ev.unlocked) {
     return { ok: false, reason: `「${recipe.name}」是进阶菜谱，${ev.lockReason}。（像炭烤红薯、番茄鸡蛋汤、葱油拌面等家常简食无需厨师证就能做！）`, paid: 0, cash: state.money.cash, usedSources: [] };
@@ -3839,7 +3847,7 @@ export function applyWorkbenchCraft(
     roll?: number;
     customWorkbench?: readonly WorkbenchRecipeDef[];
     extraFurniture?: readonly HomeDecorItemDef[];
-    ingredientChoices?: Record<string, string>;
+    ingredientChoices?: unknown;
     strictHome?: boolean;
   } = {},
 ): {
@@ -3856,6 +3864,11 @@ export function applyWorkbenchCraft(
   /** 这一次实际占掉的时间（分钟）。2026-12-11 起工坊也要花时间了。 */
   minutes?: number;
 } {
+  // 与下厨同口径：选料校验前置到任何扣料/扣钱/活动/日额之前，省略自动、显式非法一律零耗拒收。
+  const checkedWbChoices = validateRawIngredientChoices(opts.ingredientChoices);
+  if (!checkedWbChoices.ok) {
+    return { ok: false, reason: checkedWbChoices.reason, paid: 0, cash: state.money.cash, usedSources: [] };
+  }
   const pool = opts.customWorkbench ?? WORKBENCH_RECIPES;
   const wb = findWorkbenchRecipe(query, pool);
   /* 辅料钱按成品估价算（见 `craftMaterialCostOf`），后面一律用它，别再读 `wb.materialCost`。 */
@@ -3863,6 +3876,10 @@ export function applyWorkbenchCraft(
   if (!wb) {
     const sample = pool.slice(0, 6).map((x) => x.name).join('、');
     return { ok: false, reason: `没找到工作台配方「${query || '空白'}」。可以试试：${sample} 等（共 ${pool.length} 项）。`, paid: 0, cash: state.money.cash, usedSources: [] };
+  }
+  const slotChoicesCheck = validateIngredientChoicesForRecipe(wb.ingredients, checkedWbChoices.choices);
+  if (!slotChoicesCheck.ok) {
+    return { ok: false, reason: slotChoicesCheck.reason, paid: 0, cash: state.money.cash, usedSources: [] };
   }
   const nowMs = now.getTime();
   const busyUntil = Math.max(
@@ -3872,9 +3889,7 @@ export function applyWorkbenchCraft(
   if (Number.isFinite(busyUntil) && busyUntil > nowMs) {
     return { ok: false, reason: `你这会儿正忙着「${state.activity?.label ?? '休息'}」，腾出手再在工作台动手。`, paid: 0, cash: state.money.cash, usedSources: [] };
   }
-  const wbChoices = opts.ingredientChoices && typeof opts.ingredientChoices === 'object'
-    ? opts.ingredientChoices
-    : undefined;
+  const wbChoices = checkedWbChoices.choices;
   const ev = evaluateWorkbenchRecipe(state, wb, { ingredientChoices: wbChoices });
   if (!ev.unlocked) {
     return { ok: false, reason: `「${wb.name}」（${wb.stationLabel}）还没解锁：${ev.lockReason}。`, paid: 0, cash: state.money.cash, usedSources: [] };
