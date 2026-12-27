@@ -41,6 +41,7 @@ import {
   matchesFishSurplusQuery,
   rollDumplingFortune,
   rollFestivalDishEgg,
+  type FestivalAtlasSummary,
   type FestivalRecipeGroup,
   type FestivalRecipePreviewItem,
 } from './festival-recipes.ts';
@@ -4549,7 +4550,10 @@ export interface CareerOverview {
   }[];
   /** 未来 14 天将开放、但当前窗口未激活的节庆限定菜（只读备料预告，不混入 recipes 可做数）。 */
   upcomingFestivalRecipes?: FestivalRecipePreviewItem[];
-  /** 按主节庆分组的全部 29 道节庆限定菜（只读图鉴）。 */
+  upcomingFestivalRecipeCount?: number;
+  /** 按所有节日归属排列；跨节菜在每个适用节日出现一次。 */
+  festivalAtlas?: FestivalAtlasSummary;
+  /** 保留旧版按主节庆分组的只读快照。 */
   allFestivalRecipes?: FestivalRecipeGroup[];
   workbench: {
     id: string;

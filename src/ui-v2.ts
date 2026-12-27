@@ -244,6 +244,7 @@ export interface UiSnapshotV2 {
     featuredRecipes: Array<{ name: string; tierLabel: string; cityTag: string | null }>;
     readOnly: true;
   };
+  festivalDishCount?: number;
   /** UI V2.2：非节庆窗口期展示的单行「下一站岁时」预告（静态表计算）。 */
   upcomingFestivals?: Array<{ id: string; name: string; dateKey: string; daysLeft: number; recipeCount?: number }>;
   partySummary?: unknown;
@@ -301,6 +302,7 @@ export interface BuildUiV2Input {
   hobbiesAndCompetition?: unknown;
   /** P1 岁末年味只读提示卡片；非节庆窗口期保持 undefined（零占位）。 */
   festivalBanner?: UiSnapshotV2['festivalBanner'];
+  festivalDishCount?: number;
   /** UI V2.2：未来最近节庆预告列表。 */
   upcomingFestivals?: UiSnapshotV2['upcomingFestivals'];
   /** P3 邻里聚会只读摘要。 */
@@ -590,6 +592,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     },
     hobbiesAndCompetition: input.hobbiesAndCompetition,
     ...(input.festivalBanner ? { festivalBanner: input.festivalBanner } : {}),
+    ...(input.festivalDishCount ? { festivalDishCount: input.festivalDishCount } : {}),
     ...(input.upcomingFestivals?.length ? { upcomingFestivals: input.upcomingFestivals } : {}),
     ...(input.partySummary ? { partySummary: input.partySummary } : {}),
     modSlotCards: input.modSlotCards ?? [],

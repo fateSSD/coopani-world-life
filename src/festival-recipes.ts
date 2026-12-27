@@ -2938,6 +2938,7 @@ export const FESTIVAL_RECIPES: readonly RecipeDef[] = [
 ];
 
 const FESTIVAL_RECIPE_ID_SET = new Set(FESTIVAL_RECIPES.map((r) => r.id));
+export const FESTIVAL_DISH_COUNT = FESTIVAL_RECIPE_ID_SET.size;
 
 export function isFestivalRecipeId(id: string): boolean {
   return FESTIVAL_RECIPE_ID_SET.has(String(id || '').trim());
@@ -2970,19 +2971,14 @@ export interface FestivalRecipePreviewItem {
   openDateKey: string;
   isActive: boolean;
   openForCooking: boolean;
+  /** 菜窗、资质和整方选料同时满足，口径与厨房菜单相同。 */
+  canCook: boolean;
   unlocked: boolean;
   lockReason: string;
   fuelCost: number;
   minutes: number;
   suggestedPrice: number;
-  ingredients: Array<{
-    label: string;
-    anyOf: readonly string[];
-    need: number;
-    have: number;
-    ok: boolean;
-    hint: string;
-  }>;
+  ingredients: ReturnType<typeof evaluateRecipe>['ingredients'];
   missingLabels: string[];
   note: string;
 }
@@ -3008,11 +3004,7 @@ function toFestivalPreviewItem(
   const win = resolveFestivalWindowForIds(recipe.festivalIds ?? [], dateKey);
   const ev = evaluateRecipe(state, recipe);
   const ingredients = ev.ingredients.map((ing) => ({
-    label: ing.label,
-    anyOf: ing.anyOf,
-    need: ing.need,
-    have: ing.have,
-    ok: ing.ok,
+    ...ing,
     hint: ing.ok ? '' : prepIngredientHint(ing.anyOf),
   }));
   return {
@@ -3027,6 +3019,7 @@ function toFestivalPreviewItem(
     openDateKey: win.openDateKey,
     isActive: win.isActive,
     openForCooking: win.isActive,
+    canCook: win.isActive && ev.canCook,
     unlocked: ev.unlocked,
     lockReason: ev.lockReason,
     fuelCost: recipe.fuelCost,
@@ -3038,20 +3031,21 @@ function toFestivalPreviewItem(
   };
 }
 
+export const FESTIVAL_MENU_PREVIEW_LIMIT = 8;
+
+function upcomingItems(items: Iterable<FestivalRecipePreviewItem>, withinDays: number): FestivalRecipePreviewItem[] {
+  return Array.from(items)
+    .filter((r) => !r.isActive && r.daysLeft > 0 && r.daysLeft <= withinDays)
+    .sort((a, b) => a.daysLeft - b.daysLeft || a.name.localeCompare(b.name, 'zh'));
+}
+
 /** 未来 withinDays 天内即将开放、但当前窗口尚未激活的节庆限定菜（供提前备料，不混入可做列表）。 */
 export function buildUpcomingFestivalRecipePreviews(
   state: FestivalPreviewHostState,
   dateKey: string,
   withinDays = 14,
 ): FestivalRecipePreviewItem[] {
-  const out: FestivalRecipePreviewItem[] = [];
-  for (const r of FESTIVAL_RECIPES) {
-    const item = toFestivalPreviewItem(state, r, dateKey);
-    if (item.isActive) continue;
-    if (item.daysLeft > 0 && item.daysLeft <= withinDays) out.push(item);
-  }
-  out.sort((a, b) => a.daysLeft - b.daysLeft || a.name.localeCompare(b.name, 'zh'));
-  return out;
+  return upcomingItems(FESTIVAL_RECIPES.map((r) => toFestivalPreviewItem(state, r, dateKey)), withinDays);
 }
 
 /** 按主节庆分组的全部节庆限定菜只读图鉴（每道菜仅归入主组，总数严格 === FESTIVAL_RECIPES.length，兼容冻结面板）。
@@ -3059,13 +3053,14 @@ export function buildUpcomingFestivalRecipePreviews(
 export function buildAllFestivalRecipeGroups(
   state: FestivalPreviewHostState,
   dateKey: string,
+  previews?: ReadonlyMap<string, FestivalRecipePreviewItem>,
 ): FestivalRecipeGroup[] {
   const map = new Map<string, FestivalRecipeGroup>();
   const groupIds = new Map<string, Set<string>>();
   for (const r of FESTIVAL_RECIPES) {
     const primaryId = r.festivalIds?.[0] ?? 'festival';
     const def = FESTIVAL_BY_ID[primaryId as FestivalId];
-    const item = toFestivalPreviewItem(state, r, dateKey);
+    const item = previews?.get(r.id) ?? toFestivalPreviewItem(state, r, dateKey);
     let grp = map.get(primaryId);
     if (!grp) {
       grp = {
@@ -3202,8 +3197,27 @@ export function buildFestivalAtlasGroups(
   return {
     dateKey,
     totalFestivals: FESTIVALS.length,
-    totalUniqueDishes: FESTIVAL_RECIPES.length,
+    totalUniqueDishes: itemCache.size,
     groups,
+  };
+}
+
+/** 同一快照只评估一次整方，预告、旧版主节分组与跨节图鉴复用此结果。 */
+function indexAtlasItems(atlas: FestivalAtlasSummary): Map<string, FestivalRecipePreviewItem> {
+  const items = new Map<string, FestivalRecipePreviewItem>();
+  for (const g of atlas.groups) for (const r of g.recipes) items.set(r.id, r);
+  return items;
+}
+
+export function buildFestivalPanelData(state: FestivalPreviewHostState, dateKey: string) {
+  const festivalAtlas = buildFestivalAtlasGroups(state, dateKey);
+  const items = indexAtlasItems(festivalAtlas);
+  const upcoming = upcomingItems(items.values(), 14);
+  return {
+    festivalAtlas,
+    allFestivalRecipes: buildAllFestivalRecipeGroups(state, dateKey, items),
+    upcomingFestivalRecipes: upcoming.slice(0, FESTIVAL_MENU_PREVIEW_LIMIT),
+    upcomingFestivalRecipeCount: upcoming.length,
   };
 }
 
@@ -3326,7 +3340,7 @@ function tierShortLabel(t: 'simple' | 'chef' | 'feast'): string {
 }
 
 function formatOverviewGroupLine(g: FestivalAtlasGroup): string {
-  const readyCnt = g.recipes.filter((r) => r.openForCooking && r.unlocked && r.missingLabels.length === 0).length;
+  const readyCnt = g.recipes.filter((r) => r.canCook).length;
   const openCnt = g.recipes.filter((r) => r.openForCooking).length;
   const festStat = g.festivalOpen
     ? '开放中'
@@ -3445,7 +3459,7 @@ export function buildFestivalBrowseText(
   // 3. 无过滤总览（23 节分组概览 + 封顶预告，严格 <= 3,000 字符）
   const header = `【全年 ${atlas.totalFestivals} 节庆限定菜谱图鉴 · 独立共 ${atlas.totalUniqueDishes} 道】（分列节庆组窗口与跨节共享菜窗口；展开单节传 category="festivals:<节名或ID>" 或 recipe="<节名或ID>"；节庆菜仅在开放窗口可烹饪，平时可提前备料）：`;
   const groupLines = atlas.groups.map(formatOverviewGroupLine);
-  const upcoming = buildUpcomingFestivalRecipePreviews(state, dateKey, 14);
+  const upcoming = upcomingItems(indexAtlasItems(atlas).values(), 14);
   const upcomingBlock: string[] = [];
   if (upcoming.length > 0) {
     const capped = upcoming.slice(0, BROWSE_UPCOMING_CAP);

@@ -36,7 +36,10 @@ import {
 } from './prompt-modules.ts';
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
 import { buildFestivalBanner, getUpcomingFestivals, resolveActiveFestivals } from './festivals.ts';
-import { FESTIVAL_RECIPES, buildAllFestivalRecipeGroups, buildFestivalBrowseText, buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes, parseFestivalBrowseQuery } from './festival-recipes.ts';
+import {
+  FESTIVAL_RECIPES, FESTIVAL_DISH_COUNT, FESTIVAL_MENU_PREVIEW_LIMIT, buildFestivalPanelData, buildFestivalBrowseText,
+  buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes, parseFestivalBrowseQuery,
+} from './festival-recipes.ts';
 import { ingredientDisplayName, craftMaterialCostOf, resolveCookRequest, applyResolvedCookRecipe } from './recipes.ts';
 import {
   appendGuardrailAudit,
@@ -22520,7 +22523,7 @@ export class LifeWorld implements World {
             .join('；');
           const candStr = _multiCandidateText(activeDishes);
           const upcomingFestAll = buildUpcomingFestivalRecipePreviews(this.state, cookMenuDateKey, 14);
-          const upcomingFestCap = 8;
+          const upcomingFestCap = FESTIVAL_MENU_PREVIEW_LIMIT;
           const upcomingFest = upcomingFestAll.slice(0, upcomingFestCap);
           const festPreviewStr = upcomingFest.length
             ? `\n【即将到来节庆菜谱·可提前备料（过节开放烹饪）】\n${upcomingFest.map((r) => {
@@ -27747,10 +27750,8 @@ export class LifeWorld implements World {
           strictHome: this.isStrictlyAtHome(this.journey),
           townBuffs: tb,
         });
-        // 只读节庆预告与全年 29 道图鉴，绝不混入 recipes 可做列表
-        careerOverview.upcomingFestivalRecipes = buildUpcomingFestivalRecipePreviews(this.state, careerDateKey, 14);
-        careerOverview.allFestivalRecipes = buildAllFestivalRecipeGroups(this.state, careerDateKey);
-        return careerOverview;
+        // 图鉴和预告只用于查阅，绝不混入 recipes 可做列表。
+        return { ...careerOverview, ...buildFestivalPanelData(this.state, careerDateKey) };
       };
       const marketPayload = () => {
         const wsCatMarket = this.getWorkshopCatalog();
@@ -29575,6 +29576,7 @@ export class LifeWorld implements World {
         uiV2: buildUiSnapshotV2({
           now,
           scheduleToday: this.scheduleTodayCard(now),
+          festivalDishCount: FESTIVAL_DISH_COUNT,
           festivalBanner: buildFestivalBanner(hm.dateKey, hm.hour, {
             nowMs: now.getTime(),
             stayUpRecoveryExpiresAtMs: this.state.festivalState?.stayUpRecovery?.expiresAtMs ?? null,

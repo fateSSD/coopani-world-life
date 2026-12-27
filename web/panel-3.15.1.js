@@ -983,7 +983,61 @@ body.dark,
 .lf-help-dir-item { text-align: left; border: 1px solid transparent; background: transparent; color: var(--text-secondary); font-size: 12px; padding: 4px 8px; border-radius: 8px; cursor: pointer; }
 .lf-help-dir-item[data-active="1"], .lf-help-dir-item:hover { background: var(--reed-soft); border-color: var(--reed-border); color: var(--text-primary); font-weight: 600; }
 .lf-panel-footer { margin-top: 14px; padding-top: 8px; border-top: 1px dashed var(--border-soft); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-muted); }
-.lf-festival-preview { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; border-radius: 10px; background: var(--reed-soft); border: 1px solid var(--reed-border); font-size: 12.5px; color: var(--text-secondary); margin-bottom: 10px; }
+.lf-festival-preview { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 7px 12px; border-radius: 10px; background: var(--reed-soft); border: 1px solid var(--reed-border); font-size: 12.5px; color: var(--text-secondary); margin-bottom: 10px; }
+.lf-atlas {
+  --atlas-line: var(--line, var(--border-soft));
+  --atlas-ink: var(--ink, var(--text-primary));
+  --atlas-sub: var(--ink-soft, var(--text-secondary));
+  --atlas-mark: var(--accent, var(--reed-primary));
+  background: var(--sheet, var(--bg-card));
+  border: 1px solid var(--atlas-line);
+  border-radius: 11px;
+  margin-bottom: 12px;
+  color: var(--atlas-ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.lf-atlas summary {
+  cursor: pointer;
+  list-style: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+}
+.lf-atlas summary::-webkit-details-marker { display: none; }
+.lf-atlas summary::after {
+  content: '';
+  grid-column: 2;
+  grid-row: 1;
+  width: 7px;
+  height: 7px;
+  border-bottom: 2px solid var(--atlas-mark);
+  border-right: 2px solid var(--atlas-mark);
+  transform: rotate(45deg);
+  margin: 0 3px 4px;
+}
+.lf-atlas[open] > summary::after, .lf-atlas details[open] > summary::after { transform: rotate(225deg); margin: 4px 3px 0; }
+.lf-atlas > summary, .lf-atlas summary:hover, .lf-atlas details[open] > summary { background: var(--sheet-2, var(--reed-soft)); }
+.lf-atlas summary:focus-visible { outline: 2px solid var(--atlas-mark); outline-offset: -2px; }
+.lf-atlas details { border-top: 1px solid var(--atlas-line); }
+.lf-atlas-line { grid-column: 1; display: flex; flex-wrap: wrap; gap: 3px 10px; align-items: center; }
+.lf-atlas-meta { grid-column: 1 / -1; font-size: 12px; color: var(--atlas-sub); }
+.lf-atlas-caption { padding: 6px 12px; }
+.lf-atlas-count { color: var(--atlas-sub); white-space: nowrap; font-size: 12px; }
+.lf-atlas .lf-grid2 { padding: 8px; gap: 8px; margin: 0; }
+.lf-atlas .lf-studio-card { border-color: var(--atlas-line); background: var(--paper, var(--bg-canvas)); }
+.lf-atlas .lf-ing, .lf-atlas .lf-chips > *, .lf-atlas-line > * { min-width: 0; max-width: 100%; }
+.lf-atlas .lf-ing-src { color: var(--atlas-sub); }
+.lf-atlas-need { color: var(--warn, var(--state-warn)); font-size: 12px; }
+@media (max-width: 400px) {
+  .lf-atlas summary { padding: 9px; }
+  .lf-atlas .lf-grid2 { padding: 5px; }
+  .lf-atlas .lf-studio-card { padding: 8px; }
+}
 .lf-buff-toggle { border: 1px solid var(--reed-border); background: var(--reed-soft); color: var(--state-ok-text); font-size: 12px; padding: 2px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
 .lf-hero-job { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: 12px; background: var(--featured-grad); border: 1px solid var(--reed-border); margin-bottom: 10px; }
 .lf-display-empty-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -1647,7 +1701,7 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
   Object.freeze({
     id: 'festivals',
     title: '全年 23 节庆与 14 天提前备料预告',
-    desc: '全年 23 个中外节庆与 29 道限定菜已就绪，未到窗口期可在菜谱页提前 14 天查备料清单，除夕夜 22:00–02:00 守岁精力托底 25，次日补睡效率 +25%。',
+    desc: '到厨房展开全年节庆菜谱图鉴，按节查看开放日期、跨节共享菜和备料缺口。可提前 14 天查备料清单，除夕夜 22:00–02:00 守岁精力托底 25，次日补睡效率 +25%。',
     say: '对桌宠说：「快过节了，提前看看备料清单做道应景的节庆菜吧」',
     targetPanel: 'career',
     targetSubTab: 'workbenches',
@@ -2234,7 +2288,7 @@ function careerProgressMeta(ca) {
   return { remSec, p, pct: Math.max(4, Math.min(100, Math.round(p * 100))), rawPct: Math.round(p * 100) };
 }
 
-function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
+function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
   if (!ctx || typeof ctx.timeout !== 'function') return () => {};
   const clamp100 = (v) => Math.max(0, Math.min(100, Number(v) || 0));
   let lastExpiredKey = '';
@@ -2334,6 +2388,8 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
           if (inFlight && inFlight.id === reqId) inFlight = null;
           cancelTimers();
           onFinished();
+        } else if (watch?.active()) {
+          watch.sync(fresh, curBefore);
         }
       };
       try {
@@ -2470,12 +2526,22 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
     if (disposed) return;
     const snap = typeof getSnap === 'function' ? getSnap() : null;
     const active = Boolean(snap && (snap.asleep || snap.activity || snap.careerActivity || snap.travelWorkout || snap.workoutCooldownUntil));
+    if (!active && watch?.active() && !lastActiveSig) {
+      // 空闲时厨房仍会跨当地日或变更库存，复用 20 秒同步，无需启动每秒读条。
+      halted = false;
+      scheduleSync();
+      return;
+    }
     if (!active) {
       lastActiveSig = '';
       halted = true;
       epoch += 1;
       inFlight = null;
       cancelTimers();
+      if (watch?.active()) {
+        halted = false;
+        scheduleSync();
+      }
       return;
     }
     const sig = activeSigOf(snap);
@@ -2519,6 +2585,170 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
     cancelTimers();
   };
   return pulse;
+}
+
+/* 原生 details 是开合状态的来源。重绘前按节日和菜谱 ID 记位置，跨日重新排序时不能用行号。 */
+function createFestivalReader(ctx, guard) {
+  const key = ctx.pageId && `life.festivalAtlas.v1:${ctx.pageId}`;
+  let open = false;
+  let expanded = new Set();
+  let anchor = null;
+  let focused = '';
+  try {
+    const saved = key && JSON.parse(sessionStorage.getItem(key));
+    if (saved) {
+      open = saved.open === true;
+      if (Array.isArray(saved.expanded)) expanded = new Set(saved.expanded);
+      if (Number.isFinite(saved.anchor?.offset)) anchor = saved.anchor;
+    }
+  } catch { /* 宿主关闭会话存储时保留本次挂载内的阅读状态。 */ }
+
+  function scrollArea(fold) {
+    const doc = fold.ownerDocument;
+    for (let p = fold.parentElement; p && p !== doc.body; p = p.parentElement) {
+      if (/^(auto|scroll|overlay)$/.test(getComputedStyle(p).overflowY)) return p;
+    }
+    return doc.scrollingElement;
+  }
+  function viewport(area) {
+    if (area === area.ownerDocument.scrollingElement) return { top: 0, bottom: window.innerHeight };
+    return area.getBoundingClientRect();
+  }
+  function capture() {
+    focused = '';
+    const fold = ctx.root.querySelector?.('[data-all-fest-recipes="1"]');
+    if (!fold?.getClientRects?.().length) return;
+    open = fold.open;
+    expanded = new Set(Array.from(fold.querySelectorAll('details[open]'), (n) => n.dataset.festivalId));
+    const view = viewport(scrollArea(fold));
+    const sticky = ctx.root.querySelector('.lf-sticky-bar')?.getBoundingClientRect().bottom || 0;
+    const top = Math.max(sticky, view.top);
+    anchor = null;
+    let distance = Infinity;
+    for (const node of fold.querySelectorAll('[data-atlas-key]')) {
+      if (node === fold.ownerDocument.activeElement) focused = node.dataset.atlasKey;
+      const rect = node.getBoundingClientRect();
+      if (!rect.height || rect.bottom <= top || rect.top >= view.bottom) continue;
+      const delta = Math.abs(rect.top - top);
+      if (delta < distance) {
+        anchor = { id: node.dataset.atlasKey, offset: rect.top - view.top };
+        distance = delta;
+      }
+    }
+  }
+  function restore(landOnKitchen) {
+    const fold = ctx.root.querySelector?.('[data-all-fest-recipes="1"]');
+    if (!fold?.getClientRects?.().length) return;
+    const nodes = new Map(Array.from(fold.querySelectorAll('[data-atlas-key]'), (n) => [n.dataset.atlasKey, n]));
+    const target = nodes.get(anchor?.id);
+    if (target?.getClientRects().length) {
+      const area = scrollArea(fold);
+      area.scrollTop += target.getBoundingClientRect().top - viewport(area).top - anchor.offset;
+    } else if (landOnKitchen) {
+      nodes.get('index')?.scrollIntoView({ block: 'center' });
+    }
+    nodes.get(focused || (landOnKitchen ? 'index' : ''))?.focus({ preventScroll: true });
+  }
+  function save() {
+    if (!key || !guard.isActive()) return;
+    capture();
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ open, expanded: [...expanded], anchor }));
+    } catch { /* 只保存界面状态，不影响导航。 */ }
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('pagehide', save);
+    guard.onCleanup(() => window.removeEventListener('pagehide', save));
+  }
+  return { capture, restore, save, isOpen: (id) => id ? expanded.has(id) : open };
+}
+
+function festivalWindowStatus(grp) {
+  if (grp.festivalOpen) return '本节开放中';
+  if (grp.festivalPhase === 'after' && grp.hasCrossFestivalOpenDishes) return '本节已闭';
+  if (grp.festivalPhase === 'unknown' || grp.festivalDaysLeft >= 999) return '下一年度历法待更新';
+  return `窗口未开 · 距节日本日 ${grp.festivalDaysLeft} 天`;
+}
+
+function festivalRecipeCard(grp, rc, renderIngRow) {
+  const card = el('article', 'lf-studio-card');
+  card.setAttribute('data-fest-recipe', rc.id);
+  card.setAttribute('data-atlas-key', `${grp.festivalId}/${rc.id}`);
+  const line = el('div', 'lf-atlas-line');
+  const tier = rc.tier === 'feast' ? '宴席' : rc.tier === 'chef' ? '招牌' : '家常';
+  line.append(
+    el('strong', null, `${rc.name}${rc.cityTag ? ' · ' + rc.cityTag : ''}`),
+    el('span', 'lf-atlas-count', `${tier} · ${rc.minutes} 分钟 · 油盐 ${rc.fuelCost} 元`),
+  );
+  const shared = rc.festivalIds.length > 1;
+  const pending = !rc.openForCooking && rc.daysLeft >= 999;
+  const windowText = pending ? '下一年度历法待更新'
+    : `${rc.windowText} · ${rc.openForCooking ? '开放中' : `窗口未开 · 距节日本日 ${rc.daysLeft} 天`}`;
+  card.append(line, el('div', 'lf-atlas-meta', `${shared ? '跨节共享 · ' + rc.festivalNames.join('、') : '本节限定'}｜菜窗 ${windowText}`));
+  const status = el('div', 'lf-atlas-line');
+  const missing = rc.missingLabels.length > 0;
+  status.append(el('span', 'lf-chip ' + (rc.canCook ? 'good' : missing ? 'warn' : 'info'),
+    rc.canCook ? '材料齐·可做' : missing ? '缺料待备' : '材料已齐'));
+  if (!rc.unlocked) status.append(el('span', 'lf-atlas-need', `未解锁 · ${rc.lockReason}`));
+  else if (!rc.openForCooking) status.append(el('span', 'lf-atlas-meta', '仅可备料'));
+  card.append(status);
+  if (missing) card.append(el('div', 'lf-atlas-need', `还缺 ${rc.missingLabels.join('、')}`));
+  const ingredients = renderIngRow(rc.ingredients);
+  if (ingredients) card.append(ingredients);
+  return card;
+}
+
+function renderFestivalAtlas(atlas, reader, renderIngRow) {
+  const fold = el('details', 'lf-atlas');
+  fold.setAttribute('data-all-fest-recipes', '1');
+  fold.setAttribute('data-atlas-day', atlas.dateKey);
+  fold.open = reader.isOpen();
+  const title = el('summary');
+  title.setAttribute('data-atlas-key', 'index');
+  const line = el('span', 'lf-atlas-line');
+  line.append(el('strong', null, '🏮 全年节庆菜谱图鉴'), el('span', 'lf-atlas-count', `${atlas.totalFestivals} 节 · ${atlas.totalUniqueDishes} 道`));
+  title.append(line, el('span', 'lf-atlas-meta', '展开按节查菜名、开放日期和缺料清单。跨节共享菜全年只计一道。'));
+  fold.append(title, el('div', 'lf-atlas-caption lf-atlas-meta', `当地 ${atlas.dateKey} · 原料数量按库存 / 所需显示`));
+  for (const grp of atlas.groups) {
+    const group = el('details');
+    group.setAttribute('data-festival-id', grp.festivalId);
+    group.open = reader.isOpen(grp.festivalId);
+    const summary = el('summary');
+    summary.setAttribute('data-atlas-key', grp.festivalId);
+    const head = el('span', 'lf-atlas-line');
+    head.append(
+      el('strong', null, `主节日：${grp.festivalName}`),
+      el('span', 'lf-atlas-count', `${grp.dishCount} 道`),
+      el('span', 'lf-atlas-meta', `本节窗口 ${grp.festivalWindowText || '待更新'} · ${festivalWindowStatus(grp)}`),
+    );
+    summary.append(head);
+    if (grp.sharedWindowText) {
+      const shared = grp.openSharedDishCount ? `${grp.openSharedDishCount} 道开放中` : '未开放';
+      summary.append(el('span', 'lf-atlas-meta', `跨节共享菜 · ${shared}｜组内开放窗口 ${grp.sharedWindowText}`));
+    }
+    if (grp.openForCooking) {
+      const active = grp.recipes.filter((r) => r.openForCooking);
+      const ready = active.filter((r) => r.canCook).length;
+      const missing = active.filter((r) => r.missingLabels.length).length;
+      const marks = el('span', 'lf-atlas-line');
+      if (grp.festivalOpen) marks.append(el('span', 'lf-atlas-meta', '组内菜谱窗口开放中'));
+      if (ready) marks.append(el('span', 'lf-chip good', `材料齐·可做 ${ready} 道`));
+      if (missing) marks.append(el('span', 'lf-chip warn', `缺料待备 ${missing} 道`));
+      summary.append(marks);
+    }
+    group.append(summary);
+    // 仅为实际打开的节日创建原料、来源和选料明细，避免轮询时反复创建全年卡片。
+    const fill = () => {
+      if (!group.open || group.children.length > 1) return;
+      const grid = el('div', 'lf-grid2');
+      for (const rc of grp.recipes) grid.append(festivalRecipeCard(grp, rc, renderIngRow));
+      group.append(grid);
+    };
+    group.addEventListener('toggle', fill);
+    fill();
+    fold.append(group);
+  }
+  return fold;
 }
 
 /* ---------------- 城市特色识别辅助 ---------------- */
@@ -3443,6 +3673,7 @@ const HELP_TOPICS = Object.freeze({
     title: '厨房菜谱与 11 菜系',
     what: '浏览所有家常菜谱与一期庄园解锁的 11 大菜系专精菜品，查看哪些菜眼下材料齐全、可以直接下厨。',
     how: [
+      '打开「全年节庆菜谱图鉴」，再展开节日查看菜名和原料。共享菜在任一关联节日开放时就能做，全年只计一道。',
       '用筛选栏切换「全部菜谱 / 材料齐可做 / 零门槛简食」或按 11 个菜系过滤；主修与辅修菜系会标出徽章。',
       '缺料时下方会自动给出处提示（早市买、菜地种或牧场产）；下厨成品还能提供正餐独立增益和膳食点数。',
       '下厨本身由桌宠在聊天里自主决定，你只需在农牧场帮桌宠备好新鲜食材即可。',
@@ -4141,7 +4372,8 @@ function createViewerModal(hostWrap) {
             });
             hd.append(goBtn);
           }
-          card.append(hd, el('div', 'lf-sec', item.desc), el('div', 'lf-guide-say', item.say));
+          const count = item.id === 'festivals' && d?.uiV2?.festivalDishCount;
+          card.append(hd, el('div', 'lf-sec', count ? `全年共 ${count} 道限定菜。${item.desc}` : item.desc), el('div', 'lf-guide-say', item.say));
           list.append(card);
         }
         bodyEl.append(list);
@@ -5411,10 +5643,15 @@ const panels = {
           festivalPreviewBar.innerHTML = '';
           const fb = d.uiV2 && d.uiV2.festivalBanner;
           const upcomingList = (d.uiV2 && Array.isArray(d.uiV2.upcomingFestivals)) ? d.uiV2.upcomingFestivals : [];
+          const festTotal = d.uiV2?.festivalDishCount;
+          const goCookBtn = el('button', 'lf-btn sm', '看菜谱');
+          goCookBtn.type = 'button';
+          goCookBtn.setAttribute('data-fest-jump-cook', '1');
+          goCookBtn.addEventListener('click', () => navigateFromGuide('career', 'workbenches', 'cooking'));
           if (fb && fb.name) {
             festivalPreviewBar.hidden = true;
             festivalCard.hidden = false;
-            festivalCard.append(headingWithHelp('h3', `🏮 岁末年味 · ${fb.name}（${fb.phaseLabel || '节庆'}）`, 'now_festival_banner', modal));
+            festivalCard.append(headingWithHelp('h3', `🏮 岁时 · ${fb.name}（${fb.phaseLabel || '节庆'}）`, 'now_festival_banner', modal));
             const fbChips = el('div', 'lf-chips');
             if (fb.countdownText) fbChips.append(el('span', 'lf-chip warn', fb.countdownText));
             if (fb.stayUpGuardActive) fbChips.append(el('span', 'lf-chip good', '除夕守岁护盾生效中（精力托底 25）'));
@@ -5422,27 +5659,19 @@ const panels = {
             if (fb.fishSurplusText) fbChips.append(el('span', 'lf-chip good', fb.fishSurplusText));
             if (fbChips.children.length) festivalCard.append(fbChips);
             if (Array.isArray(fb.featuredRecipes) && fb.featuredRecipes.length) {
-              const recLine = el('div', 'lf-sec', `当期限定年菜：${fb.featuredRecipes.map((r) => `${r.name}（${r.tierLabel}${r.cityTag ? `·${r.cityTag}` : ''}）`).join('、')}`);
+              const recLine = el('div', 'lf-sec', `当期限定菜：${fb.featuredRecipes.slice(0, 6).map((r) => `${r.name}（${r.tierLabel}${r.cityTag ? `·${r.cityTag}` : ''}）`).join('、')}`);
               festivalCard.append(recLine);
             }
+            festivalCard.append(goCookBtn);
           } else {
             festivalCard.hidden = true;
-            if (upcomingList.length) {
+            if (upcomingList.length || festTotal) {
               festivalPreviewBar.hidden = false;
               const txt = upcomingList.slice(0, 2).map((u) => `${u.name}（${u.daysLeft} 天后）`).join(' · ');
               const firstDishCount = Number(upcomingList[0]?.recipeCount) || 0;
               const dishMeta = firstDishCount > 0 ? ` · 含 ${firstDishCount} 道限定菜` : '';
-              festivalPreviewBar.append(el('span', null, `🏮 下一站岁时：${txt}${dishMeta}｜23 个中外节庆与 29 道限定菜已就绪`));
-              if (firstDishCount > 0) {
-                const goCookBtn = el('button', 'lf-btn sm', '看菜谱');
-                goCookBtn.type = 'button';
-                goCookBtn.setAttribute('data-fest-jump-cook', '1');
-                goCookBtn.style.marginLeft = '8px';
-                goCookBtn.addEventListener('click', () => {
-                  navigateFromGuide('career', 'workbenches', 'cooking');
-                });
-                festivalPreviewBar.append(goCookBtn);
-              }
+              const preview = txt ? `下一站岁时：${txt}${dishMeta}` : '下一年度历法待更新';
+              festivalPreviewBar.append(el('span', null, `🏮 ${preview}${festTotal ? `｜全年 23 节 · ${festTotal} 道限定菜` : ''}`), goCookBtn);
             } else {
               festivalPreviewBar.hidden = true;
             }
@@ -6814,6 +7043,8 @@ const panels = {
         let studioTab = (navInit.studioTab && PANEL_VALID_STUDIO_TABS.has(navInit.studioTab)) ? navInit.studioTab : 'cooking';
         let recipeTab = 'all';
         let onlyUnlockedRecipes = false;
+        const festivalReader = createFestivalReader(ctx, mountGuard);
+        let landOnKitchen = navInit.studioTab === 'cooking';
         let onlyUnlockedWbs = false;
         let careerBuffsOpen = false;
         let cuisineFilter = 'all';
@@ -6897,6 +7128,7 @@ const panels = {
             clearPendingNavIntent();
             if (norm.subTab && PANEL_VALID_CAREER_SUBS.has(norm.subTab)) subTab = norm.subTab;
             if (norm.studioTab && PANEL_VALID_STUDIO_TABS.has(norm.studioTab)) studioTab = norm.studioTab;
+            landOnKitchen = norm.studioTab === 'cooking';
             if (lastSnap) render(lastSnap);
             return;
           }
@@ -6956,6 +7188,7 @@ const panels = {
         let pulseCareer = () => {};
         const render = (d) => {
           if (!alive || !mountGuard.isActive() || !d) return;
+          festivalReader.capture();
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           hoverTip.hide();
@@ -7640,6 +7873,7 @@ const panels = {
             if (studioTab === sid) tb.setAttribute('data-on', '1');
             tb.addEventListener('click', () => {
               studioTab = sid;
+              landOnKitchen = sid === 'cooking';
               subTab = 'workbenches';
               render(lastSnap);
             });
@@ -7732,6 +7966,7 @@ const panels = {
               const allRecipes = Array.isArray(c.recipes) ? c.recipes : [];
               const readyRecipes = allRecipes.filter((r) => r.canCook);
               cookSec.append(headingWithHelp('div', `🍳 厨师下厨菜谱（共 ${allRecipes.length} 道 · 材料齐可做 ${readyRecipes.length} 道）`, 'career_kitchen_recipes', modal, 'lf-subh'));
+              if (c.festivalAtlas?.groups?.length) cookSec.append(renderFestivalAtlas(c.festivalAtlas, festivalReader, renderIngRow));
 
               const cookGateChips = el('div', 'lf-chips');
               cookGateChips.style.marginBottom = '8px';
@@ -7750,7 +7985,7 @@ const panels = {
               const panChips = el('div', 'lf-chips');
               panChips.style.marginBottom = '8px';
               if (!panSum.length) {
-                panChips.append(el('span', 'lf-chip warn', '储物篮目前空着，去「农牧场」种菜养殖或早市买菜就能按菜谱下厨'));
+                panChips.append(el('span', 'lf-chip warn', '储物篮目前空着'), el('span', 'lf-sec', '可去农牧场种菜养殖，或到早市买菜。'));
               } else {
                 for (const p of panSum) panChips.append(el('span', 'lf-chip good', `${p.name}${p.qualityLabel ? `[${p.qualityLabel}]` : ''} ×${p.qty}`));
               }
@@ -7802,10 +8037,13 @@ const panels = {
                 ufCard.style.marginBottom = '10px';
                 const ufHead = el('div', 'lf-mkt-head');
                 ufHead.append(
-                  el('strong', null, `🏮 即将到来节庆菜谱 · 可提前备料（${upFest.length} 道）`),
+                  el('strong', null, `🏮 未来 14 天 · 可提前备料（${c.upcomingFestivalRecipeCount || upFest.length} 道）`),
                   el('span', 'lf-chip warn', '🔒 过节开放烹饪'),
                 );
                 ufCard.append(ufHead);
+                if (c.upcomingFestivalRecipeCount > upFest.length) {
+                  ufCard.append(el('p', 'lf-muted', `先看最近 ${upFest.length} 道，全部菜谱可在上方图鉴按节查阅。`));
+                }
                 const ufGrid = el('div', 'lf-grid2');
                 ufGrid.style.marginTop = '8px';
                 for (const rc of upFest) {
@@ -7896,55 +8134,6 @@ const panels = {
                 cookSec.append(rGrid);
               }
 
-              const allFestGroups = Array.isArray(c.allFestivalRecipes) ? c.allFestivalRecipes : [];
-              const allFestTotal = allFestGroups.reduce((s, g) => s + (Array.isArray(g.recipes) ? g.recipes.length : 0), 0);
-              if (allFestGroups.length && allFestTotal > 0) {
-                const festFold = el('details', 'lf-fold');
-                festFold.setAttribute('data-all-fest-recipes', '1');
-                festFold.style.marginTop = '12px';
-                festFold.append(el('summary', null, `🏮 全年节庆菜谱图鉴（${allFestTotal} 道）`));
-                for (const grp of allFestGroups) {
-                  const gBox = el('div', 'lf-subsec');
-                  gBox.style.marginTop = '8px';
-                  const gHead = el('div', 'lf-mkt-head');
-                  const gStatusTxt = grp.openForCooking
-                    ? '组内菜谱窗口开放中'
-                    : (grp.daysLeft >= 999 ? '下一年度历法待更新' : `窗口未开 · 距节日本日 ${grp.daysLeft} 天`);
-                  gHead.append(
-                    el('strong', null, `主节日：${grp.festivalName}（组内开放窗口 ${grp.windowText || '节庆期间'}）`),
-                    el('span', 'lf-chip ' + (grp.openForCooking ? 'good' : 'warn'), gStatusTxt),
-                  );
-                  gBox.append(gHead);
-                  const gGrid = el('div', 'lf-grid2');
-                  gGrid.style.marginTop = '6px';
-                  for (const rc of (grp.recipes || [])) {
-                    const gc = el('div', 'lf-studio-card');
-                    const gt = el('div', 'lf-mkt-head');
-                    const rcMissing = Array.isArray(rc.missingLabels) && rc.missingLabels.length > 0;
-                    const rcReady = rc.openForCooking && rc.unlocked && !rcMissing;
-                    const rcBadgeTxt = rc.openForCooking
-                      ? (!rc.unlocked ? '未解锁' : (rcMissing ? '缺料待备' : '材料齐·可做'))
-                      : (rc.unlocked
-                          ? (rc.daysLeft >= 999 ? '窗口待更新' : `窗口未开 · 距节日本日 ${rc.daysLeft} 天`)
-                          : `未解锁`);
-                    const rcBadgeCls = rc.openForCooking
-                      ? (rcReady ? 'good' : 'info')
-                      : 'warn';
-                    gt.append(
-                      el('strong', null, `${rc.name}${rc.cityTag ? ` · ${rc.cityTag}` : ''}`),
-                      el('span', 'lf-chip ' + rcBadgeCls, rcBadgeTxt),
-                    );
-                    gc.append(gt);
-                    if (!rc.unlocked && rc.lockReason) gc.append(el('div', 'lf-lock-line', `门槛：${rc.lockReason}`));
-                    const ingRow = renderIngRow(rc.ingredients);
-                    if (ingRow) gc.append(ingRow);
-                    gGrid.append(gc);
-                  }
-                  gBox.append(gGrid);
-                  festFold.append(gBox);
-                }
-                cookSec.append(festFold);
-              }
               studioCard.append(cookSec);
             }
 
@@ -9457,17 +9646,25 @@ const panels = {
 
           // 农牧场已正式迁入「家园 → 农牧场」
           renderPanelFooter(wrap, d, lang);
+          festivalReader.restore(landOnKitchen);
+          landOnKitchen = false;
         };
 
         pulseCareer = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
           ctx.invoke('snapshot').then(render).catch(() => {});
+        }, {
+          active: () => subTab === 'workbenches' && studioTab === 'cooking' && !!lastSnap?.career?.festivalAtlas,
+          sync: (fresh, current) => {
+            const atlas = fresh?.career?.festivalAtlas;
+            if (atlas && JSON.stringify(atlas) !== JSON.stringify(current?.career?.festivalAtlas)) render(fresh);
+          },
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
           if (!alive || !mountGuard.isActive()) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; mountGuard.dispose(); pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); };
+        return () => { festivalReader.save(); alive = false; mountGuard.dispose(); pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); };
       },
     },
 
