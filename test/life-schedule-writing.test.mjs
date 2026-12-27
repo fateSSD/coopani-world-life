@@ -744,3 +744,134 @@ test('公开信息故障跨 World 重建，冷读会保留新门槛并在后续�
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).travelGate.minOwnCash, 900);
   assert.equal(w.scheduleRevision, 0, '补发公开信息不能重新执行原写入');
 });
+
+async function sleepingSchedule(t, food = 40, timed = false) {
+  const f = fixture(t, new Date(2027, 0, 31, 1, 3, 30));
+  f.w.state.vitals.food = food;
+  const id = getId(await f.add('晨间散步', '2027-01-31'));
+  if (timed) {
+    const time = food === 40 ? '08:00' : '09:03';
+    getId(await f.add('到点单次', '2027-01-31 ' + time));
+    getId(await f.weekly('到点日常', '0 ' + time));
+  }
+  const sleep = f.w.tools().find((x) => x.name === 'life_act');
+  assert.match((await sleep.handler({ kind: 'sleep' })).text, /睡下了/);
+  const { queue, scheduled } = delayedSchedule(f);
+  const pushed = [];
+  f.w.host.pushEvent = async (e, opts) => { pushed.push([e, opts]); return e; };
+  f.at.setHours(...(food === 40 ? [7, 59, 55] : [9, 3, 15]));
+  await f.w.tick();
+  assert.ok(f.w.state.asleepUntil);
+  f.at.setHours(...(food === 40 ? [8, 0, 20] : [9, 3, 40]));
+  return { ...f, queue, scheduled, pushed, id };
+}
+
+for (const first of ['tick', 'snapshot', 'scheduleSnapshot', 'list']) {
+  test(`饿醒先由 ${first} 结算，只借原有通知被动投递一份晨报`, async (t) => {
+    const { at, w, call, panel, pushed, queue, scheduled, create } = await sleepingSchedule(t);
+    if (first === 'tick') await w.tick();
+    else if (first === 'list') await call({ action: 'list' });
+    else await panel(first, { passive: true });
+    assert.equal(w.state.asleepUntil, '');
+    assert.equal(scheduled().length, 1, '第一次结算即挂上摘要');
+    assert.equal(scheduled()[0].opts.trigger, 'piggyback');
+    assert.deepEqual(pushed.filter(([e]) => e.text.includes('饿醒')).map(([e, opts]) => [e.type, opts.trigger]), [['life.low', 'flush']]);
+    assert.equal(queue.some(({ item }) => item.senderKey === 'life:natural-wake'), false);
+    at.setSeconds(55);
+    await w.tick();
+    const text = scheduled()[0].item.render().text;
+    assert.match(text, /今日日程.*晨间散步/);
+    assert.doesNotMatch(text, /自然睡醒|清醒状态更新/);
+    assert.equal(scheduled()[0].item.render(), null);
+    at.setMinutes(3);
+    await w.tick();
+    assert.equal(scheduled().length, 1);
+    assert.deepEqual(create().state.schedule.remindedKeys, ['morning:2027-01-31']);
+  });
+}
+
+for (const change of ['删除', '跨日', '再睡']) {
+  test(`饿醒挂起摘要后${change}，投递重新取当前日程`, async (t) => {
+    const { at, w, id, panel, scheduled } = await sleepingSchedule(t);
+    await panel('scheduleSnapshot', { passive: true });
+    const pending = scheduled()[0]?.item;
+    assert.ok(pending);
+    if (change === '删除') {
+      assert.equal((await panel('deleteEvent', { id })).ok, true);
+      assert.doesNotMatch(pending.render().text, /晨间散步|自然睡醒/);
+    } else {
+      if (change === '跨日') at.setDate(at.getDate() + 1);
+      else {
+        w.state.asleepFrom = at.toISOString();
+        w.state.asleepUntil = new Date(at.getTime() + 3600000).toISOString();
+      }
+      assert.equal(pending.render(), null);
+      assert.deepEqual(w.state.schedule.remindedKeys, []);
+    }
+  });
+}
+
+for (const food of [40, 80]) {
+  test(`早于首次 tick 的${food === 40 ? '饿醒' : '自然醒'}摘要将同刻到点事项留给提醒，较晚事项仍可预览`, async (t) => {
+    const { at, w, add, panel, queue, scheduled } = await sleepingSchedule(t, food, true);
+    await panel('snapshot', { passive: true });
+    getId(await add('午间计划', '2027-01-31 12:00'));
+    const before = queue.filter(({ item }) => item.type === 'life.schedule' || item.senderKey === 'life:natural-wake');
+    assert.equal(before.length, 1);
+    assert.equal(before[0].opts.trigger, 'piggyback');
+    const text = before[0].item.render().text;
+    assert.match(text, /晨间散步/);
+    assert.match(text, /午间计划/);
+    assert.doesNotMatch(text, /到点单次|到点日常/);
+    assert.deepEqual(w.state.schedule.remindedKeys, ['morning:2027-01-31']);
+    at.setSeconds(55);
+    await w.tick();
+    const due = scheduled().filter(({ opts }) => opts.trigger === 'debounce');
+    assert.equal(due.length, 1);
+    const reminder = due[0].item.render().text;
+    assert.match(reminder, /到点单次/);
+    assert.match(reminder, /到点日常/);
+    assert.doesNotMatch(reminder, /晨间散步|今日日程|午间计划/);
+    assert.equal(w.state.schedule.remindedKeys.length, 3);
+  });
+}
+
+for (const operation of ['done', 'postpone']) {
+  test(`旧页仅传 id 在工具 ${operation} 和重启后拒绝重放，保留现值并提示重新加载客户端界面`, async (t) => {
+    const { at, w, add, panel, call, disk, create } = fixture(t, new Date(2027, 0, 31, 23, 59, 55));
+    const id = getId(await add('旧页操作', '2027-01-31 18:30'));
+    const old = await panel();
+    assert.equal(old.today.events[0].done, false);
+    assert.ok(!(await call({ action: operation, id })).failed);
+    const expected = disk().schedule.events[0];
+    if (operation === 'postpone') at.setSeconds(65); // 2 月 1 日
+    for (const world of [w, create()]) {
+      const revision = world.scheduleRevision;
+      const result = await world.webUi().invoke('now', 'postponeEvent', [{ id }]);
+      assert.equal(result.ok, false);
+      assert.equal(result.errorCode, 'SCHEDULE_STALE');
+      assert.match(result.message, /重新加载客户端界面/);
+      assert.equal(result.calendar[0].id, id);
+      assert.doesNotMatch(result.message, /重试|再点|清空/);
+      assert.match(result.message, operation === 'done' ? /^已完成，/ : /^已顺延过，/);
+      assert.ok(result.message.includes(expected.dateKey + ' 18:30'));
+      assert.equal(result.calendar[0].dateKey, expected.dateKey);
+      assert.equal(result.calendar[0].done, operation === 'done');
+      assert.deepEqual(world.state.schedule.events[0], expected);
+      assert.deepEqual(disk().schedule.events[0], expected);
+      assert.equal(world.scheduleRevision, revision);
+    }
+    if (operation === 'postpone') {
+      const current = await panel();
+      const request = { id, expectedToday: current.today.dateKey, expectedVersion: current.calendar[0].version, expectedEpoch: current.scheduleEpoch };
+      const next = await panel('postponeEvent', request);
+      assert.equal(next.ok, true, next.message);
+      assert.equal(next.calendar[0].dateKey, '2027-02-02');
+      assert.equal((await panel('postponeEvent', request)).errorCode, 'SCHEDULE_STALE');
+    }
+    const target = await panel('postponeEvent', { id, dateKey: '2027-02-05' });
+    assert.equal(target.ok, true);
+    assert.equal(target.calendar[0].dateKey, '2027-02-05');
+    assert.equal(target.calendar[0].done, false);
+  });
+}

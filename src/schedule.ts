@@ -547,20 +547,18 @@ export function scheduleMorningSummary(day: ScheduleDay): string {
   return parts.length ? `今日日程：${brief(parts, 6)}` : '今日日程：没有安排，轻松过一天。';
 }
 
-/** 早晨只借用已有的醒来通知。当天再醒不重发，已有到点提醒的条目不复述。 */
-export function morningOnce(state: LifeState, day: ScheduleDay, queued?: ReadonlyMap<string, string>): string {
+/** 当天再醒不重发。晨报比首次 tick 更早送达时，已到点的条目也留给各自的提醒。 */
+export function morningOnce(state: LifeState, day: ScheduleDay): string {
   const key = 'morning:' + day.dateKey;
   if (day.hhmm >= '21:00' || state.schedule!.remindedKeys.includes(key)) return '';
   state.schedule!.remindedKeys.push(key);
   trimReminderKeys(state.schedule!);
-  const sent = (kind: string, id: string, time?: string | null) => {
-    const key = `${kind}:${id}:${day.dateKey}`;
-    return state.schedule!.remindedKeys.includes(key) || (time && time <= day.hhmm && queued?.get(key) === time);
-  };
-  const routines = day.routines.filter((r) => !sent('r', r.id, r.remindTime));
-  const events = day.events.filter((e) => !sent('e', e.id, e.remindTime));
+  const separate = (kind: string, id: string, time?: string | null) =>
+    state.schedule!.remindedKeys.includes(`${kind}:${id}:${day.dateKey}`) || (time && time <= day.hhmm);
+  const routines = day.routines.filter((r) => !separate('r', r.id, r.status === 'pending' ? r.remindTime : null));
+  const events = day.events.filter((e) => !separate('e', e.id, e.done ? null : e.remindTime));
   const summary = !events.length && !routines.length && !day.override && (day.events.length || day.routines.length)
-    ? '今日日程：到点事项已单独提醒。'
+    ? '今日日程：到点事项单独提醒。'
     : scheduleMorningSummary({ ...day, routines, events });
   return summary + scheduleFocus(state, day, false);
 }

@@ -7092,7 +7092,7 @@ export class LifeWorld implements World {
                 ? '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的「睡眠中」快照已过期，请直接正常回话，不要再加睡眠状态前缀。'
                 : '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的睡眠快照已过期。';
               const day = this.scheduleView(readJourney(this.opts.dataDir, cur), cur);
-              const summary = day.dateKey === wakeDate ? morningOnce(this.state, day, this.pendingSchedule?.items) : '';
+              const summary = day.dateKey === wakeDate ? morningOnce(this.state, day) : '';
               if (summary) this.saveDeliveredState();
               return { text: summary ? awake + '\n' + summary : awake };
             },
@@ -7634,6 +7634,8 @@ export class LifeWorld implements World {
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
+    // 读取或工具可能先消费这次饿醒。只搭载晨报，唤醒仍由原有 life.low 负责。
+    if (r.woke?.reason === 'hungry') this.tickSchedule(now, true, this.journey, { morningOnly: true });
     this.maybePushFestivalHint(now, this.journey);
     this.maybePushCityWeatherHint(now, this.journey);
     this.maybeRecordCityEcho(now, this.journey);
@@ -12236,16 +12238,20 @@ export class LifeWorld implements World {
   /**
    * 单 43：日程时区视图下的到点提醒、晨间醒后摘要与 21:00 后睡前复盘。零惩罚：只汇报，不动心情与五维。
    */
-  private tickSchedule(now: Date, woke: boolean, journey: JourneyView): void {
+  private tickSchedule(now: Date, woke: boolean, journey: JourneyView, opts?: { morningOnly: boolean }): void {
     const host = this.host;
     if (!host || isAsleep(this.state, now)) return;
     const sched = this.state.schedule ?? (this.state.schedule = emptySchedule());
     const day = this.scheduleView(journey, now);
     const previous = this.pendingSchedule?.dateKey === day.dateKey ? this.pendingSchedule : null;
     const sent = new Set(sched.remindedKeys);
-    const due = this.scheduleCandidates(day, journey, now).filter((x) => !sent.has(x.key));
     const morning = Boolean((woke || previous?.morning) && day.hhmm < '21:00' && !sent.has('morning:' + day.dateKey));
-    const review = day.hhmm >= '21:00' && sched.reviewedDay !== day.dateKey;
+    if (opts?.morningOnly && previous) {
+      if (morning) previous.morning = true; // 沿用已排队的回调，不替换其触发方式。
+      return;
+    }
+    const due = opts?.morningOnly ? [] : this.scheduleCandidates(day, journey, now).filter((x) => !sent.has(x.key));
+    const review = !opts?.morningOnly && day.hhmm >= '21:00' && sched.reviewedDay !== day.dateKey;
     if (!(morning && !previous?.morning) && !(review && !previous?.review)
       && !due.some((x) => previous?.items.get(x.key) !== x.time)) return;
 
@@ -25983,10 +25989,17 @@ export class LifeWorld implements World {
       const e = sched.events[evIdx]!;
       const explicit = raw?.dateKey !== undefined && raw?.dateKey !== null && raw?.dateKey !== '';
       if (explicit && !isDay) return bad('日期格式不对。');
-      // 旧页的「顺延到明天」只传 id。已从今天移走时不能基于新日期再加一天。
-      if (!explicit && raw?.expectedVersion === undefined && e.postponedFromDateKey
-        && e.postponedFromDateKey !== e.dateKey && e.postponedFromDateKey === herLocalMoment(j, now).dateKey) {
-        return stale(`当前安排为 ${eventStamp(e)}。`);
+      // 旧页只传 id，过零点或重启后也无法区分新点击与重放。明确目标日和已校验的新按钮不受限。
+      if (!explicit && raw?.expectedVersion === undefined) {
+        const done = e.doneAtMs != null || (e.dateKey === herLocalMoment(j, now).dateKey && isTravelEventMatched(e, j));
+        if (done || e.postponedFromDateKey) {
+          // 已发布的窄屏提示只有一行，完整事项随快照返回。
+          const when = e.dateKey + (e.remindTime ? ' ' + e.remindTime : '');
+          return {
+            ...bad(`${done ? '已完成' : '已顺延过'}，请重新加载客户端界面 ${when}`),
+            errorCode: 'SCHEDULE_STALE',
+          };
+        }
       }
       const to = explicit ? dateKey : shiftDateKey(e.dateKey, 1);
       if (!isDateKey(to)) return bad('顺延日期超出有效范围。');
