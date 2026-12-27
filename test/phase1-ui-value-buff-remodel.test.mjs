@@ -414,6 +414,17 @@ test('六店面板沿用原货源入口，缺目录不开放新增，旧货确�
   choice.button('上架小店商品').click();
   assert.equal(choice.calls[0].args[0].produceBatchKey, 'batch-9');
   assert.equal(choice.calls[0].args[0].unitPrice, 15);
+  base.shopPickers.mealRecipes = [];
+  base.shopPickers.mealInventory = [5, 10].map(unitCost => ({ name: '跨年清汤荞麦长寿面', quality: 'common',
+    qualityLabel: '普通', qty: 2, unitCost, foodGain: 42, funGain: 16, batchKey: 'pot-' + unitCost, suggestedPrice: 13 }));
+  const kitchen = await mount('restaurant');
+  const dishes = findOne(kitchen.root, n => n.getAttribute('data-shop-source-picker') === '1');
+  dishes.value = dishes.children.find(n => n.textContent.includes('成本 ¥10/份')).value;
+  dishes.listeners.change[0]();
+  assert.match(kitchen.root.textContent, /制作成本 ¥10\/份.*可供 2 份.*不再扣钱.*售价（鲸）/);
+  kitchen.button('上架小店商品').click();
+  const listed = kitchen.calls[0].args[0];
+  assert.deepEqual([listed.mealBatchKey, listed.unitPrice, listed.sourceMode], ['pot-10', 13, 'inventory']);
   farm.button('下架').click();
   assert.equal(farm.calls.length, 0);
   assert.match(farm.root.textContent, /来源不明的旧货无法保证退回/);

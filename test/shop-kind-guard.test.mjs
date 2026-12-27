@@ -215,6 +215,141 @@ for (const kind of ['main_meal', 'drink']) {
   }
 }
 
+const sobaPost = { itemName: '跨年清汤荞麦长寿面', itemKind: 'main_meal', quality: 'common',
+  sourceMode: 'inventory', unitPrice: 13, stock: 1 };
+function soba(id, unitCost, qty = 2, foodGain = 42) {
+  return { id, unitCost, qty, foodGain, funGain: 16, name: sobaPost.itemName, recipeId: 'fest_nye_toshikoshi_soba',
+    tier: 'simple', quality: 'common', qualityLabel: '普通', cookedAt: now.toISOString() };
+}
+const mealOptions = async e => (await e.panel('listShops')).shopPickers.mealInventory;
+const mealStock = e => e.w.state.cookedDishes.map(d => [d.unitCost, d.foodGain, d.qty]).sort();
+
+for (const [first, second] of [[5, 10], [10, 5]]) {
+  test('两锅同品质荞麦面按面板选批上架，调序和重启不改成本 · ' + first + ' 元在前', async t => {
+    const e = setup(t, 'restaurant');
+    e.w.state.cookedDishes = [soba('a', first), soba('b', second)];
+    const [a, b] = await mealOptions(e);
+    assert.ok(a.batchKey && b.batchKey && a.batchKey !== b.batchKey);
+    assert.equal((await e.post({ ...sobaPost, unitPrice: 19, mealBatchKey: a.batchKey })).ok, true);
+    const picked = (await mealOptions(e)).find(m => m.qty === 2);
+    assert.equal(picked.unitCost, second);
+    if (first === 10) e.w.state.cookedDishes.reverse();
+    const r = await e.post({ ...sobaPost, mealBatchKey: picked.batchKey, unitCost: 1, sourceUnitCost: 99 });
+    assert.equal(r.ok, true, r.reason);
+    assert.deepEqual(e.requests.map(({ body }) => [body.unitPrice, body.meta.sourceUnitCost]), [[19, first], [13, second]]);
+    e.reload();
+    assert.deepEqual(mealStock(e), [[5, 42, 1], [10, 42, 1]].sort());
+    assert.equal((await mealOptions(e)).find(m => m.unitCost === second).batchKey, b.batchKey);
+  });
+}
+
+test('过期、歧义、缺量、错店、错货和现备冲突均不扣其他批次或备料，未选批的工具仍按原规则', async t => {
+  const e = setup(t, 'restaurant');
+  const target = soba('b', 10);
+  e.w.state.cookedDishes = [soba('a', 5, 4), target];
+  const [a, b] = await mealOptions(e);
+  const post = { ...sobaPost, mealBatchKey: b.batchKey };
+  const refused = async change => {
+    const before = e.assets();
+    const r = await e.post({ ...post, ...change });
+    assert.equal(r.ok, false, JSON.stringify(change));
+    assert.deepEqual(e.assets(), before);
+    assert.equal(e.requests.length, 0);
+    return r.reason;
+  };
+  assert.match(await refused({ stock: 3 }), /仅剩 2 份.*需要 3 份.*未从其他批次补足/);
+  for (const bad of [{ quality: 'fine' }, { itemName: '荞麦' }, { itemKind: 'drink' }, { workOutputId: 'latte' },
+    { sourceMode: 'recipe' }, { mealBatchKey: undefined }, { mealBatchKey: null }, { meal_batch_key: a.batchKey }]) {
+    await refused(bad);
+  }
+  e.shop.shopType = 'agro_shop';
+  await refused({});
+  e.shop.shopType = 'restaurant';
+  for (const change of [{ unitCost: 9 }, { foodGain: 41 }, { id: 'new' }, { nonResellable: true }, { qty: 0 }]) {
+    Object.assign(target, change);
+    assert.match(await refused({ sourceMode: undefined }), /批次.*重新选择/);
+    Object.assign(target, soba('b', 10), { nonResellable: false });
+  }
+  e.w.state.cookedDishes.reverse();
+  await e.tool({ op: 'item', item_name: sobaPost.itemName, item_kind: 'main_meal', stock: 3, price: 19 });
+  assert.equal(e.requests[0].body.meta.sourceUnitCost, 5);
+  e.w.state.cookedDishes = [target];
+  assert.equal((await e.post(sobaPost)).ok, true);
+  assert.equal(e.requests[1].body.meta.sourceUnitCost, 10);
+});
+
+test('旧档未标品质不与显式普通混选，库存行编号重复时拒单仍退回对应成本和效果', async t => {
+  const e = setup(t, 'restaurant');
+  const legacy = soba('reused', 5);
+  delete legacy.quality;
+  delete legacy.qualityLabel;
+  e.w.state.cookedDishes = [legacy, soba('reused', 5), soba('reused', 10)];
+  const choices = await mealOptions(e);
+  assert.deepEqual(choices.map(m => [m.unitCost, m.quality]), [[5, 'good'], [5, 'common'], [10, 'common']]);
+  e.handle = () => fail('SHOP_ITEM_KIND_UNSUPPORTED');
+  const before = e.assets();
+  const r = await e.post({ ...sobaPost, stock: 2, mealBatchKey: choices[2].batchKey });
+  assert.match(r.reason, /总服确认.*退回/);
+  assert.deepEqual(e.assets(), before);
+  assert.equal((await e.post({ ...sobaPost, stock: 2, mealBatchKey: choices[1].batchKey })).ok, false);
+  assert.deepEqual(e.w.state.cookedDishes.map(d => [d.quality, d.unitCost, d.qty]),
+    [[undefined, 5, 2], ['common', 10, 2], ['common', 5, 2]]);
+  delete e.handle;
+  assert.equal((await e.post({ ...sobaPost, quality: 'good', mealBatchKey: choices[0].batchKey })).ok, true);
+  assert.deepEqual(e.w.state.cookedDishes.map(d => d.qty), [1, 2, 2]);
+});
+
+test('同价不同效果不混批，等价库存可合并，补货锁原批次，拒单回滚，重启按原键只退未售量', async t => {
+  const e = setup(t, 'restaurant');
+  e.w.state.cookedDishes = [soba('a', 5), soba('b', 5, 1, 47), soba('c', 5, 2, 47)];
+  const options = await mealOptions(e);
+  assert.deepEqual(options.map(m => [m.foodGain, m.qty]), [[42, 2], [47, 3]]);
+  const post = { ...sobaPost, mealBatchKey: options[1].batchKey };
+  e.w.state.cookedDishes.reverse();
+  const before = e.assets();
+  e.handle = () => fail('SHOP_ITEM_KIND_UNSUPPORTED');
+  assert.equal((await e.post({ ...post, stock: 3 })).ok, false);
+  assert.equal(e.requests[0].body.meta.foodGain, 47);
+  // 整批划空后回滚可能改变菜格顺序，逐行比较全部原属性。
+  const restored = e.assets();
+  for (const state of [restored, before]) state.cookedDishes.sort((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(restored, before);
+  delete e.handle;
+  assert.equal((await e.post(post)).ok, true);
+  const item = { ...e.requests[1].body, id: 'soba', shopId, status: 'active' };
+  e.shop.items = [item];
+  const wrong = { ...post, itemId: item.id, mealBatchKey: options[0].batchKey };
+  assert.equal((await e.post({ ...wrong, stock: 2 })).ok, false);
+  assert.equal((await e.post({ ...wrong, stock: undefined, stockDelta: 1 })).ok, false);
+  assert.equal(e.requests.length, 2);
+  let receipt;
+  e.handle = ({ body }) => {
+    receipt = { ...body, id: item.id, shopId, status: 'active', returnedStock: 0 };
+    throw Error('lost');
+  };
+  const plus = await e.tool({ op: 'item', item_id: item.id, item_name: post.itemName, stock_delta: 2,
+    source_mode: 'inventory', meal_batch_key: post.mealBatchKey });
+  assert.match(plus.text, /回执未确认/);
+  assert.equal(receipt.meta.foodGain, 47);
+  e.reload();
+  assert.deepEqual(mealStock(e), [[5, 42, 2]]);
+  e.handle = () => good(receipt);
+  const [retry] = (await e.panel('snapshot')).myShop.pendingShopOps;
+  assert.equal((await e.post({ ...retry, reconcile: true })).ok, true);
+  assert.deepEqual(e.requests[2], e.requests[3]);
+  assert.equal((await e.post({ ...retry, reconcile: true })).ok, false);
+  assert.deepEqual(mealStock(e), [[5, 42, 2]]);
+  e.shop.items = [receipt];
+  // 请求减两份时已卖掉两份，按服务端回执只退最后一份。
+  e.handle = () => good({ ...receipt, stock: 0, returnedStock: 1, previousStock: 1 });
+  assert.equal((await e.post({ itemName: post.itemName, itemId: item.id, stockDelta: -2 })).ok, true);
+  e.reload();
+  assert.deepEqual(mealStock(e), [[5, 42, 2], [5, 47, 1]]);
+  assert.equal(e.assets().money.ownCash, before.money.ownCash);
+  assert.equal(e.assets().energy, before.energy);
+  assert.deepEqual(e.assets().cashLog, before.cashLog);
+});
+
 function seedProduce(e) {
   seed(e.w, 6);
   const cheap = e.w.state.pantry[0];
