@@ -988,6 +988,36 @@ function isHumanSessionRecord(raw: unknown): boolean {
   return rec.role === 'user' || (rec.type === 'message' && rec.role === 'user');
 }
 
+const SESSION_READ_CHUNK_BYTES = 256 * 1024;
+
+/** 固定块顺序读取文件区间，按原始字节 0x0a 切完整行，避免大文件整块分配与字符串字节偏移漂移。 */
+function readSessionChunkLines(
+  fd: number,
+  from: number,
+  to: number,
+  onLine: (raw: Buffer) => void,
+): { end: number; consumedEnd: number; trailing: Buffer } {
+  const chunk = Buffer.allocUnsafe(SESSION_READ_CHUNK_BYTES);
+  let pos = from;
+  let carry: Buffer = Buffer.alloc(0);
+  let consumedEnd = from;
+  while (pos < to) {
+    const want = Math.min(SESSION_READ_CHUNK_BYTES, to - pos);
+    const got = readSync(fd, chunk, 0, want, pos);
+    if (got <= 0) break;
+    pos += got;
+    const data = carry.length > 0 ? Buffer.concat([carry, chunk.subarray(0, got)]) : chunk.subarray(0, got);
+    let start = 0;
+    for (let nl = data.indexOf(10, start); nl !== -1; nl = data.indexOf(10, start)) {
+      onLine(data.subarray(start, nl));
+      start = nl + 1;
+      consumedEnd = pos - data.length + start;
+    }
+    carry = Buffer.from(data.subarray(start));
+  }
+  return { end: pos, consumedEnd, trailing: carry };
+}
+
 export class LifeWorld implements World {
   readonly id = LIFE_ID;
   private host: WorldHost | null = null;
@@ -5625,21 +5655,28 @@ export class LifeWorld implements World {
       else if (stat.mtimeMs > this.sessionMtime) this.sessionMtime = stat.mtimeMs;
       return false;
     }
-    let text = '';
+    let human = false;
+    let consumed = this.sessionReadOffset;
     try {
-      const len = stat.size - this.sessionReadOffset;
       const fd = openSync(path, 'r');
       try {
-        const buf = Buffer.alloc(len);
-        const got = readSync(fd, buf, 0, len, this.sessionReadOffset);
-        text = buf.subarray(0, got).toString('utf8');
-        const lastNl = text.lastIndexOf('\n');
-        if (lastNl >= 0) {
-          this.sessionReadOffset += Buffer.byteLength(text.slice(0, lastNl + 1), 'utf8');
-          text = text.slice(0, lastNl);
-        } else {
+        const res = readSessionChunkLines(fd, this.sessionReadOffset, stat.size, (line) => {
+          const t = line.toString('utf8').replace(/\r$/, '').trim();
+          if (!t) return;
+          try {
+            if (isHumanSessionRecord(JSON.parse(t))) human = true;
+          } catch { /* 损坏行或非 JSON 旧行不算人类互动 */ }
+        });
+        consumed = res.consumedEnd;
+        if (res.trailing.length > 0) {
           /* 末行还没写完就留到下次；完整 JSON 单行（无换行旧格式）可直接消费。 */
-          try { JSON.parse(text); this.sessionReadOffset += got; } catch { text = ''; }
+          const t = res.trailing.toString('utf8').replace(/\r$/, '').trim();
+          if (t) {
+            try {
+              if (isHumanSessionRecord(JSON.parse(t))) human = true;
+              consumed = res.end;
+            } catch { /* 等待下一轮补齐 */ }
+          }
         }
       } finally {
         closeSync(fd);
@@ -5647,15 +5684,9 @@ export class LifeWorld implements World {
     } catch {
       return false;
     }
+    this.sessionReadOffset = consumed;
     this.sessionMtime = stat.mtimeMs;
-    for (const line of text.split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t) continue;
-      try {
-        if (isHumanSessionRecord(JSON.parse(t))) return true;
-      } catch { /* 损坏行或非 JSON 旧行不算人类互动 */ }
-    }
-    return false;
+    return human;
   }
 
   private noteHumanSessionInput(now: Date): void {

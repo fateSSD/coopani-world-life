@@ -96,6 +96,50 @@ test('3.15.0 缺陷1：宿主 SessionLog 写入助手 function_call 不算人类
   }
 });
 
+test('3.15.0 会话增量读取：跨 256KiB 块的大记录与多字节中文仍按原始字节偏移识别人类消息', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-315-chunk-'));
+  try {
+    const clockRef = { now: new Date('2026-12-27T15:00:00+08:00') };
+    const { world, deferred } = makeWorld(dir, clockRef);
+    await world.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      store: {},
+      drainPendingEvents: async () => [],
+      pushEvent: async (e) => e,
+      pushDeferred: (item, opts) => { deferred.push({ item, opts }); },
+    });
+    world.state.vitals = { food: 82, energy: 85, clean: 80, fun: 52, social: 55 };
+    world.state.job.lastAt = '2026-12-27';
+    world.state.wants = [{
+      id: '去河边拍一组冬日剪影', what: '去河边拍一组冬日剪影', scale: 'small', kind: 'thing',
+      since: new Date(clockRef.now.getTime() - 10 * 3_600_000).toISOString(), note: '',
+    }];
+    const bigAssistant = {
+      version: 2,
+      item: {
+        type: 'function_call_output', id: 'fco_big', call_id: 'call_big', status: 'completed',
+        output: `中文输出边界${'汉'.repeat(120_000)}`,
+      },
+      context: { ts: clockRef.now.toISOString() },
+    };
+    const human = {
+      version: 2,
+      item: {
+        type: 'message', id: 'msg_after_big', status: 'completed', role: 'user',
+        content: [{ type: 'input_text', text: '这么大一段之后我还在' }],
+      },
+      context: { ts: clockRef.now.toISOString() },
+    };
+    writeFileSync(join(dir, 'session-main.jsonl'), `${JSON.stringify(bigAssistant)}\n${JSON.stringify(human)}\n`, 'utf8');
+    await world.tick();
+    assert.equal(deferred.filter((x) => x.item.type === 'life.curiosity').length, 0, '跨块读取后仍须识别末尾真人消息并避让');
+    assert.equal(world.state.curiosityHeartbeat?.lastEval?.decision, 'silent');
+    await world.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('3.15.0 缺陷1：真实宿主普通人类 user message 仍正常解除闲暇护栏', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-315-human-usr-'));
   try {
