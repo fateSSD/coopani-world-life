@@ -635,7 +635,7 @@ test('6. 面板 UI 稳态与无「芦花塘」/零遥控按钮审计', async () 
     });
 
     const txt = extRoot.textContent;
-    assert.match(txt, /\+0 tok（纯 JSON 数据包）/);
+    assert.match(txt, /零额外词元（纯 JSON 数据包）/);
     assert.match(txt, /锦城茶馆风物包/);
     assert.match(txt, /导入本地 \.zip/);
     assert.match(txt, /打开工坊目录/);

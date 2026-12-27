@@ -179,7 +179,8 @@ test('面板 panel-3.14.2 店铺区：城市分面筛选本地收窄且跨 rende
   assert.ok(bodyText().includes('筛选命中 3 家（缓存总计 3 家）'));
   assert.ok(bodyText().includes('「北京同福茶铺」【北京】'), '他城店带城市标签');
   assert.ok(bodyText().includes('「兰州牛肉面茶铺」【兰州·本城】'), '本城店标注本城');
-  assert.ok(bodyText().includes('shop_id:shp_bj_1'), '展示 shop_id');
+  assert.ok(bodyText().includes('复制店号'), '展示复制店号按钮');
+  assert.ok(findAll(root, (n) => n.tagName === 'BUTTON' && String(n.title || '').includes('shp_bj_1')).length >= 1, '按钮 title 携带小店编号');
   assert.ok(bodyText().includes('【自定义配方】枸杞蜜润'), '展示快照自定义配方效果摘要');
 
   // 2) 点击「本城·兰州（1）」本地筛选：不发起新网络请求、列表只剩兰州店

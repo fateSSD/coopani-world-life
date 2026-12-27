@@ -297,7 +297,7 @@ export const FESTIVAL_DATES: Readonly<Record<FestivalId, Readonly<Record<number,
   thanksgiving: { 2027: '2027-11-25', 2028: '2028-11-23', 2029: '2029-11-22' },
   winter_solstice: { 2027: '2027-12-22', 2028: '2028-12-21', 2029: '2029-12-21' },
   christmas: { 2027: '2027-12-25', 2028: '2028-12-25', 2029: '2029-12-25' },
-  new_years_eve: { 2027: '2027-12-31', 2028: '2028-12-31', 2029: '2029-12-31' },
+  new_years_eve: { 2026: '2026-12-31', 2027: '2027-12-31', 2028: '2028-12-31', 2029: '2029-12-31' },
 });
 
 const FESTIVAL_PRIORITY: readonly FestivalId[] = [
@@ -465,6 +465,93 @@ export function buildFestivalBanner(
     })),
     readOnly: true,
   };
+}
+
+export function addDaysToDateKey(dateKey: string, deltaDays: number): string {
+  const p = parseDateKey(dateKey);
+  if (!p) return dateKey;
+  const d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + Math.round(deltaDays)));
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+const fmtShortMd = (dateKey: string): string => {
+  const p = parseDateKey(dateKey);
+  return p ? `${pad2(p[1])}-${pad2(p[2])}` : dateKey;
+};
+
+export interface FestivalWindowInfo {
+  isActive: boolean;
+  daysLeft: number;
+  openDateKey: string;
+  closeDateKey: string;
+  windowText: string;
+  festivalNames: string[];
+}
+
+/** 计算给定 festivalIds 在 dateKey 口径下的最近/当前开放日期窗口（纯整数 UTC，零 Intl）。 */
+export function resolveFestivalWindowForIds(festivalIds: readonly string[], dateKey: string): FestivalWindowInfo {
+  const parsed = parseDateKey(dateKey);
+  const year = parsed ? parsed[0] : 2027;
+  const activeSet = new Set<string>(resolveActiveFestivals(dateKey).map((h) => h.def.id));
+  const ranges: Array<{ start: string; end: string; daysLeft: number; name: string }> = [];
+  let isActive = false;
+  for (const rawId of festivalIds) {
+    const def = FESTIVAL_BY_ID[rawId as FestivalId];
+    if (!def) continue;
+    const table = FESTIVAL_DATES[def.id];
+    if (!table) continue;
+    if (activeSet.has(def.id)) isActive = true;
+    // 优先取当前正在开放的窗口；否则取距今最近的未来窗口（无当年则回退 table 首个年份）
+    let chosen: { start: string; end: string; daysLeft: number } | null = null;
+    for (const y of [year - 1, year, year + 1, year + 2]) {
+      const target = table[y];
+      if (!target) continue;
+      const start = addDaysToDateKey(target, -def.window.before);
+      const end = addDaysToDateKey(target, def.window.after);
+      const dTarget = diffDateKeys(target, dateKey);
+      const dEnd = diffDateKeys(end, dateKey);
+      if (dEnd >= 0) {
+        chosen = { start, end, daysLeft: Math.max(0, dTarget) };
+        break;
+      }
+    }
+    if (!chosen) {
+      const firstYear = Object.keys(table).map(Number).sort((a, b) => a - b)[0];
+      if (firstYear !== undefined && table[firstYear]) {
+        const target = table[firstYear]!;
+        chosen = {
+          start: addDaysToDateKey(target, -def.window.before),
+          end: addDaysToDateKey(target, def.window.after),
+          daysLeft: Math.max(0, diffDateKeys(target, dateKey)),
+        };
+      }
+    }
+    if (chosen) ranges.push({ ...chosen, name: def.name });
+  }
+  if (!ranges.length) {
+    return { isActive: false, daysLeft: 999, openDateKey: '', closeDateKey: '', windowText: '', festivalNames: [] };
+  }
+  // 合并重叠/连续窗口以形成简洁可读的 MM-DD～MM-DD
+  ranges.sort((a, b) => a.start.localeCompare(b.start));
+  const merged: Array<{ start: string; end: string }> = [];
+  for (const r of ranges) {
+    const prev = merged[merged.length - 1];
+    if (prev && diffDateKeys(r.start, prev.end) <= 1) {
+      if (r.end > prev.end) prev.end = r.end;
+    } else {
+      merged.push({ start: r.start, end: r.end });
+    }
+  }
+  const names = Array.from(new Set(festivalIds.map((id) => FESTIVAL_BY_ID[id as FestivalId]?.name).filter(Boolean) as string[]));
+  const minDays = isActive ? 0 : Math.min(...ranges.map((r) => r.daysLeft));
+  const openDateKey = merged[0]!.start;
+  const closeDateKey = merged[merged.length - 1]!.end;
+  const windowText = merged.map((m) => (m.start === m.end ? fmtShortMd(m.start) : `${fmtShortMd(m.start)}～${fmtShortMd(m.end)}`)).join(' / ');
+  return { isActive, daysLeft: minDays, openDateKey, closeDateKey, windowText, festivalNames: names };
+}
+
+export function describeFestivalWindowForIds(festivalIds: readonly string[], dateKey: string): string {
+  return resolveFestivalWindowForIds(festivalIds, dateKey).windowText;
 }
 
 export interface UpcomingFestivalPreview {

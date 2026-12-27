@@ -1831,9 +1831,17 @@ export function findStallSingleQuality(
     const k = p.quality ?? '';
     if ((groupMap.get(k) ?? 0) >= need) return { ok: true, qualityKey: k };
   }
+  const mergedLabels = new Map<string, number>();
+  for (const g of groups) {
+    const lab = (g.qualityKey && (OUTPUT_QUALITY_META as Record<string, { label: string }>)[g.qualityKey]?.label) || '普通';
+    mergedLabels.set(lab, (mergedLabels.get(lab) ?? 0) + g.qty);
+  }
+  const mergedText = mergedLabels.size
+    ? Array.from(mergedLabels.entries()).map(([lab, q]) => `${lab}×${q}`).join('、')
+    : '0';
   return {
     ok: false,
-    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${groups.length ? groups.map((g) => `${g.qualityKey || '普通'}×${g.qty}`).join('、') : '0'}）。`,
+    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${mergedText}）。`,
     groups,
   };
 }
@@ -2212,7 +2220,7 @@ export function applyPlant(
   if ((state.money.ownCash ?? state.money.cash) < seed.price) {
     return {
       ok: false,
-      reason: `「${seed.name}」种子要 ${seed.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
+      reason: `「${seed.name}」种子要 ${seed.price} 元（仅限自有资金），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -2566,7 +2574,7 @@ export function applyFertilizePlot(
     if (!deb.ok) {
       return {
         ok: false,
-        reason: `购买「${fert.name}」需要 ${fert.price} 元自有资金（ownCash），当前自有资金不足。`,
+        reason: `购买「${fert.name}」需要 ${fert.price} 元自有资金，当前自有资金不足。`,
         paid: 0,
         usedPantry: false,
         cash: state.money.cash,
@@ -2612,7 +2620,7 @@ export function applyRentFarm(
   if (!deb.ok) {
     return {
       ok: false,
-      reason: `签下城郊菜地需要先交 ${LEASE_SIGNUP_FEE} 元起租费（仅限自有资金 ownCash，之后月租 ${LEASE_MONTHLY_RENT} 元），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
+      reason: `签下城郊菜地需要先交 ${LEASE_SIGNUP_FEE} 元起租费（仅限自有资金，之后月租 ${LEASE_MONTHLY_RENT} 元），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -2810,24 +2818,19 @@ function countMatchingFinishedGoods(
         specAvail += sp.charges;
       }
     }
-    for (const pan of state.pantry ?? []) {
-      if (pan.qty > 0 && matchName(pan.name) && pan.nonResellable) {
-        nonResellMatch = true;
-      }
-    }
   }
   if (workOutAvail === 0 && specAvail === 0 && cookedSellableAvail === 0 && nonResellMatch) {
     return {
       workOutAvail: 0,
       specAvail: 0,
-      blockedReason: `「${q}」已绑定（nonResellable），不能在鱼市街转卖。买来的街坊手作仅供自用。`,
+      blockedReason: `「${q}」已绑定为仅限自用，不可二次转卖。`,
     };
   }
   if (workOutAvail === 0 && specAvail === 0 && lockedMatch) {
     return {
       workOutAvail: 0,
       specAvail: 0,
-      blockedReason: `「${q}」已陈列在客厅荣誉展示柜（lockedInCabinet），请先从展柜取下后再考虑处置。`,
+      blockedReason: `「${q}」已陈列在客厅荣誉展示柜，请先从展柜取下后再考虑处置。`,
     };
   }
   return { workOutAvail, specAvail };
@@ -2904,6 +2907,10 @@ export function evaluateStallPlan(
   let breakdown = '';
 
   const targetWoId = String(opts.workOutputId || '').trim();
+  const qItem = String(opts.item || '').trim();
+  const matchedNonResellPantry = !targetWoId && Boolean(qItem) && (state.pantry ?? []).some(
+    (pan) => pan.qty > 0 && Boolean(pan.nonResellable) && (pan.name === qItem || pan.name.includes(qItem) || qItem.includes(pan.name)),
+  );
   // use_pantry:false 只跳过储物篮原料，绝不跳过工坊作品仓/成品菜/随身特产这类真实成品库存。
   const invCounts = countMatchingFinishedGoods(state, opts.item, targetWoId, opts.specIds);
   if (invCounts.blockedReason) {
@@ -2948,6 +2955,9 @@ export function evaluateStallPlan(
           ...(opts.pantryIds?.length ? { pantryIds: opts.pantryIds } : {}),
         })
       : 0;
+    if (finishedUsed === 0 && homeAvail === 0 && matchedNonResellPantry) {
+      return fail(`「${qItem}」已绑定为仅限自用，不可二次转卖。`, 0);
+    }
     if (isWhaleStall && rem > 0 && homeAvail < rem) {
       return fail(
         `鲸联券摊位只收真实自有现货：自产${specificId ? `「${opts.item}」` : '农产'}储物篮可售只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份，不能早市现批补货或拿别的存货顶数。先用 life_estate 收获/打理攒足现货或调低份数，再来挂鲸联券摊位吧。`,
@@ -3015,6 +3025,15 @@ export function evaluateStallPlan(
       );
     }
     const avail = remNeed > 0 && usePantry ? pantryCount(state.pantry, { edibleOnly: true, resellableOnly: true }) : 0;
+    const matchedSellablePantry = matchedNonResellPantry
+      ? (state.pantry ?? []).reduce(
+          (sum, pan) => (pan.qty > 0 && !pan.nonResellable && (pan.name === qItem || pan.name.includes(qItem) || qItem.includes(pan.name)) ? sum + pan.qty : sum),
+          0,
+        )
+      : 0;
+    if (cookedUsed === 0 && finishedUsed === 0 && matchedSellablePantry === 0 && matchedNonResellPantry) {
+      return fail(`「${qItem}」已绑定为仅限自用，不可二次转卖。`, 0);
+    }
     const fromPantry = Math.min(remNeed, avail);
     const buyNeed = remNeed - fromPantry;
     const fuelPer = price <= 5 ? Math.min(3, Math.max(1, Math.ceil(price * 0.45))) : 3;
@@ -3076,7 +3095,7 @@ export function evaluateStallPlan(
     const hasSewing = gear.includes('sewing');
     if (rem > 0 && price > 25 && craftExp < 5 && !hasSewing) {
       return fail(
-        `定价超过 25 元的精致手作需要「手作熟练度 ≥ 5」或添置「老式缝纫机」（做两次 miniature/craft_shop 或上一次手工课就能达到）。`,
+        `定价超过 25 元的精致手作需要「手作熟练度 ≥ 5」或添置「老式缝纫机」（做两次微缩模型/手作小店体验或上一次手工课就能达到）。`,
         energyCost,
       );
     }
@@ -3181,7 +3200,7 @@ export function evaluateStallPlan(
   const availOwn = state.money.ownCash ?? state.money.cash;
   if (availOwn < cashCost) {
     return fail(
-      `摆摊备货需要 ${cashCost} 元本钱（${breakdown}，仅限自有资金 ownCash），当前自有资金只有 ${Math.round(availOwn)} 元，还差 ${cashCost - Math.round(availOwn)} 元。`,
+      `摆摊备货需要 ${cashCost} 元本钱（${breakdown}，仅限自有资金），当前自有资金只有 ${Math.round(availOwn)} 元，还差 ${cashCost - Math.round(availOwn)} 元。`,
       energyCost,
     );
   }

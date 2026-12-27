@@ -37,10 +37,11 @@ import { isChuxiStayUpWindow, localMomentFromMs } from './festivals.ts';
 import { normWhale } from './whale.ts';
 import type { AdTargetKind, AdTier, ConsignmentStall } from './street-ads.ts';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
-import { type JobDef, findJob, mergeJobList, defaultJob, certOf, certPrepScore, checkCertRequirement, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
+import { type JobDef, findJob, mergeJobList, defaultJob, certEffectiveQuote, certOf, certPrepScore, checkCertRequirement, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
 import { normSharedLeaseState, type SharedLeaseState } from './duo-lease.ts';
 import { normPartyState, type PartyRuntimeState } from './party.ts';
+import { normCuriosityHeartbeatState, type CuriosityHeartbeatState } from './curiosity-heartbeat.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
   freshGiftCash,
@@ -81,6 +82,7 @@ export { skyFromExternal, type ExternalWeatherOverride, type WeatherSky };
 import {
   SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG, findCourse, findEquip,
   EQUIP_MAINTAIN, equipMaintainName, jobMaintainKey, CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS,
+  OWNED_ARTS_GEAR_BONUS_RATE, sharedStudioRentalOf,
   CITY_SPECIALTIES, findSpecialty, specialtiesForCity,
   rollWorkGrade, solarTermOf, streetWindowOf, marketCatalogOf, isLateNightQuiet, buildDreamSlice,
   applyYieldBonus, normalizeMoodBonus,
@@ -744,12 +746,18 @@ export interface ActiveTask {
   costPaid?: number;
   costPaidOwn?: number;
   costPaidAllowance?: number;
+  /** 闲暇自主消费窗口启动的活动强制隔离零花钱，仅从自有资金 ownCash 扣款。 */
+  walletScope?: 'own_only';
   /** 仅 work 用：干满应得工资与档位，开工前 lastAt 与垫资（用于不满 30 分钟取消释放名额与 5 分钟内误接退费），以及开工时本城街道加成快照（防收工前切街套利）。 */
   workPay?: number;
   workTier?: 'odd' | 'skilled' | 'certified' | 'professional';
   workPrevLastAt?: string;
   workMaterialPaid?: number;
   workStreetMods?: StreetMods;
+  /** 艺术三系未买断器材时的共享场地日租过渡信息（零前置押金，完工抵扣，不计自有器材保养）。 */
+  workSharedRental?: { equipId: string; venueName: string; fee: number };
+  /** 艺术三系已自有器材时的 +8% 提效加成分项。 */
+  workOwnedGearBonus?: number;
   /** 制作期间不计入库存，留存实耗以便短时撤回。 */
   pendingCraft?: PendingCraft;
   /** 按目标保存进度，已结算的切片在读档后不能重复扣款。 */
@@ -1327,6 +1335,8 @@ export interface LifeState {
   festivalState?: FestivalRuntimeState;
   /** UI V2.2：已向桌宠投递过上新速览备忘的版本号（同版本只推一次，防刷屏）。 */
   lastFeatureGuideVer?: string;
+  /** 轨道二：零算力闲暇好奇心心跳运行时状态（当日计数、24h 主题冷却与最近评估摘要）。 */
+  curiosityHeartbeat?: CuriosityHeartbeatState;
   /** 单 43：居家时所在时区（兜底）。 */
   homeTimezone?: string | null;
 }
@@ -3408,6 +3418,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     ...(typeof (s as Partial<LifeState>).lastFeatureGuideVer === 'string' && (s as Partial<LifeState>).lastFeatureGuideVer!.trim()
       ? { lastFeatureGuideVer: (s as Partial<LifeState>).lastFeatureGuideVer!.trim().slice(0, 32) }
       : {}),
+    ...((s as Partial<LifeState>).curiosityHeartbeat
+      ? { curiosityHeartbeat: normCuriosityHeartbeatState((s as Partial<LifeState>).curiosityHeartbeat) }
+      : {}),
   };
   migrateHonorCabinet(st, s, now);
   return st;
@@ -3910,6 +3923,7 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     costPaid: Number.isFinite(Number(o.costPaid)) ? Number(o.costPaid) : 0,
     ...(Number.isFinite(Number(o.costPaidOwn)) && Number(o.costPaidOwn) > 0 ? { costPaidOwn: round2(Number(o.costPaidOwn)) } : {}),
     ...(Number.isFinite(Number(o.costPaidAllowance)) && Number(o.costPaidAllowance) > 0 ? { costPaidAllowance: round2(Number(o.costPaidAllowance)) } : {}),
+    ...(o.walletScope === 'own_only' ? { walletScope: 'own_only' as const } : {}),
     workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0,
     workTier: o.workTier,
     ...(typeof o.workPrevLastAt === 'string' ? { workPrevLastAt: o.workPrevLastAt } : {}),
@@ -3917,6 +3931,20 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
       ? { workMaterialPaid: Math.round(Number(o.workMaterialPaid)) }
       : {}),
     ...(workStreetMods && Object.keys(workStreetMods).length > 0 ? { workStreetMods } : {}),
+    ...(o.workSharedRental && typeof o.workSharedRental === 'object'
+      && typeof o.workSharedRental.equipId === 'string' && o.workSharedRental.equipId
+      && Number.isFinite(Number(o.workSharedRental.fee)) && Number(o.workSharedRental.fee) > 0
+      ? {
+          workSharedRental: {
+            equipId: String(o.workSharedRental.equipId),
+            venueName: String(o.workSharedRental.venueName || '共享场地'),
+            fee: Math.round(Number(o.workSharedRental.fee)),
+          },
+        }
+      : {}),
+    ...(Number.isFinite(Number(o.workOwnedGearBonus)) && Number(o.workOwnedGearBonus) > 0
+      ? { workOwnedGearBonus: Math.round(Number(o.workOwnedGearBonus)) }
+      : {}),
     ...(pendingCraft ? { pendingCraft } : {}),
     ...(pendingMeal ? { pendingMeal } : {}),
     ...(pendingConsume ? { pendingConsume } : {}),
@@ -4115,6 +4143,8 @@ export interface CompletedTask {
   costPaid: number;
   costPaidOwn?: number;
   costPaidAllowance?: number;
+  /** 闲暇自主消费窗口启动的活动强制隔离零花钱，仅从自有资金 ownCash 扣款。 */
+  walletScope?: 'own_only';
   workEarned: number;
   stoppedEarly?: boolean;
   reason?: string;
@@ -4122,6 +4152,9 @@ export interface CompletedTask {
   gradeText?: string;
   gradeKind?: 'smash' | 'passable' | 'decent' | 'good' | 'brilliant';
   materialPaid?: number;
+  sharedRentalPaid?: number;
+  sharedRentalVenue?: string;
+  ownedGearBonus?: number;
   shiftSummary?: string;
   errandEmployer?: string;
   loanGarnished?: LoanGarnishResult;
@@ -5477,12 +5510,13 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         const targetInt = hi >= aUntil ? Math.round(nextAcc) : Math.floor(nextAcc + 1e-9);
         const needInt = Math.max(0, targetInt - paidSoFar);
         reconcileExternalCashMutation(state.money);
-        const availCash = actTask.kind === 'work'
+        const useOwnOnly = actTask.kind === 'work' || actTask.walletScope === 'own_only';
+        const availCash = useOwnOnly
           ? Math.floor(state.money.ownCash ?? 0)
           : Math.floor((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
         const take = Math.min(Math.max(0, availCash), needInt);
         if (take > 0) {
-          const deb = debitWallet(state, { amount: take, scope: actTask.kind === 'work' ? 'own_only' : 'basic_living' });
+          const deb = debitWallet(state, { amount: take, scope: useOwnOnly ? 'own_only' : 'basic_living' });
           if (deb.ok) {
             actTask.costPaidOwn = round2((actTask.costPaidOwn ?? 0) + Math.abs(deb.ownDelta));
             actTask.costPaidAllowance = round2((actTask.costPaidAllowance ?? 0) + Math.abs(deb.allowanceDelta));
@@ -5566,6 +5600,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           if (earned > 0 && workMods) {
             earned = Math.max(0, Math.round(earned * streetGainFactor(workMods, 'work')));
           }
+          let sharedRentalPaid = 0;
+          let sharedRentalVenue: string | undefined;
+          if (actTask.workSharedRental && actTask.workSharedRental.fee > 0 && earned > 0) {
+            /* 完工直接从当班报酬抵扣日租，保障净得为正（>= 1 元）。 */
+            sharedRentalPaid = earned > 1 ? Math.min(actTask.workSharedRental.fee, earned - 1) : 0;
+            earned = Math.max(1, earned - sharedRentalPaid);
+            sharedRentalVenue = actTask.workSharedRental.venueName;
+          }
 
           let loanGarnished: LoanGarnishResult | undefined;
           if (earned > 0) {
@@ -5625,7 +5667,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
                 streakNotice = `已连续 ${cnt} 天干${tagLabel}活，眼下精力余 ${Math.round(state.vitals.energy)}，注意换换节奏歇一歇。`;
               }
             }
-            const mKey = def ? jobMaintainKey(actTask.id, def.equip, state.gear) : null;
+            const mKey = (!actTask.workSharedRental && def) ? jobMaintainKey(actTask.id, def.equip, state.gear) : null;
             if (mKey && EQUIP_MAINTAIN[mKey]) {
               const rule = EQUIP_MAINTAIN[mKey];
               state.equipUsage = state.equipUsage ?? {};
@@ -5798,15 +5840,18 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           }
 
           const outText = outputItem ? `，做出【${outputItem.qualityLabel}】${outputItem.name}` : '';
+          const rentalBit = sharedRentalPaid > 0
+            ? `（${sharedRentalVenue ?? '共享场地'}器材日租 -¥${sharedRentalPaid}，自有买断后免租并享 +8% 收益）`
+            : '';
           const recText = gradeKind === 'smash' && matPaid > 0
             ? `${actTask.label}（${gradeLabel ?? '砸了'}${shiftSummary ? ` · ${shiftSummary}` : ''}），这趟办砸了一分钱工钱没拿到，前面垫付的 ${matPaid} 元本钱没收回来。`
             : shiftSummary
-              ? `${actTask.label}收工：${shiftSummary}${outText}。`
+              ? `${actTask.label}收工：${shiftSummary}${rentalBit}${outText}。`
               : gradeKind === 'smash'
-                ? `${actTask.label}（${gradeLabel ?? '砸了'}），这趟没顺手，最后只拿回 ${earned} 元${outText}。`
+                ? `${actTask.label}（${gradeLabel ?? '砸了'}），这趟没顺手，最后只拿回 ${earned} 元${rentalBit}${outText}。`
                 : gradeLabel
-                  ? `${actTask.label}（${gradeLabel}），挣了 ${earned} 元${outText}。`
-                  : `${actTask.label}，挣了 ${earned} 元${outText}。`;
+                  ? `${actTask.label}（${gradeLabel}），净得 ${earned} 元${rentalBit}${outText}。`
+                  : `${actTask.label}，挣了 ${earned} 元${rentalBit}${outText}。`;
           remember(state, recText, endAt);
           completed.push({
             kind: 'work',
@@ -5819,6 +5864,8 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             gradeText,
             ...(gradeKind ? { gradeKind } : {}),
             ...(matPaid > 0 ? { materialPaid: matPaid } : {}),
+            ...(sharedRentalPaid > 0 ? { sharedRentalPaid, sharedRentalVenue } : {}),
+            ...(actTask.workOwnedGearBonus && actTask.workOwnedGearBonus > 0 ? { ownedGearBonus: actTask.workOwnedGearBonus } : {}),
             shiftSummary,
             ...(outputItem ? { outputItem } : {}),
             ...(loanGarnished ? { loanGarnished } : {}),
@@ -7089,6 +7136,8 @@ export interface ActResult {
   cost: number;
   costPaidOwn?: number;
   costPaidAllowance?: number;
+  /** 闲暇自主消费窗口启动的活动强制隔离零花钱，仅从自有资金 ownCash 扣款。 */
+  walletScope?: 'own_only';
   /** 花完还剩多少。 */
   cash: number;
   /** 是否刚开启一段需要花时间的活动。 */
@@ -7314,6 +7363,8 @@ export interface ActJourneyContext {
   roomTypeId?: string | null;
   /** 单 43：当次旅程快照时区（供开工活动即盖上所在时区）。 */
   cityTz?: string | null;
+  /** 轨道二：闲暇自主消费窗口透传，强制仅扣 ownCash、绝不触碰 allowanceCash。 */
+  walletScope?: 'own_only';
 }
 
 /** 是否正乘坐内河游轮航线。 */
@@ -7723,6 +7774,10 @@ export function applyAct(
       if (doneMins >= 30) {
         const ratio = Math.min(1, doneMins / Math.max(1, cur.minutes));
         workEarned = Math.round((cur.workPay ?? 0) * ratio * 0.6);
+        if (cur.workSharedRental && cur.workSharedRental.fee > 0 && workEarned > 1) {
+          const earlyRental = Math.min(Math.round(cur.workSharedRental.fee * ratio), workEarned - 1);
+          workEarned = Math.max(1, workEarned - earlyRental);
+        }
         if (workEarned > 0) {
           creditWallet(state, workEarned, 'own', { countAsEarned: true });
           if (hasOverdueLoan(state)) {
@@ -8058,7 +8113,10 @@ export function applyAct(
    * 说「钱不够，只能将就吃一口」，她才知道路在哪儿。
    */
   reconcileExternalCashMutation(state.money);
-  const availBasicCash = round2((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
+  const ownOnlyAct = journey?.walletScope === 'own_only';
+  const availBasicCash = ownOnlyAct
+    ? round2(state.money.ownCash ?? 0)
+    : round2((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
   const baseCost = actEffectiveCost(act, journey, state.job.certs);
   const canUsePantryForCook = act.id === 'cook' && pantryCount(state.pantry, { edibleOnly: true }) > 0;
   const effectiveCost = canUsePantryForCook ? Math.min(baseCost, 3) : baseCost;
@@ -8069,7 +8127,9 @@ export function applyAct(
       : '现在什么都做不了 —— 一分钱都没有了。';
     return {
       ok: false,
-      reason: `「${act.label}」要 ${effectiveCost} 元，你手上只有 ${availBasicCash} 元。${altText}`,
+      reason: ownOnlyAct
+        ? `「${act.label}」要 ${effectiveCost} 元（闲暇自主消费仅限自有资金，不触碰零花钱），当前自有资金只有 ${availBasicCash} 元。${altText}`
+        : `「${act.label}」要 ${effectiveCost} 元，你手上只有 ${availBasicCash} 元。${altText}`,
       vitals: state.vitals,
       mood: null,
       cost: 0,
@@ -8340,6 +8400,7 @@ export function applyAct(
     costPaid: 0,
     costPaidOwn: 0,
     costPaidAllowance: 0,
+    ...(ownOnlyAct ? { walletScope: 'own_only' as const } : {}),
     mood: act.mood,
     ...(sceneOverride ? { scene: sceneOverride } : {}),
     ...(mealDish ? { dish: mealDish, props: mealDish } : {}),
@@ -8375,6 +8436,10 @@ export interface WorkResult {
   expectedPay?: number;
   materialPaid?: number;
   skillPayMult?: number;
+  /** 艺术三系未买断时走共享场地器材日租过渡的信息（零押金，完工抵扣）。 */
+  sharedRental?: { equipId: string; venueName: string; fee: number };
+  /** 艺术三系自有器材买断带来的 +8% 提效加成分项。 */
+  ownedGearBonus?: number;
   /** 她点了名字却没对上职业表，本次按临时零工兜底结算（工时/日薪都不是该岗的）。 */
   unknownJob?: boolean;
   energyWarning?: string;
@@ -8468,6 +8533,8 @@ export function applyWork(
   let load: JobDef['load'];
   let minutes: number;
   let mat = 0;
+  let sharedRental: { equipId: string; venueName: string; fee: number } | undefined;
+  let ownedGearBonus = 0;
   /*
    * 「她说了一个名字，但职业表里没这条」—— 走兜底并不算错（临时零工是既有设计），
    * 错的是回执把它说得跟标准岗位一样：工时、日薪都来自兜底值，
@@ -8508,7 +8575,15 @@ export function applyWork(
     }
     const domainExp = def.domain ? (state.skills[def.domain] ?? 0) : 0;
     skillMult = skillPayMultiplier(domainExp);
-    pay = Math.max(1, Math.round(def.pay * skillMult));
+    const baseAfterSkill = Math.max(1, Math.round(def.pay * skillMult));
+    const rentalSpec = def.equip ? sharedStudioRentalOf(def.equip, def.tier) : null;
+    const ownsEquip = def.equip ? state.gear.includes(def.equip) : false;
+    if (rentalSpec && !ownsEquip) {
+      sharedRental = rentalSpec;
+    } else if (rentalSpec && ownsEquip) {
+      ownedGearBonus = Math.max(1, Math.round(baseAfterSkill * OWNED_ARTS_GEAR_BONUS_RATE));
+    }
+    pay = baseAfterSkill + ownedGearBonus;
     label = def.name;
     load = def.load;
     minutes = def.minutes;
@@ -8612,6 +8687,8 @@ export function applyWork(
     workTier: tier,
     workPrevLastAt: prevLastAt,
     ...(mat > 0 ? { workMaterialPaid: mat } : {}),
+    ...(sharedRental ? { workSharedRental: sharedRental } : {}),
+    ...(ownedGearBonus > 0 ? { workOwnedGearBonus: ownedGearBonus } : {}),
     ...(workStreetMods && Object.keys(workStreetMods).length > 0 ? { workStreetMods } : {}),
   };
   stampActivityZone(state);
@@ -8628,6 +8705,8 @@ export function applyWork(
     expectedPay: pay,
     materialPaid: mat,
     skillPayMult: skillMult,
+    ...(sharedRental ? { sharedRental } : {}),
+    ...(ownedGearBonus > 0 ? { ownedGearBonus } : {}),
     ...(unknownJob ? { unknownJob: true } : {}),
     ...(energyWarning ? { energyWarning } : {}),
   };
@@ -8748,7 +8827,9 @@ export function applySwitchJob(
   const gate = jobGate(state, def, phase, currentCity);
   if (gate) return { ok: false, reason: gate };
   const domainExp = def.domain ? (state.skills[def.domain] ?? 0) : 0;
-  const dailyPay = Math.max(1, Math.round(def.pay * skillPayMultiplier(domainExp)));
+  const basePay = Math.max(1, Math.round(def.pay * skillPayMultiplier(domainExp)));
+  const ownsArtGear = Boolean(def.equip && sharedStudioRentalOf(def.equip, def.tier) && state.gear.includes(def.equip));
+  const dailyPay = basePay + (ownsArtGear ? Math.max(1, Math.round(basePay * OWNED_ARTS_GEAR_BONUS_RATE)) : 0);
   state.job.id = def.id;
   state.job.what = def.name;
   state.job.daily = dailyPay;
@@ -8818,12 +8899,15 @@ export function jobGate(
       return `你的「${certCheck.expiredCert}」在途期间已到期、目前处于待续期状态，先用 \`life_growth(kind="cert", action="renew")\` 线上续期才能接「${def.name}」。`;
     }
   }
-  if (def.equip && !state.gear.includes(def.equip)) {
+  const sharedRentalSpec = def.equip ? sharedStudioRentalOf(def.equip, def.tier) : null;
+  const ownsEquip = def.equip ? state.gear.includes(def.equip) : false;
+  const usingSharedRental = Boolean(sharedRentalSpec && !ownsEquip);
+  if (def.equip && !ownsEquip && !usingSharedRental) {
     const eq = findEquip(def.equip);
     return `「${def.name}」需要自备${eq ? eq.name : def.equip}`
       + (eq ? `（${eq.price} 元），用 \`life_growth(kind="learn")\` 购置。` : '。');
   }
-  const mKey = jobMaintainKey(def.id, def.equip, state.gear);
+  const mKey = usingSharedRental ? null : jobMaintainKey(def.id, def.equip, state.gear);
   if (mKey && (state.equipPendingMaintain ?? []).includes(mKey)) {
     const rule = EQUIP_MAINTAIN[mKey];
     return `你的「${equipMaintainName(mKey)}」到了定期维护节点（保养费 ${rule?.cost ?? 0} 元），手头得先在 \`life_growth(kind="learn", action="maintain")\` 检修好才能接「${def.name}」。`;
@@ -8861,6 +8945,10 @@ export interface CertResult {
   started?: boolean;
   /** 考试时长（分钟）。 */
   minutes?: number;
+  /** 是否触发艺文奖学金五折优惠。 */
+  scholarship?: boolean;
+  /** 触发奖学金时的原报名费。 */
+  originalPrice?: number;
   energyWarning?: string;
 }
 
@@ -9035,11 +9123,14 @@ export function applyCert(
     };
   }
   reconcileExternalCashMutation(state.money);
-  if ((state.money.ownCash ?? 0) < c.price) {
-    noteAutoPending(state, { what: `考${c.name}`, blocked: 'money', cost: c.price }, now, c.name);
+  const domKnow = Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0);
+  const certQuote = certEffectiveQuote(c, domKnow);
+  const fee = certQuote.price;
+  if ((state.money.ownCash ?? 0) < fee) {
+    noteAutoPending(state, { what: `考${c.name}`, blocked: 'money', cost: fee }, now, c.name);
     return {
       ok: false,
-      reason: `${c.name}报考费 ${c.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
+      reason: `${c.name}报考费 ${fee} 元${certQuote.scholarship ? `（学识充沛触发艺文奖学金五折，原价 ¥${certQuote.basePrice}）` : ''}（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? 0)} 元。`,
       paid: 0,
       cash: state.money.cash,
     };
@@ -9047,7 +9138,6 @@ export function applyCert(
 
   const mood = moodSummary(state, now);
   const passBonus = Math.max(-0.3, Math.min(0.3, Number(opts?.passBonus) || 0));
-  const domKnow = Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0);
   const prep = certPrepScore(state.knowledge, domKnow);
   const chance = certChance(prep, c.need, mood.certDelta + passBonus);
   const certPct = Math.round(Math.abs(mood.certDelta) * 100);
@@ -9057,7 +9147,7 @@ export function applyCert(
       ? `坏心情拖累（${mood.label}）-${certPct}%`
       : undefined;
   /* 先扣钱再进考场掷骰子 —— 报名费交完进考场耗时，到点由 advance() 出成绩。 */
-  debitWallet(state, { amount: c.price, scope: 'own_only' });
+  debitWallet(state, { amount: fee, scope: 'own_only' });
   state.certLast = { ...(state.certLast ?? {}), [c.name]: day };
 
   const dice = typeof roll === 'number' && Number.isFinite(roll) ? roll : Math.random();
@@ -9075,7 +9165,7 @@ export function applyCert(
     scene: `考证中心（${c.name}考场）`,
     certExam: {
       cert: c.name,
-      price: c.price,
+      price: fee,
       chance,
       passed,
       ...(moodNote ? { moodNote } : {}),
@@ -9091,8 +9181,9 @@ export function applyCert(
     passed,
     chance,
     cert: c.name,
-    paid: c.price,
+    paid: fee,
     cash: state.money.cash,
+    ...(certQuote.scholarship ? { scholarship: true, originalPrice: certQuote.basePrice } : {}),
     ...(moodNote ? { moodNote } : {}),
     ...(energyWarning ? { energyWarning } : {}),
   };
@@ -9416,11 +9507,12 @@ export function applyBuySpecialty(
   currentCity: string,
   now: Date,
   extraSpecialties?: readonly SpecialtyDef[],
-  inTripOrOpts?: boolean | { inTrip?: boolean; tripId?: string; wakeHm?: string },
+  inTripOrOpts?: boolean | { inTrip?: boolean; tripId?: string; wakeHm?: string; forceOwnOnly?: boolean },
 ): BuySpecialtyResult {
   const inTrip = typeof inTripOrOpts === 'boolean' ? inTripOrOpts : Boolean(inTripOrOpts?.inTrip);
   const tripIdRaw = typeof inTripOrOpts === 'object' && inTripOrOpts?.tripId ? String(inTripOrOpts.tripId).trim() : '';
   const wakeHm = typeof inTripOrOpts === 'object' ? inTripOrOpts?.wakeHm : undefined;
+  const forceOwnOnly = typeof inTripOrOpts === 'object' && Boolean(inTripOrOpts?.forceOwnOnly);
   if (isBusy(state, now, { allowDutyBreak: true })) return { ok: false, reason: busyRefusal(state, now, '买城里特产', wakeHm ? { wakeHm } : undefined), paid: 0, cash: state.money.cash };
   const sickR = sickRefusal(state, now, '出门买特产', inTrip);
   if (sickR) return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
@@ -9455,8 +9547,8 @@ export function applyBuySpecialty(
    * 旅途中单价 <=80 元的小额手信走 travel_souvenir_small（先扣 allowanceCash，
    * 动用零花强制 nonResellable: true）；在家购买维持原 own_only（零花不可买特产）。
    */
-  const effectiveTripId = inTrip ? (tripIdRaw || 'default_trip') : undefined;
-  const scope: 'travel_souvenir_small' | 'own_only' = inTrip ? 'travel_souvenir_small' : 'own_only';
+  const effectiveTripId = (inTrip && !forceOwnOnly) ? (tripIdRaw || 'default_trip') : undefined;
+  const scope: 'travel_souvenir_small' | 'own_only' = (inTrip && !forceOwnOnly) ? 'travel_souvenir_small' : 'own_only';
   const deb = debitWallet(state, {
     amount: spec.price,
     scope,

@@ -1036,7 +1036,7 @@ export function applyRespecCuisine(
   if (!deb.ok) {
     return {
       ok: false,
-      reason: `菜系进修转行券需要 ${RESPEC_CUISINE_COST} 元自有资金（ownCash），当前自有资金不足。`,
+      reason: `菜系进修转行券需要 ${RESPEC_CUISINE_COST} 元自有资金，当前自有资金不足。`,
       paid: 0,
     };
   }
@@ -1082,7 +1082,7 @@ export function buildCuisineBrowseIndex(
   const dlcHint = isDlcEstateFrozen(state)
     ? '（当前「一期庄园扩展」未开启或处于冬眠，专精菜系暂未开放解锁；请在「扩展 → 官方生态包」开启后再设主/辅修菜系）\n'
     : '';
-  return `${dlcHint}11 菜系专精索引（当前主修：${priName} ｜ 辅修：${secName}；传 category="<菜系名或id>" 查看该系菜谱清单）：\n${lines.join('\n')}`;
+  return `${dlcHint}11 菜系专精索引（当前主修：${priName} ｜ 辅修：${secName}；传 category="<菜系名或id>" 查看该系菜谱清单，传 category="festivals" 可查全年 29 道节庆限定菜与备料缺口）：\n${lines.join('\n')}`;
 }
 
 export function buildCuisineCategorySummary(

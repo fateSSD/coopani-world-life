@@ -381,12 +381,13 @@ test('C1 job_id=arch_photo（photo 技能 26 + 1.1 倍）缺 what 直接命中�
     assert.match(txt, /岗位 arch_photo/, '回执应自证精确命中标准岗位');
     assert.match(txt, /古建采风跟拍/);
     assert.match(txt, /工时 360 分钟/);
-    assert.match(txt, /预计标准工钱 373 元/, '300+39=339，×1.1=373');
+    assert.match(txt, /预计标准工钱 403 元/, '300+39=339，自有器材+8%(+27)=366，×1.1=403');
     assert.match(txt, /基础日薪 300 元/, '拆项：基础日薪');
     assert.match(txt, /熟练度 \+39 元/, '拆项：熟练度 +39');
+    assert.match(txt, /自有器材提效 \+8%（\+27 元）/, '拆项：自有器材 +8%');
     assert.match(txt, /×1\.1/, '拆项：城邦倍率 1.1');
     assert.match(txt, /另垫资 18 元/, '拆项：另行垫资');
-    assert.equal(ctx.world.state.activity.workPay, 373);
+    assert.equal(ctx.world.state.activity.workPay, 403);
   } finally {
     await ctx.cleanup();
   }

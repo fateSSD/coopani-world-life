@@ -760,7 +760,7 @@ test('判据 1⑨ 无头 DOM：now 页长期目标增/成/换/删按钮、HELP_T
       doc.body.append(vRoot);
       await panels.now.mount({ root: vRoot, language: 'zh', invoke: async () => snap, timeout: () => 0 });
       const vText = vRoot.textContent;
-      assert.match(vText, /长期目标 goal/, `视口 ${vw} 应保留长期目标区`);
+      assert.match(vText, /长期目标：/, `视口 ${vw} 应保留长期目标区`);
       assert.ok(findAll(vRoot, (n) => n.tagName === 'BUTTON' && n.textContent.includes('＋ 新目标')).length >= 1);
       assert.ok(findAll(vRoot, (n) => Boolean(n.attrs?.['data-help-drawer-trigger'])).length === 1);
       assert.equal(/goal(Add|Done|Drop|Replace)/.test(vText), false, `视口 ${vw} 不得出现英文枚举`);

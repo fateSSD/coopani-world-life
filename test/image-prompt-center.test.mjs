@@ -537,6 +537,7 @@ test('15. center 模式下夜班工作隐藏默认客厅仍兜底 life.room 且�
     const w = await makeWorld(dir, { imagePromptSource: 'center', imageEnabled: true });
     w.state.home.tier = 'old';
     w.state.job.certs.push('护工证');
+    w.state.job.days = 10;
     w.library.upsert({
       id: 'scrub-top',
       category: 'outfits',

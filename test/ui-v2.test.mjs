@@ -545,9 +545,9 @@ describe('UiSnapshotV2 与芦花塘手账风 5 主导航可扩展界面', () => 
       const pRhythmRoot = doc.createElement('div');
       await panels.now.mount({ root: pRhythmRoot, language: 'zh', invoke: async () => patchSnap, timeout: () => 0 });
       assert.match(pRhythmRoot.textContent, /有些疲惫/);
-      assert.match(pRhythmRoot.textContent, /长期目标 goal/);
+      assert.match(pRhythmRoot.textContent, /长期目标：/);
       assert.match(pRhythmRoot.textContent, /攒够 5200，搬到新小区（3000\/5200）/);
-      assert.match(pRhythmRoot.textContent, /生活想头 want/);
+      assert.match(pRhythmRoot.textContent, /生活想头：/);
       assert.match(pRhythmRoot.textContent, /买一把机械键盘（长期）/);
       assert.match(pRhythmRoot.textContent, /环游心愿/);
       assert.match(pRhythmRoot.textContent, /今日体感倾向：/);

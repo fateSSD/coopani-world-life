@@ -2869,14 +2869,14 @@ test('30 个职业无鱼类禁忌词，熟练度涨薪(1.0x→1.5x)、四档产�
   sLow.skills = { photo: 0, cooking: 90 };
   const wLow = applyWork(sLow, 'darkroom_print', t0, 'home');
   assert.equal(wLow.ok, true);
-  assert.equal(wLow.expectedPay, 190);
+  assert.equal(wLow.expectedPay, 205, '持有自有胶片微单享 +8% 提效（190 + 15 = 205）');
 
   const sHigh = freshState(t0);
   sHigh.gear = ['camera', 'oven', 'sewing', 'computer'];
   sHigh.skills = { photo: 100, cooking: 95 };
   const wHigh = applyWork(sHigh, 'darkroom_print', t0, 'home');
   assert.equal(wHigh.ok, true);
-  assert.equal(wHigh.expectedPay, 285, '100 熟练度下 190 元基薪应涨到 285 元 (1.5x)');
+  assert.equal(wHigh.expectedPay, 308, '100 熟练度(285) + 自有器材 +8%(23) = 308 元');
   const adv = advance(sHigh, new Date(t0.getTime() + 310 * 60_000), { qualityRoll: 0.99 });
   assert.ok(adv.completed?.some((c) => c.outputItem?.quality === 'exquisite' && c.outputItem?.qualityLabel === '臻品'));
   assert.equal(sHigh.workOutputs.length, 1);
