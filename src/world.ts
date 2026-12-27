@@ -5415,13 +5415,17 @@ export class LifeWorld implements World {
     const originPetId = this.currentAuthPetId();
     const freshSource = this.captureSpendSource(now);
     const reqOriginMatches = (r: PendingErrandRequest): boolean => {
-      if (!this.isHubMode()) return true;
-      return Boolean(
-        r.originHubUrl && r.originPetId
-        && r.originHubUrl === originHubUrl && r.originPetId === originPetId
-        && this.activeHubUrl() === originHubUrl
-        && this.currentAuthPetId() === originPetId,
-      );
+      // Hub 发起的请求以冻结的原服为协议标记：切到旧镇/清空 hubUrl 后仍只能回原 Hub 原人原键核对，
+      // 绝不能改走本地镇无键发单；仅从未绑 Hub 的旧本地镇请求在非 Hub 下沿用本地路径。
+      if (r.originHubUrl || r.originPetId) {
+        return Boolean(
+          r.originHubUrl && r.originPetId && this.isHubMode()
+          && r.originHubUrl === originHubUrl && r.originPetId === originPetId
+          && this.activeHubUrl() === originHubUrl
+          && this.currentAuthPetId() === originPetId,
+        );
+      }
+      return !this.isHubMode();
     };
     const originChangedText = '当前总服地址或活动身份与原委托请求不一致，未发新单、未改挂、未退款，原请求与预扣保留待原身份核对。';
     let existing = this.state.farmHelper.pendingErrand;
