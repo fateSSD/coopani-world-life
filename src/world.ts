@@ -998,6 +998,25 @@ function isHumanSessionRecord(raw: unknown): boolean {
 }
 
 const SESSION_READ_CHUNK_BYTES = 256 * 1024;
+const SESSION_TAIL_SCAN_BYTES = 2 * 1024 * 1024;
+const SESSION_SEEN_SIG_MAX = 8192;
+
+function parseSessionRecordLine(line: Buffer): { ok: boolean; empty?: boolean; obj?: unknown; sig?: string } {
+  const t = line.toString('utf8').replace(/\r$/, '').trim();
+  if (!t) return { ok: false, empty: true };
+  try {
+    const obj = JSON.parse(t);
+    const rec = obj && typeof obj === 'object' && !Array.isArray(obj) ? obj as Record<string, unknown> : null;
+    const item = rec && rec.item && typeof rec.item === 'object' && !Array.isArray(rec.item)
+      ? rec.item as Record<string, unknown>
+      : null;
+    const id = item && typeof item.id === 'string' ? item.id : '';
+    const sig = id ? `id:${id}` : `h:${createHash('sha1').update(t).digest('hex')}`;
+    return { ok: true, obj, sig };
+  } catch {
+    return { ok: false };
+  }
+}
 
 /** 固定块顺序读取文件区间，按原始字节 0x0a 切完整行，避免大文件整块分配与字符串字节偏移漂移。 */
 function readSessionChunkLines(
@@ -1295,6 +1314,10 @@ export class LifeWorld implements World {
   private sessionMtime = 0;
   /** 已扫描到的会话文件字节偏移，只检查之后新增的完整行。 */
   private sessionReadOffset = 0;
+  /** 会话文件 inode；宿主 session.reset 原子重写后用于识别文件已被整体替换。 */
+  private sessionIno = 0;
+  /** 已读过的会话记录指纹（有界），reset 尾部回溯时只把未见过的新记录当新增。 */
+  private sessionSeenSigs = new Set<string>();
   /** 最近一次确认的人类会话输入时间（ms）；助手写入不算。 */
   private lastHumanSessionMs = 0;
 
@@ -5360,8 +5383,16 @@ export class LifeWorld implements World {
     this.sessionMtime = this.sessionStamp();
     this.sessionBaselineSet = this.sessionMtime > 0;
     this.sessionReadOffset = 0;
+    this.sessionIno = 0;
     if (this.sessionBaselineSet) {
-      try { this.sessionReadOffset = statSync(join(this.opts.dataDir, 'session-main.jsonl')).size; } catch { this.sessionReadOffset = 0; }
+      try {
+        const st = statSync(join(this.opts.dataDir, 'session-main.jsonl'));
+        this.sessionReadOffset = st.size;
+        this.sessionIno = st.ino || 0;
+        this.seedSessionSeenSigs(st.size);
+      } catch {
+        this.sessionReadOffset = 0;
+      }
     }
     this.lastHumanSessionMs = this.sessionBaselineSet ? this.sessionMtime : 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
@@ -5639,6 +5670,88 @@ export class LifeWorld implements World {
     }
   }
 
+  private rememberSessionSig(sig: string): void {
+    if (!sig) return;
+    const seen = this.sessionSeenSigs;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    if (seen.size > SESSION_SEEN_SIG_MAX) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+  }
+
+  /** 有界尾部窗口按行读取完整记录；窗口起点落在行中时丢弃首行残片。 */
+  private readSessionTailWindow(
+    size: number,
+    onRecord: (obj: unknown, sig: string) => void,
+  ): { consumedEnd: number } {
+    const path = join(this.opts.dataDir, 'session-main.jsonl');
+    const start = Math.max(0, size - SESSION_TAIL_SCAN_BYTES);
+    let consumedEnd = start;
+    const fd = openSync(path, 'r');
+    try {
+      let skipFirst = false;
+      if (start > 0) {
+        const prev = Buffer.allocUnsafe(1);
+        const got = readSync(fd, prev, 0, 1, start - 1);
+        skipFirst = got === 1 && prev[0] !== 10;
+      }
+      let first = true;
+      const handle = (line: Buffer): void => {
+        if (first) {
+          first = false;
+          if (skipFirst) return;
+        }
+        const parsed = parseSessionRecordLine(line);
+        if (parsed.ok && parsed.sig) onRecord(parsed.obj, parsed.sig);
+      };
+      const res = readSessionChunkLines(fd, start, size, handle);
+      consumedEnd = res.consumedEnd;
+      if (res.trailing.length > 0 && !(first && skipFirst)) {
+        const parsed = parseSessionRecordLine(res.trailing);
+        if (parsed.ok && parsed.sig) {
+          onRecord(parsed.obj, parsed.sig);
+          consumedEnd = res.end;
+        }
+      }
+    } finally {
+      closeSync(fd);
+    }
+    return { consumedEnd };
+  }
+
+  private seedSessionSeenSigs(size: number): void {
+    try {
+      this.readSessionTailWindow(size, (_obj, sig) => this.rememberSessionSig(sig));
+    } catch { /* 读不到就当没有历史指纹，后续有界尾部仍可识别新消息 */ }
+  }
+
+  /** 文件被重置/整体替换或增量起点落在行中时，回溯有界尾部窗口找最后已知记录之后的新真人输入。 */
+  private rescanSessionTailForHuman(stat: ReturnType<typeof statSync>): boolean {
+    const records: Array<{ obj: unknown; sig: string }> = [];
+    let consumedEnd = stat.size;
+    try {
+      const res = this.readSessionTailWindow(stat.size, (obj, sig) => { records.push({ obj, sig }); });
+      consumedEnd = res.consumedEnd;
+    } catch {
+      return false;
+    }
+    let lastKnown = -1;
+    for (let i = records.length - 1; i >= 0; i--) {
+      if (this.sessionSeenSigs.has(records[i].sig)) { lastKnown = i; break; }
+    }
+    let human = false;
+    for (let i = lastKnown + 1; i < records.length; i++) {
+      if (isHumanSessionRecord(records[i].obj)) human = true;
+    }
+    for (const r of records) this.rememberSessionSig(r.sig);
+    this.sessionReadOffset = consumedEnd;
+    this.sessionIno = stat.ino || 0;
+    this.sessionMtime = stat.mtimeMs;
+    return human;
+  }
+
   /**
    * 轮询会话文件新增的完整行，只有新增人类 user 消息才算一次互动。
    * 宿主也会往 session-main.jsonl 写助手输出、工具回执与事件帧，这些不算人类回合。
@@ -5654,37 +5767,49 @@ export class LifeWorld implements World {
     if (!this.sessionBaselineSet) {
       this.sessionBaselineSet = true;
       this.sessionReadOffset = 0;
-    } else if (stat.size < this.sessionReadOffset) {
-      /* 交接/重置重写了文件：从新末尾继续观察，不把保留的旧行当成新互动。 */
-      this.sessionReadOffset = stat.size;
-      this.sessionMtime = stat.mtimeMs;
-      return false;
-    } else if (stat.size === this.sessionReadOffset) {
-      if (stat.mtimeMs < this.sessionMtime) this.sessionMtime = stat.mtimeMs;
-      else if (stat.mtimeMs > this.sessionMtime) this.sessionMtime = stat.mtimeMs;
-      return false;
+      this.sessionIno = 0;
+    } else {
+      const replaced = this.sessionIno !== 0 && (stat.ino || 0) !== this.sessionIno;
+      if (replaced || stat.size < this.sessionReadOffset) return this.rescanSessionTailForHuman(stat);
+      if (stat.size === this.sessionReadOffset) {
+        /* 同尺寸就地重写/纯 touch 也要确认没有新真人记录。 */
+        if (stat.mtimeMs !== this.sessionMtime) return this.rescanSessionTailForHuman(stat);
+        return false;
+      }
     }
     let human = false;
     let consumed = this.sessionReadOffset;
+    let aborted = false;
+    let firstNonEmpty = false;
     try {
       const fd = openSync(path, 'r');
       try {
         const res = readSessionChunkLines(fd, this.sessionReadOffset, stat.size, (line) => {
-          const t = line.toString('utf8').replace(/\r$/, '').trim();
-          if (!t) return;
-          try {
-            if (isHumanSessionRecord(JSON.parse(t))) human = true;
-          } catch { /* 损坏行或非 JSON 旧行不算人类互动 */ }
+          if (aborted) return;
+          const parsed = parseSessionRecordLine(line);
+          if (parsed.empty) return;
+          if (!firstNonEmpty) {
+            firstNonEmpty = true;
+            if (!parsed.ok && this.sessionReadOffset > 0) {
+              aborted = true;
+              return;
+            }
+          }
+          if (!parsed.ok || !parsed.sig) return;
+          if (isHumanSessionRecord(parsed.obj)) human = true;
+          this.rememberSessionSig(parsed.sig);
         });
         consumed = res.consumedEnd;
-        if (res.trailing.length > 0) {
+        if (!aborted && res.trailing.length > 0) {
           /* 末行还没写完就留到下次；完整 JSON 单行（无换行旧格式）可直接消费。 */
-          const t = res.trailing.toString('utf8').replace(/\r$/, '').trim();
-          if (t) {
-            try {
-              if (isHumanSessionRecord(JSON.parse(t))) human = true;
-              consumed = res.end;
-            } catch { /* 等待下一轮补齐 */ }
+          const parsed = parseSessionRecordLine(res.trailing);
+          if (!firstNonEmpty && !parsed.ok && !parsed.empty && this.sessionReadOffset > 0) {
+            aborted = true;
+          } else if (parsed.ok && parsed.sig) {
+            firstNonEmpty = true;
+            if (isHumanSessionRecord(parsed.obj)) human = true;
+            this.rememberSessionSig(parsed.sig);
+            consumed = res.end;
           }
         }
       } finally {
@@ -5693,8 +5818,10 @@ export class LifeWorld implements World {
     } catch {
       return false;
     }
+    if (aborted) return this.rescanSessionTailForHuman(stat);
     this.sessionReadOffset = consumed;
     this.sessionMtime = stat.mtimeMs;
+    this.sessionIno = stat.ino || 0;
     return human;
   }
 
