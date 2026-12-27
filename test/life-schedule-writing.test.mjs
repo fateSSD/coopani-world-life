@@ -745,10 +745,11 @@ test('公开信息故障跨 World 重建，冷读会保留新门槛并在后续�
   assert.equal(w.scheduleRevision, 0, '补发公开信息不能重新执行原写入');
 });
 
-async function sleepingSchedule(t, food = 40, timed = false) {
+async function sleepingSchedule(t, food = 40, timed = false, prepare) {
   const f = fixture(t, new Date(2027, 0, 31, 1, 3, 30));
   f.w.state.vitals.food = food;
   const id = getId(await f.add('晨间散步', '2027-01-31'));
+  await prepare?.(f);
   if (timed) {
     const time = food === 40 ? '08:00' : '09:03';
     getId(await f.add('到点单次', '2027-01-31 ' + time));
@@ -875,3 +876,192 @@ for (const operation of ['done', 'postpone']) {
     assert.equal(target.calendar[0].done, false);
   });
 }
+
+const wakeItems = (queue) => queue.filter(({ item }) => item.type === 'life.schedule' || item.senderKey === 'life:natural-wake');
+const deliverWake = (items) => items.map(({ item }) => item.render()?.text ?? '').join('\n');
+
+async function quietWake(t, food, prepare) {
+  let event, routine;
+  const f = await sleepingSchedule(t, food, false, async (f) => {
+    f.w.opts.cfg.notify = 'off';
+    f.w.opts.cfg.dlcCompanionEnabled = false;
+    event = getId(await f.add('早间单次', '2027-01-31 07:10'));
+    routine = getId(await f.weekly('早间周项', '0 07:15'));
+    await prepare?.(f);
+  });
+  return { ...f, event, routine };
+}
+
+for (const food of [90, 40]) {
+  for (const first of ['snapshot', 'scheduleSnapshot', 'list', 'tick']) {
+    test(`静音${food === 40 ? '饿醒' : '自然醒'}由 ${first} 先结算，当天唯一一条普通消息须附两项到点提醒`, async (t) => {
+      const { w, at, call, panel, queue, pushed, disk, create, event, routine } = await quietWake(t, food);
+      if (first === 'tick') await w.tick();
+      else if (first === 'list') await call({ action: 'list' });
+      else await panel(first, { passive: true });
+      assert.deepEqual(disk().schedule.remindedKeys, [], '入队不能算投递');
+      const pending = wakeItems(queue);
+      assert.ok(pending.every(({ opts }) => opts.trigger === 'piggyback'));
+      assert.equal(pushed.some(([e]) => e.type === 'life.schedule'), false);
+      const body = deliverWake(pending); // 普通消息早于下一次 tick
+      assert.equal(body.split('今日日程').length, 2);
+      assert.equal(body.split('早间单次').length, 2);
+      assert.equal(body.split('早间周项').length, 2);
+      assert.match(body, /【日程提醒 07:10】.*早间单次/);
+      assert.match(body, /【日程提醒 07:15】.*早间周项/);
+      assert.equal(body.includes('自然睡醒'), food === 90);
+      const keys = [`e:${event}:2027-01-31`, `r:${routine}:2027-01-31`, 'morning:2027-01-31'].sort();
+      assert.deepEqual([...w.state.schedule.remindedKeys].sort(), keys);
+      assert.deepEqual(disk().schedule.remindedKeys.sort(), keys);
+      assert.deepEqual(create().state.schedule.remindedKeys.sort(), keys);
+      at.setHours(...(food === 40 ? [8, 0, 55] : [9, 4, 15]));
+      await w.tick();
+      assert.equal(wakeItems(queue).length, pending.length, '未变化不应另排一轮');
+      at.setHours(21, 1);
+      await w.tick();
+      assert.equal(wakeItems(queue).length, pending.length + 1, '晚间复盘仍须排队');
+      assert.equal(wakeItems(queue).at(-1).opts.trigger, 'piggyback');
+      at.setDate(at.getDate() + 1);
+      assert.doesNotMatch(deliverWake(wakeItems(queue).slice(pending.length)), /早间单次|早间周项|复盘/);
+      assert.deepEqual(disk().schedule.remindedKeys.sort(), keys);
+    });
+  }
+}
+
+for (const reverse of [false, true]) {
+  test(`静音自然醒与到点批次${reverse ? '倒序' : '顺序'}投递，按身份复核，预览不抵扣未来提醒`, async (t) => {
+    const { w, at, panel, call, event, queue, disk } = await quietWake(t, 90, async ({ add, weekly }) => {
+      getId(await add('早间周项', '2027-01-31 07:15'));
+      getId(await weekly('午后周项', '0 13:00'));
+    });
+    await panel('scheduleSnapshot', { passive: true });
+    at.setHours(9, 4, 15);
+    await w.tick();
+    const pending = wakeItems(queue);
+    assert.equal(pending.length, 2);
+    await call({ action: 'drop', id: event });
+    const body = deliverWake(reverse ? pending.reverse() : pending);
+    assert.doesNotMatch(body, /早间单次/);
+    assert.equal(body.split('早间周项').length, 3, '同名周项与单次各一条');
+    assert.match(body, /今日日程.*午后周项/);
+    assert.equal(disk().schedule.remindedKeys.length, 3);
+    at.setHours(13);
+    await w.tick();
+    const later = deliverWake(wakeItems(queue).slice(2));
+    assert.match(later, /【日程提醒 13:00】.*午后周项/);
+    assert.doesNotMatch(later, /早间周项|早间单次/);
+  });
+}
+
+test('静音饿醒投递复核完成、改期和新到点事项，已送达项改时间后按新时间提醒', async (t) => {
+  const { w, at, panel, call, queue, event, routine, disk } = await quietWake(t, 40, async ({ add }) => {
+    getId(await add('稍后到点', '2027-01-31 08:01'));
+  });
+  await panel('snapshot', { passive: true });
+  assert.ok(!(await call({ action: 'done', id: routine })).failed);
+  const move = (id, title, remindTime) => panel('saveEvent', { id, title, remindTime, dateKey: '2027-01-31', kind: 'task' });
+  assert.ok((await move(event, '改为下午', '14:00')).ok);
+  at.setMinutes(1);
+  const body = deliverWake(wakeItems(queue));
+  assert.doesNotMatch(body, /早间单次|早间周项|【日程提醒 14:00】/);
+  assert.match(body, /【日程提醒 08:01】.*稍后到点/);
+  const updated = w.state.schedule.events.find((e) => e.title === '稍后到点');
+  assert.equal(disk().schedule.remindedKeys.length, 2);
+  assert.ok((await move(updated.id, updated.title, '14:10')).ok);
+  at.setHours(14, 10);
+  await w.tick();
+  const later = deliverWake(wakeItems(queue).slice(1));
+  assert.match(later, /【日程提醒 14:00】.*改为下午/);
+  assert.match(later, /【日程提醒 14:10】.*稍后到点/);
+  assert.doesNotMatch(later, /早间周项/);
+});
+
+test('静音晨报限长时只记真正输出的提醒，未显示的事项冷启动后仍可被动送达', async (t) => {
+  const { w, at, panel, queue, create, disk, dataDir } = await quietWake(t, 90, async ({ add }) => {
+    for (let i = 0; i < 7; i++) getId(await add('清单' + i, '2027-01-31 07:30'));
+  });
+  await panel('snapshot', { passive: true });
+  const first = deliverWake(wakeItems(queue));
+  assert.match(first, /另有.*action=list/);
+  const count = (s) => s.split('【日程提醒').length - 1;
+  assert.ok(count(first) > 0 && count(first) < 9);
+  assert.equal(disk().schedule.remindedKeys.length, count(first) + 1);
+  await w.stop();
+  const cold = create();
+  cold.opts.cfg.notify = 'off';
+  const { scheduled, tick } = delayedSchedule({ w: cold, at, dataDir });
+  let body = first;
+  for (let i = 0; i < 3; i++) {
+    at.setMinutes(at.getMinutes() + 1);
+    const n = scheduled().length;
+    tick();
+    body += deliverWake(scheduled().slice(n));
+  }
+  assert.ok(scheduled().every(({ opts }) => opts.trigger === 'piggyback'));
+  assert.equal(count(body), 9);
+  for (const title of ['早间单次', '早间周项', ...Array.from({ length: 7 }, (_, i) => '清单' + i)]) {
+    assert.equal(body.split(title).length, 2, title);
+  }
+  assert.equal(disk().schedule.remindedKeys.length, 10);
+});
+
+for (const first of ['tick', 'snapshot']) {
+  test(`非静音 ${first} 先到，原提醒和白天出工消息都送达，同批不复述到点标题`, async (t) => {
+    const { w, panel, at, queue } = await sleepingSchedule(t, 90, true);
+    if (first === 'snapshot') {
+      await panel('snapshot', { passive: true });
+      assert.match(deliverWake(wakeItems(queue)), /今日日程/);
+      at.setHours(9, 4, 15);
+    }
+    const start = queue.length;
+    await w.tick();
+    const batch = queue.slice(start).filter(({ item }) => ['life.day', 'life.handoff', 'life.schedule'].includes(item.type));
+    for (const type of ['life.day', 'life.schedule']) assert.equal(batch.find((x) => x.item.type === type)?.opts.trigger, 'debounce');
+    const body = deliverWake(batch);
+    assert.match(body, /现在是白天/);
+    for (const title of ['到点单次', '到点日常']) {
+      assert.ok(body.split('\n').some((s) => s.startsWith('【日程提醒') && s.includes(title)));
+      assert.equal(body.split(title).length, 2, title);
+    }
+  });
+}
+
+test('非静音并发结算后下一轮才送出工提示，保留提示且不复读刚送达的日程', async (t) => {
+  const { w, at, panel, queue } = await sleepingSchedule(t, 90, true);
+  await Promise.all([panel('snapshot', { passive: true }), panel('scheduleSnapshot', { passive: true }), w.tick()]);
+  const first = deliverWake(wakeItems(queue));
+  assert.match(first, /今日日程/);
+  assert.match(first, /【日程提醒.*到点日常/);
+  at.setHours(9, 4, 15);
+  await w.tick();
+  const day = queue.filter(({ item }) => item.type === 'life.day');
+  assert.equal(day.length, 1);
+  const body = deliverWake(day);
+  assert.match(body, /现在是白天/);
+  assert.doesNotMatch(body, /到点日常|到点单次/);
+});
+
+test('静音已提醒的周项普通保存不重发，改时间后重启按新时刻送达，晚间复盘仍可搭载', async (t) => {
+  const { at, panel, create, dataDir, routine, disk, queue } = await quietWake(t, 90);
+  await panel('scheduleSnapshot', { passive: true });
+  assert.match(deliverWake(wakeItems(queue)), /早间周项/);
+  const template = disk().schedule.routines.find((r) => r.id === routine);
+  assert.ok((await panel('saveRoutine', template)).ok);
+  assert.equal(disk().schedule.remindedKeys.length, 3);
+  assert.ok((await panel('saveRoutine', { ...template, remindTime: '16:00' })).ok);
+  const w = create();
+  w.opts.cfg.notify = 'off';
+  const { tick, scheduled } = delayedSchedule({ w, at, dataDir });
+  tick();
+  assert.equal(scheduled().length, 0);
+  at.setHours(16);
+  tick();
+  assert.equal(scheduled().length, 1);
+  assert.match(deliverWake(scheduled()), /【日程提醒 16:00】.*早间周项/);
+  at.setHours(21);
+  tick();
+  assert.equal(scheduled().length, 2);
+  assert.match(scheduled()[1].item.render().text, /今天的复盘.*早间周项/);
+  assert.ok(scheduled().every(({ opts }) => opts.trigger === 'piggyback'));
+  assert.equal(disk().schedule.reviewedDay, '2027-01-31');
+});

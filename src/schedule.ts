@@ -515,17 +515,22 @@ export function scheduleReminderItems(state: LifeState, day: ScheduleDay, journe
   return out;
 }
 
-export function consumeScheduleReminders(state: LifeState, items: ScheduleReminder[]): string[] {
+/** 静音搭载可能只有一轮。先选出放得下的正文，再记对应的键，溢出项仍可在后续消息中提醒。 */
+export function consumeScheduleReminders(state: LifeState, items: ScheduleReminder[], maxLines = Infinity): string[] {
   const sched = state.schedule!;
   const sent = new Set(sched.remindedKeys);
-  const lines: string[] = [];
-  for (const { key, text } of items) {
-    if (sent.has(key)) continue;
+  const pending = items.filter(({ key }) => {
+    if (sent.has(key)) return false;
     sent.add(key);
-    sched.remindedKeys.push(key);
-    lines.push(text);
+    return true;
+  });
+  const visible = pending.length > maxLines ? pending.slice(0, maxLines - 1) : pending;
+  for (const { key } of visible) sched.remindedKeys.push(key);
+  if (visible.length) trimReminderKeys(sched);
+  const lines = visible.map(({ text }) => text);
+  if (visible.length < pending.length) {
+    lines.push(`另有 ${pending.length - visible.length} 项提示，按需用 life_intent(topic=schedule,action=list) 核对。`);
   }
-  if (lines.length) trimReminderKeys(sched);
   return lines;
 }
 
@@ -547,7 +552,7 @@ export function scheduleMorningSummary(day: ScheduleDay): string {
   return parts.length ? `今日日程：${brief(parts, 6)}` : '今日日程：没有安排，轻松过一天。';
 }
 
-/** 当天再醒不重发。晨报比首次 tick 更早送达时，已到点的条目也留给各自的提醒。 */
+/** 当天再醒不重发。已到点的条目只在提醒正文中列出，避免和摘要重复。 */
 export function morningOnce(state: LifeState, day: ScheduleDay): string {
   const key = 'morning:' + day.dateKey;
   if (day.hhmm >= '21:00' || state.schedule!.remindedKeys.includes(key)) return '';
