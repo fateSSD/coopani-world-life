@@ -3685,13 +3685,11 @@ export function isFishSurplusEligibleDate(dateKey: string): boolean {
   );
 }
 
-/** 查询词是否指向砂锅留余整鱼二段。 */
+/** 查询词是否明确指向砂锅留余整鱼二段：只认「留余」「半尾」或完整菜名，不再用宽泛“整鱼”子串和裸官方 ID 抢占库存菜名。 */
 export function matchesFishSurplusQuery(query: string): boolean {
-  const q = String(query || '').trim().toLowerCase();
+  const q = String(query || '').trim().replace(/\s+/g, '').toLowerCase();
   if (!q) return false;
   return q.includes('留余')
     || q.includes('半尾')
-    || q.includes('年年有余红烧整鱼')
-    || q.includes('整鱼')
-    || q === WHOLE_FISH_RECIPE_ID;
+    || q === '年年有余红烧整鱼';
 }

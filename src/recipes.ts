@@ -2311,8 +2311,13 @@ export function applyEatCookedDish(
     state.festivalState.fishSurplus = null;
   }
   const dishes = state.cookedDishes ?? [];
-  const wantsSurplus = !opts.exactDishId && Boolean(validFs && curDateKey > validFs.dateKey && matchesFishSurplusQuery(dishQuery));
-  if (!wantsSurplus && !dishes.length) {
+  const rawDishQuery = String(dishQuery ?? '').trim();
+  // 二段留余只作明确指代，且决策排在库存真实 ID、规范全名与歧义之后；id: 与裸命名空间 ID 查询不触发留余。
+  const surplusEligible = !opts.exactDishId
+    && !/^id:/i.test(rawDishQuery)
+    && !/^mod:[^:\s]+:\S+$/i.test(rawDishQuery)
+    && Boolean(validFs && curDateKey > validFs.dateKey && matchesFishSurplusQuery(rawDishQuery));
+  if (!surplusEligible && !dishes.length) {
     return { ok: false, reason: '成品菜格里眼下空着呢，先用储物篮原料做一道菜存着吧。' };
   }
   const busyUntil = Math.max(
@@ -2325,7 +2330,7 @@ export function applyEatCookedDish(
   if (state.vitals.food >= 98) {
     return { ok: false, reason: '你已经吃得很饱了（饱腹已满），这会儿实在吃不下了，先把菜收在格子里留着下顿吧。' };
   }
-  if (wantsSurplus && validFs) {
+  const startFishSurplusMeal = (fs: NonNullable<typeof rawFs>) => {
     const m = 15;
     state.asleepFrom = '';
     state.asleepUntil = '';
@@ -2333,7 +2338,7 @@ export function applyEatCookedDish(
     state.activity = {
       kind: 'act',
       id: 'eat',
-      label: `热吃「${validFs.dishName}」`,
+      label: `热吃「${fs.dishName}」`,
       from: now.toISOString(),
       until: new Date(nowMs + m * 60_000).toISOString(),
       minutes: m,
@@ -2353,13 +2358,13 @@ export function applyEatCookedDish(
     state.updatedAt = now.toISOString();
     return {
       ok: true,
-      dishName: validFs.dishName,
+      dishName: fs.dishName,
       minutes: m,
       isFishSurplus: true,
       festivalNote: note,
       pending: true,
     };
-  }
+  };
   const qRank = (qual?: string) => (qual === 'exquisite' ? 3 : qual === 'fine' ? 2 : qual === 'good' ? 1 : 0);
   const allDishRecipes = buildFullOfficialDishCatalog();
   const isModNamespaceStored = (d: CookedDishItem): boolean => /^mod:/i.test(String(d.recipeId || '').trim());
@@ -2373,7 +2378,7 @@ export function applyEatCookedDish(
     if (byName.status === 'matched' && byName.layer !== 'fuzzy') return byName.recipe;
     return null;
   };
-  const rawTrimmed = String(dishQuery || '').trim();
+  const rawTrimmed = rawDishQuery;
   const lowerRaw = rawTrimmed.toLowerCase();
   // 旧动作名 eat_dish 作为老档查询别名：等价于老版不传菜名（从成品菜格里选一份热吃）
   const q = lowerRaw === 'eat_dish' ? '' : lowerRaw;
@@ -2454,6 +2459,9 @@ export function applyEatCookedDish(
         matching = nameMatches.sort(byQualityDesc);
       } else if (nameIdSet.size > 1) {
         ambiguousReason = ambiguousDishReason(distinctRecipeIds(nameMatches), rawTrimmed);
+      } else if (surplusEligible && validFs) {
+        // 库存既无完整 ID 也无规范全名命中时，明确留余指代才落到砂锅半尾（先于官方别名/模糊包含）。
+        return startFishSurplusMeal(validFs);
       } else {
         // 3) 官方目录全名/旧名/别名/模糊匹配（只作用域非 mod/非自创保护库存）
         const officialRes = resolveRecipeInCatalog(rawTrimmed, allDishRecipes);
@@ -2479,6 +2487,7 @@ export function applyEatCookedDish(
   if (!matching.length && ambiguousReason) return { ok: false, reason: ambiguousReason };
   const target = matching[0];
   if (!target) {
+    if (surplusEligible && validFs) return startFishSurplusMeal(validFs);
     if (opts.exactDishId) {
       return { ok: false, reason: `成品菜格里没找到本次买入的精确批次 ${opts.exactDishId}（可能已吃完或已被挪动）。` };
     }

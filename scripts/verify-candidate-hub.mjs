@@ -79,6 +79,69 @@ function gitOut(cwd, args, code = 'GIT_ERROR') {
   }
 }
 
+function gitOutBuffer(cwd, args, code = 'GIT_ERROR') {
+  try {
+    return execFileSync('git', ['-C', cwd, ...args], {
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    const detail = String(e?.stderr ?? e?.message ?? e).trim().slice(0, 400);
+    fail(code, `git ${args.join(' ')} 失败（cwd=${cwd}）：${detail}`);
+  }
+}
+
+/**
+ * 校验已跟踪但被 assume-unchanged / skip-worktree 标记隐藏的工作目录文件仍与锁定提交内容一致。
+ * git status 对这类文件显示为空；此处逐路径以 git hash-object（应用路径过滤，兼容 autocrlf/属性）比对 HEAD blob，
+ * 一旦发现隐藏的过期源码（无论配套产物是否也过期）立即拒绝。
+ */
+function verifyHiddenTrackedFiles(repoRoot, headSha, prefix) {
+  const listed = gitOutBuffer(repoRoot, ['ls-files', '-v', '-z'], `${prefix}_GIT_LS_FILES_FAILED`).toString('utf8');
+  const hidden = [];
+  for (const rec of listed.split('\0')) {
+    if (!rec) continue;
+    const tag = rec[0];
+    const rel = rec.slice(2);
+    if (!rel) continue;
+    // ls-files -v 标记：S=skip-worktree，小写字母=assume-unchanged（含与 S 叠加时的 s）
+    if (tag === 'S' || (tag >= 'a' && tag <= 'z')) hidden.push(rel);
+  }
+  if (!hidden.length) return;
+  const mismatched = [];
+  for (const rel of hidden) {
+    let expected = '';
+    try {
+      expected = execFileSync('git', ['-C', repoRoot, 'rev-parse', `${headSha}:${rel}`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim().toLowerCase();
+    } catch (e) {
+      fail(`${prefix}_GIT_LS_FILES_FAILED`, `无法读取锁定提交 ${headSha.slice(0, 12)} 中已跟踪文件 ${rel}：${String(e?.stderr ?? e?.message ?? e).trim().slice(0, 200)}`);
+    }
+    let actual = '';
+    try {
+      actual = execFileSync('git', ['-C', repoRoot, 'hash-object', `--path=${rel}`, join(repoRoot, rel)], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim().toLowerCase();
+    } catch {
+      mismatched.push(`${rel}（工作目录缺失或不可读）`);
+      continue;
+    }
+    if (actual !== expected) {
+      mismatched.push(`${rel}（工作树 ${actual.slice(0, 12)} vs 锁定 ${expected.slice(0, 12)}）`);
+    }
+  }
+  if (mismatched.length) {
+    const who = prefix === 'HUB' ? '候选 Hub' : 'Life';
+    fail(
+      `${prefix}_HIDDEN_TRACKED_MISMATCH`,
+      `${who} 工作树存在被 assume-unchanged/skip-worktree 隐藏、但内容与锁定提交 ${headSha.slice(0, 12)} 不一致的已跟踪文件（共 ${mismatched.length} 个）：${mismatched.slice(0, 6).join('；')}`,
+    );
+  }
+}
+
 export function verifyHubGit({ hubRoot, expectSha }) {
   if (!existsSync(hubRoot)) fail('HUB_MISSING', `候选 Hub 目录不存在：${hubRoot}`);
   if (!existsSync(join(hubRoot, '.git'))) fail('HUB_NOT_GIT', `候选 Hub 不是 git 工作树（缺少 .git）：${hubRoot}`);
@@ -90,6 +153,7 @@ export function verifyHubGit({ hubRoot, expectSha }) {
   if (dirty) {
     fail('HUB_DIRTY', `候选 Hub 工作树不干净（必须只读且干净）：\n${dirty.slice(0, 600)}`);
   }
+  verifyHiddenTrackedFiles(hubRoot, head, 'HUB');
   return head;
 }
 
@@ -101,6 +165,7 @@ function verifyLifeRepo(lifeRepoRoot) {
     fail('LIFE_DIRTY', `Life 工作树不干净（含未跟踪/未提交改动，禁止用脏树做候选交付）：\n${status.slice(0, 600)}`);
   }
   const head = gitOut(lifeRepoRoot, ['rev-parse', 'HEAD'], 'LIFE_GIT_HEAD_FAILED').toLowerCase();
+  verifyHiddenTrackedFiles(lifeRepoRoot, head, 'LIFE');
   gitOut(lifeRepoRoot, ['rev-parse', '--verify', 'refs/heads/main'], 'LIFE_BASELINE_MISSING');
   const baselineSha = gitOut(lifeRepoRoot, ['merge-base', 'HEAD', 'main'], 'LIFE_BASELINE_FAILED').toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(baselineSha)) fail('LIFE_BASELINE_FAILED', `无法解析 Life 基线 main 提交：${baselineSha}`);
