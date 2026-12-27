@@ -14,7 +14,15 @@ import type {
   WeatherCode,
 } from './bridge.ts';
 import { CITY_SPECIALTIES_EXTRA } from './town-specialties-extra.ts';
-import { findJob, normalizeCityName } from './jobs.ts';
+import {
+  findJob, normalizeCityName,
+  OWNED_ARTS_GEAR_BONUS_RATE, SHARED_STUDIO_GEAR_RENTAL, hasSharedStudioGear, sharedStudioRentalOf,
+  type SharedStudioGearSpec,
+} from './jobs.ts';
+export {
+  OWNED_ARTS_GEAR_BONUS_RATE, SHARED_STUDIO_GEAR_RENTAL, hasSharedStudioGear, sharedStudioRentalOf,
+  type SharedStudioGearSpec,
+};
 
 export type SkillDomain =
   | 'cooking'

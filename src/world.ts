@@ -139,7 +139,7 @@ import {
 } from './street-ads.ts';
 import { addCookedDishEntry, cookedDishStackKey, pendingCraftRefusal, type CookedDishItem } from './farm.ts';
 import type { HelperYieldBonuses } from './ranch.ts';
-import { CERTS, JOBS, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
+import { CERTS, JOBS, certEffectiveQuote, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
   BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPartOfHour, herNow, herLocalMoment, herLocalClockOf, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
@@ -6207,6 +6207,9 @@ export class LifeWorld implements World {
       }
       if (c.kind === 'work') {
         if (c.workEarned > 0) {
+          const rentalLedgerBit = c.sharedRentalPaid && c.sharedRentalPaid > 0
+            ? ` · ${c.sharedRentalVenue ?? '共享场地'}共享场地器材日租 -¥${c.sharedRentalPaid}（自有买断后免租并享 +8% 收益）`
+            : '';
           appendLedger(this.opts.dataDir, {
             id: `work-done-${c.id}-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
@@ -6214,7 +6217,7 @@ export class LifeWorld implements World {
             amount: c.workEarned,
             source: 'life_work',
             payee: '自己',
-            note: c.stoppedEarly
+            note: (c.stoppedEarly
               ? `${c.label}（中途停工）`
               : c.shiftSummary
                 ? `${c.label}（${c.shiftSummary}${c.outputItem ? ` · 【${c.outputItem.qualityLabel}】${c.outputItem.name}` : ''}）`
@@ -6222,7 +6225,7 @@ export class LifeWorld implements World {
                   ? `${c.label}（${c.gradeLabel}${c.outputItem ? ` · 【${c.outputItem.qualityLabel}】${c.outputItem.name}` : ''}）`
                   : c.outputItem
                     ? `${c.label}（【${c.outputItem.qualityLabel}】${c.outputItem.name}）`
-                    : c.label,
+                    : c.label) + rentalLedgerBit,
           });
         } else if (!c.stoppedEarly && c.gradeKind === 'smash') {
           appendLedgerV2(this.opts.dataDir, {
@@ -6377,8 +6380,11 @@ export class LifeWorld implements World {
         const feelText = feelCues.length ? feelCues.slice(0, 2).join('；') : '整体状态还挺舒展，可以按兴致挑下一件事';
 
         if (c.kind === 'work') {
+          const rentalDoneBit = c.sharedRentalPaid && c.sharedRentalPaid > 0
+            ? `（已扣${c.sharedRentalVenue ?? '共享场地'}器材日租 -¥${c.sharedRentalPaid}，自有买断后免租并享 +8% 收益）`
+            : '';
           const earnBit = c.workEarned > 0
-            ? `入账 ${c.workEarned} 元（${formatWalletBrief(this.state.money)}）`
+            ? `入账 ${c.workEarned} 元${rentalDoneBit}（${formatWalletBrief(this.state.money)}）`
             : c.gradeKind === 'smash'
               ? `这趟办砸了，一分钱工钱没拿到${(c.materialPaid ?? 0) > 0 ? `，开工前垫付的 ${c.materialPaid} 元成本费也没收回来` : ''}（${formatWalletBrief(this.state.money)}）`
               : '这趟没挣到工钱';
@@ -13399,14 +13405,20 @@ export class LifeWorld implements World {
           const basePay = def?.pay ?? expectedPay;
           const skillMult = r.skillPayMult ?? 1;
           const skillBonus = skillMult > 1 ? Math.max(0, Math.round(basePay * (skillMult - 1))) : 0;
-          const preBuffPay = Math.max(1, Math.round(basePay * skillMult));
+          const ownedGearBonus = r.ownedGearBonus ?? 0;
+          const preBuffPay = Math.max(1, Math.round(basePay * skillMult)) + ownedGearBonus;
           const breakdown: string[] = [`基础日薪 ${basePay} 元`];
           if (skillBonus > 0) breakdown.push(`熟练度 +${skillBonus} 元`);
+          if (ownedGearBonus > 0) breakdown.push(`自有器材提效 +8%（+${ownedGearBonus} 元）`);
           if (mult !== 1) {
             const delta = expectedPay - preBuffPay;
             breakdown.push(`${this.town.name}倍率 ×${mult}（${delta >= 0 ? '+' : ''}${delta} 元）`);
           }
+          const rentalStartTxt = r.sharedRental
+            ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，预计净得 ${Math.max(1, expectedPay - r.sharedRental.fee)} 元；自有买断后免租并享 +8% 收益）`
+            : '';
           const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 预计 ${expectedPay} 元`
+            + rentalStartTxt
             + (r.materialPaid && r.materialPaid > 0 ? `；另垫资 ${r.materialPaid} 元` : '') + '。';
           /*
            * 回执必须能自证接到的是哪一份活。
@@ -13480,7 +13492,9 @@ export class LifeWorld implements World {
             const mark = ownedCerts.includes(c.name) ? '[已持]' : '';
             const domKnow = Math.max(0, Math.round(Number(this.state.knowledgeSystem?.allocated?.[c.domain] ?? 0)));
             const prep = certPrepScore(this.state.knowledge, domKnow);
-            return `- ${c.name}${mark}：¥${c.price} · ${c.minutes}分 · 门槛见识 ${c.need}（${KNOWLEDGE_DOMAIN_LABEL[c.domain]}学识 ${domKnow}，当前备考分 ${prep}）`;
+            const q = certEffectiveQuote(c, domKnow);
+            const schNote = q.scholarship ? `（学识充沛触发艺文奖学金五折，实缴 ¥${q.price}）` : '';
+            return `- ${c.name}${mark}：¥${c.price}${schNote} · ${c.minutes}分 · 门槛见识 ${c.need}（${KNOWLEDGE_DOMAIN_LABEL[c.domain]}学识 ${domKnow}，当前备考分 ${prep}）`;
           }).join('\n');
           return {
             text: `当前自有资金 ${round2(this.state.money.ownCash ?? this.state.money.cash)} 元 · 独立见识 ${Math.round(this.state.knowledge)} · 已持证书：${owned}。\n全部可考证书（共 ${CERTS.length} 张，考前先扣费不退，需人在常驻家）：\n${lines}`,
@@ -13531,17 +13545,18 @@ export class LifeWorld implements World {
             amount: r.paid,
             source: 'life_cert',
             payee: '考证中心',
-            note: `考证：${r.cert}`,
+            note: r.scholarship ? `考证：${r.cert}（学识充沛触发艺文奖学金五折，原价 ¥${r.originalPrice}）` : `考证：${r.cert}`,
           });
         }
         try { this.persistState(this.state); } catch { /* 下一跳会再存 */ }
         this.emitLifeBroadcast(now);
         const moodBit = r.moodNote ? `（${r.moodNote}）` : '';
+        const schBit = r.scholarship ? `（学识充沛触发艺文奖学金五折，原价 ¥${r.originalPrice}）` : '';
         if (r.started && this.state.activity) {
           const at = new Date(Date.parse(this.state.activity.until));
           const endHm = fmtHm(at, j);
           return {
-            text: `交了 ${r.paid} 元报考费，进考场考「${r.cert}」了（预计耗时 ${r.minutes ?? 90} 分钟，大约 ${endHm} 出成绩）${moodBit}。`
+            text: `交了 ${r.paid} 元报考费${schBit}，进考场考「${r.cert}」了（预计耗时 ${r.minutes ?? 90} 分钟，大约 ${endHm} 出成绩）${moodBit}。`
               + `考试期间会消耗少量精力和饱腹，手上还剩 ${r.cash} 元。`
               + (r.energyWarning ? `\n${r.energyWarning}` : ''),
           };
@@ -24392,7 +24407,7 @@ export class LifeWorld implements World {
     if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
-    const guideText = '【模拟鱼生上新速览】已上线：①全年23节庆与29道限定菜（临近窗口用 life_cook 下厨，除夕夜可守岁）；②成都、广州新主城（life_move 查城邦列表与迁居）；③异步邻里聚会（life_social 设 kind="party" 查池、开茶会或赴约）。有兴致可主动提议或体验。';
+    const guideText = '【模拟鱼生上新速览】已上线：①全年23节庆与14天备料预告（life_cook 下厨）；②成都/广州等五城邦迁居（life_move）；③异步邻里聚会（life_social 设 kind="party"）；④艺术三系共享日租过渡与自有器材+8%（life_work）及艺文考证五折奖学金（life_growth）。';
     const generation = this.stateGeneration;
     this.lastFeatureGuidePushedVer = VERSION;
     try {
@@ -26433,6 +26448,7 @@ export class LifeWorld implements World {
           jobs: getMergedJobs(JOBS, wsCatCareer),
           extraFurniture: wsCatCareer.furniture,
           strictHome: this.isStrictlyAtHome(this.journey),
+          townBuffs: tb,
         });
         // 只读节庆预告与全年 29 道图鉴，绝不混入 recipes 可做列表
         careerOverview.upcomingFestivalRecipes = buildUpcomingFestivalRecipePreviews(this.state, careerDateKey, 14);

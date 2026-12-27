@@ -70,10 +70,15 @@ export { planRecipeIngredientConsumption, applyPlannedPantryConsumption };
 export type { ConsumedPantryDetail };
 import { ANIMALS } from './ranch.ts';
 import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
-import { CERTS, JOBS, TIER_LABEL, certOf, certPrepScore, certSatisfies, checkCertRequirement, jobAllowedAt, jobCycleSpecOf, normalizeCityName, type JobDef, type JobTier } from './jobs.ts';
 import {
-  applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, SKILL_DOMAIN_LABEL, findEquip,
-  jobMaintainKey, equipMaintainName,
+  CAREER_CRAFT_META, CAREER_CRAFT_ORDER, CERTS, JOBS, TIER_LABEL,
+  certEffectiveQuote, certOf, certPrepScore, certSatisfies, checkCertRequirement,
+  isAviationJob, jobAllowedAt, jobCraftCategory, jobCycleSpecOf, normalizeCityName,
+  type CareerCraftKey, type JobDef, type JobTier,
+} from './jobs.ts';
+import {
+  applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, OWNED_ARTS_GEAR_BONUS_RATE,
+  SKILL_DOMAIN_LABEL, findEquip, jobMaintainKey, equipMaintainName, sharedStudioRentalOf,
   jobOutputOf, OUTPUT_QUALITY_META, qualityOdds, rollWorkQuality, skillPayMultiplier, workOutputStackKey,
   type OutputQualityId, type SkillDomain, type WorkOutputItem,
 } from './town-life.ts';
@@ -2871,7 +2876,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     name: '黄河晚风民谣小样磁带', aliases: ['晚风民谣磁带', '民谣小样磁带', '芦花晚风民谣小样磁带'],
     unlockAny: [{ equip: 'vocal_rig' }, { equip: 'piano_stage' }, { equip: 'guitar_amp' }, { equip: 'percussion_strings' }],
     ingredients: [],
-    materialCost: 12, minutes: 35, energyCost: 6, suggestedPrice: 48, stallCategory: 'music_media',
+    materialCost: 12, minutes: 35, energyCost: 6, suggestedPrice: 58, stallCategory: 'music_media',
     effect: {
       moodDelta: { cozy: 4, fatigue: -3 },
       buff: { buffId: 'wb_music_lullaby_tape', slot: 'media_read', durationHours: 24, summary: '夜间入睡基础消耗 -6%', modifiers: { nightDecayRelief: 0.06 } },
@@ -2884,7 +2889,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     name: '听雨轻钢琴八音盒小样', aliases: ['听雨八音盒', '轻钢琴小样'],
     unlockAny: [{ equip: 'piano_stage', minExp: 5 }, { equip: 'vocal_rig', minExp: 5 }, { equip: 'piano_stage', knowledgeDomain: 'music', minKnowledge: 5 }, { equip: 'vocal_rig', knowledgeDomain: 'music', minKnowledge: 5 }],
     ingredients: [],
-    materialCost: 14, minutes: 40, energyCost: 6, suggestedPrice: 52, stallCategory: 'music_media',
+    materialCost: 14, minutes: 40, energyCost: 6, suggestedPrice: 62, stallCategory: 'music_media',
     effect: {
       moodDelta: { gloom: -5, cozy: 3 },
       buff: { buffId: 'wb_music_rain_piano_box', slot: 'media_read', durationHours: 24, summary: '阴雨/梅雨天 gloom 触发率 -25%', modifiers: { gloomResist: 0.25 } },
@@ -2977,7 +2982,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     name: '黄河风情手绘明信片套组', aliases: ['手绘明信片套组', '手绘明信片', '芦花塘手绘明信片套组'],
     unlockAny: [{ equip: 'drawing_tablet' }, { equip: 'easel_oil' }, { equip: 'calligraphy_desk' }, { equip: 'computer' }],
     ingredients: [],
-    materialCost: 10, minutes: 35, energyCost: 6, suggestedPrice: 42, stallCategory: 'art_print',
+    materialCost: 10, minutes: 35, energyCost: 6, suggestedPrice: 52, stallCategory: 'art_print',
     effect: {
       moodDelta: { cozy: 4, gloom: -3 },
       buff: { buffId: 'wb_art_postcard_set', slot: 'wear_carry', durationHours: 24, summary: '外出散步/旅途打卡 cozy 增量 +2', modifiers: { walkCozyBonus: 2 } },
@@ -2990,7 +2995,7 @@ export const WORKBENCH_RECIPES: readonly WorkbenchRecipeDef[] = [
     name: '胖鲸鱼日常 Q 版手绘贴纸包', aliases: ['胖鲸鱼贴纸包', '手绘贴纸包'],
     unlockAny: [{ equip: 'computer', minExp: 5 }, { equip: 'drawing_tablet', minExp: 5 }, { equip: 'computer', knowledgeDomain: 'art', minKnowledge: 5 }, { equip: 'drawing_tablet', knowledgeDomain: 'art', minKnowledge: 5 }],
     ingredients: [],
-    materialCost: 12, minutes: 40, energyCost: 6, suggestedPrice: 46, stallCategory: 'art_print',
+    materialCost: 12, minutes: 40, energyCost: 6, suggestedPrice: 56, stallCategory: 'art_print',
     effect: {
       moodDelta: { gloom: -5, cozy: 3 },
       buff: { buffId: 'wb_art_emote_sticker', slot: 'wear_carry', durationHours: 24, summary: '日常轻度挫败(如滞销) gloom 减半抗性 +50%', modifiers: { gloomResist: 0.50 } },
@@ -4053,6 +4058,8 @@ export interface CareerOverview {
     prepScore: number;
     owned: boolean;
     price: number;
+    basePrice?: number;
+    scholarship?: boolean;
     need: number;
     minutes: number;
     chancePct: number;
@@ -4068,6 +4075,20 @@ export interface CareerOverview {
     trained: number;
     payMult: number;
     payBonusPct: number;
+    odds: Record<OutputQualityId, number>;
+  }[];
+  /** 10 个真实手艺类别矩阵（arts 精确拆分为音乐·声乐与美术·丹青，其余 8 域各自独立）。 */
+  craftMatrix?: {
+    key: CareerCraftKey;
+    label: string;
+    fullLabel: string;
+    skillDomain: SkillDomain;
+    exp: number;
+    trained: number;
+    payMult: number;
+    payBonusPct: number;
+    jobCount: number;
+    qualifiedCount: number;
     odds: Record<OutputQualityId, number>;
   }[];
   gear: {
@@ -4090,15 +4111,47 @@ export interface CareerOverview {
     tierLabel: string;
     domain: SkillDomain;
     domainLabel: string;
+    craftKey?: CareerCraftKey;
+    craftLabel?: string;
     basePay: number;
     pay: number;
     hourlyPay: number;
     minutes: number;
+    energyCost?: number;
+    payPerEnergy?: number;
     place: string;
     cities?: readonly string[];
+    isLocalCityJob?: boolean;
+    cityBoostPct?: number;
+    cycleBonus?: { shifts: number; bonus: number; windowDays: number; groupKey: string };
+    sharedRental?: {
+      equipId: string;
+      equipName: string;
+      equipPrice: number;
+      venueName: string;
+      fee: number;
+      netPay: number;
+      ownedPayCompare: number;
+      ownedGearBonusAmount: number;
+    };
+    usingSharedRental?: boolean;
+    hasOwnedGearBonus?: boolean;
+    ownedGearBonus?: number;
     materialCost: number;
     outputName: string;
     qualified: boolean;
+    nearUnlock?: boolean;
+    statusBucket?: 'qualified' | 'near' | 'goal';
+    unlockDistance?: number;
+    requirements?: {
+      kind: 'place' | 'cert' | 'equip' | 'maintain' | 'days' | 'knowledge';
+      label: string;
+      current: string;
+      required: string;
+      met: boolean;
+      gap: number;
+      near: boolean;
+    }[];
     missing: string[];
   }[];
   recipes: {
@@ -4197,6 +4250,7 @@ export function buildCareerOverview(
     jobs?: readonly JobDef[];
     extraFurniture?: readonly HomeDecorItemDef[];
     strictHome?: boolean;
+    townBuffs?: Record<string, unknown>;
   } = {},
 ): CareerOverview {
   const ownedCerts = new Set(state.job?.certs ?? []);
@@ -4221,6 +4275,7 @@ export function buildCareerOverview(
       : (owned ? 30 : undefined);
     const domKnow = Math.max(0, Math.round(Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0)));
     const prepScore = certPrepScore(know, domKnow);
+    const quote = certEffectiveQuote(c, domKnow);
     return {
       name: c.name,
       domain: c.domain,
@@ -4228,7 +4283,9 @@ export function buildCareerOverview(
       domainKnowledge: domKnow,
       prepScore,
       owned,
-      price: c.price,
+      price: quote.price,
+      basePrice: quote.basePrice,
+      ...(quote.scholarship ? { scholarship: true } : {}),
       need: c.need,
       minutes: c.minutes,
       chancePct: Math.round(calcCertChance(prepScore, c.need, certMoodDelta) * 100),
@@ -4285,59 +4342,204 @@ export function buildCareerOverview(
       ? 'staying'
       : 'home';
   const curCityNow = buffs.currentCity || '兰州';
+  const normCurCity = normalizeCityName(curCityNow);
+  const townBuffs = buffs.townBuffs ?? {};
   const jobs = activeJobs.map((j) => {
     const missing: string[] = [];
-    if (!jobAllowedAt(j, phaseNow, curCityNow)) {
+    const requirements: NonNullable<CareerOverview['jobs'][number]['requirements']> = [];
+    const sharedRentalSpec = j.equip ? sharedStudioRentalOf(j.equip, j.tier) : null;
+    const ownsEquip = j.equip ? ownedGear.has(j.equip) : false;
+    const usingSharedRental = Boolean(sharedRentalSpec && !ownsEquip);
+    const hasOwnedGearBonus = Boolean(sharedRentalSpec && ownsEquip);
+    const placeOk = jobAllowedAt(j, phaseNow, curCityNow);
+    const isLocalCityJob = Boolean(j.cities?.length && j.cities.some((ct) => normalizeCityName(ct) === normCurCity));
+
+    if (!placeOk) {
       if (phaseNow === 'traveling') {
         missing.push('在途暂不可接');
-      } else if (j.cities?.length && !j.cities.includes(normalizeCityName(curCityNow))) {
-        missing.push(`限${j.cities.join('/')}本地`);
+        requirements.push({ kind: 'place', label: '接活地点', current: '在途赶路', required: '停驻或居家', met: false, gap: 50, near: false });
+      } else if (j.cities?.length && !j.cities.includes(normCurCity)) {
+        const reqTxt = `限${j.cities.join('/')}本地`;
+        missing.push(reqTxt);
+        requirements.push({ kind: 'place', label: '城市限定', current: normCurCity || '当前城市', required: reqTxt, met: false, gap: 50, near: false });
       } else if (phaseNow === 'home') {
         missing.push('外地短活(出门可接)');
+        requirements.push({ kind: 'place', label: '接活地点', current: '常驻家', required: '外地停驻', met: false, gap: 40, near: false });
       } else {
         missing.push('仅限常驻家本地');
+        requirements.push({ kind: 'place', label: '接活地点', current: '外地旅居', required: '常驻家本地', met: false, gap: 40, near: false });
       }
     }
     if (j.cert) {
       const certCheck = checkCertRequirement(ownedCerts, j.cert, state.certExpiredPendingRenew);
+      const c = certOf(j.cert);
+      const cDomKnow = c ? Math.max(0, Math.round(Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0))) : 0;
+      const cPrep = certPrepScore(know, cDomKnow);
+      const cQuote = c ? certEffectiveQuote(c, cDomKnow) : null;
       if (!certCheck.ok) {
         if (certCheck.missing) {
-          const c = certOf(j.cert);
-          missing.push(`缺${j.cert}${c ? `(¥${c.price})` : ''}`);
+          const prepGap = c ? Math.max(0, Math.ceil(c.need - cPrep)) : 20;
+          missing.push(`缺${j.cert}${cQuote ? `(¥${cQuote.price})` : ''}`);
+          requirements.push({
+            kind: 'cert',
+            label: j.cert,
+            current: `备考分 ${cPrep}`,
+            required: c ? `持证（达标线 ${c.need}，报名 ¥${cQuote?.price ?? c.price}）` : `持有${j.cert}`,
+            met: false,
+            gap: prepGap,
+            near: Boolean(c && prepGap <= 10),
+          });
         } else {
           missing.push(`${certCheck.expiredCert}待续期(¥${certCheck.fee})`);
+          requirements.push({
+            kind: 'cert',
+            label: certCheck.expiredCert,
+            current: '待续期',
+            required: `线上续期 ¥${certCheck.fee}`,
+            met: false,
+            gap: 2,
+            near: true,
+          });
         }
+      } else {
+        requirements.push({ kind: 'cert', label: j.cert, current: '已持有', required: '需持证', met: true, gap: 0, near: false });
       }
     }
-    if (j.equip && !ownedGear.has(j.equip)) {
+    if (j.equip) {
       const eq = findEquip(j.equip);
-      missing.push(`缺${eq ? eq.name : j.equip}`);
+      const eqName = eq ? eq.name : j.equip;
+      if (!ownsEquip && !usingSharedRental) {
+        missing.push(`缺${eqName}`);
+        requirements.push({
+          kind: 'equip',
+          label: eqName,
+          current: '未购置',
+          required: eq ? `自备（¥${Math.max(1, Math.round(eq.price * eqMult))}）` : '自备装备',
+          met: false,
+          gap: 35,
+          near: false,
+        });
+      } else if (usingSharedRental && sharedRentalSpec) {
+        requirements.push({
+          kind: 'equip',
+          label: eqName,
+          current: `共享日租（${sharedRentalSpec.venueName} -¥${sharedRentalSpec.fee}）`,
+          required: `买断免租并享 +8%（¥${eq ? Math.max(1, Math.round(eq.price * eqMult)) : 0}）`,
+          met: true,
+          gap: 3,
+          near: true,
+        });
+      } else {
+        requirements.push({
+          kind: 'equip',
+          label: eqName,
+          current: hasOwnedGearBonus ? '已自有（享 +8% 提效）' : '已购置',
+          required: '需该器材',
+          met: true,
+          gap: 0,
+          near: false,
+        });
+      }
     }
     const mKey = jobMaintainKey(j.id, j.equip, state.gear);
-    if (mKey && pendingMaintainSet.has(mKey)) {
-      missing.push(`${equipMaintainName(mKey)}待保养(¥${EQUIP_MAINTAIN[mKey]?.cost ?? 0})`);
+    if (!usingSharedRental && mKey && pendingMaintainSet.has(mKey)) {
+      const mCost = EQUIP_MAINTAIN[mKey]?.cost ?? 0;
+      missing.push(`${equipMaintainName(mKey)}待保养(¥${mCost})`);
+      requirements.push({
+        kind: 'maintain',
+        label: `${equipMaintainName(mKey)}保养`,
+        current: '待检修',
+        required: `保养费 ¥${mCost}`,
+        met: false,
+        gap: 2,
+        near: true,
+      });
     }
-    if (j.days && state.job.days < j.days) {
-      missing.push(`需出工满 ${j.days} 天(差 ${j.days - state.job.days} 天)`);
+    if (j.days) {
+      const daysGap = Math.max(0, j.days - state.job.days);
+      if (daysGap > 0) {
+        missing.push(`需出工满 ${j.days} 天(差 ${daysGap} 天)`);
+        requirements.push({
+          kind: 'days',
+          label: '累计工龄',
+          current: `${state.job.days} 天`,
+          required: `满 ${j.days} 天`,
+          met: false,
+          gap: daysGap,
+          near: daysGap <= 5,
+        });
+      } else {
+        requirements.push({
+          kind: 'days',
+          label: '累计工龄',
+          current: `${state.job.days} 天`,
+          required: `满 ${j.days} 天`,
+          met: true,
+          gap: 0,
+          near: false,
+        });
+      }
     }
     if (j.knowledgeReq) {
       for (const [kd, need] of Object.entries(j.knowledgeReq)) {
         if (!need || need <= 0) continue;
         const dom = kd as KnowledgeDomain;
         const cur = Math.floor(Number(state.knowledgeSystem?.allocated?.[dom] ?? 0));
-        if (cur < need) {
+        const kGap = Math.max(0, need - cur);
+        if (kGap > 0) {
           missing.push(`需${KNOWLEDGE_DOMAIN_LABEL[dom] ?? dom}学识 ${need}(当前 ${cur})`);
+          requirements.push({
+            kind: 'knowledge',
+            label: `${KNOWLEDGE_DOMAIN_LABEL[dom] ?? dom}学识`,
+            current: `${cur}`,
+            required: `${need}`,
+            met: false,
+            gap: kGap,
+            near: kGap <= 10,
+          });
+        } else {
+          requirements.push({
+            kind: 'knowledge',
+            label: `${KNOWLEDGE_DOMAIN_LABEL[dom] ?? dom}学识`,
+            current: `${cur}`,
+            required: `${need}`,
+            met: true,
+            gap: 0,
+            near: false,
+          });
         }
       }
     }
     const domainExp = Number(state.skills?.[j.domain] ?? 0);
-    const effPay = Math.max(1, Math.round(j.pay * skillPayMultiplier(domainExp)));
+    const baseEffPay = Math.max(1, Math.round(j.pay * skillPayMultiplier(domainExp)));
+    const ownedGearBonusAmount = sharedRentalSpec
+      ? Math.max(1, Math.round(baseEffPay * OWNED_ARTS_GEAR_BONUS_RATE))
+      : 0;
+    const ownedGearBonus = hasOwnedGearBonus ? ownedGearBonusAmount : 0;
+    const effPay = baseEffPay + ownedGearBonus;
     const hourlyPay = Math.max(1, Math.round(effPay / Math.max(0.5, j.minutes / 60)));
+    const energyCost = Math.max(1, Math.round(Number(j.load?.energy) || 1));
+    const payPerEnergy = Math.round((effPay / energyCost) * 10) / 10;
     const outSpec = jobOutputOf(j.id);
     const cSpec = jobCycleSpecOf(j);
+    const craft = jobCraftCategory(j);
+    const multKey = !(j.domain === 'driving' && isAviationJob(j)) ? `${j.domain}_pay_mult` : '';
+    const rawCityMult = multKey ? Number(townBuffs[multKey]) : 1;
+    const cityBoostPct = Number.isFinite(rawCityMult) && rawCityMult > 1 ? Math.round((rawCityMult - 1) * 100) : 0;
     const placeLabel = j.cities?.length
       ? `${j.cities.join('/')}限定`
       : (j.place === 'anywhere' ? '随地可接' : j.place === 'destination' ? '外地短活' : '本地');
+
+    const qualified = missing.length === 0;
+    const unmetReqs = requirements.filter((rq) => !rq.met);
+    const nearByGap = !qualified && unmetReqs.length > 0 && unmetReqs.every((rq) => rq.near);
+    const nearUnlock = nearByGap || (qualified && usingSharedRental);
+    const statusBucket: 'qualified' | 'near' | 'goal' = qualified ? 'qualified' : (nearByGap ? 'near' : 'goal');
+    const unlockDistance = qualified
+      ? (usingSharedRental ? 1 : 0)
+      : unmetReqs.reduce((acc, rq) => acc + rq.gap, 0) + unmetReqs.length * 5;
+    const eqInfo = j.equip ? findEquip(j.equip) : null;
+
     return {
       id: j.id,
       name: j.name,
@@ -4345,17 +4547,61 @@ export function buildCareerOverview(
       tierLabel: TIER_LABEL[j.tier],
       domain: j.domain,
       domainLabel: SKILL_DOMAIN_LABEL[j.domain] ?? j.domain,
+      craftKey: craft.key,
+      craftLabel: craft.fullLabel,
       basePay: j.pay,
       pay: effPay,
       hourlyPay,
       minutes: j.minutes,
+      energyCost,
+      payPerEnergy,
       place: placeLabel,
       ...(j.cities?.length ? { cities: j.cities } : {}),
+      isLocalCityJob,
+      cityBoostPct,
       ...(cSpec ? { cycleBonus: { shifts: cSpec.cycleShifts, bonus: cSpec.bonusAmount, windowDays: cSpec.windowDays, groupKey: cSpec.groupKey } } : {}),
+      ...(sharedRentalSpec ? {
+        sharedRental: {
+          equipId: sharedRentalSpec.equipId,
+          equipName: eqInfo?.name ?? sharedRentalSpec.equipId,
+          equipPrice: eqInfo ? Math.max(1, Math.round(eqInfo.price * eqMult)) : 0,
+          venueName: sharedRentalSpec.venueName,
+          fee: sharedRentalSpec.fee,
+          netPay: Math.max(1, baseEffPay - sharedRentalSpec.fee),
+          ownedPayCompare: baseEffPay + ownedGearBonusAmount,
+          ownedGearBonusAmount,
+        },
+      } : {}),
+      ...(usingSharedRental ? { usingSharedRental: true } : {}),
+      ...(hasOwnedGearBonus ? { hasOwnedGearBonus: true, ownedGearBonus } : {}),
       materialCost: j.materialCost ?? 0,
       outputName: outSpec?.name ?? '',
-      qualified: missing.length === 0,
+      qualified,
+      nearUnlock,
+      statusBucket,
+      unlockDistance,
+      requirements,
       missing,
+    };
+  });
+
+  const skillByDomain = new Map(skills.map((sk) => [sk.domain, sk]));
+  const craftMatrix = CAREER_CRAFT_ORDER.map((key) => {
+    const meta = CAREER_CRAFT_META[key];
+    const sk = skillByDomain.get(meta.skillDomain);
+    const matching = jobs.filter((jb) => jb.craftKey === key);
+    return {
+      key,
+      label: meta.label,
+      fullLabel: meta.fullLabel,
+      skillDomain: meta.skillDomain,
+      exp: sk?.exp ?? 0,
+      trained: sk?.trained ?? 0,
+      payMult: sk?.payMult ?? 1,
+      payBonusPct: sk?.payBonusPct ?? 0,
+      jobCount: matching.length,
+      qualifiedCount: matching.filter((jb) => jb.qualified).length,
+      odds: sk?.odds ?? qualityOdds(0, { trainedCount: 0, moodPolarity, luckBonus: buffs.qualityLuckBonus }),
     };
   });
 
@@ -4459,6 +4705,7 @@ export function buildCareerOverview(
     knowledge: know,
     certs,
     skills,
+    craftMatrix,
     gear,
     jobs,
     recipes,

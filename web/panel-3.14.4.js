@@ -1051,6 +1051,54 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 7px; margin-top: 6px; }
 .lf-skill-cell { padding: 6px 10px; border-radius: 9px; border: 1px solid var(--border-soft); background: var(--bg-canvas); display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .lf-skill-cell.active { border-color: var(--reed-border); background: var(--reed-soft); color: var(--reed-primary); font-weight: 650; }
+.lf-craft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 7px; }
+.lf-craft-matrix { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; margin-top: 4px; }
+.lf-craft-tile { appearance: none; font: inherit; text-align: left; padding: 7px 9px 6px; border-radius: 10px; border: 1px solid var(--border-soft); background: var(--bg-canvas); color: var(--text-primary); cursor: pointer; display: flex; flex-direction: column; gap: 3px; min-width: 0; transition: border-color .12s, background .12s; }
+.lf-craft-tile:hover { border-color: var(--reed-border); background: var(--bg-subtle); }
+.lf-craft-tile[data-on="1"] { border-color: var(--reed-primary); background: var(--reed-soft); }
+.lf-craft-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+.lf-craft-tile-nm { font-size: 12.5px; font-weight: 650; white-space: nowrap; flex-shrink: 0; }
+.lf-craft-tile-cnt { font-size: 10.5px; padding: 1px 5px; border-radius: 999px; background: var(--bg-subtle); color: var(--text-secondary); white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.lf-craft-tile[data-on="1"] .lf-craft-tile-cnt { background: var(--reed-primary); color: var(--text-on-accent); }
+.lf-craft-tile-sub { font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.lf-craft-bar { width: 100%; height: 3px; border-radius: 999px; background: var(--bg-subtle); overflow: hidden; margin-top: 2px; }
+.lf-craft-bar > i { display: block; height: 100%; border-radius: 999px; background: var(--reed-primary); }
+.lf-career-filter-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 9px; padding: 7px 9px; border-radius: 10px; border: 1px solid var(--border-soft); background: var(--bg-canvas); }
+.lf-seg-group { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; max-width: 100%; }
+.lf-seg-btn { appearance: none; font: inherit; font-size: 12px; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border-soft); background: var(--bg-card); color: var(--text-secondary); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.lf-seg-btn:hover { background: var(--bg-subtle); color: var(--text-primary); }
+.lf-seg-btn[data-on="1"] { border-color: var(--reed-primary); background: var(--reed-primary); color: var(--text-on-accent); font-weight: 650; }
+.lf-filter-right { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.lf-filter-right .lf-select { font-size: 12px; padding: 4px 8px; min-width: 0; max-width: 100%; }
+.lf-job-card { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 11px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 5px; cursor: pointer; transition: border-color .12s, background .12s; min-width: 0; }
+.lf-job-card:hover { border-color: var(--reed-border); }
+.lf-job-card.blocked { opacity: .9; }
+.lf-job-card.expanded { border-color: var(--reed-primary); background: var(--bg-card); }
+.lf-job-row1 { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.lf-job-title-wrap { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }
+.lf-job-title { font-size: 13px; font-weight: 650; color: var(--text-primary); word-break: break-word; }
+.lf-job-pay { font-size: 13px; font-weight: 700; color: var(--reed-primary); white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.lf-job-row2 { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.lf-job-row3 { font-size: 11.5px; line-height: 1.45; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.lf-job-row3.ok { color: var(--state-ok-text); }
+.lf-job-row3.gap { color: var(--state-warn); }
+.lf-job-chev { font-size: 11px; color: var(--text-muted); white-space: nowrap; flex-shrink: 0; }
+.lf-job-detail { margin-top: 4px; padding-top: 7px; border-top: 1px dashed var(--border-soft); display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--text-secondary); }
+.lf-job-req-list { display: flex; flex-direction: column; gap: 4px; }
+.lf-job-req-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.lf-job-req-row .ok { color: var(--state-ok-text); white-space: nowrap; flex-shrink: 0; }
+.lf-job-req-row .miss { color: var(--state-warn); white-space: nowrap; flex-shrink: 0; }
+.lf-job-compare { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border-soft); background: var(--bg-subtle); font-size: 11.5px; line-height: 1.55; color: var(--text-primary); }
+.lf-empty-recovery { padding: 14px 12px; border-radius: 10px; border: 1px dashed var(--border-soft); background: var(--bg-canvas); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.lf-readonly-foot { margin: 10px 2px 2px; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+.lf-chip { white-space: nowrap; flex-shrink: 0; }
+@media (max-width: 899px) {
+  .lf-craft-matrix { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .lf-craft-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lf-career-filter-bar { padding: 6px 7px; }
+}
 
 /* 公告条、职业/工坊/农牧卡 */
 .lf-notice-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--bg-card); margin-bottom: 9px; font-size: 12px; }
@@ -1060,8 +1108,6 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-mood-row .mt { flex: 1 1 auto; height: 6px; background: var(--bg-subtle); border-radius: 999px; overflow: hidden; }
 .lf-mood-row .mf { height: 100%; border-radius: 999px; }
 
-.lf-job-card { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 4px; }
-.lf-job-card.blocked { opacity: .82; }
 .lf-studio-card { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; background: var(--bg-canvas); display: flex; flex-direction: column; gap: 4px; }
 .lf-studio-card.ready { border-color: var(--state-ok-border); background: var(--state-ok-ready-bg); }
 .lf-buff-bar { background: var(--cash-own-bg); border: 1px solid var(--buff-bar-border); border-radius: 8px; padding: 7px 10px; margin-bottom: 8px; font-size: 12px; color: var(--buff-bar-text); }
@@ -1591,12 +1637,28 @@ function hydratePhotoImages(ctx, items, container, onOpenFactory, holderMap) {
 const FEATURE_GUIDE_STORAGE_KEY = 'life.featureGuideSeenVer';
 const FEATURE_GUIDE_ITEMS = Object.freeze([
   Object.freeze({
+    id: 'career_matrix',
+    title: '职业档案手艺矩阵与艺术系共享日租',
+    desc: '10 项手艺（音乐·声乐、美术·丹青独立拆分）合二为一筛选，支持「可接取 / 差一点 / 高阶目标」与精效排序；艺术三系未买断可零押金走共享场地日租，买断享 +8% 收益，对应学识超门槛 15 点报考音乐/美术/摄影证享五折奖学金。',
+    say: '对桌宠说：「看看职业档案里差一点就能接的活，先租共享场地接单或五折考艺文证」',
+    targetPanel: 'career',
+    targetSubTab: 'jobs',
+  }),
+  Object.freeze({
     id: 'festivals',
-    title: '2027 岁末年味与全年 23 节庆',
-    desc: '全年 23 个中外节庆与 29 道限定菜已就绪，除夕夜 22:00–02:00 守岁精力托底 25，次日补睡效率 +25%。',
-    say: '对桌宠说：「快过节了，做道应景的年菜吧」',
+    title: '全年 23 节庆与 14 天提前备料预告',
+    desc: '全年 23 个中外节庆与 29 道限定菜已就绪，未到窗口期可在菜谱页提前 14 天查备料清单，除夕夜 22:00–02:00 守岁精力托底 25，次日补睡效率 +25%。',
+    say: '对桌宠说：「快过节了，提前看看备料清单做道应景的节庆菜吧」',
     targetPanel: 'career',
     targetSubTab: 'workbenches',
+  }),
+  Object.freeze({
+    id: 'curiosity_heartbeat',
+    title: '零算力闲暇好奇心心跳与日预算守卫',
+    desc: '在状态舒适且无人打扰时，本地零算力评估闲暇兴致（默认仅影子观察不打扰，可按需切正式开启并设本地日预算守卫）。',
+    say: '对桌宠说：「闲下来时记几条想做的小念头，有兴致时自己安排」',
+    targetPanel: 'extensions',
+    targetSubTab: 'prefs',
   }),
   Object.freeze({
     id: 'cities',
@@ -1613,22 +1675,6 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
     say: '对桌宠说：「开个同城茶会」或「逛逛聚会池」',
     targetPanel: 'growth',
     targetSubTab: 'social',
-  }),
-  Object.freeze({
-    id: 'dlc3',
-    title: '三期职业学院官方扩展包',
-    desc: '开启后解锁四大专业课程、执业资格考场、双槽工具与带薪休整额。',
-    say: '对桌宠说：「查查今天职业学院开什么课和考场」',
-    targetPanel: 'extensions',
-    targetSubTab: 'official',
-  }),
-  Object.freeze({
-    id: 'nav',
-    title: '导航整理：6 主页签清爽收口',
-    desc: '「日程与规划」已迁入「此刻」二级子页；「农牧场」已迁入「家园」二级子页；每页右上角保留 1 个汇总 ? 帮助抽屉。',
-    say: '可直接点下方直达「日程与规划」或「农牧场」',
-    targetPanel: 'now',
-    targetSubTab: 'schedule',
   }),
 ]);
 
@@ -2228,7 +2274,7 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
 /* ---------------- 城市特色识别辅助 ---------------- */
 function normCityKey(s) {
   const c = String(s || '').trim().replace(/[市省区县]$/, '');
-  if (!c || c === '芦花塘') return '兰州';
+  if (!c || c === '\u82a6\u82b1\u5858') return '兰州';
   return c;
 }
 
@@ -3106,13 +3152,13 @@ const HELP_TOPICS = Object.freeze({
     ],
   }),
   career_profile: Object.freeze({
-    title: '资质、手艺、装备保养与周期进度',
-    what: '汇总桌宠当前的执业证书、九大手艺熟练度、已购专业装备与保养耐久度，以及连续上班的周期奖金进度。',
+    title: '资质、手艺矩阵、共享日租与周期进度',
+    what: '汇总桌宠当前的执业证书、10 项真实手艺熟练度（音乐·声乐与美术·丹青独立拆分）、专业装备保养与连续出工周期奖金。',
     how: [
-      '证书影响高薪岗位准入，到期前可轻额续期；装备与私家车使用多次后需保养才能保持最佳状态。',
-      '把手艺熟练度和装备进度折算进来，决定桌宠在工坊与出工时出「良品 / 精品 / 臻品」的概率。',
-      '本区为只读总览，考证、买装备、保养和出工都由桌宠在聊天中按自身条件自主安排。',
-      '城邦加成里的地面驾驶薪酬仅适用于配送、网约车、代驾、路测与定制包车，不含航空飞行岗。',
+      '艺术三系（音乐、美术、影像）8 件器材未买断时，可零押金走共享场地器材日租接活（完工从报酬抵扣），买断自有后免租并额外享 +8% 收益。',
+      '报考音乐执业证、美术执业证或摄影证时，若对应领域学识超出门槛 15 点及以上，自动享报名费五折艺文奖学金（仅扣自有资金）。',
+      '点击顶部手艺瓦片可直接按单一手艺筛选岗位；再配合「全部 / 可接取 / 差一点 / 高阶目标」与精效排序快速定位下一步冲刺目标。',
+      '本页为只读总览，考证、买装备、保养和出工都由桌宠在聊天中按自身条件自主安排。',
     ],
   }),
   career_city_featured: Object.freeze({
@@ -3125,12 +3171,12 @@ const HELP_TOPICS = Object.freeze({
     ],
   }),
   career_available_jobs: Object.freeze({
-    title: '当前可接职业列表',
-    what: '按日薪从高到低筛选展示桌宠现在就能干的营生，以及尚未满足条件、暂不能接的岗位及具体缺口。',
+    title: '职业筛选与门槛对照抽屉',
+    what: '按手艺类别、解锁状态（可接取 / 差一点 / 高阶目标）、本城加成与周期奖组合筛选，点击任一职业卡片原位展开详细门槛与共享日租对比。',
     how: [
-      '可用上方胶囊按「全部领域 / 城市特色 / 原八大域 / 文化艺术」或「仅看带周期奖金」快速过滤。',
-      '每张岗位卡标明了日薪、城市限定与周期绩效；若某岗位在下方未解锁列表里，会直接写清差什么证书或装备。',
-      '面板不提供代上班按钮，想建议桌宠尝试某份工作，在聊天里提一句即可。',
+      '「差一点」会聚拢仅差少量工龄（5 天内）、见识/学识（10 点内）或正走共享日租过渡的岗位，便于规划近期目标。',
+      '排序支持按「日薪降序 / 精效优先 / 离解锁最近」切换，方便结合当下精力余额挑活。',
+      '面板不提供代上班、代租器材或代考证按钮，想建议桌宠尝试某份工作，在聊天里提一句即可。',
     ],
   }),
   career_studios: Object.freeze({
@@ -6364,9 +6410,12 @@ const panels = {
         const modal = createViewerModal(wrap);
 
         let subTab = (ctx && ctx.initialSubTab) || 'jobs';
-        let jobFilter = 'all';
+        let craftFilter = 'all';
+        let statusFilter = 'all';
+        let onlyCityBoost = false;
         let onlyCycle = false;
-        let blockedOpen = false;
+        let jobSort = 'pay';
+        const expandedJobIds = new Set();
         let studioTab = (ctx && ctx.initialStudioTab) || 'cooking';
         let recipeTab = 'all';
         let onlyUnlockedRecipes = false;
@@ -6609,6 +6658,50 @@ const panels = {
           if (d.ownedSpecialties && d.ownedSpecialties.length) {
             wChips.append(el('span', 'lf-chip city', `随身特产 ${d.ownedSpecialties.length} 件`));
           }
+          const CYCLE_GROUP_CN = {
+            cert_caregiver: '护工周期', cert_chef: '厨师周期', cert_guide: '导游周期',
+            cert_tea: '茶艺咖啡周期', cert_garden: '园艺花艺周期', cert_electrician: '电工周期',
+            cert_driver: '驾驶周期', cert_photo: '摄影周期', cert_social: '社工周期',
+            cert_nurse: '护士周期', cert_teacher: '教师周期', cert_accountant: '会计周期',
+            cert_doctor: '医师周期', cert_pilot_ppl: '私照飞行周期', cert_pilot_cpl: '商照飞行周期',
+            cert_arts: '艺文执业周期',
+          };
+          const CRAFT_DEF_FALLBACK = [
+            { key: 'cooking', label: '烹饪', fullLabel: '烹饪', skillDomain: 'cooking' },
+            { key: 'photo', label: '影像', fullLabel: '影像', skillDomain: 'photo' },
+            { key: 'writing', label: '文字', fullLabel: '文字', skillDomain: 'writing' },
+            { key: 'craft', label: '手作', fullLabel: '手作', skillDomain: 'craft' },
+            { key: 'music', label: '音乐', fullLabel: '音乐·声乐', skillDomain: 'arts' },
+            { key: 'art', label: '美术', fullLabel: '美术·丹青', skillDomain: 'arts' },
+            { key: 'labor', label: '体力', fullLabel: '体力', skillDomain: 'labor' },
+            { key: 'social', label: '交际', fullLabel: '交际', skillDomain: 'social' },
+            { key: 'admin', label: '办事', fullLabel: '办事', skillDomain: 'admin' },
+            { key: 'driving', label: '驾驶', fullLabel: '驾驶', skillDomain: 'driving' },
+          ];
+          const TIER_SHORT_CN = { odd: '零工', skilled: '熟练', certified: '有证', professional: '专业' };
+          const skillLevelName = (exp) => {
+            const v = Number(exp || 0);
+            if (v >= 85) return '大师';
+            if (v >= 60) return '行家';
+            if (v >= 35) return '熟手';
+            if (v >= 12) return '入门';
+            return '初学';
+          };
+          const inferCraftKey = (jb) => {
+            if (jb.craftKey) return jb.craftKey;
+            if (jb.domain !== 'arts') return jb.domain || 'labor';
+            const idStr = String(jb.id || '');
+            const nmStr = String(jb.name || jb.label || '');
+            if (/^arts_(singer|piano|guitar|percussion)_/.test(idStr) || /音乐|歌手|弹唱|钢琴|吉他|乐队|弦乐|打击乐|调音|录音棚|主唱/.test(nmStr)) return 'music';
+            return 'art';
+          };
+          const inferCraftLabel = (jb) => {
+            if (jb.craftLabel) return jb.craftLabel;
+            const k = inferCraftKey(jb);
+            const found = CRAFT_DEF_FALLBACK.find((x) => x.key === k);
+            return found ? found.fullLabel : (jb.domainLabel || '其他');
+          };
+
           const jp = d.jobCycleProgress || c.jobCycleProgress;
           if (jp && jp.jobId) {
             wChips.append(el('span', 'lf-chip good', `当前周期：${jp.jobLabel || '当前岗位'} · ${jp.shiftsDone || 0}/${jp.requiredShifts || 3} 班（奖 ¥${jp.bonusAmount || 0}）`));
@@ -6619,24 +6712,317 @@ const panels = {
               const matchJob = (c.jobs || []).find((jb) => jb.cycleBonus && jb.cycleBonus.groupKey === gKey);
               const req = matchJob?.cycleBonus?.shifts || 3;
               const bonus = matchJob?.cycleBonus?.bonus || 0;
-              wChips.append(el('span', 'lf-chip good', `周期进度：${gKey.replace(/^cert_/, '')} · ${entry.shiftsDone || 0}/${req} 班${bonus ? `（奖 ¥${bonus}）` : ''}`));
+              const gLabel = CYCLE_GROUP_CN[gKey] || (matchJob ? `${matchJob.name}周期` : '执业周期');
+              wChips.append(el('span', 'lf-chip good', `${gLabel}：${entry.shiftsDone || 0}/${req} 班${bonus ? `（奖 ¥${bonus}）` : ''}`));
             }
           }
           warnCard.append(wChips);
 
-          if (c.skills && c.skills.length) {
-            const skSec = el('div', 'lf-subsec');
-            skSec.append(el('div', 'lf-subh', '九大手艺熟练度（出工与实操培训积累，提升该领域日薪与四档品质出率；悬停看概率）'));
-            const skGrid = el('div', 'lf-skill-grid');
-            for (const sk of c.skills) {
-              const cell = el('div', 'lf-skill-cell' + (sk.exp > 0 ? ' active' : ''));
-              const rightTxt = `${sk.exp}${sk.payBonusPct > 0 ? ` · +${sk.payBonusPct}%` : ''}${sk.trained > 0 ? ` (${sk.trained}课)` : ''}`;
-              cell.append(el('span', null, sk.label), el('span', null, rightTxt));
-              cell.title = `品质概率：普通${sk.odds?.common ?? 76}% / 良品${sk.odds?.good ?? 18}% / 精品${sk.odds?.fine ?? 5}% / 臻品${sk.odds?.exquisite ?? 1}%`;
-              skGrid.append(cell);
+          const curCityKey = normCityKey(d.currentCity || (d.town && d.town.name) || '兰州');
+          const getJobName = (jb) => jb.name || jb.label || '未命名岗位';
+          const getJobPay = (jb) => Number(jb.pay ?? jb.daily ?? 0);
+          const getJobEnergy = (jb) => Math.max(1, Number(jb.energyCost || 30));
+          const getJobPayPerEnergy = (jb) => Number(jb.payPerEnergy || (Math.round((getJobPay(jb) / getJobEnergy(jb)) * 10) / 10));
+          const isJobOpen = (jb) => (typeof jb.qualified === 'boolean' ? jb.qualified : jb.canDo !== false);
+          const isJobNear = (jb) => {
+            if (typeof jb.nearUnlock === 'boolean') return jb.nearUnlock;
+            return Boolean(jb.usingSharedRental || jb.statusBucket === 'near');
+          };
+          const isJobCityBoosted = (jb) => Boolean(jb.isLocalCityJob || Number(jb.cityBoostPct || 0) > 0 || (Array.isArray(jb.cities) && jb.cities.some((ct) => normCityKey(ct) === curCityKey)));
+          const getJobMissing = (jb) => (Array.isArray(jb.missing) && jb.missing.length ? jb.missing : (Array.isArray(jb.blockReasons) && jb.blockReasons.length ? jb.blockReasons : ['条件未达']));
+          const getJobTierLabel = (jb) => TIER_SHORT_CN[jb.tier] || (jb.tierLabel === '熟练工' ? '熟练' : (jb.tierLabel || '零工'));
+
+          // --- 10 项真实手艺熟练度矩阵（合二为一：熟练度展示 + 岗位筛选） ---
+          const matrixRows = Array.isArray(c.craftMatrix) && c.craftMatrix.length
+            ? c.craftMatrix
+            : CRAFT_DEF_FALLBACK.map((meta) => {
+                const sk = (c.skills || []).find((s) => s.domain === meta.skillDomain);
+                const matched = jList.filter((jb) => inferCraftKey(jb) === meta.key);
+                return {
+                  key: meta.key,
+                  label: meta.label,
+                  fullLabel: meta.fullLabel,
+                  skillDomain: meta.skillDomain,
+                  exp: sk ? Number(sk.exp || 0) : 0,
+                  trained: sk ? Number(sk.trained || 0) : 0,
+                  payBonusPct: sk ? Number(sk.payBonusPct || 0) : 0,
+                  jobCount: matched.length,
+                  qualifiedCount: matched.filter(isJobOpen).length,
+                  odds: sk ? sk.odds : null,
+                };
+              });
+
+          const matrixSec = el('div', 'lf-subsec');
+          matrixSec.setAttribute('data-craft-matrix-sec', '1');
+          const mHead = el('div', 'lf-craft-head');
+          const allCraftBtn = el('button', 'lf-seg-btn', `全部手艺 (${jList.length})`);
+          allCraftBtn.type = 'button';
+          allCraftBtn.setAttribute('data-craft-filter', 'all');
+          if (craftFilter === 'all') allCraftBtn.setAttribute('data-on', '1');
+          allCraftBtn.addEventListener('click', () => { craftFilter = 'all'; render(lastSnap); });
+          mHead.append(el('div', 'lf-subh', '手艺熟练度矩阵（点击手艺筛选岗位，悬停看品质出率）'), allCraftBtn);
+          matrixSec.append(mHead);
+
+          const skGrid = el('div', 'lf-skill-grid lf-craft-matrix');
+          skGrid.setAttribute('data-craft-matrix', '1');
+          for (const tile of matrixRows) {
+            const btn = el('button', 'lf-craft-tile');
+            btn.type = 'button';
+            btn.setAttribute('data-craft-tile', tile.key);
+            if (craftFilter === tile.key) btn.setAttribute('data-on', '1');
+            const topRow = el('div', 'lf-craft-tile-top');
+            topRow.append(
+              el('span', 'lf-craft-tile-nm', tile.label),
+              el('span', 'lf-craft-tile-cnt', `${tile.jobCount}岗`),
+            );
+            const expNum = Math.round(Number(tile.exp || 0) * 10) / 10;
+            const subTxt = `${skillLevelName(expNum)} · ${expNum}${tile.payBonusPct > 0 ? ` · +${tile.payBonusPct}%` : ''}`;
+            const bar = el('div', 'lf-craft-bar');
+            const fill = el('i', null);
+            fill.style.width = `${Math.max(0, Math.min(100, expNum))}%`;
+            bar.append(fill);
+            btn.append(topRow, el('div', 'lf-craft-tile-sub', subTxt), bar);
+            const odds = tile.odds || {};
+            btn.title = `${tile.fullLabel} · 可接 ${tile.qualifiedCount}/${tile.jobCount} 岗 · 品质出率：普通${odds.common ?? 76}% / 良品${odds.good ?? 18}% / 精品${odds.fine ?? 5}% / 臻品${odds.exquisite ?? 1}%`;
+            btn.addEventListener('click', () => {
+              craftFilter = craftFilter === tile.key ? 'all' : tile.key;
+              render(lastSnap);
+            });
+            skGrid.append(btn);
+          }
+          matrixSec.append(skGrid);
+          warnCard.append(matrixSec);
+
+          // --- 轻量次级筛选条（状态分段 + 本城加成 + 周期奖 + 排序） ---
+          const filterBar = el('div', 'lf-career-filter-bar');
+          filterBar.setAttribute('data-career-filter-bar', '1');
+          const segGroup = el('div', 'lf-seg-group');
+          for (const [sk, sl] of [['all', '全部'], ['qualified', '可接取'], ['near', '差一点'], ['goal', '高阶目标']]) {
+            const sb = el('button', 'lf-seg-btn', sl);
+            sb.type = 'button';
+            sb.setAttribute('data-status-filter', sk);
+            if (statusFilter === sk) sb.setAttribute('data-on', '1');
+            sb.addEventListener('click', () => { statusFilter = sk; render(lastSnap); });
+            segGroup.append(sb);
+          }
+          const rightBar = el('div', 'lf-filter-right');
+          const cityBtn = el('button', 'lf-seg-btn', onlyCityBoost ? '✓ 仅看本城加成' : '仅看本城加成');
+          cityBtn.type = 'button';
+          cityBtn.setAttribute('data-city-boost-toggle', '1');
+          if (onlyCityBoost) cityBtn.setAttribute('data-on', '1');
+          cityBtn.addEventListener('click', () => { onlyCityBoost = !onlyCityBoost; render(lastSnap); });
+
+          const cycBtn = el('button', 'lf-seg-btn', onlyCycle ? '✓ 带周期奖' : '带周期奖');
+          cycBtn.type = 'button';
+          cycBtn.setAttribute('data-cycle-toggle', '1');
+          if (onlyCycle) cycBtn.setAttribute('data-on', '1');
+          cycBtn.addEventListener('click', () => { onlyCycle = !onlyCycle; render(lastSnap); });
+
+          const sortSel = el('select', 'lf-select');
+          sortSel.setAttribute('aria-label', '岗位排序方式');
+          sortSel.setAttribute('data-job-sort', '1');
+          for (const [sv, sl] of [['pay', '日薪降序'], ['efficiency', '精效优先'], ['closest', '离解锁最近']]) {
+            const opt = el('option', null, sl);
+            opt.value = sv;
+            if (jobSort === sv) opt.selected = true;
+            sortSel.append(opt);
+          }
+          sortSel.addEventListener('change', () => { jobSort = sortSel.value || 'pay'; render(lastSnap); });
+
+          rightBar.append(cityBtn, cycBtn, sortSel);
+          filterBar.append(segGroup, rightBar);
+          warnCard.append(filterBar);
+
+          // --- 按组合条件过滤与排序 ---
+          const filteredJobs = jList.filter((jb) => {
+            if (craftFilter !== 'all' && inferCraftKey(jb) !== craftFilter) return false;
+            const open = isJobOpen(jb);
+            const near = isJobNear(jb);
+            if (statusFilter === 'qualified' && !open) return false;
+            if (statusFilter === 'near' && !near) return false;
+            if (statusFilter === 'goal' && (open || near)) return false;
+            if (onlyCityBoost && !isJobCityBoosted(jb)) return false;
+            if (onlyCycle && !jb.cycleBonus) return false;
+            return true;
+          }).sort((a, b) => {
+            if (jobSort === 'efficiency') {
+              const diff = getJobPayPerEnergy(b) - getJobPayPerEnergy(a);
+              if (Math.abs(diff) > 0.01) return diff;
+              return getJobPay(b) - getJobPay(a);
             }
-            skSec.append(skGrid);
-            warnCard.append(skSec);
+            if (jobSort === 'closest') {
+              const da = Number.isFinite(Number(a.unlockDistance)) ? Number(a.unlockDistance) : (isJobOpen(a) ? 0 : 99);
+              const db = Number.isFinite(Number(b.unlockDistance)) ? Number(b.unlockDistance) : (isJobOpen(b) ? 0 : 99);
+              if (da !== db) return da - db;
+              return getJobPay(b) - getJobPay(a);
+            }
+            return getJobPay(b) - getJobPay(a);
+          });
+
+          const listHead = el('div', 'lf-mkt-head');
+          const activeTile = craftFilter === 'all' ? null : matrixRows.find((x) => x.key === craftFilter);
+          listHead.append(el('div', 'lf-subh', `${activeTile ? `${activeTile.fullLabel} · ` : ''}匹配岗位（共 ${filteredJobs.length} 项 · 点击卡片展开详情）`));
+          warnCard.append(listHead);
+
+          if (filteredJobs.length === 0) {
+            const rec = el('div', 'lf-empty-recovery');
+            rec.setAttribute('data-career-empty-recovery', '1');
+            rec.append(el('strong', null, '当前筛选组合下暂无匹配岗位'));
+            const closestCand = [...jList]
+              .filter((jb) => !isJobOpen(jb))
+              .sort((a, b) => (Number(a.unlockDistance ?? 99) - Number(b.unlockDistance ?? 99)) || (getJobPay(b) - getJobPay(a)))[0];
+            const hintTxt = closestCand
+              ? `当前条件下未命中任何岗位；最近可冲刺目标为「${getJobName(closestCand)}」（¥${getJobPay(closestCand)}/天 · ${getJobMissing(closestCand).slice(0, 2).join('；')}）。`
+              : '当前条件下未命中任何岗位，可放宽筛选条件继续浏览。';
+            rec.append(el('div', 'lf-sec', hintTxt));
+            const recOps = el('div', 'lf-chips');
+            const toNearBtn = el('button', 'lf-btn sm primary', '改看「差一点」');
+            toNearBtn.type = 'button';
+            toNearBtn.setAttribute('data-empty-to-near', '1');
+            toNearBtn.addEventListener('click', () => {
+              statusFilter = 'near';
+              onlyCityBoost = false;
+              onlyCycle = false;
+              render(lastSnap);
+            });
+            const resetBtn = el('button', 'lf-btn sm', '重置筛选');
+            resetBtn.type = 'button';
+            resetBtn.setAttribute('data-empty-reset', '1');
+            resetBtn.addEventListener('click', () => {
+              craftFilter = 'all';
+              statusFilter = 'all';
+              onlyCityBoost = false;
+              onlyCycle = false;
+              jobSort = 'pay';
+              render(lastSnap);
+            });
+            recOps.append(toNearBtn, resetBtn);
+            rec.append(recOps);
+            warnCard.append(rec);
+          } else {
+            const buildJobCard = (jb) => {
+              const openOk = isJobOpen(jb);
+              const jobKey = String(jb.id || getJobName(jb));
+              const isExp = expandedJobIds.has(jobKey);
+              const cLock = Array.isArray(jb.cities) && jb.cities.length ? jb.cities.join('/') : '';
+              const localFeat = isJobCityBoosted(jb);
+              const jc = el('div', `lf-job-card${openOk ? '' : ' blocked'}${localFeat ? ' city-featured' : ''}${isExp ? ' expanded' : ''}`);
+              jc.setAttribute('data-job-card', jobKey);
+              jc.setAttribute('role', 'button');
+              jc.setAttribute('tabindex', '0');
+              jc.setAttribute('aria-expanded', isExp ? 'true' : 'false');
+              const toggleCard = () => {
+                if (expandedJobIds.has(jobKey)) expandedJobIds.delete(jobKey);
+                else expandedJobIds.add(jobKey);
+                render(lastSnap);
+              };
+              jc.addEventListener('click', toggleCard);
+              jc.addEventListener('keydown', (e) => {
+                if (e && (e.key === 'Enter' || e.key === ' ')) {
+                  if (typeof e.preventDefault === 'function') e.preventDefault();
+                  toggleCard();
+                }
+              });
+
+              // 行 1：岗位名 + 档位中文标 + 本城加成轻标 + 右对齐日薪
+              const r1 = el('div', 'lf-job-row1');
+              const tWrap = el('div', 'lf-job-title-wrap');
+              tWrap.append(
+                el('span', 'lf-job-title', getJobName(jb)),
+                el('span', 'lf-chip', getJobTierLabel(jb)),
+              );
+              if (Number(jb.cityBoostPct || 0) > 0) {
+                tWrap.append(el('span', 'lf-chip city', `本城 +${jb.cityBoostPct}%`));
+              } else if (cLock) {
+                tWrap.append(el('span', 'lf-chip city', jb.isLocalCityJob ? `本城特色·${cLock}` : `异城特色·${cLock}`));
+              }
+              r1.append(tWrap, el('span', 'lf-job-pay', `¥${getJobPay(jb)}/天`));
+              jc.append(r1);
+
+              // 行 2：手艺归属 + 耗精与精效 + 共享日租/自有加成/周期奖轻标
+              const r2 = el('div', 'lf-job-row2');
+              r2.append(el('span', null, `${inferCraftLabel(jb)} · 耗精 ${getJobEnergy(jb)} · 精效 ${getJobPayPerEnergy(jb)}`));
+              if (jb.usingSharedRental && jb.sharedRental) {
+                r2.append(el('span', 'lf-chip info', '共享日租可用'));
+              } else if (jb.hasOwnedGearBonus) {
+                r2.append(el('span', 'lf-chip good', '自有器材 +8%'));
+              }
+              if (jb.cycleBonus) {
+                r2.append(el('span', 'lf-chip good', `${jb.cycleBonus.shifts}班/+¥${jb.cycleBonus.bonus}`));
+              }
+              jc.append(r2);
+
+              // 行 3：可接态或 1–2 项最紧迫缺口摘要
+              const r3 = el('div', `lf-job-row3 ${openOk ? 'ok' : 'gap'}`);
+              const statusTxt = openOk
+                ? (jb.usingSharedRental && jb.sharedRental
+                    ? `共享日租可接（${jb.sharedRental.venueName} -¥${jb.sharedRental.fee}，净得约 ¥${jb.sharedRental.netPay}）`
+                    : '可直接出工')
+                : `还差：${getJobMissing(jb).slice(0, 2).join('；')}`;
+              r3.append(el('span', null, statusTxt), el('span', 'lf-job-chev', isExp ? '收起 ▴' : '详情 ▾'));
+              jc.append(r3);
+
+              // 第 2 级展开详情抽屉（只读，绝无任何代操作按钮）
+              if (isExp) {
+                const det = el('div', 'lf-job-detail');
+                det.setAttribute('data-job-detail', jobKey);
+                const reqs = Array.isArray(jb.requirements) ? jb.requirements : [];
+                if (reqs.length) {
+                  const reqList = el('div', 'lf-job-req-list');
+                  for (const rq of reqs) {
+                    const rr = el('div', 'lf-job-req-row');
+                    rr.append(
+                      el('span', null, `${rq.label}：当前 ${rq.current} / 要求 ${rq.required}`),
+                      el('span', rq.met ? 'ok' : 'miss', rq.met ? '已达标' : '未满足'),
+                    );
+                    reqList.append(rr);
+                  }
+                  det.append(reqList);
+                } else {
+                  det.append(el('div', null, '门槛对照：无前置门槛，满足体力与所在地点即可出工。'));
+                }
+                if (jb.sharedRental) {
+                  const sr = jb.sharedRental;
+                  const cmp = el('div', 'lf-job-compare');
+                  cmp.textContent = `器材方案对比（${sr.equipName}，买断 ¥${sr.equipPrice}）：`
+                    + `共享日租走「${sr.venueName}」零押金抵扣 -¥${sr.fee}，当班净得约 ¥${sr.netPay}；`
+                    + `买断自有后免日租并享 +8% 收益（+¥${sr.ownedGearBonusAmount}），当班日薪升至 ¥${sr.ownedPayCompare}。`;
+                  det.append(cmp);
+                }
+                const extraParts = [];
+                if (jb.minutes) extraParts.push(`单班工时 ${jb.minutes} 分钟`);
+                if (Number(jb.materialCost || 0) > 0) extraParts.push(`垫付成本 ¥${jb.materialCost}`);
+                if (jb.place) extraParts.push(`地点口径：${jb.place}`);
+                if (jb.cycleBonus) extraParts.push(`周期绩效：${jb.cycleBonus.windowDays} 天内满 ${jb.cycleBonus.shifts} 班另奖 ¥${jb.cycleBonus.bonus}`);
+                if (jb.outputName) extraParts.push(`完工副产：${jb.outputName}`);
+                if (extraParts.length) det.append(el('div', null, extraParts.join(' · ')));
+                jc.append(det);
+              }
+              return jc;
+            };
+
+            const INITIAL_VISIBLE_JOBS = 24;
+            const jobGrid = el('div', 'lf-grid2');
+            jobGrid.setAttribute('data-career-job-grid', '1');
+            for (const jb of filteredJobs.slice(0, INITIAL_VISIBLE_JOBS)) {
+              jobGrid.append(buildJobCard(jb));
+            }
+            warnCard.append(jobGrid);
+
+            if (filteredJobs.length > INITIAL_VISIBLE_JOBS) {
+              const restJobs = filteredJobs.slice(INITIAL_VISIBLE_JOBS);
+              const moreFold = el('details', 'lf-fold');
+              moreFold.style.marginTop = '9px';
+              const moreSum = el('summary', null, `其余匹配岗位（共 ${restJobs.length} 项）`);
+              const moreHint = el('span', 'hint');
+              moreSum.append(moreHint);
+              const moreGrid = el('div', 'lf-grid2');
+              moreGrid.style.marginTop = '8px';
+              for (const jb of restJobs) moreGrid.append(buildJobCard(jb));
+              moreFold.append(moreSum, moreGrid);
+              bindFoldState(moreFold, foldOpen, 'blocked', moreHint, '点击展开岗位表', '点击收起岗位表');
+              warnCard.append(moreFold);
+            }
           }
 
           if (c.gear && c.gear.length) {
@@ -6671,7 +7057,7 @@ const panels = {
 
             if (!foldOpen.gear) {
               if (!ownedGear.length) {
-                gearSec.append(el('p', 'lf-muted', '暂未购置专业装备；展开全部装备可按分类查看价格与用途。'));
+                gearSec.append(el('p', 'lf-muted', '暂未购置专业装备；艺术三系未买断时可零押金走共享场地日租过渡，展开全部装备可看明细。'));
               } else {
                 const gGrid = el('div', 'lf-gear-grid');
                 for (const eq of ownedGear) gGrid.append(makeGearCard(eq));
@@ -6728,10 +7114,14 @@ const panels = {
                 const topC = el('div', 'lf-mkt-head');
                 topC.append(el('strong', null, `${ct.owned ? '✓ ' : ''}${ct.name}`), el('span', ct.owned ? 'lf-chip good' : 'lf-chip', ct.owned ? (typeof ct.daysLeft === 'number' ? `复审剩${ct.daysLeft}天` : '已持') : `过率 ${ct.chancePct || 0}%`));
                 box.append(topC);
+                if (ct.scholarship && !ct.owned) {
+                  box.append(el('span', 'lf-chip good', `学识充沛触发艺文奖学金五折（¥${ct.price} / 原 ¥${ct.basePrice || 380}）`));
+                }
                 const domLbl = ct.domainLabel || '通识';
                 const domVal = ct.domainKnowledge ?? 0;
                 const prepVal = ct.prepScore ?? (d.knowledge ?? 0);
-                box.append(el('span', 'lf-muted', `报名 ¥${ct.price}${ct.minutes ? ` · 考${ct.minutes}分` : ''} · 主修 ${domLbl}(${domVal}) · 备考 ${prepVal}/${ct.need}${ct.unlockJobs && ct.unlockJobs.length ? ` · 解锁 ${ct.unlockJobs.slice(0, 2).join('、')}` : ''}`));
+                const feeTxt = ct.scholarship && !ct.owned ? `报名 ¥${ct.price}（原 ¥${ct.basePrice || 380}）` : `报名 ¥${ct.price}`;
+                box.append(el('span', 'lf-muted', `${feeTxt}${ct.minutes ? ` · 考${ct.minutes}分` : ''} · 主修 ${domLbl}(${domVal}) · 备考 ${prepVal}/${ct.need}${ct.unlockJobs && ct.unlockJobs.length ? ` · 解锁 ${ct.unlockJobs.slice(0, 2).join('、')}` : ''}`));
                 box.title = `备考分 = ${domLbl}学识(${domVal})×2 + 独立见识(${d.knowledge ?? 0}) = ${prepVal}，达标线 ${ct.need}`;
                 cGrid.append(box);
               }
@@ -6739,10 +7129,8 @@ const panels = {
             }
             warnCard.append(certSec);
           }
-          warnCard.append(el('p', 'lf-note-line', '在对话里说「去考XX证」「去接活打工」「找老师上培训课」即可由桌宠自主安排。'));
           jobsSec.append(warnCard);
 
-          const curCityKey = normCityKey(d.currentCity || (d.town && d.town.name) || '兰州');
           const allSpecs = Array.isArray(d.citySpecialties) ? d.citySpecialties : [];
           const ownedSpecMap = new Map((Array.isArray(d.ownedSpecialties) ? d.ownedSpecialties : []).map((x) => [x.id, x]));
           const localSpecs = allSpecs.filter((sp) => normCityKey(sp.city) === curCityKey);
@@ -6765,8 +7153,8 @@ const panels = {
             cityFeatCard.append(el('div', 'lf-subh', `📌 ${curCityKey}特色职业 (${localCityJobs.length})`));
             const cjChips = el('div', 'lf-chips');
             for (const jb of localCityJobs) {
-              const openOk = typeof jb.qualified === 'boolean' ? jb.qualified : jb.canDo !== false;
-              const ch = el('span', openOk ? 'lf-chip city' : 'lf-chip warn', `🏙️ ${jb.name || jb.label} · ¥${jb.pay ?? jb.daily ?? 0}/天${openOk ? '（可接）' : ''}`);
+              const openOk = isJobOpen(jb);
+              const ch = el('span', openOk ? 'lf-chip city' : 'lf-chip warn', `🏙️ ${getJobName(jb)} · ¥${getJobPay(jb)}/天${openOk ? '（可接）' : ''}`);
               ch.title = (jb.missing && jb.missing.length) ? `还差：${jb.missing.join('；')}` : '当前符合条件，可直接出工';
               cjChips.append(ch);
             }
@@ -6807,81 +7195,7 @@ const panels = {
             cityFeatCard.append(allSpGrid);
           }
           jobsSec.append(cityFeatCard);
-
-          const filterCard = el('div', 'lf-card');
-          const fRow = el('div', 'lf-tabs');
-          for (const [fk, fl] of [['all', '全部领域'], ['city', '🏙️ 城市特色职业'], ['base', '原八大域'], ['arts', '文化艺术（音乐/美术）']]) {
-            const b = el('button', 'lf-btn sm lf-tab', fl);
-            b.type = 'button';
-            if (jobFilter === fk) b.setAttribute('data-on', '1');
-            b.addEventListener('click', () => { jobFilter = fk; render(lastSnap); });
-            fRow.append(b);
-          }
-          const cycBtn = el('button', 'lf-btn sm lf-tab', onlyCycle ? '✓ 仅看带周期奖金' : '筛选带周期奖金');
-          cycBtn.type = 'button';
-          if (onlyCycle) cycBtn.setAttribute('data-on', '1');
-          cycBtn.addEventListener('click', () => { onlyCycle = !onlyCycle; render(lastSnap); });
-          fRow.append(cycBtn);
-          filterCard.append(fRow);
-
-          const getJobName = (jb) => jb.name || jb.label || jb.id;
-          const getJobPay = (jb) => Number(jb.pay ?? jb.daily ?? 0);
-          const isJobOpen = (jb) => (typeof jb.qualified === 'boolean' ? jb.qualified : jb.canDo !== false);
-          const getJobMissing = (jb) => jb.missing || jb.blockReasons || jb.reasons || ['条件未达'];
-
-          const filtered = jList.filter((jb) => {
-            if (jobFilter === 'city' && !(Array.isArray(jb.cities) && jb.cities.length)) return false;
-            if (jobFilter === 'arts' && jb.domain !== 'arts') return false;
-            if (jobFilter === 'base' && jb.domain === 'arts') return false;
-            if (onlyCycle && !jb.cycleBonus) return false;
-            return true;
-          });
-          const canDo = filtered.filter((jb) => isJobOpen(jb)).sort((a, b) => getJobPay(b) - getJobPay(a));
-          const blocked = filtered.filter((jb) => !isJobOpen(jb)).sort((a, b) => getJobPay(b) - getJobPay(a));
-
-          const cityLockOf = (jb) => (Array.isArray(jb.cities) && jb.cities.length ? jb.cities.join('/') : (jb.cityLock || ''));
-          const isLocalCityJob = (jb) => Array.isArray(jb.cities) && jb.cities.some((ct) => normCityKey(ct) === curCityKey);
-
-          filterCard.append(headingWithHelp('h3', `当前可接（共 ${canDo.length} 项 · 按日薪降序）`, 'career_available_jobs', modal));
-          const canGrid = el('div', 'lf-grid2');
-          for (const jb of canDo.slice(0, 140)) {
-            const cLock = cityLockOf(jb);
-            const jc = el('div', 'lf-job-card' + (cLock ? ' city-featured' : ''));
-            const jTop = el('div', 'lf-mkt-head');
-            jTop.append(el('strong', null, `${getJobName(jb)} · ¥${getJobPay(jb)}/天`));
-            if (cLock) jTop.append(el('span', 'lf-chip city', isLocalCityJob(jb) ? `🏙️ 本城特色·${cLock}` : `🏙️ 异城特色·${cLock}`));
-            jc.append(jTop);
-            const mat = Number(jb.materialCost ?? jb.matCost ?? 0);
-            const meta = [jb.domainLabel || jb.domain, mat ? `垫资¥${mat}` : ''].filter(Boolean).join(' · ');
-            if (meta) jc.append(el('div', 'lf-sec', meta));
-            if (jb.cycleBonus) jc.append(el('span', 'lf-chip good', `周期 ${jb.cycleBonus.shifts}班/+¥${jb.cycleBonus.bonus}`));
-            canGrid.append(jc);
-          }
-          filterCard.append(canGrid);
-
-          const blkFold = el('details', 'lf-fold');
-          blkFold.style.marginTop = '9px';
-          const blkSum = el('summary', null, `暂不可接（共 ${blocked.length} 项 · 按日薪降序）`);
-          const blkHint = el('span', 'hint');
-          blkSum.append(blkHint);
-          const bGrid = el('div', 'lf-grid2');
-          bGrid.style.marginTop = '8px';
-          for (const jb of blocked) {
-            const cLock = cityLockOf(jb);
-            const jc = el('div', 'lf-job-card blocked' + (cLock ? ' city-featured' : ''));
-            const jTop = el('div', 'lf-mkt-head');
-            jTop.append(el('strong', null, `${getJobName(jb)} · ¥${getJobPay(jb)}/天`));
-            if (cLock) jTop.append(el('span', 'lf-chip city', isLocalCityJob(jb) ? `🏙️ 本城特色·${cLock}` : `🏙️ 异城特色·${cLock}`));
-            jc.append(jTop);
-            const rs = el('div', 'lf-chips');
-            for (const reason of getJobMissing(jb)) rs.append(el('span', 'lf-chip bad', reason));
-            jc.append(rs);
-            bGrid.append(jc);
-          }
-          blkFold.append(blkSum, bGrid);
-          bindFoldState(blkFold, foldOpen, 'blocked', blkHint, '点击展开岗位表', '点击收起岗位表');
-          filterCard.append(blkFold);
-          jobsSec.append(filterCard);
+          jobsSec.append(el('p', 'lf-readonly-foot', '本页仅供查阅，出工、考证、租用共享场地与购置装备均由桌宠在对话中自主决定。'));
 
           // --- 子区 2：七大工坊 56 产出（只读） ---
           const quote = d.marketQuote;
