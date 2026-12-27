@@ -266,7 +266,8 @@ test('③ 负例：同价异 kind、后表覆盖、漏 1 菜、错价、旧手�
       lifeCommitSha: manifest.lifeCommitSha,
     });
     const text = serializeManifest(payload);
-    const tamperedSha = text.replace(payload.manifestSha256, '0'.repeat(64));
+    const originalSha = verifyManifestText(text).sha256;
+    const tamperedSha = text.replace(originalSha, '0'.repeat(64));
     assert.throws(() => verifyManifestText(tamperedSha), /清单摘要不符/);
     const obj = JSON.parse(text);
     obj.allFestivalDishes[0].suggestedPrice += 1;
