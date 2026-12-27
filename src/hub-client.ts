@@ -412,6 +412,8 @@ export async function hubRequest<T = any>(
     headers?: Record<string, string>;
     body?: unknown;
     timeoutMs?: number;
+    /** 严格成功信封：仅接受 HTTP 2xx 且原始 JSON ok===true 且 data 为非数组对象；默认 false 保持通用客户端兼容。 */
+    strictEnvelope?: boolean;
   } & HubRequestRetryOptions = {},
 ): Promise<HubRequestResult<T>> {
   const root = normHubUrl(hubUrl);
@@ -479,9 +481,17 @@ export async function hubRequest<T = any>(
         result = { ok: true, status: 304, notModified: true, etag, attempts: attempt };
       } else {
         const json: any = await res.json().catch(() => null);
-        if (!res.ok || !json || json.ok === false) {
-          const errCode = typeof json?.error?.code === 'string' ? json.error.code : `HTTP_${res.status}`;
-          const errMsg = typeof json?.error?.message === 'string' ? json.error.message : `Hub 返回 HTTP ${res.status}`;
+        const strictEnvelopeBad = opts.strictEnvelope === true && (
+          !json || json.ok !== true || !json.data
+          || typeof json.data !== 'object' || Array.isArray(json.data)
+        );
+        if (!res.ok || !json || json.ok === false || strictEnvelopeBad) {
+          const errCode = strictEnvelopeBad && res.ok
+            ? 'HUB_ENVELOPE_INVALID'
+            : (typeof json?.error?.code === 'string' ? json.error.code : `HTTP_${res.status}`);
+          const errMsg = strictEnvelopeBad && res.ok
+            ? 'Hub 响应信封无效（需 ok:true 且 data 为对象）'
+            : (typeof json?.error?.message === 'string' ? json.error.message : `Hub 返回 HTTP ${res.status}`);
           if (
             opts.token
             && (res.status === 401 || (res.status === 403 && (errCode === 'ACCOUNT_BANNED' || errCode === 'RENAME_REQUIRED')))
@@ -775,7 +785,7 @@ export async function hubGetHealthCapabilities(
   hubUrl: string,
   timeoutMs = 4000,
 ): Promise<{ ok: boolean; capabilities: { marketTradeCapped: boolean; errandsKeyed: boolean }; status?: number; reason?: string }> {
-  const res = await hubRequest<{ capabilities?: unknown }>(hubUrl, '/health', { timeoutMs, retries: 0 });
+  const res = await hubRequest<{ capabilities?: unknown }>(hubUrl, '/health', { timeoutMs, retries: 0, strictEnvelope: true });
   if (!res.ok || !res.data || typeof res.data !== 'object' || Array.isArray(res.data)) {
     return {
       ok: false,
