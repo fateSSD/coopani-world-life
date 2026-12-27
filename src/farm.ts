@@ -1869,17 +1869,25 @@ export function findStallSingleQuality(
     const k = p.quality ?? '';
     if ((groupMap.get(k) ?? 0) >= need) return { ok: true, qualityKey: k };
   }
-  const mergedLabels = new Map<string, number>();
+  // 旧批无品质（''）与显式 common 属于不同锁批，绝不合并成「普通×N」误导可一次上架数量。
+  const labelOf = (qualityKey: string) => (qualityKey && (OUTPUT_QUALITY_META as Record<string, { label: string }>)[qualityKey]?.label) || '普通';
+  const labelCounts = new Map<string, number>();
   for (const g of groups) {
-    const lab = (g.qualityKey && (OUTPUT_QUALITY_META as Record<string, { label: string }>)[g.qualityKey]?.label) || '普通';
-    mergedLabels.set(lab, (mergedLabels.get(lab) ?? 0) + g.qty);
+    const base = labelOf(g.qualityKey);
+    labelCounts.set(base, (labelCounts.get(base) ?? 0) + 1);
   }
-  const mergedText = mergedLabels.size
-    ? Array.from(mergedLabels.entries()).map(([lab, q]) => `${lab}×${q}`).join('、')
+  const splitText = groups.length
+    ? groups.map((g) => {
+        const base = labelOf(g.qualityKey);
+        const lab = (labelCounts.get(base) ?? 0) > 1
+          ? (g.qualityKey ? `${base}(显式)` : '普通(旧批无品质)')
+          : base;
+        return `${lab}×${g.qty}`;
+      }).join('、')
     : '0';
   return {
     ok: false,
-    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${mergedText}）。`,
+    reason: `存在不同品质/批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${splitText}，分属两批不可混挂）。`,
     groups,
   };
 }

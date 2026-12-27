@@ -216,7 +216,7 @@ test('需求 1：农产同名绑定堆不连坐 + 早市混存反例必拦截 + 
   });
   assert.equal(foodPanOk.ok, true, '同名可售储物篮堆不应被绑定堆连坐');
 
-  // 1d) findStallSingleQuality 映射中文品质名且合并无品质 + common，绝不吐 common×2/good×3 或普通×10、普通×10
+  // 1d) findStallSingleQuality 映射中文品质名且不把旧批无品质与显式 common 合并成单批可售量
   const multiQ = findStallSingleQuality(
     [
       { id: 'q1', itemId: 'grape', name: '巨峰紫葡萄', qty: 2, origin: 'home-grown', quality: 'common', unitCost: 3, acquiredAt: now.toISOString() },
@@ -238,8 +238,9 @@ test('需求 1：农产同名绑定堆不连坐 + 早市混存反例必拦截 + 
     { homeOnly: true, resellableOnly: true, ingredientIds: ['grape'] },
   );
   assert.equal(mergedCommonQ.ok, false);
-  assert.match(mergedCommonQ.reason ?? '', /普通×20/);
-  assert.doesNotMatch(mergedCommonQ.reason ?? '', /普通×10、普通×10/);
+  assert.match(mergedCommonQ.reason ?? '', /普通\(旧批无品质\)×10/);
+  assert.match(mergedCommonQ.reason ?? '', /普通\(显式\)×10/);
+  assert.doesNotMatch(mergedCommonQ.reason ?? '', /普通×20|普通×10、普通×10|common|good/);
 });
 
 test('需求 2：2026 跨年夜补齐 + 非节庆期显式拒绝烹饪 + 14 天双侧预告与 29 道图鉴', async () => {
