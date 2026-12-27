@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { LifeWorld } from '../src/world.ts';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { FESTIVAL_RECIPES } from '../src/festival-recipes.ts';
+import { RECIPES } from '../src/state.ts';
 import { toggleWorkshopPack } from '../src/workshop.ts';
 
 const HOST = {
@@ -75,7 +76,7 @@ async function setupPersonalAndOfficial(personalName, { withOfficial = false } =
     env.world.state.skills.cooking = 70;
     env.world.state.gear = ['oven'];
 
-    const personalCookQuery = personalName === '主显节国王杏仁酥饼' ? `id:${PERSONAL_P2}` : personalName;
+    const personalCookQuery = personalName.replace(/\s+/g, '') === '主显节国王杏仁酥饼' ? `id:${PERSONAL_P2}` : personalName;
     const pcook = await env.call({ action: 'cook', recipe: personalCookQuery, mode: 'store' });
     assert.match(pcook, /正在制作中/, `个人全名制作应成功：${pcook}`);
     assert.equal(env.world.state.activity.pendingCraft.cookedDish.recipeId, PERSONAL_P2);
@@ -368,5 +369,233 @@ test('裸命名空间 ID 先于同名他菜品名：p1/p2 撞名与两种入库�
   } finally {
     await env.stop().catch(() => {});
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function reorderCookedDishes(base, order) {
+  const dir = mkdtempSync(join(tmpdir(), 'life-heat-order-'));
+  cpSync(base.dir, dir, { recursive: true });
+  const statePath = join(dir, 'life-state.json');
+  const st = JSON.parse(readFileSync(statePath, 'utf8'));
+  st.cookedDishes.sort((a, b) => order.indexOf(a.recipeId) - order.indexOf(b.recipeId));
+  writeFileSync(statePath, JSON.stringify(st, null, 2));
+  return { dir, baseTime: base.baseTime, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('热吃与制作共用去内部空白规范键：普通/全角空格、正反入库序、规范同名多 ID 歧义零耗与重启奖励回归', async () => {
+  const official = '主显节国王杏仁酥饼';
+  // 个人名无空格 + 官方，普通空格查询，正反入库顺序
+  const combo = await setupPersonalAndOfficial('我的国王饼', { withOfficial: true });
+  const reverse = reorderCookedDishes(combo, [OFFICIAL_EGG_ID, PERSONAL_P2]);
+  try {
+    for (const base of [combo, reverse]) {
+      for (const q of ['我的 国王饼', '我的\u3000国王饼']) {
+        const r = await eatFromSnapshot(base, q, { reward: null });
+        assert.doesNotMatch(r.reply, /没找到/, q);
+        assert.equal(qtyOf(r.after, PERSONAL_P2), 1, `${q} 应扣个人 1 份`);
+        assert.equal(qtyOf(r.after, OFFICIAL_EGG_ID), 2, `${q} 不得扣官方`);
+        assert.equal(r.meal, PERSONAL_P2);
+        assert.equal(r.restartedCredit, PERSONAL_P2);
+        assert.equal(r.restartedReward, 0);
+      }
+    }
+  } finally {
+    combo.cleanup();
+    reverse.cleanup();
+  }
+
+  // 个人存名含空格 + 官方，无空格查询（反向）
+  const storedSpace = await setupPersonalAndOfficial('我的 国王饼', { withOfficial: true });
+  try {
+    for (const q of ['我的国王饼', '我的\u3000国王饼']) {
+      const r = await eatFromSnapshot(storedSpace, q, { reward: null });
+      assert.equal(qtyOf(r.after, PERSONAL_P2), 1, `${q} 应命中含空格存名的个人菜`);
+      assert.equal(qtyOf(r.after, OFFICIAL_EGG_ID), 2);
+      assert.equal(r.meal, PERSONAL_P2);
+      assert.equal(r.restartedCredit, PERSONAL_P2);
+      assert.equal(r.restartedReward, 0);
+    }
+  } finally {
+    storedSpace.cleanup();
+  }
+
+  // 规范同名多 ID（含存名/查询夹空格或全角空格）：必须歧义拒绝零消耗并列出全部 ID，不可由品质或官方模糊兜底
+  const sameSpace = await setupPersonalAndOfficial('主显节 国王杏仁酥饼', { withOfficial: true });
+  const sameSpaceReverse = reorderCookedDishes(sameSpace, [OFFICIAL_EGG_ID, PERSONAL_P2]);
+  try {
+    for (const base of [sameSpace, sameSpaceReverse]) {
+      for (const q of [official, '主显节 国王杏仁酥饼', '主显节\u3000国王杏仁酥饼']) {
+        const amb = await eatFromSnapshot(base, q);
+        assert.match(amb.reply, /成品菜格里有 2 个匹配/, q);
+        assert.match(amb.reply, /id:/);
+        assert.equal(amb.activity, false);
+        assert.equal(qtyOf(amb.after, PERSONAL_P2), 2);
+        assert.equal(qtyOf(amb.after, OFFICIAL_EGG_ID), 2);
+      }
+      const byOfficial = await eatFromSnapshot(base, `id:${OFFICIAL_EGG_ID}`, { reward: 'king_figurine' });
+      assert.equal(qtyOf(byOfficial.after, OFFICIAL_EGG_ID), 1);
+      assert.equal(qtyOf(byOfficial.after, PERSONAL_P2), 2);
+      const byPersonal = await eatFromSnapshot(base, `id:${PERSONAL_P2}`, { reward: null });
+      assert.equal(qtyOf(byPersonal.after, PERSONAL_P2), 1);
+      assert.equal(qtyOf(byPersonal.after, OFFICIAL_EGG_ID), 2);
+    }
+  } finally {
+    sameSpace.cleanup();
+    sameSpaceReverse.cleanup();
+  }
+});
+
+test('旧档鳜鱼成品裸官方 ID 查询命中并归现代身份；个人菜名等于现代 ID 不误扣', async () => {
+  const fish = 'steamed_mandarin_fish';
+  const former = '清蒸芦花肥鳜鱼';
+  const current = '清蒸鲜肥鳜鱼';
+  const officialFish = RECIPES.find((r) => r.id === fish);
+  assert.ok(officialFish);
+  const dir = mkdtempSync(join(tmpdir(), 'life-fish-legacy-'));
+  const nowRef = { value: new Date('2027-01-06T09:00:00+08:00') };
+  let env = await openWorld(dir, nowRef);
+  try {
+    env.world.state.pantry = makePantry([
+      ['scallion', '香葱与罗勒', 10],
+      ...officialFish.ingredients.map((ing) => [ing.anyOf[0], ing.label, 10]),
+    ]);
+    env.world.state.money.cash = 2000;
+    env.world.state.money.ownCash = 2000;
+    env.world.state.vitals.energy = 90;
+    env.world.state.job.certs = ['厨师证'];
+    env.world.state.skills.cooking = 70;
+    const cooked = await env.call({ action: 'cook', recipe: `id:${fish}`, mode: 'store' });
+    assert.match(cooked, /正在制作中/, cooked);
+    nowRef.value = new Date(Date.parse(env.world.state.activity.until) + 1000);
+    await env.stop();
+    env = await openWorld(dir, nowRef);
+    await env.call({ action: 'menu' });
+    assert.equal(qtyOf(env.world.state.cookedDishes, fish), 2);
+    await env.stop();
+
+    const modernBase = { dir, baseTime: new Date(nowRef.value), cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+    const oldDir = mkdtempSync(join(tmpdir(), 'life-fish-old-'));
+    cpSync(dir, oldDir, { recursive: true });
+    const oldStatePath = join(oldDir, 'life-state.json');
+    const st = JSON.parse(readFileSync(oldStatePath, 'utf8'));
+    for (const d of st.cookedDishes) {
+      if (d.recipeId === fish) { d.recipeId = former; d.name = former; }
+    }
+    writeFileSync(oldStatePath, JSON.stringify(st, null, 2));
+    const oldBase = { dir: oldDir, baseTime: modernBase.baseTime, cleanup: () => rmSync(oldDir, { recursive: true, force: true }) };
+    try {
+      for (const q of [fish, `id:${fish}`, current, former, '清蒸鳜鱼', 'eat_dish']) {
+        const r = await eatFromSnapshot(oldBase, q);
+        assert.doesNotMatch(r.reply, /没找到/, `旧档鳜鱼查询 ${q} 应命中`);
+        assert.equal(qtyOf(r.after, former), 1, `${q} 应扣旧档成品 1 份`);
+        assert.equal(r.meal, fish, `${q} 待完餐身份应映射为现代官方 ID`);
+        assert.equal(r.restartedCredit, fish, `${q} 重启后完餐身份应为现代官方 ID`);
+      }
+      const modern = await eatFromSnapshot(modernBase, fish);
+      assert.equal(qtyOf(modern.after, fish), 1);
+      assert.equal(modern.meal, fish);
+      const modernFormerQuery = await eatFromSnapshot(modernBase, former);
+      assert.equal(qtyOf(modernFormerQuery.after, fish), 1);
+      assert.equal(modernFormerQuery.meal, fish);
+    } finally {
+      oldBase.cleanup();
+    }
+
+    // 仅存在菜名恰等于现代 ID 的个人菜：裸官方 ID / 显式官方 ID 均拒绝且零扣个人
+    const personalDir = mkdtempSync(join(tmpdir(), 'life-fish-personal-name-'));
+    const personalNow = { value: new Date('2027-01-06T09:00:00+08:00') };
+    let pEnv = await openWorld(personalDir, personalNow);
+    try {
+      const saved = await pEnv.call({
+        action: 'save_custom',
+        custom: { id: 'p2', name: fish, ingredients: [{ id: 'scallion', qty: 1 }], material_cost: 3, sell_price: 12, hunger: 22 },
+      });
+      assert.match(saved, /mod:personal_notebook:p2/);
+      pEnv.world.state.pantry = makePantry([['scallion', '香葱与罗勒', 10]]);
+      pEnv.world.state.money.cash = 1000;
+      pEnv.world.state.money.ownCash = 1000;
+      pEnv.world.state.vitals.energy = 90;
+      const made = await pEnv.call({ action: 'cook', recipe: `id:${PERSONAL_P2}`, mode: 'store' });
+      assert.match(made, /正在制作中/);
+      personalNow.value = new Date(Date.parse(pEnv.world.state.activity.until) + 1000);
+      await pEnv.stop();
+      pEnv = await openWorld(personalDir, personalNow);
+      await pEnv.call({ action: 'menu' });
+      assert.equal(qtyOf(pEnv.world.state.cookedDishes, PERSONAL_P2), 2);
+      for (const q of [fish, `id:${fish}`]) {
+        const reply = await pEnv.call({ action: 'eat_dish', dish: q });
+        assert.match(reply, /没找到/, `${q} 不得误扣菜名恰等于官方 ID 的个人菜`);
+        assert.equal(qtyOf(pEnv.world.state.cookedDishes, PERSONAL_P2), 2);
+      }
+      const okPersonal = await pEnv.call({ action: 'eat_dish', dish: `id:${PERSONAL_P2}` });
+      assert.doesNotMatch(okPersonal, /没找到/);
+      assert.equal(qtyOf(pEnv.world.state.cookedDishes, PERSONAL_P2), 1);
+    } finally {
+      await pEnv.stop().catch(() => {});
+      rmSync(personalDir, { recursive: true, force: true });
+    }
+  } catch (e) {
+    await env.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+});
+
+test('独立进程落盘重启：含内部空格个人全名热吃只扣个人、跨进程完餐身份与奖励保持个人', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const base = await setupPersonalAndOfficial('我的 国王饼', { withOfficial: true });
+  const cloneDir = mkdtempSync(join(tmpdir(), 'life-heat-child-'));
+  try {
+    cpSync(base.dir, cloneDir, { recursive: true });
+    const worldUrl = new URL('../src/world.ts', import.meta.url).href;
+    const configUrl = new URL('../src/config.ts', import.meta.url).href;
+    const childCode = `
+      const { LifeWorld } = await import(${JSON.stringify(worldUrl)});
+      const { LIFE_DEFAULTS } = await import(${JSON.stringify(configUrl)});
+      const host = { log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => e, pushDeferred() {}, store: {}, drainPendingEvents: async () => [] };
+      const dir = ${JSON.stringify(cloneDir)};
+      let now = new Date(${JSON.stringify(base.baseTime.toISOString())});
+      async function boot() {
+        const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcEstateEnabled: false, townUrl: '', hubUrl: '', weatherMode: 'builtin' }, dataDir: dir, botName: '验收', now: () => new Date(now), rnd: () => 0.1 });
+        await w.start(host);
+        const call = async (a) => (await w.tools().find((t) => t.name === 'life_cook').handler(a)).text;
+        return { w, call };
+      }
+      let ctx = await boot();
+      const reply = await ctx.call({ action: 'eat_dish', dish: '我的 国王饼' });
+      const until = Date.parse(ctx.w.state.activity?.until);
+      const after = ctx.w.state.cookedDishes.map((d) => [d.recipeId, d.qty]);
+      const meal = ctx.w.state.activity?.pendingMeal?.mealBuff?.recipeId ?? null;
+      const egg = ctx.w.state.activity?.pendingMeal?.festivalEgg ?? null;
+      await ctx.w.stop();
+      now = new Date(until + 1000);
+      ctx = await boot();
+      await ctx.call({ action: 'menu' });
+      const credit = ctx.w.state.activeMealBuff?.recipeId ?? null;
+      const reward = (ctx.w.state.moodlets || []).filter((m) => m.source === 'fest_epiphany_egg').length;
+      await ctx.w.stop();
+      ctx = await boot();
+      const creditRestart = ctx.w.state.activeMealBuff?.recipeId ?? null;
+      const rewardRestart = (ctx.w.state.moodlets || []).filter((m) => m.source === 'fest_epiphany_egg').length;
+      await ctx.w.stop();
+      console.log(JSON.stringify({ reply, after, meal, egg, credit, reward, creditRestart, rewardRestart }));
+    `;
+    const out = execFileSync(process.execPath, [
+      '--import', 'file:///E:/Coopanion/resources/app/node_modules/tsx/dist/loader.mjs',
+      '--input-type=module', '-e', childCode,
+    ], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
+    const result = JSON.parse(out.trim().split('\n').pop());
+    assert.doesNotMatch(result.reply, /没找到/);
+    assert.deepEqual(result.after.find(([id]) => id === PERSONAL_P2)?.[1], 1);
+    assert.deepEqual(result.after.find(([id]) => id === OFFICIAL_EGG_ID)?.[1], 2);
+    assert.equal(result.meal, PERSONAL_P2);
+    assert.equal(result.egg, null);
+    assert.equal(result.credit, PERSONAL_P2);
+    assert.equal(result.reward, 0);
+    assert.equal(result.creditRestart, PERSONAL_P2);
+    assert.equal(result.rewardRestart, 0);
+  } finally {
+    base.cleanup();
+    rmSync(cloneDir, { recursive: true, force: true });
   }
 });

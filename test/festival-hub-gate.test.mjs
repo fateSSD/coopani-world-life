@@ -442,6 +442,31 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
       writeFileSync(guidePath, origGuide.replace(rowText, `${rowText}\n    ${rowText}`), 'utf8');
       assertGateErrorCode(() => rebuildAndCompareHubDist(cloneDir, envInfo.expectSha), 'HUB_DIST_CONTENT_MISMATCH');
       writeFileSync(guidePath, origGuide);
+
+      // 重建函数只从锁定 SHA 的 Git 对象取内容：只传旧提交 SHA 但目录仍是干净 gannet 必须失败
+      assertGateErrorCode(
+        () => rebuildAndCompareHubDist(cloneDir, '544eb24e06fc20f5ac5bb0a7b2074dcfc0ca3bd3'),
+        'HUB_DIST_CONTENT_MISMATCH',
+      );
+
+      // assume-unchanged 隐藏已跟踪源码与配对旧产物改动：git status 为空，但同 SHA 隔离重建仍必须失败
+      const appSrcPath = join(cloneDir, 'src', 'app.ts');
+      const origAppSrc = readFileSync(appSrcPath);
+      writeFileSync(appSrcPath, 'export const hiddenHack = 1;\n', 'utf8');
+      writeFileSync(appPath, 'export const unrelated = 1;\n', 'utf8');
+      execFileSync('git', ['-C', cloneDir, 'update-index', '--assume-unchanged', 'src/app.ts']);
+      const hiddenStatus = execFileSync('git', ['-C', cloneDir, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).trim();
+      assert.equal(hiddenStatus, '', '夹具应验证 assume-unchanged 隐藏已跟踪改动');
+      await assert.rejects(
+        () => verifyCandidateHub({
+          env: { ...process.env, HUB_ROOT: cloneDir, EXPECT_HUB_SHA: envInfo.expectSha, HUB_NODE_MODULES: join(envInfo.hubRoot, 'node_modules') },
+          manifestPath: envInfo.manifestPath,
+        }),
+        (e) => e instanceof HubGateError && e.code === 'HUB_DIST_CONTENT_MISMATCH',
+      );
+      execFileSync('git', ['-C', cloneDir, 'update-index', '--no-assume-unchanged', 'src/app.ts']);
+      writeFileSync(appSrcPath, origAppSrc);
+      writeFileSync(appPath, origApp);
     } finally {
       if (prevNm === undefined) delete process.env.HUB_NODE_MODULES;
       else process.env.HUB_NODE_MODULES = prevNm;

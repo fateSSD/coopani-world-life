@@ -2317,11 +2317,18 @@ export function applyEatCookedDish(
     : false;
   const byQualityDesc = (a: CookedDishItem, b: CookedDishItem): number => qRank(b.quality) - qRank(a.quality);
   const dishIdLower = (d: CookedDishItem): string => String(d.recipeId || '').trim().toLowerCase();
-  const dishNameLower = (d: CookedDishItem): string => String(d.name || '').trim().toLowerCase();
+  // 与制作解析共用规范键：去除内部空白（含全角空格）并小写；热吃全名匹配与制作保持同一口径。
+  const qNameKey = normRecipeNameKey(rawTrimmed);
+  const dishNameKey = (d: CookedDishItem): string => normRecipeNameKey(d.name);
   const ambiguousDishReason = (ids: readonly string[], queryText: string): string =>
     `成品菜格里有 ${ids.length} 个匹配「${queryText}」的成品，本次未消耗任何库存；请改用 id:<菜谱id> 精确指定：${ids.join('、')}。`;
   const distinctRecipeIds = (list: readonly CookedDishItem[]): string[] =>
     [...new Set(list.map((d) => String(d.recipeId || '').trim()))].sort();
+  const officialTargetForIdQuery = (() => {
+    if (!catalogIdQuery || !q) return null;
+    const res = resolveRecipeInCatalog(rawTrimmed, allDishRecipes);
+    return res.status === 'matched' && res.layer !== 'fuzzy' ? res.recipe : null;
+  })();
 
   let matching: CookedDishItem[] = [];
   let ambiguousReason = '';
@@ -2354,11 +2361,19 @@ export function applyEatCookedDish(
     } else if (idSet.size > 1) {
       ambiguousReason = ambiguousDishReason(distinctRecipeIds(idMatches), rawTrimmed);
     } else if (catalogIdQuery) {
-      // 官方 ID 裸查询在库存无该 ID 时直接未找到，绝不按同名匹配个人菜
-      matching = [];
+      // 官方 ID 裸查询：库存无相同原始 ID 时，允许非保护官方成品按已知旧名历史身份映射到现代官方 ID；mod/自创保护与纯他菜名不降级。
+      if (officialTargetForIdQuery) {
+        matching = dishes.filter((d) => {
+          if (d.qty <= 0 || isProtectedStoredDish(d)) return false;
+          const stored = resolveOfficialStoredRecipe(d);
+          return Boolean(stored && stored.id === officialTargetForIdQuery.id);
+        }).sort(byQualityDesc);
+      } else {
+        matching = [];
+      }
     } else {
-      // 2) 库存内完整成品全名精确匹配次之（先于官方别名/模糊解析；同名多 ID 必须带 id: 重选）
-      const nameMatches = dishes.filter((d) => d.qty > 0 && dishNameLower(d) === lowerRaw);
+      // 2) 库存内完整成品全名精确匹配次之（与制作共用去内部空白规范键，先于官方别名/模糊解析；同名多 ID 必须带 id: 重选）
+      const nameMatches = dishes.filter((d) => d.qty > 0 && dishNameKey(d) === qNameKey);
       const nameIdSet = new Set(nameMatches.map(dishIdLower));
       if (nameIdSet.size === 1) {
         matching = nameMatches.sort(byQualityDesc);
@@ -2377,7 +2392,7 @@ export function applyEatCookedDish(
         } else {
           const fuzzy = dishes.filter((d) => {
             if (d.qty <= 0 || isModNamespaceStored(d)) return false;
-            return dishNameLower(d).includes(lowerRaw);
+            return dishNameKey(d).includes(qNameKey);
           });
           const fuzzyIds = new Set(fuzzy.map(dishIdLower));
           if (fuzzyIds.size === 1) matching = fuzzy.sort(byQualityDesc);

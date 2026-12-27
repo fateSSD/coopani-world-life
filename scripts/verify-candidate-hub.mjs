@@ -13,7 +13,7 @@
  * - 源码指导价表逐条枚举解析（不允许正则漏读表达式条目，无法解析即报错），逐项核实唯一性；
  * - 候选 llfe 只读：绝不写入候选目录。
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -722,20 +722,41 @@ export function rebuildAndCompareHubDist(hubRoot, headSha) {
   const ts = findHubTypeScriptInstall(hubRoot);
   const workDir = mkdtempSync(join(tmpdir(), 'life-hub-rebuild-'));
   try {
-    const tracked = gitOut(hubRoot, ['ls-tree', '-r', '--name-only', headSha], 'HUB_GIT_LS_TREE_FAILED')
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (!tracked.length) fail('HUB_SOURCE_MISSING', `锁定提交 ${headSha} 无跟踪文件，无法隔离重建`);
-    for (const rel of tracked) {
-      const srcPath = join(hubRoot, rel);
-      if (!existsSync(srcPath)) fail('HUB_SOURCE_MISSING', `锁定提交文件缺失：${rel}`);
-      const st = statSync(srcPath);
-      if (!st.isFile()) continue;
-      const dstPath = join(workDir, rel);
-      mkdirSync(dirname(dstPath), { recursive: true });
-      writeFileSync(dstPath, readFileSync(srcPath));
+    // 直接从锁定 SHA 的 Git 对象导出源码树，绝不读取工作目录（防 assume-unchanged/skip-worktree 隐藏已跟踪改动）。
+    let extractedFromObjects = false;
+    try {
+      const archiveBuf = execFileSync('git', ['-C', hubRoot, 'archive', '--format=tar', headSha], {
+        maxBuffer: 128 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const tar = spawnSync('tar', ['-xf', '-', '-C', workDir], {
+        input: archiveBuf,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      if (tar.status === 0 && existsSync(join(workDir, 'tsconfig.json'))) extractedFromObjects = true;
+    } catch { /* fallback to git cat-file per blob below */ }
+    if (!extractedFromObjects) {
+      const tracked = gitOut(hubRoot, ['ls-tree', '-r', '--name-only', headSha], 'HUB_GIT_LS_TREE_FAILED')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!tracked.length) fail('HUB_SOURCE_MISSING', `锁定提交 ${headSha} 无跟踪文件，无法隔离重建`);
+      for (const rel of tracked) {
+        let blob;
+        try {
+          blob = execFileSync('git', ['-C', hubRoot, 'cat-file', 'blob', `${headSha}:${rel}`], {
+            maxBuffer: 64 * 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+        } catch (e) {
+          fail('HUB_SOURCE_MISSING', `锁定提交 ${headSha} 缺少对象：${rel}（${String(e?.stderr ?? e?.message ?? e).slice(0, 200)}）`);
+        }
+        const dstPath = join(workDir, rel);
+        mkdirSync(dirname(dstPath), { recursive: true });
+        writeFileSync(dstPath, blob);
+      }
     }
+    if (!existsSync(join(workDir, 'tsconfig.json'))) fail('HUB_SOURCE_MISSING', `锁定提交 ${headSha} 缺少 tsconfig.json`);
     const nmLink = join(workDir, 'node_modules');
     try {
       symlinkSync(ts.nodeModules, nmLink, process.platform === 'win32' ? 'junction' : 'dir');
