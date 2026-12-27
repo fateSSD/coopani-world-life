@@ -96,6 +96,11 @@ test('损坏的鲸联储存档按字段隔离，旧请求重读不丢订单或�
   assert.equal(again.receipts.length, 1);
   assert.equal(again.purchase, undefined);
   assert.equal(again.pending, undefined);
+  // 旧开发档空字符串 key 明确保留待核；缺 key 字段/非字符串才丢弃，不算已写凭据。
+  const emptyKeyPending = normWhale({ pending: { ...w.pending, key: '' } });
+  assert.equal(emptyKeyPending.pending?.key, '');
+  const missingKeyPending = normWhale({ pending: { owner: w.pending.owner, path: w.pending.path, body: w.pending.body } });
+  assert.equal(missingKeyPending.pending, undefined);
 });
 
 test('整批鲸价按当前费率、牌价、份数计算，保本向上取整', () => {
