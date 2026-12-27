@@ -368,6 +368,24 @@ function dateKeyAtUtcOffset(tsMs: number, utcOffsetMin: number): string {
   return `${y}-${m}-${d}`;
 }
 
+/** 有 IANA 时区时按该时区逐条归日，夏令时切换日不会套用当前固定偏移算错跨日。 */
+function makeZonedDateKey(timeZone?: string): ((tsMs: number) => string) | null {
+  const tz = String(timeZone || '').trim();
+  if (!tz) return null;
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    });
+    return (tsMs: number): string => {
+      const parts = dtf.formatToParts(new Date(tsMs));
+      const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+      return `${pick('year').padStart(4, '0')}-${pick('month').padStart(2, '0')}-${pick('day').padStart(2, '0')}`;
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const MAX_USAGE_TAIL_BYTES = 2 * 1024 * 1024;
 const USAGE_CACHE_MAX_ENTRIES = 32;
 const usageReadCache = new Map<string, { mtimeMs: number; size: number; summary: LocalUsageSummary }>();
@@ -377,15 +395,16 @@ export function clearLocalUsageCache(): void {
 }
 
 /**
- * 只读 `<dataDir>/usage.jsonl` 并按本地自然日（绝对 UTC 偏移分钟数，如东八区 +480）汇总当日美元开销。
- * - 带 `(filePath, mtimeMs, size, localDateKey, utcOffsetMin)` 缓存，避免高频 tick/轮询重复整读；
- * - 文件超过 2 MiB 时仅读取尾部 2 MiB 并丢弃首行残片，防止超大日志卡顿；
+ * 只读 `<dataDir>/usage.jsonl` 并按本地自然日（IANA 时区优先，旧调用传绝对 UTC 偏移分钟数）汇总当日美元开销。
+ * - 带 `(filePath, mtimeMs, size, localDateKey, utcOffsetMin, timeZone)` 缓存，避免高频 tick/轮询重复整读；
+ * - 文件超过 2 MiB 仍标记 `tailTruncated`，但改为分块全量流式扫描，避免截断漏计当日已超预算开销；
  * - 兼容缺失、空行、损坏 JSON 行与多币种；未知非美元币种跳过并记 `unknownCurrencyLines`，绝不按 1:1 误算；绝不抛异常阻断主循环。
  */
 export function readLocalDailyUsageUsd(
   dataDir: string,
   localDateKey: string,
   utcOffsetMin = 480,
+  timeZone?: string,
 ): LocalUsageSummary {
   const filePath = join(dataDir, 'usage.jsonl');
   if (!existsSync(filePath)) {
@@ -397,57 +416,40 @@ export function readLocalDailyUsageUsd(
   } catch {
     return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
   }
-  const cacheKey = `${filePath}|${localDateKey}|${utcOffsetMin}`;
+  const zonedDateKey = makeZonedDateKey(timeZone);
+  const zoneKey = zonedDateKey ? String(timeZone || '').trim() : '';
+  const cacheKey = `${filePath}|${localDateKey}|${utcOffsetMin}|${zoneKey}`;
   const cached = usageReadCache.get(cacheKey);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
     return { ...cached.summary, fromCache: true };
   }
 
-  let raw = '';
-  let tailTruncated = false;
-  try {
-    if (stat.size > MAX_USAGE_TAIL_BYTES) {
-      tailTruncated = true;
-      const fd = openSync(filePath, 'r');
-      try {
-        const buf = Buffer.alloc(MAX_USAGE_TAIL_BYTES);
-        const bytesRead = readSync(fd, buf, 0, MAX_USAGE_TAIL_BYTES, stat.size - MAX_USAGE_TAIL_BYTES);
-        const tailStr = buf.subarray(0, bytesRead).toString('utf8');
-        const firstNl = tailStr.indexOf('\n');
-        raw = firstNl >= 0 ? tailStr.slice(firstNl + 1) : '';
-      } finally {
-        closeSync(fd);
-      }
-    } else {
-      raw = readFileSync(filePath, 'utf8');
-    }
-  } catch {
-    return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
-  }
   let total = 0;
   let records = 0;
   let parseErrors = 0;
   let unknownCurrencyLines = 0;
-  for (const line of raw.split(/\r?\n/)) {
+  const handleLine = (line: string): void => {
     const t = line.trim();
-    if (!t) continue;
+    if (!t) return;
     let obj: unknown;
     try {
       obj = JSON.parse(t);
     } catch {
       parseErrors += 1;
-      continue;
+      return;
     }
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
       parseErrors += 1;
-      continue;
+      return;
     }
     const rec = obj as Record<string, unknown>;
     const tsMs = extractLineTimestampMs(rec);
     const dayStr = typeof rec.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.dateKey)
       ? rec.dateKey
-      : (tsMs !== null ? dateKeyAtUtcOffset(tsMs, utcOffsetMin) : '');
-    if (dayStr !== localDateKey) continue;
+      : (tsMs !== null
+        ? (zonedDateKey ? zonedDateKey(tsMs) : dateKeyAtUtcOffset(tsMs, utcOffsetMin))
+        : '');
+    if (dayStr !== localDateKey) return;
     const hostCharges = extractHostChargesUsd(rec);
     if (hostCharges) {
       unknownCurrencyLines += hostCharges.unknownCurrencyLines;
@@ -455,16 +457,45 @@ export function readLocalDailyUsageUsd(
         total += hostCharges.usd;
         records += 1;
       }
-      continue;
+      return;
     }
     const parsedUsd = extractLineUsd(rec);
     if (parsedUsd.unknownCurrency) {
       unknownCurrencyLines += 1;
-      continue;
+      return;
     }
-    if (parsedUsd.usd === null) continue;
+    if (parsedUsd.usd === null) return;
     total += parsedUsd.usd;
     records += 1;
+  };
+
+  let tailTruncated = false;
+  try {
+    if (stat.size > MAX_USAGE_TAIL_BYTES) {
+      tailTruncated = true;
+      const fd = openSync(filePath, 'r');
+      try {
+        const chunk = Buffer.alloc(1024 * 1024);
+        let carry = Buffer.alloc(0);
+        for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) {
+          const data = carry.length ? Buffer.concat([carry, chunk.subarray(0, n)]) : chunk.subarray(0, n);
+          let start = 0;
+          for (let end = data.indexOf(10, start); end !== -1; end = data.indexOf(10, start)) {
+            handleLine(data.toString('utf8', start, end));
+            start = end + 1;
+          }
+          carry = Buffer.from(data.subarray(start));
+        }
+        if (carry.length > 0) handleLine(carry.toString('utf8'));
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      const raw = readFileSync(filePath, 'utf8');
+      for (const line of raw.split(/\r?\n/)) handleLine(line);
+    }
+  } catch {
+    return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
   }
   const summary: LocalUsageSummary = {
     spentUsd: Math.round(total * 10000) / 10000,

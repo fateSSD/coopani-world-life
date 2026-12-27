@@ -7147,9 +7147,11 @@ export class LifeWorld implements World {
   }
 
   /** 日预算与频次在入队、送达、回执三处共用同一读取口径。 */
-  private curiosityUsageNow(now: Date, hm: HerLocalMoment, _j: JourneyView) {
+  private curiosityUsageNow(now: Date, hm: HerLocalMoment, j: JourneyView) {
+    const tz = j.installed && !j.clockStale ? (j.cityTz || '').trim() : '';
+    const timeZone = tz || Intl.DateTimeFormat().resolvedOptions().timeZone || '';
     const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
-    return readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
+    return readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin, timeZone || undefined);
   }
 
   private curiosityInteractionMs(): number {
