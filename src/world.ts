@@ -582,6 +582,8 @@ interface DeliveryAttempt {
   marketKey?: string;
   curiosityTopicKey?: string;
   curiosityInstanceId?: string;
+  /** 延迟渲染时实际产出正文的注入时钟毫秒数，用于回执时判断其后是否有人类互动。 */
+  curiosityRenderedAtMs?: number;
   delivered?: () => void;
   acceptedAt: number;
   cursor?: number;
@@ -5486,19 +5488,17 @@ export class LifeWorld implements World {
       if (attempt.curiosityInstanceId && attempt.curiosityInstanceId !== this.instanceUuid) return;
       const now = this.now();
       const nowMs = now.getTime();
-      const cfg = normalizeCuriosityConfig(this.cfg);
-      const prevState = this.state.curiosityHeartbeat;
-      const deliveredToday = prevState?.dayKey === attempt.date ? prevState.deliveredToday : 0;
-      if (deliveredToday >= cfg.dailyCap) return;
-      if (cfg.dailyBudgetUsd > 0) {
-        const j = readJourney(this.opts.dataDir, now);
-        const hm = herLocalMoment(j, now);
-        if (hm.dateKey === attempt.date && this.curiosityUsageNow(now, hm, j).spentUsd >= cfg.dailyBudgetUsd) return;
-      }
-      this.state.curiosityHeartbeat = prevState ?? freshCuriosityHeartbeatState(attempt.date);
+      /* 已渲染并送达就按事件实际归属日计次与锁定主题冷却；预算/互动只在入队和渲染前拦未送达事件。 */
+      const humanDetected = this.pollSessionHumanInput();
+      if (humanDetected) this.noteHumanSessionInput(now);
+      this.state.curiosityHeartbeat = this.state.curiosityHeartbeat ?? freshCuriosityHeartbeatState(attempt.date);
       commitCuriosityDelivered(this.state.curiosityHeartbeat, attempt.date, attempt.curiosityTopicKey, nowMs);
-      this.curiosityIdleTurnActive = true;
-      this.curiosityIdleTurnStartedMs = nowMs;
+      const renderedAt = attempt.curiosityRenderedAtMs ?? 0;
+      const humanSinceRender = humanDetected || (renderedAt > 0 && this.lastHumanSessionMs >= renderedAt);
+      if (!humanSinceRender) {
+        this.curiosityIdleTurnActive = true;
+        this.curiosityIdleTurnStartedMs = nowMs;
+      }
       dirty = true;
     } else if (attempt.kind === 'day') {
       const today = localDateKey(this.now());
@@ -7298,6 +7298,7 @@ export class LifeWorld implements World {
       const renderCuriosity = (): string | null => {
         const cur = this.now();
         if (this.stateCleared || attempt.generation !== this.stateGeneration) return null;
+        if (this.pollSessionHumanInput()) this.noteHumanSessionInput(cur);
         const curCfg = normalizeCuriosityConfig(this.cfg);
         if (curCfg.mode !== 'active') return null;
         if (isAsleep(this.state, cur) || isBusy(this.state, cur) || Boolean(activeSickCondition(this.state, cur))) {
@@ -7315,6 +7316,7 @@ export class LifeWorld implements World {
         }
         const lastInteraction = this.curiosityInteractionMs();
         if (lastInteraction > 0 && cur.getTime() - lastInteraction < CURIOSITY_INTERACTION_COOLDOWN_MS) return null;
+        attempt.curiosityRenderedAtMs = cur.getTime();
         return observationText;
       };
       const sent = await this.push('life.curiosity', '', 'debounce', {

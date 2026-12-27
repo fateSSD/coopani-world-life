@@ -96,7 +96,7 @@ test('3.15.0 缺陷3：入队后追加超预算 costUsd 或工具刚互动，ren
   }
 });
 
-test('3.15.0 缺陷3：回执阶段预算已超也守得住，不提交 delivered 计数', async () => {
+test('3.15.0 缺陷3：回执阶段预算已超仍按已送达计次并保留自主消费隔离', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-315-settle-budget-'));
   try {
     const clockRef = { now: new Date('2026-12-27T15:00:00+08:00') };
@@ -109,7 +109,16 @@ test('3.15.0 缺陷3：回执阶段预算已超也守得住，不提交 delivere
     writeFileSync(join(dir, 'usage.jsonl'), JSON.stringify({ version: 2, ts: clockRef.now.toISOString(), costUsd: 1 }) + '\n', 'utf8');
     clearLocalUsageCache();
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 301, meta: ev.item.meta }], 'delivered');
-    assert.equal(world.state.curiosityHeartbeat?.deliveredToday ?? 0, 0, '回执阶段超预算不得扣配额');
+    assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1, '已送达事件不能因回执时预算越线而漏计');
+    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 1);
+
+    clockRef.now = new Date(clockRef.now.getTime() + 20_000);
+    world.state.money.ownCash = 0;
+    world.state.money.allowanceCash = 200;
+    world.state.money.cash = 200;
+    const blocked = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'feast' });
+    assert.match(blocked.text, /闲暇自主消费护栏拦截/);
+    assert.equal(world.state.money.allowanceCash, 200);
     await world.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });
