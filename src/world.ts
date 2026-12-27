@@ -41,9 +41,12 @@ import { ingredientDisplayName, craftMaterialCostOf } from './recipes.ts';
 import {
   appendGuardrailAudit,
   checkCuriositySpendGate,
+  consumeCuriosityReservationCents,
   normalizeCuriositySpendState,
   recordCuriositySpendCents,
+  recordCuriositySpendOp,
   refundCuriositySpendCents,
+  refundCuriositySpendOp,
   releaseCuriosityReservation,
   reserveCuriositySpend,
   type CuriositySpendStateSlice,
@@ -4252,6 +4255,7 @@ export class LifeWorld implements World {
       }
       if (cancelRes.ok && cancelRes.status === 'cancelled') {
         const refund = refundPendingStallPostReservation(this.state, pending, this.now());
+        if (refund.refundedCash > 0 && pending.curiositySpendKey) this.refundAutonomousOp(pending.curiositySpendKey);
         this.removePendingStallPost(pending.clientRequestId);
         changed = true;
         this.log?.info?.(`模拟鱼生：挂摊预留 ${pending.clientRequestId} 经终态取消确认未落单，已退回预留库存 ${refund.returned} 份与自有资金 ${refund.refundedCash} 元。`);
@@ -4538,6 +4542,7 @@ export class LifeWorld implements World {
             if (pe && (!errandId || pe.stallId === errandId)) {
               const ref = refundExpiredErrand(this.state, now, { force: true });
               if (ref && ref.refunded > 0) {
+                this.refundAutonomousOp(`errand:${pe.stallId}`);
                 appendLedger(this.opts.dataDir, {
                   id: `errand-refund-inbox-${ev.id}`,
                   ts: now.toISOString(),
@@ -5225,6 +5230,10 @@ export class LifeWorld implements World {
       return { ok: false, reason: '未连接城服务器或 Hub v1' };
     }
     const quote = calcNeighborErrandQuote(pending.workPlots, pending.workPens, mode);
+    const errandSpendAuth = this.peekAutonomousSpend(quote.wage, now, 'farm_errand_post');
+    if (!errandSpendAuth.ok) {
+      return { ok: false, reason: errandSpendAuth.reason };
+    }
     reconcileExternalCashMutation(this.state.money);
     const errandOwnCash = this.state.money.ownCash ?? this.state.money.cash;
     if (errandOwnCash < quote.wage) {
@@ -5278,6 +5287,9 @@ export class LifeWorld implements World {
       ...(opts?.touchUpdatedAt !== undefined ? { touchUpdatedAt: opts.touchUpdatedAt } : {}),
     });
     if (!rec.ok) return { ok: false, reason: rec.reason };
+    if (errandSpendAuth.idle) {
+      this.commitAutonomousActual(errandSpendAuth.dateKey, Math.round(quote.wage * 100), now.getTime(), 'farm_errand_post', `errand:${postedId}`);
+    }
     appendLedger(this.opts.dataDir, {
       id: `errand-post-${postedId}`,
       ts: now.toISOString(),
@@ -5653,6 +5665,8 @@ export class LifeWorld implements World {
       if (!humanSinceRender) {
         this.curiosityIdleTurnActive = true;
         this.curiosityIdleTurnStartedMs = nowMs;
+        this.state.curiosityHeartbeat.idleTurnStartedAtMs = nowMs;
+        delete this.state.curiosityHeartbeat.idleTurnEndedAtMs;
       }
       dirty = true;
     } else if (attempt.kind === 'day') {
@@ -5887,11 +5901,27 @@ export class LifeWorld implements World {
   }
 
   private noteHumanSessionInput(now: Date): void {
-    this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, now.getTime());
-    this.recentConversation = [...this.recentConversation.slice(-2), now.getTime()];
+    const t = now.getTime();
+    this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, t);
+    this.recentConversation = [...this.recentConversation.slice(-2), t];
     this.curiosityIdleTurnActive = false;
     this.curiosityIdleTurnStartedMs = 0;
+    const hb = this.state.curiosityHeartbeat;
+    if (hb) {
+      hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, t);
+      if (hb.idleTurnStartedAtMs && hb.idleTurnEndedAtMs === undefined) hb.idleTurnEndedAtMs = t;
+    }
+    this.stateSaveDirty = true;
     noteVisit(this.state, now);
+  }
+
+  private markIdleTurnEnded(atMs: number): void {
+    this.curiosityIdleTurnActive = false;
+    this.curiosityIdleTurnStartedMs = 0;
+    const hb = this.state.curiosityHeartbeat;
+    if (hb?.idleTurnStartedAtMs && hb.idleTurnEndedAtMs === undefined) {
+      hb.idleTurnEndedAtMs = Math.max(hb.idleTurnStartedAtMs, atMs);
+    }
   }
 
   /**
@@ -6102,6 +6132,7 @@ export class LifeWorld implements World {
       if (oldPe && (oldPe.day !== tickToday || Date.parse(oldPe.expiresAt) <= now.getTime())) {
         const ref = refundExpiredErrand(this.state, now, { touchUpdatedAt: false });
         if (ref && ref.refunded > 0) {
+          this.refundAutonomousOp(`errand:${oldPe.stallId}`);
           appendLedger(this.opts.dataDir, {
             id: `errand-refund-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
@@ -7366,8 +7397,7 @@ export class LifeWorld implements World {
       : (phase && typeof phase === 'object' ? (phase as { state?: unknown }).state : '');
     const p = String(raw ?? '').trim().toLowerCase();
     if (p === 'idle' || p === 'done' || p === 'completed' || p === 'ended') {
-      this.curiosityIdleTurnActive = false;
-      this.curiosityIdleTurnStartedMs = 0;
+      this.markIdleTurnEnded(this.now().getTime());
     }
   }
 
@@ -7382,6 +7412,10 @@ export class LifeWorld implements World {
     }
     const nowMs = now.getTime();
     if (nowMs < lastDelivered || nowMs - lastDelivered > CURIOSITY_IDLE_SPEND_WINDOW_MS) {
+      const hb = this.state.curiosityHeartbeat;
+      if (hb?.idleTurnStartedAtMs && hb.idleTurnEndedAtMs === undefined) {
+        hb.idleTurnEndedAtMs = lastDelivered + CURIOSITY_IDLE_SPEND_WINDOW_MS;
+      }
       this.curiosityIdleTurnActive = false;
       this.curiosityIdleTurnStartedMs = 0;
       return false;
@@ -7477,10 +7511,40 @@ export class LifeWorld implements World {
     return { ok: true, idle: true, dateKey: hm.dateKey, amountCents };
   }
 
+  /**
+   * 远端旧服摊位「首次执行前」绑定授权事实：以扣款前的自有资金与原日服务日过四闸，
+   * 计算并冻结本单可授权上限（单次/15%/留50/日限 - 已有在途）；随挂单落盘，重试/重启/跨日按原凭证交付。
+   */
+  private authorizeTradePrepay(reserveYuan: number, now: Date):
+    | { ok: true; idle: false; dateKey: string }
+    | { ok: true; idle: true; dateKey: string; authorizedMaxCents: number; reserveCents: number }
+    | { ok: false; reason: string } {
+    const j = readJourney(this.opts.dataDir, now);
+    const hm = herLocalMoment(j, now);
+    const reserveCents = Math.round(reserveYuan * 100);
+    if (!(reserveCents > 0) || !this.isInCuriosityIdleWindow(now)) {
+      return { ok: true, idle: false, dateKey: hm.dateKey };
+    }
+    normalizeCuriositySpendState(this.state as unknown as CuriositySpendStateSlice);
+    const cfg = normalizeCuriosityConfig(this.cfg);
+    const dailySpendCap = Number((this.cfg as { curiosityDailySpendCap?: unknown }).curiosityDailySpendCap ?? 60);
+    const gate = checkCuriositySpendGate({
+      state: this.state as unknown as CuriositySpendStateSlice,
+      ownCash: this.state.money.ownCash ?? 0,
+      amountCents: reserveCents,
+      dateKey: hm.dateKey,
+      singleSpendCap: cfg.singleSpendCap,
+      dailySpendCap,
+    });
+    if (!gate.allowed) return { ok: false, reason: gate.reason || '闲暇自主消费护栏拦截本次支出。' };
+    const authorizedMaxCents = Math.max(0, Math.min(gate.effectiveCapCents, gate.dailyRemainingCents));
+    return { ok: true, idle: true, dateKey: hm.dateKey, authorizedMaxCents, reserveCents };
+  }
+
   /** 统一闲暇自主消费护栏：四闸 + 14 天整数分日桶 + 未结预占；commit 仅在真正扣款成功时调用。 */
-  private guardAutonomousSpend(amountYuan: number, now: Date, scope: string): (
-    | { ok: true; idle: false; commit: (draft?: LifeState) => void }
-    | { ok: true; idle: true; dateKey: string; amountCents: number; commit: (draft?: LifeState) => void }
+  private guardAutonomousSpend(amountYuan: number, now: Date, scope: string, opts?: { opKey?: string }): (
+    | { ok: true; idle: false; commit: (draft?: LifeState, opKey?: string) => void }
+    | { ok: true; idle: true; dateKey: string; amountCents: number; commit: (draft?: LifeState, opKey?: string) => void }
     | { ok: false; reason: string }
   ) {
     if (!(amountYuan > 0) || !this.isInCuriosityIdleWindow(now)) {
@@ -7516,10 +7580,12 @@ export class LifeWorld implements World {
       idle: true,
       dateKey: hm.dateKey,
       amountCents,
-      commit: (draft: LifeState = this.state) => {
+      commit: (draft: LifeState = this.state, opKeyOverride?: string) => {
         if (committed) return;
         committed = true;
         recordCuriositySpendCents(draft as unknown as CuriositySpendStateSlice, hm.dateKey, amountCents, hm.dateKey);
+        const key = opKeyOverride ?? opts?.opKey;
+        if (key) recordCuriositySpendOp(draft as unknown as CuriositySpendStateSlice, key, hm.dateKey, amountCents, now.getTime());
         this.writeGuardrailAudit({
           kind: 'spend', scope, dateKey: hm.dateKey, amountCents,
           ownCash: draft.money.ownCash ?? 0,
@@ -7580,6 +7646,20 @@ export class LifeWorld implements World {
   private releaseAutonomousReservation(reservationId: string | undefined, now: Date, opts?: { refundConsumed?: boolean }): void {
     if (!reservationId) return;
     releaseCuriosityReservation(this.state as unknown as CuriositySpendStateSlice, reservationId, now.getTime(), opts);
+  }
+
+  /** 授权通过后按实际扣款额记原日桶（用于“先验证完整承诺成本、再只记今天真实实付”的新签契约）。 */
+  private commitAutonomousActual(dateKey: string, cents: number, atMs: number, scope: string, opKey?: string): void {
+    const amountCents = Math.round(Number(cents) || 0);
+    if (!(amountCents > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+    recordCuriositySpendCents(this.state as unknown as CuriositySpendStateSlice, dateKey, amountCents, dateKey);
+    if (opKey) recordCuriositySpendOp(this.state as unknown as CuriositySpendStateSlice, opKey, dateKey, amountCents, atMs);
+    this.writeGuardrailAudit({ kind: 'spend', scope, dateKey, amountCents, ownCash: this.state.money.ownCash ?? 0 });
+  }
+
+  private refundAutonomousOp(opKey: string | undefined): number {
+    if (!opKey) return 0;
+    return refundCuriositySpendOp(this.state as unknown as CuriositySpendStateSlice, opKey);
   }
 
   /** 日预算与频次在入队、送达、回执三处共用同一读取口径。 */
@@ -8851,6 +8931,32 @@ export class LifeWorld implements World {
   }
 
   /** 可信授权时点冻结：按 authMs 当时的闲暇窗口/原日/四闸裁决并预占，绝不按延迟处理时窗口放宽。 */
+  /**
+   * 按持久化的空闲回合事实复核「历史某时点」是否处于闲暇自主窗口：
+   * - 发起时在回合区间内且当时无更新真人消息 → idle；
+   * - 发起后、执行前真人接管 → takeoverAfter（不得当作真人或非闲暇放行）；
+   * - 发起前就已被真人接管/不在回合内 → 非自主（正常真人操作放行）。
+   * 跨重启仍可判定所需最小事实：lastDeliveredAtMs / idleTurnStartedAtMs / idleTurnEndedAtMs / lastHumanAtMs。
+   */
+  private idleTurnStatusAt(atMs: number): { idle: boolean; takeoverAfter: boolean } {
+    if (!Number.isFinite(atMs)) return { idle: false, takeoverAfter: false };
+    const cfg = normalizeCuriosityConfig(this.cfg);
+    if (cfg.mode !== 'active') return { idle: false, takeoverAfter: false };
+    const hb = this.state.curiosityHeartbeat;
+    const lastDelivered = hb?.lastDeliveredAtMs ?? 0;
+    const startedAt = hb?.idleTurnStartedAtMs
+      ?? (this.curiosityIdleTurnActive ? this.curiosityIdleTurnStartedMs : 0);
+    if (!(lastDelivered > 0) || !(startedAt > 0)) return { idle: false, takeoverAfter: false };
+    const turnEnd = Math.min(hb?.idleTurnEndedAtMs ?? Infinity, startedAt + CURIOSITY_IDLE_SPEND_WINDOW_MS);
+    if (atMs < startedAt || atMs > turnEnd) return { idle: false, takeoverAfter: false };
+    const humanAt = Math.max(hb?.lastHumanAtMs ?? 0, this.lastHumanSessionMs);
+    if (humanAt > lastDelivered) {
+      if (humanAt <= atMs) return { idle: false, takeoverAfter: false };
+      return { idle: false, takeoverAfter: true };
+    }
+    return { idle: true, takeoverAfter: false };
+  }
+
   private authorizeAutonomousSpend(
     amountYuan: number,
     authMs: number,
@@ -8859,10 +8965,19 @@ export class LifeWorld implements World {
   ):
     | { ok: true; idle: false }
     | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string }
-    | { ok: false; reason: string } {
+    | { ok: false; reason: string; code?: string } {
     if (!(amountYuan > 0)) return { ok: true, idle: false };
+    if (this.pollSessionHumanInput()) this.noteHumanSessionInput(this.now());
+    const turnAtAuth = this.idleTurnStatusAt(authMs);
+    if (turnAtAuth.takeoverAfter) {
+      return {
+        ok: false,
+        code: 'COOP_UNTRUSTED_SOURCE',
+        reason: '预授权发起后已被真人接管，不再按闲暇自主授权执行（未预占、未写日桶）。',
+      };
+    }
+    if (!turnAtAuth.idle) return { ok: true, idle: false };
     const at = new Date(authMs);
-    if (!this.isInCuriosityIdleWindow(at)) return { ok: true, idle: false };
     normalizeCuriositySpendState(this.state as unknown as CuriositySpendStateSlice);
     const j = readJourney(this.opts.dataDir, at);
     const hm = herLocalMoment(j, at);
@@ -8885,7 +9000,7 @@ export class LifeWorld implements World {
         dailySpentCents: gate.dailySpentCents, dailyReservedCents: gate.dailyReservedCents,
         reason: gate.reason,
       });
-      return { ok: false, reason: gate.reason || '闲暇自主消费护栏拦截本次支出。' };
+      return { ok: false, reason: gate.reason || '闲暇自主消费护栏拦截本次支出。', code: 'CURIOSITY_GUARD_BLOCKED' };
     }
     const reservation = reserveCuriositySpend(this.state as unknown as CuriositySpendStateSlice, {
       dateKey: hm.dateKey,
@@ -13286,6 +13401,7 @@ export class LifeWorld implements World {
             expiresAt: matched.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
             createdAt: matched.createdAt ?? new Date(ph.ts).toISOString(),
             mode: 'hub',
+            ...(ph.curiositySpendKey ? { curiositySpendKey: ph.curiositySpendKey } : {}),
           };
         }
         const ledgerId = `party-host-${matched.partyId}`;
@@ -13307,6 +13423,7 @@ export class LifeWorld implements World {
       }
       const ref = refundCancelledParty(this.state, `pending_host_${ph.idemKey}`, ph.fee);
       if (!ref.alreadyRefunded && ref.refunded > 0) {
+        if (ph.curiositySpendKey) this.refundAutonomousOp(ph.curiositySpendKey);
         appendLedger(this.opts.dataDir, {
           id: `party-refund-pending-${ph.idemKey}`,
           ts: now.toISOString(),
@@ -13445,9 +13562,10 @@ export class LifeWorld implements World {
       const fee = partyFeeFor(festivalId);
 
       // 主办费严格 own_only（严禁动用零花钱），且受闲暇自主消费护栏约束
+      const partySpendKey = `party_host:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
       let partySpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
       if (fee > 0) {
-        partySpendGuard = this.guardAutonomousSpend(fee, now, 'party_host');
+        partySpendGuard = this.guardAutonomousSpend(fee, now, 'party_host', { opKey: partySpendKey });
         if (!partySpendGuard.ok) return { text: partySpendGuard.reason };
       }
       const deb = debitWallet(this.state, { amount: fee, scope: 'own_only', countAsSpent: true });
@@ -13466,6 +13584,7 @@ export class LifeWorld implements World {
           scope,
           maxGuests,
           ts: now.getTime(),
+          ...(partySpendGuard?.ok && partySpendGuard.idle ? { curiositySpendKey: partySpendKey } : {}),
         };
       }
       this.saveDeliveredState();
@@ -13519,11 +13638,13 @@ export class LifeWorld implements World {
         };
       }
 
+      const hostSpendKey = ps.pendingHost?.curiositySpendKey || (partySpendGuard?.ok && partySpendGuard.idle ? partySpendKey : '');
       const auth = await this.ensureHubReady(generation);
       if (generation !== this.stateGeneration) return cleared();
       if (!auth) {
         ps.pendingHost = null;
-        refundCancelledParty(this.state, `fail_auth_${now.getTime()}`, fee);
+        const authRef = refundCancelledParty(this.state, `fail_auth_${now.getTime()}`, fee);
+        if (!authRef.alreadyRefunded && authRef.refunded > 0) this.refundAutonomousOp(hostSpendKey);
         this.saveDeliveredState();
         return { text: `Hub 登录状态不可用，已将自有资金 ¥${fee} 原路退回，未开席。` };
       }
@@ -13542,7 +13663,8 @@ export class LifeWorld implements World {
         // 4xx 确定性失败：立刻原路退回 ownCash 并清 pendingHost；5xx/超时保留 pendingHost 待 status/重试闭环对账
         if (res.status >= 400 && res.status < 500) {
           ps.pendingHost = null;
-          refundCancelledParty(this.state, `fail_host_${idemKey}`, fee);
+          const failRef = refundCancelledParty(this.state, `fail_host_${idemKey}`, fee);
+          if (!failRef.alreadyRefunded && failRef.refunded > 0) this.refundAutonomousOp(hostSpendKey);
           this.saveDeliveredState();
           return { text: `发起聚会失败（${res.errorMessage || res.errorCode}），自有资金 ¥${fee} 已原路退回。` };
         }
@@ -13562,6 +13684,7 @@ export class LifeWorld implements World {
         expiresAt: res.data.expiresAt ?? new Date(now.getTime() + PARTY_TTL_MS).toISOString(),
         createdAt: res.data.createdAt ?? now.toISOString(),
         mode: 'hub',
+        ...(hostSpendKey ? { curiositySpendKey: hostSpendKey } : {}),
       };
       appendLedger(this.opts.dataDir, {
         id: `party-host-${res.data.partyId}`,
@@ -13785,7 +13908,11 @@ export class LifeWorld implements World {
         }
         return { text: `无法取消聚会：${res.errorMessage || res.errorCode || '服务端未返回 cancelled 墓碑'}，自有资金未退回。` };
       }
+      const cancelSpendKey = ps.activeHosted?.partyId === partyId ? ps.activeHosted.curiositySpendKey : '';
       const ref = refundCancelledParty(this.state, partyId, feeToRefund);
+      if (!ref.alreadyRefunded && ref.refunded > 0 && cancelSpendKey) {
+        this.refundAutonomousOp(cancelSpendKey);
+      }
       if (!ref.alreadyRefunded && ref.refunded > 0) {
         appendLedger(this.opts.dataDir, {
           id: `party-refund-${partyId}`,
@@ -14396,9 +14523,12 @@ export class LifeWorld implements World {
           }
         }
         if (r.craftRefunded) {
-          // 未满 5 分钟撤回：垫资已退回钱包，同步冲回为该次备菜记入原日的闲暇日桶（幂等只退一次）。
-          if (r.craftRefunded > 0 && cancelling?.curiosityOriginDateKey) {
-            refundCuriositySpendCents(this.state as unknown as CuriositySpendStateSlice, cancelling.curiosityOriginDateKey, Math.round(r.craftRefunded * 100));
+          // 未满 5 分钟撤回：垫资已退回钱包，按本单原日实际入桶金额冲正一次；旧档回退按旧字段冲正。
+          if (r.craftRefunded > 0) {
+            if (cancelling?.curiositySpendKey) this.refundAutonomousOp(cancelling.curiositySpendKey);
+            else if (cancelling?.curiosityOriginDateKey) {
+              refundCuriositySpendCents(this.state as unknown as CuriositySpendStateSlice, cancelling.curiosityOriginDateKey, Math.round(r.craftRefunded * 100));
+            }
           }
           appendLedgerV2(this.opts.dataDir, {
             id: `craft-refund-${now.getTime().toString(36)}`, ts: now.toISOString(), kind: 'income',
@@ -14408,6 +14538,9 @@ export class LifeWorld implements World {
           });
         }
         if (r.workRefunded && r.workRefunded > 0) {
+          if (!r.certRefunded && cancelling?.curiositySpendKey) {
+            this.refundAutonomousOp(cancelling.curiositySpendKey);
+          }
           if (r.certRefunded) {
             appendLedgerV2(this.opts.dataDir, {
               id: `cert-refund-${r.certRefunded.cert}-${now.getTime().toString(36)}`,
@@ -14604,9 +14737,10 @@ export class LifeWorld implements World {
         const workQuote = this.quoteState((draft) => applyWork(
           draft, resolvedWhat, now, workOpts.phase, workOpts.streetMods, workOpts.city, workOpts.jobs, workOpts.strictHome, workOpts.wakeHm,
         ));
+        const workSpendKey = `work:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
         let workSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
         if (workQuote.ok && (workQuote.materialPaid ?? 0) > 0) {
-          workSpendGuard = this.guardAutonomousSpend(workQuote.materialPaid!, now, 'work_material');
+          workSpendGuard = this.guardAutonomousSpend(workQuote.materialPaid!, now, 'work_material', { opKey: workSpendKey });
           if (!workSpendGuard.ok) return { text: workSpendGuard.reason };
         }
         const r = applyWork(this.state, resolvedWhat, now, phase, workOpts.streetMods, city, allJobs, workOpts.strictHome, workOpts.wakeHm);
@@ -14614,7 +14748,10 @@ export class LifeWorld implements World {
           try { this.persistState(this.state); } catch { /* ignore */ }
           return { text: r.reason ?? '今天去不了。' };
         }
-        if (workSpendGuard?.ok && workSpendGuard.idle && (r.materialPaid ?? 0) > 0) workSpendGuard.commit(this.state);
+        if (workSpendGuard?.ok && workSpendGuard.idle && (r.materialPaid ?? 0) > 0) {
+          workSpendGuard.commit(this.state);
+          if (this.state.activity) this.state.activity.curiositySpendKey = workSpendKey;
+        }
 
         const buffs = this.currentTownBuffs();
         const def = (resolvedWhat ? findJob(resolvedWhat, allJobs) : (this.state.job.id ? findJob(this.state.job.id, allJobs) : null));
@@ -15995,12 +16132,12 @@ export class LifeWorld implements World {
             : withdraw ? { action: 'withdraw', depositId: args.depositId } : { action: 'open', amount, termDays: args.termDays };
           const path = exchange ? '/v1/whale-bank/exchange' : '/v1/whale-bank/deposits';
           const ledger = this.state.whale ??= {};
+          const exchangeKeyForOp = buy ? (ledger.pending?.key ?? randomUUID()) : '';
+          const exchangeOpKey = exchangeKeyForOp ? `exchange:${exchangeKeyForOp}` : '';
           let exchangeGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
-          let exchangeGuardBucket: { dateKey: string; cents: number } | null = null;
           if (buy && !ledger.pending) {
-            exchangeGuard = this.guardAutonomousSpend(amount, now, 'whale_exchange');
+            exchangeGuard = this.guardAutonomousSpend(amount, now, 'whale_exchange', { opKey: exchangeOpKey });
             if (!exchangeGuard.ok) return { text: exchangeGuard.reason };
-            if (exchangeGuard.idle) exchangeGuardBucket = { dateKey: exchangeGuard.dateKey, cents: exchangeGuard.amountCents };
           }
           const owner = `${url}|${auth.petId}`;
           if (ledger.pending && (ledger.pending.owner !== owner || ledger.pending.path !== path
@@ -16013,10 +16150,10 @@ export class LifeWorld implements World {
               return { text: '自有资金不足，购汇不能动用零花钱。' };
             }
             if (exchangeGuard?.ok && exchangeGuard.idle) exchangeGuard.commit(this.state);
-            ledger.pending = { owner, key: randomUUID(), path, body };
+            ledger.pending = { owner, key: exchangeKeyForOp, path, body };
             try { this.persistState(this.state); } catch {
               this.state.money = before;
-              if (exchangeGuardBucket) refundCuriositySpendCents(this.state as unknown as CuriositySpendStateSlice, exchangeGuardBucket.dateKey, exchangeGuardBucket.cents);
+              if (buy) this.refundAutonomousOp(exchangeOpKey);
               delete ledger.pending;
               return { text: '未能保存兑换记录，未提交。' };
             }
@@ -16028,11 +16165,9 @@ export class LifeWorld implements World {
             if (isUncertainHubFailure(res)) {
               return { text: '总服回执未确认，已保留请求，请按原参数重试，不会重复扣款。' };
             }
-            if (buy) creditWallet(this.state, amount, 'own');
-            if (exchangeGuardBucket) {
-              const bucketDate = exchangeGuardBucket.dateKey;
-              const bucketCents = exchangeGuardBucket.cents;
-              refundCuriositySpendCents(this.state as unknown as CuriositySpendStateSlice, bucketDate, bucketCents);
+            if (buy) {
+              creditWallet(this.state, amount, 'own');
+              this.refundAutonomousOp(exchangeOpKey);
             }
             delete ledger.pending;
             this.saveDeliveredState();
@@ -16842,6 +16977,7 @@ export class LifeWorld implements World {
         }
         if (rb.prepCost && rb.prepCost > 0) {
           creditWallet(this.state, rb.prepCost, 'own', { countAsEarned: false });
+          if (rb.curiositySpendKey) this.refundAutonomousOp(rb.curiositySpendKey);
         }
         if (rb.energyCost && rb.energyCost > 0) {
           this.state.vitals.energy = Math.min(100, this.state.vitals.energy + rb.energyCost);
@@ -17384,13 +17520,17 @@ export class LifeWorld implements World {
               if (this.state.vitals.energy < energyCost) {
                 return { ok: false, text: `现备「${itemName}」×${needQty} 需要精力 ${energyCost}，先歇会儿再来备菜吧。` };
               }
-              const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item');
+              const shopPrepSpendKey = `shop_item:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+              const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item', { opKey: shopPrepSpendKey });
               if (!shopPrepGuard.ok) return { ok: false, text: shopPrepGuard.reason };
               const deb = debitWallet(this.state, { amount: prepCost, scope: 'own_only' });
               if (!deb.ok) {
                 return { ok: false, text: `现备「${itemName}」×${needQty} 需自有资金 ¥${prepCost} 采购食材，余额不足（缺 ¥${deb.shortfall}）。` };
               }
-              if (shopPrepGuard.idle) shopPrepGuard.commit(this.state);
+              if (shopPrepGuard.idle) {
+                shopPrepGuard.commit(this.state);
+                rb.curiositySpendKey = shopPrepSpendKey;
+              }
               this.state.vitals.energy = Math.max(0, this.state.vitals.energy - energyCost);
               rb.prepCost = prepCost;
               rb.energyCost = energyCost;
@@ -17508,13 +17648,17 @@ export class LifeWorld implements World {
               if (this.state.vitals.energy < energyCost) {
                 return { ok: false, text: `现制「${itemName}」×${needQty} 需要精力 ${energyCost}，先歇会儿或吃点东西再营业吧。` };
               }
-              const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item');
+              const shopPrepSpendKey = `shop_item:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+              const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item', { opKey: shopPrepSpendKey });
               if (!shopPrepGuard.ok) return { ok: false, text: shopPrepGuard.reason };
               const deb = debitWallet(this.state, { amount: prepCost, scope: 'own_only' });
               if (!deb.ok) {
                 return { ok: false, text: `现制「${itemName}」×${needQty} 需自有资金 ¥${prepCost} 备料成本，余额不足（缺 ¥${deb.shortfall}）。` };
               }
-              if (shopPrepGuard.idle) shopPrepGuard.commit(this.state);
+              if (shopPrepGuard.idle) {
+                shopPrepGuard.commit(this.state);
+                rb.curiositySpendKey = shopPrepSpendKey;
+              }
               this.state.vitals.energy = Math.max(0, this.state.vitals.energy - energyCost);
               rb.prepCost = prepCost;
               rb.energyCost = energyCost;
@@ -17538,13 +17682,17 @@ export class LifeWorld implements World {
             if (this.state.vitals.energy < energyCost) {
               return { ok: false, text: `备货「${itemName}」×${needQty} 需要精力 ${energyCost}，先歇会儿或吃点东西再营业吧。` };
             }
-            const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item');
+            const shopPrepSpendKey = `shop_item:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+            const shopPrepGuard = this.guardAutonomousSpend(prepCost, now, 'shop_item', { opKey: shopPrepSpendKey });
             if (!shopPrepGuard.ok) return { ok: false, text: shopPrepGuard.reason };
             const deb = debitWallet(this.state, { amount: prepCost, scope: 'own_only' });
             if (!deb.ok) {
               return { ok: false, text: `备货「${itemName}」×${needQty} 需自有资金 ¥${prepCost} 备料成本，余额不足（缺 ¥${deb.shortfall}）。` };
             }
-            if (shopPrepGuard.idle) shopPrepGuard.commit(this.state);
+            if (shopPrepGuard.idle) {
+              shopPrepGuard.commit(this.state);
+              rb.curiositySpendKey = shopPrepSpendKey;
+            }
             this.state.vitals.energy = Math.max(0, this.state.vitals.energy - energyCost);
             rb.prepCost = prepCost;
             rb.energyCost = energyCost;
@@ -19651,11 +19799,25 @@ export class LifeWorld implements World {
                 if (!cap.ok) return { text: cap.reason ?? '当前总服不支持熟客条核销，未下单。' };
               }
               // 无旧挂单且旧服预扣金额不足时前置只读拒单（零事务、不改 state 引用）。
-              if (!this.state.whale?.purchase && stallCurrency === 'legacy') {
+              const existingPurchase = this.state.whale?.purchase;
+              if (!existingPurchase && stallCurrency === 'legacy') {
                 const reservePre = round2(match.price * quantity + (match.estimatedShippingFee ?? 0));
                 const ownPre = this.state.money.ownCash ?? this.state.money.cash;
                 if (reservePre > 0 && ownPre < reservePre) {
                   return { text: `这个摊用元结算，需自有资金 ${reservePre} 元（含运费），余额不足，未下单。` };
+                }
+              }
+              // 首次执行前按扣款前余额/原日/在途统一预检并冻结可授权上限；已有挂单重试沿用首次绑定，不重复计算本单。
+              let tradePreAuth:
+                | { ok: true; idle: false; dateKey: string }
+                | { ok: true; idle: true; dateKey: string; authorizedMaxCents: number; reserveCents: number }
+                | null = null;
+              if (!existingPurchase && stallCurrency === 'legacy') {
+                const reservePreQuote = round2(match.price * quantity + (match.estimatedShippingFee ?? 0));
+                if (reservePreQuote > 0) {
+                  const tradePre = this.authorizeTradePrepay(reservePreQuote, now);
+                  if (!tradePre.ok) return { text: tradePre.reason };
+                  tradePreAuth = tradePre;
                 }
               }
               // 请求前短写事务：复用既有挂单（保留原 fromAdId/券/币种/预扣金额），或新建挂单并记录 generation。
@@ -19677,21 +19839,46 @@ export class LifeWorld implements World {
                 }
                 const reserve = stallCurrency === 'legacy' ? match.price * quantity + (match.estimatedShippingFee ?? 0) : 0;
                 if (reserve) {
-                  // 预扣前只做只读四闸预检：真实入桶等成交终态实付确定后按同一原日记一次。
-                  const preSpendGuard = this.peekAutonomousSpend(reserve, now, 'stall_buy_prepay');
-                  if (!preSpendGuard.ok) return { ok: false, text: preSpendGuard.reason };
                   if (!debitWallet(draft, { amount: reserve, scope: 'own_only', countAsSpent: false }).ok) {
                     return { ok: false, text: `这个摊用元结算，需自有资金 ${reserve} 元（含运费），余额不足，未下单。` };
                   }
                 }
+                const newKey = `trade-${randomUUID()}`;
+                const reserveCents = Math.round(reserve * 100);
+                const bindAuth = reserve && tradePreAuth
+                  ? {
+                      idle: tradePreAuth.idle,
+                      dateKey: tradePreAuth.dateKey,
+                      authAtMs: now.getTime(),
+                      authorizedMaxCents: tradePreAuth.idle ? tradePreAuth.authorizedMaxCents : 0,
+                      reservedCents: reserveCents,
+                    }
+                  : undefined;
+                if (reserve && tradePreAuth?.ok && tradePreAuth.idle) {
+                  reserveCuriositySpend(draft as unknown as CuriositySpendStateSlice, {
+                    reservationId: `buyres_${newKey}`,
+                    dateKey: tradePreAuth.dateKey,
+                    amountCents: reserveCents,
+                    nowMs: now.getTime(),
+                    scope: 'stall_buy_pending',
+                    opId: newKey,
+                    walletDebited: true,
+                  });
+                }
                 led.purchase = {
                   owner,
-                  key: `trade-${randomUUID()}`,
+                  key: newKey,
                   stallId: match.id,
                   qty: quantity,
                   currency: stallCurrency,
                   generation,
-                  ...(reserve ? { reservedOwn: reserve, makerName: marketName(match.seller), quality: match.quality } : {}),
+                  ...(reserve ? {
+                    reservedOwn: reserve,
+                    makerName: marketName(match.seller),
+                    quality: match.quality,
+                    spendKey: `stallbuy:${newKey}`,
+                  } : {}),
+                  ...(bindAuth ? { tradeAuth: bindAuth } : {}),
                   ...(couponId ? { couponId } : {}),
                   ...(fromAdId ? { fromAdId } : {}),
                 };
@@ -19708,6 +19895,8 @@ export class LifeWorld implements World {
                 currency: pendingNow.currency,
                 generation: pendingNow.generation,
                 ...(pendingNow.reservedOwn !== undefined ? { reservedOwn: pendingNow.reservedOwn } : {}),
+                ...(pendingNow.tradeAuth ? { tradeAuth: pendingNow.tradeAuth } : {}),
+                ...(pendingNow.spendKey ? { spendKey: pendingNow.spendKey } : {}),
                 ...(pendingNow.couponId ? { couponId: pendingNow.couponId } : {}),
                 ...(pendingNow.fromAdId ? { fromAdId: pendingNow.fromAdId } : {}),
               };
@@ -19735,6 +19924,7 @@ export class LifeWorld implements World {
                     const c = draft.whale?.purchase;
                     if (c && c.key === pending.key && c.owner === pending.owner) {
                       if (c.reservedOwn) creditWallet(draft, c.reservedOwn, 'own', { countAsEarned: false });
+                      releaseCuriosityReservation(draft as unknown as CuriositySpendStateSlice, `buyres_${pending.key}`, now.getTime());
                       delete draft.whale!.purchase;
                     }
                     return { ok: true };
@@ -19784,13 +19974,13 @@ export class LifeWorld implements World {
                   return { text: '旧服成交金额与报价不同，已保留原单和预扣款，需核对成交回执。' };
                 }
               }
-              // 终局实付入桶：同一原日只按真实成交额记一次；超日限/单次上限则拒绝交货并保留原单待核对。
-              let hubSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
-              if (hubCurrency === 'legacy' && actualTotal > 0) {
-                hubSpendGuard = this.guardAutonomousSpend(actualTotal, now, 'life_buy');
-                if (!hubSpendGuard.ok) {
-                  return { ok: false, text: `${hubSpendGuard.reason} 本次成交实付 ¥${actualTotal}，已拒绝交货并保留原单待核对（未入仓）。` };
-                }
+              // 终局实付入桶：按首次执行前绑定的原日/授权上限核对；已有远端成交按原凭证交付并计数一次。
+              const legacyActualCents = hubCurrency === 'legacy' ? Math.round(actualTotal * 100) : 0;
+              if (hubCurrency === 'legacy' && pending.tradeAuth?.idle && legacyActualCents > pending.tradeAuth.authorizedMaxCents) {
+                return {
+                  ok: false,
+                  text: `成交实付 ¥${actualTotal} 超过首次授权可用额度 ¥${(pending.tradeAuth.authorizedMaxCents / 100).toFixed(2)}（按发起原日与在途金额绑定），已拒绝交货并保留原单待核对（未入仓）。`,
+                };
               }
               const txn1 = await this.runStateMutation(now, { expectedGeneration: generation, settle: false, skipShopSync: true }, (draft) => {
                 const cur = draft.whale?.purchase;
@@ -19923,6 +20113,34 @@ export class LifeWorld implements World {
                     if (!extraDeb.ok) return { ok: false, text: '旧服成交金额高于预扣，自有资金不足以补扣差额，已保留原单待核对。' };
                   }
                   draft.money.spent = round2((draft.money.spent ?? 0) + actualTotal);
+                  if (pending.tradeAuth?.idle) {
+                    const rid = `buyres_${pending.key}`;
+                    const consumed = consumeCuriosityReservationCents(
+                      draft as unknown as CuriositySpendStateSlice,
+                      rid,
+                      legacyActualCents,
+                      now.getTime(),
+                    );
+                    const extraCents = legacyActualCents - consumed;
+                    if (extraCents > 0) {
+                      recordCuriositySpendCents(
+                        draft as unknown as CuriositySpendStateSlice,
+                        pending.tradeAuth.dateKey,
+                        extraCents,
+                        pending.tradeAuth.dateKey,
+                      );
+                    }
+                    releaseCuriosityReservation(draft as unknown as CuriositySpendStateSlice, rid, now.getTime());
+                    if (pending.spendKey) {
+                      recordCuriositySpendOp(
+                        draft as unknown as CuriositySpendStateSlice,
+                        pending.spendKey,
+                        pending.tradeAuth.dateKey,
+                        legacyActualCents,
+                        now.getTime(),
+                      );
+                    }
+                  }
                   const cashRec = {
                     id: `buy-${hubOrderId ?? pending.key}`,
                     ts: now.toISOString(),
@@ -19958,7 +20176,6 @@ export class LifeWorld implements World {
                     orderId: hubOrderId,
                   });
                 }
-                if (hubCurrency === 'legacy' && hubSpendGuard?.ok && hubSpendGuard.idle) hubSpendGuard.commit(draft);
                 hubGainParts = gains;
                 return { ok: true };
               });
@@ -21168,7 +21385,8 @@ export class LifeWorld implements World {
           }
         }
 
-        const stallPostGuard = plan.cashCost > 0 ? this.guardAutonomousSpend(plan.cashCost, now, 'stall_post') : null;
+        const stallPostSpendKey = plan.cashCost > 0 ? `stall_post:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}` : '';
+        const stallPostGuard = plan.cashCost > 0 ? this.guardAutonomousSpend(plan.cashCost, now, 'stall_post', { opKey: stallPostSpendKey }) : null;
         if (stallPostGuard && !stallPostGuard.ok) return { text: stallPostGuard.reason };
         const note = String(args?.note ?? '').trim();
         const rawTitleArg = typeof args?.title === 'string'
@@ -21290,6 +21508,7 @@ export class LifeWorld implements World {
             cashUnitCost,
             ...(freshMadeQty > 0 ? { freshMade: true } : {}),
             postedAt: now.toISOString(),
+            ...(stallPostSpendKey ? { curiositySpendKey: stallPostSpendKey } : {}),
           };
           this.state.pendingStallPosts = this.state.pendingStallPosts ?? [];
           this.state.pendingStallPosts.push(pending);
@@ -21398,6 +21617,7 @@ export class LifeWorld implements World {
             }
             // 首发明确业务拒单（未落单）：原子退回本地预留并清 pending，精力未扣
             const refund = refundPendingStallPostReservation(this.state, pending, now);
+            if (refund.refundedCash > 0 && pending.curiositySpendKey) this.refundAutonomousOp(pending.curiositySpendKey);
             this.removePendingStallPost(clientRequestId);
             try {
               this.persistState(this.state);
@@ -21872,6 +22092,29 @@ export class LifeWorld implements World {
   }
 
   /** 雇用农牧帮手共用执行器：开启 preferNeighbor 且今日有活、连城服务器时优先发真鱼委托，失败平滑回落自动照料。 */
+  /**
+   * 新签/换档宠托是新的付费承诺：即便今天已喂/已陪玩（今日 0 元或只补差额），
+   * 也要先按完整套餐日费验证可授权成本；老合同同档续用不重复校验。
+   */
+  private authorizeNewPetSitterContract(
+    planKey: keyof typeof PET_SITTER_PLANS | null,
+    now: Date,
+  ):
+    | { ok: true; skip: true }
+    | { ok: true; skip: false; idle: boolean; dateKey?: string }
+    | { ok: false; reason: string } {
+    if (!planKey) return { ok: true, skip: true };
+    const petsState = this.state.dlcCompanion?.pets;
+    const ownedPets = petsState?.owned ?? [];
+    if (!ownedPets.length) return { ok: true, skip: true };
+    if (petsState?.sitter?.mode === planKey) return { ok: true, skip: true };
+    const fullCost = ownedPets.reduce((sum, p) => sum + petSitterDailyFee(p as any, planKey), 0);
+    if (!(fullCost > 0)) return { ok: true, skip: true };
+    const peek = this.peekAutonomousSpend(fullCost, now, 'hire_pet_sitter');
+    if (!peek.ok) return { ok: false, reason: peek.reason };
+    return { ok: true, skip: false, idle: peek.idle, ...(peek.idle ? { dateKey: peek.dateKey } : {}) };
+  }
+
   private async runHireAction(
     modeQuery: string,
     preferNeighborArg: boolean | undefined,
@@ -21889,21 +22132,35 @@ export class LifeWorld implements World {
     const hasValidTodayErrand = Boolean(
       existingErrand && existingErrand.day === todayKey && Date.parse(existingErrand.expiresAt) > now.getTime(),
     );
-    let hireSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
-    if (!hasValidTodayErrand) {
+    const useNeighborPath = preferNeighbor && pending.total > 0 && !alreadyPaidToday;
+    let hireAuth: { idle: boolean; dateKey?: string } | null = null;
+    const authorizeAutoPath = (): { ok: boolean; reason?: string } => {
+      if (hasValidTodayErrand || hireAuth) return { ok: true };
+      const prevHelperMode = this.state.farmHelper.mode;
+      const isNewCommitment = prevHelperMode === 'off' || prevHelperMode !== mode;
       const hireQuote = this.quoteState((draft) => applyHireHelper(draft, mode, now, {
         byUser: opts.byUser, preferNeighbor, yieldBonuses: this.helperYieldBonuses(),
       }));
       const hireQuoteAmt = hireQuote.ok ? Math.max(0, (hireQuote.paid ?? 0) + (hireQuote.feedPaid ?? 0)) : 0;
-      if (hireQuoteAmt > 0) {
-        hireSpendGuard = this.guardAutonomousSpend(hireQuoteAmt, now, 'farm_helper_hire');
-        if (!hireSpendGuard.ok) {
-          return { ok: false, mode, paid: 0, feedPaid: 0, summary: '', message: hireSpendGuard.reason, cash: this.state.money.cash };
-        }
+      // 新签/换档即新的付费承诺：即便今日无活/已干完今日 0 元，也要先按完整日薪验证可授权成本；
+      // 授权通过后日桶只记今天真实实付（未实付绝不记成已付）。
+      const authAmt = Math.max(hireQuoteAmt, isNewCommitment ? HELPER_PLANS[mode].dailyWage : 0);
+      if (authAmt > 0) {
+        const hirePeek = this.peekAutonomousSpend(authAmt, now, 'farm_helper_hire');
+        if (!hirePeek.ok) return { ok: false, reason: hirePeek.reason };
+        if (hirePeek.idle) hireAuth = { idle: true, dateKey: hirePeek.dateKey };
+      }
+      return { ok: true };
+    };
+    if (!hasValidTodayErrand && !useNeighborPath) {
+      const autoAuth = authorizeAutoPath();
+      if (!autoAuth.ok) {
+        return { ok: false, mode, paid: 0, feedPaid: 0, summary: '', message: autoAuth.reason ?? '闲暇自主消费护栏拦截本次支出。', cash: this.state.money.cash };
       }
     }
-    const commitHireGuard = (paidTotal: number) => {
-      if (hireSpendGuard?.ok && hireSpendGuard.idle && paidTotal > 0) hireSpendGuard.commit(this.state);
+    const commitHireActual = (paidTotal: number) => {
+      if (!hireAuth?.idle || !hireAuth.dateKey || !(paidTotal > 0)) return;
+      this.commitAutonomousActual(hireAuth.dateKey, Math.round(paidTotal * 100), now.getTime(), 'farm_helper_hire');
     };
 
     if (hasValidTodayErrand && existingErrand) {
@@ -21929,11 +22186,15 @@ export class LifeWorld implements World {
           preferNeighbor: true,
           deferTodayForNeighbor: true,
         });
-        commitHireGuard(Number(errRes.wage ?? 0));
         this.saveDeliveredState();
         this.emitLifeBroadcast(now);
         const msg = `已启用「${HELPER_PLANS[mode].label}」，并已先在鱼市街挂出邻里代管委托（${errRes.itemLabel}，预扣 ¥${errRes.wage} 托管），等其他真鱼接单帮你照看；${NEIGHBOR_ERRAND_TTL_HOURS} 小时无人接单会自动退还 ¥${errRes.wage} 并无缝转为系统自动照料。`;
         return { ok: true, mode, paid: errRes.wage ?? 0, feedPaid: 0, summary: msg, message: msg, cash: this.state.money.cash };
+      }
+      // 邻里路径失败回落系统自动帮手：必须重新按自动路径真实成本校验，不得绕过护栏或把 12 误记成 6。
+      const fallbackAuth = authorizeAutoPath();
+      if (!fallbackAuth.ok) {
+        return { ok: false, mode, paid: 0, feedPaid: 0, summary: '', message: fallbackAuth.reason ?? '闲暇自主消费护栏拦截本次支出。', cash: this.state.money.cash };
       }
     }
 
@@ -21941,7 +22202,7 @@ export class LifeWorld implements World {
     if (!r.ok) {
       return { ok: false, mode: r.mode, paid: 0, feedPaid: 0, summary: '', message: r.reason ?? '没雇上帮手。', cash: r.cash };
     }
-    commitHireGuard(Number((r.paid ?? 0) + (r.feedPaid ?? 0)));
+    commitHireActual(Number((r.paid ?? 0) + (r.feedPaid ?? 0)));
     if (generation !== this.stateGeneration) {
       return { ok: false, cleared: true, mode: r.mode, paid: 0, feedPaid: 0, summary: '', message: '生活档案刚刚被清理，操作已取消。', cash: this.state.money.cash };
     }
@@ -22917,9 +23178,10 @@ export class LifeWorld implements World {
             : _validateChoicesForAction();
           if (!checkedWbChoices.ok) return { text: checkedWbChoices.reason };
           const wbMatCost = wbDef ? craftMaterialCostOf(wbDef) : 0;
+          const wbSpendKey = `workbench:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
           let wbSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           if (wbMatCost > 0) {
-            wbSpendGuard = this.guardAutonomousSpend(wbMatCost, now, 'workbench');
+            wbSpendGuard = this.guardAutonomousSpend(wbMatCost, now, 'workbench', { opKey: wbSpendKey });
             if (!wbSpendGuard.ok) return { text: wbSpendGuard.reason };
           }
           const wr = applyWorkbenchCraft(this.state, wbPick, wbMode, now, {
@@ -22931,7 +23193,10 @@ export class LifeWorld implements World {
             strictHome: this.isStrictlyAtHome(j),
           });
           if (!wr.ok) return { text: wr.reason ?? '这次工作台制作没做成。' };
-          if (wbSpendGuard?.ok && wbSpendGuard.idle) wbSpendGuard.commit(this.state);
+          if (wbSpendGuard?.ok && wbSpendGuard.idle) {
+            wbSpendGuard.commit(this.state);
+            if (this.state.activity) this.state.activity.curiositySpendKey = wbSpendKey;
+          }
           if (generation !== this.stateGeneration) return cleared();
           if (wr.paid > 0) {
             appendLedger(this.opts.dataDir, {
@@ -22976,6 +23241,7 @@ export class LifeWorld implements World {
           if (!checkedCookChoices.ok) return { text: checkedCookChoices.reason };
           const plannedCookFuel = Math.max(0, Number(cookDefForGuard?.fuelCost) || 0);
           const idleCookWindow = this.isInCuriosityIdleWindow(now);
+          const cookSpendKey = `cook_store:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
           let cookSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           let cookFuelReservation: { reservationId: string; dateKey: string } | undefined;
           if (plannedCookFuel > 0) {
@@ -22984,7 +23250,7 @@ export class LifeWorld implements World {
               if (!rsv.ok) return { text: rsv.reason };
               if (rsv.idle) cookFuelReservation = { reservationId: rsv.reservationId, dateKey: rsv.dateKey };
             } else {
-              cookSpendGuard = this.guardAutonomousSpend(plannedCookFuel, now, 'cook_store');
+              cookSpendGuard = this.guardAutonomousSpend(plannedCookFuel, now, 'cook_store', { opKey: cookSpendKey });
               if (!cookSpendGuard.ok) return { text: cookSpendGuard.reason };
             }
           }
@@ -23012,7 +23278,10 @@ export class LifeWorld implements World {
           }
           if (cookSpendGuard?.ok && cookSpendGuard.idle && (r.paid ?? 0) > 0) {
             cookSpendGuard.commit(this.state);
-            if (this.state.activity) this.state.activity.curiosityOriginDateKey = cookSpendGuard.dateKey;
+            if (this.state.activity) {
+              this.state.activity.curiosityOriginDateKey = cookSpendGuard.dateKey;
+              this.state.activity.curiositySpendKey = cookSpendKey;
+            }
           }
           if (cookFuelReservation && this.state.activity?.curiosityReservationId !== cookFuelReservation.reservationId) {
             this.releaseAutonomousReservation(cookFuelReservation.reservationId, now);
@@ -24401,26 +24670,23 @@ export class LifeWorld implements World {
         const petRef = args?.petId ?? args?.pet_id ?? args?.id ?? args?.pet;
         const name = String(args?.name ?? args?.petName ?? '').trim();
         if (action === 'hire_sitter' || action === 'unhire_sitter') {
-          let sitterSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
+          let sitterAuth: ReturnType<LifeWorld['authorizeNewPetSitterContract']> | null = null;
           if (action === 'hire_sitter') {
             const rawPlan = String(args?.plan ?? args?.planId ?? args?.plan_id ?? '').trim();
             const planKey: keyof typeof PET_SITTER_PLANS | null = rawPlan === 'feed' ? 'feed' : rawPlan === 'full' ? 'full' : null;
-            const ownedPets = this.state.dlcCompanion?.pets?.owned ?? [];
-            const todayKey = localDateKey(now);
-            if (planKey && ownedPets.length && this.state.dlcCompanion?.pets?.sitter?.lastRunDay !== todayKey) {
-              const need = ownedPets.reduce((sum, p) => sum + (PET_BREEDS[p.breed as keyof typeof PET_BREEDS]?.dailyFood ?? 0) + PET_SITTER_PLANS[planKey].dailyAdd, 0);
-              if (need > 0) {
-                sitterSpendGuard = this.guardAutonomousSpend(need, now, 'hire_pet_sitter');
-                if (!sitterSpendGuard.ok) return { text: sitterSpendGuard.reason };
-              }
-            }
+            sitterAuth = this.authorizeNewPetSitterContract(planKey, now);
+            if (!sitterAuth.ok) return { text: sitterAuth.reason };
           }
+          const ownBeforeSitter = round2(this.state.money.ownCash ?? 0);
           const r = action === 'hire_sitter'
             ? hirePetSitter(this.state, args?.plan ?? args?.planId ?? args?.plan_id, now, { strictHome })
             : unhirePetSitter(this.state);
           if (!r.ok) return { text: r.reason || '宠物操作没成功。' };
-          if (sitterSpendGuard?.ok && sitterSpendGuard.idle) sitterSpendGuard.commit(this.state);
           if (r.plan) await this.settlePetSitterAt(now);
+          if (sitterAuth && sitterAuth.ok && !sitterAuth.skip && sitterAuth.idle && sitterAuth.dateKey) {
+            const paidNow = round2(Math.max(0, ownBeforeSitter - round2(this.state.money.ownCash ?? 0)));
+            if (paidNow > 0) this.commitAutonomousActual(sitterAuth.dateKey, Math.round(paidNow * 100), now.getTime(), 'hire_pet_sitter');
+          }
           this.stateSaveDirty = true;
           this.saveDeliveredState();
           this.broadcastLife(now);
@@ -24667,12 +24933,25 @@ export class LifeWorld implements World {
             } catch { return 0; }
           })();
           let spendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
+          const shiftOpKeyBefore = draft.dlcCareer?.activeShift?.shiftInstanceId
+            ? `career_shift:${draft.dlcCareer.activeShift.shiftInstanceId}`
+            : '';
           if (quote > 0) {
             spendGuard = this.guardAutonomousSpend(quote, now, `career_${action}`);
             if (!spendGuard.ok) return { ok: false, reason: spendGuard.reason, errorCode: 'CURIOSITY_GUARD_BLOCKED', text: spendGuard.reason, ledger: [] as CareerLedger[] };
           }
           const res = callCareer(draft, opts);
-          if (res.ok && spendGuard?.ok && spendGuard.idle && Number((res as any).paid || 0) > 0) spendGuard.commit(draft);
+          if (res.ok && spendGuard?.ok && spendGuard.idle && Number((res as any).paid || 0) > 0) {
+            const newShiftKey = draft.dlcCareer?.activeShift?.shiftInstanceId
+              ? `career_shift:${draft.dlcCareer.activeShift.shiftInstanceId}`
+              : '';
+            spendGuard.commit(draft, newShiftKey || undefined);
+          }
+          if (res.ok && action === 'end_shift' && mode === 'cancel' && shiftOpKeyBefore) {
+            const refunded = ((res as any).ledger as Array<{ kind?: string; amount?: number; purpose?: string }> | undefined)
+              ?.some((e) => e && e.kind === 'income' && e.purpose === 'career_material_refund' && Number(e.amount) > 0);
+            if (refunded) refundCuriositySpendOp(draft as unknown as CuriositySpendStateSlice, shiftOpKeyBefore);
+          }
           return { ...res, errorCode: res.ok ? undefined : 'CAREER_REJECTED', text: res.ok ? res.text : res.reason, ledger: res.ledger as CareerLedger[] | undefined };
         });
         if (out.ok) for (const entry of out.ledger ?? []) this.appendCareerLedger(entry, now);
@@ -27099,26 +27378,23 @@ export class LifeWorld implements World {
           return { ok: false, reason: '二期居家宠物模块未开启（请在「扩展 → 官方生态包」开启）。', ...this.homeSnapshotPayload(now) };
         }
         await this.settleBeforeTool(now);
-        let sitterSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
+        let sitterAuth: ReturnType<LifeWorld['authorizeNewPetSitterContract']> | null = null;
         if (method === 'hirePetSitter') {
           const rawPlan = String(raw?.plan ?? '').trim();
           const planKey: keyof typeof PET_SITTER_PLANS | null = rawPlan === 'feed' ? 'feed' : rawPlan === 'full' ? 'full' : null;
-          const ownedPets = this.state.dlcCompanion?.pets?.owned ?? [];
-          const todayKey = localDateKey(now);
-          if (planKey && ownedPets.length && this.state.dlcCompanion?.pets?.sitter?.lastRunDay !== todayKey) {
-            const need = ownedPets.reduce((sum, p) => sum + (PET_BREEDS[p.breed as keyof typeof PET_BREEDS]?.dailyFood ?? 0) + PET_SITTER_PLANS[planKey].dailyAdd, 0);
-            if (need > 0) {
-              sitterSpendGuard = this.guardAutonomousSpend(need, now, 'hire_pet_sitter');
-              if (!sitterSpendGuard.ok) return { ok: false, reason: sitterSpendGuard.reason, ...this.homeSnapshotPayload(now) };
-            }
-          }
+          sitterAuth = this.authorizeNewPetSitterContract(planKey, now);
+          if (!sitterAuth.ok) return { ok: false, reason: sitterAuth.reason, ...this.homeSnapshotPayload(now) };
         }
+        const ownBeforeSitter = round2(this.state.money.ownCash ?? 0);
         const r = method === 'hirePetSitter'
           ? hirePetSitter(this.state, raw?.plan, now, { strictHome: isPetStrictHome(this.journey) })
           : unhirePetSitter(this.state);
         if (!r.ok) return { ok: false, reason: r.reason || '雇用没成功。', ...this.homeSnapshotPayload(now) };
-        if (sitterSpendGuard?.ok && sitterSpendGuard.idle) sitterSpendGuard.commit(this.state);
         if (r.plan) await this.settlePetSitterAt(now);
+        if (sitterAuth && sitterAuth.ok && !sitterAuth.skip && sitterAuth.idle && sitterAuth.dateKey) {
+          const paidNow = round2(Math.max(0, ownBeforeSitter - round2(this.state.money.ownCash ?? 0)));
+          if (paidNow > 0) this.commitAutonomousActual(sitterAuth.dateKey, Math.round(paidNow * 100), now.getTime(), 'hire_pet_sitter');
+        }
         this.stateSaveDirty = true;
         this.saveDeliveredState();
         this.broadcastLife(now);
@@ -29153,6 +29429,7 @@ export class LifeWorld implements World {
             });
             refunded = ref?.refunded ?? 0;
             if (refunded > 0) {
+              this.refundAutonomousOp(`errand:${errandId}`);
               appendLedger(this.opts.dataDir, {
                 id: `errand-cancel-${errandId}`,
                 ts: now.toISOString(),

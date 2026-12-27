@@ -1,0 +1,399 @@
+/**
+ * W1 返修回归（在途支出/成交后拒交货/跨端延迟预授权/退款冲桶/重叠槽/新签契约）：
+ * 覆盖 55/56 生存底线、预占/已扣口径、市场首次绑定、延迟预授权按可信发起时点、拒绝退款原桶冲正一次、
+ * 新签宠托/帮手承诺校验、邻里委托前置护栏与重叠槽整方有解。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LifeWorld } from '../src/world.ts';
+import { LIFE_DEFAULTS } from '../src/config.ts';
+import {
+  checkCuriositySpendGate,
+  reserveCuriositySpend,
+  consumeCuriosityReservationCents,
+  releaseCuriosityReservation,
+  recordCuriositySpendOp,
+  refundCuriositySpendOp,
+  normalizeCuriositySpendState,
+} from '../src/curiosity-guardrails.ts';
+import { RECIPES, WORKBENCH_RECIPES, evaluateRecipe, evaluateWorkbenchRecipe, applyCookRecipe, applyWorkbenchCraft } from '../src/recipes.ts';
+import { freshState, normalize } from '../src/state.ts';
+import { adoptPet, settlePetSitter } from '../src/home-pets.ts';
+import { applyPlant } from '../src/farm.ts';
+
+const NOW = new Date('2026-12-27T15:00:00+08:00');
+
+function mkHost() {
+  return {
+    log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+    store: {},
+    drainPendingEvents: async () => [],
+    pushEvent: async (e) => e,
+    pushDeferred: () => 1,
+  };
+}
+
+async function mkWorld(cfgExtra = {}, dir = mkdtempSync(join(tmpdir(), 'w1-inflight-'))) {
+  const clockRef = { now: new Date(NOW.getTime()) };
+  const world = new LifeWorld({
+    cfg: {
+      ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin',
+      curiosityHeartbeatMode: 'active', curiosityDailyCap: 5,
+      curiosityDailyBudgetUsd: 0.35, curiositySingleSpendCap: 30,
+      curiosityDailySpendCap: 60, dlcEstateEnabled: true,
+      dlcCareerAcademyEnabled: true, dlcCompanionEnabled: true,
+      ...cfgExtra,
+    },
+    dataDir: dir, botName: '测试鱼', now: () => clockRef.now, rnd: () => 0.5,
+  });
+  await world.start(mkHost());
+  const call = (name, args = {}) => world.tools().find((t) => t.name === `life_${name}`).handler(args);
+  const panel = (name, args = {}, p = 'home') => world.panelInvoke(p, name, args);
+  const money = (own = 400, allow = 500) => Object.assign(world.state.money, { ownCash: own, allowanceCash: allow, cash: own + allow });
+  const enterIdle = (at = clockRef.now) => {
+    const t = at.getTime() - 1000;
+    world.state.curiosityHeartbeat = {
+      dayKey: '2026-12-27', deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+      lastDeliveredAtMs: t, idleTurnStartedAtMs: t,
+    };
+    world.curiosityIdleTurnActive = true;
+    world.curiosityIdleTurnStartedMs = t;
+    world.lastHumanSessionMs = 0;
+    world.recentConversation = [];
+  };
+  const cleanup = async () => { await world.stop(); rmSync(dir, { recursive: true, force: true }); };
+  return { world, clockRef, call, panel, money, enterIdle, cleanup };
+}
+
+test('护栏口径：未实扣预占计入 15%/留50 可用额度（55 拒 5、56 允 5 到 50），已实扣钱包的预占不二次扣减', () => {
+  const base = () => ({ curiositySpendBuckets: {}, curiositySpendReservations: [] });
+  {
+    const s = base();
+    reserveCuriositySpend(s, { reservationId: 'cook', dateKey: '2026-12-27', amountCents: 100, nowMs: 1 });
+    const r55 = checkCuriositySpendGate({ state: s, ownCash: 55, amountYuan: 5, dateKey: '2026-12-27', singleSpendCap: 30 });
+    assert.equal(r55.allowed, false, '55 元时有 1 元未实扣预占：可用自有资金只有 54，5 元会跌破 50 底线必须拒');
+    const ok55 = checkCuriositySpendGate({ state: s, ownCash: 55, amountYuan: 4, dateKey: '2026-12-27', singleSpendCap: 30 });
+    assert.equal(ok55.allowed, true, '55 元最多只允 ≤4');
+    const r56 = checkCuriositySpendGate({ state: s, ownCash: 56, amountYuan: 5, dateKey: '2026-12-27', singleSpendCap: 30 });
+    assert.equal(r56.allowed, true, '56 元减 1 元预占后恰可花 5，最终到 50 合法边界');
+  }
+  {
+    const s = base();
+    reserveCuriositySpend(s, { reservationId: 'buy', dateKey: '2026-12-27', amountCents: 1800, nowMs: 1, walletDebited: true });
+    // 钱包已先扣 18，own=382 已是扣后余额；不能再把在途 18 从 382 里二次扣掉
+    const ok = checkCuriositySpendGate({ state: s, ownCash: 382, amountYuan: 8, dateKey: '2026-12-27', singleSpendCap: 30 });
+    assert.equal(ok.allowed, true, 'own 口径不二次扣减已实扣预占');
+    // 但日限在途 18 仍占用：cap20 只剩 2，不能再花 8
+    const blocked = checkCuriositySpendGate({ state: s, ownCash: 382, amountYuan: 8, dateKey: '2026-12-27', singleSpendCap: 30, dailySpendCap: 20 });
+    assert.equal(blocked.allowed, false, '日限必须计入在途 18');
+    assert.equal(blocked.dailyReservedCents, 1800);
+  }
+  // 预占未实际扣除的释放不污染日桶；消耗只记原日一次
+  {
+    const s = base();
+    reserveCuriositySpend(s, { reservationId: 'r', dateKey: '2026-12-27', amountCents: 1000, nowMs: 1 });
+    releaseCuriosityReservation(s, 'r', 2);
+    assert.deepEqual(s.curiositySpendBuckets, {}, '释放未消费预占不得写桶');
+    reserveCuriositySpend(s, { reservationId: 'r2', dateKey: '2026-12-27', amountCents: 500, nowMs: 1 });
+    assert.equal(consumeCuriosityReservationCents(s, 'r2', 300, 3), 300);
+    assert.deepEqual(s.curiositySpendBuckets, { '2026-12-27': 300 });
+  }
+  // 冲正凭据：只按本单原日实际入桶金额幂等冲正一次，不冲无关消费
+  {
+    const s = { curiositySpendBuckets: { '2026-12-27': 3500, '2026-12-26': 900 }, curiositySpendReservations: [] };
+    recordCuriositySpendOp(s, 'opA', '2026-12-27', 2800, 1);
+    assert.equal(refundCuriositySpendOp(s, 'opA'), 2800);
+    assert.equal(refundCuriositySpendOp(s, 'opA'), 0, '二次调用不得再冲');
+    assert.deepEqual(s.curiositySpendBuckets, { '2026-12-27': 700, '2026-12-26': 900 });
+    normalizeCuriositySpendState(s);
+    assert.equal(s.curiositySpendOps.opA.reversed, true, '冲正标记随状态持久化');
+  }
+});
+
+test('重叠槽选料：固定菠菜+灵活菠菜/萝卜指定普通整方有解且正反序一致（下厨与工坊），无解仍零扣', () => {
+  for (const wb of [false, true]) {
+    const [a, b] = wb ? ['silk_cocoon', 'wool'] : ['spinach', 'radish'];
+    const base = wb ? WORKBENCH_RECIPES.find((x) => x.id === 'wb_art_silk_fan') : RECIPES.find((x) => x.name === '炭烤红薯');
+    const mkState = () => {
+      const s = freshState(NOW);
+      Object.assign(s.money, { ownCash: 400, allowanceCash: 500, cash: 900 });
+      s.vitals = { food: 39, energy: 92, clean: 82, fun: 52, social: 55 };
+      s.job.lastAt = '2026-12-27';
+      s.skills.arts = 55;
+      s.gear.push('calligraphy_desk');
+      return s;
+    };
+    for (const rev of [false, true]) {
+      for (const kind of ['quality', 'dup', 'missing']) {
+        const ing = [{ label: '固定', anyOf: [a], qty: 1 }, { label: '灵活', anyOf: [a, b], qty: 1 }];
+        if (rev) ing.reverse();
+        const def = { ...base, ingredients: ing };
+        const s = mkState();
+        const q = (itemId) => ({ id: `p-${itemId}`, itemId, name: itemId, qty: 1, kind: 'veg', freshVeg: true, origin: wb ? 'ranch' : 'home-grown', unitCost: 3, acquiredAt: NOW.toISOString(), quality: 'common', qualityLabel: '普通' });
+        s.pantry = kind === 'quality' ? [q(a), q(b)] : [q(a)];
+        const choices = kind === 'quality' ? { 灵活: '普通' } : kind === 'dup' ? { 固定: '普通', 灵活: '普通' } : undefined;
+        const out = wb
+          ? applyWorkbenchCraft(s, def.id, 'store', NOW, { ingredientChoices: choices, roll: 0.5, customWorkbench: [def], strictHome: true })
+          : applyCookRecipe(s, def.name, 'store', NOW, { ingredientChoices: choices, roll: 0.5, customRecipes: [def], strictHome: true });
+        if (kind === 'quality') {
+          assert.equal(out.ok, true, `${wb ? '工坊' : '下厨'} rev=${rev} 指定灵活槽普通应整方有解：${out.reason}`);
+          assert.equal(s.pantry.reduce((n, p) => n + p.qty, 0), 0, '固定槽与灵活槽两份库存均应被消耗');
+          assert.ok(Array.isArray(out.usedSources) && out.usedSources.length >= 2, '用料应分别来自两个槽位');
+        } else {
+          assert.equal(out.ok, false, `${wb ? '工坊' : '下厨'} rev=${rev} ${kind} 无解应零扣`);
+          assert.equal(s.pantry[0].qty, 1);
+          assert.equal(s.money.ownCash, 400);
+        }
+      }
+    }
+  }
+});
+
+test('新签付费承诺：日限 0 时停雇后再签宠托/农场帮手（工具与面板）被拦，无新合同次日不扣 12；手动与如实付记账保持', async () => {
+  // 宠托 · cap0 停雇再签（工具）被拦
+  {
+    const f = await mkWorld({ curiosityDailySpendCap: 0 });
+    try {
+      adoptPet(f.world.state, { breed: '橘猫', name: '小橘' }, f.clockRef.now, { strictHome: true });
+      f.money(400);
+      await f.call('pet_manage', { action: 'hire_sitter', plan: 'full' });
+      assert.equal(f.world.state.dlcCompanion?.pets?.sitter?.mode, 'full', '非空闲窗手动签约放行');
+      await f.call('pet_manage', { action: 'unhire_sitter' });
+      f.money(400);
+      f.enterIdle();
+      const blocked = await f.call('pet_manage', { action: 'hire_sitter', plan: 'full' });
+      assert.match(blocked.text, /护栏拦截/);
+      assert.equal(f.world.state.dlcCompanion?.pets?.sitter?.mode, 'off', '被拦不得建立新宠托合同');
+      assert.equal(f.world.state.money.ownCash, 400);
+      assert.deepEqual(f.world.state.curiositySpendBuckets ?? {}, {});
+      const next = new Date(f.clockRef.now.getTime() + 86_400_000);
+      const due = settlePetSitter(f.world.state, next, null, { enabled: true });
+      assert.equal(due.paidTotal, 0, '被拦新签次日不扣 12');
+      // 面板入口同样拦住
+      const panelBlocked = await f.panel('hirePetSitter', { plan: 'full' });
+      assert.equal(panelBlocked.ok, false);
+      assert.match(panelBlocked.reason ?? '', /护栏拦截/);
+      assert.equal(f.world.state.dlcCompanion?.pets?.sitter?.mode, 'off');
+    } finally { await f.cleanup(); }
+  }
+  // 宠托 · 当日已喂的新签：cap60 允许，但日桶只记今天真实实付 4 元（不把未实付记成已付）；次日按一次 12 扣
+  {
+    const f = await mkWorld({ curiosityDailySpendCap: 60 });
+    try {
+      adoptPet(f.world.state, { breed: '橘猫', name: '小橘' }, f.clockRef.now, { strictHome: true });
+      f.money(400);
+      await f.call('pet_manage', { action: 'feed' });
+      f.money(400);
+      f.enterIdle();
+      const ok = await f.panel('hirePetSitter', { plan: 'full' });
+      assert.equal(ok.ok, true, JSON.stringify(ok));
+      assert.equal(f.world.state.money.ownCash, 396, '今日已喂只补陪玩 4 元');
+      assert.deepEqual(f.world.state.curiositySpendBuckets ?? {}, { '2026-12-27': 400 }, '日桶只记实际支付 4 元');
+      const next = new Date(f.clockRef.now.getTime() + 86_400_000);
+      const due1 = settlePetSitter(f.world.state, next, null, { enabled: true });
+      const due2 = settlePetSitter(f.world.state, next, null, { enabled: true });
+      assert.equal(due1.paidTotal, 12, '旧约履行次日正常扣 12 一次');
+      assert.equal(due2.paidTotal, 0, '不重复扣');
+      assert.equal(f.world.state.money.ownCash, 384);
+    } finally { await f.cleanup(); }
+  }
+  // 农场帮手 · cap0 停雇再签被拦；手动放行；cap60 无活新签授权按日薪验证但未实付不写桶
+  {
+    const f = await mkWorld({ curiosityDailySpendCap: 0 });
+    try {
+      f.money(400);
+      const manual = await f.call('estate', { domain: 'farm', action: 'hire', helper_mode: 'care', prefer_neighbor: false });
+      assert.match(manual.text, /聘请|帮|雇/);
+      assert.equal(f.world.state.farmHelper.mode, 'care', '手动窗口签约放行');
+      await f.call('estate', { domain: 'farm', action: 'unhire' });
+      f.money(400);
+      f.enterIdle();
+      const blocked = await f.call('estate', { domain: 'farm', action: 'hire', helper_mode: 'care', prefer_neighbor: false });
+      assert.match(blocked.text, /护栏拦截/);
+      assert.equal(f.world.state.farmHelper.mode, 'off');
+      assert.deepEqual(f.world.state.curiositySpendBuckets ?? {}, {});
+      const panelBlocked = await f.panel('hireHelper', { mode: 'care', preferNeighbor: false }, 'market');
+      assert.equal(panelBlocked.ok, false);
+      assert.equal(f.world.state.farmHelper.mode, 'off');
+    } finally { await f.cleanup(); }
+  }
+  {
+    const f = await mkWorld({ curiosityDailySpendCap: 60 });
+    try {
+      f.money(400);
+      f.enterIdle();
+      const ok = await f.call('estate', { domain: 'farm', action: 'hire', helper_mode: 'care', prefer_neighbor: false });
+      assert.match(ok.text, /已聘请|帮手/);
+      assert.equal(f.world.state.farmHelper.mode, 'care');
+      assert.equal(f.world.state.money.ownCash, 400, '今日无活 0 元');
+      assert.deepEqual(f.world.state.curiositySpendBuckets ?? {}, {}, '未实付不记已付桶');
+    } finally { await f.cleanup(); }
+  }
+});
+
+test('邻里委托/优先街坊新义务前置护栏：日限 0 与自有 52 均零请求零扣，无委托单；面板 postErrand 同口径', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => { fetchCalls += 1; throw new Error('不应发出任何网络请求'); };
+  try {
+    for (const [cap, own] of [[0, 400], [60, 52]]) {
+      const f = await mkWorld({ curiosityDailySpendCap: cap, hubUrl: 'https://hub.invalid', hubTownId: 'beijing' });
+      try {
+        f.world.state.home.tier = 'old';
+        f.money(own);
+        const plot = applyPlant(f.world.state, 'scallion', f.clockRef.now, undefined, { byUser: true });
+        assert.equal(plot.ok, true);
+        plot.plot.wateredDay = '';
+        f.world.saveDeliveredState();
+        f.enterIdle();
+        f.money(own);
+        const before = fetchCalls;
+        const r = await f.call('estate', { domain: 'farm', action: 'post_errand', helper_mode: 'care' });
+        assert.match(r.text, /护栏拦截/, `cap=${cap} own=${own} 应在发请求前被拦：${r.text}`);
+        assert.equal(fetchCalls, before, '零网络请求');
+        assert.equal(f.world.state.money.ownCash, own, '零扣款');
+        assert.equal(f.world.state.farmHelper.pendingErrand, null, '不得建待办');
+        assert.deepEqual(f.world.state.curiositySpendBuckets ?? {}, {}, '不得写桶');
+        const p = await f.panel('postErrand', { mode: 'care' }, 'market');
+        assert.equal(p.ok, false);
+        assert.match(p.reason ?? '', /护栏拦截/);
+        assert.equal(fetchCalls, before, '面板转发同样零请求');
+        assert.equal(f.world.state.farmHelper.pendingErrand, null);
+        assert.equal(f.world.state.money.ownCash, own);
+        // 优先街坊 hire 同走实际委托费 6 的护栏，cap0 不得先建帮手/发单
+        if (cap === 0) {
+          const h = await f.call('estate', { domain: 'farm', action: 'hire', helper_mode: 'care', prefer_neighbor: true });
+          assert.match(h.text, /护栏拦截/);
+          assert.equal(f.world.state.farmHelper.mode, 'off');
+          assert.equal(f.world.state.farmHelper.pendingErrand, null);
+          assert.equal(f.world.state.money.ownCash, own);
+          assert.equal(fetchCalls, before);
+        }
+      } finally { await f.cleanup(); }
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('延迟/在途跨端预授权：按可信发起时点与持久化空闲回合事实裁定，延迟/接管/重启超限均零扣，真人先接管与刚好 60 额度放行', async () => {
+  const T = NOW.getTime();
+  const mkDelayed = async (hbPatch = {}, own = 3000, spent = 4000) => {
+    const f = await mkWorld({ curiosityDailySpendCap: 60, curiositySingleSpendCap: 30 });
+    const s = f.world.state;
+    Object.assign(s.money, { ownCash: own, allowanceCash: 123, cash: own + 123 });
+    s.curiositySpendBuckets = { '2026-12-27': spent };
+    s.curiosityHeartbeat = {
+      dayKey: '2026-12-27', deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+      lastDeliveredAtMs: T, idleTurnStartedAtMs: T, ...hbPatch,
+    };
+    return f;
+  };
+  // 延迟 16 分钟：处理时窗口已过期，但发起时点处于空闲回合内且超日限（40+28>60）→ 必须拒
+  {
+    const f = await mkDelayed();
+    try {
+      f.clockRef.now = new Date(T + 16 * 60_000);
+      const r = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-delay');
+      assert.equal(r.ok, false);
+      assert.equal(r.code, 'CURIOSITY_GUARD_BLOCKED');
+      assert.equal(f.world.state.money.ownCash, 3000);
+      assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 4000 });
+      assert.deepEqual(f.world.state.curiositySpendReservations ?? [], []);
+    } finally { await f.cleanup(); }
+  }
+  // 发起后真人接管：即使额度可能够也必须按可信来源拒，不得当真人放行或预占
+  {
+    const f = await mkDelayed({ lastHumanAtMs: T + 2000 }, 3000, 1000);
+    try {
+      f.clockRef.now = new Date(T + 3000);
+      const r = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-takeover');
+      assert.equal(r.ok, false);
+      assert.equal(r.code, 'COOP_UNTRUSTED_SOURCE');
+      assert.equal(f.world.state.money.ownCash, 3000);
+      assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 1000 });
+      assert.deepEqual(f.world.state.curiositySpendReservations ?? [], []);
+    } finally { await f.cleanup(); }
+  }
+  // 预占前重启：新实例无内存回合状态，但持久化空闲回合事实仍在 → 超限照拒
+  {
+    const f = await mkDelayed({}, 3000, 4000);
+    try {
+      const persisted = normalize(JSON.parse(JSON.stringify(f.world.state)), new Date(T + 3000));
+      const f2 = await mkWorld({ curiosityDailySpendCap: 60, curiositySingleSpendCap: 30 });
+      try {
+        f2.world.state = persisted;
+        f2.clockRef.now = new Date(T + 3000);
+        assert.equal(f2.world.curiosityIdleTurnActive, false, '重启后无内存回合状态');
+        const r = f2.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-restart');
+        assert.equal(r.ok, false);
+        assert.equal(r.code, 'CURIOSITY_GUARD_BLOCKED');
+        assert.equal(f2.world.state.money.ownCash, 3000);
+        assert.deepEqual(f2.world.state.curiositySpendBuckets, { '2026-12-27': 4000 });
+        assert.deepEqual(f2.world.state.curiositySpendReservations ?? [], []);
+      } finally { await f2.cleanup(); }
+    } finally { await f.cleanup(); }
+  }
+  // 真人先接管再发起：非自主（真人操作）放行且不写桶
+  {
+    const f = await mkDelayed({ lastHumanAtMs: T + 500 }, 3000, 4000);
+    try {
+      f.clockRef.now = new Date(T + 3000);
+      const r = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-human-first');
+      assert.equal(r.ok, true);
+      assert.equal(r.idle, false);
+      assert.equal(f.world.state.money.ownCash, 3000);
+      assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 4000 });
+    } finally { await f.cleanup(); }
+  }
+  // 允许额度正好 60 的边界：已花 32 + 28 = 60 应放行并按原日预占；先合法预占后接管仍按原日扣一次
+  {
+    const f = await mkDelayed({}, 3000, 3200);
+    try {
+      f.clockRef.now = new Date(T + 1000);
+      const r = f.world.authorizeAutonomousSpend(28, T + 1000, 'coop_preauth:care_sick', 'op-exact60');
+      assert.equal(r.ok, true);
+      assert.equal(r.idle, true);
+      assert.equal(r.dateKey, '2026-12-27');
+      assert.equal(r.amountCents, 2800);
+      const rsv = f.world.state.curiositySpendReservations.find((x) => x.reservationId === r.reservationId);
+      assert.ok(rsv && rsv.status === 'active' && rsv.remainingCents === 2800);
+      // 预占后真人接管：既有预占仍按原日结算一次
+      f.clockRef.now = new Date(T + 5000);
+      f.world.noteHumanSessionInput(new Date(T + 4000));
+      assert.equal(consumeCuriosityReservationCents(f.world.state, r.reservationId, 2800, T + 6000), 2800);
+      assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 6000 });
+      assert.equal(consumeCuriosityReservationCents(f.world.state, r.reservationId, 2800, T + 7000), 0, '不得重复扣');
+    } finally { await f.cleanup(); }
+  }
+});
+
+test('取消返钱原桶冲正一次：团扇 store 未满 5 分钟取消后钱包与日桶同时恢复，重复冲正不二次扣其他消费', async () => {
+  const f = await mkWorld();
+  try {
+    const s = f.world.state;
+    s.home.tier = 'old';
+    s.vitals = { food: 35, energy: 92, clean: 82, fun: 52, social: 55 };
+    s.skills = { ...(s.skills ?? {}), arts: 55 };
+    if (!s.gear.includes('calligraphy_desk')) s.gear.push('calligraphy_desk');
+    s.pantry = [{ id: 'p-silk', itemId: 'silk_cocoon', name: '羽化空蚕茧', qty: 2, kind: 'craft_mat', freshVeg: false, origin: 'ranch', unitCost: 3, acquiredAt: f.clockRef.now.toISOString(), quality: 'common', qualityLabel: '普通' }];
+    f.money(400);
+    f.enterIdle();
+    const start = await f.call('cook', { action: 'workbench', recipe: '手绘真丝团扇', mode: 'store' });
+    assert.match(start.text, /正在制作/);
+    assert.equal(f.world.state.money.ownCash, 372);
+    assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 2800 });
+    const key = f.world.state.activity?.curiositySpendKey;
+    assert.ok(key, '活动应带冲正凭据键');
+    const cancelled = await f.call('act', { kind: 'cancel' });
+    assert.match(cancelled.text, /退还|退回/);
+    assert.equal(f.world.state.money.ownCash, 400);
+    assert.deepEqual(f.world.state.curiositySpendBuckets ?? {}, {}, '取消返钱后原日日桶冲正为 0');
+    // 再冲一次同键（模拟重复退款路径）不得把别的消费也冲掉
+    f.world.state.curiositySpendBuckets = { '2026-12-27': 800 };
+    const again = refundCuriositySpendOp(f.world.state, key);
+    assert.equal(again, 0);
+    assert.deepEqual(f.world.state.curiositySpendBuckets, { '2026-12-27': 800 });
+  } finally { await f.cleanup(); }
+});

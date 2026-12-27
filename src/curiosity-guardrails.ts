@@ -28,11 +28,22 @@ export interface CuriositySpendReservation {
   updatedAtMs: number;
   scope?: string;
   opId?: string;
+  /** 托管/预扣已在钱包实扣（如远端摊位预扣）：日限仍占在途，但计算 15%/50 底线时不再二次扣除。 */
+  walletDebited?: boolean;
+}
+
+/** 单笔已提交支出的原日/金额凭据：失败退款只按本单实际入桶金额原桶冲正一次。 */
+export interface CuriositySpendOpRecord {
+  dateKey: string;
+  cents: number;
+  atMs: number;
+  reversed?: boolean;
 }
 
 export interface CuriositySpendStateSlice {
   curiositySpendBuckets?: Record<string, number>;
   curiositySpendReservations?: CuriositySpendReservation[];
+  curiositySpendOps?: Record<string, CuriositySpendOpRecord>;
   curiosityGuardrailAuditError?: boolean;
 }
 
@@ -94,8 +105,23 @@ export function normalizeCuriositySpendState(state: CuriositySpendStateSlice): v
       updatedAtMs: Number(r.updatedAtMs) || 0,
       ...(typeof r.scope === 'string' ? { scope: r.scope.slice(0, 64) } : {}),
       ...(typeof r.opId === 'string' ? { opId: r.opId.slice(0, 120) } : {}),
+      ...(r.walletDebited === true ? { walletDebited: true } : {}),
     };
   });
+  const rawOps = state.curiositySpendOps;
+  const cleanOps: Record<string, CuriositySpendOpRecord> = {};
+  if (rawOps && typeof rawOps === 'object' && !Array.isArray(rawOps)) {
+    for (const [k, v] of Object.entries(rawOps)) {
+      if (!k || k.length > 160 || !v || typeof v !== 'object') continue;
+      const o = v as Partial<CuriositySpendOpRecord>;
+      if (!validDateKey(o.dateKey)) continue;
+      const cents = Math.max(0, Math.round(Number(o.cents) || 0));
+      if (cents <= 0) continue;
+      const atMs = Number.isFinite(Number(o.atMs)) ? Math.max(0, Math.round(Number(o.atMs))) : 0;
+      cleanOps[k] = { dateKey: o.dateKey, cents, atMs, ...(o.reversed === true ? { reversed: true } : {}) };
+    }
+  }
+  state.curiositySpendOps = cleanOps;
 }
 
 /** 只淘汰 14 天滚动日桶；独立未结预占表 curiositySpendReservations 绝不随日桶淘汰。 */
@@ -128,16 +154,28 @@ export function curiosityDailyReservedCents(state: CuriositySpendStateSlice, dat
   return sum;
 }
 
+/** 仍由钱包持有、尚未实扣的活跃预占（如分时活动/预授权），计算 15%/50 底线时要从可用自有资金里扣掉。 */
+export function curiosityWalletReservedCents(state: CuriositySpendStateSlice): number {
+  normalizeCuriositySpendState(state);
+  let sum = 0;
+  for (const r of state.curiositySpendReservations ?? []) {
+    if (r.status === 'active' && r.walletDebited !== true) sum += Math.max(0, r.remainingCents);
+  }
+  return sum;
+}
+
 /** 四闸校验：min(cfg,30) 单次 + 15% + 留 50 元 + 日限（默认 60 元，尊重用户更严设置）；金额一律整数分。 */
 export function checkCuriositySpendGate(input: CuriositySpendGateInput): CuriositySpendGateResult {
   normalizeCuriositySpendState(input.state);
   const own = Math.max(0, Number(input.ownCash) || 0);
+  const walletReserved = curiosityWalletReservedCents(input.state) / 100;
+  const availableOwn = Math.max(0, own - walletReserved);
   const configuredSingle = Number.isFinite(Number(input.singleSpendCap))
     ? Math.max(0, Math.floor(Number(input.singleSpendCap)))
     : CURIOSITY_HARD_SINGLE_CAP_YUAN;
   const singleCapYuan = Math.min(configuredSingle, CURIOSITY_HARD_SINGLE_CAP_YUAN);
-  const ratioCapYuan = Math.floor(own * CURIOSITY_OWN_CASH_RATIO_CAP);
-  const reserveCapYuan = Math.max(0, Math.floor(own - CURIOSITY_SURVIVAL_RESERVE_YUAN));
+  const ratioCapYuan = Math.floor(availableOwn * CURIOSITY_OWN_CASH_RATIO_CAP);
+  const reserveCapYuan = Math.max(0, Math.floor(availableOwn - CURIOSITY_SURVIVAL_RESERVE_YUAN));
   const effectiveCapYuan = Math.max(0, Math.min(singleCapYuan, ratioCapYuan, reserveCapYuan));
   const singleCapCents = singleCapYuan * 100;
   const ratioCapCents = ratioCapYuan * 100;
@@ -182,6 +220,38 @@ export function checkCuriositySpendGate(input: CuriositySpendGateInput): Curiosi
   return { ...base, allowed: true };
 }
 
+/** 登记某笔已入桶支出的可冲正凭据（幂等：同 key 只记一次，首次金额/原日为准）。 */
+export function recordCuriositySpendOp(
+  state: CuriositySpendStateSlice,
+  opKey: string | undefined,
+  dateKey: string,
+  cents: number,
+  atMs: number,
+): void {
+  if (!opKey || !validDateKey(dateKey)) return;
+  normalizeCuriositySpendState(state);
+  const key = String(opKey).slice(0, 160);
+  const amount = Math.max(0, Math.round(Number(cents) || 0));
+  if (!key || amount <= 0) return;
+  if (state.curiositySpendOps![key]) return;
+  state.curiositySpendOps![key] = { dateKey, cents: amount, atMs: Math.max(0, Math.round(Number(atMs) || 0)) };
+}
+
+/** 失败退款/取消返钱：按本单原日实际入桶金额原桶冲正一次（幂等，不冲突无关消费）。 */
+export function refundCuriositySpendOp(
+  state: CuriositySpendStateSlice,
+  opKey: string | undefined,
+): number {
+  if (!opKey) return 0;
+  normalizeCuriositySpendState(state);
+  const key = String(opKey).slice(0, 160);
+  const rec = state.curiositySpendOps![key];
+  if (!rec || rec.reversed) return 0;
+  rec.reversed = true;
+  refundCuriositySpendCents(state, rec.dateKey, rec.cents);
+  return rec.cents;
+}
+
 export function recordCuriositySpendCents(
   state: CuriositySpendStateSlice,
   dateKey: string,
@@ -220,6 +290,7 @@ export function reserveCuriositySpend(
     nowMs: number;
     scope?: string;
     opId?: string;
+    walletDebited?: boolean;
   },
 ): CuriositySpendReservation {
   normalizeCuriositySpendState(state);
@@ -241,6 +312,7 @@ export function reserveCuriositySpend(
     updatedAtMs: input.nowMs,
     ...(input.scope ? { scope: input.scope.slice(0, 64) } : {}),
     ...(input.opId ? { opId: input.opId.slice(0, 120) } : {}),
+    ...(input.walletDebited === true ? { walletDebited: true } : {}),
   };
   state.curiositySpendReservations!.push(rec);
   return rec;

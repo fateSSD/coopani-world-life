@@ -1407,6 +1407,8 @@ export interface PendingStallPost {
   cashUnitCost?: number;
   freshMade?: boolean;
   postedAt?: string;
+  /** 该摊位预扣/实付在日桶的冲正凭据键（明确拒单/撤回时原日冲正一次）。 */
+  curiositySpendKey?: string;
 }
 
 export function normPendingStallPosts(raw: unknown): PendingStallPost[] {
@@ -1451,6 +1453,7 @@ export function normPendingStallPosts(raw: unknown): PendingStallPost[] {
       ...(Number.isFinite(Number(o.cashUnitCost)) ? { cashUnitCost: Math.max(0, Math.round(Number(o.cashUnitCost) * 100) / 100) } : {}),
       ...(o.freshMade === true ? { freshMade: true } : {}),
       ...(typeof o.postedAt === 'string' && o.postedAt ? { postedAt: o.postedAt } : {}),
+      ...(typeof o.curiositySpendKey === 'string' && o.curiositySpendKey ? { curiositySpendKey: o.curiositySpendKey.slice(0, 160) } : {}),
     });
   }
   return out;
@@ -2523,23 +2526,89 @@ export function planRecipeIngredientConsumption(
     };
   };
 
+  const solveJointAll = (): boolean => {
+    for (const s of slots) s.takes = undefined;
+    for (let i = 0; i < pantry.length; i++) rem[i] = Math.max(0, Math.round(Number(pantry[i]?.qty) || 0));
+    const slotOrder = [...slots].sort((a, b) => {
+      const count = (s: SlotPlan) => {
+        let n = 0;
+        for (let i = 0; i < pantry.length; i++) {
+          const p = itemOf(i);
+          if ((rem[i] ?? 0) <= 0) continue;
+          const id = idOf(p);
+          const ids = s.candidateId ? [s.candidateId] : s.anyOf;
+          if (!ids.some((x) => x.toLowerCase() === id.toLowerCase())) continue;
+          if (!matchesQualityFilter(p.quality, s.quality)) continue;
+          n += 1;
+        }
+        return n;
+      };
+      return count(a) - count(b) || a.index - b.index;
+    });
+    const assignSlot = (si: number): boolean => {
+      if (si >= slotOrder.length) return true;
+      const slot = slotOrder[si]!;
+      const ids = slot.candidateId ? [slot.candidateId] : slot.anyOf;
+      const rawIndices: number[] = [];
+      for (let i = 0; i < pantry.length; i++) {
+        const p = itemOf(i);
+        if ((rem[i] ?? 0) <= 0) continue;
+        if (!ids.some((x) => x.toLowerCase() === idOf(p).toLowerCase())) continue;
+        if (!matchesQualityFilter(p.quality, slot.quality)) continue;
+        rawIndices.push(i);
+      }
+      const indices = orderIndicesByOriginGroup(slot, rawIndices);
+      const chosen: PlannedConsumptionTake[] = [];
+      const rec = (k: number, need: number): boolean => {
+        if (need <= 0) {
+          slot.takes = chosen.map((t) => ({ ...t }));
+          if (assignSlot(si + 1)) return true;
+          slot.takes = undefined;
+          return false;
+        }
+        if (k >= indices.length) return false;
+        const idx = indices[k]!;
+        const maxTake = Math.min(need, rem[idx] ?? 0);
+        for (let take = maxTake; take >= 0; take -= 1) {
+          if (take > 0) {
+            rem[idx] = (rem[idx] ?? 0) - take;
+            chosen.push({ pantryIndex: idx, qty: take });
+          }
+          if (rec(k + 1, need - take)) return true;
+          if (take > 0) {
+            chosen.pop();
+            rem[idx] = (rem[idx] ?? 0) + take;
+          }
+        }
+        return false;
+      };
+      return rec(0, slot.qty);
+    };
+    return assignSlot(0);
+  };
+
   // 约束更紧优先：所有显式品质槽先分配（固定品质 → 灵活品质），再分配无品质固定槽与灵活槽。
-  for (const slot of fixedWithQ) {
-    const fail = assignFixed(slot);
-    if (fail) return fail;
-  }
-  {
-    const fail = solveFlexList(flexWithQ);
-    if (fail) return fail;
-  }
-  for (const slot of fixedNoQ) {
-    const fail = assignFixed(slot);
-    if (fail) return fail;
-  }
-  {
-    const fail = solveFlexList(flexNoQ);
-    if (fail) return fail;
-  }
+  // 贪心顺序只决定默认偏好；任一环节失败时用整方联合回溯兜底，保证有解必成且不依赖槽位声明顺序。
+  const greedyFail: FailedPantryPlan | null = (() => {
+    for (const slot of fixedWithQ) {
+      const fail = assignFixed(slot);
+      if (fail) return fail;
+    }
+    {
+      const fail = solveFlexList(flexWithQ);
+      if (fail) return fail;
+    }
+    for (const slot of fixedNoQ) {
+      const fail = assignFixed(slot);
+      if (fail) return fail;
+    }
+    {
+      const fail = solveFlexList(flexNoQ);
+      if (fail) return fail;
+    }
+    return null;
+  })();
+  if (greedyFail && !solveJointAll()) return greedyFail;
 
   return {
     ok: true,

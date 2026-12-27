@@ -42,7 +42,7 @@ import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods }
 import { normSharedLeaseState, type SharedLeaseState } from './duo-lease.ts';
 import { normPartyState, type PartyRuntimeState } from './party.ts';
 import { normCuriosityHeartbeatState, type CuriosityHeartbeatState } from './curiosity-heartbeat.ts';
-import { normalizeCuriositySpendState, type CuriositySpendReservation, type CuriositySpendStateSlice } from './curiosity-guardrails.ts';
+import { normalizeCuriositySpendState, type CuriositySpendOpRecord, type CuriositySpendReservation, type CuriositySpendStateSlice } from './curiosity-guardrails.ts';
 import { consumeCuriosityReservationCents, releaseCuriosityReservation } from './curiosity-guardrails.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
@@ -753,6 +753,8 @@ export interface ActiveTask {
   /** 轨道二：延迟分时扣款预占（分时活动/烹饪燃料）绑定的预占 ID 与原消费日桶。 */
   curiosityReservationId?: string;
   curiosityOriginDateKey?: string;
+  /** 轨道二：已入桶支出的冲正凭据键（失败/取消返钱时按原日冲正一次）。 */
+  curiositySpendKey?: string;
   /** 拼桌等共享餐：固定足时 20 分钟，禁止饱腹提前收尾。 */
   noAutoFinish?: boolean;
   /** 拼桌共食：社交 +4 延迟到完食时结算（记录 opId 与服务日）。 */
@@ -1350,6 +1352,8 @@ export interface LifeState {
   curiositySpendBuckets?: Record<string, number>;
   /** 轨道二：独立未结预占表（不受 14 天淘汰；延迟扣款/分时扣费先预占再消费）。 */
   curiositySpendReservations?: CuriositySpendReservation[];
+  /** 轨道二：单笔已提交支出的原日/金额冲正凭据（失败退款按原桶幂等冲正一次）。 */
+  curiositySpendOps?: Record<string, CuriositySpendOpRecord>;
   /** 轨道二：审计日志写失败可见标记（绝不静默）。 */
   curiosityGuardrailAuditError?: boolean;
   /** Duo v2.4 Life 侧守恒协作运行时（预占/托管/永久决策/回执发件箱/日额/水位与隔离）。 */
@@ -3460,6 +3464,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         ...(Array.isArray((s as Partial<LifeState>).curiositySpendReservations)
           ? { curiositySpendReservations: structuredClone((s as Partial<LifeState>).curiositySpendReservations as CuriositySpendReservation[]) }
           : {}),
+        ...((s as Partial<LifeState>).curiositySpendOps && typeof (s as Partial<LifeState>).curiositySpendOps === 'object'
+          ? { curiositySpendOps: structuredClone((s as Partial<LifeState>).curiositySpendOps) }
+          : {}),
       };
       normalizeCuriositySpendState(spendSlice);
       return {
@@ -3467,6 +3474,8 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
           ? { curiositySpendBuckets: spendSlice.curiositySpendBuckets } : {}),
         ...(spendSlice.curiositySpendReservations && spendSlice.curiositySpendReservations.length
           ? { curiositySpendReservations: spendSlice.curiositySpendReservations } : {}),
+        ...(spendSlice.curiositySpendOps && Object.keys(spendSlice.curiositySpendOps).length
+          ? { curiositySpendOps: spendSlice.curiositySpendOps } : {}),
         ...((s as Partial<LifeState>).curiosityGuardrailAuditError === true ? { curiosityGuardrailAuditError: true } : {}),
       };
     })()),
@@ -3999,6 +4008,8 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
       ? { curiosityReservationId: o.curiosityReservationId.slice(0, 120) } : {}),
     ...(typeof o.curiosityOriginDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.curiosityOriginDateKey)
       ? { curiosityOriginDateKey: o.curiosityOriginDateKey } : {}),
+    ...(typeof o.curiositySpendKey === 'string' && o.curiositySpendKey
+      ? { curiositySpendKey: o.curiositySpendKey.slice(0, 160) } : {}),
     ...(o.noAutoFinish === true ? { noAutoFinish: true } : {}),
     ...(o.coopMealSocial && typeof o.coopMealSocial === 'object'
       && typeof (o.coopMealSocial as any).opId === 'string' && typeof (o.coopMealSocial as any).dateKey === 'string'

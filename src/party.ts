@@ -77,6 +77,8 @@ export interface PartyActiveHosted {
   expiresAt: string;
   createdAt: string;
   mode: 'hub' | 'offline';
+  /** 本次聚会主办费在日桶的冲正凭据键（取消退款时按原日冲正一次）。 */
+  curiositySpendKey?: string;
 }
 
 export interface PartySummaryRecord {
@@ -108,6 +110,7 @@ export interface PartyPendingHost {
   scope: PartyScope;
   maxGuests: number;
   ts: number;
+  curiositySpendKey?: string;
 }
 
 export interface PartyRuntimeState {
@@ -268,6 +271,7 @@ export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
         expiresAt: typeof a.expiresAt === 'string' && Number.isFinite(Date.parse(a.expiresAt)) ? a.expiresAt : new Date(0).toISOString(),
         createdAt: typeof a.createdAt === 'string' && Number.isFinite(Date.parse(a.createdAt)) ? a.createdAt : new Date(0).toISOString(),
         mode: a.mode === 'hub' ? 'hub' : 'offline',
+        ...(typeof a.curiositySpendKey === 'string' && a.curiositySpendKey ? { curiositySpendKey: a.curiositySpendKey.slice(0, 160) } : {}),
       };
     }
   }
@@ -286,6 +290,7 @@ export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
         scope: p.scope === 'global' ? 'global' : 'same_town',
         maxGuests: normInt(p.maxGuests, 2, 4, 3),
         ts: Math.round(ts),
+        ...(typeof p.curiositySpendKey === 'string' && p.curiositySpendKey ? { curiositySpendKey: p.curiositySpendKey.slice(0, 160) } : {}),
       };
     }
   }
