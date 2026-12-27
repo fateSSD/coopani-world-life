@@ -25652,7 +25652,10 @@ export class LifeWorld implements World {
       'rentDlcLease', 'hireDlcStaff', 'dismissDlcStaff', 'selectCuisine',
     ]);
     if (panelNorm === 'home' && HOME_TO_CAREER_FARM_METHODS.has(method)) {
-      return this.panelInvoke('career', method, args);
+      const res = await this.panelInvoke('career', method, args);
+      return res && typeof res === 'object'
+        ? { ...(res as Record<string, unknown>), ...this.homeSnapshotExtras() }
+        : res;
     }
 
     if (panelNorm === 'schedule') {
@@ -25668,23 +25671,17 @@ export class LifeWorld implements World {
         if (this.hasRemoteServer()) {
           await this.refreshTownInfo(this.stateGeneration, { minIntervalMs: 30_000 });
         }
-        return {
-          ...this.panelSnapshot(now),
-          ...this.farmRanchPayload(now),
-          photos: this.albumSnapshot({ includeDataUrl: false }),
-          photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
-          photoDir: this.photoBook.rootDir,
-        };
+        return this.homeSnapshotPayload(now);
       }
       if (method === 'hirePetSitter' || method === 'unhirePetSitter') {
         if (!this.cfg.dlcCompanionEnabled) {
-          return { ok: false, reason: '二期居家宠物模块未开启（请在「扩展 → 官方生态包」开启）。' };
+          return { ok: false, reason: '二期居家宠物模块未开启（请在「扩展 → 官方生态包」开启）。', ...this.homeSnapshotPayload(now) };
         }
         await this.settleBeforeTool(now);
         const r = method === 'hirePetSitter'
           ? hirePetSitter(this.state, raw?.plan, now, { strictHome: isPetStrictHome(this.journey) })
           : unhirePetSitter(this.state);
-        if (!r.ok) return { ok: false, reason: r.reason || '雇用没成功。', ...this.panelSnapshot(now) };
+        if (!r.ok) return { ok: false, reason: r.reason || '雇用没成功。', ...this.homeSnapshotPayload(now) };
         if (r.plan) await this.settlePetSitterAt(now);
         this.stateSaveDirty = true;
         this.saveDeliveredState();
@@ -25692,15 +25689,15 @@ export class LifeWorld implements World {
         const message = r.plan
           ? `已雇用「${PET_SITTER_PLANS[r.plan].label}」。${this.state.dlcCompanion?.pets?.sitter?.lastSummary ?? ''}`
           : '已停雇居家宠物照看帮手';
-        return { ok: true, message, ...this.panelSnapshot(now) };
+        return { ok: true, message, ...this.homeSnapshotPayload(now) };
       }
       if (method === 'buyHomeItem' || method === 'placeHomeItem') {
         const itemId = String(raw?.itemId ?? raw?.id ?? raw?.item ?? '').trim();
-        if (!itemId) return { ok: false, reason: '请指定要操作的家居 id。', ...this.panelSnapshot(now) };
+        if (!itemId) return { ok: false, reason: '请指定要操作的家居 id。', ...this.homeSnapshotPayload(now) };
         const wsCat = this.getWorkshopCatalog();
         if (method === 'buyHomeItem') {
           const br = applyBuyHomeItem(this.state, itemId, now, wsCat.furniture, this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
-          if (!br.ok) return { ok: false, reason: br.reason || '购置家居没成功。', ...this.panelSnapshot(now) };
+          if (!br.ok) return { ok: false, reason: br.reason || '购置家居没成功。', ...this.homeSnapshotPayload(now) };
           if (br.paid > 0 && br.item) {
             appendLedgerV2(this.opts.dataDir, {
               id: `home-item-${br.item.id}-${now.getTime().toString(36)}`,
@@ -25723,15 +25720,15 @@ export class LifeWorld implements World {
           return {
             ok: true,
             message: `已购置「${br.item!.name}」（¥${br.paid}，${br.placed ? '已摆放' : '暂存于仓库'}）✓`,
-            ...this.panelSnapshot(now),
+            ...this.homeSnapshotPayload(now),
           };
         }
         const pr = applyPlaceHomeItem(this.state, itemId, now, wsCat.furniture, this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)));
-        if (!pr.ok) return { ok: false, reason: pr.reason || '摆放家居没成功。', ...this.panelSnapshot(now) };
+        if (!pr.ok) return { ok: false, reason: pr.reason || '摆放家居没成功。', ...this.homeSnapshotPayload(now) };
         this.recordDecorStyle(pr.item!, `${pr.item!.room}.${pr.item!.slot}`, now);
         this.saveDeliveredState();
         this.emitLifeBroadcast(now);
-        return { ok: true, message: `已摆放「${pr.item!.name}」✓`, ...this.panelSnapshot(now) };
+        return { ok: true, message: `已摆放「${pr.item!.name}」✓`, ...this.homeSnapshotPayload(now) };
       }
       if (method === 'honorCabinetPlace' || method === 'honorCabinetRemove' || method === 'honorCabinetReplace'
         || method === 'neighborCollectionPlace' || method === 'neighborCollectionRemove' || method === 'neighborCollectionReplace') {
@@ -25740,9 +25737,9 @@ export class LifeWorld implements World {
         const isReplace = method.endsWith('Replace');
         const query = String(raw?.itemId ?? raw?.id ?? raw?.item ?? raw?.key ?? '').trim();
         const replaceId = String(raw?.replaceId ?? raw?.slotId ?? raw?.oldId ?? '').trim();
-        if (!query) return { ok: false, reason: '请指定要操作的展品或展位。', ...this.panelSnapshot(now) };
-        if (isReplace && !replaceId) return { ok: false, reason: '请指定要替换下来的原展位。', ...this.panelSnapshot(now) };
-        if (!this.isStrictlyAtHome(j)) return { ok: false, reason: '回家后再整理展柜。', ...this.panelSnapshot(now) };
+        if (!query) return { ok: false, reason: '请指定要操作的展品或展位。', ...this.homeSnapshotPayload(now) };
+        if (isReplace && !replaceId) return { ok: false, reason: '请指定要替换下来的原展位。', ...this.homeSnapshotPayload(now) };
+        if (!this.isStrictlyAtHome(j)) return { ok: false, reason: '回家后再整理展柜。', ...this.homeSnapshotPayload(now) };
         const customWorkbench = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
         const res = await this.runStateMutation(now, {}, (draft) => {
           const r = isRemove
@@ -25753,60 +25750,59 @@ export class LifeWorld implements World {
           if (r.ok) this.recomputeMoodOnDraft(draft);
           return r;
         });
-        return { ok: res.ok, reason: res.reason, errorCode: res.errorCode, message: res.message, ...this.panelSnapshot(now) };
+        return { ok: res.ok, reason: res.reason, errorCode: res.errorCode, message: res.message, ...this.homeSnapshotPayload(now) };
       }
       if (method === 'travelDisplayPlace') {
         const prev = structuredClone(this.state.specialties ?? []);
         const r = applyPlaceTravelDisplay(this.state, String(raw?.instanceId ?? raw?.id ?? '').trim(), now);
         if (!r.ok) {
           this.state.specialties = prev;
-          return { ok: false, reason: r.reason || '上架旅行陈列角没成功。', ...this.panelSnapshot(now) };
+          return { ok: false, reason: r.reason || '上架旅行陈列角没成功。', ...this.homeSnapshotPayload(now) };
         }
         if (r.entry) this.recordDecorStyle({ id: r.entry.instanceId, name: r.entry.name, city: r.entry.city }, 'travelDisplay', now);
         this.saveDeliveredState();
         this.emitLifeBroadcast(now);
-        return { ok: true, message: `已把「${r.entry?.name ?? ''}」摆上旅行陈列角（${r.slots?.length ?? 0}/${r.unlocked ?? 3} 槽）✓`, ...this.panelSnapshot(now) };
+        return { ok: true, message: `已把「${r.entry?.name ?? ''}」摆上旅行陈列角（${r.slots?.length ?? 0}/${r.unlocked ?? 3} 槽）✓`, ...this.homeSnapshotPayload(now) };
       }
       if (method === 'travelDisplayRemove') {
         const r = applyRemoveTravelDisplay(this.state, String(raw?.instanceId ?? raw?.catalogId ?? raw?.id ?? '').trim(), now);
-        if (!r.ok) return { ok: false, reason: r.reason || '撤下旅行陈列角没成功。', ...this.panelSnapshot(now) };
+        if (!r.ok) return { ok: false, reason: r.reason || '撤下旅行陈列角没成功。', ...this.homeSnapshotPayload(now) };
         this.saveDeliveredState();
         this.emitLifeBroadcast(now);
-        return { ok: true, message: `已从旅行陈列角撤下「${r.entry?.name ?? ''}」，按原批次放回随身特产包 ✓`, ...this.panelSnapshot(now) };
+        return { ok: true, message: `已从旅行陈列角撤下「${r.entry?.name ?? ''}」，按原批次放回随身特产包 ✓`, ...this.homeSnapshotPayload(now) };
       }
       if (method === 'travelDisplayReplace') {
         const oldId = String(raw?.oldInstanceId ?? raw?.oldCatalogId ?? raw?.slotId ?? raw?.catalogId ?? '').trim();
         const newId = String(raw?.newInstanceId ?? raw?.instanceId ?? '').trim();
-        if (!oldId || !newId) return { ok: false, reason: '请指定要替换的陈列品与新纪念品。', ...this.panelSnapshot(now) };
+        if (!oldId || !newId) return { ok: false, reason: '请指定要替换的陈列品与新纪念品。', ...this.homeSnapshotPayload(now) };
         const snapshotBefore = structuredClone(this.state.specialties ?? []);
         const slotsBefore = structuredClone(this.state.homeDecor?.travelDisplaySlots ?? []);
         const rm = applyRemoveTravelDisplay(this.state, oldId, now);
-        if (!rm.ok) return { ok: false, reason: rm.reason || '替换前撤下失败。', ...this.panelSnapshot(now) };
+        if (!rm.ok) return { ok: false, reason: rm.reason || '替换前撤下失败。', ...this.homeSnapshotPayload(now) };
         const pl = applyPlaceTravelDisplay(this.state, newId, now);
         if (!pl.ok) {
           this.state.specialties = snapshotBefore;
           this.state.homeDecor = { ...(this.state.homeDecor ?? normHomeDecor(undefined)), travelDisplaySlots: slotsBefore };
-          return { ok: false, reason: pl.reason || '替换上架失败（已还原）。', ...this.panelSnapshot(now) };
+          return { ok: false, reason: pl.reason || '替换上架失败（已还原）。', ...this.homeSnapshotPayload(now) };
         }
         if (pl.entry) this.recordDecorStyle({ id: pl.entry.instanceId, name: pl.entry.name, city: pl.entry.city }, 'travelDisplay', now);
         this.saveDeliveredState();
         this.emitLifeBroadcast(now);
-        return { ok: true, message: `已替换旅行陈列角摆件：「${rm.entry?.name ?? ''}」→「${pl.entry?.name ?? ''}」✓`, ...this.panelSnapshot(now) };
+        return { ok: true, message: `已替换旅行陈列角摆件：「${rm.entry?.name ?? ''}」→「${pl.entry?.name ?? ''}」✓`, ...this.homeSnapshotPayload(now) };
       }
       if (method === 'giftPhotoTake') {
         const id = String(raw?.instanceId ?? raw?.catalogId ?? raw?.id ?? '').trim();
-        if (!id) return { ok: false, reason: '请指定要拍赠礼照的纪念品。', ...this.panelSnapshot(now) };
+        if (!id) return { ok: false, reason: '请指定要拍赠礼照的纪念品。', ...this.homeSnapshotPayload(now) };
         const shot = await this.takeSouvenirGiftPhoto(id);
         if (!shot.ok || !shot.photo) {
-          return { ok: false, reason: shot.reason || '赠礼合照没拍成，可稍后补拍。', ...this.panelSnapshot(now) };
+          return { ok: false, reason: shot.reason || '赠礼合照没拍成，可稍后补拍。', ...this.homeSnapshotPayload(now) };
         }
         return {
           ok: true,
           retaken: Boolean(shot.retaken),
           message: `${shot.retaken ? '已重拍' : '已拍下'}赠礼合照「${shot.photo.title}」✓`,
           photo: shot.photo,
-          photos: this.albumSnapshot({ includeDataUrl: false }),
-          ...this.panelSnapshot(now),
+          ...this.homeSnapshotPayload(now),
         };
       }
       if (method === 'photoList') {
@@ -27756,7 +27752,7 @@ export class LifeWorld implements World {
           'flush',
         );
       }
-      return { ok: mr.ok, reason: this.applySleepPolicy(mr.reason || ''), ...this.panelSnapshot(now) };
+      return { ok: mr.ok, reason: this.applySleepPolicy(mr.reason || ''), ...this.homeSnapshotPayload(now) };
     }
 
     if (method === 'move') {
@@ -27784,11 +27780,11 @@ export class LifeWorld implements World {
             'flush',
           );
         }
-        return { ok: sr.ok, reason: this.applySleepPolicy(sr.reason || ''), ...this.panelSnapshot(now) };
+        return { ok: sr.ok, reason: this.applySleepPolicy(sr.reason || ''), ...this.homeSnapshotPayload(now) };
       }
       const tier = reqTier;
       if (!(tier in HOME_TIER_COST)) {
-        return { ok: false, reason: `没有「${tier}」这一档。`, ...this.panelSnapshot(now) };
+        return { ok: false, reason: `没有「${tier}」这一档。`, ...this.homeSnapshotPayload(now) };
       }
       const pjMove = readJourney(this.opts.dataDir, now);
       const r = applyMove(this.state, tier as HomeTier, now, this.currentRentMult(), this.inJourneyTrip(this.journey), this.isStrictlyAtHome(pjMove), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, pjMove) : undefined);
@@ -27812,7 +27808,7 @@ export class LifeWorld implements World {
           'flush',
         );
       }
-      return { ok: r.ok, reason: this.applySleepPolicy(r.reason || ''), ...this.panelSnapshot(now) };
+      return { ok: r.ok, reason: this.applySleepPolicy(r.reason || ''), ...this.homeSnapshotPayload(now) };
     }
 
     if (method === 'snapshot' || method === '') {
@@ -27992,6 +27988,23 @@ export class LifeWorld implements World {
         full: calcNeighborErrandQuote(qPlots, qPens, 'full'),
       },
       errandTtlHours: NEIGHBOR_ERRAND_TTL_HOURS,
+    };
+  }
+
+  private homeSnapshotExtras(): Record<string, unknown> {
+    return {
+      photos: this.albumSnapshot({ includeDataUrl: false }),
+      photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
+      photoDir: this.photoBook.rootDir,
+    };
+  }
+
+  /** 家园页快照与家园操作回包共用同一份完整字段，任何操作都不再手抄子集。 */
+  private homeSnapshotPayload(now: Date): Record<string, unknown> {
+    return {
+      ...this.panelSnapshot(now),
+      ...this.farmRanchPayload(now),
+      ...this.homeSnapshotExtras(),
     };
   }
 

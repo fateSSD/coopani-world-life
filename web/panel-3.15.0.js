@@ -4290,15 +4290,14 @@ function renderFarmSection(farmSec, d, modal, runOp, fUi, rerender) {
           if (fUi.opMsg) farmSec.append(el('div', `lf-feedback ${fUi.opErr ? 'err' : 'ok'}`, fUi.opMsg));
 
           const prof = d.coreProficiency || {};
-          const agriLv = (prof.agriLevel && prof.agriLevel.level) || 1;
-          const agriBonus = (prof.agriLevel && prof.agriLevel.bonusPct) || 3;
-          const ranchLv = (prof.ranchLevel && prof.ranchLevel.level) || 1;
-          const ranchBonus = (prof.ranchLevel && prof.ranchLevel.bonusPct) || 3;
+          const profChip = (label, lv) => (lv && Number.isFinite(lv.level) && Number.isFinite(lv.bonusPct))
+            ? el('span', 'lf-chip info', `${label} Lv.${lv.level}（臻品基准 ${lv.bonusPct}%）`)
+            : el('span', 'lf-chip', `${label} 同步中…`);
           const profChips = el('div', 'lf-chips');
           profChips.style.marginBottom = '8px';
           profChips.append(
-            el('span', 'lf-chip info', `农植熟练 Lv.${agriLv}（臻品基准 ${agriBonus}%）`),
-            el('span', 'lf-chip info', `养殖熟练 Lv.${ranchLv}（臻品基准 ${ranchBonus}%）`),
+            profChip('农植熟练', prof.agriLevel),
+            profChip('养殖熟练', prof.ranchLevel),
           );
           const dlcEst = d.dlcEstate || {};
           if (dlcEst.enabled && dlcEst.npcSalesQuota) {
@@ -5644,6 +5643,14 @@ const panels = {
         let capsOpen = false;
         let awayRoomsOpen = false;
         let lastSnap = null;
+        let snapReqSeq = 0;
+        let appliedSnapSeq = 0;
+        let appliedMsgSeq = 0;
+        const activeRefreshSeqs = new Set();
+        let pendingRefreshAfterSeq = 0;
+        let lastGoodRefreshSeq = 0;
+        let retryRefreshArmed = false;
+        let refreshCycleHadBad = false;
         let replaceTarget = '';
         let neighborReplaceTarget = '';
         const fUi = {
@@ -5664,6 +5671,70 @@ const panels = {
         let moveBusy = false;
         let moveMsg = '';
         let alive = true;
+        const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+        const isValidProfLevel = (lv) => isPlainObject(lv)
+          && Number.isFinite(lv.level) && Number.isFinite(lv.bonusPct);
+        const isCompleteHomeSnap = (d) => {
+          if (!isPlainObject(d)) return false;
+          if (!Array.isArray(d.seeds) || !Array.isArray(d.animals)
+            || !Array.isArray(d.fertilizers) || !Array.isArray(d.feeds)
+            || !Array.isArray(d.helperPlans)) return false;
+          if (!isPlainObject(d.coreProficiency)
+            || !isValidProfLevel(d.coreProficiency.agriLevel)
+            || !isValidProfLevel(d.coreProficiency.ranchLevel)) return false;
+          if (!isPlainObject(d.farm) || !Array.isArray(d.farm.plots)
+            || !isPlainObject(d.ranch) || !Array.isArray(d.ranch.pens)) return false;
+          if (!isPlainObject(d.dlcEstate) || !isPlainObject(d.leaseConfig)
+            || !isPlainObject(d.homeSlotsMap) || !isPlainObject(d.ranchLeaseConfig)
+            || !isPlainObject(d.homeRanchSlotsMap) || !isPlainObject(d.animalGroupLabels)
+            || !isPlainObject(d.pendingWork) || !isPlainObject(d.neighborQuotes)
+            || !isPlainObject(d.uiV2)) return false;
+          return Number.isFinite(d.errandTtlHours);
+        };
+        const nextSnapSeq = () => ++snapReqSeq;
+        const markRefreshBad = () => { refreshCycleHadBad = true; };
+        const refreshHomeSnapshot = ({ retryOnFail = false } = {}) => {
+          const seq = nextSnapSeq();
+          if (activeRefreshSeqs.size === 0) refreshCycleHadBad = false;
+          activeRefreshSeqs.add(seq);
+          if (retryOnFail) retryRefreshArmed = true;
+          return Promise.resolve()
+            .then(() => ctx.invoke('snapshot'))
+            .then((s) => {
+              if (!alive || seq < appliedSnapSeq) { markRefreshBad(); return; }
+              if (isCompleteHomeSnap(s)) {
+                appliedSnapSeq = seq;
+                lastGoodRefreshSeq = Math.max(lastGoodRefreshSeq, seq);
+                render(s);
+              } else if (!lastSnap) {
+                appliedSnapSeq = seq;
+                render(s);
+                markRefreshBad();
+              } else {
+                markRefreshBad();
+              }
+            })
+            .catch(() => { markRefreshBad(); })
+            .finally(() => {
+              activeRefreshSeqs.delete(seq);
+              if (!alive || activeRefreshSeqs.size > 0) return;
+              const pendingSeq = pendingRefreshAfterSeq;
+              const retryDue = retryRefreshArmed && refreshCycleHadBad;
+              pendingRefreshAfterSeq = 0;
+              retryRefreshArmed = false;
+              refreshCycleHadBad = false;
+              const needSupplement = (pendingSeq > 0 && lastGoodRefreshSeq < pendingSeq) || retryDue;
+              if (needSupplement) refreshHomeSnapshot();
+            });
+        };
+        const recoverHomeSnapshotAfterFailure = (seq) => {
+          if (!alive) return;
+          if (activeRefreshSeqs.size > 0) {
+            pendingRefreshAfterSeq = Math.max(pendingRefreshAfterSeq, seq);
+          } else {
+            refreshHomeSnapshot({ retryOnFail: true });
+          }
+        };
 
         const headerSlot = el('div', null);
         const homeSub = el('p', 'lf-sub', '五分区陈设、展柜相册、家具市场、农牧场与住处搬迁。');
@@ -5701,24 +5772,54 @@ const panels = {
             inflightOps.delete(method);
             if (btn) { btn.disabled = prevDisabled; btn.setAttribute('data-busy', ''); }
           };
+          const seq = nextSnapSeq();
           ctx.invoke(method, payload !== undefined ? [payload] : undefined).then((res) => {
             release();
             if (!alive) return;
             if (res && res.ok === false) {
-              moveMsg = res.reason || '操作失败';
-              fUi.opErr = true; fUi.opMsg = moveMsg;
-              render(lastSnap);
-            } else if (res) {
+              const msgFresh = seq >= appliedMsgSeq;
+              if (msgFresh) {
+                appliedMsgSeq = seq;
+                moveMsg = res.reason || '操作失败';
+                fUi.opErr = true; fUi.opMsg = moveMsg;
+              }
+              if (isCompleteHomeSnap(res) && seq >= appliedSnapSeq) {
+                appliedSnapSeq = seq;
+                render(res);
+              } else {
+                if (msgFresh && lastSnap) render(lastSnap);
+                if (msgFresh && !isCompleteHomeSnap(res)) recoverHomeSnapshotAfterFailure(seq);
+              }
+              return;
+            }
+            if (!res) return;
+            const msgFresh = seq >= appliedMsgSeq;
+            if (msgFresh) {
+              appliedMsgSeq = seq;
               moveMsg = res.message || '操作完成 ✓';
               fUi.opErr = false; fUi.opMsg = moveMsg;
+            }
+            if (!msgFresh || seq < appliedSnapSeq) {
+              /* 旧成功回包不直接覆盖新状态；无论是否晚提交，都重取权威快照合并最终状态。 */
+              if (msgFresh && lastSnap) render(lastSnap);
+              refreshHomeSnapshot();
+              return;
+            }
+            if (isCompleteHomeSnap(res)) {
+              appliedSnapSeq = seq;
               render(res);
+            } else {
+              if (lastSnap) render(lastSnap);
+              refreshHomeSnapshot();
             }
           }).catch((e) => {
             release();
-            if (!alive) return;
+            if (!alive || seq < appliedMsgSeq) return;
+            appliedMsgSeq = seq;
             moveMsg = (e && e.message) || '操作失败';
             fUi.opErr = true; fUi.opMsg = moveMsg;
-            render(lastSnap);
+            if (lastSnap) render(lastSnap);
+            recoverHomeSnapshotAfterFailure(seq);
           });
           return true;
         };
@@ -6267,19 +6368,40 @@ const panels = {
             moveBusy = true;
             moveMsg = t(lang, 'moving');
             render(lastSnap);
+            const seq = nextSnapSeq();
             const p = townId
               ? ctx.invoke('moveTown', [{ townId }])
               : ctx.invoke('move', [street ? { street } : { tier }]);
             p.then((res) => {
               moveBusy = false;
               if (!alive) return;
-              moveMsg = res && res.reason ? res.reason : '办理完成 ✓';
-              render(res || lastSnap);
+              const msgFresh = seq >= appliedMsgSeq;
+              if (msgFresh) {
+                appliedMsgSeq = seq;
+                moveMsg = res && res.reason ? res.reason : '办理完成 ✓';
+              }
+              if (msgFresh && res && isCompleteHomeSnap(res) && seq >= appliedSnapSeq) {
+                appliedSnapSeq = seq;
+                render(res);
+                return;
+              }
+              if (lastSnap) render(lastSnap);
+              if (res && res.ok === false) {
+                if (msgFresh && !isCompleteHomeSnap(res)) recoverHomeSnapshotAfterFailure(seq);
+                return;
+              }
+              refreshHomeSnapshot();
             }).catch((e) => {
               moveBusy = false;
               if (!alive) return;
+              if (seq < appliedMsgSeq) {
+                if (lastSnap) render(lastSnap);
+                return;
+              }
+              appliedMsgSeq = seq;
               moveMsg = (e && e.message) || '操作失败';
-              render(lastSnap);
+              if (lastSnap) render(lastSnap);
+              recoverHomeSnapshotAfterFailure(seq);
             });
           };
           for (const q of (d.moveQuotes || [])) {
@@ -6382,11 +6504,17 @@ const panels = {
         };
 
         pulseHome = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
+          refreshHomeSnapshot();
         });
 
-        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
-          if (!alive) return;
+        const bootSeq = nextSnapSeq();
+        await ctx.invoke('snapshot').then((s) => {
+          if (!alive || bootSeq < appliedSnapSeq) return;
+          appliedSnapSeq = bootSeq;
+          render(s);
+          if (!isCompleteHomeSnap(s)) refreshHomeSnapshot();
+        }).catch((e) => {
+          if (!alive || bootSeq < appliedSnapSeq || bootSeq < appliedMsgSeq) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
         return () => { alive = false; pulseHome.dispose?.(); modal.destroy(); };
