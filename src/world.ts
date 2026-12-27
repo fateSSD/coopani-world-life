@@ -948,12 +948,14 @@ function validateExistingReceiptTerminal(
   return { ok: false, reason: `来票事件类型不明（${req.kind || '缺失'}）` };
 }
 
-/** 宿主外部事件帧里代表真人主动输入的事件类型（桌宠聊天、打字框、语音、应答、触摸）。 */
+/** 宿主外部事件帧里代表真人主动输入的事件类型（桌宠聊天、打字框、语音、应答、触摸、控制台消息/开始对话）。 */
 const HUMAN_FRAME_EVENT_TYPES = new Set([
   'desktop-pet.message',
   'desktop-pet.speech',
   'desktop-pet.answer',
   'desktop-pet.touch',
+  'console.message',
+  'console.invite',
 ]);
 
 function isHumanFrameEvent(raw: unknown): boolean {
@@ -962,10 +964,11 @@ function isHumanFrameEvent(raw: unknown): boolean {
   const type = String(ev.type ?? '');
   const source = String(ev.source ?? '');
   if (!HUMAN_FRAME_EVENT_TYPES.has(type)) return false;
-  return !source || source === 'desktop-pet';
+  const expectedSource = type.startsWith('console.') ? 'console' : 'desktop-pet';
+  return !source || source === expectedSource;
 }
 
-/** 宿主会话行里是否是人类输入：裸 user message、带桌宠真人事件帧的 user message，或外部事件工具帧。 */
+/** 宿主会话行里是否是人类输入：裸 user message、带真人事件帧的 user/工具帧，或 user 模式下外部块前有真人正文。 */
 function isHumanSessionRecord(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const rec = raw as Record<string, unknown>;
@@ -979,7 +982,13 @@ function isHumanSessionRecord(raw: unknown): boolean {
       : null;
     const events = frame && Array.isArray(frame.events) ? frame.events : [];
     if (item.type === 'message' && item.role === 'user') {
-      return events.length === 0 ? true : events.some(isHumanFrameEvent);
+      if (events.length === 0) return true;
+      if (events.some(isHumanFrameEvent)) return true;
+      /* eventDelivery=user：内部真人正文接到同一条 user 消息，外部事件块起点必在正文之后（start > 0）。 */
+      return events.every((ev) => {
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return false;
+        return Number((ev as Record<string, unknown>).start) > 0;
+      });
     }
     /* 宿主默认 eventDelivery=tool：外部事件写为 external_event_frame 的 function_call_output + frame。 */
     if (item.type === 'function_call_output') return events.some(isHumanFrameEvent);
