@@ -44,13 +44,13 @@ try {
       ? { contentType: 'text/javascript; charset=utf-8', body: code }
       : { contentType: 'text/html; charset=utf-8', body: '<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0;background:var(--paper);font-family:Microsoft YaHei,sans-serif}#host{height:100vh;overflow-y:auto}</style><main id="host"><div id="root"></div></main>' });
   });
-  await page.exposeFunction('invokeWorld', async (panel, method) => {
-    calls.push([panel, method]);
+  await page.exposeFunction('invokeWorld', async (panel, method, args) => {
+    calls.push([panel, method, args]);
     assert.equal(method, 'snapshot');
-    return env.snapshot(panel);
+    return env.snapshot(panel, args);
   });
   await page.goto('http://127.0.0.1/#/provider/world%3Alife/now');
-  await page.evaluate(async () => {
+  const mountHost = () => page.evaluate(async () => {
     const { panels } = (await import('/panel.js')).default;
     const root = document.querySelector('#root');
     let dispose;
@@ -69,7 +69,7 @@ try {
       root.replaceChildren();
       dispose = await panels[panel].mount({
         root, pageId: 'world:life', panelId: panel, language: 'zh',
-        invoke: method => window.invokeWorld(panel, method),
+        invoke: (method, args) => window.invokeWorld(panel, method, args),
         timeout(fn, ms) { timers.set(++seq, { fn, ms }); return seq; },
         clearTimeout(id) { timers.delete(id); },
       });
@@ -78,6 +78,7 @@ try {
     window.addEventListener('hashchange', window.mount);
     await window.mount();
   });
+  await mountHost();
   const theme = async mode => page.evaluate(mode => {
     const doc = document.documentElement;
     doc.dataset.colorMode = mode;
@@ -144,6 +145,7 @@ try {
   await setDay('2027-01-02');
   await page.evaluate(() => window.poll());
   await waitDay('2027-01-02');
+  assert.deepEqual(calls.at(-1), ['career', 'snapshot', [{ passive: true }]]);
   assert.deepEqual(await openIds(), ids);
   assert.equal(await page.evaluate(() => document.activeElement.dataset.atlasKey), 'new_years_eve');
   assert.ok(Math.abs(await position(drink) - before) < 2, '当地日跨年重排仍读同一道菜');
@@ -172,6 +174,68 @@ try {
   await assertKitchen();
   assert.deepEqual(await openIds(), ids);
   assert.ok(Math.abs(await position(drink) - before) < 2, '跨面板返回后恢复节日和阅读位置');
+  await page.reload();
+  await mountHost();
+  await waitDay('2027-01-02');
+  await assertKitchen();
+  assert.deepEqual(await openIds(), ids);
+  assert.ok(Math.abs(await position(drink) - before) < 2, '整页重载恢复厨房折叠和阅读位置');
+  await shot('after-reload');
+  // 同一个宿主内第二个根挂载日程。迟返的旧 mount 不得续订，也不能动厨房的锚点。
+  const probeSchedule = async (method, args) => {
+    assert.ok(['snapshot', 'scheduleSnapshot'].includes(method));
+    return env.world.webUi().invoke('now', method, args ?? []);
+  };
+  await page.exposeFunction('invokeSchedule', probeSchedule);
+  const live = await page.evaluate(async () => {
+    const { panels } = (await import('/panel.js')).default;
+    const root = document.createElement('section');
+    root.style.cssText = 'position:fixed;inset:0;overflow:auto;background:var(--paper)';
+    root.id = 'schedule-probe';
+    document.body.append(root);
+    const timers = new Map();
+    const requests = [];
+    let seq = 0;
+    const ctx = {
+      root, pageId: 'world:life', panelId: 'now', initialSubTab: 'schedule', language: 'zh',
+      invoke(method, args) {
+        requests.push([method, args]);
+        return window.invokeSchedule(method, args);
+      },
+      timeout(fn, ms) { timers.set(++seq, { fn, ms }); return seq; },
+      clearTimeout(id) { timers.delete(id); },
+    };
+    let release;
+    const earlier = panels.now.mount({ ...ctx, invoke: () => new Promise(resolve => { release = resolve; }) });
+    const dispose = await panels.now.mount(ctx);
+    const old = await window.invokeSchedule('snapshot', [{ passive: true }]);
+    release(old);
+    const disposeEarlier = await earlier;
+    disposeEarlier();
+    window.probeNow = { dispose, timers, requests, root };
+    return [...timers.values()].filter(t => t.ms === 30000).length;
+  });
+  assert.equal(live, 1);
+  const scheduleRoot = page.locator('#schedule-probe');
+  await scheduleRoot.locator('.lf-sch-grid').waitFor();
+  await page.evaluate(() => window.poll());
+  const refreshed = await page.evaluate(async () => {
+    const { timers, requests } = window.probeNow;
+    const [id, task] = [...timers].find(([, task]) => task.ms === 30000);
+    timers.delete(id);
+    await task.fn();
+    return { last: requests.at(-1), count: [...timers.values()].filter(t => t.ms === 30000).length };
+  });
+  assert.deepEqual(refreshed, { last: ['scheduleSnapshot', [{ passive: true }]], count: 1 });
+  assert.equal(await page.evaluate(() => {
+    const { dispose, timers, root } = window.probeNow;
+    dispose();
+    root.remove();
+    delete window.probeNow;
+    return timers.size;
+  }), 0);
+  assert.deepEqual(await openIds(), ids);
+  assert.ok(Math.abs(await position(drink) - before) < 2, '并用和卸载日程不打断图鉴阅读');
   await press(festival('new_year'));
   await press(festival('new_years_eve'));
   await press(index);
@@ -189,7 +253,7 @@ try {
   assert.match(await page.locator(festival('spring_festival') + ' > summary').innerText(), /本节开放中/);
   await place(index);
   await shot('spring-overlap');
-  console.log('OK 首页指南、键盘、真实轮询、跨年重排、同日选料、焦点与锚点、驾校、跨页返回和春节重叠');
+  console.log('OK 首页指南、键盘、真实轮询、跨年重排、同日选料、焦点与锚点、驾校、跨页及整页重载、日程多实例与春节重叠');
   await press(festival('xiaonian_north'));
   for (const [day, id, name] of [
     ['2027-02-20', 'lantern', '金桔桂花酒酿小圆子'], ['2027-12-22', 'winter_solstice', '冬至赤豆甜粥'],

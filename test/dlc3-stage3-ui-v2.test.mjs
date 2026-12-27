@@ -3,7 +3,6 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,8 +15,6 @@ import { startCareerShift } from '../src/dlc-career-engine.ts';
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 const T0 = new Date(2026, 11, 25, 10, 0, 0);
-const BASE = '2705c60c2c57d314290fec057e7b32693b386e4c';
-const MAIN = 'd8169522c5b2c0abf2d2a6813d3efd1e21bf51d8';
 const FORBIDDEN = /她|\b(she|her|hers)\b|芦花塘|🪙/i;
 /** 裸英文枚举 / id：卡片文案只允许纯中文与数字符号 */
 const ASCII_WORD = /[A-Za-z]/;
@@ -28,7 +25,6 @@ const panelUrl = (tag) => `../web/panel-3.15.1.js?dlc3s3=${tag}=${Date.now()}`;
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 
 const lf = (s) => s.replace(/\r\n/g, '\n');
-const gitShow = (rev, path) => execFileSync('git', ['show', `${rev}:${path}`], { encoding: 'utf8' });
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const textOf = (v) => JSON.stringify(v);
 
@@ -188,15 +184,10 @@ async function mountPanel(panel, snapshot, world, panelName, extra = {}) {
 
 /* --------------------------------------------------------------- 1. 红线与结构 --------------------------------------------------------------- */
 
-test('DLC3-3.1 红线：ENV_PROMPT 对 d816952、token-budget 冻结 26 档摘要、describe.json 对 2705c60 均 0 字节 diff；顶导严格 7 项零新增', () => {
-  // 版本清单随发版更新，不在此冻结
-  for (const file of ['ENV_PROMPT.md']) {
-    assert.equal(sha1(lf(read(file))), sha1(lf(gitShow(MAIN, file))), `${file} 必须 0 字节变动`);
-  }
-  // token-budget 测试本身冻结到 W1 补 26 档断言后的 LF SHA-1（防后续静默放宽）
+test('DLC3-3.1 红线：ENV_PROMPT 和 describe.json 冻结日程版，token-budget 冻结 26 档摘要，顶导零新增', () => {
+  assert.equal(sha1(lf(read('ENV_PROMPT.md'))), '21f4e5b762ebc76c248abc1b1f579a114a4af144', 'ENV_PROMPT.md 须与日程版一致');
+  assert.equal(sha1(lf(read('describe.json'))), '7ffcf378c91d69c41676471e0fe3e9cee5f0d7af', 'describe.json LF SHA-1 须与日程与规划版一致');
   assert.equal(sha1(lf(read('test/token-budget.test.mjs'))), '355c0d0c718a379dc21535e4a31cfb1a4fc1acf9', 'token-budget.test.mjs 须与 26 档冻结摘要一致');
-  // P3 提前开席扩展：life_social action 枚举描述追加 settle（+7 chars，其余 0 改动）后最新 describe.json LF SHA-1
-  assert.equal(sha1(lf(read('describe.json'))), '77f5e2e06a02fe235966c723eda3e73c08e5c114', 'describe.json LF SHA-1 须与提前开席锁定基线一致');
   // UiTabId 仍为 7 项；UiModSlotPoint 仅追加 career_academy_extra
   const ui = read('src/ui-v2.ts');
   const tabs = ui.match(/export type UiTabId = ([^;]+);/)[1].match(/'([^']+)'/g).map((x) => x.slice(1, -1));

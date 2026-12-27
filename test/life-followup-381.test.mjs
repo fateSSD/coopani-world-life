@@ -13,6 +13,7 @@ import { freshHomeDecor } from '../src/home-decor.ts';
 import { defaultDlcEstateState } from '../src/dlc-estate.ts';
 import { ingestJourneyReturnBundles, unpackJourneyItem } from '../src/journey-unpack.ts';
 import { scheduleDay, dueScheduleReminders } from '../src/schedule.ts';
+import { creditWallet } from '../src/wallet.ts';
 
 const T = new Date('2026-12-21T10:00:00+08:00');
 const quietLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {} };
@@ -442,21 +443,36 @@ test('44c 结算期间并发写入落盘失败：之后的入柜失败不清脏�
     const tool = w.tools().find((t) => t.name === 'life_item_use');
     const pending = tool.handler({ mode: 'cabinet', item_id: 'souvenir:absent' });
     await new Promise((r) => setImmediate(r));
-    /* 事务挂起期间，面板写门槛但这次落盘失败：只剩内存 + 脏标记。 */
-    const realSave = w.store.save;
-    w.store.save = () => { throw new Error('EIO'); };
+    /* 事务挂起期间，门槛 1800 已提交。另一笔入账落盘失败只剩内存 + 脏标记。
+     * 日程新契约要求门槛保存失败时明确拒绝，不能再断言失败的写入也返回成功。 */
     const res = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 1800 }]);
     assert.equal(res.ok, true);
+    const disk = () => JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+    const pubGate = () => JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8')).travelGate?.minOwnCash;
+    const realSave = w.store.save;
+    w.store.save = () => { throw new Error('EIO'); };
+    const { ownAfter } = creditWallet(w.state, 17);
+    assert.equal(w.saveDeliveredState(), false);
+    assert.equal(disk().money.ownCash, ownAfter - 17);
+    const refused = await w.panelInvoke('schedule', 'setTravelGate', [{ minOwnCashForTravel: 2400 }]);
+    assert.equal(refused.ok, false);
+    assert.match(refused.message, /未保存/);
+    assert.equal(refused.minOwnCashForTravel, 1800);
+    assert.equal(pubGate(), 1800);
+    assert.equal(disk().schedule.minOwnCashForTravel, 1800);
     assert.equal(w.stateSaveDirty, true, '落盘失败必须留脏标记');
     release();
     assert.equal((await pending).ok, false);
     assert.equal(w.stateSaveDirty, true, '事务内被压下的补存不得清掉真实档案的脏标记');
-    assert.equal(w.state.schedule.minOwnCashForTravel, 1800, '仅剩内存的并发写入不得被回滚抹掉');
+    assert.equal(w.state.schedule.minOwnCashForTravel, 1800, '之前成功的门槛不被回滚，失败的修改不夹带进补存');
+    assert.equal(w.state.money.ownCash, ownAfter, '仅剩内存的并发写入不得被回滚抹掉');
     /* 脏标记还在，恢复后下一跳补存，磁盘与内存一致。 */
     w.store.save = realSave;
     w.syncShopStatusToHub = async () => {};
     await w.panelInvoke('schedule', 'snapshot');
     assert.equal(JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8')).schedule.minOwnCashForTravel, 1800, '下一跳必须补存');
+    assert.equal(disk().money.ownCash, ownAfter, '真实脏写入必须补存');
+    assert.equal(pubGate(), 1800);
     assert.equal(w.stateSaveDirty, false);
   } finally {
     release();

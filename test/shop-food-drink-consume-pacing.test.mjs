@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1008,16 +1009,31 @@ test('⑫ 独立消费回执与持久去重：无配方菜零 Buff 单次上报�
   assert.equal(st3.activity ?? null, null, '演出票即时生效不占读条');
 });
 
-test('⑬ 逐字节冻结与语法门禁：ENV_PROMPT.md / describe.json 对 d7599ada 0 字节差异、面板语法', () => {
+test('⑬ 逐字节冻结与语法门禁：日程版 ENV_PROMPT.md / describe.json 整文件冻结、面板语法', () => {
   for (const file of ['ENV_PROMPT.md', 'describe.json']) {
+    const cur = readFileSync(new URL(`../${file}`, import.meta.url));
+    assertScheduleSnapshot(file, cur);
+    // 另与原始冻结版比较，除日程指引、同一条工具契约和对应模板外，其他字段逐项不变。
     let base;
     try {
-      base = execFileSync('git', ['show', `d7599ada:${file}`], { cwd: new URL('..', import.meta.url), maxBuffer: 8 * 1024 * 1024 });
+      base = execFileSync('git', ['show', `d7599ada:${file}`], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
     } catch {
+      // 源码归档可能没有 Git 历史。上方独立的整文件字节门禁始终执行。
       continue;
     }
-    const cur = readFileSync(new URL(`../${file}`, import.meta.url));
-    assert.ok(cur.equals(base), `${file} 必须相对 d7599ada 逐字节 0 差异`);
+    const actual = cur.toString('utf8').replaceAll('\r\n', '\n');
+    if (file === 'describe.json') {
+      const expected = JSON.parse(base);
+      const current = JSON.parse(actual);
+      const index = expected.tools.findIndex((t) => t.name === 'life_intent');
+      expected.tools[index] = current.tools[index];
+      expected.prompts[0].content = current.prompts[0].content;
+      assert.deepEqual(current, expected);
+    } else {
+      const lines = base.split('\n');
+      lines.splice(26, 4, ...actual.split('\n').slice(26, 30));
+      assert.equal(actual, lines.join('\n'));
+    }
   }
   const panel = readFileSync(new URL('../web/panel-3.15.1.js', import.meta.url), 'utf8');
   assert.ok(panel.length > 1000);

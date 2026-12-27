@@ -129,11 +129,14 @@ export interface UiSnapshotV2 {
   souvenirAllowance?: { used: number; limit: number; remaining: number };
   /** 单 43：今日日程速览（此刻页只读卡片）。 */
   scheduleToday?: {
+    epoch?: string;
+    publicSyncPending?: boolean;
+    revision?: number;
     dateKey: string;
     weekdayLabel: string;
     overrideLabel: string | null;
     summary: string;
-    items: Array<{ title: string; status: 'done' | 'pending' | 'suspended'; label: string; suspendLabel: string | null }>;
+    items: Array<{ title: string; time?: string | null; status: 'done' | 'pending' | 'suspended'; label: string; suspendLabel: string | null }>;
     travelGateLabel: string | null;
   };
   workshopDir?: string;

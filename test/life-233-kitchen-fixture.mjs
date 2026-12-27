@@ -48,7 +48,7 @@ export async function openKitchen(day, { stocked = false, timezone = 'Asia/Shang
     Object.assign(world.state.money, { cash: 900, ownCash: 400, allowanceCash: 500 });
     Object.assign(world.state.vitals, { food: 45, energy: 90, fun: 60, clean: 80, social: 70 });
     world.state.pantry = stocked ? pantryForDrink() : [];
-    const snapshot = (panel = 'career') => world.webUi().invoke(panel, 'snapshot', []);
+    const snapshot = (panel = 'career', args = []) => world.webUi().invoke(panel, 'snapshot', args);
     const call = async (args) => (await world.tools().find((t) => t.name === 'life_cook').handler(args)).text;
     return { world, now, deferred, snapshot, call, close };
   } catch (e) {

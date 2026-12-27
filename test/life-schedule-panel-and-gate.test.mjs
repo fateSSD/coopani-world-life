@@ -1081,3 +1081,371 @@ test('life_intent schedule：list 展示待办自定义日常编号，done 可�
   assert.equal(dup.isError, true);
   assert.match(dup.text, /已经勾过了/);
 });
+
+test('当前面板外部写入同步空闲概览、子页和跨月列表，较早的读回迟到不覆盖新快照', async (t) => {
+  const dir = tmp('life-schedule-live-');
+  const w = makeWorld(dir, {}, () => new Date(2026, 11, 31, 10));
+  const previous = { document: globalThis.document, window: globalThis.window };
+  const doc = makeDom();
+  const create = doc.createElement;
+  doc.createElement = (tag) => Object.assign(create(tag), {
+    style: { setProperty() {} }, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+  });
+  doc.createTextNode = (textContent) => ({ textContent, children: [], attrs: {} });
+  globalThis.document = doc;
+  globalThis.window = { document: doc };
+  let dispose;
+  t.after(() => {
+    dispose?.();
+    Object.assign(globalThis, previous);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { default: { panels } } = await import('../web/panel-3.15.1.js?schedule-live');
+  const root = doc.createElement('div');
+  const timers = new Set();
+  const add = async (what, when) => {
+    const res = await w.tools().find((x) => x.name === 'life_intent').handler({ topic: 'schedule', action: 'add_event', what, when });
+    assert.match(res.text, /已写入/);
+  };
+  const delayed = Promise.withResolvers();
+  let delayNext = false;
+  const tick = async () => {
+    const timer = [...timers].find((x) => x.ms === 30000);
+    assert.ok(timer);
+    timers.delete(timer);
+    await timer.fn();
+  };
+  const get = (key, value) => findAll(root, (e) => e.attrs?.[key] === value)[0];
+  const switchTo = async (tab) => {
+    get('data-sub-tab', tab).listeners.click();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  dispose = await panels.now.mount({
+    root, language: 'zh',
+    invoke: (method, args) => {
+      if (delayNext && method === 'scheduleSnapshot') { delayNext = false; return delayed.promise; }
+      return w.webUi().invoke('now', method, args ?? []);
+    },
+    timeout: (fn, ms) => { const timer = { fn, ms }; timers.add(timer); return timer; },
+    clearTimeout: (timer) => timers.delete(timer),
+  });
+  const card = get('data-lf-card', 'schedule-today');
+  await add('今日外部', '2026-12-31 18:00');
+  await tick();
+  assert.match(card.textContent, /18:00 今日外部/);
+  await switchTo('schedule');
+  const sub = get('data-now-schedule-sec', '1');
+  assert.match(sub.textContent, /今日外部/);
+  const old = await w.webUi().invoke('now', 'scheduleSnapshot', []);
+  delayNext = true;
+  const waiting = tick();
+  await add('写入更晚', '2026-12-31 20:00');
+  for (let i = 0; i < 14; i++) await add('靠后' + i, '2027-01-16');
+  await add('跨月散步', '2027-01-01 19:00');
+  await add('很远一条', '2027-06-30 15:30');
+  await switchTo('overview');
+  await switchTo('schedule');
+  assert.match(sub.textContent, /2027年1月1日 19:00 · 跨月散步/);
+  assert.match(card.textContent, /20:00 写入更晚/);
+  delayed.resolve(old);
+  await waiting;
+  assert.match(card.textContent, /20:00 写入更晚/);
+  assert.match(sub.textContent, /2027年1月1日 19:00 · 跨月散步/);
+  assert.doesNotMatch(sub.textContent, /很远一条/);
+  const more = findAll(sub, (e) => e.tagName === 'BUTTON' && e.textContent.startsWith('显示更多'))[0];
+  more.listeners.click();
+  assert.match(sub.textContent, /2027年6月30日 15:30 · 很远一条/);
+  await add('轮询外部', '2026-12-31 22:00');
+  await tick();
+  assert.match(card.textContent, /22:00 轮询外部/);
+  assert.match(sub.textContent, /轮询外部/);
+  assert.match(sub.textContent, /很远一条/);
+  assert.equal([...timers].filter((x) => x.ms === 30000).length, 1);
+  dispose();
+  dispose = null;
+  assert.equal(timers.size, 0);
+});
+
+async function mountScheduleFixture(t) {
+  const dir = tmp('life-schedule-stale-');
+  const at = new Date(2026, 11, 27, 14);
+  const make = () => makeWorld(dir, { curiosityHeartbeatMode: 'active', curiosityDailyCap: 2 }, () => new Date(at));
+  let w = make();
+  const restart = () => { w = make(); };
+  let injected;
+  const previous = { document: globalThis.document, window: globalThis.window };
+  const doc = makeDom();
+  const create = doc.createElement;
+  doc.createElement = (tag) => Object.assign(create(tag), {
+    style: { setProperty() {} }, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+  });
+  doc.createTextNode = (textContent) => ({ textContent, children: [], attrs: {} });
+  globalThis.document = doc;
+  globalThis.window = { document: doc };
+  let unmount;
+  const dispose = () => { unmount?.(); unmount = null; };
+  t.after(() => {
+    dispose();
+    Object.assign(globalThis, previous);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { default: { panels } } = await import('../web/panel-3.15.1.js?schedule-stale');
+  const root = doc.createElement('div');
+  const timers = new Set();
+  const replies = [];
+  const invoke = async (method, args) => {
+    const response = injected ?? await w.webUi().invoke('now', method, args ?? []);
+    injected = undefined;
+    replies.push({ method, args, response });
+    return response;
+  };
+  const mount = async () => {
+    unmount = await panels.now.mount({
+      root, language: 'zh', invoke,
+      timeout(fn, ms) {
+        const timer = { fn, ms, dispose() { timers.delete(timer); } };
+        timers.add(timer);
+        return timer;
+      },
+    });
+  };
+  const afterPaint = () => new Promise((resolve) => setImmediate(resolve));
+  const poll = async (ms = 30000) => {
+    const timer = [...timers].find((x) => x.ms === ms);
+    assert.ok(timer, `缺少 ${ms}ms 轮询`);
+    timers.delete(timer);
+    await timer.fn();
+    await afterPaint();
+  };
+  const switchTo = async (tab) => {
+    findAll(root, (e) => e.attrs?.['data-sub-tab'] === tab)[0].listeners.click();
+    await afterPaint();
+  };
+  const button = (label) => {
+    const section = findAll(root, (e) => e.attrs?.['data-now-schedule-sec'] === '1')[0];
+    return findAll(section, (e) => e.tagName === 'BUTTON' && e.textContent === label)[0];
+  };
+  const call = (args) => w.tools().find((x) => x.name === 'life_intent').handler({ topic: 'schedule', ...args });
+  const add = async (what) => {
+    const result = await call({ action: 'add_event', what, when: '2026-12-27 19:00' });
+    assert.match(result.text, /已写入/);
+    return w.state.schedule.events.find((e) => e.title === what).id;
+  };
+  return { dir, w, at, mount, poll, switchTo, afterPaint, button, add, call, invoke, timers, dispose, replies, root,
+    restart, backend: () => w, inject: (response) => { injected = response; } };
+}
+
+test('长开概览及日程页的 30 秒轮询保留闲暇窗口，真实切页和点击仍记互动，卸载停止', async (t) => {
+  const { w, at, mount, poll, switchTo, dispose, timers, replies } = await mountScheduleFixture(t);
+  const queue = [];
+  w.host = { ...makeHost(), pushDeferred: (item) => { queue.push(item); } };
+  w.state.vitals = { food: 82, energy: 85, clean: 80, fun: 52, social: 55 };
+  w.state.wants = [{ id: 'w-act', what: '去河边拍一组冬日剪影', scale: 'small', kind: 'thing', since: new Date(at.getTime() - 10 * 3600000).toISOString(), note: '' }];
+  await mount();
+  const first = at.getTime();
+  assert.equal(w.lastToolInteractionMs, first);
+  for (let i = 0; i < 22; i++) {
+    at.setSeconds(at.getSeconds() + 30);
+    await poll();
+  }
+  assert.equal(w.lastToolInteractionMs, first);
+  await w.tick();
+  const idle = queue.find((item) => item.type === 'life.curiosity');
+  assert.ok(idle, w.state.curiosityHeartbeat?.lastEval?.reason);
+  await poll();
+  assert.ok(idle.render()?.text, '等待投递时面板被动刷新不能取消闲暇');
+  for (const tab of ['schedule', 'overview', 'schedule']) {
+    at.setMinutes(at.getMinutes() + 1);
+    await switchTo(tab);
+    const clicked = at.getTime();
+    assert.equal(w.lastToolInteractionMs, clicked);
+    at.setSeconds(at.getSeconds() + 30);
+    await poll();
+    assert.equal(w.lastToolInteractionMs, clicked);
+    assert.equal([...timers].filter((x) => x.ms === 30000).length, 1);
+  }
+  assert.equal(idle.render(), null, '真实互动仍触发冷却');
+  const late = [...timers].find((x) => x.ms === 30000);
+  const count = replies.length;
+  dispose();
+  await late.fn();
+  assert.equal(replies.length, count);
+  assert.equal(timers.size, 0);
+});
+
+test('工具先顺延，旧页再点顺延到明天只刷新不二次移动，无关新增不挡同页合法点击', async (t) => {
+  const { w, at, mount, switchTo, button, add, call, afterPaint, replies, root } = await mountScheduleFixture(t);
+  const id = await add('同一条');
+  await mount();
+  await switchTo('schedule');
+  const old = button('顺延到明天');
+  assert.ok(old);
+  assert.match((await call({ action: 'postpone', id })).text, /2026-12-28/);
+  at.setMinutes(3);
+  old.listeners.click();
+  await afterPaint();
+  const conflict = replies.at(-1).response;
+  assert.equal(conflict.ok, false);
+  assert.match(conflict.message, /已变|已更新/);
+  assert.equal(conflict.calendar[0].dateKey, '2026-12-28');
+  assert.equal(w.lastToolInteractionMs, at.getTime());
+  assert.match(root.textContent, /2026年12月28日/);
+  assert.equal(w.state.schedule.events[0].dateKey, '2026-12-28');
+  const id2 = await add('无冲突');
+  await switchTo('overview');
+  await switchTo('schedule');
+  await add('无关的其他事项');
+  button('顺延到明天').listeners.click();
+  await afterPaint();
+  assert.equal(replies.at(-1).response.ok, true);
+  assert.equal(w.state.schedule.events.find((e) => e.id === id2).dateKey, '2026-12-28');
+});
+
+test('旧面板按钮不得删除已完成项、反勾用户已完成模板或覆盖其他面板的新门槛', async (t) => {
+  const { w, mount, switchTo, button, add, call, afterPaint, replies, root, invoke } = await mountScheduleFixture(t);
+  const id = await add('已完成不能误删');
+  await mount();
+  await switchTo('schedule');
+  const del = button('删除');
+  await call({ action: 'done', id });
+  del.listeners.click();
+  await afterPaint();
+  assert.equal(replies.at(-1).method, 'deleteEvent');
+  assert.equal(replies.at(-1).response.ok, false);
+  assert.equal(w.state.schedule.events.length, 1);
+  await call({ action: 'add_routine', what: '手动打勾', when: '0' });
+  await switchTo('overview');
+  await switchTo('schedule');
+  const cb = findAll(root, (e) => e.attrs?.['aria-label']?.includes('手动打勾'))[0];
+  await call({ action: 'done', id: w.state.schedule.routines[0].id });
+  cb.listeners.change();
+  await afterPaint();
+  assert.equal(replies.at(-1).method, 'toggleRoutineCheck');
+  assert.equal(replies.at(-1).response.ok, false);
+  assert.equal(replies.at(-1).response.today.routines[0].status, 'done');
+  await invoke('setTravelGate', [{ minOwnCashForTravel: 2700 }]);
+  button('保存门槛').listeners.click();
+  await afterPaint();
+  assert.equal(replies.at(-1).method, 'setTravelGate');
+  assert.equal(replies.at(-1).response.ok, false);
+  assert.equal(replies.at(-1).response.minOwnCashForTravel, 2700);
+});
+
+test('20 秒活动同步与到期自动重绘不续人类冷却，父子计时器可一并释放', async (t) => {
+  const { w, at, mount, poll, switchTo, timers, dispose, afterPaint } = await mountScheduleFixture(t);
+  w.state.asleepFrom = new Date(at.getTime() - 5 * 60000).toISOString();
+  w.state.asleepUntil = new Date(at.getTime() + 20 * 60000).toISOString();
+  w.state.vitals.food = 90;
+  await mount();
+  const first = at.getTime();
+  at.setSeconds(20);
+  await poll(20000);
+  assert.equal(w.lastToolInteractionMs, first);
+  await switchTo('schedule');
+  const clicked = at.getTime();
+  at.setMinutes(21);
+  await poll(20000);
+  await afterPaint();
+  assert.equal(w.lastToolInteractionMs, clicked);
+  assert.equal(w.state.asleepUntil, '');
+  dispose();
+  assert.equal(timers.size, 0);
+});
+
+test('一键顺延沿用原清单版本，前一条成功后也不能重复移动被工具改期的后一条', async (t) => {
+  const { w, at, mount, switchTo, button, add, call, afterPaint, replies } = await mountScheduleFixture(t);
+  at.setHours(21);
+  const a = await add('A日程');
+  const b = await add('B日程');
+  await mount();
+  await switchTo('schedule');
+  const all = button('一键顺延到明天');
+  await call({ action: 'postpone', id: b });
+  all.listeners.click();
+  await afterPaint();
+  assert.deepEqual(replies.filter((e) => e.method === 'postponeEvent').map((e) => e.response.ok), [true, false]);
+  assert.deepEqual(w.state.schedule.events.map((e) => [e.id, e.dateKey]), [[a, '2026-12-28'], [b, '2026-12-28']]);
+});
+
+test('门槛和单日覆盖在输入后跨轮询仍保留编辑前提，冲突时显示当前值并可重新提交', async (t) => {
+  const { w, mount, switchTo, button, root, invoke, poll, afterPaint, replies } = await mountScheduleFixture(t);
+  await mount();
+  await switchTo('schedule');
+  const sub = findAll(root, (e) => e.attrs?.['data-now-schedule-sec'] === '1')[0];
+  const gate = findAll(sub, (e) => e.type === 'number')[0];
+  const date = findAll(sub, (e) => e.type === 'date')[0];
+  gate.value = '1900';
+  gate.listeners.input?.();
+  date.value = '2026-12-29';
+  date.listeners.input?.();
+  const mode = findAll(sub, (e) => e.tagName === 'SELECT' && e.textContent.includes('出游日'))[0];
+  mode.value = 'rest';
+  mode.listeners.change?.();
+  await invoke('setTravelGate', [{ minOwnCashForTravel: 1800 }]);
+  await invoke('setDayOverride', [{ dateKey: date.value, mode: 'travel' }]);
+  await poll();
+  assert.equal(gate.value, '1900');
+  button('保存门槛').listeners.click();
+  await afterPaint();
+  assert.equal(replies.at(-1).response.errorCode, 'SCHEDULE_STALE');
+  assert.equal(gate.value, '1800');
+  button('设置这一天').listeners.click();
+  await afterPaint();
+  assert.equal(replies.at(-1).response.errorCode, 'SCHEDULE_STALE');
+  assert.equal(replies.at(-1).response.overrides[0].mode, 'travel');
+  assert.equal(w.state.schedule.minOwnCashForTravel, 1800);
+  button('设置这一天').listeners.click();
+  await afterPaint();
+  assert.equal(replies.at(-1).response.ok, true);
+  assert.equal(replies.at(-1).response.overrides[0].mode, 'rest');
+});
+
+for (const subpage of [false, true]) {
+  test(`World 重建后${subpage ? '日程子页' : '概览'}接受低修订号，拒绝旧代迟返和旧页面重绘`, async (t) => {
+    const { mount, switchTo, restart, backend, replies, poll, root, add, inject } = await mountScheduleFixture(t);
+    await add('第一次');
+    await add('第二次');
+    await add('第三次');
+    await mount();
+    if (subpage) await switchTo('schedule');
+    const prev = replies.at(-1).response;
+    const card = () => findAll(root, (e) => e.attrs?.['data-lf-card'] === 'schedule-today')[0].textContent;
+    const sub = () => findAll(root, (e) => e.attrs?.['data-now-schedule-sec'] === '1')[0].textContent;
+    assert.match(card(), /第三次/);
+    restart();
+    await add('重建后新项');
+    await poll();
+    const next = replies.at(-1).response;
+    assert.ok(next.uiV2.scheduleToday.revision < prev.uiV2.scheduleToday.revision);
+    assert.notEqual(next.uiV2.scheduleToday.epoch, prev.uiV2.scheduleToday.epoch);
+    assert.match(card(), /重建后新项/);
+    if (subpage) assert.match(sub(), /重建后新项/);
+    inject(prev);
+    await poll();
+    assert.match(card(), /重建后新项/, '虽高修订，来自旧 World 的快照不能重新上屏');
+    if (subpage) assert.match(sub(), /重建后新项/);
+    await switchTo(subpage ? 'overview' : 'schedule');
+    assert.match(card(), /重建后新项/);
+    assert.match(sub(), /重建后新项/);
+    assert.equal(backend().state.schedule.events.length, 4);
+  });
+}
+
+test('暂挂时复选框不可操作，解除覆盖后恢复；速览长标题允许换行', async (t) => {
+  const { mount, switchTo, root, call, add, invoke, poll } = await mountScheduleFixture(t);
+  const title = '长'.repeat(40);
+  await add(title);
+  await call({ action: 'add_routine', what: '周日放松', when: '0 19:00' });
+  await invoke('setDayOverride', [{ dateKey: '2026-12-27', mode: 'rest' }]);
+  await mount();
+  const card = findAll(root, (e) => e.attrs?.['data-lf-card'] === 'schedule-today')[0];
+  assert.ok(card.textContent.includes(title));
+  await switchTo('schedule');
+  const cb = () => findAll(root, (e) => e.attrs?.['aria-label']?.includes('周日放松'))[0];
+  assert.equal(cb().disabled, true);
+  await invoke('setDayOverride', [{ dateKey: '2026-12-27', mode: 'clear' }]);
+  await poll();
+  assert.equal(cb().disabled, false);
+  const css = readFileSync(new URL('../web/panel-3.15.1.js', import.meta.url), 'utf8');
+  assert.match(css, /\[data-lf-card="schedule-today"\] \.lf-chip\s*\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere/);
+});

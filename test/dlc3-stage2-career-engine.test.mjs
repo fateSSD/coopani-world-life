@@ -4,7 +4,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,7 +48,6 @@ function estTokens(s) {
 const payloadOf = (tools) => JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 const lf = (s) => s.replace(/\r\n/g, '\n');
-const gitShow = (rev, path) => execFileSync('git', ['show', `${rev}:${path}`], { encoding: 'utf8' });
 const tplOf = (shiftId) => {
   for (const spec of CAREER_MAJOR_SPECS) {
     const tpl = spec.shifts.find((x) => x.id === shiftId);
@@ -337,10 +335,8 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     assert.equal(LIFE_DESCRIBE.tools.at(-1).name, 'life_career');
     assert.equal(LIFE_DESCRIBE.tools.at(-1).optionalDlc, 'career_phase3');
     assert.doesNotMatch(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'), FORBIDDEN);
-    // 红线：静态提示词与 d816952 逐字节一致；预算守门测试冻结到 W1 补 26 档断言后的 LF 摘要（防后续静默放宽）
-    for (const file of ['ENV_PROMPT.md']) {
-      assert.equal(sha1(lf(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'))), sha1(lf(gitShow('d816952', file))), `${file} 必须 0 字节变动`);
-    }
+    // 日程指引与 26 档预算各按已批准版本冻结。
+    assert.equal(sha1(lf(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8'))), '21f4e5b762ebc76c248abc1b1f579a114a4af144', 'ENV_PROMPT.md 须与日程版一致');
     assert.equal(sha1(lf(readFileSync(new URL('../test/token-budget.test.mjs', import.meta.url), 'utf8'))), '355c0d0c718a379dc21535e4a31cfb1a4fc1acf9', 'token-budget.test.mjs 须与 26 档冻结摘要一致');
   } finally {
     rmSync(dir, { recursive: true, force: true });

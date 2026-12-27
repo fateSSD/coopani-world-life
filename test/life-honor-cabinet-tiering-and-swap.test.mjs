@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -724,10 +725,10 @@ test('3② 预算实测：life_item_use <= 548、整库净增 <= 0、OFF_18 <= 1
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  /* ENV_PROMPT.md 0 字节差异（与基线 ae22e61 逐字节相同） */
+  /* 静态指引随日程入口更新，整文件冻结。 */
   const env = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url));
   assert.ok(env.length > 0);
-  assert.equal(execFileSync('git', ['diff', 'ae22e61', '--', 'ENV_PROMPT.md'], { cwd: new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), encoding: 'utf8' }).trim(), '', 'ENV_PROMPT.md 必须 0 字节差异');
+  assertScheduleSnapshot('ENV_PROMPT.md', env);
 });
 
 /* ============================== 复审返修回归 ============================== */
