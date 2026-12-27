@@ -944,6 +944,23 @@ function validateExistingReceiptTerminal(
   return { ok: false, reason: `来票事件类型不明（${req.kind || '缺失'}）` };
 }
 
+/** 宿主会话行里是否是人类输入：真实 ContextRecord 的 user message，兼容旧格式。 */
+function isHumanSessionRecord(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rec = raw as Record<string, unknown>;
+  if (rec.version === 2 && rec.item && typeof rec.item === 'object' && !Array.isArray(rec.item)
+    && rec.context && typeof rec.context === 'object' && !Array.isArray(rec.context)) {
+    const item = rec.item as Record<string, unknown>;
+    const ctx = rec.context as Record<string, unknown>;
+    if (item.type !== 'message' || item.role !== 'user') return false;
+    if (ctx.ephemeral) return false;
+    const frame = ctx.frame as Record<string, unknown> | undefined;
+    if (frame && Array.isArray(frame.events) && frame.events.length > 0) return false;
+    return true;
+  }
+  return rec.role === 'user' || (rec.type === 'message' && rec.role === 'user');
+}
+
 export class LifeWorld implements World {
   readonly id = LIFE_ID;
   private host: WorldHost | null = null;
@@ -1205,10 +1222,15 @@ export class LifeWorld implements World {
   /**
    * 会话文件的 mtime 基线。
    *
-   * 「她记得你哪天来过」的全部实现就是它 —— 文件变了 = 他刚说过话。
-   * **不读内容**：内容归宿主的记忆系统管，生活层碰了就越界了（方案 §6.2）。
+   * 「她记得你哪天来过」按会话文件里新增的人类 user 消息判断：宿主会往同一份
+   * session-main.jsonl 追加助手输出与工具调用，单看 mtime 会把助手自己的写入
+   * 误当成人类互动（进而解除闲暇消费护栏）。
    */
   private sessionMtime = 0;
+  /** 已扫描到的会话文件字节偏移，只检查之后新增的完整行。 */
+  private sessionReadOffset = 0;
+  /** 最近一次确认的人类会话输入时间（ms）；助手写入不算。 */
+  private lastHumanSessionMs = 0;
 
   /**
    * 上一次 tick 跑起来的时刻（内存，不进存档）。
@@ -5271,6 +5293,11 @@ export class LifeWorld implements World {
      */
     this.sessionMtime = this.sessionStamp();
     this.sessionBaselineSet = this.sessionMtime > 0;
+    this.sessionReadOffset = 0;
+    if (this.sessionBaselineSet) {
+      try { this.sessionReadOffset = statSync(join(this.opts.dataDir, 'session-main.jsonl')).size; } catch { this.sessionReadOffset = 0; }
+    }
+    this.lastHumanSessionMs = this.sessionBaselineSet ? this.sessionMtime : 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
     this.journey = readJourney(this.opts.dataDir, this.now());
     if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
@@ -5539,34 +5566,79 @@ export class LifeWorld implements World {
   }
 
   /**
-   * 会话文件变了就记一笔「他来过」。
-   *
-   * 只在 mtime **往前走** 时记 —— 文件被删、被清空、时间戳倒退（同步盘回拨）
-   * 都不算他来过，那些情况下记一笔会让她的记忆凭空多出几天。
+   * 轮询会话文件新增的完整行，只有新增人类 user 消息才算一次互动。
+   * 宿主也会往 session-main.jsonl 写助手输出、工具回执与事件帧，这些不算人类回合。
    */
-  private checkPresence(now: Date): void {
-    const stamp = this.sessionStamp();
-    /* 还没有会话文件：没聊过。 */
-    if (stamp <= 0) return;
-
-    /* 文件是刚出现的（启动时还不存在）—— 说明他刚聊过，这一笔要记。 */
+  private pollSessionHumanInput(): boolean {
+    const path = join(this.opts.dataDir, 'session-main.jsonl');
+    let stat: ReturnType<typeof statSync>;
+    try {
+      stat = statSync(path);
+    } catch {
+      return false;
+    }
     if (!this.sessionBaselineSet) {
       this.sessionBaselineSet = true;
-      this.sessionMtime = stamp;
-      noteVisit(this.state, now);
-      return;
+      this.sessionReadOffset = 0;
+    } else if (stat.size < this.sessionReadOffset) {
+      /* 交接/重置重写了文件：从新末尾继续观察，不把保留的旧行当成新互动。 */
+      this.sessionReadOffset = stat.size;
+      this.sessionMtime = stat.mtimeMs;
+      return false;
+    } else if (stat.size === this.sessionReadOffset) {
+      if (stat.mtimeMs < this.sessionMtime) this.sessionMtime = stat.mtimeMs;
+      else if (stat.mtimeMs > this.sessionMtime) this.sessionMtime = stat.mtimeMs;
+      return false;
     }
+    let text = '';
+    try {
+      const len = stat.size - this.sessionReadOffset;
+      const fd = openSync(path, 'r');
+      try {
+        const buf = Buffer.alloc(len);
+        const got = readSync(fd, buf, 0, len, this.sessionReadOffset);
+        text = buf.subarray(0, got).toString('utf8');
+        const lastNl = text.lastIndexOf('\n');
+        if (lastNl >= 0) {
+          this.sessionReadOffset += Buffer.byteLength(text.slice(0, lastNl + 1), 'utf8');
+          text = text.slice(0, lastNl);
+        } else {
+          /* 末行还没写完就留到下次；完整 JSON 单行（无换行旧格式）可直接消费。 */
+          try { JSON.parse(text); this.sessionReadOffset += got; } catch { text = ''; }
+        }
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return false;
+    }
+    this.sessionMtime = stat.mtimeMs;
+    for (const line of text.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t) continue;
+      try {
+        if (isHumanSessionRecord(JSON.parse(t))) return true;
+      } catch { /* 损坏行或非 JSON 旧行不算人类互动 */ }
+    }
+    return false;
+  }
 
-    if (stamp <= this.sessionMtime) {
-      /* 倒退（同步盘回拨、文件被换掉）也要跟上基线，否则回来之后会误判一次 */
-      if (stamp < this.sessionMtime) this.sessionMtime = stamp;
-      return;
-    }
-    this.sessionMtime = stamp;
+  private noteHumanSessionInput(now: Date): void {
+    this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, now.getTime());
     this.recentConversation = [...this.recentConversation.slice(-2), now.getTime()];
     this.curiosityIdleTurnActive = false;
     this.curiosityIdleTurnStartedMs = 0;
     noteVisit(this.state, now);
+  }
+
+  /**
+   * 会话文件新增人类消息就记一笔「他来过」。
+   * 只有新增长行里出现人类 user 消息才算，助手输出/工具调用/事件帧与时间戳倒退都不算。
+   */
+  private checkPresence(now: Date): void {
+    if (this.sessionStamp() <= 0) return;
+    if (!this.pollSessionHumanInput()) return;
+    this.noteHumanSessionInput(now);
   }
 
   /* ---------------- 推进 ---------------- */
@@ -7030,15 +7102,11 @@ export class LifeWorld implements World {
       this.curiosityIdleTurnStartedMs = 0;
       return false;
     }
-    /* 实时探测 session-main.jsonl mtime，绝不依赖 60s tick 才刷新的过期缓存。 */
-    const freshSessionMs = this.sessionStamp();
-    if (freshSessionMs > this.sessionMtime) {
-      this.sessionMtime = freshSessionMs;
-    }
+    /* 实时探测 session-main.jsonl 新增行，绝不依赖 60s tick 才刷新的过期缓存；只认人类消息。 */
+    if (this.pollSessionHumanInput()) this.noteHumanSessionInput(now);
     const lastUserMs = Math.max(
       this.recentConversation[this.recentConversation.length - 1] ?? 0,
-      freshSessionMs,
-      this.sessionMtime,
+      this.lastHumanSessionMs,
     );
     if (lastUserMs > lastDelivered) {
       this.curiosityIdleTurnActive = false;
@@ -7090,7 +7158,7 @@ export class LifeWorld implements World {
     const weather = this.currentWeather(now, j);
     const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
     const usage = readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
-    const lastUserMs = Math.max(this.recentConversation[this.recentConversation.length - 1] ?? 0, this.sessionMtime);
+    const lastUserMs = Math.max(this.recentConversation[this.recentConversation.length - 1] ?? 0, this.lastHumanSessionMs);
     const lastInteractionMs = Math.max(this.lastToolInteractionMs, lastUserMs);
     const upcomingFest = getUpcomingFestivals(hm.dateKey, 1)[0] ?? null;
     const counts = this.isHubMode() ? this.marketDiscoveryCounts(now) : { stallCount: 0, shopCount: 0 };
