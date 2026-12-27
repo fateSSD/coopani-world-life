@@ -1887,7 +1887,7 @@ export function findStallSingleQuality(
     : '0';
   return {
     ok: false,
-    reason: `存在不同品质/批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${splitText}，分属两批不可混挂）。`,
+    reason: `存在不同品质批次，请按品质分摊上架（需 ${need} 份，单一品质可售余量：${splitText}，分属两批不可混挂）。`,
     groups,
   };
 }
