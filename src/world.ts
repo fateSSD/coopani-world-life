@@ -947,7 +947,24 @@ function validateExistingReceiptTerminal(
   return { ok: false, reason: `来票事件类型不明（${req.kind || '缺失'}）` };
 }
 
-/** 宿主会话行里是否是人类输入：真实 ContextRecord 的 user message，兼容旧格式。 */
+/** 宿主外部事件帧里代表真人主动输入的事件类型（桌宠聊天、打字框、语音、应答、触摸）。 */
+const HUMAN_FRAME_EVENT_TYPES = new Set([
+  'desktop-pet.message',
+  'desktop-pet.speech',
+  'desktop-pet.answer',
+  'desktop-pet.touch',
+]);
+
+function isHumanFrameEvent(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const ev = raw as Record<string, unknown>;
+  const type = String(ev.type ?? '');
+  const source = String(ev.source ?? '');
+  if (!HUMAN_FRAME_EVENT_TYPES.has(type)) return false;
+  return !source || source === 'desktop-pet';
+}
+
+/** 宿主会话行里是否是人类输入：裸 user message、带桌宠真人事件帧的 user message，或外部事件工具帧。 */
 function isHumanSessionRecord(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const rec = raw as Record<string, unknown>;
@@ -955,11 +972,17 @@ function isHumanSessionRecord(raw: unknown): boolean {
     && rec.context && typeof rec.context === 'object' && !Array.isArray(rec.context)) {
     const item = rec.item as Record<string, unknown>;
     const ctx = rec.context as Record<string, unknown>;
-    if (item.type !== 'message' || item.role !== 'user') return false;
     if (ctx.ephemeral) return false;
-    const frame = ctx.frame as Record<string, unknown> | undefined;
-    if (frame && Array.isArray(frame.events) && frame.events.length > 0) return false;
-    return true;
+    const frame = ctx.frame && typeof ctx.frame === 'object' && !Array.isArray(ctx.frame)
+      ? ctx.frame as Record<string, unknown>
+      : null;
+    const events = frame && Array.isArray(frame.events) ? frame.events : [];
+    if (item.type === 'message' && item.role === 'user') {
+      return events.length === 0 ? true : events.some(isHumanFrameEvent);
+    }
+    /* 宿主默认 eventDelivery=tool：外部事件写为 external_event_frame 的 function_call_output + frame。 */
+    if (item.type === 'function_call_output') return events.some(isHumanFrameEvent);
+    return false;
   }
   return rec.role === 'user' || (rec.type === 'message' && rec.role === 'user');
 }
