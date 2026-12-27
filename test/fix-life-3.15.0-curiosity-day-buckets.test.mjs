@@ -120,7 +120,11 @@ test('3.15.0 阻塞3：世界层 A→B 静默→A 含重启，同日第二次不
     assert.equal(sent.length, 1);
     world.onEventsSettled([{ type: sent[0].type, cursor: 1, meta: sent[0].meta }], 'delivered');
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1);
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
+    const cd1 = world.state.curiosityHeartbeat?.topicCooldowns ?? {};
+    const ck1 = Object.keys(cd1).sort();
+    assert.equal(ck1.length, 2);
+    assert.ok(ck1.includes(world.state.curiosityHeartbeat?.lastEval?.topicKey), '主展示主题键必须入冷却');
+    for (const exp of Object.values(cd1)) assert.equal(exp, clockRef.now.getTime() + 86_400_000, '主次展示键均锁 24h');
 
     // 切到上海：本地 07:42 静默，当前桶归 0，但 A 日（12-27）计数不能丢
     clockRef.now = new Date(clockRef.now.getTime() + 12 * 60_000);
@@ -143,7 +147,9 @@ test('3.15.0 阻塞3：世界层 A→B 静默→A 含重启，同日第二次不
     assert.equal(q.filter((x) => x.type === 'life.curiosity').length, 0, '重启回到 A 日同日必须守住 cap=1');
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1);
     assert.equal(world.state.curiosityHeartbeat?.lastEval?.decision, 'cap_reached');
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
+    const cd2 = world.state.curiosityHeartbeat?.topicCooldowns ?? {};
+    assert.deepEqual(Object.keys(cd2).sort(), ck1, '重启后主次冷却键集合不变');
+    for (const exp of Object.values(cd2)) assert.equal(exp, clockRef.now.getTime() - 24 * 60_000 + 86_400_000, '重启不重置冷却到期');
     await world.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

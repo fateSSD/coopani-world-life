@@ -96,14 +96,21 @@ async function makePair(t, { ownA = 3000, ownB = 3000, tierA = 'old', tierB = 'o
           const t = JSON.parse(readFileSync(fp, 'utf8'));
           if (t.partnerPublicDecorSnapshot) return;
           const peer = dir === dirA ? lb : la;
-          const items = Object.entries(peer.state.homeDecor?.placed ?? {})
-            .map(([key, id]) => ({ id, room: key.split('.')[0], slot: key.split('.')[1] }))
-            .filter((x) => ['living_room', 'kitchen', 'bathroom', 'balcony'].includes(x.room));
+          const peerDir = dir === dirA ? dirB : dirA;
+          // 对齐夹具时钟真实广播并落盘，再从对端 life-public 整组原子快照取值（不伪造来源/档代/采样时间）。
+          peer.broadcastLife(nowRef.now);
+          peer.saveDeliveredState();
+          const lp = JSON.parse(readFileSync(join(peerDir, 'life-public.json'), 'utf8'));
+          const items = Array.isArray(lp.publicDecor)
+            ? lp.publicDecor
+            : Object.entries(peer.state.homeDecor?.placed ?? {})
+              .map(([key, id]) => ({ id, room: key.split('.')[0], slot: key.split('.')[1] }))
+              .filter((x) => ['living_room', 'kitchen', 'bathroom', 'balcony'].includes(x.room));
           t.partnerPublicDecorSnapshot = {
             items,
-            decorSampledAtMs: nowRef.now.getTime(),
-            sourceSaveId: '',
-            sourceSaveGen: 0,
+            decorSampledAtMs: Number(lp.decorSampledAtMs) || 0,
+            sourceSaveId: String(lp.saveInstanceId || ''),
+            sourceSaveGen: Number(lp.saveGeneration) || 0,
             leaseId: t.activeLease?.leaseId || '',
             sharingEnabled: true,
           };

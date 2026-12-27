@@ -1,583 +1,547 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { advance, freshState } from '../src/state.ts';
 import {
   applyCoopTicket, requestCoopPreauth, releaseCoopPreauth, coopSaveIdentity,
-  sickEpisodeIdOf, recordCoopGiftFlavor, COOP_MEDICINE_PRICE_CENTS, COOP_WARM_SOUP_RECIPE_IDS,
+  sickEpisodeIdOf, COOP_MEDICINE_PRICE_CENTS,
   processCoopActionsFile, writeDuoCoopGuardFile, writeDuoCoopReceiptsFile,
-  evaluateLifeCoopGuard, readDuoCoopGuardFile,
+  evaluateLifeCoopGuard, readDuoCoopGuardFile, readCoopActionsFile,
 } from '../src/duo-coop.ts';
-import { settlePetSitter, hirePetSitter } from '../src/home-pets.ts';
-import { emptySharedLeaseState } from '../src/duo-lease.ts';
+import { createSafeSpendAuthorizer } from './_coop-test-helpers.mjs';
 
 const NOW = new Date('2026-12-27T12:00:00+08:00');
 const DATE = '2026-12-27';
 
-function mkState(tag, own = 200, allowance = 100) {
+function setActiveLease(st, partnerId = 'duoB', leaseId = 'L1', nowMs = NOW.getTime()) {
+  st.sharedLease = {
+    leaseId, status: 'ACTIVE', active: true, stale: false,
+    partnerId, partnerName: partnerId === 'duoB' ? '小南' : '小北',
+    splitRatio: 0.5, myMonthlyShare: 0, myDailyRent: 0, fullMonthly: 0,
+    homeTier: 'old', townName: '兰州', allowRentAdvance: false, updatedAtMs: nowMs,
+    appliedIds: [`lock:${leaseId}`], leaseReceipts: [], transferReceipts: [],
+    rentShortfallRequests: [], lastReceiptWriteMs: 0,
+  };
+}
+
+function mkState(tag, { own = 400, allowance = 500, lease = true, partner = 'duoB' } = {}) {
   const st = freshState(NOW);
   st.money.ownCash = own;
   st.money.allowanceCash = allowance;
   st.money.cash = own + allowance;
   const id = coopSaveIdentity(st, tag);
+  if (lease) setActiveLease(st, partner);
   return { st, id };
 }
 
-function ctxOf(st, id, extra = {}) {
+function envOf(id, { reqId, role, actionType, paramsHash, amountCents = 0, leaseId = 'L1', targetSaveId = 'saveB', initiatorSaveId = 'saveA', roomGeneration = 1 }) {
+  const isInit = role === 'initiator';
+  const srcSaveId = isInit ? id.saveInstanceId : initiatorSaveId;
+  const srcSaveGen = isInit ? id.saveGeneration : 1;
+  const pk = `hub1:${srcSaveId}:${srcSaveGen}:${reqId}:${role}`;
+  return {
+    preauthKey: pk, role, originHubUuid: 'hub1', roomUuid: 'room1', roomGeneration, leaseId,
+    initiatorDuoId: 'duoA', initiatorSaveId: isInit ? id.saveInstanceId : initiatorSaveId,
+    initiatorSaveGen: isInit ? id.saveGeneration : 1,
+    targetDuoId: 'duoB', targetSaveId: isInit ? targetSaveId : id.saveInstanceId,
+    targetSaveGen: isInit ? 1 : id.saveGeneration,
+    actionType, paramsHash: paramsHash ?? `ph-${actionType}-${reqId}`,
+    trustedAmountCents: amountCents, originDateKey: DATE,
+  };
+}
+
+function ctxOf(id, extra = {}) {
   return {
     now: NOW, dateKey: DATE,
     saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration,
-    trustedSource: true, atHome: true, cityName: '兰州', strictHome: true,
+    trustedSource: true, atHome: true, cityName: '兰州', strictHome: true, companionEnabled: true,
     ...extra,
   };
 }
 
-function envOf(id, pk, role, actionType, extra = {}) {
-  return {
-    preauthKey: pk, role,
-    originHubUuid: 'hub1', roomUuid: 'room1', roomGeneration: 1, leaseId: 'L1',
-    initiatorDuoId: 'duoA', initiatorSaveId: id.saveInstanceId, initiatorSaveGen: 1,
-    targetDuoId: 'duoB', targetSaveId: 'saveB', targetSaveGen: 1,
-    actionType, paramsHash: `ph-${actionType}-${extra.n ?? 1}`,
-    trustedAmountCents: extra.amountCents ?? 0, originDateKey: DATE,
-  };
-}
-
-function ticketBase(id, stage, opId, actionType, params = {}, extra = {}) {
+function ticketFrom(id, stage, opId, env, preauth, params = {}, extra = {}) {
   const role = stage === 'in' || stage === 'cancel_in' ? 'target' : 'initiator';
+  const executorSaveId = role === 'target' ? env.targetSaveId : env.initiatorSaveId;
+  const executorSaveGen = role === 'target' ? env.targetSaveGen : env.initiatorSaveGen;
   return {
     protocolVersion: 2, schemaVersion: 1,
-    ticketId: `${stage}_${opId}_${extra.ticketSuffix ?? '1'}`,
+    ticketId: extra.ticketId ?? `${stage}_${opId}`,
     stage, opId,
-    originHubUuid: 'hub1', roomUuid: 'room1', roomGeneration: 1, leaseId: 'L1',
-    actionType, params, paramsHash: extra.paramsHash ?? `ph-${actionType}-1`,
-    serviceDate: DATE, helperRewardDate: DATE,
-    trustedAmountCents: extra.amountCents ?? 0,
+    originHubUuid: env.originHubUuid, roomUuid: env.roomUuid, roomGeneration: env.roomGeneration,
+    leaseId: env.leaseId, actionType: env.actionType,
+    params, paramsHash: env.paramsHash,
+    serviceDate: extra.serviceDate ?? DATE, helperRewardDate: DATE,
+    trustedAmountCents: env.trustedAmountCents,
     executor: {
-      executorRole: role, executorDuoId: role === 'initiator' ? 'duoA' : 'duoB',
-      executorSaveId: id.saveInstanceId, executorSaveGen: id.saveGeneration,
+      executorRole: role,
+      executorDuoId: role === 'initiator' ? env.initiatorDuoId : env.targetDuoId,
+      executorSaveId, executorSaveGen,
     },
-    ...extra.ticket,
+    preauthKey: env.preauthKey,
+    ...(extra.omitPreauthId ? {} : { preauthId: extra.preauthId ?? preauth?.preauthId }),
+    preauthEnvelope: env,
+    escrowPayload: extra.escrowPayload,
+    escrowDigest: extra.escrowDigest,
+    ...(extra.ticket ?? {}),
   };
 }
 
-test('需求5：预占/释放对抗——幂等同键只占一次、异信封锁、释放先到建 released_sealed 墓碑、后到预占拒收', () => {
-  const { st, id } = mkState('pa');
-  const ctx = ctxOf(st, id);
-  const pk = `hub1:${id.saveInstanceId}:1:reqA:initiator`;
-  const env = envOf(id, pk, 'initiator', 'gift_roommate', { amountCents: 3000 });
-  const raw = { preauthKey: pk, role: 'initiator', preauthEnvelope: env, params: { giftKind: 'cash', amount: 30 } };
+function spendOut(st, id, env, opId, params, extra = {}) {
+  return ticketFrom(id, 'out', opId, env, extra.preauth, params, extra);
+}
+
+test('P0-4 预授权：肯定性来源 + 有效新鲜租约 + 授权时点四闸冻结（30+30 后拒 1；同键幂等/冲突）', () => {
+  const { st, id } = mkState('pre-gate');
+  const env = envOf(id, { reqId: 'r1', role: 'initiator', actionType: 'gift_roommate', amountCents: 3000 });
+  const raw = { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { giftKind: 'cash', amount: 30 } };
+  // 无肯定性来源 / 无租约 / 失效租约全部拒绝
+  assert.equal(requestCoopPreauth(st, raw, ctxOf(id, { trustedSource: false, authorizeSpend: createSafeSpendAuthorizer(st) })).code, 'COOP_UNTRUSTED_SOURCE');
+  const noLease = mkState('pre-nolease', { lease: false });
+  assert.equal(requestCoopPreauth(noLease.st, raw, ctxOf(noLease.id, { authorizeSpend: createSafeSpendAuthorizer(noLease.st) })).ok, false);
+  const env2 = envOf(id, { reqId: 'r2', role: 'initiator', actionType: 'gift_roommate', amountCents: 3000 });
+  const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
   const r1 = requestCoopPreauth(st, raw, ctx);
   assert.equal(r1.ok, true, r1.reason);
-  const r2 = requestCoopPreauth(st, raw, ctx);
-  assert.equal(r2.ok, true);
-  assert.equal(r2.reused, true);
-  assert.equal(r2.preauthId, r1.preauthId, '同 preauthKey 同信封必须幂等回原 preauthId');
-  const conflict = requestCoopPreauth(st, { ...raw, preauthEnvelope: { ...env, targetDuoId: 'duoOther' } }, ctx);
-  assert.equal(conflict.ok, false, '同键改收件人必须 PREAUTH_CONFLICT');
-  assert.equal(conflict.code, 'COOP_PREAUTH_CONFLICT');
-  // 释放后墓碑永久
-  const rel = releaseCoopPreauth(st, { preauthKey: pk, role: 'initiator' }, ctx);
-  assert.equal(rel.ok, true);
-  assert.equal(st.duoCoopReleasedSealed[pk]?.preauthKey, pk);
-  assert.equal(st.duoCoopPreauths[pk].status, 'RELEASED');
-  const late = requestCoopPreauth(st, raw, ctx);
-  assert.equal(late.ok, false, '释放后迟到同键预占必须拒收');
+  assert.ok(st.duoCoopPreauths[env.preauthKey]?.frozen?.idle, '授权时点应冻结 idle/原日/入桶信息');
+  assert.equal(st.duoCoopPreauths[env.preauthKey].frozen.authorizedAmountCents, 3000);
+  assert.equal(st.duoCoopPreauths[env.preauthKey].frozen.originDateKey, DATE);
+  const r2raw = { preauthKey: env2.preauthKey, role: 'initiator', preauthEnvelope: env2, params: { giftKind: 'cash', amount: 30 } };
+  const r2 = requestCoopPreauth(st, r2raw, ctx);
+  assert.equal(r2.ok, true, r2.reason);
+  const env3 = envOf(id, { reqId: 'r3', role: 'initiator', actionType: 'gift_roommate', amountCents: 100 });
+  const r3 = requestCoopPreauth(st, { preauthKey: env3.preauthKey, role: 'initiator', preauthEnvelope: env3, params: { giftKind: 'cash', amount: 1 } }, ctx);
+  assert.equal(r3.ok, false);
+  assert.equal(r3.code, 'CURIOSITY_GUARD_BLOCKED');
+  // 同键幂等 / 改金额冲突
+  const r1b = requestCoopPreauth(st, raw, ctx);
+  assert.equal(r1b.ok, true);
+  assert.equal(r1b.reused, true);
+  assert.equal(r1b.preauthId, r1.preauthId);
+  const conflictEnv = { ...env, paramsHash: 'ph-other' };
+  assert.equal(requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: conflictEnv, params: { giftKind: 'cash', amount: 30 } }, ctx).code, 'COOP_PREAUTH_CONFLICT');
+  // 有效租约过期/跨档/非 ACTIVE 都会被拒（新键）
+  const env4 = envOf(id, { reqId: 'r4', role: 'initiator', actionType: 'gift_roommate', amountCents: 100 });
+  const expiredSt = st;
+  setActiveLease(expiredSt, 'duoB', 'L1', NOW.getTime() - 25 * 3_600_000);
+  assert.equal(requestCoopPreauth(expiredSt, { preauthKey: env4.preauthKey, role: 'initiator', preauthEnvelope: env4, params: { giftKind: 'cash', amount: 1 } }, ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(expiredSt) })).ok, false);
+});
+
+test('P0-1/P0-4 释放凭据：缺信封/缺封键证明拒绝且不落墓碑；合法封键释放先到先墓碑；错角色/错档代拒绝', () => {
+  const { st, id } = mkState('rel');
+  const env = envOf(id, { reqId: 'x', role: 'initiator', actionType: 'gift_roommate', amountCents: 1000 });
+  const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+  assert.equal(requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { giftKind: 'cash', amount: 10 } }, ctx).ok, true);
+  // 旧格式裸键释放 / 缺 envelope：必须拒绝且不落墓碑
+  const bare = releaseCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator' }, ctx);
+  assert.equal(bare.ok, false);
+  assert.equal(bare.code, 'COOP_RELEASE_PROOF_MISSING');
+  assert.equal(st.duoCoopReleasedSealed[env.preauthKey], undefined);
+  assert.equal(st.duoCoopPreauths[env.preauthKey].status, 'ACTIVE');
+  // 错角色释放（role=target 但信封/键为 initiator）：拒绝
+  const wrongRole = releaseCoopPreauth(st, { preauthKey: env.preauthKey, role: 'target', preauthEnvelope: { ...env, role: 'target' } }, ctx);
+  assert.equal(wrongRole.ok, false);
+  assert.equal(st.duoCoopReleasedSealed[env.preauthKey], undefined);
+  // 合法成单释放（带原信封 + opId 映射）→ 先墓碑，释放未消费预占
+  const rel = releaseCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', opId: 'opR', preauthEnvelope: env }, ctx);
+  assert.equal(rel.ok, true, rel.reason);
+  assert.ok(st.duoCoopReleasedSealed[env.preauthKey]);
+  assert.equal(st.duoCoopPreauths[env.preauthKey].status, 'RELEASED');
+  assert.equal(st.curiositySpendReservations.find((r) => r.reservationId === st.duoCoopPreauths[env.preauthKey].frozen.reservationId)?.status, 'released');
+  // 释放后同键不可再预占
+  const late = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { giftKind: 'cash', amount: 10 } }, ctx);
   assert.equal(late.code, 'COOP_PREAUTH_RELEASED_SEALED');
-  assert.equal(st.money.ownCash, 200, '预授权/释放绝不实扣或退钱');
 
-  // 释放先于预占到达：即使无预占记录也必须先落永久担保墓碑并 ACK
-  const { st: st2, id: id2 } = mkState('pa2');
-  const ctx2 = ctxOf(st2, id2);
-  const pk2 = `hub1:${id2.saveInstanceId}:1:reqB:target`;
-  const relEarly = releaseCoopPreauth(st2, { preauthKey: pk2, role: 'target', noRefundAssets: true }, ctx2);
-  assert.equal(relEarly.ok, true);
-  assert.equal(relEarly.releasedSealed, true);
-  assert.ok(st2.duoCoopReleasedSealed[pk2], '未见预占也必须先持久化 released_sealed');
-  const env2 = envOf(id2, pk2, 'target', 'gift_roommate', { amountCents: 3000 });
-  const spendLate = requestCoopPreauth(st2, { preauthKey: pk2, role: 'target', preauthEnvelope: env2, params: { giftKind: 'cash', amount: 30 } }, ctx2);
-  assert.equal(spendLate.ok, false);
-  assert.equal(spendLate.code, 'COOP_PREAUTH_RELEASED_SEALED');
-  assert.equal(st2.money.ownCash, 200);
+  // 未建单封键释放（无 opId）：缺 sealProof 拒绝；合法 create_rejected_sealed 证明先到先墓碑
+  const { st: st2, id: id2 } = mkState('rel2');
+  const env2 = envOf(id2, { reqId: 'seal', role: 'initiator', actionType: 'gift_roommate', amountCents: 1000 });
+  const ctx2 = ctxOf(id2, { authorizeSpend: createSafeSpendAuthorizer(st2) });
+  assert.equal(releaseCoopPreauth(st2, { preauthKey: env2.preauthKey, role: 'initiator', preauthEnvelope: env2 }, ctx2).code, 'COOP_RELEASE_PROOF_MISSING');
+  const sealProof = {
+    sealed: true, sealType: 'create_rejected_sealed', originHubUuid: env2.originHubUuid,
+    roomUuid: env2.roomUuid, roomGeneration: env2.roomGeneration,
+    sourceSaveInstanceId: env2.initiatorSaveId, sourceSaveGeneration: env2.initiatorSaveGen,
+    clientRequestId: 'seal', paramsHash: env2.paramsHash, sealedAtMs: NOW.getTime(),
+  };
+  const relSeal = releaseCoopPreauth(st2, { preauthKey: env2.preauthKey, role: 'initiator', preauthEnvelope: env2, sealProof }, ctx2);
+  assert.equal(relSeal.ok, true, relSeal.reason);
+  assert.ok(st2.duoCoopReleasedSealed[env2.preauthKey]);
+  assert.equal(requestCoopPreauth(st2, { preauthKey: env2.preauthKey, role: 'initiator', preauthEnvelope: env2, params: { giftKind: 'cash', amount: 10 } }, ctx2).code, 'COOP_PREAUTH_RELEASED_SEALED');
+  // 成单释放先到（尚无本地预占记录）：凭完整原信封也先落墓碑
+  const { st: st3, id: id3 } = mkState('rel3', { partner: 'duoA' });
+  const env3 = envOf(id3, { reqId: 'early', role: 'target', actionType: 'gift_roommate', amountCents: 0 });
+  const relEarly = releaseCoopPreauth(st3, { preauthKey: env3.preauthKey, role: 'target', opId: 'opNeverSeen', preauthEnvelope: env3 }, ctxOf(id3));
+  assert.equal(relEarly.ok, true, relEarly.reason);
+  assert.ok(st3.duoCoopReleasedSealed[env3.preauthKey]);
+  // 错档代（信封执行者 saveGen 非本地）拒绝且不落墓碑
+  const { st: st4, id: id4 } = mkState('rel4');
+  const env4 = envOf(id4, { reqId: 'badgen', role: 'initiator', actionType: 'gift_roommate', amountCents: 0 });
+  env4.initiatorSaveGen = 99;
+  assert.equal(releaseCoopPreauth(st4, { preauthKey: env4.preauthKey, role: 'initiator', preauthEnvelope: env4 }, ctxOf(id4)).ok, false);
+  assert.equal(Object.keys(st4.duoCoopReleasedSealed).length, 0);
 });
 
-test('需求5：预占→出账→退款精确只退一次；重复回执/重投幂等；目标方释放名额后当日可再次受赠', () => {
-  const { st, id } = mkState('flow');
-  const ctx = ctxOf(st, id);
-  const env = envOf(id, `pk`, 'initiator', 'gift_roommate', { amountCents: 3000 });
-  const out = ticketBase(id, 'out', 'op1', 'gift_roommate', { giftKind: 'cash', amount: 30 }, { amountCents: 3000 });
-  const r1 = applyCoopTicket(st, out, ctx);
-  assert.equal(r1.outcome, 'committed', r1.reason);
-  assert.equal(st.money.ownCash, 170);
-  assert.equal(st.money.allowanceCash, 100, '赠礼只扣 ownCash 绝不碰零花钱');
-  // 丢 ACK 重投同一 out：幂等重放，不再扣款
-  const r1b = applyCoopTicket(st, { ...out, ticketId: 'out_op1_retry' }, ctx);
-  assert.equal(r1b.receipt.status, 'already_committed');
-  assert.equal(st.money.ownCash, 170, '重复 out 绝不二次扣款');
-  // 目标入账：creditWallet(state, yuan, 'own') 同步 state.money，不动 allowance
-  const { st: stT, id: idT } = mkState('flowT', 0, 0);
-  const ctxT = ctxOf(stT, idT);
-  const inT = { ...ticketBase(idT, 'in', 'op1', 'gift_roommate', { giftKind: 'cash', amount: 30 }, { amountCents: 3000 }), escrowPayload: r1.receipt.escrowPayload, escrowDigest: r1.receipt.escrowDigest };
-  const rin = applyCoopTicket(stT, inT, ctxT);
-  assert.equal(rin.outcome, 'committed', rin.reason);
-  assert.equal(stT.money.ownCash, 30);
-  assert.equal(stT.money.cash, 30);
-  assert.equal(stT.money.allowanceCash, 0);
-  assert.equal(stT.duoCoopGiftFlavors.op1?.kind, 'cash');
-  // 重投 in 幂等
-  const rin2 = applyCoopTicket(stT, { ...inT, ticketId: 'in_op1_retry' }, ctxT);
-  assert.equal(rin2.receipt.status, 'already_applied');
-  assert.equal(stT.money.ownCash, 30, '重复 in 绝不二次入账');
-  // 目标当日已受赠 1/日上限 → 新单预占被拒
-  const tgtId = coopSaveIdentity(stT, 'flowT2'); void tgtId;
-  // 退款：发起方精确退回一次，重复退款不二次入账
-  const refund = { ...ticketBase(id, 'refund', 'op1', 'gift_roommate', { giftKind: 'cash', amount: 30 }, { amountCents: 3000 }), escrowPayload: r1.receipt.escrowPayload, escrowDigest: r1.receipt.escrowDigest };
-  const rf = applyCoopTicket(st, refund, ctx);
-  assert.equal(rf.outcome, 'committed', rf.reason);
-  assert.equal(st.money.ownCash, 200);
-  assert.equal(st.money.allowanceCash, 100);
-  assert.deepEqual(Object.keys(st.duoCoopEscrow), []);
-  const rf2 = applyCoopTicket(st, { ...refund, ticketId: 'refund_op1_retry' }, ctx);
-  assert.equal(rf2.receipt.status, 'already_applied');
-  assert.equal(st.money.ownCash, 200, '重复退款绝不二次入账');
-  // 退款后 preauth_release 严禁再次退钱
-  const preRel = releaseCoopPreauth(st, { preauthKey: 'pk', role: 'initiator', opId: 'op1' }, ctx);
-  assert.equal(preRel.ok, true);
-  assert.equal(st.money.ownCash, 200, 'preauth_release 绝不二次退还钱物');
-  assert.equal(recordCoopGiftFlavor(st, 'flavor1', { kind: 'cash', amountYuan: 1 }), true);
-  assert.equal(recordCoopGiftFlavor(st, 'flavor1', { kind: 'cash', amountYuan: 1 }), true);
+test('P0-1 首次执行强校验：缺失/错配/释放/未到预占与失效租约不落资产；opId 重放已有决定', () => {
+  const { st, id } = mkState('exec');
+  const env = envOf(id, { reqId: 'med', role: 'initiator', actionType: 'care_sick', amountCents: 2800 });
+  const raw = { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { careKind: 'medicine' }, createdAtMs: NOW.getTime() };
+  const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+  const pa = requestCoopPreauth(st, raw, ctx);
+  assert.equal(pa.ok, true, pa.reason);
+  const params = { careKind: 'medicine' };
+  // 缺 preauthId（旧 Duo 提前发执行票）：拒绝且零扣款、不写永久决策
+  const noId = applyCoopTicket(st, ticketFrom(id, 'out', 'opM', env, { preauthId: pa.preauthId }, params, { omitPreauthId: true, ticketId: 'out_opM_noid' }), ctx);
+  assert.equal(noId.ok, false);
+  assert.equal(noId.code, 'COOP_PREAUTH_REQUIRED');
+  assert.equal(st.money.ownCash, 400);
+  assert.equal(Object.keys(st.duoCoopDecisions).length, 0);
+  // 错误 preauthId / 错 pub paramsHash / 错 opId 绑定：均拒且不永久污染
+  const wrongId = applyCoopTicket(st, ticketFrom(id, 'out', 'opM', env, { preauthId: 'coprea_fake' }, params, { ticketId: 'out_opM_wrongid' }), ctx);
+  assert.equal(wrongId.ok, false);
+  assert.equal(wrongId.code, 'COOP_PREAUTH_MISMATCH');
+  assert.equal(st.money.ownCash, 400);
+  const wrongBind = applyCoopTicket(st, ticketFrom(id, 'out', 'opM', env, pa, params, { ticketId: 'out_opM_wrongbind', ticket: { paramsHash: 'ph-other' } }), ctx);
+  assert.equal(wrongBind.ok, false);
+  assert.equal(st.money.ownCash, 400);
+  // 租约失效（stale / 错约号）：拒绝
+  const staleSnap = structuredClone(st);
+  st.sharedLease.stale = true; st.sharedLease.active = false;
+  const staleRes = applyCoopTicket(st, ticketFrom(id, 'out', 'opM', env, pa, params, { ticketId: 'out_opM_stale' }), ctx);
+  assert.equal(staleRes.ok, false);
+  assert.equal(st.money.ownCash, 400);
+  Object.assign(st, staleSnap);
+  setActiveLease(st, 'duoB', 'L2');
+  const leaseBad = applyCoopTicket(st, ticketFrom(id, 'out', 'opM', env, pa, params, { ticketId: 'out_opM_l2' }), ctx);
+  assert.equal(leaseBad.ok, false);
+  assert.equal(st.money.ownCash, 400);
+  setActiveLease(st, 'duoB', 'L1');
+  // 合法首次执行：扣 28 元、托管 2800 分；opId 重放不重复扣款
+  const okOut = applyCoopTicket(st, ticketFrom(id, 'out', 'opM', env, pa, params), ctx);
+  assert.equal(okOut.outcome, 'committed', okOut.reason ?? okOut.code ?? '');
+  assert.equal(st.money.ownCash, 372);
+  assert.equal(st.duoCoopEscrow.opM?.amountCents, 2800);
+  assert.equal(st.duoCoopPreauths[env.preauthKey].charged, true);
+  const replay = applyCoopTicket(st, ticketFrom(id, 'out', 'opM', env, pa, params, { ticketId: 'out_again' }), ctx);
+  assert.equal(replay.outcome, 'already');
+  assert.equal(replay.receipt.status, 'already_committed');
+  assert.equal(st.money.ownCash, 372);
+  // 退款：只要求本机真实托管（伪造票面载荷不造资产），退回一次
+  const forgedRefund = ticketFrom(id, 'refund', 'otherOp', env, pa, params, { ticketId: 'refund_other', escrowPayload: { kind: 'money', amountCents: 2800 }, escrowDigest: 'x' });
+  assert.equal(applyCoopTicket(st, forgedRefund, ctx).code, 'COOP_ESCROW_MISSING');
+  const refund = ticketFrom(id, 'refund', 'opM', env, pa, params, { ticketId: 'refund_opM', escrowPayload: okOut.receipt.escrowPayload, escrowDigest: okOut.receipt.escrowDigest });
+  const rf1 = applyCoopTicket(st, refund, ctx);
+  assert.equal(rf1.outcome, 'committed', rf1.reason ?? rf1.code ?? '');
+  assert.equal(st.money.ownCash, 400);
+  assert.equal(st.duoCoopEscrow.opM, undefined);
+  const rf2 = applyCoopTicket(st, { ...refund, ticketId: 'refund_again' }, ctx);
+  assert.equal(rf2.outcome, 'already');
+  assert.equal(st.money.ownCash, 400);
 });
 
-test('需求5：医疗/照料固定 28 元不信自报、病次/每日 1 次与真人共用、热汤白名单互斥', () => {
-  const { st, id } = mkState('med');
-  const ctx = ctxOf(st, id);
-  const out = ticketBase(id, 'out', 'opMed', 'care_sick', { careKind: 'medicine', price: 1, amount: 1 }, { amountCents: 100 });
-  const ro = applyCoopTicket(st, out, ctx);
-  assert.equal(ro.outcome, 'committed', ro.reason);
-  assert.equal(st.money.ownCash, 172, '严格按 28 元扣，不信自报 1 元');
-  assert.equal(st.money.allowanceCash, 100);
-  assert.equal(st.duoCoopEscrow.opMed.amountCents, COOP_MEDICINE_PRICE_CENTS);
-  // 目标患者：疾病绑定 & 18h 缩短
-  const { st: stT, id: idT } = mkState('medT');
-  const ctxT = ctxOf(stT, idT);
-  stT.conditions = [{ id: 'cold', since: new Date(NOW.getTime() - 3_600_000).toISOString(), until: new Date(NOW.getTime() + 15 * 3_600_000).toISOString(), text: '感冒' }];
-  const ep = sickEpisodeIdOf(stT, NOW);
-  assert.ok(ep.startsWith('cold@'));
-  // 换病/错误病次拒绝
-  const inWrong = { ...ticketBase(idT, 'in', 'opMed', 'care_sick', { careKind: 'medicine', expectedSickEpisodeId: 'cold@wrong' }, { amountCents: 2800 }), escrowPayload: ro.receipt.escrowPayload, escrowDigest: ro.receipt.escrowDigest };
-  const rw = applyCoopTicket(stT, inWrong, ctxT);
-  assert.equal(rw.outcome, 'rejected');
-  assert.equal(rw.code, 'COOP_SICK_EPISODE_MISMATCH');
-  assert.equal(stT.conditions.length, 1, '拒收零副作用');
-  const inOk = { ...ticketBase(idT, 'in', 'opMed2', 'care_sick', { careKind: 'medicine', expectedSickEpisodeId: ep }, { amountCents: 2800 }), escrowPayload: ro.receipt.escrowPayload, escrowDigest: ro.receipt.escrowDigest };
-  const ri = applyCoopTicket(stT, inOk, ctxT);
-  assert.equal(ri.outcome, 'committed', ri.reason);
-  assert.equal(stT.conditions.length, 0, '18h 药效覆盖 15h 剩余病程');
-  assert.equal(stT.sickCare.count, 1, '写入 sickCare 与真人共用当日 1 次');
-  assert.equal(stT.money.ownCash, 200, '药费绝不入患者钱包');
-  // 当日真人照料上限已用：新病次照料拒收
-  stT.conditions = [{ id: 'overwork', since: NOW.toISOString(), until: new Date(NOW.getTime() + 20 * 3_600_000).toISOString(), text: '过劳' }];
-  const inSecond = { ...ticketBase(idT, 'in', 'opMed3', 'care_sick', { careKind: 'medicine', expectedSickEpisodeId: sickEpisodeIdOf(stT, NOW) }, { amountCents: 2800 }), escrowPayload: ro.receipt.escrowPayload, escrowDigest: ro.receipt.escrowDigest };
-  const r2 = applyCoopTicket(stT, inSecond, ctxT);
-  assert.equal(r2.outcome, 'rejected');
-  assert.equal(r2.code, 'COOP_DAILY_LIMIT');
-  assert.equal(stT.sickCare.count, 1);
-
-  // 热汤：仅白名单热汤可端，减 12h
-  const { st: stS, id: idS } = mkState('soup');
-  const ctxS = ctxOf(stS, idS);
-  stS.cookedDishes = [
-    { id: 'soup-ok', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 5, foodGain: 20, funGain: 5, tier: 'simple', cookedAt: NOW.toISOString() },
-    { id: 'not-soup', recipeId: 'steamed_bun', name: '馒头', qty: 1, unitCost: 5, foodGain: 20, funGain: 5, tier: 'simple', cookedAt: NOW.toISOString() },
-  ];
-  assert.equal(COOP_WARM_SOUP_RECIPE_IDS.has('tomato_egg_soup'), true);
-  const outBadSoup = ticketBase(idS, 'out', 'opSoupBad', 'care_sick', { careKind: 'soup', itemId: 'not-soup' });
-  const rbs = applyCoopTicket(stS, outBadSoup, ctxS);
-  assert.equal(rbs.outcome, 'rejected', '非热汤白名单必须拒收');
-  assert.equal(stS.cookedDishes.find((d) => d.id === 'not-soup').qty, 1, '拒收不改库存');
-  const outSoup = ticketBase(idS, 'out', 'opSoup', 'care_sick', { careKind: 'soup', itemId: 'soup-ok' });
-  const ros = applyCoopTicket(stS, outSoup, ctxS);
-  assert.equal(ros.outcome, 'committed', ros.reason);
-  assert.equal(stS.cookedDishes.some((d) => d.id === 'soup-ok'), false, '热汤拆 1 份后归零删除');
-  const { st: stT2, id: idT2 } = mkState('soupT');
-  const ctxT2 = ctxOf(stT2, idT2);
-  stT2.conditions = [{ id: 'cold', since: NOW.toISOString(), until: new Date(NOW.getTime() + 20 * 3_600_000).toISOString(), text: '感冒' }];
-  const inSoup = { ...ticketBase(idT2, 'in', 'opSoup', 'care_sick', { careKind: 'soup', expectedSickEpisodeId: sickEpisodeIdOf(stT2, NOW) }), escrowPayload: ros.receipt.escrowPayload, escrowDigest: ros.receipt.escrowDigest };
-  const ris = applyCoopTicket(stT2, inSoup, ctxT2);
-  assert.equal(ris.outcome, 'committed', ris.reason);
-  const untilMs = Date.parse(stT2.conditions[0].until);
-  assert.ok(untilMs <= NOW.getTime() + 8 * 3_600_000 + 1000, '热汤只减 12h（20h→8h）');
+test('P0-1 病次与服务日：care_sick 缺期望病次拒绝、换病拒绝、跨服务日仍按 herLocalMoment.dateKey', () => {
+  const { st, id } = mkState('sickT', { partner: 'duoA', own: 300, allowance: 0 });
+  const since = new Date(NOW.getTime() - 3_600_000).toISOString();
+  const until = new Date(NOW.getTime() + 40 * 3_600_000).toISOString();
+  st.conditions = [{ id: 'cold', since, until, text: '感冒' }];
+  const episode = sickEpisodeIdOf(st, NOW);
+  const env = envOf(id, { reqId: 'care1', role: 'target', actionType: 'care_sick', amountCents: 2800 });
+  const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+  const pa = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'target', preauthEnvelope: env, params: { careKind: 'medicine', expectedSickEpisodeId: episode } }, ctx);
+  assert.equal(pa.ok, true, pa.reason);
+  // 缺 expectedSickEpisodeId：拒绝且不减病程
+  const missing = applyCoopTicket(st, ticketFrom(id, 'in', 'opS1', env, pa, { careKind: 'medicine' }), ctx);
+  assert.equal(missing.code, 'COOP_SICK_EPISODE_MISSING');
+  assert.equal(st.conditions.length, 1);
+  // 换病（期望 cold 但当前 exhausted）：预占阶段也拒绝 mismatch
+  const env2 = envOf(id, { reqId: 'care2', role: 'target', actionType: 'care_sick', amountCents: 2800 });
+  st.conditions = [{ id: 'exhausted', since, until: new Date(NOW.getTime() + 48 * 3_600_000).toISOString(), text: '劳累过度' }];
+  const badEpi = requestCoopPreauth(st, { preauthKey: env2.preauthKey, role: 'target', preauthEnvelope: env2, params: { careKind: 'medicine', expectedSickEpisodeId: episode } }, ctx);
+  assert.equal(badEpi.code, 'COOP_SICK_EPISODE_MISMATCH');
+  // 恢复正常 cold，in 用服务日（ctx.dateKey=27，机器 now 已是 28 日 00:30）写 sickCare.dayKey
+  st.conditions = [{ id: 'cold', since, until, text: '感冒' }];
+  const epNow = sickEpisodeIdOf(st, NOW);
+  const lateNow = new Date('2026-12-28T00:30:00+08:00');
+  const ctxLate = ctxOf(id, { now: lateNow, dateKey: '2026-12-27', authorizeSpend: createSafeSpendAuthorizer(st) });
+  const pa2 = requestCoopPreauth(st, { preauthKey: env2.preauthKey, role: 'target', preauthEnvelope: env2, params: { careKind: 'medicine', expectedSickEpisodeId: epNow }, createdAtMs: NOW.getTime() }, ctxLate);
+  assert.equal(pa2.ok, true, pa2.reason);
+  const inOk = applyCoopTicket(st, ticketFrom(id, 'in', 'opS2', env2, pa2, { careKind: 'medicine', expectedSickEpisodeId: epNow }, { serviceDate: '2026-12-27' }), ctxLate);
+  assert.equal(inOk.outcome, 'committed', inOk.reason);
+  assert.equal(st.sickCare.dayKey, '2026-12-27', '服务日必须取 herLocalMoment.dateKey，不得退回机器本地日');
+  // 同一服务日再造一张目标预占必须日限拒绝
+  const env3 = envOf(id, { reqId: 'care3', role: 'target', actionType: 'care_sick', amountCents: 2800 });
+  const third = requestCoopPreauth(st, { preauthKey: env3.preauthKey, role: 'target', preauthEnvelope: env3, params: { careKind: 'medicine', expectedSickEpisodeId: epNow } }, ctxLate);
+  assert.equal(third.code, 'COOP_DAILY_LIMIT');
 });
 
-test('需求5：原生 qty/count/charges 拆 1 归零删除 + 全属性克隆托管 + 同质保真入库 + 整鱼/拼桌不可拆', () => {
-  // 厨具/食材/作品/特产四类拆份与退款保真
-  const { st, id } = mkState('split');
-  const ctx = ctxOf(st, id);
-  st.cookedDishes = [{ id: 'c1', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 2, unitCost: 7, foodGain: 30, funGain: 8, tier: 'chef', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString(), cuisineId: 'sichuan', note: 'keep' }];
-  st.pantry = [
-    { id: 'p1', itemId: 'wheat', kind: 'starch', name: '冬小麦', qty: 2, freshVeg: false, origin: 'home-grown', unitCost: 3, acquiredAt: '2026-12-01T00:00:00Z', quality: 'good', qualityLabel: '良品' },
-    { id: 'p2', itemId: 'wheat', kind: 'starch', name: '冬小麦', qty: 1, freshVeg: false, origin: 'home-grown', unitCost: 3, acquiredAt: '2026-12-02T00:00:00Z' },
-  ];
-  st.workOutputs = [{ id: 'w1', jobId: 'wb_test', jobName: '工坊', domain: 'craft', name: '测试作品', quality: 'good', qualityLabel: '良品', value: 88, count: 2, createdAt: NOW.toISOString() }];
-  st.specialties = [{ id: 'sp1', catalogId: 'cat1', name: '兰州百合', city: '兰州', category: 'food', charges: 2, nonResellable: false }];
-  // 整鱼留余拒拆
-  st.cookedDishes.push({ id: 'fish1', recipeId: 'fest_whole_fish_surplus', name: '年年有余红烧整鱼', qty: 1, unitCost: 10, foodGain: 60, funGain: 20, tier: 'feast', cookedAt: NOW.toISOString() });
-  const fishOut = applyCoopTicket(st, ticketBase(id, 'out', 'opFish', 'share_meal', { itemId: 'fish1' }), ctx);
-  assert.equal(fishOut.outcome, 'rejected', '整鱼留余不可拆份分享');
-  assert.equal(st.cookedDishes.find((d) => d.id === 'fish1').qty, 1);
-  // 分享菜拆 1，全属性托管
-  const dishOut = applyCoopTicket(st, ticketBase(id, 'out', 'opDish', 'share_meal', { dishName: '番茄鸡蛋汤' }), ctx);
-  assert.equal(dishOut.outcome, 'committed', dishOut.reason);
-  assert.equal(st.cookedDishes.find((d) => d.id === 'c1').qty, 1);
-  const esc = st.duoCoopEscrow.opDish;
-  assert.equal(esc.item.qty, 1);
-  assert.equal(esc.item.cookedAt, NOW.toISOString(), '托管保留原 cookedAt');
-  assert.equal(esc.item.cuisineId, 'sichuan', '全属性克隆保留');
-  assert.equal(esc.escrowDigest, dishOut.receipt.escrowDigest);
-  // 目标吃拼桌菜：独立临时 ID、足时 20 分钟、同名异质不串
-  const { st: stT, id: idT } = mkState('splitT');
-  const ctxT = ctxOf(stT, idT);
-  stT.vitals.food = 50;
-  stT.cookedDishes = [{ id: 'other', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 1, foodGain: 1, funGain: 1, tier: 'simple', cookedAt: NOW.toISOString() }];
-  const inMeal = { ...ticketBase(idT, 'in', 'opDish', 'share_meal', {}), escrowPayload: dishOut.receipt.escrowPayload, escrowDigest: dishOut.receipt.escrowDigest };
-  const meal = applyCoopTicket(stT, inMeal, ctxT);
-  assert.equal(meal.outcome, 'committed', meal.reason);
-  assert.equal(stT.activity?.id, 'eat');
-  assert.equal(stT.activity?.minutes, 20);
-  assert.equal(stT.activity?.noAutoFinish, true, '禁止饱腹提前收尾');
-  assert.ok(stT.activity?.until && Date.parse(stT.activity.until) - NOW.getTime() === 20 * 60_000, '精确 20 分钟');
-  assert.equal(stT.cookedDishes.some((d) => d.id === 'other' && d.qty === 1), true, '同名异质原菜不动');
-  assert.equal(stT.cookedDishes.some((d) => d.id === 'coop_dish_opDish'), false, '已扣入活动等待完成');
-  // 中途饱腹满 100 也不提前结束
-  stT.vitals.food = 97;
-  advance(stT, new Date(NOW.getTime() + 2 * 60_000));
-  assert.ok(stT.activity && stT.activity.id === 'eat', '2 分钟后仍须继续足时进食');
-  advance(stT, new Date(NOW.getTime() + 20 * 60_000 + 1000));
-  assert.equal(stT.activity, null, '足时 20 分钟完成');
-  assert.equal(stT.cookedDishes.some((d) => d.id === 'coop_dish_opDish'), false, '完成后不残留临时菜');
-  assert.equal(stT.duoCoopSocialMeals.length, 1, '首餐记社交 1 次');
-
-  // 其余三类：原生字段 count / charges / qty 拆分+归零删除+保真入库
-  const giftCases = [
-    ['pantry', 'p1', { giftKind: 'item', itemId: 'p1' }, 'qty'],
-    ['work_output', 'w1', { giftKind: 'item', itemId: 'w1' }, 'count'],
-    ['specialty', 'sp1', { giftKind: 'item', itemId: 'sp1' }, 'charges'],
-  ];
-  for (const [cat, itemId, params, field] of giftCases) {
-    const { st: sA, id: idA } = mkState(`g-${cat}`);
-    const cA = ctxOf(sA, idA);
-    sA.pantry = structuredClone(st.pantry);
-    sA.workOutputs = structuredClone(st.workOutputs);
-    sA.specialties = structuredClone(st.specialties);
-    const out = applyCoopTicket(sA, ticketBase(idA, 'out', `opG-${cat}`, 'gift_roommate', params), cA);
-    assert.equal(out.outcome, 'committed', `${cat}: ${out.reason}`);
-    const listName = cat === 'pantry' ? 'pantry' : cat === 'work_output' ? 'workOutputs' : 'specialties';
-    assert.equal(sA[listName][0][field], 1, `${cat} 扣 1 后余量=1`);
-    assert.equal(sA.duoCoopEscrow[`opG-${cat}`].item[field], 1, `${cat} 托管克隆原生字段=1`);
-    // 目标入库保真
-    const { st: sB, id: idB } = mkState(`gT-${cat}`);
-    const cB = ctxOf(sB, idB);
-    if (cat === 'pantry') {
-      sB.pantry = [{ id: 'existing-same', itemId: 'wheat', kind: 'starch', name: '冬小麦', qty: 1, freshVeg: false, origin: 'home-grown', unitCost: 3, acquiredAt: '2026-12-01T00:00:00Z', quality: 'good', qualityLabel: '良品' }];
-    }
-    const inT = { ...ticketBase(idB, 'in', `opG-${cat}`, 'gift_roommate', params), escrowPayload: out.receipt.escrowPayload, escrowDigest: out.receipt.escrowDigest };
-    const ri = applyCoopTicket(sB, inT, cB);
-    assert.equal(ri.outcome, 'committed', `${cat} in: ${ri.reason}`);
-    if (cat === 'pantry') {
-      const merged = sB.pantry.find((p) => p.quality === 'good');
-      assert.equal(merged.qty, 2, '同品质保真合堆 +1');
-      assert.equal(merged.acquiredAt, '2026-12-01T00:00:00Z', '合堆绝不覆盖原 acquiredAt');
-      const unq = sB.pantry.filter((p) => p.quality === undefined && p.itemId === 'wheat');
-      assert.equal(unq.length, 0, '显式良品不得与无级混堆');
-    } else if (cat === 'work_output') {
-      const wo = sB.workOutputs.find((w) => w.count > 0);
-      assert.equal(wo.count, 1);
-      assert.equal(wo.value, 88, '不串改 WorkOutput 单价/估值');
-    } else {
-      assert.equal(sB.specialties[0].charges, 1);
+test('P0-4 延迟处理仍固化授权时点：窗口内授权→延迟 16 分仍受限且入原桶；窗口外退款绝不动原日桶', () => {
+  // 1) 授权时不在闲暇窗（frozen idle=false）：桶已有 4000 分；买药退款只退钱包不改日桶
+  {
+    const { st, id } = mkState('noidle');
+    st.curiositySpendBuckets = { [DATE]: 4000 };
+    const env = envOf(id, { reqId: 'med-noidle', role: 'initiator', actionType: 'care_sick', amountCents: 2800 });
+    const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st, { idle: false }) });
+    const pa = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { careKind: 'medicine' } }, ctx);
+    assert.equal(pa.ok, true, pa.reason);
+    assert.equal(st.duoCoopPreauths[env.preauthKey].frozen.idle, false);
+    const out = applyCoopTicket(st, ticketFrom(id, 'out', 'opNI', env, pa, { careKind: 'medicine' }), ctx);
+    assert.equal(out.outcome, 'committed', out.reason);
+    assert.equal(st.money.ownCash, 372);
+    assert.equal(st.curiositySpendBuckets[DATE], 4000);
+    const refund = ticketFrom(id, 'refund', 'opNI', env, pa, { careKind: 'medicine' }, { escrowPayload: out.receipt.escrowPayload, escrowDigest: out.receipt.escrowDigest });
+    assert.equal(applyCoopTicket(st, refund, ctx).outcome, 'committed');
+    assert.equal(st.money.ownCash, 400);
+    assert.equal(st.curiositySpendBuckets[DATE], 4000, '未计入该单的 2800 分绝不能被冲减');
+  }
+  // 2) 窗口内授权但文件 16 分钟后才消费：按授权时点冻结预约，仍按原桶入账/退款一次
+  {
+    for (const initialBucket of [0, 4000]) {
+      const { st, id } = mkState(`delayed-${initialBucket}`);
+      st.curiositySpendBuckets = { [DATE]: initialBucket };
+      const env = envOf(id, { reqId: 'med-delay', role: 'initiator', actionType: 'care_sick', amountCents: 2800 });
+      const authCtx = ctxOf(id, { now: new Date(NOW.getTime() + 16 * 60_000), authorizeSpend: createSafeSpendAuthorizer(st, { idle: true }) });
+      const pa = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { careKind: 'medicine' }, createdAtMs: NOW.getTime() }, authCtx);
+      if (initialBucket === 4000) {
+        assert.equal(pa.ok, false, '授权时点已超日限必须扣款前拦截');
+        assert.equal(pa.code, 'CURIOSITY_GUARD_BLOCKED');
+        assert.equal(st.money.ownCash, 400);
+        assert.equal(st.curiositySpendReservations?.length ?? 0, 0);
+        continue;
+      }
+      assert.equal(pa.ok, true, pa.reason);
+      assert.equal(st.duoCoopPreauths[env.preauthKey].frozen.idle, true);
+      const out = applyCoopTicket(st, ticketFrom(id, 'out', 'opD', env, pa, { careKind: 'medicine' }), authCtx);
+      assert.equal(out.outcome, 'committed', out.reason);
+      assert.equal(st.money.ownCash, 372);
+      assert.equal(st.curiositySpendBuckets[DATE], 2800);
+      const refund = ticketFrom(id, 'refund', 'opD', env, pa, { careKind: 'medicine' }, { escrowPayload: out.receipt.escrowPayload, escrowDigest: out.receipt.escrowDigest });
+      assert.equal(applyCoopTicket(st, refund, authCtx).outcome, 'committed');
+      assert.equal(st.money.ownCash, 400);
+      assert.equal(st.curiositySpendBuckets[DATE], undefined);
+      assert.equal(applyCoopTicket(st, { ...refund, ticketId: 'refund_dup' }, authCtx).outcome, 'already');
+      assert.equal(st.curiositySpendBuckets[DATE], undefined);
     }
   }
-  // 拆分到 0 删除条目
-  const { st: sZ, id: idZ } = mkState('zero');
-  const cZ = ctxOf(sZ, idZ);
-  sZ.pantry = [{ id: 'only', itemId: 'wheat', kind: 'starch', name: '冬小麦', qty: 1, freshVeg: false, origin: 'home-grown', unitCost: 3, acquiredAt: NOW.toISOString() }];
-  const rz = applyCoopTicket(sZ, ticketBase(idZ, 'out', 'opZ', 'gift_roommate', { giftKind: 'item', itemId: 'only' }), cZ);
-  assert.equal(rz.outcome, 'committed');
-  assert.equal(sZ.pantry.some((p) => p.id === 'only'), false, '归零立即删除条目');
 });
 
-test('需求5：拼桌入口硬验（atHome===true/同城/忙睡/饱腹）+ 第 3 餐不加社交；单票草稿回滚与 4 态永久拒绝', () => {
-  const mkDishOut = () => {
-    const { st, id } = mkState('meal');
-    const ctx = ctxOf(st, id);
-    st.cookedDishes = [{ id: 'd1', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 2, unitCost: 5, foodGain: 20, funGain: 5, tier: 'simple', cookedAt: NOW.toISOString() }];
-    const ro = applyCoopTicket(st, ticketBase(id, 'out', 'opM', 'share_meal', { dishName: '番茄鸡蛋汤' }), ctx);
-    assert.equal(ro.outcome, 'committed', ro.reason);
-    return ro;
-  };
-  const ro = mkDishOut();
-  const mkIn = (extra = {}, params = {}) => {
-    const { st, id } = mkState('mealT');
-    st.vitals.food = 50;
-    const ctx = ctxOf(st, id, extra);
-    const t = { ...ticketBase(id, 'in', 'opM', 'share_meal', params), escrowPayload: ro.receipt.escrowPayload, escrowDigest: ro.receipt.escrowDigest };
-    return { st, id, ctx, t };
-  };
-  // atHome=false 即使现函数能开吃也必须硬拒
-  const noHome = mkIn({ atHome: false });
-  const rNoHome = applyCoopTicket(noHome.st, noHome.t, noHome.ctx);
-  assert.equal(rNoHome.outcome, 'rejected');
-  assert.equal(rNoHome.code, 'COOP_NOT_AT_HOME');
-  assert.equal(noHome.st.activity, null, '拒收零副作用不产生活动');
-  // 异城硬拒
-  const otherCity = mkIn({ cityName: '北京' }, { city: '兰州' });
-  const rCity = applyCoopTicket(otherCity.st, otherCity.t, otherCity.ctx);
-  assert.equal(rCity.outcome, 'rejected');
-  assert.equal(rCity.code, 'COOP_CITY_MISMATCH');
-  // 饱腹已满拒
-  const full = mkIn();
-  full.st.vitals.food = 99;
-  const rFull = applyCoopTicket(full.st, full.t, full.ctx);
-  assert.equal(rFull.outcome, 'rejected');
-  assert.equal(rFull.code, 'COOP_TARGET_FULL');
-  // 4 态永久拒绝：同票再投直接回放拒绝且不执行
-  const rFull2 = applyCoopTicket(full.st, { ...full.t, ticketId: 'in_opM_retry' }, full.ctx);
-  assert.equal(rFull2.outcome, 'rejected');
-  assert.equal(rFull2.receipt.status, 'rejected');
-  assert.equal(full.st.activity, null);
-
-  // 第 3 餐照常吃但不加社交（当日已社交流水 2）
-  const third = mkIn();
-  third.st.duoCoopSocialMeals = [
-    { dateKey: DATE, opId: 'm1', atMs: NOW.getTime() - 5000 },
-    { dateKey: DATE, opId: 'm2', atMs: NOW.getTime() - 4000 },
-  ];
-  const social0 = third.st.vitals.social;
-  const r3 = applyCoopTicket(third.st, third.t, third.ctx);
-  assert.equal(r3.outcome, 'committed', r3.reason);
-  assert.equal(third.st.vitals.social, social0, '第 3 餐正常吃但不加社交');
-  assert.equal(third.st.activity?.id, 'eat');
-
-  // 业务拒收回滚：不残留临时菜/活动/社交
-  const before = structuredClone(third.st);
-  const bad = mkIn({ atHome: true }, { city: '异地' });
-  const rb = applyCoopTicket(bad.st, bad.t, { ...bad.ctx, cityName: '兰州' });
-  assert.equal(rb.outcome, 'rejected');
-  assert.deepEqual(bad.st.cookedDishes ?? [], before.cookedDishes ?? []);
-});
-
-test('需求5：帮浇水仅浇缺水未熟未枯地且不自动施肥；零实工拒；帮手奖满 3/日不拦合法实工仅免第 4 奖', () => {
-  const { st, id } = mkState('farm');
-  const ctx = ctxOf(st, id);
-  st.farm.plots = [
-    { id: 'ok', seedId: 'wheat', name: '冬小麦', plantedAt: NOW.toISOString(), matureAt: new Date(NOW.getTime() + 86_400_000).toISOString(), wateredAt: '', wateredDay: '', waterCount: 0, baseYield: 2, solarBonus: false, source: 'home' },
-    { id: 'dry', seedId: 'wheat', name: '冬小麦', plantedAt: NOW.toISOString(), matureAt: new Date(NOW.getTime() + 86_400_000).toISOString(), wateredAt: '', wateredDay: DATE, waterCount: 1, baseYield: 2, solarBonus: false, source: 'home' },
-    { id: 'withered', seedId: 'wheat', name: '冬小麦', plantedAt: NOW.toISOString(), matureAt: new Date(NOW.getTime() + 86_400_000).toISOString(), wateredAt: '', wateredDay: '', waterCount: 0, baseYield: 2, solarBonus: false, source: 'home', withered: true },
-    { id: 'mature', seedId: 'wheat', name: '冬小麦', plantedAt: NOW.toISOString(), matureAt: new Date(NOW.getTime() - 1000).toISOString(), wateredAt: '', wateredDay: '', waterCount: 0, baseYield: 2, solarBonus: false, source: 'home' },
-  ];
-  st.pantry = [{ id: 'fert', itemId: 'organic_fertilizer', name: '有机花肥', qty: 1, kind: 'craft_mat', freshVeg: false, origin: 'town-buy', unitCost: 8, acquiredAt: NOW.toISOString() }];
-  const r = applyCoopTicket(st, ticketBase(id, 'in', 'opH1', 'help_farm'), ctx);
-  assert.equal(r.outcome, 'committed', r.reason);
-  assert.equal(r.receipt.workDoneCount, 1, '只浇唯一缺水未熟未枯地');
-  assert.equal(st.farm.plots.find((p) => p.id === 'ok').wateredDay, DATE);
-  assert.equal(st.farm.plots.find((p) => p.id === 'dry').waterCount, 1, '已浇地不重复');
-  assert.equal(st.farm.plots.find((p) => p.id === 'ok').fertilizer, undefined, '严禁自动施肥');
-  assert.equal(st.pantry[0].qty, 1, '严禁消耗有机花肥');
-  // 同一天同一单重投幂等；新单零实工拒收
-  const zero = applyCoopTicket(st, ticketBase(id, 'in', 'opH2', 'help_farm'), ctx);
-  assert.equal(zero.outcome, 'rejected');
-  assert.equal(zero.code, 'COOP_ZERO_WORK');
-  assert.equal(zero.receipt.workDoneCount, 0);
-
-  // 帮手奖：前 3 次发奖，第 4 次 already_capped；且奖满绝不拦合法实工（新 help 票仍正常执行）
-  const { st: sR, id: idR } = mkState('reward');
-  const cR = ctxOf(sR, idR);
-  for (let i = 1; i <= 4; i += 1) {
-    const t = ticketBase(idR, 'reward', `opReward${i}`, 'help_farm', {}, { ticketSuffix: `r${i}` });
-    t.helperRewardDate = DATE;
-    const rr = applyCoopTicket(sR, t, cR);
-    assert.equal(rr.receipt.status, i <= 3 ? 'committed' : 'already_capped', `第 ${i} 次奖：${rr.receipt.status}`);
-  }
-  assert.equal(sR.duoCoopHelperRewards[`${idR.saveInstanceId}:${idR.saveGeneration}:${DATE}`], 3);
-  // 第 4 奖已封顶后合法实工仍能入
-  sR.farm.plots = [{ id: 'late', seedId: 'wheat', name: '冬小麦', plantedAt: NOW.toISOString(), matureAt: new Date(NOW.getTime() + 86_400_000).toISOString(), wateredAt: '', wateredDay: '', waterCount: 0, baseYield: 2, solarBonus: false, source: 'home' }];
-  const legalWork = applyCoopTicket(sR, ticketBase(idR, 'in', 'opLateWork', 'help_farm'), cR);
-  assert.equal(legalWork.outcome, 'committed', '帮手奖满 3/日绝不拦截第 4 次合法实工');
-  assert.equal(legalWork.receipt.workDoneCount, 1);
-});
-
-test('需求5：代照宠顺序（托管/接管→代照宠→剩余宠托）与缺粮降级、不喂宠不加餐', () => {
-  // 托管中拒代照；非托管则由代照省当日宠托附加费
-  const { st, id } = mkState('pet', 100, 50);
-  const ctx = ctxOf(st, id);
-  st.dlcCompanion.pets.owned = [{ id: 'pet1', breed: 'pet_orange_cat', name: '橘猫', adoptedAtMs: NOW.getTime() - 10 * 86_400_000, intimacy: 20, toys: [] }];
-  st.dlcCompanion.pets.boarding = { active: true, tripKey: 'trip1', startedAtMs: NOW.getTime() - 1000, chargedDays: 0, lastSettledAtMs: NOW.getTime() - 1000, mode: 'travel' };
-  const rBoarding = applyCoopTicket(st, ticketBase(id, 'in', 'opPet1', 'help_pet'), ctx);
-  assert.equal(rBoarding.outcome, 'rejected', '外出托管中拒绝代照宠');
-  assert.equal(rBoarding.code, 'COOP_PET_TAKEOVER');
-  // 非托管：雇 full 宠托后由室友代照，扣屋主 own_only 日粮 8，不再付宠托附加费
-  st.dlcCompanion.pets.boarding = null;
-  const hired = hirePetSitter(st, 'full', NOW, { strictHome: true });
-  assert.equal(hired.ok, true, hired.reason);
-  const ownBefore = st.money.ownCash;
-  const allowBefore = st.money.allowanceCash;
-  const pet = st.dlcCompanion.pets.owned[0];
-  const rCare = applyCoopTicket(st, ticketBase(id, 'in', 'opPet2', 'help_pet'), ctx);
-  assert.equal(rCare.outcome, 'committed', rCare.reason);
-  assert.equal(rCare.receipt.workDoneCount, 1);
-  assert.equal(st.money.ownCash, ownBefore - 8, '基础日粮按 pet.dailyFood 扣屋主 own_only');
-  assert.equal(st.money.allowanceCash, allowBefore, '不碰零花钱');
-  assert.ok(pet.fedDays.includes(DATE));
-  assert.ok(pet.lastPetAtMs === NOW.getTime());
-  assert.equal(st.dlcCompanion.pets.owned.length, 1, '不新增宠物/不调 feedPet 吃蛋');
-  const settleRes = settlePetSitter(st, NOW, undefined, { enabled: true });
-  assert.equal(settleRes.paidTotal, 0, '已代照宠日不再重复收当日宠托费');
-  assert.equal(settleRes.changed, true);
-  // 缺粮降级仅陪玩：ownCash 不足日粮仍可完成且不扣成负数
-  const { st: st2, id: id2 } = mkState('pet2', 0, 50);
-  const ctx2 = ctxOf(st2, id2);
-  st2.dlcCompanion.pets.owned = [{ id: 'pet2', breed: 'pet_orange_cat', name: '橘猫', adoptedAtMs: NOW.getTime() - 10 * 86_400_000, intimacy: 10, toys: [] }];
-  const rLow = applyCoopTicket(st2, ticketBase(id2, 'in', 'opPet3', 'help_pet'), ctx2);
-  assert.equal(rLow.outcome, 'committed', rLow.reason);
-  assert.equal(st2.money.ownCash, 0, '缺粮不扣成负数');
-  assert.ok(st2.dlcCompanion.pets.owned[0].lastPetAtMs === NOW.getTime(), '缺粮降级仅陪玩');
-  assert.equal((st2.dlcCompanion.pets.owned[0].fedDays ?? []).includes(DATE), false);
-});
-
-test('需求5：切库迟结与三方水位/回档只报 reconcile_hold（不执行/不封票/不退款/不推进 ACK）与稀疏 ACK 保留空洞', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'life-watermark-'));
+test('P0-2/P1 水位与持久化：guard/receipts 不保留旧高值；先隔离后 ACK；写失败保留旧文件进入待修复态', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-guard-'));
   try {
-    const { st, id } = mkState('wm', 100, 0);
-    const ctx = ctxOf(st, id);
-    // 先正常处理一单，产出 seq=1 与 guard/ receipts
-    st.farm.plots = [{ id: 'p1', seedId: 'wheat', name: '冬小麦', plantedAt: NOW.toISOString(), matureAt: new Date(NOW.getTime() + 86_400_000).toISOString(), wateredAt: '', wateredDay: '', waterCount: 0, baseYield: 2, solarBonus: false, source: 'home' }];
-    const t1 = ticketBase(id, 'in', 'opW1', 'help_farm', {}, { ticketSuffix: 'a' });
-    const actionsPath = join(dir, 'duo-coop-actions.json');
-    writeFileSync(actionsPath, JSON.stringify({ protocolVersion: 2, schemaVersion: 1, effectiveFloor: 0, tickets: [t1] }), 'utf8');
-    const res1 = processCoopActionsFile(st, dir, { ...ctx, trustedSource: true });
-    assert.equal(res1.hold, false);
-    assert.equal(res1.processed, 1);
-    writeDuoCoopGuardFile(dir, st, NOW.getTime());
+    const { st, id } = mkState('persist');
+    st.duoCoopStateSeq = 2;
+    st.duoCoopOutbox = [
+      { receiptSeq: 1, ticketId: 't1', stage: 'preauth_spend', status: 'committed', acked: false, executorSaveId: id.saveInstanceId, executorSaveGen: id.saveGeneration },
+      { receiptSeq: 2, ticketId: 't2', stage: 'preauth_spend', status: 'committed', acked: false, executorSaveId: id.saveInstanceId, executorSaveGen: id.saveGeneration },
+    ];
+    // guard 写失败：保留上一份完整文件，不删旧文件，返回 null 并置待修复
+    const g1 = writeDuoCoopGuardFile(dir, st, NOW.getTime());
+    assert.ok(g1);
+    const before = readFileSync(g1, 'utf8');
+    const origRename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (String(to).endsWith('duo-coop-guard.json')) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return origRename(from, to);
+    };
+    syncBuiltinESMExports();
+    st.duoCoopStateSeq = 3;
+    let g2;
+    try { g2 = writeDuoCoopGuardFile(dir, st, NOW.getTime()); } finally { fs.renameSync = origRename; syncBuiltinESMExports(); }
+    assert.equal(g2, null);
+    assert.equal(readFileSync(g1, 'utf8'), before, '写入失败必须保留上一份完整 guard 文件');
+    assert.equal(st.duoCoopGuardRepairPending, true);
+    // 重建成功后清除待修复态
+    const g3 = writeDuoCoopGuardFile(dir, st, NOW.getTime());
+    assert.ok(g3);
+    assert.equal((st).duoCoopGuardRepairPending, false);
+    assert.equal(readDuoCoopGuardFile(dir)?.stateSeq, 3);
+    // receipts 不保留历史高水位：先造 9 分文件，再以主档 seq=2 写出，只能写 2
+    st.duoCoopStateSeq = 9;
+    assert.ok(writeDuoCoopReceiptsFile(dir, st, NOW.getTime()));
+    st.duoCoopStateSeq = 2;
+    assert.ok(writeDuoCoopReceiptsFile(dir, st, NOW.getTime()));
+    const rcRaw = JSON.parse(readFileSync(join(dir, 'duo-coop-receipts.json'), 'utf8'));
+    assert.equal(rcRaw.stateSeq, 2);
+
+    // 稀疏 ACK：仅匹配 ticketId+receiptSeq 才标记；仅 ACK 的一轮 changed=true
+    st.duoCoopOutbox[0].acked = false;
+    st.duoCoopOutbox[1].acked = false;
+    writeFileSync(join(dir, 'duo-coop-actions.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, hubMeta: {}, tickets: [], ackedReceiptIds: [],
+      ackedReceipts: [{ ticketId: 't1', receiptSeq: 1 }], ackedTicketIds: ['t1'], ackedSeqs: [1],
+      reconcileHold: false, effectiveFloor: 2,
+    }));
+    // 直接重置为与当前主档一致的 guard（避免上一段 seq=3 的 guard 触发回退隔离）
+    writeFileSync(join(dir, 'duo-coop-guard.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration,
+      stateSeq: 2, updatedAtMs: NOW.getTime(),
+    }));
     writeDuoCoopReceiptsFile(dir, st, NOW.getTime());
-    assert.equal(readDuoCoopGuardFile(dir).stateSeq, 1);
+    const rAck = processCoopActionsFile(st, dir, ctxOf(id));
+    assert.equal(rAck.hold, false);
+    assert.equal(rAck.changed, true, '仅 ACK 的一轮也要 changed=true 以便重启前落盘');
+    assert.equal(st.duoCoopOutbox[0].acked, true);
+    assert.equal(st.duoCoopOutbox[1].acked, false, '未确认的稀疏空洞绝不裁剪/误标');
 
-    // 模拟切库迟结 / 回档：主档与 actions 一起回退，但 guard 已是 9（或 hubSeen=9）
-    const guard = readDuoCoopGuardFile(dir);
-    guard.stateSeq = 9;
-    writeFileSync(join(dir, 'duo-coop-guard.json'), JSON.stringify(guard), 'utf8');
-    st.farm.plots.push({ id: 'p2', seedId: 'wheat', name: '冬小麦', plantedAt: NOW.toISOString(), matureAt: new Date(NOW.getTime() + 86_400_000).toISOString(), wateredAt: '', wateredDay: '', waterCount: 0, baseYield: 2, solarBonus: false, source: 'home' });
-    const t2 = ticketBase(id, 'in', 'opW2', 'help_farm', {}, { ticketSuffix: 'b' });
-    writeFileSync(actionsPath, JSON.stringify({ protocolVersion: 2, schemaVersion: 1, effectiveFloor: 9, tickets: [t2] }), 'utf8');
-    const beforeCash = st.money.ownCash;
-    const beforeOutbox = st.duoCoopOutbox.length;
-    const res2 = processCoopActionsFile(st, dir, { ...ctx, trustedSource: true });
-    assert.equal(res2.hold, true, '迟结高水位必须只报 reconcile_hold');
-    assert.equal(res2.processed, 0);
-    assert.equal(st.farm.plots.find((p) => p.id === 'p2').wateredDay, '', '隔离期间严禁执行业务');
-    assert.equal(st.money.ownCash, beforeCash, '隔离期间严禁退款/动钱');
-    assert.equal(st.duoCoopOutbox.length, beforeOutbox, '隔离期间严禁推进 ACK/新增 committed 回执');
-    assert.ok(res2.receipts.length > 0 && res2.receipts.every((r) => r.status === 'reconcile_hold'));
-    assert.ok(st.duoCoopQuarantine, '必须进入持久隔离 coopQuarantined');
-    // guard 写文件不得被回档覆盖降低
-    writeDuoCoopGuardFile(dir, st, NOW.getTime());
-    assert.equal(readDuoCoopGuardFile(dir).stateSeq, 9, 'guard 高水位不得被回档覆写降低');
-
-    // 三方水位：主档与 guard 同时回退到 8，但 hubSeenMaxSeq=9 → 仍捕获
-    const { st: st3, id: id3 } = mkState('wm3', 100, 0);
-    st3.duoCoopStateSeq = 8;
-    st3.duoCoopHubSeenMaxSeq = 9;
-    const g3 = evaluateLifeCoopGuard(st3, dir);
-    assert.equal(g3.hold, true);
-    assert.equal(g3.code, 'BACKUP_ROLLBACK_QUARANTINE');
-
-    // actions.reconcileHold 只报 hold，不执行业务
-    const { st: st4, id: id4 } = mkState('wm4', 100, 0);
-    const d4 = mkdtempSync(join(tmpdir(), 'life-hold4-'));
-    try {
-      st4.farm.plots = [{ id: 'p4', seedId: 'wheat', name: '冬小麦', plantedAt: NOW.toISOString(), matureAt: new Date(NOW.getTime() + 86_400_000).toISOString(), wateredAt: '', wateredDay: '', waterCount: 0, baseYield: 2, solarBonus: false, source: 'home' }];
-      writeFileSync(join(d4, 'duo-coop-actions.json'), JSON.stringify({
-        protocolVersion: 2, schemaVersion: 1, reconcileHold: true, reconcileHoldReason: '旧库缺证',
-        tickets: [ticketBase(id4, 'in', 'opW4', 'help_farm')],
-      }), 'utf8');
-      const r4 = processCoopActionsFile(st4, d4, ctxOf(st4, id4));
-      assert.equal(r4.hold, true);
-      assert.equal(st4.farm.plots[0].wateredDay, '');
-      assert.equal(r4.receipts[0].status, 'reconcile_hold');
-    } finally { rmSync(d4, { recursive: true, force: true }); }
-
-    // 稀疏 ACK：回执 1/2/3，ACK 1 与 3 必须保留 2
-    const dAck = mkdtempSync(join(tmpdir(), 'life-ack-'));
-    try {
-      const { st: stA, id: idA } = mkState('ack', 100, 0);
-      stA.duoCoopOutbox = [
-        { receiptSeq: 1, ticketId: 'ta', stage: 'in', executorRole: 'target', executorDuoId: 'b', executorSaveId: idA.saveInstanceId, executorSaveGen: 1, status: 'committed', acked: false },
-        { receiptSeq: 2, ticketId: 'tb', stage: 'in', executorRole: 'target', executorDuoId: 'b', executorSaveId: idA.saveInstanceId, executorSaveGen: 1, status: 'committed', acked: false },
-        { receiptSeq: 3, ticketId: 'tc', stage: 'in', executorRole: 'target', executorDuoId: 'b', executorSaveId: idA.saveInstanceId, executorSaveGen: 1, status: 'committed', acked: false },
-      ];
-      stA.duoCoopStateSeq = 3;
-      writeFileSync(join(dAck, 'duo-coop-actions.json'), JSON.stringify({ protocolVersion: 2, schemaVersion: 1, ackedSeqs: [1, 3], ackedTicketIds: ['ta', 'tc'], tickets: [] }), 'utf8');
-      processCoopActionsFile(stA, dAck, ctxOf(stA, idA));
-      writeDuoCoopReceiptsFile(dAck, stA, NOW.getTime());
-      const rf = JSON.parse(readFileSync(join(dAck, 'duo-coop-receipts.json'), 'utf8'));
-      assert.deepEqual(rf.receipts.map((r) => r.receiptSeq), [2], 'ACK 1/3 必保留空洞 2');
-      assert.equal(stA.duoCoopOutbox.find((r) => r.receiptSeq === 2).acked, false);
-    } finally { rmSync(dAck, { recursive: true, force: true }); }
+    // 回退隔离：主档 seq=1，但 receipts 文件留 9（或 guard 留 3）→ 先隔离再看 ACK，绝不标 ACK、不执行票
+    const stBack = structuredClone(st);
+    stBack.duoCoopStateSeq = 1;
+    stBack.duoCoopOutbox[1].acked = false;
+    stBack.duoCoopQuarantine = null;
+    writeFixtures(dir, { stateSeq: 1, rcSeq: 9 });
+    writeFileSync(join(dir, 'duo-coop-actions.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, hubMeta: {}, tickets: [
+        ticketFrom(id, 'preauth_spend', undefined, envOf(id, { reqId: 'q', role: 'initiator', actionType: 'gift_roommate', amountCents: 100 }), null, { giftKind: 'cash', amount: 1 }),
+      ],
+      ackedReceipts: [{ ticketId: 't2', receiptSeq: 2 }], ackedTicketIds: [], ackedSeqs: [],
+      reconcileHold: false, effectiveFloor: 1,
+    }));
+    const holdRes = processCoopActionsFile(stBack, dir, ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(stBack) }));
+    assert.equal(holdRes.hold, true);
+    assert.equal(holdRes.processed, 0);
+    assert.equal(holdRes.changed, true);
+    assert.ok(stBack.duoCoopQuarantine);
+    assert.equal(stBack.duoCoopOutbox[1].acked, false, '隔离时不得先应用 ACK');
+    assert.equal(Object.keys(stBack.duoCoopPreauths).length, 0, '隔离时不得执行任何票据');
+    // guard 忽然低于主档不会把落盘水位降低；guard 高于主档则隔离
+    const stUp = structuredClone(st);
+    stUp.duoCoopStateSeq = 8;
+    writeFixtures(dir, { stateSeq: 9, rcSeq: 8 });
+    assert.equal(evaluateLifeCoopGuard(stUp, dir).hold, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+  function writeFixtures(dirPath, { stateSeq, rcSeq }) {
+    writeFileSync(join(dirPath, 'duo-coop-guard.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, saveInstanceId: idOfDir(dirPath), saveGeneration: 1, stateSeq, updatedAtMs: NOW.getTime(),
+    }));
+    writeFileSync(join(dirPath, 'duo-coop-receipts.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, saveInstanceId: idOfDir(dirPath), saveGeneration: 1, stateSeq: rcSeq, receipts: [],
+    }));
+  }
+  function idOfDir() {
+    // 上面同 dir 内 saveId 固定由 mkState 派生；从首次 guard 文件读取
+    try { return JSON.parse(readFileSync(join(dir, 'duo-coop-guard.json'), 'utf8')).saveInstanceId; } catch { return ''; }
+  }
 });
 
-test('需求5：同 ID 异代硬拒、小写 active 租约拒绝、跨日首次执行 SERVICE_DATE_EXPIRED、每日照料/赠礼与换库不刷新', () => {
-  const { st, id } = mkState('misc');
-  const ctx = ctxOf(st, id);
-  // 同 saveId 异代拒绝
-  const wrongGen = ticketBase(id, 'out', 'opGen', 'gift_roommate', { giftKind: 'cash', amount: 5 }, { amountCents: 500 });
-  wrongGen.executor.executorSaveGen = 2;
-  const rg = applyCoopTicket(st, wrongGen, ctx);
-  assert.equal(rg.outcome, 'rejected');
-  assert.equal(rg.code, 'COOP_SAVE_GEN_MISMATCH');
-  assert.equal(st.money.ownCash, 200);
-  // 小写租约状态拒绝
-  const sl = emptySharedLeaseState();
-  sl.status = 'active';
-  sl.active = true;
-  sl.leaseId = 'L1';
-  st.sharedLease = sl;
-  const rLow = applyCoopTicket(st, ticketBase(id, 'out', 'opLow', 'gift_roommate', { giftKind: 'cash', amount: 5 }, { amountCents: 500 }), ctx);
-  assert.equal(rLow.outcome, 'rejected');
-  assert.equal(rLow.code, 'COOP_NO_ACTIVE_LEASE');
-  st.sharedLease.status = 'ACTIVE';
-  // 跨日首次执行拒收 SERVICE_DATE_EXPIRED，已执行结果优先回放
-  const crossDay = ticketBase(id, 'out', 'opDay', 'gift_roommate', { giftKind: 'cash', amount: 5 }, { amountCents: 500 });
-  crossDay.serviceDate = '2026-12-26';
-  const rcx = applyCoopTicket(st, crossDay, ctx);
-  assert.equal(rcx.outcome, 'rejected');
-  assert.equal(rcx.code, 'SERVICE_DATE_EXPIRED');
-  assert.equal(st.money.ownCash, 200);
-  // 正常执行后再发跨日重放：优先回放已执行结果，不拒绝不改账
-  const okDay = ticketBase(id, 'out', 'opDay2', 'gift_roommate', { giftKind: 'cash', amount: 5 }, { amountCents: 500 });
-  const rok = applyCoopTicket(st, okDay, ctx);
-  assert.equal(rok.outcome, 'committed', `${rok.reason} / ${rok.code} / ${st.sharedLease?.status} ${st.sharedLease?.leaseId}`);
-  const replayCross = applyCoopTicket(st, { ...okDay, ticketId: 'out_opDay2_late', serviceDate: '2026-12-26' }, ctx);
-  assert.ok(['already', 'committed'].includes(replayCross.outcome), replayCross.receipt.status);
-  assert.equal(replayCross.receipt.status, 'already_committed', '既有结果优先回放');
-  assert.equal(st.money.ownCash, 195, '已执行结果回放不重复扣');
-  // 接收每日受赠 1 次上限：target preauth 两次不同 key 第二拒
-  const { st: stR, id: idR } = mkState('recv', 100, 0);
-  const cR = ctxOf(stR, idR);
-  const tpk1 = `hub1:${idR.saveInstanceId}:1:r1:target`;
-  const tpk2 = `hub1:${idR.saveInstanceId}:1:r2:target`;
-  const tEnv1 = envOf(idR, tpk1, 'target', 'gift_roommate', { amountCents: 500 });
-  const tEnv2 = envOf(idR, tpk2, 'target', 'gift_roommate', { amountCents: 500 });
-  const p1 = requestCoopPreauth(stR, { preauthKey: tpk1, role: 'target', preauthEnvelope: tEnv1, params: { giftKind: 'cash', amount: 5 } }, cR);
-  assert.equal(p1.ok, true, p1.reason);
-  const p2 = requestCoopPreauth(stR, { preauthKey: tpk2, role: 'target', preauthEnvelope: tEnv2, params: { giftKind: 'cash', amount: 5 } }, cR);
-  assert.equal(p2.ok, false, '接收方每日受赠 1 次');
-  assert.equal(p2.code, 'COOP_DAILY_LIMIT');
-  // 释放后当日可再次受赠
-  assert.equal(releaseCoopPreauth(stR, { preauthKey: tpk1, role: 'target' }, cR).ok, true);
-  const p3 = requestCoopPreauth(stR, { preauthKey: tpk2, role: 'target', preauthEnvelope: tEnv2, params: { giftKind: 'cash', amount: 5 } }, cR);
-  assert.equal(p3.ok, true, p3.reason);
+test('P1 业务硬核验：拼桌社交完食才加且第三餐不再加、城市不符拒；礼赠同 ID 食材不碰撞；互助宠/菜地缺省安全拒绝', () => {
+  // 拼桌：目标方在兰州；社交 +4 在完食时结算
+  const { st, id } = mkState('mealT', { partner: 'duoA', own: 300, allowance: 0 });
+  st.vitals.food = 30;
+  const envM = envOf(id, { reqId: 'meal1', role: 'target', actionType: 'share_meal', amountCents: 0 });
+  const ctxT = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+  const paM = requestCoopPreauth(st, { preauthKey: envM.preauthKey, role: 'target', preauthEnvelope: envM, params: { dishName: '番茄鸡蛋汤' } }, ctxT);
+  assert.equal(paM.ok, true, paM.reason);
+  const dish = { id: 'd1', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 7, foodGain: 30, funGain: 8, tier: 'chef', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString() };
+  const inM = ticketFrom(id, 'in', 'opMeal1', envM, paM, { dishName: '番茄鸡蛋汤' }, { escrowPayload: { kind: 'cooked_dish', item: dish }, escrowDigest: 'd' });
+  const socialStart = st.vitals.social;
+  const resM = applyCoopTicket(st, inM, ctxT);
+  assert.equal(resM.outcome, 'committed', resM.reason);
+  assert.equal(st.vitals.social, socialStart, '开吃时不得先加社交');
+  const socialBefore = st.vitals.social;
+  advance(st, new Date(NOW.getTime() + 21 * 60_000));
+  assert.ok(st.vitals.social > socialBefore + 2 && st.vitals.social <= Math.min(100, socialBefore + 4), '完食才加 4 社交（期间有自然衰减）');
+  assert.equal(st.duoCoopSocialMeals?.length, 1);
+  // 第三餐（预置当天已 2 次）不再加社交但照常吃
+  st.vitals.food = 30;
+  st.duoCoopSocialMeals = [
+    { dateKey: DATE, opId: 'old1', atMs: NOW.getTime() },
+    { dateKey: DATE, opId: 'old2', atMs: NOW.getTime() },
+  ];
+  const envM3 = envOf(id, { reqId: 'meal3', role: 'target', actionType: 'share_meal', amountCents: 0 });
+  const paM3 = requestCoopPreauth(st, { preauthKey: envM3.preauthKey, role: 'target', preauthEnvelope: envM3, params: { dishName: '番茄鸡蛋汤' } }, ctxT);
+  assert.equal(paM3.ok, true, paM3.reason);
+  const inM3 = ticketFrom(id, 'in', 'opMeal3', envM3, paM3, { dishName: '番茄鸡蛋汤' }, { escrowPayload: { kind: 'cooked_dish', item: dish }, escrowDigest: 'd' });
+  const resM3 = applyCoopTicket(st, inM3, ctxT);
+  assert.equal(resM3.outcome, 'committed', resM3.reason);
+  const social3 = st.vitals.social;
+  assert.equal(st.activity?.coopMealSocial, undefined, '第 3 餐不再挂社交奖励');
+  advance(st, new Date(new Date(st.activity.until).getTime() + 60_000));
+  assert.equal(st.duoCoopSocialMeals?.length, 2, '当天第 3 餐不得再加计社交');
+  assert.ok(st.vitals.social <= social3);
+  // 城市不符：教学过程拒绝
+  const { st: stC, id: idC } = mkState('mealCity', { partner: 'duoA', own: 300, allowance: 0 });
+  stC.vitals.food = 30;
+  const envC = envOf(idC, { reqId: 'mealC', role: 'target', actionType: 'share_meal', amountCents: 0 });
+  const paC = requestCoopPreauth(stC, { preauthKey: envC.preauthKey, role: 'target', preauthEnvelope: envC, params: { dishName: '番茄鸡蛋汤' } }, ctxOf(idC));
+  assert.equal(paC.ok, true, paC.reason);
+  const badCity = applyCoopTicket(stC, ticketFrom(idC, 'in', 'opMealC', envC, paC, { dishName: '番茄鸡蛋汤', city: '成都' }, { escrowPayload: { kind: 'cooked_dish', item: dish }, escrowDigest: 'd' }), ctxOf(idC));
+  assert.equal(badCity.code, 'COOP_CITY_MISMATCH');
+  assert.equal(stC.cookedDishes?.length ?? 0, 0);
+
+  // 礼赠食材实例 ID 碰撞：目标原有 one（苹果 2 元），收到 also id one 的鸡蛋 5 元 → 必须改 ID，不能两条同 ID
+  const { st: stG, id: idG } = mkState('giftId', { partner: 'duoA' });
+  stG.pantry = [{ id: 'one', itemId: 'apple', name: '苹果', qty: 1, kind: 'fruit', freshVeg: true, origin: 'town-buy', unitCost: 2, acquiredAt: NOW.toISOString() }];
+  const envG = envOf(idG, { reqId: 'g1', role: 'target', actionType: 'gift_roommate', amountCents: 0 });
+  const ctxG = ctxOf(idG);
+  const paG = requestCoopPreauth(stG, { preauthKey: envG.preauthKey, role: 'target', preauthEnvelope: envG, params: { giftKind: 'item', itemId: 'one' } }, ctxG);
+  assert.equal(paG.ok, true, paG.reason);
+  const inG = ticketFrom(idG, 'in', 'opG1', envG, paG, { giftKind: 'item', itemId: 'one' }, {
+    escrowPayload: { kind: 'pantry', item: { id: 'one', itemId: 'egg', name: '鸡蛋', qty: 1, kind: 'egg_dairy', freshVeg: false, origin: 'ranch', unitCost: 5, acquiredAt: NOW.toISOString() } },
+    escrowDigest: 'dg',
+  });
+  const resG = applyCoopTicket(stG, inG, ctxG);
+  assert.equal(resG.outcome, 'committed', resG.reason);
+  const ids = stG.pantry.map((p) => p.id);
+  assert.equal(new Set(ids).size, ids.length, '入库后不得出现重复实例 ID');
+  assert.equal(stG.pantry.filter((p) => p.itemId === 'egg').length, 1);
+
+  // 宠托：伴宠关闭 / 目标睡眠 / 重复同宠只算一次实工
+  const { st: stP, id: idP } = mkState('petT', { partner: 'duoA' });
+  stP.dlcCompanion = {
+    enabled: true,
+    pets: {
+      owned: [{ id: 'pet1', breed: 'pet_orange_cat', name: '小橘', adoptedAtMs: NOW.getTime() - 86_400_000, intimacy: 20, toys: [], fedDays: [] }],
+      boarding: null, pushLog: {}, sitter: { mode: 'off' }, ackedReturnItemIds: [],
+    },
+  };
+  const envP = envOf(idP, { reqId: 'pet1', role: 'target', actionType: 'help_pet', amountCents: 0 });
+  const paP = requestCoopPreauth(stP, { preauthKey: envP.preauthKey, role: 'target', preauthEnvelope: envP, params: {} }, ctxOf(idP));
+  assert.equal(paP.ok, true, paP.reason);
+  // 关闭伴宠 DLC：即使仍有旧宠也拒绝（预占阶段先拒）
+  const envP0 = envOf(idP, { reqId: 'pet0', role: 'target', actionType: 'help_pet', amountCents: 0 });
+  assert.equal(requestCoopPreauth(stP, { preauthKey: envP0.preauthKey, role: 'target', preauthEnvelope: envP0, params: {} }, ctxOf(idP, { companionEnabled: false })).code, 'COOP_COMPANION_DISABLED');
+  // 目标睡眠：拒绝
+  const sleepUntil = new Date(NOW.getTime() + 3_600_000).toISOString();
+  const stSleep = structuredClone(stP); stSleep.asleepUntil = sleepUntil; stSleep.asleepFrom = NOW.toISOString();
+  assert.equal(applyCoopTicket(stSleep, ticketFrom(idP, 'in', 'opP0', envP, paP, {}), ctxOf(idP)).code, 'COOP_TARGET_BUSY');
+  assert.equal(stSleep.money.ownCash, 400);
+  // 正常：扣 8 元，亲密 +9；同一宠物同一天第二单不能再次计工/扣钱
+  const petIn = ticketFrom(idP, 'in', 'opP1', envP, paP, {});
+  const petRes = applyCoopTicket(stP, petIn, ctxOf(idP));
+  assert.equal(petRes.outcome, 'committed', petRes.reason);
+  assert.equal(stP.money.ownCash, 392);
+  assert.equal(stP.dlcCompanion.pets.owned[0].intimacy, 29);
+  const envP2 = envOf(idP, { reqId: 'pet2', role: 'target', actionType: 'help_pet', amountCents: 0 });
+  const paP2 = requestCoopPreauth(stP, { preauthKey: envP2.preauthKey, role: 'target', preauthEnvelope: envP2, params: {} }, ctxOf(idP));
+  assert.equal(paP2.ok, true, paP2.reason);
+  const petRes2 = applyCoopTicket(stP, ticketFrom(idP, 'in', 'opP2', envP2, paP2, {}), ctxOf(idP));
+  assert.equal(petRes2.ok, false);
+  assert.equal(petRes2.code, 'COOP_ZERO_WORK');
+  assert.equal(stP.money.ownCash, 392);
+  assert.equal(stP.dlcCompanion.pets.owned[0].intimacy, 29);
+
+  // 旧服整批退货：显式 ID 只精确命中，旧 ID 不得误扣同名新实例；纯名称多异质实例要求重选
+  const { st: stL, id: idL } = mkState('legacy');
+  stL.cookedDishes = [
+    { ...dish, id: 'dish-new', name: '番茄鸡蛋汤', qty: 2, quality: 'exquisite', unitCost: 60 },
+    { ...dish, id: 'dish-new2', name: '番茄鸡蛋汤', qty: 1, quality: 'good', unitCost: 7 },
+  ];
+  const envL = envOf(idL, { reqId: 'legacy1', role: 'initiator', actionType: 'share_meal', amountCents: 0 });
+  const ctxL = ctxOf(idL, { authorizeSpend: createSafeSpendAuthorizer(stL) });
+  const paL = requestCoopPreauth(stL, { preauthKey: envL.preauthKey, role: 'initiator', preauthEnvelope: envL, params: { dishName: '番茄鸡蛋汤', itemId: 'orig-dish' } }, ctxL);
+  assert.equal(paL.ok, true, paL.reason);
+  const oldIdTicket = ticketFrom(idL, 'out', 'opL1', envL, paL, { dishName: '番茄鸡蛋汤', itemId: 'orig-dish' });
+  const oldIdRes = applyCoopTicket(stL, oldIdTicket, ctxL);
+  assert.equal(oldIdRes.code, 'COOP_DISH_NOT_FOUND');
+  assert.equal(stL.cookedDishes.reduce((s, d) => s + d.qty, 0), 3, '旧 ID 落空不得扣任何同名新实例');
+  // 纯名称多异质 → 要求显式 itemId
+  const envL2 = envOf(idL, { reqId: 'legacy2', role: 'initiator', actionType: 'gift_roommate', amountCents: 0 });
+  const paL2 = requestCoopPreauth(stL, { preauthKey: envL2.preauthKey, role: 'initiator', preauthEnvelope: envL2, params: { giftKind: 'item', item: '番茄鸡蛋汤' } }, ctxL);
+  assert.equal(paL2.ok, true, paL2.reason);
+  const ambig = applyCoopTicket(stL, ticketFrom(idL, 'out', 'opL2', envL2, paL2, { giftKind: 'item', item: '番茄鸡蛋汤' }), ctxL);
+  assert.equal(ambig.ok, false);
+  assert.equal(ambig.code, 'COOP_GIFT_ITEM_AMBIGUOUS');
+  assert.equal(stL.cookedDishes.reduce((s, d) => s + d.qty, 0), 3);
 });

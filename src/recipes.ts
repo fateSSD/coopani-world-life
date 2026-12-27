@@ -2301,7 +2301,7 @@ export function applyEatCookedDish(
   state: RecipeHostState,
   dishQuery: string,
   now: Date,
-  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean; rnd?: () => number; dateKey?: string; exactDishId?: string; usageOwner?: string; noAutoFinish?: boolean } = {},
+  opts: { foodMoodBonus?: number; mealAllocation?: unknown; atHome?: boolean; rnd?: () => number; dateKey?: string; exactDishId?: string; usageOwner?: string; noAutoFinish?: boolean; coopMealSocial?: { opId: string; dateKey: string } } = {},
 ): { ok: boolean; reason?: string; dishName?: string; minutes?: number; mainMealBuffSummary?: string; moodHealNote?: string; clearedBadMood?: string; healingBounceNote?: string; mealOverflowNote?: string; isFishSurplus?: boolean; festivalNote?: string; dumplingFortune?: 'coin' | 'sweet' | 'plain'; festivalEgg?: string; pending?: boolean } {
   const nowMs = now.getTime();
   const curDateKey = opts.dateKey || localMomentFromMs(nowMs).dateKey;
@@ -2559,6 +2559,7 @@ export function applyEatCookedDish(
     scene: `家里餐桌前（热吃自制${displayName}）`,
     skipActMoodFacetDelta: true,
     ...(opts.noAutoFinish ? { noAutoFinish: true } : {}),
+    ...(opts.coopMealSocial ? { coopMealSocial: opts.coopMealSocial } : {}),
     ...(mealPlan ? { pendingMeal: mealPlan.pending } : {}),
     ...(pendingUsageReceipt ? { pendingUsageReceipt } : {}),
   };

@@ -6434,6 +6434,7 @@ const panels = {
             const slotsGrid = el('div', 'lf-grid3 v31-room-grid');
             slotsGrid.style.marginTop = '8px';
             for (const sl of (curRoom.slots || [])) {
+              const contributions = Array.isArray(sl.sharedContributions) ? sl.sharedContributions : [];
               const isSharedSlot = Boolean(sl.shared && sl.sharedItemName && !sl.itemId);
               const isEmptySlot = !sl.itemId && !isSharedSlot;
               const sc = el('div', `lf-room-slot${isEmptySlot ? ' empty' : ''}`);
@@ -6442,6 +6443,15 @@ const panels = {
               if (isSharedSlot) sc.append(el('span', 'lf-chip info', '室友共享 · 只读'));
               if (sl.tierLabel) sc.append(el('span', 'lf-chip own', `${sl.tierLabel} · 舒适+${sl.comfort}`));
               if (isSharedSlot) sc.append(el('span', 'lf-chip info', `舒适+${Number(sl.sharedComfort) || 0}`));
+              // 自有非空时也分别展示同槽胜出的共享贡献（舒适胜出/被动胜出，只读）
+              if (!isSharedSlot && contributions.length) {
+                for (const ct of contributions) {
+                  const bits = [];
+                  if (ct.winsComfort) bits.push(`舒适+${Number(ct.comfort) || 0} 胜出`);
+                  if (ct.winsPassive) bits.push('被动胜出');
+                  sc.append(el('span', 'lf-chip info', `室友共享：${ct.name}${bits.length ? `（${bits.join('、')}）` : ''} · 只读`));
+                }
+              }
               if (awayFromHome && (sl.itemId || isSharedSlot)) sc.append(el('span', 'lf-chip warn', '外出暂不生效'));
               sc.append(el('p', 'lf-sec', isEmptySlot ? `${curRoom.label}还空着，可等桌宠自己添置，或去家具市场帮忙挑选` : (isSharedSlot ? (sl.sharedEffectText || '') : (sl.effectText || ''))));
               slotsGrid.append(sc);

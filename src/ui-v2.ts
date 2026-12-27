@@ -93,6 +93,10 @@ export interface UiHomeRoomSlotView {
   sharedItemName?: string;
   sharedComfort?: number;
   sharedEffectText?: string;
+  sharedWinsComfort?: boolean;
+  sharedWinsPassive?: boolean;
+  /** 同槽与自有物件分别胜出的共享贡献（自有非空时仍可见）。 */
+  sharedContributions?: Array<{ id: string; name: string; comfort: number; effectText: string; winsComfort: boolean; winsPassive: boolean }>;
 }
 
 export interface UiHomeRoomView {
@@ -377,7 +381,21 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
     slots: SLOT_ORDER.map((sid) => {
       const itemId = decor?.placed?.[`${rid}.${sid}`] ?? null;
       const item = itemId ? byId.get(itemId) : undefined;
-      const sharedItem = !item && rid !== 'bedroom' ? sharedBySlot.get(`${rid}.${sid}`) : undefined;
+      const slotShared = rid !== 'bedroom' ? sharedBySlot.get(`${rid}.${sid}`) : undefined;
+      const sharedItem = !item ? slotShared : undefined;
+      const passiveWinIds = new Set<string>(homePassives.sharedPassiveItemIds ?? []);
+      const contributions = rid === 'bedroom' ? [] : sharedPublicItems
+        .filter((it) => it.room === rid && it.slot === sid)
+        .map((it) => ({
+          id: it.id,
+          name: it.name,
+          comfort: it.comfort,
+          effectText: it.effectText,
+          winsComfort: item ? it.comfort > item.comfort : true,
+          winsPassive: passiveWinIds.has(it.id),
+        }))
+        .filter((c) => c.winsComfort || c.winsPassive);
+      const primaryContrib = contributions.slice().sort((a, b) => Number(b.winsComfort) - Number(a.winsComfort) || b.comfort - a.comfort)[0];
       return {
         slot: sid,
         slotLabel: HOME_SLOT_LABEL[sid],
@@ -392,7 +410,19 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
           sharedItemName: sharedItem.name,
           sharedComfort: sharedItem.comfort,
           sharedEffectText: sharedItem.effectText,
-        } : {}),
+          sharedWinsComfort: true,
+          sharedWinsPassive: passiveWinIds.has(sharedItem.id),
+          sharedContributions: contributions,
+        } : (item && contributions.length && primaryContrib ? {
+          shared: true,
+          sharedItemId: primaryContrib.id,
+          sharedItemName: contributions.map((c) => c.name).join('、'),
+          sharedComfort: contributions.reduce((s, c) => s + c.comfort, 0),
+          sharedEffectText: contributions.map((c) => `${c.name}：${c.effectText}`).join('；'),
+          sharedWinsComfort: contributions.some((c) => c.winsComfort),
+          sharedWinsPassive: contributions.some((c) => c.winsPassive),
+          sharedContributions: contributions,
+        } : {})),
       };
     }),
   }));

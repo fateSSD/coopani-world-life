@@ -110,7 +110,11 @@ test('3.15.0 缺陷3：回执阶段预算已超仍按已送达计次并保留自
     clearLocalUsageCache();
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 301, meta: ev.item.meta }], 'delivered');
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1, '已送达事件不能因回执时预算越线而漏计');
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
+    const cd = world.state.curiosityHeartbeat?.topicCooldowns ?? {};
+    const ck = Object.keys(cd).sort();
+    assert.equal(ck.length, 2);
+    assert.ok(ck.includes(world.state.curiosityHeartbeat?.lastEval?.topicKey), '主展示主题键必须入冷却');
+    for (const exp of Object.values(cd)) assert.equal(exp, clockRef.now.getTime() + 86_400_000, '主次展示键均锁 24h');
 
     clockRef.now = new Date(clockRef.now.getTime() + 20_000);
     world.state.money.ownCash = 0;

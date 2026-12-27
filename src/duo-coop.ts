@@ -50,6 +50,27 @@ const WARM_SOUP_CANDIDATES = [
 /** 唯一热汤白名单（照料的 soup 只能使用这些配方成品菜）。 */
 export const COOP_WARM_SOUP_RECIPE_IDS: ReadonlySet<string> = new Set(WARM_SOUP_CANDIDATES.map((r) => r.id));
 
+export type CoopFrozenAuthorization = {
+  /** 可信来源标识（仅 Duo 文件桥票据可写入；面板直调不得伪造） */
+  source: string;
+  /** 授权时点（票据 createdMs 或处理时），用于固化原日与闲暇窗口 */
+  authAtMs: number;
+  /** 原服务日（用券/记账归属日） */
+  originDateKey: string;
+  /** 授权金额（分） */
+  authorizedAmountCents: number;
+  /** 授权时是否处于闲暇自主窗口 */
+  idle: boolean;
+  /** 实际入桶日期（idle=true 时） */
+  bucketDateKey?: string;
+  /** 预占 id（idle=true 时） */
+  reservationId?: string;
+  /** 本单实际写入日桶的金额（仅 idle=true 且 out 成功后） */
+  bucketedCents?: number;
+  /** 本单原桶实际消费是否已冲正（幂等） */
+  bucketRefunded?: boolean;
+};
+
 export type CoopPreauthRecord = {
   preauthId: string;
   preauthKey: string;
@@ -65,6 +86,8 @@ export type CoopPreauthRecord = {
   refunded?: boolean;
   releasedAtMs?: number;
   dailyRef?: { bucket: string; dateKey: string } | null;
+  /** 可信授权时固化的来源/原日/金额/入桶金额；缺失则付费执行必须拒绝。 */
+  frozen?: CoopFrozenAuthorization;
 };
 
 export interface CoopPreauthEnvelope {
@@ -159,7 +182,14 @@ export interface LifeCoopContext {
   journey?: unknown;
   companionEnabled?: boolean;
   idleWindow?: boolean;
-  /** 延迟/即时预授权护栏调用（world 注入；pure 测试可不传）。 */
+  /** 可信授权时冻结来源/原日/授权金额/入桶金额；在 authMs 时点按真实闲暇窗与四闸裁决并预占。 */
+  authorizeSpend?: (input: {
+    amountYuan: number;
+    authMs: number;
+    scope: string;
+    opId: string;
+  }) => { ok: true; idle: false } | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string } | { ok: false; reason: string };
+  /** 延迟/即时预授权护栏调用（旧接口保留，仅兼容旧调用方；新付费预占走 authorizeSpend）。 */
   reserveSpend?: (amountYuan: number, scope: string, opId: string) => { ok: true; idle?: boolean; reservationId?: string } | { ok: false; reason: string };
   guardSpend?: (amountYuan: number, scope: string) => { ok: true; idle?: boolean; commit?: (state: LifeState) => void } | { ok: false; reason: string };
   releaseSpend?: (reservationId: string) => void;
@@ -181,19 +211,57 @@ export function coopEscrowDigest(payload: unknown): string {
   return sha256Hex(stableCoopJson(payload));
 }
 
+function readIdentityFile(file: string): { saveInstanceId: string; saveGeneration: number; stateSeq: number } | null {
+  try {
+    if (!existsSync(file)) return null;
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, any>;
+    const id = typeof raw.saveInstanceId === 'string' ? raw.saveInstanceId.trim() : '';
+    const gen = Number(raw.saveGeneration);
+    if (!id || !Number.isFinite(gen) || gen < 1) return null;
+    return {
+      saveInstanceId: id,
+      saveGeneration: Math.floor(gen),
+      stateSeq: Number.isFinite(Number(raw.stateSeq)) ? Math.max(0, Math.floor(Number(raw.stateSeq))) : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function coopSaveIdentity(state: LifeState, dataDir?: string): { saveInstanceId: string; saveGeneration: number } {
   const s = state as any;
-  let id = typeof s.duoCoopSaveInstanceId === 'string' && s.duoCoopSaveInstanceId.trim() ? s.duoCoopSaveInstanceId.trim() : '';
-  if (!id) {
+  const storedId = typeof s.duoCoopSaveInstanceId === 'string' && s.duoCoopSaveInstanceId.trim() ? s.duoCoopSaveInstanceId.trim() : '';
+  const storedGenRaw = Number(s.duoCoopSaveGeneration);
+  const hasStoredGen = Number.isFinite(storedGenRaw) && storedGenRaw >= 1;
+  if (!storedId || !hasStoredGen) {
     const src = dataDir ? resolve(dataDir) : 'life-local';
-    id = `life_${sha256Hex(src).slice(0, 16)}`;
+    const derivedId = `life_${sha256Hex(src).slice(0, 16)}`;
+    let id = storedId || derivedId;
+    let gen = hasStoredGen ? Math.floor(storedGenRaw) : 0;
+    if (dataDir) {
+      const guard = readIdentityFile(join(dataDir, COOP_GUARD_FILE));
+      const receipts = readIdentityFile(join(dataDir, COOP_RECEIPTS_FILE));
+      if (!storedId && !hasStoredGen && guard && receipts
+        && guard.saveInstanceId === receipts.saveInstanceId && guard.saveGeneration === receipts.saveGeneration) {
+        // 曾持久化过的新档代（如 UI 清档后尚未写回主档即重启）：沿用同一新档身份，旧代票已因代次不符被隔离。
+        id = guard.saveInstanceId;
+        gen = guard.saveGeneration;
+      } else {
+        const prevGens = [guard, receipts]
+          .filter((x): x is NonNullable<typeof x> => Boolean(x && x.saveInstanceId === id))
+          .map((x) => x.saveGeneration);
+        const prevMax = prevGens.length ? Math.max(...prevGens) : 0;
+        gen = Math.max(gen || 1, prevMax + 1);
+        if (!hasStoredGen && prevMax === 0 && !storedId) gen = 1;
+      }
+    } else if (!hasStoredGen) {
+      gen = 1;
+    }
     s.duoCoopSaveInstanceId = id;
+    s.duoCoopSaveGeneration = gen;
+    return { saveInstanceId: id, saveGeneration: gen };
   }
-  const gen = Number.isFinite(Number(s.duoCoopSaveGeneration)) && Number(s.duoCoopSaveGeneration) >= 1
-    ? Math.floor(Number(s.duoCoopSaveGeneration))
-    : 1;
-  if (s.duoCoopSaveGeneration !== gen) s.duoCoopSaveGeneration = gen;
-  return { saveInstanceId: id, saveGeneration: gen };
+  return { saveInstanceId: storedId, saveGeneration: Math.floor(storedGenRaw) };
 }
 
 function ensureCoopCollections(state: LifeState): any {
@@ -234,6 +302,72 @@ export function sickEpisodeIdOf(state: LifeState, now: Date): string {
 
 export function coopLocalDateOfMs(ms: number): string {
   return localDateKey(new Date(ms));
+}
+
+const COOP_LEASE_FRESH_MS = 24 * 3_600_000;
+const COOP_LEASE_FUTURE_SKEW_MS = 3_600_000;
+
+function normCityName(raw: unknown): string {
+  return String(raw ?? '').trim().replace(/市$/, '').toLowerCase();
+}
+
+/** 有效合租租约：必须 active=true、status=ACTIVE、非 stale、租约未过期未超前、租约号非空且双方匹配。 */
+function coopLeaseValidity(
+  state: LifeState,
+  input: { leaseId?: string; role?: CoopExecutorRole; peerDuoId?: string; nowMs: number; requireCity?: string },
+): { ok: true } | { ok: false; reason: string; code: string } {
+  const sl = (state as any).sharedLease;
+  if (!sl || typeof sl !== 'object') {
+    return { ok: false, reason: '当前没有生效中的合租租约（需 active/ACTIVE 真实租约）。', code: 'COOP_NO_ACTIVE_LEASE' };
+  }
+  const leaseId = String(sl.leaseId ?? '').trim();
+  const updatedAt = Number(sl.updatedAtMs || 0);
+  if (sl.active !== true || sl.status !== 'ACTIVE' || sl.stale === true) {
+    return { ok: false, reason: `当前合租租约不可用（active=${Boolean(sl.active)}, status=${String(sl.status ?? '')}, stale=${Boolean(sl.stale)}），拒绝。`, code: 'COOP_NO_ACTIVE_LEASE' };
+  }
+  if (!leaseId) return { ok: false, reason: '合租租约缺少 leaseId，拒绝。', code: 'COOP_NO_ACTIVE_LEASE' };
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0
+    || input.nowMs - updatedAt > COOP_LEASE_FRESH_MS
+    || updatedAt - input.nowMs > COOP_LEASE_FUTURE_SKEW_MS) {
+    return { ok: false, reason: '合租租约票据已过期或时间戳非法（stale），拒绝。', code: 'COOP_LEASE_STALE' };
+  }
+  if (input.leaseId && String(input.leaseId).trim() && input.leaseId !== leaseId) {
+    return { ok: false, reason: `票租约 ${input.leaseId} 与当前有效租约 ${leaseId} 不一致，拒绝。`, code: 'COOP_LEASE_MISMATCH' };
+  }
+  if (input.peerDuoId) {
+    const partnerId = String(sl.partnerId ?? '').trim();
+    if (partnerId && partnerId !== input.peerDuoId) {
+      return { ok: false, reason: `票参与方 ${input.peerDuoId} 与当前租约伙伴 ${partnerId} 不一致，拒绝。`, code: 'COOP_LEASE_MISMATCH' };
+    }
+  }
+  if (input.requireCity) {
+    const leaseTown = normCityName(sl.townName);
+    const actualCity = normCityName(input.requireCity);
+    if (leaseTown && actualCity && leaseTown !== actualCity) {
+      return { ok: false, reason: `当前所在地「${input.requireCity}」与合租租约城市「${String(sl.townName ?? '')}」不一致，拒绝。`, code: 'COOP_CITY_MISMATCH' };
+    }
+  }
+  return { ok: true };
+}
+
+function paidAmountFor(actionType: CoopActionType, params: Record<string, unknown>): number {
+  if (actionType === 'care_sick') return String(params.careKind ?? '').trim() === 'medicine' ? COOP_MEDICINE_PRICE_CENTS : 0;
+  if (actionType === 'gift_roommate' && String(params.giftKind ?? '').trim() === 'cash') {
+    const amt = Number(params.amount);
+    return Number.isInteger(amt) && amt > 0 && amt <= 100 ? amt * 100 : 0;
+  }
+  return 0;
+}
+
+function authTimeOf(raw: any, nowMs: number): number {
+  const t = Number(raw?.createdAtMs);
+  if (Number.isFinite(t) && t > 0 && t <= nowMs + 3_600_000 && nowMs - t <= 86_400_000) return Math.min(t, nowMs);
+  return nowMs;
+}
+
+function sameEnvelope(a: any, b: any): boolean {
+  if (!a || !b) return false;
+  return stableCoopJson(a) === stableCoopJson(b);
 }
 
 /** 24 小时日额预占表（按稳定档代 + 服务日 + 桶；预占/释放/重复校验）。 */
@@ -316,18 +450,34 @@ function normalizePreauthInput(raw: any, ctx: LifeCoopContext): { ok: true; inpu
     || !initiatorSaveId || !targetSaveId || !/^\d{4}-\d{2}-\d{2}$/.test(originDateKey)) {
     return { ok: false, reason: '预授权信封缺少必填绑定字段。', code: 'COOP_INVALID_ENVELOPE' };
   }
-  const params = raw.params && typeof raw.params === 'object' ? raw.params as Record<string, unknown> : {};
+  let params = raw.params && typeof raw.params === 'object' ? { ...(raw.params as Record<string, unknown>) } : {};
   let trustedAmountCents = Math.max(0, Math.round(Number(raw.trustedAmountCents ?? env.trustedAmountCents ?? 0) || 0));
   if (actionType === 'care_sick') {
-    const kind = String(params.careKind ?? '').trim();
-    if (kind === 'medicine' || trustedAmountCents > 0) trustedAmountCents = COOP_MEDICINE_PRICE_CENTS;
+    let kind = String(params.careKind ?? '').trim();
+    if (!kind && trustedAmountCents === COOP_MEDICINE_PRICE_CENTS) {
+      // 兼容旧 Duo 预占票 params 为空但信封权威金额=2800 分为买药：据此固化 careKind。
+      kind = 'medicine';
+      params.careKind = 'medicine';
+    }
+    if (kind === 'medicine') trustedAmountCents = COOP_MEDICINE_PRICE_CENTS;
     else trustedAmountCents = 0;
   } else if (actionType === 'gift_roommate') {
-    const kind = String(params.giftKind ?? '').trim();
-    if (kind === 'cash' || trustedAmountCents > 0) {
-      if (!Number.isInteger(trustedAmountCents) || trustedAmountCents < 100 || trustedAmountCents > 10000 || trustedAmountCents % 100 !== 0) {
+    let kind = String(params.giftKind ?? '').trim();
+    if (!kind && trustedAmountCents >= 100 && trustedAmountCents <= 10000 && trustedAmountCents % 100 === 0) {
+      // 兼容旧 Duo 预占票 params 为空但信封金额为正整数元礼金。
+      kind = 'cash';
+      params.giftKind = 'cash';
+      if (params.amount === undefined) params.amount = trustedAmountCents / 100;
+    }
+    if (kind === 'cash') {
+      const expected = Math.round(Number(params.amount) * 100);
+      if (!Number.isInteger(Number(params.amount)) || expected < 100 || expected > 10000 || expected % 100 !== 0) {
         return { ok: false, reason: '同居礼金必须为正整数 1..100 元。', code: 'COOP_INVALID_GIFT_AMOUNT' };
       }
+      if (trustedAmountCents > 0 && trustedAmountCents !== expected) {
+        return { ok: false, reason: '同居礼金预占金额必须等于实额（元×100 分）。', code: 'COOP_AMOUNT_MISMATCH' };
+      }
+      trustedAmountCents = expected;
     } else trustedAmountCents = 0;
   } else {
     trustedAmountCents = 0;
@@ -366,56 +516,102 @@ export function requestCoopPreauth(
   const s = ensureCoopCollections(state);
   const badTrust = trustRejection(raw);
   if (badTrust) return { ok: false, reason: badTrust, code: 'COOP_UNTRUSTED_SOURCE' };
-  if (raw?.trustedSource === false) {
+  // 肯定性来源：只接受显式可信通道（Duo 文件桥泵在核验票据后注入），绝不从缺少模型标志/当前有真人/无人推导授权。
+  if (ctx.trustedSource !== true || raw?.trustedSource === false) {
     return { ok: false, reason: '无法证明可信来源，拒绝自主付费预授权。', code: 'COOP_UNTRUSTED_SOURCE' };
   }
-  const trusted = ctx.trustedSource === true || raw?.trustedSource === true || raw?.source === 'duo_bridge' || raw?.source === 'duo-bridge' || raw?.via === 'duo';
-  if (!trusted) return { ok: false, reason: '无法证明可信来源，拒绝自主付费预授权。', code: 'COOP_UNTRUSTED_SOURCE' };
   const norm = normalizePreauthInput(raw, ctx);
   if (!norm.ok) return { ok: false, reason: norm.reason, code: norm.code };
   const inp = norm.input;
   const pk = inp.preauthKey;
+  const env = inp.envelope as CoopPreauthEnvelope;
   if (s.duoCoopReleasedSealed[pk]) {
     return { ok: false, reason: '该 preauthKey 已被永久释放封存（released_sealed），不可再预占。', code: 'COOP_PREAUTH_RELEASED_SEALED' };
   }
+  if (!pk.startsWith(`${env.originHubUuid}:${env.initiatorSaveId}:${env.initiatorSaveGen}:`) || !pk.endsWith(`:${env.role}`)) {
+    return { ok: false, reason: 'preauthKey 与信封（来源库/发起档代/角色）不一致。', code: 'COOP_INVALID_ENVELOPE' };
+  }
+  const id = coopSaveIdentity(state);
+  const localSaveId = String(ctx.saveInstanceId ?? id.saveInstanceId);
+  const localSaveGen = Number(ctx.saveGeneration ?? id.saveGeneration);
+  const envLocalId = env.role === 'initiator' ? env.initiatorSaveId : env.targetSaveId;
+  const envLocalGen = env.role === 'initiator' ? env.initiatorSaveGen : env.targetSaveGen;
+  if (envLocalId !== localSaveId || envLocalGen !== localSaveGen) {
+    return { ok: false, reason: '预占信封执行者档代与本地档不符，拒绝同 ID 异代占用。', code: 'COOP_SAVE_GEN_MISMATCH' };
+  }
   const today = todayOf(ctx);
-  if (inp.envelope.originDateKey !== today) {
-    return { ok: false, reason: `预授权服务日 ${inp.envelope.originDateKey} 已跨日（当前 ${today}），拒绝初次占用。`, code: 'COOP_SERVICE_DATE_EXPIRED' };
+  if (env.originDateKey !== today) {
+    return { ok: false, reason: `预授权服务日 ${env.originDateKey} 已跨日（当前 ${today}），拒绝初次占用。`, code: 'COOP_SERVICE_DATE_EXPIRED' };
   }
-  if (state.sharedLease && state.sharedLease.status !== 'ACTIVE') {
-    return { ok: false, reason: `当前合租租约状态为 ${state.sharedLease.status}（有效态必须为大写 ACTIVE），拒绝预占。`, code: 'COOP_NO_ACTIVE_LEASE' };
+  const actionType = env.actionType;
+  const role = inp.role as CoopExecutorRole;
+  const params = inp.params || {};
+  {
+    const peer = role === 'initiator' ? env.targetDuoId : env.initiatorDuoId;
+    const requiresSameCity = actionType === 'share_meal' || actionType === 'help_farm' || actionType === 'help_pet';
+    const lv = coopLeaseValidity(state, {
+      leaseId: env.leaseId,
+      role,
+      peerDuoId: peer,
+      nowMs: ctx.now.getTime(),
+      ...(requiresSameCity && ctx.cityName ? { requireCity: ctx.cityName } : {}),
+    });
+    if (!lv.ok) return { ok: false, reason: lv.reason, code: lv.code };
   }
-  const envStr = stableCoopJson(inp.envelope);
   const existing = s.duoCoopPreauths[pk] as CoopPreauthRecord | undefined;
   if (existing) {
+    if (existing.status !== 'ACTIVE' || existing.releasedAtMs) {
+      return { ok: false, reason: '该 preauthKey 已进入释放态（released），禁止重新占用。', code: 'COOP_PREAUTH_RELEASED_SEALED' };
+    }
     const oldStr = stableCoopJson(existing.envelope);
-    if (oldStr === envStr && existing.role === inp.role) {
+    if (oldStr === stableCoopJson(env) && existing.role === role) {
       return { ok: true, preauthId: existing.preauthId, preauthKey: pk, reused: true };
     }
     return { ok: false, reason: '同一 preauthKey 的预占信封字段不一致，硬拒绝 PREAUTH_CONFLICT。', code: 'COOP_PREAUTH_CONFLICT' };
   }
-  const actionType = inp.envelope.actionType;
-  const role = inp.role as CoopExecutorRole;
-  const params = inp.params || {};
   // 业务角色守卫（预占阶段只做不变量/额度/余额，不实际扣资产）
   if (actionType === 'care_sick') {
     const kind = String(params.careKind ?? '').trim();
+    // 兼容旧 Duo 预占票 params={}：缺少参数时预占只冻结来源/金额，业务参数由执行票再按原信封 paramsHash 校验。
+    if (kind && kind !== 'medicine' && kind !== 'soup') {
+      return { ok: false, reason: 'care_sick 的 careKind 必须为 medicine 或 soup。', code: 'COOP_CONFLICT_PARAMS' };
+    }
     if (inp.trustedAmountCents === COOP_MEDICINE_PRICE_CENTS && kind === 'soup') {
       return { ok: false, reason: '买药与热汤严格互斥。', code: 'COOP_CONFLICT_PARAMS' };
     }
     if (role === 'target') {
-      const sc = state.sickCare;
-      const localToday = localDateKey(ctx.now);
-      if (sc?.dayKey === localToday && sc.count >= 1) {
-        return { ok: false, reason: '今日照料次数已用尽（含真人照料）。', code: 'COOP_DAILY_LIMIT' };
+      const curEpisode = sickEpisodeIdOf(state, ctx.now);
+      const expectedEpisode = String(params.expectedSickEpisodeId ?? params.sickEpisodeId ?? '').trim();
+      if (expectedEpisode && curEpisode && expectedEpisode !== curEpisode) {
+        return { ok: false, reason: `病次不匹配（期望 ${expectedEpisode}，当前 ${curEpisode}），换病/痊愈后拒收。`, code: 'COOP_SICK_EPISODE_MISMATCH' };
+      }
+      if (kind === 'soup' || kind === 'medicine') {
+        const sc = state.sickCare;
+        if (sc?.dayKey === today && sc.count >= 1) {
+          return { ok: false, reason: '今日照料次数已用尽（含真人照料）。', code: 'COOP_DAILY_LIMIT' };
+        }
       }
     }
   }
   if (actionType === 'gift_roommate') {
     const amountCents = inp.trustedAmountCents;
     const kind = String(params.giftKind ?? '').trim();
+    if (kind && kind !== 'cash' && kind !== 'item') {
+      return { ok: false, reason: 'giftKind 必须为 cash 或 item。', code: 'COOP_CONFLICT_PARAMS' };
+    }
     if (kind === 'cash' && amountCents <= 0) return { ok: false, reason: '现金同居礼金额无效。', code: 'COOP_INVALID_GIFT_AMOUNT' };
     if (kind === 'item' && amountCents > 0) return { ok: false, reason: '现金与实物赠礼严格互斥。', code: 'COOP_CONFLICT_PARAMS' };
+  }
+  if (actionType === 'help_farm' || actionType === 'help_pet') {
+    if (ctx.atHome === false) {
+      return { ok: false, reason: '互助预占要求当前严格居家（atHome=true）。', code: role === 'initiator' ? 'COOP_INITIATOR_NOT_AT_HOME' : 'COOP_TARGET_NOT_AT_HOME' };
+    }
+    if (isAsleep(state, ctx.now) || isBusy(state, ctx.now)) {
+      return { ok: false, reason: '互助预占要求当前清醒且空闲。', code: 'COOP_TARGET_BUSY' };
+    }
+  }
+  if (actionType === 'help_pet' && ctx.companionEnabled === false) {
+    return { ok: false, reason: '伴宠模块已关闭，拒绝代照宠物预占。', code: 'COOP_COMPANION_DISABLED' };
   }
   if (role === 'initiator' && inp.trustedAmountCents > 0) {
     const needYuan = inp.trustedAmountCents / 100;
@@ -441,31 +637,54 @@ export function requestCoopPreauth(
     const dr = dailyReserve(state, ctx, role, actionType, inp.envelope.originDateKey, pk, bucket, limit);
     if (!dr.ok) return { ok: false, reason: dr.reason, code: 'COOP_DAILY_LIMIT' };
   }
-  // 发起方付费动作在闲暇窗口内受统一消费护栏约束（预占额度，不重复扣）
+  // 可信授权时固化：来源、原日、授权金额、实际入桶金额；付费发起方在授权时点按真实闲暇窗裁决并预占。
+  const authMs = authTimeOf(raw, ctx.now.getTime());
+  const frozen: CoopFrozenAuthorization = {
+    source: 'duo_bridge',
+    authAtMs: authMs,
+    originDateKey: env.originDateKey,
+    authorizedAmountCents: role === 'initiator' ? inp.trustedAmountCents : 0,
+    idle: false,
+    bucketedCents: 0,
+  };
   let reservationId: string | undefined;
-  if (role === 'initiator' && inp.trustedAmountCents > 0 && ctx.idleWindow) {
-    if (!ctx.reserveSpend) {
-      return { ok: false, reason: '无法证明可信来源，拒绝自主付费预授权。', code: 'COOP_UNTRUSTED_SOURCE' };
+  if (role === 'initiator' && inp.trustedAmountCents > 0) {
+    if (typeof ctx.authorizeSpend !== 'function') {
+      releaseDailyByRef(state, pk);
+      return { ok: false, reason: '无法证明可信来源或缺少授权时点护栏冻结，拒绝自主付费预授权。', code: 'COOP_UNTRUSTED_SOURCE' };
     }
-    const g = ctx.reserveSpend(inp.trustedAmountCents / 100, `coop_preauth:${actionType}`, pk);
+    const g = ctx.authorizeSpend({
+      amountYuan: inp.trustedAmountCents / 100,
+      authMs,
+      scope: `coop_preauth:${actionType}`,
+      opId: pk,
+    });
     if (!g.ok) {
       releaseDailyByRef(state, pk);
-      return { ok: false, reason: g.reason, code: 'CURIOSITY_GUARD_BLOCKED' };
+      return { ok: false, reason: g.reason || '闲暇自主消费护栏拦截本次预授权。', code: 'CURIOSITY_GUARD_BLOCKED' };
     }
-    if (g.idle && g.reservationId) reservationId = g.reservationId;
+    if (g.idle && g.reservationId) {
+      reservationId = g.reservationId;
+      frozen.idle = true;
+      frozen.bucketDateKey = g.dateKey;
+      frozen.reservationId = g.reservationId;
+      frozen.bucketedCents = 0;
+      frozen.bucketRefunded = false;
+    }
   }
   const preauthId = typeof inp.preauthId === 'string' && inp.preauthId ? inp.preauthId : `coprea_${randomUUID().slice(0, 12)}`;
   const rec: CoopPreauthRecord = {
     preauthId,
     preauthKey: pk,
     role,
-    envelope: inp.envelope,
+    envelope: env,
     status: 'ACTIVE',
     createdAtMs: ctx.now.getTime(),
     updatedAtMs: ctx.now.getTime(),
     ...(params && Object.keys(params).length ? { params: structuredClone(params) } : {}),
     ...(reservationId ? { reservationId } : {}),
-    ...(bucket ? { dailyRef: { bucket, dateKey: inp.envelope.originDateKey } } : {}),
+    ...(bucket ? { dailyRef: { bucket, dateKey: env.originDateKey } } : {}),
+    frozen,
   };
   s.duoCoopPreauths[pk] = rec;
   return { ok: true, preauthId, preauthKey: pk, reused: false };
@@ -482,28 +701,98 @@ export function releaseCoopPreauth(
   ctx: LifeCoopContext,
 ): { ok: boolean; reason?: string; code?: string; preauthId?: string; releasedSealed?: boolean } {
   const s = ensureCoopCollections(state);
-  const envRaw = raw?.preauthEnvelope && typeof raw.preauthEnvelope === 'object' ? raw.preauthEnvelope : raw?.envelope && typeof raw.envelope === 'object' ? raw.envelope : raw;
+  const envRaw = raw?.preauthEnvelope && typeof raw.preauthEnvelope === 'object'
+    ? raw.preauthEnvelope
+    : raw?.envelope && typeof raw.envelope === 'object' ? raw.envelope : null;
   const preauthKey = String(raw?.preauthKey ?? envRaw?.preauthKey ?? '').trim();
   if (!preauthKey) return { ok: false, reason: 'preauth_release 缺少 preauthKey。', code: 'COOP_MISSING_PREAUTH_KEY' };
+  if (!envRaw) {
+    return { ok: false, reason: '释放票缺少原始预占信封证明（preauthEnvelope），拒绝落不可重占墓碑。', code: 'COOP_RELEASE_PROOF_MISSING' };
+  }
   const role = String(raw?.role ?? raw?.executorRole ?? envRaw?.role ?? '').trim();
+  if (role !== 'initiator' && role !== 'target') {
+    return { ok: false, reason: '释放票角色必须为 initiator 或 target。', code: 'COOP_INVALID_ROLE' };
+  }
   const opId = typeof raw?.opId === 'string' && raw.opId ? raw.opId : undefined;
-  // 铁律：先落永久墓碑，后 ACK。
+  // 重建成规范信封并核验原始绑定（不信任 raw 拼装字段）
+  const norm = normalizePreauthInput({ envelope: { ...envRaw, role, preauthKey }, role, params: {} }, ctx);
+  if (!norm.ok) return { ok: false, reason: norm.reason || '释放票信封字段不完整。', code: 'COOP_RELEASE_PROOF_INVALID' };
+  const env = norm.input.envelope as CoopPreauthEnvelope;
+  if (env.preauthKey !== preauthKey) {
+    return { ok: false, reason: '释放票 preauthKey 与原始信封不一致。', code: 'COOP_RELEASE_PROOF_INVALID' };
+  }
+  if (env.role !== role) {
+    return { ok: false, reason: `释放票角色 ${role} 与原始信封角色 ${env.role} 不一致。`, code: 'COOP_RELEASE_PROOF_INVALID' };
+  }
+  if (!preauthKey.startsWith(`${env.originHubUuid}:${env.initiatorSaveId}:${env.initiatorSaveGen}:`) || !preauthKey.endsWith(`:${env.role}`)) {
+    return { ok: false, reason: '释放票 preauthKey 与原始信封来源/档代/角色不匹配。', code: 'COOP_RELEASE_PROOF_INVALID' };
+  }
+  const id = coopSaveIdentity(state);
+  const localSaveId = String(ctx.saveInstanceId ?? id.saveInstanceId);
+  const localSaveGen = Number(ctx.saveGeneration ?? id.saveGeneration);
+  const envLocalId = role === 'initiator' ? env.initiatorSaveId : env.targetSaveId;
+  const envLocalGen = role === 'initiator' ? env.initiatorSaveGen : env.targetSaveGen;
+  if (envLocalId !== localSaveId || envLocalGen !== localSaveGen) {
+    return { ok: false, reason: '释放票执行者原档代与本地档不一致，拒绝跨代释放。', code: 'COOP_SAVE_GEN_MISMATCH' };
+  }
+  const rec = s.duoCoopPreauths[preauthKey] as CoopPreauthRecord | undefined;
+  const proof = raw?.sealProof && typeof raw.sealProof === 'object' ? raw.sealProof as Record<string, any> : null;
+  if (opId) {
+    // 成单释放：有本地预占则核原信封/角色/opId 映射；预占票尚未到达（释放先到）时仍凭完整原信封落永久墓碑。
+    if (rec) {
+      if (!sameEnvelope(rec.envelope, env) || rec.role !== role) {
+        return { ok: false, reason: '释放票信封/角色与本地原预占记录不一致，拒绝释放。', code: 'COOP_RELEASE_PROOF_INVALID' };
+      }
+      if (rec.opId && rec.opId !== opId) {
+        return { ok: false, reason: `释放票 opId ${opId} 与原预占绑定 ${rec.opId} 不一致。`, code: 'COOP_RELEASE_OP_MISMATCH' };
+      }
+      if (raw?.preauthId && rec.preauthId && String(raw.preauthId) !== rec.preauthId) {
+        return { ok: false, reason: '释放票 preauthId 与原预占记录不一致。', code: 'COOP_RELEASE_PROOF_INVALID' };
+      }
+    }
+  } else {
+    // 未建单封键释放：必须带合法 create_rejected_sealed 证明（封键证明绑定原请求键/信封）。
+    if (!proof || proof.sealed !== true || proof.sealType !== 'create_rejected_sealed') {
+      return { ok: false, reason: '未建单释放缺少 sealProof（create_rejected_sealed），拒绝释放。', code: 'COOP_RELEASE_PROOF_MISSING' };
+    }
+    const clientRequestId = String(proof.clientRequestId ?? '').trim();
+    if (!clientRequestId
+      || preauthKey !== `${env.originHubUuid}:${env.initiatorSaveId}:${env.initiatorSaveGen}:${clientRequestId}:${role}`) {
+      return { ok: false, reason: 'sealProof.clientRequestId 与 preauthKey 不匹配。', code: 'COOP_RELEASE_PROOF_INVALID' };
+    }
+    if (String(proof.originHubUuid ?? '') !== env.originHubUuid
+      || String(proof.roomUuid ?? '') !== env.roomUuid
+      || Math.floor(Number(proof.roomGeneration) || 0) !== env.roomGeneration
+      || String(proof.sourceSaveInstanceId ?? '') !== env.initiatorSaveId
+      || Math.floor(Number(proof.sourceSaveGeneration) || 0) !== env.initiatorSaveGen
+      || String(proof.paramsHash ?? '') !== env.paramsHash
+      || !Number.isFinite(Number(proof.sealedAtMs))) {
+      return { ok: false, reason: 'sealProof 与原始信封绑定字段不一致。', code: 'COOP_RELEASE_PROOF_INVALID' };
+    }
+    if (rec) {
+      if (!sameEnvelope(rec.envelope, env) || rec.role !== role || rec.opId || rec.charged) {
+        return { ok: false, reason: '封键释放与本地预占记录冲突（已建单/已扣/信封不同），拒绝释放。', code: 'COOP_RELEASE_PROOF_INVALID' };
+      }
+    }
+  }
+  // 铁律：核验全部通过后先落永久墓碑，再 ACK。
   if (!s.duoCoopReleasedSealed[preauthKey]) {
     s.duoCoopReleasedSealed[preauthKey] = {
       preauthKey,
-      ...(role === 'initiator' || role === 'target' ? { role } : {}),
+      role,
       releasedAtMs: ctx.now.getTime(),
       ...(opId ? { opId } : {}),
+      ...(proof ? { sealType: String(proof.sealType ?? '') } : {}),
     };
   }
-  const rec = s.duoCoopPreauths[preauthKey] as CoopPreauthRecord | undefined;
   if (rec) {
+    if (!rec.opId && opId) rec.opId = opId;
     if (rec.status !== 'RELEASED') {
       rec.status = 'RELEASED';
       rec.releasedAtMs = ctx.now.getTime();
       rec.updatedAtMs = ctx.now.getTime();
     }
-    // 仅解未消费预占/名额，绝不二次退钱物（已扣款由 refund 幂等冲正一次）。
+    // 仅解未消费预占/名额，绝不二次退钱物（已扣款由 refund 幂等按原桶实际消费冲正一次）。
     if (rec.reservationId && !rec.charged) {
       releaseCuriosityReservation(state as any, rec.reservationId, ctx.now.getTime());
       if (ctx.releaseSpend) ctx.releaseSpend(rec.reservationId);
@@ -569,46 +858,94 @@ function cloneAndSplitOne<T extends Record<string, any>>(list: T[], idx: number,
   return clone as T;
 }
 
-function findOwnedItemSlot(state: LifeState, params: Record<string, unknown>): {
+type OwnedItemSlot = {
   category: 'cooked_dish' | 'pantry' | 'specialty' | 'work_output';
   list: any[];
   idx: number;
   item: any;
   field: 'qty' | 'count' | 'charges';
-} | null {
-  const q = String(params.itemId ?? params.dishName ?? params.item ?? '').trim().toLowerCase();
-  if (!q) return null;
-  const dishes = state.cookedDishes ?? [];
-  for (let i = 0; i < dishes.length; i += 1) {
-    const d = dishes[i]!;
-    if (d.qty <= 0 || /^coop_dish_/.test(d.id)) continue;
-    if (d.id.toLowerCase() === q || d.recipeId.toLowerCase() === q || d.name.toLowerCase() === q || d.name.toLowerCase().includes(q) || d.recipeId.toLowerCase().includes(q)) {
-      return { category: 'cooked_dish', list: dishes, idx: i, item: d, field: 'qty' };
+  ambiguous?: string;
+};
+
+function itemSignature(category: string, it: any): string {
+  const field = itemNativeFieldOf(category);
+  return stableCoopJson({
+    category,
+    id: category === 'cooked_dish' || category === 'specialty' || category === 'work_output' ? undefined : it.id,
+    recipeId: it.recipeId,
+    name: it.name,
+    catalogId: it.catalogId,
+    city: it.city,
+    quality: it.quality,
+    unitCost: it.unitCost,
+    origin: it.origin,
+    value: it.value,
+    jobId: it.jobId,
+    field,
+  });
+}
+
+function findOwnedItemSlot(state: LifeState, params: Record<string, unknown>): OwnedItemSlot | null {
+  const explicitId = String(params.itemId ?? '').trim();
+  const explicitLow = explicitId.toLowerCase();
+  const nameQ = String(params.dishName ?? params.item ?? '').trim().toLowerCase();
+  if (!explicitId && !nameQ) return null;
+  const lists: Array<{ category: 'cooked_dish' | 'pantry' | 'specialty' | 'work_output'; list: any[]; field: 'qty' | 'count' | 'charges' }> = [
+    { category: 'cooked_dish', list: state.cookedDishes ?? [], field: 'qty' },
+    { category: 'specialty', list: state.specialties ?? [], field: 'charges' },
+    { category: 'work_output', list: state.workOutputs ?? [], field: 'count' },
+    { category: 'pantry', list: state.pantry ?? [], field: 'qty' },
+  ];
+  if (explicitId) {
+    // 显式 ID 只允许实例 ID 精确命中（同 ID 可复用如 spec-gift）；实例被整批退货刷新后等价于找不到，绝不回退按名字扣同名新品。
+    for (const { category, list, field } of lists) {
+      for (let i = 0; i < list.length; i += 1) {
+        const it: any = list[i]!;
+        const qty = Math.max(0, Math.round(Number(it[field]) || 0));
+        if (qty <= 0) continue;
+        if (category === 'cooked_dish' && /^coop_dish_/.test(String(it.id ?? ''))) continue;
+        if (String(it.id ?? '').toLowerCase() === explicitLow) {
+          return { category, list, idx: i, item: it, field };
+        }
+      }
     }
+    return null;
   }
-  const pantry = state.pantry ?? [];
-  const infos = ['specialty', 'work_output'] as const;
-  for (const [cat, list] of [['specialty', state.specialties ?? []], ['work_output', state.workOutputs ?? []]] as const) {
-    const field = cat === 'specialty' ? 'charges' : 'count';
+  // 纯名称：收集全部候选，多个异质实例则要求先选定唯一实例（不偷选排在前面的同名品）。
+  const candidates: Array<OwnedItemSlot & { sig: string }> = [];
+  for (const { category, list, field } of lists) {
     for (let i = 0; i < list.length; i += 1) {
       const it: any = list[i]!;
       const qty = Math.max(0, Math.round(Number(it[field]) || 0));
       if (qty <= 0) continue;
-      if (it.id && String(it.id).toLowerCase() === q) return { category: cat, list: list as any[], idx: i, item: it, field };
-      if (it.name && String(it.name).toLowerCase() === q) return { category: cat, list: list as any[], idx: i, item: it, field };
-      if (it.catalogId && String(it.catalogId).toLowerCase() === q) return { category: cat, list: list as any[], idx: i, item: it, field };
+      if (category === 'cooked_dish' && /^coop_dish_/.test(String(it.id ?? ''))) continue;
+      let hit = false;
+      if (category === 'cooked_dish') {
+        const n = String(it.name ?? '').toLowerCase();
+        const r = String(it.recipeId ?? '').toLowerCase();
+        hit = n === nameQ || r === nameQ || n.includes(nameQ);
+      } else if (category === 'specialty' || category === 'work_output') {
+        hit = String(it.name ?? '').toLowerCase() === nameQ
+          || String(it.catalogId ?? '').toLowerCase() === nameQ
+          || String(it.id ?? '').toLowerCase() === nameQ;
+      } else {
+        const id = String(it.itemId ?? '').toLowerCase();
+        hit = String(it.name ?? '').toLowerCase() === nameQ || id === nameQ || String(it.name ?? '').toLowerCase().includes(nameQ);
+      }
+      if (hit) candidates.push({ category, list, idx: i, item: it, field, sig: itemSignature(category, it) });
     }
   }
-  for (let i = 0; i < pantry.length; i += 1) {
-    const p = pantry[i]!;
-    if (p.qty <= 0) continue;
-    const id = (p.itemId ?? '').toLowerCase();
-    if (p.id.toLowerCase() === q || id === q || p.name.toLowerCase() === q || p.name.toLowerCase().includes(q)) {
-      return { category: 'pantry', list: pantry, idx: i, item: p, field: 'qty' };
-    }
+  if (!candidates.length) return null;
+  const exact = candidates.filter((c) => (c.category === 'cooked_dish'
+    ? (String(c.item.name ?? '').toLowerCase() === nameQ || String(c.item.recipeId ?? '').toLowerCase() === nameQ)
+    : String(c.item.name ?? '').toLowerCase() === nameQ));
+  const pool = exact.length ? exact : candidates;
+  const sigs = new Set(pool.map((c) => c.sig));
+  if (sigs.size > 1) {
+    return { ...pool[0]!, ambiguous: `同名候选有 ${pool.length} 个不同实例（品质/单价/来源不同），请指定具体 itemId 重新选择。` };
   }
-  void infos;
-  return null;
+  const first = pool[0]!;
+  return { category: first.category, list: first.list, idx: first.idx, item: first.item, field: first.field };
 }
 
 function isGiftableOwnedItem(state: LifeState, item: any, category: string): string | null {
@@ -674,7 +1011,17 @@ function restoreEscrowAsset(state: LifeState, payload: any, opId: string): { ok:
       && !p.fromSeller && !clone.fromSeller
     ));
     if (hit) hit.qty = Math.max(0, Math.round(Number(hit.qty) || 0)) + 1;
-    else state.pantry.push(clone as PantryItem);
+    else {
+      // 防实例 ID 碰撞：两端可能各有同 ID 不同单价的食材，入库不得保留两条同 ID 记录。
+      if (state.pantry.some((p) => p.id === clone.id)) {
+        const base = `refund_${opId}_${clone.id}`.slice(0, 72);
+        let nid = base;
+        let seq = 1;
+        while (state.pantry.some((p) => p.id === nid)) nid = `${base}_${seq++}`.slice(0, 80);
+        clone.id = nid;
+      }
+      state.pantry.push(clone as PantryItem);
+    }
     return { ok: true, itemName: String(clone.name ?? '食材') };
   }
   if (kind === 'specialty') {
@@ -756,8 +1103,109 @@ function buildPreauthForSpendTicket(ticket: CoopStageTicket): any {
       originDateKey: env.originDateKey ?? ticket.serviceDate,
     },
     params: ticket.params ?? {},
-    trustedSource: true,
+    ...(Number.isFinite(Number(ticket.createdAtMs)) ? { createdAtMs: Number(ticket.createdAtMs) } : {}),
   };
+}
+
+/** 首次执行前校验该角色有效预占与完整不可变绑定；返回记录对象。 */
+function validateExecutionPreauth(
+  state: LifeState,
+  ticket: CoopStageTicket,
+  role: CoopExecutorRole,
+  saveId: string,
+  saveGen: number,
+  today: string,
+): { ok: true; rec: CoopPreauthRecord } | { ok: false; reason: string; code: string } {
+  const s = ensureCoopCollections(state);
+  const pk = String(ticket.preauthKey ?? ticket.preauthEnvelope?.preauthKey ?? '').trim();
+  if (!pk) return { ok: false, reason: '首次执行缺少 preauthKey 绑定。', code: 'COOP_PREAUTH_REQUIRED' };
+  if (s.duoCoopReleasedSealed[pk]) {
+    return { ok: false, reason: '同键预占已永久释放封存（released_sealed），不可落资产或实工。', code: 'COOP_PREAUTH_RELEASED_SEALED' };
+  }
+  const preauthId = String(ticket.preauthId ?? '').trim();
+  if (!preauthId) {
+    return { ok: false, reason: '首次执行未携带已获肯定的 preauthId，禁止提前执行。', code: 'COOP_PREAUTH_REQUIRED' };
+  }
+  const rec = s.duoCoopPreauths[pk] as CoopPreauthRecord | undefined;
+  if (!rec) {
+    return { ok: false, reason: '未找到对应预占记录（预占未到或已失败），禁止首次执行。', code: 'COOP_PREAUTH_REQUIRED' };
+  }
+  if (rec.status !== 'ACTIVE') {
+    return { ok: false, reason: '对应预占已释放/非 ACTIVE，禁止首次执行。', code: 'COOP_PREAUTH_RELEASED_SEALED' };
+  }
+  if (rec.charged) {
+    return { ok: false, reason: '对应预占已被消费（重复执行），禁止再次落资产/实工。', code: 'COOP_PREAUTH_ALREADY_CHARGED' };
+  }
+  if (rec.role !== role) {
+    return { ok: false, reason: `预占角色 ${rec.role} 与执行角色 ${role} 不一致。`, code: 'COOP_ROLE_MISMATCH' };
+  }
+  if (rec.preauthId !== preauthId) {
+    return { ok: false, reason: '执行票 preauthId 与预占记录不一致。', code: 'COOP_PREAUTH_MISMATCH' };
+  }
+  const env = rec.envelope;
+  if (ticket.preauthEnvelope && !sameEnvelope(env, ticket.preauthEnvelope)) {
+    return { ok: false, reason: '执行票原始信封与预占记录不一致。', code: 'COOP_PREAUTH_MISMATCH' };
+  }
+  const actionType = String(ticket.actionType ?? '');
+  if (actionType !== env.actionType
+    || (ticket.paramsHash && ticket.paramsHash !== env.paramsHash)
+    || (ticket.originHubUuid && ticket.originHubUuid !== env.originHubUuid)
+    || (ticket.roomUuid && ticket.roomUuid !== env.roomUuid)
+    || (ticket.roomGeneration !== undefined && Number(ticket.roomGeneration) !== env.roomGeneration)
+    || (ticket.leaseId && ticket.leaseId !== env.leaseId)
+    || (role === 'initiator' && (env.initiatorSaveId !== saveId || env.initiatorSaveGen !== saveGen))
+    || (role === 'target' && (env.targetSaveId !== saveId || env.targetSaveGen !== saveGen))
+  ) {
+    return { ok: false, reason: '执行票与预占不可变绑定（动作/参数摘要/房间/租约/档代）不一致。', code: 'COOP_PREAUTH_MISMATCH' };
+  }
+  if (ticket.serviceDate && ticket.serviceDate !== env.originDateKey) {
+    return { ok: false, reason: '执行票服务日与原预占授权日不一致。', code: 'COOP_PREAUTH_MISMATCH' };
+  }
+  if (env.originDateKey !== today) {
+    return { ok: false, reason: `预占原日 ${env.originDateKey} 与当前服务日 ${today} 不一致，拒绝跨日首次执行。`, code: 'SERVICE_DATE_EXPIRED' };
+  }
+  if (rec.opId && rec.opId !== String(ticket.opId ?? '')) {
+    return { ok: false, reason: `预占已绑定其它 opId（${rec.opId}），拒绝跨单复用。`, code: 'COOP_PREAUTH_MISMATCH' };
+  }
+  return { ok: true, rec };
+}
+
+function findPreauthByOpId(state: LifeState, opId: string): CoopPreauthRecord | null {
+  const s = state as any;
+  const list = Object.values(s.duoCoopPreauths ?? {}) as CoopPreauthRecord[];
+  return list.find((p) => p && p.opId === opId) ?? null;
+}
+
+/** 第一次付费执行：严格按授权时冻结的金额/日桶消费预占；不再以处理时窗口作判断。 */
+function consumeFrozenCoopAuthorization(
+  state: LifeState,
+  preauth: CoopPreauthRecord | null | undefined,
+  expectedCents: number,
+  nowMs: number,
+): { ok: true } | { ok: false; reason: string; code: string } {
+  const fr = preauth?.frozen;
+  if (!preauth || !fr || typeof fr !== 'object') {
+    return { ok: false, reason: '付费执行缺少授权时冻结的来源/金额/日桶记录，拒绝自主付费。', code: 'COOP_PREAUTH_UNPROVEN' };
+  }
+  if (fr.authorizedAmountCents !== expectedCents) {
+    return { ok: false, reason: `授权冻结金额 ${fr.authorizedAmountCents} 分与实际应付 ${expectedCents} 分不一致。`, code: 'COOP_AMOUNT_MISMATCH' };
+  }
+  if (fr.idle) {
+    const reservationId = fr.reservationId || preauth.reservationId;
+    if (!reservationId || !fr.bucketDateKey) {
+      return { ok: false, reason: '授权时处于闲暇窗口但缺少冻结预占/原日，拒绝扣款。', code: 'COOP_PREAUTH_UNPROVEN' };
+    }
+    const consumed = consumeCuriosityReservationCents(state as any, reservationId, expectedCents, nowMs);
+    if (consumed !== expectedCents) {
+      return { ok: false, reason: '授权冻结的闲暇预占已失效或不足，拒绝扣款。', code: 'CURIOSITY_GUARD_BLOCKED' };
+    }
+    fr.bucketedCents = consumed;
+    fr.bucketDateKey = fr.bucketDateKey || undefined;
+    fr.bucketRefunded = false;
+  } else {
+    fr.bucketedCents = 0;
+  }
+  return { ok: true };
 }
 
 function findMatchingPreauth(state: LifeState, ticket: CoopStageTicket, role: CoopExecutorRole, saveId: string, saveGen: number): any | null {
@@ -901,6 +1349,8 @@ export function applyCoopTicket(
       role: ticket.executor?.executorRole ?? ticket.preauthEnvelope?.role,
       opId: ticket.opId,
       preauthEnvelope: ticket.preauthEnvelope,
+      sealProof: ticket.sealProof,
+      preauthId: ticket.preauthId,
       noRefundAssets: ticket.noRefundAssets === true,
     }, { ...ctx, saveInstanceId: saveId, saveGeneration: saveGen, dateKey: today });
     if (prior && res.ok) return { ok: true, receipt: prior, outcome: 'already', businessRejected: false };
@@ -1061,35 +1511,44 @@ export function applyCoopTicket(
     return { ok: false, receipt: rec, outcome: 'rejected', businessRejected: true, reason, code: 'SERVICE_DATE_EXPIRED' };
   }
 
-  // 7) 执行具体阶段
-  if ((stage === 'out' || stage === 'in') && state.sharedLease) {
-    if (state.sharedLease.status !== 'ACTIVE') {
-      const reason = `当前合租租约状态为 ${state.sharedLease.status}（有效态必须为大写 ACTIVE），拒绝首次执行。`;
+  // 7) 首次执行前：有效活跃租约 + 该角色有效预占与完整不可变绑定（退租后 refund/reward/cancel 等合法清算仍可用）
+  let execPreauth: CoopPreauthRecord | null = null;
+  if (stage === 'out' || stage === 'in') {
+    const execRole: CoopExecutorRole = stage === 'out' ? 'initiator' : 'target';
+    const leaseId = String(ticket.leaseId ?? ticket.preauthEnvelope?.leaseId ?? '').trim();
+    const peer = execRole === 'initiator'
+      ? String(ticket.preauthEnvelope?.targetDuoId ?? '')
+      : String(ticket.preauthEnvelope?.initiatorDuoId ?? '');
+    const lv = coopLeaseValidity(state, {
+      leaseId,
+      role: execRole,
+      ...(peer ? { peerDuoId: peer } : {}),
+      nowMs,
+    });
+    if (!lv.ok) {
+      // 失效/过期/不匹配租约属于未证实状态，不发车也不写永久业务拒收决定（合法租约恢复后可重投）。
       if (backup) restoreStateInPlace(state, backup);
       stateRef = state;
-      const ss = ensureCoopCollections(state);
-      ss.duoCoopDecisions[dkey] = { status: 'rejected', atMs: nowMs, opId, reason, code: 'COOP_NO_ACTIVE_LEASE', meta: {} };
-      const rec = ticketBaseReceipt(ticket, ctx, 'rejected', { reason, code: 'COOP_NO_ACTIVE_LEASE' });
+      const rec = ticketBaseReceipt(ticket, ctx, 'rejected', { reason: lv.reason, code: lv.code });
       pushReceipt(state, rec);
-      return { ok: false, receipt: rec, outcome: 'rejected', businessRejected: true, reason, code: 'COOP_NO_ACTIVE_LEASE' };
+      return { ok: false, receipt: rec, outcome: 'rejected', businessRejected: false, reason: lv.reason, code: lv.code };
     }
-    if (state.sharedLease.leaseId && ticket.leaseId && state.sharedLease.leaseId !== ticket.leaseId) {
-      const reason = `票租约 ${ticket.leaseId} 与当前 ACTIVE 租约 ${state.sharedLease.leaseId} 不一致，拒绝执行。`;
-      if (backup) restoreStateInPlace(state, backup);
+    const pv = validateExecutionPreauth(state, ticket, execRole, saveId, saveGen, today);
+    if (!pv.ok) {
+      // 未证实/未到/已释放/角色不符：不落资产或实工，也不写永久业务拒收决定（避免污染后续合法重投）
       stateRef = state;
-      const ss = ensureCoopCollections(state);
-      ss.duoCoopDecisions[dkey] = { status: 'rejected', atMs: nowMs, opId, reason, code: 'COOP_LEASE_MISMATCH', meta: {} };
-      const rec = ticketBaseReceipt(ticket, ctx, 'rejected', { reason, code: 'COOP_LEASE_MISMATCH' });
+      const rec = ticketBaseReceipt(ticket, ctx, 'rejected', { reason: pv.reason, code: pv.code });
       pushReceipt(state, rec);
-      return { ok: false, receipt: rec, outcome: 'rejected', businessRejected: true, reason, code: 'COOP_LEASE_MISMATCH' };
+      return { ok: false, receipt: rec, outcome: 'rejected', businessRejected: false, reason: pv.reason, code: pv.code };
     }
+    execPreauth = pv.rec;
   }
   let businessResult: { ok: boolean; reason?: string; code?: string; meta?: Record<string, unknown>; workDoneCount?: number; status?: string; rollback?: boolean } = { ok: true };
   const params = (ticket.params ?? {}) as Record<string, any>;
   try {
     if (stage === 'out') {
       const actionType = String(ticket.actionType ?? '') as CoopActionType;
-      const matchedPreauth = findMatchingPreauth(state, ticket, 'initiator', saveId, saveGen);
+      const matchedPreauth = execPreauth;
       if (false) {
         // 旧内联租约校验已由上方统一守卫替代
       } else if (actionType === 'share_meal') {
@@ -1097,20 +1556,41 @@ export function applyCoopTicket(
         const itemId = String(params.itemId ?? '').trim().toLowerCase();
         if (!dishName && !itemId) {
           businessResult = { ok: false, reason: '拼桌缺少成品菜名。', code: 'COOP_INVALID_PARAMS', rollback: true };
+        } else if (ctx.cityName && state.sharedLease?.townName && normCityName(ctx.cityName) !== normCityName(state.sharedLease.townName)) {
+          businessResult = { ok: false, reason: '拼桌发起方当前所在地与合租城市不一致，拒绝。', code: 'COOP_CITY_MISMATCH', rollback: true };
         } else {
           const dishes = state.cookedDishes ?? [];
           let idx = -1;
-          for (let i = 0; i < dishes.length; i += 1) {
-            const d = dishes[i]!;
-            if (d.qty <= 0) continue;
-            if (d.id.toLowerCase() === itemId || d.recipeId.toLowerCase() === itemId || d.recipeId.toLowerCase() === dishName
-              || d.name.toLowerCase() === dishName || d.name.toLowerCase() === itemId
-              || (dishName && d.name.toLowerCase().includes(dishName)) || (itemId && d.name.toLowerCase().includes(itemId))) {
-              idx = i; break;
+          if (itemId) {
+            // 显式 itemId 只允许实例 ID 精确命中，绝不回退按菜名扣同名新品。
+            idx = dishes.findIndex((d) => d.qty > 0 && !/^coop_dish_/.test(d.id) && d.id.toLowerCase() === itemId);
+          } else {
+            const hits: number[] = [];
+            for (let i = 0; i < dishes.length; i += 1) {
+              const d = dishes[i]!;
+              if (d.qty <= 0 || /^coop_dish_/.test(d.id)) continue;
+              if (d.name.toLowerCase() === dishName || d.recipeId.toLowerCase() === dishName) hits.push(i);
+            }
+            let pool = hits;
+            if (!pool.length) {
+              for (let i = 0; i < dishes.length; i += 1) {
+                const d = dishes[i]!;
+                if (d.qty <= 0 || /^coop_dish_/.test(d.id)) continue;
+                if (d.name.toLowerCase().includes(dishName)) pool.push(i);
+              }
+            }
+            if (pool.length === 1) idx = pool[0]!;
+            else if (pool.length > 1) {
+              const sigs = new Set(pool.map((i) => itemSignature('cooked_dish', dishes[i]!)));
+              if (sigs.size > 1) {
+                businessResult = { ok: false, reason: '同名成品菜有多个不同实例（品质/单价/菜谱不同），请指定 itemId 重新选择。', code: 'COOP_DISH_AMBIGUOUS', rollback: true };
+              } else idx = pool[0]!;
             }
           }
           const picked = idx >= 0 ? dishes[idx]! : null;
-          if (!picked) businessResult = { ok: false, reason: '成品菜格里找不到要分享的这道菜。', code: 'COOP_DISH_NOT_FOUND', rollback: true };
+          if (businessResult.ok === false) {
+            // already decided ambiguous
+          } else if (!picked) businessResult = { ok: false, reason: '成品菜格里找不到要分享的这道菜。', code: 'COOP_DISH_NOT_FOUND', rollback: true };
           else if (picked.recipeId === 'fest_whole_fish_surplus' || /^coop_dish_/.test(picked.id)) {
             businessResult = { ok: false, reason: '整鱼留余/拼桌菜不可拆份分享。', code: 'COOP_DISH_NOT_SHAREABLE', rollback: true };
           } else {
@@ -1134,25 +1614,8 @@ export function applyCoopTicket(
         const careKind = String(params.careKind ?? '').trim();
         if (careKind === 'medicine') {
           const amountYuan = COOP_MEDICINE_PRICE_CENTS / 100; // 强制固定 28 元，绝不信自报金额
-          let guardCommit: ((st: LifeState) => void) | undefined;
-          if (matchedPreauth?.reservationId) {
-            const consumed = consumeCuriosityReservationCents(state as any, matchedPreauth.reservationId, COOP_MEDICINE_PRICE_CENTS, nowMs);
-            if (consumed <= 0 && ctx.idleWindow) {
-              // 预占可能已释放/已消费，按当前护栏再核一次
-              if (ctx.guardSpend) {
-                const g = ctx.guardSpend(amountYuan, 'care_sick_out');
-                if (!g.ok) businessResult = { ok: false, reason: g.reason, code: 'CURIOSITY_GUARD_BLOCKED', rollback: true };
-                else guardCommit = g.idle ? g.commit : undefined;
-              }
-            }
-          } else if (ctx.idleWindow) {
-            if (!ctx.guardSpend) businessResult = { ok: false, reason: '无法证明可信来源，拒绝自主付费。', code: 'COOP_UNTRUSTED_SOURCE', rollback: true };
-            else {
-              const g = ctx.guardSpend(amountYuan, 'care_sick_out');
-              if (!g.ok) businessResult = { ok: false, reason: g.reason, code: 'CURIOSITY_GUARD_BLOCKED', rollback: true };
-              else guardCommit = g.idle ? g.commit : undefined;
-            }
-          }
+          const fr = consumeFrozenCoopAuthorization(state, matchedPreauth, COOP_MEDICINE_PRICE_CENTS, nowMs);
+          if (!fr.ok) businessResult = { ok: false, reason: fr.reason, code: fr.code, rollback: true };
           if (businessResult.ok) {
             if (Math.max(0, Number(state.money.ownCash ?? 0)) + 1e-9 < amountYuan) {
               businessResult = { ok: false, reason: '自有资金不足 28 元药费（严禁动用零花钱）。', code: 'COOP_INSUFFICIENT_OWN_CASH', rollback: true };
@@ -1160,7 +1623,6 @@ export function applyCoopTicket(
               const deb = debitWallet(state, { amount: amountYuan, scope: 'own_only', countAsSpent: true });
               if (!deb.ok) businessResult = { ok: false, reason: '自有资金不足 28 元药费。', code: 'COOP_INSUFFICIENT_OWN_CASH', rollback: true };
               else {
-                if (guardCommit) guardCommit(state);
                 const escrowPayload = { kind: 'money', amountCents: COOP_MEDICINE_PRICE_CENTS, purpose: 'medicine' };
                 const digest = coopEscrowDigest(escrowPayload);
                 s.duoCoopEscrow[opId] = {
@@ -1180,15 +1642,33 @@ export function applyCoopTicket(
           else {
             const dishes = state.cookedDishes ?? [];
             let idx = -1;
-            for (let i = 0; i < dishes.length; i += 1) {
-              const d = dishes[i]!;
-              if (d.qty <= 0 || !COOP_WARM_SOUP_RECIPE_IDS.has(d.recipeId)) continue;
-              if (d.id.toLowerCase() === itemId || d.recipeId.toLowerCase() === itemId || d.recipeId.toLowerCase() === dishName
-                || d.name.toLowerCase() === dishName || d.name.toLowerCase() === itemId || (dishName && d.name.toLowerCase().includes(dishName))) {
-                idx = i; break;
+            if (itemId) {
+              idx = dishes.findIndex((d) => d.qty > 0 && COOP_WARM_SOUP_RECIPE_IDS.has(d.recipeId) && !/^coop_dish_/.test(d.id) && d.id.toLowerCase() === itemId);
+            } else {
+              const hits: number[] = [];
+              for (let i = 0; i < dishes.length; i += 1) {
+                const d = dishes[i]!;
+                if (d.qty <= 0 || !COOP_WARM_SOUP_RECIPE_IDS.has(d.recipeId) || /^coop_dish_/.test(d.id)) continue;
+                if (d.name.toLowerCase() === dishName || d.recipeId.toLowerCase() === dishName) hits.push(i);
+              }
+              let pool = hits;
+              if (!pool.length) {
+                for (let i = 0; i < dishes.length; i += 1) {
+                  const d = dishes[i]!;
+                  if (d.qty <= 0 || !COOP_WARM_SOUP_RECIPE_IDS.has(d.recipeId) || /^coop_dish_/.test(d.id)) continue;
+                  if (d.name.toLowerCase().includes(dishName)) pool.push(i);
+                }
+              }
+              if (pool.length === 1) idx = pool[0]!;
+              else if (pool.length > 1) {
+                const sigs = new Set(pool.map((i) => itemSignature('cooked_dish', dishes[i]!)));
+                if (sigs.size > 1) businessResult = { ok: false, reason: '同名热汤有多个不同实例，请指定 itemId 重新选择。', code: 'COOP_DISH_AMBIGUOUS', rollback: true };
+                else idx = pool[0]!;
               }
             }
-            if (idx < 0) businessResult = { ok: false, reason: '没有符合热汤白名单的成品菜可端去照料。', code: 'COOP_SOUP_NOT_FOUND', rollback: true };
+            if (!businessResult.ok) {
+              // ambiguous already set
+            } else if (idx < 0) businessResult = { ok: false, reason: '没有符合热汤白名单的成品菜可端去照料。', code: 'COOP_SOUP_NOT_FOUND', rollback: true };
             else {
               const clone = cloneAndSplitOne(dishes as any[], idx, 'qty');
               if (!clone) businessResult = { ok: false, reason: '热汤拆份失败。', code: 'COOP_DISH_SPLIT_FAILED', rollback: true };
@@ -1215,27 +1695,12 @@ export function applyCoopTicket(
           if (!Number.isInteger(rawAmt) || rawAmt < 1 || rawAmt > 100) {
             businessResult = { ok: false, reason: '礼金必须为正整数 1..100 元。', code: 'COOP_INVALID_GIFT_AMOUNT', rollback: true };
           } else {
-            let guardCommit: ((st: LifeState) => void) | undefined;
-            if (matchedPreauth?.reservationId) {
-              const consumed = consumeCuriosityReservationCents(state as any, matchedPreauth.reservationId, rawAmt * 100, nowMs);
-              if (consumed <= 0 && ctx.idleWindow && ctx.guardSpend) {
-                const g = ctx.guardSpend(rawAmt, 'gift_roommate_out');
-                if (!g.ok) businessResult = { ok: false, reason: g.reason, code: 'CURIOSITY_GUARD_BLOCKED', rollback: true };
-                else guardCommit = g.idle ? g.commit : undefined;
-              }
-            } else if (ctx.idleWindow) {
-              if (!ctx.guardSpend) businessResult = { ok: false, reason: '无法证明可信来源，拒绝自主付费。', code: 'COOP_UNTRUSTED_SOURCE', rollback: true };
-              else {
-                const g = ctx.guardSpend(rawAmt, 'gift_roommate_out');
-                if (!g.ok) businessResult = { ok: false, reason: g.reason, code: 'CURIOSITY_GUARD_BLOCKED', rollback: true };
-                else guardCommit = g.idle ? g.commit : undefined;
-              }
-            }
+            const fr = consumeFrozenCoopAuthorization(state, matchedPreauth, rawAmt * 100, nowMs);
+            if (!fr.ok) businessResult = { ok: false, reason: fr.reason, code: fr.code, rollback: true };
             if (businessResult.ok) {
               const deb = debitWallet(state, { amount: rawAmt, scope: 'own_only', countAsSpent: true });
               if (!deb.ok) businessResult = { ok: false, reason: '自有资金不足，赠礼未扣款。', code: 'COOP_INSUFFICIENT_OWN_CASH', rollback: true };
               else {
-                if (guardCommit) guardCommit(state);
                 const escrowPayload = { kind: 'money', amountCents: rawAmt * 100, purpose: 'gift_cash' };
                 const digest = coopEscrowDigest(escrowPayload);
                 s.duoCoopEscrow[opId] = {
@@ -1250,9 +1715,15 @@ export function applyCoopTicket(
           }
         } else if (giftKind === 'item') {
           const slot = findOwnedItemSlot(state, params);
-          const block = slot ? isGiftableOwnedItem(state, slot.item, slot.category) : '找不到可赠送的物品。';
-          if (!slot || block) businessResult = { ok: false, reason: block || '找不到可赠送的物品。', code: 'COOP_GIFT_ITEM_INVALID', rollback: true };
-          else {
+          const block = slot ? (slot.ambiguous || isGiftableOwnedItem(state, slot.item, slot.category)) : '找不到可赠送的物品。';
+          if (!slot || block) {
+            businessResult = {
+              ok: false,
+              reason: block || '找不到可赠送的物品。',
+              code: slot?.ambiguous ? 'COOP_GIFT_ITEM_AMBIGUOUS' : 'COOP_GIFT_ITEM_INVALID',
+              rollback: true,
+            };
+          } else {
             const clone = cloneAndSplitOne(slot.list, slot.idx, slot.field);
             if (!clone) businessResult = { ok: false, reason: '物品拆份失败。', code: 'COOP_GIFT_SPLIT_FAILED', rollback: true };
             else {
@@ -1289,10 +1760,11 @@ export function applyCoopTicket(
           businessResult = { ok: false, reason: '目标正在忙碌或睡眠中，暂不能拼桌。', code: 'COOP_TARGET_BUSY', rollback: true };
         } else if (Math.max(0, Number(state.vitals.food) || 0) >= 98) {
           businessResult = { ok: false, reason: '目标饱腹已满，吃不下拼桌菜。', code: 'COOP_TARGET_FULL', rollback: true };
-        } else if (params.city && ctx.cityName && String(params.city).replace(/市$/, '') !== String(ctx.cityName).replace(/市$/, '')) {
-          businessResult = { ok: false, reason: '拼桌双方不在同一城市。', code: 'COOP_CITY_MISMATCH', rollback: true };
-        } else if (!params.city && state.sharedLease?.townName && ctx.cityName
-          && String(state.sharedLease.townName).replace(/市$/, '') !== String(ctx.cityName).replace(/市$/, '')) {
+        } else if ((() => {
+          const srcCity = String(params.city ?? params.sourceCity ?? params.senderCity ?? params.originCity ?? '').trim();
+          if (srcCity) return Boolean(ctx.cityName && normCityName(srcCity) !== normCityName(ctx.cityName));
+          return Boolean(state.sharedLease?.townName && ctx.cityName && normCityName(state.sharedLease.townName) !== normCityName(ctx.cityName));
+        })()) {
           businessResult = { ok: false, reason: '拼桌双方不在同一城市。', code: 'COOP_CITY_MISMATCH', rollback: true };
         } else if (!dishItem || typeof dishItem !== 'object') {
           businessResult = { ok: false, reason: '拼桌托管成品菜缺失。', code: 'COOP_ESCROW_MISSING', rollback: true };
@@ -1305,31 +1777,27 @@ export function applyCoopTicket(
           state.cookedDishes = state.cookedDishes ?? [];
           state.cookedDishes = state.cookedDishes.filter((d) => d.id !== coopDishId);
           state.cookedDishes.push(dish as CookedDishItem);
+          const socialEligible = (s.duoCoopSocialMeals ?? []).filter((x: any) => x.dateKey === today).length < 2;
           const ate = applyEatCookedDish(state, String(dish.name ?? ''), now, {
             exactDishId: coopDishId,
             atHome: true,
             noAutoFinish: true,
             dateKey: today,
+            ...(socialEligible ? { coopMealSocial: { opId, dateKey: today } } : {}),
           });
           if (!ate.ok) {
             businessResult = { ok: false, reason: ate.reason ?? '拼桌进食失败。', code: 'COOP_MEAL_FAILED', rollback: true };
           } else {
-            // 每日拼桌社交上限 2 次（第 3 餐照常吃但不加社交）
-            const todaySocial = (s.duoCoopSocialMeals ?? []).filter((x: any) => x.dateKey === today);
-            let socialAdded = 0;
-            if (todaySocial.length < 2) {
-              state.vitals.social = Math.min(100, Math.max(0, Number(state.vitals.social) || 0) + 4);
-              socialAdded = 4;
-              s.duoCoopSocialMeals.push({ dateKey: today, opId, atMs: nowMs });
-            }
-            const matchedTarget = findMatchingPreauth(state, ticket, 'target', saveId, saveGen);
-            if (matchedTarget) { matchedTarget.opId = opId; matchedTarget.charged = true; matchedTarget.updatedAtMs = nowMs; }
+            // 每日拼桌社交上限 2 次：社交奖励在完食时由 state.advance 结算（第 3 餐照常吃但不加社交）。
             businessResult = {
               ok: true,
               meta: {
                 escrowDigest: ticket.escrowDigest ?? null,
                 escrowPayload: ticket.escrowPayload ?? null,
-                targetProof: { kind: 'coop_meal_started', dishId: coopDishId, dishName: dish.name, minutes: ate.minutes ?? 20, socialAdded },
+                targetProof: {
+                  kind: 'coop_meal_started', dishId: coopDishId, dishName: dish.name,
+                  minutes: ate.minutes ?? 20, socialAdded: socialEligible ? 4 : 0, socialDeferred: socialEligible,
+                },
               },
             };
           }
@@ -1339,12 +1807,14 @@ export function applyCoopTicket(
         const curEpisode = sickEpisodeIdOf(state, now);
         if (!curEpisode) {
           businessResult = { ok: false, reason: '目标当前没有活跃的生病病次，照料失效拒收。', code: 'COOP_NOT_SICK', rollback: true };
-        } else if (expectedEpisode && expectedEpisode !== curEpisode) {
+        } else if (!expectedEpisode) {
+          businessResult = { ok: false, reason: '照料执行缺少期望病次 expectedSickEpisodeId，拒绝新执行。', code: 'COOP_SICK_EPISODE_MISSING', rollback: true };
+        } else if (expectedEpisode !== curEpisode) {
           businessResult = { ok: false, reason: `病次不匹配（期望 ${expectedEpisode}，当前 ${curEpisode}），换病/痊愈后拒收。`, code: 'COOP_SICK_EPISODE_MISMATCH', rollback: true };
         } else {
-          const localToday = localDateKey(now);
+          const serviceToday = today;
           const sc = state.sickCare;
-          if (sc?.dayKey === localToday && sc.count >= 1) {
+          if (sc?.dayKey === serviceToday && sc.count >= 1) {
             businessResult = { ok: false, reason: '今日照料次数已用尽（含与真人共用的每日 1 次上限）。', code: 'COOP_DAILY_LIMIT', rollback: true };
           } else {
             const isMedicine = srcPayloadIsMedicine(ticket);
@@ -1368,12 +1838,10 @@ export function applyCoopTicket(
               recovered: recoveredNow,
             };
             state.sickCare = {
-              dayKey: localToday,
-              count: (state.sickCare?.dayKey === localToday ? state.sickCare.count : 0) + 1,
+              dayKey: serviceToday,
+              count: (state.sickCare?.dayKey === serviceToday ? state.sickCare.count : 0) + 1,
               history: [...(state.sickCare?.history ?? []), historyItem].slice(-20),
             };
-            const matchedTarget = findMatchingPreauth(state, ticket, 'target', saveId, saveGen);
-            if (matchedTarget) { matchedTarget.opId = opId; matchedTarget.charged = true; matchedTarget.updatedAtMs = nowMs; }
             businessResult = {
               ok: true,
               meta: {
@@ -1411,10 +1879,17 @@ export function applyCoopTicket(
           }
         }
       } else if (actionType === 'help_farm') {
+        const srcCity = String(params.city ?? params.sourceCity ?? params.senderCity ?? params.originCity ?? '').trim();
+        const srcUnavailable = params.sourceAtHome === false || params.sourceAwake === false || params.initiatorSleeping === true || params.initiatorAtHome === false;
         if (isAsleep(state, now) || isBusy(state, now)) {
           businessResult = { ok: false, reason: '目标正在忙/睡眠，无法代浇菜地。', code: 'COOP_TARGET_BUSY', rollback: true };
-        } else if (ctx.atHome === false) {
+        } else if (ctx.atHome !== true) {
           businessResult = { ok: false, reason: '目标不在家，拒绝代浇菜地。', code: 'COOP_NOT_AT_HOME', rollback: true };
+        } else if (srcUnavailable) {
+          businessResult = { ok: false, reason: '发起方当前不满足清醒居家，拒绝代浇菜地。', code: 'COOP_SOURCE_UNAVAILABLE', rollback: true };
+        } else if ((srcCity && ctx.cityName && normCityName(srcCity) !== normCityName(ctx.cityName))
+          || (state.sharedLease?.townName && ctx.cityName && normCityName(state.sharedLease.townName) !== normCityName(ctx.cityName))) {
+          businessResult = { ok: false, reason: '互助双方不在同一城市，拒绝代浇菜地。', code: 'COOP_CITY_MISMATCH', rollback: true };
         } else {
           const plots = state.farm?.plots ?? [];
           const wateredIds: string[] = [];
@@ -1444,8 +1919,18 @@ export function applyCoopTicket(
       } else if (actionType === 'help_pet') {
         const petsState = state.dlcCompanion?.pets;
         const owned = petsState?.owned ?? [];
-        const strictHome = ctx.strictHome !== false && ctx.atHome !== false;
-        if (!owned.length) {
+        const strictHome = ctx.strictHome !== false && ctx.atHome === true;
+        const srcCity = String(params.city ?? params.sourceCity ?? params.senderCity ?? params.originCity ?? '').trim();
+        if (ctx.companionEnabled === false) {
+          businessResult = { ok: false, reason: '伴宠模块已关闭，拒绝代照宠物。', code: 'COOP_COMPANION_DISABLED', rollback: true };
+        } else if (isAsleep(state, now) || isBusy(state, now)) {
+          businessResult = { ok: false, reason: '目标正在忙/睡眠，无法代照宠物。', code: 'COOP_TARGET_BUSY', rollback: true };
+        } else if (ctx.atHome !== true) {
+          businessResult = { ok: false, reason: '目标不在家，拒绝代照宠物。', code: 'COOP_NOT_AT_HOME', rollback: true };
+        } else if ((srcCity && ctx.cityName && normCityName(srcCity) !== normCityName(ctx.cityName))
+          || (state.sharedLease?.townName && ctx.cityName && normCityName(state.sharedLease.townName) !== normCityName(ctx.cityName))) {
+          businessResult = { ok: false, reason: '互助双方不在同一城市，拒绝代照宠物。', code: 'COOP_CITY_MISMATCH', rollback: true };
+        } else if (!owned.length) {
           businessResult = { ok: false, reason: '目标没有居家宠物可代照。', code: 'COOP_NO_PETS', rollback: true };
         } else if (petsState?.boarding?.active || !strictHome || petSitterTakeover(state, ctx.journey as any, nowMs)) {
           businessResult = { ok: false, reason: '外出托管/非居家/已接管状态，拒绝代照宠。', code: 'COOP_PET_TAKEOVER', rollback: true };
@@ -1453,6 +1938,9 @@ export function applyCoopTicket(
           const day = today;
           const cared: Array<{ id: string; name: string; fed: boolean; played: boolean; downgraded?: boolean }> = [];
           for (const pet of owned) {
+            const careKey = `${pet.id}:${day}`;
+            // 同一只宠物同一服务日只允许一次代照实工（缺粮降级陪玩后再次下工不重复计工/发奖）。
+            if (state.duoCoopPetCare?.[careKey]) continue;
             const fedToday = (pet.fedDays ?? []).includes(day);
             const playedToday = pet.lastPetAtMs !== undefined && coopLocalDateOfMs(pet.lastPetAtMs) === day;
             if (fedToday && playedToday) continue;
@@ -1479,12 +1967,10 @@ export function applyCoopTicket(
             }
             if (fed || played) {
               pet.intimacy = Math.min(100, Math.round((pet.intimacy + (fed ? 3 : 0) + (played ? 6 : 0)) * 100) / 100);
-              state.duoCoopPetCare![`${opId}:${pet.id}:${day}`] = { opId, petId: pet.id, day, fed, played, downgraded, atMs: nowMs };
+              state.duoCoopPetCare![careKey] = { opId, petId: pet.id, day, fed, played, downgraded, atMs: nowMs };
               cared.push({ id: pet.id, name: pet.name, fed, played, ...(downgraded ? { downgraded: true } : {}) });
             }
           }
-          const matchedTarget = findMatchingPreauth(state, ticket, 'target', saveId, saveGen);
-          if (matchedTarget) { matchedTarget.opId = opId; matchedTarget.charged = true; matchedTarget.updatedAtMs = nowMs; }
           if (cared.length === 0) {
             businessResult = { ok: false, reason: '今日宠物都已被照顾，零实工。', code: 'COOP_ZERO_WORK', workDoneCount: 0, rollback: true };
           } else {
@@ -1506,24 +1992,28 @@ export function applyCoopTicket(
       }
       const escrow = s.duoCoopEscrow[opId];
       const expectedDigest = ticket.escrowDigest ?? escrow?.escrowDigest ?? null;
-      if (!escrow && !ticket.escrowPayload) {
-        businessResult = { ok: false, reason: '找不到原托管记录，拒绝无凭据退款。', code: 'COOP_ESCROW_MISSING', rollback: true };
-      } else if (escrow && expectedDigest && escrow.escrowDigest && expectedDigest !== escrow.escrowDigest) {
+      if (!escrow) {
+        businessResult = { ok: false, reason: '找不到本机原托管记录，拒绝无凭据退款（票面载荷不能凭空造资产）。', code: 'COOP_ESCROW_MISSING', rollback: true };
+      } else if (expectedDigest && escrow.escrowDigest && expectedDigest !== escrow.escrowDigest) {
         businessResult = { ok: false, reason: '退款摘要与托管摘要不一致，拒绝退款。', code: 'COOP_ESCROW_DIGEST_MISMATCH', rollback: true };
       } else {
-        const payload = escrow?.escrowPayload ?? ticket.escrowPayload;
+        const payload = escrow.escrowPayload ?? ticket.escrowPayload;
         const restored = restoreEscrowAsset(state, payload, opId);
         if (!restored.ok) businessResult = { ok: false, reason: restored.reason ?? '退款资产还原失败。', code: 'COOP_REFUND_RESTORE_FAILED', rollback: true };
         else {
-          // 原桶跨日冲正：若该单曾消耗闲暇预占，按原消费日桶退回一次
-          const pre = Object.values(s.duoCoopPreauths).find((p: any) => p.opId === opId && p.charged) as any;
-          if (pre && !pre.refunded && payload?.kind === 'money') {
-            const cents = Math.max(0, Math.round(Number(payload.amountCents) || 0));
-            if (cents > 0) refundCuriositySpendCents(state as any, String(pre.envelope?.originDateKey ?? today), cents);
+          // 仅对本单原桶实际消费金额幂等冲正；未入桶（非闲暇窗/无该单实际消费）绝不减原日桶。
+          const pre = findPreauthByOpId(state, opId);
+          if (pre && payload?.kind === 'money' && !pre.frozen?.bucketRefunded) {
+            const f = pre.frozen;
+            const cents = Math.max(0, Math.round(Number(f?.bucketedCents) || 0));
+            if (f && f.idle && cents > 0) {
+              const bucketDate = f.bucketDateKey || pre.envelope.originDateKey;
+              refundCuriositySpendCents(state as any, bucketDate, cents);
+            }
+            if (f) { f.bucketRefunded = true; f.bucketedCents = 0; }
             pre.refunded = true;
             if (pre.reservationId) {
-              const rsv = findCuriosityReservation(state as any, pre.reservationId);
-              if (rsv) { rsv.remainingCents = 0; rsv.status = 'released'; }
+              releaseCuriosityReservation(state as any, pre.reservationId, nowMs);
             }
           }
           delete s.duoCoopEscrow[opId];
@@ -1597,6 +2087,14 @@ export function applyCoopTicket(
     return { ok: false, receipt: rec, outcome: 'rejected', businessRejected: true, reason: businessResult.reason, code: businessResult.code };
   }
 
+  // 首次 out/in 成功才把预占记为已消费并绑定 opId（失败回滚路径已恢复原预占）。
+  if ((stage === 'out' || stage === 'in') && execPreauth) {
+    if (!execPreauth.opId || execPreauth.opId === opId) {
+      execPreauth.opId = opId;
+      execPreauth.charged = true;
+      execPreauth.updatedAtMs = nowMs;
+    }
+  }
   // 成功：落永久 committed 决策 + 可重投回执
   if (stage !== 'refund' && stage !== 'reward') {
     s.duoCoopDecisions[dkey] = {
@@ -1643,6 +2141,7 @@ export function readCoopActionsFile(dataDir: string): {
   tickets: CoopStageTicket[];
   ackedTicketIds: string[];
   ackedSeqs: number[];
+  ackedReceipts: Array<{ ticketId: string; receiptSeq?: number | null }>;
   reconcileHold: boolean;
   reconcileHoldReason?: string;
   effectiveFloor?: number;
@@ -1656,11 +2155,18 @@ export function readCoopActionsFile(dataDir: string): {
     const tickets = Array.isArray(raw.tickets) ? raw.tickets as CoopStageTicket[] : [];
     const ackedTicketIds = Array.isArray(raw.ackedTicketIds) ? raw.ackedTicketIds.map(String) : [];
     const ackedSeqs = Array.isArray(raw.ackedSeqs) ? raw.ackedSeqs.map(Number).filter((n: number) => Number.isFinite(n)) : [];
+    const ackedReceipts = Array.isArray(raw.ackedReceipts)
+      ? raw.ackedReceipts.filter((x: any) => x && typeof x === 'object' && typeof x.ticketId === 'string').map((x: any) => ({
+          ticketId: String(x.ticketId),
+          ...(Number.isFinite(Number(x.receiptSeq)) && Number(x.receiptSeq) > 0 ? { receiptSeq: Number(x.receiptSeq) } : { receiptSeq: null }),
+        }))
+      : [];
     return {
       ...(raw.hubMeta && typeof raw.hubMeta === 'object' ? { hubMeta: raw.hubMeta } : {}),
       tickets,
       ackedTicketIds,
       ackedSeqs,
+      ackedReceipts,
       reconcileHold: raw.reconcileHold === true,
       ...(typeof raw.reconcileHoldReason === 'string' ? { reconcileHoldReason: raw.reconcileHoldReason } : {}),
       ...(Number.isFinite(Number(raw.effectiveFloor)) ? { effectiveFloor: Number(raw.effectiveFloor) } : {}),
@@ -1695,30 +2201,78 @@ export function readDuoCoopGuardFile(dataDir: string): LifeCoopGuardView | null 
   }
 }
 
+function atomicWriteReplace(file: string, content: string): boolean {
+  const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    writeFileSync(tmp, content, 'utf8');
+    // 直接 rename 覆盖：失败时旧文件保持完整（绝不先删旧文件再改名）。
+    renameSync(tmp, file);
+    return true;
+  } catch {
+    try { if (existsSync(tmp)) rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    return false;
+  }
+}
+
+/** 当前主档权威序号与隔离状态（供对外发布，绝不以 outbox 历史最大值代替）。 */
+export function coopMainSaveView(state: LifeState, dataDir?: string): {
+  saveInstanceId: string;
+  saveGeneration: number;
+  stateSeq: number;
+  quarantined: boolean;
+  quarantineReason?: string;
+  repairPending: boolean;
+} {
+  const id = coopSaveIdentity(state, dataDir);
+  const s = state as any;
+  const q = s.duoCoopQuarantine;
+  return {
+    saveInstanceId: id.saveInstanceId,
+    saveGeneration: id.saveGeneration,
+    stateSeq: Math.max(0, Math.floor(Number(s.duoCoopStateSeq) || 0)),
+    quarantined: Boolean(q && typeof q === 'object'),
+    ...(q && typeof q === 'object' && q.reason ? { quarantineReason: String(q.reason) } : {}),
+    repairPending: s.duoCoopGuardRepairPending === true,
+  };
+}
+
 export function writeDuoCoopGuardFile(dataDir: string, state: LifeState, nowMs = Date.now()): string | null {
   if (!dataDir) return null;
   try {
     const id = coopSaveIdentity(state, dataDir);
+    const s = state as any;
+    const actualSeq = Math.max(0, Math.floor(Number(s.duoCoopStateSeq) || 0));
+    const prev = readDuoCoopGuardFile(dataDir);
+    if (prev && prev.saveInstanceId === id.saveInstanceId && prev.saveGeneration === id.saveGeneration && prev.stateSeq > actualSeq) {
+      s.duoCoopQuarantine = {
+        reason: `写 guard 前发现主档序号低于既有 guard（stateSeq=${actualSeq} < guard=${prev.stateSeq}）`,
+        atMs: nowMs,
+        detail: 'BACKUP_ROLLBACK_QUARANTINE',
+      };
+    }
+    const q = s.duoCoopQuarantine;
     const payload = {
       protocolVersion: COOP_PROTOCOL_VERSION,
       schemaVersion: COOP_SCHEMA_VERSION,
       saveInstanceId: id.saveInstanceId,
       saveGeneration: id.saveGeneration,
-      stateSeq: Math.max(0, Math.floor(Number((state as any).duoCoopStateSeq) || 0)),
+      stateSeq: actualSeq,
+      ...(prev && prev.saveInstanceId === id.saveInstanceId && prev.saveGeneration === id.saveGeneration && prev.stateSeq > actualSeq
+        ? { observedHigherGuardSeq: prev.stateSeq }
+        : {}),
+      ...(q && typeof q === 'object' ? { quarantined: true, quarantineReason: String((q as any).reason ?? '') } : {}),
       updatedAtMs: nowMs,
     };
-    const prev = readDuoCoopGuardFile(dataDir);
-    if (prev && prev.saveInstanceId === payload.saveInstanceId && prev.saveGeneration === payload.saveGeneration) {
-      payload.stateSeq = Math.max(payload.stateSeq, prev.stateSeq);
-    }
     mkdirSync(dataDir, { recursive: true });
     const fp = join(dataDir, COOP_GUARD_FILE);
-    const tmp = `${fp}.tmp-${process.pid}-${nowMs.toString(36)}`;
-    writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
-    try { rmSync(fp, { force: true }); } catch { /* ignore */ }
-    renameSync(tmp, fp);
+    if (!atomicWriteReplace(fp, JSON.stringify(payload, null, 2))) {
+      s.duoCoopGuardRepairPending = true;
+      return null;
+    }
+    if (s.duoCoopGuardRepairPending === true) s.duoCoopGuardRepairPending = false;
     return fp;
   } catch {
+    try { (state as any).duoCoopGuardRepairPending = true; } catch { /* ignore */ }
     return null;
   }
 }
@@ -1733,6 +2287,7 @@ export function writeDuoCoopReceiptsFile(
   try {
     const id = coopSaveIdentity(state, dataDir);
     const s = ensureCoopCollections(state);
+    const actualSeq = Math.max(0, Math.floor(Number(s.duoCoopStateSeq) || 0));
     const unacked = s.duoCoopOutbox.filter((r: any) => r && r.acked !== true);
     const bySeq = new Map<string, CoopReceiptRecord>();
     const keyOf = (r: CoopReceiptRecord) => (Number(r.receiptSeq) > 0
@@ -1743,27 +2298,20 @@ export function writeDuoCoopReceiptsFile(
       bySeq.set(keyOf(r), r);
     }
     const receipts = [...bySeq.values()].sort((a, b) => Number(a.receiptSeq) - Number(b.receiptSeq) || String(a.ticketId).localeCompare(String(b.ticketId)));
+    // 绝不保留历史 receipts 文件里的旧高水位：只写当前主档权威序号。
     const payload = {
       protocolVersion: COOP_PROTOCOL_VERSION,
       schemaVersion: COOP_SCHEMA_VERSION,
       updatedAtMs: nowMs,
       saveInstanceId: id.saveInstanceId,
       saveGeneration: id.saveGeneration,
-      stateSeq: Math.max(0, Math.floor(Number(s.duoCoopStateSeq) || 0)),
+      stateSeq: actualSeq,
+      ...(s.duoCoopQuarantine && typeof s.duoCoopQuarantine === 'object' ? { quarantined: true, quarantineReason: String((s.duoCoopQuarantine as any).reason ?? '') } : {}),
       receipts,
     };
-    try {
-      const prev = JSON.parse(readFileSync(join(dataDir, COOP_RECEIPTS_FILE), 'utf8')) as Record<string, any>;
-      if (prev && String(prev.saveInstanceId ?? '') === id.saveInstanceId && Number(prev.saveGeneration) === id.saveGeneration) {
-        payload.stateSeq = Math.max(payload.stateSeq, Math.max(0, Math.floor(Number(prev.stateSeq) || 0)));
-      }
-    } catch { /* ignore */ }
     mkdirSync(dataDir, { recursive: true });
     const fp = join(dataDir, COOP_RECEIPTS_FILE);
-    const tmp = `${fp}.tmp-${process.pid}-${nowMs.toString(36)}`;
-    writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
-    try { rmSync(fp, { force: true }); } catch { /* ignore */ }
-    renameSync(tmp, fp);
+    if (!atomicWriteReplace(fp, JSON.stringify(payload, null, 2))) return null;
     return fp;
   } catch {
     return null;
@@ -1771,7 +2319,7 @@ export function writeDuoCoopReceiptsFile(
 }
 
 /**
- * 三方水位核对：stateSeq vs guard 文件 vs receipts 文件 vs hubSeenMaxSeq。
+ * 三方水位核对：stateSeq vs guard 文件 vs receipts 文件 vs hubSeenMaxSeq / actions 下界。
  * 任何回退/错代/缺口都进入持久隔离，只报 reconcile_hold，严禁业务执行/封票/退款/发奖。
  */
 export function evaluateLifeCoopGuard(
@@ -1830,11 +2378,21 @@ export function evaluateLifeCoopGuard(
     };
     return { hold: true, reason: String(s.duoCoopQuarantine.reason), code: 'BACKUP_ROLLBACK_QUARANTINE', quarantined: true };
   }
+  const floor = Number(opts?.actionsFile?.effectiveFloor);
+  if (Number.isFinite(floor) && floor > localSeq) {
+    s.duoCoopQuarantine = {
+      reason: `主档序号低于 Hub actions 下界（stateSeq=${localSeq} < effectiveFloor=${floor}）`,
+      atMs: Date.now(),
+      detail: 'BACKUP_ROLLBACK_QUARANTINE',
+    };
+    return { hold: true, reason: String(s.duoCoopQuarantine.reason), code: 'BACKUP_ROLLBACK_QUARANTINE', quarantined: true };
+  }
   if (opts?.actionsFile?.reconcileHold || opts?.actionsReconcileHold) {
     return { hold: true, reason: opts.actionsFile?.reconcileHoldReason || 'Duo/Hub 报 reconcile_hold，保持对账隔离。', code: 'COOP_RECONCILE_HOLD' };
   }
   return { hold: false };
 }
+
 
 export function buildReconcileHoldReceipts(state: LifeState, tickets: readonly CoopStageTicket[], ctx: LifeCoopContext): CoopReceiptRecord[] {
   const id = coopSaveIdentity(state);
@@ -1876,16 +2434,18 @@ export function processCoopActionsFile(
   const s = ensureCoopCollections(state);
   const id = coopSaveIdentity(state, dataDir);
   const actions = readCoopActionsFile(dataDir);
-  if (!actions) return { changed: false, processed: 0, hold: false, receipts: [], actionsFound: false };
-  // 稀疏 ACK：只标记明确确认的 ticketId/seq；未确认的（含空洞）绝不裁剪。
-  if (actions.ackedTicketIds.length || actions.ackedSeqs.length) {
-    const idSet = new Set(actions.ackedTicketIds);
-    const seqSet = new Set(actions.ackedSeqs);
-    for (const r of s.duoCoopOutbox) {
-      if (!r || r.acked === true) continue;
-      if (idSet.has(String(r.ticketId)) || seqSet.has(Number(r.receiptSeq))) r.acked = true;
+  if (!actions) {
+    // 即使没有 actions 文件，只要本机 guard/receipts/水位出现回退/错代，也必须隔离并停止发布。
+    const ge = evaluateLifeCoopGuard(state, dataDir, { actionsFile: null });
+    if (ge.hold) {
+      return {
+        changed: Boolean(ge.quarantined), processed: 0, hold: true,
+        reason: ge.reason, receipts: [], actionsFound: false,
+      };
     }
+    return { changed: false, processed: 0, hold: false, receipts: [], actionsFound: false };
   }
+  // 水位/隔离核对先于一切 ACK：隔离或 hold 时零 ACK、零执行。
   const guardEval = evaluateLifeCoopGuard(state, dataDir, { actionsFile: actions });
   if (guardEval.hold) {
     const holdReceipts = buildReconcileHoldReceipts(state, actions.tickets, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration });
@@ -1898,31 +2458,70 @@ export function processCoopActionsFile(
       actionsFound: true,
     };
   }
+  let changed = false;
+  // 稀疏 ACK：先核库/档代/票号/序号，全部匹配才标记；只 ACK 明确确认的条目，未确认（含空洞）绝不裁剪。
+  const ackPairs: Array<{ ticketId: string; seq?: number }> = [];
+  if (actions.ackedReceipts.length) {
+    for (const p of actions.ackedReceipts) {
+      ackPairs.push({ ticketId: p.ticketId, ...(p.receiptSeq ? { seq: Number(p.receiptSeq) } : {}) });
+    }
+  } else if (actions.ackedTicketIds.length || actions.ackedSeqs.length) {
+    for (const tid of actions.ackedTicketIds) ackPairs.push({ ticketId: tid });
+    for (const seq of actions.ackedSeqs) ackPairs.push({ ticketId: '', seq: Number(seq) });
+  }
+  if (ackPairs.length) {
+    for (const r of s.duoCoopOutbox) {
+      if (!r || r.acked === true) continue;
+      if (r.executorSaveId && r.executorSaveId !== id.saveInstanceId) continue;
+      if (Number(r.executorSaveGen) > 0 && Number(r.executorSaveGen) !== id.saveGeneration) continue;
+      const hit = ackPairs.some((p) => {
+        if (p.seq !== undefined && Number(r.receiptSeq) !== p.seq) return false;
+        if (p.ticketId && String(r.ticketId) !== p.ticketId) return false;
+        return Boolean(p.ticketId) || p.seq !== undefined;
+      });
+      if (hit) {
+        r.acked = true;
+        changed = true;
+      }
+    }
+  }
   if (actions.effectiveFloor !== undefined && actions.effectiveFloor > 0) {
-    s.duoCoopHubSeenMaxSeq = Math.max(Number(s.duoCoopHubSeenMaxSeq) || 0, Math.floor(actions.effectiveFloor));
-    if (s.duoCoopHubSeenMaxSeq > (Number(s.duoCoopStateSeq) || 0)) {
-      // 立即二次核对：高水位高于主档则隔离，不执行任何票
-      s.duoCoopQuarantine = {
-        reason: `主档序号低于 Hub 已见高水位（stateSeq=${Number(s.duoCoopStateSeq) || 0} < effectiveFloor=${s.duoCoopHubSeenMaxSeq}）`,
-        atMs: ctx.now.getTime(),
-        detail: 'BACKUP_ROLLBACK_QUARANTINE',
-      };
-      const holdReceipts = buildReconcileHoldReceipts(state, actions.tickets, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration });
-      return { changed: true, processed: 0, hold: true, reason: String(s.duoCoopQuarantine.reason), receipts: holdReceipts, actionsFound: true };
+    const nextSeen = Math.max(Number(s.duoCoopHubSeenMaxSeq) || 0, Math.floor(actions.effectiveFloor));
+    if (nextSeen !== Number(s.duoCoopHubSeenMaxSeq || 0)) {
+      s.duoCoopHubSeenMaxSeq = nextSeen;
+      changed = true;
     }
   }
   let processed = 0;
   const receipts: CoopReceiptRecord[] = [];
   for (const t of actions.tickets) {
     if (!t || typeof t !== 'object' || !t.ticketId) continue;
+    // 旧档代/旧清档发件箱隔离：明确指向其它 saveId/Generation 的票直接跳过，不落资产不写回执。
+    const ex = t.executor ?? {};
+    const exId = String(ex.executorSaveId ?? t.preauthEnvelope?.initiatorSaveId ?? '').trim();
+    const exGen = Number(ex.executorSaveGen ?? t.preauthEnvelope?.initiatorSaveGen ?? 0);
+    if ((exId && exId !== id.saveInstanceId) || (Number.isFinite(exGen) && exGen > 0 && exGen !== id.saveGeneration)) {
+      continue;
+    }
     // 已 ACK 的同票不再重复执行
     const ackedAlready = s.duoCoopOutbox.some((r: any) => r && r.acked === true && r.ticketId === t.ticketId && r.stage === t.stage);
     if (ackedAlready) continue;
-    const res = applyCoopTicket(state, t, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration });
-    processed += 1;
-    receipts.push(res.receipt);
+    try {
+      const res = applyCoopTicket(state, t, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration });
+      processed += 1;
+      receipts.push(res.receipt);
+    } catch (e) {
+      stateRef = state;
+      const rec = ticketBaseReceipt(t, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration }, 'rejected', {
+        reason: `票据处理异常：${e instanceof Error ? e.message : String(e)}`,
+        code: 'COOP_TICKET_EXCEPTION',
+      });
+      pushReceipt(state, rec);
+      receipts.push(rec);
+      processed += 1;
+    }
   }
-  return { changed: processed > 0, processed, hold: false, receipts, actionsFound: true };
+  return { changed: changed || processed > 0, processed, hold: false, receipts, actionsFound: true };
 }
 
 export const COOP_ACTION_FILE = COOP_ACTIONS_FILE;
