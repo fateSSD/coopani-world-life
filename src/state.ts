@@ -4745,9 +4745,20 @@ export function returnStallUnsoldStock(
         foodGain: Math.max(0, Number(it.foodGain) || 0),
         funGain: Math.max(0, Number(it.funGain) || 0),
         tier: it.tier ?? 'simple',
+        ...(typeof it.energyGain === 'number' ? { energyGain: it.energyGain } : {}),
+        ...(typeof it.cleanGain === 'number' ? { cleanGain: it.cleanGain } : {}),
         ...(it.quality ? { quality: it.quality } : {}),
         ...(it.qualityLabel ? { qualityLabel: it.qualityLabel } : {}),
-        cookedAt: now.toISOString(),
+        cookedAt: it.cookedAt || now.toISOString(),
+        ...(it.cuisineId ? { cuisineId: it.cuisineId } : {}),
+        ...(it.customRecipe ? { customRecipe: true } : {}),
+        ...(it.mealAllocation ? { mealAllocation: it.mealAllocation } : {}),
+        ...(it.skipMealBuff ? { skipMealBuff: true } : {}),
+        ...(it.fromShop ? { fromShop: it.fromShop } : {}),
+        ...(it.makerName ? { makerName: it.makerName } : {}),
+        ...(it.orderId ? { orderId: it.orderId } : {}),
+        ...(it.source ? { source: it.source } : {}),
+        ...(it.owner ? { owner: it.owner } : {}),
       });
       parts.push(`成品菜「${it.name}」×${take}`);
     } else if (it.kind === 'work') {

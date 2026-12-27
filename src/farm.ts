@@ -666,9 +666,21 @@ export interface StallReturnItem {
   recipeId?: string;
   foodGain?: number;
   funGain?: number;
+  energyGain?: number;
+  cleanGain?: number;
   tier?: CookedDishItem['tier'];
   quality?: CookedDishItem['quality'];
   qualityLabel?: string;
+  cookedAt?: string;
+  cuisineId?: CookedDishItem['cuisineId'];
+  customRecipe?: boolean;
+  mealAllocation?: CookedDishItem['mealAllocation'];
+  skipMealBuff?: boolean;
+  fromShop?: string;
+  makerName?: string;
+  orderId?: string;
+  source?: CookedDishItem['source'];
+  owner?: string;
   /** work（作品仓）用 */
   jobId?: string;
   jobName?: string;
@@ -1231,8 +1243,20 @@ export function consumeCookedDish(
       foodGain: d.foodGain,
       funGain: d.funGain,
       tier: d.tier,
+      ...(typeof d.energyGain === 'number' ? { energyGain: d.energyGain } : {}),
+      ...(typeof d.cleanGain === 'number' ? { cleanGain: d.cleanGain } : {}),
       ...(d.quality ? { quality: d.quality } : {}),
       ...(d.qualityLabel ? { qualityLabel: d.qualityLabel } : {}),
+      ...(d.cookedAt ? { cookedAt: d.cookedAt } : {}),
+      ...(d.cuisineId ? { cuisineId: d.cuisineId } : {}),
+      ...(d.customRecipe ? { customRecipe: true } : {}),
+      ...(d.mealAllocation ? { mealAllocation: d.mealAllocation } : {}),
+      ...(d.skipMealBuff ? { skipMealBuff: true } : {}),
+      ...(d.fromShop ? { fromShop: d.fromShop } : {}),
+      ...(d.makerName ? { makerName: d.makerName } : {}),
+      ...(d.orderId ? { orderId: d.orderId } : {}),
+      ...(d.source ? { source: d.source } : {}),
+      ...(d.owner ? { owner: d.owner } : {}),
       ...(d.nonResellable ? { nonResellable: true } : {}),
     });
     sources.push(`自制${d.qualityLabel ? `【${d.qualityLabel}】` : ''}「${d.name}」×${take}`);
@@ -1312,9 +1336,21 @@ export function normStallReturnItems(raw: unknown): StallReturnItem[] {
       ...(typeof o.recipeId === 'string' && o.recipeId ? { recipeId: o.recipeId } : {}),
       ...(Number.isFinite(Number(o.foodGain)) ? { foodGain: Math.max(0, Number(o.foodGain)) } : {}),
       ...(Number.isFinite(Number(o.funGain)) ? { funGain: Math.max(0, Number(o.funGain)) } : {}),
+      ...(typeof o.energyGain === 'number' && Number.isFinite(o.energyGain) && o.energyGain >= 0 ? { energyGain: o.energyGain } : {}),
+      ...(typeof o.cleanGain === 'number' && Number.isFinite(o.cleanGain) && o.cleanGain >= 0 ? { cleanGain: o.cleanGain } : {}),
       ...(o.tier === 'simple' || o.tier === 'chef' || o.tier === 'feast' ? { tier: o.tier } : {}),
       ...(o.quality === 'common' || o.quality === 'good' || o.quality === 'fine' || o.quality === 'exquisite' ? { quality: o.quality } : {}),
       ...(typeof o.qualityLabel === 'string' && o.qualityLabel ? { qualityLabel: o.qualityLabel } : {}),
+      ...(typeof o.cookedAt === 'string' && o.cookedAt ? { cookedAt: o.cookedAt } : {}),
+      ...(typeof o.cuisineId === 'string' && COOKED_CUISINE_IDS.has(o.cuisineId) ? { cuisineId: o.cuisineId as CookedDishItem['cuisineId'] } : {}),
+      ...(o.customRecipe === true ? { customRecipe: true } : {}),
+      ...(o.mealAllocation && typeof o.mealAllocation === 'object' && !Array.isArray(o.mealAllocation) ? { mealAllocation: o.mealAllocation } : {}),
+      ...(o.skipMealBuff === true ? { skipMealBuff: true } : {}),
+      ...(typeof o.fromShop === 'string' && o.fromShop ? { fromShop: o.fromShop } : {}),
+      ...(typeof o.makerName === 'string' && o.makerName ? { makerName: o.makerName } : {}),
+      ...(typeof o.orderId === 'string' && o.orderId ? { orderId: o.orderId } : {}),
+      ...(o.source === 'shop' || o.source === 'stall' || o.source === 'market' || o.source === 'cook' ? { source: o.source } : {}),
+      ...(typeof o.owner === 'string' && o.owner ? { owner: o.owner } : {}),
       ...(typeof o.jobId === 'string' && o.jobId ? { jobId: o.jobId } : {}),
       ...(typeof o.jobName === 'string' && o.jobName ? { jobName: o.jobName } : {}),
       ...(typeof o.domain === 'string' && o.domain ? { domain: o.domain } : {}),
