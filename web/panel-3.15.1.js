@@ -8773,15 +8773,19 @@ const panels = {
                     }
                   } else if (k === 'main_meal') {
                     for (const m of (shopPickers.mealInventory || [])) {
+                      if (!m.batchKey) continue;
+                      const cost = `成本 ¥${Math.round(m.unitCost)}/份`;
+                      const gains = `饱腹+${m.foodGain}、娱乐+${m.funGain}`;
                       opts.push({
-                        key: `inv:meal:${m.recipeId}:${m.quality}:${Math.round(m.unitCost)}`,
+                        key: `inv:meal:${m.batchKey}`,
+                        mealBatchKey: m.batchKey,
                         group: 'inv',
-                        label: `📦 [${m.qualityLabel}] ${m.name}（余${m.qty}份 · 扣成品菜 0 自有币）`,
+                        label: `📦 ${cost} · 余${m.qty}份 [${m.qualityLabel}] ${m.name}（${gains}）`,
                         itemName: m.name,
                         quality: m.quality,
                         suggestedPrice: m.suggestedPrice || 22,
                         maxStock: m.qty,
-                        costHint: `直接消耗成品菜格【${m.qualityLabel}】「${m.name}」，不扣自有资金；下架按未售数量退回菜格。`,
+                        costHint: `「${m.qualityLabel}·${m.name}」本批制作${cost}，可供 ${m.qty} 份（成品${gains}）。上架只扣本批成品，不再扣钱。单价是每份售价（鲸），下架只退未售份数。`,
                         effectSummary: m.effectSummary,
                       });
                     }
@@ -8869,14 +8873,17 @@ const panels = {
                     }
                   }
                   if (!currentOpts.some((o) => o.key === shopDraft.choiceKey)) {
-                    if (shopDraft.kind === 'produce' && shopDraft.choiceKey.startsWith('inv:produce:')) {
+                    const expiredMeal = shopDraft.kind === 'main_meal' && shopDraft.choiceKey.startsWith('inv:meal:');
+                    if (expiredMeal || (shopDraft.kind === 'produce' && shopDraft.choiceKey.startsWith('inv:produce:'))) {
                       const expired = el('option', null, '原批次已用完或发生变化，请重新选批');
                       expired.value = '';
                       expired.disabled = true;
                       sourceSel.append(expired);
                       sourceSel.value = '';
                       addItBtn.disabled = true;
-                      previewBox.textContent = '上架前请重新选择农产批次，不会自动改扣其他库存。';
+                      previewBox.textContent = expiredMeal
+                        ? '上架前请重新选择成品菜批次，不会自动改扣其他库存或改用现备。'
+                        : '上架前请重新选择农产批次，不会自动改扣其他库存。';
                       return;
                     }
                     shopDraft.choiceKey = currentOpts[0].key;
@@ -8920,6 +8927,7 @@ const panels = {
                     quality: picked.quality,
                     sourceMode: resolvedSourceMode,
                     ...(picked.produceBatchKey ? { produceBatchKey: picked.produceBatchKey } : {}),
+                    ...(picked.mealBatchKey ? { mealBatchKey: picked.mealBatchKey } : {}),
                     ...(picked.workOutputId && resolvedSourceMode !== 'recipe' ? { workOutputId: picked.workOutputId } : {}),
                     unitPrice: Math.max(1, Math.min(999, Number(itPrice.value) || picked.suggestedPrice || 16)),
                     stock: Math.max(1, Math.min(99, Number(itStock.value) || 3)),

@@ -9,7 +9,7 @@
  * - 零导入 state.ts，防止循环依赖（由 state.ts 统一 re-export）。
  */
 
-import { addCookedDishEntry, addPantryItem, inferIngredientId, isOutputQualityId, type PantryItem } from './farm.ts';
+import { addCookedDishEntry, addPantryItem, cookedDishStackKey, inferIngredientId, isOutputQualityId, type CookedDishItem, type PantryItem } from './farm.ts';
 import { computeMoodBaselineOpts, applyMoodFacetDelta, computeTotalMood, type MoodFacets } from './mood-facets.ts';
 import { DLC_CUISINE_RECIPES, type CuisineId } from './cuisines.ts';
 import {
@@ -154,6 +154,24 @@ export function shopProduceBatchKey(p: PantryItem): string {
     p.origin, p.unitCost, p.quality, p.freshVeg, p.acquiredAt]);
 }
 
+/** 按菜格退回时的合堆规则选批。行号和余量可变，原库存耗尽后同名新锅不能接替旧选择。 */
+export function shopMealBatches(dishes: CookedDishItem[], legacyTool = false) {
+  const groups = new Map<string, CookedDishItem[]>();
+  for (const d of dishes) {
+    if (!(d.qty > 0) || d.nonResellable) continue;
+    // 未标品质的旧菜在小店和菜格的默认品质不同。面板按实际上架品质分开，未选批的工具沿用原分组。
+    const key = (legacyTool ? '' : marketQuality(d.quality) + '|') + cookedDishStackKey(d);
+    const rows = groups.get(key);
+    if (rows) rows.push(d);
+    else groups.set(key, [d]);
+  }
+  return Array.from(groups, ([key, rows]) => ({
+    batchKey: JSON.stringify([key, rows.map(d => JSON.stringify([d.id, d.cookedAt])).sort()]),
+    qty: rows.reduce((sum, d) => sum + d.qty, 0),
+    rows,
+  }));
+}
+
 /** 缺省才允许取默认品类。两个入口都保留显式空值、类型错误和别名冲突。 */
 export function shopListingArgs(raw: Record<string, unknown>, outer: Record<string, unknown> = {}) {
   const field = (...values: unknown[]) => {
@@ -165,11 +183,13 @@ export function shopListingArgs(raw: Record<string, unknown>, outer: Record<stri
   const id = field(raw.itemId, raw.item_id, outer.stall_id);
   const mode = field(raw.sourceMode, raw.source_mode, outer.sourceMode, outer.source_mode);
   const batch = field(raw.produceBatchKey, raw.produce_batch_key, outer.produceBatchKey, outer.produce_batch_key);
+  const meal = field(raw.mealBatchKey, raw.meal_batch_key, outer.mealBatchKey, outer.meal_batch_key);
   const sourceMode: 'recipe' | 'inventory' | null | undefined =
     mode === undefined || mode === 'recipe' || mode === 'inventory' ? mode : null;
   return {
     sourceMode,
     produceBatchKey: batch === undefined ? undefined : typeof batch === 'string' ? batch : '',
+    mealBatchKey: meal === undefined ? undefined : typeof meal === 'string' ? meal : '',
     itemKind: kind === undefined ? undefined : typeof kind === 'string' ? kind.trim().toLowerCase() : '',
     itemId: id === undefined ? undefined : typeof id === 'string' ? id.trim() : '',
     stock: number(field(raw.stock, outer.stock)),

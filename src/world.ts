@@ -95,7 +95,7 @@ import {
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, recordUsageReceiptOnComplete, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
   applyMainMealEffectOnEat,
   FISH_SHOP_TYPES, FISH_SHOP_SIZE_TIERS, SHOP_GIG_GENRES, findFishShopType, sanitizeShopName, normalizeServerShopQuality,
-  SHOP_KIND_LABELS, registeredShopType, isShopItemKind, shopListingArgs, shopProduceBatchKey, canReturnShopStock,
+  SHOP_KIND_LABELS, registeredShopType, isShopItemKind, shopListingArgs, shopProduceBatchKey, shopMealBatches, canReturnShopStock,
   applyShopVisitEffects, buildMyShopSummary, describeShopItemEffect, isDrinkWorkbenchRecipe, buildShopListingRecipeMeta,
   syncDlcEstateToggle,
   defaultDlcEstateState,
@@ -15515,6 +15515,7 @@ export class LifeWorld implements World {
       workOutputId?: string;
       sourceMode?: 'inventory' | 'recipe' | null;
       produceBatchKey?: string;
+      mealBatchKey?: string;
       penetrationOverride?: number;
       gigId?: string;
       mode?: string;
@@ -15531,7 +15532,7 @@ export class LifeWorld implements World {
     },
     now: Date,
     generation: number,
-    opts?: { keepOwnCacheOnEmpty?: boolean },
+    opts?: { keepOwnCacheOnEmpty?: boolean; fromPanel?: boolean },
   ): Promise<{ ok: boolean; text: string }> {
     if (op === 'list' || op === 'list_gigs') {
       return this.execShopOpInner(op, params, now, generation, opts);
@@ -15561,6 +15562,7 @@ export class LifeWorld implements World {
       workOutputId?: string;
       sourceMode?: 'inventory' | 'recipe' | null;
       produceBatchKey?: string;
+      mealBatchKey?: string;
       penetrationOverride?: number;
       gigId?: string;
       mode?: string;
@@ -15577,7 +15579,7 @@ export class LifeWorld implements World {
     },
     now: Date,
     generation: number,
-    opts?: { keepOwnCacheOnEmpty?: boolean },
+    opts?: { keepOwnCacheOnEmpty?: boolean; fromPanel?: boolean },
   ): Promise<{ ok: boolean; text: string }> {
     if (!this.isHubMode()) {
       return { ok: false, text: '需连接 Hub v1 总服（鲸市）才可查看或经营跨鱼「鱼的小店」。' };
@@ -16175,7 +16177,8 @@ export class LifeWorld implements World {
         }
         for (const d of rb.cookedDishes ?? []) {
           const dishes = this.state.cookedDishes ??= [];
-          const prior = d.id && dishes.find(x => x.id === d.id);
+          const prior = d.id && dishes.find(x => x.id === d.id && marketQuality(x.quality) === marketQuality(d.quality)
+            && cookedDishStackKey(x) === cookedDishStackKey(d as CookedDishItem));
           if (prior) prior.qty += d.qty;
           else if (d.id) dishes.push(d as (typeof dishes)[number]);
           else addCookedDishEntry(dishes, {
@@ -16352,6 +16355,10 @@ export class LifeWorld implements World {
         if (needQty > 0) {
           if (params.produceBatchKey !== undefined && (itemKind !== 'produce' || !params.produceBatchKey || params.sourceMode === 'recipe')) {
             return { ok: false, text: '所选农产批次与货源不符，请刷新小店后重新选择。未扣货或备料。' };
+          }
+          if (params.mealBatchKey !== undefined && (itemKind !== 'main_meal' || !params.mealBatchKey
+            || params.sourceMode === 'recipe' || params.workOutputId || isFreshPrepMealSlot || source === false)) {
+            return { ok: false, text: '所选成品菜批次与货源不符，请刷新小店后重新选择或另开货位。未扣货或备料。' };
           }
           const refusal = pendingCraftRefusal(this.state, itemName);
           if (itemKind === 'craft') {
@@ -16597,9 +16604,22 @@ export class LifeWorld implements World {
             const dishesPool = params.sourceMode === 'recipe'
               ? []
               : (this.state.cookedDishes ?? []).filter((d) => d.qty > 0 && !d.nonResellable);
-            let matchedDishes = dishesPool.filter((d) => d.name === itemName);
-            if (matchedDishes.length === 0) {
-              matchedDishes = dishesPool.filter((d) => d.name.includes(itemName) || itemName.includes(d.name));
+            let matchedDishes: CookedDishItem[];
+            if (params.mealBatchKey !== undefined) {
+              const selected = shopMealBatches(dishesPool).find(b => b.batchKey === params.mealBatchKey);
+              if (!selected || selected.rows.some(d => d.name !== itemName
+                || (params.quality !== undefined && params.quality !== marketQuality(d.quality)))) {
+                return { ok: false, text: '所选成品菜批次已用完或发生变化，请刷新后重新选择。未扣货，也不会改用现备。' };
+              }
+              if (selected.qty < needQty) {
+                return { ok: false, text: `所选成品菜批次仅剩 ${selected.qty} 份，需要 ${needQty} 份。请减少数量或另选批次，未从其他批次补足，也不会改用现备。` };
+              }
+              matchedDishes = selected.rows;
+            } else {
+              matchedDishes = dishesPool.filter((d) => d.name === itemName);
+              if (!matchedDishes.length) {
+                matchedDishes = dishesPool.filter((d) => d.name.includes(itemName) || itemName.includes(d.name));
+              }
             }
             const distinctDishes = new Set(matchedDishes.map((d) => `${d.recipeId}|${d.name}`));
             if (distinctDishes.size > 1) {
@@ -16685,7 +16705,7 @@ export class LifeWorld implements World {
               if (availSlotDishes < needQty) {
                 return {
                   ok: false,
-                  text: `货位「${lockedMealName}」已锁定${OUTPUT_QUALITY_META[lockedQuality].label}成品菜批次，同菜谱同品质同成本可用成品仅有 ${availSlotDishes} 份（需补 ${needQty} 份），禁止混批或现备替换。`,
+                  text: `货位「${lockedMealName}」已锁定${OUTPUT_QUALITY_META[lockedQuality].label}成品菜批次，同菜谱同品质同成本可用成品仅有 ${availSlotDishes} 份（需补 ${needQty} 份），禁止混批或现备替换。请重新选择原批次或另开货位。`,
                 };
               }
               matchedDishes = slotDishes;
@@ -16702,16 +16722,11 @@ export class LifeWorld implements World {
                 const reqQ = marketQuality(params.quality);
                 batchPool = matchedDishes.filter((d) => marketQuality(d.quality) === reqQ);
               }
-              const mealBatches = new Map<string, typeof batchPool>();
-              for (const d of batchPool) {
-                const mk = cookedDishStackKey(d);
-                const arr = mealBatches.get(mk) ?? [];
-                arr.push(d);
-                mealBatches.set(mk, arr);
+              const mealBatches = shopMealBatches(batchPool, !opts?.fromPanel && !params.mealBatchKey);
+              if (opts?.fromPanel && mealBatches.length > 1) {
+                return { ok: false, text: '有多批同名成品菜，请刷新小店后重新选批。未扣货或备料。' };
               }
-              const eligibleMealBatch = Array.from(mealBatches.values()).find(
-                (arr) => arr.reduce((s, d) => s + d.qty, 0) >= needQty,
-              );
+              const eligibleMealBatch = mealBatches.find(b => b.qty >= needQty)?.rows;
               if (!eligibleMealBatch) {
                 return {
                   ok: false,
@@ -19961,6 +19976,7 @@ export class LifeWorld implements World {
             seatCount?: number;
             sourceMode?: 'inventory' | 'recipe' | null;
             produceBatchKey?: string;
+            mealBatchKey?: string;
             scope?: string;
             town_id?: string;
             townId?: string;
@@ -27398,12 +27414,14 @@ export class LifeWorld implements World {
               }, mergedMarket.workbenches),
               sourceMode: 'recipe' as const,
             })),
-          mealInventory: (this.state.cookedDishes ?? [])
-            .filter((d) => d.qty > 0 && !d.nonResellable)
-            .map((d) => ({
+          mealInventory: shopMealBatches(this.state.cookedDishes ?? [])
+            .map(({ batchKey, qty, rows: [d] }) => ({
+              batchKey,
               recipeId: d.recipeId,
               name: d.name,
-              qty: d.qty,
+              qty,
+              foodGain: d.foodGain,
+              funGain: d.funGain,
               quality: marketQuality(d.quality),
               qualityLabel: OUTPUT_QUALITY_META[marketQuality(d.quality)].label,
               unitCost: d.unitCost,
@@ -28070,6 +28088,7 @@ export class LifeWorld implements World {
             },
             now,
             generation,
+            { fromPanel: true },
           );
           const okMsg = method === 'listShops'
             ? `已拉取鱼的小店目录：当前缓存 ${this.townShopsCache.length} 家、涉及 ${this.townShopsTowns.length || new Set(this.townShopsCache.map((sp) => sp.townId)).size} 座城市（本城 ${this.marketDiscoveryCounts().shopCount} 家），可在下方按城市筛选${this.myShopTownNotice ? `；${this.myShopTownNotice}` : ''}。`
