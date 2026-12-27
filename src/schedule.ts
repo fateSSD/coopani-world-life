@@ -68,7 +68,7 @@ export interface ScheduleState {
   minOwnCashForTravel: number;
   /** 自定义类日常的人工打勾：dateKey → routineId。 */
   dailyChecks: Record<string, string[]>;
-  /** 已提醒过的键（近 200 条），幂等防重。 */
+  /** 幂等提醒键。近 200 条之外保留仍有效的单次项和近期周模板记录，兼容越额旧档。 */
   remindedKeys: string[];
   /** 最近一次做过睡前复盘的当地日。 */
   reviewedDay?: string | null;
@@ -101,6 +101,19 @@ function machineDay(instant: Date): string {
   return `${instant.getFullYear()}-${p(instant.getMonth() + 1)}-${p(instant.getDate())}`;
 }
 
+function calendarFormatter(tz: string): Intl.DateTimeFormat | undefined {
+  let fmt = zoneFormatters.get(tz);
+  if (!fmt) {
+    try {
+      fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+    } catch {
+      return undefined;
+    }
+    zoneFormatters.set(tz, fmt);
+  }
+  return fmt;
+}
+
 /**
  * 把给定瞬时精确换算到给定时区的 `YYYY-MM-DD`。没有有效时区（或时区名非法）才退回机器本地钟。
  */
@@ -109,15 +122,8 @@ export function dateKeyForInstantInZone(instant: Date, timezone?: string | null)
   if (!tz) return machineDay(instant);
   const ms = instant.getTime();
   if (!Number.isFinite(ms)) return machineDay(instant);
-  let fmt = zoneFormatters.get(tz);
-  if (!fmt) {
-    try {
-      fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
-    } catch {
-      return machineDay(instant);
-    }
-    zoneFormatters.set(tz, fmt);
-  }
+  const fmt = calendarFormatter(tz);
+  if (!fmt) return machineDay(instant);
   const parts = fmt.formatToParts(instant);
   const get = (t: Intl.DateTimeFormatPartTypes): string => parts.find((p) => p.type === t)?.value ?? '';
   return `${get('year')}-${get('month')}-${get('day')}`;
@@ -282,12 +288,17 @@ export function normalizeSchedule(raw: unknown): ScheduleState {
   const min = Number(o.minOwnCashForTravel);
   s.minOwnCashForTravel = Number.isFinite(min) && min > 0 ? Math.round(min * 100) / 100 : 0;
   if (o.dailyChecks && typeof o.dailyChecks === 'object' && !Array.isArray(o.dailyChecks)) {
-    for (const [k, list] of Object.entries(o.dailyChecks as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) {
+    const custom = new Set(s.routines.filter((r) => r.category === 'custom').map((r) => r.id));
+    for (const [k, list] of Object.entries(o.dailyChecks as Record<string, unknown>)) {
       if (!isDateKey(k) || !Array.isArray(list)) continue;
-      s.dailyChecks[k] = [...new Set(list.map((x) => clip(x, 64)).filter((x) => ID_RE.test(x)))].slice(0, 60);
+      const ids = [...new Set(list.map((x) => clip(x, 64)).filter((x) => custom.has(x)))];
+      if (ids.length) s.dailyChecks[k] = ids;
     }
   }
-  if (Array.isArray(o.remindedKeys)) s.remindedKeys = [...new Set(o.remindedKeys.map((x) => clip(x, 160)).filter(Boolean))].slice(-SCHEDULE_MAX_REMINDED);
+  if (Array.isArray(o.remindedKeys)) {
+    s.remindedKeys = [...new Set(o.remindedKeys.map((x) => clip(x, 160)).filter(Boolean))];
+    trimReminderKeys(s);
+  }
   if (isDateKey(o.reviewedDay)) s.reviewedDay = o.reviewedDay;
   return s;
 }
@@ -407,7 +418,8 @@ export function isTravelEventMatched(
 /** 未来安排跟随 ENV 的当地钟。历史完工仍由 resolveZone 和开工时的时区归日。 */
 export function planningZone(state: LifeState, journey?: ScheduleJourney | null): string | undefined {
   if (journey?.installed === false || journey?.clockStale) return undefined;
-  return journey?.installed ? journey.cityTz?.trim() || undefined : resolveZone(state, journey);
+  const zone = journey?.installed ? journey.cityTz?.trim() : resolveZone(state, journey);
+  return zone && calendarFormatter(zone) ? zone : undefined;
 }
 
 export function compareScheduled(a: ScheduleEvent, b: ScheduleEvent): number {
@@ -453,37 +465,72 @@ export function scheduleDay(state: LifeState, now: Date, journey: ScheduleJourne
 /* 提醒 / 晨间摘要 / 睡前复盘                                          */
 /* ------------------------------------------------------------------ */
 
-function remember(state: LifeState, key: string): boolean {
-  const sched = state.schedule!;
-  if (sched.remindedKeys.includes(key)) return false;
-  sched.remindedKeys.push(key);
-  sched.remindedKeys = sched.remindedKeys.slice(-SCHEDULE_MAX_REMINDED);
-  return true;
+// 旧档可能有超过 200 条同时到期。只截尾会每分钟丢掉下一条待去重的键。
+function trimReminderKeys(s: ScheduleState): void {
+  if (s.remindedKeys.length <= SCHEDULE_MAX_REMINDED) return;
+  const live = new Set(s.events.map((e) => `e:${e.id}:${e.dateKey}`));
+  const routines = new Set(s.routines.map((r) => r.id));
+  const recent = new Map<string, number>();
+  for (let i = s.remindedKeys.length - 1; i >= 0; --i) {
+    const key = s.remindedKeys[i]!;
+    const match = /^(morning|r:([A-Za-z0-9_-]+)):\d{4}-\d{2}-\d{2}$/.exec(key);
+    if (!match || (match[2] && !routines.has(match[2]))) continue;
+    const count = recent.get(match[1]!) ?? 0;
+    if (count < 2) {
+      live.add(key);
+      recent.set(match[1]!, count + 1);
+    }
+  }
+  // 活跃记录不占普通历史的名额，否则大批到期可能挤掉先到的纪念日预告。
+  let excess = s.remindedKeys.filter((key) => !live.has(key)).length - SCHEDULE_MAX_REMINDED;
+  if (excess > 0) s.remindedKeys = s.remindedKeys.filter((key) => live.has(key) || excess-- <= 0);
 }
 
-/**
- * 到点提醒：带 `remindTime` 且未完成/未暂挂的项推一句。返回要推的句子；已提醒过的不再返回。
- */
-export function dueScheduleReminders(state: LifeState, day: ScheduleDay, journey?: ScheduleJourney | null): string[] {
-  const out: string[] = [];
+/** 队列只保留键与计划时刻。待投递时重算候选，按当天仍有效的键取最新内容。 */
+export interface ScheduleReminder {
+  key: string;
+  time: string;
+  text: string;
+}
+
+export function scheduleReminderItems(state: LifeState, day: ScheduleDay, journey?: ScheduleJourney | null): ScheduleReminder[] {
+  const out: ScheduleReminder[] = [];
   for (const r of day.routines) {
     if (!r.remindTime || r.status !== 'pending' || day.hhmm < r.remindTime) continue;
-    if (remember(state, `r:${r.id}:${day.dateKey}`)) {
-      const isCustom = state.schedule?.routines.find((x) => x.id === r.id)?.category === 'custom';
-      if (isCustom) {
-        out.push(`【日程提醒 ${r.remindTime}】「${r.title}」（${r.sourceLabel}·自定义日常，编号 ${r.id}）。自行安排，做完可用 life_intent(topic="schedule", action="done", id="${r.id}") 勾掉。`);
-      } else {
-        out.push(`【日程提醒 ${r.remindTime}】「${r.title}」（${r.categoryLabel}）。按状态安排，做完自动打勾。`);
-      }
-    }
+    const isCustom = state.schedule?.routines.find((x) => x.id === r.id)?.category === 'custom';
+    out.push({
+      key: `r:${r.id}:${day.dateKey}`, time: r.remindTime,
+      text: isCustom
+        ? `【日程提醒 ${r.remindTime}】「${r.title}」（${r.sourceLabel}·自定义日常，编号 ${r.id}）。自行安排，做完可用 life_intent(topic="schedule", action="done", id="${r.id}") 勾掉。`
+        : `【日程提醒 ${r.remindTime}】「${r.title}」（${r.categoryLabel}）。按状态安排，做完自动打勾。`,
+    });
   }
   for (const e of day.events) {
     if (!e.remindTime || e.done || isTravelEventMatched(e, journey) || day.hhmm < e.remindTime) continue;
-    if (remember(state, `e:${e.id}:${day.dateKey}`)) {
-      out.push(`【日程提醒 ${e.remindTime}】「${e.title}」（${scheduleSource(e)}·${e.kindLabel}，编号 ${e.id}）。自行决定，办完或顺延用 life_intent(topic="schedule", action="done" 或 "postpone", id="${e.id}")。`);
-    }
+    out.push({
+      key: `e:${e.id}:${day.dateKey}`, time: e.remindTime,
+      text: `【日程提醒 ${e.remindTime}】「${e.title}」（${scheduleSource(e)}·${e.kindLabel}，编号 ${e.id}）。自行决定，办完或顺延用 life_intent(topic="schedule", action="done" 或 "postpone", id="${e.id}")。`,
+    });
   }
   return out;
+}
+
+export function consumeScheduleReminders(state: LifeState, items: ScheduleReminder[]): string[] {
+  const sched = state.schedule!;
+  const sent = new Set(sched.remindedKeys);
+  const lines: string[] = [];
+  for (const { key, text } of items) {
+    if (sent.has(key)) continue;
+    sent.add(key);
+    sched.remindedKeys.push(key);
+    lines.push(text);
+  }
+  if (lines.length) trimReminderKeys(sched);
+  return lines;
+}
+
+export function dueScheduleReminders(state: LifeState, day: ScheduleDay, journey?: ScheduleJourney | null): string[] {
+  return consumeScheduleReminders(state, scheduleReminderItems(state, day, journey));
 }
 
 export function scheduleMorningSummary(day: ScheduleDay): string {
@@ -501,11 +548,17 @@ export function scheduleMorningSummary(day: ScheduleDay): string {
 }
 
 /** 早晨只借用已有的醒来通知。当天再醒不重发，已有到点提醒的条目不复述。 */
-export function morningOnce(state: LifeState, day: ScheduleDay): string {
-  if (day.hhmm >= '21:00' || !remember(state, 'morning:' + day.dateKey)) return '';
-  const sent = (kind: string, id: string) => state.schedule!.remindedKeys.includes(`${kind}:${id}:${day.dateKey}`);
-  const routines = day.routines.filter((r) => !sent('r', r.id));
-  const events = day.events.filter((e) => !sent('e', e.id));
+export function morningOnce(state: LifeState, day: ScheduleDay, queued?: ReadonlyMap<string, string>): string {
+  const key = 'morning:' + day.dateKey;
+  if (day.hhmm >= '21:00' || state.schedule!.remindedKeys.includes(key)) return '';
+  state.schedule!.remindedKeys.push(key);
+  trimReminderKeys(state.schedule!);
+  const sent = (kind: string, id: string, time?: string | null) => {
+    const key = `${kind}:${id}:${day.dateKey}`;
+    return state.schedule!.remindedKeys.includes(key) || (time && time <= day.hhmm && queued?.get(key) === time);
+  };
+  const routines = day.routines.filter((r) => !sent('r', r.id, r.remindTime));
+  const events = day.events.filter((e) => !sent('e', e.id, e.remindTime));
   const summary = !events.length && !routines.length && !day.override && (day.events.length || day.routines.length)
     ? '今日日程：到点事项已单独提醒。'
     : scheduleMorningSummary({ ...day, routines, events });
@@ -650,14 +703,16 @@ export function importantDates(
 }
 
 /** 重要日期提前 1 天提醒（幂等）；`targetDateKey === null` 的同行约定不提醒也不标格。 */
-export function dueImportantDateReminders(state: LifeState, today: string, dates: ImportantDate[]): string[] {
-  const out: string[] = [];
+export function importantReminderItems(today: string, dates: ImportantDate[]): ScheduleReminder[] {
   const tomorrow = shiftDateKey(today, 1);
-  for (const d of dates) {
-    if (d.dateKey !== tomorrow) continue;
-    if (remember(state, `d:${d.kind}:${d.title}:${d.dateKey}`)) out.push(`明天是「${d.title}」的日子，记得提前准备一下。`);
-  }
-  return out;
+  return dates.filter((d) => d.dateKey === tomorrow).map((d) => ({
+    key: `d:${d.kind}:${d.title}:${d.dateKey}`, time: '',
+    text: `明天是「${d.title}」的日子，记得提前准备一下。`,
+  }));
+}
+
+export function dueImportantDateReminders(state: LifeState, today: string, dates: ImportantDate[]): string[] {
+  return consumeScheduleReminders(state, importantReminderItems(today, dates));
 }
 
 /* ------------------------------------------------------------------ */
@@ -713,6 +768,17 @@ export function eventConflict(sched: ScheduleState, title: string, dateKey: stri
 }
 
 export const FULL_CALENDAR = `日程已满（含单日覆盖共 ${SCHEDULE_MAX_EVENTS} 条），请先在日历清理旧项。`;
+/** 保留正常组合字符、表情和连接符，但不能把纯空白、控制符或零宽字符当成标题。 */
+export function validScheduleTitle(title: string): boolean {
+  return title.length <= 40 && /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{C}\p{M}\u2800]/u.test(title);
+}
+
+/** 异常旧档中编号碰撞时，不能把第一条当成用户指的那条。 */
+export function ambiguousScheduleId(sched: ScheduleState, id: string): boolean {
+  return sched.events.filter((e) => e.kind !== 'day_override' && e.id === id).length
+    + sched.routines.filter((r) => r.id === id).length > 1;
+}
+
 const WRITE_HELP = '单次用 action=add_event，传 what 和当地 when=YYYY-MM-DD[ HH:mm]。每周用 action=add_routine，when 如 1,3 19:00（周日为 0）。';
 
 /** 只改日程。宿主确认保存成功后才能交付成功回执。 */
@@ -730,6 +796,9 @@ export function applyScheduleIntent(
   // 兼容旧版 drop:true + id；混有新增字段时只给写法，绝不误删。
   const legacyDrop = args.action === undefined && args.drop === true && Object.keys(args).every((k) => ['topic', 'drop', 'id'].includes(k));
   const action = legacyDrop ? 'drop' : args.action ?? 'list';
+  if (typeof args.id === 'string' && ambiguousScheduleId(sched, args.id)) {
+    return fail('旧档中有多条日程共用这个编号，无法唯一定位，请按日期核对。');
+  }
   const findEvent = (id: unknown) => sched.events.find((e) => e.kind !== 'day_override' && e.id === id);
   const query = (text: string): ScheduleIntentResult => ({ ok: true, readOnly: true, text: `仅查询，未新增。${text}` });
   switch (action) {
@@ -742,19 +811,27 @@ export function applyScheduleIntent(
         const done = e.doneAtMs != null || (e.dateKey === day.dateKey && isTravelEventMatched(e, ctx.journey));
         return `${eventStamp(e)} ${e.title}·${scheduleSource(e)}${done ? '·已完成' : ''}`;
       };
-      const routineLine = (r: ScheduleRoutine) => `${r.title} ${routineStamp(r)}·${scheduleSource(r)}${r.enabled ? '' : '·已停用'}`;
+      const routineLine = (r: ScheduleRoutine, key: string) => {
+        const current = key === day.dateKey ? day.routines.find((x) => x.id === r.id) : undefined;
+        const override = sched.events.find((e) => e.dateKey === key && e.kind === 'day_override');
+        const suspended = current ? current.status === 'suspended'
+          : routineSuspension(r, override?.overrideMode ?? null, { sick: false, tired: false, away: false }) !== null;
+        const status = !r.enabled ? '已停用' : !r.weekdays.includes(new Date(key + 'T00:00:00Z').getUTCDay()) ? '未安排'
+          : suspended ? '已暂挂' : routineDone(state, r, key) ? '已完成' : key < day.dateKey ? '无完成记录' : '待完成';
+        return `${r.title} ${routineStamp(r)}·${scheduleSource(r)}·${key} ${status}`;
+      };
       if (args.id !== undefined) {
         if (typeof args.id !== 'string' || !args.id || args.when !== undefined) return fail('请按编号 id 或日期 when 单独查询。');
         const ev = findEvent(args.id);
         const r = sched.routines.find((x) => x.id === args.id);
-        return query(`${clock}。${ev ? eventLine(ev) : r ? routineLine(r) : '找不到这条日程。'}`);
+        return query(`${clock}。${ev ? eventLine(ev) : r ? routineLine(r, day.dateKey) : '找不到这条日程。'}`);
       }
       if (args.when !== undefined) {
         const key = parseWhen(args.when)?.dateKey;
         if (!key) return fail('查询日期请用当地 YYYY-MM-DD。');
         const wd = new Date(`${key}T00:00:00Z`).getUTCDay();
         const rows = sched.events.filter((e) => e.dateKey === key).sort(compareScheduled).map(eventLine);
-        const weekly = sched.routines.filter((r) => r.enabled && r.weekdays.includes(wd)).map(routineLine);
+        const weekly = sched.routines.filter((r) => r.weekdays.includes(wd)).map((r) => routineLine(r, key));
         return query(`${clock}。${key}：${rows.join('；') || '无单日安排'}${weekly.length ? '\n周模板（实际按当日状态暂挂）：' + weekly.join('；') : ''}`);
       }
       const week = scheduleWeek(state, day.dateKey, ctx.journey);
@@ -765,7 +842,7 @@ export function applyScheduleIntent(
       return query([
         clock, scheduleMorningSummary(day), `今天至未来 7 天未完：${week.slice(0, 16).join('；') || '暂无安排'}${week.length > 16 ? '（仅列前16项）' : ''}`,
         todayCustomIds && `今日可勾自定义日常：${todayCustomIds}`,
-        templates.length ? `其他自定义周模板：${brief(templates.map(routineLine), 6)}` : '',
+        templates.length ? `其他自定义周模板：${brief(templates.map((r) => routineLine(r, day.dateKey)), 6)}` : '',
         '其他日期或编号用 action=list 加 when=YYYY-MM-DD 或 id。',
         `当前自有资金出游门槛：${sched.minOwnCashForTravel > 0 ? `${sched.minOwnCashForTravel} 元` : '不限制'}。`,
       ].filter(Boolean).join('\n'));
@@ -776,7 +853,7 @@ export function applyScheduleIntent(
         return fail('仅可新增待办或每周自定义日常，不能覆盖已有安排、设置单日覆盖或修改自动打勾规则。' + WRITE_HELP);
       }
       const what = typeof args.what === 'string' ? args.what.replace(/\s+/g, ' ').trim() : '';
-      if (!what || what.length > 40) return fail('事项 what 需要 1–40 字。' + WRITE_HELP);
+      if (!validScheduleTitle(what)) return fail('事项 what 需要 1–40 字的可见内容。' + WRITE_HELP);
       if (args.note !== undefined && typeof args.note !== 'string') return fail('备注需要是文字。');
       const source = args.source;
       if (source !== undefined && source !== 'agreement' && source !== 'self') return fail('用户约定用 agreement，自订安排用 self。');

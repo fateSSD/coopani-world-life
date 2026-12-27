@@ -1092,6 +1092,8 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-empty-recovery { padding: 14px 12px; border-radius: 10px; border: 1px dashed var(--border-soft); background: var(--bg-canvas); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .lf-readonly-foot { margin: 10px 2px 2px; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
 .lf-chip { white-space: nowrap; flex-shrink: 0; }
+[data-lf-card="schedule-today"] .lf-chip { white-space: normal; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; border-radius: 12px; }
+[data-now-schedule-sec] .lf-note-line.lf-chip { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 899px) {
   .lf-craft-matrix { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -2004,7 +2006,8 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
 
   const clearTimer = (id) => {
     if (id == null) return;
-    if (typeof ctx.clearTimeout === 'function') ctx.clearTimeout(id);
+    if (typeof id.dispose === 'function') id.dispose();
+    else if (typeof ctx.clearTimeout === 'function') ctx.clearTimeout(id);
     else if (typeof clearTimeout === 'function') clearTimeout(id);
   };
   /* 到期 / 卸载：两类计时器一起清，并递增代次作废在途回调。 */
@@ -2087,7 +2090,7 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
         }
       };
       try {
-        const req = ctx.invoke('snapshot');
+        const req = ctx.invoke('snapshot', [{ passive: true }]);
         if (req && typeof req.then === 'function') {
           req.then((fresh) => { try { handle(fresh); } finally { settle(); } }, () => { settle(); });
         } else { handle(req); settle(); }
@@ -3648,6 +3651,23 @@ const schedMonthDay = (dateKey) => {
   return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateKey || '');
 };
 const schedFullDate = (key) => `${key.slice(0, 4)}年${schedMonthDay(key)}`;
+// 修订号只在同一 World 内单调。切换实例后，旧实例的迟返快照不能切回去。
+function scheduleSnapshotGuard() {
+  const retired = new Set();
+  let epoch, revision = 0;
+  return (snap) => {
+    const today = snap?.uiV2?.scheduleToday;
+    const next = today?.epoch ?? snap?.scheduleEpoch;
+    const rev = today?.revision ?? 0;
+    if (epoch !== next) {
+      if (retired.has(next) || (epoch && !next)) return false;
+      if (epoch) retired.add(epoch);
+      epoch = next;
+    } else if (rev < revision) return false;
+    revision = rev;
+    return true;
+  };
+}
 const schedZone = (zone) => {
   if (zone === '本机时区') return zone;
   try {
@@ -3682,6 +3702,7 @@ function renderScheduleTodayCard(box, s, modal) {
   }
   box.append(chips);
   if (s.travelGateLabel) box.append(el('p', 'lf-note-line', s.travelGateLabel));
+  if (s.publicSyncPending) box.append(el('p', 'lf-note-line', '公开信息待同步，下次刷新会自动重试。'));
 }
 
 const SECTION_HELP_CATALOG = Object.freeze({
@@ -4894,11 +4915,13 @@ const panels = {
         let refreshSchedule = null;
         let currentToday = null;
         let overviewRead = 0;
+        const acceptSchedule = scheduleSnapshotGuard();
         const acceptToday = (snap) => {
           const today = snap?.uiV2?.scheduleToday;
-          if (!alive || !today || (currentToday?.revision ?? 0) > (today.revision ?? 0)) return;
+          if (!alive || !today || !acceptSchedule(snap)) return false;
           currentToday = today;
           renderScheduleTodayCard(scheduleTodayBox, today, modal);
+          return true;
         };
         const subLine = el('p', 'lf-sub', '实时观察需求、五维心情、意向与软节律；日常作息与去向由桌宠自己拿主意。');
         const heroChipsBox = el('div', 'lf-hero-chips');
@@ -5025,7 +5048,8 @@ const panels = {
           overviewSec.hidden = subTab !== 'overview';
           scheduleSec.hidden = subTab !== 'schedule';
           if (subTab === 'schedule') ensureScheduleMounted();
-          if (!currentToday || (d.uiV2?.scheduleToday?.revision ?? -1) > (currentToday.revision ?? 0)) acceptToday(d);
+          const today = d.uiV2?.scheduleToday;
+          if (!currentToday || today?.epoch !== currentToday.epoch || (today?.revision ?? -1) > (currentToday.revision ?? 0)) acceptToday(d);
           renderStickyHeader(headerSlot, d, lang, (bf) => {
             buffDetail = buffDetail && buffDetail.buffId === bf.buffId ? null : bf;
             drawBuffPopover();
@@ -5644,7 +5668,7 @@ const panels = {
         };
 
         pulseNow = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot').then(render).catch(() => {});
+          ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(() => {});
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
@@ -5659,9 +5683,9 @@ const panels = {
             if (!alive) return;
             const seq = ++overviewRead;
             try {
-              if (refreshSchedule) await refreshSchedule();
+              if (refreshSchedule) await refreshSchedule(true);
               else {
-                const d = await ctx.invoke('snapshot');
+                const d = await ctx.invoke('snapshot', [{ passive: true }]);
                 if (seq === overviewRead && !scheduleMounted) acceptToday(d);
               }
             } catch { /* 保留上次成功快照 */ }
@@ -12063,6 +12087,7 @@ const panels = {
         const modal = createViewerModal(wrap);
 
         let lastSnap = null;
+        const acceptSchedule = ctx.onSnapshot || scheduleSnapshotGuard();
         let alive = true;
         let notice = '';
         let noticeBad = false;
@@ -12085,11 +12110,11 @@ const panels = {
         let writing = false;
         let visibleCount = 14;
         let showEarlier = false;
-        const refresh = async () => {
+        const refresh = async (passive = false) => {
           if (!alive || writing) return;
           const seq = ++request;
           try {
-            const snap = await ctx.invoke('snapshot');
+            const snap = await ctx.invoke('snapshot', passive ? [{ passive: true }] : []);
             if (alive && seq === request && snap?.today) render(snap);
           } catch {
             if (alive && seq === request) {
@@ -12098,13 +12123,33 @@ const panels = {
             }
           }
         };
-        const act = async (method, args) => {
+        // 行按钮用渲染时的快照。批量顺延的后续步骤也不能借前一步的新快照覆盖并发变更。
+        const guardedWrite = (method, args, base) => {
+          if (!base?.scheduleEpoch) return args;
+          const body = { ...args, expectedEpoch: base.scheduleEpoch };
+          if (method === 'setTravelGate') body.expectedVersion = base.minOwnCashForTravel;
+          else if (method === 'setDayOverride') {
+            body.expectedVersion = base.overrides.find((o) => o.dateKey === args.dateKey)?.version ?? null;
+          } else if (args.id) {
+            const rows = method.includes('Routine') ? base.routines : base.calendar;
+            body.expectedVersion = rows.find((r) => r.id === args.id)?.version ?? null;
+          }
+          if (method === 'postponeEvent' || method === 'toggleRoutineCheck') body.expectedToday = base.today.dateKey;
+          return body;
+        };
+        let gateDraft = null;
+        let overrideDraft = null;
+        const act = async (method, args, base = lastSnap) => {
           if (!alive || writing) return null;
           writing = true;
           ++request; // 作废操作之前发出的快照，包括活动结束触发的重读。
           try {
-            const res = await ctx.invoke(method, [args]);
+            const res = await ctx.invoke(method, [guardedWrite(method, args, base)]);
             if (!alive) return null;
+            if (res?.ok === true || res?.errorCode === 'SCHEDULE_STALE') {
+              if (method === 'setTravelGate') gateDraft = null;
+              if (method === 'setDayOverride') overrideDraft = null;
+            }
             noticeBad = res?.ok !== true;
             notice = res?.message || (noticeBad ? '未确认保存，请刷新核对' : '');
             render(res?.today ? res : lastSnap);
@@ -12171,10 +12216,12 @@ const panels = {
         const oMode = schedSelect([['travel', '出游日'], ['rest', '彻底躺平日'], ['clear', '照常']]);
         const oSet = el('button', 'lf-btn sm', '设置这一天');
         oSet.type = 'button';
+        oDate.addEventListener('input', () => { overrideDraft = lastSnap; });
+        oMode.addEventListener('change', () => { overrideDraft ??= lastSnap; });
         oSet.addEventListener('click', () => {
           if (!oDate.value) { notice = '请先选择日期'; noticeBad = true; render(lastSnap); return; }
           if (!schedDateOk(oDate.value)) { notice = '那天不是真实存在的日期'; noticeBad = true; render(lastSnap); return; }
-          act('setDayOverride', { dateKey: oDate.value, mode: oMode.value });
+          act('setDayOverride', { dateKey: oDate.value, mode: oMode.value }, overrideDraft || lastSnap);
         });
         const overrideForm = el('div', 'lf-form-row');
         overrideForm.append(oDate, oMode, oSet);
@@ -12205,17 +12252,17 @@ const panels = {
         gNum.step = '0.01';
         const gSet = el('button', 'lf-btn primary', '保存门槛');
         gSet.type = 'button';
-        gSet.addEventListener('click', () => act('setTravelGate', { minOwnCashForTravel: Number(gNum.value) }));
+        gNum.addEventListener('input', () => { gateDraft ??= lastSnap; });
+        gSet.addEventListener('click', () => act('setTravelGate', { minOwnCashForTravel: Number(gNum.value) }, gateDraft || lastSnap));
 
         const render = (d) => {
           if (!alive || !d) return;
           if (typeof document === 'undefined') { alive = false; return; }
-          if ((lastSnap?.uiV2?.scheduleToday?.revision ?? 0) > (d.uiV2?.scheduleToday?.revision ?? 0)) return;
+          if (acceptSchedule(d) === false) return;
           const focused = document.activeElement;
           const editing = focused && grid.contains?.(focused) && ['INPUT', 'SELECT'].includes(focused.tagName);
           const overridesOpen = eventList.querySelector('details')?.open;
           lastSnap = d;
-          ctx.onSnapshot?.(d);
           msg.hidden = true;
           if (!ctx.embedded) {
             headerSlot.innerHTML = '';
@@ -12224,6 +12271,7 @@ const panels = {
           pulse();
           const WEEK = (d.labels && d.labels.weekday) || ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
+          if (!notice && d.publicSyncPending) notice = '公开信息待同步，下次刷新会自动重试，请勿重复提交。';
           noticeLine.hidden = !notice;
           noticeLine.textContent = notice.replace(/\d{4}-\d{2}-\d{2}/g, schedFullDate);
           noticeLine.className = noticeBad ? 'lf-note-line lf-chip bad' : 'lf-note-line';
@@ -12243,10 +12291,12 @@ const panels = {
             if (def.category === 'custom') {
               const cb = schedInput('checkbox');
               cb.checked = r.status === 'done';
+              cb.disabled = r.status === 'suspended';
               cb.setAttribute('aria-label', `把「${r.title}」打勾`);
-              cb.addEventListener('change', () => act('toggleRoutineCheck', { id: r.id, dateKey: d.today.dateKey }));
+              cb.addEventListener('change', () => act('toggleRoutineCheck', { id: r.id, dateKey: d.today.dateKey }, d));
               li.append(cb);
-            } else {
+            }
+            if (def.category !== 'custom' || r.status === 'suspended') {
               li.append(el('span', r.status === 'done' ? 'lf-chip good' : r.status === 'suspended' ? 'lf-chip warn' : 'lf-chip',
                 r.status === 'done' ? '已完成' : r.status === 'suspended' ? '已暂挂' : '待做'));
             }
@@ -12261,10 +12311,10 @@ const panels = {
             if (!e.done) {
               const doneBtn = el('button', 'lf-btn sm', '标完成');
               doneBtn.type = 'button';
-              doneBtn.addEventListener('click', () => act('saveEvent', { id: e.id, kind: e.kind, dateKey: e.dateKey, title: e.title, cityName: e.cityName || '', remindTime: e.remindTime || '', note: e.note || '', done: true }));
+              doneBtn.addEventListener('click', () => act('saveEvent', { id: e.id, kind: e.kind, dateKey: e.dateKey, title: e.title, cityName: e.cityName || '', remindTime: e.remindTime || '', note: e.note || '', done: true }, d));
               const postponeBtn = el('button', 'lf-btn sm', '顺延到明天');
               postponeBtn.type = 'button';
-              postponeBtn.addEventListener('click', () => act('postponeEvent', { id: e.id }));
+              postponeBtn.addEventListener('click', () => act('postponeEvent', { id: e.id }, d));
               li.append(doneBtn, postponeBtn);
             }
             list.append(li);
@@ -12291,10 +12341,10 @@ const panels = {
             toggleBtn.addEventListener('click', () => act('saveRoutine', {
               id: r.id, title: r.title, category: r.category, slot: r.slot, weekdays: r.weekdayNumbers, enabled: !r.enabled,
               remindTime: r.remindTime || '', autoSuspendWhenAwayOrSick: r.autoSuspendWhenAwayOrSick, note: r.note || '',
-            }));
+            }, d));
             const delBtn = el('button', 'lf-btn sm danger', '删除');
             delBtn.type = 'button';
-            delBtn.addEventListener('click', () => act('deleteRoutine', { id: r.id }));
+            delBtn.addEventListener('click', () => act('deleteRoutine', { id: r.id }, d));
             li.append(toggleBtn, delBtn);
             routineList.append(li);
           }
@@ -12363,12 +12413,12 @@ const panels = {
             if (!c.done) {
               const doneBtn = el('button', 'lf-btn sm', '标完成');
               doneBtn.type = 'button';
-              doneBtn.addEventListener('click', () => act('saveEvent', { id: c.id, kind: c.kind, dateKey: c.dateKey, title: c.title, cityName: c.cityName || '', remindTime: c.remindTime || '', note: c.note || '', done: true }));
+              doneBtn.addEventListener('click', () => act('saveEvent', { id: c.id, kind: c.kind, dateKey: c.dateKey, title: c.title, cityName: c.cityName || '', remindTime: c.remindTime || '', note: c.note || '', done: true }, d));
               li.append(doneBtn);
             }
             const delBtn = el('button', 'lf-btn sm danger', '删除');
             delBtn.type = 'button';
-            delBtn.addEventListener('click', () => act('deleteEvent', { id: c.id }));
+            delBtn.addEventListener('click', () => act('deleteEvent', { id: c.id }, d));
             li.append(delBtn);
             evUl.append(li);
           }
@@ -12397,7 +12447,7 @@ const panels = {
               const row = el('div', 'lf-sch-item');
               const clear = el('button', 'lf-btn sm', '恢复照常');
               clear.type = 'button';
-              clear.addEventListener('click', () => act('setDayOverride', { dateKey: o.dateKey, mode: 'clear' }));
+              clear.addEventListener('click', () => act('setDayOverride', { dateKey: o.dateKey, mode: 'clear' }, d));
               row.append(el('span', null, `${schedFullDate(o.dateKey)} · ${o.label}`), clear);
               overrides.append(row);
             }
@@ -12419,7 +12469,7 @@ const panels = {
           savingText.textContent = !sv ? '' : (sv.dailyNet && sv.dailyNet > 0 && sv.dateKey)
             ? `最近 7 天自有资金日均净赚约 ${sv.dailyNet} 元，预计 ${schedMonthDay(sv.dateKey)} 能攒到门槛。`
             : '最近 7 天自有资金没有净结余，暂不估算攒到门槛的日期。';
-          if (focused !== gNum && (gNum.value === '' || gNum.value === '0')) gNum.value = String(d.minOwnCashForTravel);
+          if (!gateDraft) gNum.value = String(d.minOwnCashForTravel);
           const gateForm = el('div', 'lf-form-row');
           gateForm.append(gNum, el('span', 'lf-muted', '元'), gSet);
           boxGate.append(gateText, savingText, gateForm, el('p', 'lf-note-line', '只有主人能修改门槛，桌宠自己改不了；零花钱不计入，只看自有资金。'));
@@ -12438,7 +12488,7 @@ const panels = {
               postponeAll.addEventListener('click', () => {
                 const step = (i) => {
                   if (i >= pendingIds.length || !alive) return;
-                  act('postponeEvent', { id: pendingIds[i] }).then((res) => { if (res?.ok) step(i + 1); });
+                  act('postponeEvent', { id: pendingIds[i] }, d).then((res) => { if (res?.ok) step(i + 1); });
                 };
                 step(0);
               });
@@ -12451,13 +12501,13 @@ const panels = {
         };
 
         let pulse = () => {};
-        pulse = bindLiveTicker(ctx, headerSlot, () => lastSnap, refresh);
+        pulse = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => refresh(true));
         ctx.onReady?.(refresh);
         await refresh();
         let timer;
         const loop = () => {
           if (!alive || typeof ctx.timeout !== 'function') return;
-          timer = ctx.timeout(() => { if (alive) refresh().finally(loop); }, 30_000);
+          timer = ctx.timeout(() => { if (alive) return refresh(true).finally(loop); }, 30_000);
         };
         if (!ctx.embedded) loop();
         return () => {

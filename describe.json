@@ -800,7 +800,7 @@
     },
     {
       "name": "life_intent",
-      "description": "意向账本：日程与规划(schedule)、常态、留意、想要、待决、承诺、节律、拒绝、目标",
+      "description": "意向账本：愿望、承诺等。明确写日程与规划(schedule)用add_event，成功才确认",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -824,7 +824,7 @@
           },
           "action": {
             "type": "string",
-            "description": "日程add_event/add_routine(what,when)/list(when/id)/postpone/done/drop，want用add/drop"
+            "description": "日程add_event/add_routine(what,when)/list按日期或编号查/postpone/done/drop，want用add/drop"
           },
           "what": {
             "type": "string",

@@ -56,6 +56,7 @@ test('正式工具说明与模块模板明确区分日程、愿望、备忘、�
   assert.equal(tool.parameters.additionalProperties, false);
   assert.deepEqual(tool.parameters.required, ['topic']);
   assert.match(tool.description, /日程与规划\(schedule\)/);
+  assert.match(tool.description, /明确写日程与规划\(schedule\)用add_event，成功才确认/);
   assert.match(tool.parameters.properties.action.description, /add_event.*add_routine.*what,when.*list/);
   assert.match(tool.parameters.properties.when.description, /YYYY-MM-DD\[ HH:mm\].*每周.*0周日/);
 });
@@ -362,4 +363,384 @@ test('同一分钟多项到期，合并限长并提示查表，晨间不重复�
   assert.ok(pushed[0].length < 900);
   assert.equal(pushed[0].split('计划00').length, 2);
   assert.match(pushed[0], /另有.*action=list/);
+});
+
+function delayedSchedule({ w, at, dataDir }) {
+  const queue = [];
+  w.host = {
+    pushDeferred(item, opts) { queue.push({ item, opts }); },
+    pushEvent: async (e) => e, broadcastState() {},
+  };
+  const tick = (woke = false) => w.tickSchedule(at, woke, readJourney(dataDir, at));
+  const scheduled = () => queue.filter((x) => x.item.type === 'life.schedule');
+  return { queue, tick, scheduled };
+}
+
+for (const first of ['snapshot', 'scheduleSnapshot', 'tool', 'tick']) {
+  test(`自然醒由 ${first} 先结算，晨间摘要只搭载一次原清醒消息，投递前按现状展开`, async (t) => {
+    const f = fixture(t);
+    const { w, at, add, call, panel } = f;
+    const id = getId(await add('早晨临时项', '2026-12-27 11:00'));
+    getId(await add('午后约定', '2026-12-27 14:00'));
+    const { queue, scheduled } = delayedSchedule(f);
+    w.state.asleepFrom = new Date(at.getTime() - 8 * 3600000).toISOString();
+    w.state.asleepUntil = at.toISOString();
+    w.state.updatedAt = new Date(at.getTime() - 60000).toISOString();
+    w.state.vitals.food = 90;
+    if (first === 'tick') await w.tick();
+    else if (first === 'tool') await call();
+    else await panel(first);
+    assert.equal(w.state.asleepUntil, '');
+    const wake = queue.filter(({ item }) => item.senderKey === 'life:natural-wake');
+    assert.equal(wake.length, 1);
+    assert.equal(wake[0].opts.trigger, 'piggyback');
+    assert.equal(wake[0].item.type, 'life.handoff');
+    await call({ action: 'drop', id });
+    const text = wake[0].item.render().text;
+    assert.match(text, /已自然睡醒/);
+    assert.match(text, /今日日程.*午后约定/);
+    assert.doesNotMatch(text, /早晨临时项/);
+    assert.doesNotMatch(wake[0].item.render()?.text || '', /午后约定/);
+    at.setMinutes(1);
+    await w.tick();
+    await panel();
+    assert.equal(scheduled().length, 0, '不另发一条日程消息');
+    assert.equal(w.state.schedule.remindedKeys.filter((k) => k === 'morning:2026-12-27').length, 1);
+    await w.stop();
+    assert.ok(f.create().state.schedule.remindedKeys.includes('morning:2026-12-27'));
+  });
+}
+
+for (const action of ['drop', 'done', 'postpone', 'deleteEvent', 'reschedule', 'sleep', 'newDay', 'travel', 'clear']) {
+  test(`日程延迟投递前 ${action}，过期单项不得渲染或消耗之后的提醒`, async (t) => {
+    const f = fixture(t);
+    const { w, at, dataDir, panel, call, add } = f;
+    const id = getId(await add('失效事项', '2026-12-27 10:00'));
+    const { tick, scheduled } = delayedSchedule(f);
+    tick();
+    tick();
+    assert.equal(scheduled().length, 1);
+    const old = scheduled()[0].item;
+    if (action === 'deleteEvent') assert.equal((await panel('deleteEvent', { id })).ok, true);
+    else if (action === 'reschedule') {
+      assert.equal((await panel('saveEvent', { id, title: '改期新事项', kind: 'task', dateKey: '2026-12-27', remindTime: '11:00' })).ok, true);
+    } else if (action === 'sleep') {
+      w.state.asleepFrom = at.toISOString();
+      w.state.asleepUntil = new Date(at.getTime() + 3600000).toISOString();
+    } else if (action === 'newDay') at.setDate(28);
+    else if (action === 'travel') {
+      const worldNow = '2026-12-27T05:00:00Z';
+      writeFileSync(join(dataDir, 'journey-public.json'), JSON.stringify({
+        schema: 1, phase: 'staying', city: { name: '洛杉矶', id: 'la', timezone: 'America/Los_Angeles' },
+        updatedAt: at.toISOString(), clock: { worldNow, speed: 1 },
+      }));
+      assert.equal(herLocalMoment(readJourney(dataDir, at), at).dateKey, '2026-12-26');
+    } else if (action === 'clear') {
+      w.webUi().storage.find((x) => x.key === 'life.state').clear();
+      getId(await add('新档事项', '2026-12-27 10:00'));
+      tick();
+    } else assert.ok(!(await call({ action, id })).failed);
+    assert.equal(old.render(), null);
+    if (action === 'reschedule' || action === 'sleep') {
+      at.setHours(11);
+      tick();
+      assert.equal(scheduled().length, 2);
+      assert.match(scheduled().at(-1).item.render().text, action === 'sleep' ? /失效事项/ : /11:00.*改期新事项/);
+    }
+    if (action === 'clear') {
+      assert.equal(scheduled().length, 2);
+      assert.match(scheduled().at(-1).item.render().text, /新档事项/);
+    }
+  });
+}
+
+test('同名周模板与单次提醒合并后按编号重验，暂挂和取消项安静，保留有效项', async (t) => {
+  const f = fixture(t);
+  const { call, weekly, add, panel, at } = f;
+  const event = getId(await add('拉伸', '2026-12-27 10:00'));
+  const routine = getId(await weekly('拉伸', '0 10:00'));
+  getId(await weekly('已停用', '0 10:00'));
+  const { tick, scheduled } = delayedSchedule(f);
+  tick();
+  await call({ action: 'drop', id: event });
+  const r = f.w.state.schedule.routines[1];
+  await panel('saveRoutine', { ...r, enabled: false });
+  getId(await add('后来合并', '2026-12-27 10:01'));
+  at.setMinutes(1);
+  tick();
+  const result = scheduled().at(-1).item.render().text;
+  assert.ok(result.includes(routine) && result.includes('后来合并'));
+  assert.ok(!result.includes(event) && !result.includes('已停用'));
+  assert.equal(scheduled()[0].item.render(), null);
+  getId(await weekly('临时搁置', '0 10:01'));
+  tick();
+  await panel('setDayOverride', { dateKey: '2026-12-27', mode: 'rest' });
+  assert.equal(scheduled().at(-1).item.render(), null);
+});
+
+test('睡前与重要日期不缓存旧文本，延迟渲染前重新核对未完事项和已取消的预告', async (t) => {
+  const f = fixture(t);
+  const { w, at, add, call } = f;
+  const id = getId(await add('过期复盘', '2026-12-27'));
+  w.journeyPledgeSummary = () => ({ targetDateKey: '2026-12-28', withPets: ['合成同行'], cityName: '重庆' });
+  const { tick, scheduled } = delayedSchedule(f);
+  tick();
+  assert.equal(scheduled().length, 1);
+  w.journeyPledgeSummary = () => null;
+  assert.equal(scheduled()[0].item.render(), null);
+  at.setHours(21);
+  tick();
+  await call({ action: 'done', id });
+  getId(await add('新增复盘', '2026-12-27'));
+  const text = scheduled().at(-1).item.render().text;
+  assert.match(text, /复盘.*新增复盘/);
+  assert.doesNotMatch(text, /过期复盘|合成同行/);
+});
+
+test('快照逐项比较保护改名、时间、完成、停用、删除、覆盖和清档，旧调用协议仍可用', async (t) => {
+  const { w, panel, weekly, add, at, disk } = fixture(t);
+  const id = getId(await add('初始', '2026-12-27 19:00'));
+  const rid = getId(await weekly('周日练习', '0 17:00'));
+  const start = await panel();
+  const expectedEpoch = start.scheduleEpoch;
+  assert.ok(expectedEpoch);
+  const old = { id, expectedEpoch, expectedVersion: start.calendar[0].version };
+  const template = { ...w.state.schedule.routines[0], id: rid, expectedEpoch, expectedVersion: start.routines[0].version };
+  const changed = await panel('saveEvent', { id, title: '初始', kind: 'task', dateKey: '2026-12-27', remindTime: '21:00' });
+  assert.equal(changed.ok, true, '无版本条件的旧客户端仍兼容');
+  assert.equal((await panel('saveRoutine', { ...template, enabled: false })).ok, true);
+  const after = disk().schedule;
+  for (const [method, args] of [
+    ['postponeEvent', old], ['deleteEvent', old],
+    ['saveEvent', { ...old, title: '初始', dateKey: '2026-12-27', kind: 'task', remindTime: '19:00', done: true }],
+    ['saveRoutine', template], ['deleteRoutine', template], ['toggleRoutineCheck', { ...template, dateKey: '2026-12-27' }],
+  ]) {
+    const res = await panel(method, args);
+    assert.equal(res.ok, false);
+    assert.equal(res.errorCode, 'SCHEDULE_STALE');
+    assert.equal(res.calendar[0].remindTime, '21:00');
+    assert.equal(res.routines[0].enabled, false);
+    assert.deepEqual(disk().schedule, after);
+  }
+  at.setDate(28);
+  const expired = await panel('postponeEvent', { id, expectedEpoch, expectedVersion: changed.calendar[0].version, expectedToday: start.today.dateKey });
+  assert.equal(expired.errorCode, 'SCHEDULE_STALE');
+  assert.equal(expired.today.dateKey, '2026-12-28');
+  const entry = { kind: 'day_override', overrideMode: 'rest', dateKey: '2026-12-30', expectedEpoch, expectedVersion: null };
+  assert.equal((await panel('saveEvent', entry)).ok, true);
+  assert.equal((await panel('saveEvent', { ...entry, overrideMode: 'travel' })).errorCode, 'SCHEDULE_STALE');
+  w.webUi().storage.find((x) => x.key === 'life.state').clear();
+  const stale = await panel('setTravelGate', { minOwnCashForTravel: 1000, expectedEpoch, expectedVersion: 0 });
+  assert.equal(stale.errorCode, 'SCHEDULE_STALE');
+  assert.equal(stale.minOwnCashForTravel, 0);
+  assert.equal(stale.calendar.length, 0);
+});
+
+test('清醒回调与同日到点队列不复述，旧档和跨日清醒回调不带新档摘要', async (t) => {
+  const f = fixture(t);
+  const { w, at, add, panel } = f;
+  getId(await add('提前排队', '2026-12-27 10:00'));
+  getId(await add('晚点散步', '2026-12-27 17:00'));
+  const { queue, scheduled, tick } = delayedSchedule(f);
+  w.state.asleepFrom = new Date(at.getTime() - 8 * 3600000).toISOString();
+  w.state.asleepUntil = at.toISOString();
+  w.state.updatedAt = new Date(at.getTime() - 60000).toISOString();
+  w.state.vitals.food = 90;
+  await panel('scheduleSnapshot', { passive: true });
+  tick();
+  const wake = queue.find(({ item }) => item.senderKey === 'life:natural-wake').item;
+  const awake = wake.render().text;
+  assert.match(awake, /晚点散步/);
+  assert.doesNotMatch(awake, /提前排队/);
+  assert.match(scheduled()[0].item.render().text, /提前排队/);
+  at.setDate(28);
+  getId(await add('次日新事', '2026-12-28'));
+  assert.doesNotMatch(wake.render()?.text || '', /今日日程|次日新事/);
+  w.webUi().storage.find((x) => x.key === 'life.state').clear();
+  getId(await add('清档新事', '2026-12-28'));
+  assert.equal(wake.render(), null);
+});
+
+for (const n of [120, 200, 201]) {
+  test(`越额档同刻 ${n} 项只投递一批，紧接着冷启动和重复结算不重发、不删待办`, (t) => {
+    const f = fixture(t);
+    f.w.state.schedule.events = Array.from({ length: n }, (_, i) => ({
+      id: 'e' + i, dateKey: '2026-12-27', remindTime: '09:00', title: '旧档' + i,
+      kind: 'task', createdBy: 'user', doneAtMs: null,
+    }));
+    f.w.state.schedule.remindedKeys.push('d:pledge:同行:2026-12-28');
+    f.store.save(f.w.state);
+    const w = f.create();
+    const { tick, scheduled } = delayedSchedule({ ...f, w });
+    tick();
+    assert.equal(scheduled().length, 1);
+    assert.equal(scheduled()[0].opts.trigger, 'debounce');
+    assert.match(scheduled()[0].item.render().text, /旧档/);
+    assert.equal(scheduled()[0].item.render(), null);
+    const cold = f.create(); // 不靠下一次 tick 或 stop 补写
+    const after = delayedSchedule({ ...f, w: cold });
+    for (let i = 0; i < 4; i++) {
+      f.at.setMinutes(i + 1);
+      tick();
+      after.tick();
+    }
+    assert.equal(scheduled().length, 1);
+    assert.equal(after.scheduled().length, 0);
+    assert.equal(cold.state.schedule.events.length, n);
+    assert.equal(cold.state.schedule.remindedKeys.filter((k) => k.startsWith('e:')).length, n);
+    assert.ok(cold.state.schedule.remindedKeys.includes('d:pledge:同行:2026-12-28'));
+    assert.equal(f.disk().schedule.events.filter((e) => e.doneAtMs === null).length, n);
+  });
+}
+
+test('暂挂日双方拒勾，周模板按编号或日期明示进度及单日例外，已完成记录按日独立', async (t) => {
+  const { weekly, call, panel, disk, create } = fixture(t);
+  const id = getId(await weekly('拉伸', '0,1 11:00'));
+  const dateKey = '2026-12-27';
+  const status = async (args, pattern) => assert.match((await call({ action: 'list', ...args })).text, pattern);
+  await status({ id }, /拉伸.*2026-12-27 待完成/);
+  await panel('setDayOverride', { dateKey, mode: 'rest' });
+  rejected(await call({ action: 'done', id }), /暂挂/);
+  const response = await panel('toggleRoutineCheck', { id, dateKey });
+  assert.equal(response.ok, false);
+  assert.match(response.message, /暂挂/);
+  assert.deepEqual(disk().schedule.dailyChecks, {});
+  await status({ when: dateKey }, /拉伸.*已暂挂/);
+  await status({ id }, /拉伸.*已暂挂/);
+  await panel('setDayOverride', { dateKey, mode: 'clear' });
+  await status({ when: dateKey }, /拉伸.*待完成/);
+  assert.equal((await panel('toggleRoutineCheck', { id, dateKey: '2026-12-28' })).ok, false);
+  assert.match((await call({ action: 'done', id })).text, /已勾选/);
+  await status({ id }, /拉伸.*已完成/);
+  await status({ when: dateKey }, /拉伸.*已完成/);
+  await status({ when: '2026-12-28' }, /拉伸.*待完成/);
+  await panel('setDayOverride', { dateKey: '2026-12-28', mode: 'travel' });
+  await status({ when: '2026-12-28' }, /拉伸.*已暂挂/);
+  assert.deepEqual(create().state.schedule.dailyChecks, { [dateKey]: [id] });
+  assert.equal((await panel('deleteRoutine', { id })).ok, true);
+  assert.deepEqual(disk().schedule.dailyChecks, {});
+});
+
+test('模板清理无效勾选，旧档第 61 个有效勾选在重新载入后保留', async (t) => {
+  const { w, at, store, create, disk, weekly, call, panel } = fixture(t);
+  const dateKey = '2026-12-27';
+  const id = getId(await weekly('第六十一项', '0'));
+  w.state.schedule.dailyChecks[dateKey] = Array.from({ length: 60 }, (_, i) => 'expired' + i);
+  await call({ action: 'done', id });
+  assert.equal(disk().schedule.dailyChecks[dateKey][60], id);
+  const cold = create();
+  assert.deepEqual(cold.state.schedule.dailyChecks, { [dateKey]: [id] });
+  assert.equal(cold.schedulePanelSnapshot(at, cold.journey).today.routines[0].status, 'done');
+  w.state.schedule.dailyChecks = { [dateKey]: [id], '2026-12-20': [id] };
+  const template = w.state.schedule.routines[0];
+  assert.equal((await panel('saveRoutine', { ...template, category: 'wash' })).ok, true);
+  assert.deepEqual(disk().schedule.dailyChecks, {});
+  // 超额旧档的第 61 个模板本身也必须保留，不能直接把每天的勾选截到 60 条。
+  w.state.schedule.routines = Array.from({ length: 61 }, (_, i) => ({ ...template, id: 'r' + i, title: '有效' + i }));
+  w.state.schedule.dailyChecks[dateKey] = w.state.schedule.routines.map((r) => r.id);
+  store.save(w.state);
+  assert.equal(create().state.schedule.dailyChecks[dateKey].length, 61);
+});
+
+test('纯不可见名称拒绝写入，保留正常组合文字和表情，工具与两个面板入口一致', async (t) => {
+  const { add, weekly, panel, disk } = fixture(t);
+  for (const what of ['\u200b', '\u200d\u2060', '\u2800\ufeff', '\u0301\uFE0F', '\u0000\u202e']) {
+    rejected(await add(what, '2026-12-27'), /事项/);
+    rejected(await weekly(what, '0'), /事项/);
+    assert.equal((await panel('saveEvent', { kind: 'task', title: what, dateKey: '2026-12-27' })).ok, false);
+    assert.equal((await panel('saveRoutine', { category: 'custom', title: what, weekdays: [0], slot: 'any' })).ok, false);
+  }
+  getId(await add('👩‍💻', '2026-12-27'));
+  getId(await weekly('e\u0301', '0'));
+  assert.equal(disk().schedule.events.length, 1);
+  assert.equal(disk().schedule.routines.length, 1);
+});
+
+test('非法目的地时区在工具与面板均明确显示本机时区', async (t) => {
+  const { at, dataDir, call, panel } = fixture(t);
+  writeFileSync(join(dataDir, 'journey-public.json'), JSON.stringify({
+    schema: 1, phase: 'staying', city: { name: '测试城', id: 'zz', timezone: 'Invalid/Somewhere' },
+    updatedAt: at.toISOString(), clock: { worldNow: at.toISOString(), speed: 1 },
+  }));
+  assert.equal(readJourney(dataDir, at).cityTz, 'Invalid/Somewhere');
+  assert.match((await call()).text, /2026-12-27 10:00（本机时区）/);
+  assert.equal((await panel()).timezone, '本机时区');
+});
+
+test('公开文件故障时主档成功与待同步分开回执，重试只更新公开值，不重做工具操作', async (t) => {
+  const { w, dataDir, panel, call, add, disk, create } = fixture(t);
+  const file = join(dataDir, 'life-public.json');
+  const readGate = () => JSON.parse(readFileSync(file, 'utf8')).travelGate.minOwnCash;
+  const fault = file + '.tmp-' + process.pid;
+  const id = getId(await add('仅一次', '2026-12-27'));
+  await panel('setTravelGate', { minOwnCashForTravel: 1500 });
+  assert.equal(readGate(), 1500);
+  mkdirSync(fault);
+  const result = await panel('setTravelGate', { minOwnCashForTravel: 2250 });
+  assert.equal(result.ok, true, '主档已保存，不能误导客户端重提');
+  assert.equal(result.publicSyncPending, true);
+  assert.match(result.message, /主档已保存.*公开信息待同步.*重试/);
+  assert.match(result.message, /巡游可能仍按原门槛判断/);
+  assert.equal(readGate(), 1500);
+  assert.equal(disk().schedule.minOwnCashForTravel, 2250);
+  const res = await call({ action: 'postpone', id });
+  assert.ok(!res.failed && !res.isError);
+  assert.match(res.text, /已顺延.*2026-12-28.*公开信息待同步/);
+  assert.match((await call({ action: 'list', id })).text, /仅查询.*公开信息待同步/);
+  assert.equal((await panel('snapshot', { passive: true })).uiV2.scheduleToday.publicSyncPending, true);
+  assert.equal(create().state.schedule.minOwnCashForTravel, 2250);
+  const rev = w.scheduleRevision;
+  rmdirSync(fault);
+  const next = await panel('scheduleSnapshot', { passive: true });
+  assert.equal(next.publicSyncPending, false);
+  assert.equal(readGate(), 2250);
+  assert.equal(w.scheduleRevision, rev);
+  assert.equal(create().state.schedule.events[0].dateKey, '2026-12-28');
+  assert.doesNotMatch((await call()).text, /待同步/);
+});
+
+test('旧页仅传编号时已从今天顺延的事项拒绝重复操作，合法旧调用和显式日期仍可用', async (t) => {
+  const { add, call, panel, disk } = fixture(t);
+  const id = getId(await add('盲顺延', '2026-12-27 19:00'));
+  await call({ action: 'postpone', id });
+  const stale = await panel('postponeEvent', { id });
+  assert.equal(stale.errorCode, 'SCHEDULE_STALE');
+  assert.match(stale.message, /2026-12-28 19:00/);
+  assert.equal(disk().schedule.events[0].dateKey, '2026-12-28');
+  assert.equal((await panel('postponeEvent', { id, dateKey: '2026-12-30' })).ok, true);
+  const second = getId(await add('旧按钮首次', '2026-12-27'));
+  assert.equal((await panel('postponeEvent', { id: second })).ok, true);
+  assert.deepEqual(disk().schedule.events.map((e) => e.dateKey), ['2026-12-30', '2026-12-28']);
+});
+
+test('异常旧档的重复编号不能让面板和工具误改第一条，逐日查询保留原文', async (t) => {
+  const { w, add, call, panel, store, disk, create } = fixture(t);
+  const id = getId(await add('第一项', '2026-12-27'));
+  w.state.schedule.events.push({ ...w.state.schedule.events[0], title: '第二项' });
+  store.save(w.state);
+  w.state = create().state;
+  rejected(await call({ action: 'done', id }), /无法唯一定位/);
+  assert.equal((await panel('deleteEvent', { id })).ok, false);
+  const result = await call({ action: 'list', when: '2026-12-27' });
+  assert.match(result.text, /第一项/);
+  assert.match(result.text, /第二项/);
+  assert.deepEqual(disk().schedule.events.map((e) => e.doneAtMs), [null, null]);
+});
+
+test('公开信息故障跨 World 重建，冷读会保留新门槛并在后续刷新同步', async (t) => {
+  const { panel, dataDir, create } = fixture(t);
+  const file = join(dataDir, 'life-public.json');
+  const fault = file + '.tmp-' + process.pid;
+  await panel('setTravelGate', { minOwnCashForTravel: 800 });
+  mkdirSync(fault);
+  assert.equal((await panel('setTravelGate', { minOwnCashForTravel: 900 })).publicSyncPending, true);
+  const w = create();
+  const read = () => w.webUi().invoke('now', 'scheduleSnapshot', [{ passive: true }]);
+  const first = await read();
+  assert.equal(first.minOwnCashForTravel, 900);
+  assert.equal(first.publicSyncPending, true);
+  rmdirSync(fault);
+  assert.equal((await read()).publicSyncPending, false);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).travelGate.minOwnCash, 900);
+  assert.equal(w.scheduleRevision, 0, '补发公开信息不能重新执行原写入');
 });

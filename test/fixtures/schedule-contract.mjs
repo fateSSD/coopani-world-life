@@ -9,8 +9,8 @@ const files = {
     crlf: '61a0a44c656a69fd3aa08df8d90e210d9f5dd5c66c66d8e23c4165b082d21d6f',
   },
   'describe.json': {
-    lf: '0937f92e819bb58e2c90e5fdb84579e200679f073a0762a1eb2eded5db6cb8db',
-    crlf: 'b8988bbd9adfdbf14aa335db10dbcd9ecb0c51d931f1756b864daf4438291858',
+    lf: '37c324c980b37e5a69e637c042fb5d6c607d8f96c8c4e6cd988757d53330cb06',
+    crlf: 'f2100990059400901526ee312485ad33648ecdb4e289ee9375ec028062fb19d8',
   },
 };
 
