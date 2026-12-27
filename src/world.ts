@@ -5287,6 +5287,7 @@ export class LifeWorld implements World {
         now,
         walletAlreadyDebited: true,
         requestKey: cur.key,
+        localAutoExpire: !this.isHubMode(),
       });
       if (!posted.ok) {
         this.refundErrandRequestHoldDraft(draft, cur, now.getTime());
@@ -5350,12 +5351,14 @@ export class LifeWorld implements World {
     opts?: { touchUpdatedAt?: boolean },
   ): Promise<{ ok: boolean; noWork?: boolean; reason?: string; stallId?: string; wage?: number; minutes?: number; itemLabel?: string; completedNow?: boolean; uncertain?: boolean }> {
     const pending = countPendingFarmWork(this.state, mode, now);
-    if (pending.total === 0) {
+    // 已有未完成的原意图请求时，即使今天已无待干活/已被雨水照料也要先按原键核对旧单，不能以 noWork 跳过而让未决键悬空。
+    if (pending.total === 0 && !this.state.farmHelper.pendingErrandRequest) {
       return { ok: false, noWork: true, reason: '今天菜地和牧场的活都已照料完毕，不用发邻里委托。' };
     }
     const todayKey = localDateKey(now);
     let existing = this.state.farmHelper.pendingErrand;
-    if (existing && !(existing.day === todayKey && Date.parse(existing.expiresAt) > now.getTime())) {
+    const legacyLocalAutoExpire = Boolean(existing && (!existing.requestKey || existing.localAutoExpire === true));
+    if (existing && legacyLocalAutoExpire && !(existing.day === todayKey && Date.parse(existing.expiresAt) > now.getTime())) {
       const oldId = existing.stallId;
       const ref = refundExpiredErrand(this.state, now, { force: true, touchUpdatedAt: false });
       if (ref && ref.refunded > 0) {
@@ -5373,11 +5376,14 @@ export class LifeWorld implements World {
       }
       existing = this.state.farmHelper.pendingErrand;
     }
-    if (existing && existing.day === todayKey && Date.parse(existing.expiresAt) > now.getTime()) {
-      return { ok: false, reason: `今天鱼市街上已经挂着邻里代管单（预扣 ¥${existing.wage} · 约 ${existing.minutes} 分钟），正等街坊接单。` };
+    if (existing) {
+      if (existing.day === todayKey && Date.parse(existing.expiresAt) > now.getTime()) {
+        return { ok: false, reason: `今天鱼市街上已经挂着邻里代管单（预扣 ¥${existing.wage} · 约 ${existing.minutes} 分钟），正等街坊接单。` };
+      }
+      return { ok: false, reason: `鱼市街还有一笔未结清的邻里代管委托（预扣 ¥${existing.wage} 保留待核对），确认完成、取消/过期或封存前不会另发新单。` };
     }
     if (this.errandPostingInFlight) {
-      return { ok: false, reason: '上一笔邻里代管委托请求正在确认中，请稍候再试（不会重复发单或扣款）。' };
+      return { ok: false, uncertain: true, reason: '上一笔邻里代管委托请求正在确认中，请稍候再试（不会重复发单或扣款，也不回落本地收费照料）。' };
     }
     if (!this.hasRemoteServer()) {
       return { ok: false, reason: '未连接城服务器或 Hub v1' };
@@ -6528,12 +6534,8 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
         }
       }
-      const hasValidTodayErrand = Boolean(
-        this.state.farmHelper.pendingErrand
-        && this.state.farmHelper.pendingErrand.day === tickToday
-        && Date.parse(this.state.farmHelper.pendingErrand.expiresAt) > now.getTime(),
-      );
-      if (!hasValidTodayErrand && countPendingFarmWork(this.state, this.state.farmHelper.mode, now).total > 0) {
+      const hasUnresolvedErrand = Boolean(this.state.farmHelper.pendingErrand || this.state.farmHelper.pendingErrandRequest);
+      if (!hasUnresolvedErrand && countPendingFarmWork(this.state, this.state.farmHelper.mode, now).total > 0) {
         this.lastErrandPostAttemptDay = tickToday;
         try {
           await this.postNeighborFarmErrand(now, this.state.farmHelper.mode, generation, { touchUpdatedAt: false });
@@ -7726,7 +7728,10 @@ export class LifeWorld implements World {
 
     const hr = herLocalMoment(this.journey, now).hour;
     const pe = this.state.farmHelper.pendingErrand;
-    const hasActiveErrand = Boolean(pe && pe.day === today && Date.parse(pe.expiresAt) > now.getTime());
+    const hasActiveErrand = Boolean(pe && (
+      (Boolean(pe.requestKey) && pe.localAutoExpire !== true)
+      || (pe.day === today && Date.parse(pe.expiresAt) > now.getTime())
+    ));
     if (
       hr >= 8 && hr <= 22
       && this.state.vitals.energy >= 10
@@ -20093,6 +20098,7 @@ export class LifeWorld implements World {
         }
 
         let currency: MarketCurrency | undefined;
+        const marketTradeCap = { supported: false };
         const marketUrl = this.activeHubUrl();
         const fetchAllRemoteStalls = async (): Promise<{
           ok: boolean;
@@ -20113,6 +20119,7 @@ export class LifeWorld implements World {
               hubListMyStalls(marketUrl, auth.token, this.targetHubTownId(), { currency }),
             ]);
             if (generation !== this.stateGeneration || marketUrl !== this.activeHubUrl()) return { ok: false, stalls: [], bulletin: [] };
+            marketTradeCap.supported = lstRes.supportsTradeCapped === true;
             const stalls = [...errRes.errands, ...lstRes.stalls];
             const ok = lstRes.ok || errRes.ok;
             return {
@@ -20326,6 +20333,9 @@ export class LifeWorld implements World {
                 if (reservePreQuote > 0) {
                   const tradePre = this.authorizeTradePrepay(reservePreQuote, now);
                   if (!tradePre.ok) return { text: tradePre.reason };
+                  if (tradePre.idle && marketTradeCap.supported !== true) {
+                    return { text: '当前总服未提供自主元摊交易支持信号（GET /v1/market/listings 的 supportsTradeCapped 未严格返回 true），本次未下单、未预扣；请升级总服或稍后重试（人工元摊与鲸联券购买不受影响）。' };
+                  }
                   tradePreAuth = tradePre;
                 }
               }
@@ -20521,11 +20531,8 @@ export class LifeWorld implements World {
                   return { text: `回执未确认，请按摊位 ${match.id} ×${quantity} 重试，原单不会重复扣款。` };
                 }
                 if (trade.unsupported) {
-                  if (!existingPurchase) {
-                    await rollbackPendingPurchase();
-                    return { text: `当前总服${trade.reason || '尚不支持带成交上限的元摊交易'}；本次未成交，预扣自有资金 ¥${pending.reservedOwn ?? 0} 已退回（未改用无上限交易）。` };
-                  }
-                  return { text: `当前总服${trade.reason || '尚不支持带成交上限的元摊交易'}；原交易键可能已成交的挂单与预扣 ¥${pending.reservedOwn ?? 0} 保留待核对（未改用无上限交易）。` };
+                  // 请求一旦发出，404/路由缺失不能独自证明未成交：保留原键与预扣，等原键回放或明确封单，绝不盲退或改走无上限交易。
+                  return { text: `回执未确认（当前总服未确认带成交上限接口支持），不能单凭 404 判定未成交；原交易键与预扣自有资金 ¥${pending.reservedOwn ?? 0} 已保留待同键核对或明确封单处理，请稍后按原摊重试（不会改用无上限交易）。` };
                 }
                 if (useCappedTrade) {
                   // 普通拒绝尚未封键：用原意图 + maxBuyerTotal:0 核对既有成交或持久封单后再结束，不确定则保留原单。
@@ -22740,10 +22747,14 @@ export class LifeWorld implements World {
     const pending = countPendingFarmWork(this.state, mode, now);
     const todayKey = localDateKey(now);
     const alreadyPaidToday = this.state.farmHelper.lastRunDay === todayKey;
-    const existingErrand = this.state.farmHelper.pendingErrand;
-    const hasValidTodayErrand = Boolean(
-      existingErrand && existingErrand.day === todayKey && Date.parse(existingErrand.expiresAt) > now.getTime(),
+    let existingErrand = this.state.farmHelper.pendingErrand;
+    const computeUnresolvedErrand = () => Boolean(
+      existingErrand && (
+        (Boolean(existingErrand.requestKey) && existingErrand.localAutoExpire !== true)
+        || (existingErrand.day === todayKey && Date.parse(existingErrand.expiresAt) > now.getTime())
+      ),
     );
+    let hasUnresolvedErrand = computeUnresolvedErrand();
     const useNeighborPath = preferNeighbor && pending.total > 0 && !alreadyPaidToday;
     let hireAuth: { idle: boolean; dateKey?: string } | null = null;
     const prevHelperMode = this.state.farmHelper.mode;
@@ -22751,7 +22762,7 @@ export class LifeWorld implements World {
     const authorizeAutoPath = (): { ok: boolean; reason?: string } => {
       if (hireAuth) return { ok: true };
       // 只有旧有同档合同才可沿用既有承诺；新签/换档即便今日已有委托也须按完整日薪校验。
-      if (hasValidTodayErrand && !isNewCommitment) return { ok: true };
+      if (hasUnresolvedErrand && !isNewCommitment) return { ok: true };
       const hireQuote = this.quoteState((draft) => applyHireHelper(draft, mode, now, {
         byUser: opts.byUser, preferNeighbor, yieldBonuses: this.helperYieldBonuses(),
       }));
@@ -22766,7 +22777,19 @@ export class LifeWorld implements World {
       }
       return { ok: true };
     };
-    if (!useNeighborPath || hasValidTodayErrand) {
+    // 先核对/落定已有原委托请求（同一原键，不重复扣款），再单独校验本次是否可新签/换档承诺；不得把旧键核销当新签成功。
+    if (this.state.farmHelper.pendingErrandRequest) {
+      const priorRes = await this.postNeighborFarmErrand(now, mode, generation);
+      if (generation !== this.stateGeneration) {
+        return { ok: false, cleared: true, mode, paid: 0, feedPaid: 0, summary: '', message: '生活档案刚刚被清理，操作已取消。', cash: this.state.money.cash };
+      }
+      existingErrand = this.state.farmHelper.pendingErrand;
+      hasUnresolvedErrand = computeUnresolvedErrand();
+      if (!priorRes.ok && !priorRes.noWork) {
+        return { ok: false, mode, paid: 0, feedPaid: 0, summary: '', message: priorRes.reason ?? '旧邻里代管委托尚未确认，暂未更换帮手。', cash: this.state.money.cash };
+      }
+    }
+    if (!useNeighborPath || hasUnresolvedErrand || isNewCommitment) {
       const autoAuth = authorizeAutoPath();
       if (!autoAuth.ok) {
         return { ok: false, mode, paid: 0, feedPaid: 0, summary: '', message: autoAuth.reason ?? '闲暇自主消费护栏拦截本次支出。', cash: this.state.money.cash };
@@ -22777,7 +22800,7 @@ export class LifeWorld implements World {
       this.commitAutonomousActual(hireAuth.dateKey, Math.round(paidTotal * 100), now.getTime(), 'farm_helper_hire');
     };
 
-    if (hasValidTodayErrand && existingErrand) {
+    if (hasUnresolvedErrand && existingErrand) {
       applyHireHelper(this.state, mode, now, {
         byUser: opts.byUser,
         preferNeighbor,
