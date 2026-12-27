@@ -1651,6 +1651,7 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
     say: '对桌宠说：「快过节了，提前看看备料清单做道应景的节庆菜吧」',
     targetPanel: 'career',
     targetSubTab: 'workbenches',
+    targetStudioTab: 'cooking',
   }),
   Object.freeze({
     id: 'curiosity_heartbeat',
@@ -1680,6 +1681,255 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
 
 function getFeatureGuideVer(d) {
   return `${(d && d.version) || '3.14.0'}-uiv22`;
+}
+
+/* ---------------- 真实 Cortico Hash 路由导航 + 双缓存 + 实例级生命周期护栏 ---------------- */
+const PANEL_NAV_STORAGE_KEY = 'life.panelNavIntent.v1';
+const PANEL_NAV_TTL_MS = 10_000;
+const PANEL_VALID_CAREER_SUBS = new Set(['jobs', 'workbenches', 'stalls', 'ad_plaza', 'shop']);
+const PANEL_VALID_STUDIO_TABS = new Set(['cooking', 'music_studio', 'art_atelier', 'photo', 'craft', 'writing', 'labor', 'driving']);
+const PANEL_VALID_HOME_SUBS = new Set(['rooms', 'display', 'market', 'farm', 'move']);
+const PANEL_VALID_GROWTH_SUBS = new Set(['knowledge', 'ledger', 'journal', 'social', 'hobby']);
+const PANEL_VALID_EXT_SUBS = new Set(['library', 'workshop', 'official', 'prefs']);
+const PANEL_TAB_FALLBACK_LABELS = Object.freeze({
+  now: '此刻', home: '家园', career: '生计', growth: '成长', mail: '信箱', extensions: '扩展',
+});
+const ACTIVE_MOUNT_BY_ROOT = new WeakMap();
+let memNavIntent = null;
+let navNonceSeq = 0;
+
+function getPanelWindowId() {
+  try {
+    if (typeof globalThis !== 'undefined') {
+      if (!globalThis.__lifePanelNavWindowId) {
+        globalThis.__lifePanelNavWindowId = `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      }
+      return String(globalThis.__lifePanelNavWindowId);
+    }
+  } catch { /* ignore */ }
+  return 'win-default';
+}
+
+function genNavNonce() {
+  navNonceSeq += 1;
+  return `${Date.now().toString(36)}-${navNonceSeq.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function parseHashRoute(rawHash) {
+  const h = String(rawHash !== undefined ? rawHash : (typeof window !== 'undefined' && window.location ? window.location.hash : '') || '');
+  const qIdx = h.indexOf('?');
+  const pathPart = qIdx >= 0 ? h.slice(0, qIdx) : h;
+  const queryPart = qIdx >= 0 ? h.slice(qIdx + 1) : '';
+  let navNonce = '';
+  if (queryPart) {
+    try {
+      navNonce = new URLSearchParams(queryPart).get('nav') || '';
+    } catch {
+      const m = queryPart.match(/(?:^|&)nav=([^&]+)/);
+      if (m) {
+        try { navNonce = decodeURIComponent(m[1]); } catch { navNonce = m[1]; }
+      }
+    }
+  }
+  const pm = pathPart.match(/^#?\/provider\/([^/?#]+)(?:\/([^/?#]+))?/);
+  let pageId = '';
+  let panelId = '';
+  if (pm) {
+    try { pageId = decodeURIComponent(pm[1] || ''); } catch { pageId = pm[1] || ''; }
+    try { panelId = decodeURIComponent(pm[2] || ''); } catch { panelId = pm[2] || ''; }
+  }
+  return { pageId, panelId, navNonce };
+}
+
+function clearPendingNavIntent() {
+  memNavIntent = null;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+      sessionStorage.removeItem(PANEL_NAV_STORAGE_KEY);
+    }
+  } catch { /* sessionStorage unavailable */ }
+}
+
+function savePendingNavIntent(intent) {
+  memNavIntent = intent;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+      sessionStorage.setItem(PANEL_NAV_STORAGE_KEY, JSON.stringify(intent));
+    }
+  } catch { /* sessionStorage disabled -> memory fallback */ }
+}
+
+function readPendingNavIntent() {
+  if (memNavIntent && typeof memNavIntent === 'object') return memNavIntent;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+      const raw = sessionStorage.getItem(PANEL_NAV_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function resolvePageIdForNav(ctx) {
+  const fromCtx = ctx && typeof ctx.pageId === 'string' ? ctx.pageId.trim() : '';
+  if (fromCtx) return fromCtx;
+  const fromHash = parseHashRoute().pageId;
+  if (fromHash) return fromHash;
+  try {
+    if (typeof document !== 'undefined' && document && typeof document.querySelector === 'function') {
+      const link = document.querySelector('.providertabs a[href*="#/provider/"]');
+      const href = link && typeof link.getAttribute === 'function' ? (link.getAttribute('href') || '') : '';
+      const parsed = parseHashRoute(href);
+      if (parsed.pageId) return parsed.pageId;
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
+function normalizeNavSubAndStudio(targetPanel, rawSubTab, rawStudioTab) {
+  let subTab = String(rawSubTab || '').trim();
+  let studioTab = String(rawStudioTab || '').trim();
+  if (targetPanel === 'career') {
+    if (subTab === 'cooking') {
+      subTab = 'workbenches';
+      if (!studioTab) studioTab = 'cooking';
+    } else if (subTab === 'career') {
+      subTab = 'jobs';
+    }
+    if (studioTab === 'workbenches') studioTab = 'cooking';
+    if (subTab && subTab !== 'farm' && !PANEL_VALID_CAREER_SUBS.has(subTab)) subTab = '';
+    if (studioTab && !PANEL_VALID_STUDIO_TABS.has(studioTab)) studioTab = '';
+    if (studioTab && !subTab) subTab = 'workbenches';
+  }
+  return { subTab, studioTab };
+}
+
+function createMountGuard(ctx) {
+  const root = ctx && ctx.root && typeof ctx.root === 'object' ? ctx.root : null;
+  const token = Symbol('life-panel-mount');
+  let alive = true;
+  const cleanups = [];
+  if (root) ACTIVE_MOUNT_BY_ROOT.set(root, token);
+  const isActive = () => alive && (!root || ACTIVE_MOUNT_BY_ROOT.get(root) === token);
+  const onCleanup = (fn) => { if (typeof fn === 'function') cleanups.push(fn); };
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    const onHashChange = () => {
+      if (!isActive()) return;
+      const intent = readPendingNavIntent();
+      if (!intent || intent.windowId !== getPanelWindowId()) return;
+      const route = parseHashRoute();
+      if (!route.navNonce || route.navNonce !== intent.nonce) {
+        clearPendingNavIntent();
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    cleanups.push(() => {
+      try { window.removeEventListener('hashchange', onHashChange); } catch { /* ignore */ }
+    });
+  }
+  const dispose = () => {
+    if (!alive) return;
+    alive = false;
+    if (root && ACTIVE_MOUNT_BY_ROOT.get(root) === token) {
+      ACTIVE_MOUNT_BY_ROOT.delete(root);
+    }
+    for (const fn of cleanups.splice(0)) {
+      try { fn(); } catch { /* ignore */ }
+    }
+  };
+  return { isActive, onCleanup, dispose };
+}
+
+function consumePanelNavIntent(panelId, ctx) {
+  const hasExplicitSub = Boolean(ctx && typeof ctx.initialSubTab === 'string' && ctx.initialSubTab.trim());
+  const hasExplicitStudio = Boolean(ctx && typeof ctx.initialStudioTab === 'string' && ctx.initialStudioTab.trim());
+  if (hasExplicitSub || hasExplicitStudio) {
+    clearPendingNavIntent();
+    const norm = normalizeNavSubAndStudio(panelId, ctx.initialSubTab, ctx.initialStudioTab);
+    return { subTab: norm.subTab, studioTab: norm.studioTab, consumed: false, fromExplicit: true };
+  }
+  const intent = readPendingNavIntent();
+  if (!intent) return { subTab: '', studioTab: '', consumed: false, fromExplicit: false };
+  const now = Date.now();
+  const age = now - Number(intent.ts || 0);
+  const route = parseHashRoute();
+  const winMatch = intent.windowId === getPanelWindowId();
+  const panelMatch = intent.targetPanel === panelId;
+  const ctxPageId = ctx && typeof ctx.pageId === 'string' ? ctx.pageId.trim() : '';
+  const pageMatch = (!ctxPageId || !intent.pageId || intent.pageId === ctxPageId)
+    && (!route.pageId || !intent.pageId || intent.pageId === route.pageId);
+  const nonceMatch = Boolean(route.navNonce) && intent.nonce === route.navNonce;
+  const freshMatch = Number.isFinite(age) && age >= 0 && age <= PANEL_NAV_TTL_MS;
+  if (winMatch && panelMatch && pageMatch && nonceMatch && freshMatch) {
+    clearPendingNavIntent();
+    const norm = normalizeNavSubAndStudio(panelId, intent.subTab, intent.studioTab);
+    return { subTab: norm.subTab, studioTab: norm.studioTab, consumed: true, fromExplicit: false };
+  }
+  if (!freshMatch || !route.navNonce || route.navNonce !== intent.nonce || (route.panelId && route.panelId === panelId && !panelMatch)) {
+    if (winMatch) clearPendingNavIntent();
+  }
+  return { subTab: '', studioTab: '', consumed: false, fromExplicit: false };
+}
+
+function tryClickProviderTabFallback(targetPanel) {
+  try {
+    if (typeof document === 'undefined' || !document || typeof document.querySelector !== 'function') return false;
+    const bar = document.querySelector('.providertabs');
+    if (!bar) return false;
+    const direct = bar.querySelector(`[data-panel="${targetPanel}"], [data-tab="${targetPanel}"], a[href*="/${encodeURIComponent(targetPanel)}"]`);
+    if (direct && typeof direct.click === 'function') {
+      direct.click();
+      return true;
+    }
+    const wantLabel = PANEL_TAB_FALLBACK_LABELS[targetPanel];
+    if (wantLabel && typeof bar.querySelectorAll === 'function') {
+      const btns = bar.querySelectorAll('button, a, [role="tab"]');
+      for (const b of btns) {
+        if (String(b.textContent || '').trim().includes(wantLabel) && typeof b.click === 'function') {
+          b.click();
+          return true;
+        }
+      }
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+function navigateCrossPanel(ctx, targetPanel, rawSubTab, rawStudioTab) {
+  const panel = String(targetPanel || '').trim();
+  if (!panel) return;
+  const norm = normalizeNavSubAndStudio(panel, rawSubTab, rawStudioTab);
+  const navOpts = {};
+  if (norm.subTab) navOpts.initialSubTab = norm.subTab;
+  if (norm.studioTab) navOpts.initialStudioTab = norm.studioTab;
+  const hasOpts = Object.keys(navOpts).length > 0;
+  const nonce = genNavNonce();
+  const resolvedPageId = resolvePageIdForNav(ctx);
+  savePendingNavIntent({
+    windowId: getPanelWindowId(),
+    pageId: resolvedPageId || 'life',
+    targetPanel: panel,
+    subTab: norm.subTab,
+    studioTab: norm.studioTab,
+    nonce,
+    ts: Date.now(),
+  });
+  if (ctx && typeof ctx.onSelectTab === 'function') {
+    ctx.onSelectTab(panel, hasOpts ? navOpts : undefined);
+    return;
+  }
+  if (typeof window !== 'undefined' && window.location && resolvedPageId) {
+    window.location.hash = `#/provider/${encodeURIComponent(resolvedPageId)}/${encodeURIComponent(panel)}?nav=${encodeURIComponent(nonce)}`;
+    return;
+  }
+  if (tryClickProviderTabFallback(panel)) return;
+  if (typeof window !== 'undefined' && window.location) {
+    const fallbackPage = resolvedPageId || 'life';
+    window.location.hash = `#/provider/${encodeURIComponent(fallbackPage)}/${encodeURIComponent(panel)}?nav=${encodeURIComponent(nonce)}`;
+  }
 }
 
 function isFeatureGuideUnread(d) {
@@ -3884,9 +4134,10 @@ function createViewerModal(hostWrap) {
             const goBtn = el('button', 'lf-btn sm', '去看看 →');
             goBtn.type = 'button';
             goBtn.setAttribute('data-guide-jump', `${item.targetPanel}:${item.targetSubTab}`);
+            if (item.targetStudioTab) goBtn.setAttribute('data-guide-studio', item.targetStudioTab);
             goBtn.addEventListener('click', () => {
               close();
-              onNavigate(item.targetPanel, item.targetSubTab);
+              onNavigate(item.targetPanel, item.targetSubTab, item.targetStudioTab);
             });
             hd.append(goBtn);
           }
@@ -4848,8 +5099,10 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
 
+        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        let subTab = (ctx && ctx.initialSubTab === 'schedule') ? 'schedule' : 'overview';
+        const navInit = consumePanelNavIntent('now', ctx);
+        let subTab = navInit.subTab === 'schedule' ? 'schedule' : 'overview';
         let buffDetail = null;
         let townBuffsOpen = false;
         let lastSnap = null;
@@ -4915,15 +5168,14 @@ const panels = {
         overviewSec.append(subLine, scheduleTodayBox, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, adBanner, adPlazaInline, careBanner, lightCondBox, note, festivalPreviewBar, festivalCard, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
         wrap.append(headerSlot, subBar, overviewSec, scheduleSec);
 
-        const navigateFromGuide = (targetPanel, targetSubTab) => {
+        const navigateFromGuide = (targetPanel, targetSubTab, targetStudioTab) => {
           if (targetPanel === 'now') {
+            clearPendingNavIntent();
             subTab = targetSubTab === 'schedule' ? 'schedule' : 'overview';
-            render(lastSnap);
+            if (lastSnap) render(lastSnap);
             return;
           }
-          if (ctx && typeof ctx.onSelectTab === 'function') {
-            ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
-          }
+          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
         };
 
         const ensureScheduleMounted = () => {
@@ -4933,13 +5185,14 @@ const panels = {
             ...ctx,
             root: scheduleSec,
             embedded: true,
+            onNavigate: navigateFromGuide,
             invoke: (method, args) => {
               const mapped = method === 'snapshot' || method === 'list' || method === '' ? 'scheduleSnapshot' : method;
               return ctx.invoke(mapped, args);
             },
           };
           panels.schedule.mount(schCtx).then((dispose) => {
-            if (!alive && typeof dispose === 'function') dispose();
+            if ((!alive || !mountGuard.isActive()) && typeof dispose === 'function') dispose();
             else scheduleUnmount = typeof dispose === 'function' ? dispose : null;
           }).catch(() => {});
         };
@@ -4974,6 +5227,7 @@ const panels = {
 
         let pulseNow = () => {};
         const render = (d) => {
+          if (!alive || !mountGuard.isActive() || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           note.hidden = true; note.textContent = '';
@@ -5185,9 +5439,7 @@ const panels = {
                 goCookBtn.setAttribute('data-fest-jump-cook', '1');
                 goCookBtn.style.marginLeft = '8px';
                 goCookBtn.addEventListener('click', () => {
-                  if (ctx && typeof ctx.onSelectTab === 'function') {
-                    ctx.onSelectTab('career', { initialSubTab: 'workbenches', initialStudioTab: 'cooking' });
-                  }
+                  navigateFromGuide('career', 'workbenches', 'cooking');
                 });
                 festivalPreviewBar.append(goCookBtn);
               }
@@ -5616,10 +5868,10 @@ const panels = {
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
-          if (!alive) return;
+          if (!alive || !mountGuard.isActive()) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; if (scheduleUnmount) scheduleUnmount(); pulseNow.dispose?.(); modal.destroy(); };
+        return () => { alive = false; mountGuard.dispose(); if (scheduleUnmount) scheduleUnmount(); pulseNow.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -5636,8 +5888,10 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
 
+        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        let subTab = (ctx && ctx.initialSubTab && ['rooms', 'display', 'market', 'farm', 'move'].includes(ctx.initialSubTab)) ? ctx.initialSubTab : 'rooms';
+        const navInit = consumePanelNavIntent('home', ctx);
+        let subTab = (navInit.subTab && PANEL_VALID_HOME_SUBS.has(navInit.subTab)) ? navInit.subTab : 'rooms';
         let roomTab = 'living_room';
         let marketRoom = 'all';
         let capsOpen = false;
@@ -5749,15 +6003,14 @@ const panels = {
         const moveSec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, homeSub, subBar, roomsSec, displaySec, marketSec, farmSec, moveSec);
 
-        const navigateFromHome = (targetPanel, targetSubTab) => {
+        const navigateFromHome = (targetPanel, targetSubTab, targetStudioTab) => {
           if (targetPanel === 'home') {
-            subTab = targetSubTab || 'rooms';
-            render(lastSnap);
+            clearPendingNavIntent();
+            subTab = (targetSubTab && PANEL_VALID_HOME_SUBS.has(targetSubTab)) ? targetSubTab : 'rooms';
+            if (lastSnap) render(lastSnap);
             return;
           }
-          if (ctx && typeof ctx.onSelectTab === 'function') {
-            ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
-          }
+          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
         };
 
         // 面板家居操作防连点：同类方法在途时丢弃重复点击并禁用触发按钮。
@@ -5826,7 +6079,7 @@ const panels = {
 
         let pulseHome = () => {};
         const render = (d) => {
-          if (!alive || !d) return;
+          if (!alive || !mountGuard.isActive() || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -5857,6 +6110,8 @@ const panels = {
           const hr = u2.homeRooms || { comfortScore: 0, comfortTitle: '朴素小家', homeEffectActive: true, homeComfortScore: 0, homeComfortTitle: '朴素小家', effectiveComfortScore: 0, effectiveComfortTitle: '朴素小家', ownedIds: [], legacyKitchenSlots: [], mergedCaps: {}, rooms: [] };
           const homeComfortTitle = hr.homeComfortTitle || hr.comfortTitle || '朴素小家';
           const homeComfortScore = hr.homeComfortScore ?? hr.comfortScore ?? 0;
+          const sharedComfortScore = Math.max(0, Number(hr.sharedComfortScore) || 0);
+          const sharedComfortCap = Math.max(0, Number(hr.sharedComfortCap) || 261);
           const awayFromHome = hr.homeEffectActive === false;
 
           const roomCard = awayFromHome
@@ -5876,10 +6131,11 @@ const panels = {
           const sumTop = el('div', 'lf-mkt-head');
           const sumChips = el('div', 'lf-chips', '');
           sumTop.append(
-            el('h3', null, `🏡 ${homeComfortTitle} · 舒适度 ${homeComfortScore}`),
+            el('h3', null, `🏡 ${homeComfortTitle} · 舒适度 ${homeComfortScore}${sharedComfortScore > 0 ? `（含室友共享 +${sharedComfortScore}/封顶${sharedComfortCap}）` : ''}`),
             sumChips,
           );
           if (awayFromHome) sumChips.append(el('span', 'lf-chip warn', '外出暂不生效'));
+          if (sharedComfortScore > 0) sumChips.append(el('span', 'lf-chip info', `室友共享舒适 +${sharedComfortScore}`));
           if (d.sharedLease && d.sharedLease.active) {
             const sl = d.sharedLease;
             const pct = Math.round((Number(sl.splitRatio) || 0.5) * 100);
@@ -5910,6 +6166,10 @@ const panels = {
           });
           sumChips.append(capsBtn, ownedBtn);
           roomCard.append(sumTop);
+          if (Array.isArray(hr.sharedPassiveItems) && hr.sharedPassiveItems.length) {
+            const sharedNames = hr.sharedPassiveItems.map((x) => x && x.name).filter(Boolean);
+            if (sharedNames.length) roomCard.append(el('div', 'lf-sec lf-muted', `室友共享被动来源：${sharedNames.join('、')}（只读）`));
+          }
           if (capsOpen && hr.mergedCaps) {
             const mc = hr.mergedCaps;
             const cRow = el('div', 'lf-chips');
@@ -5945,12 +6205,16 @@ const panels = {
             const slotsGrid = el('div', 'lf-grid3 v31-room-grid');
             slotsGrid.style.marginTop = '8px';
             for (const sl of (curRoom.slots || [])) {
-              const isEmptySlot = !sl.itemId;
+              const isSharedSlot = Boolean(sl.shared && sl.sharedItemName && !sl.itemId);
+              const isEmptySlot = !sl.itemId && !isSharedSlot;
               const sc = el('div', `lf-room-slot${isEmptySlot ? ' empty' : ''}`);
-              sc.append(el('strong', null, isEmptySlot ? `${sl.slotLabel}槽 · 空置` : `${sl.slotLabel}槽：${sl.itemName}`));
+              const shownName = isSharedSlot ? sl.sharedItemName : sl.itemName;
+              sc.append(el('strong', null, isEmptySlot ? `${sl.slotLabel}槽 · 空置` : `${sl.slotLabel}槽：${shownName}`));
+              if (isSharedSlot) sc.append(el('span', 'lf-chip info', '室友共享 · 只读'));
               if (sl.tierLabel) sc.append(el('span', 'lf-chip own', `${sl.tierLabel} · 舒适+${sl.comfort}`));
-              if (awayFromHome && sl.itemId) sc.append(el('span', 'lf-chip warn', '外出暂不生效'));
-              sc.append(el('p', 'lf-sec', isEmptySlot ? `${curRoom.label}还空着，可等桌宠自己添置，或去家具市场帮忙挑选` : (sl.effectText || '')));
+              if (isSharedSlot) sc.append(el('span', 'lf-chip info', `舒适+${Number(sl.sharedComfort) || 0}`));
+              if (awayFromHome && (sl.itemId || isSharedSlot)) sc.append(el('span', 'lf-chip warn', '外出暂不生效'));
+              sc.append(el('p', 'lf-sec', isEmptySlot ? `${curRoom.label}还空着，可等桌宠自己添置，或去家具市场帮忙挑选` : (isSharedSlot ? (sl.sharedEffectText || '') : (sl.effectText || ''))));
               slotsGrid.append(sc);
             }
             roomCard.append(slotsGrid);
@@ -6514,10 +6778,10 @@ const panels = {
           render(s);
           if (!isCompleteHomeSnap(s)) refreshHomeSnapshot();
         }).catch((e) => {
-          if (!alive || bootSeq < appliedSnapSeq || bootSeq < appliedMsgSeq) return;
+          if (!alive || !mountGuard.isActive() || bootSeq < appliedSnapSeq || bootSeq < appliedMsgSeq) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; pulseHome.dispose?.(); modal.destroy(); };
+        return () => { alive = false; mountGuard.dispose(); pulseHome.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -6526,7 +6790,8 @@ const panels = {
      * ================================================================== */
     career: {
       async mount(ctx) {
-        if (ctx && ctx.initialSubTab === 'farm' && panels.home && typeof panels.home.mount === 'function') {
+        const navInit = consumePanelNavIntent('career', ctx);
+        if ((navInit.subTab === 'farm' || (ctx && ctx.initialSubTab === 'farm')) && panels.home && typeof panels.home.mount === 'function') {
           return panels.home.mount({ ...ctx, initialSubTab: 'farm' });
         }
         const lang = ctx.language === 'en' ? 'en' : 'zh';
@@ -6536,16 +6801,17 @@ const panels = {
         ctx.root.innerHTML = '';
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
+        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
 
-        let subTab = (ctx && ctx.initialSubTab) || 'jobs';
+        let subTab = (navInit.subTab && PANEL_VALID_CAREER_SUBS.has(navInit.subTab)) ? navInit.subTab : 'jobs';
         let craftFilter = 'all';
         let statusFilter = 'all';
         let onlyCityBoost = false;
         let onlyCycle = false;
         let jobSort = 'pay';
         const expandedJobIds = new Set();
-        let studioTab = (ctx && ctx.initialStudioTab) || 'cooking';
+        let studioTab = (navInit.studioTab && PANEL_VALID_STUDIO_TABS.has(navInit.studioTab)) ? navInit.studioTab : 'cooking';
         let recipeTab = 'all';
         let onlyUnlockedRecipes = false;
         let onlyUnlockedWbs = false;
@@ -6621,15 +6887,20 @@ const panels = {
         farmSec.hidden = true;
         wrap.append(headerSlot, careerSub, subBar, jobsSec, studioSec, stallSec, adSec, shopSec, farmSec);
 
-        const navigateFromCareer = (targetPanel, targetSubTab) => {
-          if (targetPanel === 'career' && targetSubTab && targetSubTab !== 'farm') {
-            subTab = targetSubTab;
-            render(lastSnap);
+        const navigateFromCareer = (targetPanel, targetSubTab, targetStudioTab) => {
+          if (targetPanel === 'career') {
+            const norm = normalizeNavSubAndStudio('career', targetSubTab, targetStudioTab);
+            if (norm.subTab === 'farm') {
+              navigateCrossPanel(ctx, 'home', 'farm');
+              return;
+            }
+            clearPendingNavIntent();
+            if (norm.subTab && PANEL_VALID_CAREER_SUBS.has(norm.subTab)) subTab = norm.subTab;
+            if (norm.studioTab && PANEL_VALID_STUDIO_TABS.has(norm.studioTab)) studioTab = norm.studioTab;
+            if (lastSnap) render(lastSnap);
             return;
           }
-          if (ctx && typeof ctx.onSelectTab === 'function') {
-            ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
-          }
+          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
         };
 
         // 请求在途的同类操作禁用触发按钮并丢弃重复点击，防连点导致双扣/双开。
@@ -6684,7 +6955,7 @@ const panels = {
 
         let pulseCareer = () => {};
         const render = (d) => {
-          if (!alive) return;
+          if (!alive || !mountGuard.isActive() || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           hoverTip.hide();
@@ -7419,13 +7690,22 @@ const panels = {
             }
             const stockNotes = [];
             for (const i of list) {
-              const cands = Array.isArray(i.candidateStocks) && i.anyOf && i.anyOf.length > 1
-                ? `候选 ${i.candidateStocks.map((x) => `${x.name}×${x.qty}`).join('/')}`
+              const hasMulti = Array.isArray(i.candidateStocks) && i.anyOf && i.anyOf.length > 1;
+              const cands = hasMulti
+                ? `候选 ${i.candidateStocks.map((x) => {
+                  const qList = Array.isArray(x.qualityStocks) && x.qualityStocks.length
+                    ? `(${x.qualityStocks.map((q) => `${q.qualityLabel}×${q.qty}`).join('/')})`
+                    : '';
+                  return `${x.name}×${x.qty}${qList}`;
+                }).join('、')}`
                 : '';
-              const quals = Array.isArray(i.qualityStocks) && i.qualityStocks.length
+              const quals = !hasMulti && Array.isArray(i.qualityStocks) && i.qualityStocks.length
                 ? `分品质 ${i.qualityStocks.map((x) => `${x.qualityLabel}×${x.qty}`).join('/')}`
                 : '';
-              const bits = [cands, quals].filter(Boolean).join('；');
+              const defPick = Array.isArray(i.defaultPick) && i.defaultPick.length
+                ? `默认用 ${i.defaultPick.map((p) => `${p.name}[${p.qualityLabel}]×${p.qty}`).join('+')}`
+                : '';
+              const bits = [cands, quals, defPick].filter(Boolean).join('；');
               if (bits) stockNotes.push(`${i.label}：${bits}`);
             }
             if (stockNotes.length) wrap.append(el('div', 'lf-ing-src lf-muted', stockNotes.join(' ｜ ')));
@@ -9184,10 +9464,10 @@ const panels = {
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
-          if (!alive) return;
+          if (!alive || !mountGuard.isActive()) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); };
+        return () => { alive = false; mountGuard.dispose(); pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); };
       },
     },
 
@@ -9204,8 +9484,10 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
 
+        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        let subTab = (ctx && ctx.initialSubTab) || 'knowledge';
+        const navInit = consumePanelNavIntent('growth', ctx);
+        let subTab = (navInit.subTab && PANEL_VALID_GROWTH_SUBS.has(navInit.subTab)) ? navInit.subTab : 'knowledge';
         let ledgerRange = 'all';
         let ledgerCurrency = 'rmb';
         let ledgerTripScope = 'all';
@@ -9229,19 +9511,19 @@ const panels = {
         const hobbySec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, growthSub, subBar, knowSec, ledgerSec, journalSec, socialSec, hobbySec);
 
-        const navigateFromGrowth = (targetPanel, targetSubTab) => {
+        const navigateFromGrowth = (targetPanel, targetSubTab, targetStudioTab) => {
           if (targetPanel === 'growth' && targetSubTab) {
-            subTab = targetSubTab;
-            render(lastSnap);
+            clearPendingNavIntent();
+            if (PANEL_VALID_GROWTH_SUBS.has(targetSubTab)) subTab = targetSubTab;
+            if (lastSnap) render(lastSnap);
             return;
           }
-          if (ctx && typeof ctx.onSelectTab === 'function') {
-            ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
-          }
+          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
         };
 
         let pulseGrowth = () => {};
         const render = (d) => {
+          if (!alive || !mountGuard.isActive() || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -9899,10 +10181,10 @@ const panels = {
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
-          if (!alive) return;
+          if (!alive || !mountGuard.isActive()) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; pulseGrowth.dispose?.(); modal.destroy(); };
+        return () => { alive = false; mountGuard.dispose(); pulseGrowth.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -9919,7 +10201,9 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
 
+        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
+        const navInit = consumePanelNavIntent('extensions', ctx);
         const legacyLibTabAlias = (v) => v === 'rules' || v === 'refs';
         const normalizeLibSubTab = (raw) => {
           const v = String(raw || '').trim();
@@ -9927,9 +10211,9 @@ const panels = {
           if (v === 'library_rules' || v === 'album' || v === 'settings') return v;
           return 'settings';
         };
-        const initSubRaw = String((ctx && ctx.initialSubTab) || '').trim();
+        const initSubRaw = String(navInit.subTab || (ctx && ctx.initialSubTab) || '').trim();
         const initLibRaw = String((ctx && ctx.initialLibSubTab) || '').trim();
-        let subTab = (legacyLibTabAlias(initSubRaw) || initSubRaw === 'library_rules') ? 'library' : (initSubRaw || 'library');
+        let subTab = (legacyLibTabAlias(initSubRaw) || initSubRaw === 'library_rules') ? 'library' : ((initSubRaw && PANEL_VALID_EXT_SUBS.has(initSubRaw)) ? initSubRaw : 'library');
         let libSubTab = normalizeLibSubTab(
           initLibRaw || (legacyLibTabAlias(initSubRaw) || initSubRaw === 'library_rules' ? initSubRaw : ''),
         );
@@ -10706,15 +10990,20 @@ const panels = {
 
         let pulseExt = () => {};
         const render = (st) => {
-          if (!alive || !st) return;
+          if (!alive || !mountGuard.isActive() || !st) return;
           lastState = st;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, st, lang, undefined, {
             modal,
-            onNavigate: (targetPanel, targetSubTab) => {
-              if (targetPanel === 'extensions' && targetSubTab) { subTab = targetSubTab; render(lastState); return; }
-              if (ctx && typeof ctx.onSelectTab === 'function') ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
+            onNavigate: (targetPanel, targetSubTab, targetStudioTab) => {
+              if (targetPanel === 'extensions' && targetSubTab) {
+                clearPendingNavIntent();
+                if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) subTab = targetSubTab;
+                if (lastState) render(lastState);
+                return;
+              }
+              navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
             },
           });
           pulseExt();
@@ -11638,11 +11927,11 @@ const panels = {
           ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
         });
 
-        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
-          if (!alive) return;
+        await ctx.invoke('snapshot').then((s) => { if (alive && mountGuard.isActive()) render(s); }).catch((e) => {
+          if (!alive || !mountGuard.isActive()) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; pulseExt.dispose?.(); wsConfirmUninstallId = ''; modal.destroy(); };
+        return () => { alive = false; mountGuard.dispose(); pulseExt.dispose?.(); wsConfirmUninstallId = ''; modal.destroy(); };
       },
     },
 
@@ -11658,7 +11947,9 @@ const panels = {
         ctx.root.innerHTML = '';
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
+        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
+        consumePanelNavIntent('mail', ctx);
 
         let lastSnap = null;
         let selectedConvId = '';
@@ -11717,15 +12008,16 @@ const panels = {
 
         let pulseMail = () => {};
         const render = (d) => {
-          if (!alive || !d) return;
-          if (typeof document === 'undefined') { alive = false; return; }
+          if (!alive || !mountGuard.isActive() || !d) return;
+          if (typeof document === 'undefined') { alive = false; mountGuard.dispose(); return; }
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, lang, undefined, {
             modal,
-            onNavigate: (targetPanel, targetSubTab) => {
-              if (ctx && typeof ctx.onSelectTab === 'function') ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
+            onNavigate: (targetPanel, targetSubTab, targetStudioTab) => {
+              if (targetPanel === 'mail') { clearPendingNavIntent(); return; }
+              navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
             },
           });
           renderPanelFooter(wrap, d, lang);
@@ -11987,7 +12279,7 @@ const panels = {
           };
           loop();
         }
-        return () => { alive = false; pulseMail.dispose?.(); modal.destroy(); };
+        return () => { alive = false; mountGuard.dispose(); pulseMail.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -12003,7 +12295,16 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
         ensureScheduleStyle(ctx.root);
+        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
+        if (!ctx.embedded) consumePanelNavIntent('schedule', ctx);
+        const navigateFromSchedule = (targetPanel, targetSubTab, targetStudioTab) => {
+          if (ctx && typeof ctx.onNavigate === 'function') {
+            ctx.onNavigate(targetPanel, targetSubTab, targetStudioTab);
+            return;
+          }
+          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
+        };
 
         let lastSnap = null;
         let alive = true;
@@ -12126,13 +12427,13 @@ const panels = {
         gSet.addEventListener('click', () => act('setTravelGate', { minOwnCashForTravel: Number(gNum.value) }));
 
         const render = (d) => {
-          if (!alive || !d) return;
-          if (typeof document === 'undefined') { alive = false; return; }
+          if (!alive || !mountGuard.isActive() || !d) return;
+          if (typeof document === 'undefined') { alive = false; mountGuard.dispose(); return; }
           lastSnap = d;
           msg.hidden = true;
           if (!ctx.embedded) {
             headerSlot.innerHTML = '';
-            renderStickyHeader(headerSlot, d, 'zh', undefined, { modal });
+            renderStickyHeader(headerSlot, d, 'zh', undefined, { modal, onNavigate: navigateFromSchedule });
           }
           pulse();
           const WEEK = (d.labels && d.labels.weekday) || ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -12312,21 +12613,21 @@ const panels = {
         pulse = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
           ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
         });
-        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
-          if (!alive) return;
+        await ctx.invoke('snapshot').then((s) => { if (alive && mountGuard.isActive()) render(s); }).catch((e) => {
+          if (!alive || !mountGuard.isActive()) return;
           msg.textContent = (e && e.message) ? e.message : '日程读取失败';
         });
         if (typeof ctx.timeout === 'function') {
           const loop = () => {
-            if (!alive) return;
+            if (!alive || !mountGuard.isActive()) return;
             ctx.timeout(() => {
-              if (!alive) return;
-              ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {}).finally(loop);
+              if (!alive || !mountGuard.isActive()) return;
+              ctx.invoke('snapshot').then((s) => { if (alive && mountGuard.isActive()) render(s); }).catch(() => {}).finally(loop);
             }, 30_000);
           };
           loop();
         }
-        return () => { alive = false; pulse.dispose?.(); modal.destroy(); };
+        return () => { alive = false; mountGuard.dispose(); pulse.dispose?.(); modal.destroy(); };
       },
     },
 

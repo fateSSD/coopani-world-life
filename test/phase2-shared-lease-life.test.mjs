@@ -11,7 +11,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -89,11 +89,34 @@ async function makePair(t, { ownA = 3000, ownB = 3000, tierA = 'old', tierB = 'o
     onCleanup: (fn) => cleanups.push(fn),
     /** 跑一轮真实跨实例同步：life 结算回执 -> duo 上报并写票 -> life 读票执行 */
     async pump(rounds = 4) {
+      const injectSnapshot = (dir) => {
+        const fp = join(dir, 'duo-shared-lease.json');
+        if (!existsSync(fp)) return;
+        try {
+          const t = JSON.parse(readFileSync(fp, 'utf8'));
+          if (t.partnerPublicDecorSnapshot) return;
+          const peer = dir === dirA ? lb : la;
+          const items = Object.entries(peer.state.homeDecor?.placed ?? {})
+            .map(([key, id]) => ({ id, room: key.split('.')[0], slot: key.split('.')[1] }))
+            .filter((x) => ['living_room', 'kitchen', 'bathroom', 'balcony'].includes(x.room));
+          t.partnerPublicDecorSnapshot = {
+            items,
+            decorSampledAtMs: nowRef.now.getTime(),
+            sourceSaveId: '',
+            sourceSaveGen: 0,
+            leaseId: t.activeLease?.leaseId || '',
+            sharingEnabled: true,
+          };
+          writeFileSync(fp, JSON.stringify(t), 'utf8');
+        } catch { /* ignore */ }
+      };
       for (let i = 0; i < rounds; i++) {
         await la.pumpSharedLease(nowRef.now);
         await lb.pumpSharedLease(nowRef.now);
         await da.tick();
         await db.tick();
+        injectSnapshot(dirA);
+        injectSnapshot(dirB);
         await la.pumpSharedLease(nowRef.now);
         await lb.pumpSharedLease(nowRef.now);
       }

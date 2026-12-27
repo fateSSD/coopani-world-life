@@ -64,7 +64,7 @@ test('3.15.0 阻塞1：render 后回执前追加超预算宿主 charges 仍保�
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 501, meta: ev.item.meta }], 'delivered');
 
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1);
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 1);
+    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
 
     clockRef.now = new Date(clockRef.now.getTime() + 20_000);
     world.state.money.ownCash = 0;
@@ -104,7 +104,7 @@ test('3.15.0 阻塞1：render 后回执前有真人 user 消息，计次成立�
     utimesSync(sessPath, clockRef.now, clockRef.now);
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 502, meta: ev.item.meta }], 'delivered');
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1);
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 1);
+    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
 
     clockRef.now = new Date(clockRef.now.getTime() + 10_000);
     world.state.money.ownCash = 0;

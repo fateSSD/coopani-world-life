@@ -102,7 +102,7 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
     rmSync(dirFull, { recursive: true, force: true });
   }
 
-  // 开启 allowModelManageMedia: true 且连 Hub 时全目录为 21 工具
+  // 开启 allowModelManageMedia: true 且连 Hub 时全目录为 26 工具（显式同享 <=22,000 字 / <=7,350 tok 契约）
   const dir2 = mkdtempSync(join(tmpdir(), 'life-tok-on-'));
   try {
     const worldOn = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.example.test', allowModelManageMedia: true }, dataDir: dir2, botName: '大肥鱼' });
@@ -112,6 +112,9 @@ test('Token 预算守门：默认配置门限、开关正反态、面板解耦�
     assert.equal(onNames.has('life_library'), true);
     assert.equal(onNames.has('life_prompt_modules'), true);
     assert.equal(onNames.has('life_workshop_catalog'), true);
+    const onPayload = JSON.stringify(onTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
+    assert.ok(onPayload.length <= 22_000, `全目录（26 档）toolsPayload 字符数超标：${onPayload.length}`);
+    assert.ok(estTokens(onPayload) <= 7_350, `全目录（26 档）toolsPayload Token 超标：${estTokens(onPayload)}`);
   } finally {
     rmSync(dir2, { recursive: true, force: true });
   }

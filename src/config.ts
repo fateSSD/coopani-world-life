@@ -169,6 +169,8 @@ export interface LifeConfigSection extends WorldSection {
   curiosityDailyBudgetUsd: number;
   /** 轨道二：闲暇自主单次消费软上限（元，默认 30；同时受自有资金 15% 与 ¥50 生存底线约束）。 */
   curiositySingleSpendCap: number;
+  /** 轨道二：闲暇自主每日消费总上限（元，默认 60；只统计整数分日桶与未结预占）。 */
+  curiosityDailySpendCap: number;
 }
 
 export function parseTownUrls(raw: string | readonly string[] | undefined | null): string[] {
@@ -238,6 +240,7 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   curiosityDailyCap: 6,
   curiosityDailyBudgetUsd: 0.35,
   curiositySingleSpendCap: 30,
+  curiosityDailySpendCap: 60,
 });
 
 export function lifeConfigGroups(): ConfigGroup[] {
@@ -476,6 +479,16 @@ export function lifeConfigGroups(): ConfigGroup[] {
           maximum: 500,
           default: 30,
           'x-suffix': '元/次',
+          'x-hot': true,
+        },
+        'worlds.life.curiosityDailySpendCap': {
+          type: 'integer',
+          title: '闲暇每日自主消费总上限',
+          description: '闲暇唤醒窗口内的每日自主消费总上限（元，默认 60）；按整数元下取整转整数分、14 天日桶与独立未结预占共同核算，只扣自有资金。',
+          minimum: 0,
+          maximum: 500,
+          default: 60,
+          'x-suffix': '元/天',
           'x-hot': true,
         },
       },

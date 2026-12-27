@@ -46,6 +46,16 @@ export interface SharedDecorProjection {
   ownerPetId?: string;
 }
 
+/** v2.4 原子公共装饰快照：items 与采样时间、来源档代、租约与共享开关同体传递。 */
+export interface PartnerPublicDecorSnapshot {
+  items: SharedDecorProjection[];
+  decorSampledAtMs: number;
+  sourceSaveId: string;
+  sourceSaveGen: number;
+  leaseId: string;
+  sharingEnabled: boolean;
+}
+
 export interface LeasePendingTransfer {
   transferId: string;
   kind: 'advance_pay' | 'advance_in' | 'repay_out' | 'repay_in' | 'deposit_refund';
@@ -84,6 +94,8 @@ export interface DuoSharedLeaseTicket {
   partnerName: string;
   activeLease: ActiveLeaseTicketView | null;
   partnerPublicDecor?: SharedDecorProjection[];
+  /** v2.4 原子公共装饰快照（含原始采样时间戳、来源档代、租约与共享开关）。 */
+  partnerPublicDecorSnapshot?: PartnerPublicDecorSnapshot;
   pendingTransfers?: LeasePendingTransfer[];
 }
 
@@ -266,6 +278,19 @@ export function normalizeTicket(raw: unknown): DuoSharedLeaseTicket | null {
     }
   }
 
+  let partnerPublicDecorSnapshot: PartnerPublicDecorSnapshot | undefined;
+  if (o.partnerPublicDecorSnapshot && typeof o.partnerPublicDecorSnapshot === 'object' && !Array.isArray(o.partnerPublicDecorSnapshot)) {
+    const snapRaw = o.partnerPublicDecorSnapshot as Record<string, unknown>;
+    const rawSampled = Number(snapRaw.decorSampledAtMs);
+    partnerPublicDecorSnapshot = {
+      items: sanitizePublicDecorList(snapRaw.items),
+      decorSampledAtMs: Number.isFinite(rawSampled) ? rawSampled : NaN,
+      sourceSaveId: String(snapRaw.sourceSaveId ?? '').trim().slice(0, 128),
+      sourceSaveGen: Number.isInteger(Number(snapRaw.sourceSaveGen)) ? Number(snapRaw.sourceSaveGen) : 0,
+      leaseId: String(snapRaw.leaseId ?? '').trim().slice(0, 80),
+      sharingEnabled: snapRaw.sharingEnabled === true,
+    };
+  }
   return {
     schemaVersion: 1,
     updatedAtMs,
@@ -274,6 +299,7 @@ export function normalizeTicket(raw: unknown): DuoSharedLeaseTicket | null {
     partnerName: String(o.partnerName ?? '').trim() || '合租搭子',
     activeLease,
     partnerPublicDecor: sanitizePublicDecorList(o.partnerPublicDecor),
+    ...(partnerPublicDecorSnapshot ? { partnerPublicDecorSnapshot } : {}),
     pendingTransfers: sanitizePendingTransfers(o.pendingTransfers),
   };
 }
@@ -292,6 +318,29 @@ export function readDuoSharedLeaseTicket(dataDir: string): DuoSharedLeaseTicket 
 export function isTicketFresh(ticket: Pick<DuoSharedLeaseTicket, 'updatedAtMs'>, nowMs: number): boolean {
   if (!Number.isFinite(ticket.updatedAtMs) || ticket.updatedAtMs <= 0) return false;
   return nowMs - ticket.updatedAtMs <= SHARED_LEASE_FRESHNESS_MS && ticket.updatedAtMs - nowMs <= SHARED_LEASE_FUTURE_SKEW_MS;
+}
+
+export const SHARED_DECOR_MAX_AGE_MS = 24 * 3_600_000;
+
+/**
+ * 严格校验 v2.4 原子公共装饰快照：
+ * - 拒绝任何缺失、非法、未来（> now，0 秒宽限）或超过 24h 的 decorSampledAtMs 样本；
+ * - 关共享/租约不匹配/旧 Duo 缺快照时返回空 items（租约保持有效但停共享加成）。
+ */
+export function validatePartnerPublicDecorSnapshot(
+  raw: PartnerPublicDecorSnapshot | undefined | null,
+  opts: { nowMs: number; leaseId?: string },
+): { valid: boolean; items: SharedDecorProjection[]; reason?: string } {
+  if (!raw || typeof raw !== 'object') return { valid: false, items: [], reason: 'missing_snapshot' };
+  if (raw.sharingEnabled !== true) return { valid: false, items: [], reason: 'sharing_disabled' };
+  const sampled = Number(raw.decorSampledAtMs);
+  if (!Number.isFinite(sampled) || sampled <= 0) return { valid: false, items: [], reason: 'missing_sampled_at' };
+  if (sampled > opts.nowMs) return { valid: false, items: [], reason: 'future_sample_rejected' };
+  if (opts.nowMs - sampled > SHARED_DECOR_MAX_AGE_MS) return { valid: false, items: [], reason: 'sample_expired' };
+  if (raw.leaseId && opts.leaseId && raw.leaseId !== opts.leaseId) {
+    return { valid: false, items: [], reason: 'lease_mismatch' };
+  }
+  return { valid: true, items: sanitizePublicDecorList(raw.items) };
 }
 
 function cleanStringArr(raw: unknown, max: number): string[] {

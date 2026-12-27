@@ -42,6 +42,8 @@ import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods }
 import { normSharedLeaseState, type SharedLeaseState } from './duo-lease.ts';
 import { normPartyState, type PartyRuntimeState } from './party.ts';
 import { normCuriosityHeartbeatState, type CuriosityHeartbeatState } from './curiosity-heartbeat.ts';
+import { normalizeCuriositySpendState, type CuriositySpendReservation, type CuriositySpendStateSlice } from './curiosity-guardrails.ts';
+import { consumeCuriosityReservationCents, releaseCuriosityReservation } from './curiosity-guardrails.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
   freshGiftCash,
@@ -748,6 +750,11 @@ export interface ActiveTask {
   costPaidAllowance?: number;
   /** 闲暇自主消费窗口启动的活动强制隔离零花钱，仅从自有资金 ownCash 扣款。 */
   walletScope?: 'own_only';
+  /** 轨道二：延迟分时扣款预占（分时活动/烹饪燃料）绑定的预占 ID 与原消费日桶。 */
+  curiosityReservationId?: string;
+  curiosityOriginDateKey?: string;
+  /** 拼桌等共享餐：固定足时 20 分钟，禁止饱腹提前收尾。 */
+  noAutoFinish?: boolean;
   /** 仅 work 用：干满应得工资与档位，开工前 lastAt 与垫资（用于不满 30 分钟取消释放名额与 5 分钟内误接退费），以及开工时本城街道加成快照（防收工前切街套利）。 */
   workPay?: number;
   workTier?: 'odd' | 'skilled' | 'certified' | 'professional';
@@ -1337,6 +1344,29 @@ export interface LifeState {
   lastFeatureGuideVer?: string;
   /** 轨道二：零算力闲暇好奇心心跳运行时状态（当日计数、24h 主题冷却与最近评估摘要）。 */
   curiosityHeartbeat?: CuriosityHeartbeatState;
+  /** 轨道二：14 天滚动闲暇自主消费日桶（整数分，键为 herLocalMoment(now).dateKey）。 */
+  curiositySpendBuckets?: Record<string, number>;
+  /** 轨道二：独立未结预占表（不受 14 天淘汰；延迟扣款/分时扣费先预占再消费）。 */
+  curiositySpendReservations?: CuriositySpendReservation[];
+  /** 轨道二：审计日志写失败可见标记（绝不静默）。 */
+  curiosityGuardrailAuditError?: boolean;
+  /** Duo v2.4 Life 侧守恒协作运行时（预占/托管/永久决策/回执发件箱/日额/水位与隔离）。 */
+  duoCoopPreauths?: Record<string, any>;
+  duoCoopReleasedSealed?: Record<string, any>;
+  duoCoopEscrow?: Record<string, any>;
+  duoCoopDecisions?: Record<string, any>;
+  duoCoopOutbox?: any[];
+  duoCoopDailyReservations?: any[];
+  duoCoopHelperRewards?: Record<string, number>;
+  duoCoopRefundedOps?: Record<string, any>;
+  duoCoopGiftFlavors?: Record<string, any>;
+  duoCoopPetCare?: Record<string, any>;
+  duoCoopSocialMeals?: Array<{ dateKey: string; opId: string; atMs: number }>;
+  duoCoopSaveInstanceId?: string;
+  duoCoopSaveGeneration?: number;
+  duoCoopStateSeq?: number;
+  duoCoopHubSeenMaxSeq?: number;
+  duoCoopQuarantine?: { reason: string; atMs: number; detail?: string } | null;
   /** 单 43：居家时所在时区（兜底）。 */
   homeTimezone?: string | null;
 }
@@ -3421,6 +3451,43 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     ...((s as Partial<LifeState>).curiosityHeartbeat
       ? { curiosityHeartbeat: normCuriosityHeartbeatState((s as Partial<LifeState>).curiosityHeartbeat) }
       : {}),
+    ...((() => {
+      const spendSlice: CuriositySpendStateSlice = {
+        ...(s as Partial<LifeState>).curiositySpendBuckets ? { curiositySpendBuckets: structuredClone((s as Partial<LifeState>).curiositySpendBuckets) } : {},
+        ...(Array.isArray((s as Partial<LifeState>).curiositySpendReservations)
+          ? { curiositySpendReservations: structuredClone((s as Partial<LifeState>).curiositySpendReservations as CuriositySpendReservation[]) }
+          : {}),
+      };
+      normalizeCuriositySpendState(spendSlice);
+      return {
+        ...(spendSlice.curiositySpendBuckets && Object.keys(spendSlice.curiositySpendBuckets).length
+          ? { curiositySpendBuckets: spendSlice.curiositySpendBuckets } : {}),
+        ...(spendSlice.curiositySpendReservations && spendSlice.curiositySpendReservations.length
+          ? { curiositySpendReservations: spendSlice.curiositySpendReservations } : {}),
+        ...((s as Partial<LifeState>).curiosityGuardrailAuditError === true ? { curiosityGuardrailAuditError: true } : {}),
+      };
+    })()),
+    ...((() => {
+      const p = s as Partial<LifeState>;
+      const out: Partial<LifeState> = {};
+      if (p.duoCoopPreauths && typeof p.duoCoopPreauths === 'object') out.duoCoopPreauths = structuredClone(p.duoCoopPreauths);
+      if (p.duoCoopReleasedSealed && typeof p.duoCoopReleasedSealed === 'object') out.duoCoopReleasedSealed = structuredClone(p.duoCoopReleasedSealed);
+      if (p.duoCoopEscrow && typeof p.duoCoopEscrow === 'object') out.duoCoopEscrow = structuredClone(p.duoCoopEscrow);
+      if (p.duoCoopDecisions && typeof p.duoCoopDecisions === 'object') out.duoCoopDecisions = structuredClone(p.duoCoopDecisions);
+      if (Array.isArray(p.duoCoopOutbox)) out.duoCoopOutbox = structuredClone(p.duoCoopOutbox);
+      if (Array.isArray(p.duoCoopDailyReservations)) out.duoCoopDailyReservations = structuredClone(p.duoCoopDailyReservations);
+      if (p.duoCoopHelperRewards && typeof p.duoCoopHelperRewards === 'object') out.duoCoopHelperRewards = structuredClone(p.duoCoopHelperRewards);
+      if (p.duoCoopRefundedOps && typeof p.duoCoopRefundedOps === 'object') out.duoCoopRefundedOps = structuredClone(p.duoCoopRefundedOps);
+      if (p.duoCoopGiftFlavors && typeof p.duoCoopGiftFlavors === 'object') out.duoCoopGiftFlavors = structuredClone(p.duoCoopGiftFlavors);
+      if (p.duoCoopPetCare && typeof p.duoCoopPetCare === 'object') out.duoCoopPetCare = structuredClone(p.duoCoopPetCare);
+      if (Array.isArray(p.duoCoopSocialMeals)) out.duoCoopSocialMeals = structuredClone(p.duoCoopSocialMeals);
+      if (typeof p.duoCoopSaveInstanceId === 'string' && p.duoCoopSaveInstanceId) out.duoCoopSaveInstanceId = p.duoCoopSaveInstanceId;
+      if (Number.isFinite(Number(p.duoCoopSaveGeneration))) out.duoCoopSaveGeneration = Math.max(1, Math.floor(Number(p.duoCoopSaveGeneration)));
+      if (Number.isFinite(Number(p.duoCoopStateSeq))) out.duoCoopStateSeq = Math.max(0, Math.floor(Number(p.duoCoopStateSeq)));
+      if (Number.isFinite(Number(p.duoCoopHubSeenMaxSeq))) out.duoCoopHubSeenMaxSeq = Math.max(0, Math.floor(Number(p.duoCoopHubSeenMaxSeq)));
+      if (p.duoCoopQuarantine && typeof p.duoCoopQuarantine === 'object') out.duoCoopQuarantine = structuredClone(p.duoCoopQuarantine);
+      return out;
+    })()),
   };
   migrateHonorCabinet(st, s, now);
   return st;
@@ -3924,6 +3991,11 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     ...(Number.isFinite(Number(o.costPaidOwn)) && Number(o.costPaidOwn) > 0 ? { costPaidOwn: round2(Number(o.costPaidOwn)) } : {}),
     ...(Number.isFinite(Number(o.costPaidAllowance)) && Number(o.costPaidAllowance) > 0 ? { costPaidAllowance: round2(Number(o.costPaidAllowance)) } : {}),
     ...(o.walletScope === 'own_only' ? { walletScope: 'own_only' as const } : {}),
+    ...(typeof o.curiosityReservationId === 'string' && o.curiosityReservationId
+      ? { curiosityReservationId: o.curiosityReservationId.slice(0, 120) } : {}),
+    ...(typeof o.curiosityOriginDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.curiosityOriginDateKey)
+      ? { curiosityOriginDateKey: o.curiosityOriginDateKey } : {}),
+    ...(o.noAutoFinish === true ? { noAutoFinish: true } : {}),
     workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0,
     workTier: o.workTier,
     ...(typeof o.workPrevLastAt === 'string' ? { workPrevLastAt: o.workPrevLastAt } : {}),
@@ -5531,6 +5603,9 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           if (deb.ok) {
             actTask.costPaidOwn = round2((actTask.costPaidOwn ?? 0) + Math.abs(deb.ownDelta));
             actTask.costPaidAllowance = round2((actTask.costPaidAllowance ?? 0) + Math.abs(deb.allowanceDelta));
+            if (actTask.curiosityReservationId) {
+              consumeCuriosityReservationCents(state as unknown as CuriositySpendStateSlice, actTask.curiosityReservationId, Math.round(take * 100), hi);
+            }
           }
         }
         actTask.costAcc = nextAcc;
@@ -5547,6 +5622,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         && AUTO_FINISH_EAT_ACTS.has(actTask.id)
         && !isPackCraft
         && !actTask.startedFull
+        && !actTask.noAutoFinish
         && state.vitals.food >= 100
         && (hi - aFrom) >= 5 * 60_000
         && to < aUntil,
@@ -6234,9 +6310,15 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             reason: choreStop?.reason ?? (outOfCash ? '钱花光了' : (outOfEnergy ? '精力不足被迫中止' : undefined)),
           });
         }
+        if (actTask.curiosityReservationId) {
+          releaseCuriosityReservation(state as unknown as CuriositySpendStateSlice, actTask.curiosityReservationId, hi);
+        }
         state.activity = null;
       }
     } else {
+      if (state.activity?.curiosityReservationId) {
+        releaseCuriosityReservation(state as unknown as CuriositySpendStateSlice, state.activity.curiosityReservationId, to);
+      }
       state.activity = null;
     }
   }
@@ -7376,6 +7458,9 @@ export interface ActJourneyContext {
   cityTz?: string | null;
   /** 轨道二：闲暇自主消费窗口透传，强制仅扣 ownCash、绝不触碰 allowanceCash。 */
   walletScope?: 'own_only';
+  /** 轨道二：延迟分时扣款预占 ID 与原消费日桶。 */
+  curiosityReservationId?: string;
+  curiosityOriginDateKey?: string;
 }
 
 /** 是否正乘坐内河游轮航线。 */
@@ -7717,6 +7802,9 @@ export function applyAct(
         };
       }
       state.activity = null;
+      if (before.curiosityReservationId) {
+        releaseCuriosityReservation(state as unknown as CuriositySpendStateSlice, before.curiosityReservationId, now.getTime());
+      }
       state.updatedAt = now.toISOString();
       return {
         ok: true, vitals: state.vitals, mood: null, cost: 0, cash: state.money.cash,
@@ -7913,6 +8001,9 @@ export function applyAct(
     }
     state.moodlets = state.moodlets.filter((m) => m.source !== 'interrupt');
     if (mood) state.moodlets.push(mood);
+    if (cur.curiosityReservationId) {
+      releaseCuriosityReservation(state as unknown as CuriositySpendStateSlice, cur.curiosityReservationId, now.getTime());
+    }
     state.activity = null;
     state.updatedAt = now.toISOString();
     return {
@@ -8412,6 +8503,8 @@ export function applyAct(
     costPaidOwn: 0,
     costPaidAllowance: 0,
     ...(ownOnlyAct ? { walletScope: 'own_only' as const } : {}),
+    ...(journey?.curiosityReservationId ? { curiosityReservationId: journey.curiosityReservationId } : {}),
+    ...(journey?.curiosityOriginDateKey ? { curiosityOriginDateKey: journey.curiosityOriginDateKey } : {}),
     mood: act.mood,
     ...(sceneOverride ? { scene: sceneOverride } : {}),
     ...(mealDish ? { dish: mealDish, props: mealDish } : {}),

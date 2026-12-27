@@ -611,8 +611,21 @@ export interface ComputedHomePassives {
   travelDisplayCraftCount: number;
   travelDisplayWritingCount: number;
   travelDisplayPhotoCount: number;
+  /** 室友共享舒适度贡献（公共 12 槽逐槽取高、平手自有，封顶 261；不削减自家摆放）。 */
+  sharedComfortScore: number;
+  /** 室友共享舒适度内置上限（261）。 */
+  sharedComfortCap: number;
+  /** 舒适度轨实际取用的室友共享家具 id 列表。 */
+  sharedComfortItemIds: string[];
+  /** 软被动轨实际取用的室友共享家具 id 列表。 */
+  sharedPassiveItemIds: string[];
+  /** 软被动轨实际取用的自家家具 id 列表。 */
+  selfPassiveItemIds: string[];
   placedItems: HomeDecorItemDef[];
 }
+
+export const SHARED_COMFORT_CAP = 261;
+const PUBLIC_SHARE_ROOMS = new Set<HomeRoomId>(['living_room', 'kitchen', 'bathroom', 'balcony']);
 
 /** 是否真的拥有（或已摆放）荣誉展示柜 —— 拥有态只看存档，不受 `atHome` / 旅居归零影响。 */
 export function hasOwnedHonorCabinet(decor: HomeDecorState | undefined | null): boolean {
@@ -635,7 +648,6 @@ export function computeHomePassiveBonuses(
     if (id && byId.has(id)) placedItems.push(byId.get(id)!);
   }
 
-  let comfortScore = 0;
   let decayRelief = 0;
   let nightDecayRelief = 0;
   let loadRelief = 0;
@@ -650,36 +662,77 @@ export function computeHomePassiveBonuses(
   let photoWallSlotsUnlocked = 0;
   let petSlotsBonus = 0;
 
-  // 合租公共四区同槽位「取优共享」：仅公共四区、排除 bedroom；同槽位比较被动软数值贡献取更高者（同分保自家），
-  // 绝不解锁额外结构槽位（荣誉柜/照片墙/宠物位只按自家摆放计算），最终全部经过下方 HOME_GLOBAL_CAPS 单人封顶。
+  // 公共四区（客厅/厨房/盥洗间/阳台，严格排除卧室）室友共享快照：仅接受目录内物品。
+  const sharedItems: HomeDecorItemDef[] = [];
+  if (atHome && Array.isArray(safe.sharedPublicItemIds) && safe.sharedPublicItemIds.length) {
+    const seenShared = new Set<string>();
+    for (const rawId of safe.sharedPublicItemIds) {
+      if (!rawId || typeof rawId !== 'string' || seenShared.has(rawId) || !byId.has(rawId)) continue;
+      const cand = byId.get(rawId)!;
+      if (!PUBLIC_SHARE_ROOMS.has(cand.room)) continue;
+      seenShared.add(rawId);
+      sharedItems.push(cand);
+    }
+  }
+
+  // 轨 1（舒适度）：逐公共槽位取高（平手自有），室友共享贡献封顶 261，绝不削减自家摆放任何舒适度，卧室仅计自家。
+  const ownComfortBySlot = new Map<string, HomeDecorItemDef>();
+  let ownComfortScore = 0;
+  for (const item of placedItems) {
+    ownComfortScore += item.comfort;
+    const key = item.room + '.' + item.slot;
+    if (!ownComfortBySlot.has(key)) ownComfortBySlot.set(key, item);
+    const b = item.bonuses;
+    honorSlotsUnlocked = Math.max(honorSlotsUnlocked, b.honorSlots ?? 0);
+    photoWallSlotsUnlocked = Math.max(photoWallSlotsUnlocked, b.photoWallSlots ?? 0);
+    petSlotsBonus += b.petSlots ?? 0;
+  }
+  const bestSharedComfortBySlot = new Map<string, HomeDecorItemDef>();
+  for (const it of sharedItems) {
+    const key = it.room + '.' + it.slot;
+    const prev = bestSharedComfortBySlot.get(key);
+    if (!prev || it.comfort > prev.comfort) bestSharedComfortBySlot.set(key, it);
+  }
+  let rawSharedComfortDelta = 0;
+  const sharedComfortItemIds: string[] = [];
+  for (const [key, sharedIt] of bestSharedComfortBySlot) {
+    const ownIt = ownComfortBySlot.get(key);
+    if (ownIt && ownIt.comfort >= sharedIt.comfort) continue; // 平手/自有更高：保自家
+    rawSharedComfortDelta += sharedIt.comfort - (ownIt?.comfort ?? 0);
+    if (!sharedComfortItemIds.includes(sharedIt.id)) sharedComfortItemIds.push(sharedIt.id);
+  }
+  const sharedComfortScore = Math.min(SHARED_COMFORT_CAP, Math.max(0, rawSharedComfortDelta));
+  const comfortScore = ownComfortScore + sharedComfortScore;
+
+  // 轨 2（软被动）：10 项软数值按每槽 passiveScore 总分独立选一件（平手自有），结构槽/套装仍仅认自家。
   const passiveScore = (it: HomeDecorItemDef): number => {
     const b = it.bonuses;
     return (b.decayRelief ?? 0) + (b.nightDecayRelief ?? 0) + (b.loadRelief ?? 0) + (b.knowledgeEfficiency ?? 0)
       + (b.craftQualityBonus ?? 0) + (b.moodRecoveryBonus ?? 0) + (b.foodEfficiencyBonus ?? 0) + (b.cookTimeRelief ?? 0)
       + (b.feastPriceBonus ?? 0) + (b.pantryFreshnessBonus ?? 0);
   };
-  const passiveItems: HomeDecorItemDef[] = [...placedItems];
-  if (atHome && Array.isArray(safe.sharedPublicItemIds) && safe.sharedPublicItemIds.length) {
-    const bestBySlot = new Map<string, HomeDecorItemDef>();
-    for (const it of placedItems) bestBySlot.set(`${it.room}.${it.slot}`, it);
-    for (const rawId of safe.sharedPublicItemIds) {
-      if (!rawId || !byId.has(rawId)) continue;
-      const cand = byId.get(rawId)!;
-      if (cand.room === 'bedroom' || !(['living_room', 'kitchen', 'bathroom', 'balcony'] as const).includes(cand.room as 'living_room')) continue;
-      const key = `${cand.room}.${cand.slot}`;
-      const cur = bestBySlot.get(key);
-      if (!cur || passiveScore(cand) > passiveScore(cur)) bestBySlot.set(key, cand);
-    }
-    passiveItems.length = 0;
-    passiveItems.push(...bestBySlot.values());
+  const bestPassiveBySlot = new Map<string, { item: HomeDecorItemDef; shared: boolean }>();
+  for (const it of placedItems) {
+    const key = it.room + '.' + it.slot;
+    if (!bestPassiveBySlot.has(key)) bestPassiveBySlot.set(key, { item: it, shared: false });
   }
-
-  for (const item of placedItems) {
-    comfortScore += item.comfort;
-    const b = item.bonuses;
-    honorSlotsUnlocked = Math.max(honorSlotsUnlocked, b.honorSlots ?? 0);
-    photoWallSlotsUnlocked = Math.max(photoWallSlotsUnlocked, b.photoWallSlots ?? 0);
-    petSlotsBonus += b.petSlots ?? 0;
+  for (const it of sharedItems) {
+    const key = it.room + '.' + it.slot;
+    const cur = bestPassiveBySlot.get(key);
+    if (!cur || passiveScore(it) > passiveScore(cur.item)) {
+      bestPassiveBySlot.set(key, { item: it, shared: true });
+    }
+  }
+  const passiveItems: HomeDecorItemDef[] = [];
+  const sharedPassiveItemIds: string[] = [];
+  const selfPassiveItemIds: string[] = [];
+  for (const entry of bestPassiveBySlot.values()) {
+    passiveItems.push(entry.item);
+    if (entry.shared) {
+      if (!sharedPassiveItemIds.includes(entry.item.id)) sharedPassiveItemIds.push(entry.item.id);
+    } else if (!selfPassiveItemIds.includes(entry.item.id)) {
+      selfPassiveItemIds.push(entry.item.id);
+    }
   }
 
   for (const item of passiveItems) {
@@ -826,6 +879,11 @@ export function computeHomePassiveBonuses(
     travelDisplayCraftCount,
     travelDisplayWritingCount,
     travelDisplayPhotoCount,
+    sharedComfortScore,
+    sharedComfortCap: SHARED_COMFORT_CAP,
+    sharedComfortItemIds,
+    sharedPassiveItemIds,
+    selfPassiveItemIds,
     placedItems,
   };
 }
