@@ -630,6 +630,7 @@ export interface JobEligibilityStateLike {
   equipPendingMaintain?: readonly string[];
   certExpiredPendingRenew?: Record<string, { expiredAt: string; fee: number }>;
   jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
+  money?: { ownCash?: number; cash?: number };
 }
 
 export interface JobEligibilityJourneyLike {
@@ -745,6 +746,11 @@ export function evaluateJobEligibility(
         blockReasons.push(`需${kd}学识 ${need}（当前 ${cur}）`);
       }
     }
+  }
+  const matCost = job.materialCost ?? 0;
+  const ownCash = state.money && Number.isFinite(Number(state.money.ownCash)) ? Number(state.money.ownCash) : null;
+  if (matCost > 0 && ownCash !== null && ownCash < matCost) {
+    blockReasons.push(`自有资金不足（需垫付 ${matCost} 元，当前 ${Math.floor(ownCash)} 元）`);
   }
 
   const dailyPay = job.pay;
