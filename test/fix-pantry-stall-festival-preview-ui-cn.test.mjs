@@ -311,8 +311,8 @@ test('需求 2：2026 跨年夜补齐 + 非节庆期显式拒绝烹饪 + 14 天�
   }
 });
 
-test('需求 3：panel-3.15.0.js 与 src/ui-v2.ts 零裸英文/禁词残留回归', () => {
-  const panel = readFileSync(new URL('../web/panel-3.15.0.js', import.meta.url), 'utf8');
+test('需求 3：panel-3.15.1.js 与 src/ui-v2.ts 零裸英文/禁词残留回归', () => {
+  const panel = readFileSync(new URL('../web/panel-3.15.1.js', import.meta.url), 'utf8');
   const uiV2 = readFileSync(new URL('../src/ui-v2.ts', import.meta.url), 'utf8');
   const lines = panel.split('\n');
 
@@ -355,7 +355,7 @@ test('需求 3：panel-3.15.0.js 与 src/ui-v2.ts 零裸英文/禁词残留回�
     })
     .join('\n');
   for (const s of bannedVisible) {
-    assert.equal(nonCommentPanel.includes(s), false, `panel-3.15.0.js 仍残留裸英文或旧文案：${s}`);
+    assert.equal(nonCommentPanel.includes(s), false, `panel-3.15.1.js 仍残留裸英文或旧文案：${s}`);
   }
 
   // 检查非注释/非兼容行无「她」/芦花塘/🪙
@@ -363,7 +363,7 @@ test('需求 3：panel-3.15.0.js 与 src/ui-v2.ts 零裸英文/禁词残留回�
     const ln = i + 1;
     const t = lines[i].trim();
     if (ln === 2231 || t.startsWith('*') || t.startsWith('//') || t.startsWith('/*')) continue;
-    assert.doesNotMatch(lines[i], /她|\b(she|her|hers)\b|芦花塘|🪙/, `panel-3.15.0.js:${ln} 命中禁词：${t}`);
+    assert.doesNotMatch(lines[i], /她|\b(she|her|hers)\b|芦花塘|🪙/, `panel-3.15.1.js:${ln} 命中禁词：${t}`);
   }
   assert.doesNotMatch(uiV2, /芦花塘|她|\b(she|her|hers)\b|🪙/, 'src/ui-v2.ts 不得残留禁词或旧地名兜底');
 });
