@@ -9280,6 +9280,10 @@ export class LifeWorld implements World {
   }
 
   private makeDuoCoopContext(now: Date, opts?: { trustedSource?: boolean }): LifeCoopContext {
+    // 首次执行前用最新持久租约票据校验租约；若已退租（如 DISSOLVED）则不得沿用旧内存 active 状态放行。
+    if (this.opts.dataDir && existsSync(join(this.opts.dataDir, 'duo-shared-lease.json'))) {
+      this.syncSharedLease(now);
+    }
     const j = readJourney(this.opts.dataDir, now);
     this.journey = j;
     const id = coopSaveIdentity(this.state, this.opts.dataDir);
