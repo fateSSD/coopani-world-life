@@ -20134,6 +20134,20 @@ export class LifeWorld implements World {
             return { text: reserved.reason };
           }
           const { consumedSources, returnItems, pantryUnitCostSum, cashOutlaySum } = reserved;
+          const cookedQualities = [...new Set(returnItems.filter((it) => it.kind === 'cooked').map((it) => String(it.quality ?? '')))];
+          if (plan.cookedUsed > 0 && cookedQualities.length > 1) {
+            this.restoreStallReserveSnapshot(snap);
+            return { text: '成品菜存在不同品质批次，同一摊只能挂单一品质，本次未扣库存。' };
+          }
+          const actualCookedQuality = plan.cookedUsed > 0 && cookedQualities.length === 1 ? cookedQualities[0]! : '';
+          const listingQuality = plan.cookedUsed > 0
+            ? (isOutputQualityId(actualCookedQuality) ? actualCookedQuality : 'good')
+            : plan.workOutputUsed && matchedWorkOut
+              ? matchedWorkOut.quality
+              : (isOutputQualityId(stallPantryQuality) ? stallPantryQuality : 'good');
+          const listingSourceQuality = plan.cookedUsed > 0
+            ? (isOutputQualityId(actualCookedQuality) ? actualCookedQuality : '')
+            : (stallPantryQuality ?? '');
           const totalEconomicCost = plan.cashCost + pantryUnitCostSum;
           const cashCostTotal = plan.cashCost + cashOutlaySum;
           const cashUnitCost = cashCostTotal > 0 ? Math.round((cashCostTotal / Math.max(1, stock)) * 100) / 100 : 0;
@@ -20201,10 +20215,8 @@ export class LifeWorld implements World {
               freshVeg: plan.freshVeg,
               note,
               effects,
-              quality: plan.workOutputUsed && matchedWorkOut
-                ? matchedWorkOut.quality
-                : (isOutputQualityId(stallPantryQuality) ? stallPantryQuality : 'good'),
-              sourceQuality: stallPantryQuality ?? '',
+              quality: listingQuality,
+              sourceQuality: listingSourceQuality,
               buffSlot: matchedWb?.effect?.buff?.slot,
               portable: matchedWb?.effect?.portable,
               boothTier: boothInfo.tier,

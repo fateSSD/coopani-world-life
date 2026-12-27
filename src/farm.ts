@@ -1197,6 +1197,16 @@ export function cookedDishCount(dishes: readonly CookedDishItem[] | undefined): 
   return total;
 }
 
+function cookedDishStallScore(d: CookedDishItem, rawQ: string, q: string): number {
+  if (!q) return 1;
+  if (d.id === rawQ) return -1;
+  const n = d.name.toLowerCase();
+  const r = d.recipeId.toLowerCase();
+  if (n === q || r === q) return 0;
+  if (n.includes(q) || q.includes(n)) return 1;
+  return 2;
+}
+
 export function consumeCookedDish(
   dishes: CookedDishItem[],
   qty: number,
@@ -1210,15 +1220,7 @@ export function consumeCookedDish(
   const rawQ = String(preferNameOrId ?? '').trim();
   const q = rawQ.toLowerCase();
   const qualRank = (qual?: string) => (qual === 'exquisite' ? 3 : qual === 'fine' ? 2 : qual === 'good' ? 1 : 0);
-  const score = (d: CookedDishItem) => {
-    if (!q) return 1;
-    if (d.id === rawQ) return -1;
-    const n = d.name.toLowerCase();
-    const r = d.recipeId.toLowerCase();
-    if (n === q || r === q) return 0;
-    if (n.includes(q) || q.includes(n)) return 1;
-    return 2;
-  };
+  const score = (d: CookedDishItem) => cookedDishStallScore(d, rawQ, q);
   const candidates = dishes
     .filter((d) => d.qty > 0 && (!opts.resellableOnly || !d.nonResellable) && (!opts.strictMatch || !rawQ || score(d) < 2))
     .sort((a, b) => score(a) - score(b) || qualRank(b.quality) - qualRank(a.quality));
@@ -3037,13 +3039,45 @@ export function evaluateStallPlan(
     const hasOven = gear.includes('oven');
     const hasKitchen = homeTier !== 'urban-village';
     const qDish = String(opts.item || '').trim();
-    const matchedCookedAvail = qDish
-      ? (state.cookedDishes ?? []).reduce(
-          (sum, d) => (d.qty > 0 && !d.nonResellable && (d.name === qDish || d.name.includes(qDish) || qDish.includes(d.name)) ? sum + d.qty : sum),
-          0,
-        )
-      : 0;
+    const qDishLow = qDish.toLowerCase();
+    const matchedCooked = qDish
+      ? (state.cookedDishes ?? [])
+          .filter((d) => d.qty > 0 && !d.nonResellable && cookedDishStallScore(d, qDish, qDishLow) < 2)
+          .sort((a, b) => cookedDishStallScore(a, qDish, qDishLow) - cookedDishStallScore(b, qDish, qDishLow)
+            || qualityRank(b.quality) - qualityRank(a.quality))
+      : [];
+    const matchedCookedAvail = matchedCooked.reduce((sum, d) => sum + d.qty, 0);
     const matchedCookedUsed = Math.min(stock, matchedCookedAvail);
+    if (matchedCookedUsed > 0) {
+      const usedQty = new Map<string, number>();
+      let needQ = matchedCookedUsed;
+      for (const d of matchedCooked) {
+        if (needQ <= 0) break;
+        const take = Math.min(needQ, d.qty);
+        if (take <= 0) continue;
+        const key = d.quality ?? '';
+        usedQty.set(key, (usedQty.get(key) ?? 0) + take);
+        needQ -= take;
+      }
+      if (usedQty.size > 1) {
+        const availByQ = new Map<string, number>();
+        for (const d of matchedCooked) {
+          const key = d.quality ?? '';
+          availByQ.set(key, (availByQ.get(key) ?? 0) + d.qty);
+        }
+        const labelCount = new Map<string, number>();
+        for (const key of availByQ.keys()) {
+          const base = key ? OUTPUT_QUALITY_META[key as OutputQualityId].label : '普通';
+          labelCount.set(base, (labelCount.get(base) ?? 0) + 1);
+        }
+        const parts = Array.from(availByQ.entries()).map(([key, qty]) => {
+          const base = key ? OUTPUT_QUALITY_META[key as OutputQualityId].label : '普通';
+          const lab = (labelCount.get(base) ?? 0) > 1 ? (key ? `${base}(显式)` : '普通(旧批无品质)') : base;
+          return `${lab}×${qty}`;
+        });
+        return fail(`成品菜「${qDish}」存在不同品质批次，同一摊只能挂单一品质；请按品质分摊上架（需 ${matchedCookedUsed} 份，单一品质可售余量：${parts.join('、')}）。`, 0);
+      }
+    }
     const finishedUsed = takeFinished(stock - matchedCookedUsed);
     cookedUsed = matchedCookedUsed;
     const remNeed = stock - cookedUsed - finishedUsed;
