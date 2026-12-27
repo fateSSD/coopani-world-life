@@ -15,7 +15,7 @@
  * 5. 日配额与主题冷却仅在宿主 `onEventsSettled(..., 'delivered')` 后提交，并绑定实例 UUID 防重载串号。
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SKILL_DOMAIN_LABEL, type SkillDomain } from './town-life.ts';
 
@@ -83,7 +83,10 @@ export interface LocalUsageSummary {
   spentUsd: number;
   records: number;
   parseErrors: number;
+  unknownCurrencyLines: number;
   fileExists: boolean;
+  tailTruncated?: boolean;
+  fromCache?: boolean;
 }
 
 export interface CuriosityEvalInput {
@@ -261,30 +264,45 @@ const CURRENCY_TO_USD: Readonly<Record<string, number>> = {
   EUR: 1.08,
   GBP: 1.27,
   JPY: 1 / 150,
+  HKD: 1 / 7.8,
+  TWD: 1 / 32,
+  KRW: 1 / 1350,
+  SGD: 0.74,
+  AUD: 0.65,
+  CAD: 0.72,
 };
 
-function extractLineUsd(rec: Record<string, unknown>): number | null {
+function lookupCurrencyRate(curRaw: string): number | undefined {
+  const s = curRaw.trim();
+  if (!s) return 1;
+  return CURRENCY_TO_USD[s] ?? CURRENCY_TO_USD[s.toUpperCase()];
+}
+
+function extractLineUsd(rec: Record<string, unknown>): { usd: number | null; unknownCurrency?: boolean } {
   for (const key of ['costUsd', 'cost_usd', 'totalCostUsd', 'total_cost_usd', 'usd', 'usdCost']) {
     const v = Number(rec[key]);
-    if (Number.isFinite(v) && v >= 0) return v;
+    if (Number.isFinite(v) && v >= 0) return { usd: v };
   }
   const nested = rec.cost && typeof rec.cost === 'object' ? (rec.cost as Record<string, unknown>) : null;
   if (nested) {
     const nUsd = Number(nested.usd ?? nested.totalUsd ?? nested.total);
     if (Number.isFinite(nUsd) && nUsd >= 0) {
-      const cur = String(nested.currency || 'USD').trim().toUpperCase();
-      const rate = CURRENCY_TO_USD[cur] ?? 1;
-      return nUsd * rate;
+      const curStr = nested.currency !== undefined && nested.currency !== null ? String(nested.currency).trim() : '';
+      const rate = lookupCurrencyRate(curStr);
+      if (rate === undefined) return { usd: null, unknownCurrency: true };
+      return { usd: nUsd * rate };
     }
   }
   const amt = Number(rec.cost ?? rec.amount ?? rec.price);
   if (Number.isFinite(amt) && amt >= 0) {
-    const curRaw = String(rec.currency || rec.unit || 'USD').trim();
-    const rate = CURRENCY_TO_USD[curRaw] ?? CURRENCY_TO_USD[curRaw.toUpperCase()];
-    if (rate !== undefined) return amt * rate;
-    return amt;
+    const curRaw = rec.currency !== undefined && rec.currency !== null
+      ? String(rec.currency)
+      : (rec.unit !== undefined && rec.unit !== null ? String(rec.unit) : '');
+    const rate = lookupCurrencyRate(curRaw);
+    if (rate === undefined) return { usd: null, unknownCurrency: true };
+    return { usd: amt * rate };
   }
-  return null;
+  return { usd: null };
 }
 
 function extractLineTimestampMs(rec: Record<string, unknown>): number | null {
@@ -309,9 +327,19 @@ function dateKeyAtUtcOffset(tsMs: number, utcOffsetMin: number): string {
   return `${y}-${m}-${d}`;
 }
 
+export const MAX_USAGE_TAIL_BYTES = 2 * 1024 * 1024;
+const USAGE_CACHE_MAX_ENTRIES = 32;
+const usageReadCache = new Map<string, { mtimeMs: number; size: number; summary: LocalUsageSummary }>();
+
+export function clearLocalUsageCache(): void {
+  usageReadCache.clear();
+}
+
 /**
  * 只读 `<dataDir>/usage.jsonl` 并按本地自然日（绝对 UTC 偏移分钟数，如东八区 +480）汇总当日美元开销。
- * 兼容缺失、空行、损坏 JSON 行、多币种字段；绝不抛异常阻断主循环。
+ * - 带 `(filePath, mtimeMs, size, localDateKey, utcOffsetMin)` 缓存，避免高频 tick/轮询重复整读；
+ * - 文件超过 2 MiB 时仅读取尾部 2 MiB 并丢弃首行残片，防止超大日志卡顿；
+ * - 兼容缺失、空行、损坏 JSON 行与多币种；未知非美元币种跳过并记 `unknownCurrencyLines`，绝不按 1:1 误算；绝不抛异常阻断主循环。
  */
 export function readLocalDailyUsageUsd(
   dataDir: string,
@@ -320,17 +348,45 @@ export function readLocalDailyUsageUsd(
 ): LocalUsageSummary {
   const filePath = join(dataDir, 'usage.jsonl');
   if (!existsSync(filePath)) {
-    return { spentUsd: 0, records: 0, parseErrors: 0, fileExists: false };
+    return { spentUsd: 0, records: 0, parseErrors: 0, unknownCurrencyLines: 0, fileExists: false };
   }
-  let raw = '';
+  let stat: ReturnType<typeof statSync>;
   try {
-    raw = readFileSync(filePath, 'utf8');
+    stat = statSync(filePath);
   } catch {
-    return { spentUsd: 0, records: 0, parseErrors: 1, fileExists: true };
+    return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
+  }
+  const cacheKey = `${filePath}|${localDateKey}|${utcOffsetMin}`;
+  const cached = usageReadCache.get(cacheKey);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return { ...cached.summary, fromCache: true };
+  }
+
+  let raw = '';
+  let tailTruncated = false;
+  try {
+    if (stat.size > MAX_USAGE_TAIL_BYTES) {
+      tailTruncated = true;
+      const fd = openSync(filePath, 'r');
+      try {
+        const buf = Buffer.alloc(MAX_USAGE_TAIL_BYTES);
+        const bytesRead = readSync(fd, buf, 0, MAX_USAGE_TAIL_BYTES, stat.size - MAX_USAGE_TAIL_BYTES);
+        const tailStr = buf.subarray(0, bytesRead).toString('utf8');
+        const firstNl = tailStr.indexOf('\n');
+        raw = firstNl >= 0 ? tailStr.slice(firstNl + 1) : '';
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      raw = readFileSync(filePath, 'utf8');
+    }
+  } catch {
+    return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
   }
   let total = 0;
   let records = 0;
   let parseErrors = 0;
+  let unknownCurrencyLines = 0;
   for (const line of raw.split(/\r?\n/)) {
     const t = line.trim();
     if (!t) continue;
@@ -351,17 +407,29 @@ export function readLocalDailyUsageUsd(
       ? rec.dateKey
       : (tsMs !== null ? dateKeyAtUtcOffset(tsMs, utcOffsetMin) : '');
     if (dayStr !== localDateKey) continue;
-    const usd = extractLineUsd(rec);
-    if (usd === null) continue;
-    total += usd;
+    const parsedUsd = extractLineUsd(rec);
+    if (parsedUsd.unknownCurrency) {
+      unknownCurrencyLines += 1;
+      continue;
+    }
+    if (parsedUsd.usd === null) continue;
+    total += parsedUsd.usd;
     records += 1;
   }
-  return {
+  const summary: LocalUsageSummary = {
     spentUsd: Math.round(total * 10000) / 10000,
     records,
     parseErrors,
+    unknownCurrencyLines,
     fileExists: true,
+    ...(tailTruncated ? { tailTruncated: true } : {}),
   };
+  if (usageReadCache.size >= USAGE_CACHE_MAX_ENTRIES) {
+    const oldest = usageReadCache.keys().next().value;
+    if (oldest !== undefined) usageReadCache.delete(oldest);
+  }
+  usageReadCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, summary });
+  return { ...summary, fromCache: false };
 }
 
 function topicSlug(s: string): string {

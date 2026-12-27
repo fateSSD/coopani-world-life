@@ -6881,6 +6881,10 @@ const panels = {
             toNearBtn.type = 'button';
             toNearBtn.setAttribute('data-empty-to-near', '1');
             toNearBtn.addEventListener('click', () => {
+              const hasNearInCraft = craftFilter === 'all'
+                ? jList.some((jb) => isJobNear(jb))
+                : jList.some((jb) => inferCraftKey(jb) === craftFilter && isJobNear(jb));
+              if (!hasNearInCraft) craftFilter = 'all';
               statusFilter = 'near';
               onlyCityBoost = false;
               onlyCycle = false;

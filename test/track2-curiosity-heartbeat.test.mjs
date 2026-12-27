@@ -5,11 +5,13 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS, lifeConfigGroups } from '../src/config.ts';
 import {
+  MAX_USAGE_TAIL_BYTES,
+  clearLocalUsageCache,
   computeComfortScore,
   evaluateCuriosityHeartbeat,
   evaluateCuriositySpendGuardrail,
@@ -237,6 +239,39 @@ test('2.2 usage.jsonl 只读日预算解析（兼容缺失/损坏行/多币种/�
       config: normalizeCuriosityConfig({ curiosityHeartbeatMode: 'active', curiosityDailyBudgetUsd: 0 }),
     }));
     assert.equal(unlimited.code, 'ACTIVE_READY');
+
+    // P1-2：新增保守折算币种（KRW/HKD）与未知非美元币种（XYZ/ZZZ）跳过防误熔断
+    clearLocalUsageCache();
+    writeFileSync(join(dir, 'usage.jsonl'), [
+      JSON.stringify({ ts: '2026-12-27T04:00:00Z', cost: 135, currency: 'KRW' }), // 135 / 1350 = 0.10 USD
+      JSON.stringify({ ts: '2026-12-27T04:10:00Z', amount: 0.78, currency: 'HKD' }), // 0.78 / 7.8 = 0.10 USD
+      JSON.stringify({ ts: '2026-12-27T04:20:00Z', cost: 999, currency: 'XYZ' }), // 未知币种：跳过，绝不按 1:1 误算
+      JSON.stringify({ ts: '2026-12-27T04:30:00Z', cost: { total: 500, currency: 'ZZZ' } }), // 嵌套未知币种：跳过
+    ].join('\n'), 'utf8');
+    const curParsed = readLocalDailyUsageUsd(dir, '2026-12-27', 480);
+    assert.equal(curParsed.records, 2);
+    assert.equal(curParsed.unknownCurrencyLines, 2, '两条未知币种必须计数跳过');
+    assert.ok(Math.abs(curParsed.spentUsd - 0.20) < 0.001, `KRW+HKD 应折算为 0.20 USD，实际 ${curParsed.spentUsd}`);
+    const notPaused = evaluateCuriosityHeartbeat(baseEvalInput({
+      dailyUsageUsd: curParsed.spentUsd,
+      config: normalizeCuriosityConfig({ curiosityHeartbeatMode: 'active', curiosityDailyBudgetUsd: 0.35 }),
+    }));
+    assert.equal(notPaused.code, 'ACTIVE_READY', '未知币种不得触发误熔断');
+
+    // P2-2：缓存命中一致性 + 文件更新自动失效 + >2MiB 大文件尾读保护
+    const curCached = readLocalDailyUsageUsd(dir, '2026-12-27', 480);
+    assert.equal(curCached.fromCache, true, '同 mtime+size 二次读取应命中缓存');
+    assert.equal(curCached.spentUsd, curParsed.spentUsd);
+
+    const bigPaddingLine = `${JSON.stringify({ ts: '2026-12-20T01:00:00Z', costUsd: 0.01, pad: 'x'.repeat(1800) })}\n`;
+    const repeatCount = Math.ceil((MAX_USAGE_TAIL_BYTES + 200_000) / bigPaddingLine.length);
+    const tailLine = `${JSON.stringify({ ts: '2026-12-27T08:00:00Z', costUsd: 0.1234 })}\n`;
+    writeFileSync(join(dir, 'usage.jsonl'), bigPaddingLine.repeat(repeatCount) + tailLine, 'utf8');
+    const bigParsed = readLocalDailyUsageUsd(dir, '2026-12-27', 480);
+    assert.equal(bigParsed.fromCache, false, '文件变更后缓存应失效');
+    assert.equal(bigParsed.tailTruncated, true, '超过 2 MiB 时应走尾读保护');
+    assert.equal(bigParsed.records, 1);
+    assert.ok(Math.abs(bigParsed.spentUsd - 0.1234) < 0.0001, `大文件尾部记录应准确解析为 0.1234，实际 ${bigParsed.spentUsd}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -358,6 +393,168 @@ test('2.3 Shadow 模式落盘零唤醒 + Active 模式 delivered 结算、discar
     await world.stop();
   } finally {
     rmSync(dirActive, { recursive: true, force: true });
+  }
+});
+
+test('2.5 P0-1/P0-2 对抗单测：实时 sessionMtime 解除窗口、onRunPhase 解除窗口、life_act 与旅居特产 own_only 隔离', async () => {
+  // 场景 A（P0-1）：15:00:00 delivered 后 15:00:20（未跑下一跳 tick）写入 session-main.jsonl，立即调用 feast（¥45 > ¥30）必须正常放行
+  const dirA = mkdtempSync(join(tmpdir(), 'life-t2-p01a-'));
+  try {
+    let clock = new Date('2026-12-27T15:00:00+08:00');
+    const deferredCalls = [];
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiositySingleSpendCap: 30 },
+      dataDir: dirA,
+      botName: '大肥鱼',
+      now: () => clock,
+    });
+    await world.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      store: {},
+      drainPendingEvents: async () => [],
+      pushEvent: async (e) => e,
+      pushDeferred: (item, opts) => { deferredCalls.push({ item, opts, rendered: item.render() }); },
+    });
+    world.state.vitals = { food: 82, energy: 85, clean: 80, fun: 52, social: 55 };
+    world.state.job.lastAt = '2026-12-27';
+    world.state.wants = [{ id: 'w-p01', what: '找本画集翻一翻', scale: 'small', kind: 'thing', since: new Date(clock.getTime() - 10 * 3_600_000).toISOString(), note: '' }];
+    await world.tick();
+    const ev = deferredCalls.find((x) => x.item.type === 'life.curiosity');
+    assert.ok(ev);
+    world.onEventsSettled([{ type: 'life.curiosity', cursor: 201, meta: ev.item.meta }], 'delivered');
+
+    // 20 秒后未跑下一跳 tick，仅更新 session-main.jsonl mtime 至 15:00:20，代表人类刚发消息
+    clock = new Date('2026-12-27T15:00:20+08:00');
+    const sessPath = join(dirA, 'session-main.jsonl');
+    writeFileSync(sessPath, '{"role":"user","content":"今晚吃顿好的"}\n', 'utf8');
+    utimesSync(sessPath, clock, clock);
+    world.state.money.ownCash = 200;
+    world.state.money.allowanceCash = 500;
+    world.state.money.cash = 700;
+    const actTool = world.tools().find((t) => t.name === 'life_act');
+    const feastRes = await actTool.handler({ kind: 'feast' });
+    assert.doesNotMatch(feastRes.text, /闲暇自主消费护栏拦截/, '人类新消息到达后即使未跑 tick 也必须立即解除闲暇窗口');
+    assert.equal(world.state.activity?.id, 'feast', '人类正常大额消费 feast 必须放行');
+    assert.equal(world.state.activity?.walletScope, undefined, '常规人类会话不应挂 own_only 闲暇锁');
+    await world.stop();
+  } finally {
+    rmSync(dirA, { recursive: true, force: true });
+  }
+
+  // 场景 B（P0-1）：无 session-main.jsonl 且 onRunPhase('idle') 结束闲暇回合后，后续正常大额消费放行；重启后也不盲锁
+  const dirB = mkdtempSync(join(tmpdir(), 'life-t2-p01b-'));
+  try {
+    let clock = new Date('2026-12-27T15:00:00+08:00');
+    const deferredCalls = [];
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiositySingleSpendCap: 30 },
+      dataDir: dirB,
+      botName: '大肥鱼',
+      now: () => clock,
+    });
+    await world.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      store: {},
+      drainPendingEvents: async () => [],
+      pushEvent: async (e) => e,
+      pushDeferred: (item, opts) => { deferredCalls.push({ item, opts, rendered: item.render() }); },
+    });
+    world.state.vitals = { food: 82, energy: 85, clean: 80, fun: 52, social: 55 };
+    world.state.job.lastAt = '2026-12-27';
+    world.state.wants = [{ id: 'w-p01b', what: '整理明信片', scale: 'small', kind: 'thing', since: new Date(clock.getTime() - 10 * 3_600_000).toISOString(), note: '' }];
+    await world.tick();
+    const ev = deferredCalls.find((x) => x.item.type === 'life.curiosity');
+    world.onEventsSettled([{ type: 'life.curiosity', cursor: 202, meta: ev.item.meta }], 'delivered');
+
+    // 回合结束回归 idle，立即解除闲暇窗口
+    world.onRunPhase('idle');
+    clock = new Date('2026-12-27T15:01:00+08:00');
+    world.state.money.ownCash = 200;
+    world.state.money.cash = 200;
+    const feastRes = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'feast' });
+    assert.doesNotMatch(feastRes.text, /闲暇自主消费护栏拦截/);
+    assert.equal(world.state.activity?.id, 'feast');
+    await world.stop();
+  } finally {
+    rmSync(dirB, { recursive: true, force: true });
+  }
+
+  // 场景 C（P0-2）：闲暇窗口内 ownCash=200, allowanceCash=500：
+  //   ① life_act({ kind: 'cook' }) 完工后 allowanceCash 保持 500、ownCash 实扣 ¥10（190）；
+  //   ② 旅居 staying 态 life_buy(action="buy_specialty") 买 <=¥30 特产后 allowanceCash 保持 500、ownCash 实扣 ¥22
+  const dirC = mkdtempSync(join(tmpdir(), 'life-t2-p02-'));
+  try {
+    let clock = new Date('2026-12-27T15:00:00+08:00');
+    const deferredCalls = [];
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', curiosityHeartbeatMode: 'active', curiositySingleSpendCap: 30 },
+      dataDir: dirC,
+      botName: '大肥鱼',
+      now: () => clock,
+    });
+    await world.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      store: {},
+      drainPendingEvents: async () => [],
+      pushEvent: async (e) => e,
+      pushDeferred: (item, opts) => { deferredCalls.push({ item, opts, rendered: item.render() }); },
+    });
+    world.state.home.monthly = 0;
+    world.state.pantry = [];
+    world.state.vitals = { food: 75, energy: 85, clean: 80, fun: 52, social: 55 };
+    world.state.job.lastAt = '2026-12-27';
+    world.state.wants = [{ id: 'w-p02', what: '自己做一碗热面', scale: 'small', kind: 'thing', since: new Date(clock.getTime() - 10 * 3_600_000).toISOString(), note: '' }];
+    await world.tick();
+    const ev = deferredCalls.find((x) => x.item.type === 'life.curiosity');
+    world.onEventsSettled([{ type: 'life.curiosity', cursor: 203, meta: ev.item.meta }], 'delivered');
+
+    world.state.money.ownCash = 200;
+    world.state.money.allowanceCash = 500;
+    world.state.money.cash = 700;
+    clock = new Date('2026-12-27T15:01:00+08:00');
+    const cookRes = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'cook' });
+    assert.equal(world.state.activity?.id, 'cook', `cook 应正常启动，实际回执：${cookRes.text}`);
+    assert.equal(world.state.activity?.walletScope, 'own_only', '闲暇窗口启动的活动必须持久化 walletScope=own_only');
+    // 归一化读档不丢 walletScope
+    const normAct = normalize(JSON.parse(JSON.stringify(world.state)), clock).activity;
+    assert.equal(normAct?.walletScope, 'own_only');
+
+    // 推进至 cook 完工
+    clock = new Date(Date.parse(world.state.activity.until) + 60_000);
+    await world.tools().find((t) => t.name === 'life_status').handler({});
+    assert.equal(world.state.money.allowanceCash, 500, '闲暇窗口内 life_act(cook) 完工绝不得扣减零花钱');
+    assert.equal(world.state.money.ownCash, 190, '闲暇窗口内 life_act(cook) 应实扣 ownCash ¥10');
+
+    // 重新进入闲暇窗口 + 旅居 staying 北京态，购买 ¥22 怀柔板栗仁（<= ¥30）
+    writeFileSync(join(dirC, 'journey-public.json'), JSON.stringify({
+      phase: 'staying',
+      city: { id: 'beijing', name: '北京' },
+      tripId: 'trip-bj-01',
+      hotelTier: 'comfort',
+      updatedAt: clock.toISOString(),
+    }), 'utf8');
+    world.state.vitals = { food: 78, energy: 85, clean: 80, fun: 52, social: 55 };
+    world.state.money.ownCash = 200;
+    world.state.money.allowanceCash = 500;
+    world.state.money.cash = 700;
+    world.state.wants.push({ id: 'w-p02-bj', what: '逛北京老巷风物', scale: 'small', kind: 'thing', since: new Date(clock.getTime() - 10 * 3_600_000).toISOString(), note: '' });
+    // 清除距上次互动 10 分钟限制并推进一跳激活新的闲暇回合
+    clock = new Date(clock.getTime() + 15 * 60_000);
+    await world.tick();
+    const ev2 = deferredCalls.filter((x) => x.item.type === 'life.curiosity').slice(-1)[0];
+    assert.ok(ev2);
+    world.onEventsSettled([{ type: 'life.curiosity', cursor: 204, meta: ev2.item.meta }], 'delivered');
+
+    clock = new Date(clock.getTime() + 60_000);
+    const buyTool = world.tools().find((t) => t.name === 'life_buy');
+    const specRes = await buyTool.handler({ action: 'buy_specialty', itemId: 'bj_chestnut' });
+    assert.match(specRes.text, /买下了「怀柔去壳熟板栗仁」/, `特产购买应成功，实际回执：${specRes.text}`);
+    assert.equal(world.state.money.allowanceCash, 500, '旅居态闲暇窗口买特产绝不得触碰零花钱');
+    assert.equal(world.state.money.ownCash, 178, '旅居态闲暇窗口买 ¥22 特产应实扣 ownCash ¥22');
+
+    await world.stop();
+  } finally {
+    rmSync(dirC, { recursive: true, force: true });
   }
 });
 

@@ -266,6 +266,53 @@ test('1.3 艺文考证五折奖学金（仅扣 ownCash）与艺术工坊入门�
   assert.equal(s.money.ownCash, 10, '奖学金报名费只能从 ownCash 扣除');
   assert.equal(s.money.allowanceCash, 500, '零花钱不可被触碰');
 
+  // P1-1 三端浮点边界一致断言：need + 14.9（59.9）原价 ¥380；need + 15.0（60.0）五折 ¥190
+  const dirSch = mkdtempSync(join(tmpdir(), 'life-t1-sch-'));
+  try {
+    const worldSch = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin' }, dataDir: dirSch, botName: '大肥鱼', now: () => T0 });
+    await worldSch.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      store: {},
+      drainPendingEvents: async () => [],
+      pushEvent: async (e) => e,
+      pushDeferred: () => {},
+    });
+    worldSch.state.money.ownCash = 500;
+    worldSch.state.money.cash = 500;
+    worldSch.state.vitals.energy = 80;
+    worldSch.state.knowledgeSystem = { ...(worldSch.state.knowledgeSystem ?? {}), allocated: { ...(worldSch.state.knowledgeSystem?.allocated ?? {}), music: 59.9 } };
+
+    const ov599 = buildCareerOverview(worldSch.state, T0, { currentCity: '兰州', phase: 'home' });
+    const certOv599 = ov599.certs.find((c) => c.name === '音乐执业证');
+    assert.equal(certOv599.price, 380, '面板在 need+14.9 时必须原价 ¥380');
+    assert.notEqual(certOv599.scholarship, true);
+    const jobOv599 = ov599.jobs.find((j) => j.id === 'arts_singer_3');
+    assert.ok(jobOv599.missing.some((m) => m.includes('缺音乐执业证(¥380)')), '岗位门槛缺口在 need+14.9 时须标 ¥380');
+
+    const growthTool = worldSch.tools().find((t) => t.name === 'life_growth');
+    const list599 = await growthTool.handler({ kind: 'cert', action: 'list' });
+    const musicLine599 = list599.text.split('\n').find((l) => l.includes('音乐执业证')) || '';
+    assert.doesNotMatch(musicLine599, /艺文奖学金五折/, 'cert list 在 need+14.9 时不得触发五折');
+
+    const exam599 = applyCert(worldSch.state, '音乐执业证', T0, 0.1, { phase: 'home' });
+    assert.equal(exam599.ok, true);
+    assert.equal(exam599.paid, 380);
+    assert.notEqual(exam599.scholarship, true);
+
+    // 升至 60.0（need + 15.0）三端一致五折 ¥190
+    worldSch.state.knowledgeSystem.allocated.music = 60.0;
+    const ov600 = buildCareerOverview(worldSch.state, T0, { currentCity: '兰州', phase: 'home' });
+    assert.equal(ov600.certs.find((c) => c.name === '音乐执业证').price, 190);
+    assert.equal(ov600.certs.find((c) => c.name === '音乐执业证').scholarship, true);
+    const list600 = await growthTool.handler({ kind: 'cert', action: 'list' });
+    const musicLine600 = list600.text.split('\n').find((l) => l.includes('音乐执业证')) || '';
+    assert.match(musicLine600, /学识充沛触发艺文奖学金五折，实缴 ¥190/);
+
+    await worldSch.stop();
+  } finally {
+    rmSync(dirSch, { recursive: true, force: true });
+  }
+
   // 4 款艺术工坊入门配方校准至 ¥52–¥62
   const expectedPrices = {
     wb_art_postcard_set: 52,
@@ -362,6 +409,20 @@ test('1.4 职业档案 10 手艺矩阵快照拆分与前端筛选/展开/零结�
     findOne(emptyBox, (n) => n.attrs?.['data-empty-reset'] === '1').click();
     assert.equal(findOne(root, (n) => n.attrs?.['data-career-empty-recovery'] === '1'), null);
     assert.ok(findAll(root, (n) => n.attrs?.['data-job-card']).length > 0);
+
+    // P2-1：选中无「差一点」岗位的手艺（如烹饪）再切到「差一点」触发 0 结果恢复卡，点「改看『差一点』」自动解除空手艺锁死并展示可冲刺岗位
+    findOne(root, (n) => n.attrs?.['data-craft-tile'] === 'cooking').click();
+    findOne(root, (n) => n.attrs?.['data-status-filter'] === 'near').click();
+    const emptyCookingNear = findOne(root, (n) => n.attrs?.['data-career-empty-recovery'] === '1');
+    assert.ok(emptyCookingNear, '烹饪下无「差一点」岗位时应呈现零结果恢复卡');
+    findOne(emptyCookingNear, (n) => n.attrs?.['data-empty-to-near'] === '1').click();
+    assert.equal(findOne(root, (n) => n.attrs?.['data-career-empty-recovery'] === '1'), null, '点击「改看『差一点』」必须解除空手艺锁死');
+    const recoveredNearCards = findAll(root, (n) => n.attrs?.['data-job-card']);
+    assert.ok(recoveredNearCards.length > 0, '解除锁死后应展示全手艺下可冲刺的「差一点」岗位');
+    assert.ok(recoveredNearCards.some((c) => c.attrs?.['data-job-card'] === 'rehab_therapist'), '应展示仅差 3 天工龄的 rehab_therapist');
+
+    // 切回「全部」恢复初始视图
+    findOne(root, (n) => n.attrs?.['data-status-filter'] === 'all').click();
 
     // 禁词与裸英文代码校验（校验可见区域，跳过隐藏子页）
     const visibleText = (n) => {

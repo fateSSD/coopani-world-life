@@ -746,6 +746,8 @@ export interface ActiveTask {
   costPaid?: number;
   costPaidOwn?: number;
   costPaidAllowance?: number;
+  /** 闲暇自主消费窗口启动的活动强制隔离零花钱，仅从自有资金 ownCash 扣款。 */
+  walletScope?: 'own_only';
   /** 仅 work 用：干满应得工资与档位，开工前 lastAt 与垫资（用于不满 30 分钟取消释放名额与 5 分钟内误接退费），以及开工时本城街道加成快照（防收工前切街套利）。 */
   workPay?: number;
   workTier?: 'odd' | 'skilled' | 'certified' | 'professional';
@@ -3921,6 +3923,7 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     costPaid: Number.isFinite(Number(o.costPaid)) ? Number(o.costPaid) : 0,
     ...(Number.isFinite(Number(o.costPaidOwn)) && Number(o.costPaidOwn) > 0 ? { costPaidOwn: round2(Number(o.costPaidOwn)) } : {}),
     ...(Number.isFinite(Number(o.costPaidAllowance)) && Number(o.costPaidAllowance) > 0 ? { costPaidAllowance: round2(Number(o.costPaidAllowance)) } : {}),
+    ...(o.walletScope === 'own_only' ? { walletScope: 'own_only' as const } : {}),
     workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0,
     workTier: o.workTier,
     ...(typeof o.workPrevLastAt === 'string' ? { workPrevLastAt: o.workPrevLastAt } : {}),
@@ -4140,6 +4143,8 @@ export interface CompletedTask {
   costPaid: number;
   costPaidOwn?: number;
   costPaidAllowance?: number;
+  /** 闲暇自主消费窗口启动的活动强制隔离零花钱，仅从自有资金 ownCash 扣款。 */
+  walletScope?: 'own_only';
   workEarned: number;
   stoppedEarly?: boolean;
   reason?: string;
@@ -5505,12 +5510,13 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
         const targetInt = hi >= aUntil ? Math.round(nextAcc) : Math.floor(nextAcc + 1e-9);
         const needInt = Math.max(0, targetInt - paidSoFar);
         reconcileExternalCashMutation(state.money);
-        const availCash = actTask.kind === 'work'
+        const useOwnOnly = actTask.kind === 'work' || actTask.walletScope === 'own_only';
+        const availCash = useOwnOnly
           ? Math.floor(state.money.ownCash ?? 0)
           : Math.floor((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
         const take = Math.min(Math.max(0, availCash), needInt);
         if (take > 0) {
-          const deb = debitWallet(state, { amount: take, scope: actTask.kind === 'work' ? 'own_only' : 'basic_living' });
+          const deb = debitWallet(state, { amount: take, scope: useOwnOnly ? 'own_only' : 'basic_living' });
           if (deb.ok) {
             actTask.costPaidOwn = round2((actTask.costPaidOwn ?? 0) + Math.abs(deb.ownDelta));
             actTask.costPaidAllowance = round2((actTask.costPaidAllowance ?? 0) + Math.abs(deb.allowanceDelta));
@@ -7130,6 +7136,8 @@ export interface ActResult {
   cost: number;
   costPaidOwn?: number;
   costPaidAllowance?: number;
+  /** 闲暇自主消费窗口启动的活动强制隔离零花钱，仅从自有资金 ownCash 扣款。 */
+  walletScope?: 'own_only';
   /** 花完还剩多少。 */
   cash: number;
   /** 是否刚开启一段需要花时间的活动。 */
@@ -7355,6 +7363,8 @@ export interface ActJourneyContext {
   roomTypeId?: string | null;
   /** 单 43：当次旅程快照时区（供开工活动即盖上所在时区）。 */
   cityTz?: string | null;
+  /** 轨道二：闲暇自主消费窗口透传，强制仅扣 ownCash、绝不触碰 allowanceCash。 */
+  walletScope?: 'own_only';
 }
 
 /** 是否正乘坐内河游轮航线。 */
@@ -8103,7 +8113,10 @@ export function applyAct(
    * 说「钱不够，只能将就吃一口」，她才知道路在哪儿。
    */
   reconcileExternalCashMutation(state.money);
-  const availBasicCash = round2((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
+  const ownOnlyAct = journey?.walletScope === 'own_only';
+  const availBasicCash = ownOnlyAct
+    ? round2(state.money.ownCash ?? 0)
+    : round2((state.money.ownCash ?? 0) + (state.money.allowanceCash ?? 0));
   const baseCost = actEffectiveCost(act, journey, state.job.certs);
   const canUsePantryForCook = act.id === 'cook' && pantryCount(state.pantry, { edibleOnly: true }) > 0;
   const effectiveCost = canUsePantryForCook ? Math.min(baseCost, 3) : baseCost;
@@ -8114,7 +8127,9 @@ export function applyAct(
       : '现在什么都做不了 —— 一分钱都没有了。';
     return {
       ok: false,
-      reason: `「${act.label}」要 ${effectiveCost} 元，你手上只有 ${availBasicCash} 元。${altText}`,
+      reason: ownOnlyAct
+        ? `「${act.label}」要 ${effectiveCost} 元（闲暇自主消费仅限自有资金，不触碰零花钱），当前自有资金只有 ${availBasicCash} 元。${altText}`
+        : `「${act.label}」要 ${effectiveCost} 元，你手上只有 ${availBasicCash} 元。${altText}`,
       vitals: state.vitals,
       mood: null,
       cost: 0,
@@ -8385,6 +8400,7 @@ export function applyAct(
     costPaid: 0,
     costPaidOwn: 0,
     costPaidAllowance: 0,
+    ...(ownOnlyAct ? { walletScope: 'own_only' as const } : {}),
     mood: act.mood,
     ...(sceneOverride ? { scene: sceneOverride } : {}),
     ...(mealDish ? { dish: mealDish, props: mealDish } : {}),
@@ -9491,11 +9507,12 @@ export function applyBuySpecialty(
   currentCity: string,
   now: Date,
   extraSpecialties?: readonly SpecialtyDef[],
-  inTripOrOpts?: boolean | { inTrip?: boolean; tripId?: string; wakeHm?: string },
+  inTripOrOpts?: boolean | { inTrip?: boolean; tripId?: string; wakeHm?: string; forceOwnOnly?: boolean },
 ): BuySpecialtyResult {
   const inTrip = typeof inTripOrOpts === 'boolean' ? inTripOrOpts : Boolean(inTripOrOpts?.inTrip);
   const tripIdRaw = typeof inTripOrOpts === 'object' && inTripOrOpts?.tripId ? String(inTripOrOpts.tripId).trim() : '';
   const wakeHm = typeof inTripOrOpts === 'object' ? inTripOrOpts?.wakeHm : undefined;
+  const forceOwnOnly = typeof inTripOrOpts === 'object' && Boolean(inTripOrOpts?.forceOwnOnly);
   if (isBusy(state, now, { allowDutyBreak: true })) return { ok: false, reason: busyRefusal(state, now, '买城里特产', wakeHm ? { wakeHm } : undefined), paid: 0, cash: state.money.cash };
   const sickR = sickRefusal(state, now, '出门买特产', inTrip);
   if (sickR) return { ok: false, reason: sickR, paid: 0, cash: state.money.cash };
@@ -9530,8 +9547,8 @@ export function applyBuySpecialty(
    * 旅途中单价 <=80 元的小额手信走 travel_souvenir_small（先扣 allowanceCash，
    * 动用零花强制 nonResellable: true）；在家购买维持原 own_only（零花不可买特产）。
    */
-  const effectiveTripId = inTrip ? (tripIdRaw || 'default_trip') : undefined;
-  const scope: 'travel_souvenir_small' | 'own_only' = inTrip ? 'travel_souvenir_small' : 'own_only';
+  const effectiveTripId = (inTrip && !forceOwnOnly) ? (tripIdRaw || 'default_trip') : undefined;
+  const scope: 'travel_souvenir_small' | 'own_only' = (inTrip && !forceOwnOnly) ? 'travel_souvenir_small' : 'own_only';
   const deb = debitWallet(state, {
     amount: spec.price,
     scope,

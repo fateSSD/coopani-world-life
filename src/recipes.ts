@@ -4273,9 +4273,10 @@ export function buildCareerOverview(
     const daysLeft = owned && Number.isFinite(vMs)
       ? Math.max(0, Math.ceil((vMs + 30 * 86_400_000 - nowMs) / 86_400_000))
       : (owned ? 30 : undefined);
-    const domKnow = Math.max(0, Math.round(Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0)));
-    const prepScore = certPrepScore(know, domKnow);
-    const quote = certEffectiveQuote(c, domKnow);
+    const rawDomKnow = Math.max(0, Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0));
+    const domKnow = Math.floor(rawDomKnow);
+    const prepScore = certPrepScore(know, rawDomKnow);
+    const quote = certEffectiveQuote(c, rawDomKnow);
     return {
       name: c.name,
       domain: c.domain,
@@ -4373,9 +4374,9 @@ export function buildCareerOverview(
     if (j.cert) {
       const certCheck = checkCertRequirement(ownedCerts, j.cert, state.certExpiredPendingRenew);
       const c = certOf(j.cert);
-      const cDomKnow = c ? Math.max(0, Math.round(Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0))) : 0;
-      const cPrep = certPrepScore(know, cDomKnow);
-      const cQuote = c ? certEffectiveQuote(c, cDomKnow) : null;
+      const rawCDomKnow = c ? Math.max(0, Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0)) : 0;
+      const cPrep = certPrepScore(know, rawCDomKnow);
+      const cQuote = c ? certEffectiveQuote(c, rawCDomKnow) : null;
       if (!certCheck.ok) {
         if (certCheck.missing) {
           const prepGap = c ? Math.max(0, Math.ceil(c.need - cPrep)) : 20;

@@ -1238,6 +1238,9 @@ export class LifeWorld implements World {
   /** 影子观察模式同主题内存去重（防每分钟 tick 重复写入同一主题日志）。 */
   private lastCuriosityShadowKey = '';
   private lastCuriosityShadowAtMs = 0;
+  /** 显式闲暇探索回合追踪：仅在 life.curiosity delivered 后激活，回合结束或人类新互动立即解除。 */
+  private curiosityIdleTurnActive = false;
+  private curiosityIdleTurnStartedMs = 0;
   /** 已入队但尚未收到宿主投递回执的白天提醒。 */
   private dayWorkPending: { id: string; date: string; generation: number } | null = null;
   /** 单 43：尚未被宿主渲染消费的日程提醒缓冲（防同 senderKey 覆盖丢提醒）。 */
@@ -5324,6 +5327,8 @@ export class LifeWorld implements World {
     this.versionTimer = null;
     /* 宿主句柄马上作废，挂在它那里的那条也跟着没了；草稿留着，下次 start 再挂。 */
     this.updateInFlight = false;
+    this.curiosityIdleTurnActive = false;
+    this.curiosityIdleTurnStartedMs = 0;
     this.pendingScheduleLines = [];
     this.pendingScheduleWake = false;
     this.unsubHubAuthFailure?.();
@@ -5451,8 +5456,11 @@ export class LifeWorld implements World {
       dirty = true;
     } else if (attempt.kind === 'curiosity' && attempt.date && attempt.curiosityTopicKey) {
       if (attempt.curiosityInstanceId && attempt.curiosityInstanceId !== this.instanceUuid) return;
+      const nowMs = this.now().getTime();
       this.state.curiosityHeartbeat = this.state.curiosityHeartbeat ?? freshCuriosityHeartbeatState(attempt.date);
-      commitCuriosityDelivered(this.state.curiosityHeartbeat, attempt.date, attempt.curiosityTopicKey, this.now().getTime());
+      commitCuriosityDelivered(this.state.curiosityHeartbeat, attempt.date, attempt.curiosityTopicKey, nowMs);
+      this.curiosityIdleTurnActive = true;
+      this.curiosityIdleTurnStartedMs = nowMs;
       dirty = true;
     } else if (attempt.kind === 'day') {
       const today = localDateKey(this.now());
@@ -5556,6 +5564,8 @@ export class LifeWorld implements World {
     }
     this.sessionMtime = stamp;
     this.recentConversation = [...this.recentConversation.slice(-2), now.getTime()];
+    this.curiosityIdleTurnActive = false;
+    this.curiosityIdleTurnStartedMs = 0;
     noteVisit(this.state, now);
   }
 
@@ -6993,16 +7003,53 @@ export class LifeWorld implements World {
     await this.settleBeforeToolCore(now, opts);
   }
 
+  /**
+   * 宿主运行阶段钩子：单次闲暇探索回合结束回归空闲时立即解除闲暇自主消费护栏窗口，
+   * 避免后续人类正常对话消费被误锁。
+   */
+  onRunPhase(phase: string): void {
+    const p = String(phase || '').trim().toLowerCase();
+    if (p === 'idle' || p === 'done' || p === 'completed' || p === 'ended') {
+      this.curiosityIdleTurnActive = false;
+      this.curiosityIdleTurnStartedMs = 0;
+    }
+  }
+
   /** 判断当前是否处于闲暇心跳主动唤醒后的自主消费护栏窗口内（且期间无用户新互动）。 */
   private isInCuriosityIdleWindow(now: Date): boolean {
     const cfg = normalizeCuriosityConfig(this.cfg);
     if (cfg.mode !== 'active') return false;
     const lastDelivered = this.state.curiosityHeartbeat?.lastDeliveredAtMs ?? 0;
-    if (!(lastDelivered > 0)) return false;
+    if (!(lastDelivered > 0)) {
+      this.curiosityIdleTurnActive = false;
+      return false;
+    }
     const nowMs = now.getTime();
-    if (nowMs < lastDelivered || nowMs - lastDelivered > CURIOSITY_IDLE_SPEND_WINDOW_MS) return false;
-    const lastUserMs = Math.max(this.recentConversation[this.recentConversation.length - 1] ?? 0, this.sessionMtime);
-    return lastUserMs <= lastDelivered;
+    if (nowMs < lastDelivered || nowMs - lastDelivered > CURIOSITY_IDLE_SPEND_WINDOW_MS) {
+      this.curiosityIdleTurnActive = false;
+      this.curiosityIdleTurnStartedMs = 0;
+      return false;
+    }
+    /* 实时探测 session-main.jsonl mtime，绝不依赖 60s tick 才刷新的过期缓存。 */
+    const freshSessionMs = this.sessionStamp();
+    if (freshSessionMs > this.sessionMtime) {
+      this.sessionMtime = freshSessionMs;
+    }
+    const lastUserMs = Math.max(
+      this.recentConversation[this.recentConversation.length - 1] ?? 0,
+      freshSessionMs,
+      this.sessionMtime,
+    );
+    if (lastUserMs > lastDelivered) {
+      this.curiosityIdleTurnActive = false;
+      this.curiosityIdleTurnStartedMs = 0;
+      return false;
+    }
+    /* 未处于明确的闲暇激活回合（例如无 session-main.jsonl 或已由 onRunPhase 结束回合）时绝不盲锁人类消费。 */
+    if (!this.curiosityIdleTurnActive || this.curiosityIdleTurnStartedMs < lastDelivered) {
+      return false;
+    }
+    return true;
   }
 
   private checkCuriosityIdleSpend(amount: number, now: Date): { ok: true } | { ok: false; reason: string } {
@@ -13287,9 +13334,11 @@ export class LifeWorld implements World {
         const actCityName = (effActPhase === 'staying' || effActPhase === 'traveling') && j.cityName.trim()
           ? j.cityName.trim()
           : this.town.name;
+        const idleWindow = this.isInCuriosityIdleWindow(now);
         const plannedAct = ACTS[kindId];
         if (
-          plannedAct
+          idleWindow
+          && plannedAct
           && plannedAct.cost > 0
           && !['eat', 'meal', 'instant', 'see_doctor'].includes(kindId)
         ) {
@@ -13314,6 +13363,7 @@ export class LifeWorld implements World {
           wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
           travelSleepSlice: j.travelSleepSlice ?? null,
           roomTypeId: j.lodgingRoomTypeId || null,
+          ...(idleWindow ? { walletScope: 'own_only' as const } : {}),
         });
         if (!r.ok) return { text: r.reason ?? '这件事做不了。' };
         if (r.advanced && r.advanced.hours > 0) {
@@ -13711,9 +13761,10 @@ export class LifeWorld implements World {
           const owned = ownedCerts.length ? ownedCerts.join('、') : '暂无';
           const lines = CERTS.map((c) => {
             const mark = ownedCerts.includes(c.name) ? '[已持]' : '';
-            const domKnow = Math.max(0, Math.round(Number(this.state.knowledgeSystem?.allocated?.[c.domain] ?? 0)));
-            const prep = certPrepScore(this.state.knowledge, domKnow);
-            const q = certEffectiveQuote(c, domKnow);
+            const rawDomKnow = Math.max(0, Number(this.state.knowledgeSystem?.allocated?.[c.domain] ?? 0));
+            const domKnow = Math.floor(rawDomKnow);
+            const prep = certPrepScore(this.state.knowledge, rawDomKnow);
+            const q = certEffectiveQuote(c, rawDomKnow);
             const schNote = q.scholarship ? `（学识充沛触发艺文奖学金五折，实缴 ¥${q.price}）` : '';
             return `- ${c.name}${mark}：¥${c.price}${schNote} · ${c.minutes}分 · 门槛见识 ${c.need}（${KNOWLEDGE_DOMAIN_LABEL[c.domain]}学识 ${domKnow}，当前备考分 ${prep}）`;
           }).join('\n');
@@ -18233,10 +18284,11 @@ export class LifeWorld implements World {
           const wsSpecs = this.getWorkshopCatalog().specialties;
           const rawInTrip = j.installed && (j.phase === 'traveling' || j.phase === 'staying');
           const rawTripId = j.tripId || (j.phase === 'traveling' ? (j.toName ? `to-${j.toName}` : '') : (j.cityId || j.cityName || ''));
+          const idleWindow = this.isInCuriosityIdleWindow(now);
           const preSpec = specialtiesForCity(settledCity, undefined, wsSpecs).find(
             (x) => x.id === pick || x.name === pick || x.name.includes(pick),
           );
-          if (preSpec && preSpec.price > 0) {
+          if (idleWindow && preSpec && preSpec.price > 0) {
             const guard = this.checkCuriosityIdleSpend(preSpec.price, now);
             if (!guard.ok) return { text: guard.reason };
           }
@@ -18244,6 +18296,7 @@ export class LifeWorld implements World {
             inTrip: rawInTrip,
             ...(rawInTrip && rawTripId ? { tripId: rawTripId } : {}),
             wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+            ...(idleWindow ? { forceOwnOnly: true } : {}),
           });
           if (!sr.ok) {
             try { this.persistState(this.state); } catch { /* ignore */ }
@@ -25155,6 +25208,8 @@ export class LifeWorld implements World {
               this.bankInfo = undefined;
               this.marketCurrency = undefined;
               this.recentConversation = [];
+              this.curiosityIdleTurnActive = false;
+              this.curiosityIdleTurnStartedMs = 0;
               this.state = freshState(now);
               this.stateCleared = true;
               this.dayWorkPending = null;
