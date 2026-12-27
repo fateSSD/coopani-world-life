@@ -305,6 +305,45 @@ function extractLineUsd(rec: Record<string, unknown>): { usd: number | null; unk
   return { usd: null };
 }
 
+/**
+ * 当前宿主 usage.jsonl 的计费结构：`recordCharges = attempt.charges ?? charges`，
+ * 每笔 charge 用 knownAmount（含部分报价），按币种折算美元。attempt 优先避免重复计费。
+ */
+function extractHostChargesUsd(
+  rec: Record<string, unknown>,
+): { usd: number; priced: number; unknownCurrencyLines: number } | null {
+  const attempt = rec.attempt && typeof rec.attempt === 'object' && !Array.isArray(rec.attempt)
+    ? rec.attempt as Record<string, unknown>
+    : null;
+  let raw: unknown;
+  if (attempt && Array.isArray(attempt.charges)) raw = attempt.charges;
+  else if (Array.isArray(rec.charges)) raw = rec.charges;
+  else return null;
+  let usd = 0;
+  let priced = 0;
+  let unknownCurrencyLines = 0;
+  for (const entry of raw as unknown[]) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const charge = entry as Record<string, unknown>;
+    const quote = charge.quote && typeof charge.quote === 'object' && !Array.isArray(charge.quote)
+      ? charge.quote as Record<string, unknown>
+      : null;
+    const curRaw = quote && quote.currency !== undefined && quote.currency !== null
+      ? String(quote.currency)
+      : 'USD';
+    const rate = lookupCurrencyRate(curRaw);
+    if (rate === undefined) {
+      unknownCurrencyLines += 1;
+      continue;
+    }
+    const known = Number(charge.knownAmount);
+    if (!Number.isFinite(known) || known < 0) continue;
+    usd += known * rate;
+    priced += 1;
+  }
+  return { usd, priced, unknownCurrencyLines };
+}
+
 function extractLineTimestampMs(rec: Record<string, unknown>): number | null {
   for (const key of ['ts', 'timestamp', 'at', 'time', 'createdAt', 'created_at', 'date']) {
     const raw = rec[key];
@@ -407,6 +446,15 @@ export function readLocalDailyUsageUsd(
       ? rec.dateKey
       : (tsMs !== null ? dateKeyAtUtcOffset(tsMs, utcOffsetMin) : '');
     if (dayStr !== localDateKey) continue;
+    const hostCharges = extractHostChargesUsd(rec);
+    if (hostCharges) {
+      unknownCurrencyLines += hostCharges.unknownCurrencyLines;
+      if (hostCharges.priced > 0) {
+        total += hostCharges.usd;
+        records += 1;
+      }
+      continue;
+    }
     const parsedUsd = extractLineUsd(rec);
     if (parsedUsd.unknownCurrency) {
       unknownCurrencyLines += 1;
