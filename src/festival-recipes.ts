@@ -3258,13 +3258,18 @@ export function resolveFestivalFilter(rawQuery: string): FestivalFilterResolveRe
   const byName = FESTIVALS.find((f) => f.name === compact || f.name.toLowerCase() === low || f.name.toLowerCase() === compactLow);
   if (byName) return { ok: true, festival: byName };
 
-  const shortId = FESTIVAL_SHORT_ALIASES[compact];
-  if (shortId && FESTIVAL_BY_ID[shortId]) {
+  const shortId = Object.prototype.hasOwnProperty.call(FESTIVAL_SHORT_ALIASES, compact)
+    ? FESTIVAL_SHORT_ALIASES[compact]
+    : undefined;
+  if (shortId && typeof shortId === 'string' && Object.prototype.hasOwnProperty.call(FESTIVAL_BY_ID, shortId)) {
     return { ok: true, festival: FESTIVAL_BY_ID[shortId] };
   }
 
-  const ambiguous = FESTIVAL_AMBIGUOUS_NAMES[compact];
-  if (ambiguous) {
+  const ambiguousRaw = Object.prototype.hasOwnProperty.call(FESTIVAL_AMBIGUOUS_NAMES, compact)
+    ? FESTIVAL_AMBIGUOUS_NAMES[compact]
+    : undefined;
+  if (Array.isArray(ambiguousRaw) && ambiguousRaw.length > 0) {
+    const ambiguous = ambiguousRaw;
     const opts = ambiguous.map((id) => `${FESTIVAL_BY_ID[id]?.name ?? id}(${id})`).join('、');
     return { ok: false, reason: `节庆筛选「${clipQueryEcho(q)}」命中多个节庆：${opts}，请明确指定全名或 ID。` };
   }

@@ -158,7 +158,7 @@ function parseOutArg(argv) {
 
 async function main() {
   const outPath = resolve(parseOutArg(process.argv.slice(2)) || process.env.FESTIVAL_GUIDES_MANIFEST || DEFAULT_MANIFEST_PATH);
-  const status = git(REPO_ROOT, ['status', '--porcelain']);
+  const status = git(REPO_ROOT, ['status', '--porcelain', '--untracked-files=all']);
   if (status) {
     throw new Error(`工作树不干净，请先提交 Life 特性分支后再导出确定性清单：\n${status}`);
   }

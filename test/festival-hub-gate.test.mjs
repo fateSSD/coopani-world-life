@@ -14,6 +14,7 @@ import {
   validateGuideDataset,
   verifyHubDistSync,
   verifyHubBuildCompleteness,
+  rebuildAndCompareHubDist,
   verifyCandidateHub,
 } from '../scripts/verify-candidate-hub.mjs';
 import {
@@ -165,7 +166,14 @@ test('① 门禁环境解析与 CLI：缺 HUB_ROOT / 缺 EXPECT_HUB_SHA / 双设
     r = spawnGate(cleanEnv({ HUB_ROOT: clean.dir, EXPECT_HUB_SHA: 'b'.repeat(40), FESTIVAL_GUIDES_MANIFEST: join(clean.dir, 'missing.json') }));
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /HUB_SHA_MISMATCH/);
-    r = spawnGate(cleanEnv({ HUB_ROOT: dirty.dir, EXPECT_HUB_SHA: dirty.sha, FESTIVAL_GUIDES_MANIFEST: join(dirty.dir, 'missing.json') }));
+    r = spawnGate(cleanEnv({
+      HUB_ROOT: dirty.dir,
+      EXPECT_HUB_SHA: dirty.sha,
+      FESTIVAL_GUIDES_MANIFEST: join(dirty.dir, 'missing.json'),
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'status.showUntrackedFiles',
+      GIT_CONFIG_VALUE_0: 'no',
+    }));
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /HUB_DIRTY/);
     assertGateErrorCode(() => verifyHubGit({ hubRoot: dirty.dir, expectSha: dirty.sha }), 'HUB_DIRTY');
@@ -198,6 +206,8 @@ test('② 强制候选门禁只接受 post：真实 gannet 候选（1033/120/120
   assert.equal(summary.distCount, 913 + 120);
   assert.equal(summary.priceCapVerified, true);
   assert.ok(summary.distFilesVerified >= 30, '必须校验完整重建的 dist 文件');
+  assert.equal(summary.rebuiltFiles, 39, '必须按同 SHA 隔离重建并逐文件比对全部 39 个 dist 产物');
+  assert.equal(summary.rebuiltSha, envInfo.expectSha);
   assert.equal(summary.manualAliasPrice, 68);
 
   const { manifest, sha256 } = loadManifestFile(envInfo.manifestPath);
@@ -371,6 +381,15 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
       officialGuideStockCap: () => 99,
     };
     assertGateErrorCode(() => verifyHubDistSync({ hubRoot: envInfo.hubRoot, parsed, srcMod, distMod: fakeDistCap, manifest }), 'HUB_DIST_STOCKCAP_OUT_OF_SYNC');
+    const fakeDistExtraField = {
+      officialGuideEntryCount: () => distMod.officialGuideEntryCount(),
+      lookupOfficialGuide: (name) => (name === newDish.name
+        ? { category: 'food', kind: 'dish', price: newDish.suggestedPrice, other: true }
+        : distMod.lookupOfficialGuide(name)),
+      lookupOfficialGuidePrice: (name) => distMod.lookupOfficialGuidePrice(name),
+      officialGuideStockCap: (name, cat) => distMod.officialGuideStockCap(name, cat),
+    };
+    assertGateErrorCode(() => verifyHubDistSync({ hubRoot: envInfo.hubRoot, parsed, srcMod, distMod: fakeDistExtraField, manifest }), 'HUB_DIST_BAD_SHAPE');
   }
   // 产物缺失：dist/app.js 缺失或整个 dist 缺失必须 FAIL
   {
@@ -390,6 +409,44 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
       assertGateErrorCode(() => verifyHubBuildCompleteness(tmp2), 'HUB_DIST_MISSING');
     } finally {
       rmSync(tmp2, { recursive: true, force: true });
+    }
+  }
+  // 同 SHA 隔离重建逐文件比对：非空过期路由、错误入口、产物同价重复行均必须 FAIL
+  {
+    const cloneDir = mkdtempSync(join(tmpdir(), 'life-hub-dist-rebuild-'));
+    const prevNm = process.env.HUB_NODE_MODULES;
+    try {
+      execFileSync('git', ['clone', '--quiet', '--no-hardlinks', envInfo.hubRoot, cloneDir]);
+      execFileSync('git', ['checkout', '--quiet', '--detach', envInfo.expectSha], { cwd: cloneDir });
+      cpSync(join(envInfo.hubRoot, 'dist'), join(cloneDir, 'dist'), { recursive: true });
+      process.env.HUB_NODE_MODULES = join(envInfo.hubRoot, 'node_modules');
+      const cleanRebuild = rebuildAndCompareHubDist(cloneDir, envInfo.expectSha);
+      assert.equal(cleanRebuild.rebuiltFiles, 39);
+
+      const routePath = join(cloneDir, 'dist', 'routes', 'market.js');
+      const origRoute = readFileSync(routePath);
+      writeFileSync(routePath, `${origRoute.toString('utf8')}\n// stale-route-fixture\n`, 'utf8');
+      assertGateErrorCode(() => rebuildAndCompareHubDist(cloneDir, envInfo.expectSha), 'HUB_DIST_CONTENT_MISMATCH');
+      writeFileSync(routePath, origRoute);
+
+      const appPath = join(cloneDir, 'dist', 'app.js');
+      const origApp = readFileSync(appPath);
+      writeFileSync(appPath, 'export const unrelated = 1;\n', 'utf8');
+      assertGateErrorCode(() => rebuildAndCompareHubDist(cloneDir, envInfo.expectSha), 'HUB_DIST_CONTENT_MISMATCH');
+      writeFileSync(appPath, origApp);
+
+      const guidePath = join(cloneDir, 'dist', 'services', 'item-guides.js');
+      const origGuide = readFileSync(guidePath, 'utf8');
+      const escReg = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const rowRe = new RegExp(`(\\[\\s*"${escReg(newDish.name)}"\\s*,\\s*${newDish.price}\\s*\\])`);
+      assert.ok(rowRe.test(origGuide), '编译产物应包含新增菜同价行用于重复行故障注入');
+      writeFileSync(guidePath, origGuide.replace(rowRe, '$1,\n    $1'), 'utf8');
+      assertGateErrorCode(() => rebuildAndCompareHubDist(cloneDir, envInfo.expectSha), 'HUB_DIST_CONTENT_MISMATCH');
+      writeFileSync(guidePath, origGuide);
+    } finally {
+      if (prevNm === undefined) delete process.env.HUB_NODE_MODULES;
+      else process.env.HUB_NODE_MODULES = prevNm;
+      rmSync(cloneDir, { recursive: true, force: true });
     }
   }
   // 清单摘要不符：篡改 manifestSha256、篡改内容、加 BOM、非规范格式
@@ -468,6 +525,21 @@ test('④ 源码逐条枚举唯一性：表达式重复行/普通重复行/非�
       () => parseHubGuideTables(tmp),
       (e) => e instanceof HubGateError && (e.code === 'HUB_TABLE_UNPARSEABLE' || e.code === 'HUB_SOURCE_UNPARSEABLE'),
     );
+
+    // 非字面量手工覆盖（const aliasName = '...'; OFFICIAL_GUIDE_MAP.set(aliasName, ...)）必须报错
+    const namedOverride = mainSrc
+      + `\nconst aliasName = ${JSON.stringify(newDish.name)};\n`
+      + `OFFICIAL_GUIDE_MAP.set(aliasName, { price: ${newDish.price}, category: 'food', kind: 'dish' });\n`;
+    writeFileSync(join(svcDir, 'item-guides.ts'), namedOverride, 'utf8');
+    assertGateErrorCode(() => parseHubGuideTables(tmp), 'HUB_MANUAL_ALIAS_UNPARSEABLE');
+
+    // 字面量重复手工覆盖仍应被枚举并判重
+    const literalOverride = mainSrc
+      + `\nOFFICIAL_GUIDE_MAP.set(${JSON.stringify(newDish.name)}, { price: ${newDish.price}, category: 'food', kind: 'dish' });\n`;
+    writeFileSync(join(svcDir, 'item-guides.ts'), literalOverride, 'utf8');
+    const parsedLiteral = parseHubGuideTables(tmp);
+    assert.equal(parsedLiteral.overrides.length, 1);
+    assertGateErrorCode(() => validateGuideDataset({ parsed: parsedLiteral, lookup: srcMod.lookupOfficialGuide, manifest }), 'TABLE_OVERRIDE');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -519,7 +591,7 @@ test('⑤ Life 来源门禁：未跟踪脏文件与缺少 main 基线一律 FAIL
     execFileSync('git', ['checkout', '--quiet', '--detach', manifest.lifeCommitSha], { cwd: cloneDir });
     execFileSync('git', ['update-ref', 'refs/heads/main', manifest.baselineSha], { cwd: cloneDir });
 
-    // 仅未跟踪文件：Life 脏目录必须 FAIL
+    // 仅未跟踪文件：Life 脏目录必须 FAIL（含 git status.showUntrackedFiles=no 配置也不得掩盖）
     writeFileSync(join(cloneDir, 'untracked-dirty.txt'), 'dirty\n', 'utf8');
     await assert.rejects(
       () => verifyCandidateHub({
@@ -529,6 +601,30 @@ test('⑤ Life 来源门禁：未跟踪脏文件与缺少 main 基线一律 FAIL
       }),
       (e) => e instanceof HubGateError && e.code === 'LIFE_DIRTY',
     );
+    const prevConfig = {
+      count: process.env.GIT_CONFIG_COUNT,
+      k0: process.env.GIT_CONFIG_KEY_0,
+      v0: process.env.GIT_CONFIG_VALUE_0,
+    };
+    process.env.GIT_CONFIG_COUNT = '1';
+    process.env.GIT_CONFIG_KEY_0 = 'status.showUntrackedFiles';
+    process.env.GIT_CONFIG_VALUE_0 = 'no';
+    try {
+      const hiddenList = execFileSync('git', ['status', '--porcelain'], { cwd: cloneDir, encoding: 'utf8' }).trim();
+      assert.equal(hiddenList, '', '夹具应模拟 showUntrackedFiles=no 隐藏未跟踪文件');
+      await assert.rejects(
+        () => verifyCandidateHub({
+          env: { ...process.env },
+          manifestPath: envInfo.manifestPath,
+          lifeRepoRoot: cloneDir,
+        }),
+        (e) => e instanceof HubGateError && e.code === 'LIFE_DIRTY',
+      );
+    } finally {
+      if (prevConfig.count === undefined) delete process.env.GIT_CONFIG_COUNT; else process.env.GIT_CONFIG_COUNT = prevConfig.count;
+      if (prevConfig.k0 === undefined) delete process.env.GIT_CONFIG_KEY_0; else process.env.GIT_CONFIG_KEY_0 = prevConfig.k0;
+      if (prevConfig.v0 === undefined) delete process.env.GIT_CONFIG_VALUE_0; else process.env.GIT_CONFIG_VALUE_0 = prevConfig.v0;
+    }
     rmSync(join(cloneDir, 'untracked-dirty.txt'));
 
     // 删除 main 引用：merge-base 基线来源缺失必须 FAIL（不得回退信任清单 baselineSha）

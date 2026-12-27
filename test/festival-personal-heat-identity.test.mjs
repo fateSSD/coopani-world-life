@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LifeWorld } from '../src/world.ts';
@@ -8,7 +8,7 @@ import { LIFE_DEFAULTS } from '../src/config.ts';
 import { advance, RECIPES } from '../src/state.ts';
 import { FESTIVAL_RECIPES } from '../src/festival-recipes.ts';
 import { DLC_CUISINE_RECIPES } from '../src/cuisines.ts';
-import { getMergedRecipes } from '../src/workshop.ts';
+import { getMergedRecipes, toggleWorkshopPack } from '../src/workshop.ts';
 import { resolveRecipeInCatalog } from '../src/recipes.ts';
 
 const HOST = {
@@ -18,6 +18,19 @@ const HOST = {
   store: {},
   drainPendingEvents: async () => [],
 };
+
+async function openExistingWorld(dataDir, nowRef, rnd = () => 0.1) {
+  const world = new LifeWorld({
+    cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcEstateEnabled: false, townUrl: '', hubUrl: '', weatherMode: 'builtin' },
+    dataDir,
+    botName: '验收',
+    now: () => new Date(nowRef.value),
+    rnd,
+  });
+  await world.start(HOST);
+  const call = async (args) => (await world.tools().find((t) => t.name === 'life_cook').handler(args)).text;
+  return { world, call, stop: async () => { await world.stop().catch(() => {}); } };
+}
 
 async function bootWorld({ nowIso, dataDir, rnd = () => 0.1 }) {
   const nowRef = { value: new Date(nowIso) };
@@ -86,8 +99,8 @@ test('真实存储跨 ID 热吃：个人笔记本成品只认自身 mod ID，官
       return { reply, state: world.state };
     };
 
-    // 用官方 ID / 官方显式 ID / 同名中文菜名查询：不得扣个人菜，不得归官方身份
-    for (const dish of ['fest_ws_redbean_sweet_porridge', 'id:fest_ws_redbean_sweet_porridge', '冬至赤豆甜粥']) {
+    // 用官方 ID / 官方显式 ID 查询：不得扣个人菜，不得归官方身份
+    for (const dish of ['fest_ws_redbean_sweet_porridge', 'id:fest_ws_redbean_sweet_porridge']) {
       const { reply, state } = await runEat(dish);
       assert.match(reply, /没找到/, `${dish} 不应命中个人 mod 库存：${reply}`);
       assert.equal(state.cookedDishes[0].qty, 2, `${dish} 拒绝后不得消耗个人成品`);
@@ -95,8 +108,8 @@ test('真实存储跨 ID 热吃：个人笔记本成品只认自身 mod ID，官
       assert.equal(state.activeMealBuff ?? null, null, `${dish} 拒绝后不得改写正餐身份`);
     }
 
-    // 用自身完整 mod ID（裸 ID / 显式 id: 前缀）查询：只命中个人菜，完餐身份与正餐 buff 仍归个人 ID
-    for (const dish of [pid, `id:${pid}`]) {
+    // 用自身完整 mod ID（裸 ID / 显式 id: 前缀）或库存内唯一完整成品全名查询：只命中个人菜，完餐身份与正餐 buff 仍归个人 ID
+    for (const dish of [pid, `id:${pid}`, '冬至赤豆甜粥']) {
       const { reply, state } = await runEat(dish);
       assert.doesNotMatch(reply, /没找到/, `${dish} 应命中个人成品：${reply}`);
       assert.equal(state.cookedDishes[0].qty, 1, `${dish} 应只扣 1 份个人菜`);

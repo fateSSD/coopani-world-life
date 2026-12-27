@@ -14,8 +14,10 @@
  * - 候选 llfe 只读：绝不写入候选目录。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_MANIFEST_PATH,
@@ -84,7 +86,7 @@ export function verifyHubGit({ hubRoot, expectSha }) {
   if (head !== String(expectSha).toLowerCase()) {
     fail('HUB_SHA_MISMATCH', `候选 Hub HEAD 与 EXPECT_HUB_SHA 不符：实际 ${head}，期望 ${expectSha}`);
   }
-  const dirty = gitOut(hubRoot, ['status', '--porcelain'], 'HUB_GIT_STATUS_FAILED');
+  const dirty = gitOut(hubRoot, ['status', '--porcelain', '--untracked-files=all'], 'HUB_GIT_STATUS_FAILED');
   if (dirty) {
     fail('HUB_DIRTY', `候选 Hub 工作树不干净（必须只读且干净）：\n${dirty.slice(0, 600)}`);
   }
@@ -94,7 +96,7 @@ export function verifyHubGit({ hubRoot, expectSha }) {
 function verifyLifeRepo(lifeRepoRoot) {
   if (!existsSync(lifeRepoRoot)) fail('LIFE_MISSING', `Life 工作树不存在：${lifeRepoRoot}`);
   if (!existsSync(join(lifeRepoRoot, '.git'))) fail('LIFE_NOT_GIT', `Life 不是 git 工作树（缺少 .git）：${lifeRepoRoot}`);
-  const status = gitOut(lifeRepoRoot, ['status', '--porcelain'], 'LIFE_GIT_STATUS_FAILED');
+  const status = gitOut(lifeRepoRoot, ['status', '--porcelain', '--untracked-files=all'], 'LIFE_GIT_STATUS_FAILED');
   if (status) {
     fail('LIFE_DIRTY', `Life 工作树不干净（含未跟踪/未提交改动，禁止用脏树做候选交付）：\n${status.slice(0, 600)}`);
   }
@@ -370,15 +372,24 @@ function findManualSetCalls(src) {
       i += m[0].length - 1;
     }
   }
+  const allowedLoopParens = new Set();
+  const loopLoadRe = /for\s*\(\s*const\s+\[\s*name(?:\s*,\s*price(?:\s*,\s*category)?)?\s*\]\s+of\s+(?:RAW_GUIDES|RAW_ALIASES|WORKSHOP_GUIDES|DISH_GUIDES|SPECIALTY_GUIDES|NORDIC_SPECIALTY_GUIDES|JOB_OUTPUT_GUIDES|ARTS_OUTPUT_GUIDES)\s*\)\s*OFFICIAL_GUIDE_MAP\s*\.\s*set\s*\(/g;
+  let loopMatch;
+  while ((loopMatch = loopLoadRe.exec(src))) {
+    allowedLoopParens.add(loopMatch.index + loopMatch[0].length - 1);
+  }
   const out = [];
   for (let idx = 0; idx < parens.length; idx += 1) {
     const parenIdx = parens[idx];
     const { inner } = scanBalancedRange(src, parenIdx);
     const ctx = `OFFICIAL_GUIDE_MAP.set 第 ${idx + 1} 处`;
     const args = splitTopLevel(inner);
-    // 跳过 for 循环里的 OFFICIAL_GUIDE_MAP.set(name, {...}) 动态装载；仅逐条核验字面量手工别名。
+    // 仅放过已核验的 8 张表 for-of 装载语句；其余非字面量手工覆盖（如 const aliasName 后 set(aliasName,...)）必须报错。
     const firstRaw = args[0] ?? '';
-    if (!/^['"`]/.test(unwrapExpr(firstRaw))) continue;
+    if (!/^['"`]/.test(unwrapExpr(firstRaw))) {
+      if (allowedLoopParens.has(parenIdx)) continue;
+      fail('HUB_MANUAL_ALIAS_UNPARSEABLE', `${ctx} 首参不是字面量且不属于 8 张表标准装载循环，无法核验：${firstRaw.slice(0, 80)}`);
+    }
     if (args.length !== 2) fail('HUB_MANUAL_ALIAS_UNPARSEABLE', `${ctx} 参数数量不是 2`);
     const name = parseStringExpr(args[0], `${ctx} 名称`);
     const obj = unwrapExpr(args[1]);
@@ -666,6 +677,119 @@ export function verifyHubBuildCompleteness(hubRoot) {
   return { distFilesVerified: srcFiles.length, requiredEntryCount: requiredEntry.length };
 }
 
+function findHubTypeScriptInstall(hubRoot) {
+  const checked = new Set();
+  const tryNodeModules = (nmDir) => {
+    const abs = resolve(nmDir);
+    const key = abs.toLowerCase();
+    if (checked.has(key)) return null;
+    checked.add(key);
+    const tscPath = join(abs, 'typescript', 'bin', 'tsc');
+    return existsSync(tscPath) ? { nodeModules: abs, tscPath } : null;
+  };
+  const envNm = [process.env.HUB_NODE_MODULES, process.env.LLFE_NODE_MODULES].filter(Boolean);
+  for (const nm of envNm) {
+    const hit = tryNodeModules(resolve(String(nm), nm.endsWith('node_modules') ? '' : 'node_modules'));
+    if (hit) return hit;
+  }
+  const roots = [resolve(hubRoot), process.cwd()];
+  for (const root of roots) {
+    let dir = root;
+    for (let depth = 0; depth < 12; depth += 1) {
+      const hit = tryNodeModules(join(dir, 'node_modules'));
+      if (hit) return hit;
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  // 隔离故障夹具常复制为原候选/重建目录的同级目录：检查同级以复用同一锁文件安装的 TypeScript
+  const siblingBases = new Set([dirname(resolve(hubRoot)), process.cwd()]);
+  for (const base of siblingBases) {
+    let ents = [];
+    try { ents = readdirSync(base, { withFileTypes: true }); } catch { continue; }
+    for (const ent of ents) {
+      if (!ent.isDirectory() || ent.name === 'node_modules') continue;
+      const hit = tryNodeModules(join(base, ent.name, 'node_modules'));
+      if (hit) return hit;
+    }
+  }
+  fail('HUB_TYPESCRIPT_MISSING', `无法定位 TypeScript 编译器用于同 SHA 隔离重建（已检查 hubRoot/上级/同级目录与 cwd 的 node_modules）`);
+}
+
+/** 从锁定提交重新提取跟踪文件到隔离目录并用 tsc 完整重建，再逐文件比对候选 Hub 的 dist 文件集与内容。 */
+export function rebuildAndCompareHubDist(hubRoot, headSha) {
+  const ts = findHubTypeScriptInstall(hubRoot);
+  const workDir = mkdtempSync(join(tmpdir(), 'life-hub-rebuild-'));
+  try {
+    const tracked = gitOut(hubRoot, ['ls-tree', '-r', '--name-only', headSha], 'HUB_GIT_LS_TREE_FAILED')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!tracked.length) fail('HUB_SOURCE_MISSING', `锁定提交 ${headSha} 无跟踪文件，无法隔离重建`);
+    for (const rel of tracked) {
+      const srcPath = join(hubRoot, rel);
+      if (!existsSync(srcPath)) fail('HUB_SOURCE_MISSING', `锁定提交文件缺失：${rel}`);
+      const st = statSync(srcPath);
+      if (!st.isFile()) continue;
+      const dstPath = join(workDir, rel);
+      mkdirSync(dirname(dstPath), { recursive: true });
+      writeFileSync(dstPath, readFileSync(srcPath));
+    }
+    const nmLink = join(workDir, 'node_modules');
+    try {
+      symlinkSync(ts.nodeModules, nmLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (e) {
+      fail('HUB_REBUILD_FAILED', `隔离重建创建依赖链接失败：${e?.message ?? e}`);
+    }
+    try {
+      execFileSync(process.execPath, [ts.tscPath, '-p', join(workDir, 'tsconfig.json')], {
+        cwd: workDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 16 * 1024 * 1024,
+      });
+    } catch (e) {
+      const detail = String(e?.stderr ?? e?.stdout ?? e?.message ?? e).trim().slice(0, 600);
+      fail('HUB_REBUILD_FAILED', `锁定提交 ${headSha.slice(0, 12)} 隔离 tsc 重建失败：${detail}`);
+    }
+    const builtDist = join(workDir, 'dist');
+    if (!existsSync(builtDist)) fail('HUB_REBUILD_FAILED', '隔离重建未生成 dist 目录');
+    const actualDist = join(hubRoot, 'dist');
+    if (!existsSync(actualDist)) fail('HUB_DIST_MISSING', `候选 Hub 缺少 dist 目录：${actualDist}`);
+    const relFiles = (root) => listFilesRecursive(root)
+      .map((f) => relative(root, f).replace(/\\/g, '/'))
+      .sort();
+    const builtFiles = relFiles(builtDist);
+    const actualFiles = relFiles(actualDist);
+    const builtSet = new Set(builtFiles);
+    const actualSet = new Set(actualFiles);
+    const missing = builtFiles.filter((f) => !actualSet.has(f));
+    const extra = actualFiles.filter((f) => !builtSet.has(f));
+    if (missing.length || extra.length) {
+      const parts = [];
+      if (missing.length) parts.push(`缺少 ${missing.slice(0, 6).join('、')}${missing.length > 6 ? ` 等共 ${missing.length} 个` : ''}`);
+      if (extra.length) parts.push(`多出 ${extra.slice(0, 6).join('、')}${extra.length > 6 ? ` 等共 ${extra.length} 个` : ''}`);
+      fail('HUB_DIST_FILE_SET_MISMATCH', `候选 Hub dist 文件集与同 SHA ${headSha.slice(0, 12)} 隔离重建不一致：${parts.join('；')}`);
+    }
+    const mismatched = [];
+    const shortHash = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 12);
+    for (const rel of builtFiles) {
+      const actualBuf = readFileSync(join(actualDist, rel));
+      const builtBuf = readFileSync(join(builtDist, rel));
+      if (!actualBuf.equals(builtBuf)) {
+        mismatched.push(`${rel}（实际 ${shortHash(actualBuf)} vs 重建 ${shortHash(builtBuf)}）`);
+      }
+    }
+    if (mismatched.length) {
+      fail('HUB_DIST_CONTENT_MISMATCH', `候选 Hub dist 产物与同 SHA ${headSha.slice(0, 12)} 隔离重建内容不一致（共 ${mismatched.length} 个）：${mismatched.slice(0, 6).join('；')}`);
+    }
+    return { rebuiltFiles: builtFiles.length, rebuiltSha: headSha };
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
 async function importGuideModule(filePath, label, missingCode) {
   if (!existsSync(filePath)) fail(missingCode, `${label} 不存在：${filePath}`);
   let mod;
@@ -716,17 +840,29 @@ export function verifyHubDistSync({ hubRoot, parsed, srcMod, distMod, manifest }
     const expected = parsed.ordered.get(name);
     const expectedEntry = expected ? { category: expected.category, kind: expected.kind, price: expected.price } : null;
     const srcGot = callGuideFn(srcMod.lookupOfficialGuide, [name], 'HUB_SOURCE_LOOKUP_ERROR', `src lookup('${name}')`);
-    if (expectedEntry) {
-      if (!isPlainObject(srcGot) || srcGot.category !== expectedEntry.category || srcGot.kind !== expectedEntry.kind || srcGot.price !== expectedEntry.price) {
-        fail('HUB_SOURCE_MISMATCH', `候选 Hub src lookup('${name}') 与源码表不一致：实际 ${JSON.stringify(srcGot)}，表值 ${JSON.stringify(expectedEntry)}`);
+    const assertStrictGuideValue = (value, label, codePrefix) => {
+      if (expectedEntry) {
+        if (!isPlainObject(value)) fail(`${codePrefix}_MISSING_DISH`, `${label} lookup('${name}') 返回值不是对象：${JSON.stringify(value)}`);
+        const keys = Object.keys(value).sort();
+        if (keys.length !== 3 || keys[0] !== 'category' || keys[1] !== 'kind' || keys[2] !== 'price') {
+          fail(`${codePrefix}_BAD_SHAPE`, `${label} lookup('${name}') 必须且只能是三字段 {category,kind,price}，实际键：${keys.join(',')}`);
+        }
+        if (value.category !== expectedEntry.category) {
+          fail(`${codePrefix}_CATEGORY_MISMATCH`, `${label} lookup('${name}') category=${value.category}，期望 ${expectedEntry.category}`);
+        }
+        if (value.kind !== expectedEntry.kind) {
+          fail(`${codePrefix}_KIND_MISMATCH`, `${label} lookup('${name}') kind=${value.kind}，期望 ${expectedEntry.kind}`);
+        }
+        if (value.price !== expectedEntry.price) {
+          fail(`${codePrefix}_PRICE_MISMATCH`, `${label} lookup('${name}') price=${value.price}，期望 ${expectedEntry.price}`);
+        }
+      } else if (value !== null && value !== undefined) {
+        fail(`${codePrefix}_UNEXPECTED_ENTRY`, `${label} lookup('${name}') 对未列名返回非空：${JSON.stringify(value)}`);
       }
-    } else if (srcGot !== null && srcGot !== undefined) {
-      fail('HUB_SOURCE_MISMATCH', `候选 Hub src lookup('${name}') 对未列名返回非空：${JSON.stringify(srcGot)}`);
-    }
+    };
+    assertStrictGuideValue(srcGot, '候选 Hub src', 'HUB_SOURCE');
     const distGot = callGuideFn(distMod.lookupOfficialGuide, [name], 'HUB_DIST_LOOKUP_ERROR', `dist lookup('${name}')`);
-    if (JSON.stringify(canonicalLookupValue(distGot)) !== JSON.stringify(canonicalLookupValue(srcGot))) {
-      fail('HUB_DIST_OUT_OF_SYNC', `dist/services/item-guides.js 未与源码同步重建：'${name}' src=${JSON.stringify(srcGot ?? null)} dist=${JSON.stringify(distGot ?? null)}`);
-    }
+    assertStrictGuideValue(distGot, 'dist/services/item-guides.js', 'HUB_DIST');
 
     // lookupOfficialGuidePrice（street-ads 等实际使用）：已知物取指导价，未知物回退 1
     const expectedPrice = expectedEntry ? expectedEntry.price : 1;
@@ -791,6 +927,7 @@ export async function verifyCandidateHub(options = {}) {
   const distMod = await importGuideModule(join(envInfo.hubRoot, 'dist/services/item-guides.js'), 'HUB_DIST', 'HUB_DIST_MISSING');
   const distSync = verifyHubDistSync({ hubRoot: envInfo.hubRoot, parsed, srcMod, distMod, manifest });
   const validated = validateGuideDataset({ parsed, lookup: srcMod.lookupOfficialGuide, manifest, label: '候选 Hub', mode: 'post' });
+  const rebuildCheck = rebuildAndCompareHubDist(envInfo.hubRoot, hubSha);
 
   return {
     ok: true,
@@ -806,6 +943,7 @@ export async function verifyCandidateHub(options = {}) {
     ...validated,
     ...distSync,
     ...buildCheck,
+    ...rebuildCheck,
   };
 }
 

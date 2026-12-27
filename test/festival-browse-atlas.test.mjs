@@ -147,8 +147,24 @@ test('双入口（recipe 与 category="festivals:<节名或ID>"）解析、未�
       assert.ok(res.text.length <= 2500, `拒绝回包必须 <=2500 字：${res.text.length}`);
     }
 
+    // 原型属性键（constructor/toString/__proto__）不得触发 TypeError，按未知节庆显式拒绝
+    for (const protoKey of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      for (const args of [
+        { action: 'browse', recipe: protoKey },
+        { action: 'browse', category: `festivals:${protoKey}` },
+        { action: 'browse', category: 'festivals:冬至', recipe: protoKey },
+      ]) {
+        const res = await call('life_cook', args);
+        assert.match(res.text, /未识别的节庆/);
+        assert.ok(res.text.length <= 2500);
+      }
+    }
+
     // 严格解析仅接受全名 / ID / 已知短别名；不再用包含关系猜节名
     assert.equal(resolveFestivalFilter('冬至不存在').ok, false);
+    assert.equal(resolveFestivalFilter('constructor').ok, false);
+    assert.equal(resolveFestivalFilter('toString').ok, false);
+    assert.equal(resolveFestivalFilter('__proto__').ok, false);
     assert.equal(resolveFestivalFilter('冬').ok, false);
     assert.equal(resolveFestivalFilter('冬至/元宵').ok, false);
     assert.equal(resolveFestivalFilter('小年').ok, false);
@@ -283,4 +299,80 @@ test('窗口/正日/文案一致性：2027-02-25 元宵跨年对齐、2029-12-30
     }
   }
   assert.ok(checked >= 60, `应覆盖三年全部节庆窗口边界，实际 ${checked}`);
+});
+
+test('跨节共享菜窗口同届对齐：小年/除夕窗口间隙与 2029 表尾不混下一年、不回退已过小年；全组合逐日不变量', () => {
+  const group5 = ['xiaonian_north', 'xiaonian_south', 'chuxi', 'spring_festival', 'powu'];
+  const w0202 = resolveFestivalWindowForIds(group5, '2027-02-02');
+  assert.equal(w0202.isActive, false);
+  assert.equal(w0202.daysLeft, 3);
+  assert.equal(w0202.openDateKey, '2027-02-03');
+  assert.equal(w0202.closeDateKey, '2027-02-14');
+  assert.equal(w0202.windowText, '02-03～02-14');
+  assert.equal(w0202.phase, 'before');
+
+  const st0202 = freshState(new Date('2027-02-02T12:00:00+08:00'));
+  const ov0202 = buildFestivalBrowseText(st0202, '2027-02-02');
+  const springLine = ov0202.split('\n').find((l) => l.startsWith('◆ 春节(spring_festival)'));
+  assert.ok(springLine);
+  assert.match(springLine, /跨节菜窗02-03～02-14\[未开\]/);
+  assert.doesNotMatch(springLine, /01-18～01-21|02-03～02-14 \/ /);
+  const dish = "守岁福气水饺";
+  const at0202 = buildFestivalBrowseText(st0202, '2027-02-02', 'spring_festival');
+  assert.ok(at0202.includes(dish));
+  assert.match(at0202, /守岁福气水饺[^\n]*（菜窗 02-03～02-14/);
+  assert.doesNotMatch(at0202, /守岁福气水饺[^\n]*01-18～01-21/);
+
+  const group4 = ['xiaonian_north', 'chuxi', 'spring_festival'];
+  const w20280121 = resolveFestivalWindowForIds(group4, '2028-01-21');
+  assert.equal(w20280121.isActive, false);
+  assert.equal(w20280121.openDateKey, '2028-01-23');
+  assert.equal(w20280121.closeDateKey, '2028-02-03');
+  assert.equal(w20280121.windowText, '01-23～02-03');
+
+  const w20290209 = resolveFestivalWindowForIds(group5, '2029-02-09');
+  assert.equal(w20290209.isActive, false);
+  assert.equal(w20290209.openDateKey, '2029-02-10');
+  assert.equal(w20290209.closeDateKey, '2029-02-21');
+  assert.equal(w20290209.windowText, '02-10～02-21');
+  assert.equal(w20290209.phase, 'before');
+
+  // 复刻独立窗口探针不变量：同组 29 种 ID 组合逐日检查；活动期含当日，非活动期只取同一届未来窗口且跨度<=90 天
+  const one = 86_400_000;
+  const fmt = (n) => new Date(n).toISOString().slice(0, 10);
+  const dayMs = (s) => Date.parse(s);
+  const ranges = FESTIVALS.flatMap((f) => Object.values(FESTIVAL_DATES[f.id] ?? {}).map((date) => ({
+    id: f.id,
+    target: dayMs(date),
+    start: dayMs(date) - f.window.before * one,
+    end: dayMs(date) + f.window.after * one,
+  })));
+  const uniqueGroups = new Map();
+  for (const ids of [...FESTIVAL_RECIPES.map((r) => r.festivalIds ?? []), ...FESTIVALS.map((f) => [f.id])]) {
+    uniqueGroups.set(JSON.stringify([...ids].sort()), [...ids]);
+  }
+  let checkedDays = 0;
+  for (let ms = dayMs('2026-12-15'); ms <= dayMs('2030-01-10'); ms += one) {
+    const day = fmt(ms);
+    for (const ids of uniqueGroups.values()) {
+      const actual = ranges.filter((e) => ids.includes(e.id) && e.start <= ms && ms <= e.end);
+      const upcoming = ranges.filter((e) => ids.includes(e.id) && e.start > ms).sort((a, b) => a.start - b.start || a.target - b.target);
+      const r = resolveFestivalWindowForIds(ids, day);
+      checkedDays += 1;
+      if (actual.length > 0) {
+        assert.equal(r.isActive, true, `${day} ${ids.join('+')} 应处于活动期`);
+        assert.equal(r.daysLeft, 0);
+        assert.ok(ms >= dayMs(r.openDateKey) && ms <= dayMs(r.closeDateKey), `${day} ${ids.join('+')} 活动窗口应包含当日`);
+      } else if (upcoming.length > 0) {
+        const target = upcoming.reduce((a, b) => (a.target < b.target ? a : b));
+        assert.equal(r.isActive, false, `${day} ${ids.join('+')} 不应误报活动`);
+        assert.equal(r.daysLeft, Math.round((target.target - ms) / one), `${day} ${ids.join('+')} daysLeft`);
+        assert.equal(r.openDateKey, fmt(upcoming[0].start), `${day} ${ids.join('+')} openDateKey`);
+        assert.ok(r.phase === 'before' || r.phase === 'active', `${day} ${ids.join('+')} phase=${r.phase}`);
+        const spanDays = Math.round((dayMs(r.closeDateKey) - dayMs(r.openDateKey)) / one);
+        assert.ok(spanDays <= 90, `${day} ${ids.join('+')} 窗口跨度 ${spanDays} 天超 90 天：${r.windowText}`);
+      }
+    }
+  }
+  assert.ok(checkedDays > 30_000, `应覆盖全组合逐日不变量，实际 ${checkedDays}`);
 });
