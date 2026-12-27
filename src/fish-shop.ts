@@ -157,7 +157,11 @@ export function shopListingArgs(raw: Record<string, unknown>, outer: Record<stri
   const number = (v: unknown) => v === undefined ? undefined : typeof v === 'number' ? v : NaN;
   const kind = field(raw.itemKind, raw.item_kind, outer.itemKind, outer.item_kind);
   const id = field(raw.itemId, raw.item_id, outer.stall_id);
+  const mode = field(raw.sourceMode, raw.source_mode, outer.sourceMode, outer.source_mode);
+  const sourceMode: 'recipe' | 'inventory' | null | undefined =
+    mode === undefined || mode === 'recipe' || mode === 'inventory' ? mode : null;
   return {
+    sourceMode,
     itemKind: kind === undefined ? undefined : typeof kind === 'string' ? kind.trim().toLowerCase() : '',
     itemId: id === undefined ? undefined : typeof id === 'string' ? id.trim() : '',
     stock: number(field(raw.stock, outer.stock)),

@@ -15495,7 +15495,7 @@ export class LifeWorld implements World {
       shelfRevision?: number;
       expectedShopType?: string;
       workOutputId?: string;
-      sourceMode?: 'inventory' | 'recipe';
+      sourceMode?: 'inventory' | 'recipe' | null;
       penetrationOverride?: number;
       gigId?: string;
       mode?: string;
@@ -15540,7 +15540,7 @@ export class LifeWorld implements World {
       shelfRevision?: number;
       expectedShopType?: string;
       workOutputId?: string;
-      sourceMode?: 'inventory' | 'recipe';
+      sourceMode?: 'inventory' | 'recipe' | null;
       penetrationOverride?: number;
       gigId?: string;
       mode?: string;
@@ -16298,7 +16298,7 @@ export class LifeWorld implements World {
           : '';
         const hasMealSlot = Boolean(existingItem && existingStock > 0 && existingItem.itemKind === 'main_meal');
         const isCookedDishSlot = Boolean(hasMealSlot
-          && (existingItem!.meta?.fromCookedDish === true || lockedRecipeId));
+          && (existingItem!.meta?.fromCookedDish === true || (existingItem!.meta?.fromCookedDish === undefined && lockedRecipeId)));
         const isFreshPrepMealSlot = Boolean(hasMealSlot && !isCookedDishSlot);
         if (itemKind === 'main_meal' && hasMealSlot && itemName !== lockedMealName && itemName !== existingItem!.itemName) {
           return {
@@ -16311,13 +16311,20 @@ export class LifeWorld implements World {
         if (existingItem && !existingStock && (existingItem.itemKind !== itemKind || existingItem.itemName !== itemName)) {
           return { ok: false, text: '已售空的货位不能改作其他商品，请另开合规货位。' };
         }
+        const source = itemKind === 'drink' ? existingItem?.meta?.fromWorkOutput
+          : itemKind === 'main_meal' ? existingItem?.meta?.fromCookedDish : undefined;
+        if (needQty && (itemKind === 'main_meal' || itemKind === 'drink')) {
+          const inventory = source === true || (source === undefined && itemKind === 'main_meal' && !!lockedRecipeId);
+          if (params.sourceMode === null || (params.workOutputId && params.sourceMode === 'recipe')
+            || (inventory && params.sourceMode === 'recipe')
+            || (source === false && (params.sourceMode === 'inventory' || params.workOutputId))) {
+            return { ok: false, text: '指定货源与原批次或所选库存冲突，现备和现货不能混补。请按原来源补货或另开新货位。未扣货或备料。' };
+          }
+        }
         if (originalBatch) {
-          const source = itemKind === 'drink' ? originalBatch.meta?.fromWorkOutput
-            : itemKind === 'main_meal' ? originalBatch.meta?.fromCookedDish : undefined;
           if (itemName !== originalBatch.itemName
             || (params.quality !== undefined && marketQuality(params.quality) !== marketQuality(originalBatch.quality))
-            || (!needQty && (params.workOutputId || params.sourceMode !== undefined && (source === undefined || (params.sourceMode === 'inventory') !== source)))
-            || (source === false && (params.sourceMode === 'inventory' || params.workOutputId))) {
+            || (!needQty && (params.workOutputId || params.sourceMode !== undefined && (source === undefined || (params.sourceMode === 'inventory') !== source)))) {
             return { ok: false, text: '原货位禁止改名、改品质或更换来源混补。请原样调价或减量，换货请另开合规货位。' };
           }
         }
@@ -16547,7 +16554,7 @@ export class LifeWorld implements World {
             itemMeta.quality = resolvedClientQuality;
             itemMeta.qualityLabel = OUTPUT_QUALITY_META[resolvedClientQuality].label;
           } else if (itemKind === 'main_meal') {
-            const dishesPool = params.sourceMode === 'recipe' && !isCookedDishSlot
+            const dishesPool = params.sourceMode === 'recipe'
               ? []
               : (this.state.cookedDishes ?? []).filter((d) => d.qty > 0 && !d.nonResellable);
             let matchedDishes = dishesPool.filter((d) => d.name === itemName);
@@ -16731,12 +16738,6 @@ export class LifeWorld implements World {
             }
           } else if (itemKind === 'drink') {
             const isLockedInvDrinkSlot = Boolean(existingItem && existingStock > 0 && existingItem.meta?.fromWorkOutput === true);
-            if (params.sourceMode === 'recipe' && isLockedInvDrinkSlot) {
-              return {
-                ok: false,
-                text: `货位「${existingItem!.itemName}」绑定了茶饮库存批次，不能改用现制配方混补，请另开新货位上架现制饮品。`,
-              };
-            }
             const explicitInv = params.sourceMode === 'inventory' || Boolean(params.workOutputId);
             const useRecipeOnly = params.sourceMode === 'recipe' && !params.workOutputId && !isLockedInvDrinkSlot;
             const drinkPool = useRecipeOnly
@@ -19901,7 +19902,7 @@ export class LifeWorld implements World {
             feeWhale?: number;
             revShareBps?: number;
             seatCount?: number;
-            sourceMode?: 'inventory' | 'recipe';
+            sourceMode?: 'inventory' | 'recipe' | null;
             scope?: string;
             town_id?: string;
             townId?: string;
@@ -19985,7 +19986,6 @@ export class LifeWorld implements World {
               feeWhale: typeof shopArgs.fee_whale === 'number' ? shopArgs.fee_whale : undefined,
               revShareBps: typeof shopArgs.rev_share_bps === 'number' ? shopArgs.rev_share_bps : undefined,
               seatCount: typeof shopArgs.seat_count === 'number' ? shopArgs.seat_count : undefined,
-              sourceMode: shopArgs.source_mode === 'recipe' || shopArgs.source_mode === 'inventory' ? shopArgs.source_mode : undefined,
               scope: shopArgs.scope === 'all' || shopArgs.scope === 'town' ? shopArgs.scope : undefined,
               town_id: typeof shopArgs.town_id === 'string' ? shopArgs.town_id : undefined,
               townId: typeof shopArgs.townId === 'string' ? shopArgs.townId : undefined,
@@ -27990,7 +27990,6 @@ export class LifeWorld implements World {
               price: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : (raw?.price !== undefined ? Number(raw.price) : undefined),
               unitPrice: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : undefined,
               workOutputId: typeof raw?.workOutputId === 'string' ? raw.workOutputId : undefined,
-              sourceMode: raw?.sourceMode === 'inventory' || raw?.sourceMode === 'recipe' ? raw.sourceMode : undefined,
               penetrationOverride: typeof raw?.penetrationOverride === 'number' ? raw.penetrationOverride : undefined,
               gigId: typeof raw?.gigId === 'string' ? raw.gigId : undefined,
               mode: typeof raw?.mode === 'string' ? raw.mode : undefined,

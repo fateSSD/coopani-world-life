@@ -186,6 +186,35 @@ test('明确 409 退回本次备料、精力、累计开销及现货原批次，
   }
 });
 
+for (const kind of ['main_meal', 'drink']) {
+  for (const original of ['inventory', 'recipe']) {
+    test('在售货位不能换来源混补 · ' + kind + ' · ' + original, async t => {
+      const e = setup(t, 'restaurant');
+      meals(e.w, 8);
+      Object.assign(e.w.state.cookedDishes[0], { recipeId: 'duck_egg_gold_noodle', source: 'cook' });
+      const post = { itemKind: kind, itemName: names[kind], stock: 2, unitPrice: 12, sourceMode: original };
+      assert.equal((await e.post(post)).ok, true);
+      const item = { ...e.requests[0].body, id: 'live', shopId, status: 'active' };
+      e.shop.items = [item];
+      const before = e.assets();
+      const opposite = original === 'inventory' ? 'recipe' : 'inventory';
+      const tool = await e.tool({ op: 'item', item_id: item.id, item_kind: kind, item_name: names[kind],
+        stock: 4, source_mode: opposite });
+      assert.match(tool.text, /混补.*另开/);
+      const panel = await e.post({ ...post, itemId: item.id, stock: undefined, stockDelta: 1, sourceMode: opposite });
+      assert.match(panel.reason, /混补.*另开/);
+      assert.equal((await e.post({ ...post, itemId: item.id, stock: 3, source_mode: opposite })).ok, false);
+      assert.equal(e.requests.length, 1);
+      assert.deepEqual(e.assets(), before);
+      const plus = await e.post({ ...post, stock: 3, itemId: item.id, sourceMode: original === 'inventory' ? undefined : original });
+      assert.equal(plus.ok, true, plus.reason);
+      assert.equal(e.requests.length, 2);
+      assert.equal(e.requests[1].body.stockDelta, 1);
+      assert.equal(e.requests[1].body.meta[kind === 'drink' ? 'fromWorkOutput' : 'fromCookedDish'], original === 'inventory');
+    });
+  }
+}
+
 test('旧货不可补回、换货或复活，允许仅改价和按服务器实际未售量减量', async t => {
   const old = stockedDrink();
   const e = setup(t, 'agro_shop', [old]);
