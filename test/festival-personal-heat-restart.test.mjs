@@ -541,61 +541,126 @@ test('旧档鳜鱼成品裸官方 ID 查询命中并归现代身份；个人菜�
   }
 });
 
-test('独立进程落盘重启：含内部空格个人全名热吃只扣个人、跨进程完餐身份与奖励保持个人', async () => {
+function tsxImportArgs() {
+  const out = [];
+  const seen = new Set();
+  const ev = process.execArgv;
+  const push = (args) => {
+    const key = args.join('\0');
+    if (!seen.has(key)) { seen.add(key); out.push(...args); }
+  };
+  for (let i = 0; i < ev.length; i += 1) {
+    if (ev[i] === '--import' && ev[i + 1]) { push(['--import', ev[i + 1]]); i += 1; }
+    else if (ev[i].startsWith('--import=')) push([ev[i]]);
+  }
+  return out;
+}
+
+test('独立进程落盘重启：空白不同的个人全名热吃只扣个人、分步跨进程完餐身份与奖励保持个人', async () => {
   const { execFileSync } = await import('node:child_process');
+  // 存名含普通空格，查询改为无空格或全角空格：验证停服落盘后跨进程仍按规范键命中个人菜
   const base = await setupPersonalAndOfficial('我的 国王饼', { withOfficial: true });
-  const cloneDir = mkdtempSync(join(tmpdir(), 'life-heat-child-'));
   try {
-    cpSync(base.dir, cloneDir, { recursive: true });
     const worldUrl = new URL('../src/world.ts', import.meta.url).href;
     const configUrl = new URL('../src/config.ts', import.meta.url).href;
     const childCode = `
+      const { readFileSync } = await import('node:fs');
+      const { join } = await import('node:path');
       const { LifeWorld } = await import(${JSON.stringify(worldUrl)});
       const { LIFE_DEFAULTS } = await import(${JSON.stringify(configUrl)});
       const host = { log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => e, pushDeferred() {}, store: {}, drainPendingEvents: async () => [] };
-      const dir = ${JSON.stringify(cloneDir)};
-      let now = new Date(${JSON.stringify(base.baseTime.toISOString())});
-      async function boot() {
-        const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcEstateEnabled: false, townUrl: '', hubUrl: '', weatherMode: 'builtin' }, dataDir: dir, botName: '验收', now: () => new Date(now), rnd: () => 0.1 });
-        await w.start(host);
-        const call = async (a) => (await w.tools().find((t) => t.name === 'life_cook').handler(a)).text;
-        return { w, call };
+      const [op, dir, atMs, dish] = process.argv.slice(1);
+      const now = new Date(Number(atMs));
+      const w = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcEstateEnabled: false, townUrl: '', hubUrl: '', weatherMode: 'builtin' }, dataDir: dir, botName: '验收', now: () => new Date(now), rnd: () => 0.1 });
+      await w.start(host);
+      const call = async (a) => (await w.tools().find((t) => t.name === 'life_cook').handler(a)).text;
+      const disk = () => JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8'));
+      const summary = () => {
+        const s = w.state;
+        return {
+          stock: (s.cookedDishes ?? []).map((d) => [d.recipeId, d.qty]),
+          activity: s.activity?.label ?? null,
+          meal: s.activity?.pendingMeal?.mealBuff?.recipeId ?? null,
+          egg: s.activity?.pendingMeal?.festivalEgg ?? null,
+          clearing: s.activity?.pendingMeal?.clearFishSurplus === true,
+          credit: s.activeMealBuff?.recipeId ?? null,
+          reward: (s.moodlets || []).filter((m) => m.source === 'fest_epiphany_egg').length,
+          until: s.activity?.until ?? null,
+        };
+      };
+      if (op === 'heat') {
+        const reply = await call({ action: 'eat_dish', dish });
+        const mid = summary();
+        const until = mid.until;
+        await w.stop();
+        const persisted = disk();
+        console.log(JSON.stringify({ op, reply, ...mid, persistedStock: (persisted.cookedDishes ?? []).map((d) => [d.recipeId, d.qty]), persistedClear: persisted.activity?.pendingMeal?.clearFishSurplus === true }));
+      } else if (op === 'peek') {
+        const before = summary();
+        const persisted = disk();
+        await w.stop();
+        console.log(JSON.stringify({ op, ...before, persistedStock: (persisted.cookedDishes ?? []).map((d) => [d.recipeId, d.qty]), persistedMeal: persisted.activity?.pendingMeal?.mealBuff?.recipeId ?? null, persistedClear: persisted.activity?.pendingMeal?.clearFishSurplus === true }));
+      } else if (op === 'settle') {
+        await call({ action: 'menu' });
+        const afterMenu = summary();
+        await w.stop();
+        const persisted = disk();
+        console.log(JSON.stringify({ op, stockAfter: (persisted.cookedDishes ?? []).map((d) => [d.recipeId, d.qty]), creditAfter: persisted.activeMealBuff?.recipeId ?? null, rewardAfter: (persisted.moodlets || []).filter((m) => m.source === 'fest_epiphany_egg').length, activityAfter: persisted.activity?.label ?? null, ...afterMenu }));
+      } else {
+        const before = summary();
+        const persisted = disk();
+        await w.stop();
+        console.log(JSON.stringify({ op, ...before, restartStock: (persisted.cookedDishes ?? []).map((d) => [d.recipeId, d.qty]), restartCredit: persisted.activeMealBuff?.recipeId ?? null, restartReward: (persisted.moodlets || []).filter((m) => m.source === 'fest_epiphany_egg').length }));
       }
-      let ctx = await boot();
-      const reply = await ctx.call({ action: 'eat_dish', dish: '我的 国王饼' });
-      const until = Date.parse(ctx.w.state.activity?.until);
-      const after = ctx.w.state.cookedDishes.map((d) => [d.recipeId, d.qty]);
-      const meal = ctx.w.state.activity?.pendingMeal?.mealBuff?.recipeId ?? null;
-      const egg = ctx.w.state.activity?.pendingMeal?.festivalEgg ?? null;
-      await ctx.w.stop();
-      now = new Date(until + 1000);
-      ctx = await boot();
-      await ctx.call({ action: 'menu' });
-      const credit = ctx.w.state.activeMealBuff?.recipeId ?? null;
-      const reward = (ctx.w.state.moodlets || []).filter((m) => m.source === 'fest_epiphany_egg').length;
-      await ctx.w.stop();
-      ctx = await boot();
-      const creditRestart = ctx.w.state.activeMealBuff?.recipeId ?? null;
-      const rewardRestart = (ctx.w.state.moodlets || []).filter((m) => m.source === 'fest_epiphany_egg').length;
-      await ctx.w.stop();
-      console.log(JSON.stringify({ reply, after, meal, egg, credit, reward, creditRestart, rewardRestart }));
     `;
-    const out = execFileSync(process.execPath, [
-      '--import', 'file:///E:/Coopanion/resources/app/node_modules/tsx/dist/loader.mjs',
-      '--input-type=module', '-e', childCode,
-    ], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
-    const result = JSON.parse(out.trim().split('\n').pop());
-    assert.doesNotMatch(result.reply, /没找到/);
-    assert.deepEqual(result.after.find(([id]) => id === PERSONAL_P2)?.[1], 1);
-    assert.deepEqual(result.after.find(([id]) => id === OFFICIAL_EGG_ID)?.[1], 2);
-    assert.equal(result.meal, PERSONAL_P2);
-    assert.equal(result.egg, null);
-    assert.equal(result.credit, PERSONAL_P2);
-    assert.equal(result.reward, 0);
-    assert.equal(result.creditRestart, PERSONAL_P2);
-    assert.equal(result.rewardRestart, 0);
+    const importArgs = tsxImportArgs();
+    for (const dish of ['我的国王饼', '我的\u3000国王饼']) {
+      const cloneDir = mkdtempSync(join(tmpdir(), 'life-heat-child-'));
+      try {
+        cpSync(base.dir, cloneDir, { recursive: true });
+        const runOp = (op, atMs) => {
+          const out = execFileSync(process.execPath, [
+            ...importArgs, '--input-type=module', '-e', childCode, '--', op, cloneDir, String(atMs), dish,
+          ], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
+          return JSON.parse(out.trim().split('\n').pop());
+        };
+        const t0 = base.baseTime.getTime();
+        const heat = runOp('heat', t0);
+        assert.doesNotMatch(heat.reply, /没找到/, `查询 ${dish} 应命中个人菜`);
+        assert.deepEqual(heat.stock.find(([id]) => id === PERSONAL_P2)?.[1], 1, `${dish} 应扣个人 1 份`);
+        assert.deepEqual(heat.stock.find(([id]) => id === OFFICIAL_EGG_ID)?.[1], 2, `${dish} 不得扣官方`);
+        assert.equal(heat.meal, PERSONAL_P2);
+        assert.equal(heat.egg, null);
+        assert.equal(heat.clearing, false);
+        assert.deepEqual(heat.persistedStock.find(([id]) => id === PERSONAL_P2)?.[1], 1, `${dish} 落盘库存应扣个人`);
+        assert.equal(heat.persistedClear, false);
+
+        const peek = runOp('peek', t0 + 1000);
+        assert.equal(peek.activity, heat.activity, `${dish} 中途重启应保留同一活动`);
+        assert.equal(peek.meal, PERSONAL_P2);
+        assert.equal(peek.clearing, false);
+        assert.equal(peek.persistedMeal, PERSONAL_P2);
+        assert.equal(peek.persistedClear, false);
+        assert.deepEqual(peek.stock.find(([id]) => id === PERSONAL_P2)?.[1], 1);
+        assert.deepEqual(peek.stock.find(([id]) => id === OFFICIAL_EGG_ID)?.[1], 2);
+
+        const untilMs = Date.parse(heat.until);
+        const settle = runOp('settle', untilMs + 1000);
+        assert.deepEqual(settle.stockAfter.find(([id]) => id === PERSONAL_P2)?.[1], 1);
+        assert.deepEqual(settle.stockAfter.find(([id]) => id === OFFICIAL_EGG_ID)?.[1], 2);
+        assert.equal(settle.creditAfter, PERSONAL_P2);
+        assert.equal(settle.rewardAfter, 0);
+
+        const final = runOp('final', untilMs + 3000);
+        assert.deepEqual(final.restartStock.find(([id]) => id === PERSONAL_P2)?.[1], 1);
+        assert.deepEqual(final.restartStock.find(([id]) => id === OFFICIAL_EGG_ID)?.[1], 2);
+        assert.equal(final.restartCredit, PERSONAL_P2);
+        assert.equal(final.restartReward, 0);
+      } finally {
+        rmSync(cloneDir, { recursive: true, force: true });
+      }
+    }
   } finally {
     base.cleanup();
-    rmSync(cloneDir, { recursive: true, force: true });
   }
 });

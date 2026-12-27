@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -49,6 +49,29 @@ function spawnGate(env) {
 
 function assertGateErrorCode(fn, code) {
   assert.throws(fn, (e) => e instanceof HubGateError && e.code === code);
+}
+
+/** 从 Hub 历史提交离线导出并 tsc 编译，得到一份真实配套的旧源码 + 旧产物（供隐藏源码/产物负例使用）。 */
+function compileHistoricalHubCommit(cloneDir, commit, nodeModulesDir) {
+  const workDir = mkdtempSync(join(tmpdir(), 'life-hub-old-commit-'));
+  try {
+    const archive = execFileSync('git', ['-C', cloneDir, 'archive', '--format=tar', commit], { maxBuffer: 128 * 1024 * 1024 });
+    const tar = spawnSync('tar', ['-xf', '-', '-C', workDir], { input: archive, maxBuffer: 16 * 1024 * 1024 });
+    assert.equal(tar.status, 0, `历史 Hub 提交 ${commit.slice(0, 7)} 解包失败`);
+    symlinkSync(nodeModulesDir, join(workDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const tsc = join(nodeModulesDir, 'typescript', 'bin', 'tsc');
+    execFileSync(process.execPath, [tsc, '-p', join(workDir, 'tsconfig.json')], {
+      cwd: workDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return {
+      oldSource: readFileSync(join(workDir, 'src/routes/market.ts')),
+      oldJs: readFileSync(join(workDir, 'dist/routes/market.js')),
+    };
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
 }
 
 function makeTempGitRepo({ dirty = false } = {}) {
@@ -449,24 +472,72 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
         'HUB_DIST_CONTENT_MISMATCH',
       );
 
-      // assume-unchanged 隐藏已跟踪源码与配对旧产物改动：git status 为空，但同 SHA 隔离重建仍必须失败
-      const appSrcPath = join(cloneDir, 'src', 'app.ts');
-      const origAppSrc = readFileSync(appSrcPath);
-      writeFileSync(appSrcPath, 'export const hiddenHack = 1;\n', 'utf8');
-      writeFileSync(appPath, 'export const unrelated = 1;\n', 'utf8');
-      execFileSync('git', ['-C', cloneDir, 'update-index', '--assume-unchanged', 'src/app.ts']);
-      const hiddenStatus = execFileSync('git', ['-C', cloneDir, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).trim();
-      assert.equal(hiddenStatus, '', '夹具应验证 assume-unchanged 隐藏已跟踪改动');
-      await assert.rejects(
-        () => verifyCandidateHub({
-          env: { ...process.env, HUB_ROOT: cloneDir, EXPECT_HUB_SHA: envInfo.expectSha, HUB_NODE_MODULES: join(envInfo.hubRoot, 'node_modules') },
-          manifestPath: envInfo.manifestPath,
-        }),
-        (e) => e instanceof HubGateError && e.code === 'HUB_DIST_CONTENT_MISMATCH',
-      );
-      execFileSync('git', ['-C', cloneDir, 'update-index', '--no-assume-unchanged', 'src/app.ts']);
-      writeFileSync(appSrcPath, origAppSrc);
-      writeFileSync(appPath, origApp);
+      // assume-unchanged / skip-worktree 隐藏已跟踪旧源码：无论配套旧产物还是保留正确产物，只要工作树源码与锁定提交不一致就必须拒绝
+      const oldCommit = '3fe4cc3945fb4e6774b3e6cf02893e5bc2fe67db';
+      const oldPair = compileHistoricalHubCommit(cloneDir, oldCommit, process.env.HUB_NODE_MODULES || join(envInfo.hubRoot, 'node_modules'));
+      const marketSrcRel = 'src/routes/market.ts';
+      const marketJsRel = 'dist/routes/market.js';
+      const marketSrcPath = join(cloneDir, 'src', 'routes', 'market.ts');
+      const marketJsPath = join(cloneDir, 'dist', 'routes', 'market.js');
+      const origMarketSrc = readFileSync(marketSrcPath);
+      const origMarketJs = readFileSync(marketJsPath);
+      assert.notDeepEqual(oldPair.oldSource, origMarketSrc, '历史旧源码必须与锁定提交源码不同');
+      assert.notDeepEqual(oldPair.oldJs, origMarketJs, '历史旧产物必须与锁定提交产物不同');
+      for (const flag of ['assume-unchanged', 'skip-worktree']) {
+        try {
+          // 仅隐藏旧源码 + 锁定提交正确产物（正是上轮漏过的组合）
+          writeFileSync(marketSrcPath, oldPair.oldSource);
+          execFileSync('git', ['-C', cloneDir, 'update-index', `--${flag}`, '--', marketSrcRel]);
+          try {
+            const hiddenStatus = execFileSync('git', ['-C', cloneDir, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).trim();
+            assert.equal(hiddenStatus, '', `夹具应验证 ${flag} 隐藏已跟踪源码改动`);
+            assert.equal(readFileSync(marketJsPath).equals(origMarketJs), true, '此时 dist 仍为锁定提交的正确产物');
+            await assert.rejects(
+              () => verifyCandidateHub({
+                env: { ...process.env, HUB_ROOT: cloneDir, EXPECT_HUB_SHA: envInfo.expectSha, HUB_NODE_MODULES: process.env.HUB_NODE_MODULES || join(envInfo.hubRoot, 'node_modules') },
+                manifestPath: envInfo.manifestPath,
+              }),
+              (e) => e instanceof HubGateError && e.code === 'HUB_HIDDEN_TRACKED_MISMATCH',
+            );
+            const cliHidden = spawnGate(cleanEnv({
+              ...process.env,
+              HUB_ROOT: cloneDir,
+              EXPECT_HUB_SHA: envInfo.expectSha,
+              HUB_NODE_MODULES: process.env.HUB_NODE_MODULES || join(envInfo.hubRoot, 'node_modules'),
+            }));
+            assert.notEqual(cliHidden.status, 0, `${flag} 仅隐藏旧源码 + 正确产物时 CLI 必须非零退出`);
+            assert.match(cliHidden.stderr, /HUB_HIDDEN_TRACKED_MISMATCH/);
+
+            // 隐藏配套旧 TS + 旧 JS（旧源码与历史提交离线编译产物成对）也必须拒绝
+            writeFileSync(marketJsPath, oldPair.oldJs);
+            await assert.rejects(
+              () => verifyCandidateHub({
+                env: { ...process.env, HUB_ROOT: cloneDir, EXPECT_HUB_SHA: envInfo.expectSha, HUB_NODE_MODULES: process.env.HUB_NODE_MODULES || join(envInfo.hubRoot, 'node_modules') },
+                manifestPath: envInfo.manifestPath,
+              }),
+              (e) => e instanceof HubGateError && e.code === 'HUB_HIDDEN_TRACKED_MISMATCH',
+            );
+            const cliPaired = spawnGate(cleanEnv({
+              ...process.env,
+              HUB_ROOT: cloneDir,
+              EXPECT_HUB_SHA: envInfo.expectSha,
+              HUB_NODE_MODULES: process.env.HUB_NODE_MODULES || join(envInfo.hubRoot, 'node_modules'),
+            }));
+            assert.notEqual(cliPaired.status, 0, `${flag} 隐藏配套旧 TS+JS 时 CLI 必须非零退出`);
+            assert.match(cliPaired.stderr, /HUB_HIDDEN_TRACKED_MISMATCH/);
+          } finally {
+            execFileSync('git', ['-C', cloneDir, 'update-index', `--no-${flag}`, '--', marketSrcRel]);
+          }
+        } finally {
+          writeFileSync(marketSrcPath, origMarketSrc);
+          writeFileSync(marketJsPath, origMarketJs);
+        }
+      }
+      // 正常无隐藏标记的干净候选仍可通过完整门禁（恢复后）
+      {
+        const cleanStatus = execFileSync('git', ['-C', cloneDir, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).trim();
+        assert.equal(cleanStatus, '');
+      }
     } finally {
       if (prevNm === undefined) delete process.env.HUB_NODE_MODULES;
       else process.env.HUB_NODE_MODULES = prevNm;
@@ -650,6 +721,30 @@ test('⑤ Life 来源门禁：未跟踪脏文件与缺少 main 基线一律 FAIL
       if (prevConfig.v0 === undefined) delete process.env.GIT_CONFIG_VALUE_0; else process.env.GIT_CONFIG_VALUE_0 = prevConfig.v0;
     }
     rmSync(join(cloneDir, 'untracked-dirty.txt'));
+
+    // assume-unchanged / skip-worktree 隐藏已跟踪源码改动：git status 为空，但工作树与锁定 HEAD 不一致必须 FAIL
+    const hiddenLifeRel = 'src/festival-recipes.ts';
+    const hiddenLifePath = join(cloneDir, 'src', 'festival-recipes.ts');
+    const origLifeSrc = readFileSync(hiddenLifePath);
+    for (const flag of ['assume-unchanged', 'skip-worktree']) {
+      writeFileSync(hiddenLifePath, Buffer.concat([origLifeSrc, Buffer.from('\n// hidden stale source\n', 'utf8')]));
+      execFileSync('git', ['-C', cloneDir, 'update-index', `--${flag}`, '--', hiddenLifeRel]);
+      try {
+        const hiddenStatus = execFileSync('git', ['-C', cloneDir, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).trim();
+        assert.equal(hiddenStatus, '', `夹具应验证 Life ${flag} 隐藏已跟踪源码改动`);
+        await assert.rejects(
+          () => verifyCandidateHub({
+            env: { ...process.env },
+            manifestPath: envInfo.manifestPath,
+            lifeRepoRoot: cloneDir,
+          }),
+          (e) => e instanceof HubGateError && e.code === 'LIFE_HIDDEN_TRACKED_MISMATCH',
+        );
+      } finally {
+        execFileSync('git', ['-C', cloneDir, 'update-index', `--no-${flag}`, '--', hiddenLifeRel]);
+        writeFileSync(hiddenLifePath, origLifeSrc);
+      }
+    }
 
     // 删除 main 引用：merge-base 基线来源缺失必须 FAIL（不得回退信任清单 baselineSha）
     execFileSync('git', ['update-ref', '-d', 'refs/heads/main'], { cwd: cloneDir });
