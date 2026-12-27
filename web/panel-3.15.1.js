@@ -1269,6 +1269,9 @@ body.dark .lf-select,
 }
 .lf .lf-select option, .lf .lf-select optgroup { background: var(--bg-card); color: var(--text-primary); }
 .lf-input { flex: 1 1 140px; }
+.lf-shop-listing { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+.lf-shop-listing > .lf-select { min-width: 0; }
+.lf-shop-listing > label { display: grid; gap: 3px; font-size: 12px; color: var(--text-primary); }
 .lf-textarea { width: 100%; min-height: 54px; resize: vertical; margin-bottom: 6px; }
 .lf-drop { border: 1.5px dashed var(--border-soft); border-radius: 9px; padding: 8px; font-size: 11.5px; color: var(--text-secondary); text-align: center; cursor: pointer; margin-bottom: 6px; background: var(--bg-canvas); }
 .lf-mod-card { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px; margin-bottom: 6px; }
@@ -9278,7 +9281,7 @@ const panels = {
               if (shelfKinds.length) {
                 if (!shelfKinds.includes(shopDraft.kind)) shopDraft.kind = shelfKinds[0];
                 ownerBox.append(el('div', 'lf-subh', '上架商品（严格从真实库存或已解锁配方挑选）'));
-                const upRow = el('div', 'lf-stall-post');
+                const upRow = el('div', 'lf-stall-post lf-shop-listing');
                 const kindSel = document.createElement('select');
                 kindSel.className = 'lf-select';
                 for (const k of shelfKinds) {
@@ -9293,15 +9296,17 @@ const panels = {
                   const opts = [];
                   if (k === 'produce') {
                     for (const p of (shopPickers.produce || [])) {
+                      if (!p.batchKey) continue;
                       opts.push({
-                        key: `inv:produce:${p.itemId}:${p.origin}:${Math.round(p.unitCost)}:${p.quality ?? ''}`,
+                        key: `inv:produce:${p.batchKey}`,
+                        produceBatchKey: p.batchKey,
                         sourceMode: 'inventory',
-                        label: `📦 ${p.qualityLabel ? `[${p.qualityLabel}]` : ''}${p.name}（余${p.qty}份 · ¥${Math.round(p.unitCost)}/份，扣库存 0 自有币）`,
+                        label: `📦 ${p.qualityLabel ? `[${p.qualityLabel}]` : ''}${p.name}（成本 ¥${Math.round(p.unitCost)}/份 · 余${p.qty}份）`,
                         itemName: p.name,
                         quality: p.quality || '',
                         suggestedPrice: p.suggestedPrice || 14,
                         maxStock: p.qty,
-                        costHint: `直接扣减储物篮「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」真实库存，不扣自有资金与精力；下架按未售数量退回。`,
+                        costHint: `只从所选「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」每份成本 ¥${Math.round(p.unitCost)} 的批次扣货。数量不足不混批，下架按未售数量退回。`,
                         effectSummary: p.effectSummary,
                       });
                     }
@@ -9446,6 +9451,16 @@ const panels = {
                     }
                   }
                   if (!currentOpts.some((o) => o.key === shopDraft.choiceKey)) {
+                    if (shopDraft.kind === 'produce' && shopDraft.choiceKey.startsWith('inv:produce:')) {
+                      const expired = el('option', null, '原批次已用完或发生变化，请重新选批');
+                      expired.value = '';
+                      expired.disabled = true;
+                      sourceSel.append(expired);
+                      sourceSel.value = '';
+                      addItBtn.disabled = true;
+                      previewBox.textContent = '上架前请重新选择农产批次，不会自动改扣其他库存。';
+                      return;
+                    }
                     shopDraft.choiceKey = currentOpts[0].key;
                     resetDefaultPrice = true;
                   }
@@ -9486,12 +9501,17 @@ const panels = {
                     itemKind: shopDraft.kind,
                     quality: picked.quality,
                     sourceMode: resolvedSourceMode,
+                    ...(picked.produceBatchKey ? { produceBatchKey: picked.produceBatchKey } : {}),
                     ...(picked.workOutputId && resolvedSourceMode !== 'recipe' ? { workOutputId: picked.workOutputId } : {}),
                     unitPrice: Math.max(1, Math.min(999, Number(itPrice.value) || picked.suggestedPrice || 16)),
                     stock: Math.max(1, Math.min(99, Number(itStock.value) || 3)),
                   }, addItBtn);
                 });
-                upRow.append(kindSel, sourceSel, itPrice, itStock, addItBtn);
+                const priceLabel = el('label', null, '单价（鲸）');
+                priceLabel.append(itPrice);
+                const stockLabel = el('label', null, '数量');
+                stockLabel.append(itStock);
+                upRow.append(kindSel, sourceSel, priceLabel, stockLabel, addItBtn);
                 ownerBox.append(upRow, previewBox);
               }
 

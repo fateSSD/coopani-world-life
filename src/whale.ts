@@ -133,6 +133,9 @@ export interface PendingShopRestock {
     meta?: Record<string, unknown>;
   };
   prepCost?: number;
+  /** 只用于核销现备成本，重启后仍按原单时间和原店名补账。 */
+  prepAt?: string;
+  prepPayee?: string;
   energyCost?: number;
   rollback?: {
     workOutputs?: ShopRestockRollbackWorkOutput[];
@@ -308,6 +311,8 @@ export function normWhale(raw: unknown): WhaleState | undefined {
       unitPrice: sr.unitPrice,
       payload,
       ...(nat(sr.prepCost) && sr.prepCost > 0 ? { prepCost: sr.prepCost } : {}),
+      ...(str(sr.prepAt) && Number.isFinite(Date.parse(sr.prepAt)) ? { prepAt: sr.prepAt } : {}),
+      ...(str(sr.prepPayee) ? { prepPayee: sr.prepPayee } : {}),
       ...(nat(sr.energyCost) && sr.energyCost > 0 ? { energyCost: sr.energyCost } : {}),
     };
     if (record(sr.rollback)) {

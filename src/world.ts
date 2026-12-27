@@ -129,7 +129,7 @@ import {
   applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, recordUsageReceiptOnComplete, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
   applyMainMealEffectOnEat,
   FISH_SHOP_TYPES, FISH_SHOP_SIZE_TIERS, SHOP_GIG_GENRES, findFishShopType, sanitizeShopName, normalizeServerShopQuality,
-  SHOP_KIND_LABELS, registeredShopType, isShopItemKind, shopListingArgs, canReturnShopStock,
+  SHOP_KIND_LABELS, registeredShopType, isShopItemKind, shopListingArgs, shopProduceBatchKey, canReturnShopStock,
   applyShopVisitEffects, buildMyShopSummary, describeShopItemEffect, isDrinkWorkbenchRecipe, buildShopListingRecipeMeta,
   syncDlcEstateToggle,
   defaultDlcEstateState,
@@ -16527,7 +16527,8 @@ export class LifeWorld implements World {
       shelfRevision?: number;
       expectedShopType?: string;
       workOutputId?: string;
-      sourceMode?: 'inventory' | 'recipe';
+      sourceMode?: 'inventory' | 'recipe' | null;
+      produceBatchKey?: string;
       penetrationOverride?: number;
       gigId?: string;
       mode?: string;
@@ -16572,7 +16573,8 @@ export class LifeWorld implements World {
       shelfRevision?: number;
       expectedShopType?: string;
       workOutputId?: string;
-      sourceMode?: 'inventory' | 'recipe';
+      sourceMode?: 'inventory' | 'recipe' | null;
+      produceBatchKey?: string;
       penetrationOverride?: number;
       gigId?: string;
       mode?: string;
@@ -17024,6 +17026,7 @@ export class LifeWorld implements World {
         && !x.nonResellable
         && !(x.fromSeller || '')
         && Math.round(x.unitCost) === cost
+        && x.freshVeg === opts.freshVeg && (!opts.kind || !x.kind || x.kind === opts.kind)
         && (x.quality ?? '') === (opts.quality ?? ''),
       );
       if (hit) {
@@ -17335,7 +17338,7 @@ export class LifeWorld implements World {
           : '';
         const hasMealSlot = Boolean(existingItem && existingStock > 0 && existingItem.itemKind === 'main_meal');
         const isCookedDishSlot = Boolean(hasMealSlot
-          && (existingItem!.meta?.fromCookedDish === true || lockedRecipeId));
+          && (existingItem!.meta?.fromCookedDish === true || (existingItem!.meta?.fromCookedDish === undefined && lockedRecipeId)));
         const isFreshPrepMealSlot = Boolean(hasMealSlot && !isCookedDishSlot);
         if (itemKind === 'main_meal' && hasMealSlot && itemName !== lockedMealName && itemName !== existingItem!.itemName) {
           return {
@@ -17348,17 +17351,27 @@ export class LifeWorld implements World {
         if (existingItem && !existingStock && (existingItem.itemKind !== itemKind || existingItem.itemName !== itemName)) {
           return { ok: false, text: '已售空的货位不能改作其他商品，请另开合规货位。' };
         }
+        const source = itemKind === 'drink' ? existingItem?.meta?.fromWorkOutput
+          : itemKind === 'main_meal' ? existingItem?.meta?.fromCookedDish : undefined;
+        if (needQty && (itemKind === 'main_meal' || itemKind === 'drink')) {
+          const inventory = source === true || (source === undefined && itemKind === 'main_meal' && !!lockedRecipeId);
+          if (params.sourceMode === null || (params.workOutputId && params.sourceMode === 'recipe')
+            || (inventory && params.sourceMode === 'recipe')
+            || (source === false && (params.sourceMode === 'inventory' || params.workOutputId))) {
+            return { ok: false, text: '指定货源与原批次或所选库存冲突，现备和现货不能混补。请按原来源补货或另开新货位。未扣货或备料。' };
+          }
+        }
         if (originalBatch) {
-          const source = itemKind === 'drink' ? originalBatch.meta?.fromWorkOutput
-            : itemKind === 'main_meal' ? originalBatch.meta?.fromCookedDish : undefined;
           if (itemName !== originalBatch.itemName
             || (params.quality !== undefined && marketQuality(params.quality) !== marketQuality(originalBatch.quality))
-            || (!needQty && (params.workOutputId || params.sourceMode !== undefined && (source === undefined || (params.sourceMode === 'inventory') !== source)))
-            || (source === false && (params.sourceMode === 'inventory' || params.workOutputId))) {
+            || (!needQty && (params.workOutputId || params.sourceMode !== undefined && (source === undefined || (params.sourceMode === 'inventory') !== source)))) {
             return { ok: false, text: '原货位禁止改名、改品质或更换来源混补。请原样调价或减量，换货请另开合规货位。' };
           }
         }
         if (needQty > 0) {
+          if (params.produceBatchKey !== undefined && (itemKind !== 'produce' || !params.produceBatchKey || params.sourceMode === 'recipe')) {
+            return { ok: false, text: '所选农产批次与货源不符，请刷新小店后重新选择。未扣货或备料。' };
+          }
           const refusal = pendingCraftRefusal(this.state, itemName);
           if (itemKind === 'craft') {
             const availPool = (this.state.workOutputs ?? []).filter((w) =>
@@ -17468,9 +17481,23 @@ export class LifeWorld implements World {
             rb.workOutputs = woChunks;
           } else if (itemKind === 'produce') {
             const ing = inferIngredientId(itemName);
+            // 指定批次先锁定真实库存行，再按原货位的来源和成本校验。旧调用仍按原规则自动选批。
             const pantryPool = (this.state.pantry ?? []).filter((p) =>
-              p.qty > 0 && (p.origin === 'home-grown' || p.origin === 'ranch') && !p.nonResellable,
+              p.qty > 0 && (p.origin === 'home-grown' || p.origin === 'ranch') && !p.nonResellable
+              && (params.produceBatchKey === undefined || shopProduceBatchKey(p) === params.produceBatchKey),
             );
+            if (params.produceBatchKey !== undefined) {
+              const selected = pantryPool[0];
+              if (pantryPool.length !== 1 || !selected || selected.name !== itemName
+                || (params.quality !== undefined && params.quality !== (selected.quality ?? ''))
+                || (originalBatch && (originalBatch.meta?.kind && originalBatch.meta.kind !== selected.kind
+                  || typeof originalBatch.meta?.freshVeg === 'boolean' && originalBatch.meta.freshVeg !== selected.freshVeg))) {
+                return { ok: false, text: '所选农产批次已变化或与货位不符，请刷新后重新选择。未扣货。' };
+              }
+              if (selected.qty < needQty) {
+                return { ok: false, text: `所选农产批次仅剩 ${selected.qty} 份，需要 ${needQty} 份。请减少数量或另选批次，未从其他批次补足。` };
+              }
+            }
             let matchedPantry: typeof pantryPool;
             if (existingItem && existingStock > 0) {
               const lockedOrigin = typeof existingItem.meta?.origin === 'string' ? existingItem.meta.origin : '';
@@ -17484,6 +17511,8 @@ export class LifeWorld implements World {
                 && (lockedCost === undefined || Math.round(p.unitCost) === lockedCost)
                 && (p.quality ?? '') === lockedSourceQuality,
               );
+            } else if (params.produceBatchKey !== undefined) {
+              matchedPantry = pantryPool;
             } else if (ing.matched) {
               matchedPantry = pantryPool.filter((p) => (p.itemId || inferIngredientId(p.name).itemId) === ing.itemId);
             } else {
@@ -17584,7 +17613,7 @@ export class LifeWorld implements World {
             itemMeta.quality = resolvedClientQuality;
             itemMeta.qualityLabel = OUTPUT_QUALITY_META[resolvedClientQuality].label;
           } else if (itemKind === 'main_meal') {
-            const dishesPool = params.sourceMode === 'recipe' && !isCookedDishSlot
+            const dishesPool = params.sourceMode === 'recipe'
               ? []
               : (this.state.cookedDishes ?? []).filter((d) => d.qty > 0 && !d.nonResellable);
             let matchedDishes = dishesPool.filter((d) => d.name === itemName);
@@ -17775,12 +17804,6 @@ export class LifeWorld implements World {
             }
           } else if (itemKind === 'drink') {
             const isLockedInvDrinkSlot = Boolean(existingItem && existingStock > 0 && existingItem.meta?.fromWorkOutput === true);
-            if (params.sourceMode === 'recipe' && isLockedInvDrinkSlot) {
-              return {
-                ok: false,
-                text: `货位「${existingItem!.itemName}」绑定了茶饮库存批次，不能改用现制配方混补，请另开新货位上架现制饮品。`,
-              };
-            }
             const explicitInv = params.sourceMode === 'inventory' || Boolean(params.workOutputId);
             const useRecipeOnly = params.sourceMode === 'recipe' && !params.workOutputId && !isLockedInvDrinkSlot;
             const drinkPool = useRecipeOnly
@@ -17970,7 +17993,7 @@ export class LifeWorld implements World {
           stock,
           unitPrice,
           payload,
-          ...(prepCost > 0 ? { prepCost } : {}),
+          ...(prepCost > 0 ? { prepCost, prepAt: now.toISOString(), prepPayee: `${validDlcShop?.name || '鱼的小店'}备货` } : {}),
           ...(energyCost > 0 ? { energyCost } : {}),
           ...(Object.keys(rb).length ? { rollback: rb } : {}),
         };
@@ -18032,14 +18055,15 @@ export class LifeWorld implements World {
           res.item.meta,
         );
       }
+      // 仅确证上架才将备料支出和清待办一起存档。写元账失败由现有队列按原键补记，无需再供货。
       if (activePending.prepCost && activePending.prepCost > 0) {
-        appendLedgerV2(this.opts.dataDir, {
+        (this.state.pendingCashLedger ??= []).push({
           id: activePending.key,
-          ts: now.toISOString(),
+          ts: activePending.prepAt ?? now.toISOString(),
           kind: 'expense',
           amount: activePending.prepCost,
           source: 'life_shop_restock',
-          payee: `${validDlcShop?.name || '鱼的小店'}备货`,
+          payee: activePending.prepPayee ?? `${validDlcShop?.name || '鱼的小店'}备货`,
           note: `小店上架备料「${res.item.itemName}」×${res.item.stock}`,
           account: 'own',
           ownDelta: -activePending.prepCost,
@@ -18061,7 +18085,11 @@ export class LifeWorld implements World {
           ? (validDlcShop?.itemCount ?? 0)
           : (validDlcShop?.itemCount ?? 0) + 1,
       }, now);
-      this.saveDeliveredState();
+      const saved = this.saveDeliveredState();
+      const prepKey = activePending.prepCost ? activePending.key : undefined;
+      if (saved && prepKey) this.flushPendingCashLedger();
+      const cashNote = prepKey && this.state.pendingCashLedger?.some(r => r.id === prepKey)
+        ? '上架已确认，元账待补记，请勿重复上架。' : '';
       await this.execShopOp('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.emitLifeBroadcast(now);
       const costHint = activePending.prepCost && activePending.prepCost > 0
@@ -18075,7 +18103,7 @@ export class LifeWorld implements World {
               : '（已从仓库真实库存划扣）';
       return {
         ok: true,
-        text: `已将${OUTPUT_QUALITY_META[marketQuality(res.item.quality)].label}「${res.item.itemName}」（${res.item.itemKind}，${res.item.unitPrice}鲸×${res.item.stock}${costHint}）摆进「${validDlcShop?.name || shopId}」（id:${res.item.id}）。`,
+        text: `已将${OUTPUT_QUALITY_META[marketQuality(res.item.quality)].label}「${res.item.itemName}」（${res.item.itemKind}，${res.item.unitPrice}鲸×${res.item.stock}${costHint}）摆进「${validDlcShop?.name || shopId}」（id:${res.item.id}）。${cashNote}`,
       };
     }
 
@@ -21065,7 +21093,8 @@ export class LifeWorld implements World {
             feeWhale?: number;
             revShareBps?: number;
             seatCount?: number;
-            sourceMode?: 'inventory' | 'recipe';
+            sourceMode?: 'inventory' | 'recipe' | null;
+            produceBatchKey?: string;
             scope?: string;
             town_id?: string;
             townId?: string;
@@ -21149,7 +21178,6 @@ export class LifeWorld implements World {
               feeWhale: typeof shopArgs.fee_whale === 'number' ? shopArgs.fee_whale : undefined,
               revShareBps: typeof shopArgs.rev_share_bps === 'number' ? shopArgs.rev_share_bps : undefined,
               seatCount: typeof shopArgs.seat_count === 'number' ? shopArgs.seat_count : undefined,
-              sourceMode: shopArgs.source_mode === 'recipe' || shopArgs.source_mode === 'inventory' ? shopArgs.source_mode : undefined,
               scope: shopArgs.scope === 'all' || shopArgs.scope === 'town' ? shopArgs.scope : undefined,
               town_id: typeof shopArgs.town_id === 'string' ? shopArgs.town_id : undefined,
               townId: typeof shopArgs.townId === 'string' ? shopArgs.townId : undefined,
@@ -28922,6 +28950,7 @@ export class LifeWorld implements World {
           produce: (this.state.pantry ?? [])
             .filter((p) => p.qty > 0 && (p.origin === 'home-grown' || p.origin === 'ranch') && !p.nonResellable)
             .map((p) => ({
+              batchKey: shopProduceBatchKey(p),
               itemId: p.itemId || inferIngredientId(p.name).itemId,
               name: p.name,
               qty: p.qty,
@@ -29715,7 +29744,6 @@ export class LifeWorld implements World {
               price: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : (raw?.price !== undefined ? Number(raw.price) : undefined),
               unitPrice: raw?.unitPrice !== undefined ? Number(raw.unitPrice) : undefined,
               workOutputId: typeof raw?.workOutputId === 'string' ? raw.workOutputId : undefined,
-              sourceMode: raw?.sourceMode === 'inventory' || raw?.sourceMode === 'recipe' ? raw.sourceMode : undefined,
               penetrationOverride: typeof raw?.penetrationOverride === 'number' ? raw.penetrationOverride : undefined,
               gigId: typeof raw?.gigId === 'string' ? raw.gigId : undefined,
               mode: typeof raw?.mode === 'string' ? raw.mode : undefined,
