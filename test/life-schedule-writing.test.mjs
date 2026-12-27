@@ -1065,3 +1065,50 @@ test('静音已提醒的周项普通保存不重发，改时间后重启按新�
   assert.ok(scheduled().every(({ opts }) => opts.trigger === 'piggyback'));
   assert.equal(disk().schedule.reviewedDay, '2027-01-31');
 });
+
+for (const food of [90, 40]) {
+  for (const first of ['tick', 'snapshot', 'scheduleSnapshot']) {
+    test(`晨报空判断：${food === 40 ? '饿醒' : '自然醒'}由 ${first} 先结算，单次已完成但周项仍到点`, async (t) => {
+      const { w, call, panel, queue, id, event, routine, disk } = await quietWake(t, food);
+      if (first === 'tick') await w.tick();
+      else await panel(first, { passive: true });
+      assert.ok(!(await call({ action: 'drop', id })).failed);
+      assert.ok(!(await call({ action: 'done', id: event })).failed);
+      const body = deliverWake(wakeItems(queue));
+      assert.match(body, /今日日程：到点事项单独提醒/);
+      assert.doesNotMatch(body, /没有安排|全部完成|早间单次|晨间散步/);
+      assert.match(body, /【日程提醒 07:15】.*早间周项/);
+      assert.equal(body.split('早间周项').length, 2);
+      assert.deepEqual(disk().schedule.remindedKeys.sort(), ['morning:2027-01-31', `r:${routine}:2027-01-31`]);
+    });
+  }
+}
+
+for (const action of ['done', 'drop', 'postpone']) {
+  test(`晨报空判断：投递前对唯一单次执行 ${action}`, async (t) => {
+    const { panel, queue, call, id } = await sleepingSchedule(t, 90);
+    await panel('snapshot', { passive: true });
+    assert.ok(!(await call({ action, id })).failed);
+    const body = deliverWake(wakeItems(queue));
+    assert.doesNotMatch(body, /到点事项单独提醒|【日程提醒/);
+    if (action === 'done') {
+      assert.match(body, /今日日程：.*已完成/);
+      assert.doesNotMatch(body, /没有安排|晨间散步/);
+    } else {
+      assert.match(body, /今日日程：没有安排，轻松过一天/);
+      assert.equal(body.includes('晨间散步'), action === 'postpone', '改至明天只在临近预览保留');
+    }
+  });
+}
+
+test('晨报空判断：周项已完成时保留计数，到点单次只在提醒里出现', async (t) => {
+  const { panel, call, queue, id, routine } = await quietWake(t, 90);
+  await panel('snapshot', { passive: true });
+  assert.ok(!(await call({ action: 'drop', id })).failed);
+  assert.ok(!(await call({ action: 'done', id: routine })).failed);
+  const body = deliverWake(wakeItems(queue));
+  assert.match(body, /今日日程：日常已完成 1 项/);
+  assert.match(body, /【日程提醒 07:10】.*早间单次/);
+  assert.equal(body.split('早间单次').length, 2);
+  assert.doesNotMatch(body, /早间周项|没有安排|所有安排都已完成/);
+});
