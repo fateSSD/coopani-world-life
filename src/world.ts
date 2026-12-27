@@ -7090,8 +7090,11 @@ export class LifeWorld implements World {
    * 宿主运行阶段钩子：单次闲暇探索回合结束回归空闲时立即解除闲暇自主消费护栏窗口，
    * 避免后续人类正常对话消费被误锁。
    */
-  onRunPhase(phase: string): void {
-    const p = String(phase || '').trim().toLowerCase();
+  onRunPhase(phase: unknown): void {
+    const raw = typeof phase === 'string'
+      ? phase
+      : (phase && typeof phase === 'object' ? (phase as { state?: unknown }).state : '');
+    const p = String(raw ?? '').trim().toLowerCase();
     if (p === 'idle' || p === 'done' || p === 'completed' || p === 'ended') {
       this.curiosityIdleTurnActive = false;
       this.curiosityIdleTurnStartedMs = 0;
