@@ -61,14 +61,83 @@ export interface CuriosityEvalSummary {
   dailyUsdSpent: number;
 }
 
+export interface CuriosityDailyCounts {
+  deliveredToday: number;
+  shadowHitsToday: number;
+  filteredToday: number;
+}
+
 export interface CuriosityHeartbeatState {
   dayKey: string;
   deliveredToday: number;
   shadowHitsToday: number;
   filteredToday: number;
+  /** 近期各自然日计数桶（独立于主题冷却），供跨时区/断更回跳与重启后恢复当日额度。 */
+  dailyCounts?: Record<string, CuriosityDailyCounts>;
   topicCooldowns: Record<string, number>;
   lastDeliveredAtMs?: number;
   lastEval?: CuriosityEvalSummary;
+}
+
+const CURIOSITY_DAY_BUCKET_KEEP = 14;
+
+function isValidDateKey(s: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(s);
+}
+
+function pruneCuriosityDayBuckets(buckets: Record<string, CuriosityDailyCounts>): void {
+  const keys = Object.keys(buckets).filter(isValidDateKey).sort();
+  if (keys.length <= CURIOSITY_DAY_BUCKET_KEEP) return;
+  for (const k of keys.slice(0, keys.length - CURIOSITY_DAY_BUCKET_KEEP)) delete buckets[k];
+}
+
+function ensureCuriosityDayBuckets(state: CuriosityHeartbeatState): Record<string, CuriosityDailyCounts> {
+  if (!state.dailyCounts || typeof state.dailyCounts !== 'object' || Array.isArray(state.dailyCounts)) {
+    state.dailyCounts = {};
+  }
+  return state.dailyCounts;
+}
+
+/** 把当前顶层的当日计数同步到日期桶，确保随时落盘/重启都不丢。 */
+export function syncCuriosityDayBucket(state: CuriosityHeartbeatState): void {
+  if (!isValidDateKey(state.dayKey)) return;
+  const buckets = ensureCuriosityDayBuckets(state);
+  buckets[state.dayKey] = {
+    deliveredToday: Math.max(0, Math.floor(Number(state.deliveredToday) || 0)),
+    shadowHitsToday: Math.max(0, Math.floor(Number(state.shadowHitsToday) || 0)),
+    filteredToday: Math.max(0, Math.floor(Number(state.filteredToday) || 0)),
+  };
+  pruneCuriosityDayBuckets(buckets);
+}
+
+export function bumpCuriosityDayCount(
+  state: CuriosityHeartbeatState,
+  field: 'deliveredToday' | 'shadowHitsToday' | 'filteredToday',
+  delta = 1,
+): void {
+  state[field] = Math.max(0, Math.floor((Number(state[field]) || 0) + delta));
+  syncCuriosityDayBucket(state);
+}
+
+/** 统一只读某自然日计数：同日取顶层权威值，异日回查持久化日期桶（无桶按 0）。 */
+export function getCuriosityDayCounts(
+  state: CuriosityHeartbeatState | undefined,
+  dateKey: string,
+): CuriosityDailyCounts {
+  if (!state) return { deliveredToday: 0, shadowHitsToday: 0, filteredToday: 0 };
+  if (state.dayKey === dateKey) {
+    return {
+      deliveredToday: Math.max(0, Math.floor(Number(state.deliveredToday) || 0)),
+      shadowHitsToday: Math.max(0, Math.floor(Number(state.shadowHitsToday) || 0)),
+      filteredToday: Math.max(0, Math.floor(Number(state.filteredToday) || 0)),
+    };
+  }
+  const bucket = isValidDateKey(dateKey) ? state.dailyCounts?.[dateKey] : undefined;
+  return {
+    deliveredToday: Math.max(0, Math.floor(Number(bucket?.deliveredToday) || 0)),
+    shadowHitsToday: Math.max(0, Math.floor(Number(bucket?.shadowHitsToday) || 0)),
+    filteredToday: Math.max(0, Math.floor(Number(bucket?.filteredToday) || 0)),
+  };
 }
 
 export interface CuriosityCandidate {
@@ -116,6 +185,8 @@ export interface CuriosityEvalInput {
   state: CuriosityHeartbeatState;
   config: CuriosityHeartbeatConfig;
   dailyUsageUsd: number;
+  /** 同实例同自然日已入队但尚未回执的投递数，计入日频次上限防排队期超发。 */
+  pendingToday?: number;
 }
 
 export interface CuriosityEvalResult {
@@ -177,13 +248,16 @@ export function normalizeCuriosityConfig(raw?: {
 }
 
 export function freshCuriosityHeartbeatState(dayKey = ''): CuriosityHeartbeatState {
-  return {
+  const state: CuriosityHeartbeatState = {
     dayKey,
     deliveredToday: 0,
     shadowHitsToday: 0,
     filteredToday: 0,
+    dailyCounts: {},
     topicCooldowns: {},
   };
+  syncCuriosityDayBucket(state);
+  return state;
 }
 
 export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatState {
@@ -216,11 +290,33 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
       }
     : undefined;
 
+  const dayKey = typeof o.dayKey === 'string' ? o.dayKey.slice(0, 10) : '';
+  const deliveredToday = Math.max(0, Math.floor(Number(o.deliveredToday) || 0));
+  const shadowHitsToday = Math.max(0, Math.floor(Number(o.shadowHitsToday) || 0));
+  const filteredToday = Math.max(0, Math.floor(Number(o.filteredToday) || 0));
+  const dailyCounts: Record<string, CuriosityDailyCounts> = {};
+  if (o.dailyCounts && typeof o.dailyCounts === 'object' && !Array.isArray(o.dailyCounts)) {
+    for (const [k, v] of Object.entries(o.dailyCounts as Record<string, unknown>)) {
+      if (!isValidDateKey(k) || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const entry = v as Record<string, unknown>;
+      dailyCounts[k] = {
+        deliveredToday: Math.max(0, Math.floor(Number(entry.deliveredToday) || 0)),
+        shadowHitsToday: Math.max(0, Math.floor(Number(entry.shadowHitsToday) || 0)),
+        filteredToday: Math.max(0, Math.floor(Number(entry.filteredToday) || 0)),
+      };
+    }
+  }
+  /* 旧档没有 dailyCounts：用顶层旧字段补建当前日桶；当前顶层计数始终为 dayKey 的权威值。 */
+  if (isValidDateKey(dayKey)) {
+    dailyCounts[dayKey] = { deliveredToday, shadowHitsToday, filteredToday };
+  }
+  pruneCuriosityDayBuckets(dailyCounts);
   return {
-    dayKey: typeof o.dayKey === 'string' ? o.dayKey.slice(0, 10) : '',
-    deliveredToday: Math.max(0, Math.floor(Number(o.deliveredToday) || 0)),
-    shadowHitsToday: Math.max(0, Math.floor(Number(o.shadowHitsToday) || 0)),
-    filteredToday: Math.max(0, Math.floor(Number(o.filteredToday) || 0)),
+    dayKey,
+    deliveredToday,
+    shadowHitsToday,
+    filteredToday,
+    dailyCounts,
     topicCooldowns,
     ...(Number.isFinite(Number(o.lastDeliveredAtMs)) && Number(o.lastDeliveredAtMs) > 0
       ? { lastDeliveredAtMs: Math.round(Number(o.lastDeliveredAtMs)) }
@@ -230,12 +326,18 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
 }
 
 export function rolloverCuriosityDay(state: CuriosityHeartbeatState, localDateKey: string, nowMs: number): void {
+  const buckets = ensureCuriosityDayBuckets(state);
+  /* 切日前先落当前日顶层计数，避免跨时区/断更回跳或静默日重置时丢失仍有效的额度。 */
+  syncCuriosityDayBucket(state);
   if (state.dayKey !== localDateKey) {
+    const saved = isValidDateKey(localDateKey) ? buckets[localDateKey] : undefined;
     state.dayKey = localDateKey;
-    state.deliveredToday = 0;
-    state.shadowHitsToday = 0;
-    state.filteredToday = 0;
+    state.deliveredToday = saved?.deliveredToday ?? 0;
+    state.shadowHitsToday = saved?.shadowHitsToday ?? 0;
+    state.filteredToday = saved?.filteredToday ?? 0;
+    syncCuriosityDayBucket(state);
   }
+  pruneCuriosityDayBuckets(buckets);
   for (const [k, exp] of Object.entries(state.topicCooldowns)) {
     if (!(exp > nowMs)) delete state.topicCooldowns[k];
   }
@@ -305,6 +407,45 @@ function extractLineUsd(rec: Record<string, unknown>): { usd: number | null; unk
   return { usd: null };
 }
 
+/**
+ * 当前宿主 usage.jsonl 的计费结构：`recordCharges = attempt.charges ?? charges`，
+ * 每笔 charge 用 knownAmount（含部分报价），按币种折算美元。attempt 优先避免重复计费。
+ */
+function extractHostChargesUsd(
+  rec: Record<string, unknown>,
+): { usd: number; priced: number; unknownCurrencyLines: number } | null {
+  const attempt = rec.attempt && typeof rec.attempt === 'object' && !Array.isArray(rec.attempt)
+    ? rec.attempt as Record<string, unknown>
+    : null;
+  let raw: unknown;
+  if (attempt && Array.isArray(attempt.charges)) raw = attempt.charges;
+  else if (Array.isArray(rec.charges)) raw = rec.charges;
+  else return null;
+  let usd = 0;
+  let priced = 0;
+  let unknownCurrencyLines = 0;
+  for (const entry of raw as unknown[]) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const charge = entry as Record<string, unknown>;
+    const quote = charge.quote && typeof charge.quote === 'object' && !Array.isArray(charge.quote)
+      ? charge.quote as Record<string, unknown>
+      : null;
+    const curRaw = quote && quote.currency !== undefined && quote.currency !== null
+      ? String(quote.currency)
+      : 'USD';
+    const rate = lookupCurrencyRate(curRaw);
+    if (rate === undefined) {
+      unknownCurrencyLines += 1;
+      continue;
+    }
+    const known = Number(charge.knownAmount);
+    if (!Number.isFinite(known) || known < 0) continue;
+    usd += known * rate;
+    priced += 1;
+  }
+  return { usd, priced, unknownCurrencyLines };
+}
+
 function extractLineTimestampMs(rec: Record<string, unknown>): number | null {
   for (const key of ['ts', 'timestamp', 'at', 'time', 'createdAt', 'created_at', 'date']) {
     const raw = rec[key];
@@ -327,6 +468,24 @@ function dateKeyAtUtcOffset(tsMs: number, utcOffsetMin: number): string {
   return `${y}-${m}-${d}`;
 }
 
+/** 有 IANA 时区时按该时区逐条归日，夏令时切换日不会套用当前固定偏移算错跨日。 */
+function makeZonedDateKey(timeZone?: string): ((tsMs: number) => string) | null {
+  const tz = String(timeZone || '').trim();
+  if (!tz) return null;
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    });
+    return (tsMs: number): string => {
+      const parts = dtf.formatToParts(new Date(tsMs));
+      const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+      return `${pick('year').padStart(4, '0')}-${pick('month').padStart(2, '0')}-${pick('day').padStart(2, '0')}`;
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const MAX_USAGE_TAIL_BYTES = 2 * 1024 * 1024;
 const USAGE_CACHE_MAX_ENTRIES = 32;
 const usageReadCache = new Map<string, { mtimeMs: number; size: number; summary: LocalUsageSummary }>();
@@ -336,15 +495,16 @@ export function clearLocalUsageCache(): void {
 }
 
 /**
- * 只读 `<dataDir>/usage.jsonl` 并按本地自然日（绝对 UTC 偏移分钟数，如东八区 +480）汇总当日美元开销。
- * - 带 `(filePath, mtimeMs, size, localDateKey, utcOffsetMin)` 缓存，避免高频 tick/轮询重复整读；
- * - 文件超过 2 MiB 时仅读取尾部 2 MiB 并丢弃首行残片，防止超大日志卡顿；
+ * 只读 `<dataDir>/usage.jsonl` 并按本地自然日（IANA 时区优先，旧调用传绝对 UTC 偏移分钟数）汇总当日美元开销。
+ * - 带 `(filePath, mtimeMs, size, localDateKey, utcOffsetMin, timeZone)` 缓存，避免高频 tick/轮询重复整读；
+ * - 文件超过 2 MiB 仍标记 `tailTruncated`，但改为分块全量流式扫描，避免截断漏计当日已超预算开销；
  * - 兼容缺失、空行、损坏 JSON 行与多币种；未知非美元币种跳过并记 `unknownCurrencyLines`，绝不按 1:1 误算；绝不抛异常阻断主循环。
  */
 export function readLocalDailyUsageUsd(
   dataDir: string,
   localDateKey: string,
   utcOffsetMin = 480,
+  timeZone?: string,
 ): LocalUsageSummary {
   const filePath = join(dataDir, 'usage.jsonl');
   if (!existsSync(filePath)) {
@@ -356,65 +516,86 @@ export function readLocalDailyUsageUsd(
   } catch {
     return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
   }
-  const cacheKey = `${filePath}|${localDateKey}|${utcOffsetMin}`;
+  const zonedDateKey = makeZonedDateKey(timeZone);
+  const zoneKey = zonedDateKey ? String(timeZone || '').trim() : '';
+  const cacheKey = `${filePath}|${localDateKey}|${utcOffsetMin}|${zoneKey}`;
   const cached = usageReadCache.get(cacheKey);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
     return { ...cached.summary, fromCache: true };
   }
 
-  let raw = '';
+  let total = 0;
+  let records = 0;
+  let parseErrors = 0;
+  let unknownCurrencyLines = 0;
+  const handleLine = (line: string): void => {
+    const t = line.trim();
+    if (!t) return;
+    let obj: unknown;
+    try {
+      obj = JSON.parse(t);
+    } catch {
+      parseErrors += 1;
+      return;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      parseErrors += 1;
+      return;
+    }
+    const rec = obj as Record<string, unknown>;
+    const tsMs = extractLineTimestampMs(rec);
+    const dayStr = typeof rec.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.dateKey)
+      ? rec.dateKey
+      : (tsMs !== null
+        ? (zonedDateKey ? zonedDateKey(tsMs) : dateKeyAtUtcOffset(tsMs, utcOffsetMin))
+        : '');
+    if (dayStr !== localDateKey) return;
+    const hostCharges = extractHostChargesUsd(rec);
+    if (hostCharges) {
+      unknownCurrencyLines += hostCharges.unknownCurrencyLines;
+      if (hostCharges.priced > 0) {
+        total += hostCharges.usd;
+        records += 1;
+      }
+      return;
+    }
+    const parsedUsd = extractLineUsd(rec);
+    if (parsedUsd.unknownCurrency) {
+      unknownCurrencyLines += 1;
+      return;
+    }
+    if (parsedUsd.usd === null) return;
+    total += parsedUsd.usd;
+    records += 1;
+  };
+
   let tailTruncated = false;
   try {
     if (stat.size > MAX_USAGE_TAIL_BYTES) {
       tailTruncated = true;
       const fd = openSync(filePath, 'r');
       try {
-        const buf = Buffer.alloc(MAX_USAGE_TAIL_BYTES);
-        const bytesRead = readSync(fd, buf, 0, MAX_USAGE_TAIL_BYTES, stat.size - MAX_USAGE_TAIL_BYTES);
-        const tailStr = buf.subarray(0, bytesRead).toString('utf8');
-        const firstNl = tailStr.indexOf('\n');
-        raw = firstNl >= 0 ? tailStr.slice(firstNl + 1) : '';
+        const chunk = Buffer.alloc(1024 * 1024);
+        let carry = Buffer.alloc(0);
+        for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) {
+          const data = carry.length ? Buffer.concat([carry, chunk.subarray(0, n)]) : chunk.subarray(0, n);
+          let start = 0;
+          for (let end = data.indexOf(10, start); end !== -1; end = data.indexOf(10, start)) {
+            handleLine(data.toString('utf8', start, end));
+            start = end + 1;
+          }
+          carry = Buffer.from(data.subarray(start));
+        }
+        if (carry.length > 0) handleLine(carry.toString('utf8'));
       } finally {
         closeSync(fd);
       }
     } else {
-      raw = readFileSync(filePath, 'utf8');
+      const raw = readFileSync(filePath, 'utf8');
+      for (const line of raw.split(/\r?\n/)) handleLine(line);
     }
   } catch {
     return { spentUsd: 0, records: 0, parseErrors: 1, unknownCurrencyLines: 0, fileExists: true };
-  }
-  let total = 0;
-  let records = 0;
-  let parseErrors = 0;
-  let unknownCurrencyLines = 0;
-  for (const line of raw.split(/\r?\n/)) {
-    const t = line.trim();
-    if (!t) continue;
-    let obj: unknown;
-    try {
-      obj = JSON.parse(t);
-    } catch {
-      parseErrors += 1;
-      continue;
-    }
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-      parseErrors += 1;
-      continue;
-    }
-    const rec = obj as Record<string, unknown>;
-    const tsMs = extractLineTimestampMs(rec);
-    const dayStr = typeof rec.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.dateKey)
-      ? rec.dateKey
-      : (tsMs !== null ? dateKeyAtUtcOffset(tsMs, utcOffsetMin) : '');
-    if (dayStr !== localDateKey) continue;
-    const parsedUsd = extractLineUsd(rec);
-    if (parsedUsd.unknownCurrency) {
-      unknownCurrencyLines += 1;
-      continue;
-    }
-    if (parsedUsd.usd === null) continue;
-    total += parsedUsd.usd;
-    records += 1;
   }
   const summary: LocalUsageSummary = {
     spentUsd: Math.round(total * 10000) / 10000,
@@ -703,12 +884,15 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
     };
   }
 
-  // 日频次上限检查（仅按已 delivered 计数）
-  const deliveredToday = input.state.dayKey === input.localMoment.dateKey ? input.state.deliveredToday : 0;
-  if (deliveredToday >= input.config.dailyCap) {
+  // 日频次上限检查（按已 delivered + 排队未回执计数，防排队期间替换主题重复入队）
+  const deliveredToday = getCuriosityDayCounts(input.state, input.localMoment.dateKey).deliveredToday;
+  const pendingToday = Math.max(0, Math.floor(Number(input.pendingToday) || 0));
+  if (deliveredToday + pendingToday >= input.config.dailyCap) {
     return {
       code: 'CAP_REACHED',
-      reason: `今日闲暇唤醒已达上限（${input.config.dailyCap} 次）`,
+      reason: pendingToday > 0
+        ? `今日闲暇唤醒已达上限（${input.config.dailyCap} 次，含排队待回执 ${pendingToday} 次）`
+        : `今日闲暇唤醒已达上限（${input.config.dailyCap} 次）`,
       comfortScore,
       curiosityScore,
       topicKey: primary.topicKey,
@@ -758,7 +942,7 @@ export function commitCuriosityDelivered(
   nowMs: number,
 ): void {
   rolloverCuriosityDay(state, localDateKey, nowMs);
-  state.deliveredToday += 1;
+  bumpCuriosityDayCount(state, 'deliveredToday');
   state.topicCooldowns[topicKey] = nowMs + CURIOSITY_TOPIC_COOLDOWN_MS;
   state.lastDeliveredAtMs = nowMs;
 }
@@ -836,10 +1020,10 @@ export function buildCuriosityPanelSummary(
   nowMs: number,
 ): CuriosityPanelSummary {
   const st = state ?? freshCuriosityHeartbeatState(localDateKey);
-  const sameDay = st.dayKey === localDateKey;
-  const deliveredToday = sameDay ? st.deliveredToday : 0;
-  const shadowHitsToday = sameDay ? st.shadowHitsToday : 0;
-  const filteredToday = sameDay ? st.filteredToday : 0;
+  const dayCounts = getCuriosityDayCounts(st, localDateKey);
+  const deliveredToday = dayCounts.deliveredToday;
+  const shadowHitsToday = dayCounts.shadowHitsToday;
+  const filteredToday = dayCounts.filteredToday;
   const spent = Math.max(0, Math.round((usage.spentUsd || 0) * 10000) / 10000);
   const budget = cfg.dailyBudgetUsd;
   const budgetPct = budget > 0 ? Math.min(100, Math.round((spent / budget) * 100)) : 0;

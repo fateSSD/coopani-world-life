@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
@@ -142,12 +142,15 @@ import type { HelperYieldBonuses } from './ranch.ts';
 import { CERTS, JOBS, certEffectiveQuote, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
   CURIOSITY_IDLE_SPEND_WINDOW_MS,
+  CURIOSITY_INTERACTION_COOLDOWN_MS,
   appendCuriosityShadowLog,
   buildCuriosityPanelSummary,
+  bumpCuriosityDayCount,
   commitCuriosityDelivered,
   evaluateCuriosityHeartbeat,
   evaluateCuriositySpendGuardrail,
   freshCuriosityHeartbeatState,
+  getCuriosityDayCounts,
   normalizeCuriosityConfig,
   readLocalDailyUsageUsd,
   rolloverCuriosityDay,
@@ -581,6 +584,8 @@ interface DeliveryAttempt {
   marketKey?: string;
   curiosityTopicKey?: string;
   curiosityInstanceId?: string;
+  /** 延迟渲染时实际产出正文的注入时钟毫秒数，用于回执时判断其后是否有人类互动。 */
+  curiosityRenderedAtMs?: number;
   delivered?: () => void;
   acceptedAt: number;
   cursor?: number;
@@ -944,6 +949,104 @@ function validateExistingReceiptTerminal(
   return { ok: false, reason: `来票事件类型不明（${req.kind || '缺失'}）` };
 }
 
+/** 宿主外部事件帧里代表真人主动输入的事件类型（桌宠聊天、打字框、语音、应答、触摸、控制台消息/开始对话）。 */
+const HUMAN_FRAME_EVENT_TYPES = new Set([
+  'desktop-pet.message',
+  'desktop-pet.speech',
+  'desktop-pet.answer',
+  'desktop-pet.touch',
+  'console.message',
+  'console.invite',
+]);
+
+function isHumanFrameEvent(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const ev = raw as Record<string, unknown>;
+  const type = String(ev.type ?? '');
+  const source = String(ev.source ?? '');
+  if (!HUMAN_FRAME_EVENT_TYPES.has(type)) return false;
+  const expectedSource = type.startsWith('console.') ? 'console' : 'desktop-pet';
+  return !source || source === expectedSource;
+}
+
+/** 宿主会话行里是否是人类输入：裸 user message、带真人事件帧的 user/工具帧，或 user 模式下外部块前有真人正文。 */
+function isHumanSessionRecord(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rec = raw as Record<string, unknown>;
+  if (rec.version === 2 && rec.item && typeof rec.item === 'object' && !Array.isArray(rec.item)
+    && rec.context && typeof rec.context === 'object' && !Array.isArray(rec.context)) {
+    const item = rec.item as Record<string, unknown>;
+    const ctx = rec.context as Record<string, unknown>;
+    if (ctx.ephemeral) return false;
+    const frame = ctx.frame && typeof ctx.frame === 'object' && !Array.isArray(ctx.frame)
+      ? ctx.frame as Record<string, unknown>
+      : null;
+    const events = frame && Array.isArray(frame.events) ? frame.events : [];
+    if (item.type === 'message' && item.role === 'user') {
+      if (events.length === 0) return true;
+      if (events.some(isHumanFrameEvent)) return true;
+      /* eventDelivery=user：内部真人正文接到同一条 user 消息，外部事件块起点必在正文之后（start > 0）。 */
+      return events.every((ev) => {
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return false;
+        return Number((ev as Record<string, unknown>).start) > 0;
+      });
+    }
+    /* 宿主默认 eventDelivery=tool：外部事件写为 external_event_frame 的 function_call_output + frame。 */
+    if (item.type === 'function_call_output') return events.some(isHumanFrameEvent);
+    return false;
+  }
+  return rec.role === 'user' || (rec.type === 'message' && rec.role === 'user');
+}
+
+const SESSION_READ_CHUNK_BYTES = 256 * 1024;
+const SESSION_TAIL_SCAN_BYTES = 2 * 1024 * 1024;
+const SESSION_SEEN_SIG_MAX = 8192;
+
+function parseSessionRecordLine(line: Buffer): { ok: boolean; empty?: boolean; obj?: unknown; sig?: string } {
+  const t = line.toString('utf8').replace(/\r$/, '').trim();
+  if (!t) return { ok: false, empty: true };
+  try {
+    const obj = JSON.parse(t);
+    const rec = obj && typeof obj === 'object' && !Array.isArray(obj) ? obj as Record<string, unknown> : null;
+    const item = rec && rec.item && typeof rec.item === 'object' && !Array.isArray(rec.item)
+      ? rec.item as Record<string, unknown>
+      : null;
+    const id = item && typeof item.id === 'string' ? item.id : '';
+    const sig = id ? `id:${id}` : `h:${createHash('sha1').update(t).digest('hex')}`;
+    return { ok: true, obj, sig };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** 固定块顺序读取文件区间，按原始字节 0x0a 切完整行，避免大文件整块分配与字符串字节偏移漂移。 */
+function readSessionChunkLines(
+  fd: number,
+  from: number,
+  to: number,
+  onLine: (raw: Buffer) => void,
+): { end: number; consumedEnd: number; trailing: Buffer } {
+  const chunk = Buffer.allocUnsafe(SESSION_READ_CHUNK_BYTES);
+  let pos = from;
+  let carry: Buffer = Buffer.alloc(0);
+  let consumedEnd = from;
+  while (pos < to) {
+    const want = Math.min(SESSION_READ_CHUNK_BYTES, to - pos);
+    const got = readSync(fd, chunk, 0, want, pos);
+    if (got <= 0) break;
+    pos += got;
+    const data = carry.length > 0 ? Buffer.concat([carry, chunk.subarray(0, got)]) : chunk.subarray(0, got);
+    let start = 0;
+    for (let nl = data.indexOf(10, start); nl !== -1; nl = data.indexOf(10, start)) {
+      onLine(data.subarray(start, nl));
+      start = nl + 1;
+      consumedEnd = pos - data.length + start;
+    }
+    carry = Buffer.from(data.subarray(start));
+  }
+  return { end: pos, consumedEnd, trailing: carry };
+}
+
 export class LifeWorld implements World {
   readonly id = LIFE_ID;
   private host: WorldHost | null = null;
@@ -1205,10 +1308,19 @@ export class LifeWorld implements World {
   /**
    * 会话文件的 mtime 基线。
    *
-   * 「她记得你哪天来过」的全部实现就是它 —— 文件变了 = 他刚说过话。
-   * **不读内容**：内容归宿主的记忆系统管，生活层碰了就越界了（方案 §6.2）。
+   * 「她记得你哪天来过」按会话文件里新增的人类 user 消息判断：宿主会往同一份
+   * session-main.jsonl 追加助手输出与工具调用，单看 mtime 会把助手自己的写入
+   * 误当成人类互动（进而解除闲暇消费护栏）。
    */
   private sessionMtime = 0;
+  /** 已扫描到的会话文件字节偏移，只检查之后新增的完整行。 */
+  private sessionReadOffset = 0;
+  /** 会话文件 inode；宿主 session.reset 原子重写后用于识别文件已被整体替换。 */
+  private sessionIno = 0;
+  /** 已读过的会话记录指纹（有界），reset 尾部回溯时只把未见过的新记录当新增。 */
+  private sessionSeenSigs = new Set<string>();
+  /** 最近一次确认的人类会话输入时间（ms）；助手写入不算。 */
+  private lastHumanSessionMs = 0;
 
   /**
    * 上一次 tick 跑起来的时刻（内存，不进存档）。
@@ -5271,6 +5383,19 @@ export class LifeWorld implements World {
      */
     this.sessionMtime = this.sessionStamp();
     this.sessionBaselineSet = this.sessionMtime > 0;
+    this.sessionReadOffset = 0;
+    this.sessionIno = 0;
+    if (this.sessionBaselineSet) {
+      try {
+        const st = statSync(join(this.opts.dataDir, 'session-main.jsonl'));
+        this.sessionReadOffset = st.size;
+        this.sessionIno = st.ino || 0;
+        this.seedSessionSeenSigs(st.size);
+      } catch {
+        this.sessionReadOffset = 0;
+      }
+    }
+    this.lastHumanSessionMs = this.sessionBaselineSet ? this.sessionMtime : 0;
     /* 刚起来算活着 —— 否则第一分钟灯就是红的，白白吓人一次。 */
     this.journey = readJourney(this.opts.dataDir, this.now());
     if (this.cfg.dlcCompanionEnabled && Array.isArray(this.journey.pendingReturnBundles) && this.journey.pendingReturnBundles.length > 0) {
@@ -5456,11 +5581,19 @@ export class LifeWorld implements World {
       dirty = true;
     } else if (attempt.kind === 'curiosity' && attempt.date && attempt.curiosityTopicKey) {
       if (attempt.curiosityInstanceId && attempt.curiosityInstanceId !== this.instanceUuid) return;
-      const nowMs = this.now().getTime();
+      const now = this.now();
+      const nowMs = now.getTime();
+      /* 已渲染并送达就按事件实际归属日计次与锁定主题冷却；预算/互动只在入队和渲染前拦未送达事件。 */
+      const humanDetected = this.pollSessionHumanInput();
+      if (humanDetected) this.noteHumanSessionInput(now);
       this.state.curiosityHeartbeat = this.state.curiosityHeartbeat ?? freshCuriosityHeartbeatState(attempt.date);
       commitCuriosityDelivered(this.state.curiosityHeartbeat, attempt.date, attempt.curiosityTopicKey, nowMs);
-      this.curiosityIdleTurnActive = true;
-      this.curiosityIdleTurnStartedMs = nowMs;
+      const renderedAt = attempt.curiosityRenderedAtMs ?? 0;
+      const humanSinceRender = humanDetected || (renderedAt > 0 && this.lastHumanSessionMs >= renderedAt);
+      if (!humanSinceRender) {
+        this.curiosityIdleTurnActive = true;
+        this.curiosityIdleTurnStartedMs = nowMs;
+      }
       dirty = true;
     } else if (attempt.kind === 'day') {
       const today = localDateKey(this.now());
@@ -5538,35 +5671,177 @@ export class LifeWorld implements World {
     }
   }
 
-  /**
-   * 会话文件变了就记一笔「他来过」。
-   *
-   * 只在 mtime **往前走** 时记 —— 文件被删、被清空、时间戳倒退（同步盘回拨）
-   * 都不算他来过，那些情况下记一笔会让她的记忆凭空多出几天。
-   */
-  private checkPresence(now: Date): void {
-    const stamp = this.sessionStamp();
-    /* 还没有会话文件：没聊过。 */
-    if (stamp <= 0) return;
+  private rememberSessionSig(sig: string): void {
+    if (!sig) return;
+    const seen = this.sessionSeenSigs;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    if (seen.size > SESSION_SEEN_SIG_MAX) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+  }
 
-    /* 文件是刚出现的（启动时还不存在）—— 说明他刚聊过，这一笔要记。 */
+  /** 有界尾部窗口按行读取完整记录；窗口起点落在行中时丢弃首行残片。 */
+  private readSessionTailWindow(
+    size: number,
+    onRecord: (obj: unknown, sig: string) => void,
+  ): { consumedEnd: number } {
+    const path = join(this.opts.dataDir, 'session-main.jsonl');
+    const start = Math.max(0, size - SESSION_TAIL_SCAN_BYTES);
+    let consumedEnd = start;
+    const fd = openSync(path, 'r');
+    try {
+      let skipFirst = false;
+      if (start > 0) {
+        const prev = Buffer.allocUnsafe(1);
+        const got = readSync(fd, prev, 0, 1, start - 1);
+        skipFirst = got === 1 && prev[0] !== 10;
+      }
+      let first = true;
+      const handle = (line: Buffer): void => {
+        if (first) {
+          first = false;
+          if (skipFirst) return;
+        }
+        const parsed = parseSessionRecordLine(line);
+        if (parsed.ok && parsed.sig) onRecord(parsed.obj, parsed.sig);
+      };
+      const res = readSessionChunkLines(fd, start, size, handle);
+      consumedEnd = res.consumedEnd;
+      if (res.trailing.length > 0 && !(first && skipFirst)) {
+        const parsed = parseSessionRecordLine(res.trailing);
+        if (parsed.ok && parsed.sig) {
+          onRecord(parsed.obj, parsed.sig);
+          consumedEnd = res.end;
+        }
+      }
+    } finally {
+      closeSync(fd);
+    }
+    return { consumedEnd };
+  }
+
+  private seedSessionSeenSigs(size: number): void {
+    try {
+      this.readSessionTailWindow(size, (_obj, sig) => this.rememberSessionSig(sig));
+    } catch { /* 读不到就当没有历史指纹，后续有界尾部仍可识别新消息 */ }
+  }
+
+  /** 文件被重置/整体替换或增量起点落在行中时，回溯有界尾部窗口找最后已知记录之后的新真人输入。 */
+  private rescanSessionTailForHuman(stat: { size: number; ino: number; mtimeMs: number }): boolean {
+    const records: Array<{ obj: unknown; sig: string }> = [];
+    let consumedEnd = stat.size;
+    try {
+      const res = this.readSessionTailWindow(stat.size, (obj, sig) => { records.push({ obj, sig }); });
+      consumedEnd = res.consumedEnd;
+    } catch {
+      return false;
+    }
+    let lastKnown = -1;
+    for (let i = records.length - 1; i >= 0; i--) {
+      if (this.sessionSeenSigs.has(records[i].sig)) { lastKnown = i; break; }
+    }
+    let human = false;
+    for (let i = lastKnown + 1; i < records.length; i++) {
+      if (isHumanSessionRecord(records[i].obj)) human = true;
+    }
+    for (const r of records) this.rememberSessionSig(r.sig);
+    this.sessionReadOffset = consumedEnd;
+    this.sessionIno = stat.ino || 0;
+    this.sessionMtime = stat.mtimeMs;
+    return human;
+  }
+
+  /**
+   * 轮询会话文件新增的完整行，只有新增人类 user 消息才算一次互动。
+   * 宿主也会往 session-main.jsonl 写助手输出、工具回执与事件帧，这些不算人类回合。
+   */
+  private pollSessionHumanInput(): boolean {
+    const path = join(this.opts.dataDir, 'session-main.jsonl');
+    let stat: Stats;
+    try {
+      stat = statSync(path);
+    } catch {
+      return false;
+    }
     if (!this.sessionBaselineSet) {
       this.sessionBaselineSet = true;
-      this.sessionMtime = stamp;
-      noteVisit(this.state, now);
-      return;
+      this.sessionReadOffset = 0;
+      this.sessionIno = 0;
+    } else {
+      const replaced = this.sessionIno !== 0 && (stat.ino || 0) !== this.sessionIno;
+      if (replaced || stat.size < this.sessionReadOffset) return this.rescanSessionTailForHuman(stat);
+      if (stat.size === this.sessionReadOffset) {
+        /* 同尺寸就地重写/纯 touch 也要确认没有新真人记录。 */
+        if (stat.mtimeMs !== this.sessionMtime) return this.rescanSessionTailForHuman(stat);
+        return false;
+      }
     }
+    let human = false;
+    let consumed = this.sessionReadOffset;
+    let aborted = false;
+    let firstNonEmpty = false;
+    try {
+      const fd = openSync(path, 'r');
+      try {
+        const res = readSessionChunkLines(fd, this.sessionReadOffset, stat.size, (line) => {
+          if (aborted) return;
+          const parsed = parseSessionRecordLine(line);
+          if (parsed.empty) return;
+          if (!firstNonEmpty) {
+            firstNonEmpty = true;
+            if (!parsed.ok && this.sessionReadOffset > 0) {
+              aborted = true;
+              return;
+            }
+          }
+          if (!parsed.ok || !parsed.sig) return;
+          if (isHumanSessionRecord(parsed.obj)) human = true;
+          this.rememberSessionSig(parsed.sig);
+        });
+        consumed = res.consumedEnd;
+        if (!aborted && res.trailing.length > 0) {
+          /* 末行还没写完就留到下次；完整 JSON 单行（无换行旧格式）可直接消费。 */
+          const parsed = parseSessionRecordLine(res.trailing);
+          if (!firstNonEmpty && !parsed.ok && !parsed.empty && this.sessionReadOffset > 0) {
+            aborted = true;
+          } else if (parsed.ok && parsed.sig) {
+            firstNonEmpty = true;
+            if (isHumanSessionRecord(parsed.obj)) human = true;
+            this.rememberSessionSig(parsed.sig);
+            consumed = res.end;
+          }
+        }
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return false;
+    }
+    if (aborted) return this.rescanSessionTailForHuman(stat);
+    this.sessionReadOffset = consumed;
+    this.sessionMtime = stat.mtimeMs;
+    this.sessionIno = stat.ino || 0;
+    return human;
+  }
 
-    if (stamp <= this.sessionMtime) {
-      /* 倒退（同步盘回拨、文件被换掉）也要跟上基线，否则回来之后会误判一次 */
-      if (stamp < this.sessionMtime) this.sessionMtime = stamp;
-      return;
-    }
-    this.sessionMtime = stamp;
+  private noteHumanSessionInput(now: Date): void {
+    this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, now.getTime());
     this.recentConversation = [...this.recentConversation.slice(-2), now.getTime()];
     this.curiosityIdleTurnActive = false;
     this.curiosityIdleTurnStartedMs = 0;
     noteVisit(this.state, now);
+  }
+
+  /**
+   * 会话文件新增人类消息就记一笔「他来过」。
+   * 只有新增长行里出现人类 user 消息才算，助手输出/工具调用/事件帧与时间戳倒退都不算。
+   */
+  private checkPresence(now: Date): void {
+    if (this.sessionStamp() <= 0) return;
+    if (!this.pollSessionHumanInput()) return;
+    this.noteHumanSessionInput(now);
   }
 
   /* ---------------- 推进 ---------------- */
@@ -7007,8 +7282,11 @@ export class LifeWorld implements World {
    * 宿主运行阶段钩子：单次闲暇探索回合结束回归空闲时立即解除闲暇自主消费护栏窗口，
    * 避免后续人类正常对话消费被误锁。
    */
-  onRunPhase(phase: string): void {
-    const p = String(phase || '').trim().toLowerCase();
+  onRunPhase(phase: unknown): void {
+    const raw = typeof phase === 'string'
+      ? phase
+      : (phase && typeof phase === 'object' ? (phase as { state?: unknown }).state : '');
+    const p = String(raw ?? '').trim().toLowerCase();
     if (p === 'idle' || p === 'done' || p === 'completed' || p === 'ended') {
       this.curiosityIdleTurnActive = false;
       this.curiosityIdleTurnStartedMs = 0;
@@ -7030,15 +7308,11 @@ export class LifeWorld implements World {
       this.curiosityIdleTurnStartedMs = 0;
       return false;
     }
-    /* 实时探测 session-main.jsonl mtime，绝不依赖 60s tick 才刷新的过期缓存。 */
-    const freshSessionMs = this.sessionStamp();
-    if (freshSessionMs > this.sessionMtime) {
-      this.sessionMtime = freshSessionMs;
-    }
+    /* 实时探测 session-main.jsonl 新增行，绝不依赖 60s tick 才刷新的过期缓存；只认人类消息。 */
+    if (this.pollSessionHumanInput()) this.noteHumanSessionInput(now);
     const lastUserMs = Math.max(
       this.recentConversation[this.recentConversation.length - 1] ?? 0,
-      freshSessionMs,
-      this.sessionMtime,
+      this.lastHumanSessionMs,
     );
     if (lastUserMs > lastDelivered) {
       this.curiosityIdleTurnActive = false;
@@ -7064,11 +7338,26 @@ export class LifeWorld implements World {
     return { ok: false, reason: guard.reason || '闲暇自主消费护栏拦截本次支出。' };
   }
 
+  /** 日预算与频次在入队、送达、回执三处共用同一读取口径。 */
+  private curiosityUsageNow(now: Date, hm: HerLocalMoment, j: JourneyView) {
+    const tz = j.installed && !j.clockStale ? (j.cityTz || '').trim() : '';
+    const timeZone = tz || Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
+    return readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin, timeZone || undefined);
+  }
+
+  private curiosityInteractionMs(): number {
+    const lastUserMs = Math.max(
+      this.recentConversation[this.recentConversation.length - 1] ?? 0,
+      this.lastHumanSessionMs,
+    );
+    return Math.max(this.lastToolInteractionMs, lastUserMs);
+  }
+
   private curiosityHeartbeatSummary(now: Date): CuriosityPanelSummary {
     const hm = herLocalMoment(this.journey, now);
     const cfg = normalizeCuriosityConfig(this.cfg);
-    const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
-    const usage = readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
+    const usage = this.curiosityUsageNow(now, hm, this.journey);
     return buildCuriosityPanelSummary(this.state.curiosityHeartbeat, cfg, usage, hm.dateKey, now.getTime());
   }
 
@@ -7088,10 +7377,12 @@ export class LifeWorld implements World {
     const phase: 'home' | 'staying' | 'traveling' = effPhase === 'traveling' ? 'traveling' : effPhase === 'staying' ? 'staying' : 'home';
     const cityName = this.settledCityName(j) || this.town.name || '兰州';
     const weather = this.currentWeather(now, j);
-    const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
-    const usage = readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
-    const lastUserMs = Math.max(this.recentConversation[this.recentConversation.length - 1] ?? 0, this.sessionMtime);
-    const lastInteractionMs = Math.max(this.lastToolInteractionMs, lastUserMs);
+    const usage = this.curiosityUsageNow(now, hm, j);
+    const lastInteractionMs = this.curiosityInteractionMs();
+    let pendingToday = 0;
+    for (const a of this.deliveryAttempts.values()) {
+      if (a.generation === this.stateGeneration && a.kind === 'curiosity' && a.date === hm.dateKey) pendingToday += 1;
+    }
     const upcomingFest = getUpcomingFestivals(hm.dateKey, 1)[0] ?? null;
     const counts = this.isHubMode() ? this.marketDiscoveryCounts(now) : { stallCount: 0, shopCount: 0 };
     const localSpecs = specialtiesForCity(cityName).filter((sp) => sp.city === normalizeCityName(cityName));
@@ -7123,6 +7414,7 @@ export class LifeWorld implements World {
       state: cState,
       config: cfg,
       dailyUsageUsd: usage.spentUsd,
+      pendingToday,
     });
 
     const localClock = `${String(hm.hour).padStart(2, '0')}:${String(hm.minute).padStart(2, '0')}`;
@@ -7149,7 +7441,7 @@ export class LifeWorld implements World {
     };
 
     if (res.code === 'HEARTBEAT_SILENT' || res.code === 'BUDGET_PAUSED' || res.code === 'CAP_REACHED') {
-      cState.filteredToday += 1;
+      bumpCuriosityDayCount(cState, 'filteredToday');
       return;
     }
 
@@ -7157,7 +7449,7 @@ export class LifeWorld implements World {
     if (res.code === 'SHADOW_HIT') {
       const shadowSig = `${hm.dateKey}:${topicKey}`;
       if (this.lastCuriosityShadowKey !== shadowSig || nowMs - this.lastCuriosityShadowAtMs >= 30 * 60_000) {
-        cState.shadowHitsToday += 1;
+        bumpCuriosityDayCount(cState, 'shadowHitsToday');
         this.lastCuriosityShadowKey = shadowSig;
         this.lastCuriosityShadowAtMs = nowMs;
         appendCuriosityShadowLog(this.opts.dataDir, {
@@ -7198,12 +7490,25 @@ export class LifeWorld implements World {
       const renderCuriosity = (): string | null => {
         const cur = this.now();
         if (this.stateCleared || attempt.generation !== this.stateGeneration) return null;
-        if (normalizeCuriosityConfig(this.cfg).mode !== 'active') return null;
+        if (this.pollSessionHumanInput()) this.noteHumanSessionInput(cur);
+        const curCfg = normalizeCuriosityConfig(this.cfg);
+        if (curCfg.mode !== 'active') return null;
         if (isAsleep(this.state, cur) || isBusy(this.state, cur) || Boolean(activeSickCondition(this.state, cur))) {
           return null;
         }
-        const curHm = herLocalMoment(readJourney(this.opts.dataDir, cur), cur);
+        const curJ = readJourney(this.opts.dataDir, cur);
+        const curHm = herLocalMoment(curJ, cur);
         if (curHm.dateKey !== hm.dateKey || curHm.hour >= 23 || curHm.hour < 8) return null;
+        const cState = this.state.curiosityHeartbeat;
+        const deliveredToday = getCuriosityDayCounts(cState, hm.dateKey).deliveredToday;
+        if (deliveredToday >= curCfg.dailyCap) return null;
+        if (curCfg.dailyBudgetUsd > 0) {
+          const curUsage = this.curiosityUsageNow(cur, curHm, curJ);
+          if (curUsage.spentUsd >= curCfg.dailyBudgetUsd) return null;
+        }
+        const lastInteraction = this.curiosityInteractionMs();
+        if (lastInteraction > 0 && cur.getTime() - lastInteraction < CURIOSITY_INTERACTION_COOLDOWN_MS) return null;
+        attempt.curiosityRenderedAtMs = cur.getTime();
         return observationText;
       };
       const sent = await this.push('life.curiosity', '', 'debounce', {
@@ -13686,7 +13991,7 @@ export class LifeWorld implements World {
             breakdown.push(`${this.town.name}倍率 ×${mult}（${delta >= 0 ? '+' : ''}${delta} 元）`);
           }
           const rentalStartTxt = r.sharedRental
-            ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，预计净得 ${Math.max(1, expectedPay - r.sharedRental.fee)} 元；自有买断后免租并享 +8% 收益）`
+            ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，预计净得 ${Math.max(1, expectedPay - r.sharedRental.fee - (r.materialPaid ?? 0))} 元；自有买断后免租并享 +8% 收益）`
             : '';
           const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 预计 ${expectedPay} 元`
             + rentalStartTxt

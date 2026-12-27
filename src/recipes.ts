@@ -4144,7 +4144,7 @@ export interface CareerOverview {
     statusBucket?: 'qualified' | 'near' | 'goal';
     unlockDistance?: number;
     requirements?: {
-      kind: 'place' | 'cert' | 'equip' | 'maintain' | 'days' | 'knowledge';
+      kind: 'place' | 'cert' | 'equip' | 'maintain' | 'days' | 'knowledge' | 'injury' | 'funds';
       label: string;
       current: string;
       required: string;
@@ -4232,6 +4232,8 @@ export function buildCareerOverview(
     gear?: string[];
     equipUsage?: Record<string, number>;
     equipPendingMaintain?: string[];
+    conditions?: readonly { id: string }[];
+    money?: { ownCash?: number; cash?: number };
     specialties?: { id: string; name: string; city: string; category: string; charges: number }[];
     moodlets?: { kind: 'good' | 'bad'; expiresAt: string }[];
     pantry: PantryItem[];
@@ -4370,6 +4372,19 @@ export function buildCareerOverview(
         missing.push('仅限常驻家本地');
         requirements.push({ kind: 'place', label: '接活地点', current: '外地旅居', required: '常驻家本地', met: false, gap: 40, near: false });
       }
+    }
+    if ((j.tier === 'odd' || j.tier === 'skilled') && (state.conditions ?? []).some((c) => c.id === 'injury')) {
+      missing.push('身上挂着扭伤，暂不可接体力活');
+      requirements.push({ kind: 'injury', label: '身体状况', current: '扭伤中', required: '无扭伤', met: false, gap: 30, near: false });
+    }
+    const matCost = j.materialCost ?? 0;
+    const ownCash = state.money && Number.isFinite(Number(state.money.ownCash)) ? Number(state.money.ownCash) : null;
+    if (matCost > 0 && ownCash !== null && ownCash < matCost) {
+      missing.push(`自有资金不足（需垫付 ¥${matCost}）`);
+      requirements.push({
+        kind: 'funds', label: '垫付成本', current: `${Math.floor(ownCash)} 元`,
+        required: `¥${matCost}`, met: false, gap: 10, near: false,
+      });
     }
     if (j.cert) {
       const certCheck = checkCertRequirement(ownedCerts, j.cert, state.certExpiredPendingRenew);
@@ -4568,7 +4583,7 @@ export function buildCareerOverview(
           equipPrice: eqInfo ? Math.max(1, Math.round(eqInfo.price * eqMult)) : 0,
           venueName: sharedRentalSpec.venueName,
           fee: sharedRentalSpec.fee,
-          netPay: Math.max(1, baseEffPay - sharedRentalSpec.fee),
+          netPay: Math.max(1, baseEffPay - sharedRentalSpec.fee - (j.materialCost ?? 0)),
           ownedPayCompare: baseEffPay + ownedGearBonusAmount,
           ownedGearBonusAmount,
         },

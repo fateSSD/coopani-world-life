@@ -8550,10 +8550,11 @@ export function applyWork(
       const certCheck = def.cert ? checkCertRequirement(state.job.certs, def.cert, state.certExpiredPendingRenew) : null;
       if (def.cert && certCheck && !certCheck.ok && certCheck.missing) {
         const cObj = certOf(def.cert);
-        const cPrice = cObj?.price ?? 0;
+        const domKnow = cObj ? Number(state.knowledgeSystem?.allocated?.[cObj.domain] ?? 0) : 0;
+        const cPrice = cObj ? certEffectiveQuote(cObj, domKnow).price : 0;
         const blocked: PendingBlock = (state.money.ownCash ?? 0) < cPrice
           ? 'money'
-          : (cObj && certPrepScore(state.knowledge, state.knowledgeSystem?.allocated?.[cObj.domain] ?? 0) < cObj.need ? 'time' : 'doubt');
+          : (cObj && certPrepScore(state.knowledge, domKnow) < cObj.need ? 'time' : 'doubt');
         noteAutoPending(state, { what: `考${def.cert}（接「${def.name}」用）`, blocked, cost: blocked === 'money' ? cPrice : 0 }, now, def.cert);
       } else if (def.equip && !state.gear.includes(def.equip)) {
         const eq = findEquip(def.equip);
@@ -8893,8 +8894,12 @@ export function jobGate(
     if (!certCheck.ok) {
       if (certCheck.missing) {
         const c = certOf(def.cert);
+        const domKnow = c ? Number(state.knowledgeSystem?.allocated?.[c.domain] ?? 0) : 0;
+        const quote = c ? certEffectiveQuote(c, domKnow) : null;
         return `「${def.name}」要${def.cert}，你手上没有。`
-          + (c ? `考一张 ${c.price} 元，用 \`life_growth(kind="cert")\`。` : '');
+          + (quote
+            ? `考一张 ${quote.price} 元${quote.scholarship ? `（学识充沛触发艺文奖学金五折，原价 ¥${quote.basePrice}）` : ''}，用 \`life_growth(kind="cert")\`。`
+            : '');
       }
       return `你的「${certCheck.expiredCert}」在途期间已到期、目前处于待续期状态，先用 \`life_growth(kind="cert", action="renew")\` 线上续期才能接「${def.name}」。`;
     }

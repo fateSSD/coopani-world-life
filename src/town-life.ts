@@ -17,11 +17,13 @@ import { CITY_SPECIALTIES_EXTRA } from './town-specialties-extra.ts';
 import {
   findJob, normalizeCityName,
   OWNED_ARTS_GEAR_BONUS_RATE, SHARED_STUDIO_GEAR_RENTAL, hasSharedStudioGear, sharedStudioRentalOf,
-  type SharedStudioGearSpec,
+  CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS, EQUIP_MAINTAIN, jobMaintainKey, skillPayMultiplier,
+  type SharedStudioGearSpec, type EquipMaintainRule,
 } from './jobs.ts';
 export {
   OWNED_ARTS_GEAR_BONUS_RATE, SHARED_STUDIO_GEAR_RENTAL, hasSharedStudioGear, sharedStudioRentalOf,
-  type SharedStudioGearSpec,
+  CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS, EQUIP_MAINTAIN, jobMaintainKey, skillPayMultiplier,
+  type SharedStudioGearSpec, type EquipMaintainRule,
 };
 
 export type SkillDomain =
@@ -82,11 +84,6 @@ export interface EquipDef {
   cert?: string;
 }
 
-/** 仅四轮驾照驾驶岗吃私家车加成；货运机长与电动车配送一律不沾。 */
-export const CAR_BOOST_JOB_IDS = new Set(['driver', 'designated_driver', 'charter_captain']);
-/** 两档私家车按从低到高排列，换购只允许升级。 */
-export const CAR_EQUIP_IDS = ['car_compact', 'car_sedan'] as const;
-
 export const EQUIP_CATALOG: readonly EquipDef[] = [
   { id: 'oven', name: '家用小烤箱', kind: 'tool', price: 600, note: '能在家里烤点心、做烘焙手艺' },
   { id: 'sewing', name: '老式缝纫机', kind: 'tool', price: 500, note: '缝补改衣与布艺手作的工具' },
@@ -125,49 +122,9 @@ export function findEquip(q: string): EquipDef | null {
   return EQUIP_CATALOG.find((e) => e.id === s || e.name.toLowerCase().includes(s)) ?? null;
 }
 
-export interface EquipMaintainRule {
-  every: number;
-  cost: number;
-  label: string;
-}
-
-export const EQUIP_MAINTAIN: Record<string, EquipMaintainRule> = {
-  garden_kit: { every: 8, cost: 22, label: '磨剪防锈油与园艺手套换新' },
-  folding_bike: { every: 10, cost: 20, label: '链条上油与胎压刹车微调' },
-  coffee_kit: { every: 8, cost: 28, label: '滤纸耗材与磨芯除垢清理' },
-  sewing: { every: 10, cost: 25, label: '缝纫机上油、梭芯与换针' },
-  oven: { every: 8, cost: 25, label: '烤盘垫纸与炉膛清垢校温' },
-  camera: { every: 10, cost: 40, label: '传感器除尘与防潮保养耗材' },
-  ebike: { every: 8, cost: 35, label: '补胎换刹片与充电耗损维护' },
-  computer: { every: 12, cost: 30, label: '散热清灰与外设耗损维护' },
-  vehicle_car: { every: 6, cost: 55, label: '洗车保养与机油里程分摊' },
-  car_compact: { every: 8, cost: 65, label: '代步小车例行保养与机油胎压检修' },
-  car_sedan: { every: 8, cost: 90, label: '家用轿车全面保养与制动油液检修' },
-  // 文化艺术系 7 套装备阶梯保养
-  vocal_rig: { every: 10, cost: 32, label: '防喷网换洗与电容麦防潮校准' },
-  piano_stage: { every: 8, cost: 48, label: '琴键阻尼校准与延音踏板养护' },
-  guitar_amp: { every: 8, cost: 36, label: '换弦品丝抛光与音箱电位器清灰' },
-  percussion_strings: { every: 8, cost: 42, label: '鼓皮调音松香护理与弓毛保养' },
-  drawing_tablet: { every: 10, cost: 34, label: '压感笔芯换新与色域校色维护' },
-  easel_oil: { every: 6, cost: 44, label: '松节油洗笔润毛与画架紧固保养' },
-  calligraphy_desk: { every: 8, cost: 30, label: '狼毫兼毫洗笔养护与宣纸防潮' },
-};
-
 export function equipMaintainName(key: string): string {
   if (key === 'vehicle_car') return '运营车辆';
   return EQUIP_CATALOG.find((e) => e.id === key)?.name ?? key;
-}
-
-export function jobMaintainKey(jobId: string, equip?: string, gear?: readonly string[]): string | null {
-  if (CAR_BOOST_JOB_IDS.has(jobId) && gear) {
-    // 持有私家车时按车计保养，未持车时完全走原来的运营车辆/折叠车口径。
-    for (const id of [...CAR_EQUIP_IDS].reverse()) {
-      if (gear.includes(id)) return id;
-    }
-  }
-  if (jobId === 'driver' || jobId === 'charter_captain') return 'vehicle_car';
-  if (equip && Object.prototype.hasOwnProperty.call(EQUIP_MAINTAIN, equip)) return equip;
-  return null;
 }
 
 export type TownStallCategory = 'produce' | 'food' | 'craft' | 'writing' | 'photo' | 'music_media' | 'art_print';
@@ -1222,11 +1179,6 @@ export function jobOutputOf(jobId: string): { id?: string; name: string; basePri
 }
 
 /** 熟练度对工钱与时薪的倍率：0 级 1.00x，50 级 1.25x，100 级 1.50x。 */
-export function skillPayMultiplier(domainExp: number): number {
-  const clamped = Math.min(100, Math.max(0, Number.isFinite(domainExp) ? domainExp : 0));
-  return Math.round((1 + (clamped / 100) * 0.5) * 100) / 100;
-}
-
 /** 根据领域熟练度与培训/心情算四档品质出率（百分比之和严格为 100）。 */
 export function qualityOdds(
   domainExp: number,
