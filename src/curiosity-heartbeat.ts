@@ -61,14 +61,62 @@ export interface CuriosityEvalSummary {
   dailyUsdSpent: number;
 }
 
+export interface CuriosityDailyCounts {
+  deliveredToday: number;
+  shadowHitsToday: number;
+  filteredToday: number;
+}
+
 export interface CuriosityHeartbeatState {
   dayKey: string;
   deliveredToday: number;
   shadowHitsToday: number;
   filteredToday: number;
+  /** 近期各自然日计数桶（独立于主题冷却），供跨时区/断更回跳与重启后恢复当日额度。 */
+  dailyCounts?: Record<string, CuriosityDailyCounts>;
   topicCooldowns: Record<string, number>;
   lastDeliveredAtMs?: number;
   lastEval?: CuriosityEvalSummary;
+}
+
+const CURIOSITY_DAY_BUCKET_KEEP = 14;
+
+function isValidDateKey(s: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(s);
+}
+
+function pruneCuriosityDayBuckets(buckets: Record<string, CuriosityDailyCounts>): void {
+  const keys = Object.keys(buckets).filter(isValidDateKey).sort();
+  if (keys.length <= CURIOSITY_DAY_BUCKET_KEEP) return;
+  for (const k of keys.slice(0, keys.length - CURIOSITY_DAY_BUCKET_KEEP)) delete buckets[k];
+}
+
+function ensureCuriosityDayBuckets(state: CuriosityHeartbeatState): Record<string, CuriosityDailyCounts> {
+  if (!state.dailyCounts || typeof state.dailyCounts !== 'object' || Array.isArray(state.dailyCounts)) {
+    state.dailyCounts = {};
+  }
+  return state.dailyCounts;
+}
+
+/** 把当前顶层的当日计数同步到日期桶，确保随时落盘/重启都不丢。 */
+export function syncCuriosityDayBucket(state: CuriosityHeartbeatState): void {
+  if (!isValidDateKey(state.dayKey)) return;
+  const buckets = ensureCuriosityDayBuckets(state);
+  buckets[state.dayKey] = {
+    deliveredToday: Math.max(0, Math.floor(Number(state.deliveredToday) || 0)),
+    shadowHitsToday: Math.max(0, Math.floor(Number(state.shadowHitsToday) || 0)),
+    filteredToday: Math.max(0, Math.floor(Number(state.filteredToday) || 0)),
+  };
+  pruneCuriosityDayBuckets(buckets);
+}
+
+export function bumpCuriosityDayCount(
+  state: CuriosityHeartbeatState,
+  field: 'deliveredToday' | 'shadowHitsToday' | 'filteredToday',
+  delta = 1,
+): void {
+  state[field] = Math.max(0, Math.floor((Number(state[field]) || 0) + delta));
+  syncCuriosityDayBucket(state);
 }
 
 export interface CuriosityCandidate {
@@ -179,13 +227,16 @@ export function normalizeCuriosityConfig(raw?: {
 }
 
 export function freshCuriosityHeartbeatState(dayKey = ''): CuriosityHeartbeatState {
-  return {
+  const state: CuriosityHeartbeatState = {
     dayKey,
     deliveredToday: 0,
     shadowHitsToday: 0,
     filteredToday: 0,
+    dailyCounts: {},
     topicCooldowns: {},
   };
+  syncCuriosityDayBucket(state);
+  return state;
 }
 
 export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatState {
@@ -218,11 +269,33 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
       }
     : undefined;
 
+  const dayKey = typeof o.dayKey === 'string' ? o.dayKey.slice(0, 10) : '';
+  const deliveredToday = Math.max(0, Math.floor(Number(o.deliveredToday) || 0));
+  const shadowHitsToday = Math.max(0, Math.floor(Number(o.shadowHitsToday) || 0));
+  const filteredToday = Math.max(0, Math.floor(Number(o.filteredToday) || 0));
+  const dailyCounts: Record<string, CuriosityDailyCounts> = {};
+  if (o.dailyCounts && typeof o.dailyCounts === 'object' && !Array.isArray(o.dailyCounts)) {
+    for (const [k, v] of Object.entries(o.dailyCounts as Record<string, unknown>)) {
+      if (!isValidDateKey(k) || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const entry = v as Record<string, unknown>;
+      dailyCounts[k] = {
+        deliveredToday: Math.max(0, Math.floor(Number(entry.deliveredToday) || 0)),
+        shadowHitsToday: Math.max(0, Math.floor(Number(entry.shadowHitsToday) || 0)),
+        filteredToday: Math.max(0, Math.floor(Number(entry.filteredToday) || 0)),
+      };
+    }
+  }
+  /* 旧档没有 dailyCounts：用顶层旧字段补建当前日桶；当前顶层计数始终为 dayKey 的权威值。 */
+  if (isValidDateKey(dayKey)) {
+    dailyCounts[dayKey] = { deliveredToday, shadowHitsToday, filteredToday };
+  }
+  pruneCuriosityDayBuckets(dailyCounts);
   return {
-    dayKey: typeof o.dayKey === 'string' ? o.dayKey.slice(0, 10) : '',
-    deliveredToday: Math.max(0, Math.floor(Number(o.deliveredToday) || 0)),
-    shadowHitsToday: Math.max(0, Math.floor(Number(o.shadowHitsToday) || 0)),
-    filteredToday: Math.max(0, Math.floor(Number(o.filteredToday) || 0)),
+    dayKey,
+    deliveredToday,
+    shadowHitsToday,
+    filteredToday,
+    dailyCounts,
     topicCooldowns,
     ...(Number.isFinite(Number(o.lastDeliveredAtMs)) && Number(o.lastDeliveredAtMs) > 0
       ? { lastDeliveredAtMs: Math.round(Number(o.lastDeliveredAtMs)) }
@@ -232,12 +305,18 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
 }
 
 export function rolloverCuriosityDay(state: CuriosityHeartbeatState, localDateKey: string, nowMs: number): void {
+  const buckets = ensureCuriosityDayBuckets(state);
+  /* 切日前先落当前日顶层计数，避免跨时区/断更回跳或静默日重置时丢失仍有效的额度。 */
+  syncCuriosityDayBucket(state);
   if (state.dayKey !== localDateKey) {
+    const saved = isValidDateKey(localDateKey) ? buckets[localDateKey] : undefined;
     state.dayKey = localDateKey;
-    state.deliveredToday = 0;
-    state.shadowHitsToday = 0;
-    state.filteredToday = 0;
+    state.deliveredToday = saved?.deliveredToday ?? 0;
+    state.shadowHitsToday = saved?.shadowHitsToday ?? 0;
+    state.filteredToday = saved?.filteredToday ?? 0;
+    syncCuriosityDayBucket(state);
   }
+  pruneCuriosityDayBuckets(buckets);
   for (const [k, exp] of Object.entries(state.topicCooldowns)) {
     if (!(exp > nowMs)) delete state.topicCooldowns[k];
   }
@@ -842,7 +921,7 @@ export function commitCuriosityDelivered(
   nowMs: number,
 ): void {
   rolloverCuriosityDay(state, localDateKey, nowMs);
-  state.deliveredToday += 1;
+  bumpCuriosityDayCount(state, 'deliveredToday');
   state.topicCooldowns[topicKey] = nowMs + CURIOSITY_TOPIC_COOLDOWN_MS;
   state.lastDeliveredAtMs = nowMs;
 }

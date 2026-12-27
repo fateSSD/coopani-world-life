@@ -145,6 +145,7 @@ import {
   CURIOSITY_INTERACTION_COOLDOWN_MS,
   appendCuriosityShadowLog,
   buildCuriosityPanelSummary,
+  bumpCuriosityDayCount,
   commitCuriosityDelivered,
   evaluateCuriosityHeartbeat,
   evaluateCuriositySpendGuardrail,
@@ -7272,7 +7273,7 @@ export class LifeWorld implements World {
     };
 
     if (res.code === 'HEARTBEAT_SILENT' || res.code === 'BUDGET_PAUSED' || res.code === 'CAP_REACHED') {
-      cState.filteredToday += 1;
+      bumpCuriosityDayCount(cState, 'filteredToday');
       return;
     }
 
@@ -7280,7 +7281,7 @@ export class LifeWorld implements World {
     if (res.code === 'SHADOW_HIT') {
       const shadowSig = `${hm.dateKey}:${topicKey}`;
       if (this.lastCuriosityShadowKey !== shadowSig || nowMs - this.lastCuriosityShadowAtMs >= 30 * 60_000) {
-        cState.shadowHitsToday += 1;
+        bumpCuriosityDayCount(cState, 'shadowHitsToday');
         this.lastCuriosityShadowKey = shadowSig;
         this.lastCuriosityShadowAtMs = nowMs;
         appendCuriosityShadowLog(this.opts.dataDir, {
