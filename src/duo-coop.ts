@@ -182,7 +182,7 @@ export interface LifeCoopContext {
   journey?: unknown;
   companionEnabled?: boolean;
   idleWindow?: boolean;
-  /** 当前权威 Hub SQLite 显示该票租约已非 ACTIVE 时的只读快照（首次执行前冻结，不推进 ACK）。 */
+  /** 当前权威 Hub SQLite 显示该票租约已非 ACTIVE 或暂时不可读时的只读快照（首次执行前冻结/暂停，不推进 ACK）。 */
   authoritativeHubLease?: { leaseId: string; status: string } | null;
   /** 可信授权时冻结来源/原日/授权金额/入桶金额；在 authMs 时点按真实闲暇窗与四闸裁决并预占。 */
   authorizeSpend?: (input: {
@@ -1528,9 +1528,10 @@ export function applyCoopTicket(
     if (authLease && authLease.leaseId === leaseId && authLease.status !== 'ACTIVE') {
       if (backup) restoreStateInPlace(state, backup);
       stateRef = state;
-      throw new CoopAuthoritativeLeaseHold(
-        'Hub 权威租约 ' + leaseId + ' 状态为 ' + authLease.status + '（非 ACTIVE），暂停首次执行，不落资产/不实扣、不推进 ACK。',
-      );
+      const unreadable = authLease.status === 'UNREADABLE';
+      throw new CoopAuthoritativeLeaseHold(unreadable
+        ? 'Hub 权威库暂时不可读，无法确认共享租约 ' + leaseId + ' 状态（非 ACTIVE 证据），暂停首次执行、不落资产/不实扣、不推进 ACK，原票保留待重试。'
+        : 'Hub 权威租约 ' + leaseId + ' 状态为 ' + authLease.status + '（非 ACTIVE），暂停首次执行，不落资产/不实扣、不推进 ACK。');
     }
     const peer = execRole === 'initiator'
       ? String(ticket.preauthEnvelope?.targetDuoId ?? '')
@@ -2162,6 +2163,11 @@ export function readCoopActionsFile(dataDir: string): {
   reconcileHold: boolean;
   reconcileHoldReason?: string;
   effectiveFloor?: number;
+  /** 可选：执行端 Duo 已同步的权威共享租约投影（仅文件桥首执行复核，缺省兼容旧档）。 */
+  leaseStatus?: string;
+  leaseId?: string;
+  leaseUpdatedAtMs?: number;
+  leaseHubUuid?: string;
 } | null {
   if (!dataDir) return null;
   try {
@@ -2188,6 +2194,10 @@ export function readCoopActionsFile(dataDir: string): {
       reconcileHold: raw.reconcileHold === true,
       ...(typeof raw.reconcileHoldReason === 'string' ? { reconcileHoldReason: raw.reconcileHoldReason } : {}),
       ...(Number.isFinite(Number(raw.effectiveFloor)) ? { effectiveFloor: Number(raw.effectiveFloor) } : {}),
+      ...(typeof raw.leaseStatus === 'string' ? { leaseStatus: raw.leaseStatus.trim().slice(0, 40) } : {}),
+      ...(typeof raw.leaseId === 'string' ? { leaseId: raw.leaseId.trim().slice(0, 160) } : {}),
+      ...(Number.isFinite(Number(raw.leaseUpdatedAtMs)) && Number(raw.leaseUpdatedAtMs) > 0 ? { leaseUpdatedAtMs: Number(raw.leaseUpdatedAtMs) } : {}),
+      ...(typeof raw.leaseHubUuid === 'string' ? { leaseHubUuid: raw.leaseHubUuid.trim().slice(0, 160) } : {}),
     };
   } catch {
     return null;
@@ -2510,23 +2520,31 @@ function evaluateFreshHubLeaseInactive(
     const sqliteMod = (process as unknown as { getBuiltinModule?: (n: string) => any }).getBuiltinModule?.('node:sqlite');
     const DatabaseSync = sqliteMod?.DatabaseSync;
     if (typeof DatabaseSync !== 'function') return null;
+    let unreadable = false;
     for (const hubDir of hubDirs) {
       const dbPath = join(hubDir, 'duo-hub.sqlite');
       if (!existsSync(dbPath)) continue;
       let db: any = null;
       try {
         db = new DatabaseSync(dbPath, { readOnly: true });
+        let status = '';
         try {
           const row = db.prepare('SELECT status FROM shared_leases WHERE lease_id = ?').get(leaseId) as any;
-          const status = row && typeof row.status === 'string' ? row.status : '';
-          if (status && status !== 'ACTIVE') return { leaseId, status };
-        } catch { /* 旧库无 shared_leases 表：忽略 */ }
-      } catch { /* 读不到/被锁：由本地租约票据兜底 */ }
+          status = row && typeof row.status === 'string' ? row.status : '';
+        } catch (e) {
+          // 旧库无 shared_leases 表：保持旧兼容；其它读取错误视为无法取得有效租约证据。
+          if (/no such table/i.test(String((e as Error)?.message ?? e))) continue;
+          unreadable = true;
+          continue;
+        }
+        if (status && status !== 'ACTIVE') return { leaseId, status };
+        if (!status) unreadable = true;
+      } catch { /* 暂时不可读（SQLITE_CANTOPEN/BUSY 等）：原票保留暂停重试 */ unreadable = true; }
       finally {
         try { db?.close?.(); } catch { /* ignore */ }
       }
     }
-    return null;
+    return unreadable ? { leaseId, status: 'UNREADABLE' } : null;
   } catch {
     return null;
   }
@@ -2710,6 +2728,7 @@ export function processCoopActionsFile(
     // 首次执行前重读最新权威 actions/hold：若文件已换/出现隔离/相关存档在 Hub 被 hold，则保留冻结不执行。
     let ticketToApply: any = t;
     let latestHubUuid: string | undefined;
+    let leaseProjection: { status: string; leaseId: string; hubUuid: string } | null = null;
     {
       const latestActions = readCoopActionsFile(dataDir);
       if (!latestActions) {
@@ -2719,6 +2738,16 @@ export function processCoopActionsFile(
         };
       }
       latestHubUuid = typeof (latestActions as any).hubUuid === 'string' ? (latestActions as any).hubUuid : undefined;
+      {
+        const pStatus = typeof (latestActions as any).leaseStatus === 'string' ? String((latestActions as any).leaseStatus).trim() : '';
+        if (pStatus) {
+          leaseProjection = {
+            status: pStatus,
+            leaseId: typeof (latestActions as any).leaseId === 'string' ? String((latestActions as any).leaseId).trim() : '',
+            hubUuid: typeof (latestActions as any).leaseHubUuid === 'string' ? String((latestActions as any).leaseHubUuid).trim() : '',
+          };
+        }
+      }
       const latestGuard = evaluateLifeCoopGuard(state, dataDir, { actionsFile: latestActions });
       if (latestGuard.hold) {
         return {
@@ -2745,7 +2774,24 @@ export function processCoopActionsFile(
       }
       ticketToApply = latestTicket;
     }
-    const authoritativeHubLease = evaluateFreshHubLeaseInactive(dataDir, ticketToApply, latestHubUuid);
+    let dbLease: { leaseId: string; status: string } | null = null;
+    try { dbLease = evaluateFreshHubLeaseInactive(dataDir, ticketToApply, latestHubUuid); }
+    catch { dbLease = null; }
+    let authoritativeHubLease = dbLease;
+    // actions 的可选租约投影（执行端 Duo 已同步时存在）：非 ACTIVE 且归属匹配当前票/当前 Hub 时也冻结首次 out/in；
+    // 字段缺失/归属不明不据此放宽，仍由本地租约校验 + 当前权威库只读核验兜底。
+    const projStatus = leaseProjection?.status ?? '';
+    const projLeaseId = leaseProjection?.leaseId ?? '';
+    const projHubUuid = leaseProjection?.hubUuid ?? '';
+    const ticketLeaseId = String(ticketToApply?.leaseId ?? ticketToApply?.preauthEnvelope?.leaseId ?? '').trim();
+    const ticketHubUuid = String(latestHubUuid ?? ticketToApply?.originHubUuid ?? '').trim();
+    if (projStatus && projStatus !== 'ACTIVE' && ticketLeaseId
+      && (!projLeaseId || projLeaseId === ticketLeaseId)
+      && (!projHubUuid || !ticketHubUuid || projHubUuid === ticketHubUuid)) {
+      if (!authoritativeHubLease || authoritativeHubLease.status === 'ACTIVE' || authoritativeHubLease.status === 'UNREADABLE') {
+        authoritativeHubLease = { leaseId: ticketLeaseId, status: projStatus };
+      }
+    }
     try {
       const res = applyCoopTicket(state, ticketToApply, {
         ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration,

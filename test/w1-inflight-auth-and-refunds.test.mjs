@@ -873,6 +873,51 @@ test('旧无时点尾行原样重写/替换/追加空行/清临时行后重启�
   } finally { rmSync(dirDated, { recursive: true, force: true }); }
 });
 
+test('异步发起来源冻结：晚到真人/切 shadow 不改判为人工放行，冻结上限回落按当前余额与在途重核', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'w1-source-freeze-'));
+  const f = await mkWorld({ curiosityDailySpendCap: 60, curiositySingleSpendCap: 30 }, dir);
+  const T = NOW.getTime();
+  try {
+    f.clockRef.now = new Date(T);
+    f.money(80);
+    const st = f.world.state;
+    st.curiosityHeartbeat = {
+      dayKey: '2026-12-27', deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+      lastDeliveredAtMs: T, idleTurnStartedAtMs: T,
+    };
+    st.curiositySpendBuckets = {};
+    st.curiositySpendReservations = [];
+    f.world.curiosityIdleTurnActive = true;
+    f.world.curiosityIdleTurnStartedMs = T;
+
+    const source = f.world.captureSpendSource(new Date(T));
+    assert.equal(source.idle, true, '发起处应冻结为闲暇自主来源');
+    const init = f.world.recheckSpendSource(source, 12, 'freeze-test');
+    assert.equal(init.ok, true, init.reason);
+    assert.equal(init.idle, true);
+    assert.equal(init.authorizedMaxCents, 1200, '自有 80 元、单次 30、15%/留 50 约束下的原授权上限');
+
+    // 冻结上限回落：即使原授权含 12 元，当前并发支出后余额 56 元跌破 50 底线必须拒绝
+    f.money(56);
+    const low = f.world.recheckFrozenSpendSource(source, init.authorizedMaxCents, 12);
+    assert.equal(low.ok, false, '余额 56 再付 12 会跌破 50 底线，不得借原授权放行');
+    // 余额充足时保留原授权，正常回落
+    f.money(86);
+    const enough = f.world.recheckFrozenSpendSource(source, init.authorizedMaxCents, 12);
+    assert.equal(enough.ok, true, enough.reason);
+
+    // 后到真人接管 + 同时切 shadow：只能收紧拒绝，不得改判为人工放行
+    f.world.noteHumanSessionInput(new Date(T + 500));
+    f.world.opts.cfg.curiosityHeartbeatMode = 'shadow';
+    const lateFrozen = f.world.recheckFrozenSpendSource(source, init.authorizedMaxCents, 12);
+    assert.equal(lateFrozen.ok, false);
+    assert.equal(lateFrozen.code, 'COOP_UNTRUSTED_SOURCE');
+    const latePeer = f.world.recheckSpendSource(source, 12, 'freeze-test');
+    assert.equal(latePeer.ok, false);
+    assert.equal(latePeer.code, 'COOP_UNTRUSTED_SOURCE');
+  } finally { await f.cleanup(); }
+});
+
 test('聚会支付身份与旧备货单凭据在状态归一化后保留', () => {
   const ps = normPartyState({
     activeHosted: { partyId: 'pty_a', theme: '茶会', curiositySpendKey: 'party_host:a' },

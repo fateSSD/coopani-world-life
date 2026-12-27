@@ -493,6 +493,96 @@ test('首次执行前读取 Hub 权威租约：shared_leases 非 ACTIVE 时冻�
   }
 });
 
+test('首次执行前 Hub 权威库暂时不可读：未决首执暂停重试不改账不进 ACK，可读后按 ACTIVE/DISSOLVED 恢复，已决重放仍回原票', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-lease-cantopen-'));
+  const hubDir = mkdtempSync(join(tmpdir(), 'coop-lease-cantopen-hub-'));
+  const dbPath = join(hubDir, 'duo-hub.sqlite');
+  try {
+    const { st, id } = mkState('leaseCantOpen', { own: 300 });
+    st.duoCoopStateSeq = 0;
+    st.cookedDishes = [{
+      id: 'chosen', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 7,
+      foodGain: 30, funGain: 8, tier: 'chef', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString(),
+    }];
+    writeFileSync(join(dir, 'duo-coop-save-floors.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1,
+      saves: {
+        [`${id.saveInstanceId}:${id.saveGeneration}`]: {
+          saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration,
+          hubs: { hub1: { hubUuid: 'hub1', hubDir } },
+        },
+      },
+    }));
+    const makeDb = (status) => {
+      try { fs.unlinkSync(dbPath); } catch { /* ignore */ }
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+      const db = new DatabaseSync(dbPath);
+      db.exec('CREATE TABLE shared_leases (lease_id TEXT PRIMARY KEY, status TEXT NOT NULL)');
+      db.prepare('INSERT INTO shared_leases (lease_id, status) VALUES (?, ?)').run('L1', status);
+      db.close();
+    };
+    // 模拟本地权威 SQLite 暂时不可读（无法取得有效租约证据）
+    writeFileSync(dbPath, Buffer.from('not a readable sqlite database'));
+    const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+    const env = envOf(id, { reqId: 'lc1', role: 'initiator', actionType: 'share_meal', amountCents: 0, leaseId: 'L1' });
+    const pa = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { dishName: '番茄鸡蛋汤', itemId: 'chosen' } }, ctx);
+    assert.equal(pa.ok, true, pa.reason);
+    const ticket = ticketFrom(id, 'out', 'opLeaseCantOpen', env, pa, { dishName: '番茄鸡蛋汤', itemId: 'chosen' });
+    writeFileSync(join(dir, 'duo-coop-actions.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, updatedAtMs: NOW.getTime(), hubUuid: 'hub1', roomUuid: 'room1', roomGeneration: 1,
+      effectiveFloor: 0, reconcileHold: false, serviceDate: DATE, tickets: [ticket],
+      ackedTicketIds: [], ackedSeqs: [], ackedReceiptIds: [], ackedReceipts: [],
+    }));
+    assert.ok(writeDuoCoopGuardFile(dir, st, NOW.getTime()));
+    assert.ok(writeDuoCoopReceiptsFile(dir, st, NOW.getTime()));
+
+    const unreadable = processCoopActionsFile(st, dir, ctx);
+    assert.equal(unreadable.hold, true, '权威库不可读且未决首执无法确认租约 ACTIVE 时暂停重试');
+    assert.equal(unreadable.processed, 0);
+    assert.equal(unreadable.receipts.length, 0, '不可读不伪造拒绝回执/不推进 ACK');
+    assert.equal(st.cookedDishes.find((d) => d.id === 'chosen')?.qty, 1);
+    assert.equal(Object.keys(st.duoCoopEscrow ?? {}).length, 0);
+    assert.equal(st.money.ownCash, 300);
+    assert.equal(st.duoCoopOutbox.filter((r) => r.ticketId === ticket.ticketId).length, 0);
+
+    // 可读后 DISSOLVED：仍未 ACTIVE，继续暂停
+    makeDb('DISSOLVED');
+    const stillDissolved = processCoopActionsFile(st, dir, ctx);
+    assert.equal(stillDissolved.hold, true);
+    assert.equal(stillDissolved.processed, 0);
+    assert.equal(Object.keys(st.duoCoopEscrow ?? {}).length, 0);
+
+    // 可读且 ACTIVE，但 actions 的可选租约投影显示 DISSOLVED（归属同票同 Hub）：仅文件桥也能先冻结首执
+    makeDb('ACTIVE');
+    const actionsPath = join(dir, 'duo-coop-actions.json');
+    const actionsWithLease = JSON.parse(readFileSync(actionsPath, 'utf8'));
+    Object.assign(actionsWithLease, { leaseStatus: 'DISSOLVED', leaseId: 'L1', leaseHubUuid: 'hub1' });
+    writeFileSync(actionsPath, JSON.stringify(actionsWithLease));
+    const projectionHold = processCoopActionsFile(st, dir, ctx);
+    assert.equal(projectionHold.hold, true, 'actions 租约投影非 ACTIVE 且归属匹配时应冻结首次 out/in');
+    assert.equal(projectionHold.processed, 0);
+    assert.equal(Object.keys(st.duoCoopEscrow ?? {}).length, 0);
+    // 投影恢复 ACTIVE（或字段缺省）且权威库可读 ACTIVE：同票恢复首执一次
+    actionsWithLease.leaseStatus = 'ACTIVE';
+    writeFileSync(actionsPath, JSON.stringify(actionsWithLease));
+    const resumed = processCoopActionsFile(st, dir, ctx);
+    assert.equal(resumed.hold, false, resumed.reason);
+    assert.equal(resumed.processed, 1, resumed.reason);
+    assert.equal(Object.keys(st.duoCoopEscrow ?? {}).length, 1);
+    const escrowAfter = structuredClone(st.duoCoopEscrow);
+
+    // 已决重放：即使权威库再次不可读也按既有决定/回执回放，不重复扣菜或覆盖托管
+    writeFileSync(dbPath, Buffer.from('cannot open again'));
+    const replay = processCoopActionsFile(st, dir, ctx);
+    assert.equal(replay.hold, false, replay.reason);
+    assert.deepEqual(st.duoCoopEscrow, escrowAfter, '已决重放不得二次扣菜或修改托管');
+    assert.equal(st.cookedDishes.find((d) => d.id === 'chosen')?.qty ?? 0, 0, '已决重放不得再扣菜');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(hubDir, { recursive: true, force: true });
+  }
+});
+
 test('P1 业务硬核验：拼桌社交完食才加且第三餐不再加、城市不符拒；礼赠同 ID 食材不碰撞；互助宠/菜地缺省安全拒绝', () => {
   // 拼桌：目标方在兰州；社交 +4 在完食时结算
   const { st, id } = mkState('mealT', { partner: 'duoA', own: 300, allowance: 0 });

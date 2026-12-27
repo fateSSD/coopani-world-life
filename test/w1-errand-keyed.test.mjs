@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hubCreateErrandKeyed, hubGetErrandKeyed, hubGetHealthCapabilities } from '../src/hub-client.ts';
-import { normFarmHelper, refundExpiredErrand, runFarmHelperCatchup } from '../src/ranch.ts';
+import {
+  normFarmHelper, refundExpiredErrand, runFarmHelperCatchup, estimateNeighborErrandFeedCents,
+  applyNeighborErrandCompleted, applyBuyAnimal,
+} from '../src/ranch.ts';
 import { freshState } from '../src/state.ts';
 
 const REC = {
@@ -101,7 +104,7 @@ test('GET /health data.capabilities 仅严格布尔 true 视为支持：两项�
   const calls = [];
   let next = null;
   globalThis.fetch = async (input, init = {}) => {
-    calls.push({ url: String(input), method: init.method || 'GET', cache: init.cache, headers: new Headers(init.headers) });
+    calls.push({ url: String(input), method: init.method || 'GET', cache: init.cache, redirect: init.redirect, headers: new Headers(init.headers) });
     if (typeof next === 'function') return next();
     return next;
   };
@@ -113,6 +116,7 @@ test('GET /health data.capabilities 仅严格布尔 true 视为支持：两项�
     assert.deepEqual(both.capabilities, { marketTradeCapped: true, errandsKeyed: true });
     assert.equal(calls.at(-1).url, 'https://hub.invalid/health');
     assert.equal(calls.at(-1).cache, 'no-store');
+    assert.equal(calls.at(-1).redirect, 'manual', '健康探测禁止跟随 302/307 到其他目标服');
     assert.equal(calls.at(-1).headers.get('authorization'), null, '健康检查免鉴权');
 
     // 两项能力独立
@@ -144,7 +148,7 @@ test('GET /health data.capabilities 仅严格布尔 true 视为支持：两项�
     const badEnvelopes = [
       ['root', { ok: true, capabilities: fullCaps }],
       ['nullRoot', { ok: true, data: null, capabilities: fullCaps }],
-      ['noOk', { data: fullCaps }],
+      ['noOk', { data: { capabilities: fullCaps } }],
       ['stringOk', { ok: 'false', data: { capabilities: fullCaps } }],
       ['zeroOk', { ok: 0, data: { capabilities: fullCaps } }],
       ['nullOk', { ok: null, data: { capabilities: fullCaps } }],
@@ -163,6 +167,19 @@ test('GET /health data.capabilities 仅严格布尔 true 视为支持：两项�
     assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: false, errandsKeyed: false });
     next = () => new Response(null, { status: 204 });
     assert.deepEqual((await hubGetHealthCapabilities('https://hub.invalid')).capabilities, { marketTradeCapped: false, errandsKeyed: false });
+
+    // 302/307 跳转到另一目标服：manual 不跟随，跳转响应按未知/不支持处理（不回落 Location 上的真能力）
+    for (const status of [302, 307]) {
+      let redirected = false;
+      next = () => {
+        if (redirected) return health(fullCaps);
+        redirected = true;
+        return new Response(null, { status, headers: { location: 'https://other.invalid/health' } });
+      };
+      const r = await hubGetHealthCapabilities('https://hub.invalid');
+      assert.equal(r.ok, false, `HTTP ${status} 不得当作能力成功`);
+      assert.deepEqual(r.capabilities, { marketTradeCapped: false, errandsKeyed: false }, `HTTP ${status} 不得跟随到另一服`);
+    }
 
     // 不缓存：同一地址两次探测按本次响应变化（不沿用旧值）
     const before = calls.length;
@@ -234,4 +251,100 @@ test('keyed 跨日/到期仅服务器终态或原子取消退预扣，不叠扣�
   delete legacy.farmHelper.pendingErrand.requestKey;
   assert.equal(refundExpiredErrand(legacy, next)?.refunded, 6);
   assert.equal(legacy.farmHelper.pendingErrand, null);
+});
+
+test('委托饲料费总承诺：签单保留可预见饲料预占，完成按实扣核销原日桶、自喂/取消释放余量，跨日覆盖日不叠扣', () => {
+  const now = new Date('2026-12-27T15:00:00+08:00');
+  const day = '2026-12-27';
+  const mkRanch = () => {
+    const st = freshState(now);
+    st.home.tier = 'old'; st.rentLastDay = '2026-12-28';
+    st.money.ownCash = 400; st.money.allowanceCash = 500; st.money.cash = 900;
+    const buy = applyBuyAnimal(st, 'hen', now, { byUser: true });
+    assert.ok(buy.ok, buy.reason);
+    buy.pen.fedDay = '';
+    return st;
+  };
+  const st = mkRanch();
+  const est = estimateNeighborErrandFeedCents(st, now);
+  assert.ok(est > 0, '未喂栏位应计入可预见饲料承诺');
+  const total = 600 + est;
+  st.curiositySpendBuckets = { [day]: 600 };
+  st.curiositySpendReservations = [{
+    reservationId: 'errandreq:req1', dateKey: day, amountCents: total, remainingCents: est, consumedCents: 600,
+    status: 'active', ownOnly: true, createdAtMs: now.getTime(), updatedAtMs: now.getTime(),
+    scope: 'farm_errand_post', opId: 'req1', walletDebited: true,
+  }];
+  st.farmHelper.pendingErrand = {
+    stallId: 'err_feed', day, mode: 'care', wage: 6, minutes: 17,
+    postedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 6 * 3600_000).toISOString(),
+    requestKey: 'req1', reservationId: 'errandreq:req1', originDateKey: day,
+  };
+  const beforeOwn = st.money.ownCash;
+  const comp = applyNeighborErrandCompleted(st, '街坊', now, { stallId: 'err_feed' });
+  assert.equal(comp.feedPaid * 100, est, '实际饲料费按原日预占核销');
+  assert.equal(st.money.ownCash, beforeOwn - comp.feedPaid);
+  assert.equal(st.curiositySpendBuckets[day], 600 + est, '饲料实扣计入原消费日桶');
+  assert.ok(['settled', 'released'].includes(st.curiositySpendReservations.find((r) => r.reservationId === 'errandreq:req1')?.status ?? ''), '余量预占核销/释放，无残留 active');
+  assert.equal(st.curiositySpendOps?.['errand-feed:err_feed']?.cents, est);
+  assert.equal(st.farmHelper.pendingErrand, null);
+
+  // 自喂/无需喂食：完成不扣饲料，余量预占释放且原日桶不变
+  const stSelf = mkRanch();
+  stSelf.ranch.pens[0].fedDay = day;
+  assert.equal(estimateNeighborErrandFeedCents(stSelf, now), 0, '已自喂不再计饲料承诺');
+  stSelf.curiositySpendBuckets = { [day]: 600 };
+  stSelf.curiositySpendReservations = [{
+    reservationId: 'errandreq:req2', dateKey: day, amountCents: 800, remainingCents: 200, consumedCents: 600,
+    status: 'active', ownOnly: true, createdAtMs: now.getTime(), updatedAtMs: now.getTime(),
+    scope: 'farm_errand_post', opId: 'req2', walletDebited: true,
+  }];
+  stSelf.farmHelper.pendingErrand = {
+    stallId: 'err_self', day, mode: 'care', wage: 6, minutes: 17,
+    postedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 6 * 3600_000).toISOString(),
+    requestKey: 'req2', reservationId: 'errandreq:req2', originDateKey: day,
+  };
+  const selfComp = applyNeighborErrandCompleted(stSelf, '街坊', now, { stallId: 'err_self' });
+  assert.equal(selfComp.feedPaid, 0);
+  assert.equal(stSelf.curiositySpendBuckets[day], 600, '未消费的饲料预占释放，不凭空计入原日桶');
+  assert.equal(stSelf.curiositySpendReservations.find((r) => r.reservationId === 'errandreq:req2')?.status, 'released');
+
+  // 取消/过期：原票退回工钱并释放余量预占（工钱原桶冲正由世界层按原单凭据处理一次）
+  const stCancel = mkRanch();
+  stCancel.money.spent = 6;
+  stCancel.curiositySpendBuckets = { [day]: 600 };
+  stCancel.curiositySpendReservations = [{
+    reservationId: 'errandreq:req3', dateKey: day, amountCents: 800, remainingCents: 200, consumedCents: 600,
+    status: 'active', ownOnly: true, createdAtMs: now.getTime(), updatedAtMs: now.getTime(),
+    scope: 'farm_errand_post', opId: 'req3', walletDebited: true,
+  }];
+  stCancel.farmHelper.pendingErrand = {
+    stallId: 'err_cancel', day, mode: 'care', wage: 6, minutes: 17,
+    postedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 6 * 3600_000).toISOString(),
+    requestKey: 'req3', reservationId: 'errandreq:req3', originDateKey: day,
+  };
+  const beforeCancelOwn = stCancel.money.ownCash;
+  assert.equal(refundExpiredErrand(stCancel, now, { force: true })?.refunded, 6);
+  assert.equal(stCancel.curiositySpendReservations.find((r) => r.reservationId === 'errandreq:req3')?.status, 'released');
+  assert.equal(stCancel.money.ownCash, beforeCancelOwn + 6);
+  assert.equal(stCancel.money.spent, 0);
+
+  // 跨日已完成委托：昨日的委托日不再被本地帮手补做扣 12；今日仍受未终结委托占用
+  const cross = freshState(new Date('2026-12-22T15:00:00+08:00'));
+  cross.home.tier = 'old'; cross.rentLastDay = '2026-12-28';
+  cross.money.ownCash = 382; cross.money.allowanceCash = 500; cross.money.cash = 882;
+  cross.farmHelper.mode = 'care'; cross.farmHelper.dailyWage = 12; cross.farmHelper.lastRunDay = '2026-12-22';
+  cross.farm.plots = [{
+    id: 'p1', seedId: 'scallion', name: '香葱', plantedAt: '2026-12-22T07:00:00.000Z',
+    matureAt: '2026-12-25T07:00:00.000Z', wateredAt: '', wateredDay: '', waterCount: 0,
+    baseYield: 2, solarBonus: false, source: 'home',
+  }];
+  cross.farmHelper.pendingErrand = {
+    stallId: 'err_cross', day: '2026-12-23', mode: 'care', wage: 6, minutes: 17,
+    postedAt: '2026-12-23T14:55:00.000Z', expiresAt: '2026-12-23T20:55:00.000Z', requestKey: 'req_cross',
+  };
+  const midnight = new Date('2026-12-24T00:03:00+08:00');
+  assert.equal(runFarmHelperCatchup(cross, midnight), null, '跨日待核委托覆盖日与今日不叠扣本地工资');
+  assert.equal(cross.money.ownCash, 382);
+  assert.equal(cross.farm.plots[0].wateredDay, '');
 });
