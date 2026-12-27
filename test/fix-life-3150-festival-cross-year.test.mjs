@@ -216,7 +216,7 @@ test('2027-01-02 图鉴/菜单/门禁一致：跨年组开放、窗口不拼明�
     assert.doesNotMatch(browse, /当前可做|距今 \d+ 天|363 天/);
     const detail = buildFestivalBrowseText(world.state, '2027-01-02', 'new_years_eve');
     assert.match(detail, /【节庆菜谱详情 · 跨年夜（new_years_eve）· 本节 7 道 \/ 全年独立共 149 道】/);
-    assert.match(detail, /^节庆组窗口：12-30～01-01（本节庆窗口未开，组内跨节共享菜开放中）$/m);
+    assert.match(detail, /^节庆组窗口：12-30～01-01（本节庆窗口已闭，组内跨节共享菜开放中）$/m);
     assert.match(detail, /^跨节共享菜窗口：12-30～01-02（跨节共享菜开放中，共 2 道）$/m);
     assert.match(detail, /跨年十二颗紫葡萄许愿饮\[家常\]\[材料齐·可做\]（菜窗 12-30～01-02·跨节:跨年夜\/元旦）/);
     assert.match(detail, /跨年清汤荞麦长寿面\[家常\]\[缺料待备\]/);
@@ -259,7 +259,7 @@ test('2027-02-06 北方小年/南方小年/除夕组状态一致，且 2029-12-2
     assert.match(browse, /◆ 除夕\(chuxi\) 12道｜节窗02-03～02-05\[本节已闭\]｜跨节菜窗01-29～02-01 \/ 02-03～02-14\[跨节开放\d+道\]/);
     const detailChuxi = buildFestivalBrowseText(world.state, '2027-02-06', 'chuxi');
     assert.match(detailChuxi, /【节庆菜谱详情 · 除夕（chuxi）· 本节 12 道 \/ 全年独立共 149 道】/);
-    assert.match(detailChuxi, /^节庆组窗口：02-03～02-05（本节庆窗口未开，组内跨节共享菜开放中）$/m);
+    assert.match(detailChuxi, /^节庆组窗口：02-03～02-05（本节庆窗口已闭，组内跨节共享菜开放中）$/m);
     assert.match(detailChuxi, /^跨节共享菜窗口：01-29～02-01 \/ 02-03～02-14（跨节共享菜开放中，共 12 道）$/m);
     assert.doesNotMatch(browse, /当前可做|距今 \d+ 天|2028|01-18|01-19/);
     assert.doesNotMatch(detailChuxi, /2028|01-18|01-19/);

@@ -1596,6 +1596,10 @@ export function resolveRecipeInCatalog(
   if (idHits.length > 1) {
     return { status: 'ambiguous', query: rawQuery, layer: 'explicit_id', candidates: idHits.map(toCandidate) };
   }
+  // 格式明确的命名空间配方 ID（mod:<modId>:<localId>）只允许按完整 ID 命中，未命中直接拒绝，绝不降级做别名/模糊包含匹配。
+  if (/^mod:[^:\s]+:\S+$/i.test(rawQuery)) {
+    return { status: 'not_found', query: rawQuery };
+  }
 
   const qNorm = normRecipeNameKey(rawQuery);
   if (!qNorm) return { status: 'not_found', query: rawQuery };
@@ -1653,11 +1657,9 @@ export function formatAmbiguousRecipeReason(
   res: Extract<ResolveRecipeResult, { status: 'ambiguous' }>,
 ): string {
   const listTxt = res.candidates
-    .slice(0, 8)
     .map((c) => `「${c.name}」[${c.sourceLabel} · id:${c.id}]`)
     .join('；');
-  const more = res.candidates.length > 8 ? ` 等共 ${res.candidates.length} 项` : '';
-  return `菜名「${res.query}」匹配到多道菜谱，本次未扣料未扣钱未耗体力：${listTxt}${more}。请改用精确 id:<菜谱id> 重新点选。`;
+  return `菜名「${res.query}」匹配到多道菜谱，本次未扣料未扣钱未耗体力：${listTxt}。请改用精确 id:<菜谱id> 重新点选。`;
 }
 
 export function findExactRecipe(q: string, list: readonly CatalogRecipeDef[] = RECIPES): RecipeDef | null {
@@ -2108,6 +2110,11 @@ export function applyCookRecipe(
     const yieldQty = noodleActive ? applyYieldBonus(2, noodleRaw) : 2;
     const storeEnergyCost = Math.max(1, Math.round(6 * Math.max(0.5, 1 - (effPassives.loadRelief ?? 0))));
     state.vitals.energy = Math.max(0, state.vitals.energy - storeEnergyCost);
+    const customStoredRecipe = Boolean(
+      (recipe as CatalogRecipeDef).modId
+      || (recipe as CatalogRecipeDef).nsId
+      || /^mod:/i.test(String(recipe.id || '')),
+    );
     const cookedDish: Omit<CookedDishItem, 'id'> = {
       recipeId: recipe.id,
       name: recipe.name,
@@ -2121,6 +2128,7 @@ export function applyCookRecipe(
       quality: cookQual.id,
       qualityLabel: cookQual.label,
       cookedAt: now.toISOString(),
+      ...(customStoredRecipe ? { customRecipe: true } : {}),
     };
     const storeMins = beginCraftActivity(state, {
       pendingCraft: {
@@ -2279,37 +2287,74 @@ export function applyEatCookedDish(
   }
   const qRank = (qual?: string) => (qual === 'exquisite' ? 3 : qual === 'fine' ? 2 : qual === 'good' ? 1 : 0);
   const allDishRecipes = buildFullOfficialDishCatalog();
-  const resolveLegacyRecipe = (query: string): RecipeDef | null => {
-    const res = resolveRecipeInCatalog(query, allDishRecipes);
-    return res.status === 'matched' ? res.recipe : null;
+  const isModNamespaceStored = (d: CookedDishItem): boolean => /^mod:/i.test(String(d.recipeId || '').trim());
+  const isProtectedStoredDish = (d: CookedDishItem): boolean => d.customRecipe === true || isModNamespaceStored(d);
+  // 旧名映射仅用于身份可确定的官方成品菜：命名空间 mod: / 自创标记库存绝不按名称反查官方菜谱。
+  const resolveOfficialStoredRecipe = (d: CookedDishItem): RecipeDef | null => {
+    if (isProtectedStoredDish(d)) return null;
+    const byId = resolveRecipeInCatalog(String(d.recipeId || ''), allDishRecipes);
+    if (byId.status === 'matched' && byId.layer !== 'fuzzy') return byId.recipe;
+    const byName = resolveRecipeInCatalog(String(d.name || ''), allDishRecipes);
+    if (byName.status === 'matched' && byName.layer !== 'fuzzy') return byName.recipe;
+    return null;
   };
-  const rawQ = String(dishQuery || '').trim().toLowerCase();
+  const rawTrimmed = String(dishQuery || '').trim();
+  const lowerRaw = rawTrimmed.toLowerCase();
   // 旧动作名 eat_dish 作为老档查询别名：等价于老版不传菜名（从成品菜格里选一份热吃）
-  const q = rawQ === 'eat_dish' ? '' : rawQ;
-  const qRecipe = q ? resolveLegacyRecipe(q) : null;
+  const q = lowerRaw === 'eat_dish' ? '' : lowerRaw;
+  const explicitIdMatch = /^id:\s*(.+)$/i.exec(rawTrimmed);
+  const explicitDishId = explicitIdMatch ? explicitIdMatch[1].trim() : '';
+  const explicitDishIdLower = explicitDishId.toLowerCase();
+  const explicitOfficialTarget = explicitDishId
+    ? (() => {
+        const res = resolveRecipeInCatalog(`id:${explicitDishId}`, allDishRecipes);
+        return res.status === 'matched' ? res.recipe : null;
+      })()
+    : null;
+  const qRecipeHit = !explicitDishId && q
+    ? (() => {
+        const res = resolveRecipeInCatalog(q, allDishRecipes);
+        return res.status === 'matched' ? res.recipe : null;
+      })()
+    : null;
+  // 显式 ID 只按目标 ID 命中：绝不退回同名匹配；历史旧名仅允许命中身份确定的官方成品菜。
+  const matchesExplicitId = (d: CookedDishItem): boolean => {
+    if (d.qty <= 0) return false;
+    const ridLower = String(d.recipeId || '').trim().toLowerCase();
+    if (ridLower === explicitDishIdLower) return true;
+    if (isProtectedStoredDish(d)) return false;
+    if (explicitOfficialTarget) {
+      const stored = resolveOfficialStoredRecipe(d);
+      if (stored && stored.id === explicitOfficialTarget.id) return true;
+    }
+    return false;
+  };
   const dishMatchesQuery = (d: CookedDishItem): boolean => {
+    if (d.qty <= 0) return false;
+    if (!q) return true;
+    if (isModNamespaceStored(d)) {
+      // 明确保护 mod: 库存：只认完整 recipeId；官方同名/别名/ID 查询绝不误扣个人或工坊成品菜。
+      if (String(d.recipeId || '').trim().toLowerCase() === q) return true;
+      return !qRecipeHit && String(d.name || '').trim().toLowerCase() === q;
+    }
     if (d.customRecipe) {
       // 自定义配方绝不按菜名/别名反查标准 RECIPES
-      if (!q) return true;
       return d.name.toLowerCase() === q || d.recipeId.toLowerCase() === q || d.name.toLowerCase().includes(q);
     }
-    if (!q) return true;
     if (d.name.toLowerCase() === q || d.recipeId.toLowerCase() === q) return true;
-    const dishRecipe = resolveLegacyRecipe(d.recipeId) ?? resolveLegacyRecipe(d.name);
-    if (qRecipe && dishRecipe) return dishRecipe.id === qRecipe.id;
-    if (!qRecipe) return d.name.toLowerCase().includes(q);
-    const qNames = [qRecipe.id, qRecipe.name, ...qRecipe.aliases].map((x) => x.toLowerCase());
-    const dNames = [d.name, d.recipeId].map((x) => x.toLowerCase());
-    return dNames.some((dn) => qNames.some((qn) => dn === qn || dn.includes(qn)));
+    const dishRecipe = resolveOfficialStoredRecipe(d);
+    if (qRecipeHit) return Boolean(dishRecipe && dishRecipe.id === qRecipeHit.id);
+    return d.name.toLowerCase().includes(q);
   };
+  const exactPriorityKey = explicitDishId ? explicitDishIdLower : q;
   const matching = opts.exactDishId
     ? dishes.filter((d) => d.id === opts.exactDishId && d.qty > 0)
     : dishes
-      .filter((d) => d.qty > 0 && dishMatchesQuery(d))
+      .filter((d) => d.qty > 0 && (explicitDishId ? matchesExplicitId(d) : dishMatchesQuery(d)))
       .sort((a, b) => {
-        if (q) {
-          const ae = a.name.toLowerCase() === q || a.recipeId.toLowerCase() === q ? 0 : 1;
-          const be = b.name.toLowerCase() === q || b.recipeId.toLowerCase() === q ? 0 : 1;
+        if (exactPriorityKey) {
+          const ae = a.name.toLowerCase() === exactPriorityKey || a.recipeId.toLowerCase() === exactPriorityKey ? 0 : 1;
+          const be = b.name.toLowerCase() === exactPriorityKey || b.recipeId.toLowerCase() === exactPriorityKey ? 0 : 1;
           if (ae !== be) return ae - be;
         }
         return qRank(b.quality) - qRank(a.quality);
@@ -2337,18 +2382,17 @@ export function applyEatCookedDish(
   }
   const effectiveAllocation = validatedMealAllocation ?? (skipMealBuff ? undefined : target.mealAllocation);
 
-  const matchedDishRecipe = target.customRecipe
-    ? null
-    : (resolveLegacyRecipe(target.recipeId) ?? resolveLegacyRecipe(target.name));
-  const effectRecipeId = target.customRecipe ? target.recipeId : (matchedDishRecipe?.id ?? target.recipeId);
+  const protectedTarget = isProtectedStoredDish(target);
+  const matchedDishRecipe = protectedTarget ? null : resolveOfficialStoredRecipe(target);
+  const effectRecipeId = protectedTarget ? target.recipeId : (matchedDishRecipe?.id ?? target.recipeId);
   const mealPlan = skipMealBuff
     ? null
     : buildMealPendingReward(state, {
       recipeKey: effectRecipeId,
-      name: target.customRecipe ? target.name : (matchedDishRecipe?.name ?? target.name),
+      name: protectedTarget ? target.name : (matchedDishRecipe?.name ?? target.name),
       tier: dishTier,
       quality: dishQuality,
-      ...(target.customRecipe
+      ...(protectedTarget
         ? (target.cuisineId ? { cuisineId: target.cuisineId } : {})
         : ((matchedDishRecipe?.cuisineId ?? target.cuisineId) ? { cuisineId: (matchedDishRecipe?.cuisineId ?? target.cuisineId) } : {})),
       baseEnergyGain: target.energyGain ?? 0,

@@ -486,17 +486,24 @@ export interface FestivalWindowInfo {
   closeDateKey: string;
   windowText: string;
   festivalNames: string[];
+  phase: 'active' | 'before' | 'after' | 'unknown';
 }
 
 /**
- * 计算给定 festivalIds 在 dateKey 口径下的最近/当前开放日期窗口（纯整数 UTC，零 Intl）。
- * 窗口展示取离 dateKey 最近的一届（防止跨年时把下一届窗口与当前届拼在一起）；
- * daysLeft 始终以节日本日为基准，窗口开放中为 0。
+ * 计算给定 festivalIds 在 dateKey 口径下的开放日期窗口（纯整数 UTC，零 Intl）。
+ * - 有节庆处于窗口内：取当前届窗口（跨节组合按最近窗口合并，daysLeft=0）；
+ * - 全部未开：取各自下一届未来窗口，与 daysLeft 指向的下一正日保持同一年度一致；
+ * - 表尾无未来届时回退最近一届（daysLeft=999，文案显示待更新）。
  */
-export function resolveFestivalWindowForIds(festivalIds: readonly string[], dateKey: string): FestivalWindowInfo {
+export function resolveFestivalWindowForIds(
+  festivalIds: readonly string[],
+  dateKey: string,
+  opts: { preferClosedWindow?: boolean } = {},
+): FestivalWindowInfo {
   const parsed = parseDateKey(dateKey);
   const year = parsed ? parsed[0] : 2027;
   const activeSet = new Set<string>(resolveActiveFestivals(dateKey).map((h) => h.def.id));
+  const callActive = festivalIds.some((id) => activeSet.has(id));
   const ranges: Array<{ start: string; end: string; name: string }> = [];
   let isActive = false;
   let minFutureDays = Infinity;
@@ -506,7 +513,7 @@ export function resolveFestivalWindowForIds(festivalIds: readonly string[], date
     const table = FESTIVAL_DATES[def.id];
     if (!table) continue;
     if (activeSet.has(def.id)) isActive = true;
-    const occs: Array<{ start: string; end: string; dTarget: number; dist: number; active: boolean }> = [];
+    const occs: Array<{ start: string; end: string; dStart: number; dTarget: number; dist: number; active: boolean }> = [];
     for (const y of [year - 2, year - 1, year, year + 1, year + 2]) {
       const target = table[y];
       if (!target) continue;
@@ -518,17 +525,24 @@ export function resolveFestivalWindowForIds(festivalIds: readonly string[], date
       if (!Number.isFinite(dStart) || !Number.isFinite(dEnd) || !Number.isFinite(dTarget)) continue;
       const active = dStart <= 0 && dEnd >= 0;
       const dist = dStart > 0 ? dStart : (dEnd < 0 ? -dEnd : 0);
-      occs.push({ start, end, dTarget, dist, active });
+      occs.push({ start, end, dStart, dTarget, dist, active });
       if (dTarget > 0 && dTarget < minFutureDays) minFutureDays = dTarget;
     }
     if (!occs.length) continue;
     if (occs.some((o) => o.active)) isActive = true;
-    occs.sort((a, b) => a.dist - b.dist || Math.abs(a.dTarget) - Math.abs(b.dTarget) || a.start.localeCompare(b.start));
-    const chosen = occs[0]!;
-    ranges.push({ start: chosen.start, end: chosen.end, name: def.name });
+    let chosen = occs.find((o) => o.active);
+    if (!chosen && !callActive && !opts.preferClosedWindow) {
+      const future = occs.filter((o) => o.dStart > 0).sort((a, b) => a.dStart - b.dStart || a.dTarget - b.dTarget);
+      if (future.length) chosen = future[0];
+    }
+    if (!chosen) {
+      const nearest = [...occs].sort((a, b) => a.dist - b.dist || Math.abs(a.dTarget) - Math.abs(b.dTarget) || a.start.localeCompare(b.start));
+      chosen = nearest[0];
+    }
+    ranges.push({ start: chosen!.start, end: chosen!.end, name: def.name });
   }
   if (!ranges.length) {
-    return { isActive: false, daysLeft: 999, openDateKey: '', closeDateKey: '', windowText: '', festivalNames: [] };
+    return { isActive: false, daysLeft: 999, openDateKey: '', closeDateKey: '', windowText: '', festivalNames: [], phase: 'unknown' };
   }
   // 合并重叠/连续窗口以形成简洁可读的 MM-DD～MM-DD
   ranges.sort((a, b) => a.start.localeCompare(b.start));
@@ -546,7 +560,12 @@ export function resolveFestivalWindowForIds(festivalIds: readonly string[], date
   const openDateKey = merged[0]!.start;
   const closeDateKey = merged[merged.length - 1]!.end;
   const windowText = merged.map((m) => (m.start === m.end ? fmtShortMd(m.start) : `${fmtShortMd(m.start)}～${fmtShortMd(m.end)}`)).join(' / ');
-  return { isActive, daysLeft: minDays, openDateKey, closeDateKey, windowText, festivalNames: names };
+  let phase: FestivalWindowInfo['phase'];
+  if (isActive) phase = 'active';
+  else if (diffDateKeys(openDateKey, dateKey) > 0) phase = 'before';
+  else if (diffDateKeys(dateKey, closeDateKey) > 0) phase = 'after';
+  else phase = 'unknown';
+  return { isActive, daysLeft: minDays, openDateKey, closeDateKey, windowText, festivalNames: names, phase };
 }
 
 export function describeFestivalWindowForIds(festivalIds: readonly string[], dateKey: string): string {

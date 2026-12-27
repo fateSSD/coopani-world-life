@@ -465,9 +465,27 @@ test('5. 全年 23 节庆 149 道（旧 29 保留 + 每节 ≥7 + 冬至/元宵�
   assert.equal(new Set(FESTIVAL_RECIPES.map((r) => r.id)).size, 149);
   const existingIds = new Set([...RECIPES, ...DLC_CUISINE_RECIPES].map((r) => r.id));
   const existingNames = new Set([...RECIPES, ...DLC_CUISINE_RECIPES].map((r) => r.name));
+  const edibleAnimalIds = new Set(
+    ANIMALS.flatMap((a) => [
+      [a.cycleProductId, a.cycleProductKind],
+      [a.harvestProductId, a.harvestProductKind],
+    ])
+      .filter(([id, kind]) => Boolean(id) && kind !== 'craft_mat')
+      .map(([id]) => id),
+  );
+  const craftAnimalIds = new Set(
+    ANIMALS.flatMap((a) => [
+      [a.cycleProductId, a.cycleProductKind],
+      [a.harvestProductId, a.harvestProductKind],
+    ])
+      .filter(([id, kind]) => Boolean(id) && kind === 'craft_mat')
+      .map(([id]) => id),
+  );
+  assert.equal(edibleAnimalIds.size, 19);
+  assert.deepEqual([...craftAnimalIds].sort(), ['beeswax', 'goose_down', 'pearl', 'rabbit_fur', 'silk_cocoon', 'wool']);
   const validIngredients = new Set([
     ...SEEDS.map((s) => s.id),
-    ...ANIMALS.flatMap((a) => [a.cycleProductId, a.harvestProductId].filter(Boolean)),
+    ...edibleAnimalIds,
     'chestnut', 'lily_dry', 'sweet_sauce', 'spice_pack',
   ]);
   for (const r of FESTIVAL_RECIPES) {

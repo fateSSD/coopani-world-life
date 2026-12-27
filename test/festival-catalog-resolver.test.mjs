@@ -280,6 +280,50 @@ test('③ 显式 ID 优先：个人菜以另一配方 id/nsId 为菜名也不截
   }
 });
 
+test('③b 格式明确的 mod: 命名空间配方 ID 未命中禁止模糊降级/别名误配（停用 dbcoff 包回归）', () => {
+  const now = new Date('2027-07-11T12:00:00+08:00');
+  // 个人笔记本 p1 含本地别名 p1；停用包 dbcoff:p1 不在目录中，传 mod:dbcoff:p1 绝不能因包含 p1 误做个人菜
+  const personal = makePersonal('p1', '冬至赤豆甜粥', { aliases: ['p1'] });
+  const catalog = buildFullOfficialDishCatalog([personal]);
+  assert.equal(resolveRecipeInCatalog('p1', catalog).recipe?.id, personal.nsId, '本地别名 p1 仍应精确命中自身');
+  for (const q of ['mod:dbcoff:p1', 'id:mod:dbcoff:p1']) {
+    const res = resolveRecipeInCatalog(q, catalog);
+    assert.equal(res.status, 'not_found', `${q} 必须拒绝，不得模糊降级命中个人菜`);
+    const st = freshState(now);
+    st.money.cash = 500;
+    st.money.ownCash = 500;
+    st.vitals.energy = 80;
+    st.pantry = makePantry(['scallion']);
+    const before = snapshotForZeroDiff(st);
+    const r = applyCookRecipe(st, q, 'store', now, { customRecipes: catalog });
+    assert.equal(r.ok, false, `${q} 制作必须拒绝`);
+    assert.match(r.reason ?? '', /没找到叫/);
+    assert.equal(snapshotForZeroDiff(st), before, `${q} 拒绝后葱/钱/体力/活动/成品格零变化`);
+  }
+  const own = resolveRecipeInCatalog(`id:${personal.nsId}`, catalog);
+  assert.equal(own.status, 'matched');
+  assert.equal(own.recipe.id, personal.nsId);
+});
+
+test('③c 多同名候选拒绝信息不截断：10 个同名候选全部列出精确 id（不遗漏工坊/个人）', () => {
+  const official = FESTIVAL_RECIPES.find((r) => r.name === '冬至赤豆甜粥');
+  assert.ok(official);
+  const extras = [
+    makePersonal('same10_self', '冬至赤豆甜粥'),
+    ...Array.from({ length: 8 }, (_, i) => makePersonal(`same10_ws_${i}`, '冬至赤豆甜粥')),
+  ];
+  const catalog = buildFullOfficialDishCatalog(extras);
+  const res = resolveRecipeInCatalog('冬至赤豆甜粥', catalog);
+  assert.equal(res.status, 'ambiguous');
+  assert.equal(res.candidates.length, 10);
+  const reason = formatAmbiguousRecipeReason(res);
+  assert.equal(reason.length > 0, true);
+  for (const c of res.candidates) {
+    assert.ok(reason.includes(`id:${c.id}`), `候选 ${c.id} 的精确 id 不得被截断`);
+    assert.ok(reason.includes(c.sourceLabel));
+  }
+});
+
 test('④ 旧 107 正名 + 270 唯一旧别名全量往返、4 正名 + 5 别名旧撞车修复、149 道新菜逐项往返、旧键零抢占', () => {
   const oldFest = FESTIVAL_RECIPES.filter((r) => OLD_29_IDS.includes(r.id));
   const oldAll = [...RECIPES, ...DLC_CUISINE_RECIPES, ...oldFest];

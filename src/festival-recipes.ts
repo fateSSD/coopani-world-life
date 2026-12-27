@@ -3105,6 +3105,8 @@ export interface FestivalAtlasGroup {
   festivalWindowText: string;
   festivalDaysLeft: number;
   festivalOpen: boolean;
+  /** 本节自身窗口相对 dateKey 的阶段：开放中 / 尚未开始 / 已结束 / 历法待更新 */
+  festivalPhase: 'active' | 'before' | 'after' | 'unknown';
   /** 组内跨节共享菜综合窗口（无跨节共享菜时为空串） */
   sharedWindowText: string;
   sharedOpen: boolean;
@@ -3157,11 +3159,15 @@ export function buildFestivalAtlasGroups(
         for (const fid of r.festivalIds ?? []) sharedFestivalIdSet.add(fid);
       }
     }
-    const festWin = resolveFestivalWindowForIds([def.id], dateKey);
+    const nearestFestWin = resolveFestivalWindowForIds([def.id], dateKey, { preferClosedWindow: true });
     const sharedWin = sharedFestivalIdSet.size > 0
       ? resolveFestivalWindowForIds([...sharedFestivalIdSet], dateKey)
       : null;
     const openSharedDishCount = recipes.filter((r) => r.festivalIds.length > 1 && r.openForCooking).length;
+    // 本节刚闭但有跨节共享菜在开：保留刚结束的本节窗口并标「本节已闭」；无共享在开则取下一届未来窗口与倒计时保持一致。
+    const festWin = !nearestFestWin.isActive && nearestFestWin.phase === 'after' && openSharedDishCount === 0
+      ? resolveFestivalWindowForIds([def.id], dateKey)
+      : nearestFestWin;
     const hasCrossFestivalOpenDishes = !festWin.isActive && openSharedDishCount > 0;
     const openForCooking = festWin.isActive || recipes.some((r) => r.openForCooking);
     return {
@@ -3171,6 +3177,7 @@ export function buildFestivalAtlasGroups(
       festivalWindowText: festWin.windowText,
       festivalDaysLeft: festWin.daysLeft,
       festivalOpen: festWin.isActive,
+      festivalPhase: festWin.phase,
       sharedWindowText: sharedWin ? sharedWin.windowText : '',
       sharedOpen: Boolean(sharedWin?.isActive),
       hasCrossFestivalOpenDishes,
@@ -3218,6 +3225,17 @@ const FESTIVAL_SHORT_ALIASES: Readonly<Record<string, FestivalId>> = {
 };
 
 const FESTIVAL_PREFIX_RE = /^(?:festivals?|节庆|年菜|节庆菜|节庆限定菜)(?:$|[:：/\s]+([\s\S]*))$/i;
+const FESTIVAL_AMBIGUOUS_NAMES: Readonly<Record<string, readonly FestivalId[]>> = {
+  '小年': ['xiaonian_north', 'xiaonian_south'],
+};
+const QUERY_ECHO_MAX_CHARS = 32;
+
+function clipQueryEcho(raw: string, maxChars = QUERY_ECHO_MAX_CHARS): string {
+  const compact = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  const chars = Array.from(compact);
+  if (chars.length <= maxChars) return compact;
+  return `${chars.slice(0, maxChars).join('')}…（共 ${chars.length} 字）`;
+}
 
 export type FestivalFilterResolveResult =
   | { ok: true; festival: FestivalDef; reason?: undefined }
@@ -3232,11 +3250,12 @@ export function resolveFestivalFilter(rawQuery: string): FestivalFilterResolveRe
   const q = stripped || raw;
   const low = q.toLowerCase();
   const compact = q.replace(/\s+/g, '');
+  const compactLow = compact.toLowerCase();
 
-  const byId = FESTIVALS.find((f) => f.id.toLowerCase() === low);
+  const byId = FESTIVALS.find((f) => f.id.toLowerCase() === low || f.id.toLowerCase() === compactLow);
   if (byId) return { ok: true, festival: byId };
 
-  const byName = FESTIVALS.find((f) => f.name === compact || f.name.toLowerCase() === low);
+  const byName = FESTIVALS.find((f) => f.name === compact || f.name.toLowerCase() === low || f.name.toLowerCase() === compactLow);
   if (byName) return { ok: true, festival: byName };
 
   const shortId = FESTIVAL_SHORT_ALIASES[compact];
@@ -3244,17 +3263,16 @@ export function resolveFestivalFilter(rawQuery: string): FestivalFilterResolveRe
     return { ok: true, festival: FESTIVAL_BY_ID[shortId] };
   }
 
-  const partial = FESTIVALS.filter((f) => f.name.includes(compact) || compact.includes(f.name));
-  if (partial.length === 1) return { ok: true, festival: partial[0]! };
-  if (partial.length > 1) {
-    const opts = partial.map((f) => `${f.name}(${f.id})`).join('、');
-    return { ok: false, reason: `节庆筛选「${q}」命中多个节庆：${opts}，请明确指定全名或 ID。` };
+  const ambiguous = FESTIVAL_AMBIGUOUS_NAMES[compact];
+  if (ambiguous) {
+    const opts = ambiguous.map((id) => `${FESTIVAL_BY_ID[id]?.name ?? id}(${id})`).join('、');
+    return { ok: false, reason: `节庆筛选「${clipQueryEcho(q)}」命中多个节庆：${opts}，请明确指定全名或 ID。` };
   }
 
   const sample = FESTIVALS.slice(0, 8).map((f) => `${f.name}(${f.id})`).join('、');
   return {
     ok: false,
-    reason: `未识别的节庆「${q}」。请传入 23 个节庆之一的名称或 ID，例如：${sample} 等（或传 category="festivals" 看全量总览）。`,
+    reason: `未识别的节庆「${clipQueryEcho(q)}」。请传入 23 个节庆之一的完整名称或 ID，例如：${sample} 等（或传 category="festivals" 看全量总览）。`,
   };
 }
 
@@ -3307,7 +3325,11 @@ function formatOverviewGroupLine(g: FestivalAtlasGroup): string {
   const openCnt = g.recipes.filter((r) => r.openForCooking).length;
   const festStat = g.festivalOpen
     ? '开放中'
-    : (g.festivalDaysLeft >= 999 ? '待更新' : (g.hasCrossFestivalOpenDishes ? '本节已闭' : `距正日${g.festivalDaysLeft}天`));
+    : (g.festivalPhase === 'unknown' || g.festivalDaysLeft >= 999
+      ? '待更新'
+      : (g.festivalPhase === 'after'
+        ? (g.hasCrossFestivalOpenDishes ? '本节已闭' : `距正日${g.festivalDaysLeft}天`)
+        : `距正日${g.festivalDaysLeft}天`));
   const festPart = `节窗${g.festivalWindowText || '待更新'}[${festStat}]`;
   const sharedPart = g.sharedWindowText
     ? `｜跨节菜窗${g.sharedWindowText}[${g.hasCrossFestivalOpenDishes ? `跨节开放${g.openSharedDishCount}道` : (g.sharedOpen ? '共享开放中' : '未开')}]`
@@ -3323,11 +3345,11 @@ function formatSingleFestivalDetail(
 ): string {
   const festStatus = g.festivalOpen
     ? '本节庆窗口开放中'
-    : (g.festivalDaysLeft >= 999
+    : (g.festivalPhase === 'unknown' || g.festivalDaysLeft >= 999
       ? '下一年度历法待更新'
-      : (g.hasCrossFestivalOpenDishes
-        ? '本节庆窗口未开，组内跨节共享菜开放中'
-        : `本节庆窗口未开（距节日本日 ${g.festivalDaysLeft} 天）`));
+      : (g.festivalPhase === 'before'
+        ? `本节庆窗口尚未开始${g.hasCrossFestivalOpenDishes ? '，组内跨节共享菜开放中' : `（距节日本日 ${g.festivalDaysLeft} 天）`}`
+        : `本节庆窗口已闭${g.hasCrossFestivalOpenDishes ? '，组内跨节共享菜开放中' : `（距下届节日本日 ${g.festivalDaysLeft} 天）`}`));
   const sharedLine = g.sharedWindowText
     ? `${g.sharedWindowText}（${g.openSharedDishCount > 0 ? `跨节共享菜开放中，共 ${g.openSharedDishCount} 道` : (g.sharedOpen ? '跨节共享菜开放中' : '跨节共享菜窗口未开')}）`
     : '无跨节共享菜（全部仅在本节窗口开放）';
@@ -3380,8 +3402,9 @@ export function buildFestivalBrowseText(
     if (filter.emptyCategoryColon) {
       return 'category="festivals:" 缺少目标节庆名称或 ID，请传如 category="festivals:winter_solstice" 或 category="festivals:冬至"。';
     }
-    const rawCatQ = String(filter.categoryFilter ?? filter.category ?? '').trim();
-    const catQ = plainRootRe.test(rawCatQ) ? '' : rawCatQ;
+    const rawCatQ = String(filter.categoryFilter ?? '').trim();
+    const legacyCatQ = String(filter.category ?? '').trim();
+    const catQ = rawCatQ || (plainRootRe.test(legacyCatQ) ? '' : legacyCatQ);
     const recQ = String(filter.recipeFilter ?? filter.recipe ?? '').trim();
     const singleQ = String(filter.festival ?? '').trim();
     if (catQ && recQ) {

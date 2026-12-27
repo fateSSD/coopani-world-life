@@ -1,19 +1,21 @@
 /**
- * 强制候选 Hub 门禁（单 229 W3 / P0-6）。
+ * 强制候选 Hub 门禁（单 229 W3 / P0-6，验收返修版）。
  *
  * 用法：
- *   HUB_ROOT=D:/coopanion/llfe EXPECT_HUB_SHA=<40位SHA> \
+ *   HUB_ROOT=<候选 Hub 工作树> EXPECT_HUB_SHA=<40位完整SHA> \
  *   node --import "file:///E:/Coopanion/resources/app/node_modules/tsx/dist/loader.mjs" \
  *     scripts/verify-candidate-hub.mjs
  *
  * 硬约定（任一不满足直接 FAIL，绝不静默跳过）：
  * - 统一 HUB_ROOT（LLFE_DIR 归一到 HUB_ROOT，双设冲突 FAIL）与 EXPECT_HUB_SHA；
- * - 缺参 / 目录不存在 / 非 git / 工作树脏 / SHA 不符 / 清单自校验或与源码不符 / dist 未与源码同步重建 一律 FAIL；
+ * - 强制候选必须为 post 模式：hubEntryCount=1033、addedVerified=120、toAddPending=0；旧 913 基线只能通过显式 old-preflight 独立预检，绝不允许冒充候选通过；
+ * - 缺参 / 目录不存在 / 非 git / 工作树脏 / SHA 不符 / 清单自校验或与源码不符 / Life 缺 main 基线 / Life 脏目录 / 产物缺失或函数行为不一致 一律 FAIL；
+ * - 源码指导价表逐条枚举解析（不允许正则漏读表达式条目，无法解析即报错），逐项核实唯一性；
  * - 候选 llfe 只读：绝不写入候选目录。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_MANIFEST_PATH,
@@ -89,6 +91,20 @@ export function verifyHubGit({ hubRoot, expectSha }) {
   return head;
 }
 
+function verifyLifeRepo(lifeRepoRoot) {
+  if (!existsSync(lifeRepoRoot)) fail('LIFE_MISSING', `Life 工作树不存在：${lifeRepoRoot}`);
+  if (!existsSync(join(lifeRepoRoot, '.git'))) fail('LIFE_NOT_GIT', `Life 不是 git 工作树（缺少 .git）：${lifeRepoRoot}`);
+  const status = gitOut(lifeRepoRoot, ['status', '--porcelain'], 'LIFE_GIT_STATUS_FAILED');
+  if (status) {
+    fail('LIFE_DIRTY', `Life 工作树不干净（含未跟踪/未提交改动，禁止用脏树做候选交付）：\n${status.slice(0, 600)}`);
+  }
+  const head = gitOut(lifeRepoRoot, ['rev-parse', 'HEAD'], 'LIFE_GIT_HEAD_FAILED').toLowerCase();
+  gitOut(lifeRepoRoot, ['rev-parse', '--verify', 'refs/heads/main'], 'LIFE_BASELINE_MISSING');
+  const baselineSha = gitOut(lifeRepoRoot, ['merge-base', 'HEAD', 'main'], 'LIFE_BASELINE_FAILED').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(baselineSha)) fail('LIFE_BASELINE_FAILED', `无法解析 Life 基线 main 提交：${baselineSha}`);
+  return { lifeHead: head, baselineSha };
+}
+
 const TABLE_DEFS = [
   { name: 'RAW_GUIDES', file: 'src/services/item-guides.ts', kind: 'raw', defaultCategory: 'produce', thirdFieldCategory: false },
   { name: 'RAW_ALIASES', file: 'src/services/item-guides.ts', kind: 'raw', defaultCategory: 'produce', thirdFieldCategory: false },
@@ -100,6 +116,186 @@ const TABLE_DEFS = [
   { name: 'ARTS_OUTPUT_GUIDES', file: 'src/services/item-guides-extra.ts', kind: 'arts_output', defaultCategory: '', thirdFieldCategory: true },
 ];
 
+function skipStringLiteral(src, start) {
+  const q = src[start];
+  for (let i = start + 1; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === q) return i;
+  }
+  return -1;
+}
+
+function scanBalancedRange(src, start) {
+  const pairs = { '(': ')', '[': ']', '{': '}' };
+  const closers = new Set(Object.values(pairs));
+  const first = src[start];
+  if (!pairs[first]) fail('HUB_SOURCE_UNPARSEABLE', `内部扫描起点不是括号：${first}`);
+  const stack = [first];
+  const innerStart = start + 1;
+  for (let i = start + 1; i < src.length; i += 1) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const end = skipStringLiteral(src, i);
+      if (end < 0) fail('HUB_SOURCE_UNPARSEABLE', `源码字符串未闭合（位置 ${i}）`);
+      i = end;
+      continue;
+    }
+    if (pairs[ch]) { stack.push(ch); continue; }
+    if (closers.has(ch)) {
+      const open = stack.pop();
+      if (pairs[open] !== ch) fail('HUB_SOURCE_UNPARSEABLE', `源码括号不匹配（位置 ${i}）`);
+      if (!stack.length) return { inner: src.slice(innerStart, i), end: i };
+    }
+  }
+  fail('HUB_SOURCE_UNPARSEABLE', `源码括号未闭合（起点 ${start}）`);
+}
+
+function splitTopLevel(inner) {
+  const parts = [];
+  let cur = '';
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    const next = inner[i + 1];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\') {
+        if (i + 1 < inner.length) cur += inner[++i];
+        continue;
+      }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < inner.length && inner[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < inner.length && !(inner[i] === '*' && inner[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '[' || ch === '(' || ch === '{') depth += 1;
+    else if (ch === ']' || ch === ')' || ch === '}') depth -= 1;
+    if (ch === ',' && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function unwrapExpr(expr) {
+  let s = String(expr ?? '').trim();
+  for (;;) {
+    let changed = false;
+    if (s.startsWith('(') && s.endsWith(')')) {
+      try {
+        const scan = scanBalancedRange(s, 0);
+        if (scan.end === s.length - 1) {
+          s = scan.inner.trim();
+          changed = true;
+          continue;
+        }
+      } catch { /* fallthrough to as-const */ }
+    }
+    const asConst = /^(.*?)\s+as\s+const\s*$/s.exec(s);
+    if (asConst) {
+      s = asConst[1].trim();
+      changed = true;
+      continue;
+    }
+    if (!changed) break;
+  }
+  return s;
+}
+
+function parseStringExpr(expr, ctx) {
+  const s = unwrapExpr(expr);
+  if (s.length < 2) fail('HUB_SOURCE_UNPARSEABLE', `${ctx} 不是有效字符串字面量：${s.slice(0, 80)}`);
+  const q = s[0];
+  if ((q !== '\'' && q !== '"' && q !== '`') || s[s.length - 1] !== q) {
+    fail('HUB_SOURCE_UNPARSEABLE', `${ctx} 不是有效字符串字面量：${s.slice(0, 80)}`);
+  }
+  const body = s.slice(1, -1);
+  let out = '';
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '\\') {
+      const esc = body[++i];
+      if (esc === undefined) fail('HUB_SOURCE_UNPARSEABLE', `${ctx} 字符串转义不完整`);
+      if (esc === 'n') out += '\n';
+      else if (esc === 'r') out += '\r';
+      else if (esc === 't') out += '\t';
+      else if (esc === 'u') {
+        const hex = body.slice(i + 1, i + 5);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail('HUB_SOURCE_UNPARSEABLE', `${ctx} 字符串 Unicode 转义非法`);
+        out += String.fromCharCode(parseInt(hex, 16));
+        i += 4;
+      } else out += esc;
+      continue;
+    }
+    if (ch === q) fail('HUB_SOURCE_UNPARSEABLE', `${ctx} 字符串内部含未转义引号`);
+    if (q === '`' && ch === '$' && body[i + 1] === '{') fail('HUB_SOURCE_UNPARSEABLE', `${ctx} 不允许模板插值`);
+    out += ch;
+  }
+  return out;
+}
+
+function parseNumberExpr(expr, ctx) {
+  const s = unwrapExpr(expr);
+  if (!/^\d+$/.test(s)) fail('HUB_SOURCE_UNPARSEABLE', `${ctx} 不是非负整数字面量：${s.slice(0, 80)}`);
+  const n = Number(s);
+  if (!Number.isSafeInteger(n)) fail('HUB_SOURCE_UNPARSEABLE', `${ctx} 整数越界：${s}`);
+  return n;
+}
+
+function findTopLevelColon(expr) {
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (quote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
+    else if (ch === ':' && depth === 0) return i;
+  }
+  return -1;
+}
+
+function parsePropertyKey(expr, ctx) {
+  const s = expr.trim();
+  if (/^[A-Za-z_$][\w$]*$/.test(s)) return s;
+  return parseStringExpr(s, ctx);
+}
+
 function extractArrayBody(src, name) {
   const m = new RegExp(`const\\s+${name}\\b`).exec(src);
   if (!m) return null;
@@ -107,48 +303,105 @@ function extractArrayBody(src, name) {
   if (typeEnd < 0) return null;
   const start = src.indexOf('[', typeEnd);
   if (start < 0) return null;
-  let depth = 0;
-  let quote = '';
-  let comment = false;
-  for (let i = start; i < src.length; i += 1) {
+  const scan = scanBalancedRange(src, start);
+  return src.slice(start, scan.end + 1);
+}
+
+function parseTableEntries(body, tableName) {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    fail('HUB_TABLE_UNPARSEABLE', `${tableName} 不是数组字面量`);
+  }
+  const inner = trimmed.slice(1, -1);
+  const segments = splitTopLevel(inner);
+  const out = [];
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const seg = segments[idx];
+    const ctx = `${tableName} 第 ${idx + 1} 项`;
+    const elem = unwrapExpr(seg);
+    if (!elem.startsWith('[') || !elem.endsWith(']')) {
+      fail('HUB_TABLE_UNPARSEABLE', `${ctx} 不是可枚举数组条目（禁止表达式/展开/变量引用）：${seg.slice(0, 100)}`);
+    }
+    let innerElem;
+    try {
+      const scan = scanBalancedRange(elem, 0);
+      if (scan.end !== elem.length - 1) throw new Error('trailing tokens');
+      innerElem = scan.inner;
+    } catch {
+      fail('HUB_TABLE_UNPARSEABLE', `${ctx} 数组条目括号不匹配：${seg.slice(0, 100)}`);
+    }
+    const parts = splitTopLevel(innerElem);
+    if (parts.length !== 2 && parts.length !== 3) {
+      fail('HUB_TABLE_UNPARSEABLE', `${ctx} 条目字段数必须为 2 或 3，实际 ${parts.length}：${seg.slice(0, 100)}`);
+    }
+    out.push({
+      name: parseStringExpr(parts[0], `${ctx} 名称`),
+      price: parseNumberExpr(parts[1], `${ctx} 价格`),
+      third: parts.length === 3 ? parseStringExpr(parts[2], `${ctx} 品类`) : undefined,
+    });
+  }
+  return out;
+}
+
+function findManualSetCalls(src) {
+  const parens = [];
+  for (let i = 0; i < src.length; i += 1) {
     const ch = src[i];
     const next = src[i + 1];
-    if (comment) {
-      if (ch === '\n') comment = false;
+    if (ch === '/' && next === '/') {
+      while (i < src.length && src[i] !== '\n') i += 1;
       continue;
     }
-    if (quote) {
-      if (ch === '\\') { i += 1; continue; }
-      if (ch === quote) quote = '';
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 1;
       continue;
     }
-    if (ch === '/' && next === '/') { comment = true; i += 1; continue; }
-    if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue; }
-    if (ch === '[') depth += 1;
-    else if (ch === ']') {
-      depth -= 1;
-      if (depth === 0) return src.slice(start, i + 1);
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const end = skipStringLiteral(src, i);
+      if (end < 0) fail('HUB_SOURCE_UNPARSEABLE', `候选 Hub 源码字符串未闭合（位置 ${i}）`);
+      i = end;
+      continue;
+    }
+    const m = /^OFFICIAL_GUIDE_MAP\s*\.\s*set\s*\(/.exec(src.slice(i));
+    if (m) {
+      parens.push(i + m[0].length - 1);
+      i += m[0].length - 1;
     }
   }
-  return null;
-}
-
-const ENTRY_RE = /\[\s*(['"])((?:\\.|(?!\1).)*)\1\s*,\s*(\d+)\s*(?:,\s*(['"])((?:\\.|(?!\4).)*)\4\s*)?\]/gs;
-const MANUAL_SET_RE = /OFFICIAL_GUIDE_MAP\.set\(\s*(['"])((?:\\.|(?!\1).)*)\1\s*,\s*\{\s*price:\s*(\d+)\s*,\s*category:\s*(['"])((?:\\.|(?!\4).)*)\4\s*,\s*kind:\s*(['"])((?:\\.|(?!\6).)*)\6\s*\}\s*\)/gs;
-
-function unescapeLiteral(s) {
-  return String(s).replace(/\\(.)/g, '$1');
-}
-
-function parseArrayEntries(body) {
   const out = [];
-  ENTRY_RE.lastIndex = 0;
-  let m;
-  while ((m = ENTRY_RE.exec(body))) {
+  for (let idx = 0; idx < parens.length; idx += 1) {
+    const parenIdx = parens[idx];
+    const { inner } = scanBalancedRange(src, parenIdx);
+    const ctx = `OFFICIAL_GUIDE_MAP.set 第 ${idx + 1} 处`;
+    const args = splitTopLevel(inner);
+    // 跳过 for 循环里的 OFFICIAL_GUIDE_MAP.set(name, {...}) 动态装载；仅逐条核验字面量手工别名。
+    const firstRaw = args[0] ?? '';
+    if (!/^['"`]/.test(unwrapExpr(firstRaw))) continue;
+    if (args.length !== 2) fail('HUB_MANUAL_ALIAS_UNPARSEABLE', `${ctx} 参数数量不是 2`);
+    const name = parseStringExpr(args[0], `${ctx} 名称`);
+    const obj = unwrapExpr(args[1]);
+    if (!obj.startsWith('{') || !obj.endsWith('}')) fail('HUB_MANUAL_ALIAS_UNPARSEABLE', `${ctx} 第二参数不是对象字面量`);
+    const fields = splitTopLevel(obj.slice(1, -1));
+    const props = new Map();
+    for (const field of fields) {
+      const colon = findTopLevelColon(field);
+      if (colon < 0) fail('HUB_MANUAL_ALIAS_UNPARSEABLE', `${ctx} 对象字段无法解析：${field.slice(0, 80)}`);
+      const key = parsePropertyKey(field.slice(0, colon), ctx);
+      if (props.has(key)) fail('HUB_MANUAL_ALIAS_UNPARSEABLE', `${ctx} 对象字段重复：${key}`);
+      props.set(key, field.slice(colon + 1).trim());
+    }
+    const keys = [...props.keys()].sort();
+    if (keys.length !== 3 || keys[0] !== 'category' || keys[1] !== 'kind' || keys[2] !== 'price') {
+      fail('HUB_MANUAL_ALIAS_UNPARSEABLE', `${ctx} 必须且只能包含 price/category/kind，实际 ${keys.join(',')}`);
+    }
     out.push({
-      name: unescapeLiteral(m[2]),
-      price: Number(m[3]),
-      third: m[5] === undefined ? undefined : unescapeLiteral(m[5]),
+      name,
+      price: parseNumberExpr(props.get('price'), `${ctx} price`),
+      category: parseStringExpr(props.get('category'), `${ctx} category`),
+      kind: parseStringExpr(props.get('kind'), `${ctx} kind`),
+      table: 'MANUAL_ALIAS',
     });
   }
   return out;
@@ -177,10 +430,13 @@ export function parseHubGuideTables(hubRoot) {
     ordered.set(entry.name, entry);
   };
 
+  const manualCalls = findManualSetCalls(mainSrc);
+  if (!manualCalls.length) fail('HUB_MANUAL_ALIAS_MISSING', '候选 Hub 未解析到手工旧名别名（清蒸芦花肥鳜鱼 68）');
+
   for (const def of TABLE_DEFS) {
     const body = extractArrayBody(byFile.get(def.file), def.name);
     if (!body) fail('HUB_TABLE_MISSING', `候选 Hub 未找到指导价表：${def.name}`);
-    const rawEntries = parseArrayEntries(body);
+    const rawEntries = parseTableEntries(body, def.name);
     if (!rawEntries.length) fail('HUB_TABLE_EMPTY', `候选 Hub 指导价表为空或格式不可解析：${def.name}`);
     const entries = rawEntries.map((e) => {
       const category = def.thirdFieldCategory ? (e.third ?? '') : def.defaultCategory;
@@ -190,22 +446,12 @@ export function parseHubGuideTables(hubRoot) {
     for (const entry of entries) insertEntry(entry);
     tables.push({ name: def.name, kind: def.kind, count: entries.length, entries });
     if (def.name === 'DISH_GUIDES') {
-      MANUAL_SET_RE.lastIndex = 0;
-      let m;
-      while ((m = MANUAL_SET_RE.exec(mainSrc))) {
-        const entry = {
-          name: unescapeLiteral(m[2]),
-          price: Number(m[3]),
-          category: unescapeLiteral(m[5]),
-          kind: unescapeLiteral(m[7]),
-          table: 'MANUAL_ALIAS',
-        };
+      for (const entry of manualCalls) {
         manualAliases.push(entry);
         insertEntry(entry);
       }
     }
   }
-  if (!manualAliases.length) fail('HUB_MANUAL_ALIAS_MISSING', '候选 Hub 未解析到第 818 行手工旧名别名（清蒸芦花肥鳜鱼）');
   return {
     hubRoot,
     tables,
@@ -250,25 +496,18 @@ function checkLookupEntry(lookup, name, expected, label, codePrefix) {
   return got;
 }
 
-function isExactDishGuideEntry(entry, name, price) {
-  return Boolean(entry)
-    && entry.name === name
-    && entry.price === price
-    && entry.category === 'food'
-    && entry.kind === 'dish'
-    && entry.table === 'DISH_GUIDES';
-}
-
 /**
  * 纯校验核心：对给定解析后的 8 表 + lookup 函数 + 清单做全量校验。
- * 负例测试可直接注入被篡改的 parsed / lookup 断言对应错误码。
+ * mode='post'（默认，强制候选）必须 1033 条且新增 120 道全部可查；
+ * mode='old-preflight' 仅作为旧 913 表的显式独立预检，绝不作为候选门禁通过。
  */
-export function validateGuideDataset({ parsed, lookup, manifest, label = '候选 Hub' }) {
+export function validateGuideDataset({ parsed, lookup, manifest, label = '候选 Hub', mode = 'post' }) {
   if (!parsed || !parsed.ordered || !Array.isArray(parsed.tables)) fail('BAD_PARSED', '缺少解析后的 Hub 指导价表');
   if (typeof lookup !== 'function') fail('BAD_LOOKUP', '缺少 lookup 函数');
   if (!isPlainObject(manifest) || !Array.isArray(manifest.allFestivalDishes) || !Array.isArray(manifest.toAddToDishGuides)) {
     fail('MANIFEST_INVALID', '清单缺少 allFestivalDishes / toAddToDishGuides');
   }
+  if (mode !== 'post' && mode !== 'old-preflight') fail('BAD_MODE', `未知指导价校验模式：${mode}`);
   if (parsed.overrides && parsed.overrides.length > 0) {
     const sample = parsed.overrides.slice(0, 3).map((o) => `${o.name}（${o.previous?.table}→${o.next?.table}）`).join('；');
     fail('TABLE_OVERRIDE', `${label} 存在后表覆盖/重名条目（共 ${parsed.overrides.length} 条）：${sample}`);
@@ -298,7 +537,6 @@ export function validateGuideDataset({ parsed, lookup, manifest, label = '候选
     }
   }
   if (new Set(toAddNames).size !== toAddNames.length) fail('MANIFEST_TOADD_DUPLICATE', '清单 toAddToDishGuides 存在重名');
-
   const addedCount = manifest.toAddToDishGuides.length;
 
   // 旧手工别名（第 818 行）：清蒸芦花肥鳜鱼 68，必须仍是 food/dish 且无后表覆盖
@@ -324,59 +562,108 @@ export function validateGuideDataset({ parsed, lookup, manifest, label = '候选
     checkLookupEntry(lookup, dish.name, { category: 'food', kind: 'dish', price: dish.suggestedPrice }, label, 'OLD_DISH');
   }
 
-  const count = parsed.ordered.size;
-  let mode;
-  if (count === BASE_HUB_GUIDE_COUNT) mode = 'pre';
-  else if (count === BASE_HUB_GUIDE_COUNT + addedCount) mode = 'post';
-  else {
-    fail('COUNT_MISMATCH', `${label} 指导价条目总数 ${count} 既非基线 ${BASE_HUB_GUIDE_COUNT}，也非追加后 ${BASE_HUB_GUIDE_COUNT + addedCount}`);
-  }
-
   const allNames = parsed.ordered;
-  let lookupNullChecked = false;
   const rawLookup = (name) => {
     try { return lookup(name); } catch (e) { fail('HUB_LOOKUP_THROWN', `${label} lookupOfficialGuide('${name}') 抛错：${e?.message ?? e}`); }
   };
 
+  if (mode === 'old-preflight') {
+    const count = parsed.ordered.size;
+    if (count !== BASE_HUB_GUIDE_COUNT) {
+      fail('PREFLIGHT_COUNT_MISMATCH', `${label} 旧表预检要求恰好 ${BASE_HUB_GUIDE_COUNT} 条，实际 ${count}`);
+    }
+    for (const dish of newDishes) {
+      if (allNames.has(dish.name) || rawLookup(dish.name) !== null) fail('PREFLIGHT_NEW_DISH_PRESENT', `${label} 旧表预检发现已含新增菜「${dish.name}」`);
+      for (const alias of dish.aliases ?? []) {
+        if (allNames.has(alias) || rawLookup(alias) !== null) fail('PREFLIGHT_ALIAS_COLLISION', `${label} 旧表预检发现新增别名冲突：${dish.id}/${alias}`);
+      }
+    }
+    return {
+      mode: 'old-preflight',
+      preflightOnly: true,
+      hubEntryCount: count,
+      tableEntrySum: parsed.tableEntrySum ?? null,
+      oldVerified: oldDishes.length,
+      addedCount,
+      addedVerified: 0,
+      toAddPending: addedCount,
+      manualAliasPrice: manualOrdered.price,
+    };
+  }
+
+  // 强制候选 post 模式：必须是 913 + 120 = 1033，且新增 120 道全部真实存在
+  const count = parsed.ordered.size;
+  if (count !== BASE_HUB_GUIDE_COUNT + addedCount) {
+    if (count === BASE_HUB_GUIDE_COUNT) {
+      fail('MODE_NOT_POST', `${label} 仍是旧 ${BASE_HUB_GUIDE_COUNT} 条基线指导价表，未追加新增 ${addedCount} 道；强制候选门禁要求 post 模式共 ${BASE_HUB_GUIDE_COUNT + addedCount} 条且 addedVerified=${addedCount}`);
+    }
+    fail('COUNT_MISMATCH', `${label} 指导价条目总数 ${count} 不是强制候选 post 模式要求的 ${BASE_HUB_GUIDE_COUNT + addedCount}`);
+  }
   for (const dish of newDishes) {
     const expected = { category: 'food', kind: 'dish', price: dish.suggestedPrice };
-    if (mode === 'pre') {
-      // 追加前：新菜名与全部别名必须与基线 913 条零重名（不抢占既有唯一查询键）
-      if (allNames.has(dish.name) || rawLookup(dish.name) !== null) {
-        fail('COLLISION_NAME', `${label} 新增菜名与既有指导价重名：${dish.name}`);
-      }
-      for (const alias of dish.aliases ?? []) {
-        if (allNames.has(alias) || rawLookup(alias) !== null) {
-          fail('COLLISION_ALIAS', `${label} 新增别名与既有指导价重名：${dish.id} 的别名「${alias}」`);
-        }
-      }
-      lookupNullChecked = true;
-    } else {
-      const entry = parsed.ordered.get(dish.name);
-      if (!entry) fail('MISSING_DISH', `${label} DISH_GUIDES 漏掉新增节庆菜「${dish.name}」`);
-      if (entry.table !== 'DISH_GUIDES') fail('TABLE_OVERRIDE', `${label} 新增节庆菜「${dish.name}」被表 ${entry.table} 覆盖`);
-      if (entry.price !== dish.suggestedPrice) fail('PRICE_MISMATCH', `${label} 新增节庆菜「${dish.name}」价格不符：表值 ${entry.price}，期望 ${dish.suggestedPrice}`);
-      if (entry.category !== 'food' || entry.kind !== 'dish') fail('KIND_MISMATCH', `${label} 新增节庆菜「${dish.name}」应为 food/dish，实际 ${entry.category}/${entry.kind}`);
-      checkLookupEntry(lookup, dish.name, expected, label, 'NEW_DISH');
-      for (const alias of dish.aliases ?? []) {
-        if (allNames.has(alias) || rawLookup(alias) !== null) {
-          fail('COLLISION_ALIAS', `${label} 新增别名与既有指导价重名：${dish.id} 的别名「${alias}」`);
-        }
+    const entry = parsed.ordered.get(dish.name);
+    if (!entry) fail('NEW_DISH_MISSING_DISH', `${label} DISH_GUIDES 漏掉新增节庆菜「${dish.name}」`);
+    if (entry.table !== 'DISH_GUIDES') fail('TABLE_OVERRIDE', `${label} 新增节庆菜「${dish.name}」被表 ${entry.table} 覆盖`);
+    if (entry.price !== dish.suggestedPrice) fail('NEW_DISH_PRICE_MISMATCH', `${label} 新增节庆菜「${dish.name}」价格不符：表值 ${entry.price}，期望 ${dish.suggestedPrice}`);
+    if (entry.category !== 'food' || entry.kind !== 'dish') fail('NEW_DISH_KIND_MISMATCH', `${label} 新增节庆菜「${dish.name}」应为 food/dish，实际 ${entry.category}/${entry.kind}`);
+    checkLookupEntry(lookup, dish.name, expected, label, 'NEW_DISH');
+    for (const alias of dish.aliases ?? []) {
+      if (allNames.has(alias) || rawLookup(alias) !== null) {
+        fail('COLLISION_ALIAS', `${label} 新增别名与既有指导价重名：${dish.id} 的别名「${alias}」`);
       }
     }
   }
-  if (!lookupNullChecked && mode === 'pre') fail('INTERNAL', '前置模式未完成零重名校验');
-
   return {
-    mode,
+    mode: 'post',
+    preflightOnly: false,
     hubEntryCount: count,
     tableEntrySum: parsed.tableEntrySum ?? null,
     oldVerified: oldDishes.length,
     addedCount,
-    addedVerified: mode === 'post' ? addedCount : 0,
-    toAddPending: mode === 'pre' ? addedCount : 0,
+    addedVerified: addedCount,
+    toAddPending: 0,
     manualAliasPrice: manualOrdered.price,
   };
+}
+
+function listFilesRecursive(dir, out = []) {
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, ent.name);
+    if (ent.isDirectory()) listFilesRecursive(full, out);
+    else if (ent.isFile()) out.push(full);
+  }
+  return out;
+}
+
+/** 校验候选 Hub 的 dist/ 是同一工作树完整重建产物：src/**\/*.ts 必须有对应非空 dist/**\/*.js。 */
+export function verifyHubBuildCompleteness(hubRoot) {
+  const srcRoot = join(hubRoot, 'src');
+  const distRoot = join(hubRoot, 'dist');
+  if (!existsSync(srcRoot)) fail('HUB_SOURCE_MISSING', `候选 Hub 缺少 src 目录：${srcRoot}`);
+  if (!existsSync(distRoot) || !statSync(distRoot).isDirectory()) fail('HUB_DIST_MISSING', `候选 Hub 缺少 dist 构建产物目录：${distRoot}`);
+  const srcFiles = listFilesRecursive(srcRoot)
+    .map((f) => relative(srcRoot, f).replace(/\\/g, '/'))
+    .filter((f) => f.endsWith('.ts') && !f.endsWith('.d.ts'))
+    .sort();
+  if (!srcFiles.length) fail('HUB_SOURCE_MISSING', '候选 Hub src 下没有任何 TypeScript 源文件');
+  const missing = [];
+  const empty = [];
+  for (const rel of srcFiles) {
+    const outRel = rel.replace(/\.ts$/, '.js');
+    const outPath = join(distRoot, outRel);
+    if (!existsSync(outPath)) missing.push(`dist/${outRel}`);
+    else if (statSync(outPath).size <= 0) empty.push(`dist/${outRel}`);
+  }
+  if (missing.length || empty.length) {
+    const parts = [];
+    if (missing.length) parts.push(`缺失 ${missing.slice(0, 8).join('、')}${missing.length > 8 ? ` 等共 ${missing.length} 个` : ''}`);
+    if (empty.length) parts.push(`空文件 ${empty.slice(0, 5).join('、')}${empty.length > 5 ? ` 等共 ${empty.length} 个` : ''}`);
+    fail('HUB_DIST_INCOMPLETE', `候选 Hub dist 未按同一 SHA 完整重建：${parts.join('；')}`);
+  }
+  const requiredEntry = ['dist/app.js', 'dist/index.js', 'dist/services/item-guides.js', 'dist/services/item-guides-extra.js'];
+  const missingRequired = requiredEntry.filter((rel) => !existsSync(join(hubRoot, rel)));
+  if (missingRequired.length) fail('HUB_DIST_INCOMPLETE', `候选 Hub dist 缺少关键产物：${missingRequired.join('、')}`);
+  return { distFilesVerified: srcFiles.length, requiredEntryCount: requiredEntry.length };
 }
 
 async function importGuideModule(filePath, label, missingCode) {
@@ -387,9 +674,24 @@ async function importGuideModule(filePath, label, missingCode) {
   } catch (e) {
     fail(`${label}_IMPORT_ERROR`, `加载 ${label} 失败：${e?.message ?? e}`);
   }
-  if (typeof mod.lookupOfficialGuide !== 'function') fail(`${label}_BAD_MODULE`, `${label} 缺少 lookupOfficialGuide 导出：${filePath}`);
-  if (typeof mod.officialGuideEntryCount !== 'function') fail(`${label}_BAD_MODULE`, `${label} 缺少 officialGuideEntryCount 导出：${filePath}`);
+  for (const fn of ['lookupOfficialGuide', 'lookupOfficialGuidePrice', 'officialGuideStockCap', 'officialGuideEntryCount']) {
+    if (typeof mod[fn] !== 'function') fail(`${label}_BAD_MODULE`, `${label} 缺少 ${fn} 导出：${filePath}`);
+  }
   return mod;
+}
+
+function canonicalLookupValue(v) {
+  if (v === null || v === undefined) return null;
+  if (!isPlainObject(v)) return v;
+  return { category: v.category, kind: v.kind, price: v.price };
+}
+
+function callGuideFn(fn, argsList, code, detail) {
+  try {
+    return fn(...argsList);
+  } catch (e) {
+    fail(code, `${detail} 抛错：${e?.message ?? e}`);
+  }
 }
 
 export function verifyHubDistSync({ hubRoot, parsed, srcMod, distMod, manifest }) {
@@ -406,24 +708,52 @@ export function verifyHubDistSync({ hubRoot, parsed, srcMod, distMod, manifest }
     checkNames.add(d.name);
     for (const a of d.aliases ?? []) checkNames.add(a);
   }
+  checkNames.add(MANUAL_LEGACY_ALIAS.name);
+  checkNames.add('__nonexistent_guide_probe__');
+  const capCategories = [undefined, 'produce', 'food', 'craft'];
+
   for (const name of checkNames) {
     const expected = parsed.ordered.get(name);
-    let srcGot;
-    try { srcGot = srcMod.lookupOfficialGuide(name); } catch (e) { fail('HUB_SOURCE_LOOKUP_ERROR', `src lookup('${name}') 抛错：${e?.message ?? e}`); }
-    if (expected) {
-      if (!isPlainObject(srcGot) || srcGot.category !== expected.category || srcGot.kind !== expected.kind || srcGot.price !== expected.price) {
-        fail('HUB_SOURCE_MISMATCH', `候选 Hub src lookup('${name}') 与源码表不一致：实际 ${JSON.stringify(srcGot)}，表值 ${JSON.stringify({ category: expected.category, kind: expected.kind, price: expected.price })}`);
+    const expectedEntry = expected ? { category: expected.category, kind: expected.kind, price: expected.price } : null;
+    const srcGot = callGuideFn(srcMod.lookupOfficialGuide, [name], 'HUB_SOURCE_LOOKUP_ERROR', `src lookup('${name}')`);
+    if (expectedEntry) {
+      if (!isPlainObject(srcGot) || srcGot.category !== expectedEntry.category || srcGot.kind !== expectedEntry.kind || srcGot.price !== expectedEntry.price) {
+        fail('HUB_SOURCE_MISMATCH', `候选 Hub src lookup('${name}') 与源码表不一致：实际 ${JSON.stringify(srcGot)}，表值 ${JSON.stringify(expectedEntry)}`);
       }
     } else if (srcGot !== null && srcGot !== undefined) {
       fail('HUB_SOURCE_MISMATCH', `候选 Hub src lookup('${name}') 对未列名返回非空：${JSON.stringify(srcGot)}`);
     }
-    let distGot;
-    try { distGot = distMod.lookupOfficialGuide(name); } catch (e) { fail('HUB_DIST_LOOKUP_ERROR', `dist lookup('${name}') 抛错：${e?.message ?? e}`); }
-    if (JSON.stringify(distGot ?? null) !== JSON.stringify(srcGot ?? null)) {
+    const distGot = callGuideFn(distMod.lookupOfficialGuide, [name], 'HUB_DIST_LOOKUP_ERROR', `dist lookup('${name}')`);
+    if (JSON.stringify(canonicalLookupValue(distGot)) !== JSON.stringify(canonicalLookupValue(srcGot))) {
       fail('HUB_DIST_OUT_OF_SYNC', `dist/services/item-guides.js 未与源码同步重建：'${name}' src=${JSON.stringify(srcGot ?? null)} dist=${JSON.stringify(distGot ?? null)}`);
     }
+
+    // lookupOfficialGuidePrice（street-ads 等实际使用）：已知物取指导价，未知物回退 1
+    const expectedPrice = expectedEntry ? expectedEntry.price : 1;
+    const srcPrice = callGuideFn(srcMod.lookupOfficialGuidePrice, [name], 'HUB_SOURCE_PRICE_ERROR', `src lookupOfficialGuidePrice('${name}')`);
+    if (srcPrice !== expectedPrice) {
+      fail('HUB_SOURCE_PRICE_MISMATCH', `候选 Hub src lookupOfficialGuidePrice('${name}')=${srcPrice}，期望 ${expectedPrice}`);
+    }
+    const distPrice = callGuideFn(distMod.lookupOfficialGuidePrice, [name], 'HUB_DIST_PRICE_ERROR', `dist lookupOfficialGuidePrice('${name}')`);
+    if (distPrice !== srcPrice) {
+      fail('HUB_DIST_PRICE_OUT_OF_SYNC', `dist/services/item-guides.js lookupOfficialGuidePrice('${name}')=${distPrice} 与源码 ${srcPrice} 不一致`);
+    }
+
+    // officialGuideStockCap（market 风控实际使用）：raw=99，其余及未知=50，produce 兜底=99
+    for (const category of capCategories) {
+      const callArgs = category === undefined ? [name] : [name, category];
+      const expectedCap = expectedEntry ? (expectedEntry.kind === 'raw' ? 99 : 50) : (category === 'produce' ? 99 : 50);
+      const srcCap = callGuideFn(srcMod.officialGuideStockCap, callArgs, 'HUB_SOURCE_STOCKCAP_ERROR', `src officialGuideStockCap('${name}', ${String(category)})`);
+      if (srcCap !== expectedCap) {
+        fail('HUB_SOURCE_STOCKCAP_MISMATCH', `候选 Hub src officialGuideStockCap('${name}', ${String(category)})=${srcCap}，期望 ${expectedCap}`);
+      }
+      const distCap = callGuideFn(distMod.officialGuideStockCap, callArgs, 'HUB_DIST_STOCKCAP_ERROR', `dist officialGuideStockCap('${name}', ${String(category)})`);
+      if (distCap !== srcCap) {
+        fail('HUB_DIST_STOCKCAP_OUT_OF_SYNC', `dist/services/item-guides.js officialGuideStockCap('${name}', ${String(category)})=${distCap} 与源码 ${srcCap} 不一致`);
+      }
+    }
   }
-  return { srcCount, distCount };
+  return { srcCount, distCount, priceCapVerified: true };
 }
 
 export async function verifyCandidateHub(options = {}) {
@@ -431,22 +761,14 @@ export async function verifyCandidateHub(options = {}) {
   const manifestPath = resolve(options.manifestPath || envInfo.manifestPath);
   const lifeRepoRoot = resolve(options.lifeRepoRoot || REPO_ROOT);
   const hubSha = verifyHubGit(envInfo);
+  const { lifeHead, baselineSha } = verifyLifeRepo(lifeRepoRoot);
   const { manifest, payload, sha256 } = loadManifestFile(manifestPath);
 
-  // 清单锁定 Life 已提交树：lifeCommitSha 必须等于当前 HEAD，且清单内容必须与当前全量节庆菜谱完全一致
-  const lifeHead = gitOut(lifeRepoRoot, ['rev-parse', 'HEAD'], 'LIFE_GIT_HEAD_FAILED').toLowerCase();
   if (manifest.lifeCommitSha !== lifeHead) {
     fail('MANIFEST_LIFE_SHA_MISMATCH', `清单 lifeCommitSha ${manifest.lifeCommitSha} 与当前 Life HEAD ${lifeHead} 不一致（请从干净已提交树重新导出）`);
   }
-  let baselineSha = '';
-  try {
-    baselineSha = gitOut(lifeRepoRoot, ['merge-base', 'HEAD', 'main'], 'LIFE_BASELINE_FAILED').toLowerCase();
-  } catch (e) {
-    if (e instanceof HubGateError) baselineSha = manifest.baselineSha;
-    else throw e;
-  }
   if (manifest.baselineSha !== baselineSha) {
-    fail('MANIFEST_BASELINE_MISMATCH', `清单 baselineSha ${manifest.baselineSha} 与当前基线 ${baselineSha} 不一致`);
+    fail('MANIFEST_BASELINE_MISMATCH', `清单 baselineSha ${manifest.baselineSha} 与当前基线 main 合并点 ${baselineSha} 不一致`);
   }
   const { FESTIVAL_RECIPES } = await import('../src/festival-recipes.ts');
   const expectedPayload = buildFestivalManifestPayload(FESTIVAL_RECIPES, { baselineSha, lifeCommitSha: lifeHead });
@@ -458,6 +780,7 @@ export async function verifyCandidateHub(options = {}) {
     fail('MANIFEST_STALE_OR_MISMATCH', `清单与当前源码全量节庆菜谱不一致（摘要不符/清单过期，首个差异位置 ${diffAt}）`);
   }
 
+  const buildCheck = verifyHubBuildCompleteness(envInfo.hubRoot);
   const parsed = parseHubGuideTables(envInfo.hubRoot);
   if (parsed.overrides.length > 0) {
     const sample = parsed.overrides.slice(0, 3).map((o) => `${o.name}（${o.previous?.table}→${o.next?.table}）`).join('；');
@@ -467,7 +790,7 @@ export async function verifyCandidateHub(options = {}) {
   const srcMod = await importGuideModule(join(envInfo.hubRoot, 'src/services/item-guides.ts'), 'HUB_SRC', 'HUB_SOURCE_MISSING');
   const distMod = await importGuideModule(join(envInfo.hubRoot, 'dist/services/item-guides.js'), 'HUB_DIST', 'HUB_DIST_MISSING');
   const distSync = verifyHubDistSync({ hubRoot: envInfo.hubRoot, parsed, srcMod, distMod, manifest });
-  const validated = validateGuideDataset({ parsed, lookup: srcMod.lookupOfficialGuide, manifest, label: '候选 Hub' });
+  const validated = validateGuideDataset({ parsed, lookup: srcMod.lookupOfficialGuide, manifest, label: '候选 Hub', mode: 'post' });
 
   return {
     ok: true,
@@ -482,6 +805,7 @@ export async function verifyCandidateHub(options = {}) {
     addedUniqueNameCount: manifest.addedUniqueNameCount,
     ...validated,
     ...distSync,
+    ...buildCheck,
   };
 }
 

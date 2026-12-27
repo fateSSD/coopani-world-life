@@ -156,10 +156,24 @@ test('③ 全年 23 节庆扩容至 149 道（旧 29 道完整保留、每节 �
   const seenFestNames = new Set();
   const festivalIdSet = new Set(FESTIVALS.map((f) => f.id));
 
-  // 严格食用原料白名单：35 种子 + 19 养殖可食产出 + 4 种可食干货/调料，严禁 craft_mat
+  // 严格食用原料白名单：35 种子 + 19 项可食养殖产出（按 cycleProductKind / harvestProductKind 排除 6 项 craft_mat）+ 4 种可食干货/调料
+  const edibleAnimalIds = new Set(
+    ANIMALS.flatMap((a) => [
+      [a.cycleProductId, a.cycleProductKind],
+      [a.harvestProductId, a.harvestProductKind],
+    ])
+      .filter(([id, kind]) => Boolean(id) && kind !== 'craft_mat')
+      .map(([id]) => id),
+  );
+  const craftAnimalIds = ANIMALS.flatMap((a) => [
+    [a.cycleProductId, a.cycleProductKind],
+    [a.harvestProductId, a.harvestProductKind],
+  ]).filter(([id, kind]) => Boolean(id) && kind === 'craft_mat').map(([id]) => id);
+  assert.equal(edibleAnimalIds.size, 19);
+  assert.deepEqual([...new Set(craftAnimalIds)].sort(), ['beeswax', 'goose_down', 'pearl', 'rabbit_fur', 'silk_cocoon', 'wool']);
   const validIngredients = new Set([
     ...SEEDS.map((s) => s.id),
-    ...ANIMALS.flatMap((a) => [a.cycleProductId, a.harvestProductId].filter(Boolean)),
+    ...edibleAnimalIds,
     'chestnut', 'lily_dry', 'sweet_sauce', 'spice_pack',
   ]);
 

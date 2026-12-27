@@ -13,7 +13,7 @@ import {
   resolveFestivalFilter,
   parseFestivalBrowseQuery,
 } from '../src/festival-recipes.ts';
-import { FESTIVALS, FESTIVAL_DATES } from '../src/festivals.ts';
+import { FESTIVALS, FESTIVAL_DATES, addDaysToDateKey, resolveFestivalWindowForIds } from '../src/festivals.ts';
 
 const OLD_29_IDS = [
   'fest_laba_porridge', 'fest_spring_pancake', 'fest_fortune_dumplings', 'fest_whole_fish_surplus',
@@ -124,7 +124,7 @@ test('双入口（recipe 与 category="festivals:<节名或ID>"）解析、未�
       assert.match(res.text, /花灯鸡丝彩蔬什锦羹/);
     }
 
-    // 未知节庆 / 空后缀 / 多义短名 / 双入口冲突：全部显式拒绝
+    // 未知节庆 / 空后缀 / 多义短名 / 含包含关系伪值 / 双入口冲突：全部显式拒绝且错误回包有界
     for (const [args, pattern] of [
       [{ action: 'browse', category: 'festivals:不存在的节' }, /未识别的节庆/],
       [{ action: 'browse', category: 'festivals', recipe: '不存在的节' }, /未识别的节庆/],
@@ -133,11 +133,25 @@ test('双入口（recipe 与 category="festivals:<节名或ID>"）解析、未�
       [{ action: 'browse', category: 'festivals:小年' }, /命中多个节庆/],
       [{ action: 'browse', category: 'festivals:冬至', recipe: '元宵' }, /节庆筛选参数冲突/],
       [{ action: 'browse', category: 'festivals:winter_solstice', recipe: 'lantern' }, /节庆筛选参数冲突/],
+      [{ action: 'browse', category: 'festivals:冬至/元宵' }, /未识别的节庆/],
+      [{ action: 'browse', category: 'festivals:冬至+未知' }, /未识别的节庆/],
+      [{ action: 'browse', category: 'festivals:冬至', recipe: '不是冬至' }, /未识别的节庆/],
+      [{ action: 'browse', category: 'festivals:冬至', recipe: '冬至不存在' }, /未识别的节庆/],
+      [{ action: 'browse', recipe: '冬' }, /未识别的节庆/],
+      [{ action: 'browse', category: 'festivals:festivals' }, /未识别的节庆/],
+      [{ action: 'browse', recipe: 'X'.repeat(3100) }, /未识别的节庆/],
     ]) {
       const res = await call('life_cook', args);
       assert.match(res.text, pattern);
       assert.doesNotMatch(res.text, /【节庆菜谱详情|【全年 23 节庆/);
+      assert.ok(res.text.length <= 2500, `拒绝回包必须 <=2500 字：${res.text.length}`);
     }
+
+    // 严格解析仅接受全名 / ID / 已知短别名；不再用包含关系猜节名
+    assert.equal(resolveFestivalFilter('冬至不存在').ok, false);
+    assert.equal(resolveFestivalFilter('冬').ok, false);
+    assert.equal(resolveFestivalFilter('冬至/元宵').ok, false);
+    assert.equal(resolveFestivalFilter('小年').ok, false);
 
     // 直接 API 的 filter 对象双入口同样支持与拒收
     const s = freshState(new Date('2027-01-02T12:00:00+08:00'));
@@ -214,4 +228,59 @@ test('buildFestivalAtlasGroups：23 节全量分组、组内去重、独立总�
   assert.equal(nye29.sharedWindowText, '12-30～01-02');
   assert.equal(nye29.hasCrossFestivalOpenDishes, false);
   assert.equal(nye29.sharedOpen, false);
+});
+
+test('窗口/正日/文案一致性：2027-02-25 元宵跨年对齐、2029-12-30 元旦尚未开始不报已闭、各节窗开始前一天不得误报本节已闭', () => {
+  const st = freshState(new Date('2027-02-25T12:00:00+08:00'));
+
+  const lanternWin = resolveFestivalWindowForIds(['lantern'], '2027-02-25');
+  assert.equal(lanternWin.isActive, false);
+  assert.equal(lanternWin.daysLeft, 349);
+  assert.equal(lanternWin.windowText, '02-07～02-11');
+  assert.equal(lanternWin.openDateKey, '2028-02-07');
+  assert.equal(lanternWin.phase, 'before');
+
+  const ov0225 = buildFestivalBrowseText(st, '2027-02-25');
+  const lanternLine = ov0225.split('\n').find((l) => l.startsWith('◆ 元宵节(lantern)'));
+  assert.ok(lanternLine);
+  assert.match(lanternLine, /节窗02-07～02-11\[距正日349天\]/);
+  assert.doesNotMatch(ov0225, /元宵节\(lantern\) 8道｜节窗02-18～02-22/);
+  const detail0225 = buildFestivalBrowseText(st, '2027-02-25', 'lantern');
+  assert.match(detail0225, /^节庆组窗口：02-07～02-11（本节庆窗口尚未开始（距节日本日 349 天））$/m);
+  assert.match(detail0225, /桂花酒酿黑芝麻汤圆/);
+  const nyeNewYear = resolveFestivalWindowForIds(['new_year'], '2027-02-25');
+  assert.equal(nyeNewYear.windowText, '12-31～01-02');
+  assert.notEqual(nyeNewYear.openDateKey.slice(0, 4), '2026');
+  assert.equal(nyeNewYear.daysLeft, 310);
+
+  const win1230 = resolveFestivalWindowForIds(['new_year'], '2029-12-30');
+  assert.equal(win1230.isActive, false);
+  assert.equal(win1230.daysLeft, 2);
+  assert.equal(win1230.windowText, '12-31～01-02');
+  assert.equal(win1230.phase, 'before');
+  const s1230 = freshState(new Date('2029-12-30T12:00:00+08:00'));
+  const ov1230 = buildFestivalBrowseText(s1230, '2029-12-30');
+  const newYearLine = ov1230.split('\n').find((l) => l.startsWith('◆ 元旦(new_year)'));
+  assert.ok(newYearLine);
+  assert.match(newYearLine, /节窗12-31～01-02\[距正日2天\]｜跨节菜窗12-30～01-02\[跨节开放2道\]/);
+  assert.doesNotMatch(newYearLine, /本节已闭/);
+  const detail1230 = buildFestivalBrowseText(s1230, '2029-12-30', 'new_year');
+  assert.match(detail1230, /^节庆组窗口：12-31～01-02（本节庆窗口尚未开始，组内跨节共享菜开放中）$/m);
+
+  // 每个节庆窗口开始前一天（所有历法年）：本节窗口尚未开始，不得显示「本节已闭」
+  const sAny = freshState(new Date('2027-01-02T12:00:00+08:00'));
+  let checked = 0;
+  for (const f of FESTIVALS) {
+    const table = FESTIVAL_DATES[f.id] ?? {};
+    for (const day of Object.values(table)) {
+      const beforeOpenDate = addDaysToDateKey(day, -(f.window.before + 1));
+      const atlas = buildFestivalAtlasGroups(sAny, beforeOpenDate);
+      const grp = atlas.groups.find((g) => g.festivalId === f.id);
+      assert.ok(grp);
+      assert.equal(grp.festivalPhase, 'before', `${beforeOpenDate} ${f.id} 窗口开始前一天应为尚未开始`);
+      assert.notEqual(grp.festivalPhase, 'after');
+      checked += 1;
+    }
+  }
+  assert.ok(checked >= 60, `应覆盖三年全部节庆窗口边界，实际 ${checked}`);
 });
