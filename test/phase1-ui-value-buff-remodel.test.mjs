@@ -389,6 +389,14 @@ test('六店面板沿用原货源入口，缺目录不开放新增，旧货确�
   missing.button('核对转行回执').click();
   assert.equal(missing.calls[0].args[0].reconcile, true);
   assert.equal((await mount('restaurant', { shelfReady: false })).kinds, undefined);
+  const waiting = await mount('jazz_livehouse', { shelfReady: false, bankRefreshNeeded: true,
+    pendingShopOps: [{ method: 'changeShopType', label: '核对转行回执', shopId: 'shop', shopType: 'agro_shop' }] });
+  assert.equal(waiting.button('排期自演并挂票'), null);
+  assert.equal(waiting.button('上架小店商品'), null);
+  assert.ok(waiting.button('核对转行回执') && waiting.button('刷新小店') && waiting.button('下架'));
+  assert.match(waiting.root.textContent, /鲸余额待刷新/);
+  const live = await mount('jazz_livehouse');
+  assert.ok(live.button('排期自演并挂票'));
   const farm = await mount('agro_shop');
   assert.match(farm.root.textContent, /旧货可原样卖完.*不能补货/);
   base.shopPickers.produce = [4, 9].map(unitCost => ({ name: '甜霜番茄', qualityLabel: '精品', quality: 'fine',
@@ -398,6 +406,7 @@ test('六店面板沿用原货源入口，缺目录不开放新增，旧货确�
   const selected = source.children.find(n => n.textContent.includes('成本 ¥9/份'));
   source.value = selected.value;
   source.listeners.change[0]();
+  assert.match(choice.root.textContent, /本批可供 4 份/);
   for (const [title, value] of [['单价（鲸）', '15'], ['数量', '3']]) {
     const label = findOne(choice.root, n => n.tagName === 'LABEL' && n.textContent === title);
     assert.equal(findOne(label, n => n.tagName === 'INPUT').value, value);

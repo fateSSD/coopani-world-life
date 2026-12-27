@@ -2281,6 +2281,9 @@ export class LifeWorld implements World {
   /** 转行核销同时使此前发出的店况、查账和旧面板选品失效。 */
   private remodelEpoch = 0;
   private myShopReadSeq = 0;
+  /** 待核期间仍允许按最新 mine 经营。旧列表和银行在途响应不能证明转行后的现况。 */
+  private checkedRemodelShelf = '';
+  private bankReadSeq = 0;
   private townShopsLoading = false;
   private townShopsError = '';
   private townShopsUpdatedAt = 0;
@@ -2376,6 +2379,15 @@ export class LifeWorld implements World {
       : readHubAuth(this.opts.dataDir, hubUrl);
     if (!auth?.petId) return null;
     return { hubUrl, petId: auth.petId };
+  }
+
+  private needsRemodelBankRefresh(): boolean {
+    // 冷启动时也只认原档原店主的待核单或转行记录，不从交易流水推算当前余额。
+    const pending = this.state.whale?.shopRemodel;
+    if (this.bankInfo || (!pending && !this.state.dlcEstate?.shop?.lastTypeChangedAtMs)) return false;
+    const owner = this.currentHubShopIdentity();
+    return !!owner && (pending?.owner === this.shopIdentityKey(owner.hubUrl, owner.petId)
+      || !!this.getValidDlcShop(owner)?.lastTypeChangedAtMs);
   }
 
   private currentShopReader(generation: number, url: string, petId: string): boolean {
@@ -15125,11 +15137,12 @@ export class LifeWorld implements World {
   private async checkMarket(url: string, token: string, generation: number, afterRemodel?: () => boolean): Promise<MarketCurrency | undefined> {
     if (generation !== this.stateGeneration || url !== this.activeHubUrl()) return;
     const epoch = this.remodelEpoch;
+    const bankRead = ++this.bankReadSeq;
     const prevInfo = this.bankInfo;
     this.bankInfoLastAttemptAt = this.now().toISOString();
     const bank = await hubRequest<BankInfo>(url, '/v1/whale-bank/info', { token, timeoutMs: 4000 });
     if (generation !== this.stateGeneration || url !== this.activeHubUrl() || epoch !== this.remodelEpoch) return;
-    if (afterRemodel && !afterRemodel()) return;
+    if ((this.state.whale?.shopRemodel && bankRead !== this.bankReadSeq) || (afterRemodel && !afterRemodel())) return;
     const currency = bank.ok && validBank(bank.data) ? 'whale'
       : bank.status === 404 && bank.errorCode === 'NOT_FOUND' ? 'legacy' : undefined;
     // 转行后的附带查账不负责切换结算币种。失败时不复活已作废的旧余额。
@@ -15215,9 +15228,11 @@ export class LifeWorld implements World {
         if (!auth || stale()) return { text: '总服身份未就绪。' };
         if (name === 'life_whale_bank_info') {
           const epoch = this.remodelEpoch;
+          const bankRead = ++this.bankReadSeq;
           this.bankInfoLastAttemptAt = this.now().toISOString();
           const res = await hubRequest<BankInfo>(url, `/v1/whale-bank/info?includeDeposits=${args.includeDeposits === false ? 0 : 1}`, { token: auth.token });
-          if (stale() || epoch !== this.remodelEpoch || !this.currentShopReader(generation, url, auth.petId)) {
+          if (stale() || epoch !== this.remodelEpoch || (this.state.whale?.shopRemodel && bankRead !== this.bankReadSeq)
+            || !this.currentShopReader(generation, url, auth.petId)) {
             return { text: '店况或身份已变更，本次旧查账结果已作废，请重新查账。' };
           }
           if (!res.ok || !validBank(res.data)) {
@@ -15420,6 +15435,9 @@ export class LifeWorld implements World {
   ): void {
     this.myShopCache = shop;
     this.myShopCacheOwner = shop ? this.shopIdentityKey(identity.hubUrl, identity.petId) : '';
+    const pending = this.state.whale?.shopRemodel;
+    this.checkedRemodelShelf = pending && pending.owner === this.myShopCacheOwner && pending.shopId === shop?.id
+      ? pending.key : '';
     if (!shop) {
       // 权威空（mine 成功返回但无自家店）：清空两处缓存并持久化
       const dlc = this.state.dlcEstate;
@@ -17137,10 +17155,24 @@ export class LifeWorld implements World {
           delete shopLedger.shopRemodel;
           return { ok: false, text: '无法保存转行请求号，未发起转行，未扣鲸联券。' };
         }
+        // 隔离早于发单的读请求，后续只查回执保留已经重新读取的货架。
+        ++this.remodelEpoch;
+        ++this.myShopReadSeq;
+        ++this.townShopsReqSeq;
+        this.townShopsLoading = false;
+        this.checkedRemodelShelf = '';
       }
-      // 发出后结果未知，只读原键回执。旧服 404/405 或查无记录均不得再次 PATCH。
+      ++this.bankReadSeq;
       const bankBefore = this.bankInfo;
       const balanceBefore = bankBefore?.balance;
+      const discardOldBalance = () => {
+        if (this.bankInfo === bankBefore && this.bankInfo?.balance === balanceBefore) {
+          this.bankInfo = undefined;
+          this.bankInfoFetchedAt = '';
+          this.bankInfoCached = false;
+        }
+      };
+      // 发出后结果未知，只读原键回执。旧服 404/405 或查无记录均不得再次 PATCH。
       const upd = await hubUpdateFishShop(url, auth.token, shopId, { shopType: targetType, autoRemoveIncompatible: true },
         5000, { key: pending.key, receiptOnly: !!prior });
       if (ownerChanged() || this.state.whale !== shopLedger || shopLedger.shopRemodel !== pending) {
@@ -17155,6 +17187,7 @@ export class LifeWorld implements World {
       if (!upd.ok || upd.shop?.ownerPetId !== auth.petId || upd.feeChargedWhale !== feeWhale || !upd.removedItems
         || upd.removedItems.some(it => !isShopItemKind(it.itemKind) || targetDef.supportedItemKinds.includes(it.itemKind)
           || (it.stock > 0 && !canReturnShopStock(it)))) {
+        if (!prior) discardOldBalance();
         return { ok: false, text: '转行回执未确认，原单已保留。请在原服核对回执，旧服可能暂不支持查询。不会再次发起收费转行，也不会猜测退货数量。' };
       }
       const removedItems = upd.removedItems;
@@ -17201,10 +17234,7 @@ export class LifeWorld implements World {
       const ownRow = (sp: HubFishShop) => sp.id === shopId && sp.ownerPetId === auth.petId;
       const index = this.townShopsCache.findIndex(ownRow);
       this.townShopsCache = this.townShopsCache.filter(sp => !ownRow(sp));
-      if (this.bankInfo === bankBefore && this.bankInfo?.balance === balanceBefore) {
-        this.bankInfo = undefined;
-        this.bankInfoFetchedAt = '';
-      }
+      discardOldBalance();
       const knownBank = this.bankInfo;
       const knownBalance = knownBank?.balance;
       const stillHere = () => !ownerChanged() && this.state.whale === shopLedger;
@@ -22790,6 +22820,7 @@ export class LifeWorld implements World {
     const digest = this.recentLedgerDigest(now);
     if (digest) parts.push(`最近流水：${digest}`);
     if (this.bankInfo) parts.push(`家庭账本只计元，鲸联券另账（最近余额 ${this.bankInfo.balance} 鲸）。`);
+    else if (this.needsRemodelBankRefresh()) parts.push('小店转行后的鲸余额待刷新，请到鲸联储查账。');
     const nextFest = getUpcomingFestivals(hm.dateKey, 1)[0];
     if (nextFest && nextFest.daysLeft <= 14) {
       const festDishCount = countFestivalRecipesById(nextFest.id);
@@ -27271,6 +27302,9 @@ export class LifeWorld implements World {
           ?? null;
         const myOwner = shopIdentity && `${shopIdentity.hubUrl}|${shopIdentity.petId}`;
         const { shopRestock, shopRemove, shopRemodel } = this.state.whale ?? {};
+        const waitingForShelf = shopRemodel && shopRemodel.owner === myOwner && shopRemodel.shopId === myShopSummary.shopId
+          && this.checkedRemodelShelf !== shopRemodel.key;
+        const shelfReady = !waitingForShelf && !!registeredShopType(myShopRemote?.shopType);
         const pendingShopOps = [];
         if (shopRestock && shopRestock.owner === myOwner) {
           const { shopId, itemId, itemName, itemKind, unitPrice, stock } = shopRestock;
@@ -27415,7 +27449,8 @@ export class LifeWorld implements World {
             ...myShopSummary,
             pendingShopOps,
             shelfRevision: this.remodelEpoch,
-            shelfReady: !!registeredShopType(myShopRemote?.shopType),
+            shelfReady,
+            bankRefreshNeeded: this.needsRemodelBankRefresh(),
             ...(myShopRemote ? { shopType: myShopRemote.shopType } : {}),
             items: myShopRemote ? enrichShopItems(myShopRemote.items).map(it => ({ ...it, returnable: canReturnShopStock(it) })) : [],
           },
@@ -27436,7 +27471,7 @@ export class LifeWorld implements World {
           shopGigs: [...this.townShopGigsCache],
           shopGigGenres: [...SHOP_GIG_GENRES],
           // 旧面板没有 shelfReady 门禁。缺可信货架时不向它提供可点击的旧货源。
-          shopPickers: myShopSummary.shopId && !registeredShopType(myShopRemote?.shopType) ? {} : shopPickers,
+          shopPickers: myShopSummary.shopId && !shelfReady ? {} : shopPickers,
           stallRules: STALL_RULES_GUIDE,
           stallCategoryLabels: STALL_CATEGORY_LABEL,
           citySpecialties: getMergedSpecialties(CITY_SPECIALTIES, wsCatMarket),
