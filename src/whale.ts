@@ -237,7 +237,9 @@ export function normWhale(raw: unknown): WhaleState | undefined {
     });
   }
   const p = raw.pending;
-  if (record(p) && str(p.owner) && str(p.key) && record(p.body)) {
+  // 旧开发档可能已写出空字符串 key 的待核请求：显式保留（key:''）供世界层暂停待核；
+  // key 字段缺失/非字符串才视为无效记录，不把缺字段误当已写凭据。
+  if (record(p) && str(p.owner) && typeof p.key === 'string' && record(p.body)) {
     const b = p.body;
     const amount = typeof b.amount === 'number' && Number.isFinite(b.amount) ? b.amount : 0;
     const cents = Math.round(amount * 100) / 100 === amount;

@@ -1401,6 +1401,10 @@ export class LifeWorld implements World {
   private lastHumanAvoidanceMs = 0;
   /** 最近一次轮询发现新人类记录时的会话文件 mtime（ms），仅用于还原写入时点，不扩大授权。 */
   private sessionPollHumanAtMs = 0;
+  /** 本次轮询发现人类记录可用的避让时点（文件 mtime/发现时刻），只给互动避让，不作付款授权。 */
+  private sessionPollHumanAvoidanceMs = 0;
+  /** 重扫/种子遇到无时点旧行：只记避让，不猜新接管、不改付款来源。 */
+  private sessionPollNoPayableTime = false;
 
   /**
    * 上一次 tick 跑起来的时刻（内存，不进存档）。
@@ -6370,6 +6374,7 @@ export class LifeWorld implements World {
     let human = false;
     let humanAtMs = 0;
     for (let i = lastKnown + 1; i < records.length; i++) {
+      if (this.sessionSeenSigs.has(records[i].sig)) continue;
       if (isHumanSessionRecord(records[i].obj)) {
         human = true;
         const t = sessionRecordTimeMs(records[i].obj);
@@ -6381,8 +6386,11 @@ export class LifeWorld implements World {
     this.sessionIno = stat.ino || 0;
     this.sessionMtime = stat.mtimeMs;
     const rescanMtimeMs = Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? Math.round(stat.mtimeMs) : 0;
-    // 文件被重写/缩容后的回溯：有记录时点的真人取较新文件时点保持既有避让；无时点旧行不再回退重写 mtime（由后续检测时刻保守处理）。
-    this.sessionPollHumanAtMs = human ? (humanAtMs > 0 ? Math.max(humanAtMs, rescanMtimeMs) : 0) : 0;
+    // 重扫付款依据只认记录自身可信时点（不取 max(原时点, 文件 mtime)）；文件 mtime 只进避让；
+    // 无时点旧行重扫不猜新接管（noPayable）。
+    this.sessionPollHumanAtMs = human && humanAtMs > 0 ? humanAtMs : 0;
+    this.sessionPollHumanAvoidanceMs = human ? Math.max(humanAtMs, rescanMtimeMs) : 0;
+    this.sessionPollNoPayableTime = human && humanAtMs <= 0;
     return human;
   }
 
@@ -6392,6 +6400,8 @@ export class LifeWorld implements World {
    */
   private pollSessionHumanInput(): boolean {
     this.sessionPollHumanAtMs = 0;
+    this.sessionPollHumanAvoidanceMs = 0;
+    this.sessionPollNoPayableTime = false;
     const path = join(this.opts.dataDir, 'session-main.jsonl');
     let stat: Stats;
     try {
@@ -6433,7 +6443,7 @@ export class LifeWorld implements World {
             }
           }
           if (!parsed.ok || !parsed.sig) return;
-          if (isHumanSessionRecord(parsed.obj)) {
+          if (!this.sessionSeenSigs.has(parsed.sig) && isHumanSessionRecord(parsed.obj)) {
             human = true;
             const t = sessionRecordTimeMs(parsed.obj);
             if (t > 0) {
@@ -6442,7 +6452,7 @@ export class LifeWorld implements World {
             } else {
               trailingUndatedHuman = true;
             }
-          } else {
+          } else if (!this.sessionSeenSigs.has(parsed.sig)) {
             trailingUndatedHuman = false;
           }
           this.rememberSessionSig(parsed.sig);
@@ -6455,7 +6465,7 @@ export class LifeWorld implements World {
             aborted = true;
           } else if (parsed.ok && parsed.sig) {
             firstNonEmpty = true;
-            if (isHumanSessionRecord(parsed.obj)) {
+            if (!this.sessionSeenSigs.has(parsed.sig) && isHumanSessionRecord(parsed.obj)) {
               human = true;
               const t = sessionRecordTimeMs(parsed.obj);
               if (t > 0) {
@@ -6464,7 +6474,7 @@ export class LifeWorld implements World {
               } else {
                 trailingUndatedHuman = true;
               }
-            } else {
+            } else if (!this.sessionSeenSigs.has(parsed.sig)) {
               trailingUndatedHuman = false;
             }
             this.rememberSessionSig(parsed.sig);
@@ -6483,28 +6493,45 @@ export class LifeWorld implements World {
     this.sessionIno = stat.ino || 0;
     const undatedMtimeMs = trailingUndatedHuman && Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0
       ? Math.round(stat.mtimeMs) : 0;
-    // 增量：有记录时点用记录时点；无时点新行仅在其仍是末尾记录时回退 mtime，后面已有非人追加时不再用文件 mtime。
+    // 增量：有记录时点用记录时点；无时点新增行仅在其仍是末尾记录时回退 mtime（既有兼容），后面已有非人追加时不再用文件 mtime。
     this.sessionPollHumanAtMs = human ? (humanAtMs > 0 ? humanAtMs : undatedMtimeMs) : 0;
+    this.sessionPollHumanAvoidanceMs = human ? Math.max(humanAtMs, undatedMtimeMs || (Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? Math.round(stat.mtimeMs) : 0)) : 0;
+    this.sessionPollNoPayableTime = false;
     return human;
   }
 
   private noteHumanSessionInput(now: Date): void {
     const nowMs = now.getTime();
     const polledAt = this.sessionPollHumanAtMs;
+    const avoidPolledAt = this.sessionPollHumanAvoidanceMs;
+    const noPayable = this.sessionPollNoPayableTime;
     this.sessionPollHumanAtMs = 0;
-    // 延迟轮询发现人类消息时，用与宿主写出时点一致的文件 mtime（不晚于当前时钟）作为互动时间；
-    // 无可信 mtime 或 mtime 在将来时仍按当前发现时刻，保守不放宽发起后接管。
-    const t = Math.round(polledAt > 0 && Number.isFinite(polledAt) ? Math.min(nowMs, polledAt) : nowMs);
-    this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, t);
-    this.lastHumanAvoidanceMs = Math.max(this.lastHumanAvoidanceMs, t);
-    this.recentConversation = [...this.recentConversation.slice(-2), t];
-    this.curiosityIdleTurnActive = false;
-    this.curiosityIdleTurnStartedMs = 0;
+    this.sessionPollHumanAvoidanceMs = 0;
+    this.sessionPollNoPayableTime = false;
+    // 付款依据只认记录自身可信时点（重扫无时点旧行不猜新接管），发现时刻不补授人工；
+    // 延迟轮询发现可信新行时用不晚于当前时钟的行时点/文件 mtime（增量未带时点新行兼容）。
+    const t = noPayable
+      ? 0
+      : Math.round(polledAt > 0 && Number.isFinite(polledAt) ? Math.min(nowMs, polledAt) : nowMs);
+    // 互动避让可另取文件 mtime/检测时刻，绝不进入付款判定。
+    const avoidRaw = avoidPolledAt > 0 && Number.isFinite(avoidPolledAt) ? Math.min(nowMs, avoidPolledAt) : nowMs;
+    const avoidT = Math.round(avoidRaw);
     const hb = this.state.curiosityHeartbeat;
-    if (hb) {
-      hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, t);
-      if (hb.idleTurnStartedAtMs && hb.idleTurnEndedAtMs === undefined) hb.idleTurnEndedAtMs = t;
+    const turnStart = Math.max(Number(hb?.idleTurnStartedAtMs) || 0, this.curiosityIdleTurnStartedMs || 0);
+    const endsTurn = t > 0 && (turnStart <= 0 || t > turnStart);
+    if (t > 0) {
+      this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, t);
+      if (endsTurn) {
+        this.curiosityIdleTurnActive = false;
+        this.curiosityIdleTurnStartedMs = 0;
+        this.recentConversation = [...this.recentConversation.slice(-2), t];
+      }
+      if (hb) {
+        hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, t);
+        if (endsTurn && hb.idleTurnStartedAtMs && hb.idleTurnEndedAtMs === undefined) hb.idleTurnEndedAtMs = t;
+      }
     }
+    this.lastHumanAvoidanceMs = Math.max(this.lastHumanAvoidanceMs, avoidT);
     this.stateSaveDirty = true;
     noteVisit(this.state, now);
   }
@@ -9750,7 +9777,8 @@ export class LifeWorld implements World {
     for (const turn of turns) {
       const start = turn.startedAtMs;
       const explicitEnd = Number.isFinite(Number(turn.endedAtMs)) && Number(turn.endedAtMs) > 0 ? Number(turn.endedAtMs) : Infinity;
-      const end = Math.min(explicitEnd, start + CURIOSITY_IDLE_SPEND_WINDOW_MS);
+      // 旧证据/重复行不得把回合结束时间写到开始之前，也不得借此结束当前回合。
+      const end = explicitEnd > start ? Math.min(explicitEnd, start + CURIOSITY_IDLE_SPEND_WINDOW_MS) : start + CURIOSITY_IDLE_SPEND_WINDOW_MS;
       if (atMs >= start && atMs <= end) {
         matched = { startedAtMs: start, endMs: end };
         break;
@@ -17093,8 +17121,9 @@ export class LifeWorld implements World {
             : withdraw ? { action: 'withdraw', depositId: args.depositId } : { action: 'open', amount, termDays: args.termDays };
           const path = exchange ? '/v1/whale-bank/exchange' : '/v1/whale-bank/deposits';
           const ledger = this.state.whale ??= {};
-          const exchangeKeyForOp = buy ? (ledger.pending?.key ?? randomUUID()) : '';
-          const exchangeOpKey = exchangeKeyForOp ? `exchange:${exchangeKeyForOp}` : '';
+          // 四类银行写入（购汇/结汇/开存/支取）都必须在首次请求前持久化非空幂等键，重载重试沿用原键。
+          const exchangeKeyForOp = ledger.pending ? ledger.pending.key : randomUUID();
+          const exchangeOpKey = buy ? `exchange:${exchangeKeyForOp}` : '';
           let exchangeGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           if (buy && !ledger.pending) {
             exchangeGuard = this.guardAutonomousSpend(amount, now, 'whale_exchange', { opKey: exchangeOpKey });
@@ -17118,6 +17147,10 @@ export class LifeWorld implements World {
               delete ledger.pending;
               return { text: '未能保存兑换记录，未提交。' };
             }
+          }
+          // 仅旧开发档可能留下空键 pending：保留待核，绝不在重试时补新 UUID 或直接清掉。
+          if (!ledger.pending.key) {
+            return { text: '上一笔旧开发档银行请求缺少幂等键，已保留待核对，不会用新键重试或清除。' };
           }
           const key = ledger.pending.key;
           const res = await hubRequest(url, path, { token: auth.token, body, headers: { 'Idempotency-Key': key } });
