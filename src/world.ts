@@ -248,7 +248,7 @@ import {
   EVENT_KIND_LABEL, routineSuspension, SCHEDULE_MAX_ROUTINES, SCHEDULE_MAX_EVENTS, SCHEDULE_KEEP_DAYS,
   planningZone, validScheduleTitle, ambiguousScheduleId, compareScheduled, scheduleSource, scheduleFocus, morningOnce, eventConflict, eventStamp, routineConflict, FULL_CALENDAR,
   OVERRIDE_LABEL, CATEGORY_LABEL, SLOT_LABEL, WEEKDAY_LABEL, recordCompletedActivity, stampActivityZone, isDateKey, isTravelEventMatched,
-  type SuspensionInput, type PledgeSummaryInput, type ScheduleRoutine, type ScheduleEvent, type ScheduleEventKind, type ScheduleState,
+  type SuspensionInput, type PledgeSummaryInput, type ScheduleRoutine, type ScheduleEvent, type ScheduleEventKind, type ScheduleState, type ScheduleReminder,
 } from './schedule.ts';
 import {
   writeTerminalReceipt, terminalReceiptExists,
@@ -1400,6 +1400,8 @@ export class LifeWorld implements World {
   private curiosityIdleTurnStartedMs = 0;
   /** 已入队但尚未收到宿主投递回执的白天提醒。 */
   private dayWorkPending: { id: string; date: string; generation: number } | null = null;
+  /** 仅用于出工提示的日程去重。未渲染过的晨报不占位。 */
+  private recentMorning?: { dateKey: string; revision: number; atMs: number };
   /** 同一当地日的待投递批次。只留待核对的身份，不缓存日程正文或复盘。 */
   private pendingSchedule: {
     dateKey: string;
@@ -6339,6 +6341,10 @@ export class LifeWorld implements World {
         const noteHint = (this.state.habits.length === 0 || this.state.watches.length === 0 || !hasNonPlaceWant)
           ? ' 要是心里惦记着什么想买的家伙、想养的规律或一直留意的事，也可以随手记进账本（life_intent，topic 选 want / habit / watch / rhythm）。'
           : '';
+        const seen = this.recentMorning;
+        const justShown = seen && seen.dateKey === curAt.dateKey && seen.revision === this.scheduleRevision
+          && cur.getTime() >= seen.atMs && cur.getTime() - seen.atMs <= this.lastTickMs;
+        const scheduleHint = justShown ? '' : this.scheduleDecisionHint(curJ, cur);
         const dayDiscovery = this.marketDiscoveryCounts(cur);
         const marketHint = this.isHubMode() && (dayDiscovery.stallCount + dayDiscovery.shopCount) > 0
           ? ` 鱼市街眼下有 ${dayDiscovery.stallCount} 个摊位/${dayDiscovery.shopCount} 家小店开着，有空可以空参逛逛，零鲸也能摆摊或购汇起步。`
@@ -6346,7 +6352,7 @@ export class LifeWorld implements World {
         return `现在是白天（${DAYPART_LABEL[curAt.dayPart]}），精力 ${Math.round(this.state.vitals.energy)}，今天还没出过工。`
           + `${jobHint}；${formatWalletBrief(this.state.money)}`
           + (goalGap ? `（${goalGap}）` : '')
-          + `${tightHint}${farmHint}${noteHint}${marketHint}${this.scheduleDecisionHint(curJ, cur)}怎么安排你自己定。`;
+          + `${tightHint}${farmHint}${noteHint}${marketHint}${scheduleHint}怎么安排你自己定。`;
       };
       this.dayWorkPending = { id: dayAttempt.id, date: today, generation };
       const sent = await this.push(
@@ -7198,9 +7204,9 @@ export class LifeWorld implements World {
               const awake = this.useSleepPrefix()
                 ? '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的「睡眠中」快照已过期，请直接正常回话，不要再加睡眠状态前缀。'
                 : '[清醒状态更新] 你已自然睡醒（当前清醒），系统前缀里旧的睡眠快照已过期。';
-              const day = this.scheduleView(readJourney(this.opts.dataDir, cur), cur);
-              const summary = day.dateKey === wakeDate ? morningOnce(this.state, day) : '';
-              if (summary) this.saveDeliveredState();
+              const j = readJourney(this.opts.dataDir, cur);
+              const day = this.scheduleView(j, cur);
+              const summary = day.dateKey === wakeDate ? this.renderSchedule(cur, day, j, { morning: true }) : '';
               return { text: summary ? awake + '\n' + summary : awake };
             },
           }, { trigger: 'piggyback' });
@@ -13051,21 +13057,8 @@ export class LifeWorld implements World {
       const current = this.scheduleView(j, cur);
       if (current.dateKey !== batch.dateKey) return null;
       const valid = this.scheduleCandidates(current, j, cur).filter((x) => batch.items.get(x.key) === x.time);
-      const lines = consumeScheduleReminders(this.state, valid);
-      if (batch.morning) {
-        const summary = morningOnce(this.state, current);
-        if (summary) lines.unshift(summary);
-      }
-      if (batch.review && this.state.schedule!.reviewedDay !== current.dateKey) {
-        const review = scheduleReview(current, true, j);
-        if (review.due) {
-          this.state.schedule!.reviewedDay = current.dateKey;
-          lines.push(review.lines.join(' ') + scheduleFocus(this.state, current, false));
-        }
-      }
-      if (!lines.length) return null;
-      this.saveDeliveredState();
-      return { text: this.compactScheduleLines(lines) };
+      const text = this.renderSchedule(cur, current, j, { morning: batch.morning, review: batch.review, due: valid });
+      return text ? { text } : null;
     };
     if (typeof host.pushDeferred === 'function') {
       host.pushDeferred({ type: 'life.schedule', senderKey: 'schedule:today', tags: ['snapshot'], render }, { trigger });
@@ -13078,6 +13071,31 @@ export class LifeWorld implements World {
         this.log?.warn('模拟鱼生：日程提醒推送失败');
       });
     }
+  }
+
+  /** 两条醒来路径共用投递时的本地日程。静音时不能假定首次 tick 后还有下一条普通消息。 */
+  private renderSchedule(now: Date, day: ReturnType<typeof scheduleDay>, j: JourneyView,
+    { morning, review, due = [] }: { morning: boolean; review?: boolean; due?: ScheduleReminder[] }): string {
+    const summary = morning ? morningOnce(this.state, day) : '';
+    const quiet = this.cfg.notify === 'off';
+    if (summary && quiet) {
+      // 只补此刻仍有效的到点项。已送达的键会被排除，未到点的预览不占提醒键。
+      due = [...scheduleReminderItems(this.state, day, j), ...due.filter((x) => !x.time)];
+    }
+    const lines = consumeScheduleReminders(this.state, due, quiet ? (summary || review ? 5 : 6) : undefined);
+    if (summary) lines.unshift(summary);
+    if (review && this.state.schedule!.reviewedDay !== day.dateKey) {
+      const recap = scheduleReview(day, true, j);
+      if (recap.due) {
+        this.state.schedule!.reviewedDay = day.dateKey;
+        lines.push(recap.lines.join(' ') + scheduleFocus(this.state, day, false));
+      }
+    }
+    if (!lines.length) return '';
+    const text = this.compactScheduleLines(lines);
+    if (summary) this.recentMorning = { dateKey: day.dateKey, revision: this.scheduleRevision, atMs: now.getTime() };
+    this.saveDeliveredState();
+    return text;
   }
 
   private scheduleCandidates(day: ReturnType<typeof scheduleDay>, j: JourneyView, now: Date) {
@@ -27384,6 +27402,10 @@ export class LifeWorld implements World {
       if (routineIdx >= 0) sched.routines[routineIdx] = routine;
       else sched.routines.push(routine);
       if (previous?.category === 'custom' && category !== 'custom') clearRoutineChecks();
+      if (previous && previous.remindTime !== routine.remindTime) {
+        const key = `r:${id}:${herLocalMoment(j, now).dateKey}`;
+        sched.remindedKeys = sched.remindedKeys.filter((k) => k !== key);
+      }
       return commit(`周模板已保存。${routine.weekdays.map((n) => WEEKDAY_LABEL[n]).join('、')} ${routine.remindTime || SLOT_LABEL[routine.slot]}（编号 ${routine.id}）。`);
     }
     if (method === 'deleteRoutine') {
@@ -27449,6 +27471,10 @@ export class LifeWorld implements World {
         ...(prev?.postponedFromDateKey ? { postponedFromDateKey: prev.postponedFromDateKey } : {}),
         createdBy: prev?.createdBy ?? 'user', source: prev?.source,
       };
+      // 兼容旧档的按日键。已提醒后改时刻，让新时刻仍能提醒，普通保存不重置。
+      if (prev && prev.remindTime !== item.remindTime) {
+        sched.remindedKeys = sched.remindedKeys.filter((k) => k !== `e:${id}:${dateKey}`);
+      }
       if (prev) sched.events[evIdx] = item;
       else sched.events.push(item);
       return commit(`日程已保存。${eventStamp(item)}`);
