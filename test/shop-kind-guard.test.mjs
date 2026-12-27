@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LifeWorld } from '../src/world.ts';
@@ -497,4 +497,68 @@ test('原店主或档案切换后原回包不能记在当前档，核对仍须�
   assert.equal((await e.change()).ok, false);
   assert.equal(e.requests.length, 1);
   assert.equal(e.reload().state.whale.shopRemodel.key, e.requests[0].key);
+});
+
+test('闲暇供货日限 60 元：已花 40 后主菜 12 被拒，仍能花 11 上饮品且不重复退回', async t => {
+  const day = '2026-12-24';
+  for (const reject of [false, true]) {
+    await t.test(reject ? '预检通过后店型变化，原单 409' : '无拒单对照', async t => {
+      const e = setup(t, 'restaurant');
+      const w = e.w;
+      Object.assign(w.opts.cfg, { curiosityHeartbeatMode: 'active', curiositySingleSpendCap: 30, curiosityDailySpendCap: 60 });
+      const start = now.getTime() - 1000;
+      w.state.curiosityHeartbeat = {
+        dayKey: day, deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0, topicCooldowns: {},
+        lastDeliveredAtMs: start, idleTurnStartedAtMs: start,
+      };
+      w.curiosityIdleTurnActive = true;
+      w.curiosityIdleTurnStartedMs = start;
+      Object.assign(w.state.money, { ownCash: 400, allowanceCash: 500, cash: 900 });
+      w.state.vitals.energy = 82;
+      const duck = '嫩煎蜜桃鸭胸';
+      const post = (item_name, price, item_kind = 'main_meal') =>
+        e.tool({ op: 'item', shop_id: shopId, item_name, item_kind, stock: 1, price });
+      const inFlight = [];
+      e.handle = ({ key, body }) => {
+        const { whale, curiositySpendBuckets, curiositySpendReservations } =
+          JSON.parse(readFileSync(join(e.dir, 'life-state.json'), 'utf8'));
+        const active = (curiositySpendReservations ?? []).filter(x => x.status === 'active');
+        inFlight.push({ key, pending: whale.shopRestock.key, id: whale.shopRestock.rollback?.curiosityReservationId,
+          cents: curiositySpendBuckets?.[day] ?? 0, active });
+        if (body.itemName === duck) return fail('SHOP_ITEM_KIND_UNSUPPORTED');
+        return good({ ...body, id: 'item-' + key, shopId });
+      };
+      assert.ok(w.isInCuriosityIdleWindow(now));
+      for (const meal of ['浓油焖葱白五花', names.main_meal]) assert.match((await post(meal, 33)).text, /摆进/);
+      assert.equal(w.state.curiositySpendBuckets[day], 4000);
+      const paid = e.assets();
+      if (reject) {
+        assert.match((await post(duck, 20)).text, /总服确认.*退回/);
+        assert.deepEqual(e.assets(), paid);
+        assert.equal(w.state.curiositySpendBuckets[day], 4000);
+        assert.equal((await e.post({ itemName: duck, itemKind: 'main_meal', unitPrice: 20, stock: 1, reconcile: true })).ok, false);
+        assert.equal(e.requests.length, 3);
+        assert.deepEqual(e.assets(), paid);
+      }
+      assert.match((await post(names.drink, 20, 'drink')).text, /摆进/);
+      const costs = reject ? [2000, 2000, 1200, 1100] : [2000, 2000, 1100];
+      assert.deepEqual(inFlight.map(x => x.cents), reject ? [0, 2000, 4000, 4000] : [0, 2000, 4000]);
+      assert.equal(new Set(inFlight.map(x => x.key)).size, costs.length);
+      for (const [i, { key, pending, id, active }] of inFlight.entries()) {
+        assert.equal(pending, key);
+        assert.equal(active.length, 1);
+        const [hold] = active;
+        assert.deepEqual([hold.reservationId, hold.opId, hold.dateKey, hold.amountCents, hold.remainingCents],
+          [id, key, day, costs[i], costs[i]]);
+      }
+      const s = e.reload().state;
+      assert.equal(s.whale.shopRestock, undefined);
+      assert.equal(s.curiositySpendReservations.some(x => x.status === 'active'), false);
+      assert.equal(s.curiositySpendBuckets[day], 5100);
+      assert.deepEqual([s.money.ownCash, s.money.allowanceCash, s.money.spent, s.vitals.energy], [349, 500, 51, 74]);
+      const receipts = readLedgerV2(e.dir).filter(r => r.source === 'life_shop_restock');
+      assert.deepEqual(receipts.map(r => r.amount).sort((a, b) => a - b), [11, 20, 20]);
+      assert.deepEqual(receipts.map(r => r.id).sort(), [inFlight[0].key, inFlight[1].key, inFlight.at(-1).key].sort());
+    });
+  }
 });

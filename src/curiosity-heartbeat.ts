@@ -77,6 +77,10 @@ export interface CuriosityHeartbeatState {
   dailyCounts?: Record<string, CuriosityDailyCounts>;
   topicCooldowns: Record<string, number>;
   lastDeliveredAtMs?: number;
+  /** 惰性空闲回合记录（持久化最小事实）：用于跨重启/延迟预授权按可信发起时点复核是否处于自主窗口。 */
+  idleTurnStartedAtMs?: number;
+  idleTurnEndedAtMs?: number;
+  lastHumanAtMs?: number;
   lastEval?: CuriosityEvalSummary;
 }
 
@@ -456,6 +460,15 @@ export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatSta
     topicCooldowns,
     ...(Number.isFinite(Number(o.lastDeliveredAtMs)) && Number(o.lastDeliveredAtMs) > 0
       ? { lastDeliveredAtMs: Math.round(Number(o.lastDeliveredAtMs)) }
+      : {}),
+    ...(Number.isFinite(Number(o.idleTurnStartedAtMs)) && Number(o.idleTurnStartedAtMs) > 0
+      ? { idleTurnStartedAtMs: Math.round(Number(o.idleTurnStartedAtMs)) }
+      : {}),
+    ...(Number.isFinite(Number(o.idleTurnEndedAtMs)) && Number(o.idleTurnEndedAtMs) > 0
+      ? { idleTurnEndedAtMs: Math.round(Number(o.idleTurnEndedAtMs)) }
+      : {}),
+    ...(Number.isFinite(Number(o.lastHumanAtMs)) && Number(o.lastHumanAtMs) > 0
+      ? { lastHumanAtMs: Math.round(Number(o.lastHumanAtMs)) }
       : {}),
     ...(lastEval ? { lastEval } : {}),
   };

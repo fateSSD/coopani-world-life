@@ -188,7 +188,7 @@ export interface LifeCoopContext {
     authMs: number;
     scope: string;
     opId: string;
-  }) => { ok: true; idle: false } | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string } | { ok: false; reason: string };
+  }) => { ok: true; idle: false } | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string } | { ok: false; reason: string; code?: string };
   /** 延迟/即时预授权护栏调用（旧接口保留，仅兼容旧调用方；新付费预占走 authorizeSpend）。 */
   reserveSpend?: (amountYuan: number, scope: string, opId: string) => { ok: true; idle?: boolean; reservationId?: string } | { ok: false; reason: string };
   guardSpend?: (amountYuan: number, scope: string) => { ok: true; idle?: boolean; commit?: (state: LifeState) => void } | { ok: false; reason: string };
@@ -661,7 +661,7 @@ export function requestCoopPreauth(
     });
     if (!g.ok) {
       releaseDailyByRef(state, pk);
-      return { ok: false, reason: g.reason || '闲暇自主消费护栏拦截本次预授权。', code: 'CURIOSITY_GUARD_BLOCKED' };
+      return { ok: false, reason: g.reason || '闲暇自主消费护栏拦截本次预授权。', code: g.code || 'CURIOSITY_GUARD_BLOCKED' };
     }
     if (g.idle && g.reservationId) {
       reservationId = g.reservationId;

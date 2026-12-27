@@ -140,6 +140,9 @@ export interface PendingShopRestock {
     cookedDishes?: ShopRestockRollbackDish[];
     prepCost?: number;
     energyCost?: number;
+    /** 小店现备按原请求号/原日/分数持久预占的凭据（拒绝释放、未知保留、成功仅结算一次）。 */
+    curiosityReservationId?: string;
+    curiosityOriginDateKey?: string;
   };
 }
 
@@ -175,6 +178,10 @@ export interface WhaleState {
   pending?: { owner: string; key: string; path: string; body: Record<string, unknown> };
   purchase?: { owner: string; key: string; stallId: string; qty: number; currency?: MarketCurrency;
     shopId?: string; reservedOwn?: number; makerName?: string; quality?: string;
+    /** 首次执行前持久绑定的授权事实（来源/原日/在途/可授权上限），跨重启与跨日重试按原凭证交付。 */
+    tradeAuth?: { idle: boolean; dateKey: string; authAtMs: number; authorizedMaxCents: number; reservedCents: number };
+    /** 该笔预扣/实付在日桶的冲正凭据键。 */
+    spendKey?: string;
     /** 单 47：请求前挂单所属进程清理代次，进程重启后重试须重新捕获。 */
     generation?: number;
     /** 单 24：带券购买挂起单持久化券号与来源招贴，重试复用同券同单。 */
@@ -246,8 +253,17 @@ export function normWhale(raw: unknown): WhaleState | undefined {
       ...(typeof t.couponId === 'string' && t.couponId.trim() ? { couponId: t.couponId.trim() } : {}),
       ...(typeof t.fromAdId === 'string' && t.fromAdId.trim() ? { fromAdId: t.fromAdId.trim() } : {}) };
     if (t.currency === 'legacy' && nat(t.reservedOwn) && t.reservedOwn > 0) {
+      const ta = record(t.tradeAuth) ? t.tradeAuth : null;
+      const tradeAuth = ta && typeof ta.idle === 'boolean' && dayKey(ta.dateKey)
+        && Number.isFinite(Number(ta.authAtMs)) && Number.isFinite(Number(ta.authorizedMaxCents)) && Number.isFinite(Number(ta.reservedCents))
+        ? { idle: ta.idle, dateKey: ta.dateKey, authAtMs: Math.max(0, Math.round(Number(ta.authAtMs))),
+            authorizedMaxCents: Math.max(0, Math.round(Number(ta.authorizedMaxCents))),
+            reservedCents: Math.max(0, Math.round(Number(ta.reservedCents))) }
+        : undefined;
       out.purchase = { ...common, currency: 'legacy', reservedOwn: t.reservedOwn,
-        makerName: marketName(t.makerName), quality: marketQuality(t.quality) };
+        makerName: marketName(t.makerName), quality: marketQuality(t.quality),
+        ...(tradeAuth ? { tradeAuth } : {}),
+        ...(str(t.spendKey) ? { spendKey: t.spendKey.slice(0, 160) } : {}) };
     } else if (t.currency === 'whale' || t.currency === undefined) {
       out.purchase = { ...common, currency: 'whale', ...(str(t.shopId) ? { shopId: t.shopId } : {}) };
     }
@@ -332,6 +348,8 @@ export function normWhale(raw: unknown): WhaleState | undefined {
       }
       if (nat(sr.rollback.prepCost) && sr.rollback.prepCost > 0) rb.prepCost = sr.rollback.prepCost;
       if (nat(sr.rollback.energyCost) && sr.rollback.energyCost > 0) rb.energyCost = sr.rollback.energyCost;
+      if (str(sr.rollback.curiosityReservationId)) rb.curiosityReservationId = sr.rollback.curiosityReservationId.slice(0, 160);
+      if (dayKey(sr.rollback.curiosityOriginDateKey)) rb.curiosityOriginDateKey = sr.rollback.curiosityOriginDateKey;
       nextSr.rollback = rb;
     }
     out.shopRestock = nextSr;
