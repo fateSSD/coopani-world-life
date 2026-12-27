@@ -2143,6 +2143,7 @@ function petDailyFoodOf(pet: any): number {
 }
 
 export function readCoopActionsFile(dataDir: string): {
+  hubUuid?: string;
   hubMeta?: Record<string, unknown>;
   tickets: CoopStageTicket[];
   ackedTicketIds: string[];
@@ -2168,6 +2169,7 @@ export function readCoopActionsFile(dataDir: string): {
         }))
       : [];
     return {
+      ...(typeof raw.hubUuid === 'string' && raw.hubUuid.trim() ? { hubUuid: raw.hubUuid.trim() } : {}),
       ...(raw.hubMeta && typeof raw.hubMeta === 'object' ? { hubMeta: raw.hubMeta } : {}),
       tickets,
       ackedTicketIds,
@@ -2455,22 +2457,39 @@ function evaluateFreshHubCoopHold(
   id: { saveInstanceId: string; saveGeneration: number },
   tickets: readonly any[],
   localSeq: number,
+  currentHubUuid?: string,
 ): { hold: boolean; reason?: string } {
   try {
     const floorsPath = join(dataDir, 'duo-coop-save-floors.json');
     if (!existsSync(floorsPath)) return { hold: false };
     const raw = JSON.parse(readFileSync(floorsPath, 'utf8')) as any;
-    const hubDirs: string[] = [];
+    const hubEntries: Array<{ dir: string; uuid: string }> = [];
+    let hasUuid = false;
     const saves = raw?.saves && typeof raw.saves === 'object' && !Array.isArray(raw.saves) ? raw.saves : null;
     if (!saves) return { hold: false };
     for (const rec of Object.values(saves)) {
       const hubs = rec && typeof rec === 'object' && (rec as any).hubs && typeof (rec as any).hubs === 'object' ? (rec as any).hubs : null;
       if (!hubs) continue;
-      for (const h of Object.values(hubs)) {
-        const dir = h && typeof h === 'object' && typeof (h as any).hubDir === 'string' ? String((h as any).hubDir).trim() : '';
-        if (dir && !hubDirs.includes(dir)) hubDirs.push(dir);
+      for (const [mapUuid, h] of Object.entries(hubs)) {
+        if (!h || typeof h !== 'object') continue;
+        const dir = typeof (h as any).hubDir === 'string' ? String((h as any).hubDir).trim() : '';
+        const uuid = typeof (h as any).hubUuid === 'string' && (h as any).hubUuid.trim()
+          ? String((h as any).hubUuid).trim()
+          : String(mapUuid || '').trim();
+        if (!uuid) continue;
+        if (!hubEntries.some((x) => x.uuid === uuid)) {
+          hasUuid = true;
+          hubEntries.push({ dir, uuid });
+        }
       }
     }
+    const wantedUuid = String(currentHubUuid || '').trim();
+    // 只核当前连接/权威 actions 所属 Hub：换库残留的旧库隔离不得阻塞已返回的原库；
+    // 当前 Hub 的真实隔离仍严格阻断，绝不清空或忽略。
+    const hubDirs = (wantedUuid && hasUuid
+      ? hubEntries.filter((x) => x.uuid === wantedUuid).map((x) => x.dir)
+      : hubEntries.map((x) => x.dir)
+    ).filter((dir, i, arr) => dir && arr.indexOf(dir) === i);
     if (!hubDirs.length) return { hold: false };
     const keys = collectCoopActionSaveKeys(id, tickets);
     const ownKey = `${id.saveInstanceId}:${id.saveGeneration}`;
@@ -2561,9 +2580,10 @@ export function processCoopActionsFile(
       actionsFound: true,
     };
   }
-  // 执行/确认前核验比本地 actions 文件更新鲜的 Hub 隔离状态：命中即零 ACK、零首次执行，保留原票待恢复。
+  // 执行/确认前核验比本地 actions 文件更新鲜的 Hub 隔离状态：只核当前权威 Hub，命中即零 ACK、零首次执行，保留原票待恢复。
   const freshHubHold = evaluateFreshHubCoopHold(
     dataDir, id, actions.tickets, Math.max(0, Math.floor(Number(s.duoCoopStateSeq) || 0)),
+    typeof (actions as any).hubUuid === 'string' ? (actions as any).hubUuid : undefined,
   );
   if (freshHubHold.hold) {
     return {
@@ -2642,6 +2662,7 @@ export function processCoopActionsFile(
       }
       const latestHubHold = evaluateFreshHubCoopHold(
         dataDir, id, latestActions.tickets, Math.max(0, Math.floor(Number(s.duoCoopStateSeq) || 0)),
+        typeof (latestActions as any).hubUuid === 'string' ? (latestActions as any).hubUuid : undefined,
       );
       if (latestHubHold.hold) {
         return {
