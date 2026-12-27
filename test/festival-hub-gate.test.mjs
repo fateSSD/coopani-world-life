@@ -359,7 +359,7 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
       lookupOfficialGuidePrice: (name) => distMod.lookupOfficialGuidePrice(name),
       officialGuideStockCap: (name, cat) => distMod.officialGuideStockCap(name, cat),
     };
-    assertGateErrorCode(() => verifyHubDistSync({ hubRoot: envInfo.hubRoot, parsed, srcMod, distMod: fakeDistMissing, manifest }), 'HUB_DIST_OUT_OF_SYNC');
+    assertGateErrorCode(() => verifyHubDistSync({ hubRoot: envInfo.hubRoot, parsed, srcMod, distMod: fakeDistMissing, manifest }), 'HUB_DIST_MISSING_DISH');
     const fakeDistCount = {
       officialGuideEntryCount: () => distMod.officialGuideEntryCount() - 1,
       lookupOfficialGuide: (name) => distMod.lookupOfficialGuide(name),
@@ -437,10 +437,9 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
 
       const guidePath = join(cloneDir, 'dist', 'services', 'item-guides.js');
       const origGuide = readFileSync(guidePath, 'utf8');
-      const escReg = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const rowRe = new RegExp(`(\\[\\s*"${escReg(newDish.name)}"\\s*,\\s*${newDish.price}\\s*\\])`);
-      assert.ok(rowRe.test(origGuide), '编译产物应包含新增菜同价行用于重复行故障注入');
-      writeFileSync(guidePath, origGuide.replace(rowRe, '$1,\n    $1'), 'utf8');
+      const rowText = `["${newDish.name}", ${newDish.price}],`;
+      assert.ok(origGuide.includes(rowText), '编译产物应包含新增菜同价行用于重复行故障注入');
+      writeFileSync(guidePath, origGuide.replace(rowText, `${rowText}\n    ${rowText}`), 'utf8');
       assertGateErrorCode(() => rebuildAndCompareHubDist(cloneDir, envInfo.expectSha), 'HUB_DIST_CONTENT_MISMATCH');
       writeFileSync(guidePath, origGuide);
     } finally {
