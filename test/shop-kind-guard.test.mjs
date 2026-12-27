@@ -124,6 +124,7 @@ for (const [type, allowed] of Object.entries(matrix)) {
         const r = via === 'tool'
           ? await e.tool({ op: 'item', shop_id: shopId, item_kind: kind, item_name: name, stock: 1, price: 18 })
           : await e.post({ itemName: name, itemKind: kind, stock: 1, unitPrice: 18,
+            produceBatchKey: kind === 'produce' && allowed.includes(kind) ? (await produceOptions(e))[0].batchKey : undefined,
             sourceMode: kind === 'main_meal' ? 'recipe' : undefined });
         const label = [type, kind, via, r.text ?? r.message ?? r.reason].join(' ');
         if (!allowed.includes(kind)) {
@@ -146,6 +147,7 @@ for (const [type, allowed] of Object.entries(matrix)) {
     }
     seed(e.w);
     const fallback = await e.post({ itemName: names[allowed[0]], stock: 1,
+      produceBatchKey: allowed[0] === 'produce' ? (await produceOptions(e))[0].batchKey : undefined,
       sourceMode: allowed[0] === 'main_meal' ? 'recipe' : undefined });
     assert.equal(fallback.ok, true, fallback.reason);
     assert.equal(e.requests.at(-1).body.itemKind, allowed[0]);
@@ -181,7 +183,8 @@ test('明确 409 退回本次备料、精力、累计开销及现货原批次，
       if (sourceMode === 'inventory') meals(e.w);
       const before = e.assets();
       const mealBatchKey = kind === 'main_meal' && sourceMode === 'inventory' ? (await mealOptions(e))[0].batchKey : undefined;
-      const r = await e.post({ itemName: names[kind], itemKind: kind, sourceMode, mealBatchKey, stock: 2, unitPrice: 31 });
+      const produceBatchKey = kind === 'produce' ? (await produceOptions(e))[0].batchKey : undefined;
+      const r = await e.post({ itemName: names[kind], itemKind: kind, sourceMode, mealBatchKey, produceBatchKey, stock: 2, unitPrice: 31 });
       assert.equal(r.ok, false);
       assert.match(r.reason, /总服确认.*退回/);
       assert.deepEqual(e.assets(), before, kind + ' ' + sourceMode);
@@ -481,6 +484,92 @@ function seedProduce(e) {
 
 const produceStock = e => e.w.state.pantry.map(x => [x.unitCost, x.qty]).sort(([a], [b]) => a - b);
 
+const produceOptions = async e => (await e.panel('listShops')).shopPickers.produce;
+const oldProducePost = { itemName: names.produce, itemKind: 'produce', quality: 'fine',
+  sourceMode: 'inventory', unitPrice: 13, stock: 2 };
+
+test('旧页农产无键新上架不猜批次，两批换序、工具取尽所选批或只剩单批均提示重载', async t => {
+  const e = setup(t);
+  seedProduce(e);
+  const nine = (await produceOptions(e)).find(o => o.unitCost === 9);
+  const reject = async change => {
+    const before = e.assets(), n = e.requests.length;
+    const quota = () => [e.w.state.curiositySpendBuckets, e.w.state.curiositySpendReservations];
+    const reserved = structuredClone(quota());
+    const r = await e.post({ ...oldProducePost, ...change });
+    assert.deepEqual(quota(), reserved);
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /已更新.*重新加载界面.*重新选批.*未扣库存/);
+    assert.equal(e.requests.length, n);
+    assert.deepEqual(e.assets(), before);
+  };
+  await reject({});
+  e.w.state.pantry.reverse();
+  await reject({ itemKind: undefined, sourceMode: undefined });
+  await reject({ produceBatchKey: '', sourceUnitCost: 9 });
+  await e.tool({ op: 'item', item_name: names.produce, item_kind: 'produce', stock: 2, price: 19,
+    produce_batch_key: nine.batchKey });
+  assert.equal(e.requests[0].body.meta.sourceUnitCost, 9);
+  assert.deepEqual(produceStock(e), [[4, 6]]);
+  await reject({});
+  const original = { ...e.requests[0].body, shopId, id: 'sold', status: 'active' };
+  e.shop.items = [{ ...original, stock: 0 }];
+  await reject({ itemId: original.id });
+  for (const missing of [{ sourceUnitCost: undefined }, { sourceName: undefined }, { origin: undefined },
+    { sourceQuality: undefined }, { itemId: undefined }, { itemId: '  ' }]) {
+    e.shop.items = [{ ...original, meta: { ...original.meta, ...missing } }];
+    await reject({ itemId: original.id, stock: undefined, stockDelta: 1 });
+  }
+  const [only] = await produceOptions(e);
+  assert.equal((await e.post({ ...oldProducePost, produceBatchKey: only.batchKey })).ok, true);
+  assert.deepEqual(produceStock(e), [[4, 4]]);
+});
+
+test('旧页农产无键先续原单，核销后只能按已证实的货位补货，仍可调价减量下架', async t => {
+  const e = setup(t);
+  seedProduce(e);
+  const original = { ...oldProducePost, stock: 1 };
+  e.handle = () => { throw Error('offline'); };
+  const r = await e.tool({ op: 'item', item_name: names.produce, item_kind: 'produce', quality: 'fine',
+    price: 13, stock: 1, produce_batch_key: (await produceOptions(e)).find(o => o.unitCost === 9).batchKey });
+  assert.match(r.text, /回执未确认/);
+  const first = e.requests[0];
+  const slot = { ...first.body, shopId, id: 'nine', status: 'active' };
+  assert.equal(slot.meta.sourceUnitCost, 9);
+  e.reload();
+  e.handle = () => good(slot);
+  assert.equal((await e.post({ ...original, unitPrice: 17 })).ok, false);
+  assert.equal((await e.post(original)).ok, true);
+  assert.deepEqual(e.requests, [first, first]);
+  e.reload();
+  assert.match((await e.post(original)).reason, /重新加载界面/);
+  assert.deepEqual(produceStock(e), [[4, 6], [9, 1]]);
+  delete e.handle;
+  const refill = { ...original, itemId: slot.id, stock: undefined, stockDelta: 1 };
+  for (const change of [{ kind: 'fruit' }, { freshVeg: false }]) {
+    e.shop.items = [{ ...slot, meta: { ...slot.meta, ...change } }];
+    assert.equal((await e.post(refill)).ok, false);
+  }
+  assert.equal(e.requests.length, 2);
+  e.shop.items = [slot];
+  assert.equal((await e.post(refill)).ok, true);
+  assert.equal(e.requests[2].body.meta.sourceUnitCost, 9);
+  assert.deepEqual(produceStock(e), [[4, 6]]);
+  const price = { itemId: slot.id, itemName: names.produce, unitPrice: 16 };
+  e.shop.items = [{ ...slot, stock: 2 }];
+  assert.equal((await e.post(price)).ok, true);
+  assert.equal(e.requests.at(-1).body.unitPrice, 16);
+  e.handle = ({ body }) => good({ ...slot, ...body, previousStock: 2, returnedStock: 1 });
+  const reduced = await e.post({ ...price, stockDelta: -1 });
+  assert.equal(reduced.ok, true, reduced.reason);
+  e.shop.items = [{ ...slot, unitPrice: 16 }];
+  e.handle = () => good({ ...slot, status: 'paused', returnedStock: 1 });
+  assert.equal((await e.panel('removeShopItem', { shopId, itemId: slot.id })).ok, true);
+  e.reload();
+  assert.equal(e.w.state.pantry.filter(x => x.unitCost === 9).reduce((n, x) => n + x.qty, 0), 2);
+  assert.equal(e.w.state.pantry.find(x => x.unitCost === 4).qty, 6);
+});
+
 test('按所选农产批次扣货，乱序、余量不足、同名过期和伪造成本均不能改扣另一批', async t => {
   const e = setup(t);
   seedProduce(e);
@@ -510,8 +599,9 @@ test('按所选农产批次扣货，乱序、余量不足、同名过期和伪�
   assert.equal((await e.post(post)).ok, false);
   assert.deepEqual(produceStock(e), [[4, 6]]);
   assert.equal(e.requests.length, 1);
-  // 未传选批字段的旧调用仍可照常上架。
-  assert.equal((await e.post({ ...post, produceBatchKey: undefined })).ok, true);
+  // 无批次参数的生活工具仍按原规则自动选批。
+  assert.match((await e.tool({ op: 'item', item_name: names.produce, item_kind: 'produce',
+    source_mode: 'inventory', stock: 2, price: 22, quality: 'fine' })).text, /摆进/);
   assert.equal(e.requests[1].body.meta.sourceUnitCost, 4);
   assert.deepEqual(produceStock(e), [[4, 4]]);
 });
@@ -1022,7 +1112,8 @@ test('原键核销即更新货架和鲸余额，晚到的旧列表、旧按钮�
   assert.deepEqual(e.requests.map(q => [q.method, q.key]), [['PATCH', receipt.requestId], ['GET', receipt.requestId]]);
   assert.equal(e.w.state.workOutputs.find(x => x.jobId === 'drink_237').count, 4);
   const before = e.assets();
-  const p = { itemName: names.produce, itemKind: 'produce', stock: 1, unitPrice: 18 };
+  const p = { itemName: names.produce, itemKind: 'produce', stock: 1, unitPrice: 18,
+    produceBatchKey: result.shopPickers.produce[0].batchKey };
   assert.equal((await e.post({ ...p, shelfRevision: old.shelfRevision })).ok, false);
   assert.equal((await e.post({ ...p, expectedShopType: old.shopType })).ok, false);
   assert.equal((await e.post({ ...p, itemName: names.drink, itemKind: 'drink' })).ok, false);
