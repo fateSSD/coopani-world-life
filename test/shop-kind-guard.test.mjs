@@ -215,6 +215,92 @@ for (const kind of ['main_meal', 'drink']) {
   }
 }
 
+function seedProduce(e) {
+  seed(e.w, 6);
+  const cheap = e.w.state.pantry[0];
+  cheap.unitCost = 4;
+  e.w.state.pantry.push({ ...cheap, id: 'cost-9', qty: 2, unitCost: 9 });
+}
+
+const produceStock = e => e.w.state.pantry.map(x => [x.unitCost, x.qty]).sort(([a], [b]) => a - b);
+
+test('按所选农产批次扣货，乱序、余量不足、同名过期和伪造成本均不能改扣另一批', async t => {
+  const e = setup(t);
+  seedProduce(e);
+  const options = (await e.panel('listShops')).shopPickers.produce;
+  assert.equal(new Set(options.map(o => o.batchKey)).size, 2);
+  const post = { itemName: names.produce, itemKind: 'produce', quality: 'fine', stock: 2, unitPrice: 22,
+    sourceMode: 'inventory', produceBatchKey: options.find(o => o.unitCost === 9).batchKey };
+  const before = e.assets();
+  for (const bad of [{ stock: 3 }, { quality: 'common' }, { produceBatchKey: null }, { produceBatchKey: '过期' },
+    { itemName: '其他番茄' }, { produce_batch_key: options[0].batchKey }]) {
+    assert.equal((await e.post({ ...post, ...bad })).ok, false);
+    assert.deepEqual(e.assets(), before);
+  }
+  e.w.state.pantry.reverse();
+  const wanted = e.w.state.pantry[0];
+  wanted.unitCost = 8;
+  assert.match((await e.post(post)).reason, /批次.*变化/);
+  wanted.unitCost = 9;
+  assert.equal(e.requests.length, 0);
+  const r = await e.post({ ...post, unitCost: 4, sourceUnitCost: 123 });
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(e.requests[0].body.meta.sourceUnitCost, 9);
+  assert.deepEqual(produceStock(e), [[4, 6]]);
+  const original = { ...e.requests[0].body, id: 'expensive', shopId, status: 'active' };
+  e.shop.items = [original];
+  assert.equal((await e.post({ ...post, stock: 3, itemId: original.id, produceBatchKey: options[0].batchKey })).ok, false);
+  assert.equal((await e.post(post)).ok, false);
+  assert.deepEqual(produceStock(e), [[4, 6]]);
+  assert.equal(e.requests.length, 1);
+  // 未传选批字段的旧调用仍可照常上架。
+  assert.equal((await e.post({ ...post, produceBatchKey: undefined })).ok, true);
+  assert.equal(e.requests[1].body.meta.sourceUnitCost, 4);
+  assert.deepEqual(produceStock(e), [[4, 4]]);
+});
+
+for (const via of ['下架', '转行']) {
+  test('同品质不同成本农产丢包重启原键核销，' + via + '仅退未售原批', async t => {
+    const e = setup(t);
+    seedProduce(e);
+    const options = (await e.panel('listShops')).shopPickers.produce;
+    const post = { itemName: names.produce, itemKind: 'produce', stock: 2, unitPrice: 21,
+      produceBatchKey: options.find(o => o.unitCost === 9).batchKey };
+    let receipt;
+    e.handle = ({ body }) => {
+      receipt = { ...body, id: 'expensive', shopId, status: 'active', returnedStock: 0 };
+      throw Error('lost');
+    };
+    assert.match((await e.post(post)).reason, /回执未确认/);
+    e.reload();
+    assert.deepEqual(produceStock(e), [[4, 6]]);
+    e.handle = () => good(receipt);
+    const checked = await e.post({ ...post, reconcile: true });
+    assert.equal(checked.ok, true, checked.reason);
+    assert.deepEqual(e.requests[0], e.requests[1]);
+    assert.equal(receipt.meta.sourceUnitCost, 9);
+    assert.equal((await e.post({ ...post, reconcile: true })).ok, false);
+    assert.deepEqual(produceStock(e), [[4, 6]]);
+    const unsold = { ...receipt, stock: 1 };
+    e.shop.items = [unsold];
+    if (via === '下架') {
+      e.handle = () => good({ ...unsold, status: 'paused', returnedStock: 1 });
+      const deleted = await e.panel('removeShopItem', { shopId, itemId: unsold.id });
+      assert.equal(deleted.ok, true, deleted.reason);
+    } else {
+      e.handle = ({ key }) => good(commitRemodel(e, key, 'drink_shop'));
+      const changed = await e.change({ shopType: 'drink_shop' });
+      assert.equal(changed.ok, true, changed.reason);
+    }
+    e.reload();
+    assert.deepEqual(produceStock(e), [[4, 6], [9, 1]]);
+    const restored = e.w.state.pantry.find(p => p.unitCost === 9);
+    assert.equal(restored.quality, 'fine');
+    assert.equal(restored.origin, 'home-grown');
+    assert.equal(e.requests.length, 3);
+  });
+}
+
 test('旧货不可补回、换货或复活，允许仅改价和按服务器实际未售量减量', async t => {
   const old = stockedDrink();
   const e = setup(t, 'agro_shop', [old]);

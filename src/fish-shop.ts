@@ -148,6 +148,12 @@ export function isShopItemKind(value: unknown): value is FishShopItemKind {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SHOP_KIND_LABELS, value);
 }
 
+/** 仅作库存选择与过期校验，不从客户端的键解出成本。数量可变化，提交时单查这一批是否够用。 */
+export function shopProduceBatchKey(p: PantryItem): string {
+  return JSON.stringify([p.id, p.itemId || inferIngredientId(p.name).itemId, p.name, p.kind,
+    p.origin, p.unitCost, p.quality, p.freshVeg, p.acquiredAt]);
+}
+
 /** 缺省才允许取默认品类。两个入口都保留显式空值、类型错误和别名冲突。 */
 export function shopListingArgs(raw: Record<string, unknown>, outer: Record<string, unknown> = {}) {
   const field = (...values: unknown[]) => {
@@ -158,10 +164,12 @@ export function shopListingArgs(raw: Record<string, unknown>, outer: Record<stri
   const kind = field(raw.itemKind, raw.item_kind, outer.itemKind, outer.item_kind);
   const id = field(raw.itemId, raw.item_id, outer.stall_id);
   const mode = field(raw.sourceMode, raw.source_mode, outer.sourceMode, outer.source_mode);
+  const batch = field(raw.produceBatchKey, raw.produce_batch_key, outer.produceBatchKey, outer.produce_batch_key);
   const sourceMode: 'recipe' | 'inventory' | null | undefined =
     mode === undefined || mode === 'recipe' || mode === 'inventory' ? mode : null;
   return {
     sourceMode,
+    produceBatchKey: batch === undefined ? undefined : typeof batch === 'string' ? batch : '',
     itemKind: kind === undefined ? undefined : typeof kind === 'string' ? kind.trim().toLowerCase() : '',
     itemId: id === undefined ? undefined : typeof id === 'string' ? id.trim() : '',
     stock: number(field(raw.stock, outer.stock)),

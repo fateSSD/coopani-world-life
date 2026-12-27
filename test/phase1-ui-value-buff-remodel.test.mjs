@@ -391,6 +391,20 @@ test('六店面板沿用原货源入口，缺目录不开放新增，旧货确�
   assert.equal((await mount('restaurant', { shelfReady: false })).kinds, undefined);
   const farm = await mount('agro_shop');
   assert.match(farm.root.textContent, /旧货可原样卖完.*不能补货/);
+  base.shopPickers.produce = [4, 9].map(unitCost => ({ name: '甜霜番茄', qualityLabel: '精品', quality: 'fine',
+    qty: 4, unitCost, batchKey: 'batch-' + unitCost, suggestedPrice: unitCost + 6 }));
+  const choice = await mount('agro_shop');
+  const source = findOne(choice.root, n => n.getAttribute('data-shop-source-picker') === '1');
+  const selected = source.children.find(n => n.textContent.includes('成本 ¥9/份'));
+  source.value = selected.value;
+  source.listeners.change[0]();
+  for (const [title, value] of [['单价（鲸）', '15'], ['数量', '3']]) {
+    const label = findOne(choice.root, n => n.tagName === 'LABEL' && n.textContent === title);
+    assert.equal(findOne(label, n => n.tagName === 'INPUT').value, value);
+  }
+  choice.button('上架小店商品').click();
+  assert.equal(choice.calls[0].args[0].produceBatchKey, 'batch-9');
+  assert.equal(choice.calls[0].args[0].unitPrice, 15);
   farm.button('下架').click();
   assert.equal(farm.calls.length, 0);
   assert.match(farm.root.textContent, /来源不明的旧货无法保证退回/);
