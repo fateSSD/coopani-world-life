@@ -2946,8 +2946,11 @@ export function evaluateStallPlan(
 
   const targetWoId = String(opts.workOutputId || '').trim();
   const qItem = String(opts.item || '').trim();
+  const qItemSpecificLow = category === 'produce' ? (inferSpecificIngredientId(qItem) ?? '').toLowerCase() : '';
+  const panMatchesQItem = (pan: PantryItem): boolean => pan.name === qItem || pan.name.includes(qItem) || qItem.includes(pan.name)
+    || (Boolean(qItemSpecificLow) && (pan.itemId || inferIngredientId(pan.name).itemId).toLowerCase() === qItemSpecificLow);
   const matchedNonResellPantry = !targetWoId && Boolean(qItem) && (state.pantry ?? []).some(
-    (pan) => pan.qty > 0 && Boolean(pan.nonResellable) && (pan.name === qItem || pan.name.includes(qItem) || qItem.includes(pan.name)),
+    (pan) => pan.qty > 0 && Boolean(pan.nonResellable) && panMatchesQItem(pan),
   );
   // use_pantry:false 只跳过储物篮原料，绝不跳过工坊作品仓/成品菜/随身特产这类真实成品库存。
   const invCounts = countMatchingFinishedGoods(state, opts.item, targetWoId, opts.specIds);
@@ -3097,7 +3100,7 @@ export function evaluateStallPlan(
     const avail = remNeed > 0 && usePantry ? pantryCount(state.pantry, { edibleOnly: true, resellableOnly: true }) : 0;
     const matchedSellablePantry = matchedNonResellPantry
       ? (state.pantry ?? []).reduce(
-          (sum, pan) => (pan.qty > 0 && !pan.nonResellable && (pan.name === qItem || pan.name.includes(qItem) || qItem.includes(pan.name)) ? sum + pan.qty : sum),
+          (sum, pan) => (pan.qty > 0 && !pan.nonResellable && panMatchesQItem(pan) ? sum + pan.qty : sum),
           0,
         )
       : 0;

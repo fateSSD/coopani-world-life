@@ -2676,7 +2676,7 @@ export class LifeWorld implements World {
           if (names.length === 1) canonical = names[0]!;
         }
       }
-      const category = (resolveCanonicalStallCategory(canonical) ?? 'produce') as StallCategory;
+      const category = resolveCanonicalStallCategory(canonical) ?? undefined;
       const catalogId = String(p.itemId ?? inferIngredientId(p.name).itemId ?? canonical).trim();
       const terms = [p.name, canonical, p.itemId, catalogId]
         .map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
@@ -2768,9 +2768,14 @@ export class LifeWorld implements World {
       return { ok: true, item: q, lockedFromInventory: false };
     }
 
+    // 绑定/仅自用候选不可售，不得与同名可售候选争抢商品身份；仅在存在可售候选时排除，
+    // 全部绑定时仍保留原候选交给扣货计划拦截（绝不因过滤把绑定货当可卖）。
+    const sellablePool = pool.filter((c) => c.resellable);
+    const identityPool = sellablePool.length ? sellablePool : pool;
     const identities: InvCand[][] = [];
-    for (const c of pool) {
-      const group = identities.find((g) => sameIdentity(g[0]!, c));
+    for (const c of identityPool) {
+      const group = identities.find((g) => sameIdentity(g[0]!, c)
+        || (!sellablePool.length && g[0]!.canonical === c.canonical));
       if (group) group.push(c);
       else identities.push([c]);
     }
