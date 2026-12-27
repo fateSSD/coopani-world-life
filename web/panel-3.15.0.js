@@ -5645,6 +5645,8 @@ const panels = {
         let lastSnap = null;
         let snapReqSeq = 0;
         let appliedSnapSeq = 0;
+        let appliedMsgSeq = 0;
+        let snapRefreshInFlight = 0;
         let replaceTarget = '';
         let neighborReplaceTarget = '';
         const fUi = {
@@ -5688,12 +5690,21 @@ const panels = {
         const nextSnapSeq = () => ++snapReqSeq;
         const refreshHomeSnapshot = () => {
           const seq = nextSnapSeq();
-          Promise.resolve(ctx.invoke('snapshot')).then((s) => {
-            if (!alive || seq < appliedSnapSeq) return;
-            appliedSnapSeq = seq;
-            if (isCompleteHomeSnap(s)) render(s);
-            else if (!lastSnap) render(s);
-          }).catch(() => {});
+          snapRefreshInFlight += 1;
+          return Promise.resolve()
+            .then(() => ctx.invoke('snapshot'))
+            .then((s) => {
+              if (!alive || seq < appliedSnapSeq) return;
+              if (isCompleteHomeSnap(s)) {
+                appliedSnapSeq = seq;
+                render(s);
+              } else if (!lastSnap) {
+                appliedSnapSeq = seq;
+                render(s);
+              }
+            })
+            .catch(() => {})
+            .finally(() => { snapRefreshInFlight = Math.max(0, snapRefreshInFlight - 1); });
         };
 
         const headerSlot = el('div', null);
@@ -5736,32 +5747,50 @@ const panels = {
           ctx.invoke(method, payload !== undefined ? [payload] : undefined).then((res) => {
             release();
             if (!alive) return;
-            if (seq < appliedSnapSeq) {
-              /* 写操作可能排队晚提交：不直接应用旧回包，重取权威快照合并最终状态。 */
-              if (res && res.ok !== false) refreshHomeSnapshot();
+            if (res && res.ok === false) {
+              const msgFresh = seq >= appliedMsgSeq;
+              if (msgFresh) {
+                appliedMsgSeq = seq;
+                moveMsg = res.reason || '操作失败';
+                fUi.opErr = true; fUi.opMsg = moveMsg;
+              }
+              if (isCompleteHomeSnap(res) && seq >= appliedSnapSeq) {
+                appliedSnapSeq = seq;
+                render(res);
+              } else {
+                if (msgFresh && lastSnap) render(lastSnap);
+                if (!isCompleteHomeSnap(res) && msgFresh && snapRefreshInFlight === 0) refreshHomeSnapshot();
+              }
               return;
             }
-            appliedSnapSeq = seq;
-            if (res && res.ok === false) {
-              moveMsg = res.reason || '操作失败';
-              fUi.opErr = true; fUi.opMsg = moveMsg;
-              render(lastSnap);
-            } else if (res) {
+            if (!res) return;
+            const msgFresh = seq >= appliedMsgSeq;
+            if (msgFresh) {
+              appliedMsgSeq = seq;
               moveMsg = res.message || '操作完成 ✓';
               fUi.opErr = false; fUi.opMsg = moveMsg;
-              if (isCompleteHomeSnap(res)) render(res);
-              else {
-                if (lastSnap) render(lastSnap);
-                refreshHomeSnapshot();
-              }
+            }
+            if (!msgFresh || seq < appliedSnapSeq) {
+              /* 旧成功回包不直接覆盖新状态；无论是否晚提交，都重取权威快照合并最终状态。 */
+              if (msgFresh && lastSnap) render(lastSnap);
+              refreshHomeSnapshot();
+              return;
+            }
+            if (isCompleteHomeSnap(res)) {
+              appliedSnapSeq = seq;
+              render(res);
+            } else {
+              if (lastSnap) render(lastSnap);
+              refreshHomeSnapshot();
             }
           }).catch((e) => {
             release();
-            if (!alive || seq < appliedSnapSeq) return;
-            appliedSnapSeq = seq;
+            if (!alive || seq < appliedMsgSeq) return;
+            appliedMsgSeq = seq;
             moveMsg = (e && e.message) || '操作失败';
             fUi.opErr = true; fUi.opMsg = moveMsg;
             if (lastSnap) render(lastSnap);
+            if (snapRefreshInFlight === 0) refreshHomeSnapshot();
           });
           return true;
         };
@@ -6317,23 +6346,29 @@ const panels = {
             p.then((res) => {
               moveBusy = false;
               if (!alive) return;
-              if (seq < appliedSnapSeq) {
-                if (res && res.ok !== false) refreshHomeSnapshot();
+              const msgFresh = seq >= appliedMsgSeq;
+              if (msgFresh) {
+                appliedMsgSeq = seq;
+                moveMsg = res && res.reason ? res.reason : '办理完成 ✓';
+              }
+              if (msgFresh && res && isCompleteHomeSnap(res) && seq >= appliedSnapSeq) {
+                appliedSnapSeq = seq;
+                render(res);
                 return;
               }
-              appliedSnapSeq = seq;
-              moveMsg = res && res.reason ? res.reason : '办理完成 ✓';
-              if (res && isCompleteHomeSnap(res)) render(res);
-              else {
-                if (lastSnap) render(lastSnap);
-                refreshHomeSnapshot();
+              if (msgFresh && lastSnap) render(lastSnap);
+              if (res && res.ok === false) {
+                if (msgFresh && !isCompleteHomeSnap(res) && snapRefreshInFlight === 0) refreshHomeSnapshot();
+                return;
               }
+              refreshHomeSnapshot();
             }).catch((e) => {
               moveBusy = false;
-              if (!alive || seq < appliedSnapSeq) return;
-              appliedSnapSeq = seq;
+              if (!alive || seq < appliedMsgSeq) return;
+              appliedMsgSeq = seq;
               moveMsg = (e && e.message) || '操作失败';
               if (lastSnap) render(lastSnap);
+              if (snapRefreshInFlight === 0) refreshHomeSnapshot();
             });
           };
           for (const q of (d.moveQuotes || [])) {
@@ -6446,7 +6481,7 @@ const panels = {
           render(s);
           if (!isCompleteHomeSnap(s)) refreshHomeSnapshot();
         }).catch((e) => {
-          if (!alive || bootSeq < appliedSnapSeq) return;
+          if (!alive || bootSeq < appliedSnapSeq || bootSeq < appliedMsgSeq) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
         return () => { alive = false; pulseHome.dispose?.(); modal.destroy(); };
