@@ -7308,6 +7308,8 @@ const panels = {
         let pulseCareer = () => {};
         const render = (d) => {
           if (!alive || !mountGuard.isActive() || !d) return;
+          // 核销前发出的列表可能在新面板之后才送达。
+          if (d?.myShop?.shelfRevision < lastSnap?.myShop?.shelfRevision) return;
           festivalReader.capture();
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
@@ -9070,6 +9072,7 @@ const panels = {
               ownerBox.append(openRow, typeHint);
             } else {
               const typeDef = shopTypeMap[myShop.shopType] || {};
+              const shelf = { shopId: myShop.shopId, shelfRevision: myShop.shelfRevision, expectedShopType: myShop.shopType };
               const myItems = Array.isArray(myShop.items) ? myShop.items : [];
               const supported = myShop.shelfReady === true && Array.isArray(myShop.items) && Array.isArray(typeDef.supportedItemKinds)
                 ? typeDef.supportedItemKinds : [];
@@ -9077,8 +9080,9 @@ const panels = {
               const typeMeta = SHOP_TYPE_META[myShop.shopType] || { icon: '🏪', label: typeDef.label || myShop.shopType, tier: typeDef.tierLabel || 'L1', fee: 40 };
               ownerBox.style.borderLeft = `4px solid var(--shop-${myShop.shopType}-accent, var(--action-farm))`;
               const statusTxt = myShop.status === 'open' ? '营业中' : '歇业休整';
-              ownerBox.append(el('h3', null, `${typeMeta.icon} 自家小店：「${myShop.name || '我的小店'}」[${typeDef.tierLabel || typeMeta.tier}·${typeDef.label || typeMeta.label}] · ${myShop.starRating || 3}★ · ${statusTxt}`));
-              if (typeDef.summary) ownerBox.append(el('p', 'lf-muted', typeDef.summary));
+              const heading = supported.length ? `${typeDef.tierLabel || typeMeta.tier}·${typeDef.label || typeMeta.label}` : '业态待刷新';
+              ownerBox.append(el('h3', null, `${supported.length ? typeMeta.icon : '🏪'} 自家小店：「${myShop.name || '我的小店'}」[${heading}] · ${myShop.starRating || 3}★ · ${statusTxt}`));
+              if (supported.length && typeDef.summary) ownerBox.append(el('p', 'lf-muted', typeDef.summary));
               const ctrlRow = el('div', 'lf-chips');
               ctrlRow.style.margin = '8px 0';
               const toggleBtn = el('button', 'lf-btn', myShop.status === 'open' ? '暂停歇业' : '恢复营业');
@@ -9165,7 +9169,7 @@ const panels = {
                     const target = shopBrowse.changeTypeTarget;
                     shopBrowse.changeTypeOpen = false;
                     shopBrowse.changeTypeTarget = '';
-                    runOp('changeShopType', { shopId: myShop.shopId, shopType: target }, okBtn);
+                    runOp('changeShopType', { ...shelf, shopType: target }, okBtn);
                   });
                   const cancelBtn = el('button', 'lf-btn sm', '取消');
                   cancelBtn.type = 'button';
@@ -9477,7 +9481,7 @@ const panels = {
                   if (!picked) return;
                   const resolvedSourceMode = picked.sourceMode || (picked.group === 'rec' ? 'recipe' : 'inventory');
                   runOp('upsertShopItem', {
-                    shopId: myShop.shopId,
+                    ...shelf,
                     itemName: picked.itemName,
                     itemKind: shopDraft.kind,
                     quality: picked.quality,
