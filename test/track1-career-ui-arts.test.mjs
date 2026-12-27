@@ -167,7 +167,7 @@ test('1.2 艺术三系共享日租零押金抵扣、自有买断 +8% 与保养�
       pushEvent: async (e) => e,
       pushDeferred: () => {},
     };
-    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin' }, dataDir: dir, botName: '大肥鱼', now: () => clock });
+    const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin' }, dataDir: dir, botName: '大肥鱼', now: () => clock, rnd: () => 0.5 });
     await world.start(host);
     // 仅给够材料费 ¥14（远不够买 ¥780 器材，也不多给日租押金），同时模拟老档 equipPendingMaintain 含 vocal_rig 也不拦共享日租
     world.state.money.ownCash = 14;
@@ -189,9 +189,15 @@ test('1.2 艺术三系共享日租零押金抵扣、自有买断 +8% 与保养�
     assert.equal(normAct?.workSharedRental?.venueName, '共享录音棚');
     assert.equal(normAct?.workSharedRental?.fee, 20);
 
-    // 推进至完工结算
+    // 推进至完工结算（固定 Math.random 为中位稳态分档，避免随机做砸波动）
     clock = new Date(Date.parse(world.state.activity.until) + 60_000);
-    await world.tools().find((t) => t.name === 'life_status').handler({});
+    const origRand = Math.random;
+    Math.random = () => 0.55;
+    try {
+      await world.tools().find((t) => t.name === 'life_status').handler({});
+    } finally {
+      Math.random = origRand;
+    }
     assert.ok(world.state.money.ownCash > 0, '完工抵扣日租后净得必须严格为正');
     assert.equal(world.state.equipUsage?.vocal_rig ?? 0, 0, '共享日租绝不累加自有器材使用次数');
     const ledger = readLedger(dir, 20);

@@ -161,6 +161,14 @@ export interface LifeConfigSection extends WorldSection {
   dailyArticleQuota: number;
   /** 单 39：每日爱好生图配额（0 = 关闭，默认 3；管二期爱好生图触发）。 */
   dailyImageQuota: number;
+  /** 轨道二：零算力闲暇好奇心心跳模式（默认 shadow 影子观察，只记录判断不打扰不扣款）。 */
+  curiosityHeartbeatMode: 'off' | 'shadow' | 'active';
+  /** 轨道二：闲暇好奇心每日主动唤醒上限（1–12，默认 6）。 */
+  curiosityDailyCap: number;
+  /** 轨道二：基于本地 usage.jsonl 的每日模型预算上限（美元，默认 0.35；0 表示不限制）。 */
+  curiosityDailyBudgetUsd: number;
+  /** 轨道二：闲暇自主单次消费软上限（元，默认 30；同时受自有资金 15% 与 ¥50 生存底线约束）。 */
+  curiositySingleSpendCap: number;
 }
 
 export function parseTownUrls(raw: string | readonly string[] | undefined | null): string[] {
@@ -226,6 +234,10 @@ export const LIFE_DEFAULTS = (): LifeConfigSection => ({
   dlcCareerAcademyEnabled: false,
   dailyArticleQuota: 2,
   dailyImageQuota: 3,
+  curiosityHeartbeatMode: 'shadow',
+  curiosityDailyCap: 6,
+  curiosityDailyBudgetUsd: 0.35,
+  curiositySingleSpendCap: 30,
 });
 
 export function lifeConfigGroups(): ConfigGroup[] {
@@ -421,6 +433,49 @@ export function lifeConfigGroups(): ConfigGroup[] {
           title: '启用三期职业学院（三期职业拓展）',
           description: '打开后解锁手作、烹饪、文字、影像四大专业的报名、上课、毕业考、教材器具与在家自习；关闭后相关工具完全隐藏，已购资产与学籍原样保留并在重开时顺延有效期。',
           default: false,
+          'x-hot': true,
+        },
+        'worlds.life.curiosityHeartbeatMode': {
+          type: 'string',
+          title: '闲暇好奇心心跳模式',
+          enum: ['off', 'shadow', 'active'],
+          enumNames: [
+            '关闭（不评估也不打扰）',
+            '影子观察（只记录判断与估算，不打扰不扣款）',
+            '正式开启（闲暇舒适且在预算内轻柔唤醒）',
+          ],
+          description: '在状态舒适且无人打扰时，纯本地零算力评估闲暇兴致（悬置念头、本城线索、未试手艺）。默认「影子观察」仅记录评估日志不唤醒模型；切为「正式开启」后在日配额与日预算内温和投递。',
+          default: 'shadow',
+          'x-hot': true,
+        },
+        'worlds.life.curiosityDailyCap': {
+          type: 'integer',
+          title: '闲暇心跳每日唤醒上限',
+          description: '正式开启时，按当地自然日最多主动唤醒的次数（1–12，默认 6；仅实际送达后扣用）。',
+          minimum: 1,
+          maximum: 12,
+          default: 6,
+          'x-suffix': '次/天',
+          'x-hot': true,
+        },
+        'worlds.life.curiosityDailyBudgetUsd': {
+          type: 'number',
+          title: '闲暇心跳本地日预算上限',
+          description: '只读本机当日模型开销记录，达到该美元上限后自动暂停当日闲暇主动唤醒（默认 0.35，填 0 表示不限制）。',
+          minimum: 0,
+          maximum: 100,
+          default: 0.35,
+          'x-suffix': '美元/天',
+          'x-hot': true,
+        },
+        'worlds.life.curiositySingleSpendCap': {
+          type: 'integer',
+          title: '闲暇单次自主消费软上限',
+          description: '闲暇唤醒窗口内的单次自主消费软上限（元，默认 30）；同时受自有资金 15% 与保留 50 元生存底线联合约束，且绝不触碰零花钱。',
+          minimum: 0,
+          maximum: 500,
+          default: 30,
+          'x-suffix': '元/次',
           'x-hot': true,
         },
       },

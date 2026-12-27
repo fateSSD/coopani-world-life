@@ -1,0 +1,796 @@
+/**
+ * 轨道二：零算力「闲暇好奇心心跳」引擎（纯本地计算，零 LLM 调用）。
+ *
+ * 设计红线：
+ * 1. 默认 `'shadow'` 影子观察模式：只评估并记录到 `<dataDir>/curiosity-shadow.jsonl`，绝不唤醒模型、不扣费；
+ * 2. 三道本地门控：
+ *    - 闸门 1：严格使用 `herLocalMoment` 当地钟（禁止纯 UTC 截断），当地 23:00–08:00、睡眠、生病、忙碌、在途、
+ *              或距上次用户/工具互动 < 10 分钟一律返回 `HEARTBEAT_SILENT`；
+ *    - 闸门 2：生存硬底线 `food >= 40 && energy >= 45 && clean >= 40`（不足强制 G_comfort = 0），
+ *              达标后经平滑 Logistic 函数计算 G_comfort ∈ [0, 1]，仅 >= 0.60 放行；
+ *    - 闸门 3：聚合四类内部真实线索（悬置 >= 6h 的 want/watch/ask、娱乐/社交温和余量、即将到来的节庆/本城风物与鱼市、未试手艺），
+ *              按主题键实施 24 小时防重冷却，综合得分 C_score >= 0.58 方可进入投递决策；
+ * 3. 只读 `<dataDir>/usage.jsonl` 按本地自然日汇总开销，达日预算上限自动暂停主动唤醒（绝不抛异常阻断 tick）；
+ * 4. 严格遵循 Cortico 哲学：事件正文只陈述客观生活事实，零命令式操控语、零打分模板、零禁词；
+ * 5. 日配额与主题冷却仅在宿主 `onEventsSettled(..., 'delivered')` 后提交，并绑定实例 UUID 防重载串号。
+ */
+
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { SKILL_DOMAIN_LABEL, type SkillDomain } from './town-life.ts';
+
+export type CuriosityHeartbeatMode = 'off' | 'shadow' | 'active';
+
+export const CURIOSITY_MODE_LABEL: Readonly<Record<CuriosityHeartbeatMode, string>> = {
+  off: '关闭',
+  shadow: '影子观察',
+  active: '正式开启',
+};
+
+export const CURIOSITY_COMFORT_THRESHOLD = 0.60;
+export const CURIOSITY_SCORE_THRESHOLD = 0.58;
+export const CURIOSITY_INTERACTION_COOLDOWN_MS = 10 * 60_000;
+export const CURIOSITY_INTENT_MIN_AGE_MS = 6 * 3_600_000;
+export const CURIOSITY_TOPIC_COOLDOWN_MS = 24 * 3_600_000;
+export const CURIOSITY_IDLE_SPEND_WINDOW_MS = 15 * 60_000;
+export const CURIOSITY_SURVIVAL_RESERVE_YUAN = 50;
+export const CURIOSITY_OWN_CASH_RATIO_CAP = 0.15;
+
+const SHADOW_LOG_FILE = 'curiosity-shadow.jsonl';
+const SHADOW_LOG_MAX_LINES = 300;
+const SHADOW_LOG_KEEP_LINES = 200;
+
+export interface CuriosityHeartbeatConfig {
+  mode: CuriosityHeartbeatMode;
+  dailyCap: number;
+  dailyBudgetUsd: number;
+  singleSpendCap: number;
+}
+
+export interface CuriosityEvalSummary {
+  atIso: string;
+  localDateKey: string;
+  localClock: string;
+  mode: CuriosityHeartbeatMode;
+  decision: 'silent' | 'shadow_hit' | 'active_queued' | 'budget_paused' | 'cap_reached';
+  reason: string;
+  comfortScore: number;
+  curiosityScore: number;
+  topicKey?: string;
+  topicLabel?: string;
+  dailyUsdSpent: number;
+}
+
+export interface CuriosityHeartbeatState {
+  dayKey: string;
+  deliveredToday: number;
+  shadowHitsToday: number;
+  filteredToday: number;
+  topicCooldowns: Record<string, number>;
+  lastDeliveredAtMs?: number;
+  lastEval?: CuriosityEvalSummary;
+}
+
+export interface CuriosityCandidate {
+  topicKey: string;
+  category: 'intent' | 'leisure' | 'festival_city' | 'craft';
+  label: string;
+  fact: string;
+  weight: number;
+}
+
+export interface LocalUsageSummary {
+  spentUsd: number;
+  records: number;
+  parseErrors: number;
+  fileExists: boolean;
+}
+
+export interface CuriosityEvalInput {
+  now: Date;
+  localMoment: {
+    dateKey: string;
+    hour: number;
+    minute: number;
+    dayPartLabel?: string;
+    tzOffsetMin: number;
+  };
+  cityName: string;
+  weatherSky: string;
+  phase: 'home' | 'staying' | 'traveling';
+  asleep: boolean;
+  busy: boolean;
+  sick: boolean;
+  lastInteractionMs: number;
+  vitals: { food: number; energy: number; clean: number; fun: number; social: number };
+  wants: ReadonlyArray<{ id: string; what: string; since: string; kind?: string }>;
+  watches: ReadonlyArray<{ id: string; what: string; since: string }>;
+  asks: ReadonlyArray<{ id: string; what: string; since: string; blocked?: string }>;
+  skills: Partial<Record<SkillDomain, number>>;
+  upcomingFestival?: { id: string; name: string; daysLeft: number; recipeCount?: number } | null;
+  localSpecialtyCount?: number;
+  marketOpenCount?: number;
+  state: CuriosityHeartbeatState;
+  config: CuriosityHeartbeatConfig;
+  dailyUsageUsd: number;
+}
+
+export interface CuriosityEvalResult {
+  code: 'HEARTBEAT_SILENT' | 'SHADOW_HIT' | 'ACTIVE_READY' | 'BUDGET_PAUSED' | 'CAP_REACHED';
+  reason: string;
+  comfortScore: number;
+  curiosityScore: number;
+  topicKey?: string;
+  topicLabel?: string;
+  observation?: string;
+  dailyUsdSpent: number;
+}
+
+export interface CuriositySpendGuardrailResult {
+  allowed: boolean;
+  effectiveCap: number;
+  ratioCap: number;
+  reserveCap: number;
+  singleCap: number;
+  reason?: string;
+}
+
+export interface CuriosityPanelSummary {
+  mode: CuriosityHeartbeatMode;
+  modeLabel: string;
+  dayKey: string;
+  dailyCap: number;
+  deliveredToday: number;
+  shadowHitsToday: number;
+  filteredToday: number;
+  dailyBudgetUsd: number;
+  dailySpentUsd: number;
+  budgetPct: number;
+  budgetPaused: boolean;
+  singleSpendCap: number;
+  activeCooldownCount: number;
+  lastEval: CuriosityEvalSummary | null;
+}
+
+export function normalizeCuriosityConfig(raw?: {
+  curiosityHeartbeatMode?: unknown;
+  curiosityDailyCap?: unknown;
+  curiosityDailyBudgetUsd?: unknown;
+  curiositySingleSpendCap?: unknown;
+}): CuriosityHeartbeatConfig {
+  const m = String(raw?.curiosityHeartbeatMode ?? 'shadow').trim().toLowerCase();
+  const mode: CuriosityHeartbeatMode = m === 'off' ? 'off' : m === 'active' ? 'active' : 'shadow';
+  const rawCap = Number(raw?.curiosityDailyCap);
+  const dailyCap = Number.isFinite(rawCap) ? Math.max(1, Math.min(12, Math.round(rawCap))) : 6;
+  const rawBudget = Number(raw?.curiosityDailyBudgetUsd);
+  const dailyBudgetUsd = Number.isFinite(rawBudget) && rawBudget >= 0
+    ? Math.round(rawBudget * 10000) / 10000
+    : 0.35;
+  const rawSpend = Number(raw?.curiositySingleSpendCap);
+  const singleSpendCap = Number.isFinite(rawSpend) && rawSpend >= 0
+    ? Math.min(500, Math.round(rawSpend))
+    : 30;
+  return { mode, dailyCap, dailyBudgetUsd, singleSpendCap };
+}
+
+export function freshCuriosityHeartbeatState(dayKey = ''): CuriosityHeartbeatState {
+  return {
+    dayKey,
+    deliveredToday: 0,
+    shadowHitsToday: 0,
+    filteredToday: 0,
+    topicCooldowns: {},
+  };
+}
+
+export function normCuriosityHeartbeatState(raw: unknown): CuriosityHeartbeatState {
+  if (!raw || typeof raw !== 'object') return freshCuriosityHeartbeatState();
+  const o = raw as Record<string, unknown>;
+  const topicCooldowns: Record<string, number> = {};
+  if (o.topicCooldowns && typeof o.topicCooldowns === 'object') {
+    for (const [k, v] of Object.entries(o.topicCooldowns as Record<string, unknown>)) {
+      const key = String(k || '').trim().slice(0, 80);
+      const ms = Number(v);
+      if (key && Number.isFinite(ms) && ms > 0) topicCooldowns[key] = Math.round(ms);
+    }
+  }
+  const le = o.lastEval && typeof o.lastEval === 'object' ? (o.lastEval as Record<string, unknown>) : null;
+  const lastEval: CuriosityEvalSummary | undefined = le && typeof le.atIso === 'string'
+    ? {
+        atIso: String(le.atIso),
+        localDateKey: String(le.localDateKey || ''),
+        localClock: String(le.localClock || ''),
+        mode: le.mode === 'off' ? 'off' : le.mode === 'active' ? 'active' : 'shadow',
+        decision: (['silent', 'shadow_hit', 'active_queued', 'budget_paused', 'cap_reached'].includes(String(le.decision))
+          ? String(le.decision)
+          : 'silent') as CuriosityEvalSummary['decision'],
+        reason: String(le.reason || '').slice(0, 140),
+        comfortScore: Number.isFinite(Number(le.comfortScore)) ? Number(le.comfortScore) : 0,
+        curiosityScore: Number.isFinite(Number(le.curiosityScore)) ? Number(le.curiosityScore) : 0,
+        ...(typeof le.topicKey === 'string' && le.topicKey ? { topicKey: le.topicKey.slice(0, 80) } : {}),
+        ...(typeof le.topicLabel === 'string' && le.topicLabel ? { topicLabel: le.topicLabel.slice(0, 60) } : {}),
+        dailyUsdSpent: Number.isFinite(Number(le.dailyUsdSpent)) ? Math.max(0, Number(le.dailyUsdSpent)) : 0,
+      }
+    : undefined;
+
+  return {
+    dayKey: typeof o.dayKey === 'string' ? o.dayKey.slice(0, 10) : '',
+    deliveredToday: Math.max(0, Math.floor(Number(o.deliveredToday) || 0)),
+    shadowHitsToday: Math.max(0, Math.floor(Number(o.shadowHitsToday) || 0)),
+    filteredToday: Math.max(0, Math.floor(Number(o.filteredToday) || 0)),
+    topicCooldowns,
+    ...(Number.isFinite(Number(o.lastDeliveredAtMs)) && Number(o.lastDeliveredAtMs) > 0
+      ? { lastDeliveredAtMs: Math.round(Number(o.lastDeliveredAtMs)) }
+      : {}),
+    ...(lastEval ? { lastEval } : {}),
+  };
+}
+
+export function rolloverCuriosityDay(state: CuriosityHeartbeatState, localDateKey: string, nowMs: number): void {
+  if (state.dayKey !== localDateKey) {
+    state.dayKey = localDateKey;
+    state.deliveredToday = 0;
+    state.shadowHitsToday = 0;
+    state.filteredToday = 0;
+  }
+  for (const [k, exp] of Object.entries(state.topicCooldowns)) {
+    if (!(exp > nowMs)) delete state.topicCooldowns[k];
+  }
+}
+
+/** 闸门 2：生存硬底线 + 平滑 Logistic 舒适度评分 G_comfort ∈ [0, 1]。 */
+export function computeComfortScore(vitals: { food: number; energy: number; clean: number; fun?: number; social?: number }): number {
+  const food = Number(vitals.food) || 0;
+  const energy = Number(vitals.energy) || 0;
+  const clean = Number(vitals.clean) || 0;
+  if (food < 40 || energy < 45 || clean < 40) return 0;
+  const sFood = (food - 52) / 14;
+  const sEnergy = (energy - 56) / 14;
+  const sClean = (clean - 52) / 14;
+  const z = 0.36 * sFood + 0.40 * sEnergy + 0.24 * sClean;
+  const g = 1 / (1 + Math.exp(-1.35 * z));
+  return Math.round(g * 1000) / 1000;
+}
+
+const CURRENCY_TO_USD: Readonly<Record<string, number>> = {
+  USD: 1,
+  $: 1,
+  CNY: 1 / 7.2,
+  RMB: 1 / 7.2,
+  '¥': 1 / 7.2,
+  EUR: 1.08,
+  GBP: 1.27,
+  JPY: 1 / 150,
+};
+
+function extractLineUsd(rec: Record<string, unknown>): number | null {
+  for (const key of ['costUsd', 'cost_usd', 'totalCostUsd', 'total_cost_usd', 'usd', 'usdCost']) {
+    const v = Number(rec[key]);
+    if (Number.isFinite(v) && v >= 0) return v;
+  }
+  const nested = rec.cost && typeof rec.cost === 'object' ? (rec.cost as Record<string, unknown>) : null;
+  if (nested) {
+    const nUsd = Number(nested.usd ?? nested.totalUsd ?? nested.total);
+    if (Number.isFinite(nUsd) && nUsd >= 0) {
+      const cur = String(nested.currency || 'USD').trim().toUpperCase();
+      const rate = CURRENCY_TO_USD[cur] ?? 1;
+      return nUsd * rate;
+    }
+  }
+  const amt = Number(rec.cost ?? rec.amount ?? rec.price);
+  if (Number.isFinite(amt) && amt >= 0) {
+    const curRaw = String(rec.currency || rec.unit || 'USD').trim();
+    const rate = CURRENCY_TO_USD[curRaw] ?? CURRENCY_TO_USD[curRaw.toUpperCase()];
+    if (rate !== undefined) return amt * rate;
+    return amt;
+  }
+  return null;
+}
+
+function extractLineTimestampMs(rec: Record<string, unknown>): number | null {
+  for (const key of ['ts', 'timestamp', 'at', 'time', 'createdAt', 'created_at', 'date']) {
+    const raw = rec[key];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw > 1e12 ? raw : raw * 1000;
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      const parsed = Date.parse(raw.trim());
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+
+function dateKeyAtUtcOffset(tsMs: number, utcOffsetMin: number): string {
+  const shifted = new Date(tsMs + (Number(utcOffsetMin) || 0) * 60_000);
+  const y = String(shifted.getUTCFullYear()).padStart(4, '0');
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * 只读 `<dataDir>/usage.jsonl` 并按本地自然日（绝对 UTC 偏移分钟数，如东八区 +480）汇总当日美元开销。
+ * 兼容缺失、空行、损坏 JSON 行、多币种字段；绝不抛异常阻断主循环。
+ */
+export function readLocalDailyUsageUsd(
+  dataDir: string,
+  localDateKey: string,
+  utcOffsetMin = 480,
+): LocalUsageSummary {
+  const filePath = join(dataDir, 'usage.jsonl');
+  if (!existsSync(filePath)) {
+    return { spentUsd: 0, records: 0, parseErrors: 0, fileExists: false };
+  }
+  let raw = '';
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch {
+    return { spentUsd: 0, records: 0, parseErrors: 1, fileExists: true };
+  }
+  let total = 0;
+  let records = 0;
+  let parseErrors = 0;
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    let obj: unknown;
+    try {
+      obj = JSON.parse(t);
+    } catch {
+      parseErrors += 1;
+      continue;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      parseErrors += 1;
+      continue;
+    }
+    const rec = obj as Record<string, unknown>;
+    const tsMs = extractLineTimestampMs(rec);
+    const dayStr = typeof rec.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.dateKey)
+      ? rec.dateKey
+      : (tsMs !== null ? dateKeyAtUtcOffset(tsMs, utcOffsetMin) : '');
+    if (dayStr !== localDateKey) continue;
+    const usd = extractLineUsd(rec);
+    if (usd === null) continue;
+    total += usd;
+    records += 1;
+  }
+  return {
+    spentUsd: Math.round(total * 10000) / 10000,
+    records,
+    parseErrors,
+    fileExists: true,
+  };
+}
+
+function topicSlug(s: string): string {
+  const clean = String(s || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32);
+  return clean || 'item';
+}
+
+function sanitizeFactSnippet(s: string): string {
+  return String(s || '')
+    .replace(/她/g, '自己')
+    .replace(/芦花塘/g, '兰州')
+    .replace(/🪙/g, '鲸')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+}
+
+function collectCuriosityCandidates(input: CuriosityEvalInput): CuriosityCandidate[] {
+  const nowMs = input.now.getTime();
+  const out: CuriosityCandidate[] = [];
+
+  // 1) 悬置 >= 6h 的 life_intent（want / watch / ask）
+  for (const w of input.wants) {
+    const sinceMs = Date.parse(w.since);
+    if (!Number.isFinite(sinceMs) || nowMs - sinceMs < CURIOSITY_INTENT_MIN_AGE_MS) continue;
+    const hrs = Math.floor((nowMs - sinceMs) / 3_600_000);
+    const snippet = sanitizeFactSnippet(w.what);
+    if (!snippet) continue;
+    out.push({
+      topicKey: `want:${topicSlug(w.id || snippet)}`,
+      category: 'intent',
+      label: `悬置想头：${snippet}`,
+      fact: `记下的想头「${snippet}」已经放了约 ${hrs} 小时`,
+      weight: Math.min(0.58, 0.44 + Math.min(0.14, (hrs - 6) * 0.008)),
+    });
+  }
+  for (const w of input.watches) {
+    const sinceMs = Date.parse(w.since);
+    if (!Number.isFinite(sinceMs) || nowMs - sinceMs < CURIOSITY_INTENT_MIN_AGE_MS) continue;
+    const hrs = Math.floor((nowMs - sinceMs) / 3_600_000);
+    const snippet = sanitizeFactSnippet(w.what);
+    if (!snippet) continue;
+    out.push({
+      topicKey: `watch:${topicSlug(w.id || snippet)}`,
+      category: 'intent',
+      label: `留意事项：${snippet}`,
+      fact: `一直留意的「${snippet}」已经记着约 ${hrs} 小时`,
+      weight: Math.min(0.55, 0.41 + Math.min(0.14, (hrs - 6) * 0.008)),
+    });
+  }
+  for (const p of input.asks) {
+    const sinceMs = Date.parse(p.since);
+    if (!Number.isFinite(sinceMs) || nowMs - sinceMs < CURIOSITY_INTENT_MIN_AGE_MS) continue;
+    const hrs = Math.floor((nowMs - sinceMs) / 3_600_000);
+    const snippet = sanitizeFactSnippet(p.what);
+    if (!snippet) continue;
+    out.push({
+      topicKey: `ask:${topicSlug(p.id || snippet)}`,
+      category: 'intent',
+      label: `待决念头：${snippet}`,
+      fact: `之前记下待决的「${snippet}」已经搁置了约 ${hrs} 小时`,
+      weight: Math.min(0.56, 0.42 + Math.min(0.14, (hrs - 6) * 0.008)),
+    });
+  }
+
+  // 2) 娱乐 / 社交温和余量（非低值告警区间，仅温和空闲）
+  const fun = Number(input.vitals.fun) || 0;
+  const social = Number(input.vitals.social) || 0;
+  if (fun >= 32 && fun <= 68) {
+    const pull = Math.round((0.18 + ((68 - fun) / 36) * 0.14) * 1000) / 1000;
+    out.push({
+      topicKey: 'leisure:fun_headroom',
+      category: 'leisure',
+      label: '手边清闲散心',
+      fact: '手边眼下清闲下来，屋里安安静静的',
+      weight: pull,
+    });
+  }
+  if (social >= 32 && social <= 68) {
+    const pull = Math.round((0.17 + ((68 - social) / 36) * 0.13) * 1000) / 1000;
+    out.push({
+      topicKey: 'leisure:social_headroom',
+      category: 'leisure',
+      label: '街坊清静余闲',
+      fact: '屋里静了一阵，外头街巷里透着点烟火气',
+      weight: pull,
+    });
+  }
+
+  // 3) 即将到来的节庆备料 / 本城特色与鱼市线索
+  if (input.upcomingFestival && input.upcomingFestival.daysLeft >= 0 && input.upcomingFestival.daysLeft <= 14) {
+    const uf = input.upcomingFestival;
+    const dayTxt = uf.daysLeft === 0 ? '今天正值' : `再过 ${uf.daysLeft} 天就是`;
+    const recTxt = uf.recipeCount && uf.recipeCount > 0 ? `，节庆菜谱里收着 ${uf.recipeCount} 道应景吃食` : '';
+    out.push({
+      topicKey: `festival:${topicSlug(uf.id)}`,
+      category: 'festival_city',
+      label: `节庆备料：${uf.name}`,
+      fact: `${dayTxt}「${sanitizeFactSnippet(uf.name)}」${recTxt}`,
+      weight: uf.daysLeft <= 3 ? 0.42 : 0.34,
+    });
+  }
+  const city = sanitizeFactSnippet(input.cityName || '兰州');
+  if ((input.marketOpenCount ?? 0) > 0) {
+    out.push({
+      topicKey: `market:${topicSlug(city)}`,
+      category: 'festival_city',
+      label: `${city}鱼市动态`,
+      fact: `${city}鱼市街眼下有 ${input.marketOpenCount} 处摊位与小店正开着`,
+      weight: 0.30,
+    });
+  } else if ((input.localSpecialtyCount ?? 0) > 0) {
+    out.push({
+      topicKey: `city:${topicSlug(city)}`,
+      category: 'festival_city',
+      label: `${city}风物特产`,
+      fact: `${city}本地有 ${input.localSpecialtyCount} 样特色风物与特产摆在街面上`,
+      weight: 0.28,
+    });
+  }
+
+  // 4) 未试手艺（经验为 0 的手艺领域）
+  const domains = Object.keys(SKILL_DOMAIN_LABEL) as SkillDomain[];
+  const untried = domains.filter((d) => !(Number(input.skills?.[d] ?? 0) > 0));
+  if (untried.length > 0) {
+    const daySeed = Number(input.localMoment.dateKey.replace(/-/g, '')) || 0;
+    for (let i = 0; i < untried.length; i++) {
+      const dom = untried[(daySeed + i) % untried.length];
+      const lbl = SKILL_DOMAIN_LABEL[dom];
+      out.push({
+        topicKey: `craft:${dom}`,
+        category: 'craft',
+        label: `未试手艺：${lbl}`,
+        fact: `手艺簿里「${lbl}」这一门还没试过手`,
+        weight: 0.26,
+      });
+    }
+  }
+
+  return out;
+}
+
+/** 构造严格符合 Cortico 哲学的客观生活观察正文（无命令式语、无分值模板、无禁词）。 */
+export function buildCuriosityObservation(input: {
+  cityName: string;
+  dayPartLabel: string;
+  weatherSky: string;
+  primary: CuriosityCandidate;
+  secondary?: CuriosityCandidate;
+}): string {
+  const city = sanitizeFactSnippet(input.cityName || '兰州');
+  const dp = sanitizeFactSnippet(input.dayPartLabel || '这会儿');
+  const sky = sanitizeFactSnippet(input.weatherSky || '多云');
+  const secBit = input.secondary && input.secondary.category !== input.primary.category
+    ? `；另外，${input.secondary.fact}`
+    : '';
+  return `眼下在${city}，${dp}${sky}，手头正空闲着。${input.primary.fact}${secBit}。`;
+}
+
+/** 执行三道零算力本地门控 + 本地预算与配额评估。 */
+export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): CuriosityEvalResult {
+  const nowMs = input.now.getTime();
+  const spentUsd = Math.max(0, Math.round((Number(input.dailyUsageUsd) || 0) * 10000) / 10000);
+
+  if (input.config.mode === 'off') {
+    return {
+      code: 'HEARTBEAT_SILENT',
+      reason: '闲暇好奇心心跳已关闭',
+      comfortScore: 0,
+      curiosityScore: 0,
+      dailyUsdSpent: spentUsd,
+    };
+  }
+
+  // 闸门 1：当地时区静默（23:00–08:00）与状态/活跃互动避让
+  const hr = input.localMoment.hour;
+  if (hr >= 23 || hr < 8) {
+    return {
+      code: 'HEARTBEAT_SILENT',
+      reason: '当地夜间静默时段（23:00–08:00）',
+      comfortScore: 0,
+      curiosityScore: 0,
+      dailyUsdSpent: spentUsd,
+    };
+  }
+  if (input.asleep) {
+    return { code: 'HEARTBEAT_SILENT', reason: '睡眠中静默避让', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+  }
+  if (input.sick) {
+    return { code: 'HEARTBEAT_SILENT', reason: '生病静养中优先恢复', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+  }
+  if (input.busy) {
+    return { code: 'HEARTBEAT_SILENT', reason: '正在忙碌中不打扰', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+  }
+  if (input.phase === 'traveling') {
+    return { code: 'HEARTBEAT_SILENT', reason: '在途赶路中静默避让', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+  }
+  if (input.lastInteractionMs > 0 && nowMs - input.lastInteractionMs < CURIOSITY_INTERACTION_COOLDOWN_MS) {
+    return { code: 'HEARTBEAT_SILENT', reason: '距上次互动不足 10 分钟', comfortScore: 0, curiosityScore: 0, dailyUsdSpent: spentUsd };
+  }
+
+  // 闸门 2：五维生存舒适度门控
+  const comfortScore = computeComfortScore(input.vitals);
+  if (comfortScore < CURIOSITY_COMFORT_THRESHOLD) {
+    return {
+      code: 'HEARTBEAT_SILENT',
+      reason: comfortScore === 0 ? '基础生存状态未达硬底线，优先保障生存' : '当下状态舒适度不足，暂不打扰',
+      comfortScore,
+      curiosityScore: 0,
+      dailyUsdSpent: spentUsd,
+    };
+  }
+
+  // 闸门 3：好奇心拉力与 24 小时主题防重冷却
+  const allCandidates = collectCuriosityCandidates(input);
+  const available = allCandidates.filter((c) => {
+    const exp = input.state.topicCooldowns[c.topicKey];
+    return !(exp && exp > nowMs);
+  });
+  if (available.length === 0) {
+    return {
+      code: 'HEARTBEAT_SILENT',
+      reason: allCandidates.length > 0 ? '候选主题均在 24 小时冷却期内' : '暂无悬置线索或闲暇由头',
+      comfortScore,
+      curiosityScore: 0,
+      dailyUsdSpent: spentUsd,
+    };
+  }
+
+  // 同类别只取最高权重的一条参与合成，避免同类重复叠分
+  const bestByCat = new Map<CuriosityCandidate['category'], CuriosityCandidate>();
+  for (const c of available) {
+    const prev = bestByCat.get(c.category);
+    if (!prev || c.weight > prev.weight) bestByCat.set(c.category, c);
+  }
+  const ranked = [...bestByCat.values()].sort((a, b) => b.weight - a.weight);
+  const primary = ranked[0];
+  const secondary = ranked[1];
+  const rawScore = primary.weight
+    + (secondary ? secondary.weight * 0.65 : 0)
+    + (ranked[2] ? ranked[2].weight * 0.25 : 0);
+  const curiosityScore = Math.min(1, Math.round(rawScore * 1000) / 1000);
+
+  if (curiosityScore < CURIOSITY_SCORE_THRESHOLD) {
+    return {
+      code: 'HEARTBEAT_SILENT',
+      reason: '当前好奇心线索拉力不足，保持安静',
+      comfortScore,
+      curiosityScore,
+      topicKey: primary.topicKey,
+      topicLabel: primary.label,
+      dailyUsdSpent: spentUsd,
+    };
+  }
+
+  // 日预算自限流检查
+  if (input.config.dailyBudgetUsd > 0 && spentUsd >= input.config.dailyBudgetUsd) {
+    return {
+      code: 'BUDGET_PAUSED',
+      reason: '当日模型开销已达预算上限，已自动暂停闲暇主动唤醒',
+      comfortScore,
+      curiosityScore,
+      topicKey: primary.topicKey,
+      topicLabel: primary.label,
+      dailyUsdSpent: spentUsd,
+    };
+  }
+
+  // 日频次上限检查（仅按已 delivered 计数）
+  const deliveredToday = input.state.dayKey === input.localMoment.dateKey ? input.state.deliveredToday : 0;
+  if (deliveredToday >= input.config.dailyCap) {
+    return {
+      code: 'CAP_REACHED',
+      reason: `今日闲暇唤醒已达上限（${input.config.dailyCap} 次）`,
+      comfortScore,
+      curiosityScore,
+      topicKey: primary.topicKey,
+      topicLabel: primary.label,
+      dailyUsdSpent: spentUsd,
+    };
+  }
+
+  const observation = buildCuriosityObservation({
+    cityName: input.cityName,
+    dayPartLabel: input.localMoment.dayPartLabel || '这会儿',
+    weatherSky: input.weatherSky,
+    primary,
+    secondary,
+  });
+
+  if (input.config.mode === 'shadow') {
+    return {
+      code: 'SHADOW_HIT',
+      reason: '影子观察命中（仅记录评估结果，不唤醒不扣款）',
+      comfortScore,
+      curiosityScore,
+      topicKey: primary.topicKey,
+      topicLabel: primary.label,
+      observation,
+      dailyUsdSpent: spentUsd,
+    };
+  }
+
+  return {
+    code: 'ACTIVE_READY',
+    reason: '三道门控与日预算均通过，准备轻柔投递',
+    comfortScore,
+    curiosityScore,
+    topicKey: primary.topicKey,
+    topicLabel: primary.label,
+    observation,
+    dailyUsdSpent: spentUsd,
+  };
+}
+
+/** 仅在 `onEventsSettled(..., 'delivered')` 时提交当日次数与 24 小时主题冷却。 */
+export function commitCuriosityDelivered(
+  state: CuriosityHeartbeatState,
+  localDateKey: string,
+  topicKey: string,
+  nowMs: number,
+): void {
+  rolloverCuriosityDay(state, localDateKey, nowMs);
+  state.deliveredToday += 1;
+  state.topicCooldowns[topicKey] = nowMs + CURIOSITY_TOPIC_COOLDOWN_MS;
+  state.lastDeliveredAtMs = nowMs;
+}
+
+/** 影子观察记录落盘（带行数滚动上限防无限增长，绝不抛异常阻断主循环）。 */
+export function appendCuriosityShadowLog(
+  dataDir: string,
+  entry: {
+    ts: string;
+    localDateKey: string;
+    localClock: string;
+    comfortScore: number;
+    curiosityScore: number;
+    topicKey: string;
+    topicLabel: string;
+    decision: string;
+    reason: string;
+    estimatedDailyUsd: number;
+    observation?: string;
+  },
+): boolean {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    const filePath = join(dataDir, SHADOW_LOG_FILE);
+    appendFileSync(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+    const content = readFileSync(filePath, 'utf8');
+    const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length > SHADOW_LOG_MAX_LINES) {
+      const kept = lines.slice(-SHADOW_LOG_KEEP_LINES);
+      writeFileSync(filePath, `${kept.join('\n')}\n`, 'utf8');
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 闲暇模式自主消费护栏：
+ * 单次自主消费不得超过 `min(singleSpendCap, floor(ownCash * 15%), max(0, floor(ownCash - 50)))`，
+ * 且仅核算自有资金，绝不触碰零花钱账户。
+ */
+export function evaluateCuriositySpendGuardrail(input: {
+  ownCash: number;
+  amount: number;
+  singleSpendCap: number;
+}): CuriositySpendGuardrailResult {
+  const own = Math.max(0, Number(input.ownCash) || 0);
+  const amt = Math.max(0, Number(input.amount) || 0);
+  const singleCap = Math.max(0, Math.round(Number(input.singleSpendCap) || 0));
+  const ratioCap = Math.floor(own * CURIOSITY_OWN_CASH_RATIO_CAP);
+  const reserveCap = Math.max(0, Math.floor(own - CURIOSITY_SURVIVAL_RESERVE_YUAN));
+  const effectiveCap = Math.min(singleCap, ratioCap, reserveCap);
+  if (amt <= 0) {
+    return { allowed: true, effectiveCap, ratioCap, reserveCap, singleCap };
+  }
+  if (amt > effectiveCap) {
+    return {
+      allowed: false,
+      effectiveCap,
+      ratioCap,
+      reserveCap,
+      singleCap,
+      reason: `闲暇自主消费护栏拦截：本次支出 ¥${amt} 超过当前安全上限 ¥${effectiveCap}（受单次软上限 ¥${singleCap}、自有资金 15%（¥${ratioCap}）与保留 ¥${CURIOSITY_SURVIVAL_RESERVE_YUAN} 生存底线（可用 ¥${reserveCap}）联合约束，且不触碰零花钱）。`,
+    };
+  }
+  return { allowed: true, effectiveCap, ratioCap, reserveCap, singleCap };
+}
+
+export function buildCuriosityPanelSummary(
+  state: CuriosityHeartbeatState | undefined,
+  cfg: CuriosityHeartbeatConfig,
+  usage: LocalUsageSummary,
+  localDateKey: string,
+  nowMs: number,
+): CuriosityPanelSummary {
+  const st = state ?? freshCuriosityHeartbeatState(localDateKey);
+  const sameDay = st.dayKey === localDateKey;
+  const deliveredToday = sameDay ? st.deliveredToday : 0;
+  const shadowHitsToday = sameDay ? st.shadowHitsToday : 0;
+  const filteredToday = sameDay ? st.filteredToday : 0;
+  const spent = Math.max(0, Math.round((usage.spentUsd || 0) * 10000) / 10000);
+  const budget = cfg.dailyBudgetUsd;
+  const budgetPct = budget > 0 ? Math.min(100, Math.round((spent / budget) * 100)) : 0;
+  const budgetPaused = budget > 0 && spent >= budget;
+  const activeCooldownCount = Object.values(st.topicCooldowns ?? {}).filter((exp) => exp > nowMs).length;
+  return {
+    mode: cfg.mode,
+    modeLabel: CURIOSITY_MODE_LABEL[cfg.mode],
+    dayKey: localDateKey,
+    dailyCap: cfg.dailyCap,
+    deliveredToday,
+    shadowHitsToday,
+    filteredToday,
+    dailyBudgetUsd: budget,
+    dailySpentUsd: spent,
+    budgetPct,
+    budgetPaused,
+    singleSpendCap: cfg.singleSpendCap,
+    activeCooldownCount,
+    lastEval: st.lastEval ?? null,
+  };
+}

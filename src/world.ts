@@ -141,6 +141,19 @@ import { addCookedDishEntry, cookedDishStackKey, pendingCraftRefusal, type Cooke
 import type { HelperYieldBonuses } from './ranch.ts';
 import { CERTS, JOBS, certEffectiveQuote, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
+  CURIOSITY_IDLE_SPEND_WINDOW_MS,
+  appendCuriosityShadowLog,
+  buildCuriosityPanelSummary,
+  commitCuriosityDelivered,
+  evaluateCuriosityHeartbeat,
+  evaluateCuriositySpendGuardrail,
+  freshCuriosityHeartbeatState,
+  normalizeCuriosityConfig,
+  readLocalDailyUsageUsd,
+  rolloverCuriosityDay,
+  type CuriosityPanelSummary,
+} from './curiosity-heartbeat.ts';
+import {
   BUILTIN_TOWN, DAYPART_LABEL, clockGapHours, dayPartOfHour, herNow, herLocalMoment, herLocalClockOf, journeyTzOffsetMin, readJourney, readSpendRequests, readTown, fetchExternalWeather, fetchAmapWeather, fetchOpenMeteoWeather,
   readPendingRequests, archivePendingRequest, archivePendingFailed, fetchTownStalls, buyTownStall, joinTown, readMeetUid,
   pickTownStreet, postTownStall, cancelTownStall, fetchTownDeals, ackTownDeals, findStreetProfile, formatStreetMods, normStallEffects, resolveStallEffects, defaultStallEffects, isNonEdibleStallCategory, formatStallEffects,
@@ -564,8 +577,10 @@ const LEISURE_FOLLOWUP_DAILY_MAX = 2;
 interface DeliveryAttempt {
   id: string;
   generation: number;
-  kind: 'notice' | 'crossed' | 'day' | 'goal' | 'farm' | 'market' | 'leisure';
+  kind: 'notice' | 'crossed' | 'day' | 'goal' | 'farm' | 'market' | 'leisure' | 'curiosity';
   marketKey?: string;
+  curiosityTopicKey?: string;
+  curiosityInstanceId?: string;
   delivered?: () => void;
   acceptedAt: number;
   cursor?: number;
@@ -1216,6 +1231,13 @@ export class LifeWorld implements World {
   private stateCleared = false;
   /** 清理代次：旧 tick / 工具结算跨 await 返回后不得写入新状态。 */
   private stateGeneration = 0;
+  /** 本实例唯一 UUID，用于闲暇好奇心心跳等延迟事件防重载串号。 */
+  private readonly instanceUuid = randomUUID();
+  /** 最近一次工具调用时间戳（ms），用于闲暇心跳 10 分钟活跃避让。 */
+  private lastToolInteractionMs = 0;
+  /** 影子观察模式同主题内存去重（防每分钟 tick 重复写入同一主题日志）。 */
+  private lastCuriosityShadowKey = '';
+  private lastCuriosityShadowAtMs = 0;
   /** 已入队但尚未收到宿主投递回执的白天提醒。 */
   private dayWorkPending: { id: string; date: string; generation: number } | null = null;
   /** 单 43：尚未被宿主渲染消费的日程提醒缓冲（防同 senderKey 覆盖丢提醒）。 */
@@ -5427,6 +5449,11 @@ export class LifeWorld implements World {
     } else if (attempt.kind === 'leisure') {
       attempt.delivered?.();
       dirty = true;
+    } else if (attempt.kind === 'curiosity' && attempt.date && attempt.curiosityTopicKey) {
+      if (attempt.curiosityInstanceId && attempt.curiosityInstanceId !== this.instanceUuid) return;
+      this.state.curiosityHeartbeat = this.state.curiosityHeartbeat ?? freshCuriosityHeartbeatState(attempt.date);
+      commitCuriosityDelivered(this.state.curiosityHeartbeat, attempt.date, attempt.curiosityTopicKey, this.now().getTime());
+      dirty = true;
     } else if (attempt.kind === 'day') {
       const today = localDateKey(this.now());
       if (attempt.date === today) {
@@ -5478,6 +5505,7 @@ export class LifeWorld implements World {
       if (attempt.cursor !== undefined && attempt.cursor !== ev.cursor) continue;
       if (attempt.cursor === undefined && attempt.legacy) continue;
       if (attempt.date !== undefined && attempt.date !== ev.meta?.lifeDayDate) continue;
+      if (attempt.curiosityInstanceId && ev.meta?.lifeInstanceId !== attempt.curiosityInstanceId) continue;
       attempt.cursor = ev.cursor;
       this.settleDeliveryAttempt(attempt, outcome);
     }
@@ -5821,6 +5849,8 @@ export class LifeWorld implements World {
       if (!this.stateCleared) {
         await this.checkHomeFarmReminders(now, generation);
         if (generation !== this.stateGeneration) return;
+        await this.evaluateAndDispatchCuriosity(now, generation);
+        if (generation !== this.stateGeneration) return;
       }
       if (this.stateSaveDirty && !this.stateCleared) {
         try {
@@ -5929,6 +5959,9 @@ export class LifeWorld implements World {
       if (generation !== this.stateGeneration) return;
       if (!sent) this.forgetAttempt(dayAttempt);
     }
+
+    await this.evaluateAndDispatchCuriosity(now, generation);
+    if (generation !== this.stateGeneration) return;
 
     if (dirty || this.stateSaveDirty) {
       try {
@@ -6956,7 +6989,185 @@ export class LifeWorld implements World {
   }
 
   private async settleBeforeTool(now: Date, opts?: { skipShopSync?: boolean }): Promise<void> {
+    this.lastToolInteractionMs = Math.max(this.lastToolInteractionMs, now.getTime());
     await this.settleBeforeToolCore(now, opts);
+  }
+
+  /** 判断当前是否处于闲暇心跳主动唤醒后的自主消费护栏窗口内（且期间无用户新互动）。 */
+  private isInCuriosityIdleWindow(now: Date): boolean {
+    const cfg = normalizeCuriosityConfig(this.cfg);
+    if (cfg.mode !== 'active') return false;
+    const lastDelivered = this.state.curiosityHeartbeat?.lastDeliveredAtMs ?? 0;
+    if (!(lastDelivered > 0)) return false;
+    const nowMs = now.getTime();
+    if (nowMs < lastDelivered || nowMs - lastDelivered > CURIOSITY_IDLE_SPEND_WINDOW_MS) return false;
+    const lastUserMs = Math.max(this.recentConversation[this.recentConversation.length - 1] ?? 0, this.sessionMtime);
+    return lastUserMs <= lastDelivered;
+  }
+
+  private checkCuriosityIdleSpend(amount: number, now: Date): { ok: true } | { ok: false; reason: string } {
+    if (!(amount > 0) || !this.isInCuriosityIdleWindow(now)) return { ok: true };
+    const cfg = normalizeCuriosityConfig(this.cfg);
+    const guard = evaluateCuriositySpendGuardrail({
+      ownCash: this.state.money.ownCash ?? 0,
+      amount,
+      singleSpendCap: cfg.singleSpendCap,
+    });
+    if (guard.allowed) return { ok: true };
+    return { ok: false, reason: guard.reason || '闲暇自主消费护栏拦截本次支出。' };
+  }
+
+  private curiosityHeartbeatSummary(now: Date): CuriosityPanelSummary {
+    const hm = herLocalMoment(this.journey, now);
+    const cfg = normalizeCuriosityConfig(this.cfg);
+    const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
+    const usage = readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
+    return buildCuriosityPanelSummary(this.state.curiosityHeartbeat, cfg, usage, hm.dateKey, now.getTime());
+  }
+
+  /** 轨道二：零算力闲暇好奇心心跳评估（支持 off / shadow / active，严守本地时区、预算与 delivered 结算）。 */
+  private async evaluateAndDispatchCuriosity(now: Date, generation: number): Promise<void> {
+    if (this.stateCleared || generation !== this.stateGeneration) return;
+    const cfg = normalizeCuriosityConfig(this.cfg);
+    if (cfg.mode === 'off') return;
+    const j = readJourney(this.opts.dataDir, now);
+    this.journey = j;
+    const hm = herLocalMoment(j, now);
+    const nowMs = now.getTime();
+    const cState = this.state.curiosityHeartbeat ?? (this.state.curiosityHeartbeat = freshCuriosityHeartbeatState(hm.dateKey));
+    rolloverCuriosityDay(cState, hm.dateKey, nowMs);
+
+    const effPhase = this.effectiveJourneyPhase(j);
+    const phase: 'home' | 'staying' | 'traveling' = effPhase === 'traveling' ? 'traveling' : effPhase === 'staying' ? 'staying' : 'home';
+    const cityName = this.settledCityName(j) || this.town.name || '兰州';
+    const weather = this.currentWeather(now, j);
+    const localUtcOffsetMin = -now.getTimezoneOffset() + hm.tzOffsetMin;
+    const usage = readLocalDailyUsageUsd(this.opts.dataDir, hm.dateKey, localUtcOffsetMin);
+    const lastUserMs = Math.max(this.recentConversation[this.recentConversation.length - 1] ?? 0, this.sessionMtime);
+    const lastInteractionMs = Math.max(this.lastToolInteractionMs, lastUserMs);
+    const upcomingFest = getUpcomingFestivals(hm.dateKey, 1)[0] ?? null;
+    const counts = this.isHubMode() ? this.marketDiscoveryCounts(now) : { stallCount: 0, shopCount: 0 };
+    const localSpecs = specialtiesForCity(cityName).filter((sp) => sp.city === normalizeCityName(cityName));
+
+    const res = evaluateCuriosityHeartbeat({
+      now,
+      localMoment: {
+        dateKey: hm.dateKey,
+        hour: hm.hour,
+        minute: hm.minute,
+        dayPartLabel: DAYPART_LABEL[hm.dayPart],
+        tzOffsetMin: hm.tzOffsetMin,
+      },
+      cityName,
+      weatherSky: weather.sky,
+      phase,
+      asleep: isAsleep(this.state, now),
+      busy: isBusy(this.state, now),
+      sick: Boolean(activeSickCondition(this.state, now)),
+      lastInteractionMs,
+      vitals: this.state.vitals,
+      wants: this.state.wants ?? [],
+      watches: this.state.watches ?? [],
+      asks: this.state.pending ?? [],
+      skills: this.state.skills ?? {},
+      upcomingFestival: upcomingFest ? { ...upcomingFest, recipeCount: countFestivalRecipesById(upcomingFest.id) } : null,
+      localSpecialtyCount: localSpecs.length,
+      marketOpenCount: counts.stallCount + counts.shopCount,
+      state: cState,
+      config: cfg,
+      dailyUsageUsd: usage.spentUsd,
+    });
+
+    const localClock = `${String(hm.hour).padStart(2, '0')}:${String(hm.minute).padStart(2, '0')}`;
+    cState.lastEval = {
+      atIso: now.toISOString(),
+      localDateKey: hm.dateKey,
+      localClock,
+      mode: cfg.mode,
+      decision: res.code === 'SHADOW_HIT'
+        ? 'shadow_hit'
+        : res.code === 'ACTIVE_READY'
+          ? 'active_queued'
+          : res.code === 'BUDGET_PAUSED'
+            ? 'budget_paused'
+            : res.code === 'CAP_REACHED'
+              ? 'cap_reached'
+              : 'silent',
+      reason: res.reason,
+      comfortScore: res.comfortScore,
+      curiosityScore: res.curiosityScore,
+      ...(res.topicKey ? { topicKey: res.topicKey } : {}),
+      ...(res.topicLabel ? { topicLabel: res.topicLabel } : {}),
+      dailyUsdSpent: res.dailyUsdSpent,
+    };
+
+    if (res.code === 'HEARTBEAT_SILENT' || res.code === 'BUDGET_PAUSED' || res.code === 'CAP_REACHED') {
+      cState.filteredToday += 1;
+      return;
+    }
+
+    const topicKey = res.topicKey || 'idle';
+    if (res.code === 'SHADOW_HIT') {
+      const shadowSig = `${hm.dateKey}:${topicKey}`;
+      if (this.lastCuriosityShadowKey !== shadowSig || nowMs - this.lastCuriosityShadowAtMs >= 30 * 60_000) {
+        cState.shadowHitsToday += 1;
+        this.lastCuriosityShadowKey = shadowSig;
+        this.lastCuriosityShadowAtMs = nowMs;
+        appendCuriosityShadowLog(this.opts.dataDir, {
+          ts: now.toISOString(),
+          localDateKey: hm.dateKey,
+          localClock,
+          comfortScore: res.comfortScore,
+          curiosityScore: res.curiosityScore,
+          topicKey,
+          topicLabel: res.topicLabel || topicKey,
+          decision: 'shadow_hit',
+          reason: res.reason,
+          estimatedDailyUsd: res.dailyUsdSpent,
+          observation: res.observation,
+        });
+      }
+      return;
+    }
+
+    if (res.code === 'ACTIVE_READY' && res.observation) {
+      // 同一实例同主题在途去重，绝不重复入队
+      for (const a of this.deliveryAttempts.values()) {
+        if (
+          a.generation === this.stateGeneration
+          && a.kind === 'curiosity'
+          && a.date === hm.dateKey
+          && a.curiosityTopicKey === topicKey
+        ) {
+          return;
+        }
+      }
+      const attempt = this.newAttempt('curiosity', {
+        date: hm.dateKey,
+        curiosityTopicKey: topicKey,
+        curiosityInstanceId: this.instanceUuid,
+      });
+      const observationText = res.observation;
+      const renderCuriosity = (): string | null => {
+        const cur = this.now();
+        if (this.stateCleared || attempt.generation !== this.stateGeneration) return null;
+        if (normalizeCuriosityConfig(this.cfg).mode !== 'active') return null;
+        if (isAsleep(this.state, cur) || isBusy(this.state, cur) || Boolean(activeSickCondition(this.state, cur))) {
+          return null;
+        }
+        const curHm = herLocalMoment(readJourney(this.opts.dataDir, cur), cur);
+        if (curHm.dateKey !== hm.dateKey || curHm.hour >= 23 || curHm.hour < 8) return null;
+        return observationText;
+      };
+      const sent = await this.push('life.curiosity', '', 'debounce', {
+        senderKey: `life.curiosity:${hm.dateKey}:${topicKey}`,
+        tags: ['snapshot'],
+        deferredRender: renderCuriosity,
+        attempt,
+      });
+      if (generation !== this.stateGeneration) return;
+      if (!sent) this.forgetAttempt(attempt);
+    }
   }
 
   private async settleBeforeToolCore(now: Date, opts?: { skipShopSync?: boolean }): Promise<void> {
@@ -11488,6 +11699,7 @@ export class LifeWorld implements World {
       lifeAttempt: attempt.id,
       lifeGeneration: attempt.generation,
       ...(attempt.date ? { lifeDayDate: attempt.date } : {}),
+      ...(attempt.curiosityInstanceId ? { lifeInstanceId: attempt.curiosityInstanceId } : {}),
     } : undefined;
     try {
       if (opts?.deferredRender && modernDelivery) {
@@ -13075,6 +13287,15 @@ export class LifeWorld implements World {
         const actCityName = (effActPhase === 'staying' || effActPhase === 'traveling') && j.cityName.trim()
           ? j.cityName.trim()
           : this.town.name;
+        const plannedAct = ACTS[kindId];
+        if (
+          plannedAct
+          && plannedAct.cost > 0
+          && !['eat', 'meal', 'instant', 'see_doctor'].includes(kindId)
+        ) {
+          const guard = this.checkCuriosityIdleSpend(plannedAct.cost, now);
+          if (!guard.ok) return { text: guard.reason };
+        }
         const r = applyAct(this.state, kindId, now, {
           phase: effActPhase,
           strictHome: this.isStrictlyAtHome(j),
@@ -18012,6 +18233,13 @@ export class LifeWorld implements World {
           const wsSpecs = this.getWorkshopCatalog().specialties;
           const rawInTrip = j.installed && (j.phase === 'traveling' || j.phase === 'staying');
           const rawTripId = j.tripId || (j.phase === 'traveling' ? (j.toName ? `to-${j.toName}` : '') : (j.cityId || j.cityName || ''));
+          const preSpec = specialtiesForCity(settledCity, undefined, wsSpecs).find(
+            (x) => x.id === pick || x.name === pick || x.name.includes(pick),
+          );
+          if (preSpec && preSpec.price > 0) {
+            const guard = this.checkCuriosityIdleSpend(preSpec.price, now);
+            if (!guard.ok) return { text: guard.reason };
+          }
           const sr = applyBuySpecialty(this.state, pick, settledCity, now, wsSpecs, {
             inTrip: rawInTrip,
             ...(rawInTrip && rawTripId ? { tripId: rawTripId } : {}),
@@ -18802,12 +19030,17 @@ export class LifeWorld implements World {
         const purchaseOwner = this.hubAuth?.petId ? `${this.activeHubUrl()}|${this.hubAuth.petId}` : '';
         const deliveryTxn = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
           const whaleTrade = isRemote && tradeCurrencyUsed === 'whale';
+          const idleWindow = this.isInCuriosityIdleWindow(now);
+          if (!whaleTrade && !prepaidOwn && idleWindow) {
+            const guard = this.checkCuriosityIdleSpend(price, now);
+            if (!guard.ok) return { ok: false as const, text: guard.reason };
+          }
           const buyDeb = whaleTrade ? null : prepaidOwn ? {
             ok: true as const, account: 'own' as const, ownDelta: -prepaidOwn, allowanceDelta: 0,
             ownAfter: draft.money.ownCash, allowanceAfter: draft.money.allowanceCash,
           } : debitWallet(draft, {
             amount: price,
-            scope: isRemote ? 'own_only' : 'basic_living',
+            scope: (isRemote || idleWindow) ? 'own_only' : 'basic_living',
           });
           if (buyDeb && !buyDeb.ok) {
             return {
@@ -28161,6 +28394,7 @@ export class LifeWorld implements World {
         sickCare: s.sickCare,
         dlcCompanion: this.companionStatus(),
         careerAcademySnapshot: this.careerAcademySnapshot(now),
+        curiosityHeartbeat: this.curiosityHeartbeatSummary(now),
         petSitter: this.petSitterView(now),
         stallRecords: s.stallRecords,
         /*

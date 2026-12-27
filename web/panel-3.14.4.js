@@ -3159,6 +3159,7 @@ const HELP_TOPICS = Object.freeze({
       '报考音乐执业证、美术执业证或摄影证时，若对应领域学识超出门槛 15 点及以上，自动享报名费五折艺文奖学金（仅扣自有资金）。',
       '点击顶部手艺瓦片可直接按单一手艺筛选岗位；再配合「全部 / 可接取 / 差一点 / 高阶目标」与精效排序快速定位下一步冲刺目标。',
       '本页为只读总览，考证、买装备、保养和出工都由桌宠在聊天中按自身条件自主安排。',
+      '城邦加成里的地面驾驶薪酬仅适用于配送、网约车、代驾、路测与定制包车，不含航空飞行岗。',
     ],
   }),
   career_city_featured: Object.freeze({
@@ -3504,12 +3505,12 @@ const HELP_TOPICS = Object.freeze({
     ],
   }),
   ext_rhythm_config: Object.freeze({
-    title: '日常节律模式与创作配置',
-    what: '为桌宠的日常作息设定柔和的早/午/晚/夜活跃偏好，让桌宠的生活节奏更贴合你的陪伴时段。',
+    title: '日常节律模式、创作配置与闲暇好奇心心跳',
+    what: '为桌宠的日常作息设定柔和的早/午/晚/夜活跃偏好，并只读查看零算力闲暇好奇心心跳的模式、命中与本地日预算进度。',
     how: [
-      '直接点选 6 种模式之一即可切换：「自然随缘」完全随心，「每日随机」每天抽一种日型，其余 4 种对应不同活跃时段。',
-      '节律只在 0.85–1.15 之间做温和权重浮动，绝不会生成强制打卡表或剥夺桌宠的自主权。',
-      '下方高亮的「早 / 午 / 晚 / 夜」徽章直观标出当前偏活跃的时段。',
+      '直接点选 6 种节律模式之一即可切换：「自然随缘」完全随心，「每日随机」每天抽一种日型，其余 4 种对应不同活跃时段。',
+      '闲暇好奇心心跳在本地零算力运行，严格遵循当地夜间静默（23:00–08:00）、10 分钟活跃避让与基础生存硬底线；默认处于「影子观察」模式，仅记录评估不打扰也不扣款。',
+      '如需切换闲暇心跳模式、每日唤醒上限或本地日预算守卫，可在扩展设置页按需调整；正式开启时仅在送达后计次，并严守单次自主消费护栏且不触碰零花钱。',
     ],
   }),
   ext_style_profile: Object.freeze({
@@ -11265,6 +11266,52 @@ const panels = {
             qCard.append(el('p', 'lf-note-line', '配额只限制「写作品落盘」与「爱好生图」，不设打卡或强制日程；写不写、拍不拍仍由桌宠自己决定。'));
             prefsSec.append(qCard);
           }
+
+          // --- 子区：闲暇好奇心心跳只读状态卡（纯中文，零裸英文） ---
+          const ch = st.curiosityHeartbeat || null;
+          const chCard = el('div', 'lf-card');
+          chCard.setAttribute('data-curiosity-heartbeat-card', '1');
+          const chModeLabel = (ch && ch.modeLabel) || '影子观察';
+          const chHead = el('div', 'lf-mkt-head');
+          chHead.append(
+            el('h3', null, '闲暇好奇心心跳（本地零算力）'),
+            el('span', ch && ch.budgetPaused ? 'lf-chip warn' : (ch && ch.mode === 'active' ? 'lf-chip good' : 'lf-chip info'), chModeLabel),
+          );
+          chCard.append(chHead);
+          if (ch) {
+            const chChips = el('div', 'lf-chips');
+            chChips.append(
+              el('span', 'lf-chip', `今日过滤 ${Number(ch.filteredToday) || 0} 次`),
+              el('span', 'lf-chip info', `影子命中 ${Number(ch.shadowHitsToday) || 0} 次`),
+              el('span', 'lf-chip good', `正式送达 ${Number(ch.deliveredToday) || 0}/${Number(ch.dailyCap) || 6} 次`),
+              el('span', 'lf-chip', `冷却主题 ${Number(ch.activeCooldownCount) || 0} 项`),
+            );
+            chCard.append(chChips);
+            const budgetNum = Number(ch.dailyBudgetUsd) || 0;
+            const spentNum = Number(ch.dailySpentUsd) || 0;
+            const budgetLine = budgetNum > 0
+              ? `今日预算进度：$${spentNum.toFixed(3)} / $${budgetNum.toFixed(2)}（${Number(ch.budgetPct) || 0}%${ch.budgetPaused ? ' · 已达上限自动暂停' : ''}）`
+              : `今日开销估算：$${spentNum.toFixed(3)}（未设日预算上限）`;
+            chCard.append(el('p', 'lf-sec', budgetLine));
+            if (budgetNum > 0) {
+              const barWrap = el('div', 'lf-craft-bar');
+              barWrap.style.height = '5px';
+              barWrap.style.margin = '4px 0 6px';
+              const barFill = el('i', null);
+              barFill.style.width = `${Math.max(0, Math.min(100, Number(ch.budgetPct) || 0))}%`;
+              barWrap.append(barFill);
+              chCard.append(barWrap);
+            }
+            const spendCap = Number(ch.singleSpendCap ?? 30);
+            chCard.append(el('p', 'lf-muted', `闲暇自主消费护栏：单次软上限 ¥${spendCap}（同时受自有资金 15% 与保留 ¥50 生存底线约束，绝不触碰零花钱）。`));
+            if (ch.lastEval && ch.lastEval.reason) {
+              const evTxt = `最近评估（${ch.lastEval.localClock || '刚刚'}）：${ch.lastEval.reason}${ch.lastEval.topicLabel ? ` · 线索「${ch.lastEval.topicLabel}」` : ''}`;
+              chCard.append(el('p', 'lf-note-line', evTxt));
+            }
+          } else {
+            chCard.append(el('p', 'lf-muted', '当前处于默认影子观察模式，仅本地评估记录，不打扰也不扣款。可在扩展配置页切换模式与日预算。'));
+          }
+          prefsSec.append(chCard);
         };
 
         icSaveBtn.addEventListener('click', () => {

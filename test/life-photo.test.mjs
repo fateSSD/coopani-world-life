@@ -495,6 +495,7 @@ describe('coopani-world-life 生图后端、模块化提示词与生活相册链
       world.state.home.tier = 'old';
       world.state.street = '皋兰路';
       world.state.job.certs.push('护工证');
+      world.state.job.days = 10;
       world.library.upsert({
         id: 'entry-mxg2zl7n-al5z',
         category: 'outfits',

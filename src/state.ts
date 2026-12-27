@@ -41,6 +41,7 @@ import { type JobDef, findJob, mergeJobList, defaultJob, certEffectiveQuote, cer
 import { type StreetMods, type StreetProfile, formatStreetMods, normStreetMods } from './bridge.ts';
 import { normSharedLeaseState, type SharedLeaseState } from './duo-lease.ts';
 import { normPartyState, type PartyRuntimeState } from './party.ts';
+import { normCuriosityHeartbeatState, type CuriosityHeartbeatState } from './curiosity-heartbeat.ts';
 import {
   DEFAULT_DAILY_GIFT_CAP,
   freshGiftCash,
@@ -1332,6 +1333,8 @@ export interface LifeState {
   festivalState?: FestivalRuntimeState;
   /** UI V2.2：已向桌宠投递过上新速览备忘的版本号（同版本只推一次，防刷屏）。 */
   lastFeatureGuideVer?: string;
+  /** 轨道二：零算力闲暇好奇心心跳运行时状态（当日计数、24h 主题冷却与最近评估摘要）。 */
+  curiosityHeartbeat?: CuriosityHeartbeatState;
   /** 单 43：居家时所在时区（兜底）。 */
   homeTimezone?: string | null;
 }
@@ -3412,6 +3415,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     })()),
     ...(typeof (s as Partial<LifeState>).lastFeatureGuideVer === 'string' && (s as Partial<LifeState>).lastFeatureGuideVer!.trim()
       ? { lastFeatureGuideVer: (s as Partial<LifeState>).lastFeatureGuideVer!.trim().slice(0, 32) }
+      : {}),
+    ...((s as Partial<LifeState>).curiosityHeartbeat
+      ? { curiosityHeartbeat: normCuriosityHeartbeatState((s as Partial<LifeState>).curiosityHeartbeat) }
       : {}),
   };
   migrateHonorCabinet(st, s, now);
