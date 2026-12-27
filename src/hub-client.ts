@@ -1735,7 +1735,17 @@ export async function hubTradeListing(
   hubUrl: string,
   token: string,
   listingId: string,
-  opts: { currency: MarketCurrency; qty?: number; note?: string; idempotencyKey: string; timeoutMs?: number; couponId?: string },
+  opts: {
+    currency: MarketCurrency;
+    qty?: number;
+    note?: string;
+    idempotencyKey: string;
+    timeoutMs?: number;
+    couponId?: string;
+    /** 自主元单：走 /trade-capped，并携带本次实际预留的最高成交总价（整元）。 */
+    capped?: boolean;
+    maxBuyerTotal?: number;
+  },
 ): Promise<{
   ok: boolean;
   order?: {
@@ -1760,10 +1770,22 @@ export async function hubTradeListing(
     buyerWhaleBalance?: number;
   };
   uncertain?: boolean;
+  /** /trade-capped 明确 409 TRADE_TOTAL_EXCEEDED：该键已持久封单，不会再成交（含迟到原 /trade）。 */
+  sealed?: boolean;
+  /** 旧服不认识 /trade-capped（404）：不等于已封单，禁止回退无上限 /trade。 */
+  unsupported?: boolean;
+  status?: number;
   errorCode?: string;
   reason?: string;
 }> {
-  const res = await hubRequest<any>(hubUrl, `/v1/market/listings/${encodeURIComponent(listingId)}/trade`, {
+  const rawMax = Number(opts.maxBuyerTotal);
+  const maxBuyerTotal = Number.isFinite(rawMax) && rawMax > 0
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(rawMax))
+    : 0;
+  const path = opts.capped
+    ? `/v1/market/listings/${encodeURIComponent(listingId)}/trade-capped`
+    : `/v1/market/listings/${encodeURIComponent(listingId)}/trade`;
+  const res = await hubRequest<any>(hubUrl, path, {
     method: 'POST',
     token,
     headers: { 'Idempotency-Key': opts.idempotencyKey },
@@ -1772,10 +1794,32 @@ export async function hubTradeListing(
       qty: opts.qty ?? 1,
       note: opts.note ?? '',
       ...(opts.couponId ? { couponId: opts.couponId } : {}),
+      ...(opts.capped ? { maxBuyerTotal } : {}),
     },
     timeoutMs: opts.timeoutMs ?? 4500,
   });
   if (!res.ok || !res.data) {
+    const errorCode = res.errorCode;
+    if (opts.capped && res.status === 409 && errorCode === 'TRADE_TOTAL_EXCEEDED') {
+      return {
+        ok: false,
+        sealed: true,
+        errorCode,
+        status: res.status,
+        uncertain: false,
+        reason: res.errorMessage || '成交总价超过本次预留上限，原交易键已封单不再成交。',
+      };
+    }
+    if (opts.capped && res.status === 404 && (!errorCode || errorCode === 'HTTP_404')) {
+      return {
+        ok: false,
+        unsupported: true,
+        errorCode: 'TRADE_CAPPED_UNSUPPORTED',
+        status: 404,
+        uncertain: false,
+        reason: res.errorMessage || '当前总服尚不支持带成交上限的元摊交易。',
+      };
+    }
     const codeMap: Record<string, string> = {
       SOLD_OUT: res.errorMessage || '最后一份刚被别人提走了，未扣除鲸联券。',
       PAIR_LIMIT: '今天已经和这位街坊成交过两单了，明天再来逛吧。',
@@ -1785,9 +1829,10 @@ export async function hubTradeListing(
     };
     return {
       ok: false,
-      errorCode: res.errorCode,
+      errorCode,
+      status: res.status,
       uncertain: isUncertainHubFailure(res),
-      reason: (res.errorCode && codeMap[res.errorCode]) || res.errorMessage || '买摊没成功。',
+      reason: (errorCode && codeMap[errorCode]) || res.errorMessage || '买摊没成功。',
     };
   }
   if ((res.data.payCurrency ?? 'legacy') !== opts.currency || res.data.listingId !== listingId

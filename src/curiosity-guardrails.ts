@@ -38,6 +38,8 @@ export interface CuriositySpendOpRecord {
   cents: number;
   atMs: number;
   reversed?: boolean;
+  /** 已实际履约/扣款消耗的金额（整数分）：解约只释放未消费部分，已消费不退。 */
+  consumedCents?: number;
 }
 
 export interface CuriositySpendStateSlice {
@@ -118,7 +120,13 @@ export function normalizeCuriositySpendState(state: CuriositySpendStateSlice): v
       const cents = Math.max(0, Math.round(Number(o.cents) || 0));
       if (cents <= 0) continue;
       const atMs = Number.isFinite(Number(o.atMs)) ? Math.max(0, Math.round(Number(o.atMs))) : 0;
-      cleanOps[k] = { dateKey: o.dateKey, cents, atMs, ...(o.reversed === true ? { reversed: true } : {}) };
+      const consumedRaw = Math.max(0, Math.round(Number(o.consumedCents) || 0));
+      const consumedCents = Math.min(cents, consumedRaw);
+      cleanOps[k] = {
+        dateKey: o.dateKey, cents, atMs,
+        ...(o.reversed === true ? { reversed: true } : {}),
+        ...(consumedCents > 0 ? { consumedCents } : {}),
+      };
     }
   }
   state.curiositySpendOps = cleanOps;
@@ -250,6 +258,45 @@ export function refundCuriositySpendOp(
   rec.reversed = true;
   refundCuriositySpendCents(state, rec.dateKey, rec.cents);
   return rec.cents;
+}
+
+/** 标记原凭据中已实际履约/扣款的金额（整数分，封顶原金额）；未消费余额仍可在解约时释放。 */
+export function consumeCuriositySpendOp(
+  state: CuriositySpendStateSlice,
+  opKey: string | undefined,
+  cents: number,
+): number {
+  if (!opKey) return 0;
+  normalizeCuriositySpendState(state);
+  const key = String(opKey).slice(0, 160);
+  const rec = state.curiositySpendOps![key];
+  if (!rec || rec.reversed) return 0;
+  const add = Math.max(0, Math.round(Number(cents) || 0));
+  if (add <= 0) return 0;
+  const prev = Math.max(0, Math.min(rec.cents, Math.round(Number(rec.consumedCents) || 0)));
+  const next = Math.min(rec.cents, prev + add);
+  rec.consumedCents = next;
+  return next - prev;
+}
+
+/**
+ * 未使用即解约：按原合同的原日凭据只释放未消费部分一次（原桶冲正、无现金退款、不误冲其他消费）。
+ * 已实际消耗部分不退；释放后标记 reversed，后续重复解约/退款均不再变动日桶。
+ */
+export function releaseUnusedCuriositySpendOp(
+  state: CuriositySpendStateSlice,
+  opKey: string | undefined,
+): number {
+  if (!opKey) return 0;
+  normalizeCuriositySpendState(state);
+  const key = String(opKey).slice(0, 160);
+  const rec = state.curiositySpendOps![key];
+  if (!rec || rec.reversed) return 0;
+  const consumed = Math.max(0, Math.min(rec.cents, Math.round(Number(rec.consumedCents) || 0)));
+  const unused = Math.max(0, rec.cents - consumed);
+  rec.reversed = true;
+  if (unused > 0) refundCuriositySpendCents(state, rec.dateKey, unused);
+  return unused;
 }
 
 export function recordCuriositySpendCents(

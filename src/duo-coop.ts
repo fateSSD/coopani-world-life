@@ -188,6 +188,8 @@ export interface LifeCoopContext {
     authMs: number;
     scope: string;
     opId: string;
+    /** 票据是否携带可信原始发起时点；缺可靠首发时点时 Life 不得默认按真人放行。 */
+    authTimeExplicit?: boolean;
   }) => { ok: true; idle: false } | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string } | { ok: false; reason: string; code?: string };
   /** 延迟/即时预授权护栏调用（旧接口保留，仅兼容旧调用方；新付费预占走 authorizeSpend）。 */
   reserveSpend?: (amountYuan: number, scope: string, opId: string) => { ok: true; idle?: boolean; reservationId?: string } | { ok: false; reason: string };
@@ -359,10 +361,12 @@ function paidAmountFor(actionType: CoopActionType, params: Record<string, unknow
   return 0;
 }
 
-function authTimeOf(raw: any, nowMs: number): number {
+function authTimeOf(raw: any, nowMs: number): { ms: number; explicit: boolean } {
   const t = Number(raw?.createdAtMs);
-  if (Number.isFinite(t) && t > 0 && t <= nowMs + 3_600_000 && nowMs - t <= 86_400_000) return Math.min(t, nowMs);
-  return nowMs;
+  if (Number.isFinite(t) && t > 0 && t <= nowMs + 3_600_000 && nowMs - t <= 86_400_000) {
+    return { ms: Math.min(t, nowMs), explicit: true };
+  }
+  return { ms: nowMs, explicit: false };
 }
 
 function sameEnvelope(a: any, b: any): boolean {
@@ -638,7 +642,8 @@ export function requestCoopPreauth(
     if (!dr.ok) return { ok: false, reason: dr.reason, code: 'COOP_DAILY_LIMIT' };
   }
   // 可信授权时固化：来源、原日、授权金额、实际入桶金额；付费发起方在授权时点按真实闲暇窗裁决并预占。
-  const authMs = authTimeOf(raw, ctx.now.getTime());
+  const authTime = authTimeOf(raw, ctx.now.getTime());
+  const authMs = authTime.ms;
   const frozen: CoopFrozenAuthorization = {
     source: 'duo_bridge',
     authAtMs: authMs,
@@ -658,6 +663,7 @@ export function requestCoopPreauth(
       authMs,
       scope: `coop_preauth:${actionType}`,
       opId: pk,
+      authTimeExplicit: authTime.explicit,
     });
     if (!g.ok) {
       releaseDailyByRef(state, pk);
@@ -2413,6 +2419,103 @@ export function buildReconcileHoldReceipts(state: LifeState, tickets: readonly C
   }));
 }
 
+/** 从最新权威 actions/hold 中收集相关存档键：本档 + 各执行票的来源/目标/执行者档代。 */
+function collectCoopActionSaveKeys(
+  id: { saveInstanceId: string; saveGeneration: number },
+  tickets: readonly any[],
+): Set<string> {
+  const keys = new Set<string>();
+  const add = (sid: unknown, gen: unknown) => {
+    const s = typeof sid === 'string' ? sid.trim() : '';
+    const g = Number(gen);
+    if (s && Number.isFinite(g) && g >= 1) keys.add(`${s}:${Math.floor(g)}`);
+  };
+  add(id.saveInstanceId, id.saveGeneration);
+  for (const t of tickets) {
+    if (!t || typeof t !== 'object') continue;
+    const ex = t.executor && typeof t.executor === 'object' ? t.executor : {};
+    add(ex.executorSaveId, ex.executorSaveGen);
+    const env = t.preauthEnvelope && typeof t.preauthEnvelope === 'object' ? t.preauthEnvelope : {};
+    add(env.initiatorSaveId, env.initiatorSaveGen);
+    add(env.targetSaveId, env.targetSaveGen);
+    add(t.initiatorSaveId, t.initiatorSaveGen);
+    add(t.targetSaveId, t.targetSaveGen);
+  }
+  return keys;
+}
+
+/**
+ * 执行前新鲜隔离核验：Duo 的本地 actions 文件可能尚未在下一次同步写回 hold，
+ * Life 从 duo-coop-save-floors.json 的 hubDir 只读打开本地 Hub SQLite，核对相关存档是否存在
+ * duo_coop_save_holds（隔离）或 Hub 水位下界领先，读到即冻结不执行、不推进 ACK。
+ * 读不到/旧环境无该文件时不做额外阻断（由 actions/guard 既有核对负责）。
+ */
+function evaluateFreshHubCoopHold(
+  dataDir: string,
+  id: { saveInstanceId: string; saveGeneration: number },
+  tickets: readonly any[],
+  localSeq: number,
+): { hold: boolean; reason?: string } {
+  try {
+    const floorsPath = join(dataDir, 'duo-coop-save-floors.json');
+    if (!existsSync(floorsPath)) return { hold: false };
+    const raw = JSON.parse(readFileSync(floorsPath, 'utf8')) as any;
+    const hubDirs: string[] = [];
+    const saves = raw?.saves && typeof raw.saves === 'object' && !Array.isArray(raw.saves) ? raw.saves : null;
+    if (!saves) return { hold: false };
+    for (const rec of Object.values(saves)) {
+      const hubs = rec && typeof rec === 'object' && (rec as any).hubs && typeof (rec as any).hubs === 'object' ? (rec as any).hubs : null;
+      if (!hubs) continue;
+      for (const h of Object.values(hubs)) {
+        const dir = h && typeof h === 'object' && typeof (h as any).hubDir === 'string' ? String((h as any).hubDir).trim() : '';
+        if (dir && !hubDirs.includes(dir)) hubDirs.push(dir);
+      }
+    }
+    if (!hubDirs.length) return { hold: false };
+    const keys = collectCoopActionSaveKeys(id, tickets);
+    const ownKey = `${id.saveInstanceId}:${id.saveGeneration}`;
+    const sqliteMod = (process as unknown as { getBuiltinModule?: (n: string) => any }).getBuiltinModule?.('node:sqlite');
+    const DatabaseSync = sqliteMod?.DatabaseSync;
+    if (typeof DatabaseSync !== 'function') return { hold: false };
+    for (const hubDir of hubDirs) {
+      const dbPath = join(hubDir, 'duo-hub.sqlite');
+      if (!existsSync(dbPath)) continue;
+      let db: any = null;
+      try {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          const rows = db.prepare('SELECT save_instance_id, save_generation, kind, reason FROM duo_coop_save_holds').all() as any[];
+          for (const row of rows) {
+            const key = `${String(row?.save_instance_id ?? '')}:${Number(row?.save_generation) || 0}`;
+            if (!keys.has(key)) continue;
+            const kind = String(row?.kind ?? 'hold');
+            const why = typeof row?.reason === 'string' && row.reason ? `：${row.reason}` : '';
+            return { hold: true, reason: `Hub 对相关存档 ${key} 处于对账隔离（${kind}${why}），暂停首次执行与确认。` };
+          }
+        } catch { /* 旧库无 holds 表：忽略 */ }
+        try {
+          const floorRows = db.prepare(
+            'SELECT save_instance_id, save_generation, MAX(MAX(min_receipt_seq, pending_floor_seq)) AS m FROM duo_coop_save_floors GROUP BY save_instance_id, save_generation',
+          ).all() as any[];
+          for (const row of floorRows) {
+            const key = `${String(row?.save_instance_id ?? '')}:${Number(row?.save_generation) || 0}`;
+            const floor = Number(row?.m) || 0;
+            if (key === ownKey && floor > localSeq) {
+              return { hold: true, reason: `Hub 权威水位下界（${floor}）高于本档序号（${localSeq}），暂停首次执行与确认。` };
+            }
+          }
+        } catch { /* 旧库无 floors 表：忽略 */ }
+      } catch { /* 读不到/被锁：由既有守卫兜底 */ }
+      finally {
+        try { db?.close?.(); } catch { /* ignore */ }
+      }
+    }
+    return { hold: false };
+  } catch {
+    return { hold: false };
+  }
+}
+
 /**
  * 处理 dataDir/duo-coop-actions.json 全部票据（供 world 在 runStateWrite/runStateMutation 中调用）。
  * - 先核对三方水位与 actions.reconcileHold；隔离时零执行、零 ACK，仅返回 reconcile_hold 回执供写出。
@@ -2455,6 +2558,20 @@ export function processCoopActionsFile(
       hold: true,
       reason: guardEval.reason,
       receipts: holdReceipts,
+      actionsFound: true,
+    };
+  }
+  // 执行/确认前核验比本地 actions 文件更新鲜的 Hub 隔离状态：命中即零 ACK、零首次执行，保留原票待恢复。
+  const freshHubHold = evaluateFreshHubCoopHold(
+    dataDir, id, actions.tickets, Math.max(0, Math.floor(Number(s.duoCoopStateSeq) || 0)),
+  );
+  if (freshHubHold.hold) {
+    return {
+      changed: false,
+      processed: 0,
+      hold: true,
+      reason: freshHubHold.reason,
+      receipts: [],
       actionsFound: true,
     };
   }
@@ -2506,13 +2623,48 @@ export function processCoopActionsFile(
     // 已 ACK 的同票不再重复执行
     const ackedAlready = s.duoCoopOutbox.some((r: any) => r && r.acked === true && r.ticketId === t.ticketId && r.stage === t.stage);
     if (ackedAlready) continue;
+    // 首次执行前重读最新权威 actions/hold：若文件已换/出现隔离/相关存档在 Hub 被 hold，则保留冻结不执行。
+    let ticketToApply: any = t;
+    {
+      const latestActions = readCoopActionsFile(dataDir);
+      if (!latestActions) {
+        return {
+          changed, processed, hold: true, receipts, actionsFound: true,
+          reason: '执行前重读最新 duo-coop-actions.json 失败（文件缺失），保留冻结不执行。',
+        };
+      }
+      const latestGuard = evaluateLifeCoopGuard(state, dataDir, { actionsFile: latestActions });
+      if (latestGuard.hold) {
+        return {
+          changed: changed || Boolean(latestGuard.quarantined), processed, hold: true, receipts, actionsFound: true,
+          reason: latestGuard.reason,
+        };
+      }
+      const latestHubHold = evaluateFreshHubCoopHold(
+        dataDir, id, latestActions.tickets, Math.max(0, Math.floor(Number(s.duoCoopStateSeq) || 0)),
+      );
+      if (latestHubHold.hold) {
+        return {
+          changed, processed, hold: true, receipts, actionsFound: true,
+          reason: latestHubHold.reason,
+        };
+      }
+      const latestTicket = latestActions.tickets.find((x: any) => x && x.ticketId === t.ticketId && x.stage === t.stage);
+      if (!latestTicket) {
+        return {
+          changed, processed, hold: true, receipts, actionsFound: true,
+          reason: '缓存票据已不在最新权威 actions 中，保留冻结不执行。',
+        };
+      }
+      ticketToApply = latestTicket;
+    }
     try {
-      const res = applyCoopTicket(state, t, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration });
+      const res = applyCoopTicket(state, ticketToApply, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration });
       processed += 1;
       receipts.push(res.receipt);
     } catch (e) {
       stateRef = state;
-      const rec = ticketBaseReceipt(t, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration }, 'rejected', {
+      const rec = ticketBaseReceipt(ticketToApply, { ...ctx, saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration }, 'rejected', {
         reason: `票据处理异常：${e instanceof Error ? e.message : String(e)}`,
         code: 'COOP_TICKET_EXCEPTION',
       });

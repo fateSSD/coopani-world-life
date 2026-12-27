@@ -34,6 +34,8 @@ export interface DlcStaffContract {
   startedAt: string;
   nextPayAt: string;
   status: 'active' | 'hibernating';
+  /** 签约时占用闲暇原日额度的凭据键：未消费即解约时按原合同只释放未消费部分一次。 */
+  curiositySpendKey?: string;
 }
 
 export interface DlcCuisineProgress {
@@ -201,6 +203,8 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
           startedAt: normIso(x.startedAt, ''),
           nextPayAt: normIso(x.nextPayAt, ''),
           status: x.status === 'hibernating' ? 'hibernating' : 'active',
+          ...(typeof x.curiositySpendKey === 'string' && x.curiositySpendKey.trim()
+            ? { curiositySpendKey: x.curiositySpendKey.trim().slice(0, 160) } : {}),
         }))
     : [];
   const cooldowns: Record<string, string> = {};

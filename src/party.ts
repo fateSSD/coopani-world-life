@@ -116,6 +116,8 @@ export interface PartyPendingHost {
 export interface PartyRuntimeState {
   activeHosted?: PartyActiveHosted | null;
   pendingHost?: PartyPendingHost | null;
+  /** 本地原支付身份：仅同 partyId 可恢复该场聚会的日额冲正凭据，不关联其他聚会/真人交易。 */
+  partySpendKeys?: Record<string, string>;
   rewardTimestamps: number[];
   history: PartySummaryRecord[];
   pendingCancelIds: string[];
@@ -313,9 +315,19 @@ export function normPartyState(raw: unknown): PartyRuntimeState | undefined {
       ? Array.from(new Set(v.map((x) => normStr(x, 80)).filter(Boolean))).slice(-60)
       : []
   );
+  const partySpendKeys: Record<string, string> = {};
+  if (o.partySpendKeys && typeof o.partySpendKeys === 'object' && !Array.isArray(o.partySpendKeys)) {
+    for (const [partyId, key] of Object.entries(o.partySpendKeys as Record<string, unknown>)) {
+      const pid = normStr(partyId, 80);
+      const k = normStr(key, 160);
+      if (pid && k) partySpendKeys[pid] = k;
+    }
+  }
+  const spendEntries = Object.entries(partySpendKeys).slice(-60);
   return {
     activeHosted,
     pendingHost,
+    ...(spendEntries.length ? { partySpendKeys: Object.fromEntries(spendEntries) } : {}),
     rewardTimestamps,
     history,
     pendingCancelIds: normIdArr(o.pendingCancelIds),
