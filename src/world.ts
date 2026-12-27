@@ -30555,6 +30555,13 @@ export class LifeWorld implements World {
             && (peOrigin.originHubUrl !== this.activeHubUrl() || peOrigin.originPetId !== this.currentAuthPetId())) {
             return { ok: false, reason: '当前总服地址或活动身份与原委托发单人不同，未取消原委托（保留原委托待原身份核对）。', ...marketPayload() };
           }
+          // 无原人/原服绑定的旧开发档未决请求：不得据当前服同键撤单自动退款、清请求或代办，保留原账待人工核实。
+          if (!peOrigin) {
+            const unboundReq = this.state.farmHelper.pendingErrandRequest;
+            if (unboundReq && (!unboundReq.originHubUrl || !unboundReq.originPetId)) {
+              return { ok: false, reason: '原委托请求缺少可信原服/发单人绑定，无法凭当前服同键撤单自动退款或清请求；原预扣与请求已保留待人工核实。', ...marketPayload() };
+            }
+          }
           const auth = await this.ensureHubReady(generation);
           if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理', ...marketPayload() };
           if (!auth) return { ok: false, reason: this.hubAuthError || 'Hub 身份未就绪', ...marketPayload() };
