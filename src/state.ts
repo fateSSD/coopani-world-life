@@ -755,6 +755,8 @@ export interface ActiveTask {
   curiosityOriginDateKey?: string;
   /** 拼桌等共享餐：固定足时 20 分钟，禁止饱腹提前收尾。 */
   noAutoFinish?: boolean;
+  /** 拼桌共食：社交 +4 延迟到完食时结算（记录 opId 与服务日）。 */
+  coopMealSocial?: { opId: string; dateKey: string };
   /** 仅 work 用：干满应得工资与档位，开工前 lastAt 与垫资（用于不满 30 分钟取消释放名额与 5 分钟内误接退费），以及开工时本城街道加成快照（防收工前切街套利）。 */
   workPay?: number;
   workTier?: 'odd' | 'skilled' | 'certified' | 'professional';
@@ -1367,6 +1369,7 @@ export interface LifeState {
   duoCoopStateSeq?: number;
   duoCoopHubSeenMaxSeq?: number;
   duoCoopQuarantine?: { reason: string; atMs: number; detail?: string } | null;
+  duoCoopGuardRepairPending?: boolean;
   /** 单 43：居家时所在时区（兜底）。 */
   homeTimezone?: string | null;
 }
@@ -3486,6 +3489,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       if (Number.isFinite(Number(p.duoCoopStateSeq))) out.duoCoopStateSeq = Math.max(0, Math.floor(Number(p.duoCoopStateSeq)));
       if (Number.isFinite(Number(p.duoCoopHubSeenMaxSeq))) out.duoCoopHubSeenMaxSeq = Math.max(0, Math.floor(Number(p.duoCoopHubSeenMaxSeq)));
       if (p.duoCoopQuarantine && typeof p.duoCoopQuarantine === 'object') out.duoCoopQuarantine = structuredClone(p.duoCoopQuarantine);
+      if (p.duoCoopGuardRepairPending === true) out.duoCoopGuardRepairPending = true;
       return out;
     })()),
   };
@@ -3996,6 +4000,10 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
     ...(typeof o.curiosityOriginDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.curiosityOriginDateKey)
       ? { curiosityOriginDateKey: o.curiosityOriginDateKey } : {}),
     ...(o.noAutoFinish === true ? { noAutoFinish: true } : {}),
+    ...(o.coopMealSocial && typeof o.coopMealSocial === 'object'
+      && typeof (o.coopMealSocial as any).opId === 'string' && typeof (o.coopMealSocial as any).dateKey === 'string'
+      ? { coopMealSocial: { opId: String((o.coopMealSocial as any).opId).slice(0, 120), dateKey: String((o.coopMealSocial as any).dateKey) } }
+      : {}),
     workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0,
     workTier: o.workTier,
     ...(typeof o.workPrevLastAt === 'string' ? { workPrevLastAt: o.workPrevLastAt } : {}),
@@ -5273,6 +5281,11 @@ function advanceFarmChore(state: LifeState, chore: FarmChore, hi: number, receip
     if (chore.op !== 'water' && chore.op !== 'feed') state.vitals.energy -= 3;
     chore.doneCount += 1;
     const paid = result.paid ?? 0;
+    // 闲暇预占按每步真实扣款逐次消耗入原日桶；未执行/取消步骤的余量在活动结束时释放。
+    const rsvId = state.activity?.curiosityReservationId;
+    if (rsvId && paid > 0) {
+      consumeCuriosityReservationCents(state as unknown as CuriositySpendStateSlice, rsvId, Math.round(paid * 100), step.doneAtMs);
+    }
     chore.summaryLines.push(`${step.label}已完成${paid ? `（${paid} 元）` : ''}。`);
     receipts.push({ domain: chore.domain, op: chore.op, targetId: step.targetId, label: step.label, at: step.doneAtMs, paid });
     /* 单 43：只有真正生效的步骤才记庄园完工台账，按步骤到点时刻与开工时区归日。 */
@@ -6265,6 +6278,15 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             const mealOrAuto = normalFinish || (autoFinishFull && !choreStop && !outOfCash && !outOfEnergy);
             if (actTask.pendingMeal && mealOrAuto) {
               finishPendingMeal(state, actTask.pendingMeal, endAt);
+            }
+            if (actTask.coopMealSocial && normalFinish) {
+              const cm = actTask.coopMealSocial;
+              state.duoCoopSocialMeals = state.duoCoopSocialMeals ?? [];
+              const usedToday = state.duoCoopSocialMeals.filter((x) => x.dateKey === cm.dateKey).length;
+              if (usedToday < 2) {
+                state.vitals.social = Math.min(100, Math.max(0, Number(state.vitals.social) || 0) + 4);
+                state.duoCoopSocialMeals.push({ dateKey: cm.dateKey, opId: cm.opId, atMs: endAt.getTime() });
+              }
             }
             if (actTask.pendingConsume && normalFinish) {
               finishPendingConsume(state, actTask.pendingConsume, endAt, `${actTask.id}:${actTask.from}`);
@@ -8827,7 +8849,7 @@ export interface UserCareResult {
 }
 
 /** 用户在面板对生病静养中的她进行每日一次的照料（买药 / 熬热姜枣粥 / 温毛巾陪歇）。 */
-export function applyUserCare(state: LifeState, kind: string, now: Date): UserCareResult {
+export function applyUserCare(state: LifeState, kind: string, now: Date, opts?: { dateKey?: string }): UserCareResult {
   const item = CARE_ITEMS.find((x) => x.id === kind);
   if (!item) {
     return { ok: false, reason: `没有「${kind}」这种照料方式。` };
@@ -8839,7 +8861,7 @@ export function applyUserCare(state: LifeState, kind: string, now: Date): UserCa
   if (!active.length) {
     return { ok: false, reason: '她这会儿身体好好的，不需要特别用药照料。' };
   }
-  const today = localDateKey(now);
+  const today = opts?.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(opts.dateKey) ? opts.dateKey : localDateKey(now);
   state.sickCare = state.sickCare ?? { dayKey: '', count: 0, history: [] };
   if (state.sickCare.dayKey === today && state.sickCare.count >= 1) {
     return { ok: false, reason: '今天已经照料过一次了，让她喝口温水好好歇着，明天再来看护吧。' };

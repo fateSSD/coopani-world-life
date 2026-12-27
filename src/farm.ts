@@ -1995,13 +1995,18 @@ const CHOICE_NEGATION_RE = /^(?:不要|不用|别用|不选|排除|去掉|除了
 export function validateRawIngredientChoices(
   raw: unknown,
 ): { ok: true; choices?: Record<string, string> } | { ok: false; reason: string } {
-  if (raw === undefined || raw === null) return { ok: true, choices: undefined };
+  if (raw === undefined) return { ok: true, choices: undefined };
+  if (raw === null) {
+    return { ok: false, reason: 'ingredientChoices 显式传了 null，已拒绝本次选料（零扣料）；不选料请直接省略该参数。' };
+  }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, reason: 'ingredientChoices 必须是键值对对象（例如 {"主料": "spinach:good"}），已拒绝本次选料（零扣料）。' };
   }
   const entries = Object.entries(raw as Record<string, unknown>);
-  if (entries.length === 0) return { ok: true, choices: undefined };
-  const out: Record<string, string> = {};
+  if (entries.length === 0) {
+    return { ok: false, reason: 'ingredientChoices 不能是空对象，已拒绝本次选料（零扣料）；不选料请直接省略该参数。' };
+  }
+  const out: Record<string, string> = Object.create(null);
   for (const [k, v] of entries) {
     const key = String(k ?? '').trim();
     if (!key) {
@@ -2046,25 +2051,34 @@ function matchesQualityFilter(itemQuality: OutputQualityId | undefined, filter?:
 
 function parseChoiceQuery(raw: string): { head: string; quality?: PantryQualityFilter; badSuffix?: string } {
   const s = String(raw ?? '').trim();
-  const m = s.match(/^(.+?)[:：]([^:：]+)$/);
-  if (m) {
-    const suffix = m[2]!.trim();
+  const parts = s.split(/[:：]/);
+  if (parts.length > 2) {
+    return { head: s, badSuffix: parts.slice(2).join(':') };
+  }
+  if (parts.length === 2) {
+    const head = parts[0]!.trim();
+    const suffix = parts[1]!.trim();
     const q = parseQualityToken(suffix);
-    if (q) return { head: m[1]!.trim(), quality: q };
-    return { head: s, badSuffix: suffix };
+    if (!q) return { head: s, badSuffix: suffix || '空后缀' };
+    return { head, quality: q };
   }
   return { head: s };
 }
 
 function resolveChoiceCandidate(head: string, anyOf: readonly string[]): string | undefined {
+  // 只允许全值精确命中单个合法标的（id/中文名/别名），绝不做子串模糊匹配；后缀只允许一个合法品质词。
   const low = String(head ?? '').trim().toLowerCase();
   if (!low) return undefined;
-  const direct = anyOf.find((id) => id.toLowerCase() === low);
-  if (direct) return direct;
-  const inf = inferIngredientId(head);
-  if (!inf.matched) return undefined;
-  const byInf = anyOf.find((id) => id.toLowerCase() === inf.itemId.toLowerCase());
-  if (byInf) return byInf;
+  for (const id of anyOf) {
+    const idLow = id.toLowerCase();
+    if (idLow === low) return id;
+    const seed = SEEDS.find((s) => s.id.toLowerCase() === idLow);
+    if (seed && (seed.name.toLowerCase() === low || seed.aliases.some((a) => a.toLowerCase() === low))) return id;
+    const extraName = FARM_EXTRA_INGREDIENT_NAMES[idLow];
+    if (extraName && extraName.toLowerCase() === low) return id;
+    const display = farmIngredientDisplayName(id).toLowerCase();
+    if (display && display === low) return id;
+  }
   return undefined;
 }
 
@@ -2344,13 +2358,7 @@ export function planRecipeIngredientConsumption(
     return ordered;
   };
 
-  // 1) 约束更紧优先：固定单候选 / 显式指定槽先分配；带指定品质的固定槽优先
-  const fixedOrder = slots
-    .filter((slot) => slot.fixed)
-    .map((slot, order) => ({ slot, order }))
-    .sort((a, b) => Number(Boolean(b.slot.quality)) - Number(Boolean(a.slot.quality)) || a.order - b.order)
-    .map((x) => x.slot);
-  for (const slot of fixedOrder) {
+  const assignFixed = (slot: SlotPlan): FailedPantryPlan | null => {
     const candId = slot.candidateId!;
     const rawIndices: number[] = [];
     for (let i = 0; i < pantry.length; i++) {
@@ -2386,14 +2394,19 @@ export function planRecipeIngredientConsumption(
       };
     }
     slot.takes = takes;
-  }
-
-  // 2) 多候选灵活槽（显式品质灵活槽先于无品质灵活槽）：按 (itemId, originGroup) 排序后回溯求解
-  const flexible = slots
-    .filter((s) => !s.fixed)
+    return null;
+  };
+  const fixedAll = slots
+    .filter((slot) => slot.fixed)
     .map((slot, order) => ({ slot, order }))
-    .sort((a, b) => Number(Boolean(b.slot.quality)) - Number(Boolean(a.slot.quality)) || a.order - b.order)
+    .sort((a, b) => a.order - b.order)
     .map((x) => x.slot);
+  const fixedWithQ = fixedAll.filter((s) => Boolean(s.quality));
+  const fixedNoQ = fixedAll.filter((s) => !s.quality);
+  const flexWithQ = slots.filter((s) => !s.fixed && Boolean(s.quality));
+  const flexNoQ = slots.filter((s) => !s.fixed && !s.quality);
+  let failedFlex: { slot: SlotPlan; candidates: FailedPantryPlanCandidate[]; availMap: Array<{ itemId: string; qty: number }> } | undefined;
+
   const availFor = (slot: SlotPlan): number[] => {
     const out: number[] = [];
     for (let i = 0; i < pantry.length; i++) {
@@ -2405,48 +2418,50 @@ export function planRecipeIngredientConsumption(
     }
     return orderIndicesByOriginGroup(slot, out);
   };
-  let failedFlex: { slot: SlotPlan; candidates: FailedPantryPlanCandidate[]; availMap: Array<{ itemId: string; qty: number }> } | undefined;
 
-  const solveFlex = (fi: number): boolean => {
-    if (fi >= flexible.length) return true;
-    const slot = flexible[fi]!;
-    const allowed = availFor(slot);
-    const allowedBefore = allowed.map((idx) => ({ itemId: idOf(itemOf(idx)), qty: rem[idx] ?? 0 }));
-    const chosen: PlannedConsumptionTake[] = [];
-    const rec = (k: number, need: number): boolean => {
-      if (need <= 0) {
-        slot.takes = chosen.map((t) => ({ ...t }));
-        if (solveFlex(fi + 1)) return true;
-        slot.takes = undefined;
+  const solveFlexList = (flexible: SlotPlan[]): FailedPantryPlan | null => {
+    if (!flexible.length) return null;
+    failedFlex = undefined;
+    const solveFlex = (fi: number): boolean => {
+      if (fi >= flexible.length) return true;
+      const slot = flexible[fi]!;
+      const allowed = availFor(slot);
+      const allowedBefore = allowed.map((idx) => ({ itemId: idOf(itemOf(idx)), qty: rem[idx] ?? 0 }));
+      const chosen: PlannedConsumptionTake[] = [];
+      const rec = (k: number, need: number): boolean => {
+        if (need <= 0) {
+          slot.takes = chosen.map((t) => ({ ...t }));
+          if (solveFlex(fi + 1)) return true;
+          slot.takes = undefined;
+          return false;
+        }
+        if (k >= allowed.length) return false;
+        const idx = allowed[k]!;
+        const maxTake = Math.min(need, rem[idx] ?? 0);
+        for (let take = maxTake; take >= 0; take--) {
+          if (take > 0) {
+            rem[idx] = (rem[idx] ?? 0) - take;
+            chosen.push({ pantryIndex: idx, qty: take });
+          }
+          if (rec(k + 1, need - take)) return true;
+          if (take > 0) {
+            chosen.pop();
+            rem[idx] = (rem[idx] ?? 0) + take;
+          }
+        }
         return false;
+      };
+      const ok = rec(0, slot.qty);
+      if (!ok) {
+        const candidates: FailedPantryPlanCandidate[] = slot.anyOf.map((id) => {
+          const a = allowedBefore.filter((x) => x.itemId.toLowerCase() === id.toLowerCase());
+          return { itemId: id, name: pantry.find((p) => idOf(p).toLowerCase() === id.toLowerCase())?.name ?? farmIngredientDisplayName(id), qty: a.reduce((s, x) => s + x.qty, 0) };
+        });
+        failedFlex = { slot, candidates, availMap: allowedBefore };
       }
-      if (k >= allowed.length) return false;
-      const idx = allowed[k]!;
-      const maxTake = Math.min(need, rem[idx] ?? 0);
-      for (let take = maxTake; take >= 0; take--) {
-        if (take > 0) {
-          rem[idx] = (rem[idx] ?? 0) - take;
-          chosen.push({ pantryIndex: idx, qty: take });
-        }
-        if (rec(k + 1, need - take)) return true;
-        if (take > 0) {
-          chosen.pop();
-          rem[idx] = (rem[idx] ?? 0) + take;
-        }
-      }
-      return false;
+      return ok;
     };
-    const ok = rec(0, slot.qty);
-    if (!ok) {
-      const candidates: FailedPantryPlanCandidate[] = slot.anyOf.map((id) => {
-        const a = allowedBefore.filter((x) => x.itemId.toLowerCase() === id.toLowerCase());
-        return { itemId: id, name: pantry.find((p) => idOf(p).toLowerCase() === id.toLowerCase())?.name ?? farmIngredientDisplayName(id), qty: a.reduce((s, x) => s + x.qty, 0) };
-      });
-      failedFlex = { slot, candidates, availMap: allowedBefore };
-    }
-    return ok;
-  };
-  if (flexible.length && !solveFlex(0)) {
+    if (solveFlex(0)) return null;
     const fail = failedFlex!;
     const qNote = fail.slot.quality ? `【${formatQualityFilterLabel(fail.slot.quality)}】` : '';
     return {
@@ -2454,6 +2469,24 @@ export function planRecipeIngredientConsumption(
       reason: `槽位「${fail.slot.label}」${qNote}原料不足或与其它槽位冲突（需 ${fail.slot.qty} 份，无法在不重复扣料下凑齐）。各候选余量：${fmtRemain(fail.candidates)}`,
       candidates: fail.candidates,
     };
+  };
+
+  // 约束更紧优先：所有显式品质槽先分配（固定品质 → 灵活品质），再分配无品质固定槽与灵活槽。
+  for (const slot of fixedWithQ) {
+    const fail = assignFixed(slot);
+    if (fail) return fail;
+  }
+  {
+    const fail = solveFlexList(flexWithQ);
+    if (fail) return fail;
+  }
+  for (const slot of fixedNoQ) {
+    const fail = assignFixed(slot);
+    if (fail) return fail;
+  }
+  {
+    const fail = solveFlexList(flexNoQ);
+    if (fail) return fail;
   }
 
   return {

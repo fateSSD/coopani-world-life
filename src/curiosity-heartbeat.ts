@@ -192,9 +192,11 @@ export function readDuoPublicClues(dataDir: string, nowMs: number): DuoPublicClu
     if (!existsSync(file)) return [];
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
-    const roomUuid = typeof parsed.roomUuid === 'string' ? parsed.roomUuid : '';
-    const roomGeneration = Number.isInteger(Number(parsed.roomGeneration)) ? Number(parsed.roomGeneration) : 0;
-    const partnerPetId = typeof parsed.partnerPetId === 'string' ? parsed.partnerPetId : '';
+    const roomUuid = typeof parsed.roomUuid === 'string' ? parsed.roomUuid.trim() : '';
+    const roomGeneration = Number.isInteger(Number(parsed.roomGeneration)) && Number(parsed.roomGeneration) >= 1 ? Number(parsed.roomGeneration) : 0;
+    const partnerPetId = typeof parsed.partnerPetId === 'string' ? parsed.partnerPetId.trim() : '';
+    // 缺少房间/房代/伙伴的结构化身份时不得生成任何可投递线索（防跨房串键与空身份命中）。
+    if (!roomUuid || !roomGeneration || !partnerPetId) return [];
     const out: DuoPublicClueCandidate[] = [];
     const pushClue = (clueType: string, stableEventId: string, label: string, fact: string, weight: number, expiresAtMs?: number | null) => {
       if (!stableEventId) return;
@@ -219,7 +221,7 @@ export function readDuoPublicClues(dataDir: string, nowMs: number): DuoPublicClu
       if (!n || typeof n !== 'object' || Array.isArray(n)) continue;
       const o = n as Record<string, unknown>;
       if (o.eligible !== true) continue;
-      const noteId = typeof o.noteId === 'string' ? o.noteId.trim().slice(0, 120) : '';
+      const noteId = typeof o.noteId === 'string' ? o.noteId.trim() : '';
       if (!noteId) continue;
       const rawExp = o.expiresAtMs;
       const expiresAtMs = rawExp !== null && rawExp !== undefined && Number.isFinite(Number(rawExp)) ? Number(rawExp) : null;
@@ -234,7 +236,7 @@ export function readDuoPublicClues(dataDir: string, nowMs: number): DuoPublicClu
       ? parsed.partnerSick as Record<string, unknown>
       : null;
     if (sick && sick.isSick === true && typeof sick.sickEpisodeId === 'string' && sick.sickEpisodeId.trim()) {
-      pushClue('partner_sick', sick.sickEpisodeId.trim().slice(0, 120), '室友在静养', '室友这两天身体不太舒服，正在静养，屋里安静了不少', 0.58, null);
+      pushClue('partner_sick', sick.sickEpisodeId.trim(), '室友在静养', '室友这两天身体不太舒服，正在静养，屋里安静了不少', 0.58, null);
     }
 
     // 3) 双宠纪要：仅键/态/到期日白名单，零正文
@@ -249,7 +251,7 @@ export function readDuoPublicClues(dataDir: string, nowMs: number): DuoPublicClu
         if (added >= 2) break;
         if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
         const o = it as Record<string, unknown>;
-        const key = typeof o.digestKey === 'string' ? o.digestKey.trim().slice(0, 120) : '';
+        const key = typeof o.digestKey === 'string' ? o.digestKey.trim() : '';
         if (!key) continue;
         if (pendingCount <= 0 && o.tier !== 'second') continue;
         pushClue('digest', key, '双宠纪要待附议', '双宠纪要里有一条约定还悬着，等着附议或接话', 0.60, null);
@@ -260,27 +262,8 @@ export function readDuoPublicClues(dataDir: string, nowMs: number): DuoPublicClu
       }
     }
 
-    // 4) 待核/进行中协作单龄与阶段（仅 opId/动作/阶段/角色白名单）
-    const ops = Array.isArray(parsed.pendingCoopOps) ? parsed.pendingCoopOps : [];
-    const actionZh: Record<string, string> = {
-      share_meal: '拼桌共食', care_sick: '生病照料', gift_roommate: '同居互赠', help_farm: '帮浇菜地', help_pet: '代照宠物',
-    };
-    const stateZh: Record<string, string> = {
-      OUT_PENDING: '等发起方确认', OUT_CANCEL_PENDING: '撤销核对中', IN_PENDING: '等室友接收', IN_CANCEL_PENDING: '超时核对中',
-      REFUND_PENDING: '原路退回中', REWARD_PENDING: '互助奖励结算中', FROZEN_RECONCILE: '暂停待核对',
-    };
-    let opAdded = 0;
-    for (const it of ops) {
-      if (opAdded >= 1) break;
-      if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
-      const o = it as Record<string, unknown>;
-      const opId = typeof o.opId === 'string' ? o.opId.trim().slice(0, 120) : '';
-      if (!opId) continue;
-      const act = actionZh[String(o.actionType || '')] || '同居协作';
-      const st = stateZh[String(o.state || '')] || '进行中';
-      pushClue('coop_op', opId, '同居协作动态', `有一件${act}的小事「${st}」，还留着个尾巴`, 0.58, null);
-      opAdded += 1;
-    }
+    // 4) 协作单/预占/回执/核对及其阶段变化绝不参与主动好奇心评分或投递（零间接互醒）；
+    //    面板与被动查询仍由各自视图直接读取，不进入线索白名单。
     return out;
   } catch {
     return [];

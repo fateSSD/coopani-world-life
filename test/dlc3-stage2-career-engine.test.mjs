@@ -337,10 +337,11 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     assert.equal(LIFE_DESCRIBE.tools.at(-1).name, 'life_career');
     assert.equal(LIFE_DESCRIBE.tools.at(-1).optionalDlc, 'career_phase3');
     assert.doesNotMatch(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'), FORBIDDEN);
-    // 红线：静态提示词 / 预算守门测试 与 d816952 逐字节一致（版本清单随发版更新；当前面板自阶段 3 起允许迭代，改由 dlc3-stage3 守门）
+    // 红线：静态提示词与 d816952 逐字节一致；预算守门测试冻结到 W1 补 26 档断言后的 LF 摘要（防后续静默放宽）
     for (const file of ['ENV_PROMPT.md']) {
       assert.equal(sha1(lf(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'))), sha1(lf(gitShow('d816952', file))), `${file} 必须 0 字节变动`);
     }
+    assert.equal(sha1(lf(readFileSync(new URL('../test/token-budget.test.mjs', import.meta.url), 'utf8'))), '355c0d0c718a379dc21535e4a31cfb1a4fc1acf9', 'token-budget.test.mjs 须与 26 档冻结摘要一致');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

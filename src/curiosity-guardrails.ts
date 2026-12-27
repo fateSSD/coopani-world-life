@@ -292,21 +292,27 @@ export function releaseCuriosityReservation(
   nowMs: number,
   opts?: { refundConsumed?: boolean },
 ): CuriositySpendReservation | undefined {
-  const r = findCuriosityReservation(state, reservationId);
-  if (!r) return undefined;
+  normalizeCuriositySpendState(state);
+  if (!reservationId) return undefined;
+  const idx = state.curiositySpendReservations!.findIndex((x) => x.reservationId === reservationId);
+  if (idx < 0) return undefined;
+  const r = state.curiositySpendReservations![idx]!;
   if (r.status === 'active') {
     r.remainingCents = 0;
     r.status = 'released';
     r.updatedAtMs = nowMs;
   }
   if (opts?.refundConsumed && r.consumedCents > 0) {
-    refundCuriositySpendCents(state, r.dateKey, r.consumedCents);
-    r.remainingCents = 0;
+    const cents = r.consumedCents;
+    const dateKey = r.dateKey;
+    // 先清零并写回预占对象，再冲正日桶（refund 内部会 normalize 重建数组）；重复调用幂等不二次退款。
     r.consumedCents = 0;
+    r.remainingCents = 0;
     r.status = 'released';
     r.updatedAtMs = nowMs;
+    refundCuriositySpendCents(state, dateKey, cents);
   }
-  return r;
+  return state.curiositySpendReservations!.find((x) => x.reservationId === reservationId) ?? r;
 }
 
 function sanitizeAuditValue(v: unknown): unknown {
@@ -357,12 +363,16 @@ export function appendGuardrailAudit(dataDir: string, entry: Record<string, unkn
       if (existsSync(base)) size = statSync(base).size;
     } catch { size = 0; }
     if (size > 0 && size + buf.length > GUARDRAIL_AUDIT_MAX_BYTES) {
-      // 128 KiB × 3 代轮转：base -> .1 -> .2，最旧一代丢弃。
+      // 128 KiB × 3 代轮转：base -> .1 -> .2，最旧一代丢弃；任一步失败必须显式报错，绝不继续把 base 写超限。
       const gen1 = `${base}.1`;
       const gen2 = `${base}.2`;
-      try { if (existsSync(gen2)) rmSync(gen2, { force: true }); } catch { /* ignore */ }
-      try { if (existsSync(gen1)) renameSync(gen1, gen2); } catch { /* ignore */ }
-      try { renameSync(base, gen1); } catch { /* ignore */ }
+      try {
+        if (existsSync(gen2)) rmSync(gen2, { force: true });
+        if (existsSync(gen1)) renameSync(gen1, gen2);
+        renameSync(base, gen1);
+      } catch (rotErr) {
+        return { ok: false, error: `审计日志轮转失败：${rotErr instanceof Error ? rotErr.message : String(rotErr)}` };
+      }
     }
     appendFileSync(base, buf);
     return { ok: true, file: base };

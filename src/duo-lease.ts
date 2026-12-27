@@ -136,6 +136,8 @@ export interface DuoSharedLeaseReceiptFile {
   transferReceipts: LeaseTransferReceipt[];
   rentShortfallRequests: LeaseShortfallRequest[];
   publicDecor: SharedDecorProjection[];
+  /** 与 life-public 同组原子采样快照（同一份 items + 时间 + 来源档 + 租约 + 开关）。 */
+  partnerPublicDecorSnapshot?: PartnerPublicDecorSnapshot;
 }
 
 /** life state 上持久化的合租状态（含幂等去重表与本地事务性发件箱）。 */
@@ -337,8 +339,13 @@ export function validatePartnerPublicDecorSnapshot(
   if (!Number.isFinite(sampled) || sampled <= 0) return { valid: false, items: [], reason: 'missing_sampled_at' };
   if (sampled > opts.nowMs) return { valid: false, items: [], reason: 'future_sample_rejected' };
   if (opts.nowMs - sampled > SHARED_DECOR_MAX_AGE_MS) return { valid: false, items: [], reason: 'sample_expired' };
-  if (raw.leaseId && opts.leaseId && raw.leaseId !== opts.leaseId) {
+  const snapLease = String(raw.leaseId ?? '').trim();
+  const curLease = String(opts.leaseId ?? '').trim();
+  if (!snapLease || !curLease || snapLease !== curLease) {
     return { valid: false, items: [], reason: 'lease_mismatch' };
+  }
+  if (!String(raw.sourceSaveId ?? '').trim() || !Number.isInteger(Number(raw.sourceSaveGen)) || Number(raw.sourceSaveGen) < 1) {
+    return { valid: false, items: [], reason: 'missing_identity' };
   }
   return { valid: true, items: sanitizePublicDecorList(raw.items) };
 }
@@ -428,6 +435,7 @@ export function writeDuoSharedLeaseReceipts(
   state: SharedLeaseState,
   publicDecor: SharedDecorProjection[],
   nowMs: number,
+  decorSnapshot?: PartnerPublicDecorSnapshot,
 ): void {
   const file = join(dataDir, SHARED_LEASE_RECEIPTS_FILE);
   const tmp = `${file}.tmp-${process.pid}-${nowMs.toString(36)}`;
@@ -440,6 +448,7 @@ export function writeDuoSharedLeaseReceipts(
     transferReceipts: state.transferReceipts.slice(-240),
     rentShortfallRequests: state.rentShortfallRequests.slice(-60),
     publicDecor: sanitizePublicDecorList(publicDecor),
+    ...(decorSnapshot ? { partnerPublicDecorSnapshot: decorSnapshot } : {}),
   };
   writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
   renameSync(tmp, file);

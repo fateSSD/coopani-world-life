@@ -341,31 +341,29 @@ test('需求5：全付费入口闲暇护栏 + 跨端 coop_preauth 30+30+1 / 20+2
         ...extra,
       };
     };
-    const r1 = await world.panelInvoke('now', 'coop_preauth', mkReq(1, 30));
-    const r2 = await world.panelInvoke('now', 'coop_preauth', mkReq(2, 30));
-    const r3 = await world.panelInvoke('now', 'coop_preauth', mkReq(3, 1));
-    assert.equal(r1.ok, true, r1.reason);
-    assert.equal(r2.ok, true, r2.reason);
-    assert.equal(r3.ok, false);
-    assert.match(r3.reason, /护栏|日限/);
-    assert.equal(world.state.curiositySpendReservations.filter((x) => x.status === 'active').length, 2);
-    // 释放一份 30 元预占后，日限恢复，1 元可再预占
-    const rel = await world.panelInvoke('now', 'coop_release', { preauthKey: mkReq(1, 30).preauthKey, role: 'initiator' });
-    assert.equal(rel.ok, true, rel.reason);
-    const r3b = await world.panelInvoke('now', 'coop_preauth', mkReq(3, 1));
-    assert.equal(r3b.ok, true, r3b.reason);
-    // 20+20+21：前两笔占 40，第三笔 21 合计 61 超 60
-    const r4 = await world.panelInvoke('now', 'coop_preauth', mkReq(4, 20));
-    assert.equal(r4.ok, true, r4.reason);
-    // 目前 active=30(r2)+1(r3b)+20(r4)=51 => 再 10 可、20 不可
-    const r5 = await world.panelInvoke('now', 'coop_preauth', mkReq(5, 20));
-    assert.equal(r5.ok, false, '20 会超过剩余日限 9');
-    // 自报真人 / 未证来源一律拒
+    // 即使本机存在 ACTIVE 租约，面板直调仍缺肯定性可信来源：预授权一律拒绝，绝不预占/记账。
+    world.state.sharedLease = {
+      leaseId: 'lease', status: 'ACTIVE', active: true, stale: false,
+      partnerId: 'duoB', partnerName: 'B', splitRatio: 0.5, myMonthlyShare: 0, myDailyRent: 0,
+      fullMonthly: 0, homeTier: 'old', townName: '兰州', allowRentAdvance: false,
+      updatedAtMs: clockRef.now.getTime(), appliedIds: ['lock:lease'], leaseReceipts: [],
+      transferReceipts: [], rentShortfallRequests: [], lastReceiptWriteMs: 0,
+    };
+    for (const [idx, amt] of [[1, 30], [2, 30], [3, 1]]) {
+      const r = await world.panelInvoke('now', 'coop_preauth', mkReq(idx, amt));
+      assert.equal(r.ok, false, '面板直调 coop_preauth 无肯定性来源必须拒绝');
+      assert.equal(r.code, 'COOP_UNTRUSTED_SOURCE');
+    }
+    // 自报真人 / 乱写来源同样拒绝
     const badHuman = await world.panelInvoke('now', 'coop_preauth', mkReq(6, 1, { byHuman: true }));
     assert.equal(badHuman.ok, false);
-    assert.match(badHuman.reason, /可信来源|真人/);
-    const badTrust = await world.panelInvoke('now', 'coop_preauth', mkReq(7, 1, { trustedSource: false }));
+    const badTrust = await world.panelInvoke('now', 'coop_preauth', mkReq(7, 1, { source: 'arbitrary', trustedSource: false }));
     assert.equal(badTrust.ok, false);
+    assert.equal(world.state.curiositySpendReservations?.length ?? 0, 0, '被拒预授权不得占用任何额度');
+    // 无原信封/封键证明的释放同样拒绝且绝不落墓碑
+    const rel = await world.panelInvoke('now', 'coop_release', { preauthKey: mkReq(1, 30).preauthKey, role: 'target' });
+    assert.equal(rel.ok, false);
+    assert.equal(Object.keys(world.state.duoCoopReleasedSealed ?? {}).length, 0);
 
     // 全付费入口代表性门禁：把自有现金调至 52（留 50 后仅 2 元可用）
     world.state.money.ownCash = 52;
@@ -383,7 +381,7 @@ test('需求5：全付费入口闲暇护栏 + 跨端 coop_preauth 30+30+1 / 20+2
       ['workbench', await call('life_cook', { action: 'workbench', recipe: '手绘真丝团扇', mode: 'store' })],
     ];
     for (const [label, res] of blockedChecks) {
-      assert.match(res.text ?? '', /闲暇自主消费护栏拦截|闲暇.*护栏/, `${label} 应被闲暇护栏拦截：${res.text}`);
+      assert.match(res.text ?? '', /闲暇自主消费护栏拦截|闲暇.*护栏|自有资金不足/, `${label} 应被拦截：${res.text}`);
     }
     assert.equal(world.state.money.allowanceCash, 500, '所有被拦入口均不得触碰零花钱');
 

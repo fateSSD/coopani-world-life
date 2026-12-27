@@ -376,7 +376,13 @@ test('2.3 Shadow 模式落盘零唤醒 + Active 模式 delivered 结算、discar
     assert.ok(c2, 'discarded 释放后下一跳应允许重试');
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 103, meta: c2.item.meta }], 'delivered');
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 1);
-    assert.equal(Object.keys(world.state.curiosityHeartbeat?.topicCooldowns ?? {}).length, 2);
+    {
+      const cd = world.state.curiosityHeartbeat?.topicCooldowns ?? {};
+      const ck = Object.keys(cd).sort();
+      assert.equal(ck.length, 2);
+      assert.ok(ck.includes(world.state.curiosityHeartbeat?.lastEval?.topicKey), '主展示主题键必须入冷却');
+      for (const exp of Object.values(cd)) assert.equal(exp, clock.getTime() + 86_400_000, '主次展示键均锁 24h');
+    }
 
     // 闲暇自主消费护栏验证：刚送达 2 分钟内，自有资金 ¥80（15% = ¥12，留 ¥50 底线可用 ¥30 → 联合上限 ¥12），
     // 零花钱 ¥500 绝不被触碰；尝试花 ¥45/¥25 的非必要付费活动被护栏拦截
