@@ -30,6 +30,8 @@ export interface CuriositySpendReservation {
   opId?: string;
   /** 托管/预扣已在钱包实扣（如远端摊位预扣）：日限仍占在途，但计算 15%/50 底线时不再二次扣除。 */
   walletDebited?: boolean;
+  /** walletDebited=true 时仍留在钱包、尚未实扣的部分（如委托预占含未扣饲料）：余额可用额计算时计入，避免漏占 50 底线。 */
+  walletPendingCents?: number;
 }
 
 /** 单笔已提交支出的原日/金额凭据：失败退款只按本单实际入桶金额原桶冲正一次。 */
@@ -95,6 +97,9 @@ export function normalizeCuriositySpendState(state: CuriositySpendStateSlice): v
     const consumedCents = Math.min(amountCents, Math.max(0, Math.round(Number(r.consumedCents) || 0)));
     const remainingCents = Math.max(0, Math.round(Number(r.remainingCents ?? (amountCents - consumedCents)) || 0));
     const status = r.status === 'settled' || r.status === 'released' ? r.status : 'active';
+    const pendingWallet = status === 'active' && r.walletDebited === true
+      ? Math.min(remainingCents, Math.max(0, Math.round(Number(r.walletPendingCents) || 0)))
+      : 0;
     return {
       reservationId: r.reservationId.slice(0, 120),
       dateKey: r.dateKey,
@@ -108,6 +113,7 @@ export function normalizeCuriositySpendState(state: CuriositySpendStateSlice): v
       ...(typeof r.scope === 'string' ? { scope: r.scope.slice(0, 64) } : {}),
       ...(typeof r.opId === 'string' ? { opId: r.opId.slice(0, 120) } : {}),
       ...(r.walletDebited === true ? { walletDebited: true } : {}),
+      ...(pendingWallet > 0 ? { walletPendingCents: pendingWallet } : {}),
     };
   });
   const rawOps = state.curiositySpendOps;
@@ -167,7 +173,16 @@ export function curiosityWalletReservedCents(state: CuriositySpendStateSlice): n
   normalizeCuriositySpendState(state);
   let sum = 0;
   for (const r of state.curiositySpendReservations ?? []) {
-    if (r.status === 'active' && r.walletDebited !== true) sum += Math.max(0, r.remainingCents);
+    if (r.status !== 'active') continue;
+    if (r.walletDebited !== true) {
+      sum += Math.max(0, r.remainingCents);
+    } else {
+      // 已实扣部分不再重复扣钱包；仅尚未实扣的余额部分继续占用可用自有资金。
+      const pending = typeof r.walletPendingCents === 'number'
+        ? Math.max(0, Math.round(r.walletPendingCents))
+        : 0;
+      sum += Math.min(Math.max(0, r.remainingCents), pending);
+    }
   }
   return sum;
 }
@@ -338,6 +353,7 @@ export function reserveCuriositySpend(
     scope?: string;
     opId?: string;
     walletDebited?: boolean;
+    walletPendingCents?: number;
   },
 ): CuriositySpendReservation {
   normalizeCuriositySpendState(state);
@@ -346,6 +362,9 @@ export function reserveCuriositySpend(
     : undefined;
   if (existing) return existing;
   const amountCents = Math.max(0, Math.round(Number(input.amountCents) || 0));
+  const pendingWallet = input.walletDebited === true
+    ? Math.min(amountCents, Math.max(0, Math.round(Number(input.walletPendingCents) || 0)))
+    : 0;
   const id = input.reservationId || `curres_${Math.floor(input.nowMs).toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   const rec: CuriositySpendReservation = {
     reservationId: id,
@@ -360,6 +379,7 @@ export function reserveCuriositySpend(
     ...(input.scope ? { scope: input.scope.slice(0, 64) } : {}),
     ...(input.opId ? { opId: input.opId.slice(0, 120) } : {}),
     ...(input.walletDebited === true ? { walletDebited: true } : {}),
+    ...(pendingWallet > 0 ? { walletPendingCents: pendingWallet } : {}),
   };
   state.curiositySpendReservations!.push(rec);
   return rec;
@@ -393,6 +413,14 @@ export function consumeCuriosityReservationCents(
   const want = Math.max(0, Math.round(Number(cents) || 0));
   const take = Math.min(want, r.remainingCents);
   if (take <= 0) return 0;
+  if (typeof r.walletPendingCents === 'number') {
+    // 先核销已实扣部分，剩余未实扣部分（walletPendingCents）最后核销。
+    const pendingBefore = Math.min(r.remainingCents, Math.max(0, Math.round(r.walletPendingCents)));
+    const nonPendingRemaining = Math.max(0, r.remainingCents - pendingBefore);
+    const fromPending = Math.max(0, Math.min(take - Math.min(take, nonPendingRemaining), pendingBefore));
+    const nextPending = Math.max(0, pendingBefore - fromPending);
+    if (nextPending > 0) r.walletPendingCents = nextPending; else delete r.walletPendingCents;
+  }
   r.remainingCents -= take;
   r.consumedCents += take;
   r.updatedAtMs = nowMs;
@@ -418,6 +446,7 @@ export function releaseCuriosityReservation(
   const r = state.curiositySpendReservations![idx]!;
   if (r.status === 'active') {
     r.remainingCents = 0;
+    delete r.walletPendingCents;
     r.status = 'released';
     r.updatedAtMs = nowMs;
   }

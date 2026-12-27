@@ -2523,7 +2523,8 @@ function evaluateFreshHubLeaseInactive(
     let unreadable = false;
     for (const hubDir of hubDirs) {
       const dbPath = join(hubDir, 'duo-hub.sqlite');
-      if (!existsSync(dbPath)) continue;
+      // 已登记当前权威库路径暂失（目录改名/未挂载等）：无法确认租约 ACTIVE，保留原票暂停重试；从未登记的纯文件桥 hubDirs 为空不触发。
+      if (!existsSync(dbPath)) { unreadable = true; continue; }
       let db: any = null;
       try {
         db = new DatabaseSync(dbPath, { readOnly: true });
