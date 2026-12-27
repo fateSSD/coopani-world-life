@@ -1340,6 +1340,8 @@ export interface PendingFarmErrand {
   expiresAt: string;
   /** keyed 委托原请求幂等键：撤单/到期核对原单时复用。 */
   requestKey?: string;
+  /** 仅本地 Town/无 keyed 旧临时委托允许本地到期退预扣；Hub keyed 委托必须等服务器终态/原子取消。 */
+  localAutoExpire?: boolean;
 }
 
 /** 发单前持久化的原意图与预扣凭据：跨重启/丢回包保持同一 Idempotency-Key 与原始业务字段。 */
@@ -1450,6 +1452,7 @@ function normPendingErrand(raw: unknown): PendingFarmErrand | null {
     postedAt,
     expiresAt,
     ...(typeof o.requestKey === 'string' && o.requestKey.trim() ? { requestKey: o.requestKey.trim().slice(0, 120) } : {}),
+    ...(o.localAutoExpire === true ? { localAutoExpire: true } : {}),
   };
 }
 
@@ -1896,6 +1899,7 @@ export function recordPostedNeighborErrand(
     postedAt?: string;
     expiresAt?: string;
     requestKey?: string;
+    localAutoExpire?: boolean;
   },
 ): { ok: boolean; reason?: string; errand?: PendingFarmErrand } {
   const wage = Math.round(Number(opts.wage));
@@ -1924,6 +1928,7 @@ export function recordPostedNeighborErrand(
       ? new Date(expiresAtMs).toISOString()
       : new Date(opts.now.getTime() + NEIGHBOR_ERRAND_TTL_HOURS * 3_600_000).toISOString(),
     ...(typeof opts.requestKey === 'string' && opts.requestKey.trim() ? { requestKey: opts.requestKey.trim().slice(0, 120) } : {}),
+    ...(opts.localAutoExpire === true ? { localAutoExpire: true } : {}),
   };
   state.farmHelper.pendingErrand = errand;
   const ids = state.farmHelper.errandStallIds ?? (state.farmHelper.errandStallIds = []);
@@ -1985,7 +1990,11 @@ export function refundExpiredErrand(
   if (!pe) return null;
   const todayKey = fmtLocalDay(now);
   const expMs = Date.parse(pe.expiresAt);
-  const expired = (Number.isFinite(expMs) && now.getTime() >= expMs) || pe.day !== todayKey;
+  // 带原键的 Hub 委托必须等服务器终态或原子取消成功（force）；不得仅凭本地跨日/计时退占或另发新单。
+  const strictServerTerminal = Boolean(pe.requestKey) && pe.localAutoExpire !== true;
+  const expired = !strictServerTerminal && (
+    (Number.isFinite(expMs) && now.getTime() >= expMs) || pe.day !== todayKey
+  );
   if (!opts.force && !expired) return null;
 
   creditWallet(state, pe.wage, 'own', { countAsEarned: false });
@@ -2027,9 +2036,8 @@ export function runFarmHelperCatchup(
 
   const mode = state.farmHelper.mode;
   const todayKey = fmtLocalDay(now);
-  const hasActiveErrandToday = Boolean(
-    state.farmHelper.pendingErrand && state.farmHelper.pendingErrand.day === todayKey,
-  );
+  // 任何未终结的委托（含跨日 open/claimed/待核）或未完成的原意图请求都占用今日代管承诺，不能再叠扣本地帮手工资或干两次活。
+  const hasActiveErrandToday = Boolean(state.farmHelper.pendingErrand || state.farmHelper.pendingErrandRequest);
 
   if (state.farmHelper.lastRunDay === todayKey) {
     if (refundedAmt > 0) {

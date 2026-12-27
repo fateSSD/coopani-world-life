@@ -767,6 +767,35 @@ export async function ensureHubAuth(opts: {
   });
 }
 
+/**
+ * 读当前目标服本次 GET /health 的成功响应能力位（不缓存、不跨服/账号沿用）。
+ * 只认 data.capabilities 下对应值严格布尔 true；缺失/错误类型/非 2xx/网络异常一律不支持。
+ */
+export async function hubGetHealthCapabilities(
+  hubUrl: string,
+  timeoutMs = 4000,
+): Promise<{ ok: boolean; capabilities: { marketTradeCapped: boolean; errandsKeyed: boolean }; status?: number; reason?: string }> {
+  const res = await hubRequest<{ capabilities?: unknown }>(hubUrl, '/health', { timeoutMs, retries: 0 });
+  if (!res.ok || !res.data || typeof res.data !== 'object' || Array.isArray(res.data)) {
+    return {
+      ok: false,
+      capabilities: { marketTradeCapped: false, errandsKeyed: false },
+      status: res.status,
+      reason: res.errorMessage || '总服能力探测失败',
+    };
+  }
+  const raw = (res.data as Record<string, unknown>).capabilities;
+  const caps = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  return {
+    ok: true,
+    status: res.status,
+    capabilities: {
+      marketTradeCapped: caps?.marketTradeCapped === true,
+      errandsKeyed: caps?.errandsKeyed === true,
+    },
+  };
+}
+
 export async function hubListTowns(hubUrl: string, timeoutMs = 4000): Promise<{
   ok: boolean;
   towns: HubTownSummary[];
