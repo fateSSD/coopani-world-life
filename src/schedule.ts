@@ -562,9 +562,16 @@ export function morningOnce(state: LifeState, day: ScheduleDay): string {
     state.schedule!.remindedKeys.includes(`${kind}:${id}:${day.dateKey}`) || (time && time <= day.hhmm);
   const routines = day.routines.filter((r) => !separate('r', r.id, r.status === 'pending' ? r.remindTime : null));
   const events = day.events.filter((e) => !separate('e', e.id, e.done ? null : e.remindTime));
-  const summary = !events.length && !routines.length && !day.override && (day.events.length || day.routines.length)
-    ? '今日日程：到点事项单独提醒。'
-    : scheduleMorningSummary({ ...day, routines, events });
+  // 与 scheduleMorningSummary 一致：完成的周项仍有计数，完成的单次不生成正文。
+  const hasDetail = day.override || routines.length > 0 || events.some((e) => !e.done);
+  let summary: string;
+  if (hasDetail || (!day.events.length && !day.routines.length)) {
+    summary = scheduleMorningSummary({ ...day, routines, events });
+  } else if (day.events.every((e) => e.done) && day.routines.every((r) => r.status === 'done')) {
+    summary = '今日日程：所有安排都已完成。';
+  } else {
+    summary = '今日日程：到点事项单独提醒。';
+  }
   return summary + scheduleFocus(state, day, false);
 }
 
