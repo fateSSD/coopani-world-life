@@ -20033,12 +20033,85 @@ export class LifeWorld implements World {
                 && (p.couponId ?? '') === (pending.couponId ?? '') && (p.fromAdId ?? '') === (pending.fromAdId ?? '')
                 && p.generation === pending.generation,
               );
-              const trade = await hubTradeListing(marketUrl, auth.token, match.id, {
+              const rollbackPendingPurchase = async (): Promise<void> => {
+                await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+                  const c = draft.whale?.purchase;
+                  if (c && c.key === pending.key && c.owner === pending.owner) {
+                    if (c.reservedOwn) creditWallet(draft, c.reservedOwn, 'own', { countAsEarned: false });
+                    releaseCuriosityReservation(draft as unknown as CuriositySpendStateSlice, `buyres_${pending.key}`, now.getTime());
+                    delete draft.whale!.purchase;
+                  }
+                  return { ok: true };
+                });
+              };
+              // 自主元摊走 /trade-capped：含运费报价变化且当前仍可补足、原授权允许时，同键先补预留再成交；否则以原预留上限交镇服回放或封单。
+              const pendingAuth = pending.tradeAuth;
+              const useCappedTrade = stallCurrency === 'legacy' && pendingAuth?.idle === true;
+              if (useCappedTrade && pendingAuth && match.price > 0 && pending.reservedOwn !== undefined) {
+                const freshQuoteYuan = round2(match.price * quantity + (match.estimatedShippingFee ?? 0));
+                const curReservedCents = Math.round(round2(pending.reservedOwn) * 100);
+                const totalCents = Math.round(freshQuoteYuan * 100);
+                if (totalCents > curReservedCents) {
+                  const extraCents = totalCents - curReservedCents;
+                  const extraYuan = round2(extraCents / 100);
+                  const authMaxCents = Math.max(0, Math.round(Number(pendingAuth.authorizedMaxCents) || 0));
+                  const authDateKey = String(pendingAuth.dateKey || '');
+                  if (totalCents <= authMaxCents && /^\d{4}-\d{2}-\d{2}$/.test(authDateKey) && extraYuan > 0) {
+                    const topUp = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
+                      const c = draft.whale?.purchase;
+                      if (!c || c.key !== pending.key || c.owner !== pending.owner
+                        || c.stallId !== pending.stallId || c.qty !== pending.qty || c.generation !== pending.generation) {
+                        return { ok: false as const, text: '原挂单已变更，未补足预留。' };
+                      }
+                      const capRaw = Number((this.cfg as { curiosityDailySpendCap?: unknown }).curiosityDailySpendCap ?? 60);
+                      const dailyCapCents = Math.max(0, Math.min(Number.isFinite(capRaw) ? Math.floor(capRaw) : 60, 60)) * 100;
+                      normalizeCuriositySpendState(draft as unknown as CuriositySpendStateSlice);
+                      const bucketCents = Math.max(0, Math.round(Number(draft.curiositySpendBuckets?.[authDateKey] ?? 0) || 0));
+                      let otherReservedCents = 0;
+                      let ownRsv: { amountCents: number; remainingCents: number; updatedAtMs: number } | undefined;
+                      for (const rr of draft.curiositySpendReservations ?? []) {
+                        if (rr.status !== 'active' || rr.dateKey !== authDateKey) continue;
+                        if (rr.reservationId === `buyres_${pending.key}` || rr.opId === pending.key) {
+                          ownRsv = rr;
+                          continue;
+                        }
+                        otherReservedCents += Math.max(0, Math.round(Number(rr.remainingCents) || 0));
+                      }
+                      if (!ownRsv) return { ok: false as const };
+                      if (totalCents > dailyCapCents - bucketCents - otherReservedCents) return { ok: false as const };
+                      const ownCashNow = round2(draft.money.ownCash ?? 0);
+                      if (round2(ownCashNow - extraYuan) < 50) return { ok: false as const };
+                      const debExtra = debitWallet(draft, { amount: extraYuan, scope: 'own_only', countAsSpent: false });
+                      if (!debExtra.ok) return { ok: false as const };
+                      c.reservedOwn = round2((c.reservedOwn ?? 0) + extraYuan);
+                      if (c.tradeAuth) c.tradeAuth = { ...c.tradeAuth, reservedCents: totalCents };
+                      ownRsv.amountCents = Math.max(0, Math.round(Number(ownRsv.amountCents) || 0)) + extraCents;
+                      ownRsv.remainingCents = Math.max(0, Math.round(Number(ownRsv.remainingCents) || 0)) + extraCents;
+                      ownRsv.updatedAtMs = now.getTime();
+                      return { ok: true as const };
+                    });
+                    if (!topUp.ok) {
+                      if (topUp.text) return { text: topUp.text };
+                    } else {
+                      const latestPending = this.state.whale?.purchase;
+                      if (latestPending && latestPending.key === pending.key) {
+                        pending.reservedOwn = latestPending.reservedOwn;
+                        pending.tradeAuth = latestPending.tradeAuth;
+                      }
+                    }
+                  }
+                }
+              }
+              const callStallTrade = (maxBuyerTotal?: number) => hubTradeListing(marketUrl, auth.token, match.id, {
                 currency: stallCurrency,
                 qty: quantity,
                 idempotencyKey: pending.key,
                 ...(pending.couponId ? { couponId: pending.couponId } : {}),
+                ...(useCappedTrade ? { capped: true, maxBuyerTotal: maxBuyerTotal ?? 0 } : {}),
               });
+              let trade = useCappedTrade
+                ? await callStallTrade(Math.max(0, Math.round(round2(Number(pending.reservedOwn) || 0))))
+                : await callStallTrade();
               tradeCurrencyUsed = stallCurrency;
               if (generation !== this.stateGeneration || owner !== `${this.activeHubUrl()}|${auth.petId}`) return cleared();
               if (!samePending(this.state.whale?.purchase)) {
@@ -20046,19 +20119,38 @@ export class LifeWorld implements World {
               }
               if (!trade.ok || !trade.order) {
                 if (trade.errorCode === 'SOLD_OUT') this.windowRevision++;
-                if (!trade.uncertain) {
-                  await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
-                    const c = draft.whale?.purchase;
-                    if (c && c.key === pending.key && c.owner === pending.owner) {
-                      if (c.reservedOwn) creditWallet(draft, c.reservedOwn, 'own', { countAsEarned: false });
-                      releaseCuriosityReservation(draft as unknown as CuriositySpendStateSlice, `buyres_${pending.key}`, now.getTime());
-                      delete draft.whale!.purchase;
-                    }
-                    return { ok: true };
-                  });
+                if (trade.sealed) {
+                  await rollbackPendingPurchase();
+                  return { text: `成交总价超过本次已预留上限（含运费），该交易键已封单不会再成交；预扣自有资金 ¥${pending.reservedOwn ?? 0} 已退回，未入仓。` };
                 }
-                return { text: trade.uncertain ? `回执未确认，请按摊位 ${match.id} ×${quantity} 重试，原单不会重复扣款。`
-                  : trade.reason ?? '没买成。' };
+                if (trade.uncertain) {
+                  return { text: `回执未确认，请按摊位 ${match.id} ×${quantity} 重试，原单不会重复扣款。` };
+                }
+                if (trade.unsupported) {
+                  return { text: `当前总服尚不支持带成交上限的元摊交易，未改用无上限下单、未重复扣款；原单与预扣 ¥${pending.reservedOwn ?? 0} 保留待核对。` };
+                }
+                if (useCappedTrade) {
+                  // 普通拒绝尚未封键：用原意图 + maxBuyerTotal:0 核对既有成交或持久封单后再结束，不确定则保留原单。
+                  const verified = await callStallTrade(0);
+                  if (generation !== this.stateGeneration || owner !== `${this.activeHubUrl()}|${auth.petId}`) return cleared();
+                  if (!samePending(this.state.whale?.purchase)) {
+                    return { text: '同一笔交易已在另一请求中处理，未重复入仓。' };
+                  }
+                  if (verified.ok && verified.order) {
+                    trade = verified;
+                  } else if (verified.sealed) {
+                    await rollbackPendingPurchase();
+                    return { text: trade.reason ?? '没买成。' };
+                  } else {
+                    return { text: `交易未完成（${trade.reason || '未确认'}），且暂无法确认原交易键已封存；已保留原单与预扣待核对，不会自动重发或改用无上限交易。` };
+                  }
+                } else {
+                  await rollbackPendingPurchase();
+                  return { text: trade.reason ?? '没买成。' };
+                }
+              }
+              if (!trade.ok || !trade.order) {
+                return { text: trade.reason ?? '没买成。' };
               }
               if (pending.couponId && trade.order.couponApplied !== true) {
                 return { text: '成交回执未体现熟客条核销（疑似被降级原价），已保留原单与预扣款待核对，未入仓。' };
@@ -20101,14 +20193,9 @@ export class LifeWorld implements World {
                   return { text: '旧服成交金额与报价不同，已保留原单和预扣款，需核对成交回执。' };
                 }
               }
-              // 终局实付入桶：按首次执行前绑定的原日/授权上限核对；已有远端成交按原凭证交付并计数一次。
+              // 终局实付入桶：自主元单已在成交前由 /trade-capped 按本次预留上限校验（含原键回放封单），
+              // 已成交回执按原凭证交付一次，绝不再用旧额度二次拒交货。
               const legacyActualCents = hubCurrency === 'legacy' ? Math.round(actualTotal * 100) : 0;
-              if (hubCurrency === 'legacy' && pending.tradeAuth?.idle && legacyActualCents > pending.tradeAuth.authorizedMaxCents) {
-                return {
-                  ok: false,
-                  text: `成交实付 ¥${actualTotal} 超过首次授权可用额度 ¥${(pending.tradeAuth.authorizedMaxCents / 100).toFixed(2)}（按发起原日与在途金额绑定），已拒绝交货并保留原单待核对（未入仓）。`,
-                };
-              }
               const txn1 = await this.runStateMutation(now, { expectedGeneration: generation, settle: false, skipShopSync: true }, (draft) => {
                 const cur = draft.whale?.purchase;
                 if (!cur || cur.key !== pending.key || cur.owner !== pending.owner || cur.stallId !== pending.stallId
