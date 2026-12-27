@@ -1364,6 +1364,8 @@ export class LifeWorld implements World {
   private sessionSeenSigs = new Set<string>();
   /** 最近一次确认的人类会话输入时间（ms）；助手写入不算。 */
   private lastHumanSessionMs = 0;
+  /** 最近一次轮询发现新人类记录时的会话文件 mtime（ms），仅用于还原写入时点，不扩大授权。 */
+  private sessionPollHumanAtMs = 0;
 
   /**
    * 上一次 tick 跑起来的时刻（内存，不进存档）。
@@ -6193,6 +6195,7 @@ export class LifeWorld implements World {
     this.sessionReadOffset = consumedEnd;
     this.sessionIno = stat.ino || 0;
     this.sessionMtime = stat.mtimeMs;
+    this.sessionPollHumanAtMs = human && Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? stat.mtimeMs : 0;
     return human;
   }
 
@@ -6201,6 +6204,7 @@ export class LifeWorld implements World {
    * 宿主也会往 session-main.jsonl 写助手输出、工具回执与事件帧，这些不算人类回合。
    */
   private pollSessionHumanInput(): boolean {
+    this.sessionPollHumanAtMs = 0;
     const path = join(this.opts.dataDir, 'session-main.jsonl');
     let stat: Stats;
     try {
@@ -6266,11 +6270,17 @@ export class LifeWorld implements World {
     this.sessionReadOffset = consumed;
     this.sessionMtime = stat.mtimeMs;
     this.sessionIno = stat.ino || 0;
+    this.sessionPollHumanAtMs = human && Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? stat.mtimeMs : 0;
     return human;
   }
 
   private noteHumanSessionInput(now: Date): void {
-    const t = now.getTime();
+    const nowMs = now.getTime();
+    const polledAt = this.sessionPollHumanAtMs;
+    this.sessionPollHumanAtMs = 0;
+    // 延迟轮询发现人类消息时，用与宿主写出时点一致的文件 mtime（不晚于当前时钟）作为互动时间；
+    // 无可信 mtime 或 mtime 在将来时仍按当前发现时刻，保守不放宽发起后接管。
+    const t = Math.round(polledAt > 0 && Number.isFinite(polledAt) ? Math.min(nowMs, polledAt) : nowMs);
     this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, t);
     this.recentConversation = [...this.recentConversation.slice(-2), t];
     this.curiosityIdleTurnActive = false;
@@ -9347,8 +9357,7 @@ export class LifeWorld implements World {
    */
   private idleTurnStatusAt(atMs: number): { idle: boolean; takeoverAfter: boolean; missingEvidence?: boolean } {
     if (!Number.isFinite(atMs)) return { idle: false, takeoverAfter: false };
-    const cfg = normalizeCuriosityConfig(this.cfg);
-    if (cfg.mode !== 'active') return { idle: false, takeoverAfter: false };
+    // 来源按已记录的原闲暇回合事实判定，不再用后来切换成 shadow/off 的当前模式把历史自主票当作人工放行。
     const hb = this.state.curiosityHeartbeat;
     const humanAt = Math.max(hb?.lastHumanAtMs ?? 0, this.lastHumanSessionMs ?? 0);
     const turns: Array<{ startedAtMs: number; endedAtMs?: number }> = [];
