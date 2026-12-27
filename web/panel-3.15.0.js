@@ -5646,7 +5646,11 @@ const panels = {
         let snapReqSeq = 0;
         let appliedSnapSeq = 0;
         let appliedMsgSeq = 0;
-        let snapRefreshInFlight = 0;
+        const activeRefreshSeqs = new Set();
+        let pendingRefreshAfterSeq = 0;
+        let lastGoodRefreshSeq = 0;
+        let retryRefreshArmed = false;
+        let refreshCycleHadBad = false;
         let replaceTarget = '';
         let neighborReplaceTarget = '';
         const fUi = {
@@ -5688,23 +5692,48 @@ const panels = {
           return Number.isFinite(d.errandTtlHours);
         };
         const nextSnapSeq = () => ++snapReqSeq;
-        const refreshHomeSnapshot = () => {
+        const markRefreshBad = () => { refreshCycleHadBad = true; };
+        const refreshHomeSnapshot = ({ retryOnFail = false } = {}) => {
           const seq = nextSnapSeq();
-          snapRefreshInFlight += 1;
+          if (activeRefreshSeqs.size === 0) refreshCycleHadBad = false;
+          activeRefreshSeqs.add(seq);
+          if (retryOnFail) retryRefreshArmed = true;
           return Promise.resolve()
             .then(() => ctx.invoke('snapshot'))
             .then((s) => {
-              if (!alive || seq < appliedSnapSeq) return;
+              if (!alive || seq < appliedSnapSeq) { markRefreshBad(); return; }
               if (isCompleteHomeSnap(s)) {
                 appliedSnapSeq = seq;
+                lastGoodRefreshSeq = Math.max(lastGoodRefreshSeq, seq);
                 render(s);
               } else if (!lastSnap) {
                 appliedSnapSeq = seq;
                 render(s);
+                markRefreshBad();
+              } else {
+                markRefreshBad();
               }
             })
-            .catch(() => {})
-            .finally(() => { snapRefreshInFlight = Math.max(0, snapRefreshInFlight - 1); });
+            .catch(() => { markRefreshBad(); })
+            .finally(() => {
+              activeRefreshSeqs.delete(seq);
+              if (!alive || activeRefreshSeqs.size > 0) return;
+              const pendingSeq = pendingRefreshAfterSeq;
+              const retryDue = retryRefreshArmed && refreshCycleHadBad;
+              pendingRefreshAfterSeq = 0;
+              retryRefreshArmed = false;
+              refreshCycleHadBad = false;
+              const needSupplement = (pendingSeq > 0 && lastGoodRefreshSeq < pendingSeq) || retryDue;
+              if (needSupplement) refreshHomeSnapshot();
+            });
+        };
+        const recoverHomeSnapshotAfterFailure = (seq) => {
+          if (!alive) return;
+          if (activeRefreshSeqs.size > 0) {
+            pendingRefreshAfterSeq = Math.max(pendingRefreshAfterSeq, seq);
+          } else {
+            refreshHomeSnapshot({ retryOnFail: true });
+          }
         };
 
         const headerSlot = el('div', null);
@@ -5759,7 +5788,7 @@ const panels = {
                 render(res);
               } else {
                 if (msgFresh && lastSnap) render(lastSnap);
-                if (!isCompleteHomeSnap(res) && msgFresh && snapRefreshInFlight === 0) refreshHomeSnapshot();
+                if (msgFresh && !isCompleteHomeSnap(res)) recoverHomeSnapshotAfterFailure(seq);
               }
               return;
             }
@@ -5790,7 +5819,7 @@ const panels = {
             moveMsg = (e && e.message) || '操作失败';
             fUi.opErr = true; fUi.opMsg = moveMsg;
             if (lastSnap) render(lastSnap);
-            if (snapRefreshInFlight === 0) refreshHomeSnapshot();
+            recoverHomeSnapshotAfterFailure(seq);
           });
           return true;
         };
@@ -6356,19 +6385,23 @@ const panels = {
                 render(res);
                 return;
               }
-              if (msgFresh && lastSnap) render(lastSnap);
+              if (lastSnap) render(lastSnap);
               if (res && res.ok === false) {
-                if (msgFresh && !isCompleteHomeSnap(res) && snapRefreshInFlight === 0) refreshHomeSnapshot();
+                if (msgFresh && !isCompleteHomeSnap(res)) recoverHomeSnapshotAfterFailure(seq);
                 return;
               }
               refreshHomeSnapshot();
             }).catch((e) => {
               moveBusy = false;
-              if (!alive || seq < appliedMsgSeq) return;
+              if (!alive) return;
+              if (seq < appliedMsgSeq) {
+                if (lastSnap) render(lastSnap);
+                return;
+              }
               appliedMsgSeq = seq;
               moveMsg = (e && e.message) || '操作失败';
               if (lastSnap) render(lastSnap);
-              if (snapRefreshInFlight === 0) refreshHomeSnapshot();
+              recoverHomeSnapshotAfterFailure(seq);
             });
           };
           for (const q of (d.moveQuotes || [])) {

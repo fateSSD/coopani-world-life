@@ -25675,7 +25675,7 @@ export class LifeWorld implements World {
       }
       if (method === 'hirePetSitter' || method === 'unhirePetSitter') {
         if (!this.cfg.dlcCompanionEnabled) {
-          return { ok: false, reason: '二期居家宠物模块未开启（请在「扩展 → 官方生态包」开启）。' };
+          return { ok: false, reason: '二期居家宠物模块未开启（请在「扩展 → 官方生态包」开启）。', ...this.homeSnapshotPayload(now) };
         }
         await this.settleBeforeTool(now);
         const r = method === 'hirePetSitter'
