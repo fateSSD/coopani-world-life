@@ -16935,7 +16935,7 @@ export class LifeWorld implements World {
           stock,
           unitPrice,
           payload,
-          ...(prepCost > 0 ? { prepCost } : {}),
+          ...(prepCost > 0 ? { prepCost, prepAt: now.toISOString(), prepPayee: `${validDlcShop?.name || '鱼的小店'}备货` } : {}),
           ...(energyCost > 0 ? { energyCost } : {}),
           ...(Object.keys(rb).length ? { rollback: rb } : {}),
         };
@@ -16985,14 +16985,15 @@ export class LifeWorld implements World {
           res.item.meta,
         );
       }
+      // 仅确证上架才将备料支出和清待办一起存档。写元账失败由现有队列按原键补记，无需再供货。
       if (activePending.prepCost && activePending.prepCost > 0) {
-        appendLedgerV2(this.opts.dataDir, {
+        (this.state.pendingCashLedger ??= []).push({
           id: activePending.key,
-          ts: now.toISOString(),
+          ts: activePending.prepAt ?? now.toISOString(),
           kind: 'expense',
           amount: activePending.prepCost,
           source: 'life_shop_restock',
-          payee: `${validDlcShop?.name || '鱼的小店'}备货`,
+          payee: activePending.prepPayee ?? `${validDlcShop?.name || '鱼的小店'}备货`,
           note: `小店上架备料「${res.item.itemName}」×${res.item.stock}`,
           account: 'own',
           ownDelta: -activePending.prepCost,
@@ -17014,7 +17015,11 @@ export class LifeWorld implements World {
           ? (validDlcShop?.itemCount ?? 0)
           : (validDlcShop?.itemCount ?? 0) + 1,
       }, now);
-      this.saveDeliveredState();
+      const saved = this.saveDeliveredState();
+      const prepKey = activePending.prepCost ? activePending.key : undefined;
+      if (saved && prepKey) this.flushPendingCashLedger();
+      const cashNote = prepKey && this.state.pendingCashLedger?.some(r => r.id === prepKey)
+        ? '上架已确认，元账待补记，请勿重复上架。' : '';
       await this.execShopOp('list', {}, now, generation, { keepOwnCacheOnEmpty: true });
       this.emitLifeBroadcast(now);
       const costHint = activePending.prepCost && activePending.prepCost > 0
@@ -17028,7 +17033,7 @@ export class LifeWorld implements World {
               : '（已从仓库真实库存划扣）';
       return {
         ok: true,
-        text: `已将${OUTPUT_QUALITY_META[marketQuality(res.item.quality)].label}「${res.item.itemName}」（${res.item.itemKind}，${res.item.unitPrice}鲸×${res.item.stock}${costHint}）摆进「${validDlcShop?.name || shopId}」（id:${res.item.id}）。`,
+        text: `已将${OUTPUT_QUALITY_META[marketQuality(res.item.quality)].label}「${res.item.itemName}」（${res.item.itemKind}，${res.item.unitPrice}鲸×${res.item.stock}${costHint}）摆进「${validDlcShop?.name || shopId}」（id:${res.item.id}）。${cashNote}`,
       };
     }
 

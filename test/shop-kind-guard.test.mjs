@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LifeWorld } from '../src/world.ts';
@@ -448,6 +448,80 @@ test('上架超时后明确拒绝只回滚原预扣，重启后仍保留其它�
   assert.equal(readLedgerV2(e.dir).length, 0);
   assert.equal(e.reload().state.whale?.shopRestock, undefined);
 });
+
+for (const fault of ['元账不可写', '提交后存档失败', '清队列存档失败', '丢回包再遇元账不可写', '首次预扣存档失败', '明确拒绝']) {
+  test('现备小店元账只按原上架键入账一次 · ' + fault, async t => {
+    const e = setup(t, 'restaurant');
+    const input = { itemKind: 'drink', itemName: names.drink, stock: 2, unitPrice: 12, sourceMode: 'recipe' };
+    const before = e.assets();
+    const path = join(e.dir, 'life-ledger.jsonl');
+    const save = e.w.store.save.bind(e.w.store);
+    let committed, savedWithQueue = false;
+    e.w.store.save = state => {
+      if (fault === '首次预扣存档失败' && state.whale?.shopRestock) throw Error('pre');
+      if (committed && fault === '提交后存档失败') throw Error('post');
+      if (committed && fault === '清队列存档失败' && savedWithQueue && !state.pendingCashLedger?.length) throw Error('cleanup');
+      const result = save(state);
+      if (committed && state.pendingCashLedger?.length) savedWithQueue = true;
+      return result;
+    };
+    if (fault.includes('元账不可写')) mkdirSync(path);
+    e.handle = ({ body }) => {
+      if (fault === '明确拒绝') return fail('SHOP_ITEM_KIND_UNSUPPORTED');
+      committed ??= { ...body, id: 'latte', shopId, returnedStock: 0 };
+      if (fault.startsWith('丢回包') && e.requests.length === 1) throw Error('lost');
+      return good(committed);
+    };
+    let r = await e.post(input);
+    if (!committed) {
+      assert.equal(r.ok, false);
+      assert.equal(e.requests.length, fault === '明确拒绝' ? 1 : 0);
+      assert.deepEqual(e.assets(), before);
+      assert.equal(e.w.state.pendingCashLedger?.length ?? 0, 0);
+      return;
+    }
+    const key = e.requests[0].key;
+    assert.ok(key);
+    if (fault.startsWith('丢回包') || fault === '提交后存档失败') {
+      e.reload();
+      assert.equal(e.w.state.whale.shopRestock.key, key);
+      assert.equal(e.w.state.pendingCashLedger?.length ?? 0, 0);
+      e.w.state.dlcEstate.shop.name = '后来改名';
+      assert.equal(e.w.state.whale.shopRestock.prepAt, now.toISOString());
+      // 让回放时间与原交易不同，排除这 1 分钟的日常精力流逝。
+      e.w.opts.now = () => new Date(now.getTime() + 60_000);
+      e.w.state.updatedAt = e.w.opts.now().toISOString();
+      r = await e.post({ ...input, sourceMode: 'inventory', reconcile: true });
+      assert.deepEqual(e.requests[1], e.requests[0]);
+    }
+    assert.equal(r.ok, true, r.reason);
+    if (fault.includes('元账不可写')) {
+      assert.match(r.message, /元账待补记/);
+      assert.equal(e.w.state.pendingCashLedger?.[0].id, key);
+      e.w.flushPendingCashLedger();
+      rmdirSync(path);
+      assert.equal(readLedgerV2(e.dir).length, 0);
+    }
+    const count = e.requests.length;
+    const restored = e.reload();
+    assert.equal(restored.state.whale?.shopRestock, undefined);
+    if (fault === '清队列存档失败' || fault.includes('元账不可写')) {
+      assert.equal(restored.state.pendingCashLedger?.[0].id, key);
+    }
+    restored.flushPendingCashLedger();
+    restored.flushPendingCashLedger();
+    e.reload().flushPendingCashLedger();
+    assert.equal((await e.post({ ...input, reconcile: true })).ok, false);
+    assert.equal(e.requests.length, count);
+    assert.equal(e.w.state.pendingCashLedger?.length ?? 0, 0);
+    assert.equal(e.w.state.money.ownCash, before.money.ownCash - 14);
+    assert.equal(e.w.state.money.spent, (before.money.spent ?? 0) + 14);
+    assert.equal(e.w.state.vitals.energy, before.energy - 4);
+    assert.equal(committed.stock, 2);
+    assert.deepEqual(readLedgerV2(e.dir).map(x => [x.id, x.ts, x.amount, x.ownDelta, x.source, x.payee]),
+      [[key, now.toISOString(), 14, -14, 'life_shop_restock', '招牌叫餐厅备货']]);
+  });
+}
 
 test('转行只阻止需清退的现备、门票或来源不明的正库存，服务端拒绝不动本地资产', async t => {
   const e = setup(t, 'restaurant');
