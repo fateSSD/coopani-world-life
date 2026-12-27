@@ -12,8 +12,11 @@ import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import {
   bumpCuriosityDayCount,
+  buildCuriosityPanelSummary,
   commitCuriosityDelivered,
+  evaluateCuriosityHeartbeat,
   freshCuriosityHeartbeatState,
+  getCuriosityDayCounts,
   normCuriosityHeartbeatState,
   rolloverCuriosityDay,
 } from '../src/curiosity-heartbeat.ts';
@@ -189,6 +192,103 @@ test('3.15.0 阻塞3：cap=6 时 A 日送满 6 次、B 日送 1 次，回 A 第 
     assert.equal(world.state.curiosityHeartbeat?.deliveredToday, 6);
     assert.equal(world.state.curiosityHeartbeat?.dailyCounts?.['2026-12-27']?.deliveredToday, 1);
     assert.equal(world.state.curiosityHeartbeat?.lastEval?.decision, 'cap_reached');
+    await world.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3.15.0 P1-3：getCuriosityDayCounts 同日取顶层、异日回查日期桶', () => {
+  const target = '2026-12-27';
+  const state = normCuriosityHeartbeatState({
+    dayKey: '2026-12-26', deliveredToday: 0, shadowHitsToday: 0, filteredToday: 0,
+    dailyCounts: { [target]: { deliveredToday: 2, shadowHitsToday: 1, filteredToday: 3 } },
+  });
+  assert.deepEqual(getCuriosityDayCounts(state, '2026-12-26'), { deliveredToday: 0, shadowHitsToday: 0, filteredToday: 0 });
+  assert.deepEqual(getCuriosityDayCounts(state, target), { deliveredToday: 2, shadowHitsToday: 1, filteredToday: 3 });
+  assert.deepEqual(getCuriosityDayCounts(state, '2026-12-25'), { deliveredToday: 0, shadowHitsToday: 0, filteredToday: 0 });
+  // 同日顶层是权威值（即使桶里旧）
+  const same = {
+    dayKey: target, deliveredToday: 3, shadowHitsToday: 4, filteredToday: 5,
+    dailyCounts: { [target]: { deliveredToday: 1, shadowHitsToday: 1, filteredToday: 1 } },
+    topicCooldowns: {},
+  };
+  assert.deepEqual(getCuriosityDayCounts(same, target), { deliveredToday: 3, shadowHitsToday: 4, filteredToday: 5 });
+});
+
+test('3.15.0 P1-3：evaluateCuriosityHeartbeat 异日回跳按目标日期桶守 cap', () => {
+  const target = '2026-12-27';
+  const now = new Date('2026-12-27T14:30:00+08:00');
+  const state = normCuriosityHeartbeatState({
+    dayKey: '2026-12-26', deliveredToday: 0, shadowHitsToday: 0, filteredToday: 0,
+    dailyCounts: { [target]: { deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0 } },
+  });
+  const res = evaluateCuriosityHeartbeat({
+    now,
+    localMoment: { dateKey: target, hour: 14, minute: 30, dayPartLabel: '午后', tzOffsetMin: 480 },
+    cityName: '兰州', weatherSky: '晴', phase: 'home',
+    asleep: false, busy: false, sick: false,
+    lastInteractionMs: now.getTime() - 30 * 60_000,
+    vitals: { food: 80, energy: 82, clean: 78, fun: 55, social: 58 },
+    wants: [{ id: 'w1', what: '画明信片', since: new Date(now.getTime() - 8 * 3_600_000).toISOString(), kind: 'thing' }],
+    watches: [], asks: [], skills: { cooking: 20 },
+    upcomingFestival: { id: 'new_years_eve', name: '跨年夜', daysLeft: 4, recipeCount: 3 },
+    localSpecialtyCount: 8, marketOpenCount: 0,
+    state,
+    config: { mode: 'active', dailyCap: 1, dailyBudgetUsd: 0.35, singleSpendCap: 30 },
+    dailyUsageUsd: 0.05,
+  });
+  assert.equal(res.code, 'CAP_REACHED', '异日评估必须回查目标日期的 dailyCounts');
+});
+
+test('3.15.0 P1-3：buildCuriosityPanelSummary 异日回跳按目标日期桶显示计数', () => {
+  const target = '2026-12-27';
+  const nowMs = Date.parse('2026-12-27T14:30:00+08:00');
+  const state = normCuriosityHeartbeatState({
+    dayKey: '2026-12-26', deliveredToday: 0, shadowHitsToday: 0, filteredToday: 0,
+    dailyCounts: { [target]: { deliveredToday: 2, shadowHitsToday: 1, filteredToday: 3 } },
+  });
+  const panel = buildCuriosityPanelSummary(
+    state,
+    { mode: 'active', dailyCap: 2, dailyBudgetUsd: 0.35, singleSpendCap: 30 },
+    { spentUsd: 0, records: 0, parseErrors: 0, unknownCurrencyLines: 0, fileExists: true },
+    target,
+    nowMs,
+  );
+  assert.equal(panel.deliveredToday, 2);
+  assert.equal(panel.shadowHitsToday, 1);
+  assert.equal(panel.filteredToday, 3);
+});
+
+test('3.15.0 P1-3：renderCuriosity 未 tick 的异日回跳也回查目标日期桶，不绕过 cap', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-315-p13-render-'));
+  try {
+    const clockRef = { now: new Date('2026-12-27T15:00:00+08:00') };
+    const { world, q } = makeWorld(dir, clockRef, 1);
+    await startWorld(world, q);
+    world.state.vitals = { food: 82, energy: 85, clean: 80, fun: 52, social: 55 };
+    world.state.job.lastAt = '2026-12-27';
+    setWant(world, '尝试想头', clockRef.now);
+    await world.tick();
+    const items = q.filter((x) => x.type === 'life.curiosity');
+    assert.equal(items.length, 1);
+    const cState = world.state.curiosityHeartbeat;
+    assert.ok(cState);
+    const target = cState.dayKey;
+    const other = target === '2026-12-26' ? '2026-12-25' : '2026-12-26';
+    // 模拟未 tick 时的异日顶层 + 目标日期桶已满 cap=1
+    world.state.curiosityHeartbeat = {
+      ...cState,
+      dayKey: other,
+      deliveredToday: 0,
+      shadowHitsToday: 0,
+      filteredToday: 0,
+      dailyCounts: {
+        ...(cState.dailyCounts ?? {}),
+        [target]: { deliveredToday: 1, shadowHitsToday: 0, filteredToday: 0 },
+      },
+    };
+    assert.equal(items[0].render(), null, 'render 异日回跳必须回查目标日期桶，不能绕过日限');
     await world.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

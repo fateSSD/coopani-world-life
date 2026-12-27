@@ -119,6 +119,27 @@ export function bumpCuriosityDayCount(
   syncCuriosityDayBucket(state);
 }
 
+/** 统一只读某自然日计数：同日取顶层权威值，异日回查持久化日期桶（无桶按 0）。 */
+export function getCuriosityDayCounts(
+  state: CuriosityHeartbeatState | undefined,
+  dateKey: string,
+): CuriosityDailyCounts {
+  if (!state) return { deliveredToday: 0, shadowHitsToday: 0, filteredToday: 0 };
+  if (state.dayKey === dateKey) {
+    return {
+      deliveredToday: Math.max(0, Math.floor(Number(state.deliveredToday) || 0)),
+      shadowHitsToday: Math.max(0, Math.floor(Number(state.shadowHitsToday) || 0)),
+      filteredToday: Math.max(0, Math.floor(Number(state.filteredToday) || 0)),
+    };
+  }
+  const bucket = isValidDateKey(dateKey) ? state.dailyCounts?.[dateKey] : undefined;
+  return {
+    deliveredToday: Math.max(0, Math.floor(Number(bucket?.deliveredToday) || 0)),
+    shadowHitsToday: Math.max(0, Math.floor(Number(bucket?.shadowHitsToday) || 0)),
+    filteredToday: Math.max(0, Math.floor(Number(bucket?.filteredToday) || 0)),
+  };
+}
+
 export interface CuriosityCandidate {
   topicKey: string;
   category: 'intent' | 'leisure' | 'festival_city' | 'craft';
@@ -864,7 +885,7 @@ export function evaluateCuriosityHeartbeat(input: CuriosityEvalInput): Curiosity
   }
 
   // 日频次上限检查（按已 delivered + 排队未回执计数，防排队期间替换主题重复入队）
-  const deliveredToday = input.state.dayKey === input.localMoment.dateKey ? input.state.deliveredToday : 0;
+  const deliveredToday = getCuriosityDayCounts(input.state, input.localMoment.dateKey).deliveredToday;
   const pendingToday = Math.max(0, Math.floor(Number(input.pendingToday) || 0));
   if (deliveredToday + pendingToday >= input.config.dailyCap) {
     return {
@@ -999,10 +1020,10 @@ export function buildCuriosityPanelSummary(
   nowMs: number,
 ): CuriosityPanelSummary {
   const st = state ?? freshCuriosityHeartbeatState(localDateKey);
-  const sameDay = st.dayKey === localDateKey;
-  const deliveredToday = sameDay ? st.deliveredToday : 0;
-  const shadowHitsToday = sameDay ? st.shadowHitsToday : 0;
-  const filteredToday = sameDay ? st.filteredToday : 0;
+  const dayCounts = getCuriosityDayCounts(st, localDateKey);
+  const deliveredToday = dayCounts.deliveredToday;
+  const shadowHitsToday = dayCounts.shadowHitsToday;
+  const filteredToday = dayCounts.filteredToday;
   const spent = Math.max(0, Math.round((usage.spentUsd || 0) * 10000) / 10000);
   const budget = cfg.dailyBudgetUsd;
   const budgetPct = budget > 0 ? Math.min(100, Math.round((spent / budget) * 100)) : 0;

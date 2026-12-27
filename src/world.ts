@@ -150,6 +150,7 @@ import {
   evaluateCuriosityHeartbeat,
   evaluateCuriositySpendGuardrail,
   freshCuriosityHeartbeatState,
+  getCuriosityDayCounts,
   normalizeCuriosityConfig,
   readLocalDailyUsageUsd,
   rolloverCuriosityDay,
@@ -7499,7 +7500,7 @@ export class LifeWorld implements World {
         const curHm = herLocalMoment(curJ, cur);
         if (curHm.dateKey !== hm.dateKey || curHm.hour >= 23 || curHm.hour < 8) return null;
         const cState = this.state.curiosityHeartbeat;
-        const deliveredToday = cState?.dayKey === hm.dateKey ? cState.deliveredToday : 0;
+        const deliveredToday = getCuriosityDayCounts(cState, hm.dateKey).deliveredToday;
         if (deliveredToday >= curCfg.dailyCap) return null;
         if (curCfg.dailyBudgetUsd > 0) {
           const curUsage = this.curiosityUsageNow(cur, curHm, curJ);
