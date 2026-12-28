@@ -121,7 +121,7 @@ async function loadPanel(tag) {
   const { doc } = makeDom();
   globalThis.document = doc;
   globalThis.window = { document: doc, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
-  const mod = await import(`../web/panel-3.15.2.js?homeInterleave=${tag}=${Date.now()}`);
+  const mod = await import(`../web/panel-3.15.3.js?homeInterleave=${tag}=${Date.now()}`);
   return { doc, panels: mod.default.panels };
 }
 

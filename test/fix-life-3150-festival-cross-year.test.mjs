@@ -291,19 +291,19 @@ test('2027-02-06 北方小年/南方小年/除夕组状态一致，且 2029-12-2
   assert.match(browse2029, /跨年十二颗紫葡萄许愿饮/);
 });
 
-test('panel-3.15.2.js 图鉴状态区分：主节日/开放窗口/材料齐备，不再误标当前可做', async () => {
+test('panel-3.15.3.js 图鉴状态区分：主节日/开放窗口/材料齐备，不再误标当前可做', async () => {
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   const { doc } = makeDom();
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const panelSrc = readFileSync(new URL('../web/panel-3.15.2.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-3.15.3.js', import.meta.url), 'utf8');
     assert.doesNotMatch(panelSrc, /当前可做|距今 \$\{grp\.daysLeft\}/);
     assert.match(panelSrc, /主节日：\$\{grp\.festivalName\}/);
     assert.match(panelSrc, /距节日本日 \$\{rc\.daysLeft\} 天/);
 
-    const panelMod = await import(`../web/panel-3.15.2.js?festival315=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.15.3.js?festival315=${Date.now()}`);
     for (const [day, checks] of [
       ['2027-01-02', ['主节日：跨年夜', '组内开放窗口 12-30～01-02', '组内菜谱窗口开放中', '缺料待备']],
       ['2027-02-06', ['主节日：北方小年', '组内开放窗口 01-29～02-01 / 02-03～02-14', '组内菜谱窗口开放中', '缺料待备']],
