@@ -2394,6 +2394,7 @@ export class LifeWorld implements World {
   private shopTownHealInflight = false;
   private shopOpChain: Promise<unknown> = Promise.resolve();
   private shopStatusLifetime = new AbortController();
+  private manualShopStatusSeq = 0;
 
   private runShopSerialized<T>(fn: () => Promise<T>): Promise<T> {
     const prev = this.shopOpChain;
@@ -2514,6 +2515,14 @@ export class LifeWorld implements World {
     ++this.myShopReadSeq;
     ++this.townShopsReqSeq;
     this.townShopsLoading = false;
+  }
+
+  /** 旧自动单若还没发 POST，应让位给本店手动指令，避免短暂歇业也令熟客条到期。 */
+  private beginManualShopStatus(status: unknown, id: unknown) {
+    const shop = this.getValidDlcShop(this.currentHubShopIdentity());
+    if ((status === 'open' || status === 'hibernating') && shop?.shopId && (!id || String(id).trim() === shop.shopId)
+      && this.cfg.dlcEstateEnabled && !isDlcEstateFrozen(this.state)) ++this.manualShopStatusSeq;
+    return this.shopStatusGuard();
   }
 
   private isCachedDlcShopValid(
@@ -8512,7 +8521,9 @@ export class LifeWorld implements World {
     if (dlcSyncChanged) this.stateSaveDirty = true;
     this.syncDlcCareerAt(now);
     if (!opts?.skipShopSync && (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus)) {
+      const { signal } = this.shopStatusLifetime;
       await this.syncShopStatusToHub(now, generation);
+      if (signal.aborted) throw new Error('生活扩展已停止，本次店况同步后的结算已取消。');
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
     }
     this.journey = readJourney(this.opts.dataDir, now);
@@ -17002,6 +17013,66 @@ export class LifeWorld implements World {
     };
   }
 
+  /** 工具、面板与 DLC 共用。版本仅取自本次鉴权 mine，查询本身不套用快照或触发迁城。 */
+  private async writeShopStatus(
+    auth: HubAuthRecord, shopId: string, target: 'open' | 'hibernating', now: Date,
+    current: () => boolean, automatic: boolean,
+  ): Promise<{ ok: boolean; starRating?: number; reason?: string }> {
+    const { hubUrl, petId, token } = auth;
+    const { signal } = this.shopStatusLifetime;
+    const unavailable = { ok: false, reason: '无法确认当前店主或营业状态，请刷新自家店况后重试。' };
+    const read = async () => {
+      const mine = await hubListFishShops(hubUrl, token, { mine: true, strictMine: true, signal });
+      if (!mine.ok || mine.shops.length !== 1) return;
+      const shop = mine.shops[0];
+      if (!shop || shop.id !== shopId || shop.ownerPetId !== petId
+        || (shop.status !== 'open' && shop.status !== 'hibernating')) return;
+      if ('statusRevision' in shop && (typeof shop.statusRevision !== 'string' || !/^[a-f0-9]{64}$/.test(shop.statusRevision))) return;
+      return shop;
+    };
+    const local = () => {
+      const shop = this.getValidDlcShop({ hubUrl, petId });
+      return shop?.shopId === shopId ? shop : undefined;
+    };
+    const conflict = (latest?: HubFishShop) => {
+      if (!current()) return unavailable;
+      // 原目标已被别处写入取代。即使复查断线，也不能让下一拍借新版本重发旧单。
+      const live = local();
+      if (live) {
+        live.pendingSyncStatus = null;
+        delete live.pendingSyncRevision;
+        if (latest?.statusRevision) {
+          this.touchShopCache({ hubUrl, petId }, shopId, { status: latest.status, starRating: latest.starRating }, now);
+        }
+        this.saveDeliveredState();
+      }
+      const reason = '小店信息已变化，请刷新自家店况后重试。';
+      if (automatic) this.log?.warn(reason);
+      return { ok: false, reason };
+    };
+    if (!current()) return unavailable;
+    const mine = await read();
+    if (!mine || !current()) return unavailable;
+    const expectedStatusRevision = mine.statusRevision;
+    const live = local();
+    if (live?.pendingSyncRevision && !expectedStatusRevision) return unavailable;
+    if (automatic && live?.pendingSyncRevision && live.pendingSyncRevision !== expectedStatusRevision) {
+      return conflict(mine);
+    }
+    if (automatic && live && expectedStatusRevision && !live.pendingSyncRevision) {
+      live.pendingSyncRevision = expectedStatusRevision;
+      if (!this.saveDeliveredState()) return unavailable;
+    } else if (!automatic && live?.pendingSyncStatus) {
+      // 新手动单即将发出，丢回包也不应在重启后补发相反的自动单。
+      live.pendingSyncStatus = null;
+      delete live.pendingSyncRevision;
+      if (!this.saveDeliveredState()) return unavailable;
+    }
+    const res = await hubSetFishShopStatus(hubUrl, token, shopId, target, 4000, { signal, expectedStatusRevision });
+    if (res.conflict && current()) return conflict(await read());
+    return res;
+  }
+
   private async syncShopStatusToHub(now: Date, generation = this.stateGeneration): Promise<void> {
     const hubUrl = this.activeHubUrl();
     const shop = this.state.dlcEstate?.shop;
@@ -17013,25 +17084,29 @@ export class LifeWorld implements World {
     // 已确认的店况只是缓存。仅冻结是强制歇业，其余时候必须有明确待办。
     if (isDlcEstateFrozen(this.state) && shop.pendingSyncStatus !== 'hibernating') {
       shop.pendingSyncStatus = 'hibernating';
+      delete shop.pendingSyncRevision;
       this.stateSaveDirty = true;
     }
     const target = shop.pendingSyncStatus;
     if (!target) return;
-    if (this.stateSaveDirty) this.saveDeliveredState();
+    if (this.stateSaveDirty && !this.saveDeliveredState()) return;
     const current = this.shopStatusGuard(generation);
+    const manualSeq = this.manualShopStatusSeq;
     const pending = () => this.state.dlcEstate?.shop.pendingSyncStatus === target
       && (target === 'hibernating' || (this.cfg.dlcEstateEnabled && !isDlcEstateFrozen(this.state)));
 
     // 与工具和面板共用原有小店队列，确保旧 POST 先结束。失败不回填旧目标，待办只在同店确认后清除。
     await this.runShopSerialized(async () => {
-      if (!current() || !pending()) return;
+      if (!current() || !pending() || manualSeq !== this.manualShopStatusSeq) return;
       const auth = await this.ensureHubReady(generation);
       if (!auth || auth.petId !== petId || !current(auth) || !pending()) return;
-      const res = await hubSetFishShopStatus(hubUrl, auth.token, shopId, target, 4000, this.shopStatusLifetime.signal);
+      const res = await this.writeShopStatus(auth, shopId, target, now,
+        () => current(auth) && pending() && manualSeq === this.manualShopStatusSeq, true);
       if (!res.ok || !current(auth) || !pending()) return;
       const live = this.getValidDlcShop({ hubUrl, petId });
       if (!live || live.shopId !== shopId) return;
       live.pendingSyncStatus = null;
+      delete live.pendingSyncRevision;
       this.touchShopCache({ hubUrl, petId }, shopId, { status: target, starRating: res.starRating }, now);
       this.saveDeliveredState();
     }).catch(e => this.log?.warn(`小店营业状态同步失败：${(e as Error).message}`));
@@ -17064,6 +17139,8 @@ export class LifeWorld implements World {
       ...(sameIdentity && prevShop?.hibernatedByDlc !== undefined ? { hibernatedByDlc: prevShop.hibernatedByDlc } : {}),
       ...(sameIdentity && prevShop.lastTypeChangedAtMs ? { lastTypeChangedAtMs: prevShop.lastTypeChangedAtMs } : {}),
       ...(sameIdentity && prevShop?.pendingSyncStatus ? { pendingSyncStatus: prevShop.pendingSyncStatus } : {}),
+      ...(sameIdentity && prevShop.pendingSyncStatus && prevShop.pendingSyncRevision
+        ? { pendingSyncRevision: prevShop.pendingSyncRevision } : {}),
       status: freezeProtected ? 'hibernating' : (shop.status === 'hibernating' ? 'hibernating' : 'open'),
       shopId: shop.id,
       townId: shop.townId,
@@ -17470,9 +17547,10 @@ export class LifeWorld implements World {
       }
       if (!opts?.statusCurrent?.(auth)) return staleStatus;
       const finalStatus = params.status;
-      const res = await hubSetFishShopStatus(url, auth.token, shopId, finalStatus, 4000, this.shopStatusLifetime.signal);
+      const current = () => !!opts.statusCurrent?.(auth) && !!this.cfg.dlcEstateEnabled && !isDlcEstateFrozen(this.state);
+      const res = await this.writeShopStatus(auth, shopId, finalStatus, now, current, false);
       const live = this.state.dlcEstate;
-      if (!live || !opts.statusCurrent(auth) || !this.cfg.dlcEstateEnabled || isDlcEstateFrozen(this.state)) return staleStatus;
+      if (!live || !current()) return staleStatus;
       if (!res.ok) return { ok: false, text: res.reason || '切换营业状态没成功。' };
       const validCache = this.getValidMyShopCache(shopIdentity);
       const cacheForShop = validCache && validCache.id === shopId ? validCache : null;
@@ -17480,6 +17558,7 @@ export class LifeWorld implements World {
       if (sameDlcShop) {
         live.shop.hibernatedByDlc = false;
         live.shop.pendingSyncStatus = null;
+        delete live.shop.pendingSyncRevision;
       } else {
         // 非同服同宠或 shopId 不一致：按当前 shopId 重置重建，绝不把旧宠记录盖章成当前身份的合法缓存。
         live.shop = {
@@ -21964,7 +22043,8 @@ export class LifeWorld implements World {
           };
         }
         // 手动切换直接排在已发出的同步之后，结算不抢先重发旧待办。DLC 停用仍须先歇业。
-        const statusCurrent = shopPlan?.op === 'status' && !shopPlan.readOnly ? this.shopStatusGuard() : undefined;
+        const statusCurrent = shopPlan?.op === 'status' && !shopPlan.readOnly
+          ? this.beginManualShopStatus(shopPlan.params.status, shopPlan.params.shopId) : undefined;
         await this.settleBeforeTool(now, shopPlan
           ? { skipShopSync: shopPlan.readOnly || (!!statusCurrent && this.cfg.dlcEstateEnabled) } : undefined);
         const generation = this.stateGeneration;
@@ -28871,7 +28951,8 @@ export class LifeWorld implements World {
         dlcCompanion: this.companionStatus(),
       });
       if (method === 'toggleDlcEstate') {
-        await this.settleBeforeTool(now);
+        // 先应用这次开关再同步。重启营业前补发未送达的歇业会误令熟客条过期。
+        await this.settleBeforeTool(now, { skipShopSync: true });
         const next = Boolean(raw?.enabled);
         this.cfg.dlcEstateEnabled = next;
         this.opts.persist?.({ dlcEstateEnabled: next });
@@ -30020,9 +30101,11 @@ export class LifeWorld implements World {
       }
 
       if (panelNorm === 'career') {
-        const statusCurrent = method === 'setShopStatus' ? this.shopStatusGuard() : undefined;
-        await this.settleBeforeTool(now, statusCurrent && this.cfg.dlcEstateEnabled ? { skipShopSync: true } : undefined);
         const raw = (Array.isArray(args) ? args[0] : args) as any;
+        const statusCurrent = method === 'setShopStatus' ? this.beginManualShopStatus(raw?.status, raw?.shopId) : undefined;
+        const readOnlyShop = method === 'listShops' || method === 'listShopGigs' || (method === 'setShopStatus' && !raw?.status);
+        const skipShopSync = readOnlyShop || (!!statusCurrent && this.cfg.dlcEstateEnabled);
+        await this.settleBeforeTool(now, skipShopSync ? { skipShopSync: true } : undefined);
         const term = solarTermOf(now);
 
         if (method === 'plant') {
@@ -30541,7 +30624,7 @@ export class LifeWorld implements World {
         ) {
           const generation = this.stateGeneration;
           const panelDlcChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
-          if ((!statusCurrent || !this.cfg.dlcEstateEnabled)
+          if (!readOnlyShop && (!statusCurrent || !this.cfg.dlcEstateEnabled)
             && (panelDlcChanged || this.state.dlcEstate?.shop?.pendingSyncStatus)) {
             await this.syncShopStatusToHub(now, generation);
           }
