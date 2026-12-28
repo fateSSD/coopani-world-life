@@ -4642,11 +4642,14 @@ export class LifeWorld implements World {
           if (marketEventSet.has(ev)) {
             if (!blockedIds.has(ev.id) && ev.id < minBlockedMarketId) ackIds.push(ev.id);
           } else if (ev.eventType === 'errand.completed') {
-            const errandId = String(ev.payload?.errandId || ev.refId || '');
+            const errandId = String(ev.payload?.errandId || ev.refId || '').trim();
             const workerName = String(ev.payload?.workerName || '同城街坊');
             const pe = this.state.farmHelper.pendingErrand;
-            if (pe && (!errandId || pe.stallId === errandId)) {
-              const comp = applyNeighborErrandCompleted(this.state, workerName, now, { stallId: pe.stallId, yieldBonuses: this.helperYieldBonuses() });
+            if (pe && errandId && pe.stallId === errandId) {
+              const comp = applyNeighborErrandCompleted(this.state, workerName, now, {
+                stallId: pe.stallId, yieldBonuses: this.helperYieldBonuses(),
+                ...(typeof ev.payload?.title === 'string' ? { title: ev.payload.title } : {}),
+              });
               if (comp.feedPaid > 0) {
                 appendLedger(this.opts.dataDir, {
                   id: `errand-feed-${ev.id}`,
@@ -4663,9 +4666,9 @@ export class LifeWorld implements World {
             }
             ackIds.push(ev.id);
           } else if (ev.eventType === 'errand.expired') {
-            const errandId = String(ev.payload?.errandId || ev.refId || '');
+            const errandId = String(ev.payload?.errandId || ev.refId || '').trim();
             const pe = this.state.farmHelper.pendingErrand;
-            if (pe && (!errandId || pe.stallId === errandId)) {
+            if (pe && errandId && pe.stallId === errandId) {
               const ref = refundExpiredErrand(this.state, now, { force: true });
               if (ref && ref.refunded > 0) {
                 this.refundAutonomousOp(`errand:${pe.stallId}`);
@@ -5267,7 +5270,10 @@ export class LifeWorld implements World {
         errandCompleted += 1;
         const pe = this.state.farmHelper.pendingErrand;
         if (pe && pe.stallId === d.stallId) {
-          const comp = applyNeighborErrandCompleted(this.state, d.buyerPet, now, { stallId: d.stallId, yieldBonuses: this.helperYieldBonuses() });
+          const comp = applyNeighborErrandCompleted(this.state, d.buyerPet, now, {
+            stallId: d.stallId, yieldBonuses: this.helperYieldBonuses(),
+            ...(typeof d.item === 'string' ? { title: d.item } : {}),
+          });
           if (comp.feedPaid > 0) {
             appendLedger(this.opts.dataDir, {
               id: `errand-feed-${d.id}`,
@@ -5424,6 +5430,7 @@ export class LifeWorld implements World {
           stallId: record.id,
           mode: cur.mode,
           yieldBonuses: this.helperYieldBonuses(),
+          ...(typeof record.title === 'string' ? { title: record.title } : {}),
         });
         return { ok: true, status: 'completed', completedNow: true, feedPaid: comp.feedPaid };
       }
@@ -5514,7 +5521,10 @@ export class LifeWorld implements World {
     };
     const originChangedText = '当前总服地址或活动身份与原委托请求不一致，未发新单、未改挂、未退款，原请求与预扣保留待原身份核对。';
     let existing = this.state.farmHelper.pendingErrand;
-    const legacyLocalAutoExpire = Boolean(existing && (!existing.requestKey || existing.localAutoExpire === true));
+    const legacyLocalAutoExpire = Boolean(existing && (
+      existing.localAutoExpire === true
+      || (!existing.requestKey && !this.isHubMode())
+    ));
     if (existing && legacyLocalAutoExpire && !(existing.day === todayKey && Date.parse(existing.expiresAt) > now.getTime())) {
       const oldId = existing.stallId;
       const ref = refundExpiredErrand(this.state, now, { force: true, touchUpdatedAt: false });
@@ -5843,6 +5853,7 @@ export class LifeWorld implements World {
       if (st === 'completed') {
         const comp = applyNeighborErrandCompleted(this.state, '街坊', now, {
           stallId: pe.stallId, mode: pe.mode, yieldBonuses: this.helperYieldBonuses(),
+          ...(typeof lk.errand.title === 'string' ? { title: lk.errand.title } : {}),
         });
         if (comp.feedPaid > 0) {
           appendLedger(this.opts.dataDir, {
@@ -6826,7 +6837,7 @@ export class LifeWorld implements World {
     ) {
       const oldPe = this.state.farmHelper.pendingErrand;
       if (oldPe && (oldPe.day !== tickToday || Date.parse(oldPe.expiresAt) <= now.getTime())) {
-        const ref = refundExpiredErrand(this.state, now, { touchUpdatedAt: false });
+        const ref = refundExpiredErrand(this.state, now, { touchUpdatedAt: false, deferLegacyErrandExpiry: this.isHubMode() });
         if (ref && ref.refunded > 0) {
           this.refundAutonomousOp(`errand:${oldPe.stallId}`);
           appendLedger(this.opts.dataDir, {
@@ -6884,6 +6895,7 @@ export class LifeWorld implements World {
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
+      deferLegacyErrandExpiry: this.isHubMode(),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     // 自然醒摘要由两条结算路径共用的 life.handoff 承载，不额外注册一次。
@@ -8880,6 +8892,7 @@ export class LifeWorld implements World {
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
+      deferLegacyErrandExpiry: this.isHubMode(),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     // 读取或工具可能先消费这次饿醒。只搭载晨报，唤醒仍由原有 life.low 负责。
@@ -31255,6 +31268,7 @@ export class LifeWorld implements World {
                 else if (st === 'completed') {
                   const comp = applyNeighborErrandCompleted(this.state, '街坊', now, {
                     stallId: errandId, mode: peLookup.mode, yieldBonuses: this.helperYieldBonuses(),
+                    ...(typeof lk.errand.title === 'string' ? { title: lk.errand.title } : {}),
                   });
                   if (comp.feedPaid > 0) {
                     appendLedger(this.opts.dataDir, {

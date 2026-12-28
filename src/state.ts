@@ -1909,6 +1909,8 @@ export interface AdvanceExt {
   };
   /** 单 39 终修 P1-4：二期 DLC 开关显式传入；关闭态冻结爱好衰减，不写入未开 DLC 存档。 */
   dlcCompanionEnabled?: boolean;
+  /** Hub 下旧版已落盘的有号无键委托：保留待同号完成/过期通知，不在本地推进时先退工钱；纯本地仍本地到期。 */
+  deferLegacyErrandExpiry?: boolean;
 }
 
 /** 必须静养、禁止外出折腾的病症 id（感冒 / 出工过劳 / 熬夜累垮）。 */
@@ -6660,7 +6662,10 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     fishYieldBonus: Number(ext.townBuffs.fish_yield_bonus) || 0,
   } : undefined;
   const helperRun = (state.farmHelper.mode !== 'off' || Boolean(state.farmHelper.pendingErrand))
-    ? runFarmHelperCatchup(state, now, { yieldBonuses: helperYieldBonuses })
+    ? runFarmHelperCatchup(state, now, {
+      yieldBonuses: helperYieldBonuses,
+      deferLegacyErrandExpiry: ext?.deferLegacyErrandExpiry === true,
+    })
     : null;
   let dlcSettlement: SettleDlcEstateResult | null = null;
   if (state.dlcEstate && !isDlcEstateFrozen(state)) {
