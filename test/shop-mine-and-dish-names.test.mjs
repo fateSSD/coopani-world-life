@@ -31,7 +31,7 @@ async function startMockHub() {
   const srv = createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
       const u = new URL(req.url || '/', 'http://127.0.0.1');
       const path = u.pathname;
       const method = req.method || 'GET';
@@ -75,6 +75,15 @@ async function startMockHub() {
       const stMatch = path.match(/^\/v1\/shops\/([^/]+)\/status$/);
       if (stMatch && method === 'POST') {
         const id = decodeURIComponent(stMatch[1]);
+        if (state.beforeStatus) await state.beforeStatus(body);
+        const own = state.mineShops.find(s => s.id === id);
+        if (own?.statusRevision !== undefined) {
+          if ('expectedStatusRevision' in body && body.expectedStatusRevision !== own.statusRevision) {
+            return send(409, { ok: false, error: { code: 'SHOP_STATUS_CHANGED', message: '版本冲突' } });
+          }
+          own.statusRevision = (BigInt('0x' + own.statusRevision) + 1n).toString(16).padStart(64, '0');
+        }
+        if (body.status === 'hibernating') state.couponExpired = true;
         for (const arr of [state.shops, state.mineShops]) {
           for (const s of arr) if (s.id === id) s.status = body.status;
         }
@@ -873,6 +882,7 @@ test('二轮C2：op=status 跨宠/换店写路径不串 items 数且按当前 sh
 
     // 跨宠显式不同 shop_id：旧宠的 shopId/name/itemCount 不得被盖章成新宠合法缓存
     world.hubAuth = { ...auth, petId: 'pet_other_02', token: 'tok_mock_other' };
+    mock.state.mineShops = [ownShop({ id: 'shp_b_explicit', ownerPetId: 'pet_other_02' })];
     mock.calls.length = 0;
     const crossOther = await stall.handler({
       action: 'shop', shop: { op: 'status', status: 'open', shop_id: 'shp_b_explicit' },
@@ -891,9 +901,11 @@ test('二轮C2：op=status 跨宠/换店写路径不串 items 数且按当前 sh
 
     // 跨宠显式相同 shop_id：旧宠记录不得被盖章为宠 B，2 品不得串给宠 B
     world.hubAuth = { ...auth };
+    mock.state.mineShops = [ownShop()];
     await stall.handler({ action: 'shop', shop: { op: 'mine' } });
     assert.equal(world.state.dlcEstate.shop.name, '小银鱼鲜蔬铺');
     world.hubAuth = { ...auth, petId: 'pet_other_02', token: 'tok_mock_other' };
+    mock.state.mineShops = [ownShop({ ownerPetId: 'pet_other_02' })];
     mock.calls.length = 0;
     const crossSame = await stall.handler({
       action: 'shop', shop: { op: 'status', status: 'open', shop_id: 'shp_mine_1' },
@@ -908,10 +920,12 @@ test('二轮C2：op=status 跨宠/换店写路径不串 items 数且按当前 sh
 
     // 同宠显式不同 shop_id：按当前 shopId 重置重建，不保留旧店名与旧在架数
     world.hubAuth = { ...auth };
+    mock.state.mineShops = [ownShop()];
     await stall.handler({ action: 'shop', shop: { op: 'mine' } });
     assert.equal(world.state.dlcEstate.shop.shopId, 'shp_mine_1');
     assert.equal(world.state.dlcEstate.shop.name, '小银鱼鲜蔬铺');
     mock.calls.length = 0;
+    mock.state.mineShops = [ownShop({ id: 'shp_second' })];
     const mismatch = await stall.handler({
       action: 'shop', shop: { op: 'status', status: 'hibernating', shop_id: 'shp_second' },
     });
@@ -1140,3 +1154,498 @@ test('二轮顺手：切换 Hub 服清空 townShopsCache 与 lastShopsFetchMs', 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 单 233：只拦下一次指定的请求或回包。真实 HTTP 仍走上面的回环 Hub，超时只用于防止用例挂死。
+async function statusFixture(t, initial = 'open') {
+  const dir = mkDir('life-shop-status-');
+  const now = new Date('2026-12-17T10:00:00+08:00');
+  const hub = await startMockHub();
+  hub.state.mineShops = [ownShop({ status: initial })];
+  hub.state.shops = [ownShop({ status: initial })];
+  const path = '/v1/shops/shp_mine_1/status';
+  const fetch = globalThis.fetch;
+  let intercept, world;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (!String(url).startsWith(hub.url + '/')) throw Error('仅允许回环 Hub');
+    if (intercept && url === hub.url + intercept.path) {
+      const { handle } = intercept;
+      intercept = null;
+      return handle(() => fetch(url, init));
+    }
+    return fetch(url, init);
+  });
+  t.after(async () => {
+    await world?.stop();
+    await hub.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const f = {
+    hub, now,
+    get world() { return world; },
+    async start(enabled = true) {
+      world = new LifeWorld({
+        cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: hub.url, hubTownId: 'lanzhou-reedpond', dlcEstateEnabled: enabled, weatherMode: 'builtin' },
+        dataDir: dir, botName: '大肥鱼', now: () => now,
+      });
+      t.mock.method(world, 'syncShopStatusToHub');
+      await world.start(makeHost());
+      assert.equal((await world.ensureHubReady(world.stateGeneration))?.petId, 'pet_self_01');
+      return world;
+    },
+    async stop() { await world.stop(); world = null; },
+    async drain() { await Promise.all(world.syncShopStatusToHub.mock.calls.map(c => c.result)); },
+    posts: () => hub.calls.filter(c => c.method === 'POST' && c.path.endsWith('/status')).map(c => [c.path, c.body.status]),
+    disk: () => JSON.parse(readFileSync(join(dir, 'life-state.json'), 'utf8')).dlcEstate.shop,
+    tool: shop => world.tools().find(x => x.name === 'life_stall').handler({ action: 'shop', shop }),
+    panel: (method, args) => world.panelInvoke('career', method, [args]),
+    toggle: enabled => world.panelInvoke('extensions', 'toggleDlcEstate', [{ enabled }]),
+    hold(mode, route = path) {
+      const reached = Promise.withResolvers(), release = Promise.withResolvers();
+      let expired = false;
+      const timer = setTimeout(() => { expired = true; reached.reject(Error('未见目标请求')); release.resolve(); }, 5000);
+      t.after(() => { clearTimeout(timer); release.resolve(); assert.equal(expired, false, '请求等待超时'); });
+      intercept = { path: route, handle: async send => {
+        const response = mode === 'arrival' ? null : await send();
+        reached.resolve();
+        await release.promise;
+        if (mode === 'lost') throw Error('回包丢失');
+        return response ?? send();
+      } };
+      return { reached: reached.promise, release() { clearTimeout(timer); release.resolve(); } };
+    },
+    once(handle, route = path) { intercept = { path: route, handle }; },
+    check(status, ...sent) {
+      assert.deepEqual(f.posts(), sent.map(s => [path, s]));
+      assert.equal(hub.state.mineShops[0].status, status);
+      assert.equal(hub.state.shops[0].status, status);
+      if (world.myShopCache) assert.equal(world.myShopCache.status, status);
+      const listed = world.townShopsCache.find(s => s.id === 'shp_mine_1');
+      if (listed) assert.equal(listed.status, status);
+      for (const shop of [world.state.dlcEstate.shop, f.disk()]) {
+        assert.equal(shop.status, status);
+        assert.equal(shop.pendingSyncStatus ?? null, null);
+      }
+    },
+    async verifyRestart(status, ...sent) {
+      const label = status === 'open' ? /自家小店：.*营业中/ : /自家小店：.*歇业中/;
+      for (const restart of [false, true]) {
+        if (restart) { await f.stop(); await f.start(); await f.drain(); }
+        f.check(status, ...sent);
+        assert.equal((await f.panel('snapshot', { passive: true })).myShop.status, status);
+        assert.match((await world.tools().find(x => x.name === 'life_status').handler({})).text, label);
+        f.check(status, ...sent);
+      }
+    },
+  };
+  await f.start();
+  await f.tool({ op: 'mine' });
+  return f;
+}
+
+for (const [old, next] of [['open', 'hibernating'], ['hibernating', 'open']]) {
+  const message = next === 'open' ? /已切换为正常营业/ : /已切换为歇业/;
+  test(`单233 营业态：已确认 ${old} 冷启不写旧快照，工具改为 ${next} 后再次冷启`, async t => {
+    const f = await statusFixture(t, old);
+    await f.stop();
+    await f.start();
+    await f.drain();
+    f.check(old);
+    assert.match((await f.tool({ op: 'status', status: next })).text, message);
+    await f.verifyRestart(next, next);
+  });
+
+  for (const mode of ['arrival', 'reply', 'lost']) {
+    test(`单233 营业态：开机待同步 ${old} 的 ${mode} 与手动 ${next} 串行，旧失败不复活`, async t => {
+      const f = await statusFixture(t, old);
+      f.world.state.dlcEstate.shop.pendingSyncStatus = old;
+      await f.stop();
+      const gate = f.hold(mode);
+      await f.start();
+      await gate.reached;
+      // 读回同店快照会替换 shop 对象，回执必须检查并更新当前对象。
+      await f.tool({ op: 'list' });
+      assert.equal(f.world.myShopCache?.status, old);
+      const panel = mode === 'reply' || (mode === 'lost' && old === 'open');
+      const write = panel ? f.panel('setShopStatus', { status: next }) : f.tool({ op: 'status', status: next });
+      try {
+        await f.world.refreshShopsCatalog();
+      } finally {
+        gate.release();
+      }
+      const result = await write;
+      if (panel) { assert.equal(result.ok, true); assert.equal(result.myShop.status, next); }
+      assert.match(panel ? result.message : result.text, message);
+      await f.drain();
+      await f.verifyRestart(next, old, next);
+    });
+  }
+}
+
+test('单233 营业态：冻结断线保留待办，冷启补发，启用只恢复 DLC 关停的店', async t => {
+  const f = await statusFixture(t);
+  f.once(async () => { throw Error('断线'); });
+  await f.toggle(false);
+  assert.equal(f.disk().pendingSyncStatus, 'hibernating');
+  assert.equal(f.hub.state.mineShops[0].status, 'open');
+  assert.deepEqual(f.posts(), []);
+  await f.stop();
+  await f.start(false);
+  await f.drain();
+  f.check('hibernating', 'hibernating');
+  // 冻结档的歇业是强制规则。即使没有待办，服务端又开放时仍须在冷启纠正。
+  await f.stop();
+  f.hub.state.mineShops[0].status = f.hub.state.shops[0].status = 'open';
+  await f.start(false);
+  await f.drain();
+  f.check('hibernating', 'hibernating', 'hibernating');
+  await f.toggle(true);
+  f.check('open', 'hibernating', 'hibernating', 'open');
+  await f.tool({ op: 'status', status: 'hibernating' });
+  await f.toggle(false);
+  await f.toggle(true);
+  assert.equal(f.hub.state.mineShops[0].status, 'hibernating');
+  assert.equal(f.disk().status, 'hibernating');
+  assert.equal(f.disk().hibernatedByDlc, false);
+});
+
+test('单233 营业态：同店手动写入在先，旧待办在队中失效，不在结算时抢发', async t => {
+  const f = await statusFixture(t);
+  const w = f.world;
+  w.state.dlcEstate.shop.pendingSyncStatus = 'open';
+  const gate = f.hold('reply');
+  const write = f.tool({ op: 'status', status: 'hibernating' });
+  await gate.reached;
+  // 模拟同档事务回滚到副本，原有店主与店号不变。
+  w.state = structuredClone(w.state);
+  const old = w.syncShopStatusToHub(f.now);
+  gate.release();
+  assert.match((await write).text, /已切换为歇业/);
+  await old;
+  await f.verifyRestart('hibernating', 'hibernating');
+});
+
+test('单233 营业态：停机时旧同步尚未送达，同档重启补发成功后拒绝旧写', async t => {
+  const f = await statusFixture(t);
+  const old = f.world;
+  old.state.dlcEstate.shop.pendingSyncStatus = 'open';
+  const gate = f.hold('arrival');
+  const pending = old.syncShopStatusToHub(f.now);
+  await gate.reached;
+  await f.stop();
+  await f.start();
+  await f.drain();
+  assert.equal((await f.panel('setShopStatus', { status: 'hibernating' })).ok, true);
+  gate.release();
+  await pending;
+  await f.verifyRestart('hibernating', 'open', 'hibernating');
+});
+
+test('单233 营业态：旧同步等认证时换店，不向新旧店发单', { timeout: 5000 }, async t => {
+  const f = await statusFixture(t);
+  const w = f.world;
+  w.state.dlcEstate.shop.pendingSyncStatus = 'hibernating';
+  const reached = Promise.withResolvers(), release = Promise.withResolvers();
+  const ensure = w.ensureHubReady.bind(w);
+  t.mock.method(w, 'ensureHubReady', async generation => {
+    reached.resolve();
+    await release.promise;
+    return ensure(generation);
+  });
+  const pending = w.syncShopStatusToHub(f.now);
+  await reached.promise;
+  w.state.dlcEstate.shop = { ...w.state.dlcEstate.shop, shopId: 'new' };
+  release.resolve();
+  await pending;
+  assert.deepEqual(f.posts(), []);
+  assert.equal(w.state.dlcEstate.shop.pendingSyncStatus, 'hibernating');
+});
+
+test('单233 营业态：同步旧回包不清除新目标，断线保留待办，只读及离线不抢发', async t => {
+  const f = await statusFixture(t);
+  const w = f.world;
+  w.state.dlcEstate.shop.pendingSyncStatus = 'open';
+  const gate = f.hold('reply');
+  const pending = w.syncShopStatusToHub(f.now);
+  await gate.reached;
+  w.cfg.dlcEstateEnabled = false;
+  await f.tool({ op: 'list' });
+  gate.release();
+  await pending;
+  assert.equal(f.disk().pendingSyncStatus, 'hibernating');
+  w.cfg.hubUrl = '';
+  assert.match((await f.tool({ op: 'status', status: 'open' })).text, /需连接/);
+  assert.equal((await f.panel('setShopStatus', { status: 'open' })).ok, false);
+  w.cfg.hubUrl = f.hub.url;
+  await f.panel('snapshot', { passive: true });
+  await f.tool({ op: 'status' });
+  assert.equal(f.posts().length, 1);
+  await w.tools().find(x => x.name === 'life_status').handler({});
+  f.check('hibernating', 'open', 'hibernating');
+});
+
+test('单233 营业态：旧目录与 mine 回包不能覆盖新回执', async t => {
+  const f = await statusFixture(t);
+  const gate = f.hold('reply', '/v1/shops?mine=1');
+  const list = f.tool({ op: 'list' });
+  await gate.reached;
+  try {
+    assert.equal((await f.panel('setShopStatus', { status: 'hibernating' })).ok, true);
+  } finally {
+    gate.release();
+  }
+  await list;
+  assert.equal(f.world.myShopCache?.status, 'hibernating');
+  await f.verifyRestart('hibernating', 'hibernating');
+});
+
+test('单233 营业态：手动回执店号或目标不符，不报成功也不写入', async t => {
+  const f = await statusFixture(t);
+  for (const data of [{ id: 'other', status: 'hibernating' }, { id: 'shp_mine_1', status: 'open' }, {}]) {
+    f.once(async () => Response.json({ ok: true, data }));
+    const reply = await f.panel('setShopStatus', { status: 'hibernating' });
+    assert.equal(reply.ok, false);
+    f.check('open');
+  }
+});
+
+for (const change of ['generation', 'hub', 'pet', 'shop', 'stop']) {
+  test(`单233 营业态：${change} 后不接收旧回执，不落旧档`, async t => {
+    const f = await statusFixture(t);
+    const w = f.world;
+    const gate = f.hold('reply');
+    const write = f.panel('setShopStatus', { status: 'hibernating' });
+    await gate.reached;
+    if (change === 'generation') ++w.stateGeneration;
+    if (change === 'hub') w.cfg.hubUrl = '';
+    if (change === 'pet') w.hubAuth = { ...w.hubAuth, petId: 'other' };
+    if (change === 'shop') w.state.dlcEstate.shop = { ...w.state.dlcEstate.shop, shopId: 'other' };
+    if (change === 'stop') await f.stop();
+    const saved = f.disk();
+    gate.release();
+    assert.equal((await write).ok, false);
+    assert.equal(w.myShopCache.status, 'open');
+    assert.equal(w.state.dlcEstate.shop.status, 'open');
+    assert.deepEqual(f.disk(), saved);
+  });
+}
+
+const revisionA = 'a'.repeat(64), revisionB = 'b'.repeat(64);
+const mineRoute = '/v1/shops?mine=1';
+const statusBodies = f => f.hub.calls.filter(c => c.path.endsWith('/status')).map(c => c.body);
+
+test('单233 条件写：生计面板只读目录与驻唱不消费未决店态', async t => {
+  const f = await statusFixture(t);
+  f.hub.state.mineShops[0].statusRevision = revisionA;
+  f.world.state.dlcEstate.shop.pendingSyncStatus = 'hibernating';
+  await f.panel('listShops', {});
+  await f.panel('listShopGigs', {});
+  assert.deepEqual(f.posts(), []);
+  assert.equal(f.world.state.dlcEstate.shop.pendingSyncStatus, 'hibernating');
+});
+
+test('单233 条件写：停机打断等待同步的工具前结算，旧档不再补写', async t => {
+  const f = await statusFixture(t);
+  const w = f.world;
+  w.state.dlcEstate.shop.pendingSyncStatus = 'hibernating';
+  const gate = f.hold('reply', mineRoute);
+  const settling = w.settleBeforeTool(new Date(f.now.getTime() + 3600000)).catch(() => {});
+  await gate.reached;
+  await f.stop();
+  const persist = t.mock.method(w, 'persistState');
+  gate.release();
+  await settling;
+  assert.deepEqual(f.posts(), []);
+  assert.equal(persist.mock.callCount(), 0);
+});
+
+test('单233 条件写：自动歇业还在读版本时手动确认营业，不误关熟客条', async t => {
+  const f = await statusFixture(t);
+  f.hub.state.mineShops[0].statusRevision = revisionA;
+  f.world.state.dlcEstate.shop.pendingSyncStatus = 'hibernating';
+  const gate = f.hold('reply', mineRoute);
+  const pending = f.world.syncShopStatusToHub(f.now);
+  await gate.reached;
+  const write = f.panel('setShopStatus', { status: 'open' });
+  await f.world.refreshShopsCatalog();
+  gate.release();
+  await pending;
+  assert.equal((await write).ok, true);
+  assert.ok(!f.hub.state.couponExpired);
+  await f.verifyRestart('open', 'open');
+});
+
+test('单233 条件写：读版本期间换人不发单，停机取消未发送的旧请求', async t => {
+  const f = await statusFixture(t);
+  f.hub.state.mineShops[0].statusRevision = revisionA;
+  const auth = f.world.hubAuth;
+  for (const change of ['pet', 'stop']) {
+    const gate = f.hold('reply', mineRoute);
+    const write = f.tool({ op: 'status', status: 'hibernating' });
+    await gate.reached;
+    if (change === 'pet') f.world.hubAuth = { ...auth, petId: 'other' };
+    else await f.stop();
+    gate.release();
+    assert.doesNotMatch((await write).text, /已切换/);
+    assert.deepEqual(f.posts(), []);
+    assert.equal(f.disk().status, 'open');
+    if (change === 'pet') f.world.hubAuth = auth;
+  }
+});
+
+test('单233 条件写：工具、面板、DLC 只在写前逐次取本人版本，同值仍发单', async t => {
+  const f = await statusFixture(t);
+  const own = f.hub.state.mineShops[0];
+  own.statusRevision = revisionA;
+  f.hub.calls.length = 0;
+  await f.panel('snapshot', { passive: true });
+  assert.equal(f.hub.calls.filter(c => c.path === '/v1/shops').length, 0);
+  const expected = [];
+  for (const [status, act] of [
+    ['open', () => f.tool({ op: 'status', status: 'open' })],
+    ['hibernating', () => f.panel('setShopStatus', { status: 'hibernating' })],
+    ['open', () => f.panel('setShopStatus', { status: 'open' })],
+    ['hibernating', () => f.toggle(false)],
+    ['open', () => f.toggle(true)],
+  ]) {
+    const expectedStatusRevision = own.statusRevision;
+    expected.push({ status, expectedStatusRevision });
+    await act();
+    assert.notEqual(own.statusRevision, expectedStatusRevision);
+    assert.deepEqual(statusBodies(f), expected);
+    assert.equal(own.status, status);
+    assert.equal(f.disk().status, status);
+    assert.equal(f.hub.calls.filter(c => c.path + c.query === mineRoute).length, expected.length);
+  }
+});
+
+test('单233 条件写：读失败、残缺、非本人、换店、坏版本都不发，老服明确无字段才发', async t => {
+  const f = await statusFixture(t);
+  const invalid = [null, 4, [], {}, '', ' ', 'A'.repeat(64), 'a'.repeat(63), 'b'.repeat(65), revisionA + '\n'];
+  for (const shops of [[], [ownShop(), ownShop()], [ownShop({ id: 'other' })], [ownShop({ ownerPetId: 'other' })],
+    [ownShop({ status: 'closed' })], [ownShop({ items: null })], ...invalid.map(statusRevision => [ownShop({ statusRevision })])]) {
+    f.hub.state.mineShops = shops;
+    assert.equal((await f.panel('setShopStatus', { status: 'hibernating' })).ok, false);
+    assert.deepEqual(f.posts(), []);
+  }
+  f.hub.state.mineShops = [ownShop()];
+  for (const handle of [async () => { throw Error('掉线'); }, async () => Response.json({ data: { shops: [ownShop()] } }),
+    async () => Response.json({ ok: true, data: { scope: 'town', shops: [ownShop()] } })]) {
+    f.once(handle, mineRoute);
+    assert.doesNotMatch((await f.tool({ op: 'status', status: 'hibernating' })).text, /已切换/);
+    f.check('open');
+  }
+  assert.equal((await f.panel('setShopStatus', { status: 'hibernating' })).ok, true);
+  assert.deepEqual(statusBodies(f), [{ status: 'hibernating' }]);
+});
+
+test('单233 条件写：手动版本冲突只回读一次，不去条件重发；核实的是新店况', async t => {
+  const f = await statusFixture(t);
+  const own = f.hub.state.mineShops[0];
+  own.statusRevision = revisionA;
+  f.hub.calls.length = 0;
+  f.hub.state.beforeStatus = () => {
+    own.statusRevision = revisionB;
+    own.status = f.hub.state.shops[0].status = 'hibernating';
+  };
+  const result = await f.panel('setShopStatus', { status: 'open' });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /刷新.*重试/);
+  assert.equal(result.myShop.status, 'hibernating');
+  assert.equal(f.hub.calls.filter(c => c.path + c.query === mineRoute).length, 2);
+  assert.deepEqual(statusBodies(f), [{ status: 'open', expectedStatusRevision: revisionA }]);
+  await f.verifyRestart('hibernating', 'open');
+});
+
+test('单233 条件写：冲突后回读断线，工具提示重试，旧自动单不能复活', async t => {
+  const f = await statusFixture(t);
+  const own = f.hub.state.mineShops[0];
+  own.statusRevision = revisionA;
+  f.world.state.dlcEstate.shop.pendingSyncStatus = 'hibernating';
+  f.hub.calls.length = 0;
+  f.hub.state.beforeStatus = () => {
+    own.statusRevision = revisionB;
+    f.hub.state.failMine = true;
+  };
+  const result = await f.tool({ op: 'status', status: 'open' });
+  assert.match(result.text, /刷新.*重试/);
+  assert.equal(f.hub.calls.filter(c => c.path + c.query === mineRoute).length, 2);
+  f.hub.state.failMine = false;
+  await f.verifyRestart('open', 'open');
+  assert.deepEqual(statusBodies(f), [{ status: 'open', expectedStatusRevision: revisionA }]);
+});
+
+test('单233 条件写：有版本的待办断线后同档重启，不能降级裸写，原版本仍可补发', async t => {
+  const f = await statusFixture(t);
+  const own = f.hub.state.mineShops[0];
+  own.statusRevision = revisionA;
+  f.world.state.dlcEstate.shop.pendingSyncStatus = 'hibernating';
+  f.once(async () => { throw Error('未抵达'); });
+  await f.world.syncShopStatusToHub(f.now);
+  assert.equal(f.disk().pendingSyncRevision, revisionA);
+  await f.stop();
+  delete own.statusRevision;
+  await f.start();
+  await f.drain();
+  assert.deepEqual(f.posts(), []);
+  assert.equal(f.disk().pendingSyncRevision, revisionA);
+  own.statusRevision = revisionA;
+  await f.world.syncShopStatusToHub(f.now);
+  await f.verifyRestart('hibernating', 'hibernating');
+  assert.deepEqual(statusBodies(f), [{ status: 'hibernating', expectedStatusRevision: revisionA }]);
+  assert.equal(f.disk().pendingSyncRevision, undefined);
+});
+
+test('单233 条件写：关 DLC 时断线未送达，重新启用不先补发旧歇业令熟客条过期', async t => {
+  const f = await statusFixture(t);
+  f.hub.state.mineShops[0].statusRevision = revisionA;
+  f.once(async () => { throw Error('未抵达'); });
+  await f.toggle(false);
+  assert.equal(f.disk().pendingSyncStatus, 'hibernating');
+  await f.toggle(true);
+  assert.deepEqual(statusBodies(f), [{ status: 'open', expectedStatusRevision: revisionA }]);
+  assert.ok(!f.hub.state.couponExpired);
+  await f.verifyRestart('open', 'open');
+});
+
+for (const conflict of ['409', 'lost']) {
+  test(`单233 条件写：旧自动单 ${conflict} 后不借新版本再次歇业，保留熟客条`, async t => {
+    const f = await statusFixture(t);
+    const own = f.hub.state.mineShops[0];
+    own.statusRevision = revisionA;
+    f.world.state.dlcEstate.shop.pendingSyncStatus = 'hibernating';
+    f.hub.state.beforeStatus = () => { own.statusRevision = revisionB; };
+    if (conflict === 'lost') f.once(async send => { await send(); throw Error('丢失冲突回包'); });
+    await f.world.syncShopStatusToHub(f.now);
+    assert.equal(f.disk().pendingSyncStatus ?? null, conflict === 'lost' ? 'hibernating' : null);
+    await f.stop();
+    await f.start();
+    await f.drain();
+    await f.verifyRestart('open', 'hibernating');
+    assert.deepEqual(statusBodies(f), [{ status: 'hibernating', expectedStatusRevision: revisionA }]);
+    assert.ok(!f.hub.state.couponExpired);
+  });
+}
+
+for (const [current, old] of [['open', 'hibernating'], ['hibernating', 'open']]) {
+  test(`单233 条件写：断线旧单延迟入事务，同值确认 ${current} 使旧 ${old} 失效`, async t => {
+    const f = await statusFixture(t, current);
+    const own = f.hub.state.mineShops[0];
+    own.statusRevision = revisionA;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let detached;
+    f.hub.state.beforeStatus = async body => {
+      if (body.status === old) { entered.resolve(); await release.promise; }
+    };
+    f.once(async send => { detached = send(); await entered.promise; throw Error('服务端已受理，此时断线'); });
+    f.world.state.dlcEstate.shop.pendingSyncStatus = old;
+    try {
+      await f.world.syncShopStatusToHub(f.now);
+      assert.equal((await f.panel('setShopStatus', { status: current })).ok, true);
+    } finally {
+      release.resolve();
+    }
+    assert.equal((await detached).status, 409);
+    await f.verifyRestart(current, old, current);
+    if (current === 'open') assert.ok(!f.hub.state.couponExpired);
+  });
+}

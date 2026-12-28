@@ -2740,6 +2740,8 @@ export interface HubFishShop {
   maxSlots: number;
   name: string;
   status: 'open' | 'hibernating';
+  /** 仅新版 Hub 的本人 mine 返回，不从目录或缓存推算。 */
+  statusRevision?: string;
   starRating: number;
   starExp: number;
   visitCount: number;
@@ -2814,13 +2816,21 @@ export async function hubSetFishShopStatus(
   shopId: string,
   status: 'open' | 'hibernating',
   timeoutMs = 4000,
-): Promise<{ ok: boolean; status?: 'open' | 'hibernating'; starRating?: number; reason?: string }> {
+  opts?: { signal?: AbortSignal; expectedStatusRevision?: string },
+): Promise<{ ok: boolean; status?: 'open' | 'hibernating'; starRating?: number; reason?: string; conflict?: boolean }> {
+  const { signal, expectedStatusRevision } = opts ?? {};
   const res = await hubRequest<{ id: string; status: 'open' | 'hibernating'; starRating: number }>(
     hubUrl,
     `/v1/shops/${encodeURIComponent(shopId)}/status`,
-    { method: 'POST', token, body: { status }, timeoutMs },
+    { method: 'POST', token, body: { status, expectedStatusRevision }, timeoutMs, signal, strictEnvelope: true },
   );
-  if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
+  if (!res.ok && res.status === 409 && res.errorCode === 'SHOP_STATUS_CHANGED') {
+    return { ok: false, conflict: true, reason: '小店状态已更新，请刷新自家店况后重试。' };
+  }
+  if (!res.ok) return { ok: false, reason: res.errorMessage };
+  if (res.data?.id !== shopId || res.data.status !== status) {
+    return { ok: false, reason: '小店营业状态回执与本次操作不符，请刷新自家店况核对。' };
+  }
   return { ok: true, status: res.data.status, starRating: res.data.starRating };
 }
 
@@ -3052,7 +3062,7 @@ export async function hubUpdateFishShopItemPrice(
 export async function hubListFishShops(
   hubUrl: string,
   token: string,
-  opts?: { townId?: string; mine?: boolean; scope?: 'all' | 'town'; limit?: number; offset?: number },
+  opts?: { townId?: string; mine?: boolean; scope?: 'all' | 'town'; limit?: number; offset?: number; strictMine?: boolean; signal?: AbortSignal },
   timeoutMs = 4500,
 ): Promise<{
   ok: boolean;
@@ -3076,7 +3086,7 @@ export async function hubListFishShops(
     total?: number;
     scope?: string;
     towns?: unknown[];
-  }>(hubUrl, `/v1/shops${qStr}`, { token, timeoutMs });
+  }>(hubUrl, `/v1/shops${qStr}`, { token, timeoutMs, strictEnvelope: opts?.strictMine, signal: opts?.signal });
   if (!res.ok || !res.data) return { ok: false, shops: [], reason: res.errorMessage, errorCode: res.errorCode };
   /* 畸形 shops 绝不能静默吞成空数组——那会把「查询残缺」伪装成「没有货品」，误导招贴拒扣判断。 */
   /* 先验证原始必需数组与每行必需字段；items 缺失/null 绝不当空列表成功（单 40 验收阻塞 1）。 */
@@ -3095,7 +3105,9 @@ export async function hubListFishShops(
       && isValidStock(it.stock),
     )),
   );
-  if (!Array.isArray(res.data.shops) || res.data.shops.some((s) => !validShop(s))) {
+  if (!Array.isArray(res.data.shops) || res.data.shops.some((s) => !validShop(s))
+    || (opts?.strictMine && (!opts.mine || (res.data.scope !== undefined && res.data.scope !== 'mine')
+      || (res.data.total !== undefined && res.data.total !== res.data.shops.length)))) {
     return { ok: false, incomplete: true, shops: [], reason: 'INVALID_SHOPS_PAYLOAD' };
   }
   const towns = Array.isArray(res.data.towns)

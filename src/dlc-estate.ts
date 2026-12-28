@@ -71,6 +71,8 @@ export interface DlcShopState {
   lastSyncedAt?: string;
   hibernatedByDlc?: boolean;
   pendingSyncStatus?: 'open' | 'hibernating' | null;
+  /** 本次自动同步已尝试写入的店况版本。断线重试不能拿新版覆盖他处更新。 */
+  pendingSyncRevision?: string;
   /** 最近一次换业态时间戳（ms），用于 7 天冷却校验。 */
   lastTypeChangedAtMs?: number;
 }
@@ -277,7 +279,11 @@ export function normDlcEstateState(raw: unknown): DlcEstateState | undefined {
         ? { lastTypeChangedAtMs: rawShop.lastTypeChangedAtMs } : {}),
       ...(typeof rawShop.hibernatedByDlc === 'boolean' ? { hibernatedByDlc: rawShop.hibernatedByDlc } : {}),
       ...(rawShop.pendingSyncStatus === 'open' || rawShop.pendingSyncStatus === 'hibernating'
-        ? { pendingSyncStatus: rawShop.pendingSyncStatus }
+        ? {
+            pendingSyncStatus: rawShop.pendingSyncStatus,
+            ...(typeof rawShop.pendingSyncRevision === 'string' && /^[a-f0-9]{64}$/.test(rawShop.pendingSyncRevision)
+              ? { pendingSyncRevision: rawShop.pendingSyncRevision } : {}),
+          }
         : {}),
     },
     hibernatedJobBackup: jobBak,
@@ -318,6 +324,7 @@ export function hibernateDlcEstate(
     est.shop.status = 'hibernating';
     est.shop.hibernatedByDlc = true;
     est.shop.pendingSyncStatus = 'hibernating';
+    delete est.shop.pendingSyncRevision;
     est.shop.lastSyncedAt = iso;
   }
   if (typeof state.job?.id === 'string' && state.job.id.startsWith('dlc_')) {
@@ -437,6 +444,7 @@ export function resumeDlcEstate(
     est.shop.status = 'open';
     est.shop.hibernatedByDlc = false;
     est.shop.pendingSyncStatus = 'open';
+    delete est.shop.pendingSyncRevision;
     est.shop.lastSyncedAt = now.toISOString();
   }
   if (est.hibernatedJobBackup && (!state.job?.id || state.job.id === '')) {
