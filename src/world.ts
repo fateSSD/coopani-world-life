@@ -1,4 +1,5 @@
 import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
@@ -1411,6 +1412,8 @@ export class LifeWorld implements World {
   private sessionPollHumanAvoidanceMs = 0;
   /** 重扫/种子遇到无时点旧行：只记避让，不猜新接管、不改付款来源。 */
   private sessionPollNoPayableTime = false;
+  /** 工具/面板/tick 入口冻结的自主付款来源：跨 await 等待不因晚到消息或模式切换改判人工。 */
+  private readonly spendProvenance = new AsyncLocalStorage<{ idle: boolean }>();
 
   /**
    * 上一次 tick 跑起来的时刻（内存，不进存档）。
@@ -6636,6 +6639,10 @@ export class LifeWorld implements World {
   }
 
   private async tick(): Promise<void> {
+    return this.withSpendProvenance(() => this.tickCore());
+  }
+
+  private async tickCore(): Promise<void> {
     const now = this.now();
     if (this.shouldPumpSharedLease()) await this.pumpSharedLease(now).catch(() => {});
     if (existsSync(join(this.opts.dataDir, 'duo-coop-actions.json')) || this.state.duoCoopStateSeq || this.state.duoCoopQuarantine) {
@@ -8149,13 +8156,28 @@ export class LifeWorld implements World {
   }
 
   /**
+   * 在工具/面板/tick 共同入口、任何 await 之前冻结本次操作的付款来源；嵌套调用沿用最外层来源。
+   * 等待查单/新消息/切模式期间，已发起的自主操作只能保持自主并照常过护栏，不得被改判为人工放行。
+   */
+  private withSpendProvenance<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.spendProvenance.getStore()) return fn();
+    const source = this.captureSpendSource(this.now());
+    return this.spendProvenance.run({ idle: source.idle }, fn);
+  }
+
+  private spendProvenanceIdle(now: Date): boolean {
+    const frozen = this.spendProvenance.getStore();
+    return frozen ? frozen.idle : this.isInCuriosityIdleWindow(now);
+  }
+
+  /**
    * 在工具/自主操作发起处冻结来源：是否处于闲暇自主窗口、原授权日与原发起时点。
    * 之后所有异步等待（列表、/health、模式/并发时序）只能保留或收紧该来源，不得把原自主改成人工或改走无上限路。
    */
   private captureSpendSource(now: Date): { idle: boolean; dateKey: string; authAtMs: number } {
     const j = readJourney(this.opts.dataDir, now);
     const hm = herLocalMoment(j, now);
-    const idle = this.isInCuriosityIdleWindow(now);
+    const idle = this.spendProvenanceIdle(now);
     return { idle, dateKey: hm.dateKey, authAtMs: now.getTime() };
   }
 
@@ -8335,7 +8357,7 @@ export class LifeWorld implements World {
     | { ok: true; idle: false }
     | { ok: true; idle: true; dateKey: string; amountCents: number }
     | { ok: false; reason: string } {
-    if (!(amountYuan > 0) || !this.isInCuriosityIdleWindow(now)) return { ok: true, idle: false };
+    if (!(amountYuan > 0) || !this.spendProvenanceIdle(now)) return { ok: true, idle: false };
     const j = readJourney(this.opts.dataDir, now);
     const hm = herLocalMoment(j, now);
     const cfg = normalizeCuriosityConfig(this.cfg);
@@ -8364,7 +8386,7 @@ export class LifeWorld implements World {
     const j = readJourney(this.opts.dataDir, now);
     const hm = herLocalMoment(j, now);
     const reserveCents = Math.round(reserveYuan * 100);
-    if (!(reserveCents > 0) || !this.isInCuriosityIdleWindow(now)) {
+    if (!(reserveCents > 0) || !this.spendProvenanceIdle(now)) {
       return { ok: true, idle: false, dateKey: hm.dateKey };
     }
     normalizeCuriositySpendState(this.state as unknown as CuriositySpendStateSlice);
@@ -8389,7 +8411,7 @@ export class LifeWorld implements World {
     | { ok: true; idle: true; dateKey: string; amountCents: number; commit: (draft?: LifeState, opKey?: string) => void }
     | { ok: false; reason: string }
   ) {
-    if (!(amountYuan > 0) || !this.isInCuriosityIdleWindow(now)) {
+    if (!(amountYuan > 0) || !this.spendProvenanceIdle(now)) {
       return { ok: true, idle: false, commit: () => {} };
     }
     normalizeCuriositySpendState(this.state as unknown as CuriositySpendStateSlice);
@@ -8444,7 +8466,7 @@ export class LifeWorld implements World {
     | { ok: true; idle: true; dateKey: string; amountCents: number; reservationId: string }
     | { ok: false; reason: string }
   ) {
-    if (!(amountYuan > 0) || !this.isInCuriosityIdleWindow(now)) return { ok: true, idle: false };
+    if (!(amountYuan > 0) || !this.spendProvenanceIdle(now)) return { ok: true, idle: false };
     normalizeCuriositySpendState(this.state as unknown as CuriositySpendStateSlice);
     const j = readJourney(this.opts.dataDir, now);
     const hm = herLocalMoment(j, now);
@@ -9776,7 +9798,7 @@ export class LifeWorld implements World {
     const id = coopSaveIdentity(this.state, this.opts.dataDir);
     const hm = herLocalMoment(j, now);
     const strictHome = this.isStrictlyAtHome(j);
-    const idleWindow = this.isInCuriosityIdleWindow(now);
+    const idleWindow = this.spendProvenanceIdle(now);
     const trustedSource = opts?.trustedSource === true;
     return {
       now,
@@ -15091,7 +15113,7 @@ export class LifeWorld implements World {
     if (!this.cfg.dlcCareerAcademyEnabled) activeList = activeList.filter((t) => (t as ToolDef & { optionalDlc?: string }).optionalDlc !== 'career_phase3');
     return activeList.map((t) => ({
       ...t,
-      handler: async (args) => {
+      handler: async (args) => this.withSpendProvenance(async () => {
         const buying = t.name === 'life_buy';
         if (buying && this.purchaseBusy) return { text: '上一笔购买尚未完成，请稍后再试。' };
         if (buying) this.purchaseBusy = true;
@@ -15115,7 +15137,7 @@ export class LifeWorld implements World {
           if (changed) return patched as typeof out;
         }
         return out;
-      },
+      }),
     }));
   }
 
@@ -15466,7 +15488,7 @@ export class LifeWorld implements World {
         const actCityName = (effActPhase === 'staying' || effActPhase === 'traveling') && j.cityName.trim()
           ? j.cityName.trim()
           : this.town.name;
-        const idleWindow = this.isInCuriosityIdleWindow(now);
+        const idleWindow = this.spendProvenanceIdle(now);
         const plannedAct = ACTS[kindId];
         let actSpendReservation: { reservationId: string; originDateKey: string } | undefined;
         if (
@@ -20890,7 +20912,7 @@ export class LifeWorld implements World {
           const wsSpecs = this.getWorkshopCatalog().specialties;
           const rawInTrip = j.installed && (j.phase === 'traveling' || j.phase === 'staying');
           const rawTripId = j.tripId || (j.phase === 'traveling' ? (j.toName ? `to-${j.toName}` : '') : (j.cityId || j.cityName || ''));
-          const idleWindow = this.isInCuriosityIdleWindow(now);
+          const idleWindow = this.spendProvenanceIdle(now);
           const pickLow = String(pick ?? '').trim().toLowerCase();
           const specListForPick = specialtiesForCity(settledCity, undefined, wsSpecs);
           const preSpec = specListForPick.find(
@@ -21950,7 +21972,7 @@ export class LifeWorld implements World {
         const purchaseOwner = this.hubAuth?.petId ? `${this.activeHubUrl()}|${this.hubAuth.petId}` : '';
         const deliveryTxn = await this.runStateMutation(now, { expectedGeneration: generation, settle: false }, (draft) => {
           const whaleTrade = isRemote && tradeCurrencyUsed === 'whale';
-          const idleWindow = this.isInCuriosityIdleWindow(now);
+          const idleWindow = this.spendProvenanceIdle(now);
           let spendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           if (!whaleTrade && !prepaidOwn && idleWindow) {
             spendGuard = this.guardAutonomousSpend(price, now, 'life_buy');
@@ -24873,7 +24895,7 @@ export class LifeWorld implements World {
           const checkedCookChoices = validateIngredientChoicesForRecipe(request.recipe.ingredients, _rawIngredientChoices);
           if (!checkedCookChoices.ok) return { text: checkedCookChoices.reason };
           const plannedCookFuel = Math.max(0, Number(request.recipe.fuelCost) || 0);
-          const idleCookWindow = this.isInCuriosityIdleWindow(now);
+          const idleCookWindow = this.spendProvenanceIdle(now);
           const cookSpendKey = `cook_store:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
           let cookSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           let cookFuelReservation: { reservationId: string; dateKey: string } | undefined;
@@ -28982,6 +29004,10 @@ export class LifeWorld implements World {
   }
 
   private async panelInvoke(panel: string, method: string, args?: unknown): Promise<unknown> {
+    return this.withSpendProvenance(() => this.panelInvokeCore(panel, method, args));
+  }
+
+  private async panelInvokeCore(panel: string, method: string, args?: unknown): Promise<unknown> {
     const now = this.now();
     const j = readJourney(this.opts.dataDir, now);
     this.journey = j;

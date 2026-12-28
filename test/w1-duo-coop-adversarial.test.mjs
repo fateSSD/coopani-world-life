@@ -703,3 +703,191 @@ test('P1 业务硬核验：拼桌社交完食才加且第三餐不再加、城�
   assert.equal(ambig.code, 'COOP_GIFT_ITEM_AMBIGUOUS');
   assert.equal(stL.cookedDishes.reduce((s, d) => s + d.qty, 0), 3);
 });
+
+test('首次执行前缺当前库登记/缺 shared_leases 表：不能由旧 ACTIVE 文件推断，保留原票；恢复同库 ACTIVE 后只执行一次，已决重放不受影响', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-lease-unconfirmed-'));
+  const hubDir = mkdtempSync(join(tmpdir(), 'coop-lease-unconfirmed-hub-'));
+  const dbPath = join(hubDir, 'duo-hub.sqlite');
+  try {
+    const { st, id } = mkState('leaseUnconfirmed', { own: 300 });
+    st.duoCoopStateSeq = 0;
+    st.cookedDishes = [{
+      id: 'chosen', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 7,
+      foodGain: 30, funGain: 8, tier: 'chef', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString(),
+    }];
+    const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+    const env = envOf(id, { reqId: 'lu1', role: 'initiator', actionType: 'share_meal', amountCents: 0, leaseId: 'L1' });
+    const pa = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { dishName: '番茄鸡蛋汤', itemId: 'chosen' } }, ctx);
+    assert.equal(pa.ok, true, pa.reason);
+    const ticket = ticketFrom(id, 'out', 'opLeaseUnconfirmed', env, pa, { dishName: '番茄鸡蛋汤', itemId: 'chosen' });
+    const actionsPath = join(dir, 'duo-coop-actions.json');
+    writeFileSync(actionsPath, JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, updatedAtMs: NOW.getTime(), hubUuid: 'hub1', roomUuid: 'room1', roomGeneration: 1,
+      effectiveFloor: 0, reconcileHold: false, serviceDate: DATE, tickets: [ticket],
+      ackedTicketIds: [], ackedSeqs: [], ackedReceiptIds: [], ackedReceipts: [],
+    }));
+    assert.ok(writeDuoCoopGuardFile(dir, st, NOW.getTime()));
+    assert.ok(writeDuoCoopReceiptsFile(dir, st, NOW.getTime()));
+    const assertHeld = (label) => {
+      const res = processCoopActionsFile(st, dir, ctx);
+      assert.equal(res.hold, true, label + ' 应保守等待');
+      assert.equal(res.processed, 0, label);
+      assert.equal(res.receipts.length, 0, label + ' 不写拒绝回执/不推进 ACK');
+      assert.match(String(res.reason), /当前同库租约状态未能确认|缺当前库登记/, label + ' 明确提示更新/恢复同库：' + res.reason);
+      assert.equal(st.cookedDishes.find((d) => d.id === 'chosen')?.qty, 1, label + ' 不落资产');
+      assert.equal(Object.keys(st.duoCoopEscrow ?? {}).length, 0, label);
+      assert.equal(st.money.ownCash, 300, label + ' 不扣款');
+      assert.equal(st.duoCoopOutbox.filter((r) => r.ticketId === ticket.ticketId).length, 0, label + ' 不 ACK/不产生回执');
+    };
+    // 1) 连当前库登记（floors）都没有：旧 actions/lease 文件仍 ACTIVE 也不得推断放行
+    assertHeld('缺当前库登记');
+    assert.equal(existsSync(join(dir, 'duo-coop-save-floors.json')), false);
+    // 2) 库已登记但空库缺 shared_leases 表：同样不能按旧兼容放行
+    writeFileSync(join(dir, 'duo-coop-save-floors.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1,
+      saves: {
+        [`${id.saveInstanceId}:${id.saveGeneration}`]: {
+          saveInstanceId: id.saveInstanceId, saveGeneration: id.saveGeneration,
+          hubs: { hub1: { hubUuid: 'hub1', hubDir } },
+        },
+      },
+    }));
+    {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+      const emptyDb = new DatabaseSync(dbPath);
+      emptyDb.exec('CREATE TABLE unrelated (id TEXT)');
+      emptyDb.close();
+    }
+    assertHeld('缺 shared_leases 表');
+    // 3) 同库恢复 ACTIVE：原票首次执行一次，不重复
+    {
+      try { fs.unlinkSync(dbPath); } catch { /* ignore */ }
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+      const db = new DatabaseSync(dbPath);
+      db.exec('CREATE TABLE shared_leases (lease_id TEXT PRIMARY KEY, status TEXT NOT NULL)');
+      db.prepare('INSERT INTO shared_leases (lease_id, status) VALUES (?, ?)').run('L1', 'ACTIVE');
+      db.close();
+    }
+    const resumed = processCoopActionsFile(st, dir, ctx);
+    assert.equal(resumed.hold, false, resumed.reason);
+    assert.equal(resumed.processed, 1, resumed.reason);
+    assert.equal(st.cookedDishes.find((d) => d.id === 'chosen')?.qty ?? 0, 0);
+    assert.equal(Object.keys(st.duoCoopEscrow ?? {}).length, 1);
+    const escrowAfter = structuredClone(st.duoCoopEscrow);
+    // 4) 已决重放：即便同库登记再次缺失也按既有决定回放，不再扣菜/覆盖托管
+    fs.unlinkSync(join(dir, 'duo-coop-save-floors.json'));
+    const replay = processCoopActionsFile(st, dir, ctx);
+    assert.equal(replay.hold, false, replay.reason);
+    assert.deepEqual(st.duoCoopEscrow, escrowAfter);
+    assert.equal(st.cookedDishes.find((d) => d.id === 'chosen')?.qty ?? 0, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(hubDir, { recursive: true, force: true });
+  }
+});
+
+test('首次执行前缺当前库登记但本地已确切收到退租：保留正常拒绝 COOP_NO_ACTIVE_LEASE，不误判为待恢复', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-lease-local-dissolved-'));
+  try {
+    const { st, id } = mkState('leaseLocalDissolved', { own: 300 });
+    st.duoCoopStateSeq = 0;
+    st.cookedDishes = [{
+      id: 'chosen', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 7,
+      foodGain: 30, funGain: 8, tier: 'chef', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString(),
+    }];
+    const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+    const env = envOf(id, { reqId: 'ld1', role: 'initiator', actionType: 'share_meal', amountCents: 0, leaseId: 'L1' });
+    const pa = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { dishName: '番茄鸡蛋汤', itemId: 'chosen' } }, ctx);
+    assert.equal(pa.ok, true, pa.reason);
+    const ticket = ticketFrom(id, 'out', 'opLeaseLocalDissolved', env, pa, { dishName: '番茄鸡蛋汤', itemId: 'chosen' });
+    st.sharedLease = { ...st.sharedLease, status: 'DISSOLVED', active: false };
+    writeFileSync(join(dir, 'duo-coop-actions.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, updatedAtMs: NOW.getTime(), hubUuid: 'hub1', roomUuid: 'room1', roomGeneration: 1,
+      effectiveFloor: 0, reconcileHold: false, serviceDate: DATE, tickets: [ticket],
+      ackedTicketIds: [], ackedSeqs: [], ackedReceiptIds: [], ackedReceipts: [],
+    }));
+    assert.ok(writeDuoCoopGuardFile(dir, st, NOW.getTime()));
+    assert.ok(writeDuoCoopReceiptsFile(dir, st, NOW.getTime()));
+    const res = processCoopActionsFile(st, dir, ctx);
+    assert.equal(res.hold, false, res.reason);
+    assert.equal(res.processed, 1, res.reason);
+    assert.equal(res.receipts[0]?.status, 'rejected');
+    assert.equal(res.receipts[0]?.code, 'COOP_NO_ACTIVE_LEASE');
+    assert.equal(st.cookedDishes.find((d) => d.id === 'chosen')?.qty, 1);
+    assert.equal(Object.keys(st.duoCoopEscrow ?? {}).length, 0);
+    assert.equal(st.money.ownCash, 300);
+    assert.equal(st.duoCoopDecisions[`room1|1|opLeaseLocalDissolved|${id.saveInstanceId}|${id.saveGeneration}|out`], undefined, '未证实拒收不得写永久业务决定');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('旧版无 leaseId 票据不因新租约未知门禁扩大拦截；空目录/无协作文件保持无副作用', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-lease-legacy-'));
+  try {
+    const { st, id } = mkState('leaseLegacy', { own: 300 });
+    const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+    const empty = processCoopActionsFile(st, dir, ctx);
+    assert.equal(empty.hold, false);
+    assert.equal(empty.actionsFound, false);
+    const env = envOf(id, { reqId: 'old1', role: 'initiator', actionType: 'gift_roommate', amountCents: 0, leaseId: 'L1' });
+    const pa = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'initiator', preauthEnvelope: env, params: { giftKind: 'item', item: '番茄鸡蛋汤' } }, ctx);
+    assert.equal(pa.ok, true, pa.reason);
+    const legacyTicket = ticketFrom(id, 'out', 'opLegacyNoLease', env, pa, { giftKind: 'item', item: '番茄鸡蛋汤' });
+    legacyTicket.leaseId = '';
+    legacyTicket.preauthEnvelope = { ...legacyTicket.preauthEnvelope, leaseId: '' };
+    writeFileSync(join(dir, 'duo-coop-actions.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, updatedAtMs: NOW.getTime(), hubUuid: 'hub1', roomUuid: 'room1', roomGeneration: 1,
+      effectiveFloor: 0, reconcileHold: false, serviceDate: DATE, tickets: [legacyTicket],
+      ackedTicketIds: [], ackedSeqs: [], ackedReceiptIds: [], ackedReceipts: [],
+    }));
+    assert.ok(writeDuoCoopGuardFile(dir, st, NOW.getTime()));
+    assert.ok(writeDuoCoopReceiptsFile(dir, st, NOW.getTime()));
+    const res = processCoopActionsFile(st, dir, ctx);
+    assert.equal(res.hold, false, res.reason);
+    assert.equal(st.money.ownCash, 300);
+    assert.equal(Object.keys(st.duoCoopEscrow ?? {}).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('首次执行前缺当前库登记同样暂停目标方 in 票：不写回执/不落资产/不推进 ACK', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-lease-in-unconfirmed-'));
+  try {
+    const { st, id } = mkState('leaseInUnconfirmed', { partner: 'duoA', own: 300, allowance: 0 });
+    st.duoCoopStateSeq = 0;
+    st.vitals.food = 30;
+    const dish = { id: 'd1', recipeId: 'tomato_egg_soup', name: '番茄鸡蛋汤', qty: 1, unitCost: 7, foodGain: 30, funGain: 8, tier: 'chef', quality: 'good', qualityLabel: '良品', cookedAt: NOW.toISOString() };
+    const env = envOf(id, { reqId: 'in-le1', role: 'target', actionType: 'share_meal', amountCents: 0, leaseId: 'L1' });
+    const ctx = ctxOf(id, { authorizeSpend: createSafeSpendAuthorizer(st) });
+    const pa = requestCoopPreauth(st, { preauthKey: env.preauthKey, role: 'target', preauthEnvelope: env, params: { dishName: '番茄鸡蛋汤' } }, ctx);
+    assert.equal(pa.ok, true, pa.reason);
+    const ticket = ticketFrom(id, 'in', 'opInLeaseUnconfirmed', env, pa, { dishName: '番茄鸡蛋汤' },
+      { escrowPayload: { kind: 'cooked_dish', item: dish }, escrowDigest: 'd' });
+    writeFileSync(join(dir, 'duo-coop-actions.json'), JSON.stringify({
+      protocolVersion: 2, schemaVersion: 1, updatedAtMs: NOW.getTime(), hubUuid: 'hub1', roomUuid: 'room1', roomGeneration: 1,
+      effectiveFloor: 0, reconcileHold: false, serviceDate: DATE, tickets: [ticket],
+      ackedTicketIds: [], ackedSeqs: [], ackedReceiptIds: [], ackedReceipts: [],
+    }));
+    assert.ok(writeDuoCoopGuardFile(dir, st, NOW.getTime()));
+    assert.ok(writeDuoCoopReceiptsFile(dir, st, NOW.getTime()));
+    const before = structuredClone({
+      money: st.money, pantry: st.pantry, food: st.vitals.food, escrow: st.duoCoopEscrow, outbox: st.duoCoopOutbox,
+    });
+    const res = processCoopActionsFile(st, dir, ctx);
+    assert.equal(res.hold, true, res.reason);
+    assert.equal(res.processed, 0);
+    assert.equal(res.receipts.length, 0);
+    assert.match(String(res.reason), /当前同库租约状态未能确认|缺当前库登记/);
+    assert.deepEqual({
+      money: st.money, pantry: st.pantry, food: st.vitals.food,
+      escrow: Object.keys(st.duoCoopEscrow ?? {}).length, outbox: st.duoCoopOutbox,
+    }, {
+      money: before.money, pantry: before.pantry, food: before.food,
+      escrow: Object.keys(before.escrow ?? {}).length, outbox: before.outbox,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
