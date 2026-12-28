@@ -1928,6 +1928,30 @@ function buildHelperReport(
   return `${dayTag}帮手代管：${body}${costTag}。`;
 }
 
+/** 旧版缺 feedReserveCents 的已落盘委托：只能按原预占中超出原工钱的余量付饲料，无凭据按 0。 */
+function resolveNeighborErrandFeedBudgetCents(state: HelperHostState, pe: PendingFarmErrand | null | undefined, title?: string): number {
+  // 原单标题携带工作范围：0 牧明确不含喂食，原预占有余量也不得跨日扩喂。
+  if (typeof title === 'string' && title.trim()) {
+    const m = /\((\d+)\s*菜\s*(\d+)\s*牧/.exec(title);
+    if (m && Number(m[2]) === 0) return 0;
+  }
+  if (pe && typeof pe.feedReserveCents === 'number' && Number.isFinite(pe.feedReserveCents)) {
+    return Math.max(0, Math.round(pe.feedReserveCents));
+  }
+  const reservationId = typeof pe?.reservationId === 'string' ? pe.reservationId.trim() : '';
+  if (!reservationId) return 0;
+  const reservations = (state as unknown as { curiositySpendReservations?: Array<any> }).curiositySpendReservations;
+  const rec = Array.isArray(reservations) ? reservations.find((x) => x && x.reservationId === reservationId) : null;
+  if (!rec || (rec.status && rec.status !== 'active')) return 0;
+  const amount = Math.max(0, Math.round(Number(rec.amountCents) || 0));
+  const consumed = Math.max(0, Math.round(Number(rec.consumedCents) || 0));
+  const remaining = Number.isFinite(Number(rec.remainingCents))
+    ? Math.max(0, Math.round(Number(rec.remainingCents)))
+    : Math.max(0, amount - consumed);
+  const wageCents = Math.max(0, Math.round((Number(pe?.wage) || 0) * 100));
+  return Math.min(remaining, Math.max(0, amount - wageCents));
+}
+
 /** 登记已发到鱼市街的农牧邻里代管委托并托管预扣工钱。 */
 export function recordPostedNeighborErrand(
   state: HelperHostState,
@@ -1999,7 +2023,7 @@ export function applyNeighborErrandCompleted(
   state: HelperHostState,
   buyerPet: string,
   now: Date,
-  opts: { stallId?: string; mode?: Exclude<HelperMode, 'off'>; yieldBonuses?: HelperYieldBonuses } = {},
+  opts: { stallId?: string; mode?: Exclude<HelperMode, 'off'>; yieldBonuses?: HelperYieldBonuses; title?: string } = {},
 ): { ok: boolean; feedPaid: number; summary: string } {
   const pe = state.farmHelper.pendingErrand;
   const mode: Exclude<HelperMode, 'off'> = opts.mode ?? pe?.mode ?? (state.farmHelper.mode === 'full' ? 'full' : 'care');
@@ -2007,10 +2031,11 @@ export function applyNeighborErrandCompleted(
   const errandReservationId = pe?.reservationId;
   const errandOriginDateKey = pe?.originDateKey;
   const errandStallId = pe?.stallId ?? opts.stallId ?? '';
+  const feedBudgetCents = resolveNeighborErrandFeedBudgetCents(state, pe, opts.title);
   const step = runHelperTasksForDate(state, mode, now, {
     skipWage: true,
     yieldBonuses: opts.yieldBonuses,
-    ...(typeof pe?.feedReserveCents === 'number' ? { feedBudgetCents: pe.feedReserveCents } : {}),
+    feedBudgetCents,
   });
   state.farmHelper.pendingErrand = null;
   // 完成结算：实际发生的饲料费从原日总承诺预占里核销并记入原日桶，其余未消费部分释放（自喂/无需喂食时不扣）。
@@ -2056,14 +2081,16 @@ export function applyNeighborErrandCompleted(
 export function refundExpiredErrand(
   state: HelperHostState,
   now: Date,
-  opts: { force?: boolean; reason?: string; touchUpdatedAt?: boolean } = {},
+  opts: { force?: boolean; reason?: string; touchUpdatedAt?: boolean; deferLegacyErrandExpiry?: boolean } = {},
 ): { refunded: number; day: string; mode: Exclude<HelperMode, 'off'>; stallId: string } | null {
   const pe = state.farmHelper.pendingErrand;
   if (!pe) return null;
   const todayKey = fmtLocalDay(now);
   const expMs = Date.parse(pe.expiresAt);
   // 带原键的 Hub 委托必须等服务器终态或原子取消成功（force）；不得仅凭本地跨日/计时退占或另发新单。
-  const strictServerTerminal = Boolean(pe.requestKey) && pe.localAutoExpire !== true;
+  // Hub 下旧版已落盘的有号无键单同样待同号完成/过期通知或主动撤回，不在推进时先退已完成工钱。
+  const legacyRemotePending = opts.deferLegacyErrandExpiry === true && !pe.requestKey && pe.localAutoExpire !== true;
+  const strictServerTerminal = (Boolean(pe.requestKey) || legacyRemotePending) && pe.localAutoExpire !== true;
   const expired = !strictServerTerminal && (
     (Number.isFinite(expMs) && now.getTime() >= expMs) || pe.day !== todayKey
   );
@@ -2086,9 +2113,9 @@ export function refundExpiredErrand(
 export function runFarmHelperCatchup(
   state: HelperHostState,
   now: Date,
-  opts?: { yieldBonuses?: HelperYieldBonuses },
+  opts?: { yieldBonuses?: HelperYieldBonuses; deferLegacyErrandExpiry?: boolean },
 ): HelperRunSummary | null {
-  const expired = refundExpiredErrand(state, now);
+  const expired = refundExpiredErrand(state, now, { deferLegacyErrandExpiry: opts?.deferLegacyErrandExpiry === true });
   const refundedAmt = expired?.refunded ?? 0;
 
   if (state.farmHelper.mode === 'off') {
