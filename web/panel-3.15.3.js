@@ -1199,13 +1199,6 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-plot .pfill { height: 100%; border-radius: 999px; background: var(--cash-allow); }
 .lf-plot.ready .pfill { background: var(--action-farm); }
 .lf-plot .pact { display: flex; gap: 5px; flex-wrap: wrap; margin-top: auto; padding-top: 3px; }
-.lf-harvest-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 0; border-bottom: 1px dashed var(--border-soft); }
-.lf-harvest-row:last-child { border-bottom: 0; }
-.lf-harvest-main { flex: 1 1 160px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text-primary); overflow-wrap: anywhere; }
-.lf-harvest-name { font-weight: 600; }
-.lf-harvest-meta { flex: 0 1 auto; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-secondary); }
-.lf-harvest-meta .lf-cat-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.lf-harvest-time { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 表格、市集与搬家 */
 .lf-table-wrap { overflow-x: auto; width: 100%; margin-top: 6px; border: 1px solid var(--border-soft); border-radius: 9px; }
@@ -3778,15 +3771,6 @@ const HELP_TOPICS = Object.freeze({
       '随时可以点击「停雇」结束代管，不收违约金。',
     ],
   }),
-  career_recent_harvests: Object.freeze({
-    title: '最近收成与品质',
-    what: '记录最近 15 笔农牧收成的产物名称、份数、四档品质、来源与经手方式，方便收完入库后随时回看。',
-    how: [
-      '菜地收割、牧场采收蛋奶珍珠、出栏起塘，以及帮手或街坊代管自动收成后，都会按时间倒序自动记在这里。',
-      '产物品质分为普通、良品、精品、臻品四档，受农植/养殖熟练度与肥料/特种精料加成影响；同品质入库合堆后也能在这里核对刚才这批的品质。',
-      '默认展示最新 5 笔，超过 5 笔可点击下方折叠栏展开查看全部 15 笔记录。',
-    ],
-  }),
   growth_knowledge: Object.freeze({
     title: '六大学识与生疏状态',
     what: '展示厨艺、农牧、手作、音乐、艺术、通识六大领域的学识点数、积累进度、独立见识以及是否快生疏。',
@@ -4233,7 +4217,7 @@ const SECTION_HELP_CATALOG = Object.freeze({
   home_rooms: ['home_overview', 'home_pets', 'home_pet_sitter'],
   home_display: ['home_honor_cabinet', 'home_neighbor_collection', 'home_photo_wall', 'home_travel_corner'],
   home_market: ['home_furniture_market', 'home_overview'],
-  home_farm: ['career_estate_dlc', 'career_farm_plots', 'career_ranch_pens', 'career_recent_harvests', 'career_farm_helper'],
+  home_farm: ['career_estate_dlc', 'career_farm_plots', 'career_ranch_pens', 'career_farm_helper'],
   home_move: ['home_moves'],
   career_jobs: ['career_profile', 'career_city_featured', 'career_available_jobs', 'career_academy_school', 'career_academy_tools_leave', 'career_academy_shift'],
   career_workbenches: ['career_kitchen_recipes', 'career_studios'],
@@ -5310,65 +5294,6 @@ function renderFarmSection(farmSec, d, modal, runOp, fUi, rerender) {
           ranchCard.append(penGrid);
           if (idleHasAny) ranchCard.append(idleBar);
           farmSec.append(ranchCard);
-
-          // 最近收成（含四档中文品质、来源与经手方式）
-          const recentHarvests = Array.isArray(d.recentHarvests) ? d.recentHarvests : [];
-          const harvestCard = el('div', 'lf-card');
-          harvestCard.setAttribute('data-recent-harvests-card', '1');
-          const hvHead = el('div', 'lf-mkt-head');
-          hvHead.append(headingWithHelp('h3', '🌾 最近收成（含品质）', 'career_recent_harvests', modal));
-          if (recentHarvests.length) {
-            hvHead.append(el('span', 'lf-chip info', `近 ${recentHarvests.length} 笔`));
-          }
-          harvestCard.append(hvHead);
-          if (!recentHarvests.length) {
-            harvestCard.append(el('p', 'lf-muted', '暂无近期收成记录；菜地收割、牧场采收/起塘或帮手代收后，会在这里保留最近 15 笔产物与品质。'));
-          } else {
-            const HARVEST_SOURCE_LABEL = { farm: '菜地', ranch_collect: '牧场采收', ranch_harvest: '牧场出栏', pond: '鱼塘起塘' };
-            const HARVEST_ACTOR_LABEL = { pet: '桌宠亲收', user: '手动代劳', helper: '帮手代管', neighbor: '街坊代管' };
-            const HARVEST_QUALITY_LABEL = { common: '普通', good: '良品', fine: '精品', exquisite: '臻品' };
-            const buildHarvestRow = (rec) => {
-              const row = el('div', 'lf-harvest-row');
-              row.setAttribute('data-harvest-row', '1');
-              const qId = Object.prototype.hasOwnProperty.call(HARVEST_QUALITY_LABEL, rec.quality) ? rec.quality : 'common';
-              const qLabel = HARVEST_QUALITY_LABEL[qId];
-              const main = el('div', 'lf-harvest-main');
-              const pill = el('span', `lf-q-pill ${qId}`, qLabel);
-              pill.setAttribute('data-harvest-quality', qId);
-              main.append(pill, el('span', 'lf-harvest-name', `${rec.name || '农牧产出'}×${Math.max(1, Math.round(Number(rec.qty) || 1))}`));
-              if (rec.plotLabel && rec.plotLabel !== rec.name) {
-                main.append(el('span', 'lf-muted', `（${rec.plotLabel}）`));
-              }
-              const meta = el('div', 'lf-harvest-meta');
-              meta.append(el('span', 'lf-cat-pill', HARVEST_SOURCE_LABEL[rec.source] || '农牧'));
-              const actorTxt = rec.actor === 'neighbor' && rec.actorName
-                ? `街坊·${rec.actorName}`
-                : (HARVEST_ACTOR_LABEL[rec.actor] || '农牧收成');
-              meta.append(el('span', 'lf-cat-pill', actorTxt));
-              const ts = Number.isFinite(Date.parse(rec.at || '')) ? fmtLocal(rec.at, 'mdhm') : '';
-              if (ts) meta.append(el('span', 'lf-harvest-time', ts));
-              row.append(main, meta);
-              return row;
-            };
-            for (const rec of recentHarvests.slice(0, 5)) {
-              harvestCard.append(buildHarvestRow(rec));
-            }
-            if (recentHarvests.length > 5) {
-              const more = recentHarvests.slice(5, 15);
-              const moreFold = el('details', 'lf-fold');
-              moreFold.setAttribute('data-recent-harvests-fold', '1');
-              moreFold.style.marginTop = '6px';
-              const moreSum = el('summary', null, `查看更多收成（其余 ${more.length} 笔）`);
-              const moreHint = el('span', 'hint');
-              moreSum.append(moreHint);
-              const moreBody = el('div', null);
-              for (const rec of more) moreBody.append(buildHarvestRow(rec));
-              moreFold.append(moreSum, moreBody);
-              bindFoldState(moreFold, fUi.foldOpen, 'recentHarvests', moreHint, '点击展开', '点击收起');
-              harvestCard.append(moreFold);
-            }
-          }
-          farmSec.append(harvestCard);
 
           // 农牧帮手 / 邻里代管
           const helperCard = el('div', 'lf-card action-zone');

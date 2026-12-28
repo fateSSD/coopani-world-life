@@ -354,7 +354,7 @@ test('六店面板沿用原货源入口，缺目录不开放新增，旧货确�
   });
   world.host = makeHost();
   const base = structuredClone(await world.panelInvoke('career', 'snapshot'));
-  const mod = await import('../web/panel-3.15.3.js?shop-kind-ui');
+  const mod = await import('../web/panel-3.15.4.js?shop-kind-ui');
   const old = { id: 'drink', itemKind: 'drink', itemName: '原批拿铁', quality: 'good', unitPrice: 17, stock: 3, returnable: false };
   const items = [old, { ...old, id: 'dish', itemKind: 'main_meal', itemName: '现货拌面', returnable: true }];
   async function mount(shopType, overrides = {}, catalog = base.fishShopCatalog) {
@@ -535,7 +535,7 @@ test('UI-01~06: 摆摊与小店 B+A 视角切换、折叠展开、库存品类�
   const { doc } = makeDom();
   globalThis.document = doc;
   globalThis.window = { document: doc };
-  const panelMod = await import(`../web/panel-3.15.3.js?ui_ba=${Date.now()}`);
+  const panelMod = await import(`../web/panel-3.15.4.js?ui_ba=${Date.now()}`);
   const root = doc.createElement('div');
   doc.body.append(root);
 

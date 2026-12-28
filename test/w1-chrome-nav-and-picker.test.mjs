@@ -135,7 +135,7 @@ test('真无头 Chrome：无 ctx.onSelectTab 的 hash 路由、5 枚去看看、
   const snaps = await buildSnaps();
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
-    if (url.pathname === '/panel-3.15.3.js') {
+    if (url.pathname === '/panel-3.15.4.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
       res.end(panelCode);
       return;
@@ -173,7 +173,7 @@ test('真无头 Chrome：无 ctx.onSelectTab 的 hash 路由、5 枚去看看、
     }
     // 安装接近真实 Cortico 的 hash 路由（无 ctx.onSelectTab，无 initialSubTab 透传）
     await cdp.eval(`(async () => {
-      window.__mod = await import('/panel-3.15.3.js');
+      window.__mod = await import('/panel-3.15.4.js');
       window.__panels = window.__mod.default.panels;
       window.__unmount = null;
       window.__routerReject = false;
