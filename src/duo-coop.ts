@@ -1524,15 +1524,6 @@ export function applyCoopTicket(
   if (stage === 'out' || stage === 'in') {
     const execRole: CoopExecutorRole = stage === 'out' ? 'initiator' : 'target';
     const leaseId = String(ticket.leaseId ?? ticket.preauthEnvelope?.leaseId ?? '').trim();
-    const authLease = ctx.authoritativeHubLease;
-    if (authLease && authLease.leaseId === leaseId && authLease.status !== 'ACTIVE') {
-      if (backup) restoreStateInPlace(state, backup);
-      stateRef = state;
-      const unreadable = authLease.status === 'UNREADABLE';
-      throw new CoopAuthoritativeLeaseHold(unreadable
-        ? 'Hub 权威库暂时不可读，无法确认共享租约 ' + leaseId + ' 状态（非 ACTIVE 证据），暂停首次执行、不落资产/不实扣、不推进 ACK，原票保留待重试。'
-        : 'Hub 权威租约 ' + leaseId + ' 状态为 ' + authLease.status + '（非 ACTIVE），暂停首次执行，不落资产/不实扣、不推进 ACK。');
-    }
     const peer = execRole === 'initiator'
       ? String(ticket.preauthEnvelope?.targetDuoId ?? '')
       : String(ticket.preauthEnvelope?.initiatorDuoId ?? '');
@@ -1544,11 +1535,21 @@ export function applyCoopTicket(
     });
     if (!lv.ok) {
       // 失效/过期/不匹配租约属于未证实状态，不发车也不写永久业务拒收决定（合法租约恢复后可重投）。
+      // 本地已确切收到退租/失效证据时保留正常拒绝路径，不被权威库未知态误判成待恢复。
       if (backup) restoreStateInPlace(state, backup);
       stateRef = state;
       const rec = ticketBaseReceipt(ticket, ctx, 'rejected', { reason: lv.reason, code: lv.code });
       pushReceipt(state, rec);
       return { ok: false, receipt: rec, outcome: 'rejected', businessRejected: false, reason: lv.reason, code: lv.code };
+    }
+    const authLease = ctx.authoritativeHubLease;
+    if (authLease && authLease.leaseId === leaseId && authLease.status !== 'ACTIVE') {
+      if (backup) restoreStateInPlace(state, backup);
+      stateRef = state;
+      const unreadable = authLease.status === 'UNREADABLE';
+      throw new CoopAuthoritativeLeaseHold(unreadable
+        ? '当前同库租约状态未能确认（缺当前库登记/缺 shared_leases 表/库不可读），无法确认共享租约 ' + leaseId + ' 为 ACTIVE，暂停首次执行、不落资产/不实扣、不推进 ACK；请更新或恢复当前同库后重试，原票保留。'
+        : 'Hub 权威租约 ' + leaseId + ' 状态为 ' + authLease.status + '（非 ACTIVE），暂停首次执行，不落资产/不实扣、不推进 ACK。');
     }
     const pv = validateExecutionPreauth(state, ticket, execRole, saveId, saveGen, today);
     if (!pv.ok) {
@@ -2510,20 +2511,23 @@ function evaluateFreshHubLeaseInactive(
   ticket: any,
   currentHubUuid?: string,
 ): { leaseId: string; status: string } | null {
+  const stage = String(ticket?.stage ?? '');
+  if (stage !== 'out' && stage !== 'in') return null;
+  const leaseId = String(ticket?.leaseId ?? ticket?.preauthEnvelope?.leaseId ?? '').trim();
+  // 旧版无协作/无租约票据不扩拦；v2.4 租约票首次收付必须能从当前同库确认 ACTIVE。
+  if (!leaseId) return null;
+  const unconfirmed = (): { leaseId: string; status: string } => ({ leaseId, status: 'UNREADABLE' });
   try {
-    const stage = String(ticket?.stage ?? '');
-    if (stage !== 'out' && stage !== 'in') return null;
-    const leaseId = String(ticket?.leaseId ?? ticket?.preauthEnvelope?.leaseId ?? '').trim();
-    if (!leaseId) return null;
     const hubDirs = authorityHubDirsFromFloors(dataDir, currentHubUuid);
-    if (!hubDirs.length) return null;
+    // 缺当前库登记/当前 Hub 目录：不能由旧 actions/lease 文件推断仍 ACTIVE。
+    if (!hubDirs.length) return unconfirmed();
     const sqliteMod = (process as unknown as { getBuiltinModule?: (n: string) => any }).getBuiltinModule?.('node:sqlite');
     const DatabaseSync = sqliteMod?.DatabaseSync;
-    if (typeof DatabaseSync !== 'function') return null;
+    if (typeof DatabaseSync !== 'function') return unconfirmed();
     let unreadable = false;
     for (const hubDir of hubDirs) {
       const dbPath = join(hubDir, 'duo-hub.sqlite');
-      // 已登记当前权威库路径暂失（目录改名/未挂载等）：无法确认租约 ACTIVE，保留原票暂停重试；从未登记的纯文件桥 hubDirs 为空不触发。
+      // 已登记当前权威库路径暂失（目录改名/未挂载等）：无法确认租约 ACTIVE，保留原票暂停重试。
       if (!existsSync(dbPath)) { unreadable = true; continue; }
       let db: any = null;
       try {
@@ -2532,9 +2536,8 @@ function evaluateFreshHubLeaseInactive(
         try {
           const row = db.prepare('SELECT status FROM shared_leases WHERE lease_id = ?').get(leaseId) as any;
           status = row && typeof row.status === 'string' ? row.status : '';
-        } catch (e) {
-          // 旧库无 shared_leases 表：保持旧兼容；其它读取错误视为无法取得有效租约证据。
-          if (/no such table/i.test(String((e as Error)?.message ?? e))) continue;
+        } catch {
+          // 空库缺 shared_leases 表等同样属于无法确认当前同库 ACTIVE，不再按旧兼容放行。
           unreadable = true;
           continue;
         }
@@ -2545,9 +2548,9 @@ function evaluateFreshHubLeaseInactive(
         try { db?.close?.(); } catch { /* ignore */ }
       }
     }
-    return unreadable ? { leaseId, status: 'UNREADABLE' } : null;
+    return unreadable ? unconfirmed() : null;
   } catch {
-    return null;
+    return unconfirmed();
   }
 }
 
