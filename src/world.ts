@@ -2175,43 +2175,54 @@ export class LifeWorld implements World {
     mutator: (draft: LifeState) => T,
   ): Promise<T & { errorCode?: string; text?: string }> {
     type TxResult = T & { errorCode?: string; text?: string };
-    return this.runStateWrite(async () => {
-      const stale = (): TxResult =>
-        ({ ok: false, errorCode: 'STATE_CLEARED', text: '生活档案刚刚被清理，本次操作已取消。' }) as TxResult;
-      const isStale = (): boolean => opts.expectedGeneration !== undefined && opts.expectedGeneration !== this.stateGeneration;
-      /* 排队与结算各跨一次 await：两处之后档案都可能已被 clear() 换代，旧请求不得执行、不得提交进新档案。 */
+    const stale = (): TxResult =>
+      ({ ok: false, errorCode: 'STATE_CLEARED', text: '生活档案刚刚被清理，本次操作已取消。' }) as TxResult;
+    const isStale = (): boolean => opts.expectedGeneration !== undefined && opts.expectedGeneration !== this.stateGeneration;
+    return (async (): Promise<TxResult> => {
+      /* 结算必须在进入 stateWriteChain 之前完成（统一锁序 settleFlight → stateWriteChain），避免 pumpDuoCoop 重入自锁及并发 AB-BA 互锁。 */
       if (isStale()) return stale();
-      if (opts.settle) await this.settleBeforeTool(now, opts.skipShopSync ? { skipShopSync: true } : undefined);
-      if (isStale()) return stale();
-      /* 以下提交段纯同步、零 await：失败同步还原快照，并发的其它写入不受影响。 */
-      const backup = structuredClone(this.state);
-      let res: T;
-      try {
-        res = mutator(this.state);
-      } catch (e) {
-        this.state = backup;
-        this.log?.warn(`模拟鱼生：展柜草稿事务执行失败 ${(e as Error).message}`);
-        return { ok: false, errorCode: 'MUTATION_FAILED', reason: '这次整理没成功，存档未改动。', text: '这次整理没成功，存档未改动。' } as TxResult;
+      if (opts.settle) {
+        try {
+          await this.settleBeforeTool(now, opts.skipShopSync ? { skipShopSync: true } : undefined);
+        } catch (e) {
+          if (isStale()) return stale();
+          throw e;
+        }
+        if (isStale()) return stale();
       }
-      if (!res.ok) {
-        this.state = backup;
+      return this.runStateWrite(async () => {
+        /* 排队跨一次 await：入队期间档案仍可能被 clear() 换代，旧请求不得执行、不得提交进新档案。 */
+        if (isStale()) return stale();
+        /* 以下提交段纯同步、零 await：失败同步还原快照，并发的其它写入不受影响。 */
+        const backup = structuredClone(this.state);
+        let res: T;
+        try {
+          res = mutator(this.state);
+        } catch (e) {
+          this.state = backup;
+          this.log?.warn(`模拟鱼生：展柜草稿事务执行失败 ${(e as Error).message}`);
+          return { ok: false, errorCode: 'MUTATION_FAILED', reason: '这次整理没成功，存档未改动。', text: '这次整理没成功，存档未改动。' } as TxResult;
+        }
+        if (!res.ok) {
+          this.state = backup;
+          return res;
+        }
+        try {
+          this.persistState(this.state);
+        } catch (e) {
+          this.state = backup;
+          this.log?.warn(`模拟鱼生：展柜草稿事务落盘失败 ${(e as Error).message}；原存档零变更`);
+          const msg = '存档写入失败，这次整理没有生效，请稍后重试。';
+          return { ...res, ok: false, errorCode: 'SAVE_FAILED', reason: msg, text: msg } as TxResult;
+        }
+        this.stateSaveDirty = false;
+        if (!opts.skipBroadcast) this.emitLifeBroadcast(now);
+        this.flushPendingWhaleLedger();
+        this.flushPendingCashLedger();
+        void this.flushPendingUsageReports(now);
         return res;
-      }
-      try {
-        this.persistState(this.state);
-      } catch (e) {
-        this.state = backup;
-        this.log?.warn(`模拟鱼生：展柜草稿事务落盘失败 ${(e as Error).message}；原存档零变更`);
-        const msg = '存档写入失败，这次整理没有生效，请稍后重试。';
-        return { ...res, ok: false, errorCode: 'SAVE_FAILED', reason: msg, text: msg } as TxResult;
-      }
-      this.stateSaveDirty = false;
-      if (!opts.skipBroadcast) this.emitLifeBroadcast(now);
-      this.flushPendingWhaleLedger();
-      this.flushPendingCashLedger();
-      void this.flushPendingUsageReports(now);
-      return res;
-    });
+      });
+    })();
   }
 
   /** 展柜/珍藏角变更后的即时心情重算（草稿内执行）。 */
@@ -26689,8 +26700,8 @@ export class LifeWorld implements World {
         const actionRaw = String(args?.action ?? 'inspect').trim();
         const allowed: JourneyUnpackAction[] = ['inspect', 'display_cabinet', 'pin_photo', 'archive_note', 'unpack_specialty'];
         if (actionRaw === 'inspect') {
+          await this.settleBeforeTool(now);
           return this.runStateWrite(async () => {
-            await this.settleBeforeTool(now);
             if (!this.cfg.dlcCompanionEnabled) {
               return { ok: false, errorCode: 'DLC_DISABLED', text: '二期扩展未开启，无法拆箱归途带回队列。', queue: [] };
             }
@@ -27941,8 +27952,8 @@ export class LifeWorld implements World {
           if (!res.ok) return { text: res.text ?? '这次没能使用该成品。' };
           return { text: res.text };
         }
+        await this.settleBeforeTool(now);
         return this.runStateWrite(async () => {
-          await this.settleBeforeTool(now);
           const generation = this.stateGeneration;
           const cleared = () => ({ text: '生活档案刚刚被清理，本次操作已取消。' });
           const merged = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
