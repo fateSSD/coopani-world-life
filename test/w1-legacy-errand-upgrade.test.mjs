@@ -308,6 +308,11 @@ test('旧 Hub 有号无键单清 hubUrl/townUrl 后热切/冷启 life_status 不
       assert.equal(s.book.some((x) => x[0] === 'farm_errand_refund'), false);
       assert.equal(s.water[0] === '' || s.water[0] === DAY, true, '未恢复原服前不得凭 ID 形态主动履约/付款');
       assert.deepEqual(s.pens, [[DAY, 1]]);
+      // 清服状态发新委托：不得把可信旧原号当本地过期单退掉或改挂
+      const post = await env.tool('estate', { domain: 'ranch', action: 'post_errand', helper_mode: 'care' });
+      assert.match(String(post.text ?? post.reason ?? ''), /未结清|已经挂着/);
+      assert.equal(env.snap().pe?.stallId, ID);
+      assert.equal(env.snap().own, 50);
       // 恢复原服同身份收同号完成通知：只履约一次
       env.world.opts.cfg.hubUrl = HUB;
       env.pushCompleted(ID);
