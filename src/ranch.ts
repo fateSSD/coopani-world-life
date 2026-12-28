@@ -8,10 +8,10 @@
 import {
   addPantryItem, consumePantryByIngredient, farmLocalDateKey, farmPlotView, findFertilizer, findSeed, pantryCountByIds,
   formatEstateRemaining, formatEstateProgressPct,
-  rollProduceQuality,
-  type FarmHomeTier, type FarmState, type IngredientKind, type PantryItem,
+  rollProduceQuality, pushRecentHarvest, formatHarvestItemsWithQuality,
+  type FarmHomeTier, type FarmState, type IngredientKind, type PantryItem, type RecentHarvestRecord,
 } from './farm.ts';
-import { applyYieldBonus } from './town-life.ts';
+import { applyYieldBonus, type OutputQualityId } from './town-life.ts';
 import { addKnowledgeProgress, refreshKnowledgeDomainActivity, type KnowledgeSystemState } from './knowledge.ts';
 import { addCoreProficiency, isDlcEstateFrozen, type CoreProficiency, type DlcEstateState } from './dlc-estate.ts';
 import { creditWallet, debitWallet, reconcileExternalCashMutation, syncCashMirror, type MoneyState } from './wallet.ts';
@@ -531,6 +531,7 @@ export interface RanchHostState {
   dlcEstate?: DlcEstateState;
   coreProficiency?: CoreProficiency;
   pantry: PantryItem[];
+  recentHarvests?: RecentHarvestRecord[];
   tellable: { id: string; text: string; at: string; said: boolean }[];
   moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
   updatedAt: string;
@@ -1081,7 +1082,7 @@ export function applyCollectRanch(
   penId: string,
   now: Date,
   opts: { byUser?: boolean; yieldBonus?: number } = {},
-): { ok: boolean; reason?: string; collected: { name: string; qty: number }[]; totalQty: number } {
+): { ok: boolean; reason?: string; collected: { name: string; qty: number; quality: OutputQualityId; qualityLabel: string }[]; totalQty: number } {
   if (!state.ranch.pens.length) {
     return { ok: false, reason: '还没有在养的动物，先去放养土鸡或奶牛吧。', collected: [], totalQty: 0 };
   }
@@ -1147,7 +1148,7 @@ export function applyCollectRanch(
     return { ok: false, reason: '眼下还没有积攒出可收的鲜鸡蛋或鲜牛奶，过一天再来看看。', collected: [], totalQty: 0 };
   }
 
-  const collected: { name: string; qty: number }[] = [];
+  const collected: { name: string; qty: number; quality: OutputQualityId; qualityLabel: string }[] = [];
   let totalQty = 0;
   for (const { pen, view } of candidates) {
     const def = findAnimal(pen.animalId);
@@ -1172,13 +1173,24 @@ export function applyCollectRanch(
       quality: rollQ.quality,
       qualityLabel: rollQ.qualityLabel,
     });
+    pushRecentHarvest(state, {
+      at: now.toISOString(),
+      source: 'ranch_collect',
+      plotLabel: pen.name,
+      itemId: def.cycleProductId,
+      name: def.cycleProductName,
+      qty,
+      quality: rollQ.quality,
+      qualityLabel: rollQ.qualityLabel,
+      actor: opts.byUser ? 'user' : 'pet',
+    });
     pen.lastCollectedAt = now.toISOString();
     pen.fedCycleBonus = false;
-    collected.push({ name: def.cycleProductName, qty });
+    collected.push({ name: def.cycleProductName, qty, quality: rollQ.quality, qualityLabel: rollQ.qualityLabel });
     totalQty += qty;
   }
 
-  const sumStr = collected.map((c) => `${c.name}×${c.qty}`).join('、');
+  const sumStr = formatHarvestItemsWithQuality(collected);
   if (!opts.byUser) {
     addCoreProficiency(state, 'ranch', collected.length * 1.5, collected.length * 0.2);
     if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
@@ -1201,7 +1213,7 @@ export function applyHarvestRanch(
   penId: string,
   now: Date,
   opts: { byUser?: boolean; ranchYieldBonus?: number; fishYieldBonus?: number } = {},
-): { ok: boolean; reason?: string; harvested: { name: string; qty: number }[]; totalQty: number; messages?: string[] } {
+): { ok: boolean; reason?: string; harvested: { name: string; qty: number; quality: OutputQualityId; qualityLabel: string }[]; totalQty: number; messages?: string[] } {
   if (!state.ranch.pens.length) {
     return { ok: false, reason: '养殖栏位眼下都空着呢。', harvested: [], totalQty: 0 };
   }
@@ -1245,7 +1257,7 @@ export function applyHarvestRanch(
     };
   }
 
-  const harvested: { name: string; qty: number }[] = [];
+  const harvested: { name: string; qty: number; quality: OutputQualityId; qualityLabel: string }[] = [];
   const messages: string[] = [];
   let totalQty = 0;
   const harvestedIds = new Set<string>();
@@ -1274,14 +1286,26 @@ export function applyHarvestRanch(
       quality: rollQ.quality,
       qualityLabel: rollQ.qualityLabel,
     });
+    pushRecentHarvest(state, {
+      at: now.toISOString(),
+      source: pen.group === 'fish' ? 'pond' : 'ranch_harvest',
+      plotLabel: def.name,
+      itemId: def.harvestProductId,
+      name: def.harvestProductName,
+      qty,
+      quality: rollQ.quality,
+      qualityLabel: rollQ.qualityLabel,
+      actor: opts.byUser ? 'user' : 'pet',
+    });
     const style = def.harvestStyle ?? (pen.group === 'fish' ? 'pond_net' : 'coop_exchange');
+    const itemDesc = `${def.harvestProductName}[${rollQ.qualityLabel}]×${qty}`;
     const styleMsg = style === 'coop_exchange'
-      ? `满龄的「${def.name}」已由城里合作社的冷链车队稳妥接走，按约定结算回 ${def.harvestProductName}×${qty}，冷鲜食材已直接入储物篮。`
+      ? `满龄的「${def.name}」已由城里合作社的冷链车队稳妥接走，按约定结算回 ${itemDesc}，冷鲜食材已直接入储物篮。`
       : style === 'pond_net'
-        ? `在鱼塘收网起塘，收获了新鲜的 ${def.harvestProductName}×${qty}，放进了储物篮。`
-        : `完成本轮温和采收，收好了 ${def.harvestProductName}×${qty} 放进储物篮，小家伙也妥善安置好了。`;
+        ? `在鱼塘收网起塘，收获了新鲜的 ${itemDesc}，放进了储物篮。`
+        : `完成本轮温和采收，收好了 ${itemDesc} 放进储物篮，小家伙也妥善安置好了。`;
     messages.push(styleMsg);
-    harvested.push({ name: def.harvestProductName, qty });
+    harvested.push({ name: def.harvestProductName, qty, quality: rollQ.quality, qualityLabel: rollQ.qualityLabel });
     totalQty += qty;
     harvestedIds.add(pen.id);
   }
@@ -1292,7 +1316,7 @@ export function applyHarvestRanch(
   }
   if (!opts.byUser) state.fitness = Math.min(100, Math.max(5, (state.fitness ?? 25) + 0.3));
 
-  const sumStr = harvested.map((h) => `${h.name}×${h.qty}`).join('、');
+  const sumStr = formatHarvestItemsWithQuality(harvested);
   state.moodlets = state.moodlets.filter((m) => m.source !== 'ranch-harvest');
   state.moodlets.push({
     id: `m-rh-${now.getTime().toString(36)}`,
@@ -1677,10 +1701,14 @@ function runHelperTasksForDate(
   state: HelperHostState,
   mode: Exclude<HelperMode, 'off'>,
   dayDate: Date,
-  opts: { skipWage: boolean; yieldBonuses?: HelperYieldBonuses; feedBudgetCents?: number },
+  opts: { skipWage: boolean; yieldBonuses?: HelperYieldBonuses; feedBudgetCents?: number; actor?: 'helper' | 'neighbor'; actorName?: string },
 ): HelperDayStep {
   const dayKey = fmtLocalDay(dayDate);
   const nowMs = dayDate.getTime();
+  const actor: 'helper' | 'neighbor' = opts.actor === 'neighbor' ? 'neighbor' : 'helper';
+  const actorName = actor === 'neighbor' && typeof opts.actorName === 'string' && opts.actorName.trim()
+    ? opts.actorName.trim().slice(0, 24)
+    : undefined;
   const collectedItems = new Map<string, number>();
   const harvestedItems = new Map<string, number>();
 
@@ -1785,9 +1813,22 @@ function runHelperTasksForDate(
       quality: rollQ.quality,
       qualityLabel: rollQ.qualityLabel,
     });
+    pushRecentHarvest(state, {
+      at: dayDate.toISOString(),
+      source: 'ranch_collect',
+      plotLabel: pen.name,
+      itemId: def.cycleProductId,
+      name: def.cycleProductName,
+      qty,
+      quality: rollQ.quality,
+      qualityLabel: rollQ.qualityLabel,
+      actor,
+      ...(actorName ? { actorName } : {}),
+    });
     pen.lastCollectedAt = dayDate.toISOString();
     pen.fedCycleBonus = false;
-    collectedItems.set(def.cycleProductName, (collectedItems.get(def.cycleProductName) ?? 0) + qty);
+    const colKey = `${def.cycleProductName}[${rollQ.qualityLabel}]`;
+    collectedItems.set(colKey, (collectedItems.get(colKey) ?? 0) + qty);
   }
 
   // 4) 全托管模式：收割成熟蔬菜与起塘成熟鱼塘（绝不擅自出栏产蛋产奶的鸡牛）
@@ -1821,7 +1862,19 @@ function runHelperTasksForDate(
         quality: rollQ.quality,
         qualityLabel: rollQ.qualityLabel,
       });
-      harvestedItems.set(plot.name, (harvestedItems.get(plot.name) ?? 0) + qty);
+      pushRecentHarvest(state, {
+        at: dayDate.toISOString(),
+        source: 'farm',
+        itemId: plot.seedId,
+        name: plot.name,
+        qty,
+        quality: rollQ.quality,
+        qualityLabel: rollQ.qualityLabel,
+        actor,
+        ...(actorName ? { actorName } : {}),
+      });
+      const harVegKey = `${plot.name}[${rollQ.qualityLabel}]`;
+      harvestedItems.set(harVegKey, (harvestedItems.get(harVegKey) ?? 0) + qty);
       vegHarvested = true;
     }
     state.farm.plots = keepPlots;
@@ -1863,7 +1916,20 @@ function runHelperTasksForDate(
         quality: rollQ.quality,
         qualityLabel: rollQ.qualityLabel,
       });
-      harvestedItems.set(defUse.harvestProductName, (harvestedItems.get(defUse.harvestProductName) ?? 0) + qty);
+      pushRecentHarvest(state, {
+        at: dayDate.toISOString(),
+        source: 'pond',
+        plotLabel: defUse.name,
+        itemId: defUse.harvestProductId,
+        name: defUse.harvestProductName,
+        qty,
+        quality: rollQ.quality,
+        qualityLabel: rollQ.qualityLabel,
+        actor,
+        ...(actorName ? { actorName } : {}),
+      });
+      const harFishKey = `${defUse.harvestProductName}[${rollQ.qualityLabel}]`;
+      harvestedItems.set(harFishKey, (harvestedItems.get(harFishKey) ?? 0) + qty);
     }
     state.ranch.pens = keepPens;
   }
@@ -2041,6 +2107,8 @@ export function applyNeighborErrandCompleted(
     skipWage: true,
     yieldBonuses: opts.yieldBonuses,
     feedBudgetCents,
+    actor: 'neighbor',
+    actorName: buyerPet || '街坊',
   });
   state.farmHelper.pendingErrand = null;
   // 完成结算：实际发生的饲料费从原日总承诺预占里核销并记入原日桶，其余未消费部分释放（自喂/无需喂食时不扣）。

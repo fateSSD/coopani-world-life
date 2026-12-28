@@ -189,7 +189,7 @@ test('UI-V2.2 1) 导航收敛为 6 项 + schedule 兼容 + career->farm 兼容 +
   }
 });
 
-test('UI-V2.2 2) 汇总 ? 抽屉：每页 1 按钮、64 词条全收录、Esc/遮罩/关闭与焦点恢复', async () => {
+test('UI-V2.2 2) 汇总 ? 抽屉：每页 1 按钮、65 词条全收录、Esc/遮罩/关闭与焦点恢复', async () => {
   const { world, dir } = mkWorld({ dlcCompanionEnabled: true, dlcCareerEnabled: true });
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -197,7 +197,7 @@ test('UI-V2.2 2) 汇总 ? 抽屉：每页 1 按钮、64 词条全收录、Esc/�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    assert.equal(Object.keys(HELP_TOPICS).length, 64);
+    assert.equal(Object.keys(HELP_TOPICS).length, 65);
     const snap = await world.panelInvoke('now', 'snapshot', []);
     const root = doc.createElement('div');
     await panels.now.mount({ root, language: 'zh', invoke: async () => snap, timeout: () => 0 });
@@ -208,7 +208,7 @@ test('UI-V2.2 2) 汇总 ? 抽屉：每页 1 按钮、64 词条全收录、Esc/�
     assert.equal(modal.hidden, false);
     assert.equal(modal.attrs['data-help-drawer'], 'now_overview');
     const dirItems = findAll(modal, (n) => Boolean(n.attrs?.['data-help-dir-item']));
-    assert.equal(dirItems.length, 64, '64 个帮助词条应全部可在抽屉目录点击查阅');
+    assert.equal(dirItems.length, 65, '65 个帮助词条应全部可在抽屉目录点击查阅');
     doc.dispatchDoc('keydown', { key: 'Escape' });
     assert.equal(modal.hidden, true);
     assert.equal(doc.activeElement, triggers[0], 'Esc 关闭后焦点应恢复至 ? 按钮');

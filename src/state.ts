@@ -96,9 +96,11 @@ import {
   FERTILIZER_CATALOG, findFertilizer, applyFertilizePlot,
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_SIGNUP_FEE, LEASE_MONTHLY_RENT,
   SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
-  freshFarm, normFarm, normPantry, normCookedDishes, addCookedDish, cookedDishCount, consumeCookedDish,
+  freshFarm, normFarm, normPantry, normRecentHarvests, pushRecentHarvest, formatHarvestItemsWithQuality, RECENT_HARVESTS_CAP,
+  normCookedDishes, addCookedDish, cookedDishCount, consumeCookedDish,
   normStallRecords, normPendingStallPosts, normSettledDeals,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
+  RECENT_HARVESTS_CAP, pushRecentHarvest, normRecentHarvests, formatHarvestItemsWithQuality,
   consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, rollProduceQuality, findStallSingleQuality,
   planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
   applyPlant, applyWater, applyHarvest, settleFarmMoisture, applyRentFarm, applyUnrentFarm,
@@ -106,6 +108,7 @@ import {
   inferStallCategory, isProduceItemName, resolveCanonicalStallCategory, evaluateStallPlan, calcBatchListingEnergy,
   addSpecialtyItem,
   type FertilizerDef, type FarmState, type FarmPlot, type FarmPlotView, type PantryItem, type CookedDishItem,
+  type HarvestSource, type HarvestActor, type RecentHarvestRecord,
   type IngredientKind, type StallCategory, type StallRecord, type StallPlanResult, type SeedDef,
   type StallReturnItem, type PendingStallPost, type ConsumedPantryDetail, type PantryConsumptionPlan, type PlannedPantryConsumption,
   type FailedPantryPlan, type FailedPantryPlanCandidate, type RecipeIngredientNeed,
@@ -272,6 +275,7 @@ export type {
   SolarTermInfo, StreetWindow, MarketItem, OutputQualityId, WorkOutputItem,
   EquipMaintainRule, SpecialtyDef,
   FertilizerDef, FarmState, FarmPlot, FarmPlotView, PantryItem, CookedDishItem, IngredientKind,
+  HarvestSource, HarvestActor, RecentHarvestRecord,
   StallCategory, StallRecord, StallPlanResult, SeedDef,
   SpecialFeedDef, AnimalGroup, AnimalDef, RanchPen, RanchState, RanchPenView,
   HelperMode, FarmHelperState, HelperRunSummary,
@@ -297,6 +301,7 @@ export {
   HOME_FARM_SLOTS, LEASE_PLOT_COUNT, LEASE_SIGNUP_FEE, LEASE_MONTHLY_RENT,
   SEEDS, STALL_CATEGORY_LABEL, STALL_RULES_GUIDE,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
+  RECENT_HARVESTS_CAP, pushRecentHarvest, normRecentHarvests, formatHarvestItemsWithQuality,
   consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, rollProduceQuality, findStallSingleQuality,
   planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
   addCookedDish, cookedDishCount, consumeCookedDish,
@@ -720,6 +725,8 @@ interface FarmChore {
   doneCount: number;
   steps: Array<{ targetId: string; label: string; doneAtMs: number; done: boolean; payload?: Record<string, unknown> }>;
   summaryLines: string[];
+  /** 本次收割/采收产物（含中文品质），用于完工回执展示。 */
+  harvestedLines?: string[];
   /** 仅用于本次结算的中断回执，活动随即清空。 */
   stopReason?: string;
 }
@@ -1197,6 +1204,8 @@ export interface LifeState {
   farmHelper: FarmHelperState;
   /** 食材储物篮（自产收成、养殖肉蛋奶鱼与买回来的鲜蔬，下厨/摆摊共用）。 */
   pantry: PantryItem[];
+  /** 最近农牧收成记录（有界持久化，最多 15 笔，含品质与来源）。 */
+  recentHarvests?: RecentHarvestRecord[];
   /** 已做好的成品菜格（可直接热吃或挂鱼市街料理摊）。 */
   cookedDishes: CookedDishItem[];
   /** 本地摆摊台账（记录挂摊单价与已扣成本，用于成交入账兜底与面板展示）。 */
@@ -2517,6 +2526,7 @@ export function freshState(now: Date = new Date()): LifeState {
     ranch: freshRanch(),
     farmHelper: freshFarmHelper(),
     pantry: [],
+    recentHarvests: [],
     cookedDishes: [],
     stallRecords: [],
     stallBooth: { tier: 'free', expiresAt: '' },
@@ -3270,6 +3280,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     ranch: normRanch(s.ranch),
     farmHelper: normFarmHelper(s.farmHelper),
     pantry: normPantry(s.pantry),
+    recentHarvests: normRecentHarvests(s.recentHarvests),
     cookedDishes: normCookedDishes(s.cookedDishes),
     stallRecords: normStallRecords(s.stallRecords, now.getTime()),
     stallBooth: normStallBooth(s.stallBooth, now.getTime()),
@@ -3790,6 +3801,9 @@ function normFarmChore(c: FarmChore | undefined, from: number, until: number): F
     domain: c.domain, op: c.op, steps, totalCount: steps.length,
     doneCount: Math.min(settled, Math.max(0, Math.floor(Number(c.doneCount) || 0))),
     summaryLines: Array.isArray(c.summaryLines) ? c.summaryLines.filter((l) => typeof l === 'string') : [],
+    ...(Array.isArray(c.harvestedLines) && c.harvestedLines.length
+      ? { harvestedLines: c.harvestedLines.filter((l) => typeof l === 'string' && l.trim().length > 0).slice(-30) }
+      : {}),
   };
 }
 
@@ -5245,10 +5259,12 @@ export function beginFarmChore(
 
 export function choreSummary(chore: FarmChore): string {
   const unit = chore.domain === 'farm' ? '块' : '栏';
-  return `${chore.stopReason ?? ''}已照顾 ${chore.doneCount} ${unit}，未照顾 ${chore.totalCount - chore.doneCount} ${unit}保持原样。`;
+  const base = `${chore.stopReason ?? ''}已照顾 ${chore.doneCount} ${unit}，未照顾 ${chore.totalCount - chore.doneCount} ${unit}保持原样。`;
+  const got = (chore.harvestedLines ?? []).filter(Boolean);
+  return got.length ? `${base}收获：${got.join('、')}。` : base;
 }
 
-function applyChoreStep(state: LifeState, chore: FarmChore, step: ChoreStep): { ok: boolean; reason?: string; paid?: number; skipped?: boolean } {
+function applyChoreStep(state: LifeState, chore: FarmChore, step: ChoreStep): { ok: boolean; reason?: string; paid?: number; skipped?: boolean; harvestedText?: string } {
   const { op, domain } = chore;
   const { targetId: id, payload: p = {} } = step;
   const now = new Date(step.doneAtMs);
@@ -5269,10 +5285,18 @@ function applyChoreStep(state: LifeState, chore: FarmChore, step: ChoreStep): { 
     case 'buy': return applyBuyAnimal(state, String(p.animal ?? id), now);
     case 'feed': return applyFeedAnimal(state, id, now);
     case 'special_feed': return applySpecialFeedPen(state, id, String(p.feed), now);
-    case 'collect': return applyCollectRanch(state, id, now, { yieldBonus: Number(p.yieldBonus) || 0 });
-    case 'harvest': return domain === 'farm'
-      ? applyHarvest(state, id, now, { yieldBonus: Number(p.yieldBonus) || 0 })
-      : applyHarvestRanch(state, id, now, { ranchYieldBonus: Number(p.yieldBonus) || 0, fishYieldBonus: Number(p.fishYieldBonus) || 0 });
+    case 'collect': {
+      const r = applyCollectRanch(state, id, now, { yieldBonus: Number(p.yieldBonus) || 0 });
+      const harvestedText = r.ok ? formatHarvestItemsWithQuality(r.collected) : '';
+      return { ...r, ...(harvestedText ? { harvestedText } : {}) };
+    }
+    case 'harvest': {
+      const r = domain === 'farm'
+        ? applyHarvest(state, id, now, { yieldBonus: Number(p.yieldBonus) || 0 })
+        : applyHarvestRanch(state, id, now, { ranchYieldBonus: Number(p.yieldBonus) || 0, fishYieldBonus: Number(p.fishYieldBonus) || 0 });
+      const harvestedText = r.ok ? formatHarvestItemsWithQuality(r.harvested) : '';
+      return { ...r, ...(harvestedText ? { harvestedText } : {}) };
+    }
     default: return { ok: false, reason: '无法识别的农牧操作。' };
   }
 }
@@ -5300,7 +5324,11 @@ function advanceFarmChore(state: LifeState, chore: FarmChore, hi: number, receip
     if (rsvId && paid > 0) {
       consumeCuriosityReservationCents(state as unknown as CuriositySpendStateSlice, rsvId, Math.round(paid * 100), step.doneAtMs);
     }
-    chore.summaryLines.push(`${step.label}已完成${paid ? `（${paid} 元）` : ''}。`);
+    if (result.harvestedText) {
+      (chore.harvestedLines ??= []).push(result.harvestedText);
+    }
+    const detail = result.harvestedText ? `（${result.harvestedText}）` : (paid ? `（${paid} 元）` : '');
+    chore.summaryLines.push(`${step.label}已完成${detail}。`);
     receipts.push({ domain: chore.domain, op: chore.op, targetId: step.targetId, label: step.label, at: step.doneAtMs, paid });
     /* 单 43：只有真正生效的步骤才记庄园完工台账，按步骤到点时刻与开工时区归日。 */
     recordCompletedActivity(
@@ -11728,6 +11756,8 @@ export interface Snapshot {
   farmHelper: FarmHelperState;
   /** 食材储物篮囤货明细。 */
   pantry: PantryItem[];
+  /** 最近农牧收成记录（按时间倒序，最多 15 笔，含中文品质与来源）。 */
+  recentHarvests: RecentHarvestRecord[];
   /** 已做好的成品菜格明细。 */
   cookedDishes: CookedDishItem[];
   /** 工作产出物仓库。 */
@@ -12149,6 +12179,7 @@ export function snapshot(
     },
     farmHelper: state.farmHelper,
     pantry: state.pantry,
+    recentHarvests: [...(state.recentHarvests ?? [])].reverse(),
     cookedDishes: state.cookedDishes,
     workOutputs: [...(state.workOutputs ?? [])].reverse(),
     houseboundSick: (() => {

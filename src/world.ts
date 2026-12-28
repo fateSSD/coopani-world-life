@@ -123,7 +123,7 @@ import {
   applyPlaceTravelDisplay, applyRemoveTravelDisplay, travelDisplaySlotInfo, collectedSouvenirCatalogIds, resolveCatalogId,
   applyCabinetPlace, applyCabinetRemove, applyCabinetReplace, listCabinetCandidates, type CabinetArea,
   applyBuyHomeItem, applyPlaceHomeItem, applyEnrollCourse, applyAttendCourse, applyAllocateKnowledge, applyRhythmPrefer,
-  beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, calcProfit20SellUnitPrice, solarTermOf,
+  beginFarmChore, choreSummary, applyPlant, applyWater, applyHarvest, applyRentFarm, applyUnrentFarm, farmPlotView, addPantryItem, consumePantry, peekPantryUnitCost, pantryCount, evaluateStallPlan, findStallSingleQuality, isOutputQualityId, qualityRank, formatHarvestItemsWithQuality, calcProfit20SellUnitPrice, solarTermOf,
   inferIngredientId, consumeCookedDish, cookedDishCount,
   applyRentRanch, applyUnrentRanch, applyBuyAnimal, applyFeedAnimal, applyCollectRanch, applyHarvestRanch, applyToggleKeepPen, ranchPenView, isAutoHarvestFishPen,
   countPendingFarmWork, calcNeighborErrandQuote, parseErrandMinutes, recordPostedNeighborErrand,
@@ -23970,7 +23970,7 @@ export class LifeWorld implements World {
             }).join('\n')
             : '地里眼下空着。';
           const pantryLine = s.pantry.length
-            ? `储物篮（共 ${pantryCount(s.pantry)} 份）：${s.pantry.map((x) => `${x.name}×${x.qty}[${x.origin === 'home-grown' ? '自种' : x.origin === 'town-buy' ? `购自${x.fromSeller || '街坊'}` : '早市'}]`).join('、')}。`
+            ? `储物篮（共 ${pantryCount(s.pantry)} 份）：${s.pantry.map((x) => `${x.name}${x.qualityLabel ? `[${x.qualityLabel}]` : ''}×${x.qty}[${x.origin === 'home-grown' ? '自种' : x.origin === 'town-buy' ? `购自${x.fromSeller || '街坊'}` : '早市'}]`).join('、')}。`
             : '储物篮空着。';
           const seedLine = `节气·${term.name}种子单：${SEEDS.map((sd) => {
             const fit = sd.solarTerms.includes(term.name) ? '★当季+1' : '';
@@ -30632,7 +30632,7 @@ export class LifeWorld implements World {
             await this.push('life.farm', `他刚刚在面板上帮你清理了枯萎的${names}，空出地块可重新播种。`, 'debounce');
             return { ok: true, message: `${msg} ✓`, ...marketPayload() };
           }
-          const gotTxt = r.harvested.filter((h) => h.qty > 0).map((h) => `${h.name}×${h.qty}`).join('、');
+          const gotTxt = formatHarvestItemsWithQuality(r.harvested);
           await this.push('life.farm', `他刚刚在面板上帮你收成了 ${gotTxt}，已存入储物篮。`, 'debounce');
           return { ok: true, message: `已收成 ${gotTxt} 入储物篮 ✓`, ...marketPayload() };
         }
@@ -30791,7 +30791,7 @@ export class LifeWorld implements World {
           this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
-          const gotTxt = r.collected.map((c) => `${c.name}×${c.qty}`).join('、');
+          const gotTxt = formatHarvestItemsWithQuality(r.collected);
           await this.push('life.farm', `他刚刚在面板上帮你收好了 ${gotTxt}，放进储物篮。`, 'debounce');
           return { ok: true, message: `已收集 ${gotTxt} ✓`, ...marketPayload() };
         }
@@ -30807,7 +30807,7 @@ export class LifeWorld implements World {
           this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
-          const gotTxt = r.harvested.map((h) => `${h.name}×${h.qty}`).join('、');
+          const gotTxt = formatHarvestItemsWithQuality(r.harvested);
           await this.push('life.farm', `他刚刚在面板上帮你收获了 ${gotTxt}，存入储物篮。`, 'debounce');
           return { ok: true, message: `已收获 ${gotTxt} ✓`, ...marketPayload() };
         }
@@ -32031,6 +32031,7 @@ export class LifeWorld implements World {
         ranch: s.ranch,
         farmHelper: s.farmHelper,
         pantry: s.pantry,
+        recentHarvests: s.recentHarvests,
         cookedDishes: (s.cookedDishes ?? []).map((ds) => {
           const rec = findExactRecipe(ds.recipeId, mergedPanelRecipes.dishes) ?? findRecipe(ds.name, mergedPanelRecipes.dishes);
           return rec?.suggestedPrice ? { ...ds, suggestedPrice: rec.suggestedPrice } : ds;

@@ -557,6 +557,125 @@ export interface PantryItem {
   qualityLabel?: string;
 }
 
+export type HarvestSource = 'farm' | 'ranch_collect' | 'ranch_harvest' | 'pond';
+export type HarvestActor = 'pet' | 'user' | 'helper' | 'neighbor';
+
+export interface RecentHarvestRecord {
+  id: string;
+  at: string;
+  source: HarvestSource;
+  plotLabel?: string;
+  itemId: string;
+  name: string;
+  qty: number;
+  quality: OutputQualityId;
+  qualityLabel: string;
+  actor: HarvestActor;
+  actorName?: string;
+}
+
+export const RECENT_HARVESTS_CAP = 15;
+
+const VALID_HARVEST_SOURCES = new Set<HarvestSource>(['farm', 'ranch_collect', 'ranch_harvest', 'pond']);
+const VALID_HARVEST_ACTORS = new Set<HarvestActor>(['pet', 'user', 'helper', 'neighbor']);
+
+export function pushRecentHarvest(
+  state: { recentHarvests?: RecentHarvestRecord[] },
+  rec: Omit<RecentHarvestRecord, 'id' | 'qualityLabel'> & { qualityLabel?: string },
+): RecentHarvestRecord | null {
+  const name = String(rec.name ?? '').trim();
+  const qty = Math.max(0, Math.round(Number(rec.qty) || 0));
+  if (!name || qty <= 0) return null;
+  const source: HarvestSource = VALID_HARVEST_SOURCES.has(rec.source) ? rec.source : 'farm';
+  const actor: HarvestActor = VALID_HARVEST_ACTORS.has(rec.actor) ? rec.actor : 'pet';
+  const quality: OutputQualityId = isOutputQualityId(rec.quality) ? rec.quality : 'common';
+  const qualityLabel = (typeof rec.qualityLabel === 'string' && rec.qualityLabel.trim())
+    ? rec.qualityLabel.trim()
+    : OUTPUT_QUALITY_META[quality].label;
+  const atMs = Date.parse(rec.at);
+  const at = Number.isFinite(atMs) ? new Date(atMs).toISOString() : new Date().toISOString();
+  const rawPlot = typeof rec.plotLabel === 'string' ? rec.plotLabel.trim().slice(0, 40) : '';
+  const plotLabel = rawPlot && rawPlot !== name ? rawPlot : undefined;
+  const actorName = actor === 'neighbor' && typeof rec.actorName === 'string' && rec.actorName.trim()
+    ? rec.actorName.trim().slice(0, 24)
+    : undefined;
+  const entry: RecentHarvestRecord = {
+    id: `hv-${Date.parse(at).toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    at,
+    source,
+    ...(plotLabel ? { plotLabel } : {}),
+    itemId: String(rec.itemId ?? '').trim() || inferIngredientId(name).itemId,
+    name,
+    qty,
+    quality,
+    qualityLabel,
+    actor,
+    ...(actorName ? { actorName } : {}),
+  };
+  const list = Array.isArray(state.recentHarvests) ? state.recentHarvests : (state.recentHarvests = []);
+  list.push(entry);
+  if (list.length > RECENT_HARVESTS_CAP) {
+    state.recentHarvests = list.slice(-RECENT_HARVESTS_CAP);
+  }
+  return entry;
+}
+
+export function normRecentHarvests(raw: unknown): RecentHarvestRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RecentHarvestRecord[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) continue;
+    const o = x as Partial<RecentHarvestRecord>;
+    const name = String(o.name ?? '').trim();
+    const qty = Math.max(0, Math.round(Number(o.qty) || 0));
+    const atMs = typeof o.at === 'string' ? Date.parse(o.at) : NaN;
+    if (!name || qty <= 0 || !Number.isFinite(atMs)) continue;
+    const source: HarvestSource = VALID_HARVEST_SOURCES.has(o.source as HarvestSource) ? (o.source as HarvestSource) : 'farm';
+    const actor: HarvestActor = VALID_HARVEST_ACTORS.has(o.actor as HarvestActor) ? (o.actor as HarvestActor) : 'pet';
+    const quality: OutputQualityId = isOutputQualityId(o.quality) ? o.quality : 'common';
+    const qualityLabel = typeof o.qualityLabel === 'string' && o.qualityLabel.trim()
+      ? o.qualityLabel.trim()
+      : OUTPUT_QUALITY_META[quality].label;
+    const rawPlot = typeof o.plotLabel === 'string' ? o.plotLabel.trim().slice(0, 40) : '';
+    const plotLabel = rawPlot && rawPlot !== name ? rawPlot : undefined;
+    const actorName = actor === 'neighbor' && typeof o.actorName === 'string' && o.actorName.trim()
+      ? o.actorName.trim().slice(0, 24)
+      : undefined;
+    out.push({
+      id: typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 64) : `hv-${out.length + 1}`,
+      at: new Date(atMs).toISOString(),
+      source,
+      ...(plotLabel ? { plotLabel } : {}),
+      itemId: typeof o.itemId === 'string' && o.itemId.trim() ? o.itemId.trim() : inferIngredientId(name).itemId,
+      name,
+      qty,
+      quality,
+      qualityLabel,
+      actor,
+      ...(actorName ? { actorName } : {}),
+    });
+  }
+  return out.length > RECENT_HARVESTS_CAP ? out.slice(-RECENT_HARVESTS_CAP) : out;
+}
+
+export function formatHarvestItemsWithQuality(
+  items: ReadonlyArray<{ name: string; qty: number; quality?: OutputQualityId; qualityLabel?: string }>,
+): string {
+  const agg = new Map<string, { name: string; qLabel: string; qty: number }>();
+  for (const it of items) {
+    const qty = Math.max(0, Math.round(Number(it.qty) || 0));
+    if (!it.name || qty <= 0) continue;
+    const qLabel = (typeof it.qualityLabel === 'string' && it.qualityLabel.trim())
+      ? it.qualityLabel.trim()
+      : (isOutputQualityId(it.quality) ? OUTPUT_QUALITY_META[it.quality].label : '');
+    const key = `${it.name}|${qLabel}`;
+    const cur = agg.get(key);
+    if (cur) cur.qty += qty;
+    else agg.set(key, { name: it.name, qLabel, qty });
+  }
+  return [...agg.values()].map((x) => `${x.name}${x.qLabel ? `[${x.qLabel}]` : ''}×${x.qty}`).join('、');
+}
+
 export const OUTPUT_QUALITY_IDS: readonly OutputQualityId[] = ['common', 'good', 'fine', 'exquisite'];
 
 export function isOutputQualityId(v: unknown): v is OutputQualityId {
@@ -828,6 +947,7 @@ export interface FarmHostState {
   farm: FarmState;
   coreProficiency?: CoreProficiency;
   pantry: PantryItem[];
+  recentHarvests?: RecentHarvestRecord[];
   cookedDishes?: CookedDishItem[];
   workOutputs?: { id: string; name: string; count: number; value: number; nonResellable?: boolean; lockedInCabinet?: boolean }[];
   specialties?: { id: string; name: string; city: string; category: string; charges: number; nonResellable?: boolean }[];
@@ -2915,7 +3035,7 @@ export function applyHarvest(
   plotId: string,
   now: Date,
   opts: { byUser?: boolean; yieldBonus?: number } = {},
-): { ok: boolean; reason?: string; harvested: { name: string; qty: number }[]; totalQty: number } {
+): { ok: boolean; reason?: string; harvested: { name: string; qty: number; quality?: OutputQualityId; qualityLabel?: string }[]; totalQty: number } {
   if (!state.farm.plots.length) {
     return { ok: false, reason: '地里还空着，先播种再等成熟收成吧。', harvested: [], totalQty: 0 };
   }
@@ -2951,7 +3071,7 @@ export function applyHarvest(
     };
   }
 
-  const harvested: { name: string; qty: number }[] = [];
+  const harvested: { name: string; qty: number; quality?: OutputQualityId; qualityLabel?: string }[] = [];
   const cleared: string[] = [];
   let totalQty = 0;
   const harvestedIds = new Set<string>();
@@ -2984,7 +3104,17 @@ export function applyHarvest(
       quality: rollQ.quality,
       qualityLabel: rollQ.qualityLabel,
     });
-    harvested.push({ name: p.name, qty });
+    pushRecentHarvest(state, {
+      at: now.toISOString(),
+      source: 'farm',
+      itemId: p.seedId,
+      name: p.name,
+      qty,
+      quality: rollQ.quality,
+      qualityLabel: rollQ.qualityLabel,
+      actor: opts.byUser ? 'user' : 'pet',
+    });
+    harvested.push({ name: p.name, qty, quality: rollQ.quality, qualityLabel: rollQ.qualityLabel });
     totalQty += qty;
     harvestedIds.add(p.id);
   }
@@ -2995,7 +3125,7 @@ export function applyHarvest(
     if (state.knowledgeSystem) addKnowledgeProgress(state.knowledgeSystem, 0.08, 'agri', now.getTime());
   }
 
-  const sumStr = harvested.filter((h) => h.qty > 0).map((h) => `${h.name}×${h.qty}`).join('、');
+  const sumStr = formatHarvestItemsWithQuality(harvested);
   if (realCount > 0) {
     const nextVegMs = now.getTime() + 24 * 3_600_000;
     const oldVegMs = state.freshVegUntil ? Date.parse(state.freshVegUntil) : 0;
