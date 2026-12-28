@@ -31,7 +31,7 @@ function makeHost() {
   };
 }
 
-function legacyState({ own = 50, spent = 6, withPlot = true, withPen = true, withPending = true } = {}) {
+function legacyState({ own = 50, spent = 6, withPlot = true, withPen = true, withPending = true, stallId = 'err_0my6k490h9efb7cd0e8d7f289', localAutoExpire = false } = {}) {
   const st = freshState(SEND_AT);
   st.home.tier = 'old';
   st.rentLastDay = '2026-12-29';
@@ -54,13 +54,14 @@ function legacyState({ own = 50, spent = 6, withPlot = true, withPen = true, wit
   Object.assign(st.money, { ownCash: own, allowanceCash: 500, cash: own + 500, spent });
   st.updatedAt = SEND_AT.toISOString();
   st.farmHelper.pendingErrand = withPending ? {
-    stallId: 'err_legacy_1',
+    stallId,
     day: DAY,
     mode: 'care',
     wage: 6,
     minutes: 17,
     postedAt: SEND_AT.toISOString(),
     expiresAt: new Date(SEND_AT.getTime() + 6 * 3_600_000).toISOString(),
+    ...(localAutoExpire ? { localAutoExpire: true } : {}),
   } : null;
   return st;
 }
@@ -76,6 +77,7 @@ async function mkLegacyWorld(opts = {}) {
     updateNoticeEnabled: false, curiosityHeartbeatMode: 'off',
     dlcEstateEnabled: true, dlcCareerAcademyEnabled: true,
   };
+  if (opts.remoteCleared) { cfg.hubUrl = ''; cfg.townUrl = ''; }
   const world = new LifeWorld({ cfg, dataDir: dir, botName: '测试鱼', now: () => clock.now });
   if (opts.hub !== false) {
     world.hubAuth = { ...AUTH };
@@ -103,7 +105,7 @@ async function mkLegacyWorld(opts = {}) {
     }
     if (method === 'POST' && /^\/v1\/errands\/[^/]+\/cancel$/.test(url.pathname)) {
       return hub.cancelOk
-        ? Response.json({ ok: true, data: { id: 'err_legacy_1', status: 'cancelled' } })
+        ? Response.json({ ok: true, data: { id: 'err_0my6k490h9efb7cd0e8d7f289', status: 'cancelled' } })
         : Response.json({ ok: false, error: { code: 'ERRAND_NOT_OPEN', message: 'not open' } }, { status: 409 });
     }
     return Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 });
@@ -128,11 +130,11 @@ async function mkLegacyWorld(opts = {}) {
   });
   return {
     dir, world, clock, hub, tool, mailRefresh, book, snap,
-    pushCompleted: (id = 'err_legacy_1', title = '农牧代管·照料(1菜0牧/17分)') => hub.events.push({
+    pushCompleted: (id = 'err_0my6k490h9efb7cd0e8d7f289', title = '农牧代管·照料(1菜0牧/17分)') => hub.events.push({
       id: 1, eventType: 'errand.completed', refId: id, createdAt: NEXT_AT.toISOString(),
       payload: { errandId: id, title, workerName: '街坊小鱼', rewardPrice: 6 },
     }),
-    pushExpired: (id = 'err_legacy_1') => hub.events.push({
+    pushExpired: (id = 'err_0my6k490h9efb7cd0e8d7f289') => hub.events.push({
       id: 2, eventType: 'errand.expired', refId: id, createdAt: NEXT_AT.toISOString(),
       payload: { errandId: id, title: '农牧代管·照料(1菜0牧/17分)', rewardPrice: 6 },
     }),
@@ -171,7 +173,7 @@ test('升级旧版有号无键单：工具首走先推进不得先退工钱；�
     assert.equal(typeof res.text, 'string');
     await env.world.tick();
     let s = env.snap();
-    assert.equal(s.pe?.stallId, 'err_legacy_1', '推进时保留原票待同号通知');
+    assert.equal(s.pe?.stallId, 'err_0my6k490h9efb7cd0e8d7f289', '推进时保留原票待同号通知');
     assert.equal(s.own, 50, '推进不得先退已完成工钱');
     assert.equal(s.water[0] === '' || s.water[0] === DAY, true);
     assert.equal(s.book.some((x) => x[0] === 'farm_errand_refund'), false);
@@ -190,12 +192,12 @@ test('升级旧版有号无键单：错号/缺号/断线/镇服列表仅空不�
   const env = await mkLegacyWorld();
   try {
     await env.tool('status', {});
-    assert.equal(env.snap().pe?.stallId, 'err_legacy_1');
+    assert.equal(env.snap().pe?.stallId, 'err_0my6k490h9efb7cd0e8d7f289');
     // 断线 + 列表为空：都不能当退款证据（断线时未取走的通知不算已确认，重连前清空合成队列专测错号/缺号）
     env.hub.offline = true;
-    env.pushCompleted('err_legacy_1');
+    env.pushCompleted('err_0my6k490h9efb7cd0e8d7f289');
     await env.mailRefresh();
-    assert.equal(env.snap().pe?.stallId, 'err_legacy_1');
+    assert.equal(env.snap().pe?.stallId, 'err_0my6k490h9efb7cd0e8d7f289');
     assert.equal(env.snap().own, 50);
     env.hub.offline = false;
     env.hub.events.length = 0;
@@ -207,12 +209,12 @@ test('升级旧版有号无键单：错号/缺号/断线/镇服列表仅空不�
     });
     await env.mailRefresh();
     let s = env.snap();
-    assert.equal(s.pe?.stallId, 'err_legacy_1', '错号/缺号通知不得清原票');
+    assert.equal(s.pe?.stallId, 'err_0my6k490h9efb7cd0e8d7f289', '错号/缺号通知不得清原票');
     assert.equal(s.own, 50);
     assert.equal(s.water[0] === '' || s.water[0] === DAY, true, '未完成原单不得提前浇水');
     assert.ok(env.hub.calls.some(([m, p]) => m === 'GET' && p === '/v1/errands'), '镇服列表被拉取仍不构成退款证据');
     // 恢复/重连同号完成通知：履约一次
-    env.pushCompleted('err_legacy_1');
+    env.pushCompleted('err_0my6k490h9efb7cd0e8d7f289');
     await env.mailRefresh();
     s = env.snap();
     assert.equal(s.pe, null);
@@ -228,7 +230,7 @@ test('升级旧版有号无键单：过期通知退工钱一次且不浇水喂�
     const env = await mkLegacyWorld();
     try {
       await env.tool('status', {});
-      assert.equal(env.snap().pe?.stallId, 'err_legacy_1');
+      assert.equal(env.snap().pe?.stallId, 'err_0my6k490h9efb7cd0e8d7f289');
       assert.equal(env.snap().own, 50);
       env.pushExpired();
       await env.mailRefresh();
@@ -273,10 +275,10 @@ test('升级旧版有号无键单：面板主动撤回仍走镇服确认后退�
     // 发新委托：有未结清旧单时直接拒绝，不退旧工钱、不另发
     const post = await env.tool('estate', { domain: 'ranch', action: 'post_errand', helper_mode: 'care' });
     assert.match(String(post.text ?? post.reason ?? ''), /未结清|已经挂着/);
-    assert.equal(env.snap().pe?.stallId, 'err_legacy_1');
+    assert.equal(env.snap().pe?.stallId, 'err_0my6k490h9efb7cd0e8d7f289');
     assert.equal(env.snap().own, 50);
     // 面板撤回：假镇服确认成功 -> 退款一次
-    const cancel = await env.world.panelInvoke('market', 'cancelErrand', { errandId: 'err_legacy_1' });
+    const cancel = await env.world.panelInvoke('market', 'cancelErrand', { errandId: 'err_0my6k490h9efb7cd0e8d7f289' });
     assert.equal(cancel.ok, true, cancel.reason);
     const s = env.snap();
     assert.equal(s.pe, null);
@@ -286,14 +288,69 @@ test('升级旧版有号无键单：面板主动撤回仍走镇服确认后退�
   } finally { await env.close(); }
 });
 
-test('纯本地旧版无键单仍按本地到期退预扣（未扩为 Hub 规则）；旧版 201 丢失无号未预扣保守不追补', async () => {
-  // 非 Hub 纯本地兼容
+test('旧 Hub 有号无键单清 hubUrl/townUrl 后热切/冷启 life_status 不误退不清号；恢复原服同号终态只履约一次', async () => {
+  const ID = 'err_0my6k490h9efb7cd0e8d7f289';
+  for (const mode of ['hot', 'cold']) {
+    const env = mode === 'cold'
+      ? await mkLegacyWorld({ remoteCleared: true })
+      : await mkLegacyWorld();
+    try {
+      if (mode === 'hot') {
+        env.world.opts.cfg.hubUrl = '';
+        env.world.opts.cfg.townUrl = '';
+      }
+      assert.equal(env.world.hasRemoteServer(), false, '清服后无远端');
+      const res = await env.tool('status', {});
+      assert.equal(typeof res.text, 'string');
+      let s = env.snap();
+      assert.equal(s.pe?.stallId, ID, '清服跨日推进不得清号/退款');
+      assert.equal(s.own, 50, '不得提前退回已完成工钱');
+      assert.equal(s.book.some((x) => x[0] === 'farm_errand_refund'), false);
+      assert.equal(s.water[0] === '' || s.water[0] === DAY, true, '未恢复原服前不得凭 ID 形态主动履约/付款');
+      assert.deepEqual(s.pens, [[DAY, 1]]);
+      // 恢复原服同身份收同号完成通知：只履约一次
+      env.world.opts.cfg.hubUrl = HUB;
+      env.pushCompleted(ID);
+      await env.mailRefresh();
+      s = env.snap();
+      assert.equal(s.pe, null);
+      assert.equal(s.own, 50);
+      assert.equal(s.water[0], NEXT_DAY);
+      assert.deepEqual(s.pens, [[DAY, 1]]);
+      assert.equal(s.book.some((x) => x[0] === 'farm_errand_refund'), false);
+      assert.equal(s.book.some((x) => x[0] === 'farm_helper'), false);
+      // 重复收信与二次推进不得重复履约或退款
+      env.pushCompleted(ID);
+      await env.mailRefresh();
+      await env.tool('status', {});
+      const z = env.snap();
+      assert.equal(z.own, 50);
+      assert.equal(z.water[0], NEXT_DAY);
+      assert.equal(z.book.filter((x) => x[0] === 'farm_errand_refund').length, 0);
+      assert.equal(z.book.filter((x) => x[0] === 'farm_helper').length, 0);
+    } finally { await env.close(); }
+  }
+});
+
+test('显式本地到期仍本地退款；纯旧镇非可信格式 ID 仍本地到期；旧版 201 丢失无号无预扣保守不追补', async () => {
+  // 显式 localAutoExpire=true：即使原号形态可信也按本地到期处理
   {
-    const env = await mkLegacyWorld({ hub: false });
+    const env = await mkLegacyWorld({ localAutoExpire: true });
     try {
       await env.world.settleBeforeTool(new Date(NEXT_AT));
       const s = env.snap();
-      assert.equal(s.pe, null, '纯本地旧单仍按本地到期清退');
+      assert.equal(s.pe, null, '显式本地到期仍清退');
+      assert.equal(s.own, 56, '退回 6');
+      assert.equal(s.book.filter((x) => x[0] === 'farm_errand_refund').length, 1);
+    } finally { await env.close(); }
+  }
+  // 纯旧镇/无关 ID（非旧 Hub err_数字小写9+hex16 形态）在无远端时仍按本地到期
+  {
+    const env = await mkLegacyWorld({ hub: false, stallId: 'local-old-1' });
+    try {
+      await env.world.settleBeforeTool(new Date(NEXT_AT));
+      const s = env.snap();
+      assert.equal(s.pe, null, '纯旧镇旧单仍按本地到期清退');
       assert.equal(s.own, 56, '退回 6');
       assert.equal(s.book.some((x) => x[0] === 'farm_errand_refund'), true);
     } finally { await env.close(); }

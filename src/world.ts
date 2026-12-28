@@ -41,7 +41,7 @@ import {
   FESTIVAL_RECIPES, FESTIVAL_DISH_COUNT, FESTIVAL_MENU_PREVIEW_LIMIT, buildFestivalPanelData, buildFestivalBrowseText,
   buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes, parseFestivalBrowseQuery,
 } from './festival-recipes.ts';
-import { estimateNeighborErrandFeedCents } from './ranch.ts';
+import { estimateNeighborErrandFeedCents, isLegacyHubErrandId } from './ranch.ts';
 import { ingredientDisplayName, craftMaterialCostOf, resolveCookRequest, applyResolvedCookRecipe } from './recipes.ts';
 import {
   appendGuardrailAudit,
@@ -5523,7 +5523,7 @@ export class LifeWorld implements World {
     let existing = this.state.farmHelper.pendingErrand;
     const legacyLocalAutoExpire = Boolean(existing && (
       existing.localAutoExpire === true
-      || (!existing.requestKey && !this.isHubMode())
+      || (!existing.requestKey && !isLegacyHubErrandId(existing.stallId))
     ));
     if (existing && legacyLocalAutoExpire && !(existing.day === todayKey && Date.parse(existing.expiresAt) > now.getTime())) {
       const oldId = existing.stallId;
@@ -6837,7 +6837,7 @@ export class LifeWorld implements World {
     ) {
       const oldPe = this.state.farmHelper.pendingErrand;
       if (oldPe && (oldPe.day !== tickToday || Date.parse(oldPe.expiresAt) <= now.getTime())) {
-        const ref = refundExpiredErrand(this.state, now, { touchUpdatedAt: false, deferLegacyErrandExpiry: this.isHubMode() });
+        const ref = refundExpiredErrand(this.state, now, { touchUpdatedAt: false });
         if (ref && ref.refunded > 0) {
           this.refundAutonomousOp(`errand:${oldPe.stallId}`);
           appendLedger(this.opts.dataDir, {
@@ -6895,7 +6895,6 @@ export class LifeWorld implements World {
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
-      deferLegacyErrandExpiry: this.isHubMode(),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     // 自然醒摘要由两条结算路径共用的 life.handoff 承载，不额外注册一次。
@@ -8892,7 +8891,6 @@ export class LifeWorld implements World {
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
-      deferLegacyErrandExpiry: this.isHubMode(),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     // 读取或工具可能先消费这次饿醒。只搭载晨报，唤醒仍由原有 life.low 负责。
