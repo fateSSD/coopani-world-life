@@ -100,7 +100,6 @@ import {
   normCookedDishes, addCookedDish, cookedDishCount, consumeCookedDish,
   normStallRecords, normPendingStallPosts, normSettledDeals,
   homeFarmSlots, totalFarmSlots, findSeed, farmPlotView, addPantryItem, pantryCount, pantryCountByIds,
-  RECENT_HARVESTS_CAP, pushRecentHarvest, normRecentHarvests, formatHarvestItemsWithQuality,
   consumePantry, peekPantryUnitCost, consumePantryByIngredient, inferIngredientId, rollProduceQuality, findStallSingleQuality,
   planRecipeIngredientConsumption, applyPlannedPantryConsumption, isOutputQualityId, qualityRank, OUTPUT_QUALITY_IDS,
   applyPlant, applyWater, applyHarvest, settleFarmMoisture, applyRentFarm, applyUnrentFarm,

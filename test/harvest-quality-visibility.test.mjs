@@ -21,6 +21,7 @@ import {
   applyNeighborErrandCompleted,
   runFarmHelperCatchup,
   pushRecentHarvest,
+  normRecentHarvests,
   formatHarvestItemsWithQuality,
   OUTPUT_QUALITY_IDS,
 } from '../src/state.ts';
@@ -251,6 +252,53 @@ test('2. 旧档零迁移、15 条上限截断、枯萎清理不写入与 quoteSt
   assert.equal(restored.recentHarvests[14].name, '作物20');
   assert.equal(normalize(restored, t0).recentHarvests.length, RECENT_HARVESTS_CAP);
 
+  // 损坏输入防御：非字符串 name（含 Object.create(null)）、脏 qualityLabel、非法 source/actor、qty<=0/NaN
+  const nullProto = Object.create(null);
+  const corruptList = normRecentHarvests([
+    null,
+    42,
+    [],
+    { name: { obj: 1 }, qty: 2, at: t0.toISOString(), source: 'farm', actor: 'pet', quality: 'good' },
+    { name: nullProto, qty: 2, at: t0.toISOString(), source: 'farm', actor: 'pet', quality: 'good' },
+    { name: '空量菜', qty: 0, at: t0.toISOString(), source: 'farm', actor: 'pet', quality: 'good' },
+    { name: '负量菜', qty: -3, at: t0.toISOString(), source: 'farm', actor: 'pet', quality: 'good' },
+    { name: '坏数菜', qty: Number.NaN, at: t0.toISOString(), source: 'farm', actor: 'pet', quality: 'good' },
+    { name: '坏时菜', qty: 2, at: 'not-a-date', source: 'farm', actor: 'pet', quality: 'good' },
+    {
+      id: nullProto,
+      itemId: { bad: 1 },
+      plotLabel: nullProto,
+      actorName: nullProto,
+      name: '脏标菜',
+      qty: 3,
+      at: t0.toISOString(),
+      source: 'bad_source',
+      actor: 'bad_actor',
+      quality: 'mythic',
+      qualityLabel: '伪造品质',
+    },
+    {
+      name: '高品但改标签',
+      qty: 1,
+      at: t0.toISOString(),
+      source: 'pond',
+      actor: 'neighbor',
+      actorName: '好邻居',
+      quality: 'exquisite',
+      qualityLabel: '假标签',
+    },
+  ]);
+  assert.equal(corruptList.length, 2, '应过滤全部坏 name/qty/at 条目，仅保留合法记录');
+  assert.equal(corruptList[0].name, '脏标菜');
+  assert.equal(corruptList[0].source, 'farm', '非法 source 回退 farm');
+  assert.equal(corruptList[0].actor, 'pet', '非法 actor 回退 pet');
+  assert.equal(corruptList[0].quality, 'common', '非法 quality 回退 common');
+  assert.equal(corruptList[0].qualityLabel, '普通', '不得透传脏 qualityLabel');
+  assert.equal(corruptList[0].plotLabel, undefined);
+  assert.equal(corruptList[0].actorName, undefined);
+  assert.equal(corruptList[1].quality, 'exquisite');
+  assert.equal(corruptList[1].qualityLabel, '臻品', '合法 quality 仍强制对齐权威标签');
+
   // 枯萎清理不写入 recentHarvests
   const sWither = freshState(t0);
   sWither.money.cash = 1000;
@@ -413,8 +461,9 @@ test('5. 无头 DOM 挂载 panel-3.15.3.js：四档中文色标(含普通)、空
     assert.equal(emptyTriggers.length, 1, '全页仍恰有 1 个汇总问号按钮');
     if (typeof stopEmpty === 'function') stopEmpty();
 
-    // B) 写入 12 条（含四档品质、四种来源、四种经手人，及 XSS / & " 探针）
+    // B) 写入 16 条（触发 15 条上限截断；含四档品质、四种来源、四种经手人，及 XSS / & " 探针）
     const samples = [
+      { source: 'farm', name: '被挤掉的最老菜', qty: 1, quality: 'common', actor: 'user' },
       { source: 'farm', name: '小油菜', qty: 3, quality: 'common', actor: 'user' },
       { source: 'ranch_collect', plotLabel: '清水育珠蚌', name: '圆润淡水珠', qty: 2, quality: 'good', actor: 'pet' },
       { source: 'ranch_harvest', plotLabel: '土鸡', name: '冷鲜土鸡肉', qty: 4, quality: 'fine', actor: 'helper' },
@@ -423,6 +472,13 @@ test('5. 无头 DOM 挂载 panel-3.15.3.js：四档中文色标(含普通)、空
       { source: 'farm', name: '草莓', qty: 3, quality: 'fine', actor: 'user' },
       { source: 'farm', name: '土豆', qty: 4, quality: 'common', actor: 'helper' },
       { source: 'pond', plotLabel: '清江鲈鱼', name: '清江鲜鲈', qty: 3, quality: 'exquisite', actor: 'pet' },
+      { source: 'farm', name: '香葱', qty: 2, quality: 'common', actor: 'pet' },
+      { source: 'farm', name: '青椒', qty: 3, quality: 'good', actor: 'user' },
+      { source: 'farm', name: '萝卜', qty: 2, quality: 'fine', actor: 'helper' },
+      { source: 'ranch_collect', plotLabel: '奶牛', name: '鲜牛奶', qty: 2, quality: 'good', actor: 'pet' },
+      { source: 'ranch_collect', plotLabel: '土鸡', name: '鲜鸡蛋', qty: 3, quality: 'common', actor: 'user' },
+      { source: 'farm', name: '大白菜', qty: 4, quality: 'fine', actor: 'pet' },
+      { source: 'pond', plotLabel: '草鱼', name: '鲜活草鱼', qty: 4, quality: 'exquisite', actor: 'user' },
     ];
     for (let i = 0; i < samples.length; i++) {
       pushRecentHarvest(world.state, {
@@ -446,9 +502,10 @@ test('5. 无头 DOM 挂载 panel-3.15.3.js：四档中文色标(含普通)、空
     assert.ok(fold, '超过 5 条应渲染折叠栏');
     const allRows = findAll(card, (n) => n.attrs?.['data-harvest-row'] === '1');
     const foldRows = findAll(fold, (n) => n.attrs?.['data-harvest-row'] === '1');
-    assert.equal(allRows.length, 8);
+    assert.equal(allRows.length, 15, 'DOM 最多渲染 15 条记录');
     assert.equal(allRows.length - foldRows.length, 5, '默认直显最新 5 条');
-    assert.equal(foldRows.length, 3, '其余 3 条收进折叠栏');
+    assert.equal(foldRows.length, 10, '其余 10 条收进折叠栏');
+    assert.equal(card.textContent.includes('被挤掉的最老菜'), false, '超出 15 条的最旧记录不应展示');
 
     // 四档品质色标全部可见（含「普通」）
     const pills = findAll(card, (n) => Boolean(n.attrs?.['data-harvest-quality']));

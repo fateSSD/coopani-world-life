@@ -1204,6 +1204,7 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-harvest-main { flex: 1 1 160px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text-primary); overflow-wrap: anywhere; }
 .lf-harvest-name { font-weight: 600; }
 .lf-harvest-meta { flex: 0 1 auto; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-secondary); }
+.lf-harvest-meta .lf-cat-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .lf-harvest-time { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 表格、市集与搬家 */
@@ -5326,13 +5327,6 @@ function renderFarmSection(farmSec, d, modal, runOp, fUi, rerender) {
             const HARVEST_SOURCE_LABEL = { farm: '菜地', ranch_collect: '牧场采收', ranch_harvest: '牧场出栏', pond: '鱼塘起塘' };
             const HARVEST_ACTOR_LABEL = { pet: '桌宠亲收', user: '手动代劳', helper: '帮手代管', neighbor: '街坊代管' };
             const HARVEST_QUALITY_LABEL = { common: '普通', good: '良品', fine: '精品', exquisite: '臻品' };
-            const fmtHarvestTime = (iso) => {
-              const ms = Date.parse(iso || '');
-              if (!Number.isFinite(ms)) return '';
-              const dt = new Date(ms);
-              const pad = (n) => String(n).padStart(2, '0');
-              return `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-            };
             const buildHarvestRow = (rec) => {
               const row = el('div', 'lf-harvest-row');
               row.setAttribute('data-harvest-row', '1');
@@ -5351,7 +5345,7 @@ function renderFarmSection(farmSec, d, modal, runOp, fUi, rerender) {
                 ? `街坊·${rec.actorName}`
                 : (HARVEST_ACTOR_LABEL[rec.actor] || '农牧收成');
               meta.append(el('span', 'lf-cat-pill', actorTxt));
-              const ts = fmtHarvestTime(rec.at);
+              const ts = Number.isFinite(Date.parse(rec.at || '')) ? fmtLocal(rec.at, 'mdhm') : '';
               if (ts) meta.append(el('span', 'lf-harvest-time', ts));
               row.append(main, meta);
               return row;

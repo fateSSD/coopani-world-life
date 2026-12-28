@@ -583,28 +583,30 @@ export function pushRecentHarvest(
   state: { recentHarvests?: RecentHarvestRecord[] },
   rec: Omit<RecentHarvestRecord, 'id' | 'qualityLabel'> & { qualityLabel?: string },
 ): RecentHarvestRecord | null {
-  const name = String(rec.name ?? '').trim();
-  const qty = Math.max(0, Math.round(Number(rec.qty) || 0));
+  const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+  const qtyNum = Number(rec.qty);
+  const qty = Number.isFinite(qtyNum) ? Math.round(qtyNum) : 0;
   if (!name || qty <= 0) return null;
   const source: HarvestSource = VALID_HARVEST_SOURCES.has(rec.source) ? rec.source : 'farm';
   const actor: HarvestActor = VALID_HARVEST_ACTORS.has(rec.actor) ? rec.actor : 'pet';
   const quality: OutputQualityId = isOutputQualityId(rec.quality) ? rec.quality : 'common';
-  const qualityLabel = (typeof rec.qualityLabel === 'string' && rec.qualityLabel.trim())
-    ? rec.qualityLabel.trim()
-    : OUTPUT_QUALITY_META[quality].label;
-  const atMs = Date.parse(rec.at);
+  const qualityLabel = OUTPUT_QUALITY_META[quality].label;
+  const atMs = typeof rec.at === 'string' ? Date.parse(rec.at) : NaN;
   const at = Number.isFinite(atMs) ? new Date(atMs).toISOString() : new Date().toISOString();
   const rawPlot = typeof rec.plotLabel === 'string' ? rec.plotLabel.trim().slice(0, 40) : '';
   const plotLabel = rawPlot && rawPlot !== name ? rawPlot : undefined;
   const actorName = actor === 'neighbor' && typeof rec.actorName === 'string' && rec.actorName.trim()
     ? rec.actorName.trim().slice(0, 24)
     : undefined;
+  const itemId = typeof rec.itemId === 'string' && rec.itemId.trim()
+    ? rec.itemId.trim()
+    : inferIngredientId(name).itemId;
   const entry: RecentHarvestRecord = {
     id: `hv-${Date.parse(at).toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     at,
     source,
     ...(plotLabel ? { plotLabel } : {}),
-    itemId: String(rec.itemId ?? '').trim() || inferIngredientId(name).itemId,
+    itemId,
     name,
     qty,
     quality,
@@ -626,27 +628,28 @@ export function normRecentHarvests(raw: unknown): RecentHarvestRecord[] {
   for (const x of raw) {
     if (!x || typeof x !== 'object' || Array.isArray(x)) continue;
     const o = x as Partial<RecentHarvestRecord>;
-    const name = String(o.name ?? '').trim();
-    const qty = Math.max(0, Math.round(Number(o.qty) || 0));
+    const name = typeof o.name === 'string' ? o.name.trim() : '';
+    const qtyNum = Number(o.qty);
+    const qty = Number.isFinite(qtyNum) ? Math.round(qtyNum) : 0;
     const atMs = typeof o.at === 'string' ? Date.parse(o.at) : NaN;
     if (!name || qty <= 0 || !Number.isFinite(atMs)) continue;
     const source: HarvestSource = VALID_HARVEST_SOURCES.has(o.source as HarvestSource) ? (o.source as HarvestSource) : 'farm';
     const actor: HarvestActor = VALID_HARVEST_ACTORS.has(o.actor as HarvestActor) ? (o.actor as HarvestActor) : 'pet';
     const quality: OutputQualityId = isOutputQualityId(o.quality) ? o.quality : 'common';
-    const qualityLabel = typeof o.qualityLabel === 'string' && o.qualityLabel.trim()
-      ? o.qualityLabel.trim()
-      : OUTPUT_QUALITY_META[quality].label;
+    const qualityLabel = OUTPUT_QUALITY_META[quality].label;
     const rawPlot = typeof o.plotLabel === 'string' ? o.plotLabel.trim().slice(0, 40) : '';
     const plotLabel = rawPlot && rawPlot !== name ? rawPlot : undefined;
     const actorName = actor === 'neighbor' && typeof o.actorName === 'string' && o.actorName.trim()
       ? o.actorName.trim().slice(0, 24)
       : undefined;
+    const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 64) : `hv-${out.length + 1}`;
+    const itemId = typeof o.itemId === 'string' && o.itemId.trim() ? o.itemId.trim() : inferIngredientId(name).itemId;
     out.push({
-      id: typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 64) : `hv-${out.length + 1}`,
+      id,
       at: new Date(atMs).toISOString(),
       source,
       ...(plotLabel ? { plotLabel } : {}),
-      itemId: typeof o.itemId === 'string' && o.itemId.trim() ? o.itemId.trim() : inferIngredientId(name).itemId,
+      itemId,
       name,
       qty,
       quality,
