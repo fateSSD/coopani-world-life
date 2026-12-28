@@ -1314,6 +1314,11 @@ export type HelperMode = 'off' | 'care' | 'full';
 
 export const NEIGHBOR_ERRAND_TTL_HOURS = 6;
 
+/** 旧 Hub 无键委托原号可信形态：仅用于保留原号待原服终态，不作为付款授信或自动猜账依据。 */
+export function isLegacyHubErrandId(id: unknown): boolean {
+  return /^err_[0-9a-z]{9}[0-9a-f]{16}$/.test(String(id ?? '').trim());
+}
+
 export const HELPER_PLANS: Record<Exclude<HelperMode, 'off'>, {
   mode: Exclude<HelperMode, 'off'>;
   label: string;
@@ -2081,15 +2086,16 @@ export function applyNeighborErrandCompleted(
 export function refundExpiredErrand(
   state: HelperHostState,
   now: Date,
-  opts: { force?: boolean; reason?: string; touchUpdatedAt?: boolean; deferLegacyErrandExpiry?: boolean } = {},
+  opts: { force?: boolean; reason?: string; touchUpdatedAt?: boolean } = {},
 ): { refunded: number; day: string; mode: Exclude<HelperMode, 'off'>; stallId: string } | null {
   const pe = state.farmHelper.pendingErrand;
   if (!pe) return null;
   const todayKey = fmtLocalDay(now);
   const expMs = Date.parse(pe.expiresAt);
   // 带原键的 Hub 委托必须等服务器终态或原子取消成功（force）；不得仅凭本地跨日/计时退占或另发新单。
-  // Hub 下旧版已落盘的有号无键单同样待同号完成/过期通知或主动撤回，不在推进时先退已完成工钱。
-  const legacyRemotePending = opts.deferLegacyErrandExpiry === true && !pe.requestKey && pe.localAutoExpire !== true;
+  // Hub 下旧版已落盘的有号无键单同样待同号完成/过期通知或主动撤回，不在推进时先退已完成工钱；
+  // 可信旧 Hub 原号形态独立于当前 hubUrl/townUrl 是否被清空，清服/切旧路/跨日均不得本地误退，显式本地到期除外。
+  const legacyRemotePending = pe.localAutoExpire !== true && !pe.requestKey && isLegacyHubErrandId(pe.stallId);
   const strictServerTerminal = (Boolean(pe.requestKey) || legacyRemotePending) && pe.localAutoExpire !== true;
   const expired = !strictServerTerminal && (
     (Number.isFinite(expMs) && now.getTime() >= expMs) || pe.day !== todayKey
@@ -2113,9 +2119,9 @@ export function refundExpiredErrand(
 export function runFarmHelperCatchup(
   state: HelperHostState,
   now: Date,
-  opts?: { yieldBonuses?: HelperYieldBonuses; deferLegacyErrandExpiry?: boolean },
+  opts?: { yieldBonuses?: HelperYieldBonuses },
 ): HelperRunSummary | null {
-  const expired = refundExpiredErrand(state, now, { deferLegacyErrandExpiry: opts?.deferLegacyErrandExpiry === true });
+  const expired = refundExpiredErrand(state, now);
   const refundedAmt = expired?.refunded ?? 0;
 
   if (state.farmHelper.mode === 'off') {

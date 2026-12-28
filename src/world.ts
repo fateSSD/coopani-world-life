@@ -38,7 +38,7 @@ import {
 import { buildUiSnapshotV2, cabinetGainText, type UiSnapshotV2 } from './ui-v2.ts';
 import { buildFestivalBanner, getUpcomingFestivals, resolveActiveFestivals } from './festivals.ts';
 import { FESTIVAL_RECIPES, buildAllFestivalRecipeGroups, buildFestivalBrowseText, buildUpcomingFestivalRecipePreviews, countFestivalRecipesById, getActiveFestivalRecipes } from './festival-recipes.ts';
-import { estimateNeighborErrandFeedCents } from './ranch.ts';
+import { estimateNeighborErrandFeedCents, isLegacyHubErrandId } from './ranch.ts';
 import { ingredientDisplayName, craftMaterialCostOf } from './recipes.ts';
 import {
   appendGuardrailAudit,
@@ -5441,7 +5441,7 @@ export class LifeWorld implements World {
     let existing = this.state.farmHelper.pendingErrand;
     const legacyLocalAutoExpire = Boolean(existing && (
       existing.localAutoExpire === true
-      || (!existing.requestKey && !this.isHubMode())
+      || (!existing.requestKey && !isLegacyHubErrandId(existing.stallId))
     ));
     if (existing && legacyLocalAutoExpire && !(existing.day === todayKey && Date.parse(existing.expiresAt) > now.getTime())) {
       const oldId = existing.stallId;
@@ -6751,7 +6751,7 @@ export class LifeWorld implements World {
     ) {
       const oldPe = this.state.farmHelper.pendingErrand;
       if (oldPe && (oldPe.day !== tickToday || Date.parse(oldPe.expiresAt) <= now.getTime())) {
-        const ref = refundExpiredErrand(this.state, now, { touchUpdatedAt: false, deferLegacyErrandExpiry: this.isHubMode() });
+        const ref = refundExpiredErrand(this.state, now, { touchUpdatedAt: false });
         if (ref && ref.refunded > 0) {
           this.refundAutonomousOp(`errand:${oldPe.stallId}`);
           appendLedger(this.opts.dataDir, {
@@ -6809,7 +6809,6 @@ export class LifeWorld implements World {
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
-      deferLegacyErrandExpiry: this.isHubMode(),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.tickSchedule(now, r.woke !== null, this.journey);
@@ -8785,7 +8784,6 @@ export class LifeWorld implements World {
       awayMs: this.pendingAwayMs,
       rnd: this.opts.rnd,
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
-      deferLegacyErrandExpiry: this.isHubMode(),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
     this.maybePushFestivalHint(now, this.journey);
