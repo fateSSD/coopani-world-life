@@ -983,61 +983,7 @@ body.dark,
 .lf-help-dir-item { text-align: left; border: 1px solid transparent; background: transparent; color: var(--text-secondary); font-size: 12px; padding: 4px 8px; border-radius: 8px; cursor: pointer; }
 .lf-help-dir-item[data-active="1"], .lf-help-dir-item:hover { background: var(--reed-soft); border-color: var(--reed-border); color: var(--text-primary); font-weight: 600; }
 .lf-panel-footer { margin-top: 14px; padding-top: 8px; border-top: 1px dashed var(--border-soft); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-muted); }
-.lf-festival-preview { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 7px 12px; border-radius: 10px; background: var(--reed-soft); border: 1px solid var(--reed-border); font-size: 12.5px; color: var(--text-secondary); margin-bottom: 10px; }
-.lf-atlas {
-  --atlas-line: var(--line, var(--border-soft));
-  --atlas-ink: var(--ink, var(--text-primary));
-  --atlas-sub: var(--ink-soft, var(--text-secondary));
-  --atlas-mark: var(--accent, var(--reed-primary));
-  background: var(--sheet, var(--bg-card));
-  border: 1px solid var(--atlas-line);
-  border-radius: 11px;
-  margin-bottom: 12px;
-  color: var(--atlas-ink);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-.lf-atlas summary {
-  cursor: pointer;
-  list-style: none;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 4px 10px;
-  padding: 10px 12px;
-  border-radius: 9px;
-}
-.lf-atlas summary::-webkit-details-marker { display: none; }
-.lf-atlas summary::after {
-  content: '';
-  grid-column: 2;
-  grid-row: 1;
-  width: 7px;
-  height: 7px;
-  border-bottom: 2px solid var(--atlas-mark);
-  border-right: 2px solid var(--atlas-mark);
-  transform: rotate(45deg);
-  margin: 0 3px 4px;
-}
-.lf-atlas[open] > summary::after, .lf-atlas details[open] > summary::after { transform: rotate(225deg); margin: 4px 3px 0; }
-.lf-atlas > summary, .lf-atlas summary:hover, .lf-atlas details[open] > summary { background: var(--sheet-2, var(--reed-soft)); }
-.lf-atlas summary:focus-visible { outline: 2px solid var(--atlas-mark); outline-offset: -2px; }
-.lf-atlas details { border-top: 1px solid var(--atlas-line); }
-.lf-atlas-line { grid-column: 1; display: flex; flex-wrap: wrap; gap: 3px 10px; align-items: center; }
-.lf-atlas-meta { grid-column: 1 / -1; font-size: 12px; color: var(--atlas-sub); }
-.lf-atlas-caption { padding: 6px 12px; }
-.lf-atlas-count { color: var(--atlas-sub); white-space: nowrap; font-size: 12px; }
-.lf-atlas .lf-grid2 { padding: 8px; gap: 8px; margin: 0; }
-.lf-atlas .lf-studio-card { border-color: var(--atlas-line); background: var(--paper, var(--bg-canvas)); }
-.lf-atlas .lf-ing, .lf-atlas .lf-chips > *, .lf-atlas-line > * { min-width: 0; max-width: 100%; }
-.lf-atlas .lf-ing-src { color: var(--atlas-sub); }
-.lf-atlas-need { color: var(--warn, var(--state-warn)); font-size: 12px; }
-@media (max-width: 400px) {
-  .lf-atlas summary { padding: 9px; }
-  .lf-atlas .lf-grid2 { padding: 5px; }
-  .lf-atlas .lf-studio-card { padding: 8px; }
-}
+.lf-festival-preview { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; border-radius: 10px; background: var(--reed-soft); border: 1px solid var(--reed-border); font-size: 12.5px; color: var(--text-secondary); margin-bottom: 10px; }
 .lf-buff-toggle { border: 1px solid var(--reed-border); background: var(--reed-soft); color: var(--state-ok-text); font-size: 12px; padding: 2px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
 .lf-hero-job { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: 12px; background: var(--featured-grad); border: 1px solid var(--reed-border); margin-bottom: 10px; }
 .lf-display-empty-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -1146,8 +1092,6 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-empty-recovery { padding: 14px 12px; border-radius: 10px; border: 1px dashed var(--border-soft); background: var(--bg-canvas); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .lf-readonly-foot { margin: 10px 2px 2px; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
 .lf-chip { white-space: nowrap; flex-shrink: 0; }
-[data-lf-card="schedule-today"] .lf-chip { white-space: normal; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; border-radius: 12px; }
-[data-now-schedule-sec] .lf-note-line.lf-chip { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 899px) {
   .lf-craft-matrix { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -1269,9 +1213,6 @@ body.dark .lf-select,
 }
 .lf .lf-select option, .lf .lf-select optgroup { background: var(--bg-card); color: var(--text-primary); }
 .lf-input { flex: 1 1 140px; }
-.lf-shop-listing { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
-.lf-shop-listing > .lf-select { min-width: 0; }
-.lf-shop-listing > label { display: grid; gap: 3px; font-size: 12px; color: var(--text-primary); }
 .lf-textarea { width: 100%; min-height: 54px; resize: vertical; margin-bottom: 6px; }
 .lf-drop { border: 1.5px dashed var(--border-soft); border-radius: 9px; padding: 8px; font-size: 11.5px; color: var(--text-secondary); text-align: center; cursor: pointer; margin-bottom: 6px; background: var(--bg-canvas); }
 .lf-mod-card { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px; margin-bottom: 6px; }
@@ -1492,12 +1433,9 @@ body.dark .lf-select,
   background: var(--bg-canvas); box-shadow: var(--shadow-1);
 }
 .v31-goods-row > .lf-row-main { grid-column: 1 / -1; min-width: 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.v31-goods-row > .lf-note { grid-column: 1 / -1; }
 .v31-goods-row > .lf-muted { grid-column: 1 / -1; min-width: 0; line-height: 1.55; overflow-wrap: anywhere; }
 .v31-goods-row > .lf-chips, .v31-goods-row > .v31-row-actions { grid-column: 1; justify-self: start; min-width: 0; }
 .v31-goods-row > .lf-btn { grid-column: 2; justify-self: end; white-space: nowrap; }
-.v31-goods-row > .lf-chips[hidden] { display: none; }
-.v31-goods-row .lf-note, .v310-remodel-box .lf-note { overflow-wrap: anywhere; min-width: 0; }
 .v31-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lf-sp-1); }
 .v31-row-actions > .lf-input { flex: 0 0 auto; }
 .v31-row-actions > span, .v31-row-actions > .lf-btn { flex: 0 0 auto; white-space: nowrap; }
@@ -1709,11 +1647,10 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
   Object.freeze({
     id: 'festivals',
     title: '全年 23 节庆与 14 天提前备料预告',
-    desc: '到厨房展开全年节庆菜谱图鉴，按节查看开放日期、跨节共享菜和备料缺口。可提前 14 天查备料清单，除夕夜 22:00–02:00 守岁精力托底 25，次日补睡效率 +25%。',
+    desc: '全年 23 个中外节庆与 29 道限定菜已就绪，未到窗口期可在菜谱页提前 14 天查备料清单，除夕夜 22:00–02:00 守岁精力托底 25，次日补睡效率 +25%。',
     say: '对桌宠说：「快过节了，提前看看备料清单做道应景的节庆菜吧」',
     targetPanel: 'career',
     targetSubTab: 'workbenches',
-    targetStudioTab: 'cooking',
   }),
   Object.freeze({
     id: 'curiosity_heartbeat',
@@ -1743,263 +1680,6 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
 
 function getFeatureGuideVer(d) {
   return `${(d && d.version) || '3.14.0'}-uiv22`;
-}
-
-/* ---------------- 真实 Cortico Hash 路由导航 + 双缓存 + 实例级生命周期护栏 ---------------- */
-const PANEL_NAV_STORAGE_KEY = 'life.panelNavIntent.v1';
-const PANEL_NAV_TTL_MS = 10_000;
-const PANEL_VALID_CAREER_SUBS = new Set(['jobs', 'workbenches', 'stalls', 'ad_plaza', 'shop']);
-const PANEL_VALID_STUDIO_TABS = new Set(['cooking', 'music_studio', 'art_atelier', 'photo', 'craft', 'writing', 'labor', 'driving']);
-const PANEL_VALID_HOME_SUBS = new Set(['rooms', 'display', 'market', 'farm', 'move']);
-const PANEL_VALID_GROWTH_SUBS = new Set(['knowledge', 'ledger', 'journal', 'social', 'hobby']);
-const PANEL_VALID_EXT_SUBS = new Set(['library', 'workshop', 'official', 'prefs']);
-const PANEL_TAB_FALLBACK_LABELS = Object.freeze({
-  now: '此刻', home: '家园', career: '生计', growth: '成长', mail: '信箱', extensions: '扩展',
-});
-const ACTIVE_MOUNT_BY_ROOT = new WeakMap();
-let memNavIntent = null;
-let navNonceSeq = 0;
-
-function getPanelWindowId() {
-  try {
-    if (typeof globalThis !== 'undefined') {
-      if (!globalThis.__lifePanelNavWindowId) {
-        globalThis.__lifePanelNavWindowId = `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      }
-      return String(globalThis.__lifePanelNavWindowId);
-    }
-  } catch { /* ignore */ }
-  return 'win-default';
-}
-
-function genNavNonce() {
-  navNonceSeq += 1;
-  return `${Date.now().toString(36)}-${navNonceSeq.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function parseHashRoute(rawHash) {
-  const h = String(rawHash !== undefined ? rawHash : (typeof window !== 'undefined' && window.location ? window.location.hash : '') || '');
-  const qIdx = h.indexOf('?');
-  const pathPart = qIdx >= 0 ? h.slice(0, qIdx) : h;
-  const queryPart = qIdx >= 0 ? h.slice(qIdx + 1) : '';
-  let navNonce = '';
-  if (queryPart) {
-    try {
-      navNonce = new URLSearchParams(queryPart).get('nav') || '';
-    } catch {
-      const m = queryPart.match(/(?:^|&)nav=([^&]+)/);
-      if (m) {
-        try { navNonce = decodeURIComponent(m[1]); } catch { navNonce = m[1]; }
-      }
-    }
-  }
-  const pm = pathPart.match(/^#?\/provider\/([^/?#]+)(?:\/([^/?#]+))?/);
-  let pageId = '';
-  let panelId = '';
-  if (pm) {
-    try { pageId = decodeURIComponent(pm[1] || ''); } catch { pageId = pm[1] || ''; }
-    try { panelId = decodeURIComponent(pm[2] || ''); } catch { panelId = pm[2] || ''; }
-  }
-  return { pageId, panelId, navNonce };
-}
-
-function clearPendingNavIntent() {
-  memNavIntent = null;
-  try {
-    if (typeof sessionStorage !== 'undefined' && sessionStorage) {
-      sessionStorage.removeItem(PANEL_NAV_STORAGE_KEY);
-    }
-  } catch { /* sessionStorage unavailable */ }
-}
-
-function savePendingNavIntent(intent) {
-  memNavIntent = intent;
-  try {
-    if (typeof sessionStorage !== 'undefined' && sessionStorage) {
-      sessionStorage.setItem(PANEL_NAV_STORAGE_KEY, JSON.stringify(intent));
-    }
-  } catch { /* sessionStorage disabled -> memory fallback */ }
-}
-
-function readPendingNavIntent() {
-  if (memNavIntent && typeof memNavIntent === 'object') return memNavIntent;
-  try {
-    if (typeof sessionStorage !== 'undefined' && sessionStorage) {
-      const raw = sessionStorage.getItem(PANEL_NAV_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
-    }
-  } catch { /* ignore */ }
-  return null;
-}
-
-function resolvePageIdForNav(ctx) {
-  const fromCtx = ctx && typeof ctx.pageId === 'string' ? ctx.pageId.trim() : '';
-  if (fromCtx) return fromCtx;
-  const fromHash = parseHashRoute().pageId;
-  if (fromHash) return fromHash;
-  try {
-    if (typeof document !== 'undefined' && document && typeof document.querySelector === 'function') {
-      const link = document.querySelector('.providertabs a[href*="#/provider/"]');
-      const href = link && typeof link.getAttribute === 'function' ? (link.getAttribute('href') || '') : '';
-      const parsed = parseHashRoute(href);
-      if (parsed.pageId) return parsed.pageId;
-    }
-  } catch { /* ignore */ }
-  return '';
-}
-
-function normalizeNavSubAndStudio(targetPanel, rawSubTab, rawStudioTab) {
-  let subTab = String(rawSubTab || '').trim();
-  let studioTab = String(rawStudioTab || '').trim();
-  if (targetPanel === 'career') {
-    if (subTab === 'cooking') {
-      subTab = 'workbenches';
-      if (!studioTab) studioTab = 'cooking';
-    } else if (subTab === 'career') {
-      subTab = 'jobs';
-    }
-    if (studioTab === 'workbenches') studioTab = 'cooking';
-    if (subTab && subTab !== 'farm' && !PANEL_VALID_CAREER_SUBS.has(subTab)) subTab = '';
-    if (studioTab && !PANEL_VALID_STUDIO_TABS.has(studioTab)) studioTab = '';
-    if (studioTab && !subTab) subTab = 'workbenches';
-  }
-  return { subTab, studioTab };
-}
-
-function createMountGuard(ctx) {
-  const root = ctx && ctx.root && typeof ctx.root === 'object' ? ctx.root : null;
-  const token = { dispose: () => dispose() };
-  let alive = true;
-  const cleanups = [];
-  if (root) {
-    // 同一容器的新挂载可以先于旧 mount 的首次读取返回。先停掉旧轮询和子面板。
-    ACTIVE_MOUNT_BY_ROOT.get(root)?.dispose();
-    ACTIVE_MOUNT_BY_ROOT.set(root, token);
-  }
-  const isActive = () => alive && (!root || ACTIVE_MOUNT_BY_ROOT.get(root) === token);
-  const onCleanup = (fn) => {
-    if (typeof fn !== 'function') return;
-    if (alive) cleanups.push(fn);
-    else fn();
-  };
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    const onHashChange = () => {
-      if (!isActive()) return;
-      const intent = readPendingNavIntent();
-      if (!intent || intent.windowId !== getPanelWindowId()) return;
-      const route = parseHashRoute();
-      if (!route.navNonce || route.navNonce !== intent.nonce) {
-        clearPendingNavIntent();
-      }
-    };
-    window.addEventListener('hashchange', onHashChange);
-    cleanups.push(() => {
-      try { window.removeEventListener('hashchange', onHashChange); } catch { /* ignore */ }
-    });
-  }
-  const dispose = () => {
-    if (!alive) return;
-    alive = false;
-    if (root && ACTIVE_MOUNT_BY_ROOT.get(root) === token) {
-      ACTIVE_MOUNT_BY_ROOT.delete(root);
-    }
-    for (const fn of cleanups.splice(0)) {
-      try { fn(); } catch { /* ignore */ }
-    }
-  };
-  return { isActive, onCleanup, dispose };
-}
-
-function consumePanelNavIntent(panelId, ctx) {
-  const hasExplicitSub = Boolean(ctx && typeof ctx.initialSubTab === 'string' && ctx.initialSubTab.trim());
-  const hasExplicitStudio = Boolean(ctx && typeof ctx.initialStudioTab === 'string' && ctx.initialStudioTab.trim());
-  if (hasExplicitSub || hasExplicitStudio) {
-    clearPendingNavIntent();
-    const norm = normalizeNavSubAndStudio(panelId, ctx.initialSubTab, ctx.initialStudioTab);
-    return { subTab: norm.subTab, studioTab: norm.studioTab, consumed: false, fromExplicit: true };
-  }
-  const intent = readPendingNavIntent();
-  if (!intent) return { subTab: '', studioTab: '', consumed: false, fromExplicit: false };
-  const now = Date.now();
-  const age = now - Number(intent.ts || 0);
-  const route = parseHashRoute();
-  const winMatch = intent.windowId === getPanelWindowId();
-  const panelMatch = intent.targetPanel === panelId;
-  const ctxPageId = ctx && typeof ctx.pageId === 'string' ? ctx.pageId.trim() : '';
-  const pageMatch = (!ctxPageId || !intent.pageId || intent.pageId === ctxPageId)
-    && (!route.pageId || !intent.pageId || intent.pageId === route.pageId);
-  const nonceMatch = Boolean(route.navNonce) && intent.nonce === route.navNonce;
-  const freshMatch = Number.isFinite(age) && age >= 0 && age <= PANEL_NAV_TTL_MS;
-  if (winMatch && panelMatch && pageMatch && nonceMatch && freshMatch) {
-    clearPendingNavIntent();
-    const norm = normalizeNavSubAndStudio(panelId, intent.subTab, intent.studioTab);
-    return { subTab: norm.subTab, studioTab: norm.studioTab, consumed: true, fromExplicit: false };
-  }
-  if (!freshMatch || !route.navNonce || route.navNonce !== intent.nonce || (route.panelId && route.panelId === panelId && !panelMatch)) {
-    if (winMatch) clearPendingNavIntent();
-  }
-  return { subTab: '', studioTab: '', consumed: false, fromExplicit: false };
-}
-
-function tryClickProviderTabFallback(targetPanel) {
-  try {
-    if (typeof document === 'undefined' || !document || typeof document.querySelector !== 'function') return false;
-    const bar = document.querySelector('.providertabs');
-    if (!bar) return false;
-    const direct = bar.querySelector(`[data-panel="${targetPanel}"], [data-tab="${targetPanel}"], a[href*="/${encodeURIComponent(targetPanel)}"]`);
-    if (direct && typeof direct.click === 'function') {
-      direct.click();
-      return true;
-    }
-    const wantLabel = PANEL_TAB_FALLBACK_LABELS[targetPanel];
-    if (wantLabel && typeof bar.querySelectorAll === 'function') {
-      const btns = bar.querySelectorAll('button, a, [role="tab"]');
-      for (const b of btns) {
-        if (String(b.textContent || '').trim().includes(wantLabel) && typeof b.click === 'function') {
-          b.click();
-          return true;
-        }
-      }
-    }
-  } catch { /* ignore */ }
-  return false;
-}
-
-function navigateCrossPanel(ctx, targetPanel, rawSubTab, rawStudioTab) {
-  const panel = String(targetPanel || '').trim();
-  if (!panel) return;
-  const norm = normalizeNavSubAndStudio(panel, rawSubTab, rawStudioTab);
-  const navOpts = {};
-  if (norm.subTab) navOpts.initialSubTab = norm.subTab;
-  if (norm.studioTab) navOpts.initialStudioTab = norm.studioTab;
-  const hasOpts = Object.keys(navOpts).length > 0;
-  const nonce = genNavNonce();
-  const resolvedPageId = resolvePageIdForNav(ctx);
-  savePendingNavIntent({
-    windowId: getPanelWindowId(),
-    pageId: resolvedPageId || 'life',
-    targetPanel: panel,
-    subTab: norm.subTab,
-    studioTab: norm.studioTab,
-    nonce,
-    ts: Date.now(),
-  });
-  if (ctx && typeof ctx.onSelectTab === 'function') {
-    ctx.onSelectTab(panel, hasOpts ? navOpts : undefined);
-    return;
-  }
-  if (typeof window !== 'undefined' && window.location && resolvedPageId) {
-    window.location.hash = `#/provider/${encodeURIComponent(resolvedPageId)}/${encodeURIComponent(panel)}?nav=${encodeURIComponent(nonce)}`;
-    return;
-  }
-  if (tryClickProviderTabFallback(panel)) return;
-  if (typeof window !== 'undefined' && window.location) {
-    const fallbackPage = resolvedPageId || 'life';
-    window.location.hash = `#/provider/${encodeURIComponent(fallbackPage)}/${encodeURIComponent(panel)}?nav=${encodeURIComponent(nonce)}`;
-  }
 }
 
 function isFeatureGuideUnread(d) {
@@ -2304,7 +1984,7 @@ function careerProgressMeta(ca) {
   return { remSec, p, pct: Math.max(4, Math.min(100, Math.round(p * 100))), rawPct: Math.round(p * 100) };
 }
 
-function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
+function bindLiveTicker(ctx, headerSlot, getSnap, onFinished) {
   if (!ctx || typeof ctx.timeout !== 'function') return () => {};
   const clamp100 = (v) => Math.max(0, Math.min(100, Number(v) || 0));
   let lastExpiredKey = '';
@@ -2324,8 +2004,7 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
 
   const clearTimer = (id) => {
     if (id == null) return;
-    if (typeof id.dispose === 'function') id.dispose();
-    else if (typeof ctx.clearTimeout === 'function') ctx.clearTimeout(id);
+    if (typeof ctx.clearTimeout === 'function') ctx.clearTimeout(id);
     else if (typeof clearTimeout === 'function') clearTimeout(id);
   };
   /* 到期 / 卸载：两类计时器一起清，并递增代次作废在途回调。 */
@@ -2405,12 +2084,10 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
           if (inFlight && inFlight.id === reqId) inFlight = null;
           cancelTimers();
           onFinished();
-        } else if (watch?.active()) {
-          watch.sync(fresh, curBefore);
         }
       };
       try {
-        const req = ctx.invoke('snapshot', [{ passive: true }]);
+        const req = ctx.invoke('snapshot');
         if (req && typeof req.then === 'function') {
           req.then((fresh) => { try { handle(fresh); } finally { settle(); } }, () => { settle(); });
         } else { handle(req); settle(); }
@@ -2543,22 +2220,12 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
     if (disposed) return;
     const snap = typeof getSnap === 'function' ? getSnap() : null;
     const active = Boolean(snap && (snap.asleep || snap.activity || snap.careerActivity || snap.travelWorkout || snap.workoutCooldownUntil));
-    if (!active && watch?.active() && !lastActiveSig) {
-      // 空闲时厨房仍会跨当地日或变更库存，复用 20 秒同步，无需启动每秒读条。
-      halted = false;
-      scheduleSync();
-      return;
-    }
     if (!active) {
       lastActiveSig = '';
       halted = true;
       epoch += 1;
       inFlight = null;
       cancelTimers();
-      if (watch?.active()) {
-        halted = false;
-        scheduleSync();
-      }
       return;
     }
     const sig = activeSigOf(snap);
@@ -2602,181 +2269,6 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
     cancelTimers();
   };
   return pulse;
-}
-
-/* 原生 details 是开合状态的来源。重绘前按节日和菜谱 ID 记位置，跨日重新排序时不能用行号。 */
-function createFestivalReader(ctx, guard) {
-  const key = ctx.pageId && `life.festivalAtlas.v1:${ctx.pageId}`;
-  let open = false;
-  let expanded = new Set();
-  let anchor = null;
-  let focused = '';
-  let resumeKitchen = false;
-  try {
-    const saved = key && JSON.parse(sessionStorage.getItem(key));
-    if (saved) {
-      open = saved.open === true;
-      if (Array.isArray(saved.expanded)) expanded = new Set(saved.expanded);
-      if (Number.isFinite(saved.anchor?.offset)) anchor = saved.anchor;
-      // 仅在整页重载同一路由时恢复厨房。普通返回或手选事业仍由一次性导航决定。
-      if (saved.reloadRoute) {
-        resumeKitchen = saved.reloadRoute === window.location.hash
-          && window.performance?.getEntriesByType?.('navigation')?.[0]?.type === 'reload';
-        delete saved.reloadRoute;
-        sessionStorage.setItem(key, JSON.stringify(saved));
-      }
-    }
-  } catch { /* 宿主关闭会话存储时保留本次挂载内的阅读状态。 */ }
-
-  function scrollArea(fold) {
-    const doc = fold.ownerDocument;
-    for (let p = fold.parentElement; p && p !== doc.body; p = p.parentElement) {
-      if (/^(auto|scroll|overlay)$/.test(getComputedStyle(p).overflowY)) return p;
-    }
-    return doc.scrollingElement;
-  }
-  function viewport(area) {
-    if (area === area.ownerDocument.scrollingElement) return { top: 0, bottom: window.innerHeight };
-    return area.getBoundingClientRect();
-  }
-  function capture() {
-    focused = '';
-    const fold = ctx.root.querySelector?.('[data-all-fest-recipes="1"]');
-    if (!fold?.getClientRects?.().length) return;
-    open = fold.open;
-    expanded = new Set(Array.from(fold.querySelectorAll('details[open]'), (n) => n.dataset.festivalId));
-    const view = viewport(scrollArea(fold));
-    const sticky = ctx.root.querySelector('.lf-sticky-bar')?.getBoundingClientRect().bottom || 0;
-    const top = Math.max(sticky, view.top);
-    anchor = null;
-    let distance = Infinity;
-    for (const node of fold.querySelectorAll('[data-atlas-key]')) {
-      if (node === fold.ownerDocument.activeElement) focused = node.dataset.atlasKey;
-      const rect = node.getBoundingClientRect();
-      if (!rect.height || rect.bottom <= top || rect.top >= view.bottom) continue;
-      const delta = Math.abs(rect.top - top);
-      if (delta < distance) {
-        anchor = { id: node.dataset.atlasKey, offset: rect.top - view.top };
-        distance = delta;
-      }
-    }
-  }
-  function restore(landOnKitchen) {
-    const fold = ctx.root.querySelector?.('[data-all-fest-recipes="1"]');
-    if (!fold?.getClientRects?.().length) return;
-    const nodes = new Map(Array.from(fold.querySelectorAll('[data-atlas-key]'), (n) => [n.dataset.atlasKey, n]));
-    const target = nodes.get(anchor?.id);
-    if (target?.getClientRects().length) {
-      const area = scrollArea(fold);
-      area.scrollTop += target.getBoundingClientRect().top - viewport(area).top - anchor.offset;
-    } else if (landOnKitchen) {
-      nodes.get('index')?.scrollIntoView({ block: 'center' });
-    }
-    nodes.get(focused || (landOnKitchen ? 'index' : ''))?.focus({ preventScroll: true });
-  }
-  function save(event) {
-    if (!key || !guard.isActive()) return;
-    capture();
-    try {
-      const reading = event?.type === 'pagehide' && open
-        && ctx.root.querySelector('[data-all-fest-recipes]')?.getClientRects().length;
-      const reloadRoute = reading ? window.location.hash : undefined;
-      sessionStorage.setItem(key, JSON.stringify({ open, expanded: [...expanded], anchor, reloadRoute }));
-    } catch { /* 只保存界面状态，不影响导航。 */ }
-  }
-  if (typeof window !== 'undefined' && window.addEventListener) {
-    window.addEventListener('pagehide', save);
-    guard.onCleanup(() => window.removeEventListener('pagehide', save));
-  }
-  return { capture, restore, save, resumeKitchen, isOpen: (id) => id ? expanded.has(id) : open };
-}
-
-function festivalWindowStatus(grp) {
-  if (grp.festivalOpen) return '本节开放中';
-  if (grp.festivalPhase === 'after' && grp.hasCrossFestivalOpenDishes) return '本节已闭';
-  if (grp.festivalPhase === 'unknown' || grp.festivalDaysLeft >= 999) return '下一年度历法待更新';
-  return `窗口未开 · 距节日本日 ${grp.festivalDaysLeft} 天`;
-}
-
-function festivalRecipeCard(grp, rc, renderIngRow) {
-  const card = el('article', 'lf-studio-card');
-  card.setAttribute('data-fest-recipe', rc.id);
-  card.setAttribute('data-atlas-key', `${grp.festivalId}/${rc.id}`);
-  const line = el('div', 'lf-atlas-line');
-  const tier = rc.tier === 'feast' ? '宴席' : rc.tier === 'chef' ? '招牌' : '家常';
-  line.append(
-    el('strong', null, `${rc.name}${rc.cityTag ? ' · ' + rc.cityTag : ''}`),
-    el('span', 'lf-atlas-count', `${tier} · ${rc.minutes} 分钟 · 油盐 ${rc.fuelCost} 元`),
-  );
-  const shared = rc.festivalIds.length > 1;
-  const pending = !rc.openForCooking && rc.daysLeft >= 999;
-  const windowText = pending ? '下一年度历法待更新'
-    : `${rc.windowText} · ${rc.openForCooking ? '开放中' : `窗口未开 · 距节日本日 ${rc.daysLeft} 天`}`;
-  card.append(line, el('div', 'lf-atlas-meta', `${shared ? '跨节共享 · ' + rc.festivalNames.join('、') : '本节限定'}｜菜窗 ${windowText}`));
-  const status = el('div', 'lf-atlas-line');
-  const missing = rc.missingLabels.length > 0;
-  status.append(el('span', 'lf-chip ' + (rc.canCook ? 'good' : missing ? 'warn' : 'info'),
-    rc.canCook ? '材料齐·可做' : missing ? '缺料待备' : '材料已齐'));
-  if (!rc.unlocked) status.append(el('span', 'lf-atlas-need', `未解锁 · ${rc.lockReason}`));
-  else if (!rc.openForCooking) status.append(el('span', 'lf-atlas-meta', '仅可备料'));
-  card.append(status);
-  if (missing) card.append(el('div', 'lf-atlas-need', `还缺 ${rc.missingLabels.join('、')}`));
-  const ingredients = renderIngRow(rc.ingredients);
-  if (ingredients) card.append(ingredients);
-  return card;
-}
-
-function renderFestivalAtlas(atlas, reader, renderIngRow) {
-  const fold = el('details', 'lf-atlas');
-  fold.setAttribute('data-all-fest-recipes', '1');
-  fold.setAttribute('data-atlas-day', atlas.dateKey);
-  fold.open = reader.isOpen();
-  const title = el('summary');
-  title.setAttribute('data-atlas-key', 'index');
-  const line = el('span', 'lf-atlas-line');
-  line.append(el('strong', null, '🏮 全年节庆菜谱图鉴'), el('span', 'lf-atlas-count', `${atlas.totalFestivals} 节 · ${atlas.totalUniqueDishes} 道`));
-  title.append(line, el('span', 'lf-atlas-meta', '展开按节查菜名、开放日期和缺料清单。跨节共享菜全年只计一道。'));
-  fold.append(title, el('div', 'lf-atlas-caption lf-atlas-meta', `当地 ${atlas.dateKey} · 原料数量按库存 / 所需显示`));
-  for (const grp of atlas.groups) {
-    const group = el('details');
-    group.setAttribute('data-festival-id', grp.festivalId);
-    group.open = reader.isOpen(grp.festivalId);
-    const summary = el('summary');
-    summary.setAttribute('data-atlas-key', grp.festivalId);
-    const head = el('span', 'lf-atlas-line');
-    head.append(
-      el('strong', null, `主节日：${grp.festivalName}`),
-      el('span', 'lf-atlas-count', `${grp.dishCount} 道`),
-      el('span', 'lf-atlas-meta', `本节窗口 ${grp.festivalWindowText || '待更新'} · ${festivalWindowStatus(grp)}`),
-    );
-    summary.append(head);
-    if (grp.sharedWindowText) {
-      const shared = grp.openSharedDishCount ? `${grp.openSharedDishCount} 道开放中` : '未开放';
-      summary.append(el('span', 'lf-atlas-meta', `跨节共享菜 · ${shared}｜组内开放窗口 ${grp.sharedWindowText}`));
-    }
-    if (grp.openForCooking) {
-      const active = grp.recipes.filter((r) => r.openForCooking);
-      const ready = active.filter((r) => r.canCook).length;
-      const missing = active.filter((r) => r.missingLabels.length).length;
-      const marks = el('span', 'lf-atlas-line');
-      if (grp.festivalOpen) marks.append(el('span', 'lf-atlas-meta', '组内菜谱窗口开放中'));
-      if (ready) marks.append(el('span', 'lf-chip good', `材料齐·可做 ${ready} 道`));
-      if (missing) marks.append(el('span', 'lf-chip warn', `缺料待备 ${missing} 道`));
-      summary.append(marks);
-    }
-    group.append(summary);
-    // 仅为实际打开的节日创建原料、来源和选料明细，避免轮询时反复创建全年卡片。
-    const fill = () => {
-      if (!group.open || group.children.length > 1) return;
-      const grid = el('div', 'lf-grid2');
-      for (const rc of grp.recipes) grid.append(festivalRecipeCard(grp, rc, renderIngRow));
-      group.append(grid);
-    };
-    group.addEventListener('toggle', fill);
-    fill();
-    fold.append(group);
-  }
-  return fold;
 }
 
 /* ---------------- 城市特色识别辅助 ---------------- */
@@ -3701,7 +3193,6 @@ const HELP_TOPICS = Object.freeze({
     title: '厨房菜谱与 11 菜系',
     what: '浏览所有家常菜谱与一期庄园解锁的 11 大菜系专精菜品，查看哪些菜眼下材料齐全、可以直接下厨。',
     how: [
-      '打开「全年节庆菜谱图鉴」，再展开节日查看菜名和原料。共享菜在任一关联节日开放时就能做，全年只计一道。',
       '用筛选栏切换「全部菜谱 / 材料齐可做 / 零门槛简食」或按 11 个菜系过滤；主修与辅修菜系会标出徽章。',
       '缺料时下方会自动给出处提示（早市买、菜地种或牧场产）；下厨成品还能提供正餐独立增益和膳食点数。',
       '下厨本身由桌宠在聊天里自主决定，你只需在农牧场帮桌宠备好新鲜食材即可。',
@@ -3721,7 +3212,7 @@ const HELP_TOPICS = Object.freeze({
     what: '一期庄园扩展的跨鱼开店系统：可开农副铺、饮品铺、餐厅、手工艺坊、Live House 或街角小酒馆，用鲸联券结算。',
     how: [
       '开启一期庄园模块后，可先选业态与铺面规模注册自家小店，再把真实库存或已解锁配方上架售卖。',
-      '减量或下架只按未售现货退回，现备不退实物、备料费和精力。旧品类可继续卖完，不能补货。',
+      '鲜产、手作和作品仓现货优先直扣库存（0 现金、0 精力，下架原数退库）；现制菜饮才扣自有资金与精力。',
       '下方「城邦在营业小店」为只读目录，带熟客 3 次集章进度；逛店消费由桌宠在对话里自主前往。',
     ],
   }),
@@ -4054,7 +3545,7 @@ const HELP_TOPICS = Object.freeze({
     title: '每周常态模板',
     what: '把固定的日常按「星期几」排进一周模板，比如周一到周五打工、周六练爱好；也可以给某一天单独设成「出游日」或「彻底躺平日」。',
     how: [
-      '填写名称、类别、时段和星期几，点「添加日常」。也可说“把每周一、三晚上七点散步记进日程与规划”。桌宠记录为自定义日常，可在这里停用或删除。',
+      '在下方填写名称、选类别、时段和星期几，可填提醒时间，点「添加日常」保存；每条日常右侧可停用或删除。',
       '勾选「外出或生病时自动暂挂」后，桌宠在旅途、生病或熬夜虚弱时，这条日常会先搁置并静音提醒。',
       '选一个日期并选「出游日」「彻底躺平日」或「照常」，点「设置这一天」即可单独覆盖那一天的安排。',
     ],
@@ -4063,7 +3554,7 @@ const HELP_TOPICS = Object.freeze({
     title: '日历与重要日期',
     what: '在这里写下出游、目标或待办并指定日期，日历格会标出来；庄园租约的到期与扣费日、双周雅集的截稿与揭晓日也会自动出现在同一张日历上。',
     how: [
-      '例如说“把明晚七点散步记进日程与规划”。单次待办按当地时间显示，备忘、闹钟和愿望单各自独立。跨月或远期安排请看下方列表，点「显示更多」继续查看。',
+      '填写事项、日期（可选提醒时间）和类别后点「添加日程」；也可以直接在聊天里和桌宠商量，让桌宠帮你记下来。',
       '已经排好的事项可以「标完成」「顺延到明天」或「删除」；重要日期会在前一天提醒一次。',
       '如果有进行中的同行约定但日期还没定，这里会显示「日期待定」，不会在日历上乱标。',
     ],
@@ -4097,7 +3588,7 @@ function ensureScheduleStyle(root) {
   const s = doc.createElement('style');
   s.id = SCHEDULE_STYLE_ID;
   s.textContent = `
-.lf-sch-grid { display: grid; align-items: start; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
+.lf-sch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
 .lf-sch-grid > * { min-width: 0; }
 .lf-sch-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 .lf-sch-cal > * { min-width: 0; }
@@ -4108,15 +3599,6 @@ function ensureScheduleStyle(root) {
 .lf-sch-day .m { font-size: 10.5px; line-height: 1.3; overflow-wrap: anywhere; }
 .lf-sch-item { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px dashed var(--border-soft); }
 .lf-sch-item:last-child { border-bottom: 0; }
-.lf-sch-item > span { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
-.lf-sch-grid .lf-input, .lf-sch-grid select { min-width: 0; max-width: 100%; box-sizing: border-box; }
-.lf-sch-grid .lf-form-row { flex-wrap: wrap; }
-.lf-sch-grid .lf-card { overflow-wrap: anywhere; }
-.lf-sch-cal .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lf-sch-day .m.time { font-size: 10px; line-height: 1.4; font-variant-numeric: tabular-nums; letter-spacing: -0.4px; }
-.lf-sch-grid .lf-sch-events { max-height: 26rem; overflow-y: auto; }
-:root[data-theme="dark"] .lf-sch-grid input,
-:root[data-color-mode="dark"] .lf-sch-grid input { color-scheme: dark; }
 .lf-sch-num { flex: 0 0 9em; width: 9em; }
 .lf-sch-check { flex: 0 0 auto; width: 16px; height: 16px; min-width: 16px; margin: 2px 0 0; padding: 0; accent-color: var(--accent); cursor: pointer; vertical-align: middle; }
 .lf-chip > .lf-sch-check { margin-top: 0; width: 14px; height: 14px; min-width: 14px; }
@@ -4156,31 +3638,6 @@ const schedMonthDay = (dateKey) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ''));
   return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateKey || '');
 };
-const schedFullDate = (key) => `${key.slice(0, 4)}年${schedMonthDay(key)}`;
-// 修订号只在同一 World 内单调。切换实例后，旧实例的迟返快照不能切回去。
-function scheduleSnapshotGuard() {
-  const retired = new Set();
-  let epoch, revision = 0;
-  return (snap) => {
-    const today = snap?.uiV2?.scheduleToday;
-    const next = today?.epoch ?? snap?.scheduleEpoch;
-    const rev = today?.revision ?? 0;
-    if (epoch !== next) {
-      if (retired.has(next) || (epoch && !next)) return false;
-      if (epoch) retired.add(epoch);
-      epoch = next;
-    } else if (rev < revision) return false;
-    revision = rev;
-    return true;
-  };
-}
-const schedZone = (zone) => {
-  if (zone === '本机时区') return zone;
-  try {
-    return new Intl.DateTimeFormat('zh-CN', { timeZone: zone, timeZoneName: 'longGeneric' })
-      .formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value || '当地时间';
-  } catch { return '当地时间'; }
-};
 const schedDateOk = (v) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || ''));
   if (!m) return false;
@@ -4200,15 +3657,13 @@ function renderScheduleTodayCard(box, s, modal) {
   const chips = el('div', 'lf-chips');
   const dayLine = el('p', 'lf-muted', `${schedMonthDay(s.dateKey)} ${s.weekdayLabel || ''}${s.overrideLabel ? ` · 今天是${s.overrideLabel}` : ''}`);
   box.append(dayLine);
-  if (!s.items || !s.items.length) chips.append(el('span', 'lf-chip', '今天没有安排'));
+  if (!s.items || !s.items.length) chips.append(el('span', 'lf-chip', '今天没有排安排'));
   for (const it of s.items || []) {
-    const title = it.time ? `${it.time} ${it.title}` : it.title;
     chips.append(el('span', it.status === 'done' ? 'lf-chip good' : it.status === 'suspended' ? 'lf-chip warn' : 'lf-chip',
-      it.status === 'done' ? `已完成：${title}` : it.status === 'suspended' ? `已暂挂：${title}（${it.suspendLabel || ''}）` : `待做：${title}`));
+      it.status === 'done' ? `已完成：${it.title}` : it.status === 'suspended' ? `已暂挂：${it.title}（${it.suspendLabel || ''}）` : `待做：${it.title}`));
   }
   box.append(chips);
   if (s.travelGateLabel) box.append(el('p', 'lf-note-line', s.travelGateLabel));
-  if (s.publicSyncPending) box.append(el('p', 'lf-note-line', '公开信息待同步，下次刷新会自动重试。'));
 }
 
 const SECTION_HELP_CATALOG = Object.freeze({
@@ -4429,15 +3884,13 @@ function createViewerModal(hostWrap) {
             const goBtn = el('button', 'lf-btn sm', '去看看 →');
             goBtn.type = 'button';
             goBtn.setAttribute('data-guide-jump', `${item.targetPanel}:${item.targetSubTab}`);
-            if (item.targetStudioTab) goBtn.setAttribute('data-guide-studio', item.targetStudioTab);
             goBtn.addEventListener('click', () => {
               close();
-              onNavigate(item.targetPanel, item.targetSubTab, item.targetStudioTab);
+              onNavigate(item.targetPanel, item.targetSubTab);
             });
             hd.append(goBtn);
           }
-          const count = item.id === 'festivals' && d?.uiV2?.festivalDishCount;
-          card.append(hd, el('div', 'lf-sec', count ? `全年共 ${count} 道限定菜。${item.desc}` : item.desc), el('div', 'lf-guide-say', item.say));
+          card.append(hd, el('div', 'lf-sec', item.desc), el('div', 'lf-guide-say', item.say));
           list.append(card);
         }
         bodyEl.append(list);
@@ -5395,10 +4848,8 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
 
-        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        const navInit = consumePanelNavIntent('now', ctx);
-        let subTab = navInit.subTab === 'schedule' ? 'schedule' : 'overview';
+        let subTab = (ctx && ctx.initialSubTab === 'schedule') ? 'schedule' : 'overview';
         let buffDetail = null;
         let townBuffsOpen = false;
         let lastSnap = null;
@@ -5422,17 +4873,6 @@ const panels = {
         scheduleSec.setAttribute('data-now-schedule-sec', '1');
         let scheduleUnmount = null;
         let scheduleMounted = false;
-        let refreshSchedule = null;
-        let currentToday = null;
-        let overviewRead = 0;
-        const acceptSchedule = scheduleSnapshotGuard();
-        const acceptToday = (snap) => {
-          const today = snap?.uiV2?.scheduleToday;
-          if (!alive || !mountGuard.isActive() || !today || !acceptSchedule(snap)) return false;
-          currentToday = today;
-          renderScheduleTodayCard(scheduleTodayBox, today, modal);
-          return true;
-        };
         const subLine = el('p', 'lf-sub', '实时观察需求、五维心情、意向与软节律；日常作息与去向由桌宠自己拿主意。');
         const heroChipsBox = el('div', 'lf-hero-chips');
         heroChipsBox.hidden = true;
@@ -5475,40 +4915,31 @@ const panels = {
         overviewSec.append(subLine, scheduleTodayBox, heroChipsBox, buffPopBox, alertBox, hubBanner, noticeStrip, adBanner, adPlazaInline, careBanner, lightCondBox, note, festivalPreviewBar, festivalCard, whoCard, bodyGrid, slotWidgetsBox, guideCard, footFoldCard);
         wrap.append(headerSlot, subBar, overviewSec, scheduleSec);
 
-        const navigateFromGuide = (targetPanel, targetSubTab, targetStudioTab) => {
+        const navigateFromGuide = (targetPanel, targetSubTab) => {
           if (targetPanel === 'now') {
-            clearPendingNavIntent();
             subTab = targetSubTab === 'schedule' ? 'schedule' : 'overview';
-            const refresh = refreshSchedule;
-            if (lastSnap) render(lastSnap);
-            refresh?.();
+            render(lastSnap);
             return;
           }
-          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
+          if (ctx && typeof ctx.onSelectTab === 'function') {
+            ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
+          }
         };
 
         const ensureScheduleMounted = () => {
-          if (!mountGuard.isActive() || scheduleMounted || !panels.schedule || typeof panels.schedule.mount !== 'function') return;
+          if (scheduleMounted || !panels.schedule || typeof panels.schedule.mount !== 'function') return;
           scheduleMounted = true;
           const schCtx = {
             ...ctx,
             root: scheduleSec,
             embedded: true,
-            onNavigate: navigateFromGuide,
-            onReady: (refresh, dispose) => {
-              if (!mountGuard.isActive()) { dispose(); return; }
-              scheduleUnmount = dispose;
-              refreshSchedule = refresh;
-              overviewRead++;
-            },
-            onSnapshot: acceptToday,
             invoke: (method, args) => {
               const mapped = method === 'snapshot' || method === 'list' || method === '' ? 'scheduleSnapshot' : method;
               return ctx.invoke(mapped, args);
             },
           };
           panels.schedule.mount(schCtx).then((dispose) => {
-            if ((!alive || !mountGuard.isActive()) && typeof dispose === 'function') dispose();
+            if (!alive && typeof dispose === 'function') dispose();
             else scheduleUnmount = typeof dispose === 'function' ? dispose : null;
           }).catch(() => {});
         };
@@ -5543,7 +4974,6 @@ const panels = {
 
         let pulseNow = () => {};
         const render = (d) => {
-          if (!alive || !mountGuard.isActive() || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           note.hidden = true; note.textContent = '';
@@ -5555,17 +4985,15 @@ const panels = {
             { id: 'schedule', label: '日程与规划' },
           ], subTab, (next) => {
             subTab = next;
-            const refresh = refreshSchedule;
+            if (next === 'schedule') ensureScheduleMounted();
             render(lastSnap);
-            refresh?.();
           }));
           helpBtnSlot.innerHTML = '';
           helpBtnSlot.append(createSectionHelpBtn(subTab === 'schedule' ? 'now_schedule' : 'now_overview', modal));
           overviewSec.hidden = subTab !== 'overview';
           scheduleSec.hidden = subTab !== 'schedule';
           if (subTab === 'schedule') ensureScheduleMounted();
-          const today = d.uiV2?.scheduleToday;
-          if (!currentToday || today?.epoch !== currentToday.epoch || (today?.revision ?? -1) > (currentToday.revision ?? 0)) acceptToday(d);
+          renderScheduleTodayCard(scheduleTodayBox, (d.uiV2 || {}).scheduleToday, modal);
           renderStickyHeader(headerSlot, d, lang, (bf) => {
             buffDetail = buffDetail && buffDetail.buffId === bf.buffId ? null : bf;
             drawBuffPopover();
@@ -5729,15 +5157,10 @@ const panels = {
           festivalPreviewBar.innerHTML = '';
           const fb = d.uiV2 && d.uiV2.festivalBanner;
           const upcomingList = (d.uiV2 && Array.isArray(d.uiV2.upcomingFestivals)) ? d.uiV2.upcomingFestivals : [];
-          const festTotal = d.uiV2?.festivalDishCount;
-          const goCookBtn = el('button', 'lf-btn sm', '看菜谱');
-          goCookBtn.type = 'button';
-          goCookBtn.setAttribute('data-fest-jump-cook', '1');
-          goCookBtn.addEventListener('click', () => navigateFromGuide('career', 'workbenches', 'cooking'));
           if (fb && fb.name) {
             festivalPreviewBar.hidden = true;
             festivalCard.hidden = false;
-            festivalCard.append(headingWithHelp('h3', `🏮 岁时 · ${fb.name}（${fb.phaseLabel || '节庆'}）`, 'now_festival_banner', modal));
+            festivalCard.append(headingWithHelp('h3', `🏮 岁末年味 · ${fb.name}（${fb.phaseLabel || '节庆'}）`, 'now_festival_banner', modal));
             const fbChips = el('div', 'lf-chips');
             if (fb.countdownText) fbChips.append(el('span', 'lf-chip warn', fb.countdownText));
             if (fb.stayUpGuardActive) fbChips.append(el('span', 'lf-chip good', '除夕守岁护盾生效中（精力托底 25）'));
@@ -5745,19 +5168,29 @@ const panels = {
             if (fb.fishSurplusText) fbChips.append(el('span', 'lf-chip good', fb.fishSurplusText));
             if (fbChips.children.length) festivalCard.append(fbChips);
             if (Array.isArray(fb.featuredRecipes) && fb.featuredRecipes.length) {
-              const recLine = el('div', 'lf-sec', `当期限定菜：${fb.featuredRecipes.slice(0, 6).map((r) => `${r.name}（${r.tierLabel}${r.cityTag ? `·${r.cityTag}` : ''}）`).join('、')}`);
+              const recLine = el('div', 'lf-sec', `当期限定年菜：${fb.featuredRecipes.map((r) => `${r.name}（${r.tierLabel}${r.cityTag ? `·${r.cityTag}` : ''}）`).join('、')}`);
               festivalCard.append(recLine);
             }
-            festivalCard.append(goCookBtn);
           } else {
             festivalCard.hidden = true;
-            if (upcomingList.length || festTotal) {
+            if (upcomingList.length) {
               festivalPreviewBar.hidden = false;
               const txt = upcomingList.slice(0, 2).map((u) => `${u.name}（${u.daysLeft} 天后）`).join(' · ');
               const firstDishCount = Number(upcomingList[0]?.recipeCount) || 0;
               const dishMeta = firstDishCount > 0 ? ` · 含 ${firstDishCount} 道限定菜` : '';
-              const preview = txt ? `下一站岁时：${txt}${dishMeta}` : '下一年度历法待更新';
-              festivalPreviewBar.append(el('span', null, `🏮 ${preview}${festTotal ? `｜全年 23 节 · ${festTotal} 道限定菜` : ''}`), goCookBtn);
+              festivalPreviewBar.append(el('span', null, `🏮 下一站岁时：${txt}${dishMeta}｜23 个中外节庆与 29 道限定菜已就绪`));
+              if (firstDishCount > 0) {
+                const goCookBtn = el('button', 'lf-btn sm', '看菜谱');
+                goCookBtn.type = 'button';
+                goCookBtn.setAttribute('data-fest-jump-cook', '1');
+                goCookBtn.style.marginLeft = '8px';
+                goCookBtn.addEventListener('click', () => {
+                  if (ctx && typeof ctx.onSelectTab === 'function') {
+                    ctx.onSelectTab('career', { initialSubTab: 'workbenches', initialStudioTab: 'cooking' });
+                  }
+                });
+                festivalPreviewBar.append(goCookBtn);
+              }
             } else {
               festivalPreviewBar.hidden = true;
             }
@@ -6179,40 +5612,14 @@ const panels = {
         };
 
         pulseNow = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(() => {});
+          ctx.invoke('snapshot').then(render).catch(() => {});
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
-          if (!alive || !mountGuard.isActive()) return;
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        // 嵌入后共用一次轮询，只更新速览，不重绘整个概览或打断输入。
-        let timer;
-        const pollToday = () => {
-          if (!alive || !mountGuard.isActive() || typeof ctx.timeout !== 'function') return;
-          timer = ctx.timeout(async () => {
-            if (!alive || !mountGuard.isActive()) return;
-            const seq = ++overviewRead;
-            try {
-              if (refreshSchedule) await refreshSchedule(true);
-              else {
-                const d = await ctx.invoke('snapshot', [{ passive: true }]);
-                if (seq === overviewRead && !scheduleMounted) acceptToday(d);
-              }
-            } catch { /* 保留上次成功快照 */ }
-            pollToday();
-          }, 30_000);
-        };
-        pollToday();
-        mountGuard.onCleanup(() => {
-          alive = false;
-          if (timer?.dispose) timer.dispose();
-          else if (timer != null) ctx.clearTimeout?.(timer);
-          if (scheduleUnmount) scheduleUnmount();
-          pulseNow.dispose?.();
-          modal.destroy();
-        });
-        return mountGuard.dispose;
+        return () => { alive = false; if (scheduleUnmount) scheduleUnmount(); pulseNow.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -6229,10 +5636,8 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
 
-        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        const navInit = consumePanelNavIntent('home', ctx);
-        let subTab = (navInit.subTab && PANEL_VALID_HOME_SUBS.has(navInit.subTab)) ? navInit.subTab : 'rooms';
+        let subTab = (ctx && ctx.initialSubTab && ['rooms', 'display', 'market', 'farm', 'move'].includes(ctx.initialSubTab)) ? ctx.initialSubTab : 'rooms';
         let roomTab = 'living_room';
         let marketRoom = 'all';
         let capsOpen = false;
@@ -6344,14 +5749,15 @@ const panels = {
         const moveSec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, homeSub, subBar, roomsSec, displaySec, marketSec, farmSec, moveSec);
 
-        const navigateFromHome = (targetPanel, targetSubTab, targetStudioTab) => {
+        const navigateFromHome = (targetPanel, targetSubTab) => {
           if (targetPanel === 'home') {
-            clearPendingNavIntent();
-            subTab = (targetSubTab && PANEL_VALID_HOME_SUBS.has(targetSubTab)) ? targetSubTab : 'rooms';
-            if (lastSnap) render(lastSnap);
+            subTab = targetSubTab || 'rooms';
+            render(lastSnap);
             return;
           }
-          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
+          if (ctx && typeof ctx.onSelectTab === 'function') {
+            ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
+          }
         };
 
         // 面板家居操作防连点：同类方法在途时丢弃重复点击并禁用触发按钮。
@@ -6420,7 +5826,7 @@ const panels = {
 
         let pulseHome = () => {};
         const render = (d) => {
-          if (!alive || !mountGuard.isActive() || !d) return;
+          if (!alive || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -6451,8 +5857,6 @@ const panels = {
           const hr = u2.homeRooms || { comfortScore: 0, comfortTitle: '朴素小家', homeEffectActive: true, homeComfortScore: 0, homeComfortTitle: '朴素小家', effectiveComfortScore: 0, effectiveComfortTitle: '朴素小家', ownedIds: [], legacyKitchenSlots: [], mergedCaps: {}, rooms: [] };
           const homeComfortTitle = hr.homeComfortTitle || hr.comfortTitle || '朴素小家';
           const homeComfortScore = hr.homeComfortScore ?? hr.comfortScore ?? 0;
-          const sharedComfortScore = Math.max(0, Number(hr.sharedComfortScore) || 0);
-          const sharedComfortCap = Math.max(0, Number(hr.sharedComfortCap) || 261);
           const awayFromHome = hr.homeEffectActive === false;
 
           const roomCard = awayFromHome
@@ -6472,11 +5876,10 @@ const panels = {
           const sumTop = el('div', 'lf-mkt-head');
           const sumChips = el('div', 'lf-chips', '');
           sumTop.append(
-            el('h3', null, `🏡 ${homeComfortTitle} · 舒适度 ${homeComfortScore}${sharedComfortScore > 0 ? `（含室友共享 +${sharedComfortScore}/封顶${sharedComfortCap}）` : ''}`),
+            el('h3', null, `🏡 ${homeComfortTitle} · 舒适度 ${homeComfortScore}`),
             sumChips,
           );
           if (awayFromHome) sumChips.append(el('span', 'lf-chip warn', '外出暂不生效'));
-          if (sharedComfortScore > 0) sumChips.append(el('span', 'lf-chip info', `室友共享舒适 +${sharedComfortScore}`));
           if (d.sharedLease && d.sharedLease.active) {
             const sl = d.sharedLease;
             const pct = Math.round((Number(sl.splitRatio) || 0.5) * 100);
@@ -6507,10 +5910,6 @@ const panels = {
           });
           sumChips.append(capsBtn, ownedBtn);
           roomCard.append(sumTop);
-          if (Array.isArray(hr.sharedPassiveItems) && hr.sharedPassiveItems.length) {
-            const sharedNames = hr.sharedPassiveItems.map((x) => x && x.name).filter(Boolean);
-            if (sharedNames.length) roomCard.append(el('div', 'lf-sec lf-muted', `室友共享被动来源：${sharedNames.join('、')}（只读）`));
-          }
           if (capsOpen && hr.mergedCaps) {
             const mc = hr.mergedCaps;
             const cRow = el('div', 'lf-chips');
@@ -6546,26 +5945,12 @@ const panels = {
             const slotsGrid = el('div', 'lf-grid3 v31-room-grid');
             slotsGrid.style.marginTop = '8px';
             for (const sl of (curRoom.slots || [])) {
-              const contributions = Array.isArray(sl.sharedContributions) ? sl.sharedContributions : [];
-              const isSharedSlot = Boolean(sl.shared && sl.sharedItemName && !sl.itemId);
-              const isEmptySlot = !sl.itemId && !isSharedSlot;
+              const isEmptySlot = !sl.itemId;
               const sc = el('div', `lf-room-slot${isEmptySlot ? ' empty' : ''}`);
-              const shownName = isSharedSlot ? sl.sharedItemName : sl.itemName;
-              sc.append(el('strong', null, isEmptySlot ? `${sl.slotLabel}槽 · 空置` : `${sl.slotLabel}槽：${shownName}`));
-              if (isSharedSlot) sc.append(el('span', 'lf-chip info', '室友共享 · 只读'));
+              sc.append(el('strong', null, isEmptySlot ? `${sl.slotLabel}槽 · 空置` : `${sl.slotLabel}槽：${sl.itemName}`));
               if (sl.tierLabel) sc.append(el('span', 'lf-chip own', `${sl.tierLabel} · 舒适+${sl.comfort}`));
-              if (isSharedSlot) sc.append(el('span', 'lf-chip info', `舒适+${Number(sl.sharedComfort) || 0}`));
-              // 自有非空时也分别展示同槽胜出的共享贡献（舒适胜出/被动胜出，只读）
-              if (!isSharedSlot && contributions.length) {
-                for (const ct of contributions) {
-                  const bits = [];
-                  if (ct.winsComfort) bits.push(`舒适+${Number(ct.comfort) || 0} 胜出`);
-                  if (ct.winsPassive) bits.push('被动胜出');
-                  sc.append(el('span', 'lf-chip info', `室友共享：${ct.name}${bits.length ? `（${bits.join('、')}）` : ''} · 只读`));
-                }
-              }
-              if (awayFromHome && (sl.itemId || isSharedSlot)) sc.append(el('span', 'lf-chip warn', '外出暂不生效'));
-              sc.append(el('p', 'lf-sec', isEmptySlot ? `${curRoom.label}还空着，可等桌宠自己添置，或去家具市场帮忙挑选` : (isSharedSlot ? (sl.sharedEffectText || '') : (sl.effectText || ''))));
+              if (awayFromHome && sl.itemId) sc.append(el('span', 'lf-chip warn', '外出暂不生效'));
+              sc.append(el('p', 'lf-sec', isEmptySlot ? `${curRoom.label}还空着，可等桌宠自己添置，或去家具市场帮忙挑选` : (sl.effectText || '')));
               slotsGrid.append(sc);
             }
             roomCard.append(slotsGrid);
@@ -7129,10 +6514,10 @@ const panels = {
           render(s);
           if (!isCompleteHomeSnap(s)) refreshHomeSnapshot();
         }).catch((e) => {
-          if (!alive || !mountGuard.isActive() || bootSeq < appliedSnapSeq || bootSeq < appliedMsgSeq) return;
+          if (!alive || bootSeq < appliedSnapSeq || bootSeq < appliedMsgSeq) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; mountGuard.dispose(); pulseHome.dispose?.(); modal.destroy(); };
+        return () => { alive = false; pulseHome.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -7141,8 +6526,7 @@ const panels = {
      * ================================================================== */
     career: {
       async mount(ctx) {
-        const navInit = consumePanelNavIntent('career', ctx);
-        if ((navInit.subTab === 'farm' || (ctx && ctx.initialSubTab === 'farm')) && panels.home && typeof panels.home.mount === 'function') {
+        if (ctx && ctx.initialSubTab === 'farm' && panels.home && typeof panels.home.mount === 'function') {
           return panels.home.mount({ ...ctx, initialSubTab: 'farm' });
         }
         const lang = ctx.language === 'en' ? 'en' : 'zh';
@@ -7152,22 +6536,18 @@ const panels = {
         ctx.root.innerHTML = '';
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
-        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
 
-        let subTab = (navInit.subTab && PANEL_VALID_CAREER_SUBS.has(navInit.subTab)) ? navInit.subTab : 'jobs';
+        let subTab = (ctx && ctx.initialSubTab) || 'jobs';
         let craftFilter = 'all';
         let statusFilter = 'all';
         let onlyCityBoost = false;
         let onlyCycle = false;
         let jobSort = 'pay';
         const expandedJobIds = new Set();
-        let studioTab = (navInit.studioTab && PANEL_VALID_STUDIO_TABS.has(navInit.studioTab)) ? navInit.studioTab : 'cooking';
+        let studioTab = (ctx && ctx.initialStudioTab) || 'cooking';
         let recipeTab = 'all';
         let onlyUnlockedRecipes = false;
-        const festivalReader = createFestivalReader(ctx, mountGuard);
-        if (festivalReader.resumeKitchen && !navInit.consumed && !navInit.fromExplicit) subTab = 'workbenches';
-        let landOnKitchen = navInit.studioTab === 'cooking';
         let onlyUnlockedWbs = false;
         let careerBuffsOpen = false;
         let cuisineFilter = 'all';
@@ -7241,21 +6621,15 @@ const panels = {
         farmSec.hidden = true;
         wrap.append(headerSlot, careerSub, subBar, jobsSec, studioSec, stallSec, adSec, shopSec, farmSec);
 
-        const navigateFromCareer = (targetPanel, targetSubTab, targetStudioTab) => {
-          if (targetPanel === 'career') {
-            const norm = normalizeNavSubAndStudio('career', targetSubTab, targetStudioTab);
-            if (norm.subTab === 'farm') {
-              navigateCrossPanel(ctx, 'home', 'farm');
-              return;
-            }
-            clearPendingNavIntent();
-            if (norm.subTab && PANEL_VALID_CAREER_SUBS.has(norm.subTab)) subTab = norm.subTab;
-            if (norm.studioTab && PANEL_VALID_STUDIO_TABS.has(norm.studioTab)) studioTab = norm.studioTab;
-            landOnKitchen = norm.studioTab === 'cooking';
-            if (lastSnap) render(lastSnap);
+        const navigateFromCareer = (targetPanel, targetSubTab) => {
+          if (targetPanel === 'career' && targetSubTab && targetSubTab !== 'farm') {
+            subTab = targetSubTab;
+            render(lastSnap);
             return;
           }
-          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
+          if (ctx && typeof ctx.onSelectTab === 'function') {
+            ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
+          }
         };
 
         // 请求在途的同类操作禁用触发按钮并丢弃重复点击，防连点导致双扣/双开。
@@ -7310,10 +6684,7 @@ const panels = {
 
         let pulseCareer = () => {};
         const render = (d) => {
-          if (!alive || !mountGuard.isActive() || !d) return;
-          // 核销前发出的列表可能在新面板之后才送达。
-          if (d?.myShop?.shelfRevision < lastSnap?.myShop?.shelfRevision) return;
-          festivalReader.capture();
+          if (!alive) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           hoverTip.hide();
@@ -7998,7 +7369,6 @@ const panels = {
             if (studioTab === sid) tb.setAttribute('data-on', '1');
             tb.addEventListener('click', () => {
               studioTab = sid;
-              landOnKitchen = sid === 'cooking';
               subTab = 'workbenches';
               render(lastSnap);
             });
@@ -8049,22 +7419,13 @@ const panels = {
             }
             const stockNotes = [];
             for (const i of list) {
-              const hasMulti = Array.isArray(i.candidateStocks) && i.anyOf && i.anyOf.length > 1;
-              const cands = hasMulti
-                ? `候选 ${i.candidateStocks.map((x) => {
-                  const qList = Array.isArray(x.qualityStocks) && x.qualityStocks.length
-                    ? `(${x.qualityStocks.map((q) => `${q.qualityLabel}×${q.qty}`).join('/')})`
-                    : '';
-                  return `${x.name}×${x.qty}${qList}`;
-                }).join('、')}`
+              const cands = Array.isArray(i.candidateStocks) && i.anyOf && i.anyOf.length > 1
+                ? `候选 ${i.candidateStocks.map((x) => `${x.name}×${x.qty}`).join('/')}`
                 : '';
-              const quals = !hasMulti && Array.isArray(i.qualityStocks) && i.qualityStocks.length
+              const quals = Array.isArray(i.qualityStocks) && i.qualityStocks.length
                 ? `分品质 ${i.qualityStocks.map((x) => `${x.qualityLabel}×${x.qty}`).join('/')}`
                 : '';
-              const defPick = Array.isArray(i.defaultPick) && i.defaultPick.length
-                ? `默认用 ${i.defaultPick.map((p) => `${p.name}[${p.qualityLabel}]×${p.qty}`).join('+')}`
-                : '';
-              const bits = [cands, quals, defPick].filter(Boolean).join('；');
+              const bits = [cands, quals].filter(Boolean).join('；');
               if (bits) stockNotes.push(`${i.label}：${bits}`);
             }
             if (stockNotes.length) wrap.append(el('div', 'lf-ing-src lf-muted', stockNotes.join(' ｜ ')));
@@ -8091,7 +7452,6 @@ const panels = {
               const allRecipes = Array.isArray(c.recipes) ? c.recipes : [];
               const readyRecipes = allRecipes.filter((r) => r.canCook);
               cookSec.append(headingWithHelp('div', `🍳 厨师下厨菜谱（共 ${allRecipes.length} 道 · 材料齐可做 ${readyRecipes.length} 道）`, 'career_kitchen_recipes', modal, 'lf-subh'));
-              if (c.festivalAtlas?.groups?.length) cookSec.append(renderFestivalAtlas(c.festivalAtlas, festivalReader, renderIngRow));
 
               const cookGateChips = el('div', 'lf-chips');
               cookGateChips.style.marginBottom = '8px';
@@ -8110,7 +7470,7 @@ const panels = {
               const panChips = el('div', 'lf-chips');
               panChips.style.marginBottom = '8px';
               if (!panSum.length) {
-                panChips.append(el('span', 'lf-chip warn', '储物篮目前空着'), el('span', 'lf-sec', '可去农牧场种菜养殖，或到早市买菜。'));
+                panChips.append(el('span', 'lf-chip warn', '储物篮目前空着，去「农牧场」种菜养殖或早市买菜就能按菜谱下厨'));
               } else {
                 for (const p of panSum) panChips.append(el('span', 'lf-chip good', `${p.name}${p.qualityLabel ? `[${p.qualityLabel}]` : ''} ×${p.qty}`));
               }
@@ -8162,13 +7522,10 @@ const panels = {
                 ufCard.style.marginBottom = '10px';
                 const ufHead = el('div', 'lf-mkt-head');
                 ufHead.append(
-                  el('strong', null, `🏮 未来 14 天 · 可提前备料（${c.upcomingFestivalRecipeCount || upFest.length} 道）`),
+                  el('strong', null, `🏮 即将到来节庆菜谱 · 可提前备料（${upFest.length} 道）`),
                   el('span', 'lf-chip warn', '🔒 过节开放烹饪'),
                 );
                 ufCard.append(ufHead);
-                if (c.upcomingFestivalRecipeCount > upFest.length) {
-                  ufCard.append(el('p', 'lf-muted', `先看最近 ${upFest.length} 道，全部菜谱可在上方图鉴按节查阅。`));
-                }
                 const ufGrid = el('div', 'lf-grid2');
                 ufGrid.style.marginTop = '8px';
                 for (const rc of upFest) {
@@ -8259,6 +7616,55 @@ const panels = {
                 cookSec.append(rGrid);
               }
 
+              const allFestGroups = Array.isArray(c.allFestivalRecipes) ? c.allFestivalRecipes : [];
+              const allFestTotal = allFestGroups.reduce((s, g) => s + (Array.isArray(g.recipes) ? g.recipes.length : 0), 0);
+              if (allFestGroups.length && allFestTotal > 0) {
+                const festFold = el('details', 'lf-fold');
+                festFold.setAttribute('data-all-fest-recipes', '1');
+                festFold.style.marginTop = '12px';
+                festFold.append(el('summary', null, `🏮 全年节庆菜谱图鉴（${allFestTotal} 道）`));
+                for (const grp of allFestGroups) {
+                  const gBox = el('div', 'lf-subsec');
+                  gBox.style.marginTop = '8px';
+                  const gHead = el('div', 'lf-mkt-head');
+                  const gStatusTxt = grp.openForCooking
+                    ? '组内菜谱窗口开放中'
+                    : (grp.daysLeft >= 999 ? '下一年度历法待更新' : `窗口未开 · 距节日本日 ${grp.daysLeft} 天`);
+                  gHead.append(
+                    el('strong', null, `主节日：${grp.festivalName}（组内开放窗口 ${grp.windowText || '节庆期间'}）`),
+                    el('span', 'lf-chip ' + (grp.openForCooking ? 'good' : 'warn'), gStatusTxt),
+                  );
+                  gBox.append(gHead);
+                  const gGrid = el('div', 'lf-grid2');
+                  gGrid.style.marginTop = '6px';
+                  for (const rc of (grp.recipes || [])) {
+                    const gc = el('div', 'lf-studio-card');
+                    const gt = el('div', 'lf-mkt-head');
+                    const rcMissing = Array.isArray(rc.missingLabels) && rc.missingLabels.length > 0;
+                    const rcReady = rc.openForCooking && rc.unlocked && !rcMissing;
+                    const rcBadgeTxt = rc.openForCooking
+                      ? (!rc.unlocked ? '未解锁' : (rcMissing ? '缺料待备' : '材料齐·可做'))
+                      : (rc.unlocked
+                          ? (rc.daysLeft >= 999 ? '窗口待更新' : `窗口未开 · 距节日本日 ${rc.daysLeft} 天`)
+                          : `未解锁`);
+                    const rcBadgeCls = rc.openForCooking
+                      ? (rcReady ? 'good' : 'info')
+                      : 'warn';
+                    gt.append(
+                      el('strong', null, `${rc.name}${rc.cityTag ? ` · ${rc.cityTag}` : ''}`),
+                      el('span', 'lf-chip ' + rcBadgeCls, rcBadgeTxt),
+                    );
+                    gc.append(gt);
+                    if (!rc.unlocked && rc.lockReason) gc.append(el('div', 'lf-lock-line', `门槛：${rc.lockReason}`));
+                    const ingRow = renderIngRow(rc.ingredients);
+                    if (ingRow) gc.append(ingRow);
+                    gGrid.append(gc);
+                  }
+                  gBox.append(gGrid);
+                  festFold.append(gBox);
+                }
+                cookSec.append(festFold);
+              }
               studioCard.append(cookSec);
             }
 
@@ -8999,8 +8405,8 @@ const panels = {
           const shopGuideHint = el('span', 'hint');
           shopGuideSum.append(shopGuideHint);
           shopGuideFold.append(shopGuideSum, el('div', 'lf-note',
-            '• 农副铺卖农产，饮品铺卖饮品，餐厅卖主菜和饮品，手工艺坊卖手作。爵士 Live House 可售门票和饮品，街角小酒馆还可售主菜。'
-            + '\n• 以前上架的其他品类可以继续卖完、改价、减量或自行下架，不能补货。减量和下架只按剩余现货退回。现备货不退实物、备料费和精力。'
+            '• 6 大业态各司其职：农副铺卖自产果蔬蛋奶、饮品铺卖茶饮特调、餐厅卖热菜主菜、手工艺坊卖匠心手作，爵士 Live House / 街角小酒馆主打现场演出与酒水。'
+            + '\n• 货源扣减更实在：农副鲜产、工坊手作品、现成热菜及作品仓茶饮优先直接消耗自家库存（0 自有币、0 精力，下架原数退库）；只有手头没提前备货、选择「按解锁配方现制」的饮品/热菜，才会花自有资金与精力现做。'
             + '\n• Live House 拒绝空印票：门票由「自己登台自演」或「托管出场费招募全服别的鱼驻唱」自动生成，顾客消费后按设定比例实时分账给驻唱歌手，并获得 3–4 小时「夜色余韵」。',
           ));
           bindFoldState(shopGuideFold, foldOpen, 'shopGuide', shopGuideHint, '点击展开说明', '点击收起');
@@ -9011,8 +8417,7 @@ const panels = {
           shopHead.append(headingWithHelp('h3', '🏪 自家小店与城邦街坊店铺（鲸联券结算 · 熟客 3 次集章）', 'career_fish_shop', modal));
           shopCard.append(shopHead);
 
-          const shopCatalog = Array.isArray(d.fishShopCatalog)
-            ? d.fishShopCatalog.filter(def => def && Object.hasOwn(SHOP_TYPE_META, def.id)) : [];
+          const shopCatalog = Array.isArray(d.fishShopCatalog) ? d.fishShopCatalog : [];
           const shopGigGenres = Array.isArray(d.shopGigGenres) && d.shopGigGenres.length
             ? d.shopGigGenres
             : ['爵士蓝调', '民谣弹唱', '原声吉他', '夜色钢琴', '城郊微醺R&B'];
@@ -9021,21 +8426,8 @@ const panels = {
           if (dlcEnabledShop) {
             const ownerBox = el('div', 'lf-card action-zone');
             ownerBox.style.marginBottom = '10px';
-            const shopTypeMap = Object.create(null);
+            const shopTypeMap = {};
             for (const def of shopCatalog) shopTypeMap[def.id] = def;
-            const pending = Array.isArray(myShop.pendingShopOps) ? myShop.pendingShopOps : [];
-            if (pending.length) {
-              ownerBox.append(el('p', 'lf-note', '上次操作的结果待确认，请先核对原单。核对转行只查询回执，不会再次发起收费。'));
-              const retryRow = el('div', 'lf-chips');
-              for (const { method, label, ...original } of pending) {
-                if (!['upsertShopItem', 'removeShopItem', 'changeShopType'].includes(method)) continue;
-                const retryBtn = el('button', 'lf-btn sm', label);
-                retryBtn.type = 'button';
-                retryBtn.addEventListener('click', () => runOp(method, { ...original, reconcile: true }, retryBtn));
-                retryRow.append(retryBtn);
-              }
-              ownerBox.append(retryRow);
-            }
             if (!myShop.shopId) {
               ownerBox.append(el('h3', null, '自家店铺 · 开店注册（扩展包店主）'));
               const openRow = el('div', 'lf-stall-post');
@@ -9058,8 +8450,6 @@ const panels = {
               }
               const openBtn = el('button', 'lf-btn primary', '开张营业');
               openBtn.type = 'button';
-              openBtn.disabled = !shopCatalog.length || !!pending.length;
-              if (!shopCatalog.length) ownerBox.append(el('p', 'lf-note', '店铺目录尚未加载，请刷新小店。'));
               openBtn.addEventListener('click', () => runOp('openShop', {
                 name: nameInp.value.trim(),
                 shopType: typeSel.value,
@@ -9075,20 +8465,11 @@ const panels = {
               ownerBox.append(openRow, typeHint);
             } else {
               const typeDef = shopTypeMap[myShop.shopType] || {};
-              const shelf = { shopId: myShop.shopId, shelfRevision: myShop.shelfRevision, expectedShopType: myShop.shopType };
-              const myItems = Array.isArray(myShop.items) ? myShop.items : [];
-              const supported = myShop.shelfReady === true && Array.isArray(myShop.items) && Array.isArray(typeDef.supportedItemKinds)
-                ? typeDef.supportedItemKinds : [];
-              if (!supported.length) ownerBox.append(el('p', 'lf-note', pending.some(p => p.method === 'changeShopType')
-                ? '转行后的店况待确认，请核对原单或刷新小店。确认当前业态后可继续供货或挂票。'
-                : '店铺或品类信息不全，暂不能上架或转行。请刷新小店，原有商品仍可售卖、调价或下架。'));
-              if (myShop.bankRefreshNeeded) ownerBox.append(el('p', 'lf-note', '鲸余额待刷新，请到鲸联储查账。'));
               const typeMeta = SHOP_TYPE_META[myShop.shopType] || { icon: '🏪', label: typeDef.label || myShop.shopType, tier: typeDef.tierLabel || 'L1', fee: 40 };
               ownerBox.style.borderLeft = `4px solid var(--shop-${myShop.shopType}-accent, var(--action-farm))`;
               const statusTxt = myShop.status === 'open' ? '营业中' : '歇业休整';
-              const heading = supported.length ? `${typeDef.tierLabel || typeMeta.tier}·${typeDef.label || typeMeta.label}` : '业态待刷新';
-              ownerBox.append(el('h3', null, `${supported.length ? typeMeta.icon : '🏪'} 自家小店：「${myShop.name || '我的小店'}」[${heading}] · ${myShop.starRating || 3}★ · ${statusTxt}`));
-              if (supported.length && typeDef.summary) ownerBox.append(el('p', 'lf-muted', typeDef.summary));
+              ownerBox.append(el('h3', null, `${typeMeta.icon} 自家小店：「${myShop.name || '我的小店'}」[${typeDef.tierLabel || typeMeta.tier}·${typeDef.label || typeMeta.label}] · ${myShop.starRating || 3}★ · ${statusTxt}`));
+              if (typeDef.summary) ownerBox.append(el('p', 'lf-muted', typeDef.summary));
               const ctrlRow = el('div', 'lf-chips');
               ctrlRow.style.margin = '8px 0';
               const toggleBtn = el('button', 'lf-btn', myShop.status === 'open' ? '暂停歇业' : '恢复营业');
@@ -9110,7 +8491,6 @@ const panels = {
               });
               const changeTypeBtn = el('button', 'lf-btn', '🔄 换业态（收费）');
               changeTypeBtn.type = 'button';
-              changeTypeBtn.disabled = !supported.length || !!pending.length;
               changeTypeBtn.addEventListener('click', () => {
                 shopBrowse.changeTypeOpen = !shopBrowse.changeTypeOpen;
                 shopBrowse.changeTypeTarget = '';
@@ -9141,57 +8521,46 @@ const panels = {
                 rBox.append(el('div', 'lf-muted', '改店名免费，货架、星级、规模与熟客集章全部保留。'), rRow);
                 ownerBox.append(rBox);
               }
-              if (shopBrowse.changeTypeOpen && !changeTypeBtn.disabled) {
+              if (shopBrowse.changeTypeOpen) {
                 const cBox = el('div', 'v310-remodel-box');
-                cBox.append(el('div', 'lf-muted', '换业态后保留星级、货架规模和熟客集章，7 天内不能再换。进行中的演出需先结束。'));
+                cBox.append(el('div', 'lf-muted', '选择新业态（7 天冷却；保留星级、货架规模与老熟客集章；不兼容货品自动安全退库）：'));
                 const cRow = el('div', 'lf-chips');
                 cRow.style.margin = '6px 0';
                 for (const [tid, tm] of Object.entries(SHOP_TYPE_META)) {
                   const isCur = tid === myShop.shopType;
                   const btn = el('button', shopBrowse.changeTypeTarget === tid ? 'lf-btn sm primary' : 'lf-btn sm', `${tm.icon} ${tm.label} (${tm.fee}鲸)${isCur ? '·当前' : ''}`);
                   btn.type = 'button';
-                  btn.disabled = isCur || !shopTypeMap[tid]?.supportedItemKinds?.length;
+                  btn.disabled = isCur;
                   btn.addEventListener('click', () => { shopBrowse.changeTypeTarget = tid; render(lastSnap || d); });
                   cRow.append(btn);
                 }
                 cBox.append(cRow);
                 if (shopBrowse.changeTypeTarget && SHOP_TYPE_META[shopBrowse.changeTypeTarget]) {
                   const tm = SHOP_TYPE_META[shopBrowse.changeTypeTarget];
-                  const kinds = shopTypeMap[shopBrowse.changeTypeTarget]?.supportedItemKinds;
-                  const ready = Array.isArray(kinds) && kinds.length > 0;
-                  const affected = ready ? myItems.filter(it => it.stock > 0 && !kinds.includes(it.itemKind)) : [];
-                  const blocked = affected.filter(it => !it.returnable);
-                  const describe = items => items.map(it => `「${it.itemName}」×${it.stock}`).join('、');
-                  const returns = affected.filter(it => it.returnable);
-                  if (returns.length) cBox.append(el('div', 'lf-note', `转行时将下架并退回未售现货，当前有${describe(returns)}。以实际未售数量为准。`));
-                  if (blocked.length) cBox.append(el('div', 'lf-note', `${describe(blocked)} 无法确认能原样退回，暂不能转行。可先卖完或自愿下架，现备货不退实物、备料费和精力。`));
-                  if (!ready) cBox.append(el('div', 'lf-note', '请刷新目标业态的品类信息。'));
                   const confRow = el('div', 'lf-chips');
                   const okBtn = el('button', 'lf-btn sm primary', `确认支付 ${tm.fee} 鲸并改造为「${tm.label}」`);
                   okBtn.type = 'button';
-                  okBtn.disabled = !ready || !!blocked.length || shopBrowse.changeTypeTarget === myShop.shopType;
                   okBtn.addEventListener('click', () => {
-                    if (okBtn.disabled) return;
                     const target = shopBrowse.changeTypeTarget;
                     shopBrowse.changeTypeOpen = false;
                     shopBrowse.changeTypeTarget = '';
-                    runOp('changeShopType', { ...shelf, shopType: target }, okBtn);
+                    runOp('changeShopType', { shopId: myShop.shopId, shopType: target }, okBtn);
                   });
                   const cancelBtn = el('button', 'lf-btn sm', '取消');
                   cancelBtn.type = 'button';
                   cancelBtn.addEventListener('click', () => { shopBrowse.changeTypeOpen = false; shopBrowse.changeTypeTarget = ''; render(lastSnap || d); });
                   confRow.append(okBtn, cancelBtn);
-                  cBox.append(el('div', 'lf-muted', `转行费用为 ${tm.fee} 鲸联券，符合新业态的商品保留在架。`), confRow);
+                  cBox.append(el('div', 'lf-note', `确认改造：扣 ${tm.fee} 鲸联券，保留星级/规模/熟客章；不兼容在售货品自动安全退库；Live House/小酒馆有未结演出时自动拦截。`), confRow);
                 }
                 ownerBox.append(cBox);
               }
 
               // 自家在售货架
-              const shelfTitle = !supported.length && myItems.length ? '上次货架（待刷新）' : '自家在售货架';
-              ownerBox.append(el('div', 'lf-subh', `${shelfTitle}（${myItems.length} 格）`));
+              const myItems = Array.isArray(myShop.items) ? myShop.items : [];
+              ownerBox.append(el('div', 'lf-subh', `自家在售货架（${myItems.length} 格）`));
               ownerBox.append(el('p', 'lf-muted', '行内改价成功后会提示「已调价 X 鲸 → Y 鲸」，只改单价不动库存。'));
               if (!myItems.length) {
-                if (supported.length) ownerBox.append(el('p', 'lf-muted', '货架空空如也，从下方选择真实库存或已解锁配方即可摆上货架。'));
+                ownerBox.append(el('p', 'lf-muted', '货架空空如也，从下方选择真实库存或已解锁配方即可摆上货架。'));
               } else {
                 const qMapMine = { masterwork: '臻品', exquisite: '臻品', fine: '精品', good: '良品', normal: '普通', common: '普通' };
                 for (const it of myItems) {
@@ -9219,56 +8588,10 @@ const panels = {
                     runOp('repriceShopItem', { shopId: myShop.shopId, itemId: it.id, unitPrice: nextPrice }, repriceBtn);
                   });
                   repriceRow.append(el('span', 'lf-muted', '鲸单价'), priceInp, repriceBtn);
-                  row.append(main, eff);
-                  if (supported.length && !supported.includes(it.itemKind)) {
-                    row.append(el('div', 'lf-note', '旧货可原样卖完、调价、减量或下架，当前业态不能补货。'));
-                  }
-                  const hint = it.returnable
-                    ? '只退回实际未售的现货，已售部分不退。'
-                    : '现备货不退实物、备料费和精力。来源不明的旧货无法保证退回，建议先卖完。';
-                  const confirmRow = el('div', 'lf-chips');
-                  confirmRow.hidden = true;
-                  const confirm = (qty) => {
-                    confirmRow.textContent = '';
-                    const remove = qty === null;
-                    const yes = el('button', 'lf-btn sm danger', remove ? '确认下架' : `确认减量 ${qty} 份`);
-                    const no = el('button', 'lf-btn sm', '取消');
-                    yes.type = no.type = 'button';
-                    no.addEventListener('click', () => { confirmRow.hidden = true; confirmRow.textContent = ''; });
-                    yes.addEventListener('click', () => {
-                      const ids = { shopId: myShop.shopId, itemId: it.id };
-                      if (remove) runOp('removeShopItem', ids, yes);
-                      else runOp('upsertShopItem', { ...ids, itemName: it.itemName, itemKind: it.itemKind, stockDelta: -qty }, yes);
-                    });
-                    confirmRow.append(el('span', 'lf-note', hint), yes, no);
-                    confirmRow.hidden = false;
-                  };
-                  if (it.stock > 1) {
-                    const less = el('button', 'lf-btn sm', '减量');
-                    const count = el('input', 'lf-input');
-                    count.type = 'number';
-                    count.min = '1';
-                    count.max = String(it.stock - 1);
-                    count.value = '1';
-                    count.style.width = '68px';
-                    count.setAttribute('aria-label', '减少份数');
-                    less.type = 'button';
-                    less.addEventListener('click', () => {
-                      const qty = Number(count.value);
-                      if (!Number.isInteger(qty) || qty < 1 || qty >= it.stock) {
-                        msg.hidden = false;
-                        msg.textContent = '请至少保留 1 份。全部撤下请用下架。';
-                        return;
-                      }
-                      confirm(qty);
-                    });
-                    repriceRow.append(el('span', 'lf-muted', '减少份数'), count, less);
-                  }
-                  const rmBtn = el('button', 'lf-btn sm danger', '下架');
+                  const rmBtn = el('button', 'lf-btn sm danger', '下架退库');
                   rmBtn.type = 'button';
-                  rmBtn.addEventListener('click', () => confirm(null));
-                  repriceRow.append(rmBtn);
-                  row.append(repriceRow, confirmRow);
+                  rmBtn.addEventListener('click', () => runOp('removeShopItem', { shopId: myShop.shopId, itemId: it.id }, rmBtn));
+                  row.append(main, eff, repriceRow, rmBtn);
                   ownerBox.append(row);
                 }
               }
@@ -9280,12 +8603,15 @@ const panels = {
                 drink: '茶饮特调（库存优先 / 配方现制）',
                 main_meal: '正餐热菜（成品优先 / 菜谱现制）',
               };
-              const shelfKinds = supported.filter(k => Object.hasOwn(kindLabels, k));
+              const supportedRaw = Array.isArray(typeDef.supportedItemKinds) && typeDef.supportedItemKinds.length
+                ? typeDef.supportedItemKinds
+                : ['drink', 'main_meal', 'craft', 'produce'];
+              const shelfKinds = supportedRaw.filter((k) => k !== 'lounge_ticket' && Boolean(kindLabels[k]));
 
               if (shelfKinds.length) {
                 if (!shelfKinds.includes(shopDraft.kind)) shopDraft.kind = shelfKinds[0];
                 ownerBox.append(el('div', 'lf-subh', '上架商品（严格从真实库存或已解锁配方挑选）'));
-                const upRow = el('div', 'lf-stall-post lf-shop-listing');
+                const upRow = el('div', 'lf-stall-post');
                 const kindSel = document.createElement('select');
                 kindSel.className = 'lf-select';
                 for (const k of shelfKinds) {
@@ -9300,17 +8626,15 @@ const panels = {
                   const opts = [];
                   if (k === 'produce') {
                     for (const p of (shopPickers.produce || [])) {
-                      if (!p.batchKey) continue;
                       opts.push({
-                        key: `inv:produce:${p.batchKey}`,
-                        produceBatchKey: p.batchKey,
+                        key: `inv:produce:${p.itemId}:${p.origin}:${Math.round(p.unitCost)}:${p.quality ?? ''}`,
                         sourceMode: 'inventory',
-                        label: `📦 ${p.qualityLabel ? `[${p.qualityLabel}]` : ''}${p.name}（成本 ¥${Math.round(p.unitCost)}/份 · 余${p.qty}份）`,
+                        label: `📦 ${p.qualityLabel ? `[${p.qualityLabel}]` : ''}${p.name}（余${p.qty}份 · ¥${Math.round(p.unitCost)}/份，扣库存 0 自有币）`,
                         itemName: p.name,
                         quality: p.quality || '',
                         suggestedPrice: p.suggestedPrice || 14,
                         maxStock: p.qty,
-                        costHint: `只从所选「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」每份成本 ¥${Math.round(p.unitCost)} 的批次扣货。本批可供 ${p.qty} 份，数量不足不混批，下架按未售数量退回。`,
+                        costHint: `直接扣减储物篮「${p.qualityLabel ? `${p.qualityLabel}·` : ''}${p.name}」真实库存，不扣自有资金与精力；下架原数退库。`,
                         effectSummary: p.effectSummary,
                       });
                     }
@@ -9340,7 +8664,7 @@ const panels = {
                         quality: w.quality,
                         suggestedPrice: w.suggestedPrice || 18,
                         maxStock: w.count,
-                        costHint: `优先划扣作品仓已有【${w.qualityLabel}】「${w.name}」，0 自有资金、0 精力，下架按未售数量退回作品仓。`,
+                        costHint: `优先划扣作品仓已有【${w.qualityLabel}】「${w.name}」，0 自有资金、0 精力，下架原样退回作品仓。`,
                         effectSummary: w.effectSummary,
                       });
                     }
@@ -9359,19 +8683,15 @@ const panels = {
                     }
                   } else if (k === 'main_meal') {
                     for (const m of (shopPickers.mealInventory || [])) {
-                      if (!m.batchKey) continue;
-                      const cost = `成本 ¥${Math.round(m.unitCost)}/份`;
-                      const gains = `饱腹+${m.foodGain}、娱乐+${m.funGain}`;
                       opts.push({
-                        key: `inv:meal:${m.batchKey}`,
-                        mealBatchKey: m.batchKey,
+                        key: `inv:meal:${m.recipeId}:${m.quality}:${Math.round(m.unitCost)}`,
                         group: 'inv',
-                        label: `📦 ${cost} · 余${m.qty}份 [${m.qualityLabel}] ${m.name}（${gains}）`,
+                        label: `📦 [${m.qualityLabel}] ${m.name}（余${m.qty}份 · 扣成品菜 0 自有币）`,
                         itemName: m.name,
                         quality: m.quality,
                         suggestedPrice: m.suggestedPrice || 22,
                         maxStock: m.qty,
-                        costHint: `「${m.qualityLabel}·${m.name}」本批制作${cost}，可供 ${m.qty} 份（成品${gains}）。上架只扣本批成品，不再扣钱。单价是每份售价（鲸），下架只退未售份数。`,
+                        costHint: `直接消耗成品菜格【${m.qualityLabel}】「${m.name}」，不扣自有资金；下架退回菜格。`,
                         effectSummary: m.effectSummary,
                       });
                     }
@@ -9459,19 +8779,6 @@ const panels = {
                     }
                   }
                   if (!currentOpts.some((o) => o.key === shopDraft.choiceKey)) {
-                    const expiredMeal = shopDraft.kind === 'main_meal' && shopDraft.choiceKey.startsWith('inv:meal:');
-                    if (expiredMeal || (shopDraft.kind === 'produce' && shopDraft.choiceKey.startsWith('inv:produce:'))) {
-                      const expired = el('option', null, '原批次已用完或发生变化，请重新选批');
-                      expired.value = '';
-                      expired.disabled = true;
-                      sourceSel.append(expired);
-                      sourceSel.value = '';
-                      addItBtn.disabled = true;
-                      previewBox.textContent = expiredMeal
-                        ? '上架前请重新选择成品菜批次，不会自动改扣其他库存或改用现备。'
-                        : '上架前请重新选择农产批次，不会自动改扣其他库存。';
-                      return;
-                    }
                     shopDraft.choiceKey = currentOpts[0].key;
                     resetDefaultPrice = true;
                   }
@@ -9507,28 +8814,22 @@ const panels = {
                   if (!picked) return;
                   const resolvedSourceMode = picked.sourceMode || (picked.group === 'rec' ? 'recipe' : 'inventory');
                   runOp('upsertShopItem', {
-                    ...shelf,
+                    shopId: myShop.shopId,
                     itemName: picked.itemName,
                     itemKind: shopDraft.kind,
                     quality: picked.quality,
                     sourceMode: resolvedSourceMode,
-                    ...(picked.produceBatchKey ? { produceBatchKey: picked.produceBatchKey } : {}),
-                    ...(picked.mealBatchKey ? { mealBatchKey: picked.mealBatchKey } : {}),
                     ...(picked.workOutputId && resolvedSourceMode !== 'recipe' ? { workOutputId: picked.workOutputId } : {}),
                     unitPrice: Math.max(1, Math.min(999, Number(itPrice.value) || picked.suggestedPrice || 16)),
                     stock: Math.max(1, Math.min(99, Number(itStock.value) || 3)),
                   }, addItBtn);
                 });
-                const priceLabel = el('label', null, '单价（鲸）');
-                priceLabel.append(itPrice);
-                const stockLabel = el('label', null, '数量');
-                stockLabel.append(itStock);
-                upRow.append(kindSel, sourceSel, priceLabel, stockLabel, addItBtn);
+                upRow.append(kindSel, sourceSel, itPrice, itStock, addItBtn);
                 ownerBox.append(upRow, previewBox);
               }
 
               // Live House / 小酒馆专属演出排期与驻唱招募卡片
-              if (supported.includes('lounge_ticket')) {
+              if (myShop.shopType === 'jazz_livehouse' || myShop.shopType === 'cozy_bar') {
                 ownerBox.append(el('div', 'lf-subh', '🎤 Live House / 小酒馆 · 演出排期与驻唱招募'));
                 const mySkill = Number(shopPickers.myMusicSkill || 0);
                 const selfTierTxt = mySkill >= 60 ? '臻品现场（4h夜色余韵）' : mySkill >= 30 ? '精品现场（3.5h夜色余韵）' : '良品现场（3h夜色余韵）';
@@ -9625,9 +8926,7 @@ const panels = {
                 });
                 gigRow.append(gigModeSel, genreSel, themeInp, tPriceInp, seatsInp, gigBtn);
                 ownerBox.append(gigRow, recRow);
-              }
 
-              if (myShop.shopType === 'jazz_livehouse' || myShop.shopType === 'cozy_bar') {
                 const myGigs = shopGigs.filter((g) => g.shopId === myShop.shopId);
                 for (const g of myGigs) {
                   const gRow = el('div', 'lf-row');
@@ -9878,26 +9177,17 @@ const panels = {
 
           // 农牧场已正式迁入「家园 → 农牧场」
           renderPanelFooter(wrap, d, lang);
-          festivalReader.restore(landOnKitchen);
-          landOnKitchen = false;
         };
 
         pulseCareer = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(() => {});
-        }, {
-          active: () => subTab === 'workbenches' && studioTab === 'cooking' && !!lastSnap?.career?.festivalAtlas,
-          sync: (fresh, current) => {
-            const atlas = fresh?.career?.festivalAtlas;
-            if (atlas && JSON.stringify(atlas) !== JSON.stringify(current?.career?.festivalAtlas)) render(fresh);
-          },
+          ctx.invoke('snapshot').then(render).catch(() => {});
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
-          if (!alive || !mountGuard.isActive()) return;
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        mountGuard.onCleanup(() => { alive = false; pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); });
-        return () => { festivalReader.save(); mountGuard.dispose(); };
+        return () => { alive = false; pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); };
       },
     },
 
@@ -9914,10 +9204,8 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
 
-        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        const navInit = consumePanelNavIntent('growth', ctx);
-        let subTab = (navInit.subTab && PANEL_VALID_GROWTH_SUBS.has(navInit.subTab)) ? navInit.subTab : 'knowledge';
+        let subTab = (ctx && ctx.initialSubTab) || 'knowledge';
         let ledgerRange = 'all';
         let ledgerCurrency = 'rmb';
         let ledgerTripScope = 'all';
@@ -9941,19 +9229,19 @@ const panels = {
         const hobbySec = el('div', 'lf-subpanel');
         wrap.append(headerSlot, growthSub, subBar, knowSec, ledgerSec, journalSec, socialSec, hobbySec);
 
-        const navigateFromGrowth = (targetPanel, targetSubTab, targetStudioTab) => {
+        const navigateFromGrowth = (targetPanel, targetSubTab) => {
           if (targetPanel === 'growth' && targetSubTab) {
-            clearPendingNavIntent();
-            if (PANEL_VALID_GROWTH_SUBS.has(targetSubTab)) subTab = targetSubTab;
-            if (lastSnap) render(lastSnap);
+            subTab = targetSubTab;
+            render(lastSnap);
             return;
           }
-          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
+          if (ctx && typeof ctx.onSelectTab === 'function') {
+            ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
+          }
         };
 
         let pulseGrowth = () => {};
         const render = (d) => {
-          if (!alive || !mountGuard.isActive() || !d) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -10611,10 +9899,10 @@ const panels = {
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
-          if (!alive || !mountGuard.isActive()) return;
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; mountGuard.dispose(); pulseGrowth.dispose?.(); modal.destroy(); };
+        return () => { alive = false; pulseGrowth.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -10631,9 +9919,7 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
 
-        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        const navInit = consumePanelNavIntent('extensions', ctx);
         const legacyLibTabAlias = (v) => v === 'rules' || v === 'refs';
         const normalizeLibSubTab = (raw) => {
           const v = String(raw || '').trim();
@@ -10641,9 +9927,9 @@ const panels = {
           if (v === 'library_rules' || v === 'album' || v === 'settings') return v;
           return 'settings';
         };
-        const initSubRaw = String(navInit.subTab || (ctx && ctx.initialSubTab) || '').trim();
+        const initSubRaw = String((ctx && ctx.initialSubTab) || '').trim();
         const initLibRaw = String((ctx && ctx.initialLibSubTab) || '').trim();
-        let subTab = (legacyLibTabAlias(initSubRaw) || initSubRaw === 'library_rules') ? 'library' : ((initSubRaw && PANEL_VALID_EXT_SUBS.has(initSubRaw)) ? initSubRaw : 'library');
+        let subTab = (legacyLibTabAlias(initSubRaw) || initSubRaw === 'library_rules') ? 'library' : (initSubRaw || 'library');
         let libSubTab = normalizeLibSubTab(
           initLibRaw || (legacyLibTabAlias(initSubRaw) || initSubRaw === 'library_rules' ? initSubRaw : ''),
         );
@@ -11420,20 +10706,15 @@ const panels = {
 
         let pulseExt = () => {};
         const render = (st) => {
-          if (!alive || !mountGuard.isActive() || !st) return;
+          if (!alive || !st) return;
           lastState = st;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, st, lang, undefined, {
             modal,
-            onNavigate: (targetPanel, targetSubTab, targetStudioTab) => {
-              if (targetPanel === 'extensions' && targetSubTab) {
-                clearPendingNavIntent();
-                if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) subTab = targetSubTab;
-                if (lastState) render(lastState);
-                return;
-              }
-              navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
+            onNavigate: (targetPanel, targetSubTab) => {
+              if (targetPanel === 'extensions' && targetSubTab) { subTab = targetSubTab; render(lastState); return; }
+              if (ctx && typeof ctx.onSelectTab === 'function') ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
             },
           });
           pulseExt();
@@ -12357,11 +11638,11 @@ const panels = {
           ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
         });
 
-        await ctx.invoke('snapshot').then((s) => { if (alive && mountGuard.isActive()) render(s); }).catch((e) => {
-          if (!alive || !mountGuard.isActive()) return;
+        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
+          if (!alive) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; mountGuard.dispose(); pulseExt.dispose?.(); wsConfirmUninstallId = ''; modal.destroy(); };
+        return () => { alive = false; pulseExt.dispose?.(); wsConfirmUninstallId = ''; modal.destroy(); };
       },
     },
 
@@ -12377,9 +11658,7 @@ const panels = {
         ctx.root.innerHTML = '';
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
-        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        consumePanelNavIntent('mail', ctx);
 
         let lastSnap = null;
         let selectedConvId = '';
@@ -12438,16 +11717,15 @@ const panels = {
 
         let pulseMail = () => {};
         const render = (d) => {
-          if (!alive || !mountGuard.isActive() || !d) return;
-          if (typeof document === 'undefined') { alive = false; mountGuard.dispose(); return; }
+          if (!alive || !d) return;
+          if (typeof document === 'undefined') { alive = false; return; }
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
           renderStickyHeader(headerSlot, d, lang, undefined, {
             modal,
-            onNavigate: (targetPanel, targetSubTab, targetStudioTab) => {
-              if (targetPanel === 'mail') { clearPendingNavIntent(); return; }
-              navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
+            onNavigate: (targetPanel, targetSubTab) => {
+              if (ctx && typeof ctx.onSelectTab === 'function') ctx.onSelectTab(targetPanel, targetSubTab ? { initialSubTab: targetSubTab } : undefined);
             },
           });
           renderPanelFooter(wrap, d, lang);
@@ -12709,7 +11987,7 @@ const panels = {
           };
           loop();
         }
-        return () => { alive = false; mountGuard.dispose(); pulseMail.dispose?.(); modal.destroy(); };
+        return () => { alive = false; pulseMail.dispose?.(); modal.destroy(); };
       },
     },
 
@@ -12725,19 +12003,9 @@ const panels = {
         ctx.root.append(wrap);
         ensureStyle(ctx.root);
         ensureScheduleStyle(ctx.root);
-        const mountGuard = createMountGuard(ctx);
         const modal = createViewerModal(wrap);
-        if (!ctx.embedded) consumePanelNavIntent('schedule', ctx);
-        const navigateFromSchedule = (targetPanel, targetSubTab, targetStudioTab) => {
-          if (ctx && typeof ctx.onNavigate === 'function') {
-            ctx.onNavigate(targetPanel, targetSubTab, targetStudioTab);
-            return;
-          }
-          navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
-        };
 
         let lastSnap = null;
-        const acceptSchedule = ctx.onSnapshot || scheduleSnapshotGuard();
         let alive = true;
         let notice = '';
         let noticeBad = false;
@@ -12756,65 +12024,20 @@ const panels = {
         }
         wrap.append(noticeLine, grid, boxReview);
 
-        let request = 0;
-        let writing = false;
-        let visibleCount = 14;
-        let showEarlier = false;
-        const refresh = async (passive = false) => {
-          if (!alive || !mountGuard.isActive() || writing) return;
-          const seq = ++request;
-          try {
-            const snap = await ctx.invoke('snapshot', passive ? [{ passive: true }] : []);
-            if (alive && seq === request && snap?.today) render(snap);
-          } catch {
-            if (alive && seq === request) {
-              msg.hidden = false;
-              msg.textContent = '日程读取失败，请稍后刷新';
-            }
-          }
-        };
-        // 行按钮用渲染时的快照。批量顺延的后续步骤也不能借前一步的新快照覆盖并发变更。
-        const guardedWrite = (method, args, base) => {
-          if (!base?.scheduleEpoch) return args;
-          const body = { ...args, expectedEpoch: base.scheduleEpoch };
-          if (method === 'setTravelGate') body.expectedVersion = base.minOwnCashForTravel;
-          else if (method === 'setDayOverride') {
-            body.expectedVersion = base.overrides.find((o) => o.dateKey === args.dateKey)?.version ?? null;
-          } else if (args.id) {
-            const rows = method.includes('Routine') ? base.routines : base.calendar;
-            body.expectedVersion = rows.find((r) => r.id === args.id)?.version ?? null;
-          }
-          if (method === 'postponeEvent' || method === 'toggleRoutineCheck') body.expectedToday = base.today.dateKey;
-          return body;
-        };
-        let gateDraft = null;
-        let overrideDraft = null;
-        const act = async (method, args, base = lastSnap) => {
-          if (!alive || !mountGuard.isActive() || writing) return null;
-          writing = true;
-          ++request; // 作废操作之前发出的快照，包括活动结束触发的重读。
-          try {
-            const res = await ctx.invoke(method, [guardedWrite(method, args, base)]);
-            if (!alive) return null;
-            if (res?.ok === true || res?.errorCode === 'SCHEDULE_STALE') {
-              if (method === 'setTravelGate') gateDraft = null;
-              if (method === 'setDayOverride') overrideDraft = null;
-            }
-            noticeBad = res?.ok !== true;
-            notice = res?.message || (noticeBad ? '未确认保存，请刷新核对' : '');
-            render(res?.today ? res : lastSnap);
-            return res?.ok === true ? res : null;
-          } catch {
-            if (alive) {
-              notice = '未收到回执，请先刷新核对';
-              noticeBad = true;
-              render(lastSnap);
-            }
-            return null;
-          } finally {
-            writing = false;
-          }
-        };
+        const act = (method, args) => ctx.invoke(method, [args]).then((res) => {
+          if (!alive) return res;
+          if (res && res.today) lastSnap = res;
+          notice = res && res.message ? res.message : '';
+          noticeBad = Boolean(res && res.ok === false);
+          render(lastSnap);
+          return res;
+        }).catch((e) => {
+          if (!alive) return null;
+          notice = (e && e.message) ? e.message : '操作失败，请稍后再试';
+          noticeBad = true;
+          render(lastSnap);
+          return null;
+        });
 
         const routineList = el('div', null);
         const eventList = el('div', null);
@@ -12866,12 +12089,10 @@ const panels = {
         const oMode = schedSelect([['travel', '出游日'], ['rest', '彻底躺平日'], ['clear', '照常']]);
         const oSet = el('button', 'lf-btn sm', '设置这一天');
         oSet.type = 'button';
-        oDate.addEventListener('input', () => { overrideDraft = lastSnap; });
-        oMode.addEventListener('change', () => { overrideDraft ??= lastSnap; });
         oSet.addEventListener('click', () => {
           if (!oDate.value) { notice = '请先选择日期'; noticeBad = true; render(lastSnap); return; }
           if (!schedDateOk(oDate.value)) { notice = '那天不是真实存在的日期'; noticeBad = true; render(lastSnap); return; }
-          act('setDayOverride', { dateKey: oDate.value, mode: oMode.value }, overrideDraft || lastSnap);
+          act('setDayOverride', { dateKey: oDate.value, mode: oMode.value });
         });
         const overrideForm = el('div', 'lf-form-row');
         overrideForm.append(oDate, oMode, oSet);
@@ -12902,28 +12123,22 @@ const panels = {
         gNum.step = '0.01';
         const gSet = el('button', 'lf-btn primary', '保存门槛');
         gSet.type = 'button';
-        gNum.addEventListener('input', () => { gateDraft ??= lastSnap; });
-        gSet.addEventListener('click', () => act('setTravelGate', { minOwnCashForTravel: Number(gNum.value) }, gateDraft || lastSnap));
+        gSet.addEventListener('click', () => act('setTravelGate', { minOwnCashForTravel: Number(gNum.value) }));
 
         const render = (d) => {
-          if (!alive || !mountGuard.isActive() || !d) return;
-          if (typeof document === 'undefined') { alive = false; mountGuard.dispose(); return; }
-          if (acceptSchedule(d) === false) return;
-          const focused = document.activeElement;
-          const editing = focused && grid.contains?.(focused) && ['INPUT', 'SELECT'].includes(focused.tagName);
-          const overridesOpen = eventList.querySelector('details')?.open;
+          if (!alive || !d) return;
+          if (typeof document === 'undefined') { alive = false; return; }
           lastSnap = d;
           msg.hidden = true;
           if (!ctx.embedded) {
             headerSlot.innerHTML = '';
-            renderStickyHeader(headerSlot, d, 'zh', undefined, { modal, onNavigate: navigateFromSchedule });
+            renderStickyHeader(headerSlot, d, 'zh', undefined, { modal });
           }
           pulse();
           const WEEK = (d.labels && d.labels.weekday) || ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
-          if (!notice && d.publicSyncPending) notice = '公开信息待同步，下次刷新会自动重试，请勿重复提交。';
           noticeLine.hidden = !notice;
-          noticeLine.textContent = notice.replace(/\d{4}-\d{2}-\d{2}/g, schedFullDate);
+          noticeLine.textContent = notice;
           noticeLine.className = noticeBad ? 'lf-note-line lf-chip bad' : 'lf-note-line';
           notice = '';
           noticeBad = false;
@@ -12931,22 +12146,19 @@ const panels = {
           /* 1 今日日常清单 */
           boxToday.innerHTML = '';
           boxToday.append(headingWithHelp('h3', '今日日常清单', 'schedule_today', modal));
-          const zone = schedZone(d.timezone);
-          boxToday.append(el('p', 'lf-muted', `${schedFullDate(d.today.dateKey)} ${WEEK[d.today.weekday] || ''} · ${zone}${d.today.override ? ` · 今天是${d.today.override.label}` : ''}`));
+          boxToday.append(el('p', 'lf-muted', `${schedMonthDay(d.today.dateKey)} ${WEEK[d.today.weekday] || ''}${d.today.override ? ` · 今天是${d.today.override.label}` : ''}`));
           const list = el('ul', 'lf-list');
-          if (!d.today.routines.length && !d.today.events.length) list.append(el('li', null, '今天没有安排，轻松过。'));
+          if (!d.today.routines.length && !d.today.events.length) list.append(el('li', null, '今天没有排安排，轻松过。'));
           for (const r of d.today.routines) {
             const li = el('li', 'lf-sch-item');
             const def = (d.routines || []).find((x) => x.id === r.id) || {};
             if (def.category === 'custom') {
               const cb = schedInput('checkbox');
               cb.checked = r.status === 'done';
-              cb.disabled = r.status === 'suspended';
               cb.setAttribute('aria-label', `把「${r.title}」打勾`);
-              cb.addEventListener('change', () => act('toggleRoutineCheck', { id: r.id, dateKey: d.today.dateKey }, d));
+              cb.addEventListener('change', () => act('toggleRoutineCheck', { id: r.id, dateKey: d.today.dateKey }));
               li.append(cb);
-            }
-            if (def.category !== 'custom' || r.status === 'suspended') {
+            } else {
               li.append(el('span', r.status === 'done' ? 'lf-chip good' : r.status === 'suspended' ? 'lf-chip warn' : 'lf-chip',
                 r.status === 'done' ? '已完成' : r.status === 'suspended' ? '已暂挂' : '待做'));
             }
@@ -12961,10 +12173,10 @@ const panels = {
             if (!e.done) {
               const doneBtn = el('button', 'lf-btn sm', '标完成');
               doneBtn.type = 'button';
-              doneBtn.addEventListener('click', () => act('saveEvent', { id: e.id, kind: e.kind, dateKey: e.dateKey, title: e.title, cityName: e.cityName || '', remindTime: e.remindTime || '', note: e.note || '', done: true }, d));
+              doneBtn.addEventListener('click', () => act('saveEvent', { id: e.id, kind: e.kind, dateKey: e.dateKey, title: e.title, cityName: e.cityName || '', remindTime: e.remindTime || '', note: e.note || '', done: true }));
               const postponeBtn = el('button', 'lf-btn sm', '顺延到明天');
               postponeBtn.type = 'button';
-              postponeBtn.addEventListener('click', () => act('postponeEvent', { id: e.id }, d));
+              postponeBtn.addEventListener('click', () => act('postponeEvent', { id: e.id }));
               li.append(doneBtn, postponeBtn);
             }
             list.append(li);
@@ -12984,17 +12196,17 @@ const panels = {
           for (const r of d.routines || []) {
             const li = el('li', 'lf-sch-item');
             li.append(el('span', r.enabled ? 'lf-chip good' : 'lf-chip', r.enabled ? '启用中' : '已停用'));
-            li.append(el('span', null, `${r.title} · ${r.sourceLabel || '原有安排'} · ${r.categoryLabel} · ${r.slotLabel} · ${r.weekdays}${r.remindTime ? ` · ${r.remindTime} 提醒` : ''}`));
+            li.append(el('span', null, `${r.title} · ${r.categoryLabel} · ${r.slotLabel} · ${r.weekdays}${r.remindTime ? ` · ${r.remindTime} 提醒` : ''}`));
             if (r.suspendLabel) li.append(el('span', 'lf-muted', `今天：${r.suspendLabel}`));
             const toggleBtn = el('button', 'lf-btn sm', r.enabled ? '停用' : '启用');
             toggleBtn.type = 'button';
             toggleBtn.addEventListener('click', () => act('saveRoutine', {
-              id: r.id, title: r.title, category: r.category, slot: r.slot, weekdays: r.weekdayNumbers, enabled: !r.enabled,
+              id: r.id, title: r.title, category: r.category, slot: r.slot, weekdays: r.weekdays, enabled: !r.enabled,
               remindTime: r.remindTime || '', autoSuspendWhenAwayOrSick: r.autoSuspendWhenAwayOrSick, note: r.note || '',
-            }, d));
+            }));
             const delBtn = el('button', 'lf-btn sm danger', '删除');
             delBtn.type = 'button';
-            delBtn.addEventListener('click', () => act('deleteRoutine', { id: r.id }, d));
+            delBtn.addEventListener('click', () => act('deleteRoutine', { id: r.id }));
             li.append(toggleBtn, delBtn);
             routineList.append(li);
           }
@@ -13011,103 +12223,50 @@ const panels = {
           for (const w of WEEK) calGrid.append(el('div', 'wd', w));
           for (let i = 0; i < first.getUTCDay(); i += 1) calGrid.append(el('div'));
           const marks = new Map();
-          const addMark = (dateKey, text, time) => {
+          const addMark = (dateKey, text, cls) => {
             const arr = marks.get(dateKey) || [];
-            arr.push({ text, time });
+            arr.push({ text, cls });
             marks.set(dateKey, arr);
           };
-          for (const o of d.overrides || []) addMark(o.dateKey, o.label);
-          for (const c of d.calendar || []) addMark(c.dateKey, `${c.done ? '✓ ' : ''}${c.title}`, c.remindTime);
-          for (const it of d.importantDates || []) addMark(it.dateKey, it.title);
+          for (const o of d.overrides || []) addMark(o.dateKey, o.label, 'lf-chip info');
+          for (const c of d.calendar || []) addMark(c.dateKey, c.done ? `✓ ${c.title}` : `${c.kindLabel}：${c.title}`, c.done ? 'lf-chip good' : 'lf-chip');
+          for (const it of d.importantDates || []) addMark(it.dateKey, it.title, 'lf-chip warn');
           for (let day = 1; day <= daysInMonth; day += 1) {
             const dateKey = `${month}-${String(day).padStart(2, '0')}`;
             const cell = el('div', `lf-sch-day${dateKey === d.today.dateKey ? ' today' : ''}`);
             cell.append(el('div', 'n', String(day)));
-            const entries = marks.get(dateKey) || [];
-            for (const m of entries.slice(0, 2)) {
-              if (m.time) cell.append(el('div', 'm time', m.time));
-              const mark = el('div', 'm', m.text);
-              mark.title = m.time ? `${m.time} ${m.text}` : m.text;
-              cell.append(mark);
-            }
-            if (entries.length > 2) cell.append(el('div', 'm', `+${entries.length - 2}`));
+            for (const m of marks.get(dateKey) || []) cell.append(el('div', 'm', m.text));
             calGrid.append(cell);
           }
-          const monthLabel = `${first.getUTCFullYear()}年${first.getUTCMonth() + 1}月`;
-          boxCal.append(el('p', 'lf-muted', `${monthLabel} · ${zone} · 已用 ${d.eventCount ?? d.calendar.length}/${d.eventLimit || 120}（含单日覆盖）`), calGrid, pledgeLine, eventList, eventForm);
+          boxCal.append(calGrid, pledgeLine, eventList, eventForm);
           pledgeLine.hidden = !d.pledge;
           if (d.pledge) {
             pledgeLine.textContent = `进行中同行约定：与${(d.pledge.withPets || []).join('、') || '同伴'}一起去${d.pledge.cityName}，待 ${d.pledge.days} 天 · ${d.pledge.targetDateKey ? schedMonthDay(d.pledge.targetDateKey) : '日期待定'}`;
           }
-          const listScroll = eventList.querySelector('.lf-sch-events')?.scrollTop || 0;
           eventList.innerHTML = '';
-          const upcoming = (d.calendar || []).filter((c) => c.dateKey >= d.today.dateKey);
-          const earlier = (d.calendar || []).filter((c) => c.dateKey < d.today.dateKey).reverse();
-          const entries = showEarlier ? earlier : upcoming;
-          const evUl = el('ul', 'lf-list lf-sch-events');
-          const toggleEarlier = el('button', 'lf-btn sm', showEarlier ? '返回近期安排' : `查看往日（${earlier.length}）`);
-          toggleEarlier.type = 'button';
-          toggleEarlier.addEventListener('click', () => {
-            evUl.scrollTop = 0;
-            showEarlier = !showEarlier;
-            visibleCount = 14;
-            render(lastSnap);
-          });
-          eventList.append(el('p', 'lf-note-line', showEarlier ? '往日安排' : '今天及以后（含跨月安排）'));
-          if (earlier.length || showEarlier) eventList.append(toggleEarlier);
-          if (!entries.length) evUl.append(el('li', null, '暂无安排。'));
-          for (const c of entries.slice(0, visibleCount)) {
+          const upcoming = (d.calendar || []).filter((c) => c.dateKey >= d.today.dateKey).slice(0, 14);
+          const evUl = el('ul', 'lf-list');
+          if (!upcoming.length) evUl.append(el('li', null, '近 40 天没有日程。'));
+          for (const c of upcoming) {
             const li = el('li', 'lf-sch-item');
             li.append(el('span', c.done ? 'lf-chip good' : 'lf-chip', c.kindLabel));
-            li.append(el('span', null, `${schedFullDate(c.dateKey)} ${c.remindTime || '未定时'} · ${c.title} · ${c.sourceLabel || '原有安排'}${c.done ? ' · 已完成' : ''}`));
+            li.append(el('span', null, `${schedMonthDay(c.dateKey)} ${c.title}${c.done ? ' · 已完成' : ''}`));
             if (!c.done) {
               const doneBtn = el('button', 'lf-btn sm', '标完成');
               doneBtn.type = 'button';
-              doneBtn.addEventListener('click', () => act('saveEvent', { id: c.id, kind: c.kind, dateKey: c.dateKey, title: c.title, cityName: c.cityName || '', remindTime: c.remindTime || '', note: c.note || '', done: true }, d));
-              li.append(doneBtn);
+              doneBtn.addEventListener('click', () => act('saveEvent', { id: c.id, kind: c.kind, dateKey: c.dateKey, title: c.title, cityName: c.cityName || '', remindTime: c.remindTime || '', note: c.note || '', done: true }));
+              const delBtn = el('button', 'lf-btn sm danger', '删除');
+              delBtn.type = 'button';
+              delBtn.addEventListener('click', () => act('deleteEvent', { id: c.id }));
+              li.append(doneBtn, delBtn);
             }
-            const delBtn = el('button', 'lf-btn sm danger', '删除');
-            delBtn.type = 'button';
-            delBtn.addEventListener('click', () => act('deleteEvent', { id: c.id }, d));
-            li.append(delBtn);
             evUl.append(li);
           }
-          eventList.append(evUl);
-          evUl.scrollTop = listScroll;
-          if (entries.length > visibleCount) {
-            const more = el('button', 'lf-btn sm', `显示更多（余 ${entries.length - visibleCount} 条）`);
-            more.type = 'button';
-            more.addEventListener('click', () => {
-              const firstNew = visibleCount;
-              visibleCount += 14;
-              render(lastSnap);
-              const list = eventList.querySelector('.lf-sch-events');
-              const row = list?.children?.[firstNew];
-              if (row?.getBoundingClientRect) {
-                list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
-              }
-            });
-            eventList.append(more);
-          }
-          if (d.overrides?.length) {
-            const overrides = el('details', null);
-            overrides.open = Boolean(overridesOpen);
-            overrides.append(el('summary', null, `单日覆盖（${d.overrides.length}）`));
-            for (const o of d.overrides) {
-              const row = el('div', 'lf-sch-item');
-              const clear = el('button', 'lf-btn sm', '恢复照常');
-              clear.type = 'button';
-              clear.addEventListener('click', () => act('setDayOverride', { dateKey: o.dateKey, mode: 'clear' }, d));
-              row.append(el('span', null, `${schedFullDate(o.dateKey)} · ${o.label}`), clear);
-              overrides.append(row);
-            }
-            eventList.append(overrides);
-          }
           const impUl = el('ul', 'lf-list');
-          for (const it of (d.importantDates || []).filter((x) => x.dateKey >= d.today.dateKey).sort((a, b) => a.dateKey.localeCompare(b.dateKey))) {
-            impUl.append(el('li', null, `${schedFullDate(it.dateKey)} ${it.title}`));
+          for (const it of (d.importantDates || []).filter((x) => x.dateKey >= d.today.dateKey).sort((a, b) => a.dateKey.localeCompare(b.dateKey)).slice(0, 6)) {
+            impUl.append(el('li', null, `${schedMonthDay(it.dateKey)} ${it.title}`));
           }
-          eventList.append(el('p', 'lf-note-line', '重要日期（自动汇总，提前一天提醒）：'), impUl);
+          eventList.append(evUl, el('p', 'lf-note-line', '重要日期（自动汇总，提前一天提醒）：'), impUl);
 
           /* 4 出门资金门槛 */
           boxGate.innerHTML = '';
@@ -13119,11 +12278,10 @@ const panels = {
           savingText.textContent = !sv ? '' : (sv.dailyNet && sv.dailyNet > 0 && sv.dateKey)
             ? `最近 7 天自有资金日均净赚约 ${sv.dailyNet} 元，预计 ${schedMonthDay(sv.dateKey)} 能攒到门槛。`
             : '最近 7 天自有资金没有净结余，暂不估算攒到门槛的日期。';
-          if (!gateDraft) gNum.value = String(d.minOwnCashForTravel);
+          if (gNum.value === '' || gNum.value === '0') gNum.value = String(d.minOwnCashForTravel);
           const gateForm = el('div', 'lf-form-row');
           gateForm.append(gNum, el('span', 'lf-muted', '元'), gSet);
           boxGate.append(gateText, savingText, gateForm, el('p', 'lf-note-line', '只有主人能修改门槛，桌宠自己改不了；零花钱不计入，只看自有资金。'));
-          if (editing && focused.isConnected) focused.focus({ preventScroll: true });
 
           /* 5 睡前复盘 */
           boxReview.innerHTML = '';
@@ -13138,7 +12296,7 @@ const panels = {
               postponeAll.addEventListener('click', () => {
                 const step = (i) => {
                   if (i >= pendingIds.length || !alive) return;
-                  act('postponeEvent', { id: pendingIds[i] }, d).then((res) => { if (res?.ok) step(i + 1); });
+                  act('postponeEvent', { id: pendingIds[i] }).then(() => step(i + 1));
                 };
                 step(0);
               });
@@ -13151,24 +12309,24 @@ const panels = {
         };
 
         let pulse = () => {};
-        pulse = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => refresh(true));
-        let timer;
-        const loop = () => {
-          if (!alive || !mountGuard.isActive() || typeof ctx.timeout !== 'function') return;
-          timer = ctx.timeout(() => { if (alive && mountGuard.isActive()) return refresh(true).finally(loop); }, 30_000);
-        };
-        mountGuard.onCleanup(() => {
-          alive = false;
-          ++request;
-          if (timer?.dispose) timer.dispose();
-          else if (timer != null) ctx.clearTimeout?.(timer);
-          pulse.dispose?.();
-          modal.destroy();
+        pulse = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
+          ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
         });
-        ctx.onReady?.(refresh, mountGuard.dispose);
-        await refresh();
-        if (!ctx.embedded) loop();
-        return mountGuard.dispose;
+        await ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch((e) => {
+          if (!alive) return;
+          msg.textContent = (e && e.message) ? e.message : '日程读取失败';
+        });
+        if (typeof ctx.timeout === 'function') {
+          const loop = () => {
+            if (!alive) return;
+            ctx.timeout(() => {
+              if (!alive) return;
+              ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {}).finally(loop);
+            }, 30_000);
+          };
+          loop();
+        }
+        return () => { alive = false; pulse.dispose?.(); modal.destroy(); };
       },
     },
 

@@ -463,7 +463,7 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const panelMod = await import(`../web/panel-3.15.1.js?s43=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.15.2.js?s43=${Date.now()}`);
     const panels = panelMod.default.panels;
     assert.deepEqual(Object.keys(panels).sort(), ['career', 'diary', 'extensions', 'growth', 'home', 'library', 'mail', 'market', 'now', 'relation', 'schedule', 'wants']);
     const mounts = {};
@@ -507,7 +507,7 @@ test('④ 7 主导航挂载、schedule 4 区块与此刻速览渲染完整、零
 
 test('四档视口（1280 / 900 / 640 / 380）：日程样式均为自适应网格、子项可收缩、输入控件不超宽', async () => {
   const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../web/panel-3.15.1.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../web/panel-3.15.2.js', import.meta.url), 'utf8');
   const css = src.slice(src.indexOf('const SCHEDULE_STYLE_ID'), src.indexOf('const schedSelect'));
   assert.match(css, /grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(300px,\s*100%\),\s*1fr\)\)/, '卡片列随视口自适应且永不低于容器');
   assert.match(css, /\.lf-sch-grid > \* \{ min-width: 0; \}/, '网格子项可收缩，杜绝横向溢出');
@@ -965,7 +965,7 @@ test('3.8.1：日程页首屏顶栏金额/主城正确；未做任何写操作�
   globalThis.document = doc;
   globalThis.window = { document: doc };
   try {
-    const panelMod = await import(`../web/panel-3.15.1.js?s381=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.15.2.js?s381=${Date.now()}`);
     const root = doc.createElement('div');
     const stop = await panelMod.default.panels.schedule.mount({
       root, language: 'zh', invoke: (m, a) => w.panelInvoke('schedule', m, a ?? []), timeout: () => 0,
@@ -1100,7 +1100,7 @@ test('当前面板外部写入同步空闲概览、子页和跨月列表，较�
     Object.assign(globalThis, previous);
     rmSync(dir, { recursive: true, force: true });
   });
-  const { default: { panels } } = await import('../web/panel-3.15.1.js?schedule-live');
+  const { default: { panels } } = await import('../web/panel-3.15.2.js?schedule-live');
   const root = doc.createElement('div');
   const timers = new Set();
   const add = async (what, when) => {
@@ -1189,7 +1189,7 @@ async function mountScheduleFixture(t) {
     Object.assign(globalThis, previous);
     rmSync(dir, { recursive: true, force: true });
   });
-  const { default: { panels } } = await import('../web/panel-3.15.1.js?schedule-stale');
+  const { default: { panels } } = await import('../web/panel-3.15.2.js?schedule-stale');
   const root = doc.createElement('div');
   const timers = new Set();
   const replies = [];
@@ -1446,6 +1446,6 @@ test('暂挂时复选框不可操作，解除覆盖后恢复；速览长标题�
   await invoke('setDayOverride', [{ dateKey: '2026-12-27', mode: 'clear' }]);
   await poll();
   assert.equal(cb().disabled, false);
-  const css = readFileSync(new URL('../web/panel-3.15.1.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../web/panel-3.15.2.js', import.meta.url), 'utf8');
   assert.match(css, /\[data-lf-card="schedule-today"\] \.lf-chip\s*\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere/);
 });

@@ -85,7 +85,7 @@ try {
     await page.goto('http://localhost/');
 
     await page.evaluate(async (snap) => {
-      const m = await import('/panel-3.15.1.js');
+      const m = await import('/panel-3.15.2.js');
       await m.default.panels.now.mount({
         root: document.querySelector('#root'), language: 'zh',
         invoke: async () => snap,
@@ -101,7 +101,7 @@ try {
 
     await page.evaluate(async (careerSnap) => {
       document.querySelector('#root').innerHTML = '';
-      const m = await import('/panel-3.15.1.js');
+      const m = await import('/panel-3.15.2.js');
       await m.default.panels.career.mount({
         root: document.querySelector('#root'), language: 'zh',
         invoke: async () => careerSnap,
