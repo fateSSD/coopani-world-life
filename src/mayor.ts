@@ -172,10 +172,16 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string) 
     : !fresh ? (b ? '同步中断或缓存已过期' : '尚未取得本城快照') : '');
   const active = b?.activeTheme && b.activeTheme.endAtMs > t ? b.activeTheme : null;
   const next = b?.scheduledTheme && b.scheduledTheme.startAtMs > t ? b.scheduledTheme : null;
+  const terms: Record<string,string> = {
+    food_market:'早晚市客流基数 +15%，本城合价食摊免镇税，中央税照常。',
+    craft_fair:'工坊品曝光权重 +15%，合格手作黑板招贴可询八折价。',
+    harvest_fresh:'早晚市农牧偏好 +12%，鲜货基础售价与冷链结算价不变。',
+    book_stroll:'相应活动有 20% 机会触发风物偶遇，学识上限不变。',
+  };
   const describe = (e: MayorEvent | null) => e && ({
     name:eventName(e), subtitle:e.customSubtitle, mode:e.mode === 'free' ? '免费文化场' : '付费筹办',
     time:when(e.startAtMs)+' — '+when(e.endAtMs), scene:MAYOR_SCENES[e.direction][3],
-    terms:e.mode === 'free' ? '仅场景与偶遇，无直减、免税或收费。' :
+    terms:e.mode === 'free' ? '仅场景与偶遇，无直减、免税或收费。' : terms[e.themeId]+
       (e.rebatePoolRemaining > 0 ? '直减池余 '+e.rebatePoolRemaining+' 鲸' : '本场暂无可用直减额')
       + (e === active && me ? ' · 本鱼已用 '+me.rebateOrdersUsed+'/'+me.rebateOrdersMax+' 单，跨午夜不重置' : '') });
   const v = me?.availableVoucher;
@@ -231,7 +237,7 @@ export function mayorMessage(f: MayorFeed, now: number, day: string) {
     keys.push('h:'+honor.id);
     facts.push('收到锦旗「'+honor.badgeLabel+'」'+(honor.citation ? ' '+quoteText(honor.citation) : ''));
   }
-  const recap = b.recaps.find(e => unseen('end:'+e.id) && recent(e.endAtMs,t) && (!first || e.id === first.eventId));
+  const recap = b.recaps.find(e => unseen('end:'+e.id) && e.endAtMs <= t && t-e.endAtMs < DAY && (!first || e.id === first.eventId));
   if (recap) {
     keys.push('end:'+recap.id);
     facts.push(eventName(recap)+'收摊小报（全城）'+quoteText(recap.summary));
@@ -279,4 +285,67 @@ export function encounter(f: MayorFeed, now: number, day: string, action: string
   f.lastEncounter = {direction:e.direction,at:t,cold:action === 'cold'};
   const facet = e.themeId === 'craft_fair' ? 'pride' : e.direction === 'reading' ? 'focus' : 'cozy';
   return {facet, text:'【'+direction+'】'+(action === 'cold' ? '合作社随车附了一张丰收致谢签。' : scene)};
+}
+
+export interface MayorQuote {
+  townId: string; targetKind: 'listing' | 'shop_item'; targetId: string; qty: number;
+  benefit: 'voucher' | 'craft' | 'rebate'; eventId: string | null; voucherId: string | null;
+  unitPrice: number; originalAmount: number; paidAmount: number; rebateAmount: number;
+  nonResellable: boolean; expiresAtMs: number;
+}
+
+/** 旧存档中的待核对单即使报价损坏，也不能按原价重发。 */
+export function validMayorQuote(q: any): q is MayorQuote {
+  if (!q || !id(q.townId) || !id(q.targetId) || !['listing','shop_item'].includes(q.targetKind)
+    || !['rebate','voucher','craft'].includes(q.benefit) || !natural(q.qty) || q.qty < 1 || q.qty > 99
+    || !timestamp(q.expiresAtMs) || ![q.unitPrice,q.originalAmount,q.paidAmount,q.rebateAmount].every(money)
+    || q.unitPrice <= 0 || q.paidAmount < 0 || q.rebateAmount <= 0
+    || Math.abs(q.originalAmount - q.paidAmount - q.rebateAmount) > 1e-6) return false;
+  if (q.benefit === 'rebate') {
+    return !!id(q.eventId) && q.voucherId === null && q.nonResellable === true && q.paidAmount > 0
+      && Math.abs(q.unitPrice*q.qty-q.originalAmount)<1e-6 && q.rebateAmount <= Math.min(2,Math.floor(q.originalAmount/10));
+  }
+  if (q.nonResellable !== false || q.qty !== 1) return false;
+  return q.benefit === 'voucher'
+    ? !!id(q.voucherId) && q.eventId === null && q.rebateAmount <= 5
+    : !!id(q.eventId) && q.voucherId === null && q.paidAmount === Math.min(q.originalAmount,Math.round(q.originalAmount*0.8));
+}
+
+export function mayorReceiptMatches(q: MayorQuote, data: any): boolean {
+  if (!validMayorQuote(q) || !validMayorQuote(data?.mayorQuote) || !Object.keys(q).every(k => data.mayorQuote[k] === q[k as keyof MayorQuote])
+    || data.paidAmount !== q.paidAmount || data.rebateAmount !== q.rebateAmount || data.eventId !== q.eventId
+    || data.voucherId !== q.voucherId || data.couponApplied || !mayorText(data.itemName,128)) return false;
+  if (q.benefit !== 'rebate') return !!id(data.id) && data.targetKind === q.targetKind && data.targetId === q.targetId && data.townId === q.townId
+    && data.currency === 'whale' && data.tier === 'chalkboard' && data.feePaid === q.paidAmount;
+  return data.unitPrice === q.unitPrice && data.qty === q.qty && data.nonResellable === true
+    && (q.targetKind === 'listing'
+      ? !!id(data.id) && data.listingId === q.targetId && data.payCurrency === 'whale' && data.buyerTotal === q.paidAmount
+        && data.itemSubtotal === q.originalAmount && data.shippingFee === 0 && data.metaSnapshot?.nonResellable === true
+      : !!id(data.orderId) && data.itemId === q.targetId && data.totalWhale === q.paidAmount);
+}
+
+export function mayorRefusal(code?: string) {
+  const reasons: Record<string,string> = {
+    ERR_MAYOR_QUOTE_CHANGED:'价格、活动或折扣有变，请重询',
+    ERR_MAYOR_INELIGIBLE:'当前场次、商品或首次资格不适用',
+    ERR_MARKUP_EXCEEDED:'超过合价线（首贴 15%，直减 20%）',
+    ERR_SELF_OR_ALT_SUBSIDY:'城主、同主体或近 24 小时对倒不适用',
+    ERR_REBATE_EXHAUSTED:'活动池或本鱼本场额度已用完',
+    ERR_VOUCHER_EXPIRED:'首贴券已过期',
+    ERR_TOWN_SCOPE_DENIED:'当前常住地不匹配',
+    ERR_TRAVELING_ISOLATION:'未在常住地',
+    INSUFFICIENT_BALANCE:'鲸联券余额不足',
+    NOT_FOUND:'当前总服不支持此优惠或目标已下架',
+  };
+  return (code && Object.hasOwn(reasons,code) ? reasons[code] : '总服未确认此优惠')+'，未改按原价成交。';
+}
+
+export function noteMayorReceipt(feed: MayorFeed | undefined, q: MayorQuote, orderId: string) {
+  if (!feed || feed.townId !== q.townId || feed.receipts.some(r => r.id === orderId) || feed.seen.includes('r:'+orderId)) return;
+  const kind = q.benefit === 'rebate' ? 'buy' : 'ad';
+  feed.receipts = [...feed.receipts.slice(-49),{id:orderId,kind,eventId:q.eventId ?? q.voucherId!,saved:q.rebateAmount,paid:q.paidAmount}];
+  if (feed.me && kind === 'ad') {
+    if (feed.me.availableVoucher?.id === q.voucherId) feed.me.availableVoucher = null;
+    feed.me.firstSignEligible = false;
+  }
 }

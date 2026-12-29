@@ -25,6 +25,8 @@ import {
 } from './bridge.ts';
 import { normHubUrl } from './config.ts';
 
+import { mayorReceiptMatches, mayorRefusal, validMayorQuote, type MayorQuote } from './mayor.ts';
+
 export const HUB_AUTH_FILENAME = 'coopanion-hub-auth.json';
 
 export interface HubAuthRecord {
@@ -1776,6 +1778,17 @@ export function toCents(n: unknown): number | null {
 
 const isNativeFinite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
 
+/** 查单的 unknown/404 不能释放已发出的键，更不能换回旧成交路径。 */
+export async function hubMayorReceipt(url:string,token:string,quote:MayorQuote,key:string): Promise<HubRequestResult<any>> {
+  const kind = quote.benefit === 'rebate' ? quote.targetKind : 'ad';
+  const res = await hubRequest(url,'/v1/towns/'+encodeURIComponent(quote.townId)+'/mayor-receipt?kind='+kind,{
+    token,headers:{'Idempotency-Key':key},strictEnvelope:true,redirect:'error',timeoutMs:4500,
+  });
+  if (res.ok && res.data?.status === 'committed') return {...res,data:res.data.receipt};
+  if (res.ok && res.data?.status === 'cancelled') return {ok:false,status:409,errorCode:'CANCELLED',errorMessage:'原单已取消。'};
+  return {ok:false,status:0,errorCode:'UNCONFIRMED',errorMessage:'原单状态未知，保留原键，不重复下单。'};
+}
+
 export async function hubTradeListing(
   hubUrl: string,
   token: string,
@@ -1787,6 +1800,8 @@ export async function hubTradeListing(
     idempotencyKey: string;
     timeoutMs?: number;
     couponId?: string;
+    mayorQuote?: MayorQuote;
+    lookupOnly?: boolean;
     /** 自主元单：走 /trade-capped，并携带本次实际预留的最高成交总价（整元）。 */
     capped?: boolean;
     maxBuyerTotal?: number;
@@ -1830,11 +1845,19 @@ export async function hubTradeListing(
   const path = opts.capped
     ? `/v1/market/listings/${encodeURIComponent(listingId)}/trade-capped`
     : `/v1/market/listings/${encodeURIComponent(listingId)}/trade`;
-  const res = await hubRequest<any>(hubUrl, path, {
+  const q = opts.mayorQuote;
+  if (q && (!validMayorQuote(q) || q.targetKind !== 'listing' || q.targetId !== listingId || q.benefit !== 'rebate'
+    || q.qty !== (opts.qty ?? 1) || opts.currency !== 'whale' || opts.couponId || opts.capped)) {
+    return {ok:false,uncertain:true,reason:'优惠订单有冲突，原单保留。'};
+  }
+  const res = q && opts.lookupOnly ? await hubMayorReceipt(hubUrl,token,q,opts.idempotencyKey)
+    : await hubRequest<any>(hubUrl, q ? path+'-mayor' : path, {
     method: 'POST',
+    ...(q ? {strictEnvelope:true,redirect:'error' as const} : {}),
     token,
     headers: { 'Idempotency-Key': opts.idempotencyKey },
     body: {
+      ...(q ? {mayorQuote:q,atHome:true} : {}),
       ...(opts.currency === 'whale' ? { payCurrency: 'whale' } : {}),
       qty: opts.qty ?? 1,
       note: opts.note ?? '',
@@ -1876,8 +1899,8 @@ export async function hubTradeListing(
       ok: false,
       errorCode,
       status: res.status,
-      uncertain: isUncertainHubFailure(res),
-      reason: (errorCode && codeMap[errorCode]) || res.errorMessage || '买摊没成功。',
+      uncertain: isUncertainHubFailure(res) || !!q && res.status === 404,
+      reason: (q && mayorRefusal(errorCode)) || (errorCode && codeMap[errorCode]) || res.errorMessage || '买摊没成功。',
     };
   }
   if ((res.data.payCurrency ?? 'legacy') !== opts.currency || res.data.listingId !== listingId
@@ -1897,7 +1920,7 @@ export async function hubTradeListing(
     || itemSubtotalCents === null || itemSubtotalCents < 0
     || shippingCents === null || shippingCents < 0
     || totalCents === null || totalCents <= 0
-    || itemSubtotalCents + shippingCents !== totalCents
+    || (q ? !mayorReceiptMatches(q,d) : itemSubtotalCents + shippingCents !== totalCents)
     || !balanceOk
   ) {
     return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '成交回执字段异常，已保留原单待核对，未发货未落账。' };
@@ -3168,29 +3191,34 @@ export async function hubVisitFishShop(
   hubUrl: string,
   token: string,
   shopId: string,
-  payload: { itemId: string; qty: number; idempotencyKey: string; couponId?: string },
+  payload: { itemId: string; qty: number; idempotencyKey: string; couponId?: string; mayorQuote?: MayorQuote; lookupOnly?: boolean },
   timeoutMs = 5000,
 ): Promise<{ ok: boolean; uncertain?: boolean; errorCode?: string; reason?: string; receipt?: HubShopVisitReceipt }> {
-  const res = await hubRequest<HubShopVisitReceipt>(
+  const q = payload.mayorQuote;
+  if (q && (!validMayorQuote(q) || q.targetKind !== 'shop_item' || q.targetId !== payload.itemId || q.qty !== payload.qty
+    || q.benefit !== 'rebate' || payload.couponId)) return {ok:false,uncertain:true,reason:'优惠订单有冲突，原单保留。'};
+  const res = q && payload.lookupOnly ? await hubMayorReceipt(hubUrl,token,q,payload.idempotencyKey)
+    : await hubRequest<HubShopVisitReceipt>(
     hubUrl,
-    `/v1/shops/${encodeURIComponent(shopId)}/visit`,
+    `/v1/shops/${encodeURIComponent(shopId)}/visit`+(q ? '-mayor' : ''),
     {
       method: 'POST',
+      ...(q ? {strictEnvelope:true,redirect:'error' as const} : {}),
       token,
       headers: { 'Idempotency-Key': payload.idempotencyKey },
-      body: { itemId: payload.itemId, qty: payload.qty, ...(payload.couponId ? { couponId: payload.couponId } : {}) },
+      body: { itemId: payload.itemId, qty: payload.qty, ...(q ? {mayorQuote:q,atHome:true} : {}), ...(payload.couponId ? { couponId: payload.couponId } : {}) },
       timeoutMs,
     },
   );
   if (!res.ok || !res.data) {
     return {
       ok: false,
-      uncertain: isUncertainHubFailure(res),
+      uncertain: isUncertainHubFailure(res) || !!q && res.status === 404,
       errorCode: res.errorCode,
-      reason: res.errorMessage,
+      reason: q ? mayorRefusal(res.errorCode) : res.errorMessage,
     };
   }
-  if (res.data.shopId !== shopId || res.data.itemId !== payload.itemId || res.data.qty !== payload.qty) {
+  if ((q && !mayorReceiptMatches(q,res.data)) || res.data.shopId !== shopId || res.data.itemId !== payload.itemId || res.data.qty !== payload.qty) {
     return { ok: false, uncertain: true, errorCode: 'ORDER_MISMATCH', reason: '进店消费回执与请求不符，请核对原单。' };
   }
   // 前置最小单位校验：空白 orderId、totalWhale<=0、非原生有限余额一律拦截。
@@ -3206,6 +3234,7 @@ export async function hubVisitFishShop(
 }
 
 export interface HubAdCampaign {
+  whaleBalance?: number;
   id: string;
   adId?: string;
   townId: string;
@@ -3314,6 +3343,7 @@ export async function hubCreateAdCampaign(
     targetKind: 'listing' | 'shop_item';
     targetId: string;
     tier: 'chalkboard' | 'headline_local' | 'headline_global';
+    mayorQuote?: MayorQuote;
     slogan: string;
     townId?: string;
   },
@@ -3326,10 +3356,15 @@ export async function hubCreateAdCampaign(
   errorCode?: string;
   reason?: string;
 }> {
-  const res = await hubRequest<HubAdCampaign>(hubUrl, '/v1/ads/campaigns', {
+  const q = payload.mayorQuote;
+  if (q && (!validMayorQuote(q) || q.targetId !== payload.targetId || q.targetKind !== payload.targetKind || q.townId !== payload.townId
+    || payload.tier !== 'chalkboard' || q.benefit === 'rebate')) return {ok:false,uncertain:true,reason:'招贴报价不符。'};
+  const res = await hubRequest<HubAdCampaign>(hubUrl, q ? '/v1/ads/campaigns-mayor' : '/v1/ads/campaigns', {
     method: 'POST',
+    ...(q ? {strictEnvelope:true,redirect:'error' as const} : {}),
     token,
     body: {
+      ...(q ? {mayorQuote:q,atHome:true} : {}),
       clientRequestId: payload.clientRequestId,
       targetKind: payload.targetKind,
       targetId: payload.targetId,
@@ -3351,12 +3386,12 @@ export async function hubCreateAdCampaign(
       ok: false,
       status: res.status,
       errorCode: res.errorCode,
-      reason: res.errorMessage || '投招贴没成功。',
-      uncertain,
+      reason: q ? mayorRefusal(code) : res.errorMessage || '投招贴没成功。',
+      uncertain: uncertain || !!q && st === 404,
     };
   }
   const d = res.data;
-  if (typeof d.id !== 'string' || !d.id.trim()) {
+  if ((q && !mayorReceiptMatches(q,d)) || typeof d.id !== 'string' || !d.id.trim()) {
     return { ok: false, uncertain: true, errorCode: 'AD_RECEIPT_MISMATCH', reason: '投招贴回执缺少编号，已保留原单待对账。' };
   }
   return { ok: true, campaign: d };

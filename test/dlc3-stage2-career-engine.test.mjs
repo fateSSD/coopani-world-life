@@ -341,7 +341,7 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     assert.equal(LIFE_DESCRIBE.tools.at(-1).optionalDlc, 'career_phase3');
     assert.doesNotMatch(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'), FORBIDDEN);
     // 日程指引与 26 档预算各按已批准版本冻结。
-    assert.equal(sha1(lf(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8'))), '21f4e5b762ebc76c248abc1b1f579a114a4af144', 'ENV_PROMPT.md 须与日程版一致');
+    assert.equal(sha1(lf(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8'))), /* 254 只加城镇静态原则 */ 'b2c06a1193a3319a761e36b8ed9a9a04c3c1d510', 'ENV_PROMPT.md 须与日程版一致');
     assert.equal(sha1(lf(readFileSync(new URL('../test/token-budget.test.mjs', import.meta.url), 'utf8'))), '355c0d0c718a379dc21535e4a31cfb1a4fc1acf9', 'token-budget.test.mjs 须与 26 档冻结摘要一致');
   } finally {
     rmSync(dir, { recursive: true, force: true });

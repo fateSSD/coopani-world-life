@@ -50,4 +50,3 @@ export function fixture(t, direction='taste', hubUrl='http://127.0.0.1:1') {
   const tool=(world,name,args)=>world.tools().find(x=>x.name===name).handler(args);
   return {w,clock,auth,create,calls,dataDir,tool,call:(name,args)=>tool(w,name,args)};
 }
-

@@ -141,7 +141,7 @@ function findAll(root, pred, out = []) {
 
 test('1. 五档基线、ENV_PROMPT 零改动、describe.json 与 world.tools() 1:1 对齐且无禁词', async () => {
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
-  assert.equal(envMd.replace(/\r/g, '').length, 2968, `ENV_PROMPT.md 必须锁定 d7599ada LF 基线 2968 字符，实际 ${envMd.length}`);
+  assert.equal(envMd.replace(/\r/g, '').length, 3054, `ENV_PROMPT.md 必须锁定 城镇版 LF 基线 3054 字符，实际 ${envMd.length}`);
   assert.doesNotMatch(envMd, FORBIDDEN_RE);
 
   const descRaw = readFileSync(new URL('../describe.json', import.meta.url), 'utf8');

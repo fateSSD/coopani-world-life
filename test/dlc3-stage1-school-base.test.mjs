@@ -121,7 +121,7 @@ test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT 零字节回退；开启态 21/24
     assert.ok(LIFE_DESCRIBE.events.some((e) => e.type === 'life.career_academy'));
 
     // 静态提示词零字节变动（日程与规划版 LF 归一哈希）；版本清单随发版更新，不在此冻结
-    assert.equal(sha1(lf(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8'))), '21f4e5b762ebc76c248abc1b1f579a114a4af144');
+    assert.equal(sha1(lf(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8'))), /* 254 只加城镇静态原则 */ 'b2c06a1193a3319a761e36b8ed9a9a04c3c1d510');
     assert.doesNotMatch(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'), /她|\b(she|her|hers)\b|芦花塘|🪙/i);
 
     // 静态数据表完整性

@@ -121,4 +121,3 @@ test('MY-13 四主题各方向按真实动作区分，单日限次，书香 20%�
   assert.equal(JSON.stringify(w.state.ranch),prices);
   assert.match(w.mayorDigest(new Date(T)),/丰收致谢签/);
 });
-

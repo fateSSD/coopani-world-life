@@ -1,0 +1,231 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readWhaleLedger } from '../src/ledger.ts';
+import { addPantryItem } from '../src/farm.ts';
+import { mayorReceiptMatches, validMayorQuote } from '../src/mayor.ts';
+import { T, HOUR, townName, townId, event, board, me, fixture } from './fixtures/mayor-v1.mjs';
+
+const buy={source:'stall',stall_id:'lst_a',mayor:'rebate'};
+const shop={source:'shop',stall_id:'shi_a',mayor:'rebate'};
+const ad={action:'ad_post',tier:'chalkboard',target_kind:'listing',stall_id:'lst_me',slogan:'今日有新作',mayor:'voucher'};
+function quote(body,fee=5) {
+  const {benefit,targetKind,targetId,qty}=body;
+  const originalAmount=benefit==='rebate'?20*qty:fee;
+  const rebateAmount=benefit==='rebate'?2:benefit==='voucher'?Math.min(fee,5):fee-Math.round(fee*.8);
+  return {townId,targetKind,targetId,qty,benefit,eventId:benefit==='voucher'?null:event().id,voucherId:benefit==='voucher'?'v1':null,
+    unitPrice:20,originalAmount,paidAmount:originalAmount-rebateAmount,rebateAmount,nonResellable:benefit==='rebate',expiresAtMs:T+120000};
+}
+function receipt(q) {
+  const base={mayorQuote:q,eventId:q.eventId,voucherId:q.voucherId,paidAmount:q.paidAmount,rebateAmount:q.rebateAmount,unitPrice:q.unitPrice,qty:q.qty,
+    nonResellable:q.nonResellable,itemName:'番茄',quality:'good',buyerWhaleBalance:0};
+  if(q.benefit!=='rebate') return {...base,id:'ad_a',tier:'chalkboard',townId,currency:'whale',targetId:q.targetId,targetKind:q.targetKind,
+    coveredStock:2,feePaid:q.paidAmount,whaleBalance:0,expiresAt:new Date(T+24*HOUR).toISOString()};
+  if(q.targetKind==='shop_item') return {...base,orderId:'visit_a',itemId:q.targetId,shopId:'shp_a',shopType:'produce',shopName:'小店',shopTypeName:'蔬果',
+    totalWhale:q.paidAmount,itemKind:'produce',stampCount:1,isRegular:false,makerName:'街坊',meta:{},taxAmount:1};
+  return {...base,id:'order_a',listingId:q.targetId,itemSubtotal:q.originalAmount,shippingFee:0,buyerTotal:q.paidAmount,
+    payCurrency:'whale',sellerTownId:townId,makerName:'街坊',metaSnapshot:{nonResellable:true,category:'produce',quality:'good'},effectsSnapshot:{}};
+}
+
+// 真实 HTTP、合成 Hub。专用端点先记录成交，可选择在回包前断开。
+async function mock(t) {
+  const h={calls:[],records:new Map(),fee:5,price:20,board:board('seasonal'),me:me()};
+  const server=createServer(async(req,res)=>{
+    const u=new URL(req.url,'http://localhost');
+    const p=u.pathname;
+    const chunks=[];
+    for await(const chunk of req) chunks.push(chunk);
+    const body=JSON.parse(Buffer.concat(chunks).toString()||'{}');
+    const key=req.headers['idempotency-key']??body.clientRequestId;
+    h.calls.push({p,method:req.method,key,body,auth:req.headers.authorization});
+    const ok=data=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:true,data}))};
+    const fail=(code='NOT_FOUND',status=404)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:false,error:{code,message:code}}))};
+    if(p.endsWith('/public-board')) {
+      if(h.delay){const {delay}=h;h.delay=null;return delay(ok)}
+      return h.old?fail():ok(h.board);
+    }
+    if(p.endsWith('/mayor-me'))return h.old?fail():ok(h.me);
+    if(p.endsWith('/mayor-quote'))return h.old?fail():h.refuse?fail(h.refuse,409):ok({serverNowMs:T,quote:quote(body,h.fee)});
+    if(p.endsWith('/mayor-receipt'))return ok(h.records.has(key)&&!h.unknown?{status:'committed',receipt:h.records.get(key)}:{status:'unknown'});
+    if(p.endsWith('-mayor')) {
+      if(h.reject)return fail(h.reject,409);
+      const r=receipt(body.mayorQuote);
+      h.records.set(key,r);
+      if(h.disconnect)return res.destroy();
+      return ok(h.corrupt?{...r,paidAmount:20}:r);
+    }
+    if(p==='/v1/whale-bank/info')return ok({balance:h.balance??30,deposits:[],barometer:{exchangeRate:1,buyFeeRate:0,marketTaxRate:.05,sellFeeRate:.1,depositRates:{d7:.015,d30:.06}}});
+    if(p==='/v1/market/listings'){
+      const mine=u.searchParams.has('mine');
+      return ok({buyerTownId:townId,total:1,listings:[{id:mine?'lst_me':'lst_a',townId,townName,sellerPetId:mine?'pet_demo':'other',
+        sellerName:mine?'合成鱼':'街坊',isMine:mine,category:'produce',itemName:'番茄',unitPrice:h.price,stockLeft:3,stockTotal:3,
+        isCrossTown:false,meta:{payCurrency:'whale',quality:'good'},createdAt:new Date(T).toISOString(),expiresAt:new Date(T+48*HOUR).toISOString()}]});
+    }
+    if(p==='/v1/shops')return ok({total:1,shops:[{id:'shp_a',townId,townName,name:'小店',ownerPetId:'other',status:'open',shopType:'produce',shopTypeName:'蔬果',
+      items:[{id:'shi_a',itemName:'番茄',itemKind:'produce',unitPrice:20,quality:'good',stock:3}]}]});
+    if(p==='/v1/ads/board')return ok({ads:[],coupons:[],capabilities:{streetAds:true,adCurrency:'whale'}});
+    if(p==='/v1/errands')return ok({townId,errands:[]});
+    if(p.endsWith('/trade'))return ok({...receipt(quote({targetId:'lst_a',targetKind:'listing',qty:1,benefit:'rebate'})),mayorQuote:undefined,
+      eventId:null,nonResellable:false,paidAmount:20,rebateAmount:0,buyerTotal:20,metaSnapshot:{category:'produce',quality:'good'}});
+    return fail();
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close()});
+  const fx=fixture(t,'seasonal','http://127.0.0.1:'+server.address().port);
+  const confirm=async args=>{
+    const name=args.action?'life_stall':'life_buy';
+    const response=await fx.call(name,args);
+    const key=/mayor 改为 "(m-[a-z0-9-]+)"/.exec(response.text)?.[1];
+    assert.ok(key,response.text);
+    return {name,args:{...args,mayor:key},text:response.text};
+  };
+  return {...fx,h,confirm};
+}
+
+test('MY-05/06 以分校验零额、缺项、实付、活动实例、绑定与熟客条互斥',()=>{
+  for(const [price,save] of [[9,0],[10,1],[19,1],[20,2],[50,2],[20,1]]){
+    const q={...quote({targetKind:'listing',targetId:'lst_a',qty:1,benefit:'rebate'}),unitPrice:price,originalAmount:price,rebateAmount:save,paidAmount:price-save};
+    assert.equal(validMayorQuote(q),save>0);
+    const r=receipt(q);
+    assert.equal(mayorReceiptMatches(q,r),save>0);
+    for(const mod of [{nonResellable:false},{rebateAmount:'1'},{eventId:'food_market'},{paidAmount:q.paidAmount+.001},{couponApplied:true},{metaSnapshot:{}}]) {
+      assert.equal(mayorReceiptMatches(q,{...r,...mod}),false);
+    }
+  }
+});
+test('MY-07 鱼市询价、并发确认、实付鲸账，同品同品质普通批次独立',async t=>{
+  const {confirm,w,h,dataDir,call}=await mock(t);
+  w.state.pantry=addPantryItem([],{name:'番茄',freshVeg:true,quality:'good',qty:1,acquiredAt:new Date(T).toISOString(),origin:'home-grown',unitCost:1});
+  const {name,args,text}=await confirm(buy);
+  assert.match(text,/实付 18 鲸.*禁止转卖/);
+  assert.equal(h.records.size,0);
+  const money=structuredClone(w.state.money);
+  const pair=await Promise.all([call(name,args),call(name,args)]);
+  assert.match(pair.map(x=>x.text).join('|'),/实付 18 鲸联券/);
+  assert.equal(h.calls.filter(c=>c.p.endsWith('/trade-mayor')).length,1);
+  assert.deepEqual(w.state.money,money);
+  assert.deepEqual(readWhaleLedger(dataDir).map(r=>r.amount),[18]);
+  assert.deepEqual(w.state.pantry.map(x=>[x.qty,!!x.nonResellable]),[[1,false],[2,true]]);
+  assert.equal(w.state.whale.purchase,undefined);
+  await call(name,args);
+  assert.equal(h.records.size,1);
+});
+for(const target of [buy,shop]) test('MY-07 断线、旧档重载和原键查单 '+target.source,async t=>{
+  const {h,w,create,tool,confirm,dataDir,call}=await mock(t);
+  const {name,args}=await confirm(target);
+  h.disconnect=true;
+  const r=await call(name,args);
+  assert.ok(w.state.whale?.purchase?.mayorQuote,r.text);
+  const key=w.state.whale.purchase.key;
+  assert.equal(readWhaleLedger(dataDir).length,0);
+  const w2=create();
+  assert.equal(w2.state.whale.purchase.key,key);
+  h.unknown=true;
+  await tool(w2,name,target);
+  assert.equal(w2.state.whale.purchase.key,key);
+  h.unknown=false;
+  const rr=await tool(w2,name,target);
+  assert.equal(w2.state.whale.purchase,undefined,rr.text);
+  assert.equal(h.calls.filter(c=>c.p.endsWith('-mayor')).length,1);
+  assert.equal(h.calls.filter(c=>c.p.endsWith('/mayor-receipt')&&c.key===key).length,2);
+  assert.deepEqual(readWhaleLedger(dataDir).map(r=>r.amount),[18]);
+  assert.ok(w2.state.pantry.some(x=>x.nonResellable));
+});
+test('MY-10/11/12 反向交易、旧服、改价、池耗尽、券过期和熟客条均不降级，普通单独立',async t=>{
+  const {h,w,call,confirm}=await mock(t);
+  h.old=true; assert.match((await call('life_buy',buy)).text,/不支持/); h.old=false;
+  for(const code of ['ERR_SELF_OR_ALT_SUBSIDY','ERR_MARKUP_EXCEEDED','ERR_VOUCHER_EXPIRED','ERR_REBATE_EXHAUSTED']) {
+    h.refuse=code;
+    assert.match((await call('life_buy',buy)).text,/未改按原价/);
+  }
+  h.refuse=null;
+  const {name,args}=await confirm(buy);
+  h.price=21;
+  assert.match((await call(name,args)).text,/有变/);
+  h.price=20;
+  assert.match((await call(name,{...buy,couponId:'c'})).text,/叠加/);
+  const next=await confirm(buy);
+  h.reject='ERR_REBATE_EXHAUSTED';
+  assert.match((await call(name,next.args)).text,/用完/);
+  assert.equal(w.state.whale?.purchase,undefined);
+  assert.equal(h.calls.filter(x=>x.p.endsWith('/trade')).length,0);
+  assert.match((await call(name,{...buy,mayor:'plain'})).text,/实付 20/);
+  assert.equal(w.state.mayorFeed.receipts.length,0);
+});
+for(const [fee,benefit,paid] of [[5,'voucher',0],[9,'voucher',4],[5,'craft',4]]) test('MY-09/12 黑板 '+fee+' 鲸 '+benefit+' 实付 '+paid+' 鲸，断线核账不碰元',async t=>{
+  const {h,w,confirm,dataDir,call,auth}=await mock(t);
+  h.fee=fee; h.balance=paid;
+  if(benefit==='craft') w.state.mayorFeed.board.activeTheme=event('debut');
+  const money=structuredClone(w.state.money);
+  const {name,args,text}=await confirm({...ad,mayor:benefit});
+  assert.match(text,new RegExp('实付 '+paid+' 鲸'));
+  h.disconnect=paid===4;
+  const result=await call(name,args);
+  if(h.disconnect) {
+    assert.equal(w.state.pendingAdPosts.length,1,result.text);
+    await w.reconcilePendingAdPosts(auth.hubUrl,auth,w.stateGeneration);
+    await w.reconcilePendingAdPosts(auth.hubUrl,auth,w.stateGeneration);
+  } else assert.match(result.text,/实付 0 鲸/);
+  assert.equal(h.calls.filter(c=>c.p.endsWith('campaigns-mayor')).length,1);
+  assert.equal(w.state.pendingAdPosts.length,0);
+  assert.deepEqual(w.state.money,money);
+  assert.deepEqual(readWhaleLedger(dataDir).map(x=>x.amount),paid?[paid]:[]);
+  assert.equal(w.state.mayorFeed.receipts.length,1);
+  assert.equal(h.calls.filter(c=>c.p.endsWith('/campaigns')).length,0);
+});
+test('MY-15/16 顺序颠倒、公开与本人鉴权分离、撤稿、城主离线与旧版保留缓存',async t=>{
+  const {h,w,auth}=await mock(t);
+  let release,wait;
+  const started=new Promise(r=>wait=r);
+  h.delay=done=>{release=()=>done(board('taste'));wait()};
+  const slow=w.syncMayor(auth,true); await started;
+  h.board.notices=[]; h.board.serverNowMs=T+100;
+  await w.syncMayor(auth,true); release(); await slow;
+  assert.equal(w.state.mayorFeed.board.activeTheme.direction,'seasonal');
+  assert.equal(w.state.mayorFeed.board.notices.length,0);
+  assert.ok(h.calls.filter(c=>c.p.endsWith('/public-board')).every(c=>!c.auth));
+  assert.ok(h.calls.filter(c=>c.p.endsWith('/mayor-me')).every(c=>c.auth==='Bearer synthetic'));
+  h.board=board('taste'); await w.syncMayor(auth,true);
+  assert.equal(w.state.mayorFeed.board.activeTheme.direction,'seasonal');
+  h.old=true; await w.syncMayor(auth,true);
+  assert.match(w.mayorDigest(new Date(T)),/尚未支持/);
+  assert.equal(w.mayorEncounter('produce'),'');
+});
+
+test('MY-07/15/16 本人确认后临行、超时、免费场与恢复损坏单都不走普通价',async t=>{
+  const {h,w,call,confirm,dataDir,clock}=await mock(t);
+  const {writeFileSync,unlinkSync}=await import('node:fs');
+  const file=dataDir+'/journey-public.json';
+  const a=await confirm(buy);
+  writeFileSync(file,JSON.stringify({updatedAt:new Date(T).toISOString(),phase:'traveling'}));
+  assert.match((await call(a.name,a.args)).text,/旅途|途中/);
+  unlinkSync(file);
+  clock.at=T+120000;
+  assert.match((await call(a.name,a.args)).text,/报价已到期/);
+  clock.at=T;
+  w.state.mayorFeed.board.activeTheme.mode='free';
+  assert.match((await call(a.name,buy)).text,/场次/);
+  assert.equal(h.records.size,0);
+  w.state.mayorFeed.board.activeTheme.mode='paid';
+  const b=await confirm(buy);
+  h.corrupt=true;
+  await call(b.name,b.args);
+  assert.ok(w.state.whale.purchase?.mayorQuote);
+  delete w.state.whale.purchase.mayorQuote;
+  const {normalize}=await import('../src/state.ts');
+  w.state=normalize(w.state,new Date(T));
+  assert.match((await call(b.name,{...buy,mayor:'plain'})).text,/原优惠单/);
+  assert.equal(h.calls.filter(x=>x.p.endsWith('/trade')).length,0);
+  assert.equal(readWhaleLedger(dataDir).length,0);
+});
+test('MY-07 已直减批次不可上摊，未扣库存，不发上架请求',async t=>{
+  const {h,w,confirm,call}=await mock(t);
+  const {name,args}=await confirm(buy);
+  await call(name,args);
+  const before=structuredClone(w.state.pantry);
+  assert.ok(before.length && before.every(x=>x.nonResellable));
+  const r=await call('life_stall',{action:'post',item:'番茄',stock:1,price:20,category:'produce',use_pantry:true});
+  assert.match(r.text,/绑定|转卖|不可出售/,r.text);
+  assert.deepEqual(w.state.pantry,before);
+  assert.ok(!h.calls.some(c=>c.method==='POST'&&c.p==='/v1/market/listings'));
+});

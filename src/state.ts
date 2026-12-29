@@ -34,7 +34,7 @@
 import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isChuxiStayUpWindow, localMomentFromMs } from './festivals.ts';
-import { normMayorFeed, type MayorFeed } from './mayor.ts';
+import { normMayorFeed, type MayorFeed, type MayorQuote } from './mayor.ts';
 import { normWhale } from './whale.ts';
 import { normBlueprints, refundBlueprint, restoreBlueprint, type Blueprint } from './blueprints.ts';
 import type { AdTargetKind, AdTier, ConsignmentStall } from './street-ads.ts';
@@ -889,6 +889,7 @@ export interface PendingHubVisit {
 
 /** 单 24：本城招贴投广的本地冻结预留单（先扣 ownCash 落盘，再携幂等键 POST）。 */
 export interface PendingAdPost {
+  mayorQuote?: MayorQuote;
   hubUrl: string;
   petId: string;
   clientRequestId: string;
@@ -940,6 +941,7 @@ export function normPendingAdPosts(raw: unknown): PendingAdPost[] {
       petId,
       clientRequestId,
       ...(typeof o.requestFingerprint === 'string' && o.requestFingerprint ? { requestFingerprint: o.requestFingerprint } : {}),
+      ...(o.mayorQuote !== undefined || clientRequestId.startsWith('mayor-') ? {mayorQuote:(o.mayorQuote ?? {}) as MayorQuote} : {}),
       targetKind,
       targetId,
       tier,

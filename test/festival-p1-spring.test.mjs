@@ -500,7 +500,7 @@ test('⑨ 面板只读卡片、帮助弹窗、节庆徽章与非窗口期零空�
   assert.equal(existsSync(new URL('../data', import.meta.url)), false);
 
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
-  assert.equal(envMd.replace(/\r/g, '').length, 2968);
+  assert.equal(envMd.replace(/\r/g, '').length, 3054);
 });
 
 test('⑩ 返修回归：离线 25h/3 天绝不重签 stayUpRecovery', () => {

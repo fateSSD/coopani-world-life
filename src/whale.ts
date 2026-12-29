@@ -2,6 +2,7 @@ import { pruneExpiredItemBuffs, type ActiveItemBuff } from './item-effects.ts';
 import { marketName, marketQuality, OUTPUT_QUALITY_META, type OutputQualityId } from './town-life.ts';
 import type { UiSlotCardPayload } from './ui-v2.ts';
 import type { HubInboxEvent } from './hub-client.ts';
+import type { MayorQuote } from './mayor.ts';
 import { normWhaleLedgerRecord, type WhaleLedgerRecord } from './ledger.ts';
 
 export interface Barometer {
@@ -182,7 +183,7 @@ export interface WhaleState {
   // 本地只保留需要重放的请求，任何余额与定存信息均以 Hub 为准。
   pending?: { owner: string; key: string; path: string; body: Record<string, unknown> };
   purchase?: { owner: string; key: string; stallId: string; qty: number; currency?: MarketCurrency;
-    shopId?: string; reservedOwn?: number; makerName?: string; quality?: string;
+    shopId?: string; reservedOwn?: number; makerName?: string; quality?: string; mayorQuote?: MayorQuote;
     /** 首次执行前持久绑定的授权事实（来源/原日/在途/可授权上限），跨重启与跨日重试按原凭证交付。 */
     tradeAuth?: { idle: boolean; dateKey: string; authAtMs: number; authorizedMaxCents: number; reservedCents: number };
     /** 该笔预扣/实付在日桶的冲正凭据键。 */
@@ -272,7 +273,8 @@ export function normWhale(raw: unknown): WhaleState | undefined {
         ...(tradeAuth ? { tradeAuth } : {}),
         ...(str(t.spendKey) ? { spendKey: t.spendKey.slice(0, 160) } : {}) };
     } else if (t.currency === 'whale' || t.currency === undefined) {
-      out.purchase = { ...common, currency: 'whale', ...(str(t.shopId) ? { shopId: t.shopId } : {}) };
+      out.purchase = { ...common, currency: 'whale', ...(str(t.shopId) ? { shopId: t.shopId } : {}),
+        ...(t.mayorQuote !== undefined || t.key.startsWith('mayor-') ? {mayorQuote:(t.mayorQuote ?? {}) as MayorQuote} : {}) };
     }
   }
   const sr = raw.shopRestock;

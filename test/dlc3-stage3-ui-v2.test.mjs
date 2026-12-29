@@ -184,9 +184,9 @@ async function mountPanel(panel, snapshot, world, panelName, extra = {}) {
 
 /* --------------------------------------------------------------- 1. 红线与结构 --------------------------------------------------------------- */
 
-test('DLC3-3.1 红线：ENV_PROMPT 和 describe.json 冻结日程版，token-budget 冻结 26 档摘要，顶导零新增', () => {
-  assert.equal(sha1(lf(read('ENV_PROMPT.md'))), '21f4e5b762ebc76c248abc1b1f579a114a4af144', 'ENV_PROMPT.md 须与日程版一致');
-  assert.equal(sha1(lf(read('describe.json'))), '7ffcf378c91d69c41676471e0fe3e9cee5f0d7af', 'describe.json LF SHA-1 须与日程与规划版一致');
+test('DLC3-3.1 红线：ENV_PROMPT 和 describe.json 冻结城镇版，token-budget 冻结 26 档摘要，顶导零新增', () => {
+  assert.equal(sha1(lf(read('ENV_PROMPT.md'))), /* 254 只加城镇静态原则 */ 'b2c06a1193a3319a761e36b8ed9a9a04c3c1d510', 'ENV_PROMPT.md 须与城镇版一致');
+  assert.equal(sha1(lf(read('describe.json'))), 'b6366bcb26e82aeffb32a7f83b3fbb9fd5ecd5f6', 'describe.json LF SHA-1 须与城镇版一致');
   assert.equal(sha1(lf(read('test/token-budget.test.mjs'))), '355c0d0c718a379dc21535e4a31cfb1a4fc1acf9', 'token-budget.test.mjs 须与 26 档冻结摘要一致');
   // UiTabId 仍为 7 项；UiModSlotPoint 仅追加 career_academy_extra
   const ui = read('src/ui-v2.ts');
