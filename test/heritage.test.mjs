@@ -22,6 +22,7 @@ function fakeHub(t, data=town('bench')){
     let result;
     if(path.endsWith('/public-board')) result=board();
     else if(path.endsWith('/mayor-me')) result=me();
+    else if(path==='/v1/towns') result={towns:app.w.hubTownsCache};
     else {
       requests.push({url:String(url),auth:headers.get('authorization'),method:opts.method,body:opts.body});
       result=typeof source.data==='function'?await source.data(String(url)):source.data;
@@ -69,7 +70,7 @@ test('在途不读出发城，停驻只读当地，失鲜、关停、迁居即�
   const {w,auth,sync,view,dataDir,requests}=fakeHub(t);
   const file=join(dataDir,'journey-public.json');
   const put=raw=>writeFileSync(file,JSON.stringify({updatedAt:new Date(T).toISOString(),phase:'staying',city:{name:'上海'},...raw}));
-  w.hubTownsCache=[{id:'away',name:'上海'}];
+  w.hubTownsCache=[{id:'away',name:'上海',metaVersion:1}];
   await sync();
   put({phase:'traveling',city:{name:'成都'}});
   assert.equal(view(),undefined);

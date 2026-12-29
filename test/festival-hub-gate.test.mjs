@@ -59,9 +59,17 @@ function expectedHubFiles(root, sha) {
   for (const required of ['app.js','index.js','routes/market.js','services/item-guides.js','services/item-guides-extra.js']) {
     assert.ok(files.includes(required), '锁定提交缺少 '+required+' 的源码');
   }
-  if (sha==='53bcd7bb82597a30b327884ea551791aee901967') {
+  const place=sha==='ef535ea75be3cd9a989c61024cdd51c0e00ea042';
+  if (place || sha==='53bcd7bb82597a30b327884ea551791aee901967') {
     assert.equal(files.length,45);
     assert.ok(files.includes('services/town-heritage.js'));
+  }
+  if (place) {
+    for (const path of ['db/migrate.js','db/seed-data.js','db/seed.js','index.js','routes/towns.js','services/mayor.js']) {
+      assert.ok(files.includes(path),path);
+    }
+    const migration='sql/034_town_journey_place.sql';
+    assert.equal(execFileSync('git',['-C',root,'ls-tree','--name-only',sha,'--',migration],{encoding:'utf8'}).trim(),migration);
   }
   return files;
 }

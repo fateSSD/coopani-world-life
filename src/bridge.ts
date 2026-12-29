@@ -86,6 +86,9 @@ export interface JourneyView {
   hotelTier: '' | 'budget' | 'comfort' | 'view' | 'luxury';
   /** journey 侧登记的出发地城市名（与生活层芦花塘并排对齐）。 */
   homeName: string;
+  /** 只在当地验证停驻。Journey 的 hereId 缺失时会把 home 写进 city。 */
+  homeId?: string;
+  stayUncertain?: boolean;
   /** 单 22：当前这一趟的稳定 tripId（在途/停留时非空，回家清空）。 */
   tripId: string;
   /** 单 36：出发时刻/标识，供二期宠物托管 tripKey 兜底。 */
@@ -255,6 +258,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     ? rawTier
     : '';
   const homeName = typeof raw.home?.name === 'string' ? raw.home.name : '';
+  const homeId = typeof raw.home?.id === 'string' ? raw.home.id : '';
   const tripId = typeof raw.tripId === 'string' ? raw.tripId.trim() : '';
   const departedAt = typeof raw.departedAt === 'string' && raw.departedAt.trim()
     ? raw.departedAt.trim()
@@ -420,7 +424,10 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     seat,
     seatMult,
     hotelTier,
-    homeName,
+    homeName, homeId,
+    stayUncertain: phase==='staying' && (raw.leg!=null || raw.onWay!=null ||
+      !!homeId && cityId===homeId || !!homeName && cityName===homeName ||
+      raw.home!=null && (!homeName || !homeId || !cityId)),
     tripId,
     departedAt,
     lastTripId,

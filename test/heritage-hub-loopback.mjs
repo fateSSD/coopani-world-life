@@ -11,9 +11,9 @@ import { fixture } from './fixtures/mayor-v1.mjs';
 
 const day=86_400_000;
 const hub=process.env.HUB_ROOT;
-const sha='53bcd7bb82597a30b327884ea551791aee901967';
+const sha=process.env.EXPECT_HUB_SHA;
 test('Hub P1 冻结版六城 HTTP 与 Life 真实读取', {timeout:90000}, async t=>{
-  assert.equal(process.env.EXPECT_HUB_SHA,sha);
+  assert.ok(['53bcd7bb82597a30b327884ea551791aee901967','ef535ea75be3cd9a989c61024cdd51c0e00ea042'].includes(sha));
   assert.equal(execFileSync('git',['-C',hub,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),sha);
   assert.equal(execFileSync('git',['-C',hub,'status','--porcelain'],{encoding:'utf8'}),'');
   const proc=spawn(process.execPath,['--import','tsx','tests/helpers/mayor-p1-sample.ts'],
@@ -72,6 +72,7 @@ test('Hub P1 冻结版六城 HTTP 与 Life 真实读取', {timeout:90000}, async
   await t.test('单人零预算、空城访客、预约、施工与免费文化场互不串城',()=>{
     assert.equal(data.red.w.state.mayorFeed.board.treasury.availableBalance,0);
     assert.equal(data.empty.snap.heritage.visitor,true);
+    assert.equal(data.empty.snap.heritage.visitLabel,'空城 · 仅同名，未确认停驻地');
     assert.equal(data.empty.snap.heritage.history.length,0);
     assert.equal(data.empty.snap.heritage.projects.length,0);
     assert.equal(data.empty.snap.mayor.active,null);

@@ -307,7 +307,8 @@ import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './
 import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { normNoticeBoard, pushNotice } from './notice-board.ts';
-import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, type Heritage } from './heritage.ts';
+import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, findPublicTown, samePublicTown,
+  confirmsPublicTown, type PublicTown, type Visit, type Heritage } from './heritage.ts';
 import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
@@ -3717,12 +3718,60 @@ export class LifeWorld implements World {
 
   private mayorSeq = 0;
   private mayorPoll = { owner:'', at:0 };
+  private treasurySeq = 0;
+  private treasuryRetryAt = 0;
+  private treasuryRead?: {seq:number; promise:Promise<void>};
+
+  /** 工程状态只作失效信号。账本不得根据工期、造价或缺失流水推算。 */
+  private invalidateTreasury(at:number) {
+    const feed=this.mayorFeed();
+    if (!feed?.board) return;
+    this.treasurySeq++;
+    this.treasuryRetryAt=0;
+    feed.pendingTreasuryAtMs=Math.max(feed.pendingTreasuryAtMs??0,at);
+    this.saveDeliveredState();
+  }
+
+  private async refreshTreasury() {
+    const feed=this.mayorFeed(), auth=this.hubAuth, generation=this.stateGeneration;
+    if (!auth || !feed?.pendingTreasuryAtMs || !feed.board || feed.failure || this.hubAuthError
+      || this.heritageStopped || this.stateCleared || this.mayorIssue(this.now())) return;
+    if (this.treasuryRead?.seq===this.treasurySeq) return this.treasuryRead.promise;
+    if (this.now().getTime()<this.treasuryRetryAt) return;
+    const seq=++this.treasurySeq, token=auth.token;
+    const promise=(async()=>{
+      const res=await hubRequest(auth.hubUrl,'/v1/towns/'+encodeURIComponent(feed.townId)+'/public-board',
+        {strictEnvelope:true,timeoutMs:4000,redirect:'error'});
+      if (seq!==this.treasurySeq || this.mayorFeed()!==feed || generation!==this.stateGeneration
+        || this.hubAuth!==auth || auth.token!==token || this.hubAuthError || this.stateCleared || this.heritageStopped
+        || !feed.board || !feed.pendingTreasuryAtMs || this.mayorIssue(this.now())) return;
+      const board=res.ok && parseBoard(res.data,feed.townId);
+      if (!board || board.townName!==feed.board.townName ||
+        board.serverNowMs<Math.max(feed.pendingTreasuryAtMs,feed.treasuryAtMs??feed.board.serverNowMs)) {
+        this.treasuryRetryAt=this.now().getTime()+Math.max(5000,(res.retryAfter??0)*1000);
+        return;
+      }
+      feed.board.treasury=board.treasury;
+      feed.board.ledger=board.ledger;
+      feed.treasuryAtMs=board.serverNowMs;
+      delete feed.pendingTreasuryAtMs;
+      this.saveDeliveredState();
+    })();
+    this.treasuryRead={seq,promise};
+    try {await promise} finally {if(this.treasuryRead?.seq===seq) this.treasuryRead=undefined}
+  }
+
   private heritageSeq = 0;
   private townRead = 0;
   private heritageStopped = false;
   private heritageWatermarks = new Map<string,number>();
+  // 失鲜、断线、关停再开或手动刷新都不是一次新抵达。仅在本机记住连续停驻的归属。
+  private visitPin?: {key:string; town:PublicTown};
+  private historySeq = 0;
+  private historyRead?: {revision:string; before:string; seq:number; promise:ReturnType<LifeWorld['fetchOlderHeritage']>};
   private heritagePoll?: {
     owner:string; auth:HubAuthRecord; token:string; generation:number; townId:string; townName:string; visitor:boolean;
+    visit?:Visit; visitKey?:string; binding?:PublicTown;
     polled:number; synced:number; head?:Heritage; revision:string; cursors:Set<string>;
     news:ReturnType<typeof heritageNews>;
   };
@@ -3732,16 +3781,17 @@ export class LifeWorld implements World {
     const owner=this.mayorOwner(), auth=this.hubAuth;
     if (!owner || !auth?.token || this.hubAuthError || ('enabled' in this.cfg && this.cfg.enabled===false) || this.heritageStopped
       || this.stateCleared || this.town.id!==this.targetHubTownId()) return;
-    let townId=this.town.id, townName=this.town.name;
+    const {id:townId,name:townName}=this.town;
     const visitor=j.phase==='staying';
     if (visitor) {
-      if (!j.locationFresh || j.clockStale || j.staleSec>86400 || j.onWay || !j.cityName.trim()) return;
-      const city=normalizeCityName(j.cityName);
-      const matches=this.hubTownsCache.filter(t=>t && city && normalizeCityName(t.name)===city);
-      if (matches.length!==1) return;
-      townId=matches[0].id;
-      townName=matches[0].name;
-    } else if (this.mayorIssue(now,j)) return;
+      if (!j.locationFresh || j.clockStale || j.staleSec>86400 || j.onWay || j.stayUncertain ||
+        !j.cityName || mayorText(j.cityName,48)!==j.cityName) return;
+      const visit={cityId:j.cityId,cityName:j.cityName,homeId:j.homeId};
+      const visitKey=JSON.stringify([owner,j.cityId || j.cityName]);
+      return {owner,auth,token:auth.token,generation:this.stateGeneration,townId:'',townName:'',visitor,visit,visitKey};
+    }
+    if (j.locationFresh && !j.clockStale && j.staleSec<=86400 && (j.phase==='home'||j.phase==='traveling')) this.visitPin=undefined;
+    if (this.mayorIssue(now,j)) return;
     if (typeof townId!=='string' || !/^[\w~-][\w.~-]{0,159}$/.test(townId) || !mayorText(townName,48)) return;
     return {owner,auth,token:auth.token,generation:this.stateGeneration,townId,townName,visitor};
   }
@@ -3750,7 +3800,9 @@ export class LifeWorld implements World {
     const place=this.heritagePlace(now,j);
     const p=this.heritagePoll;
     if (!place || !p || p.auth!==place.auth || p.token!==place.token || p.owner!==place.owner || p.generation!==place.generation
-      || p.townId!==place.townId || p.townName!==place.townName || p.visitor!==place.visitor) {
+      || p.visitor!==place.visitor || p.visitKey!==place.visitKey || p.visit?.homeId!==place.visit?.homeId
+      || p.visit?.cityName!==place.visit?.cityName || p.visit?.cityId!==place.visit?.cityId
+      || !p.visitor && (p.townId!==place.townId || p.townName!==place.townName)) {
       this.heritagePoll=place && {...place,polled:0,synced:0,revision:'',cursors:new Set(),news:[]};
     }
     const current=this.heritagePoll;
@@ -3773,6 +3825,54 @@ export class LifeWorld implements World {
     return res.ok ? parseHeritage(res.data,townId) : undefined;
   }
 
+  /** 不能把一座城的元信息版本当作整份目录的版本。读新史实前后各核目录。 */
+  private async readVisitTown(url:string,visit:Visit) {
+    const res=await hubRequest(url,'/v1/towns',{strictEnvelope:true,timeoutMs:4000,redirect:'error'});
+    return res.ok ? findPublicTown(res.data?.towns,visit) : undefined;
+  }
+
+  /** 原目录轮询只能收回已过期的关联，不能凭一次名单给访客换城。 */
+  private async readTownList(url:string) {
+    const p=this.heritagePoll, seq=this.heritageSeq;
+    const result=await hubListTowns(url);
+    if (p?.visit && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
+      (!result.ok || p.binding && !samePublicTown(findPublicTown(result.towns,p.visit),p.binding))) {
+      this.heritagePoll=undefined;
+    }
+    return result;
+  }
+
+  private async scopedHeritage(p:NonNullable<typeof this.heritagePoll>,seq:number,before?:string,pageSeq?:number) {
+    const url=p.auth.hubUrl, visit=p.visit;
+    if (!visit) return this.readHeritage(url,p.townId,before);
+    const current=()=>seq===this.heritageSeq && (pageSeq===undefined || pageSeq===this.historySeq)
+      && this.heritageCache(this.now())===p;
+    const start=await this.readVisitTown(url,visit);
+    if (!current() || !start) return;
+    const pin=this.visitPin?.key===p.visitKey ? this.visitPin?.town : undefined;
+    if (pin) {
+      if (pin.id!==start.id && (pin.journeyCityId || !start.journeyCityId)) return;
+      if (pin.id===start.id && (start.metaVersion<pin.metaVersion ||
+        start.metaVersion===pin.metaVersion && start.name!==pin.name || pin.journeyCityId && !start.journeyCityId)) return;
+    }
+    if (!samePublicTown(start,p.binding)) {
+      if (before) return;
+      this.clearHeritage(p);
+      p.binding=start;
+      p.townId=start.id;
+      p.townName=start.name;
+    }
+    // 首次读途中若被换名，也不能在下次强刷时把同一地理点交给接替的同名城。
+    const town={id:start.id,name:start.name,metaVersion:start.metaVersion,journeyCityId:start.journeyCityId};
+    if (!pin) this.visitPin={key:p.visitKey!,town};
+    const h=await this.readHeritage(url,start.id,before);
+    if (!current() || !h || !confirmsPublicTown(start,h)) return;
+    const end=await this.readVisitTown(url,visit);
+    if (!current() || !samePublicTown(start,end)) return;
+    this.visitPin={key:p.visitKey!,town};
+    return h;
+  }
+
   private async syncHeritage(force=false) {
     const now=this.now(), at=now.getTime(), p=this.heritageCache(now);
     if (!p) return;
@@ -3781,12 +3881,16 @@ export class LifeWorld implements World {
     if (!force && at>=p.polled && at-p.polled<MAYOR_REFRESH_MS && !(p.polled<dueAt && at>=dueAt)) return;
     const seq=++this.heritageSeq;
     p.polled=at;
-    const url=p.auth.hubUrl, key=url+'|'+p.townId;
-    const head=await this.readHeritage(url,p.townId);
+    const head=await this.scopedHeritage(p,seq);
     if (seq!==this.heritageSeq || this.heritageCache(this.now())!==p) return;
-    if (!head) return this.clearHeritage(p);
-    if (head.serverNowMs<(this.heritageWatermarks.get(key)??0)) return;
+    const key=p.auth.hubUrl+'|'+p.townId;
+    if (!head || head.serverNowMs<(this.heritageWatermarks.get(key)??0)) {
+      if (!p.visitor && due && at>=dueAt) this.invalidateTreasury(due.completesAtMs);
+      if (!head || p.visitor) this.clearHeritage(p);
+      return;
+    }
     this.heritageWatermarks.set(key,head.serverNowMs);
+    const changed=!p.visitor && JSON.stringify(p.head?.facilities??[])!==JSON.stringify(head.facilities);
     const news=heritageNews(head,p.head);
     if (!news.some(x=>x.key.startsWith('culture:'))) {
       news.push(...p.news.filter(x=>x.key.startsWith('culture:') && x.expiresAtMs>head.serverNowMs));
@@ -3798,27 +3902,46 @@ export class LifeWorld implements World {
     }
     p.head=head;
     p.synced=at;
+    if (changed) {
+      this.invalidateTreasury(head.serverNowMs);
+      await this.refreshTreasury();
+    }
   }
 
   private async olderHeritage(args:unknown) {
     const q=(Array.isArray(args)?args[0]:args) as {revision?:string;before?:string};
     const p=this.heritageCache(this.now());
     if (!p?.head || q?.revision!==p.revision || !q.before || !p.cursors.has(q.before)) return {ok:false};
-    const revision=p.revision, seq=this.heritageSeq;
-    const page=await this.readHeritage(p.auth.hubUrl,p.townId,q.before);
-    if (this.heritageCache(this.now())!==p || seq!==this.heritageSeq || revision!==p.revision) return {ok:false};
+    const pending=this.historyRead;
+    if (pending?.revision===p.revision && pending.before===q.before && pending.seq===this.heritageSeq) return pending.promise;
+    const promise=this.fetchOlderHeritage(p,q.before);
+    this.historyRead={revision:p.revision,before:q.before,seq:this.heritageSeq,promise};
+    try {return await promise} finally {if (this.historyRead?.promise===promise) this.historyRead=undefined}
+  }
+
+  private async fetchOlderHeritage(p:NonNullable<typeof this.heritagePoll>,before:string) {
+    const revision=p.revision, seq=this.heritageSeq, pageSeq=++this.historySeq;
+    const page=await this.scopedHeritage(p,seq,before,pageSeq);
+    if (this.heritageCache(this.now())!==p || !p.head || seq!==this.heritageSeq || pageSeq!==this.historySeq || revision!==p.revision) return {ok:false};
     if (!page) {
       this.clearHeritage(p);
       return {ok:false};
     }
-    if (page.serverNowMs<p.head.serverNowMs) return {ok:false};
+    if (page.serverNowMs<p.head.serverNowMs) {
+      if (p.visitor) this.clearHeritage(p);
+      return {ok:false};
+    }
     // 历史请求也携带实时摘要。发生变化时只让无游标的读取更新首页，不续期旧展品。
     const summary=(h:Heritage)=>JSON.stringify([h.facilities,h.exhibits,h.currentTermNo,h.culture]);
     if (summary(page)!==summary(p.head)) {
+      if (!p.visitor && JSON.stringify(page.facilities)!==JSON.stringify(p.head.facilities)) {
+        this.invalidateTreasury(page.serverNowMs);
+      }
       // 重读首页也不能退回到已知变更之前。历史本身不进入现时快照。
       this.heritageWatermarks.set(p.auth.hubUrl+'|'+p.townId,page.serverNowMs);
       this.clearHeritage(p);
       await this.syncHeritage(true);
+      if (!p.visitor) await this.refreshTreasury();
       return {ok:false};
     }
     if (page.nextBefore) p.cursors.add(page.nextBefore);
@@ -3828,7 +3951,10 @@ export class LifeWorld implements World {
   private heritagePanel(now:Date,j:JourneyView) {
     const p=this.heritageCache(now,j);
     if (!p?.head) return;
-    return {townId:p.townId,townName:p.townName,visitor:p.visitor,revision:p.revision,
+    const visitLabel=p.visit ? p.binding?.journeyCityId
+      ? '停驻地 '+p.visit.cityName+' · 城镇 '+p.townName
+      : p.townName+' · 仅同名，未确认停驻地' : undefined;
+    return {townId:p.townId,townName:p.townName,visitor:p.visitor,visitLabel,revision:p.revision,
       validForMs:2*MAYOR_REFRESH_MS-(now.getTime()-p.synced),...heritageView(p.head)};
   }
 
@@ -3836,7 +3962,7 @@ export class LifeWorld implements World {
     const h=this.heritagePanel(now,j);
     if (!h) return '';
     const projects=h.projects.map(p=>p.name+(p.completed?'已竣工':'在建，预计北京时间 '+p.date+' 竣工，待确认'));
-    return '【'+h.townName+(h.visitor?' · 停驻地公开记录':' · 城镇记录')+'】'+[...projects,h.culture,quoteText(h.basis)].join(' · ');
+    return '【'+(h.visitLabel??h.townName+' · 城镇记录')+'】'+[...projects,h.culture,quoteText(h.basis)].join(' · ');
   }
 
   private localFacilityScene(action:string) {
@@ -3909,10 +4035,11 @@ export class LifeWorld implements World {
     const at = this.now().getTime();
     if (!force && owner === this.mayorPoll.owner && at >= this.mayorPoll.at && at - this.mayorPoll.at < MAYOR_REFRESH_MS) {
       if (this.mayorFeed()?.me && !this.mayorFeed()?.failure) await this.syncHeritage();
+      await this.refreshTreasury();
       this.pushMayor();
       return;
     }
-    const seq = ++this.mayorSeq;
+    const seq = ++this.mayorSeq, treasurySeq=++this.treasurySeq, token=auth.token;
     this.mayorPoll = {owner,at};
     const base = '/v1/towns/'+encodeURIComponent(townId)+'/';
     const options = { strictEnvelope:true, timeoutMs:4000, redirect:'error' as const };
@@ -3920,18 +4047,21 @@ export class LifeWorld implements World {
       hubRequest(auth.hubUrl,base+'public-board',options),
       hubRequest(auth.hubUrl,base+'mayor-me',{...options, token:auth.token}),
     ]);
-    if (seq !== this.mayorSeq || generation !== this.stateGeneration || this.stateCleared || owner !== this.mayorOwner() || auth !== this.hubAuth) return;
+    if (seq !== this.mayorSeq || generation !== this.stateGeneration || this.stateCleared || owner !== this.mayorOwner()
+      || auth !== this.hubAuth || auth.token!==token || treasurySeq!==this.treasurySeq) return;
     const board = pub.ok && parseBoard(pub.data,townId);
     const me = priv.ok && parseRights(priv.data,townId);
     const prev = this.state.mayorFeed;
     const f = this.mayorFeed() ?? normMayorFeed({owner,townId,ambientDays:prev?.ambientDays,perks:prev?.perks,lastPushMs:prev?.lastPushMs});
-    if (board && board.serverNowMs < (f.board?.serverNowMs ?? 0) || me && me.serverNowMs < (f.me?.serverNowMs ?? 0)) return;
+    if (board && board.serverNowMs < (f.treasuryAtMs ?? f.board?.serverNowMs ?? 0) || me && me.serverNowMs < (f.me?.serverNowMs ?? 0)) return;
     if (board) {
       const active = board.activeTheme;
       const prior = f.board?.activeTheme;
       if (active && prior?.id === active.id && (active.rebatePoolRemaining > prior.rebatePoolRemaining
         || me && f.me && f.me.serverNowMs >= active.startAtMs && me.serverNowMs < active.endAtMs && me.rebateOrdersUsed < f.me.rebateOrdersUsed)) return;
       f.board = board;
+      delete f.treasuryAtMs;
+      if (f.pendingTreasuryAtMs && board.serverNowMs>=f.pendingTreasuryAtMs) delete f.pendingTreasuryAtMs;
       mergeMayorRights(f,me && me.townName === board.townName ? me : undefined);
       const pending = f.pendingRebate;
       if (pending && (active?.id !== pending.eventId || board.serverNowMs > pending.afterMs
@@ -3941,6 +4071,10 @@ export class LifeWorld implements World {
       f.failure = f.me ? undefined : 'rights';
     } else {
       f.failure = pub.status === 404 ? 'unsupported' : 'offline';
+      const due=this.heritagePoll?.head?.facilities.find(x=>x.status==='building');
+      if (due && !this.heritagePoll?.visitor && f.board) {
+        f.pendingTreasuryAtMs=Math.max(f.pendingTreasuryAtMs??0,f.treasuryAtMs??f.board.serverNowMs);
+      }
       if (priv.status === 401 || priv.status === 403) delete f.me;
     }
     this.state.mayorFeed = f;
@@ -4181,7 +4315,7 @@ export class LifeWorld implements World {
 
         const [townRes, listRes, catRes] = await Promise.all([
           hubGetTown(hubUrl, tid, { etag: opts.force ? undefined : this.hubTownEtag }),
-          hubListTowns(hubUrl),
+          this.readTownList(hubUrl),
           hubGetCatalogSnapshot(hubUrl, {
             ext: 'life',
             townId: tid,
@@ -16592,7 +16726,7 @@ export class LifeWorld implements World {
     const q = String(targetTownQuery || '').trim();
     const hubUrl = this.activeHubUrl();
     if (!this.hubTownsCache.length) {
-      const listRes = await hubListTowns(hubUrl);
+      const listRes = await this.readTownList(hubUrl);
       if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理。' };
       if (listRes.ok) this.hubTownsCache = listRes.towns;
     }
@@ -32235,12 +32369,12 @@ export class LifeWorld implements World {
     }
 
     if (method === 'snapshot' || method === '') {
-      if (panelNorm === 'now') await this.settlePanelSnapshot(now, args);
+      if (panelNorm === 'now' || panelNorm === 'growth') await this.settlePanelSnapshot(now, args);
       else await this.settleBeforeTool(now);
       if (this.hasRemoteServer()) {
         await this.refreshTownInfo(this.stateGeneration, { minIntervalMs: 30_000 });
       }
-      return this.panelSnapshot(now);
+      return this.panelSnapshot(this.now());
     }
 
     if (method === 'reloadTown') {

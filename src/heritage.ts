@@ -1,5 +1,6 @@
 /** 只接收城服的公共史实。首页只在内存中有效，翻页只消费游标和史实。 */
 import { MAYOR_SCENES, mayorText } from './mayor.ts';
+import { normalizeCityName } from './jobs.ts';
 
 const facilities = {
   bench: ['街角长椅','散步时歇脚'],
@@ -16,10 +17,45 @@ type Culture = {status:'empty'|'quiet'|'sparse'|'tied'|'formed'; themeId:string|
 export interface Heritage {
   townId:string; serverNowMs:number; currentTermNo:number|null; facilities:Project[];
   exhibits:string[]; history:Entry[]; nextBefore:string|null; culture:Culture;
+  townName?:string; townMetaVersion?:number; journeyCityId?:string|null;
 }
 const known = (id: unknown): id is Facility => typeof id === 'string' && Object.hasOwn(facilities,id);
 const validTime = (v:number) => Number.isSafeInteger(v) && v>0 && v<8.64e15;
 const term = (v:number) => Number.isSafeInteger(v) && v>0;
+const placeId = (id:unknown) => typeof id==='string' && /^[\w~-][\w.~-]{0,159}$/.test(id);
+export type Visit = {cityId:string; cityName:string; homeId?:string};
+export type PublicTown = {id:string; name:string; metaVersion:number; journeyCityId?:string|null};
+
+/** Journey ID 只与官方映射比对。旧端仅允许明确标注的同名查询，近似名只用于排除歧义。 */
+export function findPublicTown(rows:PublicTown[], visit:Visit): PublicTown|undefined {
+  if (!Array.isArray(rows)) return;
+  const ids=new Set<string>(), mapped=new Set<string>();
+  for (const row of rows) {
+    if (!row || !placeId(row.id) || ids.has(row.id) || !term(row.metaVersion)
+      || !row.name || mayorText(row.name,48)!==row.name) return;
+    ids.add(row.id);
+    if (row.journeyCityId!=null) {
+      if (!placeId(row.journeyCityId) || mapped.has(row.journeyCityId)) return;
+      mapped.add(row.journeyCityId);
+    }
+  }
+  const official=rows.find(row=>row.journeyCityId===visit.cityId);
+  if (official) return placeId(visit.homeId) && visit.cityId!==visit.homeId ? official : undefined;
+  const name=normalizeCityName(visit.cityName);
+  const matches=rows.filter(row=>name && normalizeCityName(row.name)===name);
+  const sole=matches[0];
+  if (matches.length===1 && sole.name===visit.cityName && sole.journeyCityId==null) return sole;
+}
+
+export function samePublicTown(a:PublicTown|undefined,b:PublicTown|undefined) {
+  return !!a && !!b && a.id===b.id && a.name===b.name && a.metaVersion===b.metaVersion && a.journeyCityId===b.journeyCityId;
+}
+
+export function confirmsPublicTown(t:PublicTown,h:Heritage) {
+  if (h.townId!==t.id || h.journeyCityId!==t.journeyCityId) return false;
+  if (h.journeyCityId===undefined && h.townMetaVersion===undefined && h.townName===undefined) return true;
+  return h.townMetaVersion===t.metaVersion && h.townName===t.name;
+}
 const themes = Object.values(MAYOR_SCENES);
 const themeName = (id:string) => themes.find(s=>s[0]===id)?.[1];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -83,7 +119,12 @@ export function parseHeritage(raw:any, townId:string): Heritage | undefined {
   }
   if (raw.nextBefore!==null && (!raw.nextBefore || raw.nextBefore!==history.at(-1)?.id)) return;
   const {status,themeId,label,basis}=c;
+  const {townName,townMetaVersion,journeyCityId}=raw;
+  if ((journeyCityId!=null && !placeId(journeyCityId)) ||
+    (townMetaVersion!==undefined && !term(townMetaVersion)) ||
+    (townName!==undefined && (!townName || mayorText(townName,48)!==townName))) return;
   return {townId,serverNowMs:t,currentTermNo:raw.currentTermNo,facilities:projects,exhibits,
+    townName,townMetaVersion,journeyCityId,
     culture:{status,themeId,label,basis},history,nextBefore:raw.nextBefore};
 }
 

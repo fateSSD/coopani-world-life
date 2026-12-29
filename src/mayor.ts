@@ -44,6 +44,9 @@ export interface MayorFeed {
   closedSign?: { atMs: number; vouchers: string[] };
   /** 成交回执没有池余额或共享次数。公开与本人两份快照都更新后再显示。 */
   pendingRebate?: { eventId: string; afterMs: number };
+  /** 补读镇库只替换公示余额和流水，不推进个人权益或主题同步时间。 */
+  treasuryAtMs?: number;
+  pendingTreasuryAtMs?: number;
   lastSyncedAtMs: number; lastTickAtMs: number; failure?: 'offline' | 'unsupported' | 'rights';
   lastEncounter?: {direction: MayorDirection; at:number; cold:boolean};
   seen: string[]; perks: string[]; ambientDays: string[]; lastPushMs: number;
@@ -87,12 +90,12 @@ function honors(list: unknown, t: number, townName: string, personal: boolean): 
 }
 
 const construction = new Map([
-  ['facility_escrow','建设预留 · 只冻结，尚未扣款'],
+  ['facility_escrow','建设预留 · 当时转入托管，未扣总额'],
   ['facility_settle','竣工实扣 · 从托管中支付'],
   ['facility_refund','建设撤回 · 解冻归还可用额'],
 ]);
 
-export function parseBoard(o: any, townId: string): Board | undefined {
+export function parseBoard(o: any, townId: string, savedLedgerAt?: number): Board | undefined {
   const h = head(o, townId);
   if (!h || ![o.notices, o.honors, o.recaps, o.ledger].every(Array.isArray)) return;
   const t = h.serverNowMs;
@@ -111,7 +114,7 @@ export function parseBoard(o: any, townId: string): Board | undefined {
     .map(n => ({ id: n.id, category: 'town' as const, title: n.title, body: n.body, pinned: n.pinned === true,
       createdAtMs: n.createdAtMs, expiresAtMs: n.expiresAtMs }))
     .sort((a,b) => Number(b.pinned)-Number(a.pinned) || b.createdAtMs-a.createdAtMs).slice(0,10);
-  const ledger = rows(o.ledger).filter(x => id(x.id) && recent(x.createdAtMs, t) && money(x.deltaTotal) && money(x.deltaEscrow) && mayorText(x.summary, 60))
+  const ledger = rows(o.ledger).filter(x => id(x.id) && recent(x.createdAtMs, savedLedgerAt ?? t) && money(x.deltaTotal) && money(x.deltaEscrow) && mayorText(x.summary, 60))
     .slice(0,10).map(({id,createdAtMs,summary,deltaTotal,deltaEscrow,type}) =>
       ({id,createdAtMs,summary,deltaTotal,deltaEscrow,...(construction.has(type)?{type}:{})}));
   const recaps = rows(o.recaps).flatMap(e => {
@@ -168,10 +171,13 @@ export function mergeMayorRights(feed: MayorFeed, me: Rights | undefined) {
 export function normMayorFeed(raw: any): MayorFeed {
   const o = raw ?? {};
   const townId = id(o.townId);
-  const board = parseBoard(o.board,townId);
+  const treasuryAtMs = timestamp(o.treasuryAtMs) && o.treasuryAtMs>=o.board?.serverNowMs ? o.treasuryAtMs : undefined;
+  const board = parseBoard(o.board,townId,treasuryAtMs);
   const me = parseRights(o.me,townId);
   const keys = (v: any, cap: number): string[] => Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.length <= 512).slice(-cap) : [];
   const feed: MayorFeed = { townId, owner:typeof o.owner === 'string' ? o.owner : '', board, me,
+    ...(treasuryAtMs ? {treasuryAtMs} : {}),
+    ...(timestamp(o.pendingTreasuryAtMs) ? {pendingTreasuryAtMs:o.pendingTreasuryAtMs} : {}),
     lastSyncedAtMs: timestamp(o.lastSyncedAtMs) ? o.lastSyncedAtMs : 0,
     lastTickAtMs: Math.max(board?.serverNowMs ?? 0, me?.serverNowMs ?? 0, timestamp(o.lastTickAtMs) ? o.lastTickAtMs : 0),
     failure: ['offline','unsupported','rights'].includes(o.failure) ? o.failure : undefined,
@@ -245,15 +251,16 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string, 
   const sign = me?.firstSign;
   const notices = (b?.notices ?? []).filter(n => t >= n.createdAtMs && t < n.expiresAtMs);
   const boardNotices = notices.map(n => ({...n,id:'mayor:'+n.id,source:'mayor' as const}));
-  const rows = (b?.ledger ?? []).filter(l => recent(l.createdAtMs,t));
+  const rows = (b?.ledger ?? []).filter(l => recent(l.createdAtMs,Math.max(t,f?.treasuryAtMs??0)));
   const treasury = b?.treasury;
   const level = treasury && ({green:'🟢 常态',yellow:'🟡 警戒',red:'🔴 熔断'} as Record<string,string>)[treasury.status];
   const preset = treasury && ({light:'轻量',standard:'标准',tight:'紧凑'} as Record<string,string>)[treasury.presetId];
   const synced = b ? '缓存于 '+when(b.serverNowMs)+'（北京时间）' : '尚未同步';
   const card: UiSlotCardPayload | undefined = treasury && {
     slot:'ledger_asset_extra',readOnly:true,modId:'life.mayor',order:2,title:b!.townName+' · 镇库阳光账本',badgeText:'近 30 天',
-    blocks:[{type:'note',text:preset+'档 · '+level+' · 可用 '+treasury.availableBalance+' 鲸 / 托管 '+treasury.escrowBalance+' 鲸 / 总额 '+treasury.treasuryTotal+' 鲸'},
-      {type:'note',text:synced+' · 最近十笔以内，金额为鲸'+(reason ? ' · '+reason : '')},
+    blocks:f?.pendingTreasuryAtMs ? [{type:'note',text:'正在核对建设记录，镇库余额和流水待同步。'}] :
+      [{type:'note',text:preset+'档 · '+level+' · 可用 '+treasury.availableBalance+' 鲸 / 托管 '+treasury.escrowBalance+' 鲸 / 总额 '+treasury.treasuryTotal+' 鲸'},
+      {type:'note',text:(f?.treasuryAtMs?'缓存于 '+when(f.treasuryAtMs)+'（北京时间）':synced)+' · 最近十笔以内，金额为鲸'+(reason ? ' · '+reason : '')},
       ...rows.map(l => ({type:'note' as const,text:when(l.createdAtMs)+' '+(construction.get(l.type??'')??l.summary)+' · 总额变化 '+l.deltaTotal+' · 托管变化 '+l.deltaEscrow})),
       ...(!rows.length ? [{type:'note' as const,text:'近 30 天没有可展示的收支。'}] : [])],
   };
