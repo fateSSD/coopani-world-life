@@ -95,6 +95,36 @@ test('265 · 逐岗开工、完班与钱包。固定岗无绩效，浮动岗保�
   }
 });
 
+test('265 · 旧档缺 gear 等同空装备，共享日租、自备门槛和车薪按实际持有核算', () => {
+  const old = ready();
+  delete old.gear;
+  const loaded = normalize(structuredClone(old), T);
+  assert.deepEqual(loaded.gear, []);
+  assert.deepEqual(ready().gear, []);
+  for (const state of [old, loaded, ready()]) {
+    state.job.certs = ['驾照'];
+    const courier = applyWork(state, 'courier_ebike', T);
+    assert.equal(courier.ok, false);
+    assert.match(courier.reason, /需要自备/);
+    assert.equal(state.money.ownCash, 5000);
+    const driver = applyWork(structuredClone(state), 'driver', T);
+    assert.equal(driver.expectedPay, 295);
+    const singer = applyWork(state, 'arts_singer_2', T);
+    assert.equal(singer.expectedPay, 160);
+    assert.equal(singer.sharedRental.fee, 20);
+    assert.match(singer.quote.payPreview, /失利最低净得 ¥94/);
+    advance(state, at(singer.minutes), { gradeRoll: 0 });
+    assert.equal(state.money.ownCash, 5094);
+    assert.equal(state.money.allowanceCash, 555);
+  }
+  const owned = ready();
+  owned.gear = ['vocal_rig'];
+  const singer = applyWork(owned, 'arts_singer_2', T);
+  assert.equal(singer.expectedPay, 173);
+  assert.equal(singer.sharedRental, undefined);
+  assert.match(singer.quote.payPreview, /失利最低净得 ¥124/);
+});
+
 test('265 · 固定时点校验开工锁薪、街道取整、私家车、周期奖与保养，拒接与中止不保底', () => {
   const s = ready();
   assert.equal(applyWork(s, 'driver', T).ok, false);

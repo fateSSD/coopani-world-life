@@ -8777,6 +8777,7 @@ export function applyWork(
 
   let pay: number;
   let quote: ReturnType<typeof quoteJobPay> | undefined;
+  const gear = state.gear ?? [];
   let skillMult = 1;
   let label: string;
   let load: JobDef['load'];
@@ -8805,7 +8806,7 @@ export function applyWork(
           ? 'money'
           : (cObj && certPrepScore(state.knowledge, domKnow) < cObj.need ? 'time' : 'doubt');
         noteAutoPending(state, { what: `考${def.cert}（接「${def.name}」用）`, blocked, cost: blocked === 'money' ? cPrice : 0 }, now, def.cert);
-      } else if (def.equip && !state.gear.includes(def.equip)) {
+      } else if (def.equip && !gear.includes(def.equip)) {
         const eq = findEquip(def.equip);
         if (eq) {
           noteAutoWant(state, { what: `买「${eq.name}」（¥${eq.price}，接「${def.name}」用）`, kind: 'thing', scale: eq.price >= 300 ? 'big' : 'small', note: `接${def.name}要用` }, now, eq.name);
@@ -8824,7 +8825,7 @@ export function applyWork(
       };
     }
     const domainExp = def.domain ? (state.skills[def.domain] ?? 0) : 0;
-    quote = quoteJobPay(def, domainExp, state.gear, townBuffs, phase === 'home' ? streetGainFactor(streetMods, 'work') : 1);
+    quote = quoteJobPay(def, domainExp, gear, townBuffs, phase === 'home' ? streetGainFactor(streetMods, 'work') : 1);
     skillMult = quote.skillMult;
     sharedRental = quote.sharedRental;
     ownedGearBonus = quote.ownedGearBonus;
@@ -8866,8 +8867,8 @@ export function applyWork(
 
   // 私家车只助力驾照四轮驾驶岗；电动车配送与货运机长一律不沾。
   const hasCarBoost = Boolean(def && CAR_BOOST_JOB_IDS.has(def.id));
-  const ownsSedan = hasCarBoost && state.gear.includes('car_sedan');
-  const ownsCompact = hasCarBoost && state.gear.includes('car_compact');
+  const ownsSedan = hasCarBoost && gear.includes('car_sedan');
+  const ownsCompact = hasCarBoost && gear.includes('car_compact');
   const carEnergyMult = ownsSedan ? 0.75 : ownsCompact ? 0.85 : 1;
 
   const prevLastAt = state.job.lastAt;
@@ -9148,7 +9149,7 @@ export function jobGate(
     }
   }
   const sharedRentalSpec = def.equip ? sharedStudioRentalOf(def.equip, def.tier) : null;
-  const ownsEquip = def.equip ? state.gear.includes(def.equip) : false;
+  const ownsEquip = def.equip ? state.gear?.includes(def.equip) : false;
   const usingSharedRental = Boolean(sharedRentalSpec && !ownsEquip);
   if (def.equip && !ownsEquip && !usingSharedRental) {
     const eq = findEquip(def.equip);
