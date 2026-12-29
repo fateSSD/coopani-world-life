@@ -265,7 +265,7 @@ function inventory(state: LifeState, b: Blueprint, choices?: unknown) {
       batches.push(batch);
     }
     const count = available.reduce((sum, p) => sum + ('charges' in p ? p.charges : p.qty), 0);
-    candidates.push(`${i}.${label}：` + (available.map(p => `${p.id}[${batchQuality(p) ? OUTPUT_QUALITY_META[batchQuality(p)!].label : '旧无品质'}${p.nonResellable ? '·绑定' : ''}]`).join('、')
+    candidates.push(`${i}.${label}：` + (available.map(p => `${p.id}[${batchQuality(p) ? OUTPUT_QUALITY_META[batchQuality(p)!].label : '未标品质'}${p.nonResellable ? '·绑定' : ''}]`).join('、')
       || (m.goodPrice ? `匠料铺 ${m.itemId}` : m.specialty ? `${m.specialty.city}特产` : '可种养或找市集')));
     return { name: m.name, label, count };
   });

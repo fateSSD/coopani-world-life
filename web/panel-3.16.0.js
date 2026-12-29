@@ -848,6 +848,13 @@ body.dark,
   border-bottom: 1px solid var(--border-soft);
   scrollbar-width: thin;
 }
+@media (max-width: 400px) {
+  .lf-subcaps:has(> [data-sub-tab="library"]) {
+    padding-inline-end: 14px;
+    scroll-padding-inline-end: 14px;
+    mask-image: linear-gradient(to left, transparent, #000 10px);
+  }
+}
 .lf-subcap {
   flex: 0 0 auto;
   font: inherit;
@@ -1284,7 +1291,7 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-dress-chosen p { grid-column: 1 / -1; }
 .lf-dress-chosen img { width: 34px; height: 34px; object-fit: contain; border-radius: 5px; background: var(--bg-subtle); }
 .lf-dress .lf-shutter { width: 100%; margin: 7px 0; border-radius: 12px; padding: 10px; font-size: 15px; }
-.lf-dress-warn { color: var(--state-danger); margin: 5px 0; font-size: 13px; }
+.lf-dress-warn { color: var(--state-danger-text); margin: 5px 0; font-size: 13px; }
 .lf-dress-print { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; margin-top: 10px; }
 .lf-dress-print > :last-child { flex: 1 1 130px; min-width: 0; }
 .lf-dress-print img, .lf-dress-print .lf-photo-thumb-wrap, .lf-dress-print .lf-photo-placeholder { width: 88px; height: 88px; border-radius: 8px; object-fit: contain; cursor: pointer; }
@@ -1764,6 +1771,9 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
     title: '自创图纸与私房膳谱',
     desc: '在「扩展 → 创意工坊 → 自创图纸」可以保存六张图纸。先选材料与品质，再调功效，缺料也能保存。桌宠自行决定何时动手。',
     say: '对桌宠说「看看工坊里的图纸，哪一张想试试？」',
+    targetPanel: 'extensions',
+    targetSubTab: 'workshop',
+    targetStudioTab: 'blueprints',
   }),
   Object.freeze({
     id: 'career_matrix',
@@ -4402,7 +4412,7 @@ function createBlueprintBook(ctx, modal, host, isAlive, accept) {
       footer.append(save, retry, el('span', 'lf-muted', '无料也能保存，不花钱、不耗精力。'));
       const tips = el('details', 'lf-help');
       tips.append(el('summary', null, '配点、品质与制作说明'),
-        el('p', null, '每种材料各一份，按最低一道门槛保底。旧无品质只够普通。高品质实耗提高出好货的机会。底材常售普通、良品，特产按库存次数使用。'),
+        el('p', null, '每种材料各一份，按最低一道门槛保底。未标品质的旧库存按普通计算。高品质实耗提高出好货的机会。底材常售普通、良品，特产按库存次数使用。'),
         el('p', null, '正餐沿用餐后调和与本味，餐后可重配一次。手作共鸣最高三成，所有增益合并封顶。茶点占用点心槽，香氛不能吃。'),
         el('p', null, '桌宠在家时自行决定采购和制作，仅用自有款。未满五分钟取消退回材料和垫资，精力不退。成品只供本地自用或收藏。'));
       function field(title, control) {
@@ -11152,7 +11162,7 @@ const panels = {
         let modDraftDoc = null;
         let modCurCat = 'variation';
         let modCaptureKey = '';
-        let wsSubTab = 'installed';
+        let wsSubTab = subTab === 'workshop' && navInit.studioTab === 'blueprints' ? 'blueprints' : 'installed';
         let wsCatFilter = 'all';
         let wsSearch = '';
         let wsBusy = false;
@@ -12256,7 +12266,10 @@ const panels = {
                   subTab = 'library';
                   libSubTab = 'library_rules';
                   organize.open = false;
-                } else if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) subTab = targetSubTab;
+                } else if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) {
+                  subTab = targetSubTab;
+                  if (subTab === 'workshop' && targetStudioTab === 'blueprints') wsSubTab = 'blueprints';
+                }
                 if (lastState) render(lastState);
                 return;
               }

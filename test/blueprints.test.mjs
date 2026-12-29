@@ -136,6 +136,10 @@ test('指定批次、门槛、数量与分类前置校验，忙占和写失败�
   const { w, save, state, stats, make, money, dir, cook } = scene(t);
   const b = await save({ ...stew, craftTier: 'refined', subMaterials: [need('egg', 'good')] });
   state().pantry = [batch('old', 'rice'), batch('explicit', 'rice', 'common', true), batch('low', 'egg', 'common')];
+  const menu = await cook({ action: 'menu', recipe: '自创图纸' });
+  assert.match(menu, /old\[未标品质\]/);
+  assert.match(menu, /explicit\[普通·绑定\]/);
+  assert.doesNotMatch(menu, /旧无品质/);
   const refuse = async (pattern, choices) => {
     const before = stats();
     assert.match(await make(b, choices), pattern);

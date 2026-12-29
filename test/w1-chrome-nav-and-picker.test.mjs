@@ -125,7 +125,7 @@ async function launchChrome(port) {
   throw new Error(`Chrome 启动失败：${stderr.slice(0, 400)}`);
 }
 
-test('真无头 Chrome：无 ctx.onSelectTab 的 hash 路由、5 枚去看看、看菜谱、同页驾校→厨房、整改/后退/多实例与混源选料', async (t) => {
+test('真无头 Chrome：无 ctx.onSelectTab 的 hash 路由、7 枚去看看、看菜谱、同页驾校→厨房、整改/后退/多实例与混源选料', async (t) => {
   if (!CHROME) {
     t.skip('本机未找到 Chrome');
     return;
@@ -257,11 +257,13 @@ test('真无头 Chrome：无 ctx.onSelectTab 的 hash 路由、5 枚去看看、
     await waitFor(`window.__ready === true`, '页面就绪');
     await waitFor(`document.body.innerText.includes('此刻') || document.querySelector('.lf-subcap')`, 'now 面板渲染');
 
-    // 1) 全 5 枚「去看看 →」真实 hash 导航
+    // 1) 关院时全部 7 枚「去看看 →」真实 hash 导航
     const guideCases = [
       ['career:jobs', 'career', 'jobs'],
       ['career:workbenches', 'career', 'workbenches'],
       ['extensions:prefs', 'extensions', 'prefs'],
+      ['extensions:library_rules', 'extensions', 'library'],
+      ['extensions:workshop', 'extensions', 'workshop'],
       ['home:move', 'home', 'move'],
       ['growth:social', 'growth', 'social'],
     ];
@@ -273,6 +275,10 @@ test('真无头 Chrome：无 ctx.onSelectTab 的 hash 路由、5 枚去看看、
       await waitFor(`document.querySelector('.lf-subcap[data-on="1"]')?.getAttribute('data-sub-tab') === '${sub}'`, `${jump} 子页签 ${sub}`);
       const hash = await cdp.eval('location.hash');
       assert.match(hash, new RegExp(`^#/provider/world%3Alife/${panel}\\?nav=`), `${jump} 必须走真实 hash 且 nonce 绑定`);
+      if (jump === 'extensions:workshop' || jump === 'extensions:library_rules') {
+        const tab = jump === 'extensions:workshop' ? 'blueprints' : 'library_rules';
+        await waitFor(`document.querySelector('[data-sub-tab="${tab}"][data-on="1"]')?.offsetWidth`, tab);
+      }
       if (jump === 'career:workbenches') {
         await waitFor(`document.querySelector('[data-studio-tab][data-on="1"]')?.getAttribute('data-studio-tab') === 'cooking'`, '工坊三级子页签 cooking');
       }

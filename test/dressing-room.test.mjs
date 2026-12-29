@@ -75,6 +75,58 @@ test('同名不串、同 ID 跨分类、重复提交、套装重启、自动穿�
   assert.deepEqual(f.world.photoBook.get(id), after);
 });
 
+test('直调不戴按首次顺序去重，旧套装和照片读回不改原档，记录重拍沿用同一搭配', async t => {
+  const f = await setup(t);
+  const { items, invoke, shoot, calls } = f;
+  const raw = ['glasses', 'glasses', 'headwear', 'glasses'];
+  const expected = ['glasses', 'headwear'];
+  const save = omitted => invoke('saveDressingSet', { name: '海边', items, omitted });
+  for (const omitted of [['glasses', 'top'], ['x', 'x'], 'glasses', null, Array(8).fill('glasses'), Array(1)]) {
+    assert.equal((await save(omitted)).ok, false);
+    assert.match((await shoot({ omitted })).reason, /不佩戴/);
+  }
+  assert.equal(calls.length, 0);
+  const setFile = join(f.world.library.rootDir, 'life-dressing-sets.json');
+  const albumFile = join(f.world.photoBook.rootDir, 'index.json');
+  const saved = await save(raw);
+  assert.deepEqual(saved.sets[0].omitted, expected);
+  const sets = JSON.parse(readFileSync(setFile, 'utf8'));
+  assert.deepEqual(sets[0].omitted, expected);
+  const shot = await shoot({ omitted: raw });
+  assert.ok(shot.ok, shot.reason);
+  assert.deepEqual(shot.photo.promptMeta.dressingOmitted, expected);
+  assert.deepEqual(shot.photos[0].promptMeta.dressingOmitted, expected);
+  assert.deepEqual(raw, ['glasses', 'glasses', 'headwear', 'glasses']);
+  const hint = '明确不戴：眼镜、发饰/帽子';
+  const prompt = calls[0].prompt;
+  assert.ok(prompt.includes(hint));
+  assert.doesNotMatch(prompt, /眼镜、眼镜|发饰\/帽子、眼镜/);
+
+  const album = JSON.parse(readFileSync(albumFile, 'utf8'));
+  const old = album.items[0];
+  assert.deepEqual(old.promptMeta.dressingOmitted, expected);
+  old.promptMeta.dressingOmitted = sets[0].omitted = raw;
+  const repeated = '明确不戴：眼镜、眼镜、发饰/帽子、眼镜';
+  const extra = '保留这段原文。' + repeated;
+  old.prompt = old.promptMeta.positive = prompt.replace(hint, repeated) + extra;
+  writeFileSync(setFile, JSON.stringify(sets));
+  writeFileSync(albumFile, JSON.stringify(album));
+  await f.reload();
+  const snap = await invoke('snapshot');
+  assert.deepEqual(snap.dressingSets.sets[0].omitted, expected);
+  assert.deepEqual(snap.photos[0].promptMeta.dressingOmitted, expected);
+  assert.equal(readFileSync(setFile, 'utf8'), JSON.stringify(sets));
+  assert.equal(readFileSync(albumFile, 'utf8'), JSON.stringify(album));
+  const result = await invoke('photoRegen', { id: old.id, mode: 'recorded' });
+  assert.ok(result.ok, result.reason);
+  assert.equal(calls[1].prompt, prompt + extra);
+  assert.deepEqual(calls[1].image, calls[0].image);
+  const again = (await invoke('snapshot')).photos[0];
+  assert.deepEqual(again.promptMeta.dressingOmitted, expected);
+  assert.deepEqual(again.generations[0].promptMeta.dressingOmitted, expected);
+  assert.equal(again.generations[0].prompt, old.prompt);
+});
+
 test('面板不能绕开开关、旅途、冷却、后端、数量与素材有效性校验，原套装文件损坏不覆盖', async t => {
   const { dir, world, items, partner, watch, shoot, invoke, calls, item, add, now } = await setup(t);
   const fail = async (pattern, data = {}) => {

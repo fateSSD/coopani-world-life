@@ -19,7 +19,7 @@ import {
 import {
   cropPngBottom, dressingRefLimit, isNoWatermarkLifeBackend, probeComfyNegativeNode, shootLifePhotoCloud, shootLifePhotoComfy, shouldCropLifeWatermark, WATERMARK_CROP_RATIO,
 } from './photo-gen.ts';
-import { changeDressingSets, dressingSets, prepareDressing } from './dressing-room.ts';
+import { changeDressingSets, dressingSets, prepareDressing, replayDressingPrompt, uniqueOmissions } from './dressing-room.ts';
 import { LifePhotoBook, type LifePhotoRecord, type LifePhotoPromptMeta } from './photo-book.ts';
 import {
   ImagePromptCenter, centerErrorText,
@@ -11644,6 +11644,7 @@ export class LifeWorld implements World {
       }
     } else if (opts.overridePrompt?.trim()) {
       /* recorded：明确用旧记录正文重试，不宣称套用了当前规则。 */
+      if (dressing) finalPrompt = replayDressingPrompt(finalPrompt, libraryHint, opts.recordedMeta?.dressingOmitted);
       negativeAction = opts.recordedMeta?.negativeAction ?? (negative ? 'replace' : (centerMode ? 'unsupported' : 'builtin'));
     }
     if (dressing && !finalPrompt.includes(libraryHint)) {
@@ -12102,6 +12103,9 @@ export class LifeWorld implements World {
     const includeDataUrl = opts?.includeDataUrl === true;
     const wallIds = new Set(this.state.homeDecor?.photoWallIds ?? []);
     const core = this.photoBook.list().map((p) => {
+      for (const { promptMeta } of [p, ...(p.generations ?? [])]) {
+        if (promptMeta?.dressingOmitted) promptMeta.dressingOmitted = uniqueOmissions(promptMeta.dressingOmitted);
+      }
       const hasImage = this.photoBook.hasImageFile(p);
       return {
         ...p,

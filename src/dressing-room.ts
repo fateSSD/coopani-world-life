@@ -13,7 +13,19 @@ type DressingSet = { id: string; name: string; items: DressingItem[]; omitted: O
 
 const accessories: OutfitSlot[] = ['headwear', 'glasses', 'earrings', 'necklace', 'scarf', 'wrist', 'accessory'];
 export const isOmissionList = (v: unknown): v is OutfitSlot[] =>
-  Array.isArray(v) && v.length <= accessories.length && v.every(x => accessories.includes(x));
+  Array.isArray(v) && v.length <= accessories.length && [...v].every(x => accessories.includes(x));
+
+export const uniqueOmissions = (slots: OutfitSlot[]) => [...new Set(slots)];
+const omissionHint = (slots: OutfitSlot[]) => slots.length ? '。明确不戴：' + slots.map(slot => OUTFIT_SLOT_LABEL[slot]).join('、') : '';
+
+/** 只修正旧搭配记录的重复说明，保留原照生成时的正文。 */
+export function replayDressingPrompt(prompt: string, hint: string, slots?: OutfitSlot[]) {
+  if (!slots?.length) return prompt;
+  const unique = uniqueOmissions(slots);
+  if (unique.length === slots.length) return prompt;
+  const oldHint = hint.slice(0, -omissionHint(unique).length) + omissionHint(slots);
+  return prompt.replaceAll(oldHint, () => hint);
+}
 
 export function isDressingList(value: unknown): value is DressingItem[] {
   return Array.isArray(value) && value.length > 0 && value.every(x => x && LIBRARY_CATEGORIES.includes(x.category)
@@ -30,6 +42,7 @@ export function dressingSets(lib: ImageLibrary): { sets: DressingSet[]; problem?
     const sets = JSON.parse(readFileSync(file, 'utf8'));
     if (Array.isArray(sets) && sets.every(s => typeof s?.id === 'string' && typeof s.name === 'string'
       && isDressingList(s.items) && isOmissionList(s.omitted))) {
+      for (const s of sets) s.omitted = uniqueOmissions(s.omitted);
       return { sets };
     }
   } catch { /* 保留坏档，不按空列表覆盖。 */ }
@@ -63,9 +76,10 @@ const wearAt: Record<OutfitSlot, string> = {
 };
 
 /** 只认所选条目的首图与版本，绝不按名称、标签或当前日常穿搭二次匹配。 */
-export function prepareDressing(lib: ImageLibrary, { items: picks, omitted = [] }: { items: unknown; omitted?: unknown }, limit?: number, policy?: CenterReferencePolicy | null) {
+export function prepareDressing(lib: ImageLibrary, { items: picks, omitted: rawOmitted = [] }: { items: unknown; omitted?: unknown }, limit?: number, policy?: CenterReferencePolicy | null) {
   if (!isDressingList(picks)) throw new Error('请在换装间重新选择搭配。');
-  if (!isOmissionList(omitted)) throw new Error('请重新确认不佩戴的饰品。');
+  if (!isOmissionList(rawOmitted)) throw new Error('请重新确认不佩戴的饰品。');
+  const omitted = uniqueOmissions(rawOmitted);
   if (limit !== undefined && picks.length > limit) {
     throw new Error(`本次需要 ${picks.length} 张参考图，当前最多 ${limit} 张。请减少单品或切换支持更多参考图的后端。`);
   }
@@ -108,12 +122,12 @@ export function prepareDressing(lib: ImageLibrary, { items: picks, omitted = [] 
   }
   if (!occupied.has('characters')) throw new Error('请先选一位有参考图的出镜伙伴。');
   return {
-    items, omitted: [...omitted],
+    items, omitted,
     scene: { outfit: clothes.join('＋') || '自然得体的日常衣着', activity: '换装留影', subject: 'daily',
       ...(place ? { place, room: '', decor: '' } : {}) },
     refInfo: { refs, refIds, refLabels, hashes, dropped: [] as string[], hasCharacterRef: true },
     libraryHint: '本次搭配优先。按图号逐项还原外观和位置，单品只取对应部位，覆盖套装及人物图中的同部位。'
       + '不要增加未选的饰品或手持物，构图须清楚展示所有选项。' + notes.join('；')
-      + (omitted.length ? '。明确不戴：' + omitted.map(slot => OUTFIT_SLOT_LABEL[slot]).join('、') : ''),
+      + omissionHint(omitted),
   };
 }
