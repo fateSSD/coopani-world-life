@@ -586,3 +586,29 @@ test('MY-13/16 街坊尝鲜只认本城试吃实收，老店方向不误奖',asy
   assert.equal(f.lastEncounter.direction,'taste');
   assert.equal(w.state.vitals.energy,energy);
 });
+
+test('MY-06 显式确认只重验居民，不把成交前的核验时间当作全量公示时间',async t=>{
+  const {h,w,call,auth,confirm}=await mock(t);
+  const {name,args}=await confirm(shop);
+  const n=h.calls.length;
+  h.board.serverNowMs=h.me.serverNowMs=T+1;
+  const r=await call(name,args);
+  assert.match(r.text,/花 18 鲸联券（直减 2 鲸）/);
+  const terms=()=>w.panelSnapshot(new Date(T+1)).mayor.active.terms;
+  assert.match(terms(),/已直减.*待同步/);
+  h.board.activeTheme.rebatePoolRemaining=3;
+  h.me.rebateOrdersUsed=1;
+  const checks=h.calls.slice(n).filter(x=>/\/(public-board|mayor-me)$/.test(x.p));
+  await w.syncMayor(auth,true);
+  assert.match(terms(),/直减池余 3 鲸.*本人本场已用 1 笔/);
+  assert.deepEqual(checks.map(x=>x.p),['/v1/towns/'+townId+'/mayor-me']);
+  assert.equal(h.records.size,1);
+});
+test('MY-06 同码确认前常住身份已失效，不使用旧权益也不自动成交',async t=>{
+  const {h,call,confirm}=await mock(t);
+  const {name,args}=await confirm(shop);
+  h.me.townId='other';
+  for (let i=0;i<2;i++) assert.match((await call(name,args)).text,/未成交|未下单/);
+  assert.equal(h.records.size,0);
+  assert.equal(h.calls.filter(x=>x.p.endsWith('-mayor')).length,0);
+});

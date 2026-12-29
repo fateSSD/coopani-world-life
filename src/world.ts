@@ -21238,6 +21238,41 @@ export class LifeWorld implements World {
     if (code === 'ERR_REBATE_LIMIT' || code === 'ERR_REBATE_EXHAUSTED') await this.syncMayor(auth,true);
   }
 
+  // 确认只读本人资格和必要的公开地点。不能用成交前这次核验推进公示时钟，
+  // 否则同毫秒成交后的真实公示和权益会被当成旧数据。已成交的原键补领不走此处。
+  private async verifyMayorOffer(auth:HubAuthRecord,j:JourneyView) {
+    const townId=this.targetHubTownId(), token=auth.token, seq=this.mayorSeq;
+    const p=j.installed ? this.heritageCache(this.now(),j) : undefined;
+    const binding=p?.binding;
+    const options={strictEnvelope:true,timeoutMs:4000,redirect:'error' as const};
+    const [priv,dir]=await Promise.all([
+      hubRequest(auth.hubUrl,'/v1/towns/'+encodeURIComponent(townId)+'/mayor-me',{...options,token}),
+      binding && hubRequest<{towns:PublicTown[]}>(auth.hubUrl,'/v1/towns',options),
+    ]);
+    if (auth!==this.hubAuth || token!==auth.token || seq!==this.mayorSeq || townId!==this.targetHubTownId()
+      || this.stateCleared) return '本人权益已变化，待重新核实';
+    const me=priv.ok && parseRights(priv.data,townId), f=this.mayorFeed();
+    if (!me || me.serverNowMs < (f?.me?.serverNowMs ?? 0)) {
+      if (f && (priv.status===401 || priv.status===403)) {
+        this.invalidateMayorPoll();
+        delete f.me;
+        f.failure='rights';
+        this.heritagePoll=undefined;
+      }
+      return '本人常住城居民身份待核实';
+    }
+    if (j.installed) {
+      const rows=dir?.data?.towns;
+      if (!p || p!==this.heritagePoll || binding!==p.binding || p.readingHead) return '常住城地点待同步';
+      if (!dir?.ok || !rows || !validDirectory(rows) || !samePublicTown(rows.find(t=>t.id===townId),binding)
+        || me.townName!==binding?.name) {
+        this.clearHeritage(p);
+        return '常住城地点或资料已变化';
+      }
+    }
+    return '';
+  }
+
   /** 同一报价只能主动确认一次。未确认的意向不落为挂单，重启后须重询。 */
   private async chooseMayor(
     value: unknown, auth: HubAuthRecord, targetKind: MayorQuote['targetKind'], targetId:string,
@@ -21258,15 +21293,21 @@ export class LifeWorld implements World {
     // 城服只收到既有本城身份请求。先核验居民资格，再核对当前城史与新鲜目录。
     // 首次报价、显式确认各读一次。已成交挂单走原键回执，不经过此入口。
     const confirming = this.mayorOffer?.key===value;
+    let check='';
     if (owner && (prior.installed || confirming) && !journeyHomeIssue(prior) && this.hubAuth === auth) {
-      const p=this.heritageCache(this.now(),prior);
-      if (p) p.binding=undefined; // 迟到、失效或被新读取替代时不能沿用旧凭据。
-      await this.syncMayor(auth,true);
+      const feed=this.mayorFeed();
+      if (confirming && feed?.me && !feed.failure) {
+        check=await this.verifyMayorOffer(auth,prior);
+      } else {
+        const p=this.heritageCache(this.now(),prior);
+        if (p) p.binding=undefined; // 迟到、失效或被新读取替代时不能沿用旧凭据。
+        await this.syncMayor(auth,true);
+      }
     }
     const now = this.now();
     const j = readJourney(this.opts.dataDir,now);
     const feed = this.mayorFeed();
-    const issue = this.mayorIssue(now,j) || (confirming && (!feed?.me || feed.failure) ? '本人权益待核实' : '');
+    const issue = check || this.mayorIssue(now,j) || (confirming && (!feed?.me || feed.failure) ? '本人权益待核实' : '');
     if (issue || this.hubAuth !== auth || generation !== this.stateGeneration || owner !== this.mayorOwner()
       || prior.installed !== j.installed || prior.homeId !== j.homeId || isAsleep(this.state,now)) {
       if (this.mayorOffer && this.mayorOffer.key===value) this.mayorOffer.deadline=0;
