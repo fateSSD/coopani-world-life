@@ -19,6 +19,8 @@ import {
   findRecipe,
   findWorkbenchRecipe,
   formatMainMealPreview,
+  resolveWorkOutputEffect,
+  workOutputCabinetError,
   RECIPES,
   WORKBENCH_RECIPES,
   type RecipeDef,
@@ -33,7 +35,8 @@ import {
   normalizeMealTier,
   validateMealAllocation,
 } from './meal-buff-presets.ts';
-import { applyActiveItemBuff, qualityBuff, type ActiveItemBuff } from './item-effects.ts';
+import { applyActiveItemBuff, formatEffectSummary, previewEffect, qualityBuff, type ActiveItemBuff } from './item-effects.ts';
+import { CABINET_CAPS, isNeighborWork } from './home-decor.ts';
 import {
   marketName,
   marketQuality,
@@ -255,10 +258,15 @@ export interface ItemValuePitchInput {
   canDisplayInCabinet?: boolean;
 }
 
+function canCollectPurchase(opts: ItemValuePitchInput): boolean {
+  return opts.isNeighborCraft === true
+    && !workOutputCabinetError(marketQuality(opts.quality), opts.canDisplayInCabinet === true);
+}
+
 /**
  * 高价物品价值翻译标签（供 life_buy 与小店商品描述共用）：
  * - 长效（>=24h）折算天数与日均成本，非主菜/茶饮槽位提示可叠加；
- * - 街坊精品/臻品手作显式高亮客厅珍藏角永久总心情+1（不消耗物品）。
+ * - 仅标记满足街坊珍藏角准入条件的成品。
  */
 export function formatItemValuePitch(opts: ItemValuePitchInput): string {
   const parts: string[] = [];
@@ -272,11 +280,24 @@ export function formatItemValuePitch(opts: ItemValuePitchInput): string {
       : '';
     parts.push(`长效${Math.round(dur)}h(约${days}天·折合~${perDay}${opts.currencyUnit}/天${stackable})`);
   }
-  const mq = marketQuality(opts.quality);
-  if ((opts.isNeighborCraft || opts.canDisplayInCabinet) && (mq === 'fine' || mq === 'exquisite')) {
-    parts.push('★可入客厅珍藏角(永久总心情+1·不消耗物品)');
+  if (canCollectPurchase(opts)) {
+    parts.push(`★可入客厅珍藏角(居家陈列时按品质提升心情基线·全角合计上限+${CABINET_CAPS.neighborMood}·不消耗物品)`);
   }
   return parts.join(' · ');
+}
+
+export function previewMarketWorkOutput(
+  output: Pick<WorkOutputItem, 'jobId' | 'domain' | 'name'>,
+  catalog: readonly WorkbenchRecipeDef[],
+  opts: Pick<ItemValuePitchInput, 'price' | 'currencyUnit' | 'quality' | 'isNeighborCraft'>,
+) {
+  const eff = previewEffect(resolveWorkOutputEffect(output, catalog), marketQuality(opts.quality));
+  const value = { ...opts, durationHours: eff.buff?.durationHours, slot: eff.buff?.slot, canDisplayInCabinet: eff.displayableInCabinet };
+  return {
+    summary: formatEffectSummary({ ...eff, displayableInCabinet: false }),
+    pitch: formatItemValuePitch(value),
+    canCollect: canCollectPurchase(value),
+  };
 }
 
 export function normalizeServerShopQuality(q: OutputQualityId | string): 'normal' | 'good' | 'fine' | 'masterwork' {
@@ -549,25 +570,64 @@ export function buildShopListingRecipeMeta(opts: {
   };
 }
 
-export function describeShopItemEffect(
-  item: { itemName: string; itemKind: string; quality: unknown; unitPrice?: number; meta?: Record<string, unknown> },
-  workbenchCatalog: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES,
-): string {
+type ShopEffectItem = Pick<ApplyShopVisitOpts, 'itemName' | 'itemKind' | 'quality' | 'meta'> & { shopId?: string; unitPrice?: number };
+
+/** 只解析入库依据，预览和收货共用。小店不会像摊位那样按品名还原职业副产。 */
+function resolveShopCraft(item: ShopEffectItem, catalog: readonly WorkbenchRecipeDef[]) {
+  const meta = item.meta;
+  const snap = normalizeShopRecipeSnapshot(meta?.recipeSnapshot);
+  const custom = meta?.customRecipe === true || Boolean(snap?.customRecipe);
+  const jobId = typeof meta?.jobId === 'string' ? meta.jobId.trim() : '';
+  const wb = custom || meta?.isWorkbench === false ? undefined
+    : jobId ? catalog.find(x => x.id === jobId) : catalog.find(x => x.name === item.itemName);
+  const output = {
+    jobId: wb?.id ?? `shop-souvenir-${item.shopId ?? ''}`,
+    domain: (wb?.domain ?? snap?.domain ?? 'craft') as WorkOutputItem['domain'],
+    name: wb?.name ?? item.itemName,
+    nonResellable: true,
+  };
+  return { output, wb, snap, custom };
+}
+
+export function describeShopItemEffect(item: ShopEffectItem, catalog: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES): string {
+  return previewShopItemEffect(item, catalog).text;
+}
+
+export function previewShopItemEffect(item: ShopEffectItem, catalog: readonly WorkbenchRecipeDef[]) {
+  if (String(item.itemKind).trim().toLowerCase() !== 'craft') {
+    return { text: describeNonCraftEffect(item, catalog), canCollect: false };
+  }
+  const { output, wb, snap, custom } = resolveShopCraft(item, catalog);
+  const meta = item.meta ?? {};
+  // 老货可按精确品名匹配。畸形来源、冲突快照或卖家写的说明不能证明可陈列。
+  const confirmed = wb?.effect && item.meta !== null && typeof meta === 'object' && !Array.isArray(meta)
+    && (meta.jobId === undefined || (typeof meta.jobId === 'string' && meta.jobId.trim() === wb.id))
+    && (meta.isWorkbench === undefined || meta.isWorkbench === true)
+    && (meta.customRecipe === undefined || meta.customRecipe === false)
+    && (meta.sourceKind === undefined || meta.sourceKind === 'standard_workbench')
+    && (meta.sourceName ?? item.itemName) === wb.name && meta.recipeNsId === undefined
+    && (meta.recipeSnapshot === undefined || (snap?.kind === 'craft' && snap.name === item.itemName));
+  const { summary, pitch, canCollect } = previewMarketWorkOutput(output, catalog, {
+    price: Number(item.unitPrice ?? 0), currencyUnit: '鲸', quality: marketQuality(item.quality),
+    isNeighborCraft: Boolean(confirmed) && isNeighborWork(output),
+  });
+  const source = custom && !snap ? '自定义配方（不套用同名标准工坊）· ' : '';
+  const text = `${custom && snap ? '【自定义配方】' : ''}收入作品仓（${wb ? '' : '小店纪念手作，'}自用：${summary}）· ${source}逛店搭话 社交+4`;
+  return { text: pitch ? `${text} · ${pitch}` : text, canCollect };
+}
+
+function describeNonCraftEffect(item: ShopEffectItem, workbenchCatalog: readonly WorkbenchRecipeDef[]): string {
   const quality = marketQuality(item.quality);
   const power = QUALITY_POWER[quality] ?? 1;
   const meta = item.meta ?? {};
   const kind = String(item.itemKind || 'drink').trim().toLowerCase();
-  const unitPrice = Number(item.unitPrice ?? 0);
 
   // 有快照优先用快照（买家无需本地持有该自创配方）；快照在时不按名字误借标准配方。
   const snap = normalizeShopRecipeSnapshot(meta.recipeSnapshot);
   const customFlag = meta.customRecipe === true || Boolean(snap?.customRecipe);
-  if (snap && (snap.kind === kind || (kind === 'drink' && snap.kind === 'drink'))) {
+  if (snap && snap.kind === kind) {
     const body = snap.effectSummary || '按店主附带的配方快照生效';
-    const pitch = kind === 'craft'
-      ? formatItemValuePitch({ price: unitPrice, currencyUnit: '鲸', quality, isNeighborCraft: true, canDisplayInCabinet: true })
-      : '';
-    return `${customFlag ? '【自定义配方】' : ''}${body}${pitch ? ` · ${pitch}` : ''}`;
+    return `${customFlag ? '【自定义配方】' : ''}${body}`;
   }
   if (customFlag && (kind === 'drink' || kind === 'main_meal')) {
     if (kind === 'drink') {
@@ -584,33 +644,6 @@ export function describeShopItemEffect(
 
   if (kind === 'produce') {
     return '每份入储物篮×2（自用原料）· 逛店搭话 社交+4';
-  }
-  if (kind === 'craft') {
-    const pitch = formatItemValuePitch({ price: unitPrice, currencyUnit: '鲸', quality, isNeighborCraft: true, canDisplayInCabinet: true });
-    if (customFlag) {
-      return `收入作品仓（可自用惬意放松）· 自定义配方（不套用同名标准工坊）· 逛店搭话 社交+4${pitch ? ` · ${pitch}` : ''}`;
-    }
-    const metaJobId = typeof meta.jobId === 'string' ? meta.jobId.trim() : '';
-    const isWbFlag = meta.isWorkbench;
-    const wb = isWbFlag === false
-      ? undefined
-      : (metaJobId
-          ? workbenchCatalog.find((x) => x.id === metaJobId)
-          : workbenchCatalog.find((x) => x.name === item.itemName));
-    if (wb?.effect?.buff?.summary) {
-      const qb = qualityBuff(wb.effect.buff, quality);
-      const fullPitch = formatItemValuePitch({
-        price: unitPrice,
-        currencyUnit: '鲸',
-        durationHours: qb.durationHours,
-        slot: qb.slot,
-        quality,
-        isNeighborCraft: true,
-        canDisplayInCabinet: true,
-      });
-      return `收入作品仓（可激活：${wb.effect.buff.summary}）· 逛店搭话 社交+4${fullPitch ? ` · ${fullPitch}` : ''}`;
-    }
-    return `收入作品仓（可自用惬意放松）· 逛店搭话 社交+4${pitch ? ` · ${pitch}` : ''}`;
   }
   if (kind === 'main_meal') {
     const allRecipes = [...RECIPES, ...DLC_CUISINE_RECIPES];
@@ -747,26 +780,14 @@ export function applyShopVisitEffects(
     bumpVital('social', 4, '社交');
     summaryParts.push(`入储物篮+${stockIn}份（绑定自用，不可转卖）`, '逛店跟店主搭了几句话（社交+4）');
   } else if (kind === 'craft') {
-    const craftSnap = normalizeShopRecipeSnapshot(opts.meta?.recipeSnapshot);
-    const isCustomCraft = opts.meta?.customRecipe === true || Boolean(craftSnap?.customRecipe);
-    const metaJobId = typeof opts.meta?.jobId === 'string' ? opts.meta.jobId.trim() : '';
-    const isWorkbenchFlag = opts.meta?.isWorkbench;
-    const catalog = opts.workbenchCatalog ?? [];
-    const wb = (isCustomCraft || isWorkbenchFlag === false)
-      ? undefined
-      : metaJobId
-        ? catalog.find((x) => x.id === metaJobId)
-        : catalog.find((x) => x.name === opts.itemName);
+    const { output, wb, snap } = resolveShopCraft(opts, opts.workbenchCatalog ?? []);
     state.workOutputs = state.workOutputs ?? [];
     const rec = addWorkOutputEntry(state.workOutputs, {
-      jobId: wb?.id ?? `shop-souvenir-${opts.shopId}`,
-      jobName: wb?.stationLabel ?? craftSnap?.stationLabel ?? opts.shopName,
-      domain: wb?.domain ?? craftSnap?.domain ?? 'craft',
-      name: wb?.name ?? opts.itemName,
+      ...output,
+      jobName: wb?.stationLabel ?? snap?.stationLabel ?? opts.shopName,
       quality,
       qualityLabel,
       makerName: maker,
-      nonResellable: true,
       orderId: opts.orderId,
       ...(opts.owner ? { owner: opts.owner } : {}),
       value: Math.max(1, Math.round((opts.totalWhale / qty) * 100) / 100),

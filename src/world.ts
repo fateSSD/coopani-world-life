@@ -132,7 +132,7 @@ import {
   findRecipe, findExactRecipe, evaluateAllRecipes, applyEatCookedDish, applyMealAllocate, buildCareerOverview,
   calcBatchListingEnergy, computeEffectivePassives, applyActiveItemBuff,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
-  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, recordUsageReceiptOnComplete, OUTPUT_QUALITY_META, formatEffectSummary, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
+  applyUseWorkOutput, addWorkOutputEntry, enrichWorkOutputForUi, recordUsageReceiptOnComplete, OUTPUT_QUALITY_META, ITEM_BUFF_SLOT_LABEL, itemBuffSlotDisplayLabel, MAIN_MEAL_SLOT, MAX_ACTIVE_ITEM_BUFFS, WORKBENCH_STATION_LABEL,
   applyMainMealEffectOnEat,
   FISH_SHOP_TYPES, FISH_SHOP_SIZE_TIERS, SHOP_GIG_GENRES, findFishShopType, sanitizeShopName, normalizeServerShopQuality,
   SHOP_KIND_LABELS, registeredShopType, isShopItemKind, shopListingArgs, shopProduceBatchKey, shopMealBatches, canReturnShopStock,
@@ -305,7 +305,7 @@ import {
 } from './workshop.ts';
 import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './rhythm.ts';
 import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, moodDominantLabel } from './mood-facets.ts';
-import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
+import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { pushNotice } from './notice-board.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
@@ -328,7 +328,7 @@ import {
   type HubAdBoard, type HubAdCampaign, type HubAdCoupon,
   type HubVisitGiftPayload,
 } from './hub-client.ts';
-import { calcShopTypeChangeFeeWhale, SHOP_TYPE_CHANGE_COOLDOWN_MS, formatItemValuePitch, type FishShopTypeId } from './fish-shop.ts';
+import { calcShopTypeChangeFeeWhale, SHOP_TYPE_CHANGE_COOLDOWN_MS, previewMarketWorkOutput, previewShopItemEffect, type FishShopTypeId } from './fish-shop.ts';
 import type { DlcShopState } from './dlc-estate.ts';
 import {
   prepareHubVisit, sendHubVisitOnce, driveHubVisitOutbox, abortHubVisit,
@@ -2850,23 +2850,7 @@ export class LifeWorld implements World {
   }
 
   private formatStallUiFx(st: TownStall): string {
-    const base = st.workbenchEffectText || formatStallEffects(resolveStallEffects(st.effects, st.price, st.category));
-    if (st.kind === 'errand') return base;
-    const durMatch = /(\d+(?:\.\d+)?)h/i.exec(base);
-    const durHours = durMatch ? Number(durMatch[1]) : 0;
-    const isCraftCat = st.category === 'craft' || st.category === 'photo' || st.category === 'writing' || st.category === 'music_media' || st.category === 'art_print';
-    const isNeighborCraft = !st.isMine && (isCraftCat || Boolean(st.workbenchEffectText));
-    const slotHint = base.includes('视听阅读') ? 'media_read' : base.includes('佩戴随身') ? 'wear_carry' : base.includes('农护') ? 'care_agri' : undefined;
-    const pitch = formatItemValuePitch({
-      price: Number(st.price ?? 0),
-      currencyUnit: st.payCurrency === 'whale' ? '鲸' : '元',
-      durationHours: durHours > 0 ? durHours : undefined,
-      slot: slotHint,
-      quality: st.quality ?? 'good',
-      isNeighborCraft,
-      canDisplayInCabinet: isNeighborCraft,
-    });
-    return pitch && !base.includes('折合~') && !base.includes('可入客厅珍藏角') ? `${base} · ${pitch}` : base;
+    return st.workbenchEffectText || formatStallEffects(resolveStallEffects(st.effects, st.price, st.category));
   }
 
   /**
@@ -3183,9 +3167,9 @@ export class LifeWorld implements World {
     st: TownStall,
     workbenches?: readonly WorkbenchRecipeDef[],
     recipes?: readonly RecipeDef[],
-  ): TownStall {
+  ): TownStall & { canCollect?: boolean } {
     if (st.kind === 'errand') return st;
-    const { category: canonical, wb } = this.resolveStallCanonical(st.item, recipes, workbenches);
+    const { category: canonical, wb, jobOutput } = this.resolveStallCanonical(st.item, recipes, workbenches);
     const prevCat = st.category;
     const category = canonical ?? prevCat;
     let freshVeg = st.freshVeg;
@@ -3195,12 +3179,18 @@ export class LifeWorld implements World {
       freshVeg = false;
     }
     const effects = this.sanitizeRepairedStallEffects(st.effects, prevCat, category);
-    const workbenchEffectText = wb?.effect ? formatEffectSummary(previewEffect(wb.effect, st.quality ?? 'good')) : st.workbenchEffectText;
-    const out: TownStall = {
+    const output = wb ? { jobId: wb.id, domain: wb.domain, name: wb.name } : jobOutput;
+    const preview = output && previewMarketWorkOutput(output, workbenches ?? WORKBENCH_RECIPES, {
+      price: st.price, currencyUnit: st.payCurrency === 'whale' ? '鲸' : '元', quality: st.quality ?? 'good',
+      isNeighborCraft: st.isMine === false && !!st.sellerPetId && st.sellerPetId !== this.hubAuth?.petId,
+    });
+    const out = {
       ...st,
       ...(category ? { category } : {}),
       ...(freshVeg !== undefined ? { freshVeg } : {}),
-      ...(workbenchEffectText ? { workbenchEffectText, isWorkbenchItem: true } : {}),
+      workbenchEffectText: preview ? [preview.summary, preview.pitch].filter(Boolean).join(' · ') : undefined,
+      ...(wb ? { isWorkbenchItem: true } : {}),
+      canCollect: preview?.canCollect,
     };
     if (effects) out.effects = effects;
     else delete out.effects;
@@ -21161,6 +21151,9 @@ export class LifeWorld implements World {
             this.updateTownStallsCache(remote.stalls, myName, remote.mine);
           }
           let shopsHint = '';
+          let hasCollectible = false;
+          const wsCat = this.getWorkshopCatalog();
+          const mergedUi = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, wsCat);
           if (isHub && currency === 'whale') {
             const auth = await this.ensureHubReady(generation);
             if (auth && generation === this.stateGeneration) {
@@ -21168,13 +21161,16 @@ export class LifeWorld implements World {
                 this.refreshShopsCatalog({ scope: 'all', fetchAllPages: false }),
                 hubListShopGigs(marketUrl, auth.token),
               ]);
-              const mergedWbHint = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog()).workbenches;
               if (sRes.ok) {
                 const openShops = sRes.shops.filter((sp) => sp.status === 'open' && sp.ownerPetId !== auth.petId && sp.items.length > 0);
                 if (openShops.length) {
                   const shownShops = openShops.slice(0, 10);
                   const shopLines = shownShops.map((sp) => {
-                    const shownItems = sp.items.slice(0, 4).map((it) => `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}${it.itemName}(${it.unitPrice}鲸,id:${it.id}[${describeShopItemEffect(it, mergedWbHint)}])`).join('、');
+                    const shownItems = sp.items.slice(0, 4).map((it) => {
+                      const preview = previewShopItemEffect(it, mergedUi.workbenches);
+                      if (it.stock > 0 && preview.canCollect) hasCollectible = true;
+                      return `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}${it.itemName}(${it.unitPrice}鲸,id:${it.id}[${preview.text}])`;
+                    }).join('、');
                     return `【${this.shopTownLabel(sp)}】「${sp.name}」[${sp.shopTypeName}·${sp.starRating}★,shop_id:${sp.id}]：${shownItems}${sp.items.length > 4 ? `等${sp.items.length}样` : ''}`;
                   });
                   shopsHint = `\n[鱼的小店] 全服营业中 ${sRes.total ?? openShops.length} 家（本城优先，显示前 ${shownShops.length} 家；完整目录用 life_stall(action="shop", shop={op:"list"})。source="shop" 传商品id或 shop_id 进店）：${shopLines.join('；')}`;
@@ -21199,37 +21195,31 @@ export class LifeWorld implements World {
             transportMode: j.transportMode,
           } as const;
           const local = fullMarketPrices(now, sceneCtx);
-          const wsCat = this.getWorkshopCatalog();
           const s = snapshot(this.state, now, undefined, sceneCtx, { extraFurniture: wsCat.furniture, strictHome: this.isStrictlyAtHome(j) });
           const winTxt = s.streetWindow ? `此刻「${s.streetWindow.place}${s.streetWindow.label}」开着（${s.streetWindow.hint}）。` : '';
           const specList = specialtiesForCity(settledCity, undefined, wsCat.specialties);
           const specHint = specList.length ? `\n${settledCity}特产铺（传 action="buy_specialty" 可囤）：${specList.map((sp) => `${sp.name}(${sp.price}元/${sp.charges ?? 1}次)`).join('、')}。` : '';
           const bagHint = (this.state.specialties ?? []).length ? `\n随身特产包：${this.state.specialties!.map((b) => `${b.name}×${b.charges}`).join('、')}。` : '';
           const boardTxt = this.townBulletin.length ? `\n街口黑板报：${this.townBulletin.slice(0, 3).join('；')}` : '';
-          const neighborUsed = (this.state.homeDecor?.neighborCollection ?? []).filter(Boolean).length;
-          const hasHighNeighborCraft = remote.stalls.some((st) =>
-            st.kind !== 'errand' && !st.isMine && (st.quality === 'fine' || st.quality === 'exquisite'),
-          ) || this.townShopsCache.some((sp) =>
-            sp.status === 'open' && sp.items.some((it) => it.itemKind === 'craft' && (marketQuality(it.quality) === 'fine' || marketQuality(it.quality) === 'exquisite')),
-          );
-          const cabinetHint = neighborUsed < 3 && hasHighNeighborCraft
-            ? `\n[珍藏提示] 客厅街坊珍藏角还空 ${3 - neighborUsed} 格，购入街坊精品/臻品手作摆入后可永久提升总心情基线（每件+1，封顶+3），且随时可取下自用。`
+          const stalls = remote.stalls.map(st => this.decorateStallForUi(st, mergedUi.workbenches, mergedUi.dishes));
+          const free = NEIGHBOR_COLLECTION_MAX_SLOTS - (this.state.homeDecor?.neighborCollection ?? []).filter(Boolean).length;
+          const cabinetHint = free > 0 && (hasCollectible || stalls.some(st => st.stock > 0 && st.canCollect))
+            ? `\n[珍藏提示] 客厅街坊珍藏角还空 ${free} 格，标星手作可在家安放，撤下后可自用。`
             : '';
-          if (remote.ok && remote.stalls.length) {
-            const mergedUi = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
-            const hasErrands = remote.stalls.some((st) => st.kind === 'errand');
+          if (remote.ok && stalls.length) {
+            const hasErrands = stalls.some((st) => st.kind === 'errand');
             const errandGuide = hasErrands
               ? '\n（接同城邻里代管委托可把委托编号传给 life_estate 的 action="accept_errand"，或直接传给 life_buy 的 stall_id，不扣钱、干完领工钱。）'
               : '';
             return {
-              text: this.withStreetAdDigest(`${winTxt}鱼市街今天摆出来的摊位与邻里委托（买摊货涨社交与好心情；接本城农牧代管委托可挣零花钱）：${remote.stalls.map((st) => {
+              text: this.withStreetAdDigest(`${winTxt}鱼市街今天摆出来的摊位与邻里委托（买摊货涨社交与好心情；接本城农牧代管委托可挣零花钱）：${stalls.map((st) => {
                 if (st.kind === 'errand') {
                   const mins = st.estMinutes ?? parseErrandMinutes(st.item);
                   const selfTag = (this.isMyPostedErrandId(st.id) || st.isMine) ? '，你发的·不可自接' : '';
                   const noteTxt = st.note ? ` · 「${st.note}」` : '';
                   return `[邻里代管委托·挣钱] ${st.item} 工钱+${st.price}元/约${mins}分（${isHub ? '限同城，' : ''}雇主：${st.seller}，委托编号 ${st.id}${selfTag}${noteTxt}）`;
                 }
-                const fx = this.formatStallUiFx(this.decorateStallForUi(st, mergedUi.workbenches, mergedUi.dishes));
+                const fx = this.formatStallUiFx(st);
                 const unit = st.payCurrency === 'whale' ? '鲸' : '元';
                 const shipTag = isHub
                   ? (st.isCrossTown ? ` · ${st.townName || '外城'}·跨城快递+${st.estimatedShippingFee ?? 0}${unit}` : ` · ${st.townName || '本城'}·免运费`)
@@ -28088,8 +28078,7 @@ export class LifeWorld implements World {
               : `当前暂无生效中的制品 Buff（最多可同时生效 ${MAX_ACTIVE_ITEM_BUFFS} 槽工坊制品 + 1 槽主菜正餐）。`;
             const itemLines = items.length
               ? items.map((w) => {
-                const eff = previewEffect(resolveWorkOutputEffect(w, merged.workbenches), w.quality);
-                return `- ${w.name}（id:${w.id} · 【${w.qualityLabel}】×${w.count} · 估¥${w.value}）：${w.blueprint ? `仅本地 · ${w.blueprint.summary}〔小记仅供阅读：${w.blueprint.design.note || '无'}〕` : formatEffectSummary(eff)}`;
+                return `- ${w.name}（id:${w.id} · 【${w.qualityLabel}】×${w.count} · 估¥${w.value}）：${w.blueprint ? `仅本地 · ${w.blueprint.summary}〔小记仅供阅读：${w.blueprint.design.note || '无'}〕` : enrichWorkOutputForUi(w, merged.workbenches).effectSummary}`;
               }).join('\n')
               : '作品仓暂无闲置成品（可用 life_cook(action="workbench") 或接商业/艺术工作产出）。';
             const decor = this.state.homeDecor;
@@ -30477,7 +30466,14 @@ export class LifeWorld implements World {
                 itemName: w.name,
                 itemKind: 'craft',
                 quality: w.quality,
-                meta: { jobId: w.jobId, isWorkbench: mergedMarket.workbenches.some((r) => r.id === w.jobId) },
+                meta: {
+                  jobId: w.jobId,
+                  isWorkbench: mergedMarket.workbenches.some((r) => r.id === w.jobId),
+                  ...buildShopListingRecipeMeta({
+                    itemName: w.name, itemKind: 'craft', quality: w.quality, itemMeta: { jobId: w.jobId },
+                    workbenchCatalog: mergedMarket.workbenches, dishCatalog: mergedMarket.dishes,
+                  }),
+                },
               }, mergedMarket.workbenches),
               sourceMode: 'inventory' as const,
             })),

@@ -3704,6 +3704,13 @@ export function resolveWorkOutputEffect(
   return resolveJobOutputEffect(item.jobId, item.domain, item.name);
 }
 
+/** 物品本身的陈列门槛。来源决定进哪一柜，居家与空位只影响此刻能否安放。 */
+export function workOutputCabinetError(quality: OutputQualityId, displayable: boolean | undefined) {
+  if (!displayable) return 'NOT_DISPLAYABLE';
+  if (quality !== 'fine' && quality !== 'exquisite') return 'QUALITY_TOO_LOW';
+  return undefined;
+}
+
 function applyWorkbenchItemEffectToState(
   state: RecipeHostState & {
     moodFacets?: MoodFacets;
@@ -4201,10 +4208,11 @@ export function applyUseWorkOutput(
     if (opts.inTrip) {
       return { ok: false, mode, reason: '人在旅途中没法往家里客厅荣誉展示柜放摆件，回家后再安放。' };
     }
-    if (!eff.displayableInCabinet) {
+    const blocked = workOutputCabinetError(wo.quality, eff.displayableInCabinet);
+    if (blocked === 'NOT_DISPLAYABLE') {
       return { ok: false, mode, reason: `「${wo.name}」属于消耗/日常随身品，不适合放入客厅荣誉展示柜。` };
     }
-    if (wo.quality !== 'fine' && wo.quality !== 'exquisite') {
+    if (blocked === 'QUALITY_TOO_LOW') {
       return { ok: false, mode, reason: `只有【精品】或【臻品】品质才能摆进客厅荣誉展示柜（当前为【${wo.qualityLabel}】）。` };
     }
     const decor = (state.homeDecor = state.homeDecor ?? { ownedIds: [], placed: {}, honorCabinet: [], photoWallIds: [] });
@@ -4229,19 +4237,19 @@ export function applyUseWorkOutput(
         id: kept.id,
         kind: 'work_output',
         title: `【${wo.qualityLabel}】${wo.name}`,
-        note: `购自「${makerName || '街坊'}」珍藏（基线+1）`,
+        note: `购自「${makerName || '街坊'}」珍藏`,
         quality: wo.quality === 'exquisite' ? 'exquisite' : 'fine',
         craftTier: resolveWorkCraftTier({ jobId: wo.jobId, name: wo.name }, opts.customWorkbench),
         nonResellable: true,
         ...(makerName ? { makerName } : {}),
       });
-      pushMemory(state, `把购自「${makerName || '街坊'}」的【${wo.qualityLabel}】「${wo.name}」放进客厅街坊珍藏角，居家心情基线又稳了一格。`, now);
+      pushMemory(state, `把购自「${makerName || '街坊'}」的【${wo.qualityLabel}】「${wo.name}」放进客厅街坊珍藏角。`, now);
       state.updatedAt = now.toISOString();
       return {
         ok: true,
         mode,
         item: wo,
-        effectText: `已将购自「${makerName || '街坊'}」的【${wo.qualityLabel}】「${wo.name}」纳入客厅街坊珍藏角（当前 ${collection.length}/3 格，居家心情基线 +1，禁止摆摊转卖）。`,
+        effectText: `已将购自「${makerName || '街坊'}」的【${wo.qualityLabel}】「${wo.name}」纳入客厅街坊珍藏角（当前 ${collection.length}/${NEIGHBOR_COLLECTION_MAX_SLOTS} 格，居家陈列时生效，禁止摆摊转卖）。`,
       };
     }
     const hasCabinet = Object.values(decor.placed ?? {}).includes('lr_cabinet_honor') || (decor.ownedIds ?? []).includes('lr_cabinet_honor');
@@ -4444,6 +4452,11 @@ export function enrichWorkOutputForUi(
   customWorkbench?: readonly WorkbenchRecipeDef[],
 ): UiWorkOutputItem {
   const eff = previewEffect(resolveWorkOutputEffect(wo, customWorkbench), wo.quality);
+  const eligible = wo.count > 0 && !wo.archived && !wo.lockedInCabinet && !workOutputCabinetError(wo.quality, eff.displayableInCabinet);
+  const neighbor = isNeighborWork(wo);
+  // 悬浮卡把此字段译为「可入荣誉展柜」，有 Buff 时优先显示 buffSummary。
+  eff.displayableInCabinet = eligible && !neighbor;
+  const neighborTag = eligible && neighbor ? ' · 可入街坊珍藏角' : '';
   const qualityMeta = OUTPUT_QUALITY_META[wo.quality] ?? OUTPUT_QUALITY_META.common;
   const buffSlot = eff.buff?.slot ?? '';
   const buffHours = eff.buff
@@ -4452,13 +4465,13 @@ export function enrichWorkOutputForUi(
   return {
     ...wo,
     qualityLabel: wo.qualityLabel || qualityMeta.label,
-    effectSummary: formatEffectSummary(eff),
+    effectSummary: formatEffectSummary(eff) + neighborTag,
     portable: eff.portable,
     displayableInCabinet: eff.displayableInCabinet,
     buffSlot,
     buffSlotLabel: eff.buff ? itemBuffSlotDisplayLabel(eff.buff) : '',
     buffDurationHours: buffHours,
-    buffSummary: eff.buff?.summary ?? '',
+    buffSummary: eff.buff ? eff.buff.summary + neighborTag : '',
     moodDelta: eff.moodDelta,
     foodGain: eff.foodGain ?? 0,
     energyBoost: eff.energyBoost ?? 0,

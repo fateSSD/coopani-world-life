@@ -11,6 +11,7 @@ import { LifeWorld } from '../src/world.ts';
 import {
   WORKBENCH_RECIPES, RECIPES, freshState, normalize, advance, applyAct, applyUseWorkOutput,
   applyUseSpecialty, applyEatCookedDish, applyShopVisitEffects,
+  listCabinetCandidates, applyCabinetPlace, enrichWorkOutputForUi,
   addWorkOutputEntry, addWorkOutput, normWorkOutputs,
   checkConsumeGuards, checkDrinkEnergyCooldown, classifyWorkOutputConsume, resolveWorkOutputEffect,
   recordUsageReceiptOnComplete, finishPendingMeal, finishPendingConsume, startSnackDrinkActivity,
@@ -19,7 +20,8 @@ import {
 import { applyCookRecipe, applyWorkbenchCraft } from '../src/recipes.ts';
 import { addCookedDishEntry, cookedDishStackKey, normCookedDishes } from '../src/farm.ts';
 import { qualityBuff, scaleItemMoodDelta } from '../src/item-effects.ts';
-import { marketCatalogOf, marketQuality, OUTPUT_QUALITY_META } from '../src/town-life.ts';
+import { JOB_OUTPUT_CATALOG, marketCatalogOf, marketQuality, OUTPUT_QUALITY_META } from '../src/town-life.ts';
+import { buildShopListingRecipeMeta, describeShopItemEffect, formatItemValuePitch } from '../src/fish-shop.ts';
 import { readWhaleLedger, readLedgerV2, appendLedgerV2Strict } from '../src/ledger.ts';
 import { FESTIVAL_RECIPES, DUMPLING_RECIPE_ID, WHOLE_FISH_RECIPE_ID } from '../src/festival-recipes.ts';
 import { normWhale } from '../src/whale.ts';
@@ -176,7 +178,7 @@ function makeHubWorld(t, opts = {}) {
         id: `ord_stall_${state.trades.length}`, listingId: l.id, itemName: l.itemName, qty: body.qty,
         itemSubtotal: l.unitPrice * body.qty, shippingFee: l.estimatedShippingFee,
         buyerTotal: l.unitPrice * body.qty + l.estimatedShippingFee, buyerWhaleBalance: 400,
-        effectsSnapshot: {},
+        effectsSnapshot: {}, payCurrency: l.meta?.payCurrency, metaSnapshot: l.meta,
       });
     }
     if (path === '/v1/market/orders') return jsonRes({ orders: [] });
@@ -201,6 +203,203 @@ function makeHubWorld(t, opts = {}) {
   const itemUse = (args = {}) => world.tools().find((x) => x.name === 'life_item_use').handler(args);
   return { world, dir, state, buy, stall, itemUse };
 }
+
+function shopCraft(itemName, quality, source) {
+  const meta = buildShopListingRecipeMeta({
+    itemName, itemKind: 'craft', quality, itemMeta: source, workbenchCatalog: WORKBENCH_RECIPES, dishCatalog: RECIPES,
+  });
+  return { id: 'shi_demo', shopId: 'shp_demo', itemName, itemKind: 'craft', quality, unitPrice: 111, stock: 1, meta: { ...source, ...meta } };
+}
+
+function craftShop(item) {
+  return {
+    id: item.shopId, name: '合成小店', shopType: 'craft_studio', shopTypeName: '手工艺坊', status: 'open',
+    townId: 'lanzhou-reedpond', ownerPetId: 'pet_demo', ownerName: '合成店主', starRating: 4, myStampCount: 0, items: [item],
+  };
+}
+
+test('街坊珍藏角 · 小店职业副产预览与实际纪念手作一致，拒放不扣货，自用只生效一次', async (t) => {
+  const item = shopCraft(JOB_OUTPUT_CATALOG.linen_embroidery.name, 'masterwork', { jobId: 'linen_embroidery', isWorkbench: false });
+  const { world, dir, state, buy, stall, itemUse } = makeHubWorld(t, { shops: [craftShop(item)] });
+  const decor = world.state.homeDecor;
+  decor.ownedIds.push('lr_cabinet_honor');
+  decor.placed['living_room.furniture'] = 'lr_cabinet_honor';
+  decor.honorCabinet = Array.from({ length: 6 }, (_, i) => ({ id: 'cert-' + i, kind: 'certificate', title: '合成证书' + i }));
+  decor.neighborCollection = [{ id: 'kept', kind: 'work_output', title: '合成藏品', quality: 'exquisite' }];
+  const assets = () => [world.state.workOutputs, world.state.homeDecor, world.state.money];
+  const original = structuredClone(assets());
+  const list = await stall({ action: 'shop', shop: { op: 'list' } });
+  const street = await buy();
+  const panel = await world.webUi().invoke('career', 'snapshot', [{ passive: true }]);
+  const summary = panel.townShops[0].items[0].effectSummary;
+  assert.equal(state.visits.length + state.trades.length + readWhaleLedger(dir).length, 0);
+  assert.deepEqual(assets(), original);
+  const purchase = await buy({ source: 'shop', itemId: item.id });
+  assert.match(purchase.text, /花 111 鲸联券.*小店纪念手作.*不可转卖/);
+  assert.doesNotMatch(purchase.text, /可入|永久/);
+  const [wo] = world.state.workOutputs;
+  assert.equal(wo.jobId, 'shop-souvenir-shp_demo');
+  assert.deepEqual([wo.quality, wo.count, wo.nonResellable, wo.makerName], ['exquisite', 1, true, '合成店主']);
+  const inventory = await itemUse({ mode: 'list' });
+  assert.match(inventory.text, /惬意\+3 自豪\+2 · 旅途便携/);
+  assert.match(inventory.text, /展位#6\/6[\s\S]*展位#1\/3[\s\S]*可入角：\n暂无/);
+  const before = structuredClone(assets());
+  const rejected = await itemUse({ mode: 'cabinet', item_id: wo.id });
+  assert.equal(rejected.errorCode, 'NOT_DISPLAYABLE', rejected.text);
+  assert.deepEqual(assets(), before);
+  assert.equal(world.store.load(NOW).state.workOutputs[0].count, 1);
+  const enjoy = () => itemUse({ mode: 'enjoy', item_id: wo.id });
+  assert.match((await enjoy()).text, /惬意\+3 自豪\+2/);
+  assert.match((await enjoy()).text, /没找到|空着/);
+  assert.equal(world.store.load(NOW).state.workOutputs.length, 0);
+  assert.equal(state.visits.length, 1);
+  assert.deepEqual(readWhaleLedger(dir).map(r => [r.source, r.amount]), [['shop_buy', 111]]);
+  for (const text of [list.text, street.text, summary]) {
+    assert.doesNotMatch(text, /可入|珍藏提示|永久/);
+    assert.match(text, /惬意\+3 自豪\+2 · 旅途便携/);
+  }
+});
+
+test('街坊珍藏角 · 工坊画册和摊位职业明信片都能安放、读档、撤下，保留来源和绑定', async (t) => {
+  const book = WORKBENCH_RECIPES.find(w => w.id === 'wb_photo_city_photobook');
+  const item = shopCraft(book.name, 'fine', { jobId: book.id, isWorkbench: true });
+  const listing = {
+    id: 'lst_card', itemName: JOB_OUTPUT_CATALOG.cd_panda_photo_guide.name, category: 'photo',
+    sellerPetId: 'pet_card', sellerName: '合成摊主', townId: 'lanzhou-reedpond',
+    stockLeft: 1, unitPrice: 70, estimatedShippingFee: 0, meta: { quality: 'masterwork', payCurrency: 'whale' },
+  };
+  const { world, buy, itemUse } = makeHubWorld(t, { shops: [craftShop(item)], listing });
+  const street = await buy();
+  const panel = await world.webUi().invoke('career', 'snapshot', [{ passive: true }]);
+  const shelf = panel.townShops[0].items[0].effectSummary;
+  const stall = panel.otherStalls.find(s => s.id === listing.id);
+  for (const [args, jobId, quality, maker] of [
+    [{ source: 'shop', itemId: item.id }, book.id, 'fine', '合成店主'],
+    [{ source: 'stall', stall_id: listing.id }, 'cd_panda_photo_guide', 'exquisite', listing.sellerName],
+  ]) {
+    const receipt = await buy(args);
+    const wo = world.state.workOutputs.find(w => w.jobId === jobId);
+    assert.ok(wo, receipt.text);
+    assert.equal(wo.quality, quality);
+    assert.ok((await itemUse({ mode: 'list' })).text.split('可入角：')[1].includes(wo.id));
+    assert.equal((await itemUse({ mode: 'cabinet', item_id: wo.id })).ok, true);
+    const saved = () => world.store.load(NOW).state.workOutputs.find(w => w.id === wo.id);
+    assert.equal(saved().lockedInCabinet, true);
+    assert.equal((await itemUse({ mode: 'uncabinet', item_id: wo.id })).ok, true);
+    const back = saved();
+    assert.ok(!back.lockedInCabinet && back.nonResellable && back.count === 1);
+    assert.equal(back.makerName, maker);
+    assert.equal(back.orderId, wo.orderId);
+  }
+  assert.equal(street.text.match(/★可入客厅珍藏角/g)?.length, 2);
+  assert.match(street.text, /珍藏提示/);
+  assert.doesNotMatch(street.text, /永久|封顶\+3/);
+  assert.match(shelf, /108h.*郁闷抗性 \+22%.*折合.*可入客厅珍藏角/);
+  assert.match(stall.workbenchEffectText, /可入客厅珍藏角/);
+  for (const wo of world.state.workOutputs) assert.match(enrichWorkOutputForUi(wo).buffSummary, /可入街坊珍藏角/);
+});
+
+test('街坊珍藏角 · 来源、品质、效果缺一不可，不能从同名或快照文案推断', () => {
+  const price = { price: 111, currencyUnit: '鲸', quality: 'fine' };
+  assert.equal(formatItemValuePitch({ ...price, isNeighborCraft: true }), '');
+  assert.equal(formatItemValuePitch({ ...price, canDisplayInCabinet: true }), '');
+  const book = WORKBENCH_RECIPES.find(w => w.id === 'wb_photo_city_photobook');
+  const pillow = WORKBENCH_RECIPES.find(w => w.id === 'wb_goose_pillow');
+  const snap = { name: book.name, kind: 'craft', customRecipe: true, effectSummary: '★可入客厅珍藏角 · 虚假增益' };
+  for (const meta of [
+    null, [], { isWorkbench: 'false' }, { jobId: 42 }, { recipeSnapshot: [] }, { recipeSnapshot: { kind: 'drink', name: book.name } },
+    { sourceKind: 'custom_craft' }, { recipeNsId: 'mod:demo' }, { sourceName: pillow.name },
+  ]) {
+    assert.doesNotMatch(describeShopItemEffect({ itemKind: 'craft', itemName: book.name, quality: 'fine', meta }), /可入/);
+  }
+  for (const [name, quality, meta, expected] of [
+    [book.name, 'masterwork', undefined, true],
+    [book.name, 'fine', { jobId: book.id }, true],
+    [book.name, 'good', { jobId: book.id }, false],
+    [book.name, 'normal', {}, false],
+    [book.name, 'invalid', {}, false],
+    [book.name, 'fine', { isWorkbench: false }, false],
+    [book.name, 'fine', { jobId: 'unknown' }, false],
+    [book.name, 'fine', { jobId: pillow.id }, false],
+    [book.name, 'fine', { customRecipe: true }, false],
+    [book.name, 'fine', { jobId: book.id, recipeSnapshot: snap }, false],
+    [book.name, 'fine', { recipeSnapshot: { ...snap, customRecipe: false } }, true],
+    [pillow.name, 'masterwork', { jobId: pillow.id }, false],
+    ['合成手作', 'fine', { jobId: 123, recipeSnapshot: [] }, false],
+    [JOB_OUTPUT_CATALOG.linen_embroidery.name, 'fine', {}, false],
+  ]) {
+    const item = { itemName: name, itemKind: 'craft', quality, meta };
+    const original = structuredClone(item);
+    const text = describeShopItemEffect(item, WORKBENCH_RECIPES);
+    assert.deepEqual(item, original);
+    const s = freshState(NOW);
+    applyShopVisitEffects(s, { ...item, shopId: 'demo', makerName: ' ', totalWhale: 111, qty: 1, workbenchCatalog: WORKBENCH_RECIPES }, NOW);
+    const [wo] = s.workOutputs;
+    const ui = enrichWorkOutputForUi(wo);
+    assert.equal(/可入街坊珍藏角/.test(ui.effectSummary), expected);
+    assert.equal(Boolean(ui.displayableInCabinet), false, '街坊货不标可入荣誉展柜');
+    assert.equal(listCabinetCandidates(s, 'neighbor').length, Number(expected), text);
+    assert.equal(applyCabinetPlace(s, 'neighbor', wo.id, NOW).ok, expected, text);
+    assert.equal(/可入客厅珍藏角/.test(text), expected, text);
+    assert.doesNotMatch(text, /虚假增益|永久|可入展柜/);
+    if (!expected) assert.doesNotMatch(ui.effectSummary, /可入/);
+    assert.ok(text.includes(ui.effectSummary.split(' · 可入')[0]), text);
+  }
+});
+
+test('街坊珍藏角 · 摊位分类、高品质、自己的摊位和自创工坊选货都不能单独触发标记', async (t) => {
+  const { world, state, buy } = makeHubWorld(t, { shops: [] });
+  const book = WORKBENCH_RECIPES.find(w => w.id === 'wb_photo_city_photobook');
+  const pillow = WORKBENCH_RECIPES.find(w => w.id === 'wb_goose_pillow');
+  for (const [itemName, category, quality, isMine = false] of [
+    ['黄心土豆', 'produce', 'fine'], ['合成摄影', 'photo', 'masterwork'], [pillow.name, 'craft', 'fine'],
+    [book.name, 'photo', 'good'], [book.name, 'photo', 'fine', true],
+  ]) {
+    Object.assign(state.listing, { itemName, category, isMine, sellerPetId: isMine ? 'pet_me' : 'pet_other', meta: { quality, payCurrency: 'whale' } });
+    const street = (await buy()).text;
+    assert.ok(street.includes(itemName), street);
+    assert.doesNotMatch(street, /可入|珍藏提示|永久/);
+  }
+  const catalog = world.getWorkshopCatalog();
+  const mod = { id: 'demo', nsId: 'mod:demo', modId: 'personal_notebook', kind: 'workbench', name: book.name,
+    station: 'photo', itemEffect: book.effect, ingredients: [], materialCostOwnCash: 1, baseSellPrice: 10 };
+  world.getWorkshopCatalog = () => ({ ...catalog, recipes: [mod] });
+  for (const jobId of [book.id, mod.nsId]) {
+    addWorkOutputEntry(world.state.workOutputs, { jobId, name: book.name, jobName: book.stationLabel, domain: book.domain,
+      quality: 'fine', qualityLabel: '精品', value: 10, createdAt: NOW.toISOString(), source: 'craft' });
+  }
+  const { craft } = (await world.webUi().invoke('career', 'snapshot', [{ passive: true }])).shopPickers;
+  assert.match(craft.find(w => w.jobId === book.id).effectSummary, /可入客厅珍藏角/);
+  const custom = craft.find(w => w.jobId === mod.nsId).effectSummary;
+  assert.match(custom, /自定义配方.*小店纪念手作/);
+  assert.doesNotMatch(custom, /可入|郁闷抗性/);
+  assert.equal(state.visits.length + state.trades.length, 0);
+});
+
+test('街坊珍藏角 · 满位或外出只阻止当前安放，不影响商品资格', async (t) => {
+  const book = WORKBENCH_RECIPES.find(w => w.id === 'wb_photo_city_photobook');
+  const item = shopCraft(book.name, 'fine', { jobId: book.id, isWorkbench: true });
+  const { world, dir, buy, itemUse } = makeHubWorld(t, { shops: [craftShop(item)] });
+  world.state.homeDecor.neighborCollection = Array.from({ length: 3 }, (_, i) => ({
+    id: 'kept-' + i, kind: 'work_output', title: '合成藏品' + i, quality: 'fine',
+  }));
+  const street = (await buy()).text;
+  assert.match(street, /可入客厅珍藏角.*居家陈列.*上限\+5/);
+  assert.doesNotMatch(street, /珍藏提示/);
+  await buy({ source: 'shop', itemId: item.id });
+  const [wo] = world.state.workOutputs;
+  const place = () => itemUse({ mode: 'cabinet', item_id: wo.id });
+  assert.match((await itemUse({ mode: 'list' })).text, /满格，可传 replace_id/);
+  assert.equal((await place()).errorCode, 'CABINET_FULL');
+  world.state.homeDecor.neighborCollection = [];
+  writeFileSync(join(dir, 'journey-public.json'), JSON.stringify({
+    schemaVersion: 1, phase: 'traveling', updatedAt: NOW.toISOString(), clock: { worldNow: NOW.toISOString(), speed: 1 },
+    city: { name: '北京', id: 'beijing', timezone: 'Asia/Shanghai' }, leg: { toName: '北京' },
+  }));
+  assert.match((await place()).text, /回家后再安放/);
+  assert.equal(world.state.workOutputs[0].count, 1);
+  assert.equal(readWhaleLedger(dir).length, 1);
+});
 
 test('① 两阶段短事务：旧挂单复用、写盘失败可原 key 重试、鲸/元账确定性队列与 io_error 恢复', async (t) => {
   const ctx = makeHubWorld(t);
