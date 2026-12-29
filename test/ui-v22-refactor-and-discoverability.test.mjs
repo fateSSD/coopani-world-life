@@ -13,10 +13,10 @@ import { weeklyVenueSchedule } from '../src/hobbies-comp.ts';
 import { barometerCard } from '../src/whale.ts';
 import { buildPartyOverviewSlotCard } from '../src/party.ts';
 import { buildUiSnapshotV2 } from '../src/ui-v2.ts';
-import panelMod, { HELP_TOPICS } from '../web/panel-3.15.4.js';
+import panelMod, { HELP_TOPICS } from '../web/panel-3.16.0.js';
 
 const { panels } = panelMod;
-const panelSrc = readFileSync(new URL('../web/panel-3.15.4.js', import.meta.url), 'utf8');
+const panelSrc = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url), 'utf8');
 const FORBIDDEN = /她|\b(she|her|hers)\b|芦花塘|\u{1FA99}/iu;
 
 function makeDom() {
@@ -383,7 +383,8 @@ test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚
     guideBtn.click();
     assert.equal(findOne(guideBtn, (n) => n.attrs?.['data-unread'] === '1'), null, '点开后消除红点');
     const gModal = findOne(nowRoot, (n) => n.attrs?.['data-feature-guide-modal'] === '1');
-    assert.ok(gModal && findAll(gModal, (n) => n.attrs?.['data-guide-jump']).length === 5);
+    assert.ok(gModal && findAll(gModal, (n) => n.attrs?.['data-guide-jump']).length === 6);
+    assert.ok(findOne(gModal, n => n.attrs?.['data-guide-jump'] === 'extensions:library_rules'));
     assert.match(gModal.textContent, /对桌宠说/);
     findOne(gModal, (n) => n.attrs?.['data-guide-jump'] === 'home:move').click();
     assert.deepEqual(jumped, [['home', 'move']]);

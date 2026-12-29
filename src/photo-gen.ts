@@ -120,6 +120,8 @@ export interface CloudPhotoRequest {
   size: string;
   refs?: string[];
   allowDropRefs?: boolean;
+  /** 换装间严格一次提交，禁止截断参考图或在服务拒绝后自动重试。 */
+  strictReferences?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -192,6 +194,11 @@ function firstCloudImage(payload: unknown): { b64_json?: string; url?: string } 
   return null;
 }
 
+export function dressingRefLimit(backend: { protocol: string; model: string }): number {
+  if (backend.protocol === 'comfyui' || /dall[-_ ]?e/i.test(backend.model)) return 0;
+  return backend.protocol === 'gemini' ? 6 : backend.protocol === 'qwen' ? 3 : 4;
+}
+
 export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<PhotoBytes> {
   if (req.signal?.aborted) throw new Error('生图已取消');
   const base = req.api.trim().replace(/\/+$/, '');
@@ -200,6 +207,10 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
   const isGemini = req.protocol === 'gemini';
   const timeout = req.timeoutMs ?? 90_000;
   const refs = (req.refs ?? []).filter((u) => typeof u === 'string' && u.startsWith('data:image/'));
+  if (req.strictReferences && (!refs.length || refs.length !== req.refs?.length
+    || refs.length > dressingRefLimit(req) || refs.some(u => !parseDataUriInline(u)))) {
+    throw new Error('无法完整发送搭配参考图，请检查图片格式和张数。');
+  }
   const explicitModel = req.model.trim();
   const modelName = explicitModel || (isQwen ? 'qwen-image-3.0-pro' : (isGemini ? GEMINI_DEFAULT_MODEL : 'gpt-image-1'));
   const url = isQwen
@@ -303,7 +314,7 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
   let res: Response | null = null;
   if (useOpenAiEdits) {
     res = await postOpenAiEdits();
-    for (let i = 0; i < 2 && res.status === 400; i += 1) {
+    for (let i = 0; !req.strictReferences && i < 2 && res.status === 400; i += 1) {
       const peek = (await res.clone().text()).slice(0, 400);
       const snap = `${sizeField}|${withN}`;
       if (sizeField !== null && /(^|[^a-z])size([^a-z]|$)|尺寸|分辨率/i.test(peek)) sizeField = null;
@@ -312,7 +323,7 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
       res = await postOpenAiEdits();
     }
     // center 模式禁止静默去掉参考图回退纯文生图（IPC/1 L5）
-    if (!res.ok && (res.status === 400 || res.status === 404)) {
+    if (!req.strictReferences && !res.ok && (res.status === 400 || res.status === 404)) {
       if (!allowDropRefs) {
         const errTxt = (await res.text().catch(() => '')).slice(0, 260);
         throw new Error(`中心模式禁止在参考图被拒后静默降级无参考重试（/images/edits HTTP ${res.status}${errTxt ? `：${errTxt}` : ''}）`);
@@ -326,7 +337,7 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
 
   if (!res) {
     res = await post(buildPayload());
-    for (let i = 0; i < 3 && res.status === 400; i += 1) {
+    for (let i = 0; !req.strictReferences && i < 3 && res.status === 400; i += 1) {
       const peek = (await res.clone().text()).slice(0, 400);
       const snap = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${withRefs}|${withQwenSize}|${withGeminiAspect}`;
       if (isGemini) {
@@ -359,6 +370,7 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
   }
 
   if (!res.ok) {
+    if (req.strictReferences) throw new Error(`生图服务未接受本次请求（HTTP ${res.status}）。未自动重试，请核对服务设置和多图支持后再拍。`);
     const errTxt = (await res.text().catch(() => '')).slice(0, 260);
     throw new Error(`生图服务返回 HTTP ${res.status}${errTxt ? `：${errTxt}` : ''}`);
   }
@@ -385,6 +397,7 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
     const m = /^data:([^;,]+);base64,(.*)$/i.exec(first.url);
     if (m) {
       const bytes = new Uint8Array(Buffer.from(m[2], 'base64'));
+      if (req.strictReferences && !sniffImageMime(bytes)) throw new Error('未收到有效成片。');
       const mime = sniffImageMime(bytes) ?? m[1].toLowerCase();
       return { bytes, mime, ...(refsDropped ? { refsDropped: true } : {}) };
     }
@@ -394,6 +407,7 @@ export async function shootLifePhotoCloud(req: CloudPhotoRequest): Promise<Photo
     const dl = await fetch(first.url, { signal: combineSignal(timeout, req.signal) });
     if (!dl.ok) throw new Error(`下载生图结果失败（HTTP ${dl.status}）`);
     const bytes = new Uint8Array(await dl.arrayBuffer());
+    if (req.strictReferences && !sniffImageMime(bytes)) throw new Error('未收到有效成片。');
     const mime = sniffImageMime(bytes) ?? 'image/png';
     return { bytes, mime, ...(refsDropped ? { refsDropped: true } : {}) };
   }

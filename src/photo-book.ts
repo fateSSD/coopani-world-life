@@ -7,6 +7,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
+import { isDressingList, isOmissionList, type DressingItem } from './dressing-room.ts';
+import type { OutfitSlot } from './library.ts';
 
 /**
  * 这张照片的提示词执行回执（IPC/1 P6）。
@@ -17,6 +19,9 @@ import { extname, join } from 'node:path';
  */
 export interface LifePhotoPromptMeta {
   protocolVersion: number;
+  dressing?: DressingItem[];
+  dressingOmitted?: OutfitSlot[];
+  dressingRequestId?: string;
   /** 旧记录或 builtin 来源为 null。 */
   revision: string | null;
   releaseHash: string | null;
@@ -105,6 +110,12 @@ function parsePromptMeta(raw: unknown): LifePhotoPromptMeta | undefined {
     : undefined;
   return {
     protocolVersion: Number.isFinite(Number(o.protocolVersion)) ? Number(o.protocolVersion) : 1,
+    // 搭配记录损坏也保留标记，避免重拍时落回普通模糊匹配。
+    ...(o.dressing !== undefined ? {
+      dressing: isDressingList(o.dressing) && isOmissionList(o.dressingOmitted) ? o.dressing : [],
+      dressingOmitted: isOmissionList(o.dressingOmitted) ? o.dressingOmitted : [],
+    } : {}),
+    ...(optStr(o.dressingRequestId) ? { dressingRequestId: optStr(o.dressingRequestId) } : {}),
     revision: typeof o.revision === 'string' ? o.revision : null,
     releaseHash: typeof o.releaseHash === 'string' ? o.releaseHash : null,
     engineId: str(o.engineId),

@@ -481,7 +481,7 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 3 胶囊 / center 只
       imagePromptSource: 'center', imageEnabled: true,
       imageApi: 'https://image.test/v1', imageKey: 'test', imageModel: 'm',
     });
-    const mod = await import(`../web/panel-3.15.4.js?ipcui=${Date.now()}`);
+    const mod = await import(`../web/panel-3.16.0.js?ipcui=${Date.now()}`);
     const panels = mod.default.panels;
 
     // growth 最多展示 6 张只读预览卡 + 指引到相册与拍照
@@ -516,7 +516,7 @@ test('14. UI 整合：成长 6 张只读预览条 + 扩展 3 胶囊 / center 只
       timeout: () => 0,
     });
     const txt = extRoot.textContent;
-    for (const lab of ['⚙️ 生图设置', '🎨 形象衣柜与提示词', '🖼️ 相册与拍照']) {
+    for (const lab of ['⚙️ 生图设置', '🎨 换装间与提示词', '🖼️ 相册与拍照']) {
       assert.ok(txt.includes(lab), `缺少轻胶囊: ${lab}`);
     }
     assert.ok(!txt.includes('🧩 提示词规则'), '旧独立入口「提示词规则」不应出现');

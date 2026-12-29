@@ -1305,7 +1305,7 @@ console.log('\n[48] 时间段制动作、新复合动作、打断惩罚与上班
   );
 }
 
-console.log('\n[49] 形象衣柜与提示词（3 胶囊）、留影策略与跨扩展 visualPrompt');
+console.log('\n[49] 换装间与提示词（3 胶囊）、留影策略与跨扩展 visualPrompt');
 {
   const libDir = mkdtempSync(join(tmpdir(), 'life-lib-'));
   const lw = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, allowModelManageMedia: true }, dataDir: libDir, botName: '大肥鱼' });
@@ -1360,7 +1360,7 @@ console.log('\n[49] 形象衣柜与提示词（3 胶囊）、留影策略与跨�
     globalThis.document = doc;
     globalThis.window = { document: doc };
     try {
-      const panelMod = await import(`../web/panel-3.15.4.js?smoke=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.16.0.js?smoke=${Date.now()}`);
       const root = mkNode('div');
       await panelMod.default.panels.extensions.mount({
         root, language: 'zh', initialSubTab: 'refs',
@@ -1370,7 +1370,7 @@ console.log('\n[49] 形象衣柜与提示词（3 胶囊）、留影策略与跨�
       const tabsWrap = walk(root, (n) => n.attrs && n.attrs['data-lib-tabs'] === '1')[0];
       const tabBtns = tabsWrap ? walk(tabsWrap, (n) => n.tagName === 'BUTTON' && n.attrs && n.attrs['data-sub-tab'] !== undefined) : [];
       ok(tabBtns.map((b) => b.attrs['data-sub-tab']).join(',') === 'settings,library_rules,album', '新胶囊路径恰 3 个：settings / library_rules / album', tabBtns.map((b) => b.attrs['data-sub-tab']).join(','));
-      ok(tabBtns.map((b) => b.textContent).join('|') === '⚙️ 生图设置|🎨 形象衣柜与提示词|🖼️ 相册与拍照', '3 胶囊文案与顺序符合形象衣柜与提示词口径', tabBtns.map((b) => b.textContent).join('|'));
+      ok(tabBtns.map((b) => b.textContent).join('|') === '⚙️ 生图设置|🎨 换装间与提示词|🖼️ 相册与拍照', '3 胶囊文案与顺序符合换装间与提示词口径', tabBtns.map((b) => b.textContent).join('|'));
       ok(tabBtns.find((b) => b.attrs['data-on'] === '1')?.attrs['data-sub-tab'] === 'library_rules', '旧 initialSubTab=refs 归一化到 library_rules');
       ok(!txt.includes('🧩 提示词规则') && !txt.includes('🗂️ 四分类素材库'), '页面不再出现旧独立入口「提示词规则」「四分类素材库」');
       ok(Boolean(walk(root, (n) => n.attrs && n.attrs['data-lib-refs-sec'] === '1')[0]) && Boolean(walk(root, (n) => n.attrs && n.attrs['data-lib-rules-sec'] === '1')[0]), 'library_rules 同时含上下两区 data-lib-refs-sec / data-lib-rules-sec');

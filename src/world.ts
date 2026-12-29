@@ -9,7 +9,7 @@ import { UpdateNotice, type UpdateNoticeDraft } from './update-notice.ts';
 import { LifeDiaryStore } from './diary.ts';
 import {
   ImageLibrary, LIBRARY_CATEGORIES, LIBRARY_CATEGORY_LABEL,
-  OUTFIT_SLOTS, OUTFIT_SLOT_LABEL, normalizeOutfitSlot, SEED_CHARACTER_APPEARANCE,
+  MODEL_OUTFIT_SLOTS, OUTFIT_SLOT_LABEL, normalizeOutfitSlot, SEED_CHARACTER_APPEARANCE,
   type LibraryCategory, type LibraryEntry, type LibraryEntryOrigin, type LibrarySettings,
 } from './library.ts';
 import {
@@ -17,8 +17,9 @@ import {
   type LifeImageBackend, type SecretPorts,
 } from './image-backend.ts';
 import {
-  cropPngBottom, isNoWatermarkLifeBackend, probeComfyNegativeNode, shootLifePhotoCloud, shootLifePhotoComfy, shouldCropLifeWatermark, WATERMARK_CROP_RATIO,
+  cropPngBottom, dressingRefLimit, isNoWatermarkLifeBackend, probeComfyNegativeNode, shootLifePhotoCloud, shootLifePhotoComfy, shouldCropLifeWatermark, WATERMARK_CROP_RATIO,
 } from './photo-gen.ts';
+import { changeDressingSets, dressingSets, prepareDressing } from './dressing-room.ts';
 import { LifePhotoBook, type LifePhotoRecord, type LifePhotoPromptMeta } from './photo-book.ts';
 import {
   ImagePromptCenter, centerErrorText,
@@ -1144,6 +1145,7 @@ export class LifeWorld implements World {
   /** 生图提示词中心（IPC/1）消费者：只读发布包 + 本 World 的 LKG。 */
   public readonly imagePromptCenter: ImagePromptCenter;
   private photoShooting = false;
+  private readonly dressingAttempts = new Set<string>();
   private photoGeneration = 1;
   private runtimeImageKey: string | null = null;
   private lastPhotoDir: string | null = null;
@@ -11402,6 +11404,22 @@ export class LifeWorld implements World {
     return { pinnedCount: this.state.homeDecor.photoWallIds.length, cap };
   }
 
+  private dressingStatus(now: Date, backend: LifeImageBackend, policy: CenterReferencePolicy | null) {
+    const limit = Math.min(dressingRefLimit(backend), policy?.maxImages ?? Infinity);
+    const settings = this.library.getSettings();
+    const remaining = Date.parse(settings.lastShotAt) + settings.cooldownMin * 60_000 - now.getTime();
+    let reason = '';
+    if (('enabled' in this.cfg && this.cfg.enabled === false) || !this.cfg.imageEnabled) reason = '请启用模拟鱼生，并在「生图设置」开启生活留影。';
+    else if (this.inJourneyTripForPhoto()) reason = '旅途中请使用环游世界留影，回家后再拍这套。';
+    else if (this.cfg.imageUseRefs === false) reason = '请在「生图设置」开启「携带参考图」。';
+    else if (!dressingRefLimit(backend)) reason = '当前后端不支持搭配参考图，请在「生图设置」更换支持多图的服务。';
+    else if (this.imagePromptSource() === 'center' && (!policy || !limit || policy.character === 'none')) {
+      reason = '中心发布包不可用或未开放人物参考图，请检查发布策略或切换内置提示词。';
+    } else if (!backend.api || !this.currentImageKey().key) reason = '请在「生图设置」补全服务地址和密钥。';
+    else if (settings.cooldownMin > 0 && remaining > 0) reason = `留影冷却中，约 ${Math.ceil(remaining / 60000)} 分钟后再试。`;
+    return { limit, reason };
+  }
+
   public async takeLifePhoto(opts: {
     title?: string;
     subject?: string;
@@ -11414,6 +11432,8 @@ export class LifeWorld implements World {
     activity?: string;
     props?: string;
     outfit?: string;
+    /** 仅换装间与有搭配记录的相册重拍使用。 */
+    dressing?: { items: unknown; omitted?: unknown; requestId: string };
     cast?: boolean;
     pinToWall?: boolean;
     auto?: boolean;
@@ -11474,6 +11494,27 @@ export class LifeWorld implements World {
      * `recorded` 重试：绝不拿今天的生活状态冒充旧照片（P6）。
      */
     const centerMode = this.imagePromptSource() === 'center';
+    const centerCaps = this.centerBackendCaps(backend);
+    if (centerMode && opts.moduleCapture) {
+      return { ok: false, reason: centerErrorText('PROMPT_MANAGED_EXTERNALLY', '提示词已切换到外部中心，本地模块预览/测试不再生效；请到提示词中心预览。') };
+    }
+    const centerSnap: CenterLoadedSnapshot | null = centerMode && (opts.dressing || !opts.overridePrompt?.trim())
+      ? this.imagePromptCenter.loadSnapshot('center')
+      : null;
+    const centerPolicy = centerMode
+      ? this.effectiveCenterPolicy(this.imagePromptCenter.resolveReferencePolicy(centerCaps, 'photo', centerSnap), centerCaps)
+      : null;
+    let dressing: ReturnType<typeof prepareDressing> | undefined;
+    if (opts.dressing) {
+      const { reason, limit } = this.dressingStatus(now, backend, centerPolicy);
+      if (reason) return { ok: false, reason };
+      if (this.photoShooting) return { ok: false, reason: '上一张还在冲印，请稍候。' };
+      try {
+        dressing = prepareDressing(this.library, opts.dressing, limit, centerPolicy);
+      } catch (e) {
+        return { ok: false, reason: (e as Error).message };
+      }
+    }
     const scene = opts.sceneSnapshot
       ? ({
           ...opts.sceneSnapshot,
@@ -11502,6 +11543,7 @@ export class LifeWorld implements World {
               subject: opts.subject,
               activity: opts.activity,
               ...opts.sceneOverrides,
+              ...dressing?.scene,
             }, {
               shotDirection: opts.direction,
               sceneHint: opts.scene,
@@ -11511,23 +11553,13 @@ export class LifeWorld implements World {
               allowStyleSoft: !opts.sceneSnapshot && !opts.overridePrompt,
             }));
     const seed = opts.moduleSeed?.trim() || `${scene.date}:${scene.city}:${scene.place}:${scene.subject}:${scene.time}`;
-    const castOn = this.decideCast(seed, opts.cast);
-    const centerCaps = this.centerBackendCaps(backend);
-    if (centerMode && opts.moduleCapture) {
-      return { ok: false, reason: centerErrorText('PROMPT_MANAGED_EXTERNALLY', '提示词已切换到外部中心，本地模块预览/测试不再生效；请到提示词中心预览。') };
-    }
-    const centerSnap: CenterLoadedSnapshot | null = centerMode && !opts.overridePrompt?.trim()
-      ? this.imagePromptCenter.loadSnapshot('center')
-      : null;
-    const centerPolicy = centerMode
-      ? this.effectiveCenterPolicy(this.imagePromptCenter.resolveReferencePolicy(centerCaps, 'photo', centerSnap), centerCaps)
-      : null;
+    const castOn = Boolean(dressing) || this.decideCast(seed, opts.cast);
     const activeDoc = centerMode
       ? null
       : (opts.moduleCapture?.document
         ?? this.promptModules.resolveForModel(backend.model || 'comfyui')
         ?? (this.promptModules.loadSaved()?.enabled ? this.promptModules.loadSaved() : null));
-    const { refInfo, libraryHint } = this.resolvePhotoLibraryContext(now, {
+    const { refInfo, libraryHint } = dressing ?? this.resolvePhotoLibraryContext(now, {
       scene,
       castOn,
       explicitOutfit: opts.outfit,
@@ -11549,7 +11581,7 @@ export class LifeWorld implements World {
           cast: castOn,
           facialReference: castOn && refInfo.hasCharacterRef,
           seed,
-          legacy: this.cfg,
+          legacy: dressing ? { ...this.cfg, imageCast: '' } : this.cfg,
           libraryHint,
           shotDirection: opts.direction,
         });
@@ -11573,6 +11605,7 @@ export class LifeWorld implements World {
         shotDirection: String(opts.direction ?? ''),
       }, 'center', centerSnap);
       if (!centerCompiled.ok) {
+        if (dressing) return { ok: false, reason: '中心提示词编译失败，请检查发布包和后端能力，或切换内置提示词。' };
         return { ok: false, reason: centerErrorText(centerCompiled.code, centerCompiled.message) };
       }
       centerResult = centerCompiled;
@@ -11593,6 +11626,9 @@ export class LifeWorld implements World {
     } else if (opts.overridePrompt?.trim()) {
       /* recorded：明确用旧记录正文重试，不宣称套用了当前规则。 */
       negativeAction = opts.recordedMeta?.negativeAction ?? (negative ? 'replace' : (centerMode ? 'unsupported' : 'builtin'));
+    }
+    if (dressing && !finalPrompt.includes(libraryHint)) {
+      return { ok: false, reason: '生成词未包含完整搭配。请让中心正向模板引用参考图说明，或改用内置提示词后再拍。' };
     }
     const captureKey = activeDoc ? this.buildModuleCaptureKey(activeDoc, scene) : '';
 
@@ -11648,6 +11684,9 @@ export class LifeWorld implements World {
 
     if (!opts.externalPhotoLock) this.photoShooting = true;
     const gen = this.photoGeneration;
+    const photoDir = this.photoBook.rootDir;
+    const backendFingerprint = this.centerBackendFingerprint(backend);
+    const crop = this.shouldCropWatermark(backend);
     let rawShot;
     try {
       const timeoutMs = Math.max(10_000, Number(this.cfg.imageTimeoutSec || 90) * 1000);
@@ -11673,21 +11712,26 @@ export class LifeWorld implements World {
           prompt: finalPrompt,
           size: backend.size,
           refs: refInfo.refs,
-          allowDropRefs: !centerMode,
+          allowDropRefs: !centerMode && !dressing,
+          strictReferences: Boolean(dressing),
           timeoutMs,
         });
       }
     } catch (e) {
-      return { ok: false, reason: (e as Error).message || '生图请求失败' };
+      const message = (e as Error).message;
+      if (dressing && !message?.includes('未自动重试')) {
+        return { ok: false, reason: '未收到可用成片，请检查服务、网络和用量后再试。未自动重试。' };
+      }
+      return { ok: false, reason: message || '生图请求失败' };
     } finally {
       if (!opts.externalPhotoLock) this.photoShooting = false;
     }
 
-    if (gen !== this.photoGeneration || this.stateCleared) {
+    if (gen !== this.photoGeneration || this.stateCleared || (dressing && photoDir !== this.photoBook.rootDir)) {
       return { ok: false, reason: '生图期间档案或相册已重置，结果已丢弃。' };
     }
 
-    const bytes = this.shouldCropWatermark(backend) && rawShot.mime === 'image/png'
+    const bytes = crop && rawShot.mime === 'image/png'
       ? cropPngBottom(rawShot.bytes, WATERMARK_CROP_RATIO)
       : rawShot.bytes;
 
@@ -11725,7 +11769,7 @@ export class LifeWorld implements World {
           negativeAction,
           referenceIds: refInfo.refIds,
           referenceHashes: refInfo.hashes,
-          backendFingerprint: this.centerBackendFingerprint(backend),
+          backendFingerprint,
           warnings: [...centerResult.warnings, ...extraWarnings],
           ...degradeFields,
           ...(rawShot.imageSeed !== undefined ? { imageSeed: rawShot.imageSeed } : {}),
@@ -11750,7 +11794,7 @@ export class LifeWorld implements World {
           negativeAction,
           referenceIds: refInfo.refIds,
           referenceHashes: refInfo.hashes,
-          backendFingerprint: this.centerBackendFingerprint(backend),
+          backendFingerprint,
           warnings: extraWarnings,
           ...degradeFields,
           ...(rawShot.imageSeed !== undefined ? { imageSeed: rawShot.imageSeed } : {}),
@@ -11760,6 +11804,11 @@ export class LifeWorld implements World {
           ...(opts.props ? { props: String(opts.props) } : {}),
           sceneOrigin: opts.overridePrompt ? 'recorded' : 'live',
         };
+    if (dressing) {
+      promptMeta.dressing = dressing.items;
+      promptMeta.dressingOmitted = dressing.omitted;
+      promptMeta.dressingRequestId = opts.dressing?.requestId;
+    }
     const rec: LifePhotoRecord = {
       id,
       handle,
@@ -11806,7 +11855,7 @@ export class LifeWorld implements World {
       remember(this.state, giftEventText.replace(/。$/, ''), now);
       try { this.persistState(this.state); } catch { /* ignore */ }
     }
-    if (opts.outfit?.trim() && !opts.sceneSnapshot && !opts.overridePrompt) {
+    if (!dressing && opts.outfit?.trim() && !opts.sceneSnapshot && !opts.overridePrompt) {
       const cleanHint = opts.outfit.trim();
       const outfitDateKey = herLocalMoment(this.journey, now).dateKey;
       this.state.currentOutfit = {
@@ -11903,6 +11952,7 @@ export class LifeWorld implements World {
       direction: meta?.direction,
       outfit: meta?.outfit,
       props: meta?.props,
+      ...(meta?.dressing ? { dressing: { items: meta.dressing, omitted: meta.dressingOmitted, requestId: meta.dressingRequestId || randomUUID() } } : {}),
       ...(recorded
         ? {
             overridePrompt: old.prompt,
@@ -11913,8 +11963,8 @@ export class LifeWorld implements World {
               : {}),
           }
         : { sceneSnapshot: meta!.sceneSnapshot as LifeModuleSceneContext, moduleSeed: meta!.moduleSeed }),
-      pinToWall: old.pinnedToWall,
-      force: true,
+      pinToWall: !meta?.dressing && old.pinnedToWall,
+      force: !meta?.dressing,
     });
     if (!res.ok || !res.photo) return { ok: false, reason: res.reason };
     const missingRefsNotice = (meta?.referenceIds?.length ?? 0) > (res.photo.promptMeta?.referenceIds?.length ?? 0)
@@ -12011,6 +12061,9 @@ export class LifeWorld implements World {
       keySource: keyInfo.source,
       backend,
       backendCaps: caps,
+      dressing: this.dressingStatus(this.now(), backend, this.imagePromptSource() === 'center'
+        ? this.effectiveCenterPolicy(this.imagePromptCenter.resolveReferencePolicy(caps, 'photo'), caps)
+        : null),
       presetDefaults: presetDefaults(preset),
     };
   }
@@ -25736,7 +25789,7 @@ export class LifeWorld implements World {
           category: { type: 'string', enum: ['characters', 'outfits', 'scenes', 'props'], description: '素材分类' },
           slot: {
             type: 'string',
-            enum: [...OUTFIT_SLOTS],
+            enum: [...MODEL_OUTFIT_SLOTS],
             description: '仅 outfits 生效的服饰部位',
           },
           query: { type: 'string', description: 'search 关键词' },
@@ -27673,7 +27726,7 @@ export class LifeWorld implements World {
             }
             if (!entries.length) lines.push('- （暂无）');
           }
-          lines.push('说明：本目录只读；素材库增删改请在面板「扩展 → 生图与素材 → 🎨 形象衣柜与提示词」素材库区操作。');
+          lines.push('说明：本目录只读；素材库增删改请在面板「扩展 → 生图与素材 → 🎨 换装间与提示词 → 整理」操作。');
           return { text: lines.join('\n') };
         }
         if (action === 'interact') {
@@ -29376,6 +29429,7 @@ export class LifeWorld implements World {
       });
       const libraryPayload = () => ({
         entries: this.library.list(undefined, true),
+        dressingSets: dressingSets(this.library),
         settings: this.library.getSettings(),
         outfitSlots: OUTFIT_SLOT_LABEL,
         dir: this.library.rootDir,
@@ -29862,10 +29916,47 @@ export class LifeWorld implements World {
         await this.settleBeforeTool(now);
         return { ...this.panelSnapshot(now), ...libraryPayload() };
       }
-      if (method === 'upsert') {
+      if (method === 'saveDressingSet' || method === 'deleteDressingSet') {
+        try {
+          const sets = changeDressingSets(this.library, method === 'saveDressingSet'
+            ? { name: raw?.name, items: raw?.items, omitted: raw?.omitted } : { removeId: raw?.id });
+          return { ok: true, sets };
+        } catch (e) {
+          return { ok: false, reason: (e as Error).message };
+        }
+      }
+      if (method === 'dressingShoot') {
+        const requestId = raw?.requestId;
+        if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) {
+          return { ok: false, reason: '拍摄编号无效，请刷新面板后重试。' };
+        }
+        if (this.photoBook.list().some(p => p.promptMeta?.dressingRequestId === requestId)) {
+          return { ok: false, reason: '本次拍摄已入册，请查看相册。' };
+        }
+        // 服务超时也可能计费，同一快门重送不能当作用户又按了一次。
+        if (this.dressingAttempts.has(requestId)) {
+          return { ok: false, reason: '此拍摄请求已提交，请等待冲印或核对服务用量。' };
+        }
+        if (this.dressingAttempts.size >= 64) this.dressingAttempts.delete(this.dressingAttempts.values().next().value!);
+        this.dressingAttempts.add(requestId);
+        const shot = await this.takeLifePhoto({ title: '换装留影', dressing: { items: raw?.items, omitted: raw?.omitted, requestId } });
+        return {
+          ...shot, photos: this.albumSnapshot({ includeDataUrl: false }), photoWallIds: [...(this.state.homeDecor?.photoWallIds ?? [])],
+          imageConfig: this.imagePanelConfig(), settings: this.library.getSettings(),
+        };
+      }
+      if (method === 'upsert' || method === 'delete') {
         const cat = LIBRARY_CATEGORIES.includes(raw?.category) ? (raw.category as LibraryCategory) : 'props';
+        if (raw?.version && this.library.getForDressing(cat, raw.id)?.version !== raw.version) {
+          return { ok: false, reason: '素材已更改或删除，请刷新后重新操作。' };
+        }
+        if (method === 'delete') {
+          const ok = this.library.remove(cat, String(raw?.id ?? ''));
+          this.emitLifeBroadcast(now);
+          return { ok, ...this.panelSnapshot(now), ...libraryPayload() };
+        }
         const entry = this.library.upsert({
-          id: raw?.id,
+          id: raw?.id || randomUUID(),
           category: cat,
           slot: cat === 'outfits' ? normalizeOutfitSlot(raw?.slot) : undefined,
           name: String(raw?.name ?? ''),
@@ -29877,12 +29968,6 @@ export class LifeWorld implements World {
         });
         this.emitLifeBroadcast(now);
         return { ok: true, entry, ...this.panelSnapshot(now), ...libraryPayload() };
-      }
-      if (method === 'delete') {
-        const cat = LIBRARY_CATEGORIES.includes(raw?.category) ? (raw.category as LibraryCategory) : 'props';
-        const ok = this.library.remove(cat, String(raw?.id ?? ''));
-        this.emitLifeBroadcast(now);
-        return { ok, ...this.panelSnapshot(now), ...libraryPayload() };
       }
       if (method === 'savePolicy') {
         this.updateLibraryPolicy({

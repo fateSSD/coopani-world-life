@@ -23,6 +23,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
 
 export type LibraryCategory = 'characters' | 'outfits' | 'scenes' | 'props';
@@ -71,12 +72,18 @@ export type OutfitSlot =
   | 'socks'
   | 'scarf'
   | 'headwear'
+  | 'glasses'
+  | 'earrings'
+  | 'necklace'
+  | 'wrist'
   | 'bag'
   | 'accessory';
 
-export const OUTFIT_SLOTS: readonly OutfitSlot[] = [
+/** 模型管理工具维持原契约，细分部位由用户在换装间整理。 */
+export const MODEL_OUTFIT_SLOTS: readonly OutfitSlot[] = [
   'set', 'top', 'bottom', 'outerwear', 'shoes', 'socks', 'scarf', 'headwear', 'bag', 'accessory',
 ];
+export const OUTFIT_SLOTS: readonly OutfitSlot[] = [...MODEL_OUTFIT_SLOTS, 'glasses', 'earrings', 'necklace', 'wrist'];
 
 export const OUTFIT_SLOT_LABEL: Record<OutfitSlot, string> = {
   set: '整套穿搭',
@@ -87,6 +94,10 @@ export const OUTFIT_SLOT_LABEL: Record<OutfitSlot, string> = {
   socks: '袜子',
   scarf: '围巾/披肩',
   headwear: '发饰/帽子',
+  glasses: '眼镜',
+  earrings: '耳饰',
+  necklace: '项链',
+  wrist: '腕饰',
   bag: '包包',
   accessory: '其他配饰',
 };
@@ -114,6 +125,8 @@ export interface LibraryEntry {
   origin?: LibraryEntryOrigin;
   images: string[];
   imagePreviews?: string[];
+  /** 换装间只用首图。版本与预览来自同一次读取，覆盖原文件也能识别。 */
+  version?: string;
   updatedAt: string;
 }
 
@@ -167,7 +180,7 @@ const extToMime = (file: string): string => {
   return 'image/png';
 };
 
-const atomicWriteJson = (file: string, data: unknown): void => {
+export const atomicWriteJson = (file: string, data: unknown): void => {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 6)}`;
   try {
     writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
@@ -387,20 +400,32 @@ export class ImageLibrary {
         images,
         updatedAt: String(raw.updatedAt || ''),
       };
-      if (includePreviews && images.length) {
-        entry.imagePreviews = images.slice(0, 2).map((img) => {
+      if (includePreviews) {
+        const previews = images.slice(0, 2).map((img) => {
           try {
             const buf = readFileSync(join(dir, img));
             return `data:${extToMime(img)};base64,${buf.toString('base64')}`;
           } catch {
             return '';
           }
-        }).filter(Boolean);
+        });
+        // 老档首图缺失不能把第二张冒充成首图。
+        const first = images[0] === raw.images?.[0] ? previews[0] : '';
+        if (first) entry.imagePreviews = previews.filter(Boolean);
+        entry.version = createHash('sha256')
+          .update(JSON.stringify([entry.category, entry.id, entry.slot, entry.name, entry.appearance, images[0]]))
+          .update(first || '').digest('hex');
       }
       return entry;
     } catch {
       return null;
     }
+  }
+
+  getForDressing(category: LibraryCategory, id: string): LibraryEntry | null {
+    if (!LIBRARY_CATEGORIES.includes(category) || typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id)) return null;
+    const entry = this.readEntry(category, id, true);
+    return entry?.id === id ? entry : null;
   }
 
   list(category?: LibraryCategory, includePreviews = false): LibraryEntry[] {
@@ -656,41 +681,9 @@ export class ImageLibrary {
     mkdirSync(dir, { recursive: true });
 
     const existing = this.readEntry(cat, safeId, false);
-    const savedImages: string[] = existing ? [...existing.images] : [];
-    if (input.clearImages) {
-      for (const oldImg of savedImages) {
-        try { rmSync(join(dir, oldImg), { force: true }); } catch { /* ignore */ }
-      }
-      savedImages.length = 0;
-    }
-
-    if (Array.isArray(input.imageDataUrls) && input.imageDataUrls.length) {
-      const urls = input.imageDataUrls.slice(0, 4);
-      const nextImages: string[] = [];
-      let idx = 1;
-      for (const u of urls) {
-        const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/.exec(String(u || '').trim());
-        if (!m) continue;
-        const ext = mimeToExt(m[1]);
-        const fname = `ref-${idx}${ext}`;
-        idx++;
-        try {
-          writeFileSync(join(dir, fname), Buffer.from(m[2], 'base64'));
-          nextImages.push(fname);
-        } catch {
-          // 忽略单张坏图解码错误
-        }
-      }
-      if (nextImages.length) {
-        for (const oldImg of savedImages) {
-          if (!nextImages.includes(oldImg)) {
-            try { rmSync(join(dir, oldImg), { force: true }); } catch { /* ignore */ }
-          }
-        }
-        savedImages.splice(0, savedImages.length, ...nextImages);
-      }
-    }
-
+    const previous = existing?.images ?? [];
+    const uploads = Array.isArray(input.imageDataUrls) ? input.imageDataUrls.slice(0, 4) : [];
+    const fresh: string[] = [];
     const slot = cat === 'outfits' ? normalizeOutfitSlot(input.slot) : undefined;
     const entry: LibraryEntry = {
       id: safeId,
@@ -701,10 +694,32 @@ export class ImageLibrary {
       tags: normList(input.tags),
       appearance: String(input.appearance || '').trim(),
       origin: 'user',
-      images: savedImages,
+      images: uploads.length ? fresh : input.clearImages ? [] : previous,
       updatedAt: new Date().toISOString(),
     };
-    atomicWriteJson(join(dir, 'entry.json'), entry);
+    // 先写独立新文件，再切条目，避免半次写入替换先前选中的首图或丢失旧档。
+    try {
+      for (const url of uploads) {
+        const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/.exec(String(url || '').trim());
+        if (!m) throw new Error('图片读取失败，请重新选择。');
+        const ext = mimeToExt(m[1]);
+        const base = `ref-${fresh.length + 1}`;
+        const file = existsSync(join(dir, base + ext)) ? `${base}-${randomUUID()}${ext}` : base + ext;
+        writeFileSync(join(dir, file), Buffer.from(m[2], 'base64'), { flag: 'wx' });
+        fresh.push(file);
+      }
+      atomicWriteJson(join(dir, 'entry.json'), entry);
+    } catch (error) {
+      for (const file of fresh) {
+        try { rmSync(join(dir, file), { force: true }); } catch { /* 保留写入异常 */ }
+      }
+      throw error;
+    }
+    for (const file of previous) {
+      if (!entry.images.includes(file)) {
+        try { rmSync(join(dir, file), { force: true }); } catch { /* 已提交新条目 */ }
+      }
+    }
     return entry;
   }
 

@@ -1255,6 +1255,29 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-lib-card { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px; display: flex; flex-direction: column; gap: 5px; }
 .lf-lib-thumbs { display: flex; gap: 5px; flex-wrap: wrap; }
 .lf-lib-thumbs img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border-soft); }
+.lf-dress, .lf-photo-body { overflow-wrap: anywhere; }
+.lf-dress .lf-form-row > *, .lf-dress .lf-lib-card { min-width: 0; max-width: 100%; }
+.lf-dress-tools { padding: 10px 0; border-block: 1px solid var(--border-soft); }
+.lf-dress-tools[open] + .lf-dress-layout { display: none; }
+.lf-dress-tools .lf-lib-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,200px),1fr)); }
+.lf-dress-layout { display: flex; flex-wrap: wrap; align-items: start; gap: 14px; margin-top: 12px; }
+.lf-dress-board { flex: 3 1 245px; min-width: 0; padding: 12px; background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 14px; }
+.lf-dress-shelf { flex: 5 1 315px; min-width: 0; }
+.lf-dress-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,106px),1fr)); gap: 8px; margin: 6px 0 12px; }
+.lf-dress-tile { display: flex; flex-direction: column; text-align: left; gap: 4px; font: inherit; font-size: 13px; padding: 6px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-soft); border-radius: 12px; cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
+.lf-dress-tile:hover, .lf-dress-tile[aria-pressed=true] { border-color: var(--reed-primary); background: var(--reed-soft); }
+.lf-dress-tile[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--reed-primary); }
+.lf-dress-tile img, .lf-dress-blank { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 8px; background: var(--bg-subtle); }
+.lf-dress-blank { display: grid; place-items: center; font-size: 12px; color: var(--text-secondary); }
+.lf-dress-chosen { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,130px),1fr)); gap: 6px; margin: 7px 0; }
+.lf-dress-chosen .lf-btn { display: flex; gap: 6px; align-items: center; min-width: 0; padding: 4px 7px; text-align: left; }
+.lf-dress-chosen p { grid-column: 1 / -1; }
+.lf-dress-chosen img { width: 34px; height: 34px; object-fit: contain; border-radius: 5px; background: var(--bg-subtle); }
+.lf-dress .lf-shutter { width: 100%; margin: 7px 0; border-radius: 12px; padding: 10px; font-size: 15px; }
+.lf-dress-warn { color: var(--state-danger); margin: 5px 0; font-size: 13px; }
+.lf-dress-print { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; margin-top: 10px; }
+.lf-dress-print > :last-child { flex: 1 1 130px; min-width: 0; }
+.lf-dress-print img, .lf-dress-print .lf-photo-thumb-wrap, .lf-dress-print .lf-photo-placeholder { width: 88px; height: 88px; border-radius: 8px; object-fit: contain; cursor: pointer; }
 .lf-form-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
 .lf-goal-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; max-width: 100%; margin-bottom: 6px; }
 .lf-goal-row .lf-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
@@ -1705,6 +1728,14 @@ function hydratePhotoImages(ctx, items, container, onOpenFactory, holderMap) {
 /* ---------------- 通用组件 1：吸顶双账户全局顶栏 (区分此刻位置与常驻主城) ---------------- */
 const FEATURE_GUIDE_STORAGE_KEY = 'life.featureGuideSeenVer';
 const FEATURE_GUIDE_ITEMS = Object.freeze([
+  Object.freeze({
+    id: 'dressing_room',
+    title: '换装间 · 挑好搭配直接拍',
+    desc: '去「整理」上传参考图、给旧服饰标注部位，选好出镜伙伴、衣饰与取景地，就能拍进生活相册。拍摄可能计费。',
+    say: '点「拍这套」只用这次选择。喜欢的搭配可以保存，也能从相册恢复。',
+    targetPanel: 'extensions',
+    targetSubTab: 'library_rules',
+  }),
   Object.freeze({
     id: 'career_matrix',
     title: '职业档案手艺矩阵与艺术系共享日租',
@@ -3933,7 +3964,7 @@ const HELP_TOPICS = Object.freeze({
   }),
   ext_auto_photo_policy: Object.freeze({
     title: '自动留影策略',
-    what: '控制桌宠在日常生活里多久自动拍一张留影照，以及两次自动拍照之间的最短冷却间隔。',
+    what: '在换装间的「整理」中设置自动留影策略。自动照与换装照都遵守留影冷却。',
     how: [
       '「静默」仅在你手动点拍或聊天明确要求时出图；「重要时刻」在迁居、升职等节点自动拍；「积极留影」日常也会拍。',
       '「冷却分钟」默认 60 分钟，可防止短时间连续生图消耗过多额度；选好后点「保存留影策略」生效。',
@@ -3967,12 +3998,12 @@ const HELP_TOPICS = Object.freeze({
     ],
   }),
   ext_ref_library: Object.freeze({
-    title: '参考素材库',
-    what: '录入人物、分部位服饰（整套/上衣/下装/外套/鞋袜/配饰）、场景和道具的文字描述与参考图，让每次留影形象更稳定。',
+    title: '换装间',
+    what: '挑选出镜伙伴、服饰、取景地和手边小物，拍一张只用本次搭配的生活照。生成结果可能有细节差异。',
     how: [
-      '先切上方「人物 / 服饰 / 场景 / 道具」分类页签，点开「新增参考素材」填写名称、外观描述并拖入 1–4 张参考图。',
-      '服饰支持分部位录入，生图时会按部位自然组合，不必每次都重传整套图。',
-      '已有素材可随时点「编辑」微调文字或替换参考图，留空图片会保留原图不变。',
+      '在「整理」选择分类，新增或编辑素材。可上传 1–4 张图，换装使用首图，编辑时留空保留原图。旧服饰在「待整理」中补全部位。',
+      '先选一位出镜伙伴，再点选单品。同部位互换，整套占上衣和下装，头饰和眼镜可叠搭。再点一次移除。',
+      '「拍这套」会向已配置的服务发送参考图并可能计费。可保存套装后再搭，或从相册恢复本次选择。素材变化后须重选。',
     ],
   }),
   ext_dlc_estate: Object.freeze({
@@ -10725,7 +10756,8 @@ const panels = {
         let curCat = 'characters';
         let curOutfitSlot = 'all';
         let editingId = '';
-        let editingHasImgs = false;
+        let editingVersion = '', editEpoch = 0;
+        let policyDirty = false;
         let pendingDataUrls = [];
         let lastState = null;
         let modState = null;
@@ -11020,7 +11052,7 @@ const panels = {
         wsCard.append(wsHead, wsTopBar, wsFeedbackLine, wsCapsHolder, wsInstalledListBox, wsMarketWrap);
         workshopSec.append(wsCard);
 
-        const CAT_LABELS = { characters: '人物', outfits: '服饰', scenes: '场景', props: '道具' };
+        const CAT_LABELS = { characters: '出镜伙伴', outfits: '服饰', scenes: '场景', props: '道具' };
         const DEFAULT_OUTFIT_SLOTS = {
           set: '整套穿搭',
           top: '上衣',
@@ -11030,11 +11062,15 @@ const panels = {
           socks: '袜子',
           scarf: '围巾/披肩',
           headwear: '发饰/帽子',
+          glasses: '眼镜',
+          earrings: '耳饰',
+          necklace: '项链',
+          wrist: '腕饰',
           bag: '包包',
           accessory: '其他配饰',
         };
 
-        // --- 生图与素材（3 轻胶囊：生图设置 / 形象衣柜与提示词 / 相册与拍照） ---
+        // --- 生图与素材（3 轻胶囊：生图设置 / 换装间与提示词 / 相册与拍照） ---
         const libCapSlot = el('div', null);
         const libSettingsSec = el('div', 'lf-subpanel');
         const libRulesSec = el('div', 'lf-subpanel');
@@ -11047,8 +11083,8 @@ const panels = {
         guideCard.innerHTML = '<strong>生活生图与模块化提示词上手 3 步</strong>';
         const guideUl = el('ul');
         guideUl.append(
-          el('li', null, '① 在「⚙️ 生图设置」启用并选定服务商或本地 ComfyUI（留空密钥自动沿用环游扩展密钥），同步设定自动留影频率。'),
-          el('li', null, '② 在「🎨 形象衣柜与提示词」上半区参考素材库录入人物与服饰单品（上衣、裤裙、鞋袜、围巾等可自由搭配），并上传 1–4 张参考图；中心模式下由发布包参考策略统一裁定携带数量。'),
+          el('li', null, '① 在「⚙️ 生图设置」启用并选定服务商（留空密钥自动沿用环游扩展密钥）。换装拍摄需要支持参考图的后端。'),
+          el('li', null, '② 在「🎨 换装间与提示词 → 整理」录入素材、上传参考图和调整留影策略，回到换装间选好搭配直接拍。'),
           el('li', null, '③ 在同页下半区「场景与画风提示词规则 + 提示词中心」查看固定核心只读规则或接入中心只读发布包，随后到「🖼️ 相册与拍照」预览提示词、手动拍照或按当前/原记录重拍。'),
         );
         guideCard.append(guideUl);
@@ -11140,7 +11176,9 @@ const panels = {
         const polRow = el('div', 'lf-form-row');
         polRow.append(polSel, polCooldownIn, polSaveBtn, polMsg);
         policyCard.append(polRow);
-        libSettingsSec.append(guideCard, imgCard, policyCard);
+        libSettingsSec.append(guideCard, imgCard);
+        polCooldownIn.setAttribute('aria-label', '冷却分钟');
+        policyCard.append(el('p', 'lf-sec', '冷却分钟数同时适用于自动照与换装照。设为 0 可连续拍摄，注意费用。'));
 
         const ipcCard = el('div', 'lf-card v31-rule-card');
         ipcCard.setAttribute('data-ipc-card', '1');
@@ -11219,8 +11257,15 @@ const panels = {
         albumCard.append(shRow, shPrevPre, albumMeta, albumGrid, albumPager);
         libAlbumSec.append(albumCard);
 
-        const refCard = el('div', 'lf-card');
-        refCard.append(headingWithHelp('h3', '参考素材库（人物 / 服饰 / 场景 / 道具 · 服饰支持分部位自由搭配 · 可上传参考图）', 'ext_ref_library', modal));
+        const refCard = el('div', 'lf-card lf-dress');
+        const organize = el('details', 'lf-fold lf-dress-tools');
+        const organizeTitle = el('summary', null, '整理');
+        const organizeHint = el('span', 'hint', '上传 · 编辑 · 分类 · 留影策略');
+        organizeTitle.append(organizeHint);
+        organize.addEventListener('toggle', () => {
+          organizeHint.textContent = organize.open ? '收起整理，返回搭配' : '上传 · 编辑 · 分类 · 留影策略';
+        });
+        refCard.append(headingWithHelp('h3', '换装间', 'ext_ref_library', modal));
         const tabsBar = el('div', 'lf-tabs');
         const slotBar = el('div', 'lf-tabs');
         slotBar.hidden = true;
@@ -11237,10 +11282,11 @@ const panels = {
         }
         slotSel.hidden = true;
         const appIn = document.createElement('textarea'); appIn.className = 'lf-textarea'; appIn.placeholder = '画面外观描述（会拼进生图提示词）';
-        const dropZone = el('div', 'lf-drop', '点击选择或拖入 1–4 张参考图（可选；编辑时留空保留原图）');
+        const dropZone = el('button', 'lf-drop', '点击选择或拖入 1–4 张参考图（换装用首图，编辑留空保留原图）');
+        dropZone.type = 'button';
         const fileInput = document.createElement('input');
         fileInput.type = 'file';
-        fileInput.accept = 'image/*';
+        fileInput.accept = 'image/png,image/jpeg,image/webp';
         fileInput.multiple = true;
         fileInput.hidden = true;
         const previewBox = el('div', 'lf-lib-thumbs');
@@ -11260,7 +11306,8 @@ const panels = {
         refBtnRow.append(saveRefBtn, cancelEditBtn, refMsg);
         formBody.append(nameRow, appIn, dropZone, fileInput, previewBox, clearImgRow, refBtnRow);
         formFold.append(formSum, formBody);
-        refCard.append(tabsBar, slotBar, refGrid, formFold);
+        organize.append(organizeTitle, tabsBar, slotBar, formFold, refGrid, policyCard);
+        refCard.append(organize);
         libRefsSec.append(refCard);
         libSec.append(libCapSlot, libSettingsSec, libRefsSec, libRulesSec, libAlbumSec);
 
@@ -11275,17 +11322,35 @@ const panels = {
 
         const readRefImages = (files) => {
           if (typeof FileReader !== 'function') return;
-          const picked = Array.from(files || []).filter((f) => /^image\//.test(f.type || '')).slice(0, 4);
+          const picked = Array.from(files || []);
           if (!picked.length) return;
-          Promise.all(picked.map((f) => new Promise((res) => {
+          const epoch = ++editEpoch;
+          pendingDataUrls = [];
+          saveRefBtn.disabled = true;
+          if (picked.length > 4 || picked.some(f => !/^image\/(png|jpeg|webp)$/.test(f.type))) {
+            refMsg.textContent = '请重新选择 1–4 张 PNG、JPEG 或 WebP 图片，或取消编辑。';
+            return;
+          }
+          refMsg.textContent = '读取图片中…';
+          Promise.all(picked.map((f) => new Promise((res, reject) => {
             const fr = new FileReader();
-            fr.onload = () => res(typeof fr.result === 'string' ? fr.result : '');
-            fr.onerror = () => res('');
+            fr.onload = () => {
+              const img = el('img');
+              img.onload = () => res(fr.result);
+              img.onerror = reject;
+              img.src = fr.result;
+            };
+            fr.onerror = reject;
             fr.readAsDataURL(f);
           }))).then((urls) => {
-            pendingDataUrls = urls.filter(Boolean);
-            if (pendingDataUrls.length) clearImgChk.checked = false;
+            if (!alive || editEpoch !== epoch) return;
+            pendingDataUrls = urls;
+            clearImgChk.checked = false;
+            saveRefBtn.disabled = false;
+            refMsg.textContent = '';
             renderPreviewUrls(pendingDataUrls);
+          }).catch(() => {
+            if (editEpoch === epoch) refMsg.textContent = '图片读取失败，请重新选图或取消编辑。';
           });
         };
         dropZone.addEventListener('click', () => fileInput.click());
@@ -11297,8 +11362,12 @@ const panels = {
         });
 
         const resetRefForm = () => {
+          editEpoch++;
           editingId = '';
-          editingHasImgs = false;
+          editingVersion = '';
+          saveRefBtn.disabled = false;
+          refMsg.textContent = '';
+          fileInput.value = '';
           nameIn.value = '';
           aliasIn.value = '';
           tagIn.value = '';
@@ -11311,11 +11380,36 @@ const panels = {
           previewBox.innerHTML = '';
           slotSel.hidden = curCat !== 'outfits';
           appIn.placeholder = curCat === 'characters'
-            ? '角色外貌与特征描述（如黑发及腰、绿色眸子、戴黑框眼镜；中心模式可选作补充线索）'
+            ? '出镜伙伴的外貌特征（建议只描述面容与身份，衣饰另选）'
             : '画面外观描述（会拼进生图提示词）';
           formTitle.textContent = `+ 在「${CAT_LABELS[curCat] || curCat}」新增参考素材`;
         };
         cancelEditBtn.addEventListener('click', () => { resetRefForm(); refMsg.textContent = ''; });
+
+        const openRefEditor = (category, it) => {
+          curCat = category;
+          curOutfitSlot = 'all';
+          resetRefForm();
+          organize.open = true;
+          render(lastState);
+          if (it) {
+            editingId = it.id;
+            editingVersion = it.version;
+            nameIn.value = it.name || '';
+            aliasIn.value = (it.aliases || []).join(', ');
+            tagIn.value = (it.tags || []).join(', ');
+            slotSel.value = it.slot || 'set';
+            appIn.value = it.appearance || '';
+            clearImgRow.hidden = !it.images?.length;
+            renderPreviewUrls(it.imagePreviews);
+            formTitle.textContent = '编辑「' + CAT_LABELS[curCat] + '」 · ' + it.name;
+          } else if (category === 'outfits') {
+            slotSel.value = ({ clothes: 'top', jewelry: 'headwear', shoes: 'shoes', bag: 'bag' })[shelf] || 'set';
+          }
+          cancelEditBtn.hidden = false;
+          formFold.open = true;
+          formFold.scrollIntoView?.({ block: 'center' });
+        };
 
         const renderModules = () => {
           if (!modState) return;
@@ -11414,9 +11508,255 @@ const panels = {
           }
         };
 
+        // 当前选择独立于快照，定时刷新、整理和上一次冲印回包都不能替用户换一套。
+        let chosen = [], omitted = [], shelf = 'characters', lastPrint = '', shooting = false, savingSet = false;
+        const dressKey = item => item.category + '/' + item.id;
+        const dressPart = item => item.category === 'outfits' ? item.slot || 'unsorted' : item.category;
+        const dressLabel = item => (lastState.outfitSlots || DEFAULT_OUTFIT_SLOTS)[item.slot]
+          || ({ characters: '出镜伙伴', props: '手边小物', scenes: '取景地', outfits: '待整理' })[item.category];
+        const shelves = [
+          ['characters', '出镜伙伴', ['characters']],
+          ['clothes', '衣柜', ['set', 'top', 'bottom', 'outerwear']],
+          ['jewelry', '饰品柜', ['headwear', 'glasses', 'earrings', 'necklace', 'scarf', 'wrist', 'accessory']],
+          ['shoes', '鞋柜', ['shoes', 'socks']], ['bag', '包架', ['bag']],
+          ['props', '手边小物', ['props']], ['scenes', '取景地', ['scenes']], ['unsorted', '待整理', ['unsorted']],
+        ];
+        const photoOrder = ['characters', ...Object.keys(DEFAULT_OUTFIT_SLOTS), 'scenes', 'props'];
+        const dressButton = (text, click, cls = 'lf-btn sm') => {
+          const btn = el('button', cls, text);
+          btn.type = 'button';
+          btn.addEventListener('click', click);
+          return btn;
+        };
+        const dressLayout = el('div', 'lf-dress-layout');
+        const board = el('div', 'lf-dress-board');
+        const shelfBox = el('div', 'lf-dress-shelf');
+        const chosenList = el('div', 'lf-dress-chosen');
+        const warning = el('p', 'lf-dress-warn');
+        const dressMsg = el('div', 'lf-sec');
+        dressMsg.setAttribute('role', 'status');
+        const shutter = dressButton('拍这套', e => { if (e.detail < 2) shootDressing(chosen); }, 'lf-btn farm-act lf-shutter');
+        const setFold = el('details', 'lf-fold lf-subsec');
+        const setTitle = el('summary');
+        const setRow = el('div', 'lf-form-row');
+        const setName = el('input', 'lf-input');
+        setName.placeholder = '套装名';
+        setName.maxLength = 40;
+        setName.setAttribute('aria-label', '套装名');
+        const saveSet = dressButton('保存套装', () => editSet(), 'lf-btn sm primary');
+        const savedList = el('div');
+        const setMsg = el('p', 'lf-sec');
+        setMsg.setAttribute('role', 'status');
+        const printBox = el('div', 'lf-dress-print');
+        const chosenHead = el('div', 'lf-mkt-head');
+        const chosenCount = el('strong');
+        const dressActions = el('div', 'lf-chips');
+        dressActions.append(dressButton('刷新状态', () => refreshLibrary()), dressButton('清空', () => choose([], [])));
+        chosenHead.append(chosenCount, dressActions);
+        setRow.append(setName, saveSet);
+        setFold.append(setTitle, setRow, setMsg, savedList);
+        board.append(chosenHead, chosenList,
+          el('p', 'lf-sec', '仅本次搭配，不改变日常穿搭或自动照。预览为素材首图，成片细节可能不同。'),
+          warning, shutter, el('p', 'lf-sec', '拍摄会把所选图片发送给已配置的生图服务，可能产生费用。'),
+          dressMsg, printBox, setFold);
+        dressLayout.append(board, shelfBox);
+        refCard.append(dressLayout);
+
+        const omittedLabel = slots => slots.map(k => '不戴' + DEFAULT_OUTFIT_SLOTS[k]).join(' · ');
+        const dressSummary = (items, slots = []) => [...items.map(x => x.name), omittedLabel(slots)].filter(Boolean).join(' · ');
+        const choose = (items, skip = omitted) => {
+          chosen = items;
+          omitted = skip;
+          drawDressing();
+        };
+        const restoreDressing = (items, skip) => {
+          organize.open = false;
+          libSubTab = 'library_rules';
+          chosen = items.slice();
+          omitted = skip.slice();
+          render(lastState);
+          board.scrollIntoView?.({ block: 'center' });
+        };
+        const togglePiece = it => {
+          const same = chosen.some(x => dressKey(x) === dressKey(it) && x.version === it.version);
+          const part = dressPart(it);
+          const replaces = part === 'set' ? ['set', 'top', 'bottom']
+            : part === 'top' || part === 'bottom' ? [part, 'set'] : part === 'props' ? [] : [part];
+          const keep = chosen.filter(x => dressKey(x) !== dressKey(it) && !replaces.includes(dressPart(x)));
+          if (!same) {
+            const { category, id, slot, name, version } = it;
+            const item = { category, id, slot, name, version };
+            keep.push(item);
+            keep.sort((a, b) => photoOrder.indexOf(dressPart(a)) - photoOrder.indexOf(dressPart(b)));
+          }
+          choose(keep, omitted.filter(x => x !== part));
+        };
+        const editSet = async id => {
+          if (savingSet) return;
+          savingSet = true;
+          setMsg.textContent = '正在保存…';
+          drawDressing();
+          try {
+            const res = id ? await ctx.invoke('deleteDressingSet', [{ id }])
+              : await ctx.invoke('saveDressingSet', [{ name: setName.value, items: chosen, omitted }]);
+            if (!alive) return;
+            if (!res?.ok) { setMsg.textContent = res?.reason || '保存失败，请重试。'; return; }
+            lastState = { ...lastState, dressingSets: { sets: res.sets } };
+            if (!id) setName.value = '';
+            setMsg.textContent = id ? '已删除套装，素材保留。' : '套装已保存。';
+          } catch {
+            setMsg.textContent = '未收到保存结果，请刷新后核对。';
+          } finally {
+            savingSet = false;
+            if (alive) drawDressing();
+          }
+        };
+        const shootDressing = async (items, skip = omitted) => {
+          if (shooting || !items.length) return;
+          const shot = items.map(item => ({ ...item }));
+          const names = dressSummary(shot, skip);
+          shooting = true;
+          dressMsg.textContent = '正在拍摄「' + names + '」，可以继续搭配下一套。';
+          drawDressing();
+          try {
+            const requestId = globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
+            const result = await ctx.invoke('dressingShoot', [{ requestId, items: shot, omitted: [...skip] }]);
+            if (!alive) return;
+            if (result?.photos) {
+              const { photos, photoWallIds, imageConfig, settings } = result;
+              lastState = { ...lastState, photos, photoWallIds, imageConfig, settings };
+              if (result.ok) extAlbumPage = 1;
+              renderAlbum(photos, photoWallIds, lastState.photoDir);
+            }
+            if (result?.ok && result.photo) {
+              lastPrint = result.photo.id;
+              dressMsg.textContent = '已存入生活相册。';
+            } else {
+              dressMsg.textContent = '「' + names + '」未拍成。' + (result?.reason || '请核对服务设置后重试。');
+            }
+          } catch {
+            dressMsg.textContent = '「' + names + '」未收到拍摄回执，请先核对相册和服务用量再重试。';
+          } finally {
+            shooting = false;
+            if (alive) drawDressing();
+          }
+        };
+        const drawDressing = () => {
+          const entries = lastState.entries || [];
+          const byId = new Map(entries.map(e => [dressKey(e), e]));
+          const status = lastState.imageConfig?.dressing;
+          const stale = chosen.find(x => !x.version || byId.get(dressKey(x))?.version !== x.version);
+          const limit = status?.limit || 0;
+          chosenCount.textContent = '搭配预览 · 已选 ' + chosen.length + (limit ? ' / ' + limit : '') + ' 件';
+          warning.textContent = stale ? '「' + stale.name + '」已变更或删除，请重新选择或移除。'
+            : !status ? '请重启扩展以启用换装拍摄。' : status.reason || (chosen.length > limit
+              ? '每件用一张首图，超过上限 ' + limit + ' 张。请减少单品或更换后端。' : '');
+          const hasPartner = chosen.some(x => x.category === 'characters');
+          shutter.disabled = shooting || Boolean(warning.textContent) || !hasPartner;
+          shutter.textContent = shooting ? '冲印中…' : '拍这套';
+          chosenList.innerHTML = '';
+          for (const item of chosen) {
+            const live = byId.get(dressKey(item));
+            const thumb = live?.version === item.version && live?.imagePreviews?.[0];
+            const remove = dressButton('', () => choose(chosen.filter(x => x !== item)));
+            remove.setAttribute('aria-label', '移除' + dressLabel(item) + ' ' + item.name);
+            if (thumb) {
+              const img = el('img'); img.src = thumb; img.alt = '';
+              remove.append(img);
+            }
+            remove.append(el('span', null, dressLabel(item) + ' · ' + item.name + ' ×'));
+            chosenList.append(remove);
+          }
+          for (const part of omitted) {
+            chosenList.append(dressButton(omittedLabel([part]) + ' ×', () => choose(chosen, omitted.filter(x => x !== part))));
+          }
+          if (!hasPartner) chosenList.append(el('p', 'lf-sec', '先选一位有图的出镜伙伴。'));
+          const sets = lastState.dressingSets?.sets || [];
+          setTitle.textContent = '我的套装（' + sets.length + '） · 保存 / 恢复';
+          saveSet.disabled = savingSet || !hasPartner || Boolean(stale);
+          savedList.innerHTML = '';
+          if (lastState.dressingSets?.problem) savedList.append(el('p', 'lf-dress-warn', lastState.dressingSets.problem));
+          for (const set of sets) {
+            const row = el('div', 'lf-form-row');
+            const del = dressButton('删除套装', () => {
+              if (del.textContent === '删除套装') { del.textContent = '确认删除套装'; return; }
+              editSet(set.id);
+            }, 'lf-btn sm danger');
+            del.disabled = savingSet;
+            row.append(el('strong', null, set.name), dressButton('恢复', () => choose(set.items.slice(), set.omitted.slice())), del);
+            savedList.append(row, el('p', 'lf-sec', dressSummary(set.items, set.omitted)));
+          }
+          printBox.innerHTML = '';
+          const photo = (lastState.photos || []).find(p => p.id === lastPrint);
+          const used = photo?.promptMeta?.dressing;
+          if (used?.length) {
+            const holders = new Map();
+            const details = el('div');
+            const skip = photo.promptMeta.dressingOmitted;
+            const again = dressButton('同套再拍一张', e => { if (e.detail < 2) shootDressing(used, skip); }, 'lf-btn sm primary');
+            again.disabled = shooting || Boolean(status?.reason);
+            details.append(el('strong', null, '上次成片'), el('p', 'lf-sec', dressSummary(used, skip)),
+              again, dressButton('恢复搭配', () => choose(used.slice(), skip.slice())));
+            printBox.append(createPhotoThumbElement(photo, () => modal.openImageLightbox(photo, ctx), holders), details);
+            hydratePhotoImages(ctx, [photo], printBox, p => () => modal.openImageLightbox(p, ctx), holders);
+          }
+
+          shelfBox.innerHTML = '';
+          const tabs = el('div', 'lf-tabs');
+          for (const [id, label, parts] of shelves) {
+            const count = entries.filter(e => parts.includes(dressPart(e))).length;
+            const tab = dressButton(label + ' ' + count, () => { shelf = id; drawDressing(); }, 'lf-btn sm lf-tab');
+            tab.setAttribute('data-dress-shelf', id);
+            tab.setAttribute('aria-pressed', String(shelf === id));
+            if (shelf === id) tab.setAttribute('data-on', '1');
+            tabs.append(tab);
+          }
+          const parts = shelves.find(([id]) => id === shelf)[2];
+          const category = ['characters', 'scenes', 'props'].includes(shelf) ? shelf : 'outfits';
+          shelfBox.append(tabs, el('p', 'lf-sec', shelf === 'unsorted' ? '旧服饰未分部位。点开整理后即可搭配。'
+            : '同部位互换，整套占上衣和下装。小物可多选，点已选项移除。'));
+          for (const part of parts) {
+            const list = entries.filter(e => dressPart(e) === part);
+            if (!list.length) continue;
+            const head = el('div', 'lf-mkt-head lf-subsec');
+            head.append(el('strong', null, dressLabel(list[0])));
+            if (shelf === 'jewelry') {
+              const skip = dressButton(omitted.includes(part) ? '✓ 不戴' : '不戴', () =>
+                choose(chosen.filter(x => dressPart(x) !== part), omitted.includes(part) ? omitted.filter(x => x !== part) : [...omitted, part]));
+              skip.setAttribute('aria-pressed', String(omitted.includes(part)));
+              head.append(skip);
+            } else if (chosen.some(x => dressPart(x) === part)) {
+              head.append(dressButton('移除', () => choose(chosen.filter(x => dressPart(x) !== part))));
+            }
+            const grid = el('div', 'lf-dress-grid');
+            for (const it of list) {
+              const thumb = it.imagePreviews?.[0];
+              const picked = chosen.some(x => dressKey(x) === dressKey(it) && x.version === it.version);
+              const tile = dressButton('', () => {
+                if (!thumb || part === 'unsorted') openRefEditor(category, it);
+                else togglePiece(it);
+              }, 'lf-dress-tile');
+              tile.setAttribute('data-dress-item', dressKey(it));
+              tile.setAttribute('aria-pressed', String(picked));
+              tile.title = [it.name, it.appearance, ...(it.aliases || [])].filter(Boolean).join(' · ');
+              if (thumb) {
+                const img = el('img'); img.src = thumb; img.alt = '';
+                tile.append(img);
+              } else tile.append(el('span', 'lf-dress-blank', '＋ 补参考图'));
+              tile.append(el('strong', null, (picked ? '✓ ' : '') + it.name));
+              if (part === 'unsorted') tile.append(el('span', 'lf-sec', '整理部位'));
+              if (list.some(e => e.id !== it.id && e.name === it.name)) tile.append(el('span', 'lf-sec', it.appearance || '同名款 ' + (list.indexOf(it) + 1)));
+              grid.append(tile);
+            }
+            shelfBox.append(head, grid);
+          }
+          shelfBox.append(dressButton('＋ 添加' + CAT_LABELS[category], () => openRefEditor(category)));
+        };
+
         let extAlbumPage = 1;
         const renderAlbum = (photos, wallIds, photoDir) => {
           const list = Array.isArray(photos) ? photos : [];
+          if (lastState && list !== lastState.photos) lastState = { ...lastState, photos: list, photoWallIds: wallIds };
           const perPage = 12;
           const totalPages = Math.max(1, Math.ceil(list.length / perPage));
           extAlbumPage = Math.max(1, Math.min(extAlbumPage, totalPages));
@@ -11444,6 +11784,20 @@ const panels = {
             }
             const row = el('div', 'lf-form-row');
             const viewB = el('button', 'lf-btn sm', '高清'); viewB.type = 'button';
+            const outfit = p.promptMeta?.dressing;
+            if (outfit?.length) {
+              const skip = p.promptMeta.dressingOmitted || [];
+              pb.append(el('p', 'lf-sec', [...outfit.map(x => dressLabel(x) + ' · ' + x.name), omittedLabel(skip)].filter(Boolean).join(' / ')),
+                dressButton('在换装间恢复搭配', () => restoreDressing(outfit, skip)),
+                dressButton('同套再拍一张', () => {
+                  organize.open = false;
+                  libSubTab = 'library_rules';
+                  render(lastState);
+                  board.scrollIntoView?.({ block: 'center' });
+                  shootDressing(outfit, skip);
+                }),
+                el('p', 'lf-sec', '重拍将再次发送搭配参考图，可能产生费用。'));
+            }
             viewB.addEventListener('click', () => modal.openImageLightbox(p, ctx));
             const pinB = el('button', 'lf-btn sm', p.pinnedToWall ? '撤墙' : '上墙'); pinB.type = 'button';
             pinB.addEventListener('click', () => ctx.invoke('photoPin', [{ id: p.id, pinned: !p.pinnedToWall }]).then((nr) => renderAlbum(nr.photos, nr.photoWallIds, lastState.photoDir)));
@@ -11504,7 +11858,11 @@ const panels = {
             onNavigate: (targetPanel, targetSubTab, targetStudioTab) => {
               if (targetPanel === 'extensions' && targetSubTab) {
                 clearPendingNavIntent();
-                if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) subTab = targetSubTab;
+                if (targetSubTab === 'library_rules') {
+                  subTab = 'library';
+                  libSubTab = 'library_rules';
+                  organize.open = false;
+                } else if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) subTab = targetSubTab;
                 if (lastState) render(lastState);
                 return;
               }
@@ -11534,7 +11892,7 @@ const panels = {
           libCapSlot.innerHTML = '';
           const libCapsBar = createSubCapsules([
             { id: 'settings', label: '⚙️ 生图设置' },
-            { id: 'library_rules', label: '🎨 形象衣柜与提示词' },
+            { id: 'library_rules', label: '🎨 换装间与提示词' },
             { id: 'album', label: '🖼️ 相册与拍照' },
           ], libSubTab, (next) => { libSubTab = normalizeLibSubTab(next); render(lastState); });
           libCapsBar.setAttribute('data-lib-tabs', '1');
@@ -11572,7 +11930,8 @@ const panels = {
             icCenterState.textContent = stateTxt;
             const bc = ic.backendCaps || {};
             const negCapText = bc.negative ? '负向:支持替换/清空' : '负向:不支持';
-            const refCapText = bc.maxRefs ? `参考图上限:${bc.maxRefs}张` : '参考图:不发送';
+            const refCapText = (bc.maxRefs ? `参考图上限:${bc.maxRefs}张` : '参考图:不发送')
+              + (ic.useRefs && ic.dressing && ic.dressing.limit !== bc.maxRefs ? ' ｜ 换装上限：' + ic.dressing.limit + ' 张' : '');
             const keySrcLabel = ic.keySource ? (IMAGE_KEY_SOURCE_LABEL_MAP[ic.keySource] || '其他配置') : '';
             icCapsLine.textContent = `当前后端能力：${negCapText} ｜ ${refCapText}${keySrcLabel ? ` ｜ 密钥来源:${keySrcLabel}` : ''}`;
             if (ic.protocol === 'comfyui') {
@@ -11586,15 +11945,16 @@ const panels = {
             ipcStatusLine.textContent = `当前提示词来源：${ic.promptSource === 'center' ? '外部中心' : '内置'} · ${stateTxt} · ${negCapText} · ${refCapText}`;
             ipcPrevBtn.textContent = ic.promptSource === 'center' ? '只读预览中心提示词' : '只读预览中心提示词（试预览发布包）';
           }
-          if (st.settings) {
+          if (st.settings && !policyDirty) {
             polSel.value = st.settings.policy || 'milestone';
             polCooldownIn.value = String(st.settings.cooldownMin ?? 60);
           }
           if (st.modules) { modState = st.modules; renderModules(); }
           appIn.placeholder = curCat === 'characters'
-            ? '角色外貌与特征描述（如黑发及腰、绿色眸子、戴黑框眼镜；中心模式可选作补充线索）'
+            ? '出镜伙伴的外貌特征（建议只描述面容与身份，衣饰另选）'
             : '画面外观描述（会拼进生图提示词）';
           renderAlbum(st.photos || [], st.photoWallIds || [], st.photoDir || '');
+          drawDressing();
 
           tabsBar.innerHTML = '';
           const entries = st.entries || [];
@@ -11617,8 +11977,8 @@ const panels = {
             if (curOutfitSlot === 'all') allBtn.setAttribute('data-on', '1');
             allBtn.addEventListener('click', () => { curOutfitSlot = 'all'; render(lastState); });
             slotBar.append(allBtn);
-            for (const [sk, sl] of Object.entries(slotMap)) {
-              const sCnt = catEntries.filter((x) => (x.slot || 'set') === sk).length;
+            for (const [sk, sl] of Object.entries({ ...slotMap, unsorted: '待整理' })) {
+              const sCnt = catEntries.filter((x) => (x.slot || 'unsorted') === sk).length;
               const sb = el('button', 'lf-btn sm lf-tab', sCnt > 0 ? `${sl} (${sCnt})` : sl);
               sb.type = 'button';
               sb.setAttribute('data-outfit-slot', sk);
@@ -11628,19 +11988,18 @@ const panels = {
             }
           }
           const shownEntries = curCat === 'outfits' && curOutfitSlot !== 'all'
-            ? catEntries.filter((x) => (x.slot || 'set') === curOutfitSlot)
+            ? catEntries.filter((x) => (x.slot || 'unsorted') === curOutfitSlot)
             : catEntries;
           refGrid.innerHTML = '';
           if (!shownEntries.length) {
-            refGrid.append(el('p', 'lf-muted', '当前分类下暂无参考素材，可点下方「新增参考素材」添加并上传图片。'));
+            refGrid.append(el('p', 'lf-muted', '当前分类下暂无参考素材，可点上方「新增参考素材」添加并上传图片。'));
           }
           for (const it of shownEntries) {
             const card = el('div', 'lf-lib-card');
             const cHead = el('div', 'lf-mkt-head');
             cHead.append(el('strong', null, it.name || it.id));
             if (it.category === 'outfits') {
-              const sk = it.slot || 'set';
-              cHead.append(el('span', 'lf-chip info', slotMap[sk] || DEFAULT_OUTFIT_SLOTS[sk] || '整套穿搭'));
+              cHead.append(el('span', 'lf-chip info', slotMap[it.slot] || '待整理'));
             }
             card.append(cHead);
             const previews = Array.isArray(it.imagePreviews) ? it.imagePreviews : [];
@@ -11664,25 +12023,19 @@ const panels = {
             card.append(el('p', 'lf-sec', it.appearance || '暂无画面描述'));
             const actRow = el('div', 'lf-form-row');
             const eb = el('button', 'lf-btn sm', '编辑'); eb.type = 'button';
-            eb.addEventListener('click', () => {
-              editingId = it.id;
-              editingHasImgs = Boolean((it.images && it.images.length) || previews.length);
-              nameIn.value = it.name || '';
-              aliasIn.value = (it.aliases || []).join(', ');
-              tagIn.value = (it.tags || []).join(', ');
-              slotSel.value = it.slot || 'set';
-              slotSel.hidden = curCat !== 'outfits';
-              appIn.value = it.appearance || '';
-              pendingDataUrls = [];
-              clearImgChk.checked = false;
-              clearImgRow.hidden = !editingHasImgs;
-              cancelEditBtn.hidden = false;
-              renderPreviewUrls(previews);
-              formTitle.textContent = `编辑「${CAT_LABELS[curCat] || curCat}」：${it.name || it.id}`;
-              formFold.open = true;
-            });
+            eb.addEventListener('click', () => openRefEditor(it.category, it));
             const db = el('button', 'lf-btn sm danger', '删除'); db.type = 'button';
-            db.addEventListener('click', () => ctx.invoke('delete', [{ category: curCat, id: it.id }]).then(render));
+            db.addEventListener('click', async () => {
+              if (db.textContent === '删除') { db.textContent = '确认删除素材和图片'; return; }
+              db.disabled = true;
+              try {
+                const res = await ctx.invoke('delete', [{ category: it.category, id: it.id, version: it.version }]);
+                if (!alive) return;
+                if (!res?.ok) { db.textContent = res?.reason || '删除失败，请刷新'; return; }
+                if (editingId === it.id && curCat === it.category) resetRefForm();
+                render(res);
+              } catch { db.textContent = '未收到结果，请刷新'; }
+            });
             actRow.append(eb, db);
             card.append(actRow);
             refGrid.append(card);
@@ -12285,6 +12638,8 @@ const panels = {
             icMsg.textContent = (e && e.message) || '保存失败';
           });
         });
+        polSel.addEventListener('change', () => { policyDirty = true; });
+        polCooldownIn.addEventListener('input', () => { policyDirty = true; });
         polSaveBtn.addEventListener('click', () => {
           polMsg.textContent = '保存中…';
           const cd = Math.max(0, Math.min(1440, Math.round(Number(polCooldownIn.value || 60))));
@@ -12294,6 +12649,7 @@ const panels = {
               polMsg.textContent = (nr.error && nr.error.message) || nr.reason || '保存失败';
               return;
             }
+            policyDirty = false;
             polMsg.textContent = '留影策略已保存 ✓';
             render(nr);
           }).catch((e) => {
@@ -12416,20 +12772,56 @@ const panels = {
             shMsg.textContent = (e && e.message) || '拍照失败';
           });
         });
-        saveRefBtn.addEventListener('click', () => ctx.invoke('upsert', [{
-          id: editingId || undefined,
-          category: curCat,
-          slot: curCat === 'outfits' ? slotSel.value : undefined,
-          name: nameIn.value.trim(),
-          aliases: aliasIn.value.trim() || undefined,
-          tags: tagIn.value.trim() || undefined,
-          appearance: appIn.value,
-          imageDataUrls: pendingDataUrls.length ? pendingDataUrls : undefined,
-          clearImages: clearImgChk.checked || undefined,
-        }]).then((nr) => { refMsg.textContent = '已保存 ✓'; resetRefForm(); formFold.open = false; render(nr); }));
+        saveRefBtn.addEventListener('click', async () => {
+          if (saveRefBtn.disabled) return;
+          if (!nameIn.value.trim()) { refMsg.textContent = '请填写素材名。'; return; }
+          saveRefBtn.disabled = true;
+          const epoch = editEpoch;
+          try {
+            const nr = await ctx.invoke('upsert', [{
+              id: editingId || undefined, version: editingVersion || undefined,
+              category: curCat,
+              slot: curCat === 'outfits' ? slotSel.value : undefined,
+              name: nameIn.value.trim(),
+              aliases: aliasIn.value.trim() || undefined,
+              tags: tagIn.value.trim() || undefined,
+              appearance: appIn.value,
+              imageDataUrls: pendingDataUrls.length ? pendingDataUrls : undefined,
+              clearImages: clearImgChk.checked || undefined,
+            }]);
+            if (!alive) return;
+            if (epoch !== editEpoch) { refreshLibrary(); return; }
+            if (!nr?.ok) { refMsg.textContent = nr?.reason || '素材保存失败。'; return; }
+            const part = dressPart(nr.entry);
+            shelf = shelves.find(([, , parts]) => parts.includes(part))?.[0] || shelf;
+            resetRefForm();
+            formFold.open = false;
+            organize.open = false;
+            render(nr);
+            dressMsg.textContent = '已保存「' + nr.entry.name + '」，点选即可加入搭配。';
+          } catch {
+            if (epoch === editEpoch) refMsg.textContent = '保存未确认，请刷新后核对。';
+          } finally {
+            if (epoch === editEpoch) saveRefBtn.disabled = false;
+          }
+        });
 
-        pulseExt = bindLiveTicker(ctx, headerSlot, () => lastState, () => {
-          ctx.invoke('snapshot').then((s) => { if (alive) render(s); }).catch(() => {});
+        const refreshLibrary = () => {
+          const before = lastState;
+          ctx.invoke('snapshot').then(s => {
+            if (alive && before === lastState) render(s);
+            else if (alive) pulseExt();
+          }).catch(() => { if (alive) dressMsg.textContent = '刷新失败，请稍后重试。'; });
+        };
+        pulseExt = bindLiveTicker(ctx, headerSlot, () => lastState, refreshLibrary, {
+          active: () => subTab === 'library' && libSubTab === 'library_rules',
+          sync: fresh => {
+            if (!fresh.entries || !fresh.imageConfig) return;
+            const versions = state => JSON.stringify([state.entries?.map(e => e.version), state.dressingSets, state.imageConfig?.dressing]);
+            if (versions(lastState) === versions(fresh)) return;
+            Object.assign(lastState, { entries: fresh.entries, dressingSets: fresh.dressingSets, imageConfig: fresh.imageConfig });
+            drawDressing();
+          },
         });
 
         await ctx.invoke('snapshot').then((s) => { if (alive && mountGuard.isActive()) render(s); }).catch((e) => {

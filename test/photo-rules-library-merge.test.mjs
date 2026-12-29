@@ -641,8 +641,8 @@ test('复验返修R1：旧素材库入口指引清理，list_library 回执/工�
     assert.ok(photoTool && libTool);
     const res = await photoTool.handler({ action: 'list_library' });
     assert.ok(res.text.includes('本目录只读'));
-    assert.ok(res.text.includes('扩展 → 生图与素材 → 🎨 形象衣柜与提示词'), `list_library 回执应指向新胶囊：${res.text.split('\n').pop()}`);
-    assert.ok(res.text.includes('素材库区'));
+    assert.ok(res.text.includes('扩展 → 生图与素材 → 🎨 换装间与提示词'), `list_library 回执应指向新胶囊：${res.text.split('\n').pop()}`);
+    assert.ok(res.text.includes('换装间与提示词 → 整理'));
     for (const old of ['四分类素材库', '四分类参考素材库', '🧩 提示词规则']) {
       assert.equal(res.text.includes(old), false, `list_library 回执不得残留旧入口：${old}`);
     }
@@ -666,7 +666,7 @@ test('复验返修R1：旧素材库入口指引清理，list_library 回执/工�
       ['src/prompt-modules.ts', new URL('../src/prompt-modules.ts', import.meta.url)],
       ['describe.json', new URL('../describe.json', import.meta.url)],
       ['ENV_PROMPT.md', new URL('../ENV_PROMPT.md', import.meta.url)],
-      ['web/panel-3.15.4.js', new URL('../web/panel-3.15.4.js', import.meta.url)],
+      ['web/panel-3.16.0.js', new URL('../web/panel-3.16.0.js', import.meta.url)],
     ].map(([label, url]) => [label, readFileSync(url, 'utf8')]);
     for (const [label, text] of activeTexts) {
       assert.equal(text.includes('四分类'), false, `${label} 仍残留旧口径「四分类」`);
@@ -674,7 +674,7 @@ test('复验返修R1：旧素材库入口指引清理，list_library 回执/工�
       assert.equal(text.includes('🧩 提示词规则'), false, `${label} 仍残留旧入口「🧩 提示词规则」`);
       assert.equal(text.includes('🗂️ 四分类素材库'), false, `${label} 仍残留旧入口「🗂️ 四分类素材库」`);
     }
-    const panelText = activeTexts.find(([label]) => label === 'web/panel-3.15.4.js')[1];
+    const panelText = activeTexts.find(([label]) => label === 'web/panel-3.16.0.js')[1];
     assert.equal(panelText.includes('「扩展 → 生图与素材」将照片'), false, '照片墙引导应指向具体相册胶囊');
     assert.ok(panelText.includes('扩展 → 📷 生图与素材 → 🖼️ 相册与拍照'), '相册/拍照引导应采用新 3 胶囊口径');
     await w.stop();
@@ -771,7 +771,7 @@ test('判据3：无头 DOM 3 胶囊契约、旧值归一化、固定核心只读
     const doc = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const mod = await import(`../web/panel-3.15.4.js?merge=${Date.now()}`);
+    const mod = await import(`../web/panel-3.16.0.js?merge=${Date.now()}`);
     const panels = mod.default.panels;
 
     for (const legacyTab of ['refs', 'rules']) {
@@ -788,7 +788,7 @@ test('判据3：无头 DOM 3 胶囊契约、旧值归一化、固定核心只读
       assert.ok(tabsWrap, `${legacyTab}: 缺少 data-lib-tabs`);
       const tabBtns = walk(tabsWrap, (n) => n.tagName === 'BUTTON' && n.attrs && n.attrs['data-sub-tab'] !== undefined);
       assert.deepEqual(tabBtns.map((b) => b.attrs['data-sub-tab']), ['settings', 'library_rules', 'album']);
-      assert.deepEqual(tabBtns.map((b) => b.textContent), ['⚙️ 生图设置', '🎨 形象衣柜与提示词', '🖼️ 相册与拍照']);
+      assert.deepEqual(tabBtns.map((b) => b.textContent), ['⚙️ 生图设置', '🎨 换装间与提示词', '🖼️ 相册与拍照']);
       const active = tabBtns.filter((b) => b.attrs['data-on'] === '1');
       assert.equal(active.length, 1, `${legacyTab}: 应恰有 1 个激活胶囊`);
       assert.equal(active[0].attrs['data-sub-tab'], 'library_rules', `${legacyTab}: 旧 initialSubTab 应归一化到 library_rules`);
