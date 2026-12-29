@@ -175,6 +175,28 @@ test('已取得公示时直接确认小店直减，不能报旧水位；拒单�
   }
 })
 
+test('空账本只在同城授权且尚待首读时提示面板复看，不占位，不发起同步',async t=>{
+  const {w,h,auth}=await mock(t);
+  const snapshot=()=>w.panelSnapshot(new Date(T));
+  const hasCard=()=>snapshot().uiV2.modSlotCards.some(c=>c.modId==='life.mayor');
+  delete w.state.mayorFeed;
+  assert.equal(snapshot().awaitingBoard,true);
+  assert.equal(hasCard(),false);
+  assert.deepEqual(h.calls,[]);
+  w.cfg.enabled=false;
+  assert.equal(snapshot().awaitingBoard,false);
+  w.cfg.enabled=true;w.hubAuth=undefined;
+  assert.equal(snapshot().awaitingBoard,false);
+  w.hubAuth=auth;h.old=true;
+  await w.syncMayor(auth,true);
+  assert.equal(snapshot().awaitingBoard,false);
+  assert.equal(hasCard(),false);
+  h.old=false;
+  await w.syncMayor(auth,true);
+  assert.equal(snapshot().awaitingBoard,false);
+  assert.equal(hasCard(),true);
+})
+
 test('MY-05/06 以分校验零额、缺项、实付、活动实例、绑定与熟客条互斥',()=>{
   for(const [price,save] of [[9,0],[10,1],[19,1],[20,2],[50,2],[20,1]]){
     const q={...quote({targetKind:'listing',targetId:'lst_a',qty:1,benefit:'rebate'}),unitPrice:price,originalAmount:price,rebateAmount:save,paidAmount:price-save};

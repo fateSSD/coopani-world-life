@@ -32742,7 +32742,10 @@ export class LifeWorld implements World {
     const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, workshop);
     const strictHomePanel = this.isStrictlyAtHome(j);
     const issue=this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服';
-    const mayor = mayorView(issue ? undefined : this.mayorFeed(),now.getTime(),issue,false,this.pendingTownAd(),this.pendingTownBuy());
+    const townFeed=issue ? undefined : this.mayorFeed();
+    const mayor = mayorView(townFeed,now.getTime(),issue,false,this.pendingTownAd(),this.pendingTownBuy());
+    const awaitingBoard=!issue && !townFeed?.board && !townFeed?.failure && !!this.hubAuth?.token &&
+      !this.hubAuthError && !this.heritageStopped && !('enabled' in this.cfg && this.cfg.enabled===false);
     const careerBoard = this.cfg.dlcCareerAcademyEnabled ? buildCareerBoard(this.state, now, this.careerOptions(workshop)) : undefined;
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',
@@ -32932,7 +32935,7 @@ export class LifeWorld implements World {
           since: this.state.money.since,
           whaleBalance: this.isHubMode() && this.bankInfo ? this.bankInfo.balance : null,
         },
-        noticeBoard, mayor:mayor.panel, townRead:++this.townRead, heritage:this.heritagePanel(now,j),
+        noticeBoard, mayor:mayor.panel, awaitingBoard, townRead:++this.townRead, heritage:this.heritagePanel(now,j),
         ledgerView,
         whaleLedgerView,
         knowledgeSystem: s.knowledgeSystem,
