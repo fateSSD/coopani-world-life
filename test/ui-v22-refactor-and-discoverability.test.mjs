@@ -13,10 +13,10 @@ import { weeklyVenueSchedule } from '../src/hobbies-comp.ts';
 import { barometerCard } from '../src/whale.ts';
 import { buildPartyOverviewSlotCard } from '../src/party.ts';
 import { buildUiSnapshotV2 } from '../src/ui-v2.ts';
-import panelMod, { HELP_TOPICS } from '../web/panel-3.16.0.js';
+import panelMod, { HELP_TOPICS } from '../web/panel-3.16.1.js';
 
 const { panels } = panelMod;
-const panelSrc = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url), 'utf8');
+const panelSrc = readFileSync(new URL('../web/panel-3.16.1.js', import.meta.url), 'utf8');
 const FORBIDDEN = /她|\b(she|her|hers)\b|芦花塘|\u{1FA99}/iu;
 
 function makeDom() {
@@ -341,6 +341,9 @@ test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚
     assert.ok(txt.length > 20 && txt.length <= 180, `备忘长度须 <= 180 字，实际 ${txt.length}`);
     assert.doesNotMatch(txt, FORBIDDEN);
     assert.match(txt, /换装间.*图纸.*私房膳谱/);
+    assert.match(txt, /合租仍限原双方，拍赠礼照不会送出实物/);
+    assert.match(HELP_TOPICS.home_overview.how.join(''), /加入多人客厅不会自动加入合租/);
+    assert.match(HELP_TOPICS.home_travel_corner.how.join(''), /拍照不会送出实物/);
     assert.doesNotMatch(txt, /职业学院/);
     assert.ok(txt.includes('life_cook') && txt.includes('life_move') && txt.includes('life_social'));
     // 二次调用不再刷屏

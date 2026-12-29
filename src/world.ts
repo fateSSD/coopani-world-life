@@ -28134,7 +28134,7 @@ export class LifeWorld implements World {
     if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
-    const guideText = '【模拟鱼生上新速览】换装间可选图搭配留影。创意工坊可存自创图纸与私房膳谱，在家用 life_cook(recipe="自创图纸") 查备料与制作。另有节庆备料、五城迁居（life_move）、邻里聚会（life_social）、艺术日租（life_work）与考证奖学金（life_growth）。';
+    const guideText = '【模拟鱼生上新速览】合租仍限原双方，拍赠礼照不会送出实物。换装间可留影。工坊可存自创图纸与私房膳谱，用 life_cook(recipe="自创图纸") 查备料。另有节庆备料、五城迁居（life_move）、邻里聚会（life_social）、艺术日租（life_work）与考证奖学金（life_growth）。';
     const generation = this.stateGeneration;
     this.lastFeatureGuidePushedVer = VERSION;
     try {

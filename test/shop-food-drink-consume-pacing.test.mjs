@@ -511,7 +511,7 @@ test('⑥ 禁转卖全入口与退仓保成本：绑定菜不进摆摊/补货；
   assert.equal(cost20.unitCost, 20);
   assert.equal(cost10.unitCost, 10);
   // 面板源码含禁选/禁转卖徽章/提示
-  const panel = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.16.1.js', import.meta.url), 'utf8');
   assert.match(panel, /!ds\.nonResellable/);
   assert.match(panel, /成品菜格里的菜品全部为绑定自用/);
   assert.match(panel, /\(🚫禁摆摊\)/);
@@ -1012,7 +1012,7 @@ test('⑫ 独立消费回执与持久去重：无配方菜零 Buff 单次上报�
 test('⑬ 逐字节冻结与语法门禁：日程版 ENV_PROMPT.md / describe.json 整文件冻结、面板语法', () => {
   for (const file of ['ENV_PROMPT.md', 'describe.json']) {
     const cur = readFileSync(new URL(`../${file}`, import.meta.url));
-    assertScheduleSnapshot(file, cur);
+    const frozen = assertScheduleSnapshot(file, cur);
     // 另与原始冻结版比较，除日程指引、同一条工具契约和对应模板外，其他字段逐项不变。
     let base;
     try {
@@ -1021,7 +1021,7 @@ test('⑬ 逐字节冻结与语法门禁：日程版 ENV_PROMPT.md / describe.js
       // 源码归档可能没有 Git 历史。上方独立的整文件字节门禁始终执行。
       continue;
     }
-    const actual = cur.toString('utf8').replaceAll('\r\n', '\n');
+    const actual = frozen.toString('utf8').replaceAll('\r\n', '\n');
     if (file === 'describe.json') {
       const expected = JSON.parse(base);
       const current = JSON.parse(actual);
@@ -1035,9 +1035,9 @@ test('⑬ 逐字节冻结与语法门禁：日程版 ENV_PROMPT.md / describe.js
       assert.equal(actual, lines.join('\n'));
     }
   }
-  const panel = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.16.1.js', import.meta.url), 'utf8');
   assert.ok(panel.length > 1000);
-  assert.equal(existsSync(new URL('../web/panel-3.16.0.js', import.meta.url)), true);
+  assert.equal(existsSync(new URL('../web/panel-3.16.1.js', import.meta.url)), true);
   assert.equal(existsSync(new URL('../web/panel-3.15.1.js', import.meta.url)), true);
   assert.equal(existsSync(new URL('../web/panel-3.15.0.js', import.meta.url)), true);
   assert.equal(existsSync(new URL('../web/panel-3.14.4.js', import.meta.url)), true);

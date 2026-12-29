@@ -341,6 +341,7 @@ test('判据2-C：赠礼合照（占键落盘先于生图、单趟 1 张、共�
     assert.equal(photos.length, 1);
     const item = world.state.specialties.find((x) => x.id === 'inst-gift-1');
     assert.equal(item.giftedPhotoId, photos[0].id, '成功按 instanceId 回绑 giftedPhotoId');
+    assert.equal(item.charges, 1, '赠礼合照不会扣减纪念品');
     const evs = host.pushed.filter((e) => e.type === 'life.photo');
     assert.equal(evs.length, 1, '只推送唯一一条带图赠礼事件，不重复广播');
     assert.equal(evs[0].blobs.length, 1);
