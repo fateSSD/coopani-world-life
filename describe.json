@@ -268,7 +268,7 @@
     },
     {
       "name": "life_buy",
-      "description": "早晚市/摊(stall)/跨城小店(shop)买货；ad_board/taste/claim_coupon见action；同名加shop_id。",
+      "description": "选货即买。特产buy_specialty买/use_specialty用，空参只查",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -287,7 +287,7 @@
           },
           "stall_id": {
             "type": "string",
-            "description": "摊位/委托/小店商品 id、菜名、店名或特产名。"
+            "description": "source=stall填lst_…/委托号。特产目录号/全名，使用可填背包实例号"
           },
           "source": {
             "type": "string",
@@ -296,7 +296,7 @@
               "shop",
               "market"
             ],
-            "description": "摊/小店/早市"
+            "description": "摊/店/本地"
           },
           "stallId": {
             "type": "string",
@@ -304,7 +304,7 @@
           },
           "itemId": {
             "type": "string",
-            "description": "早晚市商品名。"
+            "description": "早晚市全名，source=shop填shi_…"
           },
           "quantity": {
             "type": "integer",
@@ -318,7 +318,7 @@
           },
           "fromAdId": {
             "type": "string",
-            "description": "招贴编号。"
+            "description": "招贴归因"
           },
           "use_now": {
             "type": "boolean",

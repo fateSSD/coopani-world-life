@@ -183,3 +183,172 @@ test('两件装备不能因重复编号卸下一件，明确替换与清空照�
   await equip([]);
   assert.equal(w.state.dlcCareer.tools.equippedByMajor.craft?.length ?? 0, 0);
 });
+
+test('特产包只查不耗，多种书签按实例选，倒序也不能默选', async t => {
+  const { w, call } = await fixture(t);
+  const buy = stall_id => call('buy', { action: 'buy_specialty', stall_id });
+  const use = (stall_id, args) => call('buy', { action: 'use_specialty', stall_id, ...args });
+  const held = () => structuredClone([w.state.specialties, w.state.vitals, w.state.activity, w.state.moodlets, w.state.money]);
+  await buy('lz_bridge_mark');
+  await buy('lanzhou_pottery_mark');
+  for (const reverse of [false, true]) {
+    if (reverse) w.state.specialties.reverse();
+    const before = held();
+    for (const pick of [undefined, '书签', '查看黄河铁桥木刻书签', '没有这件']) {
+      const text = await use(pick);
+      assert.deepEqual(held(), before, String(pick));
+      assert.match(text, /未使用/);
+      for (const item of w.state.specialties) {
+        assert.ok(text.includes(item.name) && text.includes(item.catalogId));
+        assert.ok(text.includes('life_buy(action="use_specialty",stall_id="' + item.id + '")'));
+      }
+    }
+    for (const args of [{ itemId: 'lz_bridge_mark' }, { source: 'market' }, { quantity: 2 }, { quantity: 0 }, { quantity: '1' }]) {
+      await use('马家窑彩陶纹书签', args);
+      assert.deepEqual(held(), before);
+    }
+  }
+  const bridge = w.state.specialties.find(b => b.catalogId === 'lz_bridge_mark');
+  assert.match(await use(bridge.id), /黄河铁桥木刻书签/);
+  assert.deepEqual(w.state.specialties.map(b => b.catalogId), ['lanzhou_pottery_mark']);
+  assert.match(await use('书签'), /马家窑彩陶纹书签/);
+  assert.equal(w.state.specialties.length, 0);
+  assert.match(await use('书签'), /未使用/);
+  assert.equal(w.state.money.ownCash, 1964);
+});
+
+test('特产目录号、完整名与库存一致，等价多份只启用一次，售罄不再发放效果', async t => {
+  const { w, call } = await fixture(t);
+  const use = stall_id => call('buy', { action: 'use_specialty', stall_id });
+  for (let i = 0; i < 2; i++) await call('buy', { action: 'buy_specialty', stall_id: 'lz_sanpaotai' });
+  const tea = w.state.specialties[0];
+  assert.equal(tea.charges, 2);
+  assert.match(await use('lz_sanpaotai'), /盖碗三泡台料包.*还剩 1 次/);
+  assert.equal(w.state.specialties[0].charges, 1);
+  assert.equal(w.state.activity.minutes, 5);
+  const pending = structuredClone(w.state.activity);
+  await use(tea.id);
+  assert.deepEqual(w.state.activity, pending);
+  assert.equal(w.state.specialties[0].charges, 1);
+  w.opts.now = () => new Date('2026-12-20T10:06:00+08:00');
+  assert.match(await use('盖碗三泡台料包'), /这份刚好用完了/);
+  w.opts.now = () => new Date('2026-12-20T10:12:00+08:00');
+  assert.match(await use('lz_sanpaotai'), /未使用.*盖碗三泡台料包/);
+  assert.equal(w.state.specialties.length, 0);
+  assert.ok(!w.state.activity);
+  assert.equal(w.state.money.ownCash, 1956);
+});
+
+test('旧特产不可按片段推导目录或效果，同名异物、锁柜与缺货均不误耗', async t => {
+  const { w, call } = await fixture(t);
+  const use = stall_id => call('buy', { action: 'use_specialty', stall_id });
+  const old = { name: '黄河铁桥木刻书签', city: '兰州', category: 'souvenir', charges: 1 };
+  w.state.specialties = [
+    { ...old, id: 'left' }, { ...old, id: 'other', city: '北京', catalogId: 'lz_bridge_mark' },
+    { ...old, id: 'locked', lockedInCabinet: true }, { ...old, id: 'empty', charges: 0 },
+    { ...old, id: 'unknown', name: '泡台' },
+  ];
+  const before = structuredClone(w.state.specialties);
+  const text = await use(old.name);
+  assert.match(text, /left/);
+  assert.match(text, /other/);
+  assert.doesNotMatch(text, /locked|empty/);
+  for (const q of ['locked', 'empty', 'lz_sanpaotai']) assert.match(await use(q), /未使用/);
+  assert.deepEqual(w.state.specialties, before);
+  assert.match(await use('lz_bridge_mark'), /娱乐\+8/);
+  assert.ok(w.state.specialties.some(b => b.id === 'other'));
+  assert.match(await use('lz_bridge_mark'), /未使用/);
+  assert.match(await use('other'), /享用了/);
+  assert.match(await use('unknown'), /享用了/);
+  assert.ok(!w.state.activity, '未知旧物不能借用三泡台效果');
+  assert.equal(w.state.specialties[0].id, 'locked');
+});
+
+test('储物篮只纳入真实的双用特产，和随身包一起消歧，蜂蜜不冒充花酱', async t => {
+  const { w, call } = await fixture(t);
+  const use = stall_id => call('buy', { action: 'use_specialty', stall_id });
+  await call('buy', { action: 'buy_specialty', stall_id: 'lz_rose_jam' });
+  const jam = w.state.pantry.find(p => p.itemId === 'honey' && p.name === '苦水玫瑰花酱');
+  w.state.pantry.unshift({ ...jam, name: '蜂蜜', id: 'plain' });
+  w.state.specialties = [{ id: 'other', name: '玫瑰木书签', category: 'souvenir', city: '兰州', charges: 1 }];
+  const before = structuredClone(w.state.pantry);
+  const text = await use('玫瑰');
+  assert.match(text, /未使用/);
+  assert.ok(text.includes(jam.id) && text.includes('other') && !text.includes('plain'));
+  assert.deepEqual(w.state.pantry, before);
+  assert.match(await use(jam.id), /苦水玫瑰花酱/);
+  assert.ok(!w.state.pantry.some(p => p.id === jam.id));
+  assert.ok(w.state.pantry.some(p => p.id === 'plain' && p.qty === 1));
+  assert.equal(w.state.specialties[0].charges, 1);
+});
+
+test('相同目录分堆时等价件可单用，不同绑定须选实例，完整名优先于简称', async t => {
+  const { w, call } = await fixture(t);
+  const use = stall_id => call('buy', { action: 'use_specialty', stall_id });
+  const row = { name: '黄河铁桥木刻书签', city: '兰州', category: 'souvenir', catalogId: 'lz_bridge_mark', charges: 1 };
+  w.state.specialties = [
+    { ...row, id: 'a' }, { ...row, id: 'b' },
+    { ...row, id: 'c', name: '黄河铁桥木刻书签盒', catalogId: 'unknown' },
+  ];
+  assert.match(await use(row.name), /娱乐\+8/);
+  assert.equal(w.state.specialties.length, 2);
+  w.state.specialties.push({ ...row, id: 'd', nonResellable: true });
+  assert.match(await use(row.catalogId), /未使用.*实例号/);
+  assert.equal(w.state.specialties.length, 3);
+  assert.match(await use('d'), /娱乐\+8/);
+  assert.ok(!w.state.specialties.some(b => b.id === 'd'));
+  assert.ok(w.state.specialties.some(b => b.id === 'c'));
+});
+
+test('早晚市与摊店编号冲突直接纠错，不误报未联网', async t => {
+  const { w, call } = await fixture(t);
+  const cash = w.state.money.cash;
+  for (const key of ['stall_id', 'stallId', 'itemId']) {
+    const r = await call('buy', { source: 'market', [key]: 'lst_demoroute' });
+    assert.match(r, /来源冲突.*未购买/);
+    assert.doesNotMatch(r, /没配置/);
+    assert.ok(r.includes('life_buy(source="stall",stall_id="lst_demoroute")'));
+  }
+  assert.match(await call('buy', { source: 'market', stall_id: 'err_demoroute' }), /来源冲突.*委托/);
+  assert.match(await call('buy', { source: 'stall', itemId: 'shi_demo' }), /来源冲突.*source="shop",itemId="shi_demo"/);
+  assert.equal(w.state.money.cash, cash);
+});
+
+test('货架和特产回执给出可执行的查包与使用方法', async t => {
+  const { w, call } = await fixture(t);
+  const first = await call('buy', { action: 'buy_specialty', stall_id: 'lz_bridge_mark' });
+  assert.ok(first.includes('life_buy(action="use_specialty",stall_id="lz_bridge_mark")'));
+  const shelf = await call('buy', {});
+  assert.ok(shelf.includes('life_buy(action="use_specialty")') && shelf.includes(w.state.specialties[0].id));
+  assert.match(await call('buy', { action: 'buy_specialty', stall_id: 'lz_lily_dry' }), /原料.*不能直接/);
+});
+
+test('购买工具的可见参数说明摊店和特产的实际编号', async t => {
+  const { w } = await fixture(t);
+  const { description, parameters } = w.tools().find(x => x.name === 'life_buy');
+  assert.match(description, /buy_specialty.*use_specialty/);
+  assert.match(parameters.properties.itemId.description, /早晚市.*source=shop.*shi_/);
+  assert.match(parameters.properties.stall_id.description, /source=stall.*lst_.*目录号.*全名.*实例号/);
+  assert.match(parameters.properties.fromAdId.description, /归因/);
+});
+
+test('旧实例号空缺或碰上别件的目录号时，提示中的全名可直接使用', async t => {
+  const { w, call } = await fixture(t);
+  const use = stall_id => call('buy', { action: 'use_specialty', stall_id });
+  const row = { city: '兰州', category: 'souvenir', charges: 1 };
+  w.state.specialties = [
+    { ...row, id: '', name: '黄河铁桥木刻书签', catalogId: 'lz_bridge_mark' },
+    { ...row, id: 'lz_bridge_mark', name: '马家窑彩陶纹书签', catalogId: 'lanzhou_pottery_mark' },
+  ];
+  const before = structuredClone(w.state.specialties);
+  for (const pick of ['书签', 'lz_bridge_mark']) {
+    const text = await use(pick);
+    assert.deepEqual(w.state.specialties, before);
+    assert.doesNotMatch(text, /stall_id="(?:lz_bridge_mark)?"/);
+    for (const { name } of before) assert.ok(text.includes('life_buy(action="use_specialty",stall_id="' + name + '")'));
+  }
+  assert.match(await use(before[0].name), /娱乐\+8/);
+  assert.match(await use('lz_bridge_mark'), /未使用/);
+  assert.equal(w.state.specialties[0].name, before[1].name);
+  assert.match(await use(before[1].name), /娱乐\+8/);
+});

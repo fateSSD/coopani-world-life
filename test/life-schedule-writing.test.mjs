@@ -8,7 +8,7 @@ import { creditWallet } from '../src/wallet.ts';
 import { herLocalMoment, readJourney } from '../src/bridge.ts';
 import { emptySchedule, recordCompletedActivity, scheduleFocus } from '../src/schedule.ts';
 import { StateStore } from '../src/state.ts';
-import { applyGrowthCopy, assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
+import { applyBuyCopy, applyGrowthCopy, assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
 
 function fixture(t, at = new Date(2026, 11, 27, 10)) {
   const dataDir = mkdtempSync(join(tmpdir(), 'life-schedule-write-'));
@@ -40,7 +40,7 @@ const rejected = (res, reason) => {
   assert.doesNotMatch(res.text, /已写入/);
 };
 
-test('赠礼照的静态说明与界面一致，日程快照仅另更新次卡指引', (t) => {
+test('赠礼照的静态说明与界面一致，日程快照仅另更新次卡和市场指引', (t) => {
   const { w } = fixture(t);
   const key = 'worlds.life.autoSouvenirGiftPhoto';
   const setting = w.webUi().config.find(group => group.id === 'life.main').schema.properties[key];
@@ -49,7 +49,8 @@ test('赠礼照的静态说明与界面一致，日程快照仅另更新次卡�
   const lf = readFileSync(new URL('../describe.json', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   for (const text of [lf, lf.replaceAll('\n', '\r\n')]) {
     const old = assertScheduleSnapshot('describe.json', Buffer.from(text));
-    const expected = JSON.parse(applyGrowthCopy(old.toString('utf8')));
+    const expected = JSON.parse(applyBuyCopy(applyGrowthCopy(old.toString('utf8'))));
+    assert.throws(() => assertScheduleSnapshot('describe.json', Buffer.from(applyBuyCopy(text, true))));
     expected.config[key].description = setting.description;
     assert.deepEqual(JSON.parse(text), expected);
     assert.throws(() => assertScheduleSnapshot('describe.json', old));

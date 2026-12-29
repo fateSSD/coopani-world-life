@@ -10594,42 +10594,65 @@ export function applyUseSpecialty(
   extraSpecialties?: readonly SpecialtyDef[],
   wakeHm?: string,
 ): UseSpecialtyResult {
-  if (isBusy(state, now, { allowDutyBreak: true })) {
+  if (what && isBusy(state, now, { allowDutyBreak: true })) {
     return { ok: false, reason: busyRefusal(state, now, '享用特产', wakeHm ? { wakeHm } : undefined) };
   }
   const allBag = state.specialties ?? [];
-  const bag = allBag.filter((b) => !b.lockedInCabinet);
+  const catalog = extraSpecialties?.length ? [...CITY_SPECIALTIES, ...extraSpecialties] : CITY_SPECIALTIES;
+  const held: { item: SpecialtyBagItem | PantryItem; spec?: SpecialtyDef }[] = [];
+  for (const item of allBag) {
+    if (item.lockedInCabinet || !(item.charges > 0)) continue;
+    // 老档的 catalogId 可能是按同名首项补的，不能仅凭它认领目录和效果。
+    const defs = catalog.filter(d => d.name === item.name && d.category === item.category
+      && (d.city === '通用' || normalizeCityName(d.city) === normalizeCityName(item.city))
+      && (!item.catalogId || item.catalogId === d.id));
+    const spec = defs.length === 1 ? defs[0] : undefined;
+    if (spec?.useMode !== 'pantry') held.push({ item, spec });
+  }
+  for (const item of state.pantry ?? []) {
+    if (!(item.qty > 0)) continue;
+    // 双用特产与普通原料可共用原料号（如花酱与蜂蜜），必须核对实物名称。
+    const defs = catalog.filter(d => d.useMode === 'snack_or_pantry' && d.name === item.name
+      && (!item.itemId || item.itemId === d.pantryId));
+    if (defs.length === 1) held.push({ item, spec: defs[0] });
+  }
   const q = String(what || '').trim();
-  const hit = !q
-    ? bag[0]
-    : (bag.find((b) => b.id === q || b.name === q) ?? bag.find((b) => b.name.includes(q) || q.includes(b.name)));
-  let pantryHit: PantryItem | undefined;
-  let spec = hit ? (findSpecialty(hit.id, undefined, extraSpecialties) ?? findSpecialty(hit.name, undefined, extraSpecialties)) : null;
-
-  if (!hit) {
-    const mergedSpecs = extraSpecialties?.length ? [...CITY_SPECIALTIES, ...extraSpecialties] : CITY_SPECIALTIES;
-    const dualPantry = (state.pantry ?? []).filter((p) => {
-      if (p.qty <= 0) return false;
-      const sDef = findSpecialty(p.name, undefined, extraSpecialties) ?? mergedSpecs.find((x) => x.pantryId === p.itemId && x.useMode === 'snack_or_pantry');
-      return Boolean(sDef && sDef.useMode === 'snack_or_pantry');
+  const code = q.toLowerCase();
+  const exactFor = (key: string) => held.filter(({ item, spec }) => item.id === key || item.name === key
+    || spec?.id.toLowerCase() === key.toLowerCase() || ('qty' in item && item.itemId === key));
+  const exact = exactFor(q);
+  const known = catalog.filter(d => d.id.toLowerCase() === code || d.name === q);
+  const matches = !q ? [] : exact.length || known.length ? exact : held.filter(({ item }) => item.name.includes(q));
+  // 与入库合堆条件对齐，绑定、出行归属或品质不同的批次须由实例号选择。
+  const batch = ({ item, spec }: typeof held[number]) => JSON.stringify([
+    spec?.id ?? item.id, item.name, !!item.unverifiedBatch, !!item.nonResellable,
+    'charges' in item ? ['bag', item.category, item.city, item.tripId, item.giftedPhotoId]
+      : ['pantry', item.itemId, item.origin, item.fromSeller, item.unitCost, item.quality],
+  ]);
+  // 旧实例号有时与另一件的目录号重合，回执给出的选择也须通过同一校验。
+  const isUnambiguous = (key: string, rows: typeof held) => rows.length > 0
+    && (rows.length === 1 || (rows.every(r => r.spec) && new Set(rows.map(batch)).size === 1))
+    && !catalog.some(d => d.id.toLowerCase() === key.toLowerCase() && d !== rows[0].spec);
+  if (!isUnambiguous(q, matches)) {
+    const why = !q ? '仅查看持有的特产' : matches.length ? `「${q}」有歧义，请按以下提示选择`
+      : known.length === 1 && known[0].useMode === 'pantry' ? `「${known[0].name}」是储物篮原料，不能直接享用`
+      : `没有可用的「${known.length === 1 ? known[0].name : q}」`;
+    const rows = (matches.length ? matches : held).map(({ item, spec }) => {
+      const count = 'charges' in item ? item.charges : item.qty;
+      const label = spec ? `，目录号 ${spec.id}` : '';
+      const key = [item.id, item.name, spec?.id].find(k => k && k === k.trim() && isUnambiguous(k, exactFor(k)));
+      const how = key === item.id ? '实例号' : key === item.name ? '全名' : '目录号';
+      const hint = key ? `用${how} life_buy(action="use_specialty",stall_id=${JSON.stringify(key)})` : '缺少可区分的编号或全名，暂不能选择';
+      return `「${item.name}」×${count}（${'charges' in item ? item.city : '储物篮'}${label}），${hint}`;
     });
-    pantryHit = !q
-      ? dualPantry[0]
-      : (dualPantry.find((p) => p.itemId === q || p.name === q) ?? dualPantry.find((p) => p.name.includes(q) || q.includes(p.name)));
-    if (pantryHit) {
-      spec = findSpecialty(pantryHit.name, undefined, extraSpecialties) ?? mergedSpecs.find((x) => x.pantryId === pantryHit!.itemId && x.useMode === 'snack_or_pantry') ?? null;
-    }
+    return { ok: false, reason: `未使用。${why}。` + (rows.length ? rows.join('；') : '可用特产为 0，查在售用 life_buy(action="buy_specialty")。') };
   }
+  const { item, spec } = matches[0];
+  const hit = 'charges' in item ? item : undefined;
+  const pantryHit = 'qty' in item ? item : undefined;
 
-  if (!hit && !pantryHit) {
-    if (!bag.length) {
-      return { ok: false, reason: '随身背包里眼下没有拆封或囤着的城市特产。' };
-    }
-    return { ok: false, reason: `背包里没找到「${q}」，眼下有：${bag.map((b) => `${b.name}×${b.charges}`).join('、')}。` };
-  }
-
-  const itemId = hit?.id ?? spec?.id ?? pantryHit!.itemId;
-  const itemName = hit?.name ?? pantryHit!.name;
+  const itemId = hit?.id ?? spec?.id ?? item.id;
+  const itemName = item.name;
   const isCollect = spec?.useMode === 'collect_or_stall';
   const isConsumable = !isCollect && Boolean(spec && (spec.useMode === 'snack' || spec.useMode === 'drink' || spec.useMode === 'snack_or_pantry'));
   if (!isConsumable && isBusy(state, now, { allowDutyBreak: true })) {

@@ -22141,10 +22141,19 @@ export class LifeWorld implements World {
         const source = args?.source;
         const shopIdArg = String(args?.shop_id ?? args?.shopId ?? '').trim() || undefined;
         const pick = String(source === 'market'
-          ? args?.itemId ?? args?.stall_id ?? ''
+          ? args?.itemId ?? args?.stall_id ?? args?.stallId ?? ''
           : args?.stallId ?? args?.stall_id ?? args?.itemId ?? (source === 'shop' ? (args?.item ?? '') : '')).trim();
         if (source !== undefined && !['market', 'shop', 'stall'].includes(source)) return { text: '未购买。source 只能是 market / shop / stall，空参 life_buy() 查市场。' };
-        const wantsShop = source === 'shop' || requested === 'shop' || shopIdArg || /^sh[pi]_/i.test(pick);
+        if (action === 'market' && source && source !== 'stall' && /^lst_[a-z0-9_-]+$/i.test(pick)) {
+          return { text: '来源冲突，未购买。lst_ 是摊货号，确认购买用 life_buy(source="stall",stall_id=' + JSON.stringify(pick) + ')。早晚市用 source="market" 和 itemId=商品全名。' };
+        }
+        if (action === 'market' && source && source !== 'shop' && /^shi_[a-z0-9_-]+$/i.test(pick)) {
+          return { text: '来源冲突，未购买。shi_ 是小店商品号，确认购买用 life_buy(source="shop",itemId=' + JSON.stringify(pick) + ')。' };
+        }
+        if (source === 'market' && (looksLikeRemoteOrErrandPick(pick) || /^(lst|err)_/i.test(pick))) {
+          return { text: '来源冲突，未购买。market 只用早晚市商品名。摊位或委托编号请用 life_buy() 核对，买摊货用 life_buy(source="stall",stall_id="完整摊货号")。' };
+        }
+        const wantsShop = source === 'shop' || requested === 'shop' || shopIdArg || (action === 'market' && /^sh[pi]_/i.test(pick));
         if ((wantsShop && (source && source !== 'shop' || /^(lst|err)_/i.test(pick) || action !== 'market'))
           || (requested === 'shop' && !source && !shopIdArg && pick && !/^sh[pi]_/.test(pick))
           || (source && action !== 'market')
@@ -22215,10 +22224,12 @@ export class LifeWorld implements World {
           }
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
+          const next = sr.spec!.useMode === 'pantry' ? '这是原料，不能直接享用。'
+            : '使用可传 life_buy(action="use_specialty",stall_id=' + JSON.stringify(sr.spec!.id) + ')。';
           const placeDesc = sr.intoPantry ? '已收入储物篮做原料' : `共 ${sr.chargesAdded} 次可用，已收进随身特产包`;
           const knowTxt = sr.knowGained ? `，初识见识 +${sr.knowGained}` : '';
           return {
-            text: `在${sr.spec!.city}特产铺买下了「${sr.spec!.name}」（${sr.paid} 元，${placeDesc}${knowTxt}），手上剩 ${Math.round(sr.cash)} 元。`,
+            text: `在${sr.spec!.city}特产铺买下了「${sr.spec!.name}」（${sr.paid} 元，${placeDesc}${knowTxt}），手上剩 ${Math.round(sr.cash)} 元。${next}`,
           };
         }
 
@@ -22361,7 +22372,9 @@ export class LifeWorld implements World {
           const winTxt = s.streetWindow ? `此刻「${s.streetWindow.place}${s.streetWindow.label}」开着（${s.streetWindow.hint}）。` : '';
           const specList = specialtiesForCity(settledCity, undefined, wsCat.specialties);
           const specHint = specList.length ? `\n${settledCity}特产铺（传 action="buy_specialty" 和 stall_id=特产编号）：${specList.map((sp) => `${sp.name}(${sp.price}元/${sp.charges ?? 1}次·${sp.id})`).join('、')}。` : '';
-          const bagHint = (this.state.specialties ?? []).length ? `\n随身特产包：${this.state.specialties!.map((b) => `${b.name}×${b.charges}`).join('、')}。` : '';
+          const bag = (this.state.specialties ?? []).filter(b => b.charges > 0 && !b.lockedInCabinet);
+          const bagHint = '\n用 life_buy(action="use_specialty") 查可用特产及实例号（含储物篮双用特产）。'
+            + (bag.length ? `随身特产包：${bag.map(b => `${b.name}×${b.charges}（${b.id}）`).join('、')}。` : '');
           const boardTxt = this.townBulletin.length ? `\n街口黑板报：${this.townBulletin.slice(0, 3).join('；')}` : '';
           const stalls = remote.stalls.map(st => this.decorateStallForUi(st, mergedUi.workbenches, mergedUi.dishes));
           const free = NEIGHBOR_COLLECTION_MAX_SLOTS - (this.state.homeDecor?.neighborCollection ?? []).filter(Boolean).length;
@@ -22380,7 +22393,7 @@ export class LifeWorld implements World {
               ? '\n（接同城邻里代管委托可把委托编号传给 life_estate 的 action="accept_errand"，或直接传给 life_buy 的 stall_id，不扣钱、干完领工钱。）'
               : '';
             return {
-              text: this.withStreetAdDigest(`${mayorNote}${winTxt}鱼市街今天摆出来的摊位与邻里委托（买摊货涨社交与好心情；接本城农牧代管委托可挣零花钱）：${stalls.map((st) => {
+              text: this.withStreetAdDigest(`${mayorNote}${winTxt}鱼市街今天摆出来的摊位与邻里委托（买摊货用 life_buy(source="stall",stall_id="摊货编号")，涨社交与好心情；接本城农牧代管委托可挣零花钱）：${stalls.map((st) => {
                 if (st.kind === 'errand') {
                   const mins = st.estMinutes ?? parseErrandMinutes(st.item);
                   const selfTag = (this.isMyPostedErrandId(st.id) || st.isMine) ? '，你发的·不可自接' : '';

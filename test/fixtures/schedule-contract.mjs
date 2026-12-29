@@ -34,8 +34,22 @@ const growthCopy = [
   ["研修班次卡档位。","旧次卡搭配domain。"],
   ["在读课程id。","次卡报名/上课填编号或中文全名。"],
 ];
+// life_buy 仅替换以下指引。新旧整文件均锁字节摘要，保留原次卡和日程链。
+const buyCopy = [
+  ["早晚市/摊(stall)/跨城小店(shop)买货；ad_board/taste/claim_coupon见action；同名加shop_id。","选货即买。特产buy_specialty买/use_specialty用，空参只查"],
+  ["摊位/委托/小店商品 id、菜名、店名或特产名。","source=stall填lst_…/委托号。特产目录号/全名，使用可填背包实例号"],
+  ["早晚市商品名。","早晚市全名，source=shop填shi_…"],
+  ["招贴编号。","招贴归因"],
+  ["摊/小店/早市","摊/店/本地"],
+];
 export function applyGrowthCopy(text, revert = false) {
-  for (const [old, current] of growthCopy) {
+  return applyCopy(text, growthCopy, revert);
+}
+export function applyBuyCopy(text, revert = false) {
+  return applyCopy(text, buyCopy, revert);
+}
+function applyCopy(text, copy, revert) {
+  for (const [old, current] of copy) {
     const from = JSON.stringify(revert ? current : old);
     assert.equal(text.split(from).length, 2);
     text = text.replace(from, JSON.stringify(revert ? old : current));
@@ -45,6 +59,10 @@ export function applyGrowthCopy(text, revert = false) {
 
 export function assertScheduleSnapshot(file, bytes) {
   if (file === 'describe.json') {
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), bytes.includes(13)
+      ? '79363896910fc0ac752eb37e11ec21f450aee4aef88acee1c64b2475055d2905'
+      : '26d91a2f2ce0b4615d2d10bf2c1943d62cf88f2851ca0a4db464d2b87554edd6');
+    bytes = Buffer.from(applyBuyCopy(bytes.toString('utf8'), true));
     assert.equal(createHash('sha256').update(bytes).digest('hex'), bytes.includes(13)
       ? '4253bd8f9d9c2812bf71d4a5db86aa4a50f7326958a4d9f0fd6c03a63d225dc3'
       : '6b9e2805e1a53a70883c460ad1b84c2bb2599216d3fc66704c6c455c13af262a');
