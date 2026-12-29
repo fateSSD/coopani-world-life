@@ -79,6 +79,38 @@ for (const enabled of [false, true]) for (const [i, name] of classes.entries()) 
   });
 }
 
+for (const enabled of [false, true]) {
+  test(`学院开关 ${enabled} · 19 点拒绝、20 点可报，跨课日限与过期不重扣`, async t => {
+    const f = await open(t, enabled);
+    const args = { ...enroll, course_id: classes[2] };
+    const view = async () => (await f.world.panelInvoke('growth', 'snapshot')).knowledgeSystem;
+    f.world.state.knowledgeSystem.allocated.cooking = 19;
+    assert.match(await f.call(args), /学识达到 20（当前 19）.*allocate_knowledge/);
+    assert.equal(f.disk().money.ownCash, 1200);
+    assert.equal(f.ledger().length, 0);
+    f.world.state.knowledgeSystem.allocated.cooking = 20;
+    assert.match(await f.call(args), /报好了.*320 元/);
+    assert.match(await f.call({ ...enroll, what: classes[0] }), /报好了.*125 元/);
+    await f.restart();
+    assert.equal((await view()).activeCourses.length, 2);
+    assert.match(await f.call({ kind: 'attend', course_id: classes[0] }), /已经开始上/);
+    f.advance(61);
+    assert.match(await f.call({ kind: 'attend', course_id: classes[2] }), /今天已经上过/);
+    const advanced = f.world.state.knowledgeSystem.activeCourses.find(c => c.courseId === 'course_cooking_adv');
+    assert.equal(advanced.sessionsLeft, 5);
+    advanced.expiresAtMs = f.world.opts.now().getTime() + 60_000;
+    f.world.persistState();
+    f.advance(1);
+    assert.match(await f.call({ kind: 'enroll', action: 'list' }), /名厨风味进阶研修班」余 5\/5/);
+    f.advance(1);
+    assert.match(await f.call({ kind: 'attend', course_id: classes[2] }), /没有在读的对应课程/);
+    await f.restart();
+    assert.deepEqual((await view()).activeCourses.map(c => [c.courseId, c.sessionsLeft]), [['course_general_basic', 2]]);
+    assert.equal(f.disk().money.ownCash, 755);
+    assert.deepEqual(f.ledger().map(x => x.ownDelta).sort((a, b) => a - b), [-320, -125]);
+  });
+}
+
 test('试探、错工具/动作、编号和名冲突、错档、片段或未知参数一律不付款', async t => {
   const f = await open(t);
   const what = classes[0], course_id = 'course_cooking_basic';

@@ -22,6 +22,18 @@ async function fixture(t, enabled = true) {
   return { w, call, growth: args => call('growth', args), school: args => call('school', args), career: args => call('career', args) };
 }
 
+test('逛摊和旧购物别名不构成直减授权，优惠不得跨操作，冲突商品不得下单', async t => {
+  const { w, call } = await fixture(t);
+  const before = structuredClone(w.state.money);
+  assert.match(await call('buy', { action: 'stalls', source: 'stall', stall_id: 'lst_abc', mayor: 'rebate' }), /仅逛摊，未购买/);
+  assert.match(await call('buy', { action: 'shop', source: 'shop', stall_id: 'shi_abc', mayor: 'rebate' }), /未下单/);
+  assert.match(await call('buy', { action: 'market', source: 'shop', itemId: 'shi_abc', stall_id: 'shi_xyz' }), /冲突/);
+  assert.match(await call('stall', { action: 'post', mayor: 'rebate' }), /只用于 ad_post/);
+  assert.match(await call('stall', { action: 'consign' }), /未出售/);
+  assert.match(await call('stall', { action: 'post' }), /未上架/);
+  assert.deepEqual(w.state.money, before);
+});
+
 test('工作查询和无效动作不再接班，合法旧工单仍能开工', async t => {
   const { w, call } = await fixture(t);
   for (const a of [{ job_id: 'porter' }, { what: '搬货' }]) {
