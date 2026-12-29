@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fixture, T, HOUR, townName } from './fixtures/mayor-v1.mjs';
+import heritage from './fixtures/heritage-v1.json' with {type:'json'};
+import { parseHeritage } from '../src/heritage.ts';
 import { applyShopVisitEffects, describeShopItemEffect } from '../src/fish-shop.ts';
 import { WORKBENCH_RECIPES, applyCabinetPlace, applyCabinetRemove } from '../src/state.ts';
 
@@ -40,6 +42,20 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   const seller={...snapshot,townConnected:true,marketQuote:{currency:'whale',marketTaxBps:500,exchangeRate:1,sellFeeRate:0.12}};
   const snapshots=new Map([['/snap',snapshot],['/old',old],['/pending',pending],['/posted',posted],
     ['/seller',seller],['/paid',paid],['/capped',capped]]);
+  const {w:local}=fixture(t);
+  const [vacant,site,built]=heritage;
+  const page=(sample)=>parseHeritage({...sample,townId:local.hubTownId},local.hubTownId);
+  for(const [name,sample] of [['vacant',vacant],['site',site],['built',built]]) {
+    local.readHeritage=async()=>page(sample);
+    await local.syncHeritage(true);
+    snapshots.set('/'+name,local.panelSnapshot(new Date(T)));
+  }
+  const front=snapshots.get('/built').heritage;
+  local.readHeritage=async()=>page({...built,nextBefore:null,history:[built.history.at(-1),
+    {...site.history[0],kind:'handover',termNo:2,atMs:built.history.at(-1).atMs-1},
+    {...site.history[0],id:'bf699ff3-6798-4dc0-907a-7ee2033f555b',atMs:null}]});
+  snapshots.set('/past',await local.webUi().invoke('now','heritageHistory',[{revision:front.revision,before:front.nextBefore}]));
+  snapshots.set('/short',{...snapshots.get('/built'),heritage:{...front,validForMs:650}});
   const {w:collector,dataDir}=fixture(t);
   const now=new Date(T);
   const captureCollection=path=>snapshots.set(path,structuredClone({...collector.panelSnapshot(now),townConnected:true}));
@@ -133,7 +149,12 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
       if(typeof window.dispose==='function') window.dispose();
       root.replaceChildren();
       window.dispose=await ui.panels[panelId].mount({root,panelId,pageId:'world:life',language:'zh',
-        invoke:async method=>{actions.push(method);return (await fetch(path)).json()},
+        invoke:async (method,args)=>{actions.push(method);
+          if(method==='heritageHistory') {
+            if(!Array.isArray(args)||args[0].before!=='${front.nextBefore}'||args[0].revision!=='${front.revision}') throw Error('游标不匹配');
+            return (await fetch('/past')).json();
+          }
+          return (await fetch(path)).json()},
         timeout:(fn,n)=>setTimeout(fn,n),clearTimeout:id=>clearTimeout(id)});
     };
   })()`);
@@ -179,6 +200,7 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   await capture('[data-mod-id="life.mayor"]','ledger');
   await evaluate("show('now','/old')");
   await wait("document.body.innerText.includes('总服尚未支持')");
+  assert.equal(await evaluate("document.querySelector('.lf-heritage')"),null);
   await capture('.lf-town','old-hub');
   for(const [name,word] of [['pending','投广结果待核对'],['posted','首贴资格已结束'],['paid','直减池余额与本人次数待同步'],['capped','已达本场共享上限']]){
     await evaluate("show('now','/"+name+"')");
@@ -267,6 +289,38 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
       if(title===book || state==='locked') await capture('.lf-hover-tip:not([hidden])','collection-tip-'+(title===book?state:'tea'));
     }
   }
+  const openTown=async path=>{
+    await evaluate("show('now','/"+path+"')");
+    await wait("!!document.querySelector('.lf-heritage')");
+    await evaluate("document.querySelector('.lf-town').open=true;document.querySelector('.lf-heritage').open=true");
+  };
+  for(const width of [360,1280]) for(const mode of ['light','dark']){
+    const tag=mode+'-'+width;
+    await send('Emulation.setDeviceMetricsOverride',{width,height:1050,deviceScaleFactor:1,mobile:false});
+    await evaluate("document.documentElement.dataset.colorMode=document.documentElement.dataset.theme='"+mode+"'");
+    for(const [path,words] of [['vacant',['还没有在建','还没有可查','暂无在任']],['site',['在建','预计完成','须等城服确认']],
+      ['built',['已竣工','首场节目单','近 90 天','首场 ·','烟火食集','第 1 页']]]){
+      await openTown(path);
+      const text=await evaluate("document.querySelector('.lf-heritage').innerText");
+      for(const s of words) assert.ok(text.includes(s),s+text);
+      assert.doesNotMatch(text,/undefined|NaN|Invalid Date/);
+      assert.deepEqual(await evaluate("[...document.querySelectorAll('.lf-town button')].filter(b=>b.offsetWidth).map(b=>b.textContent)"),
+        path==='built'?['上一页','下一页']:[]);
+      await capture('.lf-heritage','heritage-'+path+'-'+tag);
+    }
+    await evaluate("document.querySelector('.lf-pages button:last-child').click()");
+    await wait("document.body.innerText.includes('第 2 页')");
+    const past=await evaluate("document.querySelector('.lf-chronicle').innerText");
+    assert.match(past,/第 2 届城主接任/);
+    assert.match(past,/日期不明/);
+    assert.doesNotMatch(past,/首场 ·/);
+    await capture('.lf-heritage','heritage-past-'+tag);
+    await evaluate("document.querySelector('.lf-pages button').click()");
+    assert.match(await evaluate("document.querySelector('.lf-chronicle').innerText"),/首场 ·/);
+  }
+  await openTown('short');
+  await wait("!document.querySelector('.lf-heritage')");
+  assert.doesNotMatch(await evaluate("document.querySelector('.lf-town').innerText"),/首场节目单|城镇大事记/);
   t.diagnostic('面板读取 '+await evaluate('[...new Set(actions)].join(",")'));
   t.diagnostic(output);
 });
