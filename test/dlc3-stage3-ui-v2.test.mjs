@@ -21,7 +21,7 @@ const ASCII_WORD = /[A-Za-z]/;
 /** 生活决策遥控 RPC（面板绝不允许出现） */
 const REMOTE_RPC = /ctx\.invoke\(\s*['"](?!snapshot|toggleDlc)[a-z_]*(enroll|exam|shift|overtime|leave|equip|part_time|partTime|buy_supply|self_study|selfStudy)[a-z_]*['"]/i;
 const DLC3_IDS = ['dlc_career_school', 'dlc_career_tools_leave', 'dlc_career_shift'];
-const panelUrl = (tag) => `../web/panel-3.15.4.js?dlc3s3=${tag}=${Date.now()}`;
+const panelUrl = (tag) => `../web/panel-3.16.0.js?dlc3s3=${tag}=${Date.now()}`;
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 
 const lf = (s) => s.replace(/\r\n/g, '\n');
@@ -388,6 +388,10 @@ test('DLC3-3.7 面板渲染：3 张卡片带「？」帮助、零业务按钮；
     assert.equal(nodes.length, 3, '开启态渲染 3 张三期卡片');
     const slotWrap = nodes[0].parentNode;
     assert.equal(findAll(slotWrap, (n) => n.tagName === 'BUTTON').length, 0, '三期卡片区零业务按钮');
+    assert.equal(findAll(slotWrap, node => node.attrs['data-shift-group'] !== undefined).length, 4);
+    assert.equal(findAll(slotWrap, node => node.attrs['data-risk'] !== undefined).length, 32);
+    assert.match(slotWrap.textContent, /预计净得/);
+    assert.match(slotWrap.textContent, /优惠已结束/);
     const visible = slotWrap.textContent;
     assert.match(visible, /专业学院与执业考场/);
     assert.doesNotMatch(visible, ASCII_WORD, '上屏文本零裸英文枚举');
@@ -457,7 +461,7 @@ test('DLC3-3.7 面板渲染：3 张卡片带「？」帮助、零业务按钮；
 });
 
 test('DLC3-3.8 零生活决策遥控：面板与服务端都不存在报名 / 报考 / 开班 / 续班 / 早退 / 休假 / 购工具 RPC', async () => {
-  const panelSrc = read('web/panel-3.15.4.js');
+  const panelSrc = read('web/panel-3.16.0.js');
   assert.doesNotMatch(panelSrc, REMOTE_RPC);
   assert.deepEqual([...panelSrc.matchAll(/ctx\.invoke\(\s*'([A-Za-z]+)'/g)].map((m) => m[1]).filter((m) => /career/i.test(m)), ['toggleDlcCareerAcademy']);
   const worldSrc = read('src/world.ts');

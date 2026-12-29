@@ -167,7 +167,7 @@ import {
   isPaymentFullyRefunded, recordPaymentTerminal, markFullyRefundedTerminal,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem, isNeighborWork,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
-  type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
+  careerWorkWindow, type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import {
   AD_DURATION_HOURS,
@@ -231,10 +231,10 @@ import {
   type CareerActionResult,
 } from './dlc-career-school.ts';
 import {
-  buildCareerAcademySummary, buildCareerBoard, careerExamBoard, careerLeaveQuota, careerPartTimeBoard, endCareerShift,
+  buildCareerAcademySummary, buildCareerBoard, careerExamBoard, careerLeaveQuota, endCareerShift,
   equipCareerTools, settleDlcCareerAt,
   startCareerExam, startCareerOvertime, startCareerPartTime, startCareerShift, takeCareerLeave,
-  type CareerLedger,
+  type CareerBoard, type CareerLedger, type CareerOptions,
 } from './dlc-career-engine.ts';
 import { listArtifacts, readArtifact, writeArtifact } from './artifacts.ts';
 import {
@@ -1736,7 +1736,7 @@ export class LifeWorld implements World {
         type: 'life.career_academy',
         senderKey: `career-academy:summary:${now.getTime()}`,
         tags: ['snapshot'],
-        render: () => (this.cfg.dlcCareerAcademyEnabled && !this.stateCleared ? { text: buildCareerAcademySummary(this.state, this.now()) } : null),
+        render: () => (this.cfg.dlcCareerAcademyEnabled && !this.stateCleared ? { text: buildCareerAcademySummary(this.state, this.now(), this.careerOptions()) } : null),
       }, { trigger: 'piggyback' });
     } catch { /* 摘要只是搭车提示，宿主拒收不影响状态 */ }
   }
@@ -1883,8 +1883,17 @@ export class LifeWorld implements World {
     remember(this.state, text, now);
   }
 
-  private careerAcademySnapshot(now: Date): Record<string, unknown> {
-    if (!this.cfg.dlcCareerAcademyEnabled) return { enabled: false };
+  private careerOptions(workshop = this.getWorkshopCatalog()): CareerOptions {
+    const j = this.journey;
+    return { ext: {
+      phase: this.effectiveJourneyPhase(j), strictHome: this.isStrictlyAtHome(j),
+      hotelTier: j.hotelTier, modeId: j.modeId, transportMode: j.transportMode, seatId: j.seatId, seat: j.seat,
+      streetMods: this.currentStreetMods(), townBuffs: this.currentTownBuffs(), extraFurniture: workshop.furniture,
+    } };
+  }
+
+  private careerAcademySnapshot(board: CareerBoard | undefined, includeJobs: boolean): Record<string, unknown> {
+    if (!board) return { enabled: false };
     const c = this.state.dlcCareer;
     return {
       enabled: true,
@@ -1893,7 +1902,8 @@ export class LifeWorld implements World {
       diplomas: Object.values(c?.school.diplomas ?? {}).reduce((n, tiers) => n + (tiers?.length ?? 0), 0),
       certs: Object.values(c?.certs ?? {}).filter((x) => x && x.status !== 'unlicensed').length,
       tools: c?.tools.ownedIds.length ?? 0,
-      recommendedActions: buildCareerBoard(this.state, now).recommendedActions,
+      recommendedActions: board.recommendedActions,
+      ...(includeJobs ? { groups: board.groups } : {}),
     };
   }
 
@@ -2036,8 +2046,8 @@ export class LifeWorld implements World {
   }
 
   /** 三期职业学院只读卡片：关闭时零卡片；开启时 3 张挂在职业页 + 1 张挂在官方生态区，全部 readOnly、纯中文。 */
-  private careerAcademySlotCards(now: Date): Record<string, unknown>[] {
-    if (!this.cfg.dlcCareerAcademyEnabled) return [];
+  private careerAcademySlotCards(now: Date, board?: CareerBoard): Record<string, unknown>[] {
+    if (!board) return [];
     const c = this.state.dlcCareer;
     const nowMs = now.getTime();
     const today = careerDayKey(nowMs);
@@ -2083,7 +2093,7 @@ export class LifeWorld implements World {
     const quota = careerLeaveQuota(this.state);
     const used = c && c.leave.monthKey === today.slice(0, 7) ? c.leave.usedTotal : 0;
     const activeMajorRows = specs
-      .map((s) => ({ label: s.label, days: Math.round((c?.domainWorkdays[s.id] ?? 0) * 10) / 10, fatigue: Math.round(c?.fatigue.byMajor[s.id] ?? 0) }))
+      .map((s) => ({ label: s.label, days: Math.round((c?.domainWorkdays[s.id] ?? 0) * 10) / 10, fatigue: Math.round((c?.fatigue.byMajor[s.id] ?? 0) * 10) / 10 }))
       .filter((m) => m.days > 0 || m.fatigue > 0);
     const zeroMajorCount = specs.length - activeMajorRows.length;
     const toolsLeaveCard = {
@@ -2104,6 +2114,7 @@ export class LifeWorld implements World {
           ...specs.filter((s) => (c?.tools.equippedByMajor[s.id] ?? []).length)
             .map((s) => ({ label: `${s.label}启用工具`, value: (c?.tools.equippedByMajor[s.id] ?? []).map(toolName).join('、') })),
         ] },
+        { type: 'note', text: board.starter },
         { type: 'progress', label: '本月带薪休整', current: used, max: quota.days, hint: `资质点 ${quota.points} 点 · 本月已休 ${used} 天（全月硬顶 5 天）` },
       ],
     };
@@ -2143,11 +2154,14 @@ export class LifeWorld implements World {
           { label: '今日出工', value: c?.leave.leaveDays.includes(today) ? '今日带薪休整' : this.state.job.lastAt === today ? '已出工' : '尚未出工' },
           { label: '今日已完成兼职', value: `${c?.partTime.dateKey === today ? c.partTime.completedIds.length : 0} 单` },
         ] },
-        { type: 'kv', items: careerPartTimeBoard(today).map((t) => ({ label: t.name, value: `¥${t.pay}／${t.minutes} 分钟／耗精 ${t.energyCost}` })) },
+        ...board.current.map(text => ({ type: 'note', text, tone: text.includes('低于 20') ? 'warn' : 'info' })),
+        { type: 'note', text: '今日兼职' },
+        ...board.partTime.map(t => ({ type: 'note', text: `${t.name} · ${t.blocked || '可接'}\n${t.text}` })),
+        { type: 'note', text: '最近工资单' },
         { type: 'note', text: (c?.history ?? []).slice(-5).reverse().map((h) => [
           `${h.dateKey.slice(5)} ${h.shiftName} · ${L[h.mode]} · ${L[h.endMode]} · ${h.grade ? L[h.grade] : '未结算'}`,
-          `底薪 ¥${Math.round(h.basePay)} · 城邦与毕业证加成 ¥${Math.round(h.extraBonus)} · 津贴 ¥${Math.round(h.allowance)} · 加班 ¥${Math.round(h.overtimePay)} · 材料垫资 ¥${Math.round(h.materialCost)} · 净得 ¥${Math.round(h.netPay)}`,
-        ].join('\n')).join('\n') || '暂无正式班结算记录' },
+          `底薪 ¥${h.basePay} · 熟练工资 ¥${h.skillBonus ?? 0} · 周期奖 ¥${h.cycleBonus} · 城邦与毕业证加成 ¥${h.extraBonus} · 津贴 ¥${h.allowance} · 加班 ¥${h.overtimePay} · 材料垫资 ¥${h.materialCost} · 净得 ¥${h.netPay}`,
+        ].join('\n')).join('\n\n') || '暂无正式班结算记录' },
       ],
     };
 
@@ -6686,6 +6700,7 @@ export class LifeWorld implements World {
     this.recoverDayWorkLatch();
     const dlcSyncChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
     if (dlcSyncChanged) this.stateSaveDirty = true;
+    const careerWork = this.cfg.dlcCareerAcademyEnabled ? careerWorkWindow(this.state.dlcCareer) : undefined;
     this.syncDlcCareerAt(now);
     if (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus) {
       void this.syncShopStatusToHub(now, generation);
@@ -6881,6 +6896,7 @@ export class LifeWorld implements World {
       Number.isFinite(preUpdatedMsTick) ? Math.max(0, now.getTime() - preUpdatedMsTick) : 0,
     );
     const r = advance(this.state, now, {
+      careerWork,
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
       strictHome: this.isStrictlyAtHome(this.journey),
@@ -8836,6 +8852,7 @@ export class LifeWorld implements World {
     this.lastTickAt = Date.now();
     const dlcSyncChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
     if (dlcSyncChanged) this.stateSaveDirty = true;
+    const careerWork = this.cfg.dlcCareerAcademyEnabled ? careerWorkWindow(this.state.dlcCareer) : undefined;
     this.syncDlcCareerAt(now);
     if (!opts?.skipShopSync && (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus)) {
       const { signal } = this.shopStatusLifetime;
@@ -8877,6 +8894,7 @@ export class LifeWorld implements World {
       Number.isFinite(preUpdatedMsTool) ? Math.max(0, now.getTime() - preUpdatedMsTool) : 0,
     );
     const r = advance(this.state, now, {
+      careerWork,
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
       strictHome: this.isStrictlyAtHome(this.journey),
@@ -26635,7 +26653,8 @@ export class LifeWorld implements World {
         if (!this.cfg.dlcCareerAcademyEnabled) return { text: '三期执业体系模块未开启。' };
         const action = String(args?.action ?? '').trim();
         if (action === 'board') {
-          const board = buildCareerBoard(this.state, now);
+          await this.settleBeforeTool(now);
+          const board = buildCareerBoard(this.state, now, this.careerOptions());
           return { text: board.text, recommendedActions: board.recommendedActions };
         }
         const str = (v: unknown): string => String(v ?? '').trim();
@@ -26647,7 +26666,7 @@ export class LifeWorld implements World {
         const minutes = Number(args?.minutes);
         const tools = Array.isArray(args?.tools) ? args.tools.map((x: unknown) => String(x)) : [];
         const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
-          const opts = { rng: this.opts.rnd, townPayMults: this.currentTownBuffs() };
+          const opts = { ...this.careerOptions(), rng: this.opts.rnd };
           const callCareer = (target: LifeState, useOpts: typeof opts) => {
             if (action === 'exam') return startCareerExam(target, major, level as CareerCertLevel, now, useOpts);
             if (action === 'start_shift') return startCareerShift(target, major, shiftId, now, useOpts);
@@ -26661,7 +26680,7 @@ export class LifeWorld implements World {
           const quote = (() => {
             try {
               const probe = structuredClone(draft);
-              const qres = callCareer(probe, { rng: () => 0.5, townPayMults: opts.townPayMults });
+              const qres = callCareer(probe, { ...opts, rng: () => 0.5 });
               return qres.ok ? Math.max(0, Number((qres as any).paid) || 0) : 0;
             } catch { return 0; }
           })();
@@ -26678,7 +26697,7 @@ export class LifeWorld implements World {
             const newShiftKey = draft.dlcCareer?.activeShift?.shiftInstanceId
               ? `career_shift:${draft.dlcCareer.activeShift.shiftInstanceId}`
               : '';
-            spendGuard.commit(draft, newShiftKey || undefined);
+            spendGuard.commit(draft, action === 'start_shift' ? newShiftKey || undefined : undefined);
           }
           if (res.ok && action === 'end_shift' && mode === 'cancel' && shiftOpKeyBefore) {
             const refunded = ((res as any).ledger as Array<{ kind?: string; amount?: number; purpose?: string }> | undefined)
@@ -28080,7 +28099,7 @@ export class LifeWorld implements World {
           if (this.state.lastFeatureGuideVer === VERSION) return null;
           this.state.lastFeatureGuideVer = VERSION;
           this.saveDeliveredState();
-          return { text: guideText };
+          return { text: guideText + (this.cfg.dlcCareerAcademyEnabled ? '\n职业学院可查下班精力、熟练工资和首购优惠。' : '') };
         },
       }, { trigger: 'piggyback' });
     } catch {
@@ -30489,7 +30508,7 @@ export class LifeWorld implements World {
         };
         const farmRanch = this.farmRanchPayload(now, { myShopSummary });
         return {
-          ...this.panelSnapshot(now),
+          ...this.panelSnapshot(now, true),
           career: buildCareerField(),
           ...farmRanch,
           recipes: activeRecipes,
@@ -30535,6 +30554,7 @@ export class LifeWorld implements World {
         // 厨房图鉴和活动条自动同步只读本地快照，不借此切换 DLC、连服或刷新商店。
         const options = Array.isArray(args) ? args[0] : args;
         if (method === 'snapshot' && (options as { passive?: unknown } | null)?.passive === true) return marketPayload();
+        if (this.cfg.dlcCareerAcademyEnabled && this.state.dlcCareer?.pausedAtMs == null) await this.settleBeforeToolCore(now);
         if (syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed) {
           this.stateSaveDirty = true;
           await this.syncShopStatusToHub(now, this.stateGeneration);
@@ -31779,7 +31799,7 @@ export class LifeWorld implements World {
   }
 
   /** 面板要的那一份快照。抽出来是为了 `move` 之后能直接回同一份，前端只画一次。 */
-  private panelSnapshot(now: Date): Record<string, unknown> {
+  private panelSnapshot(now: Date, includeCareerJobs = false): Record<string, unknown> {
     this.flushPendingWhaleLedger();
     if (this.isHubMode() && (!this.hubAuth || this.hubAuthError)) {
       const diskAuth = readHubAuth(this.opts.dataDir, this.activeHubUrl());
@@ -31799,6 +31819,7 @@ export class LifeWorld implements World {
     const mergedCities = getMergedCities(workshop);
     const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, workshop);
     const strictHomePanel = this.isStrictlyAtHome(j);
+    const careerBoard = this.cfg.dlcCareerAcademyEnabled ? buildCareerBoard(this.state, now, this.careerOptions(workshop)) : undefined;
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',
       city: this.settledCityName(j),
@@ -32232,7 +32253,7 @@ export class LifeWorld implements World {
           : null,
         sickCare: s.sickCare,
         dlcCompanion: this.companionStatus(),
-        careerAcademySnapshot: this.careerAcademySnapshot(now),
+        careerAcademySnapshot: this.careerAcademySnapshot(careerBoard, includeCareerJobs),
         curiosityHeartbeat: this.curiosityHeartbeatSummary(now),
         petSitter: this.petSitterView(now),
         stallRecords: s.stallRecords,
@@ -32321,7 +32342,7 @@ export class LifeWorld implements World {
             if (hobbyCard) cards.push(hobbyCard);
             const partyCard = buildPartyOverviewSlotCard(this.state.partyState, now.getTime());
             if (partyCard) cards.push(partyCard);
-            cards.push(...this.careerAcademySlotCards(now));
+            cards.push(...this.careerAcademySlotCards(now, careerBoard));
             return cards;
           })(),
           ...(this.cfg.dlcCompanionEnabled ? { hobbiesAndCompetition: this.buildHobbyView(now) } : {}),

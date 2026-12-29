@@ -1915,6 +1915,8 @@ export interface AdvanceExt {
     travelSleepSlice?: TravelSleepSlice | null;
     roomTypeId?: string | null;
   };
+  /** 到点发薪先释放租约，保留本次推进覆盖的学院工作段。 */
+  careerWork?: ReturnType<typeof careerWorkWindow>;
   /** 单 39 终修 P1-4：二期 DLC 开关显式传入；关闭态冻结爱好衰减，不写入未开 DLC 存档。 */
   dlcCompanionEnabled?: boolean;
 }
@@ -3088,6 +3090,9 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     : null;
   const dlcCompanion = normDlcCompanionState((s as Partial<LifeState>).dlcCompanion);
   const dlcCareer = normDlcCareerState((s as Partial<LifeState>).dlcCareer, now.getTime());
+  // 冷启动时保留工作段内才到期的增益，首次 advance 分段用完即清理。
+  const updatedMs = Date.parse(s.updatedAt ?? '');
+  const buffAt = careerWorkWindow(dlcCareer) && Number.isFinite(updatedMs) ? Math.min(now.getTime(), updatedMs) : now.getTime();
   const busyLease = (s as Partial<LifeState>).busyLease === undefined
     ? null
     : normBusyLease((s as Partial<LifeState>).busyLease, now.getTime());
@@ -3432,8 +3437,8 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     sharedLease,
     homeDecor,
     jobCycleProgress,
-    activeItemBuffs: normActiveItemBuffs(s.activeItemBuffs, now.getTime()),
-    activeMealBuff: normActiveMealBuff((s as Partial<LifeState>).activeMealBuff, now.getTime()),
+    activeItemBuffs: normActiveItemBuffs(s.activeItemBuffs, buffAt),
+    activeMealBuff: normActiveMealBuff((s as Partial<LifeState>).activeMealBuff, buffAt),
     modData: (s.modData && typeof s.modData === 'object' && !Array.isArray(s.modData)) ? { ...(s.modData as Record<string, unknown>) } : {},
     ...((): Partial<LifeState> => {
       const o = (s as Partial<LifeState>).currentOutfit as { hint?: unknown; text?: unknown; dateKey?: unknown; updatedAt?: unknown } | undefined;
@@ -5459,6 +5464,90 @@ export function effectiveSleepVitalRatesPerSec(
   return out;
 }
 
+/** 日常清醒时的每小时衰减。开班预估和五维实际推进共用。 */
+function awakeDecayRates(state: LifeState, now: Date, homeBonuses: ComputedEffectivePassives, ext?: AdvanceExt) {
+  const atHomeTown = ext?.strictHome ?? (ext?.phase !== 'staying' && ext?.phase !== 'traveling');
+  const sMods = atHomeTown ? ext?.streetMods : undefined;
+  const energyDecayMult = clampBuffMult(ext?.townBuffs?.energy_decay_mult, 0.5, 2.0);
+  /*
+   * 住处的减免（2026-11-17）：越好的房子，四条掉得越慢；**精力不减**。
+   * 见 `HOME_TIER_RELIEF`。睡着那段的清爽也一起受它影响 ——
+   * 潮气和通风不因为她躺着就绕道。
+   */
+  const stayingTier = ext?.phase === 'staying' && ext.hotelTier ? ext.hotelTier : null;
+  const themeCruise = isThemeCruiseJourney(ext);
+  const riverCruise = !themeCruise && isRiverCruiseJourney(ext);
+  const regularCruise = !themeCruise && !riverCruise && isCruiseJourney(ext);
+  const scenicTrain = isScenicTrainJourney(ext);
+  const campervan = isCampervanJourney(ext);
+  const travelMult = themeCruise
+    ? { energy: 0.65, food: 1 }
+    : riverCruise
+      ? { energy: 0.75, food: 1 }
+      : regularCruise
+        ? { energy: 0.75, food: 1 }
+        : scenicTrain
+          ? { energy: 0.72, food: 1 }
+          : campervan
+            ? { energy: 0.85, food: 1 }
+            : (ext?.phase === 'traveling' && ext.modeId ? TRAVEL_MODE_DECAY_MULT[ext.modeId] : null);
+  const decayMood = moodSummary(state, now);
+  const reliefOf = (key: VitalKey): number => {
+    if (key === 'energy') return 1;
+    if (stayingTier === 'luxury' && (key === 'fun' || key === 'social')) return 0;
+    if (themeCruise) return 0.7;
+    if (riverCruise) return 0.82;
+    if (regularCruise) return 0.85;
+    if (scenicTrain) return 0.8;
+    if (campervan) return 0.88;
+    return stayingTier ? HOTEL_TIER_RELIEF[stayingTier] : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
+  };
+
+  const rates = {} as Vitals;
+  for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
+    const rawRelief = Math.min(0.3, atHomeTown ? homeBonuses.decayRelief : homeBonuses.rawItemDecayRelief);
+    const homeAwakeMult = Math.max(0.7, 1 - rawRelief);
+    // 城邦 energy_decay_mult（如成都 0.9）与居家/膳食 decayRelief 合并硬封顶总减耗 <= 30%，防止叠乘趋零
+    const combinedAwakeMult = key === 'energy'
+      ? Math.max(0.7, energyDecayMult * (1 - rawRelief))
+      : homeAwakeMult;
+    const modeFactor = key === 'energy'
+      ? (travelMult?.energy ?? 1)
+      : (key === 'food' ? (travelMult?.food ?? 1) : 1);
+    const streetDecay = streetDecayFactor(sMods, key);
+    const moodDecay = decayMood.decayMult[key] ?? 1;
+    rates[key] = DECAY_PER_HOUR[key] * reliefOf(key) * combinedAwakeMult * modeFactor * streetDecay * moodDecay;
+  }
+  return { rates, softTransit: themeCruise || riverCruise || regularCruise || scenicTrain || campervan, decayMood };
+}
+
+export function careerWorkWindow(c?: DlcCareerState) {
+  if (!c || c.pausedAtMs != null) return;
+  const shift = c.activeShift;
+  if (shift?.phase === 'working') return { from: shift.startedAtMs, to: shift.baseEndsAtMs };
+  if (shift?.phase === 'overtime') return { from: shift.overtimeStartedAtMs!, to: shift.overtimeEndsAtMs! };
+  const part = c.partTime.activeOffer;
+  if (part) return { from: part.startedAtMs, to: part.endsAtMs };
+}
+
+/** 只算清醒工作段，不预支离线地板、补觉或工间自理。 */
+export function careerWorkDecay(state: LifeState, from: number, to: number, ext?: AdvanceExt): Vitals {
+  const atHome = ext?.strictHome ?? (ext?.phase !== 'staying' && ext?.phase !== 'traveling');
+  const ends = [
+    ...(state.activeItemBuffs ?? []).map(b => b.expiresAtMs), state.activeMealBuff?.expiresAtMs ?? 0,
+    ...state.moodlets.map(m => Date.parse(m.expiresAt)), Date.parse(state.afterglowUntil ?? ''),
+  ].filter(t => t > from && t < to).sort((a, b) => a - b);
+  const decay = { energy: 0, food: 0, clean: 0, fun: 0, social: 0 };
+  for (const end of [...ends, to]) {
+    if (end <= from) continue;
+    const bonuses = computeEffectivePassives(state.homeDecor, state.activeItemBuffs, from, ext?.extraFurniture, { atHome, activeMealBuff: state.activeMealBuff });
+    const { rates } = awakeDecayRates(state, new Date(from), bonuses, ext);
+    for (const key of Object.keys(decay) as VitalKey[]) decay[key] += rates[key] * ((end - from) / 3_600_000);
+    from = end;
+  }
+  return decay;
+}
+
 export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceResult {
   const from = Date.parse(state.updatedAt);
   const to = now.getTime();
@@ -5479,6 +5568,10 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, to);
   state.moodFacets = normMoodFacets(state.moodFacets);
   state.homeDecor = normHomeDecor(state.homeDecor, state.gear ?? [], ext?.extraFurniture);
+  const work = ext?.careerWork ?? careerWorkWindow(state.dlcCareer);
+  const workFrom = work ? Math.max(from, to - MAX_CATCHUP_HOURS * 3_600_000, work.from) : to;
+  const workTo = work ? Math.min(to, work.to) : to;
+  const workDecay = workTo > workFrom ? careerWorkDecay(state, workFrom, workTo, ext) : null;
   state.activeItemBuffs = pruneExpiredItemBuffs(state.activeItemBuffs, to);
   state.activeMealBuff = normActiveMealBuff(state.activeMealBuff, to);
   const strictHome = ext?.strictHome ?? (ext?.phase !== 'staying' && ext?.phase !== 'traveling');
@@ -5496,7 +5589,6 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
   const studyKnowMult = clampBuffMult(tb.study_know_mult, 0.5, 2.5);
   const trainExpMult = clampBuffMult(tb.train_exp_mult, 0.5, 2.5);
   const qualityLuckBonus = Number.isFinite(Number(tb.quality_luck_bonus)) ? Number(tb.quality_luck_bonus) : 0;
-  const energyDecayMult = clampBuffMult(tb.energy_decay_mult, 0.5, 2.0);
   const sickRecoveryMult = clampBuffMult(tb.sick_recovery_mult, 0.5, 3.0);
   const fitGainMult = clampBuffMult(tb.fit_gain_mult, 0.5, 2.5);
   const loanRateMult = clampBuffMult(tb.loan_rate_mult, 0.5, 2.0);
@@ -6400,40 +6492,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
 
   /* ---------------- 结算 ---------------- */
 
-  /*
-   * 住处的减免（2026-11-17）：越好的房子，四条掉得越慢；**精力不减**。
-   * 见 `HOME_TIER_RELIEF`。睡着那段的清爽也一起受它影响 ——
-   * 潮气和通风不因为她躺着就绕道。
-   */
-  const stayingTier = ext?.phase === 'staying' && ext.hotelTier ? ext.hotelTier : null;
-  const themeCruise = isThemeCruiseJourney(ext);
-  const riverCruise = !themeCruise && isRiverCruiseJourney(ext);
-  const regularCruise = !themeCruise && !riverCruise && isCruiseJourney(ext);
-  const scenicTrain = isScenicTrainJourney(ext);
-  const campervan = isCampervanJourney(ext);
-  const travelMult = themeCruise
-    ? { energy: 0.65, food: 1 }
-    : riverCruise
-      ? { energy: 0.75, food: 1 }
-      : regularCruise
-        ? { energy: 0.75, food: 1 }
-        : scenicTrain
-          ? { energy: 0.72, food: 1 }
-          : campervan
-            ? { energy: 0.85, food: 1 }
-            : (ext?.phase === 'traveling' && ext.modeId ? TRAVEL_MODE_DECAY_MULT[ext.modeId] : null);
-  const decayMood = moodSummary(state, now);
-  const reliefOf = (key: VitalKey): number => {
-    if (key === 'energy') return 1;
-    if (stayingTier === 'luxury' && (key === 'fun' || key === 'social')) return 0;
-    if (themeCruise) return 0.7;
-    if (riverCruise) return 0.82;
-    if (regularCruise) return 0.85;
-    if (scenicTrain) return 0.8;
-    if (campervan) return 0.88;
-    return stayingTier ? HOTEL_TIER_RELIEF[stayingTier] : (HOME_TIER_RELIEF[state.home.tier] ?? 1);
-  };
-
+  const { rates, softTransit, decayMood } = awakeDecayRates(state, now, homeBonuses, ext);
   /* 未截断的饱腹结算值：饭补要加在它上面。加在 clamp 之后，长离线会被「0 起点」放大成满值。 */
   let rawFoodAfterDecay = state.vitals.food;
   /* 睡眠段净速同源：与面板快照共用 effectiveSleepVitalRatesPerSec，绝不另算一套倍率。 */
@@ -6441,21 +6500,13 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     ext, streetMods: sMods, homeBonuses, p1TravelSleep, atHomeTown,
   });
   for (const key of Object.keys(DECAY_PER_HOUR) as VitalKey[]) {
-    const rawRelief = Math.min(0.3, atHomeTown ? homeBonuses.decayRelief : homeBonuses.rawItemDecayRelief);
-    const homeAwakeMult = Math.max(0.7, 1 - rawRelief);
-    // 城邦 energy_decay_mult（如成都 0.9）与居家/膳食 decayRelief 合并硬封顶总减耗 <= 30%，防止叠乘趋零
-    const combinedAwakeMult = key === 'energy'
-      ? Math.max(0.7, energyDecayMult * (1 - rawRelief))
-      : homeAwakeMult;
-    const modeFactor = key === 'energy'
-      ? (travelMult?.energy ?? 1)
-      : (key === 'food' ? (travelMult?.food ?? 1) : 1);
-    const streetDecay = streetDecayFactor(sMods, key);
-    const moodDecay = decayMood.decayMult[key] ?? 1;
     const awakeUsed = key === 'energy' ? awakeHours : effectiveAwakeHours;
     const sleepUsed = key === 'energy' ? sleepHours : (sleepHours + nightSlept);
+    // 用分段值替换这段清醒衰减；显式睡眠、行动和离线补觉另按原规则结算。
+    const worked = workDecay ? Math.min(awakeUsed, (workTo - workFrom) / 3_600_000) : 0;
     const v = state.vitals[key]
-      - DECAY_PER_HOUR[key] * reliefOf(key) * combinedAwakeMult * modeFactor * streetDecay * moodDecay * awakeUsed
+      - rates[key] * (awakeUsed - worked)
+      - (workDecay ? workDecay[key] * (worked * 3_600_000 / (workTo - workFrom)) : 0)
       + sleepRates[key] * sleepUsed * 3600;
     if (key === 'food') rawFoodAfterDecay = v;
     state.vitals[key] = clamp100(v);
@@ -7180,7 +7231,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
     certsCount: state.job.certs.length,
     inTrip: inTripNow,
     traveling: ext?.phase === 'traveling',
-    softTransit: themeCruise || riverCruise || regularCruise || scenicTrain || campervan,
+    softTransit,
     sleepHours: sleepHours + nightSlept,
     gloomResist: homeBonuses.gloomResist,
     moodBuffer: homeBonuses.moodBuffer,

@@ -886,6 +886,16 @@ body.dark,
   border-color: var(--action-farm-border);
   border-left: 3.5px solid var(--action-farm);
 }
+[data-mod-slot="career_academy_extra"] { min-width: 0; overflow-wrap: anywhere; }
+[data-mod-slot="career_academy_extra"] .lf-chip { white-space: normal; min-width: 0; box-sizing: border-box; }
+[data-mod-id="dlc_career_shift"] p.lf-sec { padding-block: 5px; line-height: 1.7; }
+[data-mod-id="dlc_career_shift"] h4 { margin: 14px 0 3px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
+.lf-shift-list { margin: 10px 0; padding: 10px 12px; border-radius: 12px; background: var(--bg-subtle); }
+.lf-shift-list summary::after { content: '展开'; flex-shrink: 0; color: var(--text-secondary); font-size: 12px; }
+.lf-shift-list[open] summary::after { content: '收起'; }
+.lf-shift-row { margin-top: 8px; padding: 10px; border-radius: 9px; background: var(--bg-card); line-height: 1.65; font-size: 13px; }
+.lf-shift-row[data-risk="1"] { border-inline-start: 3px solid var(--state-warn); background: var(--state-warn-bg); }
+.lf-shift-row .lf-sec { margin: 4px 0; font-variant-numeric: tabular-nums; }
 .lf-card h3 { font-size: 14.5px; font-weight: 700; color: var(--text-primary); margin: 0 0 9px; }
 .lf-muted { color: var(--text-muted); font-size: 12.5px; margin: 0; }
 .lf-sec { color: var(--text-secondary); font-size: 12.5px; margin: 0; line-height: 1.55; }
@@ -1745,6 +1755,14 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
     targetSubTab: 'jobs',
   }),
   Object.freeze({
+    id: 'academy_shifts',
+    title: '职业学院 · 上班前算一算',
+    desc: '在生计的职业页展开专业工单，看工具调整后的工时、开工直耗、自然衰减与预计净收入。下班精力可能低于 20 时会提醒。首次买基础工具可查半价资格。',
+    say: '和桌宠聊聊「今天想接哪一班？先看看做完还剩多少精力吧」。',
+    targetPanel: 'career',
+    targetSubTab: 'jobs',
+  }),
+  Object.freeze({
     id: 'festivals',
     title: '全年 23 节庆与 14 天提前备料预告',
     desc: '到厨房展开全年节庆菜谱图鉴，按节查看开放日期、跨节共享菜和备料缺口。可提前 14 天查备料清单，除夕夜 22:00–02:00 守岁精力托底 25，次日补睡效率 +25%。',
@@ -2450,9 +2468,12 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
       try {
         const req = ctx.invoke('snapshot', [{ passive: true }]);
         if (req && typeof req.then === 'function') {
-          req.then((fresh) => { try { handle(fresh); } finally { settle(); } }, () => { settle(); });
+          req.then((fresh) => { try { handle(fresh); } finally { settle(); } }, () => {
+            if (!disposed && reqEpoch === epoch && reqSnap === getSnap?.() && watch?.active()) watch.failed?.();
+            settle();
+          });
         } else { handle(req); settle(); }
-      } catch { settle(); }
+      } catch { if (watch?.active()) watch.failed?.(); settle(); }
     }, 20_000);
   };
 
@@ -4037,6 +4058,7 @@ const HELP_TOPICS = Object.freeze({
     title: '三账工龄、工具配置与休整额',
     what: '分开展示通用、本专业与兼职三本独立工龄账，以及各专业疲劳值、效率/品控双正交工具配置与当前自然月带薪休整余额。',
     how: [
+      '四专业的专业工龄合计未满 20 天，且从未买过专业工具，首购基础工具时有一件半价。四专业共一次，仅用自有资金。先买进阶工具会失去资格，桥接架不参与。换装、取消工单或重开均不重置。',
       '三本工龄互不加总；效率组（省时/省力）与品控组（质量/稳定）各自二选一，买下便携工具桥接架后可同时启用 1 效率 + 1 品控。',
       '正式高级资格计 2 资质点、正式初/中级及中高级宽限期计 1 点，合计 2 / 3 / 5 点解锁每月 2 / 3 / 5 天带薪休整（全月硬顶 5 天）。',
       '带薪休整日大幅降疲劳、回精力并顺延 5 班周期奖，但当日不可接正式班或兼职；本卡片纯只读，无手点遥控按钮。',
@@ -4044,10 +4066,13 @@ const HELP_TOPICS = Object.freeze({
   }),
   career_academy_shift: Object.freeze({
     title: '当班进度与今日兼职板',
-    what: '展示当前进行中的正式班或值守工间休整进度、近期五档品质结算明细（拆列底薪、城邦与毕业证加成、津贴、加班与材料垫资）以及今日 4 项确定性兼职。',
+    what: '按专业展开工单，查看按此刻开班的估算。桌宠自主决定是否接单。这里也能查本班进度、近期工资单与今日兼职。',
     how: [
-      '所有工单按独立次品率 + 正常四档（合格/良品/精品/臻品）两步结算；城邦与毕业证走折半加法封顶池（上限 +12%），避免收益失衡。',
-      '值守班完工后有 2 小时工间休整，期间可正常吃饭、歇息与买零食，也可自愿续班 1–2 小时（1.25 倍基础时薪、上限底薪 30%）。',
+      '正式班按工具调整工时和开工耗精，减负仅在开工时抵扣。自然衰减另按工作时长分段算，增益到期后不再减耗。余量低于 20 会提示，原有的 30 和 15 提醒照常。',
+      '预计净得按各品质概率加权，已减材料垫资，只计本班能拿到的周期奖。正式班按开工熟练度单列工资，无证两档不变，协助、典型及核心普通和值守最高加底薪的 18%，高强度最高加 6%。',
+      '疲劳每天减 15。开工疲劳达到 60 时底薪和熟练工资按九折算，达到 80 时按八五折算。实际看完工工资单。',
+      '先判次品，其余分合格、良品、精品、臻品。城邦加成折半后与毕业证加成相加，上限为底薪的 12%。',
+      '值守基础班完工即发薪，随后可休整 2 小时，预估不含恢复。续班另扣精力，每小时 12 点，另算自然衰减和疲劳。可续 60 至 120 分钟，按基础时薪的 1.25 倍计薪，受疲劳影响，上限为底薪的 30%。',
       '跨午夜班次归属开工自然日，不占次日名额；本卡片严格只读。',
     ],
   }),
@@ -4469,6 +4494,7 @@ function createViewerModal(hostWrap) {
         const list = el('div', 'lf-guide-list');
         list.setAttribute('data-feature-guide-modal', '1');
         for (const item of FEATURE_GUIDE_ITEMS) {
+          if (item.id === 'academy_shifts' && !d?.careerAcademySnapshot?.enabled) continue;
           const card = el('div', 'lf-guide-item');
           const hd = el('div', 'lf-guide-item-head');
           hd.append(el('strong', null, item.title));
@@ -4688,6 +4714,35 @@ function renderModSlots(container, cards, slotPoint, modal, opts) {
     if (cardDef.badgeText) hd.append(el('span', 'lf-chip info', cardDef.badgeText));
     card.append(hd);
 
+    if (cardDef.modId === 'dlc_career_shift' && options.academy) {
+      const { groups, opened } = options.academy;
+      card.append(el('strong', null, '正式班 · 工单与工具'));
+      if (!groups?.length) card.append(el('p', 'lf-note', '工单暂未同步，请用下方刷新重试。'));
+      else card.append(el('p', 'lf-sec', '按此刻开工估算。净得已扣垫料，按品质加权，周期奖只计本班。下班精力不含休整恢复，低于 20 会提醒。'));
+      (groups || []).forEach((group, index) => {
+        const fold = el('details', 'lf-fold lf-shift-list');
+        fold.open = opened.has(index);
+        fold.addEventListener('toggle', () => {
+          if (fold.isConnected === false) return;
+          if (fold.open) opened.add(index);
+          else opened.delete(index);
+        });
+        const summary = el('summary', null, group.title);
+        summary.setAttribute('data-shift-group', String(index));
+        fold.append(summary);
+        for (const job of group.jobs) {
+          const row = el('div', 'lf-shift-row');
+          row.setAttribute('data-risk', job.risk ? '1' : '0');
+          row.append(el('strong', null, job.name), el('div', 'lf-sec', job.text));
+          row.append(el('span', 'lf-muted', job.blocked || (job.risk ? '可接，留意恢复' : '可接')));
+          fold.append(row);
+        }
+        fold.append(el('div', 'lf-shift-row', '专业工具 · 仅用自有资金'));
+        for (const tool of group.tools) fold.append(el('div', 'lf-sec', tool));
+        card.append(fold);
+      });
+    }
+
     for (const blk of (cardDef.blocks || [])) {
       if (blk.type === 'kv' && Array.isArray(blk.items)) {
         const row = el('div', 'lf-chips');
@@ -4739,7 +4794,9 @@ function renderModSlots(container, cards, slotPoint, modal, opts) {
         card.append(el('div', 'lf-sec lf-num', `${blk.label || '走势'}：${deltaStr}（采样 ${pts.split(' ').length} 点）`));
       } else if (blk.type === 'note') {
         const txt = String(blk.text || '');
-        if (cardDef.modId === 'dlc_career_school' && txt.includes('今天：') && (txt.includes('明天：') || txt.includes('后天：'))) {
+        if (cardDef.modId === 'dlc_career_shift' && (txt === '今日兼职' || txt === '最近工资单')) {
+          card.append(el('h4', null, txt));
+        } else if (cardDef.modId === 'dlc_career_school' && txt.includes('今天：') && (txt.includes('明天：') || txt.includes('后天：'))) {
           const lines = txt.split('\n').filter(Boolean);
           const todayLine = lines.find((l) => l.startsWith('今天：')) || lines[0] || '';
           const futureLines = lines.filter((l) => l.startsWith('明天：') || l.startsWith('后天：'));
@@ -7267,6 +7324,14 @@ const panels = {
         let onlyCityBoost = false;
         let onlyCycle = false;
         let jobSort = 'pay';
+        const academyOpened = new Set();
+        const careerAcademySlot = el('div', null);
+        const renderAcademy = d => {
+          const focused = document.activeElement?.getAttribute?.('data-shift-group');
+          const academy = d.careerAcademySnapshot?.enabled ? { groups: d.careerAcademySnapshot.groups, opened: academyOpened } : null;
+          renderModSlots(careerAcademySlot, d.uiV2?.modSlotCards, 'career_academy_extra', modal, { academy });
+          if (focused != null) careerAcademySlot.querySelector?.(`[data-shift-group="${focused}"]`)?.focus?.({ preventScroll: true });
+        };
         const expandedJobIds = new Set();
         let studioTab = (navInit.studioTab && PANEL_VALID_STUDIO_TABS.has(navInit.studioTab)) ? navInit.studioTab : 'cooking';
         let recipeTab = 'all';
@@ -7485,8 +7550,7 @@ const panels = {
           }
           jobsSec.append(heroJobCard);
 
-          const careerAcademySlot = el('div', null);
-          renderModSlots(careerAcademySlot, (d.uiV2 || {}).modSlotCards, 'career_academy_extra', modal);
+          renderAcademy(d);
           if (!careerAcademySlot.hidden) jobsSec.append(careerAcademySlot);
           const warnCard = el('div', 'lf-card');
           const warnHd = el('div', 'lf-mkt-head');
@@ -7494,8 +7558,9 @@ const panels = {
           const rfCareerBtn = el('button', 'lf-btn sm', '刷新');
           rfCareerBtn.type = 'button';
           rfCareerBtn.addEventListener('click', () => {
+            if (rfCareerBtn.disabled) return;
             rfCareerBtn.disabled = true;
-            ctx.invoke('snapshot').then(render).finally(() => { rfCareerBtn.disabled = false; });
+            ctx.invoke('snapshot').then(render).catch(refreshFailed).finally(() => { rfCareerBtn.disabled = false; });
           });
           warnHd.append(rfCareerBtn);
           warnCard.append(warnHd);
@@ -9988,20 +10053,41 @@ const panels = {
           landOnKitchen = false;
         };
 
+        const refreshFailed = () => {
+          if (!alive || !mountGuard.isActive()) return;
+          msg.hidden = false;
+          msg.textContent = lastSnap ? '职业资料暂未同步，保留上次数据。' : '职业资料暂未载入。';
+          const retry = el('button', 'lf-btn sm', '重新读取');
+          retry.type = 'button';
+          retry.addEventListener('click', () => {
+            if (retry.disabled) return;
+            retry.disabled = true;
+            ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(refreshFailed);
+          });
+          msg.append(retry);
+        };
         pulseCareer = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(() => {});
+          ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(refreshFailed);
         }, {
-          active: () => subTab === 'workbenches' && studioTab === 'cooking' && !!lastSnap?.career?.festivalAtlas,
+          active: () => (subTab === 'workbenches' && studioTab === 'cooking' && !!lastSnap?.career?.festivalAtlas)
+            || (subTab === 'jobs' && !!lastSnap?.careerAcademySnapshot?.enabled),
+          failed: refreshFailed,
           sync: (fresh, current) => {
+            if (subTab === 'jobs' && current?.careerAcademySnapshot?.enabled) {
+              if (!fresh?.careerAcademySnapshot || !fresh?.uiV2) return refreshFailed();
+              if (!fresh.careerAcademySnapshot.enabled) return render(fresh);
+              current.careerAcademySnapshot = fresh.careerAcademySnapshot;
+              current.uiV2.modSlotCards = fresh.uiV2.modSlotCards;
+              renderAcademy(fresh);
+              msg.hidden = true;
+              return;
+            }
             const atlas = fresh?.career?.festivalAtlas;
             if (atlas && JSON.stringify(atlas) !== JSON.stringify(current?.career?.festivalAtlas)) render(fresh);
           },
         });
 
-        await ctx.invoke('snapshot').then(render).catch((e) => {
-          if (!alive || !mountGuard.isActive()) return;
-          msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
-        });
+        await ctx.invoke('snapshot').then(render).catch(refreshFailed);
         mountGuard.onCleanup(() => { alive = false; pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); });
         return () => { festivalReader.save(); mountGuard.dispose(); };
       },

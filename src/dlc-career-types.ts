@@ -116,16 +116,22 @@ export interface CareerActiveShift {
   equippedToolIds: string[];                     // 开班锁定工具快照
   materialPaid: number;                           // 已垫资 ownCash（<30m 取消全退）
   effectiveMinutes: number;                       // 工具修正后基础工时
-  effectiveEnergyCost: number;                    // 工具修正后总耗精
+  effectiveEnergyCost: number;                    // 开工实扣，不含自然衰减
   effectiveFatigueGain: number;                   // 工具修正后疲劳增量
   townPayMultSnapshot: number;                    // 开班锁定城邦倍率
   /** 开班前的本体 job.lastAt；不满 30 分钟取消时据此还原当日出工名额 */
   prevLastAt?: string;
   /** 开班时的本专业疲劳（折薪与次品率按开工时锁定） */
   startFatigue?: number;
+  /** 旧单没有锁价，沿用调整前底薪，不追补熟练工资。 */
+  lockedBasePay?: number;
+  startSkill?: number;
+  startDiploma?: number;
+  overtimeStartFatigue?: number;
 }
 
 export interface CareerToolsState {
+  starterDiscountUsed?: boolean;                  // 首件基础工具优惠，跨专业共用
   bridgeOwned: boolean;                           // 便携工具桥接架（¥380 一次性跨专业通用）
   ownedIds: string[];                             // 已购 tool-* id 列表（去重，升 t2 保留 t1）
   equippedByMajor: Partial<Record<string, string[]>>; // 每专业当前装备（无桥接 <=1，有桥接 <=2 且效率/品控各最多 1）
@@ -166,6 +172,7 @@ export interface CareerShiftHistoryItem {
   endMode: 'finish' | 'cancel';
   grade: CareerQualityGrade | null;
   basePay: number;
+  skillBonus?: number;
   extraBonus: number;                              // 城邦+毕业证折半封顶池增量
   allowance: number;
   overtimePay: number;
@@ -404,6 +411,8 @@ function normTools(raw: unknown): CareerToolsState {
   if (!isPlainObject(raw)) return out;
   out.bridgeOwned = raw.bridgeOwned === true;
   out.ownedIds = strArr(raw.ownedIds);
+  // 已购专业工具的旧档不补发；卸下、清空持有列表也不返还资格。
+  if (raw.starterDiscountUsed === true || out.ownedIds.length) out.starterDiscountUsed = true;
   const equipped = isPlainObject(raw.equippedByMajor) ? raw.equippedByMajor : {};
   for (const [major, list] of Object.entries(equipped)) {
     let ids = strArr(list).filter((id) => out.ownedIds.includes(id));
@@ -457,7 +466,7 @@ export function normDlcCareerState(raw: unknown, nowMs: number): DlcCareerState 
     history: (Array.isArray(raw.history) ? raw.history : []).filter(isPlainObject).slice(-30) as unknown as CareerShiftHistoryItem[],
     certs: normCerts(raw.certs),
     fatigue: {
-      byMajor: numMap(fatigueRaw.byMajor, 0, 100, true),
+      byMajor: numMap(fatigueRaw.byMajor, 0, 100, false, 2),
       lastDecayDay: typeof fatigueRaw.lastDecayDay === 'string' ? fatigueRaw.lastDecayDay.slice(0, 10) : base.fatigue.lastDecayDay,
     },
     cycleCountByMajor: numMap(raw.cycleCountByMajor, 0, 4, true),

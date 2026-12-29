@@ -177,11 +177,16 @@ test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦�
   assert.equal(p1.basePay, p0.basePay);
   assert.equal(p1.allowance, p0.allowance, '城邦加成不作用于完工津贴');
 
-  // 熟练度高低不改变工钱（本体薪酬倍率没有参与结算）
+  // 熟练工资单列，不改变品质底薪（本体薪酬倍率没有参与结算）
   const lowSkill = mkState(5000, { craft: 'senior' });
   const highSkill = mkState(5000, { craft: 'senior' });
   highSkill.skills.craft = 100;
-  assert.equal(runShift(highSkill, 'craft', 'craft-core-normal').item.basePay, runShift(lowSkill, 'craft', 'craft-core-normal').item.basePay);
+  const trained = runShift(highSkill, 'craft', 'craft-core-normal').item;
+  const beginner = runShift(lowSkill, 'craft', 'craft-core-normal').item;
+  assert.equal(trained.basePay, beginner.basePay);
+  assert.equal(beginner.skillBonus, 0);
+  assert.equal(trained.skillBonus, trained.basePay * 0.18);
+  assert.equal(trained.netPay, beginner.netPay + trained.skillBonus);
 
   // 工龄替代通道：不发完工津贴与周期奖；值守典型 / 高强度不可走替代道
   const alt = mkState(5000, { craft: 'junior' });
@@ -253,14 +258,14 @@ test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦�
     assert.equal(s.job.days, 1 + 120 / tpl.minutes);
     assert.equal(s.dlcCareer.fatigue.byMajor.craft, tpl.fatigueGain + 10);
   }
-  // 典型值守：时薪 47.14 × 2h × 1.25 = 117.86 > 99 → 封顶 99
+  // 典型值守：时薪 57.14 × 2h × 1.25 ≈ 142.86 > 120 → 封顶 120
   {
     const s = mkState(5000, { craft: 'mid' });
     assert.equal(startCareerShift(s, 'craft', 'craft-typical-duty', T0, { rng: PASS }).ok, true);
     settleDlcCareerAt(s, at(420 * MIN), { rng: PASS });
     assert.equal(startCareerOvertime(s, 120, at(421 * MIN), { rng: PASS }).ok, true);
     settleDlcCareerAt(s, at(541 * MIN), { rng: PASS });
-    assert.equal(s.dlcCareer.history.at(-1).overtimePay, 99);
+    assert.equal(s.dlcCareer.history.at(-1).overtimePay, 120);
   }
   // 续班时长越界拒绝
   {
@@ -745,13 +750,13 @@ test('DLC3-2.5 正交专业工具：32 件分效率 / 品控两组各限 1 件�
   // 桥接架 + 省时 + 质量
   const both = equipCareerTools(s, 'craft', [BRIDGE, T('time', 't1').id, T('quality', 't1').id], T0);
   assert.equal(both.ok, true, both.reason);
-  assert.equal(both.paid, 380 + 180 + 180);
-  assert.equal(s.money.ownCash, 1260);
+  assert.equal(both.paid, 380 + 90 + 180);
+  assert.equal(s.money.ownCash, 1350);
   assert.equal(s.money.allowanceCash, 5000);
   assert.deepEqual(s.dlcCareer.tools.equippedByMajor.craft, [T('time', 't1').id, T('quality', 't1').id]);
   assert.deepEqual([...s.dlcCareer.tools.ownedIds].sort(), [T('quality', 't1').id, T('time', 't1').id].sort());
   assert.equal(s.dlcCareer.tools.bridgeOwned, true);
-  assert.deepEqual(both.ledger, [{ kind: 'expense', amount: 740, payee: '工具铺', note: `购置：${T('time', 't1').name}、${T('quality', 't1').name}、${CAREER_TOOL_BRIDGE.name}`, purpose: 'career_tool' }]);
+  assert.deepEqual(both.ledger, [{ kind: 'expense', amount: 650, payee: '工具铺', note: `购置：${T('time', 't1').name}、${T('quality', 't1').name}、${CAREER_TOOL_BRIDGE.name}（${T('time', 't1').name}首件半价，减 ¥90）`, purpose: 'career_tool' }]);
   // 升进阶档：基础档保留，切回不再付费
   const up = equipCareerTools(s, 'craft', [T('time', 't2').id, T('quality', 't1').id], T0);
   assert.equal(up.paid, 420);
@@ -759,7 +764,7 @@ test('DLC3-2.5 正交专业工具：32 件分效率 / 品控两组各限 1 件�
   const back = equipCareerTools(s, 'craft', [T('time', 't1').id, T('quality', 't1').id], T0);
   assert.equal(back.paid, 0);
   assert.deepEqual(back.ledger, []);
-  assert.equal(s.money.ownCash, 840);
+  assert.equal(s.money.ownCash, 930);
   // 桥接架对所有专业生效，但工具不跨专业
   const other = equipCareerTools(s, 'cooking', ['tool-cooking-time-t1', 'tool-cooking-stability-t2'], T0);
   assert.equal(other.ok, true, other.reason);
@@ -770,7 +775,7 @@ test('DLC3-2.5 正交专业工具：32 件分效率 / 品控两组各限 1 件�
   assert.equal(equipCareerTools(timed, 'craft', [T('time', 't1').id], T0).ok, true);
   assert.equal(startCareerShift(timed, 'craft', 'craft-core-normal', T0, { rng: OK }).ok, true);
   assert.equal(timed.dlcCareer.activeShift.effectiveMinutes, Math.round(480 * 0.88));
-  assert.equal(timed.dlcCareer.activeShift.effectiveEnergyCost, 56);
+  assert.equal(timed.dlcCareer.activeShift.effectiveEnergyCost, 38);
   settleDlcCareerAt(timed, at(Math.round(480 * 0.88) * MIN), { rng: OK });
   assert.equal(timed.dlcCareer.history.length, 1);
   assert.equal(timed.job.days, 1);
@@ -780,7 +785,7 @@ test('DLC3-2.5 正交专业工具：32 件分效率 / 品控两组各限 1 件�
   equipCareerTools(eased, 'craft', [T('effort', 't1').id], T0);
   assert.equal(startCareerShift(eased, 'craft', 'craft-core-normal', T0, { rng: OK }).ok, true);
   assert.equal(eased.dlcCareer.activeShift.effectiveMinutes, Math.round(480 * 1.1));
-  assert.equal(eased.dlcCareer.activeShift.effectiveEnergyCost, Math.round(56 * 0.85));
+  assert.equal(eased.dlcCareer.activeShift.effectiveEnergyCost, Math.round(38 * 0.85));
   // 稳定工具：次品率下降；同品质下完工津贴不高于裸手
   let better = 0;
   for (let i = 0; i < 400; i += 1) {
