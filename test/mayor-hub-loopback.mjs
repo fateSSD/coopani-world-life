@@ -22,6 +22,17 @@ for (const drop of [false,true]) test('254 · Life 工具 ↔ 临时 Hub · 公�
   const feed = w.state.mayorFeed;
   assert.ok(feed?.board?.activeTheme && feed.me?.availableVoucher,feed?.failure);
   w.state.hubTownName = w.town.name = feed.board.townName;
+  if (process.env.EXPECT_HUB_SHA==='25af7e16e849954a8a117733661444b3ed66b9e7') {
+    const legacy=await fetch(base+'heritage',{redirect:'error'});
+    assert.equal(legacy.status,404);
+    const snap=w.panelSnapshot(new Date(clock.at));
+    assert.equal(snap.heritage,undefined);
+    assert.match(snap.mayor.voucher,/最高抵/);
+    const ledger=snap.uiV2.modSlotCards.find(c=>c.modId==='life.mayor').blocks.map(b=>b.text).join(' ');
+    assert.doesNotMatch(ledger,/建设预留|竣工实扣|建设撤回/);
+    assert.ok(ledger.includes('可用 '+feed.board.treasury.availableBalance+' 鲸'));
+    t.diagnostic('旧 Hub heritage 404，保留本人券和公开账 · '+ledger);
+  }
   const yuan = structuredClone(w.state.money);
   const commits = [];
   const network = globalThis.fetch;
