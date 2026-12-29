@@ -1216,6 +1216,13 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-cabinet-cell { border: 1px solid var(--border-soft); border-radius: 10px; padding: 8px; background: var(--bg-canvas); min-height: 74px; display: flex; flex-direction: column; justify-content: space-between; font-size: 12px; }
 .lf-cabinet-cell.empty { border-style: dashed; color: var(--text-muted); align-items: center; justify-content: center; }
 .lf-cabinet-cell.archived { opacity: .62; background: var(--bg-subtle); }
+.lf .lf-neighbor-collection .lf-cabinet-cell { align-items: flex-start; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.lf .lf-neighbor-collection .lf-cabinet-cell.empty { align-items: center; }
+.lf .lf-neighbor-collection .lf-chip { max-width: 100%; white-space: normal; }
+@media (max-width: 520px) {
+  .lf-neighbor-collection .lf-cabinet-grid { grid-template-columns: minmax(0, 1fr); }
+  .lf-neighbor-collection .lf-cabinet-cell.empty { min-height: 40px; }
+}
 .lf-cabinet-ops { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .lf-cabinet-cands { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .lf-cabinet-cand { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
@@ -1489,6 +1496,10 @@ body.dark .lf-select,
 .v310-shop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 12px; margin-top: 8px; }
 .v310-shop-card { border: 1px solid var(--border-soft); border-radius: var(--lf-r-md); background: var(--bg-card); overflow: hidden; box-shadow: var(--shadow-1); display: flex; flex-direction: column; }
 .v310-shop-head { padding: 10px 12px; border-left: 4px solid var(--shop-accent, var(--action-farm)); background: var(--shop-bg, var(--bg-subtle)); display: flex; flex-direction: column; gap: 4px; }
+:is([data-color-mode="dark"], [data-theme="dark"], [style*="color-scheme: dark"], [style*="color-scheme:dark"], .dark) .v310-shop-head {
+  background: var(--bg-subtle);
+  background: color-mix(in srgb, var(--shop-accent) 15%, var(--bg-card));
+}
 .v310-shop-title-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .v310-shop-name { font-size: 14.5px; font-weight: 700; color: var(--text-primary); }
 .v310-shop-items { padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; }
@@ -3228,6 +3239,11 @@ function formatMoodDeltaTip(md) {
   return parts.join(' · ');
 }
 
+function workLockLabel(wo) {
+  if (!wo.lockedInCabinet) return '';
+  return wo.lockedArea === 'neighbor' ? '街坊珍藏角锁定' : wo.lockedArea === 'honor' ? '荣誉展示柜锁定' : '陈列锁定';
+}
+
 function buildWorkOutputTipSpec(wo, clickable) {
   const qLab = wo.qualityLabel || (wo.quality === 'exquisite' ? '臻品' : wo.quality === 'fine' ? '精品' : wo.quality === 'good' ? '良品' : '普通');
   const qty = wo.count ?? wo.qty ?? 1;
@@ -3239,9 +3255,9 @@ function buildWorkOutputTipSpec(wo, clickable) {
   const tags = [];
   if (wo.portable) tags.push('🎒 旅途便携');
   if (wo.displayableInCabinet) tags.push('🖼️ 可入荣誉展柜');
-  if (wo.lockedInCabinet) tags.push('🔒 已锁在荣誉展柜（不可卖出）');
+  if (wo.lockedInCabinet) tags.push('🔒 ' + workLockLabel(wo) + '（在家陈列时生效，撤下后可自用）');
   if (wo.blueprint) tags.push('自创图纸 · 仅限本地');
-  else if (wo.nonResellable) tags.push(wo.makerName ? `${wo.makerName}制作 · 仅限自用` : '🚫 零花手信禁止摆摊');
+  else if (wo.nonResellable) tags.push((wo.makerName ? wo.makerName + '制作 · ' : '') + '不可转卖');
   if (wo.archived) tags.push('📦 归档保留');
   const effParts = [];
   if (wo.buffSlotLabel && wo.buffDurationHours) {
@@ -3250,7 +3266,7 @@ function buildWorkOutputTipSpec(wo, clickable) {
     effParts.push(wo.effectSummary);
   }
   const mdTxt = formatMoodDeltaTip(wo.moodDelta);
-  if (mdTxt && (!effParts[0] || !effParts[0].includes(mdTxt))) effParts.push(`自用心情：${mdTxt}`);
+  if (mdTxt && !mdTxt.split(' · ').every(delta => effParts[0]?.includes(delta))) effParts.push(`自用心情：${mdTxt}`);
   if (wo.foodGain > 0) effParts.push(`饱腹 +${wo.foodGain}`);
   if (wo.energyBoost > 0) effParts.push(`提神回精 +${wo.energyBoost}`);
   return {
@@ -3258,7 +3274,7 @@ function buildWorkOutputTipSpec(wo, clickable) {
     quality: wo.quality || 'common',
     qualityLabel: qLab,
     metaLines: [srcLine, tags.join(' ｜ ')].filter(Boolean),
-    effectText: effParts.join('；') || '常规成品（可摆摊或自用）',
+    effectText: effParts.join('；') || '常规成品',
     hintLine: clickable ? '点击可直接填入卖物栏' : '',
   };
 }
@@ -3723,9 +3739,10 @@ const HELP_TOPICS = Object.freeze({
   }),
   home_neighbor_collection: Object.freeze({
     title: '客厅街坊珍藏角',
-    what: '与荣誉展示柜分开的独立 3 格，只收从街坊摊上或小店里买来的精品/臻品手作，无需先买荣誉展示柜。',
+    what: '独立 3 格，无需购柜。只收购自街坊摊位或小店、支持陈列的精品或臻品手作。请看商品的「可入客厅珍藏角」标记或作品仓的入角候选。',
     how: [
-      '精品手作 +1 心情基线；臻品手作 +2 基线并额外 +2% 居家心情恢复（3 格最多 +5 基线、+6% 恢复）。',
+      '品质达标的日用消耗品也可能无法陈列。入角标记说明这件物品符合条件，不代表现在有空位。',
+      '只在家陈列时生效。精品提升 1 点心情基线，臻品提升 2 点并加快 2% 心情恢复，合计最多提升 5 点、加快 6%。',
       '入角即锁定不可转卖；点「撤下」可放回作品仓（仍保留不可转卖标记），点「替换」可满格换展。',
       '离家期间加成归零、不能整理；回家后自动恢复。',
     ],
@@ -7200,7 +7217,7 @@ const panels = {
             emptyGrid.setAttribute('data-display-empty-grid', '1');
             for (const [title, desc] of [
               ['🏆 荣誉展示柜', `未置办（¥${cab.price || 3200}）· 家具市场购置摆放后解锁 6 格展柜`],
-              ['🎁 街坊珍藏角', '0/3 空置 · 购自街坊的精品/臻品手作可入角'],
+              ['🎁 街坊珍藏角', '0/3 空置 · 只收标有「可入客厅珍藏角」的街坊手作。仅在家陈列时生效。' + (awayFromHome ? '回家后可整理。' : '')],
               ['📌 软木照片墙', `未置办（¥${wallPre.price || 240}）· 购置后可钉 6 张生活照`],
               ['🧳 旅行陈列角', '0/3 空置 · 旅途纪念品带回后可上架 · 归途自动赠礼合照：' + (tdPre.autoGiftPhoto ? '开' : '关') + ' · 拍照不会送出实物'],
             ]) {
@@ -7278,13 +7295,19 @@ const panels = {
 
           // --- 街坊珍藏角：独立 3 格，与 6 格荣誉柜分开，无需先买展柜 ---
           const ncCap = nc.baselineCap || 5;
-          const ncCard = el('div', 'lf-card v31-card');
+          const ncCard = el('div', 'lf-card v31-card lf-neighbor-collection');
+          const ncUsed = (nc.slots || []).filter((s) => !s.empty).length;
+          const ncAtHome = !awayFromHome && nc.canOperate;
+          if (!ncAtHome || !(nc.slots || []).some((s) => s.id === neighborReplaceTarget && !s.empty)) neighborReplaceTarget = '';
           const ncEffective = awayFromHome ? 0 : (nc.baselineBonus || 0);
           ncCard.append(headingWithHelp('h3', `🎁 客厅街坊珍藏角（当前加成 +${ncEffective}/+${ncCap}${awayFromHome ? ' · 离家暂不生效' : ''}）`, 'home_neighbor_collection', modal));
-          if ((nc.moodRecoveryBonus || 0) > 0) {
+          const ncSpace = ncUsed < 3 ? `已用 ${ncUsed}/3 格。` : (ncAtHome ? '3/3 已满，可撤下或替换。' : '3/3 已满。');
+          ncCard.append(el('p', 'lf-note', ncSpace +
+            '只收支持陈列的街坊精品或臻品手作。仅在家陈列时生效，撤下后可自用，仍不可转卖。'));
+          if (!awayFromHome && (nc.moodRecoveryBonus || 0) > 0) {
             ncCard.append(el('p', 'lf-muted', `当前心情恢复 +${Math.round(nc.moodRecoveryBonus * 100)}%`));
           }
-          if (!nc.canOperate) ncCard.append(el('p', 'lf-warn', `🧳 ${nc.awayHint || '回家后再整理展柜'}。`));
+          if (!ncAtHome) ncCard.append(el('p', 'lf-warn', '🧳 回家后再整理街坊珍藏角。'));
           const ncGrid = el('div', 'lf-cabinet-grid');
           for (const sl of (nc.slots || [])) {
             const cell = el('div', 'lf-cabinet-cell' + (sl.empty ? ' empty' : '') + (sl.archived ? ' archived' : ''));
@@ -7292,18 +7315,19 @@ const panels = {
               cell.textContent = `珍藏位 #${sl.index + 1} · 空置`;
             } else {
               cell.append(el('strong', null, sl.title || '街坊珍藏'));
-              if (sl.tierLabel) cell.append(el('span', 'lf-chip own v31-exhibit', sl.tierLabel));
-              cell.append(el('span', 'lf-chip ok v31-exhibit', sl.gainText || '✨ 总心情基线 +1'));
+              if (sl.tierLabel && !sl.title?.includes('【' + sl.tierLabel + '】')) cell.append(el('span', 'lf-chip own v31-exhibit', sl.tierLabel));
+              if (sl.gainText) cell.append(el('span', 'lf-chip ok v31-exhibit', (awayFromHome && !sl.archived ? '回家后 ' : '') + sl.gainText));
+              cell.append(el('span', 'lf-chip warn', '🔒 陈列中 · 不可转卖'));
               if (sl.note) cell.append(el('span', 'lf-muted', sl.note));
               if (sl.archived) cell.append(el('span', 'lf-chip warn', '已停用风物包·不计加成'));
               const ops = el('div', 'lf-cabinet-ops');
               const rmBtn = el('button', 'lf-btn sm', '撤下');
               rmBtn.type = 'button';
-              rmBtn.disabled = !nc.canOperate;
+              rmBtn.disabled = !ncAtHome;
               rmBtn.addEventListener('click', () => runOp('neighborCollectionRemove', { itemId: sl.id }, rmBtn));
               const rpBtn = el('button', 'lf-btn sm', neighborReplaceTarget === sl.id ? '取消替换' : '替换');
               rpBtn.type = 'button';
-              rpBtn.disabled = !nc.canOperate;
+              rpBtn.disabled = !ncAtHome || !(nc.candidates || []).some((c) => c.canPlace || c.replaceable);
               rpBtn.addEventListener('click', () => { neighborReplaceTarget = neighborReplaceTarget === sl.id ? '' : sl.id; render(lastSnap); });
               ops.append(rmBtn, rpBtn);
               cell.append(ops);
@@ -7317,15 +7341,15 @@ const panels = {
             const ncReplaceLabel = neighborReplaceTarget
               ? ((nc.slots || []).find((s) => s.id === neighborReplaceTarget || s.title === neighborReplaceTarget)?.title || neighborReplaceTarget)
               : '';
-            candBox.append(el('p', 'lf-sec', neighborReplaceTarget ? `已选要替换的珍藏位：${ncReplaceLabel}` : '可入角候选：'));
+            candBox.append(el('p', 'lf-sec', neighborReplaceTarget ? `已选要替换的珍藏位：${ncReplaceLabel}` : '可入角候选 · 居家陈列效果'));
             for (const c of ncCands) {
               const row = el('div', 'lf-cabinet-cand');
               row.append(el('strong', null, c.title || c.id));
-              row.append(el('span', 'lf-chip own', c.tierLabel || ''));
+              if (c.tierLabel && !c.title?.includes('【' + c.tierLabel.replace(/^街坊/, '') + '】')) row.append(el('span', 'lf-chip own', c.tierLabel));
               row.append(el('span', 'lf-muted', candGainText(c.gain)));
               const btn = el('button', 'lf-btn sm primary', neighborReplaceTarget ? '替换此格' : '入角');
               btn.type = 'button';
-              btn.disabled = !nc.canOperate || (!neighborReplaceTarget && !c.canPlace);
+              btn.disabled = !ncAtHome || !(c.canPlace || (neighborReplaceTarget && c.replaceable));
               btn.addEventListener('click', () => {
                 if (neighborReplaceTarget) {
                   const target = neighborReplaceTarget;
@@ -7336,10 +7360,12 @@ const panels = {
                 }
               });
               row.append(btn);
-              if (c.blockedReason) row.append(el('span', 'lf-muted', c.blockedReason));
+              if (c.blockedReason && !c.replaceable) row.append(el('span', 'lf-muted', c.blockedReason));
               candBox.append(row);
             }
             ncCard.append(candBox);
+          } else {
+            ncCard.append(el('p', 'lf-muted', '暂无可入角候选。逛摊或小店时可留意「可入客厅珍藏角」标记。'));
           }
           displaySec.append(ncCard);
 
@@ -9102,7 +9128,7 @@ const panels = {
               const woChips = el('div', 'lf-chips');
               for (const wo of filteredWo) {
                 const woCity = detectCityFeature(wo.name, null, wo.note);
-                const lockTag = wo.lockedInCabinet ? ' · 🔒展柜锁定' : '';
+                const lockTag = wo.lockedInCabinet ? ' · 🔒' + workLockLabel(wo) : '';
                 const resTag = wo.nonResellable ? ' · 🚫绑定禁摆摊' : '';
                 const sellable = !wo.lockedInCabinet && !wo.nonResellable;
                 const cls = (!sellable ? 'lf-chip warn' : (woCity ? 'lf-chip city clickable' : 'lf-chip good clickable'));
@@ -9308,7 +9334,7 @@ const panels = {
           addPickerGroup('作品仓成品', woList.map((wo, idx) => {
             const qLab = wo.qualityLabel ? `【${wo.qualityLabel}】` : '';
             const dis = Boolean(wo.lockedInCabinet || wo.nonResellable);
-            const disTag = wo.lockedInCabinet ? ' (🔒展柜锁定)' : (wo.nonResellable ? ' (🚫禁摆摊)' : '');
+            const disTag = wo.lockedInCabinet ? ' (🔒' + workLockLabel(wo) + ')' : (wo.nonResellable ? ' (🚫禁摆摊)' : '');
             return {
               key: `wo:${idx}`,
               workOutputId: wo.id || '',
@@ -10388,7 +10414,7 @@ const panels = {
               copyShopBtn.title = `复制小店编号：${sp.id}`;
               copyShopBtn.addEventListener('click', () => copyText(String(sp.id || ''), copyShopBtn));
               titleRow.append(copyShopBtn);
-              head.append(titleRow, el('div', 'lf-muted', `[${tierTxt}·${sp.shopTypeName || tm.label}] · ${sp.starRating}★ · ${stampBadge} · 店主:${sp.ownerName}`));
+              head.append(titleRow, el('div', 'lf-muted', `[${tierTxt}·${sp.shopTypeName || tm.label}] · ${sp.starRating}★ · ${stampBadge} · 店主 ${sp.ownerName || '未公开'}`));
               card.append(head);
 
               const itemList = el('div', 'v310-shop-items');

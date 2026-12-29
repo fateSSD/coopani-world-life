@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fixture, T, HOUR, townName } from './fixtures/mayor-v1.mjs';
+import { applyShopVisitEffects, describeShopItemEffect } from '../src/fish-shop.ts';
+import { WORKBENCH_RECIPES, applyCabinetPlace, applyCabinetRemove } from '../src/state.ts';
 
 test('六栏保留，真实浏览器查看公告、四种布局的本城活动、荣誉和镇库账本', {timeout:60000}, async t => {
   const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -38,6 +40,39 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   const seller={...snapshot,townConnected:true,marketQuote:{currency:'whale',marketTaxBps:500,exchangeRate:1,sellFeeRate:0.12}};
   const snapshots=new Map([['/snap',snapshot],['/old',old],['/pending',pending],['/posted',posted],
     ['/seller',seller],['/paid',paid],['/capped',capped]]);
+  const {w:collector,dataDir}=fixture(t);
+  const now=new Date(T);
+  const captureCollection=path=>snapshots.set(path,structuredClone({...collector.panelSnapshot(now),townConnected:true}));
+  const purchase=(itemName,jobId,quality,orderId)=>applyShopVisitEffects(collector.state,{
+    itemName,itemKind:'craft',quality,orderId,shopId:'shop',makerName:'小巷手作坊',totalWhale:111,qty:1,
+    meta:{jobId,isWorkbench:jobId.startsWith('wb_')},workbenchCatalog:WORKBENCH_RECIPES,
+  },now);
+  purchase('手绣亚麻茶席垫','linen_embroidery','masterwork','tea');
+  captureCollection('/empty');
+  const book='精装双城风物摄影画册';
+  const items=[['tea','手绣亚麻茶席垫','masterwork','linen_embroidery'],['album',book,'fine','wb_photo_city_photobook']].map(
+    ([id,itemName,quality,jobId])=>{
+      const item={id,itemName,itemKind:'craft',quality,unitPrice:111,stock:1,meta:{jobId,isWorkbench:id==='album'}};
+      return {...item,effectSummary:describeShopItemEffect(item)};
+    });
+  snapshots.set('/shop-window',{...seller,townShops:[{id:'shop',name:'小巷手作坊',townId:f.townId,townName,
+    status:'open',shopType:'craft_studio',shopTypeName:'手工艺坊',starRating:4,items}]});
+  purchase(book,'wb_photo_city_photobook','fine','book');
+  captureCollection('/candidate');
+  const [tea,album]=collector.state.workOutputs;
+  assert.equal(applyCabinetPlace(collector.state,'neighbor',tea.id,now).errorCode,'NOT_DISPLAYABLE');
+  assert.equal(applyCabinetPlace(collector.state,'neighbor',album.id,now).ok,true);
+  captureCollection('/locked');
+  assert.equal(applyCabinetRemove(collector.state,'neighbor',album.id,now).ok,true);
+  captureCollection('/removed');
+  for (const id of ['wb_photo_silver_gelatin','wb_photo_lantern_slide','wb_silk_journal']) {
+    purchase(WORKBENCH_RECIPES.find(w=>w.id===id).name,id,'masterwork',id);
+  }
+  for(const work of collector.state.workOutputs.slice(1,4)) assert.equal(applyCabinetPlace(collector.state,'neighbor',work.id,now).ok,true);
+  captureCollection('/full');
+  writeFileSync(join(dataDir,'journey-public.json'),JSON.stringify({schemaVersion:1,phase:'traveling',
+    updatedAt:now.toISOString(),clock:{worldNow:now.toISOString(),speed:1},city:{id:'beijing',name:'北京',timezone:'Asia/Shanghai'},leg:{toName:'北京'}}));
+  captureCollection('/away');
   const server=createServer((req,res)=>{
     if(req.url==='/') {
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
@@ -174,6 +209,63 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
     })()`);
     assert.match(text,/默认缴纳 5% 交易税.*符合条件.*免镇税.*免费场照常计税.*以成交结算为准/);
     await capture('#seller-rule',tab+'-tax',tab==='shop');
+  }
+  for(const [state,width,mode] of [['empty',360,'light'],['candidate',360,'dark'],['full',1280,'light'],['away',360,'dark'],['removed',1280,'dark']]) {
+    await send('Emulation.setDeviceMetricsOverride',{width,height:1050,deviceScaleFactor:1,mobile:false});
+    await evaluate("document.documentElement.dataset.theme='"+mode+"';show('home','/"+state+"')");
+    await wait("!!document.querySelector('[data-sub-tab=display]')");
+    await evaluate("document.querySelector('[data-sub-tab=display]').click()");
+    const selector=state==='empty'?'.lf-display-empty-grid':'.lf-neighbor-collection';
+    await wait("!!document.querySelector('"+selector+"')");
+    const text=await evaluate("document.querySelector('"+selector+"').innerText");
+    assert.match(text,/仅在家陈列时生效/);
+    assert.doesNotMatch(text,/手绣亚麻茶席垫|永久|购自街坊的精品\/臻品手作可入角/);
+    if(state==='empty') assert.match(text,/0\/3 空置.*可入客厅珍藏角/);
+    else {
+      assert.match(text,/可入角候选/);
+      assert.ok(text.includes(book));
+      const disabled=await evaluate("document.querySelector('.lf-neighbor-collection .lf-cabinet-cand button').disabled");
+      assert.equal(disabled,state==='full'||state==='away');
+    }
+    if(state==='away') {
+      assert.match(text,/当前加成 \+0.*离家暂不生效/);
+      assert.doesNotMatch(text,/当前心情恢复/);
+      assert.equal(await evaluate("document.querySelectorAll('.lf-neighbor-collection .lf-cabinet-ops button:enabled').length"),0);
+    }
+    await capture(selector,'collection-'+state+'-'+mode+'-'+width);
+    if(state==='full') {
+      assert.match(text,/3\/3 已满/);
+      await evaluate("document.querySelector('.lf-neighbor-collection .lf-cabinet-ops button:last-child').click()");
+      await wait("!!document.querySelector('.lf-neighbor-collection .lf-cabinet-cand button:enabled')");
+    }
+  }
+  await send('Emulation.setDeviceMetricsOverride',{width:360,height:1050,deviceScaleFactor:1,mobile:false});
+  await evaluate("show('career','/shop-window')");
+  await wait("!!document.querySelector('[data-sub-tab=shop]')");
+  await evaluate("document.querySelector('[data-sub-tab=shop]').click()");
+  await evaluate("document.querySelector('[data-shop-view=street]').click()");
+  await wait("!!document.querySelector('[data-item-id=album]')");
+  assert.doesNotMatch(await evaluate("document.querySelector('[data-shop-id=shop]').innerText"),/undefined/);
+  const teaLabel=await evaluate("document.querySelector('[data-item-id=tea]').innerText");
+  assert.match(teaLabel,/臻品.*手绣亚麻茶席垫[\s\S]*111/);
+  assert.doesNotMatch(teaLabel,/可入|永久/);
+  assert.match(await evaluate("document.querySelector('[data-item-id=album]').innerText"),/可入客厅珍藏角.*居家陈列/);
+  await capture('[data-shop-id=shop]','collection-window-dark-360');
+  for(const state of ['locked','removed']) {
+    await evaluate("show('career','/"+state+"')");
+    await wait("!!document.querySelector('[data-sub-tab=stalls]')");
+    await evaluate("document.querySelector('[data-sub-tab=stalls]').click()");
+    await evaluate("[...document.querySelectorAll('summary')].find(e=>e.textContent.includes('我的库存物品')).parentElement.open=true");
+    for(const title of [book,'手绣亚麻茶席垫']) {
+      await evaluate("[...document.querySelectorAll('[data-has-tip]')].find(e=>e.offsetWidth&&e.textContent.includes('"+title+"')).dispatchEvent(new MouseEvent('mouseenter',{clientX:32,clientY:56}))");
+      const tip=await evaluate("document.querySelector('.lf-hover-tip:not([hidden])').innerText");
+      assert.match(tip,/不可转卖/);
+      assert.doesNotMatch(tip,/荣誉展柜|荣誉展示柜|永久/);
+      if(title!==book) assert.doesNotMatch(tip,/可入|锁定/);
+      else if(state==='locked') assert.match(tip,/街坊珍藏角锁定/);
+      else assert.match(tip,/可入街坊珍藏角/);
+      if(title===book || state==='locked') await capture('.lf-hover-tip:not([hidden])','collection-tip-'+(title===book?state:'tea'));
+    }
   }
   t.diagnostic('面板读取 '+await evaluate('[...new Set(actions)].join(",")'));
   t.diagnostic(output);

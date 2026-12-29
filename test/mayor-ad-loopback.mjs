@@ -9,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 import { fixture } from './fixtures/mayor-v1.mjs';
 import { readWhaleLedger } from '../src/ledger.ts';
 import { queueReceipts } from '../src/whale.ts';
+import { buildShopListingRecipeMeta } from '../src/fish-shop.ts';
+import { WORKBENCH_RECIPES, RECIPES } from '../src/state.ts';
 
 const root = process.env.HUB_ROOT;
 assert.ok(root,'需指定隔离的 HUB_ROOT');
@@ -148,7 +150,7 @@ for(const [kind,mode,lost,fee] of [
   t.diagnostic('实付 '+fee+' 鲸，单次投放与镇库、个人鲸账一致，刷新前后资格一致');
 });
 
-async function foodTown(t,mode,sharedHours) {
+async function marketTown(t,mode,sharedHours,themeId='food_market') {
   const townId=newId('demo'), mayor=newId('pet'), start=Date.now()-(sharedHours ? sharedHours*HOUR : 60000);
   function resident() {
     const f=fixture(t,'taste',url);
@@ -175,8 +177,9 @@ async function foodTown(t,mode,sharedHours) {
     }
     await tx.query('INSERT INTO town_treasuries(town_id,balance_cents) VALUES($1,6000)',[townId]);
     const town=await lockTown(tx,townId);
-    if(mode!=='ordinary') await schedule(tx,{...town,now:start-6*HOUR},mayor,{themeId:'food_market',direction:'taste',mode,
-      initialRebatePool:mode==='paid'?5:0,customSubtitle:'早餐铺',scheduledStartAtMs:start});
+    const direction={food_market:'taste',craft_fair:'exhibit',book_stroll:'reading'}[themeId];
+    if(mode!=='ordinary') await schedule(tx,{...town,now:start-6*HOUR},mayor,{themeId,direction,mode,
+      initialRebatePool:mode==='paid'?5:0,customSubtitle:'街坊市集',scheduledStartAtMs:start});
   });
   await buyer.w.syncMayor(buyer.auth,true);
   await seller.w.syncMayor(seller.auth,true);
@@ -195,16 +198,19 @@ async function offerFood(source,seller,price) {
     assert.equal(Number(rows[0].unit_price),price);
     return rows[0].id;
   }
-  async function post(path,body) {
+  const post=sellerPost(seller);
+  const shop=await post('shops',{name:'街角早点',shopType:'restaurant'});
+  const item=await post('shops/'+(shop.shopId??shop.id)+'/items',{itemKind:'main_meal',itemName,quality:'good',unitPrice:price,stock:2});
+  return item.itemId??item.id;
+}
+function sellerPost(seller) {
+  return async function post(path,body) {
     const res=await fetch(url+'/v1/'+path,{method:'POST',headers:{Authorization:'Bearer '+seller.auth.token,'Content-Type':'application/json'},
       body:JSON.stringify(body),redirect:'error'});
     const json=await res.json();
     assert.ok(res.ok,path+' '+json.error?.code);
     return json.data;
   }
-  const shop=await post('shops',{name:'街角早点',shopType:'restaurant'});
-  const item=await post('shops/'+(shop.shopId??shop.id)+'/items',{itemKind:'main_meal',itemName,quality:'good',unitPrice:price,stock:2});
-  return item.itemId??item.id;
 }
 for (const source of ['stall','shop']) for(const [mode,price,paid,net,central,local,bps=500] of [
   ['paid',16,15,15.52,.48,0],['paid',20,20,19,.6,.4],['free',16,16,15.2,.48,.32],['ordinary',16,16,15.2,.48,.32],
@@ -214,7 +220,7 @@ for (const source of ['stall','shop']) for(const [mode,price,paid,net,central,lo
     await pool.query("UPDATE whale_bank_config SET market_tax_bps=$1 WHERE id='default'",[bps]);
     t.after(()=>pool.query("UPDATE whale_bank_config SET market_tax_bps=500 WHERE id='default'"));
   }
-  const {buyer,seller}=await foodTown(t,mode);
+  const {buyer,seller}=await marketTown(t,mode);
   const id=await offerFood(source,seller,price);
   const {w,call,create,bind,clock,auth}=buyer;
   const args={source,stall_id:id,quantity:1,mayor:'rebate'};
@@ -265,7 +271,7 @@ for (const source of ['stall','shop']) for(const [mode,price,paid,net,central,lo
 });
 
 for(const hours of [1,13]) test('真实总服跨摊店共享限额，开场后 '+hours+' 小时',async t=>{
-  const {buyer,seller,second}=await foodTown(t,'paid',hours);
+  const {buyer,seller,second}=await marketTown(t,'paid',hours);
   const stall={source:'stall',stall_id:await offerFood('stall',seller,16),mayor:'rebate'};
   const shop={source:'shop',stall_id:await offerFood('shop',seller,16),mayor:'rebate'};
   async function offer(f,target) {
@@ -324,7 +330,7 @@ for(const hours of [1,13]) test('真实总服跨摊店共享限额，开场后 '
 });
 
 test('真实总服本人连买小店与摊位，逐单同步前后和重启核对',async t=>{
-  const {buyer,seller}=await foodTown(t,'paid');
+  const {buyer,seller}=await marketTown(t,'paid');
   const {w,clock,auth,call,create,bind}=buyer;
   let count=0;
   for (const source of ['shop','stall']) {
@@ -347,4 +353,88 @@ test('真实总服本人连买小店与摊位，逐单同步前后和重启核�
   }
   assert.deepEqual(readWhaleLedger(buyer.dataDir).map(x=>x.amount),[15,15]);
   assert.equal(w.state.cookedDishes.reduce((n,d)=>n+d.qty,0),2);
+});
+
+for(const [itemName,jobId,source,unitPrice,rebate] of [
+  ['手绣亚麻茶席垫','linen_embroidery','shop',111,false],
+  ['手绣亚麻茶席垫','linen_embroidery','shop',56,true],
+  ['精装双城风物摄影画册','wb_photo_city_photobook','shop',111,false],
+  ['竹林慢生活银盐明信片组','cd_panda_photo_guide','stall',70,false],
+  ['竹林慢生活银盐明信片组','cd_panda_photo_guide','stall',70,true],
+]) test('真实总服珍藏角 '+itemName+' '+unitPrice+(rebate?' 主题直减':' 普通购买'),async t=>{
+  const stall=source==='stall', book=jobId==='wb_photo_city_photobook', tea=jobId==='linen_embroidery';
+  const {buyer,seller}=await marketTown(t,'paid',0,stall?'book_stroll':'craft_fair');
+  const {w,call,dataDir,bind,create,auth}=buyer;
+  await pool.query('INSERT INTO whale_accounts(pet_id,balance_cents,welcome_granted,total_earned_cents,total_spent_cents) VALUES($1,20000,true,20000,0) ON CONFLICT(pet_id) DO UPDATE SET balance_cents=20000',[auth.petId]);
+  const quality=book?'fine':'masterwork', post=sellerPost(seller);
+  let id;
+  if (stall) {
+    const item=await post('market/listings',{townId:seller.w.hubTownId,category:'photo',itemName,unitPrice,stockTotal:1,meta:{payCurrency:'whale',quality}});
+    id=item.id;
+  } else {
+    const shop=await post('shops',{name:'合成手作坊',shopType:'craft_studio'});
+    const sourceMeta={jobId,isWorkbench:book};
+    const meta=buildShopListingRecipeMeta({itemName,itemKind:'craft',quality,itemMeta:sourceMeta,workbenchCatalog:WORKBENCH_RECIPES,dishCatalog:RECIPES});
+    const item=await post('shops/'+(shop.shopId??shop.id)+'/items',{itemName,itemKind:'craft',quality,unitPrice,stock:1,meta:{...sourceMeta,...meta}});
+    id=item.itemId??item.id;
+  }
+  const street=(await call('life_buy',{})).text;
+  assert.ok(street.includes(itemName),street);
+  const panel=await w.webUi().invoke('career','snapshot',[{passive:true}]);
+  const shelf=stall?panel.otherStalls.find(s=>s.id===id)?.workbenchEffectText:
+    panel.townShops.flatMap(s=>s.items).find(i=>i.id===id)?.effectSummary;
+  assert.ok(shelf);
+  for(const text of [street,shelf]) {
+    assert.equal(text.includes('可入客厅珍藏角'),!tea,text);
+    assert.doesNotMatch(text,/永久/);
+  }
+  const args={source,stall_id:id};
+  if(tea && !rebate) {
+    const denied=await call('life_buy',{...args,mayor:'rebate'});
+    assert.match(denied.text,/超过合价线/);
+    args.mayor='plain';
+  } else if(rebate) {
+    const quote=await call('life_buy',{...args,mayor:'rebate'});
+    args.mayor=/mayor 改为 "(m-[a-z0-9-]+)"/.exec(quote.text)?.[1];
+    assert.ok(args.mayor,quote.text);
+    assert.match(quote.text,/转卖/);
+  }
+  assert.equal(readWhaleLedger(dataDir).length,0);
+  const receipt=await call('life_buy',args);
+  const paid=unitPrice-(rebate?2:0);
+  assert.ok(receipt.text.includes(paid+' 鲸'),receipt.text);
+  const [wo]=w.state.workOutputs;
+  assert.ok(wo,receipt.text);
+  assert.deepEqual([wo.name,wo.quality,wo.count,wo.nonResellable],[itemName,book?'fine':'exquisite',1,true]);
+  assert.ok(wo.makerName && wo.orderId);
+  if(tea) assert.match(wo.jobId,/^shop-souvenir-/);
+  else assert.equal(wo.jobId,jobId);
+  const use=(mode)=>call('life_item_use',{mode,item_id:wo.id});
+  const inventory=(await use('list')).text;
+  assert.equal(inventory.split('可入角：')[1].includes(wo.id),!tea,inventory);
+  const saved=()=>bind(create()).state.workOutputs;
+  const placed=await use('cabinet');
+  if(tea) {
+    assert.equal(placed.errorCode,'NOT_DISPLAYABLE',placed.text);
+    assert.equal(saved()[0].count,1);
+    assert.equal(w.state.homeDecor.neighborCollection?.length??0,0);
+    assert.match((await use('enjoy')).text,/惬意\+3 自豪\+2/);
+    assert.match((await use('enjoy')).text,/没找到|空着/);
+    assert.equal(saved().length,0);
+  } else {
+    assert.equal(placed.ok,true,placed.text);
+    assert.equal(saved()[0].lockedInCabinet,true);
+    assert.equal(w.panelSnapshot(new Date(buyer.clock.at)).workOutputs[0].lockedArea,'neighbor');
+    assert.equal((await use('uncabinet')).ok,true);
+    const [back]=saved();
+    assert.ok(!back.lockedInCabinet && back.nonResellable && back.count===1);
+    assert.equal(back.orderId,wo.orderId);
+    assert.equal(w.panelSnapshot(new Date(buyer.clock.at)).workOutputs[0].lockedArea,undefined);
+    const denied=await call('life_stall',{action:'post',item:itemName,price:unitPrice,stock:1,use_pantry:false});
+    assert.equal(saved()[0].count,1,denied.text);
+    assert.equal((await pool.query('SELECT id FROM market_listings WHERE seller_pet_id=$1',[auth.petId])).rows.length,0);
+  }
+  assert.deepEqual(readWhaleLedger(dataDir).map(x=>x.amount),[paid]);
+  assert.equal(Number((await pool.query('SELECT balance_cents FROM whale_accounts WHERE pet_id=$1',[auth.petId])).rows[0].balance_cents),20000-paid*100);
+  t.diagnostic(itemName+' '+source+' 原价 '+unitPrice+' 实付 '+paid+'，'+(tea?'拒放后自用一次':'安放、重载、撤下仍绑定'));
 });

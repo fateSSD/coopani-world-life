@@ -16,6 +16,7 @@ import {
   HOME_ROOM_LABEL,
   HOME_SLOT_LABEL,
   cabinetSlotGain,
+  qualityOfCabinetEntry,
   computeHomePassiveBonuses,
   type CabinetSlotGain,
   type HomeDecorItemDef,
@@ -485,7 +486,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       neighborCollectionSlots.push({ index: i, empty: true });
       continue;
     }
-    const exquisite = /臻品/.test(entry.title ?? '') || entry.quality === 'exquisite';
+    const exquisite = qualityOfCabinetEntry(entry) === 'exquisite';
     neighborCollectionSlots.push({
       index: i,
       empty: false,

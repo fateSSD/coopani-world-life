@@ -4437,6 +4437,8 @@ export type UiWorkOutputItem = WorkOutputItem & {
   effectSummary?: string;
   portable?: boolean;
   displayableInCabinet?: boolean;
+  /** 仅用于区分锁定位置，不赋予陈列资格。 */
+  lockedArea?: 'neighbor' | 'honor';
   buffSlot?: ItemBuffSlot | '';
   buffSlotLabel?: string;
   buffDurationHours?: number;
@@ -4468,6 +4470,7 @@ export function enrichWorkOutputForUi(
     effectSummary: formatEffectSummary(eff) + neighborTag,
     portable: eff.portable,
     displayableInCabinet: eff.displayableInCabinet,
+    lockedArea: wo.lockedInCabinet ? (neighbor ? 'neighbor' : 'honor') : undefined,
     buffSlot,
     buffSlotLabel: eff.buff ? itemBuffSlotDisplayLabel(eff.buff) : '',
     buffDurationHours: buffHours,
