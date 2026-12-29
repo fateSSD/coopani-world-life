@@ -307,5 +307,5 @@ test('面板纯中文：「地面驾驶薪酬」标签 + 城邦/帮手「？」�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  assert.ok(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8').length <= 3010);
+  assert.equal(readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8').replace(/\r/g, '').length, 3054);
 });

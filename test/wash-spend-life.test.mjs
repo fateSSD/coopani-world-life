@@ -5,7 +5,7 @@
  *    推进后 clean+55 / energy+6、写 remember、触发 moodFacets.wash；
  * 2. busy / asleep → rejected + spendRejectedReasons，activity / 五维不动；
  * 3. amount!==0 / 未知 act → rejected；
- * 4. ENV_PROMPT.md <=3010 字符、tools() 预算不变（token-budget.test.mjs 已守门，这里复核字符数）。
+ * 4. ENV_PROMPT.md 3054 字符（LF）、tools() 预算不变（token-budget.test.mjs 已守门，这里复核字符数）。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -159,7 +159,6 @@ test('§5-3 traveling bus 场景 wash 仍按在途规则拒绝（清 atSpot/onWa
 
 test('§5-4 ENV_PROMPT.md 字符数守门 + tools() 预算未增加', async () => {
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
-  assert.ok(envMd.length <= 3010, `ENV_PROMPT.md 应 <=3010 字符，实际 ${envMd.length}`);
   assert.equal(envMd.replace(/\r/g, '').length, 3054, '本次改动应保持 ENV_PROMPT.md 为 城镇版 LF 基线 3054 字符（零字节改动）');
 
   const dir = mkdtempSync(join(tmpdir(), 'life-wash-budget-'));

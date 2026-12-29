@@ -37,7 +37,7 @@ for (const drop of [false,true]) test('254 · Life 工具 ↔ 临时 Hub · 公�
   };
   for (const [kind,name,args,paid] of [
     ['ad','life_stall',{action:'ad_post',tier:'chalkboard',target_kind:'listing',stall_id:ownListingId,slogan:'今日新鲜',mayor:'voucher'},0],
-    ['listing','life_buy',{source:'stall',stall_id:listingId,qty:1,mayor:'rebate'},18],
+    ['listing','life_buy',{source:'stall',stall_id:listingId,quantity:1,mayor:'rebate'},18],
   ]) {
     clock.at = Date.now();
     const preview = await call(name,args);

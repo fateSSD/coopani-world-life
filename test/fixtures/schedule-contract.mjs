@@ -16,8 +16,8 @@ const files = {
 
 export function assertScheduleSnapshot(file, bytes) {
   const digest = createHash('sha256').update(bytes).digest('hex');
-  assert.equal(digest, files[file][bytes.includes(13) ? 'crlf' : 'lf'], `${file} 与日程冻结快照有字节差异`);
+  assert.equal(digest, files[file][bytes.includes(13) ? 'crlf' : 'lf'], `${file} 与城镇冻结快照有字节差异`);
   if (file === 'ENV_PROMPT.md') {
-    assert.ok(Buffer.byteLength(bytes.toString('utf8').replaceAll('\r\n', '\n')) <= 5996, '静态提示不得超过城镇版 的 LF 字节数');
+    assert.ok(Buffer.byteLength(bytes.toString('utf8').replaceAll('\r\n', '\n')) <= 5996, '静态提示不得超过城镇版的 LF 字节数');
   }
 }

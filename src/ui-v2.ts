@@ -122,7 +122,7 @@ export interface UiSnapshotV2 {
     totalCashMirror: number;
     whaleBalance?: number | null;
   };
-  noticeBoard: Array<{ id: string; category: string; title: string; summary: string; createdAtMs: number }>;
+  noticeBoard: Array<{ id: string; category: string; title: string; summary: string; createdAtMs: number; source?: 'mayor'; pinned?: boolean }>;
   rhythm?: { mode: 'off' | 'random_rhythm' | 'fixed_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string; readOnly: true };
   ledgerView?: unknown;
   courses?: unknown[];
@@ -355,7 +355,7 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       category: n.category || 'system',
       title: n.title || n.message || '',
       summary: n.body || n.message || n.title || '',
-      ...(n.source === 'mayor' ? {source: n.source, pinned: n.pinned === true} : {}),
+      ...(n.source === 'mayor' ? {source: 'mayor' as const, pinned: n.pinned === true} : {}),
       createdAtMs: n.createdAtMs ?? (n.ts ? Date.parse(n.ts) : nowMs),
     }));
 

@@ -1393,7 +1393,7 @@ test('判据4终修（P1-1）：关闭态静态 ENV/describe prompts 严禁出�
     assert.equal(String(desc.prompts?.[0]?.content ?? '').includes(name), false, `describe prompts[0] 不得出现隐藏二期工具 ${name}`);
   }
   assert.equal(desc.prompts[0].content, envMd.replace(/\r\n/g, '\n').trim(), 'describe prompts[0] 必须与 ENV_PROMPT.md 同步');
-  assert.ok(envMd.length <= 3010, `静态 ENV_PROMPT.md 应回到基线 3,004 chars 口径，实际 ${envMd.length}`);
+  assert.equal(envMd.replace(/\r/g, '').length, 3054, '静态 ENV_PROMPT.md 只增加城镇原则');
   const dir = mkdtempSync(join(tmpdir(), 'life-hb-env-gate-'));
   try {
     const now = new Date('2026-12-20T10:00:00+08:00');

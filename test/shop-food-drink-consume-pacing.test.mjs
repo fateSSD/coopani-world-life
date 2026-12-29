@@ -1009,11 +1009,11 @@ test('⑫ 独立消费回执与持久去重：无配方菜零 Buff 单次上报�
   assert.equal(st3.activity ?? null, null, '演出票即时生效不占读条');
 });
 
-test('⑬ 逐字节冻结与语法门禁：日程版 ENV_PROMPT.md / describe.json 整文件冻结、面板语法', () => {
+test('⑬ 逐字节冻结与语法门禁：城镇版 ENV_PROMPT.md / describe.json 整文件冻结、面板语法', () => {
   for (const file of ['ENV_PROMPT.md', 'describe.json']) {
     const cur = readFileSync(new URL(`../${file}`, import.meta.url));
     assertScheduleSnapshot(file, cur);
-    // 另与原始冻结版比较，除日程指引、同一条工具契约和对应模板外，其他字段逐项不变。
+    // 另与原始冻结版比较，除日程和城镇指引、关联工具与事件外，其他字段逐项不变。
     let base;
     try {
       base = execFileSync('git', ['show', `d7599ada:${file}`], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
@@ -1025,13 +1025,19 @@ test('⑬ 逐字节冻结与语法门禁：日程版 ENV_PROMPT.md / describe.js
     if (file === 'describe.json') {
       const expected = JSON.parse(base);
       const current = JSON.parse(actual);
-      const index = expected.tools.findIndex((t) => t.name === 'life_intent');
-      expected.tools[index] = current.tools[index];
+      for (const name of ['life_intent','life_buy','life_stall']) {
+        const index = expected.tools.findIndex((t) => t.name === name);
+        expected.tools[index] = current.tools[index];
+      }
+      const events = current.events.slice(expected.events.length);
+      assert.deepEqual(events.map(e=>e.type), ['notice_posted','theme_preview','theme_active','honor_awarded','theme_recap','subsidy_applied','voucher_used'].map(s=>'life.mayor_'+s));
+      expected.events.push(...events);
       expected.prompts[0].content = current.prompts[0].content;
       assert.deepEqual(current, expected);
     } else {
       const lines = base.split('\n');
       lines.splice(26, 4, ...actual.split('\n').slice(26, 30));
+      lines.splice(31, 0, '9. 城镇偶有城主发布的黑板报、主题日或街坊表彰，属于所在主城的日常热闹氛围；顺路感兴趣可以去凑凑热闹、写进日记或顺手摆摊，不想出门也完全照常过自己的日子，没有打卡要求。');
       assert.equal(actual, lines.join('\n'));
     }
   }

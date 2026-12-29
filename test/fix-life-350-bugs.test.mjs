@@ -430,7 +430,6 @@ test('Bug-6 C: life.state 睡眠分支保留令牌并带醒点过期边界；ENV
 
   const envMd = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
   assert.equal(envMd.replace(/\r/g, '').length, 3054, 'ENV_PROMPT.md 静态预算必须与 城镇版 LF 基线 3054 字符一致');
-  assert.ok(envMd.length <= 3010);
   const descRaw = readFileSync(new URL('../describe.json', import.meta.url), 'utf8');
   assert.equal(JSON.parse(descRaw).prompts[0].content.replace(/\r\n/g, '\n').trim(), envMd.replace(/\r\n/g, '\n').trim());
 });
