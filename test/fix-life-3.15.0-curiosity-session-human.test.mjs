@@ -1,10 +1,11 @@
 /**
  * Life 3.15.0 审计回归：宿主写入助手 tool call 的会话文件不能当人类互动
  * - 真实宿主 ContextRecord: function_call（助手输出）不算人类回合 → 闲暇自主消费护栏仍锁住零花钱
- * - 真实宿主 ContextRecord: user message（人类回合）仍立即解除护栏并正常放行
+ * - 真实宿主 ContextRecord: 带有直接来源的 user message 可接管，无来源正文只让位
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { assertConversationOnly, frameRows } from './fixtures/curiosity-input.mjs';
 import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -140,7 +141,8 @@ test('3.15.0 会话增量读取：跨 256KiB 块的大记录与多字节中文�
   }
 });
 
-test('3.15.0 缺陷1：真实宿主普通人类 user message 仍正常解除闲暇护栏', async () => {
+for (const direct of [true, false]) test(direct ? '3.15.0 缺陷1：真实宿主普通人类 user message 仍正常解除闲暇护栏'
+  : '3.15.0 缺陷1：原 user message 只让位，idle 后恢复正常用户操作', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-315-human-usr-'));
   try {
     const clockRef = { now: new Date('2026-12-27T15:00:00+08:00') };
@@ -158,14 +160,22 @@ test('3.15.0 缺陷1：真实宿主普通人类 user message 仍正常解除闲�
       },
       context: { ts: clockRef.now.toISOString() },
     };
-    appendFileSync(sessPath, `${JSON.stringify(rec)}\n`, 'utf8');
+    appendFileSync(sessPath, direct ? frameRows(clockRef.now) : `${JSON.stringify(rec)}\n`, 'utf8');
     utimesSync(sessPath, clockRef.now, clockRef.now);
 
     world.state.money.ownCash = 200;
     world.state.money.allowanceCash = 500;
     world.state.money.cash = 700;
-    const r = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'feast' });
-    assert.doesNotMatch(r.text, /闲暇自主消费护栏拦截/, '人类新消息到达后必须立即解除闲暇窗口');
+    const feast = () => world.tools().find((t) => t.name === 'life_act').handler({ kind: 'feast' });
+    if (!direct) {
+      assert.match((await feast()).text, /闲暇自主消费护栏拦截/);
+      assertConversationOnly(world, clockRef.now);
+      assert.equal(world.state.activity?.id, undefined);
+      assert.equal(world.state.money.allowanceCash, 500);
+      world.onRunPhase({ state: 'idle' });
+    }
+    const r = await feast();
+    assert.doesNotMatch(r.text, /闲暇自主消费护栏拦截/, '直接输入或 idle 后正常用户操作应放行');
     assert.equal(world.state.activity?.id, 'feast');
     assert.equal(world.state.activity?.walletScope, undefined);
     await world.stop();

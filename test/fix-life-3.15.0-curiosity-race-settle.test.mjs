@@ -6,6 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { assertConversationOnly, frameRows } from './fixtures/curiosity-input.mjs';
 import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -89,7 +90,8 @@ test('3.15.0 阻塞1：render 后回执前追加超预算宿主 charges 仍保�
   }
 });
 
-test('3.15.0 阻塞1：render 后回执前有真人 user 消息，计次成立但人类互动不被迟到回执重锁', async () => {
+for (const direct of [true, false]) test(direct ? '3.15.0 阻塞1：render 后回执前有真人 user 消息，计次成立但人类互动不被迟到回执重锁'
+  : '3.15.0 阻塞1：原无来源 user 只让位，回执仍计次、冷却并保护零花钱', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-315-race-human-'));
   try {
     const clockRef = { now: new Date('2026-12-27T15:00:00+08:00') };
@@ -99,7 +101,8 @@ test('3.15.0 阻塞1：render 后回执前有真人 user 消息，计次成立�
 
     clockRef.now = new Date(clockRef.now.getTime() + 10_000);
     const sessPath = join(dir, 'session-main.jsonl');
-    appendFileSync(sessPath, `${JSON.stringify({
+    if (direct) appendFileSync(sessPath, frameRows(clockRef.now));
+    else appendFileSync(sessPath, `${JSON.stringify({
       version: 2,
       item: {
         type: 'message', id: 'msg_race_human', status: 'completed', role: 'user',
@@ -123,8 +126,16 @@ test('3.15.0 阻塞1：render 后回执前有真人 user 消息，计次成立�
     world.state.money.allowanceCash = 200;
     world.state.money.cash = 200;
     const r = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'feast' });
-    assert.doesNotMatch(r.text, /闲暇自主消费护栏拦截/, '真人已发话，迟到回执不能重新锁住正常消费');
-    assert.equal(world.state.activity?.id, 'feast');
+    if (direct) {
+      assert.doesNotMatch(r.text, /闲暇自主消费护栏拦截/, '真人已发话，迟到回执不能重新锁住正常消费');
+      assert.equal(world.state.activity?.id, 'feast');
+      assert.equal(world.lastDirectInputMs, +clockRef.now - 10_000);
+    } else {
+      assertConversationOnly(world, +clockRef.now - 10_000);
+      assert.match(r.text, /闲暇自主消费护栏拦截/);
+      assert.equal(world.state.activity?.id, undefined);
+      assert.equal(world.state.money.allowanceCash, 200);
+    }
     await world.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

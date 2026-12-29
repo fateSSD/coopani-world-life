@@ -3,6 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { assertConversationOnly, frameRows } from './fixtures/curiosity-input.mjs';
 import { appendFileSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -74,7 +75,8 @@ for (const type of ['console.message', 'console.invite']) {
   });
 }
 
-test('3.15.0 P1-1：eventDelivery=user 混合批（外部 music.track 块 start>0，前有真人正文）算真人输入', async () => {
+for (const direct of [true, false]) test(direct ? '3.15.0 P1-1：eventDelivery=user 混合批（外部 music.track 块 start>0，前有真人正文）算真人输入'
+  : '3.15.0 P1-1：原 music.track 前无标记正文只让位，不能解除护栏', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-315-user-mixed-'));
   try {
     const clockRef = { now: new Date('2026-12-27T15:00:00+08:00') };
@@ -86,7 +88,13 @@ test('3.15.0 P1-1：eventDelivery=user 混合批（外部 music.track 块 start>
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 701, meta: ev.item.meta }], 'delivered');
 
     clockRef.now = new Date(clockRef.now.getTime() + 20_000);
-    appendRecord(dir, clockRef, {
+    if (direct) {
+      // 现宿主的内部控制台正文无来源。同批桌宠直接输入可核实，音乐不干预。
+      appendFileSync(join(dir, 'session-main.jsonl'), frameRows(clockRef.now, {
+        prefix: '[15:00] 主人: 今晚吃顿好的\n',
+        events: [{ source: 'music', type: 'music.track', text: '正在播放' }, { cursor: 11 }],
+      }));
+    } else appendRecord(dir, clockRef, {
       version: 2,
       item: {
         type: 'message', id: 'msg_mixed_1', status: 'completed', role: 'user',
@@ -106,8 +114,16 @@ test('3.15.0 P1-1：eventDelivery=user 混合批（外部 music.track 块 start>
     world.state.money.allowanceCash = 200;
     world.state.money.cash = 200;
     const r = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'feast' });
-    assert.doesNotMatch(r.text, /闲暇自主消费护栏拦截/, '外部块之前存在真人正文时必须按人类输入解除护栏');
-    assert.equal(world.state.activity?.id, 'feast');
+    if (direct) {
+      assert.doesNotMatch(r.text, /闲暇自主消费护栏拦截/, '同批桌宠真人输入必须解除护栏');
+      assert.equal(world.state.activity?.id, 'feast');
+      assert.equal(world.lastDirectInputMs, +clockRef.now);
+    } else {
+      assertConversationOnly(world, clockRef.now);
+      assert.match(r.text, /闲暇自主消费护栏拦截/);
+      assert.equal(world.state.activity?.id, undefined);
+      assert.equal(world.state.money.allowanceCash, 200);
+    }
     await world.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

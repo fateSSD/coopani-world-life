@@ -1,12 +1,13 @@
 /**
  * Life 3.15.0 复验阻塞回归 2：真实宿主桌宠真人消息识别与渲染前避让
  * - desktop-pet.message 工具事件帧（external_event_frame 的 function_call_output + frame）算人类
- * - 带 frame 的 user（userframe）算人类；裸 user 仍放行
+ * - 带 frame 的 user（userframe）算人类；裸 user 只让位
  * - 助手 function_call 写入仍不算人类
  * - 入队后渲染前写入真人消息，render 必须检测并放弃送达
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { assertConversationOnly, frameRows } from './fixtures/curiosity-input.mjs';
 import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,8 +135,9 @@ for (const kind of ['frame', 'userframe']) {
   });
 }
 
-test('3.15.0 阻塞2：裸 user 人类放行、助手 function_call 写入仍不算人类、非桌宠事件帧不算人类', async () => {
-  // 裸 user 对照
+for (const direct of [true, false]) test(direct ? '3.15.0 阻塞2：裸 user 人类放行、助手 function_call 写入仍不算人类、非桌宠事件帧不算人类'
+  : '3.15.0 阻塞2：原裸 user 对话优先，不能授权，助手及非桌宠隔离仍生效', async () => {
+  // 保留历史测试名。放行需直接来源，另跑原无来源样本。
   const dirPlain = mkdtempSync(join(tmpdir(), 'life-315-plain-after-'));
   try {
     const clockRef = { now: new Date('2026-12-27T15:00:00+08:00') };
@@ -146,13 +148,22 @@ test('3.15.0 阻塞2：裸 user 人类放行、助手 function_call 写入仍不
     assert.ok(ev && ev.item.render());
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 602, meta: ev.item.meta }], 'delivered');
     clockRef.now = new Date(clockRef.now.getTime() + 20_000);
-    writeUserMessage(dirPlain, clockRef, '今晚吃顿好的');
+    if (direct) appendFileSync(join(dirPlain, 'session-main.jsonl'), frameRows(clockRef.now, { format: 'tool' }));
+    else writeUserMessage(dirPlain, clockRef, '今晚吃顿好的');
     world.state.money.ownCash = 0;
     world.state.money.allowanceCash = 200;
     world.state.money.cash = 200;
     const r = await world.tools().find((t) => t.name === 'life_act').handler({ kind: 'feast' });
-    assert.doesNotMatch(r.text, /闲暇自主消费护栏拦截/);
-    assert.equal(world.state.activity?.id, 'feast');
+    if (direct) {
+      assert.doesNotMatch(r.text, /闲暇自主消费护栏拦截/);
+      assert.equal(world.state.activity?.id, 'feast');
+      assert.equal(world.lastDirectInputMs, +clockRef.now);
+    } else {
+      assertConversationOnly(world, clockRef.now);
+      assert.match(r.text, /闲暇自主消费护栏拦截/);
+      assert.equal(world.state.activity?.id, undefined);
+      assert.equal(world.state.money.allowanceCash, 200);
+    }
     await world.stop();
   } finally {
     rmSync(dirPlain, { recursive: true, force: true });
