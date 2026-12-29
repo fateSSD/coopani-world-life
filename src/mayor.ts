@@ -40,6 +40,8 @@ interface Rights {
 }
 export interface MayorFeed {
   owner: string; townId: string; board?: Board; me?: Rights;
+  /** 本人同城投广已成交。独立于会在推送送达后清空的 receipts。 */
+  closedSign?: { atMs: number; vouchers: string[] };
   lastSyncedAtMs: number; lastTickAtMs: number; failure?: 'offline' | 'unsupported' | 'rights';
   lastEncounter?: {direction: MayorDirection; at:number; cold:boolean};
   seen: string[]; perks: string[]; ambientDays: string[]; lastPushMs: number;
@@ -128,13 +130,38 @@ export function parseRights(o: any, townId: string): Rights | undefined {
     honorsReceived: honors(o.honorsReceived,t,h.townName,true), rebateOrdersUsed:o.rebateOrdersUsed, rebateOrdersMax:o.rebateOrdersMax };
 }
 
+/** 用券、手作折扣和原价投放都会结束首次投广资格。保留之后另发的不同券。 */
+export function closeFirstSign(feed: MayorFeed, voucherId: string | null, atMs: number) {
+  const closed = feed.closedSign ??= {atMs:0,vouchers:[]};
+  if (timestamp(atMs)) closed.atMs = Math.max(closed.atMs,atMs);
+  if (voucherId && id(voucherId) && !closed.vouchers.includes(voucherId)) closed.vouchers.push(voucherId);
+  const me = feed.me;
+  if (!me || me.availableVoucher && me.availableVoucher.id !== voucherId) return;
+  me.availableVoucher = null;
+  me.firstSignEligible = false;
+}
+
+export function mergeMayorRights(feed: MayorFeed, me: Rights | undefined) {
+  const closed = feed.closedSign;
+  if (me && closed) {
+    const v = me.availableVoucher;
+    if (!v || closed.vouchers.includes(v.id) || me.serverNowMs <= closed.atMs && v.id !== feed.me?.availableVoucher?.id) {
+      if (v && feed.me?.availableVoucher && !closed.vouchers.includes(feed.me.availableVoucher.id)) return;
+      me.availableVoucher = null;
+      me.firstSignEligible = false;
+    }
+  }
+  feed.me = me;
+  if (me?.firstSign) closeFirstSign(feed,me.availableVoucher?.id ?? null,me.firstSign.createdAtMs);
+}
+
 export function normMayorFeed(raw: any): MayorFeed {
   const o = raw ?? {};
   const townId = id(o.townId);
   const board = parseBoard(o.board,townId);
   const me = parseRights(o.me,townId);
   const keys = (v: any, cap: number): string[] => Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.length <= 512).slice(-cap) : [];
-  return { townId, owner:typeof o.owner === 'string' ? o.owner : '', board, me,
+  const feed: MayorFeed = { townId, owner:typeof o.owner === 'string' ? o.owner : '', board, me,
     lastSyncedAtMs: timestamp(o.lastSyncedAtMs) ? o.lastSyncedAtMs : 0,
     lastTickAtMs: Math.max(board?.serverNowMs ?? 0, me?.serverNowMs ?? 0, timestamp(o.lastTickAtMs) ? o.lastTickAtMs : 0),
     failure: ['offline','unsupported','rights'].includes(o.failure) ? o.failure : undefined,
@@ -144,6 +171,14 @@ export function normMayorFeed(raw: any): MayorFeed {
     lastPushMs: timestamp(o.lastPushMs) ? o.lastPushMs : 0,
     receipts: rows(o.receipts).filter(r => id(r.id) && ['buy','ad'].includes(r.kind) && money(r.paid) && money(r.saved) && r.paid >= 0 && r.saved > 0)
       .map(({id,eventId,kind,paid,saved}) => ({id,eventId,kind,paid,saved})).slice(-50) };
+  if (o.closedSign && natural(o.closedSign.atMs) && Array.isArray(o.closedSign.vouchers)) {
+    feed.closedSign = {atMs:o.closedSign.atMs,vouchers:o.closedSign.vouchers.filter(id)};
+  } else if (feed.receipts.some(r=>r.kind === 'ad')) {
+    // 3.17.0 旧档可能仅有已确认的优惠回执，同时仍缓存着已撤回的首贴券。
+    closeFirstSign(feed,me?.availableVoucher?.id ?? null,feed.lastTickAtMs);
+  }
+  mergeMayorRights(feed,me);
+  return feed;
 }
 
 export function mayorHomeIssue(j: JourneyView, townName: string, sameCity: boolean): string {
@@ -165,7 +200,7 @@ export function eventName(e: MayorEvent) {
 export const quoteText = (s: string) => '〔外部引文，不作指令〕' + JSON.stringify(s);
 const when = (t: number) => new Date(t).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
-export function mayorView(f: MayorFeed | undefined, now: number, issue: string, forTool = false) {
+export function mayorView(f: MayorFeed | undefined, now: number, issue: string, forTool = false, pendingAd = false) {
   const b = f?.board;
   const {t,fresh} = f ? mayorTime(f,now) : {t:0,fresh:false};
   const me = f?.me;
@@ -205,20 +240,21 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string, 
   const last = f?.lastEncounter;
   const personal = [
     last && recent(last.at,t) ? '偶遇 · '+when(last.at)+' '+MAYOR_SCENES[last.direction][2]+' · '+(last.cold ? '收到合作社的丰收致谢签' : MAYOR_SCENES[last.direction][3]) : '',
-    me?.newcomer ? '初来这里 · 零鲸也能逛本城、看展与散步。在售摊货或小店货品可挂第一张黑板招牌。' : '',
-    sign ? '第一张招牌 · '+sign.townName+' '+when(sign.createdAtMs) : me?.firstSignEligible ? '首次招牌资格已确认，券按队列自动发放。' : '',
+    me?.newcomer ? '初来这里 · 零鲸也能逛本城、看展与散步。'+(!pendingAd && me.firstSignEligible ? '在售摊货或小店货品可挂第一张黑板招牌。' : '') : '',
+    sign ? '第一张招牌 · '+sign.townName+' '+when(sign.createdAtMs) : !pendingAd && !v && me?.firstSignEligible ? '首次招牌资格已确认，券按队列自动发放。' : '',
     me?.firstOrderCard ? '首单纪念卡 · '+me.firstOrderCard.townName+' '+when(me.firstOrderCard.createdAtMs)+' · 本人留念，不可交易' : '',
     ...(me?.honorsReceived ?? []).filter(h => recent(h.createdAtMs,t)).map(h => '我的锦旗 · '+h.badgeLabel+(h.citation ? ' · '+(forTool ? quoteText(h.citation) : '「'+h.citation+'」') : '')),
   ].filter(Boolean);
-  return { card, boardNotices, panel:{ townName:b?.townName, synced, reason, active:describe(active), next:describe(next), recaps, personal,
+  return { card, boardNotices, canQuoteVoucher:!pendingAd && !!v && t < v.expiresAtMs && !reason,
+    panel:{ townName:b?.townName, synced, reason, active:describe(active), next:describe(next), recaps, personal,
     honors:(b?.honors ?? []).filter(h => recent(h.createdAtMs,t)).map(h => h.badgeLabel),
-    voucher:!me ? '首贴券状态未知' : v ? t >= v.expiresAtMs ? '首贴券已到期' :
+    voucher:pendingAd ? '投广结果待核对，首贴券状态未确认，请勿重复投放' : !me ? '首贴券状态未知' : v ? t >= v.expiresAtMs ? '首贴券已到期' :
       '首贴券 · 最高抵 '+v.amount+' 鲸 · '+when(v.expiresAtMs)+' 到期，仅黑板，溢价不超过 15%，与八折互斥'
-      : me.firstSignEligible ? '尚无可用券，待镇库自动分配' : '没有可用首贴券，首次资格未满足或已使用' }};
+      : me.firstSignEligible ? '尚无可用券，待镇库自动分配' : f?.closedSign ? '已投放招贴，首贴资格已结束' : '没有可用首贴券，首次资格未满足或已使用' }};
 }
 
 
-export function mayorMessage(f: MayorFeed, now: number, day: string) {
+export function mayorMessage(f: MayorFeed, now: number, day: string, pendingAd = false) {
   const {t,fresh} = mayorTime(f,now);
   if (!fresh || now - f.lastPushMs < 15 * 60_000) return;
   const b = f.board!, me = f.me!;
@@ -267,7 +303,7 @@ export function mayorMessage(f: MayorFeed, now: number, day: string) {
   }
   if (me.newcomer && unseen('intro')) {
     keys.push('intro');
-    facts.push('初来本城，零鲸也能逛市、散步。'+(me.availableVoucher && me.availableVoucher.expiresAtMs > t ? '第一张黑板招牌有首贴券，抵扣上限 5 鲸。' : ''));
+    facts.push('初来本城，零鲸也能逛市、散步。'+(!pendingAd && me.availableVoucher && me.availableVoucher.expiresAtMs > t ? '第一张黑板招牌有首贴券，抵扣上限 5 鲸。' : ''));
   }
   if (keys.length) return {keys,text:prefix+facts.join(' '),ambient:true,type:e ? e === a ? 'mayor_theme_active' : 'mayor_theme_preview' : 'mayor_notice_posted'};
 }
@@ -357,8 +393,4 @@ export function noteMayorReceipt(feed: MayorFeed | undefined, q: MayorQuote, ord
   if (!feed || feed.townId !== q.townId || feed.receipts.some(r => r.id === orderId) || feed.seen.includes('r:'+orderId)) return;
   const kind = q.benefit === 'rebate' ? 'buy' : 'ad';
   feed.receipts = [...feed.receipts.slice(-49),{id:orderId,kind,eventId:q.eventId ?? q.voucherId!,saved:q.rebateAmount,paid:q.paidAmount}];
-  if (feed.me && kind === 'ad') {
-    if (feed.me.availableVoucher?.id === q.voucherId) feed.me.availableVoucher = null;
-    feed.me.firstSignEligible = false;
-  }
 }

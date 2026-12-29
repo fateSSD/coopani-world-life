@@ -307,7 +307,7 @@ import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './
 import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { normNoticeBoard, pushNotice } from './notice-board.ts';
-import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, validMayorQuote, type MayorQuote } from './mayor.ts';
+import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, hubMayorReceipt, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
@@ -3665,6 +3665,22 @@ export class LifeWorld implements World {
     return f?.owner && f.owner === this.mayorOwner() && f.townId === this.targetHubTownId() ? f : undefined;
   }
 
+  private pendingTownAd() {
+    const owner = this.mayorOwner();
+    return !!owner && !!this.state.pendingAdPosts?.some(p => owner === normHubUrl(p.hubUrl)+'|'+p.petId+'|'+p.townId);
+  }
+
+  private confirmTownAd(state: LifeState, p: PendingAdPost, ad?: HubAdCampaign) {
+    const owner = this.mayorOwner();
+    if (!p.townId || owner !== normHubUrl(p.hubUrl)+'|'+p.petId+'|'+p.townId
+      || ad?.sellerPetId && ad.sellerPetId !== p.petId || ad?.townId && ad.townId !== p.townId
+      || ad?.targetKind && ad.targetKind !== p.targetKind || ad?.targetId && ad.targetId !== p.targetId) return;
+    const f = this.mayorFeed(state) ?? normMayorFeed({owner,townId:p.townId});
+    const voucher = p.mayorQuote?.voucherId ?? (p.voucherAtPost === undefined ? f.me?.availableVoucher?.id : p.voucherAtPost);
+    closeFirstSign(f,voucher ?? null,Date.parse(ad?.createdAt ?? '') || f.lastTickAtMs);
+    state.mayorFeed = f;
+  }
+
   private mayorIssue(at: Date, j = readJourney(this.opts.dataDir, at)): string {
     if (!this.mayorOwner() || this.stateCleared || this.town.id !== this.targetHubTownId()) return '常住地或身份尚未确认';
     return mayorHomeIssue(j,this.town.name,normalizeCityName(j.cityName) === normalizeCityName(this.town.name));
@@ -3694,7 +3710,7 @@ export class LifeWorld implements World {
     if (board && board.serverNowMs < (f.board?.serverNowMs ?? 0) || me && me.serverNowMs < (f.me?.serverNowMs ?? 0)) return;
     if (board) {
       f.board = board;
-      f.me = me && me.townName === board.townName ? me : undefined;
+      mergeMayorRights(f,me && me.townName === board.townName ? me : undefined);
       f.lastSyncedAtMs = at;
       f.lastTickAtMs = Math.max(f.lastTickAtMs, board.serverNowMs, f.me?.serverNowMs ?? 0);
       f.failure = f.me ? undefined : 'rights';
@@ -3718,7 +3734,7 @@ export class LifeWorld implements World {
         || isAsleep(this.state,now) || isBusy(this.state,now) || this.marketPending('window')
         || this.recentConversation.filter(ms => now.getTime()-ms < 300_000).length >= 3) return;
       const day = herLocalMoment(j,now).dateKey;
-      const msg = mayorMessage(f,now.getTime(),day);
+      const msg = mayorMessage(f,now.getTime(),day,this.pendingTownAd());
       return msg && {...msg,day};
     };
     const initial = pick();
@@ -3768,17 +3784,20 @@ export class LifeWorld implements World {
 
   private mayorDigest(now: Date): string {
     const f = this.mayorFeed();
-    if (!f) return '';
-    const {panel:p,boardNotices} = mayorView(f,now.getTime(),this.mayorIssue(now),true);
-    if (p.reason) return '【本城】'+p.reason+'，活动权益暂停。'+p.synced;
+    const pending = this.pendingTownAd();
+    if (!f && !pending) return '';
+    const {panel:p,boardNotices,canQuoteVoucher} = mayorView(f,now.getTime(),this.mayorIssue(now),true,pending);
+    if (p.reason || !f) return '【本城】'+p.reason+'，活动权益暂停。'+p.synced+(pending ? ' · '+p.voucher : '');
     const notice = boardNotices[0];
     const hints = [p.active && p.active.name+' · '+p.active.mode+' '+p.active.scene+' '+p.active.terms,
       p.next && '预告 '+p.next.name+' '+p.next.time, ...p.personal.slice(0,4), p.voucher,
       notice && '布告 '+quoteText(notice.title+' · '+notice.body),
       p.recaps[0] && '全城小报 '+quoteText(p.recaps[0].summary),
       p.active?.mode === '付费筹办' && '同城合价鲸货可先用 life_buy 的 mayor=rebate 询价，实减禁转卖。城主、同主体、近24小时对倒或溢价超20%不适用。',
-      (f.me?.availableVoucher || f.board?.activeTheme?.themeId === 'craft_fair' && f.board.activeTheme.mode === 'paid')
-        && 'life_stall 的 ad_post 可用 mayor=voucher 询首贴券价或 craft 询手作八折，二选一。'];
+      canQuoteVoucher
+        && 'life_stall 的 ad_post 可用 mayor=voucher 询首贴券价，与手作八折互斥。',
+      !pending && f.board?.activeTheme?.themeId === 'craft_fair' && p.active?.mode === '付费筹办'
+        && 'life_stall 的 ad_post 可用 mayor=craft 询手作八折。'];
     return '【'+p.townName+' · '+p.synced+'】'+hints.filter(Boolean).join(' · ');
   }
 
@@ -20092,7 +20111,7 @@ export class LifeWorld implements World {
   private async settleMayorAd(pending: PendingAdPost, ad:HubAdCampaign, generation:number) {
     const q = pending.mayorQuote;
     const now = this.now();
-    if (!q || !mayorReceiptMatches(q,ad)) return false;
+    if (!q || !mayorReceiptMatches(q,ad) || ad.sellerPetId && ad.sellerPetId !== pending.petId) return false;
     const result = await this.runStateMutation(now,{expectedGeneration:generation,settle:false,skipShopSync:true},draft=>{
       const p = draft.pendingAdPosts?.find(x=>x.clientRequestId === pending.clientRequestId);
       if (!p || p.petId !== this.hubAuth?.petId || p.hubUrl !== this.activeHubUrl() || !p.mayorQuote || !mayorReceiptMatches(p.mayorQuote,ad)
@@ -20103,6 +20122,7 @@ export class LifeWorld implements World {
         ...(typeof ad.whaleBalance === 'number' && Number.isFinite(ad.whaleBalance) ? {balanceAfter:ad.whaleBalance} : {}),
         note:'黑板招贴 · 原价 '+q.originalAmount+' 鲸，减免 '+q.rebateAmount+' 鲸',
       });
+      this.confirmTownAd(draft,p,ad);
       noteMayorReceipt(this.mayorFeed(draft),q,ad.id);
       draft.pendingAdPosts = draft.pendingAdPosts!.filter(x=>x.clientRequestId !== p.clientRequestId);
       return {ok:true};
@@ -20137,13 +20157,15 @@ export class LifeWorld implements World {
           }
         }
         const res = await hubCancelAdRequest(hubUrl, auth.token, pending.clientRequestId);
-        if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
+        if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl() || pending.petId !== this.hubAuth?.petId) return;
         if (res.ok && res.status === 'committed') {
           const ad = res.ad ?? res.campaign;
           if (pending.mayorQuote) {
             if (ad) await this.settleMayorAd(pending,ad,generation);
             continue;
           }
+          this.confirmTownAd(this.state,pending,ad);
+          this.invalidateMayorPoll();
           const tier = pending.tier;
           const currency = tier === 'headline_global' || pending.currency === 'whale' ? 'whale' : 'ownCash';
           const frozen = Math.max(0, Number(pending.frozenOwnCash) || 0);
@@ -20690,12 +20712,16 @@ export class LifeWorld implements World {
     }
 
     if (useMayor && townId !== this.targetHubTownId()) return {text:'不能跨城申请招贴优惠。'};
+    if (args?.mayor === 'voucher' && this.pendingTownAd()) return {text:'投广结果待核对，首贴券状态未确认。'};
+    if (args?.mayor === 'voucher' && this.mayorFeed()?.closedSign && !this.mayorFeed()?.me?.availableVoucher) {
+      return {text:'已投放招贴，首贴资格已结束。未按原价投放。'};
+    }
     const choice = await this.chooseMayor(args?.mayor,auth,targetKind,targetId,1,'ad',unitPrice,JSON.stringify([cleanSlogan,stock]));
     if ('text' in choice) return choice;
     const mq = choice.quote;
-    if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl() || (mq && this.mayorPaymentIssue(mq,auth))) return {text:'居家状态或身份已变，未投广。'};
-    if (this.state.pendingAdPosts?.some(p => p.hubUrl === hubUrl && p.petId === auth.petId && p.targetId === targetId && (p.mayorQuote || mq))) {
-      return {text:'上一张优惠招贴待核对，未重复提交。'};
+    if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl() || auth.petId !== this.hubAuth?.petId || (mq && this.mayorPaymentIssue(mq,auth))) return {text:'居家状态或身份已变，未投广。'};
+    if (this.state.pendingAdPosts?.some(p => p.hubUrl === hubUrl && p.petId === auth.petId && p.targetId === targetId && p.targetKind === targetKind)) {
+      return {text:'上一张招贴待核对，未重复提交。'};
     }
     // 单 29：三档统一鲸联券，由 Hub 服务端定价扣费入国库并写鲸账；本地不再冻结/预扣 ownCash，绝不写元账 money.spent。
     const snap = {
@@ -20705,6 +20731,7 @@ export class LifeWorld implements World {
     const requestFingerprint = [targetKind, targetId, tier, cleanSlogan].join('|');
     const pending: PendingAdPost = {
       ...(mq ? {mayorQuote:mq} : {}),
+      voucherAtPost: this.mayorFeed()?.me?.availableVoucher?.id ?? null,
       hubUrl,
       petId: auth.petId,
       clientRequestId,
@@ -20734,8 +20761,8 @@ export class LifeWorld implements World {
     const res = await hubCreateAdCampaign(hubUrl, auth.token, {
       clientRequestId, targetKind, targetId, tier, slogan: cleanSlogan, townId, ...(mq ? {mayorQuote:mq} : {}),
     }).finally(()=>this.pendingAdReconcileBusy.delete(clientRequestId));
-    if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) {
-      return { text: '生活档案刚刚被清理，这次投广回执已丢弃（幂等键保留待对账，本地未扣款）。' };
+    if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl() || auth.petId !== this.hubAuth?.petId) {
+      return { text: '生活档案或身份已变化，这次投广回执待核对（幂等键保留，本地未扣款）。' };
     }
     if (res.ok && res.campaign) {
       const campaign = res.campaign;
@@ -20745,6 +20772,7 @@ export class LifeWorld implements World {
       if (mq) {
         if (!await this.settleMayorAd(pending,campaign,generation)) return {text:'招贴已回执，待本地核账。请勿重复投放。'};
       } else {
+        this.confirmTownAd(this.state,pending,campaign);
         this.recordStreetAdWhaleSpend(campaign, tier, townId, actualFee, now);
         this.removePendingAdPost(clientRequestId);
       }
@@ -32159,7 +32187,7 @@ export class LifeWorld implements World {
     const mergedCities = getMergedCities(workshop);
     const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, workshop);
     const strictHomePanel = this.isStrictlyAtHome(j);
-    const mayor = mayorView(this.mayorFeed(),now.getTime(),this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服');
+    const mayor = mayorView(this.mayorFeed(),now.getTime(),this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服',false,this.pendingTownAd());
     const careerBoard = this.cfg.dlcCareerAcademyEnabled ? buildCareerBoard(this.state, now, this.careerOptions(workshop)) : undefined;
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',

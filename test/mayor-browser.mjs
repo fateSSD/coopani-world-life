@@ -16,20 +16,28 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   mkdirSync(output,{recursive:true});
   const pkg = JSON.parse(readFileSync(new URL('../package.json',import.meta.url)));
   const panel = readFileSync(new URL('../'+pkg.cortico.webUiClient,import.meta.url));
-  const {w} = fixture(t);
+  const {w,auth} = fixture(t);
   const f = w.state.mayorFeed;
   f.me.honorsReceived = [{id:'honor',createdAtMs:T-HOUR,townName,badgeLabel:'热心街坊',citation:'多谢邻里互助'}];
   const snapshot = w.panelSnapshot(new Date(T));
   f.failure = 'unsupported';
   const old = w.panelSnapshot(new Date(T));
+  delete f.failure;
+  const ad={petId:auth.petId,hubUrl:auth.hubUrl,townId:f.townId,voucherAtPost:f.me.availableVoucher.id};
+  w.state.pendingAdPosts=[ad];
+  const pending=w.panelSnapshot(new Date(T));
+  w.state.pendingAdPosts=[];
+  w.confirmTownAd(w.state,ad);
+  const posted=w.panelSnapshot(new Date(T));
+  const snapshots=new Map([['/snap',snapshot],['/old',old],['/pending',pending],['/posted',posted]]);
   const server=createServer((req,res)=>{
     if(req.url==='/') {
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
       res.end('<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><style>body{background:var(--bg-canvas);margin:0}</style><div id="root"></div>');
     } else if(req.url==='/panel.js') {
       res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}); res.end(panel);
-    } else if(req.url==='/snap' || req.url==='/old') {
-      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(req.url==='/snap'?snapshot:old));
+    } else if(snapshots.has(req.url)) {
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(snapshots.get(req.url)));
     } else {res.writeHead(404);res.end()}
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -128,6 +136,15 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   await evaluate("show('now','/old')");
   await wait("document.body.innerText.includes('总服尚未支持')");
   await capture('.lf-town','old-hub');
+  for(const [name,word] of [['pending','投广结果待核对'],['posted','首贴资格已结束']]){
+    await evaluate("show('now','/"+name+"')");
+    await wait("!!document.querySelector('.lf-town summary')");
+    await evaluate("document.querySelector('.lf-town').open=true");
+    const text=await evaluate("document.querySelector('.lf-town').innerText");
+    assert.ok(text.includes(word),text);
+    assert.doesNotMatch(text,/最高抵|待镇库自动分配|资格已确认|可挂第一张/);
+    await capture('.lf-town',name);
+  }
   t.diagnostic('面板读取 '+await evaluate('[...new Set(actions)].join(",")'));
   t.diagnostic(output);
 });

@@ -49,6 +49,18 @@ async function mock(t) {
     if(p.endsWith('/mayor-me'))return h.old?fail():ok(h.me);
     if(p.endsWith('/mayor-quote'))return h.old?fail():h.refuse?fail(h.refuse,409):ok({serverNowMs:T,quote:quote(body,h.fee)});
     if(p.endsWith('/mayor-receipt'))return ok(h.records.has(key)&&!h.unknown?{status:'committed',receipt:h.records.get(key)}:{status:'unknown'});
+    if(p==='/v1/ads/campaigns') {
+      if(h.reject)return fail(h.reject,409);
+      const r={...body,id:'ad_plain',sellerPetId:'pet_demo',itemName:'番茄',currency:'whale',feePaid:5,coveredStock:2,
+        createdAt:new Date(T).toISOString(),expiresAt:new Date(T+24*HOUR).toISOString()};
+      h.records.set(key,r);
+      if(h.disconnect)return res.destroy();
+      return ok(r);
+    }
+    if(p.startsWith('/v1/ads/requests/')&&p.endsWith('/cancel')) {
+      const ad=h.records.get(p.split('/').at(-2));
+      return h.unknown?fail():ok(ad&&!h.cancelled?{status:'committed',ad}:{status:'cancelled'});
+    }
     if(p.endsWith('-mayor')) {
       if(h.reject)return fail(h.reject,409);
       const r=receipt(body.mayorQuote);
@@ -63,7 +75,7 @@ async function mock(t) {
         sellerName:mine?'合成鱼':'街坊',isMine:mine,category:'produce',itemName:'番茄',unitPrice:h.price,stockLeft:3,stockTotal:3,
         isCrossTown:false,meta:{payCurrency:'whale',quality:'good'},createdAt:new Date(T).toISOString(),expiresAt:new Date(T+48*HOUR).toISOString()}]});
     }
-    if(p==='/v1/shops')return ok({total:1,shops:[{id:'shp_a',townId,townName,name:'小店',ownerPetId:'other',status:'open',shopType:'produce',shopTypeName:'蔬果',
+    if(p==='/v1/shops')return ok({total:1,shops:[{id:'shp_a',townId,townName,name:'小店',ownerPetId:h.ownShop?'pet_demo':'other',status:'open',shopType:'produce',shopTypeName:'蔬果',
       items:[{id:'shi_a',itemName:'番茄',itemKind:'produce',unitPrice:20,quality:'good',stock:3}]}]});
     if(p==='/v1/ads/taste') return ok({itemName:'小碟',townId:h.tasteTown??townId,quality:'good',satietyGain:2,cozyGain:1,energyDelta:0});
     if(p==='/v1/ads/board')return ok({ads:[],coupons:[],capabilities:{streetAds:true,adCurrency:'whale'}});
@@ -175,6 +187,109 @@ for(const [fee,benefit,paid] of [[5,'voucher',0],[9,'voucher',4],[5,'craft',4]])
   assert.deepEqual(readWhaleLedger(dataDir).map(x=>x.amount),paid?[paid]:[]);
   assert.equal(w.state.mayorFeed.receipts.length,1);
   assert.equal(h.calls.filter(c=>c.p.endsWith('/campaigns')).length,0);
+});
+const staleSign=/最高抵|可抵|资格已确认|待镇库自动分配|可挂第一张|mayor=voucher/;
+for(const [mode,kind,drop] of [['craft','listing',false],['craft','shop_item',false],['craft','shop_item',true],
+  ['plain','listing',false],['plain','shop_item',true],['voucher','listing',true]]) {
+  test('MY-09 首贴资格随成功投广结清 '+mode+' '+kind+(drop?' 断线重载':' 直达'),async t=>{
+    const {h,w,auth,call,create,tool,confirm,dataDir}=await mock(t);
+    h.ownShop=true;
+    h.board=board('debut');
+    w.state.mayorFeed.board.activeTheme=event('debut');
+    const target={...ad,stall_id:kind==='listing'?'lst_me':'shi_a',target_kind:kind,mayor:mode==='plain'?undefined:mode};
+    const args=mode==='plain'?target:(await confirm(target)).args;
+    h.disconnect=drop;
+    const yuan=structuredClone(w.state.money);
+    const result=await call('life_stall',args);
+    assert.equal(h.records.size,1,result.text);
+    const active=drop?create():w;
+    if(drop){
+      assert.equal(active.state.pendingAdPosts.length,1,result.text);
+      await active.reconcilePendingAdPosts(auth.hubUrl,auth,active.stateGeneration);
+      await active.reconcilePendingAdPosts(auth.hubUrl,auth,active.stateGeneration);
+    }
+    assert.equal(active.state.pendingAdPosts.length,0);
+    for(const world of [active,create()]){
+      const panel=world.panelSnapshot(new Date(T)).mayor;
+      const status=await tool(world,'life_status',{});
+      assert.doesNotMatch([panel.voucher,...panel.personal,status.text].join(' '),staleSign);
+      assert.match(status.text,/首贴资格已结束/);
+      assert.equal(world.state.mayorFeed.me.availableVoucher,null);
+      assert.equal(world.state.mayorFeed.me.firstSignEligible,false);
+      assert.deepEqual(world.state.money,yuan);
+      assert.equal(world.state.mayorFeed.receipts.length,mode==='plain'?0:1);
+    }
+    await active.syncMayor(auth,true); // 同毫秒的旧权益快照
+    assert.equal(active.state.mayorFeed.me.availableVoucher,null);
+    assert.equal(active.state.mayorFeed.me.firstSignEligible,false);
+    assert.deepEqual(readWhaleLedger(dataDir).map(row=>row.amount),mode==='voucher'?[]:mode==='craft'?[4]:[5]);
+    assert.equal(h.calls.filter(x=>x.p.startsWith('/v1/ads/campaigns')).length,1);
+  });
+}
+test('MY-09 明确拒绝和终态撤单不耗券，未决时不提示可用、不重复投放',async t=>{
+  const {h,w,auth,create,tool,confirm,call,dataDir}=await mock(t);
+  const first=await confirm(ad);
+  h.reject='ERR_MARKUP_EXCEEDED';
+  assert.match((await call(first.name,first.args)).text,/未扣款/);
+  assert.equal(w.state.pendingAdPosts.length,0);
+  assert.equal(w.state.mayorFeed.me.availableVoucher.id,'v1');
+  h.reject=null;
+  h.disconnect=h.unknown=true;
+  await call('life_stall',{...ad,mayor:undefined});
+  const next=create();
+  const panel=next.panelSnapshot(new Date(T)).mayor;
+  const status=(await tool(next,'life_status',{})).text;
+  assert.match(panel.voucher,/待核对/);
+  assert.match(status,/待核对/);
+  assert.doesNotMatch([...panel.personal,status].join(' '),staleSign);
+  assert.match((await tool(next,'life_stall',ad)).text,/待核对/);
+  assert.match((await tool(next,'life_stall',{...ad,mayor:undefined})).text,/待核对/);
+  assert.equal(h.calls.filter(x=>x.p.endsWith('/campaigns')).length,1);
+  h.unknown=false;h.cancelled=true;
+  await next.reconcilePendingAdPosts(auth.hubUrl,auth,next.stateGeneration);
+  const restored=create();
+  assert.equal(restored.state.pendingAdPosts.length,0);
+  assert.match(restored.panelSnapshot(new Date(T)).mayor.voucher,/最高抵 5/);
+  assert.deepEqual(readWhaleLedger(dataDir),[]);
+});
+test('MY-09 八折回执只影响原身份同城发单时的券，新券与其他身份不被旧单覆盖',async t=>{
+  const {h,w,auth,create,confirm,call,dataDir}=await mock(t);
+  w.state.mayorFeed.board.activeTheme=event('debut');
+  h.disconnect=true;
+  const {name,args}=await confirm({...ad,mayor:'craft'});
+  await call(name,args);
+  const next=create();
+  const p=next.state.pendingAdPosts[0];
+  assert.equal(p.voucherAtPost,'v1');
+  for(const bad of [{petId:'other'},{townId:'other'},{hubUrl:'http://127.0.0.1:2'}]){
+    next.confirmTownAd(next.state,{...p,...bad});
+    assert.equal(next.state.mayorFeed.closedSign,undefined);
+  }
+  h.me.serverNowMs=T+1;
+  h.me.availableVoucher.id='v2';
+  await next.syncMayor(auth,true);
+  await next.reconcilePendingAdPosts(auth.hubUrl,auth,next.stateGeneration);
+  h.me.availableVoucher.id='v1';
+  h.me.serverNowMs=T+2;
+  await next.syncMayor(auth,true);
+  assert.equal(create().state.mayorFeed.me.availableVoucher.id,'v2');
+  assert.deepEqual(readWhaleLedger(dataDir).map(row=>row.amount),[4]);
+});
+test('MY-09 旧档只留下八折回执时恢复旧券失效事实，送达清回执后旧快照仍不可复活',async t=>{
+  const {w,auth,create,h}=await mock(t);
+  w.state.mayorFeed.receipts.push({id:'ad_a',kind:'ad',eventId:'old',paid:4,saved:1});
+  w.saveDeliveredState();
+  const next=create();
+  assert.equal(next.state.mayorFeed.me.availableVoucher,null);
+  next.state.mayorFeed.receipts=[];
+  next.saveDeliveredState();
+  const again=create();
+  h.me.serverNowMs=T+1;
+  await again.syncMayor(auth,true);
+  assert.equal(again.state.mayorFeed.me.availableVoucher,null);
+  h.me.availableVoucher=null;
+  await again.syncMayor(auth,true);
+  assert.equal(again.state.mayorFeed.me.firstSignEligible,false);
 });
 test('MY-15/16 顺序颠倒、公开与本人鉴权分离、撤稿、城主离线与旧版保留缓存',async t=>{
   const {h,w,auth}=await mock(t);

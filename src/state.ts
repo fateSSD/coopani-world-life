@@ -890,6 +890,8 @@ export interface PendingHubVisit {
 /** 单 24：本城招贴投广的本地冻结预留单（先扣 ownCash 落盘，再携幂等键 POST）。 */
 export interface PendingAdPost {
   mayorQuote?: MayorQuote;
+  /** 发单时可见的首贴券。普通与八折回执都不带被撤销的券号。 */
+  voucherAtPost?: string | null;
   hubUrl: string;
   petId: string;
   clientRequestId: string;
@@ -942,6 +944,7 @@ export function normPendingAdPosts(raw: unknown): PendingAdPost[] {
       clientRequestId,
       ...(typeof o.requestFingerprint === 'string' && o.requestFingerprint ? { requestFingerprint: o.requestFingerprint } : {}),
       ...(o.mayorQuote !== undefined || clientRequestId.startsWith('mayor-') ? {mayorQuote:(o.mayorQuote || {}) as MayorQuote} : {}),
+      ...(o.voucherAtPost === null || typeof o.voucherAtPost === 'string' ? {voucherAtPost:o.voucherAtPost} : {}),
       targetKind,
       targetId,
       tier,
