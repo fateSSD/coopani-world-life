@@ -7,6 +7,7 @@
  */
 import type { KnowledgeDomain } from './knowledge.ts';
 import type { BusyLease } from './dlc-companion.ts';
+import type { ShiftPay } from './jobs.ts';
 import { CAREER_MAJOR_LABEL, CAREER_MAJOR_SPECS, CAREER_SCHOOL_TIER_SPECS, careerCourseName } from './dlc-career-data.ts';
 
 export type CareerSchoolTier = 'basic' | 'hobby' | 'professional' | 'research';
@@ -171,6 +172,8 @@ export interface CareerShiftHistoryItem {
   mode: CareerShiftMode;
   endMode: 'finish' | 'cancel';
   grade: CareerQualityGrade | null;
+  /** 仅新结清的完整基础班有此拆分，历史工资单和早退不重算。 */
+  wage?: ShiftPay;
   basePay: number;
   skillBonus?: number;
   extraBonus: number;                              // 城邦+毕业证折半封顶池增量

@@ -224,14 +224,23 @@ test('101 项职业城市限定 + 四维工作成本 + 30 天证书轻续期费'
     }
     curT = new Date(curT.getTime() + 86_400_000);
   }
-  // 第 every 次且现金不足保养费(40) -> 收工砸锅 earned=0 使 cash=8 < 40，触发待保养锁定
+  // 第 every 次先验证正常工价的保底到账与自动保养，再用低价旧单覆盖欠费分支。
   s.vitals = { food: 95, energy: 95, clean: 95, fun: 95, social: 95 };
   s.money.cash = 20; // materialCost=12 -> 剩余 8
   const wCrit = applyWork(s, 'darkroom_print', curT, 'home', undefined, '兰州');
   assert.equal(wCrit.ok, true);
   assert.equal(s.money.cash, 8);
-  const advCrit = advance(s, new Date(curT.getTime() + (wCrit.minutes ?? 300) * 60_000), { gradeRoll: 0.0 });
-  assert.equal(advCrit.completed[0]?.workEarned, 0, '砸锅且有耗材垫付时应血本无归');
+  const normal = structuredClone(s);
+  const end = new Date(curT.getTime() + wCrit.minutes * 60_000);
+  const full = advance(normal, end, { gradeRoll: 0 }).completed[0];
+  assert.equal(full.gradeKind, 'smash');
+  assert.equal(full.workEarned, 187);
+  assert.equal(full.maintainPaid, 40);
+  assert.equal(normal.money.ownCash, 8 + 187 - 40);
+  s.activity.workPay = 30;
+  const advCrit = advance(s, end, { gradeRoll: 0 });
+  assert.equal(advCrit.completed[0].workEarned, 24);
+  assert.equal(s.money.ownCash, 32);
   assert.ok(s.equipPendingMaintain?.includes('camera'), '现金不足保养费时 camera 应记入待保养');
 
   const nextDay = new Date(curT.getTime() + 86_400_000);

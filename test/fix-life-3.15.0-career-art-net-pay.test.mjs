@@ -56,9 +56,12 @@ test('3.15.0 缺陷7：共享日租清单净收入、面板净收入与开工回
     world.state.money.allowanceCash = 500;
     world.state.money.cash = 700;
     world.state.vitals.energy = 95;
+    // 126 是无街道倍率的参考价，显式固定，避免随机街道加成。
+    world.state.street = world.state.home.street = '南滨河路';
     world.state.job.lastAt = '';
     const r = await world.tools().find((t) => t.name === 'life_work').handler({ what: job.name });
     assert.match(r.text, /预计净得 126 元/, `开工回执预计净得应扣材料与日租：${r.text}`);
+    assert.match(r.text, /完班保底 ¥128＋达标绩效 ¥32，失利最低净得 ¥94/);
     await world.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

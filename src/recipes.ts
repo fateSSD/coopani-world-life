@@ -77,11 +77,11 @@ import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './w
 import {
   CAREER_CRAFT_META, CAREER_CRAFT_ORDER, CERTS, JOBS, TIER_LABEL,
   certEffectiveQuote, certOf, certPrepScore, certSatisfies, checkCertRequirement,
-  isAviationJob, jobAllowedAt, jobCraftCategory, jobCycleSpecOf, normalizeCityName,
+  jobAllowedAt, jobCraftCategory, jobCycleSpecOf, normalizeCityName, quoteJobPay,
   type CareerCraftKey, type JobDef, type JobTier,
 } from './jobs.ts';
 import {
-  applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus, OWNED_ARTS_GEAR_BONUS_RATE,
+  applyYieldBonus, EQUIP_CATALOG, EQUIP_MAINTAIN, normalizeMoodBonus,
   SKILL_DOMAIN_LABEL, findEquip, jobMaintainKey, equipMaintainName, sharedStudioRentalOf,
   jobOutputOf, OUTPUT_QUALITY_META, qualityOdds, rollWorkQuality, skillPayMultiplier, workOutputStackKey,
   type OutputQualityId, type SkillDomain, type WorkOutputItem,
@@ -4555,6 +4555,7 @@ export interface CareerOverview {
     craftLabel?: string;
     basePay: number;
     pay: number;
+    payPreview?: string;
     hourlyPay: number;
     minutes: number;
     energyCost?: number;
@@ -4693,6 +4694,7 @@ export function buildCareerOverview(
     recipes?: readonly (RecipeDef & { modId?: string; nsId?: string })[];
     workbench?: readonly (WorkbenchRecipeDef & { modId?: string; nsId?: string })[];
     jobs?: readonly JobDef[];
+    streetFactor?: number;
     extraFurniture?: readonly HomeDecorItemDef[];
     strictHome?: boolean;
     townBuffs?: Record<string, unknown>;
@@ -4970,21 +4972,15 @@ export function buildCareerOverview(
       }
     }
     const domainExp = Number(state.skills?.[j.domain] ?? 0);
-    const baseEffPay = Math.max(1, Math.round(j.pay * skillPayMultiplier(domainExp)));
-    const ownedGearBonusAmount = sharedRentalSpec
-      ? Math.max(1, Math.round(baseEffPay * OWNED_ARTS_GEAR_BONUS_RATE))
-      : 0;
-    const ownedGearBonus = hasOwnedGearBonus ? ownedGearBonusAmount : 0;
-    const effPay = baseEffPay + ownedGearBonus;
+    const { dailyPay: effPay, gearBonus: ownedGearBonusAmount, ownedGearBonus, netPay, payPreview, cityMult, ownedPayCompare } =
+      quoteJobPay(j, domainExp, state.gear ?? [], townBuffs, phaseNow === 'home' ? buffs.streetFactor : 1);
     const hourlyPay = Math.max(1, Math.round(effPay / Math.max(0.5, j.minutes / 60)));
     const energyCost = Math.max(1, Math.round(Number(j.load?.energy) || 1));
     const payPerEnergy = Math.round((effPay / energyCost) * 10) / 10;
     const outSpec = jobOutputOf(j.id);
     const cSpec = jobCycleSpecOf(j);
     const craft = jobCraftCategory(j);
-    const multKey = !(j.domain === 'driving' && isAviationJob(j)) ? `${j.domain}_pay_mult` : '';
-    const rawCityMult = multKey ? Number(townBuffs[multKey]) : 1;
-    const cityBoostPct = Number.isFinite(rawCityMult) && rawCityMult > 1 ? Math.round((rawCityMult - 1) * 100) : 0;
+    const cityBoostPct = cityMult > 1 ? Math.round((cityMult - 1) * 100) : 0;
     const placeLabel = j.cities?.length
       ? `${j.cities.join('/')}限定`
       : (j.place === 'anywhere' ? '随地可接' : j.place === 'destination' ? '外地短活' : '本地');
@@ -5010,6 +5006,7 @@ export function buildCareerOverview(
       craftLabel: craft.fullLabel,
       basePay: j.pay,
       pay: effPay,
+      payPreview,
       hourlyPay,
       minutes: j.minutes,
       energyCost,
@@ -5026,8 +5023,8 @@ export function buildCareerOverview(
           equipPrice: eqInfo ? Math.max(1, Math.round(eqInfo.price * eqMult)) : 0,
           venueName: sharedRentalSpec.venueName,
           fee: sharedRentalSpec.fee,
-          netPay: Math.max(1, baseEffPay - sharedRentalSpec.fee - (j.materialCost ?? 0)),
-          ownedPayCompare: baseEffPay + ownedGearBonusAmount,
+          netPay,
+          ownedPayCompare,
           ownedGearBonusAmount,
         },
       } : {}),

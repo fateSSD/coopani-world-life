@@ -132,7 +132,7 @@ test('Bug #1：做饭/工作台/农牧/活动/打工均刷新并累积对应六�
   assert.equal(s.knowledgeSystem.lastActiveAtMs.general, t0Ms - 100 * 3_600_000, '工作期间不得误刷新 general 活跃时间戳');
 });
 
-test('Bug #3：垫本工作办砸时生成 0 元 work_smash 流水、沮丧心情条、公告、记忆与事件说明', async () => {
+test('Bug #3：垫本工作办砸时生成实发 work_smash 流水、沮丧心情条、公告、记忆与事件说明', async () => {
   const dir = mkDir();
   try {
     let cur = new Date('2026-12-01T09:00:00+08:00');
@@ -150,10 +150,11 @@ test('Bug #3：垫本工作办砸时生成 0 元 work_smash 流水、沮丧心�
     world.state.job.days = 30;
     world.state.vitals.energy = 100;
 
-    // 早市摆摊开工先垫 25 元本钱，gradeRoll=0.01 办砸 -> 0 元收入
-    const wRes = applyWork(world.state, '早市摆摊', cur, 'home');
-    assert.equal(wRes.ok, true);
-    assert.equal(wRes.materialPaid, 25);
+    // 早市摆摊开工先垫 25 元，砸了按约定 185 元保底发 148 元。
+    world.state.street = world.state.home.street = '南滨河路';
+    const wRes = await world.tools().find(t => t.name === 'life_work').handler({ job_id: 'stall' });
+    assert.match(wRes.text, /完班保底 ¥148＋达标绩效 ¥37/);
+    assert.equal(world.state.money.ownCash, 475);
 
     cur = new Date(cur.getTime() + 270 * 60_000);
     const origMathRandom = Math.random;
@@ -167,18 +168,20 @@ test('Bug #3：垫本工作办砸时生成 0 元 work_smash 流水、沮丧心�
     const ledger = readLedgerV2(dir);
     const smashRow = ledger.find((r) => r.purpose === 'work_smash');
     assert.ok(
-      smashRow && smashRow.amount === 0 && smashRow.kind === 'income' && smashRow.category === 'work' && smashRow.note.includes('25'),
-      '应补写 category=work 的 0 元 work_smash 流水说明垫付本钱亏损',
+      smashRow && smashRow.amount === 148 && smashRow.kind === 'income' && smashRow.category === 'work' && smashRow.note.includes('已垫材料 25 元'),
+      '实发只记一笔 work_smash，不再补写零元流水',
     );
+    assert.deepEqual(ledger.filter(r => r.source === 'life_work').map(r => [r.ownDelta, r.allowanceDelta]).sort((a, b) => a[0] - b[0]), [[-25, 0], [148, 0]]);
+    assert.equal(world.state.money.ownCash, 623);
     const ownSum = summarizeLedger(ledger, { range: '30d', account: 'own', nowMs: cur.getTime() });
     assert.equal(ownSum.count, ledger.filter((r) => r.purpose === 'work_smash' || r.ownDelta !== 0).length);
     assert.ok(world.state.moodlets.some((m) => m.source === 'work-smash'), '应产生 work-smash 沮丧心情条');
-    assert.ok((world.state.noticeBoard ?? []).some((n) => n.title.includes('办砸未结薪') && n.body.includes('25')), '黑板报应有办砸未结薪记录');
-    assert.ok(world.state.tellable.some((t) => /本钱没收回来/.test(t.text)), '记忆中应包含本钱没收回来');
+    assert.ok(world.state.noticeBoard.some(n => n.title.includes('未获绩效') && n.body.includes('净得 123 元')));
+    assert.ok(world.state.tellable.some(t => /砸了.*保底 ¥148.*净得 123 元/.test(t.text)));
     const ev = events.find((e) => e.type === 'life.work_done');
-    assert.ok(ev && /办砸|砸了/.test(ev.text) && ev.text.includes('25'), 'life.work_done 推送应交代办砸与未收回本钱');
+    assert.match(ev.text, /砸了.*保底 ¥148＋绩效 ¥0.*入账 148 元，已垫材料 25 元，净得 123 元/);
 
-    // 无垫本 0.3x 办砸岗位（装修队小工）：黑板报不得谎报 0 元未结薪
+    // 无垫本的装修队小工也保底。
     cur = new Date('2026-12-02T09:00:00+08:00');
     world.state.vitals.energy = 100;
     const wRenov = applyWork(world.state, '装修队小工', cur, 'home');
@@ -192,8 +195,8 @@ test('Bug #3：垫本工作办砸时生成 0 元 work_smash 流水、沮丧心�
       Math.random = prevMathRandom;
     }
     assert.ok(
-      (world.state.noticeBoard ?? []).some((n) => n.title.includes('办砸降薪') && !n.body.includes('结算工资 0 元')),
-      '0.3x 办砸有实发工资时公告不得写结算工资 0 元',
+      world.state.noticeBoard.some(n => n.title.includes('装修队小工') && /保底 ¥154＋绩效 ¥0.*入账 154 元/.test(n.body)),
+      '无垫本也应实际保底',
     );
 
     await world.stop();

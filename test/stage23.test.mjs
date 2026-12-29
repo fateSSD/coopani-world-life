@@ -163,7 +163,7 @@ test('三期成长与 G 类轻载具闭环：life_learn 培训/购车、装备�
   assert.equal(s.shift, null);
   assert.ok((s.skills.driving ?? 0) > 12);
 
-  // 1.2 做砸真亏本：早市摆摊开工先垫 25 元本钱，gradeRoll=0.01 做砸被退货拿回 0 元，净变化 -25 元
+  // 1.2 早市摆摊垫 25 元，做砸仍有 185 × 80% = 148，净变化 +123 元
   const day2 = new Date('2026-11-17T09:00:00.000+08:00');
   s.job.days = 30;
   const cashBeforeDay2 = s.money.cash;
@@ -172,9 +172,10 @@ test('三期成长与 G 类轻载具闭环：life_learn 培训/购车、装备�
   assert.equal(w2.materialPaid, 25);
   const res2 = advance(s, new Date(day2.getTime() + 270 * 60_000), { gradeRoll: 0.01 });
   assert.equal(res2.completed[0].gradeLabel, '砸了');
-  assert.equal(res2.completed[0].workEarned, 0);
-  assert.equal(s.money.cash - cashBeforeDay2, -25, '做砸必须真正亏掉垫付的 25 元本钱');
-  assert.ok(s.tellable.some((t) => /本钱没收回来/.test(t.text)));
+  assert.equal(res2.completed[0].workEarned, 148);
+  assert.equal(s.money.cash - cashBeforeDay2, 123, '垫付的 25 元材料成本只扣一次');
+  assert.ok(s.tellable.some((t) => /保底 ¥148＋绩效 ¥0.*入账 148 元，已垫材料 25 元，净得 123 元/.test(t.text)));
+  assert.ok(!s.tellable.some((t) => /本钱没收回来/.test(t.text)));
 
   // 确认 JOBS 新增了 3 个 G 类轻载具岗位
   assert.ok(JOBS.some((j) => j.id === 'rider_delivery' && j.shift));

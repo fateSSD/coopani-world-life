@@ -348,7 +348,15 @@ test('A3 私家车：驾照门槛、换购折价与禁降级、驾驶岗加成�
   low.equipUsage = { car_compact: 7 }; low.money.ownCash = 50; low.money.cash = 50;
   const wLow = applyWork(low, 'driver', now, 'home', undefined, '兰州');
   assert.equal(wLow.ok, true);
+  const covered = structuredClone(low);
+  const finish = advance(covered, new Date(now.getTime() + wLow.minutes * 60_000), { weatherSky: '晴', gradeRoll: 0 }).completed[0];
+  assert.equal(finish.workEarned, 260);
+  assert.equal(finish.maintainPaid, 65);
+  assert.equal(covered.money.ownCash, 50 - 45 + 260 - 65);
+  // 低价在途单，发薪后仍不足 65，保留原有欠费拦截和补缴断言。
+  low.activity.workPay = 70;
   advance(low, new Date(now.getTime() + wLow.minutes * 60_000), { weatherSky: '晴', gradeRoll: 0 });
+  assert.equal(low.money.ownCash, 61);
   assert.ok(low.equipPendingMaintain.includes('car_compact'), '自有资金不足记入待保养');
   const nextDay = new Date(now.getTime() + 24 * H);
   const blocked = applyWork(low, 'driver', nextDay, 'home', undefined, '兰州');

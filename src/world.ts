@@ -160,7 +160,7 @@ import {
   DEFAULT_DAILY_GIFT_CAP, LOAN_PRODUCTS, LOAN_RESERVE_CASH,
   activeLoansTotalDue, applyBorrowLoan, applyRepayLoan, applyUserCashGift,
   availableCredit, computeCreditLimit, garnishOverdueFromIncome, hasOverdueLoan, loanRemaining, loanSummary,
-  recentVisits, remember, dropWant, snapshot, streetDecayFactor, SLEEP_ENERGY_PER_HOUR,
+  recentVisits, remember, dropWant, snapshot, streetDecayFactor, streetGainFactor, SLEEP_ENERGY_PER_HOUR,
   appendLedger, readLedger, fullMarketPrices, weatherOf,
   refundPendingStallPostReservation, classifyDurablePendingPayment,
   resolvePaymentOrigin, validatePendingPaymentRecord, validatePaymentTerminalAgainstCharge,
@@ -187,7 +187,7 @@ import {
 import { addCookedDishEntry, cookedDishStackKey, pantryCountByIds, pendingCraftRefusal, validateIngredientChoicesForRecipe, validateRawIngredientChoices, type CookedDishItem } from './farm.ts';
 import { blueprintHint, blueprintPanel, blueprintPreview, blueprintRequest, executeBlueprint, manageBlueprint } from './blueprints.ts';
 import type { HelperYieldBonuses, PendingErrandRequest } from './ranch.ts';
-import { CERTS, JOBS, certEffectiveQuote, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
+import { CERTS, JOBS, certEffectiveQuote, certOf, certPrepScore, jobAllowedAt, findJob, workPayPreview, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
   CURIOSITY_IDLE_SPEND_WINDOW_MS,
   CURIOSITY_INTERACTION_COOLDOWN_MS,
@@ -233,7 +233,7 @@ import {
   type CareerActionResult,
 } from './dlc-career-school.ts';
 import {
-  buildCareerAcademySummary, buildCareerBoard, careerExamBoard, careerLeaveQuota, endCareerShift,
+  buildCareerAcademySummary, buildCareerBoard, careerExamBoard, careerLeaveQuota, careerWageText, endCareerShift,
   equipCareerTools, settleDlcCareerAt,
   startCareerExam, startCareerOvertime, startCareerPartTime, startCareerShift, takeCareerLeave,
   type CareerBoard, type CareerLedger, type CareerOptions,
@@ -2252,8 +2252,10 @@ export class LifeWorld implements World {
         ...board.partTime.map(t => ({ type: 'note', text: `${t.name} · ${t.blocked || '可接'}\n${t.text}` })),
         { type: 'note', text: '最近工资单' },
         { type: 'note', text: (c?.history ?? []).slice(-5).reverse().map((h) => [
-          `${h.dateKey.slice(5)} ${h.shiftName} · ${L[h.mode]} · ${L[h.endMode]} · ${h.grade ? L[h.grade] : '未结算'}`,
-          `底薪 ¥${h.basePay} · 熟练工资 ¥${h.skillBonus ?? 0} · 周期奖 ¥${h.cycleBonus} · 城邦与毕业证加成 ¥${h.extraBonus} · 津贴 ¥${h.allowance} · 加班 ¥${h.overtimePay} · 材料垫资 ¥${h.materialCost} · 净得 ¥${h.netPay}`,
+          `${h.dateKey.slice(5)} ${h.shiftName} · ${L[h.mode]} · ${L[h.endMode]} · ${careerWageText(h) || (h.grade ? L[h.grade] : '未结算')}`,
+          h.wage
+            ? `应发构成：计件 ¥${h.basePay} · 熟练工资 ¥${h.skillBonus ?? 0} · 城邦与毕业证加成 ¥${h.extraBonus} · 津贴 ¥${h.allowance}${h.wage.topUp ? ` · 保底补足 ¥${h.wage.topUp}` : ''}`
+            : `底薪 ¥${h.basePay} · 熟练工资 ¥${h.skillBonus ?? 0} · 周期奖 ¥${h.cycleBonus} · 城邦与毕业证加成 ¥${h.extraBonus} · 津贴 ¥${h.allowance} · 加班 ¥${h.overtimePay} · 材料垫资 ¥${h.materialCost} · 净得 ¥${h.netPay}`,
         ].join('\n')).join('\n\n') || '暂无正式班结算记录' },
       ],
     };
@@ -4321,6 +4323,13 @@ export class LifeWorld implements World {
       !pending && f.board?.activeTheme?.themeId === 'craft_fair' && p.active?.mode === '付费筹办'
         && 'life_stall 的 ad_post 可用 mayor=craft 询手作八折。'];
     return '【'+p.townName+' · '+p.synced+'】'+hints.filter(Boolean).join(' · ');
+  }
+
+  private activeWorkPayPreview(): string | undefined {
+    const a = this.state.activity;
+    if (a?.kind !== 'work' || !a.workPay || !findJob(a.id, getMergedJobs(JOBS, this.getWorkshopCatalog()))?.hasVariance) return;
+    const street = streetGainFactor(a.workStreetMods ?? (this.isStrictlyAtHome(this.journey) ? this.currentStreetMods() : undefined), 'work');
+    return `${a.label} · ` + workPayPreview(Math.round(a.workPay * street), street, a.workSharedRental?.fee ?? 0, a.workMaterialPaid ?? 0);
   }
 
   private async syncTownPresenceAndBulletin(now: Date, generation: number): Promise<void> {
@@ -8073,12 +8082,14 @@ export class LifeWorld implements World {
           const rentalLedgerBit = c.sharedRentalPaid && c.sharedRentalPaid > 0
             ? ` · ${c.sharedRentalVenue ?? '共享场地'}共享场地器材日租 -¥${c.sharedRentalPaid}（自有买断后免租并享 +8% 收益）`
             : '';
-          appendLedger(this.opts.dataDir, {
+          appendLedgerV2(this.opts.dataDir, {
             id: `work-done-${c.id}-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
             kind: 'income',
             amount: c.workEarned,
             source: 'life_work',
+            account: 'own',
+            ...(c.gradeKind === 'smash' ? { purpose: 'work_smash' } : {}),
             payee: '自己',
             note: (c.stoppedEarly
               ? `${c.label}（中途停工）`
@@ -8088,21 +8099,7 @@ export class LifeWorld implements World {
                   ? `${c.label}（${c.gradeLabel}${c.outputItem ? ` · 【${c.outputItem.qualityLabel}】${c.outputItem.name}` : ''}）`
                   : c.outputItem
                     ? `${c.label}（【${c.outputItem.qualityLabel}】${c.outputItem.name}）`
-                    : c.label) + rentalLedgerBit,
-          });
-        } else if (!c.stoppedEarly && c.gradeKind === 'smash') {
-          appendLedgerV2(this.opts.dataDir, {
-            id: `work-smash-${c.id}-${now.getTime().toString(36)}`,
-            ts: now.toISOString(),
-            kind: 'income',
-            amount: 0,
-            ownDelta: 0,
-            allowanceDelta: 0,
-            category: 'work',
-            purpose: 'work_smash',
-            source: 'life_work',
-            payee: '工坊结算',
-            note: `「${c.label}」（${c.gradeLabel ?? '砸了'}）办砸无工钱${(c.materialPaid ?? 0) > 0 ? `，前期垫资 ${c.materialPaid} 元未收回` : ''}`,
+                    : c.label) + (c.wageText ? ` · ${c.wageText}` : rentalLedgerBit),
           });
         }
         if (c.maintainPaid && c.maintainPaid > 0) {
@@ -8247,10 +8244,8 @@ export class LifeWorld implements World {
             ? `（已扣${c.sharedRentalVenue ?? '共享场地'}器材日租 -¥${c.sharedRentalPaid}，自有买断后免租并享 +8% 收益）`
             : '';
           const earnBit = c.workEarned > 0
-            ? `入账 ${c.workEarned} 元${rentalDoneBit}（${formatWalletBrief(this.state.money)}）`
-            : c.gradeKind === 'smash'
-              ? `这趟办砸了，一分钱工钱没拿到${(c.materialPaid ?? 0) > 0 ? `，开工前垫付的 ${c.materialPaid} 元成本费也没收回来` : ''}（${formatWalletBrief(this.state.money)}）`
-              : '这趟没挣到工钱';
+            ? (c.wageText ?? `入账 ${c.workEarned} 元${rentalDoneBit}`) + `（${formatWalletBrief(this.state.money)}）`
+            : '这趟没挣到工钱';
           const gradeBit = c.stoppedEarly
             ? '中途停工了'
             : (c.gradeLabel ? `评了个「${c.gradeLabel}」` : '顺顺利利收工了');
@@ -16585,7 +16580,7 @@ export class LifeWorld implements World {
         if (action === 'list' || (!resolvedWhat && (phase !== 'home' || !savedUsableHere))) {
           const part = partitionAndSortJobs(
             this.state,
-            { phase, city, settledCity: city, cityName: city },
+            { phase, city, settledCity: city, cityName: city, townBuffs: this.currentTownBuffs(), streetFactor: streetGainFactor(this.currentStreetMods(), 'work') },
             allJobs,
             now.getTime(),
           );
@@ -16629,6 +16624,7 @@ export class LifeWorld implements World {
           this.emitLifeBroadcast(now);
           return { text: `今天已经出过工了，已先将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），明天可直接上新岗。` };
         }
+        const buffs = this.currentTownBuffs();
         const workOpts = {
           phase,
           streetMods: phase === 'home' ? this.currentStreetMods() : undefined,
@@ -16638,7 +16634,7 @@ export class LifeWorld implements World {
           wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
         };
         const workQuote = this.quoteState((draft) => applyWork(
-          draft, resolvedWhat, now, workOpts.phase, workOpts.streetMods, workOpts.city, workOpts.jobs, workOpts.strictHome, workOpts.wakeHm,
+          draft, resolvedWhat, now, workOpts.phase, workOpts.streetMods, workOpts.city, workOpts.jobs, workOpts.strictHome, workOpts.wakeHm, buffs,
         ));
         const workSpendKey = `work:${now.getTime().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
         let workSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
@@ -16646,7 +16642,7 @@ export class LifeWorld implements World {
           workSpendGuard = this.guardAutonomousSpend(workQuote.materialPaid!, now, 'work_material', { opKey: workSpendKey });
           if (!workSpendGuard.ok) return { text: workSpendGuard.reason };
         }
-        const r = applyWork(this.state, resolvedWhat, now, phase, workOpts.streetMods, city, allJobs, workOpts.strictHome, workOpts.wakeHm);
+        const r = applyWork(this.state, resolvedWhat, now, phase, workOpts.streetMods, city, allJobs, workOpts.strictHome, workOpts.wakeHm, buffs);
         if (!r.ok) {
           try { this.persistState(this.state); } catch { /* ignore */ }
           return { text: r.reason ?? '今天去不了。' };
@@ -16656,17 +16652,11 @@ export class LifeWorld implements World {
           if (this.state.activity) this.state.activity.curiositySpendKey = workSpendKey;
         }
 
-        const buffs = this.currentTownBuffs();
         const def = (resolvedWhat ? findJob(resolvedWhat, allJobs) : (this.state.job.id ? findJob(this.state.job.id, allJobs) : null));
-        const multKey = def && !(def.domain === 'driving' && isAviationJob(def)) ? `${def.domain}_pay_mult` : '';
-        const mult = multKey && Number(buffs[multKey]) > 0 ? Number(buffs[multKey]) : 1;
-        let expectedPay = r.expectedPay ?? 0;
+        const mult = r.quote?.cityMult ?? 1;
+        const expectedPay = r.expectedPay ?? 0;
         let buffNote = '';
-        if (mult !== 1 && this.state.activity?.kind === 'work' && this.state.activity.workPay) {
-          const boosted = Math.max(1, Math.round(this.state.activity.workPay * mult));
-          this.state.activity.workPay = boosted;
-          this.state.job.daily = boosted;
-          expectedPay = boosted;
+        if (mult !== 1) {
           const pct = Math.round((mult - 1) * 100);
           buffNote = `（含${this.town.name}风貌加成 ${pct >= 0 ? `+${pct}` : pct}%）`;
         }
@@ -16705,23 +16695,25 @@ export class LifeWorld implements World {
            * 并单列另行垫资额 —— 面板标价与实发口径能对上，不再只甩一个总数。
            */
           const basePay = def?.pay ?? expectedPay;
-          const skillMult = r.skillPayMult ?? 1;
-          const skillBonus = skillMult > 1 ? Math.max(0, Math.round(basePay * (skillMult - 1))) : 0;
+          const skillBonus = (r.quote?.skilled ?? basePay) - basePay;
           const ownedGearBonus = r.ownedGearBonus ?? 0;
-          const preBuffPay = Math.max(1, Math.round(basePay * skillMult)) + ownedGearBonus;
+          const preBuffPay = r.quote?.carPay ?? expectedPay;
+          const carBonus = preBuffPay - basePay - skillBonus - ownedGearBonus;
           const breakdown: string[] = [`基础日薪 ${basePay} 元`];
           if (skillBonus > 0) breakdown.push(`熟练度 +${skillBonus} 元`);
           if (ownedGearBonus > 0) breakdown.push(`自有器材提效 +8%（+${ownedGearBonus} 元）`);
+          if (carBonus > 0) breakdown.push(`私家车 +${carBonus} 元`);
           if (mult !== 1) {
             const delta = expectedPay - preBuffPay;
             breakdown.push(`${this.town.name}倍率 ×${mult}（${delta >= 0 ? '+' : ''}${delta} 元）`);
           }
           const rentalStartTxt = r.sharedRental
-            ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，预计净得 ${Math.max(1, expectedPay - r.sharedRental.fee - (r.materialPaid ?? 0))} 元；自有买断后免租并享 +8% 收益）`
+            ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，自有买断后免租并享 +8% 收益）`
             : '';
           const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 预计 ${expectedPay} 元`
             + rentalStartTxt
-            + (r.materialPaid && r.materialPaid > 0 ? `；另垫资 ${r.materialPaid} 元` : '') + '。';
+            + (r.materialPaid && r.materialPaid > 0 ? `；另垫资 ${r.materialPaid} 元` : '') + '。'
+            + (r.quote?.payPreview ? `${r.quote.payPreview}，按标准预计净得 ${r.quote.netPay} 元（周期奖、保养与还贷另计）。` : '');
           /*
            * 回执必须能自证接到的是哪一份活。
            * 2026-12-05 读者案例：面板「古建采风跟拍 ¥339/日」，她把这名字连括号说明一起传进来，
@@ -26270,8 +26262,10 @@ export class LifeWorld implements World {
     parts.push(`住处：${HOME_TIER_LABEL[h.tier]}（${ten}），每月 ${h.monthly} 元${reliefText}`);
     const workedToday = s.job.lastAt === localDateKey(now);
     parts.push(s.job.what
-      ? `做事：${s.job.what}，顶一天 ${s.job.daily} 元，一共出过 ${s.job.days} 天工（${workedToday ? '今天已出过工' : '今天还没出工，可调 life_work 顶一天活'}）`
+      ? `做事：${s.job.what}，参考日薪 ${s.job.daily} 元，一共出过 ${s.job.days} 天工（${workedToday ? '今天已出过工' : '今天还没出工，可调 life_work 顶一天活'}）`
       : `做事：现在没在做事（${workedToday ? '今天已出过工' : '今天还没出工，可以在本城里顶一天活，见 life_work'}）`);
+    const activePay = this.activeWorkPayPreview();
+    if (activePay) parts.push(`正在上班：${activePay}（周期奖、保养与还贷另计）。`);
     if (s.job.certs.length) parts.push(`手上的证：${s.job.certs.join('、')}`);
     /*
      * 见识要单独一行（2026-11-17）。
@@ -27674,13 +27668,24 @@ export class LifeWorld implements World {
         }
         if (action === 'end_shift' && args.mode !== undefined && mode !== 'finish' && mode !== 'cancel') return invalid('mode 只能是 finish 或 cancel。');
         if (action === 'exam' && !['junior', 'mid', 'senior'].includes(level)) return invalid('level 用 junior / mid / senior，另传 major。');
+        // 工具前置结算可能刚好收工。只读本次请求开始时那张单的回执，绝不重发工资。
+        const startingShift = action === 'end_shift' ? this.state.dlcCareer?.activeShift : null;
+        const dueId = startingShift?.phase === 'working' && startingShift.baseEndsAtMs <= now.getTime()
+          ? startingShift.shiftInstanceId : undefined;
         const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
           const opts = { ...this.careerOptions(), rng: this.opts.rnd };
           const callCareer = (target: LifeState, useOpts: typeof opts) => {
             if (action === 'exam') return startCareerExam(target, major, level as CareerCertLevel, now, useOpts);
             if (action === 'start_shift') return startCareerShift(target, major, shiftId, now, useOpts);
             if (action === 'overtime') return startCareerOvertime(target, minutes, now, useOpts);
-            if (action === 'end_shift') return endCareerShift(target, mode === 'cancel' ? 'cancel' : 'finish', now, useOpts);
+            if (action === 'end_shift') {
+              const done = dueId && target.dlcCareer?.history.find(h => h.id === dueId && h.endMode === 'finish');
+              if (!done || !done.wage) return endCareerShift(target, mode === 'cancel' ? 'cancel' : 'finish', now, useOpts);
+              const receipt = `「${done.shiftName}」已完工，${careerWageText(done)}`;
+              if (target.dlcCareer?.activeShift?.shiftInstanceId !== dueId) return { ok: true, text: receipt } as CareerActionResult;
+              const result = endCareerShift(target, 'finish', now, useOpts);
+              return { ...result, text: receipt + result.text };
+            }
             if (action === 'equip_tools') return equipCareerTools(target, major, tools, now);
             if (action === 'take_leave') return takeCareerLeave(target, major, now, useOpts);
             if (action === 'part_time') return startCareerPartTime(target, offerId, now, useOpts);
@@ -31325,6 +31330,7 @@ export class LifeWorld implements World {
           recipes: this.activeDishesWithFestivals(getActiveRecipePool(this.state, merged.dishes), careerDateKey),
           workbench: merged.workbenches,
           jobs: getMergedJobs(JOBS, wsCatCareer),
+          streetFactor: streetGainFactor(this.currentStreetMods(), 'work'),
           extraFurniture: wsCatCareer.furniture,
           strictHome: this.isStrictlyAtHome(this.journey),
           townBuffs: tb,
@@ -32990,6 +32996,7 @@ export class LifeWorld implements World {
           what: this.state.job.what,
           id: this.state.job.id,
           daily: this.state.job.daily,
+          payPreview: this.activeWorkPayPreview(),
           days: this.state.job.days,
           certs: this.state.job.certs,
           lastAt: this.state.job.lastAt,
@@ -33061,6 +33068,8 @@ export class LifeWorld implements World {
             city: this.settledCityName(j),
             settledCity: this.settledCityName(j),
             cityName: this.settledCityName(j),
+            townBuffs: this.currentTownBuffs(),
+            streetFactor: streetGainFactor(this.currentStreetMods(), 'work'),
           },
           mergedJobs,
           now.getTime(),

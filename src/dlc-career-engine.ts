@@ -14,11 +14,12 @@ import {
 import {
   CAREER_SCHOOL_TIERS, careerDayKey, ensureDlcCareerState,
   type CareerActiveExam, type CareerActiveShift, type CareerCertLevel, type CareerCertRecord, type CareerCertStatus,
-  type CareerIdentity, type CareerQualityGrade, type DlcCareerState,
+  type CareerIdentity, type CareerQualityGrade, type CareerShiftHistoryItem, type DlcCareerState,
 } from './dlc-career-types.ts';
 import type { CareerActionResult } from './dlc-career-school.ts';
 import { CRITICAL, LOW, applyControlledCareerGrowth, busyRefusal, careerWorkDecay, computeEffectivePassives, isBusy, type AdvanceExt, type LifeState, type SkillDomain } from './state.ts';
 import { creditWallet, debitWallet } from './wallet.ts';
+import { formatShiftPay, splitShiftPay } from './jobs.ts';
 
 const MIN_MS = 60_000;
 const HOUR_MS = 60 * MIN_MS;
@@ -526,7 +527,7 @@ function shiftPayTable(c: DlcCareerState | undefined, shift: CareerActiveShift, 
   const skillCap = group === 'unlicensed' ? 0 : shift.mode === 'intense' ? 0.06 : 0.18;
   const skillRate = skillCap * (Number.isFinite(shift.startSkill) ? clamp100(shift.startSkill!) : 0) / 100;
   const nominal = lockedBase(shift) * fatiguePayMult(fatigue);
-  const rows = [defectRate, ...w.map(weight => (1 - defectRate) * weight / total)].map((probability, gi) => {
+  const rated = [defectRate, ...w.map(weight => (1 - defectRate) * weight / total)].map((probability, gi) => {
     const grade: CareerQualityGrade = gi === 0 ? 'defect' : GRADES[gi - 1];
     const premiumMult = gi >= 3 ? tools.reduce((n, t) => n * t.premiumMult, 1) : 1;
     const quality = 1 + (TIER_QUALITY_MULT[group][gi] - 1) * premiumMult;
@@ -537,7 +538,14 @@ function shiftPayTable(c: DlcCareerState | undefined, shift: CareerActiveShift, 
     const extraBonus = round2(basePay * (extraMult - 1));
     return { probability, grade, basePay, skillBonus, extraBonus, allowance, gross: round2(basePay + skillBonus + extraBonus + allowance) };
   });
-  return { rows, defectRate, w, total };
+  // 达标档包含本班的熟练工资、加成和津贴。整班比较一次，周期奖、垫料和续班不参与拆分。
+  const target = shiftTemplate(shift.major, shift.shiftId)!.qualityTarget;
+  const standard = rated[target === '合格' ? 1 : 2].gross;
+  const rows = rated.map(row => {
+    const wage = prorate === 1 ? splitShiftPay(standard, row.gross, 100) : undefined;
+    return { ...row, wage, gross: wage?.gross ?? row.gross };
+  });
+  return { rows, defectRate, w, total, target };
 }
 
 function settleShiftPay(c: DlcCareerState, shift: CareerActiveShift, roll: number, prorate = 1) {
@@ -553,9 +561,14 @@ function settleShiftPay(c: DlcCareerState, shift: CareerActiveShift, roll: numbe
   return rows[rows.length - 1];
 }
 
-function expectedNet(c: DlcCareerState | undefined, shift: CareerActiveShift) {
-  const mean = shiftPayTable(c, shift).rows.reduce((sum, row) => sum + row.probability * row.gross, 0);
-  return round2(mean + cycleAward(c, shift) - shift.materialPaid);
+function shiftPayPreview(c: DlcCareerState | undefined, shift: CareerActiveShift) {
+  const { rows, target } = shiftPayTable(c, shift);
+  const mean = rows.reduce((sum, row) => sum + row.probability * row.gross, 0);
+  const bonus = cycleAward(c, shift);
+  const net = round2(mean + bonus - shift.materialPaid);
+  const { guaranteed, standard, gross } = rows[0].wage!;
+  const text = `完班保底 ¥${guaranteed}＋${target}达标绩效 ¥${round2(standard - guaranteed)}，次品应发 ¥${gross}`;
+  return { net, bonus, text };
 }
 
 function incomeNote(text: string, amount: number, payee: string, note: string, purpose: string): CareerNote {
@@ -564,6 +577,14 @@ function incomeNote(text: string, amount: number, payee: string, note: string, p
 
 function shiftTitle(shift: CareerActiveShift): string {
   return `${majorLabel(shift.major)}·${shiftTemplate(shift.major, shift.shiftId)!.name}`;
+}
+
+/** 只读已记账的数，不按今天的单价重算，也不把补足额重复计入实发。 */
+export function careerWageText(h: CareerShiftHistoryItem): string {
+  if (!h.wage || !h.grade) return '';
+  const target = shiftTemplate(h.major, h.shiftId)?.qualityTarget ?? '标准';
+  return `${GRADE_LABEL[h.grade]}，${formatShiftPay(h.wage, target)}`
+    + `，周期奖 ¥${h.cycleBonus}，续班 ¥${h.overtimePay}，已垫材料 ¥${h.materialCost}，净得 ¥${h.netPay}。`;
 }
 
 /** 基础班完工：结算工钱、幂等写回成长、计周期奖与当月正式班数、加疲劳。 */
@@ -591,14 +612,15 @@ function completeShiftBase(state: LifeState, c: DlcCareerState, shift: CareerAct
   if (credit > 0) creditWallet(state, credit, 'own', { countAsEarned: true });
   c.history = [...c.history, {
     id: shift.shiftInstanceId, dateKey: shift.startedDay, major, shiftId: shift.shiftId, shiftName: tpl.name, mode: shift.mode,
-    endMode: 'finish' as const, grade: pay.grade, basePay: pay.basePay, skillBonus: pay.skillBonus, extraBonus: pay.extraBonus, allowance: pay.allowance,
+    endMode: 'finish' as const, grade: pay.grade, wage: pay.wage, basePay: pay.basePay, skillBonus: pay.skillBonus, extraBonus: pay.extraBonus, allowance: pay.allowance,
     overtimePay: 0, cycleBonus, materialCost: shift.materialPaid, netPay: round2(credit - shift.materialPaid), settledAtMs: nowMs,
   }].slice(-30);
-  notes.push(incomeNote(
-    `「${shiftTitle(shift)}」完工：${GRADE_LABEL[pay.grade]}，底薪 ¥${pay.basePay}＋熟练工资 ¥${pay.skillBonus}＋城邦毕业证加成 ¥${pay.extraBonus}＋完工津贴 ¥${pay.allowance}`
-      + `${cycleBonus ? `＋满 ${CYCLE_LEN} 班周期奖 ¥${cycleBonus}` : ''}，已垫材料 ¥${shift.materialPaid}，净入 ¥${round2(credit - shift.materialPaid)}。`,
-    credit, '雇主', `正式班工钱：${shiftTitle(shift)}（含熟练工资 ¥${pay.skillBonus}、周期奖 ¥${cycleBonus}）`, 'career_shift',
-  ));
+  const wage = pay.wage!;
+  const receipt = `「${shiftTitle(shift)}」完工：${GRADE_LABEL[pay.grade]}，${formatShiftPay(wage, tpl.qualityTarget)}`
+    + `${cycleBonus ? `＋满 ${CYCLE_LEN} 班周期奖 ¥${cycleBonus}` : ''}，入账 ¥${credit}，已垫材料 ¥${shift.materialPaid}，净入 ¥${round2(credit - shift.materialPaid)}。`;
+  const detail = `应发构成：计件 ¥${pay.basePay}＋熟练工资 ¥${pay.skillBonus}＋城邦毕业证加成 ¥${pay.extraBonus}＋完工津贴 ¥${pay.allowance}`
+    + (wage.topUp ? `＋保底补足 ¥${wage.topUp}` : '') + '。';
+  notes.push(incomeNote(receipt + detail, credit, '雇主', receipt + detail, 'career_shift'));
 }
 
 function overtimePay(shift: CareerActiveShift, minutes: number, fatigue: number) {
@@ -791,14 +813,13 @@ export function quoteCareerShift(state: LifeState, spec: CareerMajorSpec, tpl: C
     lockedBasePay: tpl.basePay, startSkill: clamp100(majorSkill(state, spec)), startDiploma: c ? bestDiploma(c, major) : -1,
   };
   const work = burden(state, now, effectiveMinutes, effectiveEnergyCost, opts.ext);
-  const net = expectedNet(c, shift);
-  const bonus = cycleAward(c, shift);
+  const { net, bonus, text: preview } = shiftPayPreview(c, shift);
   const blocked = (c?.pausedAtMs != null ? '职业学院已暂停。' : careerBusyReason(state, now, '开工') ? '手头还有事，等结束后再看。' : '')
     || (state.job.lastAt === today ? '今天已经出过工了，正式班每天只能开一次，明天再来。'
       : !access.ok ? `「${tpl.name}」还接不了：${access.reason}。`
       : state.vitals.energy < effectiveEnergyCost ? `精力不够开这个班（需要 ${effectiveEnergyCost}），先歇一歇。`
       : (state.money.ownCash ?? 0) < tpl.materialCost ? `自有资金不够垫付材料费（¥${tpl.materialCost}），材料垫资只能用自有资金。` : '');
-  const text = `${work.text} · 疲劳＋${effectiveFatigueGain} · 底薪 ¥${tpl.basePay} · 垫料 ¥${tpl.materialCost} · 预计净得 ¥${net}${bonus ? `（含本班周期奖 ¥${bonus}）` : ''}${access.viaAlt ? '（工龄替代，无津贴与周期奖）' : ''}${tpl.dutyBreakMinutes ? ' · 另有 120 分钟休整，续班另算' : ''}`;
+  const text = `${work.text} · 疲劳＋${effectiveFatigueGain} · 名义班薪 ¥${tpl.basePay} · ${preview} · 垫料 ¥${tpl.materialCost} · 预计净得 ¥${net}${bonus ? `（含本班周期奖 ¥${bonus}）` : ''}${access.viaAlt ? '（工龄替代，无津贴与周期奖）' : ''}${tpl.dutyBreakMinutes ? ' · 另有 120 分钟休整，续班另算' : ''}`;
   return { work, shift, net, bonus, blocked, text };
 }
 
@@ -1100,8 +1121,12 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
   const c = state.dlcCareer;
   const today = careerDayKey(nowMs);
   const tips: string[] = [];
-  const lines = [`【三期执业体系】自有资金 ¥${Math.round(state.money.ownCash ?? 0)} · 精力 ${Math.round(state.vitals.energy)} · 今日出工名额 ${state.job.lastAt === today ? '已用' : '可用'}`];
+  const lines = [`【三期执业体系】自有资金 ¥${round2(state.money.ownCash ?? 0)} · 精力 ${Math.round(state.vitals.energy)} · 今日出工名额 ${state.job.lastAt === today ? '已用' : '可用'}`];
   const current: string[] = [];
+  const last = c?.history.at(-1);
+  if (last?.wage && last.grade) {
+    lines.push(`最近工资单：${last.dateKey} ${last.shiftName} · ${careerWageText(last)}`);
+  }
   const shift = c?.activeShift;
   // 被动面板读取不推进世界，未到下一跳的清醒工作仍需计算，不能把开工直耗再扣一次。
   const remainingWork = (start: number, end: number) => {
@@ -1118,10 +1143,10 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
       const overtime = shift.phase === 'overtime';
       const end = overtime ? shift.overtimeEndsAtMs! : shift.baseEndsAtMs;
       const rest = remainingWork(overtime ? shift.overtimeStartedAtMs! : shift.startedAtMs, end);
-      const income = overtime
-        ? overtimePay(shift, shift.overtimeMinutesPlanned ?? 0, shift.overtimeStartFatigue ?? fatigueOf(c!, shift.major))
-        : expectedNet(c, shift);
+      const preview = overtime ? null : shiftPayPreview(c, shift);
+      const income = preview?.net ?? overtimePay(shift, shift.overtimeMinutesPlanned ?? 0, shift.overtimeStartFatigue ?? fatigueOf(c!, shift.major));
       current.push(`「${shiftTitle(shift)}」${overtime ? '续班中' : '进行中'}，剩 ${Math.max(0, Math.ceil((end - nowMs) / MIN_MS))} 分钟，开工已扣精力。还会自然衰减约 ${round1(rest.natural)}，下班约余 ${rest.left}${rest.risk ? '（低于 20）' : ''}，锁定班薪 ¥${lockedBase(shift)}，预计${overtime ? '另得' : '净得'} ¥${income}。`);
+      if (preview) current.push(`${preview.text}，已垫材料 ¥${shift.materialPaid}，周期奖 ¥${preview.bonus}。`);
       tips.push(rest.risk ? '这段工作结束预计精力低于 20，收工后留意恢复。' : '有一班正式工还没收尾，先等它结束。');
     }
     lines.push(...current);

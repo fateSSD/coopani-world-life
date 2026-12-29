@@ -238,6 +238,7 @@ export interface WorkGradeResult {
   text: string;
 }
 
+/** 原始品质报价，整班实发还要在街道倍率后与底薪比较。 */
 const GRADE_TABLE: Record<WorkGradeId, { label: string; mult: number }> = {
   smash: { label: '砸了', mult: 0.3 },
   passable: { label: '凑合', mult: 0.6 },
@@ -278,7 +279,7 @@ export function rollWorkGrade(opts: {
   }
   if (opts.hasFreshVeg && opts.domain === 'cooking') score += 0.14;
 
-  /* 从随机抖动与实力线叠加出五档（熟练+培训后几乎不再砸锅，新手有失手亏本风险）。 */
+  /* 从随机抖动与实力线叠加出五档。 */
   const adj = score + (r - 0.5) * 0.65;
   let grade: WorkGradeId;
   if (adj < 0.32) grade = 'smash';
@@ -289,9 +290,9 @@ export function rollWorkGrade(opts: {
 
   const row = GRADE_TABLE[grade];
   const textByGrade: Record<WorkGradeId, string> = {
-    smash: `今天这趟「${opts.jobName}」出了岔子，返工了大半，只拿回很少一点钱`,
+    smash: `今天这趟「${opts.jobName}」出了岔子，返工了大半，只拿到了保底工资`,
     passable: `今天这趟「${opts.jobName}」算勉强交了差，人家挑了几句毛病`,
-    decent: `今天这趟「${opts.jobName}」顺顺当当地做完了，该拿多少拿多少`,
+    decent: `今天这趟「${opts.jobName}」顺利收工，拿到了部分绩效`,
     good: `今天这趟「${opts.jobName}」干得不错，对方挺满意，多给了点赏钱`,
     brilliant: `今天这趟「${opts.jobName}」干得特别漂亮，人家夸完问下次还能不能再找你`,
   };

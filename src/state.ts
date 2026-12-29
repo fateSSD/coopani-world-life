@@ -234,6 +234,7 @@ import {
 } from './home-decor.ts';
 import {
   evaluateJobEligibility, formatJobEligibilityList, jobCycleSpecOf, partitionAndSortJobs,
+  formatShiftPay, quoteJobPay, splitShiftPay, workIncome, type ShiftPay,
   type JobCycleBonusSpec, type JobEligibilityItem, type JobEligibilityPartition,
 } from './jobs.ts';
 import type { CityArchetype, JourneyTransportMode, SeasonTag, WeatherCode } from './bridge.ts';
@@ -4291,6 +4292,8 @@ export interface CompletedTask {
   reason?: string;
   gradeLabel?: string;
   gradeText?: string;
+  wage?: ShiftPay;
+  wageText?: string;
   gradeKind?: 'smash' | 'passable' | 'decent' | 'good' | 'brilliant';
   materialPaid?: number;
   sharedRentalPaid?: number;
@@ -5828,11 +5831,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           let gradeLabel: string | undefined;
           let gradeText: string | undefined;
           let gradeKind: ReturnType<typeof rollWorkGrade>['grade'] | undefined;
+          let wage: ShiftPay | undefined;
+          const workMods = actTask.workStreetMods ?? sMods;
+          const street = streetGainFactor(workMods, 'work');
 
           const workMood = !outOfCash && def ? moodSummary(state, endAt) : null;
           if (outOfCash) {
             earned = Math.round((actTask.workPay ?? 0) * ratio * 0.6);
-          } else if (def?.hasVariance && workMood) {
+          } else if (def?.hasVariance && workMood && earned > 0) {
             const exp = def.domain ? (state.skills[def.domain] ?? 0) : 0;
             const trainedCnt = def.domain ? (state.trained[def.domain] ?? 0) : 0;
             const endMs = endAt.getTime();
@@ -5854,22 +5860,14 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             gradeLabel = g.label;
             gradeText = g.text;
             gradeKind = g.grade;
-            earned = gradeKind === 'smash' && def.materialCost && def.materialCost > 0
-              ? 0
-              : Math.round((actTask.workPay ?? 0) * g.mult);
+            // 旧品质报价仍按原顺序取整，保底按含街道的整班标准拆一次，垫料不参与判级。
+            const rated = Math.round(Math.round((actTask.workPay ?? 0) * g.mult) * street);
+            wage = splitShiftPay(Math.round(earned * street), rated, 1);
           }
-          const workMods = actTask.workStreetMods ?? sMods;
-          if (earned > 0 && workMods) {
-            earned = Math.max(0, Math.round(earned * streetGainFactor(workMods, 'work')));
-          }
-          let sharedRentalPaid = 0;
-          let sharedRentalVenue: string | undefined;
-          if (actTask.workSharedRental && actTask.workSharedRental.fee > 0 && earned > 0) {
-            /* 完工直接从当班报酬抵扣日租，保障净得为正（>= 1 元）。 */
-            sharedRentalPaid = earned > 1 ? Math.min(actTask.workSharedRental.fee, earned - 1) : 0;
-            earned = Math.max(1, earned - sharedRentalPaid);
-            sharedRentalVenue = actTask.workSharedRental.venueName;
-          }
+          const income = workIncome(wage?.gross ?? Math.max(0, Math.round(earned * street)), actTask.workSharedRental?.fee ?? 0);
+          earned = income.earned;
+          const sharedRentalPaid = income.rental;
+          const sharedRentalVenue = actTask.workSharedRental?.venueName;
 
           let loanGarnished: LoanGarnishResult | undefined;
           if (earned > 0) {
@@ -6076,26 +6074,27 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           }
 
           const matPaid = Math.max(0, Math.round(actTask.workMaterialPaid ?? def?.materialCost ?? 0));
+          const wageText = wage && gradeLabel
+            ? formatShiftPay(wage)
+              + (sharedRentalPaid ? `，${sharedRentalVenue}共享场地器材日租 -¥${sharedRentalPaid}（自有买断后免租并享 +8% 收益）` : '')
+              + `，入账 ${earned} 元` + (matPaid ? `，已垫材料 ${matPaid} 元，净得 ${earned - matPaid} 元` : '')
+              + (maintainPaid ? `，另付保养 ¥${maintainPaid}` : '')
+              + (loanGarnished ? `，另还逾期贷款 ¥${loanGarnished.deductedTotal}` : '')
+            : undefined;
           if (!outOfCash && gradeKind === 'smash') {
             const endMs = endAt.getTime();
             state.moodlets = state.moodlets.filter((m) => m.source !== 'work-smash');
             state.moodlets.push({
               id: `m-smash-${endMs.toString(36)}`,
               source: 'work-smash',
-              text: matPaid > 0
-                ? `${actTask.label}这趟办砸了，垫的 ${matPaid} 元本钱没收回来，心里有点懊恼`
-                : `${actTask.label}这趟办砸了，手里有点懊恼`,
+              text: `${actTask.label}这趟办砸了，没拿到绩效，心里有点懊恼`,
               kind: 'bad',
               expiresAt: new Date(endMs + 4 * 3_600_000).toISOString(),
             });
             state.noticeBoard = pushNotice(state.noticeBoard ?? [], {
               category: 'system',
-              title: earned > 0 ? `「${actTask.label}」办砸降薪` : `「${actTask.label}」办砸未结薪`,
-              body: matPaid > 0 && earned <= 0
-                ? `${actTask.label}（${gradeLabel ?? '砸了'}）：本次结算工资 0 元，开工前从自有资金垫付的 ${matPaid} 元材料成本未能收回。`
-                : earned > 0
-                  ? `${actTask.label}（${gradeLabel ?? '砸了'}）：本次发挥失常，按降薪结算工资 ${earned} 元。`
-                  : `${actTask.label}（${gradeLabel ?? '砸了'}）：本次发挥失常，结算工资 0 元。`,
+              title: `「${actTask.label}」完班保底，未获绩效`,
+              body: `${actTask.label}（${gradeLabel}），${wageText}。`,
               createdAtMs: endMs,
               dedupeKey: `work-smash-${actTask.id}-${Math.floor(endMs / 60_000)}`,
             }, endMs);
@@ -6105,15 +6104,11 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           const rentalBit = sharedRentalPaid > 0
             ? `（${sharedRentalVenue ?? '共享场地'}器材日租 -¥${sharedRentalPaid}，自有买断后免租并享 +8% 收益）`
             : '';
-          const recText = gradeKind === 'smash' && matPaid > 0
-            ? `${actTask.label}（${gradeLabel ?? '砸了'}${shiftSummary ? ` · ${shiftSummary}` : ''}），这趟办砸了一分钱工钱没拿到，前面垫付的 ${matPaid} 元本钱没收回来。`
+          const recText = wageText
+            ? `${actTask.label}（${gradeLabel}${shiftSummary ? ` · ${shiftSummary}` : ''}），${wageText}${outText}。`
             : shiftSummary
               ? `${actTask.label}收工：${shiftSummary}${rentalBit}${outText}。`
-              : gradeKind === 'smash'
-                ? `${actTask.label}（${gradeLabel ?? '砸了'}），这趟没顺手，最后只拿回 ${earned} 元${rentalBit}${outText}。`
-                : gradeLabel
-                  ? `${actTask.label}（${gradeLabel}），净得 ${earned} 元${rentalBit}${outText}。`
-                  : `${actTask.label}，挣了 ${earned} 元${rentalBit}${outText}。`;
+              : `${actTask.label}，挣了 ${earned} 元${rentalBit}${outText}。`;
           remember(state, recText, endAt);
           completed.push({
             kind: 'work',
@@ -6124,6 +6119,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
             stoppedEarly: outOfCash,
             gradeLabel,
             gradeText,
+            ...(wage ? { wage, wageText } : {}),
             ...(gradeKind ? { gradeKind } : {}),
             ...(matPaid > 0 ? { materialPaid: matPaid } : {}),
             ...(sharedRentalPaid > 0 ? { sharedRentalPaid, sharedRentalVenue } : {}),
@@ -8684,6 +8680,7 @@ export interface WorkResult {
   started?: boolean;
   minutes?: number;
   expectedPay?: number;
+  quote?: ReturnType<typeof quoteJobPay>;
   materialPaid?: number;
   skillPayMult?: number;
   /** 艺术三系未买断时走共享场地器材日租过渡的信息（零押金，完工抵扣）。 */
@@ -8731,6 +8728,7 @@ export function applyWork(
   extraJobs?: readonly JobDef[],
   strictHome?: boolean,
   wakeHm?: string,
+  townBuffs?: Record<string, number>,
 ): WorkResult {
   if (isBusy(state, now)) {
     return {
@@ -8778,6 +8776,7 @@ export function applyWork(
     : ((state.job.id ? findJob(state.job.id, mergedJobs) : null) ?? (state.job.what ? findJob(state.job.what, mergedJobs) : null));
 
   let pay: number;
+  let quote: ReturnType<typeof quoteJobPay> | undefined;
   let skillMult = 1;
   let label: string;
   let load: JobDef['load'];
@@ -8825,16 +8824,11 @@ export function applyWork(
       };
     }
     const domainExp = def.domain ? (state.skills[def.domain] ?? 0) : 0;
-    skillMult = skillPayMultiplier(domainExp);
-    const baseAfterSkill = Math.max(1, Math.round(def.pay * skillMult));
-    const rentalSpec = def.equip ? sharedStudioRentalOf(def.equip, def.tier) : null;
-    const ownsEquip = def.equip ? state.gear.includes(def.equip) : false;
-    if (rentalSpec && !ownsEquip) {
-      sharedRental = rentalSpec;
-    } else if (rentalSpec && ownsEquip) {
-      ownedGearBonus = Math.max(1, Math.round(baseAfterSkill * OWNED_ARTS_GEAR_BONUS_RATE));
-    }
-    pay = baseAfterSkill + ownedGearBonus;
+    quote = quoteJobPay(def, domainExp, state.gear, townBuffs, phase === 'home' ? streetGainFactor(streetMods, 'work') : 1);
+    skillMult = quote.skillMult;
+    sharedRental = quote.sharedRental;
+    ownedGearBonus = quote.ownedGearBonus;
+    pay = quote.workPay;
     label = def.name;
     load = def.load;
     minutes = def.minutes;
@@ -8874,9 +8868,7 @@ export function applyWork(
   const hasCarBoost = Boolean(def && CAR_BOOST_JOB_IDS.has(def.id));
   const ownsSedan = hasCarBoost && state.gear.includes('car_sedan');
   const ownsCompact = hasCarBoost && state.gear.includes('car_compact');
-  const carPayMult = ownsSedan ? 1.18 : ownsCompact ? 1.10 : 1;
   const carEnergyMult = ownsSedan ? 0.75 : ownsCompact ? 0.85 : 1;
-  pay = Math.round(pay * carPayMult);
 
   const prevLastAt = state.job.lastAt;
   state.job.what = label;
@@ -8954,6 +8946,7 @@ export function applyWork(
     started: true,
     minutes: m,
     expectedPay: pay,
+    quote,
     materialPaid: mat,
     skillPayMult: skillMult,
     ...(sharedRental ? { sharedRental } : {}),

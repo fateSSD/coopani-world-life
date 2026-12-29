@@ -157,7 +157,7 @@ export interface JobDef {
   materialCost?: number;
   /** 是否走 G 类「连续接单时段制」shift。 */
   shift?: boolean;
-  /** 是否按五档完成度浮动定价（可能做砸亏材料钱，也可能做漂亮超额赚）。 */
+  /** 是否按五档完成度浮动定价（做满保底，优质有溢价）。 */
   hasVariance?: boolean;
   /** 干完这一班需要多少分钟。 */
   minutes: number;
@@ -685,6 +685,8 @@ export interface JobEligibilityStateLike {
 }
 
 export interface JobEligibilityJourneyLike {
+  townBuffs?: Record<string, unknown>;
+  streetFactor?: number;
   phase?: '' | 'home' | 'staying' | 'traveling' | 'idle';
   inTrip?: boolean;
   city?: string;
@@ -698,10 +700,65 @@ export interface JobEligibilityItem {
   eligible: boolean;
   dailyPay: number;
   netPay: number;
+  payPreview?: string;
   cycleSummary: string;
   blockReasons: string[];
   usingSharedRental?: boolean;
   sharedRental?: { equipId: string; venueName: string; fee: number };
+}
+
+/** 只拆已完班的工资。普通岗以元、学院以分结算，绩效取余，旧档位更高时照发。 */
+export function splitShiftPay(standard: number, rated: number, scale: 1 | 100) {
+  const target = Math.round(standard * scale);
+  const floor = Math.round(target * 4 / 5);
+  const original = Math.round(rated * scale);
+  const gross = Math.max(floor, original);
+  return {
+    standard, guaranteed: floor / scale, performance: (Math.min(target, gross) - floor) / scale,
+    premium: Math.max(0, gross - target) / scale, gross: gross / scale, topUp: (gross - original) / scale,
+  };
+}
+
+export type ShiftPay = ReturnType<typeof splitShiftPay>;
+
+export function formatShiftPay(pay: ShiftPay, target = '标准'): string {
+  const note = pay.gross < pay.standard
+    ? `（未达到${target}，${pay.performance ? '只得部分绩效' : '未获绩效'}）` : '';
+  return `保底 ¥${pay.guaranteed}＋绩效 ¥${pay.performance}${note}`
+    + (pay.premium ? `＋优质奖励 ¥${pay.premium}` : '') + `＝应发 ¥${pay.gross}`;
+}
+
+/** 工钱先按开工约定取整，再算街道加成。日租只从应发中抵一次，材料已在开工扣除。 */
+export function workIncome(gross: number, fee: number) {
+  const rental = Math.min(fee, Math.max(0, gross - 1));
+  return { rental, earned: gross - rental };
+}
+
+export function workPayPreview(dailyPay: number, streetFactor: number, fee: number, material: number) {
+  const pay = splitShiftPay(dailyPay, dailyPay, 1);
+  const net = workIncome(pay.guaranteed, fee).earned - material;
+  return (streetFactor !== 1 ? `含街道倍率 ×${streetFactor}，` : '')
+    + `完班保底 ¥${pay.guaranteed}＋达标绩效 ¥${pay.performance}，失利最低净得 ¥${net}`;
+}
+
+export function quoteJobPay(job: JobDef, exp: number, gear: readonly string[], townBuffs?: Record<string, unknown>, streetFactor = 1) {
+  const skillMult = skillPayMultiplier(exp);
+  const skilled = Math.max(1, Math.round(job.pay * skillMult));
+  const studio = job.equip ? sharedStudioRentalOf(job.equip, job.tier) : null;
+  const sharedRental = studio && !gear.includes(studio.equipId) ? studio : undefined;
+  const gearBonus = studio ? Math.max(1, Math.round(skilled * OWNED_ARTS_GEAR_BONUS_RATE)) : 0;
+  const ownedGearBonus = sharedRental ? 0 : gearBonus;
+  const carMult = !CAR_BOOST_JOB_IDS.has(job.id) ? 1 : gear.includes('car_sedan') ? 1.18 : gear.includes('car_compact') ? 1.10 : 1;
+  const carPay = Math.round((skilled + ownedGearBonus) * carMult);
+  const mult = job.domain === 'driving' && isAviationJob(job) ? 1 : Number(townBuffs?.[`${job.domain}_pay_mult`]);
+  const cityMult = Number.isFinite(mult) && mult > 0 ? mult : 1;
+  const workPay = Math.max(1, Math.round(carPay * cityMult));
+  const dailyPay = Math.round(workPay * streetFactor);
+  const ownedPayCompare = Math.round(Math.max(1, Math.round((skilled + gearBonus) * cityMult)) * streetFactor);
+  const fee = sharedRental?.fee ?? 0;
+  const netPay = workIncome(dailyPay, fee).earned - (job.materialCost ?? 0);
+  const payPreview = job.hasVariance ? workPayPreview(dailyPay, streetFactor, fee, job.materialCost ?? 0) : undefined;
+  return { skillMult, skilled, sharedRental, gearBonus, ownedGearBonus, ownedPayCompare, carPay, cityMult, workPay, dailyPay, netPay, payPreview };
 }
 
 export interface JobEligibilityPartition {
@@ -805,12 +862,7 @@ export function evaluateJobEligibility(
   }
 
   const domainExp = Number(state.skills?.[job.domain] ?? 0);
-  const baseEffPay = Math.max(1, Math.round(job.pay * skillPayMultiplier(domainExp)));
-  const ownedGearBonus = sharedRental && ownsEquip
-    ? Math.max(1, Math.round(baseEffPay * OWNED_ARTS_GEAR_BONUS_RATE))
-    : 0;
-  const dailyPay = baseEffPay + ownedGearBonus;
-  const netPay = Math.max(0, dailyPay - (job.materialCost ?? 0) - (usingSharedRental && sharedRental ? sharedRental.fee : 0));
+  const { dailyPay, netPay, payPreview } = quoteJobPay(job, domainExp, state.gear, journey?.townBuffs, phase === 'home' ? journey?.streetFactor : 1);
   const spec = jobCycleSpecOf(job);
   let cycleSummary = '';
   if (spec) {
@@ -825,6 +877,7 @@ export function evaluateJobEligibility(
     eligible: blockReasons.length === 0,
     dailyPay,
     netPay,
+    payPreview,
     cycleSummary,
     blockReasons,
     ...(usingSharedRental && sharedRental ? { usingSharedRental: true, sharedRental } : {}),
@@ -870,7 +923,7 @@ export function formatJobEligibilityList(
       const mat = item.job.materialCost ? `·垫${item.job.materialCost}元` : '';
       const rent = item.usingSharedRental && item.sharedRental ? `·${item.sharedRental.venueName}日租-${item.sharedRental.fee}元` : '';
       const cyc = item.cycleSummary ? `｜${item.cycleSummary}` : '';
-      lines.push(`- ${item.job.name}（id:${item.jobId}｜日薪 ${item.dailyPay} 元/净 ${item.netPay} 元/${item.job.minutes}分钟${mat}${rent}${cyc}）`);
+      lines.push(`- ${item.job.name}（id:${item.jobId}｜日薪 ${item.dailyPay} 元/净 ${item.netPay} 元/${item.job.minutes}分钟${mat}${rent}${item.payPreview ? '·' + item.payPreview : ''}${cyc}）`);
     }
   }
   lines.push(`【暂不可接（共 ${partition.ineligible.length} 项，按日薪从高到低）】`);
