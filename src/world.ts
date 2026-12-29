@@ -16822,7 +16822,7 @@ export class LifeWorld implements World {
           const rentalStartTxt = r.sharedRental
             ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，自有买断后免租并享 +8% 收益）`
             : '';
-          const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 街道前 ${preStreetPay} 元`
+          const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 街道前预计标准工钱 ${preStreetPay} 元`
             + (r.quote && r.quote.streetFactor !== 1 ? `，街道倍率 ×${r.quote.streetFactor} 后达标 ${expectedPay} 元` : '')
             + rentalStartTxt
             + (r.materialPaid && r.materialPaid > 0 ? `；另垫资 ${r.materialPaid} 元` : '') + '。'
@@ -16840,7 +16840,7 @@ export class LifeWorld implements World {
             : '';
           return {
             text: `去上「${this.state.job.what}」了${jobIdTxt}，工时 ${r.minutes ?? 240} 分钟（预计 ${endHm} 收工），`
-              + `预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${payBreakLine}${matTxt}`
+              + `${r.quote && r.quote.streetFactor !== 1 ? '含街道倍率，' : ''}预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${payBreakLine}${matTxt}`
               + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干但释放今日名额（5 分钟内撤回退垫资），满 30 分钟按比例打六折。'
               + (r.energyWarning ? `\n${r.energyWarning}` : '')
               + unknownTxt,

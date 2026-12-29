@@ -140,7 +140,7 @@ test('司机三处报价与实收：换岗不扣钱，开工锁定街道前，�
   balance(f, 5000);
   const open = (await drive('work')).text;
   for (const receipt of [sw, open]) {
-    for (const part of ['基础日薪 295 元', '街道前 393 元', '街道倍率 ×1.1', '预计标准工钱 432 元', '垫资 45 元', '按标准预计净得 387 元', '完班保底 ¥346＋达标绩效 ¥86']) assert.ok(receipt.includes(part), receipt);
+    for (const part of ['基础日薪 295 元', receipt === sw ? '街道前 393 元' : '街道前预计标准工钱 393 元', '街道倍率 ×1.1', '预计标准工钱 432 元', '垫资 45 元', '按标准预计净得 387 元', '完班保底 ¥346＋达标绩效 ¥86']) assert.ok(receipt.includes(part), receipt);
   }
   assert.equal(f.disk().activity.workPay, 393);
   f.at = Date.parse(f.s.activity.until);

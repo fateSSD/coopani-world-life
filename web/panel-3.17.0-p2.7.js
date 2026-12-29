@@ -11582,9 +11582,9 @@ const panels = {
             else stamp(fresh.snapshotAtMs);
           },
         });
-        document.addEventListener('visibilitychange', pulseGrowth);
+        document.addEventListener?.('visibilitychange', pulseGrowth);
         mountGuard.onCleanup(() => {
-          document.removeEventListener('visibilitychange', pulseGrowth);
+          document.removeEventListener?.('visibilitychange', pulseGrowth);
           pulseGrowth.dispose?.();
         });
 
