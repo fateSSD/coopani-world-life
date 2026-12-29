@@ -43,7 +43,8 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   const snapshots=new Map([['/snap',snapshot],['/old',old],['/pending',pending],['/posted',posted],
     ['/seller',seller],['/paid',paid],['/capped',capped]]);
   const {w:local}=fixture(t);
-  const [vacant,site,built]=heritage;
+  const [vacant,site,sample]=heritage;
+  const built={...sample,currentTermNo:2};
   const page=(sample)=>parseHeritage({...sample,townId:local.hubTownId},local.hubTownId);
   for(const [name,sample] of [['vacant',vacant],['site',site],['built',built]]) {
     local.readHeritage=async()=>page(sample);
@@ -53,9 +54,19 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   const front=snapshots.get('/built').heritage;
   local.readHeritage=async()=>page({...built,nextBefore:null,history:[built.history.at(-1),
     {...site.history[0],kind:'handover',termNo:2,atMs:built.history.at(-1).atMs-1},
+    {...site.history[0],id:'e48b43e4-232d-4c6e-871b-dda71f6091d6',kind:'term_end',atMs:built.history.at(-1).atMs-1},
     {...site.history[0],id:'bf699ff3-6798-4dc0-907a-7ee2033f555b',atMs:null}]});
   snapshots.set('/past',await local.webUi().invoke('now','heritageHistory',[{revision:front.revision,before:front.nextBefore}]));
   snapshots.set('/short',{...snapshots.get('/built'),heritage:{...front,validForMs:650}});
+  const {w:books}=fixture(t);
+  const board=books.state.mayorFeed.board;
+  board.activeTheme=board.scheduledTheme=null;
+  board.treasury={...board.treasury,treasuryTotal:17,escrowBalance:0,availableBalance:17};
+  board.ledger=[['facility_settle',-8,-8,0],['facility_escrow',0,8,24],['facility_refund',0,-8,25],['facility_escrow',0,8,26]]
+    .map(([type,deltaTotal,deltaEscrow,hours],i)=>({id:'b'+i,type,summary:'建设',createdAtMs:T-hours*HOUR,deltaTotal,deltaEscrow}));
+  snapshots.set('/works',books.panelSnapshot(new Date(T)));
+  board.ledger=[];
+  snapshots.set('/legacy',books.panelSnapshot(new Date(T)));
   const {w:collector,dataDir}=fixture(t);
   const now=new Date(T);
   const captureCollection=path=>snapshots.set(path,structuredClone({...collector.panelSnapshot(now),townConnected:true}));
@@ -298,6 +309,17 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
     const tag=mode+'-'+width;
     await send('Emulation.setDeviceMetricsOverride',{width,height:1050,deviceScaleFactor:1,mobile:false});
     await evaluate("document.documentElement.dataset.colorMode=document.documentElement.dataset.theme='"+mode+"'");
+    for(const path of ['works','legacy']){
+      await evaluate("show('growth','/"+path+"')");
+      await wait("!!document.querySelector('[data-sub-tab=ledger]')");
+      await evaluate("document.querySelector('[data-sub-tab=ledger]').click()");
+      await wait("document.body.innerText.includes('镇库阳光账本')");
+      const ledger=await evaluate("document.querySelector('[data-mod-id=\"life.mayor\"]').innerText");
+      assert.match(ledger,/可用 17 鲸.*托管 0 鲸.*总额 17 鲸/);
+      if(path==='works') for(const word of ['建设预留','竣工实扣','建设撤回','总额变化 -8','托管变化 8']) assert.ok(ledger.includes(word),ledger);
+      else assert.match(ledger,/没有可展示的收支/);
+      await capture('[data-mod-id="life.mayor"]','ledger-'+path+'-'+tag);
+    }
     for(const [path,words] of [['vacant',['还没有在建','还没有可查','暂无在任']],['site',['在建','预计完成','须等城服确认']],
       ['built',['已竣工','首场节目单','近 90 天','首场 ·','烟火食集','第 1 页']]]){
       await openTown(path);
@@ -311,7 +333,9 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
     await evaluate("document.querySelector('.lf-pages button:last-child').click()");
     await wait("document.body.innerText.includes('第 2 页')");
     const past=await evaluate("document.querySelector('.lf-chronicle').innerText");
+    assert.match(await evaluate("document.querySelector('.lf-heritage').innerText"),/现任 · 第 2 届/);
     assert.match(past,/第 2 届城主接任/);
+    assert.match(past,/第 1 届城主卸任/);
     assert.match(past,/日期不明/);
     assert.doesNotMatch(past,/首场 ·/);
     await capture('.lf-heritage','heritage-past-'+tag);
