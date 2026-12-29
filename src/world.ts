@@ -24751,7 +24751,7 @@ export class LifeWorld implements World {
             let spendKey: string | undefined;
             const r = executeBlueprint(draft, request, at, (amount, opKey) => {
               const guard = this.guardAutonomousSpend(amount, at, 'workbench', { opKey });
-              if (!guard.ok) return guard.reason;
+              if (guard.ok === false) return guard.reason;
               if (guard.idle) {
                 guard.commit(draft);
                 spendKey = opKey;
