@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -60,11 +61,25 @@ function expectedHubFiles(root, sha) {
     assert.ok(files.includes(required), '锁定提交缺少 '+required+' 的源码');
   }
   const place=sha==='ef535ea75be3cd9a989c61024cdd51c0e00ea042';
+  const exchange=sha==='00d0bf8273e29a82e35d5a911dbc185e3b342bff';
+  if (exchange) {
+    assert.equal(files.length,48);
+    for (const path of ['services/town-heritage.js','routes/exchange-ui.js','services/exchange-sources.js','services/town-exchanges.js']) {
+      assert.ok(files.includes(path),path);
+    }
+    for (const [path,hash] of [
+      ['sql/034_town_journey_place.sql','1D87DCC9D13AF1C928E51596E56A1D98B6AC578AC7D9A13C8B3BC086BCCBF727'],
+      ['sql/035_town_exchanges.sql','A76733C640CC9A74888A2A83205EE0A9B8C7F6775005A4839504D1676D2BF4FF'],
+    ]) {
+      const blob=execFileSync('git',['-C',root,'show',sha+':'+path]);
+      assert.equal(createHash('sha256').update(blob).digest('hex').toUpperCase(),hash,path);
+    }
+  }
   if (place || sha==='53bcd7bb82597a30b327884ea551791aee901967') {
     assert.equal(files.length,45);
     assert.ok(files.includes('services/town-heritage.js'));
   }
-  if (place) {
+  if (place || exchange) {
     for (const path of ['db/migrate.js','db/seed-data.js','db/seed.js','index.js','routes/towns.js','services/mayor.js']) {
       assert.ok(files.includes(path),path);
     }
