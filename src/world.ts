@@ -1080,10 +1080,11 @@ interface SessionInput {
   sig: string;
   kind: 'direct' | 'duo' | 'unattributed' | 'curiosity' | 'other-notice' | 'other';
   atMs: number;
+  sentAtMs?: number;
 }
 
 function sessionActivity() {
-  return { hasHuman: false, humanAtMs: 0, confirmed: false, directAtMs: 0, trailingUndatedHuman: false, laterNotice: false };
+  return { hasHuman: false, humanAtMs: 0, confirmed: false, directAtMs: 0, firstTakeoverMs: 0, trailingUndatedHuman: false, laterNotice: false };
 }
 
 type PendingSessionNotice = { row: SessionInput; count: number; call?: { id: string; sig: string } };
@@ -1121,8 +1122,16 @@ function sessionInputReader(visit: (input: SessionInput) => void, pending?: Pend
       }
       flush();
     }
-    if ((user || output) && events.some(isDirectFrameEvent)) {
-      return visit({ sig, kind: cutHeader ? 'unattributed' : 'direct', atMs: sessionRecordTimeMs(raw, isDirectFrameEvent) });
+    const direct = (user || output) && events.filter(isDirectFrameEvent);
+    if (direct && direct.length) {
+      const atMs = sessionRecordTimeMs(raw, isDirectFrameEvent);
+      // 补投保留事件原时点，新写入的 context.ts 不足以让旧消息接管。旧帧缺事件时点时仍认自身写入时点。
+      let sentAtMs = 0;
+      for (const event of direct) {
+        const sent = event.ts === undefined ? atMs : typeof event.ts === 'string' ? Date.parse(event.ts) : 0;
+        if (sent > sentAtMs && sent <= atMs) sentAtMs = sent;
+      }
+      return visit({ sig, kind: cutHeader ? 'unattributed' : 'direct', atMs, sentAtMs });
     }
     if ((user || output) && events.some(isDuoSpeech)) {
       return visit({ sig, kind: cutHeader ? 'unattributed' : 'duo', atMs: sessionRecordTimeMs(raw, isDuoSpeech) });
@@ -1468,6 +1477,7 @@ export class LifeWorld implements World {
    * 误当成人类互动（进而解除闲暇消费护栏）。
    */
   private sessionMtime = 0;
+  private sessionStartedMs = 0;
   /** 已扫描到的会话文件字节偏移，只检查之后新增的完整行。 */
   private sessionReadOffset = 0;
   /** 会话文件 inode；宿主 session.reset 原子重写后用于识别文件已被整体替换。 */
@@ -6069,6 +6079,7 @@ export class LifeWorld implements World {
   /* ---------------- 生命周期 ---------------- */
 
   async start(host: WorldHost): Promise<void> {
+    this.sessionStartedMs = this.now().getTime();
     if (this.shopStatusLifetime.signal.aborted) this.shopStatusLifetime = new AbortController();
     this.host = host;
     this.log = host.log;
@@ -6157,6 +6168,7 @@ export class LifeWorld implements World {
     // 对话可以保守让位。消费接管只认桌宠或控制台直接输入的可信时点，不能拿文件 mtime 补证。
     this.lastHumanSessionMs = baselineHuman.humanAtMs;
     this.lastDirectInputMs = baselineHuman.directAtMs;
+    this.recordFirstTakeover(baselineHuman);
     // 避让另记：末尾旧无时点人类行的文件 mtime 只用于互动避让（好奇心冷却等），不进入付款授权。
     this.lastHumanAvoidanceMs = baselineHuman.hasHuman
       ? Math.max(baselineHuman.humanAtMs, baselineHuman.trailingUndatedHuman ? this.sessionMtime : 0)
@@ -6523,8 +6535,15 @@ export class LifeWorld implements World {
       activity.humanAtMs = Math.max(activity.humanAtMs, row.atMs);
       activity.laterNotice = false;
       if (row.kind !== 'unattributed') activity.confirmed = true;
-      if (row.kind === 'direct' && row.atMs <= this.now().getTime()) {
+      if (row.kind === 'direct' && row.sentAtMs && row.atMs <= this.now().getTime()) {
+        const start = this.state.curiosityHeartbeat?.idleTurnStartedAtMs ?? 0;
+        // 已在本次挂载内排队的真人输入可以和心跳一起送达。跨重启补投或早于既有回合的旧帧只能让位。
+        if (row.atMs >= this.sessionStartedMs && row.sentAtMs < this.sessionStartedMs) return;
+        if (row.atMs >= start && row.sentAtMs < start) return;
         activity.directAtMs = Math.max(activity.directAtMs, row.atMs);
+        if (start && row.atMs > start && (!activity.firstTakeoverMs || row.atMs < activity.firstTakeoverMs)) {
+          activity.firstTakeoverMs = row.atMs;
+        }
       }
     } else if (row.kind === 'other-notice' || row.kind === 'curiosity') {
       activity.laterNotice = true;
@@ -6666,9 +6685,19 @@ export class LifeWorld implements World {
     return this.finishSessionPoll(activity, stat.mtimeMs, false);
   }
 
+  /** 两次输入之间发起的付款已属人工，不能因同轮读到后一句而把接管推迟。 */
+  private recordFirstTakeover({ firstTakeoverMs, directAtMs }: ReturnType<typeof sessionActivity>): void {
+    const hb = this.state.curiosityHeartbeat;
+    if (!hb || !firstTakeoverMs || (hb.idleTurnEndedAtMs !== undefined && hb.idleTurnEndedAtMs <= firstTakeoverMs)) return;
+    hb.idleTurnEndedAtMs = firstTakeoverMs;
+    hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, directAtMs);
+    this.stateSaveDirty = true;
+  }
+
   private noteHumanSessionInput(now: Date): void {
     const nowMs = now.getTime();
     const { hasHuman, humanAtMs, confirmed, directAtMs: t, laterNotice } = this.sessionPoll;
+    this.recordFirstTakeover(this.sessionPoll);
     this.sessionPoll = sessionActivity();
     if (!hasHuman) return;
     const at = Math.min(nowMs, humanAtMs);
@@ -6689,7 +6718,6 @@ export class LifeWorld implements World {
       }
       if (hb) {
         hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, t);
-        if (endsTurn && hb.idleTurnStartedAtMs && hb.idleTurnEndedAtMs === undefined) hb.idleTurnEndedAtMs = t;
       }
     }
     this.stateSaveDirty = true;
