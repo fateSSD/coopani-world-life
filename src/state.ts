@@ -941,7 +941,7 @@ export function normPendingAdPosts(raw: unknown): PendingAdPost[] {
       petId,
       clientRequestId,
       ...(typeof o.requestFingerprint === 'string' && o.requestFingerprint ? { requestFingerprint: o.requestFingerprint } : {}),
-      ...(o.mayorQuote !== undefined || clientRequestId.startsWith('mayor-') ? {mayorQuote:(o.mayorQuote ?? {}) as MayorQuote} : {}),
+      ...(o.mayorQuote !== undefined || clientRequestId.startsWith('mayor-') ? {mayorQuote:(o.mayorQuote || {}) as MayorQuote} : {}),
       targetKind,
       targetId,
       tier,

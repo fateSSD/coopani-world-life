@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { writeFileSync, unlinkSync } from 'node:fs';
+import { normalize } from '../src/state.ts';
 import { readWhaleLedger } from '../src/ledger.ts';
 import { addPantryItem } from '../src/farm.ts';
 import { mayorReceiptMatches, validMayorQuote } from '../src/mayor.ts';
@@ -63,6 +65,7 @@ async function mock(t) {
     }
     if(p==='/v1/shops')return ok({total:1,shops:[{id:'shp_a',townId,townName,name:'小店',ownerPetId:'other',status:'open',shopType:'produce',shopTypeName:'蔬果',
       items:[{id:'shi_a',itemName:'番茄',itemKind:'produce',unitPrice:20,quality:'good',stock:3}]}]});
+    if(p==='/v1/ads/taste') return ok({itemName:'小碟',townId:h.tasteTown??townId,quality:'good',satietyGain:2,cozyGain:1,energyDelta:0});
     if(p==='/v1/ads/board')return ok({ads:[],coupons:[],capabilities:{streetAds:true,adCurrency:'whale'}});
     if(p==='/v1/errands')return ok({townId,errands:[]});
     if(p.endsWith('/trade'))return ok({...receipt(quote({targetId:'lst_a',targetKind:'listing',qty:1,benefit:'rebate'})),mayorQuote:undefined,
@@ -194,7 +197,6 @@ test('MY-15/16 顺序颠倒、公开与本人鉴权分离、撤稿、城主离�
 
 test('MY-07/15/16 本人确认后临行、超时、免费场与恢复损坏单都不走普通价',async t=>{
   const {h,w,call,confirm,dataDir,clock}=await mock(t);
-  const {writeFileSync,unlinkSync}=await import('node:fs');
   const file=dataDir+'/journey-public.json';
   const a=await confirm(buy);
   writeFileSync(file,JSON.stringify({updatedAt:new Date(T).toISOString(),phase:'traveling'}));
@@ -211,8 +213,7 @@ test('MY-07/15/16 本人确认后临行、超时、免费场与恢复损坏单�
   h.corrupt=true;
   await call(b.name,b.args);
   assert.ok(w.state.whale.purchase?.mayorQuote);
-  delete w.state.whale.purchase.mayorQuote;
-  const {normalize}=await import('../src/state.ts');
+  w.state.whale.purchase.mayorQuote=false;
   w.state=normalize(w.state,new Date(T));
   assert.match((await call(b.name,{...buy,mayor:'plain'})).text,/原优惠单/);
   assert.equal(h.calls.filter(x=>x.p.endsWith('/trade')).length,0);
@@ -228,4 +229,46 @@ test('MY-07 已直减批次不可上摊，未扣库存，不发上架请求',asy
   assert.match(r.text,/绑定|转卖|不可出售/,r.text);
   assert.deepEqual(w.state.pantry,before);
   assert.ok(!h.calls.some(c=>c.method==='POST'&&c.p==='/v1/market/listings'));
+});
+
+test('MY-07/11 询价后漏传确认不按原价扣，明选原规则废弃旧码',async t=>{
+  const {h,confirm,call}=await mock(t);
+  const {name,args}=await confirm(buy);
+  const plain={source:'stall',stall_id:'lst_a'};
+  assert.match((await call(name,plain)).text,/请明确/);
+  assert.match((await call(name,{...plain,mayor:'plain'})).text,/实付 20/);
+  assert.match((await call(name,args)).text,/确认码/);
+  assert.equal(h.records.size,0);
+  assert.equal(h.calls.filter(c=>c.p.endsWith('/trade')).length,1);
+});
+test('MY-09 先请求的权益快照后到，不得覆盖已核销的首贴券',async t=>{
+  const {h,confirm,w,auth,call}=await mock(t);
+  const {name,args}=await confirm(ad);
+  let release,started;
+  const wait=new Promise(resolve=>started=resolve);
+  h.delay=done=>{release=()=>done(board('seasonal'));started()};
+  const pending=w.syncMayor(auth,true);
+  await wait;
+  const r=await call(name,args);
+  release(); await pending;
+  assert.match(r.text,/实付 0/);
+  assert.equal(w.state.mayorFeed.me.availableVoucher,null);
+});
+test('MY-13/16 街坊尝鲜只认本城试吃实收，老店方向不误奖',async t=>{
+  const {h,w,call}=await mock(t);
+  const opts={action:'taste',stall_id:'lst_a',target_kind:'listing'};
+  const f=w.state.mayorFeed;
+  f.board.activeTheme=event('regular');
+  const energy=w.state.vitals.energy;
+  await call('life_buy',opts);
+  assert.equal(f.lastEncounter,undefined);
+  f.board.activeTheme=event('taste');
+  h.tasteTown='away';
+  await call('life_buy',opts);
+  assert.equal(f.lastEncounter,undefined);
+  h.tasteTown=townId;
+  const r=await call('life_buy',opts);
+  assert.match(r.text,/街坊尝鲜/);
+  assert.equal(f.lastEncounter.direction,'taste');
+  assert.equal(w.state.vitals.energy,energy);
 });

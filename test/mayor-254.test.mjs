@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mayorText, mayorView, normMayorFeed, parseBoard, parseRights, encounter, MAYOR_SCENES } from '../src/mayor.ts';
 import { normalize } from '../src/state.ts';
+import { FESTIVAL_RECIPES } from '../src/festival-recipes.ts';
 import { fixture, T, HOUR, board, me, townId, event } from './fixtures/mayor-v1.mjs';
 
 test('MY-01/02/03/04 单居民低预算城与百人城，三档与水位照录，免费场无经济宣传', t=>{
@@ -120,4 +121,93 @@ test('MY-13 四主题各方向按真实动作区分，单日限次，书香 20%�
   assert.equal(w.state.vitals.energy,energy);
   assert.equal(JSON.stringify(w.state.ranch),prices);
   assert.match(w.mayorDigest(new Date(T)),/丰收致谢签/);
+});
+
+test('MY-13 聚会仅取本城本场实结，节庆烹饪、研修与采风各有方向', t=>{
+  const {w}=fixture(t,'table');
+  const f=w.state.mayorFeed;
+  const local={scope:'same_town',townId,settledAt:new Date(T).toISOString()};
+  for(const x of [{townId:'other'},{scope:'global'},{settledAt:null},{settledAt:new Date(T-2*HOUR).toISOString()}]) {
+    w.onMayorParty({...local,...x});
+    assert.equal(f.lastEncounter,undefined);
+  }
+  w.onMayorParty(local);
+  assert.equal(f.lastEncounter.direction,'table');
+  const before=w.state.moodFacets.cozy;
+  assert.match(w.mayorEncounter('cold'),/致谢签/);
+  assert.equal(w.state.moodFacets.cozy,before);
+  t.mock.method(Math,'random',()=>0.19);
+  for(const [direction,act] of [
+    ['table',{cookedDish:{name:FESTIVAL_RECIPES[0].name}}],
+    ['reading',{id:'study'}],
+    ['reading',{hobbyTask:{action:'shop'},hobbyResult:{settled:true,hobbyId:'reading_journal'}}],
+    ['stroll',{hobbyTask:{action:'outing'},hobbyResult:{settled:true,hobbyId:'photography'}}],
+    ['exhibit',{id:'craft_shop'}],
+  ]) {
+    f.board.activeTheme=event(direction);
+    f.perks=[]; delete f.lastEncounter;
+    const step={kind:'act',finishedAtMs:T,...act};
+    w.settleCompleted({completed:[{...step,stoppedEarly:true}]},new Date(T));
+    assert.equal(f.lastEncounter,undefined);
+    w.settleCompleted({completed:[step]},new Date(T));
+    assert.equal(f.lastEncounter?.direction,direction);
+  }
+});
+test('MY-02/04/15/17 一人红灯免费场与百名活跃居民并行取板，本人权益和全城匿名小报隔离',async t=>{
+  const {createServer}=await import('node:http');
+  let town=board('stroll');
+  town.treasury={presetId:'light',treasuryTotal:7,availableBalance:7,escrowBalance:0,status:'red'};
+  town.activeTheme=event('stroll',0,'free');
+  town.recaps[0].summary='居民样本太少，成交分布未知。';
+  let reads=0;
+  const server=createServer((req,res)=>{
+    const member=Number(req.headers.authorization?.match(/^Bearer test-(\d+)$/)?.[1]);
+    const pub=req.url.endsWith('/public-board') && !req.headers.authorization;
+    const privateRead=req.url.endsWith('/mayor-me') && Number.isInteger(member);
+    if(req.method!=='GET' || (!pub && !privateRead)){res.writeHead(403);res.end();return}
+    reads++;
+    const data=pub?town:{...me(),firstSignEligible:false,newcomer:false,availableVoucher:null,
+      honorsReceived:[{id:'h'+member,badgeLabel:'街坊纪念',createdAtMs:T-HOUR,citation:'私有-'+member+'号'}]};
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({ok:true,data}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close()});
+  const run=async index=>{
+    const {w,auth,calls}=fixture(t,'taste','http://127.0.0.1:'+server.address().port);
+    auth.petId='resident'+index;auth.token='test-'+index;
+    delete w.state.mayorFeed;
+    await w.syncMayor(auth);
+    const view=mayorView(w.state.mayorFeed,T,'');
+    const {personal,...publicPart}=view.panel;
+    assert.equal(view.panel.reason,'');
+    assert.match(personal.join(' '),new RegExp('私有-'+index+'号'));
+    assert.doesNotMatch(JSON.stringify([publicPart,view.card,view.boardNotices]),/私有-|resident|test-/);
+    assert.equal(calls.length,1);
+    assert.match(calls[0].render().text,new RegExp('私有-'+index+'号'));
+    w.onEventsSettled(calls,'delivered');
+    assert.equal(w.state.mayorFeed.ambientDays.length,0);
+    return publicPart;
+  };
+  const low=await run(0);
+  assert.equal(low.active.mode,'免费文化场');
+  assert.match(low.recaps[0].summary,/未知/);
+  town=board('seasonal');
+  town.recaps[0].summary='全城有 100 位居民到访，手作摊成交 28 单。';
+  const results=await Promise.all(Array.from({length:100},(_,i)=>run(i+1)));
+  assert.equal(reads,202);
+  assert.equal(new Set(results.map(r=>JSON.stringify(r))).size,1);
+  assert.match(results[0].recaps[0].summary,/100 位/);
+});
+
+test('MY-13 无鲸居家可通过现有爱好工具触发灯下共读，重开不重复',async t=>{
+  const {w,call,create}=fixture(t,'reading');
+  t.mock.method(Math,'random',()=>0.18);
+  const before=w.state.moodFacets.focus;
+  const r=await call('life_hobby_act',{action:'practice',hobbyId:'reading_journal'});
+  assert.match(r.text,/灯下共读/,r.text);
+  assert.equal(w.state.moodFacets.focus,before+2);
+  const other=create();
+  assert.equal(other.mayorEncounter('study'),'');
+  assert.equal(other.state.mayorFeed.lastEncounter.direction,'reading');
 });

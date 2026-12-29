@@ -274,7 +274,7 @@ export function normWhale(raw: unknown): WhaleState | undefined {
         ...(str(t.spendKey) ? { spendKey: t.spendKey.slice(0, 160) } : {}) };
     } else if (t.currency === 'whale' || t.currency === undefined) {
       out.purchase = { ...common, currency: 'whale', ...(str(t.shopId) ? { shopId: t.shopId } : {}),
-        ...(t.mayorQuote !== undefined || t.key.startsWith('mayor-') ? {mayorQuote:(t.mayorQuote ?? {}) as MayorQuote} : {}) };
+        ...(t.mayorQuote !== undefined || t.key.startsWith('mayor-') ? {mayorQuote:(t.mayorQuote || {}) as MayorQuote} : {}) };
     }
   }
   const sr = raw.shopRestock;

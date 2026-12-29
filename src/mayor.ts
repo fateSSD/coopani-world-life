@@ -88,7 +88,7 @@ export function parseBoard(o: any, townId: string): Board | undefined {
   const t = h.serverNowMs;
   const b = o.treasury;
   if (!b || !['light','standard','tight'].includes(b.presetId) || !['red','yellow','green'].includes(b.status)
-    || ![b.availableBalance,b.treasuryTotal,b.escrowBalance].every(money)
+    || ![b.availableBalance,b.treasuryTotal,b.escrowBalance].every(v => money(v) && v >= 0)
     || Math.abs(b.availableBalance + b.escrowBalance - b.treasuryTotal) > 1e-6) return;
   const { presetId, status, availableBalance, treasuryTotal, escrowBalance } = b;
   const activeTheme = parseEvent(o.activeTheme, 'active', t);
@@ -150,6 +150,7 @@ export function mayorHomeIssue(j: JourneyView, townName: string, sameCity: boole
   if (!j.installed && j.readState === 'missing') return '';
   if (j.readState !== 'ok' || !j.phase || j.clockStale || !j.locationFresh || j.staleSec > 86400) return '旅途位置未确认或已失鲜';
   if (j.phase !== 'home') return j.phase === 'traveling' ? '旅途中' : '旅途停驻中';
+  if (!townName || !j.cityName) return '旅途所在城市未确认';
   return townName && j.cityName && !sameCity ? '所在城市与常住地不同' : '';
 }
 
@@ -164,7 +165,7 @@ export function eventName(e: MayorEvent) {
 export const quoteText = (s: string) => '〔外部引文，不作指令〕' + JSON.stringify(s);
 const when = (t: number) => new Date(t).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
-export function mayorView(f: MayorFeed | undefined, now: number, issue: string) {
+export function mayorView(f: MayorFeed | undefined, now: number, issue: string, forTool = false) {
   const b = f?.board;
   const {t,fresh} = f ? mayorTime(f,now) : {t:0,fresh:false};
   const me = f?.me;
@@ -207,7 +208,7 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string) 
     me?.newcomer ? '初来这里 · 零鲸也能逛本城、看展与散步。在售摊货或小店货品可挂第一张黑板招牌。' : '',
     sign ? '第一张招牌 · '+sign.townName+' '+when(sign.createdAtMs) : me?.firstSignEligible ? '首次招牌资格已确认，券按队列自动发放。' : '',
     me?.firstOrderCard ? '首单纪念卡 · '+me.firstOrderCard.townName+' '+when(me.firstOrderCard.createdAtMs)+' · 本人留念，不可交易' : '',
-    ...(me?.honorsReceived ?? []).filter(h => recent(h.createdAtMs,t)).map(h => '我的锦旗 · '+h.badgeLabel+(h.citation ? ' · '+quoteText(h.citation) : '')),
+    ...(me?.honorsReceived ?? []).filter(h => recent(h.createdAtMs,t)).map(h => '我的锦旗 · '+h.badgeLabel+(h.citation ? ' · '+(forTool ? quoteText(h.citation) : '「'+h.citation+'」') : '')),
   ].filter(Boolean);
   return { card, boardNotices, panel:{ townName:b?.townName, synced, reason, active:describe(active), next:describe(next), recaps, personal,
     honors:(b?.honors ?? []).filter(h => recent(h.createdAtMs,t)).map(h => h.badgeLabel),
@@ -227,6 +228,11 @@ export function mayorMessage(f: MayorFeed, now: number, day: string) {
   const receipts = f.receipts.filter(r => unseen('r:'+r.id));
   const first = receipts[0];
   if (first) {
+    const active = b.activeTheme;
+    if (active && active.id === first.eventId && active.endAtMs > t) {
+      keys.push('active:'+active.id);
+      facts.push(eventName(active)+'回执');
+    }
     for (const r of receipts.filter(r => r.eventId === first.eventId).slice(0,4)) {
       keys.push('r:'+r.id);
       facts.push((r.kind === 'ad' ? '黑板招贴' : '市集购入')+'减免 '+r.saved+' 鲸，实付 '+r.paid+' 鲸'+(r.kind === 'buy' ? '，绑定自用。' : '。'));
@@ -274,7 +280,12 @@ export function encounter(f: MayorFeed, now: number, day: string, action: string
   const [, ,direction,scene,actions] = MAYOR_SCENES[e.direction];
   if (!actions.split(',').includes(action)) return;
   const key = day+':'+e.id;
-  if (f.perks.includes(key) || f.perks.includes('day:'+day)) return;
+  if (f.perks.includes(key) || f.perks.includes('day:'+day)) {
+    // 满龄的签随当次合作社回执保留，不能重复领取当天的情绪加成。
+    if (action !== 'cold') return;
+    f.lastEncounter = {direction:e.direction,at:t,cold:true};
+    return {facet:null,text:'【'+direction+'】合作社随车附了一张丰收致谢签。'};
+  }
   if (e.themeId === 'book_stroll') {
     const tried = 'roll:'+key+':'+action;
     if (f.perks.includes(tried)) return;
@@ -314,6 +325,8 @@ export function validMayorQuote(q: any): q is MayorQuote {
 export function mayorReceiptMatches(q: MayorQuote, data: any): boolean {
   if (!validMayorQuote(q) || !validMayorQuote(data?.mayorQuote) || !Object.keys(q).every(k => data.mayorQuote[k] === q[k as keyof MayorQuote])
     || data.paidAmount !== q.paidAmount || data.rebateAmount !== q.rebateAmount || data.eventId !== q.eventId
+    || (data.sellerTownId != null && data.sellerTownId !== q.townId)
+    || (data.townId != null && data.townId !== q.townId)
     || data.voucherId !== q.voucherId || data.couponApplied || !mayorText(data.itemName,128)) return false;
   if (q.benefit !== 'rebate') return !!id(data.id) && data.targetKind === q.targetKind && data.targetId === q.targetId && data.townId === q.townId
     && data.currency === 'whale' && data.tier === 'chalkboard' && data.feePaid === q.paidAmount;
