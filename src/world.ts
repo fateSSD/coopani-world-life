@@ -15001,7 +15001,7 @@ export class LifeWorld implements World {
   private toolGrowth(): ToolDef {
     return {
       ...this.marketDefinition('life_growth'),
-      handler: async (args: any = {}, ctx) => {
+      handler: async (args: any = {}, ctx: Parameters<ToolDef['handler']>[1]) => {
         if (!args || typeof args !== 'object' || Array.isArray(args)) return { text: '参数应为对象。本次未执行。查次卡班用 ' + courseListCall + '。' };
         const kind = String(args?.kind ?? '').trim().toLowerCase();
         const action = String(args?.action ?? '').trim().toLowerCase();
@@ -15916,7 +15916,7 @@ export class LifeWorld implements World {
     if (!this.cfg.dlcCareerAcademyEnabled) activeList = activeList.filter((t) => (t as ToolDef & { optionalDlc?: string }).optionalDlc !== 'career_phase3');
     return activeList.map((t) => ({
       ...t,
-      handler: async (args, ctx) => this.withSpendProvenance(async () => {
+      handler: async (args, ctx: Parameters<ToolDef['handler']>[1]) => this.withSpendProvenance(async () => {
         // 宿主按 JSON 原样转发。只收紧会把未知操作当查询或实际写入的入口，保留其他工具的旧别名。
         const key = t.name === 'life_item_use' ? 'mode' : t.name === 'life_workshop_catalog' ? 'kind' : 'action';
         if (['life_work', 'life_move', 'life_buy', 'life_stall', 'life_finance', 'life_photo', 'life_diary', 'life_item_use', 'life_workshop_catalog'].includes(t.name)) {
