@@ -225,7 +225,7 @@ import {
   type PetSettlementEvent,
 } from './home-pets.ts';
 import { attendCall, courseListCall, currentCourses, enrollCall, isCourseRequest, selectCourse } from './course-tools.ts';
-import { CAREER_MAJOR_LABEL, CAREER_MAJOR_SPECS, CAREER_SCHOOL_TIER_SPECS, CAREER_TOOLS, CAREER_TOOL_BRIDGE, careerCourseName } from './dlc-career-data.ts';
+import { CAREER_MAJOR_LABEL, CAREER_MAJOR_SPECS, CAREER_SCHOOL_TIER_SPECS, CAREER_SUPPLIES, CAREER_TOOLS, CAREER_TOOL_BRIDGE, careerCourseName } from './dlc-career-data.ts';
 import { careerDayKey, pauseDlcCareerTimers, resumeDlcCareerTimers, type CareerCertLevel, type CareerSchoolTier } from './dlc-career-types.ts';
 import {
   attendCareerClass, buildCareerCatalog, buyCareerSupply, enrollCareerSchool,
@@ -511,6 +511,13 @@ function buildMailTravelStatusFooter(trip: HubMailTravelTrip | null | undefined)
  * 结果是「World 进了挂载表但 slotted 没置上」，之后每次激活都报「工具撞名」，
  * 扩展永远起不来 —— 看起来完全不像路径问题。
  */
+const academyCourses = CAREER_MAJOR_SPECS.flatMap(m => CAREER_SCHOOL_TIER_SPECS.map(t => ({
+  name: careerCourseName(m.label, t.tier), major: m.id, tier: t.tier,
+})));
+const academyList = 'life_school(action="catalog")';
+const academyCall = (action: string, major: string, tier: string) =>
+  `life_school(action="${action}",major="${major}",tier="${tier}")`;
+
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
 
 /**
@@ -14994,14 +15001,36 @@ export class LifeWorld implements World {
   private toolGrowth(): ToolDef {
     return {
       ...this.marketDefinition('life_growth'),
-      handler: async (args: any = {}) => {
+      handler: async (args: any = {}, ctx) => {
+        if (!args || typeof args !== 'object' || Array.isArray(args)) return { text: '参数应为对象。本次未执行。查次卡班用 ' + courseListCall + '。' };
         const kind = String(args?.kind ?? '').trim().toLowerCase();
         const action = String(args?.action ?? '').trim().toLowerCase();
-        if (isCourseRequest(args, kind, action)) return this.courseTool(args, kind, action);
-        if (kind === 'cert' || (!kind && (args?.cert || action === 'exam' || action === 'renew'))) {
-          return this.toolCert().handler({ action, cert: args?.cert });
+        const academy = academyCourses.find(c => [args?.what, args?.domain, args?.course_id, args?.name, args?.major].includes(c.name));
+        if (academy || args?.major) {
+          const guidance = this.cfg.dlcCareerAcademyEnabled ? '学院查课用 ' + academyList + '。' : '职业学院未开启。';
+          return { text: `没有报名或上课。${guidance}灵活次卡班用 ${courseListCall}。` };
         }
-        return this.toolLearn().handler({ action, what: args?.what, domain: args?.domain, points: args?.points });
+        const training = TRAIN_COURSES.find(c => [args?.what, args?.course_id].some(v => v === c.id || v === c.name));
+        if (training && (kind === 'enroll' || action === 'enroll' || kind === 'attend' || action === 'attend')) {
+          return { text: `未报名。这是单次培训，报名即开课，用 life_growth(kind="learn",action="learn",what="${training.id}")，仅查询用 life_growth(kind="learn",action="list")。` };
+        }
+        if (isCourseRequest(args, kind, action)) return this.courseTool(args, kind, action);
+        const certList = 'life_growth(kind="cert",action="list")';
+        const learnList = 'life_growth(kind="learn",action="list")';
+        if ((kind && kind !== 'cert' && kind !== 'learn') ||
+          ['kind', 'action', 'cert', 'what'].some(k => Object.hasOwn(args, k) && (typeof args[k] !== 'string' || !args[k].trim()))) return { text: `未执行。考证查 ${certList}，单次培训和装备查 ${learnList}，灵活次卡班查 ${courseListCall}。` };
+        if (kind === 'cert' || (!kind && (args?.cert || action === 'exam' || action === 'renew'))) {
+          const needsCert = action === 'exam' || action === 'renew' || (!action && args.cert);
+          if (!['list', 'exam', 'renew', ''].includes(action) || args.what || (needsCert && (!certOf(args.cert) || (!action && !kind)))) {
+            return { text: `未报考或续期。请用 ${certList} 查证书全名，报考如 life_growth(kind="cert",action="exam",cert="健康证")，续期用 action="renew"。` };
+          }
+          return this.toolCert().handler({ action, cert: args.cert }, ctx);
+        }
+        if (args?.cert || !['list', 'learn', 'maintain', 'allocate_knowledge', ''].includes(action)
+          || (!action && !kind && args?.what) || (action === 'learn' && !args.what)) {
+          return { text: `本次没有培训或购买。用 ${learnList} 查课和装备，报单次课如 life_growth(kind="learn",action="learn",what="course-cooking")，灵活次卡班查 ${courseListCall}。` };
+        }
+        return this.toolLearn().handler({ action, what: args.what, domain: args.domain, points: args.points }, ctx);
       },
     };
   }
@@ -15083,6 +15112,9 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any = {}) => {
         const topic = String(args?.topic ?? '').trim().toLowerCase();
+        if (topic === 'want' && args?.action !== undefined && !['add', 'drop'].includes(args.action)) {
+          return { text: '本次未修改愿望。请用 action="add" 或 "drop" 和 what 指明愿望。' };
+        }
         if (topic === 'goal') {
           const now = this.now();
           await this.settleBeforeTool(now);
@@ -15884,12 +15916,27 @@ export class LifeWorld implements World {
     if (!this.cfg.dlcCareerAcademyEnabled) activeList = activeList.filter((t) => (t as ToolDef & { optionalDlc?: string }).optionalDlc !== 'career_phase3');
     return activeList.map((t) => ({
       ...t,
-      handler: async (args) => this.withSpendProvenance(async () => {
+      handler: async (args, ctx) => this.withSpendProvenance(async () => {
+        // 宿主按 JSON 原样转发。只收紧会把未知操作当查询或实际写入的入口，保留其他工具的旧别名。
+        const key = t.name === 'life_item_use' ? 'mode' : t.name === 'life_workshop_catalog' ? 'kind' : 'action';
+        if (['life_work', 'life_move', 'life_buy', 'life_stall', 'life_finance', 'life_photo', 'life_diary', 'life_item_use', 'life_workshop_catalog'].includes(t.name)) {
+          const choices = (t.parameters as { properties: Record<string, { enum: string[] }> }).properties[key].enum;
+          if (key !== 'action' && args?.action !== undefined) return { text: `未执行。${t.name} 用 ${key} 选择操作：${choices.join(' / ')}。` };
+          if (args && Object.hasOwn(args, key)) {
+            const value = args[key];
+            const op = typeof value === 'string' ? value.trim() : '';
+            const normalized = ['life_work', 'life_stall', 'life_finance', 'life_diary'].includes(t.name) ? op.toLowerCase() : op;
+            // 老版离线行商用 sell_npc 走单件 post，仍按原路径检查成本和库存。
+            const legacySell = t.name === 'life_stall' && normalized === 'sell_npc';
+            const legacyMarket = t.name === 'life_buy' && ['stalls', 'shop'].includes(normalized);
+            if (!legacySell && !legacyMarket && !choices.includes(normalized)) return { text: `未执行。${t.name} 的 ${key} 无效，可用 ${choices.join(' / ')}。` };
+          }
+        }
         const buying = t.name === 'life_buy' || t.name === 'life_cook' && blueprintRequest(args)?.kind === 'material';
         if (buying && this.purchaseBusy) return { text: '上一笔购买尚未完成，请稍后再试。' };
         if (buying) this.purchaseBusy = true;
         let out;
-        try { out = await t.handler(args); } finally { if (buying) this.purchaseBusy = false; }
+        try { out = await t.handler(args, ctx); } finally { if (buying) this.purchaseBusy = false; }
         if (!this.useSleepPrefix() && out && typeof out === 'object') {
           /*
            * 不只擦 `text`：拒绝语大多走 `reason`，面板与事件里还有 `message` / `hint`。
@@ -16247,6 +16294,9 @@ export class LifeWorld implements World {
       handler: async (args: any) => {
         const now = this.now();
         const kindId = String(args?.kind ?? '');
+        if (['enroll', 'attend', 'course_attend', '上课', '报名'].includes(kindId)) {
+          return { text: '没有报名或上课。灵活次卡班请用 ' + courseListCall + ' 查课和在读记录。' };
+        }
         const cancelling = kindId === 'cancel' ? this.state.activity : null;
         await this.settleBeforeTool(now);
         const generation = this.stateGeneration;
@@ -16509,7 +16559,8 @@ export class LifeWorld implements World {
         const rawAction = String(args?.action ?? '').trim().toLowerCase();
         const what = String(args?.what ?? '').trim();
         const jobId = String(args?.job_id ?? '').trim();
-        const action = jobId ? 'work' : (rawAction || (['list', '换工作', '查看工作', '职业列表'].includes(what.toLowerCase()) ? 'list' : 'work'));
+        const action = rawAction || (['list', '换工作', '查看工作', '职业列表'].includes(what.toLowerCase()) ? 'list' : 'work');
+        if (action === 'switch' && !jobId && !what) return { text: '没有切换职业。先用 life_work(action="list") 查岗位，再传 action="switch" 和 what（岗位全名或编号）。' };
         const allJobs = getMergedJobs(JOBS, this.getWorkshopCatalog());
         /*
          * job_id 直连（单 8 v3）：必须在「缺 what 的提前返回」之前先精确匹配标准岗位。
@@ -16522,6 +16573,7 @@ export class LifeWorld implements World {
           if (!hit) {
             return { text: `没找到岗位 id「${jobId}」。先调 life_work(action="list") 查清单，别猜 id。` };
           }
+          if (what && what !== hit.name && what !== hit.id) return { text: '岗位名和 job_id 不一致，未接班或换岗。请用 life_work(action="list") 核对。' };
           resolvedWhat = hit.name;
         }
         const savedDef = this.state.job.id
@@ -16537,7 +16589,11 @@ export class LifeWorld implements World {
             allJobs,
             now.getTime(),
           );
-          const listTxt = formatJobEligibilityList(part, { eligibleLimit: 12, ineligibleLimit: 6 });
+          const target = action === 'list' && resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
+          const listTxt = target ? formatJobEligibilityList({
+            eligible: part.eligible.filter(x => x.jobId === target.id),
+            ineligible: part.ineligible.filter(x => x.jobId === target.id),
+          }) : formatJobEligibilityList(part, { eligibleLimit: 12, ineligibleLimit: 6 });
           const riskyJobs = part.eligible.slice(0, 5)
             .filter((item) => Math.max(0, Math.round(this.state.vitals.energy - item.job.load.energy)) < 18)
             .map((item) => `${item.job.name}(⚠收工精力约${Math.max(0, Math.round(this.state.vitals.energy - item.job.load.energy))})`);
@@ -16548,7 +16604,9 @@ export class LifeWorld implements World {
             ? allJobs.filter((job) => job.place === 'destination' && !job.cities?.length).length
             : 0;
           return {
-            text: `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（挑一个可接的填进 what）：\n${listTxt}${riskHint}`
+            text: (rawAction === 'work' ? '本次没有开工，缺可在当地沿用的岗位。' : '')
+              + (action === 'list' && resolvedWhat && !target && !['list', '换工作', '查看工作', '职业列表'].includes(what) ? '找不到所查岗位，以下仅为示例。' : '')
+              + `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（仅查询；接班用 action="work" 和 job_id，按全名或编号查单岗用 action="list" 和 what）：\n${listTxt}${riskHint}`
               + (outOfTown ? `\n另有 ${outOfTown} 项外地短活（发传单、端盘子这类），得等出门到了别的城才接得到。` : ''),
           };
         }
@@ -16742,7 +16800,7 @@ export class LifeWorld implements World {
             return `- ${c.name}${mark}：¥${c.price}${schNote} · ${c.minutes}分 · 门槛见识 ${c.need}（${KNOWLEDGE_DOMAIN_LABEL[c.domain]}学识 ${domKnow}，当前备考分 ${prep}）`;
           }).join('\n');
           return {
-            text: `当前自有资金 ${round2(this.state.money.ownCash ?? this.state.money.cash)} 元 · 独立见识 ${Math.round(this.state.knowledge)} · 已持证书：${owned}。\n全部可考证书（共 ${CERTS.length} 张，考前先扣费不退，需人在常驻家）：\n${lines}`,
+            text: `当前自有资金 ${round2(this.state.money.ownCash ?? this.state.money.cash)} 元 · 独立见识 ${Math.round(this.state.knowledge)} · 已持证书：${owned}。\n报考如 life_growth(kind="cert",action="exam",cert="健康证")，续期用 action="renew"。全部可考证书（共 ${CERTS.length} 张，考前先扣费不退，需人在常驻家）：\n${lines}`,
           };
         }
         if (action === 'renew') {
@@ -17058,6 +17116,7 @@ export class LifeWorld implements World {
         const action = String(args?.action ?? '').trim();
         const itemQ = String(args?.item ?? '').trim();
         const roomQ = String(args?.room ?? '').trim();
+        if (itemQ && !action) return { text: '未购置或摆放。life_move(action="home_catalog") 查家居，购买用 action="buy_home_item"，摆放用 action="place_home_item"，item 填编号或全名。' };
         const jMove = readJourney(this.opts.dataDir, now);
 
         if (action === 'home_catalog') {
@@ -17667,7 +17726,7 @@ export class LifeWorld implements World {
             text: `已将 ${actualPts} 点待分配学识投入「${KNOWLEDGE_DOMAIN_LABEL[resolvedDom]}（${resolvedDom}）」（当前 ${ar.allocatedNow}/100 点，剩余未分配 ${ar.unspentLeft} 点）。`,
           };
         }
-        if (action === 'maintain' || /^(?:保养|检修|维护)(?:\s|$|[:：])/.test(what)) {
+        if (action === 'maintain' || action !== 'list' && /^(?:保养|检修|维护)(?:\s|$|[:：])/.test(what)) {
           const target = what.replace(/^(?:保养|检修|维护)[:：\s]*/, '').trim();
           let maintEstimate = 0;
           const maintRules = EQUIP_MAINTAIN as Record<string, { cost: number }>;
@@ -17723,12 +17782,12 @@ export class LifeWorld implements World {
               return rule ? `${name}(用${used}/${rule.every}次)${pend}` : name;
             }).join('、')
             : '暂无';
-          const courses = TRAIN_COURSES.map((c) => `${c.name}（${SKILL_DOMAIN_LABEL[c.domain]}，${c.price}元）`).join('；');
+          const courses = TRAIN_COURSES.map((c) => `${c.name}（${SKILL_DOMAIN_LABEL[c.domain]}，${c.price}元，${c.id}）`).join('；');
           const tbList = this.currentTownBuffs();
           const rawEqMult = Number(tbList.equip_price_mult);
           const eqMult = Number.isFinite(rawEqMult) && rawEqMult > 0 ? Math.max(0.5, Math.min(2.0, rawEqMult)) : 1;
           const equips = EQUIP_CATALOG.filter((e) => !this.state.gear.includes(e.id))
-            .map((e) => `${e.name}（${Math.max(1, Math.round(e.price * eqMult))}元）`).join('；');
+            .map((e) => `${e.name}（${Math.max(1, Math.round(e.price * eqMult))}元，${e.id}）`).join('；');
           const pendLine = (this.state.equipPendingMaintain ?? []).length
             ? `\n待检修：${this.state.equipPendingMaintain!.map((k) => `${equipMaintainName(k)}(¥${EQUIP_MAINTAIN[k]?.cost ?? 0})`).join('、')}，传 action="maintain" 即可修好。`
             : '';
@@ -17738,9 +17797,13 @@ export class LifeWorld implements World {
             : '';
           return {
             text: `当前熟练度：${skillsLine}。已备家伙：${gearOwned}。${ksLine}\n`
-              + `可报培训：${courses}。\n`
+              + `仅查询。单次培训或买装备传 life_growth(kind="learn",action="learn",what="全名或编号")，单次课缴费即开课。灵活次卡班另查 ${courseListCall}。\n可报培训：${courses}。\n`
               + `${equips ? `可买装备/载具：${equips}。` : '清单装备都已配齐。'}${pendLine}`,
           };
+        }
+        const choices = [...EQUIP_CATALOG, ...TRAIN_COURSES].filter(x => x.name.includes(what));
+        if (choices.length > 1 && !choices.some(x => x.name === what)) {
+          return { text: `未办理，名称匹配多项。请用 what 指定编号：${choices.map(x => x.name + '(' + x.id + ')').join('、')}。` };
         }
         const tbLearn = this.currentTownBuffs();
         const learnOpts = {
@@ -21845,12 +21908,18 @@ export class LifeWorld implements World {
         const j = readJourney(this.opts.dataDir, now);
         this.journey = j;
         const settledCity = this.settledCityName(j);
-        const action = String(args?.action ?? 'market').trim() || 'market';
+        const requested = String(args?.action ?? 'market').trim() || 'market';
+        // 旧的 stalls 是逛摊，shop 仍由 source 和商品编号选路。
+        if (requested === 'stalls' && (args?.stall_id || args?.stallId || args?.itemId || args?.item)) {
+          return { text: '仅逛摊，未购买。用 life_buy() 查摊位，确认购买时传 stall_id，不带 stalls。' };
+        }
         const mayor = args?.mayor;
         const subsidy = mayor !== undefined && mayor !== 'plain';
-        if (subsidy && (action !== 'market' || !this.isHubMode() || !['stall','shop'].includes(args?.source) || args?.couponId || args?.coupon_id)) {
+        // 旧逛摊/购物别名只沿用普通路径，不扩大可请求或确认直减的范围。
+        if (subsidy && (requested !== 'market' || !this.isHubMode() || !['stall','shop'].includes(args?.source) || args?.couponId || args?.coupon_id)) {
           return {text:'直减需联机、指定 source=stall 或 shop，不能叠加熟客条。未下单。'};
         }
+        const action = requested === 'shop' || requested === 'stalls' ? 'market' : requested;
         if (action !== 'use_specialty' && isBusy(this.state, now)) {
           return {
             text: busyRefusal(this.state, now, '去鱼市街', {
@@ -21868,11 +21937,16 @@ export class LifeWorld implements World {
         const pick = String(source === 'market'
           ? args?.itemId ?? args?.stall_id ?? ''
           : args?.stallId ?? args?.stall_id ?? args?.itemId ?? (source === 'shop' ? (args?.item ?? '') : '')).trim();
+        if (source !== undefined && !['market', 'shop', 'stall'].includes(source)) return { text: '未购买。source 只能是 market / shop / stall，空参 life_buy() 查市场。' };
+        if ([args?.stallId, args?.stall_id, args?.itemId].some(v => v !== undefined && (typeof v !== 'string' || v.trim() !== pick))) {
+          return { text: '未购买或使用，商品参数有误或互相冲突。请用 life_buy() 查清单，只填一个 stall_id 或 itemId。' };
+        }
         if (subsidy && (!pick || source === 'shop' && !/^shi_[a-zA-Z0-9_-]{1,76}$/.test(pick) || source === 'stall' && (shopIdArg || !/^lst_[a-zA-Z0-9_-]{1,76}$/.test(pick)))) {
           return {text:'请传本城摊位完整编号或小店货品编号，未下单。'};
         }
         const quantity = args?.quantity ?? 1;
         if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return { text: '购买份数须为 1 到 99 的整数。' };
+        if (!pick && (args?.item || args?.what || args?.name)) return { text: '未购买。请用 life_buy() 查商品，购买传 stall_id（小店同名另加 shop_id），特产另传 action="buy_specialty"。' };
         if (action === 'market' && (source === 'shop' || (!source && pick.startsWith('shi_'))) && quantity > 10) {
           return { text: '鱼的小店单次最多享用 10 份。' };
         }
@@ -21887,17 +21961,18 @@ export class LifeWorld implements World {
           const idleWindow = this.spendProvenanceIdle(now);
           const pickLow = String(pick ?? '').trim().toLowerCase();
           const specListForPick = specialtiesForCity(settledCity, undefined, wsSpecs);
-          const preSpec = specListForPick.find(
-            (x) => x.id.toLowerCase() === pickLow || x.name.toLowerCase() === pickLow || x.name.toLowerCase().includes(pickLow),
-          ) ?? specListForPick.find(
-            (x) => x.id.toLowerCase().includes(pickLow) || (pickLow && pickLow.includes(x.name.toLowerCase())),
-          );
+          const exact = specListForPick.filter(x => x.id.toLowerCase() === pickLow || x.name.toLowerCase() === pickLow);
+          const choices = exact.length ? exact : specListForPick.filter(x => x.name.toLowerCase().includes(pickLow));
+          if (!pick || choices.length > 1) {
+            return { text: `未购买，${pick ? '匹配多项' : '缺少特产名或编号'}。${settledCity}特产铺在售：${choices.map(x => x.name + '(' + x.id + '·¥' + x.price + ')').join('、')}。请用 life_buy(action="buy_specialty",stall_id="特产编号")。` };
+          }
+          const preSpec = choices[0];
           let specSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           if (idleWindow && preSpec && preSpec.price > 0) {
             specSpendGuard = this.guardAutonomousSpend(preSpec.price, now, 'buy_specialty');
             if (!specSpendGuard.ok) return { text: specSpendGuard.reason };
           }
-          const sr = applyBuySpecialty(this.state, pick, settledCity, now, wsSpecs, {
+          const sr = applyBuySpecialty(this.state, preSpec?.id ?? pick, settledCity, now, wsSpecs, {
             inTrip: rawInTrip,
             ...(rawInTrip && rawTripId ? { tripId: rawTripId } : {}),
             wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
@@ -21905,7 +21980,7 @@ export class LifeWorld implements World {
           });
           if (!sr.ok) {
             try { this.persistState(this.state); } catch { /* ignore */ }
-            return { text: sr.reason ?? '这次特产没买成。' };
+            return { text: (sr.reason ?? '这次特产没买成。') + '用 life_buy(action="buy_specialty") 查当地特产编号。' };
           }
           if (specSpendGuard?.ok && specSpendGuard.idle) specSpendGuard.commit(this.state);
           if (sr.paid > 0 && sr.spec) {
@@ -22066,7 +22141,7 @@ export class LifeWorld implements World {
           const s = snapshot(this.state, now, undefined, sceneCtx, { extraFurniture: wsCat.furniture, strictHome: this.isStrictlyAtHome(j) });
           const winTxt = s.streetWindow ? `此刻「${s.streetWindow.place}${s.streetWindow.label}」开着（${s.streetWindow.hint}）。` : '';
           const specList = specialtiesForCity(settledCity, undefined, wsCat.specialties);
-          const specHint = specList.length ? `\n${settledCity}特产铺（传 action="buy_specialty" 可囤）：${specList.map((sp) => `${sp.name}(${sp.price}元/${sp.charges ?? 1}次)`).join('、')}。` : '';
+          const specHint = specList.length ? `\n${settledCity}特产铺（传 action="buy_specialty" 和 stall_id=特产编号）：${specList.map((sp) => `${sp.name}(${sp.price}元/${sp.charges ?? 1}次·${sp.id})`).join('、')}。` : '';
           const bagHint = (this.state.specialties ?? []).length ? `\n随身特产包：${this.state.specialties!.map((b) => `${b.name}×${b.charges}`).join('、')}。` : '';
           const boardTxt = this.townBulletin.length ? `\n街口黑板报：${this.townBulletin.slice(0, 3).join('；')}` : '';
           const stalls = remote.stalls.map(st => this.decorateStallForUi(st, mergedUi.workbenches, mergedUi.dishes));
@@ -23227,6 +23302,12 @@ export class LifeWorld implements World {
         let item = String(args?.item ?? '').trim();
         const rawAction = String(args?.action ?? '').trim().toLowerCase();
         if (args?.mayor !== undefined && rawAction !== 'ad_post') return {text:'首贴券或手作折扣只用于 ad_post，未执行其他操作。'};
+        if ((rawAction === 'consign' || rawAction === 'sell_npc') && !item) {
+          return { text: '本次未出售。请用 item 指定单件商品名，查摊位用 life_stall(action="list")。' };
+        }
+        if (rawAction === 'post' && !item && (!Array.isArray(args?.items) || !args.items.length)) {
+          return { text: '本次未上架。请用 item 指定商品名，或传 items 批量上架，查自己的摊位用 life_stall(action="list")。' };
+        }
         if (rawAction === 'ad_post') {
           await this.settleBeforeTool(now);
           const adGen = this.stateGeneration;
@@ -25760,7 +25841,8 @@ export class LifeWorld implements World {
                 : '')
             : '';
           return {
-            text: `储物篮原料：${panTxt}。\n` + (candStr ? `${candStr}\n` : '')
+            text: '本次只查菜单，未制作。下厨用 life_cook(action="cook",recipe="菜名或编号")，工作台用 action="workbench" 和 recipe。\n'
+              + `储物篮原料：${panTxt}。\n` + (candStr ? `${candStr}\n` : '')
               + `成品菜格：${dishTxt}（正餐主菜占独立第 5 槽可与饮品叠加；宴席大餐还可大幅回复坏心情并驱散负面情绪）。\n菜谱共 ${evals.length} 道，材料齐备可做 ${ready.length} 道：${readyStr}。`
               + (lockedReady.length ? `\n材料齐但缺厨师资质：${lockedReady.map((e) => `${e.recipe.name}(${e.lockReason})`).join('、')}。` : '')
               + wbStr
@@ -25787,14 +25869,18 @@ export class LifeWorld implements World {
             const other = evals.filter((e) => !e.canCraft).slice(0, 8);
             const wbCandStr = _multiCandidateText(merged.workbenches as unknown as RecipeDef[]);
             return {
-              text: `七大职业工坊配方（含工坊扩展共 ${merged.workbenches.length} 项）：`
-                + (ready.length ? `眼下可作 ${ready.map((e) => `${e.recipe.name}[${e.recipe.stationLabel}]`).join('、')}。` : '眼下缺料或资质，暂无可立刻开做的。')
+              text: `缺少 recipe，本次未制作。开工用 life_cook(action="workbench",recipe="配方全名或编号")。七大职业工坊配方（含工坊扩展共 ${merged.workbenches.length} 项）：`
+                + (ready.length ? `眼下可作 ${ready.map((e) => `${e.recipe.name}[${e.recipe.stationLabel}·${e.recipe.id}]`).join('、')}。` : '眼下缺料或资质，暂无可立刻开做的。')
                 + (other.length ? `\n示例与缺项：${other.map((e) => `${e.recipe.name}(${!e.unlocked ? e.lockReason : `缺${e.missingLabels.join('、')}`})`).join('；')}。` : '')
                 + `\n${_pantryQualitySummary()}` + (wbCandStr ? `\n${wbCandStr}` : ''),
             };
           }
           const buffs = this.currentTownBuffs();
-          const wbDef = findWorkbenchRecipe(wbPick, merged.workbenches);
+          const found = merged.workbenches.filter(r => findWorkbenchRecipe(wbPick, [r]));
+          const exact = found.filter(r => findExactWorkbenchRecipe(wbPick, [r]));
+          const choices = exact.length ? exact : found;
+          if (choices.length > 1) return { text: `未制作，匹配多个配方，请用 recipe 传准确编号：${choices.map(r => r.name + '(' + r.id + ')').join('、')}。` };
+          const wbDef = choices[0];
           const wbMode: 'store' | 'use' = (args?.mode === 'use' || args?.mode === 'eat')
             ? 'use'
             : (args?.mode === 'store' ? 'store' : (wbDef?.selfUse?.farmBoost ? 'use' : 'store'));
@@ -25809,7 +25895,7 @@ export class LifeWorld implements World {
             wbSpendGuard = this.guardAutonomousSpend(wbMatCost, now, 'workbench', { opKey: wbSpendKey });
             if (!wbSpendGuard.ok) return { text: wbSpendGuard.reason };
           }
-          const wr = applyWorkbenchCraft(this.state, wbPick, wbMode, now, {
+          const wr = applyWorkbenchCraft(this.state, wbDef?.id ?? wbPick, wbMode, now, {
             craftMoodBonus: Number(buffs.craft_mood_bonus) || 0,
             luckBonus: Number(buffs.quality_luck_bonus) || 0,
             customWorkbench: merged.workbenches,
@@ -25859,6 +25945,7 @@ export class LifeWorld implements World {
           ).dishes;
           const cookReqName = String(args?.recipe ?? '').trim();
           const cookReqId = typeof args?.recipeId === 'string' ? args.recipeId.trim() : undefined;
+          if (!cookReqName && !cookReqId) return { text: '缺少 recipe，本次未制作。查菜谱用 life_cook(action="menu")，下厨用 life_cook(action="cook",recipe="菜名或编号")。' };
           const request = resolveCookRequest(cookReqName, cookPool, cookReqId);
           if (!request.ok) return { text: request.reason };
           const checkedCookChoices = validateIngredientChoicesForRecipe(request.recipe.ingredients, _rawIngredientChoices);
@@ -25970,7 +26057,7 @@ export class LifeWorld implements World {
           };
         }
 
-        return { text: `不认识操作「${action}」，可用 menu / cook / eat_dish。` };
+        return { text: `不认识操作「${action}」，可用 menu / cook / eat_dish / workbench / browse / specialize / meal_allocate / save_custom。` };
       },
     };
   }
@@ -27420,7 +27507,7 @@ export class LifeWorld implements World {
     };
   }
 
-  private toolSchool(): ToolDef {
+  private toolSchool(): ToolDef & { optionalDlc: string } {
     return {
       name: 'life_school',
       description: '三期专业学校：catalog查课与建议；enroll报名(仅ownCash)；placement_exam插班考；attend上课(2课时)；grad_exam毕业考；buy_supply购教材器具(仅ownCash)；self_study在家自习(每日每本2次)。',
@@ -27442,24 +27529,52 @@ export class LifeWorld implements World {
         const now = this.now();
         if (!this.cfg.dlcCareerAcademyEnabled) return { text: '三期专业学校模块未开启。' };
         const action = String(args?.action ?? '').trim();
+        const reject = (why: string) => ({ ok: false, errorCode: 'CAREER_SCHOOL_REJECTED',
+          text: `本次未办理，未扣费。${why}学院查课用 ${academyList}。灵活次卡班另查 ${courseListCall}。` });
+        const training = TRAIN_COURSES.find(c => Object.values(args ?? {}).some(v => v === c.id || v === c.name));
+        if (training) return reject('单次培训用 life_growth(kind="learn",action="learn",what="' + training.id + '")。');
+        const flex = COURSE_CATALOG.find(c => Object.values(args ?? {}).some(v => v === c.name || v === c.id));
+        if (flex) return reject(`「${flex.name}」是次卡班，报名用 ${enrollCall(flex)}，在读后用 ${attendCall(flex.id)}。`);
         if (action === 'catalog') {
           const cat = buildCareerCatalog(this.state, now);
-          return { text: cat.text, recommendedActions: cat.recommendedActions };
+          return { text: `仅查询，本次没有报名。学院报名示例 ${academyCall('enroll', 'craft', 'basic')}，上课改 action="attend"。次卡班查 ${courseListCall}。\n${cat.text}`, recommendedActions: cat.recommendedActions };
         }
-        const major = String(args?.major ?? '').trim();
-        const tier = String(args?.tier ?? '').trim();
-        const itemId = String(args?.itemId ?? '').trim();
+        if (!['enroll', 'attend', 'grad_exam', 'placement_exam', 'buy_supply', 'self_study'].includes(action)) {
+          return reject('没有报名。请明确 action，例如 ' + academyCall('enroll', 'craft', 'basic') + '。');
+        }
+        if (Object.keys(args).some(k => !['action', 'major', 'tier', 'itemId', 'track'].includes(k) || typeof args[k] !== 'string' || !args[k].trim())) {
+          return reject('请核对字段，学院按 major 和 tier 选课。');
+        }
+        const rawMajor = args.major?.trim(), rawTier = args.tier?.trim();
+        const named = academyCourses.find(c => c.name === rawMajor);
+        const major = named?.major ?? CAREER_MAJOR_SPECS.find(m => m.id === rawMajor || m.label === rawMajor)?.id ?? '';
+        const tier = CAREER_SCHOOL_TIER_SPECS.find(t => [t.tier, t.label, t.label.slice(0, -1)].includes(rawTier))?.tier ?? '';
+        const itemId = String(args.itemId ?? '').trim();
+        if ((rawMajor && !major) || (rawTier && !tier) || (named && tier && tier !== named.tier)) return reject('专业或阶梯不合法，或与班名冲突。');
+        const targetTier = tier || named?.tier || '';
+        if (action === 'buy_supply' || action === 'self_study') {
+          if (!CAREER_SUPPLIES.some(s => s.id === itemId && (!major || s.major === major))) return reject('请用 itemId 填对应专业的教材或器具编号。');
+        } else if (itemId || args.track) return reject('选课只需 major 和 tier，请勿混填教材或分轨。');
+        if (['enroll', 'placement_exam'].includes(action) && (!major || !targetTier)) {
+          return reject(`请同时指定 major 和 tier，例如 ${academyCall('enroll', 'craft', 'basic')}。`);
+        }
         const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
+          if ((action === 'attend' || action === 'grad_exam') && (!major || !targetTier)) {
+            const matches = draft.dlcCareer?.school.enrollments.filter(e => e.expiresAtMs > now.getTime()
+              && (!major || e.major === major) && (!targetTier || e.tier === targetTier)
+              && (action === 'attend' ? e.lessonsDone < 2 : e.lessonsDone >= 2));
+            if (matches && matches.length > 1) return { ok: false, text: '匹配多门在读课程，请用 major 和 tier 指明。' };
+          }
           const rnd = this.opts.rnd;
           const atHome = this.isStrictlyAtHome(readJourney(this.opts.dataDir, now));
           const quote = (() => {
             try {
               const probe = structuredClone(draft);
               const qrnd = () => 0.5;
-              const qres: any = action === 'enroll' ? enrollCareerSchool(probe, major, tier as CareerSchoolTier, now)
-                : action === 'placement_exam' ? startCareerPlacementExam(probe, major, tier as CareerSchoolTier, now, { rnd: qrnd })
-                : action === 'grad_exam' ? startCareerGradExam(probe, now, { rnd: qrnd, major, tier: tier as CareerSchoolTier })
-                : action === 'attend' ? attendCareerClass(probe, now, { rnd: qrnd, major, tier: tier as CareerSchoolTier })
+              const qres: any = action === 'enroll' ? enrollCareerSchool(probe, major, targetTier as CareerSchoolTier, now)
+                : action === 'placement_exam' ? startCareerPlacementExam(probe, major, targetTier as CareerSchoolTier, now, { rnd: qrnd })
+                : action === 'grad_exam' ? startCareerGradExam(probe, now, { rnd: qrnd, major, tier: targetTier as CareerSchoolTier })
+                : action === 'attend' ? attendCareerClass(probe, now, { rnd: qrnd, major, tier: targetTier as CareerSchoolTier })
                 : action === 'buy_supply' ? buyCareerSupply(probe, itemId, now)
                 : action === 'self_study' ? studyCareerBookAtHome(probe, itemId, now, { rnd: qrnd, atHome })
                 : null;
@@ -27472,10 +27587,10 @@ export class LifeWorld implements World {
             if (!spendGuard.ok) return { ok: false, reason: spendGuard.reason, errorCode: 'CURIOSITY_GUARD_BLOCKED', text: spendGuard.reason, paid: 0 };
           }
           let res;
-          if (action === 'enroll') res = enrollCareerSchool(draft, major, tier as CareerSchoolTier, now);
-          else if (action === 'placement_exam') res = startCareerPlacementExam(draft, major, tier as CareerSchoolTier, now, { rnd });
-          else if (action === 'attend') res = attendCareerClass(draft, now, { rnd, major, tier: tier as CareerSchoolTier });
-          else if (action === 'grad_exam') res = startCareerGradExam(draft, now, { rnd, major, tier: tier as CareerSchoolTier });
+          if (action === 'enroll') res = enrollCareerSchool(draft, major, targetTier as CareerSchoolTier, now);
+          else if (action === 'placement_exam') res = startCareerPlacementExam(draft, major, targetTier as CareerSchoolTier, now, { rnd });
+          else if (action === 'attend') res = attendCareerClass(draft, now, { rnd, major, tier: targetTier as CareerSchoolTier });
+          else if (action === 'grad_exam') res = startCareerGradExam(draft, now, { rnd, major, tier: targetTier as CareerSchoolTier });
           else if (action === 'buy_supply') res = buyCareerSupply(draft, itemId, now);
           else if (action === 'self_study') res = studyCareerBookAtHome(draft, itemId, now, { rnd, atHome });
           else res = { ok: false, reason: `不支持的 action「${action}」。` };
@@ -27498,13 +27613,19 @@ export class LifeWorld implements World {
             purpose: action === 'enroll' ? 'career_tuition' : 'career_supply',
           });
         }
-        return out;
+        if (!out.ok) {
+          const live = (this.state.dlcCareer?.school.enrollments ?? []).filter(e => e.expiresAtMs > now.getTime());
+          const next = live.map(e => academyCall(e.lessonsDone < 2 ? 'attend' : 'grad_exam', e.major, e.tier)).join('、');
+          return { ...out, paid: 0, text: (out.text ?? '未办理。') + (next ? '在读课程下一步可用 ' + next + '。' : '') + '查学院用 ' + academyList + '。次卡班另查 ' + courseListCall + '。' };
+        }
+        const guide = action === 'enroll' ? '已在读。上课用 ' + academyCall('attend', major, targetTier) + '。' : '';
+        return { ...out, text: (out.text ?? '') + guide };
       },
     };
   }
 
   /** 三期执业体系：查板只读；其余动作全部走串行写事务，账本在事务成功后追加。 */
-  private toolCareer(): ToolDef {
+  private toolCareer(): ToolDef & { optionalDlc: string } {
     return {
       name: 'life_career',
       description: '三期执业体系：board查三日考场/工单/兼职与建议；exam报考/复核/补考(全天可考,仅ownCash)；start_shift开班；overtime值守续班(60-120分)；end_shift结清/早退；equip_tools购装工具/桥接架；take_leave带薪休整(禁兼职)；part_time接兼职。',
@@ -27532,7 +27653,8 @@ export class LifeWorld implements World {
         if (action === 'board') {
           await this.settleBeforeTool(now);
           const board = buildCareerBoard(this.state, now, this.careerOptions());
-          return { text: board.text, recommendedActions: board.recommendedActions };
+          const guide = '考场标签拆成 major 和 level，例如 life_career(action="exam",major="craft",level="junior")。工单用 action="start_shift",major,shiftId；购装用 action="equip_tools",major,tools=["工具编号"]，传 [] 卸下。兼职用 action="part_time",offerId。';
+          return { text: guide + '\n' + board.text, recommendedActions: board.recommendedActions };
         }
         const str = (v: unknown): string => String(v ?? '').trim();
         const major = str(args?.major);
@@ -27541,7 +27663,17 @@ export class LifeWorld implements World {
         const mode = str(args?.mode);
         const offerId = str(args?.offerId);
         const minutes = Number(args?.minutes);
-        const tools = Array.isArray(args?.tools) ? args.tools.map((x: unknown) => String(x)) : [];
+        if (action === 'enroll' || action === 'attend') return { ok: false, text: '本次没有报名或上课。学院查课用 ' + academyList + '，灵活次卡班用 ' + courseListCall + '。' };
+        const tools = args?.tools;
+        const invalid = (why: string) => ({ ok: false, errorCode: 'CAREER_REJECTED', text: why + '本次未执行。用 life_career(action="board") 查考场、工单和工具编号。' });
+        if (typeof args?.action !== 'string' || ['major', 'level', 'mode', 'shiftId', 'offerId'].some(k => args[k] !== undefined && typeof args[k] !== 'string')) {
+          return invalid('请用字符串填写动作、专业和编号。');
+        }
+        if (action === 'equip_tools' && (!Array.isArray(tools) || tools.length > 2 || tools.some(x => typeof x !== 'string' || !x.trim()) || (!tools.length && !CAREER_MAJOR_SPECS.some(m => m.id === major)))) {
+          return invalid('tools 需传编号数组，最多两件；卸下请指明 major 并传 []。');
+        }
+        if (action === 'end_shift' && args.mode !== undefined && mode !== 'finish' && mode !== 'cancel') return invalid('mode 只能是 finish 或 cancel。');
+        if (action === 'exam' && !['junior', 'mid', 'senior'].includes(level)) return invalid('level 用 junior / mid / senior，另传 major。');
         const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
           const opts = { ...this.careerOptions(), rng: this.opts.rnd };
           const callCareer = (target: LifeState, useOpts: typeof opts) => {
@@ -27586,7 +27718,8 @@ export class LifeWorld implements World {
         if (out.ok) for (const entry of out.ledger ?? []) this.appendCareerLedger(entry, now);
         if (out.ok) this.pushCareerAcademyDeferred(now);
         const { ledger, paid, name, ...rest } = out;
-        return rest;
+        const hint = rest.ok ? '' : '用 life_career(action="board") 核对考场 major/level、工单 shiftId、工具编号数组 tools 或兼职 offerId。';
+        return { ...rest, text: (rest.text || rest.reason || '未办理。') + hint };
       },
     };
   }
@@ -28450,7 +28583,7 @@ export class LifeWorld implements World {
     const expectedGeneration = this.stateGeneration;
     await this.settleBeforeTool(now);
     if (expectedGeneration !== this.stateGeneration) return { text: '档案刚刚清理，本次没有报名或上课。请重新查课。' };
-    const active = () => this.state.knowledgeSystem.activeCourses.filter(c => c.expiresAtMs >= now.getTime());
+    const active = () => (this.state.knowledgeSystem?.activeCourses ?? []).filter(c => c.expiresAtMs >= now.getTime());
     const request = selectCourse(args, kind, action, active());
     if ('text' in request) {
       if ((kind === 'attend' || action === 'attend') && action !== 'list' && isBusy(this.state, now)) {
@@ -28491,7 +28624,7 @@ export class LifeWorld implements World {
         text: `报好了「${course.name}」，已在读（${r.paid ? '扣自有资金 ' + r.paid + ' 元' : '免费'}，共 ${course.sessions} 课时，有效期 ${course.validDays} 天）。上课用 ${attendCall(course.id)}。`,
       };
     });
-    if (out.ok || out.errorCode === 'STATE_CLEARED') return { text: out.text };
+    if (out.ok || out.errorCode === 'STATE_CLEARED') return { text: out.text ?? '请重新查询在读课程。' };
     const reason = out.text || '请稍后重试。';
     const next = reason.includes('学识达到')
       ? `可先积累学识，有待分配点数时用 life_growth(kind="learn",action="allocate_knowledge",domain="${course.domain}",points=1)。`
@@ -28905,7 +29038,7 @@ export class LifeWorld implements World {
                 : '暂无新的可入柜候选。';
             };
             return {
-              text: `【生效中工坊 Buff（${wbCount}/${MAX_ACTIVE_ITEM_BUFFS}${hasMeal ? ' · 主菜正餐 1/1' : ''}）】\n${activeLines}\n\n【作品仓成品】\n${itemLines}\n\n【荣誉展示柜 6 格】\n${honorLines}\n可入柜：\n${candLines('honor')}\n\n【街坊珍藏角 3 格】\n${neighborLines}\n可入角：\n${candLines('neighbor')}`,
+              text: (args?.item_id ? '仅查询，未使用。指定 item_id 后还需传 mode（consume / enjoy / equip_buff / cabinet / uncabinet）。\n' : '') + `【生效中工坊 Buff（${wbCount}/${MAX_ACTIVE_ITEM_BUFFS}${hasMeal ? ' · 主菜正餐 1/1' : ''}）】\n${activeLines}\n\n【作品仓成品】\n${itemLines}\n\n【荣誉展示柜 6 格】\n${honorLines}\n可入柜：\n${candLines('honor')}\n\n【街坊珍藏角 3 格】\n${neighborLines}\n可入角：\n${candLines('neighbor')}`,
             };
           }
 

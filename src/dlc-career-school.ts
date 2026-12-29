@@ -437,7 +437,7 @@ export function buildCareerCatalog(state: LifeState, now: Date): CareerCatalog {
   const owned = school?.ownedSupplies ?? [];
   for (const spec of CAREER_MAJOR_SPECS) {
     const skill = majorSkill(state, spec);
-    lines.push(`■ ${spec.label}：熟练 ${Math.round(skill * 10) / 10} · 理论 ${Math.round(majorTheory(state, spec) * 10) / 10} · 见识 ${Math.round(state.knowledge * 10) / 10}`);
+    lines.push(`■ ${spec.label} major=${spec.id}：熟练 ${Math.round(skill * 10) / 10} · 理论 ${Math.round(majorTheory(state, spec) * 10) / 10} · 见识 ${Math.round(state.knowledge * 10) / 10}`);
     for (const t of CAREER_SCHOOL_TIER_SPECS) {
       const enrolled = c && liveEnrollments(c, nowMs).find((e) => e.major === spec.id && e.tier === t.tier);
       const diploma = school?.diplomas[spec.id]?.includes(t.tier);
@@ -458,9 +458,10 @@ export function buildCareerCatalog(state: LifeState, now: Date): CareerCatalog {
       } else {
         status = `¥${t.tuition} · 需${tierSpec(prevTierOf(t.tier) as CareerSchoolTier)?.label ?? ''}毕业证，或插班考（熟练 ≥${t.placementSkill} / 理论 ≥${Math.round(t.placementSkill * 0.6)}）`;
       }
-      lines.push(`  ${t.label} ${courseTitle(spec.id, t.tier)}：${status}`);
+      lines.push(`  tier=${t.tier} ${t.label} ${courseTitle(spec.id, t.tier)}：${status}`);
     }
   }
+  lines.push('教材器具（buy_supply 传 itemId，已购教材可用 self_study）：' + CAREER_SUPPLIES.map(s => `${s.name}(${s.id} · ${owned.includes(s.id) ? '已购' : '¥' + s.price})`).join('、'));
   lines.push(owned.length
     ? `已购教材器具：${CAREER_SUPPLIES.filter((s) => owned.includes(s.id)).map((s) => s.name).join('、')}`
     : '还没买教材器具：买了教材上理论课、在家自习收获更大，买了器具上实操课收获更大。');
