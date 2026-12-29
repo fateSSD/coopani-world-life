@@ -421,13 +421,13 @@ test('4. 桌宠 FarmChore 完工 choreSummary 保留原前缀并后置带出品�
   }
 });
 
-test('5. 无头 DOM 挂载 panel-3.15.4.js：四档中文色标(含普通)、空态、>5折叠至15、零裸英文与禁词、单页汇总问号抽屉', async () => {
+test('5. 无头 DOM 挂载 panel-3.16.0.js：四档中文色标(含普通)、空态、>5折叠至15、零裸英文与禁词、单页汇总问号抽屉', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-hv-dom-'));
   const t0 = new Date('2026-12-27T14:30:00+08:00');
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   try {
-    const panelMod = await import(`../web/panel-3.15.4.js?hvdom=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.16.0.js?hvdom=${Date.now()}`);
     const { HELP_TOPICS } = panelMod;
     const { panels } = panelMod.default;
 
@@ -435,7 +435,7 @@ test('5. 无头 DOM 挂载 panel-3.15.4.js：四档中文色标(含普通)、空
     assert.ok(HELP_TOPICS.career_recent_harvests, 'HELP_TOPICS 缺少 career_recent_harvests');
     assert.ok(HELP_TOPICS.career_recent_harvests.what.length >= 10);
     assert.ok(HELP_TOPICS.career_recent_harvests.how.length >= 2);
-    const panelSrc = readFileSync(new URL('../web/panel-3.15.4.js', import.meta.url), 'utf8');
+    const panelSrc = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url), 'utf8');
     assert.equal(/她|\b(she|her|hers)\b|芦花塘|🪙/.test(HELP_TOPICS.career_recent_harvests.what + HELP_TOPICS.career_recent_harvests.how.join('')), false);
 
     const world = makeWorld(dir, () => t0);

@@ -66,7 +66,7 @@
 {"action":"cook","recipe":"图纸:bp_0123456789ab:1","ingredientChoices":{"0":"主材实例号"}}
 ```
 
-手作开工的 `action` 用 `workbench`。批次选择为可选项，键 0、1、2 依次代表主材和两份辅材。热吃走 `eat_dish`，同名时传 `id:` 加菜谱编号。手作与茶点按 `life_item_use` 和成品实例使用，入柜撤换也可用已有家园入口。开发面板由 `test/blueprints-browser.mjs` 直接装载，正式入口由集成时统一切换。
+手作开工的 `action` 用 `workbench`。批次选择为可选项，键 0、1、2 依次代表主材和两份辅材。热吃走 `eat_dish`，同名时传 `id:` 加菜谱编号。手作与茶点按 `life_item_use` 和成品实例使用，入柜撤换也可用已有家园入口。`test/blueprints-browser.mjs` 按包清单的 `cortico.webUiClient` 加载面板。
 
 ## 后续开放前
 

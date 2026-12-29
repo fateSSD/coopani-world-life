@@ -458,6 +458,9 @@ test('5. 运行时融合、双账户 ownCash 锁定、零坏档降级与 +0 Toke
     const imp = await w.panelInvoke('extensions', 'importZip', [{ base64: zipB64, fileName: 'sample_chengdu_pack.zip' }]);
     assert.equal(imp.ok, true);
     assert.equal(imp.modId, 'sample_chengdu_pack');
+    assert.ok(Array.isArray(imp.workshop.blueprints.rows));
+    assert.ok(Array.isArray(imp.dressingSets.sets));
+    assert.ok(imp.imageConfig.dressing);
 
     // 验证 +0 工具、+0 常驻 Token
     const t1 = w.tools();
@@ -621,7 +624,7 @@ test('6. 面板 UI 稳态与无「芦花塘」/零遥控按钮审计', async () 
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-3.15.4.js?ws=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.16.0.js?ws=${Date.now()}`);
     const panels = panelMod.default.panels;
 
     const extRoot = doc.createElement('div');

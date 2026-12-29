@@ -373,7 +373,7 @@ test('1.4 职业档案 10 手艺矩阵快照拆分与前端筛选/展开/零结�
     });
     world.state.job.days = 7;
     world.state.job.certs = ['护工证'];
-    const panelMod = await import(`../web/panel-3.15.4.js?t1=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.16.0.js?t1=${Date.now()}`);
     const root = doc.createElement('div');
     doc.body.append(root);
     await panelMod.default.panels.career.mount({

@@ -142,7 +142,7 @@ test('面板 panel-3.14.2 店铺区：城市分面筛选本地收窄且跨 rende
   const { doc } = makeDom();
   globalThis.document = doc;
   globalThis.window = { document: doc };
-  const panelMod = await import(`../web/panel-3.15.4.js?shopfilter=${Date.now()}`);
+  const panelMod = await import(`../web/panel-3.16.0.js?shopfilter=${Date.now()}`);
   const root = doc.createElement('div');
   doc.body.append(root);
 

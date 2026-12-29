@@ -1,5 +1,6 @@
 // 离线真面板 → LifeWorld → 回环 HTTP 生图服务。可用 PLAYWRIGHT_CORE_ENTRY 指定本地模块。
 import assert from 'node:assert/strict';
+import pkg from '../package.json' with { type: 'json' };
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { dressingFixture } from './life-243-fixture.mjs';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE_ENTRY || 'playwright-core');
-const panel = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url), 'utf8');
+const panel = readFileSync(new URL('../' + pkg.cortico.webUiClient, import.meta.url), 'utf8');
 const out = process.env.LIFE_DRESS_SHOTS || mkdtempSync(join(tmpdir(), 'life-dress-shots-'));
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: [

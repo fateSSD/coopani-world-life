@@ -1766,6 +1766,7 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
     say: '对桌宠说「看看工坊里的图纸，哪一张想试试？」',
     targetPanel: 'extensions',
     targetSubTab: 'workshop',
+    targetStudioTab: 'blueprints',
   }),
   Object.freeze({
     id: 'career_matrix',
@@ -1819,7 +1820,7 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
 ]);
 
 function getFeatureGuideVer(d) {
-  return `${(d && d.version) || '3.14.0'}-uiv22`;
+  return `${(d && d.version) || '3.16.0'}-uiv22`;
 }
 
 /* ---------------- 真实 Cortico Hash 路由导航 + 双缓存 + 实例级生命周期护栏 ---------------- */
@@ -11152,7 +11153,7 @@ const panels = {
         let modDraftDoc = null;
         let modCurCat = 'variation';
         let modCaptureKey = '';
-        let wsSubTab = 'installed';
+        let wsSubTab = navInit.studioTab === 'blueprints' ? 'blueprints' : 'installed';
         let wsCatFilter = 'all';
         let wsSearch = '';
         let wsBusy = false;
@@ -11945,7 +11946,7 @@ const panels = {
         const chosenHead = el('div', 'lf-mkt-head');
         const chosenCount = el('strong');
         const dressActions = el('div', 'lf-chips');
-        dressActions.append(dressButton('刷新状态', () => refreshLibrary()), dressButton('清空', () => choose([], [])));
+        dressActions.append(dressButton('刷新状态', () => refreshExtensions()), dressButton('清空', () => choose([], [])));
         chosenHead.append(chosenCount, dressActions);
         setRow.append(setName, saveSet);
         setFold.append(setTitle, setRow, setMsg, savedList);
@@ -12256,7 +12257,10 @@ const panels = {
                   subTab = 'library';
                   libSubTab = 'library_rules';
                   organize.open = false;
-                } else if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) subTab = targetSubTab;
+                } else if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) {
+                  subTab = targetSubTab;
+                  if (subTab === 'workshop' && targetStudioTab === 'blueprints') wsSubTab = 'blueprints';
+                }
                 if (lastState) render(lastState);
                 return;
               }
@@ -13191,7 +13195,7 @@ const panels = {
               clearImages: clearImgChk.checked || undefined,
             }]);
             if (!alive) return;
-            if (epoch !== editEpoch) { refreshLibrary(); return; }
+            if (epoch !== editEpoch) { refreshExtensions(); return; }
             if (!nr?.ok) { refMsg.textContent = nr?.reason || '素材保存失败。'; return; }
             const part = dressPart(nr.entry);
             shelf = shelves.find(([, , parts]) => parts.includes(part))?.[0] || shelf;
@@ -13207,14 +13211,19 @@ const panels = {
           }
         });
 
-        const refreshLibrary = () => {
+        const refreshExtensions = () => {
           const before = lastState;
           ctx.invoke('snapshot').then(s => {
             if (alive && before === lastState) render(s);
             else if (alive) pulseExt();
-          }).catch(() => { if (alive) dressMsg.textContent = '刷新失败，请稍后重试。'; });
+          }).catch(() => {
+            if (!alive) return;
+            msg.hidden = false;
+            msg.textContent = '刷新失败，请稍后重试。';
+            pulseExt();
+          });
         };
-        pulseExt = bindLiveTicker(ctx, headerSlot, () => lastState, refreshLibrary, {
+        pulseExt = bindLiveTicker(ctx, headerSlot, () => lastState, refreshExtensions, {
           active: () => (subTab === 'library' && libSubTab === 'library_rules')
             || (subTab === 'workshop' && wsSubTab === 'blueprints'),
           sync: (fresh, current) => {

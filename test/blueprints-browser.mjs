@@ -1,12 +1,12 @@
 // 与跨年窄屏回归同一入口，PLAYWRIGHT_CORE_ENTRY 可指向已有本地安装。
 import assert from 'node:assert/strict';
+import pkg from '../package.json' with { type: 'json' };
 import { mkdtempSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LifeWorld } from '../src/world.ts';
-import { LIFE_DEFAULTS } from '../src/config.ts';
+import { LifeWorld, LIFE_DEFAULTS } from 'coopani-world-life';
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE_ENTRY || 'playwright-core');
-const code = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url), 'utf8');
+const code = readFileSync(new URL('../' + pkg.cortico.webUiClient, import.meta.url), 'utf8');
 const out = process.env.BLUEPRINT_EVIDENCE || mkdtempSync(join(tmpdir(), 'blueprint-shots-'));
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch({
@@ -28,7 +28,7 @@ try {
       dataDir: mkdtempSync(join(root, 'data-')), botName: '小鱼', now: () => now, rnd: () => .99,
       cfg: { ...LIFE_DEFAULTS(), enabled: true, weatherMode: 'builtin', townUrl: '', hubUrl: '' },
     });
-    const invoke = (method, args) => world.panelInvoke('extensions', method, args);
+    const invoke = (method, args) => world.webUi().invoke('extensions', method, args);
     let failSave = true;
     await page.exposeFunction('invoke', async (method, args) => {
       calls.push(method);
@@ -74,6 +74,7 @@ try {
       };
       await page.getByText('✨ 新玩法', { exact: true }).first().click();
       await page.locator('[data-guide-jump="extensions:workshop"]').click();
+      assert.ok(await page.getByText('＋ 新建图纸', { exact: true }).isVisible());
       await page.locator('[data-sub-tab="blueprints"]').click();
       await page.locator('[data-help-drawer-trigger="ext_workshop"]').click();
       assert.match(await dialog.innerText(), /图纸/);

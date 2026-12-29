@@ -28131,7 +28131,7 @@ export class LifeWorld implements World {
     if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
-    const guideText = '【模拟鱼生上新速览】换装间可选图搭配留影。创意工坊可存自创图纸与私房膳谱，在家按需备料制作（life_cook）。还有节庆备料、五城迁居（life_move）、邻里聚会（life_social）、艺术日租（life_work）与考证奖学金（life_growth）。';
+    const guideText = '【模拟鱼生上新速览】换装间可选图搭配留影。创意工坊可存自创图纸与私房膳谱，在家用 life_cook(recipe="自创图纸") 查备料与制作。另有节庆备料、五城迁居（life_move）、邻里聚会（life_social）、艺术日租（life_work）与考证奖学金（life_growth）。';
     const generation = this.stateGeneration;
     this.lastFeatureGuidePushedVer = VERSION;
     try {
@@ -29449,30 +29449,6 @@ export class LifeWorld implements World {
           draft => manageBlueprint(draft, raw, method === 'blueprintDelete'));
         return { ...res, blueprints: blueprintPanel(this.state) };
       }
-      if (method === 'setRhythmMode') {
-        const desiredMode = String(raw?.mode ?? '').trim();
-        const modeOk = ['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm'].includes(desiredMode);
-        const archetypeRaw = raw?.archetype === undefined || raw?.archetype === null || raw?.archetype === ''
-          ? undefined
-          : String(raw.archetype).trim();
-        const applied = applyRhythmPrefer(
-          this.state,
-          {
-            ...(modeOk ? { mode: desiredMode as RhythmMode } : {}),
-            ...(archetypeRaw ? { archetype: archetypeRaw as import('./rhythm.ts').DailyArchetype } : {}),
-          },
-          now,
-          this.opts.botName,
-        );
-        if (!applied.ok) return { ok: false, reason: applied.reason, ...this.panelSnapshot(now) };
-        this.saveDeliveredState();
-        this.emitLifeBroadcast(now);
-        return {
-          ok: true,
-          message: `日常节律模式已切换为「${buildRhythmUiSnapshot(this.state.rhythmPrefs, { localHour: now.getHours(), dateKey: localDateKey(now), saveSalt: this.opts.botName }).modeLabel}」。`,
-          ...this.panelSnapshot(now),
-        };
-      }
       const buildWorkshopListPayload = () => {
         const cat = this.getWorkshopCatalog();
         return {
@@ -29515,6 +29491,35 @@ export class LifeWorld implements World {
         dlcEstate: buildOfficialDlcEstate(),
         dlcCompanion: this.companionStatus(),
       });
+      const workshopResult = () => {
+        const data = libraryPayload();
+        return { ...data.workshop, ...this.panelSnapshot(now), ...data };
+      };
+      if (method === 'setRhythmMode') {
+        const desiredMode = String(raw?.mode ?? '').trim();
+        const modeOk = ['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm'].includes(desiredMode);
+        const archetypeRaw = raw?.archetype === undefined || raw?.archetype === null || raw?.archetype === ''
+          ? undefined
+          : String(raw.archetype).trim();
+        const applied = applyRhythmPrefer(
+          this.state,
+          {
+            ...(modeOk ? { mode: desiredMode as RhythmMode } : {}),
+            ...(archetypeRaw ? { archetype: archetypeRaw as import('./rhythm.ts').DailyArchetype } : {}),
+          },
+          now,
+          this.opts.botName,
+        );
+        if (!applied.ok) return { ok: false, reason: applied.reason, ...this.panelSnapshot(now), ...libraryPayload() };
+        this.saveDeliveredState();
+        this.emitLifeBroadcast(now);
+        return {
+          ok: true,
+          message: `日常节律模式已切换为「${buildRhythmUiSnapshot(this.state.rhythmPrefs, { localHour: now.getHours(), dateKey: localDateKey(now), saveSalt: this.opts.botName }).modeLabel}」。`,
+          ...this.panelSnapshot(now),
+          ...libraryPayload(),
+        };
+      }
       if (method === 'toggleDlcEstate') {
         // 先应用这次开关再同步。重启营业前补发未送达的歇业会误令熟客条过期。
         await this.settleBeforeTool(now, { skipShopSync: true });
@@ -29703,9 +29708,7 @@ export class LifeWorld implements World {
           ok: true,
           fellBackCity: rec.fellBackCity,
           ...(rec.fellBackCity ? { notice: `原居住工坊城市（${rec.oldCityId}）所属风物包已停用，已平滑迁回默认主城「兰州」。` } : {}),
-          ...buildWorkshopListPayload(),
-          ...libraryPayload(),
-          ...this.panelSnapshot(now),
+          ...workshopResult(),
         };
       }
       if (method === 'importZip') {
@@ -29738,9 +29741,7 @@ export class LifeWorld implements World {
           ok: true,
           modId: ir.modId,
           report: ir.report,
-          ...buildWorkshopListPayload(),
-          ...libraryPayload(),
-          ...this.panelSnapshot(now),
+          ...workshopResult(),
         };
       }
       if (method === 'uninstallPack') {
@@ -29757,9 +29758,7 @@ export class LifeWorld implements World {
           ok: true,
           fellBackCity: rec.fellBackCity,
           ...(rec.fellBackCity ? { notice: `原居住工坊城市（${rec.oldCityId}）所属风物包已卸载，已平滑迁回默认主城「兰州」。` } : {}),
-          ...buildWorkshopListPayload(),
-          ...libraryPayload(),
-          ...this.panelSnapshot(now),
+          ...workshopResult(),
         };
       }
       if (method === 'fetchCatalog') {
@@ -29797,9 +29796,7 @@ export class LifeWorld implements World {
           ok: true,
           modId: ir.modId,
           report: ir.report,
-          ...buildWorkshopListPayload(),
-          ...libraryPayload(),
-          ...this.panelSnapshot(now),
+          ...workshopResult(),
         };
       }
       if (method === 'openModsDir') {
