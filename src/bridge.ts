@@ -89,6 +89,8 @@ export interface JourneyView {
   /** 只在当地验证停驻。Journey 的 hereId 缺失时会把 home 写进 city。 */
   homeId?: string;
   stayUncertain?: boolean;
+  /** 居家投影仍带在途字段，不能用家乡回落值核实本城待遇。 */
+  homeUncertain?: boolean;
   /** 单 22：当前这一趟的稳定 tripId（在途/停留时非空，回家清空）。 */
   tripId: string;
   /** 单 36：出发时刻/标识，供二期宠物托管 tripKey 兜底。 */
@@ -425,6 +427,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
     seatMult,
     hotelTier,
     homeName, homeId,
+    homeUncertain: phase==='home' && (raw.leg!=null || raw.onWay!=null || !!raw.departedAt && !!tripId),
     stayUncertain: phase==='staying' && (raw.leg!=null || raw.onWay!=null ||
       !!homeId && cityId===homeId || !!homeName && cityName===homeName ||
       raw.home!=null && (!homeName || !homeId || !cityId)),

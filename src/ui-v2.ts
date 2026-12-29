@@ -269,6 +269,7 @@ export interface BuildUiV2Input {
   homeTierLabel: string;
   inTrip: boolean;
   journeyPhase: string;
+  journeyPhaseResolved?: boolean;
   journeyCity: string;
   destinationCity?: string | null;
   roomTypeLabel?: string;
@@ -324,7 +325,7 @@ const SLOT_ORDER: HomeSlotId[] = ['furniture', 'appliance', 'decor'];
 export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
   const nowMs = input.now.getTime();
   const dest = input.destinationCity || input.journeyCity || '下一站';
-  const sameHomeCity = input.journeyPhase === 'staying'
+  const sameHomeCity = !input.journeyPhaseResolved && input.journeyPhase === 'staying'
     && Boolean(input.journeyCity?.trim())
     && Boolean(input.townName?.trim())
     && normalizeCityName(input.journeyCity) === normalizeCityName(input.townName);

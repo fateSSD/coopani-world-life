@@ -309,10 +309,10 @@ import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, default
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { normNoticeBoard, pushNotice } from './notice-board.ts';
 import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, findPublicTown, samePublicTown,
-  confirmsPublicTown, type PublicTown, type Visit, type Heritage } from './heritage.ts';
+  confirmsPublicTown, validDirectory, type PublicTown, type Visit, type Heritage } from './heritage.ts';
 import { parseExchanges, inDirectory, exchangeView, exchangeDigest, exchangeScene, specialtyMatch, usedSpecialty,
   type Exchanges } from './exchanges.ts';
-import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote, type MayorFeed } from './mayor.ts';
+import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, journeyHomeIssue, mayorHomeIssue, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote, type MayorFeed } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, hubMayorReceipt, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
@@ -3917,12 +3917,14 @@ export class LifeWorld implements World {
       return {owner,auth,token:auth.token,generation:this.stateGeneration,townId:'',townName:'',visitor,visit,visitKey};
     }
     if (j.locationFresh && !j.clockStale && j.staleSec<=86400 && (j.phase==='home'||j.phase==='traveling')) this.visitPin=undefined;
-    if (this.mayorIssue(now,j)) return;
+    // 已验证居民仍可读常住城的公开史料。居家地点另用当次目录和城史核验，不能依赖改名后的显示名。
+    if (journeyHomeIssue(j,true)) return;
     if (typeof townId!=='string' || !/^[\w~-][\w.~-]{0,159}$/.test(townId) || !mayorText(townName,48)) return;
-    return {owner,auth,token:auth.token,generation:this.stateGeneration,townId,townName,visitor};
+    const visitKey = j.installed && j.homeId ? JSON.stringify(['home',j.homeId,j.cityId]) : undefined;
+    return {owner,auth,token:auth.token,generation:this.stateGeneration,townId,townName,visitor,visitKey};
   }
 
-  private heritageCache(now:Date, j?:JourneyView) {
+  private heritageCache(now:Date, j=readJourney(this.opts.dataDir,now)) {
     const place=this.heritagePlace(now,j);
     const p=this.heritagePoll;
     if (!place || !p || p.auth!==place.auth || p.token!==place.token || p.owner!==place.owner || p.generation!==place.generation
@@ -3935,7 +3937,8 @@ export class LifeWorld implements World {
     if (current?.head && (now.getTime()<current.synced || now.getTime()-current.synced>=2*MAYOR_REFRESH_MS)) {
       this.clearHeritage(current);
     }
-    if (current?.exchange && (now.getTime()>=current.exchange.until || now.getTime()<current.exchange.checked)) {
+    if (current?.exchange && (now.getTime()>=current.exchange.until || now.getTime()<current.exchange.checked
+      || !current.visitor && j.installed && !j.homeId)) {
       current.exchange=undefined;
     }
     return current;
@@ -3944,6 +3947,7 @@ export class LifeWorld implements World {
   private clearHeritage(p:NonNullable<typeof this.heritagePoll>) {
     this.clearExchange(p);
     p.head=undefined;
+    if (!p.visitor) p.binding=undefined;
     p.cursors.clear();
     p.news=[];
     p.revision='';
@@ -3959,6 +3963,7 @@ export class LifeWorld implements World {
   private async syncExchanges(force=false) {
     const now=this.now(), at=now.getTime(), p=this.heritageCache(now), h=p?.head, feed=this.mayorFeed();
     if (!p || !h?.townInstanceId || p.readingHead || !feed?.me || !feed.board || feed.failure ||
+      (!p.visitor && !!this.mayorIssue(now)) ||
       h.townName!==p.townName || (p.visitor ? !p.binding?.journeyCityId || !confirmsPublicTown(p.binding,h)
         : feed.me.townName!==p.townName || feed.board.townName!==p.townName)) {
       if (p) this.clearExchange(p);
@@ -4004,7 +4009,8 @@ export class LifeWorld implements World {
         return;
       }
       const rows=directory.data.towns;
-      if (p.visit && !samePublicTown(findPublicTown(rows,p.visit),p.binding)) {
+      if (p.visit && !samePublicTown(findPublicTown(rows,p.visit),p.binding) ||
+        !p.visitor && p.binding && (!validDirectory(rows) || !samePublicTown(rows.find(t=>t.id===p.townId),p.binding))) {
         this.clearHeritage(p);
         return;
       }
@@ -4038,6 +4044,10 @@ export class LifeWorld implements World {
     const result=await hubListTowns(url);
     if (p && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
       (!result.ok || p.exchange && !inDirectory(p.exchange.data,result.towns))) this.clearExchange(p);
+    if (p && !p.visitor && p.binding && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
+      (!result.ok || !validDirectory(result.towns) || !samePublicTown(result.towns.find(row=>row.id===p.townId),p.binding))) {
+      this.clearHeritage(p);
+    }
     if (p?.visit && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
       (!result.ok || p.binding && !samePublicTown(findPublicTown(result.towns,p.visit),p.binding))) {
       this.heritagePoll=undefined;
@@ -4092,12 +4102,22 @@ export class LifeWorld implements World {
     this.clearExchange(p);
     p.readingHead=true;
     const head=await this.scopedHeritage(p,seq);
+    // 只为真实居家投影核对常住城，不上报旅程，不向目的地请求个人接口。
+    let residence: PublicTown | undefined;
+    if (!p.visitor && p.visitKey && head && head.journeyCityId && seq===this.heritageSeq) {
+      const dir=await hubRequest<{towns:PublicTown[]}>(p.auth.hubUrl,'/v1/towns',{strictEnvelope:true,timeoutMs:4000,redirect:'error'});
+      const rows=dir.data?.towns;
+      if (dir.ok && rows && validDirectory(rows)) {
+        const row=rows.find(t=>t.id===p.townId);
+        if (row && confirmsPublicTown(row,head)) residence=row;
+      }
+    }
     if (seq===this.heritageSeq) p.readingHead=false;
     if (seq!==this.heritageSeq || mayorSeq!==this.mayorSeq || this.heritageCache(this.now())!==p) return;
     const key=p.auth.hubUrl+'|'+p.townId;
     if (!head || head.serverNowMs<(this.heritageWatermarks.get(key)??0)) {
       if (!p.visitor && due && at>=dueAt) this.invalidateTreasury(due.completesAtMs);
-      if (!head || p.visitor) this.clearHeritage(p);
+      if (!head || p.visitKey) this.clearHeritage(p);
       return head===null ? 'unsupported' : undefined;
     }
     this.heritageWatermarks.set(key,head.serverNowMs);
@@ -4112,6 +4132,7 @@ export class LifeWorld implements World {
       p.cursors=new Set(head.nextBefore?[head.nextBefore]:[]);
     }
     p.head=head;
+    if (!p.visitor) p.binding=residence;
     p.synced=at;
     if (changed || verifyTreasury && !p.visitor) {
       this.invalidateTreasury(head.serverNowMs);
@@ -4196,9 +4217,17 @@ export class LifeWorld implements World {
     return usedSpecialty(p.exchange.data,catalog.data.items,used);
   }
 
+  // 只有旧式当地钟时保留原有的公开场景和布告。名称只用于收起异地文字，
+  // 不能给出补贴、联动、个人待遇或任何需要核实地点的资格。
+  private publicClockOnly(j:JourneyView) {
+    return j.installed && !j.cityId && !j.homeId && !j.homeName && !journeyHomeIssue(j,true)
+      && j.cityName===this.town.name && !!this.mayorOwner() && !this.hubAuthError && !this.stateCleared;
+  }
+
   private localFacilityScene(action:string, includeExchange=false) {
     const now=this.now(), j=readJourney(this.opts.dataDir,now), p=this.heritageCache(now,j);
-    if (!p?.head || p.visitor || isAsleep(this.state,now)) return '';
+    const clockOnly = this.publicClockOnly(j);
+    if (!p?.head || p.visitor || !clockOnly && this.mayorIssue(now,j) || isAsleep(this.state,now)) return '';
     const hm=herLocalMoment(j,now);
     const festivalNight=hm.dayPart==='night' || hm.dayPart==='late'
       ? resolveActiveFestivals(hm.dateKey).find(x=>x.diffDays===0)?.def.name : undefined;
@@ -4206,7 +4235,7 @@ export class LifeWorld implements World {
     const rain=weather?.sky==='小雨' && !!this.externalWeather && !this.externalWeather.forecastOnly && this.externalWeather.fetchedAt<=Date.now()
       && !this.externalWeatherError && /^(?:小?毛毛|细|小|中|大|暴|强|强阵|阵|雷阵|冻|强冻|冻毛毛|大暴|特大暴)?雨(?:伴冰雹)?$/.test(weather.rawWeather??'');
     return facilityScene(p.head,action,{festivalNight,rain})+
-      (includeExchange && p.exchange?exchangeScene(p.exchange.data,action,{festivalNight,rain}):'');
+      (!clockOnly && includeExchange && p.exchange?exchangeScene(p.exchange.data,action,{festivalNight,rain}):'');
   }
 
   /** 普通同步与补公示各自有在途请求。同一毫秒也要一起作废，成交回执不提供当前镇库。 */
@@ -4266,8 +4295,18 @@ export class LifeWorld implements World {
   }
 
   private mayorIssue(at: Date, j = readJourney(this.opts.dataDir, at)): string {
-    if (!this.mayorOwner() || this.stateCleared || this.town.id !== this.targetHubTownId()) return '常住地或身份尚未确认';
-    return mayorHomeIssue(j,this.town.name,normalizeCityName(j.cityName) === normalizeCityName(this.town.name));
+    if (!this.mayorOwner() || this.stateCleared || this.town.id !== this.targetHubTownId()
+      || !this.hubAuth?.token || this.hubAuthError) return '常住地或身份尚未确认';
+    const feed = this.mayorFeed();
+    if (feed?.failure==='rights') return '本人常住城居民身份未确认';
+    const issue = journeyHomeIssue(j);
+    if (issue || !j.installed) return issue;
+    const p = this.heritageCache(at,j);
+    if (!feed?.me || !feed.board || feed.failure || feed.me.townName !== feed.board.townName
+      || !p || p.visitor || p.readingHead || !p.head || p.head.townName !== feed.board.townName) {
+      return '常住城居民身份或地点待同步';
+    }
+    return mayorHomeIssue(j,p.binding?.journeyCityId);
   }
 
   private async syncMayor(auth: HubAuthRecord, force = false): Promise<void> {
@@ -4361,14 +4400,16 @@ export class LifeWorld implements World {
     const pick = () => {
       const now = this.now(), f = this.mayorFeed();
       const j = readJourney(this.opts.dataDir,now);
-      if (!f || owner !== this.mayorOwner() || this.mayorIssue(now,j) || this.cfg.notify === 'off'
+      const clockOnly = this.publicClockOnly(j);
+      if (!f || owner !== this.mayorOwner() || !clockOnly && this.mayorIssue(now,j) || this.cfg.notify === 'off'
         || isAsleep(this.state,now) || isBusy(this.state,now) || this.marketPending('window')
         || this.recentConversation.filter(ms => now.getTime()-ms < 300_000).length >= 3) return;
       const day = herLocalMoment(j,now).dateKey;
       const p=this.heritageCache(now,j);
       const instant=p?.head ? p.head.serverNowMs+now.getTime()-p.synced : 0;
       const news=p?.head && !p.visitor ? p.news.filter(x=>x.expiresAtMs>instant) : [];
-      const msg = mayorMessage(f,now.getTime(),day,this.pendingTownAd(),news);
+      const msg = mayorMessage(clockOnly && f.me ? {...f, receipts:[], me:{...f.me, newcomer:false, honorsReceived:[]}} : f,
+        now.getTime(),day,this.pendingTownAd(),news);
       return msg && {...msg,day};
     };
     const initial = pick();
@@ -21185,6 +21226,14 @@ export class LifeWorld implements World {
 
   private mayorOffer?: {owner:string; generation:number; key:string; fingerprint:string; quote:MayorQuote; at:number; deadline:number};
 
+  // 确认前和真正提交前都须仍是同一地点和城镇实例。仅保留本次确认，绝不把地点放进订单或发给城服。
+  private confirmedPlace = new WeakMap<MayorQuote,string>();
+
+  private mayorPlace(j:JourneyView) {
+    const binding=this.heritagePoll?.binding;
+    return j.installed ? JSON.stringify([j.homeId,binding?.townInstanceId,binding?.metaVersion]) : '';
+  }
+
   private async refreshRebateRefusal(auth: HubAuthRecord, code?: string) {
     if (code === 'ERR_REBATE_LIMIT' || code === 'ERR_REBATE_EXHAUSTED') await this.syncMayor(auth,true);
   }
@@ -21205,10 +21254,26 @@ export class LifeWorld implements World {
       return {};
     }
     const owner = this.mayorOwner(), generation = this.stateGeneration;
+    const prior = readJourney(this.opts.dataDir,this.now());
+    // 城服只收到既有本城身份请求。先核验居民资格，再核对当前城史与新鲜目录。
+    // 首次报价、显式确认各读一次。已成交挂单走原键回执，不经过此入口。
+    const confirming = this.mayorOffer?.key===value;
+    if (owner && (prior.installed || confirming) && !journeyHomeIssue(prior) && this.hubAuth === auth) {
+      const p=this.heritageCache(this.now(),prior);
+      if (p) p.binding=undefined; // 迟到、失效或被新读取替代时不能沿用旧凭据。
+      await this.syncMayor(auth,true);
+    }
     const now = this.now();
-    const issue = this.mayorIssue(now);
-    if (issue || this.hubAuth !== auth || isAsleep(this.state,now)) return {text:(issue || '睡眠中或身份已变化')+'，未申请优惠。'};
-    const fingerprint = JSON.stringify([purpose,targetKind,targetId,qty,detail]);
+    const j = readJourney(this.opts.dataDir,now);
+    const feed = this.mayorFeed();
+    const issue = this.mayorIssue(now,j) || (confirming && (!feed?.me || feed.failure) ? '本人权益待核实' : '');
+    if (issue || this.hubAuth !== auth || generation !== this.stateGeneration || owner !== this.mayorOwner()
+      || prior.installed !== j.installed || prior.homeId !== j.homeId || isAsleep(this.state,now)) {
+      if (this.mayorOffer && this.mayorOffer.key===value) this.mayorOffer.deadline=0;
+      return {text:(issue || '旅途、睡眠或身份已变化')+'，未申请优惠，未成交，请核实后重新询价。'};
+    }
+    const place = this.mayorPlace(j);
+    const fingerprint = JSON.stringify([purpose,targetKind,targetId,qty,detail,place]);
     const townId = this.targetHubTownId();
     const offer = this.mayorOffer;
     if (typeof value === 'string' && offer?.key === value) {
@@ -21217,6 +21282,7 @@ export class LifeWorld implements World {
         || now.getTime() < offer.at || now.getTime() >= offer.deadline || (unitPrice && unitPrice !== offer.quote.unitPrice)) {
         return {text:'报价已到期，或标的、价格、数量、身份有变。请重新询价，未下单。'};
       }
+      this.confirmedPlace.set(offer.quote,place);
       return {quote:offer.quote};
     }
     if (purpose === 'buy' ? value !== 'rebate' : value !== 'voucher' && value !== 'craft') {
@@ -21232,7 +21298,9 @@ export class LifeWorld implements World {
       if (owner === this.mayorOwner() && generation === this.stateGeneration) await this.refreshRebateRefusal(auth,res.errorCode);
       return {text:mayorRefusal(res.errorCode,res.rebateLimitReason)};
     }
-    if (owner !== this.mayorOwner() || generation !== this.stateGeneration || this.mayorIssue(this.now()) || auth !== this.hubAuth
+    const received=this.now(), current=readJourney(this.opts.dataDir,received);
+    if (owner !== this.mayorOwner() || generation !== this.stateGeneration || this.mayorIssue(received,current)
+      || place !== this.mayorPlace(current) || auth !== this.hubAuth
       || !validMayorQuote(q) || q.targetId !== targetId || q.targetKind !== targetKind || q.benefit !== value || q.townId !== townId
       || q.qty !== qty || (unitPrice && q.unitPrice !== unitPrice) || !Number.isSafeInteger(serverTime)
       || serverTime < (this.mayorFeed()?.lastTickAtMs ?? 0) || q.expiresAtMs <= serverTime || q.expiresAtMs > serverTime+120_000) {
@@ -21253,8 +21321,9 @@ export class LifeWorld implements World {
   }
 
   private mayorPaymentIssue(q:MayorQuote,auth:HubAuthRecord): string {
-    const now = this.now();
-    return this.mayorIssue(now) || (this.hubAuth !== auth || q.townId !== this.targetHubTownId() || isAsleep(this.state,now)
+    const now = this.now(), j=readJourney(this.opts.dataDir,now);
+    return this.mayorIssue(now,j) || (this.confirmedPlace.get(q)!==this.mayorPlace(j) ||
+      this.hubAuth !== auth || q.townId !== this.targetHubTownId() || isAsleep(this.state,now)
       ? '身份、常驻地或睡眠状态变化' : '');
   }
 
@@ -26769,7 +26838,8 @@ export class LifeWorld implements World {
   }
 
   private isStayingInHomeTown(j: JourneyView): boolean {
-    if (!j.installed || j.phase !== 'staying') return false;
+    // 联网城名可由城主修改，不能把同名访客转换为居家。保留旧单机生活日记的同城约定。
+    if (!j.installed || j.phase !== 'staying' || this.isHubMode()) return false;
     const jCity = j.cityName.trim();
     const homeTown = this.town.name.trim();
     return Boolean(jCity && homeTown && normalizeCityName(jCity) === normalizeCityName(homeTown));
@@ -33621,6 +33691,7 @@ export class LifeWorld implements World {
           homeTierLabel: HOME_TIER_LABEL[this.state.home.tier],
           inTrip: this.inJourneyTrip(j),
           journeyPhase: this.effectiveJourneyPhase(j) || 'home',
+          journeyPhaseResolved: true,
           journeyCity: j.cityName || '',
           destinationCity: j.destinationCity || j.toName || null,
           isSleeping: Boolean(s.asleep),

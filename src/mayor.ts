@@ -200,12 +200,23 @@ export function normMayorFeed(raw: any): MayorFeed {
   return feed;
 }
 
-export function mayorHomeIssue(j: JourneyView, townName: string, sameCity: boolean): string {
+/** 只核对 Journey 自己的居家投影，不从 Hub 的公开城名推断地理位置。 */
+export function journeyHomeIssue(j: JourneyView, publicClock = false): string {
   if (!j.installed && j.readState === 'missing') return '';
   if (j.readState !== 'ok' || !j.phase || j.clockStale || !j.locationFresh || j.staleSec > 86400) return '旅途位置未确认或已失鲜';
   if (j.phase !== 'home') return j.phase === 'traveling' ? '旅途中' : '旅途停驻中';
-  if (!townName || !j.cityName) return '旅途所在城市未确认';
-  return townName && j.cityName && !sameCity ? '所在城市与常住地不同' : '';
+  if (j.homeUncertain || j.onWay) return '旅途居家与在途记录不一致';
+  // 旧投影只提供城市文字和当地钟，可用于公开取景及布告，不作个人资格依据。
+  if (publicClock && j.cityName && !j.cityId && !j.homeId && !j.homeName) return '';
+  if (!j.cityName || !j.homeName || !j.cityId || !j.homeId) return '旅途居家地点资料不完整';
+  return j.homeId === j.cityId && j.homeName === j.cityName ? '' : '旅途所在地点与家乡不一致';
+}
+
+export function mayorHomeIssue(j: JourneyView, mapped?: string | null): string {
+  const issue = journeyHomeIssue(j);
+  if (issue || !j.installed) return issue;
+  if (!mapped) return '常住城与旅途地点的对应关系未确认，可查看公开城史';
+  return mapped === j.homeId ? '' : '旅途家乡与常住城的已核实地点不同';
 }
 
 export function mayorTime(f: MayorFeed, now: number) {
