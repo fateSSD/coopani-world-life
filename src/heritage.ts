@@ -30,9 +30,11 @@ function factTitle(row:any) {
     case 'term_start': case 'term_end': case 'handover':
       if (!term(row.termNo)) return;
       return '第 '+row.termNo+' 届城主'+(row.kind==='term_end'?'卸任':row.kind==='handover'?'接任':row.atMs===null?'任期在册':'就任');
-    case 'facility_complete':
-      if (known(row.facilityId)) return facilities[row.facilityId][0]+'竣工';
+    case 'facility_complete': {
+      const id:unknown=row.facilityId;
+      if (known(id)) return facilities[id][0]+'竣工';
       return;
+    }
     case 'festival_open': case 'festival_end': case 'festival_abort': {
       const name=themeName(row.themeId);
       if (!name || !['paid','free'].includes(row.mode) || (row.first!==undefined && (row.kind!=='festival_open'||row.first!==true))) return;
@@ -122,15 +124,15 @@ export function facilityScene(h:Heritage, action:string, facts:{rain?:boolean;fe
 }
 
 export function heritageNews(h:Heritage, previous:Heritage|undefined) {
-  const news:{key:string;text:string}[]=[];
+  const news:{key:string;text:string;expiresAtMs:number}[]=[];
   for (const p of h.facilities) {
     if (p.status==='completed' && h.serverNowMs-p.completesAtMs<86_400_000) {
-      news.push({key:'built:'+p.facilityId+':'+p.completesAtMs,text:facilities[p.facilityId][0]+'已经竣工。'});
+      news.push({key:'built:'+p.facilityId+':'+p.completesAtMs,text:facilities[p.facilityId][0]+'已经竣工。',expiresAtMs:p.completesAtMs+86_400_000});
     }
   }
   const c=h.culture;
   if (previous && (c.status!==previous.culture.status || c.themeId!==previous.culture.themeId)) {
-    news.push({key:'culture:'+c.status+':'+(c.themeId??''),text:'近 90 天城镇记录更新，'+heritageView(h).culture+'。'});
+    news.push({key:'culture:'+c.status+':'+(c.themeId??''),text:'近 90 天城镇记录更新，'+heritageView(h).culture+'。',expiresAtMs:h.serverNowMs+86_400_000});
   }
   return news;
 }

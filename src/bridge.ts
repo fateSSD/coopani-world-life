@@ -2329,6 +2329,8 @@ export async function ackTownDeals(
 
 export interface ExternalWeatherResult {
   ok: boolean;
+  /** 日预报可兜底天气显示，不能作为此刻正在下雨的证据。 */
+  forecastOnly?: boolean;
   city?: string;
   sky?: WeatherSky;
   rawWeather?: string;
@@ -2690,6 +2692,7 @@ export async function fetchOpenMeteoWeather(
       city: cleanCity,
       sky,
       rawWeather,
+      ...(cur?.weather_code == null ? {forecastOnly:true} : {}),
       ...(temperature !== undefined ? { temperature } : {}),
       source: 'Open-Meteo',
     };

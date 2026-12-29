@@ -307,7 +307,8 @@ import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './
 import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { normNoticeBoard, pushNotice } from './notice-board.ts';
-import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote } from './mayor.ts';
+import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, type Heritage } from './heritage.ts';
+import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, hubMayorReceipt, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
@@ -2444,6 +2445,7 @@ export class LifeWorld implements World {
     city: string;
     sky: WeatherSky;
     rawWeather: string;
+    forecastOnly?: boolean;
     temperature?: number;
     source: string;
     fetchedAt: number;
@@ -3693,6 +3695,137 @@ export class LifeWorld implements World {
 
   private mayorSeq = 0;
   private mayorPoll = { owner:'', at:0 };
+  private heritageSeq = 0;
+  private townRead = 0;
+  private heritageStopped = false;
+  private heritageWatermarks = new Map<string,number>();
+  private heritagePoll?: {
+    owner:string; auth:HubAuthRecord; token:string; generation:number; townId:string; townName:string; visitor:boolean;
+    polled:number; synced:number; head?:Heritage; revision:string; cursors:Set<string>;
+    news:ReturnType<typeof heritageNews>;
+  };
+
+  /** 只承认明确落地的城。旅途文件缺失是单装 Life；损坏、停用、在途都不能当作居家。 */
+  private heritagePlace(now:Date, j=readJourney(this.opts.dataDir,now)) {
+    const owner=this.mayorOwner(), auth=this.hubAuth;
+    if (!owner || !auth?.token || this.hubAuthError || ('enabled' in this.cfg && this.cfg.enabled===false) || this.heritageStopped
+      || this.stateCleared || this.town.id!==this.targetHubTownId()) return;
+    let townId=this.town.id, townName=this.town.name;
+    const visitor=j.phase==='staying';
+    if (visitor) {
+      if (!j.locationFresh || j.clockStale || j.staleSec>86400 || j.onWay || !j.cityName.trim()) return;
+      const city=normalizeCityName(j.cityName);
+      const matches=this.hubTownsCache.filter(t=>t && city && normalizeCityName(t.name)===city);
+      if (matches.length!==1) return;
+      townId=matches[0].id;
+      townName=matches[0].name;
+    } else if (this.mayorIssue(now,j)) return;
+    if (typeof townId!=='string' || !/^[\w~-][\w.~-]{0,159}$/.test(townId) || !mayorText(townName,48)) return;
+    return {owner,auth,token:auth.token,generation:this.stateGeneration,townId,townName,visitor};
+  }
+
+  private heritageCache(now:Date, j?:JourneyView) {
+    const place=this.heritagePlace(now,j);
+    const p=this.heritagePoll;
+    if (!place || !p || p.auth!==place.auth || p.token!==place.token || p.owner!==place.owner || p.generation!==place.generation
+      || p.townId!==place.townId || p.townName!==place.townName || p.visitor!==place.visitor) {
+      this.heritagePoll=place && {...place,polled:0,synced:0,revision:'',cursors:new Set(),news:[]};
+    }
+    const current=this.heritagePoll;
+    if (current?.head && (now.getTime()<current.synced || now.getTime()-current.synced>=2*MAYOR_REFRESH_MS)) {
+      this.clearHeritage(current);
+    }
+    return current;
+  }
+
+  private clearHeritage(p:NonNullable<typeof this.heritagePoll>) {
+    p.head=undefined;
+    p.cursors.clear();
+    p.news=[];
+    p.revision='';
+  }
+
+  private async readHeritage(url:string,townId:string,before?:string) {
+    const path='/v1/towns/'+encodeURIComponent(townId)+'/heritage'+(before?'?before='+encodeURIComponent(before):'');
+    const res=await hubRequest(url,path,{strictEnvelope:true,timeoutMs:4000,redirect:'error'});
+    return res.ok ? parseHeritage(res.data,townId) : undefined;
+  }
+
+  private async syncHeritage(force=false) {
+    const now=this.now(), at=now.getTime(), p=this.heritageCache(now);
+    if (!p) return;
+    const due=p.head?.facilities.find(x=>x.status==='building');
+    const dueAt=due && p.head ? p.synced+due.completesAtMs-p.head.serverNowMs : 0;
+    if (!force && at>=p.polled && at-p.polled<MAYOR_REFRESH_MS && !(p.polled<dueAt && at>=dueAt)) return;
+    const seq=++this.heritageSeq;
+    p.polled=at;
+    const url=p.auth.hubUrl, key=url+'|'+p.townId;
+    const head=await this.readHeritage(url,p.townId);
+    if (seq!==this.heritageSeq || this.heritageCache(this.now())!==p) return;
+    if (!head) return this.clearHeritage(p);
+    if (head.serverNowMs<(this.heritageWatermarks.get(key)??0)) return;
+    this.heritageWatermarks.set(key,head.serverNowMs);
+    const news=heritageNews(head,p.head);
+    if (!news.some(x=>x.key.startsWith('culture:'))) {
+      news.push(...p.news.filter(x=>x.key.startsWith('culture:') && x.expiresAtMs>head.serverNowMs));
+    }
+    p.news=news;
+    if (!p.head || JSON.stringify({...p.head,serverNowMs:head.serverNowMs})!==JSON.stringify(head)) {
+      p.revision=randomUUID();
+      p.cursors=new Set(head.nextBefore?[head.nextBefore]:[]);
+    }
+    p.head=head;
+    p.synced=at;
+  }
+
+  private async olderHeritage(args:unknown) {
+    const q=(Array.isArray(args)?args[0]:args) as {revision?:string;before?:string};
+    const p=this.heritageCache(this.now());
+    if (!p?.head || q?.revision!==p.revision || !q.before || !p.cursors.has(q.before)) return {ok:false};
+    const revision=p.revision, seq=this.heritageSeq;
+    const page=await this.readHeritage(p.auth.hubUrl,p.townId,q.before);
+    if (this.heritageCache(this.now())!==p || seq!==this.heritageSeq || revision!==p.revision) return {ok:false};
+    if (!page) {
+      this.clearHeritage(p);
+      return {ok:false};
+    }
+    if (page.serverNowMs<p.head.serverNowMs) return {ok:false};
+    // 历史请求也携带实时摘要。发生变化时只让无游标的读取更新首页，不续期旧展品。
+    const summary=(h:Heritage)=>JSON.stringify([h.facilities,h.exhibits,h.currentTermNo,h.culture]);
+    if (summary(page)!==summary(p.head)) {
+      this.clearHeritage(p);
+      await this.syncHeritage(true);
+      return {ok:false};
+    }
+    if (page.nextBefore) p.cursors.add(page.nextBefore);
+    return {ok:true,revision,...historyPage(page)};
+  }
+
+  private heritagePanel(now:Date,j:JourneyView) {
+    const p=this.heritageCache(now,j);
+    if (!p?.head) return;
+    return {townId:p.townId,townName:p.townName,visitor:p.visitor,revision:p.revision,
+      validForMs:2*MAYOR_REFRESH_MS-(now.getTime()-p.synced),...heritageView(p.head)};
+  }
+
+  private heritageDigest(now:Date,j:JourneyView) {
+    const h=this.heritagePanel(now,j);
+    if (!h) return '';
+    const projects=h.projects.map(p=>p.name+(p.completed?'已竣工':'在建，预计北京时间 '+p.date+' 竣工，待确认'));
+    return '【'+h.townName+(h.visitor?' · 停驻地公开记录':' · 城镇记录')+'】'+[...projects,h.culture,quoteText(h.basis)].join(' · ');
+  }
+
+  private localFacilityScene(action:string) {
+    const now=this.now(), j=readJourney(this.opts.dataDir,now), p=this.heritageCache(now,j);
+    if (!p?.head || p.visitor || isAsleep(this.state,now)) return '';
+    const hm=herLocalMoment(j,now);
+    const festivalNight=hm.dayPart==='night' || hm.dayPart==='late'
+      ? resolveActiveFestivals(hm.dateKey).find(x=>x.diffDays===0)?.def.name : undefined;
+    const weather=this.activeExternalWeatherOverride(this.weatherCityName(j));
+    const rain=weather?.sky==='小雨' && !!this.externalWeather && !this.externalWeather.forecastOnly && this.externalWeather.fetchedAt<=Date.now()
+      && !this.externalWeatherError && /^(?:小?毛毛|细|小|中|大|暴|强|强阵|阵|雷阵|冻|强冻|冻毛毛|大暴|特大暴)?雨(?:伴冰雹)?$/.test(weather.rawWeather??'');
+    return facilityScene(p.head,action,{festivalNight,rain});
+  }
 
   /** 不能让成交前发出的慢响应恢复已使用的券与旧余次。 */
   private invalidateMayorPoll() {
@@ -3751,6 +3884,7 @@ export class LifeWorld implements World {
     if (!owner || auth !== this.hubAuth || this.stateCleared) return;
     const at = this.now().getTime();
     if (!force && owner === this.mayorPoll.owner && at >= this.mayorPoll.at && at - this.mayorPoll.at < MAYOR_REFRESH_MS) {
+      if (this.mayorFeed()?.me && !this.mayorFeed()?.failure) await this.syncHeritage();
       this.pushMayor();
       return;
     }
@@ -3787,6 +3921,10 @@ export class LifeWorld implements World {
     }
     this.state.mayorFeed = f;
     this.saveDeliveredState();
+    // 先完成公告与本人权益，再取可选的传承页，避免挤占首期并发连接。
+    if (!board || !me || f.failure) this.heritagePoll=undefined;
+    else await this.syncHeritage(force);
+    if (seq!==this.mayorSeq || auth!==this.hubAuth || generation!==this.stateGeneration) return;
     this.pushMayor();
   }
 
@@ -3801,7 +3939,10 @@ export class LifeWorld implements World {
         || isAsleep(this.state,now) || isBusy(this.state,now) || this.marketPending('window')
         || this.recentConversation.filter(ms => now.getTime()-ms < 300_000).length >= 3) return;
       const day = herLocalMoment(j,now).dateKey;
-      const msg = mayorMessage(f,now.getTime(),day,this.pendingTownAd());
+      const p=this.heritageCache(now,j);
+      const instant=p?.head ? p.head.serverNowMs+now.getTime()-p.synced : 0;
+      const news=p?.head && !p.visitor ? p.news.filter(x=>x.expiresAtMs>instant) : [];
+      const msg = mayorMessage(f,now.getTime(),day,this.pendingTownAd(),news);
       return msg && {...msg,day};
     };
     const initial = pick();
@@ -4255,6 +4396,7 @@ export class LifeWorld implements World {
           city,
           sky: res.sky,
           rawWeather: res.rawWeather ?? res.sky,
+          forecastOnly: res.forecastOnly,
           ...(res.temperature !== undefined ? { temperature: res.temperature } : {}),
           source: res.source ?? (useOpenMeteo ? 'Open-Meteo' : useAmap ? '高德天气' : '外部天气'),
           fetchedAt: Date.now(),
@@ -6227,6 +6369,7 @@ export class LifeWorld implements World {
   /* ---------------- 生命周期 ---------------- */
 
   async start(host: WorldHost): Promise<void> {
+    this.heritageStopped=false;
     if (this.shopStatusLifetime.signal.aborted) this.shopStatusLifetime = new AbortController();
     this.host = host;
     this.log = host.log;
@@ -6238,6 +6381,7 @@ export class LifeWorld implements World {
     this.unsubHubAuthFailure?.();
     this.unsubHubAuthFailure = onHubAuthFailure((ev: HubAuthFailureEvent) => {
       if (ev.hubUrl !== this.activeHubUrl()) return;
+      this.heritagePoll=undefined;
       this.hubAuthErrorToken = ev.token;
       if (ev.code === 'ACCOUNT_BANNED') {
         this.hubAuthError = `Hub 账号已被封禁：${ev.message || '请联系总服管理员处理'}`;
@@ -6375,6 +6519,9 @@ export class LifeWorld implements World {
     }
     this.shopStatusLifetime.abort();
     this.invalidateShopReads();
+    this.heritageStopped=true;
+    this.heritagePoll=undefined;
+    this.invalidateMayorPoll();
     if (this.versionTimer) clearInterval(this.versionTimer);
     this.versionTimer = null;
     /* 宿主句柄马上作废，挂在它那里的那条也跟着没了；草稿留着，下次 start 再挂。 */
@@ -6952,6 +7099,8 @@ export class LifeWorld implements World {
       this.lastHomeCity = homeCity;
       this.lastBulletinFetchMs = 0;
       if (hubChanged) {
+        this.heritagePoll=undefined;
+        this.hubTownsCache=[];
         this.bankInfo = undefined;
         this.marketCurrency = undefined;
         /*
@@ -15125,6 +15274,7 @@ export class LifeWorld implements World {
       }
       const eggLabel = String(res.data.eggResult?.label || res.data.eggType || '茶签雅句');
       const eggText = String(res.data.eggResult?.text || '');
+      let stage='';
       if (res.data.settled && res.data.summary) {
         const raw = res.data.summary;
         const guests = Array.isArray(raw.guests) ? raw.guests as PartyGuestRecord[] : [];
@@ -15153,7 +15303,10 @@ export class LifeWorld implements World {
           summaryText: String(raw.summaryText || `「${String(raw.theme || '邻里茶会')}」满员圆满收席。`),
         };
         const record = recordPartyHistory(this.state, summary, now.getTime(), { strictHome, selfPetId: auth.petId });
-        if (!res.data.replayed && record.added) this.onMayorParty(raw);
+        if (!res.data.replayed && record.added) {
+          this.onMayorParty(raw);
+          if (raw.scope==='same_town' && raw.townId===this.targetHubTownId() && guests.length) stage=this.localFacilityScene('party');
+        }
         this.pushPartyDeferred(`party-settled:${partyId}`, summary.summaryText);
       }
       this.saveDeliveredState();
@@ -15162,7 +15315,7 @@ export class LifeWorld implements World {
         ? '街坊体谅刚安顿下来，笑着请入座（新手免礼）'
         : `已献上伴手礼「${giftName}」（估值 ¥${giftValue}，直接分享不计入主办库存）`;
       return {
-        text: `${giftBit}。入席席位 ${res.data.guestCount}/${res.data.maxGuests}${res.data.settled ? '（已满员圆满收席）' : ''}，本次民俗彩蛋：「${eggLabel}」${eggText ? `——${eggText}` : ''}`,
+        text: `${giftBit}。入席席位 ${res.data.guestCount}/${res.data.maxGuests}${res.data.settled ? '（已满员圆满收席）' : ''}，本次民俗彩蛋：「${eggLabel}」${eggText ? `——${eggText}` : ''}${stage}`,
       };
     }
 
@@ -15232,14 +15385,16 @@ export class LifeWorld implements World {
       const giftList = guests.map((g) => (g.giftName ? `${g.displayName || '街坊'}（${g.giftName}）` : (g.displayName || '街坊'))).join('、');
       const knowBit = rec.delta?.know ? `、见识 +${rec.delta.know}` : '';
       const rewardBit = rec.delta ? `（社交 +${rec.delta.social}、娱乐 +${rec.delta.fun}${knowBit}，收益系数 ${Math.round(rec.rewardMult * 100)}%）` : '';
+      let stage='';
       if (!res.data.replayed && rec.added) {
         this.onMayorParty(raw);
+        if (raw.scope==='same_town' && raw.townId===this.targetHubTownId() && guests.length) stage=this.localFacilityScene('party');
         this.pushPartyDeferred(`party-settled:${partyId}`, `${summary.summaryText}${rewardBit}`);
       }
       this.saveDeliveredState();
       this.emitLifeBroadcast(now);
       return {
-        text: `「${summary.theme}」已提前开席（id:${partyId}，入座 ${summary.guestCount} 人）${giftList ? `，伴手礼与宾客：${giftList}` : ''}。${res.data.replayed ? '（此前已结算，本次为幂等回放）' : ''}${rewardBit}`,
+        text: `「${summary.theme}」已提前开席（id:${partyId}，入座 ${summary.guestCount} 人）${giftList ? `，伴手礼与宾客：${giftList}` : ''}。${res.data.replayed ? '（此前已结算，本次为幂等回放）' : ''}${rewardBit}${stage}`,
       };
     }
 
@@ -15754,7 +15909,7 @@ export class LifeWorld implements World {
           { extraFurniture: wsCat.furniture, strictHome: this.isStrictlyAtHome(j) },
         );
         if (j.upcomingTripDays === 0) void this.offerWindow('pre_trip');
-        return { text: this.withStreetAdDigest([this.mayorDigest(now),this.statusText(s, j, now)].filter(Boolean).join('\n'), now) };
+        return { text: this.withStreetAdDigest([this.mayorDigest(now),this.heritageDigest(now,j),this.statusText(s, j, now)].filter(Boolean).join('\n'), now) };
       },
     };
   }
@@ -15986,7 +16141,8 @@ export class LifeWorld implements World {
           const mins = r.minutes ?? kind?.minutes ?? 0;
           return {
             text: `开始「${kind?.label ?? kindId}」${r.dish ? `（${r.dish}）` : ''}了，预计需要 ${mins} 分钟（大约 ${endHm} 做完）。`
-              + '这段时间五维和花销会慢慢结算；有急事可以用 `cancel` 中途停下，但钱不退还会扫兴。',
+              + '这段时间五维和花销会慢慢结算；有急事可以用 `cancel` 中途停下，但钱不退还会扫兴。'
+              + (this.state.activity.id===kindId ? this.localFacilityScene(kindId) : ''),
           };
         }
 
@@ -16412,6 +16568,7 @@ export class LifeWorld implements World {
     }
 
     const oldTownName = this.town.name;
+    this.heritagePoll=undefined;
     this.hubTownId = townRes.townView.id;
     this.town = townRes.townView;
     this.hubTownMeta = townRes.meta ?? null;
@@ -26151,7 +26308,8 @@ export class LifeWorld implements World {
         }
         remember(this.state, '写了今天的生活日记。', now);
         try { this.persistState(this.state); } catch { /* ignore */ }
-        const moodHint = writingMoodDelta !== 0 ? `（${this.town.name}写作心情 ${writingMoodDelta >= 0 ? `+${writingMoodDelta}` : writingMoodDelta}）` : '';
+        const moodHint = (writingMoodDelta !== 0 ? `（${this.town.name}写作心情 ${writingMoodDelta >= 0 ? `+${writingMoodDelta}` : writingMoodDelta}）` : '')
+          + this.localFacilityScene('write');
         return {
           text: res.problem
             ? `生活日记只存到本机了（${res.problem}）：${res.path}${moodHint}`
@@ -27250,7 +27408,7 @@ export class LifeWorld implements World {
             /* 单 43：爱好练习立即成功才算完工，按完工瞬时 + 当时所在时区归日。 */
             if ((res as { ok?: boolean }).ok !== false) {
               recordCompletedActivity(this.state, 'hobby', `practice:${v.hobbyId}`, now, resolveZone(this.state, this.journey));
-              if (v.hobbyId === 'reading_journal') note = this.mayorEncounter('reading');
+              if (v.hobbyId === 'reading_journal') note = this.mayorEncounter('reading')+this.localFacilityScene('study');
             }
             try {
               this.persistState(this.state);
@@ -27386,7 +27544,7 @@ export class LifeWorld implements World {
               const backup = structuredClone(this.state);
               const cq = commitCreativeQuota(this.state, reservation, this.now().getTime());
               const rec = completeHobbyArtifact(this.state, hobbyId, artifactId, now.getTime());
-              const note = hobbyId === 'reading_journal' ? this.mayorEncounter('reading') : '';
+              const note = hobbyId === 'reading_journal' ? this.mayorEncounter('reading')+this.localFacilityScene('write') : '';
               try {
                 this.persistState(this.state);
                 this.stateSaveDirty = false;
@@ -29515,6 +29673,7 @@ export class LifeWorld implements World {
   }
 
   private async panelInvokeCore(panel: string, method: string, args?: unknown): Promise<unknown> {
+    if (panel==='now' && method==='heritageHistory') return this.olderHeritage(args);
     const now = this.now();
     const j = readJourney(this.opts.dataDir, now);
     this.journey = j;
@@ -32244,7 +32403,8 @@ export class LifeWorld implements World {
     const mergedCities = getMergedCities(workshop);
     const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, workshop);
     const strictHomePanel = this.isStrictlyAtHome(j);
-    const mayor = mayorView(this.mayorFeed(),now.getTime(),this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服',false,this.pendingTownAd(),this.pendingTownBuy());
+    const issue=this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服';
+    const mayor = mayorView(issue ? undefined : this.mayorFeed(),now.getTime(),issue,false,this.pendingTownAd(),this.pendingTownBuy());
     const careerBoard = this.cfg.dlcCareerAcademyEnabled ? buildCareerBoard(this.state, now, this.careerOptions(workshop)) : undefined;
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',
@@ -32434,7 +32594,7 @@ export class LifeWorld implements World {
           since: this.state.money.since,
           whaleBalance: this.isHubMode() && this.bankInfo ? this.bankInfo.balance : null,
         },
-        noticeBoard, mayor:mayor.panel,
+        noticeBoard, mayor:mayor.panel, townRead:++this.townRead, heritage:this.heritagePanel(now,j),
         ledgerView,
         whaleLedgerView,
         knowledgeSystem: s.knowledgeSystem,
