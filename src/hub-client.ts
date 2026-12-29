@@ -46,6 +46,7 @@ export interface HubRequestResult<T> {
   etag?: string;
   data?: T;
   errorCode?: string;
+  rebateLimitReason?: 'event_limit' | 'first_order_priority';
   errorMessage?: string;
   retryAfter?: number;
   /** 实际发起的 HTTP 尝试次数（含首次；仅只读 GET 可能 >1）。 */
@@ -514,6 +515,8 @@ export async function hubRequest<T = any>(
             status: res.status,
             etag,
             errorCode: errCode,
+            ...(errCode === 'ERR_REBATE_LIMIT' && ['event_limit','first_order_priority'].includes(json?.error?.rebateLimitReason)
+              ? {rebateLimitReason:json.error.rebateLimitReason} : {}),
             errorMessage: errMsg,
             ...(retryAfter !== undefined ? { retryAfter } : {}),
             attempts: attempt,
@@ -1900,7 +1903,7 @@ export async function hubTradeListing(
       errorCode,
       status: res.status,
       uncertain: isUncertainHubFailure(res) || !!q && res.status === 404,
-      reason: (q && mayorRefusal(errorCode)) || (errorCode && codeMap[errorCode]) || res.errorMessage || '买摊没成功。',
+      reason: (q && mayorRefusal(errorCode,res.rebateLimitReason)) || (errorCode && codeMap[errorCode]) || res.errorMessage || '买摊没成功。',
     };
   }
   if ((res.data.payCurrency ?? 'legacy') !== opts.currency || res.data.listingId !== listingId
@@ -3215,7 +3218,7 @@ export async function hubVisitFishShop(
       ok: false,
       uncertain: isUncertainHubFailure(res) || !!q && res.status === 404,
       errorCode: res.errorCode,
-      reason: q ? mayorRefusal(res.errorCode) : res.errorMessage,
+      reason: q ? mayorRefusal(res.errorCode,res.rebateLimitReason) : res.errorMessage,
     };
   }
   if ((q && !mayorReceiptMatches(q,res.data)) || res.data.shopId !== shopId || res.data.itemId !== payload.itemId || res.data.qty !== payload.qty) {

@@ -41,7 +41,7 @@ async function mock(t) {
     const key=req.headers['idempotency-key']??body.clientRequestId;
     h.calls.push({p,method:req.method,key,body,auth:req.headers.authorization});
     const ok=data=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:true,data}))};
-    const fail=(code='NOT_FOUND',status=404)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:false,error:{code,message:code}}))};
+    const fail=(code='NOT_FOUND',status=404)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:false,error:{code,message:code,rebateLimitReason:h.limitReason}}))};
     if(p.endsWith('/public-board')) {
       if(h.delay){const {delay}=h;h.delay=null;return delay(ok)}
       return h.old?fail():ok(h.board);
@@ -135,6 +135,7 @@ for(const target of [buy,shop]) test('MY-07 断线、旧档重载和原键查单
   assert.equal(readWhaleLedger(dataDir).length,0);
   const w2=create();
   assert.equal(w2.state.whale.purchase.key,key);
+  assert.match(w2.panelSnapshot(new Date(T)).mayor.active.terms,/交易结果待核对.*待同步/);
   h.unknown=true;
   await tool(w2,name,target);
   assert.equal(w2.state.whale.purchase.key,key);
@@ -145,6 +146,81 @@ for(const target of [buy,shop]) test('MY-07 断线、旧档重载和原键查单
   assert.equal(h.calls.filter(c=>c.p.endsWith('/mayor-receipt')&&c.key===key).length,2);
   assert.deepEqual(readWhaleLedger(dataDir).map(r=>r.amount),[18]);
   assert.ok(w2.state.pantry.some(x=>x.nonResellable));
+  assert.match(create().panelSnapshot(new Date(T)).mayor.active.terms,/已直减.*待同步/);
+});
+for (const target of [buy,shop]) test('MY-06/07 直减后覆盖在途慢响应、重启、旧快照及跨场 '+target.source,async t=>{
+  const {h,w,auth,create,confirm,call,tool,dataDir}=await mock(t);
+  const {name,args}=await confirm(target);
+  let release,started;
+  const wait=new Promise(resolve=>started=resolve);
+  h.delay=done=>{release=()=>done(board('seasonal'));started()};
+  const slow=w.syncMayor(auth,true);
+  await wait;
+  const r=await call(name,args);
+  release(); await slow;
+  assert.deepEqual(readWhaleLedger(dataDir).map(r=>r.amount),[18],r.text);
+  const restored=create();
+  const terms=world=>world.panelSnapshot(new Date(T)).mayor.active.terms;
+  for (const world of [w,restored]) {
+    assert.match(terms(world),/已直减.*待同步/);
+    assert.doesNotMatch(terms(world),/直减池余\s*\d|已用\s*\d/);
+    assert.match((await tool(world,'life_status',{})).text,/直减池余额与本人次数待同步/);
+  }
+  await restored.syncMayor(auth,true);
+  assert.match(terms(restored),/待同步/);
+  h.board.serverNowMs=T+1;
+  h.board.activeTheme.rebatePoolRemaining=3;
+  await restored.syncMayor(auth,true);
+  assert.match(terms(restored),/待同步/);
+  h.me.serverNowMs=T+2;
+  h.me.rebateOrdersUsed=1;
+  await restored.syncMayor(auth,true);
+  assert.match(terms(restored),/直减池余 3 鲸.*本人本场已用 1 笔/);
+  h.board.activeTheme.rebatePoolRemaining=5;
+  h.me.rebateOrdersUsed=0;
+  await restored.syncMayor(auth,true);
+  assert.match(terms(restored),/直减池余 3 鲸.*本人本场已用 1 笔/);
+  h.board.activeTheme.id='other-event';
+  h.me.serverNowMs=h.board.serverNowMs=T+3;
+  await restored.syncMayor(auth,true);
+  assert.match(terms(restored),/直减池余 5 鲸.*本人本场已用 0 笔/);
+  assert.deepEqual(readWhaleLedger(dataDir).map(r=>r.amount),[18]);
+});
+test('MY-06 共享上限仅使用可选布尔值，旧版和异常值不折算名额',async t=>{
+  const {h,w,auth,call}=await mock(t);
+  for (const flag of [true,false,undefined,'true']) {
+    h.me.rebateLimitReached=flag;
+    await w.syncMayor(auth,true);
+    for (const text of [w.panelSnapshot(new Date(T)).mayor.active.terms,(await call('life_status',{})).text]) {
+      assert.match(text,/本人本场已用 0 笔.*同一主体.*摊位和小店.*最多两笔.*跨午夜.*前 12 小时.*优先未享受者/);
+      assert.doesNotMatch(text,/0\/2|还可用|剩余名额/);
+      assert.equal(text.includes('已达本场共享上限'),flag===true);
+      if(flag===true) assert.doesNotMatch(text,/mayor=rebate/);
+    }
+  }
+});
+for(const target of [buy,shop]) test('MY-06 共享限额拒绝理由只取本次响应，询价与确认均不降级 '+target.source,async t=>{
+  const {h,w,auth,confirm,call,dataDir}=await mock(t);
+  h.me.rebateLimitReached=true;
+  await w.syncMayor(auth,true);
+  for(const reason of ['event_limit','first_order_priority',undefined,'private-user-123']) {
+    h.limitReason=reason;
+    h.refuse='ERR_REBATE_LIMIT';
+    const quote=await call('life_buy',target);
+    h.refuse=undefined;
+    const {name,args}=await confirm(target);
+    h.reject='ERR_REBATE_LIMIT';
+    const commit=await call(name,args);
+    for(const {text} of [quote,commit]) {
+      assert.match(text,/未改按原价/);
+      assert.equal(text.includes('两笔直减已用完'),reason!=='first_order_priority',text);
+      assert.equal(text.includes('优先未享受直减者'),reason!=='event_limit',text);
+      assert.doesNotMatch(text,/private-user|ERR_|关联|pet_demo/);
+    }
+  }
+  assert.equal(h.calls.filter(x=>/\/(trade|visit)$/.test(x.p)).length,0);
+  assert.equal(w.state.mayorFeed.pendingRebate,undefined);
+  assert.deepEqual(readWhaleLedger(dataDir),[]);
 });
 test('MY-10/11/12 反向交易、旧服、改价、池耗尽、券过期和熟客条均不降级，普通单独立',async t=>{
   const {h,w,call,confirm}=await mock(t);
@@ -290,6 +366,18 @@ test('MY-09 旧档只留下八折回执时恢复旧券失效事实，送达清�
   h.me.availableVoucher=null;
   await again.syncMayor(auth,true);
   assert.equal(again.state.mayorFeed.me.firstSignEligible,false);
+});
+test('MY-09 旧档回执已送达且资格已结束，陈旧券不可恢复，同毫秒新券保留',async t=>{
+  const {w,auth,create,h}=await mock(t);
+  w.state.mayorFeed.me.firstSignEligible=false;
+  w.saveDeliveredState();
+  const next=create();
+  assert.equal(next.state.mayorFeed.me.availableVoucher,null);
+  await next.syncMayor(auth,true);
+  assert.equal(next.state.mayorFeed.me.availableVoucher,null);
+  h.me.availableVoucher.id='v2';
+  await next.syncMayor(auth,true);
+  assert.equal(create().state.mayorFeed.me.availableVoucher.id,'v2');
 });
 test('MY-15/16 顺序颠倒、公开与本人鉴权分离、撤稿、城主离线与旧版保留缓存',async t=>{
   const {h,w,auth}=await mock(t);

@@ -3670,6 +3670,12 @@ export class LifeWorld implements World {
     return !!owner && !!this.state.pendingAdPosts?.some(p => owner === normHubUrl(p.hubUrl)+'|'+p.petId+'|'+p.townId);
   }
 
+  private pendingTownBuy() {
+    const p = this.state.whale?.purchase;
+    const q = p?.mayorQuote;
+    if (q?.benefit === 'rebate' && q.eventId && p?.owner+'|'+q.townId === this.mayorOwner()) return q.eventId;
+  }
+
   private confirmTownAd(state: LifeState, p: PendingAdPost, ad?: HubAdCampaign) {
     const owner = this.mayorOwner();
     if (!p.townId || owner !== normHubUrl(p.hubUrl)+'|'+p.petId+'|'+p.townId
@@ -3709,8 +3715,15 @@ export class LifeWorld implements World {
     const f = this.mayorFeed() ?? normMayorFeed({owner,townId,ambientDays:prev?.ambientDays,perks:prev?.perks,lastPushMs:prev?.lastPushMs});
     if (board && board.serverNowMs < (f.board?.serverNowMs ?? 0) || me && me.serverNowMs < (f.me?.serverNowMs ?? 0)) return;
     if (board) {
+      const active = board.activeTheme;
+      const prior = f.board?.activeTheme;
+      if (active && prior?.id === active.id && (active.rebatePoolRemaining > prior.rebatePoolRemaining
+        || me && f.me && f.me.serverNowMs >= active.startAtMs && me.serverNowMs < active.endAtMs && me.rebateOrdersUsed < f.me.rebateOrdersUsed)) return;
       f.board = board;
       mergeMayorRights(f,me && me.townName === board.townName ? me : undefined);
+      const pending = f.pendingRebate;
+      if (pending && (active?.id !== pending.eventId || board.serverNowMs > pending.afterMs
+        && f.me && f.me.serverNowMs > pending.afterMs && f.me.rebateOrdersUsed > 0)) delete f.pendingRebate;
       f.lastSyncedAtMs = at;
       f.lastTickAtMs = Math.max(f.lastTickAtMs, board.serverNowMs, f.me?.serverNowMs ?? 0);
       f.failure = f.me ? undefined : 'rights';
@@ -3786,14 +3799,14 @@ export class LifeWorld implements World {
     const f = this.mayorFeed();
     const pending = this.pendingTownAd();
     if (!f && !pending) return '';
-    const {panel:p,boardNotices,canQuoteVoucher} = mayorView(f,now.getTime(),this.mayorIssue(now),true,pending);
+    const {panel:p,boardNotices,canQuoteVoucher,suggestRebate} = mayorView(f,now.getTime(),this.mayorIssue(now),true,pending,this.pendingTownBuy());
     if (p.reason || !f) return '【本城】'+p.reason+'，活动权益暂停。'+p.synced+(pending ? ' · '+p.voucher : '');
     const notice = boardNotices[0];
     const hints = [p.active && p.active.name+' · '+p.active.mode+' '+p.active.scene+' '+p.active.terms,
       p.next && '预告 '+p.next.name+' '+p.next.time, ...p.personal.slice(0,4), p.voucher,
       notice && '布告 '+quoteText(notice.title+' · '+notice.body),
       p.recaps[0] && '全城小报 '+quoteText(p.recaps[0].summary),
-      p.active?.mode === '付费筹办' && '同城合价鲸货可先用 life_buy 的 mayor=rebate 询价，实减禁转卖。城主、同主体、近24小时对倒或溢价超20%不适用。',
+      suggestRebate && '同城合价鲸货可先用 life_buy 的 mayor=rebate 询价，实减禁转卖。城主、同主体、近24小时对倒或溢价超20%不适用。',
       canQuoteVoucher
         && 'life_stall 的 ad_post 可用 mayor=voucher 询首贴券价，与手作八折互斥。',
       !pending && f.board?.activeTheme?.themeId === 'craft_fair' && p.active?.mode === '付费筹办'
@@ -20524,7 +20537,7 @@ export class LifeWorld implements World {
       body:{targetKind,targetId,qty,benefit:value,atHome:true},
     });
     const q = res.data?.quote, serverTime = res.data?.serverNowMs;
-    if (!res.ok) return {text:mayorRefusal(res.errorCode)};
+    if (!res.ok) return {text:mayorRefusal(res.errorCode,res.rebateLimitReason)};
     if (owner !== this.mayorOwner() || generation !== this.stateGeneration || this.mayorIssue(this.now()) || auth !== this.hubAuth
       || !validMayorQuote(q) || q.targetId !== targetId || q.targetKind !== targetKind || q.benefit !== value || q.townId !== townId
       || q.qty !== qty || (unitPrice && q.unitPrice !== unitPrice) || !Number.isSafeInteger(serverTime)
@@ -32187,7 +32200,7 @@ export class LifeWorld implements World {
     const mergedCities = getMergedCities(workshop);
     const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, workshop);
     const strictHomePanel = this.isStrictlyAtHome(j);
-    const mayor = mayorView(this.mayorFeed(),now.getTime(),this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服',false,this.pendingTownAd());
+    const mayor = mayorView(this.mayorFeed(),now.getTime(),this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服',false,this.pendingTownAd(),this.pendingTownBuy());
     const careerBoard = this.cfg.dlcCareerAcademyEnabled ? buildCareerBoard(this.state, now, this.careerOptions(workshop)) : undefined;
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',
