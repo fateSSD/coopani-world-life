@@ -19,9 +19,9 @@ const start = { action: 'start_shift', major: 'craft', shiftId: 'craft-core-norm
 const wages = new Set(['life_course_enroll', 'life_work', 'life_career', 'life_loan_repay', 'life_maintain', 'job_cycle_bonus']);
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 
-async function fixture(t) {
+async function fixture(t, initial = T) {
   const root = mkdtempSync(join(tmpdir(), 'life-combined-'));
-  let dir = join(root, 'first'), w, now = T, roll = 0.01;
+  let dir = join(root, 'first'), w, now = initial, roll = 0.01;
   const events = [], attempts = [];
   const file = name => join(dir, name);
   const disk = () => json(file('life-state.json'));
@@ -40,8 +40,16 @@ async function fixture(t) {
     pushDeferred(_event, _options) {}, drainPendingEvents: async () => [],
   };
   const boot = async () => {
-    w = def.create({ dataDir: dir, botName: '验薪鱼', cfg: { ...def.defaults(), enabled: true, hubUrl: '', townUrl: '',
-      updateNoticeEnabled: false, weatherMode: 'builtin', dlcCareerAcademyEnabled: true } });
+    // 新档的租金锚点和旧档活动归一都在构造时读取时钟，必须与后续 tick 同刻。
+    const NativeDate = Date;
+    globalThis.Date = class extends NativeDate {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+      static now() { return now; }
+    };
+    try {
+      w = def.create({ dataDir: dir, botName: '验薪鱼', cfg: { ...def.defaults(), enabled: true, hubUrl: '', townUrl: '',
+        updateNoticeEnabled: false, weatherMode: 'builtin', dlcCareerAcademyEnabled: true } });
+    } finally { globalThis.Date = NativeDate; }
     w.opts.now = () => new Date(now);
     w.opts.rnd = () => roll;
     await w.start(host);
@@ -317,4 +325,106 @@ test('课程回执延迟到达，丢弃后沿用原键，确认后跨日、重�
   assert.equal(f.events.length, 2);
   assert.equal(f.disk().knowledgeSystem.activeCourses[0].sessionsLeft, 2);
   amounts(f, [-130]);
+});
+
+const rents = f => readLedgerV2(f.file('.'), 1000).filter(r => r.source === 'life_rent');
+const night = +new Date(2026, 11, 31, 23, 30);
+
+for (const fault of ['passive', 'query', 'both', 'state', 'ledger', 'late', 'idle']) {
+  test('跨月课表 · ' + fault + ' 仅到点推进，房租与结课同存且保留钱包来源', async t => {
+    const f = await fixture(t, night);
+    Object.assign(f.s.money, { ownCash: 2000, allowanceCash: 900, cash: 2900 });
+    f.w.persistState();
+    const refresh = () => f.w.webUi().invoke('growth', 'snapshot', [{ passive: true, courseOnly: true }]);
+    const ask = () => f.growth(list);
+    if (fault === 'idle') {
+      f.at = night + 60 * minute;
+      await Promise.all([refresh(), refresh()]);
+      assert.equal(f.disk().money.allowanceCash, 900);
+      assert.equal(rents(f).length, 0);
+      return;
+    }
+    await f.growth(enroll);
+    await f.growth(attend);
+    const due = Date.parse(f.s.activity.until);
+    assert.equal(due, night + 60 * minute);
+    f.at = due - 1000;
+    const pre = readFileSync(f.file('life-state.json'), 'utf8');
+    await Promise.all([refresh(), refresh()]);
+    assert.equal(readFileSync(f.file('life-state.json'), 'utf8'), pre);
+    assert.equal(f.disk().money.allowanceCash, 900);
+    f.at = due;
+    if (fault === 'state' || fault === 'late') {
+      f.block();
+      for (let n = 0; n < 2; n++) {
+        const [snap, res] = await Promise.all([refresh(), ask()]);
+        assert.match(snap.courseSavePending, /待保存/);
+        assert.match(res.text, /待保存/);
+        for (const s of [f.s, f.disk()]) {
+          assert.equal(s.money.allowanceCash, 900);
+          assert.equal(s.knowledgeSystem.activeCourses[0].sessionsLeft, 3);
+          assert.equal(s.knowledgeSystem.unspentPoints, 0);
+        }
+        assert.equal(rents(f).length + f.events.length, 0);
+      }
+      f.restore();
+      if (fault === 'late') f.at = due + 1440 * minute;
+    }
+    if (fault === 'ledger') f.lockLedger();
+    if (fault === 'passive') await refresh();
+    else if (fault === 'query') await ask();
+    else await Promise.all([refresh(), ask(), refresh(), f.w.tick()]);
+    const paid = fault === 'late' ? 30 : 15;
+    const pending = f.disk().pendingCashLedger?.find(r => r.source === 'life_rent');
+    if (fault === 'ledger') {
+      assert.equal(pending.allowanceDelta, -paid);
+      assert.equal(pending.ownDelta, 0);
+      f.unlockLedger();
+    }
+    for (let n = 0; n < 3; n++) {
+      if (n) await f.reopen();
+      await Promise.all([refresh(), ask(), f.w.tick()]);
+      const saved = f.disk();
+      assert.deepEqual([saved.money.ownCash, saved.money.allowanceCash], [1870, 900 - paid]);
+      assert.equal(saved.knowledgeSystem.activeCourses[0].sessionsLeft, 2);
+      assert.equal(saved.knowledgeSystem.unspentPoints, 1);
+      assert.equal(f.events.filter(e => e.type === 'life.course_done').length, 1);
+      f.w.onEventsSettled(f.events, 'delivered');
+      amounts(f, [-130]);
+      assert.deepEqual(rents(f).map(r => [r.ownDelta, r.allowanceDelta]), [[0, -paid]]);
+      if (pending) assert.equal(rents(f)[0].id, pending.id);
+      assert.ok(!saved.pendingCashLedger?.length);
+    }
+    t.diagnostic(JSON.stringify({ fault, due, pending, rent: rents(f), money: f.disk().money, notices: f.events }));
+  });
+}
+
+test('无工资日跨日扣租：单日、追补上限、部分余额、免租和零余额，主档失败无幽灵流水', async t => {
+  for (const [days, own, allow, monthly, ownPaid, allowPaid] of [
+    [1, 5000, 0, 450, 15, 0], [2, 5000, 10, 450, 20, 10],
+    [9, 5000, 0, 450, 105, 0], [1, 6, 2, 450, 6, 2],
+    [1, 0, 0, 450, 0, 0], [1, 5000, 0, 0, 0, 0],
+  ]) {
+    const f = await fixture(t, night);
+    Object.assign(f.s.money, { ownCash: own, allowanceCash: allow, cash: own + allow });
+    f.s.home.monthly = monthly;
+    f.w.persistState();
+    f.at = night + days * 1440 * minute;
+    if (ownPaid + allowPaid) {
+      f.block();
+      await f.w.tick();
+      assert.equal(f.s.money.ownCash, own);
+      assert.equal(f.disk().money.allowanceCash, allow);
+      assert.equal(rents(f).length, 0);
+      f.restore();
+    }
+    await f.w.tick();
+    await f.w.tick();
+    const r = rents(f);
+    assert.equal(r.length, (ownPaid + allowPaid) ? 1 : 0);
+    if (r.length) assert.deepEqual([r[0].ownDelta || 0, r[0].allowanceDelta || 0], [-ownPaid || 0, -allowPaid || 0]);
+    assert.equal(f.disk().money.ownCash, own - ownPaid);
+    assert.equal(f.disk().money.allowanceCash, allow - allowPaid);
+    t.diagnostic(JSON.stringify({ days, own, allow, monthly, rent: r, final: f.disk().money }));
+  }
 });

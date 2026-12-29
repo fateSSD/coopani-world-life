@@ -1225,8 +1225,8 @@ function readSessionChunkLines(
 }
 
 class WorkSaveError extends Error {
-  constructor() {
-    super('工作存档写入失败，本次变更未提交。如已到点，工资仍待保存，请稍后核对当前工单和余额。');
+  constructor(rentOnly = false) {
+    super(rentOnly ? '每日房租待保存，本次扣款未提交，请稍后重试。' : '工作存档写入失败，本次变更未提交。如已到点，工资仍待保存，请稍后核对当前工单和余额。');
   }
 }
 
@@ -1826,13 +1826,14 @@ export class LifeWorld implements World {
     const career = this.cfg.dlcCareerAcademyEnabled ? this.state.dlcCareer : undefined;
     const careerWork = careerWorkWindow(career);
     const current = this.state.activity;
-    const before = current?.kind === 'work' || current?.courseAttend || current?.trainCourse
+    const rentDay = this.state.rentLastDay ?? localDateKey(new Date(this.state.updatedAt));
+    const before = rentDay < localDateKey(now) || current?.kind === 'work' || current?.courseAttend || current?.trainCourse
       || career?.activeShift || career?.partTime?.activeOffer
       ? structuredClone(this.state) : null;
     const staged = this.syncDlcCareerAt(now, !!before);
     const r = advance(this.state, now, { ...ext, careerWork });
     const completed = r.completed.filter(c => c.kind === 'work' || c.courseResult || c.trainResult);
-    if (before && (staged || completed.length)) {
+    if (before && (staged || completed.length || r.rentPaidOwn || r.rentPaidAllowance)) {
       const courseNotices: PendingNotice[] = [];
       this.settleTasks(completed, now, courseNotices);
       for (const cb of r.cycleBonuses ?? []) {
@@ -1851,9 +1852,34 @@ export class LifeWorld implements World {
           purpose: 'job_cycle_bonus',
         });
       }
-      this.saveWork(before, courseNotices);
+      this.queueRent(r, now);
+      this.saveWork(before, courseNotices, !staged && !completed.length);
     }
     return r;
+  }
+
+  // 日租在 advance 内已经从钱包扣除，必须和同批收入或结课事实一起提交。
+  private queueRent(r: AdvanceResult, now: Date): void {
+    const rentTotal = (r.rentPaidOwn ?? 0) + (r.rentPaidAllowance ?? 0);
+    if (rentTotal > 0) {
+      const daysTag = (r.rentDays ?? 1) > 1 ? `（补缴 ${r.rentDays} 天）` : '';
+      this.queueWorkLedger(this.state, {
+        id: `rent-${localDateKey(now)}-${now.getTime().toString(36)}`,
+        ts: now.toISOString(),
+        kind: 'expense',
+        amount: rentTotal,
+        source: 'life_rent',
+        payee: HOME_TIER_LABEL[this.state.home.tier],
+        note: this.state.sharedLease?.active && !this.state.sharedLease.stale
+          ? `合租房租（与 ${this.state.sharedLease.partnerName || '室友'} ${this.state.sharedLease.splitRatio === 0.5 ? '平分' : '分摊'}）：${HOME_TIER_LABEL[this.state.home.tier]}${daysTag}`
+          : `每日房租：${HOME_TIER_LABEL[this.state.home.tier]}${daysTag}`,
+        ...splitExpenseLedgerFields(rentTotal, r.rentPaidOwn, r.rentPaidAllowance),
+        ownAfter: r.rentOwnAfter ?? this.state.money.ownCash,
+        allowanceAfter: r.rentAllowanceAfter ?? this.state.money.allowanceCash,
+        category: 'living',
+        purpose: 'rent',
+      });
+    }
   }
 
   // 唯一键随本笔变更入档。失败重刷沿用原键，同刻同额的另一笔仍有自己的键。
@@ -1863,7 +1889,7 @@ export class LifeWorld implements World {
     (state.pendingCashLedger ??= []).push(record);
   }
 
-  private saveWork(before: LifeState, courses: PendingNotice[] = []): void {
+  private saveWork(before: LifeState, courses: PendingNotice[] = [], rentOnly = false): void {
     // 结课回执与扣次、学识同存。主档确认后才向在内存中投递的队列发布。
     const pending = this.state.pendingNotices ?? [];
     const added = courses.filter(n => !pending.some(prev => prev.id === n.id));
@@ -1877,7 +1903,7 @@ export class LifeWorld implements World {
       if (course) throw new CourseSavePending('「' + course.courseName + '」已报名、已开课，结课待保存。本次操作暂停，未确认扣次或学识变化。'
         + (before.dlcCareer?.activeShift ? '同批工资也待保存。' : '') + '无需重新付费，请稍后用 ' + courseListCall + ' 重试结算。');
       if (courses.length && before.activity?.trainCourse) throw new CourseSavePending('培训结课待保存，未确认学习成果。无需重新付费，请稍后再查。');
-      throw new WorkSaveError();
+      throw new WorkSaveError(rentOnly);
     }
     for (const notice of added) this.enqueueNotice(notice);
     this.flushPendingCashLedger();
@@ -8380,26 +8406,6 @@ export class LifeWorld implements World {
       }
     }
     this.settleTasks((r.completed ?? []).filter(c => c.kind !== 'work' && !c.courseResult && !c.trainResult), now);
-    const rentTotal = (r.rentPaidOwn ?? 0) + (r.rentPaidAllowance ?? 0);
-    if (rentTotal > 0) {
-      const daysTag = (r.rentDays ?? 1) > 1 ? `（补缴 ${r.rentDays} 天）` : '';
-      appendLedgerV2(this.opts.dataDir, {
-        id: `rent-${localDateKey(now)}-${now.getTime().toString(36)}`,
-        ts: now.toISOString(),
-        kind: 'expense',
-        amount: rentTotal,
-        source: 'life_rent',
-        payee: HOME_TIER_LABEL[this.state.home.tier],
-        note: this.state.sharedLease?.active && !this.state.sharedLease.stale
-          ? `合租房租（与 ${this.state.sharedLease.partnerName || '室友'} ${this.state.sharedLease.splitRatio === 0.5 ? '平分' : '分摊'}）：${HOME_TIER_LABEL[this.state.home.tier]}${daysTag}`
-          : `每日房租：${HOME_TIER_LABEL[this.state.home.tier]}${daysTag}`,
-        ...splitExpenseLedgerFields(rentTotal, r.rentPaidOwn, r.rentPaidAllowance),
-        ownAfter: r.rentOwnAfter ?? this.state.money.ownCash,
-        allowanceAfter: r.rentAllowanceAfter ?? this.state.money.allowanceCash,
-        category: 'living',
-        purpose: 'rent',
-      });
-    }
     if ((r.farmRentPaid ?? 0) > 0) {
       appendLedgerV2(this.opts.dataDir, {
         id: `farm-rent-${localDateKey(now)}-${now.getTime().toString(36)}`,
@@ -16447,6 +16453,7 @@ export class LifeWorld implements World {
         if (actSpendReservation && this.state.activity?.curiosityReservationId !== actSpendReservation.reservationId) {
           this.releaseAutonomousReservation(actSpendReservation.reservationId, now);
         }
+        if (r.advanced) this.queueRent(r.advanced, now);
         if (!beforeWork && r.advanced && r.advanced.hours > 0) {
           await this.settleAdvanceEffects(r.advanced, now, generation);
           if (generation !== this.stateGeneration) return { text: '生活档案刚刚被清理，这次动作的旧结算已取消，请重新操作。' };
@@ -16561,7 +16568,10 @@ export class LifeWorld implements World {
             if (generation !== this.stateGeneration) return { text: '生活档案刚刚被清理，请重新操作。' };
           }
         } else {
-          try { this.persistState(this.state); } catch { /* 下一跳会再存 */ }
+          try {
+            this.persistState(this.state);
+            if (r.advanced) this.flushPendingCashLedger();
+          } catch { /* 下一跳会再存 */ }
         }
         this.emitLifeBroadcast(now);
 
