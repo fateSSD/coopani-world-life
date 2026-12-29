@@ -11,7 +11,7 @@ import { applyBorrowLoan } from '../src/loan.ts';
 import { CAREER_MAJOR_SPECS, CAREER_TOOL_BRIDGE } from '../src/dlc-career-data.ts';
 import { freshDlcCareerState } from '../src/dlc-career-types.ts';
 import {
-  careerWageText, endCareerShift, equipCareerTools, quoteCareerShift, settleDlcCareerAt, startCareerOvertime, startCareerShift,
+  careerQuoteIssue, careerWageText, endCareerShift, equipCareerTools, quoteCareerShift, settleDlcCareerAt, startCareerOvertime, startCareerShift,
 } from '../src/dlc-career-engine.ts';
 
 const T = new Date(2026, 11, 2, 9);
@@ -271,6 +271,13 @@ test('265 · 学院低品质旧锁价、替代道、早退、疲劳、工具和�
   const old = structuredClone(s);
   delete old.dlcCareer.activeShift.startSkill;
   delete old.dlcCareer.activeShift.lockedBasePay;
+  // 原双缺样本仍有毕业证字段，须留核。旧价与续班断言用 3.15 的整组缺失工单。
+  const broken = structuredClone(old);
+  settleDlcCareerAt(broken, at(480), { rng: () => 0 });
+  assert.deepEqual(broken.payrollReview[0].order, old.dlcCareer.activeShift);
+  assert.equal(broken.dlcCareer.history.length, 0);
+  assert.equal(broken.money.ownCash, 4976);
+  delete old.dlcCareer.activeShift.startDiploma;
   settleDlcCareerAt(old, at(480), { rng: () => 0 });
   const item = old.dlcCareer.history[0];
   assert.deepEqual([item.wage.standard, item.wage.gross, item.skillBonus, item.allowance, item.cycleBonus], [455, 364, 0, 0, 0]);
@@ -374,5 +381,69 @@ test('265 · World 工具与面板，学院开关、跨日断档、重复唤醒�
   } finally {
     await w.stop();
     rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('265 · 锁薪三键只有同存或全无才可结算，毕业证 -1 和零值都属于新式', () => {
+  const fields = ['lockedBasePay', 'startSkill', 'startDiploma'];
+  for (const mode of ['normal', 'duty']) {
+    const base = ready();
+    base.dlcCareer.cycleCountByMajor.craft = 4;
+    assert.ok(startCareerShift(base, 'craft', 'craft-core-' + mode, T).ok);
+    const full = base.dlcCareer.activeShift;
+    assert.deepEqual(fields.map(key => full[key]), [520, 50, -1]);
+    for (let mask = 0; mask < 8; mask++) {
+      const s = structuredClone(base), c = s.dlcCareer;
+      const order = c.activeShift;
+      fields.forEach((key, i) => { if (!(mask & (1 << i))) delete order[key]; });
+      const original = structuredClone(order);
+      const partial = mask !== 0 && mask !== 7;
+      if (partial) {
+        const early = endCareerShift(s, 'cancel', at(30));
+        assert.equal(early.ok, false, mode + ' mask=' + mask);
+        assert.match(early.reason, /工单待核对/);
+        assert.deepEqual(c.activeShift, original);
+      }
+      let rolls = 0;
+      for (const time of [480, 481, 482]) settleDlcCareerAt(s, at(time), {rng: () => { rolls++; return 0.01; }});
+      if (partial) {
+        assert.equal(rolls, 0, mode + mask);
+        assert.equal(s.payrollReview.length, 1);
+        assert.deepEqual(s.payrollReview[0].order, original);
+        assert.equal(c.history.length, 0);
+        assert.equal(c.cycleCountByMajor.craft, 4);
+        assert.equal(c.activeShift, null);
+        assert.equal(s.money.ownCash, 4976);
+      } else {
+        assert.equal(s.payrollReview?.length ?? 0, 0);
+        assert.equal(c.history.length, 1);
+        assert.equal(c.history[0].cycleBonus, 200);
+        assert.equal(s.money.ownCash, mask ? 5677.44 : 5588);
+      }
+    }
+    assert.equal(careerQuoteIssue({...full, startSkill:0, startDiploma:0}), undefined);
+    for (const bad of [{startSkill:-1}, {startSkill:101}, {startDiploma:-2}, {startDiploma:4}]) {
+      assert.match(careerQuoteIssue({...full, ...bad}), /待核对/);
+    }
+    for (const value of [null, undefined]) {
+      assert.match(careerQuoteIssue({...full, startSkill:value, startDiploma:value, lockedBasePay:value}), /待核对/);
+    }
+  }
+});
+
+test('265 · 已结基础班后发现部分锁薪字段缺失，保留历史且不另算续班', () => {
+  for (const overtime of [false, true]) {
+    const s = ready();
+    assert.ok(startCareerShift(s, 'craft', 'craft-core-duty', T).ok);
+    settleDlcCareerAt(s, at(480), { rng: () => 0.01 });
+    if (overtime) assert.ok(startCareerOvertime(s, 60, at(480)).ok);
+    const before = structuredClone(s.dlcCareer.history), money = s.money.ownCash;
+    delete s.dlcCareer.activeShift.startSkill;
+    delete s.dlcCareer.activeShift.lockedBasePay;
+    const order = structuredClone(s.dlcCareer.activeShift);
+    settleDlcCareerAt(s, at(540));
+    assert.deepEqual(s.payrollReview[0].order, order);
+    assert.deepEqual(s.dlcCareer.history, before);
+    assert.equal(s.money.ownCash, money);
   }
 });

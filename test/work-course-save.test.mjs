@@ -480,3 +480,39 @@ for (const [kind, job, field, cost] of [
   assert.ok(f.disk().activity.courseAttend);
   amounts(f, [-cost, -130]);
 });
+
+for (const mode of ['normal', 'duty']) test('只余毕业证字段的' + mode + '工单，保存失败后两次重开只待核一次', async t => {
+  const f = await fixture(t);
+  f.s.skills.craft = 50;
+  f.s.dlcCareer.cycleCountByMajor.craft = 4;
+  await f.career({ ...start, shiftId:'craft-core-' + mode });
+  const shift = f.s.dlcCareer.activeShift;
+  assert.deepEqual([shift.lockedBasePay, shift.startSkill, shift.startDiploma], [520, 50, -1]);
+  delete shift.startSkill;
+  delete shift.lockedBasePay;
+  f.w.persistState();
+  const order = f.disk().dlcCareer.activeShift;
+  f.at = order.baseEndsAtMs - 1000;
+  await f.reopen();
+  assert.match((await f.board()).text, /工单待核对/);
+  f.at = order.baseEndsAtMs;
+  f.block();
+  assert.match((await f.growth(list)).text, /待保存/);
+  assert.deepEqual(f.disk().dlcCareer.activeShift, order);
+  amounts(f, [-24]);
+  for (const roll of [0.01, 0.99]) {
+    f.roll = roll;
+    await f.reopen();
+    await f.w.tick();
+    assert.match((await f.board()).text, /工单待核对/);
+    const d = f.disk();
+    assert.equal(d.payrollReview.length, 1);
+    assert.deepEqual(d.payrollReview[0].order, order);
+    assert.equal(d.dlcCareer.activeShift, null);
+    assert.equal(d.dlcCareer.history.length, 0);
+    assert.equal(d.dlcCareer.cycleCountByMajor.craft, 4);
+    assert.equal(f.attempts.length, 0);
+    balance(f, 4976);
+    amounts(f, [-24]);
+  }
+});

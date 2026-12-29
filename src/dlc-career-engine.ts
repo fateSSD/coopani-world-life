@@ -498,13 +498,20 @@ export function careerQuoteIssue(shift: CareerActiveShift): string | undefined {
   const pending = (why: string) => '学院「' + (tpl?.name ?? shift.shiftId) + '」工单待核对：' + why + '。已保留原单，本段未确认工资。';
   if (!tpl || !shift.shiftInstanceId || shift.tier !== tpl.tier || shift.mode !== tpl.mode) return pending('缺少有效工单或班次规格');
   if (!Number.isFinite(shift.baseEndsAtMs) || !Number.isFinite(shift.startedAtMs)) return pending('缺少有效开工或收工时间');
-  if (shift.startSkill != null && shift.lockedBasePay == null) return pending('开工底薪快照不完整');
-  if (shift.lockedBasePay != null && (!Number.isFinite(shift.lockedBasePay) || shift.lockedBasePay <= 0 || shift.lockedBasePay > tpl.basePay)) {
-    return pending('底薪快照无效');
+  // 三键自同一版一起写入。只有整组不存在才是旧式，毕业证 -1 和熟练 0 也都是已锁定值。
+  const locked = Object.hasOwn(shift, 'lockedBasePay') || Object.hasOwn(shift, 'startSkill') || Object.hasOwn(shift, 'startDiploma');
+  if (locked) {
+    if (shift.lockedBasePay == null) return pending('开工底薪快照不完整');
+    if (!Number.isFinite(shift.lockedBasePay) || shift.lockedBasePay <= 0 || shift.lockedBasePay > tpl.basePay) return pending('底薪快照无效');
+    const { startSkill, startDiploma } = shift;
+    if (startSkill == null || !Number.isFinite(startSkill) || startSkill < 0 || startSkill > 100
+      || startDiploma == null || !Number.isInteger(startDiploma) || startDiploma < -1 || startDiploma >= CAREER_SCHOOL_TIER_SPECS.length) {
+      return pending('开工锁薪快照不完整或无效');
+    }
   }
   if (shift.phase === 'duty_break') return;
   if (shift.phase === 'overtime') {
-    if (shift.lockedBasePay != null && !Number.isFinite(shift.overtimeStartFatigue)) return pending('缺少续班起始疲劳记录');
+    if (locked && !Number.isFinite(shift.overtimeStartFatigue)) return pending('缺少续班起始疲劳记录');
     if (!Number.isFinite(shift.overtimeEndsAtMs) || !Number.isFinite(shift.overtimeStartedAtMs)
       || !(Number(shift.overtimeMinutesPlanned) > 0)) return pending('缺少有效续班时段');
     return;
@@ -514,10 +521,7 @@ export function careerQuoteIssue(shift: CareerActiveShift): string | undefined {
   if (!Number.isFinite(shift.materialPaid) || shift.materialPaid < 0) return pending('缺少材料垫资记录');
   if (!Array.isArray(shift.equippedToolIds) || shift.equippedToolIds.some(id => !toolOf(id))) return pending('缺少有效开工工具清单');
   if (typeof shift.viaExperienceAlt !== 'boolean') return pending('无法确认工龄替代资格');
-  if (shift.lockedBasePay != null || shift.startSkill != null) {
-    if (shift.lockedBasePay == null || !Number.isFinite(shift.startSkill)
-      || !Number.isFinite(shift.startFatigue) || !Number.isInteger(shift.startDiploma)) return pending('开工锁薪快照不完整');
-  }
+  if (locked && !Number.isFinite(shift.startFatigue)) return pending('开工锁薪快照不完整');
 }
 
 /** 3.15.x 的进行中工单没有底薪快照。含工间休整、续班和早退，一律按旧价。 */
