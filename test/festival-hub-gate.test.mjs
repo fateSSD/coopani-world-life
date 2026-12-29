@@ -61,7 +61,7 @@ function expectedHubFiles(root, sha) {
     assert.ok(files.includes(required), '锁定提交缺少 '+required+' 的源码');
   }
   const place=sha==='ef535ea75be3cd9a989c61024cdd51c0e00ea042';
-  const exchange=sha==='00d0bf8273e29a82e35d5a911dbc185e3b342bff';
+  const exchange=sha==='00d0bf8273e29a82e35d5a911dbc185e3b342bff' || sha==='72a99475e984bf15e7ec5e0a834f33872b7ca582';
   if (exchange) {
     assert.equal(files.length,48);
     for (const path of ['services/town-heritage.js','routes/exchange-ui.js','services/exchange-sources.js','services/town-exchanges.js']) {

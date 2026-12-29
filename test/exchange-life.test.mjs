@@ -53,7 +53,7 @@ for(const [kind,expect] of [['study',/旅行节.*公共书屋.*书香慢游/],['
     for(const k of [kind,'cancel']) assert.doesNotMatch((await call('life_act',{kind:k})).text,/旅行节|巡展本站/)
   })
 }
-for(const mode of ['exact','mismatch','withdrawn','inferred','absent']) test('使用背包批次 '+mode,async t=>{
+for(const mode of ['exact','mismatch','withdrawn','replaced','inferred','absent']) test('使用背包批次 '+mode,async t=>{
   const {w,mock,call,sync,seen}=setup(t)
   w.state.vitals.food=45
   w.state.lastTickAt=new Date(T).toISOString()
@@ -61,6 +61,10 @@ for(const mode of ['exact','mismatch','withdrawn','inferred','absent']) test('�
   await sync()
   if(mode==='mismatch')mock.catalog={items:mock.catalog.items.map(i=>({...i,catalogVer:4}))}
   if(mode==='withdrawn')mock.exchange=clear(mock.exchange)
+  if(mode==='replaced'){
+    mock.exchange.revision++
+    mock.exchange.friendships[0].programs[2].exchangeId=uuid(91)
+  }
   const {text}=await call('life_buy',{action:'use_specialty',stall_id:dish.id})
   if(mode!=='absent')assert.equal(w.state.specialties[0].charges,1,text)
   if(mode==='exact') {
@@ -128,6 +132,17 @@ test('同毫秒投影整集替换、撤回、旧修订与同版矛盾不恢复�
   for(const rev of [1,2,3]){mock.exchange=exchange(T,rev);await sync();assert.equal(view(),undefined)}
   mock.exchange=exchange(T,4);await sync();assert.ok(view())
   assert.equal(create().panelSnapshot(new Date(T)).heritage,undefined)
+})
+test('空集无需在每次查看状态和短期被动刷新时重试',async t=>{
+  const {mock,sync,view,call,seen}=setup(t)
+  mock.exchange=clear(mock.exchange)
+  await sync()
+  for(let i=0;i<3;i++){
+    await sync(false)
+    assert.doesNotMatch((await call('life_status',{})).text,/友好城邦|已经解约/)
+  }
+  assert.equal(count(seen),1)
+  assert.equal(view(),undefined)
 })
 test('节点前失效，不能本地开启；429 退避、超时、断线恢复，限时迟到不生效',async t=>{
   const {w,clock,view,seen,sync,mock,hold}=setup(t)

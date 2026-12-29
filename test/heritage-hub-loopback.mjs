@@ -14,7 +14,7 @@ const hub=process.env.HUB_ROOT;
 const sha=process.env.EXPECT_HUB_SHA;
 test('Hub P1 冻结版六城 HTTP 与 Life 真实读取', {timeout:90000}, async t=>{
   assert.ok(['53bcd7bb82597a30b327884ea551791aee901967','ef535ea75be3cd9a989c61024cdd51c0e00ea042',
-    '00d0bf8273e29a82e35d5a911dbc185e3b342bff'].includes(sha));
+    '00d0bf8273e29a82e35d5a911dbc185e3b342bff','72a99475e984bf15e7ec5e0a834f33872b7ca582'].includes(sha));
   assert.equal(execFileSync('git',['-C',hub,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),sha);
   assert.equal(execFileSync('git',['-C',hub,'status','--porcelain'],{encoding:'utf8'}),'');
   const proc=spawn(process.execPath,['--import','tsx','tests/helpers/mayor-p1-sample.ts'],

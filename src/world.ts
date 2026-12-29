@@ -4048,7 +4048,7 @@ export class LifeWorld implements World {
       ? '停驻地 '+p.visit.cityName+' · 城镇 '+p.townName
       : p.townName+' · 仅同名，未确认停驻地' : undefined;
     return {townId:p.townId,townName:p.townName,visitor:p.visitor,visitLabel,revision:p.revision,
-      exchange:p.exchange && {friends:exchangeView(p.exchange.data),validForMs:p.exchange.until-now.getTime()},
+      exchange:p.exchange && {friends:exchangeView(p.exchange.data),sentAt:Date.now(),validForMs:p.exchange.until-now.getTime()},
       validForMs:2*MAYOR_REFRESH_MS-(now.getTime()-p.synced),...heritageView(p.head)};
   }
 
@@ -4066,11 +4066,13 @@ export class LifeWorld implements World {
     if (!p?.exchange || p.visitor || !p.exchange.data.friendships.some(f=>f.programs.some(q=>
       q.kind==='specialty' && q.status==='active' && q.stops.some(s=>specialtyMatch(s.source,s.town)?.id===used.catalogId)))) return '';
     // 使用已经成功并保存。匿名取整份目录，不报送背包、使用记录或所在城。
+    const confirmed=p.exchange.data;
     const catalog=await hubRequest<{items:HubCatalogItem[]}>(p.auth.hubUrl,'/v1/core/catalog/snapshot?ext=life',
       {strictEnvelope:true,timeoutMs:4000,redirect:'error'});
     if (!catalog.ok || !catalog.data || this.heritageCache(this.now())!==p) return '';
     await this.syncExchanges(true);
-    if (this.heritageCache(this.now())!==p || !p.exchange) return '';
+    if (this.heritageCache(this.now())!==p || p.exchange?.data.revision!==confirmed.revision ||
+      !samePublicTown(confirmed.town,p.exchange.data.town)) return '';
     return usedSpecialty(p.exchange.data,catalog.data.items,used);
   }
 
@@ -16227,7 +16229,7 @@ export class LifeWorld implements World {
           { extraFurniture: wsCat.furniture, strictHome: this.isStrictlyAtHome(j) },
         );
         if (j.upcomingTripDays === 0) void this.offerWindow('pre_trip');
-        await this.syncExchanges(true);
+        await this.syncExchanges(!!this.heritagePoll?.exchange);
         const checked=this.now();
         return { text: this.withStreetAdDigest([this.mayorDigest(now),this.heritageDigest(checked,readJourney(this.opts.dataDir,checked)),this.statusText(s, j, now)].filter(Boolean).join('\n'), now) };
       },
@@ -16461,7 +16463,7 @@ export class LifeWorld implements World {
           const mins = r.minutes ?? kind?.minutes ?? 0;
           const activity=this.state.activity;
           const local=['study','pond','museum','karaoke'].includes(kindId) && !this.heritagePoll?.visitor;
-          if (local) await this.syncExchanges(true);
+          if (local) await this.syncExchanges(!!this.heritagePoll?.exchange);
           return {
             text: `开始「${kind?.label ?? kindId}」${r.dish ? `（${r.dish}）` : ''}了，预计需要 ${mins} 分钟（大约 ${endHm} 做完）。`
               + '这段时间五维和花销会慢慢结算；有急事可以用 `cancel` 中途停下，但钱不退还会扫兴。'
