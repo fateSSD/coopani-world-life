@@ -167,7 +167,7 @@ import {
   isPaymentFullyRefunded, recordPaymentTerminal, markFullyRefundedTerminal,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem, isNeighborWork,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
-  careerWorkWindow, type AdvanceResult, type HelperMode, type HomeTier, type ItemUseMode, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
+  careerWorkWindow, type AdvanceExt, type AdvanceResult, type HelperMode, type HomeTier, type ItemUseMode, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import {
   AD_DURATION_HOURS,
@@ -279,7 +279,7 @@ import {
   type StyleAxis, type StyleBehaviorInput,
 } from './style-profile.ts';
 import {
-  appendLedgerV2, appendLedgerV2Strict, buildLedgerView, readLedgerV2, readLedgerPaymentHistory, summarizeLedger, type LedgerRange,
+  appendLedgerV2, appendLedgerV2Strict, normLedgerRecordV2, type LedgerRecordV2, buildLedgerView, readLedgerV2, readLedgerPaymentHistory, summarizeLedger, type LedgerRange,
   appendWhaleLedger, readWhaleLedger, summarizeWhaleLedger,
   type WhaleLedgerRecord,
 } from './ledger.ts';
@@ -1223,7 +1223,14 @@ function readSessionChunkLines(
   return { end: pos, consumedEnd, trailing: carry };
 }
 
+class WorkSaveError extends Error {
+  constructor() {
+    super('工作存档写入失败，本次变更未提交。请稍后核对当前工单和余额。');
+  }
+}
+
 export class LifeWorld implements World {
+  private readonly endingShifts = new Set<string>();
   readonly id = LIFE_ID;
   private host: WorldHost | null = null;
   private log: Logger | null = null;
@@ -1774,10 +1781,10 @@ export class LifeWorld implements World {
   }
 
   /** 三期职业学院：开关切换时停表/顺延（关闭即释放三期忙占租约）；开启时到点自动下课、出成绩并播报。 */
-  private syncDlcCareerAt(now: Date): void {
+  private syncDlcCareerAt(now: Date, stage: boolean): boolean {
     if (!this.cfg.dlcCareerAcademyEnabled) {
       if (pauseDlcCareerTimers(this.state, now.getTime())) this.stateSaveDirty = true;
-      return;
+      return false;
     }
     if (resumeDlcCareerTimers(this.state, now.getTime())) this.stateSaveDirty = true;
     const schoolNotes = settleDlcCareerSchoolAt(this.state, now, this.opts.rnd);
@@ -1785,11 +1792,19 @@ export class LifeWorld implements World {
       ...(schoolNotes.length ? [{ text: schoolNotes.join('\n'), trigger: 'flush' as const }] : []),
       ...settleDlcCareerAt(this.state, now, { rng: this.opts.rnd }),
     ];
-    if (notes.length === 0) return;
+    if (notes.length === 0) return false;
     this.stateSaveDirty = true;
-    for (const note of notes) if (note.ledger) this.appendCareerLedger(note.ledger, now);
+    if (stage) {
+      for (const note of notes) {
+        if (note.ledger) this.queueCareerLedger(this.state, note.ledger, now);
+        this.enqueueNotice({
+          id: 'career-academy:' + randomUUID(), type: 'life.career_academy', text: note.text, trigger: note.trigger,
+        });
+      }
+      return true;
+    }
     const host = this.host;
-    if (!host || typeof host.pushEvent !== 'function') return;
+    if (!host || typeof host.pushEvent !== 'function') return false;
     // 完工 / 出成绩 / 降级即时播报；到期提醒走 debounce 防刷屏
     for (const note of notes) {
       void Promise.resolve(host.pushEvent({
@@ -1799,12 +1814,66 @@ export class LifeWorld implements World {
         this.log?.warn(`模拟鱼生：三期职业学院播报失败 ${(e as Error).message}`);
       });
     }
+    return false;
   }
 
-  /** 三期执业的工资 / 退垫资 / 考费 / 工具流水落 v2 账本（全部记自有资金账户）。 */
-  private appendCareerLedger(entry: CareerLedger, now: Date): void {
-    appendLedgerV2(this.opts.dataDir, {
-      id: `dlc-career-${entry.purpose}-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+  // 先记录真实工作时段，再结算。工资、产物、周期奖、待记流水和通知同步提交，
+  // 中途没有 await，故障只回滚本段，不能把前面的旅行来票等已提交操作一起撤销。
+  private advanceWithWork(now: Date, ext: AdvanceExt): AdvanceResult {
+    const career = this.cfg.dlcCareerAcademyEnabled ? this.state.dlcCareer : undefined;
+    const careerWork = careerWorkWindow(career);
+    const before = this.state.activity?.kind === 'work' || career?.activeShift || career?.partTime?.activeOffer
+      ? structuredClone(this.state) : null;
+    const staged = this.syncDlcCareerAt(now, !!before);
+    const r = advance(this.state, now, { ...ext, careerWork });
+    const work = r.completed.filter(c => c.kind === 'work');
+    if (before && (staged || work.length)) {
+      this.settleTasks(work, now);
+      for (const cb of r.cycleBonuses ?? []) {
+        this.queueWorkLedger(this.state, {
+          id: `cycle-${cb.groupKey}-${now.getTime().toString(36)}`,
+          ts: now.toISOString(),
+          kind: 'income',
+          amount: cb.bonus,
+          source: 'job_cycle_bonus',
+          payee: '同业绩效奖金',
+          note: `${cb.windowDays}天满${cb.shiftsDone}班周期奖金（${cb.groupKey}）`,
+          account: 'own',
+          ownDelta: cb.bonus,
+          allowanceDelta: 0,
+          category: 'work',
+          purpose: 'job_cycle_bonus',
+        });
+      }
+      this.saveWork(before);
+    }
+    return r;
+  }
+
+  // 唯一键随本笔变更入档。失败重刷沿用原键，同刻同额的另一笔仍有自己的键。
+  private queueWorkLedger(state: LifeState, entry: Parameters<typeof appendLedgerV2Strict>[1]): void {
+    const record = normLedgerRecordV2({ ...entry, id: entry.id + '-' + randomUUID() });
+    if (!record) throw new Error('工作流水字段不合法');
+    (state.pendingCashLedger ??= []).push(record);
+  }
+
+  private saveWork(before: LifeState): void {
+    try {
+      this.persistState();
+    } catch (e) {
+      this.state = before;
+      this.stateSaveDirty = true;
+      this.log?.warn(`模拟鱼生：工作存档失败，已回滚 ${(e as Error).message}`);
+      throw new WorkSaveError();
+    }
+    this.flushPendingCashLedger();
+  }
+
+  /** 三期执业的工资 / 退垫资 / 考费 / 工具流水随钱包一起提交。 */
+  private queueCareerLedger(state: LifeState, entry: CareerLedger, now: Date): void {
+    if (entry.amount === 0) return;
+    this.queueWorkLedger(state, {
+      id: `dlc-career-${entry.purpose}-${now.getTime().toString(36)}`,
       ts: now.toISOString(),
       kind: entry.kind,
       amount: entry.amount,
@@ -6879,7 +6948,8 @@ export class LifeWorld implements World {
       this.journey = j;
       const previewState = structuredClone(this.state);
       const handoffWsCat = this.getWorkshopCatalog();
-      if (!this.stateCleared) {
+      // 交接渲染不能替在途班次试掷品质，并把尚未提交的工资展示为余额。
+      if (!this.stateCleared && previewState.activity?.kind !== 'work') {
         advance(previewState, now, {
           phase: this.effectiveJourneyPhase(j),
           strictHome: this.isStrictlyAtHome(j),
@@ -7375,7 +7445,11 @@ export class LifeWorld implements World {
   }
 
   private async tick(): Promise<void> {
-    return this.withSpendProvenance(() => this.tickCore());
+    try {
+      await this.withSpendProvenance(() => this.tickCore());
+    } catch (e) {
+      if (!(e instanceof WorkSaveError)) throw e;
+    }
   }
 
   private async tickCore(): Promise<void> {
@@ -7398,8 +7472,6 @@ export class LifeWorld implements World {
     this.recoverDayWorkLatch();
     const dlcSyncChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
     if (dlcSyncChanged) this.stateSaveDirty = true;
-    const careerWork = this.cfg.dlcCareerAcademyEnabled ? careerWorkWindow(this.state.dlcCareer) : undefined;
-    this.syncDlcCareerAt(now);
     if (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus) {
       void this.syncShopStatusToHub(now, generation);
     }
@@ -7595,8 +7667,7 @@ export class LifeWorld implements World {
       this.pendingAwayMs,
       Number.isFinite(preUpdatedMsTick) ? Math.max(0, now.getTime() - preUpdatedMsTick) : 0,
     );
-    const r = advance(this.state, now, {
-      careerWork,
+    const r = this.advanceWithWork(now, {
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
       strictHome: this.isStrictlyAtHome(this.journey),
@@ -8044,28 +8115,8 @@ export class LifeWorld implements World {
     });
   }
 
-  private settleCompleted(r: AdvanceResult, now: Date): void {
-    if (r.choreSteps?.length) {
-      this.syncFarmReminderNags(now);
-      const expenses: Record<string, { source: string; payee: string; purpose: string }> = {
-        plant: { source: 'life_farm', payee: '种子摊', purpose: 'seed' },
-        fertilize: { source: 'life_farm_fertilize', payee: '农资站', purpose: 'fertilizer' },
-        buy: { source: 'life_ranch', payee: '农牧幼苗站', purpose: 'animal' },
-        feed: { source: 'life_ranch', payee: '牧场饲料', purpose: 'feed' },
-        special_feed: { source: 'life_ranch_special_feed', payee: '牧场精料站', purpose: 'special_feed' },
-      };
-      for (const step of r.choreSteps) {
-        if (step.op === 'harvest') this.mayorEncounter(step.coldChain ? 'cold' : 'harvest', this.state,step.at);
-        if (!step.paid) continue;
-        const { source, payee, purpose } = expenses[step.op]!;
-        appendLedgerV2(this.opts.dataDir, {
-          id: `chore-${step.op}-${step.at}-${step.targetId}`, ts: new Date(step.at).toISOString(),
-          kind: 'expense', amount: step.paid, source, payee, note: `${payee} · ${step.label}`,
-          account: 'own', ownDelta: -step.paid, allowanceDelta: 0, category: 'farm_ranch', purpose,
-        });
-      }
-    }
-    for (const c of r.completed ?? []) {
+  private settleTasks(tasks: AdvanceResult['completed'], now: Date): void {
+    for (const c of tasks) {
       if (c.kind === 'act' && !c.stoppedEarly && c.finishedAtMs) {
         const action = c.hobbyResult?.settled ? (c.hobbyTask?.action === 'outing' ? 'outing' : c.hobbyResult.hobbyId === 'reading_journal' ? 'reading' : '')
           : c.cookedDish ? (FESTIVAL_RECIPES.some(d => d.name === c.cookedDish?.name) ? 'festival' : 'cook')
@@ -8073,8 +8124,8 @@ export class LifeWorld implements World {
           : ['market','mall','pond','walk'].includes(c.id) ? 'walk' : c.id === 'craft_shop' ? 'craft' : '';
         this.mayorEncounter(action,this.state,c.finishedAtMs);
       }
-      if (c.cookedDish) this.maybePhotoCookedDish(c.cookedDish.name, c.cookedDish.qualityLabel, now);
-      if (c.hobbyResult?.settled && c.hobbyResult.hobbyId) {
+      if (c.kind === 'act' && c.cookedDish) this.maybePhotoCookedDish(c.cookedDish.name, c.cookedDish.qualityLabel, now);
+      if (c.kind === 'act' && c.hobbyResult?.settled && c.hobbyResult.hobbyId) {
         void this.triggerHobbyImage(now, c.hobbyResult.hobbyId, c.hobbyResult.text).catch(() => {});
       }
       if (c.kind === 'work') {
@@ -8082,7 +8133,7 @@ export class LifeWorld implements World {
           const rentalLedgerBit = c.sharedRentalPaid && c.sharedRentalPaid > 0
             ? ` · ${c.sharedRentalVenue ?? '共享场地'}共享场地器材日租 -¥${c.sharedRentalPaid}（自有买断后免租并享 +8% 收益）`
             : '';
-          appendLedgerV2(this.opts.dataDir, {
+          this.queueWorkLedger(this.state, {
             id: `work-done-${c.id}-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
             kind: 'income',
@@ -8103,7 +8154,7 @@ export class LifeWorld implements World {
           });
         }
         if (c.maintainPaid && c.maintainPaid > 0) {
-          appendLedger(this.opts.dataDir, {
+          this.queueWorkLedger(this.state, {
             id: `work-maint-${c.id}-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
             kind: 'expense',
@@ -8117,7 +8168,7 @@ export class LifeWorld implements World {
           remember(this.state, c.streakNotice, now);
         }
         if (c.loanGarnished && c.loanGarnished.deductedTotal > 0) {
-          appendLedger(this.opts.dataDir, {
+          this.queueWorkLedger(this.state, {
             id: `loan-garnish-work-${c.id}-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
             kind: 'expense',
@@ -8252,7 +8303,7 @@ export class LifeWorld implements World {
           const outBit = c.outputItem ? `，还做出一件【${c.outputItem.qualityLabel}】${c.outputItem.name}` : '';
           const shiftBit = c.shiftSummary ? `（${c.shiftSummary}）` : '';
           this.enqueueNotice({
-            id: `workdone:${c.id}:${Math.round(now.getTime() / 1000)}`,
+            id: `workdone:${c.id}:${randomUUID()}`,
             type: 'life.work_done',
             text: `刚下班收工了：「${c.label}」${gradeBit}，${earnBit}${outBit}${shiftBit}。此刻心情「${moodLabel}」，体感上${feelText}。主动开口跟对方聊聊这班活累不累、赚了多少，以及接下来打算去干嘛（口语化聊体验，不要报数值、不要念工具名）。`,
             trigger: 'flush',
@@ -8291,6 +8342,30 @@ export class LifeWorld implements World {
         }
       }
     }
+  }
+
+  private settleCompleted(r: AdvanceResult, now: Date): void {
+    if (r.choreSteps?.length) {
+      this.syncFarmReminderNags(now);
+      const expenses: Record<string, { source: string; payee: string; purpose: string }> = {
+        plant: { source: 'life_farm', payee: '种子摊', purpose: 'seed' },
+        fertilize: { source: 'life_farm_fertilize', payee: '农资站', purpose: 'fertilizer' },
+        buy: { source: 'life_ranch', payee: '农牧幼苗站', purpose: 'animal' },
+        feed: { source: 'life_ranch', payee: '牧场饲料', purpose: 'feed' },
+        special_feed: { source: 'life_ranch_special_feed', payee: '牧场精料站', purpose: 'special_feed' },
+      };
+      for (const step of r.choreSteps) {
+        if (step.op === 'harvest') this.mayorEncounter(step.coldChain ? 'cold' : 'harvest', this.state,step.at);
+        if (!step.paid) continue;
+        const { source, payee, purpose } = expenses[step.op]!;
+        appendLedgerV2(this.opts.dataDir, {
+          id: `chore-${step.op}-${step.at}-${step.targetId}`, ts: new Date(step.at).toISOString(),
+          kind: 'expense', amount: step.paid, source, payee, note: `${payee} · ${step.label}`,
+          account: 'own', ownDelta: -step.paid, allowanceDelta: 0, category: 'farm_ranch', purpose,
+        });
+      }
+    }
+    this.settleTasks((r.completed ?? []).filter(c => c.kind !== 'work'), now);
     const rentTotal = (r.rentPaidOwn ?? 0) + (r.rentPaidAllowance ?? 0);
     if (rentTotal > 0) {
       const daysTag = (r.rentDays ?? 1) > 1 ? `（补缴 ${r.rentDays} 天）` : '';
@@ -8422,9 +8497,12 @@ export class LifeWorld implements World {
     const q = this.state.pendingNotices ?? [];
     if (!q.length) return;
     for (const n of [...q]) {
-      if (this.hasAttempt('notice', n.id)) continue;
+      if (this.hasAttempt('notice', n.id) || !this.state.pendingNotices?.some(item => item.id === n.id)) continue;
       const attempt = this.newAttempt('notice', { noticeId: n.id });
-      await this.push(n.type, n.text, n.trigger, { attempt });
+      if (n.type === 'life.work_done' || n.type === 'life.career_academy') {
+        // 宿主可能在接收回执时重入查询，不能让 settleFlight 等待自己的完成。
+        void this.push(n.type, n.text, n.trigger, { attempt, senderKey: n.id, tags: ['snapshot'] });
+      } else await this.push(n.type, n.text, n.trigger, { attempt });
       if (generation !== this.stateGeneration) return;
       /* 无论接受还是拒绝都不在这里摘除；只有 delivered 回执能出队。 */
     }
@@ -8553,22 +8631,6 @@ export class LifeWorld implements World {
         allowanceDelta: 0,
         category: 'stall',
         purpose: 'stall_buyback',
-      });
-    }
-    for (const cb of r.cycleBonuses ?? []) {
-      appendLedgerV2(this.opts.dataDir, {
-        id: `cycle-${cb.groupKey}-${now.getTime().toString(36)}`,
-        ts: now.toISOString(),
-        kind: 'income',
-        amount: cb.bonus,
-        source: 'job_cycle_bonus',
-        payee: '同业绩效奖金',
-        note: `${cb.windowDays}天满${cb.shiftsDone}班周期奖金（${cb.groupKey}）`,
-        account: 'own',
-        ownDelta: cb.bonus,
-        allowanceDelta: 0,
-        category: 'work',
-        purpose: 'job_cycle_bonus',
       });
     }
     if (now.getDate() === 1) {
@@ -9544,8 +9606,6 @@ export class LifeWorld implements World {
     this.lastTickAt = Date.now();
     const dlcSyncChanged = syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed;
     if (dlcSyncChanged) this.stateSaveDirty = true;
-    const careerWork = this.cfg.dlcCareerAcademyEnabled ? careerWorkWindow(this.state.dlcCareer) : undefined;
-    this.syncDlcCareerAt(now);
     if (!opts?.skipShopSync && (dlcSyncChanged || this.state.dlcEstate?.shop?.pendingSyncStatus)) {
       const { signal } = this.shopStatusLifetime;
       await this.syncShopStatusToHub(now, generation);
@@ -9585,8 +9645,7 @@ export class LifeWorld implements World {
       this.pendingAwayMs,
       Number.isFinite(preUpdatedMsTool) ? Math.max(0, now.getTime() - preUpdatedMsTool) : 0,
     );
-    const r = advance(this.state, now, {
-      careerWork,
+    const r = this.advanceWithWork(now, {
       phase: this.effectiveJourneyPhase(this.journey),
       inTrip: this.inJourneyTrip(this.journey),
       strictHome: this.isStrictlyAtHome(this.journey),
@@ -15931,7 +15990,12 @@ export class LifeWorld implements World {
         if (buying && this.purchaseBusy) return { text: '上一笔购买尚未完成，请稍后再试。' };
         if (buying) this.purchaseBusy = true;
         let out;
-        try { out = await t.handler(args, ctx); } finally { if (buying) this.purchaseBusy = false; }
+        try {
+          out = await t.handler(args, ctx);
+        } catch (e) {
+          if (e instanceof WorkSaveError) return { ok: false, errorCode: 'SAVE_FAILED', text: e.message };
+          throw e;
+        } finally { if (buying) this.purchaseBusy = false; }
         if (!this.useSleepPrefix() && out && typeof out === 'object') {
           /*
            * 不只擦 `text`：拒绝语大多走 `reason`，面板与事件里还有 `message` / `hint`。
@@ -16296,6 +16360,10 @@ export class LifeWorld implements World {
         await this.settleBeforeTool(now);
         const generation = this.stateGeneration;
         // 工具前结算可能已完工、遇到资源缺口或累垮入睡，不能把取消转给下一项活动。
+        if (kindId === 'cancel' && cancelling !== this.state.activity
+          && (cancelling?.kind === 'work' || this.state.activity?.kind === 'work')) {
+          return { text: '原班次已变化，请核对最新工单和余额。' };
+        }
         if (cancelling && cancelling !== this.state.activity) {
           if (cancelling.farmChore) return { text: choreSummary(cancelling.farmChore) };
           if (cancelling.pendingCraft) return { text: '制作已经完工，成品已入仓。' };
@@ -16318,6 +16386,7 @@ export class LifeWorld implements World {
           if (!guard.ok) return { text: guard.reason };
           if (guard.idle) actSpendReservation = { reservationId: guard.reservationId, originDateKey: guard.dateKey };
         }
+        const beforeWork = cancelling?.kind === 'work' ? structuredClone(this.state) : null;
         const r = applyAct(this.state, kindId, now, {
           phase: effActPhase,
           strictHome: this.isStrictlyAtHome(j),
@@ -16349,7 +16418,7 @@ export class LifeWorld implements World {
         if (actSpendReservation && this.state.activity?.curiosityReservationId !== actSpendReservation.reservationId) {
           this.releaseAutonomousReservation(actSpendReservation.reservationId, now);
         }
-        if (r.advanced && r.advanced.hours > 0) {
+        if (!beforeWork && r.advanced && r.advanced.hours > 0) {
           await this.settleAdvanceEffects(r.advanced, now, generation);
           if (generation !== this.stateGeneration) return { text: '生活档案刚刚被清理，这次动作的旧结算已取消，请重新操作。' };
         }
@@ -16387,7 +16456,7 @@ export class LifeWorld implements World {
           });
         }
         if (r.workEarned && r.workEarned > 0) {
-          appendLedger(this.opts.dataDir, {
+          this.queueWorkLedger(this.state, {
             id: `work-early-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
             kind: 'income',
@@ -16397,7 +16466,7 @@ export class LifeWorld implements World {
             note: `${r.interruptedLabel ?? '出工'}（早退）`,
           });
           if (r.loanGarnished && r.loanGarnished.deductedTotal > 0) {
-            appendLedger(this.opts.dataDir, {
+            this.queueWorkLedger(this.state, {
               id: `loan-garnish-early-${now.getTime().toString(36)}`,
               ts: now.toISOString(),
               kind: 'expense',
@@ -16443,18 +16512,28 @@ export class LifeWorld implements World {
               purpose: 'cert_refund',
             });
           } else {
-            appendLedger(this.opts.dataDir, {
+            const refund = {
               id: `work-mat-refund-${now.getTime().toString(36)}`,
               ts: now.toISOString(),
-              kind: 'income',
+              kind: 'income' as const,
               amount: r.workRefunded,
               source: 'life_work',
               payee: '误接退回',
               note: `${r.interruptedLabel ?? '出工'}5分钟内取消退回垫资`,
-            });
+            };
+            if (beforeWork) this.queueWorkLedger(this.state, refund);
+            else appendLedger(this.opts.dataDir, refund);
           }
         }
-        try { this.persistState(this.state); } catch { /* 下一跳会再存 */ }
+        if (beforeWork) {
+          this.saveWork(beforeWork);
+          if (r.advanced && r.advanced.hours > 0) {
+            await this.settleAdvanceEffects(r.advanced, now, generation);
+            if (generation !== this.stateGeneration) return { text: '生活档案刚刚被清理，请重新操作。' };
+          }
+        } else {
+          try { this.persistState(this.state); } catch { /* 下一跳会再存 */ }
+        }
         this.emitLifeBroadcast(now);
 
         if (kindId === 'sleep') {
@@ -16642,6 +16721,7 @@ export class LifeWorld implements World {
           workSpendGuard = this.guardAutonomousSpend(workQuote.materialPaid!, now, 'work_material', { opKey: workSpendKey });
           if (!workSpendGuard.ok) return { text: workSpendGuard.reason };
         }
+        const beforeWork = structuredClone(this.state);
         const r = applyWork(this.state, resolvedWhat, now, phase, workOpts.streetMods, city, allJobs, workOpts.strictHome, workOpts.wakeHm, buffs);
         if (!r.ok) {
           try { this.persistState(this.state); } catch { /* ignore */ }
@@ -16672,7 +16752,7 @@ export class LifeWorld implements World {
         }
 
         if (r.materialPaid && r.materialPaid > 0) {
-          appendLedger(this.opts.dataDir, {
+          this.queueWorkLedger(this.state, {
             id: `work-mat-${now.getTime().toString(36)}`,
             ts: now.toISOString(),
             kind: 'expense',
@@ -16682,7 +16762,7 @@ export class LifeWorld implements World {
             note: `${this.state.job.what || '出工'}材料成本`,
           });
         }
-        try { this.persistState(this.state); } catch { /* 下一跳会再存 */ }
+        this.saveWork(beforeWork);
         this.emitLifeBroadcast(now);
 
         if (r.started && this.state.activity) {
@@ -27670,8 +27750,13 @@ export class LifeWorld implements World {
         if (action === 'exam' && !['junior', 'mid', 'senior'].includes(level)) return invalid('level 用 junior / mid / senior，另传 major。');
         // 工具前置结算可能刚好收工。只读本次请求开始时那张单的回执，绝不重发工资。
         const startingShift = action === 'end_shift' ? this.state.dlcCareer?.activeShift : null;
-        const dueId = startingShift?.phase === 'working' && startingShift.baseEndsAtMs <= now.getTime()
-          ? startingShift.shiftInstanceId : undefined;
+        const shiftIdAtStart = startingShift?.shiftInstanceId;
+        const phaseAtStart = startingShift?.phase;
+        const dueAt = phaseAtStart === 'working' ? startingShift?.baseEndsAtMs
+          : phaseAtStart === 'overtime' ? startingShift?.overtimeEndsAtMs : undefined;
+        const dueId = dueAt != null && dueAt <= now.getTime() ? shiftIdAtStart : undefined;
+        if (shiftIdAtStart && this.endingShifts.has(shiftIdAtStart)) return invalid('该工单正在结算。');
+        if (shiftIdAtStart) this.endingShifts.add(shiftIdAtStart);
         const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
           const opts = { ...this.careerOptions(), rng: this.opts.rnd };
           const callCareer = (target: LifeState, useOpts: typeof opts) => {
@@ -27680,9 +27765,15 @@ export class LifeWorld implements World {
             if (action === 'overtime') return startCareerOvertime(target, minutes, now, useOpts);
             if (action === 'end_shift') {
               const done = dueId && target.dlcCareer?.history.find(h => h.id === dueId && h.endMode === 'finish');
-              if (!done || !done.wage) return endCareerShift(target, mode === 'cancel' ? 'cancel' : 'finish', now, useOpts);
+              const active = target.dlcCareer?.activeShift;
+              if (!done || !done.wage) {
+                if (active?.shiftInstanceId !== shiftIdAtStart || active?.phase !== phaseAtStart) {
+                  return { ok: false, reason: '原班次已变化，请核对最新工单。' } as CareerActionResult;
+                }
+                return endCareerShift(target, mode === 'cancel' ? 'cancel' : 'finish', now, useOpts);
+              }
               const receipt = `「${done.shiftName}」已完工，${careerWageText(done)}`;
-              if (target.dlcCareer?.activeShift?.shiftInstanceId !== dueId) return { ok: true, text: receipt } as CareerActionResult;
+              if (active?.shiftInstanceId !== dueId || active?.phase !== 'duty_break') return { ok: true, text: receipt } as CareerActionResult;
               const result = endCareerShift(target, 'finish', now, useOpts);
               return { ...result, text: receipt + result.text };
             }
@@ -27718,9 +27809,11 @@ export class LifeWorld implements World {
               ?.some((e) => e && e.kind === 'income' && e.purpose === 'career_material_refund' && Number(e.amount) > 0);
             if (refunded) refundCuriositySpendOp(draft as unknown as CuriositySpendStateSlice, shiftOpKeyBefore);
           }
-          return { ...res, errorCode: res.ok ? undefined : 'CAREER_REJECTED', text: res.ok ? res.text : res.reason, ledger: res.ledger as CareerLedger[] | undefined };
-        });
-        if (out.ok) for (const entry of out.ledger ?? []) this.appendCareerLedger(entry, now);
+          const ledger = res.ledger as CareerLedger[] | undefined;
+          if (res.ok) for (const entry of ledger ?? []) this.queueCareerLedger(draft, entry, now);
+          return { ...res, errorCode: res.ok ? undefined : 'CAREER_REJECTED', text: res.ok ? res.text : res.reason, ledger };
+        }).finally(() => { if (shiftIdAtStart) this.endingShifts.delete(shiftIdAtStart); });
+        if (out.errorCode === 'SAVE_FAILED') return { ok: false, errorCode: out.errorCode, text: new WorkSaveError().message };
         if (out.ok) this.pushCareerAcademyDeferred(now);
         const { ledger, paid, name, ...rest } = out;
         const hint = rest.ok ? '' : '用 life_career(action="board") 核对考场 major/level、工单 shiftId、工具编号数组 tools 或兼职 offerId。';

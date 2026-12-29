@@ -1455,7 +1455,7 @@ export interface SickCareRecord {
 
 export interface PendingNotice {
   id: string;
-  type: 'life.sick' | 'life.recovered' | 'life.low';
+  type: 'life.sick' | 'life.recovered' | 'life.low' | 'life.work_done' | 'life.career_academy';
   text: string;
   trigger: 'flush' | 'debounce';
 }
@@ -3246,7 +3246,8 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       return Boolean(
         o && typeof o === 'object'
         && typeof o.id === 'string' && o.id.length > 0
-        && (o.type === 'life.sick' || o.type === 'life.recovered' || o.type === 'life.low')
+        && (o.type === 'life.sick' || o.type === 'life.recovered' || o.type === 'life.low'
+          || o.type === 'life.work_done' || o.type === 'life.career_academy')
         && typeof o.text === 'string' && o.text.length > 0
         && (o.trigger === 'flush' || o.trigger === 'debounce')
       );
