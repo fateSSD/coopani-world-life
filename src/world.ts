@@ -309,6 +309,8 @@ import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, freshH
 import { normNoticeBoard, pushNotice } from './notice-board.ts';
 import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, findPublicTown, samePublicTown,
   confirmsPublicTown, type PublicTown, type Visit, type Heritage } from './heritage.ts';
+import { parseExchanges, inDirectory, exchangeView, exchangeDigest, exchangeScene, specialtyMatch, usedSpecialty,
+  type Exchanges } from './exchanges.ts';
 import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
@@ -3768,12 +3770,15 @@ export class LifeWorld implements World {
   private heritageWatermarks = new Map<string,number>();
   // 失鲜、断线、关停再开或手动刷新都不是一次新抵达。仅在本机记住连续停驻的归属。
   private visitPin?: {key:string; town:PublicTown};
+  private exchangeMarks = new Map<string,{revision:number; time:number; digest:string; edge:number; expires:number}>();
   private historySeq = 0;
   private historyRead?: {revision:string; before:string; seq:number; promise:ReturnType<LifeWorld['fetchOlderHeritage']>};
   private heritagePoll?: {
     owner:string; auth:HubAuthRecord; token:string; generation:number; townId:string; townName:string; visitor:boolean;
     visit?:Visit; visitKey?:string; binding?:PublicTown;
     polled:number; synced:number; head?:Heritage; revision:string; cursors:Set<string>;
+    exchange?:{data:Exchanges; checked:number; until:number};
+    exchangeRead?:Promise<void>; exchangeAfter?:number; exchangeRetry?:number; readingHead?:boolean;
     news:ReturnType<typeof heritageNews>;
   };
 
@@ -3810,14 +3815,88 @@ export class LifeWorld implements World {
     if (current?.head && (now.getTime()<current.synced || now.getTime()-current.synced>=2*MAYOR_REFRESH_MS)) {
       this.clearHeritage(current);
     }
+    if (current?.exchange && (now.getTime()>=current.exchange.until || now.getTime()<current.exchange.checked)) {
+      current.exchange=undefined;
+    }
     return current;
   }
 
   private clearHeritage(p:NonNullable<typeof this.heritagePoll>) {
+    this.clearExchange(p);
     p.head=undefined;
     p.cursors.clear();
     p.news=[];
     p.revision='';
+  }
+
+  private clearExchange(p:NonNullable<typeof this.heritagePoll>) {
+    p.exchange=undefined;
+    p.exchangeRead=undefined;
+    p.exchangeAfter=0;
+  }
+
+  /** 不从已有旅程或同名查询推断友城。只在当次首页、身份与完整目录都有效时接受整份投影。 */
+  private async syncExchanges(force=false) {
+    const now=this.now(), at=now.getTime(), p=this.heritageCache(now), h=p?.head, feed=this.mayorFeed();
+    if (!p || !h?.townInstanceId || p.readingHead || !feed?.me || !feed.board || feed.failure ||
+      h.townName!==p.townName || (p.visitor ? !p.binding?.journeyCityId || !confirmsPublicTown(p.binding,h)
+        : feed.me.townName!==p.townName || feed.board.townName!==p.townName)) {
+      if (p) this.clearExchange(p);
+      return;
+    }
+    if (p.exchangeRead) return p.exchangeRead;
+    if (at<(p.exchangeRetry??0) || !force && at<(p.exchangeAfter??0)) return;
+    const url=p.auth.hubUrl, seq=this.mayorSeq;
+    const current=()=>p===this.heritageCache(this.now()) && p.head===h && p.exchangeRead===read && seq===this.mayorSeq;
+    p.exchange=undefined;
+    const read:Promise<void>=(async()=>{
+      const options={strictEnvelope:true,timeoutMs:4000,redirect:'error' as const};
+      const result=await hubRequest(url,'/v1/towns/'+encodeURIComponent(h.townId)+'/exchanges',options);
+      if (!current()) return;
+      p.exchangeAfter=at+30_000;
+      if (!result.ok) {
+        if (result.status===429) p.exchangeRetry=this.now().getTime()+1000*Math.max(1,result.retryAfter??60);
+        if (result.status===404) p.exchangeAfter=at+MAYOR_REFRESH_MS;
+        return;
+      }
+      const x=parseExchanges(result.data,h);
+      if (!x) return;
+      // 同毫秒可撤展。即使其后的目录失败，也不能再采用已被新版本取代的投影。
+      const key=url+'|'+x.town.townInstanceId, previous=this.exchangeMarks.get(key);
+      const digest=createHash('sha256').update(JSON.stringify([x.town,x.friendships])).digest('hex');
+      if (previous && (previous.time>x.serverNowMs || previous.revision>x.revision ||
+        at>=previous.expires && x.serverNowMs<previous.edge ||
+        previous.revision===x.revision && previous.digest!==digest)) return;
+      // 在节点前重复收到同一份快照，不延长它的有效期。
+      const expires=Math.min(at+(x.nextMs-x.serverNowMs),
+        previous?.edge===x.nextMs ? previous.expires : Infinity);
+      this.exchangeMarks.delete(key);
+      this.exchangeMarks.set(key,{revision:x.revision,time:x.serverNowMs,digest,edge:x.nextMs,expires});
+      if (this.exchangeMarks.size>32) this.exchangeMarks.delete(this.exchangeMarks.keys().next().value!);
+      if (!x.friendships.length) {
+        p.exchangeAfter=at+MAYOR_REFRESH_MS;
+        return;
+      }
+      const directory=await hubRequest<{towns:PublicTown[]}>(url,'/v1/towns',options);
+      if (!current()) return;
+      if (!directory.ok || !directory.data) {
+        if (directory.status===429) p.exchangeRetry=this.now().getTime()+1000*Math.max(1,directory.retryAfter??60);
+        return;
+      }
+      const rows=directory.data.towns;
+      if (p.visit && !samePublicTown(findPublicTown(rows,p.visit),p.binding)) {
+        this.clearHeritage(p);
+        return;
+      }
+      if (!inDirectory(x,rows)) return;
+      const until=Math.min(at+60_000,expires);
+      const end=this.now().getTime();
+      if (end<at || end>=until) return;
+      p.exchangeAfter=until;
+      p.exchange={data:x,checked:at,until};
+    })();
+    p.exchangeRead=read;
+    try { await read } finally { if (p.exchangeRead===read) p.exchangeRead=undefined }
   }
 
   private async readHeritage(url:string,townId:string,before?:string) {
@@ -3837,6 +3916,8 @@ export class LifeWorld implements World {
   private async readTownList(url:string) {
     const p=this.heritagePoll, seq=this.heritageSeq;
     const result=await hubListTowns(url);
+    if (p && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
+      (!result.ok || p.exchange && !inDirectory(p.exchange.data,result.towns))) this.clearExchange(p);
     if (p?.visit && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
       (!result.ok || p.binding && !samePublicTown(findPublicTown(result.towns,p.visit),p.binding))) {
       this.heritagePoll=undefined;
@@ -3854,7 +3935,8 @@ export class LifeWorld implements World {
     const pin=this.visitPin?.key===p.visitKey ? this.visitPin?.town : undefined;
     if (pin) {
       if (pin.id!==start.id && (pin.journeyCityId || !start.journeyCityId)) return;
-      if (pin.id===start.id && (start.metaVersion<pin.metaVersion ||
+      if (pin.id===start.id && (pin.townInstanceId && start.townInstanceId && pin.townInstanceId!==start.townInstanceId ||
+        start.metaVersion<pin.metaVersion ||
         start.metaVersion===pin.metaVersion && start.name!==pin.name || pin.journeyCityId && !start.journeyCityId)) return;
     }
     if (!samePublicTown(start,p.binding)) {
@@ -3865,7 +3947,8 @@ export class LifeWorld implements World {
       p.townName=start.name;
     }
     // 首次读途中若被换名，也不能在下次强刷时把同一地理点交给接替的同名城。
-    const town={id:start.id,name:start.name,metaVersion:start.metaVersion,journeyCityId:start.journeyCityId};
+    const town={id:start.id,name:start.name,metaVersion:start.metaVersion,journeyCityId:start.journeyCityId,
+      townInstanceId:start.townInstanceId??(pin?.id===start.id?pin.townInstanceId:undefined)};
     if (!pin) this.visitPin={key:p.visitKey!,town};
     const h=await this.readHeritage(url,start.id,before);
     if (!current() || !h || !confirmsPublicTown(start,h)) return;
@@ -3880,10 +3963,16 @@ export class LifeWorld implements World {
     if (!p) return;
     const due=p.head?.facilities.find(x=>x.status==='building');
     const dueAt=due && p.head ? p.synced+due.completesAtMs-p.head.serverNowMs : 0;
-    if (!force && at>=p.polled && at-p.polled<MAYOR_REFRESH_MS && !(p.polled<dueAt && at>=dueAt)) return;
+    if (!force && at>=p.polled && at-p.polled<MAYOR_REFRESH_MS && !(p.polled<dueAt && at>=dueAt)) {
+      await this.syncExchanges();
+      return;
+    }
     const seq=++this.heritageSeq, mayorSeq=this.mayorSeq;
     p.polled=at;
+    this.clearExchange(p);
+    p.readingHead=true;
     const head=await this.scopedHeritage(p,seq);
+    if (seq===this.heritageSeq) p.readingHead=false;
     if (seq!==this.heritageSeq || mayorSeq!==this.mayorSeq || this.heritageCache(this.now())!==p) return;
     const key=p.auth.hubUrl+'|'+p.townId;
     if (!head || head.serverNowMs<(this.heritageWatermarks.get(key)??0)) {
@@ -3908,6 +3997,7 @@ export class LifeWorld implements World {
       this.invalidateTreasury(head.serverNowMs);
       await this.refreshTreasury();
     }
+    if (seq===this.heritageSeq && mayorSeq===this.mayorSeq && this.heritageCache(this.now())===p) await this.syncExchanges(true);
   }
 
   private async olderHeritage(args:unknown) {
@@ -3934,7 +4024,8 @@ export class LifeWorld implements World {
       return {ok:false};
     }
     // 历史请求也携带实时摘要。发生变化时只让无游标的读取更新首页，不续期旧展品。
-    const summary=(h:Heritage)=>JSON.stringify([h.facilities,h.exhibits,h.currentTermNo,h.culture]);
+    const summary=(h:Heritage)=>JSON.stringify([h.townInstanceId,h.townMetaVersion,h.townName,h.journeyCityId,
+      h.facilities,h.exhibits,h.currentTermNo,h.culture]);
     if (summary(page)!==summary(p.head)) {
       if (!p.visitor && JSON.stringify(page.facilities)!==JSON.stringify(p.head.facilities)) {
         this.invalidateTreasury(page.serverNowMs);
@@ -3957,6 +4048,7 @@ export class LifeWorld implements World {
       ? '停驻地 '+p.visit.cityName+' · 城镇 '+p.townName
       : p.townName+' · 仅同名，未确认停驻地' : undefined;
     return {townId:p.townId,townName:p.townName,visitor:p.visitor,visitLabel,revision:p.revision,
+      exchange:p.exchange && {friends:exchangeView(p.exchange.data),validForMs:p.exchange.until-now.getTime()},
       validForMs:2*MAYOR_REFRESH_MS-(now.getTime()-p.synced),...heritageView(p.head)};
   }
 
@@ -3964,10 +4056,25 @@ export class LifeWorld implements World {
     const h=this.heritagePanel(now,j);
     if (!h) return '';
     const projects=h.projects.map(p=>p.name+(p.completed?'已竣工':'在建，预计北京时间 '+p.date+' 竣工，待确认'));
-    return '【'+(h.visitLabel??h.townName+' · 城镇记录')+'】'+[...projects,h.culture,quoteText(h.basis)].join(' · ');
+    const x=this.heritagePoll?.exchange?.data;
+    return '【'+(h.visitLabel??h.townName+' · 城镇记录')+'】'+[...projects,h.culture,quoteText(h.basis)].join(' · ')
+      +(x?'\n'+exchangeDigest(x):'');
   }
 
-  private localFacilityScene(action:string) {
+  private async exchangeUse(used:NonNullable<ReturnType<typeof applyUseSpecialty>['used']>) {
+    const p=this.heritageCache(this.now());
+    if (!p?.exchange || p.visitor || !p.exchange.data.friendships.some(f=>f.programs.some(q=>
+      q.kind==='specialty' && q.status==='active' && q.stops.some(s=>specialtyMatch(s.source,s.town)?.id===used.catalogId)))) return '';
+    // 使用已经成功并保存。匿名取整份目录，不报送背包、使用记录或所在城。
+    const catalog=await hubRequest<{items:HubCatalogItem[]}>(p.auth.hubUrl,'/v1/core/catalog/snapshot?ext=life',
+      {strictEnvelope:true,timeoutMs:4000,redirect:'error'});
+    if (!catalog.ok || !catalog.data || this.heritageCache(this.now())!==p) return '';
+    await this.syncExchanges(true);
+    if (this.heritageCache(this.now())!==p || !p.exchange) return '';
+    return usedSpecialty(p.exchange.data,catalog.data.items,used);
+  }
+
+  private localFacilityScene(action:string, includeExchange=false) {
     const now=this.now(), j=readJourney(this.opts.dataDir,now), p=this.heritageCache(now,j);
     if (!p?.head || p.visitor || isAsleep(this.state,now)) return '';
     const hm=herLocalMoment(j,now);
@@ -3976,7 +4083,8 @@ export class LifeWorld implements World {
     const weather=this.activeExternalWeatherOverride(this.weatherCityName(j));
     const rain=weather?.sky==='小雨' && !!this.externalWeather && !this.externalWeather.forecastOnly && this.externalWeather.fetchedAt<=Date.now()
       && !this.externalWeatherError && /^(?:小?毛毛|细|小|中|大|暴|强|强阵|阵|雷阵|冻|强冻|冻毛毛|大暴|特大暴)?雨(?:伴冰雹)?$/.test(weather.rawWeather??'');
-    return facilityScene(p.head,action,{festivalNight,rain});
+    return facilityScene(p.head,action,{festivalNight,rain})+
+      (includeExchange && p.exchange?exchangeScene(p.exchange.data,action,{festivalNight,rain}):'');
   }
 
   /** 不能让成交前发出的慢响应恢复已使用的券与旧余次。 */
@@ -16119,7 +16227,9 @@ export class LifeWorld implements World {
           { extraFurniture: wsCat.furniture, strictHome: this.isStrictlyAtHome(j) },
         );
         if (j.upcomingTripDays === 0) void this.offerWindow('pre_trip');
-        return { text: this.withStreetAdDigest([this.mayorDigest(now),this.heritageDigest(now,j),this.statusText(s, j, now)].filter(Boolean).join('\n'), now) };
+        await this.syncExchanges(true);
+        const checked=this.now();
+        return { text: this.withStreetAdDigest([this.mayorDigest(now),this.heritageDigest(checked,readJourney(this.opts.dataDir,checked)),this.statusText(s, j, now)].filter(Boolean).join('\n'), now) };
       },
     };
   }
@@ -16349,10 +16459,13 @@ export class LifeWorld implements World {
           const at = new Date(Date.parse(this.state.activity.until));
           const endHm = fmtHm(at, j);
           const mins = r.minutes ?? kind?.minutes ?? 0;
+          const activity=this.state.activity;
+          const local=['study','pond','museum','karaoke'].includes(kindId) && !this.heritagePoll?.visitor;
+          if (local) await this.syncExchanges(true);
           return {
             text: `开始「${kind?.label ?? kindId}」${r.dish ? `（${r.dish}）` : ''}了，预计需要 ${mins} 分钟（大约 ${endHm} 做完）。`
               + '这段时间五维和花销会慢慢结算；有急事可以用 `cancel` 中途停下，但钱不退还会扫兴。'
-              + (this.state.activity.id===kindId ? this.localFacilityScene(kindId) : ''),
+              + (this.state.activity===activity && activity.id===kindId ? this.localFacilityScene(kindId,local) : ''),
           };
         }
 
@@ -21837,7 +21950,7 @@ export class LifeWorld implements World {
           this.emitLifeBroadcast(now);
           const fxTxt = ur.appliedParts?.length ? `（${ur.appliedParts.join('、')}）` : '';
           const leftTxt = (ur.remainingCharges ?? 0) > 0 ? `，还剩 ${ur.remainingCharges} 次` : '，这份刚好用完了';
-          return { text: `享用了手头的特产「${ur.name}」${fxTxt}${leftTxt}。` };
+          return { text: `享用了手头的特产「${ur.name}」${fxTxt}${leftTxt}。`+(ur.used?await this.exchangeUse(ur.used):'') };
         }
 
         if (j.installed && j.phase === 'traveling') {
@@ -32403,6 +32516,7 @@ export class LifeWorld implements World {
       if (this.hasRemoteServer()) {
         await this.refreshTownInfo(this.stateGeneration, { minIntervalMs: 30_000 });
       }
+      if (panelNorm==='now') await this.syncExchanges();
       return this.panelSnapshot(this.now());
     }
 

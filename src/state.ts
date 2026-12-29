@@ -1400,6 +1400,8 @@ export interface LifeState {
 
 export interface SpecialtyBagItem {
   unverifiedBatch?: boolean;
+  /** 旧档按名补出的目录编号只供原有功能兼容，不作跨城来源证明。 */
+  inferredCatalog?: boolean;
   /** 单 22：实例/批次唯一键（不再等同目录 ID；合堆与否见五元组）。 */
   id: string;
   /** 单 22：稳定目录 ID（CITY_SPECIALTIES 的 526 条 id，如 jp_fukuoka_souv_1）；老存档缺省时按名回退推导。 */
@@ -3420,6 +3422,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         return {
           id: o.id,
           catalogId,
+          ...(o.inferredCatalog || !o.catalogId || o.catalogId!==catalogId ? { inferredCatalog:true } : {}),
           ...(unverified ? { unverifiedBatch: true } : {}),
           name: o.name,
           city,
@@ -10543,6 +10546,7 @@ export function listCabinetCandidates(
 
 export interface UseSpecialtyResult {
   ok: boolean;
+  used?: Pick<SpecialtyBagItem,'catalogId'|'name'|'city'>;
   reason?: string;
   name?: string;
   remainingCharges?: number;
@@ -10658,6 +10662,9 @@ export function applyUseSpecialty(
       name: itemName,
       remainingCharges,
       appliedParts: preview,
+      ...(hit && !hit.unverifiedBatch && !hit.inferredCatalog && spec && hit.catalogId===spec.id &&
+        hit.name===spec.name && hit.city===spec.city && hit.category===spec.category
+        ? {used:{catalogId:spec.id,name:spec.name,city:spec.city}} : {}),
       vitals: state.vitals,
       started: true,
       pending: true,
