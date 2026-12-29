@@ -12458,10 +12458,16 @@ export function applyEnrollCourse(
   domain: KnowledgeDomain | string,
   tier: CourseTier,
   now: Date,
+  opts?: { requestedWhileIdle: boolean },
 ): { ok: boolean; reason?: string; course?: CourseDef; paid: number; cash: number } {
   reconcileExternalCashMutation(state.money);
-  // 与上课一致：忙占期间（含 duty-break）不受理报班
-  if (isBusy(state, now)) return { ok: false, reason: busyRefusal(state, now, '报班'), paid: 0, cash: state.money.cash };
+  // 报名不占课时。仅允许空闲时已提交的报名与同时开工分别扣款，不放开上课、值守工间或事后报名。
+  const lease = activeBusyLease(state, now);
+  const concurrentStart = opts?.requestedWhileIdle && !isAsleep(state, now) && (
+    (!lease && state.activity?.kind === 'work')
+    || (!state.activity && lease?.kind === 'dlc_career_shift' && state.dlcCareer?.activeShift?.phase === 'working')
+  );
+  if (isBusy(state, now) && !concurrentStart) return { ok: false, reason: busyRefusal(state, now, '报班'), paid: 0, cash: state.money.cash };
   const nowMs = now.getTime();
   state.knowledgeSystem = normKnowledgeSystem(state.knowledgeSystem, state.knowledge, state.skills, nowMs);
   const resolved = resolveKnowledgeDomain(domain);

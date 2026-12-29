@@ -8128,6 +8128,7 @@ const panels = {
         let pulseCareer = () => {};
         const render = (d) => {
           if (!alive || !mountGuard.isActive() || !d) return;
+          if (d.errorCode === 'COURSE_SAVE_PENDING') return refreshFailed(d);
           // 核销前发出的列表可能在新面板之后才送达。
           if (d?.myShop?.shelfRevision < lastSnap?.myShop?.shelfRevision) return;
           festivalReader.capture();
@@ -10708,16 +10709,18 @@ const panels = {
           landOnKitchen = false;
         };
 
-        const refreshFailed = () => {
+        const refreshFailed = (error) => {
           if (!alive || !mountGuard.isActive()) return;
           msg.hidden = false;
-          msg.textContent = lastSnap ? '职业资料暂未同步，保留上次数据。' : '职业资料暂未载入。';
+          const pending = error?.errorCode === 'COURSE_SAVE_PENDING' || /工资仍待保存/.test(error?.message || '');
+          msg.textContent = pending ? '到点结算待保存，请稍后重新读取。'
+            : lastSnap ? '职业资料暂未同步，保留上次数据。' : '职业资料暂未载入。';
           const retry = el('button', 'lf-btn sm', '重新读取');
           retry.type = 'button';
           retry.addEventListener('click', () => {
             if (retry.disabled) return;
             retry.disabled = true;
-            ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(refreshFailed);
+            ctx.invoke('snapshot', pending ? [] : [{ passive: true }]).then(render).catch(refreshFailed);
           });
           msg.append(retry);
         };

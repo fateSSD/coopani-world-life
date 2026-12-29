@@ -1872,10 +1872,11 @@ export class LifeWorld implements World {
     } catch (e) {
       this.state = before;
       this.stateSaveDirty = true;
-      const course = before.activity?.courseAttend;
+      const course = courses.length ? before.activity?.courseAttend : undefined;
       this.log?.warn(`模拟鱼生：工作或课程存档失败，已回滚 ${(e as Error).message}`);
-      if (course) throw new CourseSavePending('「' + course.courseName + '」已报名、已开课，结课待保存。本次操作暂停，未确认扣次或学识变化。无需重新付费，请稍后用 ' + courseListCall + ' 重试结算。');
-      if (before.activity?.trainCourse) throw new CourseSavePending('培训结课待保存，未确认学习成果。无需重新付费，请稍后再查。');
+      if (course) throw new CourseSavePending('「' + course.courseName + '」已报名、已开课，结课待保存。本次操作暂停，未确认扣次或学识变化。'
+        + (before.dlcCareer?.activeShift ? '同批工资也待保存。' : '') + '无需重新付费，请稍后用 ' + courseListCall + ' 重试结算。');
+      if (courses.length && before.activity?.trainCourse) throw new CourseSavePending('培训结课待保存，未确认学习成果。无需重新付费，请稍后再查。');
       throw new WorkSaveError();
     }
     for (const notice of added) this.enqueueNotice(notice);
@@ -28756,6 +28757,7 @@ export class LifeWorld implements World {
 
   private async courseTool(args: Record<string, unknown>, kind: string, action: string) {
     const now = this.now();
+    const requestedWhileIdle = !isBusy(this.state, now);
     const expectedGeneration = this.stateGeneration;
     await this.settleBeforeTool(now);
     if (expectedGeneration !== this.stateGeneration) return { text: '档案刚刚清理，本次没有报名或上课。请重新查课。' };
@@ -28786,7 +28788,7 @@ export class LifeWorld implements World {
       if (active().some(c => c.courseId === course.id)) return { ok: false, text: '已经在读，不重复收费。' };
       const guard = this.guardAutonomousSpend(course.tuition, now, 'course_enroll');
       if (!guard.ok) return { ok: false, text: guard.reason };
-      const r = applyEnrollCourse(draft, course.domain, course.tier, now);
+      const r = applyEnrollCourse(draft, course.domain, course.tier, now, { requestedWhileIdle });
       if (!r.ok) return { ok: false, text: r.reason };
       if (guard.idle) guard.commit(draft);
       if (r.paid > 0) (draft.pendingCashLedger ??= []).push({
