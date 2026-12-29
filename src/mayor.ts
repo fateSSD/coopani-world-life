@@ -27,7 +27,7 @@ interface Board {
   notices: (NoticeBoardItem & { pinned: boolean; expiresAtMs: number })[];
   activeTheme: MayorEvent | null; scheduledTheme: MayorEvent | null;
   treasury: { presetId: string; status: string; availableBalance: number; treasuryTotal: number; escrowBalance: number };
-  ledger: { id: string; createdAtMs: number; summary: string; deltaTotal: number; deltaEscrow: number }[];
+  ledger: { id: string; createdAtMs: number; summary: string; deltaTotal: number; deltaEscrow: number; type?: string }[];
   honors: Honor[]; recaps: (MayorEvent & { summary: string })[];
 }
 interface Rights {
@@ -86,6 +86,12 @@ function honors(list: unknown, t: number, townName: string, personal: boolean): 
       citation: personal ? mayorText(h.citation, 24) : ''}));
 }
 
+const construction = new Map([
+  ['facility_escrow','建设预留 · 只冻结，尚未扣款'],
+  ['facility_settle','竣工实扣 · 从托管中支付'],
+  ['facility_refund','建设撤回 · 解冻归还可用额'],
+]);
+
 export function parseBoard(o: any, townId: string): Board | undefined {
   const h = head(o, townId);
   if (!h || ![o.notices, o.honors, o.recaps, o.ledger].every(Array.isArray)) return;
@@ -106,7 +112,8 @@ export function parseBoard(o: any, townId: string): Board | undefined {
       createdAtMs: n.createdAtMs, expiresAtMs: n.expiresAtMs }))
     .sort((a,b) => Number(b.pinned)-Number(a.pinned) || b.createdAtMs-a.createdAtMs).slice(0,10);
   const ledger = rows(o.ledger).filter(x => id(x.id) && recent(x.createdAtMs, t) && money(x.deltaTotal) && money(x.deltaEscrow) && mayorText(x.summary, 60))
-    .slice(0,10).map(({id,createdAtMs,summary,deltaTotal,deltaEscrow}) => ({id,createdAtMs,summary,deltaTotal,deltaEscrow}));
+    .slice(0,10).map(({id,createdAtMs,summary,deltaTotal,deltaEscrow,type}) =>
+      ({id,createdAtMs,summary,deltaTotal,deltaEscrow,...(construction.has(type)?{type}:{})}));
   const recaps = rows(o.recaps).flatMap(e => {
     const event = parseEvent(e,'ended',t);
     const summary = mayorText(e.summary, 360);
@@ -247,7 +254,7 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string, 
     slot:'ledger_asset_extra',readOnly:true,modId:'life.mayor',order:2,title:b!.townName+' · 镇库阳光账本',badgeText:'近 30 天',
     blocks:[{type:'note',text:preset+'档 · '+level+' · 可用 '+treasury.availableBalance+' 鲸 / 托管 '+treasury.escrowBalance+' 鲸 / 总额 '+treasury.treasuryTotal+' 鲸'},
       {type:'note',text:synced+' · 最近十笔以内，金额为鲸'+(reason ? ' · '+reason : '')},
-      ...rows.map(l => ({type:'note' as const,text:when(l.createdAtMs)+' '+l.summary+' · 总额变化 '+l.deltaTotal+' · 托管变化 '+l.deltaEscrow})),
+      ...rows.map(l => ({type:'note' as const,text:when(l.createdAtMs)+' '+(construction.get(l.type??'')??l.summary)+' · 总额变化 '+l.deltaTotal+' · 托管变化 '+l.deltaEscrow})),
       ...(!rows.length ? [{type:'note' as const,text:'近 30 天没有可展示的收支。'}] : [])],
   };
   const recaps = (b?.recaps ?? []).filter(e => recent(e.endAtMs,t)).map(e => ({name:eventName(e),time:when(e.endAtMs),summary:e.summary}));
@@ -270,7 +277,7 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string, 
 }
 
 
-export function mayorMessage(f: MayorFeed, now: number, day: string, pendingAd = false) {
+export function mayorMessage(f: MayorFeed, now: number, day: string, pendingAd = false, news: {key:string;text:string}[] = []) {
   const {t,fresh} = mayorTime(f,now);
   if (!fresh || now - f.lastPushMs < 15 * 60_000) return;
   const b = f.board!, me = f.me!;
@@ -320,6 +327,10 @@ export function mayorMessage(f: MayorFeed, now: number, day: string, pendingAd =
   if (me.newcomer && unseen('intro')) {
     keys.push('intro');
     facts.push('初来本城，零鲸也能逛市、散步。'+(!pendingAd && me.availableVoucher && me.availableVoucher.expiresAtMs > t ? '第一张黑板招牌有首贴券，抵扣上限 5 鲸。' : ''));
+  }
+  for (const item of news) if (unseen(item.key)) {
+    keys.push(item.key);
+    facts.push(item.text);
   }
   if (keys.length) return {keys,text:prefix+facts.join(' '),ambient:true,type:e ? e === a ? 'mayor_theme_active' : 'mayor_theme_preview' : 'mayor_notice_posted'};
 }

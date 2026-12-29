@@ -59,6 +59,10 @@ function expectedHubFiles(root, sha) {
   for (const required of ['app.js','index.js','routes/market.js','services/item-guides.js','services/item-guides-extra.js']) {
     assert.ok(files.includes(required), '锁定提交缺少 '+required+' 的源码');
   }
+  if (sha==='53bcd7bb82597a30b327884ea551791aee901967') {
+    assert.equal(files.length,45);
+    assert.ok(files.includes('services/town-heritage.js'));
+  }
   return files;
 }
 
@@ -483,6 +487,19 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
       writeFileSync(victim,original);
       rejectSet();
       unlinkSync(extra);
+
+      if (files.includes('services/town-heritage.js')) {
+        const heritage=join(dist,'services/town-heritage.js');
+        const content=readFileSync(heritage);
+        unlinkSync(heritage);
+        rejectSet();
+        writeFileSync(extra,content);
+        rejectSet();
+        unlinkSync(extra);
+        writeFileSync(heritage,original);
+        assertGateErrorCode(()=>rebuildAndCompareHubDist(cloneDir,envInfo.expectSha),'HUB_DIST_CONTENT_MISMATCH');
+        writeFileSync(heritage,content);
+      }
 
       const routePath = join(cloneDir, 'dist', 'routes', 'market.js');
       const origRoute = readFileSync(routePath);
