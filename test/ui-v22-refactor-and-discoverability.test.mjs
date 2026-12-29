@@ -385,9 +385,9 @@ test('UI-V2.2 5) 双侧可发现性：✨新玩法、下一站岁时、空态聚
     guideBtn.click();
     assert.equal(findOne(guideBtn, (n) => n.attrs?.['data-unread'] === '1'), null, '点开后消除红点');
     const gModal = findOne(nowRoot, (n) => n.attrs?.['data-feature-guide-modal'] === '1');
-    assert.ok(gModal && findAll(gModal, (n) => n.attrs?.['data-guide-jump']).length === 7);
+    assert.ok(gModal && findAll(gModal, (n) => n.attrs?.['data-guide-jump']).length === 6);
     assert.doesNotMatch(gModal.textContent, /职业学院/);
-    assert.ok(findOne(gModal, n => n.attrs?.['data-guide-jump'] === 'extensions:workshop' && n.attrs?.['data-guide-studio'] === 'blueprints'));
+    assert.match(gModal.textContent, /扩展 → 创意工坊 → 自创图纸/);
     assert.ok(findOne(gModal, n => n.attrs?.['data-guide-jump'] === 'extensions:library_rules'));
     assert.match(gModal.textContent, /对桌宠说/);
     findOne(gModal, (n) => n.attrs?.['data-guide-jump'] === 'home:move').click();

@@ -1762,11 +1762,8 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
   Object.freeze({
     id: 'blueprints',
     title: '自创图纸与私房膳谱',
-    desc: '扩展里的创意工坊可以保存六张图纸。先选材料与品质，再调功效，缺料也能保存。桌宠自行决定何时动手。',
+    desc: '在「扩展 → 创意工坊 → 自创图纸」可以保存六张图纸。先选材料与品质，再调功效，缺料也能保存。桌宠自行决定何时动手。',
     say: '对桌宠说「看看工坊里的图纸，哪一张想试试？」',
-    targetPanel: 'extensions',
-    targetSubTab: 'workshop',
-    targetStudioTab: 'blueprints',
   }),
   Object.freeze({
     id: 'career_matrix',
@@ -4801,7 +4798,7 @@ function createViewerModal(hostWrap) {
           const card = el('div', 'lf-guide-item');
           const hd = el('div', 'lf-guide-item-head');
           hd.append(el('strong', null, item.title));
-          if (typeof onNavigate === 'function') {
+          if (item.targetPanel && typeof onNavigate === 'function') {
             const goBtn = el('button', 'lf-btn sm', '去看看 →');
             goBtn.type = 'button';
             goBtn.setAttribute('data-guide-jump', `${item.targetPanel}:${item.targetSubTab}`);
@@ -11153,7 +11150,7 @@ const panels = {
         let modDraftDoc = null;
         let modCurCat = 'variation';
         let modCaptureKey = '';
-        let wsSubTab = navInit.studioTab === 'blueprints' ? 'blueprints' : 'installed';
+        let wsSubTab = 'installed';
         let wsCatFilter = 'all';
         let wsSearch = '';
         let wsBusy = false;
@@ -12257,10 +12254,7 @@ const panels = {
                   subTab = 'library';
                   libSubTab = 'library_rules';
                   organize.open = false;
-                } else if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) {
-                  subTab = targetSubTab;
-                  if (subTab === 'workshop' && targetStudioTab === 'blueprints') wsSubTab = 'blueprints';
-                }
+                } else if (PANEL_VALID_EXT_SUBS.has(targetSubTab)) subTab = targetSubTab;
                 if (lastState) render(lastState);
                 return;
               }

@@ -73,9 +73,14 @@ try {
         await page.screenshot({ path: join(out, `${tag}-${kind}.png`), fullPage: true });
       };
       await page.getByText('✨ 新玩法', { exact: true }).first().click();
-      await page.locator('[data-guide-jump="extensions:workshop"]').click();
-      assert.ok(await page.getByText('＋ 新建图纸', { exact: true }).isVisible());
+      assert.match(await dialog.innerText(), /扩展 → 创意工坊 → 自创图纸/);
+      assert.equal(await dialog.locator('[data-guide-jump]').count(), 6);
+      assert.equal(await dialog.locator('[data-guide-jump="extensions:library_rules"]').count(), 1);
+      assert.equal(await dialog.locator('.lf-guide-item').count(), 7);
+      await dialog.getByText('关闭 ✕').click();
+      await page.locator('[data-sub-tab="workshop"]').click();
       await page.locator('[data-sub-tab="blueprints"]').click();
+      assert.ok(await page.getByText('＋ 新建图纸', { exact: true }).isVisible());
       await page.locator('[data-help-drawer-trigger="ext_workshop"]').click();
       assert.match(await dialog.innerText(), /图纸/);
       await dialog.getByText('关闭 ✕').click();
