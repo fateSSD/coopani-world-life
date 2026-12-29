@@ -104,7 +104,84 @@ function mkWorld(dir, now, cfgPatch = {}) {
 
 /* ---------------------------------------------------------------- 1. 防通胀 8 档与 4 专业一致 ---------------------------------------------------------------- */
 
-test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦折半 + 研修证加法封顶 +12%；高强度期望 ¥750–820、臻品峰值 < ¥1,000；续班封顶；连打 6 天 0.90x', () => {
+// cfb4fe6 实际五档应发（分，次品到臻品），开工熟练和疲劳均为 0。
+// 次品率用千分数，质量工具按百分比调整后四档相对权重。表独立于被测报价、补足和实发。
+const capped = [18200, 57600, 78800, 88436, 98500];
+const intense3161 = {
+  plain:     { town: 1,   research: false, defect: 80, gross: [16250, 51750, 71000, 79700, 88750] },
+  town:      { town: 1.2, research: false, defect: 80, gross: [17875, 56625, 77500, 86980, 96875] },
+  research:  { town: 1,   research: true,  defect: 60, gross: [16900, 53700, 73600, 82612, 92000] },
+  cap:       { town: 1.2, research: true,  defect: 60, gross: capped },
+  stability: { town: 1.2, research: true,  defect: 50, gross: [18200, 57600, 78800, 87562, 96680], tool: 'stability-t2', cost: 800 },
+  quality:   { town: 1.2, research: true,  defect: 75, gross: capped, tool: 'quality-t2', cost: 800, tilt: 24 },
+  quality1:  { town: 1.2, research: true,  defect: 68, gross: capped, tool: 'quality-t1', cost: 470, tilt: 14 },
+};
+const grades = ['defect', 'qualified', 'good', 'fine', 'masterpiece'];
+const cents = value => Math.round(value * 100);
+const sum = values => values.reduce((a, b) => a + b, 0);
+
+function checkIntense(spec, key, N) {
+  const { town, research, tool, cost = 0, defect, tilt = 0, gross } = intense3161[key];
+  const weights = [10, 35, 35, 20].map((w, i) => w * (100 + (i < 2 ? -tilt : tilt)));
+  const mass = [defect * sum(weights), ...weights.map(w => (1000 - defect) * w)];
+  const ends = mass.map((_, i) => Math.round(N * sum(mass.slice(0, i + 1)) / sum(mass)));
+  const standard = gross[2], floor = Math.round(standard * 80 / 100);
+  const historical = gross.map(v => v - 3400);
+  const expected = gross.map(v => Math.max(v, floor) - 3400);
+  const weighted = (values, counts) => sum(values.map((v, i) => v * counts[i]));
+  const preview = Math.round(weighted(expected, mass) / sum(mass)) / 100;
+  const base = [16250, 48750, 65000, key === 'stability' ? 72020 : 72800, key === 'stability' ? 79625 : 81250];
+  const allowance = [0, 3000, 6000, 6900, 7500];
+  const hits = grades.map(() => 0), paid = [];
+  let total = 0;
+  for (let i = 0; i < N; i++) {
+    const s = mkState(5000, { [spec.id]: 'senior' });
+    if (research) s.dlcCareer.school.diplomas[spec.id] = ['research'];
+    if (tool) assert.ok(equipCareerTools(s, spec.id, [`tool-${spec.id}-${tool}`, CAREER_TOOL_BRIDGE.id], T0).ok);
+    assert.equal(s.money.ownCash, 5000 - cost);
+    const { started, notes, item } = runShift(s, spec.id, `${spec.id}-core-intense`, T0, () => (i + 0.5) / N,
+      { townPayMults: { [spec.townPayBuffKey]: town } });
+    const g = ends.findIndex(end => i < end);
+    assert.equal(item.grade, grades[g], `${spec.id}/${key}/${i}`);
+    hits[g]++;
+    if (!i) assert.ok(started.text.includes(`预计净得 ¥${preview}`), started.text);
+    assert.equal(Date.parse(started.until) - T0.getTime(), 510 * MIN);
+    assert.deepEqual([s.vitals.energy, s.dlcCareer.fatigue.byMajor[spec.id]], [60, 28]);
+    assert.deepEqual([started.paid, item.materialCost, item.cycleBonus, item.overtimePay], [34, 34, 0, 0]);
+    assert.deepEqual([cents(item.basePay), item.skillBonus, cents(item.allowance), cents(item.extraBonus)],
+      [base[g], 0, allowance[g], gross[g] - base[g] - allowance[g]]);
+    if (key === 'cap' || key === 'town') {
+      assert.ok(Math.abs(item.extraBonus - item.basePay * (key === 'cap' ? 0.12 : 0.1)) < 0.011);
+    }
+    const due = Math.max(gross[g], floor);
+    assert.deepEqual(item.wage, {
+      standard: standard / 100, guaranteed: floor / 100, performance: (Math.min(standard, due) - floor) / 100,
+      premium: Math.max(0, due - standard) / 100, gross: due / 100, topUp: (due - gross[g]) / 100,
+    });
+    assert.equal(notes[0].ledger.amount, due / 100);
+    assert.equal(item.netPay, (due - 3400) / 100);
+    assert.equal(cents(s.money.ownCash - (5000 - cost)), due - 3400);
+    assert.equal(s.money.allowanceCash, 5000);
+    paid[g] = cents(item.netPay);
+    total += paid[g];
+  }
+  // 原样本均为首班。先审计扣料后的真实累计，再对历史表和实付各摊入 200 / 5。
+  assert.deepEqual(hits, ends.map((end, i) => end - (ends[i - 1] ?? 0)));
+  assert.equal(total, weighted(expected, hits));
+  assert.equal(Math.max(...paid), Math.max(...historical), key + ' 保底不改变原臻品峰值');
+  for (const counts of [hits, mass]) {
+    const n = sum(counts), lower = (key === 'plain' ? 700 : 750) * 100 * n;
+    const old = weighted(historical, counts) + 4000 * n;
+    const actual = weighted(paid, counts) + 4000 * n;
+    assert.ok(old >= lower && old <= 82000 * n, key + ' 原工资均值 ' + old / (100 * n));
+    assert.equal(actual, weighted(expected, counts) + 4000 * n);
+    assert.ok(actual >= lower && actual >= old && actual - old <= 4100 * n,
+      `${key} 本地候选每班增加 ¥${(actual - old) / (100 * n)}，上限 ¥41`);
+  }
+  return { mean: total / (100 * N) + 40, peak: Math.max(...paid) / 100 };
+}
+
+test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦折半 + 研修证加法封顶 +12%；高强度原期望上限 ¥820、完班保底增量 ≤ ¥41、臻品峰值 < ¥1,000；续班封顶；连打 6 天 0.90x', () => {
   assert.doesNotMatch(ENGINE_SRC, /skillPayMultiplier\s*\(/, '执业结算绝不调用本体 skillPayMultiplier');
   const N = 1200;
   const expectations = [];
@@ -126,42 +203,12 @@ test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦�
         assert.equal(s.busyLease.kind, 'dlc_career_duty_break');
       } else assert.equal(s.busyLease, null);
     }
-    // 高强度核心：确定性扫 N 个随机点。期望净薪按「周期奖 /5 摊薄」计入；峰值（臻品单班）不计周期奖
-    const T = (axis, tier) => `tool-${spec.id}-${axis}-${tier}`;
-    const measure = (item) => item.netPay - item.cycleBonus + 200 / 5;
-    const sums = { plain: 0, town: 0, cap: 0, research: 0, stability: 0, quality: 0, quality1: 0 };
-    const peaks = { plain: 0, town: 0, cap: 0, research: 0, stability: 0, quality: 0, quality1: 0 };
-    const toolIds = { plain: [], stability: [T('stability', 't2')], quality: [T('quality', 't2')], quality1: [T('quality', 't1')] };
-    for (let i = 0; i < N; i += 1) {
-      const a = (i + 0.5) / N;
-      const sweep = (ids, town, diploma) => {
-        const st = mkState(5000, { [spec.id]: 'senior' });
-        if (diploma) st.dlcCareer.school.diplomas[spec.id] = ['research'];
-        if (ids.length) assert.equal(equipCareerTools(st, spec.id, [...ids, CAREER_TOOL_BRIDGE.id], T0).ok, true);
-        return runShift(st, spec.id, `${spec.id}-core-intense`, T0, () => a, { townPayMults: { [spec.townPayBuffKey]: town } }).item;
-      };
-      const runs = {
-        plain: sweep([], 1, false), town: sweep([], 1.2, false), research: sweep([], 1, true), cap: sweep([], 1.2, true),
-        stability: sweep(toolIds.stability, 1.2, true), quality: sweep(toolIds.quality, 1.2, true), quality1: sweep(toolIds.quality1, 1.2, true),
-      };
-      for (const [k, item] of Object.entries(runs)) {
-        sums[k] += measure(item);
-        peaks[k] = Math.max(peaks[k], item.netPay - item.cycleBonus);
-      }
-      // 城邦折半 + 研修证 +4% 合并后封顶 +12%，只加在基本班底薪上
-      assert.ok(Math.abs(runs.cap.extraBonus - runs.cap.basePay * 0.12) < 0.011, '城邦折半 + 研修证 +4% 合并后封顶 +12%');
-      assert.ok(Math.abs(runs.town.extraBonus - runs.town.basePay * 0.1) < 0.011, '城邦 1.20 折半为 +10%');
-    }
-    expectations.push(sums.plain / N);
-    const mean = (k) => sums[k] / N;
-    // 无城邦无毕业证时按审计给出的三张表实算约 ¥715，低于规格表的 ¥750（档 3–8 同样偏低 ¥7–35），这里只锁不失控
-    assert.ok(mean('plain') >= 700 && mean('plain') <= 820, `${spec.label}高强度期望净薪(plain) ${mean('plain').toFixed(1)}`);
-    for (const k of ['town', 'research', 'cap', 'stability', 'quality', 'quality1']) {
-      assert.ok(mean(k) >= 750 && mean(k) <= 820, `${spec.label}高强度期望净薪(${k}) ${mean(k).toFixed(1)} 应落 ¥750–820`);
-    }
-    // 质量工具按比例挪权重（不是加减绝对百分点），叠加 +12% 封顶后仍在 ¥750–820 防通胀锚内
-    for (const k of ['plain', 'town', 'research', 'cap', 'stability', 'quality', 'quality1']) {
-      assert.ok(peaks[k] < 1000, `${spec.label}高强度臻品峰值(${k}) ${peaks[k]} 必须 < ¥1,000`);
+    const peaks = {};
+    for (const key of Object.keys(intense3161)) {
+      const { mean, peak } = checkIntense(spec, key, N);
+      if (key === 'plain') expectations.push(mean);
+      peaks[key] = peak;
+      assert.ok(peak < 1000, `${spec.label}高强度臻品峰值(${key}) ${peak} 必须 < ¥1,000`);
     }
     assert.ok(peaks.stability <= peaks.cap && peaks.quality <= peaks.cap && peaks.quality1 <= peaks.cap, '稳定 / 质量进阶工具不抬高臻品峰值');
   }
@@ -177,16 +224,26 @@ test('DLC3-2.1 4 专业 32 档跑通；绝不叠乘本体薪酬倍率；城邦�
   assert.equal(p1.basePay, p0.basePay);
   assert.equal(p1.allowance, p0.allowance, '城邦加成不作用于完工津贴');
 
-  // 熟练工资单列，不改变品质底薪（本体薪酬倍率没有参与结算）
-  const lowSkill = mkState(5000, { craft: 'senior' });
-  const highSkill = mkState(5000, { craft: 'senior' });
-  highSkill.skills.craft = 100;
-  const trained = runShift(highSkill, 'craft', 'craft-core-normal').item;
-  const beginner = runShift(lowSkill, 'craft', 'craft-core-normal').item;
-  assert.equal(trained.basePay, beginner.basePay);
-  assert.equal(beginner.skillBonus, 0);
-  assert.equal(trained.skillBonus, trained.basePay * 0.18);
-  assert.equal(trained.netPay, beginner.netPay + trained.skillBonus);
+  // 原随机值 0 命中次品。熟练工资差额和补足差额都进入自有钱包，良品则没有补足。
+  for (const [roll, grade, base, allowance, bonus, topUps] of [
+    [0, 'defect', 130, 0, 23.4, [334, 385.48]],
+    [0.36, 'good', 520, 60, 93.6, [0, 0]],
+  ]) {
+    const net = [0, 100].map((skill, i) => {
+      const s = mkState(5000, { craft: 'senior' });
+      s.skills.craft = skill;
+      const { item } = runShift(s, 'craft', 'craft-core-normal', T0, () => roll);
+      assert.equal(item.grade, grade);
+      assert.deepEqual([item.basePay, item.allowance, item.skillBonus], [base, allowance, i * bonus]);
+      assert.equal(item.wage.topUp, topUps[i]);
+      const oldNet = cents(base + allowance + i * bonus - 24);
+      assert.equal(cents(item.netPay), oldNet + cents(topUps[i]));
+      assert.equal(cents(s.money.ownCash - 5000), cents(item.netPay));
+      return cents(item.netPay);
+    });
+    assert.equal(bonus, base * 0.18);
+    assert.equal(net[1] - net[0], cents(bonus) + cents(topUps[1]) - cents(topUps[0]));
+  }
 
   // 工龄替代通道：不发完工津贴与周期奖；值守典型 / 高强度不可走替代道
   const alt = mkState(5000, { craft: 'junior' });

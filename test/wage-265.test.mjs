@@ -8,15 +8,23 @@ import { JOBS, jobCycleSpecOf, splitShiftPay } from '../src/jobs.ts';
 import { advance, applyAct, applyWork, freshState, normalize } from '../src/state.ts';
 import { readLedgerV2, normLedgerRecordV2 } from '../src/ledger.ts';
 import { applyBorrowLoan } from '../src/loan.ts';
-import { CAREER_MAJOR_SPECS } from '../src/dlc-career-data.ts';
+import { CAREER_MAJOR_SPECS, CAREER_TOOL_BRIDGE } from '../src/dlc-career-data.ts';
 import { freshDlcCareerState } from '../src/dlc-career-types.ts';
 import {
-  endCareerShift, equipCareerTools, quoteCareerShift, settleDlcCareerAt, startCareerOvertime, startCareerShift,
+  careerWageText, endCareerShift, equipCareerTools, quoteCareerShift, settleDlcCareerAt, startCareerOvertime, startCareerShift,
 } from '../src/dlc-career-engine.ts';
 
 const T = new Date(2026, 11, 2, 9);
 const at = minutes => new Date(+T + minutes * 60_000);
 const cents = amount => Math.round(amount * 100);
+
+function checkReceipt(text, wage) {
+  assert.ok(text.includes(`保底 ¥${wage.guaranteed}＋绩效 ¥${wage.performance}`), text);
+  assert.ok(text.includes(`＝应发 ¥${wage.gross}`), text);
+  if (wage.premium) assert.ok(text.includes(`优质奖励 ¥${wage.premium}`), text);
+  if (wage.performance > 0) assert.doesNotMatch(text, /未获绩效|没拿到绩效|没有绩效/);
+  if (wage.gross < wage.standard) assert.match(text, wage.performance ? /只得部分绩效/ : /未获绩效/);
+}
 
 function ready() {
   const s = freshState(T);
@@ -69,6 +77,8 @@ test('265 · 逐岗开工、完班与钱包。固定岗无绩效，浮动岗保�
       if (j.hasVariance) {
         assert.equal(task.wage.guaranteed, Math.round(start.expectedPay * 0.8));
         assert.equal(task.wage.guaranteed + task.wage.performance + task.wage.premium, gross);
+        assert.equal(task.wage.performance, Math.min(start.expectedPay, gross) - task.wage.guaranteed);
+        checkReceipt(task.wageText, task.wage);
         if (gradeRoll === 0) {
           assert.equal(task.gradeKind, 'smash');
           assert.equal(task.wage.performance, 0);
@@ -131,7 +141,9 @@ test('265 · 四专业八档五种品质，同条件保留旧高档与高于下�
     const quote = quoteCareerShift(s, spec, tpl, T);
     const start = startCareerShift(s, spec.id, tpl.id, T);
     assert.ok(start.ok && start.text.includes(quote.text), tpl.id);
-    const floor = cents(pays[tpl.qualityTarget === '合格' ? 1 : 2] * 0.8) / 100;
+    assert.equal(tpl.qualityTarget, i < 3 ? '合格' : '良品');
+    const standard = pays[i < 3 ? 1 : 2];
+    const floor = cents(standard * 0.8) / 100;
     assert.ok(start.text.includes('完班保底 ¥' + floor));
     assert.ok(start.text.includes('次品应发 ¥' + pays[0]));
     for (const [k, roll] of rolls.entries()) {
@@ -140,16 +152,54 @@ test('265 · 四专业八档五种品质，同条件保留旧高档与高于下�
       const h = copy.dlcCareer.history[0];
       assert.equal(h.grade, ['defect', 'qualified', 'good', 'fine', 'masterpiece'][k]);
       const w = h.wage;
+      assert.equal(w.standard, standard);
       assert.equal(w.guaranteed, floor);
       assert.equal(w.gross, pays[k], tpl.id + h.grade);
+      assert.equal(cents(w.performance), cents(Math.min(standard, pays[k])) - cents(floor));
+      assert.equal(cents(w.premium), Math.max(0, cents(pays[k]) - cents(standard)));
+      checkReceipt(notes[0].text, w);
+      checkReceipt(careerWageText(h), w);
       assert.equal(cents(w.guaranteed) + cents(w.performance) + cents(w.premium), cents(w.gross));
       assert.equal(cents(h.basePay + h.skillBonus + h.allowance + h.extraBonus + w.topUp), cents(w.gross));
       assert.equal(h.cycleBonus, [80, 80, 120, 150, 150, 200, 200, 200][i]);
+      assert.equal(h.materialCost, [4, 8, 12, 16, 16, 24, 24, 34][i]);
       assert.equal(cents(notes[0].ledger.amount), cents(w.gross + h.cycleBonus));
+      assert.ok(notes[0].text.includes(`入账 ¥${notes[0].ledger.amount}，已垫材料 ¥${h.materialCost}，净入 ¥${h.netPay}`));
       assert.equal(cents(copy.money.ownCash - 5000), cents(w.gross + h.cycleBonus - tpl.materialCost));
       assert.equal(cents(h.netPay), cents(copy.money.ownCash - 5000));
       assert.equal(copy.money.allowanceCash, 555);
       assert.equal(settleDlcCareerAt(copy, at(tpl.minutes)).length, 0);
+    }
+  }
+});
+
+test('265 · 起始疲劳为零，同条件次品扣料后，高强度净得和时薪均不低于普通核心', () => {
+  const quality = [null, 'quality-t1', 'quality-t2', 'stability-t1', 'stability-t2'];
+  const efficiency = [null, 'time-t1', 'time-t2', 'effort-t1', 'effort-t2'];
+  const kits = quality.flatMap(q => efficiency.map(e => [q, e].filter(Boolean)));
+  for (const spec of CAREER_MAJOR_SPECS) for (const skill of [0, 50, 100]) for (const town of [1, 1.2]) {
+    for (const diploma of [null, 'basic', 'hobby', 'professional', 'research']) for (const kit of kits) {
+      const s = ready();
+      s.skills[spec.skillKey] = skill;
+      if (diploma) s.dlcCareer.school.diplomas[spec.id] = [diploma];
+      const ids = kit.map(axis => `tool-${spec.id}-${axis}`);
+      if (ids.length === 2) assert.ok(equipCareerTools(s, spec.id, [CAREER_TOOL_BRIDGE.id], T).ok);
+      if (ids.length) assert.ok(equipCareerTools(s, spec.id, ids, T).ok);
+      const run = mode => {
+        const copy = structuredClone(s);
+        const opts = { townPayMults: { [spec.townPayBuffKey]: town } };
+        const start = startCareerShift(copy, spec.id, `${spec.id}-core-${mode}`, T, opts);
+        assert.ok(start.ok, start.reason);
+        settleDlcCareerAt(copy, new Date(start.until), { rng: () => 0 });
+        const h = copy.dlcCareer.history[0];
+        assert.equal(h.grade, 'defect');
+        assert.equal(cents(copy.money.ownCash - s.money.ownCash), cents(h.netPay));
+        return { net: cents(h.netPay), minutes: (Date.parse(start.until) - +T) / 60000 };
+      };
+      const high = run('intense'), normal = run('normal');
+      const scenario = [spec.id, skill, town, diploma, ...ids].join('/');
+      assert.ok(high.net >= normal.net, scenario);
+      assert.ok(high.net * normal.minutes >= normal.net * high.minutes, scenario);
     }
   }
 });
