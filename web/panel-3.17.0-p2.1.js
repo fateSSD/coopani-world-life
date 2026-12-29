@@ -5163,7 +5163,7 @@ function exchangeDetails(h) {
   fold.dataset.town=h.townId;
   const friends=h.exchange.friends;
   fold.append(el('summary',null,'友好城邦 · '+friends.map(f=>f.peer).join('、')));
-  fold.append(el('small',null,h.townName+' 的公开交流 · 北京时间'+(h.visitor?' · 访客只读':'')));
+  fold.append(el('small',null,h.townName+'的公开交流 · 北京时间'+(h.visitor?' · 访客只读':'')));
   for (const f of friends) {
     const block=el('section');
     const heading=el('div','lf-peer');
@@ -5192,21 +5192,21 @@ function exchangeDetails(h) {
   return fold;
 }
 
-function renderTownLife(fold, town, heritage, visitor) {
+function renderTownLife(fold, town, heritage, visitor, hasExchange=false) {
   fold.innerHTML = '';
   fold.hidden = !town;
   if (!town) return;
   const summary = el('summary');
   if (visitor) {
-    summary.append(el('strong',null,visitor),el('b',null,'只读公开建设与城史，常住城权益暂停'));
+    summary.append(el('strong',null,visitor),el('b',null,hasExchange?'只读城史与友城交流，常住城权益暂停':'只读公开建设与城史，常住城权益暂停'));
     fold.append(summary,heritage);
     return;
   }
   summary.append(el('strong', null, (town.townName ? town.townName+' · ' : '')+'本城活动'),
-    el('span', null, heritage?'小报 / 首贴券 / 纪念 / 城镇大事记':'全城小报 / 首贴券 / 纪念'));
+    el('span', null, heritage?'小报 / 首贴券 / 纪念 / 城镇大事记'+(hasExchange?' / 友城交流':''):'全城小报 / 首贴券 / 纪念'));
   const lead = town.active || town.next;
   summary.append(el('b', null, town.reason ? town.reason+' · 权益暂停' : lead
-    ? (town.active ? '进行中' : '下一场')+'　'+lead.name+' · '+lead.mode : '暂无正在举行或已预约的活动'));
+    ? (town.active ? '进行中' : '下一场')+'　'+lead.name+' · '+lead.mode : hasExchange?'本城暂未安排主题日':'暂无正在举行或已预约的活动'));
   const grid = el('div','lf-town-grid');
   const events = el('div');
   const townNews = el('div');
@@ -6222,19 +6222,20 @@ const panels = {
           }
           renderNotices(d);
           townPayload=d.mayor;
-          const lastExchange=townLife.querySelector('.lf-exchange');
+          const lastExchange=townLife.querySelector?.('.lf-exchange');
           if (lastExchange) expandedExchange=lastExchange.open ? lastExchange.dataset.town : null;
           if (!h || h.townId!==expandedExchange) expandedExchange=null;
-          renderTownLife(townLife,townPayload,heritage,h?.visitor && h.visitLabel);
-          if (townPayload && h?.exchange?.friends?.length && h.exchange.validForMs>0) {
+          const ttl=h?.exchange?.friends?.length ? h.exchange.validForMs-Math.max(0,Date.now()-h.exchange.sentAt) : 0;
+          renderTownLife(townLife,townPayload,heritage,h?.visitor && h.visitLabel,ttl>0);
+          if (townPayload && ttl>0) {
             const card=exchangeDetails(h);
             card.open=expandedExchange===h.townId;
             heritage.after(card);
             exchangeExpiry=ctx.timeout?.(()=>{
               if (!card.isConnected) return;
               expandedExchange=card.open?h.townId:null;
-              card.remove();
-            },h.exchange.validForMs);
+              renderTownLife(townLife,townPayload,heritage,h.visitor && h.visitLabel);
+            },ttl);
           }
         };
         const adBanner = el('div', 'lf-card v31-ad-banner');
