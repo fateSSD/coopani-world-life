@@ -22,9 +22,34 @@ const giftDescription = {
   crlf: 'e07bc48ebca34dd60b29032e439cd3c5b928924d23dd75578c6ab5175e361896',
 };
 
+// 次卡入口只改 life_growth 的说明。锁定完整新文件，再逐字还原并复核 3.16.1 和日程版。
+const growthCopy = [
+  ["成长与进修：考证/续证(cert)、练手艺买装备保养(learn)、报研修班(enroll)或上课(attend)。","灵活次卡班用kind=enroll,action=list 查课；action=enroll 报名（仅自有），kind=attend上课。"],
+  ["板块(不填按参数自动识别)。","cert考证/learn培训装备/enroll报班/attend上课"],
+  ["cert:list/exam/renew；learn:list/learn/maintain/allocate_knowledge；enroll:list/enroll。","list查询；考证:exam/renew；培训:learn/maintain/allocate_knowledge；次卡:enroll报名"],
+  ["证书名或id。","证书全名。"],
+  ["培训课/装备/维护项名。","培训课/装备名或id，也可填次卡全名。"],
+  ["领域:cooking厨艺/agri农牧/craft手作/music音乐/art艺术/general通识(可中文)","学识领域:cooking厨艺/agri农牧/craft手作/music音乐/art艺术/general通识"],
+  ["allocate_knowledge 投入的待分配学识点数（正整数，可分次投入）。","待分配点数(正整数)。"],
+  ["研修班次卡档位。","旧次卡搭配domain。"],
+  ["在读课程id。","次卡报名/上课填编号或中文全名。"],
+];
+export function applyGrowthCopy(text, revert = false) {
+  for (const [old, current] of growthCopy) {
+    const from = JSON.stringify(revert ? current : old);
+    assert.equal(text.split(from).length, 2);
+    text = text.replace(from, JSON.stringify(revert ? old : current));
+  }
+  return text;
+}
+
 export function assertScheduleSnapshot(file, bytes) {
   if (file === 'describe.json') {
-    const text = bytes.toString('utf8');
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), bytes.includes(13)
+      ? '6dce24a8c9a05ae0781821135b23d645a0462acf6d3e49b710f9cb2c973b1394'
+      : '9649b4538e2da1e0325400622a9b5b903fee8da2a43dd7abc10ab6127c8ad784');
+    const text = applyGrowthCopy(bytes.toString('utf8'), true);
+    bytes = Buffer.from(text);
     assert.equal(JSON.parse(text).config['worlds.life.autoSouvenirGiftPhoto'].description, giftDescription.current);
     assert.equal(createHash('sha256').update(bytes).digest('hex'), giftDescription[bytes.includes(13) ? 'crlf' : 'lf']);
     bytes = Buffer.from(text.replace(giftDescription.current, giftDescription.old));

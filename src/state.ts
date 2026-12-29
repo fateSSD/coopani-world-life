@@ -12536,11 +12536,13 @@ export function applyAttendCourse(
     return { ok: false, reason: '今天已经上过一节报班课了，每日最多上 1 课时，消化一下明天再学。' };
   }
   const q = String(courseIdOrDomain || '').trim();
-  const enrolled = state.knowledgeSystem.activeCourses.find(
-    (c) => c.courseId === q || c.domain === q || c.name.includes(q),
-  ) ?? (!q ? state.knowledgeSystem.activeCourses[0] : undefined);
+  const matches = state.knowledgeSystem.activeCourses.filter(
+    (c) => !q || c.courseId === q || c.domain === q || c.name === q,
+  );
+  if (matches.length > 1) return { ok: false, reason: '匹配多门在读课程，请用 course_id 指明课号。' };
+  const [enrolled] = matches;
   if (!enrolled) {
-    return { ok: false, reason: '当前没有在读的对应课程（先用 life_growth(kind="enroll") 报班）。' };
+    return { ok: false, reason: '当前没有在读的对应课程（先用 life_growth(kind="enroll",action="list") 查课）。' };
   }
   const def = findCourseDef(enrolled.domain, enrolled.tier);
   if (opts?.inTrip && def && !def.onlineAllowedInTrip) {

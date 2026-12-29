@@ -167,7 +167,7 @@ import {
   isPaymentFullyRefunded, recordPaymentTerminal, markFullyRefundedTerminal,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem, isNeighborWork,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
-  careerWorkWindow, type AdvanceResult, type CourseTier, type HelperMode, type HomeTier, type ItemUseMode, type KnowledgeDomain, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
+  careerWorkWindow, type AdvanceResult, type HelperMode, type HomeTier, type ItemUseMode, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import {
   AD_DURATION_HOURS,
@@ -224,6 +224,7 @@ import {
   settlePetSitter, hirePetSitter, unhirePetSitter, petSitterDailyFee, PET_SITTER_PLANS,
   type PetSettlementEvent,
 } from './home-pets.ts';
+import { attendCall, courseListCall, currentCourses, enrollCall, isCourseRequest, selectCourse } from './course-tools.ts';
 import { CAREER_MAJOR_LABEL, CAREER_MAJOR_SPECS, CAREER_SCHOOL_TIER_SPECS, CAREER_TOOLS, CAREER_TOOL_BRIDGE, careerCourseName } from './dlc-career-data.ts';
 import { careerDayKey, pauseDlcCareerTimers, resumeDlcCareerTimers, type CareerCertLevel, type CareerSchoolTier } from './dlc-career-types.ts';
 import {
@@ -14992,38 +14993,15 @@ export class LifeWorld implements World {
 
   private toolGrowth(): ToolDef {
     return {
-      name: 'life_growth',
-      description: '成长与进修：考证/续证(cert)、练手艺买装备保养(learn)、报研修班(enroll)或上课(attend)。',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          kind: { type: 'string', enum: ['cert', 'learn', 'enroll', 'attend'], description: '板块(不填按参数自动识别)。' },
-          action: { type: 'string', description: 'cert:list/exam/renew；learn:list/learn/maintain/allocate_knowledge；enroll:list/enroll。' },
-          cert: { type: 'string', description: '证书名或id。' },
-          what: { type: 'string', description: '培训课/装备/维护项名。' },
-          domain: { type: 'string', description: '领域:cooking厨艺/agri农牧/craft手作/music音乐/art艺术/general通识(可中文)' },
-          points: { type: 'number', description: 'allocate_knowledge 投入的待分配学识点数（正整数，可分次投入）。' },
-          tier: { type: 'string', enum: ['basic', 'advanced', 'audit', 'lab'], description: '研修班次卡档位。' },
-          course_id: { type: 'string', description: '在读课程id。' },
-        },
-      },
-      tags: ['write'],
+      ...this.marketDefinition('life_growth'),
       handler: async (args: any = {}) => {
-        const rawKind = String(args?.kind ?? '').trim().toLowerCase();
-        const k = rawKind === 'cert' || rawKind === 'learn' || rawKind === 'enroll' || rawKind === 'attend'
-          ? rawKind
-          : (args?.cert || ['exam', 'renew'].includes(String(args?.action ?? '').trim().toLowerCase())
-            ? 'cert'
-            : args?.course_id
-              ? 'attend'
-              : args?.tier
-                ? 'enroll'
-                : 'learn');
-        if (k === 'cert') return this.toolCert().handler({ action: args?.action, cert: args?.cert });
-        if (k === 'enroll') return this.toolCourseEnroll().handler({ action: args?.action, domain: args?.domain, tier: args?.tier });
-        if (k === 'attend') return this.toolCourseAttend().handler({ course_id: args?.course_id });
-        return this.toolLearn().handler({ action: args?.action, what: args?.what, domain: args?.domain, points: args?.points });
+        const kind = String(args?.kind ?? '').trim().toLowerCase();
+        const action = String(args?.action ?? '').trim().toLowerCase();
+        if (isCourseRequest(args, kind, action)) return this.courseTool(args, kind, action);
+        if (kind === 'cert' || (!kind && (args?.cert || action === 'exam' || action === 'renew'))) {
+          return this.toolCert().handler({ action, cert: args?.cert });
+        }
+        return this.toolLearn().handler({ action, what: args?.what, domain: args?.domain, points: args?.points });
       },
     };
   }
@@ -28467,93 +28445,59 @@ export class LifeWorld implements World {
     };
   }
 
-  private toolCourseEnroll(): ToolDef {
-    return {
-      name: 'life_course_enroll',
-      description: '报名六大学识灵活次卡班（上限 2 班）；不传参数查可选班次与学费目录。',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          domain: { type: 'string', enum: ['cooking', 'agri', 'craft', 'music', 'art', 'general'], description: '课程领域' },
-          tier: { type: 'string', enum: ['basic', 'advanced'], description: 'basic(默认)/advanced(需对应学识>=20)' },
-        },
-      },
-      tags: ['write'],
-      handler: async (args: any) => {
-        const now = this.now();
-        await this.settleBeforeTool(now);
-        const action = String(args?.action ?? '').trim().toLowerCase();
-        const domainRaw = String(args?.domain ?? '').trim();
-        if (action === 'list' || !domainRaw) {
-          const list = COURSE_CATALOG.map((c) => `${c.name}(${c.domain}/${c.tier}·¥${c.tuition}·${c.sessions}节${c.onlineAllowedInTrip ? '·可线上' : '·实操'})`).join('；');
-          return { text: `灵活次卡班目录（同时最多报 2 班，每日最多上 1 节）：${list}。` };
-        }
-        const domain = domainRaw as KnowledgeDomain;
-        const rawTier = String(args?.tier ?? '').trim().toLowerCase();
-        const tier: CourseTier = (rawTier === 'advanced' || rawTier === 'lab') ? 'advanced' : 'basic';
-        const courseDefForGuard = COURSE_CATALOG.find((c) => c.domain === domain && c.tier === tier);
-        let courseSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
-        if (courseDefForGuard && courseDefForGuard.tuition > 0) {
-          courseSpendGuard = this.guardAutonomousSpend(courseDefForGuard.tuition, now, 'course_enroll');
-          if (!courseSpendGuard.ok) return { text: courseSpendGuard.reason };
-        }
-        const r = applyEnrollCourse(this.state, domain, tier, now);
-        if (!r.ok) return { text: r.reason ?? '这次没报上班。' };
-        if (courseSpendGuard?.ok && courseSpendGuard.idle) courseSpendGuard.commit(this.state);
-        if (r.paid > 0 && r.course) {
-          appendLedgerV2(this.opts.dataDir, {
-            id: `course-enroll-${r.course.id}-${now.getTime().toString(36)}`,
-            ts: now.toISOString(),
-            kind: 'expense',
-            amount: r.paid,
-            source: 'life_course_enroll',
-            payee: '芦花塘研修社',
-            note: `报班：${r.course.name}`,
-            account: 'own',
-            ownDelta: -r.paid,
-            allowanceDelta: 0,
-            category: 'gear_cert_course',
-            purpose: 'course_tuition',
-          });
-        }
-        this.saveDeliveredState();
-        this.emitLifeBroadcast(now);
-        return { text: `报好了「${r.course!.name}」（扣自有资金 ${r.paid} 元，共 ${r.course!.sessions} 课时，有效期 ${r.course!.validDays} 天），手上剩 ${Math.round(r.cash)} 元。` };
-      },
-    };
-  }
-
-  private toolCourseAttend(): ToolDef {
-    return {
-      name: 'life_course_attend',
-      description: '上一节当前在读研修班课时（每日限 1 节；理论班在途可线上听课）。',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          course_id: { type: 'string', description: '可选课程 id/领域/名称片段。' },
-        },
-      },
-      tags: ['write'],
-      handler: async (args: any) => {
-        const now = this.now();
-        await this.settleBeforeTool(now);
+  private async courseTool(args: Record<string, unknown>, kind: string, action: string) {
+    const now = this.now();
+    const expectedGeneration = this.stateGeneration;
+    await this.settleBeforeTool(now);
+    if (expectedGeneration !== this.stateGeneration) return { text: '档案刚刚清理，本次没有报名或上课。请重新查课。' };
+    const active = () => this.state.knowledgeSystem.activeCourses.filter(c => c.expiresAtMs >= now.getTime());
+    const request = selectCourse(args, kind, action, active());
+    if ('text' in request) {
+      if ((kind === 'attend' || action === 'attend') && action !== 'list' && isBusy(this.state, now)) {
+        const wakeHm = this.state.asleepUntil ? fmtHm(this.state.asleepUntil, readJourney(this.opts.dataDir, now)) : undefined;
+        return { text: busyRefusal(this.state, now, '去上课', { wakeHm }) + request.text };
+      }
+      return request;
+    }
+    const { course, op } = request;
+    const out = await this.runStateMutation(now, { expectedGeneration }, draft => {
+      if (op === 'attend') {
         const j = readJourney(this.opts.dataDir, now);
-        const r = applyAttendCourse(this.state, String(args?.course_id ?? '').trim(), now, {
+        const r = applyAttendCourse(draft, course.id, now, {
           inTrip: this.inJourneyTrip(j),
-          wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
+          wakeHm: draft.asleepUntil ? fmtHm(draft.asleepUntil, j) : undefined,
         });
-        if (!r.ok) return { text: r.reason ?? '这会儿上不了课。' };
-        this.saveDeliveredState();
-        this.emitLifeBroadcast(now);
-        const endAt = r.until ? new Date(r.until) : null;
-        const endClock = endAt && Number.isFinite(endAt.getTime()) ? fmtHm(endAt, j) : '';
+        if (!r.ok) return { ok: false, text: r.reason };
+        const endClock = r.until ? fmtHm(new Date(r.until), j) : '';
         return {
-          text: `已经开始上「${r.courseName}」了（预计 ${r.minutes ?? 60} 分钟${endClock ? `，约 ${endClock} 下课` : ''}，下课后结算本节课时与学识点数；目前剩余 ${r.sessionsLeft} 课时）。`,
+          ok: true,
+          text: `已经开始上「${r.courseName}」了（预计 ${r.minutes} 分钟${endClock ? '，约 ' + endClock + ' 下课' : ''}，下课后结算本节课时与学识点数；目前剩余 ${r.sessionsLeft} 课时）。`,
         };
-      },
-    };
+      }
+      if (active().some(c => c.courseId === course.id)) return { ok: false, text: '已经在读，不重复收费。' };
+      const guard = this.guardAutonomousSpend(course.tuition, now, 'course_enroll');
+      if (!guard.ok) return { ok: false, text: guard.reason };
+      const r = applyEnrollCourse(draft, course.domain, course.tier, now);
+      if (!r.ok) return { ok: false, text: r.reason };
+      if (guard.idle) guard.commit(draft);
+      if (r.paid > 0) (draft.pendingCashLedger ??= []).push({
+        id: `course-enroll-${course.id}-${now.getTime().toString(36)}`,
+        ts: now.toISOString(), kind: 'expense', amount: r.paid, source: 'life_course_enroll',
+        payee: '芦花塘研修社', note: `报班：${course.name}`, account: 'own',
+        ownDelta: -r.paid, allowanceDelta: 0, category: 'gear_cert_course', purpose: 'course_tuition',
+      });
+      return {
+        ok: true,
+        text: `报好了「${course.name}」，已在读（${r.paid ? '扣自有资金 ' + r.paid + ' 元' : '免费'}，共 ${course.sessions} 课时，有效期 ${course.validDays} 天）。上课用 ${attendCall(course.id)}。`,
+      };
+    });
+    if (out.ok || out.errorCode === 'STATE_CLEARED') return { text: out.text };
+    const reason = out.text || '请稍后重试。';
+    const next = reason.includes('学识达到')
+      ? `可先积累学识，有待分配点数时用 life_growth(kind="learn",action="allocate_knowledge",domain="${course.domain}",points=1)。`
+      : reason.includes('学费') ? '先攒够自有资金。' : '';
+    return { text: `「${course.name}」本次没有${op === 'attend' ? '上课' : '报名'}，未扣费。${reason}${next}${currentCourses(active())}`
+      + (active().some(c => c.courseId === course.id) ? '' : `条件满足后报名用 ${enrollCall(course)}。查课用 ${courseListCall}。`) };
   }
 
   private toolRhythmPrefer(): ToolDef {

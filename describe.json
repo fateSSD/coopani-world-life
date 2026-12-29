@@ -659,7 +659,7 @@
     },
     {
       "name": "life_growth",
-      "description": "成长与进修：考证/续证(cert)、练手艺买装备保养(learn)、报研修班(enroll)或上课(attend)。",
+      "description": "灵活次卡班用kind=enroll,action=list 查课；action=enroll 报名（仅自有），kind=attend上课。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -672,27 +672,27 @@
               "enroll",
               "attend"
             ],
-            "description": "板块(不填按参数自动识别)。"
+            "description": "cert考证/learn培训装备/enroll报班/attend上课"
           },
           "action": {
             "type": "string",
-            "description": "cert:list/exam/renew；learn:list/learn/maintain/allocate_knowledge；enroll:list/enroll。"
+            "description": "list查询；考证:exam/renew；培训:learn/maintain/allocate_knowledge；次卡:enroll报名"
           },
           "cert": {
             "type": "string",
-            "description": "证书名或id。"
+            "description": "证书全名。"
           },
           "what": {
             "type": "string",
-            "description": "培训课/装备/维护项名。"
+            "description": "培训课/装备名或id，也可填次卡全名。"
           },
           "domain": {
             "type": "string",
-            "description": "领域:cooking厨艺/agri农牧/craft手作/music音乐/art艺术/general通识(可中文)"
+            "description": "学识领域:cooking厨艺/agri农牧/craft手作/music音乐/art艺术/general通识"
           },
           "points": {
             "type": "number",
-            "description": "allocate_knowledge 投入的待分配学识点数（正整数，可分次投入）。"
+            "description": "待分配点数(正整数)。"
           },
           "tier": {
             "type": "string",
@@ -702,11 +702,11 @@
               "audit",
               "lab"
             ],
-            "description": "研修班次卡档位。"
+            "description": "旧次卡搭配domain。"
           },
           "course_id": {
             "type": "string",
-            "description": "在读课程id。"
+            "description": "次卡报名/上课填编号或中文全名。"
           }
         }
       },
