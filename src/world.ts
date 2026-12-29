@@ -31409,6 +31409,16 @@ export class LifeWorld implements World {
             return { ...diaryListPayload(), courseSavePending: e.message };
           }
         }
+        // 空闲课表仅比对变化，不读取相册、手账、市场或刷新互动冷却。
+        const options = (Array.isArray(args) ? args[0] : args) as { courseOnly?: boolean } | undefined;
+        if (method === 'snapshot' && options?.courseOnly === true) {
+          const ks = this.state.knowledgeSystem;
+          return {
+            courseOnly: true, snapshotAtMs: now.getTime(),
+            courseInProgressId: this.state.activity?.courseAttend?.courseId,
+            knowledgeSystem: { activeCourses: ks?.activeCourses, allocated: ks?.allocated, unspentPoints: ks?.unspentPoints },
+          };
+        }
         if (this.hasRemoteServer()) {
           const emptyCache = !this.otherStallsCache.length && !this.myStallsCache.length && !this.townBulletin.length;
           if (emptyCache || Date.now() - this.lastBulletinFetchMs >= 60_000) {
@@ -33207,6 +33217,7 @@ export class LifeWorld implements World {
         whaleLedgerView,
         knowledgeSystem: s.knowledgeSystem,
         courseCatalog: COURSE_CATALOG,
+        courseInProgressId: this.state.activity?.courseAttend?.courseId,
         knowledgeDomainLabels: KNOWLEDGE_DOMAIN_LABEL,
         moodFacets: (() => {
           const dom = moodDominantLabel(s.moodFacets, s.mood);

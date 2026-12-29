@@ -279,3 +279,25 @@ test('报名余额精确到分，十九点时按实际余点给出查询或加�
   assert.match(await f.call(adv), /待分配学识点数 1.*action="allocate_knowledge",domain="cooking",points=1/);
   assert.equal(f.ledger().length, 0);
 });
+
+test('常开课表的轻量读取不重办业务，不读整页，报名和开课后能看见变化', async t => {
+  const f = await open(t);
+  const w = f.world;
+  const read = () => w.panelInvoke('growth', 'snapshot', [{ passive: true, courseOnly: true }]);
+  const before = w.lastToolInteractionMs;
+  assert.equal((await read()).knowledgeSystem.activeCourses.length, 0);
+  assert.equal(w.lastToolInteractionMs, before);
+  await f.call(cooking);
+  const snapshot = w.panelSnapshot;
+  w.panelSnapshot = () => { throw Error('课表探测不取整页'); };
+  try {
+    const rows = await Promise.all([read(), read()]);
+    for (const r of rows) assert.equal(r.knowledgeSystem.activeCourses[0].sessionsLeft, 3);
+    await f.call(attendCooking);
+    assert.equal((await read()).courseInProgressId, 'course_cooking_basic');
+    f.advance(60);
+    assert.equal((await read()).knowledgeSystem.activeCourses[0].sessionsLeft, 2);
+    assert.equal(f.ledger().length, 1);
+    assert.equal(f.disk().money.ownCash, 1070);
+  } finally { w.panelSnapshot = snapshot; }
+});
