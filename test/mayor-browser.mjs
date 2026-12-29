@@ -29,7 +29,15 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   w.state.pendingAdPosts=[];
   w.confirmTownAd(w.state,ad);
   const posted=w.panelSnapshot(new Date(T));
-  const snapshots=new Map([['/snap',snapshot],['/old',old],['/pending',pending],['/posted',posted]]);
+  f.pendingRebate={eventId:f.board.activeTheme.id,afterMs:T};
+  const paid=w.panelSnapshot(new Date(T));
+  delete f.pendingRebate;
+  f.me.rebateLimitReached=true;
+  f.me.rebateOrdersUsed=1;
+  const capped=w.panelSnapshot(new Date(T));
+  const seller={...snapshot,townConnected:true,marketQuote:{currency:'whale',marketTaxBps:500,exchangeRate:1,sellFeeRate:0.12}};
+  const snapshots=new Map([['/snap',snapshot],['/old',old],['/pending',pending],['/posted',posted],
+    ['/seller',seller],['/paid',paid],['/capped',capped]]);
   const server=createServer((req,res)=>{
     if(req.url==='/') {
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
@@ -94,14 +102,15 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
         timeout:(fn,n)=>setTimeout(fn,n),clearTimeout:id=>clearTimeout(id)});
     };
   })()`);
-  const capture=async(selector,name)=>{
+  const capture=async(selector,name,includeHeading=false)=>{
     const bounds=await evaluate(`(async()=>{
       const el=document.querySelector('${selector}');
       await document.fonts.ready;
       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
       const b=el.getBoundingClientRect();
+      const top=${includeHeading}?el.previousElementSibling.getBoundingClientRect().top:b.top;
       const overflow=[el,...el.querySelectorAll('*')].filter(t=>t.clientWidth&&t.scrollWidth>t.clientWidth+1);
-      return {overflow:overflow.map(t=>t.tagName+'.'+t.className),left:b.left,right:b.right,width:innerWidth,height:Math.ceil(b.height),y:Math.max(0,Math.floor(b.top+scrollY)-6)};
+      return {overflow:overflow.map(t=>t.tagName+'.'+t.className),left:b.left,right:b.right,width:innerWidth,height:Math.ceil(b.bottom-top),y:Math.max(0,Math.floor(top+scrollY)-6)};
     })()`);
     assert.deepEqual(bounds.overflow,[],name);
     assert.ok(bounds.height>40 && bounds.left>=0 && bounds.right<=bounds.width+1,JSON.stringify(bounds));
@@ -136,14 +145,32 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
   await evaluate("show('now','/old')");
   await wait("document.body.innerText.includes('总服尚未支持')");
   await capture('.lf-town','old-hub');
-  for(const [name,word] of [['pending','投广结果待核对'],['posted','首贴资格已结束']]){
+  for(const [name,word] of [['pending','投广结果待核对'],['posted','首贴资格已结束'],['paid','直减池余额与本人次数待同步'],['capped','已达本场共享上限']]){
     await evaluate("show('now','/"+name+"')");
     await wait("!!document.querySelector('.lf-town summary')");
     await evaluate("document.querySelector('.lf-town').open=true");
     const text=await evaluate("document.querySelector('.lf-town').innerText");
     assert.ok(text.includes(word),text);
     assert.doesNotMatch(text,/最高抵|待镇库自动分配|资格已确认|可挂第一张/);
+    if(name==='paid')assert.doesNotMatch(text,/直减池余\s*\d|已用\s*\d/);
+    if(name==='capped')assert.match(text,/本人本场已用 1 笔.*共享上限.*同一主体.*最多两笔/);
     await capture('.lf-town',name);
+  }
+  await evaluate("show('career','/seller')");
+  for(const [tab,width,mode] of [['stalls',360,'light'],['shop',1280,'dark']]) {
+    await send('Emulation.setDeviceMetricsOverride',{width,height:1050,deviceScaleFactor:1,mobile:false});
+    await evaluate("document.documentElement.dataset.theme='"+mode+"'");
+    await wait("!!document.querySelector('[data-sub-tab="+tab+"]')");
+    await evaluate("document.querySelector('[data-sub-tab="+tab+"]').click()");
+    if(tab==='stalls')await evaluate("[...document.querySelectorAll('summary')].find(e=>e.textContent.includes('七大赛道门槛')).parentElement.open=true");
+    const text=await evaluate(`(()=>{
+      const el=[...document.querySelectorAll('.lf-note')].find(e=>e.offsetWidth&&e.textContent.includes('付费烟火食集'));
+      if(!el)return '';
+      el.id='seller-rule';
+      return el.innerText;
+    })()`);
+    assert.match(text,/默认缴纳 5% 交易税.*符合条件.*免镇税.*免费场照常计税.*以成交结算为准/);
+    await capture('#seller-rule',tab+'-tax',tab==='shop');
   }
   t.diagnostic('面板读取 '+await evaluate('[...new Set(actions)].join(",")'));
   t.diagnostic(output);

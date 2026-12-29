@@ -260,7 +260,8 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string, 
     ...(me?.honorsReceived ?? []).filter(h => recent(h.createdAtMs,t)).map(h => '我的锦旗 · '+h.badgeLabel+(h.citation ? ' · '+(forTool ? quoteText(h.citation) : '「'+h.citation+'」') : '')),
   ].filter(Boolean);
   return { card, boardNotices, canQuoteVoucher:!pendingAd && !!v && t < v.expiresAtMs && !reason,
-    suggestRebate:active?.mode === 'paid' && active.rebatePoolRemaining > 0 && !!current && !current.rebateLimitReached && !refresh && !unconfirmed,
+    suggestRebate:active?.mode === 'paid' && active.rebatePoolRemaining > 0 && !!current && !current.rebateLimitReached
+      && current.rebateOrdersUsed < current.rebateOrdersMax && !refresh && !unconfirmed,
     panel:{ townName:b?.townName, synced, reason, active:describe(active), next:describe(next), recaps, personal,
     honors:(b?.honors ?? []).filter(h => recent(h.createdAtMs,t)).map(h => h.badgeLabel),
     voucher:pendingAd ? '投广结果待核对，首贴券状态未确认，请勿重复投放' : !me ? '首贴券状态未知' : v ? t >= v.expiresAtMs ? '首贴券已到期' :

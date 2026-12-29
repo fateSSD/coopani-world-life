@@ -3604,6 +3604,8 @@ const MOD_SLOT_HELP_KEY = Object.freeze({
   party_active_overview: 'growth_social_party',
 });
 
+const foodTaxTerms = '付费烟火食集期间，符合条件的本城食摊和小店餐食免镇税，中央税照常。免费场照常计税，以成交结算为准。';
+const sellerTaxHelp = '卖方默认交易税率见鲸联储晴雨表。' + foodTaxTerms;
 const HELP_TOPICS = Object.freeze({
   now_overview: Object.freeze({
     title: '此刻概览',
@@ -3664,6 +3666,7 @@ const HELP_TOPICS = Object.freeze({
     what: '展示鱼市街跨城交易货币「鲸联券」的官方配置汇率、税费、当前市场物价热度与平准托底档率。',
     how: [
       '配置牌价与费率来自鲸联储设定，动态晴雨表则随全服昨日成交量与物价指数实时更新。',
+      sellerTaxHelp,
       '摆摊卖货、开鱼的小店和投街口招贴都会用到鲸联券；想看每笔进出可去「成长 → 家庭账本 → 鲸联券流水」。',
       '本卡片只读，用于帮你看清行情与汇率，不直接扣款。',
     ],
@@ -3816,6 +3819,7 @@ const HELP_TOPICS = Object.freeze({
     what: '管理桌宠的出摊摊位、查看作品仓成品与成交回执，连网时与全服鱼互通买卖，单机时走集市直卖变现。',
     how: [
       '从下拉框或点击任意可售成品，可自动填入商品名、建议价和库存；确认后即可协助上架或下架。',
+      sellerTaxHelp,
       '在售摊位满格时可租更大档位（首击先弹出二次确认，不会误点扣款）；下架商品原数退回库存。',
       '想逛街坊摊位买东西，直接在聊天里让桌宠去逛鱼市街；面板里街坊摊位区仅作只读浏览。',
     ],
@@ -3825,6 +3829,7 @@ const HELP_TOPICS = Object.freeze({
     what: '一期庄园扩展的跨鱼开店系统：可开农副铺、饮品铺、餐厅、手工艺坊、Live House 或街角小酒馆，用鲸联券结算。',
     how: [
       '开启一期庄园模块后，可先选业态与铺面规模注册自家小店，再把真实库存或已解锁配方上架售卖。',
+      sellerTaxHelp,
       '减量或下架只按未售现货退回，现备不退实物、备料费和精力。旧品类可继续卖完，不能补货。',
       '下方「城邦在营业小店」为只读目录，带熟客 3 次集章进度；逛店消费由桌宠在对话里自主前往。',
     ],
@@ -8523,6 +8528,8 @@ const panels = {
           };
           const quoteExchange = qBpsRate(quote?.exchangeRateBps, quote?.exchangeRate);
           const quoteTax = qBpsRate(quote?.marketTaxBps, quote?.marketTaxRate);
+          const sellerTax = whaleMarket && (quote.marketTaxBps != null || quote.marketTaxRate != null) && Number.isFinite(quoteTax)
+            ? `卖方默认缴纳 ${Number((quoteTax * 100).toFixed(2))}% 交易税。${foodTaxTerms}` : sellerTaxHelp;
           // 与 whaleListPrice 同源：分母只扣交易税，结汇费由卖方承担，不转嫁买方。
           const ask = value => whaleMarket && value > 0
             ? Math.ceil(value * quoteExchange / (1 - quoteTax) - 1e-9) : value;
@@ -8942,13 +8949,12 @@ const panels = {
             rulesBody.append(adBox);
           }
           if (whaleMarket) {
-            const tax = Number((quoteTax * 100).toFixed(2));
             const rateBits = [];
             if (quote.updatedAt) rateBits.push(`牌价更新 ${fmtLocal(quote.updatedAt, 'full')}`);
             if (quote.cached) rateBits.push('显示上次缓存牌价');
             if (quote.error) rateBits.push(`最近刷新失败：${quote.error}`);
             const rateStatus = rateBits.length ? `（${rateBits.join(' · ')}）` : '';
-            rulesBody.append(el('div', 'lf-note', `摊货用鲸联券结算。卖方缴纳 ${tax}% 交易税，按 3:2 分入国库和城邦金库。参考价已计入交易税（结汇费由卖方承担，不转嫁买方）。挂满 72 小时的余货由平准基金托底。${rateStatus}`));
+            rulesBody.append(el('div', 'lf-note', `摊货用鲸联券结算。${sellerTax}参考价已计入默认交易税（结汇费由卖方承担，不转嫁买方）。挂满 72 小时的余货由平准基金托底。${rateStatus}`));
           } else if (quote?.currency === 'unknown') {
             rulesBody.append(el('div', 'lf-note', '暂时无法确认币种。下面是本地估值，请刷新后再挂摊。'));
           } else if (isMarketConnected) {
@@ -9563,7 +9569,7 @@ const panels = {
           const shopCard = el('div', 'lf-card');
           const shopHead = el('div', 'lf-mkt-head');
           shopHead.append(headingWithHelp('h3', '🏪 自家小店与城邦街坊店铺（鲸联券结算 · 熟客 3 次集章）', 'career_fish_shop', modal));
-          shopCard.append(shopHead);
+          shopCard.append(shopHead, el('div', 'lf-note', sellerTax));
 
           const shopCatalog = Array.isArray(d.fishShopCatalog)
             ? d.fishShopCatalog.filter(def => def && Object.hasOwn(SHOP_TYPE_META, def.id)) : [];

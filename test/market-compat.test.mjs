@@ -183,6 +183,8 @@ test('新服挂牌默认价含税，家庭流水声明另账', async t => {
   const snap = await world.panelInvoke('now', 'snapshot');
   assert.deepEqual(snap.marketQuote, { currency: 'whale', exchangeRate: 1, marketTaxRate: 0.05, sellFeeRate: 0.12 });
   assert.match(result.text, /5% 交易税.*12% 手续费/);
+  assert.match(result.text, /默认缴纳 5% 交易税.*付费烟火食集.*符合条件的本城食摊免镇税.*以成交结算为准/);
+  assert.doesNotMatch(result.text, /成交扣 5%/);
   assert.match((await call('life_finance', { action: 'summary' })).text, /鲸联券另账/);
 });
 

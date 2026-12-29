@@ -7,12 +7,18 @@
 - 原案 §9 的公告已是 `src/notice-board.ts` 的 category / dedupeKey / body，7 日 10 条。V2 读取 message，需补正文映射。只在展示时合并城主来源，避免撤稿、换城污染原板。沿用六主导航、荣誉区及 `ledger_asset_extra` 只读槽。
 - 实际存档入口为 `src/state.ts` 的 normalize。当地日取 herLocalMoment，原 isStrictlyAtHome 将 clockStale 归家，本城活动需单独校验新鲜度、原始 phase、旅途开关、城和身份。动态内容不进入 envPromptVars，ENV_PROMPT 只增 §7.1 一句。同步 describe 与 tools。
 - 招贴已由 `life_stall(ad_post)` 给摊位或小店投放，三档全用 Hub 鲸价。鱼市街购买在 `life_buy`，既有鲸货、街坊手作、熟食等绑定继续生效。按实际批次与回执落货。账本独立使用 life-whale-ledger，零支付不虚记支出，存档与重放不依赖消息。
-- Hub 定稿 /v1 协议。公开整板、本人权益分离，按城、宠、服隔离，过期与水位认服务端，动账带报价、幂等键和原交易标的。首贴券最高 5 鲸，与八折互斥，直减配额按鱼和活动实例。旧服、断线、过期、改价均不可自动原价成交。普通单保留原通路。
+- Hub 定稿 /v1 协议。公开整板、本人权益分离，按城、宠、服隔离，过期与水位认服务端，动账带报价、幂等键和原交易标的。首贴券最高 5 鲸，与八折互斥，直减按主体和活动实例跨摊店共享。旧服、断线、过期、改价均不可自动原价成交。普通单保留原通路。
 - 城主可提前 6 小时预约，一场进行、一场后续，计划开场间隔至少 168 小时，24 小时结束。文化场不扣费、不改经济规则。活动方向互斥，本地行为有对应场景，受益按日限次，消息只报事实，只有 delivered 记氛围额度。首单纪念须有本人服务端记录，不能交易。
 
 ### 和 Hub 约定的 v1
 
-同城 `/v1/towns/:townId/` 下分别 GET public-board 和带本人 Bearer 的 mayor-me。读两份 version=1 全量快照，时间为 serverNowMs，账本含 deltaTotal、deltaEscrow，单位鲸，金额核到分。首单私人卡、首贴记录、券和每场余次仅取本人快照。小报只依据 Hub 真记录，不上传本地作品或行为。
+同城 `/v1/towns/:townId/` 下分别 GET public-board 和带本人 Bearer 的 mayor-me。读两份 version=1 全量快照，时间为 serverNowMs，账本含 deltaTotal、deltaEscrow，单位鲸，金额核到分。首单私人卡、首贴记录、券和本人已用笔数仅取本人快照。小报只依据 Hub 真记录，不上传本地作品或行为。
+
+Hub `25af7e16` 沿用 `28236352` 的端点和鉴权。本人页的可选布尔值 `rebateLimitReached` 为真才显示本场共享上限已达。假值或缺字段都不能证明还有名额。询价与提交遇到 `ERR_REBATE_LIMIT` 时只读当次 `error.rebateLimitReason`，`event_limit` 表示每场两笔用完，`first_order_priority` 表示前 12 小时余量紧张，优先未享受者。旧版缺字段或未知值时并列两种可能，拒绝后刷新双快照。
+
+同城投广的普通价、八折和首贴券均结束首次资格。按原账号、城、服务和发单券号核销，存档保留已失效券号，查单未决显示待核对。实际直减后先把本场余额与次数标作待同步，再以更新的两份总服快照恢复，重启也不从买家实付倒推池余额。
+
+卖家上架显示默认费率，付费烟火食集符合条件的本城食摊与小店餐食免镇税，中央税照常。实际分账以卖家回执为准。摊位 `taxRateBps` 可为小数，333 基点减免后为 199.8 基点，显示 1.998%。旧事件的默认费率与实扣不符时，以及无此字段的小店回执，只显示金额。合批逐笔核对后汇总。
 
 POST mayor-quote 报 targetKind、targetId、qty、benefit、atHome，报价不冻结。原样确认 mayorQuote，分别走 /trade-mayor、/visit-mayor、/ads/campaigns-mayor。按 Idempotency-Key 或 clientRequestId 查 mayor-receipt，unknown 保留在途。商品原价不变，buyerTotal / totalWhale / feePaid 为实付，非零直减才新增补贴绑定，免单无支出。方向码 taste / regular、debut / exhibit、seasonal / table、stroll / reading。
 
@@ -25,7 +31,7 @@ POST mayor-quote 报 targetKind、targetId、qty、benefit、atHome，报价不�
 「此刻」的公告栏可展开看正文，紧邻的「本城活动」内有本场和下场、全城小报、近期锦旗、本人首单纪念卡、招牌和券。「家园 → 陈列与相册」可看本人荣誉，不用购买展柜。「成长 → 家庭账本」的镇库只读卡显示服务器近 30 天最近十笔。六主导航不变。无城主写入口，保留历史面板。旧总服、离线、未同步或位置不明时标明原因及缓存时间。旧版面板不会呈现本批新增内容。
 
 - `life_status` 只在有可信快照时附上本城动态。公告、副题和评语属于外部引用。不会把本鱼写进全城战报。只把首单卡、首贴和本人锦旗显示给本鱼，纪念不入可交易库存。
-- `life_buy({source:"stall",stall_id:"lst_…",quantity:1,mayor:"rebate"})` 先询价，小店用 `source:"shop"` 和 `shi_…`。合价同城鲸单才可申请，溢价超 20%、城主、同主体、近 24 小时对倒均不适用。每鱼每场剩余次数及补贴池认 Hub，跨日不重置。不叠加熟客条。只有实际直减才因活动绑定，旧规则下已绑定的鲸货保持绑定。
+- `life_buy({source:"stall",stall_id:"lst_…",quantity:1,mayor:"rebate"})` 先询价，小店用 `source:"shop"` 和 `shi_…`。合价同城鲸单才可申请，溢价超 20%、城主、同主体、近 24 小时对倒均不适用。同一主体每场跨摊位和小店合计最多两笔，跨日不重置，实际资格由 Hub 判定。不叠加熟客条。只有实际直减才因活动绑定，旧规则下已绑定的鲸货保持绑定。
 - `life_stall({action:"ad_post",tier:"chalkboard",target_kind:"listing",stall_id:"lst_…",slogan:"今日新鲜",mayor:"voucher"})` 询首贴价，手作黑板八折用 `mayor:"craft"`。首贴券只抵本次，最高 5 鲸，溢价线 15%，余款归还镇库。零元账户不扣，支付为零时不写虚假开支。
 - 报价来自 Hub，不预扣。看清实付后按原参数把 mayor 换成回执里的短确认码，或明确传 `"plain"` 走原规则。确认码最多两分钟有效，一次使用，重启或换目标后重询。未申请优惠的普通交易沿用原路径。动账前保存在途键和报价，先查原单再记鲸账，核验标的、数量、原价、实付、优惠、绑定。断线后按原编号、件数和选项重试，招贴由原有对账流程恢复。不明确或已损坏的订单留在途，未知状态不盲目重发。
 - 使用 Hub 的毫秒时间，加本机同步后经过的时间估计过期。正常约 3 分钟取板，超过 6 分钟不触发。不开启未由总服确认的场次，不自行算税、发券或回笼。旧宿主没有可结算的延迟事件能力时只保留工具和面板。新宿主在实际渲染前复核城、身份、时间、睡眠和节流，氛围 piggyback，回执 debounce，同次合并，只有 delivered 才记氛围每日两条额度。无旅途文件按单装 Life 处理，有文件但关停、过期、位置不明、在途或停驻则暂停。
@@ -39,7 +45,7 @@ POST mayor-quote 报 targetKind、targetId、qty、benefit、atHome，报价不�
 | MY-02 | 显示服务端水位，红灯可读公告、锦旗和文化场 | 7、8、19、20 的三态边界 |
 | MY-03 | 总额、托管、可用额守恒，拒绝不一致快照 | 并发冻结、冷启动预算和底线 |
 | MY-04 | 黄灯照录，不在本地截断已托管权益 | 禁新注资、旧池核销 |
-| MY-05 | 9、10、19、20、50 鲸和池余 1 的报价上限校验 | 按单、按鱼每场和池余额原子裁决 |
+| MY-05 | 9、10、19、20、50 鲸和池余 1 的报价上限校验 | 按单、按主体每场和池余额原子裁决 |
 | MY-06 | 拒绝零额直减，普通货按历史规则保留原绑定 | 不新增零额锁 |
 | MY-07 | 实收、实际绑定、禁止上架、同品混批与断线重放 | 同键唯一成交、实付回执 |
 | MY-08 | 同类不同实例、进行中加下场，拒绝相距 167h 的组合 | 计划开场间隔 168h、提前 6h、持续 24h |
@@ -55,6 +61,8 @@ POST mayor-quote 报 targetKind、targetId、qty、benefit、atHome，报价不�
 | MY-18 | 城市动态名称和首单纪念，零点不刷新本场权益 | 启动金终身一次、真实首单 |
 
 ## 离线复验
+
+在仅含合成数据的独立临时目录设置 `HUB_ROOT` 和对应的完整 `EXPECT_HUB_SHA`，分别锁定 `25af7e16e849954a8a117733661444b3ed66b9e7` 和 `28236352c4da10ee519aa78007ca786481223d44`，使用匹配的离线依赖。执行 `node --import <loader URL> --test test/mayor-ad-loopback.mjs`，测试自建空 PGlite、随机回环端口和合成街坊。它会核实首贴、断线查单、摊店实收、连买前后同步、同主体跨摊店的报价与提交拒绝。食集对照含免费场、普通场、溢价和 333 基点场。该入口与下述单独的 Hub 示例测试互补。
 
 使用宿主随附的 tsx loader 执行 `node --import <loader URL> --test test/mayor-254.test.mjs test/mayor-money.test.mjs`。使用本机 Chrome 执行 `node --import <loader URL> --test test/mayor-browser.mjs`，可用 LIFE_MAYOR_SHOTS 设置截图目录。两者使用临时生活档案和合成数据。
 

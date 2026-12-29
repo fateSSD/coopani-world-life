@@ -4,12 +4,38 @@ import { createServer } from 'node:http';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { normalize } from '../src/state.ts';
 import { readWhaleLedger } from '../src/ledger.ts';
+import { queueReceipts } from '../src/whale.ts';
 import { addPantryItem } from '../src/farm.ts';
 import { mayorReceiptMatches, validMayorQuote } from '../src/mayor.ts';
 import { T, HOUR, townName, townId, event, board, me, fixture } from './fixtures/mayor-v1.mjs';
 
 const buy={source:'stall',stall_id:'lst_a',mayor:'rebate'};
 const shop={source:'shop',stall_id:'shi_a',mayor:'rebate'};
+test('MY-05 食集免镇税与常规订单混批，以实际分账为准，缺失分账不推算',()=>{
+  const normal={payCurrency:'whale',townName,qty:1,itemSubtotal:16,netAmount:15.2,taxAmount:.8,centralTax:.48,townTax:.32,taxRateBps:500};
+  const waived={...normal,netAmount:15.52,taxAmount:.48,townTax:0};
+  function display(type,...payloads) {
+    const state={receipts:[],received:0};
+    const events=payloads.map((payload,i)=>({id:i+1,eventType:type+'.order_created',payload:{...payload,orderId:'o'+i}}));
+    queueReceipts(state,events,townName);
+    queueReceipts(state,events,townName);
+    assert.equal(state.receipts.length,1);
+    return state.receipts[0].text;
+  }
+  for (const kind of ['market','shop']) {
+    const text=display(kind,waived);
+    assert.match(text,/实收 15\.52 鲸.*交易税 0\.48 鲸.*0\.48 鲸入鲸联储国库、0 鲸入成都城邦金库/);
+    assert.doesNotMatch(text,/%|3:2/);
+    assert.doesNotMatch(display(kind,{...waived,townTax:undefined}),/NaN|undefined 鲸|%|入鲸联储国库/);
+  }
+  const batch=display('market',normal,waived);
+  assert.match(batch,/合计实收 30\.72 鲸.*交易税 1\.28 鲸.*0\.96 鲸入鲸联储国库、0\.32 鲸入成都城邦金库/);
+  assert.doesNotMatch(batch,/%|3:2/);
+  const fractional={...waived,netAmount:15.68,taxAmount:.32,centralTax:.32,taxRateBps:199.8};
+  assert.match(display('market',fractional),/实收 15\.68 鲸联券.*已扣 1\.998% 交易税 0\.32 鲸/);
+  assert.doesNotMatch(display('market',{...fractional,taxRateBps:333}),/%/);
+  assert.doesNotMatch(display('market',fractional,normal),/%/);
+});
 const ad={action:'ad_post',tier:'chalkboard',target_kind:'listing',stall_id:'lst_me',slogan:'今日有新作',mayor:'voucher'};
 function quote(body,fee=5) {
   const {benefit,targetKind,targetId,qty}=body;
@@ -185,6 +211,17 @@ for (const target of [buy,shop]) test('MY-06/07 直减后覆盖在途慢响应�
   await restored.syncMayor(auth,true);
   assert.match(terms(restored),/直减池余 5 鲸.*本人本场已用 0 笔/);
   assert.deepEqual(readWhaleLedger(dataDir).map(r=>r.amount),[18]);
+});
+test('MY-06 旧主体、旧城和旧场次的回执不会遮盖当前权益',async t=>{
+  const {w,auth}=await mock(t);
+  const q=quote({targetId:'lst_a',targetKind:'listing',qty:1,benefit:'rebate'});
+  const owner=auth.hubUrl+'|'+auth.petId;
+  w.confirmTownBuy(w.state,owner+'old',q,'old-pet');
+  w.confirmTownBuy(w.state,owner,{...q,townId:'away'},'old-town');
+  assert.deepEqual(w.state.mayorFeed.receipts,[]);
+  w.confirmTownBuy(w.state,owner,{...q,eventId:'old-event'},'old-event');
+  assert.equal(w.state.mayorFeed.pendingRebate,undefined);
+  assert.match(w.panelSnapshot(new Date(T)).mayor.active.terms,/直减池余 5 鲸.*本人本场已用 0 笔/);
 });
 test('MY-06 共享上限仅使用可选布尔值，旧版和异常值不折算名额',async t=>{
   const {h,w,auth,call}=await mock(t);

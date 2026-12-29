@@ -475,6 +475,12 @@ export function barometerExactRates(b: Barometer): {
   };
 }
 
+export function whaleSellerTerms(b: Barometer): string {
+  const r = barometerExactRates(b);
+  return `卖方默认缴纳 ${pct(r.marketTaxRate)} 交易税，结汇另扣 ${pct(r.sellFeeRate)} 手续费。`
+    + '付费烟火食集期间，符合条件的本城食摊免镇税，中央税照常，以成交结算为准。72 小时未售余货由鲸联储托底。';
+}
+
 /** 含市场税的参考保本单价（结汇费由卖方承担，不转嫁买方），用当前牌价向上取整到整鲸。 */
 export function whaleListPrice(cost: number, stock: number, b: Barometer): number {
   const r = barometerExactRates(b);
@@ -551,6 +557,7 @@ export function barometerCard(info: BankInfo, town: string, status?: BankStatus)
   const items: Array<{ label: string; value: string; tone?: 'default' | 'ok' | 'warn' | 'danger' | 'own' | 'allow' }> = [
     { label: '我的鲸联券', value: `${info.balance} 鲸` },
     { label: '配置牌价（鲸联储配置）', value: `1 ¥ = ${r.exchangeRate} 鲸 · 购汇 ${pct(r.buyFeeRate)} · 结汇 ${pct(r.sellFeeRate)}${b.configUpdatedAt ? ` · 配置更新 ${fmtStamp(b.configUpdatedAt)}` : ''}` },
+    { label: '默认交易税', value: `${pct(r.marketTaxRate)} · 付费烟火食集符合条件的本城食摊免镇税，中央税照常，以成交结算为准` },
     { label: '配置定存利率', value: rates(b) },
     { label: '动态物价指数（基准 100）', value: `${b.cpiIndex}（日变动 ${b.cpiDeltaPct > 0 ? '+' : ''}${b.cpiDeltaPct}%）· ${b.marketTemp}` },
     { label: '动态市场热度', value: `${b.marketTemp} · 昨日全服成交 ${b.yesterdayGmv} 鲸 / ${b.yesterdayCount} 笔` },
@@ -648,6 +655,34 @@ export function addDiaryLine(state: WhaleState, now: Date, trip: boolean, text: 
   if (state.diary.lines.length < 2) state.diary.lines.push({ trip, text });
 }
 
+/** 旧 Hub 的 taxRateBps 可能是免镇税前的挂牌费率。仅在逐笔与实扣相符时展示。 */
+function saleTax(events: HubInboxEvent[], town: string): string {
+  const cents = (v: unknown) => typeof v === 'number' && v >= 0 && Number.isFinite(v) ? Math.round(v * 100) : NaN;
+  let central = 0, local = 0, tax = 0;
+  const bps = events[0]!.payload.taxRateBps;
+  // 基础费率以整基点下发。免镇税为其 3/5，例 333 → 199.8 基点，不能截断。
+  const tenths = typeof bps === 'number' ? bps * 10 : NaN;
+  let showRate = Number.isInteger(tenths) && tenths >= 0 && tenths <= 100000;
+  let split = true;
+  for (const {payload:p} of events) {
+    const amount = cents(p.taxAmount);
+    const gross = cents(p.netAmount) + amount + cents(p.royaltyWhale ?? 0);
+    // Hub 先按基础税率舍入到分，再对中央份额舍入。只用服务端给出的费率正向核验。
+    const regular = tenths % 10 === 0 && Math.round(gross * (tenths / 10) / 10000) === amount;
+    const waived = p.townTax === 0 && cents(p.centralTax) === amount && tenths % 6 === 0
+      && Math.round(Math.round(gross * (tenths / 6) / 10000) * 3 / 5) === amount;
+    if (p.taxRateBps !== bps || !(regular || waived)
+      || p.itemSubtotal != null && cents(p.itemSubtotal) !== gross) showRate = false;
+    if (cents(p.centralTax) + cents(p.townTax) !== amount) split = false;
+    tax += amount;
+    central += cents(p.centralTax);
+    local += cents(p.townTax);
+  }
+  if (!Number.isSafeInteger(tax)) return '税额待核对';
+  const rate = showRate ? ' '+tenths/1000+'%' : '';
+  return `已扣${rate} 交易税 ${tax/100} 鲸` + (split ? `，其中 ${central/100} 鲸入鲸联储国库、${local/100} 鲸入${town}城邦金库` : '');
+}
+
 export function queueReceipts(state: WhaleState, events: HubInboxEvent[], townName: string) {
   const sales = new Map<string, HubInboxEvent[]>();
   const queue = state.receipts ??= [];
@@ -683,7 +718,7 @@ export function queueReceipts(state: WhaleState, events: HubInboxEvent[], townNa
         text: `[鱼市街回音] 之前买走你${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」的「${buyer}」，今天把这件手作拆开用上了。` });
     } else if (ev.eventType === 'shop.order_created') {
       queue.push({ key: `shop_sold:${p.orderId}`, batch: false,
-        text: `[鱼的小店] 「${buyer}」进「${marketName(p.shopName)}」买了${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」×${p.qty}，实收 ${p.netAmount} 鲸（5%税 ${p.taxAmount} 鲸${p.isRegular ? `，老熟客第 ${p.stampCount} 次` : `，集章 ${p.stampCount} 次`}）。` });
+        text: `[鱼的小店] 「${buyer}」进「${marketName(p.shopName)}」买了${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」×${p.qty}，实收 ${p.netAmount} 鲸（${saleTax([ev],String(p.townName || townName))}${p.isRegular ? `，老熟客第 ${p.stampCount} 次` : `，集章 ${p.stampCount} 次`}）。` });
     }
     state.received = ev.id;
   }
@@ -692,18 +727,10 @@ export function queueReceipts(state: WhaleState, events: HubInboxEvent[], townNa
     const buyer = marketName(p.buyerName);
     const item = marketName(p.itemName);
     const sum = (key: string) => group.reduce((total, ev) => total + Math.round(Number(ev.payload[key]) * 100), 0) / 100;
-    const taxRateBpsOf = (ev: HubInboxEvent): number | null => {
-      const raw = Number(ev.payload?.taxRateBps);
-      return Number.isFinite(raw) && raw >= 0 ? raw : null;
-    };
-    const singleTaxBps = taxRateBpsOf(group[0]!);
-    const singleTaxPct = singleTaxBps !== null ? ` ${Number((singleTaxBps / 100).toFixed(2))}%` : '';
-    const groupTaxBps = group.map(taxRateBpsOf);
-    const sameGroupTaxBps = group.length > 0 && groupTaxBps.every((v) => v !== null && v === groupTaxBps[0]);
-    const batchTaxPct = sameGroupTaxBps ? ` ${Number((groupTaxBps[0]! / 100).toFixed(2))}%` : '';
+    const tax = saleTax(group,town);
     queue.push(group.length === 1 ? { key: `stall_sold:${p.orderId}`, batch: false,
-      text: `[鱼市街成交] 「${buyer}」买走了你挂在鱼市街的${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」×${p.qty}，实收 ${p.netAmount} 鲸联券（已扣${singleTaxPct} 交易税 ${p.taxAmount} 鲸，其中 ${p.centralTax} 鲸入鲸联储国库、${p.townTax} 鲸入${town}城邦金库）。` }
+      text: `[鱼市街成交] 「${buyer}」买走了你挂在鱼市街的${OUTPUT_QUALITY_META[marketQuality(p.quality)].label}「${item}」×${p.qty}，实收 ${p.netAmount} 鲸联券（${tax}）。` }
       : { key: `stall_sold_batch:${group[0].id}-${group[group.length - 1].id}`, batch: true,
-        text: `[鱼市街成交] 鱼市街摊位刚卖出 ${group.length} 笔：「${buyer}」买了「${item}」等，合计实收 ${sum('netAmount')} 鲸联券（已扣${batchTaxPct} 交易税 ${sum('taxAmount')} 鲸，按 3:2 划入鲸联储国库与${town}城邦金库）。` });
+        text: `[鱼市街成交] 鱼市街摊位刚卖出 ${group.length} 笔：「${buyer}」买了「${item}」等，合计实收 ${sum('netAmount')} 鲸联券（${tax}）。` });
   }
 }
