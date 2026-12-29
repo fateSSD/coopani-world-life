@@ -161,3 +161,25 @@ test('本地歧义不猜，熟客条不能原价落单，明确购买照常', as
   await call('buy', specialty);
   assert.equal(w.state.money.cash, before - 6 - 6 - 24);
 });
+
+test('两件装备不能因重复编号卸下一件，明确替换与清空照常', async t => {
+  const { w, career } = await fixture(t);
+  const equip = tools => career({ action: 'equip_tools', major: 'craft', tools });
+  const pair = ['tool-craft-effort-t1', 'tool-craft-quality-t1'];
+  await equip(['tool-bridge']);
+  await equip(pair);
+  const paid = w.state.money.ownCash;
+  assert.deepEqual(w.state.dlcCareer.tools.equippedByMajor.craft, pair);
+  for (const ids of [[pair[0],pair[0]], [pair[0], ' ' + pair[0]], ['tool-bridge','tool-bridge']]) {
+    const error = await equip(ids);
+    assert.match(error, /重复.*完整.*life_career\(action="equip_tools",major="craft",tools=/);
+    assert.ok(error.includes(JSON.stringify(pair)));
+    assert.deepEqual(w.state.dlcCareer.tools.equippedByMajor.craft, pair);
+    assert.equal(w.state.money.ownCash, paid);
+  }
+  assert.match(await career({action:'board'}), /完整.*替换/);
+  await equip([pair[1]]);
+  assert.deepEqual(w.state.dlcCareer.tools.equippedByMajor.craft, [pair[1]]);
+  await equip([]);
+  assert.equal(w.state.dlcCareer.tools.equippedByMajor.craft?.length ?? 0, 0);
+});

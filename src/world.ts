@@ -1226,9 +1226,11 @@ function readSessionChunkLines(
 
 class WorkSaveError extends Error {
   constructor() {
-    super('工作存档写入失败，本次变更未提交。请稍后核对当前工单和余额。');
+    super('工作存档写入失败，本次变更未提交。如已到点，工资仍待保存，请稍后核对当前工单和余额。');
   }
 }
+
+class CourseSavePending extends Error {}
 
 export class LifeWorld implements World {
   private readonly endingShifts = new Set<string>();
@@ -1823,13 +1825,16 @@ export class LifeWorld implements World {
   private advanceWithWork(now: Date, ext: AdvanceExt): AdvanceResult {
     const career = this.cfg.dlcCareerAcademyEnabled ? this.state.dlcCareer : undefined;
     const careerWork = careerWorkWindow(career);
-    const before = this.state.activity?.kind === 'work' || career?.activeShift || career?.partTime?.activeOffer
+    const current = this.state.activity;
+    const before = current?.kind === 'work' || current?.courseAttend || current?.trainCourse
+      || career?.activeShift || career?.partTime?.activeOffer
       ? structuredClone(this.state) : null;
     const staged = this.syncDlcCareerAt(now, !!before);
     const r = advance(this.state, now, { ...ext, careerWork });
-    const work = r.completed.filter(c => c.kind === 'work');
-    if (before && (staged || work.length)) {
-      this.settleTasks(work, now);
+    const completed = r.completed.filter(c => c.kind === 'work' || c.courseResult || c.trainResult);
+    if (before && (staged || completed.length)) {
+      const courseNotices: PendingNotice[] = [];
+      this.settleTasks(completed, now, courseNotices);
       for (const cb of r.cycleBonuses ?? []) {
         this.queueWorkLedger(this.state, {
           id: `cycle-${cb.groupKey}-${now.getTime().toString(36)}`,
@@ -1846,7 +1851,7 @@ export class LifeWorld implements World {
           purpose: 'job_cycle_bonus',
         });
       }
-      this.saveWork(before);
+      this.saveWork(before, courseNotices);
     }
     return r;
   }
@@ -1858,15 +1863,22 @@ export class LifeWorld implements World {
     (state.pendingCashLedger ??= []).push(record);
   }
 
-  private saveWork(before: LifeState): void {
+  private saveWork(before: LifeState, courses: PendingNotice[] = []): void {
+    // 结课回执与扣次、学识同存。主档确认后才向在内存中投递的队列发布。
+    const pending = this.state.pendingNotices ?? [];
+    const added = courses.filter(n => !pending.some(prev => prev.id === n.id));
     try {
-      this.persistState();
+      this.persistState(added.length ? { ...this.state, pendingNotices: [...pending, ...added] } : this.state);
     } catch (e) {
       this.state = before;
       this.stateSaveDirty = true;
-      this.log?.warn(`模拟鱼生：工作存档失败，已回滚 ${(e as Error).message}`);
+      const course = before.activity?.courseAttend;
+      this.log?.warn(`模拟鱼生：工作或课程存档失败，已回滚 ${(e as Error).message}`);
+      if (course) throw new CourseSavePending('「' + course.courseName + '」已报名、已开课，结课待保存。本次操作暂停，未确认扣次或学识变化。无需重新付费，请稍后用 ' + courseListCall + ' 重试结算。');
+      if (before.activity?.trainCourse) throw new CourseSavePending('培训结课待保存，未确认学习成果。无需重新付费，请稍后再查。');
       throw new WorkSaveError();
     }
+    for (const notice of added) this.enqueueNotice(notice);
     this.flushPendingCashLedger();
   }
 
@@ -6950,7 +6962,7 @@ export class LifeWorld implements World {
       const previewState = structuredClone(this.state);
       const handoffWsCat = this.getWorkshopCatalog();
       // 交接渲染不能替在途班次试掷品质，并把尚未提交的工资展示为余额。
-      if (!this.stateCleared && previewState.activity?.kind !== 'work') {
+      if (!this.stateCleared && previewState.activity?.kind !== 'work' && !previewState.activity?.courseAttend && !previewState.activity?.trainCourse) {
         advance(previewState, now, {
           phase: this.effectiveJourneyPhase(j),
           strictHome: this.isStrictlyAtHome(j),
@@ -7449,7 +7461,7 @@ export class LifeWorld implements World {
     try {
       await this.withSpendProvenance(() => this.tickCore());
     } catch (e) {
-      if (!(e instanceof WorkSaveError)) throw e;
+      if (!(e instanceof WorkSaveError) && !(e instanceof CourseSavePending)) throw e;
     }
   }
 
@@ -8116,7 +8128,7 @@ export class LifeWorld implements World {
     });
   }
 
-  private settleTasks(tasks: AdvanceResult['completed'], now: Date): void {
+  private settleTasks(tasks: AdvanceResult['completed'], now: Date, courses: PendingNotice[] = []): void {
     for (const c of tasks) {
       if (c.kind === 'act' && !c.stoppedEarly && c.finishedAtMs) {
         const action = c.hobbyResult?.settled ? (c.hobbyTask?.action === 'outing' ? 'outing' : c.hobbyResult.hobbyId === 'reading_journal' ? 'reading' : '')
@@ -8235,8 +8247,8 @@ export class LifeWorld implements World {
         }
       } else if (c.kind === 'act' && c.courseResult) {
         const cr = c.courseResult;
-        this.enqueueNotice({
-          id: `course:${cr.courseName}:${Math.round(now.getTime() / 1000)}`,
+        courses.push({
+          id: `course:${cr.courseName}:${c.finishedAtMs ?? now.getTime()}`,
           type: 'life.course_done',
           text: cr.completed
             ? `下课了！「${cr.courseName}」全部课时上完结业啦，待分配学识点数 +${cr.pointsGained}（可用 life_growth(kind="learn", action="allocate_knowledge") 加点）。`
@@ -8245,8 +8257,8 @@ export class LifeWorld implements World {
         });
       } else if (c.kind === 'act' && c.trainResult) {
         const tr = c.trainResult;
-        this.enqueueNotice({
-          id: `train:${tr.name}:${Math.round(now.getTime() / 1000)}`,
+        courses.push({
+          id: `train:${tr.name}:${c.finishedAtMs ?? now.getTime()}`,
           type: 'life.course_done',
           text: `下课了！上完了「${tr.name}」，见识 +${tr.knowGain}，${SKILL_DOMAIN_LABEL[tr.domain]}熟练度到了 ${tr.domainExp}。`,
           trigger: 'flush',
@@ -8366,7 +8378,7 @@ export class LifeWorld implements World {
         });
       }
     }
-    this.settleTasks((r.completed ?? []).filter(c => c.kind !== 'work'), now);
+    this.settleTasks((r.completed ?? []).filter(c => c.kind !== 'work' && !c.courseResult && !c.trainResult), now);
     const rentTotal = (r.rentPaidOwn ?? 0) + (r.rentPaidAllowance ?? 0);
     if (rentTotal > 0) {
       const daysTag = (r.rentDays ?? 1) > 1 ? `（补缴 ${r.rentDays} 天）` : '';
@@ -8500,7 +8512,7 @@ export class LifeWorld implements World {
     for (const n of [...q]) {
       if (this.hasAttempt('notice', n.id) || !this.state.pendingNotices?.some(item => item.id === n.id)) continue;
       const attempt = this.newAttempt('notice', { noticeId: n.id });
-      if (n.type === 'life.work_done' || n.type === 'life.career_academy') {
+      if (n.type === 'life.work_done' || n.type === 'life.career_academy' || n.type === 'life.course_done') {
         // 宿主可能在接收回执时重入查询，不能让 settleFlight 等待自己的完成。
         void this.push(n.type, n.text, n.trigger, { attempt, senderKey: n.id, tags: ['snapshot'] });
       } else await this.push(n.type, n.text, n.trigger, { attempt });
@@ -15995,6 +16007,7 @@ export class LifeWorld implements World {
           out = await t.handler(args, ctx);
         } catch (e) {
           if (e instanceof WorkSaveError) return { ok: false, errorCode: 'SAVE_FAILED', text: e.message };
+          if (e instanceof CourseSavePending) return { ok: false, errorCode: 'COURSE_SAVE_PENDING', text: e.message };
           throw e;
         } finally { if (buying) this.purchaseBusy = false; }
         if (!this.useSleepPrefix() && out && typeof out === 'object') {
@@ -16365,6 +16378,9 @@ export class LifeWorld implements World {
           && (cancelling?.kind === 'work' || this.state.activity?.kind === 'work')) {
           return { text: '原班次已变化，请核对最新工单和余额。' };
         }
+        if (kindId === 'cancel' && !cancelling && this.state.activity?.courseAttend) {
+          return { text: '刚有新课开课，未取消。请查 ' + courseListCall + '。' };
+        }
         if (cancelling && cancelling !== this.state.activity) {
           if (cancelling.farmChore) return { text: choreSummary(cancelling.farmChore) };
           if (cancelling.pendingCraft) return { text: '制作已经完工，成品已入仓。' };
@@ -16388,7 +16404,7 @@ export class LifeWorld implements World {
           if (guard.idle) actSpendReservation = { reservationId: guard.reservationId, originDateKey: guard.dateKey };
         }
         const beforeWork = cancelling?.kind === 'work' ? structuredClone(this.state) : null;
-        const r = applyAct(this.state, kindId, now, {
+        const runAct = (state: LifeState) => applyAct(state, kindId, now, {
           phase: effActPhase,
           strictHome: this.isStrictlyAtHome(j),
           cityTz: j.cityTz,
@@ -16412,6 +16428,17 @@ export class LifeWorld implements World {
             curiosityOriginDateKey: actSpendReservation.originDateKey,
           } : {}),
         });
+        if (cancelling?.courseAttend) {
+          const out = await this.runStateMutation(now, { expectedGeneration: generation }, draft => {
+            if (draft.activity !== cancelling) return { ok: false, text: '原课程活动已结束或变化，未取消其他活动。请查 ' + courseListCall + '。' };
+            const result = runAct(draft);
+            return { ok: result.ok, text: result.ok
+              ? '把「' + cancelling.label + '」停下了，本节未计入课时。查在读用 ' + courseListCall + '。'
+              : result.reason };
+          });
+          return { text: out.errorCode === 'SAVE_FAILED' ? '存档写入失败，未取消本节课。请查 ' + courseListCall + '。' : out.text ?? '课程状态需重新核对，请查 ' + courseListCall + '。' };
+        }
+        const r = runAct(this.state);
         if (!r.ok) {
           if (actSpendReservation) this.releaseAutonomousReservation(actSpendReservation.reservationId, now);
           return { text: r.reason ?? '这件事做不了。' };
@@ -27768,7 +27795,7 @@ export class LifeWorld implements World {
         if (action === 'board') {
           await this.settleBeforeTool(now);
           const board = buildCareerBoard(this.state, now, this.careerOptions());
-          const guide = '考场标签拆成 major 和 level，例如 life_career(action="exam",major="craft",level="junior")。工单用 action="start_shift",major,shiftId；购装用 action="equip_tools",major,tools=["工具编号"]，传 [] 卸下。兼职用 action="part_time",offerId。';
+          const guide = '考场标签拆成 major 和 level，例如 life_career(action="exam",major="craft",level="junior")。工单用 action="start_shift",major,shiftId；购装用 action="equip_tools",major,tools=["工具编号"]。填完整保留清单，会替换该专业原装备，[] 卸下，单传桥接架仅购买。兼职用 action="part_time",offerId。';
           return { text: guide + '\n' + board.text, recommendedActions: board.recommendedActions };
         }
         const str = (v: unknown): string => String(v ?? '').trim();
@@ -27786,6 +27813,12 @@ export class LifeWorld implements World {
         }
         if (action === 'equip_tools' && (!Array.isArray(tools) || tools.length > 2 || tools.some(x => typeof x !== 'string' || !x.trim()) || (!tools.length && !CAREER_MAJOR_SPECS.some(m => m.id === major)))) {
           return invalid('tools 需传编号数组，最多两件；卸下请指明 major 并传 []。');
+        }
+        if (action === 'equip_tools' && new Set(tools.map(str)).size !== tools.length) {
+          const current = this.state.dlcCareer?.tools.equippedByMajor[major];
+          const keep = current?.length ? '保留现有装备可用 life_career(action="equip_tools",major='
+            + JSON.stringify(major) + ',tools=' + JSON.stringify(current) + ')。' : '';
+          return invalid('工具编号重复，未卸装或购买。tools 是完整保留清单，会替换该专业原装备，请逐件填一次。' + keep);
         }
         if (action === 'end_shift' && args.mode !== undefined && mode !== 'finish' && mode !== 'cancel') return invalid('mode 只能是 finish 或 cancel。');
         if (action === 'exam' && !['junior', 'mid', 'senior'].includes(level)) return invalid('level 用 junior / mid / senior，另传 major。');
@@ -28723,7 +28756,7 @@ export class LifeWorld implements World {
     await this.settleBeforeTool(now);
     if (expectedGeneration !== this.stateGeneration) return { text: '档案刚刚清理，本次没有报名或上课。请重新查课。' };
     const active = () => (this.state.knowledgeSystem?.activeCourses ?? []).filter(c => c.expiresAtMs >= now.getTime());
-    const request = selectCourse(args, kind, action, active());
+    const request = selectCourse(args, kind, action, active(), this.state.knowledgeSystem?.expiredCourseIds);
     if ('text' in request) {
       if ((kind === 'attend' || action === 'attend') && action !== 'list' && isBusy(this.state, now)) {
         const wakeHm = this.state.asleepUntil ? fmtHm(this.state.asleepUntil, readJourney(this.opts.dataDir, now)) : undefined;
@@ -28765,8 +28798,11 @@ export class LifeWorld implements World {
     });
     if (out.ok || out.errorCode === 'STATE_CLEARED') return { text: out.text ?? '请重新查询在读课程。' };
     const reason = out.text || '请稍后重试。';
+    const points = this.state.knowledgeSystem?.unspentPoints ?? 0;
     const next = reason.includes('学识达到')
-      ? `可先积累学识，有待分配点数时用 life_growth(kind="learn",action="allocate_knowledge",domain="${course.domain}",points=1)。`
+      ? '待分配学识点数 ' + points + '，用 life_growth(kind="learn",action="list") 查学识。'
+        + (points > 0 ? '可用 life_growth(kind="learn",action="allocate_knowledge",domain="' + course.domain + '",points=1) 加点。'
+          : '暂不能加点（allocate_knowledge），可先上基础班积累学识。')
       : reason.includes('学费') ? '先攒够自有资金。' : '';
     return { text: `「${course.name}」本次没有${op === 'attend' ? '上课' : '报名'}，未扣费。${reason}${next}${currentCourses(active())}`
       + (active().some(c => c.courseId === course.id) ? '' : `条件满足后报名用 ${enrollCall(course)}。查课用 ${courseListCall}。`) };
@@ -30222,7 +30258,12 @@ export class LifeWorld implements World {
   }
 
   private async panelInvoke(panel: string, method: string, args?: unknown): Promise<unknown> {
-    return this.withSpendProvenance(() => this.panelInvokeCore(panel, method, args));
+    try {
+      return await this.withSpendProvenance(() => this.panelInvokeCore(panel, method, args));
+    } catch (e) {
+      if (!(e instanceof CourseSavePending)) throw e;
+      return { ok: false, reason: e.message, errorCode: 'COURSE_SAVE_PENDING' };
+    }
   }
 
   private async panelInvokeCore(panel: string, method: string, args?: unknown): Promise<unknown> {
@@ -31360,6 +31401,14 @@ export class LifeWorld implements World {
         };
       };
       if (method === 'list' || method === 'snapshot' || method === '') {
+        const activity = this.state.activity;
+        if (activity?.courseAttend && Date.parse(activity.until) <= now.getTime()) {
+          try { await this.settleBeforeToolCore(now, { skipShopSync: true }); }
+          catch (e) {
+            if (!(e instanceof CourseSavePending)) throw e;
+            return { ...diaryListPayload(), courseSavePending: e.message };
+          }
+        }
         if (this.hasRemoteServer()) {
           const emptyCache = !this.otherStallsCache.length && !this.myStallsCache.length && !this.townBulletin.length;
           if (emptyCache || Date.now() - this.lastBulletinFetchMs >= 60_000) {

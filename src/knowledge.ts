@@ -144,6 +144,8 @@ export interface KnowledgeSystemState {
   lastActiveAtMs: Record<KnowledgeDomain, number>;
   lastDecayAtMs?: Partial<Record<KnowledgeDomain, number>>;
   activeCourses: EnrolledCourse[];
+  /** 只记录确实清退的到期课号，续报后移除。 */
+  expiredCourseIds?: string[];
   completedCourses: { courseId: string; name: string; domain: KnowledgeDomain; tier: CourseTier; completedAtMs: number; certificateNote?: string }[];
   /** 单 44：永久结业课程索引（最多 12 门；绝不受 completedCourses.slice(-30) 截断影响，撤下证书后仍可重摆）。 */
   completedCourseArchive?: Record<string, CompletedCourseArchiveEntry>;
@@ -246,6 +248,7 @@ export function normKnowledgeSystem(
       lastActiveAtMs,
       ...(Object.keys(lastDecayAtMs).length > 0 ? { lastDecayAtMs } : {}),
       activeCourses: Array.isArray(o.activeCourses) ? o.activeCourses.slice(0, 4) : [],
+      ...(Array.isArray(o.expiredCourseIds) ? { expiredCourseIds: [...new Set(o.expiredCourseIds.filter(isKnownCourseId))] } : {}),
       completedCourses: Array.isArray(o.completedCourses) ? o.completedCourses.slice(-30) : [],
       ...(() => {
         const raw = (o as { completedCourseArchive?: unknown }).completedCourseArchive;
@@ -506,6 +509,9 @@ export function pruneExpiredCourses(ks: KnowledgeSystemState, nowMs: number): En
   const expired: EnrolledCourse[] = [];
   ks.activeCourses = ks.activeCourses.filter((c) => {
     if (nowMs > c.expiresAtMs) {
+      if (Number.isFinite(c.expiresAtMs) && isKnownCourseId(c.courseId) && !ks.expiredCourseIds?.includes(c.courseId)) {
+        (ks.expiredCourseIds ??= []).push(c.courseId);
+      }
       expired.push(c);
       return false;
     }
@@ -536,7 +542,7 @@ export function canEnrollCourse(
   if (ownCash < course.tuition) {
     return {
       ok: false,
-      reason: `「${course.name}」学费 ${course.tuition} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(ownCash)} 元。`,
+      reason: `「${course.name}」学费 ${course.tuition} 元（仅限自有资金 ownCash），当前自有资金只有 ${ownCash.toFixed(2)} 元，还差 ${(course.tuition - ownCash).toFixed(2)} 元。`,
     };
   }
   return { ok: true };

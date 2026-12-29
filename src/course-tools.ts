@@ -30,7 +30,7 @@ function option(c: CourseDef): string {
 }
 
 /** 先逐字段核对，同一请求里的坏编号不能被正确名称或旧领域参数覆盖。 */
-export function selectCourse(args: Record<string, unknown>, kind: string, action: string, active: EnrolledCourse[]):
+export function selectCourse(args: Record<string, unknown>, kind: string, action: string, active: EnrolledCourse[], expiredIds: readonly string[] = []):
   { op: 'enroll' | 'attend'; course: CourseDef } | { text: string } {
   let candidates = [...COURSE_CATALOG];
   const hint = (why: string, options = candidates) => ({
@@ -81,7 +81,12 @@ export function selectCourse(args: Record<string, unknown>, kind: string, action
   }
   if (attending) {
     const enrolled = candidates.filter(c => active.some(a => a.courseId === c.id));
-    if (enrolled.length !== 1) return hint(enrolled.length ? '匹配多门在读课程，请用准确课号。' : '当前没有在读的对应课程。');
+    if (!enrolled.length) {
+      const expired = candidates.filter(c => expiredIds.includes(c.id));
+      if (expired.length) return hint('当前没有在读的对应课程。' + expired.map(c => '「' + c.name + '」已过期。').join(''), expired);
+      return hint('当前没有在读的对应课程。');
+    }
+    if (enrolled.length > 1) return hint('匹配多门在读课程，请用准确课号。');
     return { op: 'attend', course: enrolled[0] };
   }
   // 兼容旧工具的明确三元组。仅填名称、课号或档位不构成支付授权。

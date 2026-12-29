@@ -1455,7 +1455,7 @@ export interface SickCareRecord {
 
 export interface PendingNotice {
   id: string;
-  type: 'life.sick' | 'life.recovered' | 'life.low' | 'life.work_done' | 'life.career_academy';
+  type: 'life.sick' | 'life.recovered' | 'life.low' | 'life.work_done' | 'life.career_academy' | 'life.course_done';
   text: string;
   trigger: 'flush' | 'debounce';
 }
@@ -3247,7 +3247,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
         o && typeof o === 'object'
         && typeof o.id === 'string' && o.id.length > 0
         && (o.type === 'life.sick' || o.type === 'life.recovered' || o.type === 'life.low'
-          || o.type === 'life.work_done' || o.type === 'life.career_academy')
+          || o.type === 'life.work_done' || o.type === 'life.career_academy' || o.type === 'life.course_done')
         && typeof o.text === 'string' && o.text.length > 0
         && (o.trigger === 'flush' || o.trigger === 'debounce')
       );
@@ -12489,6 +12489,9 @@ export function applyEnrollCourse(
     return { ok: false, reason: `学费 ${course.tuition} 元（仅限自有资金 ownCash）不足。`, paid: 0, cash: state.money.cash };
   }
   clearMatchingWantAndPending(state, [course.name]);
+  if (state.knowledgeSystem.expiredCourseIds) {
+    state.knowledgeSystem.expiredCourseIds = state.knowledgeSystem.expiredCourseIds.filter(id => id !== course.id);
+  }
   state.knowledgeSystem.activeCourses.push({
     courseId: course.id,
     domain: course.domain,
