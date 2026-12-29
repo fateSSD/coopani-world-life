@@ -8199,6 +8199,7 @@ const panels = {
             if (careerBuffsOpen) for (const bt of cBuffTexts) cbWrap.append(el('span', 'lf-chip info', bt));
             heroJobCard.append(cbWrap);
           }
+          if (d.job?.payrollWarning) heroJobCard.append(el('p', 'lf-note-line', d.job.payrollWarning));
           if (d.job?.payPreview) heroJobCard.append(el('p', 'lf-sec lf-wage', `当班预览 · ${d.job.payPreview}`));
           const lastWork = d.ledgerView?.recent?.find(row => row.source === 'life_work' && row.kind === 'income' && row.id?.startsWith('work-done-'));
           if (lastWork) heroJobCard.append(el('p', 'lf-sec lf-wage', `最近出工 · ${lastWork.note}`));

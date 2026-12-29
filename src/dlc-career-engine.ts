@@ -17,7 +17,7 @@ import {
   type CareerIdentity, type CareerQualityGrade, type CareerShiftHistoryItem, type DlcCareerState,
 } from './dlc-career-types.ts';
 import type { CareerActionResult } from './dlc-career-school.ts';
-import { CRITICAL, LOW, applyControlledCareerGrowth, busyRefusal, careerWorkDecay, computeEffectivePassives, isBusy, type AdvanceExt, type LifeState, type SkillDomain } from './state.ts';
+import { CRITICAL, LOW, applyControlledCareerGrowth, busyRefusal, careerWorkDecay, computeEffectivePassives, isBusy, payrollReviewText, type AdvanceExt, type LifeState, type SkillDomain } from './state.ts';
 import { creditWallet, debitWallet } from './wallet.ts';
 import { formatShiftPay, splitShiftPay } from './jobs.ts';
 
@@ -492,6 +492,34 @@ function fatiguePayMult(fatigue: number): number {
   return fatigue >= 80 ? 0.85 : fatigue >= 60 ? 0.9 : 1;
 }
 
+/** 旧版明确支持未锁底薪和熟练度的整套工单，不能把丢失的倍率、垫资或工具当成零。 */
+export function careerQuoteIssue(shift: CareerActiveShift): string | undefined {
+  const tpl = shiftTemplate(shift.major, shift.shiftId);
+  const pending = (why: string) => '学院「' + (tpl?.name ?? shift.shiftId) + '」工单待核对：' + why + '。已保留原单，本段未确认工资。';
+  if (!tpl || !shift.shiftInstanceId || shift.tier !== tpl.tier || shift.mode !== tpl.mode) return pending('缺少有效工单或班次规格');
+  if (!Number.isFinite(shift.baseEndsAtMs) || !Number.isFinite(shift.startedAtMs)) return pending('缺少有效开工或收工时间');
+  if (shift.startSkill != null && shift.lockedBasePay == null) return pending('开工底薪快照不完整');
+  if (shift.lockedBasePay != null && (!Number.isFinite(shift.lockedBasePay) || shift.lockedBasePay <= 0 || shift.lockedBasePay > tpl.basePay)) {
+    return pending('底薪快照无效');
+  }
+  if (shift.phase === 'duty_break') return;
+  if (shift.phase === 'overtime') {
+    if (shift.lockedBasePay != null && !Number.isFinite(shift.overtimeStartFatigue)) return pending('缺少续班起始疲劳记录');
+    if (!Number.isFinite(shift.overtimeEndsAtMs) || !Number.isFinite(shift.overtimeStartedAtMs)
+      || !(Number(shift.overtimeMinutesPlanned) > 0)) return pending('缺少有效续班时段');
+    return;
+  }
+  if (shift.phase !== 'working') return pending('无法确认工单阶段');
+  if (!Number.isFinite(shift.townPayMultSnapshot) || shift.townPayMultSnapshot <= 0) return pending('缺少开工城邦倍率');
+  if (!Number.isFinite(shift.materialPaid) || shift.materialPaid < 0) return pending('缺少材料垫资记录');
+  if (!Array.isArray(shift.equippedToolIds) || shift.equippedToolIds.some(id => !toolOf(id))) return pending('缺少有效开工工具清单');
+  if (typeof shift.viaExperienceAlt !== 'boolean') return pending('无法确认工龄替代资格');
+  if (shift.lockedBasePay != null || shift.startSkill != null) {
+    if (shift.lockedBasePay == null || !Number.isFinite(shift.startSkill)
+      || !Number.isFinite(shift.startFatigue) || !Number.isInteger(shift.startDiploma)) return pending('开工锁薪快照不完整');
+  }
+}
+
 /** 3.15.x 的进行中工单没有底薪快照。含工间休整、续班和早退，一律按旧价。 */
 function lockedBase(shift: CareerActiveShift) {
   const legacy = shift.mode === 'intense' ? 650 : { unlicensed_odd: 55, unlicensed_skilled: 105, assist: 245, typical: 330, core: 455 }[shift.tier];
@@ -653,6 +681,15 @@ function completeOvertime(state: LifeState, c: DlcCareerState, shift: CareerActi
 function settleShift(state: LifeState, c: DlcCareerState, nowMs: number, rng: () => number, notes: CareerNote[]): void {
   const shift = c.activeShift;
   if (!shift) return;
+  const reason = careerQuoteIssue(shift);
+  if (reason) {
+    const end = shift.phase === 'overtime' ? shift.overtimeEndsAtMs : shift.baseEndsAtMs;
+    if (Number.isFinite(end) && Number(end) > nowMs) return;
+    (state.payrollReview ??= []).push({ kind: 'career', reason, order: shift });
+    c.activeShift = null;
+    if (state.busyLease?.kind === 'dlc_career_shift' || state.busyLease?.kind === 'dlc_career_duty_break') releaseLease(state);
+    return;
+  }
   if (shift.phase === 'working' && shift.baseEndsAtMs <= nowMs) {
     completeShiftBase(state, c, shift, nowMs, rng, notes);
     if (shift.mode === 'duty') {
@@ -861,6 +898,8 @@ export function startCareerOvertime(state: LifeState, minutes: number, now: Date
   const notes = settleDlcCareerAt(state, now, opts);
   const shift = state.dlcCareer?.activeShift;
   if (!shift || shift.phase !== 'duty_break') return withNotes(notes, fail('现在不在值守班的工间休整里，不能续班。'));
+  const issue = careerQuoteIssue(shift);
+  if (issue) return withNotes(notes, fail(issue));
   if (!Number.isInteger(minutes) || minutes < OVERTIME.min || minutes > OVERTIME.max) {
     return withNotes(notes, fail(`续班时长要在 ${OVERTIME.min}–${OVERTIME.max} 分钟之间。`));
   }
@@ -886,6 +925,8 @@ export function endCareerShift(state: LifeState, mode: 'finish' | 'cancel', now:
   const notes = settleDlcCareerAt(state, now, opts);
   const c = state.dlcCareer;
   const shift = c?.activeShift;
+  const issue = shift ? careerQuoteIssue(shift) : payrollReviewText(state, 'career');
+  if (issue && (shift || !notes.some(n => n.ledger))) return withNotes(notes, fail(issue));
   if (!c || !shift) {
     // 结算时这一班刚好到点自动结清：直接把结清播报当回执
     if (notes.length) return { ok: true, text: notes.map((n) => n.text).join('\n'), ledger: notes.flatMap((n) => (n.ledger ? [n.ledger] : [])) };
@@ -1133,7 +1174,13 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
     const from = Math.min(nowMs, Math.max(start, Date.parse(state.updatedAt)));
     return burden(state, new Date(from), Math.max(0, (end - from) / MIN_MS), 0, opts.ext);
   };
-  if (shift) {
+  const review = payrollReviewText(state, 'career');
+  if (review) lines.push(review);
+  const issue = shift && careerQuoteIssue(shift);
+  if (issue) {
+    current.push(issue);
+    lines.push(issue);
+  } else if (shift) {
     if (shift.phase === 'duty_break') {
       current.push(`「${shiftTitle(shift)}」基础班已结薪，休整还剩 ${Math.max(0, Math.ceil(((shift.dutyBreakEndsAtMs ?? nowMs) - nowMs) / MIN_MS))} 分钟。可收工或自主休息，续班按此刻状态另算。`);
       const quotes = [OVERTIME.min, OVERTIME.max].map(m => quoteOvertime(state, shift, m, now, opts.ext));

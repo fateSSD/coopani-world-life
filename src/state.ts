@@ -199,7 +199,7 @@ import {
   defaultDlcCompanionState, normBusyLease, normDlcCompanionState,
   type BusyLease, type DlcCompanionState,
 } from './dlc-companion.ts';
-import { ensureDlcCareerState, normDlcCareerState, type DlcCareerState } from './dlc-career-types.ts';
+import { ensureDlcCareerState, normDlcCareerState, type CareerActiveShift, type DlcCareerState } from './dlc-career-types.ts';
 import {
   decayHobbiesOnAdvance, settleHobbyTaskOnComplete, isHobbyId,
   type HobbyId, type HobbyCompletionResult,
@@ -1176,6 +1176,8 @@ export interface LifeState {
   deferredBottomed?: VitalKey[];
   /** 一次性的结算通知发件箱（推送失败保留重试，成功恰好移出）。 */
   pendingNotices?: PendingNotice[];
+  /** 报价无法复原的原单只读留存，绝不按当前挂牌价补发。 */
+  payrollReview?: Array<{ kind: 'work' | 'career'; reason: string; order: ActiveTask | CareerActiveShift }>;
   /** 八大领域经验（0–100，三期 §4.10）。 */
   skills?: Partial<Record<SkillDomain, number>>;
   /** 各领域上过几次培训课（降低做砸风险，提高下限）。 */
@@ -3545,6 +3547,10 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       return out;
     })()),
   };
+  if (Array.isArray(s.payrollReview)) {
+    st.payrollReview = s.payrollReview.filter(x => (x?.kind === 'work' || x?.kind === 'career')
+      && typeof x.reason === 'string' && x.order && typeof x.order === 'object');
+  }
   migrateHonorCabinet(st, s, now);
   return st;
 }
@@ -4066,7 +4072,7 @@ function normActivity(a: unknown, now: Date): ActiveTask | null {
       && typeof (o.coopMealSocial as any).opId === 'string' && typeof (o.coopMealSocial as any).dateKey === 'string'
       ? { coopMealSocial: { opId: String((o.coopMealSocial as any).opId).slice(0, 120), dateKey: String((o.coopMealSocial as any).dateKey) } }
       : {}),
-    workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0,
+    ...(o.kind === 'work' && o.workPay == null ? {} : { workPay: Number.isFinite(Number(o.workPay)) ? Number(o.workPay) : 0 }),
     workTier: o.workTier,
     ...(typeof o.workPrevLastAt === 'string' ? { workPrevLastAt: o.workPrevLastAt } : {}),
     ...(Number.isFinite(Number(o.workMaterialPaid)) && Number(o.workMaterialPaid) > 0
@@ -5554,6 +5560,23 @@ function awakeDecayRates(state: LifeState, now: Date, homeBonuses: ComputedEffec
   return { rates, softTransit: themeCruise || riverCruise || regularCruise || scenicTrain || campervan, decayMood };
 }
 
+export function workQuoteIssue(task: ActiveTask, extraJobs?: readonly JobDef[]): string | undefined {
+  const job = findJob(task.id, mergeJobList(extraJobs));
+  const pending = (reason: string) => '普通岗「' + task.label + '」工单待核对：' + reason + '。已保留原单，未确认工资，请勿重复接单。';
+  if (!Number.isFinite(task.workPay) || !(Number(task.workPay) > 0)) return pending('缺少有效开工工资');
+  if (job?.materialCost && !(Number(task.workMaterialPaid) > 0)) return pending('缺少开工材料垫资记录');
+  // 当前持有的器材可能是开工后才买的；只能相信当班留存的日租或自备器材加成。
+  if (job?.equip && sharedStudioRentalOf(job.equip, job.tier)) {
+    const rented = task.workSharedRental?.equipId === job.equip && Number(task.workSharedRental?.fee) > 0;
+    const owned = Number(task.workOwnedGearBonus) > 0;
+    if (rented === owned) return pending('无法确认当班日租或自备器材');
+  }
+}
+
+export function payrollReviewText(state: LifeState, kind?: 'work' | 'career'): string {
+  return state.payrollReview?.filter(r => !kind || r.kind === kind).slice(-2).map(r => r.reason).join('\n') ?? '';
+}
+
 export function careerWorkWindow(c?: DlcCareerState) {
   if (!c || c.pausedAtMs != null) return;
   const shift = c.activeShift;
@@ -5584,6 +5607,14 @@ export function careerWorkDecay(state: LifeState, from: number, to: number, ext?
 export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceResult {
   const from = Date.parse(state.updatedAt);
   const to = now.getTime();
+  const order = state.activity;
+  if (order?.kind === 'work' && Date.parse(order.until) <= to) {
+    const reason = workQuoteIssue(order, ext?.extraJobs);
+    if (reason) {
+      (state.payrollReview ??= []).push({ kind: 'work', reason, order });
+      state.activity = null;
+    }
+  }
   /* 单 39：6 大爱好按已结周幂等衰减（同一周重复 advance 不连扣，保底 20）；二期关闭态冻结且零写入。 */
   if (ext?.dlcCompanionEnabled !== false) decayHobbiesOnAdvance(state, to);
   const rawHours = Number.isFinite(from) ? (to - from) / 3_600_000 : 0;
@@ -7932,6 +7963,8 @@ export function applyAct(
   /* 中途打断 / 早退（cancel）：在睡觉就等价 wake；在做别的就结算到此刻并挂惩罚。 */
   if (act.id === 'cancel') {
     const before = state.activity;
+    const issue = before?.kind === 'work' ? workQuoteIssue(before) : '';
+    if (issue) return { ok: false, reason: issue, vitals: state.vitals, mood: null, cost: 0, cash: state.money.cash };
     if (before && (before.pendingMeal || before.pendingConsume || before.pendingUsageReceipt)) {
       const aUntilMs = Date.parse(before.until);
       if (Number.isFinite(aUntilMs) && now.getTime() >= aUntilMs) {

@@ -428,3 +428,55 @@ test('无工资日跨日扣租：单日、追补上限、部分余额、免租�
     t.diagnostic(JSON.stringify({ days, own, allow, monthly, rent: r, final: f.disk().money }));
   }
 });
+
+for (const [kind, job, field, cost] of [
+  ['career', '', 'townPayMultSnapshot', 24],
+  ['career', '', 'materialPaid', 24],
+  ['career', '', 'equippedToolIds', 24],
+  ['career', '', 'lockedBasePay', 24],
+  ['work', 'stall', 'workPay', 25],
+  ['work', 'stall', 'workMaterialPaid', 25],
+  ['work', 'arts_singer_2', 'workSharedRental', 14],
+]) test('旧单缺 ' + field + ' 时保持原单，失败可重试，交给核对后不阻塞其他业务', async t => {
+  const f = await fixture(t);
+  const academy = kind === 'career';
+  if (academy) await f.career();
+  else await f.job({ action: 'work', job_id: job });
+  const active = s => academy ? s.dlcCareer.activeShift : s.activity;
+  const order = active(f.s);
+  assert.ok(field in order);
+  delete order[field];
+  f.w.persistState();
+  const bad = active(f.disk());
+  f.at = academy ? order.baseEndsAtMs : Date.parse(order.until);
+  f.block();
+  assert.match((await f.growth(list)).text, /待保存/);
+  for (const s of [f.s, f.disk()]) {
+    assert.equal(s.payrollReview?.length ?? 0, 0);
+    assert.ok(active(s));
+    assert.equal(s.dlcCareer.history.length, 0);
+  }
+  await f.reopen();
+  for (let i = 0; i < 3; i++) {
+    await f.w.tick();
+    const r = academy ? await f.career({ action: 'end_shift', mode: 'finish' })
+      : await f.job({ action: 'list', job_id: job });
+    assert.match(r.text, /工单待核对/);
+    assert.doesNotMatch(r.text, /NaN|已到账|已发薪/);
+    assert.match((await f.panel()).job.payrollWarning, /待核对/);
+    const d = f.disk();
+    assert.ok(!active(d));
+    assert.equal(d.payrollReview.length, 1);
+    assert.equal(d.payrollReview[0].kind, kind);
+    for (const [k, v] of Object.entries(bad)) assert.deepEqual(d.payrollReview[0].order[k], v, k);
+    assert.equal(d.dlcCareer.history.length, 0);
+    assert.equal(f.attempts.length, 0);
+    balance(f, 5000 - cost);
+    amounts(f, [-cost]);
+    if (i < 2) await f.reopen();
+  }
+  await f.growth(enroll);
+  await f.growth(attend);
+  assert.ok(f.disk().activity.courseAttend);
+  amounts(f, [-cost, -130]);
+});

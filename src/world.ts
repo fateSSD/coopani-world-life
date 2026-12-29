@@ -167,7 +167,7 @@ import {
   isPaymentFullyRefunded, recordPaymentTerminal, markFullyRefundedTerminal,
   HOME_DECOR_CATALOG, HOME_GLOBAL_CAPS, computeHomePassiveBonuses, findHomeDecorItem, isNeighborWork,
   COURSE_CATALOG, KNOWLEDGE_DOMAINS, KNOWLEDGE_DOMAIN_LABEL, KNOWLEDGE_DOMAIN_CHOICES_TEXT, resolveKnowledgeDomain, addKnowledgeProgress,
-  careerWorkWindow, type AdvanceExt, type AdvanceResult, type HelperMode, type HomeTier, type ItemUseMode, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
+  careerWorkWindow, payrollReviewText, workQuoteIssue, type AdvanceExt, type AdvanceResult, type HelperMode, type HomeTier, type ItemUseMode, type LifeState, type PendingAdPost, type PendingBlock, type PendingNotice, type PendingStallPost, type RecipeDef, type Snapshot, type VitalKey, type SkillDomain, type StallCategory, type StallPlanResult, type StallReturnItem, type WeatherInfo, type WorkbenchRecipeDef,
 } from './state.ts';
 import {
   AD_DURATION_HOURS,
@@ -234,7 +234,7 @@ import {
 } from './dlc-career-school.ts';
 import {
   buildCareerAcademySummary, buildCareerBoard, careerExamBoard, careerLeaveQuota, careerWageText, endCareerShift,
-  equipCareerTools, settleDlcCareerAt,
+  careerQuoteIssue, equipCareerTools, settleDlcCareerAt,
   startCareerExam, startCareerOvertime, startCareerPartTime, startCareerShift, takeCareerLeave,
   type CareerBoard, type CareerLedger, type CareerOptions,
 } from './dlc-career-engine.ts';
@@ -1833,7 +1833,8 @@ export class LifeWorld implements World {
     const staged = this.syncDlcCareerAt(now, !!before);
     const r = advance(this.state, now, { ...ext, careerWork });
     const completed = r.completed.filter(c => c.kind === 'work' || c.courseResult || c.trainResult);
-    if (before && (staged || completed.length || r.rentPaidOwn || r.rentPaidAllowance)) {
+    const held = this.state.payrollReview?.length !== before?.payrollReview?.length;
+    if (before && (held || staged || completed.length || r.rentPaidOwn || r.rentPaidAllowance)) {
       const courseNotices: PendingNotice[] = [];
       this.settleTasks(completed, now, courseNotices);
       for (const cb of r.cycleBonuses ?? []) {
@@ -1853,7 +1854,7 @@ export class LifeWorld implements World {
         });
       }
       this.queueRent(r, now);
-      this.saveWork(before, courseNotices, !staged && !completed.length);
+      this.saveWork(before, courseNotices, !held && !staged && !completed.length);
     }
     return r;
   }
@@ -4434,9 +4435,18 @@ export class LifeWorld implements World {
     return '【'+p.townName+' · '+p.synced+'】'+hints.filter(Boolean).join(' · ');
   }
 
+  private payrollWarning(): string {
+    const { activity, dlcCareer } = this.state;
+    return [
+      activity?.kind === 'work' ? workQuoteIssue(activity, this.getWorkshopCatalog().jobs) : '',
+      dlcCareer?.activeShift && careerQuoteIssue(dlcCareer.activeShift),
+      payrollReviewText(this.state),
+    ].filter(Boolean).join('\n');
+  }
+
   private activeWorkPayPreview(): string | undefined {
     const a = this.state.activity;
-    if (a?.kind !== 'work' || !a.workPay || !findJob(a.id, getMergedJobs(JOBS, this.getWorkshopCatalog()))?.hasVariance) return;
+    if (a?.kind !== 'work' || !a.workPay || workQuoteIssue(a, this.getWorkshopCatalog().jobs) || !findJob(a.id, getMergedJobs(JOBS, this.getWorkshopCatalog()))?.hasVariance) return;
     const street = streetGainFactor(a.workStreetMods ?? (this.isStrictlyAtHome(this.journey) ? this.currentStreetMods() : undefined), 'work');
     return `${a.label} · ` + workPayPreview(Math.round(a.workPay * street), street, a.workSharedRental?.fee ?? 0, a.workMaterialPaid ?? 0);
   }
@@ -16703,6 +16713,7 @@ export class LifeWorld implements World {
             now.getTime(),
           );
           const target = action === 'list' && resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
+          const warning = this.payrollWarning();
           const listTxt = target ? formatJobEligibilityList({
             eligible: part.eligible.filter(x => x.jobId === target.id),
             ineligible: part.ineligible.filter(x => x.jobId === target.id),
@@ -16717,7 +16728,8 @@ export class LifeWorld implements World {
             ? allJobs.filter((job) => job.place === 'destination' && !job.cities?.length).length
             : 0;
           return {
-            text: (rawAction === 'work' ? '本次没有开工，缺可在当地沿用的岗位。' : '')
+            text: (warning ? warning + '\n' : '')
+              + (rawAction === 'work' ? '本次没有开工，缺可在当地沿用的岗位。' : '')
               + (action === 'list' && resolvedWhat && !target && !['list', '换工作', '查看工作', '职业列表'].includes(what) ? '找不到所查岗位，以下仅为示例。' : '')
               + `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（仅查询；接班用 action="work" 和 job_id，按全名或编号查单岗用 action="list" 和 what）：\n${listTxt}${riskHint}`
               + (outOfTown ? `\n另有 ${outOfTown} 项外地短活（发传单、端盘子这类），得等出门到了别的城才接得到。` : ''),
@@ -26427,6 +26439,8 @@ export class LifeWorld implements World {
     parts.push(s.job.what
       ? `做事：${s.job.what}，参考日薪 ${s.job.daily} 元，一共出过 ${s.job.days} 天工（${workedToday ? '今天已出过工' : '今天还没出工，可调 life_work 顶一天活'}）`
       : `做事：现在没在做事（${workedToday ? '今天已出过工' : '今天还没出工，可以在本城里顶一天活，见 life_work'}）`);
+    const warning = this.payrollWarning();
+    if (warning) parts.push(warning);
     const activePay = this.activeWorkPayPreview();
     if (activePay) parts.push(`正在上班：${activePay}（周期奖、保养与还贷另计）。`);
     if (s.job.certs.length) parts.push(`手上的证：${s.job.certs.join('、')}`);
@@ -27855,6 +27869,8 @@ export class LifeWorld implements World {
             if (action === 'end_shift') {
               const done = dueId && target.dlcCareer?.history.find(h => h.id === dueId && h.endMode === 'finish');
               const active = target.dlcCareer?.activeShift;
+              const review = !active && !done && payrollReviewText(target, 'career');
+              if (review) return { ok: false, reason: review } as CareerActionResult;
               if (!done || !done.wage) {
                 if (active?.shiftInstanceId !== shiftIdAtStart || active?.phase !== phaseAtStart) {
                   return { ok: false, reason: '原班次已变化，请核对最新工单。' } as CareerActionResult;
@@ -33222,6 +33238,7 @@ export class LifeWorld implements World {
           id: this.state.job.id,
           daily: this.state.job.daily,
           payPreview: this.activeWorkPayPreview(),
+          payrollWarning: this.payrollWarning() || undefined,
           days: this.state.job.days,
           certs: this.state.job.certs,
           lastAt: this.state.job.lastAt,
