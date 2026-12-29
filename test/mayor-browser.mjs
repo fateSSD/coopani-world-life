@@ -153,7 +153,10 @@ test('六栏保留，真实浏览器查看公告、四种布局的本城活动�
     assert.ok(text.includes(word),text);
     assert.doesNotMatch(text,/最高抵|待镇库自动分配|资格已确认|可挂第一张/);
     if(name==='paid')assert.doesNotMatch(text,/直减池余\s*\d|已用\s*\d/);
-    if(name==='capped')assert.match(text,/本人本场已用 1 笔.*共享上限.*同一主体.*最多两笔/);
+    if(name==='capped'){
+      assert.match(text,/本人本场已用 1 笔.*共享上限.*同一主体.*最多两笔/);
+      assert.doesNotMatch(text,/剩余名额|还可用|可先询价|1\/2 单/);
+    }
     await capture('.lf-town',name);
   }
   await evaluate("show('career','/seller')");

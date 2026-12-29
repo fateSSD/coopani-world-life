@@ -5064,7 +5064,7 @@ function renderTownLife(fold, town) {
   for (const line of (town.personal || [])) own.append(el('p',null,line));
   own.append(el('p','lf-town-voucher',town.voucher));
   if (town.active && town.active.mode === '付费筹办') own.append(el('p',null,
-    '同城鲸货可先询价。城主、同主体、近 24 小时对倒或溢价超 20% 不适用直减。实际直减后禁止转卖，原有绑定保留。'));
+    '直减仅适用于同城合价鲸货。城主、买卖双方同属一个主体、近 24 小时对倒或溢价超 20% 不适用。实际直减后禁止转卖，原有绑定保留。'));
   grid.append(events,townNews);
   fold.append(summary,grid,el('div','lf-town-status',[town.synced,town.reason,'只读 · 以成交前报价为准'].filter(Boolean).join(' · ')));
 }

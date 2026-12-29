@@ -679,8 +679,10 @@ function saleTax(events: HubInboxEvent[], town: string): string {
     local += cents(p.townTax);
   }
   if (!Number.isSafeInteger(tax)) return '税额待核对';
-  const rate = showRate ? ' '+tenths/1000+'%' : '';
-  return `已扣${rate} 交易税 ${tax/100} 鲸` + (split ? `，其中 ${central/100} 鲸入鲸联储国库、${local/100} 鲸入${town}城邦金库` : '');
+  const rate = showRate ? ' '+tenths/1000+'% ' : '';
+  return `已扣${rate}交易税 ${tax/100} 鲸` + (split
+    ? `，其中 ${central/100} 鲸入鲸联储国库、${local/100} 鲸入${town}城邦金库`
+    : `，鲸联储国库与${town}城邦金库的分账待核对`);
 }
 
 export function queueReceipts(state: WhaleState, events: HubInboxEvent[], townName: string) {

@@ -26,7 +26,9 @@ test('MY-05 食集免镇税与常规订单混批，以实际分账为准，缺�
     const text=display(kind,waived);
     assert.match(text,/实收 15\.52 鲸.*交易税 0\.48 鲸.*0\.48 鲸入鲸联储国库、0 鲸入成都城邦金库/);
     assert.doesNotMatch(text,/%|3:2/);
-    assert.doesNotMatch(display(kind,{...waived,townTax:undefined}),/NaN|undefined 鲸|%|入鲸联储国库/);
+    const partial=display(kind,{...waived,townTax:undefined});
+    assert.doesNotMatch(partial,/NaN|undefined 鲸|%|入鲸联储国库/);
+    assert.match(partial,/交易税 0\.48 鲸.*成都城邦金库的分账待核对/);
   }
   const batch=display('market',normal,waived);
   assert.match(batch,/合计实收 30\.72 鲸.*交易税 1\.28 鲸.*0\.96 鲸入鲸联储国库、0\.32 鲸入成都城邦金库/);
