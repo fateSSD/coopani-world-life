@@ -258,7 +258,7 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string, 
   const synced = b ? '缓存于 '+when(b.serverNowMs)+'（北京时间）' : '尚未同步';
   const card: UiSlotCardPayload | undefined = treasury && {
     slot:'ledger_asset_extra',readOnly:true,modId:'life.mayor',order:2,title:b!.townName+' · 镇库阳光账本',badgeText:'近 30 天',
-    blocks:f?.pendingTreasuryAtMs ? [{type:'note',text:'正在核对建设记录，镇库余额和流水待同步。'}] :
+    blocks:f?.pendingTreasuryAtMs ? [{type:'note',text:'正在核对公示，镇库余额和流水待同步。'}] :
       [{type:'note',text:preset+'档 · '+level+' · 可用 '+treasury.availableBalance+' 鲸 / 托管 '+treasury.escrowBalance+' 鲸 / 总额 '+treasury.treasuryTotal+' 鲸'},
       {type:'note',text:(f?.treasuryAtMs?'缓存于 '+when(f.treasuryAtMs)+'（北京时间）':synced)+' · 最近十笔以内，金额为鲸'+(reason ? ' · '+reason : '')},
       ...rows.map(l => ({type:'note' as const,text:when(l.createdAtMs)+' '+(construction.get(l.type??'')??l.summary)+' · 总额变化 '+l.deltaTotal+' · 托管变化 '+l.deltaEscrow})),

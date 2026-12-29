@@ -71,7 +71,7 @@ async function mock(t) {
     const ok=data=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:true,data}))};
     const fail=(code='NOT_FOUND',status=404)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:false,error:{code,message:code,rebateLimitReason:h.limitReason}}))};
     if(p.endsWith('/public-board')) {
-      if(h.delay){const {delay}=h;h.delay=null;return delay(ok)}
+      if(h.delay){const {delay}=h;h.delay=null;return delay(ok,fail)}
       return h.old?fail():ok(h.board);
     }
     if(p.endsWith('/mayor-me'))return h.old?fail():ok(h.me);
@@ -124,6 +124,56 @@ async function mock(t) {
   };
   return {...fx,h,confirm};
 }
+
+for(const [kind,target] of [['小店',shop],['摊位',buy],['首贴券',ad],['主动放弃首贴券',{...ad,mayor:'plain'}]]){
+  test('成交与在途公示同一毫秒，旧补读不可清除待同步 '+kind,async t=>{
+    const {w,h,auth,call,confirm}=await mock(t);
+    const order=target.mayor==='plain'?{name:'life_stall',args:target}:await confirm(target);
+    const card=()=>w.panelSnapshot(new Date(T)).uiV2.modSlotCards.find(c=>c.modId==='life.mayor').blocks.map(b=>b.text).join(' ');
+    const ready=Promise.withResolvers(),release=Promise.withResolvers();
+    h.delay=done=>{ready.resolve();release.promise.then(()=>done(board('seasonal')))};
+    w.invalidateTreasury(T);
+    const stale=w.refreshTreasury();
+    await ready.promise;
+    const result=await call(order.name,order.args);
+    release.resolve();await stale;
+    assert.equal(h.records.size,1,result.text);
+    assert.match(card(),/余额和流水待同步/);
+    assert.doesNotMatch(card(),/黄灯|常态|托管 [0-9]|总额 [0-9]/);
+    assert.match((await call('life_status',{})).text,/镇库余额和流水待同步/);
+    h.board.treasury={...h.board.treasury,treasuryTotal:23,escrowBalance:13};
+    await w.syncMayor(auth);
+    assert.match(card(),/可用 10 鲸 .*托管 13 鲸 .*总额 23 鲸/);
+    const requests=h.calls.filter(c=>c.p.endsWith('/public-board')).length;
+    for(let i=0;i<10;i++)await w.syncMayor(auth);
+    assert.equal(h.calls.filter(c=>c.p.endsWith('/public-board')).length,requests);
+  })
+}
+for(const oldFailure of [false,true])test('完整新读先于旧补账'+(oldFailure?'失败':'成功')+'交付',async t=>{
+  const {w,h,auth,call,confirm}=await mock(t);
+  const order=await confirm(shop);
+  const ready=Promise.withResolvers(),release=Promise.withResolvers();
+  h.delay=(done,fail)=>{ready.resolve();release.promise.then(()=>oldFailure?fail('RATE_LIMITED',429):done(board('seasonal')))};
+  w.invalidateTreasury(T);
+  const old=w.refreshTreasury();
+  await ready.promise;
+  await call(order.name,order.args);
+  h.board.treasury={...h.board.treasury,treasuryTotal:23,escrowBalance:13};
+  await w.syncMayor(auth,true);
+  release.resolve();await old;
+  assert.deepEqual(w.state.mayorFeed.board.treasury,h.board.treasury);
+  assert.equal(w.state.mayorFeed.pendingTreasuryAtMs,undefined);
+  assert.equal(w.treasuryRetryAt,0);
+})
+test('已取得公示时直接确认小店直减，不能报旧水位；拒单不撤销有效公示',async t=>{
+  const {w,h,call,confirm}=await mock(t);
+  for(const reject of ['ERR_MARKUP_EXCEEDED',null]){
+    const order=await confirm(shop);
+    h.reject=reject;
+    const result=await call(order.name,order.args);
+    assert.equal(!!w.state.mayorFeed.pendingTreasuryAtMs,!reject,result.text);
+  }
+})
 
 test('MY-05/06 以分校验零额、缺项、实付、活动实例、绑定与熟客条互斥',()=>{
   for(const [price,save] of [[9,0],[10,1],[19,1],[20,2],[50,2],[20,1]]){

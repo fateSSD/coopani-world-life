@@ -311,7 +311,7 @@ import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, 
   confirmsPublicTown, type PublicTown, type Visit, type Heritage } from './heritage.ts';
 import { parseExchanges, inDirectory, exchangeView, exchangeDigest, exchangeScene, specialtyMatch, usedSpecialty,
   type Exchanges } from './exchanges.ts';
-import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote } from './mayor.ts';
+import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote, type MayorFeed } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, hubMayorReceipt, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
@@ -4089,10 +4089,16 @@ export class LifeWorld implements World {
       (includeExchange && p.exchange?exchangeScene(p.exchange.data,action,{festivalNight,rain}):'');
   }
 
-  /** 不能让成交前发出的慢响应恢复已使用的券与旧余次。 */
-  private invalidateMayorPoll() {
+  /** 普通同步与补公示各自有在途请求。同一毫秒也要一起作废，成交回执不提供当前镇库。 */
+  private invalidateMayorPoll(changed?:MayorFeed) {
     this.mayorSeq++;
     this.mayorPoll.at = 0;
+    this.treasurySeq++;
+    if (changed?.board) {
+      this.treasuryRetryAt=0;
+      changed.pendingTreasuryAtMs=Math.max(changed.pendingTreasuryAtMs??0,changed.lastTickAtMs,
+        changed.treasuryAtMs??changed.board.serverNowMs);
+    }
   }
 
   private mayorOwner(): string {
@@ -4121,8 +4127,9 @@ export class LifeWorld implements World {
   private confirmTownBuy(state: LifeState, owner: string, q: MayorQuote, orderId: string) {
     if (owner+'|'+q.townId !== this.mayorOwner()) return;
     // 在同一个同步写入段作废早于成交的请求，不能等到随后的 use_now 等异步操作结束。
-    this.invalidateMayorPoll();
-    noteMayorReceipt(this.mayorFeed(state),q,orderId);
+    const feed=this.mayorFeed(state);
+    this.invalidateMayorPoll(feed);
+    noteMayorReceipt(feed,q,orderId);
   }
 
   private confirmTownAd(state: LifeState, p: PendingAdPost, ad?: HubAdCampaign) {
@@ -4132,6 +4139,8 @@ export class LifeWorld implements World {
       || ad?.targetKind && ad.targetKind !== p.targetKind || ad?.targetId && ad.targetId !== p.targetId) return;
     const f = this.mayorFeed(state) ?? normMayorFeed({owner,townId:p.townId});
     const voucher = p.mayorQuote?.voucherId ?? (p.voucherAtPost === undefined ? f.me?.availableVoucher?.id : p.voucherAtPost);
+    // 首贴既可能抵券，也可能按原价或手作价投放并退回未用托管。只标记待核，不推算金额。
+    if (voucher || !f.closedSign) this.invalidateMayorPoll(f);
     closeFirstSign(f,voucher ?? null,Date.parse(ad?.createdAt ?? '') || f.lastTickAtMs);
     state.mayorFeed = f;
   }
