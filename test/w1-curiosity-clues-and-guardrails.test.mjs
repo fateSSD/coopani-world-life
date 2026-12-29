@@ -200,7 +200,7 @@ test('需求5：M_duo_clue 真实 delivered 后记 1 次并锁全量主/次展�
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 3, meta: ev.item.meta }], 'delivered');
     const hb = world.state.curiosityHeartbeat;
     assert.equal(hb?.deliveredToday, 1);
-    assert.ok(hb?.topicCooldowns[clueKey] > Date.now(), 'duo 主题键应锁定 24h');
+    assert.equal(hb?.topicCooldowns[clueKey], clockRef.now.getTime() + 24 * 3_600_000, 'duo 主题键应从夹具投递时间起锁定 24h');
     assert.ok(Object.keys(hb?.topicCooldowns ?? {}).length >= 2, '主/次展示到的主题键应全部锁定');
     await world.stop();
   } finally {

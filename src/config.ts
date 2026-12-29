@@ -391,7 +391,7 @@ export function lifeConfigGroups(): ConfigGroup[] {
         'worlds.life.autoSouvenirGiftPhoto': {
           type: 'boolean',
           title: '归途自动拍纪念品赠礼合照',
-          description: '旅行归来（journey phase=home）自动把带回的纪念品送出去并拍一张赠礼合照（单趟最多 1 张、单趟占键落盘防重试烧额度；不写进提示词，手动可在家园「旅行陈列角」补拍/重拍）。',
+          description: '旅行归来后自动用纪念品拍一张赠礼合照。拍照不会送出实物。每趟最多自动拍 1 张，可在家园「旅行陈列角」手动补拍或重拍。',
           default: true,
         },
         'worlds.life.allowModelManageMedia': {

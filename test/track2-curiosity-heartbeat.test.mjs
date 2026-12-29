@@ -601,7 +601,7 @@ test('2.4 自主消费护栏边界、状态归一化与扩展面板只读纯中�
       pushEvent: async (e) => e,
       pushDeferred: () => {},
     });
-    const panelMod = await import(`../web/panel-3.16.0.js?t2=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.16.1.js?t2=${Date.now()}`);
     const root = doc.createElement('div');
     doc.body.append(root);
     await panelMod.default.panels.extensions.mount({

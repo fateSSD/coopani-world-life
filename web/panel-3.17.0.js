@@ -3686,7 +3686,7 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '点「展开合并上限」可查看衰减缓释、工作减负、学识效率、品质提升的当前值与上限；点「查看已购仓库」可看名下全部家具。',
       '外出旅行或住外地酒店时，房间区会自动折叠并标注「外出暂不生效」，但已购与摆放记录全部保留，回家立即恢复。',
-      '想买新家具或摆放家具，切到上方「家具市场」子页即可操作。',
+      '想买新家具或摆放家具，切到上方「家具市场」子页即可操作。双人合租按约定比例分摊房租。加入多人客厅不会自动加入合租。',
     ],
   }),
   home_pets: Object.freeze({
@@ -3744,7 +3744,7 @@ const HELP_TOPICS = Object.freeze({
     what: '专门摆放各地带回的旅行纪念品，点亮海滨、历史古城、海外远行三枚旅途徽章，并在居家时提供额外被动加成。',
     how: [
       '默认开放 3 个陈列槽，累计收集满 5 件 / 15 件不同纪念品自动解锁第 4 / 第 5 槽；与荣誉展示柜互斥。',
-      '可以在下方「随身纪念品卡」里手动点「上架 / 替换 / 撤下」，也可点「拍赠礼照 / 查看合照」留念。',
+      '可以在下方「随身纪念品卡」里手动点「上架 / 替换 / 撤下」，也可点「拍赠礼照 / 查看合照」留念。拍照不会送出实物。',
       '用零花钱买的小额纪念品会标注「禁转卖」，但可以放心上架陈列或拍合照；离家期间被动归零、回家恢复。',
     ],
   }),
@@ -7023,8 +7023,8 @@ const panels = {
             const sl = d.sharedLease;
             const pct = Math.round((Number(sl.splitRatio) || 0.5) * 100);
             sumChips.append(el('span', 'lf-chip good', `合租分摊 ${pct}%（¥${sl.myMonthlyShare || 0}/月）`));
-          } else if (d.sharedLease && d.sharedLease.stale && d.sharedLease.status === 'ACTIVE') {
-            sumChips.append(el('span', 'lf-chip warn', '合租票据超 24h 未续鲜'));
+          } else if (d.sharedLease && (d.sharedLease.status === 'STALE' || (d.sharedLease.stale && d.sharedLease.status === 'ACTIVE'))) {
+            sumChips.append(el('span', 'lf-chip warn', '合租票据未确认，暂按个人全额房租结算'));
           }
           if (hr.sleepLinkUnlocked) sumChips.append(el('span', 'lf-chip good', '🛏️ 睡眠联动'));
           const capsBtn = el('button', 'lf-btn sm', capsOpen ? '收起上限 ▴' : '合并上限 ▾');
@@ -7202,7 +7202,7 @@ const panels = {
               ['🏆 荣誉展示柜', `未置办（¥${cab.price || 3200}）· 家具市场购置摆放后解锁 6 格展柜`],
               ['🎁 街坊珍藏角', '0/3 空置 · 购自街坊的精品/臻品手作可入角'],
               ['📌 软木照片墙', `未置办（¥${wallPre.price || 240}）· 购置后可钉 6 张生活照`],
-              ['🧳 旅行陈列角', '0/3 空置 · 旅途纪念品带回后可上架'],
+              ['🧳 旅行陈列角', '0/3 空置 · 旅途纪念品带回后可上架 · 归途自动赠礼合照：' + (tdPre.autoGiftPhoto ? '开' : '关') + ' · 拍照不会送出实物'],
             ]) {
               const gc = el('div', 'lf-display-empty-card');
               gc.append(el('strong', null, title), el('span', 'lf-muted', desc));
@@ -7381,6 +7381,7 @@ const panels = {
             tdBadges.append(el('span', `lf-chip${b.lit ? ' good' : ''}`, `${b.lit ? '🏅 ' : ''}${b.label || TRAVEL_BADGE_LABEL_MAP[bk] || bk} ${b.count}/${b.need || 3}`));
           }
           tdBadges.append(el('span', `lf-chip${td.autoGiftPhoto ? ' info' : ''}`, td.autoGiftPhoto ? '归途自动赠礼合照：开' : '归途自动赠礼合照：关'));
+          tdBadges.append(el('span', 'lf-chip', '拍照不会送出实物'));
           tdCard.append(tdBadges);
           if (!(td.slots || []).length) {
             tdCard.append(el('p', 'lf-muted', '旅行陈列角还空着，可从下方挑选上架。'));

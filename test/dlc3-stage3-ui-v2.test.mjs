@@ -2,6 +2,7 @@
  * 三期职业拓展 DLC · 阶段 3 回归：UI V2 只读卡片 + 12 组纯中文词典 + 4 个「？」帮助 + 官方区开关。
  */
 import test from 'node:test';
+import { assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -21,7 +22,7 @@ const ASCII_WORD = /[A-Za-z]/;
 /** 生活决策遥控 RPC（面板绝不允许出现） */
 const REMOTE_RPC = /ctx\.invoke\(\s*['"](?!snapshot|toggleDlc)[a-z_]*(enroll|exam|shift|overtime|leave|equip|part_time|partTime|buy_supply|self_study|selfStudy)[a-z_]*['"]/i;
 const DLC3_IDS = ['dlc_career_school', 'dlc_career_tools_leave', 'dlc_career_shift'];
-const panelUrl = (tag) => `../web/panel-3.16.0.js?dlc3s3=${tag}=${Date.now()}`;
+const panelUrl = (tag) => `../web/panel-3.16.1.js?dlc3s3=${tag}=${Date.now()}`;
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 
 const lf = (s) => s.replace(/\r\n/g, '\n');
@@ -186,7 +187,16 @@ async function mountPanel(panel, snapshot, world, panelName, extra = {}) {
 
 test('DLC3-3.1 红线：ENV_PROMPT 和 describe.json 冻结城镇版，token-budget 冻结 26 档摘要，顶导零新增', () => {
   assert.equal(sha1(lf(read('ENV_PROMPT.md'))), /* 254 只加城镇静态原则 */ 'b2c06a1193a3319a761e36b8ed9a9a04c3c1d510', 'ENV_PROMPT.md 须与城镇版一致');
-  assert.equal(sha1(lf(read('describe.json'))), 'b6366bcb26e82aeffb32a7f83b3fbb9fd5ecd5f6', 'describe.json LF SHA-1 须与城镇版一致');
+  const frozen = assertScheduleSnapshot('describe.json', Buffer.from(read('describe.json')));
+  assert.equal(sha1(lf(frozen.toString('utf8'))), 'b6366bcb26e82aeffb32a7f83b3fbb9fd5ecd5f6', '除赠礼照说明外须与城镇版一致');
+  const previousPanel = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url));
+  assert.equal(createHash('sha256').update(previousPanel).digest('hex'), previousPanel.includes(13)
+    ? 'ba319a7131649d64adaf2129e121b66188eda1fd49449e70c7c382520d7ef167'
+    : '6683e81b3de42dbdfb6034a5314d5e3d9635feb491ffbc07ba2dcb7147a7db01');
+  const stablePanel = readFileSync(new URL('../web/panel-3.16.1.js', import.meta.url));
+  assert.equal(createHash('sha256').update(stablePanel).digest('hex'), stablePanel.includes(13)
+    ? 'c1090b457c306b9f62e0a621f4b1f5c82ce5940baaf2e27448f8b5a2c13d8cb6'
+    : '6b70f9552658406b3ef8d9b0c98150cb5009cf01d25ab02950b016bc02d39c91');
   assert.equal(sha1(lf(read('test/token-budget.test.mjs'))), '355c0d0c718a379dc21535e4a31cfb1a4fc1acf9', 'token-budget.test.mjs 须与 26 档冻结摘要一致');
   // UiTabId 仍为 7 项；UiModSlotPoint 仅追加 career_academy_extra
   const ui = read('src/ui-v2.ts');
@@ -461,7 +471,7 @@ test('DLC3-3.7 面板渲染：3 张卡片带「？」帮助、零业务按钮；
 });
 
 test('DLC3-3.8 零生活决策遥控：面板与服务端都不存在报名 / 报考 / 开班 / 续班 / 早退 / 休假 / 购工具 RPC', async () => {
-  const panelSrc = read('web/panel-3.16.0.js');
+  const panelSrc = read('web/panel-3.16.1.js');
   assert.doesNotMatch(panelSrc, REMOTE_RPC);
   assert.deepEqual([...panelSrc.matchAll(/ctx\.invoke\(\s*'([A-Za-z]+)'/g)].map((m) => m[1]).filter((m) => /career/i.test(m)), ['toggleDlcCareerAcademy']);
   const worldSrc = read('src/world.ts');

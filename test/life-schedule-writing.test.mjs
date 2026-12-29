@@ -40,6 +40,25 @@ const rejected = (res, reason) => {
   assert.doesNotMatch(res.text, /已写入/);
 };
 
+test('赠礼照的静态说明与界面一致，日程快照只允许这一条文案修订', (t) => {
+  const { w } = fixture(t);
+  const key = 'worlds.life.autoSouvenirGiftPhoto';
+  const setting = w.webUi().config.find(group => group.id === 'life.main').schema.properties[key];
+  assert.deepEqual(LIFE.describe.config[key], setting);
+  assert.match(setting.description, /拍照不会送出实物/);
+  const lf = readFileSync(new URL('../describe.json', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  for (const text of [lf, lf.replaceAll('\n', '\r\n')]) {
+    const old = assertScheduleSnapshot('describe.json', Buffer.from(text));
+    const expected = JSON.parse(old);
+    expected.config[key].description = setting.description;
+    assert.deepEqual(JSON.parse(text), expected);
+    assert.throws(() => assertScheduleSnapshot('describe.json', old));
+  }
+  for (const bad of [lf.replace('"default": true', '"default": false'), lf.replace('\n', '\r\n'), lf + ' ']) {
+    assert.throws(() => assertScheduleSnapshot('describe.json', Buffer.from(bad)));
+  }
+});
+
 test('正式工具说明与模块模板明确区分日程、愿望、备忘、闹钟和行动，整文件冻结', (t) => {
   const { w } = fixture(t);
   for (const file of ['ENV_PROMPT.md', 'describe.json']) {

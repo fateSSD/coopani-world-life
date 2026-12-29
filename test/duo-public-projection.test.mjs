@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { freshState, StateStore } from '../src/state.ts';
@@ -83,7 +83,9 @@ test('单 34：life writePublic 输出 profile/thoughts（超长截断、缺失�
 });
 
 test('单 34：journey-public.json 新 wishlist/plannedRoute 字段与缺失兼容（同测文件）', async () => {
-  const journeyBridgeUrl = new URL('../../../2026-10-31-11-15-27/coopani-world-journey/src/bridge.ts', import.meta.url);
+  const root = process.env.JOURNEY_REPO_ROOT || process.env.JOURNEY_ROOT;
+  const journeyBridgeUrl = root ? pathToFileURL(join(root, 'src', 'bridge.ts'))
+    : new URL('../../coopani-world-journey/src/bridge.ts', import.meta.url);
   assert.ok(existsSync(fileURLToPath(journeyBridgeUrl)), 'journey repo bridge.ts 应存在');
   const { publicSnapshot } = await import(journeyBridgeUrl.href);
 
