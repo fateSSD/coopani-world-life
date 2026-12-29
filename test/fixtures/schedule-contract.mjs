@@ -22,7 +22,7 @@ const giftDescription = {
   crlf: 'e07bc48ebca34dd60b29032e439cd3c5b928924d23dd75578c6ab5175e361896',
 };
 
-// 次卡入口只改 life_growth 的说明。锁定完整新文件，再逐字还原并复核 3.16.1 和日程版。
+// 次卡入口只改 life_growth 的说明。先锁合版字节，再依次还原次卡、赠礼照并复核两份城镇版快照。
 const growthCopy = [
   ["成长与进修：考证/续证(cert)、练手艺买装备保养(learn)、报研修班(enroll)或上课(attend)。","灵活次卡班用kind=enroll,action=list 查课；action=enroll 报名（仅自有），kind=attend上课。"],
   ["板块(不填按参数自动识别)。","cert考证/learn培训装备/enroll报班/attend上课"],
@@ -46,8 +46,8 @@ export function applyGrowthCopy(text, revert = false) {
 export function assertScheduleSnapshot(file, bytes) {
   if (file === 'describe.json') {
     assert.equal(createHash('sha256').update(bytes).digest('hex'), bytes.includes(13)
-      ? '6dce24a8c9a05ae0781821135b23d645a0462acf6d3e49b710f9cb2c973b1394'
-      : '9649b4538e2da1e0325400622a9b5b903fee8da2a43dd7abc10ab6127c8ad784');
+      ? '4253bd8f9d9c2812bf71d4a5db86aa4a50f7326958a4d9f0fd6c03a63d225dc3'
+      : '6b9e2805e1a53a70883c460ad1b84c2bb2599216d3fc66704c6c455c13af262a');
     const text = applyGrowthCopy(bytes.toString('utf8'), true);
     bytes = Buffer.from(text);
     assert.equal(JSON.parse(text).config['worlds.life.autoSouvenirGiftPhoto'].description, giftDescription.current);
