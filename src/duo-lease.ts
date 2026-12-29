@@ -143,6 +143,8 @@ export interface DuoSharedLeaseReceiptFile {
 /** life state 上持久化的合租状态（含幂等去重表与本地事务性发件箱）。 */
 export interface SharedLeaseState {
   leaseId: string;
+  /** 仅从本租约的 Duo 票据记录，旧档缺失时不拿 Life 联机身份代填。 */
+  selfPetId?: string;
   status: string;
   active: boolean;
   stale: boolean;
@@ -244,9 +246,10 @@ export function normalizeTicket(raw: unknown): DuoSharedLeaseTicket | null {
   const o = raw as Record<string, unknown>;
   const updatedAtMs = Number(o.updatedAtMs);
   if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0) return null;
-  const selfPetId = String(o.selfPetId ?? '').trim();
-  const partnerPetId = String(o.partnerPetId ?? '').trim();
-  if (!selfPetId || !partnerPetId) return null;
+  if (o.schemaVersion !== undefined && o.schemaVersion !== 1) return null;
+  const selfPetId = typeof o.selfPetId === 'string' ? o.selfPetId.trim() : '';
+  const partnerPetId = typeof o.partnerPetId === 'string' ? o.partnerPetId.trim() : '';
+  if (!selfPetId || !partnerPetId || selfPetId === partnerPetId) return null;
 
   let activeLease: ActiveLeaseTicketView | null = null;
   if (o.activeLease && typeof o.activeLease === 'object') {
@@ -302,16 +305,34 @@ export function normalizeTicket(raw: unknown): DuoSharedLeaseTicket | null {
     activeLease,
     partnerPublicDecor: sanitizePublicDecorList(o.partnerPublicDecor),
     ...(partnerPublicDecorSnapshot ? { partnerPublicDecorSnapshot } : {}),
-    pendingTransfers: sanitizePendingTransfers(o.pendingTransfers),
+    // Duo 可随新租约补发本人旧押金。垫付/还款只在原租约的两人之间执行。
+    pendingTransfers: sanitizePendingTransfers(o.pendingTransfers).filter((t) =>
+      t.kind === 'deposit_refund' || (t.leaseId === activeLease?.leaseId && t.peerPetId === partnerPetId)),
   };
 }
 
-export function readDuoSharedLeaseTicket(dataDir: string): DuoSharedLeaseTicket | null {
+export function readDuoSharedLeaseTicket(
+  dataDir: string, prior?: SharedLeaseState | null, nowMs = Date.now(),
+): DuoSharedLeaseTicket | null {
   if (!dataDir) return null;
   try {
     const file = join(dataDir, SHARED_LEASE_TICKET_FILE);
     if (!existsSync(file)) return null;
-    return normalizeTicket(JSON.parse(readFileSync(file, 'utf8')));
+    const ticket = normalizeTicket(JSON.parse(readFileSync(file, 'utf8')));
+    if (!ticket) return null;
+    if (prior?.leaseId && ticket.activeLease?.leaseId === prior.leaseId
+        && ((prior.selfPetId && prior.selfPetId !== ticket.selfPetId)
+          || (prior.partnerId && prior.partnerId !== ticket.partnerPetId))) return null;
+    // 首张锁押票尚无本地租约可比。只用本机 Duo 公开的本人 ID 排除误投，
+    // 不按动态 partnerPetId、昵称或 Life 联机 ID 认人。旧版未发公开快照时沿用原票。
+    const publicFile = join(dataDir, 'duo-public.json');
+    if (existsSync(publicFile)) {
+      const pub = JSON.parse(readFileSync(publicFile, 'utf8'));
+      if (pub?.protocolVersion === 2 && pub.schemaVersion === 1 && pub.mode === 'local'
+          && isTicketFresh(pub, nowMs) && typeof pub.selfPetId === 'string'
+          && pub.selfPetId.trim() && pub.selfPetId.trim() !== ticket.selfPetId) return null;
+    }
+    return ticket;
   } catch {
     return null;
   }
@@ -396,7 +417,8 @@ export function normSharedLeaseState(raw: unknown): SharedLeaseState | null {
     status: String(o.status ?? 'NONE').slice(0, 32),
     active: o.active === true,
     stale: o.stale !== false,
-    partnerId: String(o.partnerId ?? '').slice(0, 80),
+    ...(typeof o.selfPetId === 'string' && o.selfPetId ? { selfPetId: o.selfPetId } : {}),
+    partnerId: typeof o.partnerId === 'string' ? o.partnerId.slice(0, 80) : '',
     partnerName: String(o.partnerName ?? '').slice(0, 40),
     splitRatio: clampLeaseRatio(o.splitRatio),
     myMonthlyShare: Math.max(0, Math.round(Number(o.myMonthlyShare) || 0)),

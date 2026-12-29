@@ -344,9 +344,9 @@ test('判据2-C：赠礼合照（占键落盘先于生图、单趟 1 张、共�
     const evs = host.pushed.filter((e) => e.type === 'life.photo');
     assert.equal(evs.length, 1, '只推送唯一一条带图赠礼事件，不重复广播');
     assert.equal(evs[0].blobs.length, 1);
-    assert.match(evs[0].text, new RegExp(`刚从${spCraft.city}回来，把带回的「.*」送给了对方并拍了赠礼合照`), evs[0].text);
+    assert.match(evs[0].text, new RegExp(`刚从${spCraft.city}回来，拿着带回的「.*」拍了赠礼合照`), evs[0].text);
     assert.equal(evs[0].text.includes('拍下生活照'), false, '关闭常规 takeLifePhoto 重复广播');
-    assert.ok(world.state.tellable.some((x) => new RegExp(`刚从${spCraft.city}回来，把带回的「.*」送给了对方并拍了赠礼合照`).test(x.text)));
+    assert.ok(world.state.tellable.some((x) => new RegExp(`刚从${spCraft.city}回来，拿着带回的「.*」拍了赠礼合照`).test(x.text)));
 
     // 单趟最多 1 张：再次调用不再触发
     const again = await world.maybeAutoSouvenirGiftPhoto(now);

@@ -89,41 +89,16 @@ async function makePair(t, { ownA = 3000, ownB = 3000, tierA = 'old', tierB = 'o
     onCleanup: (fn) => cleanups.push(fn),
     /** 跑一轮真实跨实例同步：life 结算回执 -> duo 上报并写票 -> life 读票执行 */
     async pump(rounds = 4) {
-      const injectSnapshot = (dir) => {
-        const fp = join(dir, 'duo-shared-lease.json');
-        if (!existsSync(fp)) return;
-        try {
-          const t = JSON.parse(readFileSync(fp, 'utf8'));
-          if (t.partnerPublicDecorSnapshot) return;
-          const peer = dir === dirA ? lb : la;
-          const peerDir = dir === dirA ? dirB : dirA;
-          // 对齐夹具时钟真实广播并落盘，再从对端 life-public 整组原子快照取值（不伪造来源/档代/采样时间）。
-          peer.broadcastLife(nowRef.now);
-          peer.saveDeliveredState();
-          const lp = JSON.parse(readFileSync(join(peerDir, 'life-public.json'), 'utf8'));
-          const items = Array.isArray(lp.publicDecor)
-            ? lp.publicDecor
-            : Object.entries(peer.state.homeDecor?.placed ?? {})
-              .map(([key, id]) => ({ id, room: key.split('.')[0], slot: key.split('.')[1] }))
-              .filter((x) => ['living_room', 'kitchen', 'bathroom', 'balcony'].includes(x.room));
-          t.partnerPublicDecorSnapshot = {
-            items,
-            decorSampledAtMs: Number(lp.decorSampledAtMs) || 0,
-            sourceSaveId: String(lp.saveInstanceId || ''),
-            sourceSaveGen: Number(lp.saveGeneration) || 0,
-            leaseId: t.activeLease?.leaseId || '',
-            sharingEnabled: true,
-          };
-          writeFileSync(fp, JSON.stringify(t), 'utf8');
-        } catch { /* ignore */ }
-      };
       for (let i = 0; i < rounds; i++) {
         await la.pumpSharedLease(nowRef.now);
         await lb.pumpSharedLease(nowRef.now);
+        // Duo 只信本档 life-public 的原子快照。模拟正常生活广播，不替它拼写合租票。
+        for (const w of [la, lb]) {
+          await w.pumpDuoCoop(nowRef.now);
+          w.broadcastLife(nowRef.now);
+        }
         await da.tick();
         await db.tick();
-        injectSnapshot(dirA);
-        injectSnapshot(dirB);
         await la.pumpSharedLease(nowRef.now);
         await lb.pumpSharedLease(nowRef.now);
       }
@@ -270,6 +245,7 @@ test('DL-06 与 DL-08：票据超 24h 鲜度锁自动回退全额房租；7 天�
 
   await p.la.pumpSharedLease(p.nowRef.now);
   assert.equal(p.la.state.sharedLease.stale, true, '票据超 24h 标记 stale');
+  assert.equal(p.la.state.sharedLease.status, 'STALE', '开发面板按实际状态提示暂停分摊');
   assert.equal(p.la.state.sharedLease.active, false, '票据超 24h 自动停用合租分摊');
 
   const dayKeyNow = localDateKey(p.nowRef.now);
@@ -453,4 +429,65 @@ test('DL-11 / 护栏⑦：ownCash 不足但 allowanceCash 充足时押金与还�
   assert.equal(p.lb.state.money.allowanceCash, 5000, 'B 押金未扣零花钱');
   assert.equal(p.la.state.money.ownCash, 50, 'A ownCash 未超扣');
   assert.equal(p.lb.state.money.ownCash, 90, 'B ownCash 未超扣');
+});
+
+test('旧双人票不能换人或把第三人垫付混进来，原伙伴与旧退押不受影响', async (t) => {
+  const p = await makePair(t, { ownA: 20000, ownB: 20000 });
+  await p.startLease({ homeTier: 'old', splitRatio: 0.4 });
+  const w = p.la;
+  const path = join(p.dirA, 'duo-shared-lease.json');
+  const orig = JSON.parse(readFileSync(path, 'utf8'));
+  const prev = w.state.sharedLease;
+  assert.ok(prev.active);
+  assert.equal(prev.splitRatio, 0.4);
+  const before = w.state.money.ownCash;
+  async function pump(over) {
+    writeFileSync(path, JSON.stringify({ ...orig, ...over }));
+    await w.pumpSharedLease(p.nowRef.now);
+  }
+  const transfer = { kind: 'repay_out', leaseId: prev.leaseId, peerPetId: 'third', peerName: orig.partnerName, amountCents: 3100, transferId: 'other', createdAtMs: orig.updatedAtMs };
+  await pump({ pendingTransfers: [transfer] });
+  assert.equal(w.state.money.ownCash, before, '不给第三人转款');
+  assert.ok(!w.state.sharedLease.appliedIds.includes('transfer:other'));
+  for (const change of [
+    { partnerPetId: 'third' }, { selfPetId: 'third' }, { partnerPetId: orig.selfPetId },
+    { partnerPetId: [orig.partnerPetId, 'third'] }, { schemaVersion: 2 },
+  ]) {
+    await pump(change);
+    assert.equal(w.state.sharedLease.active, false, JSON.stringify(change));
+    assert.equal(w.state.sharedLease.partnerId, orig.partnerPetId);
+    assert.deepEqual(w.state.homeDecor.sharedPublicItemIds, []);
+    assert.equal(w.state.money.ownCash, before);
+    await pump({});
+    assert.equal(w.state.sharedLease.active, true);
+  }
+  const refund = { ...transfer, kind: 'deposit_refund', leaseId: 'prior', transferId: 'prior-refund' };
+  await pump({ pendingTransfers: [refund] });
+  await pump({ pendingTransfers: [refund] });
+  assert.equal(w.state.money.ownCash, before + 31, '旧约退押仍按 transferId 入账一次');
+  w.state.rentLastDay = localDateKey(new Date(p.nowRef.now.getTime() - 26 * 3_600_000));
+  w.state.updatedAt = new Date(p.nowRef.now.getTime() - 3 * 3_600_000).toISOString();
+  await w.tools().find(t => t.name === 'life_status').handler({});
+  const rent = readFileSync(join(p.dirA, 'life-ledger.jsonl'), 'utf8').trim().split('\n')
+    .map(x => JSON.parse(x)).filter(e => e.source === 'life_rent').at(-1);
+  assert.match(rent.note, /分摊/);
+  assert.doesNotMatch(rent.note, /平分/);
+});
+
+test('尚无本地合约时，旧锁押票与本实例 Duo 本人 ID 矛盾不扣款、不搬家', async (t) => {
+  const p = await makePair(t);
+  const w = p.la;
+  const before = { own: w.state.money.ownCash, tier: w.state.home.tier };
+  const pub = JSON.parse(readFileSync(join(p.dirA, 'duo-public.json'), 'utf8'));
+  assert.equal(pub.selfPetId, 'duoa');
+  const bad = {
+    schemaVersion: 1, updatedAtMs: p.nowRef.now.getTime(), selfPetId: 'third', partnerPetId: 'duob',
+    activeLease: { leaseId: 'other-pair', status: 'LOCKING', homeTier: 'new', townName: '兰州',
+      fullMonthly: 2200, myDepositRequired: 1100, mySplitRatio: 0.5 },
+  };
+  writeFileSync(join(p.dirA, 'duo-shared-lease.json'), JSON.stringify(bad));
+  await w.pumpSharedLease(p.nowRef.now);
+  assert.equal(w.state.money.ownCash, before.own);
+  assert.equal(w.state.home.tier, before.tier);
+  assert.ok(!w.state.sharedLease?.appliedIds.includes('lock:other-pair'));
 });

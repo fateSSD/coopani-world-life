@@ -318,7 +318,7 @@ function normCityName(raw: unknown): string {
 /** 有效合租租约：必须 active=true、status=ACTIVE、非 stale、租约未过期未超前、租约号非空且双方匹配。 */
 function coopLeaseValidity(
   state: LifeState,
-  input: { leaseId?: string; role?: CoopExecutorRole; peerDuoId?: string; nowMs: number; requireCity?: string },
+  input: { leaseId?: string; selfDuoId?: string; peerDuoId?: string; nowMs: number; requireCity?: string },
 ): { ok: true } | { ok: false; reason: string; code: string } {
   const sl = (state as any).sharedLease;
   if (!sl || typeof sl !== 'object') {
@@ -338,11 +338,9 @@ function coopLeaseValidity(
   if (input.leaseId && String(input.leaseId).trim() && input.leaseId !== leaseId) {
     return { ok: false, reason: `票租约 ${input.leaseId} 与当前有效租约 ${leaseId} 不一致，拒绝。`, code: 'COOP_LEASE_MISMATCH' };
   }
-  if (input.peerDuoId) {
-    const partnerId = String(sl.partnerId ?? '').trim();
-    if (partnerId && partnerId !== input.peerDuoId) {
-      return { ok: false, reason: `票参与方 ${input.peerDuoId} 与当前租约伙伴 ${partnerId} 不一致，拒绝。`, code: 'COOP_LEASE_MISMATCH' };
-    }
+  if (!sl.partnerId || sl.partnerId !== input.peerDuoId || input.selfDuoId === input.peerDuoId
+      || (sl.selfPetId && sl.selfPetId !== input.selfDuoId)) {
+    return { ok: false, reason: '无法确认是当前合租的两位室友，已暂停协作。', code: 'COOP_LEASE_MISMATCH' };
   }
   if (input.requireCity) {
     const leaseTown = normCityName(sl.townName);
@@ -557,7 +555,7 @@ export function requestCoopPreauth(
     const requiresSameCity = actionType === 'share_meal' || actionType === 'help_farm' || actionType === 'help_pet';
     const lv = coopLeaseValidity(state, {
       leaseId: env.leaseId,
-      role,
+      selfDuoId: role === 'initiator' ? env.initiatorDuoId : env.targetDuoId,
       peerDuoId: peer,
       nowMs: ctx.now.getTime(),
       ...(requiresSameCity && ctx.cityName ? { requireCity: ctx.cityName } : {}),
@@ -973,7 +971,7 @@ function isGiftableOwnedItem(state: LifeState, item: any, category: string): str
   return null;
 }
 
-function restoreEscrowAsset(state: LifeState, payload: any, opId: string): { ok: boolean; reason?: string; itemName?: string } {
+function restoreEscrowAsset(state: LifeState, payload: any, opId: string, incomingGift = false): { ok: boolean; reason?: string; itemName?: string } {
   if (!payload || typeof payload !== 'object') return { ok: false, reason: '托管资产缺失' };
   const kind = String(payload.kind ?? payload.category ?? '');
   if (kind === 'money') {
@@ -1033,6 +1031,7 @@ function restoreEscrowAsset(state: LifeState, payload: any, opId: string): { ok:
     return { ok: true, itemName: String(clone.name ?? '食材') };
   }
   if (kind === 'specialty') {
+    if (incomingGift) delete clone.giftedPhotoId; // 旧票可含源档的相册键，不能在本档按同名键找图。
     clone.charges = 1;
     state.specialties ??= [];
     const hit = state.specialties.find((s: any) => (
@@ -1314,6 +1313,20 @@ export function applyCoopTicket(
     ? structuredClone(state)
     : null;
 
+  // 旧票可能不重发信封，仍按原预占的双人身份核验，避免同票号串领已决回执。
+  const pk = String(ticket.preauthKey ?? ticket.preauthEnvelope?.preauthKey ?? '').trim();
+  const bound = s.duoCoopPreauths[pk]?.envelope ?? ticket.preauthEnvelope;
+  if (bound && (stage === 'preauth_spend' || stage === 'out' || stage === 'in')) {
+    const executorId = role === 'initiator' ? bound.initiatorDuoId : bound.targetDuoId;
+    const env = ticket.preauthEnvelope;
+    if ((ex.executorDuoId && ex.executorDuoId !== executorId)
+        || (env && (env.initiatorDuoId !== bound.initiatorDuoId || env.targetDuoId !== bound.targetDuoId))) {
+      const reason = '执行者或协作对象与原授权身份不符。';
+      const code = 'COOP_PREAUTH_MISMATCH';
+      return { ok: false, receipt: makeRejectReceipt(state, ticket, ctx, reason, { code }), outcome: 'rejected', businessRejected: true, reason, code };
+    }
+  }
+
   // 1) preauth_spend / preauth_release 无 opId
   if (stage === 'preauth_spend') {
     if (ex.executorSaveGen !== undefined && Number(ex.executorSaveGen) !== Number(saveGen)) {
@@ -1523,14 +1536,11 @@ export function applyCoopTicket(
   let execPreauth: CoopPreauthRecord | null = null;
   if (stage === 'out' || stage === 'in') {
     const execRole: CoopExecutorRole = stage === 'out' ? 'initiator' : 'target';
-    const leaseId = String(ticket.leaseId ?? ticket.preauthEnvelope?.leaseId ?? '').trim();
-    const peer = execRole === 'initiator'
-      ? String(ticket.preauthEnvelope?.targetDuoId ?? '')
-      : String(ticket.preauthEnvelope?.initiatorDuoId ?? '');
+    const leaseId = String(ticket.leaseId ?? bound?.leaseId ?? '').trim();
     const lv = coopLeaseValidity(state, {
       leaseId,
-      role: execRole,
-      ...(peer ? { peerDuoId: peer } : {}),
+      selfDuoId: execRole === 'initiator' ? bound?.initiatorDuoId : bound?.targetDuoId,
+      peerDuoId: execRole === 'initiator' ? bound?.targetDuoId : bound?.initiatorDuoId,
       nowMs,
     });
     if (!lv.ok) {
@@ -1747,11 +1757,14 @@ export function applyCoopTicket(
             const clone = cloneAndSplitOne(slot.list, slot.idx, slot.field);
             if (!clone) businessResult = { ok: false, reason: '物品拆份失败。', code: 'COOP_GIFT_SPLIT_FAILED', rollback: true };
             else {
-              const escrowPayload: Record<string, unknown> = { kind: slot.category, item: clone };
+              // 原件留在本档供退款；跨档交割与摘要只使用去掉本地照片引用的副本。
+              const item = { ...clone };
+              if (slot.category === 'specialty') delete item.giftedPhotoId;
+              const escrowPayload: Record<string, unknown> = { kind: slot.category, item };
               const digest = coopEscrowDigest(escrowPayload);
               s.duoCoopEscrow[opId] = {
                 opId, category: slot.category, nativeField: slot.field, id: String(clone.id ?? ''),
-                item: structuredClone(clone), escrowPayload, escrowDigest: digest,
+                item: clone, escrowPayload, escrowDigest: digest,
                 reservedAtMs: nowMs, sourceSaveId: saveId, sourceSaveGen: saveGen,
                 preauthKey: matchedPreauth?.preauthKey,
               };
@@ -1889,7 +1902,7 @@ export function applyCoopTicket(
             businessResult = { ok: true, meta: { escrowDigest: ticket.escrowDigest ?? null, targetProof: { kind: 'gift_cash', amountCents: cents } } };
           }
         } else {
-          const restored = restoreEscrowAsset(state, srcPayload, opId);
+          const restored = restoreEscrowAsset(state, srcPayload, opId, true);
           if (!restored.ok) businessResult = { ok: false, reason: restored.reason ?? '实物入库失败。', code: 'COOP_GIFT_RESTORE_FAILED', rollback: true };
           else {
             recordCoopGiftFlavor(state, opId, { kind: 'item', itemName: restored.itemName, at: now });
@@ -2018,7 +2031,8 @@ export function applyCoopTicket(
         businessResult = { ok: false, reason: '退款摘要与托管摘要不一致，拒绝退款。', code: 'COOP_ESCROW_DIGEST_MISMATCH', rollback: true };
       } else {
         const payload = escrow.escrowPayload ?? ticket.escrowPayload;
-        const restored = restoreEscrowAsset(state, payload, opId);
+        const original = escrow.category === 'specialty' && escrow.item ? { ...payload, item: escrow.item } : payload;
+        const restored = restoreEscrowAsset(state, original, opId);
         if (!restored.ok) businessResult = { ok: false, reason: restored.reason ?? '退款资产还原失败。', code: 'COOP_REFUND_RESTORE_FAILED', rollback: true };
         else {
           // 仅对本单原桶实际消费金额幂等冲正；未入桶（非闲暇窗/无该单实际消费）绝不减原日桶。

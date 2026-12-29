@@ -7609,7 +7609,7 @@ export class LifeWorld implements World {
         source: 'life_rent',
         payee: HOME_TIER_LABEL[this.state.home.tier],
         note: this.state.sharedLease?.active && !this.state.sharedLease.stale
-          ? `合租房租（与 ${this.state.sharedLease.partnerName || '室友'} 平分）：${HOME_TIER_LABEL[this.state.home.tier]}${daysTag}`
+          ? `合租房租（与 ${this.state.sharedLease.partnerName || '室友'} ${this.state.sharedLease.splitRatio === 0.5 ? '平分' : '分摊'}）：${HOME_TIER_LABEL[this.state.home.tier]}${daysTag}`
           : `每日房租：${HOME_TIER_LABEL[this.state.home.tier]}${daysTag}`,
         ...splitExpenseLedgerFields(rentTotal, r.rentPaidOwn, r.rentPaidAllowance),
         ownAfter: r.rentOwnAfter ?? this.state.money.ownCash,
@@ -9538,7 +9538,7 @@ export class LifeWorld implements World {
     const nowMs = now.getTime();
     const prev = this.state.sharedLease ?? null;
     const base: SharedLeaseState = prev ?? emptySharedLeaseState();
-    const ticket = readDuoSharedLeaseTicket(dataDir);
+    const ticket = readDuoSharedLeaseTicket(dataDir, prev, nowMs);
     if (!ticket) {
       if (base.active || base.status !== 'NONE') {
         this.state.sharedLease = {
@@ -9571,8 +9571,7 @@ export class LifeWorld implements World {
       status: isActive ? (a ? a.status : (prev?.status ?? 'NONE')) : (a && a.status === 'ACTIVE' ? 'STALE' : (a ? a.status : (prev?.status ?? 'NONE'))),
       active: isActive,
       stale: !fresh,
-      partnerId: ticket.partnerPetId,
-      partnerName: ticket.partnerName,
+      ...(a ? { selfPetId: ticket.selfPetId, partnerId: ticket.partnerPetId, partnerName: ticket.partnerName } : {}),
       splitRatio: myRatio,
       myMonthlyShare: isActive ? parts.monthlyShare : 0,
       myDailyRent: isActive ? parts.dailyRent : 0,
@@ -9645,7 +9644,7 @@ export class LifeWorld implements World {
       const dataDir = this.opts?.dataDir;
       if (!dataDir) return;
       const nowMs = now.getTime();
-      const ticket = readDuoSharedLeaseTicket(dataDir);
+      const ticket = readDuoSharedLeaseTicket(dataDir, this.state.sharedLease, nowMs);
       if (!ticket) {
         if (this.state.homeDecor && this.state.homeDecor.sharedPublicItemIds?.length) {
           this.state.homeDecor.sharedPublicItemIds = [];
@@ -11264,8 +11263,8 @@ export class LifeWorld implements World {
     const oldRecord = prevGiftedPhotoId ? this.photoBook.get(prevGiftedPhotoId) : null;
     const res = await this.takeLifePhoto({
       title: `把${target.city}的「${target.name}」带回家`,
-      caption: `刚从${target.city}回来，把带回的「${target.name}」送给了对方并拍了赠礼合照`,
-      storyText: `刚从${target.city}回来，把带回的「${target.name}」送给了对方并拍了赠礼合照。`,
+      caption: `刚从${target.city}回来，拿着带回的「${target.name}」拍了赠礼合照`,
+      storyText: `刚从${target.city}回来，拿着带回的「${target.name}」拍了赠礼合照。`,
       subject: 'home',
       activity: '赠礼合照',
       city: this.town.name,
@@ -11871,7 +11870,7 @@ export class LifeWorld implements World {
       } else {
         this.saveDeliveredState();
       }
-      giftEventText = `刚从${gp.itemCity}回来，把带回的「${gp.itemName}」送给了对方并拍了赠礼合照。`;
+      giftEventText = `刚从${gp.itemCity}回来，拿着带回的「${gp.itemName}」拍了赠礼合照。`;
       remember(this.state, giftEventText.replace(/。$/, ''), now);
       try { this.persistState(this.state); } catch { /* ignore */ }
     }

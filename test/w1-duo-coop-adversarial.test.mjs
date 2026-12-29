@@ -891,3 +891,95 @@ test('首次执行前缺当前库登记同样暂停目标方 in 票：不写回�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const souvenirParams = { giftKind: 'item', itemId: 'gift-a' };
+function souvenirGift(role = 'initiator', changes = {}) {
+  const { st, id } = mkState('pair-' + role, { partner: role === 'initiator' ? 'duoB' : 'duoA' });
+  const env = { ...envOf(id, { reqId: 'gift', actionType: 'gift_roommate', role }), ...changes };
+  const ctx = ctxOf(id);
+  if (role === 'initiator') st.specialties = [{
+    id: 'gift-a', catalogId: 'gift', name: '车站纪念卡', city: '兰州', category: 'souvenir',
+    charges: 2, tripId: 'trip-test', giftedPhotoId: 'local-only-photo',
+  }];
+  const reserve = () => requestCoopPreauth(st, {
+    preauthKey: env.preauthKey, role, preauthEnvelope: env, params: souvenirParams,
+  }, ctx);
+  return { st, id, env, ctx, reserve };
+}
+
+test('双人合租协作只认原伙伴，第三位请求、无伙伴旧档和执行前换人都不扣货', () => {
+  for (const [role, partner, changes] of [
+    ['initiator', 'duoB', { targetDuoId: 'duoC' }],
+    ['target', 'duoA', { initiatorDuoId: 'duoC' }],
+    ['initiator', '', { targetDuoId: 'duoC' }],
+    ['initiator', 'duoB', { initiatorDuoId: 'duoB' }],
+  ]) {
+    const { st, reserve } = souvenirGift(role, changes);
+    st.sharedLease.partnerId = partner;
+    assert.equal(reserve().ok, false, JSON.stringify(changes));
+    assert.equal(Object.keys(st.duoCoopPreauths ?? {}).length, 0);
+    assert.equal(st.specialties?.[0]?.charges ?? 0, role === 'initiator' ? 2 : 0);
+  }
+  for (const withEnvelope of [true, false]) {
+    const { st, id, env, ctx, reserve } = souvenirGift();
+    const pa = reserve();
+    assert.equal(pa.ok, true, pa.reason);
+    const ticket = ticketFrom(id, 'out', 'changed', env, pa, souvenirParams);
+    if (!withEnvelope) delete ticket.preauthEnvelope;
+    st.sharedLease.partnerId = 'duoC';
+    const out = applyCoopTicket(st, ticket, ctx);
+    assert.equal(out.ok, false);
+    assert.equal(st.specialties[0].charges, 2);
+    assert.equal(out.receipt.escrowPayload, undefined);
+  }
+});
+
+test('双人礼物执行者与原授权身份冲突时不扣货、不回放物品', () => {
+  const { st, id, env, ctx, reserve } = souvenirGift();
+  const pa = reserve();
+  const ticket = ticketFrom(id, 'out', 'bind', env, pa, souvenirParams);
+  const stray = { ...ticket, executor: { ...ticket.executor, executorDuoId: 'duoC' } };
+  assert.equal(applyCoopTicket(st, stray, ctx).ok, false);
+  assert.equal(st.specialties[0].charges, 2);
+  assert.equal(applyCoopTicket(st, ticket, ctx).ok, true);
+  assert.equal(applyCoopTicket(st, stray, ctx).receipt.escrowPayload, undefined);
+  assert.equal(st.specialties[0].charges, 1);
+});
+
+test('实物托管只交割一份，源相册标识不出档；重启后退款原样回到原堆', async () => {
+  const { coopEscrowDigest } = await import('../src/duo-coop.ts');
+  const { normalize } = await import('../src/state.ts');
+  const { st, id, env, ctx, reserve } = souvenirGift();
+  const pa = reserve();
+  const ticket = ticketFrom(id, 'out', 'gift', env, pa, souvenirParams);
+  const out = applyCoopTicket(st, ticket, ctx);
+  assert.equal(out.ok, true, out.reason);
+  assert.equal(st.specialties[0].charges, 1);
+  assert.equal(st.specialties[0].giftedPhotoId, 'local-only-photo');
+  const { escrowPayload, escrowDigest } = out.receipt;
+  assert.equal(escrowDigest, coopEscrowDigest(escrowPayload));
+  assert.equal(escrowPayload.item.charges, 1);
+  assert.doesNotMatch(JSON.stringify([out.receipt, st.duoCoopOutbox, applyCoopTicket(st, ticket, ctx).receipt]), /local-only-photo/);
+  const restarted = normalize(JSON.parse(JSON.stringify(st)), NOW);
+  const refund = ticketFrom(id, 'refund', 'gift', env, pa, souvenirParams, { escrowPayload, escrowDigest });
+  const ret = applyCoopTicket(restarted, refund, ctx);
+  assert.equal(ret.ok, true, ret.reason);
+  applyCoopTicket(restarted, refund, ctx);
+  assert.equal(restarted.specialties.length, 1);
+  assert.equal(restarted.specialties[0].charges, 2);
+  assert.equal(restarted.specialties[0].giftedPhotoId, 'local-only-photo');
+});
+
+test('接收旧版实物只入物品，不挂别档的赠礼照，也不改来票和原摘要', () => {
+  const { st, id, env, ctx, reserve } = souvenirGift('target');
+  const pa = reserve();
+  const source = souvenirGift().st.specialties[0];
+  const escrowPayload = { kind: 'specialty', item: { ...source, charges: 1 } };
+  const ticket = ticketFrom(id, 'in', 'old-gift', env, pa, souvenirParams, { escrowPayload, escrowDigest: 'legacy' });
+  const incoming = applyCoopTicket(st, ticket, ctx);
+  assert.equal(incoming.ok, true, incoming.reason);
+  assert.equal(st.specialties[0].charges, 1);
+  assert.equal(st.specialties[0].giftedPhotoId, undefined);
+  assert.equal(ticket.escrowPayload.item.giftedPhotoId, 'local-only-photo');
+  assert.equal(incoming.receipt.escrowDigest, 'legacy');
+});

@@ -6955,8 +6955,8 @@ const panels = {
             const sl = d.sharedLease;
             const pct = Math.round((Number(sl.splitRatio) || 0.5) * 100);
             sumChips.append(el('span', 'lf-chip good', `合租分摊 ${pct}%（¥${sl.myMonthlyShare || 0}/月）`));
-          } else if (d.sharedLease && d.sharedLease.stale && d.sharedLease.status === 'ACTIVE') {
-            sumChips.append(el('span', 'lf-chip warn', '合租票据超 24h 未续鲜'));
+          } else if (d.sharedLease && (d.sharedLease.status === 'STALE' || (d.sharedLease.stale && d.sharedLease.status === 'ACTIVE'))) {
+            sumChips.append(el('span', 'lf-chip warn', '合租票据未确认，暂按个人全额房租结算'));
           }
           if (hr.sleepLinkUnlocked) sumChips.append(el('span', 'lf-chip good', '🛏️ 睡眠联动'));
           const capsBtn = el('button', 'lf-btn sm', capsOpen ? '收起上限 ▴' : '合并上限 ▾');
@@ -7305,6 +7305,7 @@ const panels = {
             tdBadges.append(el('span', `lf-chip${b.lit ? ' good' : ''}`, `${b.lit ? '🏅 ' : ''}${b.label || TRAVEL_BADGE_LABEL_MAP[bk] || bk} ${b.count}/${b.need || 3}`));
           }
           tdBadges.append(el('span', `lf-chip${td.autoGiftPhoto ? ' info' : ''}`, td.autoGiftPhoto ? '归途自动赠礼合照：开' : '归途自动赠礼合照：关'));
+          tdBadges.append(el('span', 'lf-chip', '拍照不会送出实物'));
           tdCard.append(tdBadges);
           if (!(td.slots || []).length) {
             tdCard.append(el('p', 'lf-muted', '旅行陈列角还空着，可从下方挑选上架。'));
