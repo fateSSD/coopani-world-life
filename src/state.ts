@@ -86,7 +86,7 @@ export { skyFromExternal, type ExternalWeatherOverride, type WeatherSky };
 import {
   SKILL_DOMAIN_LABEL, TRAIN_COURSES, EQUIP_CATALOG, findCourse, findEquip,
   EQUIP_MAINTAIN, equipMaintainName, jobMaintainKey, CAR_BOOST_JOB_IDS, CAR_EQUIP_IDS,
-  OWNED_ARTS_GEAR_BONUS_RATE, sharedStudioRentalOf,
+  sharedStudioRentalOf,
   CITY_SPECIALTIES, findSpecialty, specialtiesForCity,
   rollWorkGrade, solarTermOf, streetWindowOf, marketCatalogOf, isLateNightQuiet, buildDreamSlice,
   applyYieldBonus, normalizeMoodBonus,
@@ -9051,6 +9051,7 @@ export interface SwitchJobResult {
   jobName?: string;
   jobId?: string;
   dailyPay?: number;
+  quote?: ReturnType<typeof quoteJobPay>;
 }
 
 /**
@@ -9063,6 +9064,7 @@ export function applySwitchJob(
   phase: 'home' | 'staying' | 'traveling' = 'home',
   currentCity = '兰州',
   extraJobs?: readonly JobDef[],
+  preview?: { townBuffs?: Record<string, unknown>; streetFactor?: number },
 ): SwitchJobResult {
   const told = String(what || '').trim();
   if (!told) return { ok: false, reason: '请传入要切换的岗位名称或 id（不知道可接哪些先用 action="list" 查看）。' };
@@ -9073,15 +9075,15 @@ export function applySwitchJob(
   const gate = jobGate(state, def, phase, currentCity);
   if (gate) return { ok: false, reason: gate };
   const domainExp = def.domain ? (state.skills[def.domain] ?? 0) : 0;
-  const basePay = Math.max(1, Math.round(def.pay * skillPayMultiplier(domainExp)));
-  const ownsArtGear = Boolean(def.equip && sharedStudioRentalOf(def.equip, def.tier) && state.gear.includes(def.equip));
-  const dailyPay = basePay + (ownsArtGear ? Math.max(1, Math.round(basePay * OWNED_ARTS_GEAR_BONUS_RATE)) : 0);
+  const quote = quoteJobPay(def, domainExp, state.gear ?? [], preview?.townBuffs, phase === 'home' ? preview?.streetFactor : 1);
+  // 常做职业仍存原参考价，换岗只预览当前条件，不提前锁定下次开工的倍率。
+  const dailyPay = quote.skilled + quote.ownedGearBonus;
   state.job.id = def.id;
   state.job.what = def.name;
   state.job.daily = dailyPay;
   state.updatedAt = now.toISOString();
   remember(state, `把常做职业切换成了「${def.name}」。`, now);
-  return { ok: true, jobName: def.name, jobId: def.id, dailyPay };
+  return { ok: true, jobName: def.name, jobId: def.id, dailyPay, quote };
 }
 
 /**

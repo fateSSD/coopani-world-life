@@ -674,7 +674,7 @@ export interface JobCycleBonusSpec {
 
 export interface JobEligibilityStateLike {
   job: { certs: readonly string[]; days: number };
-  gear: readonly string[];
+  gear?: readonly string[];
   conditions: readonly { id: string }[];
   knowledgeSystem?: { allocated?: Partial<Record<KnowledgeDomain, number>> };
   equipPendingMaintain?: readonly string[];
@@ -758,7 +758,7 @@ export function quoteJobPay(job: JobDef, exp: number, gear: readonly string[], t
   const fee = sharedRental?.fee ?? 0;
   const netPay = workIncome(dailyPay, fee).earned - (job.materialCost ?? 0);
   const payPreview = job.hasVariance ? workPayPreview(dailyPay, streetFactor, fee, job.materialCost ?? 0) : undefined;
-  return { skillMult, skilled, sharedRental, gearBonus, ownedGearBonus, ownedPayCompare, carPay, cityMult, workPay, dailyPay, netPay, payPreview };
+  return { skillMult, skilled, sharedRental, gearBonus, ownedGearBonus, ownedPayCompare, carPay, cityMult, workPay, streetFactor, dailyPay, netPay, payPreview };
 }
 
 export interface JobEligibilityPartition {
@@ -833,13 +833,14 @@ export function evaluateJobEligibility(
     }
   }
   const sharedRental = job.equip ? sharedStudioRentalOf(job.equip, job.tier) : null;
-  const ownsEquip = job.equip ? state.gear.includes(job.equip) : false;
+  const gear = state.gear ?? [];
+  const ownsEquip = job.equip ? gear.includes(job.equip) : false;
   const usingSharedRental = Boolean(sharedRental && !ownsEquip);
 
   if (job.equip && !ownsEquip && !usingSharedRental) {
     blockReasons.push(`缺装备(${job.equip})`);
   }
-  const mKey = usingSharedRental ? null : jobMaintainKey(job.id, job.equip, state.gear);
+  const mKey = usingSharedRental ? null : jobMaintainKey(job.id, job.equip, gear);
   if (mKey && (state.equipPendingMaintain ?? []).includes(mKey)) {
     blockReasons.push(`装备(${mKey})待保养`);
   }
@@ -862,7 +863,7 @@ export function evaluateJobEligibility(
   }
 
   const domainExp = Number(state.skills?.[job.domain] ?? 0);
-  const { dailyPay, netPay, payPreview } = quoteJobPay(job, domainExp, state.gear, journey?.townBuffs, phase === 'home' ? journey?.streetFactor : 1);
+  const { dailyPay, netPay, payPreview } = quoteJobPay(job, domainExp, gear, journey?.townBuffs, phase === 'home' ? journey?.streetFactor : 1);
   const spec = jobCycleSpecOf(job);
   let cycleSummary = '';
   if (spec) {
@@ -923,7 +924,7 @@ export function formatJobEligibilityList(
       const mat = item.job.materialCost ? `·垫${item.job.materialCost}元` : '';
       const rent = item.usingSharedRental && item.sharedRental ? `·${item.sharedRental.venueName}日租-${item.sharedRental.fee}元` : '';
       const cyc = item.cycleSummary ? `｜${item.cycleSummary}` : '';
-      lines.push(`- ${item.job.name}（id:${item.jobId}｜日薪 ${item.dailyPay} 元/净 ${item.netPay} 元/${item.job.minutes}分钟${mat}${rent}${item.payPreview ? '·' + item.payPreview : ''}${cyc}）`);
+      lines.push(`- ${item.job.name}（id:${item.jobId}｜基础日薪 ${item.job.pay} 元·预计达标日薪 ${item.dailyPay} 元/净 ${item.netPay} 元/${item.job.minutes}分钟${mat}${rent}${item.payPreview ? '·' + item.payPreview : ''}${cyc}）`);
     }
   }
   lines.push(`【暂不可接（共 ${partition.ineligible.length} 项，按日薪从高到低）】`);

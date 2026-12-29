@@ -16712,29 +16712,31 @@ export class LifeWorld implements World {
               + (outOfTown ? `\n另有 ${outOfTown} 项外地短活（发传单、端盘子这类），得等出门到了别的城才接得到。` : ''),
           };
         }
-        if (action === 'switch') {
-          const sw = applySwitchJob(this.state, resolvedWhat, now, phase, city, allJobs);
-          if (!sw.ok) return { text: sw.reason ?? '这次没切换成。' };
-          try { this.persistState(this.state); } catch { /* ignore */ }
-          this.emitLifeBroadcast(now);
-          return { text: `已将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），下次出工直接按新岗位上岗。` };
-        }
-        const dayKey = localDateKey(now);
         const targetDef = resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
-        const isSwitchingToOtherJob = Boolean(targetDef)
-          && targetDef!.id !== this.state.job.id
-          && targetDef!.name !== this.state.job.what;
-        if (this.state.job.lastAt === dayKey && isSwitchingToOtherJob) {
-          const sw = applySwitchJob(this.state, resolvedWhat, now, phase, city, allJobs);
-          if (!sw.ok) return { text: sw.reason ?? '今天已经出过工，且暂不满足该岗条件。' };
-          try { this.persistState(this.state); } catch { /* ignore */ }
-          this.emitLifeBroadcast(now);
-          return { text: `今天已经出过工了，已先将常做职业切换为「${sw.jobName}」（日薪 ${sw.dailyPay} 元），明天可直接上新岗。` };
-        }
+        const switchForTomorrow = this.state.job.lastAt === localDateKey(now) && targetDef
+          && targetDef.id !== this.state.job.id && targetDef.name !== this.state.job.what;
         const buffs = this.currentTownBuffs();
+        const streetMods = phase === 'home' ? this.currentStreetMods() : undefined;
+        if (action === 'switch' || switchForTomorrow) {
+          const before = structuredClone(this.state);
+          const sw = applySwitchJob(this.state, resolvedWhat, now, phase, city, allJobs, {
+            townBuffs: buffs, streetFactor: streetGainFactor(streetMods, 'work'),
+          });
+          if (!sw.ok) return { text: sw.reason ?? '这次没切换成。' };
+          this.saveWork(before);
+          this.emitLifeBroadcast(now);
+          const q = sw.quote;
+          const summary = q && targetDef
+            ? `基础日薪 ${targetDef.pay} 元，街道前 ${q.workPay} 元，街道倍率 ×${q.streetFactor}，预计标准工钱 ${q.dailyPay} 元`
+              + `（垫资 ${targetDef.materialCost ?? 0} 元、日租 ${q.sharedRental?.fee ?? 0} 元，按标准预计净得 ${q.netPay} 元）`
+              + (q.payPreview ? '。' + q.payPreview : '')
+            : `参考日薪 ${sw.dailyPay} 元`;
+          const lead = action === 'switch' ? '已将' : '今天已经出过工了，已先将';
+          return { text: `${lead}常做职业切换为「${sw.jobName}」。按当前条件，${summary}。未开工或扣费，下次出工时按当时条件计算。` };
+        }
         const workOpts = {
           phase,
-          streetMods: phase === 'home' ? this.currentStreetMods() : undefined,
+          streetMods,
           city,
           jobs: allJobs,
           strictHome: this.isStrictlyAtHome(j),
@@ -16762,7 +16764,8 @@ export class LifeWorld implements World {
 
         const def = (resolvedWhat ? findJob(resolvedWhat, allJobs) : (this.state.job.id ? findJob(this.state.job.id, allJobs) : null));
         const mult = r.quote?.cityMult ?? 1;
-        const expectedPay = r.expectedPay ?? 0;
+        const preStreetPay = r.expectedPay ?? 0;
+        const expectedPay = r.quote?.dailyPay ?? preStreetPay;
         let buffNote = '';
         if (mult !== 1) {
           const pct = Math.round((mult - 1) * 100);
@@ -16812,16 +16815,17 @@ export class LifeWorld implements World {
           if (ownedGearBonus > 0) breakdown.push(`自有器材提效 +8%（+${ownedGearBonus} 元）`);
           if (carBonus > 0) breakdown.push(`私家车 +${carBonus} 元`);
           if (mult !== 1) {
-            const delta = expectedPay - preBuffPay;
+            const delta = preStreetPay - preBuffPay;
             breakdown.push(`${this.town.name}倍率 ×${mult}（${delta >= 0 ? '+' : ''}${delta} 元）`);
           }
           const rentalStartTxt = r.sharedRental
             ? `；本次走「${r.sharedRental.venueName}」共享场地器材日租 -¥${r.sharedRental.fee}（零押金，完工抵扣，自有买断后免租并享 +8% 收益）`
             : '';
-          const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 预计 ${expectedPay} 元`
+          const payBreakLine = `工钱拆项：${breakdown.join(' + ')} = 街道前 ${preStreetPay} 元`
+            + (r.quote && r.quote.streetFactor !== 1 ? `，街道倍率 ×${r.quote.streetFactor} 后达标 ${expectedPay} 元` : '')
             + rentalStartTxt
             + (r.materialPaid && r.materialPaid > 0 ? `；另垫资 ${r.materialPaid} 元` : '') + '。'
-            + (r.quote?.payPreview ? `${r.quote.payPreview}，按标准预计净得 ${r.quote.netPay} 元（周期奖、保养与还贷另计）。` : '');
+            + (r.quote ? `${r.quote.payPreview ? r.quote.payPreview + '，' : ''}按标准预计净得 ${r.quote.netPay} 元（周期奖、保养与还贷另计）。` : '');
           /*
            * 回执必须能自证接到的是哪一份活。
            * 2026-12-05 读者案例：面板「古建采风跟拍 ¥339/日」，她把这名字连括号说明一起传进来，
