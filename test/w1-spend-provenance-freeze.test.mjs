@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { assertConversationOnly, frameRows } from './fixtures/curiosity-input.mjs';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -108,6 +109,12 @@ function mkEnv(cap, dir = mkdtempSync(join(tmpdir(), 'w1-prov-'))) {
   };
   const appendHuman = (role = 'user') => {
     clockRef.now = new Date(clockRef.now.getTime() + 750);
+    if (role === 'direct') {
+      appendFileSync(join(dir, 'session-main.jsonl'), frameRows(clockRef.now, {
+        events: [{ text: 'Synthetic unrelated greeting only.' }],
+      }));
+      return;
+    }
     appendFileSync(join(dir, 'session-main.jsonl'), JSON.stringify({
       version: 2,
       item: { type: 'message', role, content: 'Synthetic unrelated greeting only.' },
@@ -155,7 +162,7 @@ const bucket = (st) => Number(st.curiositySpendBuckets?.['2026-12-27'] || 0);
 const activeReserve = (st) => (st.curiositySpendReservations ?? [])
   .filter((r) => r.status === 'active').reduce((s, r) => s + Number(r.remainingCents || r.amountCents || 0), 0);
 
-for (const mode of ['none', 'assistant', 'late', 'shadow', 'before']) {
+for (const mode of ['none', 'assistant', 'late', 'shadow', 'before', 'before-unmarked', 'late-direct']) {
   test(`挂单查询晚到消息/切模式不改判人工来源（${mode}，cap 8 拒、cap 30 记原桶，重启保持）`, async () => {
     for (const cap of [8, 30]) {
       const env = mkEnv(cap);
@@ -169,7 +176,9 @@ for (const mode of ['none', 'assistant', 'late', 'shadow', 'before']) {
         assert.equal(bucket(st0), 600);
         assert.equal(activeReserve(st0), 200);
 
-        if (mode === 'before') env.appendHuman('user');
+        if (mode === 'before') env.appendHuman('direct');
+        if (mode === 'before-unmarked') env.appendHuman('user');
+        if (mode === 'late-direct') env.deadline.armed = () => env.appendHuman('direct');
         if (mode === 'late' || mode === 'assistant') {
           env.deadline.armed = () => env.appendHuman(mode === 'late' ? 'user' : 'assistant');
         } else if (mode === 'shadow') {
@@ -177,6 +186,13 @@ for (const mode of ['none', 'assistant', 'late', 'shadow', 'before']) {
         }
         const r = await env.tool('estate', { domain: 'farm', action: 'plant', seed: 'scallion' });
         const txt = String(r.text ?? r.reason ?? '');
+        if (mode === 'before' || mode === 'late-direct') {
+          assert.equal(env.world.isInCuriosityIdleWindow(env.clockRef.now), false);
+          assert.equal(env.world.lastDirectInputMs, +env.clockRef.now);
+        } else if (mode === 'before-unmarked' || mode === 'late') {
+          assert.equal(env.world.isInCuriosityIdleWindow(env.clockRef.now), true);
+          assertConversationOnly(env.world, env.clockRef.now);
+        }
         assert.ok(env.deadline.calls.some(([m, p]) => m === 'GET' && p === '/v1/errands/keyed'), '挂单查询必须真实 awaited GET');
         if (cap === 8) {
           if (mode === 'before') {
@@ -208,6 +224,8 @@ for (const mode of ['none', 'assistant', 'late', 'shadow', 'before']) {
         assert.equal(w.state.farm.plots.length, st.farm.plots.length);
         assert.equal(bucket(w.state), bucket(st));
         assert.equal(activeReserve(w.state), activeReserve(st));
+        assert.equal(st.money.allowanceCash, 500);
+        assert.equal(w.state.money.allowanceCash, 500);
       } finally {
         if (w !== env.world) await w.stop().catch(() => {});
         await env.close();

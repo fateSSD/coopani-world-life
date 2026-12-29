@@ -5,6 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { assertConversationOnly, frameRows } from './fixtures/curiosity-input.mjs';
 import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -402,7 +403,8 @@ test('2.3 Shadow 模式落盘零唤醒 + Active 模式 delivered 结算、discar
   }
 });
 
-test('2.5 P0-1/P0-2 对抗单测：实时 sessionMtime 解除窗口、onRunPhase 解除窗口、life_act 与旅居特产 own_only 隔离', async () => {
+for (const direct of [true, false]) test(direct ? '2.5 P0-1/P0-2 对抗单测：实时 sessionMtime 解除窗口、onRunPhase 解除窗口、life_act 与旅居特产 own_only 隔离'
+  : '2.5 P0-1/P0-2 原旧格式 user 加 mtime 只让位，idle 与两项 own_only 隔离仍成立', async () => {
   // 场景 A（P0-1）：15:00:00 delivered 后 15:00:20（未跑下一跳 tick）写入 session-main.jsonl，立即调用 feast（¥45 > ¥30）必须正常放行
   const dirA = mkdtempSync(join(tmpdir(), 'life-t2-p01a-'));
   try {
@@ -429,19 +431,27 @@ test('2.5 P0-1/P0-2 对抗单测：实时 sessionMtime 解除窗口、onRunPhase
     assert.ok(ev);
     world.onEventsSettled([{ type: 'life.curiosity', cursor: 201, meta: ev.item.meta }], 'delivered');
 
-    // 20 秒后未跑下一跳 tick，仅更新 session-main.jsonl mtime 至 15:00:20，代表人类刚发消息
+    // 保留历史测试名。20 秒后未跑 tick，文件 mtime 相同，只有本条直接来源可以接管。
     clock = new Date('2026-12-27T15:00:20+08:00');
     const sessPath = join(dirA, 'session-main.jsonl');
-    writeFileSync(sessPath, '{"role":"user","content":"今晚吃顿好的"}\n', 'utf8');
+    writeFileSync(sessPath, direct ? frameRows(clock, { format: 'tool' }) : '{"role":"user","content":"今晚吃顿好的"}\n', 'utf8');
     utimesSync(sessPath, clock, clock);
     world.state.money.ownCash = 200;
     world.state.money.allowanceCash = 500;
     world.state.money.cash = 700;
     const actTool = world.tools().find((t) => t.name === 'life_act');
     const feastRes = await actTool.handler({ kind: 'feast' });
-    assert.doesNotMatch(feastRes.text, /闲暇自主消费护栏拦截/, '人类新消息到达后即使未跑 tick 也必须立即解除闲暇窗口');
-    assert.equal(world.state.activity?.id, 'feast', '人类正常大额消费 feast 必须放行');
-    assert.equal(world.state.activity?.walletScope, undefined, '常规人类会话不应挂 own_only 闲暇锁');
+    if (direct) {
+      assert.doesNotMatch(feastRes.text, /闲暇自主消费护栏拦截/, '人类新消息到达后即使未跑 tick 也必须立即解除闲暇窗口');
+      assert.equal(world.state.activity?.id, 'feast', '人类正常大额消费 feast 必须放行');
+      assert.equal(world.state.activity?.walletScope, undefined, '常规人类会话不应挂 own_only 闲暇锁');
+      assert.equal(world.lastDirectInputMs, +clock);
+    } else {
+      assertConversationOnly(world, clock);
+      assert.match(feastRes.text, /闲暇自主消费护栏拦截/);
+      assert.equal(world.state.activity?.id, undefined);
+      assert.equal(world.state.money.allowanceCash, 500);
+    }
     await world.stop();
   } finally {
     rmSync(dirA, { recursive: true, force: true });

@@ -1020,7 +1020,7 @@ const HUMAN_FRAME_EVENT_TYPES = new Set([
   'console.invite',
 ]);
 
-function isHumanFrameEvent(raw: unknown): boolean {
+function isDirectFrameEvent(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const ev = raw as Record<string, unknown>;
   const type = ev.type;
@@ -1030,29 +1030,35 @@ function isHumanFrameEvent(raw: unknown): boolean {
   return ev.source === expectedSource;
 }
 
+function isDuoSpeech(raw: unknown): boolean {
+  const ev = raw as { source?: unknown; type?: unknown } | null;
+  return ev?.source === 'duo' && ev.type === 'duo.human_say';
+}
+
 function isCuriosityFrameEvent(raw: unknown): boolean {
   const source = (raw as { source?: unknown } | null)?.source;
   return source === LIFE_ID || source === 'journey';
 }
 
 /** 记录自身写入时点：真实 v2 会话用 context.ts（外部帧事件 ts 兜底）；无则为 0，由调用方决定是否回退 mtime。 */
-function sessionRecordTimeMs(raw: unknown, curiosityOnly = false): number {
+function sessionRecordTimeMs(raw: unknown, match?: (event: unknown) => boolean): number {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 0;
   const rec = raw as Record<string, unknown>;
   const ctx = rec.context && typeof rec.context === 'object' && !Array.isArray(rec.context)
     ? rec.context as Record<string, unknown> : null;
-  const direct = typeof ctx?.ts === 'string' ? ctx.ts : (typeof rec.timestamp === 'string' ? rec.timestamp : '');
+  const direct = typeof ctx?.ts === 'string' ? ctx.ts : (!match && typeof rec.timestamp === 'string' ? rec.timestamp : '');
   if (direct) {
     const ms = Date.parse(direct);
     if (Number.isFinite(ms) && ms > 0) return Math.round(ms);
   }
+  if (!match) return 0;
   const frame = ctx?.frame && typeof ctx.frame === 'object' && !Array.isArray(ctx.frame)
     ? ctx.frame as Record<string, unknown> : null;
   const events = frame && Array.isArray(frame.events) ? frame.events : [];
   let best = 0;
   for (const ev of events) {
     if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
-    if (curiosityOnly && !isCuriosityFrameEvent(ev)) continue;
+    if (!match(ev)) continue;
     const ts = (ev as Record<string, unknown>).ts;
     if (typeof ts !== 'string') continue;
     const ms = Date.parse(ts);
@@ -1074,24 +1080,26 @@ function deliveryNoticeCount(content: unknown, start?: number): number {
 
 interface SessionInput {
   sig: string;
-  kind: 'human' | 'curiosity' | 'other-notice' | 'other';
+  kind: 'direct' | 'duo' | 'unattributed' | 'curiosity' | 'other-notice' | 'other';
   atMs: number;
+  sentAtMs?: number;
 }
 
 function sessionActivity() {
-  return { hasHuman: false, humanAtMs: 0, trailingUndatedHuman: false, laterNotice: false };
+  return { hasHuman: false, humanAtMs: 0, confirmed: false, directAtMs: 0, firstTakeoverMs: 0, trailingUndatedHuman: false, laterNotice: false };
 }
 
-/** tool 模式同一批依次写 user 通知、保留调用、外部帧。仅暂存两行的标识与时点，未配对的 user 仍优先。 */
-function sessionInputReader(visit: (input: SessionInput) => void) {
-  let pending: { row: SessionInput; count: number; call?: { id: string; sig: string } } | undefined;
+type PendingSessionNotice = { row: SessionInput; count: number; call?: { id: string; sig: string } };
+
+/** tool 模式依次写通知、保留调用、外部帧。拆写时只跨轮留两行的标识、条数与时点。 */
+function sessionInputReader(visit: (input: SessionInput) => void, pending?: PendingSessionNotice) {
   const flush = () => {
     if (!pending) return;
     visit(pending.row);
     if (pending.call) visit({ sig: pending.call.sig, kind: 'other', atMs: 0 });
     pending = undefined;
   };
-  const read = (raw: unknown, sig: string) => {
+  const read = (raw: unknown, sig: string, cutHeader = false) => {
     const rec = raw as {
       version?: unknown; role?: unknown; item?: Record<string, unknown>;
       context?: { ephemeral?: unknown; frame?: { events?: unknown } };
@@ -1116,33 +1124,48 @@ function sessionInputReader(visit: (input: SessionInput) => void) {
       }
       flush();
     }
-    let human = v2 ? (user || output) && events.some(isHumanFrameEvent) : rec?.role === 'user';
-    if (user && !human) {
+    const direct = (user || output) && events.filter(isDirectFrameEvent);
+    if (direct && direct.length) {
+      const atMs = sessionRecordTimeMs(raw, isDirectFrameEvent);
+      // 补投保留事件原时点，新写入的 context.ts 不足以让旧消息接管。旧帧缺事件时点时仍认自身写入时点。
+      let sentAtMs = 0;
+      for (const event of direct) {
+        const sent = event.ts === undefined ? atMs : typeof event.ts === 'string' ? Date.parse(event.ts) : 0;
+        if (sent > sentAtMs && sent <= atMs) sentAtMs = sent;
+      }
+      return visit({ sig, kind: cutHeader ? 'unattributed' : 'direct', atMs, sentAtMs });
+    }
+    if ((user || output) && events.some(isDuoSpeech)) {
+      return visit({ sig, kind: cutHeader ? 'unattributed' : 'duo', atMs: sessionRecordTimeMs(raw, isDuoSpeech) });
+    }
+    // 宿主将内部闹钟、开场与控制台输入写成相同的 user。未标来源的前文只保守让位。
+    let unattributed = !v2 && rec?.role === 'user';
+    if (user) {
       if (!events.length) {
         const count = deliveryNoticeCount(item.content);
         if (count) {
-          pending = { row: { sig, kind: 'human', atMs: sessionRecordTimeMs(raw) }, count };
+          pending = { row: { sig, kind: 'unattributed', atMs: sessionRecordTimeMs(raw) }, count };
           return;
         }
-        human = true;
+        unattributed = true;
       } else {
-        // user 模式：仅计数行紧接外部块才算自动通知，另有正文（如控制台输入）仍是真人。
         const start = events[0]?.start;
         notice = start > 0 && deliveryNoticeCount(item.content, start) === events.length;
-        human = !notice && events.every(ev => Number(ev?.start) > 0);
+        unattributed = !notice && events.every(ev => Number(ev?.start) > 0);
       }
     }
-    if (human) visit({ sig, kind: 'human', atMs: sessionRecordTimeMs(raw) });
+    if (unattributed) visit({ sig, kind: 'unattributed', atMs: sessionRecordTimeMs(raw) });
     else if (notice && events.some(isCuriosityFrameEvent)) {
-      visit({ sig, kind: 'curiosity', atMs: sessionRecordTimeMs(raw, true) });
+      visit({ sig, kind: 'curiosity', atMs: sessionRecordTimeMs(raw, isCuriosityFrameEvent) });
     } else visit({ sig, kind: notice ? 'other-notice' : 'other', atMs: 0 });
   };
-  return { read, flush };
+  return { read, flush, pending: () => pending };
 }
 
 const SESSION_READ_CHUNK_BYTES = 256 * 1024;
 const SESSION_TAIL_SCAN_BYTES = 2 * 1024 * 1024;
 const SESSION_SEEN_SIG_MAX = 8192;
+const SESSION_V2_HEADER = Buffer.from('{"version":2,');
 
 function parseSessionRecordLine(line: Buffer): { ok: boolean; empty?: boolean; obj?: unknown; sig?: string } {
   const t = line.toString('utf8').replace(/\r$/, '').trim();
@@ -1456,24 +1479,23 @@ export class LifeWorld implements World {
    * 误当成人类互动（进而解除闲暇消费护栏）。
    */
   private sessionMtime = 0;
+  private sessionStartedMs = 0;
   /** 已扫描到的会话文件字节偏移，只检查之后新增的完整行。 */
   private sessionReadOffset = 0;
   /** 会话文件 inode；宿主 session.reset 原子重写后用于识别文件已被整体替换。 */
   private sessionIno = 0;
   /** 已读过的会话记录指纹（有界），reset 尾部回溯时只把未见过的新记录当新增。 */
   private sessionSeenSigs = new Set<string>();
-  /** 最近一次确认的人类会话输入时间（ms），只用于可支付来源与授权判定；助手写入/旧无时点行 mtime 不算。 */
+  /** 对话避让含客厅发言和无法分辨的 user，不能据此接管消费。 */
   private lastHumanSessionMs = 0;
+  /** 仅有匹配类型和来源的直接输入可结束自主保护，必须有该记录或该事件自己的时点。 */
+  private lastDirectInputMs = 0;
   /** 旧会话无时点人类行按文件 mtime 得到的互动避让时点（ms）；只供好奇心冷却等避让，绝不作付款授权。 */
   private lastHumanAvoidanceMs = 0;
   /** 外部事件只让闲暇心跳避让，绝不记来访或作为真人接管消费的依据。 */
   private lastCuriosityEventMs = 0;
-  /** 最近一次轮询发现新人类记录时的会话文件 mtime（ms），仅用于还原写入时点，不扩大授权。 */
-  private sessionPollHumanAtMs = 0;
-  /** 本次轮询发现人类记录可用的避让时点（文件 mtime/发现时刻），只给互动避让，不作付款授权。 */
-  private sessionPollHumanAvoidanceMs = 0;
-  /** 重扫/种子遇到无时点旧行：只记避让，不猜新接管、不改付款来源。 */
-  private sessionPollNoPayableTime = false;
+  private sessionPoll = sessionActivity();
+  private pendingSessionNotice?: PendingSessionNotice;
   /** 工具/面板/tick 入口冻结的自主付款来源：跨 await 等待不因晚到消息或模式切换改判人工。 */
   private readonly spendProvenance = new AsyncLocalStorage<{ idle: boolean }>();
 
@@ -6372,6 +6394,7 @@ export class LifeWorld implements World {
 
   async start(host: WorldHost): Promise<void> {
     this.heritageStopped=false;
+    this.sessionStartedMs = this.now().getTime();
     if (this.shopStatusLifetime.signal.aborted) this.shopStatusLifetime = new AbortController();
     this.host = host;
     this.log = host.log;
@@ -6446,6 +6469,7 @@ export class LifeWorld implements World {
     this.sessionReadOffset = 0;
     this.sessionIno = 0;
     this.lastCuriosityEventMs = 0;
+    this.pendingSessionNotice = undefined;
     let baselineHuman = sessionActivity();
     if (this.sessionBaselineSet) {
       try {
@@ -6457,10 +6481,10 @@ export class LifeWorld implements World {
         this.sessionReadOffset = 0;
       }
     }
-    // 启动基线只认文件里实际存在的人类记录；纯 assistant/工具输出/临时帧文件不得把 mtime 当成真人互动。
-    // 可支付来源只认记录自身携带的可信时点（context.ts / 帧 ts / timestamp）；旧无时点人类行不得用整文件 mtime
-    // （重写、清理临时行、追加空行等都会刷新它）充当发起前真人接管时点，旧历史无确证时保守拒付。
-    this.lastHumanSessionMs = baselineHuman.hasHuman ? baselineHuman.humanAtMs : 0;
+    // 对话可以保守让位。消费接管只认桌宠或控制台直接输入的可信时点，不能拿文件 mtime 补证。
+    this.lastHumanSessionMs = baselineHuman.humanAtMs;
+    this.lastDirectInputMs = baselineHuman.directAtMs;
+    this.recordFirstTakeover(baselineHuman);
     // 避让另记：末尾旧无时点人类行的文件 mtime 只用于互动避让（好奇心冷却等），不进入付款授权。
     this.lastHumanAvoidanceMs = baselineHuman.hasHuman
       ? Math.max(baselineHuman.humanAtMs, baselineHuman.trailingUndatedHuman ? this.sessionMtime : 0)
@@ -6661,8 +6685,7 @@ export class LifeWorld implements World {
       const now = this.now();
       const nowMs = now.getTime();
       /* 已渲染并送达就按事件实际归属日计次与锁定主题冷却；预算/互动只在入队和渲染前拦未送达事件。 */
-      const humanDetected = this.pollSessionHumanInput();
-      if (humanDetected) this.noteHumanSessionInput(now);
+      if (this.pollSessionHumanInput()) this.noteHumanSessionInput(now);
       this.state.curiosityHeartbeat = this.state.curiosityHeartbeat ?? freshCuriosityHeartbeatState(attempt.date);
       commitCuriosityDelivered(
         this.state.curiosityHeartbeat,
@@ -6671,8 +6694,7 @@ export class LifeWorld implements World {
         nowMs,
       );
       const renderedAt = attempt.curiosityRenderedAtMs ?? 0;
-      const humanSinceRender = humanDetected
-        || (renderedAt > 0 && Math.max(this.lastHumanSessionMs, this.lastHumanAvoidanceMs) >= renderedAt);
+      const humanSinceRender = this.lastDirectInputMs >= renderedAt;
       if (!humanSinceRender) {
         const hb = this.state.curiosityHeartbeat;
         if (hb.idleTurnStartedAtMs && hb.idleTurnStartedAtMs > 0) {
@@ -6776,7 +6798,7 @@ export class LifeWorld implements World {
     }
   }
 
-  /** 有界尾部窗口按行读取完整记录；窗口起点落在行中时丢弃首行残片。 */
+  /** 只在尾窗内解析。若文件第一行仅缺 v2 固定头的一部分，可辨认完整通知，不能据此授权。 */
   private readSessionTailWindow(
     size: number,
     onRecord: (input: SessionInput) => void,
@@ -6787,17 +6809,23 @@ export class LifeWorld implements World {
     let consumedEnd = start;
     const fd = openSync(path, 'r');
     try {
-      let skipFirst = false;
+      let skipFirst = false, cutHeader = false;
       if (start > 0) {
         const prev = Buffer.allocUnsafe(1);
         const got = readSync(fd, prev, 0, 1, start - 1);
         skipFirst = got === 1 && prev[0] !== 10;
+        cutHeader = skipFirst && start < SESSION_V2_HEADER.length && prev[0] === SESSION_V2_HEADER[start - 1];
       }
       let first = true;
       const handle = (line: Buffer): void => {
         if (first) {
           first = false;
-          if (skipFirst) return;
+          if (skipFirst) {
+            if (!cutHeader || !line.subarray(0, SESSION_V2_HEADER.length - start).equals(SESSION_V2_HEADER.subarray(start))) return;
+            const parsed = parseSessionRecordLine(Buffer.concat([SESSION_V2_HEADER.subarray(0, start), line]));
+            if (parsed.ok && parsed.sig) reader.read(parsed.obj, parsed.sig, true);
+            return;
+          }
         }
         const parsed = parseSessionRecordLine(line);
         if (parsed.ok && parsed.sig) reader.read(parsed.obj, parsed.sig);
@@ -6811,7 +6839,7 @@ export class LifeWorld implements World {
           consumedEnd = res.end;
         }
       }
-      reader.flush();
+      this.pendingSessionNotice = reader.pending();
     } finally {
       closeSync(fd);
     }
@@ -6819,11 +6847,23 @@ export class LifeWorld implements World {
   }
 
   private trackSessionInput(activity: ReturnType<typeof sessionActivity>, row: SessionInput): void {
-    activity.trailingUndatedHuman = row.kind === 'human' && !row.atMs;
-    if (row.kind === 'human') {
+    activity.trailingUndatedHuman = false;
+    if (row.kind === 'direct' || row.kind === 'duo' || row.kind === 'unattributed') {
       activity.hasHuman = true;
+      activity.trailingUndatedHuman = !row.atMs;
       activity.humanAtMs = Math.max(activity.humanAtMs, row.atMs);
       activity.laterNotice = false;
+      if (row.kind !== 'unattributed') activity.confirmed = true;
+      if (row.kind === 'direct' && row.sentAtMs && row.atMs <= this.now().getTime()) {
+        const start = this.state.curiosityHeartbeat?.idleTurnStartedAtMs ?? 0;
+        // 已在本次挂载内排队的真人输入可以和心跳一起送达。跨重启补投或早于既有回合的旧帧只能让位。
+        if (row.atMs >= this.sessionStartedMs && row.sentAtMs < this.sessionStartedMs) return;
+        if (row.atMs >= start && row.sentAtMs < start) return;
+        activity.directAtMs = Math.max(activity.directAtMs, row.atMs);
+        if (start && row.atMs > start && (!activity.firstTakeoverMs || row.atMs < activity.firstTakeoverMs)) {
+          activity.firstTakeoverMs = row.atMs;
+        }
+      }
     } else if (row.kind === 'other-notice' || row.kind === 'curiosity') {
       activity.laterNotice = true;
       if (row.kind === 'curiosity') {
@@ -6844,14 +6884,29 @@ export class LifeWorld implements World {
   }
 
   private finishSessionPoll(activity: ReturnType<typeof sessionActivity>, mtimeMs: number, rescan: boolean): boolean {
-    const { hasHuman, humanAtMs, trailingUndatedHuman, laterNotice } = activity;
+    const { hasHuman, humanAtMs, trailingUndatedHuman } = activity;
     const mtime = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
     // 仅增量末尾的无时点旧 user 可用 mtime 兼容。重扫不猜付款接管，后到的通知也不能给已知真人时点续期。
-    this.sessionPollHumanAtMs = humanAtMs || (!rescan && trailingUndatedHuman ? mtime : 0);
-    const avoidAt = laterNotice && humanAtMs ? humanAtMs : Math.max(humanAtMs, mtime);
-    this.sessionPollHumanAvoidanceMs = hasHuman ? avoidAt : 0;
-    this.sessionPollNoPayableTime = rescan && hasHuman && !humanAtMs;
+    if (!rescan && trailingUndatedHuman && !humanAtMs) activity.humanAtMs = mtime;
+    this.sessionPoll = activity;
     return hasHuman;
+  }
+
+  private incrementalSessionReader(activity: ReturnType<typeof sessionActivity>) {
+    return sessionInputReader(row => {
+      if (this.sessionSeenSigs.has(row.sig)) return;
+      this.rememberSessionSig(row.sig);
+      this.trackSessionInput(activity, row);
+    }, this.pendingSessionNotice);
+  }
+
+  /** 下一轮无新增、或即将作出投递决定时停止等配对。单独照抄计数的 user 仍可让心跳让位。 */
+  private finishPendingNotice(now: Date): void {
+    if (!this.pendingSessionNotice) return;
+    const activity = sessionActivity();
+    this.incrementalSessionReader(activity).flush();
+    this.pendingSessionNotice = undefined;
+    if (this.finishSessionPoll(activity, this.sessionMtime, false)) this.noteHumanSessionInput(now);
   }
 
   /** 文件被重置/整体替换或增量起点落在行中时，回溯有界尾部窗口找最后已知记录之后的新真人输入。 */
@@ -6879,14 +6934,9 @@ export class LifeWorld implements World {
     return this.finishSessionPoll(activity, stat.mtimeMs, true);
   }
 
-  /**
-   * 轮询会话文件新增的完整行，只有新增人类 user 消息才算一次互动。
-   * 宿主也会往 session-main.jsonl 写助手输出、工具回执与事件帧，这些不算人类回合。
-   */
+  /** 轮询新增完整行，返回值只表示有对话需要让位，不能用来判断是否可结束自主消费保护。 */
   private pollSessionHumanInput(): boolean {
-    this.sessionPollHumanAtMs = 0;
-    this.sessionPollHumanAvoidanceMs = 0;
-    this.sessionPollNoPayableTime = false;
+    this.sessionPoll = sessionActivity();
     const path = join(this.opts.dataDir, 'session-main.jsonl');
     let stat: Stats;
     try {
@@ -6904,6 +6954,7 @@ export class LifeWorld implements World {
       if (stat.size === this.sessionReadOffset) {
         /* 同尺寸就地重写/纯 touch 也要确认没有新真人记录。 */
         if (stat.mtimeMs !== this.sessionMtime) return this.rescanSessionTailForHuman(stat);
+        this.finishPendingNotice(this.now());
         return false;
       }
     }
@@ -6911,11 +6962,7 @@ export class LifeWorld implements World {
     let consumed = this.sessionReadOffset;
     let aborted = false;
     let firstNonEmpty = false;
-    const reader = sessionInputReader(row => {
-      if (this.sessionSeenSigs.has(row.sig)) return;
-      this.rememberSessionSig(row.sig);
-      this.trackSessionInput(activity, row);
-    });
+    const reader = this.incrementalSessionReader(activity);
     try {
       const fd = openSync(path, 'r');
       try {
@@ -6943,7 +6990,7 @@ export class LifeWorld implements World {
             consumed = res.end;
           }
         }
-        reader.flush();
+        this.pendingSessionNotice = reader.pending();
       } finally {
         closeSync(fd);
       }
@@ -6957,38 +7004,41 @@ export class LifeWorld implements World {
     return this.finishSessionPoll(activity, stat.mtimeMs, false);
   }
 
+  /** 两次输入之间发起的付款已属人工，不能因同轮读到后一句而把接管推迟。 */
+  private recordFirstTakeover({ firstTakeoverMs, directAtMs }: ReturnType<typeof sessionActivity>): void {
+    const hb = this.state.curiosityHeartbeat;
+    if (!hb || !firstTakeoverMs || (hb.idleTurnEndedAtMs !== undefined && hb.idleTurnEndedAtMs <= firstTakeoverMs)) return;
+    hb.idleTurnEndedAtMs = firstTakeoverMs;
+    hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, directAtMs);
+    this.stateSaveDirty = true;
+  }
+
   private noteHumanSessionInput(now: Date): void {
     const nowMs = now.getTime();
-    const polledAt = this.sessionPollHumanAtMs;
-    const avoidPolledAt = this.sessionPollHumanAvoidanceMs;
-    const noPayable = this.sessionPollNoPayableTime;
-    this.sessionPollHumanAtMs = 0;
-    this.sessionPollHumanAvoidanceMs = 0;
-    this.sessionPollNoPayableTime = false;
-    // 付款依据只认记录自身可信时点（重扫无时点旧行不猜新接管），发现时刻不补授人工；
-    // 延迟轮询发现可信新行时用不晚于当前时钟的行时点/文件 mtime（增量未带时点新行兼容）。
-    const t = noPayable
-      ? 0
-      : Math.round(polledAt > 0 && Number.isFinite(polledAt) ? Math.min(nowMs, polledAt) : nowMs);
-    // 互动避让可另取文件 mtime/检测时刻，绝不进入付款判定。
-    const avoidRaw = avoidPolledAt > 0 && Number.isFinite(avoidPolledAt) ? Math.min(nowMs, avoidPolledAt) : nowMs;
-    const avoidT = Math.round(avoidRaw);
+    const { hasHuman, humanAtMs, confirmed, directAtMs: t, laterNotice } = this.sessionPoll;
+    this.recordFirstTakeover(this.sessionPoll);
+    this.sessionPoll = sessionActivity();
+    if (!hasHuman) return;
+    const at = Math.min(nowMs, humanAtMs);
+    this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, at);
+    const fileAt = Math.round(this.sessionMtime) || nowMs;
+    const avoidAt = at && (confirmed || laterNotice) ? at : Math.min(nowMs, Math.max(at, fileAt));
+    this.lastHumanAvoidanceMs = Math.max(this.lastHumanAvoidanceMs, avoidAt);
+    if (!confirmed) return;
+    this.recentConversation = [...this.recentConversation.slice(-2), at || avoidAt];
     const hb = this.state.curiosityHeartbeat;
     const turnStart = Math.max(Number(hb?.idleTurnStartedAtMs) || 0, this.curiosityIdleTurnStartedMs || 0);
     const endsTurn = t > 0 && (turnStart <= 0 || t > turnStart);
     if (t > 0) {
-      this.lastHumanSessionMs = Math.max(this.lastHumanSessionMs, t);
+      this.lastDirectInputMs = Math.max(this.lastDirectInputMs, t);
       if (endsTurn) {
         this.curiosityIdleTurnActive = false;
         this.curiosityIdleTurnStartedMs = 0;
-        this.recentConversation = [...this.recentConversation.slice(-2), t];
       }
       if (hb) {
         hb.lastHumanAtMs = Math.max(hb.lastHumanAtMs ?? 0, t);
-        if (endsTurn && hb.idleTurnStartedAtMs && hb.idleTurnEndedAtMs === undefined) hb.idleTurnEndedAtMs = t;
       }
     }
-    this.lastHumanAvoidanceMs = Math.max(this.lastHumanAvoidanceMs, avoidT);
     this.stateSaveDirty = true;
     noteVisit(this.state, now);
   }
@@ -7002,10 +7052,7 @@ export class LifeWorld implements World {
     }
   }
 
-  /**
-   * 会话文件新增人类消息就记一笔「他来过」。
-   * 只有新增长行里出现人类 user 消息才算，助手输出/工具调用/事件帧与时间戳倒退都不算。
-   */
+  /** 会话输入可让位，只有已识别的真人发言或操作才记来访。 */
   private checkPresence(now: Date): void {
     if (this.sessionStamp() <= 0) return;
     if (!this.pollSessionHumanInput()) return;
@@ -8541,11 +8588,7 @@ export class LifeWorld implements World {
     }
     /* 实时探测 session-main.jsonl 新增行，绝不依赖 60s tick 才刷新的过期缓存；只认人类消息。 */
     if (this.pollSessionHumanInput()) this.noteHumanSessionInput(now);
-    const lastUserMs = Math.max(
-      this.recentConversation[this.recentConversation.length - 1] ?? 0,
-      this.lastHumanSessionMs,
-    );
-    if (lastUserMs > lastDelivered) {
+    if (this.lastDirectInputMs > lastDelivered) {
       this.curiosityIdleTurnActive = false;
       this.curiosityIdleTurnStartedMs = 0;
       return false;
@@ -8977,6 +9020,7 @@ export class LifeWorld implements World {
     if (this.stateCleared || generation !== this.stateGeneration) return;
     const cfg = normalizeCuriosityConfig(this.cfg);
     if (cfg.mode === 'off') return;
+    this.finishPendingNotice(now);
     const j = readJourney(this.opts.dataDir, now);
     this.journey = j;
     const hm = herLocalMoment(j, now);
@@ -9139,6 +9183,7 @@ export class LifeWorld implements World {
         const cur = this.now();
         if (this.stateCleared || attempt.generation !== this.stateGeneration) return null;
         if (this.pollSessionHumanInput()) this.noteHumanSessionInput(cur);
+        this.finishPendingNotice(cur);
         const curCfg = normalizeCuriosityConfig(this.cfg);
         if (curCfg.mode !== 'active') return null;
         if (isAsleep(this.state, cur) || isBusy(this.state, cur) || Boolean(activeSickCondition(this.state, cur))) {
@@ -10250,7 +10295,7 @@ export class LifeWorld implements World {
     if (!Number.isFinite(atMs)) return { idle: false, takeoverAfter: false };
     // 来源按已记录的原闲暇回合事实判定，不再用后来切换成 shadow/off 的当前模式把历史自主票当作人工放行。
     const hb = this.state.curiosityHeartbeat;
-    const humanAt = Math.max(hb?.lastHumanAtMs ?? 0, this.lastHumanSessionMs ?? 0);
+    const humanAt = Math.max(hb?.lastHumanAtMs ?? 0, this.lastDirectInputMs);
     const turns: Array<{ startedAtMs: number; endedAtMs?: number }> = [];
     for (const rec of Array.isArray(hb?.idleTurns) ? hb!.idleTurns! : []) {
       if (rec && Number.isFinite(Number(rec.startedAtMs)) && Number(rec.startedAtMs) > 0) {
@@ -29191,8 +29236,11 @@ export class LifeWorld implements World {
               this.bankInfo = undefined;
               this.marketCurrency = undefined;
               this.recentConversation = [];
+              this.lastDirectInputMs = 0;
+              this.lastHumanSessionMs = 0;
               this.lastHumanAvoidanceMs = 0;
               this.lastCuriosityEventMs = 0;
+              this.pendingSessionNotice = undefined;
               this.curiosityIdleTurnActive = false;
               this.curiosityIdleTurnStartedMs = 0;
               this.state = freshState(now);
