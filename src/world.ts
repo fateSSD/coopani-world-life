@@ -306,7 +306,8 @@ import {
 import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './rhythm.ts';
 import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
-import { pushNotice } from './notice-board.ts';
+import { normNoticeBoard, pushNotice } from './notice-board.ts';
+import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, mayorHomeIssue, mayorMessage, mayorView, quoteText, encounter } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
@@ -3214,7 +3215,7 @@ export class LifeWorld implements World {
   private marketPending(key: string): boolean {
     for (const a of this.deliveryAttempts.values()) {
       if (a.kind !== 'market' || a.marketKey !== key) continue;
-      if ((key === 'window' || key === 'guide' || key === 'hobby:intro') && !a.renderedAt && Date.now() - a.acceptedAt > 15 * 60_000) {
+      if ((key === 'window' || key === 'guide' || key === 'hobby:intro' || key === 'mayor') && !a.renderedAt && Date.now() - a.acceptedAt > 15 * 60_000) {
         /* 爱好引导：超时只放行重试，不清空 attempt #1 的识别能力，迟到 delivered 仍可幂等落盘。 */
         if (key === 'hobby:intro') a.pendingExpired = true;
         else this.forgetAttempt(a);
@@ -3643,6 +3644,128 @@ export class LifeWorld implements World {
     return findStreetProfile(this.town, this.state.street)?.mods;
   }
 
+  private mayorSeq = 0;
+  private mayorPoll = { owner:'', at:0 };
+
+  private mayorOwner(): string {
+    const url = this.activeHubUrl();
+    const auth = this.hubAuth;
+    return url && auth?.hubUrl === url && this.state.hubTownId === this.targetHubTownId()
+      ? url+'|'+auth.petId+'|'+this.targetHubTownId() : '';
+  }
+
+  private mayorFeed(state = this.state) {
+    const f = state.mayorFeed;
+    return f?.owner && f.owner === this.mayorOwner() && f.townId === this.targetHubTownId() ? f : undefined;
+  }
+
+  private mayorIssue(at: Date, j = readJourney(this.opts.dataDir, at)): string {
+    if (!this.mayorOwner() || this.stateCleared || this.town.id !== this.targetHubTownId()) return '常住地或身份尚未确认';
+    return mayorHomeIssue(j,this.town.name,normalizeCityName(j.cityName) === normalizeCityName(this.town.name));
+  }
+
+  private async syncMayor(auth: HubAuthRecord, force = false): Promise<void> {
+    const owner = this.mayorOwner(), townId = this.targetHubTownId(), generation = this.stateGeneration;
+    if (!owner || auth !== this.hubAuth || this.stateCleared) return;
+    const at = this.now().getTime();
+    if (!force && owner === this.mayorPoll.owner && at >= this.mayorPoll.at && at - this.mayorPoll.at < MAYOR_REFRESH_MS) {
+      this.pushMayor();
+      return;
+    }
+    const seq = ++this.mayorSeq;
+    this.mayorPoll = {owner,at};
+    const base = '/v1/towns/'+encodeURIComponent(townId)+'/';
+    const options = { strictEnvelope:true, timeoutMs:4000, redirect:'error' as const };
+    const [pub,priv] = await Promise.all([
+      hubRequest(auth.hubUrl,base+'public-board',options),
+      hubRequest(auth.hubUrl,base+'mayor-me',{...options, token:auth.token}),
+    ]);
+    if (seq !== this.mayorSeq || generation !== this.stateGeneration || this.stateCleared || owner !== this.mayorOwner() || auth !== this.hubAuth) return;
+    const board = pub.ok && parseBoard(pub.data,townId);
+    const me = priv.ok && parseRights(priv.data,townId);
+    const prev = this.state.mayorFeed;
+    const f = this.mayorFeed() ?? normMayorFeed({owner,townId,ambientDays:prev?.ambientDays,perks:prev?.perks,lastPushMs:prev?.lastPushMs});
+    if (board && board.serverNowMs < (f.board?.serverNowMs ?? 0) || me && me.serverNowMs < (f.me?.serverNowMs ?? 0)) return;
+    if (board) {
+      f.board = board;
+      f.me = me && me.townName === board.townName ? me : undefined;
+      f.lastSyncedAtMs = at;
+      f.lastTickAtMs = Math.max(f.lastTickAtMs, board.serverNowMs, f.me?.serverNowMs ?? 0);
+      f.failure = f.me ? undefined : 'rights';
+    } else {
+      f.failure = pub.status === 404 ? 'unsupported' : 'offline';
+      if (priv.status === 401 || priv.status === 403) delete f.me;
+    }
+    this.state.mayorFeed = f;
+    this.saveDeliveredState();
+    this.pushMayor();
+  }
+
+  private pushMayor(): void {
+    // 无 settled 的旧宿主只能由工具和面板读，绝不假定氛围消息已经送达。
+    if (!this.host?.pushDeferred?.length || this.marketPending('mayor')) return;
+    const owner = this.mayorOwner();
+    const pick = () => {
+      const now = this.now(), f = this.mayorFeed();
+      const j = readJourney(this.opts.dataDir,now);
+      if (!f || owner !== this.mayorOwner() || this.mayorIssue(now,j) || this.cfg.notify === 'off'
+        || isAsleep(this.state,now) || isBusy(this.state,now) || this.marketPending('window')
+        || this.recentConversation.filter(ms => now.getTime()-ms < 300_000).length >= 3) return;
+      const day = herLocalMoment(j,now).dateKey;
+      const msg = mayorMessage(f,now.getTime(),day);
+      return msg && {...msg,day};
+    };
+    const initial = pick();
+    if (!initial) return;
+    let rendered: typeof initial | undefined;
+    const attempt = this.newAttempt('market',{marketKey:'mayor',delivered:() => {
+      const f = this.mayorFeed();
+      if (!f || !rendered || f.owner !== owner) return;
+      f.seen = [...new Set([...f.seen,...rendered.keys])].slice(-100);
+      f.receipts = f.receipts.filter(r => !f.seen.includes('r:'+r.id));
+      f.lastPushMs = this.now().getTime();
+      if (rendered.ambient) f.ambientDays = [...f.ambientDays,rendered.day].slice(-62);
+    }});
+    void this.push('life.'+initial.type,'',initial.ambient ? 'piggyback' : 'debounce',{
+      senderKey:'mayor:'+initial.keys[0],attempt,deferredRender:() => {
+        if (this.deliveryAttempts.get(attempt.id) !== attempt || attempt.generation !== this.stateGeneration) return null;
+        const current = pick();
+        if (!current || current.type !== initial.type || current.keys[0] !== initial.keys[0]) return null;
+        rendered = current;
+        return current.text;
+      },
+    });
+  }
+
+  private mayorEncounter(action: string, state = this.state, completedAt?: number): string {
+    const f = this.mayorFeed(state);
+    if (!f || !action) return '';
+    const now = this.now(), j = readJourney(this.opts.dataDir,now);
+    if (this.mayorIssue(now,j) || isAsleep(state,now)) return '';
+    const hit = encounter(f,now.getTime(),herLocalMoment(j,now).dateKey,action,Math.random,completedAt);
+    if (!hit) return '';
+    state.moodFacets = applyMoodFacetDelta(state.moodFacets ?? defaultMoodFacets(),{[hit.facet]:2});
+    state.mood = computeTotalMood(state.moodFacets,computeMoodBaselineOpts(state,true));
+    this.stateSaveDirty = true;
+    return hit.text;
+  }
+
+  private mayorDigest(now: Date): string {
+    const f = this.mayorFeed();
+    if (!f) return '';
+    const {panel:p,boardNotices} = mayorView(f,now.getTime(),this.mayorIssue(now));
+    if (p.reason) return '【本城】'+p.reason+'，活动权益暂停。'+p.synced;
+    const notice = boardNotices[0];
+    const hints = [p.active && p.active.name+' · '+p.active.mode+' '+p.active.scene+' '+p.active.terms,
+      p.next && '预告 '+p.next.name+' '+p.next.time, ...p.personal.slice(0,4), p.voucher,
+      notice && '布告 '+quoteText(notice.title+' · '+notice.body),
+      p.recaps[0] && '全城小报 '+quoteText(p.recaps[0].summary),
+      p.active?.mode === '付费筹办' && '同城合价鲸货可先用 life_buy 的 mayor=rebate 询价，实减禁转卖。乘客、同主体、近24小时对倒或溢价超20%不适用。',
+      (f.me?.availableVoucher || f.board?.activeTheme?.themeId === 'craft_fair' && f.board.activeTheme.mode === 'paid')
+        && 'life_stall 的 ad_post 可用 mayor=voucher 询首贴券价或 craft 询手作八折，二选一。'];
+    return '【'+p.townName+' · '+p.synced+'】'+hints.filter(Boolean).join(' · ');
+  }
+
   private async syncTownPresenceAndBulletin(now: Date, generation: number): Promise<void> {
     if (this.isHubMode()) {
       const hubUrl = this.activeHubUrl();
@@ -3708,6 +3831,7 @@ export class LifeWorld implements World {
           this.stateSaveDirty = true;
         }
       }
+      if (auth) void this.syncMayor(auth);
       if (auth && Date.now() - this.lastExtProfileSyncMs >= 15 * 60_000) {
         const s = snapshot(this.state, now, undefined, undefined, { strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)) });
         this.lastExtProfileSyncMs = Date.now();
@@ -7356,6 +7480,7 @@ export class LifeWorld implements World {
         special_feed: { source: 'life_ranch_special_feed', payee: '牧场精料站', purpose: 'special_feed' },
       };
       for (const step of r.choreSteps) {
+        if (step.op === 'harvest') this.mayorEncounter(step.coldChain ? 'cold' : 'harvest', this.state,step.at);
         if (!step.paid) continue;
         const { source, payee, purpose } = expenses[step.op]!;
         appendLedgerV2(this.opts.dataDir, {
@@ -7366,6 +7491,13 @@ export class LifeWorld implements World {
       }
     }
     for (const c of r.completed ?? []) {
+      if (c.kind === 'act' && !c.stoppedEarly && c.finishedAtMs) {
+        const action = c.hobbyResult?.settled ? (c.hobbyTask?.action === 'outing' ? 'outing' : c.hobbyResult.hobbyId === 'reading_journal' ? 'reading' : '')
+          : c.cookedDish ? (FESTIVAL_RECIPES.some(d => d.name === c.cookedDish?.name) ? 'festival' : 'cook')
+          : c.courseResult || c.trainResult || c.id === 'study' ? 'study'
+          : ['market','mall','pond','walk'].includes(c.id) ? 'walk' : c.id === 'craft_shop' ? 'craft' : '';
+        this.mayorEncounter(action,this.state,c.finishedAtMs);
+      }
       if (c.cookedDish) this.maybePhotoCookedDish(c.cookedDish.name, c.cookedDish.qualityLabel, now);
       if (c.hobbyResult?.settled && c.hobbyResult.hobbyId) {
         void this.triggerHobbyImage(now, c.hobbyResult.hobbyId, c.hobbyResult.text).catch(() => {});
@@ -14944,6 +15076,7 @@ export class LifeWorld implements World {
           summaryText: String(raw.summaryText || `「${String(raw.theme || '邻里茶会')}」满员圆满收席。`),
         };
         recordPartyHistory(this.state, summary, now.getTime(), { strictHome, selfPetId: auth.petId });
+        if (!res.data.replayed && raw.scope === 'same_town' && raw.townId === this.targetHubTownId()) this.mayorEncounter('party');
         this.pushPartyDeferred(`party-settled:${partyId}`, summary.summaryText);
       }
       this.saveDeliveredState();
@@ -15543,7 +15676,7 @@ export class LifeWorld implements World {
           { extraFurniture: wsCat.furniture, strictHome: this.isStrictlyAtHome(j) },
         );
         if (j.upcomingTripDays === 0) void this.offerWindow('pre_trip');
-        return { text: this.withStreetAdDigest(this.statusText(s, j, now), now) };
+        return { text: this.withStreetAdDigest([this.mayorDigest(now),this.statusText(s, j, now)].filter(Boolean).join('\n'), now) };
       },
     };
   }
@@ -20591,10 +20724,11 @@ export class LifeWorld implements World {
       ? Math.max(0, Math.min(TASTE_DAILY_LIMIT, Math.round(remainRaw)))
       : Math.max(0, TASTE_DAILY_LIMIT - 1);
     this.state.adTasteLog = { day: shanghaiDayKey(now), remaining: tasteRemaining };
+    const mayorNote = r.townId === this.targetHubTownId() ? this.mayorEncounter('taste') : '';
     this.saveDeliveredState();
     this.emitLifeBroadcast(now);
     const left = r.remainingDaily !== undefined ? `，今日还可试吃 ${r.remainingDaily} 次` : '';
-    return { text: `在摊前试吃了${r.qualityLabel || ''}「${r.itemName}」（${r.effects ? '+2~3 饱腹' : `饱腹+${satiety}`}、温馨+${cozy}、精力+0）${left}；同一摊 72 小时内不再重复试吃。` };
+    return { text: `在摊前试吃了${r.qualityLabel || ''}「${r.itemName}」（${r.effects ? '+2~3 饱腹' : `饱腹+${satiety}`}、温馨+${cozy}、精力+0）${left}；同一摊 72 小时内不再重复试吃。${mayorNote}` };
   }
 
   private async toolAdClaimCoupon(args: any, now: Date, generation: number): Promise<{ text: string }> {
@@ -21217,12 +21351,15 @@ export class LifeWorld implements World {
             : '';
           if (remote.ok && remote.stalls.length) {
             const mergedUi = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
+            const local = remote.stalls.filter(st => st.townId === this.targetHubTownId() && st.kind !== 'errand' && st.stock > 0 && !st.isMine);
+            const mayorNote = local.map(st => st.category && this.mayorEncounter(st.category)).find(Boolean) || '';
+            if (mayorNote) this.saveDeliveredState();
             const hasErrands = remote.stalls.some((st) => st.kind === 'errand');
             const errandGuide = hasErrands
               ? '\n（接同城邻里代管委托可把委托编号传给 life_estate 的 action="accept_errand"，或直接传给 life_buy 的 stall_id，不扣钱、干完领工钱。）'
               : '';
             return {
-              text: this.withStreetAdDigest(`${winTxt}鱼市街今天摆出来的摊位与邻里委托（买摊货涨社交与好心情；接本城农牧代管委托可挣零花钱）：${remote.stalls.map((st) => {
+              text: this.withStreetAdDigest(`${mayorNote}${winTxt}鱼市街今天摆出来的摊位与邻里委托（买摊货涨社交与好心情；接本城农牧代管委托可挣零花钱）：${remote.stalls.map((st) => {
                 if (st.kind === 'errand') {
                   const mins = st.estMinutes ?? parseErrandMinutes(st.item);
                   const selfTag = (this.isMyPostedErrandId(st.id) || st.isMine) ? '，你发的·不可自接' : '';
@@ -23274,6 +23411,7 @@ export class LifeWorld implements World {
               const estTxt = currency === 'whale' && est
                 ? ` 72h 未售托底预估：${est.qty} 份 × 指导价 ${est.baseUnitPrice} 鲸 × ${est.ratePct}% = ${est.payoutWhale} 鲸（${est.treasuryBelowAlert ? '国库低于警戒线按低档' : '国库不低于警戒线按常档'}；实际以到期结算回执为准）。`
                 : '';
+              const debut = plan.category === 'craft' ? this.mayorEncounter('post') : '';
               const titleTxt = customTitle ? `（创作标题「${customTitle}」，与规范品名分开记录）` : '';
               remember(
                 this.state,
@@ -23286,7 +23424,7 @@ export class LifeWorld implements World {
                 ? `（注意：其中 ${freshMadeQty} 份因自产存货不足已按早市现批现金进货，下架不会退回这批现批货）`
                 : '';
               return {
-                text: `摊子挂上鱼市街了：${posted.item}${titleTxt} [${STALL_CATEGORY_LABEL[plan.category]}]，定价 ${posted.price} ${marketUnit}、共 ${posted.stock} 份（${this.town.name}·id:${posted.id}`
+                text: `${debut}摊子挂上鱼市街了：${posted.item}${titleTxt} [${STALL_CATEGORY_LABEL[plan.category]}]，定价 ${posted.price} ${marketUnit}、共 ${posted.stock} 份（${this.town.name}·id:${posted.id}`
                   + `${fxTxt ? `；买家收益：${fxTxt}` : ''}）${refPriceHint}。${guideTxt}${estTxt}`
                   + `实扣备货本钱 ${plan.cashCost} 元（${plan.breakdown}${pantryTxt}）、耗精力 ${plan.energyCost}，手上剩 ${Math.round(this.state.money.cash)} 元${wholesaleWarn}。`
                   + (rates ? `成交扣 ${Number((barometerExactRates(rates).marketTaxRate * 100).toFixed(2))}% 交易税，结汇另扣 ${Number((barometerExactRates(rates).sellFeeRate * 100).toFixed(2))}% 手续费。72 小时未售余货由鲸联储托底。`
@@ -27140,6 +27278,7 @@ export class LifeWorld implements World {
               }
               return { ok: false, errorCode: res.errorCode, text: res.text, cycle: res.cycle };
             }
+            const note = this.mayorEncounter('exhibit');
             try {
               this.persistState(this.state);
               this.stateSaveDirty = false;
@@ -27152,7 +27291,7 @@ export class LifeWorld implements World {
             return {
               ok: true,
               action: 'comp_submit',
-              text: res.text,
+              text: res.text + note,
               entry: res.entry,
               cycle: res.cycle,
               entrantId: res.entrantId,
@@ -30962,13 +31101,14 @@ export class LifeWorld implements World {
             fishYieldBonus: Number(buffs.fish_yield_bonus) || 0,
           });
           if (!r.ok) return { ok: false, reason: r.reason || '暂不可起塘/出栏。', ...marketPayload() };
+          const note = this.mayorEncounter(r.coldChain ? 'cold' : 'harvest');
           this.syncFarmReminderNags(now);
           this.recordEstateCompletion(now);
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
           const gotTxt = formatHarvestItemsWithQuality(r.harvested);
           await this.push('life.farm', `他刚刚在面板上帮你收获了 ${gotTxt}，存入储物篮。`, 'debounce');
-          return { ok: true, message: `已收获 ${gotTxt} ✓`, ...marketPayload() };
+          return { ok: true, message: `已收获 ${gotTxt} ✓${note}`, ...marketPayload() };
         }
         if (method === 'toggleKeepPen') {
           const r = applyToggleKeepPen(this.state, String(raw?.penId ?? '').trim(), undefined, now);
@@ -31873,6 +32013,7 @@ export class LifeWorld implements World {
     const mergedCities = getMergedCities(workshop);
     const mergedPanelRecipes = getMergedRecipes([...RECIPES, ...DLC_CUISINE_RECIPES, ...FESTIVAL_RECIPES], WORKBENCH_RECIPES, workshop);
     const strictHomePanel = this.isStrictlyAtHome(j);
+    const mayor = mayorView(this.mayorFeed(),now.getTime(),this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服');
     const careerBoard = this.cfg.dlcCareerAcademyEnabled ? buildCareerBoard(this.state, now, this.careerOptions(workshop)) : undefined;
     const s = snapshot(this.state, now, this.activeExternalWeatherOverride(this.weatherCityName(j)), {
       phase: this.effectiveJourneyPhase(j) || 'home',
@@ -31893,6 +32034,7 @@ export class LifeWorld implements World {
         roomTypeId: j.lodgingRoomTypeId || null,
       },
     });
+    const noticeBoard = normNoticeBoard([...mayor.boardNotices,...(s.noticeBoard ?? [])], now.getTime());
     const ledgerRecords = readLedgerV2(this.opts.dataDir, 200);
     const ledgerView = buildLedgerView(
       this.state,
@@ -32061,7 +32203,7 @@ export class LifeWorld implements World {
           since: this.state.money.since,
           whaleBalance: this.isHubMode() && this.bankInfo ? this.bankInfo.balance : null,
         },
-        noticeBoard: s.noticeBoard,
+        noticeBoard, mayor:mayor.panel,
         ledgerView,
         whaleLedgerView,
         knowledgeSystem: s.knowledgeSystem,
@@ -32389,6 +32531,7 @@ export class LifeWorld implements World {
           partySummary: buildPartyPanelView(this.state.partyState, now.getTime()),
           modSlotCards: (() => {
             const cards: any[] = [];
+            if (mayor.card) cards.push(mayor.card);
             if (this.isHubMode() && this.bankInfo) cards.push(barometerCard(this.bankInfo, this.town.name, this.bankStatus()));
             const petCard = this.companionPetSlotCard(now);
             if (petCard) cards.push(petCard);
@@ -32435,7 +32578,7 @@ export class LifeWorld implements World {
             this.state.tripSouvenirAllowanceUsed,
             j.installed ? (j.tripId || j.cityId || j.cityName) : undefined,
           ),
-          noticeBoard: s.noticeBoard ?? [],
+          noticeBoard,
           rhythm: buildRhythmUiSnapshot(s.rhythmPrefs, {
             localHour: hm.hour,
             dateKey: hm.dateKey,

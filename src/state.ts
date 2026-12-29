@@ -34,6 +34,7 @@
 import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isChuxiStayUpWindow, localMomentFromMs } from './festivals.ts';
+import { normMayorFeed, type MayorFeed } from './mayor.ts';
 import { normWhale } from './whale.ts';
 import { normBlueprints, refundBlueprint, restoreBlueprint, type Blueprint } from './blueprints.ts';
 import type { AdTargetKind, AdTier, ConsignmentStall } from './street-ads.ts';
@@ -1236,6 +1237,7 @@ export interface LifeState {
   /** 挂摊先落盘预留、后发 POST 的待确认单；仅凭终态 cancel 回执转正或退货。 */
   pendingStallPosts?: PendingStallPost[];
   /** 单 24：本城投广本地冻结预留单（先扣 ownCash 落盘再 POST，超时仅凭 Hub 终态对账）。 */
+  mayorFeed?: MayorFeed;
   pendingAdPosts?: PendingAdPost[];
   /** 单 24：单机寄售摊位（直卖与寄售严格互斥；按小时确定性泊松 NPC 转化）。 */
   consignmentStalls?: ConsignmentStall[];
@@ -3324,6 +3326,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     visitLog: normVisitLog,
     pendingHubVisits: normPendingHubVisits((s as Partial<LifeState>).pendingHubVisits),
     pendingStallPosts: normPendingStallPosts((s as Partial<LifeState>).pendingStallPosts),
+    ...(s.mayorFeed ? { mayorFeed: normMayorFeed(s.mayorFeed) } : {}),
     pendingAdPosts: normPendingAdPosts((s as Partial<LifeState>).pendingAdPosts),
     consignmentStalls: normConsignmentStalls((s as Partial<LifeState>).consignmentStalls),
     adBoardPushLog: (() => {
@@ -4266,6 +4269,7 @@ function normMoney(v: unknown, now: Date): Money {
 /* ------------------------------------------------------------------ */
 
 export interface CompletedTask {
+  finishedAtMs?: number;
   kind: 'act' | 'work';
   id: string;
   label: string;
@@ -4341,7 +4345,7 @@ export interface AdvanceResult {
   /** 这一段时间里刚自然完成（或因缺钱停下）的活动/工作。 */
   completed: CompletedTask[];
   /** 本次实际完成的切片。由世界层按切片时间入账，不等整批结束。 */
-  choreSteps?: Array<{ domain: FarmChore['domain']; op: string; targetId: string; label: string; at: number; paid: number }>;
+  choreSteps?: Array<{ domain: FarmChore['domain']; op: string; targetId: string; label: string; at: number; paid: number; coldChain?: boolean }>;
   /** 农牧帮手本次追补代管汇总（如有雇佣且跨自然日）。 */
   helperRun?: HelperRunSummary | null;
   /** 贷款按日计息、到期扣款与逾期结算。 */
@@ -5285,7 +5289,7 @@ export function choreSummary(chore: FarmChore): string {
   return got.length ? `${base}收获：${got.join('、')}。` : base;
 }
 
-function applyChoreStep(state: LifeState, chore: FarmChore, step: ChoreStep): { ok: boolean; reason?: string; paid?: number; skipped?: boolean; harvestedText?: string } {
+function applyChoreStep(state: LifeState, chore: FarmChore, step: ChoreStep): { ok: boolean; reason?: string; paid?: number; skipped?: boolean; harvestedText?: string; coldChain?: boolean } {
   const { op, domain } = chore;
   const { targetId: id, payload: p = {} } = step;
   const now = new Date(step.doneAtMs);
@@ -5350,7 +5354,7 @@ function advanceFarmChore(state: LifeState, chore: FarmChore, hi: number, receip
     }
     const detail = result.harvestedText ? `（${result.harvestedText}）` : (paid ? `（${paid} 元）` : '');
     chore.summaryLines.push(`${step.label}已完成${detail}。`);
-    receipts.push({ domain: chore.domain, op: chore.op, targetId: step.targetId, label: step.label, at: step.doneAtMs, paid });
+    receipts.push({ domain: chore.domain, op: chore.op, targetId: step.targetId, label: step.label, at: step.doneAtMs, paid, ...(result.coldChain ? {coldChain:true} : {}) });
     /* 单 43：只有真正生效的步骤才记庄园完工台账，按步骤到点时刻与开工时区归日。 */
     recordCompletedActivity(
       state, 'estate', 'farm_chore', new Date(step.doneAtMs),
@@ -6459,6 +6463,7 @@ export function advance(state: LifeState, now: Date, ext?: AdvanceExt): AdvanceR
           completed.push({
             kind: 'act',
             id: actTask.id,
+            finishedAtMs: hi,
             label: actTask.label,
             ...(actTask.dish ? { dish: actTask.dish } : {}),
             ...(actTask.props ? { props: actTask.props } : {}),

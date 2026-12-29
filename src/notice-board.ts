@@ -11,6 +11,8 @@ export type NoticeCategory = 'system' | 'market' | 'maintenance' | 'town' | 'tra
 export interface NoticeBoardItem {
   id: string;
   category: NoticeCategory;
+  source?: 'mayor';
+  pinned?: boolean;
   title: string;
   body: string;
   createdAtMs: number;
@@ -48,6 +50,7 @@ export function normNoticeBoard(raw: unknown, nowMs: number): NoticeBoardItem[] 
     const rec: NoticeBoardItem = {
       id,
       category,
+      ...(o.source === 'mayor' ? {source:'mayor' as const, pinned:o.pinned === true} : {}),
       title: title || '通知',
       body,
       createdAtMs,
@@ -64,7 +67,7 @@ export function normNoticeBoard(raw: unknown, nowMs: number): NoticeBoardItem[] 
   }
 
   return [...deduped.values(), ...noKey]
-    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.createdAtMs - a.createdAtMs)
     .slice(0, NOTICE_BOARD_MAX);
 }
 

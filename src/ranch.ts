@@ -1213,7 +1213,7 @@ export function applyHarvestRanch(
   penId: string,
   now: Date,
   opts: { byUser?: boolean; ranchYieldBonus?: number; fishYieldBonus?: number } = {},
-): { ok: boolean; reason?: string; harvested: { name: string; qty: number; quality: OutputQualityId; qualityLabel: string }[]; totalQty: number; messages?: string[] } {
+): { ok: boolean; reason?: string; harvested: { name: string; qty: number; quality: OutputQualityId; qualityLabel: string }[]; totalQty: number; messages?: string[]; coldChain?: boolean } {
   if (!state.ranch.pens.length) {
     return { ok: false, reason: '养殖栏位眼下都空着呢。', harvested: [], totalQty: 0 };
   }
@@ -1258,6 +1258,7 @@ export function applyHarvestRanch(
   }
 
   const harvested: { name: string; qty: number; quality: OutputQualityId; qualityLabel: string }[] = [];
+  let coldChain = false;
   const messages: string[] = [];
   let totalQty = 0;
   const harvestedIds = new Set<string>();
@@ -1299,6 +1300,7 @@ export function applyHarvestRanch(
     });
     const style = def.harvestStyle ?? (pen.group === 'fish' ? 'pond_net' : 'coop_exchange');
     const itemDesc = `${def.harvestProductName}[${rollQ.qualityLabel}]×${qty}`;
+    if (style === 'coop_exchange') coldChain = true;
     const styleMsg = style === 'coop_exchange'
       ? `满龄的「${def.name}」已由城里合作社的冷链车队稳妥接走，按约定结算回 ${itemDesc}，冷鲜食材已直接入储物篮。`
       : style === 'pond_net'
@@ -1327,7 +1329,7 @@ export function applyHarvestRanch(
   });
   pushMemory(state, messages.length === 1 ? messages[0]! : `${opts.byUser ? '你在面板上帮忙起塘/收获了' : '从农牧场收获了'} ${sumStr}，放进了储物篮。`, now);
   state.updatedAt = now.toISOString();
-  return { ok: true, harvested, totalQty, messages };
+  return { ok: true, harvested, totalQty, messages, ...(coldChain ? {coldChain} : {}) };
 }
 
 /* ------------------------------------------------------------------ */

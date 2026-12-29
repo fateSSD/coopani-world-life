@@ -63,6 +63,8 @@ export interface JourneyView {
   staleSec: number;
   /** 有有效 updatedAt 且已超过 JOURNEY_CLOCK_STALE_SEC —— 判定为断更 / 旅游已关。 */
   clockStale: boolean;
+  /** 涉及本城权益时不能把无时间戳或关停后的旧位置当作居家证明。 */
+  locationFresh?: boolean;
   /**
    * 旅行那边记账开着没有（2026-11-17）。
    *
@@ -409,6 +411,7 @@ export function readJourney(dataDir: string, now: Date = new Date()): JourneyVie
   return {
     installed: true, readState: 'ok', phase, cityId, cityName, cityTz, worldNow, speed, toName, staleSec,
     clockStale: Number.isFinite(at) && staleSec > JOURNEY_CLOCK_STALE_SEC,
+    locationFresh: Number.isFinite(at) && at <= now.getTime() && raw.enabled !== false && raw.travelEnabled !== false && raw.clock?.enabled !== false,
     moneyOn: raw.money?.enabled === true,
     spent: Number.isFinite(spent) ? spent : 0,
     earned: Number.isFinite(earned) ? earned : 0,

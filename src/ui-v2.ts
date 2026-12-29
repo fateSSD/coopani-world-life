@@ -284,7 +284,7 @@ export interface BuildUiV2Input {
   totalCash: number;
   whaleBalance?: number | null;
   souvenirRemaining?: number;
-  noticeBoard: Array<{ id: string; category: string; title?: string; message?: string; ts?: string; createdAtMs?: number }>;
+  noticeBoard: Array<{ id: string; category: string; title?: string; body?: string; source?: string; pinned?: boolean; message?: string; ts?: string; createdAtMs?: number }>;
   rhythm?: { mode: 'off' | 'random_rhythm' | 'fixed_rhythm' | 'self_rhythm'; modeLabel: string; summaryText: string };
   ledgerView?: unknown;
   courses?: unknown[];
@@ -354,7 +354,8 @@ export function buildUiSnapshotV2(input: BuildUiV2Input): UiSnapshotV2 {
       id: n.id,
       category: n.category || 'system',
       title: n.title || n.message || '',
-      summary: n.message || n.title || '',
+      summary: n.body || n.message || n.title || '',
+      ...(n.source === 'mayor' ? {source: n.source, pinned: n.pinned === true} : {}),
       createdAtMs: n.createdAtMs ?? (n.ts ? Date.parse(n.ts) : nowMs),
     }));
 
