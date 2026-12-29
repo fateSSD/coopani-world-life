@@ -146,6 +146,113 @@ test('分页前后都验目录，失败、晚到、停用、换地点和异步�
   mock.dir=new Response('',{status:503});await sync();assert.equal(head(),undefined);
 });
 
+const released=bill(T,25,0,[entry('facility_refund','refund',0,-8),reserved]);
+released.treasury.status='green';
+for(const prior of ['首次','上次为空','上次在建','重载']) {
+  test(prior+'，公示成功后同毫秒撤工，空城史不能让警戒和旧托管留到下一轮',async t=>{
+    const {w,mock,auth,create,seen}=setup(t);
+    let x=w;
+    if(prior==='首次') delete w.state.mayorFeed;
+    else {
+      if(prior==='上次为空'){mock.board=bill(T,25,0);mock.head=home()}
+      await w.syncMayor(auth,true);
+      if(prior==='重载') x=create();
+    }
+    seen.length=0;
+    mock.board=bill(T,25,8,[reserved]);
+    mock.head=()=>{mock.board=released;return home()};
+    await x.syncMayor(auth,true);
+    const view=x.panelSnapshot(new Date(T));
+    assert.deepEqual(view.heritage.projects,[]);
+    const card=view.uiV2.modSlotCards.find(c=>c.modId==='life.mayor').blocks.map(b=>b.text).join('\n');
+    assert.match(card,/🟢 常态 · 可用 25 鲸 \/ 托管 0 鲸 \/ 总额 25 鲸/);
+    assert.match(card,/建设预留.*托管变化 8/);
+    assert.match(card,/建设撤回.*托管变化 -8/);
+    assert.doesNotMatch(card,/警戒|可用 17|待同步/);
+    assert.deepEqual(seen.map(([u])=>u.split('/').at(-1)),['public-board','mayor-me','heritage','public-board']);
+    assert.deepEqual(seen.at(-1).slice(1),[null,undefined]);
+    seen.length=0;await x.syncMayor(auth,true);
+    assert.equal(seen.filter(([u])=>u.endsWith('public-board')).length,1);
+  });
+}
+
+test('流水窗口看不到工程也只让公示定账，保留其他托管；稳定时和缺传承的老服不重复取账',async t=>{
+  const {sync,ledger,mock,seen}=setup(t);
+  mock.head=home();
+  mock.board=bill(T,70,20);await sync();
+  mock.board=bill(T,70,28);
+  mock.head=()=>{mock.board=bill(T,70,20);return home()};
+  await sync();
+  assert.match(ledger(),/可用 50 鲸.*托管 20 鲸.*总额 70 鲸/);
+  assert.doesNotMatch(ledger(),/建设撤回/);
+  for(const head of [home(),()=>new Response('',{status:404})]) {
+    mock.head=head;seen.length=0;await sync();
+    assert.equal(seen.filter(([u])=>u.endsWith('public-board')).length,1);
+    assert.match(ledger(),/可用 50 鲸.*托管 20 鲸/);
+  }
+});
+
+test('同毫秒新流水而托管总额相同，核账时不显示水位；限流后只重试公示，不续权益或动待查',async t=>{
+  const {w,clock,mock,sync,seen,ledger,call}=setup(t);
+  mock.head=home();mock.board=bill(T);await sync();
+  const f=w.state.mayorFeed;
+  const activeTheme=structuredClone(f.board.activeTheme);
+  const tx=f.pendingRebate={eventId:f.board.activeTheme.id,afterMs:T};
+  const rights=structuredClone(f.me);
+  mock.board=bill(T,25,8,[reserved]);
+  const gate=Promise.withResolvers(),started=Promise.withResolvers();
+  mock.head=()=>{mock.board=()=>{started.resolve();return gate.promise};return home()};
+  seen.length=0;
+  const running=sync();
+  await Promise.race([started.promise,running.then(()=>assert.fail('新公示未复核'))]);
+  assert.match(ledger(),/待同步/);
+  assert.doesNotMatch(ledger(),/警戒|常态|可用|托管|建设预留/);
+  assert.match((await call('life_status',{})).text,/镇库.*待同步/);
+  const more=Array.from({length:6},()=>sync(false));
+  gate.resolve(new Response('',{status:429,headers:{'Retry-After':'12'}}));
+  await Promise.all([running,...more]);
+  assert.equal(seen.length,4);
+  assert.match(ledger(),/待同步/);
+  mock.board={...released,activeTheme:null,notices:[]};
+  clock.at+=11999;await sync(false);assert.equal(seen.length,4);
+  clock.at++;await sync(false);assert.equal(seen.length,5);
+  assert.deepEqual(seen.at(-1),['/v1/towns/demo/public-board',null,undefined]);
+  assert.match(ledger(),/常态 · 可用 25 鲸.*托管 0 鲸/);
+  assert.deepEqual(f.me,rights);assert.equal(f.lastSyncedAtMs,T);assert.equal(f.pendingRebate,tx);
+  assert.deepEqual(f.board.activeTheme,activeTheme);assert.equal(f.board.notices.length,1);
+});
+
+test('公示先到而首页还在路上时不闪现警戒，普通读取合并，迟到的首页不能作废新账',async t=>{
+  const {sync,mock,hold,ledger,seen}=setup(t);
+  mock.head=home();
+  const slow=hold('head'), first=sync();
+  await slow.started;
+  const readers=Array.from({length:5},()=>sync(false));
+  assert.match(ledger(),/待同步/);
+  assert.doesNotMatch(ledger(),/警戒|17 鲸|建设预留/);
+  assert.equal(seen.length,3);
+  mock.head=home();mock.board=released;await sync();
+  slow.release();await Promise.all([first,...readers]);
+  assert.match(ledger(),/常态 · 可用 25 鲸/);
+  assert.equal(seen.length,6);
+});
+
+test('无传承的老服照常读账，首次城史断线则不将核对中的旧托管当成已确认',async t=>{
+  const {mock,sync,ledger,seen,clock}=setup(t);
+  mock.head=()=>new Response('',{status:404});
+  await sync();
+  assert.match(ledger(),/警戒 · 可用 17 鲸/);
+  assert.equal(seen.length,3);
+  mock.head=()=>{throw Error('offline')};
+  await sync();
+  assert.match(ledger(),/待同步/);
+  assert.doesNotMatch(ledger(),/警戒|可用 17|建设预留/);
+  mock.board=released;clock.at+=6000;
+  await sync(false);
+  assert.match(ledger(),/常态 · 可用 25 鲸/);
+  assert.equal(seen.length,7);
+});
+
 test('竣工点只补公示账，等待时收起旧余额，保留本人权益和交易待查，历史预留不再断言未扣',async t=>{
   const {w,clock,sync,mock,ledger,seen,hold,head}=setup(t);
   await sync();

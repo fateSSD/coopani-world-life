@@ -3718,6 +3718,7 @@ export class LifeWorld implements World {
 
   private mayorSeq = 0;
   private mayorPoll = { owner:'', at:0 };
+  private mayorRead?: {seq:number; auth:HubAuthRecord; token:string; generation:number; promise:Promise<void>};
   private treasurySeq = 0;
   private treasuryRetryAt = 0;
   private treasuryRead?: {seq:number; promise:Promise<void>};
@@ -3822,7 +3823,8 @@ export class LifeWorld implements World {
   private async readHeritage(url:string,townId:string,before?:string) {
     const path='/v1/towns/'+encodeURIComponent(townId)+'/heritage'+(before?'?before='+encodeURIComponent(before):'');
     const res=await hubRequest(url,path,{strictEnvelope:true,timeoutMs:4000,redirect:'error'});
-    return res.ok ? parseHeritage(res.data,townId) : undefined;
+    // 只有明确的 404 可退回旧版公示。断线、限流或畸形回包不证明服务不支持传承。
+    return res.ok ? parseHeritage(res.data,townId) : res.status===404 ? null : undefined;
   }
 
   /** 不能把一座城的元信息版本当作整份目录的版本。读新史实前后各核目录。 */
@@ -3873,21 +3875,21 @@ export class LifeWorld implements World {
     return h;
   }
 
-  private async syncHeritage(force=false) {
+  private async syncHeritage(force=false, verifyTreasury=false) {
     const now=this.now(), at=now.getTime(), p=this.heritageCache(now);
     if (!p) return;
     const due=p.head?.facilities.find(x=>x.status==='building');
     const dueAt=due && p.head ? p.synced+due.completesAtMs-p.head.serverNowMs : 0;
     if (!force && at>=p.polled && at-p.polled<MAYOR_REFRESH_MS && !(p.polled<dueAt && at>=dueAt)) return;
-    const seq=++this.heritageSeq;
+    const seq=++this.heritageSeq, mayorSeq=this.mayorSeq;
     p.polled=at;
     const head=await this.scopedHeritage(p,seq);
-    if (seq!==this.heritageSeq || this.heritageCache(this.now())!==p) return;
+    if (seq!==this.heritageSeq || mayorSeq!==this.mayorSeq || this.heritageCache(this.now())!==p) return;
     const key=p.auth.hubUrl+'|'+p.townId;
     if (!head || head.serverNowMs<(this.heritageWatermarks.get(key)??0)) {
       if (!p.visitor && due && at>=dueAt) this.invalidateTreasury(due.completesAtMs);
       if (!head || p.visitor) this.clearHeritage(p);
-      return;
+      return head===null ? 'unsupported' : undefined;
     }
     this.heritageWatermarks.set(key,head.serverNowMs);
     const changed=!p.visitor && JSON.stringify(p.head?.facilities??[])!==JSON.stringify(head.facilities);
@@ -3902,7 +3904,7 @@ export class LifeWorld implements World {
     }
     p.head=head;
     p.synced=at;
-    if (changed) {
+    if (changed || verifyTreasury && !p.visitor) {
       this.invalidateTreasury(head.serverNowMs);
       await this.refreshTreasury();
     }
@@ -4030,17 +4032,27 @@ export class LifeWorld implements World {
   }
 
   private async syncMayor(auth: HubAuthRecord, force = false): Promise<void> {
-    const owner = this.mayorOwner(), townId = this.targetHubTownId(), generation = this.stateGeneration;
+    const owner = this.mayorOwner(), generation = this.stateGeneration;
     if (!owner || auth !== this.hubAuth || this.stateCleared) return;
     const at = this.now().getTime();
     if (!force && owner === this.mayorPoll.owner && at >= this.mayorPoll.at && at - this.mayorPoll.at < MAYOR_REFRESH_MS) {
+      const read=this.mayorRead;
+      if (read?.seq===this.mayorSeq && read.auth===auth && read.token===auth.token && read.generation===generation) return read.promise;
       if (this.mayorFeed()?.me && !this.mayorFeed()?.failure) await this.syncHeritage();
       await this.refreshTreasury();
       this.pushMayor();
       return;
     }
-    const seq = ++this.mayorSeq, treasurySeq=++this.treasurySeq, token=auth.token;
+    const seq=++this.mayorSeq;
     this.mayorPoll = {owner,at};
+    const promise=this.readMayor(auth,force);
+    this.mayorRead={seq,auth,token:auth.token,generation,promise};
+    try { await promise } finally { if (this.mayorRead?.seq===seq) this.mayorRead=undefined }
+  }
+
+  private async readMayor(auth:HubAuthRecord,force:boolean) {
+    const {owner,at}=this.mayorPoll, townId=this.targetHubTownId(), generation=this.stateGeneration;
+    const seq=this.mayorSeq, treasurySeq=++this.treasurySeq, token=auth.token;
     const base = '/v1/towns/'+encodeURIComponent(townId)+'/';
     const options = { strictEnvelope:true, timeoutMs:4000, redirect:'error' as const };
     const [pub,priv] = await Promise.all([
@@ -4054,14 +4066,24 @@ export class LifeWorld implements World {
     const prev = this.state.mayorFeed;
     const f = this.mayorFeed() ?? normMayorFeed({owner,townId,ambientDays:prev?.ambientDays,perks:prev?.perks,lastPushMs:prev?.lastPushMs});
     if (board && board.serverNowMs < (f.treasuryAtMs ?? f.board?.serverNowMs ?? 0) || me && me.serverNowMs < (f.me?.serverNowMs ?? 0)) return;
+    let verifyTreasury=false;
     if (board) {
       const active = board.activeTheme;
       const prior = f.board?.activeTheme;
       if (active && prior?.id === active.id && (active.rebatePoolRemaining > prior.rebatePoolRemaining
         || me && f.me && f.me.serverNowMs >= active.startAtMs && me.serverNowMs < active.endAtMs && me.rebateOrdersUsed < f.me.rebateOrdersUsed)) return;
+      // 开工又撤回时，两次城史都可能为空。托管和流水窗口只用于识别需在城史之后复核的公示，
+      // 其中可能有其他券池，不能据此判定是否撤工，或从历史预留反推当前托管。
+      if (board.treasury.escrowBalance>0 && me && me.townName===board.townName) {
+        const p=this.heritageCache(this.now());
+        verifyTreasury=!!p && !p.visitor && (!p.head || !!f.pendingTreasuryAtMs
+          || f.board?.treasury.escrowBalance!==board.treasury.escrowBalance
+          || JSON.stringify(f.board.ledger)!==JSON.stringify(board.ledger));
+      }
       f.board = board;
       delete f.treasuryAtMs;
       if (f.pendingTreasuryAtMs && board.serverNowMs>=f.pendingTreasuryAtMs) delete f.pendingTreasuryAtMs;
+      if (verifyTreasury && !f.pendingTreasuryAtMs) f.pendingTreasuryAtMs=board.serverNowMs;
       mergeMayorRights(f,me && me.townName === board.townName ? me : undefined);
       const pending = f.pendingRebate;
       if (pending && (active?.id !== pending.eventId || board.serverNowMs > pending.afterMs
@@ -4080,9 +4102,16 @@ export class LifeWorld implements World {
     this.state.mayorFeed = f;
     this.saveDeliveredState();
     // 先完成公告与本人权益，再取可选的传承页，避免挤占首期并发连接。
+    let unsupported=false;
     if (!board || !me || f.failure) this.heritagePoll=undefined;
-    else await this.syncHeritage(force);
+    else unsupported=await this.syncHeritage(force || verifyTreasury,verifyTreasury)==='unsupported';
     if (seq!==this.mayorSeq || auth!==this.hubAuth || generation!==this.stateGeneration) return;
+    // 老服没有传承页。仅撤下本轮临时遮挡，已触发核账（含请求失败）的待同步标记必须保留。
+    if (unsupported && board && verifyTreasury && treasurySeq===this.treasurySeq && f===this.mayorFeed()
+      && f.board===board && f.pendingTreasuryAtMs===board.serverNowMs) {
+      delete f.pendingTreasuryAtMs;
+      this.saveDeliveredState();
+    }
     this.pushMayor();
   }
 
@@ -4155,7 +4184,7 @@ export class LifeWorld implements World {
     const {panel:p,boardNotices,canQuoteVoucher,suggestRebate} = mayorView(f,now.getTime(),this.mayorIssue(now),true,pending,this.pendingTownBuy());
     if (p.reason || !f) return '【本城】'+p.reason+'，活动权益暂停。'+p.synced+(pending ? ' · '+p.voucher : '');
     const notice = boardNotices[0];
-    const hints = [p.active && p.active.name+' · '+p.active.mode+' '+p.active.scene+' '+p.active.terms,
+    const hints = [f.pendingTreasuryAtMs && '镇库余额和流水待同步。', p.active && p.active.name+' · '+p.active.mode+' '+p.active.scene+' '+p.active.terms,
       p.next && '预告 '+p.next.name+' '+p.next.time, ...p.personal.slice(0,4), p.voucher,
       notice && '布告 '+quoteText(notice.title+' · '+notice.body),
       p.recaps[0] && '全城小报 '+quoteText(p.recaps[0].summary),
