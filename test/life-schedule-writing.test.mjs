@@ -8,7 +8,7 @@ import { creditWallet } from '../src/wallet.ts';
 import { herLocalMoment, readJourney } from '../src/bridge.ts';
 import { emptySchedule, recordCompletedActivity, scheduleFocus } from '../src/schedule.ts';
 import { StateStore } from '../src/state.ts';
-import { applyBuyCopy, applyGrowthCopy, assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
+import { applyBuyCopy, applyDescribeAlign3170, applyGrowthCopy, assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
 
 function fixture(t, at = new Date(2026, 11, 27, 10)) {
   const dataDir = mkdtempSync(join(tmpdir(), 'life-schedule-write-'));
@@ -40,22 +40,29 @@ const rejected = (res, reason) => {
   assert.doesNotMatch(res.text, /已写入/);
 };
 
-test('赠礼照的静态说明与界面一致，日程快照仅另更新次卡和市场指引', (t) => {
+test('赠礼照的界面说明完整且 describe.json 与 Cortico 自描述对齐，日程快照仅另更新次卡和市场指引', (t) => {
   const { w } = fixture(t);
   const key = 'worlds.life.autoSouvenirGiftPhoto';
   const setting = w.webUi().config.find(group => group.id === 'life.main').schema.properties[key];
-  assert.deepEqual(LIFE.describe.config[key], setting);
+  assert.equal(setting.type, 'boolean');
+  assert.equal(setting.default, true);
+  assert.equal(LIFE.defaults().autoSouvenirGiftPhoto, true);
   assert.match(setting.description, /拍照不会送出实物/);
+  assert.equal('config' in LIFE.describe, false, 'describe.json 不应含非标准顶层 config 键（须对齐 Cortico checkDescribe）');
   const lf = readFileSync(new URL('../describe.json', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   for (const text of [lf, lf.replaceAll('\n', '\r\n')]) {
     const old = assertScheduleSnapshot('describe.json', Buffer.from(text));
-    const expected = JSON.parse(applyBuyCopy(applyGrowthCopy(old.toString('utf8'))));
+    const withCopy = applyBuyCopy(applyGrowthCopy(old.toString('utf8')));
+    const legacyGift = withCopy.replace(
+      '旅行归来（phase=home）自动把带回的纪念品送出去并拍一张赠礼合照；单趟最多 1 张，可在家园「旅行陈列角」手动补拍或重拍。',
+      setting.description,
+    );
+    const expected = JSON.parse(applyDescribeAlign3170(legacyGift));
     assert.throws(() => assertScheduleSnapshot('describe.json', Buffer.from(applyBuyCopy(text, true))));
-    expected.config[key].description = setting.description;
     assert.deepEqual(JSON.parse(text), expected);
     assert.throws(() => assertScheduleSnapshot('describe.json', old));
   }
-  for (const bad of [lf.replace('"default": true', '"default": false'), lf.replace('\n', '\r\n'), lf + ' ']) {
+  for (const bad of [lf.replace('"additionalProperties": false', '"additionalProperties": true'), lf.replace('\n', '\r\n'), lf + ' ']) {
     assert.throws(() => assertScheduleSnapshot('describe.json', Buffer.from(bad)));
   }
 });
@@ -65,7 +72,7 @@ test('正式工具说明与模块模板明确区分日程、愿望、备忘、�
   for (const file of ['ENV_PROMPT.md', 'describe.json']) {
     assertScheduleSnapshot(file, readFileSync(new URL(`../${file}`, import.meta.url)));
   }
-  const prompt = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8').replaceAll('\r', '').trim();
+  const prompt = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   assert.equal(LIFE.describe.prompts[0].content, prompt);
   assert.match(prompt, /明确要求写「日程与规划」才用 life_intent\(topic=schedule,action=add_event,what,when=当地YYYY-MM-DD\[ HH:mm\]\)/);
   assert.match(prompt, /每周用add_routine，查用list。沿用前文，只问缺的事项或日期。成功才确认，行动自主。备忘、承诺、闹钟不能代替日程/);

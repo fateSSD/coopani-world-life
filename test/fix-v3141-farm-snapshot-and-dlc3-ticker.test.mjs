@@ -134,7 +134,7 @@ async function loadPanel(tag) {
   const { doc } = makeDom();
   globalThis.document = doc;
   globalThis.window = { localStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
-  const mod = await import(`../web/panel-3.16.1.js?fix3141=${tag}=${Date.now()}`);
+  const mod = await import(`../web/panel-3.17.0.js?fix3141=${tag}=${Date.now()}`);
   return { doc, panels: mod.default.panels };
 }
 
@@ -794,16 +794,18 @@ test('FIX3141-7 20s 同步变更 careerActivity 触发完整重绘（working→d
     assert.equal(findOne(rootB, (n) => n.attrs && n.attrs['data-live-type'] === 'career'), null, '顶栏旧 career 条必须彻底消失');
     assert.equal(findOne(rootB, (n) => n.attrs && n.attrs['data-live-type'] === 'career-card'), null, '卡片旧 career-card 条必须彻底消失');
     assert.equal(timersB.byDelay(1000).length, 0, '归零/取消后 1s 秒表必须停表');
-    assert.equal(timersB.byDelay(20_000).length, 0, '归零/取消后 20s 同步必须停表');
+    // 3.17.0（f1e2caa）：停留在职业页时，空闲与折叠工单统一复用 1 只 20s 低频本地核对计时器，不另启多份轮询。
+    assert.equal(timersB.byDelay(20_000).length, 1, '归零/取消后在职业页复用 1 只 20s 低频本地核对计时器');
     const folds = rootB.querySelectorAll('.lf-shift-list');
     assert.equal(folds.length, 4);
-    for (const [index, open, count] of [[0, true, 1], [1, true, 1], [0, false, 1], [1, false, 0]]) {
+    for (const [index, open] of [[0, true], [1, true], [0, false], [1, false]]) {
       folds[index].open = open;
       folds[index].dispatch('toggle');
-      assert.equal(timersB.byDelay(20_000).length, count, '仅展开工单时共用一次只读刷新');
+      assert.equal(timersB.byDelay(20_000).length, 1, '展开或收起工单均仅复用 1 只 20s 只读刷新计时器');
       assert.equal(timersB.byDelay(1000).length, 0, '空闲展开不启动活动秒表');
     }
     if (typeof unmountB === 'function') unmountB();
+    assert.equal(timersB.byDelay(20_000).length, 0, '卸载职业页后 20s 同步计时器必须彻底回收');
   } finally {
     Date.now = realNow;
     await world.stop();

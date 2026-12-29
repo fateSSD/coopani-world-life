@@ -1145,6 +1145,8 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-job-card:hover { border-color: var(--reed-border); }
 .lf-job-card.blocked { opacity: .9; }
 .lf-job-card.expanded { border-color: var(--reed-primary); background: var(--bg-card); }
+.lf-wage { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.lf-hero-job .lf-wage { flex-basis: 100%; padding-top: 7px; border-top: 1px solid var(--border-soft); }
 .lf-job-row1 { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
 .lf-job-title-wrap { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }
 .lf-job-title { font-size: 13px; font-weight: 650; color: var(--text-primary); word-break: break-word; }
@@ -1188,6 +1190,28 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-town-paper strong { letter-spacing: .08em; }
 .lf-town .lf-town-voucher { color: var(--cash-whale); }
 .lf-town .lf-town-status { padding: 8px 14px; font-size: 12px; background: var(--bg-subtle); color: var(--text-secondary); border-radius: 0 0 11px 11px; }
+.lf-heritage { margin: 0 12px 12px; border-top: 1px solid var(--border-soft); }
+.lf-heritage > summary { cursor: pointer; padding: 12px 0 4px; font-weight: 600; }
+.lf-heritage .lf-town-grid { padding: 8px 0 0; gap: 16px; }
+.lf-heritage .lf-works { background: var(--bg-subtle); border-radius: 10px; padding: 12px; }
+.lf-heritage .lf-place { margin: 10px 0; }
+.lf-heritage .lf-place b { font-weight: 600; margin-right: 8px; }
+.lf-heritage .lf-stamp { color: var(--text-secondary); font-size: 12px; }
+.lf-heritage .lf-chronicle { list-style: none; padding: 0; margin: 6px 0; }
+.lf-heritage .lf-chronicle li { border-left: 2px solid var(--reed-border); padding: 2px 0 5px 12px; margin-bottom: 5px; }
+.lf-heritage .lf-chronicle small { margin: 0; }
+.lf-heritage .lf-pages { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lf-heritage .lf-pages button { min-height: 36px; }
+.lf-exchange { margin: 0 12px 12px; border-top: 1px solid var(--border-soft); }
+.lf-exchange > summary { cursor: pointer; font-weight: 600; padding: 12px 0 6px; }
+.lf-exchange .lf-peer { display:flex; align-items: baseline; gap: 3px 10px; flex-wrap:wrap; margin: 12px 0 6px; }
+.lf-exchange .lf-peer strong { font-size: 15px; }
+.lf-exchange .lf-program { margin: 8px 0 14px; padding: 12px; background: var(--bg-subtle); border-radius: 10px; }
+.lf-exchange .lf-program:last-child { margin-bottom: 6px; }
+.lf-exchange .lf-phase { display:inline-block; margin-left: 8px; padding: 2px 8px; border: 1px solid var(--reed-border); border-radius: 12px; font-size: 12px; }
+.lf-exchange .lf-town-grid { grid-template-columns: repeat(auto-fit,minmax(min(204px,100%),1fr)); gap: 10px; padding: 8px 0 0; }
+.lf-exchange .lf-source { min-width: 0; padding-left: 10px; border-left: 2px solid var(--reed-border); }
+.lf-exchange .lf-source b { display:block; font-size: 14px; margin-bottom: 3px; }
 .lf-town-memory, [data-mod-id="life.mayor"] { overflow-wrap: anywhere; }
 .lf-notice-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--bg-card); margin-bottom: 9px; font-size: 12px; }
 .lf-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
@@ -1271,6 +1295,13 @@ details.lf-fold[open] summary { margin-bottom: 10px; padding-bottom: 8px; border
 .lf-income-pill { background: var(--state-ok-bg); color: var(--state-ok); font-weight: 650; }
 .lf-move { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--border-soft); }
 .lf-move .nm { flex: 0 0 74px; font-weight: 650; }
+.lf-course-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0; }
+.lf-course-list { margin-top: 12px; border-top: 1px solid var(--border-soft); }
+.lf-course-list > summary { padding: 11px 0; font-weight: 650; cursor: pointer; }
+.lf-course-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 9px; }
+.lf-course-info { background: var(--bg-subtle); padding: 11px 12px; border-radius: 10px; overflow-wrap: anywhere; }
+.lf-course-info .lf-chip { margin-left: 6px; }
+.lf-course-info > div { color: var(--text-secondary); font-size: var(--fs-aux); line-height: 1.65; margin-top: 3px; }
 .lf-move .cost { flex: 1 1 auto; font-size: 11.5px; color: var(--text-secondary); }
 .lf-list { margin: 0; padding: 0; list-style: none; }
 .lf-list li { font-size: 12.5px; padding: 5px 0; border-bottom: 1px dashed var(--border-soft); }
@@ -2521,7 +2552,9 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
         }
       };
       try {
-        const req = ctx.invoke('snapshot', [{ passive: true }]);
+        const req = !lastActiveSig && watch?.read && watch.active()
+          ? watch.read()
+          : ctx.invoke('snapshot', [{ passive: true }]);
         if (req && typeof req.then === 'function') {
           req.then((fresh) => { try { handle(fresh); } finally { settle(); } }, () => {
             if (!disposed && reqEpoch === epoch && reqSnap === getSnap?.() && watch?.active()) watch.failed?.();
@@ -2529,7 +2562,7 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
           });
         } else { handle(req); settle(); }
       } catch { if (watch?.active()) watch.failed?.(); settle(); }
-    }, 20_000);
+    }, watch?.firstRead?.() ? 12_000 : 20_000);
   };
 
   const tickDom = () => {
@@ -2705,15 +2738,18 @@ function bindLiveTicker(ctx, headerSlot, getSnap, onFinished, watch) {
     if (disposed) return;
     ensureLoop();
   };
-  /* 面板 unmount / cleanup：清两类计时器并作废在途回调，晚到回执零报错、零重挂。 */
-  pulse.dispose = () => {
-    if (disposed) return;
-    disposed = true;
+  // 页签切换与卸载都要回收本轮计时并使在途同步失效。新页由正常 render 重新排程。
+  pulse.reset = () => {
     halted = true;
     epoch += 1;
     inFlight = null;
     lastActiveSig = '';
     cancelTimers();
+  };
+  pulse.dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    pulse.reset();
   };
   return pulse;
 }
@@ -3408,11 +3444,11 @@ const IMAGE_KEY_SOURCE_LABEL_MAP = Object.freeze({
 });
 
 const COURSE_TIER_LABEL_MAP = Object.freeze({
-  basic: '启蒙班',
+  basic: '基础班',
   hobby: '兴趣班',
   intro: '入门班',
   intermediate: '进阶班',
-  advanced: '高阶班',
+  advanced: '进阶研修班',
   professional: '专业班',
   research: '研修班',
   master: '精研班',
@@ -3809,6 +3845,8 @@ const HELP_TOPICS = Object.freeze({
     how: [
       '「差一点」会聚拢仅差少量工龄（5 天内）、见识/学识（10 点内）或正走共享日租过渡的岗位，便于规划近期目标。',
       '排序支持按「日薪降序 / 精效优先 / 离解锁最近」切换，方便结合当下精力余额挑活。',
+      '浮动岗做满一班保底 80%，剩下 20% 看绩效。砸了或凑合仍领保底，过得去有部分绩效，不错和漂亮另有优质奖励。定薪岗照旧。取消、早退没有保底。',
+      '日薪含熟练、器材或车辆、城邦和街道加成。净得已减垫料与共享日租，周期奖、保养和还贷另记。最近一班的实际入账可在主卡和家庭账本核对。',
       '面板不提供代上班、代租器材或代考证按钮，想建议桌宠尝试某份工作，在聊天里提一句即可。',
     ],
   }),
@@ -3917,11 +3955,11 @@ const HELP_TOPICS = Object.freeze({
   }),
   growth_courses: Object.freeze({
     title: '在读研修班',
-    what: '显示桌宠目前报名的进修课程与剩余课时，最多同时在读 2 门。',
+    what: '查看灵活次卡班的课表与在读进度，最多同时在读 2 门，每天合计上 1 节。',
     how: [
-      '听完对应课时可稳定提升该领域的学识与实操水平。',
+      '次卡班按班缴费，报名后另约时间上课。单次培训缴费即开课，职业学院另有独立课表。',
       '出远门旅行时，厨艺/农牧/手作类实操班会自动顺延不浪费课时，音乐/艺术/通识类则可线上照常听课。',
-      '报班与上课均由桌宠在对话里自主安排，本卡只读展示进度。',
+      '桌宠可以用中文全名自主报名，再按在读班名上课。这里仅展示课表和进度。',
     ],
   }),
   growth_assets: Object.freeze({
@@ -4138,10 +4176,11 @@ const HELP_TOPICS = Object.freeze({
     what: '按专业展开工单，查看按此刻开班的估算。桌宠自主决定是否接单。这里也能查本班进度、近期工资单与今日兼职。',
     how: [
       '正式班按工具调整工时和开工耗精，减负仅在开工时抵扣。自然衰减另按工作时长分段算，增益到期后不再减耗。余量低于 20 会提示，原有的 30 和 15 提醒照常。',
-      '预计净得按各品质概率加权，已减材料垫资，只计本班能拿到的周期奖。正式班按开工熟练度单列工资，无证两档不变，协助、典型及核心普通和值守最高加底薪的 18%，高强度最高加 6%。',
-      '疲劳每天减 15。开工疲劳达到 60 时底薪和熟练工资按九折算，达到 80 时按八五折算。实际看完工工资单。',
-      '先判次品，其余分合格、良品、精品、臻品。城邦加成折半后与毕业证加成相加，上限为底薪的 12%。',
-      '值守基础班完工即发薪，随后可休整 2 小时，预估不含恢复。续班另扣精力，每小时 12 点，另算自然衰减和疲劳。可续 60 至 120 分钟，按基础时薪的 1.25 倍计薪，受疲劳影响，上限为底薪的 30%。',
+      '完整基础班保底为达标工资的 80%，其余 20% 看绩效。无证和协助到合格、典型和核心到良品就达标。低于目标时保留原先高于保底的部分。早退不保底，兼职和续班照旧。',
+      '工资单上，保底、实得绩效与优质奖励相加就是应发。下方列出同一笔钱的构成，保底补足已含在应发里。预计净得按品质加权，已减垫料，只计本班应发的周期奖。',
+      '熟练工资看开工熟练度。无证两档不加，协助、典型及核心普通和值守最高加班薪的 18%，高强度最高加 6%。城邦加成折半后与毕业证加成合计最高加计件工资的 12%。',
+      '疲劳每天减 15。开工疲劳达到 60 时班薪和熟练工资按九折算，达到 80 时按八五折算，随后才算保底。',
+      '值守基础班完工即发薪，随后可休整 2 小时，预估不含恢复。续班另扣精力，每小时 12 点，另算自然衰减和疲劳。可续 60 至 120 分钟，按基础时薪的 1.25 倍计薪，受疲劳影响，上限为名义班薪的 30%。',
       '跨午夜班次归属开工自然日，不占次日名额；本卡片严格只读。',
     ],
   }),
@@ -5043,16 +5082,148 @@ function createViewerModal(hostWrap) {
 
 /* ---------------- 通用组件 4：4/5 期声明式只读插件插槽渲染器 ---------------- */
 // 只读快照。复用 details 以保留展开状态，公告、副题和小报仅以文本显示。
-function renderTownLife(fold, town) {
+function townSnapshotGuard() {
+  const retired=new Set();
+  let epoch, read=-1;
+  return d=>{
+    const next=d.uiV2?.scheduleToday?.epoch;
+    if (next!==epoch) {
+      if (retired.has(next) || (epoch && !next)) return false;
+      if (epoch) retired.add(epoch);
+      epoch=next;
+      read=-1;
+    }
+    if (d.townRead==null) return read===-1;
+    if (d.townRead<=read) return false;
+    read=d.townRead;
+    return true;
+  };
+}
+
+function heritageDetails(h, load, invalidate) {
+  const fold = el('details', 'lf-heritage');
+  fold.append(el('summary', null, (h.visitLabel||h.townName)+' · 公共建设与城镇大事记'));
+  const grid = el('div', 'lf-town-grid');
+  const works = el('div', 'lf-works');
+  works.append(el('strong', null, '公共建设 · '+h.projects.length+' / 3'));
+  for (const p of h.projects) {
+    const row = el('div', 'lf-place');
+    row.append(el('b',null,p.name), el('span','lf-stamp',p.completed?'已竣工':'在建'),
+      el('small',null,(p.completed?'城服确认竣工于 ':'预计完成于 ')+p.date),
+      el('div',null,p.completed?p.use:'完工前可以撤回，须等城服确认后才开放。'));
+    if (p.completed && p.name==='城镇展览馆') row.append(el('p',null,
+      h.exhibits.length?'系统展品 · '+h.exhibits.join('、'):'暂无已确认的系统展品。'));
+    works.append(row);
+  }
+  if (!h.projects.length) works.append(el('p',null,'还没有在建或已竣工的公共设施。'));
+  const culture = el('section');
+  culture.append(el('strong',null,'城镇气质 · '+h.culture),el('div',null,h.basis),
+    el('p',null,'依据全城记录，不代表任何人参加过。'));
+  const left = el('div');
+  left.append(works,culture);
+  culture.style.marginTop='14px';
+  const right = el('div');
+  const list = el('ol','lf-chronicle');
+  const pager = el('div','lf-pages');
+  const newer = el('button','lf-btn sm','上一页'), older = el('button','lf-btn sm','下一页');
+  newer.type=older.type='button';
+  const pageLabel = el('span','lf-stamp');
+  pageLabel.setAttribute('aria-live','polite');
+  pager.append(newer,pageLabel,older);
+  right.append(el('strong',null,'城镇大事记'),el('small',null,h.term),list,pager);
+  grid.append(left,right);
+  const sync = el('small','lf-heritage-time','城服记录 · '+h.synced+'（北京时间）');
+  fold.append(grid,sync);
+  const pages = [h.history];
+  const seen = new Set(h.history.map(row=>row.id)), used = new Set();
+  let cursor = h.nextBefore, index = 0;
+  const draw = () => {
+    list.replaceChildren();
+    for (const row of pages[index]) {
+      const item = el('li');
+      item.append(el('small',null,row.date),el('div',null,row.title));
+      list.append(item);
+    }
+    if (!list.children.length) list.append(el('li',null,'还没有可查的城镇大事。'));
+    pager.hidden = pages.length===1 && !cursor;
+    pageLabel.textContent = '第 '+(index+1)+' 页';
+    newer.disabled=index===0;
+    older.disabled=index===pages.length-1 && !cursor;
+  };
+  newer.onclick = () => { if (index>0) { index--; draw(); } };
+  older.onclick = async () => {
+    if (index+1<pages.length) { index++; draw(); return; }
+    if (!cursor || used.has(cursor)) return;
+    newer.disabled=older.disabled=true;
+    pageLabel.textContent='读取中…';
+    try {
+      const page=await load({revision:h.revision,before:cursor});
+      if (!fold.isConnected) return;
+      if (!page?.ok || page.revision!==h.revision) { invalidate(); return; }
+      used.add(cursor);
+      cursor=used.has(page.nextBefore)?null:page.nextBefore;
+      const rows=page.history.filter(row=>{
+        if (seen.has(row.id)) return false;
+        seen.add(row.id);
+        return true;
+      });
+      if (rows.length) { pages.push(rows); index++; }
+      draw();
+    } catch { if (fold.isConnected) invalidate(); }
+  };
+  draw();
+  return fold;
+}
+
+function exchangeDetails(h) {
+  const fold=el('details','lf-exchange');
+  fold.dataset.town=h.townId;
+  const friends=h.exchange.friends;
+  fold.append(el('summary',null,'友好城邦 · '+friends.map(f=>f.peer).join('、')));
+  fold.append(el('small',null,h.townName+'的公开交流 · 北京时间'+(h.visitor?' · 访客只读':'')));
+  for (const f of friends) {
+    const block=el('section');
+    const heading=el('div','lf-peer');
+    heading.append(el('strong',null,f.peer),el('small',null,f.since+' 结好'));
+    block.append(heading);
+    if (!f.programs.length) block.append(el('p',null,'两城已经结好，暂时没有联办活动。'));
+    for (const p of f.programs) {
+      const item=el('div','lf-program');
+      item.append(el('strong',null,p.title),el('span','lf-phase',p.phase),el('small',null,p.route));
+      const pair=el('div','lf-town-grid');
+      for (const s of p.sources) {
+        const source=el('div','lf-source');
+        source.append(el('small',null,(s.local?'本地 · ':'友城 · ')+s.origin),el('b',null,s.title));
+        if (s.clue) source.append(el('div',null,s.clue));
+        source.append(el('small',null,s.provenance));
+        pair.append(source);
+      }
+      item.append(pair);
+      item.append(el('small',null,p.kind==='tour'?'两份展品一起巡回，每站展出 24 小时。'
+        :p.kind==='travel'?'往期节目是看点的来历。是否出发，由桌宠自己决定。'
+        :'仅介绍两地特产，不代表在售、持有或已尝过。'));
+      block.append(item);
+    }
+    fold.append(block);
+  }
+  return fold;
+}
+
+function renderTownLife(fold, town, heritage, visitor, hasExchange=false) {
   fold.innerHTML = '';
   fold.hidden = !town;
   if (!town) return;
   const summary = el('summary');
+  if (visitor) {
+    summary.append(el('strong',null,visitor),el('b',null,hasExchange?'只读城史与友城交流，常住城权益暂停':'只读公开建设与城史，常住城权益暂停'));
+    fold.append(summary,heritage);
+    return;
+  }
   summary.append(el('strong', null, (town.townName ? town.townName+' · ' : '')+'本城活动'),
-    el('span', null, '全城小报 / 首贴券 / 纪念'));
+    el('span', null, heritage?'小报 / 首贴券 / 纪念 / 城镇大事记'+(hasExchange?' / 友城交流':''):'全城小报 / 首贴券 / 纪念'));
   const lead = town.active || town.next;
   summary.append(el('b', null, town.reason ? town.reason+' · 权益暂停' : lead
-    ? (town.active ? '进行中' : '下一场')+'　'+lead.name+' · '+lead.mode : '暂无正在举行或已预约的活动'));
+    ? (town.active ? '进行中' : '下一场')+'　'+lead.name+' · '+lead.mode : hasExchange?'本城暂未安排主题日':'暂无正在举行或已预约的活动'));
   const grid = el('div','lf-town-grid');
   const events = el('div');
   const townNews = el('div');
@@ -5083,7 +5254,9 @@ function renderTownLife(fold, town) {
   if (town.active && town.active.mode === '付费筹办') own.append(el('p',null,
     '直减仅适用于同城合价鲸货。城主、买卖双方同属一个主体、近 24 小时对倒或溢价超 20% 不适用。实际直减后禁止转卖，原有绑定保留。'));
   grid.append(events,townNews);
-  fold.append(summary,grid,el('div','lf-town-status',[town.synced,town.reason,'只读 · 以成交前报价为准'].filter(Boolean).join(' · ')));
+  fold.append(summary,grid);
+  if (heritage) fold.append(heritage);
+  fold.append(el('div','lf-town-status',[town.synced,town.reason,'只读 · 以成交前报价为准'].filter(Boolean).join(' · ')));
 }
 
 function renderModSlots(container, cards, slotPoint, modal, opts) {
@@ -5109,7 +5282,7 @@ function renderModSlots(container, cards, slotPoint, modal, opts) {
       const { groups, opened } = options.academy;
       card.append(el('strong', null, '正式班 · 工单与工具'));
       if (!groups?.length) card.append(el('p', 'lf-note', '工单暂未同步，请用下方刷新重试。'));
-      else card.append(el('p', 'lf-sec', '按此刻开工估算。净得已扣垫料，按品质加权，周期奖只计本班。下班精力不含休整恢复，低于 20 会提醒。'));
+      else card.append(el('p', 'lf-sec', '做满基础班保底 80%，其余 20% 看绩效，早退不保底。预计净得按品质加权，已扣垫料，周期奖只计本班。下班精力不含休整恢复，低于 20 会提醒。'));
       (groups || []).forEach((group, index) => {
         const fold = el('details', 'lf-fold lf-shift-list');
         fold.open = opened.has(index);
@@ -5984,6 +6157,7 @@ const panels = {
         const acceptToday = (snap) => {
           const today = snap?.uiV2?.scheduleToday;
           if (!alive || !mountGuard.isActive() || !today || !acceptSchedule(snap)) return false;
+          acceptTown(snap);
           currentToday = today;
           renderScheduleTodayCard(scheduleTodayBox, today, modal);
           return true;
@@ -5999,6 +6173,88 @@ const panels = {
         hubBanner.hidden = true;
         const noticeStrip = el('div', 'lf-notice-row');
         const townLife = el('details', 'lf-town');
+        const renderNotices = d => {
+          // 1) 首页只读公告栏（默认 1 条 + 抽屉展开最多 10 条）
+          const nb = (d.uiV2 && d.uiV2.noticeBoard) || d.noticeBoard || [];
+          noticeStrip.innerHTML = '';
+          noticeStrip.hidden = nb.length === 0;
+          if (nb.length) {
+            const latest = nb[0];
+            const left = el('div', null);
+            const dot = el('span', 'lf-dot');
+            dot.style.background = latest.category === 'market' ? 'var(--cash-own)' : latest.category === 'ledger' ? 'var(--cash-allow)' : 'var(--action-farm)';
+            left.append(dot, el('span', null, (latest.source === 'mayor' ? (latest.pinned ? '置顶布告 · ' : '城主布告 · ') : '')+(latest.title || latest.summary || '')));
+            const moreBtn = el('button', 'lf-btn sm', `共 ${nb.length} 条 ▾`);
+            moreBtn.type = 'button';
+            moreBtn.addEventListener('click', () => {
+              modal.openDrawerList('首页只读公告栏（近 7 天，最多 10 条）', nb.map((x) => ({
+                title: x.title || x.summary,
+                badge: x.source === 'mayor' ? (x.pinned ? '城主置顶' : '城主布告') : x.category || 'system',
+                sub: [x.createdAtMs ? fmtLocal(new Date(x.createdAtMs).toISOString(), 'mdhm') : '',
+                  x.source === 'mayor' ? '「'+(x.body || x.summary || '')+'」' : ''].filter(Boolean).join(' · '),
+              })));
+            });
+            noticeStrip.append(left, moreBtn);
+          }
+
+        };
+        let townPayload, townRevision, townExpiry, heritage, exchangeExpiry, expandedExchange;
+        const currentTown=townSnapshotGuard();
+        const clearExpiry = () => {
+          if (townExpiry?.dispose) townExpiry.dispose();
+          else if (townExpiry!=null) ctx.clearTimeout?.(townExpiry);
+          townExpiry=null;
+          if (exchangeExpiry?.dispose) exchangeExpiry.dispose();
+          else if (exchangeExpiry!=null) ctx.clearTimeout?.(exchangeExpiry);
+          exchangeExpiry=null;
+        };
+        const forgetHeritage = () => {
+          clearExpiry();
+          if (!heritage) return;
+          heritage=null;
+          townRevision=null;
+          renderTownLife(townLife,townPayload);
+        };
+        const refreshTown = async () => {
+          forgetHeritage();
+          try { acceptTown(await ctx.invoke('snapshot',[{passive:true}])); } catch { /* 下次同步再试 */ }
+        };
+        const acceptTown = d => {
+          if (!alive || !mountGuard.isActive() || !d) return;
+          if (!currentTown(d)) return;
+          const h=d.heritage;
+          clearExpiry();
+          if (h?.revision!==townRevision) {
+            const open=heritage?.open && heritage.dataset.town===h?.townId;
+            heritage=h && heritageDetails(h, q=>ctx.invoke('heritageHistory',[q]),refreshTown);
+            townRevision=h?.revision;
+            if (heritage) {
+              heritage.dataset.town=h.townId;
+              heritage.open=!!open;
+            }
+          }
+          if (heritage) {
+            heritage.querySelector('.lf-heritage-time').textContent='城服记录 · '+h.synced+'（北京时间）';
+            townExpiry=ctx.timeout?.(forgetHeritage,h.validForMs);
+          }
+          renderNotices(d);
+          townPayload=d.mayor;
+          const lastExchange=townLife.querySelector?.('.lf-exchange');
+          if (lastExchange) expandedExchange=lastExchange.open ? lastExchange.dataset.town : null;
+          if (!h || h.townId!==expandedExchange) expandedExchange=null;
+          const ttl=h?.exchange?.friends?.length ? h.exchange.validForMs-Math.max(0,Date.now()-h.exchange.sentAt) : 0;
+          renderTownLife(townLife,townPayload,heritage,h?.visitor && h.visitLabel,ttl>0);
+          if (townPayload && ttl>0) {
+            const card=exchangeDetails(h);
+            card.open=expandedExchange===h.townId;
+            heritage.after(card);
+            exchangeExpiry=ctx.timeout?.(()=>{
+              if (!card.isConnected) return;
+              expandedExchange=card.open?h.townId:null;
+              renderTownLife(townLife,townPayload,heritage,h.visitor && h.visitLabel);
+            },ttl);
+          }
+        };
         const adBanner = el('div', 'lf-card v31-ad-banner');
         adBanner.hidden = true;
         const adPlazaInline = el('div', 'lf v31-ad-plaza-inline');
@@ -6171,30 +6427,7 @@ const panels = {
             if (hubSetupMsg) hubBanner.append(el('span', 'lf-muted', ` ${hubSetupMsg}`));
           }
 
-          // 1) 首页只读公告栏（默认 1 条 + 抽屉展开最多 10 条）
-          const nb = (d.uiV2 && d.uiV2.noticeBoard) || d.noticeBoard || [];
-          noticeStrip.innerHTML = '';
-          noticeStrip.hidden = nb.length === 0;
-          if (nb.length) {
-            const latest = nb[0];
-            const left = el('div', null);
-            const dot = el('span', 'lf-dot');
-            dot.style.background = latest.category === 'market' ? 'var(--cash-own)' : latest.category === 'ledger' ? 'var(--cash-allow)' : 'var(--action-farm)';
-            left.append(dot, el('span', null, (latest.source === 'mayor' ? (latest.pinned ? '置顶布告 · ' : '城主布告 · ') : '')+(latest.title || latest.summary || '')));
-            const moreBtn = el('button', 'lf-btn sm', `共 ${nb.length} 条 ▾`);
-            moreBtn.type = 'button';
-            moreBtn.addEventListener('click', () => {
-              modal.openDrawerList('首页只读公告栏（近 7 天，最多 10 条）', nb.map((x) => ({
-                title: x.title || x.summary,
-                badge: x.source === 'mayor' ? (x.pinned ? '城主置顶' : '城主布告') : x.category || 'system',
-                sub: [x.createdAtMs ? fmtLocal(new Date(x.createdAtMs).toISOString(), 'mdhm') : '',
-                  x.source === 'mayor' ? '「'+(x.body || x.summary || '')+'」' : ''].filter(Boolean).join(' · '),
-              })));
-            });
-            noticeStrip.append(left, moreBtn);
-          }
-
-          renderTownLife(townLife, d.mayor);
+          acceptTown(d);
 
           // 生病静养横幅（保留 data-care 与每日照料回执）
           careBanner.innerHTML = '';
@@ -6738,7 +6971,7 @@ const panels = {
         };
 
         pulseNow = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(() => {});
+          ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(forgetHeritage);
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
@@ -6758,13 +6991,14 @@ const panels = {
                 const d = await ctx.invoke('snapshot', [{ passive: true }]);
                 if (seq === overviewRead && !scheduleMounted) acceptToday(d);
               }
-            } catch { /* 保留上次成功快照 */ }
+            } catch { if (seq===overviewRead) forgetHeritage(); }
             pollToday();
           }, 30_000);
         };
         pollToday();
         mountGuard.onCleanup(() => {
           alive = false;
+          clearExpiry();
           if (timer?.dispose) timer.dispose();
           else if (timer != null) ctx.clearTimeout?.(timer);
           if (scheduleUnmount) scheduleUnmount();
@@ -7897,6 +8131,7 @@ const panels = {
         let pulseCareer = () => {};
         const render = (d) => {
           if (!alive || !mountGuard.isActive() || !d) return;
+          if (d.errorCode === 'COURSE_SAVE_PENDING') return refreshFailed(d);
           // 核销前发出的列表可能在新面板之后才送达。
           if (d?.myShop?.shelfRevision < lastSnap?.myShop?.shelfRevision) return;
           festivalReader.capture();
@@ -7950,9 +8185,13 @@ const panels = {
           const heroLeft = el('div', null);
           heroLeft.append(
             el('div', 'lf-sub', '当前营生主卡'),
-            el('strong', null, jbNow.what ? `${jbNow.what} · ¥${jbNow.daily || 0}/天` : '暂无固定营生'),
+            el('strong', null, jbNow.what ? `${jbNow.what} · 参考日薪 ¥${jbNow.daily || 0}` : '暂无固定营生'),
             el('div', 'lf-sec lf-num', `工龄 ${jbNow.days || 0} 天 · 见识 ${c.knowledge ?? d.knowledge ?? 0} · 持证 ${ownedCerts.length}/${totalCerts}`),
           );
+          const workStamp = el('div', 'lf-sec lf-muted');
+          workStamp.setAttribute('data-work-stamp', '1');
+          workStamp.textContent = '核对于 ' + new Date(d.snapshotAtMs || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
+          heroLeft.append(workStamp);
           heroJobCard.append(heroLeft);
           if (cBuffTexts.length) {
             const cbWrap = el('div', 'lf-chips');
@@ -7963,6 +8202,10 @@ const panels = {
             if (careerBuffsOpen) for (const bt of cBuffTexts) cbWrap.append(el('span', 'lf-chip info', bt));
             heroJobCard.append(cbWrap);
           }
+          if (d.job?.payrollWarning) heroJobCard.append(el('p', 'lf-note-line', d.job.payrollWarning));
+          if (d.job?.payPreview) heroJobCard.append(el('p', 'lf-sec lf-wage', `当班预览 · ${d.job.payPreview}`));
+          const lastWork = d.ledgerView?.recent?.find(row => row.source === 'life_work' && row.kind === 'income' && row.id?.startsWith('work-done-'));
+          if (lastWork) heroJobCard.append(el('p', 'lf-sec lf-wage', `最近出工 · ${lastWork.note}`));
           jobsSec.append(heroJobCard);
 
           renderAcademy(d);
@@ -8299,6 +8542,7 @@ const panels = {
                 r2.append(el('span', 'lf-chip good', `${jb.cycleBonus.shifts}班/+¥${jb.cycleBonus.bonus}`));
               }
               jc.append(r2);
+              if (jb.payPreview) jc.append(el('div', 'lf-sec lf-wage', jb.payPreview));
 
               // 行 3：可接态或 1–2 项最紧迫缺口摘要
               const r3 = el('div', `lf-job-row3 ${openOk ? 'ok' : 'gap'}`);
@@ -10469,26 +10713,48 @@ const panels = {
           landOnKitchen = false;
         };
 
-        const refreshFailed = () => {
+        const refreshFailed = (error) => {
           if (!alive || !mountGuard.isActive()) return;
           msg.hidden = false;
-          msg.textContent = lastSnap ? '职业资料暂未同步，保留上次数据。' : '职业资料暂未载入。';
+          const pending = error?.errorCode === 'COURSE_SAVE_PENDING' || /工资仍待保存/.test(error?.message || '');
+          msg.textContent = pending ? '到点结算待保存，请稍后重新读取。'
+            : lastSnap ? '职业资料暂未同步，保留上次数据。' : '职业资料暂未载入。';
           const retry = el('button', 'lf-btn sm', '重新读取');
           retry.type = 'button';
           retry.addEventListener('click', () => {
             if (retry.disabled) return;
             retry.disabled = true;
-            ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(refreshFailed);
+            ctx.invoke('snapshot', pending ? [] : [{ passive: true }]).then(render).catch(refreshFailed);
           });
           msg.append(retry);
+        };
+        // 空闲时复用同一只 20 秒计时器。仅当工作摘要改变才读本地完整快照。
+        const jobsVisible = () => subTab === 'jobs' && alive && mountGuard.isActive() && !document.hidden;
+        const readCareer = async () => {
+          if (subTab !== 'jobs') return ctx.invoke('snapshot', [{ passive: true }]);
+          if (!jobsVisible()) return;
+          if (academyOpened.size && lastSnap?.careerAcademySnapshot?.enabled) return ctx.invoke('snapshot', [{ passive: true }]);
+          const previous = lastSnap;
+          const valid = d => jobsVisible() && lastSnap === previous && d && !(d.snapshotAtMs < previous.snapshotAtMs);
+          const peek = await ctx.invoke('snapshot', [{ passive: true, workOnly: true }]);
+          if (!valid(peek)) return;
+          if (peek.workOnly && peek.workKey === previous.workKey) {
+            const stamp = jobsSec.querySelector?.('[data-work-stamp]');
+            if (stamp) stamp.textContent = '核对于 ' + new Date(peek.snapshotAtMs).toLocaleTimeString('zh-CN', { hour12: false });
+            return;
+          }
+          const fresh = peek.workOnly ? await ctx.invoke('snapshot', [{ passive: true }]) : peek;
+          if (valid(fresh)) render(fresh);
         };
         pulseCareer = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
           ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(refreshFailed);
         }, {
           active: () => (subTab === 'workbenches' && studioTab === 'cooking' && !!lastSnap?.career?.festivalAtlas)
-            || (subTab === 'jobs' && !!lastSnap?.careerAcademySnapshot?.enabled && academyOpened.size > 0),
+            || (subTab === 'jobs' && !!lastSnap),
+          read: readCareer,
           failed: refreshFailed,
           sync: (fresh, current) => {
+            if (subTab === 'jobs' && fresh?.workKey && current.workKey !== fresh.workKey) return render(fresh);
             if (subTab === 'jobs' && current?.careerAcademySnapshot?.enabled) {
               if (!fresh?.careerAcademySnapshot || !fresh?.uiV2) return refreshFailed();
               if (!fresh.careerAcademySnapshot.enabled) return render(fresh);
@@ -10526,6 +10792,8 @@ const panels = {
         const modal = createViewerModal(wrap);
         const navInit = consumePanelNavIntent('growth', ctx);
         let subTab = (navInit.subTab && PANEL_VALID_GROWTH_SUBS.has(navInit.subTab)) ? navInit.subTab : 'knowledge';
+        let renderedTab = subTab, tabEpoch = 0;
+        let courseListOpen = false;
         let ledgerRange = 'all';
         let ledgerCurrency = 'rmb';
         let ledgerTripScope = 'all';
@@ -10559,9 +10827,74 @@ const panels = {
           navigateCrossPanel(ctx, targetPanel, targetSubTab, targetStudioTab);
         };
 
-        let pulseGrowth = () => {};
+        let pulseGrowth = () => {}, ledgerExtraSlot;
+        const currentLedger=townSnapshotGuard();
+        // 复用现有被动轮询，只刷新账本插槽，不重置家庭账本的筛选和滚动。
+        const updateLedger = fresh => {
+          if (!alive || !mountGuard.isActive() || !ledgerExtraSlot || !lastSnap?.uiV2) return;
+          if (fresh && !currentLedger(fresh)) return;
+          const cards=fresh?.uiV2?.modSlotCards ?? (lastSnap.uiV2.modSlotCards||[]).map(card=>
+            card.modId==='life.mayor'?{...card,blocks:[{type:'note',text:'公示账读取中断，余额和流水待同步。'}]}:card);
+          lastSnap.uiV2.modSlotCards=cards;
+          // 空白首屏只借一次现有计时器。仍没有卡便停，不触发任何城服同步。
+          lastSnap.awaitingBoard=false;
+          ledgerExtraSlot.replaceChildren();
+          renderModSlots(ledgerExtraSlot,cards,'ledger_asset_extra',modal);
+          if (!cards.some(c=>c?.modId==='life.mayor')) pulseGrowth();
+        };
+        let refreshBtn, courseStamp, courseRead;
+        const visible = () => alive && mountGuard.isActive() && subTab === 'knowledge' && !document.hidden;
+        const courseKey = s => JSON.stringify([s?.courseInProgressId, s?.courseSavePending, s?.knowledgeSystem?.activeCourses,
+          s?.knowledgeSystem?.allocated, s?.knowledgeSystem?.unspentPoints]);
+        const stamp = ms => {
+          if (courseStamp) courseStamp.textContent = '更新于 ' + new Date(ms || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
+        };
+        const failed = () => {
+          if (visible() && courseStamp) courseStamp.textContent = '刷新失败，保留上次课表，请重试';
+        };
+        const updateGrowth = (fresh) => {
+          if (!alive || !mountGuard.isActive() || !fresh?.knowledgeSystem || fresh.snapshotAtMs < lastSnap?.snapshotAtMs) return;
+          const focus = refreshBtn && refreshBtn === document.activeElement;
+          const offsets = [];
+          for (let n = wrap; n; n = n.parentNode || n.host) if (n.scrollTop) offsets.push([n, n.scrollTop]);
+          courseListOpen = knowSec.querySelector('.lf-course-list')?.open ?? courseListOpen;
+          render(fresh);
+          if (focus) refreshBtn.focus({ preventScroll: true });
+          for (const [n, y] of offsets) n.scrollTop = y;
+        };
+        // 复用现有 20 秒同步。空闲时只查课表变化，手动刷新和到点刷新共用一个在途请求。
+        const refreshGrowth = (probe = false) => {
+          if (courseRead) return courseRead;
+          const previous = lastSnap, epoch = tabEpoch;
+          if (refreshBtn) refreshBtn.disabled = true;
+          courseRead = (async () => {
+            const same = fresh => epoch === tabEpoch && alive && mountGuard.isActive() && previous === lastSnap
+              && !(fresh?.snapshotAtMs < lastSnap?.snapshotAtMs);
+            if (probe) {
+              const peek = await ctx.invoke('snapshot', [{ passive: true, courseOnly: true }]);
+              if (!same(peek) || !visible()) return;
+              if (!peek?.courseOnly) return updateGrowth(peek);
+              if (courseKey(peek) === courseKey(lastSnap)) return stamp(peek.snapshotAtMs);
+            }
+            const fresh = await ctx.invoke('snapshot');
+            if (same(fresh) && (!probe || visible())) updateGrowth(fresh);
+          })().catch(() => { if (epoch === tabEpoch) failed(); }).finally(() => {
+            if (epoch !== tabEpoch) return;
+            courseRead = null;
+            if (refreshBtn) refreshBtn.disabled = false;
+          });
+          return courseRead;
+        };
         const render = (d) => {
           if (!alive || !mountGuard.isActive() || !d) return;
+          if (d!==lastSnap && !currentLedger(d)) return;
+          if (renderedTab !== subTab) {
+            // 即便两页都有轮询，也不能把课表的 20 秒等待带入账本的首次 12 秒补读。
+            renderedTab = subTab;
+            tabEpoch += 1;
+            courseRead = null;
+            pulseGrowth.reset();
+          }
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           headerSlot.innerHTML = '';
@@ -10638,19 +10971,56 @@ const panels = {
             ? ks.activeCourses
             : (Array.isArray(ks.courses) ? ks.courses : []);
           const cCard = el('div', 'lf-card');
-          cCard.append(headingWithHelp('h3', `在读研修班（至多 2 个，当前 ${activeCourses.length}）`, 'growth_courses', modal));
+          cCard.append(headingWithHelp('h3', `灵活次卡班 · 在读 ${activeCourses.length}/2`, 'growth_courses', modal));
+          const controls = el('div', 'lf-course-actions');
+          refreshBtn = el('button', 'lf-btn sm', '刷新课表');
+          refreshBtn.type = 'button';
+          refreshBtn.addEventListener('click', () => refreshGrowth());
+          courseStamp = el('span', 'lf-muted');
+          stamp(d.snapshotAtMs);
+          controls.append(refreshBtn, courseStamp);
+          cCard.append(controls);
+          if (d.courseSavePending) cCard.append(el('p', 'lf-note-line', '结课待保存，以下仍为上次保存的课时。稍后刷新重试，无需重新报名。'));
           if (!activeCourses.length) {
-            cCard.append(el('p', 'lf-muted', '暂无在读研修班（由桌宠根据意愿自主报班）。'));
+            cCard.append(el('p', 'lf-muted', '暂无在读次卡班。桌宠可以用课表里的完整班名自主报名。'));
           } else {
             for (const co of activeCourses) {
               const row = el('div', 'lf-move');
-              row.append(el('span', 'nm', co.name || co.title || '研修班'));
+              row.append(el('strong', null, co.name || co.title || '研修班'));
+              if (!d.courseSavePending && co.courseId && co.courseId === d.courseInProgressId) row.append(el('span', 'lf-chip', '上课中'));
               const totalSessions = co.sessionsTotal ?? co.totalSessions ?? 0;
               const isPractical = co.domain === 'cooking' || co.domain === 'agri' || co.domain === 'craft';
               const tripHint = inTrip ? (isPractical ? ' · ⏸️ 旅途自动顺延中' : ' · 🌐 旅途可线上听课') : '';
               row.append(el('span', 'cost', `${COURSE_TIER_LABEL_MAP[co.tier] || '常规班'} · 余 ${co.sessionsLeft ?? 0}/${totalSessions} 课时${tripHint}`));
               cCard.append(row);
             }
+          }
+          const courses = Array.isArray(d.courseCatalog) ? d.courseCatalog : [];
+          if (courses.length) {
+            cCard.append(el('p', 'lf-note-line', '学费只用自有资金。报名后另行上课，每天合计 1 节。单次培训和职业学院另有安排。'));
+            const catalog = el('details', 'lf-course-list');
+            catalog.open = courseListOpen;
+            catalog.addEventListener('toggle', () => { if (catalog.isConnected) courseListOpen = catalog.open; });
+            catalog.append(el('summary', null, `查看次卡课表（${courses.length} 门）`));
+            const grid = el('div', 'lf-course-grid');
+            for (const c of courses) {
+              const item = el('div', 'lf-course-info');
+              const enrolled = activeCourses.some(a => a.courseId === c.id);
+              const title = el('strong', null, c.name);
+              if (enrolled) title.append(el('span', 'lf-chip', '在读'));
+              const fee = c.tuition === 0 ? '免费' : formatCash(c.tuition);
+              const current = Number(allocMap[c.domain] || 0);
+              const gap = c.minDomainKnowledge - current;
+              const req = c.minDomainKnowledge
+                ? `需${kdLabels[c.domain]}学识 ${c.minDomainKnowledge} 点，当前 ${current} 点` +
+                  (gap > 0 ? `，还差 ${gap} 点` : '，已达到学识要求')
+                : '无学识门槛';
+              item.append(title, el('div', null, `${fee} · ${c.sessions} 节 / ${c.validDays} 天 · ${c.onlineAllowedInTrip ? '旅途可线上' : '实操课'}`),
+                el('div', null, req));
+              grid.append(item);
+            }
+            catalog.append(grid);
+            cCard.append(catalog);
           }
           knowSec.append(cCard);
 
@@ -10674,7 +11044,7 @@ const panels = {
           if (d.marketQuote?.currency === 'whale') {
             assetCard.append(el('p', 'lf-note-line', '家庭账本只统计元，包含购结汇的本地收支。鲸联券单独记账，成交实收见鱼市街回执。'));
           }
-          const ledgerExtraSlot = el('div', null);
+          ledgerExtraSlot = el('div', null);
           renderModSlots(ledgerExtraSlot, u2.modSlotCards, 'ledger_asset_extra', modal);
           assetCard.append(ledgerExtraSlot);
           if ((u2.modSlotCards || []).some((c) => c && c.modId === 'life.whale')) {
@@ -11215,14 +11585,33 @@ const panels = {
         };
 
         pulseGrowth = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
-          ctx.invoke('snapshot').then(render).catch(() => {});
+          if (visible()) return refreshGrowth();
+          const epoch = tabEpoch;
+          return ctx.invoke('snapshot', [{passive:true}]).then(fresh => {
+            if (tabEpoch === epoch) render(fresh);
+          }).catch(() => { if (tabEpoch === epoch) updateLedger(); });
+        }, {
+          active: () => visible() || (subTab==='ledger' && (lastSnap?.awaitingBoard || !!lastSnap?.uiV2?.modSlotCards?.some(c=>c?.modId==='life.mayor'))),
+          firstRead:()=>subTab==='ledger' && lastSnap?.awaitingBoard,
+          read: () => visible() ? refreshGrowth(true) : ctx.invoke('snapshot',[{passive:true}]),
+          failed: () => visible() ? failed() : updateLedger(),
+          sync: (fresh, current) => {
+            if (!visible()) return updateLedger(fresh);
+            if (courseKey(fresh) !== courseKey(current)) updateGrowth(fresh);
+            else stamp(fresh.snapshotAtMs);
+          },
+        });
+        document.addEventListener?.('visibilitychange', pulseGrowth);
+        mountGuard.onCleanup(() => {
+          document.removeEventListener?.('visibilitychange', pulseGrowth);
+          pulseGrowth.dispose?.();
         });
 
         await ctx.invoke('snapshot').then(render).catch((e) => {
           if (!alive || !mountGuard.isActive()) return;
           msg.textContent = (e && e.message) ? e.message : t(lang, 'empty');
         });
-        return () => { alive = false; mountGuard.dispose(); pulseGrowth.dispose?.(); modal.destroy(); };
+        return () => { alive = false; mountGuard.dispose(); modal.destroy(); };
       },
     },
 

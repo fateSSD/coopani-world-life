@@ -57,8 +57,49 @@ function applyCopy(text, copy, revert) {
   return text;
 }
 
+// 3.17.0 正式版按 Cortico checkDescribe 对齐 describe.json：移除非标准顶层 config 键，prompts[0].content 与 LF ENV_PROMPT.md 逐字同步（含末尾换行）。
+const describeAligned3170 = {
+  lf: '54d61f614ff3e4266b3cc5c263dd77cf3fe2b89e40ad4556c05bec92f8f99e84',
+  crlf: 'f4aec9bdcb0a59d68b697523841a6e4af8b68924c6b565d6a637f4db7c4ed1ee',
+  legacyConfigBlock: [
+    '  "config": {',
+    '    "worlds.life.autoSouvenirGiftPhoto": {',
+    '      "type": "boolean",',
+    '      "default": true,',
+    '      "title": "归途自动拍纪念品赠礼合照",',
+    '      "description": "旅行归来后自动用纪念品拍一张赠礼合照。拍照不会送出实物。每趟最多自动拍 1 张，可在家园「旅行陈列角」手动补拍或重拍。"',
+    '    }',
+    '  },',
+  ],
+};
+
+export function applyDescribeAlign3170(text, revert = false) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  if (revert) {
+    const parsed = JSON.parse(text);
+    assert.deepEqual(Object.keys(parsed), ['tools', 'events', 'prompts']);
+    assert.equal(parsed.prompts?.[0]?.content?.endsWith('\n'), true);
+    const open = '{' + eol + '  "tools": [';
+    assert.equal(text.split(open).length, 2);
+    text = text.replace(open, '{' + eol + describeAligned3170.legacyConfigBlock.join(eol) + eol + '  "tools": [');
+    const tail = '会被吊销。\\n"';
+    assert.equal(text.split(tail).length, 2);
+    return text.replace(tail, '会被吊销。"');
+  }
+  const block = '{' + eol + describeAligned3170.legacyConfigBlock.join(eol) + eol + '  "tools": [';
+  assert.equal(text.split(block).length, 2);
+  text = text.replace(block, '{' + eol + '  "tools": [');
+  const tail = '会被吊销。"';
+  assert.equal(text.split(tail).length, 2);
+  return text.replace(tail, '会被吊销。\\n"');
+}
+
 export function assertScheduleSnapshot(file, bytes) {
   if (file === 'describe.json') {
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), bytes.includes(13)
+      ? describeAligned3170.crlf
+      : describeAligned3170.lf);
+    bytes = Buffer.from(applyDescribeAlign3170(bytes.toString('utf8'), true));
     assert.equal(createHash('sha256').update(bytes).digest('hex'), bytes.includes(13)
       ? '79363896910fc0ac752eb37e11ec21f450aee4aef88acee1c64b2475055d2905'
       : '26d91a2f2ce0b4615d2d10bf2c1943d62cf88f2851ca0a4db464d2b87554edd6');

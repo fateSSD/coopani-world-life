@@ -1360,7 +1360,7 @@ console.log('\n[49] 换装间与提示词（3 胶囊）、留影策略与跨扩�
     globalThis.document = doc;
     globalThis.window = { document: doc };
     try {
-      const panelMod = await import(`../web/panel-3.16.1.js?smoke=${Date.now()}`);
+      const panelMod = await import(`../web/panel-3.17.0.js?smoke=${Date.now()}`);
       const root = mkNode('div');
       await panelMod.default.panels.extensions.mount({
         root, language: 'zh', initialSubTab: 'refs',

@@ -710,7 +710,7 @@ test('⑥ 禁转卖全入口与退仓保成本：绑定菜不进摆摊/补货；
   assert.equal(cost20.unitCost, 20);
   assert.equal(cost10.unitCost, 10);
   // 面板源码含禁选/禁转卖徽章/提示
-  const panel = readFileSync(new URL('../web/panel-3.16.1.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../web/panel-3.17.0.js', import.meta.url), 'utf8');
   assert.match(panel, /!ds\.nonResellable/);
   assert.match(panel, /成品菜格里的菜品全部为绑定自用/);
   assert.match(panel, /\(🚫禁摆摊\)/);

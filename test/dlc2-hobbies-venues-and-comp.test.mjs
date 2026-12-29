@@ -1099,7 +1099,7 @@ test('判据4：无头 DOM 正式只读卡片、overview_widgets、配额区、�
     const { doc } = makeDom();
     globalThis.document = doc;
     globalThis.window = { document: doc };
-    const panelMod = await import(`../web/panel-3.16.1.js?hb=${Date.now()}`);
+    const panelMod = await import(`../web/panel-3.17.0.js?hb=${Date.now()}`);
     const panels = panelMod.default.panels;
     const growthRoot = doc.createElement('div');
     await panels.growth.mount({
@@ -1392,7 +1392,7 @@ test('判据4终修（P1-1）：关闭态静态 ENV/describe prompts 严禁出�
     assert.equal(envMd.includes(name), false, `静态 ENV_PROMPT.md 不得出现隐藏二期工具 ${name}`);
     assert.equal(String(desc.prompts?.[0]?.content ?? '').includes(name), false, `describe prompts[0] 不得出现隐藏二期工具 ${name}`);
   }
-  assert.equal(desc.prompts[0].content, envMd.replace(/\r\n/g, '\n').trim(), 'describe prompts[0] 必须与 ENV_PROMPT.md 同步');
+  assert.equal(desc.prompts[0].content, envMd.replace(/\r\n/g, '\n'), 'describe prompts[0] 必须与 LF ENV_PROMPT.md 逐字同步');
   assert.equal(envMd.replace(/\r/g, '').length, 3054, '静态 ENV_PROMPT.md 只增加城镇原则');
   const dir = mkdtempSync(join(tmpdir(), 'life-hb-env-gate-'));
   try {
