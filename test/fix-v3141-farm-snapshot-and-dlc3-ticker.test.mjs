@@ -795,6 +795,14 @@ test('FIX3141-7 20s 同步变更 careerActivity 触发完整重绘（working→d
     assert.equal(findOne(rootB, (n) => n.attrs && n.attrs['data-live-type'] === 'career-card'), null, '卡片旧 career-card 条必须彻底消失');
     assert.equal(timersB.byDelay(1000).length, 0, '归零/取消后 1s 秒表必须停表');
     assert.equal(timersB.byDelay(20_000).length, 0, '归零/取消后 20s 同步必须停表');
+    const folds = rootB.querySelectorAll('.lf-shift-list');
+    assert.equal(folds.length, 4);
+    for (const [index, open, count] of [[0, true, 1], [1, true, 1], [0, false, 1], [1, false, 0]]) {
+      folds[index].open = open;
+      folds[index].dispatch('toggle');
+      assert.equal(timersB.byDelay(20_000).length, count, '仅展开工单时共用一次只读刷新');
+      assert.equal(timersB.byDelay(1000).length, 0, '空闲展开不启动活动秒表');
+    }
     if (typeof unmountB === 'function') unmountB();
   } finally {
     Date.now = realNow;

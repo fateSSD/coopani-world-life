@@ -5023,9 +5023,10 @@ function renderModSlots(container, cards, slotPoint, modal, opts) {
         const fold = el('details', 'lf-fold lf-shift-list');
         fold.open = opened.has(index);
         fold.addEventListener('toggle', () => {
-          if (fold.isConnected === false) return;
+          if (fold.isConnected === false || fold.open === opened.has(index)) return;
           if (fold.open) opened.add(index);
           else opened.delete(index);
+          options.academy.onToggle();
         });
         const summary = el('summary', null, group.title);
         summary.setAttribute('data-shift-group', String(index));
@@ -7628,7 +7629,8 @@ const panels = {
         const careerAcademySlot = el('div', null);
         const renderAcademy = d => {
           const focused = document.activeElement?.getAttribute?.('data-shift-group');
-          const academy = d.careerAcademySnapshot?.enabled ? { groups: d.careerAcademySnapshot.groups, opened: academyOpened } : null;
+          const academy = d.careerAcademySnapshot?.enabled
+            ? { groups: d.careerAcademySnapshot.groups, opened: academyOpened, onToggle: pulseCareer } : null;
           renderModSlots(careerAcademySlot, d.uiV2?.modSlotCards, 'career_academy_extra', modal, { academy });
           if (focused != null) careerAcademySlot.querySelector?.(`[data-shift-group="${focused}"]`)?.focus?.({ preventScroll: true });
         };
@@ -10370,7 +10372,7 @@ const panels = {
           ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(refreshFailed);
         }, {
           active: () => (subTab === 'workbenches' && studioTab === 'cooking' && !!lastSnap?.career?.festivalAtlas)
-            || (subTab === 'jobs' && !!lastSnap?.careerAcademySnapshot?.enabled),
+            || (subTab === 'jobs' && !!lastSnap?.careerAcademySnapshot?.enabled && academyOpened.size > 0),
           failed: refreshFailed,
           sync: (fresh, current) => {
             if (subTab === 'jobs' && current?.careerAcademySnapshot?.enabled) {
