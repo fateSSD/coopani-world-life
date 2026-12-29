@@ -31508,6 +31508,16 @@ export class LifeWorld implements World {
     }
 
     if (panelNorm === 'career') {
+      // 只核对出工、结算和学院进度，不读账本、图鉴、市场，也不推进时间。
+      const workKey = () => {
+        const { job, activity, dlcCareer, pendingCashLedger } = this.state;
+        const shift = dlcCareer?.activeShift;
+        const last = dlcCareer?.history.at(-1);
+        const current = this.projectCareerActivity(now);
+        return JSON.stringify([localDateKey(now), job.id, job.what, job.daily, job.days, job.lastAt,
+          activity?.id, activity?.until, this.cfg.dlcCareerAcademyEnabled, current?.id, current?.until,
+          shift?.shiftInstanceId, shift?.phase, last?.id, last?.netPay, pendingCashLedger?.length ?? 0]);
+      };
       const buildCareerField = () => {
         const tb = this.currentTownBuffs();
         const cCity = this.settledCityName(this.journey);
@@ -31709,6 +31719,7 @@ export class LifeWorld implements World {
         const farmRanch = this.farmRanchPayload(now, { myShopSummary });
         return {
           ...this.panelSnapshot(now, true),
+          workKey: workKey(),
           career: buildCareerField(),
           ...farmRanch,
           recipes: activeRecipes,
@@ -31753,7 +31764,12 @@ export class LifeWorld implements World {
       if (method === 'snapshot' || method === 'list' || method === '') {
         // 厨房图鉴和活动条自动同步只读本地快照，不借此切换 DLC、连服或刷新商店。
         const options = Array.isArray(args) ? args[0] : args;
-        if (method === 'snapshot' && (options as { passive?: unknown } | null)?.passive === true) return marketPayload();
+        if (method === 'snapshot' && (options as { passive?: unknown } | null)?.passive === true) {
+          if ((options as { workOnly?: boolean }).workOnly === true) {
+            return { workOnly: true, snapshotAtMs: now.getTime(), workKey: workKey() };
+          }
+          return marketPayload();
+        }
         if (this.cfg.dlcCareerAcademyEnabled && this.state.dlcCareer?.pausedAtMs == null) await this.settleBeforeToolCore(now);
         if (syncDlcEstateToggle(this.state, Boolean(this.cfg.dlcEstateEnabled), now).changed) {
           this.stateSaveDirty = true;

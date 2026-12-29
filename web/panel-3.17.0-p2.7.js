@@ -8184,6 +8184,10 @@ const panels = {
             el('strong', null, jbNow.what ? `${jbNow.what} · 参考日薪 ¥${jbNow.daily || 0}` : '暂无固定营生'),
             el('div', 'lf-sec lf-num', `工龄 ${jbNow.days || 0} 天 · 见识 ${c.knowledge ?? d.knowledge ?? 0} · 持证 ${ownedCerts.length}/${totalCerts}`),
           );
+          const workStamp = el('div', 'lf-sec lf-muted');
+          workStamp.setAttribute('data-work-stamp', '1');
+          workStamp.textContent = '核对于 ' + new Date(d.snapshotAtMs || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
+          heroLeft.append(workStamp);
           heroJobCard.append(heroLeft);
           if (cBuffTexts.length) {
             const cbWrap = el('div', 'lf-chips');
@@ -10717,13 +10721,33 @@ const panels = {
           });
           msg.append(retry);
         };
+        // 空闲时复用同一只 20 秒计时器。仅当工作摘要改变才读本地完整快照。
+        const jobsVisible = () => subTab === 'jobs' && alive && mountGuard.isActive() && !document.hidden;
+        const readCareer = async () => {
+          if (subTab !== 'jobs') return ctx.invoke('snapshot', [{ passive: true }]);
+          if (!jobsVisible()) return;
+          if (academyOpened.size && lastSnap?.careerAcademySnapshot?.enabled) return ctx.invoke('snapshot', [{ passive: true }]);
+          const previous = lastSnap;
+          const valid = d => jobsVisible() && lastSnap === previous && d && !(d.snapshotAtMs < previous.snapshotAtMs);
+          const peek = await ctx.invoke('snapshot', [{ passive: true, workOnly: true }]);
+          if (!valid(peek)) return;
+          if (peek.workOnly && peek.workKey === previous.workKey) {
+            const stamp = jobsSec.querySelector?.('[data-work-stamp]');
+            if (stamp) stamp.textContent = '核对于 ' + new Date(peek.snapshotAtMs).toLocaleTimeString('zh-CN', { hour12: false });
+            return;
+          }
+          const fresh = peek.workOnly ? await ctx.invoke('snapshot', [{ passive: true }]) : peek;
+          if (valid(fresh)) render(fresh);
+        };
         pulseCareer = bindLiveTicker(ctx, headerSlot, () => lastSnap, () => {
           ctx.invoke('snapshot', [{ passive: true }]).then(render).catch(refreshFailed);
         }, {
           active: () => (subTab === 'workbenches' && studioTab === 'cooking' && !!lastSnap?.career?.festivalAtlas)
-            || (subTab === 'jobs' && !!lastSnap?.careerAcademySnapshot?.enabled && academyOpened.size > 0),
+            || (subTab === 'jobs' && !!lastSnap),
+          read: readCareer,
           failed: refreshFailed,
           sync: (fresh, current) => {
+            if (subTab === 'jobs' && fresh?.workKey && current.workKey !== fresh.workKey) return render(fresh);
             if (subTab === 'jobs' && current?.careerAcademySnapshot?.enabled) {
               if (!fresh?.careerAcademySnapshot || !fresh?.uiV2) return refreshFailed();
               if (!fresh.careerAcademySnapshot.enabled) return render(fresh);
