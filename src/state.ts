@@ -134,7 +134,7 @@ import {
   RECIPES, WORKBENCH_RECIPES, finishPendingCraft, type PendingCraft,
   findRecipe, findExactRecipe, resolveRecipeInCatalog, formatAmbiguousRecipeReason, buildFullOfficialDishCatalog, evaluateRecipe, evaluateAllRecipes, applyCookRecipe, applyEatCookedDish, applyMealAllocate, formatMainMealPreview,
   findWorkbenchRecipe, findExactWorkbenchRecipe, evaluateWorkbenchRecipe, evaluateAllWorkbenchRecipes, applyWorkbenchCraft,
-  applyUseWorkOutput, resolveWorkOutputEffect, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
+  applyUseWorkOutput, resolveWorkOutputEffect, workOutputCabinetError, addWorkOutputEntry, enrichWorkOutputForUi, WORKBENCH_STATION_LABEL,
   finishPendingMeal, finishPendingConsume, checkConsumeGuards, checkDrinkEnergyCooldown, startSnackDrinkActivity,
   recordUsageReceiptOnComplete, classifyWorkOutputConsume,
   buildCareerOverview, calcIngredientQualityBonus, INGREDIENT_QUALITY_BONUS,
@@ -10138,10 +10138,11 @@ function placeWorkOutput(
     return { ok: false, errorCode: 'NEIGHBOR_ONLY', reason: '这是购自街坊的手作，只能摆进街坊珍藏角（3 格），不能放进荣誉展示柜。' };
   }
   const eff = resolveWorkOutputEffect(wo, customWorkbench);
-  if (!eff.displayableInCabinet) {
+  const blocked = workOutputCabinetError(wo.quality, eff.displayableInCabinet);
+  if (blocked === 'NOT_DISPLAYABLE') {
     return { ok: false, errorCode: 'NOT_DISPLAYABLE', reason: `「${wo.name}」属于消耗/日常随身品，不适合放进${cabinetAreaName(area)}。` };
   }
-  if (wo.quality !== 'fine' && wo.quality !== 'exquisite') {
+  if (blocked === 'QUALITY_TOO_LOW') {
     return { ok: false, errorCode: 'QUALITY_TOO_LOW', reason: `只有【精品】或【臻品】品质才能摆进${cabinetAreaName(area)}（当前为【${wo.qualityLabel}】）。` };
   }
   const sourceId = wo.id;
@@ -10487,7 +10488,7 @@ export function listCabinetCandidates(
     if (w.count <= 0 || w.lockedInCabinet || w.archived) continue;
     if (area === 'neighbor' ? !isNeighborWork(w) : isNeighborWork(w)) continue;
     const eff = resolveWorkOutputEffect(w, customWorkbench);
-    if (!eff.displayableInCabinet || (w.quality !== 'fine' && w.quality !== 'exquisite')) continue;
+    if (workOutputCabinetError(w.quality, eff.displayableInCabinet)) continue;
     push(w.id, {
       id: w.id,
       kind: 'work_output',
