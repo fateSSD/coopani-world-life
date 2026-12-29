@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   BASE_HUB_GUIDE_COUNT,
@@ -49,6 +49,31 @@ function spawnGate(env) {
 
 function assertGateErrorCode(fn, code) {
   assert.throws(fn, (e) => e instanceof HubGateError && e.code === code);
+}
+
+// Hub 的构建约定为 src/**/*.ts -> dist/**/*.js。期望集只从指定提交读取，不信任工作树或 dist。
+function expectedHubFiles(root, sha) {
+  const paths = execFileSync('git', ['-C',root,'ls-tree','-rz','--name-only',sha,'--','src'], {encoding:'utf8'});
+  const files = paths.split('\0').filter(p=>p.endsWith('.ts') && !p.endsWith('.d.ts'))
+    .map(p=>p.slice('src/'.length,-3)+'.js').sort();
+  for (const required of ['app.js','index.js','routes/market.js','services/item-guides.js','services/item-guides-extra.js']) {
+    assert.ok(files.includes(required), '锁定提交缺少 '+required+' 的源码');
+  }
+  return files;
+}
+
+function assertHubBuild(root, sha, check) {
+  assert.equal(execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),sha);
+  assert.equal(check.rebuiltSha,sha);
+  const expected=expectedHubFiles(root,sha);
+  const dist=join(root,'dist');
+  const actual=readdirSync(dist,{recursive:true,withFileTypes:true}).filter(ent=>!ent.isDirectory()).map(ent=>{
+    assert.ok(ent.isFile(),'产物必须是普通文件');
+    return relative(dist,join(ent.parentPath,ent.name)).replaceAll('\\','/');
+  }).sort();
+  assert.deepEqual(actual,expected);
+  assert.equal(check.rebuiltFiles,expected.length,'同 SHA 隔离重建须逐字节校验每个产物');
+  return expected;
 }
 
 /** 从 Hub 历史提交离线导出并 tsc 编译，得到一份真实配套的旧源码 + 旧产物（供隐藏源码/产物负例使用）。 */
@@ -228,9 +253,8 @@ test('② 强制候选门禁只接受 post：真实 gannet 候选（1033/120/120
   assert.equal(summary.srcCount, 913 + 120);
   assert.equal(summary.distCount, 913 + 120);
   assert.equal(summary.priceCapVerified, true);
-  assert.ok(summary.distFilesVerified >= 30, '必须校验完整重建的 dist 文件');
-  assert.equal(summary.rebuiltFiles, 39, '必须按同 SHA 隔离重建并逐文件比对全部 39 个 dist 产物');
-  assert.equal(summary.rebuiltSha, envInfo.expectSha);
+  const files = assertHubBuild(envInfo.hubRoot,envInfo.expectSha,summary);
+  assert.equal(summary.distFilesVerified,files.length);
   assert.equal(summary.manualAliasPrice, 68);
 
   const { manifest, sha256 } = loadManifestFile(envInfo.manifestPath);
@@ -444,7 +468,21 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
       cpSync(join(envInfo.hubRoot, 'dist'), join(cloneDir, 'dist'), { recursive: true });
       process.env.HUB_NODE_MODULES = join(envInfo.hubRoot, 'node_modules');
       const cleanRebuild = rebuildAndCompareHubDist(cloneDir, envInfo.expectSha);
-      assert.equal(cleanRebuild.rebuiltFiles, 39);
+      const files = assertHubBuild(cloneDir,envInfo.expectSha,cleanRebuild);
+
+      // 仅在临时克隆做缺件、多件、同数量换名。有效内容换了位置也必须报文件集不符。
+      const dist=join(cloneDir,'dist');
+      const victim=join(dist,files.includes('routes/mayor.js')?'routes/mayor.js':'routes/market.js');
+      const extra=join(dist,'unexpected.js');
+      const original=readFileSync(victim);
+      const rejectSet=()=>assertGateErrorCode(()=>rebuildAndCompareHubDist(cloneDir,envInfo.expectSha),'HUB_DIST_FILE_SET_MISMATCH');
+      unlinkSync(victim);
+      rejectSet();
+      writeFileSync(extra,original);
+      rejectSet();
+      writeFileSync(victim,original);
+      rejectSet();
+      unlinkSync(extra);
 
       const routePath = join(cloneDir, 'dist', 'routes', 'market.js');
       const origRoute = readFileSync(routePath);
@@ -467,10 +505,10 @@ test('③ 负例：新菜实际存在校验（漏菜/错价/同价异 kind）、
       writeFileSync(guidePath, origGuide);
 
       // 重建函数只从锁定 SHA 的 Git 对象取内容：只传旧提交 SHA 但目录仍是干净 gannet 必须失败
-      assertGateErrorCode(
-        () => rebuildAndCompareHubDist(cloneDir, '544eb24e06fc20f5ac5bb0a7b2074dcfc0ca3bd3'),
-        'HUB_DIST_CONTENT_MISMATCH',
-      );
+      const prior='544eb24e06fc20f5ac5bb0a7b2074dcfc0ca3bd3';
+      const samePaths=expectedHubFiles(cloneDir,prior).join('\0')===files.join('\0');
+      assertGateErrorCode(() => rebuildAndCompareHubDist(cloneDir,prior),
+        samePaths ? 'HUB_DIST_CONTENT_MISMATCH' : 'HUB_DIST_FILE_SET_MISMATCH');
 
       // assume-unchanged / skip-worktree 隐藏已跟踪旧源码：无论配套旧产物还是保留正确产物，只要工作树源码与锁定提交不一致就必须拒绝
       const oldCommit = '3fe4cc3945fb4e6774b3e6cf02893e5bc2fe67db';

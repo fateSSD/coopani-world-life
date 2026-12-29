@@ -1025,13 +1025,36 @@ test('⑬ 逐字节冻结与语法门禁：城镇版 ENV_PROMPT.md / describe.js
     if (file === 'describe.json') {
       const expected = JSON.parse(base);
       const current = JSON.parse(actual);
-      for (const name of ['life_intent','life_buy','life_stall']) {
-        const index = expected.tools.findIndex((t) => t.name === name);
-        expected.tools[index] = current.tools[index];
+      const intent = expected.tools.findIndex(t=>t.name === 'life_intent');
+      expected.tools[intent] = current.tools[intent]; // 既有日程增量
+      // 从旧声明仅修改本批允许的文字与新增可选参数。其余类型、枚举、必填项和顺序沿用旧契约。
+      const buy = expected.tools.find(t=>t.name === 'life_buy').parameters.properties;
+      buy.source.description = '摊/小店/早市';
+      buy.stallId.description = '兼容stall_id';
+      buy.quantity.description = '份数默认1';
+      buy.mayor = {type:'string',description:'rebate询直减价/确认码/plain原规则，直减禁转卖'};
+      const stall = expected.tools.find(t=>t.name === 'life_stall');
+      stall.description = '鱼市街摆摊与铺租(post/list/delist/ad_post/shop/deals/reprice)；ad_post 0精力';
+      const props = stall.parameters.properties;
+      delete props.tier.description;
+      delete props.booth_tier.description;
+      props.consign.description = '单机寄售摊';
+      props.ack.description = '成交标已读(默认开)';
+      props.stock.description = '份数默认3';
+      props.category.description = '默认自动识别';
+      props.fresh_veg.description = '鲜蔬果品';
+      props.mayor = {type:'string',description:'黑板voucher首贴券/craft八折询价或确认码'};
+      for (const [suffix,zh,en,trigger] of [
+        ['notice_posted','城主布告与初来介绍','Town notice and welcome','piggyback'],
+        ['theme_preview','主题日预告','Upcoming town event','piggyback'],
+        ['theme_active','本城活动开场','Active town event','piggyback'],
+        ['honor_awarded','本人收到锦旗','Personal honor','debounce'],
+        ['theme_recap','全城收摊小报','Town recap','debounce'],
+        ['subsidy_applied','本城直减成交回执','Market rebate receipt','debounce'],
+        ['voucher_used','首贴券或手作黑板招贴回执','Chalkboard benefit receipt','debounce'],
+      ]) {
+        expected.events.push({type:'life.mayor_'+suffix,description:{zh,en},trigger,tags:['snapshot']});
       }
-      const events = current.events.slice(expected.events.length);
-      assert.deepEqual(events.map(e=>e.type), ['notice_posted','theme_preview','theme_active','honor_awarded','theme_recap','subsidy_applied','voucher_used'].map(s=>'life.mayor_'+s));
-      expected.events.push(...events);
       expected.prompts[0].content = current.prompts[0].content;
       assert.deepEqual(current, expected);
     } else {

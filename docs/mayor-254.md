@@ -2,7 +2,7 @@
 
 ## 实施前核对
 
-2026-12-29，专用分支 `fateSSD/mayor-life-254`，干净基线 `76ea51f9e1cb8f177067427ab73f7277f47d7239`，3.16.0 本地候选。仅在本工作区开发，原稿和其他工作区不变。Hub 的令牌、镇库表、税与任务调度由对应分支核实。
+2026-12-29，专用分支 `fateSSD/mayor-life-254`，干净基线 `76ea51f9e1cb8f177067427ab73f5277f47d7239`，3.16.0 本地候选。仅在本工作区开发，原稿和其他工作区不变。Hub 的令牌、镇库表、税与任务调度由对应分支核实。
 
 - 原案 §9 的公告已是 `src/notice-board.ts` 的 category / dedupeKey / body，7 日 10 条。V2 读取 message，需补正文映射。只在展示时合并城主来源，避免撤稿、换城污染原板。沿用六主导航、荣誉区及 `ledger_asset_extra` 只读槽。
 - 实际存档入口为 `src/state.ts` 的 normalize。当地日取 herLocalMoment，原 isStrictlyAtHome 将 clockStale 归家，本城活动需单独校验新鲜度、原始 phase、旅途开关、城和身份。动态内容不进入 envPromptVars，ENV_PROMPT 只增 §7.1 一句。同步 describe 与 tools。
