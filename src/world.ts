@@ -3793,6 +3793,8 @@ export class LifeWorld implements World {
     // 历史请求也携带实时摘要。发生变化时只让无游标的读取更新首页，不续期旧展品。
     const summary=(h:Heritage)=>JSON.stringify([h.facilities,h.exhibits,h.currentTermNo,h.culture]);
     if (summary(page)!==summary(p.head)) {
+      // 重读首页也不能退回到已知变更之前。历史本身不进入现时快照。
+      this.heritageWatermarks.set(p.auth.hubUrl+'|'+p.townId,page.serverNowMs);
       this.clearHeritage(p);
       await this.syncHeritage(true);
       return {ok:false};

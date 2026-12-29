@@ -131,12 +131,16 @@ test('首页乱序、服务端时钟回拨、翻页与更新并发、过期游�
   await sync({...museum,serverNowMs:museum.serverNowMs+1});
   assert.equal((await done({...town(),serverNowMs:museum.serverNowMs+2})).ok,false);
   assert.ok(view().exhibits.length);
+  assert.equal(view().revision,prev.revision,'只有时钟前进时保留已读历史位置');
+  const nextTerm={...museum,currentTermNo:2,serverNowMs:museum.serverNowMs+2};
+  await sync(nextTerm);
+  assert.notEqual(view().revision,prev.revision,'换届后旧游标失效');
   const count=requests.length;
   assert.equal((await older(prev)).ok,false);
   assert.equal(requests.length,count);
   const term={id:'b8eac0bb-c13b-4ef8-ad2a-b8dc4ed383ca',kind:'term_start',atMs:null,termNo:1,title:'匿名'};
   const handover={...term,id:'22933509-4a04-4a28-b70e-45aee881378c',termNo:2,kind:'handover',atMs:T};
-  source.data={...museum,serverNowMs:museum.serverNowMs+2,history:[handover,handover,term],nextBefore:null};
+  source.data={...nextTerm,history:[handover,handover,term],nextBefore:null};
   const page=await older();
   assert.deepEqual(page.history.map(x=>x.title),['第 2 届城主接任','第 1 届城主任期在册']);
   assert.equal(page.history[1].date,'日期不明');
@@ -151,6 +155,19 @@ test('首页乱序、服务端时钟回拨、翻页与更新并发、过期游�
   assert.deepEqual(view().exhibits,[]);
   await sync(museum);
   assert.deepEqual(view().projects.map(p=>p.name),['公共书屋']);
+});
+
+test('历史页报出新摘要后，旧时间的首页重试不能复活已撤回内容',async t=>{
+  const {w,sync,source,view}=fakeHub(t);
+  await sync(museum);
+  const {revision,nextBefore:before}=view();
+  const newer={...town(),serverNowMs:museum.serverNowMs+2};
+  source.data=url=>url.includes('?')?newer:{...museum,serverNowMs:newer.serverNowMs-1};
+  assert.equal((await w.olderHeritage({revision,before})).ok,false);
+  assert.equal(view(),undefined);
+  assert.equal(w.localFacilityScene('museum'),'');
+  await sync(newer);
+  assert.deepEqual(view().projects,[]);
 });
 
 test('晚到页遇到换城、换证及断开均清空，旧城内容不能再渲染',async t=>{

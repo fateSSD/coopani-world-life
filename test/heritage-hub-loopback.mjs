@@ -151,6 +151,13 @@ test('Hub P1 冻结版六城 HTTP 与 Life 真实读取', {timeout:90000}, async
   });
   await t.test('跨 90 天沉寂后标签退出，历史仍在',async()=>{
     await advance(91*day);
+    // 先用未走时的 Life 读旧页，城服已换摘要。必须拒收该页，并重新读取无游标的首页。
+    const {w,snap:{heritage:h}}=data.completed;
+    assert.equal((await w.olderHeritage({before:h.nextBefore,revision:h.revision})).ok,false);
+    const latest=w.panelSnapshot(new Date(data.completed.clock.at)).heritage;
+    assert.match(latest.culture,/安静/);
+    assert.equal(latest.history.length,10);
+    assert.notEqual(latest.revision,h.revision);
     const snap=await refresh(data.completed);
     assert.match(snap.heritage.culture,/安静/);
     assert.ok(snap.heritage.history.length>0);
