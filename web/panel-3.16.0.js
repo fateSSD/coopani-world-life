@@ -1348,6 +1348,19 @@ body.dark .lf-select,
 .lf-modal-backdrop { position: fixed; inset: 0; background: var(--modal-backdrop); z-index: 99; display: flex; align-items: center; justify-content: center; padding: 14px; box-sizing: border-box; }
 .lf-modal-sheet { background: var(--bg-canvas); border: 1px solid var(--border-soft); border-radius: 14px; width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; padding: 14px 16px; box-shadow: var(--shadow-card); box-sizing: border-box; }
 .lf-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--border-soft); }
+.lf-modal-sheet:has(.lf-blueprint) { max-width: 790px; }
+.lf-blueprint, .lf-bp-col, .lf-bp-field, .lf-bp-pair, .lf-bp-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
+.lf-bp-field { font-size: 12px; gap: 4px; }
+.lf-blueprint :is(input:not([type="checkbox"]), select, progress) { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; accent-color: var(--action-farm); }
+.lf-bp-pair { grid-template-columns: minmax(0, 1fr) 94px; }
+.lf-bp-pair > span { grid-column: 1 / -1; }
+.lf-bp-scale { grid-template-columns: auto minmax(36px, 1fr) auto; align-items: center; gap: 8px; }
+.lf-blueprint .lf-guide-box { line-height: 1.65; margin: 0; font-size: 12px; }
+.lf-blueprint .lf-chip { white-space: normal; max-width: 100%; box-sizing: border-box; }
+.lf-blueprint summary { cursor: pointer; }
+@media (min-width: 740px) {
+  .lf-bp-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+}
 .lf-h-help { display: flex; align-items: flex-start; gap: 6px; flex-wrap: nowrap; min-width: 0; }
 .lf-mkt-head > .lf-h-help { display: inline-flex; }
 .lf-h-text { min-width: 0; }
@@ -1745,6 +1758,14 @@ const FEATURE_GUIDE_ITEMS = Object.freeze([
     say: '点「拍这套」只用这次选择。喜欢的搭配可以保存，也能从相册恢复。',
     targetPanel: 'extensions',
     targetSubTab: 'library_rules',
+  }),
+  Object.freeze({
+    id: 'blueprints',
+    title: '自创图纸与私房膳谱',
+    desc: '扩展里的创意工坊可以保存六张图纸。先选材料与品质，再调功效，缺料也能保存。桌宠自行决定何时动手。',
+    say: '对桌宠说「看看工坊里的图纸，哪一张想试试？」',
+    targetPanel: 'extensions',
+    targetSubTab: 'workshop',
   }),
   Object.freeze({
     id: 'career_matrix',
@@ -3196,7 +3217,8 @@ function buildWorkOutputTipSpec(wo, clickable) {
   if (wo.portable) tags.push('🎒 旅途便携');
   if (wo.displayableInCabinet) tags.push('🖼️ 可入荣誉展柜');
   if (wo.lockedInCabinet) tags.push('🔒 已锁在荣誉展柜（不可卖出）');
-  if (wo.nonResellable) tags.push(wo.makerName ? `${wo.makerName}制作 · 仅限自用` : '🚫 零花手信禁止摆摊');
+  if (wo.blueprint) tags.push('自创图纸 · 仅限本地');
+  else if (wo.nonResellable) tags.push(wo.makerName ? `${wo.makerName}制作 · 仅限自用` : '🚫 零花手信禁止摆摊');
   if (wo.archived) tags.push('📦 归档保留');
   const effParts = [];
   if (wo.buffSlotLabel && wo.buffDurationHours) {
@@ -3967,8 +3989,10 @@ const HELP_TOPICS = Object.freeze({
   }),
   ext_workshop: Object.freeze({
     title: '创意工坊',
-    what: '安装、启用或管理纯 JSON 扩展风物包，零额外提示词开销地扩充新城市、新职业、新菜谱、新家具和照片。',
+    what: '画自创图纸、记录私房膳谱，或用风物包扩充城市、职业、菜谱、家具和照片。',
     how: [
+      '自创图纸最多六张，每张选一主、最多两辅。缺料也能存，保存不花钱、不消耗精力，桌宠在家时自主备料和制作。',
+      '正餐热吃后按原有规则调和，茶点和手作共用制品槽。精品及臻品摆件、佩饰和书画影音可在家园的荣誉展示柜收藏。改删图纸不影响已开工和已完成的作品。',
       '可直接从风物包列表浏览安装，或导入本地风物包；已安装包支持一键启用、停用或二次确认卸载。',
       '停用或卸载包后，已买家具会安全转入「只读纪念归档」，不会崩档，重装包后自动恢复可摆放。',
       '还内置「个人笔记本」让你自由记录自定义菜谱与风物。',
@@ -4326,6 +4350,278 @@ function headingWithHelp(tag, text, _helpKey, _modal, cls = null) {
   return el(tag, cls, text);
 }
 
+/* 创意工坊只提交设计，库存、门槛与效果均由实际执行制作的同一份规则预览。 */
+function createBlueprintBook(ctx, modal, host, isAlive, accept) {
+  let book, writing = false, status = '', confirm = '', refreshEditor;
+  function button(label, act, cls = '') {
+    const b = el('button', 'lf-btn sm ' + cls, label);
+    b.type = 'button';
+    b.addEventListener('click', () => { if (!writing) act(b); });
+    return b;
+  }
+
+  async function write(method, design, errorLine, save) {
+    if (writing) return;
+    writing = true;
+    if (save) save.disabled = true;
+    errorLine.textContent = '正在保存…';
+    try {
+      const res = await ctx.invoke(method, [design]);
+      if (!isAlive()) return;
+      if (!res?.ok) {
+        status = res?.reason || res?.text || '还没写入，请重试。';
+        errorLine.textContent = status;
+        if (res?.blueprints) accept(res.blueprints);
+        return;
+      }
+      confirm = '';
+      status = res.message;
+      if (save && save.isConnected) modal.close();
+      accept(res.blueprints);
+    } catch {
+      errorLine.textContent = '暂时无法确认保存结果，请保留草稿，稍后刷新核对。';
+    } finally {
+      writing = false;
+      if (save) save.disabled = false;
+    }
+  }
+
+  function edit(row, opener) {
+    modal.openBlueprint(opener, body => {
+      const b = row ? JSON.parse(JSON.stringify(row)) : {
+        track: 'kitchen', station: 'kitchen', subCategory: 'main_meal', name: '', note: '',
+        mainMaterial: { itemId: 'rice', minQuality: 'common' }, subMaterials: [], craftTier: 'plain', allocations: {}, portable: false,
+      };
+      const frame = el('div', 'lf-blueprint');
+      const tabs = el('div'), left = el('div', 'lf-bp-col'), right = el('div', 'lf-bp-col');
+      const cols = el('div', 'lf-bp-cols');
+      const budget = el('strong'), bar = el('progress'), sliders = el('div', 'lf-bp-col');
+      const cost = el('div'), preview = el('div', 'lf-guide-box'), message = el('div', 'lf-note-line');
+      message.setAttribute('role', 'status');
+      const save = button('保存图纸', () => write('blueprintSave', b, message, save), 'primary');
+      const retry = button('重新预览', () => update());
+      const footer = el('div', 'lf-form-row');
+      footer.append(save, retry, el('span', 'lf-muted', '无料也能保存，不花钱、不耗精力。'));
+      const tips = el('details', 'lf-help');
+      tips.append(el('summary', null, '配点、品质与制作说明'),
+        el('p', null, '每种材料各一份，按最低一道门槛保底。旧无品质只够普通。高品质实耗提高出好货的机会。底材常售普通、良品，特产按库存次数使用。'),
+        el('p', null, '正餐沿用餐后调和与本味，餐后可重配一次。手作共鸣最高三成，所有增益合并封顶。茶点占用点心槽，香氛不能吃。'),
+        el('p', null, '桌宠在家时自行决定采购和制作，仅用自有款。未满五分钟取消退回材料和垫资，精力不退。成品只供本地自用或收藏。'));
+      function field(title, control) {
+        const label = el('label', 'lf-bp-field', title);
+        control.setAttribute('aria-label', title);
+        label.append(control);
+        return label;
+      }
+      function select(title, list, value, change) {
+        const s = el('select', 'lf-select');
+        for (const [id, label] of list) {
+          const option = el('option', null, label);
+          option.value = id;
+          s.append(option);
+        }
+        s.value = value;
+        s.addEventListener('change', () => { change(s.value); update(); });
+        return field(title, s);
+      }
+      function textInput(key, title, max) {
+        const input = el('input', 'lf-input');
+        input.value = b[key];
+        input.placeholder = `最多 ${max} 字`;
+        input.addEventListener('input', () => { b[key] = input.value; });
+        return field(title, input);
+      }
+      right.append(budget, bar, sliders, cost, textInput('name', '名称', 12), textInput('note', '小记（选填）', 40));
+      cols.append(left, right);
+      frame.append(tabs, tips, cols, preview, message, footer);
+      body.append(frame);
+
+      function resetMaterials() {
+        b.mainMaterial = { itemId: '', minQuality: 'common' };
+        b.subMaterials = [];
+        b.allocations = {};
+        b.portable = book.portableCategories.includes(b.subCategory);
+        delete b.quirk;
+        materials();
+      }
+      function materials() {
+        tabs.innerHTML = '';
+        tabs.append(createSubCapsules([{ id: 'kitchen', label: '私房膳谱' }, { id: 'workshop', label: '自创手作' }], b.track, track => {
+          if (b.track === track || writing) return;
+          b.track = track;
+          b.station = track === 'kitchen' ? 'kitchen' : 'weave';
+          b.subCategory = book.stationCategories[b.station][0];
+          resetMaterials();
+          update();
+        }));
+        left.innerHTML = '';
+        if (b.track === 'workshop') left.append(select('制作工坊', Object.entries(book.stations).filter(([k]) => k !== 'kitchen'), b.station, station => {
+          b.station = station;
+          b.subCategory = book.stationCategories[station][0];
+          resetMaterials();
+        }));
+        left.append(select('品类', book.stationCategories[b.station].map(k => [k, k === 'aroma_drink'
+          ? (b.track === 'kitchen' ? '便携茶点' : '焙香手作') : book.categories[k]]), b.subCategory, cat => {
+          b.subCategory = cat;
+          resetMaterials();
+        }));
+        const needs = [b.mainMaterial, ...b.subMaterials];
+        for (let i = 0; i <= Math.min(needs.length, 2); i++) {
+          const need = needs[i];
+          const choices = book.catalog.filter(m => (i ? m.aux : m.main).includes(b.station)
+            && (!m.categories || m.categories.includes(b.subCategory)) && !needs.some((n, j) => j !== i && n.itemId === m.itemId));
+          if (!i && !need.itemId) need.itemId = choices[0].itemId;
+          const opts = choices.map(m => [m.itemId, `${m.name} · 存${m.qty}${m.city ? ' · ' + m.city : ''}`]);
+          if (i) opts.unshift(['', '不添加']);
+          const line = el('div', 'lf-bp-pair');
+          const title = i ? `辅材 ${i}` : '主材';
+          line.append(select(title, opts, need?.itemId || '', itemId => {
+            if (!itemId) b.subMaterials.splice(i - 1, 1);
+            else if (i) b.subMaterials[i - 1] = { itemId, minQuality: 'common' };
+            else b.mainMaterial = { itemId, minQuality: 'common' };
+            materials();
+          }));
+          if (need) {
+            const m = choices.find(m => m.itemId === need.itemId);
+            line.append(select(title + '最低品质', book.qualities.map(q => [q.id, q.label]), need.minQuality, q => { need.minQuality = q; }));
+            if (m?.goodPrice) line.append(el('span', 'lf-muted', `常驻底材 · 普通 ¥${m.price} / 良品 ¥${m.goodPrice}`));
+          }
+          left.append(line);
+        }
+        left.append(select('工艺垫资', [['plain', '素装 · ¥0'], ['refined', '雅致 · ¥12'], ['giftbox', '精装 · ¥28']], b.craftTier, tier => {
+          b.craftTier = tier;
+          if (b.quirk === 'complex_steps') delete b.quirk;
+        }));
+      }
+
+      let seq = 0, sliderKey = '';
+      const valid = () => isAlive() && frame.isConnected;
+      async function update() {
+        const request = ++seq;
+        retry.hidden = true;
+        save.disabled = true;
+        message.textContent = '核对用料中…';
+        try {
+          const x = await ctx.invoke('blueprintPreview', [JSON.parse(JSON.stringify(b))]);
+          if (request !== seq || !valid()) return;
+          if (!x?.ok) throw new Error(x?.reason || '请重新选择材料。');
+          if (b.quirk && !x.allowed.includes(b.quirk)) {
+            delete b.quirk;
+            return update();
+          }
+          const key = JSON.stringify([x.caps, x.affinity, b.subCategory, b.station]);
+          if (key !== sliderKey) {
+            sliderKey = key;
+            sliders.innerHTML = '';
+            for (const [dim, limit] of Object.entries(x.caps)) {
+              const range = el('input');
+              range.type = 'range'; range.min = '0'; range.max = String(Math.max(limit, b.allocations[dim] || 0));
+              range.value = String(b.allocations[dim] || 0);
+              const title = book.dims[dim];
+              const label = field(title, range);
+              const suffix = x.affinity[dim] === 1.3 ? ' · 共鸣' : x.affinity[dim] > 1 ? ' · 亲和' : '';
+              const amount = el('span', 'lf-muted', `${range.value} / ${limit}${suffix}`);
+              label.append(amount);
+              label.classList.add('lf-bp-scale');
+              range.addEventListener('input', () => {
+                b.allocations[dim] = Number(range.value);
+                amount.textContent = `${range.value} / ${limit}${suffix}`;
+                update();
+              });
+              sliders.append(label);
+            }
+          }
+          cost.innerHTML = '';
+          const labels = {
+            complex_steps: x.kitchen ? '工序繁复 · 升一档，耗精加 2' : '工序繁复 · 耗精加 4',
+            fragile_home: '娇气难带 · 只能居家使用', strong_taste: '浓烈微苦 · 少补 4 点饱腹',
+          };
+          if (x.allowed.length) cost.append(select('可选代价', [['', '沿用普通做法'], ...x.allowed.map(k => [k, labels[k]])], b.quirk || '', q => {
+            if (b.quirk === 'fragile_home') b.portable = true;
+            if (q) b.quirk = q; else delete b.quirk;
+            if (q === 'fragile_home') b.portable = false;
+          }));
+          if (book.portableCategories.includes(b.subCategory)) {
+            const portable = el('input');
+            portable.type = 'checkbox'; portable.checked = b.portable; portable.disabled = b.quirk === 'fragile_home';
+            portable.addEventListener('change', () => { b.portable = portable.checked; update(); });
+            const label = el('label', 'lf-form-row');
+            label.append(portable, el('span', null, '可带出门用'));
+            cost.append(label);
+          }
+          budget.textContent = x.display ? '收藏摆件不占功效槽' : `还剩 ${x.budget - x.used} / ${x.budget} 点`;
+          bar.hidden = x.display; bar.max = x.budget || 1; bar.value = x.used;
+          bar.setAttribute('aria-label', '已用点数');
+          const grade = book.qualities.find(q => q.id === x.grade)?.label;
+          preview.innerHTML = '';
+          preview.append(el('strong', null, x.missing.length ? '缺料 · ' + x.missing.join('、') : '材料齐备'),
+            el('div', null, `按最低门槛保底${grade} · ${x.summary}`),
+            el('div', null, `垫资 ¥${x.fee} · 原料约 ¥${x.materialCost} · 本地估值 ¥${x.fairValue}`),
+            el('div', null, `耗精 ${x.energy} · ${x.minutes} 分钟 · ${x.gate}${x.gateMet ? '' : '（尚未达标）'}`));
+          message.textContent = x.reason;
+          save.disabled = !!x.reason || writing;
+        } catch (e) {
+          if (request !== seq || !valid()) return;
+          message.textContent = e.message || '预览暂不可用，请重试。';
+          retry.hidden = false;
+        }
+      }
+      materials();
+      update();
+      refreshEditor = () => {
+        if (!valid() || writing) return;
+        materials();
+        update();
+      };
+    });
+  }
+
+  return (data) => {
+    const shelfOpen = host.querySelector?.('details')?.open;
+    book = data;
+    host.innerHTML = '';
+    if (!book) {
+      host.append(el('p', 'lf-muted', '图纸尚未同步，请稍后重新打开工坊。'));
+      return;
+    }
+    const note = el('p', 'lf-note-line', status);
+    status = '';
+    note.setAttribute('role', 'status');
+    const add = button('＋ 新建图纸', opener => edit(null, opener), 'primary');
+    add.disabled = book.rows.length >= 6;
+    const top = el('div', 'lf-form-row');
+    top.append(add, el('span', 'lf-muted', book.rows.length === 6 ? '已存满六张。' : '只保存设计，由桌宠在家时自主备料、开工。'));
+    host.append(top, note);
+    if (!book.rows.length) host.append(el('p', 'lf-sec', '还没有自创图纸。画一张草图，桌宠也许会想试一试。'));
+    if (book.pending) host.append(el('p', 'lf-chip good', `制作中 · ${book.pending.name}（第 ${book.pending.version} 版）`));
+    for (const { design: b, estimate: x } of book.rows) {
+      const card = el('div', 'lf-studio-card'), head = el('div', 'lf-form-row'), actions = el('div', 'lf-form-row');
+      const need = book.pending?.id === b.id ? '再做还缺' : '缺料';
+      head.append(el('strong', null, `${x.kitchen ? '🍲' : '🧵'} ${b.name}`),
+        el('span', 'lf-chip ' + (x.missing.length ? 'warn' : 'good'), x.missing.length ? need + ' · ' + x.missing.join('、') : '材料齐备'));
+      const revision = b.id + ':' + b.version;
+      const removing = confirm === revision;
+      const del = button(removing ? '确认删除' : '删除', () => {
+        if (removing) write('blueprintDelete', { id: b.id, version: b.version }, note);
+        else { confirm = revision; accept(book); }
+      }, 'danger');
+      actions.append(el('span', 'lf-sec', removing ? '仅删图纸，已开工与成品不变。' : x.summary),
+        removing ? button('取消', () => { confirm = ''; accept(book); }) : button('编辑', opener => edit(b, opener)), del);
+      card.append(head, el('div', 'lf-muted', `${x.ingredients.map(i => i.label + '余' + i.count).join(' + ')} · 垫资 ¥${x.fee} · 耗精 ${x.energy}${x.gateMet ? '' : ' · 尚需' + x.gate}`), actions);
+      host.append(card);
+    }
+    if (book.made.length) {
+      const shelf = el('details');
+      shelf.open = !!shelfOpen;
+      shelf.append(el('summary', null, `本地成品与收藏（${book.made.length}）`));
+      for (const item of book.made) shelf.append(el('p', 'lf-sec',
+        `【${item.grade}】${item.name} · 第 ${item.version} 版 · ${item.locked ? '已入柜' : '已收好'}${item.bound ? ' · 使用了绑定材料' : ''} · 本地估值 ¥${item.value}｜${item.summary}${item.note ? ' · ' + item.note : ''}`));
+      host.append(shelf);
+    }
+    refreshEditor?.();
+  };
+}
+
 /* ---------------- 通用组件 3：统一抽屉 / 模态阅览弹窗 (ArtifactViewerModal) ---------------- */
 function createViewerModal(hostWrap) {
   const bd = el('div', 'lf-modal-backdrop');
@@ -4387,6 +4683,12 @@ function createViewerModal(hostWrap) {
   return {
     close,
     destroy,
+    openBlueprint(opener, build) {
+      lastOpener = opener;
+      openShell('调配图纸', build);
+      sheet.scrollTop = 0;
+      closeBtn.focus?.();
+    },
     openHelp(topicKey, openerEl) {
       const topic = HELP_TOPICS[topicKey];
       if (!topic) return;
@@ -11129,13 +11431,19 @@ const panels = {
         const wsCard = el('div', 'lf-card');
         const wsHead = el('div', 'lf-mkt-head');
         const wsHeadTitle = el('h3', null, '创意工坊');
-        wsHead.append(wsHeadTitle, el('span', 'lf-chip good', '零额外词元（纯 JSON 数据包）'));
+        const wsHeadInfo = el('span', 'lf-chip good');
+        wsHead.append(wsHeadTitle, wsHeadInfo);
         const wsTopBar = el('div', 'lf-form-row');
         const wsFeedbackLine = el('p', 'lf-sec', '');
         wsFeedbackLine.hidden = true;
         const wsCapsHolder = el('div', null);
         const wsInstalledListBox = el('div', null);
-        wsCard.append(wsHead, wsTopBar, wsFeedbackLine, wsCapsHolder, wsInstalledListBox, wsMarketWrap);
+        const blueprintBox = el('div', 'lf-blueprint');
+        const showBook = createBlueprintBook(ctx, modal, blueprintBox, mountGuard.isActive, blueprints => {
+          if (!mountGuard.isActive()) return;
+          render({ ...lastState, workshop: { ...lastState.workshop, blueprints } });
+        });
+        wsCard.append(wsHead, wsTopBar, wsFeedbackLine, wsCapsHolder, blueprintBox, wsInstalledListBox, wsMarketWrap);
         workshopSec.append(wsCard);
 
         const CAT_LABELS = { characters: '出镜伙伴', outfits: '服饰', scenes: '场景', props: '道具' };
@@ -12134,7 +12442,9 @@ const panels = {
           const enabledCount = externalPacks.filter((p) => p.enabled && p.status !== 'error').length;
           const modDir = st.workshopDir || ws.workshopDir || u2.workshopDir || '本地存档目录的扩展包目录';
 
-          wsHeadTitle.textContent = `创意工坊 · 已启用 ${enabledCount} / 共 ${externalPacks.length} 个风物包 · 个人笔记本 ${(ws.notebook || []).length}/40`;
+          wsHeadTitle.textContent = wsSubTab === 'blueprints' ? '创意工坊 · 自创图纸'
+            : `创意工坊 · 已启用 ${enabledCount} / 共 ${externalPacks.length} 个风物包 · 个人笔记本 ${(ws.notebook || []).length}/40`;
+          wsHeadInfo.textContent = wsSubTab === 'blueprints' ? '本地自用与收藏' : '零额外词元（纯 JSON 数据包）';
           wsTopBar.innerHTML = '';
           const zipInput = document.createElement('input');
           zipInput.type = 'file';
@@ -12206,12 +12516,13 @@ const panels = {
           cpDirBtn.addEventListener('click', () => copyText(modDir).then(() => { if (alive) cpDirBtn.textContent = '已复制路径 ✓'; }));
 
           wsTopBar.append(zipInput, importZipBtn, openDirBtn, cpDirBtn, el('span', 'lf-muted', `目录：${modDir}`));
-          wsFeedbackLine.hidden = !wsFeedback;
+          wsFeedbackLine.hidden = !wsFeedback || wsSubTab === 'blueprints';
           wsFeedbackLine.textContent = wsFeedback;
 
           wsCapsHolder.innerHTML = '';
           wsCapsHolder.append(createSubCapsules([
             { id: 'installed', label: `已装风物包 (${packs.length})` },
+            { id: 'blueprints', label: `自创图纸（${ws.blueprints?.rows.length || 0}/6）` },
             { id: 'market', label: '工坊市场' },
           ], wsSubTab, (next) => {
             wsSubTab = next;
@@ -12239,8 +12550,12 @@ const panels = {
 
           wsInstalledListBox.hidden = wsSubTab !== 'installed';
           wsMarketWrap.hidden = wsSubTab !== 'market';
+          blueprintBox.hidden = wsSubTab !== 'blueprints';
+          wsTopBar.hidden = wsSubTab === 'blueprints';
 
-          if (wsSubTab === 'installed') {
+          if (wsSubTab === 'blueprints') {
+            showBook(ws.blueprints);
+          } else if (wsSubTab === 'installed') {
             wsInstalledListBox.innerHTML = '';
             if (!packs.length) {
               wsInstalledListBox.append(el('p', 'lf-muted', '暂无已挂载的风物包。可通过上方「导入本地 .zip」或切换「工坊市场」一键安装纯 JSON 扩展包（+0 Token）。'));
@@ -12900,8 +13215,13 @@ const panels = {
           }).catch(() => { if (alive) dressMsg.textContent = '刷新失败，请稍后重试。'; });
         };
         pulseExt = bindLiveTicker(ctx, headerSlot, () => lastState, refreshLibrary, {
-          active: () => subTab === 'library' && libSubTab === 'library_rules',
-          sync: fresh => {
+          active: () => (subTab === 'library' && libSubTab === 'library_rules')
+            || (subTab === 'workshop' && wsSubTab === 'blueprints'),
+          sync: (fresh, current) => {
+            if (subTab === 'workshop') {
+              if (fresh.workshop?.blueprints && JSON.stringify(fresh.workshop.blueprints) !== JSON.stringify(current.workshop?.blueprints)) render(fresh);
+              return;
+            }
             if (!fresh.entries || !fresh.imageConfig) return;
             const versions = state => JSON.stringify([state.entries?.map(e => e.version), state.dressingSets, state.imageConfig?.dressing]);
             if (versions(lastState) === versions(fresh)) return;

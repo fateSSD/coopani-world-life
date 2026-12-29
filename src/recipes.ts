@@ -526,6 +526,7 @@ export type PendingCraft = {
 
 export interface PendingMealReward {
   mealBuff?: {
+    profile?: Pick<ActiveMealBuff, 'affinities' | 'flavorFamily'>;
     recipeId: string;
     name: string;
     tier: 'simple' | 'chef' | 'feast';
@@ -812,12 +813,13 @@ export function finishPendingMeal(state: RecipeHostState, pending: PendingMealRe
       state.activeMealBuff ?? null,
       mb.tier,
       endMs,
-      mb.mealAllocation !== undefined,
+      !mb.profile && mb.mealAllocation !== undefined,
     );
     if (!preserve) {
       const created = createActiveMealBuff({
         recipeId: mb.recipeId,
         recipeName: mb.name,
+        profile: mb.profile,
         tier: mb.tier,
         quality: mb.quality,
         ...(mb.cuisineId ? { cuisineId: mb.cuisineId } : {}),
@@ -1008,10 +1010,10 @@ export function finishPendingConsume(
 
 function applyMealBuffPreview(
   state: RecipeHostState,
-  opts: { recipeId: string; name: string; tier: 'simple' | 'chef' | 'feast'; quality: OutputQualityId; cuisineId?: CuisineId; mealAllocation?: Record<MealBuffDimension, number> },
+  opts: NonNullable<PendingMealReward['mealBuff']>,
   nowMs: number,
 ): { ok: boolean; reason?: string; summary: string; preserved: boolean; preservedName?: string; activeMealBuff?: ActiveMealBuff } {
-  const preserve = shouldPreserveExistingMealBuff(state.activeMealBuff ?? null, opts.tier, nowMs, opts.mealAllocation !== undefined);
+  const preserve = shouldPreserveExistingMealBuff(state.activeMealBuff ?? null, opts.tier, nowMs, !opts.profile && opts.mealAllocation !== undefined);
   if (preserve && state.activeMealBuff) {
     const remHours = Math.max(1, Math.round(((state.activeMealBuff.expiresAtMs - nowMs) / 3_600_000) * 10) / 10);
     return {
@@ -1025,6 +1027,7 @@ function applyMealBuffPreview(
   const created = createActiveMealBuff({
     recipeId: opts.recipeId,
     recipeName: opts.name,
+    profile: opts.profile,
     tier: opts.tier,
     quality: opts.quality,
     ...(opts.cuisineId ? { cuisineId: opts.cuisineId } : {}),
@@ -1045,6 +1048,8 @@ function applyMealBuffPreview(
 function buildMealPendingReward(
   state: RecipeHostState,
   opts: {
+    profile?: Pick<ActiveMealBuff, 'affinities' | 'flavorFamily'>;
+    cleanGain?: number;
     recipeKey: string;
     name: string;
     tier: 'simple' | 'chef' | 'feast';
@@ -1083,6 +1088,7 @@ function buildMealPendingReward(
   let mealOverflowNote: string | undefined;
   if (!opts.skipMealBuff) {
     const preview = applyMealBuffPreview(state, {
+      profile: opts.profile,
       recipeId: opts.recipeKey,
       name: opts.name,
       tier: opts.tier,
@@ -1097,6 +1103,7 @@ function buildMealPendingReward(
       preservedMealName = preview.preservedName;
     } else {
       pending.mealBuff = {
+        ...(opts.profile ? { profile: opts.profile } : {}),
         recipeId: opts.recipeKey,
         name: opts.name,
         tier: opts.tier,
@@ -1119,6 +1126,7 @@ function buildMealPendingReward(
     : tier === 'chef'
       ? { cozy: 4, gloom: -6, fatigue: -5 }
       : { cozy: 2, gloom: -3, fatigue: -2 };
+  if (opts.profile) baseDelta.cozy! += Math.sign((opts.cleanGain ?? 2) - 2);
   const tired = before.fatigue >= 65;
   const gloomy = before.gloom >= 55;
   let bouncedEnergyGain = opts.baseEnergyGain;
@@ -1128,9 +1136,11 @@ function buildMealPendingReward(
     const delta: Partial<MoodFacets> = {};
     if (tired) {
       delta.fatigue = -8;
-      const baseE = Math.max(4, Number(opts.baseEnergyGain) || 0);
-      bouncedEnergyGain = Math.round(baseE * 1.4);
-      notes.push('疲惫吃热主菜触发疗愈回弹（精力与状态恢复 ×1.4）');
+      if (!opts.profile) {
+        const baseE = Math.max(4, Number(opts.baseEnergyGain) || 0);
+        bouncedEnergyGain = Math.round(baseE * 1.4);
+        notes.push('疲惫吃热主菜触发疗愈回弹（精力与状态恢复 ×1.4）');
+      }
     }
     if (gloomy) {
       delta.gloom = -8;
@@ -1206,6 +1216,7 @@ function buildMealPendingReward(
     pending.extraEnergyGain = bouncedEnergyGain - opts.baseEnergyGain;
   }
   const foodMoodHealNote = opts.skipMealBuff ? undefined
+    : opts.profile ? `私房热菜舒缓心情，惬意 +${pending.moodFacetsDelta?.cozy ?? 0}，不直接恢复精力`
     : tier === 'feast' ? `大餐抚平坏心情（郁闷-10、疲惫-8、惬意+5、自豪+3${clearedBadMood ? `，并驱散负面情绪「${clearedBadMood}」` : ''}）`
       : tier === 'chef' ? '热菜安抚坏心情（郁闷-6、疲惫-5、惬意+4）'
         : '暖胃舒心（郁闷-3、疲惫-2、惬意+2）';
@@ -2503,6 +2514,8 @@ export function applyEatCookedDish(
   }
 
   // 单 23：热吃成品菜先校验配点合法性（总点/单维上限/整数非负），通过后才扣成品菜与写入正餐状态。
+  if (target.blueprint && opts.atHome === false) return { ok: false, reason: '私房正餐只能在家热吃。' };
+  if (target.blueprint && opts.mealAllocation != null) return { ok: false, reason: '私房正餐按出炉配点热吃，餐后仍可重配一次。' };
   const dishTier: 'simple' | 'chef' | 'feast' = (target.tier === 'feast' || target.tier === 'chef') ? target.tier : 'simple';
   const dishQuality = normalizeMealQuality(target.quality ?? 'common') as OutputQualityId;
   const skipMealBuff = target.skipMealBuff === true;
@@ -2524,6 +2537,8 @@ export function applyEatCookedDish(
     ? null
     : buildMealPendingReward(state, {
       recipeKey: effectRecipeId,
+      profile: target.blueprint?.profile,
+      cleanGain: target.cleanGain,
       name: protectedTarget ? target.name : (matchedDishRecipe?.name ?? target.name),
       tier: dishTier,
       quality: dishQuality,
@@ -3631,6 +3646,7 @@ export function resolveWorkOutputEffect(
   item: Pick<WorkOutputItem, 'jobId' | 'domain' | 'name'> & Partial<WorkOutputItem>,
   customWorkbenches: readonly WorkbenchRecipeDef[] = WORKBENCH_RECIPES,
 ): WorkbenchItemEffect {
+  if (item.blueprint?.effect) return item.blueprint.effect;
   if (item.consumeEffect) {
     const ce = item.consumeEffect;
     const snapBuff = item.shopDrinkSnapshot?.buff;
@@ -4141,7 +4157,7 @@ export function applyUseWorkOutput(
   query: string,
   mode: ItemUseMode,
   now: Date,
-  opts: { inTrip?: boolean; customWorkbench?: readonly WorkbenchRecipeDef[]; owner?: string; isUseNow?: boolean } = {},
+  opts: { inTrip?: boolean; strictHome?: boolean; customWorkbench?: readonly WorkbenchRecipeDef[]; owner?: string; isUseNow?: boolean } = {},
 ): {
   ok: boolean;
   reason?: string;
@@ -4160,7 +4176,12 @@ export function applyUseWorkOutput(
     && !w.lockedInCabinet
     && (!q || w.id.toLowerCase() === q || w.jobId.toLowerCase() === q || w.name.toLowerCase().includes(q))
   );
-  const wo = list.find(match);
+  const hits = list.filter(match);
+  const exact = hits.find(w => w.id.toLowerCase() === q || w.jobId.toLowerCase() === q);
+  if (!exact && hits.length > 1 && hits.some(w => w.blueprint)) {
+    return { ok: false, mode, reason: '有多件匹配的自创作品，请用完整成品编号。' };
+  }
+  const wo = exact ?? hits[0];
   if (!wo) {
     return {
       ok: false,
@@ -4172,6 +4193,9 @@ export function applyUseWorkOutput(
   }
 
   const eff = resolveWorkOutputEffect(wo, opts.customWorkbench);
+  if (wo.blueprint?.design.subCategory === 'display_piece' && mode !== 'cabinet') {
+    return { ok: false, mode, reason: '陈列摆件只供收藏，精品或臻品可入荣誉展示柜。' };
+  }
 
   if (mode === 'cabinet') {
     if (opts.inTrip) {
@@ -4242,7 +4266,7 @@ export function applyUseWorkOutput(
         id: cabEntry.id,
         kind: 'work_output',
         title: `【${wo.qualityLabel}】${wo.name}`,
-        note: `${wo.jobName}入柜典藏（基线+1）`,
+        note: wo.blueprint?.design.note || `${wo.jobName}入柜典藏（基线+1）`,
       });
     } else {
       wo.lockedInCabinet = true;
@@ -4250,7 +4274,7 @@ export function applyUseWorkOutput(
         id: wo.id,
         kind: 'work_output',
         title: `【${wo.qualityLabel}】${wo.name}`,
-        note: `${wo.jobName}入柜典藏（基线+1）`,
+        note: wo.blueprint?.design.note || `${wo.jobName}入柜典藏（基线+1）`,
       });
     }
     pushMemory(state, `把【${wo.qualityLabel}】「${wo.name}」放进客厅荣誉展示柜，日常心情基线又稳了一格。`, now);
@@ -4263,11 +4287,12 @@ export function applyUseWorkOutput(
     };
   }
 
-  if (opts.inTrip && !eff.portable) {
+  if ((opts.inTrip || wo.blueprint && opts.strictHome === false) && !eff.portable) {
     return {
       ok: false,
       mode,
-      reason: `「${wo.name}」未带便携标记（portable: false），旅途在途仅能享用自带的便携成品。`,
+      reason: wo.blueprint ? `「${wo.name}」仅限回家后使用。`
+        : `「${wo.name}」未带便携标记（portable: false），旅途在途仅能享用自带的便携成品。`,
     };
   }
 

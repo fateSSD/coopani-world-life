@@ -221,6 +221,7 @@ export function formatMainMealBuffSummary(meal: ActiveMealBuff, modifiers?: Reco
 }
 
 export function createActiveMealBuff(opts: {
+  profile?: Pick<ActiveMealBuff, 'affinities' | 'flavorFamily'>;
   recipeId: string;
   recipeName: string;
   tier: MealTier | 'simple' | 'chef' | 'feast';
@@ -255,7 +256,7 @@ export function createActiveMealBuff(opts: {
   } else {
     allocations = buildDefaultMealAllocation(entry.totalPoints, preset);
   }
-  const affinities = [...new Set(preset.affinities)] as MealBuffDimension[];
+  const affinities = [...new Set(opts.profile?.affinities ?? preset.affinities)] as MealBuffDimension[];
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
   const meal: ActiveMealBuff = {
     mealInstanceId: opts.mealInstanceId || `meal-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -269,7 +270,7 @@ export function createActiveMealBuff(opts: {
     startedAtMs: nowMs,
     expiresAtMs: nowMs + entry.durationHours * 3_600_000,
     reallocUsedCount: 0,
-    flavorFamily: preset.flavorFamily,
+    flavorFamily: opts.profile?.flavorFamily ?? preset.flavorFamily,
     presetId: preset.id,
     ...(preset.id !== 'homestyle_local' ? { cuisineId: preset.id } : {}),
   };

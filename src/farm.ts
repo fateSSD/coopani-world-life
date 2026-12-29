@@ -540,6 +540,8 @@ export interface FarmState {
 }
 
 export interface PantryItem {
+  /** 旧存档宽松修复过的异常批次，不可当作无品质原料投进图纸。 */
+  unverifiedBatch?: boolean;
   id: string;
   itemId?: string;
   kind?: IngredientKind;
@@ -722,6 +724,7 @@ export function rollProduceQuality(opts: {
 }
 
 export interface CookedDishItem {
+  blueprint?: import('./blueprints.ts').BlueprintSnapshot;
   id: string;
   recipeId: string;
   name: string;
@@ -1116,7 +1119,10 @@ export function normPantry(raw: unknown): PantryItem[] {
       ? o.origin
       : 'market';
     const qOk = isOutputQualityId(o.quality);
+    const unverified = o.unverifiedBatch || !Number.isSafeInteger(o.qty) || (o.quality !== undefined && !qOk)
+      || (o.kind !== undefined && o.kind !== kind) || (o.id !== undefined && (typeof o.id !== 'string' || !o.id.trim()));
     out.push({
+      ...(unverified ? { unverifiedBatch: true } : {}),
       id: typeof o.id === 'string' && o.id ? o.id : `pan-${out.length + 1}`,
       itemId: typeof o.itemId === 'string' && o.itemId ? o.itemId : inferred.itemId,
       kind,
@@ -1134,7 +1140,7 @@ export function normPantry(raw: unknown): PantryItem[] {
   return out;
 }
 
-export function normCookedDishes(raw: unknown): CookedDishItem[] {
+export function normCookedDishes(raw: unknown, restore?: typeof import('./blueprints.ts').restoreBlueprint): CookedDishItem[] {
   if (!Array.isArray(raw)) return [];
   const out: CookedDishItem[] = [];
   for (const x of raw) {
@@ -1149,6 +1155,8 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
     if (!name || !recipeId || qty <= 0) continue;
     const tier: 'simple' | 'chef' | 'feast' = o.tier === 'feast' ? 'feast' : (o.tier === 'chef' ? 'chef' : 'simple');
     const quality = o.quality && ['common', 'good', 'fine', 'exquisite'].includes(o.quality) ? o.quality : undefined;
+    const blueprint = restore?.(o.blueprint, quality, true);
+    if ((o.blueprint || recipeId.startsWith('bp:')) && (!blueprint || !recipeId.startsWith('bp:') || o.qty !== 1 || blueprint.design.name !== name)) continue;
     const foodGain = typeof o.foodGain === 'number' && Number.isFinite(o.foodGain) && o.foodGain >= 0
       ? o.foodGain : 35;
     const funGain = typeof o.funGain === 'number' && Number.isFinite(o.funGain) && o.funGain >= 0
@@ -1183,6 +1191,8 @@ export function normCookedDishes(raw: unknown): CookedDishItem[] {
       ...(typeof o.orderId === 'string' && o.orderId.trim() ? { orderId: o.orderId.trim().slice(0, 120) } : {}),
       ...(o.source === 'shop' || o.source === 'stall' || o.source === 'market' || o.source === 'cook' ? { source: o.source } : {}),
       ...(typeof o.owner === 'string' && o.owner ? { owner: o.owner.slice(0, 160) } : {}),
+      ...(blueprint ? { blueprint, ...blueprint.meal!, nonResellable: true, customRecipe: true, energyGain: 0,
+        mealAllocation: blueprint.design.allocations as Record<MealBuffDimension, number>, skipMealBuff: false } : {}),
     });
   }
   return out;
@@ -1256,6 +1266,8 @@ export function addCookedDish(
  */
 export function addSpecialtyItem<T extends {
   id?: string;
+  unverifiedBatch?: boolean;
+  lockedInCabinet?: boolean;
   catalogId?: string;
   name: string;
   city: string;
@@ -1290,6 +1302,7 @@ export function addSpecialtyItem<T extends {
   };
   const hit = list.find((x) =>
     !x.lockedInCabinet
+    && !!x.unverifiedBatch === !!item.unverifiedBatch
     && normCatalog(x) === resolvedCatalogId
     && Boolean(x.nonResellable) === Boolean(item.nonResellable)
     && (x.tripId ?? '') === (item.tripId ?? '')
@@ -1735,7 +1748,8 @@ export function addPantryItem(
   const kind = item.kind || inferred.kind;
   const unitCost = Math.max(0, Math.round(item.unitCost));
   const hit = pantry.find((x) =>
-    (x.itemId || inferIngredientId(x.name).itemId) === itemId
+    !!x.unverifiedBatch === !!item.unverifiedBatch
+    && (x.itemId || inferIngredientId(x.name).itemId) === itemId
     && x.name === item.name
     && x.origin === item.origin
     && (x.fromSeller || '') === (item.fromSeller || '')

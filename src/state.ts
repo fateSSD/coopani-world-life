@@ -35,6 +35,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mk
 import { dirname, join } from 'node:path';
 import { isChuxiStayUpWindow, localMomentFromMs } from './festivals.ts';
 import { normWhale } from './whale.ts';
+import { normBlueprints, refundBlueprint, restoreBlueprint, type Blueprint } from './blueprints.ts';
 import type { AdTargetKind, AdTier, ConsignmentStall } from './street-ads.ts';
 import { skyFromExternal, type ExternalWeatherOverride, type WeatherSky } from './config.ts';
 import { type JobDef, findJob, mergeJobList, defaultJob, certEffectiveQuote, certOf, certPrepScore, checkCertRequirement, CERTS, normalizeCityName, jobAllowedAt } from './jobs.ts';
@@ -1193,6 +1194,7 @@ export interface LifeState {
   hubTownName?: string;
   /** 本地创意工坊城市包当前居住城 ID（停用或删包时自动平滑迁回兰州）。 */
   workshopTownId?: string;
+  customBlueprints?: Blueprint[];
   /** Hub v1 模式最近一次入册签名 `${hubUrl}|${townId}|${day}`。 */
   hubJoinedKey?: string;
   /** 菜园土地与种植槽状态（自带随住处升级 + 城郊租地）。 */
@@ -1390,6 +1392,7 @@ export interface LifeState {
 }
 
 export interface SpecialtyBagItem {
+  unverifiedBatch?: boolean;
   /** 单 22：实例/批次唯一键（不再等同目录 ID；合堆与否见五元组）。 */
   id: string;
   /** 单 22：稳定目录 ID（CITY_SPECIALTIES 的 526 条 id，如 jp_fukuoka_souv_1）；老存档缺省时按名回退推导。 */
@@ -2053,6 +2056,9 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       : 'common';
     if (!jobId || !name) continue;
     const meta = OUTPUT_QUALITY_META[quality];
+    const blueprint = restoreBlueprint(o.blueprint, quality, false);
+    if ((o.blueprint || jobId.startsWith('bp:')) && (!blueprint || !jobId.startsWith('bp:') || o.quality !== quality
+      || o.count !== 1 || blueprint.design.name !== name)) continue;
     const consumeRaw = o.consumeEffect && typeof o.consumeEffect === 'object' && !Array.isArray(o.consumeEffect)
       ? (o.consumeEffect as Record<string, unknown>) : null;
     let consumeEffect: WorkOutputItem['consumeEffect'];
@@ -2088,6 +2094,7 @@ export function normWorkOutputs(raw: unknown): WorkOutputItem[] {
       ...(snap && snap.kind === 'drink' ? { shopDrinkSnapshot: snap } : {}),
       ...(consumeEffect ? { consumeEffect } : {}),
       ...(source ? { source } : {}),
+      ...(blueprint ? { blueprint, nonResellable: true, customRecipe: true } : {}),
       ...(typeof o.owner === 'string' && o.owner ? { owner: o.owner.slice(0, 160) } : {}),
     });
   }
@@ -2522,6 +2529,7 @@ export function freshState(now: Date = new Date()): LifeState {
     hubTownId: '',
     hubTownName: '',
     workshopTownId: '',
+    customBlueprints: [],
     hubJoinedKey: '',
     farm: freshFarm(),
     ranch: freshRanch(),
@@ -3279,13 +3287,14 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     hubTownId: typeof s.hubTownId === 'string' ? s.hubTownId.trim() : '',
     hubTownName: typeof s.hubTownName === 'string' ? s.hubTownName.trim() : '',
     workshopTownId: typeof s.workshopTownId === 'string' ? s.workshopTownId.trim() : '',
+    customBlueprints: normBlueprints(s.customBlueprints),
     hubJoinedKey: typeof s.hubJoinedKey === 'string' ? s.hubJoinedKey.trim() : '',
     farm: normFarm(s.farm),
     ranch: normRanch(s.ranch),
     farmHelper: normFarmHelper(s.farmHelper),
     pantry: normPantry(s.pantry),
     recentHarvests: normRecentHarvests(s.recentHarvests),
-    cookedDishes: normCookedDishes(s.cookedDishes),
+    cookedDishes: normCookedDishes(s.cookedDishes, restoreBlueprint),
     stallRecords: normStallRecords(s.stallRecords, now.getTime()),
     stallBooth: normStallBooth(s.stallBooth, now.getTime()),
     settledDeals: normSettledDeals(s.settledDeals),
@@ -3381,7 +3390,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       };
     })(),
     specialties: arr<unknown>(s.specialties)
-      .map((x) => {
+      .map((x): SpecialtyBagItem | null => {
         const o = x as Partial<SpecialtyBagItem> | null;
         if (!o || typeof o !== 'object' || typeof o.id !== 'string' || typeof o.name !== 'string') return null;
         const charges = Math.round(Number(o.charges) || 0);
@@ -3395,12 +3404,15 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
           ? o.catalogId.trim()
           : resolveCatalogId({ id: o.id, name: o.name, city });
         const catalogDef = CITY_SPECIALTIES.find((x) => x.id === catalogId);
+        const unverified = o.unverifiedBatch || !Number.isSafeInteger(o.charges) || (cat !== undefined && cat !== validCat)
+          || 'quality' in o || 'qty' in o;
         const stallCat = o.stallCategory === 'craft' || o.stallCategory === 'writing' || o.stallCategory === 'photo'
           ? o.stallCategory
           : (catalogDef?.category === 'souvenir' ? catalogDef.stallCategory : undefined);
         return {
           id: o.id,
           catalogId,
+          ...(unverified ? { unverifiedBatch: true } : {}),
           name: o.name,
           city,
           category: validCat,
@@ -3408,7 +3420,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
           ...(o.nonResellable === true ? { nonResellable: true } : {}),
           ...(typeof o.tripId === 'string' && o.tripId ? { tripId: o.tripId } : {}),
           ...(typeof o.giftedPhotoId === 'string' && o.giftedPhotoId ? { giftedPhotoId: o.giftedPhotoId } : {}),
-          ...(stallCat ? { stallCategory: stallCat } : {}),
+          ...(stallCat === 'craft' || stallCat === 'writing' || stallCat === 'photo' ? { stallCategory: stallCat } : {}),
           ...(o.lockedInCabinet === true ? { lockedInCabinet: true } : {}),
         };
       })
@@ -3601,7 +3613,7 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
     const titleName = String(e.title ?? '').replace(/^【[^】]*】/, '').trim();
     let w = st.workOutputs.find((x) => x.id === ref && !referencedWork.has(x.id));
     if (!w) {
-      const cands = st.workOutputs.filter((x) => !referencedWork.has(x.id)
+      const cands = st.workOutputs.filter((x) => !x.blueprint && !referencedWork.has(x.id)
         && (x.name === titleName || (e.catalogId ? x.jobId === e.catalogId : false)));
       if (cands.length === 1) w = cands[0];
     }
@@ -3774,7 +3786,7 @@ function normPendingCraft(p: PendingCraft | undefined, id: string | undefined): 
     };
   }
   if (id === 'cook' && p.kind === 'cooked_dish') {
-    const [item] = normCookedDishes([p.cookedDish]);
+    const [item] = normCookedDishes([p.cookedDish], restoreBlueprint);
     if (!item) return;
     const { id: _id, ...cookedDish } = item;
     return {
@@ -3846,7 +3858,12 @@ function normPendingMeal(raw: unknown): PendingMealReward | undefined {
         const v = validateMealAllocation(mb.mealAllocation, total);
         if (v.ok) mealAllocation = v.allocations;
       }
+      const profile = mb.profile as NonNullable<PendingMealReward['mealBuff']>['profile'];
+      const validProfile = mb.recipeId.startsWith('bp:') && Array.isArray(profile?.affinities)
+        && profile.affinities.length <= 2 && profile.affinities.every(d => MEAL_DIMENSIONS.includes(d))
+        && ['wok_hearty', 'nourishing_stew', 'artisan_feast'].includes(profile.flavorFamily ?? '');
       out.mealBuff = {
+        ...(validProfile ? { profile } : {}),
         recipeId: mb.recipeId,
         name: mb.name,
         tier,
@@ -4596,7 +4613,7 @@ export function applyVisitNeighbor(
   if (!giftName && giftQ) {
     // 优先从成品菜格 → 城市特产背包 → 储物篮找 1 份伴手礼
     state.cookedDishes = state.cookedDishes ?? [];
-    const dishHit = state.cookedDishes.find((d) => d.qty > 0 && (d.name === giftQ || d.name.includes(giftQ) || giftQ.includes(d.name)));
+    const dishHit = state.cookedDishes.find((d) => !d.blueprint && d.qty > 0 && (d.name === giftQ || d.name.includes(giftQ) || giftQ.includes(d.name)));
     if (dishHit) {
       dishHit.qty -= 1;
       giftName = dishHit.name;
@@ -4609,16 +4626,16 @@ export function applyVisitNeighbor(
         giftName = specHit.name;
         state.specialties = state.specialties.filter((sp) => sp.charges > 0);
       } else {
-        const panHit = state.pantry.find((p) => p.qty > 0 && (p.name === giftQ || p.name.includes(giftQ) || giftQ.includes(p.name)));
+        const panHit = state.pantry.find((p) => p.qty > 0 && !p.itemId?.startsWith('mat_') && (p.name === giftQ || p.name.includes(giftQ) || giftQ.includes(p.name)));
         if (panHit) {
           panHit.qty -= 1;
           giftName = panHit.name;
           state.pantry = state.pantry.filter((p) => p.qty > 0);
         } else {
           const avail = [
-            ...state.cookedDishes.filter((d) => d.qty > 0).map((d) => d.name),
+            ...state.cookedDishes.filter((d) => d.qty > 0 && !d.blueprint).map((d) => d.name),
             ...state.specialties.filter((sp) => sp.charges > 0).map((sp) => sp.name),
-            ...state.pantry.filter((p) => p.qty > 0).map((p) => p.name),
+            ...state.pantry.filter((p) => p.qty > 0 && !p.itemId?.startsWith('mat_')).map((p) => p.name),
           ].slice(0, 8);
           return {
             ok: false,
@@ -4723,7 +4740,7 @@ function compensateLegacyStallStock(
   const name = String(rec?.item ?? '').trim();
   if (!name || qty <= 0) return { merged: 0, refunded: 0, refundedQty: 0, summary: '' };
 
-  const wo = (state.workOutputs ?? []).find((x) => x.name === name);
+  const wo = (state.workOutputs ?? []).find((x) => x.name === name && !x.blueprint);
   if (wo) {
     for (let k = 0; k < qty; k++) {
       addWorkOutput(state.workOutputs, {
@@ -4741,7 +4758,7 @@ function compensateLegacyStallStock(
     return { merged: qty, refunded: 0, refundedQty: 0, summary: `作品仓「${name}」×${qty}（按名称并回）` };
   }
 
-  const dish = (state.cookedDishes ?? []).find((x) => x.name === name);
+  const dish = (state.cookedDishes ?? []).find((x) => x.name === name && !x.blueprint);
   if (dish) {
     dish.qty += qty;
     return { merged: qty, refunded: 0, refundedQty: 0, summary: `成品菜「${name}」×${qty}（按名称并回）` };
@@ -7974,8 +7991,10 @@ export function applyAct(
     } else if (cur.pendingCraft) {
       const p = cur.pendingCraft;
       if (now.getTime() - Date.parse(cur.from) < 5 * 60_000) {
-        for (const item of p.refundItems ?? []) addPantryItem(state.pantry, item);
-        craftRefunded = p.refundCash ?? 0;
+        const snap = (p.kind === 'work_output' ? p.workOutput : p.cookedDish).blueprint;
+        if (snap) refundBlueprint(state, snap);
+        else for (const item of p.refundItems ?? []) addPantryItem(state.pantry, item);
+        craftRefunded = snap?.fee ?? p.refundCash ?? 0;
         if (craftRefunded > 0) creditWallet(state, craftRefunded, 'own');
         interruptionNote = `开工未满 5 分钟，原料与垫资 ${craftRefunded} 元已退还，启动精力不退，成品未入仓。`;
       } else {
@@ -10140,7 +10159,7 @@ function placeWorkOutput(
     kind: 'work_output',
     sourceId: locked.id,
     title: `【${locked.qualityLabel}】${locked.name}`,
-    note: area === 'neighbor' ? `购自「${locked.makerName}」珍藏` : `${locked.jobName}入柜典藏`,
+    note: area === 'neighbor' ? `购自「${locked.makerName}」珍藏` : locked.blueprint?.design.note || `${locked.jobName}入柜典藏`,
     quality: locked.quality === 'exquisite' ? 'exquisite' : 'fine',
     craftTier: resolveWorkCraftTier({ jobId: locked.jobId, name: locked.name }, customWorkbench),
     placedAtMs: nowMs,
@@ -10314,7 +10333,12 @@ export function applyCabinetPlace(
   }
   if (/^souvenir:/i.test(q)) return placeSouvenir(state, area, list, q.slice(9).trim(), nowMs);
   const wos = (state.workOutputs ?? []).filter((w) => w.count > 0 && !w.lockedInCabinet && !w.archived);
-  let wo = wos.find((w) => w.id === q) ?? wos.find((w) => w.name === q);
+  const names = wos.filter(w => w.name === q);
+  let wo = wos.find((w) => w.id === q || w.jobId === q && w.blueprint);
+  if (!wo && names.length > 1 && names.some(w => w.blueprint)) {
+    return { ok: false, errorCode: 'AMBIGUOUS_ITEM', reason: '有同名自创作品，请用完整成品编号入柜。' };
+  }
+  wo ??= names[0];
   if (!wo) {
     const byJob = wos.filter((w) => w.jobId === q);
     if (byJob.length > 1) {

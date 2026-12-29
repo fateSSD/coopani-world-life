@@ -1609,7 +1609,9 @@ export function applyCoopTicket(
           if (businessResult.ok === false) {
             // already decided ambiguous
           } else if (!picked) businessResult = { ok: false, reason: '成品菜格里找不到要分享的这道菜。', code: 'COOP_DISH_NOT_FOUND', rollback: true };
-          else if (picked.recipeId === 'fest_whole_fish_surplus' || /^coop_dish_/.test(picked.id)) {
+          else if (picked.blueprint) {
+            businessResult = { ok: false, reason: '自创图纸成品仅供本地自用，不能拼桌。', code: 'COOP_DISH_NOT_SHAREABLE', rollback: true };
+          } else if (picked.recipeId === 'fest_whole_fish_surplus' || /^coop_dish_/.test(picked.id)) {
             businessResult = { ok: false, reason: '整鱼留余/拼桌菜不可拆份分享。', code: 'COOP_DISH_NOT_SHAREABLE', rollback: true };
           } else {
             const clone = cloneAndSplitOne(dishes as any[], idx, 'qty');

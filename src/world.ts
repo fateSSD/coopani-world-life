@@ -185,6 +185,7 @@ import {
   type PaidAdTier,
 } from './street-ads.ts';
 import { addCookedDishEntry, cookedDishStackKey, pantryCountByIds, pendingCraftRefusal, validateIngredientChoicesForRecipe, validateRawIngredientChoices, type CookedDishItem } from './farm.ts';
+import { blueprintHint, blueprintPanel, blueprintPreview, blueprintRequest, executeBlueprint, manageBlueprint } from './blueprints.ts';
 import type { HelperYieldBonuses, PendingErrandRequest } from './ranch.ts';
 import { CERTS, JOBS, certEffectiveQuote, certOf, certPrepScore, jobAllowedAt, findJob, isAviationJob, partitionAndSortJobs, formatJobEligibilityList } from './jobs.ts';
 import {
@@ -15207,7 +15208,7 @@ export class LifeWorld implements World {
     return activeList.map((t) => ({
       ...t,
       handler: async (args) => this.withSpendProvenance(async () => {
-        const buying = t.name === 'life_buy';
+        const buying = t.name === 'life_buy' || t.name === 'life_cook' && blueprintRequest(args)?.kind === 'material';
         if (buying && this.purchaseBusy) return { text: '上一笔购买尚未完成，请稍后再试。' };
         if (buying) this.purchaseBusy = true;
         let out;
@@ -15307,9 +15308,9 @@ export class LifeWorld implements World {
           }
           lines.push(`本城常驻街坊：${localNeighbors.map((n) => `${n.name}（${n.street} · ${n.blurb}）`).join('；')}。`);
           const gifts = [
-            ...(this.state.cookedDishes ?? []).filter((d) => d.qty > 0).map((d) => `${d.name}×${d.qty}`),
-            ...this.styleRankSpecialties((this.state.specialties ?? []).filter((sp) => sp.charges > 0)).map((sp) => `${sp.name}×${sp.charges}`),
-            ...this.state.pantry.filter((p) => p.qty > 0).map((p) => `${p.name}×${p.qty}`),
+            ...(this.state.cookedDishes ?? []).filter((d) => d.qty > 0 && !d.blueprint).map((d) => `${d.name}×${d.qty}`),
+            ...this.styleRankSpecialties((this.state.specialties ?? []).filter((sp) => sp.charges > 0 && !sp.lockedInCabinet)).map((sp) => `${sp.name}×${sp.charges}`),
+            ...this.state.pantry.filter((p) => p.qty > 0 && !p.itemId?.startsWith('mat_')).map((p) => `${p.name}×${p.qty}`),
           ].slice(0, 10);
           lines.push(gifts.length ? `手头可带上门的伴手礼：${gifts.join('、')}。` : '手头暂无可带伴手礼，直接空手去串门也没问题。');
           return { text: lines.join('\n') };
@@ -18491,6 +18492,22 @@ export class LifeWorld implements World {
             return { ok: false, text: '所选成品菜批次与货源不符，请刷新小店后重新选择或另开货位。未扣货或备料。' };
           }
           const refusal = pendingCraftRefusal(this.state, itemName);
+          // 拦住仅有本地自创成品时按名称触发的现制兜底。普通同名库存和明确选择的既有配方照旧。
+          if (itemKind === 'craft' || itemKind === 'drink' || itemKind === 'main_meal') {
+            const goods = [...this.state.cookedDishes, ...this.state.workOutputs];
+            const localId = goods.some(it => it.blueprint && (it.id === params.workOutputId || it.id === itemName
+              || ('jobId' in it ? it.jobId : it.recipeId) === itemName));
+            const localName = goods.some(it => it.blueprint && it.name === itemName);
+            const ordinary = itemKind === 'main_meal'
+              ? this.state.cookedDishes.some(d => d.name === itemName && !d.nonResellable && d.qty > 0)
+              : this.state.workOutputs.some(w => (params.workOutputId ? w.id === params.workOutputId : w.name === itemName)
+                && w.count > 0 && !w.nonResellable && !w.lockedInCabinet);
+            const knownRecipe = params.sourceMode === 'recipe' && (itemKind === 'main_meal'
+              ? findExactRecipe(itemName, shopDishes) : findExactWorkbenchRecipe(itemName, mergedWb));
+            if (localId || localName && !ordinary && !knownRecipe && source !== false) {
+              return { ok: false, text: '自创图纸成品仅限本地自用或收藏，不能补货。' };
+            }
+          }
           if (itemKind === 'craft') {
             const availPool = (this.state.workOutputs ?? []).filter((w) =>
               !w.lockedInCabinet && !w.nonResellable && w.count > 0,
@@ -24719,6 +24736,32 @@ export class LifeWorld implements World {
       tags: ['write'],
       handler: async (args: any) => {
         const now = this.now();
+        const request = blueprintRequest(args);
+        if (request) {
+          const generation = this.stateGeneration;
+          if (request.kind === 'menu') {
+            await this.settleBeforeTool(now);
+            return { text: blueprintHint(this.state, true) };
+          }
+          if (request.kind === 'invalid') return { text: '请按下厨菜单中的图纸编号和版本单独开工，或选购一份底材。' };
+          const result = await this.runStateMutation(now, { settle: true, expectedGeneration: generation }, draft => {
+            const at = this.now();
+            if (!this.isStrictlyAtHome(readJourney(this.opts.dataDir, at))) return { ok: false, text: '请回家后再备料或开工。' };
+            if (Boolean(draft.activity) || isBusy(draft, at) || activeSickCondition(draft, at)) return { ok: false, text: '等醒着、有空且静养结束后再备料或开工。' };
+            let spendKey: string | undefined;
+            const r = executeBlueprint(draft, request, at, (amount, opKey) => {
+              const guard = this.guardAutonomousSpend(amount, at, 'workbench', { opKey });
+              if (!guard.ok) return guard.reason;
+              if (guard.idle) {
+                guard.commit(draft);
+                spendKey = opKey;
+              }
+            }, { roll: this.opts.rnd?.(), luck: Number(this.currentTownBuffs().quality_luck_bonus) || 0, extraFurniture: this.getWorkshopCatalog().furniture });
+            if (r.ok && spendKey && draft.activity) draft.activity.curiositySpendKey = spendKey;
+            return r;
+          });
+          return { text: result.text ?? '备料或开工未完成，请重新查看图纸。' };
+        }
         await this.settleBeforeTool(now);
         const generation = this.stateGeneration;
         const cleared = () => ({ text: '生活档案刚刚被清理，这次下厨操作已停止。' });
@@ -24857,7 +24900,7 @@ export class LifeWorld implements World {
           const wbReady = evaluateAllWorkbenchRecipes(this.state, merged.workbenches).filter((w) => w.canCraft);
           const panTxt = _pantryQualityText();
           const dishTxt = (this.state.cookedDishes ?? []).length
-            ? (this.state.cookedDishes ?? []).map((d) => `${d.name}×${d.qty}`).join('、')
+            ? (this.state.cookedDishes ?? []).map((d) => `${d.name}×${d.qty}${d.blueprint ? `〔私房·仅自用，id:${d.recipeId}〕` : ''}`).join('、')
             : '暂无';
           const tierLabel = (t: string) => (t === 'feast' ? '宴席硬菜·大餐抚平坏心情' : t === 'chef' ? '厨师招牌·热菜安抚坏心情' : '家常主菜');
           const readyStr = ready.length
@@ -24890,7 +24933,8 @@ export class LifeWorld implements World {
               + (lockedReady.length ? `\n材料齐但缺厨师资质：${lockedReady.map((e) => `${e.recipe.name}(${e.lockReason})`).join('、')}。` : '')
               + wbStr
               + (lackPreview ? `\n已解锁但缺料示例：${lackPreview}。` : '')
-              + festPreviewStr,
+              + festPreviewStr + (this.isStrictlyAtHome(this.journey) && this.state.customBlueprints?.length
+                ? '\n' + blueprintHint(this.state) + '。用 life_cook(action="menu",recipe="自创图纸") 查看工艺、库存与备料方法。' : ''),
           };
         }
 
@@ -28002,6 +28046,7 @@ export class LifeWorld implements World {
             this.journey = j;
             const r = applyUseWorkOutput(draft, itemQuery, mode as ItemUseMode, now, {
               inTrip: this.inJourneyTrip(j),
+              strictHome: this.isStrictlyAtHome(j),
               customWorkbench: merged.workbenches,
               owner,
             });
@@ -28040,7 +28085,7 @@ export class LifeWorld implements World {
             const itemLines = items.length
               ? items.map((w) => {
                 const eff = previewEffect(resolveWorkOutputEffect(w, merged.workbenches), w.quality);
-                return `- ${w.name}（id:${w.id} · 【${w.qualityLabel}】×${w.count} · 估¥${w.value}）：${formatEffectSummary(eff)}`;
+                return `- ${w.name}（id:${w.id} · 【${w.qualityLabel}】×${w.count} · 估¥${w.value}）：${w.blueprint ? `仅本地 · ${w.blueprint.summary}〔小记仅供阅读：${w.blueprint.design.note || '无'}〕` : formatEffectSummary(eff)}`;
               }).join('\n')
               : '作品仓暂无闲置成品（可用 life_cook(action="workbench") 或接商业/艺术工作产出）。';
             const decor = this.state.homeDecor;
@@ -28086,7 +28131,7 @@ export class LifeWorld implements World {
     if (this.state.lastFeatureGuideVer === VERSION || this.lastFeatureGuidePushedVer === VERSION) return;
     const host = this.host;
     if (!host || typeof host.pushDeferred !== 'function') return;
-    const guideText = '【模拟鱼生上新速览】已上线：①全年23节庆与14天备料预告（life_cook 下厨）；②成都/广州等五城邦迁居（life_move）；③异步邻里聚会（life_social 设 kind="party"）；④艺术三系共享日租过渡与自有器材+8%（life_work）及艺文考证五折奖学金（life_growth）。';
+    const guideText = '【模拟鱼生上新速览】换装间可选图搭配留影。创意工坊可存自创图纸与私房膳谱，在家按需备料制作（life_cook）。还有节庆备料、五城迁居（life_move）、邻里聚会（life_social）、艺术日租（life_work）与考证奖学金（life_growth）。';
     const generation = this.stateGeneration;
     this.lastFeatureGuidePushedVer = VERSION;
     try {
@@ -28350,6 +28395,7 @@ export class LifeWorld implements World {
       ].join('　·　'),
       'life.bulletin': (() => {
         const parts: string[] = [];
+        if (strictHomeNow && this.state.customBlueprints?.length) parts.push(blueprintHint(this.state));
         if (this.townBulletin.length) parts.push(this.townBulletin.slice(0, 3).join('；'));
         if (this.isHubMode()) {
           const counts = this.marketDiscoveryCounts(now);
@@ -29397,6 +29443,12 @@ export class LifeWorld implements World {
 
     if (panelNorm === 'extensions') {
       const raw = (Array.isArray(args) ? args[0] : args) as any;
+      if (method === 'blueprintPreview') return blueprintPreview(this.state, raw);
+      if (method === 'blueprintSave' || method === 'blueprintDelete') {
+        const res = await this.runStateMutation(now, { expectedGeneration: this.stateGeneration },
+          draft => manageBlueprint(draft, raw, method === 'blueprintDelete'));
+        return { ...res, blueprints: blueprintPanel(this.state) };
+      }
       if (method === 'setRhythmMode') {
         const desiredMode = String(raw?.mode ?? '').trim();
         const modeOk = ['off', 'random_rhythm', 'fixed_rhythm', 'self_rhythm'].includes(desiredMode);
@@ -29428,6 +29480,7 @@ export class LifeWorld implements World {
           loadedMods: cat.mods,
           invalidWarnings: cat.warnings,
           notebook: cat.recipes.filter((r) => r.modId === PERSONAL_NOTEBOOK_MOD_ID),
+          blueprints: blueprintPanel(this.state),
           workshopDir: join(this.opts.dataDir, 'mods'),
           catalogUrl: String(this.cfg.workshopCatalogUrl || '').trim(),
         };

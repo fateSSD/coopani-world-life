@@ -973,6 +973,7 @@ export const OUTPUT_QUALITY_META: Record<OutputQualityId, OutputQualityMeta> = {
 };
 
 export interface WorkOutputItem {
+  blueprint?: import('./blueprints.ts').BlueprintSnapshot;
   id: string;
   jobId: string;
   jobName: string;

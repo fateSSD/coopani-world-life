@@ -179,6 +179,7 @@ export function resolveWorkCraftTier(
   customRecipes?: readonly { id: string; suggestedPrice: number }[],
 ): WorkCraftTier {
   const jobId = String(wo.jobId ?? '');
+  if (jobId.startsWith('bp:') || jobId.startsWith('wo-bp:')) return 'entry';
   if (MASTER_CABINET_RECIPE_IDS.has(jobId)) return 'master';
   const custom = customRecipes?.find((r) => r.id === jobId || (wo.recipeId ? r.id === wo.recipeId : false));
   if (custom) return custom.suggestedPrice >= 180 ? 'master' : custom.suggestedPrice >= 80 ? 'specialist' : 'entry';
@@ -208,10 +209,12 @@ export function courseIdOfCertificate(idOrTitle: unknown, title?: unknown): stri
   return byTitle ? byTitle.id : null;
 }
 
-/** 街坊手作判定：凡带街坊制作者/订单号或禁转卖标记的成品只进街坊珍藏角，绝不能冒充自制进荣誉柜。 */
-export function isNeighborWork(wo: { makerName?: string; orderId?: string; nonResellable?: boolean } | null | undefined): boolean {
+/** 自制图纸也禁转卖。只有带本地制作记录且没有街坊来源的作品才例外。 */
+export function isNeighborWork(wo: { makerName?: string; orderId?: string; nonResellable?: boolean;
+  jobId?: string; source?: string; blueprint?: unknown } | null | undefined): boolean {
   if (!wo) return false;
-  return Boolean(wo.makerName?.trim() || wo.orderId?.trim() || wo.nonResellable === true);
+  const local = wo.blueprint && wo.source === 'craft' && wo.jobId?.startsWith('bp:');
+  return Boolean(wo.makerName?.trim() || wo.orderId?.trim() || !local && wo.nonResellable === true);
 }
 
 /** 街坊珍藏角单格收益预览（精品 +1；臻品 +2 基线 + 居家心情恢复 +2%），绝不套用荣誉柜四档。 */
