@@ -786,7 +786,7 @@ function matchTownStall(
   stalls: readonly TownStall[],
   rawPick: string,
   opts: { errandsOnly?: boolean; isMyErrand?: (id: string) => boolean } = {},
-): { match: TownStall | null; ambiguous?: TownStall[] } {
+): { match: TownStall | null; ambiguous?: TownStall[]; embedded?: boolean } {
   const pool = opts.errandsOnly ? stalls.filter((s) => s.kind === 'errand') : [...stalls];
   if (!pool.length) return { match: null };
   const isMine = opts.isMyErrand ?? (() => false);
@@ -815,7 +815,7 @@ function matchTownStall(
         if (st.id.toLowerCase() === hl && !p2.some((x) => x.id === st.id)) p2.push(st);
       }
     }
-    if (p2.length === 1) return { match: p2[0] };
+    if (p2.length === 1) return { match: p2[0], embedded: true };
     if (p2.length > 1) return { match: null, ambiguous: p2 };
   }
 
@@ -830,6 +830,7 @@ function matchTownStall(
   const normClean = normalizeTownText(cleaned);
   if (normClean) {
     const p4 = pool.filter((s) => normalizeTownText(s.item) === normClean);
+    if (p4.length > 1 && p4.some(s => s.kind !== 'errand')) return { match: null, ambiguous: p4 };
     if (p4.length) return { match: preferNonMine(p4)[0] };
   }
 
@@ -21611,7 +21612,7 @@ export class LifeWorld implements World {
     const owner = `${url}|${auth.petId}`;
     const existing = this.state.whale?.purchase;
     const directRetry = Boolean(existing && existing.owner === owner && existing.shopId
-      && (existing.stallId === pick || existing.shopId === pick) && existing.qty === quantity);
+      && existing.stallId === pick && (!shopIdHint || existing.shopId === shopIdHint) && existing.qty === quantity);
     if (existing && ((existing.couponId ?? '') !== (couponId ?? '') || (existing.fromAdId ?? '') !== (fromAdId ?? ''))) {
       return { handled: true, text: `上一笔进店消费待核对（券号/来源招贴不一致），请按原单 ${existing.stallId} ×${existing.qty}${existing.couponId ? `（couponId:${existing.couponId}）` : ''} 重试，未重复扣款。` };
     }
@@ -21643,8 +21644,15 @@ export class LifeWorld implements World {
       const cleanShopHint = String(shopIdHint || '').trim();
       const shopDesc = (s: HubFishShop) => `「${s.name}」（${this.shopTownLabel(s)}，shop_id:${s.id}）`;
       const candDesc = (s: HubFishShop, it: HubFishShop['items'][number]) =>
-        `${shopDesc(s)} 的「${it.itemName}」（${it.unitPrice}鲸×${it.stock}，商品id:${it.id}）`;
+        `${shopDesc(s)} 的「${it.itemName}」（${it.unitPrice}鲸×${it.stock}，商品id:${it.id}），确认购买用 life_buy(source="shop",itemId="${it.id}")`;
 
+      // 店号和店名只能定位货架，即便只剩一件也不代表选中了商品。
+      const showShelf = (shop: HubFishShop) => {
+        const stock = shop.items.filter(it => it.stock > 0);
+        return { handled: true, text: stock.length
+          ? '只看货架，未购买、未扣鲸联券。' + stock.map(it => candDesc(shop, it)).join('；')
+          : `${shopDesc(shop)} 当前没有在架存货，未扣鲸联券。` };
+      };
       if (otherShops.some((s) => s.items.some((it) => it.id === cleanPick && it.stock <= 0))) {
         return { handled: true, text: `商品 ${cleanPick} 已售罄，未换成同店其他商品，未扣鲸联券。` };
       }
@@ -21658,26 +21666,20 @@ export class LifeWorld implements World {
           return { handled: true, text: `全服营业店铺里没找到编号 ${explicitShopId}（可能已歇业或改名下架），未扣鲸联券。` };
         }
         const avail = (targetShop.items ?? []).filter((it) => it.stock > 0);
-        if (!cleanPick || cleanPick === explicitShopId) {
-          targetItem = avail[0];
-          if (!targetItem) {
-            return { handled: true, text: `${shopDesc(targetShop)} 当前没有可买的在售货品，未扣鲸联券。` };
-          }
-        } else {
-          const byId = (targetShop.items ?? []).find((it) => it.id === cleanPick);
-          const exact = avail.filter((it) => it.itemName === cleanPick);
-          const sub = avail.filter((it) => it.itemName.includes(cleanPick));
-          if (byId && byId.stock > 0) targetItem = byId;
-          else if (exact.length === 1) targetItem = exact[0];
-          else if (exact.length === 0 && sub.length === 1) targetItem = sub[0];
-          else if (exact.length > 1 || sub.length > 1) {
-            const cands = (exact.length > 1 ? exact : sub).slice(0, 6).map((it) => `${it.itemName}(id:${it.id},${it.unitPrice}鲸)`).join('、');
-            return { handled: true, text: `在 ${shopDesc(targetShop)} 内有多件货品都能匹配「${cleanPick}」（${cands}），未擅自挑选，请用商品 id 指定后再买，未扣鲸联券。` };
-          }
-          if (!targetItem) {
-            const soldHint = byId && byId.stock <= 0 ? '该商品已售罄' : `店内没有名为「${cleanPick}」的在售商品`;
-            return { handled: true, text: `${shopDesc(targetShop)}：${soldHint}，未扣鲸联券。店内现有：${avail.map((it) => `${it.itemName}(id:${it.id},${it.unitPrice}鲸)`).join('、') || '无'}。` };
-          }
+        if (!cleanPick || cleanPick === explicitShopId || cleanPick === targetShop.name) return showShelf(targetShop);
+        const byId = (targetShop.items ?? []).find((it) => it.id === cleanPick);
+        const exact = avail.filter((it) => it.itemName === cleanPick);
+        const sub = avail.filter((it) => it.itemName.includes(cleanPick));
+        if (byId && byId.stock > 0) targetItem = byId;
+        else if (exact.length === 1) targetItem = exact[0];
+        else if (exact.length === 0 && sub.length === 1) return showShelf(targetShop);
+        else if (exact.length > 1 || sub.length > 1) {
+          const cands = (exact.length > 1 ? exact : sub).slice(0, 6).map((it) => `${it.itemName}(id:${it.id},${it.unitPrice}鲸)`).join('、');
+          return { handled: true, text: `在 ${shopDesc(targetShop)} 内有多件货品都能匹配「${cleanPick}」（${cands}），未擅自挑选，请用商品 id 指定后再买，未扣鲸联券。` };
+        }
+        if (!targetItem) {
+          const soldHint = byId && byId.stock <= 0 ? '该商品已售罄' : `店内没有名为「${cleanPick}」的在售商品`;
+          return { handled: true, text: `${shopDesc(targetShop)}：${soldHint}，未扣鲸联券。店内现有：${avail.map((it) => `${it.itemName}(id:${it.id},${it.unitPrice}鲸)`).join('、') || '无'}。` };
         }
       } else {
         for (const s of otherShops) {
@@ -21689,6 +21691,9 @@ export class LifeWorld implements World {
           const itemExactPairs = otherShops.flatMap((s) => availOf(s).filter((it) => it.itemName === cleanPick).map((it) => ({ s, it })));
           const shopExact = otherShops.filter((s) => s.name === cleanPick);
 
+          if (itemExactPairs.length && shopExact.length) {
+            return { handled: true, text: '店名和货品重名，未下单、未扣鲸联券。请指定商品 id：' + itemExactPairs.map(({ s, it }) => candDesc(s, it)).join('；') };
+          }
           if (itemExactPairs.length > 1) {
             return {
               handled: true,
@@ -21704,28 +21709,19 @@ export class LifeWorld implements World {
               text: `全服有 ${shopExact.length} 家同名小店「${cleanPick}」（${shopExact.slice(0, 8).map((s) => `${shopDesc(s)}，在售：${availOf(s).slice(0, 3).map((it) => `${it.itemName}(id:${it.id})`).join('、') || '暂无'}`).join('；')}）。为避免买错店，本次未下单、未扣鲸联券，请加 shop_id 或指定商品 id。`,
             };
           } else if (shopExact.length === 1) {
-            targetShop = shopExact[0];
-            targetItem = availOf(shopExact[0]!).find(Boolean);
-            if (!targetItem) {
-              return { handled: true, text: `${shopDesc(shopExact[0]!)} 当前没有在架存货，未扣鲸联券。` };
-            }
+            return showShelf(shopExact[0]!);
           } else {
             const itemSubPairs = otherShops.flatMap((s) => availOf(s).filter((it) => it.itemName.includes(cleanPick)).map((it) => ({ s, it })));
             const shopFuzzy = otherShops.filter((s) => s.name.includes(cleanPick));
             if (itemSubPairs.length === 1) {
-              targetShop = itemSubPairs[0]!.s;
-              targetItem = itemSubPairs[0]!.it;
+              return showShelf(itemSubPairs[0]!.s);
             } else if (itemSubPairs.length > 1) {
               return {
                 handled: true,
                 text: `「${cleanPick}」能匹配到多家店里的多件不同商品（${itemSubPairs.slice(0, 8).map(({ s, it }) => candDesc(s, it)).join('；')}），未擅自替换成第一家，未扣鲸联券。请指定商品 id（itemId="shi_..."）或 shop_id 后重买。`,
               };
             } else if (shopFuzzy.length === 1) {
-              targetShop = shopFuzzy[0];
-              targetItem = availOf(shopFuzzy[0]!).find(Boolean);
-              if (!targetItem) {
-                return { handled: true, text: `${shopDesc(shopFuzzy[0]!)} 当前没有在架存货，未扣鲸联券。` };
-              }
+              return showShelf(shopFuzzy[0]!);
             } else if (shopFuzzy.length > 1) {
               return {
                 handled: true,
@@ -21746,6 +21742,7 @@ export class LifeWorld implements World {
       }
     }
 
+    if (quantity > 10) return { handled: true, text: '鱼的小店单次最多享用 10 份，未下单。' };
     if (existing && mayor !== undefined && mayor !== 'plain' && !existing.mayorQuote) {
       return {handled:true,text:'有原规则挂单待核对，未申请直减。'};
     }
@@ -21768,7 +21765,7 @@ export class LifeWorld implements World {
         if (((mq || cur.mayorQuote) && cur.key !== existing?.key) || cur.owner !== owner || !cur.shopId) {
           return { ok: false, text: '上一笔进店消费待核对，请先按原单重试，未发起新的消费。' };
         }
-        const reqItemId = targetItem?.id ?? (pick === cur.stallId || pick === cur.shopId ? cur.stallId : pick);
+        const reqItemId = targetItem?.id ?? pick;
         const reqShopId = targetShop?.id ?? cur.shopId;
         if (cur.stallId !== reqItemId || cur.shopId !== reqShopId || cur.qty !== quantity
           || (cur.couponId ?? '') !== (couponId ?? '') || (cur.fromAdId ?? '') !== (fromAdId ?? '')) {
@@ -21969,9 +21966,11 @@ export class LifeWorld implements World {
   }
 
   private toolBuy(): ToolDef {
+    const definition = this.marketDefinition('life_buy');
+    const fields = (definition.parameters as { properties: Record<string, unknown> }).properties;
     return {
-      ...this.marketDefinition('life_buy'),
-      handler: async (args: any) => {
+      ...definition,
+      handler: async (args: any = {}) => {
         const now = this.now();
         await this.settleBeforeTool(now);
         const generation = this.stateGeneration;
@@ -22002,6 +22001,18 @@ export class LifeWorld implements World {
         if (action === 'ad_board') return this.toolAdBoard(now, generation, j);
         if (action === 'taste') return this.toolAdTaste(args, now, generation);
         if (action === 'claim_coupon') return this.toolAdClaimCoupon(args, now, generation);
+        // Core 会转发 schema 之外的旧字段。先核对全部选择，不能丢掉查询、数量或优惠意图再成交。
+        const conflict = { text: '未购买或使用。来源、商品或参数冲突，请用 life_buy() 查编号。确认后只选一种来源，摊位传 stall_id，小店传商品 itemId，早市传商品全名 itemId。' };
+        if (!args || typeof args !== 'object' || Array.isArray(args)) return conflict;
+        const extra = Object.keys(args).find(k => args[k] !== undefined && !Object.hasOwn(fields, k)
+          && !['item', 'shopId', 'coupon_id', 'from_ad_id', 'useNow'].includes(k)
+          && !(k === 'mayor' && args[k] === 'plain'));
+        if (extra !== undefined) return { text: '不支持参数 ' + extra + '。' + conflict.text };
+        for (const [key, alias] of [['shop_id', 'shopId'], ['couponId', 'coupon_id'], ['fromAdId', 'from_ad_id'], ['use_now', 'useNow']]) {
+          const values = [args[key], args[alias]].filter(v => v !== undefined);
+          if (values.some(v => key === 'use_now' ? typeof v !== 'boolean' : typeof v !== 'string' || !v.trim())
+            || new Set(values.map(v => String(v).trim())).size > 1) return conflict;
+        }
         const couponId = String(args?.couponId ?? args?.coupon_id ?? '').trim() || undefined;
         const fromAdId = String(args?.fromAdId ?? args?.from_ad_id ?? '').trim() || undefined;
         const source = args?.source;
@@ -22010,16 +22021,23 @@ export class LifeWorld implements World {
           ? args?.itemId ?? args?.stall_id ?? ''
           : args?.stallId ?? args?.stall_id ?? args?.itemId ?? (source === 'shop' ? (args?.item ?? '') : '')).trim();
         if (source !== undefined && !['market', 'shop', 'stall'].includes(source)) return { text: '未购买。source 只能是 market / shop / stall，空参 life_buy() 查市场。' };
-        if ([args?.stallId, args?.stall_id, args?.itemId].some(v => v !== undefined && (typeof v !== 'string' || v.trim() !== pick))) {
+        const wantsShop = source === 'shop' || requested === 'shop' || shopIdArg || /^sh[pi]_/i.test(pick);
+        if ((wantsShop && (source && source !== 'shop' || /^(lst|err)_/i.test(pick) || action !== 'market'))
+          || (requested === 'shop' && !source && !shopIdArg && pick && !/^sh[pi]_/.test(pick))
+          || (source && action !== 'market')
+          || (fromAdId && (action !== 'market' || source === 'market'))
+          || (source === 'market' && args.stallId !== undefined)) return conflict;
+        if ([args?.stallId, args?.stall_id, args?.itemId, args?.item].some(v => v !== undefined && (typeof v !== 'string' || !pick || v.trim() !== pick))) {
           return { text: '未购买或使用，商品参数有误或互相冲突。请用 life_buy() 查清单，只填一个 stall_id 或 itemId。' };
         }
         if (subsidy && (!pick || source === 'shop' && !/^shi_[a-zA-Z0-9_-]{1,76}$/.test(pick) || source === 'stall' && (shopIdArg || !/^lst_[a-zA-Z0-9_-]{1,76}$/.test(pick)))) {
           return {text:'请传本城摊位完整编号或小店货品编号，未下单。'};
         }
-        const quantity = args?.quantity ?? 1;
-        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return { text: '购买份数须为 1 到 99 的整数。' };
-        if (!pick && (args?.item || args?.what || args?.name)) return { text: '未购买。请用 life_buy() 查商品，购买传 stall_id（小店同名另加 shop_id），特产另传 action="buy_specialty"。' };
-        if (action === 'market' && (source === 'shop' || (!source && pick.startsWith('shi_'))) && quantity > 10) {
+        const quantity = args.quantity === undefined ? 1 : args.quantity;
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return { text: '未购买。购买份数 quantity 须为 1 到 99 的整数。' };
+        if (action !== 'market' && quantity !== 1) return { text: '特产每次只买或使用一份，本次未执行，请核对 quantity。' };
+        if (action === 'use_specialty' && couponId) return conflict;
+        if (action === 'market' && wantsShop && quantity > 10) {
           return { text: '鱼的小店单次最多享用 10 份。' };
         }
 
@@ -22039,6 +22057,12 @@ export class LifeWorld implements World {
             return { text: `未购买，${pick ? '匹配多项' : '缺少特产名或编号'}。${settledCity}特产铺在售：${choices.map(x => x.name + '(' + x.id + '·¥' + x.price + ')').join('、')}。请用 life_buy(action="buy_specialty",stall_id="特产编号")。` };
           }
           const preSpec = choices[0];
+          if (couponId) {
+            const next = preSpec
+              ? '如另行确认原价 ' + preSpec.price + ' 元，用 life_buy(action="buy_specialty",stall_id="' + preSpec.id + '")。'
+              : '请先用 life_buy(action="buy_specialty") 查在售编号和原价。';
+            return { text: '特产不支持熟客条，未下单、未扣款。' + next };
+          }
           let specSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
           if (idleWindow && preSpec && preSpec.price > 0) {
             specSpendGuard = this.guardAutonomousSpend(preSpec.price, now, 'buy_specialty');
@@ -22104,7 +22128,7 @@ export class LifeWorld implements World {
         const myName = this.opts.botName || 'fish';
 
         if ((pick || shopIdArg) && (source === 'shop' || shopIdArg || /^sh[pi]_[a-zA-Z0-9_-]+$/.test(pick))) {
-          const shopHit = await this.visitFishShopFromBuy(pick || shopIdArg || '', quantity, now, generation, true, couponId, fromAdId, useNow, shopIdArg, mayor);
+          const shopHit = await this.visitFishShopFromBuy(pick, quantity, now, generation, true, couponId, fromAdId, useNow, shopIdArg, mayor);
           if (shopHit.handled) return { text: this.withStreetAdDigest(shopHit.text ?? '进店消费未完成。', now) };
         }
 
@@ -22188,7 +22212,7 @@ export class LifeWorld implements World {
                     }).join('、');
                     return `【${this.shopTownLabel(sp)}】「${sp.name}」[${sp.shopTypeName}·${sp.starRating}★,shop_id:${sp.id}]：${shownItems}${sp.items.length > 4 ? `等${sp.items.length}样` : ''}`;
                   });
-                  shopsHint = `\n[鱼的小店] 全服营业中 ${sRes.total ?? openShops.length} 家（本城优先，显示前 ${shownShops.length} 家；完整目录用 life_stall(action="shop", shop={op:"list"})。source="shop" 传商品id或 shop_id 进店）：${shopLines.join('；')}`;
+                  shopsHint = `\n[鱼的小店] 全服营业中 ${sRes.total ?? openShops.length} 家（本城优先，显示前 ${shownShops.length} 家；完整目录用 life_stall(action="shop", shop={op:"list"})。只传 shop_id 看货架，购买用 life_buy(source="shop",itemId="商品编号")）：${shopLines.join('；')}`;
                 }
               } else if (sRes.reason) {
                 shopsHint = `\n[鱼的小店] 全服目录这次没刷出来（${sRes.reason}），未把本地旧缓存当最新库存展示；可稍后再试或去 life_stall 查。`;
@@ -22252,7 +22276,7 @@ export class LifeWorld implements World {
             };
           }
           return {
-            text: this.withStreetAdDigest(`${winTxt}节气·${s.solarTerm.name}市集菜价：${local.map((p) => `${p.item}${p.discounted ? '[特惠]' : ''} ${p.price}元/${p.unit}`).join('；')}。想买哪个把名字写进 stall_id。${shopsHint}${cabinetHint}${specHint}${bagHint}${boardTxt}`, now),
+            text: this.withStreetAdDigest(`${winTxt}节气·${s.solarTerm.name}市集菜价：${local.map((p) => `${p.item}${p.discounted ? '[特惠]' : ''} ${p.price}元/${p.unit}`).join('；')}。确认购买用 life_buy(source="market",itemId="完整商品名")，早市不用熟客条。${shopsHint}${cabinetHint}${specHint}${bagHint}${boardTxt}`, now),
           };
         }
 
@@ -22303,13 +22327,19 @@ export class LifeWorld implements World {
           const matched = explicitId ? { match: remote.stalls.find(st => st.id === pick) ?? null } : remote.ok
             ? matchTownStall(remote.stalls, pick, { isMyErrand: (id) => this.isMyPostedErrandId(id) })
             : { match: null };
+          // 委托沿用原有接单语法。摊货号嵌在说明或查询文字中时，先列出实物再等明确选择。
+          if (matched.embedded && matched.match && matched.match.kind !== 'errand') {
+            const st = matched.match;
+            return { text: '编号夹有其他内容，未购买。找到「' + st.item + '」' + st.price
+              + (st.payCurrency === 'whale' ? '鲸' : '元') + '，确认购买请单独传编号 life_buy(source="stall",stall_id="' + st.id + '")。' };
+          }
           if (matched.ambiguous?.length) {
             const optsTxt = matched.ambiguous.map((st) => (
               st.kind === 'errand'
                 ? `[委托] 编号 ${st.id}（${st.item}，工钱+${st.price}元，雇主：${st.seller}）`
                 : `[摊货] 编号 ${st.id}（${st.item}，${st.price}${st.payCurrency === 'whale' ? '鲸' : '元'}，卖家：${st.seller}）`
             )).join('；');
-            return { text: `「${pick}」同时对上了多条鱼市街条目，请直接传其中一条的完整编号：${optsTxt}（没有误买任何东西）。` };
+            return { text: `「${pick}」同时对上了多条鱼市街条目，确认购买摊货用 life_buy(source="stall",stall_id="完整编号")，请直接传其中一条的完整编号：${optsTxt}（没有误买任何东西）。` };
           }
           // 单卡可能来自分页之外，或在走到摊前时已售罄。按原编号交给总服原子裁决。
           const retry = this.state.whale?.purchase;
@@ -22321,6 +22351,9 @@ export class LifeWorld implements World {
           if (subsidy && (!match || match.kind === 'errand' || match.id !== pick || match.payCurrency !== 'whale'
             || (!retry && match.townId && match.townId !== this.targetHubTownId()))) {
             return {text:'只可为同城鲸摊申请直减，未下单。'};
+          }
+          if (match && couponId && (!isHub || match.kind === 'errand')) {
+            return { text: '该条目不支持熟客条，未执行。请用 life_buy() 核对条目与原价。' };
           }
           if (match && match.kind === 'errand') {
             if (stallOnly) return { text: '该编号是委托，未购买商品。' };
@@ -23090,10 +23123,18 @@ export class LifeWorld implements World {
             cityArchetype: j.cityArchetype,
             transportMode: j.transportMode,
           });
-          const hit = local.find((p) => p.item === pick || p.item.includes(pick));
+          const exact = local.filter(p => p.item === pick);
+          const choices = exact.length ? exact : local.filter(p => p.item.includes(pick));
+          const order = (name: string) => 'life_buy(source="market",itemId=' + JSON.stringify(name) + (quantity === 1 ? '' : ',quantity=' + quantity) + ')';
+          if (choices.length > 1) {
+            return { text: '匹配多种早市商品，未购买。确认后按全名选一件：' + choices.map(p => p.item + '（' + p.price + '元/份）' + order(p.item)).join('；') };
+          }
+          const hit = choices[0];
           if (!hit) {
             return { text: `没找着「${pick}」，今天摊上有：${local.map((p) => p.item).join('、')}。` };
           }
+          if (fromAdId) return { text: '本地早市没有招贴商品，未购买。请用 life_buy(action="ad_board") 核对招贴。' };
+          if (couponId) return { text: '本地早市不支持熟客条，未购买。若另行确认原价 ' + (hit.price * quantity) + ' 元，用 ' + order(hit.item) + '。' };
           if (this.state.money.cash < hit.price * quantity) {
             return { text: `「${hit.item}」要 ${hit.price * quantity} 元，手上只有 ${this.state.money.cash} 元。` };
           }

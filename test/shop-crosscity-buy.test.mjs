@@ -281,3 +281,68 @@ test('FIX-395-06: 模糊匹配唯一营业小店但全售罄时返回无存货�
   assert.match(text, /当前没有在架存货，未扣鲸联券/);
   assert.ok(!/没找着|早市/.test(text), `不应提示没找着或掉回早市，实际：${text}`);
 });
+
+test('逛摊、只给店号或店名只列货架，单件也须明确选择，绝不替买首件', async t => {
+  const state = { ...buildFixtures(), visits: [], balance: 500 };
+  const w = setupBuyWorld(t, mkdtempSync(join(tmpdir(), 'life-view-shop-')), state);
+  const buy = w.tools().find(t => t.name === 'life_buy').handler;
+  for (const [args, id] of [
+    [{ action: 'stalls', shop_id: 'shp_bj_1' }, 'shi_bj_unique'],
+    [{ shopId: 'shp_bj_2' }, 'shi_bj2_cake'],
+    [{ source: 'shop', itemId: 'shp_lz_1' }, 'shi_lz_goji'],
+    [{ action: 'shop', shop_id: 'shp_lz_1' }, 'shi_lz_snow'],
+    [{ source: 'shop', item: '黄河茶舍' }, 'shi_lz_snow'],
+    [{ source: 'shop', stall_id: '黄河' }, 'shi_lz_snow'],
+    [{ source: 'shop', item: '雪梨' }, 'shi_lz_snow'],
+    [{ source: 'shop', shop_id: 'shp_lz_1', item: '雪梨' }, 'shi_lz_snow'],
+  ]) {
+    const r = await buy(args);
+    assert.equal(state.visits.length, 0, JSON.stringify(args));
+    assert.match(r.text, /未购买|未下单/);
+    assert.ok(r.text.includes('life_buy(source="shop",itemId="' + id + '")'), r.text);
+    assert.ok(!w.state.whale?.purchase);
+  }
+  assert.equal(state.balance, 500);
+  await buy({ action: 'shop', source: 'shop', stall_id: 'shi_lz_snow', quantity: 2 });
+  assert.deepEqual(state.visits.map(v => [v.body.itemId, v.body.qty]), [['shi_lz_snow', 2]]);
+  assert.equal(state.balance, 468);
+});
+
+test('不用店号或错误店号重放挂单，原商品编号可重试', async t => {
+  const state = { ...buildFixtures(), visits: [], balance: 500 };
+  const w = setupBuyWorld(t, mkdtempSync(join(tmpdir(), 'life-buy-args-')), state);
+  const buy = w.tools().find(t => t.name === 'life_buy').handler;
+  const valid = { source: 'shop', itemId: 'shi_bj_unique' };
+  w.state.whale ??= {};
+  const order = { owner: HUB_URL + '|pet_buyer', shopId: 'shp_bj_1', stallId: 'shi_bj_unique',
+    key: 'shop-visit-pending', qty: 1, generation: w.stateGeneration, currency: 'whale' };
+  w.state.whale.purchase = { ...order };
+  for (const args of [{ shop_id: order.shopId }, { action: 'stalls', shopId: order.shopId }, { ...valid, shopId: 'shp_bj_2' }]) {
+    await buy(args);
+    assert.deepEqual(w.state.whale.purchase, order);
+    assert.equal(state.visits.length, 0);
+  }
+  await buy(valid);
+  assert.equal(state.visits.length, 1);
+  assert.equal(state.visits[0].body.itemId, order.stallId);
+});
+
+test('商品、来源、数量和操作冲突不下单', async t => {
+  const state = { ...buildFixtures(), visits: [], balance: 500 };
+  const w = setupBuyWorld(t, mkdtempSync(join(tmpdir(), 'life-buy-args-')), state);
+  const buy = w.tools().find(t => t.name === 'life_buy').handler;
+  const valid = { source: 'shop', itemId: 'shi_bj_unique' };
+  for (const fields of [
+    { source: undefined, shop_id: 'shp_bj_1', itemId: '京味茉莉飘雪', quantity: 11 },
+    { action: 'stalls', shop_id: 'shp_bj_1' }, { action: 'list' }, { action: 'preview' },
+    { op: 'list' }, { preview: true }, { qty: 2 }, { quantity: null }, { quantity: '2' },
+    { name: '桂花糕礼盒' }, { item: '桂花糕礼盒' }, { item_id: 'shi_bj_goji' },
+    { shop_id: 'shp_bj_1', shopId: 'shp_bj_2' }, { shop_id: 'shp_bj_2' },
+    { source: 'market' }, { source: 'stall' }, { shop_id: 'shp_bj_1', itemId: '' },
+  ]) {
+    await buy({ ...valid, ...fields });
+    assert.equal(state.visits.length, 0, JSON.stringify(fields));
+    assert.equal(state.balance, 500);
+    assert.ok(!w.state.whale?.purchase);
+  }
+});

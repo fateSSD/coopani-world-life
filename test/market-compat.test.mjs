@@ -193,3 +193,18 @@ test('新服手填低价告知整批结汇保本线', async t => {
   second.state.probe = 200;
   assert.match((await second.post(1)).text, /低于整批售罄参考保本单价 \d+ 鲸（含市场税）/);
 });
+
+test('摊货号混在查看文字或冲突说明中只提示，完整编号仍可成交', async t => {
+  const { state, call, world } = setup(t);
+  const id = state.listing.id = 'lst_0123456789abcdef';
+  const buy = stall_id => call('life_buy', { source: 'stall', stall_id });
+  for (const input of ['查看 ' + id, '错商品 id:' + id, id + ' lst_fedcba9876543210']) {
+    const { text } = await buy(input);
+    assert.match(text, /未购买.*life_buy.*lst_0123456789abcdef/);
+    assert.equal(state.trades.length, 0);
+    assert.equal(world.state.money.ownCash, 100);
+  }
+  await buy('编号 ' + id);
+  assert.equal(state.trades.length, 1);
+  assert.equal(world.state.money.ownCash, 82);
+});

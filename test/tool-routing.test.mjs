@@ -135,3 +135,29 @@ test('职业板提供工单和考试参数，畸形工具数组不能卸下已�
   await equip([]);
   assert.equal(w.state.dlcCareer.tools.equippedByMajor.craft?.length ?? 0, 0);
 });
+
+test('本地歧义不猜，熟客条不能原价落单，明确购买照常', async t => {
+  const { w, call } = await fixture(t);
+  w.opts.now = () => new Date('2026-12-18T10:00:00+08:00');
+  const local = { source: 'market', itemId: '青菜豆腐' };
+  const specialty = { action: 'buy_specialty', stall_id: 'lz_lily_dry' };
+  const before = w.state.money.cash;
+  const choices = await call('buy', { ...local, itemId: '菜' });
+  for (const s of ['青菜豆腐', '小鱼干配菜', '6元', '13元', 'life_buy(source="market",itemId=']) assert.ok(choices.includes(s), choices);
+  for (const args of [local, specialty]) {
+    for (const coupon of [{ couponId: 'test' }, { coupon_id: 'test' }]) {
+      const out = await call('buy', { ...args, ...coupon });
+      assert.match(out, /熟客条.*原价.*life_buy/);
+    }
+  }
+  for (const fields of [{ coupon: 'test' }, { couponId: '' }, { fromAdId: 'ad_test' }, { shop_id: 'shp_a' }, { action: 'shop' },
+    { action: 'stalls' }, { preview: true }, { quantity: null }, { source: 'other' }]) {
+    await call('buy', { ...local, ...fields });
+  }
+  await call('buy', { ...specialty, quantity: 2 });
+  assert.equal(w.state.money.cash, before);
+  await call('buy', local);
+  await call('buy', { ...local, itemId: '青菜' });
+  await call('buy', specialty);
+  assert.equal(w.state.money.cash, before - 6 - 6 - 24);
+});
