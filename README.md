@@ -154,11 +154,11 @@ Invite 2–8 guests, excluding the host. The default is three. Check a pending r
 
 ## 开发与测试
 
-从仓库获取源码和测试。使用支持 TypeScript 的 Node 环境，准备独立测试目录与对应版本的联动依赖。当前面板入口为 `web/panel-3.17.2-019921616899.js`。安装包仅含运行文件、使用说明、示例与工坊验包工具。
+从仓库获取源码和测试。使用支持 TypeScript 的 Node 环境，准备独立测试目录与对应版本的联动依赖。当前面板入口为 `web/panel-3.17.2-e010eccb9d70.js`。安装包仅含运行文件、使用说明、示例与工坊验包工具。
 
 ```bash
 # 校验新版与冻结旧版手账面板语法
-node --check web/panel-3.17.2-019921616899.js
+node --check web/panel-3.17.2-e010eccb9d70.js
 node --check web/panel-3.17.1-cdcaefce3fb7.js
 node --check web/panel-3.17.0.js
 node --check web/panel-3.16.1.js

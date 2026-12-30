@@ -977,6 +977,8 @@ export async function hubJoinTown(
   streetName?: string;
   shopRelocation?: { shopId: string; fromTownId: string; toTownId: string } | null;
   reason?: string;
+  status?: number;
+  errorCode?: string;
 }> {
   const res = await hubRequest<{
     townId: string;
@@ -991,7 +993,7 @@ export async function hubJoinTown(
     timeoutMs,
   });
   if (!res.ok || !res.data) {
-    return { ok: false, reason: res.errorMessage };
+    return { ok: false, reason: res.errorMessage, status: res.status, errorCode: res.errorCode };
   }
   return {
     ok: true,
@@ -1000,6 +1002,7 @@ export async function hubJoinTown(
     street: res.data.street,
     streetName: res.data.streetName,
     shopRelocation: res.data.shopRelocation ?? null,
+    status: res.status,
   };
 }
 
@@ -3111,10 +3114,12 @@ export async function hubUpdateFishShopItemPrice(
 export async function hubListFishShops(
   hubUrl: string,
   token: string,
-  opts?: { townId?: string; mine?: boolean; scope?: 'all' | 'town'; limit?: number; offset?: number; strictMine?: boolean; signal?: AbortSignal },
+  opts?: { townId?: string; mine?: boolean; scope?: 'all' | 'town'; limit?: number; offset?: number; strictMine?: boolean; signal?: AbortSignal; etag?: string },
   timeoutMs = 4500,
 ): Promise<{
   ok: boolean;
+  notModified?: boolean;
+  etag?: string;
   shops: HubFishShop[];
   total?: number;
   scope?: string;
@@ -3130,12 +3135,18 @@ export async function hubListFishShops(
   if (opts?.limit !== undefined) qs.set('limit', String(opts.limit));
   if (opts?.offset !== undefined) qs.set('offset', String(opts.offset));
   const qStr = qs.toString() ? `?${qs.toString()}` : '';
+  const headers: Record<string, string> | undefined = opts?.etag
+    ? { 'if-none-match': opts.etag }
+    : undefined;
   const res = await hubRequest<{
     shops: HubFishShop[];
     total?: number;
     scope?: string;
     towns?: unknown[];
-  }>(hubUrl, `/v1/shops${qStr}`, { token, timeoutMs, strictEnvelope: opts?.strictMine, signal: opts?.signal });
+  }>(hubUrl, `/v1/shops${qStr}`, { token, headers, timeoutMs, strictEnvelope: opts?.strictMine, signal: opts?.signal });
+  if (res.ok && res.notModified) {
+    return { ok: true, notModified: true, etag: res.etag ?? opts?.etag, shops: [] };
+  }
   if (!res.ok || !res.data) return { ok: false, shops: [], reason: res.errorMessage, errorCode: res.errorCode };
   /* 畸形 shops 绝不能静默吞成空数组——那会把「查询残缺」伪装成「没有货品」，误导招贴拒扣判断。 */
   /* 先验证原始必需数组与每行必需字段；items 缺失/null 绝不当空列表成功（单 40 验收阻塞 1）。 */
@@ -3170,6 +3181,7 @@ export async function hubListFishShops(
     : [];
   return {
     ok: true,
+    etag: res.etag,
     shops: res.data.shops,
     total: Number.isFinite(Number(res.data.total)) ? Number(res.data.total) : res.data.shops.length,
     scope: typeof res.data.scope === 'string' ? res.data.scope : (opts?.scope ?? (opts?.mine ? 'mine' : 'town')),

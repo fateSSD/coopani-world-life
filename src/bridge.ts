@@ -1652,7 +1652,7 @@ export async function joinTown(
   townUrl: string | readonly string[],
   payload: { uid: string; pet: string; street: string },
   opts: { timeoutMs?: number } = {},
-): Promise<{ ok: boolean; town?: string; street?: string; reason?: string }> {
+): Promise<{ ok: boolean; town?: string; street?: string; reason?: string; status?: number }> {
   const roots = parseTownUrls(townUrl);
   if (!roots.length || !payload.uid) return { ok: false, reason: '缺少地址或 uid' };
   const { res } = await tryTownFetch(
@@ -1668,14 +1668,15 @@ export async function joinTown(
   if (!res) return { ok: false, reason: '城服务器连不上' };
   try {
     const j: any = await res.json().catch(() => ({}));
-    if (!res.ok || !j?.ok) return { ok: false, reason: typeof j?.error === 'string' ? j.error : `入册失败 ${res.status}` };
+    if (!res.ok || !j?.ok) return { ok: false, status: res.status, reason: typeof j?.error === 'string' ? j.error : `入册失败 ${res.status}` };
     return {
       ok: true,
+      status: res.status,
       town: typeof j.town === 'string' ? j.town : undefined,
       street: typeof j.street === 'string' ? j.street : undefined,
     };
   } catch {
-    return { ok: false, reason: '城服务器响应异常' };
+    return { ok: false, status: res.status, reason: '城服务器响应异常' };
   }
 }
 

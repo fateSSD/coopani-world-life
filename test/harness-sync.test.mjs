@@ -1401,7 +1401,7 @@ test('第六轮投递：life.day 隐藏无 render 按排队租约恢复，null/�
 test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 web/panel-<version>-<hash>.js 文件一一对应且真实存在', () => {
   const pkgUrl = new URL('../package.json', import.meta.url);
   const pkg = JSON.parse(readFileSync(pkgUrl, 'utf8'));
-  const expected = `web/panel-${pkg.version}-019921616899.js`;
+  const expected = `web/panel-${pkg.version}-e010eccb9d70.js`;
   assert.equal(
     pkg?.cortico?.webUiClient,
     expected,
@@ -1409,7 +1409,7 @@ test('面板缓存三同步：package.json 版本号、cortico.webUiClient 与 w
   );
   const panelPath = new URL(`../${expected}`, import.meta.url);
   assert.equal(existsSync(panelPath), true, `面板文件缺失：${expected}`);
-  assert.equal(createHash('sha256').update(readFileSync(panelPath)).digest('hex'), '0199216168997b1722801550d1810816d38d88b9aea266e28b1c1852e09a5665');
+  assert.equal(createHash('sha256').update(readFileSync(panelPath)).digest('hex'), 'e010eccb9d708cace831c36e8991e3966063219b15778ca0a385580e48406b87');
 
   // 3.17.1 正式包中每个旧入口的文件名和字节均应保留。
   const web = new URL('../web/', import.meta.url);
