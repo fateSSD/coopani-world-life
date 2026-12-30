@@ -2586,6 +2586,23 @@ export class LifeWorld implements World {
   private lastBulletinFetchMs = 0;
   private lastTownFetchMs = 0;
   private townRefreshInFlight: Promise<boolean> | null = null;
+  private townRevision = 0;
+  private movingTown = false;
+  private joiningTown = false;
+
+  private invalidateTownReads(): void {
+    ++this.townRevision;
+    this.townRefreshInFlight = null;
+  }
+
+  // 城名、城号甚至版本都可能在一次往返后相同。每次迁居成功均终止旧读取的写回资格。
+  private townReadGuard(generation: number) {
+    const revision = this.townRevision, url = this.activeHubUrl(), id = this.targetHubTownId();
+    const auth = this.hubAuth, token = auth?.token, pet = auth?.petId;
+    return () => generation === this.stateGeneration && revision === this.townRevision
+      && url === this.activeHubUrl() && id === this.targetHubTownId()
+      && auth === this.hubAuth && token === auth?.token && pet === auth?.petId;
+  }
   private lastWeatherCfgKey: string | null = null;
   private externalWeather: {
     city: string;
@@ -4501,31 +4518,40 @@ export class LifeWorld implements World {
 
   private async syncTownPresenceAndBulletin(now: Date, generation: number): Promise<void> {
     if (this.isHubMode()) {
-      const hubUrl = this.activeHubUrl();
+      if (this.movingTown || this.joiningTown) return;
+      const hubUrl = this.activeHubUrl(), revision = this.townRevision;
       const auth = await this.ensureHubReady(generation);
-      if (generation !== this.stateGeneration) return;
+      if (generation !== this.stateGeneration || revision !== this.townRevision || this.movingTown
+        || this.activeHubUrl() !== hubUrl || auth !== this.hubAuth) return;
+      const current = this.townReadGuard(generation);
       if (Date.now() - this.lastTownFetchMs >= 15 * 60_000) {
         await this.refreshTownInfo(generation, { minIntervalMs: 15 * 60_000 });
-        if (generation !== this.stateGeneration) return;
+        if (!current() || this.movingTown) return;
       }
       const today = localDateKey(now);
       if (auth && !this.state.hubTownId && !this.state.hubJoinedKey) {
         const me = await hubGetMe(hubUrl, auth.token);
-        if (generation !== this.stateGeneration) return;
+        if (!current() || this.movingTown) return;
         if (me.ok && me.residency?.townId && me.residency.townId !== this.targetHubTownId()) {
+          this.invalidateTownReads();
           this.hubTownId = me.residency.townId;
           this.state.hubTownId = me.residency.townId;
           this.stateSaveDirty = true;
+          const resident = this.townReadGuard(generation);
           await this.refreshTownInfo(generation, { force: true });
-          if (generation !== this.stateGeneration) return;
+          if (!resident() || this.movingTown) return;
         }
       }
       const targetTown = this.targetHubTownId();
       const joinKey = `${hubUrl}|${targetTown}|${today}`;
       const street = this.ensureTownStreet(auth?.petId || readMeetUid(this.opts.dataDir));
       if (auth && this.state.hubJoinedKey !== joinKey) {
-        const res = await hubJoinTown(hubUrl, auth.token, targetTown, this.hubStreetParam(street));
-        if (generation !== this.stateGeneration) return;
+        if (this.joiningTown || this.movingTown) return;
+        const valid = this.townReadGuard(generation);
+        this.joiningTown = true;
+        const res = await hubJoinTown(hubUrl, auth.token, targetTown, this.hubStreetParam(street))
+          .finally(() => { this.joiningTown = false; });
+        if (!valid() || res.ok && res.townId !== targetTown) return;
         if (res.ok) {
           const joinedTown = res.townId || targetTown;
           const prevKnownTown = this.hubTownId || this.state.hubTownId || '';
@@ -4633,17 +4659,21 @@ export class LifeWorld implements World {
     if (!opts.force && this.lastTownFetchMs > 0 && Date.now() - this.lastTownFetchMs < minInterval) {
       return false;
     }
+    const revision = this.townRevision;
     if (this.townRefreshInFlight) {
       if (!opts.force) return this.townRefreshInFlight;
       await this.townRefreshInFlight.catch(() => false);
-      if (generation !== this.stateGeneration) return false;
+      if (generation !== this.stateGeneration || revision !== this.townRevision) return false;
+      if (this.townRefreshInFlight) return this.townRefreshInFlight;
     }
-    const run = (async (): Promise<boolean> => {
+    const run: Promise<boolean> = (async (): Promise<boolean> => {
       if (this.isHubMode()) {
         const hubUrl = this.activeHubUrl();
         const tid = this.targetHubTownId();
         const auth = await this.ensureHubReady(generation);
-        if (generation !== this.stateGeneration) return false;
+        if (generation !== this.stateGeneration || revision !== this.townRevision || hubUrl !== this.activeHubUrl()
+          || tid !== this.targetHubTownId() || auth !== this.hubAuth) return false;
+        const current = this.townReadGuard(generation);
 
         const [townRes, listRes, catRes] = await Promise.all([
           hubGetTown(hubUrl, tid, { etag: opts.force ? undefined : this.hubTownEtag }),
@@ -4655,7 +4685,7 @@ export class LifeWorld implements World {
             token: auth?.token,
           }),
         ]);
-        if (generation !== this.stateGeneration) return false;
+        if (!current() || townRes.townView && townRes.townView.id !== tid) return false;
 
         if (listRes.ok && listRes.towns.length) {
           this.hubTownsCache = listRes.towns;
@@ -4758,7 +4788,7 @@ export class LifeWorld implements World {
       }
       return fresh.source === 'server';
     })().finally(() => {
-      this.townRefreshInFlight = null;
+      if (this.townRefreshInFlight === run) this.townRefreshInFlight = null;
     });
     this.townRefreshInFlight = run;
     return run;
@@ -6873,6 +6903,7 @@ export class LifeWorld implements World {
     this.unsubHubAuthFailure = onHubAuthFailure((ev: HubAuthFailureEvent) => {
       if (ev.hubUrl !== this.activeHubUrl()) return;
       this.heritagePoll=undefined;
+      this.invalidateTownReads();
       this.hubAuthErrorToken = ev.token;
       if (ev.code === 'ACCOUNT_BANNED') {
         this.hubAuthError = `Hub 账号已被封禁：${ev.message || '请联系总服管理员处理'}`;
@@ -6996,6 +7027,7 @@ export class LifeWorld implements World {
   }
 
   async stop(): Promise<void> {
+    this.invalidateTownReads();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     if (!this.stateCleared) {
@@ -7617,6 +7649,7 @@ export class LifeWorld implements World {
       this.lastHomeCity = homeCity;
       this.lastBulletinFetchMs = 0;
       if (hubChanged) {
+        this.invalidateTownReads();
         this.heritagePoll=undefined;
         this.hubTownsCache=[];
         this.bankInfo = undefined;
@@ -17074,6 +17107,16 @@ export class LifeWorld implements World {
     now: Date,
     generation: number,
   ): Promise<{ ok: boolean; townName?: string; street?: string; reason?: string; shopNote?: string }> {
+    if (this.movingTown || this.joiningTown) return { ok:false, reason:'正在核对入城记录，请稍后再试。' };
+    this.movingTown = true;
+    try {
+      return await this.joinNewTown(targetTownQuery, now, generation);
+    } finally {
+      this.movingTown = false;
+    }
+  }
+
+  private async joinNewTown(targetTownQuery: string, now: Date, generation: number) {
     if (!this.isHubMode()) {
       return { ok: false, reason: '未接入 Hub v1 多城总服，暂时不支持跨城迁居。' };
     }
@@ -17089,9 +17132,12 @@ export class LifeWorld implements World {
 
     const q = String(targetTownQuery || '').trim();
     const hubUrl = this.activeHubUrl();
+    const current = this.townReadGuard(generation);
+    const changed = {ok:false,reason:'身份或常住城已变化，请核对入城记录。'};
+    if (auth !== this.hubAuth || auth.hubUrl !== hubUrl) return changed;
     if (!this.hubTownsCache.length) {
       const listRes = await this.readTownList(hubUrl);
-      if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理。' };
+      if (!current()) return changed;
       if (listRes.ok) this.hubTownsCache = listRes.towns;
     }
     const foundSummary = this.hubTownsCache.find((t) => t.id === q || t.name === q || t.name.includes(q));
@@ -17099,7 +17145,8 @@ export class LifeWorld implements World {
     if (!targetTownId) return { ok: false, reason: '请提供要迁往的城市 ID 或名称（如 beijing / 北京、lanzhou-reedpond / 兰州）。' };
 
     const townRes = await hubGetTown(hubUrl, targetTownId);
-    if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理。' };
+    if (!current() || townRes.townView && townRes.townView.id !== targetTownId) return changed;
+    if (isBusy(this.state, this.now())) return { ok:false, reason:'正在忙，未迁居。' };
     if (!townRes.ok || !townRes.townView) {
       return { ok: false, reason: townRes.reason || `找不到开放城市「${q}」` };
     }
@@ -17107,17 +17154,18 @@ export class LifeWorld implements World {
     const pickedStreet = pickTownStreet(townRes.townView.streets, auth.petId) || townRes.townView.streets[0] || '';
     const streetParam = townRes.meta?.streetIdByName[pickedStreet] ?? pickedStreet;
     const joinRes = await hubJoinTown(hubUrl, auth.token, townRes.townView.id, streetParam);
-    if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理。' };
+    if (!current() || joinRes.ok && joinRes.townId !== targetTownId) return changed;
     if (!joinRes.ok) {
       return { ok: false, reason: joinRes.reason || '迁城入册失败。' };
     }
 
     const oldTownName = this.town.name;
+    this.invalidateTownReads();
     this.heritagePoll=undefined;
     this.hubTownId = townRes.townView.id;
     this.town = townRes.townView;
     this.hubTownMeta = townRes.meta ?? null;
-    if (townRes.etag) this.hubTownEtag = townRes.etag;
+    this.hubTownEtag = townRes.etag ?? '';
     const finalStreet = (townRes.meta?.streetNameById[joinRes.streetName || joinRes.street || ''])
       || joinRes.streetName
       || pickedStreet;
@@ -17162,8 +17210,9 @@ export class LifeWorld implements World {
       ? `自家小店已随迁居一起迁到「${this.town.name}」（shop_id:${reloc.shopId}，库存与歇业状态保持不变）。`
       : '已触发全服鱼的小店目录重新拉取。';
 
+    const arrived = this.townReadGuard(generation);
     const catRes = await hubGetCatalogSnapshot(hubUrl, { ext: 'life', townId: this.hubTownId, token: auth.token });
-    if (generation !== this.stateGeneration) return { ok: false, reason: '生活档案刚刚被清理。' };
+    if (!arrived()) return changed;
     if (catRes.ok) {
       if (catRes.etag) this.hubCatalogEtag = catRes.etag;
       this.hubCatalog = { version: catRes.version ?? 1, items: catRes.items ?? [], jobs: catRes.jobs ?? [] };

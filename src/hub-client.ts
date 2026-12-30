@@ -871,6 +871,7 @@ export async function hubGetTown(
     return { ok: false, status: res.status, reason: res.errorMessage };
   }
 
+  if (!res.data.id) return { ok:false, status:res.status, reason:'城详情缺少城号' };
   const rawStreets = Array.isArray(res.data.streets) ? res.data.streets : [];
   const streetIdByName: Record<string, string> = {};
   const streetNameById: Record<string, string> = {};
@@ -905,7 +906,7 @@ export async function hubGetTown(
   const metaVersion = Number(res.data.metaVersion ?? 1) || 1;
 
   const townView: TownView = {
-    id: res.data.id || id,
+    id: res.data.id,
     name: res.data.name || BUILTIN_TOWN.name,
     origin: typeof res.data.originDesc === 'string' ? res.data.originDesc : '',
     streets: streetNames.length ? streetNames : BUILTIN_TOWN.streets.slice(),
