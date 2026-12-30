@@ -516,3 +516,87 @@ for (const mode of ['normal', 'duty']) test('只余毕业证字段的' + mode + 
     amounts(f, [-24]);
   }
 });
+
+// 同毫秒的两次明确消费是两笔；故障重放的同一笔只有一个身份。
+async function specialtyFixture(t, own = 2000) {
+  const f = await fixture(t);
+  Object.assign(f.s.money, { ownCash: own, allowanceCash: 900, cash: own + 900 });
+  f.w.persistState();
+  const pick = { action: 'buy_specialty', stall_id: 'lz_sanpaotai' };
+  const buy = () => f.call('life_buy', pick);
+  const list = () => f.call('life_buy', { action: 'buy_specialty' });
+  const rows = () => readLedgerV2(f.w.opts.dataDir, 1000).filter(r => r.source === 'life_specialty');
+  const check = (count, paid = count) => {
+    for (const s of [f.s, f.disk()]) {
+      assert.deepEqual([s.money.ownCash, s.money.allowanceCash], [own - count * 22, 900]);
+      assert.equal(s.specialties.reduce((n, r) => n + r.charges, 0), count);
+    }
+    assert.deepEqual(rows().map(x => x.ownDelta), Array(paid).fill(-22));
+    assert.equal(new Set(rows().map(x => x.id)).size, paid);
+    assert.ok(rows().every(x => x.allowanceDelta === 0 && x.account === 'own'));
+  };
+  return { f, buy, list, check, rows };
+}
+
+test('特产各买各记，同毫秒串行、并行和相隔一毫秒，空查无消费', async t => {
+  for (const mode of ['same', 'parallel', 'later']) {
+    const { f, buy, list, check } = await specialtyFixture(t);
+    await list(); check(0);
+    if (mode === 'parallel') {
+      // 注册入口原有的 purchaseBusy 拒绝重入；同轮 Core 等上一条返回再发下一条。
+      const replies = await Promise.all([buy(), buy()]);
+      assert.equal(replies.filter(r => r.text.includes('上一笔购买尚未完成')).length, 1);
+      assert.equal(replies.filter(r => r.text.includes('买下了')).length, 1);
+      check(1);
+      await buy();
+    } else {
+      await buy(); check(1);
+      if (mode === 'later') f.at = T + 1;
+      await buy();
+    }
+    check(2);
+    await f.reopen(); await list(); check(2);
+  }
+});
+
+test('特产钱只够一份，不借用零花，失败与空查不留待补', async t => {
+  const { f, buy, list, check } = await specialtyFixture(t, 22);
+  await buy();
+  assert.match((await buy()).text, /自有资金/);
+  await list(); check(1);
+  assert.ok(!f.disk().pendingCashLedger?.length);
+});
+
+test('特产主档故障不留假流水、不丢货款，恢复后重试一次', async t => {
+  const { f, buy, check } = await specialtyFixture(t);
+  f.block();
+  try {
+    assert.match((await buy()).text, /未扣款/);
+    check(0);
+    assert.ok(!f.s.pendingCashLedger?.length);
+  } finally { f.restore(); }
+  await f.reopen(); check(0);
+  await buy(); check(1);
+});
+
+test('特产两行随主档待补，首行实际已写时重开按原键去重，再重开仍只两笔', async t => {
+  const { f, buy, rows, list, check } = await specialtyFixture(t);
+  const ledger = f.file('life-ledger.jsonl');
+  mkdirSync(ledger);
+  let pending;
+  try {
+    for (let n = 1; n <= 2; n++) {
+      assert.match((await buy()).text, /待补/);
+      check(n, 0);
+    }
+    pending = f.disk().pendingCashLedger;
+    assert.equal(pending.length, 2);
+    assert.notEqual(pending[0].id, pending[1].id);
+  } finally { rmdirSync(ledger); }
+  writeFileSync(ledger, JSON.stringify(pending[0]) + '\n');
+  for (let n = 0; n < 2; n++) {
+    await f.reopen(); await list(); check(2);
+    assert.deepEqual(rows().map(r => r.id), pending.map(r => r.id));
+    assert.ok(!f.disk().pendingCashLedger?.length);
+  }
+});

@@ -1884,10 +1884,11 @@ export class LifeWorld implements World {
   }
 
   // 唯一键随本笔变更入档。失败重刷沿用原键，同刻同额的另一笔仍有自己的键。
-  private queueWorkLedger(state: LifeState, entry: Parameters<typeof appendLedgerV2Strict>[1]): void {
+  private queueWorkLedger(state: LifeState, entry: Parameters<typeof appendLedgerV2Strict>[1]): string {
     const record = normLedgerRecordV2({ ...entry, id: entry.id + '-' + randomUUID() });
     if (!record) throw new Error('工作流水字段不合法');
     (state.pendingCashLedger ??= []).push(record);
+    return record.id;
   }
 
   private saveWork(before: LifeState, courses: PendingNotice[] = [], rentOnly = false): void {
@@ -22240,42 +22241,44 @@ export class LifeWorld implements World {
               : '请先用 life_buy(action="buy_specialty") 查在售编号和原价。';
             return { text: '特产不支持熟客条，未下单、未扣款。' + next };
           }
-          let specSpendGuard: ReturnType<LifeWorld['guardAutonomousSpend']> | null = null;
-          if (idleWindow && preSpec && preSpec.price > 0) {
-            specSpendGuard = this.guardAutonomousSpend(preSpec.price, now, 'buy_specialty');
-            if (!specSpendGuard.ok) return { text: specSpendGuard.reason };
-          }
-          const sr = applyBuySpecialty(this.state, preSpec?.id ?? pick, settledCity, now, wsSpecs, {
-            inTrip: rawInTrip,
-            ...(rawInTrip && rawTripId ? { tripId: rawTripId } : {}),
-            wakeHm: this.state.asleepUntil ? fmtHm(this.state.asleepUntil, j) : undefined,
-            ...(idleWindow ? { forceOwnOnly: true } : {}),
-          });
-          if (!sr.ok) {
-            try { this.persistState(this.state); } catch { /* ignore */ }
-            return { text: (sr.reason ?? '这次特产没买成。') + '用 life_buy(action="buy_specialty") 查当地特产编号。' };
-          }
-          if (specSpendGuard?.ok && specSpendGuard.idle) specSpendGuard.commit(this.state);
-          if (sr.paid > 0 && sr.spec) {
-            appendLedger(this.opts.dataDir, {
-              id: `spec-buy-${sr.spec.id}-${now.getTime().toString(36)}`,
-              ts: now.toISOString(),
-              kind: 'expense',
-              amount: sr.paid,
-              source: 'life_specialty',
-              payee: `${sr.spec.city}特产铺`,
-              note: `特产：${sr.spec.name}`,
+          // 与工资、房租共用随主档持久化的逐笔键。只有本次钱包和入货保存成功后才刷账。
+          const bought = await this.runStateMutation<{ ok: boolean; text: string; ledgerId?: string }>(
+            now, { expectedGeneration: generation }, draft => {
+              const guard = idleWindow && preSpec && preSpec.price > 0
+                ? this.guardAutonomousSpend(preSpec.price, now, 'buy_specialty') : null;
+              if (guard && !guard.ok) return { ok: false, text: guard.reason };
+              const allowanceBefore = draft.money.allowanceCash ?? 0;
+              const sr = applyBuySpecialty(draft, preSpec?.id ?? pick, settledCity, now, wsSpecs, {
+                inTrip: rawInTrip,
+                ...(rawInTrip && rawTripId ? { tripId: rawTripId } : {}),
+                wakeHm: draft.asleepUntil ? fmtHm(draft.asleepUntil, j) : undefined,
+                ...(idleWindow ? { forceOwnOnly: true } : {}),
+              });
+              if (!sr.ok || !sr.spec) {
+                return { ok: false, text: (sr.reason ?? '这次特产没买成。') + '用 life_buy(action="buy_specialty") 查当地特产编号。' };
+              }
+              if (guard?.idle) guard.commit(draft);
+              const allowancePaid = round2(allowanceBefore - (draft.money.allowanceCash ?? 0));
+              const ledgerId = sr.paid > 0 ? this.queueWorkLedger(draft, {
+                id: `spec-buy-${sr.spec.id}-${now.getTime().toString(36)}`,
+                ts: now.toISOString(), kind: 'expense', amount: sr.paid, source: 'life_specialty',
+                payee: `${sr.spec.city}特产铺`, note: `特产：${sr.spec.name}`,
+                ...splitExpenseLedgerFields(sr.paid, sr.paid - allowancePaid, allowancePaid),
+              }) : undefined;
+              const next = sr.spec.useMode === 'pantry' ? '这是原料，不能直接享用。'
+                : '使用可传 life_buy(action="use_specialty",stall_id=' + JSON.stringify(sr.spec.id) + ')。';
+              const placeDesc = sr.intoPantry ? '已收入储物篮做原料' : `共 ${sr.chargesAdded} 次可用，已收进随身特产包`;
+              const knowTxt = sr.knowGained ? `，初识见识 +${sr.knowGained}` : '';
+              return {
+                ok: true, ledgerId,
+                text: `在${sr.spec.city}特产铺买下了「${sr.spec.name}」（${sr.paid} 元，${placeDesc}${knowTxt}），手上剩 ${Math.round(sr.cash)} 元。${next}`,
+              };
             });
+          if (bought.errorCode === 'SAVE_FAILED' || bought.errorCode === 'MUTATION_FAILED') {
+            return { text: '本次特产购买未保存，未扣款、未入货，请稍后重试。' };
           }
-          this.saveDeliveredState();
-          this.emitLifeBroadcast(now);
-          const next = sr.spec!.useMode === 'pantry' ? '这是原料，不能直接享用。'
-            : '使用可传 life_buy(action="use_specialty",stall_id=' + JSON.stringify(sr.spec!.id) + ')。';
-          const placeDesc = sr.intoPantry ? '已收入储物篮做原料' : `共 ${sr.chargesAdded} 次可用，已收进随身特产包`;
-          const knowTxt = sr.knowGained ? `，初识见识 +${sr.knowGained}` : '';
-          return {
-            text: `在${sr.spec!.city}特产铺买下了「${sr.spec!.name}」（${sr.paid} 元，${placeDesc}${knowTxt}），手上剩 ${Math.round(sr.cash)} 元。${next}`,
-          };
+          const pending = bought.ok && bought.ledgerId && this.state.pendingCashLedger?.some(r => r.id === bought.ledgerId);
+          return { text: bought.text + (pending ? '货款和物品已保存，流水待补，无需重复购买。' : '') };
         }
 
         if (action === 'use_specialty') {
