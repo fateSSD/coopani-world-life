@@ -15,13 +15,14 @@ globalThis.fetch = async (input) => {
 const { LifeWorld, LIFE_DESCRIBE } = await import('../src/world.ts');
 const { LIFE_DEFAULTS } = await import('../src/config.ts');
 const { JOBS } = await import('../src/jobs.ts');
+const { readLedgerV2 } = await import('../src/ledger.ts');
 const { StateStore, freshState, localDateKey, applyAct } = await import('../src/state.ts');
 
 function cleanupDir(dir) {
   rmSync(dir, { recursive: true, force: true });
 }
 
-test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单与 JOBS/LOAD 一致', async () => {
+test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单与 JOBS/LOAD 一致', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'life-sync-test-'));
   try {
     const worldDef = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true }, dataDir: dir, botName: '大肥鱼' });
@@ -58,7 +59,44 @@ test('describe.json 与 world.tools() 单源对齐，且 life_work 查询清单�
 
     const workTool = tools.find((t) => t.name === 'life_work');
     const workDesc = workTool.description;
+    const bill = () => structuredClone({
+      activity: world.state.activity, lastAt: world.state.job.lastAt,
+      money: world.state.money, ledger: readLedgerV2(dir),
+    });
+    const before = bill();
+    const pending = await workTool.handler({});
+    assert.match(pending.text, /工资待核价/);
+    assert.doesNotMatch(pending.text, /当前可接|日薪 \d+ 元/);
+    assert.deepEqual(bill(), before, '缺少登记和计价资料时，查询不得接班或扣费');
+
+    // 同一联机居民，补齐本人、城目录与实际街道计价资料，沿用无工资加成的南滨河路。
+    const hubUrl = 'https://hub.example.test';
+    const petId = 'pet_work_list';
+    const town = { id: 'lanzhou-reedpond', name: '兰州', metaVersion: 1,
+      townInstanceId: '11111111-2222-4333-8444-000000000001',
+      buffs: { crop_yield_bonus: 0.1, noodle_craft_bonus: 0.15 } };
+    const street = { id: 'nanbinhe', name: '南滨河路', mods: { fit: 15, energy: 5, clean: -10 } };
+    world.hubAuth = { hubUrl, petId, token: 'synthetic', displayName: '大肥鱼', schema: 1, updatedAt: new Date().toISOString() };
+    const reads = [];
+    t.mock.method(globalThis, 'fetch', async (input, opts = {}) => {
+      const url = new URL(input);
+      reads.push([opts.method ?? 'GET', url.origin, url.pathname]);
+      const ok = data => Response.json({ ok: true, data });
+      if (url.pathname === '/v1/core/pets/me') return ok({ petId, residency: { townId: town.id, townName: town.name, street: street.id } });
+      if (url.pathname === '/v1/towns') return ok({ towns: [town] });
+      if (url.pathname === '/v1/towns/' + town.id) return ok({ ...town, streets: [street] });
+      if (url.pathname === '/v1/core/catalog/snapshot') return ok({ items: [], jobs: [] });
+      throw new Error(url.pathname);
+    });
+    assert.equal(await world.refreshTownInfo(world.stateGeneration, { force: true }), true);
+    assert.equal(world.state.street, street.name);
+    assert.ok(reads.every(([method, origin]) => method === 'GET' && origin === hubUrl));
+    assert.deepEqual(new Set(reads.map(row => row[2])), new Set(['/v1/core/pets/me', '/v1/towns', '/v1/towns/' + town.id, '/v1/core/catalog/snapshot']));
+    const count = reads.length;
+    const verified = bill();
     const workList = await workTool.handler({});
+    assert.equal(reads.length, count);
+    assert.deepEqual(bill(), verified, '已核价时，查询也不得接班或扣费');
     assert.match(workList.text, /【当前可接（共 \d+ 项/);
     assert.match(workList.text, /【暂不可接（共 \d+ 项/);
     for (const tier of ['odd', 'professional']) {
