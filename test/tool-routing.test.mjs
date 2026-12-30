@@ -352,3 +352,22 @@ test('旧实例号空缺或碰上别件的目录号时，提示中的全名可�
   assert.equal(w.state.specialties[0].name, before[1].name);
   assert.match(await use(before[1].name), /娱乐\+8/);
 });
+
+test('已停用特产号不能按目录号摆摊，改用新实例号只售所选单件', async t => {
+  const { w, call } = await fixture(t);
+  const { normalize } = await import('../src/state.ts');
+  const row = { id: 'lz_bridge_mark', city: '兰州', category: 'souvenir', charges: 1 };
+  w.state.specialties = [
+    { ...row, catalogId: row.id, name: '黄河铁桥木刻书签' },
+    { ...row, catalogId: 'lanzhou_pottery_mark', name: '马家窑彩陶纹书签' },
+  ];
+  w.state = normalize(w.state, w.opts.now());
+  w.persistState();
+  const post = item => call('stall', { action: 'post', item, price: 20, stock: 1, use_pantry: false });
+  const before = structuredClone(w.state.specialties);
+  assert.match(await post(row.id), /旧.*重复.*未扣/);
+  assert.deepEqual(w.state.specialties, before);
+  assert.equal(w.state.money.ownCash, 2000);
+  assert.match(await post(before[0].id), /卖出.*黄河铁桥/);
+  assert.deepEqual(w.state.specialties, [before[1]]);
+});

@@ -3094,6 +3094,9 @@ export class LifeWorld implements World {
     };
     const q = String(rawItem || '').trim();
     const ql = q.toLowerCase();
+    if (this.state.retiredSpecialtyIds?.includes(ql)) {
+      return { ok: false, reason: '旧特产实例号重复，未扣库存。请用 life_buy(action="use_specialty") 查新实例号，核对后再摆摊。' };
+    }
     const woId = String(rawWorkOutputId || '').trim();
     const mergedSpecs = getMergedSpecialties(CITY_SPECIALTIES, this.getWorkshopCatalog());
     const cands: InvCand[] = [];

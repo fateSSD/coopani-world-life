@@ -525,6 +525,10 @@ export function unpackJourneyItem(
   }
   const item = queue[idx]!;
   const pk = physicalKey(item);
+  if ((item.kind === 'souvenir' || item.kind === 'specialtyPack')
+    && [item.instanceId, item.itemId].some(id => typeof id === 'string' && state.retiredSpecialtyIds?.includes(id.trim().toLowerCase()))) {
+    return { ok: false, errorCode: 'AMBIGUOUS_ITEM', text: '旧特产实例号重复，未拆箱或入柜，原条目仍在队列。请核对背包和来源。', action };
+  }
 
   if (action === 'display_cabinet') {
     if (item.kind !== 'souvenir') {

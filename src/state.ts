@@ -33,6 +33,7 @@
  */
 import { readFileSync, writeFileSync, appendFileSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { isChuxiStayUpWindow, localMomentFromMs } from './festivals.ts';
 import { normMayorFeed, type MayorFeed, type MayorQuote } from './mayor.ts';
 import { normWhale } from './whale.ts';
@@ -1277,6 +1278,8 @@ export interface LifeState {
   jobStreak?: { day: string; labor: number; social: number; focus: number };
   /** 随身城市特产背包。 */
   specialties?: SpecialtyBagItem[];
+  /** 旧重号不能在拆堆、用尽或重开后改指目录、名称或另一实物。 */
+  retiredSpecialtyIds?: string[];
   /** 已打卡收集过的城市特产 id 列表。 */
   specialtyCollected?: string[];
   /** 首页只读公告栏（v1.8.x）。 */
@@ -2900,6 +2903,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     }
     return out;
   };
+  const retiredSpecialtyIds = specialtyConflicts(arr<SpecialtyBagItem>(s.specialties), normKeyList(s.retiredSpecialtyIds));
   const processedRefundKeys = normKeyList((s as Partial<LifeState>).processedRefundKeys);
   const processedChargeKeys = normKeyList((s as Partial<LifeState>).processedChargeKeys);
   const pendingCashLedger = (() => {
@@ -3406,7 +3410,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     specialties: arr<unknown>(s.specialties)
       .map((x): SpecialtyBagItem | null => {
         const o = x as Partial<SpecialtyBagItem> | null;
-        if (!o || typeof o !== 'object' || typeof o.id !== 'string' || typeof o.name !== 'string') return null;
+        if (!o || typeof o !== 'object' || (o.id != null && typeof o.id !== 'string') || typeof o.name !== 'string') return null;
         const charges = Math.round(Number(o.charges) || 0);
         if (charges <= 0) return null;
         const cat = o.category;
@@ -3414,9 +3418,11 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
           cat === 'pantry_dry' || cat === 'tea_drink' || cat === 'snack' || cat === 'craft_mat' || cat === 'souvenir'
         ) ? cat : 'souvenir';
         const city = typeof o.city === 'string' && o.city ? o.city : '兰州';
+        // 缺号行只能恢复真实的正整数库存，不把残片、坏类别或小数取整造货。
+        if (o.id == null && (!o.name.trim() || !Number.isSafeInteger(o.charges) || cat !== validCat)) return null;
         const catalogId = typeof o.catalogId === 'string' && o.catalogId.trim()
           ? o.catalogId.trim()
-          : resolveCatalogId({ id: o.id, name: o.name, city });
+          : resolveCatalogId({ id: retiredSpecialtyIds.has(o.id?.trim().toLowerCase() ?? '') ? undefined : o.id, name: o.name, city });
         const catalogDef = CITY_SPECIALTIES.find((x) => x.id === catalogId);
         const unverified = o.unverifiedBatch || !Number.isSafeInteger(o.charges) || (cat !== undefined && cat !== validCat)
           || 'quality' in o || 'qty' in o;
@@ -3424,7 +3430,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
           ? o.stallCategory
           : (catalogDef?.category === 'souvenir' ? catalogDef.stallCategory : undefined);
         return {
-          id: o.id,
+          id: o.id ?? '',
           catalogId,
           ...(o.inferredCatalog || !o.catalogId || o.catalogId!==catalogId ? { inferredCatalog:true } : {}),
           ...(unverified ? { unverifiedBatch: true } : {}),
@@ -3551,15 +3557,58 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     st.payrollReview = s.payrollReview.filter(x => (x?.kind === 'work' || x?.kind === 'career')
       && typeof x.reason === 'string' && x.order && typeof x.order === 'object');
   }
-  migrateHonorCabinet(st, s, now);
+  migrateHonorCabinet(st, s, now, retiredSpecialtyIds);
   return st;
+}
+
+function specialtyConflicts(bag: SpecialtyBagItem[], previous: string[] = []): Set<string> {
+  const retired = new Set(previous.map(id => id.toLowerCase()));
+  const seen = new Set<string>();
+  for (const sp of bag) {
+    if (typeof sp?.id !== 'string' || !sp.id.trim()) continue;
+    const id = sp.id.trim().toLowerCase();
+    if (seen.has(id)) retired.add(id);
+    seen.add(id);
+  }
+  // 3.17.0 可能已经仅为后件加过 -dup- 后缀，首件仍持有旧号。
+  for (const id of seen) {
+    const base = id.match(/^(.+)-dup-[a-z0-9]{8}$/)?.[1];
+    if (base && seen.has(base)) retired.add(base);
+  }
+  return retired;
+}
+
+/** 重号整组换号；同一份未保存的备份也应生成相同选择。 */
+function repairSpecialtyIds(st: LifeState, retired: Set<string>): Map<string, SpecialtyBagItem[]> {
+  const bag = st.specialties ?? [];
+  if (retired.size) st.retiredSpecialtyIds = [...retired];
+  const repaired = new Map<string, SpecialtyBagItem[]>();
+  if (!bag.some(x => !x.id.trim() || retired.has(x.id.trim().toLowerCase()))) return repaired;
+  const reserved = new Set([...retired, ...bag.flatMap(x => [x.id.trim().toLowerCase(), x.name.toLowerCase()]),
+    ...CITY_SPECIALTIES.map(x => x.id.toLowerCase()), ...st.pantry.map(x => x.id.toLowerCase()),
+    ...(st.homeDecor?.travelDisplaySlots ?? []).map(x => x.instanceId.toLowerCase()),
+    ...(st.homeDecor?.honorCabinet ?? []).map(x => (x.sourceId ?? x.id).toLowerCase())]);
+  for (const sp of bag) {
+    const old = sp.id.trim().toLowerCase();
+    if (old && !retired.has(old)) continue;
+    const base = 'spec-r-' + createHash('sha256').update(JSON.stringify(sp)).digest('hex').slice(0, 20);
+    let id = base;
+    for (let n = 2; reserved.has(id); n++) id = base + '-' + n;
+    reserved.add(id);
+    sp.id = id;
+    if (old) {
+      if (!repaired.has(old)) repaired.set(old, []);
+      repaired.get(old)!.push(sp);
+    }
+  }
+  return repaired;
 }
 
 /**
  * 单 44：老档荣誉柜/珍藏角迁移（必须在 workOutputs / specialties / knowledgeSystem / dlcCompanion 全部规范化之后执行）。
  * 顺序：永久结业索引三源合并 → 雅集奖杯正名 → 实例锁回填/错锁修正/整堆锁拆分 → 残留错锁解除 → 展格 ID 去重 → mood 兜底重算。
  */
-function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date): void {
+function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date, retired: Set<string>): void {
   const decor = st.homeDecor;
   const honor = decor.honorCabinet ?? (decor.honorCabinet = []);
   const neighbor = decor.neighborCollection ?? (decor.neighborCollection = []);
@@ -3621,7 +3670,7 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
       seen.add(id);
     }
   };
-  dedupeRowIds(st.specialties, 'dup');
+  const repaired = repairSpecialtyIds(st, retired);
   dedupeRowIds(st.workOutputs, 'dup');
 
   /* ④ 作品仓实例锁回填（按全局独占分配，避免同一实物承载两格；悬空展位不造物）。 */
@@ -3703,6 +3752,18 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
   for (const e of honorSouvenirs) {
     if (assignedSpec.has(e)) continue;
     const ref = e.sourceId ?? e.id;
+    const old = ref.trim().toLowerCase();
+    if (retired.has(old)) {
+      // 只在原组内认领，题名、目录和绑定有矛盾就保留展位，禁止按后来剩下的同名物重绑。
+      const title = specTitleName(e.title);
+      const group = (repaired.get(old) ?? []).filter(x => x.category === 'souvenir'
+        && (!title || title === x.name) && (!e.catalogId || e.catalogId === x.catalogId)
+        && (!e.nonResellable || x.nonResellable));
+      const locked = group.filter(x => x.lockedInCabinet);
+      const candidates = locked.length ? locked : group;
+      if (candidates.length === 1 && !referencedSpec.has(candidates[0].id)) bindSpecialty(e, candidates[0]);
+      continue;
+    }
     let sp = st.specialties.find((x) => x.id === ref && x.lockedInCabinet && !referencedSpec.has(x.id));
     if (!sp) {
       const cands = st.specialties.filter((x) => x.lockedInCabinet && !referencedSpec.has(x.id)
@@ -3724,6 +3785,7 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
     for (const e of [...honor, ...neighbor]) {
       if (e.kind !== kind || !e.sourceId) continue;
       const ref = e.sourceId;
+      if (kind === 'souvenir' && retired.has(ref.trim().toLowerCase())) continue;
       if (seen.has(ref) || !items.some((x) => x.id === ref)) {
         delete e.sourceId;
         continue;
@@ -3735,7 +3797,10 @@ function migrateHonorCabinet(st: LifeState, raw: Partial<LifeState>, now: Date):
   detachDupRefs(st.specialties, 'souvenir');
 
   /* ⑥ 扫描完所有柜格后：未被任何柜格引用的残留错锁一律解除（无死锁、无重复 ID）。 */
-  for (const x of st.specialties) if (x.lockedInCabinet && !referencedSpec.has(x.id)) x.lockedInCabinet = false;
+  const unresolved = honorSouvenirs.filter(e => retired.has((e.sourceId ?? e.id).trim().toLowerCase()));
+  for (const x of st.specialties) {
+    if (x.lockedInCabinet && !referencedSpec.has(x.id) && !unresolved.some(e => specMatchesEntry(x, e))) x.lockedInCabinet = false;
+  }
   for (const x of st.workOutputs) if (x.lockedInCabinet && !referencedWork.has(x.id)) x.lockedInCabinet = false;
 
   /* ⑦ 展格 ID 去重（老档重复 ID 另给后缀，底层 sourceId 不动）。 */
@@ -10034,7 +10099,7 @@ export function applyRemoveTravelDisplay(state: LifeState, instanceId: string, n
   const [entry] = slots.splice(idx, 1);
   state.specialties = state.specialties ?? [];
   state.specialties = addSpecialtyItem(state.specialties, {
-    id: entry.instanceId,
+    ...(state.retiredSpecialtyIds?.includes(entry.instanceId.toLowerCase()) ? {} : { id: entry.instanceId }),
     catalogId: entry.catalogId,
     name: entry.name,
     city: entry.city,
@@ -10291,6 +10356,9 @@ function placeSouvenir(state: LifeState, area: CabinetArea, list: HonorCabinetEn
     return { ok: false, errorCode: 'NOT_NEIGHBOR', reason: '街坊珍藏角只收街坊手作，旅途纪念品请放荣誉展示柜。' };
   }
   const q = idOrName.trim();
+  if (state.retiredSpecialtyIds?.includes(q.toLowerCase())) {
+    return { ok: false, errorCode: 'AMBIGUOUS_ITEM', reason: '旧实例号重复，未入柜。请用 life_buy(action="use_specialty") 查询新实例号。' };
+  }
   const available = (state.specialties ?? []).filter((x) => x.category === 'souvenir' && x.charges > 0 && !x.lockedInCabinet);
   let sp = available.find((x) => x.id === q) ?? available.find((x) => x.name === q);
   if (!sp) {
@@ -10620,6 +10688,7 @@ export function applyUseSpecialty(
   const code = q.toLowerCase();
   const exactFor = (key: string) => held.filter(({ item, spec }) => item.id === key || item.name === key
     || spec?.id.toLowerCase() === key.toLowerCase() || ('qty' in item && item.itemId === key));
+  const retired = specialtyConflicts(allBag, state.retiredSpecialtyIds);
   const exact = exactFor(q);
   const known = catalog.filter(d => d.id.toLowerCase() === code || d.name === q);
   const matches = !q ? [] : exact.length || known.length ? exact : held.filter(({ item }) => item.name.includes(q));
@@ -10630,20 +10699,25 @@ export function applyUseSpecialty(
       : ['pantry', item.itemId, item.origin, item.fromSeller, item.unitCost, item.quality],
   ]);
   // 旧实例号有时与另一件的目录号重合，回执给出的选择也须通过同一校验。
-  const isUnambiguous = (key: string, rows: typeof held) => rows.length > 0
+  const isUnambiguous = (key: string, rows: typeof held) => rows.length > 0 && !retired.has(key.toLowerCase())
     && (rows.length === 1 || (rows.every(r => r.spec) && new Set(rows.map(batch)).size === 1))
     && !catalog.some(d => d.id.toLowerCase() === key.toLowerCase() && d !== rows[0].spec);
   if (!isUnambiguous(q, matches)) {
-    const why = !q ? '仅查看持有的特产' : matches.length ? `「${q}」有歧义，请按以下提示选择`
+    const why = !q ? '仅查看持有的特产' : retired.has(code) ? `旧实例号「${q}」重复，已停用，请核对现有实物再选`
+      : matches.length ? `「${q}」有歧义，暂不能选择，请核对以下实物`
       : known.length === 1 && known[0].useMode === 'pantry' ? `「${known[0].name}」是储物篮原料，不能直接享用`
       : `没有可用的「${known.length === 1 ? known[0].name : q}」`;
-    const rows = (matches.length ? matches : held).map(({ item, spec }) => {
+    const rows = (matches.length && !retired.has(code) ? matches : held).map(({ item, spec }) => {
       const count = 'charges' in item ? item.charges : item.qty;
-      const label = spec ? `，目录号 ${spec.id}` : '';
-      const key = [item.id, item.name, spec?.id].find(k => k && k === k.trim() && isUnambiguous(k, exactFor(k)));
+      const label = spec && !retired.has(spec.id.toLowerCase()) ? `，目录号 ${spec.id}` : '';
+      const source = 'charges' in item && (retired.has(code) || matches.length > 1)
+        ? [item.nonResellable && '不可转卖', item.tripId && '行程 ' + item.tripId, item.giftedPhotoId && '合照 ' + item.giftedPhotoId]
+          .filter(Boolean).map(s => '，' + s).join('') : '';
+      const keys = !retired.has(code) && known.length && matches.length > 1 ? [item.name, item.id, spec?.id] : [item.id, item.name, spec?.id];
+      const key = keys.find(k => k && k === k.trim() && isUnambiguous(k, exactFor(k)));
       const how = key === item.id ? '实例号' : key === item.name ? '全名' : '目录号';
       const hint = key ? `用${how} life_buy(action="use_specialty",stall_id=${JSON.stringify(key)})` : '缺少可区分的编号或全名，暂不能选择';
-      return `「${item.name}」×${count}（${'charges' in item ? item.city : '储物篮'}${label}），${hint}`;
+      return `「${item.name}」×${count}（${'charges' in item ? item.city : '储物篮'}${label}${source}），${hint}`;
     });
     return { ok: false, reason: `未使用。${why}。` + (rows.length ? rows.join('；') : '可用特产为 0，查在售用 life_buy(action="buy_specialty")。') };
   }
@@ -10663,6 +10737,20 @@ export function applyUseSpecialty(
   const energyGain = Math.max(0, Number(spec?.energyGain ?? 0) || 0);
   const isDrinkKind = spec?.useMode === 'drink' || spec?.category === 'tea_drink';
   const minutes = isDrinkKind ? 5 : 3;
+  const consumeOne = (): number => {
+    let remainingCharges = 0;
+    if (hit) {
+      if (retired.size) state.retiredSpecialtyIds = [...retired];
+      hit.charges -= 1;
+      remainingCharges = Math.max(0, hit.charges);
+      state.specialties = allBag.filter((x) => x.charges > 0);
+    } else if (pantryHit) {
+      pantryHit.qty -= 1;
+      remainingCharges = Math.max(0, pantryHit.qty);
+      state.pantry = state.pantry.filter((x) => x.qty > 0);
+    }
+    return remainingCharges;
+  };
   if (isConsumable) {
     const guard = checkConsumeGuards(state, {
       now,
@@ -10677,16 +10765,7 @@ export function applyUseSpecialty(
     if (!guard.ok) {
       return { ok: false, reason: guard.reason ?? '这会儿不方便享用特产。' };
     }
-    let remainingCharges = 0;
-    if (hit) {
-      hit.charges -= 1;
-      remainingCharges = Math.max(0, hit.charges);
-      state.specialties = allBag.filter((x) => x.charges > 0);
-    } else if (pantryHit) {
-      pantryHit.qty -= 1;
-      remainingCharges = Math.max(0, pantryHit.qty);
-      state.pantry = state.pantry.filter((x) => x.qty > 0);
-    }
+    const remainingCharges = consumeOne();
     const pending: PendingConsumeReward = { atHome: true };
     if (foodGain > 0) pending.foodGain = foodGain;
     if (funGain > 0) pending.funGain = funGain;
@@ -10754,16 +10833,7 @@ export function applyUseSpecialty(
     expiresAt: new Date(now.getTime() + 4 * 3_600_000).toISOString(),
   });
 
-  let remainingCharges = 0;
-  if (hit) {
-    hit.charges -= 1;
-    remainingCharges = Math.max(0, hit.charges);
-    state.specialties = allBag.filter((x) => x.charges > 0);
-  } else if (pantryHit) {
-    pantryHit.qty -= 1;
-    remainingCharges = Math.max(0, pantryHit.qty);
-    state.pantry = state.pantry.filter((x) => x.qty > 0);
-  }
+  const remainingCharges = consumeOne();
   remember(state, `用了手头的特产「${itemName}」${parts.length ? `（${parts.join('、')}）` : ''}。`, now);
   state.updatedAt = now.toISOString();
   return {
