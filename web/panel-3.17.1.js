@@ -2213,8 +2213,10 @@ function renderStickyHeader(wrap, d, lang, onBuffClick, headerOpts) {
   const line = el('div', 'lf-sticky-line');
   const segs = el('div', 'lf-sticky-segs');
 
-  const locSeg = el('span', 'lf-sticky-seg lf-loc-pill', placeCompact);
-  locSeg.title = hd.currentPlaceLabel || fallbackPlace;
+  const unverified = d.hub?.residenceNotice && d.town?.id && !d.hub.residenceAbsent
+    && jPhase !== 'traveling' && jPhase !== 'staying';
+  const locSeg = el('span', 'lf-sticky-seg lf-loc-pill', placeCompact + (unverified ? '（上次记录，待核实）' : ''));
+  locSeg.title = unverified ? d.hub.residenceNotice : hd.currentPlaceLabel || fallbackPlace;
   segs.append(locSeg, el('span', 'lf-sticky-sep', '|'));
 
   const cashSeg = el('span', 'lf-sticky-seg');
@@ -6202,6 +6204,34 @@ const panels = {
         };
         let townPayload, townRevision, townExpiry, heritage, exchangeExpiry, expandedExchange;
         const currentTown=townSnapshotGuard();
+        let paintResidence;
+        const sameOwner = (d, hub, epoch) => d && d.uiV2?.scheduleToday?.epoch === epoch
+          && d.hub?.url === hub?.url && d.hub?.petId === hub?.petId;
+        // 复用重读回执和已有的被动快照，只刷新城街相关节点，保留未提交输入。
+        const updateResidence = (d, partial = false) => {
+          const prev = lastSnap;
+          if (!d.town || !d.hub?.enabled || !paintResidence || d === prev
+            || !sameOwner(prev,d.hub,d.uiV2?.scheduleToday?.epoch)) return;
+          const {residenceNotice,residenceAbsent,authError} = d.hub;
+          const moved = prev.town?.id !== d.town.id || prev.town?.name !== d.town.name;
+          const uiV2 = {...prev.uiV2,header:{...prev.uiV2.header,currentPlaceLabel:''}};
+          if (moved && partial) {
+            // 重读不刷新活动、城史和场次。暂时移除旧城内容，等已有的面板快照。
+            townPayload = null;
+            forgetHeritage();
+            renderTownLife(townLife,null);
+            renderNotices({});
+            uiV2.modSlotCards = uiV2.modSlotCards?.filter(c => c.modId !== 'dlc_companion_hobbies');
+          } else if (!partial) uiV2.modSlotCards = d.uiV2.modSlotCards;
+          if (moved || !partial && prev.uiV2.modSlotCards?.length !== uiV2.modSlotCards?.length) {
+            renderModSlots(slotWidgetsBox,uiV2.modSlotCards,'overview_widgets',modal,{excludeModIds:['life.whale']});
+          }
+          lastSnap = {...prev,uiV2,town:d.town,townRead:d.townRead,street:d.street,
+            hub:{...prev.hub,residenceNotice,residenceAbsent,authError}};
+          if (partial || moved || prev.street !== d.street || prev.hub.residenceNotice !== residenceNotice
+            || prev.hub.authError !== authError || prev.town?.metaVersion !== d.town.metaVersion
+            || prev.town?.source !== d.town.source) paintResidence(lastSnap);
+        };
         const clearExpiry = () => {
           if (townExpiry?.dispose) townExpiry.dispose();
           else if (townExpiry!=null) ctx.clearTimeout?.(townExpiry);
@@ -6224,6 +6254,7 @@ const panels = {
         const acceptTown = d => {
           if (!alive || !mountGuard.isActive() || !d) return;
           if (!currentTown(d)) return;
+          updateResidence(d);
           const h=d.heritage;
           clearExpiry();
           if (h?.revision!==townRevision) {
@@ -6358,11 +6389,11 @@ const panels = {
         let pulseNow = () => {};
         const render = (d) => {
           if (!alive || !mountGuard.isActive() || !d) return;
+          if (lastSnap && d.townRead < lastSnap.townRead && d.uiV2?.scheduleToday?.epoch === lastSnap.uiV2?.scheduleToday?.epoch) return;
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           note.hidden = true; note.textContent = '';
 
-          headerSlot.innerHTML = '';
           subCapSlot.innerHTML = '';
           subCapSlot.append(createSubCapsules([
             { id: 'overview', label: '概览' },
@@ -6380,34 +6411,37 @@ const panels = {
           if (subTab === 'schedule') ensureScheduleMounted();
           const today = d.uiV2?.scheduleToday;
           if (!currentToday || today?.epoch !== currentToday.epoch || (today?.revision ?? -1) > (currentToday.revision ?? 0)) acceptToday(d);
-          renderStickyHeader(headerSlot, d, lang, (bf) => {
-            buffDetail = buffDetail && buffDetail.buffId === bf.buffId ? null : bf;
-            drawBuffPopover();
-          }, { modal, onNavigate: navigateFromGuide });
-          pulseNow();
+          const paintHeader = (d, initial = false) => {
+            headerSlot.innerHTML = '';
+            renderStickyHeader(headerSlot, d, lang, (bf) => {
+              buffDetail = buffDetail && buffDetail.buffId === bf.buffId ? null : bf;
+              drawBuffPopover();
+            }, { modal, onNavigate: navigateFromGuide });
+            if (initial) pulseNow();
 
-          const buffTexts = fmtTownBuffs(d.town && d.town.buffs);
-          heroChipsBox.innerHTML = '';
-          heroChipsBox.hidden = buffTexts.length === 0;
-          if (buffTexts.length) {
-            const toggleBtn = el('button', 'lf-buff-toggle', `📍 ${(d.town && d.town.name) || '本城'}加成 (${buffTexts.length}) ${townBuffsOpen ? '▴' : '▾'}`);
-            toggleBtn.type = 'button';
-            toggleBtn.setAttribute('data-town-buff-toggle', '1');
-            toggleBtn.addEventListener('click', () => { townBuffsOpen = !townBuffsOpen; render(lastSnap); });
-            heroChipsBox.append(toggleBtn);
-            if (townBuffsOpen) {
-              for (const bt of buffTexts) heroChipsBox.append(el('span', 'lf-chip info', bt));
+            const buffTexts = fmtTownBuffs(d.town && d.town.buffs);
+            heroChipsBox.innerHTML = '';
+            heroChipsBox.hidden = buffTexts.length === 0;
+            if (buffTexts.length) {
+              const toggleBtn = el('button', 'lf-buff-toggle', `📍 ${(d.town && d.town.name) || '本城'}加成 (${buffTexts.length}) ${townBuffsOpen ? '▴' : '▾'}`);
+              toggleBtn.type = 'button';
+              toggleBtn.setAttribute('data-town-buff-toggle', '1');
+              toggleBtn.addEventListener('click', () => { townBuffsOpen = !townBuffsOpen; render(lastSnap); });
+              heroChipsBox.append(toggleBtn);
+              if (townBuffsOpen) {
+                for (const bt of buffTexts) heroChipsBox.append(el('span', 'lf-chip info', bt));
+              }
             }
-          }
 
-          // 独立报错区（lf-alert，不混入 lf-note）
-          alertBox.innerHTML = '';
-          const errMsg = d.hub && d.hub.authError ? d.hub.authError : '';
-          alertBox.hidden = !errMsg;
-          if (errMsg) {
-            alertBox.append(el('div', 't', '总服连接报错（未动你原本的城市设定）'), el('div', null, errMsg));
-          }
-
+            // 独立报错区（lf-alert，不混入 lf-note）
+            alertBox.innerHTML = '';
+            const errMsg = d.hub && d.hub.authError ? d.hub.authError : '';
+            alertBox.hidden = !errMsg;
+            if (errMsg) {
+              alertBox.append(el('div', 't', '总服连接报错（未动你原本的城市设定）'), el('div', null, errMsg));
+            }
+          };
+          paintHeader(d,true);
           // 未配总服快速填入横幅（https://hub.cooppetsjourney.top）
           hubBanner.innerHTML = '';
           const recUrl = d.hubRecommendedUrl || (d.hub && d.hub.recommendedUrl) || '';
@@ -6484,39 +6518,43 @@ const panels = {
           }
 
           // 旅行 / 城门 / 节气 / 城镇Buff 轻量提示条（严分「此刻在哪」与「常驻主城」）
-          const notes = [];
           const effPlacePhase = effectivePanelPhase(d);
-          const placeNowTxt = d.journey?.installed
-            ? (effPlacePhase === 'traveling'
-              ? `前往${d.journey.destinationCity || d.journey.to || '?'}途中`
-              : effPlacePhase === 'staying'
-                ? `${d.journey.city || '外地'}旅居中`
-                : `常驻居家${d.street ? `·${d.street}` : ''}`)
-            : `居家${d.street ? `·${d.street}` : ''}`;
-          notes.push(`此刻在：${placeNowTxt}`);
-          if (d.town && d.town.name) notes.push(`主城：${d.town.name}`);
-          if (d.town && d.town.notice) notes.push(`城门公告：${d.town.notice}`);
-          if (d.solarTerm && d.solarTerm.name) notes.push(`节气·${d.solarTerm.name}`);
-          if (d.journey) {
-            if (!d.journey.installed) notes.push(t(lang, 'noJourney'));
-            else if (effPlacePhase === 'traveling') {
-              notes.push(t(lang, 'onRoad', { to: d.journey.destinationCity || d.journey.to || '?', from: d.journey.city || '?' }) + (d.journey.seat ? `（${d.journey.seat}）` : ''));
-            } else if (effPlacePhase === 'staying' && d.journey.onWay) {
-              const ow = d.journey.onWay;
-              const pctBit = typeof ow.progress === 'number' ? ` · ${ow.progress}%` : '';
-              const routeBit = (ow.from && ow.to) ? `${ow.from} → ${ow.to}` : ow.what;
-              notes.push(`城内出行${ow.mode ? `（${ow.mode}）` : ''}：${routeBit}${pctBit}（约 ${ow.leftMin} 分钟，预计 ${ow.arriveAt || '很快'} 到）`);
-            } else if (d.journey.tripWork && d.journey.tripWork.gig) notes.push(`旅途打工：${d.journey.tripWork.gig}`);
-            else if (d.journey.restUntil) notes.push(`休整至 ${fmtLocal(d.journey.restUntil, 'mdhm')}`);
-            if (d.journey.installed && typeof d.journey.upcomingTripDays === 'number' && effPlacePhase !== 'traveling') {
-              notes.push(d.journey.upcomingTripDays <= 0 ? '计划今日启程' : `距下次启程 ${d.journey.upcomingTripDays} 天`);
+          const paintNote = d => {
+            const notes = [];
+            const placeNowTxt = d.journey?.installed
+              ? (effPlacePhase === 'traveling'
+                ? `前往${d.journey.destinationCity || d.journey.to || '?'}途中`
+                : effPlacePhase === 'staying'
+                  ? `${d.journey.city || '外地'}旅居中`
+                  : `常驻居家${d.street ? `·${d.street}` : ''}`)
+              : `居家${d.street ? `·${d.street}` : ''}`;
+            notes.push(`此刻在：${placeNowTxt}`);
+            if (d.town && d.town.name) notes.push(`主城：${d.town.name}`);
+            if (d.hub?.residenceNotice) notes.push(d.hub.residenceNotice);
+            if (d.town && d.town.notice) notes.push(`城门公告：${d.town.notice}`);
+            if (d.solarTerm && d.solarTerm.name) notes.push(`节气·${d.solarTerm.name}`);
+            if (d.journey) {
+              if (!d.journey.installed) notes.push(t(lang, 'noJourney'));
+              else if (effPlacePhase === 'traveling') {
+                notes.push(t(lang, 'onRoad', { to: d.journey.destinationCity || d.journey.to || '?', from: d.journey.city || '?' }) + (d.journey.seat ? `（${d.journey.seat}）` : ''));
+              } else if (effPlacePhase === 'staying' && d.journey.onWay) {
+                const ow = d.journey.onWay;
+                const pctBit = typeof ow.progress === 'number' ? ` · ${ow.progress}%` : '';
+                const routeBit = (ow.from && ow.to) ? `${ow.from} → ${ow.to}` : ow.what;
+                notes.push(`城内出行${ow.mode ? `（${ow.mode}）` : ''}：${routeBit}${pctBit}（约 ${ow.leftMin} 分钟，预计 ${ow.arriveAt || '很快'} 到）`);
+              } else if (d.journey.tripWork && d.journey.tripWork.gig) notes.push(`旅途打工：${d.journey.tripWork.gig}`);
+              else if (d.journey.restUntil) notes.push(`休整至 ${fmtLocal(d.journey.restUntil, 'mdhm')}`);
+              if (d.journey.installed && typeof d.journey.upcomingTripDays === 'number' && effPlacePhase !== 'traveling') {
+                notes.push(d.journey.upcomingTripDays <= 0 ? '计划今日启程' : `距下次启程 ${d.journey.upcomingTripDays} 天`);
+              }
             }
-          }
-          if (d.activity && d.activity.label) notes.push(`正在：${d.activity.label}`);
-          if (notes.length) {
-            note.hidden = false;
-            note.textContent = notes.join(' · ');
-          }
+            if (d.activity && d.activity.label) notes.push(`正在：${d.activity.label}`);
+            if (notes.length) {
+              note.hidden = false;
+              note.textContent = notes.join(' · ');
+            }
+          };
+          paintNote(d);
 
           // 岁末年味提示卡（非节庆窗口期展示单行「下一站岁时」预告条，绝不隐身）
           festivalCard.innerHTML = '';
@@ -6566,7 +6604,15 @@ const panels = {
           const ws1 = el('div', 'lf-stat');
           ws1.append(el('span', 'lab', t(lang, 'job')), el('div', 'val', jbNow.what || t(lang, 'noJob')), el('div', 'sub2', `工龄 ${jbNow.days || 0} 天${jbNow.daily ? ` · ¥${jbNow.daily}/天` : ''}`));
           const ws2 = el('div', 'lf-stat');
-          ws2.append(el('span', 'lab', t(lang, 'home')), el('div', 'val', `${homeNow.tierLabel || '—'} · ${homeNow.tenure === 'own' ? t(lang, 'own') : t(lang, 'rent')}`), el('div', 'sub2', d.street ? `${d.town?.name || '兰州'} · ${d.street}` : (d.town?.name || '兰州')));
+          const streetLine = el('div', 'sub2');
+          const homeLabel = v => v.street ? `${v.town?.name || '兰州'} · ${v.street}` : (v.town?.name || '兰州');
+          streetLine.textContent = homeLabel(d);
+          paintResidence = fresh => {
+            paintHeader(fresh);
+            paintNote(fresh);
+            streetLine.textContent = homeLabel(fresh);
+          };
+          ws2.append(el('span', 'lab', t(lang, 'home')), el('div', 'val', `${homeNow.tierLabel || '—'} · ${homeNow.tenure === 'own' ? t(lang, 'own') : t(lang, 'rent')}`), streetLine);
           const ws3 = el('div', 'lf-stat');
           ws3.append(el('span', 'lab', t(lang, 'visits')), el('div', 'val', d.visitedDays > 0 ? t(lang, 'visitDays', { n: d.visitedDays }) : t(lang, 'noVisit')), el('div', 'sub2', t(lang, 'visitsHint')));
           const ws4 = el('div', 'lf-stat');
@@ -6919,7 +6965,12 @@ const panels = {
           reloadBtn.type = 'button';
           reloadBtn.addEventListener('click', () => {
             reloadBtn.disabled = true;
-            ctx.invoke('reloadTown').finally(() => { reloadBtn.disabled = false; });
+            ctx.invoke('reloadTown',[{refreshView:true}]).then(r => {
+              const v = r?.view;
+              if (!alive || !mountGuard.isActive() || !v || !sameOwner(lastSnap,v.hub,v.epoch)) return;
+              const fresh = {...lastSnap,town:r.town,street:v.street,townRead:v.townRead,hub:{...lastSnap.hub,...v.hub}};
+              if (currentTown(fresh)) updateResidence(fresh,true);
+            }).finally(() => { reloadBtn.disabled = false; });
           });
           fbRow.append(bugBtn, reloadBtn, el('span', 'lf-muted', `QQ 群：${QQ_GROUP}`));
           helpBody.append(fbRow, el('p', 'lf-note-line', t(lang, 'fbWhy')));
@@ -7875,9 +7926,9 @@ const panels = {
             }
             mvCard.append(el('p', 'lf-note-line', t(lang, 'streetMoveNote')));
           }
+          if (d.hub?.enabled && d.hub.residenceNotice) mvCard.append(el('p','lf-note-line',d.hub.residenceNotice));
           if (d.hub && d.hub.enabled && Array.isArray(d.hub.towns) && d.hub.towns.length) {
             mvCard.append(el('h3', null, t(lang, 'townsTitle')));
-            if (d.hub.residenceNotice) mvCard.append(el('p','lf-note-line',d.hub.residenceNotice));
             mvCard.append(el('p','lf-note-line', d.hub.shopElsewhere && !d.hub.residenceNotice
               ? '小店仍在别城。选择现居城可把店迁来，保留当前街道。选其他城时，小店也会随迁。'
               : '主动选城会把自家小店迁到所选城邦。查看或同城换街不会迁店。'));

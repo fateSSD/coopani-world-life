@@ -2919,10 +2919,36 @@ export class LifeWorld implements World {
     if (r && [r.townId,r.townName,r.street].every(v => typeof v === 'string' && !!v.trim() && v === v.trim())) return r;
   }
 
+  /** 上次城街仅供辨认，不借用内置城的街道、加成或登记资格。旧档有身份线索时必须相符。 */
+  private showUnverifiedResidence(auth: HubAuthRecord | null, r?:Residence | null) {
+    const s = this.state, id = s.hubTownId;
+    const same = s.hubResidenceOwner
+      ? auth && auth.hubUrl === this.activeHubUrl() && s.hubResidenceOwner === this.firstJoinKey(auth)
+      : (!s.hubJoinedKey || s.hubJoinedKey.startsWith(this.activeHubUrl()+'|'+id+'|'))
+        && (!s.mayorFeed?.owner || s.mayorFeed.owner === this.mayorOwner());
+    const known = same && id && r !== null && (!r || r.townId === id);
+    if (known && this.town.source === 'server' && this.town.id === id && this.townPayCache?.valid()) {
+      this.town = {...this.town,problem:RESIDENCE_PENDING};
+    } else {
+      this.hubTownMeta = null;
+      this.hubTownEtag = '';
+      this.displayResidence = undefined;
+      this.town = {
+        id:known ? id : '', name:known ? s.hubTownName || id : r === null ? '尚无常住登记' : '常住城待核实',
+        origin:'', streets:[], streetProfiles:[], rules:[], custom:false, source:'failed',
+      };
+    }
+    this.recordResidenceIssue(auth,r);
+  }
+
+  private displayStreet() {
+    return this.isHubMode() && this.town.source === 'failed' && !this.town.id ? '' : this.state.street || '';
+  }
+
   private recordResidenceIssue(auth: HubAuthRecord | null, r?:Residence | null) {
     this.residenceNotice = r === null && auth
       ? this.state.hubFirstJoinAttempt === this.firstJoinKey(auth)+'|shop' ? SHOP_REVIEW : NO_RESIDENCE
-      : RESIDENCE_PENDING;
+      : this.town.id && this.town.source === 'failed' ? '城街仅为上次记录，常住资料待核实。' : RESIDENCE_PENDING;
   }
 
   private async firstResidence(auth:HubAuthRecord, id:string, current:()=>boolean, remaining:()=>number) {
@@ -2983,11 +3009,13 @@ export class LifeWorld implements World {
     this.residenceNotice = '';
     this.residenceDay = today;
     this.hubTownId = r.townId;
-    if (changed || this.state.hubTownName !== r.townName || this.state.hubJoinedKey !== joined
+    const owner = this.hubAuth && this.firstJoinKey(this.hubAuth);
+    if (changed || owner !== this.state.hubResidenceOwner || this.state.hubTownName !== r.townName || this.state.hubJoinedKey !== joined
       || this.state.home.street !== street || this.state.hubFirstJoinAttempt) {
       this.state.street = this.state.home.street = street;
       this.state.hubTownId = r.townId;
       this.state.hubTownName = r.townName;
+      if (owner) this.state.hubResidenceOwner = owner;
       this.state.lastJoinedTownAt = today;
       this.state.hubJoinedKey = joined;
       delete this.state.hubFirstJoinAttempt;
@@ -4851,7 +4879,7 @@ export class LifeWorld implements World {
         }
         this.residenceDay = localDateKey(this.now());
         if (!resident) {
-          this.recordResidenceIssue(auth,resident);
+          this.showUnverifiedResidence(auth,resident);
           this.lastTownFetchMs = Date.now();
           if (resident === null) {
             const cities = await hubListTowns(hubUrl,remaining());
@@ -4878,20 +4906,14 @@ export class LifeWorld implements World {
         const matched = !!(street && row && meta && workTermsMatch(row,meta,street));
         // 304 的版本不含实例。登记发生变化时须读到完整、相符的街道配置。
         if (!meta || !street || !townRes.ok || changed && (!matched || !townRes.townView)) {
-          this.recordResidenceIssue(auth);
-          if (this.town.source === 'server') {
-            this.town = {...this.town,problem:townRes.reason || RESIDENCE_PENDING};
-          } else if (this.state.hubTownId) {
-            this.town = {...BUILTIN_TOWN,id:this.state.hubTownId,name:this.state.hubTownName || this.state.hubTownId,
-              streets:[],streetProfiles:[],source:'failed',problem:townRes.reason || RESIDENCE_PENDING};
-          }
+          this.showUnverifiedResidence(auth,resident);
           return false;
         }
         if (changed && auth) {
           const last = await this.readResidence(auth,remaining());
           if (!current() || this.movingTown) return false;
           if (!last || last.townId !== tid || last.townName !== resident.townName || last.street !== resident.street) {
-            this.recordResidenceIssue(auth,last);
+            this.showUnverifiedResidence(auth,last);
             return false;
           }
         }
@@ -4979,6 +5001,7 @@ export class LifeWorld implements World {
     if (j?.installed && j.phase === 'staying' && j.cityName.trim()) {
       return normalizeCityName(j.cityName);
     }
+    if (this.isHubMode() && this.town.source === 'failed') return this.town.name;
     if ((this.town.source === 'server' || this.town.source === 'own') && this.town.name.trim()) {
       return normalizeCityName(this.town.name);
     }
@@ -17404,6 +17427,7 @@ export class LifeWorld implements World {
     this.state.hubTownId = this.hubTownId;
     /* 城名一起存：Hub 不可达时靠它撑住主城名，别再假装是兰州。 */
     this.state.hubTownName = this.town.name;
+    this.state.hubResidenceOwner = this.firstJoinKey(auth);
     /*
      * 同步配置对账基准（2026-12-11）。
      *
@@ -17668,7 +17692,7 @@ export class LifeWorld implements World {
             .join('、');
           const cityGuide = '官方五城亮点：兰州（黄河面食与烟火早市）、北京（胡同古建与文化考证）、杭州（江南茶韵与科技手作）、成都（盖碗茶慢生活与川味竹编）、广州（早茶花市与广彩骑楼）。传入 town="城市名" 即可免押金迁居。'+(this.isHubMode()?'主动选城会将自家小店随迁。':'');
           return {
-            text: `当前住处档位：${curTier}，当前所在城市与街道：${this.town.name} · ${this.state.street || '未定'}。${streetDesc ? `\n本城街道：\n${streetDesc}` : ''}${townsTxt}\n${cityGuide}`
+            text: `当前住处档位：${curTier}，当前所在城市与街道：${this.town.name} · ${this.displayStreet() || '未定'}${this.residenceNotice ? '（'+this.residenceNotice+'）' : ''}。${streetDesc ? `\n本城街道：\n${streetDesc}` : ''}${townsTxt}\n${cityGuide}`
               + `\n换家押金（只走自有资金）：${tierQuotes}。当前${formatWalletBrief(this.state.money)}，零花严禁用来换家。`,
           };
         }
@@ -26792,7 +26816,7 @@ export class LifeWorld implements World {
 
     /* 旅游已关 / 断更超 30 分钟：明确回退本地常驻住处与本机时钟（单 17 / 项 5）。 */
     if (j.installed && j.staleSec > 1800) {
-      const walk = this.state.street ? ` · ${this.state.street}` : '';
+      const walk = this.displayStreet() ? ` · ${this.displayStreet()}` : '';
       parts.push(`位置：在${this.town.name}${walk}（常驻住处，本机时钟；旅行快照已断更，暂按本地过日子）。`);
     } else if (j.installed) {
       const cruiseNote = isThemeCruiseJourney(j)
@@ -27815,7 +27839,7 @@ export class LifeWorld implements World {
    * 是「她不在家」时的临时落脚，所以**不该混进住处四档**。
    */
   private lodgingText(j: JourneyView): string {
-    const walk = this.state.street ? ` · ${this.state.street}` : '';
+    const walk = this.displayStreet() ? ` · ${this.displayStreet()}` : '';
     if (!j.installed) return `${this.town.name}${walk}（不知道是不是在家 —— 没装旅行扩展）`;
     const effPhase = this.effectiveJourneyPhase(j);
     if (effPhase === 'traveling') {
@@ -29987,6 +30011,7 @@ export class LifeWorld implements World {
   }
 
   private townSourceLabel(): string {
+    if (this.isHubMode() && this.town.source === 'failed') return this.residenceNotice || RESIDENCE_PENDING;
     if (this.isHubMode() && this.town.source === 'server') return 'Hub v1 多城';
     return this.town.source === 'server'
       ? '读服务器'
@@ -30047,6 +30072,8 @@ export class LifeWorld implements World {
         state: 'error',
         hint: `Hub v1 身份异常：${this.hubAuthError}`,
       }
+      : this.isHubMode() && this.residenceNotice
+        ? {label:'本城', state:'error', hint:this.residenceNotice}
       : this.town.source === 'server'
         ? {
           label: '本城',
@@ -33319,10 +33346,20 @@ export class LifeWorld implements World {
     }
 
     if (method === 'reloadTown') {
+      const epoch = this.scheduleEpoch(), auth = this.hubAuth, url = this.activeHubUrl();
       await this.refreshTownInfo(this.stateGeneration, { force: true });
       await this.refreshExternalWeather(now, { force: true });
       if (!this.isHubMode() && !this.hasRemoteServer() && !String(this.cfg.homeCity || '').trim() && this.state.workshopTownId) {
         this.reconcileWorkshopState(now);
+      }
+      // 只投影当屏所需的城街，不重新拉取快照、结算或重读身份。
+      if (panelNorm === 'now' && this.isHubMode() && Array.isArray(args) && args[0]?.refreshView === true) {
+        if (epoch !== this.scheduleEpoch() || auth !== this.hubAuth || url !== this.activeHubUrl() || this.movingTown) return {ok:false};
+        return {ok:true, town:this.town, view:{
+          epoch, townRead:++this.townRead, street:this.displayStreet(),
+          hub:{url, petId:auth?.petId ?? '', residenceNotice:this.residenceNotice, authError:this.hubAuthError,
+            residenceAbsent:this.residenceNotice === NO_RESIDENCE || this.residenceNotice === SHOP_REVIEW},
+        }};
       }
       return { ok: true, town: this.town };
     }
@@ -33644,7 +33681,7 @@ export class LifeWorld implements World {
           petId: this.hubAuth?.petId ?? '',
           displayName: this.hubAuth?.displayName ?? '',
           authError: this.hubAuthError,
-          townId: this.isHubMode() ? this.targetHubTownId() : this.town.id,
+          townId: this.isHubMode() && this.town.source !== 'failed' ? this.targetHubTownId() : this.town.id,
           towns: this.hubTownsCache,
           residenceAbsent: this.residenceNotice === NO_RESIDENCE || this.residenceNotice === SHOP_REVIEW,
           residenceNotice: this.residenceNotice,
@@ -33669,8 +33706,8 @@ export class LifeWorld implements World {
           mailError: this.hubMailError,
           mailUpdatedAt: this.hubMailUpdatedAt,
         },
-        street: this.state.street,
-        streetProfile: findStreetProfile(this.town, this.state.street),
+        street: this.displayStreet(),
+        streetProfile: findStreetProfile(this.town, this.displayStreet()),
         streetQuotes: this.town.streetProfiles.map((p) => ({
           name: p.name,
           desc: p.desc,
@@ -33691,7 +33728,7 @@ export class LifeWorld implements World {
           tenure: this.state.home.tenure,
           tier: this.state.home.tier,
           tierLabel: HOME_TIER_LABEL[this.state.home.tier],
-          street: this.state.home.street,
+          street: this.isHubMode() && this.town.source === 'failed' ? this.displayStreet() : this.state.home.street,
           monthly: this.state.home.monthly,
           since: this.state.home.since,
           /*
@@ -34085,7 +34122,7 @@ export class LifeWorld implements World {
           })(),
           dataDir: this.opts.dataDir,
           townName: this.town.name,
-          streetName: this.state.street || '',
+          streetName: this.displayStreet(),
           homeTierLabel: HOME_TIER_LABEL[this.state.home.tier],
           inTrip: this.inJourneyTrip(j),
           journeyPhase: this.effectiveJourneyPhase(j) || 'home',
