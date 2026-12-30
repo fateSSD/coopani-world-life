@@ -68,3 +68,35 @@ test('联合城服的停驻访客与常住城恰巧同名，面板与工具仍�
   assert.doesNotMatch(snap.uiV2.header.currentPlaceLabel,/居家/);
   assert.equal(snap.mayor.active,null);
 });
+
+test('已核实常住但城史明确无地点映射，只说明本城活动范围，不承诺工钱', async t=>{
+  const {w,dataDir,call}=fixture(t);
+  const now=new Date(T), j=projection(dataDir);
+  w.town.source='server';
+  w.town.buffs={cooking_pay_mult:1.2};
+  const p=w.heritageCache(now,j);
+  p.head={townId:w.town.id,townName:w.town.name,journeyCityId:null,facilities:[],history:[],culture:{},exhibits:[]};
+  p.synced=T;
+  const s=w.panelSnapshot(now);
+  assert.equal(s.mayor.unmappedHome,true);
+  assert.match(s.mayor.reason,/无需重新迁居.*直减.*招贴.*偶遇.*生计.*职业档案/);
+  assert.doesNotMatch(s.mayor.reason,/到账|权益暂停/);
+  assert.equal(s.town.buffs.cooking_pay_mult,1.2);
+  assert.equal(s.mayor.active,null);
+  assert.ok((await call('life_status',{})).text.includes(s.mayor.reason));
+  assert.equal(w.mayorEncounter('taste'),'');
+  const original=w.state.mayorFeed;
+  for (const change of [{failure:'rights'},{me:undefined},{lastSyncedAtMs:T-HOUR}]) {
+    w.state.mayorFeed={...original,...change};
+    assert.doesNotMatch(w.mayorIssue(now,j),/无需重新迁居/);
+  }
+  w.state.mayorFeed=original;
+  w.town.source='failed';
+  assert.doesNotMatch(w.mayorIssue(now,j),/无需重新迁居/);
+  w.town.source='server';
+  p.head.journeyCityId='beijing';
+  p.binding={journeyCityId:'beijing'};
+  assert.match(w.mayorIssue(now,j),/地点不同/);
+  p.binding.journeyCityId=city.id;
+  assert.equal(w.mayorIssue(now,j),'');
+});

@@ -212,6 +212,8 @@ export function journeyHomeIssue(j: JourneyView, publicClock = false): string {
   return j.homeId === j.cityId && j.homeName === j.cityName ? '' : '旅途所在地点与家乡不一致';
 }
 
+export const UNMAPPED_HOME = '常住身份已确认，无需重新迁居。地点关联未确认，本城活动的直减、招贴优惠和偶遇暂停。城邦岗位加成另看「生计 → 职业档案」';
+
 export function mayorHomeIssue(j: JourneyView, mapped?: string | null): string {
   const issue = journeyHomeIssue(j);
   if (issue || !j.installed) return issue;
@@ -287,7 +289,7 @@ export function mayorView(f: MayorFeed | undefined, now: number, issue: string, 
   return { card, boardNotices, canQuoteVoucher:!pendingAd && !!v && t < v.expiresAtMs && !reason,
     suggestRebate:active?.mode === 'paid' && active.rebatePoolRemaining > 0 && !!current && !current.rebateLimitReached
       && current.rebateOrdersUsed < current.rebateOrdersMax && !refresh && !unconfirmed,
-    panel:{ townName:b?.townName, synced, reason, active:describe(active), next:describe(next), recaps, personal,
+    panel:{ townName:b?.townName, synced, reason, ...(issue === UNMAPPED_HOME ? {unmappedHome:true} : {}), active:describe(active), next:describe(next), recaps, personal,
     honors:(b?.honors ?? []).filter(h => recent(h.createdAtMs,t)).map(h => h.badgeLabel),
     voucher:pendingAd ? '投广结果待核对，首贴券状态未确认，请勿重复投放' : !me ? '首贴券状态未知' : v ? t >= v.expiresAtMs ? '首贴券已到期' :
       '首贴券 · 最高抵 '+v.amount+' 鲸 · '+when(v.expiresAtMs)+' 到期，仅黑板，溢价不超过 15%，与八折互斥'

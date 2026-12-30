@@ -312,7 +312,7 @@ import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, 
   confirmsPublicTown, validDirectory, type PublicTown, type Visit, type Heritage } from './heritage.ts';
 import { parseExchanges, inDirectory, exchangeView, exchangeDigest, exchangeScene, specialtyMatch, usedSpecialty,
   type Exchanges } from './exchanges.ts';
-import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, journeyHomeIssue, mayorHomeIssue, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote, type MayorFeed } from './mayor.ts';
+import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, journeyHomeIssue, mayorHomeIssue, mayorTime, UNMAPPED_HOME, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote, type MayorFeed } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
   hubRequest, hubMayorReceipt, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
@@ -4311,6 +4311,8 @@ export class LifeWorld implements World {
       || !p || p.visitor || p.readingHead || !p.head || p.head.townName !== feed.board.townName) {
       return '常住城居民身份或地点待同步';
     }
+    if (!p.binding && p.head.journeyCityId === null && this.town.source === 'server' && !this.town.problem
+      && this.town.name === feed.board.townName && mayorTime(feed,at.getTime()).fresh) return UNMAPPED_HOME;
     return mayorHomeIssue(j,p.binding?.journeyCityId);
   }
 
@@ -4467,7 +4469,7 @@ export class LifeWorld implements World {
     const pending = this.pendingTownAd();
     if (!f && !pending) return '';
     const {panel:p,boardNotices,canQuoteVoucher,suggestRebate} = mayorView(f,now.getTime(),this.mayorIssue(now),true,pending,this.pendingTownBuy());
-    if (p.reason || !f) return '【本城】'+p.reason+'，活动权益暂停。'+p.synced+(pending ? ' · '+p.voucher : '');
+    if (p.reason || !f) return '【本城】'+p.reason+(p.unmappedHome ? '。' : '，活动权益暂停。')+p.synced+(pending ? ' · '+p.voucher : '');
     const notice = boardNotices[0];
     const hints = [f.pendingTreasuryAtMs && '镇库余额和流水待同步。', p.active && p.active.name+' · '+p.active.mode+' '+p.active.scene+' '+p.active.terms,
       p.next && '预告 '+p.next.name+' '+p.next.time, ...p.personal.slice(0,4), p.voucher,
