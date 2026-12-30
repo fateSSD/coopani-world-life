@@ -5744,28 +5744,55 @@ export class LifeWorld implements World {
       let lstRes: Awaited<ReturnType<typeof hubListListings>> | null = null;
       let errRes: Awaited<ReturnType<typeof hubListErrands>> | null = null;
       let mineRes: Awaited<ReturnType<typeof hubListMyStalls>> | null = null;
-      const applyStallsCache = () => {
+      const mergedRecipes = getMergedRecipes(RECIPES, WORKBENCH_RECIPES, this.getWorkshopCatalog());
+      const decorateStall = (st: TownStall): TownStall => this.decorateStallForUi(st, mergedRecipes.workbenches, mergedRecipes.dishes);
+      const isMyStall = (st: TownStall): boolean => {
+        if (typeof st.isMine === 'boolean') return st.isMine;
+        return st.kind === 'errand' ? this.isMyPostedErrandId(st.id) : st.seller === myDisplayName;
+      };
+      const applyStallsCache = (source: 'lst' | 'err' | 'mine') => {
         if (!isCurrent()) return;
-        const mergedStalls: TownStall[] = [];
-        let gotAny = false;
-        if (errRes?.ok) {
-          gotAny = true;
-          mergedStalls.push(...errRes.errands);
+        const sourceOk = source === 'lst'
+          ? Boolean(lstRes?.ok)
+          : source === 'err'
+            ? Boolean(errRes?.ok)
+            : Boolean(mineRes?.ok);
+        if (!sourceOk) return;
+
+        // 1) 仅更新「我的摊位」切片：
+        // - mineRes?.ok 时以专用查询为主，合并已到达的 lst/err 中属于自己的条目；若 errRes 尚未成功，保留既有未过期自家委托；
+        // - !mineRes?.ok 时严禁清空 myStallsCache 或把 myStallsTruncated 置 false，仅当 rawMine 非空时保守增量并入。
+        const rawMine: TownStall[] = [];
+        if (errRes?.ok) rawMine.push(...errRes.errands.filter(isMyStall));
+        if (lstRes?.ok) rawMine.push(...lstRes.stalls.filter(isMyStall));
+        if (mineRes?.ok) {
+          const preservedMyErrands = errRes?.ok
+            ? []
+            : this.myStallsCache.filter((st) => {
+                if (st.kind !== 'errand') return false;
+                const exp = st.expiresAt ? Date.parse(st.expiresAt) : NaN;
+                return !Number.isFinite(exp) || exp > now.getTime();
+              });
+          this.applyMyStallsCache([...mineRes.stalls, ...rawMine, ...preservedMyErrands], mineRes.complete, decorateStall);
+        } else if (rawMine.length > 0) {
+          this.applyMyStallsCache(rawMine, false, decorateStall);
         }
-        if (lstRes?.ok) {
-          gotAny = true;
-          mergedStalls.push(...lstRes.stalls);
+
+        // 2) 仅更新「街坊摊位」切片：
+        // - 仅当 lst 或 err 成功到达时才更新 this.otherStallsCache；mine 单独到达绝不碰 otherStallsCache；
+        // - 未到达或失败的另一半（errand 或非 errand 商品）严格保留原切片，再按原规则截断重组。
+        if (source === 'err' || source === 'lst') {
+          ok = true;
+          const nextOtherErrands = source === 'err' && errRes?.ok
+            ? errRes.errands.filter((st) => !isMyStall(st) && st.kind === 'errand').map(decorateStall)
+            : this.otherStallsCache.filter((st) => st.kind === 'errand');
+          const nextOtherGoods = source === 'lst' && lstRes?.ok
+            ? lstRes.stalls.filter((st) => !isMyStall(st) && st.kind !== 'errand').map(decorateStall)
+            : this.otherStallsCache.filter((st) => st.kind !== 'errand');
+          this.otherStallsCache = [...nextOtherErrands, ...nextOtherGoods.slice(0, this.isHubMode() ? 30 : 12)];
+          this.lastBulletinFetchMs = Date.now();
         }
-        if (gotAny || mineRes?.ok) {
-          if (gotAny) ok = true;
-          this.updateTownStallsCache(
-            mergedStalls,
-            myDisplayName,
-            mineRes?.ok ? { stalls: mineRes.stalls, complete: mineRes.complete } : undefined,
-          );
-          if (gotAny) this.lastBulletinFetchMs = Date.now();
-          this.bumpMarketCacheRev();
-        }
+        this.bumpMarketCacheRev();
       };
 
       let resMailError = '';
@@ -5776,11 +5803,11 @@ export class LifeWorld implements World {
       };
 
       const lstTask = hubListListings(hubUrl, auth.token, { limit: 40, currency })
-        .then((r) => { lstRes = r; applyStallsCache(); })
+        .then((r) => { lstRes = r; applyStallsCache('lst'); })
         .catch(() => {});
 
       const errTask = hubListErrands(hubUrl, auth.token, { limit: 30 })
-        .then((r) => { errRes = r; applyStallsCache(); })
+        .then((r) => { errRes = r; applyStallsCache('err'); })
         .catch(() => {});
 
       /*
@@ -5788,7 +5815,7 @@ export class LifeWorld implements World {
        * 只按那一页过滤，等于把「排在第 41 名」说成「你一个都没挂」。
        */
       const mineTask = hubListMyStalls(hubUrl, auth.token, this.targetHubTownId(), { currency })
-        .then((r) => { mineRes = r; applyStallsCache(); })
+        .then((r) => { mineRes = r; applyStallsCache('mine'); })
         .catch(() => {});
 
       const resTask = hubGetResidents(hubUrl, auth.token, this.targetHubTownId(), { limit: 30 })

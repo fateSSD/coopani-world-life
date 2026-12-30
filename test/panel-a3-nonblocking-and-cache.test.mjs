@@ -521,3 +521,237 @@ test('A3-5: 无效 townId 确定性 404 (TOWN_NOT_FOUND) / 400 触发 30 分钟�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('A3-6: 分片缓存保护① — mineTask 先完成而 lstTask/errTask 挂起或失败时，原有 otherStallsCache 不被洗空', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-a3-shard-mine-'));
+  let failOthers = false;
+  let releaseOthers;
+  let gateOthers = new Promise((r) => { releaseOthers = r; });
+
+  const mock = await startMockHub(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/v1/market/listings' && u.searchParams.get('mine') === '1') {
+      return jsonOk(res, {
+        listings: [{
+          id: 'my-stall-1', makerPetId: 'pet-a3', makerName: '测试鱼', isMine: true,
+          itemName: '自家梅子酒', price: 28, stock: 2, payCurrency: 'whale', townId: 'lanzhou-reedpond',
+        }],
+        total: 1,
+      });
+    }
+    if (u.pathname === '/v1/market/listings' || u.pathname === '/v1/errands') {
+      await gateOthers;
+      if (failOthers) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: { code: 'ERR_DOWN', message: 'down' } }));
+        return;
+      }
+      return jsonOk(res, u.pathname === '/v1/errands' ? { errands: [] } : { listings: [] });
+    }
+    if (u.pathname === '/v1/market/orders') return jsonOk(res, { orders: [] });
+    if (u.pathname === '/v1/inbox') return jsonOk(res, { events: [], nextAfterId: 0 });
+    if (u.pathname === '/v1/social/conversations') return jsonOk(res, { conversations: [] });
+    if (u.pathname === '/v1/towns/lanzhou-reedpond/residents') return jsonOk(res, { residents: [] });
+    if (u.pathname === '/v1/shops') return jsonOk(res, { shops: [], total: 0, scope: 'all', towns: [] });
+    return jsonOk(res, {});
+  });
+
+  try {
+    writeSeedAuth(dir, mock.url);
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: mock.url, hubTownId: 'lanzhou-reedpond', weatherMode: 'builtin' },
+      dataDir: dir,
+      botName: '测试鱼',
+    });
+    world.host = makeSilentHost();
+    world.hubAuth = { schema: 1, hubUrl: mock.url, petId: 'pet-a3', token: 'tok-a3', displayName: '测试鱼', avatarTag: '', updatedAt: new Date().toISOString() };
+    world.marketCurrency = 'whale';
+    world.otherStallsCache = [
+      { id: 'other-good-keep', seller: '邻家鱼', kind: 'goods', item: '桂花糕', price: 12, stock: 3 },
+      { id: 'other-err-keep', seller: '花卷', kind: 'errand', item: '代浇菜地', price: 8, stock: 1 },
+    ];
+
+    const refreshP = world.refreshTownMarket(world.stateGeneration);
+    await sleep(120);
+    // mineTask 已先完成，lst/err 仍在挂起：myStallsCache 已更新，otherStallsCache 完好无损
+    assert.equal(world.myStallsCache.length, 1);
+    assert.equal(world.myStallsCache[0].id, 'my-stall-1');
+    assert.deepEqual(world.otherStallsCache.map((s) => s.id), ['other-good-keep', 'other-err-keep'], 'mine 先返时严禁洗空 otherStallsCache');
+
+    // 放行并让 lst/err 失败：otherStallsCache 依然完好保留
+    failOthers = true;
+    releaseOthers();
+    await refreshP;
+    assert.deepEqual(world.otherStallsCache.map((s) => s.id), ['other-good-keep', 'other-err-keep'], 'lst/err 失败时严禁洗空 otherStallsCache');
+
+    await world.stop();
+  } finally {
+    releaseOthers?.();
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A3-7: 分片缓存保护② — lstTask 先完成而 mineTask 挂起或失败时，第 41 名自家摊位与 myStallsTruncated 不被洗空', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-a3-shard-lst-'));
+  let failMine = false;
+  let releaseMine;
+  const gateMine = new Promise((r) => { releaseMine = r; });
+
+  const mock = await startMockHub(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const isMineReq = u.pathname === '/v1/market/listings' && (u.searchParams.get('mine') === '1' || u.searchParams.get('limit') === '200');
+    if (isMineReq) {
+      await gateMine;
+      if (failMine) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: { code: 'MINE_FAIL', message: 'fail' } }));
+        return;
+      }
+      return jsonOk(res, {
+        listings: [{
+          id: 'my-stall-41', makerPetId: 'pet-a3', makerName: '测试鱼', isMine: true,
+          itemName: '第41名影集', price: 98, stock: 1, payCurrency: 'whale', townId: 'lanzhou-reedpond',
+        }],
+        total: 1,
+      });
+    }
+    if (u.pathname === '/v1/market/listings') {
+      // 全服前 40 条里没有我的第 41 名摊位
+      return jsonOk(res, {
+        listings: [{
+          id: 'other-top-1', makerPetId: 'pet-other', makerName: '邻家鱼', isMine: false,
+          itemName: '核桃酥', price: 14, stock: 2, payCurrency: 'whale', townId: 'lanzhou-reedpond',
+        }],
+      });
+    }
+    if (u.pathname === '/v1/errands') return jsonOk(res, { errands: [] });
+    if (u.pathname === '/v1/market/orders') return jsonOk(res, { orders: [] });
+    if (u.pathname === '/v1/inbox') return jsonOk(res, { events: [], nextAfterId: 0 });
+    if (u.pathname === '/v1/social/conversations') return jsonOk(res, { conversations: [] });
+    if (u.pathname === '/v1/towns/lanzhou-reedpond/residents') return jsonOk(res, { residents: [] });
+    if (u.pathname === '/v1/shops') return jsonOk(res, { shops: [], total: 0, scope: 'all', towns: [] });
+    return jsonOk(res, {});
+  });
+
+  try {
+    writeSeedAuth(dir, mock.url);
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: mock.url, hubTownId: 'lanzhou-reedpond', weatherMode: 'builtin' },
+      dataDir: dir,
+      botName: '测试鱼',
+    });
+    world.host = makeSilentHost();
+    world.hubAuth = { schema: 1, hubUrl: mock.url, petId: 'pet-a3', token: 'tok-a3', displayName: '测试鱼', avatarTag: '', updatedAt: new Date().toISOString() };
+    world.marketCurrency = 'whale';
+    world.myStallsCache = [
+      { id: 'my-stall-41', seller: '测试鱼', isMine: true, kind: 'goods', item: '第41名影集', price: 98, stock: 1 },
+    ];
+    world.myStallsTruncated = true;
+
+    const refreshP = world.refreshTownMarket(world.stateGeneration);
+    await sleep(120);
+    // lstTask 已先返且无我的摊位，mineTask 仍在挂起：自家第 41 名与 truncated 标志绝不被洗空
+    assert.deepEqual(world.otherStallsCache.map((s) => s.id), ['other-top-1']);
+    assert.deepEqual(world.myStallsCache.map((s) => s.id), ['my-stall-41'], 'lst 先返时绝不能洗空第 41 名自家摊位');
+    assert.equal(world.myStallsTruncated, true, 'mine 未成功时绝不能把 myStallsTruncated 置 false');
+
+    // mineTask 最终失败：依然完整保留第 41 名与 myStallsTruncated=true
+    failMine = true;
+    releaseMine();
+    await refreshP;
+    assert.deepEqual(world.myStallsCache.map((s) => s.id), ['my-stall-41'], 'mine 失败时绝不能洗空自家摊位');
+    assert.equal(world.myStallsTruncated, true, 'mine 失败时绝不能重置 myStallsTruncated');
+
+    await world.stop();
+  } finally {
+    releaseMine?.();
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A3-8: 分片缓存保护③ — errTask/lstTask 双向单边失败时，对方街坊摊位切片不被洗空', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-a3-shard-bidir-'));
+  let mode = 'err_ok_lst_fail';
+
+  const mock = await startMockHub(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/v1/market/listings' && u.searchParams.get('mine') === '1') {
+      return jsonOk(res, { listings: [], total: 0 });
+    }
+    if (u.pathname === '/v1/market/listings') {
+      if (mode === 'err_ok_lst_fail') {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: { code: 'LST_FAIL', message: 'fail' } }));
+        return;
+      }
+      return jsonOk(res, {
+        listings: [{
+          id: 'good-fresh-2', makerPetId: 'pet-other', makerName: '邻家鱼', isMine: false,
+          itemName: '新烤芝麻饼', price: 11, stock: 4, payCurrency: 'whale', townId: 'lanzhou-reedpond',
+        }],
+      });
+    }
+    if (u.pathname === '/v1/errands') {
+      if (mode === 'lst_ok_err_fail') {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: { code: 'ERR_FAIL', message: 'fail' } }));
+        return;
+      }
+      return jsonOk(res, {
+        townId: 'lanzhou-reedpond',
+        errands: [{
+          id: 'err-fresh-1', requesterPetId: 'pet-other', requesterName: '花卷',
+          errandKind: 'farm_care', title: '代喂鸡棚', rewardPrice: 10, estMinutes: 20,
+          townId: 'lanzhou-reedpond', expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        }],
+      });
+    }
+    if (u.pathname === '/v1/market/orders') return jsonOk(res, { orders: [] });
+    if (u.pathname === '/v1/inbox') return jsonOk(res, { events: [], nextAfterId: 0 });
+    if (u.pathname === '/v1/social/conversations') return jsonOk(res, { conversations: [] });
+    if (u.pathname === '/v1/towns/lanzhou-reedpond/residents') return jsonOk(res, { residents: [] });
+    if (u.pathname === '/v1/shops') return jsonOk(res, { shops: [], total: 0, scope: 'all', towns: [] });
+    return jsonOk(res, {});
+  });
+
+  try {
+    writeSeedAuth(dir, mock.url);
+    const world = new LifeWorld({
+      cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: mock.url, hubTownId: 'lanzhou-reedpond', weatherMode: 'builtin' },
+      dataDir: dir,
+      botName: '测试鱼',
+    });
+    world.host = makeSilentHost();
+    world.hubAuth = { schema: 1, hubUrl: mock.url, petId: 'pet-a3', token: 'tok-a3', displayName: '测试鱼', avatarTag: '', updatedAt: new Date().toISOString() };
+    world.marketCurrency = 'whale';
+    world.otherStallsCache = [
+      { id: 'err-old-0', seller: '旧鱼', kind: 'errand', item: '旧委托', price: 6, stock: 1 },
+      { id: 'good-old-1', seller: '邻家鱼', kind: 'goods', item: '旧烤饼', price: 9, stock: 2 },
+    ];
+
+    // 方向 1：err 成功 + lst 失败 -> errand 切片更新为 err-fresh-1，原有商品切片 good-old-1 完整保留
+    mode = 'err_ok_lst_fail';
+    await world.refreshTownMarket(world.stateGeneration);
+    assert.deepEqual(
+      world.otherStallsCache.map((s) => s.id),
+      ['err-fresh-1', 'good-old-1'],
+      'err 成功而 lst 失败时，必须更新 errand 且保留原商品切片',
+    );
+
+    // 方向 2：lst 成功 + err 失败 -> 商品切片更新为 good-fresh-2，上轮 errand 切片 err-fresh-1 完整保留
+    mode = 'lst_ok_err_fail';
+    await world.refreshTownMarket(world.stateGeneration);
+    assert.deepEqual(
+      world.otherStallsCache.map((s) => s.id),
+      ['err-fresh-1', 'good-fresh-2'],
+      'lst 成功而 err 失败时，必须更新商品且保留原 errand 切片',
+    );
+
+    await world.stop();
+  } finally {
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
