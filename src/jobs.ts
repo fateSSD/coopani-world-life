@@ -911,11 +911,19 @@ export function partitionAndSortJobs(
 
 export function formatJobEligibilityList(
   partition: JobEligibilityPartition,
-  opts?: { eligibleLimit?: number; ineligibleLimit?: number },
+  opts?: { eligibleLimit?: number; ineligibleLimit?: number; payPending?: boolean },
 ): string {
   const elLimit = opts?.eligibleLimit ?? 12;
   const inelLimit = opts?.ineligibleLimit ?? 10;
   const lines: string[] = [];
+  if (opts?.payPending) {
+    lines.push('【岗位条件已满足，工资待核价】');
+    for (const item of partition.eligible.slice(0,elLimit)) {
+      lines.push('- '+item.job.name+'（id:'+item.jobId+'，'+item.job.minutes+' 分钟，垫料 '+(item.job.materialCost ?? 0)+' 元）');
+    }
+    for (const item of partition.ineligible.slice(0,inelLimit)) lines.push('- '+item.job.name+'（id:'+item.jobId+'） '+item.blockReasons.join('、'));
+    return lines.join('\n');
+  }
   lines.push(`【当前可接（共 ${partition.eligible.length} 项，按日薪从高到低）】`);
   if (partition.eligible.length === 0) {
     lines.push('暂无直接可接的工作。');

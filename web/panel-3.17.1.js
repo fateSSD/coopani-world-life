@@ -5298,7 +5298,9 @@ function renderModSlots(container, cards, slotPoint, modal, opts) {
         for (const job of group.jobs) {
           const row = el('div', 'lf-shift-row');
           row.setAttribute('data-risk', job.risk ? '1' : '0');
-          row.append(el('strong', null, job.name), el('div', 'lf-sec', job.text));
+          const estimate = el('div', 'lf-sec', job.text);
+          row.append(el('strong', null, job.name), estimate);
+          if (job.payKey) options.academy.watch?.(estimate,job.payKey);
           row.append(el('span', 'lf-muted', job.blocked || (job.risk ? '可接，留意恢复' : '可接')));
           fold.append(row);
         }
@@ -7977,12 +7979,33 @@ const panels = {
         let onlyCityBoost = false;
         let onlyCycle = false;
         let jobSort = 'pay';
+        // 只回报可见的本地报价行。后台快照、隐藏面板和折叠工单都不算玩家查看。
+        const visibleRows = new WeakMap();
+        const observePrices = () => typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries, observer) => {
+          if (!alive || !mountGuard.isActive() || document.hidden || !lastSnap) return;
+          const ids = [];
+          for (const entry of entries) {
+            const row = visibleRows.get(entry.target);
+            if (!entry.isIntersecting || !entry.target.isConnected || !row || row.key !== lastSnap.workKey) continue;
+            ids.push(row.id);
+            observer.unobserve(entry.target);
+          }
+          if (ids.length) void ctx.invoke('visiblePay',[lastSnap.workKey,ids]).catch(()=>{});
+        });
+        const workPrices = observePrices(), shiftPrices = observePrices();
+        const watchPrice = (el,id,observer=workPrices) => {
+          if (!observer || !lastSnap?.hub?.enabled || !id) return;
+          visibleRows.set(el,{id,key:lastSnap.workKey});
+          observer.observe(el);
+        };
         const academyOpened = new Set();
         const careerAcademySlot = el('div', null);
         const renderAcademy = d => {
+          shiftPrices?.disconnect();
           const focused = document.activeElement?.getAttribute?.('data-shift-group');
           const academy = d.careerAcademySnapshot?.enabled
-            ? { groups: d.careerAcademySnapshot.groups, opened: academyOpened, onToggle: pulseCareer } : null;
+            ? { groups: d.careerAcademySnapshot.groups, opened: academyOpened, onToggle: pulseCareer,
+                watch:(el,id)=>watchPrice(el,id,shiftPrices) } : null;
           renderModSlots(careerAcademySlot, d.uiV2?.modSlotCards, 'career_academy_extra', modal, { academy });
           if (focused != null) careerAcademySlot.querySelector?.(`[data-shift-group="${focused}"]`)?.focus?.({ preventScroll: true });
         };
@@ -8140,6 +8163,7 @@ const panels = {
           // 核销前发出的列表可能在新面板之后才送达。
           if (d?.myShop?.shelfRevision < lastSnap?.myShop?.shelfRevision) return;
           festivalReader.capture();
+          workPrices?.disconnect();
           lastSnap = d;
           msg.hidden = true; msg.textContent = '';
           hoverTip.hide();
@@ -8180,7 +8204,7 @@ const panels = {
             : ((jbNow.certs || []).map((name) => ({ name, owned: true })));
           const totalCerts = allCerts.length || 16;
           careerSub.textContent = `职业、工坊、鱼市街、招贴与小店一览。`;
-          const cBuffTexts = fmtTownBuffs(d.town && d.town.buffs);
+          const cBuffTexts = c.payPending ? [] : fmtTownBuffs(d.town && d.town.buffs);
           const jList = c.jobs || (d.jobsSummary && [...(d.jobsSummary.available || []), ...(d.jobsSummary.blocked || [])]) || [];
 
           // --- 子区 1：职业档案（当前营生主卡置顶 + 可展开城邦加成） ---
@@ -8190,7 +8214,7 @@ const panels = {
           const heroLeft = el('div', null);
           heroLeft.append(
             el('div', 'lf-sub', '当前营生主卡'),
-            el('strong', null, jbNow.what ? `${jbNow.what} · 参考日薪 ¥${jbNow.daily || 0}` : '暂无固定营生'),
+            el('strong', null, jbNow.what ? c.payPending ? jbNow.what+' · 新班待核价' : `${jbNow.what} · 参考日薪 ¥${jbNow.daily || 0}` : '暂无固定营生'),
             el('div', 'lf-sec lf-num', `工龄 ${jbNow.days || 0} 天 · 见识 ${c.knowledge ?? d.knowledge ?? 0} · 持证 ${ownedCerts.length}/${totalCerts}`),
           );
           const workStamp = el('div', 'lf-sec lf-muted');
@@ -8313,6 +8337,7 @@ const panels = {
           const curCityKey = normCityKey(d.currentCity || (d.town && d.town.name) || '兰州');
           const getJobName = (jb) => jb.name || jb.label || '未命名岗位';
           const getJobPay = (jb) => Number(jb.pay ?? jb.daily ?? 0);
+          const payLabel = jb => jb.payPending ? '待核价' : `预计 ¥${getJobPay(jb)}/天`;
           const getJobEnergy = (jb) => Math.max(1, Number(jb.energyCost || 30));
           const getJobPayPerEnergy = (jb) => Number(jb.payPerEnergy || (Math.round((getJobPay(jb) / getJobEnergy(jb)) * 10) / 10));
           const isJobOpen = (jb) => (typeof jb.qualified === 'boolean' ? jb.qualified : jb.canDo !== false);
@@ -8464,7 +8489,7 @@ const panels = {
               .filter((jb) => !isJobOpen(jb))
               .sort((a, b) => (Number(a.unlockDistance ?? 99) - Number(b.unlockDistance ?? 99)) || (getJobPay(b) - getJobPay(a)))[0];
             const hintTxt = closestCand
-              ? `当前条件下未命中任何岗位；最近可冲刺目标为「${getJobName(closestCand)}」（¥${getJobPay(closestCand)}/天 · ${getJobMissing(closestCand).slice(0, 2).join('；')}）。`
+              ? `当前条件下未命中任何岗位；最近可冲刺目标为「${getJobName(closestCand)}」（${payLabel(closestCand)} · ${getJobMissing(closestCand).slice(0, 2).join('；')}）。`
               : '当前条件下未命中任何岗位，可放宽筛选条件继续浏览。';
             rec.append(el('div', 'lf-sec', hintTxt));
             const recOps = el('div', 'lf-chips');
@@ -8532,12 +8557,14 @@ const panels = {
               } else if (cLock) {
                 tWrap.append(el('span', 'lf-chip city', jb.isLocalCityJob ? `本城特色·${cLock}` : `异城特色·${cLock}`));
               }
-              r1.append(tWrap, el('span', 'lf-job-pay', `¥${getJobPay(jb)}/天`));
+              const amount = el('span', 'lf-job-pay', payLabel(jb));
+              if (openOk) watchPrice(amount,'work:'+jb.id);
+              r1.append(tWrap, amount);
               jc.append(r1);
 
               // 行 2：手艺归属 + 耗精与精效 + 共享日租/自有加成/周期奖轻标
               const r2 = el('div', 'lf-job-row2');
-              r2.append(el('span', null, `${inferCraftLabel(jb)} · 耗精 ${getJobEnergy(jb)} · 精效 ${getJobPayPerEnergy(jb)}`));
+              r2.append(el('span', null, `${inferCraftLabel(jb)} · 耗精 ${getJobEnergy(jb)}${jb.payPending ? '' : ' · 精效 '+getJobPayPerEnergy(jb)}`));
               if (jb.usingSharedRental && jb.sharedRental) {
                 r2.append(el('span', 'lf-chip info', '共享日租可用'));
               } else if (jb.hasOwnedGearBonus) {
@@ -8551,7 +8578,7 @@ const panels = {
 
               // 行 3：可接态或 1–2 项最紧迫缺口摘要
               const r3 = el('div', `lf-job-row3 ${openOk ? 'ok' : 'gap'}`);
-              const statusTxt = openOk
+              const statusTxt = jb.payPending ? getJobMissing(jb).slice(0,2).join('、') : openOk
                 ? (jb.usingSharedRental && jb.sharedRental
                     ? `共享日租可接（${jb.sharedRental.venueName} -¥${jb.sharedRental.fee}，净得约 ¥${jb.sharedRental.netPay}）`
                     : '可直接出工')
@@ -8751,7 +8778,8 @@ const panels = {
             const cjChips = el('div', 'lf-chips');
             for (const jb of localCityJobs) {
               const openOk = isJobOpen(jb);
-              const ch = el('span', openOk ? 'lf-chip city' : 'lf-chip warn', `🏙️ ${getJobName(jb)} · ¥${getJobPay(jb)}/天${openOk ? '（可接）' : ''}`);
+              const ch = el('span', openOk ? 'lf-chip city' : 'lf-chip warn', `🏙️ ${getJobName(jb)} · ${payLabel(jb)}${openOk ? '（可接）' : ''}`);
+              if (openOk) watchPrice(ch,'work:'+jb.id);
               ch.title = (jb.missing && jb.missing.length) ? `还差：${jb.missing.join('；')}` : '当前符合条件，可直接出工';
               cjChips.append(ch);
             }
@@ -8917,7 +8945,9 @@ const panels = {
             const g = el('div', 'lf-grid2');
             for (const jb of drList) {
               const card = el('div', 'lf-studio-card');
-              card.append(el('strong', null, `${getJobName(jb)} · ¥${getJobPay(jb)}/天`));
+              const name = el('strong', null, `${getJobName(jb)} · ${payLabel(jb)}`);
+              if (isJobOpen(jb)) watchPrice(name,'work:'+jb.id);
+              card.append(name);
               card.append(el('span', 'lf-sec', isJobOpen(jb) ? '可出车' : getJobMissing(jb).join('；')));
               g.append(card);
             }
@@ -9159,7 +9189,9 @@ const panels = {
               studioCard.append(el('h3', null, `对应职业接活 (${domJobs.length})`));
               const jChips = el('div', 'lf-chips');
               for (const jb of domJobs) {
-                jChips.append(el('span', isJobOpen(jb) ? 'lf-chip good' : 'lf-chip', `${getJobName(jb)} ¥${getJobPay(jb)}`));
+                const tag = el('span', isJobOpen(jb) ? 'lf-chip good' : 'lf-chip', `${getJobName(jb)} ${payLabel(jb)}`);
+                if (isJobOpen(jb)) watchPrice(tag,'work:'+jb.id);
+                jChips.append(tag);
               }
               studioCard.append(jChips);
             }
@@ -10775,7 +10807,7 @@ const panels = {
         });
 
         await ctx.invoke('snapshot').then(render).catch(refreshFailed);
-        mountGuard.onCleanup(() => { alive = false; pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); });
+        mountGuard.onCleanup(() => { alive = false; workPrices?.disconnect(); shiftPrices?.disconnect(); pulseCareer.dispose?.(); hoverTip.destroy(); modal.destroy(); });
         return () => { festivalReader.save(); mountGuard.dispose(); };
       },
     },

@@ -104,6 +104,8 @@ export const CAREER_ENGINE_LEASE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 export interface CareerOptions {
+  /** 仅看板的新工单使用，不改动已锁班次、续班及兼职。 */
+  payPending?: string;
   /** 确定性测试用随机源；缺省 Math.random。 */
   rng?: () => number;
   /** 本城薪酬加成表（world.ts 传 currentTownBuffs()）；缺省无城邦加成。 */
@@ -1149,7 +1151,7 @@ export function startCareerPartTime(state: LifeState, offerId: string, now: Date
 /* 预计算看板与动态摘要（纯中文）                                       */
 /* ------------------------------------------------------------------ */
 
-interface BoardRow { name: string; text: string; risk: boolean; blocked: string }
+interface BoardRow { payKey?:string; expectedNet?:number; name: string; text: string; risk: boolean; blocked: string }
 
 export interface CareerBoard {
   text: string;
@@ -1225,7 +1227,8 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
   let openShift: string | undefined;
   let bestHourly = 0;
   let risky = false;
-  lines.push('按此刻开工估算，减负只减正式班直耗，减耗按时段计入自然衰减；未计休整恢复。预计净得按品质加权，减去垫料，只计本班应发的周期奖。');
+  if (opts.payPending) lines.push(opts.payPending);
+  else lines.push('按此刻开工估算，减负只减正式班直耗，减耗按时段计入自然衰减；未计休整恢复。预计净得按品质加权，减去垫料，只计本班应发的周期奖。');
   for (const spec of CAREER_MAJOR_SPECS) {
     const cert = c?.certs[spec.id];
     const certText = cert?.level && cert.status !== 'unlicensed'
@@ -1235,7 +1238,10 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
     const title = `${spec.label} · ${certText} · 熟练 ${round1(majorSkill(state, spec))} · 疲劳 ${round1(fatigue)}${fatigue >= 60 ? `（折薪至 ${fatiguePayMult(fatigue) * 100}%）` : ''}`;
     lines.push(`■ ${spec.id} ${title} · ${spec.certLineName} · 本专业工龄 ${round1(c ? domainDays(c, spec.id) : 0)} · 理论 ${round1(majorTheory(state, spec))}`);
     const jobs = spec.shifts.map(tpl => {
-      const { work, net, blocked, text } = quoteCareerShift(state, spec, tpl, now, opts);
+      const quote = quoteCareerShift(state, spec, tpl, now, opts);
+      const { work, net } = quote;
+      const blocked = quote.blocked || (opts.payPending ? '工资待核价' : '');
+      const text = opts.payPending ? work.text+' · 垫料 ¥'+tpl.materialCost : quote.text;
       const name = `${tiers[tpl.tier]}${tpl.tier === 'typical' || tpl.tier === 'core' ? modes[tpl.mode] : ''} · ${tpl.name}`;
       lines.push(`  ${tpl.id} ${name}：${text} · ${blocked || '可接'}`);
       if (!blocked && work.risk) risky = true;
@@ -1243,7 +1249,8 @@ export function buildCareerBoard(state: LifeState, now: Date, opts: CareerOption
         bestHourly = net / work.minutes;
         openShift = `「${tpl.name}」（${work.minutes} 分钟，下班约余 ${round1(work.remaining)}，预计净得 ¥${net}）`;
       }
-      return { name, text, blocked, risk: work.risk };
+      return { name, text, blocked, risk: work.risk,
+        ...(!blocked ? {payKey:'shift:'+spec.id+':'+tpl.id, expectedNet:net} : {}) };
     });
     const tools = CAREER_TOOLS.filter(t => t.major === spec.id).map(t => {
       const price = t.price - (t.tier === 't1' ? starter.discount : 0);
