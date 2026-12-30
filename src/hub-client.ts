@@ -3389,7 +3389,7 @@ export async function hubCreateAdCampaign(
       ok: false,
       status: res.status,
       errorCode: res.errorCode,
-      reason: q ? mayorRefusal(code) : res.errorMessage || '投招贴没成功。',
+      reason: q ? mayorRefusal(code,undefined,'ad') : res.errorMessage || '投招贴没成功。',
       uncertain: uncertain || !!q && st === 404,
     };
   }

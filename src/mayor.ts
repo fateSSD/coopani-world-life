@@ -418,7 +418,9 @@ export function mayorReceiptMatches(q: MayorQuote, data: any): boolean {
       : !!id(data.orderId) && data.itemId === q.targetId && data.totalWhale === q.paidAmount);
 }
 
-export function mayorRefusal(code?: string, limitReason?: string) {
+export function mayorRefusal(code?: string, limitReason?: string, step: 'buy-quote'|'buy'|'ad-quote'|'ad' = 'buy') {
+  // 城服对直减合并核对买卖双方，对招贴只核对申请人。错误码不指明具体哪一方。
+  const ad = step === 'ad' || step === 'ad-quote';
   const limit = '同一主体本场跨摊位和小店的两笔直减已用完';
   const priority = '前 12 小时余量紧张，优先未享受直减者';
   const reasons: Record<string,string> = {
@@ -430,12 +432,15 @@ export function mayorRefusal(code?: string, limitReason?: string) {
     ERR_REBATE_EXHAUSTED:'本场直减池已用完',
     ERR_VOUCHER_EXPIRED:'首贴券已过期',
     ERR_TOWN_SCOPE_DENIED:'当前常住地不匹配',
-    ERR_TRAVELING_ISOLATION:'未在常住地',
+    ERR_TRAVELING_ISOLATION:ad ? '招贴优惠需本人在常住地居家' : '这笔交易暂不符合本城活动条件',
     INSUFFICIENT_BALANCE:'鲸联券余额不足',
     INSUFFICIENT_WHALE_BALANCE:'鲸联券余额不足',
     NOT_FOUND:'当前总服不支持此优惠或目标已下架',
   };
-  return (code && Object.hasOwn(reasons,code) ? reasons[code] : '总服未确认此优惠')+'，未改按原价成交。';
+  const reason = code && Object.hasOwn(reasons,code) ? reasons[code] : '总服未确认此优惠';
+  if (step === 'ad') return reason; // 投放入口另行说明扣款、上榜或待核对状态。
+  if (step === 'ad-quote') return reason+'。仅询价，未投放招贴。';
+  return reason+(step === 'buy-quote' ? '。仅询价，未改按原价下单。' : '，未改按原价成交。');
 }
 
 export function noteMayorReceipt(feed: MayorFeed | undefined, q: MayorQuote, orderId: string) {

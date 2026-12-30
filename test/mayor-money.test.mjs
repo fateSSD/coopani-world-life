@@ -108,6 +108,8 @@ async function mock(t) {
     if(p==='/v1/ads/taste') return ok({itemName:'小碟',townId:h.tasteTown??townId,quality:'good',satietyGain:2,cozyGain:1,energyDelta:0});
     if(p==='/v1/ads/board')return ok({ads:[],coupons:[],capabilities:{streetAds:true,adCurrency:'whale'}});
     if(p==='/v1/errands')return ok({townId,errands:[]});
+    if(h.plainVisit && p.endsWith('/visit'))return ok({orderId:'plain_v',shopId:'shp_a',itemId:body.itemId,qty:body.qty,
+      totalWhale:20,itemKind:'produce',itemName:'番茄',quality:'good',shopName:'小店',shopTypeName:'蔬果',makerName:'街坊',meta:{}});
     if(p.endsWith('/trade'))return ok({...receipt(quote({targetId:'lst_a',targetKind:'listing',qty:1,benefit:'rebate'})),mayorQuote:undefined,
       eventId:null,nonResellable:false,paidAmount:20,rebateAmount:0,buyerTotal:20,metaSnapshot:{category:'produce',quality:'good'}});
     return fail();
@@ -611,4 +613,105 @@ test('MY-06 同码确认前常住身份已失效，不使用旧权益也不自�
   for (let i=0;i<2;i++) assert.match((await call(name,args)).text,/未成交|未下单/);
   assert.equal(h.records.size,0);
   assert.equal(h.calls.filter(x=>x.p.endsWith('-mayor')).length,0);
+});
+
+// 合成 409 与真实订单分开核对。相同错误码不指明交易中哪一方未通过。
+const isolationCode='ERR_TRAVELING_ISOLATION';
+for (const target of [buy,shop]) {
+  const channel=target.source;
+  const commits=h=>h.calls.filter(c=>/\/(?:trade|visit)(?:-mayor)?$/.test(c.p));
+  test('食集提示：双人询价不归因且不下单 '+channel, async t=>{
+    const {h,call,dataDir}=await mock(t);
+    h.refuse=isolationCode;
+    const {text}=await call('life_buy',target);
+    const query=h.calls.filter(c=>c.p.endsWith('/mayor-quote'));
+    assert.equal(query.length,1);
+    assert.equal(query[0].body.atHome,true);
+    assert.equal(commits(h).length,0);
+    assert.deepEqual(readWhaleLedger(dataDir),[]);
+    assert.equal(text,'这笔交易暂不符合本城活动条件。仅询价，未改按原价下单。');
+  });
+  test('食集提示：确认拒绝不归因，旧码不降级，只有明选原价才购买 '+channel, async t=>{
+    const {h,confirm,call,dataDir,w}=await mock(t);
+    const {args}=await confirm(target);
+    h.reject=isolationCode;
+    const rejected=await call('life_buy',args);
+    const stale=await call('life_buy',args);
+    assert.match(stale.text,/未找到有效确认码/);
+    assert.equal(commits(h).length,1);
+    assert.ok(commits(h)[0].p.endsWith('-mayor'));
+    assert.equal(commits(h)[0].body.atHome,true);
+    assert.equal(h.records.size,0);
+    assert.equal(w.state.whale?.purchase,undefined);
+    assert.deepEqual(readWhaleLedger(dataDir),[]);
+    h.reject=undefined;
+    h.plainVisit=true;
+    const plain=await call('life_buy',{...target,mayor:'plain'});
+    assert.match(plain.text,/实付 20|花 20 鲸联券/);
+    assert.equal(commits(h).length,2);
+    assert.match(commits(h)[1].p,/\/(?:trade|visit)$/);
+    assert.equal(commits(h)[1].body.mayorQuote,undefined);
+    assert.deepEqual(readWhaleLedger(dataDir).map(r=>r.amount),[20]);
+    assert.equal(rejected.text,'这笔交易暂不符合本城活动条件，未改按原价成交。');
+  });
+  test('食集提示：回执未明与已付补领不复用拒绝文案 '+channel, async t=>{
+    const {h,confirm,call,dataDir,create,tool}=await mock(t);
+    const {args}=await confirm(target);
+    h.disconnect=true;
+    const uncertain=await call('life_buy',args);
+    assert.match(uncertain.text,/回执未确认/);
+    h.refuse=h.reject=isolationCode;
+    h.unknown=true;
+    const restored=create();
+    const unknown=await tool(restored,'life_buy',target);
+    assert.match(unknown.text,/回执未确认/);
+    h.unknown=false;
+    const paid=await tool(restored,'life_buy',target);
+    for(const result of [uncertain,unknown,paid])assert.doesNotMatch(result.text,/未改按原价|不符合本城活动条件|未在常住地/);
+    assert.equal(h.records.size,1);
+    assert.equal(commits(h).length,1);
+    assert.equal(h.calls.filter(c=>c.p.endsWith('/mayor-quote')).length,1);
+    const lookups=h.calls.filter(c=>c.p.endsWith('/mayor-receipt'));
+    assert.equal(lookups.length,2);
+    assert.ok(lookups.every(c=>c.method==='GET' && c.key===commits(h)[0].key));
+    assert.deepEqual(readWhaleLedger(dataDir).map(r=>r.amount),[18]);
+    assert.equal(restored.state.whale.purchase,undefined);
+  });
+}
+for (const benefit of ['voucher','craft']) {
+  test('食集提示：单人招贴询价只说明本人适用条件 '+benefit,async t=>{
+    const {h,w,call,dataDir}=await mock(t);
+    if(benefit==='craft')w.state.mayorFeed.board.activeTheme=event('debut');
+    h.refuse=isolationCode;
+    const {text}=await call('life_stall',{...ad,mayor:benefit});
+    assert.equal(h.calls.filter(c=>c.p.endsWith('/mayor-quote')).length,1);
+    assert.ok(!h.calls.some(c=>c.p.includes('/ads/campaigns')));
+    assert.deepEqual(readWhaleLedger(dataDir),[]);
+    assert.equal(text,'招贴优惠需本人在常住地居家。仅询价，未投放招贴。');
+  });
+  test('食集提示：单人招贴拒绝与旧码不误报成交 '+benefit,async t=>{
+    const {h,w,call,confirm,dataDir}=await mock(t);
+    if(benefit==='craft')w.state.mayorFeed.board.activeTheme=event('debut');
+    const {name,args}=await confirm({...ad,mayor:benefit});
+    h.reject=isolationCode;
+    const {text}=await call(name,args);
+    const stale=await call(name,args);
+    assert.equal(h.calls.filter(c=>c.p.endsWith('/campaigns-mayor')).length,1);
+    assert.ok(!h.calls.some(c=>c.p.endsWith('/campaigns')));
+    assert.deepEqual(readWhaleLedger(dataDir),[]);
+    assert.equal(h.records.size,0);
+    assert.equal(w.state.pendingAdPosts?.length??0,0);
+    assert.equal(text,'招贴优惠需本人在常住地居家（未扣款、未上榜）');
+    assert.match(stale.text,/确认码.*投放/);
+    assert.doesNotMatch(stale.text,/成交|下单/);
+  });
+}
+test('食集提示：招贴报价过期不说买卖成交也不投放',async t=>{
+  const {h,clock,call,confirm}=await mock(t);
+  const {name,args}=await confirm(ad);
+  clock.at=T+120000;
+  const {text}=await call(name,args);
+  assert.ok(!h.calls.some(c=>c.p.includes('/ads/campaigns')));
+  assert.match(text,/已到期.*未投放招贴/);
+  assert.doesNotMatch(text,/成交|下单/);
 });

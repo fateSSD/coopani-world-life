@@ -21290,6 +21290,7 @@ export class LifeWorld implements World {
     }
     const owner = this.mayorOwner(), generation = this.stateGeneration;
     const prior = readJourney(this.opts.dataDir,this.now());
+    const action = purpose === 'ad' ? '投放招贴' : '下单';
     // 城服只收到既有本城身份请求。先核验居民资格，再核对当前城史与新鲜目录。
     // 首次报价、显式确认各读一次。已成交挂单走原键回执，不经过此入口。
     const confirming = this.mayorOffer?.key===value;
@@ -21311,7 +21312,7 @@ export class LifeWorld implements World {
     if (issue || this.hubAuth !== auth || generation !== this.stateGeneration || owner !== this.mayorOwner()
       || prior.installed !== j.installed || prior.homeId !== j.homeId || isAsleep(this.state,now)) {
       if (this.mayorOffer && this.mayorOffer.key===value) this.mayorOffer.deadline=0;
-      return {text:(issue || '旅途、睡眠或身份已变化')+'，未申请优惠，未成交，请核实后重新询价。'};
+      return {text:(issue || '旅途、睡眠或身份已变化')+'，未申请优惠，未'+action+'，请核实后重新询价。'};
     }
     const place = this.mayorPlace(j);
     const fingerprint = JSON.stringify([purpose,targetKind,targetId,qty,detail,place]);
@@ -21321,13 +21322,13 @@ export class LifeWorld implements World {
       this.mayorOffer = undefined;
       if (offer.fingerprint !== fingerprint || owner !== offer.owner || generation !== offer.generation
         || now.getTime() < offer.at || now.getTime() >= offer.deadline || (unitPrice && unitPrice !== offer.quote.unitPrice)) {
-        return {text:'报价已到期，或标的、价格、数量、身份有变。请重新询价，未下单。'};
+        return {text:'报价已到期，或标的、价格、数量、身份有变。请重新询价，未'+action+'。'};
       }
       this.confirmedPlace.set(offer.quote,place);
       return {quote:offer.quote};
     }
     if (purpose === 'buy' ? value !== 'rebate' : value !== 'voucher' && value !== 'craft') {
-      return {text:'未找到有效确认码，请重新询价。未按原价下单。'};
+      return {text:'未找到有效确认码，请重新询价。未按原价'+action+'。'};
     }
     this.mayorOffer = undefined;
     const res = await hubRequest(auth.hubUrl,'/v1/towns/'+encodeURIComponent(townId)+'/mayor-quote',{
@@ -21337,7 +21338,7 @@ export class LifeWorld implements World {
     const q = res.data?.quote, serverTime = res.data?.serverNowMs;
     if (!res.ok) {
       if (owner === this.mayorOwner() && generation === this.stateGeneration) await this.refreshRebateRefusal(auth,res.errorCode);
-      return {text:mayorRefusal(res.errorCode,res.rebateLimitReason)};
+      return {text:mayorRefusal(res.errorCode,res.rebateLimitReason,purpose === 'ad' ? 'ad-quote' : 'buy-quote')};
     }
     const received=this.now(), current=readJourney(this.opts.dataDir,received);
     if (owner !== this.mayorOwner() || generation !== this.stateGeneration || this.mayorIssue(received,current)
@@ -21345,13 +21346,13 @@ export class LifeWorld implements World {
       || !validMayorQuote(q) || q.targetId !== targetId || q.targetKind !== targetKind || q.benefit !== value || q.townId !== townId
       || q.qty !== qty || (unitPrice && q.unitPrice !== unitPrice) || !Number.isSafeInteger(serverTime)
       || serverTime < (this.mayorFeed()?.lastTickAtMs ?? 0) || q.expiresAtMs <= serverTime || q.expiresAtMs > serverTime+120_000) {
-      return {text:'报价与当前目标、价格或时间不符，未成交。'};
+      return {text:'报价与当前目标、价格或时间不符，未'+action+'。'};
     }
     const active = this.mayorFeed()?.board?.activeTheme;
     if (q.eventId && active && active.endAtMs > serverTime &&
         (active.mode === 'free' || active.id !== q.eventId || (value === 'craft' && active.themeId !== 'craft_fair'))) {
       this.invalidateMayorPoll();
-      return {text:'场次与本城活动快照不一致，须更新后重询。未成交。'};
+      return {text:'场次与本城活动快照不一致，须更新后重询。未'+action+'。'};
     }
     const key = 'm-'+randomUUID().slice(0,12);
     this.mayorOffer = {owner,generation,key,fingerprint,quote:q,at:now.getTime(),deadline:now.getTime()+q.expiresAtMs-serverTime};
