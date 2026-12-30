@@ -513,7 +513,7 @@ test('缓存治理：并发慢响应晚回不覆盖新缓存；拉取失败如�
   assert.equal(panelRes.townShops.length, 1, '面板缓存项仍保留上次数据供界面明示');
 });
 
-test('迁居与自愈：moveHubTown 清缓存并返回 shopRelocation 随迁提示；mine 触发 sync-town 失败留提示、成功对齐 townId', async (t) => {
+test('主动选城核实随迁结果，查询自家小店与目录不迁店', async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), 'life-move-heal-'));
   const origFetch = globalThis.fetch;
   t.after(() => {
@@ -521,7 +521,7 @@ test('迁居与自愈：moveHubTown 清缓存并返回 shopRelocation 随迁提�
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  let syncMode = 'fail';
+  let joins = 0;
   let syncCalls = 0;
   const mineShop = makeShop({
     id: 'shp_my', ownerPetId: 'me', ownerName: '测试鱼', townId: 'lanzhou-reedpond', townName: '兰州', name: '迁居测试店', items: [],
@@ -539,7 +539,10 @@ test('迁居与自愈：moveHubTown 清缓存并返回 shopRelocation 随迁提�
         streets: [{ id: 'qianmen', name: '前门大街' }, { id: 'nanluoguxiang', name: '南锣鼓巷' }],
       });
     }
+    if (u.pathname === '/v1/core/pets/me') return jsonRes({petId:'me',residency:{townId:'beijing',townName:'北京',street:'qianmen'}});
     if (u.pathname === '/v1/towns/beijing/join' && method === 'POST') {
+      joins += 1;
+      mineShop.townId='beijing';
       return jsonRes({
         townId: 'beijing', townName: '北京', street: 'qianmen', streetName: '前门大街',
         shopRelocation: { shopId: 'shp_my', fromTownId: 'lanzhou-reedpond', toTownId: 'beijing' },
@@ -548,12 +551,12 @@ test('迁居与自愈：moveHubTown 清缓存并返回 shopRelocation 随迁提�
     if (u.pathname === '/v1/core/catalog/snapshot') return jsonRes({ version: 1, items: [], jobs: [] });
     if (u.pathname === '/v1/shops/sync-town' && method === 'POST') {
       syncCalls += 1;
-      if (syncMode === 'fail') return errRes('模拟 sync-town 维护中', 400, 'SYNC_MAINT');
+
       return jsonRes({ moved: true, hasShop: true, townId: 'beijing', townName: '北京', shopId: 'shp_my', previousTownId: 'lanzhou-reedpond' });
     }
     if (u.pathname === '/v1/shops' && method === 'GET') {
       if (u.searchParams.get('mine') === '1') {
-        return jsonRes({ shops: [{ ...mineShop, townId: world.state.dlcEstate.shop.townId || 'lanzhou-reedpond' }], total: 1 });
+        return jsonRes({ shops: [mineShop], total: 1 });
       }
       return jsonRes({ shops: [], total: 0, scope: 'all', towns: [] });
     }
@@ -575,6 +578,8 @@ test('迁居与自愈：moveHubTown 清缓存并返回 shopRelocation 随迁提�
   world.townShopsCacheKey = 'old-key';
   world.townShopsTotal = 5;
 
+  world.hubAuth={...await world.ensureHubReady(),hubUrl:HUB_URL};
+  world.ensureHubReady=async()=>world.hubAuth;
   const mr = await world.moveHubTown('beijing', NOW, world.stateGeneration);
   assert.equal(mr.ok, true, `迁居应成功：${mr.reason || ''}`);
   assert.equal(mr.townName, '北京');
@@ -597,21 +602,22 @@ test('迁居与自愈：moveHubTown 清缓存并返回 shopRelocation 随迁提�
     return prevHubList(input, init);
   };
 
-  // 1) 自愈失败：写 myShopTownNotice 且不进入 5 分钟成功冷却
-  await world.execShopOp('mine', {}, NOW, world.stateGeneration);
-  await waitUntil(() => !world.shopTownHealInflight && world.myShopTownNotice.includes('自动对齐到当前城市失败'), 3000, 'heal fail notice');
-  assert.match(world.myShopTownNotice, /自家店仍挂在旧城/);
-  assert.match(world.myShopTownNotice, /townId:lanzhou-reedpond/);
-  const callsAfterFail = syncCalls;
-
-  // 2) 紧接着第二次 mine：上次失败未冷却，允许立即重试并成功对齐
-  syncMode = 'ok';
-  mineShop.townId = 'lanzhou-reedpond';
-  await world.execShopOp('mine', {}, NOW, world.stateGeneration);
-  await waitUntil(() => !world.shopTownHealInflight && world.myShopTownNotice.includes('已自动从旧城迁回当前城市'), 3000, 'heal ok notice');
-  assert.ok(syncCalls >= callsAfterFail + 1, '失败未设冷却，第二次可立即重试 sync-town');
-  assert.equal(world.state.dlcEstate.shop.townId, 'beijing');
-  assert.match(world.myShopTownNotice, /北京/);
+  for (const op of ['mine','list','mine']) {
+    const result=await callTool(world,'life_stall',{action:'shop',shop:{op}});
+    assert.match(result.text,/小店所在城|挂城|当前居住城市不一致/);
+    assert.equal(world.state.dlcEstate.shop.townId,'lanzhou-reedpond');
+  }
+  await world.webUi().invoke('career','listShops',[{}]);
+  assert.equal(syncCalls,0);
+  assert.equal(joins,1);
+  const h=world.homeSnapshotPayload(NOW);
+  assert.equal(h.hub.shopElsewhere,true);
+  const same=await world.webUi().invoke('home','moveTown',[{townId:'beijing'}]);
+  assert.equal(same.ok,true,same.reason);
+  assert.equal(world.state.street,'前门大街');
+  assert.equal(world.state.dlcEstate.shop.townId,'beijing');
+  assert.equal(joins,2);
+  assert.equal(syncCalls,0);
 });
 
 test('FIX-395-01: 自定义 craft 补齐配方快照且买家端不按同名误配标准工坊', () => {

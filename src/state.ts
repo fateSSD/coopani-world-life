@@ -1207,6 +1207,8 @@ export interface LifeState {
   customBlueprints?: Blueprint[];
   /** Hub v1 模式最近一次入册签名 `${hubUrl}|${townId}|${day}`。 */
   hubJoinedKey?: string;
+  /** 仅记录本服本人的首次登记提交。无凭据、未提交或已核实登记不留占位。 */
+  hubFirstJoinAttempt?: string;
   /** 菜园土地与种植槽状态（自带随住处升级 + 城郊租地）。 */
   farm: FarmState;
   /** 动物养殖栏位状态（鸡舍 / 牛棚 / 鱼塘：自带轻量位 + 城郊农牧场）。 */
@@ -3306,6 +3308,7 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     workshopTownId: typeof s.workshopTownId === 'string' ? s.workshopTownId.trim() : '',
     customBlueprints: normBlueprints(s.customBlueprints),
     hubJoinedKey: typeof s.hubJoinedKey === 'string' ? s.hubJoinedKey.trim() : '',
+    ...(typeof s.hubFirstJoinAttempt === 'string' && s.hubFirstJoinAttempt ? {hubFirstJoinAttempt:s.hubFirstJoinAttempt} : {}),
     farm: normFarm(s.farm),
     ranch: normRanch(s.ranch),
     farmHelper: normFarmHelper(s.farmHelper),

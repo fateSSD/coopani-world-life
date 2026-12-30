@@ -312,16 +312,16 @@ import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, 
   confirmsPublicTown, validDirectory, publicId, type PublicTown, type Visit, type Heritage } from './heritage.ts';
 import { parseExchanges, inDirectory, exchangeView, exchangeDigest, exchangeScene, specialtyMatch, usedSpecialty,
   type Exchanges } from './exchanges.ts';
-import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, journeyHomeIssue, mayorHomeIssue, mayorTime, UNMAPPED_HOME, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote, type MayorFeed } from './mayor.ts';
+import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, journeyHomeIssue, mayorHomeIssue, mayorTime, UNMAPPED_HOME, TOWN_ACTIVITY_PENDING, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote, type MayorFeed } from './mayor.ts';
 import { cityTagOf } from './city-tags.ts';
 import {
-  hubRequest, hubMayorReceipt, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubGetResidents, hubPutExtProfile,
+  hubRequest, hubMayorReceipt, ensureHubAuth, readHubAuth, syncHubDisplayName, onHubAuthFailure, hubGetMe, hubListTowns, hubGetTown, hubJoinTown, hubWriteResidence, hubGetResidents, hubPutExtProfile,
   hubGetCatalogSnapshot, hubListListings, hubListMyStalls, hubCreateListing, hubCancelListing, hubCancelListingRequest, hubRepriceListing, hubSettleWhaleBuybacks, hubTradeListing, resetHubMineCapability, hubGetHealthCapabilities,
   hubListOrders, hubSettleOrders, hubListErrands, hubCreateErrandKeyed, hubGetErrandKeyed, hubClaimErrand, hubCancelErrand,
   hubSyncInbox, hubAckInbox, hubListRelations, hubSetRelation, hubOpenDirectConversation,
   hubListConversations, hubListCompanions, hubGetMessages, hubSendMessage, hubMarkConversationRead,
   hubUpsertFishShop, hubSetFishShopStatus, hubUpdateFishShop, hubUpsertFishShopItem, hubRemoveFishShopItem, hubUpdateFishShopItemPrice,
-  hubListFishShops, hubVisitFishShop, hubSettleFishShopNpc, hubSyncFishShopTown,
+  hubListFishShops, hubVisitFishShop, hubSettleFishShopNpc,
   hubListShopGigs, hubCreateShopGig, hubAcceptShopGig, hubCancelShopGig,
   isUncertainHubFailure,
   type HubAuthRecord, type HubAuthFailureEvent, type HubCatalogItem, type HubCatalogJob, type HubConversation,
@@ -1232,6 +1232,10 @@ class WorkSaveError extends Error {
 
 class CourseSavePending extends Error {}
 
+type Residence = {townId:string; townName:string; street:string};
+const RESIDENCE_PENDING = '常住资料待同步，请稍后核对本人登记。';
+const SHOP_REVIEW = '此次未入城，原店未动。如需入城，请在「家园 → 住处搬迁」主动选择城邦，并留意小店会随迁。';
+const NO_RESIDENCE = '城服确认尚无常住登记。如需入城，可在「家园 → 住处搬迁」选择「迁居此城」。';
 const UNPRICED_SHIFT = '本城岗位工资暂未核价，未接班、未扣材料，也未占用班次。请恢复联机，在「此刻 → 状态灯说明」点「重读城设定」，再重试接班。';
 
 // 工资只核对本城公开配置，独立于 Journey 地点关联和活动资格。
@@ -2609,12 +2613,19 @@ export class LifeWorld implements World {
   private lastBulletinFetchMs = 0;
   private lastTownFetchMs = 0;
   private townRefreshInFlight: Promise<boolean> | null = null;
+  private townRefreshForced = false;
   private townRevision = 0;
   private movingTown = false;
-  private joiningTown?: ReturnType<typeof hubJoinTown>;
+  private joiningTown = false;
+  private residenceDay = '';
+  private residenceNotice = '';
+  private displayResidence?: { at:number; value:Residence; valid:()=>boolean };
 
   private invalidateTownReads(): void {
     ++this.townRevision;
+    this.residenceDay = '';
+    this.residenceNotice = '';
+    this.displayResidence = undefined;
     this.townRefreshInFlight = null;
   }
 
@@ -2622,7 +2633,9 @@ export class LifeWorld implements World {
   private townReadGuard(generation: number) {
     const revision = this.townRevision, url = this.activeHubUrl(), id = this.targetHubTownId();
     const auth = this.hubAuth, token = auth?.token, pet = auth?.petId;
+    const saved = this.state.hubTownId, configured = this.cfg.hubTownId;
     return () => generation === this.stateGeneration && revision === this.townRevision
+      && saved === this.state.hubTownId && configured === this.cfg.hubTownId
       && url === this.activeHubUrl() && id === this.targetHubTownId()
       && auth === this.hubAuth && token === auth?.token && pet === auth?.petId;
   }
@@ -2675,8 +2688,6 @@ export class LifeWorld implements World {
   private townShopsTotal = 0;
   private townShopsScope: 'all' | 'town' = 'all';
   private myShopTownNotice = '';
-  private lastShopTownHealMs = 0;
-  private shopTownHealInflight = false;
   private shopOpChain: Promise<unknown> = Promise.resolve();
   private shopStatusLifetime = new AbortController();
   private manualShopStatusSeq = 0;
@@ -2892,6 +2903,96 @@ export class LifeWorld implements World {
     return this.town.buffs ?? {};
   }
 
+  private firstJoinKey(auth: HubAuthRecord) {
+    return JSON.stringify([auth.hubUrl,auth.petId]);
+  }
+
+  /** undefined 表示读取失败或契约不完整，只有本人响应明确的 null 才表示未登记。 */
+  private async readResidence(auth: HubAuthRecord | null, timeoutMs:number): Promise<Residence | null | undefined> {
+    if (!auth?.token || !auth.petId || auth.hubUrl !== this.activeHubUrl() || this.hubAuthError) return;
+    const result = await hubGetMe(auth.hubUrl,auth.token,timeoutMs);
+    if (!result.ok || result.petId !== auth.petId || auth !== this.hubAuth) return;
+    const r = result.residency;
+    if (r === null) return null;
+    if (r && [r.townId,r.townName,r.street].every(v => typeof v === 'string' && !!v.trim() && v === v.trim())) return r;
+  }
+
+  private recordResidenceIssue(auth: HubAuthRecord | null, r?:Residence | null) {
+    this.residenceNotice = r === null && auth
+      ? this.state.hubFirstJoinAttempt === this.firstJoinKey(auth)+'|shop' ? SHOP_REVIEW : NO_RESIDENCE
+      : RESIDENCE_PENDING;
+  }
+
+  private async firstResidence(auth:HubAuthRecord, id:string, current:()=>boolean, remaining:()=>number) {
+    const key = this.firstJoinKey(auth);
+    const eligible = () => current() && !this.movingTown && !this.joiningTown && !this.stateCleared
+      && !this.state.hubTownId && !this.state.hubJoinedKey && !this.state.lastJoinedTownAt
+      && this.state.hubFirstJoinAttempt !== key && this.state.hubFirstJoinAttempt !== key+'|shop';
+    if (!eligible()) return null;
+    const town = await hubGetTown(auth.hubUrl,id,{timeoutMs:remaining()});
+    if (!eligible() || !town.townView || town.meta?.id !== id || !town.meta.workTermsValid) return null;
+    const name = pickTownStreet(town.townView.streets,auth.petId);
+    const street = name && town.meta.streetIdByName[name];
+    if (!street || remaining() < 100) return null;
+    const previous = this.state.hubFirstJoinAttempt;
+    this.state.hubFirstJoinAttempt = key;
+    try { this.persistState(); } catch { this.state.hubFirstJoinAttempt = previous; return; }
+    this.joiningTown = true;
+    try {
+      const sent = await hubWriteResidence(auth,id,street,'join-if-absent',remaining());
+      if (!current()) return;
+      // 200、冲突、丢回包都只查本人，不重放，也不改用 /join。
+      const r = await this.readResidence(auth,remaining());
+      if (!current()) return;
+      if (sent.status === 409 && sent.code === 'ERR_SHOP_RELOCATION_REQUIRED' && r === null) {
+        this.state.hubFirstJoinAttempt = key+'|shop';
+      } else if (r || [400,401,403].includes(sent.status)) {
+        delete this.state.hubFirstJoinAttempt;
+      }
+      this.saveDeliveredState();
+      return r;
+    } finally { this.joiningTown = false; }
+  }
+
+  private residentStreet(r:Residence, meta?:HubTownMeta | null) {
+    if (!meta || r.townId !== meta.id || r.townName !== meta.name || !Object.hasOwn(meta.streetNameById,r.street)) return;
+    const name = meta.streetNameById[r.street];
+    if (name && meta.streetIdByName[name] === r.street) return name;
+  }
+
+  /** 仅同步已核实的登记，保留房型、店铺、收据和在途工单。 */
+  private acceptResidence(r:Residence, street:string) {
+    const changed = r.townId !== this.targetHubTownId() || this.state.hubTownId !== r.townId || this.state.street !== street;
+    if (changed) {
+      this.invalidateTownReads();
+      this.heritagePoll = undefined;
+      this.invalidateMayorPoll();
+      this.hubCatalogEtag = '';
+      this.hubCatalog = {version:1,items:[],jobs:[]};
+      ++this.townShopsReqSeq;
+      this.townShopsCache = [];
+      this.townShopsCacheKey = '';
+      this.lastBulletinFetchMs = 0;
+      this.hubResidentsCache = [];
+      this.townBulletin = [];
+    }
+    const today = localDateKey(this.now());
+    const joined = this.activeHubUrl()+'|'+r.townId+'|'+today;
+    this.residenceNotice = '';
+    this.residenceDay = today;
+    this.hubTownId = r.townId;
+    if (changed || this.state.hubTownName !== r.townName || this.state.hubJoinedKey !== joined
+      || this.state.home.street !== street || this.state.hubFirstJoinAttempt) {
+      this.state.street = this.state.home.street = street;
+      this.state.hubTownId = r.townId;
+      this.state.hubTownName = r.townName;
+      this.state.lastJoinedTownAt = today;
+      this.state.hubJoinedKey = joined;
+      delete this.state.hubFirstJoinAttempt;
+      this.stateSaveDirty = true;
+    }
+  }
+
   private townPayCache?: {instance:string; at:number; valid:()=>boolean};
   private townPayRead?: {valid:()=>boolean; result:Promise<() => boolean>};
 
@@ -2910,45 +3011,57 @@ export class LifeWorld implements World {
     const reject = () => false;
     if (this.movingTown || this.stateCleared) return Promise.resolve(reject);
     if (this.townPayRead?.valid()) return this.townPayRead.result;
-    const current = this.townReadGuard(this.stateGeneration);
-    const url = this.activeHubUrl(), id = this.targetHubTownId(), street = this.state.street;
+    const generation = this.stateGeneration;
+    let current = this.townReadGuard(generation), street = this.state.street;
+    const url = this.activeHubUrl(), auth = this.hubAuth;
     const deadline = Date.now() + 3000;
     let expired = false;
-    const valid = () => !expired && Date.now() <= deadline && current() && !this.movingTown && this.state.street === street
-      && (!this.state.hubTownId || this.state.hubTownId === id) && !this.stateCleared;
+    const valid = () => !expired && Date.now() <= deadline && current() && !this.movingTown && !this.joiningTown
+      && this.state.street === street && !this.stateCleared;
     const remaining = () => Math.max(1,deadline - Date.now());
-    const directory = async () => {
-      const list = await hubListTowns(url,remaining());
-      return valid() && list.ok ? payTown(list.towns,id) : undefined;
-    };
     const check = async () => {
       if (this.townRefreshInFlight) await this.townRefreshInFlight;
-      if (this.joiningTown) await this.joiningTown;
-      if (!valid() || !street) return reject;
+      if (!valid()) return reject;
       const cached = this.hubTownMeta, proof = this.townPayCache;
-      const first = await directory();
-      if (!first || !valid() || this.hubTownMeta !== cached || this.townRefreshInFlight) return reject;
-      const guard = (meta: HubTownMeta) => () => valid() && !this.joiningTown && this.hubTownMeta === meta && this.town.id === id;
-      if (cached && proof?.valid()) {
+      const [resident,list] = await Promise.all([this.readResidence(auth,remaining()),hubListTowns(url,remaining())]);
+      if (!valid() || this.hubTownMeta !== cached || this.townRefreshInFlight) return reject;
+      if (!resident) { this.recordResidenceIssue(auth,resident); return reject; }
+      const id = resident.townId;
+      const first = list.ok && payTown(list.towns,id);
+      const guard = (meta: HubTownMeta) => () => valid() && this.hubTownMeta === meta && this.town.id === id
+        && this.state.hubTownId === id && this.residentStreet(resident,meta) === this.state.street;
+      if (!first || first.name !== resident.townName) { this.recordResidenceIssue(auth); return reject; }
+      if (cached && id === cached.id && proof?.valid()) {
         if (!first.townInstanceId) return reject;
         if (first.townInstanceId === proof.instance) {
           if (first.metaVersion < cached.metaVersion) return reject;
           const age = Date.now() - proof.at;
-          if (age >= 0 && age < 15 * 60_000 && workTermsMatch(first,cached,street)) return guard(cached);
+          if (age >= 0 && age < 15 * 60_000 && workTermsMatch(first,cached,street) && guard(cached)()) {
+            this.residenceNotice = '';
+            return guard(cached);
+          }
         }
       }
-      // 单城详情不带实例号。用前后两次目录夹住完整 200 回包，不接受孤立 304。
+      // 详情没有实例号，前后目录及本人登记夹住本次完整读取，任何变化都不锁薪。
       const detail = await hubGetTown(url,id,{timeoutMs:remaining()});
-      const meta = detail.meta;
-      if (!valid() || !meta || !detail.townView || !workTermsMatch(first,meta,street)) return reject;
-      const last = await directory();
-      if (!valid() || !last || this.townRefreshInFlight || first.townInstanceId !== last.townInstanceId || this.hubTownMeta !== cached
-        || !workTermsMatch(last,meta,street)) return reject;
+      const meta = detail.meta, name = this.residentStreet(resident,meta);
+      if (!valid() || !name || !meta || !detail.townView || !workTermsMatch(first,meta,name)) return reject;
+      const [again,lastList] = await Promise.all([this.readResidence(auth,remaining()),hubListTowns(url,remaining())]);
+      const last = lastList.ok && payTown(lastList.towns,id);
+      if (!valid() || this.townRefreshInFlight || this.hubTownMeta !== cached) return reject;
+      if (!again || this.residentStreet(again,meta) !== name || !last || first.townInstanceId !== last.townInstanceId
+        || !workTermsMatch(last,meta,name)) { this.recordResidenceIssue(auth,again); return reject; }
+      this.acceptResidence(resident,name);
+      street = name;
+      current = this.townReadGuard(generation);
+      this.displayResidence = {at:Date.now(), value:resident, valid:current};
       this.town = detail.townView;
       this.hubTownMeta = meta;
       this.hubTownEtag = detail.etag ?? '';
+      this.hubTownsCache = lastList.towns;
       this.lastTownFetchMs = Date.now();
       this.rememberTownPay(last,meta,current);
+      if (this.stateSaveDirty) this.saveDeliveredState();
       return guard(meta);
     };
     let timer: ReturnType<typeof setTimeout>;
@@ -3152,12 +3265,6 @@ export class LifeWorld implements World {
 
     this.hubAuthInFlight = { hubUrl, promise };
     return promise;
-  }
-
-  private hubStreetParam(displayOrId: string): string {
-    const raw = String(displayOrId || '').trim();
-    if (!raw) return this.town.streets[0] || '';
-    return this.hubTownMeta?.streetIdByName[raw] ?? raw;
   }
 
   private hubStreetDisplay(idOrName: string): string {
@@ -3719,42 +3826,11 @@ export class LifeWorld implements World {
     return { ok: true, shops: allShops, scope, total, towns };
   }
 
-  /** 自家店仍挂在旧城时的自愈：调 Hub POST /shops/sync-town 对齐当前城邦，失败如实展示原因、不静默沿用旧缓存。 */
-  private maybeHealMyShopTown(hubUrl: string, token: string, shopTownId: string | undefined, generation: number): void {
-    const curTown = this.targetHubTownId();
-    if (!shopTownId || !curTown || shopTownId === curTown) {
-      if (!this.shopTownHealInflight && this.myShopTownNotice.startsWith('自家店仍挂在旧城')) this.myShopTownNotice = '';
-      return;
-    }
-    const nowMs = Date.now();
-    if (this.shopTownHealInflight || nowMs - this.lastShopTownHealMs < 5 * 60_000) return;
-    this.shopTownHealInflight = true;
-    void hubSyncFishShopTown(hubUrl, token, 4000).then((res) => {
-      if (generation !== this.stateGeneration || hubUrl !== this.activeHubUrl()) return;
-      if (res.ok) {
-        this.lastShopTownHealMs = Date.now();
-        if (res.moved) {
-          this.myShopTownNotice = `自家小店已自动从旧城迁回当前城市（${res.townName || curTown}），货品与状态保持不变。`;
-          if (this.myShopCache && (!res.shopId || this.myShopCache.id === res.shopId)) {
-            this.myShopCache = { ...this.myShopCache, townId: res.townId || curTown, ...(res.townName ? { townName: res.townName } : {}) };
-          }
-          if (this.state.dlcEstate?.shop?.shopId && (!res.shopId || this.state.dlcEstate.shop.shopId === res.shopId)) {
-            this.state.dlcEstate.shop.townId = res.townId || curTown;
-          }
-          this.townShopsReqSeq += 1;
-          void this.refreshShopsCatalog({ scope: 'all', fetchAllPages: false });
-        } else if (res.hasShop === false) {
-          this.myShopTownNotice = '';
-        }
-      } else {
-        this.myShopTownNotice = `自家店仍挂在旧城（townId:${shopTownId}），自动对齐到当前城市失败：${res.reason || '网络或总服暂不可用'}；点「刷新小店与演出目录」或稍后重试可再次对齐。`;
-      }
-      this.saveDeliveredState();
-    }).catch((e) => {
-      this.myShopTownNotice = `自家店城市对齐异常：${e instanceof Error ? e.message : String(e)}（可点刷新重试）`;
-    }).finally(() => {
-      this.shopTownHealInflight = false;
-    });
+  /** 公共目录、营业状态刷新都没有迁店授权。只有主动选择城邦的 /join 可以随迁。 */
+  private noteShopTown(shopTownId?:string) {
+    if (shopTownId && shopTownId !== this.targetHubTownId()) {
+      this.myShopTownNotice = '小店所在城与本地记录不同。查看资料不会迁店，主动选择城邦前请核对小店归属。';
+    } else if (this.myShopTownNotice.startsWith('小店所在城')) this.myShopTownNotice = '';
   }
 
   private allowedSlots(scene: WindowScene, now: Date) {
@@ -4155,9 +4231,9 @@ export class LifeWorld implements World {
   }
 
   /** 原目录轮询只能收回已过期的关联，不能凭一次名单给访客换城。 */
-  private async readTownList(url:string) {
+  private async readTownList(url:string,timeoutMs=4000) {
     const p=this.heritagePoll, seq=this.heritageSeq;
-    const result=await hubListTowns(url);
+    const result=await hubListTowns(url,timeoutMs);
     if (p && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
       (!result.ok || p.exchange && !inDirectory(p.exchange.data,result.towns))) this.clearExchange(p);
     if (p && !p.visitor && p.binding && p===this.heritagePoll && seq===this.heritageSeq && p.auth.hubUrl===url &&
@@ -4418,9 +4494,9 @@ export class LifeWorld implements World {
     const issue = journeyHomeIssue(j);
     if (issue || !j.installed) return issue;
     const p = this.heritageCache(at,j);
-    if (!feed?.me || !feed.board || feed.failure || feed.me.townName !== feed.board.townName
+    if (this.residenceNotice || !feed?.me || !feed.board || feed.failure || feed.me.townName !== feed.board.townName
       || !p || p.visitor || p.readingHead || !p.head || p.head.townName !== feed.board.townName) {
-      return '常住城居民身份或地点待同步';
+      return TOWN_ACTIVITY_PENDING;
     }
     if (!p.binding && p.head.journeyCityId === null && this.town.source === 'server' && !this.town.problem
       && this.town.name === feed.board.townName && mayorTime(feed,at.getTime()).fresh) return UNMAPPED_HOME;
@@ -4580,7 +4656,7 @@ export class LifeWorld implements World {
     const pending = this.pendingTownAd();
     if (!f && !pending) return '';
     const {panel:p,boardNotices,canQuoteVoucher,suggestRebate} = mayorView(f,now.getTime(),this.mayorIssue(now),true,pending,this.pendingTownBuy());
-    if (p.reason || !f) return '【本城】'+p.reason+(p.unmappedHome ? '。' : '，活动权益暂停。')+p.synced+(pending ? ' · '+p.voucher : '');
+    if (p.reason || !f) return '【本城】'+p.reason+(p.unmappedHome || p.activityPending ? '。' : '，活动权益暂停。')+p.synced+(pending ? ' · '+p.voucher : '');
     const notice = boardNotices[0];
     const hints = [f.pendingTreasuryAtMs && '镇库余额和流水待同步。', p.active && p.active.name+' · '+p.active.mode+' '+p.active.scene+' '+p.active.terms,
       p.next && '预告 '+p.next.name+' '+p.next.time, ...p.personal.slice(0,4), p.voucher,
@@ -4594,10 +4670,17 @@ export class LifeWorld implements World {
     return '【'+p.townName+' · '+p.synced+'】'+hints.filter(Boolean).join(' · ');
   }
 
+  private unpricedShift(): string {
+    return this.residenceNotice === NO_RESIDENCE || this.residenceNotice === SHOP_REVIEW
+      ? this.residenceNotice+'本城岗位工资未核价，未接班、未扣材料，也未占用班次。'
+      : this.residenceNotice+UNPRICED_SHIFT;
+  }
+
   private payrollWarning(): string {
     const { activity, dlcCareer } = this.state;
     return [
-      this.needsTownPay() && !this.hubTownMeta?.workTermsValid && '本城工资待核价，岗位预览仅供参考。请联网后在「此刻 → 状态灯说明」点「重读城设定」。',
+      this.isHubMode() && this.residenceNotice,
+      this.needsTownPay() && this.residenceNotice !== NO_RESIDENCE && this.residenceNotice !== SHOP_REVIEW && !this.hubTownMeta?.workTermsValid && '本城工资待核价，岗位预览仅供参考。请联网后在「此刻 → 状态灯说明」点「重读城设定」。',
       activity?.kind === 'work' ? workQuoteIssue(activity, this.getWorkshopCatalog().jobs) : '',
       dlcCareer?.activeShift && careerQuoteIssue(dlcCareer.activeShift),
       payrollReviewText(this.state),
@@ -4618,73 +4701,13 @@ export class LifeWorld implements World {
       const auth = await this.ensureHubReady(generation);
       if (generation !== this.stateGeneration || revision !== this.townRevision || this.movingTown
         || this.activeHubUrl() !== hubUrl || auth !== this.hubAuth) return;
-      const current = this.townReadGuard(generation);
-      if (Date.now() - this.lastTownFetchMs >= 15 * 60_000) {
-        await this.refreshTownInfo(generation, { minIntervalMs: 15 * 60_000 });
-        if (!current() || this.movingTown) return;
+      const nextDay = this.residenceDay !== localDateKey(this.now());
+      if (nextDay || Date.now() - this.lastTownFetchMs >= 15 * 60_000) {
+        await this.refreshTownInfo(generation, { minIntervalMs:nextDay ? 0 : 15 * 60_000 });
+        if (generation !== this.stateGeneration || revision !== this.townRevision || this.movingTown
+          || auth !== this.hubAuth || hubUrl !== this.activeHubUrl()) return;
       }
-      const today = localDateKey(now);
-      if (auth && !this.state.hubTownId && !this.state.hubJoinedKey) {
-        const me = await hubGetMe(hubUrl, auth.token);
-        if (!current() || this.movingTown) return;
-        if (me.ok && me.residency?.townId && me.residency.townId !== this.targetHubTownId()) {
-          this.invalidateTownReads();
-          this.hubTownId = me.residency.townId;
-          this.state.hubTownId = me.residency.townId;
-          this.stateSaveDirty = true;
-          const resident = this.townReadGuard(generation);
-          await this.refreshTownInfo(generation, { force: true });
-          if (!resident() || this.movingTown) return;
-        }
-      }
-      const targetTown = this.targetHubTownId();
-      const joinKey = `${hubUrl}|${targetTown}|${today}`;
-      const street = this.ensureTownStreet(auth?.petId || readMeetUid(this.opts.dataDir));
-      if (auth && this.state.hubJoinedKey !== joinKey) {
-        if (this.joiningTown || this.movingTown) return;
-        const valid = this.townReadGuard(generation);
-        this.joiningTown = hubJoinTown(hubUrl, auth.token, targetTown, this.hubStreetParam(street))
-          .finally(() => { this.joiningTown = undefined; });
-        const res = await this.joiningTown;
-        if (!valid() || res.ok && res.townId !== targetTown) return;
-        if (res.ok) {
-          const joinedTown = res.townId || targetTown;
-          const prevKnownTown = this.hubTownId || this.state.hubTownId || '';
-          if (res.shopRelocation || (prevKnownTown && prevKnownTown !== joinedTown)) {
-            // 城镇归属变化：作废旧缓存并 bump 请求序号，进行中的旧城慢响应一律丢弃。
-            this.townShopsReqSeq += 1;
-            this.townShopsCache = [];
-            this.townShopsCacheKey = '';
-            this.townShopsTowns = [];
-            this.townShopsTotal = 0;
-            this.townShopsError = '';
-            this.townShopsUpdatedAt = 0;
-            if (res.shopRelocation) {
-              if (this.myShopCache) {
-                this.myShopCache = { ...this.myShopCache, townId: res.shopRelocation.toTownId };
-              }
-              if (this.state.dlcEstate?.shop?.shopId === res.shopRelocation.shopId) {
-                this.state.dlcEstate.shop.townId = res.shopRelocation.toTownId;
-              }
-              this.myShopTownNotice = `自家小店已随入城/迁居同步迁往新城（${res.shopRelocation.fromTownId} → ${res.shopRelocation.toTownId}）。`;
-            }
-          }
-          this.state.lastJoinedTownAt = today;
-          this.state.hubTownId = joinedTown;
-          this.state.hubJoinedKey = `${hubUrl}|${joinedTown}|${today}`;
-          this.hubTownId = joinedTown;
-          const displayStreet = this.hubStreetDisplay(res.streetName || res.street || '');
-          if (
-            displayStreet
-            && (!this.town.streets.length || this.town.streets.includes(displayStreet))
-            && displayStreet !== this.state.street
-          ) {
-            this.state.street = displayStreet;
-            this.state.home.street = displayStreet;
-          }
-          this.stateSaveDirty = true;
-        }
-      }
+      if (this.residenceNotice) return;
       if (auth) void this.syncMayor(auth);
       if (auth && Date.now() - this.lastExtProfileSyncMs >= 15 * 60_000) {
         const s = snapshot(this.state, now, undefined, undefined, { strictHome: this.isStrictlyAtHome(readJourney(this.opts.dataDir, now)) });
@@ -4747,7 +4770,7 @@ export class LifeWorld implements World {
    */
   private async refreshTownInfo(
     generation: number,
-    opts: { force?: boolean; minIntervalMs?: number } = {},
+    opts: { force?: boolean; minIntervalMs?: number; initial?: boolean } = {},
   ): Promise<boolean> {
     if (!opts.force && !this.hasRemoteServer()) return false;
     const minInterval = opts.minIntervalMs ?? 15 * 60_000;
@@ -4756,116 +4779,97 @@ export class LifeWorld implements World {
     }
     const revision = this.townRevision;
     if (this.townRefreshInFlight) {
-      if (!opts.force) return this.townRefreshInFlight;
+      if (!opts.force || this.townRefreshForced) return this.townRefreshInFlight;
       await this.townRefreshInFlight.catch(() => false);
       if (generation !== this.stateGeneration || revision !== this.townRevision) return false;
       if (this.townRefreshInFlight) return this.townRefreshInFlight;
     }
     const run: Promise<boolean> = (async (): Promise<boolean> => {
       if (this.isHubMode()) {
-        const hubUrl = this.activeHubUrl();
-        const tid = this.targetHubTownId();
+        const hubUrl = this.activeHubUrl(), target = this.targetHubTownId();
         const auth = await this.ensureHubReady(generation);
         if (generation !== this.stateGeneration || revision !== this.townRevision || hubUrl !== this.activeHubUrl()
-          || tid !== this.targetHubTownId() || auth !== this.hubAuth) return false;
+          || target !== this.targetHubTownId() || auth !== this.hubAuth || this.movingTown) return false;
         const current = this.townReadGuard(generation);
-
-        // 目录给实例号，详情给街道。先取得目录再读详情，避免把重建前的旧详情记到新实例上。
-        // 复用原有的两次读取，目录等待计入原来的超时预算。核价时再对照当下目录。
         const deadline = Date.now() + 4000;
-        const list = this.readTownList(hubUrl);
-        const [townRes, listRes, catRes] = await Promise.all([
-          list.then(() => hubGetTown(hubUrl, tid, { etag: opts.force ? undefined : this.hubTownEtag,
-            timeoutMs:Math.max(1, deadline - Date.now()) })),
-          list,
-          hubGetCatalogSnapshot(hubUrl, {
-            ext: 'life',
-            townId: tid,
-            etag: opts.force ? undefined : this.hubCatalogEtag,
-            token: auth?.token,
-          }),
-        ]);
-        if (!current() || townRes.townView && townRes.townView.id !== tid) return false;
-
-        if (listRes.ok && listRes.towns.length) {
-          this.hubTownsCache = listRes.towns;
+        const remaining = () => Math.max(1,deadline-Date.now());
+        // 仅普通面板轮询可在本日短时沿用已核的本人登记。重读、跨日和新班永远重新读取。
+        const saved = this.displayResidence;
+        const age = saved ? Date.now()-saved.at : -1;
+        const reuse = !opts.force && !this.residenceNotice && this.residenceDay === localDateKey(this.now())
+          && !this.mayorFeed()?.failure && saved && age >= 0 && age < 15*60_000 && saved.valid();
+        let resident = reuse ? saved.value : await this.readResidence(auth,remaining());
+        if (!current() || this.movingTown) return false;
+        if (resident === null && auth && opts.initial && this.cfg.hubTownId?.trim()) {
+          resident = await this.firstResidence(auth,target,current,remaining);
+          if (!current() || this.movingTown) return false;
         }
-        if (catRes.ok && !catRes.notModified) {
-          if (catRes.etag) this.hubCatalogEtag = catRes.etag;
-          this.hubCatalog = {
-            version: catRes.version ?? 1,
-            items: catRes.items ?? [],
-            jobs: catRes.jobs ?? [],
-          };
-        }
-
-        if (townRes.ok && townRes.notModified) {
+        this.residenceDay = localDateKey(this.now());
+        if (!resident) {
+          this.recordResidenceIssue(auth,resident);
           this.lastTownFetchMs = Date.now();
-          return this.town.source === 'server';
-        }
-        if (townRes.ok && townRes.townView) {
-          this.town = townRes.townView;
-          this.hubTownId = townRes.townView.id;
-          if (this.state.hubTownId !== this.hubTownId
-            || (this.state.hubTownName || '') !== this.town.name) {
-            this.state.hubTownId = this.hubTownId;
-            this.state.hubTownName = this.town.name;
-            this.stateSaveDirty = true;
+          if (resident === null) {
+            const cities = await hubListTowns(hubUrl,remaining());
+            if (current() && cities.ok) this.hubTownsCache = cities.towns;
           }
-          if (townRes.etag) this.hubTownEtag = townRes.etag;
-          if (townRes.meta) this.hubTownMeta = townRes.meta;
-          this.lastTownFetchMs = Date.now();
-          this.ensureTownStreet(auth?.petId);
-          if (townRes.meta) this.rememberTownPay(payTown(listRes.towns,tid),townRes.meta,current);
-          this.syncTownRent();
-          if (this.stateSaveDirty && !this.stateCleared) {
-            this.saveDeliveredState();
-            this.emitLifeBroadcast(this.now());
-          }
-          return true;
-        }
-
-        /*
-         * Hub 这会儿不可达：**不许把主城身份换掉**。
-         *
-         * 2026-12-11 Mr.Q 报的「主城显示回兰州，但街道仍是望京」正是这里造出来的：
-         * town 被换成内置兰州，street 还是北京望京 —— 两个半边硬拼在一起。
-         * 手里已经有真实城（source === 'server'）就留着它，只把不可达记在 problem 上；
-         * 连真实城都没有（冷启动就失败）时，用 state 里记下的城名撑一个占位，
-         * 街道留空让它保持原值，至少「北京 + 望京」是自洽的。
-         */
-        if (this.town.source === 'server') {
-          this.town = { ...this.town, problem: townRes.reason || 'Hub v1 暂不可达' };
-          this.lastTownFetchMs = Date.now();
           return false;
         }
-        const own = String(this.cfg.homeCity || '').trim();
-        if (!own) {
-          const knownId = String(this.state.hubTownId || this.hubTownId || '').trim();
-          const knownName = String(this.state.hubTownName || '').trim();
-          if (knownId && knownId !== BUILTIN_TOWN.id) {
-            this.town = {
-              ...BUILTIN_TOWN,
-              id: knownId,
-              name: knownName || knownId,
-              streets: [],
-              streetProfiles: [],
-              source: 'failed',
-              problem: townRes.reason || 'Hub v1 暂不可达',
-            };
-            this.lastTownFetchMs = Date.now();
-            this.ensureTownStreet();
-            this.syncTownRent();
+        const tid = resident.townId;
+        const unchanged = tid === target && this.hubTownMeta?.id === tid && this.hubTownMeta.name === resident.townName;
+        const list = this.readTownList(hubUrl,remaining());
+        const [townRes, listRes, catRes] = await Promise.all([
+          list.then(() => hubGetTown(hubUrl, tid, {
+            etag: opts.force || !unchanged ? undefined : this.hubTownEtag, timeoutMs:remaining() })),
+          list,
+          hubGetCatalogSnapshot(hubUrl, { ext:'life', townId:tid,
+            etag: opts.force || !unchanged ? undefined : this.hubCatalogEtag, token:auth?.token, timeoutMs:remaining() }),
+        ]);
+        if (!current() || this.movingTown || townRes.townView && townRes.townView.id !== tid) return false;
+        this.lastTownFetchMs = Date.now();
+        const row = payTown(listRes.towns,tid);
+        const meta = townRes.notModified && unchanged ? this.hubTownMeta : townRes.meta;
+        const street = this.residentStreet(resident,meta);
+        const changed = tid !== target || this.state.hubTownId !== tid || street !== this.state.street;
+        const matched = !!(street && row && meta && workTermsMatch(row,meta,street));
+        // 304 的版本不含实例。登记发生变化时须读到完整、相符的街道配置。
+        if (!meta || !street || !townRes.ok || changed && (!matched || !townRes.townView)) {
+          this.recordResidenceIssue(auth);
+          if (this.town.source === 'server') {
+            this.town = {...this.town,problem:townRes.reason || RESIDENCE_PENDING};
+          } else if (this.state.hubTownId) {
+            this.town = {...BUILTIN_TOWN,id:this.state.hubTownId,name:this.state.hubTownName || this.state.hubTownId,
+              streets:[],streetProfiles:[],source:'failed',problem:townRes.reason || RESIDENCE_PENDING};
+          }
+          return false;
+        }
+        if (changed && auth) {
+          const last = await this.readResidence(auth,remaining());
+          if (!current() || this.movingTown) return false;
+          if (!last || last.townId !== tid || last.townName !== resident.townName || last.street !== resident.street) {
+            this.recordResidenceIssue(auth,last);
             return false;
           }
         }
-        this.town = own
-          ? { id: 'own', name: own, origin: '', streets: [], streetProfiles: [], rules: [], custom: true, source: 'failed', problem: townRes.reason || 'Hub v1 暂不可达' }
-          : { ...BUILTIN_TOWN, source: 'failed', problem: townRes.reason || 'Hub v1 暂不可达' };
-        this.lastTownFetchMs = Date.now();
-        this.ensureTownStreet();
-        this.syncTownRent();
-        return false;
+        const sameHome = target === tid && (!this.state.hubTownId || this.state.hubTownId === tid);
+        this.acceptResidence(resident,street);
+        if (!reuse || changed) this.displayResidence = { at:Date.now(), value:resident, valid:this.townReadGuard(generation) };
+        if (listRes.ok) this.hubTownsCache = listRes.towns;
+        if (catRes.ok && !catRes.notModified) {
+          this.hubCatalogEtag = catRes.etag ?? '';
+          this.hubCatalog = {version:catRes.version ?? 1,items:catRes.items ?? [],jobs:catRes.jobs ?? []};
+        }
+        if (townRes.townView) {
+          this.town = townRes.townView;
+          this.hubTownEtag = townRes.etag ?? '';
+          this.hubTownMeta = meta;
+          this.rememberTownPay(row,meta,this.townReadGuard(generation));
+          if (sameHome) this.syncTownRent();
+        }
+        if (this.stateSaveDirty && !this.stateCleared) {
+          this.saveDeliveredState();
+          this.emitLifeBroadcast(this.now());
+        }
+        return true;
       }
 
       const fresh = await readTown(this.cfg.townUrl, this.cfg.homeCity);
@@ -4891,6 +4895,7 @@ export class LifeWorld implements World {
     })().finally(() => {
       if (this.townRefreshInFlight === run) this.townRefreshInFlight = null;
     });
+    this.townRefreshForced = !!opts.force;
     this.townRefreshInFlight = run;
     return run;
   }
@@ -7024,7 +7029,7 @@ export class LifeWorld implements World {
     this.lastHomeCity = String(this.cfg.homeCity || '').trim();
 
     if (this.isHubMode()) {
-      await this.refreshTownInfo(this.stateGeneration, { force: true });
+      await this.refreshTownInfo(this.stateGeneration, { force:true, initial:true });
     } else {
       this.town = await readTown(this.cfg.townUrl, this.cfg.homeCity);
       this.lastTownFetchMs = Date.now();
@@ -7807,8 +7812,10 @@ export class LifeWorld implements World {
         this.reconcileWorkshopState(now);
       }
       if (generation !== this.stateGeneration) return;
-      this.ensureTownStreet();
-      this.syncTownRent();
+      if (!this.isHubMode()) {
+        this.ensureTownStreet();
+        this.syncTownRent();
+      }
       this.log?.info(`模拟鱼生：本城改成了 ${this.town.name}（${this.townSourceLabel()}）`);
     }
     await this.syncTownPresenceAndBulletin(now, generation);
@@ -16860,7 +16867,7 @@ export class LifeWorld implements World {
         this.journey = j;
         const effPhase = this.effectiveJourneyPhase(j);
         const phase: 'home' | 'staying' | 'traveling' = effPhase === 'staying' || effPhase === 'traveling' ? effPhase : 'home';
-        const city = this.settledCityName(j);
+        let city = this.settledCityName(j);
         const rawAction = String(args?.action ?? '').trim().toLowerCase();
         const what = String(args?.what ?? '').trim();
         const jobId = String(args?.job_id ?? '').trim();
@@ -16924,8 +16931,9 @@ export class LifeWorld implements World {
           && this.state.job.lastAt !== localDateKey(now)) {
           const priced = await this.verifyTownPay();
           const latest = this.now(), place = readJourney(this.opts.dataDir,latest);
-          if (!priced() || localDateKey(now) !== localDateKey(latest) || this.settledCityName(place) !== city
-            || this.effectiveJourneyPhase(place) !== effPhase) return {ok:false,text:UNPRICED_SHIFT};
+          if (!priced() || localDateKey(now) !== localDateKey(latest) || j.cityId !== place.cityId || j.homeId !== place.homeId
+            || this.effectiveJourneyPhase(place) !== effPhase) return {ok:false,text:this.unpricedShift()};
+          city = this.settledCityName(place);
         }
         const buffs = this.currentTownBuffs();
         const streetMods = phase === 'home' ? this.currentStreetMods() : undefined;
@@ -17204,12 +17212,48 @@ export class LifeWorld implements World {
     };
   }
 
-  /**
-   * 搬家。
-   *
-   * 这个工具存在的理由：**目标是「攒够押金搬到新小区」，而没有搬的动作，
-   * 那个目标就永远只是个进度条** —— 攒到了也没事发生，比没目标更伤。
-   */
+  /** 主动换街仅允许服务器在同一城内更新，不授权跨城迁居。 */
+  private async chooseStreet(street:string, now:Date, wakeHm?:string) {
+    const profile = findStreetProfile(this.town,street);
+    const move = (state:LifeState) => applyStreetMove(state,street,this.town.streets,now,profile,this.inJourneyTrip(this.journey),wakeHm);
+    if (!this.isHubMode()) return move(this.state);
+    const checked = move(structuredClone(this.state));
+    const refuse = (reason:string) => ({...checked,ok:false,reason});
+    if (!checked.ok) return checked;
+    const auth = this.hubAuth, meta = this.hubTownMeta;
+    const id = this.targetHubTownId(), sid = meta?.streetIdByName[street];
+    if (!auth || !meta || meta.id !== id || !sid || meta.streetNameById[sid] !== street || this.movingTown || this.joiningTown) {
+      return refuse('本城与街道尚未核实，未提交换街。');
+    }
+    this.movingTown = true;
+    const current = this.townReadGuard(this.stateGeneration);
+    const deadline = Date.now()+4000, remaining = () => Math.max(1,deadline-Date.now());
+    try {
+      const before = await this.readResidence(auth,remaining());
+      if (!current() || !before || this.residentStreet(before,meta) !== this.state.street || remaining()<100) {
+        return refuse('本人登记与当前城街尚未核对一致，未提交换街。');
+      }
+      const sent = await hubWriteResidence(auth,id,sid,'change-street',remaining());
+      if (!current()) return refuse('身份已变化，换街结果待核实。');
+      const after = await this.readResidence(auth,remaining());
+      if (!current()) return refuse('身份已变化，换街结果待核实。');
+      if (!after || after.townId !== id || after.townName !== meta.name) {
+        this.recordResidenceIssue(auth,after);
+        return refuse('常住登记待核实或已有变化，未确认换街。请先核对当前城邦。');
+      }
+      if (after.street !== sid) {
+        if (sent.status === 404) return refuse('城服未提供同城换街或该城不可用，未确认换街。请勿用迁居替代。');
+        return refuse('本人登记未确认目标街道，未重试换街。');
+      }
+      const result = move(this.state);
+      if (result.ok) {
+        this.invalidateTownReads();
+        this.acceptResidence(after,street);
+      }
+      return result;
+    } finally { this.movingTown = false; }
+  }
+
   private async moveHubTown(
     targetTownQuery: string,
     now: Date,
@@ -17259,8 +17303,17 @@ export class LifeWorld implements World {
       return { ok: false, reason: townRes.reason || `找不到开放城市「${q}」` };
     }
 
-    const pickedStreet = pickTownStreet(townRes.townView.streets, auth.petId) || townRes.townView.streets[0] || '';
+    // 选回现居城可把自己的异城旧店随迁，不能顺手重选街道。
+    let sameStreet: string | undefined;
+    if (targetTownId === this.targetHubTownId()) {
+      const me = await this.readResidence(auth,3000);
+      if (!current() || me === undefined || me && !(sameStreet = this.residentStreet(me,townRes.meta))) {
+        return {ok:false,reason:'当前城街待核对，未提交选城。'};
+      }
+    }
+    const pickedStreet = sameStreet || pickTownStreet(townRes.townView.streets, auth.petId) || townRes.townView.streets[0] || '';
     const streetParam = townRes.meta?.streetIdByName[pickedStreet] ?? pickedStreet;
+    if (isBusy(this.state,this.now())) return {ok:false,reason:'正在忙，未迁居。'};
     const joinRes = await hubJoinTown(hubUrl, auth.token, townRes.townView.id, streetParam);
     if (!current() || joinRes.ok && joinRes.townId !== targetTownId) return changed;
     if (!joinRes.ok) {
@@ -17270,6 +17323,17 @@ export class LifeWorld implements World {
     const oldTownName = this.town.name;
     this.invalidateTownReads();
     this.heritagePoll=undefined;
+    const active = this.townReadGuard(generation);
+    const reloc = joinRes.shopRelocation ?? null;
+    const [me,shops] = await Promise.all([this.readResidence(auth,3000),
+      reloc ? hubListFishShops(hubUrl,auth.token,{mine:true,strictMine:true},3000) : undefined]);
+    if (!active()) return changed;
+    if (!me || me.townId !== targetTownId || me.street !== joinRes.street || !this.residentStreet(me,townRes.meta)) {
+      this.recordResidenceIssue(auth,me);
+      return {ok:false,reason:'选城已提交，当前登记或街道待核实，请勿重复操作。'};
+    }
+    const confirmedShop = reloc && reloc.toTownId === me.townId && shops?.ok
+      && shops.shops.find(s => s.id === reloc.shopId && s.ownerPetId === auth.petId && s.townId === me.townId);
     this.hubTownId = townRes.townView.id;
     this.town = townRes.townView;
     this.hubTownMeta = townRes.meta ?? null;
@@ -17293,6 +17357,8 @@ export class LifeWorld implements World {
      */
     this.lastHubTownId = this.hubTownId;
     this.state.hubJoinedKey = `${hubUrl}|${this.hubTownId}|${localDateKey(now)}`;
+    delete this.state.hubFirstJoinAttempt;
+    this.residenceDay = localDateKey(now);
     this.hubCatalogEtag = '';
     this.lastTownFetchMs = Date.now();
     this.lastBulletinFetchMs = 0;
@@ -17305,8 +17371,8 @@ export class LifeWorld implements World {
     this.townShopsTotal = 0;
     this.townShopsError = '';
     this.townShopsUpdatedAt = 0;
-    const reloc = joinRes.shopRelocation ?? null;
-    if (reloc) {
+    if (reloc && confirmedShop) {
+      this.myShopTownNotice = '';
       if (this.myShopCache && this.myShopCache.id === reloc.shopId) {
         this.myShopCache = { ...this.myShopCache, townId: reloc.toTownId };
       }
@@ -17314,7 +17380,7 @@ export class LifeWorld implements World {
         this.state.dlcEstate.shop.townId = reloc.toTownId;
       }
     }
-    const shopNote = reloc
+    const shopNote = reloc && !confirmedShop ? '小店归属待核实，请在「生计」查看自家小店，勿重复选城。' : reloc
       ? `自家小店已随迁居一起迁到「${this.town.name}」（shop_id:${reloc.shopId}，库存与歇业状态保持不变）。`
       : '已触发全服鱼的小店目录重新拉取。';
 
@@ -17526,6 +17592,7 @@ export class LifeWorld implements World {
         const tier = String(args?.tier ?? '').trim();
         const street = String(args?.street ?? '').trim();
         const townReq = String(args?.town ?? '').trim();
+        if (this.isHubMode() && street && (tier || townReq)) return {text:'换街请单独办理。本次未换房、未迁城，也未扣费。'};
         if (!tier && !street && !townReq) {
           const curTier = HOME_TIER_LABEL[this.state.home.tier];
           const streetDesc = this.town.streetProfiles.map((p) => {
@@ -17543,7 +17610,7 @@ export class LifeWorld implements World {
           const tierQuotes = (Object.keys(HOME_TIER_COST) as HomeTier[])
             .map((t) => `${HOME_TIER_LABEL[t]}押 ${quoteMove(this.state, t, this.currentRentMult()).deposit}`)
             .join('、');
-          const cityGuide = '官方五城亮点：兰州（黄河面食与烟火早市）、北京（胡同古建与文化考证）、杭州（江南茶韵与科技手作）、成都（盖碗茶慢生活与川味竹编）、广州（早茶花市与广彩骑楼）。传入 town="城市名" 即可免押金迁居。';
+          const cityGuide = '官方五城亮点：兰州（黄河面食与烟火早市）、北京（胡同古建与文化考证）、杭州（江南茶韵与科技手作）、成都（盖碗茶慢生活与川味竹编）、广州（早茶花市与广彩骑楼）。传入 town="城市名" 即可免押金迁居。'+(this.isHubMode()?'主动选城会将自家小店随迁。':'');
           return {
             text: `当前住处档位：${curTier}，当前所在城市与街道：${this.town.name} · ${this.state.street || '未定'}。${streetDesc ? `\n本城街道：\n${streetDesc}` : ''}${townsTxt}\n${cityGuide}`
               + `\n换家押金（只走自有资金）：${tierQuotes}。当前${formatWalletBrief(this.state.money)}，零花严禁用来换家。`,
@@ -17607,7 +17674,7 @@ export class LifeWorld implements World {
         }
         if (street) {
           const sp = findStreetProfile(this.town, street);
-          const sr = applyStreetMove(this.state, street, this.town.streets, now, sp, this.inJourneyTrip(this.journey), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jMove) : undefined);
+          const sr = await this.chooseStreet(street, now, this.state.asleepUntil ? fmtHm(this.state.asleepUntil, jMove) : undefined);
           if (!sr.ok) {
             if (!notes.length) return { text: sr.reason ?? '没能搬去这条街。' };
             notes.push(sr.reason ?? '没能搬去这条街。');
@@ -17618,7 +17685,7 @@ export class LifeWorld implements World {
               + `${sp?.desc ? `${sp.desc}` : ''}`
               + `${modTxt ? `（街道效果：${modTxt}）` : ''}`,
             );
-            if (this.hasRemoteServer()) {
+            if (this.hasRemoteServer() && !this.isHubMode()) {
               this.state.lastJoinedTownAt = '';
               void this.syncTownPresenceAndBulletin(now, generation);
             }
@@ -18650,7 +18717,7 @@ export class LifeWorld implements World {
       lastSyncedAt: now.toISOString(),
     };
     if (shop.townId && this.targetHubTownId() && shop.townId !== this.targetHubTownId() && !this.myShopTownNotice) {
-      this.myShopTownNotice = `自家店当前还挂在 townId:${shop.townId}，正在核对与当前城市对齐；可点刷新重试。`;
+      this.myShopTownNotice = `自家店当前还挂在 townId:${shop.townId}，请在主动选择城邦前核对小店归属。`;
     }
     this.saveDeliveredState();
   }
@@ -18670,7 +18737,7 @@ export class LifeWorld implements World {
       ? items.map((it) => `${OUTPUT_QUALITY_META[marketQuality(it.quality)].label}「${it.itemName}」${it.unitPrice}鲸×${it.stock}(item_id:${it.id}，${describeShopItemEffect(it, mergedWbDetail)}${stockNote(it)})`).join('；')
       : '暂无在架货品';
     const warn = (shop.townId && this.targetHubTownId() && shop.townId !== this.targetHubTownId())
-      ? `\n⚠ 注意：自家店挂城（${this.shopTownLabel(shop)}，townId:${shop.townId}）与当前居住城市不一致。${this.myShopTownNotice || '正在尝试自动对齐到当前城市。'}`
+      ? `\n⚠ 注意：自家店挂城（${this.shopTownLabel(shop)}，townId:${shop.townId}）与当前居住城市不一致。${this.myShopTownNotice || '查看资料不会迁店。'}`
       : '';
     return `自家小店：「${shop.name}」（shop_id:${shop.id}，所在城市:${this.shopTownLabel(shop)}（townId:${shop.townId}），${shop.shopTypeName}·${sizeLabel}，货架 ${items.length}/${shop.maxSlots}，${statusLabel}（status:${shop.status}），${shop.starRating}★）\n在架货品：${itemLines}${warn}`;
   }
@@ -18787,7 +18854,7 @@ export class LifeWorld implements World {
       if (!mineRes.ok) return { ok: false, text: mineRes.reason || '自家小店信息暂时拉取失败。' };
       const mine = mineRes.shops.find((s) => s.ownerPetId === auth.petId) ?? null;
       this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
-      if (mine) this.maybeHealMyShopTown(url, auth.token, mine.townId, generation);
+      if (mine) this.noteShopTown(mine.townId);
       if (!mine) {
         return { ok: true, text: '你还没有开鱼的小店，可调 `life_stall(action="shop", shop={op:"open",...})` 开店。' };
       }
@@ -18830,7 +18897,7 @@ export class LifeWorld implements World {
         if (mine || !opts?.keepOwnCacheOnEmpty) {
           this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
         }
-        if (mine) this.maybeHealMyShopTown(url, auth.token, mine.townId, generation);
+        if (mine) this.noteShopTown(mine.townId);
       } else if (!res.discarded) {
         mine = res.shops.find((s) => s.ownerPetId === auth.petId) ?? null;
         if (mine) this.applyMyShopSnapshot(mine, now, { hubUrl: url, petId: auth.petId });
@@ -28146,7 +28213,7 @@ export class LifeWorld implements World {
         if (action === 'exam' && !['junior', 'mid', 'senior'].includes(level)) return invalid('level 用 junior / mid / senior，另传 major。');
         // 工具前置结算可能刚好收工。只读本次请求开始时那张单的回执，绝不重发工资。
         const priced = action === 'start_shift' && this.needsTownPay() ? await this.verifyTownPay() : undefined;
-        if (priced && !priced()) return {ok:false,text:UNPRICED_SHIFT};
+        if (priced && !priced()) return {ok:false,text:this.unpricedShift()};
         const startingShift = action === 'end_shift' ? this.state.dlcCareer?.activeShift : null;
         const shiftIdAtStart = startingShift?.shiftInstanceId;
         const phaseAtStart = startingShift?.phase;
@@ -32129,7 +32196,7 @@ export class LifeWorld implements World {
                 if (mineRes.ok) {
                   const mine = mineRes.shops.find((sp) => sp.ownerPetId === auth.petId) ?? null;
                   this.applyMyShopSnapshot(mine, now, identityNow);
-                  if (mine) this.maybeHealMyShopTown(hubUrlNow, auth.token, mine.townId, this.stateGeneration);
+                  if (mine) this.noteShopTown(mine.townId);
                 } else if (sRes.ok && !sRes.discarded) {
                   const fallback = sRes.shops.find((sp) => sp.id === knownShopId && sp.ownerPetId === auth.petId);
                   if (fallback) this.applyMyShopSnapshot(fallback, now, identityNow);
@@ -33076,7 +33143,8 @@ export class LifeWorld implements World {
           'flush',
         );
       }
-      return { ok: mr.ok, reason: this.applySleepPolicy(mr.reason || ''), ...this.homeSnapshotPayload(now) };
+      return { ok: mr.ok, reason: this.applySleepPolicy(mr.ok && 'shopNote' in mr
+        ? '已确认登记在「'+mr.townName+'」'+mr.street+'。'+mr.shopNote : mr.reason || ''), ...this.homeSnapshotPayload(now) };
     }
 
     if (method === 'move') {
@@ -33086,14 +33154,15 @@ export class LifeWorld implements World {
       const reqTier = raw && typeof raw === 'object' && 'tier' in raw
         ? String((raw as any).tier ?? '').trim()
         : (typeof raw === 'string' && !reqStreet ? raw.trim() : '');
+      if (this.isHubMode() && reqStreet && reqTier) return {ok:false,reason:'换街请单独办理，未换房也未扣费。'};
       if (reqStreet && !reqTier) {
         const sp = findStreetProfile(this.town, reqStreet);
         const pj = readJourney(this.opts.dataDir, now);
-        const sr = applyStreetMove(this.state, reqStreet, this.town.streets, now, sp, this.inJourneyTrip(this.journey), this.state.asleepUntil ? fmtHm(this.state.asleepUntil, pj) : undefined);
+        const sr = await this.chooseStreet(reqStreet, now, this.state.asleepUntil ? fmtHm(this.state.asleepUntil, pj) : undefined);
         if (sr.ok) {
           try { this.persistState(this.state); } catch { /* 下一帧再存 */ }
           this.emitLifeBroadcast(now);
-          if (this.hasRemoteServer()) {
+          if (this.hasRemoteServer() && !this.isHubMode()) {
             this.state.lastJoinedTownAt = '';
             void this.syncTownPresenceAndBulletin(now, this.stateGeneration);
           }
@@ -33364,6 +33433,8 @@ export class LifeWorld implements World {
     const strictHomePanel = this.isStrictlyAtHome(j);
     const issue=this.isHubMode() ? this.mayorIssue(now,j) : '未连接总服';
     const townFeed=issue ? undefined : this.mayorFeed();
+    const shopIdentity = this.currentHubShopIdentity();
+    const shopTown = this.getValidMyShopCache(shopIdentity)?.townId || this.getValidDlcShop(shopIdentity)?.townId;
     const mayor = mayorView(townFeed,now.getTime(),issue,false,this.pendingTownAd(),this.pendingTownBuy());
     const awaitingBoard=!issue && !townFeed?.board && !townFeed?.failure && !!this.hubAuth?.token &&
       !this.hubAuthError && !this.heritageStopped && !('enabled' in this.cfg && this.cfg.enabled===false);
@@ -33478,6 +33549,9 @@ export class LifeWorld implements World {
           authError: this.hubAuthError,
           townId: this.isHubMode() ? this.targetHubTownId() : this.town.id,
           towns: this.hubTownsCache,
+          residenceAbsent: this.residenceNotice === NO_RESIDENCE || this.residenceNotice === SHOP_REVIEW,
+          residenceNotice: this.residenceNotice,
+          shopElsewhere: !!shopTown && shopTown !== this.targetHubTownId(),
           notice: this.town.notice ?? this.hubTownMeta?.notice ?? '',
           buffs: this.currentTownBuffs(),
           shipping: this.hubTownMeta?.shipping ?? this.town.shipping ?? {},

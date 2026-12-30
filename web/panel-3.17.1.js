@@ -5222,7 +5222,7 @@ function renderTownLife(fold, town, heritage, visitor, hasExchange=false) {
   summary.append(el('strong', null, (town.townName ? town.townName+' · ' : '')+'本城活动'),
     el('span', null, heritage?'小报 / 首贴券 / 纪念 / 城镇大事记'+(hasExchange?' / 友城交流':''):'全城小报 / 首贴券 / 纪念'));
   const lead = town.active || town.next;
-  summary.append(el('b', null, town.reason ? town.reason+(town.unmappedHome ? '' : ' · 权益暂停') : lead
+  summary.append(el('b', null, town.reason ? town.reason+(town.unmappedHome || town.activityPending ? '' : ' · 本城活动权益暂停') : lead
     ? (town.active ? '进行中' : '下一场')+'　'+lead.name+' · '+lead.mode : hasExchange?'本城暂未安排主题日':'暂无正在举行或已预约的活动'));
   const grid = el('div','lf-town-grid');
   const events = el('div');
@@ -7875,12 +7875,17 @@ const panels = {
           }
           if (d.hub && d.hub.enabled && Array.isArray(d.hub.towns) && d.hub.towns.length) {
             mvCard.append(el('h3', null, t(lang, 'townsTitle')));
+            if (d.hub.residenceNotice) mvCard.append(el('p','lf-note-line',d.hub.residenceNotice));
+            mvCard.append(el('p','lf-note-line', d.hub.shopElsewhere && !d.hub.residenceNotice
+              ? '小店仍在别城。选择现居城可把店迁来，保留当前街道。选其他城时，小店也会随迁。'
+              : '主动选城会把自家小店迁到所选城邦。查看或同城换街不会迁店。'));
             for (const tw of d.hub.towns) {
               const row = el('div', 'lf-move');
               row.append(el('span', 'nm', tw.name));
               row.append(el('span', 'cost', tw.notice || `${tw.residentCount || 0} 位居民`));
-              if (tw.id === d.town?.id) row.append(el('span', 'lf-chip good', t(lang, 'livingHere')));
-              else {
+              const here = !d.hub.residenceAbsent && tw.id === d.town?.id;
+              if (here) row.append(el('span', 'lf-chip good', d.hub.residenceNotice ? '待核实' : t(lang, 'livingHere')));
+              if (!here || d.hub.shopElsewhere && !d.hub.residenceNotice) {
                 const tb = el('button', 'lf-btn sm farm-act', t(lang, 'moveTownTo'));
                 tb.type = 'button';
                 tb.disabled = moveBusy;

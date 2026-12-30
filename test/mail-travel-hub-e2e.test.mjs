@@ -265,7 +265,7 @@ test('真实 Hub 三端联动：life 信箱 travel 提议/自审拒绝/还价/�
     assert.ok(mNewTrip && mNewTrip[1] !== tripId, `重约生成新 tripId（旧 ${tripId} -> 新 ${mNewTrip?.[1]}）`);
   });
 
-test('真实 Hub 鱼的小店：跨城 scope=all 看得到买得到他城店；迁居同事务自动随迁 DB town_id；sync-town 自愈修历史挂城',
+test('真实 Hub 鱼的小店：跨城 scope=all 看得到买得到他城店；迁居同事务自动随迁 DB town_id；只读不改变旧店归属，主动选现居城时店随迁',
   { skip: !HAS_HUB }, async (t) => {
     const tmp = mkdtempSync(join(tmpdir(), 'life-shop-e2e-'));
     const { pool, hubUrl } = await bootRealHub(t, tmp, 'shopcross');
@@ -320,11 +320,31 @@ test('真实 Hub 鱼的小店：跨城 scope=all 看得到买得到他城店；�
     const dbTownAfterMove = (await pool.query('SELECT town_id FROM fish_shops WHERE id = $1', [shopId])).rows[0]?.town_id;
     assert.equal(dbTownAfterMove, 'lanzhou-reedpond', '真实 Hub DB 中店铺 town_id 已同事务随迁');
 
-    // 5) 模拟历史遗留「人在兰州、店仍挂北京」：直接 SQL 把店改回 beijing，走 life_stall op=mine 触发自愈
+    // 5) 模拟历史遗留「人在兰州、店仍挂北京」：直接 SQL 把店改回 beijing，分别查看小店和目录，不发迁店请求
     await pool.query('UPDATE fish_shops SET town_id = $2 WHERE id = $1', [shopId, 'beijing']);
     s.world.state.dlcEstate.shop.townId = 'beijing';
-    await sStall({ action: 'shop', shop: { op: 'mine' } });
-    await waitUntil(() => !s.world.shopTownHealInflight && s.world.myShopTownNotice.includes('已自动从旧城迁回当前城市'), 5000, 'sync-town heal');
-    const dbTownAfterHeal = (await pool.query('SELECT town_id FROM fish_shops WHERE id = $1', [shopId])).rows[0]?.town_id;
-    assert.equal(dbTownAfterHeal, 'lanzhou-reedpond', 'sync-town 自愈把 DB 店铺挂城对齐回当前城市兰州');
+    const writes=[], fetchHub=globalThis.fetch;
+    globalThis.fetch=async (url,opts)=>{
+      if (/\/(join|join-if-absent|change-street|sync-town)$/.test(String(url))) writes.push(new URL(url).pathname);
+      return fetchHub(url,opts);
+    };
+    const shopTown=async()=> (await pool.query('SELECT town_id FROM fish_shops WHERE id = $1',[shopId])).rows[0]?.town_id;
+    const resident=async()=> (await pool.query('SELECT town_id,street FROM town_residents WHERE pet_id = $1',[s.auth.petId])).rows[0];
+    const before=await resident();
+    for (const op of ['mine','list']){
+      const result=await sStall({action:'shop',shop:{op}});
+      assert.match(result.text,/小店所在城|当前居住城市不一致/);
+    }
+    await s.world.webUi().invoke('career','listShops',[{}]);
+    assert.equal(await shopTown(),'beijing');
+    assert.deepEqual(writes,[]);
+    const ui=s.world.webUi();
+    const snap=await ui.invoke('home','snapshot',[{passive:true}]);
+    assert.equal(snap.hub.shopElsewhere,true);
+    const chosen=await ui.invoke('home','moveTown',[{townId:'lanzhou-reedpond'}]);
+    assert.equal(chosen.ok,true,chosen.reason);
+    assert.match(chosen.reason,/小店已随迁居/);
+    assert.equal(await shopTown(),'lanzhou-reedpond');
+    assert.deepEqual(await resident(),before);
+    assert.deepEqual(writes,['/v1/towns/lanzhou-reedpond/join']);
   });

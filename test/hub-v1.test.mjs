@@ -292,6 +292,8 @@ function startMockHub(handlers = {}) {
         }
         const stObj = meta.streets.find((s) => s.id === body.street || s.name === body.street) || meta.streets[0];
         state.joinTownCalls.push({ townId: tid, street: stObj.id });
+        state.residencyTownId = tid;
+        state.residencyStreet = stObj.id;
         send(200, {
           ok: true,
           data: { townId: meta.id, townName: meta.name, street: stObj.id, streetName: stObj.name },
@@ -512,7 +514,9 @@ function startMockHub(handlers = {}) {
           ok: true,
           data: {
             petId: 'pet_self_01',
-            residency: state.residencyTownId ? { townId: state.residencyTownId, townName: state.residencyTownId, street: 'nanbinhe' } : null,
+            residency: state.residencyTownId ? { townId: state.residencyTownId,
+              townName: state.towns[state.residencyTownId].name,
+              street: state.residencyStreet ?? state.towns[state.residencyTownId].streets[0].id } : null,
           },
         });
         return;
@@ -663,6 +667,7 @@ test('Hub v1 多城信息 ETag/304、北京 writing_pay_mult 1.08 实算、与�
   const mock = await startMockHub();
   const pushed = [];
   try {
+    mock.state.residencyTownId = 'beijing';
     // 预置符合老师岗位要求的状态（教师资格证 + 30天工龄）
     const now = new Date('2026-11-27T10:00:00.000+08:00');
     const st = freshState(now);

@@ -15,11 +15,12 @@ async function setup(t,mode='ok'){
   t.mock.method(globalThis,'fetch',async raw=>{
     const u=new URL(raw),p=u.pathname;
     assert.equal(u.origin,auth.hubUrl);
-    f.urls.push(p);
+    if (p!=='/v1/core/pets/me') f.urls.push(p);
     const ok=data=>Response.json({ok:true,data});
     const fail=()=>Response.json({ok:false,error:{code:'UNAVAILABLE'}},{status:503});
     if (p==='/v1/core/catalog/snapshot') return ok({items:[],jobs:[]});
     const base={id:'demo',name:'成都',metaVersion:f.meta};
+    if (p==='/v1/core/pets/me') return ok({petId:auth.petId,residency:{townId:base.id,townName:base.name,street:'s'}});
     if (p==='/v1/towns') {
       if (f.mode==='directory') return fail();
       return ok({towns:[f.mode==='legacy'?base:{...base,townInstanceId:f.instance,buffs:f.buffs}]});
@@ -28,7 +29,7 @@ async function setup(t,mode='ok'){
       if (f.mode==='down') return fail();
       if (f.mode==='304') return new Response(null,{status:304});
       if (f.mode==='changed') f.instance=ids[1];
-      return ok({...base,streets:[{id:'s',name:f.mode==='street'?'别处':'宽窄巷子',mods:{work:f.work}}],
+      return ok({...base,streets:[{id:f.mode==='street'?'unknown':'s',name:f.mode==='street'?'别处':'宽窄巷子',mods:{work:f.work}}],
         buffs:f.mode==='missing'?undefined:f.mode==='mismatch'?{}:f.buffs});
     }
     throw Error(p);

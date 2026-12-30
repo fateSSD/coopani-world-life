@@ -955,6 +955,14 @@ export async function hubGetTown(
   };
 }
 
+/** 这两种请求都不能退回迁城接口。提交后由调用者读取本人登记核实结果。 */
+export async function hubWriteResidence(auth: HubAuthRecord, id:string, street:string,
+  operation:'join-if-absent' | 'change-street', timeoutMs:number) {
+  const r = await hubRequest(auth.hubUrl, '/v1/towns/'+encodeURIComponent(id)+'/'+operation,
+    { method:'POST', token:auth.token, body:{street}, timeoutMs, retries:0, redirect:'error', strictEnvelope:true });
+  return { status:r.status, code:r.errorCode };
+}
+
 export async function hubJoinTown(
   hubUrl: string,
   token: string,
@@ -2654,13 +2662,13 @@ export async function hubGetMe(
     petId: string;
     displayName?: string;
     residency: { townId: string; townName: string; street: string } | null;
-  }>(hubUrl, '/v1/core/pets/me', { token, timeoutMs });
+  }>(hubUrl, '/v1/core/pets/me', { token, timeoutMs, strictEnvelope:true, redirect:'error' });
   if (!res.ok || !res.data) return { ok: false, reason: res.errorMessage };
   return {
     ok: true,
     petId: res.data.petId,
     ...(typeof res.data.displayName === 'string' && res.data.displayName ? { displayName: res.data.displayName } : {}),
-    residency: res.data.residency ?? null,
+    residency: res.data.residency,
   };
 }
 

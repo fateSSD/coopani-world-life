@@ -15,16 +15,19 @@ const failed = () => Response.json({ok:false,error:{code:'NOT_FOUND'}},{status:4
 function setup(t) {
   const {w,dataDir,auth}=fixture(t);
   w.refreshShopsCatalog=w.refreshTownMarket=async()=>{};
+  let joined='demo';
   const f={w,joins:[],version:1,read:()=>w.refreshTownInfo(w.stateGeneration,{force:true}),
     move:id=>w.moveHubTown(id,new Date(T),w.stateGeneration)};
   t.mock.method(globalThis,'fetch',async raw=>{
     const url=new URL(raw), id=url.pathname.split('/')[3];
     assert.equal(url.origin,auth.hubUrl);
+    if (url.pathname==='/v1/core/pets/me') return ok({petId:auth.petId,residency:{townId:joined,townName:town(joined,f.version).name,street:'a'}});
     if (url.pathname==='/v1/towns') return ok({towns:['demo','other'].map(k=>town(k,f.version))});
     if (url.pathname==='/v1/core/catalog/snapshot') return ok({items:[],jobs:[],version:f.version});
     if (url.pathname==='/v1/towns/'+id+'/join') {
       f.joins.push(id);
       if (f.reject) return failed();
+      joined=id;
       return ok({townId:id,street:'a',streetName:'街道'+f.version});
     }
     if (url.pathname==='/v1/towns/'+id) {
