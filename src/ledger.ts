@@ -23,6 +23,7 @@ export type LedgerCategory =
   | 'other';
 
 export interface LedgerRecordV2 {
+  bankOwner?: string;
   id: string;
   ts: string;
   kind: 'income' | 'expense';
@@ -102,6 +103,7 @@ export function normLedgerRecordV2(raw: unknown): LedgerRecordV2 | null {
     kind,
     amount,
     source,
+    ...(typeof o.bankOwner === 'string' && o.bankOwner ? { bankOwner: o.bankOwner } : {}),
     payee: String(o.payee ?? ''),
     note: String(o.note ?? ''),
     account,
@@ -227,19 +229,24 @@ export function appendLedgerV2(
   return res.ok && res.written === true;
 }
 
-export function readLedgerV2(dataDir: string, limit = 200): LedgerRecordV2[] {
+export function readLedgerV2(dataDir: string, limit = 200, bankOwner?: string): LedgerRecordV2[] {
   try {
     const raw = readFileSync(join(dataDir, 'life-ledger.jsonl'), 'utf8');
     const lines = raw.trim().split('\n').filter(Boolean);
-    const slice = limit > 0 ? lines.slice(-limit) : lines;
+    const slice = bankOwner === undefined && limit > 0 ? lines.slice(-limit) : lines;
     const out: LedgerRecordV2[] = [];
     for (const line of slice) {
       try {
         const parsed = normLedgerRecordV2(JSON.parse(line));
-        if (parsed) out.push(parsed);
+        if (!parsed) continue;
+        if (bankOwner !== undefined && (parsed.bankOwner || parsed.source === 'life_whale_exchange')) {
+          if (!bankOwner || parsed.bankOwner !== bankOwner) continue;
+          delete parsed.bankOwner;
+        }
+        out.push(parsed);
       } catch { /* ignore malformed lines */ }
     }
-    return out;
+    return limit > 0 ? out.slice(-limit) : out;
   } catch {
     return [];
   }
@@ -404,6 +411,7 @@ export type WhaleLedgerSource =
   | 'bank_deposit_open' | 'bank_deposit_withdraw' | 'street_ad_fee';
 
 export interface WhaleLedgerRecord {
+  bankOwner?: string;
   id: string;
   ts: string;
   kind: 'income' | 'expense';
@@ -435,6 +443,7 @@ export function normWhaleLedgerRecord(raw: unknown): WhaleLedgerRecord | null {
   const kind: 'income' | 'expense' = o.kind === 'income' ? 'income' : 'expense';
   const source = String(o.source ?? 'unknown') as WhaleLedgerSource;
   const out: WhaleLedgerRecord = { id, ts, kind, amount: o.amount, source };
+  if (typeof o.bankOwner === 'string' && o.bankOwner) out.bankOwner = o.bankOwner;
   if (typeof o.balanceAfter === 'number' && Number.isFinite(o.balanceAfter)) out.balanceAfter = o.balanceAfter;
   if (typeof o.itemName === 'string' && o.itemName) out.itemName = o.itemName;
   if (typeof o.item === 'string' && o.item) out.item = o.item;
@@ -482,19 +491,24 @@ export function appendWhaleLedger(dataDir: string, entry: unknown): WhaleLedgerW
   }
 }
 
-export function readWhaleLedger(dataDir: string, limit = 200): WhaleLedgerRecord[] {
+export function readWhaleLedger(dataDir: string, limit = 200, bankOwner?: string): WhaleLedgerRecord[] {
   try {
     const raw = readFileSync(join(dataDir, 'life-whale-ledger.jsonl'), 'utf8');
     const lines = raw.trim().split('\n').filter(Boolean);
-    const slice = limit > 0 ? lines.slice(-limit) : lines;
+    const slice = bankOwner === undefined && limit > 0 ? lines.slice(-limit) : lines;
     const out: WhaleLedgerRecord[] = [];
     for (const line of slice) {
       try {
         const parsed = normWhaleLedgerRecord(JSON.parse(line));
-        if (parsed) out.push(parsed);
+        if (!parsed) continue;
+        if (bankOwner !== undefined) {
+          if (!bankOwner || parsed.bankOwner !== bankOwner) continue;
+          delete parsed.bankOwner;
+        }
+        out.push(parsed);
       } catch { /* ignore malformed lines */ }
     }
-    return out;
+    return limit > 0 ? out.slice(-limit) : out;
   } catch {
     return [];
   }

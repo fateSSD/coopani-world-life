@@ -85,7 +85,7 @@
     },
     {
       "name": "life_work",
-      "description": "去上班挣钱（work，每天一次，按工种占完整工时）、查可接与待解锁工种（list）或切换常做职业（switch）。不填 what 查看清单或沿用上次活。",
+      "description": "默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -95,17 +95,22 @@
             "enum": [
               "work",
               "list",
-              "switch"
-            ],
-            "description": "work(默认)/list/switch"
+              "switch",
+              "wage_status",
+              "cancel_record"
+            ]
+          },
+          "shift_key": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean"
           },
           "what": {
-            "type": "string",
-            "description": "工种 id 或名称；不填查清单或沿用上次活。"
+            "type": "string"
           },
           "job_id": {
-            "type": "string",
-            "description": "可选标准岗位 id（优先精确匹配，避免中文名歧义）；传错直接拒绝。"
+            "type": "string"
           }
         }
       },
@@ -1202,7 +1207,7 @@
     },
     {
       "name": "life_whale_exchange",
-      "description": "to_whale 仅扣 ownCash，to_own 结汇回 ownCash。费率、日限查 life_whale_bank_info。单笔至少 10，无明确需求勿来回倒腾。",
+      "description": "仅自有款⇄鲸，兑出≤2位小数。费用日限查life_whale_bank_info。待核购汇同参只查原单，查无封存退款。净额下调须用户确认再填accept_net净鲸数。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1216,8 +1221,10 @@
           },
           "amount": {
             "type": "number",
-            "minimum": 10,
-            "description": "兑出金额，最多两位小数。"
+            "minimum": 10
+          },
+          "accept_net": {
+            "type": "number"
           }
         },
         "required": [

@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { assertScheduleSnapshot } from './schedule-contract.mjs';
+
+// Only the two wage tools changed since 3.17.1. Keep the full legacy chain in
+// schedule-contract untouched. The current and restored bytes must both match.
+export function wageTools(tools, revert = false) {
+  return tools.map((tool) => {
+    const work = tool.name === 'life_work';
+    if (!work && tool.name !== 'life_whale_exchange') return tool;
+    const parameters = structuredClone(tool.parameters);
+    const p = parameters.properties;
+    let description;
+    if (work) {
+      if (revert) {
+        description = '去上班挣钱（work，每天一次，按工种占完整工时）、查可接与待解锁工种（list）或切换常做职业（switch）。不填 what 查看清单或沿用上次活。';
+        assert.deepEqual(p.action.enum.splice(3), ['wage_status', 'cancel_record']);
+        p.action.description = 'work(默认)/list/switch';
+        delete p.shift_key;
+        delete p.confirm;
+        p.what.description = '工种 id 或名称；不填查清单或沿用上次活。';
+        p.job_id.description = '可选标准岗位 id（优先精确匹配，避免中文名歧义）；传错直接拒绝。';
+      } else {
+        description = '默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。';
+        p.action.enum.push('wage_status', 'cancel_record');
+        delete p.action.description;
+        delete p.what.description;
+        delete p.job_id.description;
+        parameters.properties = {
+          action: p.action, shift_key: { type: 'string' }, confirm: { type: 'boolean' },
+          what: p.what, job_id: p.job_id,
+        };
+      }
+    } else if (revert) {
+      description = 'to_whale 仅扣 ownCash，to_own 结汇回 ownCash。费率、日限查 life_whale_bank_info。单笔至少 10，无明确需求勿来回倒腾。';
+      p.amount.description = '兑出金额，最多两位小数。';
+      delete p.accept_net;
+    } else {
+      description = '仅自有款⇄鲸，兑出≤2位小数。费用日限查life_whale_bank_info。待核购汇同参只查原单，查无封存退款。净额下调须用户确认再填accept_net净鲸数。';
+      delete p.amount.description;
+      p.accept_net = { type: 'number' };
+    }
+    return { ...tool, description, parameters };
+  });
+}
+
+export function assertWageSnapshot(file, bytes) {
+  if (file !== 'describe.json') return assertScheduleSnapshot(file, bytes);
+  const crlf = bytes.includes(13);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), crlf
+    ? '0f01256f64b6639fa40906c86d2b8a77671d20f3c56412a4700a9f31f9281348'
+    : 'fead6ba337c3c5e6b90c425fcb994c56ae04df1e70aaecb727329c121c22fea9');
+  const current = JSON.parse(bytes.toString('utf8'));
+  const prior = { ...current, tools: wageTools(current.tools, true) };
+  assert.deepEqual(wageTools(prior.tools), current.tools);
+  const lf = JSON.stringify(prior, null, 2) + '\n';
+  return assertScheduleSnapshot(file, Buffer.from(crlf ? lf.replaceAll('\n', '\r\n') : lf));
+}

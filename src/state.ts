@@ -2630,6 +2630,59 @@ export function localDateKey(d: Date): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+// 3.17.1 只白名单化 whale，保留独立 modData 名称空间。和钱包共用一次原子替换，
+// 旧端仍看见 pending 并阻止另单预扣，但不会剥去待补账的归属后自行刷盘。
+const WAGE_BOOK = 'life.verified-wages.v2';
+function bankSave(s: LifeState): LifeState {
+  const w = s.whale;
+  if (!w) return s;
+  const cash = s.pendingCashLedger?.filter(r => r.bankOwner);
+  const vouchers = w.pendingLedger?.filter(r => r.bankOwner);
+  const pending = w.pending ?? w.otherPending?.[0];
+  if (!w.wages?.length && !w.wageNotice && !w.changedQuotes?.length && !pending && !cash?.length && !vouchers?.length) return s;
+  const book = { wages: w.wages, wageNotice: w.wageNotice, changedQuotes: w.changedQuotes, pending, other: w.otherPending?.filter(p => p !== pending),
+    pendingLedger: vouchers, cash };
+  // 升级时读到的旧 UUID 原单不带新键前缀。旧端认识空键锁，原键留在独立记录中。
+  const guard = pending?.body.direction === 'to_whale' && !pending.key.startsWith('wage2-')
+    ? { ...pending, key: '' } : pending;
+  return { ...s, modData: { ...s.modData, [WAGE_BOOK]: book },
+    pendingCashLedger: s.pendingCashLedger?.filter(r => !r.bankOwner),
+    whale: { ...w, pending: guard, otherPending: undefined, pendingLedger: w.pendingLedger?.filter(r => !r.bankOwner) } };
+}
+
+function restoreBank(s: LifeState) {
+  const raw = s.modData?.[WAGE_BOOK];
+  if (!raw || typeof raw !== 'object' || !s.modData) return s;
+  delete s.modData[WAGE_BOOK];
+  const book = normWhale(raw);
+  if (!book) return s;
+  const w = s.whale ??= {};
+  if (book.wages?.length) w.wages = book.wages;
+  if (book.changedQuotes?.length) w.changedQuotes = book.changedQuotes;
+  if (book.wageNotice) w.wageNotice = book.wageNotice;
+  const locked = w.pending;
+  if (book.pending?.body.direction === 'to_whale' && !locked) w.pending = book.pending;
+  if (book.pending && locked && !locked.key && locked.owner === book.pending.owner
+    && locked.path === book.pending.path && JSON.stringify(locked.body) === JSON.stringify(book.pending.body)) {
+    w.pending = book.pending;
+  }
+  const extra = raw as { other?: unknown; cash?: unknown };
+  if (Array.isArray(extra.other)) for (const item of extra.other) {
+    const p = normWhale({ pending: item })?.pending;
+    if (p && p.owner !== w.pending?.owner && !w.otherPending?.some(r => r.owner === p.owner)) (w.otherPending ??= []).push(p);
+  }
+  for (const row of book.pendingLedger ?? []) if (row.bankOwner && !w.pendingLedger?.some(r => r.id === row.id)) {
+    (w.pendingLedger ??= []).push(row);
+  }
+  if (Array.isArray(extra.cash)) for (const item of extra.cash) {
+    const row = normLedgerRecordV2(item);
+    if (row?.bankOwner && row.source === 'life_whale_exchange' && !s.pendingCashLedger?.some(r => r.id === row.id)) {
+      (s.pendingCashLedger ??= []).push(row);
+    }
+  }
+  return s;
+}
+
 export class StateStore {
   readonly file: string;
 
@@ -2653,7 +2706,7 @@ export class StateStore {
         const raw = readFileSync(path, 'utf8');
         const parsed = JSON.parse(raw) as Partial<LifeState>;
         if (parsed && typeof parsed === 'object' && parsed.vitals) {
-          return { state: normalize(parsed, now), recovered: tag };
+          return { state: restoreBank(normalize(parsed, now)), recovered: tag };
         }
       } catch {
         /* 下一个 */
@@ -2671,7 +2724,7 @@ export class StateStore {
   save(state: LifeState): void {
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+    writeFileSync(tmp, JSON.stringify(bankSave(state), null, 2), 'utf8');
     try {
       /* 上一份先留成 .bak。第一次写没有旧文件，忽略即可。 */
       renameSync(this.file, `${this.file}.bak`);
@@ -12183,8 +12236,8 @@ export function appendLedger(dataDir: string, entry: LedgerEntry): boolean {
 }
 
 /** 读取最近 N 笔流水（倒序，最新的在前）。 */
-export function readLedger(dataDir: string, limit = 30): LedgerEntry[] {
-  return readLedgerV2(dataDir, limit).reverse().map((r) => ({
+export function readLedger(dataDir: string, limit = 30, bankOwner?: string): LedgerEntry[] {
+  return readLedgerV2(dataDir, limit, bankOwner).reverse().map((r) => ({
     id: r.id,
     ts: r.ts,
     kind: r.kind,

@@ -56,6 +56,7 @@ test('多角色与总服实接，含断线重放、单卡、作品仓、使用�
       body: JSON.stringify({ street: 'qianmen' }),
     });
     assert.ok(joinTown.ok);
+    await world.refreshTownInfo(world.stateGeneration, { force: true });
     const pushed = [], deferred = [];
     world.host = {
       pushEvent: async (e, opts) => {
@@ -73,6 +74,8 @@ test('多角色与总服实接，含断线重放、单卡、作品仓、使用�
     { price: w.suggestedPrice, slot: w.effect.buff.slot, portable: w.effect.portable });
   const a = await makeFish('甲鱼');
   const b = await makeFish('乙鱼');
+  const { verifiedWageFixture } = await load('tests/helpers/wage.ts');
+  await verifiedWageFixture(pool, b.world.hubAuth.petId);
   const money = b.world.state.money;
   Object.assign(money, { ownCash: 5, allowanceCash: 50, cash: 55, walletVersion: 2 });
   const buy = { direction: 'to_whale', amount: 10 };

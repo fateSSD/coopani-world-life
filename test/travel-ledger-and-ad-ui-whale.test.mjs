@@ -497,6 +497,7 @@ test('问题 #7：三档统一鲸联券（联机不动 ownCash/money.spent、写
   t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
   const w = makeWorld(t, hub, { dir });
   Object.assign(w.world.state.money, { ownCash: 77, cash: 77, allowanceCash: 0, walletVersion: 2, spent: 11 });
+  await w.world.ensureHubReady(w.world.stateGeneration);
   w.world.bankInfo = { balance: 1000, deposits: [], barometer: {} };
   assert.equal(computeChalkboardFee(50), 5);
   assert.equal(computeChalkboardFee(1000), 18);
@@ -608,6 +609,7 @@ test('问题 #7 老档兼容：pendingAdPosts 残留 frozenOwnCash > 0 未结项
     t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
     const w = makeWorld(t, hub, { dir });
     Object.assign(w.world.state.money, { ownCash: 45, cash: 45, allowanceCash: 0, walletVersion: 2, spent: 0 });
+    await w.world.ensureHubReady(w.world.stateGeneration);
     w.world.bankInfo = { balance: 100, deposits: [], barometer: {} };
     w.world.state.pendingAdPosts = [makeLegacyPending('legacy-commit-whale', { hubUrl: hub.url, frozen: 5 })];
     const ad = legacyAd('whale');

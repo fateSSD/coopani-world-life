@@ -236,7 +236,7 @@ test('单 18：Hub 鱼市可见性（refreshTownMarket / bulletin / who / status
     cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl, hubTownId: townId, weatherMode: 'builtin' },
     dataDir, botName: '测试鱼', now: () => now,
   });
-  world.ensureHubReady = async () => ({ petId: 'me', displayName: '测试鱼', token: 'tok' });
+  world.ensureHubReady = async () => (world.hubAuth ??= { petId: 'me', displayName: '测试鱼', token: 'tok', hubUrl });
   const host = silentHost();
   world.host = host;
   world.state.money.ownCash = 500;
@@ -411,7 +411,7 @@ test('N1：guide 超 15 分钟未渲染自动回收，渲染期条件变化不�
       cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl, hubTownId: townId, weatherMode: 'builtin' },
       dataDir, botName: '测试鱼', now: () => now,
     });
-    world.ensureHubReady = async () => ({ petId: 'me', displayName: '测试鱼', token: 'tok' });
+    world.ensureHubReady = async () => (world.hubAuth ??= { petId: 'me', displayName: '测试鱼', token: 'tok', hubUrl });
     const host = silentHost();
     world.host = host;
     world.state.money.ownCash = 500;

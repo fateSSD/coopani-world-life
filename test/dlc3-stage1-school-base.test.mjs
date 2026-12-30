@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+import { wageTools } from './fixtures/wage-contract.mjs';
 import { CERTS } from '../src/jobs.ts';
 import {
   freshState, normalize, advance, applyAct, applyWork, applyCert, applyMove, applyEnrollCourse, applyAttendCourse, applyBuySpecialty, applyUseSpecialty,
@@ -93,7 +94,9 @@ test('DLC3-1 关闭态 20/23/26 与 ENV_PROMPT 零字节回退；开启态 21/24
     for (const tools of Object.values(closed)) assert.equal(tools.some((t) => t.name === 'life_school'), false, '关闭 DLC3 时不得暴露 life_school');
     // P3 提前开席扩展：life_social action 描述追加 settle/（+7 chars）后关闭态实测基线
     assert.deepEqual(Object.values(closed).map((t) => payloadOf(t).length), [18_510, 19_561, 21_454]);
-    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(t))), [5918, 6279, 6895]);
+    // 参数说明并入两个工具的主说明，字符数不增，非 ASCII 字符减少。还原原版仍需命中原值。
+    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(wageTools(t, true)))), [5918, 6279, 6895]);
+    assert.deepEqual(Object.values(closed).map((t) => estTokens(payloadOf(t))), [5897, 6262, 6878]);
     assert.equal(LIFE_DEFAULTS().dlcCareerAcademyEnabled, false, '默认必须关闭');
 
     const open = {

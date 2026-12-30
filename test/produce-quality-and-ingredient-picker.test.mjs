@@ -802,9 +802,9 @@ function makeHubEnv(opts = {}) {
     },
     dataDir: dir, botName: '测试鱼', now: () => t0,
   });
-  world.ensureHubReady = async () => ({
+  world.hubAuth = {
     schema: 1, hubUrl: 'https://hub.invalid', petId: 'me', token: 'tok', displayName: '测试鱼', updatedAt: t0.toISOString(),
-  });
+  };
   syncDlcEstateToggle(world.state, true, t0);
   world.state.money.ownCash = world.state.money.cash = 5000;
   world.state.money.allowanceCash = 0;

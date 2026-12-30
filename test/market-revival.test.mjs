@@ -4,6 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -210,6 +211,8 @@ test('2.3 marketVitalHint：有鲸有本城真店时补精确 ID 线索', async 
       pushEvent: async (e) => { pushed.push(e); return e; },
       store: {}, drainPendingEvents: async () => [],
     });
+    world.hubAuth = { schema: 1, hubUrl: world.activeHubUrl(), petId: 'buyer', displayName: '大肥鱼',
+      token: randomUUID(), updatedAt: NOW.toISOString() };
     world.marketCurrency = 'whale';
     world.bankInfo = { balance: 50, exchangeRate: 1, marketTaxRate: 0.05, sellFeeRate: 0.1 };
     world.townShopsCache = [{
@@ -226,6 +229,33 @@ test('2.3 marketVitalHint：有鲸有本城真店时补精确 ID 线索', async 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('鲸余额只认绑定后的当前本人和总服，切回也不复用旧缓存', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'market-balance-owner-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: 'https://hub.invalid' },
+    dataDir: dir, botName: '合成鱼', now: () => NOW });
+  const auth = { schema: 1, hubUrl: world.activeHubUrl(), petId: 'buyer', displayName: '合成鱼',
+    token: randomUUID(), updatedAt: NOW.toISOString() };
+  const snapshot = { balance: 50, wagePetId: auth.petId, wageCents: 30000 };
+  world.bankInfo = { balance: 50 };
+  assert.equal(world.bankInfo, undefined, '未绑定时不能使用无主旧余额');
+  world.hubAuth = auth;
+  assert.equal(world.bankInfo, undefined, '登录不能认领无主余额');
+  world.bankInfo = snapshot;
+  assert.equal(world.bankInfo.balance, 50);
+  world.hubAuth = { ...auth, petId: 'other', token: randomUUID() };
+  assert.equal(world.bankInfo, undefined, '换人后不能沿用上一人的余额');
+  world.bankInfo = snapshot;
+  assert.equal(world.bankInfo, undefined, '前一人的迟到快照也不能写入');
+  world.hubAuth = auth;
+  assert.equal(world.bankInfo, undefined);
+  world.bankInfo = snapshot;
+  assert.equal(world.bankInfo.wageCents, 30000);
+  world.hubAuth = { ...auth, hubUrl: 'https://other.invalid' };
+  world.bankInfo = snapshot;
+  assert.equal(world.bankInfo, undefined, '同编号异服也不得复用');
 });
 
 test('2.4 use_now schema + 小店 craft 返回 workOutputId', () => {

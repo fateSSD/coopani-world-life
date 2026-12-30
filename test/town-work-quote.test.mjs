@@ -7,15 +7,23 @@ import { readLedgerV2 } from '../src/ledger.ts';
 import { freshDlcCareerState } from '../src/dlc-career-types.ts';
 
 const start={action:'work',job_id:'chef_helper'};
+const bank='/v1/whale-bank/work';
 const ids=['11111111-2222-4333-8444-000000000001','11111111-2222-4333-8444-000000000002'];
 async function setup(t,mode='ok'){
   const {w,dataDir,auth,call,clock}=fixture(t);
-  const f={w,call,dataDir,clock,mode,urls:[],instance:ids[0],meta:1,work:0,buffs:{cooking_pay_mult:1.2},
+  const f={w,call,dataDir,clock,mode,urls:[],requests:[],wages:[],instance:ids[0],meta:1,work:0,buffs:{cooking_pay_mult:1.2},
     run:(args=start)=>call('life_work',args),refresh:()=>w.refreshTownInfo(w.stateGeneration,{force:true})};
-  t.mock.method(globalThis,'fetch',async raw=>{
+  t.mock.method(globalThis,'fetch',async (raw,init)=>{
     const u=new URL(raw),p=u.pathname;
+    f.requests.push(`${init?.method??'GET'} ${p}`);
+    if (p===bank) {
+      // 在发出请求时取证，断言留在工具返回后，避免被网络错误处理吞掉。
+      f.wages.push({url:u.href,body:init?.body,owner:init?.headers?.authorization===`Bearer ${auth.token}`,
+        saved:JSON.parse(readFileSync(join(dataDir,'life-state.json'))),ledger:readLedgerV2(dataDir).map(e=>e.ownDelta)});
+    }
     assert.equal(u.origin,auth.hubUrl);
     if (p!=='/v1/core/pets/me') f.urls.push(p);
+    if(p===bank && f.deny) return Response.json({ok:false,error:{code:'WAGE_UNVERIFIED'}},{status:422});
     const ok=data=>Response.json({ok:true,data});
     const fail=()=>Response.json({ok:false,error:{code:'UNAVAILABLE'}},{status:503});
     if (p==='/v1/core/catalog/snapshot') return ok({items:[],jobs:[]});
@@ -44,9 +52,34 @@ async function setup(t,mode='ok'){
   w.store.save(s);
   await f.refresh();
   f.urls=[];
+  f.requests=[];
   return f;
 }
+function wageRequest(f,action){
+  assert.equal(f.wages.length,1);
+  const [request]=f.wages;
+  assert.equal(request.url,f.w.hubAuth.hubUrl+bank);
+  assert.equal(request.owner,true);
+  const body=JSON.parse(request.body);
+  assert.match(body.key,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.deepEqual(body,{action,key:body.key,petId:'pet_demo',jobId:'chef_helper',townId:'demo',street:'宽窄巷子'});
+  return {...request,body};
+}
+function started(f,pay,reads){
+  assert.deepEqual(f.requests,[...reads.map(p=>'GET '+p),'POST '+bank]);
+  const {saved,ledger,body}=wageRequest(f,'start');
+  assert.equal(saved.activity.kind,'work');
+  assert.equal(saved.activity.id,'chef_helper');
+  assert.equal(saved.activity.workPay,pay);
+  assert.equal(saved.activity.from,new Date(T).toISOString());
+  assert.equal(saved.money.ownCash,4994);
+  assert.equal(saved.money.allowanceCash,555);
+  assert.deepEqual(ledger,[-6]);
+  assert.deepEqual(saved.whale.wages.map(p=>[p.key,p.localId,p.stage,p.hubUrl,p.petId,p.jobId]),
+    [[body.key,saved.activity.from,'open',f.w.hubAuth.hubUrl,'pet_demo','chef_helper']]);
+}
 function untouched(f){
+  assert.deepEqual(f.wages,[]);
   assert.equal(f.w.state.money.ownCash,5000);
   assert.equal(f.w.state.money.allowanceCash,555);
   assert.equal(f.w.state.job.lastAt,'');
@@ -64,6 +97,7 @@ test('冷启动失败不占班不扣料，恢复后原价开班，重载仍锁�
   f.urls=[];
   await Promise.all([f.run(),f.run()]);
   assert.equal(f.urls.filter(x=>x==='/v1/towns/demo').length,1);
+  wageRequest(f,'start');
   const saved=JSON.parse(readFileSync(join(f.dataDir,'life-state.json')));
   assert.equal(saved.activity.workPay,359);
   assert.equal(saved.money.ownCash,4994);
@@ -145,11 +179,47 @@ test('有效期内只核一次目录，超期、同号重建和降版不能沿�
     if(mode==='rollback'){f.meta=2;await f.refresh();f.meta=1;}
     await f.run();
     if(mode==='fresh'){
-      assert.deepEqual(f.urls,['/v1/towns']);
+      assert.deepEqual(f.urls,['/v1/towns',bank]);
       assert.equal(f.w.state.activity.workPay,359);
+      started(f,359,['/v1/core/pets/me','/v1/towns']);
     } else if(mode==='rebuilt'){
-      assert.deepEqual(f.urls,['/v1/towns','/v1/towns/demo','/v1/towns']);
+      assert.deepEqual(f.urls,['/v1/towns','/v1/towns/demo','/v1/towns',bank]);
       assert.equal(f.w.state.activity.workPay,299);
+      started(f,299,['/v1/core/pets/me','/v1/towns','/v1/towns/demo','/v1/core/pets/me','/v1/towns']);
     } else untouched(f);
   });
+});
+
+test('只看工资和降价待重选都不登记',async t=>{
+  const f=await setup(t);
+  await f.run({action:'list',what:'chef_helper'});
+  assert.deepEqual(f.requests,[]);
+  untouched(f);
+  f.instance=ids[1];f.buffs={};
+  assert.match((await f.run()).text,/359 元降至 299 元.*未接班/);
+  assert.deepEqual(f.urls,['/v1/towns','/v1/towns/demo','/v1/towns']);
+  untouched(f);
+});
+
+test('单岗额度浏览只预览，不登记、不扣料',async t=>{
+  const f=await setup(t);
+  await f.run({action:'list',job_id:'chef_helper'});
+  assert.deepEqual(f.requests,['POST '+bank]);
+  const {saved,ledger}=wageRequest(f,'preview');
+  assert.equal(saved.activity,null);
+  assert.deepEqual(ledger,[]);
+  assert.equal(f.w.state.activity,null);
+  assert.equal(f.w.state.whale?.wages?.length??0,0);
+  assert.equal(f.w.state.money.ownCash,5000);
+  assert.equal(f.w.state.money.allowanceCash,555);
+  assert.deepEqual(readLedgerV2(f.dataDir),[]);
+});
+
+test('总服拒核只影响额度，本地仍锁价开工且不重复登记',async t=>{
+  const f=await setup(t);
+  f.deny=true;
+  assert.match((await f.run()).text,/购汇额度未核定，本地工资照常结算/);
+  started(f,359,['/v1/core/pets/me','/v1/towns']);
+  assert.equal(f.w.state.activity.workPay,359);
+  assert.deepEqual(f.w.state.whale.wages,[]);
 });

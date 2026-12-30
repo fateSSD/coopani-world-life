@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
+import { assertWageSnapshot } from './fixtures/wage-contract.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -113,7 +113,8 @@ function makeHubWorld(t, opts = {}) {
     dataDir: dir, botName: '测试鱼', now: () => NOW,
   });
   world.host = silentHost;
-  world.ensureHubReady = async () => ({ petId: 'pet_me', displayName: '测试鱼', token: 'tok-me' });
+  world.hubAuth = { schema: 1, hubUrl: world.activeHubUrl(), petId: 'pet_me', displayName: '测试鱼',
+    token: 'tok-me', updatedAt: NOW.toISOString() };
   world.ensureCouponRedeemCapability = async () => ({ ok: true });
   if (opts.legacyProbe) {
     world.state.whale = { ...(world.state.whale ?? {}), marketCurrency: undefined };
@@ -1211,7 +1212,7 @@ test('⑫ 独立消费回执与持久去重：无配方菜零 Buff 单次上报�
 test('⑬ 逐字节冻结与语法门禁：城镇版 ENV_PROMPT.md / describe.json 整文件冻结、面板语法', () => {
   for (const file of ['ENV_PROMPT.md', 'describe.json']) {
     const cur = readFileSync(new URL(`../${file}`, import.meta.url));
-    const frozen = assertScheduleSnapshot(file, cur);
+    const frozen = assertWageSnapshot(file, cur);
     // 另与原始冻结版比较，除日程和城镇指引、关联工具与事件外，其他字段逐项不变。
     let base;
     try {

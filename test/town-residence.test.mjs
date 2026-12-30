@@ -173,6 +173,26 @@ test('跨端新班和学院值守核对本人。旧锁单的街道和倍率不�
     }
     f.registered=away;
     f.calls.length=0;
+    const bank='/v1/whale-bank/work',sent=[];
+    f.post=(path,body,opts)=>{
+      sent.push({body,owner:opts.headers.authorization===`Bearer ${f.auth.token}`,saved:f.disk()});
+      throw Error(path);
+    };
+    function checkStart(reads,jobId,townId,street){
+      assert.deepEqual(f.calls,[...reads,bank]);
+      assert.deepEqual(f.posts,[bank]);
+      assert.equal(sent.length,1);
+      const [{body,owner,saved}]=sent;
+      assert.equal(owner,true);
+      const localId=saved.activity?.from??saved.dlcCareer?.activeShift?.shiftInstanceId;
+      assert.ok(localId);
+      assert.equal(saved.whale.wages.length,1);
+      const [proof]=saved.whale.wages;
+      assert.equal(proof.stage,'open');
+      assert.equal(proof.localId,localId);
+      assert.match(proof.key,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      assert.deepEqual(body,{action:'start',petId:f.auth.petId,key:proof.key,jobId,townId,street});
+    }
     if(mode==='duty'){
       w.opts.cfg.dlcCareerAcademyEnabled=true;
       const dlc=w.state.dlcCareer=freshDlcCareerState(T);
@@ -181,10 +201,12 @@ test('跨端新班和学院值守核对本人。旧锁单的街道和倍率不�
       f.readMe=()=>fail(503);
       assert.match((await duty()).text,/未核价/);
       noCharge(f);
+      assert.deepEqual(f.posts,[]);
       f.readMe=undefined;
       const d=await duty();
       assert.equal(w.state.dlcCareer.activeShift?.townPayMultSnapshot,1,d.text);
       assert.equal(w.state.hubTownId,'other');
+      checkStart([me,'/v1/towns',me,'/v1/towns','/v1/towns/other',me,'/v1/towns'],'cooking-core-duty','other','东山口');
       return;
     }
     if(mode==='different')f.readMe=()=>{w.hubAuth={...f.auth,petId:'different'};return ok(f.profile(f.auth));};
@@ -197,11 +219,13 @@ test('跨端新班和学院值守核对本人。旧锁单的街道和倍率不�
     if(mode==='regular'||mode==='ordinary403'){
       assert.equal(w.state.activity.workPay,mode==='regular'?299:359,result.text);
       assert.equal(w.state.hubTownId,mode==='regular'?'other':'demo');
+      if(mode==='regular') checkStart([me,'/v1/towns','/v1/towns/other',me,'/v1/towns'],'chef_helper','other','东山口');
+      else checkStart([me,'/v1/towns'],'chef_helper','demo','宽窄巷子');
     }else{
       assert.match(result.text,/未核价/);
       noCharge(f);
+      assert.deepEqual(f.posts,[]);
     }
-    assert.deepEqual(f.posts,[]);
   });
 });
 test('初次读取失败、未落盘、已失效身份与旧记录不导致永久误锁或自动迁城',async t=>{

@@ -2,7 +2,7 @@
  * 三期职业拓展 DLC · 阶段 3 回归：UI V2 只读卡片 + 12 组纯中文词典 + 4 个「？」帮助 + 官方区开关。
  */
 import test from 'node:test';
-import { assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
+import { assertWageSnapshot } from './fixtures/wage-contract.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -187,7 +187,7 @@ async function mountPanel(panel, snapshot, world, panelName, extra = {}) {
 
 test('DLC3-3.1 红线：ENV_PROMPT 和 describe.json 冻结城镇版，token-budget 冻结 26 档摘要，顶导零新增', () => {
   assert.equal(sha1(lf(read('ENV_PROMPT.md'))), /* 254 只加城镇静态原则 */ 'b2c06a1193a3319a761e36b8ed9a9a04c3c1d510', 'ENV_PROMPT.md 须与城镇版一致');
-  const frozen = assertScheduleSnapshot('describe.json', Buffer.from(read('describe.json')));
+  const frozen = assertWageSnapshot('describe.json', Buffer.from(read('describe.json')));
   assert.equal(sha1(lf(frozen.toString('utf8'))), 'b6366bcb26e82aeffb32a7f83b3fbb9fd5ecd5f6', '除赠礼照说明外须与城镇版一致');
   const previousPanel = readFileSync(new URL('../web/panel-3.16.0.js', import.meta.url));
   assert.equal(createHash('sha256').update(previousPanel).digest('hex'), previousPanel.includes(13)

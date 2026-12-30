@@ -15,7 +15,8 @@ function setup(t) {
   const now = () => new Date('2026-12-15T04:00:00Z');
   const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, hubUrl: base, hubTownId: 'beijing' },
     dataDir, botName: '测试', now });
-  world.ensureHubReady = async () => ({ petId: 'me', displayName: '测试' });
+  world.hubAuth = { petId: 'me', displayName: '测试', hubUrl: base, token: 'synthetic' };
+  world.ensureHubReady = async () => world.hubAuth;
   const money = world.state.money;
   Object.assign(money, { ownCash: 100, allowanceCash: 70, cash: 170, walletVersion: 2 });
   const wb = WORKBENCH_RECIPES.find(r => r.id === 'wb_calm_tea');
@@ -38,6 +39,7 @@ function setup(t) {
     const path = u.pathname;
     if (u.origin !== base) { state.bad.push(u.origin); throw new Error('unexpected network'); }
     const body = init.body ? JSON.parse(init.body) : {};
+    if (path === '/v1/core/pets/me') return ok({ petId: 'me', residency: { townId: 'beijing' } });
     if (path === '/v1/whale-bank/info') {
       if (!state.probe) throw new Error('network unavailable');
       if (state.probe === 200) return ok({ balance: 101, todayBuyUsed: 1, todayBuyLimit: 86, todaySellUsed: 2, todaySellLimit: 120,

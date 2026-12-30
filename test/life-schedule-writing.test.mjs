@@ -8,7 +8,8 @@ import { creditWallet } from '../src/wallet.ts';
 import { herLocalMoment, readJourney } from '../src/bridge.ts';
 import { emptySchedule, recordCompletedActivity, scheduleFocus } from '../src/schedule.ts';
 import { StateStore } from '../src/state.ts';
-import { applyBuyCopy, applyDescribeAlign3170, applyGrowthCopy, assertScheduleSnapshot } from './fixtures/schedule-contract.mjs';
+import { applyBuyCopy, applyDescribeAlign3170, applyGrowthCopy } from './fixtures/schedule-contract.mjs';
+import { wageTools, assertWageSnapshot } from './fixtures/wage-contract.mjs';
 
 function fixture(t, at = new Date(2026, 11, 27, 10)) {
   const dataDir = mkdtempSync(join(tmpdir(), 'life-schedule-write-'));
@@ -51,26 +52,27 @@ test('赠礼照的界面说明完整且 describe.json 与 Cortico 自描述对�
   assert.equal('config' in LIFE.describe, false, 'describe.json 不应含非标准顶层 config 键（须对齐 Cortico checkDescribe）');
   const lf = readFileSync(new URL('../describe.json', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   for (const text of [lf, lf.replaceAll('\n', '\r\n')]) {
-    const old = assertScheduleSnapshot('describe.json', Buffer.from(text));
+    const old = assertWageSnapshot('describe.json', Buffer.from(text));
     const withCopy = applyBuyCopy(applyGrowthCopy(old.toString('utf8')));
     const legacyGift = withCopy.replace(
       '旅行归来（phase=home）自动把带回的纪念品送出去并拍一张赠礼合照；单趟最多 1 张，可在家园「旅行陈列角」手动补拍或重拍。',
       setting.description,
     );
     const expected = JSON.parse(applyDescribeAlign3170(legacyGift));
-    assert.throws(() => assertScheduleSnapshot('describe.json', Buffer.from(applyBuyCopy(text, true))));
+    expected.tools = wageTools(expected.tools);
+    assert.throws(() => assertWageSnapshot('describe.json', Buffer.from(applyBuyCopy(text, true))));
     assert.deepEqual(JSON.parse(text), expected);
-    assert.throws(() => assertScheduleSnapshot('describe.json', old));
+    assert.throws(() => assertWageSnapshot('describe.json', old));
   }
   for (const bad of [lf.replace('"additionalProperties": false', '"additionalProperties": true'), lf.replace('\n', '\r\n'), lf + ' ']) {
-    assert.throws(() => assertScheduleSnapshot('describe.json', Buffer.from(bad)));
+    assert.throws(() => assertWageSnapshot('describe.json', Buffer.from(bad)));
   }
 });
 
 test('正式工具说明与模块模板明确区分日程、愿望、备忘、闹钟和行动，整文件冻结', (t) => {
   const { w } = fixture(t);
   for (const file of ['ENV_PROMPT.md', 'describe.json']) {
-    assertScheduleSnapshot(file, readFileSync(new URL(`../${file}`, import.meta.url)));
+    assertWageSnapshot(file, readFileSync(new URL(`../${file}`, import.meta.url)));
   }
   const prompt = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   assert.equal(LIFE.describe.prompts[0].content, prompt);

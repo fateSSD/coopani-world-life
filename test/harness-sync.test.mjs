@@ -797,13 +797,17 @@ test('第四轮 L19：clear 使在途 AdvanceResult 失效，恢复后不得保�
   const nowDate = new Date('2026-11-19T02:00:00Z');
   const world = new LifeWorld({ cfg: { ...LIFE_DEFAULTS(), enabled: true, dlcCompanionEnabled: false }, dataDir: dir, botName: '大肥鱼', now: () => nowDate });
   const sent = [];
+  const entered = Promise.withResolvers();
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   try {
     await world.start({
       log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
       pushEvent: async (e) => {
-        if (e.type === 'life.recovered') await gate;
+        if (e.type === 'life.recovered') {
+          entered.resolve(e.type);
+          await gate;
+        }
         const env = { ...e, cursor: sent.length + 1 };
         sent.push(env);
         return env;
@@ -818,7 +822,7 @@ test('第四轮 L19：clear 使在途 AdvanceResult 失效，恢复后不得保�
     world.state.money.cash = 8765;
     world.state.updatedAt = new Date(nowDate.getTime() - 3600_000).toISOString();
     const inflight = world.tick();
-    await Promise.resolve();
+    assert.equal(await Promise.race([entered.promise, inflight.then(() => 'tick ended')]), 'life.recovered');
     const realSave = world.store.save.bind(world.store);
     const realBroadcast = world.broadcastLife.bind(world);
     let saves = 0;

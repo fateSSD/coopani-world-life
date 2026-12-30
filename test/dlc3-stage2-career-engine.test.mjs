@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFE_DEFAULTS } from '../src/config.ts';
 import { LifeWorld, LIFE_DESCRIBE } from '../src/world.ts';
+import { wageTools } from './fixtures/wage-contract.mjs';
 import { freshState, normalize, applyWork, applyAct, isBusy } from '../src/state.ts';
 import { readLedgerV2 } from '../src/ledger.ts';
 import { freshDlcCareerState, pauseDlcCareerTimers, resumeDlcCareerTimers } from '../src/dlc-career-types.ts';
@@ -370,7 +371,8 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     const closedTools = Object.values(closed);
     assert.deepEqual(closedTools.map((t) => t.length), [20, 23, 26]);
     assert.deepEqual(closedTools.map((t) => payloadOf(t).length), [18_510, 19_561, 21_454], '关闭态字符数与提前开席扩展基线一致');
-    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(t))), [5918, 6279, 6895]);
+    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(wageTools(t, true)))), [5918, 6279, 6895]);
+    assert.deepEqual(closedTools.map((t) => estTokens(payloadOf(t))), [5897, 6262, 6878]);
     for (const tools of closedTools) assert.equal(tools.some((t) => t.name === 'life_career' || t.name === 'life_school'), false);
     const open = {
       def: mk({ ...on, dlcCareerAcademyEnabled: true }),
@@ -380,7 +382,8 @@ test('DLC3-2.9 dlc3-delta ≤ 1,800 / 600；def-22 / full-25 / all-28 达标且�
     const openTools = Object.values(open);
     assert.deepEqual(openTools.map((t) => t.length), [22, 25, 28]);
     assert.deepEqual(openTools.map((t) => payloadOf(t).length), [20_182, 21_233, 23_126]);
-    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(t))), [6454, 6815, 7430]);
+    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(wageTools(t, true)))), [6454, 6815, 7430]);
+    assert.deepEqual(openTools.map((t) => estTokens(payloadOf(t))), [6432, 6798, 7413]);
     const single = payloadOf([open.all.at(-1)]);
     assert.equal(single.length, 953, `life_career 净荷 chars ${single.length}`);
     assert.equal(estTokens(single), 306);

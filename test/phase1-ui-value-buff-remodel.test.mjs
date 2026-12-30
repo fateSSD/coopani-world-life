@@ -279,7 +279,8 @@ test('SH-01~06: 免费改名、换业态收费表/7天冷却/在途演出拦截/
   t.after(() => world.stop());
 
   // 预设已开饮品铺 + 鲸联券 100 + 一件仅饮品铺可卖的茶饮（来自库存）
-  world.ensureHubReady = async () => ({ petId: 'pet_1', displayName: '店主鱼', token: 'tok_test' });
+  world.hubAuth = { schema: 1, hubUrl: world.activeHubUrl(), petId: 'pet_1', displayName: '店主鱼',
+    token: 'tok_test', updatedAt: currentNow.toISOString() };
   world.bankInfo = {
     balance: 100,
     barometer: {

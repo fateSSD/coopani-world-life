@@ -29,6 +29,7 @@ import {
   addDiaryLine, bankStatusText, barometerCard, barometerExactRates, dailyBulletin, dayOf, deliveredWindow, enqueuePendingWhaleLedger, mondayKey, purchasedWindow,
   queueReceipts, validBank, whaleListPrice, whaleSellerTerms, windowSlots, windowText, type BankInfo, type BankStatus, type MarketCurrency, type PendingShopRemove, type PendingShopRestock, type ShopRestockRollbackDish, type ShopRestockRollbackPantry, type ShopRestockRollbackWorkOutput, type WindowPick, type WindowScene,
 } from './whale.ts';
+import { buyingPower, buyQuote, checkBuy, purchaseReceipt, type WageProof } from './wage.ts';
 import { previewEffect } from './item-effects.ts';
 import { marketQuality, marketName, findJobOutputByItemName, type JobOutputNameHit, type OutputQualityId, type WorkOutputItem, streetWindowOf } from './town-life.ts';
 import {
@@ -1237,6 +1238,7 @@ const RESIDENCE_PENDING = '常住资料待同步，请稍后核对本人登记�
 const SHOP_REVIEW = '此次未入城，原店未动。如需入城，请在「家园 → 住处搬迁」主动选择城邦，并留意小店会随迁。';
 const NO_RESIDENCE = '城服确认尚无常住登记。如需入城，可在「家园 → 住处搬迁」选择「迁居此城」。';
 const PAY_PREVIEW_MS = 15 * 60_000;
+const WAGE_JOURNEY_MISSING = '本班已见的旅程资料缺失';
 const PAY_PENDING = '新班工资待核价。联网后请在「此刻 → 状态灯说明」点「重读城设定」，再查看岗位。';
 const UNPRICED_SHIFT = '本城岗位工资暂未核价，未接班、未扣材料，也未占用班次。请恢复联机，在「此刻 → 状态灯说明」点「重读城设定」，再重试接班。';
 
@@ -1861,11 +1863,29 @@ export class LifeWorld implements World {
       ? structuredClone(this.state) : null;
     const staged = this.syncDlcCareerAt(now, !!before);
     const r = advance(this.state, now, { ...ext, careerWork });
+    if (r.hours > 0 && this.state.whale?.wages?.length) {
+      if (current?.kind === 'work' && this.state.activity === current) {
+        this.noteWageJourney(current.from, current.id, now.getTime() - Date.parse(current.from));
+      }
+      const shift = this.state.dlcCareer?.activeShift;
+      if (careerWork && shift?.phase === 'working') {
+        this.noteWageJourney(shift.shiftInstanceId, shift.shiftId, now.getTime() - shift.startedAtMs);
+      }
+    }
     const completed = r.completed.filter(c => c.kind === 'work' || c.courseResult || c.trainResult);
     const held = this.state.payrollReview?.length !== before?.payrollReview?.length;
     if (before && (held || staged || completed.length || r.rentPaidOwn || r.rentPaidAllowance)) {
       const courseNotices: PendingNotice[] = [];
       this.settleTasks(completed, now, courseNotices);
+      if (current?.kind === 'work' && this.state.activity !== current) {
+        const done = completed.find(c => c.kind === 'work' && c.id === current.id && !c.stoppedEarly);
+        this.closeWage(this.state, current.from, done ? (done.workEarned ?? 0) - (done.materialPaid ?? 0) : 0);
+      }
+      const shift = before.dlcCareer?.activeShift;
+      if (shift?.phase === 'working' && this.state.dlcCareer?.activeShift?.phase !== 'working') {
+        const done = this.state.dlcCareer?.history.find(h => h.id === shift.shiftInstanceId && h.endMode === 'finish');
+        this.closeWage(this.state, shift.shiftInstanceId, done && (done.wage?.gross ?? 0) - done.materialCost);
+      }
       for (const cb of r.cycleBonuses ?? []) {
         this.queueWorkLedger(this.state, {
           id: `cycle-${cb.groupKey}-${now.getTime().toString(36)}`,
@@ -2486,6 +2506,7 @@ export class LifeWorld implements World {
    * invalid 不入队不视为落稳；io_error 入队并按落盘结果决定 queued / 未落稳。
    */
   private recordWhaleLedger(entry: unknown): { persisted: boolean; status: 'appended' | 'duplicate' | 'queued' | 'invalid' | 'io_error' } {
+    if (entry && typeof entry === 'object') entry = { ...entry, bankOwner: this.bankOwner() };
     const status = appendWhaleLedger(this.opts.dataDir, entry);
     if (status === 'appended' || status === 'duplicate') return { persisted: true, status };
     if (status === 'invalid') return { persisted: false, status: 'invalid' };
@@ -2730,7 +2751,22 @@ export class LifeWorld implements World {
   private lastErrandPostAttemptDay = '';
 
   /* ---- Hub v1.1 多城联机态 ---- */
-  private hubAuth: HubAuthRecord | null = null;
+  private activeAuth: HubAuthRecord | null = null;
+  private get hubAuth() { return this.activeAuth; }
+  private set hubAuth(value: HubAuthRecord | null) {
+    const switched = this.activeAuth?.petId !== value?.petId || this.activeAuth?.hubUrl !== value?.hubUrl;
+    if (switched || this.activeAuth?.token !== value?.token) {
+      this.bankReadSeq++;
+      this.shownBank = undefined;
+      this.bankInfo = undefined;
+      this.bankInfoFetchedAt = this.bankInfoLastAttemptAt = this.bankInfoLastError = '';
+      this.bankInfoCached = false;
+      this.marketCurrency = undefined;
+      this.townBulletin = this.townBulletin.filter(line => !line.startsWith('[鲸联储晴雨表]'));
+    }
+    this.activeAuth = value;
+    if (switched && value && this.state.whale?.wages?.length) this.wageIdentityChanged(value);
+  }
   private hubAuthError = '';
   private hubAuthErrorToken = '';
   private unsubHubAuthFailure: (() => void) | null = null;
@@ -3280,7 +3316,7 @@ export class LifeWorld implements World {
     const hubUrl = this.activeHubUrl();
     if (!hubUrl) return null;
     if (this.hubAuth && this.hubAuth.hubUrl === hubUrl) {
-      return this.maybeSyncHubDisplayName(this.hubAuth, generation);
+      return this.readyWithWageCheck(this.hubAuth, generation);
     }
     const local = readHubAuth(this.opts.dataDir, hubUrl);
     const localChanged = !this.hubAuthErrorToken || (local?.token ?? '') !== this.hubAuthErrorToken;
@@ -3291,7 +3327,7 @@ export class LifeWorld implements World {
       this.hubAuthFailedUrl = '';
       this.hubAuthRetryAfterMs = 0;
       this.hubAuthFailStep = 0;
-      return this.maybeSyncHubDisplayName(local, generation);
+      return this.readyWithWageCheck(local, generation);
     }
     if (this.hubAuthFailedUrl === hubUrl && Date.now() < this.hubAuthRetryAfterMs) {
       return null;
@@ -3317,7 +3353,7 @@ export class LifeWorld implements World {
           this.hubAuthFailedUrl = '';
           this.hubAuthRetryAfterMs = 0;
           this.hubAuthFailStep = 0;
-          return this.maybeSyncHubDisplayName(res.auth, generation);
+          return this.readyWithWageCheck(res.auth, generation);
         }
         this.hubAuthError = res.reason || 'Hub 身份认证失败';
         this.hubAuthFailedUrl = hubUrl;
@@ -3953,7 +3989,7 @@ export class LifeWorld implements World {
             if (!this.allowedSlots(scene, at)) return null;
             const counts = this.marketDiscoveryCounts(at);
             if (this.bankInfo?.balance !== 0 || (counts.stallCount + counts.shopCount) <= 0) return null;
-            return `[初访鱼市引路] 鱼市街眼下有 ${counts.stallCount} 个街坊摊位、${counts.shopCount} 家鱼的小店开着。你现在还没有鲸联券：可以先空参调 life_buy 逛逛摊位和小店，或上 life_stall 摆摊挣鲸，也可以用自有资金调 life_whale_exchange 购汇起步。`;
+            return `[初访鱼市引路] 鱼市街眼下有 ${counts.stallCount} 个街坊摊位、${counts.shopCount} 家鱼的小店开着。你现在还没有鲸联券：可以先空参调 life_buy 逛逛摊位和小店，或上 life_stall 摆摊挣鲸，也可以在已核工资额度内用自有资金调 life_whale_exchange 购汇起步。`;
           },
         });
       } catch {
@@ -3998,7 +4034,7 @@ export class LifeWorld implements World {
               const bal = quoteBalance;
               if (!stillValid() || !this.deliveryAttempts.has(attempt.id) || at.getTime() - now.getTime() > 15 * 60_000
                 || !(bal !== undefined && bal > 0 && bal < floor)) return null;
-              return `[补鲸提示] 当前只有 ${bal} 鲸、本城最低价 ${floor} 鲸，还差 ${Math.ceil(floor - bal)} 鲸才够买东西；可上 life_stall 摆摊挣鲸，或用 life_whale_exchange 把自有资金补换鲸联券。`;
+              return `[补鲸提示] 当前只有 ${bal} 鲸、本城最低价 ${floor} 鲸，还差 ${Math.ceil(floor - bal)} 鲸才够买东西；可上 life_stall 摆摊挣鲸，或在已核工资额度内用 life_whale_exchange 把自有资金补换鲸联券。`;
             },
           });
         }
@@ -4023,7 +4059,7 @@ export class LifeWorld implements World {
         attempt, senderKey: `market_window:${attemptKey}`,
         deferredRender: () => {
           const at = this.now();
-          if (!current() || revision !== this.windowRevision || this.state.whale?.purchase || this.state.whale?.pending
+          if (!current() || revision !== this.windowRevision || this.state.whale?.purchase || this.pendingBank()
             || !this.deliveryAttempts.has(attempt.id) || at.getTime() - now.getTime() > 15 * 60_000
             || Date.now() - attempt.acceptedAt > 15 * 60_000 || dayOf(at) !== dayOf(now)) return null;
           const excluded = this.allowedSlots(scene, at);
@@ -7891,7 +7927,7 @@ export class LifeWorld implements World {
     this.tickOfflineConsignmentNpc(now);
     void this.maybePushStreetAdReminders(now, generation);
 
-    this.journey = readJourney(this.opts.dataDir, now);
+    this.journey = this.readWorkJourney(now);
     /* 单 43：记住所在地时区——快照断更后仍按已知时区归日，不退回机器时区。 */
     {
       const cityTz = this.journey.installed && !this.journey.clockStale ? this.journey.cityTz : null;
@@ -8004,6 +8040,8 @@ export class LifeWorld implements World {
       dlcCompanionEnabled: Boolean(this.cfg.dlcCompanionEnabled),
     });
     if (r.hours > 0) this.pendingAwayMs = 0;
+    await this.reconcileWages();
+    if (generation !== this.stateGeneration) return;
     // 自然醒摘要由两条结算路径共用的 life.handoff 承载，不额外注册一次。
     this.tickSchedule(now, r.woke?.reason === 'hungry', this.journey);
     this.maybePushFestivalHint(now, this.journey);
@@ -8147,7 +8185,7 @@ export class LifeWorld implements World {
         const scheduleHint = justShown ? '' : this.scheduleDecisionHint(curJ, cur);
         const dayDiscovery = this.marketDiscoveryCounts(cur);
         const marketHint = this.isHubMode() && (dayDiscovery.stallCount + dayDiscovery.shopCount) > 0
-          ? ` 鱼市街眼下有 ${dayDiscovery.stallCount} 个摊位/${dayDiscovery.shopCount} 家小店开着，有空可以空参逛逛，零鲸也能摆摊或购汇起步。`
+          ? ` 鱼市街眼下有 ${dayDiscovery.stallCount} 个摊位/${dayDiscovery.shopCount} 家小店开着，有空可以空参逛逛，零鲸也能摆摊或凭已核工资额度购汇起步。`
           : '';
         return `现在是白天（${DAYPART_LABEL[curAt.dayPart]}），精力 ${Math.round(this.state.vitals.energy)}，今天还没出过工。`
           + `${jobHint}；${formatWalletBrief(this.state.money)}`
@@ -8922,7 +8960,7 @@ export class LifeWorld implements World {
     }
     if (now.getDate() === 1) {
       const mKey = localDateKey(now).slice(0, 7);
-      const recs = readLedgerV2(this.opts.dataDir, 200);
+      const recs = readLedgerV2(this.opts.dataDir, 200, this.bankOwner());
       const sum30 = summarizeLedger(recs, { range: '30d', nowMs: now.getTime() });
       this.state.noticeBoard = pushNotice(this.state.noticeBoard ?? [], {
         category: 'ledger',
@@ -9185,6 +9223,7 @@ export class LifeWorld implements World {
   private async settleBeforeTool(now: Date, opts?: { skipShopSync?: boolean }): Promise<void> {
     this.lastToolInteractionMs = Math.max(this.lastToolInteractionMs, now.getTime());
     await this.settleBeforeToolCore(now, opts);
+    await this.reconcileWages();
   }
 
   /**
@@ -9899,7 +9938,7 @@ export class LifeWorld implements World {
       if (signal.aborted) throw new Error('生活扩展已停止，本次店况同步后的结算已取消。');
       if (generation !== this.stateGeneration) throw new Error('生活档案已清理，本次工具前结算已取消，请重试');
     }
-    this.journey = readJourney(this.opts.dataDir, now);
+    this.journey = this.readWorkJourney(now);
     /* 单 43：记住所在地时区——快照断更后仍按已知时区归日，不退回机器时区。 */
     {
       const cityTz = this.journey.installed && !this.journey.clockStale ? this.journey.cityTz : null;
@@ -15408,7 +15447,7 @@ export class LifeWorld implements World {
           const rawRange = String(args?.range ?? '').trim().toLowerCase();
           const range = ['today', '7d', '30d', 'all'].includes(rawRange) ? rawRange : '30d';
           const limit = Math.max(1, Math.min(50, Math.round(Number(args?.limit ?? 15) || 15)));
-          const records = readWhaleLedger(this.opts.dataDir, 500);
+          const records = readWhaleLedger(this.opts.dataDir, 500, this.bankOwner());
           const res = summarizeWhaleLedger(records, { range, limit, nowMs: now.getTime() });
           return { text: `[鲸联券流水] ${range}：收入 ${res.totalIncome} 鲸 / 支出 ${res.totalExpense} 鲸 / 净 ${res.netBalance} 鲸（共 ${res.count} 笔，独立账本）。`, ...res };
         }
@@ -15602,7 +15641,7 @@ export class LifeWorld implements World {
           if (ph.curiositySpendKey) rememberPartySpendKey(matched.partyId, ph.curiositySpendKey);
         }
         const ledgerId = `party-host-${matched.partyId}`;
-        if (!readLedger(this.opts.dataDir, 200).some((r) => r.id === ledgerId)) {
+        if (!readLedger(this.opts.dataDir, 200, this.bankOwner()).some((r) => r.id === ledgerId)) {
           appendLedger(this.opts.dataDir, {
             id: ledgerId,
             ts: matched.createdAt ?? now.toISOString(),
@@ -16829,7 +16868,9 @@ export class LifeWorld implements World {
           }
         }
         if (beforeWork) {
+          if (cancelling) this.closeWage(this.state, cancelling.from);
           this.saveWork(beforeWork);
+          await this.reconcileWages();
           if (r.advanced && r.advanced.hours > 0) {
             await this.settleAdvanceEffects(r.advanced, now, generation);
             if (generation !== this.stateGeneration) return { text: '生活档案刚刚被清理，请重新操作。' };
@@ -16863,11 +16904,12 @@ export class LifeWorld implements World {
             : '';
           const releaseTxt = r.releasedWorkSlot
             ? (r.workRefunded && r.workRefunded > 0
-              ? `今日出工名额已释放，误接垫付的 ${r.workRefunded} 元成本已退回，还可改接别的活。`
-              : '干了不到 30 分钟，今日出工名额已释放，还可改接别的活。')
+              ? `本地今日出工名额已释放，误接垫付的 ${r.workRefunded} 元成本已退回，还可改接别的活。`
+              : '干了不到 30 分钟，本地今日出工名额已释放，还可改接别的活。')
             : '';
           return {
             text: `把「${r.interruptedLabel ?? '手头的事'}」停下了。${r.interruptionNote ?? ''}${earnTxt}${certRefTxt}${releaseTxt}`
+              + (this.isHubMode() ? this.wageCancelText(cancelling?.from) : '')
               + (r.mood ? `眼下心里：${r.mood.text}。` : '')
               + `现在五条：${this.vitalsLine(r.vitals)}`,
           };
@@ -16907,28 +16949,27 @@ export class LifeWorld implements World {
   private toolWork(): ToolDef {
     return {
       name: 'life_work',
-      description: '去上班挣钱（work，每天一次，按工种占完整工时）、查可接与待解锁工种（list）或切换常做职业（switch）。不填 what 查看清单或沿用上次活。',
+      description: '默认每日一整班。what岗名/号，空查或沿用。list加job_id估薪和额度（优先，错则拒）。switch换岗。wage_status只读查班。cancel_record须明确弃旧班，原键+confirm=true，无补退。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           action: {
             type: 'string',
-            enum: ['work', 'list', 'switch'],
-            description: 'work(默认)/list/switch',
+            enum: ['work', 'list', 'switch', 'wage_status', 'cancel_record'],
           },
-          what: {
-            type: 'string',
-            description: '工种 id 或名称；不填查清单或沿用上次活。',
-          },
-          job_id: {
-            type: 'string',
-            description: '可选标准岗位 id（优先精确匹配，避免中文名歧义）；传错直接拒绝。',
-          },
+          shift_key: { type: 'string' },
+          confirm: { type: 'boolean' },
+          what: { type: 'string' },
+          job_id: { type: 'string' },
         },
       },
       tags: ['write'],
       handler: async (args: any) => {
+        const workAction = String(args?.action ?? '').trim().toLowerCase();
+        if (workAction === 'wage_status') return this.inspectWage();
+        if (workAction === 'cancel_record') return args.confirm === true
+          ? this.inspectWage(args.shift_key, true) : { text: '须明确确认放弃原班次，未操作。' };
         const request = ++this.payRequest;
         const now = this.now();
         await this.settleBeforeTool(now);
@@ -16937,7 +16978,7 @@ export class LifeWorld implements World {
         const effPhase = this.effectiveJourneyPhase(j);
         const phase: 'home' | 'staying' | 'traveling' = effPhase === 'staying' || effPhase === 'traveling' ? effPhase : 'home';
         let city = this.settledCityName(j);
-        const rawAction = String(args?.action ?? '').trim().toLowerCase();
+        const rawAction = workAction;
         const what = String(args?.what ?? '').trim();
         const jobId = String(args?.job_id ?? '').trim();
         const action = rawAction || (['list', '换工作', '查看工作', '职业列表'].includes(what.toLowerCase()) ? 'list' : 'work');
@@ -16993,7 +17034,9 @@ export class LifeWorld implements World {
               + (rawAction === 'work' ? '本次没有开工，缺可在当地沿用的岗位。' : '')
               + (action === 'list' && resolvedWhat && !target && !['list', '换工作', '查看工作', '职业列表'].includes(what) ? '找不到所查岗位，以下仅为示例。' : '')
               + `现在${phase === 'traveling' ? '在路上' : `在${city}`}的工种情况（仅查询；接班用 action="work" 和 job_id，按全名或编号查单岗用 action="list" 和 what）：\n${listTxt}${riskHint}`
-              + (outOfTown ? `\n另有 ${outOfTown} 项外地短活（发传单、端盘子这类），得等出门到了别的城才接得到。` : ''),
+              + (outOfTown ? `\n另有 ${outOfTown} 项外地短活，须旅途停驻时才能接。` : '')
+              + (this.isHubMode() ? '\n以上为本地工资。' + (target && jobId && !payPending && page.eligible.length
+                ? await this.wagePreview(target.id) : '本地可接后传 job_id 单查总服购汇额度。') : ''),
           };
         }
         const targetDef = resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
@@ -17092,6 +17135,8 @@ export class LifeWorld implements World {
             note: `${this.state.job.what || '出工'}材料成本`,
           });
         }
+        const wageProof = def && phase === 'home' && this.state.activity?.kind === 'work'
+          ? this.stageWage(this.state, def.id, this.state.activity.from) : undefined;
         this.saveWork(beforeWork);
         this.emitLifeBroadcast(now);
 
@@ -17139,9 +17184,9 @@ export class LifeWorld implements World {
           return {
             text: `去上「${this.state.job.what}」了${jobIdTxt}，工时 ${r.minutes ?? 240} 分钟（预计 ${endHm} 收工），`
               + `${r.quote && r.quote.streetFactor !== 1 ? '含街道倍率，' : ''}预计标准工钱 ${expectedPay} 元${skillPct}${buffNote}。${payBreakLine}${matTxt}`
-              + '干活期间社交不会掉，但精力、清爽、饱腹和少量娱乐会消耗；早退不满 30 分钟白干但释放今日名额（5 分钟内撤回退垫资），满 30 分钟按比例打六折。'
+              + '本地不满 30 分钟撤回释放出工名额，5 分钟内按规则退垫资。满 30 分钟早退按比例六折。总服名额以撤班到服时间为准。'
               + (r.energyWarning ? `\n${r.energyWarning}` : '')
-              + unknownTxt,
+              + unknownTxt + '\n' + await this.syncWage(wageProof, true),
           };
         }
 
@@ -18344,7 +18389,42 @@ export class LifeWorld implements World {
     };
   }
 
-  private bankInfo?: BankInfo;
+  private bankOwner() {
+    const a = this.hubAuth;
+    return this.isHubMode() && a?.petId && a.hubUrl === this.activeHubUrl() ? a.hubUrl + '|' + a.petId : '';
+  }
+
+  private shownBank?: BankInfo;
+  private bankSnapshot?: { owner: string; info: BankInfo };
+  private get bankInfo() {
+    return this.bankSnapshot && this.bankSnapshot.owner === this.bankOwner() ? this.bankSnapshot.info : undefined;
+  }
+  private set bankInfo(info: BankInfo | undefined) {
+    const owner = this.bankOwner();
+    this.bankSnapshot = info && owner && (!info.wagePetId || info.wagePetId === this.hubAuth?.petId) ? { owner, info } : undefined;
+  }
+
+  private bankChanged() {
+    this.bankReadSeq++;
+    this.bankInfoCached = !!this.bankInfo;
+  }
+
+  private pendingBank() {
+    const w = this.state.whale, owner = this.bankOwner();
+    if (!owner) return;
+    return w?.pending?.owner === owner ? w.pending : w?.otherPending?.find(p => p.owner === owner);
+  }
+
+  // 身份各自保留原单。只在受银行写锁保护时选择本单，查询不改变其他人的订单。
+  private selectBankOrder() {
+    const w = this.state.whale;
+    if (!w) return;
+    const active = this.pendingBank();
+    if (w.pending === active) return;
+    w.otherPending = w.otherPending?.filter(p => p !== active);
+    if (w.pending) (w.otherPending ??= []).push(w.pending);
+    w.pending = active;
+  }
   private marketCurrency?: MarketCurrency;
   /** 单 93 ③：鲸联储牌价刷新/缓存状态（仅展示，不改变 fail-closed 交易门禁）。 */
   private bankInfoFetchedAt = '';
@@ -18360,13 +18440,405 @@ export class LifeWorld implements World {
   private adPostBusy = false;
   private readonly pendingAdReconcileBusy = new Set<string>();
 
+  // Journey 原子换文件。只比较同一公开文件是否被替换，不用文件时间或地点猜写入者。
+  private wageFileTag() {
+    try {
+      const { dev, ino } = statSync(join(this.opts.dataDir, 'journey-public.json'), { bigint: true });
+      return ino ? createHash('sha256').update(dev + ':' + ino).digest('hex') : 'unknown';
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unknown';
+    }
+  }
+
+  // 切换方可能只启动而不推进。仅在原班留交接标记，原本已有的离家和缺档记录不能清除。
+  private wageIdentityChanged(auth: HubAuthRecord) {
+    this.wageIdentitySequence++;
+    this.wageBoundary = undefined;
+    if (this.stateCleared || !auth.petId || !auth.token || auth.hubUrl !== this.activeHubUrl()) return;
+    const a = this.state.activity, s = this.state.dlcCareer?.activeShift;
+    const p = this.state.whale?.wages?.find(x => x.stage === 'open' && !x.reason && (
+      (a?.kind === 'work' && a.from === x.localId && a.id === x.jobId)
+      || (s?.shiftInstanceId === x.localId && s.shiftId === x.jobId)));
+    if (!p) return;
+    const own = auth.petId === p.petId && auth.hubUrl === p.hubUrl;
+    if (own) {
+      if (!p.handoff?.startsWith('out:')) return;
+      const tag = this.wageFileTag();
+      p.handoff = tag !== 'unknown' && p.handoff === 'out:' + tag ? undefined : 'hold:' + tag;
+      const shared = readHubAuth(this.opts.dataDir);
+      if (p.handoff && tag !== 'missing' && shared?.hubUrl === p.hubUrl && shared.petId === p.petId) {
+        p.journeyAfter = -1;
+        this.wageBoundary = p;
+      }
+    } else {
+      if (p.handoff?.startsWith('out:')) return;
+      const shared = readHubAuth(this.opts.dataDir);
+      if (shared?.petId !== auth.petId || shared.hubUrl !== auth.hubUrl) return;
+      const tag = this.wageFileTag();
+      // 切出时已有的在途等反证不能因随后换文件而失效。已隔离且未换过的
+      // 残留仍按原交接处理。只记核验结果，不推断作者或记录行程。
+      const held = p.handoff?.endsWith(':' + tag);
+      const view = readJourney(this.opts.dataDir, this.now());
+      if (p.hasJourney && view.readState === 'missing') p.reason = WAGE_JOURNEY_MISSING;
+      else if (tag === 'unknown' || tag !== this.wageFileTag()
+        || (!held && (journeyHomeIssue(view) || journeyHomeIssue(this.journey)))) {
+        p.reason = '身份切换时已有旅程冲突，无法核实原班归属';
+      } else {
+        p.handoffChecked = true;
+        p.handoff = 'out:' + (held ? 'unknown' : tag);
+      }
+    }
+    this.saveDeliveredState();
+  }
+
+  // 文件换代也可能只是旧实例刷新。只取本人响应中 journey 条目的总服版本，不保留档案或位置。
+  private async wageJourneyVersion(auth: HubAuthRecord) {
+    const me = await hubRequest(auth.hubUrl, '/v1/core/pets/me', {
+      token: auth.token, timeoutMs: 3000, retries: 0, strictEnvelope: true, redirect: 'error',
+    });
+    if (!me.ok || me.data?.petId !== auth.petId || !Array.isArray(me.data.extProfiles)) return;
+    if (!me.data.extProfiles.every((v: { extId?: string }) => typeof v?.extId === 'string' && v.extId)) return;
+    const profiles = me.data.extProfiles.filter((v: { extId?: string }) => v?.extId === 'journey');
+    if (!profiles.length) return 0;
+    if (profiles.length !== 1 || typeof profiles[0].updatedAt !== 'string') return;
+    const version = Date.parse(profiles[0].updatedAt);
+    if (version > 0 && new Date(version).toISOString() === profiles[0].updatedAt) return version;
+  }
+
+  private wageBoundary?: WageProof;
+  private wageIdentitySequence = 0;
+  private readyWithWageCheck(auth: HubAuthRecord, generation: number) {
+    const p = this.wageBoundary;
+    if (!p || auth.hubUrl !== p.hubUrl || auth.petId !== p.petId) return this.maybeSyncHubDisplayName(auth, generation);
+    const sequence = this.wageIdentitySequence;
+    this.wageBoundary = undefined;
+    return this.wageJourneyVersion(auth).then(version => {
+      if (generation !== this.stateGeneration || this.hubAuth !== auth || this.stateCleared || sequence !== this.wageIdentitySequence) return null;
+      if (version !== undefined && p.stage === 'open' && this.state.whale?.wages?.includes(p)) {
+        p.journeyAfter = version;
+        this.saveDeliveredState();
+      }
+      return this.maybeSyncHubDisplayName(auth, generation);
+    });
+  }
+
+  // 只给切换中的原班标记既有读取版本。推进中有异步间隙，不能用稍后的文件替早先的读取解封。
+  private wageReadTag?: string;
+  private readWorkJourney(now: Date) {
+    this.wageReadTag = this.state.whale?.wages?.some(p => p.handoff) ? this.wageFileTag() : undefined;
+    return readJourney(this.opts.dataDir, now);
+  }
+
+  private wageHandoffPending(p: WageProof, j: JourneyView) {
+    if (!p.handoff) return false;
+    const shared = readHubAuth(this.opts.dataDir);
+    if (p.handoff.startsWith('out:') || this.bankOwner() !== p.hubUrl + '|' + p.petId
+        || shared?.hubUrl !== p.hubUrl || shared.petId !== p.petId) return true;
+    const tag = this.wageReadTag;
+    if (!tag || tag === 'unknown' || p.handoff.endsWith(':unknown') || tag !== this.wageFileTag()) return true;
+    if (tag === 'missing') return j.readState !== 'missing' || p.handoff.startsWith('wait:');
+    if (p.handoff.endsWith(':' + tag)) {
+      p.handoff = 'wait:' + tag;
+      p.journeyAfter ??= -1;
+      return true;
+    }
+    p.handoff = undefined;
+    return false;
+  }
+
+  // 只随实际工时推进保存当次已读投影的事实。浏览、停表及结班各走原路径。
+  private noteWageJourney(localId: string, jobId: string, elapsedMs: number) {
+    const owner = this.bankOwner();
+    if (!owner || this.hubAuthError || !(elapsedMs > 0)) return;
+    const p = this.state.whale?.wages?.find(x => x.stage === 'open' && x.localId === localId
+      && x.jobId === jobId && x.hubUrl + '|' + x.petId === owner);
+    if (!p || p.reason) return;
+    const j = this.journey;
+    const missing = p.hasJourney && j.readState === 'missing';
+    if (!missing && (j.readState !== 'ok' || !j.locationFresh || j.clockStale || j.staleSec * 1000 > elapsedMs
+      || !j.phase || !j.homeId || !j.cityId || !j.homeName || !j.cityName)) return;
+    if (!missing && this.wageHandoffPending(p, j)) return;
+    const mapped = payTown(this.hubTownsCache, p.townId)?.journeyCityId;
+    const reason = missing ? WAGE_JOURNEY_MISSING : mapped ? mayorHomeIssue(j, mapped) : journeyHomeIssue(j);
+    if (p.hasJourney && !reason) return;
+    // 公开投影没有本人标识。只有本档共享身份和在班原键一致，才记已见或反证。
+    const shared = readHubAuth(this.opts.dataDir);
+    if (shared?.hubUrl !== p.hubUrl || shared.petId !== p.petId) return;
+    p.hasJourney = true;
+    if (reason) p.reason = `班内曾记录「${reason}」`;
+  }
+
+  private wagePlace(proof?: WageProof, towns = this.hubTownsCache) {
+    const j = proof?.handoff ? this.readWorkJourney(this.now()) : readJourney(this.opts.dataDir, this.now());
+    if (proof?.hasJourney && !j.installed) return WAGE_JOURNEY_MISSING;
+    if (proof && this.wageHandoffPending(proof, j)) return '身份切换后旅程归属未核实';
+    // open → finish 时完整校验。结薪后同键复核只把快照年龄交给总服，不能靠收到 409 才记住旅程。
+    const retry = proof?.stage === 'finish' && (proof.hasJourney || proof.checkHome);
+    if (proof && j.installed) proof.hasJourney = true;
+    const local = retry && j.phase === 'home' && j.clockStale ? { ...j, clockStale: false } : j;
+    if (proof && !towns.length) return journeyHomeIssue(local);
+    return mayorHomeIssue(local, payTown(towns, this.state.hubTownId ?? '')?.journeyCityId);
+  }
+
+  private wageCancelText(localId?: string) {
+    if (!localId) return '';
+    const owner = this.bankOwner();
+    const w = this.state.whale;
+    if (w?.wages?.some(p => p.localId === localId && p.hubUrl + '|' + p.petId === owner)) {
+      return '总服撤班待核，名额尚未确认释放。总服按收到撤班时刻判定，满30分钟记早退。';
+    }
+    return w?.wageNotice?.owner === owner && w.wageNotice.localId === localId
+      ? w.wageNotice.text : '本地停工不代表总服名额已释放，请查本人班次。';
+  }
+
+  private wageActive(p: WageProof) {
+    return this.state.activity?.from === p.localId || this.state.dlcCareer?.activeShift?.shiftInstanceId === p.localId;
+  }
+
+  private wageHere(proof?: WageProof) {
+    if (!proof) return '本机没有这班凭据，可能在其他设备工作。';
+    if (this.wageActive(proof)) return '本机仍在原班，请在本机正常完工或撤班。'
+      + (proof.reason ? proof.reason + '，本地工资照常结算，本班不计额度。'
+        : proof.journeyAfter === -1 ? '切回时未能核对本人旅程版本，归属待核。缺少先后依据时本班只结本地工资。'
+        : proof.handoff || proof.journeyAfter !== undefined ? '身份切换后旅程归属待核，请在完工前用接班身份重新同步旅程，未核实只结本地工资。'
+        : proof.checkHome ? '核薪还需后续居家上报。' : '');
+    if (proof.stage === 'finish' && proof.reason) return '本地已结薪，地点资料冲突。请查账核对总服原键结果。';
+    if (proof.stage === 'finish' && proof.checkHome) return '本地已结薪，待总服确认居家。请尽快恢复旅程同步后查账，原键复核前不发额度。总服断更超时或出行不补核。';
+    if (proof.stage === 'finish' && proof.journeyAfter !== undefined) return '本地已结薪，本人旅程更新和完工结果待核，请恢复连接后查账复核原键。';
+    if (proof.stage === 'finish') return '本机已结薪，原键完工结果待核。'
+      + (proof.hasJourney ? '请保持旅程同步后查账，不要重接。' : '请查账复核，不要重接。');
+    if (proof.stage === 'cancel' && proof.localCents && proof.reason) return '本地已结薪，地点核验未通过，原键撤班待核。';
+    if (proof.stage === 'cancel') return '本机已停工，原键撤班待核。';
+    return '本机已不在原班，只有登记凭据。旧版结薪或撤班均可能如此，已领工资不变，不能补核额度。';
+  }
+
+  // 只读查班不触发本地推进或登记。遗留班次只能按本人、原键明确放弃，不根据时间推定完工。
+  private async inspectWage(key?: string, abandon = false) {
+    const auth = this.hubAuth ?? readHubAuth(this.opts.dataDir, this.activeHubUrl());
+    const gen = this.stateGeneration;
+    if (!this.isHubMode() || !auth || auth.hubUrl !== this.activeHubUrl()) return { text: '总服身份未就绪。' };
+    const { hubUrl, petId, token } = auth;
+    const current = () => gen === this.stateGeneration && this.activeHubUrl() === hubUrl && !this.stateCleared
+      && (this.hubAuth ?? readHubAuth(this.opts.dataDir, hubUrl))?.token === token;
+    const res = await hubRequest(hubUrl, '/v1/whale-bank/work', { token, strictEnvelope: true, redirect: 'error' });
+    const slot = res.data;
+    if (!current() || !res.ok || !slot || slot.petId !== petId) return { text: '本人班次待核，未操作。' };
+    const local = this.state.whale?.wages?.filter(p => p.hubUrl === hubUrl && p.petId === petId) ?? [];
+    if (!abandon) {
+      const other = local.filter(p => p.key !== slot.key).map(p => p.key);
+      const unfinished = local.find(p => p.key !== slot.key && p.stage === 'finish');
+      const here = local.find(p => p.key === slot.key);
+      const working = slot.status === 'working';
+      const message = working ? `总服仍有未结班次 ${slot.jobId}，原键 ${slot.key}。` + this.wageHere(here)
+        + '未结跨日仍占总服名额。新班只能按本地规则结薪，不计额度。'
+        : slot.status === 'free' ? '总服暂无已登记的占用。' : '总服今日名额已用。';
+      const canEnd = working && !(here && this.wageActive(here));
+      return { text: message + (other.length ? '本地待核原键 ' + other.join('、') + '。' : '')
+        + (unfinished ? this.wageHere(unfinished) : '')
+        + (canEnd || (other.length && !unfinished) ? '先回原端核实，其他设备仍在工作时不要放弃。仅确认放弃才用 '
+          + `life_work(action="cancel_record",shift_key="${canEnd ? slot.key : '待核原键'}",confirm=true)。`
+          + '不补薪、不退款、不增额度。总服收到时满30分钟记早退，仍占开班日。' : ''),
+        slot, pendingKeys: other };
+    }
+    const proof = local.find(p => p.key === key);
+    const source = slot.status === 'working' && slot.key === key ? slot : proof;
+    if (!key || !source || (proof && this.wageActive(proof))) {
+      return { text: '原键不符或仍在本地工作，请先核对，未操作。' };
+    }
+    const { jobId, townId, street } = source;
+    const result = await hubRequest(hubUrl, '/v1/whale-bank/work', { token, strictEnvelope: true, redirect: 'error',
+      body: { action: 'cancel', key, jobId, townId, street, petId } });
+    const d = result.data;
+    if (!current() || !result.ok || d?.petId !== petId || d.key !== key || d.jobId !== jobId
+      || !['cancelled','left','paid'].includes(d.status)) return { text: '终态待核，请按原键查本人班次。' };
+    const text = d.status === 'paid' ? '原单已经核薪，未更改。'
+      : '总服原单已结束，' + (d.status === 'left' ? '早退仍占开班日名额。' : '已释放该班名额。')
+        + '本地工资不变，不补额度或退款。';
+    if (proof && this.state.whale) {
+      const whale = this.state.whale;
+      whale.wages = whale.wages?.filter(p => p.key !== key || p.hubUrl !== hubUrl || p.petId !== petId);
+      if (whale.wageNotice?.owner === hubUrl + '|' + petId && whale.wageNotice.localId === proof.localId) {
+        whale.wageNotice.text = text;
+      }
+      this.saveDeliveredState();
+    }
+    this.bankChanged();
+    return { text, status: d.status };
+  }
+
+  private async wagePreview(jobId: string) {
+    const auth = this.hubAuth;
+    const { street, hubTownId: townId } = this.state;
+    const issue = this.wagePlace();
+    if (issue || !auth || !this.bankOwner() || !street || !townId) return (issue || '总服登记待核') + '，额度未核定。';
+    const body = { action: 'preview', jobId, townId, street, petId: auth.petId, key: randomUUID() };
+    const res = await hubRequest(auth.hubUrl, '/v1/whale-bank/work', { token: auth.token, body, timeoutMs: 3000,
+      strictEnvelope: true, redirect: 'error' });
+    if (this.hubAuth !== auth || this.activeHubUrl() !== auth.hubUrl) return '身份变化，原预览失效。';
+    const d = res.data;
+    return res.ok && d?.key === body.key && d.petId === auth.petId && d.status === 'preview' && Number.isSafeInteger(d.netCents)
+      ? `总服预计完班可核 ¥${d.netCents/100}，以开班和完工复核为准。`
+        + (d.checkHome ? '还需后续居家上报，断更或出行不计额度。' : '')
+      : (res.errorMessage || '总服待核') + '，本班购汇额度未核定。' + (res.errorCode === 'WAGE_BUSY' ? '请查 life_work 的 wage_status。' : '');
+  }
+
+  // 本地上工、完班和取消分别先随相应钱包变更保存。重启只按原键查班，绝不补登。
+  private stageWage(s: LifeState, jobId: string, localId: string) {
+    const auth = this.hubAuth;
+    if (!this.isHubMode() || !auth || auth.hubUrl !== this.activeHubUrl() || !s.hubTownId || !s.street) return;
+    if (this.wagePlace()) return;
+    const proof: WageProof = { key: randomUUID(), jobId, localId, hubUrl: auth.hubUrl, petId: auth.petId,
+      townId: s.hubTownId, street: s.street, stage: 'open', hasJourney: readJourney(this.opts.dataDir, this.now()).installed };
+    ((s.whale ??= {}).wages ??= []).push(proof);
+    return proof;
+  }
+
+  private closeWage(s: LifeState, localId: string, net?: number) {
+    const p = s.whale?.wages?.find(x => x.localId === localId && x.stage === 'open');
+    if (!p) return;
+    p.localCents = Math.max(0, Math.round((net ?? 0) * 100));
+    // 同一次主档提交保存实得、当时已见的旅程及反证。开班的条件标记不作完工回执。
+    p.checkHome = false;
+    p.reason = p.localCents > 0 ? p.reason || this.wagePlace(p) : '';
+    p.stage = p.localCents > 0 && !p.reason ? 'finish' : 'cancel';
+  }
+
+  private readonly wageFlights = new Set<string>();
+
+  private async syncWage(p?: WageProof, start = false): Promise<string> {
+    const unverified = '本班购汇额度未核定，本地工资照常结算。';
+    const waiting = '购汇额度待总服核实，按原班次查回。';
+    if (!p) {
+      const issue = this.wagePlace();
+      return (issue ? issue + '。' : '') + unverified;
+    }
+    const { hubUrl, petId, key, jobId, townId, street } = p;
+    const generation = this.stateGeneration;
+    const auth = this.hubAuth;
+    const current = () => this.currentShopReader(generation,hubUrl,petId) && !this.stateCleared
+      && this.isHubMode() && this.hubAuth?.petId === petId && this.hubAuth.hubUrl === hubUrl && this.hubAuth.token === auth?.token
+      ? this.state.whale?.wages?.find(x => x.key === key && x.petId === petId && x.hubUrl === hubUrl) : undefined;
+    if (!auth || !current() || this.wageFlights.has(key)) return waiting;
+    this.wageFlights.add(key);
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const row = current();
+        if (!row) return waiting;
+        let lookupOnly = false;
+        if (row.stage === 'finish' && !row.reason) {
+          const seen = row.hasJourney;
+          row.reason = this.wagePlace(row);
+          if (!row.reason && row.hasJourney && !this.hubTownsCache.length) {
+            const list = await hubListTowns(hubUrl, 3000);
+            if (!list.ok || !list.towns.length || current() !== row) return waiting;
+            row.reason = this.wagePlace(row, list.towns);
+          }
+          if (!row.reason && row.journeyAfter !== undefined) {
+            const version = await this.wageJourneyVersion(auth);
+            if (current() !== row) return waiting;
+            if (version === undefined) lookupOnly = true;
+            else if (row.journeyAfter < 0 || version <= row.journeyAfter) row.reason = '不能确认切回后本人旅程有新上报';
+            else row.reason = this.wagePlace(row);
+          }
+          if (row.reason || row.hasJourney !== seen) this.saveDeliveredState();
+        }
+        // 完工可能已经提交。存在明确反证时先按原键查终态，只有确认仍在班才转撤班。
+        const action = start && row.stage === 'open' ? 'start' : row.stage === 'cancel' ? 'cancel'
+          : lookupOnly || row.reason || !row.netCents || row.stage === 'open' ? 'lookup'
+          : (row.localCents ?? 0) >= row.netCents ? 'finish' : 'cancel';
+        const res = await hubRequest(hubUrl, '/v1/whale-bank/work', { token: auth.token, timeoutMs: 3000,
+          strictEnvelope: true, redirect: 'error', body: { action, petId, key, jobId, townId, street } });
+        const live = current();
+        if (!live) return waiting;
+        if (action !== 'lookup') this.bankChanged();
+        const data = res.data;
+        if (!res.ok && action === 'finish') {
+          const seen = live.hasJourney;
+          live.reason ||= this.wagePlace(live);
+          if (res.status === 409 && res.errorCode === 'WAGE_HOME_PENDING') live.checkHome = true;
+          if (live.reason || live.checkHome || live.hasJourney !== seen) this.saveDeliveredState();
+          return this.wageHere(live);
+        }
+        // 查无可能只是请求乱序。保留原键，只有明确撤班才能建立取消终态。
+        const denied = action === 'start' && !res.ok && ['WAGE_UNVERIFIED','WAGE_BUSY','NOT_FOUND'].includes(res.errorCode ?? '');
+        if (!denied && (!res.ok || !data || data.petId !== petId || data.key !== key || data.jobId !== jobId
+          || !Number.isSafeInteger(data.netCents) || (data.netCents <= 0 && data.status !== 'cancelled')
+          || !['working','paid','cancelled','left'].includes(data.status))) return waiting;
+        const whale = this.state.whale!;
+        let text: string;
+        if (!denied && data.status === 'working') {
+          live.netCents = data.netCents;
+          if (lookupOnly) return this.wageHere(live);
+          if (live.stage === 'open') live.checkHome = data.checkHome === true;
+          if (action === 'lookup' && live.stage === 'finish' && live.reason) {
+            live.stage = 'cancel';
+            this.saveDeliveredState();
+          }
+          text = live.checkHome
+            ? `总服已登记，¥${data.netCents / 100} 待后续居家上报及完工核定。断更或出行不计额度，本地工资照常结算。`
+            : `总服已登记，完班可核 ¥${data.netCents / 100}。技能、额外奖励等未核定。`;
+          if (live.stage !== 'open') { start = false; continue; }
+        } else {
+          whale.wages = whale.wages!.filter(x => x.key !== key);
+          text = !denied && data.status === 'paid' ? `完班已核 ¥${data.netCents / 100}，额外部分未核定。`
+            : denied ? (res.errorMessage || '无法核实岗位') + '。' + unverified + (res.errorCode === 'WAGE_BUSY' ? '请查 life_work 的 wage_status。' : '')
+            : live.reason || data.reason ? (live.reason || data.reason) + '，本班未核定，已结束。'
+            : data.status === 'cancelled' ? '总服本班已取消，释放该班名额，不增加额度。'
+            : '总服按收到时刻判定早退或地点不符，开班日名额仍占用，不增加额度。';
+        }
+        this.bankChanged();
+        whale.wageNotice = { owner: hubUrl + '|' + petId, text, localId: live.localId };
+        return this.saveDeliveredState() ? text : waiting;
+      }
+      return waiting;
+    } finally {
+      this.wageFlights.delete(key);
+    }
+  }
+
+  private async reconcileWages() {
+    const auth = this.hubAuth;
+    if (!auth || !this.state.whale?.wages?.length) return;
+    const pending = this.state.whale.wages.filter(p => p.hubUrl === auth.hubUrl && p.petId === auth.petId
+      && (p.stage !== 'open' || !p.netCents));
+    for (const p of pending.slice(0,3)) await this.syncWage(p);
+  }
+
+  private pendingPurchaseText() {
+    const order = this.pendingBank();
+    return order?.body.direction === 'to_whale'
+      ? `预扣 ¥${order.body.amount} 待核。查账不解除，同参购汇重试只查原键，查无会封存原单并退回预扣。` : '';
+  }
+
+  private wageSummary(info: BankInfo) {
+    const petId = this.currentAuthPetId();
+    const owner = this.activeHubUrl() + '|' + petId;
+    const whale = this.state.whale;
+    const pending = whale?.wages?.find(p => p.hubUrl + '|' + p.petId === owner && (!p.netCents || p.stage !== 'open'));
+    const last = whale?.wageNotice;
+    const order = this.pendingBank();
+    const summary = buyingPower(info, this.state.money.ownCash ?? 0, petId, !!order).text;
+    const retry = whale?.changedQuotes?.find(q => q.owner === owner);
+    const held = this.pendingPurchaseText() || (retry ? this.pricePrompt(retry.amount) : '');
+    const at = Date.parse(info.barometer.updatedAt ?? '');
+    const snapshot = this.bankWriting || this.bankInfoCached || (Number.isFinite(at) && dayOf(new Date(at)) !== dayOf(this.now()));
+    if (!snapshot) this.shownBank = info;
+    return (snapshot ? '缓存已过期，当前实际可兑待重查。' + summary.replace('今日剩余','上次剩余').replace('实际可兑','当时可兑') : summary)
+      + held + (pending?.stage === 'finish' ? this.wageHere(pending)
+        : pending ? '有班次待核，请查 life_work 的 wage_status。'
+        : !snapshot && info.wageSlot?.petId === petId && info.wageSlot?.status === 'working'
+          ? this.wageHere(whale?.wages?.find(p => p.hubUrl + '|' + p.petId === owner && p.key === info.wageSlot?.key))
+            + '总服未结跨日仍占名额，请查 life_work 的 wage_status。'
+        : last?.owner === owner ? last.text : '');
+  }
+
   private bankStatus(): BankStatus {
     const b = this.bankInfo?.barometer;
     return {
       ...(this.bankInfoFetchedAt ? { fetchedAt: this.bankInfoFetchedAt } : {}),
       ...(this.bankInfoLastAttemptAt ? { lastAttemptAt: this.bankInfoLastAttemptAt } : {}),
       ...(b?.updatedAt ? { updatedAt: b.updatedAt } : {}),
-      cached: this.bankInfoCached,
+      cached: this.bankInfoCached || this.bankWriting,
       ...(this.bankInfoLastError ? { error: this.bankInfoLastError } : {}),
     };
   }
@@ -18377,10 +18849,13 @@ export class LifeWorld implements World {
     const epoch = this.remodelEpoch;
     const bankRead = ++this.bankReadSeq;
     const prevInfo = this.bankInfo;
+    const owner = this.bankOwner();
     this.bankInfoLastAttemptAt = this.now().toISOString();
     const bank = await hubRequest<BankInfo>(url, '/v1/whale-bank/info', { token, timeoutMs: 4000 });
     if (generation !== this.stateGeneration || url !== this.activeHubUrl() || epoch !== this.remodelEpoch) return;
-    if ((this.state.whale?.shopRemodel && bankRead !== this.bankReadSeq) || (afterRemodel && !afterRemodel())) return;
+    if (bankRead !== this.bankReadSeq || !owner || owner !== this.bankOwner() || this.hubAuth?.token !== token
+        || (bank.data?.wagePetId && bank.data.wagePetId !== this.hubAuth.petId)
+        || (afterRemodel && !afterRemodel())) return;
     const currency = bank.ok && validBank(bank.data) ? 'whale'
       : bank.status === 404 && bank.errorCode === 'NOT_FOUND' ? 'legacy' : undefined;
     // 转行后的附带查账不负责切换结算币种。失败时不复活已作废的旧余额。
@@ -18452,6 +18927,82 @@ export class LifeWorld implements World {
     return { name, description: def.description, parameters: def.parameters, tags: def.tags } as Omit<ToolDef, 'handler'>;
   }
 
+  private holdPrice(owner: string, amount: number) {
+    const w = this.state.whale ??= {};
+    if (!w.changedQuotes?.some(q => q.owner === owner && q.amount === amount)) {
+      (w.changedQuotes ??= []).push({ owner, amount });
+    }
+  }
+
+  private pricePrompt(amount: number) {
+    const quote = buyQuote(this.bankInfo, amount);
+    if (!quote || this.bankInfoCached) return '购汇报价已变化，先查最新牌价，另行确认后再新购。';
+    return '购汇净额已变化。' + quote.text + `请另行确认新购才传 accept_net=${quote.net/100}。`;
+  }
+
+  private async settlePurchase(url: string, auth: HubAuthRecord, generation: number, key: string,
+    amount: number, recover: boolean, now: Date, minNetCents?: number) {
+    const owner = url + '|' + auth.petId;
+    const live = () => this.currentShopReader(generation,url,auth.petId) && this.currentAuthPetId() === auth.petId
+      && auth.token === this.hubAuth?.token && !this.stateCleared && this.state.whale?.pending?.key === key && this.state.whale.pending.owner === owner
+      && this.state.whale.pending.body.amount === amount && this.state.whale.pending.body.direction === 'to_whale';
+    const pending = { text: '总服回执未确认，保留预扣与原键。查账不解除。同参购汇重试只查原键，不重复扣款，查无会封存原单并退回预扣。' };
+    const send = (resolveOnly: boolean) => hubRequest(url, '/v1/whale-bank/exchange', {
+      token: auth.token, headers: { 'Idempotency-Key': key }, strictEnvelope: true, redirect: 'error',
+      body: { direction: 'to_whale', amount, account: 'ownCash', wagePetId: auth.petId,
+        ...(resolveOnly ? { resolveOnly: true } : { minNetCents }) },
+    });
+    let res = await send(recover);
+    if (!live()) return pending;
+    // 即使是明确的业务拒绝，也要等同一原键已封存才能释放预扣。超时、5xx、错单、身份变化均不退款。
+    if (!recover && !res.ok && ['WAGE_LIMIT','BUY_DISABLED','EXCHANGE_BELOW_MIN','DAILY_EXCHANGE_LIMIT','WAGE_PRICE_CHANGED'].includes(res.errorCode ?? '')) {
+      res = await send(true);
+      recover = true;
+    }
+    if (!live() || !res.ok || !res.data) return pending;
+    const d = res.data;
+    const status = purchaseReceipt(d,auth.petId,key,amount);
+    if (status === 'unknown' || (status === 'rejected' && !recover)) return pending;
+    const before = structuredClone(this.state);
+    const whale = this.state.whale!;
+    try {
+      if (status === 'rejected') {
+        if (d.reason === 'WAGE_PRICE_CHANGED') this.holdPrice(owner,amount);
+        creditWallet(this.state, amount, 'own');
+        this.refundAutonomousOp('exchange:' + key);
+      } else {
+        whale.changedQuotes = whale.changedQuotes?.filter(q => q.owner !== owner || q.amount !== amount);
+        const entry = normLedgerRecordV2({
+          bankOwner: owner, id: 'whale-' + key, ts: now.toISOString(), kind: 'expense', source: 'life_whale_exchange', payee: '鲸联储',
+          note: '购汇', amount, account: 'own', ownDelta: -amount, allowanceDelta: 0,
+          ownAfter: this.state.money.ownCash, allowanceAfter: this.state.money.allowanceCash,
+        });
+        if (!entry || !enqueuePendingWhaleLedger(whale, {
+          bankOwner: owner, id: 'whale-bank-ex-in-' + key, ts: now.toISOString(), kind: 'income', amount: d.whaleReceived,
+          source: 'bank_exchange_in', taxOrFee: d.feeWhale, balanceAfter: d.balance, note: `购汇入账 ${d.whaleReceived} 鲸`,
+        })) throw new Error('购汇流水待核');
+        (this.state.pendingCashLedger ??= []).push(entry);
+      }
+      delete whale.pending;
+      this.persistState(this.state);
+    } catch {
+      this.state = before;
+      return pending;
+    }
+    this.windowRevision++;
+    this.bankInfoCached = true;
+    this.flushPendingCashLedger();
+    this.flushPendingWhaleLedger();
+    this.emitLifeBroadcast(now);
+    if (status === 'rejected') {
+      if (d.reason === 'WAGE_PRICE_CHANGED') return { text: '原键已封存，自有资金预扣已退回。', changed: true };
+      const reasons: Record<string,string> = { WAGE_LIMIT:'已核额度不足', BUY_DISABLED:'总服暂停购汇',
+        DAILY_EXCHANGE_LIMIT:'今日额度不足', EXCHANGE_BELOW_MIN:'低于最低兑换额', NOT_PURCHASED:'原单未成交' };
+      return { text: (reasons[d.reason] ?? '总服拒绝购汇') + '，原键已封存，自有资金预扣已退回。' };
+    }
+    return { ...d, text: `自有资金支出 ¥${amount}，购入 ${d.whaleReceived} 鲸。原单牌价 1 元兑 ${d.exchangeRateBps/10000} 鲸，购汇费 ${d.buyFeeBps/100}%（${d.feeWhale} 鲸）。回执时余额 ${d.balance} 鲸，最新额度请查鲸联储。` };
+  }
+
   private bankTool(name: 'life_whale_bank_info' | 'life_whale_exchange' | 'life_whale_deposit'): ToolDef {
     return {
       ...this.marketDefinition(name),
@@ -18472,8 +19023,12 @@ export class LifeWorld implements World {
           return Boolean(live) && live !== bankIntentPetId;
         };
         await this.settleBeforeTool(now);
+        const hadIdentity = !!this.hubAuth;
         const auth = await this.ensureHubReady(generation);
-        if (!auth || stale()) return { text: '总服身份未就绪。' };
+        if (!hadIdentity && auth && !stale()) await this.reconcileWages();
+        if (!auth || stale() || this.bankOwner() !== url + '|' + auth.petId || this.hubAuth?.token !== auth.token) {
+          return { text: '总服身份未就绪。' };
+        }
         if (isBankWrite) {
           if (!bankIntentPetId) bankIntentPetId = auth.petId;
           else if (bankIdentityChanged(auth.petId)) return { text: '总服身份已变化，本次未发起鲸联储业务。' };
@@ -18483,9 +19038,10 @@ export class LifeWorld implements World {
           const bankRead = ++this.bankReadSeq;
           this.bankInfoLastAttemptAt = this.now().toISOString();
           const res = await hubRequest<BankInfo>(url, `/v1/whale-bank/info?includeDeposits=${args.includeDeposits === false ? 0 : 1}`, { token: auth.token });
-          if (stale() || epoch !== this.remodelEpoch || (this.state.whale?.shopRemodel && bankRead !== this.bankReadSeq)
-            || !this.currentShopReader(generation, url, auth.petId)) {
-            return { text: '店况或身份已变更，本次旧查账结果已作废，请重新查账。' };
+          if (stale() || epoch !== this.remodelEpoch || bankRead !== this.bankReadSeq
+            || this.bankOwner() !== url + '|' + auth.petId || auth.token !== this.hubAuth?.token
+            || (res.data?.wagePetId && res.data.wagePetId !== auth.petId)) {
+            return { text: '店况、身份或请求顺序已变更，本次旧查账结果已作废，请重新查账。' };
           }
           if (!res.ok || !validBank(res.data)) {
             const legacy = res.status === 404 && res.errorCode === 'NOT_FOUND';
@@ -18504,22 +19060,23 @@ export class LifeWorld implements World {
             } else {
               this.bankInfoCached = false;
             }
-            return { text: res.errorMessage || res.errorCode || '暂时查不到鲸联储。' };
+            return { text: (res.errorMessage || res.errorCode || '暂时查不到鲸联储。') + this.pendingPurchaseText() };
           }
           this.marketCurrency = 'whale';
           const info = this.bankInfo = res.data;
           this.bankInfoFetchedAt = res.data.barometer?.updatedAt || this.now().toISOString();
           this.bankInfoLastError = '';
-          this.bankInfoCached = false;
+          this.bankInfoCached = this.bankWriting;
           const held = (info.deposits ?? []).filter(d => d.status === 'active');
           const details = held.map(d => `${d.id} 本金 ${d.principal} 鲸，${d.maturesAt} 到期，利息 ${d.expectedInterest} 鲸`);
-          const recentWhale = readWhaleLedger(this.opts.dataDir, 5);
+          const recentWhale = readWhaleLedger(this.opts.dataDir, 5, this.bankOwner());
           const recentLines = recentWhale.length
             ? recentWhale.map(r => `${r.kind === 'income' ? '+' : '-'}${r.amount} 鲸 · ${r.note || r.source}`)
             : ['暂无鲸联券流水。'];
           return { text: [
             `余额 ${info.balance} 鲸，今日购汇 ${info.todayBuyUsed}/${info.todayBuyLimit} 鲸，结汇 ${info.todaySellUsed}/${info.todaySellLimit} 鲸。`,
             dailyBulletin(info.barometer, this.bankStatus()),
+            this.wageSummary(info),
             ...(args.includeDeposits === false ? [] : [details.join('；') || '暂无在存定期。']),
             `最近鲸联券流水：${recentLines.join('；')}`,
           ].join('\n'), ...info, recentWhaleLedger: recentWhale };
@@ -18527,8 +19084,13 @@ export class LifeWorld implements World {
         if (isAsleep(this.state, now)) return { text: '正在安睡，醒来后再办理。' };
         if (this.bankWriting) return { text: '上一笔鲸联储业务还在处理。' };
         this.bankWriting = true;
+        let needInvalidate = false;
         try {
-          const currency = await this.checkMarket(url, auth.token, generation);
+          this.selectBankOrder();
+          const displayed = this.shownBank ?? this.bankInfo;
+          const recovering = name === 'life_whale_exchange' && args.direction === 'to_whale'
+            && this.state.whale?.pending?.body.direction === 'to_whale';
+          const currency = recovering ? 'whale' : await this.checkMarket(url, auth.token, generation);
           if (stale() || bankIdentityChanged(auth.petId) || currency !== 'whale') {
             if (stale() || bankIdentityChanged(auth.petId)) return { text: '当前总服地址或活动身份已变化，本次未发起鲸联储业务。' };
             return { text: currency === 'legacy' ? '当前总服使用元结算，尚未启用鲸联储。' : '暂时无法确认鲸联储状态，未发起新业务。' };
@@ -18550,18 +19112,29 @@ export class LifeWorld implements World {
           const path = exchange ? '/v1/whale-bank/exchange' : '/v1/whale-bank/deposits';
           const ledger = this.state.whale ??= {};
           // 四类银行写入（购汇/结汇/开存/支取）都必须在首次请求前持久化非空幂等键，重载重试沿用原键。
-          const exchangeKeyForOp = ledger.pending ? ledger.pending.key : randomUUID();
+          const exchangeKeyForOp = ledger.pending ? ledger.pending.key : (buy ? 'wage2-' : '') + randomUUID();
           const exchangeOpKey = buy ? `exchange:${exchangeKeyForOp}` : '';
           let exchangeIdleAuth: { dateKey: string; amountCents: number } | null = null;
+          const owner = `${url}|${auth.petId}`;
+          const quote = buy ? buyQuote(this.bankInfo,amount) : undefined;
           if (buy && !ledger.pending) {
+            const blocked = checkBuy(this.bankInfo, this.state.money.ownCash ?? 0, auth.petId, amount);
+            if (blocked || !quote) return { text: blocked || '总服报价待核，未购汇。' };
+            const prior = buyQuote(displayed, amount);
+            const changed = ledger.changedQuotes?.some(q => q.owner === owner && q.amount === amount);
+            if ((changed || (prior && prior.net > quote.net) || args.accept_net !== undefined)
+                && args.accept_net !== quote.net/100) {
+              this.holdPrice(owner,amount);
+              this.saveDeliveredState();
+              return { text: '未提交，未扣款。' + this.pricePrompt(amount) };
+            }
             const re = this.recheckSpendSource(intentSource!, amount, 'whale_exchange');
             if (!re.ok) return { text: re.reason };
             if (re.idle) exchangeIdleAuth = { dateKey: re.dateKey, amountCents: re.amountCents };
           }
-          const owner = `${url}|${auth.petId}`;
           if (ledger.pending && (ledger.pending.owner !== owner || ledger.pending.path !== path
             || JSON.stringify(ledger.pending.body) !== JSON.stringify(body))) {
-            return { text: `上一笔业务尚未确认，请先按原参数重试：${JSON.stringify(ledger.pending.body)}。` };
+            return { text: this.pendingPurchaseText() || `上一笔业务尚未确认，请先按原参数重试：${JSON.stringify(ledger.pending.body)}。` };
           }
           if (!ledger.pending) {
             const before = { ...this.state.money };
@@ -18585,15 +19158,28 @@ export class LifeWorld implements World {
             return { text: '上一笔旧开发档银行请求缺少幂等键，已保留待核对，不会用新键重试或清除。' };
           }
           const key = ledger.pending.key;
+          needInvalidate = true;
+          this.bankChanged();
+          if (buy) {
+            const result = await this.settlePurchase(url, auth, generation, key, amount, recovering, now, quote?.net);
+            const current = () => !stale() && this.bankOwner() === owner && this.hubAuth?.token === auth.token;
+            if (!current()) return { text: '档案或身份已变更，请回原身份核对。' };
+            // 原回执余额可能已经变化，完成原单后重读整张快照，复核在途身份。
+            if (!this.pendingBank()) {
+              this.bankChanged();
+              await this.checkMarket(url,auth.token,generation).catch(() => undefined);
+              if (!current()) return { text: '身份已变更，请重新查账。' };
+              needInvalidate = false;
+              if ('changed' in result && result.changed) return { text: result.text + this.pricePrompt(amount) };
+            }
+            return result;
+          }
           const res = await hubRequest(url, path, { token: auth.token, body, headers: { 'Idempotency-Key': key } });
-          if (stale()) return { text: '档案或总服已切换，旧回执未写入。' };
+          if (stale() || auth.token !== this.hubAuth?.token || this.bankOwner() !== owner
+            || this.pendingBank()?.key !== key) return { text: '档案或总服已切换，旧回执未写入。' };
           if (!res.ok || !res.data) {
             if (isUncertainHubFailure(res)) {
               return { text: '总服回执未确认，已保留请求，请按原参数重试，不会重复扣款。' };
-            }
-            if (buy) {
-              creditWallet(this.state, amount, 'own');
-              this.refundAutonomousOp(exchangeOpKey);
             }
             delete ledger.pending;
             this.saveDeliveredState();
@@ -18601,23 +19187,23 @@ export class LifeWorld implements World {
           }
           const data = res.data;
           if (exchange) {
-            const delta = buy ? -amount : data.netOwnCash;
-            if (!buy) creditWallet(this.state, delta, 'own');
+            const delta = data.netOwnCash;
+            creditWallet(this.state, delta, 'own');
             appendLedgerV2(this.opts.dataDir, {
-              id: `whale-${key}`, ts: now.toISOString(), kind: buy ? 'expense' : 'income',
-              source: name, payee: '鲸联储', note: buy ? '购汇' : '结汇到账', amount: Math.abs(delta),
+              bankOwner: owner, id: `whale-${key}`, ts: now.toISOString(), kind: 'income',
+              source: name, payee: '鲸联储', note: '结汇到账', amount: Math.abs(delta),
               account: 'own', ownDelta: delta, allowanceDelta: 0, ownAfter: this.state.money.ownCash,
               allowanceAfter: this.state.money.allowanceCash,
             });
-            const whaleDelta = buy ? Number(data.whaleReceived) : Number(data.whaleSold);
+            const whaleDelta = Number(data.whaleSold);
             this.recordWhaleLedger({
-              id: `whale-bank-ex-${buy ? 'in' : 'out'}-${key}`,
-              ts: now.toISOString(), kind: buy ? 'income' : 'expense',
+              id: `whale-bank-ex-out-${key}`,
+              ts: now.toISOString(), kind: 'expense',
               amount: Number.isFinite(whaleDelta) && whaleDelta > 0 ? whaleDelta : amount,
-              source: buy ? 'bank_exchange_in' : 'bank_exchange_out',
-              taxOrFee: buy ? undefined : Number(data.feeWhale),
+              source: 'bank_exchange_out',
+              taxOrFee: Number(data.feeWhale),
               balanceAfter: data.balance,
-              note: buy ? `购汇入账 ${data.whaleReceived} 鲸` : `结汇卖出 ${data.whaleSold} 鲸`,
+              note: `结汇卖出 ${data.whaleSold} 鲸`,
             });
           } else if (!withdraw) {
             // 开定期：按存单号记一笔鲸联券流出（锁仓）。
@@ -18644,12 +19230,13 @@ export class LifeWorld implements World {
           this.saveDeliveredState();
           this.emitLifeBroadcast(now);
           const result = exchange
-            ? (buy ? `自有资金支出 ¥${data.ownPaid}，购入 ${data.whaleReceived} 鲸`
-              : `结汇 ${data.whaleSold} 鲸，手续费 ${data.feeWhale} 鲸，自有资金到账 ¥${data.netOwnCash}`)
+            ? `结汇 ${data.whaleSold} 鲸，手续费 ${data.feeWhale} 鲸，自有资金到账 ¥${data.netOwnCash}`
             : (withdraw ? `${data.early ? '提前支取，无息' : '已到期'}，本息 ${data.totalReturned} 鲸`
               : `已存入 ${data.deposit.principal} 鲸，存单 ${data.deposit.id}，${data.deposit.maturesAt} 到期`);
           return { text: `${result}，余额 ${data.balance} 鲸。`, ...data };
         } finally {
+          if (needInvalidate && !stale() && this.bankOwner() === url + '|' + auth.petId
+              && this.hubAuth?.token === auth.token) this.bankChanged();
           this.bankWriting = false;
         }
       },
@@ -20654,7 +21241,7 @@ export class LifeWorld implements World {
         localShop.lastTypeChangedAtMs = Math.max(localShop.lastTypeChangedAtMs ?? 0, pending.startedAtMs);
       }
       // 退货、清待办、待记流水一次落盘。按原请求号幂等刷账。
-      enqueuePendingWhaleLedger(shopLedger, {
+      enqueuePendingWhaleLedger(shopLedger, { bankOwner: this.bankOwner(),
         id: pending.key,
         ts: new Date(pending.startedAtMs).toISOString(),
         kind: 'expense',
@@ -21168,7 +21755,7 @@ export class LifeWorld implements World {
       const p = draft.pendingAdPosts?.find(x=>x.clientRequestId === pending.clientRequestId);
       if (!p || p.petId !== this.hubAuth?.petId || p.hubUrl !== this.activeHubUrl() || !p.mayorQuote || !mayorReceiptMatches(p.mayorQuote,ad)
         || p.townId !== q.townId || p.targetKind !== q.targetKind || p.targetId !== q.targetId || p.frozenOwnCash > 0 || p.currency !== 'whale') return {ok:false};
-      if (q.paidAmount > 0) enqueuePendingWhaleLedger(draft.whale ??= {},{
+      if (q.paidAmount > 0) enqueuePendingWhaleLedger(draft.whale ??= {},{ bankOwner: this.bankOwner(),
         id:'whale-street-ad-'+ad.id,ts:now.toISOString(),kind:'expense',amount:q.paidAmount,source:'street_ad_fee',
         tier:p.tier,townId:q.townId,adId:ad.id,itemName:ad.itemName,
         ...(typeof ad.whaleBalance === 'number' && Number.isFinite(ad.whaleBalance) ? {balanceAfter:ad.whaleBalance} : {}),
@@ -22376,7 +22963,7 @@ export class LifeWorld implements World {
       if (localShop && !existing && ['main_meal','drink'].includes(r.itemKind)) {
         venueNote = this.mayorEncounter(r.isRegular ? 'regular' : 'meal',draft);
       }
-      enqueuePendingWhaleLedger(ledger, {
+      enqueuePendingWhaleLedger(ledger, { bankOwner: this.bankOwner(),
         id: `whale-shop-buy-${r.orderId}`,
         ts: now.toISOString(),
         kind: 'expense',
@@ -23408,7 +23995,7 @@ export class LifeWorld implements World {
                   hubBalance = order.buyerWhaleBalance;
                   const line = `[鱼市街] 在「${hubSeller}」摊位花了 ${hubPrice} 鲸联券买了${OUTPUT_QUALITY_META[hubQuality].label}「${hubItem}」。`;
                   addDiaryLine(ledger, now, this.inJourneyTrip(jHub), line);
-                  enqueuePendingWhaleLedger(ledger, {
+                  enqueuePendingWhaleLedger(ledger, { bankOwner: this.bankOwner(),
                     id: `whale-buy-${hubOrderId ?? pending.key}`,
                     ts: now.toISOString(),
                     kind: 'expense',
@@ -27137,7 +27724,7 @@ export class LifeWorld implements World {
     }
     const digest = this.recentLedgerDigest(now);
     if (digest) parts.push(`最近流水：${digest}`);
-    if (this.bankInfo) parts.push(`家庭账本只计元，鲸联券另账（最近余额 ${this.bankInfo.balance} 鲸）。`);
+    if (this.bankInfo) parts.push(`家庭账本只计元，鲸联券另账（最近余额 ${this.bankInfo.balance} 鲸）。` + this.wageSummary(this.bankInfo));
     else if (this.needsRemodelBankRefresh()) parts.push('小店转行后的鲸余额待刷新，请到鲸联储查账。');
     const nextFest = getUpcomingFestivals(hm.dateKey, 1)[0];
     if (nextFest && nextFest.daysLeft <= 14) {
@@ -27257,7 +27844,7 @@ export class LifeWorld implements World {
 
   private recentLedgerDigest(now: Date): string {
     const today = localDateKey(now);
-    const rows = readLedger(this.opts.dataDir, 8);
+    const rows = readLedger(this.opts.dataDir, 8, this.bankOwner());
     if (!rows.length) return '';
     return rows.slice(0, 5).map((e) => {
       const d = localDateKey(new Date(e.ts));
@@ -27298,7 +27885,7 @@ export class LifeWorld implements World {
         if (!body) return { text: '日记正文是空的，写点今天发生的事再存吧。' };
         const key = String(args?.dateKey ?? '').trim().slice(0, 10) || herLocalMoment(j, now).dateKey;
         const w = this.currentWeather(now, j);
-        const todayRows = readLedger(this.opts.dataDir, 20)
+        const todayRows = readLedger(this.opts.dataDir, 20, this.bankOwner())
           .filter((e) => localDateKey(new Date(e.ts)) === key);
         const inc = todayRows.filter((e) => e.kind === 'income').reduce((a, b) => a + b.amount, 0);
         const exp = todayRows.filter((e) => e.kind === 'expense').reduce((a, b) => a + b.amount, 0);
@@ -27879,7 +28466,7 @@ export class LifeWorld implements World {
         const account = (args?.account === 'own' || args?.account === 'allowance') ? args.account : 'all';
         const category = typeof args?.category === 'string' && args.category.trim() ? args.category.trim() : undefined;
         const limit = Math.max(1, Math.min(50, Math.round(Number(args?.limit ?? 15) || 15)));
-        const records = readLedgerV2(this.opts.dataDir, 400);
+        const records = readLedgerV2(this.opts.dataDir, 400, this.bankOwner());
         const res = summarizeLedger(records, {
           range,
           account,
@@ -28269,7 +28856,12 @@ export class LifeWorld implements World {
             if (job.payKey && job.expectedNet != null) this.notePay(job.payKey,job.expectedNet);
           }
           const guide = '考场标签拆成 major 和 level，例如 life_career(action="exam",major="craft",level="junior")。工单用 action="start_shift",major,shiftId；购装用 action="equip_tools",major,tools=["工具编号"]。填完整保留清单，会替换该专业原装备，[] 卸下，单传桥接架仅购买。兼职用 action="part_time",offerId。';
-          return { text: guide + '\n' + board.text, recommendedActions: board.recommendedActions };
+          const key = 'shift:' + args.major + ':' + args.shiftId;
+          const candidate = this.isHubMode() && typeof args.shiftId === 'string'
+            && board.groups.some(g => g.jobs.some(j => j.payKey === key));
+          const wage = candidate ? await this.wagePreview(args.shiftId)
+            : this.isHubMode() ? '工单列本地工资，传 major、shiftId 可预查可接班次的购汇额度。' : '';
+          return { text: guide + (wage ? '\n' + wage : '') + '\n' + board.text, recommendedActions: board.recommendedActions };
         }
         const str = (v: unknown): string => String(v ?? '').trim();
         const major = str(args?.major);
@@ -28306,6 +28898,7 @@ export class LifeWorld implements World {
         const dueId = dueAt != null && dueAt <= now.getTime() ? shiftIdAtStart : undefined;
         if (shiftIdAtStart && this.endingShifts.has(shiftIdAtStart)) return invalid('该工单正在结算。');
         if (shiftIdAtStart) this.endingShifts.add(shiftIdAtStart);
+        let proof: WageProof | undefined;
         const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
           if (priced && !priced()) return { ok:false, errorCode:'TOWN_UNPRICED', reason:UNPRICED_SHIFT, text:UNPRICED_SHIFT, ledger:[] as CareerLedger[] };
           const opts = { ...this.careerOptions(), rng: this.opts.rnd };
@@ -28370,11 +28963,25 @@ export class LifeWorld implements World {
               ?.some((e) => e && e.kind === 'income' && e.purpose === 'career_material_refund' && Number(e.amount) > 0);
             if (refunded) refundCuriositySpendOp(draft as unknown as CuriositySpendStateSlice, shiftOpKeyBefore);
           }
+          if (res.ok && action === 'start_shift' && draft.dlcCareer?.activeShift && this.isStrictlyAtHome(this.journey)) {
+            proof = this.stageWage(draft, shiftId, draft.dlcCareer.activeShift.shiftInstanceId);
+          }
+          if (res.ok && action === 'end_shift' && mode === 'cancel' && phaseAtStart === 'working' && shiftIdAtStart) {
+            this.closeWage(draft, shiftIdAtStart);
+          }
           const ledger = res.ledger as CareerLedger[] | undefined;
           if (res.ok) for (const entry of ledger ?? []) this.queueCareerLedger(draft, entry, now);
           return { ...res, errorCode: res.ok ? undefined : 'CAREER_REJECTED', text: res.ok ? res.text : res.reason, ledger };
         }).finally(() => { if (shiftIdAtStart) this.endingShifts.delete(shiftIdAtStart); });
         if (out.errorCode === 'SAVE_FAILED') return { ok: false, errorCode: out.errorCode, text: new WorkSaveError().message };
+        if (out.ok && action === 'start_shift') out.text += '\n' + await this.syncWage(proof, true);
+        if (out.ok && (action === 'part_time' || action === 'overtime' || action === 'take_leave')) out.text += '本项购汇额度未核定。';
+        if (out.ok && action === 'end_shift') {
+          await this.reconcileWages();
+          if (mode === 'cancel' && phaseAtStart === 'working' && this.isHubMode()) {
+            out.text = '本地结算。' + out.text + this.wageCancelText(shiftIdAtStart);
+          }
+        }
         if (out.ok) this.pushCareerAcademyDeferred(now);
         const { ledger, paid, name, ...rest } = out;
         const hint = rest.ok || rest.errorCode === 'PAY_CHANGED' ? '' : '用 life_career(action="board") 核对考场 major/level、工单 shiftId、工具编号数组 tools 或兼职 offerId。';
@@ -29864,7 +30471,7 @@ export class LifeWorld implements World {
           if (unfedCount > 0) tags.push(`待喂食${unfedCount}栏`);
           return `养殖场：鸡${rn.usedSlots.chicken}牛${rn.usedSlots.cow}鱼${rn.usedSlots.fish}${tags.length ? `(${tags.join('/')})` : ''}`;
         })()] : []),
-        ...(this.isHubMode() && this.bankInfo ? [`鲸联券 ${this.bankInfo.balance} 鲸`] : []),
+        ...(this.isHubMode() && this.bankInfo ? [`鲸联券 ${this.bankInfo.balance} 鲸（购汇还需已核工资额度，查 life_whale_bank_info）`] : []),
       ].join('　·　'),
       'life.diary': this.diaryLine(j, now),
       'life.library': this.library.summaryLine(),
@@ -30321,7 +30928,7 @@ export class LifeWorld implements World {
           location: join(this.opts.dataDir, 'life-ledger.jsonl'),
           danger: true,
           note: '不可逆删除全部日常生活与打工收支流水明细。',
-          stat: () => `${readLedger(this.opts.dataDir, 1000).length} 条`,
+          stat: () => `${readLedger(this.opts.dataDir, 1000, this.bankOwner()).length} 条`,
           clear: () => {
             const fp = join(this.opts.dataDir, 'life-ledger.jsonl');
             if (existsSync(fp)) unlinkSync(fp);
@@ -31861,7 +32468,7 @@ export class LifeWorld implements World {
       const diaryListPayload = () => {
         const snap = this.panelSnapshot(now);
         const today = localDateKey(now);
-        const allLedger = readLedger(this.opts.dataDir, 200);
+        const allLedger = readLedger(this.opts.dataDir, 200, this.bankOwner());
         const todayLedger = allLedger.filter((e) => localDateKey(new Date(e.ts)) === today);
         const todayTellable = [...this.state.tellable]
           .filter((t) => localDateKey(new Date(t.at)) === today)
@@ -31977,7 +32584,7 @@ export class LifeWorld implements World {
     if (panelNorm === 'day') {
       if (method === 'snapshot' || method === 'list' || method === '') {
         const today = localDateKey(now);
-        const allLedger = readLedger(this.opts.dataDir, 80);
+        const allLedger = readLedger(this.opts.dataDir, 80, this.bankOwner());
         const todayLedger = allLedger.filter((e) => localDateKey(new Date(e.ts)) === today);
         const todayTellable = [...this.state.tellable]
           .filter((t) => localDateKey(new Date(t.at)) === today)
@@ -33593,7 +34200,7 @@ export class LifeWorld implements World {
       },
     });
     const noticeBoard = normNoticeBoard([...mayor.boardNotices,...normNoticeBoard(s.noticeBoard,now.getTime())], 0);
-    const ledgerRecords = readLedgerV2(this.opts.dataDir, 200);
+    const ledgerRecords = readLedgerV2(this.opts.dataDir, 200, this.bankOwner());
     const ledgerView = buildLedgerView(
       this.state,
       ledgerRecords,
@@ -33601,7 +34208,7 @@ export class LifeWorld implements World {
       j.installed ? (j.tripId || j.cityId || j.cityName) : undefined,
     );
     // 鲸联券独立流水视图（与元账分账），供面板切换与抽屉明细。
-    const whaleLedgerView = summarizeWhaleLedger(readWhaleLedger(this.opts.dataDir, 200), {
+    const whaleLedgerView = summarizeWhaleLedger(readWhaleLedger(this.opts.dataDir, 200, this.bankOwner()), {
       range: '30d', limit: 50, nowMs: now.getTime(),
     });
     const homeBonuses = computeHomePassiveBonuses(s.homeDecor, workshop.furniture, { atHome: strictHomePanel });
@@ -33872,7 +34479,7 @@ export class LifeWorld implements World {
         tellable: s.unsaid,
         gifts: s.gifts,
         weather: s.weather,
-        ledger: readLedger(this.opts.dataDir, 30),
+        ledger: readLedger(this.opts.dataDir, 30, this.bankOwner()),
         pending: s.pending.map((x) => ({
           id: x.id,
           what: x.what,
@@ -34098,7 +34705,7 @@ export class LifeWorld implements World {
           modSlotCards: (() => {
             const cards: any[] = [];
             if (mayor.card) cards.push(mayor.card);
-            if (this.isHubMode() && this.bankInfo) cards.push(barometerCard(this.bankInfo, this.town.name, this.bankStatus()));
+            if (this.isHubMode() && this.bankInfo) cards.push(barometerCard(this.bankInfo, this.town.name, this.bankStatus(), this.wageSummary(this.bankInfo)));
             const petCard = this.companionPetSlotCard(now);
             if (petCard) cards.push(petCard);
             const hobbyCard = this.hobbyOverviewSlotCard(now);

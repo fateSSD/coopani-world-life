@@ -152,7 +152,8 @@ function setupBuyWorld(t, tmp, stateRef) {
     store: {},
     drainPendingEvents: async () => [],
   };
-  world.ensureHubReady = async () => ({ petId: 'pet_buyer', displayName: '买家鱼', token: 'tok-buyer' });
+  world.hubAuth = { schema: 1, hubUrl: world.activeHubUrl(), petId: 'pet_buyer', displayName: '买家鱼',
+    token: 'tok-buyer', updatedAt: NOW.toISOString() };
   return world;
 }
 

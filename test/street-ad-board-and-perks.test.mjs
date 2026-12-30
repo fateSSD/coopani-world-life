@@ -631,6 +631,7 @@ test('单 29：三档统一鲸联券投放——不冻结/不扣 ownCash、不�
   const dir = mkdtempSync(join(tmpdir(), 'life-ads-allwhale-'));
   t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
   const w = makeWorld(t, hub, { dir });
+  assert.equal((await w.world.ensureHubReady(w.world.stateGeneration))?.petId, hub.petId);
   w.world.bankInfo = { balance: 100, deposits: [], barometer: {} };
   Object.assign(w.world.state.money, { ownCash: 200, cash: 200, allowanceCash: 0, walletVersion: 2, spent: 5 });
   const ledger = () => readWhaleLedger(dir);
@@ -702,6 +703,7 @@ test('单 29：超时/网络不确定保留鲸联券幂等键与零冻结，重�
   t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
   const w1 = makeWorld(t, hub, { dir });
   Object.assign(w1.world.state.money, { ownCash: 50, cash: 50, allowanceCash: 0, walletVersion: 2, spent: 7 });
+  assert.equal((await w1.world.ensureHubReady(w1.world.stateGeneration))?.petId, hub.petId);
   w1.world.bankInfo = { balance: 100, deposits: [], barometer: {} };
   // 服务端实际已落单，但客户端断网
   hub.postOverride = (body) => {
@@ -961,6 +963,7 @@ test('R1：Hub 模式按权威目标定价（三档统一鲸联券），拒绝�
   const dir = mkdtempSync(join(tmpdir(), 'life-ads-r1-'));
   t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
   const w = makeWorld(t, hub, { dir });
+  assert.equal((await w.world.ensureHubReady(w.world.stateGeneration))?.petId, hub.petId);
   w.world.bankInfo = { balance: 200, deposits: [], barometer: {} };
   Object.assign(w.world.state.money, { ownCash: 22, cash: 22, allowanceCash: 0, walletVersion: 2 });
   // 自报低价低库存想压低费用 -> 与 Hub 权威数据不一致，直接拒绝且 0 POST、0 扣款
@@ -1021,6 +1024,7 @@ test('R2：headline_global 成功按鲸分账（不污染 money.spent/ownCash，
   t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
   const w = makeWorld(t, hub, { dir });
   Object.assign(w.world.state.money, { ownCash: 50, cash: 50, allowanceCash: 0, walletVersion: 2, spent: 12 });
+  assert.equal((await w.world.ensureHubReady(w.world.stateGeneration))?.petId, hub.petId);
   w.world.bankInfo = {
     balance: 100, todayBuyUsed: 0, todayBuyLimit: 86, todaySellUsed: 0, todaySellLimit: 120, deposits: [],
     barometer: {

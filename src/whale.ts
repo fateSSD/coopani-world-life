@@ -3,6 +3,7 @@ import { marketName, marketQuality, OUTPUT_QUALITY_META, type OutputQualityId } 
 import type { UiSlotCardPayload } from './ui-v2.ts';
 import type { HubInboxEvent } from './hub-client.ts';
 import type { MayorQuote } from './mayor.ts';
+import { wageProofs, type WageProof } from './wage.ts';
 import { normWhaleLedgerRecord, type WhaleLedgerRecord } from './ledger.ts';
 
 export interface Barometer {
@@ -48,6 +49,11 @@ export interface BankStatus {
 }
 
 export interface BankInfo {
+  wageSlot?: { petId: string; day: string; status: string; key?: string; jobId?: string; townId?: string; street?: string };
+  wagePetId?: string;
+  wageCents?: number;
+  buyEnabled?: boolean;
+  minExchange?: number;
   balance: number;
   todayBuyUsed: number;
   todayBuyLimit: number;
@@ -175,6 +181,9 @@ export interface PendingShopGigCreate {
 }
 
 export interface WhaleState {
+  wages?: WageProof[];
+  changedQuotes?: { owner: string; amount: number }[];
+  wageNotice?: { owner: string; text: string; localId?: string };
   window?: { day: string; count: number; last: number; misses: number; ignoredToday: number; stallId: string };
   diary?: { day: string; lines: { trip: boolean; text: string }[] };
   weekly?: string;
@@ -182,6 +191,7 @@ export interface WhaleState {
   received?: number;
   // 本地只保留需要重放的请求，任何余额与定存信息均以 Hub 为准。
   pending?: { owner: string; key: string; path: string; body: Record<string, unknown> };
+  otherPending?: NonNullable<WhaleState['pending']>[];
   purchase?: { owner: string; key: string; stallId: string; qty: number; currency?: MarketCurrency;
     shopId?: string; reservedOwn?: number; makerName?: string; quality?: string; mayorQuote?: MayorQuote;
     /** 首次执行前持久绑定的授权事实（来源/原日/在途/可授权上限），跨重启与跨日重试按原凭证交付。 */
@@ -216,6 +226,15 @@ const dayKey = (x: unknown): x is string => str(x) && /^\d{4}-\d{2}-\d{2}$/.test
 export function normWhale(raw: unknown): WhaleState | undefined {
   if (!record(raw)) return undefined;
   const out: WhaleState = {};
+  if (Array.isArray(raw.changedQuotes)) for (const q of raw.changedQuotes) {
+    if (record(q) && str(q.owner) && typeof q.amount === 'number' && Number.isFinite(q.amount) && q.amount >= 10) {
+      (out.changedQuotes ??= []).push({ owner: q.owner, amount: q.amount });
+    }
+  }
+  const wages = wageProofs(raw.wages);
+  if (wages.length) out.wages = wages;
+  const notice = raw.wageNotice;
+  if (record(notice) && str(notice.owner) && str(notice.text)) out.wageNotice = { owner: notice.owner, text: notice.text, localId: str(notice.localId) ? notice.localId : undefined };
   if (nat(raw.received)) out.received = raw.received;
   if (nat(raw.marketGuideAt) && raw.marketGuideAt > 0) out.marketGuideAt = raw.marketGuideAt;
   if (str(raw.weekly) && /^whale_weekly:\d{4}-\d{2}$/.test(raw.weekly)) out.weekly = raw.weekly;
@@ -547,7 +566,7 @@ export function mondayKey(now: Date): string {
   return `whale_weekly:${year}-${String(week).padStart(2, '0')}`;
 }
 
-export function barometerCard(info: BankInfo, town: string, status?: BankStatus): UiSlotCardPayload {
+export function barometerCard(info: BankInfo, town: string, status?: BankStatus, wage?: string): UiSlotCardPayload {
   const b = info.barometer;
   const r = barometerExactRates(b);
   const tier = typeof b.treasuryBelowAlert === 'boolean'
@@ -555,7 +574,8 @@ export function barometerCard(info: BankInfo, town: string, status?: BankStatus)
     : '';
   const updated = b.updatedAt || status?.fetchedAt || '';
   const items: Array<{ label: string; value: string; tone?: 'default' | 'ok' | 'warn' | 'danger' | 'own' | 'allow' }> = [
-    { label: '我的鲸联券', value: `${info.balance} 鲸` },
+    { label: status?.cached && wage ? '鲸联券上次快照' : '我的鲸联券', value: `${info.balance} 鲸` },
+    ...(wage ? [{ label: '工资购汇', value: wage }] : []),
     { label: '配置牌价（鲸联储配置）', value: `1 ¥ = ${r.exchangeRate} 鲸 · 购汇 ${pct(r.buyFeeRate)} · 结汇 ${pct(r.sellFeeRate)}${b.configUpdatedAt ? ` · 配置更新 ${fmtStamp(b.configUpdatedAt)}` : ''}` },
     { label: '默认交易税', value: `${pct(r.marketTaxRate)} · 付费烟火食集符合条件的本城食摊免镇税，中央税照常，以成交结算为准` },
     { label: '配置定存利率', value: rates(b) },
@@ -573,7 +593,8 @@ export function barometerCard(info: BankInfo, town: string, status?: BankStatus)
   return {
     modId: 'life.whale', slot: 'overview_widgets', order: 0, readOnly: true,
     title: '鲸联储晴雨表', badgeText: `全服流通：${b.circulatingSupply} 鲸`,
-    blocks: [{ type: 'kv', items }],
+    // 已发行面板的 kv 标签强制单行，长说明交给原有的可换行 note。
+    blocks: wage ? items.map(it => ({ type: 'note' as const, text: `${it.label}：${it.value}` })) : [{ type: 'kv', items }],
   };
 }
 
