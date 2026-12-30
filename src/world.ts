@@ -309,7 +309,7 @@ import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, default
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
 import { normNoticeBoard, pushNotice } from './notice-board.ts';
 import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, findPublicTown, samePublicTown,
-  confirmsPublicTown, validDirectory, type PublicTown, type Visit, type Heritage } from './heritage.ts';
+  confirmsPublicTown, validDirectory, publicId, type PublicTown, type Visit, type Heritage } from './heritage.ts';
 import { parseExchanges, inDirectory, exchangeView, exchangeDigest, exchangeScene, specialtyMatch, usedSpecialty,
   type Exchanges } from './exchanges.ts';
 import { MAYOR_REFRESH_MS, normMayorFeed, parseBoard, parseRights, journeyHomeIssue, mayorHomeIssue, mayorTime, UNMAPPED_HOME, mayorMessage, mayorView, mayorText, quoteText, encounter, mayorReceiptMatches, mayorRefusal, noteMayorReceipt, closeFirstSign, mergeMayorRights, validMayorQuote, type MayorQuote, type MayorFeed } from './mayor.ts';
@@ -1231,6 +1231,29 @@ class WorkSaveError extends Error {
 }
 
 class CourseSavePending extends Error {}
+
+const UNPRICED_SHIFT = '本城岗位工资暂未核价，未接班、未扣材料，也未占用班次。请恢复联机，在「此刻 → 状态灯说明」点「重读城设定」，再重试接班。';
+
+// 工资只核对本城公开配置，独立于 Journey 地点关联和活动资格。
+function payTown(rows: HubTownSummary[], id: string) {
+  const matches = rows.filter(r => r?.id === id);
+  const row = matches[0];
+  if (matches.length !== 1 || !row?.name || !Number.isSafeInteger(row.metaVersion) || row.metaVersion < 1) return;
+  if (row.townInstanceId === undefined) {
+    // 旧目录无实例号，只供本轮核价，不能靠旧缓存或 304 延续。
+    if (rows.some(r => r?.townInstanceId !== undefined || r?.journeyCityId !== undefined)) return;
+  } else if (!publicId(row.townInstanceId) || rows.some(r => r !== row && r?.townInstanceId === row.townInstanceId) || !row.buffs) return;
+  return row;
+}
+
+function workTermsMatch(row: HubTownSummary, meta: HubTownMeta, street: string) {
+  if (!meta.workTermsValid || row.id !== meta.id || row.name !== meta.name || row.metaVersion !== meta.metaVersion
+    || !Object.hasOwn(meta.streetIdByName,street)) return false;
+  if (row.buffs === undefined) return row.townInstanceId === undefined;
+  return !!row.buffs && typeof row.buffs === 'object' && !Array.isArray(row.buffs)
+    && Object.keys(row.buffs).length === Object.keys(meta.buffs).length
+    && Object.entries(meta.buffs).every(([k,v]) => row.buffs[k] === v);
+}
 
 export class LifeWorld implements World {
   private readonly endingShifts = new Set<string>();
@@ -2588,7 +2611,7 @@ export class LifeWorld implements World {
   private townRefreshInFlight: Promise<boolean> | null = null;
   private townRevision = 0;
   private movingTown = false;
-  private joiningTown = false;
+  private joiningTown?: ReturnType<typeof hubJoinTown>;
 
   private invalidateTownReads(): void {
     ++this.townRevision;
@@ -2867,6 +2890,77 @@ export class LifeWorld implements World {
       return this.hubTownMeta?.buffs ?? this.town.buffs ?? {};
     }
     return this.town.buffs ?? {};
+  }
+
+  private townPayCache?: {instance:string; at:number; valid:()=>boolean};
+  private townPayRead?: {valid:()=>boolean; result:Promise<() => boolean>};
+
+  private rememberTownPay(row: HubTownSummary | undefined, meta: HubTownMeta, current: () => boolean) {
+    const instance = row?.townInstanceId;
+    this.townPayCache = row && instance && workTermsMatch(row,meta,this.state.street)
+      ? { instance, at:Date.now(), valid:() => current() && this.hubTownMeta === meta } : undefined;
+  }
+
+  private needsTownPay(): boolean {
+    return this.isHubMode() && !!(this.state.hubTownId || this.cfg.hubTownId?.trim() || this.town.source === 'server');
+  }
+
+  /** 仅新班调用。并发接班共享一次核对，等待期间不持有写锁，也不触发注册或入城。 */
+  private verifyTownPay(): Promise<() => boolean> {
+    const reject = () => false;
+    if (this.movingTown || this.stateCleared) return Promise.resolve(reject);
+    if (this.townPayRead?.valid()) return this.townPayRead.result;
+    const current = this.townReadGuard(this.stateGeneration);
+    const url = this.activeHubUrl(), id = this.targetHubTownId(), street = this.state.street;
+    const deadline = Date.now() + 3000;
+    let expired = false;
+    const valid = () => !expired && Date.now() <= deadline && current() && !this.movingTown && this.state.street === street
+      && (!this.state.hubTownId || this.state.hubTownId === id) && !this.stateCleared;
+    const remaining = () => Math.max(1,deadline - Date.now());
+    const directory = async () => {
+      const list = await hubListTowns(url,remaining());
+      return valid() && list.ok ? payTown(list.towns,id) : undefined;
+    };
+    const check = async () => {
+      if (this.townRefreshInFlight) await this.townRefreshInFlight;
+      if (this.joiningTown) await this.joiningTown;
+      if (!valid() || !street) return reject;
+      const cached = this.hubTownMeta, proof = this.townPayCache;
+      const first = await directory();
+      if (!first || !valid() || this.hubTownMeta !== cached || this.townRefreshInFlight) return reject;
+      const guard = (meta: HubTownMeta) => () => valid() && !this.joiningTown && this.hubTownMeta === meta && this.town.id === id;
+      if (cached && proof?.valid()) {
+        if (!first.townInstanceId) return reject;
+        if (first.townInstanceId === proof.instance) {
+          if (first.metaVersion < cached.metaVersion) return reject;
+          const age = Date.now() - proof.at;
+          if (age >= 0 && age < 15 * 60_000 && workTermsMatch(first,cached,street)) return guard(cached);
+        }
+      }
+      // 单城详情不带实例号。用前后两次目录夹住完整 200 回包，不接受孤立 304。
+      const detail = await hubGetTown(url,id,{timeoutMs:remaining()});
+      const meta = detail.meta;
+      if (!valid() || !meta || !detail.townView || !workTermsMatch(first,meta,street)) return reject;
+      const last = await directory();
+      if (!valid() || !last || this.townRefreshInFlight || first.townInstanceId !== last.townInstanceId || this.hubTownMeta !== cached
+        || !workTermsMatch(last,meta,street)) return reject;
+      this.town = detail.townView;
+      this.hubTownMeta = meta;
+      this.hubTownEtag = detail.etag ?? '';
+      this.lastTownFetchMs = Date.now();
+      this.rememberTownPay(last,meta,current);
+      return guard(meta);
+    };
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<typeof reject>(resolve => {
+      timer = setTimeout(() => { expired = true; resolve(reject); }, remaining());
+    });
+    const result = Promise.race([check().catch(() => reject),timeout]).finally(() => {
+      clearTimeout(timer);
+      if (this.townPayRead?.result === result) this.townPayRead = undefined;
+    });
+    this.townPayRead = {valid,result};
+    return result;
   }
 
   private helperYieldBonuses(): HelperYieldBonuses {
@@ -4503,6 +4597,7 @@ export class LifeWorld implements World {
   private payrollWarning(): string {
     const { activity, dlcCareer } = this.state;
     return [
+      this.needsTownPay() && !this.hubTownMeta?.workTermsValid && '本城工资待核价，岗位预览仅供参考。请联网后在「此刻 → 状态灯说明」点「重读城设定」。',
       activity?.kind === 'work' ? workQuoteIssue(activity, this.getWorkshopCatalog().jobs) : '',
       dlcCareer?.activeShift && careerQuoteIssue(dlcCareer.activeShift),
       payrollReviewText(this.state),
@@ -4548,9 +4643,9 @@ export class LifeWorld implements World {
       if (auth && this.state.hubJoinedKey !== joinKey) {
         if (this.joiningTown || this.movingTown) return;
         const valid = this.townReadGuard(generation);
-        this.joiningTown = true;
-        const res = await hubJoinTown(hubUrl, auth.token, targetTown, this.hubStreetParam(street))
-          .finally(() => { this.joiningTown = false; });
+        this.joiningTown = hubJoinTown(hubUrl, auth.token, targetTown, this.hubStreetParam(street))
+          .finally(() => { this.joiningTown = undefined; });
+        const res = await this.joiningTown;
         if (!valid() || res.ok && res.townId !== targetTown) return;
         if (res.ok) {
           const joinedTown = res.townId || targetTown;
@@ -4675,9 +4770,14 @@ export class LifeWorld implements World {
           || tid !== this.targetHubTownId() || auth !== this.hubAuth) return false;
         const current = this.townReadGuard(generation);
 
+        // 目录给实例号，详情给街道。先取得目录再读详情，避免把重建前的旧详情记到新实例上。
+        // 复用原有的两次读取，目录等待计入原来的超时预算。核价时再对照当下目录。
+        const deadline = Date.now() + 4000;
+        const list = this.readTownList(hubUrl);
         const [townRes, listRes, catRes] = await Promise.all([
-          hubGetTown(hubUrl, tid, { etag: opts.force ? undefined : this.hubTownEtag }),
-          this.readTownList(hubUrl),
+          list.then(() => hubGetTown(hubUrl, tid, { etag: opts.force ? undefined : this.hubTownEtag,
+            timeoutMs:Math.max(1, deadline - Date.now()) })),
+          list,
           hubGetCatalogSnapshot(hubUrl, {
             ext: 'life',
             townId: tid,
@@ -4716,6 +4816,7 @@ export class LifeWorld implements World {
           if (townRes.meta) this.hubTownMeta = townRes.meta;
           this.lastTownFetchMs = Date.now();
           this.ensureTownStreet(auth?.petId);
+          if (townRes.meta) this.rememberTownPay(payTown(listRes.towns,tid),townRes.meta,current);
           this.syncTownRent();
           if (this.stateSaveDirty && !this.stateCleared) {
             this.saveDeliveredState();
@@ -16819,6 +16920,13 @@ export class LifeWorld implements World {
         const targetDef = resolvedWhat ? findJob(resolvedWhat, allJobs) : null;
         const switchForTomorrow = this.state.job.lastAt === localDateKey(now) && targetDef
           && targetDef.id !== this.state.job.id && targetDef.name !== this.state.job.what;
+        if (action !== 'switch' && !switchForTomorrow && this.needsTownPay() && !isBusy(this.state,now)
+          && this.state.job.lastAt !== localDateKey(now)) {
+          const priced = await this.verifyTownPay();
+          const latest = this.now(), place = readJourney(this.opts.dataDir,latest);
+          if (!priced() || localDateKey(now) !== localDateKey(latest) || this.settledCityName(place) !== city
+            || this.effectiveJourneyPhase(place) !== effPhase) return {ok:false,text:UNPRICED_SHIFT};
+        }
         const buffs = this.currentTownBuffs();
         const streetMods = phase === 'home' ? this.currentStreetMods() : undefined;
         if (action === 'switch' || switchForTomorrow) {
@@ -28037,6 +28145,8 @@ export class LifeWorld implements World {
         if (action === 'end_shift' && args.mode !== undefined && mode !== 'finish' && mode !== 'cancel') return invalid('mode 只能是 finish 或 cancel。');
         if (action === 'exam' && !['junior', 'mid', 'senior'].includes(level)) return invalid('level 用 junior / mid / senior，另传 major。');
         // 工具前置结算可能刚好收工。只读本次请求开始时那张单的回执，绝不重发工资。
+        const priced = action === 'start_shift' && this.needsTownPay() ? await this.verifyTownPay() : undefined;
+        if (priced && !priced()) return {ok:false,text:UNPRICED_SHIFT};
         const startingShift = action === 'end_shift' ? this.state.dlcCareer?.activeShift : null;
         const shiftIdAtStart = startingShift?.shiftInstanceId;
         const phaseAtStart = startingShift?.phase;
@@ -28046,6 +28156,7 @@ export class LifeWorld implements World {
         if (shiftIdAtStart && this.endingShifts.has(shiftIdAtStart)) return invalid('该工单正在结算。');
         if (shiftIdAtStart) this.endingShifts.add(shiftIdAtStart);
         const out = await this.runStateMutation(now, { settle: true, expectedGeneration: this.stateGeneration }, (draft) => {
+          if (priced && !priced()) return { ok:false, errorCode:'TOWN_UNPRICED', reason:UNPRICED_SHIFT, text:UNPRICED_SHIFT, ledger:[] as CareerLedger[] };
           const opts = { ...this.careerOptions(), rng: this.opts.rnd };
           const callCareer = (target: LifeState, useOpts: typeof opts) => {
             if (action === 'exam') return startCareerExam(target, major, level as CareerCertLevel, now, useOpts);
@@ -31728,6 +31839,7 @@ export class LifeWorld implements World {
         const last = dlcCareer?.history.at(-1);
         const current = this.projectCareerActivity(now);
         return JSON.stringify([localDateKey(now), job.id, job.what, job.daily, job.days, job.lastAt,
+          this.town.id, this.town.source, this.currentTownBuffs(), this.state.street, this.currentStreetMods()?.work,
           activity?.id, activity?.until, this.cfg.dlcCareerAcademyEnabled, current?.id, current?.until,
           shift?.shiftInstanceId, shift?.phase, last?.id, last?.netPay, pendingCashLedger?.length ?? 0]);
       };

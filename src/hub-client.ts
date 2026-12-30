@@ -121,6 +121,8 @@ function notifyAuthFailure(ev: HubAuthFailureEvent): void {
 
 export interface HubTownSummary {
   id: string;
+  townInstanceId?: string;
+  journeyCityId?: string | null;
   name: string;
   ownerPetId: string | null;
   notice: string;
@@ -132,6 +134,7 @@ export interface HubTownSummary {
 
 export interface HubTownMeta {
   id: string;
+  workTermsValid: boolean;
   name: string;
   notice: string;
   buffs: Record<string, number>;
@@ -822,7 +825,7 @@ export async function hubListTowns(hubUrl: string, timeoutMs = 4000): Promise<{
   towns: HubTownSummary[];
   reason?: string;
 }> {
-  const res = await hubRequest<{ towns: HubTownSummary[] }>(hubUrl, '/v1/towns', { timeoutMs });
+  const res = await hubRequest<{ towns: HubTownSummary[] }>(hubUrl, '/v1/towns', { timeoutMs, strictEnvelope:true, redirect:'error' });
   if (!res.ok || !res.data) {
     return { ok: false, towns: [], reason: res.errorMessage };
   }
@@ -860,7 +863,7 @@ export async function hubGetTown(
     shipping?: { base_fee?: number; per_extra_qty?: number };
     metaVersion?: number;
   }>(hubUrl, `/v1/towns/${encodeURIComponent(id)}`, {
-    headers,
+    headers, strictEnvelope:true, redirect:'error',
     timeoutMs: opts.timeoutMs ?? 4000,
   });
 
@@ -920,8 +923,19 @@ export async function hubGetTown(
     metaVersion,
     hubMode: true,
   };
+  // 普通展示可回落到默认街道和空增益，接班核价不能将缺字段当作零加成。
+  const workTermsValid = typeof res.data.name === 'string' && !!res.data.name.trim()
+    && Number.isSafeInteger(res.data.metaVersion) && Number(res.data.metaVersion) > 0
+    && !!res.data.buffs && typeof res.data.buffs === 'object' && !Array.isArray(res.data.buffs)
+    && Object.entries(buffs).every(([k,v]) => !k.endsWith('_pay_mult') || Number.isFinite(v) && v > 0)
+    && rawStreets.length > 0 && profiles.length === rawStreets.length
+    && Object.keys(streetNameById).length === rawStreets.length
+    && rawStreets.every(s => typeof s === 'object' && typeof s?.id === 'string' && !!s.id.trim()
+      && typeof s.name === 'string' && !!s.name.trim() && !!s.mods && typeof s.mods === 'object' && !Array.isArray(s.mods)
+      && (!Object.hasOwn(s.mods,'work') || Number.isInteger(s.mods.work) && Math.abs(Number(s.mods.work)) <= 20));
   const meta: HubTownMeta = {
     id: townView.id,
+    workTermsValid,
     name: townView.name,
     notice: townView.notice ?? '',
     buffs,
