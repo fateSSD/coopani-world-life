@@ -5,7 +5,7 @@
  * 生活层是读者不是作者。这个约束不是洁癖 —— 一旦这边也开始写位置，
  * 两个扩展就会各说一套，而她到底是「在佛山」还是「在家」会变成一个谜。
  */
-import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { clampWeatherTimeoutMs, normWeatherUrl, parseTownUrls, skyFromExternal, type WeatherSky } from './config.ts';
@@ -1208,20 +1208,28 @@ export interface PendingRequest {
  * 读各扩展写进 `life-pending/*.json` 的结算条子。
  * 读不出来或数不对的标 `invalid: true`，调用方回 `rejected` 好让对面删文件。
  */
-export function readPendingRequests(dataDir: string): PendingRequest[] {
+export function readPendingRequests(dataDir: string): Array<PendingRequest | { bank: true; id: string; file: string }> {
   const dir = join(dataDir, PENDING_DIR);
   let names: string[] = [];
   try {
+    if (!lstatSync(dir).isDirectory()) return [];
     names = readdirSync(dir).filter((n) => n.endsWith('.json'));
   } catch {
     return [];
   }
-  const out: PendingRequest[] = [];
+  const out: ReturnType<typeof readPendingRequests> = [];
   for (const name of names) {
     const fallbackId = name.replace(/\.json$/, '');
     try {
+      // 不能让旅途的兜底 ID、数值强转或四舍五入替银行原票背书。破损票也不能进入拒绝归档。
+      if (/^wdr-/i.test(name) && !lstatSync(join(dir, name)).isFile()) throw new Error('not a regular ticket');
       const raw = JSON.parse(readFileSync(join(dir, name), 'utf8'));
       const id = typeof raw?.id === 'string' && raw.id.trim() ? raw.id.trim() : fallbackId;
+      if (/^wdr-/i.test(name) || /^wdr-/i.test(id) || String(raw?.kind).trim() === 'bank_withdraw'
+        || String(raw?.source).trim() === 'fish-bank') {
+        out.push({ bank: true, id, file: name });
+        continue;
+      }
       const amount = Math.round(Number(raw?.amount ?? 0) * 100) / 100;
       const earned = Math.round(Number(raw?.earned ?? 0) * 100) / 100;
       const worldHours = Math.max(0, Number(raw?.worldHours ?? 0));
@@ -1377,7 +1385,8 @@ export function readPendingRequests(dataDir: string): PendingRequest[] {
         note: typeof raw?.note === 'string' ? raw.note.slice(0, 60) : '',
       });
     } catch {
-      out.push({ id: fallbackId, file: name, source: 'unknown', kind: 'invalid', amount: 0, earned: 0, worldHours: 0, payee: '', note: '这文件读不出来', invalid: true });
+      if (/^wdr-/i.test(name)) out.push({ bank: true, id: fallbackId, file: name });
+      else out.push({ id: fallbackId, file: name, source: 'unknown', kind: 'invalid', amount: 0, earned: 0, worldHours: 0, payee: '', note: '这文件读不出来', invalid: true });
     }
   }
   return out;

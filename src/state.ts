@@ -254,6 +254,7 @@ import {
   type ValidSleepSegmentRecord,
 } from './sleep-arbitration.ts';
 import { normPendingReceiptRecords, type TerminalReceiptRecord } from './pending-receipts.ts';
+import { readBankHistory, type BankHold } from './bank-review.ts';
 import {
   emptySchedule, normalizeCompletedActivities, normalizeScheduleFor, recordCompletedActivity, stampActivityZone,
   type CompletedActivity, type CompletedCategory, type ScheduleState,
@@ -1117,6 +1118,10 @@ export interface LifeState {
    * 未写出回执/未确认交付的终态永不被 spendApplied 120 条裁切清理。
    */
   pendingReceiptRecords?: Record<string, TerminalReceiptRecord>;
+  /** 原票仍在待核时只提醒一次，重启后继续查证。 */
+  bankReviewFiles?: string[];
+  /** 已见同号反证，不能随临时告警、外部文件或旅行表窗口消失。 */
+  bankHolds?: Record<string, BankHold>;
   /**
    * 上一次「熬夜掷骰」的 ISO 时刻（持久化，进程重启不丢）。
    * 4 小时内绝不重复掷骰，避免每分钟 tick 把 20% 概率磨成必然生病。
@@ -3039,7 +3044,8 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
       generation: Number.isFinite(Number(o.generation)) ? Math.max(0, Math.floor(Number(o.generation))) : 0,
     };
   })();
-  const pendingReceiptRecords = normPendingReceiptRecords((s as Partial<LifeState>).pendingReceiptRecords);
+  const { records, holds } = readBankHistory(s);
+  const pendingReceiptRecords = normPendingReceiptRecords(records);
   const pendingPaymentTerminals: Record<string, PendingPaymentTerminalRecord> = {};
   if (s.pendingPaymentTerminals && typeof s.pendingPaymentTerminals === 'object' && !Array.isArray(s.pendingPaymentTerminals)) {
     for (const [k, v] of Object.entries(s.pendingPaymentTerminals as Record<string, unknown>)) {
@@ -3542,6 +3548,8 @@ export function normalize(s: Partial<LifeState>, now: Date): LifeState {
     pendingUsageReports,
     ...(pendingTownStall ? { pendingTownStall } : {}),
     pendingReceiptRecords,
+    ...(Object.keys(holds).length ? { bankHolds: holds } : {}),
+    ...(Array.isArray(s.bankReviewFiles) ? { bankReviewFiles: normKeyList(s.bankReviewFiles) } : {}),
     busyLease,
     dlcCompanion,
     ...(dlcCareer ? { dlcCareer } : {}),

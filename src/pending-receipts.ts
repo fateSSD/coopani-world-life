@@ -7,7 +7,7 @@
  * - 启动/重扫遇到已持久化终态时严禁重算，只幂等补写回执再归档原票；
  * - 回执是只读契约文件，Life 永不删除 receipts/ 下已写出的回执（交付由 Journey 归档）。
  */
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const PENDING_RECEIPTS_DIR = 'receipts';
@@ -29,6 +29,8 @@ export interface TerminalReceiptRecord {
   /** 单 41：原票来源与票面金额，供幂等复用前比对请求一致性。 */
   source?: string;
   amount?: number;
+  /** 活期转回原票 amount 为 0，另存实际入账的自有资金（分）。 */
+  ownCreditCents?: number;
   status: 'applied' | 'rejected';
   stayKey?: string;
   changeVersion?: number;
@@ -78,7 +80,11 @@ export function writeTerminalReceipt(dataDir: string, record: TerminalReceiptRec
   const file = pendingReceiptPath(dataDir, record.pendingId);
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
-  renameSync(tmp, file);
+  try { renameSync(tmp, file); }
+  catch (e) {
+    try { unlinkSync(tmp); } catch { /* 保留原始写入错误 */ }
+    throw e;
+  }
   return file;
 }
 
@@ -120,6 +126,8 @@ export function normPendingReceiptRecords(raw: unknown): Record<string, Terminal
       kind: typeof val.kind === 'string' && val.kind ? val.kind : 'travel_basic',
       ...(typeof val.source === 'string' && val.source.trim() ? { source: val.source.trim().slice(0, 40) } : {}),
       ...(num('amount') !== undefined ? { amount: num('amount') } : {}),
+      ...(typeof val.ownCreditCents === 'number' && Number.isSafeInteger(val.ownCreditCents)
+        ? { ownCreditCents: val.ownCreditCents } : {}),
       status,
       settledAtMs,
       archived: val.archived === true,
@@ -142,7 +150,8 @@ export function normPendingReceiptRecords(raw: unknown): Record<string, Terminal
     out[pendingId] = rec;
   }
   /* 已归档回执只在数量很大时裁剪最旧归档项；未归档/未交付终态永不裁切。 */
-  const ids = Object.keys(out);
+  // 活期转回不能被旅途回执的滚动窗口裁掉，也不占用其额度。
+  const ids = Object.keys(out).filter(id => out[id]?.kind !== 'bank_withdraw');
   if (ids.length > 2000) {
     const archivedIds = ids.filter((id) => out[id]?.archived === true);
     const drop = archivedIds.slice(0, Math.max(0, ids.length - 2000));

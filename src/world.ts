@@ -5,6 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VersionCheck } from './version-check.ts';
+import { bankRowReady, settleBankWithdrawal } from './fish-bank.ts';
+import { BankReceiptIndex, holdBank, localFile, preserveSpendHistory, restoreHold, WDR } from './bank-review.ts';
 import { UpdateNotice, type UpdateNoticeDraft } from './update-notice.ts';
 import { LifeDiaryStore } from './diary.ts';
 import {
@@ -314,7 +316,7 @@ import {
 import { buildRhythmUiSnapshot, type ActivityBiasTag, type RhythmMode } from './rhythm.ts';
 import { applyMoodFacetDelta, computeMoodBaselineOpts, computeTotalMood, defaultMoodFacets, moodDominantLabel } from './mood-facets.ts';
 import { HOME_ROOM_LABEL, HOME_SLOT_LABEL, NEIGHBOR_COLLECTION_MAX_SLOTS, freshHomeDecor, normHomeDecor, type HomeRoomId } from './home-decor.ts';
-import { normNoticeBoard, pushNotice } from './notice-board.ts';
+import { NOTICE_BOARD_MAX, normNoticeBoard, pushNotice } from './notice-board.ts';
 import { facilityScene, heritageNews, heritageView, historyPage, parseHeritage, findPublicTown, samePublicTown,
   confirmsPublicTown, validDirectory, publicId, type PublicTown, type Visit, type Heritage } from './heritage.ts';
 import { parseExchanges, inDirectory, exchangeView, exchangeDigest, exchangeScene, specialtyMatch, usedSpecialty,
@@ -2555,6 +2557,7 @@ export class LifeWorld implements World {
     for (let i = 0; i < queue.length; i++) {
       const rec = queue[i];
       if (ioBlocked || effective >= limit) { kept.push(rec); continue; }
+      if (!bankRowReady(this.state, rec)) { kept.push(rec); continue; }
       const res = appendLedgerV2Strict(this.opts.dataDir, rec);
       if (res.ok) { effective += 1; continue; }
       if (res.errorCode === 'LEDGER_ID_CONFLICT') { kept.push(rec); continue; }
@@ -13240,6 +13243,10 @@ export class LifeWorld implements World {
     return true;
   }
 
+  private readonly bankReceiptIndex = new BankReceiptIndex();
+  private bankReviewTitles: string[] = [];
+  private unfinishedBankArchives?: Set<string>;
+
   /**
    * 收旅行扩展递过来的花销条子（2026-11-15）。
    *
@@ -13259,7 +13266,38 @@ export class LifeWorld implements World {
   private settleSpendRequests(now: Date): boolean {
     const legacy = readSpendRequests(this.opts.dataDir);
     const pending = readPendingRequests(this.opts.dataDir);
-    if (!legacy.length && !pending.length) return false;
+    // 中断后可能只剩 done 原件。只从主档未归档的提现终态出发，不能扫描归档目录发钱。
+    this.unfinishedBankArchives ??= new Set(Object.entries(this.state.pendingReceiptRecords ?? {})
+      .filter(([id, r]) => WDR.test(id) && r.kind === 'bank_withdraw' && !r.archived).map(([id]) => id));
+    for (const id of this.unfinishedBankArchives) {
+      if (!pending.some(req => req.file === id + '.json')) pending.push({ bank: true, id, file: id + '.json' });
+    }
+    const previousReviews = this.state.bankReviewFiles ?? [];
+    if (!legacy.length && !pending.length && !previousReviews.length) return false;
+    const historyReadable = preserveSpendHistory(this.opts.dataDir, this.state);
+    const aliasFor = this.bankReceiptIndex.batch(this.opts.dataDir);
+    const recovered = new Set<string>();
+    for (const req of pending) {
+      if (!('bank' in req)) continue;
+      const key = req.file.slice(0, -5);
+      for (const id of new Set([key, req.id])) {
+        if (!WDR.test(id) || this.state.bankHolds?.[id]) continue;
+        // 先截取可被外部清理或被本轮旅行处理遮掉的反证。收款时还要再查同号文件。
+        try {
+          const dir = this.opts.dataDir;
+          if (restoreHold(dir, this.state, id)) { recovered.add(id); continue; }
+          const failed = localFile(dir, 'life-pending', 'failed', id + '.json');
+          if (failed !== undefined) { holdBank(dir, this.state, id, 'refused', failed); continue; }
+          const alias = aliasFor(id);
+          if (alias) { holdBank(dir, this.state, id, 'receipt', alias); continue; }
+        } catch { /* 不可读时在逐笔结算处恢复或继续保票。 */ }
+        if (key !== req.id || pending.some(p => p !== req && p.id === id) || legacy.some(p => p.id === id)) {
+          holdBank(this.opts.dataDir, this.state, id, 'source', req);
+        }
+      }
+    }
+    const reviews: string[] = [];
+    const titles = new Set<string>();
     const allSettled: { id: string; status: 'applied' | 'rejected' }[] = [];
     let anyChanged = false;
     const jSpend = legacy.length ? readJourney(this.opts.dataDir, now) : null;
@@ -13402,6 +13440,8 @@ export class LifeWorld implements World {
       ? (jLegacy.tripId || jLegacy.cityId || jLegacy.cityName || jLegacy.toName || '')
       : '';
     for (const req of legacy) {
+      if (this.state.pendingReceiptRecords?.[req.id]?.kind === 'bank_withdraw'
+        || (/^wdr-/i.test(req.id) && pending.some(p => 'bank' in p && p.id === req.id))) continue;
       const ledgerBefore = snapshotLedger();
       if (!ledgerBefore.ok) {
         /* 账本读取异常：在任何钱包/状态/文件变更前中止，不动票据与回执。 */
@@ -13692,6 +13732,38 @@ export class LifeWorld implements World {
     };
 
     for (const req of pending) {
+      if ('bank' in req) {
+        let result: ReturnType<typeof settleBankWithdrawal>;
+        try {
+          result = settleBankWithdrawal(this.opts.dataDir, this.state, req, now, s => this.persistState(s),
+            () => this.flushPendingCashLedger(), crashAfterSaveHook, historyReadable, aliasFor);
+        } catch {
+          result = this.state.pendingReceiptRecords?.[req.id]?.ownCreditCents
+            ? '已入账待归档' : '读写失败';
+        }
+        if (result === true) {
+          this.unfinishedBankArchives.delete(req.id);
+          anyChanged = true;
+        } else if (result) {
+          reviews.push(req.file);
+          const label = /^wdr-[a-z0-9]+-[a-f0-9]{6}\.json$/.test(req.file) ? req.file : '异常票据';
+          const dedupeKey = 'fish-bank-' + label;
+          const title = `鱼鱼银行${result}。先核对银行和家庭账本，请勿再次提现`;
+          titles.add(title);
+          const prior = this.state.noticeBoard?.find(n => n.dedupeKey === dedupeKey);
+          const first = !previousReviews.includes(req.file);
+          if (first || (prior && prior.title !== title)) {
+            const held = this.state.bankHolds?.[req.id];
+            const body = held ? '已保留原票和冲突记录，需人工核对。' : '已保留原票，将自动复核。';
+            if (first && !recovered.has(req.id)) this.log?.warn(`模拟鱼生：鱼鱼银行 ${label}（${result}）。${body}勿重复提现或手动补款。`);
+            this.state.noticeBoard = pushNotice(this.state.noticeBoard, {
+              category: 'ledger', title, body, createdAtMs: prior?.createdAtMs ?? now.getTime(), dedupeKey,
+            }, now.getTime());
+            anyChanged = true;
+          }
+        }
+        continue;
+      }
       if (req.invalid) {
         commitPending(req, () => ({ status: 'rejected', failedReason: 'INVALID_PENDING_TICKET' }));
         continue;
@@ -14500,6 +14572,14 @@ export class LifeWorld implements World {
       });
     }
 
+    this.bankReviewTitles = [...titles];
+    if (reviews.length !== previousReviews.length || reviews.some((file, i) => previousReviews[i] !== file)) {
+      this.state.noticeBoard = this.state.noticeBoard?.filter(item => !item.dedupeKey?.startsWith('fish-bank-')
+        || reviews.some(file => item.dedupeKey === 'fish-bank-' + file || item.dedupeKey === 'fish-bank-异常票据'));
+      if (reviews.length) this.state.bankReviewFiles = reviews;
+      else delete this.state.bankReviewFiles;
+      anyChanged = true;
+    }
     if (anyChanged) {
       if (!Number.isFinite(Date.parse(this.state.updatedAt))) {
         this.state.updatedAt = now.toISOString();
@@ -16739,7 +16819,7 @@ export class LifeWorld implements World {
         if (j.upcomingTripDays === 0) void this.offerWindow('pre_trip');
         await this.syncExchanges(!!this.heritagePoll?.exchange);
         const checked=this.now();
-        return { text: this.withStreetAdDigest([this.mayorDigest(now),this.heritageDigest(checked,readJourney(this.opts.dataDir,checked)),this.statusText(s, j, now)].filter(Boolean).join('\n'), now) };
+        return { text: this.withStreetAdDigest([...this.bankReviewTitles,this.mayorDigest(now),this.heritageDigest(checked,readJourney(this.opts.dataDir,checked)),this.statusText(s, j, now)].filter(Boolean).join('\n'), now) };
       },
     };
   }
@@ -28568,7 +28648,8 @@ export class LifeWorld implements World {
         const cats = res.byCategory.slice(0, 6).map((c) => `${c.category}(+${c.income}/-${c.expense}·${c.sharePct}%)`).join('、') || '暂无记录';
         const lines = res.entries.slice(0, 8).map((e) => `- ${e.ts.slice(0, 10)} [${e.account}] ${e.kind === 'income' ? '+' : '-'}${e.amount}元 · ${e.note || e.payee || e.source}`).join('\n');
         return {
-          text: `当前账户：自有资金 ${own} 元 / 零花钱 ${allow} 元（总 ${round2(own + allow)} 元）。`
+          text: (this.bankReviewTitles.length ? this.bankReviewTitles.join('\n') + '\n' : '')
+            + `当前账户：自有资金 ${own} 元 / 零花钱 ${allow} 元（总 ${round2(own + allow)} 元）。`
             + (this.isHubMode() ? '家庭账本只计元，购结汇计入自有资金。鲸联券另账，查 life_whale_bank_info 或 life_stall(action="deals")。' : '')
             + `\n统计[${res.range}/${res.accountFilter}]：总入 ${res.totalIncome} 元、总出 ${res.totalExpense} 元、净结余 ${res.netBalance} 元（自有 +${res.ownIncome}/-${res.ownExpense}；零花 +${res.allowanceIncome}/-${res.allowanceExpense}）。`
             + `\n分类占比：${cats}。`
@@ -34288,6 +34369,14 @@ export class LifeWorld implements World {
       },
     });
     const noticeBoard = normNoticeBoard([...mayor.boardNotices,...normNoticeBoard(s.noticeBoard,now.getTime())], 0);
+    // 当前待核是只读状态。公告到期后仍能主动查看，不续发、不刷新原告警日期。
+    for (const title of this.bankReviewTitles) {
+      if (noticeBoard.some(n => n.title === title)) continue;
+      noticeBoard.splice(noticeBoard.filter(n => n.pinned).length, 0, {
+        id: 'bank-review-' + title, title, category: 'ledger', body: '', createdAtMs: 0,
+      });
+      if (noticeBoard.length > NOTICE_BOARD_MAX) noticeBoard.pop();
+    }
     const ledgerRecords = readLedgerV2(this.opts.dataDir, 200, this.bankOwner());
     const ledgerView = buildLedgerView(
       this.state,
